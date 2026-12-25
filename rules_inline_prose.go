@@ -24,83 +24,75 @@ func (p *inlineProse) contains(a, z int32) bool {
 	return false
 }
 
-type inlineReference struct {
-	doc                        ragel.SubMachineID
-	start, part                int
-	link, host, dotted, hyphen bool
-}
-
 func (m *docContextModule) inlineReferences(b *ragel.Builder) {
 	doc := m.spec.subs.docCtx
-	id := b.RegisterTrackState("inline_prose", false, func() ragel.TrackState { return &inlineReference{doc: doc} })
-	// Each entry has a SIMD-filterable literal. In particular, do not
-	// schedule a delimiter observer on every byte of ordinary traffic.
-	b.OnMatch(b.Lit(" \x60/"), func(c *ragel.ActionCtx) {
-		if c.Track() != ragel.TrackRaw || c.MatchEnd() >= inlineLimit {
-			return
-		}
-		c.EnterSubMachine(id)
-		x := c.TrackState(id).(*inlineReference)
-		*x = inlineReference{doc: doc, start: c.MatchEnd() - 1}
+	// Each entry has a SIMD-filterable literal with tight C99 track, offset,
+	// and neighbor guards. TrackRaw buffers are complete, so validate spans
+	// synchronously without waking a per-byte Go sub-machine.
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardOffsetBelow(inlineLimit-3, b.GuardNextInSet(cbWordMask, b.Lit(" \x60/")))), func(c *ragel.ActionCtx) {
+		scanInlineReference(c, doc, c.MatchEnd()-1, false)
 	})
-	b.OnMatch(b.Lit("](https://"), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardOffsetBelow(inlineLimit-10, b.GuardPrevNot('[', b.GuardNextInSet(cbAlnumMask, b.Lit("](https://"))))), func(c *ragel.ActionCtx) {
 		// At EOF also require a unique balanced pair of brackets.
-		if c.Track() != ragel.TrackRaw || c.MatchEnd() >= inlineLimit || c.MatchStart() < 2 || c.PrevByte() == '[' {
+		if c.MatchStart() < 2 {
 			return
 		}
-		c.EnterSubMachine(id)
-		x := c.TrackState(id).(*inlineReference)
-		*x = inlineReference{doc: doc, link: true, host: true, start: c.MatchEnd()}
+		scanInlineReference(c, doc, c.MatchEnd(), true)
 	})
 }
 
-func (x *inlineReference) Reset()                 { *x = inlineReference{doc: x.doc} }
-func (x *inlineReference) OnEOF(*ragel.ActionCtx) {}
-
-func (x *inlineReference) Step(c *ragel.ActionCtx, b byte) bool {
-	i := c.MatchStart()
-	if i >= inlineLimit || i-x.start > 192 {
-		return false
-	}
-	letter, digit := isASCIIAlphaByte(b), jsonDigit(b)
-	if x.host {
+func scanInlineReference(c *ragel.ActionCtx, doc ragel.SubMachineID, start int, link bool) {
+	buf := c.TrackBytes()
+	host := link
+	part := 0
+	dotted, hyphen := false, false
+	for i := c.MatchEnd(); i < len(buf); i++ {
+		if i >= inlineLimit || i-start > 192 {
+			return
+		}
+		ch := buf[i]
+		letter, digit := isASCIIAlphaByte(ch), jsonDigit(ch)
+		if host {
+			switch {
+			case letter || digit:
+				part++
+				hyphen = false
+			case ch == '-' && part > 0:
+				hyphen = true
+				part++
+			case ch == '.' && part > 0 && !hyphen:
+				part, dotted = 0, true
+			case ch == '/' && dotted && part >= 2 && !hyphen:
+				host, part, start = false, 0, i
+			default:
+				return
+			}
+			if part > 63 {
+				return
+			}
+			continue
+		}
 		switch {
-		case letter || digit:
-			x.part++
-			x.hyphen = false
-		case b == '-' && x.part > 0:
-			x.hyphen = true
-			x.part++
-		case b == '.' && x.part > 0 && !x.hyphen:
-			x.part, x.dotted = 0, true
-		case b == '/' && x.dotted && x.part >= 2 && !x.hyphen:
-			x.host, x.part, x.start = false, 0, i
+		case letter || ch == '_' || digit:
+			part++
+		case part > 0 && (ch == '-' || ch == '.' || ch == '/'):
+			part = 0
+		case link && ch == ')' && (part > 0 || i > start+1 && buf[i-1] == '/'),
+			!link && ch == 96 && part > 0:
+			// Only a link can end in a directory separator. The preceding
+			// state has already rejected empty and relative components.
+			d := &c.TrackState(doc).(*docContextTrackState).inline
+			if n := int(d.paths) + int(d.links); n < len(d.bounds) {
+				d.bounds[n] = [2]uint16{uint16(start), uint16(i)}
+			}
+			if link {
+				d.links++
+			} else {
+				d.paths++
+			}
+			return
 		default:
-			return false
+			return
 		}
-		return x.part <= 63
 	}
-	switch {
-	case letter || b == '_' || digit:
-		x.part++
-	case x.part > 0 && (b == '-' || b == '.' || b == '/'):
-		x.part = 0
-	case x.link && b == ')' && (x.part > 0 || i > x.start+1 && c.PrevByte() == '/'),
-		!x.link && b == 96 && x.part > 0:
-		// Only a link can end in a directory separator. The preceding
-		// state has already rejected empty and relative components.
-		d := &c.TrackState(x.doc).(*docContextTrackState).inline
-		if n := int(d.paths) + int(d.links); n < len(d.bounds) {
-			d.bounds[n] = [2]uint16{uint16(x.start), uint16(i)}
-		}
-		if x.link {
-			d.links++
-		} else {
-			d.paths++
-		}
-		return false
-	default:
-		return false
-	}
-	return true
 }

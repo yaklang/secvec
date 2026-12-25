@@ -55,25 +55,12 @@ func delegatedNavigation(origin, tail []byte, application bool) string {
 	return delegatedNavigationView(origin, tail, application, false)
 }
 
-func delegatedNavigationView(origin, tail []byte, application, outerRelative bool) string {
-	path, query, ok := takeOperand(tail, '?')
-	if !ok || len(query) < 6 || findByte(path, '#') >= 0 {
-		return ""
+func delegatedServiceOnly(tail []byte) bool {
+	_, query, ok := takeOperand(tail, '?')
+	if !ok || len(query) < 6 {
+		return false
 	}
 	query, _, _ = takeOperand(query, '#')
-	if len(path) > 0 && path[len(path)-1] == '/' {
-		path = path[:len(path)-1]
-	}
-	if i := findLastByte(path, '/'); i >= 0 {
-		path = path[i+1:]
-	}
-	path = stripNavigationExt(path)
-	dispatch := application || dispatchPathSegment(path) || eqFoldASCII(path, "proxy") || eqFoldASCII(path, "r")
-	login := eqFoldASCII(path, "login") || eqFoldASCII(path, "signin") || eqFoldASCII(path, "logout")
-	collection := !dispatch && findByte(query, '&') >= 0
-	external := false
-	// Decoded targets are consumed synchronously. Reuse a single stack
-	// buffer for all pairs in this route, including nested dispatches.
 	var buf [maxProofBytes]byte
 	for len(query) > 0 {
 		pair, next, _ := takeOperand(query, '&')
@@ -82,10 +69,8 @@ func delegatedNavigationView(origin, tail []byte, application, outerRelative boo
 		if len(value) == 0 {
 			continue
 		}
-		returnToSuffix := len(key) > 10 && (sliceHasSuffixASCII(key, "-return-to") || sliceHasSuffixASCII(key, "_return_to"))
-		appKey := application && (eqFoldASCII(key, "scheme") || eqFoldASCII(key, "fallback") || eqFoldASCII(key, "fallback_url"))
-		if !routingKey(key) && !returnToSuffix && !appKey &&
-			!(dispatch && (eqFoldASCII(key, "url") || eqFoldASCII(key, "uri") || eqFoldASCII(key, "to") || eqFoldASCII(key, "u"))) {
+		if !routingKey(key) && !eqFoldASCII(key, "url") && !eqFoldASCII(key, "uri") &&
+			!eqFoldASCII(key, "to") && !eqFoldASCII(key, "u") && !eqFoldASCII(key, "src") {
 			continue
 		}
 		if findByte(value, '%') >= 0 {
@@ -96,7 +81,95 @@ func delegatedNavigationView(origin, tail []byte, application, outerRelative boo
 			value = buf[:n]
 		}
 		if internalEndpoint(value, fetchDestination) {
+			return true
+		}
+	}
+	return false
+}
+
+func delegatedNavigationView(origin, tail []byte, application, outerRelative bool) string {
+	path, query, ok := takeOperand(tail, '?')
+	if !ok || len(query) < 6 || findByte(path, '#') >= 0 {
+		return ""
+	}
+	if !hasToken(query, "#intent;") {
+		query, _, _ = takeOperand(query, '#')
+	}
+	if len(path) > 0 && path[len(path)-1] == '/' {
+		path = path[:len(path)-1]
+	}
+	if i := findLastByte(path, '/'); i >= 0 {
+		path = path[i+1:]
+	}
+	path = stripNavigationExt(path)
+	dispatch := application || dispatchPathSegment(path) || eqFoldASCII(path, "proxy") || eqFoldASCII(path, "r") ||
+		eqFoldASCII(path, "redir") || eqFoldASCII(path, "redirect-to") || eqFoldASCII(path, "301") ||
+		eqFoldASCII(path, "302") || eqFoldASCII(path, "307")
+	fetchSeg := dispatch || eqFoldASCII(path, "fetch") || eqFoldASCII(path, "img") || eqFoldASCII(path, "preview")
+	shortBackslashRoute := !dispatch && len(path) >= 1 && len(path) <= 4
+	login := eqFoldASCII(path, "login") || eqFoldASCII(path, "signin") || eqFoldASCII(path, "logout")
+	collection := !dispatch && !fetchSeg && findByte(query, '&') >= 0
+	external := false
+	var buf [maxProofBytes]byte
+	for len(query) > 0 {
+		pair, next, _ := takeOperand(query, '&')
+		query = next
+		key, value, _ := takeOperand(pair, '=')
+		if len(value) == 0 {
+			continue
+		}
+		returnToSuffix := len(key) > 10 && (sliceHasSuffixASCII(key, "-return-to") || sliceHasSuffixASCII(key, "_return_to"))
+		appKey := application && (eqFoldASCII(key, "scheme") || eqFoldASCII(key, "fallback") || eqFoldASCII(key, "fallback_url"))
+		appRouteBypass := eqFoldASCII(path, "open") && (eqFoldASCII(key, "path") || eqFoldASCII(key, "route"))
+		resourceKey := eqFoldASCII(key, "url") || eqFoldASCII(key, "uri") || eqFoldASCII(key, "to") || eqFoldASCII(key, "u") || eqFoldASCII(key, "src")
+		if !routingKey(key) && !returnToSuffix && !appKey && !appRouteBypass && !((dispatch || fetchSeg || shortBackslashRoute) && resourceKey) {
+			continue
+		}
+		if findByte(value, '%') >= 0 {
+			n, _, all := decodePercentIntoMasked(value, buf[:])
+			if !all {
+				continue
+			}
+			value = buf[:n]
+		}
+		if appRouteBypass {
+			if eqFoldASCII(value, "admin") || eqFoldASCII(value, "/admin") ||
+				sliceHasPrefixASCII(value, "admin/") || sliceHasPrefixASCII(value, "/admin/") || hasToken(value, "..") {
+				external = true
+			}
+			continue
+		}
+		if cr := findFirstAny3(value, '\r', '\n', 0); cr >= 8 {
+			value = value[:cr]
+		}
+		if internalEndpoint(value, fetchDestination) {
 			return "delegated_service"
+		}
+		if fetchSeg {
+			if rHop, okHop := readNavigation(value, navigationDestination); okHop && !rHop.relative && findByte(rHop.tail, '?') >= 0 && delegatedServiceOnly(rHop.tail) {
+				return "delegated_service"
+			}
+		}
+		if !dispatch && shortBackslashRoute {
+			if value[0] == '\\' || (len(value) > 6 && isASCIIAlphaByte(value[0]) && value[1] == ':' && value[2] == '\\') {
+				rem := value
+				if rem[0] == '\\' {
+					rem = rem[1:]
+					if len(rem) > 0 && (rem[0] == '/' || rem[0] == '\\') {
+						rem = rem[1:]
+					}
+				} else {
+					rem = rem[3:]
+				}
+				h := navigationAuthorityPrefix(rem)
+				if navigationHost(h) && (len(origin) == 0 || !sameNavigationDomain(origin, h)) {
+					external = true
+				}
+			}
+			continue
+		}
+		if !dispatch && fetchSeg && !routingKey(key) {
+			continue
 		}
 		explicit := eqFoldASCII(key, "redirect") || eqFoldASCII(key, "forward") || eqFoldASCII(key, "goto")
 		if collection || !dispatch && !explicit && ((!login && len(path) != 0) || eqFoldASCII(key, "target")) {
@@ -211,6 +284,94 @@ func navigationWrapper(b []byte) string {
 	return navigationWrapperView(b, false)
 }
 
+func hasEmbeddedHTTPURLInParam(query []byte, paramName string) bool {
+	for len(query) > 0 {
+		pair, next, _ := takeOperand(query, '&')
+		query = next
+		k, v, ok := takeOperand(pair, '=')
+		if !ok || !eqFoldASCII(k, paramName) || len(v) < 10 {
+			continue
+		}
+		var buf [maxProofBytes]byte
+		if findByte(v, '%') >= 0 && len(v) <= len(buf) {
+			if dec, ok2 := singlePercentDecodeUTF8(v, true, buf[:0]); ok2 {
+				v = dec
+			}
+		}
+		for _, pfx := range [...]string{"https://", "http://"} {
+			if idx := seekToken(v, pfx); idx >= 0 {
+				rest := v[idx+len(pfx):]
+				end := len(rest)
+				for i, c := range rest {
+					if c <= ' ' || c == '/' || c == '?' || c == '#' || c == '"' || c == '\'' || c == '>' {
+						end = i
+						break
+					}
+				}
+				if end >= 4 && navigationHost(rest[:end]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func validSingleLineMessagingURI(b []byte) bool {
+	for _, c := range b {
+		if c < ' ' || c == 127 || c == '<' || c == '>' || c == '"' || c == '\'' || c == 0x60 {
+			return false
+		}
+	}
+	return len(b) > 0
+}
+
+func telDialParamInjection(rest []byte) bool {
+	if len(rest) < 6 || (rest[0] != '+' && !jsonDigit(rest[0])) {
+		return false
+	}
+	semi := findByte(rest, ';')
+	if semi < 3 {
+		return false
+	}
+	for _, c := range rest[:semi] {
+		if !jsonDigit(c) && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	params := rest[semi+1:]
+	for len(params) > 0 {
+		item, next, _ := takeOperand(params, ';')
+		params = next
+		k, v, ok := takeOperand(item, '=')
+		if ok && len(v) > 0 && (eqFoldASCII(k, "ext") || eqFoldASCII(k, "postd") || eqFoldASCII(k, "isub")) {
+			return true
+		}
+	}
+	return false
+}
+
+func customSchemeAuthTokenHijack(auth, afterAuth []byte) bool {
+	if !eqFoldASCII(auth, "auth") && !eqFoldASCII(auth, "oauth") && !eqFoldASCII(auth, "login") && !eqFoldASCII(auth, "callback") {
+		return false
+	}
+	_, query, ok := takeOperand(afterAuth, '?')
+	if !ok || len(query) < 4 {
+		return false
+	}
+	query, _, _ = takeOperand(query, '#')
+	for len(query) > 0 {
+		pair, next, _ := takeOperand(query, '&')
+		query = next
+		k, _, hasEq := takeOperand(pair, '=')
+		if hasEq && (eqFoldASCII(k, "token") || eqFoldASCII(k, "access_token") || eqFoldASCII(k, "id_token") ||
+			eqFoldASCII(k, "code") || eqFoldASCII(k, "session") || eqFoldASCII(k, "jwt") || eqFoldASCII(k, "secret")) {
+			return true
+		}
+	}
+	return false
+}
+
 func navigationWrapperView(b []byte, insideDispatch bool) string {
 	if len(b) < 8 {
 		return ""
@@ -229,10 +390,28 @@ func navigationWrapperView(b []byte, insideDispatch bool) string {
 		}
 	}
 	rest := b[len(scheme)+1:]
+	if (eqFoldASCII(scheme, "sms") || eqFoldASCII(scheme, "mailto")) && validSingleLineMessagingURI(rest) {
+		if _, q, hasQ := takeOperand(rest, '?'); hasQ && hasEmbeddedHTTPURLInParam(q, "body") {
+			return "application_transfer"
+		}
+		return ""
+	}
 	if !validRouteToken(rest) {
 		return ""
 	}
 	switch {
+	case eqFoldASCII(scheme, "tel"):
+		if telDialParamInjection(rest) {
+			return "application_transfer"
+		}
+		return ""
+	case eqFoldASCII(scheme, "whatsapp"):
+		if operandStarts(rest, "//") {
+			if _, q, hasQ := takeOperand(rest[2:], '?'); hasQ && hasEmbeddedHTTPURLInParam(q, "text") {
+				return "application_transfer"
+			}
+		}
+		return ""
 	case eqFoldASCII(scheme, "view-source"), eqFoldASCII(scheme, "feed"):
 		if r, ok := readNavigation(rest, navigationDestination); ok && !r.relative {
 			return "wrapped_authority"
@@ -253,6 +432,10 @@ func navigationWrapperView(b []byte, insideDispatch bool) string {
 		if has && intentTransfer(directives, insideDispatch && hasHost) {
 			return "application_transfer"
 		}
+	case insideDispatch && (eqFoldASCII(scheme, "chrome") || eqFoldASCII(scheme, "edge")):
+		if operandStarts(rest, "//") && len(rest) > 4 {
+			return "wrapped_authority"
+		}
 	case insideDispatch && eqFoldASCII(scheme, "file"):
 		if operandStarts(rest, "///") && len(rest) > 4 {
 			return "wrapped_authority"
@@ -270,6 +453,9 @@ func navigationWrapperView(b []byte, insideDispatch bool) string {
 			auth := navigationAuthorityPrefix(after)
 			if at := findLastByte(auth, '@'); at > 0 && navigationHost(auth[:at]) && navigationHost(auth[at+1:]) {
 				return "authority_userinfo"
+			}
+			if customSchemeAuthTokenHijack(auth, after[len(auth):]) {
+				return "application_transfer"
 			}
 			return delegatedNavigation(nil, after, true)
 		}

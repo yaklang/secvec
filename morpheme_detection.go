@@ -20,7 +20,7 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 
 type islandView struct {
 	transfer, hypothesis, operand, compact, columns, layout, pair bool
-	singleView                                                    bool
+	singleView, stopAfterRetained                                 bool
 }
 
 func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
@@ -32,11 +32,13 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	cfg.Mode = mode
 	cfg.HypothesisDecode = view.hypothesis
 	cfg.DeclaredOnly = mode != morpheme.ModePayload
+	cfg.StopOnOverflow = true
+	cfg.StopAfterRetained = view.stopAfterRetained
 	// A literal JSON string may still have an independently escaped
 	// operand or line pair. Those observers need the decoder even when
 	// the outer JSON layer leaves every byte unchanged.
 	privateView := view.operand || view.pair || view.compact || view.transfer || view.hypothesis
-	if view.singleView && mode == morpheme.ModeJSON && !privateView && len(raw) <= int(cfg.Budget.MaxDecodeBytes) {
+	if view.singleView && mode != morpheme.ModePayload && !privateView && len(raw) <= int(cfg.Budget.MaxDecodeBytes) {
 		cfg.EnableDerivedView = false
 	}
 	w.Reset(cfg)
@@ -86,11 +88,12 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.comparison = g.comparison || mask&cmp != 0
 	// Grouped arguments need an interpreter switch, a control
 	// separator or a redirected operand. Bracketed source is ineligible.
-	const sep = 1<<';' | 1<<'&' | 1<<'>'
-	const slash = 1 << '/'
+	const sepNoAmp = 1<<';' | 1<<'>'
 	hi := st.RawByteMask[1] | st.NormByteMask[1]
+	ampEligible := mask&(1<<'&') != 0 && (mask&(1<<'=') != 0 || st.Freq['&'] >= 2 ||
+		st.URLEncBytes != 0 || st.Backslashes != 0 || st.HighBytes != 0 || st.NormHighBytes != 0 || st.HTMLEntCount != 0)
 	g.dispatch = g.dispatch || st.RawMaxBracketNest == 0 && mask&(1<<'('|1<<')'|1<<'<'|1<<'\n'|1<<'\r') == 0 &&
-		(mask&sep != 0 || hi&(1<<('|'-64)) != 0 || mask&slash != 0 && st.Spaces+st.NormSpaces > 0)
+		(mask&sepNoAmp != 0 || ampEligible || hi&(1<<('|'-64)) != 0 || cmdSlashShape(st))
 	// Existing stream masks admit a possible paired expansion. A
 	// delimiter count never establishes a binding or a classification.
 	g.dispatch = g.dispatch || attachedShape(st.RawTrim, st.RawByteMask) ||
@@ -148,7 +151,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 			st.HasDecoded && st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}')
 	const message = 1<<'/' | 1<<'.' | 1<<':' | 1<<'-'
 	const pair = 1<<'\r' | 1<<'\n'
-	g.message = g.message || mask&message == message && (mask&pair == pair || st.URLEncBytes >= 6 || st.Backslashes >= 4)
+	canHaveHiddenLineBreak := !st.SingleLayerURL || st.HighBytes != 0 || st.NormHighBytes != 0 || st.Backslashes != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0
+	g.message = g.message || mask&message == message && (mask&pair == pair || canHaveHiddenLineBreak && (st.URLEncBytes >= 6 || st.Backslashes >= 4))
 	// A filter has two operand gaps and a suffix marker. Counts are
 	// admission hints only. Wide digits and operators need not appear
 	// in the ASCII buckets, and URL encoding can hide their separators.
@@ -157,7 +161,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	// A compact, escaped assignment can carry its own grammar. The
 	// masks never bind the assignment to a field or establish syntax.
 	const target = 1<<'?' | 1<<'=' | 1<<'/' | 1<<'.' | 1<<':'
-	g.escaped = g.escaped || mask&target == target && st.URLEncBytes > 0 && (mask&pair == pair || st.Backslashes >= 4 || st.HasDecoded && st.RawByteMask[0]&(1<<'%') != 0)
+	g.escaped = g.escaped || mask&target == target && st.URLEncBytes > 0 && (mask&pair != 0 || canHaveHiddenLineBreak && (st.Backslashes >= 4 || st.HasDecoded && st.RawByteMask[0]&(1<<'%') != 0))
 	// A projection may have no digits, quotes or comparisons.
 	const listOrStar = 1<<',' | 1<<'*'
 
@@ -207,6 +211,27 @@ func attachedShape(t ragel.TrackTrimStats, mask [4]uint64) bool {
 	}
 	const expansion = 1<<'$' | 1<<'(' | 1<<')'
 	return t.LastByte == ')' && mask[0]&expansion == expansion || t.LastByte == '`'
+}
+
+func cmdSlashTrack(t ragel.TrackTrimStats, m [4]uint64) bool {
+	const cmdLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('m' - 64)) | (uint64(1) << ('d' - 64))
+	letters := (m[1] | (m[1] >> 32)) & cmdLetters
+	fb := t.FirstByte
+	return t.LeadWS == 0 && t.TrailWS == 0 && m[0]&(1<<'/') != 0 &&
+		((fb|0x20) == 'c' && letters == cmdLetters || fb == '%' || fb == '\\' || fb == '&')
+}
+
+func cmdSlashShape(st *ragel.StreamStats) bool {
+	if st.Spaces+st.NormSpaces == 0 {
+		return false
+	}
+	if (st.RawByteMask[0]|st.NormByteMask[0])&(1<<'/') == 0 {
+		return false
+	}
+	if st.HighBytes != 0 || st.NormHighBytes != 0 || st.HexUniEsc != 0 {
+		return true
+	}
+	return cmdSlashTrack(st.RawTrim, st.RawByteMask) || st.HasDecoded && cmdSlashTrack(st.NormTrim, st.NormByteMask)
 }
 
 // EffectiveWordApplication consumes one entire view from an identifier
@@ -411,6 +436,9 @@ func (trace *familyTrace) conditionalDecision(w *morpheme.Workspace) (d islandDe
 // interpreter and operation. The local grammar supplies the missing
 // closure and ownership, including in short documents classed as prose.
 func (trace *familyTrace) activeIsland(w *morpheme.Workspace, sc *ragel.Scratch, e *payloadRulesEngine) (d islandDecision) {
+	if sc == nil {
+		return d
+	}
 	if seen, _ := w.DocumentFences(); seen {
 		return d
 	}

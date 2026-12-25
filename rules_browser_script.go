@@ -45,8 +45,10 @@ func (p *browserLexer) scan(component bool) bool {
 	var stack [16]byte
 	depth := 0
 	b := p.b
-	p.n = 0
-	p.call, p.assignment = false, false
+	t := p.t
+	tCap := len(t)
+	n := 0
+	call, assignment := false, false
 	for i := 0; i < len(b); {
 		a, c := i, b[i]
 		i++
@@ -59,6 +61,7 @@ func (p *browserLexer) scan(component bool) bool {
 				i++
 			}
 			if i+1 >= len(b) {
+				p.n, p.call, p.assignment = n, call, assignment
 				return false
 			}
 			i += 2
@@ -66,12 +69,14 @@ func (p *browserLexer) scan(component bool) bool {
 		case c == '/' && i < len(b) && b[i] == '/':
 			end := findByte(b[i+1:], '\n')
 			if end < 0 {
-				return depth == 0 && p.n > 0
+				p.n, p.call, p.assignment = n, call, assignment
+				return depth == 0 && n > 0
 			}
 			i += end + 2
 			continue
 		}
-		if p.n == len(p.t) {
+		if n == tCap {
+			p.n, p.call, p.assignment = n, call, assignment
 			return false
 		}
 		m := byte(0)
@@ -81,11 +86,13 @@ func (p *browserLexer) scan(component bool) bool {
 				if b[i] == '\\' {
 					i++
 				} else if (b[i] == '\n' || b[i] == '\r') && c != 0x60 {
+					p.n, p.call, p.assignment = n, call, assignment
 					return false
 				}
 				i++
 			}
 			if i >= len(b) {
+				p.n, p.call, p.assignment = n, call, assignment
 				return false
 			}
 			i++
@@ -102,21 +109,24 @@ func (p *browserLexer) scan(component bool) bool {
 			c = jsNumber
 		case c == '(' || c == '[' || c == '{':
 			if depth == len(stack) {
+				p.n, p.call, p.assignment = n, call, assignment
 				return false
 			}
-			stack[depth] = byte(p.n)
+			stack[depth] = byte(n)
 			depth++
 		case c == ')' || c == ']' || c == '}':
 			if depth == 0 {
+				p.n, p.call, p.assignment = n, call, assignment
 				return false
 			}
 			depth--
 			m = stack[depth]
-			d := p.t[m].kind
+			d := t[m].kind
 			if c == ')' && d != '(' || c == ']' && d != '[' || c == '}' && d != '{' {
+				p.n, p.call, p.assignment = n, call, assignment
 				return false
 			}
-			p.t[m].match = byte(p.n)
+			t[m].match = byte(n)
 		case c == '+' && i < len(b) && b[i] == '=':
 			c = jsAppend
 			i++
@@ -132,14 +142,19 @@ func (p *browserLexer) scan(component bool) bool {
 		case component && c == '/' && (a > 0 && b[a-1] == '<' || i < len(b) && b[i] == '>'):
 			// Closing and self-closing tags, never a regular expression.
 		case c < 33 || c > 126 || c == '\\' || c == '/':
+			p.n, p.call, p.assignment = n, call, assignment
 			return false
 		}
-		p.call = p.call || c == '('
-		p.assignment = p.assignment || c == '=' || c == jsAppend
-		p.t[p.n] = browserToken{uint16(a), uint16(i), c, m}
-		p.n++
+		if c == '(' {
+			call = true
+		} else if c == '=' || c == jsAppend {
+			assignment = true
+		}
+		t[n] = browserToken{uint16(a), uint16(i), c, m}
+		n++
 	}
-	return depth == 0 && p.n > 0
+	p.n, p.call, p.assignment = n, call, assignment
+	return depth == 0 && n > 0
 }
 
 func (p *browserCode) kind(i int) byte {
@@ -296,7 +311,7 @@ func (p *browserCode) flow() string {
 		if (p.kind(i+1) == '=' || p.kind(i+1) == jsAppend) && i+2 < z {
 			j := p.end(i + 2)
 			if p.kind(i-1) == '.' && (p.word(i, "innerHTML") || p.word(i, "outerHTML") || p.word(i, "srcdoc")) &&
-				(p.input(i+2, j, param) || p.namedHTMLInput(i+2, j) || p.composed(i+2, j, true) || p.markupBinding(i, j)) {
+				(p.input(i+2, j, param) || p.namedHTMLInput(i+2, j) || p.composed(i+2, j, true) || p.markupBinding(i, j) || p.literalActiveHTML(i+2, j)) {
 				return "browser_html_assignment"
 			}
 			if (p.word(i, "location") || p.property(i-2, "location", "href")) && p.input(i+2, j, param) {
@@ -346,6 +361,204 @@ func (p *browserCode) flow() string {
 	return ""
 }
 
+type browserKwSlot struct {
+	w0, w1, w2 uint64
+	length     uint8
+}
+
+const browserKwTabMask = 127
+
+var (
+	browserKwLenMask [256]uint32
+	browserKwHashTab [browserKwTabMask + 1]browserKwSlot
+)
+
+func init() {
+	words := [...]string{
+		"callback", "jsonp", "constructor",
+		"const", "let", "var",
+		"javascript",
+		"spawn", "spawnsync", "execfile", "execfilesync", "subprocess", "os", "child_process",
+		"contextbridge", "window", "ipcmain", "chrome", "browser",
+		"self", "globalthis",
+		"innerhtml", "outerhtml", "srcdoc", "location",
+		"settimeout", "setinterval", "eval", "open",
+		"appendto", "prependto", "insertbefore", "insertafter", "html", "insertadjacenthtml",
+		"document", "function", "postmessage",
+		"dompurify", "caches", "localstorage", "sessionstorage", "fetch",
+	}
+	for _, w := range words {
+		n := len(w)
+		c0 := toLowerASCII(w[0])
+		bit := uint32(1) << uint(n)
+		browserKwLenMask[c0] |= bit
+		if c0 >= 'a' && c0 <= 'z' {
+			browserKwLenMask[c0-'a'+'A'] |= bit
+		}
+		w0, w1, w2, h := packFoldedKey24(w)
+		slot := (h ^ (h >> 16)) & browserKwTabMask
+		for browserKwHashTab[slot].length != 0 {
+			slot = (slot + 1) & browserKwTabMask
+		}
+		browserKwHashTab[slot] = browserKwSlot{w0: w0, w1: w1, w2: w2, length: uint8(n)}
+	}
+}
+
+func isBrowserExprKeyword(b []byte) bool {
+	n := len(b)
+	if n < 2 || n > 24 || browserKwLenMask[b[0]]&(uint32(1)<<uint(n)) == 0 {
+		return false
+	}
+	var w0, w1, w2 uint64
+	h := uint32(2166136261)
+	for i := 0; i < n; i++ {
+		c := asciiLowerLUT[b[i]]
+		h = (h ^ uint32(c)) * 16777619
+		switch {
+		case i < 8:
+			w0 |= uint64(c) << (uint(i) * 8)
+		case i < 16:
+			w1 |= uint64(c) << (uint(i-8) * 8)
+		default:
+			w2 |= uint64(c) << (uint(i-16) * 8)
+		}
+	}
+	slot := (h ^ (h >> 16)) & browserKwTabMask
+	nl := uint8(n)
+	for {
+		e := &browserKwHashTab[slot]
+		if e.length == 0 {
+			return false
+		}
+		if e.length == nl && e.w0 == w0 && e.w1 == w1 && e.w2 == w2 {
+			return true
+		}
+		slot = (slot + 1) & browserKwTabMask
+	}
+}
+
+func mayFallbackRawBrowserGadget(b []byte) bool {
+	switch b[0] | 32 {
+	case 'c':
+		return len(b) > 6 && eqFoldASCII(b[:5], "const") && trimWSLUT[b[5]]
+	case 'l':
+		return len(b) > 4 && eqFoldASCII(b[:3], "let") && trimWSLUT[b[3]]
+	case 'v':
+		return len(b) > 4 && eqFoldASCII(b[:3], "var") && trimWSLUT[b[3]]
+	case 'w':
+		return len(b) > 14 && eqFoldASCII(b[:11], "window.name")
+	}
+	return false
+}
+
+// browserExprPreGate rejects non-JS scalars (User-Agents, MIME headers, URLs,
+// base64, form pairs, and parenthesized prose) in two lightweight register
+// stages before zeroing the 576-byte browserCode token array.
+func browserExprPreGate(b []byte, callback, template bool) bool {
+	if template {
+		return len(b) >= 28 && (b[0]|32) == 'c' && eqFoldASCII(b[:11], "constructor")
+	}
+	canRawFallback := !callback && mayFallbackRawBrowserGadget(b)
+	hasParenOrEq := false
+	hasDotQuoteTag := false
+	n := len(b)
+	// Stage 1: pure structural & lexical legality check (zero identifier hashing).
+	for i := 0; i < n; {
+		c := b[i]
+		i++
+		if c >= '0' && c <= 'z' {
+			if c == '=' {
+				hasParenOrEq = true
+			} else if c == '<' {
+				hasDotQuoteTag = true
+			} else if c == 0x60 {
+				hasDotQuoteTag = true
+				for i < n && b[i] != 0x60 {
+					if b[i] == '\\' {
+						i++
+					}
+					i++
+				}
+				if i >= n {
+					return canRawFallback
+				}
+				i++
+			} else if c == '\\' && !canRawFallback {
+				return false
+			}
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\n', '\r', '\v', '\f':
+		case '(':
+			hasParenOrEq = true
+		case '.':
+			hasDotQuoteTag = true
+		case '\'', '"':
+			hasDotQuoteTag = true
+			for i < n && b[i] != c {
+				if b[i] == '\\' {
+					i++
+				} else if b[i] == '\n' || b[i] == '\r' {
+					return canRawFallback
+				}
+				i++
+			}
+			if i >= n {
+				return canRawFallback
+			}
+			i++
+		case '/':
+			if i < n && b[i] == '*' {
+				i++
+				for i+1 < n && (b[i] != '*' || b[i+1] != '/') {
+					i++
+				}
+				if i+1 >= n {
+					return canRawFallback
+				}
+				i += 2
+			} else if i < n && b[i] == '/' {
+				end := findByte(b[i+1:], '\n')
+				if end < 0 {
+					i = n
+				} else {
+					i += end + 2
+				}
+			} else if !canRawFallback {
+				return false
+			}
+		default:
+			if (c < 33 || c > 126) && !canRawFallback {
+				return false
+			}
+		}
+	}
+	if callback {
+		return hasDotQuoteTag || hasParenOrEq
+	}
+	if !hasParenOrEq || !hasDotQuoteTag {
+		return false
+	}
+	// Stage 2: require at least one closed-set browser/process sink or source keyword.
+	for i := 0; i < n; {
+		c := b[i]
+		if isASCIIAlphaByte(c) || c == '_' || c == '$' {
+			start := i
+			i++
+			for i < n && (sqlNameByte(b[i]) || b[i] == '$') {
+				i++
+			}
+			if isBrowserExprKeyword(b[start:i]) {
+				return true
+			}
+			continue
+		}
+		i++
+	}
+	return false
+}
+
 func browserExpression(b []byte) string {
 	if len(b) > 768 || len(b) < 9 {
 		return ""
@@ -365,10 +578,20 @@ func browserExpression(b []byte) string {
 	if len(b) == 0 || !isASCIIAlphaByte(b[0]) && b[0] != '$' && b[0] != '_' && b[0] != '(' {
 		return ""
 	}
+	if !browserExprPreGate(b, callback, template) {
+		return ""
+	}
+	return evalBrowserExpression(b, callback, template)
+}
+
+func evalBrowserExpression(b []byte, callback, template bool) string {
 	p := browserCode{b: b}
 	if !p.lex() {
 		if declaredRawHTML(b) {
 			return "framework_raw_html"
+		}
+		if windowNameScriptGadget(b) {
+			return "browser_script_gadget"
 		}
 		return ""
 	}
@@ -433,4 +656,60 @@ func browserExpression(b []byte) string {
 
 func (p *browserCode) dynamicConstructor() bool {
 	return p.property(0, "constructor", "constructor") && p.kind(3) == '(' && p.kind(4) == jsString && p.kind(5) == ')' && p.callEndsAt(6, p.n)
+}
+
+func (p *browserCode) literalActiveHTML(a, z int) bool {
+	if z != a+1 || p.kind(a) != jsString {
+		return false
+	}
+	s := trimScalar(p.text(a))
+	if len(s) < 8 || s[0] != '<' || s[len(s)-1] != '>' {
+		return false
+	}
+	if inlineBrowserAction(s) {
+		return true
+	}
+	t, _, ok := readBrowserTag(s)
+	if !ok || t.pendingTag || t.openValue {
+		return false
+	}
+	return (eqFoldASCII(t.name, "iframe") || eqFoldASCII(t.name, "script") ||
+		eqFoldASCII(t.name, "object") || eqFoldASCII(t.name, "embed")) && len(t.dest) > 0
+}
+
+func windowNameScriptGadget(b []byte) bool {
+	semi := findByte(b, ';')
+	if semi < 14 || semi+16 >= len(b) {
+		return false
+	}
+	assign := trimScalar(b[:semi])
+	if !sliceHasPrefixASCII(assign, "window.name") {
+		return false
+	}
+	rhs := trimScalar(assign[len("window.name"):])
+	if len(rhs) < 4 || rhs[0] != '=' {
+		return false
+	}
+	rhs = trimScalar(rhs[1:])
+	if len(rhs) < 3 || (rhs[0] != '\'' && rhs[0] != '"') || rhs[len(rhs)-1] != rhs[0] {
+		return false
+	}
+	markup := trimScalar(b[semi+1:])
+	t, tail, ok := readBrowserTag(markup)
+	if !ok || !eqFoldASCII(t.name, "script") || t.selfClosing || len(t.dest) == 0 || !eqFoldASCII(trimScalar(tail), "</script>") {
+		return false
+	}
+	_, q, hasQ := takeOperand(t.dest, '?')
+	if !hasQ {
+		return false
+	}
+	for len(q) > 0 {
+		pair, rest, _ := takeOperand(q, '&')
+		k, v, hasEq := takeOperand(pair, '=')
+		if hasEq && (eqFoldASCII(k, "callback") || eqFoldASCII(k, "jsonp") || eqFoldASCII(k, "cb")) && eqFoldASCII(v, "window.name") {
+			return true
+		}
+		q = rest
+	}
+	return false
 }

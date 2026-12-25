@@ -9,6 +9,14 @@ import "github.com/yaklang/minirehs/ragel"
 // Must remain free of bytes imports and imperative strings rescans.
 
 func jsonLargeStructuralProof(b []byte) scalarProof {
+	return jsonLargeStructuralProofMasked(b, nil)
+}
+
+func jsonLargeStructuralProofMasked(b []byte, m *[4]uint64) scalarProof {
+	return jsonLargeStructuralProofCore(b, m, true)
+}
+
+func jsonLargeStructuralProofCore(b []byte, m *[4]uint64, schemaPossible bool) scalarProof {
 	b = trimScalar(b)
 	if len(b) < 32 || len(b) > 16384 {
 		return scalarProof{}
@@ -38,11 +46,58 @@ func jsonLargeStructuralProof(b []byte) scalarProof {
 		}
 	}
 
-	// 2. Single-pass depth & JSON Schema recursion / combinator bomb check
 	limit := len(b)
 	if limit > 8192 {
 		limit = 8192
 	}
+	if m != nil {
+		low1 := (m[1] | ((m[1] & 0x07fffffe) << 32))
+		const (
+			ofMask   = uint64(1)<<('o'-64) | uint64(1)<<('f'-64)
+			anyMask  = ofMask | uint64(1)<<('a'-64) | uint64(1)<<('n'-64) | uint64(1)<<('y'-64)
+			oneMask  = ofMask | uint64(1)<<('n'-64) | uint64(1)<<('e'-64)
+			allMask  = ofMask | uint64(1)<<('a'-64) | uint64(1)<<('l'-64)
+			propMask = uint64(1)<<('p'-64) | uint64(1)<<('r'-64) | uint64(1)<<('o'-64) | uint64(1)<<('e'-64) | uint64(1)<<('t'-64) | uint64(1)<<('i'-64) | uint64(1)<<('s'-64) | uint64(1)<<('y'-64)
+			refMask  = uint64(1)<<('r'-64) | uint64(1)<<('e'-64) | uint64(1)<<('f'-64) | uint64(1)<<('d'-64) | uint64(1)<<('s'-64)
+		)
+		wantSchema := schemaPossible && b[0] == '{' && maskHas(m, '"') &&
+			(maskHas(m, '$') && low1&refMask == refMask ||
+				len(b) >= 45 && (low1&anyMask == anyMask || low1&oneMask == oneMask || low1&allMask == allMask) ||
+				len(b) >= 120 && low1&propMask == propMask)
+		if !wantSchema {
+			if limit < 45 {
+				return scalarProof{}
+			}
+			opens := 0
+			if maskHas(m, '{') {
+				rem := b[:limit]
+				for len(rem) > 0 && opens < 45 {
+					idx := findByte(rem, '{')
+					if idx < 0 {
+						break
+					}
+					opens++
+					rem = rem[idx+1:]
+				}
+			}
+			if opens < 45 && maskHas(m, '[') {
+				rem := b[:limit]
+				for len(rem) > 0 && opens < 45 {
+					idx := findByte(rem, '[')
+					if idx < 0 {
+						break
+					}
+					opens++
+					rem = rem[idx+1:]
+				}
+			}
+			if opens < 45 {
+				return scalarProof{}
+			}
+		}
+	}
+
+	// 2. Single-pass depth & JSON Schema recursion / combinator bomb check
 	inStr := false
 	depth, maxDepth := 0, 0
 	validTokens := true
@@ -112,12 +167,53 @@ func jsonSchemaBomb(b []byte, maxDepth int, combinators, dollar bool) bool {
 		return true
 	}
 	// Cyclic or self-referencing $ref inside $defs / definitions
-	if dollar && countFoldOccurrences(b, `"$ref"`) >= 1 && (containsFoldSlice(b, `"$defs"`) || containsFoldSlice(b, `"definitions"`)) {
-		if containsFoldSlice(b, `"#/$defs/`) || containsFoldSlice(b, `"#/definitions/`) {
-			return hasSelfOrMutualSchemaRef(b)
+	if dollar {
+		refCnt := countFoldOccurrences(b, `"$ref"`)
+		if refCnt >= 1 && (containsFoldSlice(b, `"$defs"`) || containsFoldSlice(b, `"definitions"`)) {
+			if containsFoldSlice(b, `"#/$defs/`) || containsFoldSlice(b, `"#/definitions/`) {
+				return hasSelfOrMutualSchemaRef(b)
+			}
+			if refCnt >= 2 && (refCnt >= 3 || containsFoldSlice(b, `"$id"`)) && !containsFoldSlice(b, `"#/components/`) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func largeEncodedJSONStructuralProof(raw []byte, isURL bool) scalarProof {
+	return largeEncodedJSONStructuralProofWithScratch(raw, isURL, nil)
+}
+
+func largeEncodedJSONStructuralProofWithScratch(raw []byte, isURL bool, sc *ragel.Scratch) scalarProof {
+	if len(raw) <= 64 || len(raw) > 24576 {
+		return scalarProof{}
+	}
+	if isURL && sc != nil {
+		st := &sc.Stats
+		if st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen >= 32 && st.NullBytes == 0 &&
+			(!maskHas(&st.RawByteMask, '+') || st.QueryPlusDecoded) {
+			return jsonLargeStructuralProofMasked(sc.NormBytes(), &st.NormByteMask)
+		}
+	}
+	var buf [16384]byte
+	var dec []byte
+	var ok bool
+	if isURL {
+		if !(sliceHasPrefixASCII(raw, "%7b") || sliceHasPrefixASCII(raw, "%5b") || raw[0] == '{' || raw[0] == '[') {
+			return scalarProof{}
+		}
+		dec, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
+	} else {
+		if raw[0] != '{' && raw[0] != '[' {
+			return scalarProof{}
+		}
+		dec, ok = decodeJSONField(raw, buf[:0], false)
+	}
+	if !ok || len(dec) < 32 {
+		return scalarProof{}
+	}
+	return jsonLargeStructuralProof(dec)
 }
 
 func countFoldOccurrences(hay []byte, needle string) int {
@@ -143,7 +239,50 @@ func hasSelfOrMutualSchemaRef(b []byte) bool {
 	return refs >= 2 || (refs == 1 && !containsFoldSlice(b, `"type"`))
 }
 
+func jsonMayHaveCtrl(m *[4]uint64) bool {
+	const badCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+	return m[0]&badCtrl0 != 0 || (maskHas(m, '\\') && maskLetter(m, 'u'))
+}
+
+func jsonMayHaveCtrlOrNonStdNum(m *[4]uint64) bool {
+	if jsonMayHaveCtrl(m) {
+		return true
+	}
+	if maskHas(m, 'N') && maskHas(m, 'a') {
+		return true
+	}
+	if maskHas(m, 'I') && maskHas(m, 'n') && maskHas(m, 'f') && maskHas(m, 'i') && maskHas(m, 't') && maskHas(m, 'y') {
+		return true
+	}
+	const digits0 = uint64(0x3ff) << '0'
+	const expHighDigits0 = (uint64(0x7f) << '3') | (1 << '1')
+	return m[0]&digits0 != 0 && (maskHas(m, '+') ||
+		maskHas(m, '0') && maskLetter(m, 'x') ||
+		maskLetter(m, 'e') && m[0]&expHighDigits0 != 0)
+}
+
+func jsonMayHaveActionableKey(m *[4]uint64) bool {
+	if !maskHas(m, '"') {
+		return false
+	}
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	const (
+		cmMask  = uint64(1)<<('c'-64) | uint64(1)<<('m'-64) | uint64(1)<<('d'-64)
+		cmdMask = uint64(1)<<('c'-64) | uint64(1)<<('o'-64) | uint64(1)<<('m'-64) | uint64(1)<<('a'-64) | uint64(1)<<('n'-64) | uint64(1)<<('d'-64)
+		exMask  = uint64(1)<<('e'-64) | uint64(1)<<('x'-64) | uint64(1)<<('c'-64)
+		admMask = uint64(1)<<('a'-64) | uint64(1)<<('d'-64) | uint64(1)<<('m'-64) | uint64(1)<<('i'-64) | uint64(1)<<('n'-64)
+		rolMask = uint64(1)<<('r'-64) | uint64(1)<<('o'-64) | uint64(1)<<('l'-64) | uint64(1)<<('e'-64)
+	)
+	return low1&cmMask == cmMask || low1&cmdMask == cmdMask || low1&exMask == exMask ||
+		low1&admMask == admMask || low1&rolMask == rolMask
+}
+
 func jsonParserDifferential(b []byte, allowInner bool) scalarProof {
+	return jsonParserDifferentialMasked(b, allowInner, nil)
+}
+
+func jsonParserDifferentialMasked(b []byte, allowInner bool, m *[4]uint64) scalarProof {
+	_ = allowInner
 	b = trimScalar(b)
 	if len(b) < 7 || len(b) > 1024 {
 		return scalarProof{}
@@ -151,7 +290,7 @@ func jsonParserDifferential(b []byte, allowInner bool) scalarProof {
 	// UTF-8 BOM prefixed JSON object carrying privileged or command keys
 	if operandStarts(b, "\xef\xbb\xbf{") {
 		rest := b[3:]
-		if hasJSONActionableKey(rest) {
+		if (m == nil || jsonMayHaveActionableKey(m)) && hasJSONActionableKey(rest) {
 			return scalarProof{ClassJSONParser, "bom_prefixed_json"}
 		}
 		return scalarProof{}
@@ -163,19 +302,27 @@ func jsonParserDifferential(b []byte, allowInner bool) scalarProof {
 		return scalarProof{ClassJSONParser, "fullwidth_authority_key"}
 	}
 	// JSON5 single-quoted or bare-key command/SSRF object: {'cmd':'id'} or {cmd:'id'}
-	if p := json5SingleQuotedProof(b); p.family != "" {
-		return p
-	}
-	if len(b) <= 512 {
-		if p := jsonControlOrNumberDifferential(b); p.family != "" {
+	if m == nil || maskHas(m, '\'') {
+		if p := json5SingleQuotedProof(b); p.family != "" {
 			return p
 		}
-		if p := jsonCommentOrTrailingDifferential(b); p.family != "" {
-			return p
+	}
+	if len(b) <= 512 {
+		if m == nil || jsonMayHaveCtrlOrNonStdNum(m) {
+			if p := jsonControlOrNumberDifferentialMasked(b, m == nil || jsonMayHaveCtrl(m)); p.family != "" {
+				return p
+			}
+		}
+		if m == nil || jsonMayHaveActionableKey(m) {
+			if p := jsonCommentOrTrailingDifferential(b); p.family != "" {
+				return p
+			}
 		}
 	}
 	// Mismatched closing delimiter differential: e.g. {"a":[1,2}]}
-	if len(b) <= 320 && len(b) >= 10 && b[1] == '"' && hasMismatchedJSONClose(b) {
+	if len(b) <= 320 && len(b) >= 10 && b[1] == '"' &&
+		(m == nil || maskHas(m, '[') || maskHas(m, ']') || findByte(b, '}') != len(b)-1) &&
+		hasMismatchedJSONClose(b) {
 		return scalarProof{ClassJSONParser, "mismatched_delimiter"}
 	}
 	return scalarProof{}
@@ -249,6 +396,10 @@ func isScopedJSONControlMember(role memberRole) bool {
 }
 
 func jsonControlOrNumberDifferential(b []byte) scalarProof {
+	return jsonControlOrNumberDifferentialMasked(b, true)
+}
+
+func jsonControlOrNumberDifferentialMasked(b []byte, checkCtrl bool) scalarProof {
 	expectKey := true
 	afterColon := false
 	var curRole memberRole
@@ -272,11 +423,11 @@ func jsonControlOrNumberDifferential(b []byte) scalarProof {
 			j := i + 1
 			for j < len(b) {
 				ch := b[j]
-				if ch < 0x20 && ch != '\t' && ch != '\r' && ch != '\n' {
+				if checkCtrl && ch < 0x20 && ch != '\t' && ch != '\r' && ch != '\n' {
 					hasBadCtrl = true
 				}
 				if ch == '\\' && j+1 < len(b) {
-					if b[j+1] == 'u' && j+5 < len(b) {
+					if checkCtrl && b[j+1] == 'u' && j+5 < len(b) {
 						esc := b[j+2 : j+6]
 						if eqFoldASCII(esc, "0000") || eqFoldASCII(esc, "0001") || eqFoldASCII(esc, "2028") || eqFoldASCII(esc, "2029") {
 							hasBadCtrl = true
@@ -293,12 +444,13 @@ func jsonControlOrNumberDifferential(b []byte) scalarProof {
 			if j >= len(b) {
 				return scalarProof{}
 			}
-			span := b[i+1 : j]
 			if expectKey {
 				if hasBadCtrl {
 					return scalarProof{ClassJSONParser, "control_in_key"}
 				}
-				curRole = argumentMember(span)
+				if checkCtrl {
+					curRole = argumentMember(b[i+1 : j])
+				}
 				expectKey = false
 			} else if afterColon {
 				if hasBadCtrl && isScopedJSONControlMember(curRole) {
@@ -496,6 +648,90 @@ func hasMismatchedJSONClose(b []byte) bool {
 			if i == start || !isValidJSONPrimitiveLiteral(b[start:i]) || !state.Value('v') {
 				return false
 			}
+		}
+	}
+	return false
+}
+
+func hasDuplicateTypedJSONKey(b []byte) bool {
+	b = trimScalar(b)
+	if len(b) < 10 || b[0] != '{' || b[len(b)-1] != '}' {
+		return false
+	}
+	type kvEntry struct {
+		key []byte
+		val []byte
+	}
+	var seen [16]kvEntry
+	nSeen := 0
+	i := 1
+	endObj := len(b) - 1
+	for i < endObj {
+		for i < endObj && (trimWSLUT[b[i]] || b[i] == ',') {
+			i++
+		}
+		if i >= endObj || b[i] != '"' {
+			return false
+		}
+		key, kEnd := readJSONStringBytes(b, i)
+		if kEnd <= i+1 || b[kEnd-1] != '"' {
+			return false
+		}
+		i = kEnd
+		for i < endObj && trimWSLUT[b[i]] {
+			i++
+		}
+		if i >= endObj || b[i] != ':' {
+			return false
+		}
+		i++
+		for i < endObj && trimWSLUT[b[i]] {
+			i++
+		}
+		if i >= endObj {
+			return false
+		}
+		vStart := i
+		if b[i] == '"' {
+			_, vEnd := readJSONStringBytes(b, i)
+			if vEnd <= i+1 || b[vEnd-1] != '"' {
+				return false
+			}
+			i = vEnd
+		} else {
+			depth := 0
+			for i < endObj {
+				c := b[i]
+				if c == '"' {
+					_, sEnd := readJSONStringBytes(b, i)
+					if sEnd <= i+1 {
+						return false
+					}
+					i = sEnd
+					continue
+				}
+				if c == '{' || c == '[' {
+					depth++
+				} else if c == '}' || c == ']' {
+					if depth == 0 {
+						break
+					}
+					depth--
+				} else if c == ',' && depth == 0 {
+					break
+				}
+				i++
+			}
+		}
+		val := trimScalar(b[vStart:i])
+		for s := 0; s < nSeen; s++ {
+			if string(seen[s].key) == string(key) && string(seen[s].val) != string(val) {
+				return true
+			}
+		}
+		if nSeen < len(seen) {
+			seen[nSeen] = kvEntry{key: key, val: val}
+			nSeen++
 		}
 	}
 	return false

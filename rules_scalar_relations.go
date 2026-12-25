@@ -78,9 +78,9 @@ func (m *docContextModule) scalarPredicates(b *ragel.Builder) {
 	const ordinal = `[1-9][0-9]*`
 	const ordinalList = ordinal + `(?:` + ws + `,` + ws + ordinal + `)+`
 	positions := compile("bound_ordinals", `(?i:`+gap+`by`+gap+ordinalList+ws+`(?:--|#)[+ \t]*)`, 128)
-	b.OnMatch(b.AnyLitI("' order", "' group", "\" order", "\" group"), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardNotInFence(b.GuardOffsetBelow(9, b.AnyLitI("' order", "' group", "\" order", "\" group"))), func(c *ragel.ActionCtx) {
 		i := c.MatchStart()
-		if i > 0 && i <= 8 && isAllDigits(string(c.TrackBytes()[:i])) && !c.InCodeFence() {
+		if i > 0 && i <= 8 && isAllDigits(string(c.TrackBytes()[:i])) {
 			c.RestartDFA(positions)
 		}
 	})
@@ -89,9 +89,9 @@ func (m *docContextModule) scalarPredicates(b *ragel.Builder) {
 	// the matching opening parenthesis and every operand on this track.
 	const grouped = `\(` + ws + num + ws + `\)`
 	parenthesized := compile("bound_grouped", ws+grouped+ws+op+ws+grouped+comment, 64)
-	b.OnMatch(b.AnyLitI(")and", ")or", ")xor"), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardNotInFence(b.GuardOffsetBelow(10, b.AnyLitI(")and", ")or", ")xor"))), func(c *ragel.ActionCtx) {
 		i := c.MatchStart()
-		if i > 1 && i <= 9 && c.TrackBytes()[0] == '(' && isAllDigits(string(c.TrackBytes()[1:i])) && !c.InCodeFence() {
+		if i > 1 && i <= 9 && c.TrackBytes()[0] == '(' && isAllDigits(string(c.TrackBytes()[1:i])) {
 			c.RestartDFA(parenthesized)
 		}
 	})
@@ -115,9 +115,9 @@ func (m *docContextModule) scalarListings(b *ragel.Builder) {
 			panic(err)
 		}
 		prefix := b.AnyLitI(lead+" ", lead+"\t")
-		b.OnMatch(b.GuardPrevInSet(ragel.BuildByteSetMask(" \t|;&"), prefix), func(c *ragel.ActionCtx) {
+		b.OnMatch(b.GuardNotInFence(b.GuardOffsetBelow(4, b.GuardPrevInSet(ragel.BuildByteSetMask(" \t|;&"), prefix))), func(c *ragel.ActionCtx) {
 			i := c.MatchStart()
-			if i < 1 || i > 3 || c.InCodeFence() {
+			if i < 1 || i > 3 {
 				return
 			}
 			v := c.TrackBytes()

@@ -12,47 +12,102 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	id := b.RegisterTrackState("scalar_launch", false, func() ragel.TrackState {
 		return &launchState{result: result}
 	})
-	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
-		if len(c.TrackBytes()) <= 512 {
-			c.EnterSubMachine(id)
+	unboundedPOSIX := []string{"/bin/", "/usr/bin/"}
+	for _, interp := range [...]string{"python", "pypy", "perl"} {
+		for d := byte('0'); d <= '9'; d++ {
+			unboundedPOSIX = append(unboundedPOSIX, interp+string(d))
 		}
-	},
-		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
-		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
-		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
-		"host", "dig", "nslookup", "ping", "getent",
-		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "dir.exe", "reg.exe", "type", "wmic", "powershell", "pwsh",
-		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
-		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
-		"git", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
-		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=")
-	// Require the first separator in the trie for programs whose
-	// production always takes arguments. Keep prefixes that can also
-	// start a setting, alias or versioned executable on the other path.
-	// The action accounts for the separator exactly once.
-	var bounded []string
-	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat",
-		"tar", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
-		"tee", "ffmpeg", "soffice", "libreoffice"} {
-		bounded = append(bounded, name+" ", name+"\t")
 	}
-	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
-		b, z := c.TrackBytes(), c.MatchEnd()
-		if z < 2 || z > len(b) || len(b) > 512 {
+	rawEnv := []string{
+		"LD_PRELOAD=", "LD_LIBRARY_PATH=", "DYLD_INSERT_LIBRARIES=", "DYLD_LIBRARY_PATH=",
+		"PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
+		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=", "GIT_SSH_COMMAND=",
+	}
+	decEnv := []string{
+		"ld_preload=", "ld_library_path=", "dyld_insert_libraries=", "dyld_library_path=",
+		"pythonpath=", "path=", "node_options=", "rubyopt=",
+		"java_tool_options=", "jdk_java_options=", "_java_options=", "bash_env=", "git_ssh_command=",
+	}
+	runUnbounded := func(c *ragel.ActionCtx) {
+		buf := c.TrackBytes()
+		if len(buf) > 512 {
 			return
 		}
-		if c.Track() == ragel.TrackDecoded && !decodedLaunchPossible(c, b[:z-1]) {
+		probe := launchState{result: result}
+		for i := c.MatchEnd(); i < len(buf); i++ {
+			if !probe.step(buf, i, buf[i]) {
+				return
+			}
+		}
+		if c.Track() != ragel.TrackDecoded {
+			probe.OnEOF(c)
+			return
+		}
+		c.EnterSubMachine(id)
+	}
+	b.OnPrefix(ragel.PrefixSOI, false, runUnbounded, unboundedPOSIX...)
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, runUnbounded, rawEnv...)
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskDecoded, false, runUnbounded, decEnv...)
+
+	// Require the first separator in the trie for programs whose
+	// production always takes arguments. Keep POSIX commands case-exact
+	// so capitalized English prose stays inside C99 Batch8.
+	var boundedPOSIX []string
+	for _, name := range [...]string{
+		".", "gs", "sh", "su", "cat", "ps", "ls", "nc", "ncat", "netcat",
+		"tar", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
+		"tee", "ffmpeg", "soffice", "libreoffice",
+		"busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
+		"wget", "python", "pypy", "php", "perl", "node", "nodejs", "ruby", "lua", "luajit", "rscript", "Rscript",
+		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
+		"host", "dig", "nslookup", "ping", "ping6", "getent", "git",
+	} {
+		boundedPOSIX = append(boundedPOSIX, name+" ", name+"\t")
+	}
+	var boundedCaseless []string
+	for _, name := range [...]string{"dir", "reg", "dir.exe", "reg.exe"} {
+		boundedCaseless = append(boundedCaseless, name+" ", name+"\t")
+	}
+	for _, name := range [...]string{
+		"cmd", "curl", "whoami", "ipconfig", "tasklist", "net", "net1", "netstat", "regsvr32", "type", "wmic", "powershell", "pwsh",
+		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
+		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
+	} {
+		boundedCaseless = append(boundedCaseless, name+" ", name+"\t", name+".exe ", name+".exe\t")
+	}
+	runBounded := func(c *ragel.ActionCtx) {
+		buf, z := c.TrackBytes(), c.MatchEnd()
+		if z < 2 || z > len(buf) || len(buf) > 512 {
+			return
+		}
+		if c.Track() == ragel.TrackDecoded && !decodedLaunchPossible(c, buf[:z-1]) {
+			return
+		}
+		probe := launchState{result: result}
+		if !probe.word(buf, buf[:z-1]) {
+			return
+		}
+		probe.start = z
+		for i := z; i < len(buf); i++ {
+			if !probe.step(buf, i, buf[i]) {
+				return
+			}
+		}
+		if c.Track() != ragel.TrackDecoded {
+			probe.OnEOF(c)
 			return
 		}
 		c.EnterSubMachine(id)
 		s := c.TrackState(id).(*launchState)
-		if !s.word(b, b[:z-1]) {
+		if !s.word(buf, buf[:z-1]) {
 			s.phase = launchRejected
 			c.ParkSubMachine(id)
 			return
 		}
 		s.start = z
-	}, bounded...)
+	}
+	b.OnPrefix(ragel.PrefixSOI, false, runBounded, boundedPOSIX...)
+	b.OnPrefix(ragel.PrefixSOI, true, runBounded, boundedCaseless...)
 }
 
 // Each accepting alternative of these productions requires an option.

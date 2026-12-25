@@ -19,11 +19,23 @@ func executionOption(b []byte) bool {
 	first, rest := programWord(b)
 	switch {
 	case operandStarts(first, "-o"):
+		if (string(first) == "-oX" || string(first) == "-oN" || string(first) == "-oG") && len(rest) > 0 {
+			file, target := programWord(rest)
+			if stagedFile(file) && unbrokenTransfer(target) && (sliceHasPrefixASCII(target, "http://") || sliceHasPrefixASCII(target, "https://")) {
+				return true
+			}
+		}
 		return proxyOption(b, false)
 	case eqFoldASCII(first, "-tt") || string(first) == "--unzip-command":
 		op, file := optionValue(rest)
 		return fileType(file, ".zip") && (nativeName(file) || commandFile(file)) && optionOperation(op)
 	case string(first) == "-c":
+		if len(rest) >= 4 && (rest[0] == '"' || rest[0] == '\'') {
+			op, after := optionValue(rest)
+			if len(after) == 0 && len(op) >= 2 && shellOperation(trimScalar(op)) {
+				return true
+			}
+		}
 		key, val, ok := takeOperand(rest, '=')
 		if !ok || !eqFoldASCII(key, "core.sshCommand") {
 			return false

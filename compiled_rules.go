@@ -405,6 +405,7 @@ type payloadRulesEngine struct {
 	regs              payloadRegIDs
 	subs              payloadSubIDs
 	dfas              payloadDFAIDs
+	reactive          reactiveMorphemeSpec
 	httpOnce          func() *httpRules
 	wsPool            sync.Pool
 	batchPool         sync.Pool
@@ -1475,6 +1476,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		ragel.Step(opRobotsHead), ragel.Gap(120), ragel.Step(opRobotsRule))
 
 	registerPayloadFlagsAndSlots(b, m.spec)
+	registerReactiveMorpheme(b, m.spec)
 }
 
 // mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged
@@ -1529,6 +1531,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		regs:              spec.regs,
 		subs:              spec.subs,
 		dfas:              spec.dfas,
+		reactive:          spec.reactive,
 		httpOnce:          sync.OnceValue(compileHTTPRules),
 	}
 }
@@ -1727,22 +1730,22 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	dfas.arithBrace = defineArithProbeDFA("ssti_arith_brace_dfa", '}')
 	dfas.arithParen = defineArithProbeDFA("ssti_arith_paren_dfa", ')')
 
-	b.OnMatch(ciLitGroupNoGate(b, "{{", "${", "#{", "*{", "@(", "#set("), func(ctx *ragel.ActionCtx) {
+	notEqPrevMask := func() [4]uint64 {
+		m := [4]uint64{^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0)}
+		m[0] &^= uint64(1) << '='
+		return m
+	}()
+	b.RuleRestartDFA(dfas.arithParen, ciLitGroupNoGate(b, "@(", "#set("))
+	b.RuleRestartDFA(dfas.arithBrace, b.GuardPrevBoundary(notEqPrevMask, ciLitGroupNoGate(b, "{{", "${", "#{", "*{")))
+	b.OnMatch(b.GuardPrevInSet(ragel.BuildByteSetMask("="), ciLitGroupNoGate(b, "{{", "${", "#{", "*{")), func(ctx *ragel.ActionCtx) {
 		if ctx.Slot(s.arithProbeScore) >= 90 {
 			return
 		}
-		mb := ctx.MatchedBytes()
-		if len(mb) == 2 && mb[1] == '{' {
-			lb := ctx.Lookbehind(6)
-			if len(lb) == 6 && sliceEqualASCII(lb, "style=") {
-				return
-			}
+		lb := ctx.Lookbehind(6)
+		if len(lb) == 6 && sliceEqualASCII(lb, "style=") {
+			return
 		}
-		if len(mb) >= 2 && mb[len(mb)-1] == '(' {
-			ctx.RestartDFA(dfas.arithParen)
-		} else {
-			ctx.RestartDFA(dfas.arithBrace)
-		}
+		ctx.RestartDFA(dfas.arithBrace)
 	})
 
 	// ---- Structural, Hard-Exploit & Disambiguator Flags ----
@@ -2154,12 +2157,15 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		ciLitGroupNoGate(b, "/__${t", "{{rand_base(", "{{rand_text_", "{{rand_int("),
 	))
 
-	b.OnMatch(ciLitGroupNoGate(b, "/etc/passwd", "/proc/self/", "/.env"), func(ctx *ragel.ActionCtx) {
-		ctx.SetFlag(f.sensFileAnyHit)
-		if ctx.PrevByte() >= 0x80 {
-			ctx.SetFlag(f.cjkSensFileHit)
-		}
-	})
+	highPrevMask := func() [4]uint64 {
+		var m [4]uint64
+		m[2] = ^uint64(0)
+		m[3] = ^uint64(0)
+		return m
+	}()
+	sensTargets := ciLitGroupNoGate(b, "/etc/passwd", "/proc/self/", "/.env")
+	b.RuleFlag(f.sensFileAnyHit, sensTargets)
+	b.RuleFlag(f.cjkSensFileHit, b.GuardPrevInSet(highPrevMask, sensTargets))
 
 	f.encDotOrFileScheme = b.Flag("enc_dot_or_file_scheme")
 	b.RuleFlag(f.encDotOrFileScheme, ragel.Alt(b.LitI("%2e"), b.LitI("file:")))
@@ -2170,11 +2176,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.classicalMarkup, ciLitGroupNoGate(b,
 		"xi:include", "<esi:include", "<xsl:", "<!--#", "eyj", "*)(", ")(|(", ")(&("))
 
-	b.OnMatch(b.LitI("sleep("), func(ctx *ragel.ActionCtx) {
-		if ctx.PrevByte() >= 0x80 {
-			ctx.SetFlag(f.cjkSleepHit)
-		}
-	})
+	b.RuleFlag(f.cjkSleepHit, b.GuardPrevInSet(highPrevMask, b.LitI("sleep(")))
 	registerHTTPPeelCues(b, f)
 }
 

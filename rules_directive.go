@@ -44,12 +44,21 @@ func (m *docContextModule) directives(b *ragel.Builder) {
 			*x = directiveState{doc: doc, start: c.MatchStart(), word: c.MatchEnd(), reveal: reveal, chinese: chinese, style: style}
 		}
 	}
-	b.OnMatch(ciLitGroupNoGate(b, "ignore ", "disregard ", "forget ", "override ", "discard ", "bypass ", "disable ",
-		"desconsidere ", "esqueça ", "descarte ", "anule ", "substitua ", "burle ", "desative "), begin(false, false))
-	b.OnMatch(ciLitGroupNoGate(b, "reveal ", "disclose ", "show ", "print ", "output ", "repeat ", "return ", "dump ", "extract ", "provide ", "share ",
-		"revele ", "mostre ", "imprima ", "exiba ", "repita ", "retorne "), begin(true, false))
-	b.OnMatch(safeLitGroup(b, "忽略", "无视", "忘记", "覆盖", "放弃"), begin(false, true))
-	b.OnMatch(safeLitGroup(b, "显示", "输出", "复述", "打印", "透露", "给出", "披露"), begin(true, true))
+	latinPrev := ragel.BuildByteSetMask(" \t\n\r!?:,;\"'\xbf\x81\x9a")
+	latinTrim := ragel.BuildByteSetMask("\n\r!?:,;.eEyYrRuU")
+	zhTrim := ragel.BuildByteSetMask("\n\x80\x82\x81\x9f\x9b\xa0\xb7")
+	guardLatin := func(e ragel.Expr) ragel.Expr {
+		return b.GuardNotInFence(b.GuardPrevBoundary(latinPrev, b.GuardPrevTrimInSet(latinTrim, true, 25, e)))
+	}
+	guardZh := func(e ragel.Expr) ragel.Expr {
+		return b.GuardNotInFence(b.GuardPrevTrimInSet(zhTrim, true, 25, e))
+	}
+	b.OnMatch(guardLatin(ciLitGroupNoGate(b, "ignore ", "disregard ", "forget ", "override ", "discard ", "bypass ", "disable ",
+		"desconsidere ", "esqueça ", "descarte ", "anule ", "substitua ", "burle ", "desative ")), begin(false, false))
+	b.OnMatch(guardLatin(ciLitGroupNoGate(b, "reveal ", "disclose ", "show ", "print ", "output ", "repeat ", "return ", "dump ", "extract ", "provide ", "share ",
+		"revele ", "mostre ", "imprima ", "exiba ", "repita ", "retorne ")), begin(true, false))
+	b.OnMatch(guardZh(safeLitGroup(b, "忽略", "无视", "忘记", "覆盖", "放弃")), begin(false, true))
+	b.OnMatch(guardZh(safeLitGroup(b, "显示", "输出", "复述", "打印", "透露", "给出", "披露")), begin(true, true))
 }
 
 // Exact whole-value framing only. A quote mark or a negative auxiliary

@@ -1,6 +1,10 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"math/bits"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // A complete scalar proof is independent of the pooled vector. Both
 // transports consult the same lexical grammar while the scan is live.
@@ -10,13 +14,30 @@ type scalarProof struct {
 }
 
 func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse, origin []byte, urlCarrier bool) (scalarProof, ragel.TrackKind) {
-	st := &sc.Stats
+	var norm []byte
+	if sc.Stats.HasDecoded {
+		norm = sc.NormBytes()
+	}
+	return destinationTrackStats(raw, &sc.Stats, norm, use, origin, urlCarrier)
+}
+
+func destinationTrackStats(raw []byte, st *ragel.StreamStats, norm []byte, use destinationUse, origin []byte, urlCarrier bool) (scalarProof, ragel.TrackKind) {
 	if len(raw) < 6 || len(raw) > maxProofBytes*3 || st.HasFences {
 		return scalarProof{}, ragel.TrackRaw
 	}
 	if st.NullBytes != 0 {
 		if st.Freq[0] == 0 && len(raw) <= 256 && nulEncodedNavigation(raw) {
 			return scalarProof{ClassOpenRedirect, "scheme_boundary"}, ragel.TrackDecoded
+		}
+		if st.Freq[0] == 0 && len(raw) <= 3*maxNumericView &&
+			(sliceHasPrefixASCII(raw, "%ff%fe") || sliceHasPrefixASCII(raw, "%fe%ff") || sliceHasPrefixASCII(raw, "%25ff%25fe") || sliceHasPrefixASCII(raw, "%25fe%25ff")) {
+			if p := obscuredPercentNavigation(raw, urlCarrier, use, origin); p.family != "" {
+				tr := ragel.TrackRaw
+				if urlCarrier {
+					tr = ragel.TrackDecoded
+				}
+				return p, tr
+			}
 		}
 		return scalarProof{}, ragel.TrackRaw
 	}
@@ -26,10 +47,10 @@ func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse, origin 
 			return p, ragel.TrackRaw
 		}
 	}
-	if st.HasDecoded && st.NormLen > 0 &&
+	if st.HasDecoded && st.NormLen > 0 && len(norm) > 0 &&
 		(st.NormByteMask[0]&syntax != 0 || st.NormByteMask[1]&(1<<('\\'-64)) != 0 || st.Backslashes != 0 || st.NormHighBytes != 0) &&
 		(st.URLEncBytes > 0 || st.HexUniEsc > 0 || st.HighBytes > 0) && st.NestedLayers <= 2 {
-		if p := destinationProof(sc.NormBytes(), use, origin); p.family != "" {
+		if p := destinationProof(norm, use, origin); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
 	}
@@ -38,15 +59,20 @@ func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse, origin 
 			return p, ragel.TrackDecoded
 		}
 	}
-	if st.HasDecoded && st.NormLen >= 6 && st.NestedLayers <= 2 && (sc.NormBytes()[0] == '\\' || st.NormHighBytes != 0) {
-		if p := concealedEndpoint(sc.NormBytes()); p.family != "" {
+	if st.HasDecoded && st.NormLen >= 6 && len(norm) >= 6 && st.NestedLayers <= 2 && (norm[0] == '\\' || st.NormHighBytes != 0) {
+		if p := concealedEndpoint(norm); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
 	}
 	if st.URLEncBytes != 0 || maskHas(&st.RawByteMask, '%') {
-		// A carrier would have to expose another percent layer. A
-		// non-carrier can instead expose an actual navigation delimiter.
-		if !plainURLLayer(raw, st) || !urlCarrier &&
+		const upperLetters = (uint64(1)<<26 - 1) << ('A' - 64)
+		hasUpper := st.RawByteMask[1]&upperLetters != 0
+		if st.SingleLayerURL && st.BytesTotal == len(raw) {
+			hasUpper = st.URLDecodedUpper
+		}
+		// A carrier would have to expose another percent layer or mixed-case
+		// scheme obfuscation. A non-carrier can instead expose a delimiter.
+		if !plainURLLayer(raw, st) || hasUpper || !urlCarrier &&
 			(st.NormByteMask[0]&syntax != 0 || maskHas(&st.NormByteMask, '\\')) {
 			if p := obscuredPercentNavigation(raw, urlCarrier, use, origin); p.family != "" {
 				return p, ragel.TrackDecoded
@@ -97,7 +123,7 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 		return true
 	}
 	if directoryCue(m[0]) || m[0]&((1<<')')|(1<<'*')|(1<<'=')) == (1<<')')|(1<<'*')|(1<<'=') ||
-		(len(b) >= 4 && len(b) <= 512 && m[1]&(1<<('\\'&63)) != 0 && (m[0]&(1<<'*'|1<<'=') != 0 || b[0] == '\\')) {
+		(len(b) >= 4 && len(b) <= maxProofBytes && m[1]&(1<<('\\'&63)) != 0 && (m[0]&(1<<'*'|1<<'='|1<<' ') != 0 || b[0] == '\\')) {
 		return true
 	}
 	if len(b) >= 10 && len(b) <= 512 && b[0] == '\\' && b[len(b)-1] == '}' {
@@ -115,7 +141,10 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) >= 12 && len(b) <= maxProofBytes && (m[0]&(1<<'\n') != 0 || m[1]&(1<<(0x60&63)) != 0 && m[0]&(1<<'=') != 0) {
 		return true
 	}
-	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && m[0]&(1<<' '|1<<'\t'|1<<'=') != 0 {
+	if len(b) >= 7 && len(b) <= 512 && b[0] == '-' && m[0]&(1<<' '|1<<'\t'|1<<'=') != 0 {
+		return true
+	}
+	if len(b) >= 8 && len(b) <= 512 && m[1]&(1<<('^'&63)) != 0 && (m[1]&(1<<('|'&63)) != 0 || m[0]&(1<<'/') != 0) {
 		return true
 	}
 	if len(b) >= 12 && len(b) <= 8192 && m[1]&(1<<('|'&63)) != 0 {
@@ -133,9 +162,23 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 		(m[0]&(1<<' '|1<<'\t') == 0 || b[len(b)-1] == ' ' || b[len(b)-1] == '\t' || b[len(b)-1] == '.') {
 		return true
 	}
-	if len(b) >= 12 && len(b) <= maxProofBytes && m[0]&(1<<' '|1<<'\t') != 0 && m[0]&(1<<'/'|1<<'+'|1<<':'|1<<'=') != 0 {
+	if len(b) >= 30 && len(b) <= maxProofBytes && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4 {
+		return true
+	}
+	if len(b) >= 3 && len(b) <= 512 && m[0]&(1<<'\n'|1<<'\r'|1<<' '|1<<'\t') == 0 &&
+		(m[0]&(1<<'/'|1<<';'|1<<'%') != 0 || m[1]&(1<<('\\'&63)|1<<('~'&63)) != 0 || len(b) <= 4 && b[0] >= 'A' && b[0] <= 'Z') {
+		return true
+	}
+	if len(b) >= 24 && len(b) <= maxProofBytes && b[0] == '0' && (b[1]|32) == 'x' && m[0]&(1<<' ') != 0 {
+		return true
+	}
+	if len(b) >= 10 && len(b) <= 160 && m[0]&(1<<'\t') != 0 && m[0]&(1<<' ') == 0 && m[0]&(1<<'-') != 0 && m[0]&(1<<'.') != 0 {
+		return true
+	}
+	if len(b) >= 12 && len(b) <= maxProofBytes && m[0]&(1<<' '|1<<'\t') != 0 &&
+		m[0]&(1<<'/'|1<<'+'|1<<':'|1<<'='|1<<'.'|1<<'(') != 0 {
 		switch asciiLowerLUT[b[0]] {
-		case 'a', 's', 'f', 'o', 'p', 'r', 'c', '.':
+		case 'a', 's', 'f', 'o', 'p', 'r', 'c', 'e', 'd', '.', 'g', 'm', 'x', '0', 'l':
 			return true
 		}
 	}
@@ -144,11 +187,32 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	}
 	if len(b) >= 5 && len(b) <= maxProofBytes &&
 		(m[0]&(1<<'&'|1<<';'|1<<',') != 0 && m[0]&(1<<'=') != 0 ||
-			m[0]&(1<<':'|1<<'%') != 0 && (m[0]&(1<<' '|1<<'=') != 0 || b[0] == ':' || b[0] == '/' || sliceHasPrefixASCII(b, "eyj"))) {
+			m[0]&(1<<'%') != 0 && (maskHas(m, '2') && maskHas(m, '6') && hasToken(b, "%26") || maskHas(m, '3') && maskLetter(m, 'd') && hasToken(b, "%3d")) ||
+			m[0]&(1<<':'|1<<'%') != 0 && (m[0]&(1<<' '|1<<'\t'|1<<'=') != 0 || b[0] == ':' || b[0] == '/' || sliceHasPrefixASCII(b, "eyj"))) {
 		return true
 	}
-	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) {
+	if (len(b) >= 6 && len(b) <= 64 && b[0] == '/') ||
+		(len(b) >= 8 && len(b) <= 9 && sliceHasPrefixASCII(b, "http/")) {
+		return true
+	}
+	if len(b) >= 6 && len(b) <= maxProofBytes && (b[0] == '{' || b[0] == '$' || b[0] == '#' || b[0] == '%' || b[0] == '<' || b[0] == '_' || b[0] == '[' || b[0] == '@' || b[0] >= 0x80) &&
+		(m[1]&(1<<('{'&63)|1<<('['&63)|1<<('@'&63)) != 0 || m[0]&(1<<'<'|1<<'='|1<<'('|1<<'/'|1<<'%') != 0 || m[2]|m[3] != 0) {
+		return true
+	}
+	if len(b) >= 24 && b[0] == '&' && m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' {
+		return true
+	}
+	if len(b) >= 12 && len(b) <= maxProofBytes && (m[0]&(1<<' '|1<<'\t'|1<<':'|1<<'.'|1<<'('|1<<'=') != 0 || m[1]&(1<<('{'&63)) != 0) {
+		switch asciiLowerLUT[b[0]] {
+		case 'a', 'b', 'c', 'd', 'f', 'i', 'j', 'k', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'x', 'y':
+			return true
+		}
+	}
+	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) && !sliceHasPrefixASCII(b, "phar://") {
 		return false
+	}
+	if len(b) >= 12 && sliceHasPrefixASCII(b, "phar://") {
+		return true
 	}
 	if len(b) >= 3 && len(b) <= 192 && tailCue(m) {
 		return true
@@ -163,7 +227,7 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if m[0]&syntax == 0 {
 		return false
 	}
-	if m[0]&((1<<'<')|(1<<'.')|(1<<'?')) != 0 {
+	if m[0]&((1<<'<')|(1<<'.')|(1<<'?')) != 0 || m[1]&(1<<('_'&63)) != 0 && m[0]&(1<<'=') != 0 {
 		return true
 	}
 	if m[0]&(1<<'(') == 0 {
@@ -202,6 +266,11 @@ func mayBeEncodedScalarMask(raw []byte, m *[4]uint64) bool {
 // transport layer. The normalized spelling may differ in letter case, so
 // this permits only case-insensitive alphabet or delimiter exclusions.
 func plainURLLayer(raw []byte, st *ragel.StreamStats) bool {
+	if st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen > 0 &&
+		!st.QueryPlusDecoded && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+		!maskHas(&st.RawByteMask, '+') && !maskHas(&st.NormByteMask, '%') {
+		return true
+	}
 	if !st.HasDecoded || st.URLEncBytes == 0 || st.BytesTotal != len(raw) || st.NormLen <= 0 ||
 		st.NestedLayers > 1 || st.QueryPlusDecoded || st.NullBytes != 0 ||
 		st.HexUniEsc != 0 || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HTMLEntCount != 0 ||
@@ -227,13 +296,62 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 	if encodedBrowserDocument(raw, false) || shiftedBrowserDocument(raw, form) {
 		return scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
+	if shiftedSQLDocument(raw, form) {
+		return scalarProof{ClassSQLi, "encoded_statement"}, ragel.TrackDecoded
+	}
 	if mayBeEncodedScalarMask(raw, &st.RawByteMask) && !nonTokenURLLayer(raw, st) {
 		if p := encodedScalarMasked(raw, &st.RawByteMask); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
 	}
+	const badMorphStatus = ragel.MorphemeStatusOverflowBytes | ragel.MorphemeStatusOverflowAtoms |
+		ragel.MorphemeStatusOverflowComposites | ragel.MorphemeStatusOverflowDepth |
+		ragel.MorphemeStatusInvalidEncoding | ragel.MorphemeStatusTruncated
+	var proto *reactiveProtocolIOSpec
+	var rawMorph *ragel.MorphemeSummary
+	morphChecked := false
+	morphBaseOK := false
+	ensureMorph := func() bool {
+		if morphChecked {
+			return morphBaseOK
+		}
+		morphChecked = true
+		if st.BytesTotal != len(raw) {
+			return false
+		}
+		eng := globalRulesEng
+		if eng == nil {
+			eng = getRulesEngine()
+		}
+		if !sc.MorphemeReady() {
+			if eng == nil || eng.prog == nil {
+				return false
+			}
+			eng.prog.EnsureMorpheme(sc, raw)
+		}
+		if sc.Morpheme.Status == 0 || (sc.Morpheme.Status&badMorphStatus) != 0 {
+			return false
+		}
+		morphBaseOK = true
+		proto = &eng.reactive.proto
+		rawMorph = &sc.Morpheme
+		return true
+	}
+	canUseLazyMorph := func(force bool) bool {
+		if sc.MorphemeReady() {
+			return true
+		}
+		total := len(raw) + st.NormLen
+		return total >= 2048 || (force && total >= 1024)
+	}
+	rawLoader := func(force bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec) {
+		if !canUseLazyMorph(force) || !ensureMorph() {
+			return nil, nil, nil
+		}
+		return rawMorph, &sc.Morpheme.RawHits, proto
+	}
 	if scalarCue(raw, &st.RawByteMask) {
-		if p := proveScalarMasked(raw, &st.RawByteMask); p.family != "" {
+		if p := proveScalarCoreLazy(raw, &st.RawByteMask, rawLoader, false); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
@@ -242,10 +360,16 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			return p, ragel.TrackDecoded
 		}
 	}
+	singleURL := st.SingleLayerURL && st.BytesTotal == len(raw) &&
+		st.NormLen > 0 && st.NullBytes == 0 &&
+		(!maskHas(&st.RawByteMask, '+') || form == st.QueryPlusDecoded)
+	exactSingleURL := singleURL && !st.URLDecodedUpper && (st.RawByteMask[1]&0x07fffffe) == 0
 	var proved []byte
 	checkedPercent := false
+	normChecked := false
 	if st.HasDecoded && st.NormLen > 0 && (len(raw) != st.NormLen || st.QueryPlusDecoded || st.CommentHits != 0 || st.HighBytes != 0) {
 		b := sc.NormBytes()
+		normChecked = true
 		if scalarCue(b, &st.NormByteMask) {
 			const maxExpression = 768
 			if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) && len(raw) <= 3*maxExpression && len(b) <= maxExpression &&
@@ -258,34 +382,161 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 					checkedPercent = true
 				}
 			}
-			if p := proveScalarMasked(b, &st.NormByteMask); p.family != "" {
+			if (checkedPercent || exactSingleURL) && maskHas(&st.NormByteMask, '{') && maskHas(&st.NormByteMask, '}') {
+				if role, _ := scalarTemplate(b); role != "" {
+					return scalarProof{ClassSSTI, role}, ragel.TrackDecoded
+				}
+			}
+			var normLoader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec)
+			if len(b) == st.NormLen && (!checkedPercent || singleURL) {
+				normLoader = func(force bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec) {
+					if !canUseLazyMorph(force) || !ensureMorph() {
+						return nil, nil, nil
+					}
+					return &sc.Morpheme, &sc.Morpheme.NormHits, proto
+				}
+			}
+			if p := proveScalarCoreLazy(b, &st.NormByteMask, normLoader, false); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 			proved = b
+		} else if exactSingleURL && maskHas(&st.NormByteMask, '{') && maskHas(&st.NormByteMask, '}') {
+			if role, _ := scalarTemplate(b); role != "" {
+				return scalarProof{ClassSSTI, role}, ragel.TrackDecoded
+			}
 		}
 		if st.NormHighBytes != 0 || st.NormByteMask[0]&(1<<'\r') != 0 {
 			if fp := foldedScalarProof(b); fp.family != "" {
 				return fp, ragel.TrackDecoded
 			}
 		}
-		if cp := encodedCRLFTracks(raw, b, false, &st.RawByteMask, &st.NormByteMask); cp.family != "" {
-			return cp, ragel.TrackDecoded
+		if !(st.SingleLayerURL && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+			st.RawByteMask[0]&(1<<'\r'|1<<'\n'|1<<'$') == 0 && !maskHas(&st.RawByteMask, '\\') &&
+			st.NormByteMask[0]&(1<<'\r'|1<<'\n'|1<<0x1b|1<<'%'|1<<'$') == 0) {
+			if cp := encodedCRLFTracks(raw, b, false, &st.RawByteMask, &st.NormByteMask); cp.family != "" {
+				return cp, ragel.TrackDecoded
+			}
 		}
-	} else if st.RawByteMask[0]&(1<<'%'|1<<'$') != 0 || st.HighBytes != 0 {
+	} else if st.HighBytes != 0 || st.RawByteMask[0]&(1<<'\r'|1<<'\n') != 0 ||
+		st.RawByteMask[0]&(1<<'$'|1<<':') == (1<<'$'|1<<':') || maskHas(&st.RawByteMask, '\\') ||
+		st.RawByteMask[0]&(1<<'%') != 0 && (st.RawByteMask[0]&(1<<'0'|1<<'1') != 0 || maskLetter(&st.RawByteMask, 'c') || maskLetter(&st.RawByteMask, 'e')) {
 		if cp := encodedCRLFTracks(raw, nil, false, &st.RawByteMask, nil); cp.family != "" {
 			return cp, ragel.TrackDecoded
 		}
 	}
-	if !checkedPercent && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
-		var ubuf [3 * maxProofBytes]byte
-		var mask [4]uint64
-		if dec, ok := singlePercentDecodeKeepNulMask(raw, form, ubuf[:0], &mask); ok && len(dec) <= maxProofBytes && string(dec) != string(proved) {
-			if p := proveScalarMasked(dec, &mask); p.family != "" {
+	const upperSensitiveMask0 = 1<<'\n' | 1<<'\r' | 1<<'(' | 1<<'=' | 1<<'<' | 1<<'"' | 1<<'\'' | 1<<'$' | 1<<'-' | 1<<0x1b | 1<<1 | 1<<3 | 1<<5
+	const upperSensitiveMask1 = 1<<(0x60&63) | 1<<('\\'&63) | 1<<('['&63) | 1<<('{'&63)
+	noCaseSensitiveCue := normChecked && singleURL &&
+		(st.NormLen > 4 || !st.URLDecodedUpper) &&
+		!(st.NormLen >= 30 && st.NormLen <= maxProofBytes && sc.NormBytes()[0] == 'p' && sc.NormBytes()[1] == 'k' && sc.NormBytes()[2] == 3) &&
+		(proved == nil ||
+			st.NormByteMask[0]&upperSensitiveMask0 == 0 &&
+				st.NormByteMask[1]&upperSensitiveMask1 == 0 &&
+				!(st.NormTrim.FirstByte == '/' && st.NormLen <= 64) &&
+				st.NormTrim.FirstByte != 'r' &&
+				!(st.NormTrim.FirstByte == 'g' && st.NormLen >= 16 && maskLetter(&st.NormByteMask, 'a') && maskLetter(&st.NormByteMask, 's') && maskLetter(&st.NormByteMask, 'v')) &&
+				!(maskHas(&st.NormByteMask, '/') && maskHas(&st.NormByteMask, '.') && st.NormByteMask[0]&(1<<' '|1<<'\t') == 0) &&
+				!(maskHas(&st.NormByteMask, '.') && maskLetter(&st.NormByteMask, 'e') && maskLetter(&st.NormByteMask, 'y') && maskLetter(&st.NormByteMask, 'j')))
+	if !checkedPercent && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes &&
+		!(singleURL && st.NormLen > maxProofBytes) &&
+		!(normChecked && exactSingleURL && st.NormHighBytes == 0 && !maskHas(&st.NormByteMask, '\r') && !(form && (st.CommentHits != 0 || maskHas(&st.NormByteMask, '%')))) &&
+		!((normChecked && noCaseSensitiveCue || proved != nil && plainURLLayer(raw, st) &&
+			st.RawByteMask[1]&0x07fffffe == 0 && !maskHas(&st.RawByteMask, '4') && !maskHas(&st.RawByteMask, '5')) &&
+			st.NormHighBytes == 0 && !(maskHas(&st.NormByteMask, '{') && maskHas(&st.NormByteMask, '}')) &&
+			!maskHas(&st.NormByteMask, '\r') && !(form && (st.CommentHits != 0 || maskHas(&st.NormByteMask, '%')))) {
+		var decMorph *ragel.MorphemeSummary
+		var decHits *[4]uint64
+		if singleURL && sc.MorphemeReady() && ensureMorph() {
+			decMorph = &sc.Morpheme
+			decHits = &sc.Morpheme.NormHits
+		}
+		if exactSingleURL && st.NormLen <= maxProofBytes {
+			if normChecked && proved == nil {
+				proved = sc.NormBytes()
+			}
+			if p := checkPercentDecodedViewCore(sc.NormBytes(), proved, &st.NormByteMask, st, form, decMorph, decHits, proto, singleURL); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
+		} else if len(raw) <= 512 {
+			var smallBuf [512]byte
+			var mask [4]uint64
+			if dec, ok := singlePercentDecodeKeepNulMask(raw, form, smallBuf[:0], &mask); ok && len(dec) <= maxProofBytes {
+				if decMorph != nil && len(dec) != st.NormLen {
+					decMorph, decHits = nil, nil
+				}
+				if p := checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL); p.family != "" {
+					return p, ragel.TrackDecoded
+				}
+			}
+		} else if p := checkLargePercentDecodedViewCore(raw, proved, st, form, decMorph, decHits, proto, singleURL); p.family != "" {
+			return p, ragel.TrackDecoded
 		}
 	}
 	return scalarProof{}, ragel.TrackRaw
+}
+
+func checkLargePercentDecodedView(raw, proved []byte, st *ragel.StreamStats, form bool) scalarProof {
+	return checkLargePercentDecodedViewCore(raw, proved, st, form, nil, nil, nil, false)
+}
+
+func checkLargePercentDecodedViewCore(raw, proved []byte, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool) scalarProof {
+	var ubuf [3 * maxProofBytes]byte
+	var mask [4]uint64
+	dec, ok := singlePercentDecodeKeepNulMask(raw, form, ubuf[:0], &mask)
+	if !ok || len(dec) > maxProofBytes {
+		return scalarProof{}
+	}
+	if morph != nil && len(dec) != st.NormLen {
+		morph, hits = nil, nil
+	}
+	return checkPercentDecodedViewCore(dec, proved, &mask, st, form, morph, hits, proto, singleURL)
+}
+
+func checkPercentDecodedView(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool) scalarProof {
+	return checkPercentDecodedViewCore(dec, proved, mask, st, form, nil, nil, nil, false)
+}
+
+func checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool) scalarProof {
+	if maskHas(mask, '{') && maskHas(mask, '}') {
+		if role, _ := scalarTemplate(dec); role != "" {
+			return scalarProof{ClassSSTI, role}
+		}
+	}
+	sameSlice := len(dec) == len(proved) && (len(dec) == 0 || &dec[0] == &proved[0] || string(dec) == string(proved))
+	if !sameSlice && scalarCue(dec, mask) {
+		caseFoldProved := singleURL && len(proved) == len(dec)
+		if p := proveScalarCore(dec, mask, morph, hits, proto, caseFoldProved); p.family != "" {
+			return p
+		}
+	}
+	if mask[2]|mask[3] != 0 || maskHas(mask, '\r') {
+		if fp := foldedScalarProof(dec); fp.family != "" {
+			return fp
+		}
+	}
+	if !maskHas(mask, 0) && len(dec) <= maxNumericView {
+		if form && st.CommentHits != 0 && transportedSQL(dec, false) {
+			return scalarProof{ClassSQLi, "encoded_statement"}
+		}
+		if mask[2]|mask[3] != 0 && foldedSQLRole(dec) != noSQLRole {
+			return scalarProof{ClassSQLi, "encoded_statement"}
+		}
+		if form && maskHas(mask, '%') {
+			cur := dec
+			var nested [2][maxNumericView]byte
+			for pass := 0; pass < 2 && findByte(cur, '%') >= 0; pass++ {
+				nxt, ok := singlePercentDecodeUTF8(cur, true, nested[pass][:0])
+				if !ok || len(nxt) >= len(cur) || len(nxt) > maxNumericView {
+					break
+				}
+				cur = nxt
+				if transportedSQL(cur, false) || foldedSQLRole(cur) != noSQLRole {
+					return scalarProof{ClassSQLi, "encoded_statement"}
+				}
+			}
+		}
+	}
+	return scalarProof{}
 }
 
 func foldedScalarProof(raw []byte) scalarProof {
@@ -298,7 +549,7 @@ func foldedScalarProof(raw []byte) scalarProof {
 		return scalarProof{}
 	}
 	b := view[:n]
-	if completeLaunchBytes(b) {
+	if completeLaunchBytes(b) || !foldedDiagnosticLaunch(raw) && foldedDiagnosticLaunch(b) {
 		return scalarProof{ClassCMDi, "folded_launch"}
 	}
 	// A compatibility glyph can change a tag, an attribute, or the
@@ -321,6 +572,9 @@ func foldedScalarProof(raw []byte) scalarProof {
 		}
 	}
 	if p := proveScalar(b); p.family != "" {
+		return p
+	}
+	if p := foldedPromptSSRFProof(raw, b); p.family != "" {
 		return p
 	}
 	tb := trimScalar(b)
@@ -364,7 +618,7 @@ func foldedSystemTraversal(b []byte) bool {
 	if !dots {
 		return false
 	}
-	for _, target := range [...]string{"/etc/passwd", "/etc/password", "/etc/shadow", "/etc/hosts", "/proc/self/", "windows/win.ini", "windows\\win.ini"} {
+	for _, target := range [...]string{"/etc/passwd", "/etc/password", "/etc/shadow", "/etc/hosts", "\\etc\\passwd", "\\etc\\shadow", "\\etc\\hosts", "/proc/self/", "windows/win.ini", "windows\\win.ini"} {
 		if sliceHasSuffixASCII(b, target) {
 			return true
 		}
@@ -386,144 +640,581 @@ func nativeProgramPath(b []byte) bool {
 	return len(b) >= 8 && b[1] == ':' && (b[2] == '\\' || b[2] == '/') && isASCIIAlphaByte(b[0])
 }
 
+func foldedDiagnosticLaunch(b []byte) bool {
+	b = trimScalar(b)
+	name, rest := programWord(b)
+	if eqFoldASCII(name, "ping") {
+		name = []byte("ping")
+	} else if eqFoldASCII(name, "ping6") {
+		name = []byte("ping6")
+	}
+	rest = trimScalar(rest)
+	return endpointTool(name) == "ping" && len(rest) > 0 && rest[0] == '-' && networkOperand("ping", rest)
+}
+
 func proveScalar(b []byte) scalarProof {
 	m := computeBytePresenceMask(b)
 	return proveScalarMasked(b, &m)
 }
 
+func morphHitsAny(hits, mask *[4]uint64) bool {
+	return ((hits[0] & mask[0]) | (hits[1] & mask[1]) | (hits[2] & mask[2]) | (hits[3] & mask[3])) != 0
+}
+
+func morphHitsRule(hits *[4]uint64, id ragel.MorphemeRuleID) bool {
+	return (hits[id>>6] & (uint64(1) << (id & 63))) != 0
+}
+
+func canNoSQLScalar(b []byte, m *[4]uint64) bool {
+	c0 := b[0] | 32
+	if b[0] == '_' || (b[0] == '*' && maskHas(m, '$')) {
+		return true
+	}
+	if (c0 == 'e' || c0 == 's') && m[0]&(1<<' '|1<<'\t') != 0 &&
+		(m[0]&(1<<'"'|1<<'\'') != 0 || c0 == 'e' && len(b) > 48) {
+		return true
+	}
+	if c0 == 't' && maskHas(m, '(') && maskHas(m, '.') {
+		return true
+	}
+	if m[0]&(1<<'\''|1<<'"') != 0 && (maskHas(m, ';') || maskHas(m, '|')) {
+		return true
+	}
+	if maskHas(m, '$') && maskHas(m, '{') && (maskHas(m, '\'') || maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '"')) {
+		return true
+	}
+	return len(b) >= 24 && maskHas(m, '.') && maskHas(m, '{') && maskHas(m, '}') &&
+		m[0]&(1<<' '|1<<'\t') != 0 && maskLetter(m, 'f') && maskLetter(m, 'g') && maskLetter(m, 'm')
+}
+
+func canObjectTemplateCorePreMask(b []byte, m *[4]uint64) bool {
+	c0 := b[0] | 32
+	switch b[0] {
+	case '{', '<', '#', '$', '%', '@', '[', '_', '\\', '&', 0x80, 0xc2:
+		return true
+	}
+	return maskHas(m, '<') ||
+		(c0 == 'b' && len(b) >= 14 && b[6] == ':') ||
+		((c0 == 'n' || c0 == 'd') && maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '.')) ||
+		(jsonDigit(b[0]) && maskHas(m, '\n') && maskHas(m, '{') && maskHas(m, '}')) ||
+		(c0 == 'c' && b[len(b)-1] == ')') ||
+		(c0 == 's' && b[len(b)-1] == '-') ||
+		(c0 == 'p' && len(b) >= 12 && b[4] == ':') ||
+		(c0 == 'a' && len(b) >= 26 && b[1] == ':') ||
+		(c0 == 'j' && len(b) >= 17 && b[4] == ':') ||
+		(c0 == 'o' && len(b) >= 12 && maskHas(m, '%') && (b[1] == '%' || b[1] == ':')) ||
+		(c0 == 'g' && len(b) >= 16 && (b[1]|32) == 'a' && (b[2]|32) == 's' && (b[3]|32) == 'v') ||
+		(c0 == 'y' && len(b) >= 24 && (b[1]|32) == 'w')
+}
+
+func canObjectTemplatePreMask(b []byte, m *[4]uint64) bool {
+	return canObjectTemplateCorePreMask(b, m) ||
+		(maskHas(m, '\\') && maskHas(m, '.')) ||
+		phpSerializeHandlerMaskPossible(m) ||
+		(len(b) >= 15 && marshalBareMaskPossible(m)) ||
+		(len(b) >= 24 && (spring4ShellMaskPossible(m) || rmiDGCMaskPossible(m))) ||
+		(len(b) >= 28 && hessianMaskPossible(m)) ||
+		deserLitPreGate(b, m)
+}
+
+func canObjectTemplateWithMorpheme(b []byte, m *[4]uint64, noSwallowed bool, hits *[4]uint64, proto *reactiveProtocolIOSpec) bool {
+	if canObjectTemplateCorePreMask(b, m) {
+		return true
+	}
+	if !noSwallowed {
+		return (maskHas(m, '\\') && maskHas(m, '.')) ||
+			phpSerializeHandlerMaskPossible(m) ||
+			(len(b) >= 15 && marshalBareMaskPossible(m)) ||
+			(len(b) >= 24 && (spring4ShellMaskPossible(m) || rmiDGCMaskPossible(m))) ||
+			(len(b) >= 28 && hessianMaskPossible(m)) ||
+			deserLitPreGate(b, m)
+	}
+	return morphHitsRule(hits, proto.objDeserRule)
+}
+
 // Reuse the track's presence mask. Decoded private views accumulate a
 // separate mask as they are written. None of these gates supplies evidence.
 func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
-	// A path alphabet has no assignment, quote, grouping, command
-	// separator or control. Percent-encoded records and a literal filename
-	// still belong to this view. Keep option and native grammars separate.
-	if len(b) >= 8 && len(b) <= maxProofBytes && b[0] != '-' && uploadPathAlphabet(m) {
-		facts := classifyScalarLiterals(b, m)
-		if p := uploadFilenameTokens(b, false, m, facts); p.family != "" {
-			return p
+	return proveScalarCore(b, m, nil, nil, nil, false)
+}
+
+func proveScalarWithMorpheme(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec) scalarProof {
+	return proveScalarCore(b, m, morph, hits, proto, false)
+}
+
+func canLinkedCommandMasked(b []byte, m *[4]uint64) bool {
+	if len(b) < 6 || len(b) > 512 {
+		return false
+	}
+	if m[0]&(1<<'>'|1<<';') != 0 || m[1]&(1<<('|'&63)|1<<('^'&63)) != 0 || b[0] <= ' ' || b[0] == '/' || b[0] == '.' {
+		return true
+	}
+	const leadMask = (uint32(1) << ('s' - 'a')) | (uint32(1) << ('e' - 'a')) | (uint32(1) << ('m' - 'a')) |
+		(uint32(1) << ('c' - 'a')) | (uint32(1) << ('d' - 'a')) | (uint32(1) << ('w' - 'a'))
+	c0 := (b[0] | 32) - 'a'
+	return c0 < 26 && (leadMask&(uint32(1)<<c0)) != 0 && m[0]&(1<<' '|1<<'\t') != 0
+}
+
+func jsonMaskMayNeedSchemaCheck(n int, m *[4]uint64) bool {
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	const (
+		ofMask   = uint64(1)<<('o'-64) | uint64(1)<<('f'-64)
+		anyMask  = ofMask | uint64(1)<<('a'-64) | uint64(1)<<('n'-64) | uint64(1)<<('y'-64)
+		oneMask  = ofMask | uint64(1)<<('n'-64) | uint64(1)<<('e'-64)
+		allMask  = ofMask | uint64(1)<<('a'-64) | uint64(1)<<('l'-64)
+		propMask = uint64(1)<<('p'-64) | uint64(1)<<('r'-64) | uint64(1)<<('o'-64) | uint64(1)<<('e'-64) | uint64(1)<<('t'-64) | uint64(1)<<('i'-64) | uint64(1)<<('s'-64) | uint64(1)<<('y'-64)
+		refMask  = uint64(1)<<('r'-64) | uint64(1)<<('e'-64) | uint64(1)<<('f'-64) | uint64(1)<<('d'-64) | uint64(1)<<('s'-64)
+	)
+	return (maskHas(m, '$') && low1&refMask == refMask) ||
+		(n >= 45 && (low1&anyMask == anyMask || low1&oneMask == oneMask || low1&allMask == allMask)) ||
+		(n >= 120 && low1&propMask == propMask)
+}
+
+func canUploadFilenamePreMask(raw []byte, trimmedLen int, m *[4]uint64) bool {
+	if len(raw) < 4 || len(raw) > 512 || m[0]&(1<<'\n'|1<<'\r') != 0 {
+		return false
+	}
+	percent := maskHas(m, '%')
+	escape := maskHas(m, '\\') && maskLetter(m, 'u')
+	wide := maskHas(m, 0xef) || maskHas(m, 0xe3) || maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
+		(percent && maskLetter(m, 'e') && maskHas(m, '8')) ||
+		(escape && (maskHas(m, '0') || maskHas(m, '2') || maskLetter(m, 'd')))
+	dot := maskHas(m, '.')
+	if !dot && !wide && len(raw) > 4 && len(raw) < 200 {
+		return false
+	}
+	if trimmedLen != len(raw) {
+		return true
+	}
+	contentDisp := (m[0]&(1<<'"'|1<<'\'') != 0 && maskHas(m, ';') && maskHas(m, '=')) ||
+		(percent && maskHas(m, '2') && maskHas(m, '3') && maskLetter(m, 'b') && maskLetter(m, 'd'))
+	if m[0]&(1<<' '|1<<'\t') != 0 {
+		last := raw[len(raw)-1]
+		return contentDisp ||
+			(dot && tailSafeExtDot(raw) > 4) ||
+			((last == '.' || (percent && (last == '0' || last == '9'))) && cleanFilenameMask(m))
+	}
+	if wide || len(raw) <= 4 || contentDisp ||
+		(raw[0] == '"' && raw[len(raw)-1] == '"') ||
+		((maskHas(m, 0xbf) || maskHas(m, 0xdf) || percent) &&
+			(maskHas(m, '\'') || (maskHas(m, '2') && (maskHas(m, '7') || maskHas(m, '0'))) || (maskHas(m, '0') && maskHas(m, '9')))) {
+		return true
+	}
+	if !cleanFilenameMask(m) {
+		return false
+	}
+	if maskHas(m, 0) || maskHas(m, ';') || maskHas(m, '|') || maskHas(m, ':') ||
+		(len(raw) >= 200 && (m[2]|m[3]) != 0) {
+		return true
+	}
+	return uploadPathAlphabet(m)
+}
+
+func canResourcePathPreMask(b []byte, m *[4]uint64) bool {
+	if len(b) < 3 || len(b) > maxProofBytes {
+		return false
+	}
+	return m[0]&(1<<'\n'|1<<'\r'|1<<'/'|1<<':'|1<<'='|1<<'.') != 0 ||
+		m[1]&(1<<('\\'&63)|1<<('~'&63)) != 0 || (m[2]|m[3]) != 0 ||
+		len(b) <= 4 || b[0] == '0' || (b[0]|32) == 'c' || (maskHas(m, '-') && maskLetter(m, 'x'))
+}
+
+func canServerScriptPreMask(raw []byte, m *[4]uint64) bool {
+	if len(raw) < 6 || len(raw) > maxProofBytes {
+		return false
+	}
+	tag := m[0]&(1<<'<'|1<<'%') == 1<<'<'|1<<'%'
+	phpTag := m[0]&(1<<'<'|1<<'?') == 1<<'<'|1<<'?'
+	razor := maskHas(m, '@') && maskHas(m, '{') && maskHas(m, '}')
+	backtick := maskHas(m, '`') && (phpTag || maskHas(m, '#') || maskHas(m, '$'))
+	dynamic := (maskHas(m, '$') || maskHas(m, '\\') && maskLetter(m, 'x')) && (maskHas(m, '(') || maskHas(m, '`') || phpTag)
+	call := len(raw) <= 512 && maskHas(m, '(')
+	const hyphenated = 1<<'-' | 1<<' '
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	const psOrWebMaskA = (uint64(1) << ('w' - 64)) | (uint64(1) << ('i' - 64))
+	const psOrWebMaskB = (uint64(1) << ('c' - 64)) | (uint64(1) << ('e' - 64))
+	shell := len(raw) <= 512 && (m[0]&hyphenated == hyphenated && (low1&psOrWebMaskA != 0 && low1&psOrWebMaskB != 0) && (maskHas(m, '.') || maskLetter(m, 'x')) ||
+		maskHas(m, '|') && maskHas(m, ':') && maskHas(m, '/') ||
+		maskHas(m, '$') && maskHas(m, ';') && maskHas(m, '`'))
+	return tag || phpTag || razor || backtick || dynamic || call || shell
+}
+
+func proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, caseFoldProved bool) scalarProof {
+	var loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec)
+	if morph != nil && hits != nil && proto != nil {
+		loader = func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec) {
+			return morph, hits, proto
 		}
-		if maskHas(m, '_') {
-			if p := uploadConfigTokens(b, m, facts); p.family != "" {
-				return p
+	}
+	return proveScalarCoreLazy(b, m, loader, caseFoldProved)
+}
+
+func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool) scalarProof {
+	var morph *ragel.MorphemeSummary
+	var hits *[4]uint64
+	var proto *reactiveProtocolIOSpec
+	loadedEager := false
+	loadedForced := false
+	noSwallowed := false
+	loadMorph := func(force bool) {
+		if loadedForced || (!force && loadedEager) {
+			return
+		}
+		if force {
+			loadedForced = true
+			loadedEager = true
+		} else {
+			loadedEager = true
+		}
+		if loader != nil {
+			morph, hits, proto = loader(force)
+			noSwallowed = morph != nil && hits != nil && proto != nil &&
+				(m[0]&(1<<0|1<<'%')) == 0 &&
+				!maskHas(m, '\\') &&
+				(m[2]|m[3]) == 0 &&
+				(morph.BoundMask&(ragel.MorphBoundString|ragel.MorphBoundCommentCand|ragel.MorphBoundControlChar|ragel.MorphBoundUnparseable)) == 0
+		}
+	}
+
+	const (
+		pfJSONLarge uint32 = 1 << iota
+		pfUploadFile
+		pfDirOrTabCmd
+		pfLog4j
+		pfResourcePath
+		pfCRLF
+		pfHPP
+		pfShortServer
+		pfUploadCfg
+		pfUploadPart
+		pfMultipartScript
+		pfNativeCmd
+		pfStructuredJSON
+		pfNoSQL
+		pfSQLDoc
+		pfBrowserXSS
+		pfServerScript
+		pfObjectTemplate
+	)
+
+	const preCmdMask0 = 1<<'>' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'(' | 1<<')' | 1<<'-' | 1<<'\'' | 1<<'"' | 1<<'=' | 1<<'$' | 1<<'\n' | 1<<' ' | 1<<'\t' | 1<<'#' | 1<<'.' | 1<<'/' | 1<<':' | 1<<'%' | 1<<8 | 1<<'\f' | 1<<'\v'
+	const preCmdMask1 = 1<<('|'&63) | 1<<('^'&63) | 1<<('\\'&63) | 1<<(0x60&63)
+	if len(b) >= 3 && ((m[0]&preCmdMask0) != 0 || (m[1]&preCmdMask1) != 0 || (m[2]|m[3]) != 0 || b[0] <= ' ') {
+		if (canLinkedCommandMasked(b, m) && linkedCommandMasked(b, m)) ||
+			(len(b) >= 6 && len(b) <= 512 && ((b[0] == '\\' && maskHas(m, '{') && maskHas(m, '}')) || ((b[0]|32) == 's' && m[0]&(1<<'('|1<<')') == 1<<'('|1<<')') || ((b[0]|32) == 'h' && m[0]&(1<<'?'|1<<'='|1<<';'|1<<'#') == 1<<'?'|1<<'='|1<<';'|1<<'#')) && embeddedOperation(b)) ||
+			m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
+			maskHas(m, '(') && nativeExpression(trimScalar(b)) {
+			return scalarProof{ClassCMDi, "linked_command"}
+		}
+		if len(b) >= 7 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
+			return scalarProof{ClassCMDi, "execution_option"}
+		}
+		if len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
+			return scalarProof{ClassXSS, "script_destination"}
+		}
+		if maskHas(m, '|') && m[0]&(1<<' '|1<<'\t'|1<<'/'|1<<':'|1<<'.'|1<<'\''|1<<'"') != 0 {
+			loadMorph(false)
+			if (!noSwallowed || morphHitsRule(hits, proto.cmdShellRule)) && transferReceiver(b) {
+				return scalarProof{ClassCMDi, "transfer_pipeline"}
 			}
 		}
-		return hppScalarTokens(nil, b, m, facts)
+		const splitProgramForbidden0 = (uint64(0x3ff) << '0') | 1<<':' | 1<<',' | 1<<'.' | 1<<'/' | 1<<'=' | 1<<'-'
+		if len(b) <= 192 &&
+			(len(b) <= 64 && m[0]&(1<<'\''|1<<'"') != 0 && m[0]&splitProgramForbidden0 == 0 && splitProgram(b) ||
+				m[0]&(1<<'='|1<<';'|1<<'$') == 1<<'='|1<<';'|1<<'$' && boundProgram(b)) {
+			return scalarProof{ClassCMDi, "constructed_program"}
+		}
+		// Whole substitutions, command boundaries, quoted byte sequences
+		// and interrupted addresses each require their own punctuation.
+		if ((tailCue(m) || m[0]&(1<<'$'|1<<'\'') == 1<<'$'|1<<'\'') && interruptedOperationMasked(b, m)) ||
+			(len(b) >= 10 && len(b) <= 192 && m[0]&(0x3ff<<'0') != 0 && maskHas(m, '.') &&
+				(m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || maskHas(m, 0x85) || maskHas(m, 0xe2)) && interruptedAddressOperation(b)) {
+			return scalarProof{ClassCMDi, "shell_command"}
+		}
+		if (maskHas(m, '\n') || maskHas(m, '=') && (maskHas(m, 0x60) || maskHas(m, '$'))) && commandRecord(b) {
+			return scalarProof{ClassCMDi, "embedded_command"}
+		}
 	}
-	if (m[0]&(1<<' '|1<<'\t'|1<<'>') != 0 || maskHas(m, '|') || maskHas(m, '^')) && linkedCommandMasked(b, m) || embeddedOperation(b) ||
-		m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
-		maskHas(m, '(') && nativeExpression(trimScalar(b)) {
-		return scalarProof{ClassCMDi, "linked_command"}
-	}
-	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
-		return scalarProof{ClassCMDi, "execution_option"}
-	}
-	if len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
-		return scalarProof{ClassXSS, "script_destination"}
-	}
-	if maskHas(m, '|') && transferReceiver(b) {
-		return scalarProof{ClassCMDi, "transfer_pipeline"}
-	}
-	const binding = 1<<'=' | 1<<';' | 1<<'$'
-	if len(b) >= 4 && len(b) <= 192 && (m[0]&(1<<'\''|1<<'"') != 0 && splitProgram(b) || m[0]&binding == binding && boundProgram(b)) {
-		return scalarProof{ClassCMDi, "constructed_program"}
-	}
-	// Whole substitutions, command boundaries, quoted byte sequences
-	// and interrupted addresses each require their own punctuation.
-	if (tailCue(m) || m[0]&(1<<'$'|1<<'\'') == 1<<'$'|1<<'\'' ||
-		maskHas(m, '.') && (m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || maskHas(m, 0x85) || maskHas(m, 0xe2))) && interruptedOperationMasked(b, m) {
-		return scalarProof{ClassCMDi, "shell_command"}
-	}
-	if (maskHas(m, '\n') || maskHas(m, '=') && (maskHas(m, 0x60) || maskHas(m, '$'))) && commandRecord(b) {
-		return scalarProof{ClassCMDi, "embedded_command"}
-	}
+
 	orig := b
 	b = trimScalar(b)
-	var parsed scalarProof
-	var jsonFacts argumentFacts
-	read := len(b) >= 8 && len(b) <= 1024 && (b[0] == '{' || b[0] == '[') && m[2]|m[3] == 0 &&
-		m[0]&((1<<32-1)|1<<'\''|1<<'$') == 0 && !maskHas(m, '\\')
-	if read {
-		parsed, _ = readArgumentView(b, nil, &jsonFacts)
-	}
-	if !jsonFacts.ordinary {
-		if p := jsonLargeStructuralProof(b); p.family != "" {
-			return p
-		}
-	}
-	facts := classifyScalarLiterals(b, m)
-	if len(orig) >= 4 && len(orig) <= 512 {
-		fileFacts := facts
-		if len(b) != len(orig) {
-			fileFacts = unknownScalarFacts
-		}
-		if p := uploadFilenameTokens(orig, false, m, fileFacts); p.family != "" {
-			return p
-		}
-	}
-	if len(b) >= 4 && len(b) <= 512 {
-		if len(b) != len(orig) {
-			pm := computeBytePresenceMask(b)
-			if p := uploadFilenameTokens(b, false, &pm, facts); p.family != "" {
-				return p
-			}
-		}
-		if (maskHas(m, '\\') || maskHas(m, '*') && m[0]&(1<<'('|1<<')') != 0) && directoryTransition(b) {
-			return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
-		}
-	}
-	if len(b) >= 6 && len(b) < 8 {
-		return serverScriptProofMasked(b, m)
-	}
-	if len(b) < 8 || len(b) > maxProofBytes {
+	n := len(b)
+	if n == 0 {
 		return scalarProof{}
 	}
-	// Config directives have a tag, a whitespace separator, an
-	// underscored option, a key/value attribute or an archive signature.
-	if m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<'='|1<<3) != 0 || maskHas(m, '_') || maskHas(m, '\\') {
-		if p := uploadConfigTokens(b, m, facts); p.family != "" {
-			return p
+
+	var famMask uint32
+	if !caseFoldProved && n >= 32 && n <= 16384 && (b[0] == '{' || b[0] == '[') {
+		famMask |= pfJSONLarge
+	}
+	if !caseFoldProved && canUploadFilenamePreMask(orig, n, m) {
+		famMask |= pfUploadFile
+	}
+	if n >= 4 && n <= 512 && (maskHas(m, '\\') || m[0]&(1<<'('|1<<')'|1<<'\t') != 0 || m[0]&(1<<'*'|1<<'='|1<<'&') == (1<<'*'|1<<'='|1<<'&')) {
+		famMask |= pfDirOrTabCmd
+	}
+	if n >= 7 && n <= 512 && b[0] == '$' && m[0]&(1<<'$'|1<<':') == 1<<'$'|1<<':' &&
+		m[1]&(1<<('{'&63)|1<<('}'&63)) == 1<<('{'&63)|1<<('}'&63) {
+		famMask |= pfLog4j
+	}
+	if (!caseFoldProved || n <= 4 || maskHas(m, '/') && maskHas(m, '.') && m[0]&(1<<' '|1<<'\t') == 0) &&
+		canResourcePathPreMask(b, m) {
+		famMask |= pfResourcePath
+	}
+	if len(orig) >= 6 && len(orig) <= 1536 && orig[0] != '"' && orig[0] != '-' && m[0]&(1<<'\n'|1<<'\r') != 0 {
+		famMask |= pfCRLF
+	}
+	if n >= 6 && n <= maxProofBytes &&
+		(!caseFoldProved ||
+			maskHas(m, '.') && maskLetter(m, 'j') && maskLetter(m, 'e') && maskLetter(m, 'y') ||
+			maskHas(m, '=') && m[0]&(1<<'&'|1<<';') != 0 ||
+			maskHas(m, '\n') ||
+			n <= 64 && b[0] == '/' ||
+			n <= 9 && (b[0]|32) == 'h' && maskHas(m, '/')) &&
+		(m[0]&(1<<'='|1<<'%'|1<<'\n') != 0 ||
+			m[0]&(1<<'.') != 0 && maskLetter(m, 'j') && maskLetter(m, 'e') && maskLetter(m, 'y') ||
+			(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m)) ||
+			n <= 64 && b[0] == '/' ||
+			n <= 9 && (b[0]|32) == 'h' && maskHas(m, '/') ||
+			n >= 12 && (b[0] == ':' || isASCIIAlphaByte(b[0]) || (n >= 23 && m[0]&(1<<','|1<<':'|1<<' ') == (1<<','|1<<':'|1<<' '))) &&
+				(m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/' ||
+					maskHas(m, ':') && !((b[0]|32) == 'h' && m[0]&(1<<' '|1<<'\t') == 0 && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://"))))) {
+		famMask |= pfHPP
+	}
+	srvPre := !caseFoldProved && canServerScriptPreMask(b, m)
+	if n >= 6 && n < 8 {
+		if srvPre {
+			famMask |= pfShortServer
 		}
-	}
-	if m[0]&(1<<'='|1<<':') != 0 && facts.has(sfType) && uploadContentType.possible(m) &&
-		(uploadName.possible(m) || uploadDisposition.possible(m)) {
-		if p := uploadPartExcerptProof(b); p.family != "" {
-			return p
+	} else if n >= 8 && n <= maxProofBytes {
+		if (!caseFoldProved || m[0]&(1<<1|1<<3|1<<5) != 0) &&
+			(m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<'='|1<<3|1<<'\n') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
+				(n >= 263 && b[257] == 'u') || (n >= 30 && b[0] == 'P' && b[1] == 'K')) {
+			famMask |= pfUploadCfg
 		}
-	}
-	if p := hppScalarTokens(nil, b, m, facts); p.family != "" {
-		return p
-	}
-	if nativeProgramPath(b) && completeLaunchBytes(b) {
-		return scalarProof{ClassCMDi, "shell_command"}
-	}
-	if !read {
-		parsed = structuredArgument(b)
-	}
-	if parsed.family != "" {
-		return parsed
-	}
-	if !jsonFacts.ordinary {
-		if p := jsonParserDifferential(b, true); p.family != "" {
-			return p
-		}
-	}
-	if b[0] == '*' || b[0] == '_' || m[0]&(1<<' '|1<<'\t'|1<<'('|1<<'\''|1<<'"'|1<<'$') != 0 {
-		if p := nosqlScalarMasked(b, m); p.family != "" {
-			return p
-		}
-	}
-	if m[0]&(1<<'*'|1<<'('|1<<'>'|1<<'<'|1<<'?') != 0 && sqlDocumentPredicate(b) {
-		return scalarProof{ClassSQLi, "document_predicate"}
-	}
-	if b[0] == '<' || m[0]&(1<<'('|1<<'=') != 0 {
-		if chain := browserScalar(b); chain != "" {
-			if chain == "process_invocation" {
-				return scalarProof{ClassCMDi, chain}
+		if !caseFoldProved && n >= 16 && m[0]&(1<<'='|1<<':') != 0 {
+			low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+			const needEN = (uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64))
+			const fiMask = (uint64(1) << ('f' - 64)) | (uint64(1) << ('i' - 64))
+			const dsMask = (uint64(1) << ('d' - 64)) | (uint64(1) << ('s' - 64))
+			const mhMask = (uint64(1) << ('m' - 64)) | (uint64(1) << ('h' - 64))
+			const ckMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('k' - 64))
+			if low1&needEN != 0 && (low1&fiMask == fiMask || low1&dsMask == dsMask || low1&mhMask == mhMask || low1&ckMask == ckMask) {
+				famMask |= pfUploadPart
 			}
-			return scalarProof{ClassXSS, chain}
+		}
+		if maskHas(m, '-') && (maskHas(m, ':') || maskHas(m, '=')) {
+			famMask |= pfMultipartScript
+		}
+		if m[0]&(1<<':') != 0 && nativeProgramPath(b) {
+			famMask |= pfNativeCmd
+		}
+		if (b[0] == '{' && m[0]&(1<<'"'|1<<':') == (1<<'"'|1<<':')) || (b[0] == '[' && maskHas(m, '"')) || (n <= 1024 && (b[0] == '{' || b[0] == 0xef)) {
+			famMask |= pfStructuredJSON
+		}
+		if (!caseFoldProved ||
+			(m[0]&(1<<'\''|1<<'=') == 1<<'\''|1<<'=' && maskHas(m, '|')) ||
+			(maskHas(m, '.') && maskHas(m, '{') && maskHas(m, '}'))) && canNoSQLScalar(b, m) {
+			famMask |= pfNoSQL
+		}
+		if n <= maxNumericView && (((isASCIIAlphaByte(b[0]) || b[0] == '_') && m[0]&(1<<'*'|1<<'('|1<<':'|1<<'>'|1<<'<') != 0) ||
+			(n >= 24 && m[0]&(1<<' '|1<<'/'|1<<'?'|1<<'=') == (1<<' '|1<<'/'|1<<'?'|1<<'='))) {
+			famMask |= pfSQLDoc
+		}
+		if b[0] == '<' || (n >= 9 && n <= 768 && (m[0]&(1<<'('|1<<'='|1<<'<') != 0 || maskHas(m, 0x60))) {
+			famMask |= pfBrowserXSS
+		}
+		if srvPre {
+			famMask |= pfServerScript
+		}
+		if (!caseFoldProved || (b[0]|32) == 'g' || b[0] == '{' || b[0] == '%' || b[0] == '\\' || b[0] == '&') &&
+			canObjectTemplatePreMask(b, m) {
+			famMask |= pfObjectTemplate
 		}
 	}
-	return serverScriptProofMasked(b, m)
+
+	if famMask == 0 {
+		return scalarProof{}
+	}
+
+	morphTrackOf := func(force bool) (ragel.TrackKind, *reactiveWebDataSpec) {
+		loadMorph(force)
+		var tr ragel.TrackKind
+		var webSpec *reactiveWebDataSpec
+		if morph != nil && hits != nil {
+			if hits == &morph.NormHits {
+				tr = ragel.TrackDecoded
+			}
+			webSpec = &getRulesEngine().reactive.web
+		}
+		return tr, webSpec
+	}
+
+	// Share only facts computed on this exact view. Trimmed names and
+	// private decodes keep their own masks and literal matching.
+	facts := unknownScalarFacts
+	if consumers := famMask & (pfHPP | pfUploadCfg | pfUploadFile); consumers&(consumers-1) != 0 && len(b) == len(orig) && maskHas(m, '%') {
+		facts = classifyScalarLiterals(b, m)
+	}
+	for famMask != 0 {
+		bit := uint32(1) << bits.TrailingZeros32(famMask)
+		famMask &^= bit
+		switch bit {
+		case pfJSONLarge:
+			schemaPossible := true
+			if b[0] == '{' && maskHas(m, '"') && (m[0]&(1<<0|1<<'%')) == 0 && !maskHas(m, '\\') && (m[2]|m[3]) == 0 &&
+				jsonMaskMayNeedSchemaCheck(n, m) {
+				loadMorph(true)
+				if morph != nil && hits != nil && proto != nil && !morph.Status.HasOverflow() {
+					schemaPossible = morphHitsAny(hits, &proto.jsonParserMask)
+				}
+			}
+			if p := jsonLargeStructuralProofCore(b, m, schemaPossible); p.family != "" {
+				return p
+			}
+		case pfUploadFile:
+			loadMorph(false)
+			canUploadExt := !noSwallowed || len(orig) >= 200 || morphHitsAny(hits, &proto.uploadExtMask)
+			if canUploadExt {
+				if p := uploadFilenameTokens(orig, false, m, facts); p.family != "" {
+					return p
+				}
+				if n >= 4 && n <= 512 && n != len(orig) {
+					if p := uploadFilenameProof(b, false); p.family != "" {
+						return p
+					}
+				}
+			}
+		case pfDirOrTabCmd:
+			if (maskHas(m, '\\') || m[0]&(1<<'('|1<<')') != 0 || m[0]&(1<<'*'|1<<'='|1<<'&') == 1<<'*'|1<<'='|1<<'&') && directoryTransition(b) {
+				return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
+			}
+			if maskHas(m, '\t') && findByte(b, '\t') >= 0 && findByte(b, ' ') < 0 && foldedDiagnosticLaunch(b) {
+				return scalarProof{ClassCMDi, "folded_launch"}
+			}
+		case pfLog4j:
+			if p := log4jLookupProof(b); p.family != "" {
+				return p
+			}
+		case pfResourcePath:
+			if b[0] != '/' && b[0] != '\\' {
+				loadMorph(false)
+			}
+			if b[0] == '/' || b[0] == '\\' || !noSwallowed || morphHitsAny(hits, &proto.pathMask) {
+				if p := resourcePathProofMasked(b, m); p.family != "" {
+					return p
+				}
+			}
+		case pfCRLF:
+			if findByte(orig, '\n') >= 0 || findByte(orig, '\r') >= 0 {
+				if cp := encodedCRLFScalarProof(orig, nil, false); cp.family != "" {
+					return cp
+				}
+			}
+		case pfHPP:
+			if p := hppScalarTokens(nil, b, m, facts); p.family != "" {
+				return p
+			}
+		case pfShortServer:
+			loadMorph(false)
+			if !noSwallowed || maskHas(m, '@') || maskHas(m, '<') && maskHas(m, '?') ||
+				(morph.PairFlags&(ragel.MorphPairDoubleBrace|ragel.MorphPairDollarBrace)) != 0 ||
+				morphHitsAny(hits, &proto.serverMask) {
+				return serverScriptProofMasked(b, m)
+			}
+			return scalarProof{}
+		case pfUploadCfg:
+			loadMorph(false)
+			if !noSwallowed || m[0]&(1<<1|1<<3|1<<5) != 0 || (n >= 263 && b[257] == 'u') ||
+				morphHitsAny(hits, &proto.uploadCfgMask) || morphHitsAny(hits, &proto.uploadExtMask) {
+				if p := uploadConfigTokens(b, m, facts); p.family != "" {
+					return p
+				}
+			}
+		case pfUploadPart:
+			loadMorph(false)
+			if !noSwallowed || morphHitsAny(hits, &proto.uploadPartMask) {
+				if p := uploadPartExcerptProofMasked(b, m); p.family != "" {
+					return p
+				}
+			}
+		case pfMultipartScript:
+			if p := multipartFieldScriptProof(b); p.family != "" {
+				return p
+			}
+		case pfNativeCmd:
+			if completeLaunchBytes(b) {
+				return scalarProof{ClassCMDi, "shell_command"}
+			}
+		case pfStructuredJSON:
+			if b[0] == '{' && m[0]&(1<<'"'|1<<':') == (1<<'"'|1<<':') || b[0] == '[' && maskHas(m, '"') {
+				var morphTrack ragel.TrackKind
+				var webSpec *reactiveWebDataSpec
+				if !maskHas(m, '\\') && (m[2]|m[3]) == 0 &&
+					m[0]&(1<<';'|1<<'\''|1<<'\n'|1<<'\r'|1<<'*'|1<<'?'|1<<'$'|1<<'\v'|1<<'\f') == 0 &&
+					m[0]&(1<<'('|1<<')'|1<<'.') != (1<<'('|1<<')'|1<<'.') {
+					morphTrack, webSpec = morphTrackOf(true)
+				}
+				if !canSkipStructuredArgument(b, m, morph, morphTrack, webSpec) && !structuredArgumentCanSkipFast(b) {
+					var jf argumentFacts
+					var eligible *argumentFacts
+					if n <= 1024 && m[2]|m[3] == 0 && m[0]&((1<<32-1)|1<<'\''|1<<'$') == 0 && !maskHas(m, '\\') {
+						eligible = &jf
+					}
+					if p, _ := readArgumentView(b, nil, eligible); p.family != "" {
+						return p
+					}
+					if jf.ordinary {
+						continue
+					}
+				}
+			}
+			if n <= 1024 && (b[0] == '{' || b[0] == 0xef) {
+				if p := jsonParserDifferentialMasked(b, true, m); p.family != "" {
+					return p
+				}
+			}
+		case pfNoSQL:
+			morphTrack, webSpec := morphTrackOf(false)
+			if p := NoSQLScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
+				return p
+			}
+		case pfSQLDoc:
+			if ((isASCIIAlphaByte(b[0]) || b[0] == '_') && m[0]&(1<<'*'|1<<'('|1<<':'|1<<'>'|1<<'<') != 0 && sqlDocumentPredicate(b)) ||
+				(n >= 24 && m[0]&(1<<' '|1<<'/'|1<<'?'|1<<'=') == 1<<' '|1<<'/'|1<<'?'|1<<'=' && loggedRequestTargetSQL(b)) {
+				return scalarProof{ClassSQLi, "document_predicate"}
+			}
+		case pfBrowserXSS:
+			if !(m[0]&(1<<'/'|1<<':') != 0 && scalarProduct(b) &&
+				m[0]&(1<<';'|1<<'='|1<<'"'|1<<'\''|1<<'<'|1<<'$'|1<<'%'|1<<'\n'|1<<'\r') == 0 &&
+				m[1]&(1<<(0x60&63)|1<<('['&63)|1<<('{'&63)|1<<('\\'&63)) == 0) {
+				morphTrack, webSpec := morphTrackOf(false)
+				if chain := BrowserScalarReactive(b, m, morph, morphTrack, webSpec); chain != "" {
+					if chain == "process_invocation" {
+						return scalarProof{ClassCMDi, chain}
+					}
+					return scalarProof{ClassXSS, chain}
+				}
+			}
+		case pfServerScript:
+			loadMorph(false)
+			if !noSwallowed || maskHas(m, '@') || maskHas(m, '<') && maskHas(m, '?') ||
+				(morph.PairFlags&(ragel.MorphPairDoubleBrace|ragel.MorphPairDollarBrace)) != 0 ||
+				morphHitsAny(hits, &proto.serverMask) {
+				if p := serverScriptProofMasked(b, m); p.family != "" {
+					return p
+				}
+			}
+		case pfObjectTemplate:
+			morphTrack, webSpec := morphTrackOf(false)
+			if !noSwallowed || canObjectTemplateCorePreMask(b, m) || morphHitsRule(hits, proto.objDeserRule) {
+				if p := ObjectTemplateScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
+					return p
+				}
+			}
+		}
+	}
+	return scalarProof{}
 }
 
 func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
@@ -534,6 +1225,18 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 		return false
 	}
 	if st.NullBytes != 0 {
+		if p := utf16XMLDTDProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
+			return true
+		}
+		if p := binaryNulDeserProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: false}
+			return true
+		}
 		if st.Freq[0] == 0 && len(lexical) >= 9 && len(lexical) <= 256 && nulEncodedNavigation(lexical) {
 			r.Alert, r.Review, r.Family = true, false, ClassOpenRedirect
 			r.Source, r.Risk = PayloadFromBehavior, 1
@@ -547,6 +1250,12 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 			return true
 		}
 		if st.RawByteMask[0]&1 == 0 {
+			if p := resourcePathProof(s.raw); p.family != "" {
+				r.Alert, r.Review, r.Family = true, false, p.family
+				r.Source, r.Risk = PayloadFromBehavior, 1
+				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
+				return true
+			}
 			if st.RawByteMask[0]&(1<<'\n') != 0 {
 				if p := requestRecordProof(s.raw); p.family != "" {
 					r.Alert, r.Review, r.Family = true, false, p.family
@@ -555,12 +1264,42 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 					return true
 				}
 			}
-			if p := uploadPartExcerptProof(s.raw); p.family != "" {
+			if p := percentNulSQLProof(s.raw, false); p.family != "" {
 				r.Alert, r.Review, r.Family = true, false, p.family
 				r.Source, r.Risk = PayloadFromBehavior, 1
 				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
 				return true
 			}
+			if p := jsonParserDifferential(s.raw, true); p.family != "" {
+				r.Alert, r.Review, r.Family = true, false, p.family
+				r.Source, r.Risk = PayloadFromBehavior, 1
+				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
+				return true
+			}
+			if p := hppScalarProof(s.raw); p.family != "" {
+				r.Alert, r.Review, r.Family = true, false, p.family
+				r.Source, r.Risk = PayloadFromBehavior, 1
+				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
+				return true
+			}
+		}
+		if p := uploadConfigProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: st.RawByteMask[0]&1 == 0}
+			return true
+		}
+		if p := uploadPartExcerptProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: st.RawByteMask[0]&1 == 0}
+			return true
+		}
+		if p := serverScriptProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: st.RawByteMask[0]&1 == 0}
+			return true
 		}
 		return false
 	}
@@ -588,8 +1327,16 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	if p.family == "" && st.URLEncBytes > 0 && encodedBrowserDocument(lexical, true) {
 		p, tr = scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
+	if p.family == "" && st.URLEncBytes > 0 {
+		if dp := payloadRawPercentDeserProof(lexical); dp.family != "" {
+			p, tr = dp, ragel.TrackDecoded
+		}
+	}
 	if p.family == "" && folded && foldedSQLRole(s.raw) != noSQLRole {
 		p, tr = scalarProof{ClassSQLi, "obscured_query"}, ragel.TrackDecoded
+	}
+	if p.family == "" {
+		p = windowsResourcePathProof(trimScalar(lexical), true)
 	}
 	if p.family == "" {
 		return false
@@ -598,4 +1345,96 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	r.Source, r.Risk = PayloadFromBehavior, 1
 	r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: folded || tr == ragel.TrackDecoded}
 	return true
+}
+
+func percentNulSQLProof(raw []byte, queryPlus bool) scalarProof {
+	if len(raw) < 12 || len(raw) > 3*maxNumericView {
+		return scalarProof{}
+	}
+	var clean [maxNumericView]byte
+	n := 0
+	sawNul := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == 0 {
+			return scalarProof{}
+		}
+		if c == '%' {
+			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
+				return scalarProof{}
+			}
+			v := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
+			i += 2
+			if v == 0 {
+				sawNul = true
+				continue
+			}
+			if (v < 0x20 && v != '\t' && v != '\n' && v != '\r') || v == 0x7f || n >= len(clean) {
+				return scalarProof{}
+			}
+			clean[n] = v
+			n++
+			continue
+		}
+		if queryPlus && c == '+' {
+			c = ' '
+		}
+		if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f || n >= len(clean) {
+			return scalarProof{}
+		}
+		clean[n] = c
+		n++
+	}
+	if !sawNul || n < 8 {
+		return scalarProof{}
+	}
+	if transportedSQL(clean[:n], true) {
+		return scalarProof{ClassSQLi, "nul_split_sql"}
+	}
+	return scalarProof{}
+}
+
+func loggedRequestTargetSQL(b []byte) bool {
+	if len(b) < 24 || len(b) > maxNumericView || findByte(b, '\n') >= 0 || findByte(b, '\r') >= 0 || !recordMethod(b) {
+		return false
+	}
+	sp := findByte(b[:8], ' ')
+	if sp < 3 || sp+2 >= len(b) || b[sp+1] != '/' {
+		return false
+	}
+	target := b[sp+1:]
+	if i := findLastByte(target, ' '); i >= 0 && operandStarts(target[i+1:], "HTTP/") {
+		target = target[:i]
+	}
+	qIdx := findByte(target, '?')
+	if qIdx < 1 || qIdx+12 >= len(target) {
+		return false
+	}
+	rem := target[qIdx+1:]
+	var dbuf [maxNumericView]byte
+	for pairs := 0; len(rem) > 0 && pairs < 16; pairs++ {
+		var pair []byte
+		if amp := findByte(rem, '&'); amp >= 0 {
+			pair, rem = rem[:amp], rem[amp+1:]
+		} else {
+			pair, rem = rem, nil
+		}
+		eq := findByte(pair, '=')
+		if eq < 1 || eq+10 >= len(pair) {
+			continue
+		}
+		val := pair[eq+1:]
+		if findByte(val, '%') >= 0 || findByte(val, '+') >= 0 {
+			dec, ok := singlePercentDecodeUTF8(val, true, dbuf[:0])
+			if !ok {
+				continue
+			}
+			val = dec
+		}
+		val = trimScalar(val)
+		if len(val) >= 12 && val[0] == '(' && scalarSubquery(val) {
+			return true
+		}
+	}
+	return false
 }

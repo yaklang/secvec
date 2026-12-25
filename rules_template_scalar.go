@@ -5,30 +5,80 @@ import "github.com/yaklang/minirehs/ragel"
 // A constant operation alone carries no template semantics. Match only
 // corresponding delimiters on the same complete scalar. Never attach a
 // suffix to a display placeholder, or borrow an opener from a document.
-func templateBody(b []byte) (body []byte, ok bool) {
+type templateFrameKind uint8
+
+const (
+	tmplFrameExpr templateFrameKind = iota
+	tmplFrameDoubleBrace
+	tmplFrameStmtTag
+	tmplFrameAngleAssign
+)
+
+func templateBodyKind(b []byte, converted bool) (body []byte, kind templateFrameKind, ok bool) {
 	if len(b) < 5 {
 		return
+	}
+	// Thymeleaf expression preprocessing wrapper: __${...}__ / __*{...}__ / __@{...}__
+	if len(b) >= 9 && b[0] == '_' && b[1] == '_' && b[len(b)-2] == '_' && b[len(b)-1] == '_' {
+		inner := trimScalar(b[2 : len(b)-2])
+		if len(inner) >= 5 && (inner[0] == '$' || inner[0] == '*' || inner[0] == '@') && inner[1] == '{' && inner[len(inner)-1] == '}' {
+			return trimScalar(inner[2 : len(inner)-1]), tmplFrameExpr, true
+		}
 	}
 	n := len(b)
 	switch string(b[:2]) {
 	case "{{":
 		if string(b[n-2:]) == "}}" {
-			return trimScalar(b[2 : n-2]), true
+			return trimScalar(b[2 : n-2]), tmplFrameDoubleBrace, true
 		}
-	case "${", "#{", "%{", "*{":
+	case "${", "#{", "%{", "*{", "@{":
 		if b[n-1] == '}' {
-			return trimScalar(b[2 : n-1]), true
+			return trimScalar(b[2 : n-1]), tmplFrameExpr, true
+		}
+	case "D{":
+		if converted && b[n-1] == '}' {
+			return trimScalar(b[2 : n-1]), tmplFrameExpr, true
+		}
+	case "{%":
+		if converted && n >= 10 && sliceHasPrefixASCII(b, "{%25") && sliceHasSuffixASCII(b, "%25}") {
+			inner := trimScalar(b[4 : n-4])
+			if otIndexAt(inner, "%25}") < 0 {
+				return inner, tmplFrameStmtTag, true
+			}
+			return
+		}
+		if string(b[n-2:]) == "%}" {
+			inner := trimScalar(b[2 : n-2])
+			if otIndexAt(inner, "%}") < 0 {
+				return inner, tmplFrameStmtTag, true
+			}
 		}
 	case "@(":
 		if b[n-1] == ')' {
-			return trimScalar(b[2 : n-1]), true
+			return trimScalar(b[2 : n-1]), tmplFrameExpr, true
 		}
 	case "<%":
-		if (b[2] == '=' || b[2] == '-') && string(b[n-2:]) == "%>" {
-			return trimScalar(b[3 : n-2]), true
+		if string(b[n-2:]) == "%>" {
+			if b[2] == '=' || b[2] == '-' {
+				return trimScalar(b[3 : n-2]), tmplFrameExpr, true
+			}
+			return trimScalar(b[2 : n-2]), tmplFrameStmtTag, true
+		}
+	case "<#":
+		if b[n-1] == '>' && sliceHasPrefixASCII(b, "<#assign") && n > 9 && trimWSLUT[b[8]] && findByte(b[2:n-1], '>') < 0 {
+			return trimScalar(b[8 : n-1]), tmplFrameAngleAssign, true
 		}
 	}
 	return
+}
+
+func templateBody(b []byte) (body []byte, ok bool) {
+	var k templateFrameKind
+	body, k, ok = templateBodyKind(b, false)
+	if ok && (k == tmplFrameStmtTag || k == tmplFrameAngleAssign) {
+		return nil, false
+	}
+	return body, ok
 }
 
 func productOperand(b []byte, min int, quoted bool) bool {
@@ -40,28 +90,69 @@ func productOperand(b []byte, min int, quoted bool) bool {
 }
 
 func templateProduct(b []byte, min int) bool {
+	b = trimScalar(b)
+	// Unwrap single outer grouping `(a*b)` or nested `${a*b}` or `print(a*b)`
+	if len(b) >= 5 && b[0] == '(' && b[len(b)-1] == ')' {
+		b = trimScalar(b[1 : len(b)-1])
+	} else if len(b) >= 6 && (b[0] == '$' || b[0] == '#') && b[1] == '{' && b[len(b)-1] == '}' {
+		b = trimScalar(b[2 : len(b)-1])
+	} else if len(b) >= 9 && sliceHasPrefixASCII(b, "print(") && b[len(b)-1] == ')' {
+		b = trimScalar(b[6 : len(b)-1])
+	}
 	left, right, found := takeOperand(b, '*')
 	return found && (productOperand(left, min, false) && productOperand(right, min, min == 1) ||
 		min == 1 && productOperand(left, min, true) && productOperand(right, min, false))
 }
 
+func hasFoldableTemplateByte(b []byte) bool {
+	for _, c := range b {
+		if c >= 0x80 || c == '\r' {
+			return true
+		}
+	}
+	return false
+}
+
 func templateScalarCandidate(ctx *ragel.ActionCtx) bool {
-	if ctx.Track() == ragel.TrackBase64 {
+	tr := ctx.Track()
+	if tr == ragel.TrackBase64 {
 		return false
 	}
 	b := ctx.TrackBytes()
 	if len(b) < 5 || len(b) > maxNumericView {
 		return false
 	}
+	st := ctx.Stats()
+	m := &st.RawByteMask
+	if tr == ragel.TrackDecoded {
+		m = &st.NormByteMask
+	}
 	b = trimScalar(b)
-	if len(b) < 5 {
+	n := len(b)
+	if n < 5 {
 		return false
 	}
-	switch b[0] {
-	case '{', '$', '#', '%', '*', '@', '<':
-		return true
+	if (m[2]|m[3]) != 0 || m[0]&(1<<'\r') != 0 {
+		switch b[0] {
+		case '{', '$', '#', '%', '*', '@', '<', '_':
+			return true
+		}
+		return b[0] >= 0x80
 	}
-	return b[0] >= 0x80
+	last := b[n-1]
+	switch b[0] {
+	case '{':
+		return (b[1] == '{' || b[1] == '%') && last == '}'
+	case '$', '#', '%', '*':
+		return b[1] == '{' && last == '}'
+	case '@':
+		return b[1] == '{' && last == '}' || b[1] == '(' && last == ')'
+	case '<':
+		return (b[1] == '%' || b[1] == '#') && last == '>'
+	case '_':
+		return n >= 9 && b[1] == '_' && b[n-2] == '_' && last == '_'
+	}
+	return false
 }
 
 // Only a private, whole expression may use compatibility punctuation.
@@ -71,26 +162,71 @@ func scalarTemplate(b []byte) (string, bool) {
 		return "", false
 	}
 	b = trimScalar(b)
-	if role := templateOperation(b); role != "" {
+	if len(b) < 5 {
+		return "", false
+	}
+	if b[0] < 0x80 {
+		switch b[0] {
+		case '{', '$', '#', '%', '*', '@', '<', '_', 'D':
+		default:
+			return "", false
+		}
+	}
+	if role := templateOperationKind(b, false); role != "" {
 		return role, false
+	}
+	if !hasFoldableTemplateByte(b) {
+		return "", false
 	}
 	var tmp [maxNumericView]byte
 	n := foldScalarSyntax(b, &tmp, false)
 	if n == 0 {
 		return "", false
 	}
-	return templateOperation(trimScalar(tmp[:n])), true
+	return templateOperationKind(trimScalar(tmp[:n]), true), true
 }
 
 func templateOperation(b []byte) string {
-	expr, ok := templateBody(b)
+	return templateOperationKind(b, false)
+}
+
+func templateOperationKind(b []byte, converted bool) string {
+	// Thymeleaf __${...}__ preprocessor framing is itself active server-side template preprocessing
+	isPreproc := len(b) >= 9 && b[0] == '_' && b[1] == '_' && b[len(b)-2] == '_' && b[len(b)-1] == '_'
+	expr, kind, ok := templateBodyKind(b, converted)
 	if !ok {
+		return ""
+	}
+	if kind == tmplFrameAngleAssign {
+		// Standalone `<#assign var = expr>` with zero trailing output/template text
+		if lhs, rhs, eq := takeOperand(expr, '='); eq {
+			lhs = trimScalar(lhs)
+			rhs = trimScalar(rhs)
+			if converted && (templateProduct(rhs, 1) || len(rhs) >= 5 && (rhs[0] == '"' || rhs[0] == '\'') && rhs[len(rhs)-1] == rhs[0] && templateProduct(rhs[1:len(rhs)-1], 1)) {
+				return "template_arithmetic"
+			}
+			if templateRuntimeKind(rhs, false, converted) || (nativeName(lhs) && len(rhs) >= 1) {
+				return "template_runtime"
+			}
+		}
 		return ""
 	}
 	if templateProduct(expr, 1) {
 		return "template_arithmetic"
 	}
-	if templateRuntime(expr, operandStarts(b, "{{")) {
+	if isPreproc && len(expr) >= 1 {
+		p := browserCode{b: expr}
+		if p.lex() && p.n >= 1 {
+			return "template_runtime"
+		}
+	}
+	if kind == tmplFrameStmtTag {
+		if templateStatementTag(expr, converted) {
+			return "template_runtime"
+		}
+		return ""
+	}
+	if templateRuntimeKind(expr, kind == tmplFrameDoubleBrace, converted) {
 		return "template_runtime"
 	}
 	return ""

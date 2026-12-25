@@ -47,13 +47,57 @@ func expressionFeatures(p morpheme.Interpolation) (x [islandDims]float32) {
 	return x
 }
 
+func isExecutionFilterSink(w *morpheme.Workspace, a morpheme.Atom) bool {
+	return w.IdentifierIs(a, "eval") || w.IdentifierIs(a, "interpret") ||
+		w.IdentifierIs(a, "system") || w.IdentifierIs(a, "exec") ||
+		w.IdentifierIs(a, "passthru") || w.IdentifierIs(a, "shell_exec") ||
+		w.IdentifierIs(a, "popen") || w.IdentifierIs(a, "proc_open") ||
+		w.IdentifierIs(a, "phpinfo") || w.IdentifierIs(a, "assert")
+}
+
+func isHigherOrderCallbackFilter(w *morpheme.Workspace, a morpheme.Atom) bool {
+	return w.IdentifierIs(a, "sort") || w.IdentifierIs(a, "filter") ||
+		w.IdentifierIs(a, "map") || w.IdentifierIs(a, "reduce")
+}
+
+func isExecutionCallbackLiteral(w *morpheme.Workspace, lit morpheme.Atom) bool {
+	if lit.Kind != morpheme.AtomStringLiteralCandidate {
+		return false
+	}
+	// Check exact unquoted callback function literal via QuotedWords / CompleteSymbolicField
+	_, _, words, ok := w.CompleteSymbolicField()
+	if ok {
+		for i := range words {
+			if words[i].RawStart == lit.RawStart && words[i].IsName() {
+				buf, n := words[i].ScalarBytes()
+				switch string(buf[:n]) {
+				case "system", "exec", "passthru", "shell_exec", "popen", "proc_open", "assert", "call_user_func", "phpinfo":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // The learned head only distinguishes expression shapes. A normal
 // template helper, field projection or formatting filter requires
 // independent context. Width changes in the argument alone do not count.
 func activeInterpolation(w *morpheme.Workspace, p morpheme.Interpolation) bool {
 	if p.Filters > 0 {
 		last := p.Body[len(p.Body)-1]
-		return p.Literals == 1 && p.Filters == 1 && (w.IdentifierIs(last, "eval") || w.IdentifierIs(last, "interpret"))
+		if p.Calls == 0 && p.Literals >= 1 && p.Filters == 1 && isExecutionFilterSink(w, last) {
+			return true
+		}
+		// Higher-order collection combinator passing an execution callable name: ['...']|sort('system')
+		if p.Filters == 1 && p.Calls == 1 && p.Literals >= 2 && len(p.Body) >= 5 &&
+			last.Roles&morpheme.RoleParenClose != 0 &&
+			p.Body[len(p.Body)-3].Roles&morpheme.RoleParenOpen != 0 &&
+			isHigherOrderCallbackFilter(w, p.Body[len(p.Body)-4]) &&
+			isExecutionCallbackLiteral(w, p.Body[len(p.Body)-2]) {
+			return true
+		}
+		return false
 	}
 	if p.FoldedFrame || p.FoldedName && (p.Members != 0 || p.Indexes != 0 || p.Calls > 1) {
 		return p.Calls > 0 || p.Indexes > 0 && p.Literals > 0 || p.Infix > 0 && p.Numbers > 1
@@ -107,6 +151,17 @@ func (trace *familyTrace) interpolationDecision(w *morpheme.Workspace) islandDec
 	bound := !ok
 	if bound {
 		p, ok = boundInterpolation(w)
+		if !ok {
+			if cp, cok := w.CompleteCoupledInterpolation(); cok {
+				if cp.Filters > 0 {
+					ok = activeInterpolation(w, cp)
+				} else {
+					ok = true
+				}
+				p = cp
+				bound = false
+			}
+		}
 	} else {
 		ok = activeInterpolation(w, p)
 	}

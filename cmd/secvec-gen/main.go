@@ -714,7 +714,6 @@ func runTenantCalibrateOnly(baseModelPath, corpusPath, sitePrefix string, siteSh
 		rep.BaselineExactTP, rep.CalibratedExactTP, outPath)
 }
 
-
 func buildLiveSoakMorphologyGuards() []secvec.Sample {
 	var out []secvec.Sample
 	add := func(label, payload string, hardNeg bool) {

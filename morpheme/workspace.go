@@ -88,6 +88,7 @@ type Workspace struct {
 	observeOperand bool
 	observeColumns bool
 	observeLayout  bool
+	overflowOnly   bool
 	layout         fieldLayout
 	columns        ColumnRecord
 	operand        operandObserver
@@ -118,6 +119,50 @@ func WorkspaceFixedBytes() uintptr {
 	return unsafe.Sizeof(Workspace{})
 }
 
+func (w *Workspace) resetForOverflow(cfg Config) {
+	w.overflowOnly = true
+	if cfg.Budget.MaxInputBytes == 0 {
+		cfg.Budget = DefaultBudget()
+	}
+	w.cfg = cfg
+	w.Status = 0
+	w.Ledger = ResourceLedger{}
+	w.finished = false
+	w.transfer = false
+	w.observeOperand = false
+	w.observeColumns = false
+	w.observeLayout = false
+	w.rawPos = 0
+	w.curFieldID = 0
+	w.eventsByte = 0
+	w.rawUTF8.reset()
+	derivedView := ViewUnicodeFold
+	switch cfg.Mode {
+	case ModeQuery, ModeForm:
+		derivedView = ViewURL
+	case ModeJSON:
+		derivedView = ViewJSON
+	}
+	w.derived.reset(cfg.Mode, cfg.HypothesisDecode, cfg.Budget.MaxDecodeBytes)
+	w.derived.declaredOnly = cfg.DeclaredOnly
+	w.resetLane(0, ViewRaw, 0, true)
+	enableDerived := cfg.EnableDerivedView && cfg.Budget.MaxDerivedViews > 0
+	wasDerivedDirty := w.derivedForked || w.lanes[1].active
+	w.derivedEnabled = enableDerived
+	w.derivedForked = false
+	w.derivedView = derivedView
+	if wasDerivedDirty {
+		w.resetLane(1, derivedView, 0, false)
+	} else {
+		w.lanes[1].active = false
+		w.lanes[1].lexer.view = derivedView
+	}
+	w.Ledger.ActiveViews = 1
+	if cfg.EnableDerivedView && cfg.Budget.MaxDerivedViews == 0 {
+		w.Status |= StatusOverflowViews | StatusPartial
+	}
+}
+
 // Reset prepares the Workspace for a new streaming input in O(1) time with 0 heap allocations.
 func (w *Workspace) Reset(cfg Config) {
 	if cfg.Budget.MaxInputBytes == 0 {
@@ -131,6 +176,7 @@ func (w *Workspace) Reset(cfg Config) {
 	w.observeOperand = false
 	w.observeColumns = false
 	w.observeLayout = false
+	w.overflowOnly = false
 	w.rawPos = 0
 	w.curFieldID = 0
 	w.eventsByte = 0
@@ -148,10 +194,16 @@ func (w *Workspace) Reset(cfg Config) {
 
 	w.resetLane(0, ViewRaw, 0, true)
 	enableDerived := cfg.EnableDerivedView && cfg.Budget.MaxDerivedViews > 0
+	wasDerivedDirty := w.derivedForked || w.lanes[1].active
 	w.derivedEnabled = enableDerived
 	w.derivedForked = false
 	w.derivedView = derivedView
-	w.resetLane(1, derivedView, 0, false)
+	if wasDerivedDirty {
+		w.resetLane(1, derivedView, 0, false)
+	} else {
+		w.lanes[1].active = false
+		w.lanes[1].lexer.view = derivedView
+	}
 	w.Ledger.ActiveViews = 1
 	if cfg.EnableDerivedView && cfg.Budget.MaxDerivedViews == 0 {
 		w.Status |= StatusOverflowViews | StatusPartial
@@ -175,31 +227,105 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	src := &w.lanes[0]
 	dst := &w.lanes[1]
 	dst.active = true
-	dst.lexer = src.lexer
+	dst.lexer.laneLexerCore = src.lexer.laneLexerCore
+	if qn := src.lexer.quoteBufLen; qn > 0 {
+		copy(dst.lexer.quoteBuf[:qn], src.lexer.quoteBuf[:qn])
+	}
 	dst.lexer.view = w.derivedView
 	dst.lexer.pendBound.View = w.derivedView
-	dst.win = src.win
-	dst.sr = src.sr
+
+	dst.win.count = src.win.count
+	if src.win.count > 0 {
+		copy(dst.win.atoms[:src.win.count], src.win.atoms[:src.win.count])
+		copy(dst.win.bounds[:src.win.count], src.win.bounds[:src.win.count])
+		for i := 0; i < int(dst.win.count) && i < len(dst.win.atoms); i++ {
+			dst.win.atoms[i].View = w.derivedView
+		}
+	}
+
+	dst.sr.depth = src.sr.depth
+	dst.sr.openQuotes = src.sr.openQuotes
+	dst.sr.openTags = src.sr.openTags
+	dst.sr.pendingEdge = src.sr.pendingEdge
+	dst.sr.islandActive = src.sr.islandActive
+	dst.sr.proseRunAtoms = src.sr.proseRunAtoms
 	// The live prefix is identical in both views. Rebind only the active
 	// operands, otherwise a transform in the RHS invalidates the LHS.
-	for i := uint8(0); i < dst.sr.depth; i++ {
+	for i := uint8(0); i < src.sr.depth; i++ {
+		dst.sr.stack[i] = src.sr.stack[i]
 		dst.sr.stack[i].val.View = w.derivedView
 	}
-	for i := 0; i < int(dst.win.count) && i < len(dst.win.atoms); i++ {
-		dst.win.atoms[i].View = w.derivedView
-	}
-	if dst.sr.islandActive {
+	if src.sr.islandActive {
+		dst.sr.curIsland = src.sr.curIsland
 		dst.sr.curIsland.View = w.derivedView
 	}
+
 	dst.obs = src.obs
-	dst.projection = src.projection
-	dst.calls = src.calls
-	dst.application = src.application
-	dst.lines = src.lines
-	dst.literals = src.literals
+
+	dst.projection.cur = src.projection.cur
+	dst.projection.groupOpen = src.projection.groupOpen
+	dst.projection.closedEnd = src.projection.closedEnd
+	dst.projection.grouped = src.projection.grouped
+	dst.projection.callable = src.projection.callable
+	dst.projection.step = src.projection.step
+	dst.projection.next = src.projection.next
+	dst.projection.count = src.projection.count
+	if src.projection.count > 0 {
+		copy(dst.projection.slots[:src.projection.count], src.projection.slots[:src.projection.count])
+	}
+
+	dst.calls.headStart = src.calls.headStart
+	dst.calls.closed = src.calls.closed
+	dst.calls.next = src.calls.next
+	dst.calls.count = src.calls.count
+	if src.calls.pending.headLen != 0 || src.calls.pending.argLen != 0 {
+		dst.calls.pending = src.calls.pending
+	} else {
+		dst.calls.pending.headLen, dst.calls.pending.argLen = 0, 0
+	}
+	if src.calls.count > 0 {
+		copy(dst.calls.calls[:src.calls.count], src.calls.calls[:src.calls.count])
+	}
+
+	if src.application.headLen != 0 || src.application.RawEnd != 0 {
+		dst.application = src.application
+	} else {
+		dst.application.headLen, dst.application.RawEnd = 0, 0
+	}
+
+	if src.lines.pending || src.lines.invalid || src.lines.count != 0 || src.lines.headLen != 0 || src.lines.section != 0 {
+		dst.lines = src.lines
+	} else if dst.lines.pending || dst.lines.invalid || dst.lines.count != 0 || dst.lines.headLen != 0 || dst.lines.section != 0 {
+		dst.lines = lineLayout{}
+	}
+
+	dst.literals.start = src.literals.start
+	dst.literals.length = src.literals.length
+	dst.literals.next = src.literals.next
+	dst.literals.count = src.literals.count
+	if src.literals.length != 0 {
+		dst.literals.owner = src.literals.owner
+	}
+	if src.literals.count > 0 {
+		copy(dst.literals.bindings[:src.literals.count], src.literals.bindings[:src.literals.count])
+	}
+
 	dst.fences = src.fences
-	dst.sequences = src.sequences
-	dst.method = src.method
+	if src.method.methodLen != 0 {
+		dst.method = src.method
+	} else {
+		dst.method.methodLen = 0
+	}
+	if src.sequences.count != 0 || src.sequences.relation.Kind != CompNone ||
+		src.sequences.tail.RawEnd != 0 || src.sequences.filter.RawEnd != 0 ||
+		src.sequences.guarded.RawEnd != 0 || src.sequences.witness != (callWitness{}) {
+		dst.sequences = src.sequences
+	} else {
+		dst.sequences.next, dst.sequences.count, dst.sequences.relation = 0, 0, CompositeAtom{}
+		dst.sequences.tail.RawEnd, dst.sequences.filter.RawEnd = 0, 0
+		dst.sequences.guarded.RawEnd = 0
+		dst.sequences.witness = callWitness{}
+	}
 	if w.transfer {
 		dst.text = src.text
 	}
@@ -235,12 +361,18 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.symbolCursor = src.symbolCursor
 	copy(dst.symbols[:src.symbolCount], src.symbols[:src.symbolCount])
 
-	dst.atomHist = src.atomHist
-	dst.famHist = src.famHist
-	dst.famTrans = src.famTrans
-	dst.boundBitCounts = src.boundBitCounts
-	dst.compHist = src.compHist
-	dst.truthHist = src.truthHist
+	if src.totalAtoms != 0 {
+		dst.atomHist = src.atomHist
+		dst.famHist = src.famHist
+		dst.famTrans = src.famTrans
+	}
+	if src.totalBounds != 0 {
+		dst.boundBitCounts = src.boundBitCounts
+	}
+	if src.totalComps != 0 {
+		dst.compHist = src.compHist
+		dst.truthHist = src.truthHist
+	}
 	dst.fragMask = src.fragMask
 	dst.lowConfBounds = src.lowConfBounds
 	dst.decodedBounds = src.decodedBounds
@@ -262,9 +394,22 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active bool) {
 	ln := &w.lanes[idx]
 	ln.active = active
-	ln.projection = projectionState{}
-	ln.calls = callState{}
-	ln.application = WordApplication{}
+	if ln.projection.step != projOff || ln.projection.groupOpen != 0 || ln.projection.closedEnd != 0 || ln.projection.grouped || ln.projection.callable || ln.projection.cur.RawEnd != 0 {
+		ln.projection.cur = Projection{}
+		ln.projection.groupOpen, ln.projection.closedEnd = 0, 0
+		ln.projection.grouped, ln.projection.callable = false, false
+		ln.projection.step = projOff
+	}
+	ln.projection.next, ln.projection.count = 0, 0
+	if ln.calls.pending.headLen != 0 || ln.calls.pending.argLen != 0 || ln.calls.headStart != 0 || ln.calls.closed {
+		ln.calls.pending = StatementCall{}
+		ln.calls.headStart = 0
+		ln.calls.closed = false
+	}
+	ln.calls.next, ln.calls.count = 0, 0
+	if ln.application.headLen != 0 || ln.application.RawEnd != 0 {
+		ln.application = WordApplication{}
+	}
 	ln.arguments.count = 0
 	ln.literals.length, ln.literals.next, ln.literals.count = 0, 0, 0
 	ln.fences = fenceState{}
@@ -274,8 +419,22 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.sequences.guarded.RawEnd = 0
 	ln.sequences.witness = callWitness{}
 	ln.strings.count = 0
-	ln.lines = lineLayout{}
+	if ln.lines.pending || ln.lines.invalid || ln.lines.count != 0 || ln.lines.headLen != 0 || ln.lines.section != 0 {
+		ln.lines = lineLayout{}
+	}
 	if !active {
+		if ln.totalAtoms != 0 {
+			ln.atomHist = [NumAtomKinds]uint32{}
+			ln.famHist = [NumAtomFamilies]uint32{}
+			ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
+		}
+		if ln.totalBounds != 0 {
+			ln.boundBitCounts = [24]uint32{}
+		}
+		if ln.totalComps != 0 {
+			ln.compHist = [NumCompositeKinds]uint32{}
+			ln.truthHist = [6]uint32{}
+		}
 		ln.totalAtoms = 0
 		ln.totalBounds = 0
 		ln.totalComps = 0
@@ -293,6 +452,9 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.sr.reset()
 	ln.obs = langObserverState{}
 
+	hadAtoms := ln.totalAtoms != 0
+	hadBounds := ln.totalBounds != 0
+	hadComps := ln.totalComps != 0
 	ln.ringHead = 0
 	ln.ringCount = 0
 	ln.totalAtoms = 0
@@ -308,12 +470,20 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.symbolCursor = 0
 	ln.sealedCount, ln.sealedEvicted, ln.sealedEnd = 0, 0, 0
 
-	ln.atomHist = [NumAtomKinds]uint32{}
-	ln.famHist = [NumAtomFamilies]uint32{}
-	ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
-	ln.boundBitCounts = [24]uint32{}
-	ln.compHist = [NumCompositeKinds]uint32{}
-	ln.truthHist = [6]uint32{}
+	if !w.overflowOnly {
+		if hadAtoms {
+			ln.atomHist = [NumAtomKinds]uint32{}
+			ln.famHist = [NumAtomFamilies]uint32{}
+			ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
+		}
+		if hadBounds {
+			ln.boundBitCounts = [24]uint32{}
+		}
+		if hadComps {
+			ln.compHist = [NumCompositeKinds]uint32{}
+			ln.truthHist = [6]uint32{}
+		}
+	}
 	ln.fragMask = 0
 	ln.lowConfBounds = 0
 	ln.decodedBounds = 0
@@ -326,7 +496,9 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.maxQuoteDepth = 0
 	ln.maxBracketDepth = 0
 	ln.curBracketDepth = 0
-	ln.langSummary = LanguageSummary{}
+	if !w.overflowOnly && hadAtoms {
+		ln.langSummary = LanguageSummary{}
+	}
 }
 
 func (w *Workspace) laneIndex(v ViewKind) int {
@@ -402,6 +574,13 @@ func (w *Workspace) extendIdentifiers(b []byte) int {
 		return 0
 	}
 	k := uint32(i)
+	if w.observeLayout {
+		activeFieldID := raw.fieldID
+		if w.cfg.DeclaredOnly && w.derivedForked {
+			activeFieldID = derived.fieldID
+		}
+		w.layout.observeIdentASCII(b[:i], activeFieldID, w.rawPos)
+	}
 	w.rawPos += k
 	w.Ledger.BytesScanned += k
 	w.Ledger.RunesDecoded += k
@@ -422,14 +601,24 @@ func (w *Workspace) extendIdentifiers(b []byte) int {
 // stack, transform, EOF and hard field boundary as a full declared scan.
 // Route B omits the independent language counters of Hybrid BC.
 func (w *Workspace) DeclaredFieldOverflows(field []byte, mode InputMode) bool {
+	return w.DeclaredFieldOverflowsSingle(field, mode, false)
+}
+
+func (w *Workspace) DeclaredFieldOverflowsSingle(field []byte, mode InputMode, singleView bool) bool {
+	if declaredFieldCannotOverflowASCII(field, mode) {
+		return false
+	}
 	cfg := DefaultConfig()
-	cfg.Mode, cfg.DeclaredOnly, cfg.Route = mode, true, RouteShiftReduceB
-	w.Reset(cfg)
+	cfg.Mode, cfg.DeclaredOnly, cfg.Route, cfg.StopOnOverflow = mode, true, RouteShiftReduceB, true
+	if singleView && mode != ModePayload && len(field) <= int(cfg.Budget.MaxDecodeBytes) {
+		cfg.EnableDerivedView = false
+	}
+	w.resetForOverflow(cfg)
 	// A complete leading transport escape changes the effective lane
 	// before any expression can form on the wire. Subsequent raw atoms
 	// do not enter the reducer. Even one atom per byte is well below
 	// the default lexical ceiling on a short field.
-	if (mode == ModeQuery || mode == ModeForm) && len(field) >= 3 && len(field) <= 4096 &&
+	if (mode == ModeQuery || mode == ModeForm) && len(field) >= 3 && len(field) < int(cfg.Budget.MaxAtoms) &&
 		field[0] == '%' && field[1] >= '2' && field[1] <= '7' && hexVal(field[2]) >= 0 {
 		w.derivedForked = true
 		w.lanes[0].active = false
@@ -439,7 +628,7 @@ func (w *Workspace) DeclaredFieldOverflows(field []byte, mode InputMode) bool {
 	w.InsertTransportBoundary()
 	w.Finish()
 	over := w.Status.HasOverflow()
-	w.Reset(DefaultConfig())
+	w.overflowOnly = false
 	return over
 }
 
@@ -461,15 +650,57 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 
 	maxB := w.cfg.Budget.MaxInputBytes
 	wire := w.lanes[0].active
-	batch := wire && !w.observeColumns && !w.observeLayout && !w.observeOperand && !w.transfer
+	pctSpecial := !w.derived.declaredOnly || w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm || (w.cfg.Mode == ModeJSON && w.cfg.HypothesisDecode)
+	bsSpecial := !w.derived.declaredOnly || w.cfg.Mode == ModeJSON
+	ampSpecial := !w.derived.declaredOnly
+	plusSpecial := w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm
 
 	for i := 0; i < len(chunk); i++ {
+		if (w.overflowOnly || w.cfg.StopOnOverflow) && w.Status.HasOverflow() {
+			return
+		}
 		if maxB > 0 && w.rawPos >= maxB {
 			w.Status |= StatusOverflowBytes | StatusPartial | StatusTruncated
 			return
 		}
+		if !w.overflowOnly && w.cfg.StopAfterRetained {
+			effIdx := 0
+			if w.cfg.DeclaredOnly && w.lanes[1].active && w.derived.drv.changed {
+				effIdx = 1
+			}
+			if w.lanes[effIdx].totalAtoms > MaxRetainedAtoms {
+				w.overflowOnly = true
+				if effIdx == 1 && wire && (w.cfg.Budget.MaxAtoms == 0 || uint64(w.rawPos)+uint64(len(chunk)-i) < uint64(w.cfg.Budget.MaxAtoms)) {
+					w.lanes[0].active = false
+					wire = false
+				}
+			}
+		}
+		liveOperand := w.observeOperand && !w.operand.bad && !w.operand.closed
+		batchIdent := wire && !w.observeColumns && !liveOperand && !w.transfer
+		noObserverFast := !w.observeColumns && !liveOperand && !w.transfer
+		if !wire && w.lanes[1].active && noObserverFast && (!w.observeLayout || w.layout.invalid) && w.derived.isPassthroughIdle() {
+			if n := w.feedDerivedOnlyASCIIFast(chunk[i:], pctSpecial, bsSpecial, ampSpecial, plusSpecial); n > 0 {
+				i += n - 1
+				continue
+			}
+		}
+		if wire && !w.observeColumns && !liveOperand && (!w.transfer || !w.lanes[1].active && w.lanes[0].text.invalid) &&
+			(!w.observeLayout || w.layout.invalid) && w.rawUTF8.bufLen == 0 {
+			if !w.lanes[1].active {
+				if n := w.feedASCIIFast(chunk[i:]); n > 0 {
+					i += n - 1
+					continue
+				}
+			} else if !w.transfer && w.derived.isPassthroughIdle() {
+				if n := w.feedDualASCIIFast(chunk[i:], pctSpecial, bsSpecial, ampSpecial, plusSpecial); n > 0 {
+					i += n - 1
+					continue
+				}
+			}
+		}
 		b := chunk[i]
-		if b < 0x80 && batch && w.lanes[0].lexer.canAppendASCII() && w.rawUTF8.bufLen == 0 && asciiIdentByte(b) {
+		if b < 0x80 && batchIdent && w.lanes[0].lexer.canAppendASCII() && w.rawUTF8.bufLen == 0 && asciiIdentByte(b) {
 			if n := w.extendIdentifiers(chunk[i:]); n > 0 {
 				i += n - 1
 				continue
@@ -490,37 +721,40 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 			if b < 0x80 && w.rawUTF8.bufLen == 0 {
 				w.Ledger.RunesDecoded++
 				ev := runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}
-				if batch && b >= ' ' {
+				if batchIdent && b >= ' ' {
+					if w.observeLayout && !w.layout.invalid && !(w.cfg.DeclaredOnly && w.derivedForked) {
+						w.layout.observe(&w.lanes[0].lexer, ev)
+					}
 					w.feedLaneRune(&w.lanes[0].lexer, ev)
 				} else {
 					w.feedInput(&w.lanes[0].lexer, ev)
 				}
 			} else {
-				w.rawUTF8.feedByte(b, pos, func(ev runeEvent) {
-					w.Ledger.RunesDecoded++
-					w.feedInput(&w.lanes[0].lexer, ev)
-				})
+				w.rawUTF8.feedByte(b, pos, w.emitRawUTF8Rune)
 			}
 
 		}
 		// 2. Simultaneous Incremental Derived View Lane (active only once forked!)
 		if w.lanes[1].active {
 			d := &w.derived
-			if b >= ' ' && b < 0x7f && b != '%' && b != '\\' && b != '&' && b != '+' && d.isPassthroughIdle() &&
+			if b >= ' ' && b < 0x7f &&
+				!(pctSpecial && b == '%') && !(bsSpecial && b == '\\') &&
+				!(ampSpecial && b == '&') && !(plusSpecial && b == '+') &&
+				d.isPassthroughIdle() &&
 				(d.drv.maxBytes == 0 || d.drv.outBytes < d.drv.maxBytes) {
 				d.drv.outBytes++
 				w.Ledger.DerivedBytesDecoded++
 				ev := runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}
-				if batch {
+				if noObserverFast {
+					if w.observeLayout && !w.layout.invalid && w.cfg.DeclaredOnly && w.derivedForked {
+						w.layout.observe(&w.lanes[1].lexer, ev)
+					}
 					w.feedLaneRune(&w.lanes[1].lexer, ev)
 				} else {
 					w.feedInput(&w.lanes[1].lexer, ev)
 				}
 			} else {
-				d.feedByte(b, pos, func(ev runeEvent) {
-					w.Ledger.DerivedBytesDecoded++
-					w.feedInput(&w.lanes[1].lexer, ev)
-				})
+				d.feedByte(b, pos, w.emitDerivedRune)
 			}
 			if d.drv.overflowed {
 				w.Status |= StatusOverflowViews | StatusPartial
@@ -532,6 +766,23 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
 		}
 	}
+}
+
+func (w *Workspace) emitRawUTF8Rune(ev runeEvent) {
+	w.Ledger.RunesDecoded++
+	w.feedInput(&w.lanes[0].lexer, ev)
+}
+
+func (w *Workspace) emitDerivedRune(ev runeEvent) {
+	w.Ledger.DerivedBytesDecoded++
+	if !w.observeColumns && !w.observeOperand && !w.transfer && ev.r >= ' ' {
+		if w.observeLayout && !w.layout.invalid && w.cfg.DeclaredOnly && w.derivedForked {
+			w.layout.observe(&w.lanes[1].lexer, ev)
+		}
+		w.feedLaneRune(&w.lanes[1].lexer, ev)
+		return
+	}
+	w.feedInput(&w.lanes[1].lexer, ev)
 }
 
 // InsertTransportBoundary injects an impassable Layer-2 TransportBoundary (e.g. between
@@ -678,10 +929,12 @@ func (w *Workspace) Finish() {
 		eofBnd.ViewEnd = ln.lexer.viewPos
 		w.recordBoundaryOnly(i, eofBnd)
 		w.flushShiftReduceAtBarrier(i, eofBnd)
-		ln.langSummary = finalizeLanguageSummary(&ln.obs, ln.totalAtoms)
-		if ln.langSummary.Ambiguity > 0.72 {
-			w.Status |= StatusAmbiguous
-			ln.fragMask |= fragBit(FragAmbiguousFragment)
+		if !w.overflowOnly {
+			ln.langSummary = finalizeLanguageSummary(&ln.obs, ln.totalAtoms)
+			if ln.langSummary.Ambiguity > 0.72 {
+				w.Status |= StatusAmbiguous
+				ln.fragMask |= fragBit(FragAmbiguousFragment)
+			}
 		}
 	}
 
@@ -712,6 +965,14 @@ func (w *Workspace) Scan(input []byte, cfg Config) {
 	w.Reset(cfg)
 	w.FeedChunk(input)
 	w.Finish()
+}
+
+// EffectiveTotalAtoms returns the total emitted atom count of the effective view.
+func (w *Workspace) EffectiveTotalAtoms() uint32 {
+	if w.lanes[1].active && w.derived.drv.changed {
+		return w.lanes[1].totalAtoms
+	}
+	return w.lanes[0].totalAtoms
 }
 
 func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
@@ -754,20 +1015,6 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 		w.Ledger.BoundariesEmitted++
 	}
 
-	ln.atomHist[atom.Kind]++
-	ln.famHist[newFam]++
-	if l.hasPrevAtom {
-		ln.famTrans[l.prevAtomFam][newFam]++
-	}
-	if atom.Flags&AtomFlagFromDecoded != 0 {
-		ln.decodedAtoms++
-	}
-	if atom.Flags&AtomFlagRepeatedLocalSym != 0 {
-		ln.repeatedIdents++
-		if atom.Flags&AtomFlagExactByteVerified != 0 {
-			ln.exactIdents++
-		}
-	}
 	if atom.Kind == AtomBracketOpen {
 		ln.curBracketDepth++
 		if ln.curBracketDepth > ln.maxBracketDepth {
@@ -780,16 +1027,6 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 			atom.Flags |= AtomFlagExternalClose
 		}
 	}
-	if atom.Kind == AtomStringLiteralCandidate || atom.Kind == AtomQuotedSpan || atom.Kind == AtomQuote {
-		if ln.maxQuoteDepth == 0 {
-			ln.maxQuoteDepth = 1
-		}
-		if atom.Flags&AtomFlagContainsEscape != 0 && ln.maxQuoteDepth < 2 {
-			ln.maxQuoteDepth = 2
-		}
-	}
-
-	w.recordBoundaryStats(ln, bnd)
 
 	// Store into rolling O(1) ring buffer
 	ln.atomRing[ln.ringHead] = atom
@@ -801,14 +1038,38 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 		w.Ledger.AtomRingEvictions++
 	}
 
-	// Retain bounded prefix evidence
-	if int(ln.retainedAtomN) < MaxRetainedAtoms {
-		ln.retainedAtoms[ln.retainedAtomN] = atom
-		ln.retainedAtomN++
-	}
-	if int(ln.retainedBoundN) < MaxRetainedBounds {
-		ln.retainedBounds[ln.retainedBoundN] = bnd
-		ln.retainedBoundN++
+	if !w.overflowOnly {
+		ln.atomHist[atom.Kind]++
+		ln.famHist[newFam]++
+		if l.hasPrevAtom {
+			ln.famTrans[l.prevAtomFam][newFam]++
+		}
+		if atom.Flags&AtomFlagFromDecoded != 0 {
+			ln.decodedAtoms++
+		}
+		if atom.Flags&AtomFlagRepeatedLocalSym != 0 {
+			ln.repeatedIdents++
+			if atom.Flags&AtomFlagExactByteVerified != 0 {
+				ln.exactIdents++
+			}
+		}
+		if atom.Kind == AtomStringLiteralCandidate || atom.Kind == AtomQuotedSpan || atom.Kind == AtomQuote {
+			if ln.maxQuoteDepth == 0 {
+				ln.maxQuoteDepth = 1
+			}
+			if atom.Flags&AtomFlagContainsEscape != 0 && ln.maxQuoteDepth < 2 {
+				ln.maxQuoteDepth = 2
+			}
+		}
+		w.recordBoundaryStats(ln, bnd)
+		if int(ln.retainedAtomN) < MaxRetainedAtoms {
+			ln.retainedAtoms[ln.retainedAtomN] = atom
+			ln.retainedAtomN++
+		}
+		if int(ln.retainedBoundN) < MaxRetainedBounds {
+			ln.retainedBounds[ln.retainedBoundN] = bnd
+			ln.retainedBoundN++
+		}
 	}
 
 	// Advance Layer 3 / 4 / 5 / 6 streaming reduction
@@ -833,10 +1094,12 @@ func (w *Workspace) recordBoundaryOnly(laneIdx int, bnd BoundaryEvidence) {
 	if laneIdx == 0 {
 		w.Ledger.BoundariesEmitted++
 	}
-	w.recordBoundaryStats(ln, bnd)
-	if int(ln.retainedBoundN) < MaxRetainedBounds {
-		ln.retainedBounds[ln.retainedBoundN] = bnd
-		ln.retainedBoundN++
+	if !w.overflowOnly {
+		w.recordBoundaryStats(ln, bnd)
+		if int(ln.retainedBoundN) < MaxRetainedBounds {
+			ln.retainedBounds[ln.retainedBoundN] = bnd
+			ln.retainedBoundN++
+		}
 	}
 }
 

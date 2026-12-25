@@ -45,6 +45,10 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 		if word := ctx.Stats().RawByteMask[1]; word != 0 && word&(1<<('\\'-64)) == 0 {
 			entered &^= 1 << s.subs.shortShellTail
 		}
+	} else if ctx.Track() == ragel.TrackDecoded {
+		if word := ctx.Stats().NormByteMask[1]; word != 0 && word&(1<<('\\'-64)) == 0 {
+			entered &^= 1 << s.subs.shortShellTail
+		}
 	}
 	return entered
 }

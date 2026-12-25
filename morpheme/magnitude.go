@@ -38,18 +38,56 @@ func (l *laneLexer) appendIntegerDigit(base, d uint64) {
 
 // Called synchronously as the lexer emits the operand. The retained
 // bounded prefix of Atom records is never required by the reducer.
-func (l *laneLexer) operand(a Atom) AbstractValue {
-	v := abstractValueFromAtom(a)
-	if v.Kind == absNumber && v.Overflow && !v.IsFloat {
-		if l.numOverflow {
-			v.wide = l.wide
+func (l *laneLexer) fillOperand(v *AbstractValue, a *Atom) {
+	v.ScopeID = a.ScopeID
+	v.FieldID = a.FieldID
+	v.View = a.View
+	v.SymSlot = a.SymSlot
+	v.ByteLen = a.ByteLen
+	switch {
+	case a.Roles&RoleNullLiteral != 0:
+		v.Kind = absNull
+		v.Truth = TruthNull
+	case a.Roles&RoleBoolLiteral != 0:
+		v.Kind = absBoolean
+		if a.ByteLen == 4 {
+			v.Truth = TruthConstantTrue
+			v.IntVal = 1
 		} else {
-			v.wide.words[0] = l.numU64
+			v.Truth = TruthConstantFalse
+			v.IntVal = 0
 		}
-		v.wide.negative = l.numNeg
-		v.wide.hex = l.numHex
+	case a.IsNumeric() && a.Kind != AtomNumericPrefix && a.Kind != AtomNumberSequence && a.Flags&AtomFlagComplete != 0:
+		v.Kind = absNumber
+		v.IntVal = a.IntVal
+		fv := a.FloatVal()
+		v.FloatVal = fv
+		v.MagKey = a.MagKey
+		v.IsFloat = (a.Kind == AtomDecimal || a.Kind == AtomScientificNumberCandidate || a.Kind == AtomNonCanonicalNumber && fv != float64(a.IntVal))
+		v.Overflow = (a.Flags&AtomFlagNumericOverflow != 0)
+		if v.IsFloat {
+			v.RawHash, v.FoldHash = a.RawHash, a.FoldHash
+			v.wide.negative = a.Flags&AtomFlagSignedNeg != 0
+		} else if v.Overflow {
+			if l.numOverflow {
+				v.wide = l.wide
+			} else {
+				v.wide.words[0] = l.numU64
+			}
+			v.wide.negative = l.numNeg
+			v.wide.hex = l.numHex
+		}
+	case a.Kind == AtomStringLiteralCandidate && a.Flags&AtomFlagComplete != 0:
+		v.Kind = absString
+		v.RawHash = a.RawHash
+		v.FoldHash = a.FoldHash
+		v.ExactByte = (a.ByteLen <= MaxVerifySpanBytes)
+	case a.IsIdentifierLike():
+		v.Kind = absSymbol
+		v.RawHash = a.RawHash
+		v.FoldHash = a.FoldHash
+		v.ExactByte = (a.Flags&AtomFlagExactByteVerified != 0 || a.ByteLen <= MaxVerifySpanBytes)
 	}
-	return v
 }
 
 func (x wideInteger) exact() bool {

@@ -776,6 +776,18 @@ func redirectSymbols(ctx *ragel.ActionCtx, n int) uint64 {
 func (u *uriRedirTrackState) readTrack(tb []byte, low uint64) bool {
 	const ws = 1<<' ' | 1<<'\t' | 1<<'\n' | 1<<'\v' | 1<<'\f' | 1<<'\r'
 	if low&ws != 0 {
+		if low&(1<<'\t'|1<<'\v'|1<<'\f') == 0 && len(tb) > len(u.buf)+2 {
+			t := tb
+			for len(t) > 0 && trimWSLUT[t[0]] {
+				t = t[1:]
+			}
+			for len(t) > 0 && trimWSLUT[t[len(t)-1]] {
+				t = t[:len(t)-1]
+			}
+			if len(t) > len(u.buf)+2 {
+				return false
+			}
+		}
 		return u.read(tb)
 	}
 	n := len(tb)
@@ -1095,24 +1107,11 @@ func sliceHasSuffixASCII(a []byte, s string) bool {
 }
 
 func findByte(b []byte, ch byte) int {
-	if len(b) >= 24 {
-		return firstByteSpan(b, ch, 0)
-	}
-	for i, c := range b {
-		if c == ch {
-			return i
-		}
-	}
-	return -1
+	return fastFindByte(b, ch)
 }
 
 func findLastByte(b []byte, ch byte) int {
-	for i := len(b) - 1; i >= 0; i-- {
-		if b[i] == ch {
-			return i
-		}
-	}
-	return -1
+	return fastFindLastByte(b, ch)
 }
 
 func findFirstAny2(b []byte, c1, c2 byte) int {

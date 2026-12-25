@@ -19,9 +19,10 @@ func (m *docContextModule) scalarSubqueries(b *ragel.Builder) {
 // bounded and every successful branch consumes input. A parenthesized
 // constant projection alone is common in prose and is insufficient.
 type sqlScalarReader struct {
-	p       []byte
-	queries int
-	bound   bool
+	p           []byte
+	queries     int
+	bound       bool
+	allowColumn bool
 }
 
 func scalarSubquery(p []byte) bool {
@@ -196,6 +197,29 @@ func (s *sqlScalarReader) value(depth int) bool {
 		s.bound = true
 		return s.take("(") && s.take("select") && s.projection(depth+1)
 	}
+	if s.take("case") {
+		if !s.take("when") {
+			if !s.value(depth+1) || !s.take("when") {
+				return false
+			}
+		}
+		for {
+			if !s.expression(depth+1) || !s.take("then") || !s.expression(depth+1) {
+				return false
+			}
+			if !s.take("when") {
+				break
+			}
+		}
+		if s.take("else") && !s.expression(depth+1) {
+			return false
+		}
+		if !s.take("end") {
+			return false
+		}
+		s.bound = true
+		return true
+	}
 	if s.take("(") {
 		if s.take("select") {
 			return s.projection(depth + 1)
@@ -242,7 +266,7 @@ func (s *sqlScalarReader) value(depth int) bool {
 		return false
 	}
 	if !s.take("(") {
-		return depth > 0
+		return depth > 0 || s.allowColumn
 	}
 	s.bound = true
 	if s.take("*") {
@@ -290,6 +314,9 @@ func (s *sqlScalarReader) projection(depth int) bool {
 			return false
 		}
 		s.bound = true
+		if s.take("where") && !s.expression(depth+1) {
+			return false
+		}
 		if s.take("group") && (!s.take("by") || !(s.name() || s.digits())) {
 			return false
 		}

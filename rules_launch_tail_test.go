@@ -14,7 +14,7 @@ func TestInterruptedOperationRoles(t *testing.T) {
 					if !interruptedOperation([]byte(input)) {
 						t.Errorf("lost complete operation %q", input)
 					}
-					if interruptedOperation([]byte(input+" note")) {
+					if interruptedOperation([]byte(input + " note")) {
 						t.Errorf("absorbed free operand %q", input)
 					}
 				}
@@ -39,10 +39,10 @@ func TestInterruptedOperationRoles(t *testing.T) {
 
 func TestBoundedNativeNames(t *testing.T) {
 	for _, suffix := range []string{"share", "view"} {
-		if completeLaunchBytes([]byte("net "+suffix)) {
+		if completeLaunchBytes([]byte("net " + suffix)) {
 			t.Errorf("accepted standalone name %s", suffix)
 		}
-		if !completeLaunchBytes([]byte("cmd /c net "+suffix)) {
+		if !completeLaunchBytes([]byte("cmd /c net " + suffix)) {
 			t.Errorf("lost qualified invocation %s", suffix)
 		}
 	}

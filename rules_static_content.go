@@ -33,14 +33,20 @@ func literalSuffix(b *ragel.Builder, name, prefix, expr string) ragel.FlagID {
 func (m *docContextModule) staticContent(b *ragel.Builder) {
 	f := &m.spec.flags
 	f.escapedWord = b.Flag("escaped_word")
-	escaped := b.RegisterTrackState("escaped_word", false, func() ragel.TrackState {
-		return &escapedWord{flag: f.escapedWord}
-	})
+	// Require non-Latin-1 codepoints (> U+00FF) directly in the SOI trie so
+	// ASCII \u00XX evasion spellings never yield out of C99 Batch8.
+	const nonZeroHex = "123456789ABCDEFabcdef"
+	var escPrefixes [2 * len(nonZeroHex)]string
+	for i := 0; i < len(nonZeroHex); i++ {
+		h := nonZeroHex[i : i+1]
+		escPrefixes[i] = `\u` + h
+		escPrefixes[len(nonZeroHex)+i] = `\u0` + h
+	}
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
-		if n := len(c.TrackBytes()); n >= 6 && n%6 == 0 {
-			c.EnterSubMachine(escaped)
+		if matchEscapedWord(c.TrackBytes()) {
+			c.SetFlag(f.escapedWord)
 		}
-	}, `\u`)
+	}, escPrefixes[:]...)
 	f.clockMember = literalSuffix(b, "clock_member", `"`,
 		`[a-zA-Z][a-zA-Z_0-9]{0,62}":[ \t]*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})",?[ \t\n\r\v\f]*`)
 
@@ -54,19 +60,16 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 	f.exportedProps = literalSuffix(b, "exported_props", "<script>", ws+`(?:`+prop+ws+`)+</script>`+ws)
 
 	// Quantity labels also accept units written in non-ASCII scripts.
+	// TrackRaw buffers are complete, so evaluate directly without waking a sub-machine.
 	f.quantityLabel = b.Flag("quantity_label")
-	id := b.RegisterTrackState("quantity_label", false, func() ragel.TrackState {
-		return &quantityLabel{flag: f.quantityLabel}
-	})
-	// Fuse the first identifier byte into the anchored trie. Ordinary
-	// JSON objects can stay in the scanner without entering Go.
 	var names [26]string
 	for i := range names {
 		names[i] = string([]byte{'{', 'a' + byte(i)})
 	}
 	b.OnPrefixTrack(ragel.PrefixTrimSOI, ragel.TrackMaskRaw, true, func(c *ragel.ActionCtx) {
-		if len(c.TrackBytes()) <= 256 {
-			c.EnterSubMachine(id)
+		buf := c.TrackBytes()
+		if len(buf) <= 256 && matchQuantityLabel(buf[c.MatchEnd():]) {
+			c.SetFlag(f.quantityLabel)
 		}
 	}, names[:]...)
 }
@@ -74,7 +77,6 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 // A localizable quantity label, such as "{count} / {total} files".
 // Both placeholders must be simple names. The unit is a single word.
 type quantityLabel struct {
-	flag      ragel.FlagID
 	state, n  int
 	want      string
 	runeBytes [utf8.UTFMax]byte
@@ -90,14 +92,14 @@ const (
 )
 
 // The prefix already consumed the first ASCII letter of the first name.
-func (x *quantityLabel) Reset() { x.state, x.n, x.width, x.want = quantityFirst, 1, 0, "" }
-
-func (x *quantityLabel) Step(c *ragel.ActionCtx, b byte) bool {
-	if c.MatchStart() >= 256 || !x.consume(b) {
-		x.state = -1
-		return false
+func matchQuantityLabel(rem []byte) bool {
+	x := quantityLabel{state: quantityFirst, n: 1}
+	for i := 0; i < len(rem); i++ {
+		if !x.consume(rem[i]) {
+			return false
+		}
 	}
-	return true
+	return x.width == 0 && (x.state == quantityText || x.state == quantityTail)
 }
 
 func (x *quantityLabel) consume(b byte) bool {
@@ -149,60 +151,29 @@ func (x *quantityLabel) consume(b byte) bool {
 	return true
 }
 
-func (x *quantityLabel) OnEOF(c *ragel.ActionCtx) {
-	if x.width == 0 && (x.state == quantityText || x.state == quantityTail) {
-		c.SetFlag(x.flag)
-	}
-}
-
 // The generic decoder preserves non-Latin-1 JSON escapes. Repeated
-// backslashes can then look like a redirect. Track the whole spelling
+// backslashes can then look like a redirect. Validate the whole spelling
 // from a leading \u through EOF, without changing the decoded stream.
-type escapedWord struct {
-	flag  ragel.FlagID
-	value rune
-	step  int
-}
-
-func (s *escapedWord) Reset() { s.step, s.value = 0, 0 }
-
-func (s *escapedWord) Step(_ *ragel.ActionCtx, b byte) bool {
-	// Entered submachines receive EOF even if they stopped early.
-	if !s.consume(b) {
-		s.step = -1
+func matchEscapedWord(buf []byte) bool {
+	n := len(buf)
+	if n < 6 || n%6 != 0 {
 		return false
 	}
-	return true
-}
-
-func (s *escapedWord) consume(b byte) bool {
-	switch s.step {
-	case 4:
-		if b != '\\' {
+	for i := 0; i < n; i += 6 {
+		if buf[i] != '\\' || buf[i+1] != 'u' {
 			return false
 		}
-	case 5:
-		if b != 'u' {
-			return false
+		var r rune
+		for j := 2; j < 6; j++ {
+			d := unhex(buf[i+j])
+			if d < 0 {
+				return false
+			}
+			r = r<<4 | rune(d)
 		}
-		s.Reset()
-		return true
-	default:
-		d := unhex(b)
-		if d < 0 {
-			return false
-		}
-		s.value = s.value<<4 | rune(d)
-		if s.step == 3 && (s.value <= 255 || !unicode.IsLetter(s.value)) {
+		if r <= 255 || !unicode.IsLetter(r) {
 			return false
 		}
 	}
-	s.step++
 	return true
-}
-
-func (s *escapedWord) OnEOF(c *ragel.ActionCtx) {
-	if s.step == 4 {
-		c.SetFlag(s.flag)
-	}
 }

@@ -412,8 +412,12 @@ func BenchmarkHTTPCookieLanes(b *testing.B) {
 				buf.WriteString("\r\n\r\n")
 				reqs[i] = []byte(buf.String())
 				r, err := d.DetectInto(reqs[i], cfg, nil, &w)
-				if err != nil || r.Incomplete || r.Regions.Stats.BatchedFields < 72 {
-					b.Fatalf("warmup: err=%v incomplete=%v fields=%d", err, r.Incomplete, r.Regions.Stats.BatchedFields)
+				wantBatched := 72
+				if tc.prefix == plain {
+					wantBatched = 0
+				}
+				if err != nil || r.Incomplete || r.Regions.Stats.InputFields < 72 || r.Regions.Stats.BatchedFields < wantBatched {
+					b.Fatalf("warmup: err=%v incomplete=%v input=%d fields=%d", err, r.Incomplete, r.Regions.Stats.InputFields, r.Regions.Stats.BatchedFields)
 				}
 			}
 			b.SetBytes(int64(len(reqs[0])))

@@ -7,6 +7,7 @@ import "github.com/yaklang/minirehs/ragel"
 // paths use the same observations and retain no segment buffers.
 type payloadDocument struct {
 	checkedInterruption   bool
+	nonCRLFSignal         bool
 	markupFrom, markupEnd int
 	bytes, segments       int
 	js, code, article     int
@@ -35,7 +36,22 @@ func (d *payloadDocument) finish(gate *islandGate) PayloadDetection {
 	return r
 }
 
+func (d *payloadDocument) finishRaw(raw []byte, gate *islandGate) PayloadDetection {
+	r := d.finish(gate)
+	if (r.Alert || r.Review) && r.Family == ClassCRLF && !d.nonCRLFSignal && len(raw) <= 1024 {
+		if kind := plainHTTPMessageKind(raw); kind != "" && kind != "redirect" && kind != "html_response" && requestRecordProof(raw).family == "" {
+			r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+			r.Risk, r.Family = 0, ""
+			r.Evidence = PayloadMatch{ByteEnd: len(raw)}
+		}
+	}
+	return r
+}
+
 func (d *payloadDocument) add(s *payloadStream, r *PayloadDetection, confirmed bool) {
+	if !d.nonCRLFSignal && s.hasNonCRLFSegmentSignal(false, false) {
+		d.nonCRLFSignal = true
+	}
 	s.applyTwoTierSerializationDecision(r)
 	e, sc, m := s.engine, s.ws.sc, &s.sum
 	d.serialized |= m.serializedContent | r.SerializedContent

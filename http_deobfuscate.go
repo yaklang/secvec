@@ -46,7 +46,8 @@ func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxB
 		return dec, true, issue
 	}
 	if looksLikeUTF7Evasion(body, contentType) {
-		dec, changed, issue := decodeUTF7Bounded(body, maxBytes, screen && !strings.Contains(contentType, "utf-7"))
+		out := pb.decodeSpace(min(len(body), maxBytes))
+		dec, changed, issue := decodeUTF7BoundedInto(body, maxBytes, screen && !strings.Contains(contentType, "utf-7"), out)
 		if !strings.Contains(contentType, "utf-7") {
 			issue &^= HTTPCharsetError
 		}
@@ -282,8 +283,12 @@ func isUTF7Base64Byte(c byte) bool {
 }
 
 func decodeUTF7Bounded(b []byte, maxBytes int, implicit bool) ([]byte, bool, HTTPScanIssue) {
+	return decodeUTF7BoundedInto(b, maxBytes, implicit, make([]byte, 0, min(len(b), maxBytes)))
+}
+
+func decodeUTF7BoundedInto(b []byte, maxBytes int, implicit bool, out []byte) ([]byte, bool, HTTPScanIssue) {
 	limit := min(len(b), maxBytes*2)
-	out := make([]byte, 0, min(len(b), maxBytes))
+	out = out[:0]
 	changed := false
 	var issue HTTPScanIssue
 	i := 0
@@ -597,33 +602,58 @@ func containsMIMEFoldASCII(buf []byte, sub string) bool {
 	if m == 0 || len(buf) < m {
 		return false
 	}
+	for j := 0; j < m; j++ {
+		if sub[j] >= 'A' && sub[j] <= 'Z' {
+			return false
+		}
+	}
 	c0 := sub[0]
 	if m == 1 {
 		if c0 >= 'a' && c0 <= 'z' {
 			return bytes.IndexByte(buf, c0) >= 0 || bytes.IndexByte(buf, c0-('a'-'A')) >= 0
 		}
-		if c0 >= 'A' && c0 <= 'Z' {
-			return false
-		}
 		return bytes.IndexByte(buf, c0) >= 0
 	}
 	c1 := sub[1]
 	cm1 := sub[m-1]
-	// When the leading byte is case-invariant punctuation ('<', '%', '_', '-', '/', '$', '.'),
-	// use SIMD bytes.IndexByte to jump directly between anchors instead of scanning every word.
-	if c0 < 'a' || c0 > 'z' {
-		if c0 >= 'A' && c0 <= 'Z' {
-			return false
+	// Whenever sub contains any case-invariant byte (punctuation, delimiter, or digit),
+	// use SIMD bytes.IndexByte on the highest-selectivity anchor byte instead of
+	// scanning every letter word.
+	anchorIdx := -1
+	bestScore := 0
+	for j := m - 1; j >= 0; j-- {
+		ch := sub[j]
+		if ch >= 'a' && ch <= 'z' {
+			continue
 		}
+		score := 1
+		if ch < '0' || ch > '9' {
+			score = 2
+			switch ch {
+			case ';', '=', '<', '>', '$', ':', '@', '[', ']', '{', '}', '\\', '|', '^', '`', '~', '*', '?':
+				score = 3
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			anchorIdx = j
+			if score == 3 {
+				break
+			}
+		}
+	}
+	if anchorIdx >= 0 {
+		anchor := sub[anchorIdx]
 		for len(buf) >= m {
-			idx := bytes.IndexByte(buf[:len(buf)-m+1], c0)
+			end := len(buf) - m + anchorIdx + 1
+			idx := bytes.IndexByte(buf[anchorIdx:end], anchor)
 			if idx < 0 {
 				return false
 			}
-			if toLowerASCII(buf[idx+1]) == c1 && toLowerASCII(buf[idx+m-1]) == cm1 {
+			if toLowerASCII(buf[idx]) == c0 && toLowerASCII(buf[idx+m-1]) == cm1 {
 				ok := true
-				for j := 2; j < m-1; j++ {
-					if toLowerASCII(buf[idx+j]) != sub[j] {
+				for j := 1; j < m-1; j++ {
+					if j != anchorIdx && toLowerASCII(buf[idx+j]) != sub[j] {
 						ok = false
 						break
 					}

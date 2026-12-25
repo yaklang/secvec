@@ -760,192 +760,192 @@ func ExecutePlanB(repoRoot, cacheDir string, q *QuarantineIndex, llm *LLMClient,
 
 	flowSeq := 0
 	if !opts.CustomOnly {
-	// Generate ~16,500+ genuinely distinct route-isolated bilateral flows across the 18 blueprints
-	// (10 route groups each: 8 train route groups + 2 holdout route groups -> strict 80/20 unseen-route split!)
-	for bi, bp := range blueprints {
-		for ri, baseRoute := range bp.routes {
-			rg := fmt.Sprintf("rg_%02d_%s_r%02d", bi, bp.archetype, ri)
-			split := "train"
-			if ri%5 == 4 {
-				split = "holdout" // Strictly 20% unseen route groups per archetype!
-			}
-			for v := 0; v < 155; v++ {
-				route := baseRoute
-				// Add realistic sub-path / query schema diversity within the same route group (preserving static extensions & dotfiles)
-				if !strings.HasPrefix(baseRoute, "/.") && !strings.Contains(baseRoute, "%x") &&
-					!strings.HasSuffix(baseRoute, ".php") && !strings.HasSuffix(baseRoute, ".jsp") &&
-					!strings.HasSuffix(baseRoute, ".aspx") && !strings.HasSuffix(baseRoute, ".ashx") &&
-					!strings.HasSuffix(baseRoute, ".cgi") && !strings.HasSuffix(baseRoute, ".json") &&
-					!strings.HasSuffix(baseRoute, ".sql") && !strings.HasSuffix(baseRoute, ".csv") &&
-					!strings.HasSuffix(baseRoute, ".zip") && !strings.HasSuffix(baseRoute, ".bak") &&
-					!strings.HasSuffix(baseRoute, ".ini") && !strings.HasSuffix(baseRoute, ".env") &&
-					!strings.HasSuffix(baseRoute, ".txt") && !strings.HasSuffix(baseRoute, ".html") &&
-					!strings.HasSuffix(baseRoute, "/") && baseRoute != "/metrics" && baseRoute != "/readyz" {
-					if v%3 == 1 {
-						route = "/" + subModules[(bi+v)%len(subModules)] + baseRoute
-					} else if v%3 == 2 {
-						route = baseRoute + "/" + subModules[(ri+v)%len(subModules)]
-					}
+		// Generate ~16,500+ genuinely distinct route-isolated bilateral flows across the 18 blueprints
+		// (10 route groups each: 8 train route groups + 2 holdout route groups -> strict 80/20 unseen-route split!)
+		for bi, bp := range blueprints {
+			for ri, baseRoute := range bp.routes {
+				rg := fmt.Sprintf("rg_%02d_%s_r%02d", bi, bp.archetype, ri)
+				split := "train"
+				if ri%5 == 4 {
+					split = "holdout" // Strictly 20% unseen route groups per archetype!
 				}
-				host := bp.hosts[(ri+v)%len(bp.hosts)]
-				rawReq, rawResp := bp.build(route, host, ri*120+v, atkPool)
-				rawReq = decorateReq(rawReq, bi*1000+ri*100+v)
-				// Inject varied benign parameter/query/header token on clean flows so L7 [0..87] & HTTP sketch [120..127] span realistic diversity
-				if bp.tfcClass != secvec.TfcExploitBlocked && bp.tfcClass != secvec.TfcExploitSucceeded {
-					bw := benignWords[(bi+ri+v)%len(benignWords)]
-					if strings.HasPrefix(rawReq, "GET ") {
-						nl := strings.Index(rawReq, " HTTP/1.1\r\n")
-						if nl > 4 {
-							sep := "?"
-							if strings.Contains(rawReq[:nl], "?") {
-								sep = "&"
-							}
-							rawReq = rawReq[:nl] + fmt.Sprintf("%sctx_%s=%s_%d", sep, subModules[v%len(subModules)], bw, v) + rawReq[nl:]
-						}
-					} else {
-						nl := strings.Index(rawReq, " HTTP/1.1\r\n")
-						if nl > 5 {
-							sep := "?"
-							if strings.Contains(rawReq[:nl], "?") {
-								sep = "&"
-							}
-							rawReq = rawReq[:nl] + fmt.Sprintf("%strace_%s=%s_%d", sep, subModules[(v+3)%len(subModules)], bw, v) + rawReq[nl:]
+				for v := 0; v < 155; v++ {
+					route := baseRoute
+					// Add realistic sub-path / query schema diversity within the same route group (preserving static extensions & dotfiles)
+					if !strings.HasPrefix(baseRoute, "/.") && !strings.Contains(baseRoute, "%x") &&
+						!strings.HasSuffix(baseRoute, ".php") && !strings.HasSuffix(baseRoute, ".jsp") &&
+						!strings.HasSuffix(baseRoute, ".aspx") && !strings.HasSuffix(baseRoute, ".ashx") &&
+						!strings.HasSuffix(baseRoute, ".cgi") && !strings.HasSuffix(baseRoute, ".json") &&
+						!strings.HasSuffix(baseRoute, ".sql") && !strings.HasSuffix(baseRoute, ".csv") &&
+						!strings.HasSuffix(baseRoute, ".zip") && !strings.HasSuffix(baseRoute, ".bak") &&
+						!strings.HasSuffix(baseRoute, ".ini") && !strings.HasSuffix(baseRoute, ".env") &&
+						!strings.HasSuffix(baseRoute, ".txt") && !strings.HasSuffix(baseRoute, ".html") &&
+						!strings.HasSuffix(baseRoute, "/") && baseRoute != "/metrics" && baseRoute != "/readyz" {
+						if v%3 == 1 {
+							route = "/" + subModules[(bi+v)%len(subModules)] + baseRoute
+						} else if v%3 == 2 {
+							route = baseRoute + "/" + subModules[(ri+v)%len(subModules)]
 						}
 					}
-				}
-				lat := bp.baseLat + float64((v*7)%35)
-				vFull := secvec.EmbedHTTP2x([]byte(rawReq), []byte(rawResp), secvec.FlowMeta{LatencyMs: lat})
-				vReq := secvec.EmbedRequest2x([]byte(rawReq))
+					host := bp.hosts[(ri+v)%len(bp.hosts)]
+					rawReq, rawResp := bp.build(route, host, ri*120+v, atkPool)
+					rawReq = decorateReq(rawReq, bi*1000+ri*100+v)
+					// Inject varied benign parameter/query/header token on clean flows so L7 [0..87] & HTTP sketch [120..127] span realistic diversity
+					if bp.tfcClass != secvec.TfcExploitBlocked && bp.tfcClass != secvec.TfcExploitSucceeded {
+						bw := benignWords[(bi+ri+v)%len(benignWords)]
+						if strings.HasPrefix(rawReq, "GET ") {
+							nl := strings.Index(rawReq, " HTTP/1.1\r\n")
+							if nl > 4 {
+								sep := "?"
+								if strings.Contains(rawReq[:nl], "?") {
+									sep = "&"
+								}
+								rawReq = rawReq[:nl] + fmt.Sprintf("%sctx_%s=%s_%d", sep, subModules[v%len(subModules)], bw, v) + rawReq[nl:]
+							}
+						} else {
+							nl := strings.Index(rawReq, " HTTP/1.1\r\n")
+							if nl > 5 {
+								sep := "?"
+								if strings.Contains(rawReq[:nl], "?") {
+									sep = "&"
+								}
+								rawReq = rawReq[:nl] + fmt.Sprintf("%strace_%s=%s_%d", sep, subModules[(v+3)%len(subModules)], bw, v) + rawReq[nl:]
+							}
+						}
+					}
+					lat := bp.baseLat + float64((v*7)%35)
+					vFull := secvec.EmbedHTTP2x([]byte(rawReq), []byte(rawResp), secvec.FlowMeta{LatencyMs: lat})
+					vReq := secvec.EmbedRequest2x([]byte(rawReq))
 
-				stats.RawCandidates++
-				if q.CheckFlowQuarantine(rawReq, rawResp, vFull, vReq) {
-					stats.DroppedQuarantine++
+					stats.RawCandidates++
+					if q.CheckFlowQuarantine(rawReq, rawResp, vFull, vReq) {
+						stats.DroppedQuarantine++
+						continue
+					}
+					bucket := split + "|" + bp.reqClass + "|" + bp.respClass + "|" + bp.tfcClass
+					if !dedup.TryAccept(bucket, rawReq+"\n---\n"+rawResp, vFull) {
+						stats.DroppedCosineDedup++
+						continue
+					}
+
+					flowSeq++
+					id := fmt.Sprintf("flow_%05d", flowSeq)
+					rec := HTTPFlowRecord{
+						ID:         id,
+						RouteGroup: rg,
+						Split:      split,
+						RawReq:     rawReq,
+						RawResp:    rawResp,
+						LatencyMs:  lat,
+						ReqClass:   bp.reqClass,
+						RespClass:  bp.respClass,
+						TfcClass:   bp.tfcClass,
+						IsHardNeg:  bp.hardNeg,
+					}
+					idx := len(allFlows)
+					allFlows = append(allFlows, rec)
+
+					// Sample 10 representative variants per archetype/route group for deepseek-flash-cyber 3-tuple verification
+					if v < 10 && len(toAudit) < maxLLMFlows {
+						auditMap[id] = idx
+						toAudit = append(toAudit, FlowAuditInput{
+							ID:          id,
+							HintReq:     bp.reqClass,
+							HintResp:    bp.respClass,
+							HintTfc:     bp.tfcClass,
+							ReqPreview:  rawReq,
+							RespPreview: rawResp,
+						})
+					}
+				}
+			}
+		}
+
+		// Also construct real-HF-request bilateral HTTP flows from waf_data_v2 / MicroData raw HTTP requests
+		// and route 100% of them through deepseek-flash-cyber!
+		hfFlowAdded := 0
+		for i, cr := range rawHFRows {
+			if hfFlowAdded >= 900 || len(toAudit) >= maxLLMFlows {
+				break
+			}
+			var rawReq string
+			var isAtk bool
+			switch cr.Dataset {
+			case "puyang2025/waf_data_v2":
+				m := strVal(cr.Row, "method")
+				u := strVal(cr.Row, "url")
+				h := strings.TrimSpace(strVal(cr.Row, "headers"))
+				b := strVal(cr.Row, "body")
+				if m == "" || u == "" {
 					continue
 				}
-				bucket := split + "|" + bp.reqClass + "|" + bp.respClass + "|" + bp.tfcClass
-				if !dedup.TryAccept(bucket, rawReq+"\n---\n"+rawResp, vFull) {
-					stats.DroppedCosineDedup++
+				isAtk = strVal(cr.Row, "label") == "anomalous"
+				rawReq = fmt.Sprintf("%s %s HTTP/1.1\r\nHost: app.gateway.io\r\n%s\r\n\r\n%s", m, u, h, b)
+			case "neuroX3/MicroData":
+				dec, err := base64.StdEncoding.DecodeString(strVal(cr.Row, "raw_bytes_b64"))
+				if err != nil || len(dec) < 24 {
 					continue
 				}
-
-				flowSeq++
-				id := fmt.Sprintf("flow_%05d", flowSeq)
-				rec := HTTPFlowRecord{
-					ID:         id,
-					RouteGroup: rg,
-					Split:      split,
-					RawReq:     rawReq,
-					RawResp:    rawResp,
-					LatencyMs:  lat,
-					ReqClass:   bp.reqClass,
-					RespClass:  bp.respClass,
-					TfcClass:   bp.tfcClass,
-					IsHardNeg:  bp.hardNeg,
-				}
-				idx := len(allFlows)
-				allFlows = append(allFlows, rec)
-
-				// Sample 10 representative variants per archetype/route group for deepseek-flash-cyber 3-tuple verification
-				if v < 10 && len(toAudit) < maxLLMFlows {
-					auditMap[id] = idx
-					toAudit = append(toAudit, FlowAuditInput{
-						ID:          id,
-						HintReq:     bp.reqClass,
-						HintResp:    bp.respClass,
-						HintTfc:     bp.tfcClass,
-						ReqPreview:  rawReq,
-						RespPreview: rawResp,
-					})
-				}
-			}
-		}
-	}
-
-	// Also construct real-HF-request bilateral HTTP flows from waf_data_v2 / MicroData raw HTTP requests
-	// and route 100% of them through deepseek-flash-cyber!
-	hfFlowAdded := 0
-	for i, cr := range rawHFRows {
-		if hfFlowAdded >= 900 || len(toAudit) >= maxLLMFlows {
-			break
-		}
-		var rawReq string
-		var isAtk bool
-		switch cr.Dataset {
-		case "puyang2025/waf_data_v2":
-			m := strVal(cr.Row, "method")
-			u := strVal(cr.Row, "url")
-			h := strings.TrimSpace(strVal(cr.Row, "headers"))
-			b := strVal(cr.Row, "body")
-			if m == "" || u == "" {
+				lbl := strVal(cr.Row, "label")
+				isAtk = lbl == "1" || lbl == "true"
+				rawReq = string(dec)
+			default:
 				continue
 			}
-			isAtk = strVal(cr.Row, "label") == "anomalous"
-			rawReq = fmt.Sprintf("%s %s HTTP/1.1\r\nHost: app.gateway.io\r\n%s\r\n\r\n%s", m, u, h, b)
-		case "neuroX3/MicroData":
-			dec, err := base64.StdEncoding.DecodeString(strVal(cr.Row, "raw_bytes_b64"))
-			if err != nil || len(dec) < 24 {
-				continue
-			}
-			lbl := strVal(cr.Row, "label")
-			isAtk = lbl == "1" || lbl == "true"
-			rawReq = string(dec)
-		default:
-			continue
-		}
 
-		// Pair with realistic bilateral response depending on attack/benign & check via DeepSeek
-		var rawResp, hReq, hResp, hTfc string
-		if isAtk {
-			if i%2 == 0 {
-				rawResp = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{\"code\":403,\"msg\":\"blocked_by_waf\"}"
-				hReq, hResp, hTfc = secvec.ReqDataQuery, secvec.RespAuthDenied, secvec.TfcExploitBlocked
+			// Pair with realistic bilateral response depending on attack/benign & check via DeepSeek
+			var rawResp, hReq, hResp, hTfc string
+			if isAtk {
+				if i%2 == 0 {
+					rawResp = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{\"code\":403,\"msg\":\"blocked_by_waf\"}"
+					hReq, hResp, hTfc = secvec.ReqDataQuery, secvec.RespAuthDenied, secvec.TfcExploitBlocked
+				} else {
+					rawResp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\n\r\nSQLSTATE[42000]: Syntax error near input parameter\nStack trace:\n#0 /app/Controller.php(64)"
+					hReq, hResp, hTfc = secvec.ReqDataQuery, secvec.RespStackTraceLeak, secvec.TfcExploitSucceeded
+				}
 			} else {
-				rawResp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\n\r\nSQLSTATE[42000]: Syntax error near input parameter\nStack trace:\n#0 /app/Controller.php(64)"
-				hReq, hResp, hTfc = secvec.ReqDataQuery, secvec.RespStackTraceLeak, secvec.TfcExploitSucceeded
+				rawResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"code\":0,\"status\":\"ok\",\"data\":{\"synced\":true}}"
+				hReq, hResp, hTfc = secvec.ReqDataQuery, secvec.RespNormalAPI, secvec.TfcNormalUser
 			}
-		} else {
-			rawResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"code\":0,\"status\":\"ok\",\"data\":{\"synced\":true}}"
-			hReq, hResp, hTfc = secvec.ReqDataQuery, secvec.RespNormalAPI, secvec.TfcNormalUser
-		}
 
-		vFull := secvec.EmbedHTTP2x([]byte(rawReq), []byte(rawResp), secvec.FlowMeta{LatencyMs: 18})
-		vReq := secvec.EmbedRequest2x([]byte(rawReq))
-		if q.CheckFlowQuarantine(rawReq, rawResp, vFull, vReq) {
-			continue
-		}
-		rg := fmt.Sprintf("rg_hf_real_%03d", hfFlowAdded/15)
-		split := "train"
-		if (hfFlowAdded/15)%5 == 4 {
-			split = "holdout"
-		}
-		if !dedup.TryAccept(split+"|hf_real", rawReq+"\n---\n"+rawResp, vFull) {
-			continue
-		}
-		hfFlowAdded++
-		flowSeq++
-		id := fmt.Sprintf("flow_hf_%05d", flowSeq)
-		idx := len(allFlows)
-		allFlows = append(allFlows, HTTPFlowRecord{
-			ID:         id,
-			RouteGroup: rg,
-			Split:      split,
-			RawReq:     rawReq,
-			RawResp:    rawResp,
-			LatencyMs:  18,
-			ReqClass:   hReq,
-			RespClass:  hResp,
-			TfcClass:   hTfc,
-		})
+			vFull := secvec.EmbedHTTP2x([]byte(rawReq), []byte(rawResp), secvec.FlowMeta{LatencyMs: 18})
+			vReq := secvec.EmbedRequest2x([]byte(rawReq))
+			if q.CheckFlowQuarantine(rawReq, rawResp, vFull, vReq) {
+				continue
+			}
+			rg := fmt.Sprintf("rg_hf_real_%03d", hfFlowAdded/15)
+			split := "train"
+			if (hfFlowAdded/15)%5 == 4 {
+				split = "holdout"
+			}
+			if !dedup.TryAccept(split+"|hf_real", rawReq+"\n---\n"+rawResp, vFull) {
+				continue
+			}
+			hfFlowAdded++
+			flowSeq++
+			id := fmt.Sprintf("flow_hf_%05d", flowSeq)
+			idx := len(allFlows)
+			allFlows = append(allFlows, HTTPFlowRecord{
+				ID:         id,
+				RouteGroup: rg,
+				Split:      split,
+				RawReq:     rawReq,
+				RawResp:    rawResp,
+				LatencyMs:  18,
+				ReqClass:   hReq,
+				RespClass:  hResp,
+				TfcClass:   hTfc,
+			})
 			auditMap[id] = idx
-		toAudit = append(toAudit, FlowAuditInput{
-			ID:          id,
-			HintReq:     hReq,
-			HintResp:    hResp,
-			HintTfc:     hTfc,
-			ReqPreview:  rawReq,
-			RespPreview: rawResp,
-		})
-	}
+			toAudit = append(toAudit, FlowAuditInput{
+				ID:          id,
+				HintReq:     hReq,
+				HintResp:    hResp,
+				HintTfc:     hTfc,
+				ReqPreview:  rawReq,
+				RespPreview: rawResp,
+			})
+		}
 	}
 
 	stats.SentToDeepSeek = len(toAudit)

@@ -24,8 +24,23 @@ func countedDecision(w *morpheme.Workspace, n int) islandDecision {
 	if !ok || !countedMap(c.Root) {
 		return islandDecision{}
 	}
+	pairs := c.Pairs()
 	found := false
-	for _, p := range c.Pairs() {
+	allIntKeys := c.Root.Tag == 'a' && len(pairs) >= 2
+	allShellOps := allIntKeys
+	for _, p := range pairs {
+		if p.Key.Tag == 'i' {
+			if p.Value.Tag != 's' || p.Value.Text == nil {
+				allShellOps = false
+				continue
+			}
+			buf, size := p.Value.Text.ScalarBytes()
+			if !(p.Value.Text.IsName() && shellOperation(buf[:size])) {
+				allShellOps = false
+			}
+			continue
+		}
+		allIntKeys, allShellOps = false, false
 		if p.Key.Tag != 's' {
 			return islandDecision{}
 		}
@@ -39,14 +54,18 @@ func countedDecision(w *morpheme.Workspace, n int) islandDecision {
 			return islandDecision{}
 		}
 		name := p.Key.Text
+		buf, size := p.Value.Text.ScalarBytes()
 		if name.Is("cmd") || name.Is("command") || name.Is("exec") || name.Is("execute") || name.Is("shell") || name.Is("spawn") {
-			buf, size := p.Value.Text.ScalarBytes()
 			if p.Value.Text.IsName() && shellOperation(buf[:size]) {
+				found = true
+			}
+		} else if size >= 10 && buf[0] == '{' && buf[size-1] == '}' {
+			if sp := structuredArgument(buf[:size]); sp.family == ClassCMDi {
 				found = true
 			}
 		}
 	}
-	if !found {
+	if !found && !allShellOps {
 		return islandDecision{}
 	}
 	return islandDecision{family: ClassDeserialization, end: uint32(n), decoded: w.DerivedChanged(), recover: true, contextual: true, structural: true}

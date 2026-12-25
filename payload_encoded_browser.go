@@ -9,12 +9,16 @@ func shiftedBrowserDocument(raw []byte, form bool) bool {
 	if len(raw) < 14 || len(raw) > 3*maxNumericView {
 		return false
 	}
-	b := raw
-	var buf [3 * maxNumericView]byte
 	if form {
 		if !sliceHasPrefixASCII(raw, "%2b") {
 			return false
 		}
+	} else if !operandStarts(raw, "+A") {
+		return false
+	}
+	b := raw
+	var buf [3 * maxNumericView]byte
+	if form {
 		var ok bool
 		b, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
 		if !ok {
@@ -25,7 +29,8 @@ func shiftedBrowserDocument(raw []byte, form bool) bool {
 		findByte(b, '<') >= 0 || findByte(b, '>') >= 0 {
 		return false
 	}
-	doc, changed, issue := decodeUTF7Bounded(b, maxNumericView, true)
+	var docBuf [maxNumericView]byte
+	doc, changed, issue := decodeUTF7BoundedInto(b, maxNumericView, true, docBuf[:0])
 	if !changed || issue != 0 || findByte(doc, '+') >= 0 || findByte(doc, 0) >= 0 {
 		return false
 	}
@@ -39,6 +44,131 @@ func shiftedBrowserDocument(raw []byte, form bool) bool {
 	}
 	path, ok := networkReference(t.dest)
 	return ok && len(path) > 1 && path[0] == '/'
+}
+
+func hasShiftedUTF7Lead(raw []byte, form bool) bool {
+	i := 0
+	for i < len(raw) {
+		c := raw[i]
+		if trimWSLUT[c] || form && c == '+' && !(i+1 < len(raw) && raw[i+1] == 'A') && !(i+3 < len(raw) && raw[i+1] == '%' && raw[i+2] == '4' && raw[i+3] == '1') {
+			// In form mode, '+' is whitespace unless it starts "+A" (kept literal since queryPlus=false in shiftedSQLDocument).
+			if c == '+' {
+				break
+			}
+			i++
+			continue
+		}
+		if c == '%' && i+2 < len(raw) && raw[i+1] == '0' && (raw[i+2] == '9' || (raw[i+2]|32) == 'a' || (raw[i+2]|32) == 'd' || raw[i+2] == 'c' || raw[i+2] == 'b') {
+			i += 3
+			continue
+		}
+		if c == '%' && i+2 < len(raw) && raw[i+1] == '2' && raw[i+2] == '0' {
+			i += 3
+			continue
+		}
+		break
+	}
+	if i >= len(raw) {
+		return false
+	}
+	rem := raw[i:]
+	if rem[0] == '+' {
+		return len(rem) >= 2 && (rem[1] == 'A' || rem[1] == '%')
+	}
+	return form && sliceHasPrefixASCII(rem, "%2b")
+}
+
+// shiftedSQLDocument decodes RFC 2152 UTF-7 shifted-base64 tokens (+ACc-,
+// +ADs-, +ADw-, etc.) into a fixed stack buffer with zero heap allocations
+// and requires a complete SQL interruption or predicate grammar witness.
+func shiftedSQLDocument(raw []byte, form bool) bool {
+	if len(raw) < 12 || len(raw) > 3*maxNumericView || !hasShiftedUTF7Lead(raw, form) {
+		return false
+	}
+	b := raw
+	var buf [3 * maxNumericView]byte
+	if form && findByte(raw, '%') >= 0 {
+		// Decode %XX first without collapsing '+' so +ADw- / +ACc- UTF-7 shifts remain intact.
+		var ok bool
+		b, ok = singlePercentDecodeUTF8(raw, false, buf[:0])
+		if !ok {
+			return false
+		}
+	}
+	b = trimScalar(b)
+	if len(b) < 12 || len(b) > maxNumericView || !operandStarts(b, "+A") {
+		return false
+	}
+	var out [maxNumericView]byte
+	n, shifts := 0, 0
+	for i := 0; i < len(b); {
+		if b[i] == '+' && i+4 < len(b) && b[i+1] == 'A' && b[i+2] >= 'C' && b[i+2] <= 'H' {
+			j := i + 1
+			for j < len(b) && j-(i+1) <= 64 && isUTF7Base64Byte(b[j]) {
+				j++
+			}
+			if j > i+1 && j-(i+1) <= 64 && j < len(b) && b[j] == '-' {
+				var raw16 [64]byte
+				dn, err := strictUTF7Encoding.Decode(raw16[:], b[i+1:j])
+				if err == nil && dn >= 2 && dn%2 == 0 {
+					asciiOK := true
+					for k := 0; k < dn; k += 2 {
+						if raw16[k] != 0 || raw16[k+1] < 0x20 || raw16[k+1] >= 0x7f {
+							asciiOK = false
+							break
+						}
+					}
+					if asciiOK && n+dn/2 <= len(out) {
+						for k := 0; k < dn; k += 2 {
+							out[n] = raw16[k+1]
+							n++
+						}
+						shifts++
+						i = j + 1
+						continue
+					}
+				}
+			}
+		}
+		if n >= len(out) {
+			return false
+		}
+		if b[i] == '+' {
+			out[n] = ' '
+		} else {
+			out[n] = b[i]
+		}
+		n++
+		i++
+	}
+	if shifts == 0 {
+		return false
+	}
+	doc := trimScalar(out[:n])
+	// Strip an XML/HTML charset declaration prologue (e.g. <?charset=UTF-8) before a quote interruption.
+	if operandStarts(doc, "<?") {
+		if q := findByte(doc, '\''); q > 2 && q <= 32 {
+			doc = doc[q:]
+		} else if q := findByte(doc, '"'); q > 2 && q <= 32 {
+			doc = doc[q:]
+		}
+	}
+	if len(doc) < 4 {
+		return false
+	}
+	if (doc[0] == '\'' || doc[0] == '"') && len(doc) < len(out) {
+		// Prepend a synthetic 1-byte identifier prefix in-place only if doc starts with a bare quote
+		// followed by '; <DML>' or 'OR/AND <predicate>' so interruptedValue / interruptedSQL sees <prefix>'...
+		if len(doc)+1 <= len(out) {
+			copy(out[1:1+len(doc)], doc)
+			out[0] = 'x'
+			prefixed := out[:1+len(doc)]
+			if transportedSQL(prefixed, true) {
+				return true
+			}
+		}
+	}
+	return transportedSQL(doc, true)
 }
 
 // A compatibility spelling of the tag plus a second spelling of the

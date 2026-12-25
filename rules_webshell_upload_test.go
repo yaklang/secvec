@@ -3,8 +3,10 @@
 package secvec
 
 import (
+	"archive/zip"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -34,13 +36,30 @@ func TestWebShellAndFileUploadAllModes(t *testing.T) {
 		{"bidi_filename_spoof", "photo\u202egpj.php", ClassFileUpload},
 		{"tag_block_filename", "avatar\U000e0001.php.jpg", ClassFileUpload},
 		{"nul_byte_filename", "shell.php%00.jpg", ClassFileUpload},
+		{"nul_byte_filename_neutral_stem", "doc.php%00.jpg", ClassFileUpload},
 		{"double_ext_phtml", "avatar.phtml.jpg", ClassFileUpload},
+		{"multi_ext_chain_tar_gz", "archive.phtml.tar.gz", ClassFileUpload},
+		{"multi_ext_htaccess_txt", "config.htaccess.txt", ClassFileUpload},
 		{"ntfs_ads_filename", "shell.php::$DATA", ClassFileUpload},
+		{"ntfs_ads_filename_neutral_stem", "doc.php::$DATA", ClassFileUpload},
 		{"trailing_dot_filename", "report.php.", ClassFileUpload},
 		{"htaccess_addtype_php", "AddType application/x-httpd-php .jpg", ClassFileUpload},
+		{"htaccess_options_includes", "Options +Includes", ClassFileUpload},
+		{"htaccess_errordoc_script", "ErrorDocument 404 /uploads/app.php", ClassFileUpload},
+		{"htaccess_setenvif_redirect", `SetEnvIf User-Agent ".*" REDIRECT_STATUS=1`, ClassFileUpload},
 		{"user_ini_prepend", "auto_prepend_file=avatar.jpg", ClassFileUpload},
+		{"user_ini_url_include", "allow_url_include=On", ClassFileUpload},
 		{"iis_web_config", `<configuration><system.webServer><handlers><add name="x" path="*.jpg" verb="*" modules="IsapiModule" scriptProcessor="C:\php\php-cgi.exe" /></handlers></system.webServer></configuration>`, ClassFileUpload},
+		{"iis_web_config_validate_false", `<configuration><system.web><pages validateRequest="false" /></system.web></configuration>`, ClassFileUpload},
+		{"webdav_move_destination_script", "MOVE /uploads/avatar.png HTTP/1.1\r\nHost: files.test\r\nDestination: http://files.test/uploads/app.aspx\r\n\r\n", ClassFileUpload},
+		{"php_backtick_no_var", "<?php echo `id`; ?>", ClassCodeWebShell},
+		{"ruby_interp_backtick", `"#{` + "`id`" + `}"`, ClassCodeWebShell},
+		{"perl_backtick_assign", "my $out = `id`; print $out;", ClassCodeWebShell},
+		{"node_destructured_exec", `const { exec } = require('child_process'); exec(cmd);`, ClassCodeWebShell},
+		{"razor_request_block", `@{ var c = Request["c"]; }`, ClassCodeWebShell},
+		{"python_compile_exec", `eval(compile(src, "<string>", "exec"))`, ClassCodeWebShell},
 		{"embedded_multipart_record", "POST /upload HTTP/1.1\r\nHost: app.example\r\nContent-Type: multipart/form-data; boundary=b1\r\n\r\n--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"shell.php.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nGIF89a\r\n--b1--\r\n", ClassFileUpload},
+		{"embedded_multipart_record_neutral_stem", "POST /upload HTTP/1.1\r\nHost: app.example\r\nContent-Type: multipart/form-data; boundary=b1\r\n\r\n--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"doc.php.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nGIF89a\r\n--b1--\r\n", ClassFileUpload},
 	}
 
 	for _, tc := range positives {
@@ -82,6 +101,9 @@ func TestWebShellAndFileUploadAllModes(t *testing.T) {
 			body := "--b\r\nContent-Disposition: form-data; name=\"cfg\"; filename=\".htaccess\"\r\nContent-Type: text/plain\r\n\r\nOptions -Indexes\r\n--b--\r\n"
 			return fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: example.test\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 		}()},
+		{"benign_htaccess_options_require_multiline", "json", `{"q":"Options -Indexes +FollowSymLinks\nAllowOverride None\nRequire all granted"}`},
+		{"benign_classic_asp_template_tuple", "json", `{"filename":"header.asp","content_type":"text/plain","content":"<% Response.Write \"Hello, guest\" %>"}`},
+		{"benign_atg_json_jsp_route", "http", "GET /Store/cart/currentOrderDetails.json.jsp?_requestid=268081 HTTP/1.1\r\nHost: shop.test\r\n\r\n"},
 	}
 
 	for _, tc := range benignControls {
@@ -92,10 +114,83 @@ func TestWebShellAndFileUploadAllModes(t *testing.T) {
 			}
 			continue
 		}
-		_, sh, out, err := d.ShadowResultInto([]byte(tc.wire), cfg, nil, w, HTTPInputComplete)
-		if err != nil || out.Alert || sh.WouldBlock() {
-			t.Errorf("%s [http] unexpected alert/block: out=%+v sh=%+v err=%v", tc.name, out, sh, err)
+		raw := []byte(tc.wire)
+		if tc.mode != "http" {
+			var ferr error
+			raw, ferr = FrameModeBytes(tc.mode, tc.wire)
+			if ferr != nil {
+				t.Fatal(ferr)
+			}
 		}
+		_, sh, out, err := d.ShadowResultInto(raw, cfg, nil, w, HTTPInputComplete)
+		if err != nil || out.Alert || sh.WouldBlock() {
+			t.Errorf("%s [%s] unexpected alert/block: out=%+v sh=%+v err=%v", tc.name, tc.mode, out, sh, err)
+		}
+	}
+
+	httpMultipartPositives := []struct {
+		name, req string
+	}{
+		{"folded_disposition_filename", func() string {
+			body := "--b\r\nContent-Disposition: form-data; name=\"f\";\r\n filename=\"app.php\"\r\nContent-Type: application/octet-stream\r\n\r\nok\r\n--b--\r\n"
+			return fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: example.test\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		}()},
+		{"duplicate_filename_differential", func() string {
+			body := "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"photo.jpg\"; filename=\"app.php\"\r\nContent-Type: image/jpeg\r\n\r\nGIF89a\r\n--b--\r\n"
+			return fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: example.test\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		}()},
+		{"double_quoted_filename_anomaly", func() string {
+			body := "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"app.php\"\"\r\nContent-Type: application/octet-stream\r\n\r\nok\r\n--b--\r\n"
+			return fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: example.test\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		}()},
+		{"rfc2231_continuation_filename", func() string {
+			body := "--b\r\nContent-Disposition: form-data; name=\"f\"; filename*0*=UTF-8''app.; filename*1*=php\r\nContent-Type: application/octet-stream\r\n\r\nok\r\n--b--\r\n"
+			return fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: example.test\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		}()},
+		{"uploaded_script_uri_access", "GET /uploads/2026/12/app.php HTTP/1.1\r\nHost: example.test\r\n\r\n"},
+	}
+	for _, tc := range httpMultipartPositives {
+		_, sh, out, err := d.ShadowResultInto([]byte(tc.req), cfg, nil, w, HTTPInputComplete)
+		if err != nil || !out.Alert || sh.WouldBlock() {
+			t.Errorf("%s: got alert=%v family=%q block=%v err=%v", tc.name, out.Alert, out.Family, sh.WouldBlock(), err)
+		}
+	}
+
+	// Binary 512-byte POSIX ustar symlink entry (typeflag '2' at offset 156, "ustar" at offset 257)
+	var ustar [512]byte
+	copy(ustar[0:], "link_entry")
+	ustar[156] = '2'
+	copy(ustar[157:], "/var/www/html/config")
+	copy(ustar[257:], "ustar\x00")
+	if r, err := pm.DetectPayload(ustar[:]); err != nil || !r.Alert || r.Family != ClassFileUpload {
+		t.Errorf("ustar symlink binary payload: got alert=%v family=%q err=%v", r.Alert, r.Family, err)
+	}
+
+	// Binary ZIP Central Directory offset mismatch vs valid binary ZIP archive over multipart upload
+	var badZip [108]byte
+	copy(badZip[0:], "PK\x03\x04")
+	badZip[26] = 5 // fnLen = 5 ("a.txt")
+	copy(badZip[30:], "a.txt")
+	copy(badZip[35:], "PK\x01\x02")
+	badZip[35+28] = 5 // fnLen = 5
+	badZip[35+42] = 8 // invalid localHdrOffset = 8 (not pointing to LFH at 0)
+	copy(badZip[35+46:], "a.txt")
+	copy(badZip[86:], "PK\x05\x06")
+	badZip[86+10] = 1
+	badZip[86+16] = 35
+	wrapZipReq := func(zb []byte) []byte {
+		body := "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"bundle.zip\"\r\nContent-Type: application/zip\r\n\r\n" +
+			string(zb) + "\r\n--b--\r\n"
+		return []byte(fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: example.test\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+	}
+	if _, sh, out, err := d.ShadowResultInto(wrapZipReq(badZip[:]), cfg, nil, w, HTTPInputComplete); err != nil || !out.Alert || out.Family != ClassFileUpload || sh.WouldBlock() {
+		t.Errorf("binary ZIP CDH offset mismatch upload: got alert=%v family=%q block=%v err=%v", out.Alert, out.Family, sh.WouldBlock(), err)
+	}
+	var goodZip [108]byte
+	copy(goodZip[:], badZip[:])
+	goodZip[35+42] = 0 // valid localHdrOffset = 0
+	if _, sh, out, err := d.ShadowResultInto(wrapZipReq(goodZip[:]), cfg, nil, w, HTTPInputComplete); err != nil || out.Alert || sh.WouldBlock() {
+		t.Errorf("valid binary ZIP upload control: unexpected alert=%v family=%q block=%v err=%v", out.Alert, out.Family, sh.WouldBlock(), err)
 	}
 }
 
@@ -140,5 +235,39 @@ func TestTrackLiteralRequiresEveryFoldedByte(t *testing.T) {
 	m := computeBytePresenceMask([]byte("["))
 	if tok.possible(&m) {
 		t.Error("folded punctuation")
+	}
+}
+
+func TestHTTPUploadHandlerPathIsNotAnUploadedFilename(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []string{"/upload/thumbnail/submit.php", "/account/upload/form.php", "/uploads/avatar/index.php"} {
+		body := "--sep\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nTravels\r\n--sep--\r\n"
+		req := []byte(fmt.Sprintf("POST %s HTTP/1.1\r\nHost: studio.test\r\nContent-Type: multipart/form-data; boundary=sep\r\nContent-Length: %d\r\n\r\n%s", endpoint, len(body), body))
+		if r, err := d.DetectInto(req, cfg, nil, w); err != nil || r.Alert {
+			t.Errorf("ordinary submission to %s: alert=%v behavior=%d err=%v", endpoint, r.Alert, r.Evidence.Kind, err)
+		}
+	}
+}
+
+func TestSmallArchiveManyLocalHeaders(t *testing.T) {
+	var data strings.Builder
+	z := zip.NewWriter(&data)
+	for i := 0; i < 18; i++ {
+		if _, err := z.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("%02d", i), Method: zip.Store}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data.Len() > maxProofBytes {
+		t.Fatalf("test fixture exceeds proof limit: %d", data.Len())
+	}
+	if p := binaryZIPStructuralProof([]byte(data.String())); p.family != "" {
+		t.Errorf("valid multi-entry archive classified as %s (%s)", p.family, p.chain)
 	}
 }

@@ -60,6 +60,12 @@ func interruptAt(raw []byte, i int, padded bool) (proof scalarProof, start, end 
 		if padded && interruptedOperation(raw[i:]) || transferReceiver(raw[i:]) {
 			return scalarProof{ClassCMDi, "command_tail"}, i, len(raw)
 		}
+	case '{', '$', '<', '#':
+		if padded && len(raw)-i <= maxProofBytes {
+			if role, _ := scalarTemplate(raw[i:]); role != "" {
+				return scalarProof{ClassSSTI, role}, i, len(raw)
+			}
+		}
 	case '\'', '"':
 		// Keep comment syntax and require a closed right operand. The
 		// rest of this physical line is inert only after the delimiter.
@@ -95,7 +101,7 @@ func interruptAt(raw []byte, i int, padded bool) (proof scalarProof, start, end 
 }
 
 func interruptedFieldMask(mask *[4]uint64) bool {
-	return mask[0]&(1<<';'|1<<'&'|1<<'\''|1<<'"') != 0 || mask[1]&(1<<('|'&63)) != 0
+	return mask[0]&(1<<';'|1<<'&'|1<<'\''|1<<'"'|1<<'$'|1<<'<'|1<<'#') != 0 || mask[1]&(1<<('|'&63)|1<<('{'&63)) != 0
 }
 
 // Index and prediction refer to the segment with the opening delimiter.

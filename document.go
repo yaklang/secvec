@@ -1313,22 +1313,45 @@ func activeChainMask(sc *ragel.Scratch, hasDec, hasB64 bool) uint64 {
 	return m
 }
 
+func trackHasChainActivity(sc *ragel.Scratch, tr ragel.TrackKind, numChains int) bool {
+	if numChains <= ragel.DirtyChainWords*64 {
+		words := sc.TrackActiveChainWords(tr)
+		for w, m := range words {
+			for m != 0 {
+				cid := ragel.ChainID(w*64 + bits.TrailingZeros64(m))
+				m &= m - 1
+				if int(cid) < numChains && (sc.TrackChainHits(tr, cid) > 0 || sc.TrackChainDepth(tr, cid) > 0) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for c := 0; c < numChains; c++ {
+		cid := ragel.ChainID(c)
+		if sc.TrackChainHits(tr, cid) > 0 || sc.TrackChainDepth(tr, cid) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func hasAnyChainActivity(sc *ragel.Scratch, numChains int, hasDec, hasB64 bool) bool {
+	if sc.ZeroTrackEffects() {
+		return false
+	}
 	if numChains <= 64 {
 		m := activeChainMask(sc, hasDec, hasB64)
 		return m != 0
 	}
-	for c := 0; c < numChains; c++ {
-		cid := ragel.ChainID(c)
-		if sc.TrackChainHits(ragel.TrackRaw, cid) > 0 || sc.TrackChainDepth(ragel.TrackRaw, cid) > 0 {
-			return true
-		}
-		if hasDec && (sc.TrackChainHits(ragel.TrackDecoded, cid) > 0 || sc.TrackChainDepth(ragel.TrackDecoded, cid) > 0) {
-			return true
-		}
-		if hasB64 && (sc.TrackChainHits(ragel.TrackBase64, cid) > 0 || sc.TrackChainDepth(ragel.TrackBase64, cid) > 0) {
-			return true
-		}
+	if trackHasChainActivity(sc, ragel.TrackRaw, numChains) {
+		return true
+	}
+	if hasDec && trackHasChainActivity(sc, ragel.TrackDecoded, numChains) {
+		return true
+	}
+	if hasB64 && trackHasChainActivity(sc, ragel.TrackBase64, numChains) {
+		return true
 	}
 	return false
 }
@@ -1488,6 +1511,7 @@ func summaryStreamOptions(eng *payloadRulesEngine, n int) ragel.StreamOptions {
 		RoleLUT:               &syntaxRoleLUT,
 		EnableWindowEntropy:   true,
 		EnableSketch12:        true,
+		EnableMorpheme:        true,
 		SkipSubMachines:       skipSubs,
 		SkipLegacyMaterialize: true,
 	}

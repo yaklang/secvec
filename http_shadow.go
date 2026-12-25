@@ -258,6 +258,9 @@ func (s *HTTPShadowDecision) corroborate(r *HTTPDetection, w *HTTPRegionWorkspac
 		a := &r.Regions.Fields[j]
 		v := &a.Vector
 		s.Rank, s.Role, s.FieldRisk = j+1, v.Role(), v[DimHTTPParamRisk]
+		if s.Reasons&HTTPNoBehavior == 0 && !a.Identifier {
+			s.Family = refineBehaviorFamily(s.Behavior, v, s.Family)
+		}
 		if s.Behavior == HTTPBehaviorSystemPath && v[DimPrimPathTraversal] >= minHTTPValueRisk {
 			s.Family = ClassPathTraversal
 		}

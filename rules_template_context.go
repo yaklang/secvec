@@ -30,17 +30,36 @@ func (m *docContextModule) displayExpressions(b *ragel.Builder) {
 	m.spec.regs.displayExpression = result
 	icon := b.Flag("sized_icon")
 	m.spec.flags.sizedIcon = icon
+	poison := b.Flag("display_poison")
+	b.RuleCount(balance, -1, b.Lit("{{"))
+	b.RuleFlag(foreign, b.GuardPrevInSet(cbDisplayForbidPrev, b.Lit("{{")))
+	b.RuleFlag(foreign, b.GuardNextInSet(cbNotDisplayStartMask, b.Lit("{{")))
 	id := b.RegisterTrackState("display_expression", false, func() ragel.TrackState {
-		return &displayExpression{result: result, sized: icon}
+		return &displayExpression{result: result, sized: icon, poison: poison}
 	})
-	b.OnMatch(b.Lit("{{"), func(c *ragel.ActionCtx) {
-		c.AddSlot(balance, -1)
+	b.OnMatch(b.GuardFlagClear(foreign, b.GuardFlagClear(poison, b.GuardPrevNot('{', b.GuardPrevNot('$', b.GuardNextBoundary(cbDisplayStartMask, b.Lit("{{")))))), func(c *ragel.ActionCtx) {
 		previous := c.Reg(result)
 		if previous < 0 {
+			c.SetFlag(poison)
 			return
 		}
 		c.SetReg(result, displayInvalid)
 		if c.PrevByte() == '{' || c.PrevByte() == '$' {
+			c.SetFlag(poison)
+			return
+		}
+		rem := c.TrackBytes()[c.MatchEnd():]
+		d := displayExpression{result: result, sized: icon, poison: poison, previous: previous}
+		for i := 0; i < len(rem); i++ {
+			if !d.Step(c, rem[i]) {
+				if c.Reg(result) < 0 {
+					c.SetFlag(poison)
+				}
+				return
+			}
+		}
+		if c.Track() != ragel.TrackDecoded {
+			c.SetFlag(poison)
 			return
 		}
 		c.EnterSubMachine(id)
@@ -66,6 +85,7 @@ const (
 type displayExpression struct {
 	result    ragel.RegID
 	sized     ragel.FlagID
+	poison    ragel.FlagID
 	previous  int32
 	phase     displayPhase
 	n         int

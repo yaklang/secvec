@@ -30,7 +30,11 @@ var scalarRecords = func() *literalSet {
 		{sfDisposition, uploadDisposition.text}, {sfType, uploadContentType.text}, {sfLF, "%0a"},
 		{sfWideDot, "\xe2\x80\x8b"}, {sfWideDot, "%e2%80%8b"}, {sfWideDot, `\u200b`},
 	}
-	pats = append(pats, hppRecordPatterns...)
+	pats = append(pats, hppPercentPatterns...)
+	pats = append(pats, []miniMaskACPat{
+		{hppAmp, "&"}, {hppSemi, ";"}, {hppComma, ","}, {hppEq, "="},
+		{hppBreak, "\n"}, {hppBreak, "\r"}, {hppBreak, "<"},
+	}...)
 	for _, p := range encodedFilenamePatterns {
 		pats = append(pats, miniMaskACPat{sfEncodedControl, p.lit})
 	}

@@ -9,8 +9,9 @@ func registerPrivatePath(b *ragel.Builder, f *payloadFlagIDs) {
 	f.maskedSystemPath = b.Flag("masked_system_path")
 	leaf := ciLitGroupNoGate(b, "passwd", "shadow", "gshadow", "hosts", "issue", "hostname",
 		"resolv.conf", "fstab", "sudoers", "crontab", "shells", "mtab", "ld.so.conf")
+	prevSepEnd := ragel.BuildByteSetMask("/\\0123456789abcdefABCDEF\x9c\xaf")
 	end := ragel.BuildByteSetMask(" \t\r\n?#&;,'\"()<>")
-	b.OnMatch(b.GuardNextBoundary(end, leaf), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardPrevInSet(prevSepEnd, b.GuardNextBoundary(end, leaf)), func(c *ragel.ActionCtx) {
 		if !c.InCodeFence() && maskedConfigDirectory(c.Lookbehind(20)) {
 			c.SetFlag(f.maskedSystemPath)
 		}

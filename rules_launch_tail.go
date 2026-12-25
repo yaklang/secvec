@@ -11,6 +11,19 @@ func tailCue(m *[4]uint64) bool {
 	return m[0]&low != 0 || m[1]&high != 0 || m[0]&(1<<'$'|1<<'(') == 1<<'$'|1<<'('
 }
 
+func interruptedAddressOperation(b []byte) bool {
+	if len(b) < 10 || len(b) > 192 {
+		return false
+	}
+	for len(b) > 0 && (b[0] == ' ' || b[0] == '\t') {
+		b = b[1:]
+	}
+	for len(b) > 0 && trimWSLUT[b[len(b)-1]] {
+		b = b[:len(b)-1]
+	}
+	return addressCommand(b)
+}
+
 func interruptedOperation(b []byte) bool {
 	return interruptedOperationMasked(b, nil)
 }
@@ -28,17 +41,37 @@ func interruptedOperationMasked(b []byte, m *[4]uint64) bool {
 	if len(b) < 3 {
 		return false
 	}
-	if addressCommand(b) || quotedProgramBytes(b) || (m == nil || m[0]&(1<<' '|1<<'\t') != 0) && networkSequence(b) || redirectedRead(b) {
+	c0 := b[0]
+	if len(b) >= 10 && len(b) <= 160 && (jsonDigit(c0) || (c0|32) == 'h' || (c0|32) == 'i' || (c0|32) == 'a') &&
+		(m == nil || (m[0]&(0x3ff<<'0') != 0 && maskHas(m, '.') &&
+			(m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || maskHas(m, 0x60) || maskHas(m, 0x85) || maskHas(m, 0xe2)))) &&
+		addressCommand(b) {
 		return true
 	}
-	if b[0] == 0x60 && b[len(b)-1] == 0x60 {
-		return substitutedOperation(b[1 : len(b)-1])
+	if c0 == '$' {
+		if quotedProgramBytes(b) {
+			return true
+		}
+		if b[1] == '(' && b[len(b)-1] == ')' {
+			return substitutedOperation(b[2 : len(b)-1])
+		}
+		if operandStarts(b, "$((") {
+			return arithmeticThenCommand(b[3:])
+		}
+		return false
 	}
-	if b[0] == '$' && b[1] == '(' && b[len(b)-1] == ')' {
-		return substitutedOperation(b[2 : len(b)-1])
+	if c0 == '>' {
+		return redirectedRead(b)
 	}
-	if operandStarts(b, "$((") {
-		return arithmeticThenCommand(b[3:])
+	if c0 == 0x60 {
+		return b[len(b)-1] == 0x60 && substitutedOperation(b[1:len(b)-1])
+	}
+	if (m == nil || m[0]&(1<<' '|1<<'\t') != 0) && (isASCIIAlphaByte(c0) || c0 == '/') && networkSequence(b) {
+		return true
+	}
+	if !sqlNameByte(c0) && c0 != '.' && c0 != '-' && c0 != '\'' && c0 != '"' &&
+		c0 != ';' && c0 != '|' && c0 != '&' && c0 != '\r' && c0 != '\n' {
+		return false
 	}
 
 	i := 0

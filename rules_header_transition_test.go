@@ -111,6 +111,8 @@ func TestEncodedLineFactsPerView(t *testing.T) {
 		want uint64
 	}{
 		{"a%1", 0},
+		{"a%c2%85", lineUnicode},
+		{"a%1b%e2%80%a8", lineEscape | lineUnicode},
 		{"a%1B", lineEscape},
 		{"a%1b%250A", lineEscape | linePercent},
 		{"a%1B\\r%0d", lineEscape | lineSlash | linePercent},
@@ -125,5 +127,5 @@ func TestEncodedLineFactsPerView(t *testing.T) {
 }
 
 func hasEncodedNewlineToken(b []byte, m *[4]uint64) bool {
-	return encodedLineFacts(b, m)&(linePercent|lineSlash) != 0
+	return encodedLineFacts(b, m)&lineBreaks != 0
 }

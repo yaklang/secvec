@@ -67,7 +67,7 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 		if settingsVote(x, DimPrimSensitivePath) {
 			return x, DimPrimSensitivePath
 		}
-	} else if labelRecordVote(x) {
+	} else if labelRecordVote(x) && !countedDecision(x, len(raw)).recover {
 		return x, Dim2xFormatProtoAnomaly
 	}
 	return x, 0
@@ -100,6 +100,40 @@ func literalPercentShape(t ragel.TrackTrimStats, mask uint64) bool {
 	const shape = 1<<'%' | 1<<'(' | 1<<')' | 1<<','
 	return t.FirstByte >= '0' && t.FirstByte <= '9' && (t.LastByte == '-' || t.LastByte == '#') &&
 		mask&shape == shape && mask&(1<<'\''|1<<'"') != 0 && mask&(1<<'\n'|1<<'\r') == 0
+}
+
+func fieldCannotOverflowStats(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, wireBase int) bool {
+	if wireBase != 0 || st.BytesTotal != len(raw) || len(raw) > 16384 {
+		return false
+	}
+	if len(raw)-st.Alphas-st.Digits < 7 {
+		return true
+	}
+	if st.HighBytes == 0 && st.URLEncBytes == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
+		if st.RawByteMask[0]&(1<<'('|1<<'<') == 0 && st.RawByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 {
+			if st.Symbols+st.Slashes < 8 {
+				return true
+			}
+			const unaryOrDot0 = 1<<'+' | 1<<'-' | 1<<'!' | 1<<'.'
+			const notLetters1 = (uint64(1) << ('n' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('t' - 64))
+			const ctrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+			if st.RawByteMask[0]&(unaryOrDot0|ctrl0) == 0 && st.RawByteMask[1]&(1<<(127-64)) == 0 &&
+				(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%') == 0) &&
+				(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0) &&
+				((st.RawByteMask[1]|(st.RawByteMask[1]>>32))&notLetters1) != notLetters1 &&
+				st.RawByteMask[0]&(1<<':'|1<<'&'|1<<'>') == 0 &&
+				st.RawByteMask[1]&(1<<('|'-64)|1<<('^'-64)) == 0 {
+				return true
+			}
+		}
+	}
+	if st.SingleLayerURL && st.NullBytes == 0 && st.NormHighBytes == 0 &&
+		st.NormByteMask[0]&(1<<'('|1<<'<') == 0 && st.NormByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 &&
+		st.NormSymbols+st.NormSlashes < 8 && st.Symbols+st.Slashes-int(st.Freq['%']) < 8 &&
+		st.RawByteMask[0]&(1<<'('|1<<'<') == 0 && st.RawByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 {
+		return true
+	}
+	return false
 }
 
 func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
@@ -192,6 +226,72 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	var gate islandGate
 	gate.observe(st)
+	if gate.transfer && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.URLEncBytes == 0 &&
+		st.Backslashes == 0 && !st.HasDecoded && st.RawByteMask[0]&(1<<'+'|1<<'/'|1<<'='|1<<'%') == 0 &&
+		!morpheme.MayHaveTextTransferASCII(raw) {
+		gate.transfer = false
+	}
+	if sc := w.embed.sc; sc != nil && sc.MorphemeReady() && w.engine != nil && sc.Morpheme.Status != 0 &&
+		st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
+		plain := st.URLEncBytes == 0 && !st.HasDecoded &&
+			(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%'|1<<'+') == 0) &&
+			(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0)
+		urlTrack := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded
+		if plain || urlTrack {
+			rg := &w.engine.reactive.gate
+			if gate.qualified {
+				if plain && (st.RawByteMask[0]&(1<<',') != 0 || !sc.Morpheme.HasRawRule(rg.qualifiedHead)) ||
+					urlTrack && !sc.Morpheme.HasRule(rg.qualifiedHead) {
+					gate.qualified = false
+				}
+			}
+			if gate.dispatch {
+				mask0 := st.RawByteMask[0] | st.NormByteMask[0]
+				mask1 := st.RawByteMask[1] | st.NormByteMask[1]
+				hasCtrlSep := mask0&(1<<';'|1<<'&'|1<<'>') != 0 || mask1&(1<<('|'-64)) != 0 ||
+					attachedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && attachedShape(st.NormTrim, st.NormByteMask)
+				if !hasCtrlSep {
+					hasCmd := plain && sc.Morpheme.HasRawRule(rg.dispatchCmdHead) || urlTrack && sc.Morpheme.HasRule(rg.dispatchCmdHead)
+					hasDisp := mask0&(1<<'#') != 0 && (plain && sc.Morpheme.HasRawRule(rg.dispatchDisplayHead) || urlTrack && sc.Morpheme.HasRule(rg.dispatchDisplayHead))
+					if !hasCmd && !hasDisp {
+						gate.dispatch = false
+					}
+				}
+			}
+		}
+	} else if (w.embed.sc == nil || !w.embed.sc.MorphemeReady()) && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
+		var normView []byte
+		if w.embed.sc != nil {
+			normView = w.embed.sc.NormBytes()
+		}
+		plain := st.URLEncBytes == 0 && !st.HasDecoded &&
+			(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%'|1<<'+') == 0) &&
+			(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0)
+		urlTrack := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded && len(normView) > 0
+		if plain || urlTrack {
+			if gate.qualified {
+				if plain && (st.RawByteMask[0]&(1<<',') != 0 || !fastHasGateQualifiedHead(raw)) ||
+					urlTrack && !fastHasGateQualifiedHead(raw) && !fastHasGateQualifiedHead(normView) {
+					gate.qualified = false
+				}
+			}
+			if gate.dispatch {
+				mask0 := st.RawByteMask[0] | st.NormByteMask[0]
+				mask1 := st.RawByteMask[1] | st.NormByteMask[1]
+				hasCtrlSep := mask0&(1<<';'|1<<'&'|1<<'>') != 0 || mask1&(1<<('|'-64)) != 0 ||
+					attachedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && attachedShape(st.NormTrim, st.NormByteMask)
+				if !hasCtrlSep {
+					hasCmd := plain && fastHasGateCmdHead(raw) || urlTrack && (fastHasGateCmdHead(raw) || fastHasGateCmdHead(normView))
+					hasDisp := mask0&(1<<'#') != 0 && (plain && fastHasGateDisplayHead(raw) || urlTrack && (fastHasGateDisplayHead(raw) || fastHasGateDisplayHead(normView)))
+					if !hasCmd && !hasDisp {
+						gate.dispatch = false
+					}
+				}
+			}
+		}
+	}
 	service := v[DimPrimSSRFNetScheme] > 0 && !pattern && !m.markdown && c.evidence.Kind == 0 && !c.readHit &&
 		!m.fileContent && !m.filename && m.copies == 0 && len(raw) <= maxProofBytes &&
 		w.budget.fold.original == nil && declaredRecord(f, m, st) && !st.HasFences && st.HighBytes == 0
@@ -262,13 +362,22 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// Only the overflow channel remains live for a confirmed inline
 	// alert. All readers with evidence, layout or auxiliary views retain
 	// the ordinary scan. Always check depth, even for short values.
-	if c.evidence.Kind != 0 && !escaped && !compact && !transfer && !layout && !hypothesis && x == nil &&
+	if c.evidence.Kind != 0 && !escaped && !compact && !transfer && !layout && !interpolation && !hypothesis && x == nil &&
 		w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil {
+		if len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) {
+			return
+		}
 		o := &w.embed.islands
 		if o.ws == nil {
 			o.ws = morpheme.NewWorkspace()
 		}
-		if o.ws.DeclaredFieldOverflows(raw, fieldMode(f.loc, m.container)) {
+		mode := fieldMode(f.loc, m.container)
+		single := wireBase == 0 && st.BytesTotal == len(raw) &&
+			st.HighBytes == 0 && st.RawByteMask[0]&(1<<8|1<<27) == 0 &&
+			(mode == morpheme.ModeJSON && st.Backslashes == 0 ||
+				(mode == morpheme.ModeQuery || mode == morpheme.ModeForm) && !maskHas(&st.RawByteMask, '%') && !maskHas(&st.RawByteMask, '+') ||
+				mode == morpheme.ModeHTTPField)
+		if o.ws.DeclaredFieldOverflowsSingle(raw, mode, single) {
 			c.islandOverflow = true
 		}
 		return
@@ -278,9 +387,18 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		// A literal percent or ampersand does not start a JSON escape.
 		// Only use the lane's own complete ASCII mask. A mapped wire
 		// spelling, another decode hypothesis or a control needs both views.
-		single := mode == morpheme.ModeJSON && wireBase == 0 && st.BytesTotal == len(raw) &&
-			st.HighBytes == 0 && st.Backslashes == 0 && st.RawByteMask[0]&(1<<8|1<<27) == 0
-		x = w.embed.islands.readView(raw, mode, islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair, singleView: single})
+		single := wireBase == 0 && st.BytesTotal == len(raw) &&
+			st.HighBytes == 0 && st.RawByteMask[0]&(1<<8|1<<27) == 0 &&
+			(mode == morpheme.ModeJSON && st.Backslashes == 0 && !hypothesis ||
+				(mode == morpheme.ModeQuery || mode == morpheme.ModeForm) && !maskHas(&st.RawByteMask, '%') && !maskHas(&st.RawByteMask, '+') ||
+				mode == morpheme.ModeHTTPField)
+		membersOnly := onlyStructure && members && !message && !escaped && !pattern && !compact && !mapping && !binding &&
+			!service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation &&
+			!application && !layout && !counted && w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil
+		x = w.embed.islands.readView(raw, mode, islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair, singleView: single, stopAfterRetained: membersOnly})
+		if membersOnly && !x.Status.HasOverflow() && x.EffectiveTotalAtoms() > morpheme.MaxRetainedAtoms {
+			return
+		}
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
@@ -308,7 +426,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// cannot be replaced by a relation or an island. Keep the actual
 	// reduction and overflow checks above, including any requested layout.
 	// A later operand/transfer decoder can still exhaust a budget.
-	if c.evidence.Kind != 0 && !escaped && !compact && !transfer &&
+	if c.evidence.Kind != 0 && !escaped && !compact && !transfer && !interpolation &&
 		w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil {
 		return
 	}
@@ -756,6 +874,9 @@ func (w *HTTPRegionWorkspace) keepRelation(index int, loc ParamLocation, d islan
 
 func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpFieldMeta) {
 	if c.islandOverflow {
+		if r.Alert && r.Attribution.Source == HTTPAlertBehavior && r.Evidence.Kind == HTTPBehaviorJSONParser {
+			return
+		}
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
 	}

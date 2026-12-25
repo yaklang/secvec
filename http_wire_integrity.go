@@ -111,6 +111,7 @@ type httpWireIntegrityState struct {
 	fallbackSlot int
 	reqAuthority []byte
 	reqPath      []byte
+	reqMethod    string
 	firstHost    []byte
 	pendingXFHs  [4][]byte
 	nPendingXFHs int
@@ -163,6 +164,21 @@ func (s *httpWireIntegrityState) onInsert(at int) {
 	}
 }
 
+// An encoding anomaly is a fallback signal. It cannot establish a wire
+// framing conflict or displace independent evidence inside a parsed field.
+// Apply the same precedence to query strings and URL-encoded bodies.
+func (s *httpWireIntegrityState) observeParameterRecord(raw []byte, start int, loc ParamLocation) {
+	hp, overlong := hppRecordProof(raw, true)
+	switch {
+	case overlong:
+		s.recordFallback(wireAlertSmuggling, start)
+	case hp.family == ClassHTTPSmuggling:
+		s.recordAlert(wireAlertSmuggling, start, loc)
+	case hp.family != "":
+		s.recordFallback(wireAlertHPP, start)
+	}
+}
+
 func (s *httpWireIntegrityState) recordFallback(kind httpWireAlertKind, slot int) {
 	if s.fallbackKind == wireAlertNone {
 		s.fallbackKind = kind
@@ -185,7 +201,8 @@ func (s *httpWireIntegrityState) recordEmbeddedSmuggle(slot int, loc ParamLocati
 	s.alertLoc = loc
 }
 
-func (s *httpWireIntegrityState) beginRequest(rawReq, reqLine, target, rawPath []byte, checkBareLFUpfront bool) {
+func (s *httpWireIntegrityState) beginRequest(method string, rawReq, reqLine, target, rawPath []byte, checkBareLFUpfront bool) {
+	s.reqMethod = method
 	s.reqPath = rawPath
 	if auth, userinfo := extractAbsoluteURIAuthority(target); len(auth) > 0 {
 		s.reqAuthority = auth
@@ -215,7 +232,7 @@ func inlineEncodedRequestLineHeader(target []byte) bool {
 		}
 		i := off + pos
 		off = i + 1
-		if v := target[i+len(prefix)]; v != '0' && v != '1' || string(target[i+width-3:i+width]) != "%20" || !httpHasPrefixFold(target[i:], prefix) {
+		if v := target[i+len(prefix)]; (v != '0' && v != '1') || string(target[i+width-3:i+width]) != "%20" || !httpHasPrefixFold(target[i:], prefix) {
 			continue
 		}
 		tail := target[i+width:]
@@ -266,8 +283,11 @@ func inspectOuterRequestLineAndPath(reqLine, rawPath []byte) httpWireAlertKind {
 		}
 	}
 	if len(rawPath) > 0 {
-		if containsMIMEFoldASCII(rawPath, "%ef%bc%8f") || bytes.Contains(rawPath, []byte("/..;/")) ||
-			bytes.Contains(rawPath, []byte("/.;/")) || overlongOrUEscapeProof(rawPath) {
+		if containsMIMEFoldASCII(rawPath, "%ef%bc%8f") || containsMIMEFoldASCII(rawPath, "/..%2f") ||
+			containsMIMEFoldASCII(rawPath, "%2e%2e%2f") || containsMIMEFoldASCII(rawPath, "%00") ||
+			containsMIMEFoldASCII(rawPath, "%e2%88%95") || containsMIMEFoldASCII(rawPath, "..%5c") ||
+			bytes.Contains(rawPath, []byte("/..;/")) || bytes.Contains(rawPath, []byte("/.;/")) ||
+			overlongOrUEscapeProof(rawPath) {
 			return wireAlertSmuggling
 		}
 		var pbuf [1024]byte
@@ -884,7 +904,7 @@ func isFullWidthIPObfuscation(b []byte) bool {
 
 // inspectTrustHeader analyzes one IP/Forwarded/Host/Routing trust header at slotIdx.
 // Returns an elevated wafBypassHdr score [0..1] and records behavioral alert attribution when poisoned.
-func (s *httpWireIntegrityState) inspectTrustHeader(kind trustHeaderKind, vBytes []byte, slotIdx int, untrustedEdge bool) float64 {
+func (s *httpWireIntegrityState) inspectTrustHeader(kind trustHeaderKind, hdrName string, vBytes []byte, slotIdx int, untrustedEdge bool) float64 {
 	var score float64
 	poisoned := false
 
@@ -1008,7 +1028,9 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind trustHeaderKind, vBytes
 		s.trust |= HTTPTrustRouteOverride
 		score = 0.85
 		vTrim := trimASCIISpaceBytes(vBytes)
-		if len(vTrim) == 0 || !isStandardHTTPMethodOverride(vTrim) {
+		if len(vTrim) == 0 || !isStandardHTTPMethodOverride(vTrim) ||
+			hdrName == "x-method-override" || hdrName == "x-http-method" ||
+			httpEqualFold(vTrim, "delete") || (s.reqMethod == "GET" && !httpEqualFold(vTrim, "post")) || s.reqMethod == "HEAD" {
 			s.trust |= HTTPTrustSyntaxInjection
 			poisoned = true
 			score = 0.96

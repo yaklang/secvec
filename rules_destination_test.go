@@ -27,6 +27,14 @@ func TestDestinationEndpointScope(t *testing.T) {
 		{"unix:///var/run/example.sock/v1", true},
 		{"unix:///var/run/example.sock.txt/v1", false},
 		{"unix:///home/example/report.sock", false},
+		{"dict://127.0.0.1:6379/CONFIG:SET:dir:/tmp", true},
+		{"http://0177.0.0.1:2375/version", true},
+		{"http://2130706433:2375/version", true},
+		{"http://100.64.0.1/latest/meta-data/", true},
+		{"http://127.0.0.1.:2375/version", true},
+		{"http://public.invalid@127.0.0.1:2375/version", true},
+		{"https://sample-bucket.s3.amazonaws.com/", true},
+		{"https://sample-bucket.s3.amazonaws.com/reports/2026.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256", false},
 	} {
 		if got := internalEndpoint([]byte(row.value), incidentalDestination); got != row.want {
 			t.Errorf("%q got %t", row.value, got)
@@ -53,6 +61,8 @@ func TestServiceAuthorityEvidence(t *testing.T) {
 		{"node.service.svc.cluster.local.invalid:9080", false},
 		{"node.service.svc.cluster.local:70000", false},
 		{"node.service.svc.cluster.local", false},
+		{"7f000001.c0000208.lab.invalid", true},
+		{"c0000208.c0000209.lab.invalid", false},
 	} {
 		if got := serviceAuthority([]byte(tc.host), []byte("/")); got != tc.want {
 			t.Errorf("host %q got %t", tc.host, got)

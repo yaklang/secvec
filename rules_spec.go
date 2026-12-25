@@ -20,12 +20,13 @@ var trimWSLUT = [256]bool{
 // sub-machine modules compiled into one single-walk *ragel.Program via
 // ragel.CompileMergedWithOptions.
 type embedRulesSpec struct {
-	ids   payloadChainIDs
-	flags payloadFlagIDs
-	slots payloadSlotIDs
-	regs  payloadRegIDs
-	subs  payloadSubIDs
-	dfas  payloadDFAIDs
+	ids      payloadChainIDs
+	flags    payloadFlagIDs
+	slots    payloadSlotIDs
+	regs     payloadRegIDs
+	subs     payloadSubIDs
+	dfas     payloadDFAIDs
+	reactive reactiveMorphemeSpec
 }
 
 type payloadRegIDs struct {
@@ -110,9 +111,51 @@ func (t *trackLiteral) possible(m *[4]uint64) bool {
 // bitmask automaton used inside complex multi-branch TrackState lexers (such as
 // defensive rule inspection and config/log classification) so literal recognition
 // never performs secondary ScanStream passes or strings/bytes searches.
+type acPatReq struct {
+	m [4]uint64
+}
+
+var acByteRarity = func() [256]uint8 {
+	var r [256]uint8
+	for i := 0; i < 256; i++ {
+		switch {
+		case i >= 128:
+			r[i] = 0
+		case i < 32 || i == 127:
+			r[i] = 1
+		case i == '\\' || i == '$' || i == '%' || i == '`' || i == '|' || i == '^' || i == '~' ||
+			i == '@' || i == '#' || i == '{' || i == '}' || i == '[' || i == ']' || i == '<' || i == '>' ||
+			i == ';' || i == '?' || i == '*' || i == '+' || i == '=' || i == '(' || i == ')' || i == '"' || i == '\'':
+			r[i] = 2
+		case i == ':' || i == '/' || i == '-' || i == '_' || i == '.' || i == ',' || i == '&' || i == '!':
+			r[i] = 3
+		case i >= '0' && i <= '9':
+			r[i] = 4
+		default:
+			c := byte(i) | 32
+			switch c {
+			case 'q', 'z', 'x', 'j', 'k', 'v', 'w', 'y':
+				r[i] = 5
+			case 'b', 'f', 'g', 'p', 'm', 'h', 'u', 'd', 'c':
+				r[i] = 6
+			case ' ':
+				r[i] = 7
+			default:
+				r[i] = 8
+			}
+		}
+	}
+	return r
+}()
+
 type miniMaskAC struct {
 	alphaMap   [256]uint8
 	alphaShift uint8
+	anyEmpty   bool
+	rareMask   [4]uint64
+	bStart     [256]uint16
+	bLen       [256]uint16
+	reqs       []acPatReq
 	trans      []uint16
 	out0       []uint64
 	out1       []uint64
@@ -223,12 +266,59 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 		}
 	}
 
+	var buckets [256][]acPatReq
+	anyEmpty := false
+	for _, p := range pats {
+		if len(p.lit) == 0 {
+			anyEmpty = true
+			continue
+		}
+		var req acPatReq
+		bestByte := toLowerASCII(p.lit[0])
+		bestRank := acByteRarity[bestByte]
+		for i := 0; i < len(p.lit); i++ {
+			c := toLowerASCII(p.lit[i])
+			req.m[c>>6] |= uint64(1) << (c & 63)
+			if rk := acByteRarity[c]; rk < bestRank {
+				bestRank = rk
+				bestByte = c
+			}
+		}
+		dup := false
+		for _, ex := range buckets[bestByte] {
+			if ex.m == req.m {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			buckets[bestByte] = append(buckets[bestByte], req)
+		}
+	}
+
 	ac := &miniMaskAC{
 		alphaMap:   alphaMap,
 		alphaShift: shift,
+		anyEmpty:   anyEmpty,
 		trans:      make([]uint16, len(nodes)*stride),
 		out0:       make([]uint64, len(nodes)),
 		out1:       make([]uint64, len(nodes)),
+	}
+	totalReqs := 0
+	for c := 0; c < 256; c++ {
+		totalReqs += len(buckets[c])
+	}
+	if totalReqs > 0 {
+		ac.reqs = make([]acPatReq, 0, totalReqs)
+		for c := 0; c < 256; c++ {
+			if len(buckets[c]) == 0 {
+				continue
+			}
+			ac.rareMask[c>>6] |= uint64(1) << (uint(c) & 63)
+			ac.bStart[c] = uint16(len(ac.reqs))
+			ac.bLen[c] = uint16(len(buckets[c]))
+			ac.reqs = append(ac.reqs, buckets[c]...)
+		}
 	}
 	for s := range nodes {
 		ac.out0[s] = nodes[s].o0
@@ -258,6 +348,35 @@ func (ac *miniMaskAC) step(state uint16, b byte) (uint16, uint64, uint64) {
 	return nxt, ac.out0[nxt], ac.out1[nxt]
 }
 
+func (ac *miniMaskAC) possible(m *[4]uint64) bool {
+	if m == nil || ac.anyEmpty {
+		return true
+	}
+	var low [4]uint64
+	low[0] = m[0]
+	low[1] = m[1] | ((m[1] & 0x07fffffe) << 32)
+	low[2] = m[2]
+	low[3] = m[3]
+	for w := 0; w < 4; w++ {
+		p := low[w] & ac.rareMask[w]
+		for p != 0 {
+			bit := bits.TrailingZeros64(p)
+			p &= p - 1
+			c := w*64 + bit
+			start := int(ac.bStart[c])
+			end := start + int(ac.bLen[c])
+			for k := start; k < end; k++ {
+				r := &ac.reqs[k]
+				if (low[0]&r.m[0]) == r.m[0] && (low[1]&r.m[1]) == r.m[1] &&
+					(low[2]&r.m[2]) == r.m[2] && (low[3]&r.m[3]) == r.m[3] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // matches collects the first 64 output bits of a compiled literal set
 // in one pass. The lifetime and the alphabet are those of this view.
 func (ac *miniMaskAC) matches(b []byte) (out uint64) {
@@ -268,6 +387,13 @@ func (ac *miniMaskAC) matches(b []byte) (out uint64) {
 		out |= bits
 	}
 	return
+}
+
+func (ac *miniMaskAC) matchesMasked(b []byte, m *[4]uint64) uint64 {
+	if !ac.possible(m) {
+		return 0
+	}
+	return ac.matches(b)
 }
 
 // literalSet is a whole-view consumer of the same automaton. States are
@@ -314,11 +440,15 @@ func newLiteralSet(pats []miniMaskACPat) *literalSet {
 	return set
 }
 
-func (ac *literalSet) matches(b []byte) (out uint64) {
-	if len(ac.trans) > 1<<16 {
-		return ac.miniMaskAC.matches(b)
+func (ac *literalSet) matchesMasked(b []byte, m *[4]uint64) uint64 {
+	if !ac.possible(m) {
+		return 0
 	}
-	if ac.ends != nil && len(b) >= 64 {
+	return ac.matches(b)
+}
+
+func (ac *literalSet) matches(b []byte) (out uint64) {
+	if ac.ends != nil && len(b) >= 33 {
 		k, hits := ac.ends.Scan(b)
 		if hits != 0 {
 			k += bits.TrailingZeros32(hits) - 32
@@ -326,6 +456,9 @@ func (ac *literalSet) matches(b []byte) (out uint64) {
 		// The first still possible terminal starts at k. Preserve
 		// enough of the preceding block for the longest literal.
 		b = b[max(0, k+2-ac.maxLen):]
+	}
+	if len(ac.trans) > 1<<16 {
+		return ac.miniMaskAC.matches(b)
 	}
 	var offset uint16
 	for _, ch := range b {

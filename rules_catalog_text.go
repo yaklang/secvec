@@ -20,10 +20,34 @@ func (m *docContextModule) catalogText(b *ragel.Builder) {
 	f := b.Flag("numbered_titles")
 	m.spec.flags.numberedTitles = f
 	id := b.RegisterTrackState("numbered_titles", false, func() ragel.TrackState { return &numberedTitles{flag: f} })
-	b.OnMatch(b.Lit(firstOrdinal), func(c *ragel.ActionCtx) {
-		if c.Track() != ragel.TrackBase64 && c.MatchStart() <= maxTitlePrefix && len(c.TrackBytes()) <= 1024 {
-			c.EnterSubMachine(id)
+	trigger := b.GuardFlagClear(f, b.GuardTrack(
+		ragel.TrackMaskRaw|ragel.TrackMaskDecoded,
+		b.GuardOffsetBelow(int32(maxTitlePrefix+1), b.GuardPrevInSet(cbAlphaMask, b.GuardNextInSet(cbAlphaMask, b.Lit(firstOrdinal)))),
+	))
+	b.OnMatch(trigger, func(c *ragel.ActionCtx) {
+		ms := c.MatchStart()
+		buf := c.TrackBytes()
+		if ms < 5 || ms > maxTitlePrefix || len(buf) > 1024 {
+			return
 		}
+		g := numberedTitles{flag: f}
+		if !g.initPrefix(buf[:ms]) {
+			return
+		}
+		prev := byte(' ')
+		for i := c.MatchEnd(); i < len(buf); i++ {
+			if !g.stepByte(buf[i], prev) {
+				return
+			}
+			prev = buf[i]
+		}
+		if c.Track() == ragel.TrackRaw {
+			if g.end != 0 && g.pos == g.end && g.number >= 3 {
+				c.SetFlag(f)
+			}
+			return
+		}
+		c.EnterSubMachine(id)
 	})
 }
 
@@ -45,18 +69,11 @@ type numberedTitles struct {
 
 func (g *numberedTitles) Reset() { *g = numberedTitles{flag: g.flag} }
 
-// The literal trigger keeps ordinary words and parentheses off the
-// callback path. Its lookbehind must cover the entire first caption.
-func (g *numberedTitles) start(c *ragel.ActionCtx) bool {
-	n := c.MatchStart() - len(firstOrdinal)
+func (g *numberedTitles) initPrefix(prefix []byte) bool {
+	n := len(prefix)
 	if n < 5 || n > maxTitlePrefix {
 		return false
 	}
-	prefix := c.Lookbehind(n + len(firstOrdinal))
-	if len(prefix) != n+len(firstOrdinal) {
-		return false
-	}
-	prefix = prefix[:n]
 	space := true
 	for i, x := range prefix {
 		if x == '(' && i > 1 && i <= maxTitleLength+1 && space {
@@ -81,11 +98,21 @@ func (g *numberedTitles) start(c *ragel.ActionCtx) bool {
 	return false
 }
 
-func (g *numberedTitles) Step(c *ragel.ActionCtx, x byte) bool {
-	if c.MatchStart() >= 1024 || g.number == 0 && !g.start(c) {
-		g.end = 0
+// The literal trigger keeps ordinary words and parentheses off the
+// callback path. Its lookbehind must cover the entire first caption.
+func (g *numberedTitles) start(c *ragel.ActionCtx) bool {
+	n := c.MatchStart() - len(firstOrdinal)
+	if n < 5 || n > maxTitlePrefix {
 		return false
 	}
+	prefix := c.Lookbehind(n + len(firstOrdinal))
+	if len(prefix) != n+len(firstOrdinal) {
+		return false
+	}
+	return g.initPrefix(prefix[:n])
+}
+
+func (g *numberedTitles) stepByte(x, prev byte) bool {
 	if g.end != 0 {
 		if x != g.tail[g.pos] {
 			g.end = 0
@@ -97,7 +124,7 @@ func (g *numberedTitles) Step(c *ragel.ActionCtx, x byte) bool {
 		}
 		return true
 	}
-	if x == '(' && g.title > 1 && c.PrevByte() == ' ' && g.number < 99 {
+	if x == '(' && g.title > 1 && prev == ' ' && g.number < 99 {
 		g.number++
 		tail := append(g.tail[:g.unit], ' ')
 		if g.number >= 10 {
@@ -108,11 +135,19 @@ func (g *numberedTitles) Step(c *ragel.ActionCtx, x byte) bool {
 		return true
 	}
 	if g.title < maxTitleLength && isASCIIAlphaByte(x) ||
-		x == ' ' && g.title > 0 && g.title <= maxTitleLength && c.PrevByte() != ' ' {
+		x == ' ' && g.title > 0 && g.title <= maxTitleLength && prev != ' ' {
 		g.title++
 		return true
 	}
 	return false
+}
+
+func (g *numberedTitles) Step(c *ragel.ActionCtx, x byte) bool {
+	if c.MatchStart() >= 1024 || g.number == 0 && !g.start(c) {
+		g.end = 0
+		return false
+	}
+	return g.stepByte(x, c.PrevByte())
 }
 
 func (g *numberedTitles) OnEOF(c *ragel.ActionCtx) {

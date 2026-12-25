@@ -21,8 +21,16 @@ func queryKeyRole(key []byte) memberRole {
 		return queryWildcardMember
 	case "$size":
 		return querySizeMember
-	case "$ne", "$regex", "$mod":
+	case "$ne":
 		return queryCompareMember
+	case "$regex":
+		return queryRegexMember
+	case "$mod":
+		return queryModMember
+	case "$or", "$and":
+		return queryLogicalMember
+	case "where":
+		return whereClauseMember
 	case "$in":
 		return queryListMember
 	case "$all":
@@ -59,6 +67,50 @@ func identityTarget(role memberRole) bool {
 	return false
 }
 
+func universalWildcardRegex(quoted []byte) bool {
+	v := unquoteOperand(quoted)
+	if len(v) < 2 || len(v) > 64 {
+		return false
+	}
+	if findByte(v, '\\') >= 0 {
+		var buf [64]byte
+		n, _ := unescapeJSONIntoStackBufMasked(v, buf[:])
+		v = buf[:n]
+	}
+	switch string(v) {
+	case ".*", "^.*", ".*$", "^.*$":
+		return true
+	}
+	return false
+}
+
+func constantEqualityTautology(quoted []byte) bool {
+	v := unquoteOperand(quoted)
+	if len(v) < 4 || len(v) > 64 {
+		return false
+	}
+	if findByte(v, '\\') >= 0 {
+		var buf [64]byte
+		n, _ := unescapeJSONIntoStackBufMasked(v, buf[:])
+		v = buf[:n]
+	}
+	v = trimScalar(v)
+	eq := findByte(v, '=')
+	if eq <= 0 || eq+2 > len(v) || v[eq+1] != '=' {
+		return false
+	}
+	lhs := trimScalar(v[:eq])
+	rest := v[eq+2:]
+	if len(rest) > 0 && rest[0] == '=' {
+		rest = rest[1:]
+	}
+	rhs := trimScalar(rest)
+	if len(lhs) == 0 || string(lhs) != string(rhs) {
+		return false
+	}
+	return decimalWord(lhs) || eqFoldASCII(lhs, "true")
+}
+
 // Use only direct parent edges or a typed wrapper. A sibling member,
 // unrelated array, or key with no operand cannot supply a query role.
 func (r *memberReader) queryOperand(depth int, value []byte, text bool) bool {
@@ -66,6 +118,12 @@ func (r *memberReader) queryOperand(depth int, value []byte, text bool) bool {
 	parent := &r.stack[depth-1]
 	owner, key := a.owner, a.key
 	if a.kind == '[' {
+		if owner == queryModMember {
+			return !text && decimalWord(value)
+		}
+		if owner == queryListMember && depth == 2 && parent.kind == '{' && parent.owner == otherMember {
+			return privilegedMember(accessRoleMember, value)
+		}
 		if owner != queryListMember && owner != queryNinMember && owner != queryAllMember {
 			return false
 		}
@@ -82,10 +140,21 @@ func (r *memberReader) queryOperand(depth int, value []byte, text bool) bool {
 			return !text || len(value) > 2
 		}
 		if key == queryScriptFnMember && text && jsFunctionLiteral(value) &&
-			(owner == queryExecMember || owner == queryScriptOwnerMember || containsFoldSlice(value, "this.") || containsFoldSlice(value, "emit(")) {
+			(owner == queryExecMember || owner == queryScriptOwnerMember || owner == instructionMember || containsFoldSlice(value, "this.") || containsFoldSlice(value, "emit(")) {
 			return true
 		}
-		if owner == queryScriptOwnerMember && key == queryScriptOwnerMember && text && len(value) > 2 {
+		if (owner == queryScriptOwnerMember || owner == instructionMember) &&
+			(key == queryScriptOwnerMember || key == instructionMember) && text && len(value) > 2 {
+			return true
+		}
+		if key == queryRegexMember && text && universalWildcardRegex(value) {
+			return true
+		}
+		if depth == 1 && owner == otherMember && key == queryCompareMember &&
+			(string(value) == `""` || !text && string(value) == "null") {
+			return true
+		}
+		if key == whereClauseMember && text && constantEqualityTautology(value) {
 			return true
 		}
 		if owner == queryWildcardMember && parent.owner == queryWildcardMember ||
@@ -122,7 +191,7 @@ func (r *memberReader) queryOperand(depth int, value []byte, text bool) bool {
 		return a.kind == '[' && privilegedMember(accessRoleMember, value)
 	case queryAllMember, queryNinMember:
 		return a.kind == '['
-	case queryCompareMember, queryRangeLowMember, queryRangeHighMember:
+	case queryCompareMember, queryRegexMember, queryRangeLowMember, queryRangeHighMember:
 		return true
 	}
 	return false

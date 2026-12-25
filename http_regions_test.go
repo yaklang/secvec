@@ -498,3 +498,178 @@ func TestHTTPMultipartFieldOwnership(t *testing.T) {
 		t.Fatal("owned dissection retained a borrowed multipart or JSON field")
 	}
 }
+
+func TestHTTPScalarCandidateBitExact(t *testing.T) {
+	e := getRulesEngine()
+	sc, err := e.prog.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	opts := ragel.StreamOptions{
+		CollectChainPositions: true,
+		EnableSyntaxWindow:    true,
+		EnableInlineDecode:    true,
+		MaxDecodeBytes:        defaultHTTPScreenDecodeBytes,
+		EnableBase64Peek:      true,
+		CollectMorphology:     true,
+		RoleLUT:               &syntaxRoleLUT,
+		EnableWindowEntropy:   true,
+		EnableSketch12:        true,
+		EnableMorpheme:        true,
+		SkipLegacyMaterialize: true,
+		SkipSubMachines:       (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams),
+	}
+	var w HTTPRegionWorkspace
+	w.engine = e
+	w.embed.sc = sc
+
+	samples := []struct {
+		raw  string
+		kind scalarKind
+	}{
+		{"a", cleanIdent},
+		{"v1", cleanIdent},
+		{"true", cleanIdent},
+		{"false", cleanIdent},
+		{"order_item_2026_v2_extended_token", cleanIdent},
+		{"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", cleanIdent},
+		{"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", cleanIdent},
+		{"123456789012345678901234567890", cleanNumber},
+		{strings.Repeat("9876543210", 30), cleanNumber},
+		{"-", cleanDotTilde},
+		{"3370__1719", cleanDotTilde},
+		{"2024-10-11", cleanDotTilde},
+		{"v2.0.81", cleanDotTilde},
+		{"0.0.475", cleanDotTilde},
+		{"461843.4575487955", cleanDotTilde},
+		{"GA1.2.123456789.1700000000", cleanDotTilde},
+		{"GS1.1.1728877383.1.1.1728877702.0.0.0", cleanDotTilde},
+		{"e99583de-1234-4567-89ab-cdef01234567.1663172133.2.1728584708", cleanDotTilde},
+		{"ak~12345~token_987654321", cleanDotTilde},
+		{"2024-10-11T18:46:28.788Z", cleanTimestamp},
+		{"2024-10-11T18:46:28Z", cleanTimestamp},
+		{"2024-10-11T18:46:28-05:00", cleanTimestamp},
+	}
+	for _, n := range []int{1, 2, 3, 4, 15, 16, 23, 24, 31, 32, 33, 47, 48, 63, 64, 65, 128, 254, 255, 256, 257, 384, 511, 512} {
+		var b1, b2 strings.Builder
+		const pat1 = "AbCdEf98_76-XyZ1"
+		const pat2 = "GA1.2.987654321~v2_"
+		for i := 0; i < n; i++ {
+			b1.WriteByte(pat1[i%len(pat1)])
+			c := pat2[i%len(pat2)]
+			if (i == 0 || i == n-1) && (c == '.' || c == '~') {
+				c = '9'
+			}
+			b2.WriteByte(c)
+		}
+		samples = append(samples,
+			struct {
+				raw  string
+				kind scalarKind
+			}{b1.String(), cleanIdent},
+		)
+		if n >= 3 {
+			s2 := b2.String()
+			if !strings.ContainsAny(s2, ".~") {
+				s2 = s2[:1] + "." + s2[2:]
+			}
+			samples = append(samples,
+				struct {
+					raw  string
+					kind scalarKind
+				}{s2, cleanDotTilde},
+			)
+		}
+	}
+
+	for _, tc := range samples {
+		raw := []byte(tc.raw)
+		if _, err := e.prog.ScanStream(raw, 0, opts, sc); err != nil {
+			t.Fatalf("ScanStream(%q): %v", tc.raw, err)
+		}
+		var want PVec2x
+		if !w.projectScannedToken(raw, &want, nil) {
+			t.Fatalf("projectScannedToken rejected %q (kind=%d)", tc.raw, tc.kind)
+		}
+		var gotEager, gotDeferred PVec2x
+		projectHTTPScalarCandidate(raw, tc.kind, &gotEager, nil)
+
+		var keys rollingGramKeys
+		var packed [maxHTTPFastScalarBytes/4 + 1]uint32
+		var pending pendingSpectrum
+		if len(raw) >= 5 {
+			if len(raw) <= maxPendingScalar {
+				pending.grams = keys[:]
+			} else {
+				pending.grams = packed[:(len(raw)+3)/4]
+				pending.packedKeyBytes = uint16(len(raw))
+			}
+		}
+		projectHTTPScalarCandidate(raw, tc.kind, &gotDeferred, &pending)
+		if pending.n != 0 {
+			pending.finish(&gotDeferred, nil)
+		}
+
+		for d := 0; d < Dim2xHasHTTPCtx; d++ {
+			if math.Float32bits(gotEager[d]) != math.Float32bits(want[d]) {
+				t.Fatalf("len=%d kind=%d %q eager dim %d got %g (0x%08x) want %g (0x%08x)",
+					len(raw), tc.kind, tc.raw, d, gotEager[d], math.Float32bits(gotEager[d]), want[d], math.Float32bits(want[d]))
+			}
+			if math.Float32bits(gotDeferred[d]) != math.Float32bits(want[d]) {
+				t.Fatalf("len=%d kind=%d %q deferred dim %d got %g (0x%08x) want %g (0x%08x)",
+					len(raw), tc.kind, tc.raw, d, gotDeferred[d], math.Float32bits(gotDeferred[d]), want[d], math.Float32bits(want[d]))
+			}
+		}
+		gotWin := httpScalarSyntaxWindow(raw, gotEager[DimSymbolDensity] != 0)
+		if gotWin != sc.Stats.SyntaxWindow {
+			t.Fatalf("len=%d kind=%d %q SyntaxWindow got %+v want %+v", len(raw), tc.kind, tc.raw, gotWin, sc.Stats.SyntaxWindow)
+		}
+	}
+}
+
+func TestHTTPFastScalarSecurityBoundaries(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+
+	mustScanPayloads := []string{
+		"127.0.0.1",
+		"a127.0.0.1",
+		"169.254.169.254",
+		"100.100.100.200",
+		"0177.0.0.1",
+		"id_2130706433_extended_token",
+		"id_2852039166_extended_token",
+		"id_017700000001_extended_token",
+		"0x7f000001",
+		"aced0005737200116a6176612e6c616e672e496e7465676572",
+		"rO0ABXNyABFqYXZhLmxhbmcuSW50ZWdlcg",
+		"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+		"PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg",
+		"U0VMRUNUIDEgRlJPTSB1c2VycyBXSEVSRSBpZD0x",
+		"java.lang.Runtime",
+		"org.apache.commons.collections.functors.InvokerTransformer",
+		"check.oastify.com",
+		"shell.php",
+		"win.ini",
+		"foo--bar_extended_token_24b",
+	}
+	for _, p := range mustScanPayloads {
+		raw := []byte("GET /api?k=" + p + " HTTP/1.1\r\nHost: example.test\r\nCookie: c=" + p + "\r\n\r\n")
+		r, err := d.DetectInto(raw, cfg, nil, &w)
+		if err != nil {
+			t.Fatalf("%q: %v", p, err)
+		}
+		if r.Regions.Stats.BatchedFields < 2 {
+			t.Fatalf("expected %q to reach RegionScanner on both query and cookie, got BatchedFields=%d", p, r.Regions.Stats.BatchedFields)
+		}
+	}
+}

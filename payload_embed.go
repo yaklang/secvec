@@ -198,6 +198,7 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 			RoleLUT:               &syntaxRoleLUT,
 			EnableWindowEntropy:   true,
 			EnableSketch12:        true,
+			EnableMorpheme:        true,
 			SkipSubMachines:       skipSubs,
 			SkipLegacyMaterialize: true,
 		}
@@ -633,6 +634,7 @@ func (projection payloadProjection) projectScannedSegment(
 			RoleLUT:               &syntaxRoleLUT,
 			EnableWindowEntropy:   true,
 			EnableSketch12:        true,
+			EnableMorpheme:        true,
 			SkipSubMachines:       needleSkip,
 			SkipLegacyMaterialize: true,
 		}, ws.sc)
@@ -1277,15 +1279,21 @@ type pendingSpectrum struct {
 
 func (p *pendingSpectrum) finishScalar(v []float32) {
 	n := p.n
-	if n > 1 {
+	if n > 1 && n <= 256 {
 		writePackedSpectrum(p.packed, n-1, n-1, v[TransitionDimStart:SketchDimStart])
 	}
 	if n < 3 {
 		return
 	}
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
-	if p.grams != nil {
-		projectGramKeys(dst, p.grams[:n-2])
+	if p.packedKeyBytes != 0 {
+		projectRegionGrams(dst, p.grams, p.packedKeyBytes)
+	} else if p.grams != nil {
+		klen := n - 2
+		if len(p.grams) < klen {
+			klen = len(p.grams)
+		}
+		projectGramKeys(dst, p.grams[:klen])
 	} else {
 		normalizeGram(dst)
 	}
@@ -1891,7 +1899,9 @@ func computeLocalEntropyJump(src []byte) float32 {
 			sum += entropyCLog2CLUT[f[b]]
 			f[b] = 0
 		}
-		h := log2Win - sum*invWin
+		// Match the streaming scanner's rounding before subtraction, even
+		// on targets that can fuse a multiply and subtract.
+		h := log2Win - float64(sum*invWin)
 		if h < 0 {
 			h = 0
 		}

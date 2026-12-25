@@ -479,6 +479,8 @@ func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int)
 					// Check if entity value expands other entities (&other;) -> Billion Laughs / chained entity obfuscation
 					if bytes.Count(val, []byte("&")) >= 2 {
 						xmlFlags |= HTTPXMLBillionLaughs
+					} else if len(val) >= 256 && bytes.Count(body[dIdx:], []byte("&")) >= 2 {
+						xmlFlags |= HTTPXMLBillionLaughs
 					} else if amp := bytes.IndexByte(val, '&'); amp >= 0 {
 						for k := 0; k < numEntities; k++ {
 							if bytes.Contains(val[amp:], entities[k].name) {

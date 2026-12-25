@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math/bits"
 
@@ -174,4 +175,95 @@ func foldedPairStart(b []byte, a, z byte) int {
 		i += 8
 	}
 	return i
+}
+
+func fastFindByte(b []byte, ch byte) int {
+	return bytes.IndexByte(b, ch)
+}
+
+func fastFindLastByte(b []byte, ch byte) int {
+	return bytes.LastIndexByte(b, ch)
+}
+
+// fastSeekLowerNeedle locates the first ASCII case-insensitive occurrence of a
+// lowercase ASCII needle in b (matching asciiLowerLUT[b[k]] == needle[k]).
+func fastSeekLowerNeedle(b []byte, needle string) int {
+	n := len(needle)
+	if n == 0 || len(b) < n {
+		return -1
+	}
+	for k := 0; k < n; k++ {
+		if needle[k] >= 'A' && needle[k] <= 'Z' {
+			return -1
+		}
+	}
+	return fastSeekFoldedVerified(b, needle)
+}
+
+// fastSeekTokenAnyFold locates the first ASCII case-insensitive occurrence of
+// needle in b without heap allocation, folding both b and needle.
+func fastSeekTokenAnyFold(b []byte, needle string) int {
+	n := len(needle)
+	if n == 0 || len(b) < n {
+		return -1
+	}
+	return fastSeekFoldedVerified(b, needle)
+}
+
+func fastSeekFoldedVerified(b []byte, needle string) int {
+	n := len(needle)
+	c0 := asciiLowerLUT[needle[0]]
+	if n == 1 {
+		if 'a' <= c0 && c0 <= 'z' {
+			return firstByteSpan(b, c0, 0x20)
+		}
+		return bytes.IndexByte(b, c0)
+	}
+	c1 := asciiLowerLUT[needle[1]]
+	limit := len(b) - n
+	if c0 < 'a' || c0 > 'z' {
+		for i := 0; i <= limit; {
+			rel := bytes.IndexByte(b[i:limit+1], c0)
+			if rel < 0 {
+				return -1
+			}
+			i += rel
+			if asciiLowerLUT[b[i+1]] == c1 {
+				match := true
+				for j := 2; j < n; j++ {
+					if asciiLowerLUT[b[i+j]] != asciiLowerLUT[needle[j]] {
+						match = false
+						break
+					}
+				}
+				if match {
+					return i
+				}
+			}
+			i++
+		}
+		return -1
+	}
+	for i := 0; i <= limit; {
+		if limit+2-i >= 9 {
+			i += foldedPairStart(b[i:limit+2], c0, c1)
+			if i > limit {
+				break
+			}
+		}
+		if asciiLowerLUT[b[i]] == c0 && asciiLowerLUT[b[i+1]] == c1 {
+			match := true
+			for j := 2; j < n; j++ {
+				if asciiLowerLUT[b[i+j]] != asciiLowerLUT[needle[j]] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return i
+			}
+		}
+		i++
+	}
+	return -1
 }

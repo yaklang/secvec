@@ -2,6 +2,11 @@ package secvec
 
 import "encoding/base64"
 
+var (
+	strictRawStdB64 = base64.RawStdEncoding.Strict()
+	strictRawURLB64 = base64.RawURLEncoding.Strict()
+)
+
 // Decode only complete token encodings. Each step must shrink the
 // spelling and yield printable data. No decoded view is pooled with
 // another field, used as a negative signal, or retained for reporting.
@@ -18,6 +23,18 @@ func encodedScalarMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 	var buf [2][258]byte
 	b := raw
+	if eq := findByte(b, '='); eq >= 1 && eq <= 24 && eq+8 <= len(b) && b[eq+1] != '=' && isASCIIAlphaByte(b[0]) {
+		validKey := true
+		for _, kc := range b[1:eq] {
+			if !sqlNameByte(kc) {
+				validKey = false
+				break
+			}
+		}
+		if validKey {
+			b = b[eq+1:]
+		}
+	}
 	sawBase64 := false
 	for depth := 0; depth < 3; depth++ {
 		if len(b) < 4 {
@@ -59,19 +76,21 @@ func encodedScalarMasked(raw []byte, m *[4]uint64) scalarProof {
 			break
 		}
 		b = dst[:n]
+		var dm [4]uint64
 		for _, c := range b {
 			if !scalarPrintable(c) {
 				return scalarProof{}
 			}
+			dm[c>>6] |= uint64(1) << (c & 63)
 		}
 		if markup {
-			if p := decodedScalarOperation(b); p.family == ClassXSS {
+			if p := decodedScalarOperationMasked(b, &dm); p.family == ClassXSS {
 				return p
 			}
 			return scalarProof{}
 		}
 		if sawBase64 {
-			if p := decodedScalarOperation(trimScalar(b)); p.family != "" {
+			if p := decodedScalarOperationMasked(trimScalar(b), &dm); p.family != "" {
 				return p
 			}
 		}
@@ -117,7 +136,7 @@ var scalarBase64Digits = func() [256]byte {
 	return d
 }()
 
-func scalarPrintable(c byte) bool { return c == '\t' || c >= ' ' && c <= '~' }
+func scalarPrintable(c byte) bool { return c == '\t' || (c >= ' ' && c <= '~') }
 
 func printableBase64Token(b, dst []byte) int {
 	if len(b) < 4 || len(b) > 344 || len(b)%4 == 1 {
@@ -137,13 +156,13 @@ func printableBase64Token(b, dst []byte) int {
 	for n := 0; n < 2 && len(src) > 0 && src[len(src)-1] == '='; n++ {
 		src = src[:len(src)-1]
 	}
-	if len(src) != len(b) && len(b)%4 != 0 {
+	if len(src) < 4 || len(src)%4 == 1 || len(src) != len(b) && len(b)%4 != 0 {
 		return 0
 	}
-	codec := base64.RawStdEncoding
+	codec := strictRawStdB64
 	for _, c := range src {
 		if c == '-' || c == '_' {
-			codec = base64.RawURLEncoding
+			codec = strictRawURLB64
 			continue
 		}
 		if !isBase64AlphaNum(c) && c != '+' && c != '/' {
@@ -153,7 +172,7 @@ func printableBase64Token(b, dst []byte) int {
 	if codec.DecodedLen(len(src)) > len(dst) {
 		return 0
 	}
-	n, err := codec.Strict().Decode(dst, src)
+	n, err := codec.Decode(dst, src)
 	if err != nil {
 		return 0
 	}
@@ -161,13 +180,17 @@ func printableBase64Token(b, dst []byte) int {
 }
 
 func decodedScalarOperation(b []byte) scalarProof {
+	return decodedScalarOperationMasked(b, nil)
+}
+
+func decodedScalarOperationMasked(b []byte, m *[4]uint64) scalarProof {
 	if len(b) < 3 {
 		return scalarProof{}
 	}
-	if interruptedOperation(b) || completeLaunchBytes(b) {
+	if interruptedOperationMasked(b, m) || completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "encoded_command"}
 	}
-	if internalEndpoint(b, fetchDestination) {
+	if (m == nil || m[0]&(1<<':'|1<<'/') != 0 || m[1]&(1<<('\\'&63)) != 0) && internalEndpoint(b, fetchDestination) {
 		return scalarProof{ClassSSRF, "encoded_endpoint"}
 	}
 	if b[0] == '<' && (browserScalar(b) != "" || inlineBrowserAction(b)) {
@@ -175,6 +198,20 @@ func decodedScalarOperation(b []byte) scalarProof {
 	}
 	if role := templateOperation(b); role != "" {
 		return scalarProof{ClassSSTI, role}
+	}
+	if (m == nil || (m[0]&(1<<':'|1<<'"') == (1<<':'|1<<'"') && (maskLetter(m, 'o') || maskLetter(m, 'c')))) &&
+		matchPHPSerializedObject(b) {
+		return scalarProof{ClassDeserialization, "encoded_php_object"}
+	}
+	if m != nil {
+		if ser, _, _ := matchHexOrLatin1JavaStreamState(b, *m, true); ser != 0 {
+			return scalarProof{ClassDeserialization, "encoded_hex_java_stream"}
+		}
+	} else if ser, _, _ := matchHexOrLatin1JavaStreamState(b, [4]uint64{}, false); ser != 0 {
+		return scalarProof{ClassDeserialization, "encoded_hex_java_stream"}
+	}
+	if ser, _, _ := peelCleanBase64DeserWithFixedState(b, false, allFixedPrefixBits); ser != 0 {
+		return scalarProof{ClassDeserialization, "double_base64_serialized_stream"}
 	}
 	if transportedSQL(b, false) {
 		return scalarProof{ClassSQLi, "encoded_statement"}

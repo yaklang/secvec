@@ -933,7 +933,7 @@ func (base *Model) RefineResidualTrees(samples []Sample, extraTrees int, shrinka
 			w = 1.0
 		}
 		sW = append(sW, w)
-		if samples[i].GroupKey == "synthetic:live_soak_morphology"  {
+		if samples[i].GroupKey == "synthetic:live_soak_morphology" {
 			uc := make([]float32, D)
 			copy(uc, uBuf[:D])
 			rm := make([]float32, D)

@@ -56,10 +56,10 @@ func (m *docContextModule) linkRecords(b *ragel.Builder) {
 	if err != nil {
 		panic(err)
 	}
-	b.OnMatch(b.LitI(key), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardNotInFence(b.GuardOffsetBelow(65, b.LitI(key)))), func(c *ragel.ActionCtx) {
 		// Only the report-suite identifier precedes the first pair.
 		// Check its bounded lookbehind here, while the lane is live.
-		if c.Track() != ragel.TrackRaw || c.MatchStart() < 1 || c.MatchStart() > 64 || c.InCodeFence() {
+		if c.MatchStart() < 1 || c.MatchStart() > 64 {
 			return
 		}
 		for i, ch := range c.Lookbehind(64) {
@@ -71,13 +71,13 @@ func (m *docContextModule) linkRecords(b *ragel.Builder) {
 		c.EnterDFA(labels)
 		c.TrackState(sub.docCtx).(*docContextTrackState).click.page = uint16(c.MatchEnd())
 	})
-	b.OnMatch(b.LitI(amp+"link"+eq), func(c *ragel.ActionCtx) {
-		if c.Track() == ragel.TrackRaw && c.MatchEnd() <= clickLimit {
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardOffsetBelow(clickLimit+1, b.LitI(amp+"link"+eq))), func(c *ragel.ActionCtx) {
+		if c.MatchEnd() <= clickLimit {
 			c.TrackState(sub.docCtx).(*docContextTrackState).click.link = uint16(c.MatchStart())
 		}
 	})
-	b.OnMatch(b.LitI(amp+"pid"+eq), func(c *ragel.ActionCtx) {
-		if c.Track() == ragel.TrackRaw && c.MatchEnd() <= clickLimit {
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardOffsetBelow(clickLimit+1, b.LitI(amp+"pid"+eq))), func(c *ragel.ActionCtx) {
+		if c.MatchEnd() <= clickLimit {
 			c.TrackState(sub.docCtx).(*docContextTrackState).click.pid = uint16(c.MatchEnd())
 		}
 	})

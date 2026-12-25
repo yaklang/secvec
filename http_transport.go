@@ -94,7 +94,7 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 					screen.stats.mark(HTTPChunkFraming)
 					if idx0 := bytes.Index(rem, []byte("\r\n0\r\n")); idx0 >= 0 {
 						trPart := rem[idx0+5:]
-						if hasForbiddenTrailerLineInSlice(trPart) || hasEmbeddedHTTPRequestLine(rem) {
+						if bytes.Equal(trPart, []byte("\r\n")) || hasForbiddenTrailerLineInSlice(trPart) || hasEmbeddedHTTPRequestLine(rem) {
 							screen.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
 							screen.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 						}
@@ -139,7 +139,7 @@ func (pb *httpParamBatch) chunkTrailers(rem []byte) {
 		if len(line) == 0 {
 			if len(rem) != 0 {
 				pb.stats.mark(HTTPChunkFraming)
-				if hasEmbeddedHTTPRequestLine(rem) {
+				if hasEmbeddedHTTPRequestLine(rem) || httpHasPrefixFold(trimASCIISpaceBytes(rem), "<script") {
 					pb.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
 					surplus := rem[:min(len(rem), 1024)]
 					if pb.regions == nil || (len(surplus) <= pb.regions.decodeBytes && !pb.skipRegion(LocBody, len(surplus))) {
