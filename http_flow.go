@@ -684,15 +684,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				if multiSlots || longQuery || hasPct || hasSemi || hasComma {
 					if !(!longQuery && !hasPct && !hasSemi && !hasCRLF && hppPlainDistinctAssignments(trimScalar(rawQuery), 0)) {
-						if hp, overlong := hppRecordProof(rawQuery, true); overlong {
-							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
-						} else if hp.family != "" {
-							if hp.family == ClassHTTPSmuggling {
-								pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
-							} else {
-								pBatch.wireIntegrity.recordFallback(wireAlertHPP, qStart)
-							}
-						}
+						pBatch.wireIntegrity.observeParameterRecord(rawQuery, qStart, LocQuery)
 					}
 				}
 			}
@@ -3194,15 +3186,7 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 			before := len(pb.slots)
 			pb.emitHPPJoinedViews(LocBody, fStart)
 			cnt += len(pb.slots) - before
-			if hp, overlong := hppRecordProof(form, true); overlong {
-				pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
-			} else if hp.family != "" {
-				if hp.family == ClassHTTPSmuggling {
-					pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
-				} else {
-					pb.wireIntegrity.recordFallback(wireAlertHPP, fStart)
-				}
-			}
+			pb.wireIntegrity.observeParameterRecord(form, fStart, LocBody)
 			if !formType && len(pb.slots) > fStart && pb.regions.members.proof.family == "" && len(body) <= maxProofBytes {
 				if p := serverScriptProof(body); p.family != "" {
 					pb.regions.members = memberObservation{proof: p, slot: fStart}

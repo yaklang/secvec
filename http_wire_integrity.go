@@ -164,6 +164,21 @@ func (s *httpWireIntegrityState) onInsert(at int) {
 	}
 }
 
+// An encoding anomaly is a fallback signal. It cannot establish a wire
+// framing conflict or displace independent evidence inside a parsed field.
+// Apply the same precedence to query strings and URL-encoded bodies.
+func (s *httpWireIntegrityState) observeParameterRecord(raw []byte, start int, loc ParamLocation) {
+	hp, overlong := hppRecordProof(raw, true)
+	switch {
+	case overlong:
+		s.recordFallback(wireAlertSmuggling, start)
+	case hp.family == ClassHTTPSmuggling:
+		s.recordAlert(wireAlertSmuggling, start, loc)
+	case hp.family != "":
+		s.recordFallback(wireAlertHPP, start)
+	}
+}
+
 func (s *httpWireIntegrityState) recordFallback(kind httpWireAlertKind, slot int) {
 	if s.fallbackKind == wireAlertNone {
 		s.fallbackKind = kind

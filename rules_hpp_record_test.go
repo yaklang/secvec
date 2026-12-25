@@ -144,3 +144,18 @@ func TestHPPDistinctBaseValues(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodingEvidencePriority(t *testing.T) {
+	for _, loc := range []ParamLocation{LocQuery, LocBody} {
+		var state httpWireIntegrityState
+		state.observeParameterRecord([]byte("label=%u002F"), 2, loc)
+		if state.alertKind != wireAlertNone || state.fallbackKind != wireAlertSmuggling || state.fallbackSlot != 2 {
+			t.Fatalf("encoding alone must remain a fallback in %s", loc)
+		}
+		state.recordAlert(wireAlertTrustHeader, 3, LocHeader)
+		state.observeParameterRecord([]byte("label=%u002F"), 4, loc)
+		if state.alertKind != wireAlertTrustHeader || state.alertSlot != 3 || state.fallbackSlot != 2 {
+			t.Fatalf("encoding displaced independent evidence in %s", loc)
+		}
+	}
+}
