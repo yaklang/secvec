@@ -117,7 +117,7 @@ func registerReactiveWebData(b *ragel.Builder, s *embedRulesSpec) {
 		"channelservices", "crossappdomaindelegate", "objectinputstream", "enabledefaulttyping",
 		"xstream", "kryo", "readclassandobject", "setregistrationrequired", "marshal",
 		"__lambda__", "keras", "onnx", "onnxruntime", "torch", "tokenizer_config",
-		"antbuilder", "base64", "ognl",
+		"antbuilder", "base64", "ognl", "validation", "trust_remote_code",
 	)
 
 	// 6. Smarty single-brace directive identifiers ('{' + ident).
@@ -328,7 +328,7 @@ func canSkipStructuredArgument(b []byte, m *[4]uint64, morph *ragel.MorphemeSumm
 		return true
 	}
 	m = validPresenceMask(b, m)
-	if morph == nil || morph.Status.HasOverflow() || m == nil || maskHas(m, '\\') || (m[2]|m[3]) != 0 {
+	if morph == nil || morph.Status == 0 || morph.Status.HasOverflow() || m == nil || maskHas(m, '\\') || (m[2]|m[3]) != 0 {
 		return false
 	}
 	spec = resolveReactiveWebSpec(spec)
@@ -419,7 +419,7 @@ func canSkipBrowserScalar(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, 
 	if m != nil && m[0]&(1<<'<'|1<<'('|1<<'=') == 0 {
 		return true
 	}
-	if morph == nil || morph.Status&reactiveIncompleteStatus != 0 {
+	if morph == nil || morph.Status == 0 || morph.Status&reactiveIncompleteStatus != 0 {
 		return false
 	}
 	if morph.PairFlags&ragel.MorphPairTagOpen != 0 {
@@ -437,7 +437,7 @@ func canSkipNoSQLScalar(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, tr
 		return true
 	}
 	m = validPresenceMask(b, m)
-	if morph == nil || morph.Status&reactiveIncompleteStatus != 0 || (m != nil && maskHas(m, '\\')) {
+	if morph == nil || morph.Status == 0 || morph.Status&reactiveIncompleteStatus != 0 || (m != nil && maskHas(m, '\\')) {
 		return false
 	}
 	if m == nil && findByte(b, '\\') >= 0 {
@@ -455,32 +455,31 @@ func canSkipObjectTemplateScalar(b []byte, m *[4]uint64, morph *ragel.MorphemeSu
 	if len(b) < 6 || len(b) > maxProofBytes {
 		return true
 	}
-	if morph == nil || morph.Status&reactiveIncompleteStatus != 0 {
+	if morph == nil || morph.Status == 0 || morph.Status&reactiveIncompleteStatus != 0 {
 		return false
 	}
-	if b[0] == '#' || b[0] == '$' || b[0] == '@' || b[0] == '%' || (b[0] == '&' && b[1] == '#') {
+	if b[0] == '#' || b[0] == '$' || b[0] == '@' || b[0] == '%' || b[0] >= 0x80 || (b[0] == '&' && b[1] == '#') {
 		return false
 	}
 	m = validPresenceMask(b, m)
 	if m != nil {
-		if maskHas(m, '\\') || (m[2]|m[3]) != 0 {
+		if maskHas(m, '\\') {
 			return false
 		}
-	} else {
-		for i := 0; i < len(b); i++ {
-			if b[i] == '\\' || b[i] >= 0x80 {
-				return false
-			}
-		}
-	}
-	const pairNeeds = ragel.MorphPairDoubleBrace | ragel.MorphPairDollarBrace |
-		ragel.MorphPairTagOpen | ragel.MorphPairPercent00 | ragel.MorphPairSemiDashComment
-	if morph.PairFlags&pairNeeds != 0 {
+	} else if findByte(b, '\\') >= 0 {
 		return false
 	}
 	c0 := b[0] | 32
+	const pairNeeds = ragel.MorphPairDoubleBrace | ragel.MorphPairDollarBrace |
+		ragel.MorphPairPercent00 | ragel.MorphPairSemiDashComment
+	if morph.PairFlags&pairNeeds != 0 ||
+		(morph.PairFlags&ragel.MorphPairTagOpen != 0 && (b[0] == '<' || c0 == 's')) {
+		return false
+	}
 	switch {
 	case c0 == 'g' && len(b) >= 16 && (b[1]|32) == 'a' && (b[2]|32) == 's' && (b[3]|32) == 'v':
+		return false
+	case c0 == 'p' && len(b) >= 12 && sliceHasPrefixASCII(b, "phar://"):
 		return false
 	case c0 == 'y' && len(b) >= 24 && (b[1]|32) == 'w':
 		return false

@@ -11,8 +11,15 @@ import (
 // A path is not form data. A filename is not a document body. Each
 // has its own grammar and must be seen in full before assigning a role.
 func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) {
+	var norm []byte
+	if sc.Stats.HasDecoded {
+		norm = sc.NormBytes()
+	}
+	w.captureLocationProofStats(index, f, m, &sc.Stats, norm)
+}
+
+func (w *HTTPRegionWorkspace) captureLocationProofStats(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, norm []byte) {
 	raw := w.frame.batch.rawSlices[index]
-	st := &sc.Stats
 	if f.loc == LocPath && !m.truncated && !m.overflow && !m.broken {
 		if reqPath := w.frame.batch.wireIntegrity.reqPath; len(reqPath) >= 4 && len(reqPath) <= 576 {
 			if p := pathNormalizationProof(reqPath, true); p.family != "" {
@@ -85,8 +92,8 @@ func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m 
 						}
 					}
 				}
-				if st.HasDecoded && st.NormLen > 0 {
-					nb := sc.NormBytes()
+				if st.HasDecoded && st.NormLen > 0 && len(norm) > 0 {
+					nb := norm
 					if p := serverScriptProof(nb); p.family != "" {
 						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 						return
@@ -108,7 +115,7 @@ func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m 
 		return
 	}
 	if st.HasDecoded && st.URLEncBytes > 0 && st.NestedLayers <= 1 && !st.QueryPlusDecoded &&
-		st.NormLen > 0 && interruptedOperation(sc.NormBytes()) {
+		st.NormLen > 0 && len(norm) > 0 && interruptedOperation(norm) {
 		w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackDecoded)
 	}
 }

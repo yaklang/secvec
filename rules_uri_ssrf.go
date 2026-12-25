@@ -776,6 +776,18 @@ func redirectSymbols(ctx *ragel.ActionCtx, n int) uint64 {
 func (u *uriRedirTrackState) readTrack(tb []byte, low uint64) bool {
 	const ws = 1<<' ' | 1<<'\t' | 1<<'\n' | 1<<'\v' | 1<<'\f' | 1<<'\r'
 	if low&ws != 0 {
+		if low&(1<<'\t'|1<<'\v'|1<<'\f') == 0 && len(tb) > len(u.buf)+2 {
+			t := tb
+			for len(t) > 0 && trimWSLUT[t[0]] {
+				t = t[1:]
+			}
+			for len(t) > 0 && trimWSLUT[t[len(t)-1]] {
+				t = t[:len(t)-1]
+			}
+			if len(t) > len(u.buf)+2 {
+				return false
+			}
+		}
 		return u.read(tb)
 	}
 	n := len(tb)

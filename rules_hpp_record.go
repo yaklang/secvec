@@ -511,7 +511,7 @@ func hppListWithFacts(s []byte, isOuter bool, facts uint64, allowEscape, allowFu
 		return scalarProof{}
 	}
 	c0 := s[0]
-	if !(isASCIIAlphaByte(c0) || c0 == '_' || c0 == '%' || c0 == '+' || c0 == '.') {
+	if !(isASCIIAlphaByte(c0) || c0 == '_' || c0 == '%' || c0 == '+' || c0 == '.' || c0 == '?') {
 		return scalarProof{}
 	}
 	if facts&(1<<hppEq) != 0 && facts&(1<<hppAmp|1<<hppSemi|1<<hppComma) != 0 {
@@ -1255,7 +1255,7 @@ func parentEndsWithNumericIndex(path []byte) bool {
 
 func hppSemicolonListProof(s []byte) scalarProof {
 	if !(isASCIIAlphaByte(s[0]) || s[0] == '_' || s[0] == '%') ||
-		findByte(s, ' ') >= 0 || findByte(s, '\t') >= 0 {
+		((findByte(s, ' ') >= 0 || findByte(s, '\t') >= 0) && findByte(s, 0) < 0 && (findByte(s, '%') < 0 || !hasToken(s, "%00"))) {
 		return scalarProof{}
 	}
 	type seenKV struct {

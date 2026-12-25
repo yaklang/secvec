@@ -20,7 +20,7 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 
 type islandView struct {
 	transfer, hypothesis, operand, compact, columns, layout, pair bool
-	singleView                                                    bool
+	singleView, stopAfterRetained                                 bool
 }
 
 func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
@@ -32,6 +32,8 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	cfg.Mode = mode
 	cfg.HypothesisDecode = view.hypothesis
 	cfg.DeclaredOnly = mode != morpheme.ModePayload
+	cfg.StopOnOverflow = true
+	cfg.StopAfterRetained = view.stopAfterRetained
 	// A literal JSON string may still have an independently escaped
 	// operand or line pair. Those observers need the decoder even when
 	// the outer JSON layer leaves every byte unchanged.
@@ -149,7 +151,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 			st.HasDecoded && st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}')
 	const message = 1<<'/' | 1<<'.' | 1<<':' | 1<<'-'
 	const pair = 1<<'\r' | 1<<'\n'
-	g.message = g.message || mask&message == message && (mask&pair == pair || st.URLEncBytes >= 6 || st.Backslashes >= 4)
+	canHaveHiddenLineBreak := !st.SingleLayerURL || st.HighBytes != 0 || st.NormHighBytes != 0 || st.Backslashes != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0
+	g.message = g.message || mask&message == message && (mask&pair == pair || canHaveHiddenLineBreak && (st.URLEncBytes >= 6 || st.Backslashes >= 4))
 	// A filter has two operand gaps and a suffix marker. Counts are
 	// admission hints only. Wide digits and operators need not appear
 	// in the ASCII buckets, and URL encoding can hide their separators.
@@ -158,7 +161,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	// A compact, escaped assignment can carry its own grammar. The
 	// masks never bind the assignment to a field or establish syntax.
 	const target = 1<<'?' | 1<<'=' | 1<<'/' | 1<<'.' | 1<<':'
-	g.escaped = g.escaped || mask&target == target && st.URLEncBytes > 0 && (mask&pair == pair || st.Backslashes >= 4 || st.HasDecoded && st.RawByteMask[0]&(1<<'%') != 0)
+	g.escaped = g.escaped || mask&target == target && st.URLEncBytes > 0 && (mask&pair != 0 || canHaveHiddenLineBreak && (st.Backslashes >= 4 || st.HasDecoded && st.RawByteMask[0]&(1<<'%') != 0))
 	// A projection may have no digits, quotes or comparisons.
 	const listOrStar = 1<<',' | 1<<'*'
 
@@ -433,6 +436,9 @@ func (trace *familyTrace) conditionalDecision(w *morpheme.Workspace) (d islandDe
 // interpreter and operation. The local grammar supplies the missing
 // closure and ownership, including in short documents classed as prose.
 func (trace *familyTrace) activeIsland(w *morpheme.Workspace, sc *ragel.Scratch, e *payloadRulesEngine) (d islandDecision) {
+	if sc == nil {
+		return d
+	}
 	if seen, _ := w.DocumentFences(); seen {
 		return d
 	}

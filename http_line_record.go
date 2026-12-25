@@ -13,15 +13,17 @@ func verifiedLineRecord(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.
 		reservedHTTPKey([]byte(f.name)) || linkRole([]byte(f.name)) || routingKey([]byte(f.name)) || identityTarget(argumentMember([]byte(f.name))) {
 		return false
 	}
-	var dst [3 * maxProofBytes]byte
 	b := raw
-	var ok bool
 	if f.loc == LocQuery || m.container == httpForm {
+		var dst [3 * maxProofBytes]byte
+		var ok bool
 		b, ok = singlePercentDecodeUTF8(raw, true, dst[:0])
 		if !ok {
 			return false
 		}
 	} else if m.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\')) {
+		var dst [3 * maxProofBytes]byte
+		var ok bool
 		b, ok = decodeJSONField(raw, dst[:0], true)
 		if !ok {
 			return false
@@ -39,15 +41,17 @@ func verifiedHTTPMessageRecord(raw []byte, f httpParamRef, m *httpFieldMeta, sc 
 		reservedHTTPKey([]byte(f.name)) || linkRole([]byte(f.name)) || routingKey([]byte(f.name)) || identityTarget(argumentMember([]byte(f.name))) {
 		return false
 	}
-	var dst [3 * maxProofBytes]byte
 	b := raw
-	var ok bool
 	if f.loc == LocQuery || m.container == httpForm {
+		var dst [3 * maxProofBytes]byte
+		var ok bool
 		b, ok = singlePercentDecodeUTF8(raw, true, dst[:0])
 		if !ok {
 			return false
 		}
 	} else if m.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\')) {
+		var dst [3 * maxProofBytes]byte
+		var ok bool
 		b, ok = decodeJSONField(raw, dst[:0], true)
 		if !ok {
 			return false

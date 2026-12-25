@@ -28,16 +28,18 @@ func (w *HTTPRegionWorkspace) captureMarkupRegion(index int, sc *ragel.Scratch) 
 		if len(raw) > 3*maxProofBytes {
 			return
 		}
+		isURL := (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes > 0 && (browserRegionPrefix(raw) || sliceHasPrefixASCII(raw, "%3c"))
+		isJSON := !isURL && m.container == httpJSON && !w.legacyJSONStrings && st.Backslashes > 0 && (browserRegionPrefix(raw) || sliceHasPrefixASCII(raw, "\\u003c"))
+		if !isURL && !isJSON {
+			return
+		}
 		var buf [3 * maxProofBytes]byte
 		var b []byte
 		var ok bool
-		switch {
-		case (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes > 0 && (browserRegionPrefix(raw) || sliceHasPrefixASCII(raw, "%3c")):
+		if isURL {
 			b, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
-		case m.container == httpJSON && !w.legacyJSONStrings && st.Backslashes > 0 && (browserRegionPrefix(raw) || sliceHasPrefixASCII(raw, "\\u003c")):
+		} else {
 			b, ok = decodeJSONField(raw, buf[:0], false)
-		default:
-			return
 		}
 		if !ok {
 			return

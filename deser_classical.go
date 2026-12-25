@@ -2554,6 +2554,25 @@ func matchHexOrLatin1JavaStreamState(sample []byte, mask [4]uint64, hasMask bool
 		return 0, "", serialStateNone
 	}
 	limit := min(len(sample), 1024)
+	// Every valid hex Java stream header ("aced0005", "AC ED 00 05", etc.) has
+	// contiguous "05" at byte offset >= 7 (decodeHexJavaStreamPrefix only permits
+	// whitespace between 2-nibble hex byte pairs, never between '0' and '5').
+	has05 := false
+	for off := 7; off < limit; {
+		rel := bytes.IndexByte(sample[off:limit], '5')
+		if rel < 0 {
+			break
+		}
+		p := off + rel
+		if sample[p-1] == '0' {
+			has05 = true
+			break
+		}
+		off = p + 1
+	}
+	if !has05 {
+		return 0, "", serialStateNone
+	}
 	for i := 0; i+8 <= limit; i++ {
 		if (sample[i]|0x20) != 'a' || (sample[i+1]|0x20) != 'c' {
 			continue

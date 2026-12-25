@@ -189,7 +189,14 @@ func externalRedirectSchemeOrLoginProof(raw []byte, urlCarrier, onLogin, onRootS
 }
 
 func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) {
-	st := &sc.Stats
+	var norm []byte
+	if sc.Stats.HasDecoded {
+		norm = sc.NormBytes()
+	}
+	w.captureDestinationStats(index, f, m, &sc.Stats, norm)
+}
+
+func (w *HTTPRegionWorkspace) captureDestinationStats(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, norm []byte) {
 	if st.RawByteMask[0]&(1<<'/'|1<<':'|1<<'%') == 0 && st.NormByteMask[0]&(1<<'/'|1<<':') == 0 &&
 		st.NormByteMask[1]&(1<<('\\'-64)) == 0 && st.Backslashes == 0 && st.HighBytes == 0 {
 		return
@@ -255,7 +262,7 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 		}
 		return
 	}
-	p, tr := destinationTrack(raw, sc, use, origin, urlCarrier)
+	p, tr := destinationTrackStats(raw, st, norm, use, origin, urlCarrier)
 	if p.family == "" && eqFoldASCII([]byte(f.name), "file") {
 		bFile := raw
 		var fbuf [3 * maxNumericView]byte

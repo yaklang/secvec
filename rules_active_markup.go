@@ -152,6 +152,9 @@ func packedScript(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, 
 }
 
 func activeAttribute(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind) (start, end int) {
+	if sc == nil {
+		return 0, 0
+	}
 	end = int(sc.TrackReg(tr, e.regs.attributeEnd))
 	if end == 0 {
 		return 0, 0

@@ -182,8 +182,19 @@ func jsonSchemaBomb(b []byte, maxDepth int, combinators, dollar bool) bool {
 }
 
 func largeEncodedJSONStructuralProof(raw []byte, isURL bool) scalarProof {
+	return largeEncodedJSONStructuralProofWithScratch(raw, isURL, nil)
+}
+
+func largeEncodedJSONStructuralProofWithScratch(raw []byte, isURL bool, sc *ragel.Scratch) scalarProof {
 	if len(raw) <= 64 || len(raw) > 24576 {
 		return scalarProof{}
+	}
+	if isURL && sc != nil {
+		st := &sc.Stats
+		if st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen >= 32 && st.NullBytes == 0 &&
+			(!maskHas(&st.RawByteMask, '+') || st.QueryPlusDecoded) {
+			return jsonLargeStructuralProofMasked(sc.NormBytes(), &st.NormByteMask)
+		}
 	}
 	var buf [16384]byte
 	var dec []byte

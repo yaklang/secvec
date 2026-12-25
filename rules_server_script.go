@@ -86,7 +86,10 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	dynamic := (maskHas(m, '$') || maskHas(m, '\\') && maskLetter(m, 'x')) && (maskHas(m, '(') || maskHas(m, '`') || phpTag)
 	call := len(raw) <= 512 && maskHas(m, '(')
 	const hyphenated = 1<<'-' | 1<<' '
-	shell := len(raw) <= 512 && (m[0]&hyphenated == hyphenated && (maskHas(m, '.') || maskLetter(m, 'x')) ||
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	const psOrWebMaskA = (uint64(1) << ('w' - 64)) | (uint64(1) << ('i' - 64))
+	const psOrWebMaskB = (uint64(1) << ('c' - 64)) | (uint64(1) << ('e' - 64))
+	shell := len(raw) <= 512 && (m[0]&hyphenated == hyphenated && (low1&psOrWebMaskA != 0 && low1&psOrWebMaskB != 0) && (maskHas(m, '.') || maskLetter(m, 'x')) ||
 		maskHas(m, '|') && maskHas(m, ':') && maskHas(m, '/') ||
 		maskHas(m, '$') && maskHas(m, ';') && maskHas(m, '`'))
 	if !tag && !phpTag && !razor && !backtick && !dynamic && !call && !shell {

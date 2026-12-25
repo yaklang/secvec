@@ -35,6 +35,8 @@ type scalarStep struct {
 
 var scalarSymbols [128]scalarSymbol
 var scalarSteps [8][8]scalarStep
+var asciiScalarSymbols [128]scalarSymbol
+var asciiScalarSteps [16][16]scalarStep
 
 // Build after hadamard36Packed. Class zero is the start sentinel.
 // Underscore is an alpha for role transitions and a symbol for density.
@@ -45,6 +47,9 @@ func initScalarTables() {
 		digit
 		operator
 		underscore
+		quote
+		bracket
+		space
 	)
 	for i := range scalarSymbols {
 		b := byte(i)
@@ -68,6 +73,34 @@ func initScalarTables() {
 			s.counts |= 1 << scVowels
 		}
 		scalarSymbols[i] = s
+
+		var as scalarSymbol
+		switch {
+		case 'a' <= b && b <= 'z':
+			as = scalarSymbol{1 << scLower, lower}
+		case 'A' <= b && b <= 'Z':
+			as = scalarSymbol{1 << scUpper, upper}
+		case '0' <= b && b <= '9':
+			as = scalarSymbol{1 << scDigits, digit}
+		case b == '_':
+			as.class = underscore
+		case b == '\'' || b == '"' || b == '`':
+			as.class = quote
+		case b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '<' || b == '>':
+			as.class = bracket
+		case b <= 0x20 || b == 0x7f:
+			as.class = space
+		default:
+			as.class = operator
+		}
+		if isHexChar(b) {
+			as.counts |= 1 << scHex
+		}
+		switch b | 32 {
+		case 'a', 'e', 'i', 'o', 'u':
+			as.counts |= 1 << scVowels
+		}
+		asciiScalarSymbols[i] = as
 	}
 	roles := [...]int{lower: synAlpha, upper: synAlpha, digit: synDigit, operator: synOp, underscore: synAlpha}
 	for p := 1; p < len(roles); p++ {
@@ -75,6 +108,31 @@ func initScalarTables() {
 			edge := &scalarSteps[p][q]
 			edge.spectrum = hadamard36Packed[roles[p]*6+roles[q]]
 			if roles[p] != roles[q] {
+				edge.counts |= 1 << scSwitches
+			}
+			if p <= upper && q <= upper {
+				edge.counts |= 1 << scAlphaPairs
+				if p != q {
+					edge.counts |= 1 << scFlips
+				}
+			}
+		}
+	}
+	asciiRoles := [...]int{
+		lower:      synAlpha,
+		upper:      synAlpha,
+		digit:      synDigit,
+		operator:   synOp,
+		underscore: synAlpha,
+		quote:      synQuote,
+		bracket:    synBracket,
+		space:      synSpace,
+	}
+	for p := 1; p < len(asciiRoles); p++ {
+		for q := 1; q < len(asciiRoles); q++ {
+			edge := &asciiScalarSteps[p][q]
+			edge.spectrum = hadamard36Packed[asciiRoles[p]*6+asciiRoles[q]]
+			if asciiRoles[p] != asciiRoles[q] {
 				edge.counts |= 1 << scSwitches
 			}
 			if p <= upper && q <= upper {
@@ -287,7 +345,7 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 	}
 }
 
-const maxHTTPFastScalarBytes = 512
+const maxHTTPFastScalarBytes = 2047
 
 var httpScalarLenLog = func() (a [maxHTTPFastScalarBytes + 1]float32) {
 	for i := range a {
@@ -301,12 +359,12 @@ var httpScalarLenLog = func() (a [maxHTTPFastScalarBytes + 1]float32) {
 }()
 
 // projectHTTPScalarCandidate projects prevalidated HTTP screening scalars of
-// width 1..512 bytes (including dotted/tilde cookie scalars) bit-identically
+// width 1..2047 bytes (including dotted/tilde cookie scalars) bit-identically
 // to projectScannedWord without uint8 lane overflow.
 func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pendingSpectrum) {
 	n := len(raw)
 	if n <= maxPendingScalar && kind != cleanDotTilde && kind != cleanTimestamp {
-		projectScalarCandidate(raw, kind, v, pending)
+		projectScalarCandidate(raw, kind, &(*v), pending)
 		return
 	}
 	var freq [128]uint16
@@ -317,10 +375,11 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 	var headDigits, headOps, repeat, periodic int
 	var history, gram uint32
 	var prev uint8
-	if pending != nil && n > maxPendingScalar {
+	packedDefer := pending != nil && pending.packedKeyBytes != 0 && len(pending.grams) >= (n+3)/4
+	if pending != nil && n > maxPendingScalar && !packedDefer {
 		pending.grams = nil
 	}
-	delayGrams := pending != nil && pending.grams != nil
+	delayGrams := pending != nil && pending.grams != nil && !packedDefer
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
 	for base := 0; base < n; base += 255 {
 		end := min(n, base+255)
@@ -336,8 +395,8 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 			k, bit := b>>6, uint64(1)<<(b&63)
 			repeated[k] |= seen[k] & bit
 			seen[k] |= bit
-			a := scalarSymbols[b]
-			step := scalarSteps[prev&7][a.class&7]
+			a := asciiScalarSymbols[b]
+			step := asciiScalarSteps[prev&15][a.class&15]
 			prev = a.class
 			chunkCount += a.counts + step.counts
 			chunkPacked += step.spectrum
@@ -349,7 +408,11 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 			}
 			history = history<<8 | uint32(b)
 			gram = gram<<8 | uint32(asciiLowerLUT[b])
-			if i >= 2 {
+			if packedDefer {
+				if i&3 == 3 {
+					pending.grams[i>>2] = gram
+				}
+			} else if i >= 2 {
 				if delayGrams {
 					pending.grams[i-2] = gram
 				} else {
@@ -378,9 +441,14 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 			}
 		}
 	}
-	if n < 3 {
+	if packedDefer {
+		if (n-1)&3 != 3 {
+			pending.grams[(n-1)>>2] = gram
+		}
+		pending.grams = pending.grams[:(n+3)/4]
+	} else if n < 3 {
 		shortGram(gram, n, dst)
-	} else if pending == nil || n > 256 {
+	} else if !delayGrams {
 		normalizeGram(dst)
 	}
 	if n > 1 {
@@ -401,7 +469,11 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 			}
 		} else {
 			if pending != nil {
-				pending.n, pending.grams = 0, nil
+				if packedDefer {
+					pending.n = n
+				} else {
+					pending.n, pending.grams = 0, nil
+				}
 			}
 			total := n - 1
 			scale := 1.5 / float64(total)
@@ -551,4 +623,393 @@ func embedFastCleanAlphaIdent(raw []byte) (v PVec2x) {
 func embedFastCleanUUIDOrHex(raw []byte) (v PVec2x) {
 	projectScalar(raw, cleanHex, &v)
 	return
+}
+
+// projectHTTPDelimitedTelemetryScalar computes the exact 0.0 ULP PVec2x prefix
+// for a 1-pass verified clean delimited or single-layer %7C/%3A/%2C telemetry
+// scalar (5 <= len(raw) <= 256, 3 <= len(norm) <= 256, rawShape == false,
+// decShape == false, B64Len == 0, Quotes == 0, Brackets == 0, Spaces == 0).
+func projectHTTPDelimitedTelemetryScalar(raw, norm []byte, pctCount int, structLike float32, v *PVec2x, pending *pendingSpectrum) {
+	n := len(raw)
+	normLen := len(norm)
+	var freq [128]uint16
+	var seen, repeated [2]uint64
+	var digits, lower, upper, flips, alphaPairs, switches int
+	var sumPos [TransitionDimCount]int
+	var packed256 uint64
+	var headDigits, headOps, repeat, periodic int
+	var history uint32
+	var prev uint8
+
+	for base := 0; base < n; base += 255 {
+		end := min(n, base+255)
+		var chunkCount scalarCounts
+		var chunkPacked uint64
+		for i := base; i < end; i++ {
+			b := raw[i]
+			if i == n/2 {
+				headDigits = digits + chunkCount.get(scDigits)
+				headOps = int(freq['-'] + freq['+'] + freq['.'] + freq['~'] + freq[':'] + freq['|'] + freq[','] + freq['%'] + freq['/'] + freq['='] + freq['&'])
+			}
+			freq[b]++
+			k, bit := b>>6, uint64(1)<<(b&63)
+			repeated[k] |= seen[k] & bit
+			seen[k] |= bit
+			a := asciiScalarSymbols[b]
+			step := asciiScalarSteps[prev&15][a.class&15]
+			prev = a.class
+			chunkCount += a.counts + step.counts
+			chunkPacked += step.spectrum
+			if byte(history) == b {
+				repeat++
+			}
+			if byte(history>>16) == b || (b == '.' && byte(history>>8) == '.') {
+				periodic++
+			}
+			history = history<<8 | uint32(b)
+		}
+		digits += chunkCount.get(scDigits)
+		lower += chunkCount.get(scLower)
+		upper += chunkCount.get(scUpper)
+		flips += chunkCount.get(scFlips)
+		alphaPairs += chunkCount.get(scAlphaPairs)
+		switches += chunkCount.get(scSwitches)
+		if n <= 256 {
+			packed256 += chunkPacked
+		} else {
+			p := chunkPacked
+			for k := range TransitionDimCount {
+				sumPos[k] += int(byte(p))
+				p >>= 8
+			}
+		}
+	}
+
+	// Sketch12 uses norm when pctCount > 0 (HasDecoded == true), else raw.
+	view := raw
+	viewLen := n
+	if pctCount > 0 {
+		view = norm
+		viewLen = normLen
+	}
+	packedDefer := pending != nil && pending.packedKeyBytes != 0 && len(pending.grams) >= (viewLen+3)/4
+	if pending != nil && viewLen > maxPendingScalar && !packedDefer {
+		pending.grams = nil
+	}
+	delayGrams := pending != nil && pending.grams != nil && !packedDefer
+	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
+	var gram uint32
+	for i := 0; i < viewLen; i++ {
+		gram = gram<<8 | uint32(asciiLowerLUT[view[i]])
+		if packedDefer {
+			if i&3 == 3 {
+				pending.grams[i>>2] = gram
+			}
+		} else if i >= 2 {
+			if delayGrams {
+				pending.grams[i-2] = gram
+			} else {
+				if i >= 3 {
+					sketchGram4(uint64(gram), dst)
+				}
+				sketchGram3(uint64(gram&0xffffff), dst)
+			}
+		}
+	}
+	if packedDefer {
+		if (viewLen-1)&3 != 3 {
+			pending.grams[(viewLen-1)>>2] = gram
+		}
+		pending.grams = pending.grams[:(viewLen+3)/4]
+	} else if delayGrams {
+		pending.grams = pending.grams[:viewLen-2]
+	} else if viewLen < 3 {
+		shortGram(gram, viewLen, dst)
+	} else if pending == nil {
+		normalizeGram(dst)
+	}
+
+	if n > 1 {
+		var sum float64
+		for j, mask := range repeated {
+			for mask != 0 {
+				at := j*64 + bits.TrailingZeros64(mask)
+				sum += entropyCLog2CLUT[freq[at]]
+				mask &= mask - 1
+			}
+		}
+		v[DimShannonEntropy] = clampScalar01((entropyLog2LUT[n] - sum/float64(n)) / 8)
+		if n <= 256 {
+			if pending != nil {
+				pending.packed, pending.n = packed256, n
+				pending.normalized = pctCount > 0
+				pending.normalizedKeys = pctCount > 0
+			} else {
+				writePackedSpectrum(packed256, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+			}
+		} else {
+			if pending != nil {
+				if packedDefer {
+					pending.n = n
+					pending.normalized = pctCount > 0
+					pending.normalizedKeys = pctCount > 0
+				} else {
+					pending.n, pending.grams = 0, nil
+				}
+			}
+			total := n - 1
+			scale := 1.5 / float64(total)
+			for k := range TransitionDimCount {
+				val := float64(2*sumPos[k]-total) * scale
+				v[TransitionDimStart+k] = float32(min(1.0, max(-1.0, val)))
+			}
+		}
+	}
+	if n > 2 {
+		v[DimRepeatRunRatio] = clampScalar01(math.Max(float64(repeat)/float64(n-1), .75*float64(periodic)/float64(n-1)))
+		v[DimTokenSwitchRate] = clampScalar01(float64(switches) / float64(n-1) * 1.4)
+	}
+	v[DimPayloadLenLog] = httpScalarLenLog[n]
+	alpha := lower + upper
+	symbols := n - digits - alpha
+	if symbols > 0 {
+		distinct := 0
+		for _, sym := range [...]byte{'_', '-', '.', '~', '+', ':', '|', ',', '%', '/', '=', '&'} {
+			if freq[sym] != 0 {
+				distinct++
+			}
+		}
+		v[DimSymbolRichness] = clampScalar01(float64(distinct) / float64(min(20, n)))
+		v[DimSymbolDensity] = clampScalar01(float64(symbols) / float64(n))
+	}
+	if n >= 48 {
+		v[DimEntropyJump] = computeLocalEntropyJump(raw)
+	}
+	if pctCount > 0 {
+		v[DimURLEncodeDensity] = clamp01(float64(3*pctCount) / float64(n) * 1.5)
+		v[DimNestedEncodeDepth] = 0.45
+	}
+	if structLike > 0 {
+		v[DimStructuredLike] = structLike
+		if structLike >= 0.85 {
+			v[Dim2xSuppressCleanStruct] = 0.90
+			if v[DimURLEncodeDensity] < 0.65 {
+				v[DimNestedEncodeDepth] = 0
+				v[DimURLEncodeDensity] *= 0.25
+			}
+		}
+	}
+	if alphaPairs > 0 {
+		v[DimCaseFlipRate] = clampScalar01(float64(flips) / float64(alphaPairs) * 1.6)
+	}
+	ops := int(freq['-'] + freq['+'] + freq['.'] + freq['~'] + freq[':'] + freq['|'] + freq[','] + freq['%'] + freq['/'] + freq['='] + freq['&'])
+	v[DimHeadTailDiverge] = scalarDivergence(n, headDigits, headOps, digits, ops)
+	if digits == 0 || alpha > 0 || symbols > 1 {
+		v[DimNumericPurity] = clamp01(.25 * float64(digits) / float64(n))
+	} else {
+		v[DimNumericPurity] = clamp01(.42 * float64(digits) / float64(n))
+	}
+	if alpha > 0 {
+		v[DimAlphaIdentPurity] = clamp01(.35 * float64(alpha) / float64(n))
+	}
+}
+
+// projectHTTPBrowserHeaderScalar computes the exact 0.0 ULP PVec2x prefix for
+// an automaton-certified zero-effect printable ASCII browser header value
+// (e.g. clean Mozilla/5.0 User-Agent or RFC 8941 Sec-CH-UA, 8 <= len <= 512,
+// rawShape == false, HasDecoded == false, B64Len == 0, LexUnclosedQuote == false,
+// LexBracketImb == 0).
+func projectHTTPBrowserHeaderScalar(raw []byte, maxBracketNest, bracketImb, quotesDouble int, isSafeHTTPURL bool, structLike float32, v *PVec2x, pending *pendingSpectrum) {
+	n := len(raw)
+	half := n / 2
+	var freq [128]uint16
+	var seen, repeated [2]uint64
+	var digits, lower, upper, vowels, flips, alphaPairs, switches, spaces int
+	var headRoles, totalRoles [6]int
+	var sumPos [TransitionDimCount]int
+	var packed256 uint64
+	var repeat, periodic int
+	var history, gram uint32
+	var prev uint8
+
+	packedDefer := pending != nil && pending.packedKeyBytes != 0 && len(pending.grams) >= (n+3)/4
+	if pending != nil && n > maxPendingScalar && !packedDefer {
+		pending.grams = nil
+	}
+	delayGrams := pending != nil && pending.grams != nil && !packedDefer
+	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
+
+	for base := 0; base < n; base += 255 {
+		end := min(n, base+255)
+		var chunkCount scalarCounts
+		var chunkPacked uint64
+		for i := base; i < end; i++ {
+			b := raw[i]
+			r := syntaxRoleLUT[b]
+			totalRoles[r]++
+			if i < half {
+				headRoles[r]++
+			}
+			if b == ' ' {
+				spaces++
+			}
+			freq[b]++
+			k, bit := b>>6, uint64(1)<<(b&63)
+			repeated[k] |= seen[k] & bit
+			seen[k] |= bit
+			a := asciiScalarSymbols[b]
+			step := asciiScalarSteps[prev&15][a.class&15]
+			prev = a.class
+			chunkCount += a.counts + step.counts
+			chunkPacked += step.spectrum
+			if byte(history) == b {
+				repeat++
+			}
+			if byte(history>>16) == b || (b == '.' && byte(history>>8) == '.') {
+				periodic++
+			}
+			history = history<<8 | uint32(b)
+			gram = gram<<8 | uint32(asciiLowerLUT[b])
+			if packedDefer {
+				if i&3 == 3 {
+					pending.grams[i>>2] = gram
+				}
+			} else if i >= 2 {
+				if delayGrams {
+					pending.grams[i-2] = gram
+				} else {
+					if i >= 3 {
+						sketchGram4(uint64(gram), dst)
+					}
+					sketchGram3(uint64(gram&0xffffff), dst)
+				}
+			}
+		}
+		digits += chunkCount.get(scDigits)
+		lower += chunkCount.get(scLower)
+		upper += chunkCount.get(scUpper)
+		vowels += chunkCount.get(scVowels)
+		flips += chunkCount.get(scFlips)
+		alphaPairs += chunkCount.get(scAlphaPairs)
+		switches += chunkCount.get(scSwitches)
+		if n <= 256 {
+			packed256 += chunkPacked
+		} else {
+			p := chunkPacked
+			for k := range TransitionDimCount {
+				sumPos[k] += int(byte(p))
+				p >>= 8
+			}
+		}
+	}
+
+	if packedDefer {
+		if (n-1)&3 != 3 {
+			pending.grams[(n-1)>>2] = gram
+		}
+		pending.grams = pending.grams[:(n+3)/4]
+	} else if !delayGrams && pending == nil {
+		normalizeGram(dst)
+	}
+
+	var sum float64
+	for j, mask := range repeated {
+		for mask != 0 {
+			at := j*64 + bits.TrailingZeros64(mask)
+			sum += entropyCLog2CLUT[freq[at]]
+			mask &= mask - 1
+		}
+	}
+	v[DimShannonEntropy] = clampScalar01((entropyLog2LUT[n] - sum/float64(n)) / 8)
+	if n <= 256 {
+		if pending != nil {
+			pending.packed, pending.n = packed256, n
+		} else {
+			writePackedSpectrum(packed256, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+		}
+	} else {
+		if pending != nil {
+			if packedDefer {
+				pending.n = n
+			} else {
+				pending.n, pending.grams = 0, nil
+			}
+		}
+		total := n - 1
+		scale := 1.5 / float64(total)
+		for k := range TransitionDimCount {
+			val := float64(2*sumPos[k]-total) * scale
+			v[TransitionDimStart+k] = float32(min(1.0, max(-1.0, val)))
+		}
+	}
+
+	v[DimRepeatRunRatio] = clampScalar01(math.Max(float64(repeat)/float64(n-1), .75*float64(periodic)/float64(n-1)))
+	v[DimTokenSwitchRate] = clampScalar01(float64(switches) / float64(n-1) * 1.4)
+	v[DimPayloadLenLog] = httpScalarLenLog[n]
+
+	alpha := lower + upper
+	symbols := n - digits - alpha - spaces
+	if symbols > 0 {
+		distinct := 0
+		for b := byte(0x21); b < 0x7f; b++ {
+			if freq[b] != 0 && !(b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z') {
+				distinct++
+			}
+		}
+		v[DimSymbolRichness] = clampScalar01(float64(distinct) / float64(min(20, n)))
+		v[DimSymbolDensity] = clampScalar01(float64(symbols) / float64(n))
+	}
+	if n >= 48 {
+		v[DimEntropyJump] = computeLocalEntropyJump(raw)
+	}
+	if alphaPairs > 0 {
+		v[DimCaseFlipRate] = clampScalar01(float64(flips) / float64(alphaPairs) * 1.6)
+	}
+	if half >= 4 {
+		var l1 float64
+		headN, tailN := float64(half), float64(n-half)
+		for r := 0; r < 6; r++ {
+			l1 += math.Abs(float64(headRoles[r])/headN - float64(totalRoles[r]-headRoles[r])/tailN)
+		}
+		v[DimHeadTailDiverge] = clampScalar01(l1 * 0.5)
+	}
+	if digits == 0 || alpha > 0 || symbols > 1 {
+		v[DimNumericPurity] = clamp01(.25 * float64(digits) / float64(n))
+	} else {
+		v[DimNumericPurity] = clamp01(.42 * float64(digits) / float64(n))
+	}
+	if alpha > 0 {
+		v[DimAlphaIdentPurity] = clamp01(.35 * float64(alpha) / float64(n))
+	}
+	if quotesDouble > 0 {
+		qScore := float64(quotesDouble) / math.Max(float64(n), 8.0) * 2.4
+		if qScore > 0.42 {
+			qScore = 0.42
+		}
+		v[DimQuoteImbalance] = clamp01(qScore)
+	}
+	if maxBracketNest > 0 || bracketImb > 0 {
+		v[DimBracketNesting] = clamp01(float64(min(maxBracketNest, 4))*0.14 + float64(bracketImb)*0.28)
+	}
+	if isSafeHTTPURL {
+		v[DimURIPathLike] = 0.96
+		v[Dim2xSuppressSafeURI] = 0.92
+	} else if freq['/'] >= 2 && spaces == 0 {
+		v[DimURIPathLike] = 0.72
+	}
+	if structLike > 0 {
+		v[DimStructuredLike] = structLike
+		if structLike >= 0.85 {
+			v[Dim2xSuppressCleanStruct] = 0.90
+		}
+	}
+	if spaces != 0 {
+		v[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, alpha, vowels, spaces, symbols)
+		if v[DimQuoteImbalance] < .48 && v[DimNaturalTextLike] >= 0.68 && v[DimSymbolDensity] < 0.14 {
+			raisePlainTextSuppression(v)
+		}
+	}
+	if v[DimQuoteImbalance] < .48 && v[DimNaturalTextLike] >= 0.68 && v[DimSymbolDensity] < 0.14 {
+		raisePlainTextSuppression(v)
+	}
 }

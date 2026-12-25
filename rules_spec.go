@@ -448,10 +448,7 @@ func (ac *literalSet) matchesMasked(b []byte, m *[4]uint64) uint64 {
 }
 
 func (ac *literalSet) matches(b []byte) (out uint64) {
-	if len(ac.trans) > 1<<16 {
-		return ac.miniMaskAC.matches(b)
-	}
-	if ac.ends != nil && len(b) >= 64 {
+	if ac.ends != nil && len(b) >= 33 {
 		k, hits := ac.ends.Scan(b)
 		if hits != 0 {
 			k += bits.TrailingZeros32(hits) - 32
@@ -459,6 +456,9 @@ func (ac *literalSet) matches(b []byte) (out uint64) {
 		// The first still possible terminal starts at k. Preserve
 		// enough of the preceding block for the longest literal.
 		b = b[max(0, k+2-ac.maxLen):]
+	}
+	if len(ac.trans) > 1<<16 {
+		return ac.miniMaskAC.matches(b)
 	}
 	var offset uint16
 	for _, ch := range b {

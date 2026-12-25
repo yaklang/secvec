@@ -669,11 +669,21 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
 				longQuery := len(rawQuery) > maxProofBytes
 				multiSlots := len(pBatch.slots)-qStart >= 2
-				hasPct := bytes.IndexByte(rawQuery, '%') >= 0
-				hasSemi := bytes.IndexByte(rawQuery, ';') >= 0
-				if multiSlots || longQuery || hasPct || hasSemi || bytes.IndexByte(rawQuery, ',') >= 0 {
-					if !(!longQuery && !hasPct && !hasSemi &&
-						bytes.IndexByte(rawQuery, '\n') < 0 && bytes.IndexByte(rawQuery, '\r') < 0 && hppPlainDistinctAssignments(trimScalar(rawQuery), 0)) {
+				var hasPct, hasSemi, hasComma, hasCRLF bool
+				for _, qc := range rawQuery {
+					switch qc {
+					case '%':
+						hasPct = true
+					case ';':
+						hasSemi = true
+					case ',':
+						hasComma = true
+					case '\n', '\r':
+						hasCRLF = true
+					}
+				}
+				if multiSlots || longQuery || hasPct || hasSemi || hasComma {
+					if !(!longQuery && !hasPct && !hasSemi && !hasCRLF && hppPlainDistinctAssignments(trimScalar(rawQuery), 0)) {
 						if hp, overlong := hppRecordProof(rawQuery, true); overlong {
 							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
 						} else if hp.family != "" {
@@ -760,7 +770,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			routeOverrideCount                                               int
 			acceptHdrs                                                       [4][]byte
 			nAcceptHdrs                                                      int
-			seenHdrNames                                                     [48]string
+			seenHdrNames                                                     [48][]byte
 			nSeenHdrNames                                                    int
 			upgradeVal, connVal, teHdrVal                                    []byte
 			wsKeyVal, wsVerVal, h2SettingsVal                                []byte
@@ -785,6 +795,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.recordAlert(wk, -1, LocPath)
 			}
 		}
+		hdrPreScanLen := min(len(remLines), 2048)
+		hdrPreScanCleanNoNul := screen != nil && hdrPreScanLen > 0 && bytes.IndexByte(remLines[:hdrPreScanLen], 0) < 0
+		hdrBlockStartRem := len(remLines)
 		for len(remLines) > 0 {
 			block := remLines
 			var ln []byte
@@ -821,7 +834,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				continue
 			}
 			colon, kBytes, kLow, validName := headerNameBytes(ln, &kLowStack)
-			if screen != nil && bytes.IndexByte(ln, 0) >= 0 {
+			if screen != nil && !(hdrPreScanCleanNoNul && hdrBlockStartRem-len(remLines) <= hdrPreScanLen) && bytes.IndexByte(ln, 0) >= 0 {
 				pBatch.stats.mark(HTTPMalformedHeader)
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
@@ -847,7 +860,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			prevHdrLow = prevHdrStack[:copy(prevHdrStack[:], kLow)]
 			hdrCount++
 			if screen != nil && nSeenHdrNames < len(seenHdrNames) {
-				seenHdrNames[nSeenHdrNames] = pBatch.headerName(kLow)
+				seenHdrNames[nSeenHdrNames] = kBytes
 				nSeenHdrNames++
 			}
 			if screen != nil && !validName {
@@ -1309,7 +1322,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			for ti := 0; ti < pBatch.wireIntegrity.nDeclaredTr; ti++ {
 				tk := pBatch.wireIntegrity.declaredTr[ti]
 				for si := 0; si < nSeenHdrNames; si++ {
-					if httpEqualFold(tk, seenHdrNames[si]) {
+					if bytes.EqualFold(tk, seenHdrNames[si]) {
 						pBatch.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
 						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 						break
@@ -3303,6 +3316,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	hasLastKeyStr := false
 	expectVal := false
 	added := 0
+	var maxKeyLen int
+	var multiRoot, schemaOrDiffCue bool
 	resolveLastKey := func(fallback string) string {
 		if len(lastKeyBytes) == 0 {
 			return fallback
@@ -3336,6 +3351,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			if c == '\n' || c == '\r' {
 				newline = true
 			} else if c > ' ' && newline {
+				multiRoot = true
 				report = false
 				lastKeyBytes, hasLastKeyStr = nil, false
 				newline = false
@@ -3358,6 +3374,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					continue
 				}
 				grammar.state = 0
+				multiRoot = true
 			}
 		}
 		switch c {
@@ -3369,6 +3386,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				// trailing scalar, or combine network reports across roots.
 				if records == jsonContainers && depth == 0 && grammar.state.AfterValue() && !grammar.bad && !incomplete {
 					pb.stats.JSONRecordBreaks++
+					multiRoot = true
 					rpc.active = false
 					if chat.active {
 						pb.regions.ambiguousPrompt = true
@@ -3570,6 +3588,13 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					grammar.key()
 					keys++
 					plainKeys = plainKeys && !grammar.keyEscape && quotedToken
+					if len(strBytes) > maxKeyLen {
+						maxKeyLen = len(strBytes)
+					}
+					if (keys == 1 && len(strBytes) >= 6 && strBytes[0] >= 0x80) ||
+						(len(strBytes) >= 3 && (strBytes[0] == '$' || ((strBytes[len(strBytes)-1]|32) == 'f' && (strBytes[len(strBytes)-2]|32) == 'o'))) {
+						schemaOrDiffCue = true
+					}
 					if bindMembers && !grammar.bad && !incomplete && depth > 0 && quotedToken && i >= len(strBytes)+2 {
 						members.keyAt(depth, strBytes, i-len(strBytes)-1)
 						descriptor.name(depth, strBytes)
@@ -3707,6 +3732,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			} else {
 				if strict {
 					grammar.value('v')
+					if grammar.keyEscape || grammar.quotedRecord || !quotedToken {
+						schemaOrDiffCue = true
+					}
 					if bindMembers && quotedToken && scalarNames.seen != 0 && len(pendingKey) > 0 {
 						scalarNames.value(pendingKey, strBytes, len(pb.slots))
 					}
@@ -3792,6 +3820,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				start := i
 				if strict {
 					i = grammar.readScalar(b, i)
+					if grammar.realNumber && i-start >= 5 {
+						schemaOrDiffCue = true
+					}
 				} else {
 					for i < n && b[i] != ',' && b[i] != '}' && b[i] != ']' && b[i] > ' ' {
 						i++
@@ -3895,7 +3926,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		pb.regions.members.proof.family == "" {
 		pb.regions.members = members.memberObservation
 	}
-	if (strict || records == jsonInText && pb.regions != nil && pb.regions.memberPart) &&
+	cleanStrictSingleRoot := strict && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
+		depth == 0 && pendingKey == nil && extensions == 0 && !multiRoot &&
+		plainKeys && maxDepth < 12 && maxKeyLen < 1024 && !schemaOrDiffCue
+	if !cleanStrictSingleRoot && (strict || records == jsonInText && pb.regions != nil && pb.regions.memberPart) &&
 		pb.stats.Issues&HTTPJSONDepthLimit == 0 && pb.regions.members.proof.family == "" &&
 		(outer.container != httpMultipart || pb.regions != nil && pb.regions.memberPart) {
 		jp := jsonLargeStructuralProof(b)

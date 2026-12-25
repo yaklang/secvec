@@ -1279,15 +1279,21 @@ type pendingSpectrum struct {
 
 func (p *pendingSpectrum) finishScalar(v []float32) {
 	n := p.n
-	if n > 1 {
+	if n > 1 && n <= 256 {
 		writePackedSpectrum(p.packed, n-1, n-1, v[TransitionDimStart:SketchDimStart])
 	}
 	if n < 3 {
 		return
 	}
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
-	if p.grams != nil {
-		projectGramKeys(dst, p.grams[:n-2])
+	if p.packedKeyBytes != 0 {
+		projectRegionGrams(dst, p.grams, p.packedKeyBytes)
+	} else if p.grams != nil {
+		klen := n - 2
+		if len(p.grams) < klen {
+			klen = len(p.grams)
+		}
+		projectGramKeys(dst, p.grams[:klen])
 	} else {
 		normalizeGram(dst)
 	}

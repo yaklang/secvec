@@ -159,6 +159,8 @@ type Config struct {
 	EnableDerivedView bool // Enable single-pass incremental derived view alongside raw view
 	DeclaredOnly      bool // Only the declared transport view supplies syntax after a transform.
 	HypothesisDecode  bool // Mark derived decoding (e.g. Cookie percent-encoding) as hypothesis
+	StopOnOverflow    bool // Stop FeedChunk immediately once Status.HasOverflow() is proven
+	StopAfterRetained bool // Switch to overflow-only checking once effective lane exceeds MaxRetainedAtoms
 }
 
 // DefaultConfig returns the default Hybrid-BC single-pass configuration for a standalone payload.

@@ -8,7 +8,10 @@ import "github.com/yaklang/minirehs/ragel"
 // Require the whole value and the declared transport representation.
 // Compatibility folding may strengthen evidence but cannot clear it.
 func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
-	st := &sc.Stats
+	return w.captureQuerySyntaxStats(index, f, m, &sc.Stats)
+}
+
+func (w *HTTPRegionWorkspace) captureQuerySyntaxStats(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
 	const syntax = 1<<'(' | 1<<')' | 1<<'='
 	mask0 := st.RawByteMask[0] | st.NormByteMask[0]
 	object := mask0&(1<<'$'|1<<':') == 1<<'$'|1<<':'

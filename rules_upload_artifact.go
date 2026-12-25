@@ -1547,6 +1547,19 @@ func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	if len(raw) < 16 || len(raw) > 2*maxProofBytes {
 		return scalarProof{}
 	}
+	if m != nil {
+		low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+		const fnameLetters = (uint64(1) << ('f' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('l' - 64)) |
+			(uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('m' - 64))
+		const cdispLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64)) |
+			(uint64(1) << ('t' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('i' - 64)) |
+			(uint64(1) << ('s' - 64)) | (uint64(1) << ('p' - 64))
+		canFname := (low1&fnameLetters) == fnameLetters && (m[0]&((1<<'=')|(1<<'*')|(1<<':')) != 0)
+		canCDisp := (low1&cdispLetters) == cdispLetters && (m[0]&((1<<':')|(1<<'-')) == ((1<<':')|(1<<'-')))
+		if !canFname && !canCDisp && !(uploadH2Method.possible(m) && uploadH2Path.possible(m)) {
+			return scalarProof{}
+		}
+	}
 	bits := uploadPartExcerptSet.matchesMasked(raw, m)
 	const directMask = (uint64(1) << upExcerptDisp) | (uint64(1) << upExcerptFnameEq) |
 		(uint64(1) << upExcerptFnameStar) | (uint64(1) << upExcerptFnameStar0)

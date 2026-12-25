@@ -27,7 +27,15 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 	if st == nil {
 		r.scalar = true
 		r.n, r.packed = uint16(p.n), p.packed
-		copy(r.keys[:], p.grams[:p.n-2])
+		if p.packedKeyBytes != 0 {
+			if len(p.grams) > len(r.keys) {
+				return false
+			}
+			r.packedKeyBytes = p.packedKeyBytes
+			r.keyCount = uint8(copy(r.keys[:], p.grams))
+		} else {
+			copy(r.keys[:], p.grams[:p.n-2])
+		}
 		return true
 	}
 	// Keep either the exact keys or the completed sketch of the
@@ -59,14 +67,19 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 }
 
 func (r *retainedSpectrum) finish(v *[88]float32) {
-	if r.keyCount > 0 {
-		projectRegionGrams((*[SketchDimCount]float32)(v[SketchDimStart:]), r.keys[:r.keyCount], r.packedKeyBytes)
-	}
 	if r.scalar {
-		p := pendingSpectrum{n: int(r.n), packed: r.packed, grams: r.keys[:]}
+		p := pendingSpectrum{n: int(r.n), packed: r.packed, packedKeyBytes: r.packedKeyBytes, grams: r.keys[:]}
+		if r.packedKeyBytes != 0 {
+			p.grams = r.keys[:r.keyCount]
+		}
 		p.finishScalar(v[:])
-	} else if r.n > 1 {
-		writePackedSpectrum(r.packed, int(r.sum), int(r.n)-1, v[TransitionDimStart:SketchDimStart])
+	} else {
+		if r.keyCount > 0 {
+			projectRegionGrams((*[SketchDimCount]float32)(v[SketchDimStart:]), r.keys[:r.keyCount], r.packedKeyBytes)
+		}
+		if r.n > 1 {
+			writePackedSpectrum(r.packed, int(r.sum), int(r.n)-1, v[TransitionDimStart:SketchDimStart])
+		}
 	}
 	*r = retainedSpectrum{}
 }

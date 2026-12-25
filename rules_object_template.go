@@ -920,6 +920,19 @@ const chanServLettersMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('d' - 64)
 	(uint64(1) << ('g' - 64)) | (uint64(1) << ('m' - 64)) | (uint64(1) << ('p' - 64)) |
 	(uint64(1) << ('v' - 64))
 
+const viewOrEventLettersMask = (uint64(1) << ('v' - 64)) | (uint64(1) << ('i' - 64)) |
+	(uint64(1) << ('e' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('a' - 64))
+
+const phpUploadProgLettersMask = (uint64(1) << ('s' - 64)) | (uint64(1) << ('e' - 64)) |
+	(uint64(1) << ('u' - 64)) | (uint64(1) << ('p' - 64)) | (uint64(1) << ('l' - 64)) |
+	(uint64(1) << ('o' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('d' - 64)) |
+	(uint64(1) << ('g' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('n' - 64)) |
+	(uint64(1) << ('b' - 64))
+
+const validNoneLettersMask = (uint64(1) << ('v' - 64)) | (uint64(1) << ('a' - 64)) |
+	(uint64(1) << ('l' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('e' - 64)) |
+	(uint64(1) << ('t' - 64))
+
 func deserLitPreGate(b []byte, m *[4]uint64) bool {
 	if m == nil {
 		return true
@@ -939,14 +952,22 @@ func deserLitPreGate(b []byte, m *[4]uint64) bool {
 	if m0&colonNL == colonNL {
 		return true
 	}
+	low1 := m1 | ((m1 & 0x07fffffe) << 32)
 	hasUnderscore := m1&(uint64(1)<<('_'-64)) != 0
-	if m0&(uint64(1)<<'=') != 0 && (hasUnderscore || m0&(uint64(1)<<'"') != 0) {
-		return true
+	if m0&(uint64(1)<<'=') != 0 {
+		const haltMask = (uint64(1) << ('h' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('t' - 64))
+		if hasUnderscore && ((low1&viewOrEventLettersMask) == viewOrEventLettersMask ||
+			(low1&haltMask) == haltMask ||
+			(m0&((1<<'.')|(1<<'1')) == ((1<<'.')|(1<<'1')) && (low1&phpUploadProgLettersMask) == phpUploadProgLettersMask)) {
+			return true
+		}
+		if m0&(uint64(1)<<'"') != 0 && (low1&validNoneLettersMask) == validNoneLettersMask {
+			return true
+		}
 	}
 	if hasUnderscore && m0&(uint64(1)<<'$') != 0 {
 		return true
 	}
-	low1 := m1 | ((m1 & 0x07fffffe) << 32)
 	if m0&(uint64(1)<<'"') != 0 {
 		if (low1&gasvLettersMask) == gasvLettersMask {
 			return true
@@ -1537,10 +1558,13 @@ func verifyEscapedPickleOrNestedDeser(b []byte) string {
 }
 
 func hasSpring4ShellBinding(b []byte) bool {
+	if !otHas(b, "classloader") {
+		return false
+	}
 	if otHas(b, "class.module.classloader.") || otHas(b, "class.module.classloader[") || otHas(b, "class.module.classloader%") {
 		return true
 	}
-	if otHas(b, "classloader") && (otHas(b, "\\u002e") || otHas(b, "%2e") || otHas(b, "%25")) {
+	if otHas(b, "\\u002e") || otHas(b, "%2e") || otHas(b, "%25") {
 		var norm [512]byte
 		n := 0
 		for i := 0; i < len(b) && n < len(norm); i++ {

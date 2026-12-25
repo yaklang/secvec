@@ -601,17 +601,24 @@ func (w *Workspace) extendIdentifiers(b []byte) int {
 // stack, transform, EOF and hard field boundary as a full declared scan.
 // Route B omits the independent language counters of Hybrid BC.
 func (w *Workspace) DeclaredFieldOverflows(field []byte, mode InputMode) bool {
+	return w.DeclaredFieldOverflowsSingle(field, mode, false)
+}
+
+func (w *Workspace) DeclaredFieldOverflowsSingle(field []byte, mode InputMode, singleView bool) bool {
 	if declaredFieldCannotOverflowASCII(field, mode) {
 		return false
 	}
 	cfg := DefaultConfig()
-	cfg.Mode, cfg.DeclaredOnly, cfg.Route = mode, true, RouteShiftReduceB
+	cfg.Mode, cfg.DeclaredOnly, cfg.Route, cfg.StopOnOverflow = mode, true, RouteShiftReduceB, true
+	if singleView && mode != ModePayload && len(field) <= int(cfg.Budget.MaxDecodeBytes) {
+		cfg.EnableDerivedView = false
+	}
 	w.resetForOverflow(cfg)
 	// A complete leading transport escape changes the effective lane
 	// before any expression can form on the wire. Subsequent raw atoms
 	// do not enter the reducer. Even one atom per byte is well below
 	// the default lexical ceiling on a short field.
-	if (mode == ModeQuery || mode == ModeForm) && len(field) >= 3 && len(field) <= 4096 &&
+	if (mode == ModeQuery || mode == ModeForm) && len(field) >= 3 && len(field) < int(cfg.Budget.MaxAtoms) &&
 		field[0] == '%' && field[1] >= '2' && field[1] <= '7' && hexVal(field[2]) >= 0 {
 		w.derivedForked = true
 		w.lanes[0].active = false
@@ -643,22 +650,42 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 
 	maxB := w.cfg.Budget.MaxInputBytes
 	wire := w.lanes[0].active
-	batchIdent := wire && !w.observeColumns && !w.observeOperand && !w.transfer
-	noObserverFast := !w.observeColumns && !w.observeOperand && !w.transfer
 	pctSpecial := !w.derived.declaredOnly || w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm || (w.cfg.Mode == ModeJSON && w.cfg.HypothesisDecode)
 	bsSpecial := !w.derived.declaredOnly || w.cfg.Mode == ModeJSON
 	ampSpecial := !w.derived.declaredOnly
 	plusSpecial := w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm
 
 	for i := 0; i < len(chunk); i++ {
-		if w.overflowOnly && w.Status.HasOverflow() {
+		if (w.overflowOnly || w.cfg.StopOnOverflow) && w.Status.HasOverflow() {
 			return
 		}
 		if maxB > 0 && w.rawPos >= maxB {
 			w.Status |= StatusOverflowBytes | StatusPartial | StatusTruncated
 			return
 		}
-		if wire && !w.observeColumns && !w.observeOperand && (!w.transfer || !w.lanes[1].active && w.lanes[0].text.invalid) &&
+		if !w.overflowOnly && w.cfg.StopAfterRetained {
+			effIdx := 0
+			if w.cfg.DeclaredOnly && w.lanes[1].active && w.derived.drv.changed {
+				effIdx = 1
+			}
+			if w.lanes[effIdx].totalAtoms > MaxRetainedAtoms {
+				w.overflowOnly = true
+				if effIdx == 1 && wire && (w.cfg.Budget.MaxAtoms == 0 || uint64(w.rawPos)+uint64(len(chunk)-i) < uint64(w.cfg.Budget.MaxAtoms)) {
+					w.lanes[0].active = false
+					wire = false
+				}
+			}
+		}
+		liveOperand := w.observeOperand && !w.operand.bad && !w.operand.closed
+		batchIdent := wire && !w.observeColumns && !liveOperand && !w.transfer
+		noObserverFast := !w.observeColumns && !liveOperand && !w.transfer
+		if !wire && w.lanes[1].active && noObserverFast && (!w.observeLayout || w.layout.invalid) && w.derived.isPassthroughIdle() {
+			if n := w.feedDerivedOnlyASCIIFast(chunk[i:], pctSpecial, bsSpecial, ampSpecial, plusSpecial); n > 0 {
+				i += n - 1
+				continue
+			}
+		}
+		if wire && !w.observeColumns && !liveOperand && (!w.transfer || !w.lanes[1].active && w.lanes[0].text.invalid) &&
 			(!w.observeLayout || w.layout.invalid) && w.rawUTF8.bufLen == 0 {
 			if !w.lanes[1].active {
 				if n := w.feedASCIIFast(chunk[i:]); n > 0 {
@@ -938,6 +965,14 @@ func (w *Workspace) Scan(input []byte, cfg Config) {
 	w.Reset(cfg)
 	w.FeedChunk(input)
 	w.Finish()
+}
+
+// EffectiveTotalAtoms returns the total emitted atom count of the effective view.
+func (w *Workspace) EffectiveTotalAtoms() uint32 {
+	if w.lanes[1].active && w.derived.drv.changed {
+		return w.lanes[1].totalAtoms
+	}
+	return w.lanes[0].totalAtoms
 }
 
 func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {

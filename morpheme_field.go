@@ -231,7 +231,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		!morpheme.MayHaveTextTransferASCII(raw) {
 		gate.transfer = false
 	}
-	if sc := w.embed.sc; sc != nil && w.engine != nil && sc.Morpheme.Status != 0 &&
+	if sc := w.embed.sc; sc != nil && sc.MorphemeReady() && w.engine != nil && sc.Morpheme.Status != 0 &&
 		st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
 		plain := st.URLEncBytes == 0 && !st.HasDecoded &&
@@ -254,6 +254,37 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 				if !hasCtrlSep {
 					hasCmd := plain && sc.Morpheme.HasRawRule(rg.dispatchCmdHead) || urlTrack && sc.Morpheme.HasRule(rg.dispatchCmdHead)
 					hasDisp := mask0&(1<<'#') != 0 && (plain && sc.Morpheme.HasRawRule(rg.dispatchDisplayHead) || urlTrack && sc.Morpheme.HasRule(rg.dispatchDisplayHead))
+					if !hasCmd && !hasDisp {
+						gate.dispatch = false
+					}
+				}
+			}
+		}
+	} else if (w.embed.sc == nil || !w.embed.sc.MorphemeReady()) && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
+		normView := w.fastNormSlice
+		if w.embed.sc != nil {
+			normView = w.embed.sc.NormBytes()
+		}
+		plain := st.URLEncBytes == 0 && !st.HasDecoded &&
+			(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%'|1<<'+') == 0) &&
+			(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0)
+		urlTrack := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded && len(normView) > 0
+		if plain || urlTrack {
+			if gate.qualified {
+				if plain && (st.RawByteMask[0]&(1<<',') != 0 || !fastHasGateQualifiedHead(raw)) ||
+					urlTrack && !fastHasGateQualifiedHead(raw) && !fastHasGateQualifiedHead(normView) {
+					gate.qualified = false
+				}
+			}
+			if gate.dispatch {
+				mask0 := st.RawByteMask[0] | st.NormByteMask[0]
+				mask1 := st.RawByteMask[1] | st.NormByteMask[1]
+				hasCtrlSep := mask0&(1<<';'|1<<'&'|1<<'>') != 0 || mask1&(1<<('|'-64)) != 0 ||
+					attachedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && attachedShape(st.NormTrim, st.NormByteMask)
+				if !hasCtrlSep {
+					hasCmd := plain && fastHasGateCmdHead(raw) || urlTrack && (fastHasGateCmdHead(raw) || fastHasGateCmdHead(normView))
+					hasDisp := mask0&(1<<'#') != 0 && (plain && fastHasGateDisplayHead(raw) || urlTrack && (fastHasGateDisplayHead(raw) || fastHasGateDisplayHead(normView)))
 					if !hasCmd && !hasDisp {
 						gate.dispatch = false
 					}
@@ -340,7 +371,13 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		if o.ws == nil {
 			o.ws = morpheme.NewWorkspace()
 		}
-		if o.ws.DeclaredFieldOverflows(raw, fieldMode(f.loc, m.container)) {
+		mode := fieldMode(f.loc, m.container)
+		single := wireBase == 0 && st.BytesTotal == len(raw) &&
+			st.HighBytes == 0 && st.RawByteMask[0]&(1<<8|1<<27) == 0 &&
+			(mode == morpheme.ModeJSON && st.Backslashes == 0 ||
+				(mode == morpheme.ModeQuery || mode == morpheme.ModeForm) && !maskHas(&st.RawByteMask, '%') && !maskHas(&st.RawByteMask, '+') ||
+				mode == morpheme.ModeHTTPField)
+		if o.ws.DeclaredFieldOverflowsSingle(raw, mode, single) {
 			c.islandOverflow = true
 		}
 		return
@@ -355,7 +392,13 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 			(mode == morpheme.ModeJSON && st.Backslashes == 0 && !hypothesis ||
 				(mode == morpheme.ModeQuery || mode == morpheme.ModeForm) && !maskHas(&st.RawByteMask, '%') && !maskHas(&st.RawByteMask, '+') ||
 				mode == morpheme.ModeHTTPField)
-		x = w.embed.islands.readView(raw, mode, islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair, singleView: single})
+		membersOnly := onlyStructure && members && !message && !escaped && !pattern && !compact && !mapping && !binding &&
+			!service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation &&
+			!application && !layout && !counted && w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil
+		x = w.embed.islands.readView(raw, mode, islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair, singleView: single, stopAfterRetained: membersOnly})
+		if membersOnly && !x.Status.HasOverflow() && x.EffectiveTotalAtoms() > morpheme.MaxRetainedAtoms {
+			return
+		}
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true

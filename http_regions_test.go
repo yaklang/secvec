@@ -596,9 +596,15 @@ func TestHTTPScalarCandidateBitExact(t *testing.T) {
 		projectHTTPScalarCandidate(raw, tc.kind, &gotEager, nil)
 
 		var keys rollingGramKeys
+		var packed [maxHTTPFastScalarBytes/4 + 1]uint32
 		var pending pendingSpectrum
-		if len(raw) >= 5 && len(raw) <= maxPendingScalar {
-			pending.grams = keys[:]
+		if len(raw) >= 5 {
+			if len(raw) <= maxPendingScalar {
+				pending.grams = keys[:]
+			} else {
+				pending.grams = packed[:(len(raw)+3)/4]
+				pending.packedKeyBytes = uint16(len(raw))
+			}
 		}
 		projectHTTPScalarCandidate(raw, tc.kind, &gotDeferred, &pending)
 		if pending.n != 0 {

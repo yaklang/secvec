@@ -2216,7 +2216,7 @@ func (w *Workspace) feedASCIIFast(chunk []byte) int {
 
 	i := 0
 	for i < n {
-		if w.overflowOnly && w.Status.HasOverflow() {
+		if (w.overflowOnly || w.cfg.StopOnOverflow) && w.Status.HasOverflow() {
 			return i
 		}
 		b := chunk[i]
@@ -2584,16 +2584,74 @@ func (w *Workspace) feedDualASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSp
 		}
 	}
 	raw, drv := &w.lanes[0].lexer, &w.lanes[1].lexer
+	hyp := w.derived.hypMask()
 
 	i := 0
 	for i < n {
-		if w.overflowOnly && w.Status.HasOverflow() {
+		if (w.overflowOnly || w.cfg.StopOnOverflow) && w.Status.HasOverflow() {
 			return i
 		}
 		b := chunk[i]
-		if b < ' ' || b >= 0x7f ||
-			(pctSpecial && b == '%') || (bsSpecial && b == '\\') ||
-			(ampSpecial && b == '&') || (plusSpecial && b == '+') {
+		if pctSpecial && b == '%' {
+			if i+2 >= n {
+				return i
+			}
+			h1, h2 := hexVal(chunk[i+1]), hexVal(chunk[i+2])
+			if h1 < 0 || h2 < 0 {
+				return i
+			}
+			dec := byte(h1<<4 | h2)
+			if dec < ' ' || dec >= 0x7f {
+				return i
+			}
+			pos := w.rawPos
+			w.eventsByte = 0
+			w.feedLaneRune(raw, runeEvent{r: '%', rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+			}
+			w.eventsByte = 0
+			w.feedLaneRune(raw, runeEvent{r: rune(chunk[i+1]), rawStart: pos + 1, rawEnd: pos + 2, validUTF8: true})
+			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+			}
+			xf := TransformURLPercent | hyp
+			w.derived.applied |= xf
+			d.changed = true
+			d.outBytes++
+			w.eventsByte = 0
+			w.feedLaneRune(raw, runeEvent{r: rune(chunk[i+2]), rawStart: pos + 2, rawEnd: pos + 3, validUTF8: true})
+			w.feedLaneRune(drv, runeEvent{r: rune(dec), rawStart: pos, rawEnd: pos + 3, transform: xf, validUTF8: true})
+			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+			}
+			w.rawPos = pos + 3
+			w.Ledger.BytesScanned += 3
+			w.Ledger.RunesDecoded += 3
+			w.Ledger.DerivedBytesDecoded++
+			i += 3
+			continue
+		}
+		if plusSpecial && b == '+' {
+			pos := w.rawPos
+			xf := TransformFormPlus | hyp
+			w.derived.applied |= xf
+			d.changed = true
+			d.outBytes++
+			w.eventsByte = 0
+			w.feedLaneRune(raw, runeEvent{r: '+', rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+			w.feedLaneRune(drv, runeEvent{r: ' ', rawStart: pos, rawEnd: pos + 1, transform: xf, validUTF8: true})
+			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+			}
+			w.rawPos = pos + 1
+			w.Ledger.BytesScanned++
+			w.Ledger.RunesDecoded++
+			w.Ledger.DerivedBytesDecoded++
+			i++
+			continue
+		}
+		if b < ' ' || b >= 0x7f || (bsSpecial && b == '\\') || (ampSpecial && b == '&') {
 			return i
 		}
 
@@ -2764,6 +2822,116 @@ func (w *Workspace) feedDualASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSp
 		ev := runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}
 		w.feedLaneRune(raw, ev)
 		w.feedLaneRune(drv, ev)
+		if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+		}
+		i++
+	}
+	return i
+}
+
+// feedDerivedOnlyASCIIFast scans printable ASCII, '%HH' printable escapes, and '+' form spaces
+// directly into lanes[1] when lanes[0] is inactive (e.g. DeclaredFieldOverflows or StopAfterRetained).
+func (w *Workspace) feedDerivedOnlyASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSpecial, plusSpecial bool) int {
+	n := len(chunk)
+	if maxB := w.cfg.Budget.MaxInputBytes; maxB > 0 {
+		if w.rawPos >= maxB {
+			return 0
+		}
+		if uint64(n) > uint64(maxB-w.rawPos) {
+			n = int(maxB - w.rawPos)
+		}
+	}
+	d := &w.derived.drv
+	if d.maxBytes > 0 {
+		if d.outBytes >= d.maxBytes {
+			return 0
+		}
+		if uint64(n) > uint64(d.maxBytes-d.outBytes) {
+			n = int(d.maxBytes - d.outBytes)
+		}
+	}
+	drv := &w.lanes[1].lexer
+	hyp := w.derived.hypMask()
+
+	i := 0
+	for i < n {
+		if (w.overflowOnly || w.cfg.StopOnOverflow) && w.Status.HasOverflow() {
+			return i
+		}
+		b := chunk[i]
+		if pctSpecial && b == '%' {
+			if i+2 >= n {
+				return i
+			}
+			h1, h2 := hexVal(chunk[i+1]), hexVal(chunk[i+2])
+			if h1 < 0 || h2 < 0 {
+				return i
+			}
+			dec := byte(h1<<4 | h2)
+			if dec < ' ' || dec >= 0x7f {
+				return i
+			}
+			pos := w.rawPos
+			xf := TransformURLPercent | hyp
+			w.derived.applied |= xf
+			d.changed = true
+			d.outBytes++
+			w.eventsByte = 0
+			w.feedLaneRune(drv, runeEvent{r: rune(dec), rawStart: pos, rawEnd: pos + 3, transform: xf, validUTF8: true})
+			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+			}
+			w.rawPos = pos + 3
+			w.Ledger.BytesScanned += 3
+			w.Ledger.DerivedBytesDecoded++
+			i += 3
+			continue
+		}
+		if plusSpecial && b == '+' {
+			pos := w.rawPos
+			xf := TransformFormPlus | hyp
+			w.derived.applied |= xf
+			d.changed = true
+			d.outBytes++
+			w.eventsByte = 0
+			w.feedLaneRune(drv, runeEvent{r: ' ', rawStart: pos, rawEnd: pos + 1, transform: xf, validUTF8: true})
+			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+			}
+			w.rawPos = pos + 1
+			w.Ledger.BytesScanned++
+			w.Ledger.DerivedBytesDecoded++
+			i++
+			continue
+		}
+		if b < ' ' || b >= 0x7f || (bsSpecial && b == '\\') || (ampSpecial && b == '&') {
+			return i
+		}
+		if drv.mode == lexIdent && drv.canAppendASCII() && asciiIdentByte(b) {
+			j := i
+			for j < n && asciiIdentByte(chunk[j]) {
+				drv.appendIdentASCII(chunk[j])
+				j++
+			}
+			k := uint32(j - i)
+			w.rawPos += k
+			d.outBytes += k
+			w.Ledger.BytesScanned += k
+			w.Ledger.DerivedBytesDecoded += k
+			w.eventsByte = 0
+			drv.viewPos += k
+			drv.tokViewEnd, drv.tokRawEnd = drv.viewPos, w.rawPos
+			i = j
+			continue
+		}
+		pos := w.rawPos
+		w.rawPos = pos + 1
+		d.outBytes++
+		w.Ledger.BytesScanned++
+		w.Ledger.DerivedBytesDecoded++
+		w.eventsByte = 0
+		w.feedLaneRune(drv, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
 		if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
 			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
 		}
