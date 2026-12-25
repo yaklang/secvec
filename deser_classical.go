@@ -241,14 +241,21 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 	// Only direct objects require the compiled prefixes. XML may join
 	// tokens across comments, Jackson allows whitespace after '[', and
 	// escape decoding may introduce an entirely new object or key.
-	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\') ||
-		((has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) && (has('d') || has('D')) && has('0') && has('5')) ||
-		(has('@') && has(':') && has('r') && has('O') && has('0'))
-	if canStructure && ((has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
+	// The letters in a hex-encoded stream prefix also occur in most
+	// identifiers and long tokens. For an unspaced view, the version
+	// suffix must be contiguous in the decoder's bounded input. Keep
+	// all independent object, escape, XML and Latin-1 witnesses.
+	hex := (has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) &&
+		(has('d') || has('D')) && has('0') && has('5')
+	if hex && mask[0]&(1<<' '|1<<'\t'|1<<'!'|1<<'"'|1<<'<'|1<<':') == 0 &&
+		!has('\\') && !has('{') && !has(0xc2) {
+		hex = n >= 8 && bytes.Contains(raw[4:min(n, 1024)], []byte("0005"))
+	}
+	stream := hex || has('@') && has(':') && has('r') && has('O') && has('0')
+	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\') || stream
+	if canStructure && (stream || (has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
 		(has('!') && (has('.') || has('/'))) ||
 		(has('\\') && (has('u') || has('U') || has('x') || has('X') || (has('n') && has('.')) || (has('"') && mayHaveQuoteEscapedStructure(mask)))) ||
-		((has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) && (has('d') || has('D')) && has('0') && has('5')) ||
-		(has('@') && has(':') && has('r') && has('O') && has('0')) ||
 		(has('"') && (has('@') || has('$') || (has('_') && has(':') && ((mask[1]&protoLower) == protoLower || (has('t') && has('y')))) || (has('[') && has('.') && has(',')) ||
 			(has(':') && (mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c'))) || (has('c') && has('p')))) ||
 		(has('.') && (has('"') || has(':') || has('{') || has('<')) && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters &&
@@ -2597,23 +2604,9 @@ func matchHexOrLatin1JavaStreamState(sample []byte, mask [4]uint64, hasMask bool
 		return 0, "", serialStateNone
 	}
 	limit := min(len(sample), 1024)
-	// Every valid hex Java stream header ("aced0005", "AC ED 00 05", etc.) has
-	// contiguous "05" at byte offset >= 7 (decodeHexJavaStreamPrefix only permits
-	// whitespace between 2-nibble hex byte pairs, never between '0' and '5').
-	has05 := false
-	for off := 7; off < limit; {
-		rel := bytes.IndexByte(sample[off:limit], '5')
-		if rel < 0 {
-			break
-		}
-		p := off + rel
-		if sample[p-1] == '0' {
-			has05 = true
-			break
-		}
-		off = p + 1
-	}
-	if !has05 {
+	// Only spaces and tabs between byte pairs are permitted. The
+	// final pair in the four-byte header is always contiguous.
+	if limit < 8 || !bytes.Contains(sample[6:limit], []byte("05")) {
 		return 0, "", serialStateNone
 	}
 	for i := 0; i+8 <= limit; i++ {

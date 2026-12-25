@@ -78,6 +78,14 @@ func TestClassicalPlanParity(t *testing.T) {
 		[]byte{0x80, 4, '}', 0x94, '(', '.'}, []byte{4, 8, '{', 6, '0', '0'},
 		[]byte("a=alpha&b=" + strings.Repeat("abc", 8000)),
 	}
+	// The encoded stream version can be spaced between byte pairs.
+	// Exercise the bounded view at its last complete and first clipped
+	// offsets, alongside identifiers containing only the same alphabet.
+	for _, prefix := range []string{"AcEd0005", "AC ED 00 05", "ac\ted\t00\t05", "decaf500", "decaf0005"} {
+		for _, end := range []int{len(prefix), 127, 1024, 1025} {
+			inputs = append(inputs, []byte(strings.Repeat("-", end-len(prefix))+prefix))
+		}
+	}
 	for _, prefix := range b64FixedPrefixes {
 		inputs = append(inputs, append(bytes.Clone(prefix), bytes.Repeat([]byte{'A'}, 80)...))
 	}
