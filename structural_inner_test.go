@@ -120,7 +120,7 @@ func TestInnerSeparateSources(t *testing.T) {
 	b := base64.StdEncoding.EncodeToString([]byte(item))
 	// Use a longer independently located second candidate. At equal
 	// encoded length the lexical selector keeps the first occurrence.
-	other := base64.StdEncoding.EncodeToString([]byte(item+"      "))
+	other := base64.StdEncoding.EncodeToString([]byte(item + "      "))
 	for _, value := range []string{b, b + "." + other} {
 		var p StructureProjection
 		_, err := m.DetectPayloadWithStructure([]byte(value), ragel.SyntaxOptions{Languages: ragel.SyntaxAll, InnerLanguages: ragel.SyntaxSQL, IncludeBase64: true}, func(a PayloadStructure) { p = a.Structure })

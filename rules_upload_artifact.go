@@ -1351,10 +1351,10 @@ func apacheDirectiveProof(raw []byte) scalarProof {
 				return scalarProof{ClassFileUpload, "htaccess_rewrite_upload_dir"}
 			}
 			isIndexPHP := eqFoldASCII(dstPath, "index.php") || eqFoldASCII(dstPath, "/index.php")
-			if (sliceHasSuffixASCII(dstPath, ".php") || sliceHasSuffixASCII(dstPath, ".cgi") ||
+			if sliceHasSuffixASCII(dstPath, ".php") || sliceHasSuffixASCII(dstPath, ".cgi") ||
 				sliceHasSuffixASCII(dstPath, ".pl") || sliceHasSuffixASCII(dstPath, ".aspx") ||
 				sliceHasSuffixASCII(dstPath, ".ashx") || sliceHasSuffixASCII(dstPath, ".asp") ||
-				sliceHasSuffixASCII(dstPath, ".jsp")) {
+				sliceHasSuffixASCII(dstPath, ".jsp") {
 				if isIndexPHP && !(hasQuery && findByte(dstQuery, '$') >= 0) {
 					if !checkedRewriteCond {
 						checkedRewriteCond = true
@@ -1555,7 +1555,7 @@ func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 			(uint64(1) << ('t' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('i' - 64)) |
 			(uint64(1) << ('s' - 64)) | (uint64(1) << ('p' - 64))
 		canFname := (low1&fnameLetters) == fnameLetters && (m[0]&((1<<'=')|(1<<'*')|(1<<':')) != 0)
-		canCDisp := (low1&cdispLetters) == cdispLetters && (m[0]&((1<<':')|(1<<'-')) == ((1<<':')|(1<<'-')))
+		canCDisp := (low1&cdispLetters) == cdispLetters && (m[0]&((1<<':')|(1<<'-')) == ((1 << ':') | (1 << '-')))
 		if !canFname && !canCDisp && !(uploadH2Method.possible(m) && uploadH2Path.possible(m)) {
 			return scalarProof{}
 		}

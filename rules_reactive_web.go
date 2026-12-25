@@ -348,7 +348,7 @@ func canSkipStructuredArgument(b []byte, m *[4]uint64, morph *ragel.MorphemeSumm
 		return false
 	}
 	// Unescaped SSJS constructor chain inside string value ("this.constructor.constructor(...)").
-	if m[0]&(1<<'('|1<<')'|1<<'.') == (1<<'('|1<<')'|1<<'.') {
+	if m[0]&(1<<'('|1<<')'|1<<'.') == (1<<'(' | 1<<')' | 1<<'.') {
 		return false
 	}
 	if m[0]&(1<<' '|1<<'\t') != 0 {

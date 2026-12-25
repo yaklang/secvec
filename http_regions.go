@@ -1871,13 +1871,13 @@ type httpFastScalarTables struct {
 	blockedRegsMask    [ragel.MaxRegs / 64]uint64
 	blockedURLRegsMask [ragel.MaxRegs / 64]uint64
 	baseReject         identRejectTable
-	dotReject       identRejectTable
-	cleanWords      [httpCleanWordSlots]string
-	cleanDotWords   [httpCleanWordSlots]string
-	constHeaders    [httpConstHeaderSlots]httpConstHeaderEntry
-	emptyObj        httpConstHeaderEntry
-	emptyArr        httpConstHeaderEntry
-	starVal         httpConstHeaderEntry
+	dotReject          identRejectTable
+	cleanWords         [httpCleanWordSlots]string
+	cleanDotWords      [httpCleanWordSlots]string
+	constHeaders       [httpConstHeaderSlots]httpConstHeaderEntry
+	emptyObj           httpConstHeaderEntry
+	emptyArr           httpConstHeaderEntry
+	starVal            httpConstHeaderEntry
 }
 
 var (
@@ -3683,4 +3683,3 @@ func (w *HTTPRegionWorkspace) verifyZeroRawEffectsIdentOrDot(raw []byte, fieldNa
 	}
 	return true
 }
-

@@ -969,7 +969,7 @@ func deserLitPreGate(b []byte, m *[4]uint64) bool {
 		return true
 	}
 	if m0&(uint64(1)<<'"') != 0 {
-		if (low1&gasvLettersMask) == gasvLettersMask {
+		if (low1 & gasvLettersMask) == gasvLettersMask {
 			return true
 		}
 		if hasUnderscore && ((low1&lambdaLettersMask) == lambdaLettersMask ||

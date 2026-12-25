@@ -307,7 +307,7 @@ func jsonParserDifferentialMasked(b []byte, allowInner bool, m *[4]uint64) scala
 			return p
 		}
 	}
-		if len(b) <= 512 {
+	if len(b) <= 512 {
 		if m == nil || jsonMayHaveCtrlOrNonStdNum(m) {
 			if p := jsonControlOrNumberDifferentialMasked(b, m == nil || jsonMayHaveCtrl(m)); p.family != "" {
 				return p

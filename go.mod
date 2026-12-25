@@ -4,7 +4,7 @@ go 1.22.12
 
 require (
 	github.com/klauspost/compress v1.17.9
-	github.com/yaklang/minirehs v0.2.8-0.20261225032048-7b273f0595ee
+	github.com/yaklang/minirehs v0.2.8-0.20261225032832-6c5e4b84552a
 	golang.org/x/text v0.22.0
 )
 

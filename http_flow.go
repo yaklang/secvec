@@ -2980,7 +2980,7 @@ func hasOrphanCookieHeaderInject(v []byte) bool {
 func hasHeaderAfterBlankLine(tb []byte) bool {
 	ln, rest, _ := takeOperand(tb, '\n')
 	ln = trimASCIISpaceBytes(ln)
-	if len( trimASCIISpaceBytes(rest) ) != 0 {
+	if len(trimASCIISpaceBytes(rest)) != 0 {
 		return false
 	}
 	hk, hv, colon := takeOperand(ln, ':')

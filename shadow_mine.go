@@ -48,9 +48,9 @@ func DefaultShadowMineConfig() ShadowMineConfig {
 type ShadowMinedKind string
 
 const (
-	ShadowFNLeakEcho     ShadowMinedKind = "fn_backend_leak_or_echo"
-	ShadowFNTimeBlind    ShadowMinedKind = "fn_time_blind_rtt_spike"
-	ShadowFNRuleDisagree ShadowMinedKind = "fn_rule_disagreement"
+	ShadowFNLeakEcho       ShadowMinedKind = "fn_backend_leak_or_echo"
+	ShadowFNTimeBlind      ShadowMinedKind = "fn_time_blind_rtt_spike"
+	ShadowFNRuleDisagree   ShadowMinedKind = "fn_rule_disagreement"
 	ShadowFPHardNegCluster ShadowMinedKind = "fp_benign_business_cluster"
 )
 

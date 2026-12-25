@@ -1343,4 +1343,3 @@ func fastHasGateDisplayHead(data []byte) bool {
 		return false
 	}
 }
-

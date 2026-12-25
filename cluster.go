@@ -354,13 +354,13 @@ type ImpostorAlert struct {
 // FeatureContrast highlights a feature dimension with high mean separation between cross-class
 // impostors (or rim samples) and well-centered clean samples.
 type FeatureContrast struct {
-	DimIdx       int        `json:"dim_idx"`
+	DimIdx       int              `json:"dim_idx"`
 	Name         string           `json:"name"`
 	CNName       string           `json:"cn_name"`
 	Kind         Interpretability `json:"kind"`
-	ImpostorMean float32    `json:"impostor_mean"`
-	CleanMean    float32    `json:"clean_mean"`
-	Delta        float32    `json:"delta"` // ImpostorMean - CleanMean
+	ImpostorMean float32          `json:"impostor_mean"`
+	CleanMean    float32          `json:"clean_mean"`
+	Delta        float32          `json:"delta"` // ImpostorMean - CleanMean
 }
 
 // ClusterAuditReport captures full quality-center neighborhood health, cross-class impostors,
