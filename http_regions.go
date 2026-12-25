@@ -123,7 +123,6 @@ type HTTPRegionWorkspace struct {
 	refocus, delaySpectrum        bool
 	delayKeys                     bool
 	deferRawSketch                bool
-	fastNormSlice                 []byte
 	fast                          ragel.FastASCIIScratch
 	batchStart                    int // first field that may still be pending in a scanner lane
 	refocused                     int
@@ -1260,10 +1259,6 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 }
 
 func (w *HTTPRegionWorkspace) observeWithMode(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, cleanNoEqPct bool) {
-	w.observeWithModeCore(index, v, st, window, pending, decimal, cleanNoEqPct, false)
-}
-
-func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, cleanNoEqPct, fastMorph bool) {
 	f := w.frame.batch.slots[index]
 	if w.context.screen && w.context.evidence.Kind == 0 && (f.loc == LocHeader || f.loc == LocCookie) &&
 		!w.context.securityReport.active && !w.context.telemetry.active {
@@ -1279,62 +1274,42 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 	}
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
 		meta := &w.views.fields[index]
-		if fastMorph {
-			if w.context.evidence.Kind == 0 {
-				w.captureFastASCIIBehavior(index, w.fastNormSlice, st, v)
+		zeroEff := w.embed.sc.ZeroTrackEffects()
+		morphClean := w.embed.witness.ready && w.embed.witness.morphologyOnly
+		candMask := w.computeCandidateBehaviorMask(index, f, meta, st, v, zeroEff, morphClean)
+		var observed *morpheme.Workspace
+		var explained int
+		if (f.loc == LocQuery || f.loc == LocBody) && !morphClean {
+			observed, explained = w.recordEvidence(index, f, meta, st, v)
+		}
+		if w.context.evidence.Kind == 0 && (candMask&candBehaviorAny) != 0 {
+			w.captureBehaviorMasked(index, w.embed.sc, v, explained == Dim2xFormatProtoAnomaly, candMask)
+		}
+		if explained != 0 {
+			// The scalar role discharged the sole primitive. A derived
+			// confirmation cannot survive after its parent disappears.
+			v[explained], v[Dim2xMultiPrimConfirm] = 0, 0
+		}
+		if (candMask & candIslandAny) != 0 {
+			w.observeIsland(index, f, meta, st, v, observed)
+		}
+		if meta.argument == ragel.SyntaxJSON {
+			meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
+		}
+		if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
+			(w.budget.pathField == index+1 || f.name == "_uri_path") {
+			path := w.embed.sc.NormBytes()
+			tail := path[max(0, len(path)-httpPrivateTailBytes):]
+			if httpPrivateTarget(string(tail), len(tail)) {
+				w.context.recordFieldSignal(index, f.loc)
+				w.context.flags |= HTTPExposureProbe
 			}
-			if f.loc == LocQuery || f.loc == LocBody {
-				savedSc := w.embed.sc
-				w.embed.sc = nil
-				w.observeIsland(index, f, meta, st, v, nil)
-				w.embed.sc = savedSc
-			} else if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
-				(w.budget.pathField == index+1 || f.name == "_uri_path") {
-				path := w.fastNormSlice
-				tail := path[max(0, len(path)-httpPrivateTailBytes):]
-				if httpPrivateTarget(string(tail), len(tail)) {
-					w.context.recordFieldSignal(index, f.loc)
-					w.context.flags |= HTTPExposureProbe
-				}
+		}
+		if (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
+			if v[Dim2xSubOpenRedirect] >= minHTTPValueRisk && verifiedOriginMessage(f, meta, w.embed.sc, w.engine, v) {
+				v[Dim2xSubOpenRedirect], v[DimPrimSSRFNetScheme], v[Dim2xMultiPrimConfirm] = 0, 0, 0
 			}
-		} else {
-			zeroEff := w.embed.sc.ZeroTrackEffects()
-			morphClean := w.embed.witness.ready && w.embed.witness.morphologyOnly
-			candMask := w.computeCandidateBehaviorMask(index, f, meta, st, v, zeroEff, morphClean)
-			var observed *morpheme.Workspace
-			var explained int
-			if (f.loc == LocQuery || f.loc == LocBody) && !morphClean {
-				observed, explained = w.recordEvidence(index, f, meta, st, v)
-			}
-			if w.context.evidence.Kind == 0 && (candMask&candBehaviorAny) != 0 {
-				w.captureBehaviorMasked(index, w.embed.sc, v, explained == Dim2xFormatProtoAnomaly, candMask)
-			}
-			if explained != 0 {
-				// The scalar role discharged the sole primitive. A derived
-				// confirmation cannot survive after its parent disappears.
-				v[explained], v[Dim2xMultiPrimConfirm] = 0, 0
-			}
-			if (candMask & candIslandAny) != 0 {
-				w.observeIsland(index, f, meta, st, v, observed)
-			}
-			if meta.argument == ragel.SyntaxJSON {
-				meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
-			}
-			if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
-				(w.budget.pathField == index+1 || f.name == "_uri_path") {
-				path := w.embed.sc.NormBytes()
-				tail := path[max(0, len(path)-httpPrivateTailBytes):]
-				if httpPrivateTarget(string(tail), len(tail)) {
-					w.context.recordFieldSignal(index, f.loc)
-					w.context.flags |= HTTPExposureProbe
-				}
-			}
-			if (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
-				if v[Dim2xSubOpenRedirect] >= minHTTPValueRisk && verifiedOriginMessage(f, meta, w.embed.sc, w.engine, v) {
-					v[Dim2xSubOpenRedirect], v[DimPrimSSRFNetScheme], v[Dim2xMultiPrimConfirm] = 0, 0, 0
-				}
-				w.screenPrimitives(v, w.embed.sc)
-			}
+			w.screenPrimitives(v, w.embed.sc)
 		}
 	}
 	// Only empty fields, clean scalars and cached projections
@@ -1342,7 +1317,7 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 	// A pure morphology projection sets no primitive coordinates. Screening
 	// only suppresses existing coordinates. All other scans use the final risk.
 	var risk float32
-	if st != nil && !fastMorph && !(w.embed.witness.ready && w.embed.witness.morphologyOnly) {
+	if st != nil && !(w.embed.witness.ready && w.embed.witness.morphologyOnly) {
 		risk = maxParamSlotAttack(v)
 	}
 	var score float32
@@ -1406,7 +1381,7 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 	}
 	if w.context.active {
 		if w.context.screen && risk < minHTTPValueRisk && score >= minHTTPValueRank &&
-			!(st != nil && neutralRankedFieldStats(f, &w.views.fields[index], st, fastMorph, w.embed.sc) ||
+			!(st != nil && neutralRankedField(f, &w.views.fields[index], st, w.embed.sc) ||
 				st == nil && cleanNoEqPct && neutralFastScalarField(f, &w.views.fields[index], w.frame.batch.rawSlices[index])) {
 			w.context.unresolvedConflict = true
 		}
@@ -1863,13 +1838,10 @@ const (
 
 type httpFastScalarTables struct {
 	fastASCIIReject    [ragel.FlagWords]uint64
-	fastB64Reject      [ragel.FlagWords]uint64
 	fastWordReject     [ragel.FlagWords]uint64
 	fastKVWordReject   [ragel.FlagWords]uint64
 	fastJSONWordReject [ragel.FlagWords]uint64
-	fastURLWordReject  [ragel.FlagWords]uint64
 	blockedRegsMask    [ragel.MaxRegs / 64]uint64
-	blockedURLRegsMask [ragel.MaxRegs / 64]uint64
 	baseReject         identRejectTable
 	dotReject          identRejectTable
 	cleanWords         [httpCleanWordSlots]string
@@ -1958,7 +1930,6 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 	httpFastScalarOnce.Do(func() {
 		t := &httpFastScalarData
 		t.fastASCIIReject = buildFastASCIIRejectFlags(e)
-		t.fastB64Reject = buildFastB64RejectFlags(e)
 		setReg := func(dst *[ragel.MaxRegs / 64]uint64, id ragel.RegID) {
 			if int(id) < ragel.MaxRegs {
 				dst[id>>6] |= uint64(1) << (id & 63)
@@ -1972,7 +1943,6 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 			e.regs.bareOpenRedirScore,
 		} {
 			setReg(&t.blockedRegsMask, r)
-			setReg(&t.blockedURLRegsMask, r)
 		}
 		setReg(&t.blockedRegsMask, e.regs.uriAuthorityEnd)
 		t.fastWordReject = e.wordReject
@@ -2010,20 +1980,6 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 		} {
 			if id != 0 && id>>6 < ragel.FlagWords {
 				t.fastJSONWordReject[id>>6] |= uint64(1) << (id & 63)
-			}
-		}
-		t.fastURLWordReject = t.fastKVWordReject
-		for _, id := range [...]ragel.FlagID{
-			e.flags.uriSchemeStd6,
-			e.flags.uriSchemeHTTP,
-			e.flags.urlAuthCue,
-			e.flags.uriPathLead,
-			e.flags.cleanSingleSlashPath,
-			e.flags.urlSchemePrefix,
-			e.flags.cleanDangerRedirCandidate,
-		} {
-			if id != 0 && id>>6 < ragel.FlagWords {
-				t.fastURLWordReject[id>>6] &^= uint64(1) << (id & 63)
 			}
 		}
 		t.baseReject = e.identRejectPairs
@@ -3453,149 +3409,6 @@ func isSecCHUAHeaderName(name string) bool {
 	}
 }
 
-func (w *HTTPRegionWorkspace) tryFastCleanBrowserHeaderScalar(index int, raw []byte, allowUserAgent, allowRecurringHdr bool) (maxNest, bracketImb, quotesDouble int, isSafeHTTPURL bool, structLike float32, ok bool) {
-	f := &w.frame.batch.slots[index]
-	isAccept := f.name == "accept" || f.name == "accept-language"
-	isURLHdr := f.name == "referer" || f.name == "origin"
-	if len(raw) != len(f.value) || (f.name != "user-agent" && !isSecCHUAHeaderName(f.name) && !isAccept && !isURLHdr) {
-		return 0, 0, 0, false, 0, false
-	}
-	if len(raw) >= 8 && ((f.name == "user-agent" && !allowUserAgent) || (!allowRecurringHdr && recurringHeader(f.name))) {
-		return 0, 0, 0, false, 0, false
-	}
-	m := &w.views.fields[index]
-	if m.identifier || m.component != httpValueOnly || m.container != httpOpaque || m.terminalCommand ||
-		m.filename || m.fileContent || m.literal || m.dotQuote || m.argument != 0 ||
-		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.markdown || m.plainText ||
-		m.invalidEscapes != 0 || w.context.settings.observe(index) {
-		return 0, 0, 0, false, 0, false
-	}
-	rawMask := computeBytePresenceMask(raw)
-	if f.name == "user-agent" {
-		if !isStrictCleanBrowserMozillaUA(raw, &rawMask) {
-			return 0, 0, 0, false, 0, false
-		}
-		maxNest = 1
-	} else if isAccept {
-		if len(raw) < 4 || len(raw) > 384 || !isStrictCleanAcceptHeader(raw, &rawMask) {
-			return 0, 0, 0, false, 0, false
-		}
-	} else if isURLHdr {
-		if !isStrictCleanPublicHTTPURL(raw, &rawMask) || docCtxEOFCandidateASCII(raw, &rawMask) {
-			return 0, 0, 0, false, 0, false
-		}
-		if raw[len(raw)-1] == '#' {
-			return 0, 0, 0, false, 0, false
-		}
-		depth := 0
-		for _, c := range raw {
-			if c == '(' {
-				depth++
-				if depth > maxNest {
-					maxNest = depth
-				}
-			} else if c == ')' {
-				if depth > 0 {
-					depth--
-				} else {
-					bracketImb++
-				}
-			}
-		}
-		bracketImb += depth
-		e := w.engine
-		if e.prog.HasBase64PeekASCII(raw, &w.fast) {
-			return 0, 0, 0, false, 0, false
-		}
-		tables := getHTTPFastScalarTables(e)
-		skipSubs := (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams)
-		if !e.prog.VerifyNoChainTrackEffectsASCIIWithScratch(
-			raw, uint8(ragel.TrackMaskRaw), true, &tables.fastURLWordReject, skipSubs, &tables.blockedURLRegsMask, &w.fast,
-		) {
-			return 0, 0, 0, false, 0, false
-		}
-		if hasFastFlag(&w.fast.RawFlags, e.flags.morphFormKV) {
-			structLike = 0.92
-		} else if len(raw) >= 4 && len(raw) <= 96 && hasFastFlag(&w.fast.RawFlags, e.flags.morphSingleCleanKV) {
-			structLike = 0.88
-		}
-		if gm, hit := inspectGhostBitsMasked(raw, false, true, rawMask, len(raw)); hit || gm != (ghostBitsMatch{}) {
-			return 0, 0, 0, false, 0, false
-		}
-		rawAbsent := fastAbsentClassical(&w.fast.RawFlags, e, true)
-		if cm, hit := inspectClassicalField(raw, rawMask, true, rawAbsent); hit || cm != (classicalInspectMatch{}) {
-			return 0, 0, 0, false, 0, false
-		}
-		return maxNest, bracketImb, 0, true, structLike, true
-	} else {
-		if !isStrictCleanSecCHUA(raw, &rawMask) {
-			return 0, 0, 0, false, 0, false
-		}
-		depth := 0
-		for _, c := range raw {
-			switch c {
-			case '"':
-				quotesDouble++
-			case '(':
-				depth++
-				if depth > maxNest {
-					maxNest = depth
-				}
-			case ')':
-				if depth > 0 {
-					depth--
-				} else {
-					bracketImb++
-				}
-			}
-		}
-		bracketImb += depth
-	}
-	// Reject any >= 16B token that could activate Base64Peek.
-	runStart := -1
-	var runClasses byte
-	for i := 0; i <= len(raw); i++ {
-		var cls byte
-		if i < len(raw) {
-			cls = httpB64TokenClass[raw[i]]
-		}
-		if cls != 0 {
-			if runStart < 0 {
-				runStart = i
-				runClasses = 0
-			}
-			runClasses |= cls
-		} else if runStart >= 0 {
-			seg := raw[runStart:i]
-			if len(seg) >= 16 && (len(seg) > 680 || len(seg)%4 != 1) &&
-				runClasses&(httpB64Upper|httpB64Other) == (httpB64Upper|httpB64Other) &&
-				(runClasses&httpB64Punct != 0 || len(seg) >= 24) &&
-				httpSegmentTriggersBase64Peek(seg, runClasses) {
-				return 0, 0, 0, false, 0, false
-			}
-			runStart = -1
-		}
-	}
-	e := w.engine
-	tables := getHTTPFastScalarTables(e)
-	skipSubs := (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams)
-	if !e.prog.VerifyZeroRawEffectsASCIIWithScratch(raw, &tables.fastWordReject, skipSubs, &w.fast) {
-		return 0, 0, 0, false, 0, false
-	}
-	if (len(raw) > configPendingSpace && possibleSpaceOverflow(raw)) ||
-		(len(raw) >= 24 && raw[3] == ' ' && raw[6] == ' ' && raw[9] == ':' && raw[12] == ':') {
-		return 0, 0, 0, false, 0, false
-	}
-	if gm, hit := inspectGhostBitsMasked(raw, false, true, rawMask, len(raw)); hit || gm != (ghostBitsMatch{}) {
-		return 0, 0, 0, false, 0, false
-	}
-	rawAbsent := fastAbsentClassical(&w.fast.RawFlags, e, true)
-	if cm, hit := inspectClassicalField(raw, rawMask, true, rawAbsent); hit || cm != (classicalInspectMatch{}) {
-		return 0, 0, 0, false, 0, false
-	}
-	return maxNest, bracketImb, quotesDouble, false, 0, true
-}
-
 // mayBeCleanEncodedScalar is an exact O(1) necessary filter for encodedScalar(raw)
 // when raw is guaranteed to contain no '=' and no '%' bytes.
 func mayBeCleanEncodedScalar(raw []byte) bool {
@@ -3647,39 +3460,4 @@ func neutralFastScalarField(f httpParamRef, m *httpFieldMeta, raw []byte) bool {
 		}
 	}
 	return alphas > 0
-}
-
-func (w *HTTPRegionWorkspace) verifyZeroRawEffectsIdentOrDot(raw []byte, fieldName string, loc ParamLocation, hasDot, hasTilde bool) bool {
-	if len(raw) >= 12 && bytes.Contains(raw, []byte("eyJ")) {
-		return false
-	}
-	e := w.engine
-	tables := getHTTPFastScalarTables(e)
-	skipSubs := (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams)
-	if !e.prog.VerifyZeroRawEffectsASCIIWithScratch(raw, &tables.fastWordReject, skipSubs, &w.fast) {
-		return false
-	}
-	rawMask := computeBytePresenceMask(raw)
-	if gm, ok := inspectGhostBitsMasked(raw, false, true, rawMask, len(raw)); ok || gm != (ghostBitsMatch{}) {
-		return false
-	}
-	rawAbsent := fastAbsentClassical(&w.fast.RawFlags, e, true)
-	if cm, ok := inspectClassicalField(raw, rawMask, true, rawAbsent); ok || cm != (classicalInspectMatch{}) {
-		return false
-	}
-	if mayBeCleanEncodedScalar(raw) && encodedScalar(raw).family != "" {
-		return false
-	}
-	if hasDot || hasTilde || len(raw) <= 4 {
-		if uploadFilenameMasked(raw, false, &rawMask).family != "" {
-			return false
-		}
-		if fieldResourcePathProofMasked(raw, fieldName, &rawMask).family != "" {
-			return false
-		}
-	}
-	if (loc == LocQuery || loc == LocBody) && morpheme.MayHaveTextTransferASCII(raw) {
-		return false
-	}
-	return true
 }

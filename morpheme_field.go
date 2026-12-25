@@ -262,7 +262,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		}
 	} else if (w.embed.sc == nil || !w.embed.sc.MorphemeReady()) && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
-		normView := w.fastNormSlice
+		var normView []byte
 		if w.embed.sc != nil {
 			normView = w.embed.sc.NormBytes()
 		}
