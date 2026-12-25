@@ -153,6 +153,8 @@ type HTTPRegionWorkspace struct {
 	zeroSignalValues              int
 	zeroSignalSkipped             int
 	zeroSignalBytes               int
+	zeroSigPeaks                  [10]float32
+	zeroSigSums                   [8]float32
 	zeroAnchors                   [2]zeroSignalAnchor
 	zeroAnchorN                   int
 	zeroNameAnchor                int
@@ -266,6 +268,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.zeroSignalValues = 0
 	w.zeroSignalSkipped = 0
 	w.zeroSignalBytes = 0
+	w.zeroSigPeaks = [10]float32{}
+	w.zeroSigSums = [8]float32{}
 	w.zeroAnchorN = 0
 	w.zeroNameAnchor = -1
 	w.zeroActiveRequest = false
@@ -274,13 +278,6 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		return HTTPRegionReport{}, err
 	}
 	w.selection = cfg.Selection
-	if w.sparseDropsZeroSignalTopK() {
-		topSel := cfg.Selection
-		topSel.MinK = 0
-		if err := w.top.Reset(topSel); err != nil {
-			return HTTPRegionReport{}, err
-		}
-	}
 	if global && w.probe != nil {
 		if err := w.probe.begin(windows, w.sparseActive); err != nil {
 			return HTTPRegionReport{}, err
@@ -1605,11 +1602,7 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 		}
 		w.probe.offer(index, score, risk, len(f.value), &w.views.fields[index], v, window)
 	}
-	offerScore := score
-	if w.sparseActive && (risk > 0 || w.views.fields[index].island.label != 0) && offerScore < w.selection.ExpandAt {
-		offerScore = w.selection.ExpandAt
-	}
-	slot, ok := w.top.Offer(index, offerScore)
+	slot, ok := w.top.Offer(index, score)
 	if ok {
 		w.keptValues++
 		if score < w.worstValueScore {

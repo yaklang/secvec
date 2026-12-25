@@ -99,9 +99,6 @@ func (p *httpSelectionProbe) begin(windows, sparseActive bool) error {
 		p.denseGlobal = HTTPGlobalVector{}
 	}
 	sel := p.options.Selection
-	if p.isSparse(sparseActive) {
-		sel.MinK = 0
-	}
 	return p.top.Reset(sel)
 }
 

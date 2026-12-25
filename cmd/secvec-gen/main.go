@@ -886,6 +886,13 @@ func buildLiveSoakMorphologyGuards() []secvec.Sample {
 	} {
 		add(secvec.ClassBenignStructured, dsl, true)
 	}
+	// General typed function-comparison literals (ident(float) >= uint) handled by Stage-2 structuredLiteral(ClassCMDi)
+	for _, expr := range []string{
+		"total(2.5)>=4u", "size(1.75)>=3u", "count(8.5)>=2u", "limit(3.25)>=5u",
+		"quota(6.5)>=8u", "offset(1.25)>=9u", "factor(4.75)>=7u", "weight(5.25)>=6u",
+	} {
+		add(secvec.ClassCMDi, expr, false)
+	}
 
 	// 4. Multi-line INI / config blocks smuggling SQL UNION SELECT payloads
 	for _, ini := range []string{
@@ -1030,10 +1037,17 @@ func main() {
 			fmt.Printf("[Refine] Loaded %d extra-corpus samples (from %d raw -> %d hygiene-passed in %v)\n",
 				len(extraTrain), rawN, keptN, time.Since(tLoad).Round(time.Millisecond))
 			for i := range extraTrain {
+				wScale := float32(0.22)
+				if !secvec.LookupClassMeta(extraTrain[i].Label).IsAttack {
+					wScale = 0.48
+					if extraTrain[i].IsHardNegative {
+						wScale = 0.74
+					}
+				}
 				if extraTrain[i].Weight <= 0 {
-					extraTrain[i].Weight = 0.22
+					extraTrain[i].Weight = wScale
 				} else {
-					extraTrain[i].Weight *= 0.22
+					extraTrain[i].Weight *= wScale
 				}
 			}
 			if len(extraTrain) >= 10000 {

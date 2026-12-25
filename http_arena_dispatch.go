@@ -146,6 +146,7 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 			return false
 		}
 		if hasMagicB64OrSerLead(raw) ||
+			mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) ||
 			(mayBeEncodedScalarMask(raw, rm) && encodedScalar(raw).family != "") ||
 			(hasNorm && isPureBase64Mask(vm)) {
 			return false
@@ -253,19 +254,6 @@ func canSkipZeroSignalIsland(w *HTTPRegionWorkspace, index int, raw []byte, f ht
 		forbidden0 |= 1 << '%'
 	}
 	if (m0&forbidden0) != 0 || (m1&forbidden1) != 0 || (st.RawByteMask[2]|st.RawByteMask[3]) != 0 {
-		if (m1&forbidden1) == 0 && (st.RawByteMask[2]|st.RawByteMask[3]) == 0 &&
-			(m0&(1<<';'|1<<'('|1<<')'|1<<'*'|1<<'#'|1<<'\''|1<<'"'|1<<'<'|1<<'>'|1<<'$'|1<<'\r'|1<<'\n')) == 0 &&
-			!transferShape(st) {
-			view := raw
-			vm := &st.RawByteMask
-			if singleURL && st.NormLen > 0 && w.embed.sc != nil {
-				view = w.embed.sc.NormBytes()
-				vm = &st.NormByteMask
-			}
-			if w.isCleanZeroSignalHTTPSURLFast(f, view, vm) && (!singleURL || !hasActionablePercentDirect(raw)) {
-				return true
-			}
-		}
 		return false
 	}
 	if transferShape(st) {

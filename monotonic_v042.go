@@ -238,8 +238,13 @@ func hasMagicB64OrSerLead(raw []byte) bool {
 	if c0 == 'g' && (raw[1]|32) == 'a' && (raw[2]|32) == 's' && (raw[3]|32) == 'v' {
 		return true
 	}
-	if c0 == 'a' && (raw[1]|32) == 'c' && (raw[2]|32) == 'e' && (raw[3]|32) == 'd' {
-		return true
+	if c0 == 'a' && (raw[1]|32) == 'c' {
+		if (raw[2]|32) == 'e' && (raw[3]|32) == 'd' {
+			return true
+		}
+		if len(raw) >= 5 && (raw[2] == ' ' || raw[2] == '-' || raw[2] == ':') && (raw[3]|32) == 'e' && (raw[4]|32) == 'd' {
+			return true
+		}
 	}
 	return false
 }

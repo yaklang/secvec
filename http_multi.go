@@ -203,14 +203,29 @@ func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) 
 	inv := 1 / float32(n)
 	active := n - w.zeroSignalValues
 	if active > 0 {
-		invActive := 1 / float32(active)
+		if w.sparseActive && w.zeroSignalValues > 0 {
+			for idx := 0; idx < 6; idx++ {
+				if w.zeroSigPeaks[idx] > g[idx] {
+					g[idx] = w.zeroSigPeaks[idx]
+				}
+				g[48+idx] += w.zeroSigSums[idx]
+			}
+			if w.zeroSigPeaks[DimPayloadLenLog] > g[DimPayloadLenLog] {
+				g[DimPayloadLenLog] = w.zeroSigPeaks[DimPayloadLenLog]
+			}
+			if w.zeroSigPeaks[DimShannonEntropy] > g[DimShannonEntropy] {
+				g[DimShannonEntropy] = w.zeroSigPeaks[DimShannonEntropy]
+			}
+			g[54] += w.zeroSigSums[6]
+			g[55] += w.zeroSigSums[7]
+		}
 		for j := 48; j < 60; j++ {
-			g[j] *= invActive
+			g[j] *= inv
 		}
 		for j := 114; j <= 116; j++ {
-			g[j] *= invActive
+			g[j] *= inv
 		}
-		g[122] = float32(t.sum / float64(active))
+		g[122] = float32(t.sum / float64(n))
 	} else {
 		clear(g[48:60])
 		clear(g[114:117])
