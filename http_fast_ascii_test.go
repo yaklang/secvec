@@ -41,6 +41,12 @@ func TestFastHTTPASCIIZeroULPParity(t *testing.T) {
 			"Cookie: _clck=dkpj2n%7C2%7Cfpx%7C0%7C1745; octane%2Fshopify%2Fid=06c528a1-3b7e-4c91-8a10-991122334455; b64sess=eyJpZCI6IjFlZGI2NDY1LTQ5YTAtNDIwZC04NWI5LThjY2I2NTcxMTI4NCJ9; cart_json={%22customer%22:1728672419%2C%22cart%22:%22empty%22%2C%22region%22:%22US-CA%22}\r\n\r\n",
 	}
 
+	// A failed telemetry proof must hand the original view back to the
+	// stream scanner, even when part of the prefix has been decoded.
+	for _, value := range []string{"one::two", "%22label%22", ":summer:linen", "color%3Dblue%26lang%3Den", "blue%2Fred", "blue%2Cwarm%7Csky", "12%3A06%2C19%3A44", "north,east,west,central"} {
+		reqs = append(reqs, "GET /catalog?shade="+value+" HTTP/1.1\r\nHost: shop.test\r\nCookie: display="+value+"\r\n\r\n")
+	}
+
 	// Exercise both sides of the deferred transition and sketch boundaries.
 	// A repeated alphabet also exposes rounding differences in local entropy.
 	for _, width := range []int{48, 64, 65, 128, 255, 256, 257, 384, 511, 512, 513, 2047, 2048} {
@@ -133,7 +139,7 @@ func TestDelayedHTTPScalarProjectionParity(t *testing.T) {
 				if style == "plain" {
 					projectHTTPScalarCandidate(raw, cleanIdent, &out, p)
 				} else {
-					projectHTTPDelimitedTelemetryScalar(raw, norm, pct, 0, &out, p)
+					projectHTTPDelimitedTelemetryScalar(raw, norm, pct, &out, p)
 				}
 				if p != nil && p.n > 0 {
 					p.finish(&out, nil)

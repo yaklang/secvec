@@ -631,7 +631,7 @@ func embedFastCleanUUIDOrHex(raw []byte) (v PVec2x) {
 // for a 1-pass verified clean delimited or single-layer %7C/%3A/%2C telemetry
 // scalar (5 <= len(raw) <= 384, 3 <= len(norm) <= 384, rawShape == false,
 // decShape == false, B64Len == 0, Quotes == 0, Brackets == 0, Spaces == 0).
-func projectHTTPDelimitedTelemetryScalar(raw, norm []byte, pctCount int, structLike float32, v *PVec2x, pending *pendingSpectrum) {
+func projectHTTPDelimitedTelemetryScalar(raw, norm []byte, pctCount int, v *PVec2x, pending *pendingSpectrum) {
 	n := len(raw)
 	normLen := len(norm)
 	var freq [128]uint16
@@ -791,16 +791,6 @@ func projectHTTPDelimitedTelemetryScalar(raw, norm []byte, pctCount int, structL
 	if pctCount > 0 {
 		v[DimURLEncodeDensity] = clamp01(float64(3*pctCount) / float64(n) * 1.5)
 		v[DimNestedEncodeDepth] = 0.45
-	}
-	if structLike > 0 {
-		v[DimStructuredLike] = structLike
-		if structLike >= 0.85 {
-			v[Dim2xSuppressCleanStruct] = 0.90
-			if v[DimURLEncodeDensity] < 0.65 {
-				v[DimNestedEncodeDepth] = 0
-				v[DimURLEncodeDensity] *= 0.25
-			}
-		}
 	}
 	if alphaPairs > 0 {
 		v[DimCaseFlipRate] = clampScalar01(float64(flips) / float64(alphaPairs) * 1.6)

@@ -123,7 +123,8 @@ type HTTPRegionWorkspace struct {
 	refocus, delaySpectrum        bool
 	delayKeys                     bool
 	deferRawSketch                bool
-	fast                          ragel.FastASCIIScratch
+	fastNorm                      [maxDelimitedScalarBytes]byte
+	fastKeys                      [(maxHTTPFastScalarBytes + 3) / 4]uint32
 	batchStart                    int // first field that may still be pending in a scanner lane
 	refocused                     int
 	groupPeak                     int
@@ -724,7 +725,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 					if len(raw) <= maxPendingScalar {
 						projection.grams = keys[:]
 					} else {
-						projection.grams = w.fast.PackedKeys[:(len(raw)+3)/4]
+						projection.grams = w.fastKeys[:(len(raw)+3)/4]
 						projection.packedKeyBytes = uint16(len(raw))
 					}
 				}
@@ -734,25 +735,25 @@ func (w *HTTPRegionWorkspace) scan() error {
 				}
 				break
 			}
-			if b.slots[i].loc != LocHeader && len(raw) >= 5 && (len(raw) <= 384 || (b.slots[i].loc == LocCookie && len(raw) <= 768)) {
-				if normSlice, pctCnt, structLike, ok := w.tryFastCleanDelimitedTelemetryScalar(i, raw, w.fast.NormBuf[:0]); ok {
+			if b.slots[i].loc != LocHeader && len(raw) >= 5 && len(raw) <= maxDelimitedScalarBytes {
+				if normSlice, pctCnt, ok := w.tryFastCleanDelimitedTelemetryScalar(i, raw, w.fastNorm[:0]); ok {
 					cleanFast = true
 					viewLen := len(raw)
 					if pctCnt > 0 {
 						viewLen = len(normSlice)
 						fastNormBytes = viewLen
 						w.views.fields[i].layers = 1
-						w.views.fields[i].unstable = bytes.IndexByte(normSlice, '/') >= 0 && bytes.IndexByte(raw, '/') < 0
+						w.views.fields[i].unstable = false // This path never decodes a slash.
 					}
 					if w.delayKeys && viewLen >= 5 {
 						if pctCnt == 0 && viewLen <= maxPendingScalar {
 							projection.grams = keys[:]
 						} else {
-							projection.grams = w.fast.PackedKeys[:(viewLen+3)/4]
+							projection.grams = w.fastKeys[:(viewLen+3)/4]
 							projection.packedKeyBytes = uint16(viewLen)
 						}
 					}
-					projectHTTPDelimitedTelemetryScalar(raw, normSlice, pctCnt, structLike, &v, pending)
+					projectHTTPDelimitedTelemetryScalar(raw, normSlice, pctCnt, &v, pending)
 					if w.collectWindows {
 						fastWin = httpScalarSyntaxWindow(raw, true)
 					}
@@ -1837,19 +1838,14 @@ const (
 )
 
 type httpFastScalarTables struct {
-	fastASCIIReject    [ragel.FlagWords]uint64
-	fastWordReject     [ragel.FlagWords]uint64
-	fastKVWordReject   [ragel.FlagWords]uint64
-	fastJSONWordReject [ragel.FlagWords]uint64
-	blockedRegsMask    [ragel.MaxRegs / 64]uint64
-	baseReject         identRejectTable
-	dotReject          identRejectTable
-	cleanWords         [httpCleanWordSlots]string
-	cleanDotWords      [httpCleanWordSlots]string
-	constHeaders       [httpConstHeaderSlots]httpConstHeaderEntry
-	emptyObj           httpConstHeaderEntry
-	emptyArr           httpConstHeaderEntry
-	starVal            httpConstHeaderEntry
+	baseReject    identRejectTable
+	dotReject     identRejectTable
+	cleanWords    [httpCleanWordSlots]string
+	cleanDotWords [httpCleanWordSlots]string
+	constHeaders  [httpConstHeaderSlots]httpConstHeaderEntry
+	emptyObj      httpConstHeaderEntry
+	emptyArr      httpConstHeaderEntry
+	starVal       httpConstHeaderEntry
 }
 
 var (
@@ -1929,59 +1925,6 @@ func (t *httpFastScalarTables) lookupConstHeader(name string, raw []byte) (*http
 func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 	httpFastScalarOnce.Do(func() {
 		t := &httpFastScalarData
-		t.fastASCIIReject = buildFastASCIIRejectFlags(e)
-		setReg := func(dst *[ragel.MaxRegs / 64]uint64, id ragel.RegID) {
-			if int(id) < ragel.MaxRegs {
-				dst[id>>6] |= uint64(1) << (id & 63)
-			}
-		}
-		for _, r := range [...]ragel.RegID{
-			e.regs.activeMarkup,
-			e.regs.attributeEnd,
-			e.regs.obfSSRFRisk,
-			e.regs.obfRedirRisk,
-			e.regs.bareOpenRedirScore,
-		} {
-			setReg(&t.blockedRegsMask, r)
-		}
-		setReg(&t.blockedRegsMask, e.regs.uriAuthorityEnd)
-		t.fastWordReject = e.wordReject
-		if f := e.flags.httpExecutable; f>>6 < ragel.FlagWords {
-			t.fastWordReject[f>>6] |= uint64(1) << (f & 63)
-		}
-		for _, id := range [...]ragel.FlagID{
-			e.flags.classicalEncoded,
-			e.flags.classicalObject,
-			e.flags.classicalAuthority,
-			e.flags.classicalMarkup,
-			e.flags.classicalExpr,
-			e.flags.redirEndpointCue,
-		} {
-			if id != 0 && id>>6 < ragel.FlagWords {
-				t.fastWordReject[id>>6] &^= uint64(1) << (id & 63)
-			}
-		}
-		t.fastKVWordReject = t.fastWordReject
-		for _, id := range [...]ragel.FlagID{
-			e.flags.morphFormKV,
-			e.flags.morphSingleCleanKV,
-		} {
-			if id != 0 && id>>6 < ragel.FlagWords {
-				t.fastKVWordReject[id>>6] &^= uint64(1) << (id & 63)
-			}
-		}
-		t.fastJSONWordReject = t.fastASCIIReject
-		for _, id := range [...]ragel.FlagID{
-			e.flags.uriSchemeHTTP,
-			e.flags.cleanSingleSlashPath,
-			e.flags.publicDocConfigSlugURL,
-			e.flags.morphFormKV,
-			e.flags.morphSingleCleanKV,
-		} {
-			if id != 0 && id>>6 < ragel.FlagWords {
-				t.fastJSONWordReject[id>>6] |= uint64(1) << (id & 63)
-			}
-		}
 		t.baseReject = e.identRejectPairs
 		clear3 := func(tbl *identRejectTable, s string) {
 			i0, i1, i2 := identCharIdxLUT[s[0]], identCharIdxLUT[s[1]], identCharIdxLUT[s[2]]
@@ -3020,163 +2963,59 @@ func fastHexNibble(b byte) int {
 	}
 }
 
-// tryFastCleanDelimitedTelemetryScalar certifies in 1 pass that raw (5..256B)
-// is a zero-risk telemetry scalar composed of clean [A-Za-z0-9_-] segments
-// separated by '.', '~' (cookie only), '|' (cookie only), ',', ':' (after '_'
-// or digits), or single-layer '%7C'/'%3A'/'%2C', writing its normalized view
-// into normDst without heap allocations.
-func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, raw, normDst []byte) ([]byte, int, float32, bool) {
+const maxDelimitedScalarBytes = 384
+
+// Recognize clean segments with a delimiter (comma, colon or cookie pipe)
+// in raw or percent-encoded form. Stop at the first disqualifying byte.
+// Only publish pending keys and field metadata after the proof succeeds.
+func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, raw, normDst []byte) ([]byte, int, bool) {
 	n := len(raw)
-	if n < 5 || n > 768 {
-		return nil, 0, 0, false
+	if n < 5 || n > maxDelimitedScalarBytes {
+		return nil, 0, false
 	}
 	f := &w.frame.batch.slots[index]
 	m := &w.views.fields[index]
 	isJSONBody := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !w.legacyJSONStrings
 	if f.loc != LocCookie && f.loc != LocQuery && !(f.loc == LocBody && m.container == httpForm) && !isJSONBody {
-		return nil, 0, 0, false
+		return nil, 0, false
 	}
 	c0, cn := raw[0], raw[n-1]
-	leadPctJSON := false
-	if !leadPctJSON && n > 384 {
-		return nil, 0, 0, false
+	if identCharIdxLUT[c0] == 0 || c0 == '-' || identCharIdxLUT[cn] == 0 {
+		return nil, 0, false
 	}
-	leadPctQuote := !leadPctJSON && f.loc == LocCookie && n >= 9 && n <= 192 &&
-		c0 == '%' && raw[1] == '2' && raw[2] == '2' &&
-		raw[n-3] == '%' && raw[n-2] == '2' && cn == '2' &&
-		identCharIdxLUT[raw[3]] != 0 && raw[3] != '-' && identCharIdxLUT[raw[n-4]] != 0
-	leadColon := !leadPctJSON && !leadPctQuote && f.loc == LocCookie && n >= 16 && c0 == ':' && identCharIdxLUT[raw[1]] != 0 && raw[1] != '-'
-	trailColon := !leadPctJSON && !leadPctQuote && f.loc == LocCookie && n >= 16 && cn == ':' && identCharIdxLUT[raw[n-2]] != 0
-	if !leadPctJSON && !leadPctQuote && ((!leadColon && (identCharIdxLUT[c0] == 0 || c0 == '-')) || (!trailColon && identCharIdxLUT[cn] == 0)) {
-		return nil, 0, 0, false
-	}
-	if n >= 8 && !leadPctJSON {
+	if n >= 8 {
 		for _, p := range [4]byte{raw[n>>2], raw[n>>1], raw[(3*n)>>2], raw[n-2]} {
-			if identCharIdxLUT[p] == 0 && p != '.' && p != '%' && p != ':' && p != ',' && p != '/' &&
-				(f.loc != LocCookie || (p != '|' && p != '~' && p != '=' && p != '&')) {
-				return nil, 0, 0, false
+			if identCharIdxLUT[p] == 0 && p != '.' && p != '%' && p != ':' && p != ',' &&
+				(f.loc != LocCookie || (p != '|' && p != '~')) {
+				return nil, 0, false
 			}
 		}
 	}
 	if m.identifier || m.component != httpValueOnly || m.filename || m.fileContent || m.literal || m.dotQuote ||
-		(m.argument != 0 && !((isJSONBody || leadPctJSON) && m.argument == ragel.SyntaxJSON)) ||
+		(m.argument != 0 && !(isJSONBody && m.argument == ragel.SyntaxJSON)) ||
 		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack ||
 		m.markdown || m.plainText || m.terminalCommand || m.invalidEscapes != 0 || n != len(f.value) ||
 		w.context.settings.observe(index) || classicalKeyMayChangeView(f.name) {
-		return nil, 0, 0, false
+		return nil, 0, false
 	}
 	// Exclude ISO timestamps (YYYY-MM-DDTHH:MM:SS) which trigger morphCleanTimestamp.
 	if n >= 19 && raw[4] == '-' && raw[7] == '-' && (raw[10]|0x20) == 't' {
-		return nil, 0, 0, false
+		return nil, 0, false
 	}
-	allowPipe := f.loc == LocCookie
-	allowTilde := f.loc == LocCookie
-	allowKV := f.loc == LocCookie
-	allowSingleSlash := f.loc == LocCookie || isJSONBody
+	cookie := f.loc == LocCookie
+
 	allowPct := !isJSONBody
 	if f.loc != LocCookie {
 		if isNavigationOrURLTarget(f.name) || routingKey([]byte(f.name)) || fetchKey(f.name) || passiveResourceKey(f.name) {
-			return nil, 0, 0, false
+			return nil, 0, false
 		}
 	}
 
 	tables := getHTTPFastScalarTables(w.engine)
-	if leadPctJSON {
-		norm := normDst[:0]
-		pctCount := 0
-		var prevChar byte
-		for i := 0; i < n; i++ {
-			c := raw[i]
-			if c == '%' {
-				if i+2 >= n {
-					return nil, 0, 0, false
-				}
-				h1, h2 := fastHexNibble(raw[i+1]), fastHexNibble(raw[i+2])
-				if h1 < 0 || h2 < 0 {
-					return nil, 0, 0, false
-				}
-				dec := byte(h1<<4 | h2)
-				if dec != '{' && dec != '}' && dec != '"' && dec != ':' && dec != ',' && dec != '[' && dec != ']' {
-					return nil, 0, 0, false
-				}
-				norm = append(norm, dec)
-				pctCount++
-				prevChar = raw[i+2]
-				i += 2
-				continue
-			}
-			if c == '{' || c == '}' || c == ':' || c == ',' || c == '[' || c == ']' {
-				norm = append(norm, c)
-				prevChar = c
-				continue
-			}
-			if (identCharIdxLUT[c] == 0 && c != '.') || (c == '.' && prevChar == '.') || (c == '-' && prevChar == '-') || (prevChar == '0' && (c|0x20) == 'x') {
-				return nil, 0, 0, false
-			}
-			norm = append(norm, asciiLowerLUT[c])
-			prevChar = c
-		}
-		if !isStrictCleanFlatJSONCookie(norm, false) {
-			return nil, 0, 0, false
-		}
-		if bytes.Contains(raw, []byte("eyJ")) || bytes.Contains(raw, []byte("rO0A")) || bytes.Contains(raw, []byte("gASV")) {
-			return nil, 0, 0, false
-		}
-		e := w.engine
-		skipSubs := (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams)
-		if !e.prog.VerifyNoChainTrackEffectsASCIIWithScratch(raw, uint8(ragel.TrackMaskRaw), false, &tables.fastWordReject, skipSubs, &tables.blockedRegsMask, &w.fast) {
-			return nil, 0, 0, false
-		}
-		if !e.prog.VerifyNoChainTrackEffectsASCIIWithScratch(norm, uint8(ragel.TrackMaskDecoded), false, &tables.fastJSONWordReject, skipSubs, &tables.blockedRegsMask, &w.fast) {
-			return nil, 0, 0, false
-		}
-		var decStruct float32
-		if hasFastFlag(&w.fast.RawFlags, e.flags.morphStructJSONRich) {
-			decStruct = 0.95
-		} else if hasFastFlag(&w.fast.RawFlags, e.flags.morphStructJSONBare) {
-			decStruct = 0.65
-		}
-		normAbsent := fastAbsentClassical(&w.fast.RawFlags, e, decStruct > 0)
-		rawMask := computeBytePresenceMask(raw)
-		if gm, ok := inspectGhostBitsMasked(raw, false, true, rawMask, len(raw)); ok || gm != (ghostBitsMatch{}) {
-			return nil, 0, 0, false
-		}
-		if cm, ok := inspectClassicalField(raw, rawMask, true, fastAbsentClassical(&[ragel.FlagWords]uint64{}, e, false)); ok || cm != (classicalInspectMatch{}) {
-			return nil, 0, 0, false
-		}
-		normMask := computeBytePresenceMask(norm)
-		if cm, ok := inspectClassicalField(norm, normMask, true, normAbsent); ok || cm != (classicalInspectMatch{}) {
-			return nil, 0, 0, false
-		}
-		return norm, pctCount, decStruct, true
-	}
 	norm := normDst[:0]
 	pctCount := 0
-	slashCount := 0
-	colonCount := 0
-	commaCount := 0
-	hasDoubleColon := false
-	eqCount := 0
-	ampCount := 0
-	hasDelim := leadColon || trailColon || leadPctQuote
-	anySegReject := leadColon || trailColon || leadPctQuote
-	startIdx := 0
-	endIdx := n
-	if leadPctQuote {
-		norm = append(norm, '"')
-		startIdx = 3
-		endIdx = n - 3
-		pctCount = 2
-	} else {
-		if leadColon {
-			norm = append(norm, ':')
-			startIdx = 1
-		}
-		if trailColon {
-			endIdx = n - 1
-		}
-	}
-	segStart := startIdx
+	hasDelim, colon, comma := false, false, false
+	segStart := 0
 	segLen := 0
 	segAllDigits := true
 	segHasUnderscore := false
@@ -3184,22 +3023,9 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 	var x, y uint8
 	var prevChar byte
 	prevSep := byte(0)
-	if leadColon {
-		prevSep = ':'
-		prevChar = ':'
-	}
-
 	checkSegment := func(seg []byte, sep byte) bool {
-		if segLen == 0 {
-			if sep == ':' && prevSep == ':' && segStart > startIdx+1 {
-				hasDoubleColon = true
-				anySegReject = true
-				return true
-			}
+		if segLen == 0 || sep == ':' && !segAllDigits && !segHasUnderscore {
 			return false
-		}
-		if sep == ':' && !segAllDigits && !segHasUnderscore {
-			anySegReject = true
 		}
 		if (sep == '|' || prevSep == '|') && segLen <= 10 && isShortCommandActionWord(seg) {
 			return false
@@ -3210,11 +3036,8 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 				eqFoldASCII(seg, "xhtml") || eqFoldASCII(seg, "shtml") || eqFoldASCII(seg, "phtml") {
 				return false
 			}
-			if !segAllDigits && segLen < 2 {
+			if !segAllDigits && segLen <= 2 {
 				return false
-			}
-			if !segAllDigits && segLen == 2 {
-				anySegReject = true
 			}
 		}
 		if segAllDigits {
@@ -3235,111 +3058,50 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 		return true
 	}
 
-	for i := startIdx; i < endIdx; i++ {
+	for i := 0; i < n; i++ {
 		c := raw[i]
+		sep := c
+		width := 1
 		if c == '%' {
-			if !allowPct || i+2 >= endIdx {
-				return nil, 0, 0, false
+			if !allowPct || i+2 >= n {
+				return nil, 0, false
 			}
-			h1, h2 := fastHexNibble(raw[i+1]), fastHexNibble(raw[i+2])
-			if h1 < 0 || h2 < 0 {
-				return nil, 0, 0, false
+			hi, lo := fastHexNibble(raw[i+1]), fastHexNibble(raw[i+2])
+			if hi < 0 || lo < 0 {
+				return nil, 0, false
 			}
-			dec := byte(h1<<4 | h2)
-			if dec != '|' && dec != ':' && dec != ',' && dec != '/' && dec != '=' && dec != '&' {
-				return nil, 0, 0, false
+			sep = byte(hi<<4 | lo)
+			if sep != '|' && sep != ':' && sep != ',' {
+				return nil, 0, false
 			}
-			if dec == '|' && !allowPipe {
-				return nil, 0, 0, false
-			}
-			if dec == '=' || dec == '&' {
-				if !allowKV {
-					return nil, 0, 0, false
-				}
-				if dec == '=' {
-					eqCount++
-				} else {
-					ampCount++
-				}
-				anySegReject = true
-			}
-			if dec == ':' {
-				colonCount++
-			} else if dec == ',' {
-				commaCount++
-			}
-			if dec == '/' {
-				if !allowSingleSlash || slashCount >= 1 {
-					return nil, 0, 0, false
-				}
-				slashCount++
-			}
-			if !checkSegment(raw[segStart:i], dec) {
-				return nil, 0, 0, false
-			}
-			norm = append(norm, dec)
+			width = 3
 			pctCount++
-			hasDelim = true
-			prevSep = dec
-			prevChar = raw[i+2]
-			i += 2
-			segStart, segLen = i+1, 0
-			segAllDigits, segHasUnderscore = true, false
-			segClasses, x, y = 0, 0, 0
-			continue
 		}
-		if c == '.' || c == '~' || c == '|' || c == ':' || c == ',' || c == '/' || c == '=' || c == '&' {
-			if c == '~' && !allowTilde {
-				return nil, 0, 0, false
+		switch sep {
+		case '.', '~', '|', ':', ',':
+			if (sep == '~' || sep == '|') && !cookie || !checkSegment(raw[segStart:i], sep) {
+				return nil, 0, false
 			}
-			if c == '|' && !allowPipe {
-				return nil, 0, 0, false
-			}
-			if c == '=' || c == '&' {
-				if !allowKV {
-					return nil, 0, 0, false
-				}
-				if c == '=' {
-					eqCount++
-				} else {
-					ampCount++
-				}
-				anySegReject = true
-			}
-			if c == ':' {
-				colonCount++
-			} else if c == ',' {
-				commaCount++
-			}
-			if c == '/' {
-				if !allowSingleSlash || slashCount >= 1 {
-					return nil, 0, 0, false
-				}
-				slashCount++
-			}
-			if c == '|' || c == ':' || c == ',' || c == '/' || c == '=' || c == '&' {
-				hasDelim = true
-			}
-			if !checkSegment(raw[segStart:i], c) {
-				return nil, 0, 0, false
-			}
-			norm = append(norm, c)
-			prevSep = c
-			prevChar = c
+			colon = colon || sep == ':'
+			comma = comma || sep == ','
+			hasDelim = hasDelim || sep == '|' || sep == ':' || sep == ','
+			norm = append(norm, sep)
+			i += width - 1
+			prevSep, prevChar = sep, raw[i]
 			segStart, segLen = i+1, 0
 			segAllDigits, segHasUnderscore = true, false
 			segClasses, x, y = 0, 0, 0
 			continue
 		}
 		if c == '-' && prevChar == '-' {
-			return nil, 0, 0, false
+			return nil, 0, false
 		}
 		if prevChar == '0' && (c|0x20) == 'x' {
-			return nil, 0, 0, false
+			return nil, 0, false
 		}
 		z := identCharIdxLUT[c]
 		if z == 0 {
-			return nil, 0, 0, false
+			return nil, 0, false
 		}
 		if c == '_' {
 			segHasUnderscore = true
@@ -3354,20 +3116,17 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 				if (p3 == '2' && p2 == '8' && p1 == '5' && c == '2') ||
 					(p3 == '2' && p2 == '1' && p1 == '3' && c == '0') ||
 					(p3 == '0' && p2 == '1' && p1 == '7' && c == '7') {
-					if segLen == 3 {
-						return nil, 0, 0, false
-					}
-					anySegReject = true
+					return nil, 0, false
 				}
 			} else if (p3|0x20) == 'a' && (p2|0x20) == 'c' && (p1|0x20) == 'e' && (c|0x20) == 'd' {
-				return nil, 0, 0, false
+				return nil, 0, false
 			}
 		}
 		if segLen >= 2 {
 			idx := uint16(x)*identStride + uint16(y)
 			bit := uint64(1) << (z & 63)
 			if (tables.baseReject[idx]|tables.dotReject[idx])&bit != 0 {
-				anySegReject = true
+				return nil, 0, false
 			}
 		}
 		norm = append(norm, asciiLowerLUT[c])
@@ -3375,28 +3134,13 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 		segLen++
 		prevChar = c
 	}
-	if !hasDelim || !checkSegment(raw[segStart:endIdx], 0) {
-		return nil, 0, 0, false
-	}
-	if f.loc != LocCookie && colonCount > 0 && commaCount == 0 && !hasDoubleColon {
-		return nil, 0, 0, false
-	}
-	if trailColon {
-		norm = append(norm, ':')
-	} else if leadPctQuote {
-		norm = append(norm, '"')
-	}
-	if len(norm) < 3 {
-		return nil, 0, 0, false
+	if !hasDelim || f.loc != LocCookie && colon && !comma || !checkSegment(raw[segStart:], 0) || len(norm) < 3 {
+		return nil, 0, false
 	}
 	if pctCount == 0 && n >= 12 && findBase64DeserCandidateIdx(raw) >= 0 {
-		return nil, 0, 0, false
+		return nil, 0, false
 	}
-	var structLike float32
-	if anySegReject || slashCount > 0 || eqCount > 0 || ampCount > 0 {
-		return nil, 0, 0, false
-	}
-	return norm, pctCount, structLike, true
+	return norm, pctCount, true
 }
 
 func isSecCHUAHeaderName(name string) bool {

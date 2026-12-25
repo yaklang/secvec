@@ -2,46 +2,10 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
-
 // disableExtendedFastScalar is toggled by differential tests against RegionScanner.
 var disableExtendedFastScalar bool
 
-func buildFastASCIIRejectFlags(e *payloadRulesEngine) [ragel.FlagWords]uint64 {
-	m := e.textReject
-	if id := e.flags.httpExecutable; id != 0 && id>>6 < ragel.FlagWords {
-		m[id>>6] |= uint64(1) << (id & 63)
-	}
-	return m
-}
-
-func fastAbsentClassical(flags *[ragel.FlagWords]uint64, e *payloadRulesEngine, shape bool) (absent classicalPlan) {
-	if !shape {
-		const base = checkEncoded | checkExpression | checkAuthority | checkStructure
-		if hasFastFlag(flags, e.flags.classicalMarkup) {
-			return base
-		}
-		return base | checkMarkupAuth
-	}
-	if !hasFastFlag(flags, e.flags.classicalEncoded) {
-		absent |= checkEncoded
-	}
-	if !hasFastFlag(flags, e.flags.classicalAuthority) {
-		absent |= checkAuthority
-	}
-	if !hasFastFlag(flags, e.flags.classicalExpr) {
-		absent |= checkExpression
-	}
-	if !hasFastFlag(flags, e.flags.classicalObject) {
-		absent |= checkStructure
-	}
-	if !hasFastFlag(flags, e.flags.classicalMarkup) {
-		absent |= checkMarkupAuth
-	}
-	return absent
-}
-
-// verifyCleanFastPublicHTTPURL proves in O(1) that an http:// or https:// URL
+// verifyCleanFastPublicHTTPURL verifies that an http:// or https:// URL
 // whose single authority separator was captured at authEnd leaves
 // uriAuthTrackState (obfSSRFRisk, obfRedirRisk) and uriRedirTrackState
 // (bareOpenRedirScore) identically zero. Any non-standard authority, IP/numeric
@@ -147,10 +111,6 @@ func verifyCleanFastPublicHTTPURL(raw []byte, authEnd int, rawMask *[4]uint64) b
 		return false
 	}
 	return true
-}
-
-func hasFastFlag(flags *[ragel.FlagWords]uint64, id ragel.FlagID) bool {
-	return id>>6 < ragel.FlagWords && (flags[id>>6]&(uint64(1)<<(id&63))) != 0
 }
 
 func fastFirstIdentASCII(data []byte) []byte {
