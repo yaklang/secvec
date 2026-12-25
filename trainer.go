@@ -420,12 +420,12 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		coherentCalibration: cfg.CoherentCalibration,
 		Version:             "2.0",
 		Space:               cfg.Space,
-		InputDim:       D,
-		Classes:        classes,
-		FeatureWeights: fw,
-		OODMinSim:      cfg.OODMinSim,
-		ProtoTemp:      protoTemp,
-		MLPTemp:        1.0,
+		InputDim:            D,
+		Classes:             classes,
+		FeatureWeights:      fw,
+		OODMinSim:           cfg.OODMinSim,
+		ProtoTemp:           protoTemp,
+		MLPTemp:             1.0,
 	}
 
 	// 4. Train Neural Head (v3 Paper-Grade Cross+ResSiLU+SubCenter ArcFace + Oblivious GBDT, or v2 Matryoshka MLP) & calibrate temperature

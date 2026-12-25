@@ -158,6 +158,7 @@ func TestHTTPResultThenBorrowedVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, cfg, w := screenWorker(t)
+	cfg.DisableSparseActive = true
 	raw := []byte("GET /shop?item=coat&size=34 HTTP/1.1\r\nHost: example.test\r\n\r\n")
 	ref, err := d.DetectInto(raw, cfg, nil, w)
 	if err != nil || len(ref.Regions.Fields) == 0 {

@@ -542,7 +542,7 @@ func TestReplaySelectionProbe(t *testing.T) {
 			if p == nil || p.Order != order || p.Min != 1 || p.Max != 1 || p.Expand != 0 || p.Values == nil || p.Score < 0 || p.Score > 1 {
 				t.Fatalf("missing probe %+v", p)
 			}
-			if i == 0 && (len(p.Values) != 1 || !p.Capped || p.Discarded != 2 || row.Incomplete || row.K < 2) {
+			if i == 0 && (len(p.Values) != 1 || !p.Capped || p.Discarded != 2 || row.Incomplete || row.K != 0) {
 				t.Fatalf("incorrect independent budget %+v", p)
 			}
 			if i == 2 && (len(p.Values) != 0 || p.Capped || p.Discarded != 0) {

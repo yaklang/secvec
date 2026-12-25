@@ -200,6 +200,7 @@ func TestHTTPJointObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, cfg, w := screenWorker(t)
+	cfg.DisableSparseActive = true
 	m, err := DecodeHTTPJointRankModel(jointSet(jointMember(0, -2, 0)))
 	if err != nil {
 		t.Fatal(err)

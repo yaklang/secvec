@@ -269,17 +269,20 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.zeroAnchorN = 0
 	w.zeroNameAnchor = -1
 	w.zeroActiveRequest = false
-	w.sparseActive = w.computeSparseActiveEligible(cfg)
-	topSel := cfg.Selection
-	if w.sparseActive && topSel.ExpandAt >= minHTTPValueRank {
-		topSel.MinK = 0
-	}
-	if err := w.top.Reset(topSel); err != nil {
+	w.sparseActive = w.computeSparseActiveEligible(cfg, global)
+	if err := w.top.Reset(cfg.Selection); err != nil {
 		return HTTPRegionReport{}, err
 	}
 	w.selection = cfg.Selection
+	if w.sparseDropsZeroSignalTopK() {
+		topSel := cfg.Selection
+		topSel.MinK = 0
+		if err := w.top.Reset(topSel); err != nil {
+			return HTTPRegionReport{}, err
+		}
+	}
 	if global && w.probe != nil {
-		if err := w.probe.begin(windows); err != nil {
+		if err := w.probe.begin(windows, w.sparseActive); err != nil {
 			return HTTPRegionReport{}, err
 		}
 	}
@@ -365,6 +368,12 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		if w.context.screen && (fd.Method == "GET" && !w.context.retrieve || fd.Method == "POST" || fd.Method == "PUT") {
 			w.context.settings = settingSlots(b)
 		}
+		if w.sparseActive && ((w.context.telemetry.active && w.context.builder == nil) || w.context.securityReport.active) {
+			w.sparseActive = false
+			if err := w.top.Reset(cfg.Selection); err != nil {
+				return HTTPRegionReport{}, err
+			}
+		}
 	}
 	if w.budget.business != nil {
 		w.business.method(fd.Method)
@@ -376,7 +385,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		// names have to qualify for expansion independently.
 		selection := cfg.Selection
 		selection.MinK = min(1, selection.MinK)
-		if w.sparseActive && selection.ExpandAt >= minHTTPValueRank {
+		if w.sparseDropsZeroSignalTopK() {
 			selection.MinK = 0
 		}
 		w.identifiers.reset(selection)
@@ -1203,10 +1212,15 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		w.captureLane(i, len(raw), sc)
 	}
 	if w.sparseActive && repeated == nil && slot < 0 {
-		if shape, fit, ok := w.trySkipPostC99ZeroSignal(i, raw); ok {
-			if probe != nil {
-				probe.rememberZeroSignal(w, len(raw), shape, fit)
+		if meta.copies == 0 {
+			if shape, fit, ok := w.trySkipPostC99ZeroSignal(i, raw); ok {
+				if probe != nil {
+					probe.rememberZeroSignal(w, len(raw), shape, fit)
+				}
+				return
 			}
+		} else if w.trySkipSharedPostC99ZeroSignalRun(i, meta.copies, sc) {
+			meta.copies = 0
 			return
 		}
 	}
@@ -1582,10 +1596,17 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 		}
 	}
 	if w.probe != nil && w.collectGlobal {
+		if w.probe.useDense {
+			if decimal {
+				w.probe.denseGlobal.observeDecimal(v)
+			} else {
+				w.probe.denseGlobal.observeSelected(v, f.loc, risk, httpRegionScore(v, risk), window, nil)
+			}
+		}
 		w.probe.offer(index, score, risk, len(f.value), &w.views.fields[index], v, window)
 	}
 	offerScore := score
-	if w.sparseActive && risk > 0 && offerScore < w.selection.ExpandAt {
+	if w.sparseActive && (risk > 0 || w.views.fields[index].island.label != 0) && offerScore < w.selection.ExpandAt {
 		offerScore = w.selection.ExpandAt
 	}
 	slot, ok := w.top.Offer(index, offerScore)

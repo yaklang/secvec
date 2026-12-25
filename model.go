@@ -839,13 +839,13 @@ func (m *Model) Downgrade(targetDim int) (*Model, error) {
 		boundedSuppression:  m.boundedSuppression,
 		coherentCalibration: m.coherentCalibration,
 		Version:             ver,
-		Space:          m.Space,
-		InputDim:       targetDim,
-		FeatureWeights: append([]float32(nil), m.FeatureWeights[:targetDim]...),
-		OODMinSim:      m.OODMinSim,
-		ProtoTemp:      m.ProtoTemp,
-		MLPTemp:        m.MLPTemp,
-		Classes:        make([]ClassEntry, len(m.Classes)),
+		Space:               m.Space,
+		InputDim:            targetDim,
+		FeatureWeights:      append([]float32(nil), m.FeatureWeights[:targetDim]...),
+		OODMinSim:           m.OODMinSim,
+		ProtoTemp:           m.ProtoTemp,
+		MLPTemp:             m.MLPTemp,
+		Classes:             make([]ClassEntry, len(m.Classes)),
 	}
 	for ci, ce := range m.Classes {
 		protos := make([]Prototype, len(ce.Prototypes))
@@ -994,14 +994,14 @@ func (m *Model) Upgrade(targetDim int) (*Model, error) {
 		logitFusion:         m.logitFusion,
 		boundedSuppression:  m.boundedSuppression,
 		coherentCalibration: m.coherentCalibration,
-		Version:        ver,
-		Space:          m.Space,
-		InputDim:       targetDim,
-		FeatureWeights: fw,
-		OODMinSim:      m.OODMinSim,
-		ProtoTemp:      m.ProtoTemp,
-		MLPTemp:        m.MLPTemp,
-		Classes:        make([]ClassEntry, len(m.Classes)),
+		Version:             ver,
+		Space:               m.Space,
+		InputDim:            targetDim,
+		FeatureWeights:      fw,
+		OODMinSim:           m.OODMinSim,
+		ProtoTemp:           m.ProtoTemp,
+		MLPTemp:             m.MLPTemp,
+		Classes:             make([]ClassEntry, len(m.Classes)),
 	}
 	for ci, ce := range m.Classes {
 		protos := make([]Prototype, len(ce.Prototypes))

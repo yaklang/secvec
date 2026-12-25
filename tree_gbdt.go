@@ -965,7 +965,7 @@ func (base *Model) RefineResidualTrees(samples []Sample, extraTrees int, shrinka
 	cfg := DefaultTrainConfig(m.Space)
 	cfg.InputDim = D
 	cfg.BoundedSuppression = m.boundedSuppression
-	cfg.MonotonicAttackTrees = m.boundedSuppression
+	cfg.MonotonicAttackTrees = true
 	cfg.CoherentCalibration = m.coherentCalibration
 	cfg.TreeCount = extraTrees
 	cfg.TreeDepth = m.TreeV3.Depth

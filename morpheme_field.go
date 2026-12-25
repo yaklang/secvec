@@ -419,7 +419,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			raw = fold.original[span.Start-fold.base : span.End-fold.base]
 		}
 	}
-	transfer := gate.transfer && !m.plainText && wireBase == 0 && !m.unstable && !m.markdown && c.evidence.Kind == 0
+	transfer := gate.transfer && !m.plainText && wireBase == 0 && !m.unstable && !m.markdown
 	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 2 && wireBase == 0
 	message := gate.message && !m.markdown && !m.conflict && m.layers <= 1 && wireBase == 0
 	hasDomain := needExplain && hasIslandDomain(v)

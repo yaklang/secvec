@@ -485,6 +485,7 @@ func TestScreenLatinLettersAndControlOrigins(t *testing.T) {
 
 func TestScreenSQLPartialChain(t *testing.T) {
 	f, cfg, w := screenWorker(t)
+	cfg.DisableSparseActive = true
 	request := func(v string) []byte {
 		return []byte("POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"title\":\"" + v + "\"}")
 	}

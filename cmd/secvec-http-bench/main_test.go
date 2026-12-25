@@ -26,6 +26,7 @@ func TestShadowAccounting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.DisableSparseActive = true
 	data := []row{
 		{Request: []byte("GET / HTTP/1.1\r\nHost: shop.invalid\r\n\r\n"), Label: "benign"},
 		{Request: []byte("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\n"), Label: "benign"},
@@ -115,6 +116,7 @@ func TestCPUProfileIsSeparateFromTiming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.DisableSparseActive = true
 	data := []row{{0, []byte("GET / HTTP/1.1\r\nHost: docs.test\r\n\r\n"), "benign"}}
 	path := filepath.Join(t.TempDir(), "train.pprof")
 	var out bytes.Buffer
@@ -206,6 +208,7 @@ func TestContentCostsAndReviewReasons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.DisableSparseActive = true
 	data := []row{
 		{0, []byte("GET /docs?q=the%20news%20today HTTP/1.1\r\nHost: example.test\r\n\r\n"), "benign"},
 		{1, []byte("POST /text HTTP/1.1\r\nContent-Encoding: unsupported\r\nContent-Length: 4\r\n\r\ndata"), "benign"},
@@ -334,7 +337,7 @@ func TestWorkerReportAndRows(t *testing.T) {
 			Fields int
 			K      int
 		}
-		if dec.Decode(&r) != nil || len(r.Ns) != 2 || r.ID != uint32(i+8) || r.Fields != 1 || r.K != 1 {
+		if dec.Decode(&r) != nil || len(r.Ns) != 2 || r.ID != uint32(i+8) || r.Fields != 1 || r.K != 0 {
 			t.Fatal(r)
 		}
 		for j, n := range r.Ns {

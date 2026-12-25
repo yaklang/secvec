@@ -256,6 +256,7 @@ func TestFieldRankConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, cfg, _ := screenWorker(t)
+	cfg.DisableSparseActive = true
 	raw := []byte("GET /?q=one%20two%20three HTTP/1.1\r\n\r\n")
 	var wg sync.WaitGroup
 	for range 4 {

@@ -75,9 +75,13 @@ func ComputeEscapeEnergy2x(v []float32) float32 {
 			v[DimPrimSQLDML],
 			v[DimPrimTautology],
 			v[DimPrimXSSTagDOM],
+			v[DimPrimXSSEventProto],
 			v[DimPrimCmdShellMeta],
+			v[DimPrimCmdBinOS],
 			v[DimPrimPathTraversal],
 			v[DimPrimNoSQLLDAP],
+			v[DimPrimWebShellCode],
+			v[DimPrimTemplateExpr],
 		)
 		if prim >= 0.35 {
 			e += 1.10 * prim * (0.5 + quoteOrEsc)
@@ -89,54 +93,62 @@ func ComputeEscapeEnergy2x(v []float32) float32 {
 	return e
 }
 
-const boundedSuppressionEscapeFloor = float32(0.38)
+const boundedSuppressionEscapeFloor = float32(0.75)
+
+// hasConfirmedBreakoutForSuppression ensures wrapper-suppressor clamping only activates
+// on genuine multi-primitive or high-certainty breakout injections, never on multi-line
+// BenignCrawlerBot headers (CRLF alone), binary archives (ustar), or SafeURI adtags.
+func hasConfirmedBreakoutForSuppression(src []float32, lim int) bool {
+	if lim < Dim2xHasHTTPCtx {
+		return false
+	}
+	if src[Dim2xSuppressSafeURI] >= 0.35 {
+		return false
+	}
+	if src[Dim2xSubJNDILookup] >= 0.65 || src[Dim2xSubSQLiUnionStack] >= 0.68 || src[Dim2xSubXSSBreakout] >= 0.68 {
+		return true
+	}
+	if max(src[Dim2xSubCMDiUnix], src[Dim2xSubCMDiWinPS]) >= 0.68 && src[DimPrimCmdShellMeta] >= 0.55 {
+		return true
+	}
+	return src[Dim2xMultiPrimConfirm] >= 0.58 &&
+		(src[DimPrimSQLDML] >= 0.45 || src[DimPrimXSSTagDOM] >= 0.45 || src[DimPrimCmdShellMeta] >= 0.45 ||
+			src[DimPrimXXEEntity] >= 0.50 || src[DimPrimDeserMagic] >= 0.55)
+}
 
 // applyBoundedSuppressionSlice applies the Bounded-Suppression Partial Monotonicity
-// envelope in O(1) with zero heap allocations. When E_esc < boundedSuppressionEscapeFloor,
-// it returns false without copying so 99.9% of benign inputs execute in < 8 ns untouched.
+// envelope in O(1) with zero heap allocations. When E_esc < boundedSuppressionEscapeFloor
+// or no confirmed breakout primitive is present, it returns false without copying so
+// 99.9%+ of benign inputs execute in < 8 ns completely untouched.
 func applyBoundedSuppressionSlice(dst, src []float32, evalDim int) bool {
 	lim := minInt(len(src), evalDim)
-	if lim < DimPVec {
+	if lim < Dim2xHasHTTPCtx || !hasConfirmedBreakoutForSuppression(src, lim) {
 		return false
 	}
 	eEsc := ComputeEscapeEnergy2x(src[:lim])
 	if eEsc < boundedSuppressionEscapeFloor {
 		return false
 	}
-	decay := float32(math.Exp(float64(-2.25 * (eEsc - 0.18))))
+	decay := float32(math.Exp(float64(-2.0 * (eEsc - 0.55))))
 	supCap := 0.32 * decay
 	natCap := 0.25 + 0.45*decay
-	lenCap := 0.42 + 0.35*decay
 
 	changed := false
 	nCopy := minInt(len(dst), len(src))
 	copy(dst[:nCopy], src[:nCopy])
 
-	if dst[DimBenignConfigSysSignal] > supCap {
+	for _, sd := range [...]int{Dim2xSuppressProse, Dim2xSuppressArticleHTML, Dim2xSuppressSourceCode, Dim2xSuppressMinifiedJS} {
+		if dst[sd] > supCap {
+			dst[sd] = supCap
+			changed = true
+		}
+	}
+	if src[Dim2xMultiPrimConfirm] >= 0.68 && dst[DimBenignConfigSysSignal] > supCap {
 		dst[DimBenignConfigSysSignal] = supCap
 		changed = true
 	}
-	if lim >= Dim2xHasHTTPCtx {
-		for sd := Dim2xSuppressProse; sd <= Dim2xSuppressCleanStruct; sd++ {
-			if dst[sd] > supCap {
-				dst[sd] = supCap
-				changed = true
-			}
-		}
-		if eEsc >= 0.62 {
-			escConfirm := float32(1.0 - math.Exp(float64(-0.95*eEsc)))
-			if escConfirm > dst[Dim2xMultiPrimConfirm] {
-				dst[Dim2xMultiPrimConfirm] = escConfirm
-				changed = true
-			}
-		}
-	}
 	if dst[DimNaturalTextLike] > natCap {
 		dst[DimNaturalTextLike] = natCap
-		changed = true
-	}
-	if dst[DimPayloadLenLog] > lenCap {
-		dst[DimPayloadLenLog] = lenCap
 		changed = true
 	}
 	return changed
@@ -200,4 +212,34 @@ func reconcileCoherentAttackProb(atkMass float64, isAttack, isOOD bool) float32 
 		p = min(p*0.62, 0.48)
 	}
 	return p
+}
+
+// SetV042ArchitectureFlags configures Bounded-Suppression escape-energy clamping
+// and Coherent Tri-State AttackProb calibration on a loaded or refined Model.
+func (m *Model) SetV042ArchitectureFlags(boundedSuppression, coherentCalibration bool) {
+	if m == nil {
+		return
+	}
+	m.boundedSuppression = boundedSuppression && m.Space == SpacePayload
+	m.coherentCalibration = coherentCalibration
+}
+
+func hasMagicB64OrSerLead(raw []byte) bool {
+	if len(raw) < 4 {
+		return false
+	}
+	c0 := raw[0] | 32
+	if c0 == 'e' && (raw[1]|32) == 'y' && (raw[2]|32) == 'j' {
+		return true
+	}
+	if c0 == 'r' && (raw[1]|32) == 'o' && raw[2] == '0' && (raw[3]|32) == 'a' {
+		return true
+	}
+	if c0 == 'g' && (raw[1]|32) == 'a' && (raw[2]|32) == 's' && (raw[3]|32) == 'v' {
+		return true
+	}
+	if c0 == 'a' && (raw[1]|32) == 'c' && (raw[2]|32) == 'e' && (raw[3]|32) == 'd' {
+		return true
+	}
+	return false
 }

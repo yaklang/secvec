@@ -317,12 +317,7 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 					(mask0&(1<<'\n') != 0 || meta.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\'))) {
 					mask |= candRequestRecord
 				}
-				const qSyntax = 1<<'(' | 1<<')' | 1<<'='
-				if st.HighBytes != 0 ||
-					mask0&(1<<'$'|1<<':') == (1<<'$'|1<<':') ||
-					(st.Backslashes != 0 && mask0&(1<<'*'|1<<'=') != 0) ||
-					mask0&((1<<')')|(1<<'*')|(1<<'=')) == ((1<<')')|(1<<'*')|(1<<'=')) ||
-					mask0&qSyntax == qSyntax {
+				if mask0&(1<<'='|1<<':'|1<<'*') != 0 || st.HighBytes != 0 {
 					mask |= candQuerySyntax
 				}
 				if mayCaptureDestination(f, meta, raw, st) {
@@ -340,8 +335,7 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 		!sc.HasFlag(w.engine.flags.nativeWord) &&
 		!sc.HasFlag(w.engine.flags.nativeBinding))
 	witnessMorphOnly := w.embed.witness.ready && w.embed.witness.morphologyOnly
-	isPlainJSONArg := meta.argument == ragel.SyntaxJSON && witnessMorphOnly && !meta.boundEvent && !meta.eventCandidate
-	fullInspect := !morphClean || (meta.argument != 0 && !isPlainJSONArg) || meta.filename ||
+	fullInspect := !witnessMorphOnly || meta.argument != 0 || meta.filename ||
 		(!zeroEff && (sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) != 0 ||
 			(st.HasDecoded && sc.TrackReg(ragel.TrackDecoded, w.engine.regs.attributeEnd) != 0))) ||
 		classicalKeyMayChangeView(f.name)
@@ -349,7 +343,7 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 		mask |= candFullInspect
 	} else {
 		if st.BytesTotal >= 16 && (f.loc == LocQuery || f.loc == LocBody) &&
-			meta.component == httpValueOnly && !meta.identifier && isDirectiveFieldName(f.name) {
+			meta.component == httpValueOnly && !meta.identifier {
 			mask |= candDirective
 		}
 		if screenOnly && !st.HasFences {

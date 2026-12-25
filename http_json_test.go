@@ -133,6 +133,7 @@ func TestScreenImplicitCharset(t *testing.T) {
 
 func TestScreenJSONStackBound(t *testing.T) {
 	_, cfg, w := screenWorker(t)
+	cfg.DisableSparseActive = true
 	const h = "Content-Type: application/json\r\n"
 	for _, depth := range []int{32, 33, 64, 128, 129, 512, 4} {
 		data := []byte(`{"cart":` + strings.Repeat("[", depth-1) + `"blue"` + strings.Repeat("]", depth-1) + `,"size":2}`)

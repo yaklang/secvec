@@ -43,12 +43,12 @@ type islandDiagSession struct {
 	fields        []islandDiagFieldEntry
 
 	// Corpus accumulators
-	funnel        IslandFunnelStats
-	litCounts     [NumIslandLamps]int64
-	legacyCounts  [NumIslandLamps]int64
-	yieldCounts   [NumIslandLamps]int64
-	impactCounts  [NumIslandLamps]int64
-	lampNs        [NumIslandLamps]int64
+	funnel       IslandFunnelStats
+	litCounts    [NumIslandLamps]int64
+	legacyCounts [NumIslandLamps]int64
+	yieldCounts  [NumIslandLamps]int64
+	impactCounts [NumIslandLamps]int64
+	lampNs       [NumIslandLamps]int64
 }
 
 func (s *islandDiagSession) beginRequest(numSlots int) {
@@ -67,7 +67,7 @@ func (s *islandDiagSession) recordField(index int, entry islandDiagFieldEntry) {
 }
 
 // L0 candidate structural delimiter mask on raw|norm byte sets:
-// '{', '}', '[', ']', '(', ')', '<', '>', '\'', '"', '`', ';', '|', '&', '$',
+// '{', '}', '[', ']', '(', ')', '<', '>', '\”, '"', '`', ';', '|', '&', '$',
 // '=', '/', '\\', ':', '.', ',', '*', '-', '#', '%', '\n', '\r', '\x00'
 const (
 	l0StructMask0 uint64 = (1 << 0) | (1 << '\n') | (1 << '\r') |
@@ -85,10 +85,13 @@ func isL0PhysicallySilent(st *ragel.StreamStats, v *PVec2x, observeSettings, nee
 	}
 	m0 := st.RawByteMask[0] | st.NormByteMask[0]
 	m1 := st.RawByteMask[1] | st.NormByteMask[1]
-	if (m0&l0StructMask0) != 0 || (m1&l0StructMask1) != 0 || ((st.RawByteMask[2]|st.RawByteMask[3]|st.NormByteMask[2]|st.NormByteMask[3]) != 0) {
+	if (m0&l0StructMask0) != 0 || (m1&l0StructMask1) != 0 || ((st.RawByteMask[2] | st.RawByteMask[3] | st.NormByteMask[2] | st.NormByteMask[3]) != 0) {
 		return false
 	}
 	if v != nil && (v[DimPrimSSRFNetScheme] > 0 || (needExplain && hasIslandDomain(v))) {
+		return false
+	}
+	if transferShape(st) {
 		return false
 	}
 	return true

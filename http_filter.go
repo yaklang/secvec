@@ -196,11 +196,18 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 		review.conflict = c.conflict || r.Vector[117] != 0
 	}
 	if w.zeroActiveRequest && !out.Incomplete &&
-		(review == nil || review.requestScore == nil) &&
-		c.evidence.Kind == 0 && (c.flags&^httpProfileFlags) == 0 && c.cues == 0 &&
+		c.evidence.Kind == 0 && c.directive.Kind == 0 && c.navigation.Kind == 0 && c.fieldHint.Kind == 0 &&
+		c.islandAlert.Source == "" && c.relationAlert.Source == "" && !c.islandOverflow &&
+		(c.flags&^httpProfileFlags) == 0 && c.cues == 0 &&
 		!c.conflict && !c.unresolvedConflict && !w.values.blockPass &&
-		r.Vector[117] == 0 {
+		r.Vector[100] == 0 && r.Vector[117] == 0 &&
+		r.Regions.Stats.GraphQLFlags == 0 && r.Regions.Stats.XMLFlags == 0 &&
+		r.Regions.Stats.PaddingBypassHits == 0 && r.Regions.Stats.Smuggling == 0 &&
+		r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 {
 		w.values.requestHit, w.values.requestHigh = false, false
+		if review != nil && review.requestScore != nil {
+			*review.requestScore = sigmoid64(f.request.forest.margin(r.Vector[:]))
+		}
 		if profile != nil {
 			separate := screen && profile.separatePolicy
 			out.PolicyViolation = c.policy()
@@ -373,7 +380,7 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 					cleanCandidateField && slot.verified == 0 && !verifiedSyntax
 				isolatedLink = slot.isolatedLink && r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0
 			}
-			if verifiedSyntax {
+			if verifiedSyntax && (!slot.verifiedTemplate || c.cues == 1) {
 				strongResolved |= slot.verified
 				nCandidateResolved++
 				slotResolved = true
@@ -521,7 +528,7 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 		ok, _, n := check.testField(slot.vector[:], check, slot, nil)
 		out.ScoredValues++
 		out.ValueTrees += n
-		if !ok && screen && out.BaseAlert && !out.Incomplete && !slotResolved && slot.uncorroborated &&
+		if !ok && screen && out.BaseAlert && !out.Incomplete && !slotResolved && slot.uncorroborated && slot.placement == noPlacement &&
 			r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 &&
 			r.Regions.Fields[i].Vector[DimHTTPParamComplete] != 0 &&
 			r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
@@ -588,7 +595,7 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 				out.Resolution = 0
 			}
 		}
-		if screen && out.Review && !out.Incomplete && !c.structuralConflict && !c.readHit &&
+		if screen && out.Review && !out.Incomplete && !c.structuralConflict && !c.unresolvedConflict && !c.readHit &&
 			!w.values.hardAnomaly && c.flags == 0 && out.PolicyViolation == 0 &&
 			r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
 			r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank &&

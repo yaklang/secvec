@@ -86,7 +86,7 @@ func TestFieldRankReplay(t *testing.T) {
 		}
 		return rows
 	}
-	for _, mode := range [][]string{nil, {"-all-fields", "-field-spans"}, {"-shadow", "complete"}, {"-shadow", "partial"}, {"-result"}} {
+	for _, mode := range [][]string{{"-min-k", "2"}, {"-min-k", "2", "-all-fields", "-field-spans"}, {"-min-k", "2", "-shadow", "complete"}, {"-min-k", "2", "-shadow", "partial"}, {"-min-k", "2", "-result"}} {
 		if !reflect.DeepEqual(read(mode, false), read(append(args, mode...), true)) {
 			t.Fatal("ranking changed replay output", mode)
 		}
@@ -101,7 +101,7 @@ func TestJointRankReplay(t *testing.T) {
 		}
 	}
 	data := append(framed(1, 0, "GET /?q=private%20item HTTP/1.1\r\nHost: test.invalid\r\n\r\n"), framed(2, 0, "")...)
-	args := []string{"-result", "-joint-rank", path}
+	args := []string{"-result", "-min-k", "2", "-joint-rank", path}
 	o, err := parse(args, io.Discard)
 	if err != nil {
 		t.Fatal(err)

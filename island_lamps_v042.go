@@ -178,12 +178,12 @@ func (m LampMask) Names() []string {
 type IslandLevel uint8
 
 const (
-	IslandLevelNone       IslandLevel = iota // Ineligible field (e.g. Header/Cookie/Path/Identifier)
-	IslandLevelL0Silent                      // L0 O(1) physical byte-mask silence (0 structural delimiters)
-	IslandLevelL1Filtered                    // L1 1..X logical-byte Micro-DFA filtered (LitMask == 0)
-	IslandLevelL2MicroScan                   // L2 zero-Workspace dedicated micro-scanner certified clean
-	IslandLevelL3Workspace                   // L3 ActiveGrammars on-demand morpheme.Workspace evaluated
-	IslandLevelL4ColdPath                    // L4 rare (<0.05%) cold-path production evaluated
+	IslandLevelNone        IslandLevel = iota // Ineligible field (e.g. Header/Cookie/Path/Identifier)
+	IslandLevelL0Silent                       // L0 O(1) physical byte-mask silence (0 structural delimiters)
+	IslandLevelL1Filtered                     // L1 1..X logical-byte Micro-DFA filtered (LitMask == 0)
+	IslandLevelL2MicroScan                    // L2 zero-Workspace dedicated micro-scanner certified clean
+	IslandLevelL3Workspace                    // L3 ActiveGrammars on-demand morpheme.Workspace evaluated
+	IslandLevelL4ColdPath                     // L4 rare (<0.05%) cold-path production evaluated
 )
 
 func (lv IslandLevel) String() string {
@@ -362,62 +362,62 @@ const (
 	ecSpace
 	ecLine
 	ecCtrl
-	ecWord          // Ordinary identifier / natural CJK & multilingual word
-	ecSQLStrongKw   // SELECT, UNION, WAITFOR, RLIKE, REGEXP, HAVING, DECLARE
-	ecSQLConnKw     // OR, AND, XOR, WHERE, FROM, LIKE, IS, BETWEEN, CASE, WHEN, INTO, DIV, MOD, NOT, NULL
-	ecSQLFuncKw     // SLEEP, PG_SLEEP, BENCHMARK, EXTRACTVALUE, UPDATEXML, IF, CHAR, CHR, CONCAT, SUBSTR, CAST, ...
-	ecGraphQLKw     // query, mutation, subscription, fragment
-	ecProtoKw       // __proto__, prototype, constructor, classLoader, Object, class
-	ecJSSinkKw      // alert, confirm, prompt, eval, Function, setTimeout, setInterval, atob, import, system, exec, ...
-	ecShellHeadKw   // sh, bash, cmd, curl, wget, nc, whoami, uname, cat, id, ping, nslookup, powershell, entity, stylesheet
-	ecNum           // [0-9]+
-	ecSQuote        // '\''
-	ecDQuote        // '"'
-	ecBQuote        // '`'
-	ecLParen        // '('
-	ecRParen        // ')'
-	ecLBrace        // '{'
-	ecRBrace        // '}'
-	ecLBrack        // '['
-	ecRBrack        // ']'
-	ecLt            // '<'
-	ecGt            // '>'
-	ecEq            // '='
-	ecPct           // '%'
-	ecDollar        // '$'
-	ecHash          // '#'
-	ecSemi          // ';'
-	ecPipeAmp       // '|', '&'
-	ecSlash         // '/', '\\'
-	ecDotColon      // '.', ':'
-	numL1EC         = 32
+	ecWord        // Ordinary identifier / natural CJK & multilingual word
+	ecSQLStrongKw // SELECT, UNION, WAITFOR, RLIKE, REGEXP, HAVING, DECLARE
+	ecSQLConnKw   // OR, AND, XOR, WHERE, FROM, LIKE, IS, BETWEEN, CASE, WHEN, INTO, DIV, MOD, NOT, NULL
+	ecSQLFuncKw   // SLEEP, PG_SLEEP, BENCHMARK, EXTRACTVALUE, UPDATEXML, IF, CHAR, CHR, CONCAT, SUBSTR, CAST, ...
+	ecGraphQLKw   // query, mutation, subscription, fragment
+	ecProtoKw     // __proto__, prototype, constructor, classLoader, Object, class
+	ecJSSinkKw    // alert, confirm, prompt, eval, Function, setTimeout, setInterval, atob, import, system, exec, ...
+	ecShellHeadKw // sh, bash, cmd, curl, wget, nc, whoami, uname, cat, id, ping, nslookup, powershell, entity, stylesheet
+	ecNum         // [0-9]+
+	ecSQuote      // '\''
+	ecDQuote      // '"'
+	ecBQuote      // '`'
+	ecLParen      // '('
+	ecRParen      // ')'
+	ecLBrace      // '{'
+	ecRBrace      // '}'
+	ecLBrack      // '['
+	ecRBrack      // ']'
+	ecLt          // '<'
+	ecGt          // '>'
+	ecEq          // '='
+	ecPct         // '%'
+	ecDollar      // '$'
+	ecHash        // '#'
+	ecSemi        // ';'
+	ecPipeAmp     // '|', '&'
+	ecSlash       // '/', '\\'
+	ecDotColon    // '.', ':'
+	numL1EC       = 32
 )
 
 const (
-	sIdle uint8 = iota
-	sLBrace             // '{'
-	sDollar             // '$'
-	sHash               // '#'
-	sPct                // '%'
-	sLt                 // '<'
-	sLtBangOrQ          // '<!' or '<?'
-	sDot1               // '.'
-	sDot2               // '..'
-	sValLHS             // Num | RParen | RBrack (value expression LHS)
-	sValSpace           // ValLHS followed by Space
-	sQuote              // '\'' or '"'
-	sWord               // Ordinary word (NOT followed by space yet)
-	sWordSpace          // Ordinary word followed by Space ('word (...' stays DARK!)
-	sWordDotOrColon     // 'word.' or 'word:'
-	sMemberCallee       // 'word.method' (lights LampJSMemberCall ONLY on adjacent '('!)
-	sSQLFuncCand        // SQL function name ('if', 'sleep', 'char' -> lights LampSQLPredicate ONLY on '('!)
-	sSQLSelectCand      // Strong SQL clause ('select', 'union', 'waitfor' -> lights on operand/star/quote/paren)
-	sProseSQLConn       // Intermediate state: 'Word Space (or|and|from|is|like)' -> stays DARK on plain prose, lights on num/quote/cmp/paren!
-	sJSSinkCand         // JS/Exec sink ('alert', 'eval', 'system' -> lights LampJSMemberCall on '('!)
-	sRelGtPending       // Intermediate state: valid LHS followed by '>' (not '->'/'=>'/tag-close) -> lights ONLY on RHS operand or '='!
-	sSemiOrPipe         // ';' or '|'
-	sSemiQuote          // ';' ... quote
-	sBQuote             // '`'
+	sIdle           uint8 = iota
+	sLBrace               // '{'
+	sDollar               // '$'
+	sHash                 // '#'
+	sPct                  // '%'
+	sLt                   // '<'
+	sLtBangOrQ            // '<!' or '<?'
+	sDot1                 // '.'
+	sDot2                 // '..'
+	sValLHS               // Num | RParen | RBrack (value expression LHS)
+	sValSpace             // ValLHS followed by Space
+	sQuote                // '\'' or '"'
+	sWord                 // Ordinary word (NOT followed by space yet)
+	sWordSpace            // Ordinary word followed by Space ('word (...' stays DARK!)
+	sWordDotOrColon       // 'word.' or 'word:'
+	sMemberCallee         // 'word.method' (lights LampJSMemberCall ONLY on adjacent '('!)
+	sSQLFuncCand          // SQL function name ('if', 'sleep', 'char' -> lights LampSQLPredicate ONLY on '('!)
+	sSQLSelectCand        // Strong SQL clause ('select', 'union', 'waitfor' -> lights on operand/star/quote/paren)
+	sProseSQLConn         // Intermediate state: 'Word Space (or|and|from|is|like)' -> stays DARK on plain prose, lights on num/quote/cmp/paren!
+	sJSSinkCand           // JS/Exec sink ('alert', 'eval', 'system' -> lights LampJSMemberCall on '('!)
+	sRelGtPending         // Intermediate state: valid LHS followed by '>' (not '->'/'=>'/tag-close) -> lights ONLY on RHS operand or '='!
+	sSemiOrPipe           // ';' or '|'
+	sSemiQuote            // ';' ... quote
+	sBQuote               // '`'
 )
 
 var (
