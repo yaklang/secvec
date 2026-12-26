@@ -3896,7 +3896,7 @@ func matchFoundationalClassicalGapsMasked(sample []byte, allowSSRF bool, mask [4
 	}
 
 	// 7. Spring4Shell Java BeanWrapper ClassLoader property binding (`class.module.classLoader...`)
-	if has('c') && has('l') && has('s') && has('.') && len(sample) <= 1024 && hasSpring4ShellBinding(sample) {
+	if has('c') && has('l') && has('s') && has('.') && len(sample) <= 1024 && (literalEvidence{}).classBinding(sample) {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
 			chain: "spring4shell_classloader_binding", isThreat: true,

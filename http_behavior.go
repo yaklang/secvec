@@ -2248,7 +2248,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		if p := serverScriptProofMasked(raw, &st.RawByteMask); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
 		}
-		if p := uploadConfigMasked(raw, &st.RawByteMask); p.family != "" {
+		if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).uploadConfig(raw, &st.RawByteMask); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
 		}
 		if m.container == httpOpaque {
@@ -2262,7 +2262,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 					return HTTPBehaviorTemplateProbe, ragel.TrackRaw
 				}
 			}
-			if p := objectTemplateScalarProofMasked(raw, &st.RawByteMask); p.family != "" {
+			if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).objectTemplate(raw, &st.RawByteMask); p.family != "" {
 				return p.behavior(), ragel.TrackRaw
 			}
 			if !m.markdown && !m.fileContent && len(raw) <= 3*maxProofBytes {
@@ -2406,14 +2406,14 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 					return p.behavior(), ragel.TrackRaw
 				}
 				if st.URLEncBytes == 0 {
-					if p := uploadConfigMasked(raw, &st.RawByteMask); p.family != "" {
+					if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).uploadConfig(raw, &st.RawByteMask); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
 					if p := uploadPartExcerptProofMasked(raw, &st.RawByteMask); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
 				}
-				if p := objectTemplateScalarProofMasked(raw, &st.RawByteMask); p.family != "" {
+				if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).objectTemplate(raw, &st.RawByteMask); p.family != "" {
 					return p.behavior(), ragel.TrackRaw
 				}
 			}
@@ -2457,7 +2457,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 						}
 					}
 				} else if st.NullBytes == 0 {
-					if p := uploadConfigMasked(raw, &st.RawByteMask); p.family != "" {
+					if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).uploadConfig(raw, &st.RawByteMask); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
 					if p := uploadPartExcerptProofMasked(raw, &st.RawByteMask); p.family != "" {

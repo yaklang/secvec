@@ -1049,6 +1049,10 @@ func uploadConfigProof(raw []byte) scalarProof {
 }
 
 func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
+	return literalEvidence{}.uploadConfig(raw, m)
+}
+
+func (facts literalEvidence) uploadConfig(raw []byte, m *[4]uint64) scalarProof {
 	if len(raw) < 12 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
@@ -1123,11 +1127,7 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 
 	// 2. PHP .user.ini / .htaccess runtime directives (preserving morpheme_mapping_test fixtures)
 	if (maskHas(m, '=') || maskLetter(m, 'p') && maskLetter(m, 'h') && m[0]&(1<<' '|1<<'\t') != 0) &&
-		(uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
-			uploadAppend.possible(m) && hasToken(raw, uploadAppend.text) ||
-			uploadURLInclude.possible(m) && hasToken(raw, uploadURLInclude.text) ||
-			uploadOpenBasedir.possible(m) && hasToken(raw, uploadOpenBasedir.text) ||
-			uploadInclude.possible(m) && hasToken(raw, uploadInclude.text)) &&
+		facts.contains(raw, 1<<factConfig) &&
 		!vetoed() &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
@@ -1191,7 +1191,7 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 
 	// 5. Nginx fastcgi_pass on image location
 	if uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
-		hasToken(raw, uploadFastCGI.text) && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
+		facts.contains(raw, 1<<factFastCGI|1<<factLocation|1<<factImage) {
 		if !vetoed() {
 			return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
 		}

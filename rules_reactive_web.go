@@ -533,9 +533,13 @@ func NoSQLScalarReactive(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, t
 // ObjectTemplateScalarReactive evaluates objectTemplateScalarProofMasked(b, m)
 // gated by the precompiled single-pass reactive morpheme summary when available.
 func ObjectTemplateScalarReactive(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, tr ragel.TrackKind, spec *reactiveWebDataSpec) scalarProof {
+	return literalEvidence{}.objectTemplateReactive(b, m, morph, tr, spec)
+}
+
+func (facts literalEvidence) objectTemplateReactive(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, tr ragel.TrackKind, spec *reactiveWebDataSpec) scalarProof {
 	m = validPresenceMask(b, m)
 	if canSkipObjectTemplateScalar(b, m, morph, tr, spec) {
 		return scalarProof{}
 	}
-	return objectTemplateScalarProofMasked(b, m)
+	return facts.objectTemplate(b, m)
 }

@@ -67,6 +67,10 @@ func objectTemplateScalarProof(b []byte) scalarProof {
 }
 
 func objectTemplateScalarProofMasked(b []byte, m *[4]uint64) scalarProof {
+	return literalEvidence{}.objectTemplate(b, m)
+}
+
+func (facts literalEvidence) objectTemplate(b []byte, m *[4]uint64) scalarProof {
 	b = trimScalar(b)
 	if len(b) < 6 || len(b) > maxProofBytes {
 		return scalarProof{}
@@ -86,7 +90,7 @@ func objectTemplateScalarProofMasked(b []byte, m *[4]uint64) scalarProof {
 			return scalarProof{ClassXXE, chain}
 		}
 	}
-	if chain := objectTemplateDeserProofMasked(b, m); chain != "" && !isModSecOrRuleExcerptMasked(b, m) {
+	if chain := facts.objectDeser(b, m); chain != "" && !isModSecOrRuleExcerptMasked(b, m) {
 		return scalarProof{ClassDeserialization, chain}
 	}
 	if c0 == 'c' && b[len(b)-1] == ')' {
@@ -1207,6 +1211,10 @@ func objectTemplateDeserProof(b []byte) string {
 }
 
 func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
+	return literalEvidence{}.objectDeser(b, m)
+}
+
+func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 	c0 := b[0] | 32
 	var hits uint64
 	if deserLitPreGate(b, m) {
@@ -1219,7 +1227,7 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 	}
 
 	// 3a. Spring4Shell Java BeanWrapper ClassLoader property-binding path
-	if len(b) >= 24 && spring4ShellMaskPossible(m) && hasSpring4ShellBinding(b) {
+	if len(b) >= 24 && spring4ShellMaskPossible(m) && facts.classBinding(b) {
 		return "spring4shell_classloader_binding"
 	}
 
@@ -1252,7 +1260,7 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 		(c0 == 'y' && len(b) >= 24 && (b[1]|32) == 'w') ||
 		(len(b) >= 28 && hessianMaskPossible(m)) ||
 		hits&(1<<deserBitNestedJSON) != 0 {
-		if chain := verifyEscapedPickleOrNestedDeserMasked(b, m); chain != "" {
+		if chain := facts.escapedRecord(b, m); chain != "" {
 			return chain
 		}
 	}
@@ -1263,8 +1271,7 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 			return chain
 		}
 	}
-	if len(b) >= 24 && rmiDGCMaskPossible(m) && otHas(b, "unicastref") &&
-		(otHas(b, "dgcimpl_stub") || otHas(b, "remoteobjectinvocationhandler")) {
+	if len(b) >= 24 && rmiDGCMaskPossible(m) && facts.contains(b, 1<<factRMI|1<<factRMISink) {
 		return "java_rmi_dgc_deserialization"
 	}
 	if len(b) >= 15 && marshalBareMaskPossible(m) && hasDotMarshalLoadFast(b) &&
@@ -1551,6 +1558,10 @@ func verifyEscapedPickleOrNestedDeser(b []byte) string {
 }
 
 func verifyEscapedPickleOrNestedDeserMasked(b []byte, m *[4]uint64) string {
+	return literalEvidence{}.escapedRecord(b, m)
+}
+
+func (facts literalEvidence) escapedRecord(b []byte, m *[4]uint64) string {
 	var low1 uint64 = ^uint64(0)
 	if m != nil {
 		low1 = m[1] | ((m[1] & 0x07fffffe) << 32)
@@ -1590,7 +1601,7 @@ func verifyEscapedPickleOrNestedDeserMasked(b []byte, m *[4]uint64) string {
 		return "python_pickle_frame_descriptor"
 	}
 	// 3. Caucho Hessian 1.0 stream header (`caucho Hessian 1.0` + `PriorityQueue`/`HashMap`)
-	if hessianMaskPossible(m) && otHas(b, "hessian 1.0") && (otHas(b, "java.util.priorityqueue") || otHas(b, "java.util.hashmap")) {
+	if hessianMaskPossible(m) && facts.contains(b, 1<<factHessian|1<<factMap) {
 		return "java_hessian_1_gadget"
 	}
 	// 4. Nested JSON string or leading token wrapping Base64 Pickle (`gASV...`) or PHP `stdClass` carrying shell `cmd`
@@ -1629,11 +1640,11 @@ func verifyEscapedPickleOrNestedDeserMasked(b []byte, m *[4]uint64) string {
 	return ""
 }
 
-func hasSpring4ShellBinding(b []byte) bool {
-	if !otHas(b, "classloader") {
+func (facts literalEvidence) classBinding(b []byte) bool {
+	if !facts.contains(b, 1<<factClassLoader) {
 		return false
 	}
-	if otHas(b, "class.module.classloader.") || otHas(b, "class.module.classloader[") || otHas(b, "class.module.classloader%") {
+	if facts.contains(b, 1<<factClassBinding) {
 		return true
 	}
 	if otHas(b, "\\u002e") || otHas(b, "%2e") || otHas(b, "%25") {

@@ -426,7 +426,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 		(st.NormByteMask[0]&0xffffffff) == 0 &&
 		!hasRawOnlyPercentProofCue(raw, &st.RawByteMask, &st.NormByteMask)
 	if !skipRedundantRawProve && scalarCue(raw, &st.RawByteMask) {
-		if p := proveScalarCoreLazy(raw, &st.RawByteMask, rawLoader, false); p.family != "" {
+		if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).proveScalar(raw, &st.RawByteMask, rawLoader, false); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
@@ -467,7 +467,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 					return &sc.Morpheme, &sc.Morpheme.NormHits, proto
 				}
 			}
-			if p := proveScalarCoreLazy(b, &st.NormByteMask, normLoader, false); p.family != "" {
+			if p := trackLiterals(sc, ragel.TrackDecoded, len(b)).proveScalar(b, &st.NormByteMask, normLoader, false); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 			proved = b
@@ -938,10 +938,10 @@ func proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits 
 			return morph, hits, proto
 		}
 	}
-	return proveScalarCoreLazy(b, m, loader, caseFoldProved)
+	return literalEvidence{}.proveScalar(b, m, loader, caseFoldProved)
 }
 
-func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool) scalarProof {
+func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool) scalarProof {
 	var morph *ragel.MorphemeSummary
 	var hits *[4]uint64
 	var proto *reactiveProtocolIOSpec
@@ -1104,9 +1104,9 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 			const cdispLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64)) |
 				(uint64(1) << ('t' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('i' - 64)) |
 				(uint64(1) << ('s' - 64)) | (uint64(1) << ('p' - 64))
-			canFname := (low1&fnameLetters) == fnameLetters && (m[0]&((1<<'=')|(1<<'*')|(1<<':')) != 0) && hasToken(b, "file")
-			canCDisp := (low1&cdispLetters) == cdispLetters && (m[0]&((1<<':')|(1<<'-')) == ((1 << ':') | (1 << '-'))) && hasToken(b, "disp")
-			if canFname || canCDisp || (uploadH2Method.possible(m) && uploadH2Path.possible(m) && hasToken(b, ":path")) {
+			canFname := (low1&fnameLetters) == fnameLetters && (m[0]&((1<<'=')|(1<<'*')|(1<<':')) != 0) && facts.contains(b, 1<<factFile)
+			canCDisp := (low1&cdispLetters) == cdispLetters && (m[0]&((1<<':')|(1<<'-')) == ((1 << ':') | (1 << '-'))) && facts.contains(b, 1<<factDisposition)
+			if canFname || canCDisp || (uploadH2Method.possible(m) && uploadH2Path.possible(m) && facts.contains(b, 1<<factPath)) {
 				famMask |= pfUploadPart
 			}
 		}
@@ -1224,7 +1224,7 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 			loadCleanMorph()
 			if !noSwallowed || m[0]&(1<<1|1<<3|1<<5) != 0 || (n >= 263 && b[257] == 'u') ||
 				morphHitsAny(hits, &proto.uploadCfgMask) || morphHitsAny(hits, &proto.uploadExtMask) {
-				if p := uploadConfigMasked(b, m); p.family != "" {
+				if p := facts.uploadConfig(b, m); p.family != "" {
 					return p
 				}
 			}
@@ -1321,7 +1321,7 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 				morphTrack, webSpec = morphTrackOf(false)
 			}
 			if !noSwallowed || canObjectTemplateCorePreMask(b, m) || morphHitsRule(hits, proto.objDeserRule) {
-				if p := ObjectTemplateScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
+				if p := facts.objectTemplateReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
 					return p
 				}
 			}

@@ -10,6 +10,10 @@ import (
 
 func TestLiteralFactsAcrossFieldViews(t *testing.T) {
 	e := getRulesEngine()
+	all, err := ragel.CompileLiteralMask(fieldLiterals)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
 		s, err := p.NewScratch()
 		if err != nil {
@@ -34,7 +38,7 @@ func TestLiteralFactsAcrossFieldViews(t *testing.T) {
 					continue
 				}
 				f, ok := s.LiteralFacts(ragel.TrackKind(i))
-				expect, _ := independentFieldLiterals.Matches(b)
+				expect, _ := all.Matches(b)
 				if !ok || f != expect {
 					t.Fatalf("case %d track %d facts=%x ready=%t expected=%x", n, i, f, ok, expect)
 				}
