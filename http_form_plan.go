@@ -193,7 +193,11 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 // be no more distinct bindings than admitted slots. Keep query and form
 // spelling separate from normalized or joined argument views.
 func findCrossLocationQueryFormConflict(pb *httpParamBatch) int {
-	queries := ragel.StartFieldBindings(len(pb.slots))
+	if pb.formBindings == nil {
+		pb.formBindings = new(ragel.FieldBindings)
+	}
+	queries := pb.formBindings
+	queries.Reset(len(pb.slots))
 	defer queries.Reset(0)
 	at, status := queries.FirstDifference(len(pb.slots), func(i int) (string, string, ragel.BindingRole) {
 		field := &pb.slots[i]

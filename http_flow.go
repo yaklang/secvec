@@ -21,6 +21,7 @@ type httpParamRef struct {
 type httpParamBatch struct {
 	cookieProjections uint8
 	multipartReader   *ragel.MultipartReader
+	formBindings      *ragel.FieldBindings
 	identifiers       []httpIdentifier
 	jsonTypes         []int
 	// An optional region consumer takes the framed spans before legacy

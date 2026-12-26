@@ -28,3 +28,24 @@ func TestCommittedQueryFormConflict(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryFormWorkspaceReuse(t *testing.T) {
+	var pb httpParamBatch
+	for i := 0; i < 24; i++ {
+		pb.slots = append(pb.slots, httpParamRef{LocQuery, string(rune('a' + i)), "value"})
+	}
+	pb.slots = append(pb.slots, httpParamRef{LocBody, "x", "other"})
+	want := len(pb.slots)
+	n := testing.AllocsPerRun(100, func() {
+		if findCrossLocationQueryFormConflict(&pb) != want {
+			t.Fatal("lost differing value")
+		}
+	})
+	if n != 0 {
+		t.Fatal(n)
+	}
+	pb.slots = pb.slots[want-1:]
+	if findCrossLocationQueryFormConflict(&pb) != 0 {
+		t.Fatal("retained earlier query")
+	}
+}
