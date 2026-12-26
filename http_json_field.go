@@ -35,7 +35,10 @@ type jsonFieldReducer struct {
 
 func jsonFieldProjection(raw, b []byte, scalars, controls, layout bool) jsonFieldReducer {
 	from := cap(raw) - cap(b)
-	return jsonFieldReducer{to: from + len(b), from: from, scalars: scalars, controls: controls, layout: layout}
+	return jsonFieldReducer{
+		to: from + len(b), from: from, scalars: scalars, controls: controls, layout: layout,
+		members: ragel.JSONMemberView{MarkedTextOnly: true},
+	}
 }
 
 func (r *jsonFieldReducer) finish(close ragel.JSONCloseMismatch) jsonFieldObservation {

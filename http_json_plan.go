@@ -167,9 +167,17 @@ type jsonWireCursor struct {
 }
 
 func (p jsonWirePlan) Read(raw []byte, parent uint64) jsonWireCursor {
+	var c jsonWireCursor
+	p.ReadInto(raw, parent, &c)
+	return c
+}
+
+// Initialize the inline stack at its final address. Reusing the cursor
+// must also detach the previous document's optional field projection.
+func (p jsonWirePlan) ReadInto(raw []byte, parent uint64, c *jsonWireCursor) {
+	c.field = jsonFieldReducer{}
 	// Only bounded objects consume the spelling marks. Select the
 	// immutable plan before the first event, including for padded input.
-	var c jsonWireCursor
 	if p.field != nil && len(raw) >= 7 && (len(raw) <= 512 || trimWSLUT[raw[0]] || trimWSLUT[raw[len(raw)-1]]) {
 		b := trimScalar(raw)
 		if len(b) >= 7 && len(b) <= 512 && b[0] == '{' {
@@ -177,8 +185,7 @@ func (p jsonWirePlan) Read(raw []byte, parent uint64) jsonWireCursor {
 			c.field = jsonFieldProjection(raw, b, true, true, true)
 		}
 	}
-	c.JSONCursor = p.plan.Read(raw, parent)
-	return c
+	p.plan.ReadInto(raw, parent, &c.JSONCursor)
 }
 
 func (c *jsonWireCursor) Next(e *ragel.JSONEvent) bool {

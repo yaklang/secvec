@@ -2500,7 +2500,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	}
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
-	var projectedKey jsonKeyProjection
 	var members memberReader
 	var scalarNames scalarMemberNames
 	var bindings jsonMemberBindings
@@ -2521,7 +2520,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	// type is checked by the consumer of the input role.
 	chat := jsonMessages{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict}
 
-	cursor := jsonBodyPlan(pb.regions, records).Read(b, outer.parent)
+	var cursor jsonWireCursor
+	jsonBodyPlan(pb.regions, records).ReadInto(b, outer.parent, &cursor)
 	cursor.ProbeContainers = strict
 	extensions := records & (jsonSingleQuotes | jsonBareKeys)
 	records &^= extensions
@@ -2739,7 +2739,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			}
 			strBytes := b[start:f.End]
 			i = event.End
-			projectedKey.projected = false
 			if !quotedToken {
 				grammar = jsonGrammar{bad: grammar.bad}
 				if c == '\'' {
@@ -2756,7 +2755,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				if !prefix {
 					grammar.quotedRecord, grammar.linkedTypes, grammar.letterEscapes = false, 0, 0
 				}
-				grammar.projectString(f, f.Start == start, pb.regions.jsonBoundariesOnly, cursor.Decoded())
+				var scalar []byte
+				if f.Escaped && bindScalars && event.Kind == ragel.JSONStringValue && event.Scope >= 0 && !event.Array {
+					scalar = cursor.Decoded()
+				}
+				grammar.projectString(f, f.Start == start, pb.regions.jsonBoundariesOnly, scalar)
 			}
 			prefix = false
 			if report {
@@ -2770,7 +2773,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 			}
 			if event.Kind == ragel.JSONKey {
-				view := cursor.KeyView()
+				var view ragel.JSONKeyView
+				var decoded []byte
+				if f.Escaped {
+					decoded = cursor.Decoded()
+				}
+				if f.Escaped || pb.regions == nil {
+					view = cursor.KeyView()
+				}
 				// Preserve the raw display and binding of an opaque quoted
 				// record used as a name. Other escapes still require the
 				// canonical key. Neither spelling changes the raw route.
@@ -2778,9 +2788,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					grammar.keyEscape = false
 					view.Changed = false
 				}
-				projectedKey.facts = f
-				projectedKey.spelling = cursor.Spelling()
-				projectedKey.projected = view.Active && f.Closed && f.Start == start && f.Status&ragel.Invalid == 0 && (!f.Escaped || f.Status&ragel.Overflow == 0)
 				if strict {
 					keys++
 					plainKeys = plainKeys && !grammar.keyEscape && quotedToken
@@ -2792,7 +2799,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						schemaOrDiffCue = true
 					}
 					if bindMembers && !grammar.bad && !incomplete && depth > 0 && quotedToken && i >= len(strBytes)+2 {
-						members.projectedName(depth, strBytes, cursor.Decoded(), start, f.Escaped)
+						members.projectedName(depth, strBytes, decoded, start, f.Escaped)
 						descriptor.name(depth, strBytes)
 						scalarNames.key(strBytes, grammar.keyEscape, len(pb.slots))
 					}
@@ -2828,15 +2835,17 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				if f.Escaped && view.Changed {
 					// Retain only the key that needs a lifetime beyond this event.
 					// An invalid or clipped projection never establishes identity.
-					decoded := cursor.Decoded()
 					unescKey = pb.allocScratch(len(decoded))
 					copy(unescKey, decoded)
-					if projectedKey.projected {
+					if view.Active && f.Closed && f.Start == start && f.Status&(ragel.Invalid|ragel.Overflow) == 0 {
 						canonicalKey = unescKey
+						// Only transformed keys can consume the alternate spelling.
+						spelling := cursor.Spelling()
 						if bindScalars {
-							bindings.projectedKey(&projectedKey)
+							p := jsonKeyProjection{projected: true, facts: f, spelling: spelling}
+							bindings.projectedKey(&p)
 						}
-						alias = projectedKey.spelling.Exact
+						alias = spelling.Exact
 					}
 					if alias != "" {
 						pb.stats.GhostBits |= HTTPGhostBitsBCELDeser

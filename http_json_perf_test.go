@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"bytes"
 	"math"
 	"strings"
 	"testing"
@@ -69,7 +70,8 @@ func BenchmarkJSONRequest(b *testing.B) {
 				var e ragel.JSONEvent
 				b.ReportAllocs()
 				for i := 0; i < b.N; i++ {
-					cur := spec.Read(raw, 0)
+					var cur jsonWireCursor
+					spec.ReadInto(raw, 0, &cur)
 					cur.ProbeContainers = true
 					for cur.Next(&e) {
 					}
@@ -97,5 +99,69 @@ func BenchmarkJSONRequest(b *testing.B) {
 				}
 			})
 		})
+	}
+}
+
+// The optional reducer belongs to one document, even when a previous
+// cursor was abandoned at a prefix. Compare with a fresh grammar and
+// an unfiltered member view, including raw bounds and closing facts.
+func TestJSONWireReadIntoIsolation(t *testing.T) {
+	var cur jsonWireCursor
+	mode := httpRegionBudget{screen: true, jsonRoot: true}
+	plan := jsonBodyPlan(&mode, jsonSingle)
+	plan.ReadInto([]byte(`{"label":"[blue]"}`), 3, &cur)
+	cur.ProbeContainers = true
+	var e ragel.JSONEvent
+	for cur.Next(&e) && e.Kind != ragel.JSONPrefix {
+	}
+	if e.Kind != ragel.JSONPrefix {
+		t.Fatal("expected pending prefix")
+	}
+	for _, tc := range []struct {
+		raw     string
+		bounded bool
+	}{
+		{`["blue","green"]`, false},
+		{` {"lab\u0065l":"line\u2028end","rate":2.5e-2} `, true},
+		{`{"item":["blue"}`, true},
+		{`{"title":"` + strings.Repeat("x", 520) + `"}`, false},
+		{strings.Repeat(" ", 520) + `{"label":"blue"}`, true},
+		{`{"label":"unfinished`, true},
+		{`{}`, false},
+		{`{"名称":"茶","n":3,"ok":true}`, true},
+	} {
+		raw := []byte(tc.raw)
+		plan.ReadInto(raw, 17, &cur)
+		if cur.ProbeContainers || cur.ProbeNext || (cur.field.to > cur.field.from) != tc.bounded {
+			t.Fatalf("residual state for %q", raw)
+		}
+		p := plan.plan
+		var ref jsonFieldReducer
+		if tc.bounded {
+			p = plan.field
+			ref = jsonFieldProjection(raw, trimScalar(raw), true, true, true)
+			ref.members.MarkedTextOnly = false
+		}
+		want := p.Read(raw, 17)
+		var v ragel.JSONEvent
+		for want.Next(&v) {
+			if !cur.Next(&e) || e != v {
+				t.Fatalf("%q got %+v want %+v", raw, e, v)
+			}
+			if tc.bounded {
+				ref.observe(&want, v)
+			}
+			if e.Kind == ragel.JSONKey || e.Kind == ragel.JSONStringValue {
+				if cur.Text() != want.Text() || cur.TextMarks() != want.TextMarks() ||
+					cur.KeyView() != want.KeyView() || cur.Spelling() != want.Spelling() ||
+					!bytes.Equal(cur.Decoded(), want.Decoded()) {
+					t.Fatalf("%q different spelling at %+v", raw, e)
+				}
+			}
+		}
+		if cur.Next(&e) || cur.Summary() != want.Summary() ||
+			cur.CloseMismatch() != ref.finish(want.CloseMismatch()) {
+			t.Fatalf("different final projection for %q", raw)
+		}
 	}
 }
