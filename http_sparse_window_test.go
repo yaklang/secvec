@@ -27,7 +27,7 @@ func TestSparseFoldedWindowMatchesSeparateFacts(t *testing.T) {
 	}
 }
 
-func TestNeutralWindowOnlyFillsUnrankedSparseContext(t *testing.T) {
+func TestNeutralWindowOnlyFillsUnrankedCookieContext(t *testing.T) {
 	const value = "ExampleBrowser/8.0 (Desktop; Device X) Client/2.1"
 	win := httpScalarSyntaxWindow([]byte(value), true)
 	want := windowFeatures(win)
@@ -49,6 +49,7 @@ func TestNeutralWindowOnlyFillsUnrankedSparseContext(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &HTTPRegionWorkspace{sparseActive: tc.sparse, collectWindows: tc.windows, zeroSignalValues: tc.skipped}
+			w.activeCookieValues = 1
 			w.totals.first = tc.rank
 			w.observeNeutralWindow(win)
 			w.observeNeutralWindow(httpScalarSyntaxWindow([]byte("abc"), false))
@@ -68,5 +69,25 @@ func TestNeutralWindowOnlyFillsUnrankedSparseContext(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNeutralHeaderCannotChangeActivePayload(t *testing.T) {
+	win := httpScalarSyntaxWindow([]byte("Example (Device/1.0)"), true)
+	for _, tc := range []struct{ active, cookies int }{{0, 0}, {1, 0}, {2, 1}, {3, 2}} {
+		w := &HTTPRegionWorkspace{sparseActive: true, collectWindows: true, zeroSignalValues: 2, activeCookieValues: tc.cookies}
+		w.observeNeutralWindow(win)
+		var g HTTPGlobalVector
+		g[44] = .25
+		g.finish(w, tc.active+2, 1)
+		for i, v := range g[40:48] {
+			want := float32(0)
+			if i == 4 {
+				want = .25
+			}
+			if v != want {
+				t.Fatalf("active=%d cookies=%d feature=%d got %g want %g", tc.active, tc.cookies, 40+i, v, want)
+			}
+		}
 	}
 }

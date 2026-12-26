@@ -1254,7 +1254,7 @@ func (w *HTTPRegionWorkspace) skipZeroSignalValueStats(index, rawLen int, loc Pa
 	}
 	w.totals.observeShape(&w.views, index, loc, name, shape, fit, 0)
 	if w.collectGlobal {
-		if w.collectWindows && st != nil {
+		if w.collectWindows && loc == LocHeader && st != nil {
 			w.observeNeutralWindow(st.SyntaxWindow)
 		}
 		if shape > 0 && shape <= 6 {

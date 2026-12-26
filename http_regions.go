@@ -157,6 +157,7 @@ type HTTPRegionWorkspace struct {
 	zeroSigPeaks                  [10]float32
 	zeroSigSums                   [8]float32
 	zeroSigWindow                 [8]float32
+	activeCookieValues            int
 	zeroAnchors                   [2]zeroSignalAnchor
 	zeroAnchorN                   int
 	zeroNameAnchor                int
@@ -269,6 +270,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.zeroSigPeaks = [10]float32{}
 	w.zeroSigSums = [8]float32{}
 	w.zeroSigWindow = [8]float32{}
+	w.activeCookieValues = 0
 	w.zeroAnchorN = 0
 	w.zeroNameAnchor = -1
 	w.zeroActiveRequest = false
@@ -1583,6 +1585,9 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 		}
 		score = httpRegionScore(v, risk)
 		if w.collectGlobal {
+			if f.loc == LocCookie {
+				w.activeCookieValues++
+			}
 			if decimal {
 				w.global.observeDecimal(v)
 			} else {
