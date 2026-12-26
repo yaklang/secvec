@@ -2,7 +2,12 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"regexp"
+	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 const (
 	mediaToken = `[a-zA-Z0-9]+(?:[.+-][a-zA-Z0-9]+)*`
@@ -283,4 +288,55 @@ func (words *httpWordFacts) cookieLabel(raw []byte, rm *[4]uint64, w *HTTPRegion
 		return facts.Status == 0 && facts.Written == 36 && isStrictCleanUUIDOrHex(body[:36])
 	}
 	return false
+}
+
+// Project the three overlapping identifier layouts and the shared
+// prototype dictionary together. The landmark check is role conditional.
+const (
+	labelIdentifier uint64 = 1 << iota
+	simpleIdentifier
+	plainIdentifier
+	prototypeIdentifier
+)
+
+var identifierForms = func() *ragel.ASCIIClassifier {
+	words := make([]string, len(prototypeLiterals))
+	for i, p := range prototypeLiterals {
+		words[i] = regexp.QuoteMeta(p.Text)
+	}
+	return compileWireForms(
+		`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`,
+		`[A-Za-z0-9_-]+`,
+		`[A-Za-z0-9-]+`,
+		`[A-Za-z0-9_.-]*(?i:`+strings.Join(words, "|")+`)[A-Za-z0-9_.-]*`,
+	)
+}()
+
+func isFastZeroSignalIdentifier(loc ParamLocation, raw []byte) bool {
+	n := len(raw)
+	if n == 0 || n > 64 || loc == LocPath && n >= 8 {
+		return false
+	}
+	roles := identifierForms.Classify(raw)
+	if roles&labelIdentifier == 0 || loc == LocPath && roles&simpleIdentifier == 0 {
+		return false
+	}
+	return roles&prototypeIdentifier == 0 || (roles&plainIdentifier != 0 && raw[0]|32 != 'c' && raw[0]|32 != 'p')
+}
+
+// An address is eligible only for a complete mailbox and a permitted
+// terminal label. The second output suppresses all excluded suffixes
+// in the same traversal, even on names with multiple labels.
+var addressForms = compileWireForms(
+	`[A-Za-z0-9_](?:[a-zA-Z0-9+._-]*[a-zA-Z0-9_+-])?@[a-zA-Z0-9][a-zA-Z0-9-]*(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,12}`,
+	`[a-zA-Z0-9+._@-]*\.(?:`+execExtensions+`|(?i:local|localhost|internal))`,
+)
+
+func isStrictCleanEmailAddr(view []byte, vm *[4]uint64) bool {
+	const emailAllowed0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '-') | (1 << '.')
+	const emailAllowed1 = (uint64(1) << ('@' - 64)) | (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
+	if (vm[0]&^emailAllowed0) != 0 || (vm[1]&^emailAllowed1) != 0 || (vm[2]|vm[3]) != 0 {
+		return false
+	}
+	return addressForms.Classify(view) == 1
 }

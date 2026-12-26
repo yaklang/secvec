@@ -1,99 +1,44 @@
 package secvec
 
-func isExecExt(ext []byte) bool {
-	switch len(ext) {
-	case 2:
-		return eqFoldASCII(ext, "pl") || eqFoldASCII(ext, "sh")
-	case 3:
-		return eqFoldASCII(ext, "php") || eqFoldASCII(ext, "pht") || eqFoldASCII(ext, "asp") ||
-			eqFoldASCII(ext, "asa") || eqFoldASCII(ext, "cer") || eqFoldASCII(ext, "cdx") ||
-			eqFoldASCII(ext, "jsp") || eqFoldASCII(ext, "war") || eqFoldASCII(ext, "exe") ||
-			eqFoldASCII(ext, "dll") || eqFoldASCII(ext, "bat") || eqFoldASCII(ext, "cmd") ||
-			eqFoldASCII(ext, "msi") || eqFoldASCII(ext, "scr") || eqFoldASCII(ext, "vbs") ||
-			eqFoldASCII(ext, "ps1") || eqFoldASCII(ext, "cgi") || eqFoldASCII(ext, "vsi") ||
-			eqFoldASCII(ext, "cfm") || eqFoldASCII(ext, "cfc") || eqFoldASCII(ext, "hta") ||
-			eqFoldASCII(ext, "cpl")
-	case 4:
-		return eqFoldASCII(ext, "php3") || eqFoldASCII(ext, "php4") || eqFoldASCII(ext, "php5") ||
-			eqFoldASCII(ext, "php7") || eqFoldASCII(ext, "php8") || eqFoldASCII(ext, "phar") ||
-			eqFoldASCII(ext, "phps") || eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") ||
-			eqFoldASCII(ext, "asmx") || eqFoldASCII(ext, "asax") || eqFoldASCII(ext, "jspx") ||
-			eqFoldASCII(ext, "jspf") || eqFoldASCII(ext, "jspa")
-	case 5:
-		return eqFoldASCII(ext, "phtml")
-	}
-	return false
-}
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"math/bits"
+	"strings"
+)
 
-func isAltStandaloneExecExt(ext []byte) bool {
-	switch len(ext) {
-	case 3:
-		return eqFoldASCII(ext, "pht") || eqFoldASCII(ext, "asa") || eqFoldASCII(ext, "cer") ||
-			eqFoldASCII(ext, "cdx") || eqFoldASCII(ext, "vsi")
-	case 4:
-		return eqFoldASCII(ext, "phar") || eqFoldASCII(ext, "php3") || eqFoldASCII(ext, "php4") ||
-			eqFoldASCII(ext, "php5") || eqFoldASCII(ext, "php7") || eqFoldASCII(ext, "php8")
-	case 5:
-		return eqFoldASCII(ext, "phtml")
-	}
-	return false
-}
+// Each extension is one complete token. Some spellings intentionally
+// have multiple roles. A field projection preserves every applicable bit.
+const (
+	extExec uint64 = 1 << iota
+	extAlternate
+	extPrimary
+	extTail
+	extMedia
+	extArchive
+	extASP
+	extPackage
+	execSpellings       = "pl|sh|php|pht|asp|asa|cer|cdx|jsp|war|exe|dll|bat|cmd|msi|scr|vbs|ps1|cgi|vsi|cfm|cfc|hta|cpl|php3|php4|php5|php7|php8|phar|phps|aspx|ashx|asmx|asax|jspx|jspf|jspa|phtml"
+	execExtensions      = "(?i:" + execSpellings + ")"
+	alternateExtensions = "(?i:pht|asa|cer|cdx|vsi|phar|php3|php4|php5|php7|php8|phtml)"
+	primarySpellings    = "pl|sh|php|asp|jsp|war|exe|cgi|vsi|cfm|cfc|aspx|ashx|asmx|asax|jspx|jspf"
+	primaryExtensions   = "(?i:" + primarySpellings + ")"
+	tailSpellings       = "gz|7z|xz|jpg|png|gif|bmp|ico|svg|txt|pdf|doc|xls|ppt|zip|tar|rar|htm|xml|csv|log|bak|old|tmp|jsp|php|asp|jpeg|webp|docx|xlsx|pptx|html|json|jspx|aspx|phtml"
+	tailExtensions      = "(?i:" + tailSpellings + ")"
+	mediaExtensions     = "(?i:gz|7z|xz|jpg|png|gif|bmp|ico|svg|txt|pdf|doc|zip|tar|rar|csv|xml|htm|bak|old|tmp|jpeg|webp|html|json|docx|xlsx)"
+)
 
-func isPrimaryScriptExt(ext []byte) bool {
-	switch len(ext) {
-	case 2:
-		return eqFoldASCII(ext, "pl") || eqFoldASCII(ext, "sh")
-	case 3:
-		return eqFoldASCII(ext, "php") || eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "jsp") ||
-			eqFoldASCII(ext, "war") || eqFoldASCII(ext, "exe") || eqFoldASCII(ext, "cgi") ||
-			eqFoldASCII(ext, "vsi") || eqFoldASCII(ext, "cfm") || eqFoldASCII(ext, "cfc")
-	case 4:
-		return eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") || eqFoldASCII(ext, "asmx") ||
-			eqFoldASCII(ext, "asax") || eqFoldASCII(ext, "jspx") || eqFoldASCII(ext, "jspf")
-	}
-	return false
-}
+var extensionForms = compileWireForms(execExtensions, alternateExtensions, primaryExtensions, tailExtensions, mediaExtensions, "(?i:phar)", "(?i:asp|aspx|ashx|asmx)", "(?i:exe|war|dll|bat|cmd|msi)")
 
-func isSafeTailExt(ext []byte) bool {
-	switch len(ext) {
-	case 2:
-		return eqFoldASCII(ext, "gz") || eqFoldASCII(ext, "7z") || eqFoldASCII(ext, "xz")
-	case 3:
-		return eqFoldASCII(ext, "jpg") || eqFoldASCII(ext, "png") || eqFoldASCII(ext, "gif") ||
-			eqFoldASCII(ext, "bmp") || eqFoldASCII(ext, "ico") || eqFoldASCII(ext, "svg") ||
-			eqFoldASCII(ext, "txt") || eqFoldASCII(ext, "pdf") || eqFoldASCII(ext, "doc") ||
-			eqFoldASCII(ext, "xls") || eqFoldASCII(ext, "ppt") || eqFoldASCII(ext, "zip") ||
-			eqFoldASCII(ext, "tar") || eqFoldASCII(ext, "rar") || eqFoldASCII(ext, "htm") ||
-			eqFoldASCII(ext, "xml") || eqFoldASCII(ext, "csv") || eqFoldASCII(ext, "log") ||
-			eqFoldASCII(ext, "bak") || eqFoldASCII(ext, "old") || eqFoldASCII(ext, "tmp") ||
-			eqFoldASCII(ext, "jsp") || eqFoldASCII(ext, "php") || eqFoldASCII(ext, "asp")
-	case 4:
-		return eqFoldASCII(ext, "jpeg") || eqFoldASCII(ext, "webp") || eqFoldASCII(ext, "docx") ||
-			eqFoldASCII(ext, "xlsx") || eqFoldASCII(ext, "pptx") || eqFoldASCII(ext, "html") ||
-			eqFoldASCII(ext, "json") || eqFoldASCII(ext, "jspx") || eqFoldASCII(ext, "aspx")
-	case 5:
-		return eqFoldASCII(ext, "phtml")
+func extensionClasses(ext []byte) uint64 {
+	if len(ext) < 2 || len(ext) > 5 {
+		return 0
 	}
-	return false
+	return extensionForms.Classify(ext)
 }
-
-func isMediaBeforeExecExt(ext []byte) bool {
-	switch len(ext) {
-	case 2:
-		return eqFoldASCII(ext, "gz") || eqFoldASCII(ext, "7z") || eqFoldASCII(ext, "xz")
-	case 3:
-		return eqFoldASCII(ext, "jpg") || eqFoldASCII(ext, "png") || eqFoldASCII(ext, "gif") ||
-			eqFoldASCII(ext, "bmp") || eqFoldASCII(ext, "ico") || eqFoldASCII(ext, "svg") ||
-			eqFoldASCII(ext, "txt") || eqFoldASCII(ext, "pdf") || eqFoldASCII(ext, "doc") ||
-			eqFoldASCII(ext, "zip") || eqFoldASCII(ext, "tar") || eqFoldASCII(ext, "rar") ||
-			eqFoldASCII(ext, "csv") || eqFoldASCII(ext, "xml") || eqFoldASCII(ext, "htm") ||
-			eqFoldASCII(ext, "bak") || eqFoldASCII(ext, "old") || eqFoldASCII(ext, "tmp")
-	case 4:
-		return eqFoldASCII(ext, "jpeg") || eqFoldASCII(ext, "webp") || eqFoldASCII(ext, "html") ||
-			eqFoldASCII(ext, "json") || eqFoldASCII(ext, "docx") || eqFoldASCII(ext, "xlsx")
-	}
-	return false
-}
+func isExecExt(ext []byte) bool            { return extensionClasses(ext)&extExec != 0 }
+func isPrimaryScriptExt(ext []byte) bool   { return extensionClasses(ext)&extPrimary != 0 }
+func isSafeTailExt(ext []byte) bool        { return extensionClasses(ext)&extTail != 0 }
+func isMediaBeforeExecExt(ext []byte) bool { return extensionClasses(ext)&extMedia != 0 }
 
 // Encoded and direct control spellings are emitted by the field program.
 var encodedFilenamePatterns = []miniMaskACPat{
@@ -313,54 +258,51 @@ var uploadExcerptSpecs = []miniMaskACPat{
 
 var uploadPartExcerptSet = newMiniMaskAC(uploadExcerptSpecs)
 
+// The informal suffix need not have an ASCII dot. Dotted evidence
+// separately records the label width to locate its original boundary.
+const (
+	suffixExec = iota
+	suffixPrimary
+	suffixWidth
+)
+
+var extensionTails = func() *ragel.LiteralMask {
+	var specs []ragel.LiteralBit
+	for _, word := range strings.Split(execSpellings, "|") {
+		specs = append(specs, ragel.LiteralBit{Text: word, Bit: suffixExec})
+	}
+	for _, word := range strings.Split(primarySpellings, "|") {
+		specs = append(specs, ragel.LiteralBit{Text: "." + word, Bit: suffixPrimary})
+	}
+	for _, word := range strings.Split(tailSpellings, "|") {
+		specs = append(specs, ragel.LiteralBit{Text: "." + word, Bit: suffixWidth + len(word)})
+	}
+	return compileFieldLiterals(specs)
+}()
+
 func hasTailPrimaryScriptExt(raw []byte) bool {
-	n := len(raw)
-	if n < 4 || !isASCIIAlphaByte(raw[n-1]) {
+	if len(raw) < 4 {
 		return false
 	}
-	for extLen := 2; extLen <= 4 && extLen < n; extLen++ {
-		if raw[n-1-extLen] == '.' {
-			return isPrimaryScriptExt(raw[n-extLen:])
-		}
-	}
-	return false
+	f, _ := extensionTails.Terminal(raw)
+	return f&(1<<suffixPrimary) != 0
 }
-
 func hasTailExecExt(raw []byte) bool {
-	n := len(raw)
-	if n < 3 {
+	if len(raw) < 3 {
 		return false
 	}
-	cLast := raw[n-1]
-	if !isASCIIAlphaByte(cLast) && !jsonDigit(cLast) {
-		return false
-	}
-	for extLen := 2; extLen <= 5 && extLen < n; extLen++ {
-		if isExecExt(raw[n-extLen:]) {
-			return true
-		}
-	}
-	return false
+	f, _ := extensionTails.Terminal(raw[1:])
+	return f&(1<<suffixExec) != 0
 }
-
 func tailSafeExtDot(raw []byte) int {
-	n := len(raw)
-	if n < 4 {
+	if len(raw) < 4 {
 		return -1
 	}
-	cLast := raw[n-1]
-	if !isASCIIAlphaByte(cLast) && cLast != 'z' && cLast != 'Z' {
+	f, _ := extensionTails.Terminal(raw)
+	if f>>suffixWidth == 0 {
 		return -1
 	}
-	for extLen := 2; extLen <= 5 && extLen < n; extLen++ {
-		if raw[n-1-extLen] == '.' {
-			if isSafeTailExt(raw[n-extLen:]) {
-				return n - 1 - extLen
-			}
-			return -1
-		}
-	}
-	return -1
+	return len(raw) - 1 - bits.TrailingZeros64(f>>suffixWidth)
 }
 
 func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
@@ -722,11 +664,12 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 		return scalarProof{}
 	}
 	lastExt := base[lastDot+1:]
-	isExecLast := isExecExt(lastExt)
+	lastClasses := extensionClasses(lastExt)
+	isExecLast := lastClasses&extExec != 0
 	hasInnerDot := !hasScheme && findByte(base[:lastDot], '.') > 0
 	isSafeLast := false
 	if !isExecLast && (hasInnerDot || fromMultipartFilename && len(raw) >= 6 && raw[0] == '/') {
-		isSafeLast = isSafeTailExt(lastExt)
+		isSafeLast = lastClasses&extTail != 0
 	}
 	if !isExecLast && !isSafeLast {
 		if fromMultipartFilename && len(raw) >= 6 && raw[0] == '/' &&
@@ -744,16 +687,16 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 	}
 
 	// 10. Alternate standalone PHP/ASP interpreter extensions (.phar -> CodeWebShell, .phtml/.php3..8/.asa/.cer -> FileUpload)
-	if !hasScheme && isExecLast && isAltStandaloneExecExt(lastExt) {
-		if eqFoldASCII(lastExt, "phar") {
+	if !hasScheme && isExecLast && lastClasses&extAlternate != 0 {
+		if lastClasses&extArchive != 0 {
 			return scalarProof{ClassCodeWebShell, "phar_extension_upload"}
 		}
 		return scalarProof{ClassFileUpload, "alt_script_extension"}
 	}
 
 	// 11. Primary server script placed inside upload/ or uploads/ directory
-	if isExecLast && isPrimaryScriptExt(lastExt) && hasUploadDirSegment(pathPart) {
-		if eqFoldASCII(lastExt, "asp") || eqFoldASCII(lastExt, "aspx") || eqFoldASCII(lastExt, "ashx") || eqFoldASCII(lastExt, "asmx") {
+	if isExecLast && lastClasses&extPrimary != 0 && hasUploadDirSegment(pathPart) {
+		if lastClasses&extASP != 0 {
 			return scalarProof{ClassCodeWebShell, "uploaded_script_path"}
 		}
 		return scalarProof{ClassFileUpload, "uploaded_script_path"}
@@ -765,8 +708,7 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 		return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
 	}
 	if fromMultipartFilename && isExecLast {
-		if eqFoldASCII(lastExt, "exe") || eqFoldASCII(lastExt, "war") || eqFoldASCII(lastExt, "dll") ||
-			eqFoldASCII(lastExt, "bat") || eqFoldASCII(lastExt, "cmd") || eqFoldASCII(lastExt, "msi") {
+		if lastClasses&extPackage != 0 {
 			return scalarProof{ClassFileUpload, "multipart_binary_executable"}
 		}
 	}

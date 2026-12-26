@@ -339,7 +339,9 @@ func TestHTTPUnresolvedFieldsHaveOneExecution(t *testing.T) {
 func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
-		"http_field_plan.go":            {"cookieLabel"},
+		"http_field_plan.go":            {"cookieLabel", "isStrictCleanEmailAddr", "isFastZeroSignalIdentifier"},
+		"rules_upload_artifact.go":      {"extensionClasses", "hasTailExecExt", "hasTailPrimaryScriptExt", "tailSafeExtDot"},
+		"payload_embed.go":              {"cleanNumberLiteral", "isStrictCleanNumericScalar"},
 		"morpheme_detection.go":         {"readView"},
 		"rules_object_template.go":      {"deserLitPreGate"},
 		"payload_scalar_proof.go":       {"scalarCue", "canObjectTemplatePreMask"},
@@ -367,7 +369,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 				}
 				found = true
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					if path == "http_field_plan.go" {
+					if path == "http_field_plan.go" || path == "payload_embed.go" || path == "rules_upload_artifact.go" {
 						switch n.(type) {
 						case *ast.ForStmt, *ast.RangeStmt:
 							t.Errorf("%s: field grammars belong to Minirehs", files.Position(n.Pos()))
@@ -391,7 +393,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 						id = c.Sel.Name
 					}
 					switch path {
-					case "http_field_plan.go", "rules_object_template.go", "field_literals.go", "payload_scalar_proof.go":
+					case "rules_upload_artifact.go", "payload_embed.go", "http_field_plan.go", "rules_object_template.go", "field_literals.go", "payload_scalar_proof.go":
 						switch id {
 						case "findByte", "findLastByte", "IndexByte", "LastIndexByte", "seekToken", "hasToken", "hasYsoserialFast", "hasDotMarshalLoadFast":
 							t.Errorf("%s: %s must use the compiled field dictionary", files.Position(n.Pos()), name)

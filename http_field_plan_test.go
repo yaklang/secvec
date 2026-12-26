@@ -203,3 +203,56 @@ func TestCookieLabelCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmissionWholeFieldProjection(t *testing.T) {
+	for _, tc := range []struct {
+		text             string
+		integer, decimal bool
+	}{
+		{"", false, false}, {"+0", true, true}, {"-001", true, true},
+		{"-2.12345678", false, true}, {"-2.123456789", false, false},
+		{"+1.1", false, false}, {"2.", false, false}, {"-.1", false, false},
+		{strings.Repeat("7", 24), true, true}, {strings.Repeat("7", 25), false, false},
+		{strings.Repeat("7", 19) + ".1", false, false},
+	} {
+		b := []byte(tc.text)
+		if isStrictCleanNumericScalar(b) != tc.integer || cleanNumberLiteral(b) != tc.decimal {
+			t.Errorf("number %q", b)
+		}
+	}
+	for _, tc := range []struct {
+		text         string
+		normal, path bool
+	}{
+		{"image_001.png", true, false}, {"a.bc", true, false}, {"a..bc", false, false},
+		{"a.b.", false, false}, {"a_b", true, true}, {"heading8", true, false},
+		{"Prototype", false, false}, {"cPrototype", false, false}, {"nPrototype", true, false},
+		{"n_Prototype", false, false}, {"a\x00b", false, false},
+	} {
+		b := []byte(tc.text)
+		if isFastZeroSignalIdentifier(LocPath, b) != tc.path || isFastZeroSignalIdentifier(LocBody, b) != tc.normal {
+			t.Errorf("identifier %q", b)
+		}
+	}
+	for _, tc := range []struct {
+		text    string
+		allowed bool
+	}{
+		{"a@b.co", true}, {"dev+alias@org.test", true}, {"u@domain.internal", false},
+		{"u@domain.PHp", false}, {"u@domain.a", false}, {"u@x..test", false},
+		{"+u@a.co", false}, {"_@x.test", true}, {"end.@x.test", false},
+	} {
+		b := []byte(tc.text)
+		m := computeBytePresenceMask(b)
+		if got := isStrictCleanEmailAddr(b, &m); got != tc.allowed {
+			t.Errorf("address %q", b)
+		}
+	}
+	if f := extensionClasses([]byte("JsPx")); f&(extExec|extPrimary|extTail) != extExec|extPrimary|extTail {
+		t.Fatalf("lost overlapping roles %x", f)
+	}
+	if hasTailExecExt([]byte("php")) || !hasTailExecExt([]byte("xPHP")) || hasTailPrimaryScriptExt([]byte("xPHP")) ||
+		!hasTailPrimaryScriptExt([]byte("x.PHP")) || tailSafeExtDot([]byte("x.PnG")) != 1 || tailSafeExtDot([]byte("xPnG")) != -1 {
+		t.Fatal("terminal and dotted evidence conflated")
+	}
+}

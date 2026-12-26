@@ -368,24 +368,26 @@ var scalarLenLog = func() (a [65]float32) {
 	return
 }()
 
-// isStrictCleanNumericScalar identifies pure decimal integers so fast-path scalars bypass CGO completely.
+// Integer and fractional forms share their entire digit prefix. The
+// decimal-only consumers deliberately ignore the fractional output.
+var numberForms = compileWireForms(`[+-]?[0-9]+`, `-?[0-9]+\.[0-9]{1,8}`)
+
+const (
+	integerForm uint64 = 1 << iota
+	fractionForm
+)
+
 func isStrictCleanNumericScalar(raw []byte) bool {
-	if len(raw) == 0 || len(raw) > 24 {
+	return len(raw) > 0 && len(raw) <= maxPendingDecimal && numberForms.Classify(raw)&integerForm != 0
+}
+
+func cleanNumberLiteral(raw []byte) bool {
+	n := len(raw)
+	if n == 0 || n > maxPendingDecimal {
 		return false
 	}
-	start := 0
-	if raw[0] == '-' || raw[0] == '+' {
-		if len(raw) == 1 {
-			return false
-		}
-		start = 1
-	}
-	for i := start; i < len(raw); i++ {
-		if raw[i] < '0' || raw[i] > '9' {
-			return false
-		}
-	}
-	return true
+	shape := numberForms.Classify(raw)
+	return shape&integerForm != 0 || n <= 20 && shape&fractionForm != 0
 }
 
 func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {

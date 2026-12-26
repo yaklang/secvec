@@ -950,110 +950,6 @@ func fastClassicalKeyMayChangeView(name string) bool {
 	return classicalKeyMayChangeView(name)
 }
 
-func isStrictCleanFloatLiteral(raw []byte) bool {
-	n := len(raw)
-	if n < 3 || n > 20 {
-		return false
-	}
-	i := 0
-	if raw[0] == '-' {
-		i = 1
-	}
-	if i >= n || raw[i] < '0' || raw[i] > '9' {
-		return false
-	}
-	sawDot := false
-	fracDigits := 0
-	for ; i < n; i++ {
-		c := raw[i]
-		if c >= '0' && c <= '9' {
-			if sawDot {
-				fracDigits++
-			}
-			continue
-		}
-		if c == '.' && !sawDot {
-			sawDot = true
-			continue
-		}
-		return false
-	}
-	return sawDot && fracDigits >= 1 && fracDigits <= 8
-}
-
-func isFastZeroSignalIdentifier(loc ParamLocation, raw []byte) bool {
-	n := len(raw)
-	if n == 0 || n > 64 {
-		return false
-	}
-	if loc == LocPath && n >= 8 {
-		return false
-	}
-	hasDot := false
-	hasUnder := false
-	for i := 0; i < n; i++ {
-		c := raw[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' {
-			continue
-		}
-		if c == '_' {
-			hasUnder = true
-			continue
-		}
-		if c == '.' && loc != LocPath && i > 0 && i+1 < n && raw[i-1] != '.' {
-			hasDot = true
-			continue
-		}
-		return false
-	}
-	if n >= 5 && (hasDot || hasUnder || (raw[0]|32) == 'c' || (raw[0]|32) == 'p') {
-		if hasPrototypeBytesFold(raw) {
-			return false
-		}
-	}
-	return true
-}
-
-// cookiePassesEncodedScalarGuardFast checks in strict O(1) that raw/view cannot trigger
-// encodedScalar without executing O(N) base64/hex decoding inside Post-C99 fast skip.
-func isStrictCleanEmailAddr(view []byte, vm *[4]uint64) bool {
-	const emailAllowed0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '-') | (1 << '.')
-	const emailAllowed1 = (uint64(1) << ('@' - 64)) | (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
-	if (vm[0]&^emailAllowed0) != 0 || (vm[1]&^emailAllowed1) != 0 || (vm[2]|vm[3]) != 0 {
-		return false
-	}
-	at := bytes.IndexByte(view, '@')
-	if at <= 0 || at >= len(view)-3 || bytes.IndexByte(view[at+1:], '@') >= 0 {
-		return false
-	}
-	if view[0] == '.' || view[0] == '-' || view[0] == '+' || view[at-1] == '.' || view[at+1] == '.' || view[at+1] == '-' || view[len(view)-1] == '.' || view[len(view)-1] == '-' {
-		return false
-	}
-	lastDot := -1
-	for i := at + 1; i < len(view); i++ {
-		c := view[i]
-		if c == '+' || c == '_' {
-			return false
-		}
-		if c == '.' {
-			if view[i-1] == '.' {
-				return false
-			}
-			lastDot = i
-		}
-	}
-	if lastDot < at+2 || len(view)-1-lastDot < 2 || len(view)-1-lastDot > 12 {
-		return false
-	}
-	tld := view[lastDot+1:]
-	for _, c := range tld {
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
-			return false
-		}
-	}
-	return !isExecExt(tld) && !eqFoldASCII(tld, "local") && !eqFoldASCII(tld, "localhost") && !eqFoldASCII(tld, "internal")
-}
-
 func cookiePassesEncodedScalarGuardFast(loc ParamLocation, raw, view []byte, rm, vm *[4]uint64) bool {
 	return (*httpFieldMeta)(nil).passesEncodedGuard(loc, raw, view, rm, vm)
 }
@@ -1387,7 +1283,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 1, nil)
 				return true
 			}
-			if (n > 0 && n <= maxPendingDecimal && isStrictCleanNumericScalar(raw)) || isStrictCleanFloatLiteral(raw) {
+			if cleanNumberLiteral(raw) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimNumericPurity+1), 1, nil)
 				return true
 			}
