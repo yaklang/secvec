@@ -30,7 +30,7 @@ type jsonGrammar struct {
 	letterEscapes                     int
 	dotQuote, keyEscape, keySurrogate bool
 	realNumber                        bool
-	decimal                           jsonDecimal
+	decimal                           ragel.JSONScalar
 	escapedScalar                     escapedMemberValue
 }
 
@@ -380,87 +380,24 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 
 func jsonDigit(c byte) bool { return '0' <= c && c <= '9' }
 
-// Leave an unrecognized token untouched. The enclosing grammar owns
-// recovery: a backslash in a quoted record can start an outer escape.
-func jsonLiteralEnd(b []byte, i int) int {
-	switch {
-	case len(b)-i >= 4 && (string(b[i:i+4]) == "null" || string(b[i:i+4]) == "true"):
-		return i + 4
-	case len(b)-i >= 5 && string(b[i:i+5]) == "false":
-		return i + 5
+// One compiled projection serves wire fields and embedded records. An
+// exhausted decimal cannot prove an exact relation. Its complete source
+// spelling and valid JSON structure remain available to the caller.
+var jsonScalars = func() *ragel.JSONScalarPlan {
+	p, err := ragel.CompileJSONScalars(ragel.JSONScalarSpec{FractionDigits: morpheme.MaxFractionDigits, Exponent: morpheme.MaxDecimalExponent})
+	if err != nil {
+		panic(err)
 	}
-	return i
-}
+	return p
+}()
 
-// readScalar consumes exactly one number or literal. A misplaced digit
-// or trailing token is diagnosed by the next grammar transition.
 func (g *jsonGrammar) readScalar(b []byte, i int) int {
 	g.value('v')
-	g.realNumber = false
-	if b[i] == 't' || b[i] == 'f' || b[i] == 'n' {
-		if end := jsonLiteralEnd(b, i); end != i {
-			return end
-		}
-		g.bad = true
-		return jsonFragmentEnd(b, i)
-	}
-	g.decimal = jsonDecimal{negative: b[i] == '-'}
-	if g.decimal.negative {
-		i++
-	}
-	if i == len(b) || !jsonDigit(b[i]) {
-		g.bad = true
-		return i
-	}
-	if b[i] == '0' {
-		i++
-	} else {
-		for i < len(b) && jsonDigit(b[i]) {
-			g.decimal.digit(b[i])
-			i++
-		}
-	}
-	if i < len(b) && b[i] == '.' {
-		g.realNumber = true
-		i++
-		if i == len(b) || !jsonDigit(b[i]) {
-			g.bad = true
-		}
-		for i < len(b) && jsonDigit(b[i]) {
-			g.decimal.digit(b[i])
-			if g.decimal.power > -morpheme.MaxFractionDigits {
-				g.decimal.power--
-			} else {
-				g.decimal.exhausted = true
-			}
-			i++
-		}
-	}
-	if i < len(b) && (b[i] == 'e' || b[i] == 'E') {
-		g.realNumber = true
-		i++
-		negative := i < len(b) && b[i] == '-'
-		if i < len(b) && (b[i] == '+' || negative) {
-			i++
-		}
-		if i == len(b) || !jsonDigit(b[i]) {
-			g.bad = true
-		}
-		var exp int16
-		for i < len(b) && jsonDigit(b[i]) {
-			if exp > morpheme.MaxDecimalExponent/10 {
-				g.decimal.exhausted = true
-			} else {
-				exp = exp*10 + int16(b[i]-'0')
-			}
-			i++
-		}
-		if negative {
-			exp = -exp
-		}
-		g.decimal.power += exp
-	}
-	return i
+	token := jsonScalars.Scalar(b[i:])
+	g.bad = g.bad || token.Status&ragel.Invalid != 0
+	g.realNumber = token.Real
+	g.decimal = token
+	return i + token.End
 }
 
 // For an undeclared body a leading '[' is also common in log prefixes,
@@ -610,16 +547,6 @@ func (pb *httpParamBatch) decodeBase64JSON(raw []byte, media string) []byte {
 	}
 	pb.stats.Base64JSONBytes = len(raw)
 	return dst
-}
-
-func jsonFragmentEnd(b []byte, start int) int {
-	for i := start + 1; i < len(b); i++ {
-		switch b[i] {
-		case '"', '[', ']', '{', '}', ',':
-			return i
-		}
-	}
-	return len(b)
 }
 
 // A schema declaration is local to an object and its children. A declaration in a
@@ -870,11 +797,11 @@ func (outer *jsonGrammar) readQuotedRecord(b []byte, start int) (int, uint8) {
 				i = g.readScalar(b, i)
 				continue
 			}
-			end := jsonLiteralEnd(b, i)
-			if end == i {
+			literal := jsonScalars.Scalar(b[i:])
+			if literal.Status&ragel.Invalid != 0 || literal.Kind == ragel.JSONNumber {
 				return i, 0
 			}
-			i = end
+			i += literal.End
 			g.value('v')
 		}
 	}

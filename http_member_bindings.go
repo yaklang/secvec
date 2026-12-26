@@ -4,6 +4,7 @@ import (
 	"math"
 	"unicode/utf8"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/morpheme"
 )
 
@@ -38,33 +39,15 @@ func (s *jsonMemberBindings) key(raw, unescaped []byte, g *jsonGrammar) {
 	}
 }
 
-// jsonDecimal borrows the grammar's digit events without interpreting a
-// second copy of the field. Exhaustion only invalidates the real-number
-// witness. A validated integer may still use its exact inline spelling.
-type jsonDecimal struct {
-	coefficient         uint64
-	power               int16
-	negative, exhausted bool
-}
-
 func (g *jsonGrammar) descriptorNumber(first byte) descriptorValue {
-	if !jsonDigit(first) && first != '-' || g.realNumber || g.decimal.exhausted || g.decimal.coefficient > math.MaxInt64 {
+	if !jsonDigit(first) && first != '-' || g.realNumber || g.decimal.Status&ragel.Overflow != 0 || g.decimal.Coefficient > math.MaxInt64 {
 		return descriptorValue{}
 	}
-	n := int64(g.decimal.coefficient)
-	if g.decimal.negative {
+	n := int64(g.decimal.Coefficient)
+	if g.decimal.Negative {
 		n = -n
 	}
 	return descriptorValue{integer: true, n: n}
-}
-
-func (n *jsonDecimal) digit(c byte) {
-	d := uint64(c - '0')
-	if n.coefficient > (math.MaxUint64-d)/10 {
-		n.exhausted = true
-		return
-	}
-	n.coefficient = n.coefficient*10 + d
 }
 
 // Only a scalar with an actual admitted field may own the explanation.
@@ -92,10 +75,10 @@ func (s *jsonMemberBindings) scalar(scope int, g *jsonGrammar, value []byte, quo
 	} else if value[0] == 'n' {
 		return
 	} else if g.realNumber {
-		if g.decimal.exhausted {
+		if g.decimal.Status&ragel.Overflow != 0 {
 			return
 		}
-		key, n := morpheme.DecimalIdentity(g.decimal.coefficient, g.decimal.power, g.decimal.negative)
+		key, n := morpheme.DecimalIdentity(g.decimal.Coefficient, g.decimal.Power, g.decimal.Negative)
 		value = key[:n]
 	} else if string(value) == "-0" {
 		value = value[1:]

@@ -3449,7 +3449,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						// Preserve otherwise unaccounted bytes once, up to
 						// the next structural token. Never append a second
 						// copy of a previously extracted sibling.
-						end := jsonFragmentEnd(b, i)
+						end := i + ragel.JSONFragmentEnd(b[i:])
 						fragment := b[i:end]
 						broken := pb.current.broken
 						pb.current.broken = true
