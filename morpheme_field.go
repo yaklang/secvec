@@ -592,8 +592,13 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		membersOnly := onlyStructure && members && !message && !escaped && !pattern && !compact && !mapping && !binding &&
 			!service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation &&
 			!application && !layout && !counted && !needExplain && !w.forceAllLamps
+		var effective *ragel.StreamStats
+		if diag == nil && !needExplain && !w.forceAllLamps && w.structure == nil && w.semantic == nil {
+			effective = completeFieldStats(st, wireBase)
+		}
 		x = w.embed.islands.readView(raw, mode, morpheme.FieldRequest{
-			Transfer: transfer, Hypothesis: hypothesis, Operand: escaped || binding, Compact: compact,
+			EffectiveTrack: effective,
+			Transfer:       transfer, Hypothesis: hypothesis, Operand: escaped || binding, Compact: compact,
 			Columns: mapping, Layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st),
 			Pair: linePair, SingleView: single, PreForkDerived: preFork, StopAfterRetained: membersOnly,
 			ActiveGrammars: activeG, Words: words, Form: w.committedForm(m, raw),
