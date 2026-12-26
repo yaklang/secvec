@@ -303,7 +303,11 @@ defer func(){
         "mr/regions": {"MaterializeCurrent": 'svprobe.Add("region.materialize",0)'},
         "mr/zero_signal": {"beginZeroSignal": 'svprobe.Add("region.certify",n)'},
         "island_lamps_v042": {
-            "checkJSONDuplicateKeysAndDepthL2": 'svprobe.Visit("json_keys",view,jsonLayoutEsc)',
+            "checkJSONDuplicateKeysAndDepthL2": (
+                'if _,shared:=words.JSONKeys(islandJSONKeys,view,jsonLayoutEsc); shared {'
+                'svprobe.Add("local.keys.shared",len(view))} else {'
+                'svprobe.Visit("json_keys",view,jsonLayoutEsc); svprobe.Add("local.keys.standalone",len(view))}'
+            ),
             "igniteL1ASCII": 'svprobe.Visit("activation_ascii",buf,nil)',
             "igniteL1Symbols": 'svprobe.Visit("activation_dfa",raw,mode)',
         },

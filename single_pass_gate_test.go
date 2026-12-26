@@ -340,6 +340,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
 		"morpheme_detection.go":         {"readView"},
+		"island_lamps_v042.go":          {"checkJSONDuplicateKeysAndDepthL2"},
 		"http_obfuscated_param.go":      {"matchDirectCore", "matchMarkup", "matchKnownDatabaseSyntax", "matchShellOperands", "matchPeeledCore", "inspectParameterFacts"},
 		"http_screen.go":                {"context"},
 		"http_html_example.go":          {"verifiedHTMLExample"},
@@ -362,6 +363,12 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 				}
 				found = true
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if path == "island_lamps_v042.go" {
+						switch n.(type) {
+						case *ast.IndexExpr, *ast.ForStmt, *ast.RangeStmt:
+							t.Errorf("%s: consume scoped key facts without scanning input", files.Position(n.Pos()))
+						}
+					}
 					call, ok := n.(*ast.CallExpr)
 					if !ok {
 						return true
@@ -372,6 +379,12 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 						id = c.Name
 					case *ast.SelectorExpr:
 						id = c.Sel.Name
+					}
+					if path == "morpheme_detection.go" {
+						switch id {
+						case "FeedProjected", "FeedChunk", "InsertTransportBoundary", "Reset", "Finish":
+							t.Errorf("%s: field reduction belongs to Minirehs", files.Position(n.Pos()))
+						}
 					}
 					if path == "http_obfuscated_param.go" {
 						switch id {

@@ -331,6 +331,7 @@ func (w *HTTPRegionWorkspace) igniteIslandView(raw []byte, mode morpheme.InputMo
 				runs = sc.TrackRuns(ragel.TrackRaw)
 			}
 			*words = o.beginWords(raw, runs)
+			words.RequestJSONKeys(islandJSONKeys, false)
 			return igniteL1ASCII(raw, words)
 		}
 		form := st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
@@ -342,6 +343,7 @@ func (w *HTTPRegionWorkspace) igniteIslandView(raw []byte, mode morpheme.InputMo
 				if words != nil && same {
 					if projected, ok := islandIdentifiers.BeginNormalized(raw, sc, o.wordBuffer(), o.lexemeWork); ok {
 						*words = projected
+						words.RequestJSONKeys(islandJSONKeys, false)
 						return igniteL1ASCII(norm, words)
 					}
 				}
@@ -353,6 +355,12 @@ func (w *HTTPRegionWorkspace) igniteIslandView(raw []byte, mode morpheme.InputMo
 		return IgniteL1MicroDFA(raw, mode, hits)
 	}
 	*words = o.beginWords(raw, ragel.RunIndex{})
+	if wireBase == 0 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 &&
+		(st.URLEncBytes == 0 && !st.QueryPlusDecoded || f.loc == LocBody && m.container == httpJSON && !hypothesis) {
+		quoted := f.loc == LocBody && m.container == httpJSON && !hypothesis &&
+			st.URLEncBytes == 0 && st.Backslashes > 0 && len(raw) >= 4 && raw[0] != '{' && raw[0] != '['
+		words.RequestJSONKeys(islandJSONKeys, quoted)
+	}
 	return igniteL1Symbols(raw, mode, hits, words)
 }
 

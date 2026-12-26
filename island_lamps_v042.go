@@ -793,296 +793,40 @@ func igniteL1Symbols(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLampH
 }
 
 // ============================================================================
-// L2 Zero-Workspace Dedicated Micro-Scanners (JSON Duplicate Keys & Static GraphQL)
+// L2 consumes the key facts from activation, or projects an independent
+// transport spelling. The local depth threshold is admission policy.
 // ============================================================================
 
-func checkJSONDuplicateKeysL2(view []byte) bool {
-	return checkJSONDuplicateKeysModeL2(view, false)
-}
+var islandJSONKeys = func() *ragel.JSONKeyPlan {
+	strings, err := ragel.CompileASCIIClassifier([]string{
+		"(?i:content-length|transfer-encoding|content_length|transfer_encoding)",
+		"__proto__|constructor|prototype",
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	p, err := ragel.CompileJSONKeys(ragel.JSONKeySpec{Strings: strings, Initial: [256]uint64{'$': 1, '@': 1},
+		Depth: morpheme.MaxExprStackDepth, MaxKeys: 1536, MaxPunctuation: 65536, MaxBytes: 262144})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
-func checkJSONDuplicateKeysModeL2(view []byte, jsonLayoutEsc bool) bool {
-	ok, _ := checkJSONDuplicateKeysAndDepthL2(view, jsonLayoutEsc)
+func checkJSONDuplicateKeysL2(view []byte) bool {
+	ok, _ := checkJSONDuplicateKeysAndDepthL2(view, false, nil)
 	return ok
 }
 
-func checkJSONDuplicateKeysAndDepthL2(view []byte, jsonLayoutEsc bool) (bool, bool) {
-	n := len(view)
-	if n < 2 || n > 262144 {
+func checkJSONDuplicateKeysAndDepthL2(view []byte, jsonLayoutEsc bool, words *morpheme.IdentifierField) (bool, bool) {
+	facts, shared := words.JSONKeys(islandJSONKeys, view, jsonLayoutEsc)
+	if !shared {
+		facts = islandJSONKeys.Project(view, jsonLayoutEsc)
+	}
+	if facts.Status != 0 || facts.Repeated || facts.Initial != 0 || facts.Strings&1 != 0 || facts.Keys&2 != 0 {
 		return false, false
 	}
-	s, e := 0, n
-	for s < e && (view[s] == ' ' || view[s] == '\t' || view[s] == '\r' || view[s] == '\n') {
-		s++
-	}
-	for e > s && (view[e-1] == ' ' || view[e-1] == '\t' || view[e-1] == '\r' || view[e-1] == '\n') {
-		e--
-	}
-	if e-s < 2 || !((view[s] == '{' && view[e-1] == '}') || (view[s] == '[' && view[e-1] == ']')) {
-		return false, false
-	}
-
-	var scopeStack [morpheme.MaxExprStackDepth]uint32
-	var seenSmall [64]uint64
-	var seenBig *[2048]uint64
-	seenCount := 0
-	punctCount := 0
-	nextScopeID := uint32(1)
-	depth := 0
-	maxDepth := 0
-	expectKey := false
-
-	for i := s; i < e; i++ {
-		c := view[i]
-		if c >= 0x80 {
-			return false, false
-		}
-		if jsonLayoutEsc {
-			if c == '"' {
-				return false, false
-			}
-			if c == '\\' {
-				if i+1 >= e {
-					return false, false
-				}
-				nx := view[i+1]
-				if nx == 'n' || nx == 'r' || nx == 't' {
-					i++
-					continue
-				}
-				if nx != '"' {
-					return false, false
-				}
-				i++
-				c = '"'
-			}
-		}
-		switch c {
-		case ' ', '\t', '\r', '\n':
-			continue
-		case '{':
-			punctCount++
-			if depth >= morpheme.MaxExprStackDepth || punctCount > 65536 || nextScopeID >= 0xfffff {
-				return false, false
-			}
-			scopeStack[depth] = nextScopeID
-			nextScopeID++
-			depth++
-			if depth > maxDepth {
-				maxDepth = depth
-			}
-			expectKey = true
-		case '}':
-			if depth <= 0 {
-				return false, false
-			}
-			depth--
-			expectKey = false
-		case '[':
-			punctCount++
-			if depth >= morpheme.MaxExprStackDepth || punctCount > 65536 {
-				return false, false
-			}
-			scopeStack[depth] = 0
-			depth++
-			if depth > maxDepth {
-				maxDepth = depth
-			}
-			expectKey = false
-		case ']':
-			if depth <= 0 {
-				return false, false
-			}
-			depth--
-			expectKey = false
-		case ',':
-			punctCount++
-			if punctCount > 65536 {
-				return false, false
-			}
-			if depth > 0 && scopeStack[depth-1] != 0 {
-				expectKey = true
-			}
-		case ':':
-			expectKey = false
-		case '"':
-			kStart := i + 1
-			i++
-			kEnd := -1
-			h := uint64(14695981039346656037)
-			if jsonLayoutEsc {
-				for i < e {
-					if view[i] == '"' || (expectKey && view[i] >= 0x80) {
-						if seenBig != nil {
-							jsonSeenTablePool.Put(seenBig)
-						}
-						return false, false
-					}
-					if view[i] == '\\' {
-						if i+1 >= e {
-							if seenBig != nil {
-								jsonSeenTablePool.Put(seenBig)
-							}
-							return false, false
-						}
-						if view[i+1] == '"' {
-							kEnd = i
-							i++ // point at '"'; outer loop i++ moves past '\"'
-							break
-						}
-						if expectKey {
-							if seenBig != nil {
-								jsonSeenTablePool.Put(seenBig)
-							}
-							return false, false
-						}
-						switch view[i+1] {
-						case '/', 'n', 'r', 't', '\\':
-							i += 2
-							continue
-						default:
-							if seenBig != nil {
-								jsonSeenTablePool.Put(seenBig)
-							}
-							return false, false
-						}
-					}
-					if expectKey {
-						h ^= uint64(view[i])
-						h *= 1099511628211
-					}
-					i++
-				}
-				if kEnd < 0 {
-					if seenBig != nil {
-						jsonSeenTablePool.Put(seenBig)
-					}
-					return false, false
-				}
-			} else {
-				for i < e && view[i] != '"' {
-					if expectKey && (view[i] == '\\' || view[i] >= 0x80) {
-						if seenBig != nil {
-							jsonSeenTablePool.Put(seenBig)
-						}
-						return false, false
-					}
-					if view[i] == '\\' {
-						if i+1 >= e {
-							if seenBig != nil {
-								jsonSeenTablePool.Put(seenBig)
-							}
-							return false, false
-						}
-						switch view[i+1] {
-						case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
-							i += 2
-							continue
-						default:
-							if seenBig != nil {
-								jsonSeenTablePool.Put(seenBig)
-							}
-							return false, false
-						}
-					}
-					if expectKey {
-						h ^= uint64(view[i])
-						h *= 1099511628211
-					}
-					i++
-				}
-				if i >= e {
-					if seenBig != nil {
-						jsonSeenTablePool.Put(seenBig)
-					}
-					return false, false
-				}
-				kEnd = i
-			}
-			strSlice := view[kStart:kEnd]
-			if eqFoldASCII(strSlice, "content-length") || eqFoldASCII(strSlice, "transfer-encoding") ||
-				eqFoldASCII(strSlice, "content_length") || eqFoldASCII(strSlice, "transfer_encoding") {
-				return false, false
-			}
-			if expectKey && depth > 0 && scopeStack[depth-1] != 0 {
-				if (len(strSlice) > 0 && (strSlice[0] == '$' || strSlice[0] == '@')) ||
-					string(strSlice) == "__proto__" || string(strSlice) == "constructor" || string(strSlice) == "prototype" {
-					if seenBig != nil {
-						jsonSeenTablePool.Put(seenBig)
-					}
-					return false, false
-				}
-				if seenCount >= 1536 {
-					return false, false
-				}
-				tag := (uint64(scopeStack[depth-1]) << 44) | (h & 0x00000fffffffffff)
-				if tag == 0 {
-					tag = 1
-				}
-				if seenBig == nil {
-					for k := 0; k < seenCount; k++ {
-						if seenSmall[k] == tag {
-							return false, false
-						}
-					}
-					if seenCount < len(seenSmall) {
-						seenSmall[seenCount] = tag
-						seenCount++
-						expectKey = false
-						break
-					}
-					seenBig = allocJSONSeenTable(&seenSmall)
-				}
-				slot := uint32(tag^(tag>>33)) & (uint32(len(seenBig)) - 1)
-				for {
-					cur := seenBig[slot]
-					if cur == 0 {
-						seenBig[slot] = tag
-						seenCount++
-						break
-					}
-					if cur == tag {
-						return false, false
-					}
-					slot = (slot + 1) & (uint32(len(seenBig)) - 1)
-				}
-				expectKey = false
-			}
-		default:
-			if expectKey || !((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' ||
-				c == 'e' || c == 'E' || c == 't' || c == 'r' || c == 'u' ||
-				c == 'f' || c == 'a' || c == 'l' || c == 's' || c == 'n') {
-				return false, false
-			}
-		}
-	}
-	if depth != 0 {
-		if seenBig != nil {
-			jsonSeenTablePool.Put(seenBig)
-		}
-		return false, false
-	}
-	if seenBig != nil {
-		jsonSeenTablePool.Put(seenBig)
-	}
-	return true, maxDepth <= 6
-}
-
-var jsonSeenTablePool = sync.Pool{
-	New: func() any { return new([2048]uint64) },
-}
-
-//go:noinline
-func allocJSONSeenTable(small *[64]uint64) *[2048]uint64 {
-	tbl := jsonSeenTablePool.Get().(*[2048]uint64)
-	clear(tbl[:])
-	for _, tag := range small {
-		slot := uint32(tag^(tag>>33)) & (uint32(len(tbl)) - 1)
-		for tbl[slot] != 0 {
-			slot = (slot + 1) & (uint32(len(tbl)) - 1)
-		}
-		tbl[slot] = tag
-	}
-	return tbl
+	return true, facts.Depth <= 6
 }
 
 // ============================================================================

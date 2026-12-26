@@ -515,7 +515,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		return observedWS
 	}
 
-	// L2 Zero-Workspace Dedicated Micro-Scanners (JSON Duplicate Keys & Overflow-Only Fast Check)
+	// L2 may finish with a scoped key proof or the limits-only reducer.
 	if !w.forceAllLamps && x == nil && !counted && !layout && wireBase == 0 && !hasDomain {
 		if litMask == LampBit(LampBracketOverflow) && !members && !message && !escaped && !pattern && !compact &&
 			!mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup && !relative &&
@@ -562,7 +562,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				}
 			}
 			if len(jsonView) > 0 {
-				noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(jsonView, jsonLayoutEsc)
+				noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(jsonView, jsonLayoutEsc, words)
 				if noDup && (shallowOK || !deferredLimit && !litMask.Has(LampBracketOverflow) ||
 					len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) ||
 					w.fieldCannotOverflowFast(raw, fieldMode(f.loc, m.container), st, wireBase, words)) {
