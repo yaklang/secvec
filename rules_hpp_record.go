@@ -2939,14 +2939,13 @@ func inspectRecordChunkedBody(body []byte, declaredTrailers [][]byte) scalarProo
 	if len(body) >= 1 && (body[0] == '\r' || body[0] == '\n' || body[0] == ' ' || body[0] == '\t') {
 		return scalarProof{ClassHTTPSmuggling, "chunk_leading_whitespace"}
 	}
-	var r ragel.RecordChunkReader
 	var data [512]byte
 	var spans [16]ragel.GrammarSpan
 	var trailers [48]ragel.RecordChunkTrailer
-	if r.Reset(recordChunks, 0, data[:], spans[:], trailers[:]) != nil || r.Feed(body, true) != nil {
+	f, err := recordChunks.Read(body, data[:], spans[:], trailers[:])
+	if err != nil {
 		return scalarProof{}
 	}
-	f := r.Facts()
 	if f.FirstMarkEnd > 0 && f.LastNonSpace > f.FirstMarkEnd {
 		return scalarProof{ClassHTTPSmuggling, "chunk_trailing_surplus"}
 	}
