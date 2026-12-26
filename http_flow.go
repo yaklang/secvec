@@ -2514,8 +2514,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			pb.current.document = uint32(min(uint64(slotStart), uint64(math.MaxUint32)))
 		}
 	}
-	var pendingKey []byte
-	var incomplete bool
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
 	var projectedKey jsonKeyProjection
@@ -2538,23 +2536,20 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	// Binding must be identical with and without wire tracing. Media
 	// type is checked by the consumer of the input role.
 	chat := jsonMessages{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict}
+
+	cursor := jsonBodyPlan(pb.regions, records).Read(b, outer.parent)
+	cursor.ProbeContainers = strict
 	extensions := records & (jsonSingleQuotes | jsonBareKeys)
 	records &^= extensions
-	var newline bool
-	var arrayKeys [inlineJSONDepth][]byte
-	arrays := arrayKeys[:]
 	// A possible network report must have one nonempty entries array.
 	// Validate delimiters as the normal leaf scanner advances. This
 	// stricter check never changes extraction for other consumers.
 	report := pb.regions != nil && pb.regions.screen && len(b) <= 16<<10
 	var entries, policy bool
 	var last byte
-	depth := 0
-	n := len(b)
 	var lastKeyBytes []byte
 	var lastKeyStr string
 	hasLastKeyStr := false
-	expectVal := false
 	added := 0
 	var maxKeyLen int
 	var multiRoot, schemaOrDiffCue bool
@@ -2569,91 +2564,80 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		return lastKeyStr
 	}
 
-	for i := 0; i < n; {
-		c := b[i]
-		if extensions != 0 && depth > 0 && !grammar.bad && !incomplete &&
-			(c == '\'' && extensions&jsonSingleQuotes != 0 ||
-				extensions&jsonBareKeys != 0 && grammar.state.WantsKey() && jsonKeyStart(c)) {
-			// An extended literal invalidates standard envelopes.
-			rpc.active = false
-			if chat.active {
-				pb.regions.ambiguousPrompt = true
-			}
-			report = false
-			c = '"'
+	// The cursor owns the grammar, error recovery, name inheritance and
+	// raw offsets. This stack holds only application projections.
+	var event ragel.JSONEvent
+	var tupleHead []byte
+	var afterComma, prefix bool
+	for cursor.Next(&event) {
+		c, i, depth := event.First, event.Start, event.Depth
+		var incomplete bool
+		grammar.bad, incomplete = cursor.Faults()
+		var pendingKey []byte
+		if span := event.Member; span.Start != 0 {
+			pendingKey = b[span.Start:span.End]
 		}
-		if (records == jsonLines || records == jsonInText) && depth == 0 && grammar.state.AfterValue() {
-			if c > ' ' {
-				bindScalars = false
-				// An inferred multipart record must be one whole value.
-				bindMembers = false
+		if event.RecordBreak {
+			multiRoot, report = true, false
+			if records == jsonContainers {
+				pb.stats.JSONRecordBreaks++
+				rpc.active = false
+				if chat.active {
+					pb.regions.ambiguousPrompt = true
+				}
+				pb.current = outer
+				pb.current.container = httpJSON
+				grammar = jsonGrammar{}
+			} else {
+				bindScalars, bindMembers = false, false
 			}
-			if c == '\n' || c == '\r' {
-				newline = true
-			} else if c > ' ' && newline {
-				multiRoot = true
-				report = false
-				lastKeyBytes, hasLastKeyStr = nil, false
-				newline = false
-				if records == jsonInText && c != '{' && c != '[' {
-					history.active = false
-					// Text logs may interleave plain lines or prefixes
-					// with JSON records. Keep that text independently.
-					end := bytes.IndexAny(b[i:], "{\r\n")
-					if end < 0 {
-						end = n - i
-					}
-					plain := b[i : i+end]
-					pb.current.container = httpOpaque
-					pb.addBytes(LocBody, "_text", pb.fieldString(plain), plain)
-					pb.current.container = httpJSON
-					count++
+		}
+		// Keep at most the immediately preceding string span. A following
+		// comma and opening event commit the tuple without peeking ahead
+		// through whitespace or re-reading the next delimiter.
+		if tupleHead != nil {
+			if !afterComma && event.Kind == ragel.JSONComma {
+				afterComma = true
+			} else {
+				if afterComma && event.Kind == ragel.JSONOpen && added < limit && isLikelyJavaGadgetFQCN(tupleHead) {
+					strBytes := tupleHead
+					tuple := pb.decodeSpace(len(strBytes) + 8)
+					tuple = append(tuple, `["`...)
+					tuple = append(tuple, strBytes...)
+					tuple = append(tuple, `",{}`...)
+					pb.addBytes(LocBody, "jackson@type", pb.fieldString(tuple), tuple)
 					added++
-					i += end
-					newline = true
-					continue
+					count++
 				}
-				grammar.state = 0
-				multiRoot = true
+				tupleHead, afterComma = nil, false
 			}
 		}
-		switch c {
-		case '{', '[':
+		// Preserve the legacy display label even for an unfinished
+		// token. Only Member confers ownership or a field binding.
+		if event.RecordBreak || strict && (event.Kind == ragel.JSONOpen && c == '[' && depth < screenJSONDepth ||
+			event.Kind == ragel.JSONComma && event.Array) {
+			lastKeyBytes = b[event.Name.Start:event.Name.End]
+			hasLastKeyStr = false
+		}
+		switch event.Kind {
+		case ragel.JSONText:
+			history.active = false
+			plain := b[event.Start:event.End]
+			pb.current.container = httpOpaque
+			pb.addBytes(LocBody, "_text", pb.fieldString(plain), plain)
+			pb.current.container = httpJSON
+			count++
+			added++
+		case ragel.JSONOpen:
 			if strict {
-				// This contract only applies to an outer body which
-				// started with a container. Start a new scope only at a
-				// complete root. Never reset a prior parse error, accept a
-				// trailing scalar, or combine network reports across roots.
-				if records == jsonContainers && depth == 0 && grammar.state.AfterValue() && !grammar.bad && !incomplete {
-					pb.stats.JSONRecordBreaks++
-					multiRoot = true
-					rpc.active = false
-					if chat.active {
-						pb.regions.ambiguousPrompt = true
-					}
-					report = false
-					pb.current = outer
-					pb.current.container = httpJSON
-					lastKeyBytes, lastKeyStr, hasLastKeyStr = nil, "", false
-					grammar = jsonGrammar{}
-				}
 				if depth == inlineJSONDepth && len(stack) == inlineJSONDepth {
 					stack = append(stack, make([]jsonScope, screenJSONDepth-inlineJSONDepth)...)
-					arrays = append(arrays, make([][]byte, screenJSONDepth-inlineJSONDepth)...)
 				}
-				grammar.value(c)
 				if history.active {
 					history.member(depth, pendingKey, c, nil, len(pb.slots))
 				}
 				if rpc.active && depth == 1 {
 					rpc.member(pendingKey, c, nil)
-				}
-				if c == '[' && depth < len(stack) {
-					arrays[depth] = pendingKey
-					if pendingKey == nil && depth > 0 && stack[depth-1].delimiter == '[' {
-						arrays[depth] = arrays[depth-1]
-					}
-					lastKeyBytes, hasLastKeyStr = arrays[depth], false
 				}
 			}
 			if report {
@@ -2700,28 +2684,18 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					if depth == 2 && c == '{' {
 						pb.current.reportEntry++
 					}
-					scope.parent = jsonParent(pb.current.parent, pendingKey, c)
+
+					scope.parent = event.Path
 					pb.current.parent = scope.parent
 					pb.current.scope = i + 1
 				}
-			} else {
-				if strict {
-					pb.stats.mark(HTTPJSONDepthLimit)
-				}
-				incomplete = true
+			} else if strict {
+				pb.stats.mark(HTTPJSONDepthLimit)
 			}
 			bindings.name = nil
-			pendingKey = nil
-			depth++
-			pb.current.depth = depth
-			if depth > maxDepth {
-				maxDepth = depth
-			}
-			expectVal = (c == '[')
-			i++
-		case '}', ']':
+			pb.current.depth = depth + 1
+		case ragel.JSONClose:
 			if strict {
-				grammar.close(c)
 				if bindMembers && !grammar.bad && depth > 0 {
 					members.closeAt(depth, b)
 					descriptor.close(depth)
@@ -2741,9 +2715,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			}
 			if depth > 0 {
 				depth--
-				if depth < len(stack) && ((stack[depth].delimiter == '{') != (c == '}')) {
-					incomplete = true
-				}
 				if depth > 0 && depth <= len(stack) {
 					pb.current.parent = stack[depth-1].parent
 					pb.current.scope = stack[depth-1].offset + 1
@@ -2751,72 +2722,62 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.parent = outer.parent
 					pb.current.scope = outer.scope
 				}
-			} else {
-				incomplete = true
 			}
-			if pendingKey != nil {
-				incomplete = true
-			}
-			pendingKey = nil
 			pb.current.depth = depth
-			expectVal = false
-			i++
-		case ':':
-			if strict {
-				grammar.colon()
-			}
+		case ragel.JSONColon:
 			if report {
 				report = last == 'k'
 				last = ':'
 			}
-			expectVal = true
-			i++
-		case ',':
+
+			cursor.ProbeNext = report && (depth == 3 && string(pendingKey) == "url" ||
+				policy && depth == 2 && string(pendingKey) == "original-policy")
+		case ragel.JSONComma:
 			if report {
 				report = depth > 0 && last == 'v'
 				last = ','
 			}
-			if pendingKey != nil {
-				incomplete = true
+
+		case ragel.JSONPrefix:
+			var entry *httpFieldMeta
+			if report && last == ':' && (depth == 3 && string(pendingKey) == "url" ||
+				policy && depth == 2 && string(pendingKey) == "original-policy") {
+				entry = &pb.current
 			}
-			pendingKey = nil
-			expectVal = depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '['
-			if strict {
-				grammar.comma(depth, expectVal)
-				if expectVal {
-					lastKeyBytes, hasLastKeyStr = arrays[depth-1], false
-				}
+			grammar.nextPrefix(&cursor, b, event.End, entry, policy)
+			prefix = true
+		case ragel.JSONKey, ragel.JSONStringValue:
+			f := cursor.Text()
+			quotedToken := c == '"'
+			start := event.Start
+			if quotedToken || c == '\'' {
+				start++
 			}
-			i++
-		case '"':
-			var strBytes []byte
+			strBytes := b[start:f.End]
+			i = event.End
 			projectedKey.projected = false
-			var next int
-			quotedToken := b[i] == '"'
 			if !quotedToken {
-				grammar.observed = 0
-				strBytes, next = grammar.readExtendedToken(b, i, &pb.stats)
-			} else if strict {
-				var entry *httpFieldMeta
-				if report && last == ':' && (depth == 3 && string(pendingKey) == "url" ||
-					policy && depth == 2 && string(pendingKey) == "original-policy") {
-					entry = &pb.current
+				grammar = jsonGrammar{bad: grammar.bad}
+				if c == '\'' {
+					pb.stats.JSONSingleQuoted++
+				} else {
+					pb.stats.JSONBareKeys++
 				}
-				strBytes, next = grammar.readProjectedString(b, i, entry, policy, pb.regions.jsonBoundariesOnly, &projectedKey)
-			} else {
-				strBytes, next = readJSONStringBytes(b, i)
+				rpc.active = false
+				if chat.active {
+					pb.regions.ambiguousPrompt = true
+				}
+				report = false
+			} else if strict {
+				if !prefix {
+					grammar.quotedRecord, grammar.linkedTypes, grammar.letterEscapes = false, 0, 0
+				}
+				grammar.projectString(f, f.Start == start, pb.regions.jsonBoundariesOnly, cursor.Decoded())
 			}
-			if next-i != len(strBytes)+2 && (b[i] == '"' || b[i] == '\'') {
-				incomplete = true
-			}
-			i = next
-			j := i
-			for j < n && (b[j] == ' ' || b[j] == '\t' || b[j] == '\r' || b[j] == '\n') {
-				j++
-			}
+			prefix = false
 			if report {
 				pb.current.literal = false
-				if j < n && b[j] == ':' {
+				if event.Kind == ragel.JSONKey {
 					report = (last == '{' || last == ',') && len(strBytes) > 0 && (depth == 2) == policy
 					last = 'k'
 				} else {
@@ -2824,9 +2785,19 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					last = 'v'
 				}
 			}
-			if j < n && b[j] == ':' {
+			if event.Kind == ragel.JSONKey {
+				view := cursor.KeyView()
+				// Preserve the raw display and binding of an opaque quoted
+				// record used as a name. Other escapes still require the
+				// canonical key. Neither spelling changes the raw route.
+				if strict && view.QuoteEscapesOnly && quotedRecordStart(strBytes) {
+					grammar.keyEscape = false
+					view.Changed = false
+				}
+				projectedKey.facts = f
+				projectedKey.spelling = cursor.Spelling()
+				projectedKey.projected = view.Active && f.Closed && f.Start == start && f.Status&ragel.Invalid == 0 && (!f.Escaped || f.Status&ragel.Overflow == 0)
 				if strict {
-					grammar.key()
 					keys++
 					plainKeys = plainKeys && !grammar.keyEscape && quotedToken
 					if len(strBytes) > maxKeyLen {
@@ -2837,7 +2808,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						schemaOrDiffCue = true
 					}
 					if bindMembers && !grammar.bad && !incomplete && depth > 0 && quotedToken && i >= len(strBytes)+2 {
-						members.keyAt(depth, strBytes, i-len(strBytes)-1)
+						members.projectedName(depth, strBytes, cursor.Decoded(), start, f.Escaped)
 						descriptor.name(depth, strBytes)
 						scalarNames.key(strBytes, grammar.keyEscape, len(pb.slots))
 					}
@@ -2864,64 +2835,48 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						stack[depth-1].metadataKey(strBytes)
 					}
 				}
-				i = j
+
 				lastKeyBytes = strBytes
-				pendingKey = strBytes
 				hasLastKeyStr = false
 				keyForCheck := strBytes
 				var unescKey, canonicalKey []byte
-				if (strict && quotedToken && grammar.keyEscape) || (!(strict && quotedToken) && bytes.IndexByte(strBytes, '\\') >= 0) {
+				var alias string
+				if f.Escaped && view.Changed {
+					// Retain only the key that needs a lifetime beyond this event.
+					// An invalid or clipped projection never establishes identity.
+					decoded := cursor.Decoded()
+					unescKey = pb.allocScratch(len(decoded))
+					copy(unescKey, decoded)
 					if projectedKey.projected {
-						unescKey = pb.allocScratch(projectedKey.facts.Bytes)
-						copy(unescKey, projectedKey.data[:projectedKey.facts.Bytes])
+						canonicalKey = unescKey
 						if bindScalars {
 							bindings.projectedKey(&projectedKey)
 						}
-					} else if bindScalars && grammar.keyEscape && quotedToken {
-						unescKey, _ = bindings.decodeName(strBytes, pb)
-					} else {
-						unescKey, _ = unescapeJSONRawSlice(strBytes, pb, 256)
+						alias = projectedKey.spelling.Exact
 					}
-					canonicalKey = unescKey
+					if alias != "" {
+						pb.stats.GhostBits |= HTTPGhostBitsBCELDeser
+						unescKey = pb.allocScratch(len(alias))
+						copy(unescKey, alias)
+					}
 					if len(unescKey) > 0 {
-						// A comparison form changes only the screen, never the
-						// canonical key used for sibling identity.
-						var alias string
-						if projectedKey.projected {
-							alias = projectedKey.spelling.Exact
-						} else if hasGhostBitsCandidate(strBytes) {
-							// Legacy extensions can use a different decoder.
-							// Supply that decoded value to the same vocabulary.
-							var spelling ragel.JSONSpelling
-							jsonMemberText.ProjectDecoded(unescKey, &spelling)
-							alias = spelling.Exact
-						}
-						if alias != "" {
-							pb.stats.GhostBits |= HTTPGhostBitsBCELDeser
-							unescKey = pb.allocScratch(len(alias))
-							copy(unescKey, alias)
-							projectedKey.projected = false
-						}
 						keyForCheck = unescKey
 					}
 				}
 				if bindScalars && quotedToken && !grammar.bad && !incomplete {
 					bindings.key(strBytes, canonicalKey, &grammar)
 				}
-				var suspicious, identifier bool
-				if strict {
-					if projectedKey.projected {
-						v := projectedKey.facts.Name
-						suspicious = v.Contains || v.Exact
-						identifier = !suspicious && httpNameShape(v.Shape).identifier(len(keyForCheck))
+				// The literal backslash is in the declared special alphabet.
+				// If no escape fit the projection, the raw spelling is retained.
+				rawEscape := f.Escaped && !view.Changed
+				suspicious := alias != "" || rawEscape || f.Name.Contains || f.Name.Exact
+				identifier := strict && !suspicious && httpNameShape(f.Name.Shape).identifier(len(keyForCheck))
+				if pb.regions == nil {
+					if view.HashKnown && !rawEscape && alias == "" {
+						sketch.recordHash(view.FoldedHash)
 					} else {
-						suspicious, identifier = screenJSONKey(keyForCheck)
-					}
-				} else {
-					if pb.regions == nil {
 						sketch.addPrefixLowerBytes("JK:", keyForCheck)
 					}
-					suspicious = isSuspiciousParamKeyBytes(keyForCheck)
 				}
 				if identifier {
 					kName := resolveLastKey("")
@@ -2968,7 +2923,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 			} else {
 				if strict {
-					grammar.value('v')
 					if grammar.keyEscape || grammar.quotedRecord || !quotedToken {
 						schemaOrDiffCue = true
 					}
@@ -2985,8 +2939,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						stack[depth-1].metadataValue(pb, pendingKey, strBytes)
 					}
 				}
-				pendingKey = nil
-				if pb.views != nil && depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '[' {
+				if pb.views != nil && event.Array {
 					pb.current.scope = i + 1
 				}
 				count++
@@ -3004,13 +2957,13 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					}
 					slot := len(pb.slots)
 					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
-					if bindScalars && quotedToken && depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '{' && len(pb.slots) == slot+1 {
-						bindings.scalar(stack[depth-1].offset, &grammar, strBytes, true, slot)
+					if bindScalars && quotedToken && event.Scope >= 0 && !event.Array && len(pb.slots) == slot+1 {
+						bindings.scalar(event.Scope, &grammar, strBytes, true, slot)
 					}
 					if bindMembers && !grammar.bad && !incomplete && depth > 0 {
 						bindMembers = len(pb.slots) == slot+1 && quotedToken && i >= len(strBytes)+2
 						if bindMembers {
-							members.valueAt(depth, b, i-len(strBytes)-2, i, true, slot)
+							members.valueAt(depth, b, event.Start, event.End, true, slot)
 							descriptor.scalar(depth, descriptorValue{text: strBytes, quoted: true}, slot+1)
 						}
 					}
@@ -3024,23 +2977,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.versionEscapes = 0
 					pb.current.policyList = false
 					added++
-					// Unpack GraphQL inline literal arguments & amplification flags when not inside business-variable index tracking
-					if strict && (pb.regions == nil || pb.regions.business == nil) && depth > 0 && depth <= len(stack) &&
-						stack[depth-1].delimiter == '[' && j < n && b[j] == ',' && added < limit && isLikelyJavaGadgetFQCN(strBytes) {
-						// Check if next element in Jackson polymorphic 2-tuple ["pkg.Class", { ... }] is an object or array
-						kNext := j + 1
-						for kNext < n && (b[kNext] == ' ' || b[kNext] == '\t' || b[kNext] == '\r' || b[kNext] == '\n') {
-							kNext++
-						}
-						if kNext < n && (b[kNext] == '{' || b[kNext] == '[') {
-							tuple := pb.decodeSpace(len(strBytes) + 8)
-							tuple = append(tuple, `["`...)
-							tuple = append(tuple, strBytes...)
-							tuple = append(tuple, `",{}`...)
-							pb.addBytes(LocBody, "jackson@type", pb.fieldString(tuple), tuple)
-							added++
-							count++
-						}
+
+					if strict && pb.regions.business == nil && event.Array && added < limit {
+						tupleHead = strBytes
 					}
 					if strict && (pb.regions == nil || pb.regions.business == nil) && k == "query" && depth <= 2 && added < limit && looksLikeGraphQLQuery(strBytes) {
 						gqlAdded := pb.dissectGraphQLDocument(strBytes, true, limit-added)
@@ -3050,107 +2989,94 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(strBytes), strBytes) {
 					pb.addOverflow(LocBody, resolveLastKey("json_item"), reqSliceString(reqBase, reqStr, strBytes), strBytes)
 				}
-				expectVal = false
 			}
-		default:
-			if (expectVal || strict && grammar.state == 0) && ((c >= '0' && c <= '9') || c == '-' || c == 't' || c == 'f' || c == 'n') {
-				start := i
-				if strict {
-					i = grammar.readScalar(b, i)
-					if grammar.realNumber && i-start >= 5 {
-						schemaOrDiffCue = true
-					}
-				} else {
-					for i < n && b[i] != ',' && b[i] != '}' && b[i] != ']' && b[i] > ' ' {
-						i++
-					}
+		case ragel.JSONScalarValue:
+			start := event.Start
+			i = event.End
+			if strict {
+				grammar.decimal = cursor.Scalar()
+				grammar.realNumber = grammar.decimal.Real
+				if grammar.realNumber && i-start >= 5 {
+					schemaOrDiffCue = true
 				}
-				litBytes := b[start:i]
-				// Null is not emitted as a value slot. It still prevents
-				// certifying a homogeneous data filter.
-				if bindMembers && c == 'n' {
-					members.search.phase = searchInvalid
-					descriptor.scalar(depth, descriptorValue{}, 0)
-				}
-				if history.active {
-					history.member(depth, pendingKey, c, litBytes, len(pb.slots))
-				}
-				if rpc.active && depth == 1 {
-					rpc.member(pendingKey, c, litBytes)
-				}
-				if report {
-					report = last == ':' && c != 'n'
-					pb.current.literal = true
-					last = 'v'
-				}
-				pendingKey = nil
-				if pb.views != nil && depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '[' {
-					pb.current.scope = start + 1
-				}
-				count++
-				if !(len(litBytes) == 4 && litBytes[0] == 'n' && litBytes[1] == 'u' && litBytes[2] == 'l' && litBytes[3] == 'l') {
-					if added < limit {
-						if pb.regions != nil && pb.regions.business != nil {
-							pb.current.businessScalar = c
-							if grammar.realNumber {
-								pb.current.businessScalar = '.'
-							}
-						}
-						slot := len(pb.slots)
-						pb.addBytes(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
-						if bindScalars && depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '{' && len(pb.slots) == slot+1 {
-							bindings.scalar(stack[depth-1].offset, &grammar, litBytes, false, slot)
-						}
-						if bindMembers && !grammar.bad && !incomplete && depth > 0 {
-							bindMembers = len(pb.slots) == slot+1 && i > start
-							if bindMembers {
-								members.valueAt(depth, b, start, i, false, slot)
-								descriptor.scalar(depth, grammar.descriptorNumber(c), slot+1)
-							}
-						}
-						pb.current.businessScalar = 0
-						added++
-					} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(litBytes), litBytes) {
-						pb.addOverflow(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
-					}
-				}
-				expectVal = false
-			} else {
-				if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
-					report = false
-					if strict {
-						grammar.bad = true
-						// Preserve otherwise unaccounted bytes once, up to
-						// the next structural token. Never append a second
-						// copy of a previously extracted sibling.
-						end := i + ragel.JSONFragmentEnd(b[i:])
-						fragment := b[i:end]
-						broken := pb.current.broken
-						pb.current.broken = true
-						pb.addBytes(LocBody, "_json_fragment", pb.fieldString(fragment), fragment)
-						pb.current.broken = broken
-						added++
-						i = end
-						continue
-					}
-				}
-				i++
 			}
+			litBytes := b[start:i]
+			// Null is not emitted as a value slot. It still prevents
+			// certifying a homogeneous data filter.
+			if bindMembers && c == 'n' {
+				members.search.phase = searchInvalid
+				descriptor.scalar(depth, descriptorValue{}, 0)
+			}
+			if history.active {
+				history.member(depth, pendingKey, c, litBytes, len(pb.slots))
+			}
+			if rpc.active && depth == 1 {
+				rpc.member(pendingKey, c, litBytes)
+			}
+			if report {
+				report = last == ':' && c != 'n'
+				pb.current.literal = true
+				last = 'v'
+			}
+			if pb.views != nil && event.Array {
+				pb.current.scope = start + 1
+			}
+			count++
+			if !(len(litBytes) == 4 && litBytes[0] == 'n' && litBytes[1] == 'u' && litBytes[2] == 'l' && litBytes[3] == 'l') {
+				if added < limit {
+					if pb.regions != nil && pb.regions.business != nil {
+						pb.current.businessScalar = c
+						if grammar.realNumber {
+							pb.current.businessScalar = '.'
+						}
+					}
+					slot := len(pb.slots)
+					pb.addBytes(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
+					if bindScalars && event.Scope >= 0 && !event.Array && len(pb.slots) == slot+1 {
+						bindings.scalar(event.Scope, &grammar, litBytes, false, slot)
+					}
+					if bindMembers && !grammar.bad && !incomplete && depth > 0 {
+						bindMembers = len(pb.slots) == slot+1 && i > start
+						if bindMembers {
+							members.valueAt(depth, b, start, i, false, slot)
+							descriptor.scalar(depth, grammar.descriptorNumber(c), slot+1)
+						}
+					}
+					pb.current.businessScalar = 0
+					added++
+				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(litBytes), litBytes) {
+					pb.addOverflow(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
+				}
+			}
+
+		case ragel.JSONFragment:
+			report = false
+			fragment := b[event.Start:event.End]
+			broken := pb.current.broken
+			pb.current.broken = true
+			pb.addBytes(LocBody, "_json_fragment", pb.fieldString(fragment), fragment)
+			pb.current.broken = broken
+			added++
 		}
 	}
-	if strict && (grammar.bad || !grammar.state.AfterValue()) {
+	summary := cursor.Summary()
+	maxDepth = summary.MaxDepth
+	incomplete := summary.Broken || summary.Dropped != 0
+	grammar.bad = summary.SyntaxError
+	if summary.Dropped != 0 {
+		pb.stats.mark(HTTPFieldLimit)
+	}
+	if strict && grammar.bad {
 		pb.stats.mark(HTTPJSONFraming)
 		report = false
-	} else if rpc.complete() && depth == 0 && !incomplete && pendingKey == nil {
+	} else if rpc.complete() && summary.Complete && !incomplete {
 		pb.regions.jsonRPC = true
 	}
-	if bindScalars && bindings.replacement > 0 && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
-		depth == 0 && pendingKey == nil && len(pb.overflow) == overflowStart && extensions == 0 {
+	if bindScalars && bindings.replacement > 0 && summary.Complete && !incomplete && len(pb.overflow) == overflowStart && extensions == 0 {
 		pb.regions.memberReplacement, pb.regions.memberDecoded = bindings.replacement, bindings.decoded
 		pb.regions.memberVisual = bindings.visual
 	}
-	completeMembers := bindMembers && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
-		depth == 0 && pendingKey == nil && len(pb.overflow) == overflowStart
+	completeMembers := bindMembers && summary.Complete && !incomplete && len(pb.overflow) == overflowStart
 	// Nulls and empty collections may produce no slot. A complete
 	// scalar object requires one visible value for every member.
 	if completeMembers && extensions == 0 && records == jsonSingle && outer.container == httpOpaque && pb.regions.jsonRoot {
@@ -3163,15 +3089,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		pb.regions.members.proof.family == "" {
 		pb.regions.members = members.memberObservation
 	}
-	cleanStrictSingleRoot := strict && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
-		depth == 0 && pendingKey == nil && extensions == 0 && !multiRoot &&
+	cleanStrictSingleRoot := strict && summary.Complete && !incomplete && extensions == 0 && !multiRoot &&
 		plainKeys && maxDepth < 12 && maxKeyLen < 1024 && !schemaOrDiffCue
 	if !cleanStrictSingleRoot && (strict || records == jsonInText && pb.regions != nil && pb.regions.memberPart) &&
 		pb.stats.Issues&HTTPJSONDepthLimit == 0 && pb.regions.members.proof.family == "" &&
 		(outer.container != httpMultipart || pb.regions != nil && pb.regions.memberPart) {
 		jp := jsonLargeStructuralProof(b)
 		if jp.family == "" && strict {
-			jp = jsonParserDifferential(b, true)
+			jp = jsonContainerDifferential(b, cursor.CloseMismatch())
 		}
 		if jp.family == "" && records == jsonInText && pb.regions != nil && pb.regions.memberPart {
 			jp = structuredArgument(b)
@@ -3201,7 +3126,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			}
 		}
 	}
-	if history.active && history.root == 3 && history.lists&historyTransaction != 0 && history.lists&(historySpan|historyCrumb) != 0 && !grammar.bad && !incomplete && depth == 0 {
+	if history.active && history.root == 3 && history.lists&historyTransaction != 0 && history.lists&(historySpan|historyCrumb) != 0 && summary.Complete && !incomplete {
 		pb.regions.historyReport = true
 	}
 	if report && entries {
@@ -3211,7 +3136,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			pb.regions.reportFramed = true
 		}
 	}
-	if depth != 0 || incomplete || pendingKey != nil {
+	if incomplete {
 		pb.stats.mark(HTTPJSONFraming)
 		if pb.views != nil {
 			for i := slotStart; i < len(pb.slots); i++ {
