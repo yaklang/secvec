@@ -119,7 +119,7 @@ func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(raw []byte, mode morpheme.
 }
 
 func fieldCannotOverflowStats(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, wireBase int) bool {
-	if wireBase != 0 || st.BytesTotal != len(raw) || len(raw) > 16384 {
+	if wireBase != 0 || st.BytesTotal != len(raw) || len(raw) > 262144 {
 		return false
 	}
 	if len(raw)-st.Alphas-st.Digits < 7 {
@@ -173,9 +173,42 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	needExplain := !w.values.lazyRatios || w.families != nil || w.trace != nil || w.wireTrace != nil ||
 		w.budget.indexReplacement != 0 || w.budget.memberReplacement != 0 || w.budget.descriptorWitness != 0
 
+	// Fast O(1) exit when an inline blocking alert is already confirmed and this
+	// bounded ASCII field cannot trigger any morpheme resource-budget overflow.
+	if c.evidence.Kind != 0 && x == nil && !needExplain && !w.forceAllLamps && diag == nil &&
+		w.budget.fold.original == nil && !c.settings.observe(index) &&
+		st.NullBytes == 0 && st.HighBytes == 0 && st.NormHighBytes == 0 && st.EvasionUnicodeHits == 0 &&
+		st.Backslashes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
+		!m.residual && m.invalidEscapes == 0 && m.layers <= 1 &&
+		!(m.container == httpJSON && st.HasDecoded) && !transferShape(st) {
+		const interpLead0 = 1<<'$' | 1<<'<' | 1<<'#' | 1<<'%'
+		const interpOpen1 = 1 << ('{' - 64)
+		m0All := st.RawByteMask[0] | st.NormByteMask[0]
+		m1All := st.RawByteMask[1] | st.NormByteMask[1]
+		mayInterp := (m0All&interpLead0) != 0 && ((m1All&interpOpen1) != 0 || (m0All&(1<<'<') != 0 && m0All&(1<<'%') != 0))
+		if !mayInterp && (len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, 0)) {
+			return nil
+		}
+	}
+
 	// L0 Physical Silence Layer: O(1) byte-mask guard before any structural shape evaluation.
 	if !w.forceAllLamps && x == nil && !m.textPair && !m.fileContent && !m.residual && m.invalidEscapes == 0 &&
-		isL0PhysicallySilent(st, v, c.settings.observe(index), needExplain) {
+		(isL0PhysicallySilent(st, v, c.settings.observe(index), needExplain) ||
+			isL0CleanUTF8NaturalLanguage(raw, f, m, st, v, w.budget.fold.original == nil && !c.settings.observe(index), needExplain)) {
+		if diagEntry != nil {
+			diagEntry.level = IslandLevelL0Silent
+		}
+		return observedWS
+	}
+	if !w.forceAllLamps && x == nil && c.evidence.Kind == 0 && !needExplain && !c.settings.observe(index) &&
+		w.budget.fold.original == nil && !m.residual && m.invalidEscapes == 0 &&
+		maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0 && w.embed.sc != nil &&
+		maskHas(&st.RawByteMask, '{') &&
+		w.embed.sc.TrackActiveChainMask(ragel.TrackRaw) == 0 &&
+		(!st.HasDecoded || w.embed.sc.TrackActiveChainMask(ragel.TrackDecoded) == 0) &&
+		!w.embed.sc.TrackHasAnyFlag(ragel.TrackRaw, &w.engine.primitiveFlags) &&
+		(!st.HasDecoded || !w.embed.sc.TrackHasAnyFlag(ragel.TrackDecoded, &w.engine.primitiveFlags)) &&
+		isCleanZeroEscapeGraphQLSelectionField(w, f, m, raw, st) {
 		if diagEntry != nil {
 			diagEntry.level = IslandLevelL0Silent
 		}
@@ -221,6 +254,26 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			}
 		}
 		return observedWS
+	}
+	// Short-circuit non-UTF-16 binary wire/media bodies (e.g. Protobuf varint frames with raw control + high bytes)
+	// and clean zero-escape GraphQL selection sets before running full morpheme.Workspace reduction.
+	if !w.forceAllLamps && x == nil && !counted && !c.settings.observe(index) && !m.textPair && !m.fileContent &&
+		!m.residual && m.invalidEscapes == 0 && v[Dim2xMultiPrimConfirm] == 0 && !hasIslandDomain(v) {
+		const binaryCtrlMask0 = (uint64(1)<<32 - 1) &^ (1<<0 | 1<<'\t' | 1<<'\n' | 1<<'\r')
+		if f.loc == LocBody && m.container == httpOpaque && !c.xml && !m.plainText && !m.markdown &&
+			st.Ctrls >= 2 && st.HighBytes >= 4 && st.RawMaxBracketNest <= 8 &&
+			(st.RawByteMask[0]&binaryCtrlMask0) != 0 {
+			if diagEntry != nil {
+				diagEntry.level = IslandLevelL1Filtered
+			}
+			return observedWS
+		}
+		if isCleanZeroEscapeGraphQLSelectionField(w, f, m, raw, st) {
+			if diagEntry != nil {
+				diagEntry.level = IslandLevelL1Filtered
+			}
+			return observedWS
+		}
 	}
 	if m.textPair {
 		if diagEntry != nil {
@@ -570,24 +623,38 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			}
 			return observedWS
 		}
-		if onlyStructure && (litMask&^LampBit(LampBracketOverflow)) == LampBit(LampJSONMembers) && members && !message {
-			overflowSafe := !litMask.Has(LampBracketOverflow) ||
-				len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) ||
-				w.fieldCannotOverflowFast(raw, fieldMode(f.loc, m.container), st, wireBase)
-			if overflowSafe {
-				var jsonView []byte
-				jsonLayoutEsc := false
-				if st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 {
-					if (st.URLEncBytes == 0 && !st.QueryPlusDecoded || (f.loc == LocBody && m.container == httpJSON && !hypothesis)) && st.Backslashes == 0 {
-						jsonView = raw
-					} else if (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded && st.Backslashes == 0 && w.embed.sc != nil {
-						jsonView = w.embed.sc.NormBytes()
-					} else if f.loc == LocBody && m.container == httpJSON && st.URLEncBytes == 0 && st.Backslashes > 0 && st.Backslashes == int(m.layoutEscapes) {
-						jsonView = raw
-						jsonLayoutEsc = true
-					}
+		const jsonClosedStringSafeLamps LampMask = (1 << LampJSONMembers) | (1 << LampBracketOverflow) |
+			(1 << LampSQLPredicate) | (1 << LampSQLProjection) | (1 << LampQuotedSeq) | (1 << LampShellDispatch) |
+			(1 << LampHypothesis2x)
+		cleanJSONUTF8 := (st.HighBytes == 0 && st.NormHighBytes == 0) ||
+			(st.ValidUTF8 && (!st.HasDecoded || st.NormValidUTF8) &&
+				st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 &&
+				!maskHas(&st.RawByteMask, 0xc2) && !maskHas(&st.RawByteMask, 0xe2) && !maskHas(&st.RawByteMask, 0xef) &&
+				!maskHas(&st.NormByteMask, 0xc2) && !maskHas(&st.NormByteMask, 0xe2) && !maskHas(&st.NormByteMask, 0xef))
+		allowEscJSON := !escaped || (m.layers <= 3 && st.HasDecoded && st.HexUniEsc == 0 && st.HTMLEntCount == 0)
+		canL2JSON := (onlyStructure && (litMask&^LampBit(LampBracketOverflow)) == LampBit(LampJSONMembers) && members && !message) ||
+			(c.evidence.Kind == 0 && (litMask&^jsonClosedStringSafeLamps) == 0 &&
+				!message && allowEscJSON && !pattern && !compact && !mapping && !binding && !service && !linePair &&
+				!memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation && !application && !transfer &&
+				w.embed.sc != nil && (w.embed.sc.ZeroTrackEffects() || w.isPostC99MorphCleanAllowURL(w.embed.sc)))
+		if canL2JSON && len(raw) <= 262144 {
+			var jsonView []byte
+			jsonLayoutEsc := false
+			if st.BytesTotal == len(raw) && cleanJSONUTF8 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 {
+				if (st.URLEncBytes == 0 && !st.QueryPlusDecoded || (f.loc == LocBody && m.container == httpJSON && !hypothesis)) && st.Backslashes == 0 {
+					jsonView = raw
+				} else if (f.loc == LocQuery || m.container == httpForm) && m.layers <= 3 && st.HasDecoded && w.embed.sc != nil {
+					jsonView = w.embed.sc.NormBytes()
+				} else if f.loc == LocBody && m.container == httpJSON && !hypothesis && st.URLEncBytes == 0 && st.Backslashes > 0 {
+					jsonView = raw
+					jsonLayoutEsc = len(raw) >= 4 && raw[0] != '{' && raw[0] != '['
 				}
-				if len(jsonView) > 0 && checkJSONDuplicateKeysModeL2(jsonView, jsonLayoutEsc) {
+			}
+			if len(jsonView) > 0 {
+				noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(jsonView, jsonLayoutEsc)
+				if noDup && (!litMask.Has(LampBracketOverflow) || shallowOK ||
+					len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) ||
+					w.fieldCannotOverflowFast(raw, fieldMode(f.loc, m.container), st, wireBase)) {
 					if diagEntry != nil {
 						diagEntry.level = IslandLevelL2MicroScan
 					}

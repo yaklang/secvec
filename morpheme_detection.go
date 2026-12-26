@@ -80,6 +80,20 @@ type islandGate struct {
 	sourceDocument, sequence, method, transfer, dispatch, members, message, escaped  bool
 }
 
+func canStartEmbeddedHTTPRequest(st *ragel.StreamStats) bool {
+	okByte := func(b byte) bool {
+		if b == 0 {
+			return false
+		}
+		if b < ' ' || b >= 0x80 || b == '%' || b == '\\' || b == '&' {
+			return true
+		}
+		lb := b | 0x20
+		return lb == 'g' || lb == 'p' || lb == 'd'
+	}
+	return okByte(st.RawTrim.FirstByte) || (st.HasDecoded && okByte(st.NormTrim.FirstByte))
+}
+
 func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.transfer = g.transfer || transferShape(st)
 	g.mapping = g.mapping || mappingShape(st)
@@ -156,7 +170,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	const message = 1<<'/' | 1<<'.' | 1<<':' | 1<<'-'
 	const pair = 1<<'\r' | 1<<'\n'
 	canHaveHiddenLineBreak := !st.SingleLayerURL || st.HighBytes != 0 || st.NormHighBytes != 0 || st.Backslashes != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0
-	g.message = g.message || mask&message == message && (mask&pair == pair || canHaveHiddenLineBreak && (st.URLEncBytes >= 6 || st.Backslashes >= 4))
+	canStartReq := canStartEmbeddedHTTPRequest(st)
+	g.message = g.message || canStartReq && mask&message == message && (mask&pair == pair || canHaveHiddenLineBreak && (st.URLEncBytes >= 6 || st.Backslashes >= 4))
 	// A filter has two operand gaps and a suffix marker. Counts are
 	// admission hints only. Wide digits and operators need not appear
 	// in the ASCII buckets, and URL encoding can hide their separators.
@@ -165,7 +180,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	// A compact, escaped assignment can carry its own grammar. The
 	// masks never bind the assignment to a field or establish syntax.
 	const target = 1<<'?' | 1<<'=' | 1<<'/' | 1<<'.' | 1<<':'
-	g.escaped = g.escaped || mask&target == target && st.URLEncBytes > 0 && (mask&pair != 0 || canHaveHiddenLineBreak && (st.Backslashes >= 4 || st.HasDecoded && st.RawByteMask[0]&(1<<'%') != 0))
+	g.escaped = g.escaped || canStartReq && mask&target == target && st.URLEncBytes > 0 && (mask&pair != 0 || canHaveHiddenLineBreak && (st.Backslashes >= 4 || st.HasDecoded && st.RawByteMask[0]&(1<<'%') != 0))
 	// A projection may have no digits, quotes or comparisons.
 	const listOrStar = 1<<',' | 1<<'*'
 

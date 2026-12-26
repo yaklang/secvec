@@ -67,7 +67,7 @@ func fastAbsentClassical(flags *[ragel.FlagWords]uint64, e *payloadRulesEngine, 
 // host, userinfo '@', bracket, backslash, space, or internal/rebinding domain
 // returns false so RegionScanner runs full sub-machine evaluation.
 func verifyCleanFastPublicHTTPURL(raw []byte, authEnd int, rawMask *[4]uint64) bool {
-	if len(raw) < 6 || len(raw) >= 2048 {
+	if len(raw) < 6 || len(raw) > 4096 {
 		return false
 	}
 	if rawMask[0]&(1<<' '|1<<'\''|1<<'"'|1<<'<'|1<<'>') != 0 ||
@@ -259,7 +259,9 @@ func (w *HTTPRegionWorkspace) tryProjectFastHTTPASCII(
 		return nil, false
 	}
 	outSt := &fs.Stats
-	if outSt.Backslashes != 0 {
+	if outSt.Backslashes != 0 || outSt.NullBytes != 0 || outSt.Ctrls != 0 || !outSt.ValidUTF8 ||
+		(outSt.RawByteMask[0]&0xffffffff) != 0 || (outSt.RawByteMask[1]>>63) != 0 ||
+		(outSt.HasDecoded && (!outSt.NormValidUTF8 || (outSt.NormByteMask[0]&0xffffffff) != 0 || (outSt.NormByteMask[1]>>63) != 0)) {
 		return nil, false
 	}
 	rawRegs, decRegs := &fs.RawRegs, &fs.DecRegs

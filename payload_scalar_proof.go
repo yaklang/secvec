@@ -257,6 +257,52 @@ var nonEncodedScalarMask0, nonEncodedScalarMask1 = func() (uint64, uint64) {
 	return m0, m1
 }()
 
+func hasRawOnlyPercentProofCue(raw []byte, rm, nm *[4]uint64) bool {
+	if maskHas(rm, '=') && (rm[0]&(1<<'&'|1<<';'|1<<',')) != 0 {
+		return true
+	}
+	if !maskHas(rm, '%') {
+		return false
+	}
+	const delimNorm0 = (1 << '&') | (1 << '=') | (1 << ',') | (1 << ';') | (1 << '.') | (1 << '/') | (1 << '\n') | (1 << '\r') | 1
+	const delimNorm1 = 1 << ('\\' - 64)
+	if (nm[0]&delimNorm0) == 0 && (nm[1]&delimNorm1) == 0 && (nm[2]|nm[3]) == 0 {
+		return false
+	}
+	n := len(raw)
+	for i := 0; i+2 < n; i++ {
+		if raw[i] != '%' {
+			continue
+		}
+		h1 := raw[i+1] | 0x20
+		h2 := raw[i+2] | 0x20
+		switch h1 {
+		case '0':
+			if h2 == '0' || h2 == 'a' || h2 == 'd' {
+				return true
+			}
+		case '2':
+			if h2 == '6' || h2 == 'c' || h2 == 'e' || h2 == 'f' {
+				return true
+			}
+		case '3':
+			if h2 == 'b' || h2 == 'd' {
+				return true
+			}
+		case '5':
+			if h2 == 'c' {
+				return true
+			}
+		case 'e':
+			if h2 == '8' {
+				return true
+			}
+		}
+		i += 2
+	}
+	return false
+}
+
 func mayBeEncodedScalarMask(raw []byte, m *[4]uint64) bool {
 	return len(raw) >= 8 && len(raw) <= 384 &&
 		(m[2]|m[3]) == 0 && (m[0]&nonEncodedScalarMask0) == 0 && (m[1]&nonEncodedScalarMask1) == 0
@@ -344,7 +390,7 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 		if sc.MorphemeReady() {
 			return true
 		}
-		return force && len(raw)+st.NormLen >= 4096
+		return force && len(raw)+st.NormLen >= 2048
 	}
 	rawLoader := func(force bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec) {
 		if !canUseLazyMorph(force) || !ensureMorph() {
@@ -366,10 +412,7 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 		st.RawByteMask[0]&(1<<'\r'|1<<'\n'|1<<0|1<<'$') == 0 &&
 		!maskHas(&st.NormByteMask, '%') &&
 		(st.NormByteMask[0]&0xffffffff) == 0 &&
-		!maskHas(&st.RawByteMask, '.') && !maskHas(&st.RawByteMask, '=') &&
-		!(maskHas(&st.RawByteMask, '2') && (maskHas(&st.RawByteMask, '6') || maskLetter(&st.RawByteMask, 'c'))) &&
-		!(maskHas(&st.RawByteMask, '0') && (maskLetter(&st.RawByteMask, 'a') || maskLetter(&st.RawByteMask, 'd'))) &&
-		!(maskLetter(&st.RawByteMask, 'e') && maskHas(&st.RawByteMask, '8'))
+		!hasRawOnlyPercentProofCue(raw, &st.RawByteMask, &st.NormByteMask)
 	if !skipRedundantRawProve && scalarCue(raw, &st.RawByteMask) {
 		if p := proveScalarCoreLazy(raw, &st.RawByteMask, rawLoader, false); p.family != "" {
 			return p, ragel.TrackRaw

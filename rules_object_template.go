@@ -72,7 +72,7 @@ func objectTemplateScalarProofMasked(b []byte, m *[4]uint64) scalarProof {
 		return scalarProof{}
 	}
 	c0 := b[0] | 32
-	if b[0] == '{' || b[0] == '<' || b[0] == '#' || b[0] == '$' || b[0] == '%' || b[0] == '@' ||
+	if (b[0] == '{' && b[1] != '"' && b[1] != '}') || b[0] == '<' || b[0] == '#' || b[0] == '$' || b[0] == '%' || b[0] == '@' ||
 		b[0] == '[' && (m == nil || (m[0]&(1<<'.'|1<<'('|1<<')') == (1<<'.'|1<<'('|1<<')') && maskLetter(m, 'x'))) ||
 		c0 == 'b' && len(b) >= 14 && b[6] == ':' ||
 		(c0 == 'n' || c0 == 'd') && (m == nil || maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '.')) ||
@@ -933,6 +933,57 @@ const validNoneLettersMask = (uint64(1) << ('v' - 64)) | (uint64(1) << ('a' - 64
 	(uint64(1) << ('l' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('e' - 64)) |
 	(uint64(1) << ('t' - 64))
 
+const prototypeLettersMask = (uint64(1) << ('p' - 64)) | (uint64(1) << ('r' - 64)) |
+	(uint64(1) << ('o' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('y' - 64)) |
+	(uint64(1) << ('e' - 64))
+
+const constructorLettersMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) |
+	(uint64(1) << ('n' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('t' - 64)) |
+	(uint64(1) << ('r' - 64)) | (uint64(1) << ('u' - 64))
+
+const stdclassLettersMask = (uint64(1) << ('o' - 64)) | (uint64(1) << ('s' - 64)) |
+	(uint64(1) << ('t' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('c' - 64)) |
+	(uint64(1) << ('l' - 64)) | (uint64(1) << ('a' - 64))
+
+const systemLettersMask = (uint64(1) << ('s' - 64)) | (uint64(1) << ('y' - 64)) |
+	(uint64(1) << ('t' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('m' - 64))
+
+const popenLettersMask = (uint64(1) << ('p' - 64)) | (uint64(1) << ('o' - 64)) |
+	(uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64))
+
+const evalLettersMask = (uint64(1) << ('e' - 64)) | (uint64(1) << ('v' - 64)) |
+	(uint64(1) << ('a' - 64)) | (uint64(1) << ('l' - 64))
+
+const subprocLettersMask = (uint64(1) << ('s' - 64)) | (uint64(1) << ('u' - 64)) |
+	(uint64(1) << ('b' - 64)) | (uint64(1) << ('p' - 64)) | (uint64(1) << ('r' - 64)) |
+	(uint64(1) << ('o' - 64)) | (uint64(1) << ('c' - 64))
+
+const builtinLettersMask = (uint64(1) << ('b' - 64)) | (uint64(1) << ('u' - 64)) |
+	(uint64(1) << ('i' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('t' - 64)) |
+	(uint64(1) << ('n' - 64))
+
+func escapedPickleOrNestedMaskPossible(m *[4]uint64) bool {
+	if m == nil {
+		return true
+	}
+	m0, m1 := m[0], m[1]
+	low1 := m1 | ((m1 & 0x07fffffe) << 32)
+	if (low1&gasvLettersMask) == gasvLettersMask ||
+		(m0&((1<<':')|(1<<'8')|(1<<'"')) == ((1<<':')|(1<<'8')|(1<<'"')) && (low1&stdclassLettersMask) == stdclassLettersMask) {
+		return true
+	}
+	if m1&(uint64(1)<<('\\'-64)) != 0 && m0&(uint64(1)<<'.') != 0 {
+		if (low1&systemLettersMask) == systemLettersMask ||
+			(low1&popenLettersMask) == popenLettersMask ||
+			(low1&evalLettersMask) == evalLettersMask ||
+			(low1&subprocLettersMask) == subprocLettersMask ||
+			(low1&builtinLettersMask) == builtinLettersMask {
+			return true
+		}
+	}
+	return false
+}
+
 func deserLitPreGate(b []byte, m *[4]uint64) bool {
 	if m == nil {
 		return true
@@ -941,18 +992,23 @@ func deserLitPreGate(b []byte, m *[4]uint64) bool {
 	if (m0&deserLitFastM0) == 0 && (m1&deserLitFastM1) == 0 {
 		return false
 	}
+	low1 := m1 | ((m1 & 0x07fffffe) << 32)
 	if m1&(uint64(1)<<('\\'-64)) != 0 {
-		return true
+		const stdc0 = (uint64(1) << ':') | (uint64(1) << '8') | (uint64(1) << '"')
+		const pkl40 = (uint64(1) << '8') | (uint64(1) << '0') | (uint64(1) << '4') | (uint64(1) << '9') | (uint64(1) << '5')
+		if ((m0&stdc0) == stdc0 && (low1&stdclassLettersMask) == stdclassLettersMask) ||
+			((low1&(uint64(1)<<('x'-64))) != 0 && (m0&pkl40) == pkl40) {
+			return true
+		}
 	}
 	const bracketPair = (uint64(1) << ('[' - 64)) | (uint64(1) << (']' - 64))
-	if m1&bracketPair == bracketPair {
+	if m1&bracketPair == bracketPair && (low1&prototypeLettersMask) == prototypeLettersMask {
 		return true
 	}
 	const colonNL = (uint64(1) << ':') | (uint64(1) << '\n')
-	if m0&colonNL == colonNL {
+	if m0&colonNL == colonNL && (low1&constructorLettersMask) == constructorLettersMask {
 		return true
 	}
-	low1 := m1 | ((m1 & 0x07fffffe) << 32)
 	hasUnderscore := m1&(uint64(1)<<('_'-64)) != 0
 	if m0&(uint64(1)<<'=') != 0 {
 		const haltMask = (uint64(1) << ('h' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('t' - 64))
@@ -1190,13 +1246,13 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 	}
 
 	// 3e. Literal-escaped Python Pickle v0/v4/v5 opcode streams & nested JSON serialization envelopes
-	if (m == nil || maskHas(m, '\\') && maskHas(m, '.')) ||
+	if escapedPickleOrNestedMaskPossible(m) ||
 		b[0] == 0x80 || b[0] == 0xc2 ||
 		(c0 == 'g' && len(b) >= 16 && (b[1]|32) == 'a') ||
 		(c0 == 'y' && len(b) >= 24 && (b[1]|32) == 'w') ||
 		(len(b) >= 28 && hessianMaskPossible(m)) ||
 		hits&(1<<deserBitNestedJSON) != 0 {
-		if chain := verifyEscapedPickleOrNestedDeser(b); chain != "" {
+		if chain := verifyEscapedPickleOrNestedDeserMasked(b, m); chain != "" {
 			return chain
 		}
 	}
@@ -1491,8 +1547,20 @@ func binaryNulDeserProof(raw []byte) scalarProof {
 }
 
 func verifyEscapedPickleOrNestedDeser(b []byte) string {
+	return verifyEscapedPickleOrNestedDeserMasked(b, nil)
+}
+
+func verifyEscapedPickleOrNestedDeserMasked(b []byte, m *[4]uint64) string {
+	var low1 uint64 = ^uint64(0)
+	if m != nil {
+		low1 = m[1] | ((m[1] & 0x07fffffe) << 32)
+	}
 	// 1. Literal-escaped Pickle v0/v4/v5 streams (`cposix\nsystem\n(S'id'\ntR.`, `Cposix\nsystem\n...b.`, `\x8c\x02os\x8c\x06system\x93...`)
-	if findByte(b, '\\') >= 0 && findByte(b, '.') > 0 {
+	if (m == nil || (maskHas(m, '\\') && maskHas(m, '.') &&
+		((low1&systemLettersMask) == systemLettersMask || (low1&popenLettersMask) == popenLettersMask ||
+			(low1&evalLettersMask) == evalLettersMask || (low1&subprocLettersMask) == subprocLettersMask ||
+			(low1&builtinLettersMask) == builtinLettersMask))) &&
+		findByte(b, '\\') >= 0 && findByte(b, '.') > 0 {
 		var u1 [512]byte
 		n1, _ := unescapeJSONIntoStackBufMasked(b, u1[:])
 		view := u1[:n1]
@@ -1522,7 +1590,7 @@ func verifyEscapedPickleOrNestedDeser(b []byte) string {
 		return "python_pickle_frame_descriptor"
 	}
 	// 3. Caucho Hessian 1.0 stream header (`caucho Hessian 1.0` + `PriorityQueue`/`HashMap`)
-	if otHas(b, "hessian 1.0") && (otHas(b, "java.util.priorityqueue") || otHas(b, "java.util.hashmap")) {
+	if hessianMaskPossible(m) && otHas(b, "hessian 1.0") && (otHas(b, "java.util.priorityqueue") || otHas(b, "java.util.hashmap")) {
 		return "java_hessian_1_gadget"
 	}
 	// 4. Nested JSON string or leading token wrapping Base64 Pickle (`gASV...`) or PHP `stdClass` carrying shell `cmd`
@@ -1538,16 +1606,20 @@ func verifyEscapedPickleOrNestedDeser(b []byte) string {
 		}
 	}
 	if b[0] == '{' && b[len(b)-1] == '}' {
-		if idx := otIndexAt(b, "\"gasv"); idx > 0 {
-			rest := b[idx+1:]
-			if q := findByte(rest, '"'); q >= 16 {
-				if _, _, threat := peelCleanBase64Deser(rest[:q]); threat {
-					return "nested_json_pickle_stream"
+		if (low1 & gasvLettersMask) == gasvLettersMask {
+			if idx := otIndexAt(b, "\"gasv"); idx > 0 {
+				rest := b[idx+1:]
+				if q := findByte(rest, '"'); q >= 16 {
+					if _, _, threat := peelCleanBase64Deser(rest[:q]); threat {
+						return "nested_json_pickle_stream"
+					}
 				}
 			}
 		}
-		if otHas(b, "o:8:\\\"stdclass\\\"") && (otHas(b, "\\\"cmd\\\"") || otHas(b, "\\\\\\\"cmd\\\\\\\"")) && otHas(b, "id") {
-			return "nested_json_php_object_cmd"
+		if (low1 & stdclassLettersMask) == stdclassLettersMask {
+			if otHas(b, "o:8:\\\"stdclass\\\"") && (otHas(b, "\\\"cmd\\\"") || otHas(b, "\\\\\\\"cmd\\\\\\\"")) && otHas(b, "id") {
+				return "nested_json_php_object_cmd"
+			}
 		}
 	}
 	// 5. Base64-encoded ASCII hex Java stream (`YWNlZDAwMDU...` -> `aced0005737200...`)

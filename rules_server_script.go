@@ -180,7 +180,8 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// PHP tag enclosing backtick OS command execution (e.g. <?= `...`; ?> or <?php `...`; ?>)
-	if (hasToken(raw, "<?php") || hasToken(raw, "<?=")) && hasToken(raw, "?>") && findByte(raw, '`') >= 0 {
+	if phpTag && maskHas(m, '>') && maskHas(m, '`') &&
+		(hasToken(raw, "<?php") || hasToken(raw, "<?=")) && hasToken(raw, "?>") {
 		if b1 := findByte(raw, '`'); b1 >= 0 {
 			if b2 := findByte(raw[b1+1:], '`'); b2 > 0 && b2 <= 128 {
 				return scalarProof{ClassCodeWebShell, "php_backtick_exec"}
@@ -189,7 +190,7 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// Ruby string-interpolated backtick command (`#{...}` or "...#{`...`}...")
-	if findByte(raw, '`') >= 0 && hasToken(raw, "#{") && len(raw) <= 512 {
+	if len(raw) <= 512 && maskHas(m, '`') && maskHas(m, '#') && maskHas(m, '{') && hasToken(raw, "#{") {
 		if b1 := findByte(raw, '`'); b1 >= 0 {
 			if b2 := findByte(raw[b1+1:], '`'); b2 > 0 {
 				bt := raw[b1+1 : b1+1+b2]
@@ -265,6 +266,9 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	if !call && !shell {
 		return scalarProof{}
 	}
+	if !canMatchRuntimeScriptTokens(m) {
+		return scalarProof{}
+	}
 	flags := runtimeTokens.matchesMasked(raw, m)
 	if flags == 0 {
 		return scalarProof{}
@@ -323,6 +327,42 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 		return scalarProof{ClassCodeWebShell, "powershell_stager"}
 	}
 	return scalarProof{}
+}
+
+func canMatchRuntimeScriptTokens(m *[4]uint64) bool {
+	if maskHas(m, '_') || maskHas(m, '|') || maskHas(m, '$') || (m[0]&(1<<'\''|1<<'"')) != 0 {
+		return true
+	}
+	if maskHas(m, '6') && maskHas(m, '4') {
+		return true
+	}
+	if maskHas(m, '.') {
+		// Every dotted runtime token requires at least one of:
+		// e (.exec/.evaluate/eval./os.execute), c (.constructor/fromcharcode/webclient),
+		// b (process.binding/buffer.from), s (os.system), k (kernel./pkgutil.), r (require).
+		low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+		const dotReq = (uint64(1) << ('e' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('b' - 64)) |
+			(uint64(1) << ('s' - 64)) | (uint64(1) << ('k' - 64)) | (uint64(1) << ('r' - 64))
+		if (low1 & dotReq) != 0 {
+			return true
+		}
+	}
+	if maskHas(m, ' ') {
+		// Space-bearing non-dotted/non-quoted/non-$/non-| patterns:
+		// "new function(", "from subprocess import popen", "print qx(", "powershell ... -ep bypass".
+		if (maskLetter(m, 'f') && maskLetter(m, 'u') && maskLetter(m, 'n')) ||
+			(maskLetter(m, 'p') && (maskLetter(m, 'o') || maskLetter(m, 'q'))) {
+			return true
+		}
+	}
+	// Undotted call tokens: "groovyshell(" or "loadstring()("
+	if maskLetter(m, 'g') && maskLetter(m, 'y') && maskLetter(m, 'v') {
+		return true
+	}
+	if maskLetter(m, 'l') && maskLetter(m, 'd') && maskLetter(m, 'g') && maskHas(m, ')') {
+		return true
+	}
+	return false
 }
 
 func hasEmptyProcessRequestStub(after []byte) bool {

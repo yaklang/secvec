@@ -103,8 +103,10 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 	if !zeroEff || len(raw) < 1 || len(raw) > 4096 {
 		return false
 	}
+	allowURLSchemeSlashes := f.loc == LocHeader && (f.name == "referer" || f.name == "origin") &&
+		!st.HasDecoded && len(raw) >= 11 && (raw[0]|0x20) == 'h'
 	if st.Backslashes != 0 || st.NullBytes != 0 || st.HighBytes != 0 || st.NormHighBytes != 0 ||
-		st.CommentHits != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 ||
+		(st.CommentHits != 0 && !allowURLSchemeSlashes) || st.HexUniEsc != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 ||
 		st.BytesTotal != len(raw) {
 		return false
 	}
@@ -139,15 +141,17 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 	}
 	switch f.loc {
 	case LocQuery, LocBody:
-		if meta.component != httpValueOnly || (meta.container == httpJSON && maskHas(rm, '\\')) {
+		if meta.component != httpValueOnly || (meta.container == httpJSON && maskHas(rm, '\\')) ||
+			(maskHas(vm, ':') && (routingKey(unsafeStrBytes(f.name)) || isNavigationOrURLTarget(f.name))) {
 			return false
 		}
-		if (vm[0]&nonCleanCookiePipeMask0) != 0 || (vm[1]&(nonCleanCookiePipeMask1|(1<<('|'-64))|(1<<('~'-64)))) != 0 {
+		if (vm[0]&nonCleanCookiePipeMask0) != 0 || (vm[1]&(nonCleanCookiePipeMask1|(1<<('|'-64))|(1<<('~'-64)))) != 0 ||
+			(maskHas(vm, ' ') && ((hasNorm && st.NormTrim.FirstByte >= '0' && st.NormTrim.FirstByte <= '9') || (!hasNorm && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9'))) {
 			return false
 		}
-		if hasMagicB64OrSerLead(raw) ||
+		if hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw) ||
 			mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) ||
-			(mayBeEncodedScalarMask(raw, rm) && encodedScalar(raw).family != "") ||
+			(mayMatchEncodedScalarFast(raw, rm) && encodedScalar(raw).family != "") ||
 			(hasNorm && isPureBase64Mask(vm)) {
 			return false
 		}
@@ -194,12 +198,12 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 		if (rm[0]&hdrSyntax0) != 0 || (rm[1]&hdrSyntax1) != 0 {
 			return false
 		}
-		return !hasMagicB64OrSerLead(raw) && (!mayBeEncodedScalarMask(raw, rm) || encodedScalar(raw).family == "")
+		return !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || encodedScalar(raw).family == "")
 	case LocCookie:
 		if meta.component != httpValueOnly {
 			return false
 		}
-		rawEncOK := !hasMagicB64OrSerLead(raw) && (!mayBeEncodedScalarMask(raw, rm) || encodedScalar(raw).family == "")
+		rawEncOK := !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || encodedScalar(raw).family == "")
 		if !rawEncOK {
 			return false
 		}
@@ -257,12 +261,20 @@ func canSkipZeroSignalIsland(w *HTTPRegionWorkspace, index int, raw []byte, f ht
 		return false
 	}
 	if transferShape(st) {
-		return false
+		if singleURL || !st.ValidUTF8 || st.HighBytes != 0 || st.Backslashes != 0 ||
+			st.RawByteMask[0]&(1<<'%'|1<<'+') != 0 ||
+			morpheme.MayHaveTextTransferASCII(raw) {
+			return false
+		}
 	}
 	if (m0&(1<<'.')) != 0 && (mappingTrack(st.RawTrim, st.RawByteMask, false) || (singleURL && mappingTrack(st.NormTrim, st.NormByteMask, false))) {
 		return false
 	}
 	totalSpaces := st.Spaces + st.NormSpaces
+	if totalSpaces > 0 && ((st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9') ||
+		(singleURL && st.NormTrim.FirstByte >= '0' && st.NormTrim.FirstByte <= '9')) {
+		return false
+	}
 	if totalSpaces > 0 && (m0&(1<<'/')) != 0 {
 		if singleURL || (cmdSlashTrack(st.RawTrim, st.RawByteMask) && fastHasGateCmdHead(raw)) {
 			return false
@@ -290,6 +302,18 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 	raw := w.frame.batch.rawSlices[index]
 	var mask uint32
 
+	noExecFlags := zeroEff || (!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.httpExecutable) &&
+		(!st.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.httpExecutable)) &&
+		!sc.HasFlag(w.engine.flags.headerTransition) &&
+		!sc.HasFlag(w.engine.flags.templateRuntime) &&
+		!sc.HasFlag(w.engine.flags.sliceProgram) &&
+		!sc.HasFlag(w.engine.flags.nativeWord) &&
+		!sc.HasFlag(w.engine.flags.nativeBinding) &&
+		sc.TrackReg(ragel.TrackRaw, w.engine.regs.scalarLaunch) == 0 &&
+		(!st.HasDecoded || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.scalarLaunch) == 0) &&
+		!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.interruptedClause) &&
+		(!st.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.interruptedClause)))
+
 	screenOnly := w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active
 	if screenOnly {
 		if st.BytesTotal >= 16 && st.NullBytes == 0 &&
@@ -315,13 +339,6 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 		}
 	}
 
-	noExecFlags := zeroEff || (!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.httpExecutable) &&
-		(!st.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.httpExecutable)) &&
-		!sc.HasFlag(w.engine.flags.headerTransition) &&
-		!sc.HasFlag(w.engine.flags.templateRuntime) &&
-		!sc.HasFlag(w.engine.flags.sliceProgram) &&
-		!sc.HasFlag(w.engine.flags.nativeWord) &&
-		!sc.HasFlag(w.engine.flags.nativeBinding))
 	witnessMorphOnly := w.embed.witness.ready && w.embed.witness.morphologyOnly
 	fullInspect := !witnessMorphOnly || meta.argument != 0 || meta.filename ||
 		(!zeroEff && (sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) != 0 ||
@@ -331,22 +348,29 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 		mask |= candFullInspect
 	} else {
 		if st.BytesTotal >= 16 && (f.loc == LocQuery || f.loc == LocBody) &&
-			meta.component == httpValueOnly && !meta.identifier {
+			meta.component == httpValueOnly && !meta.identifier &&
+			(f.name == "prompt" || f.name == "user_prompt" || f.name == "user_message" ||
+				((f.name == "content" || f.name == "text") && meta.inputRole == userInput && w.context.jsonBody && !w.budget.ambiguousPrompt)) {
 			mask |= candDirective
 		}
 		if screenOnly && !st.HasFences {
 			hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
+			if f.loc == LocCookie && st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
+				st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 &&
+				st.NormLen == len(raw) && !(maskHas(&st.RawByteMask, '+') && operandStarts(raw, "+A")) {
+				hasNorm = false
+			}
 			var norm []byte
 			if hasNorm && sc != nil {
 				norm = sc.NormBytes()
 			}
-			if !(noExecFlags && canSkipPostC99Obfuscation(sc, raw, norm, hasNorm, f, meta, st)) {
+			if !(noExecFlags && w.cachedCanSkipPostC99Obfuscation(index, sc, raw, norm, hasNorm, f, meta, st)) {
 				mask |= candObfuscation
 			}
 		}
 	}
 
-	if (f.loc == LocQuery || f.loc == LocBody) && !canSkipZeroSignalIsland(w, index, raw, f, meta, st, noExecFlags, morphClean) {
+	if (f.loc == LocQuery || f.loc == LocBody) && !w.cachedCanSkipZeroSignalIsland(index, raw, f, meta, st, noExecFlags, morphClean) {
 		mask |= candIsland
 	}
 	return mask
@@ -373,6 +397,17 @@ func (w *HTTPRegionWorkspace) captureBehaviorMasked(index int, sc *ragel.Scratch
 				w.captureDestination(index, f, m, sc)
 			}
 		}
+		if w.context.evidenceTier >= 4 && !w.values.shadowing {
+			return
+		}
+	}
+	if (candMask&(candFullInspect|candObfuscation)) != 0 && !labels && w.context.evidence.Kind == 0 &&
+		w.isPostDestVerifiedCleanPublicHTTPURL(index, w.frame.batch.slots[index], &w.views.fields[index], sc, v) {
+		if w.postCache.index != index {
+			w.resetPostC99Cache(index)
+		}
+		w.postCache.postDestCleanURL = true
+		return
 	}
 	if (candMask & candFullInspect) != 0 {
 		w.inspectFieldBehavior(index, sc, v, labels)

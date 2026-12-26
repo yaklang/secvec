@@ -79,19 +79,78 @@ const (
 )
 
 func isL0PhysicallySilent(st *ragel.StreamStats, v *PVec2x, observeSettings, needExplain bool) bool {
-	if observeSettings || st.NullBytes != 0 || st.HighBytes != 0 || st.NormHighBytes != 0 ||
-		st.CommentHits != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 {
+	if observeSettings || st.NullBytes != 0 ||
+		st.CommentHits != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 || st.LatinFoldHits != 0 {
+		return false
+	}
+	hasHigh := st.HighBytes != 0 || st.NormHighBytes != 0
+	if hasHigh {
+		if !st.ValidUTF8 || (st.HasDecoded && !st.NormValidUTF8) ||
+			maskHas(&st.RawByteMask, 0xc2) || maskHas(&st.RawByteMask, 0xe2) || maskHas(&st.RawByteMask, 0xef) ||
+			maskHas(&st.NormByteMask, 0xc2) || maskHas(&st.NormByteMask, 0xe2) || maskHas(&st.NormByteMask, 0xef) {
+			return false
+		}
+	} else if (st.RawByteMask[2] | st.RawByteMask[3] | st.NormByteMask[2] | st.NormByteMask[3]) != 0 {
 		return false
 	}
 	m0 := st.RawByteMask[0] | st.NormByteMask[0]
 	m1 := st.RawByteMask[1] | st.NormByteMask[1]
-	if (m0&l0StructMask0) != 0 || (m1&l0StructMask1) != 0 || ((st.RawByteMask[2] | st.RawByteMask[3] | st.NormByteMask[2] | st.NormByteMask[3]) != 0) {
+	if (m0&l0StructMask0) != 0 || (m1&l0StructMask1) != 0 {
 		return false
 	}
 	if v != nil && (v[DimPrimSSRFNetScheme] > 0 || (needExplain && hasIslandDomain(v))) {
 		return false
 	}
 	if transferShape(st) {
+		return false
+	}
+	return true
+}
+
+// isL0CleanUTF8NaturalLanguage short-circuits non-evasion UTF-8 multilingual natural-language
+// fields (HighBytes > 0 or NormHighBytes > 0) before morpheme.Workspace falls back to slow
+// rune-by-rune feedLaneRune decoding, provided C99 byte masks prove zero code-injection delimiters.
+func isL0CleanUTF8NaturalLanguage(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, canShortCircuit, needExplain bool) bool {
+	if !canShortCircuit || (st.HighBytes == 0 && st.NormHighBytes == 0) ||
+		st.BytesTotal != len(raw) || len(raw) > 262144 || m.layers > 1 ||
+		st.NullBytes != 0 || !st.ValidUTF8 || (st.HasDecoded && !st.NormValidUTF8) ||
+		st.CommentHits != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0 ||
+		st.EvasionUnicodeHits != 0 || st.LatinFoldHits != 0 || st.HasFences {
+		return false
+	}
+	if maskHas(&st.RawByteMask, 0xc2) || maskHas(&st.RawByteMask, 0xe2) || maskHas(&st.RawByteMask, 0xef) ||
+		maskHas(&st.NormByteMask, 0xc2) || maskHas(&st.NormByteMask, 0xe2) || maskHas(&st.NormByteMask, 0xef) {
+		return false
+	}
+	if v != nil && (maxParamSlotAttack(v) > 0 || v[DimPrimSSRFNetScheme] > 0 || (needExplain && hasIslandDomain(v))) {
+		return false
+	}
+	const codeInj0 = ((uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')) |
+		(1 << '"') | (1 << '#') | (1 << '$') | (1 << '&') | (1 << '\'') |
+		(1 << '(') | (1 << ')') | (1 << '*') | (1 << '/') | (1 << ':') |
+		(1 << ';') | (1 << '<') | (1 << '=') | (1 << '>')
+	const codeInj1 = (1 << ('[' - 64)) | (1 << ('\\' - 64)) | (1 << (']' - 64)) |
+		(1 << ('`' - 64)) | (1 << ('{' - 64)) | (1 << ('|' - 64)) | (1 << ('}' - 64)) | (uint64(1) << 63)
+	m0 := st.RawByteMask[0] | st.NormByteMask[0]
+	m1 := st.RawByteMask[1] | st.NormByteMask[1]
+	if (m0&codeInj0) != 0 || (m1&codeInj1) != 0 {
+		return false
+	}
+	if maskHas(&st.RawByteMask, '%') {
+		if !((f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded &&
+			st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3) && !maskHas(&st.NormByteMask, '%')) {
+			return false
+		}
+	}
+	if (m0&(1<<'.')) != 0 && (hasToken(raw, "..") || mappingTrack(st.RawTrim, st.RawByteMask, false) ||
+		(st.HasDecoded && mappingTrack(st.NormTrim, st.NormByteMask, false)) ||
+		qualifiedTrack(st.RawTrim, m0) || (st.HasDecoded && qualifiedTrack(st.NormTrim, m0))) {
+		return false
+	}
+	if (m0&(1<<'-')) != 0 && hasToken(raw, "--") {
+		return false
+	}
+	if countedShape(st.RawTrim, st.RawByteMask) || (st.HasDecoded && countedShape(st.NormTrim, st.NormByteMask)) || transferShape(st) {
 		return false
 	}
 	return true
@@ -361,6 +420,12 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	}
 
 	mode := fieldMode(f.loc, m.container)
+	if allowedMask == LampBit(LampBracketOverflow) && hitsOut == nil {
+		if len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) || w.fieldCannotOverflowFast(raw, mode, st, wireBase) {
+			return 0
+		}
+		return LampBit(LampBracketOverflow)
+	}
 	var lit LampMask
 	// Reuse C99 single-pass normalized ASCII stream directly when available,
 	// eliminating duplicate %XX / + / UTF-8 decoding in Go.

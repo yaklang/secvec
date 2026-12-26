@@ -1791,9 +1791,14 @@ func checkJSONDuplicateKeysL2(view []byte) bool {
 }
 
 func checkJSONDuplicateKeysModeL2(view []byte, jsonLayoutEsc bool) bool {
+	ok, _ := checkJSONDuplicateKeysAndDepthL2(view, jsonLayoutEsc)
+	return ok
+}
+
+func checkJSONDuplicateKeysAndDepthL2(view []byte, jsonLayoutEsc bool) (bool, bool) {
 	n := len(view)
-	if n < 2 || n > 16384 {
-		return false
+	if n < 2 || n > 262144 {
+		return false, false
 	}
 	s, e := 0, n
 	for s < e && (view[s] == ' ' || view[s] == '\t' || view[s] == '\r' || view[s] == '\n') {
@@ -1802,30 +1807,32 @@ func checkJSONDuplicateKeysModeL2(view []byte, jsonLayoutEsc bool) bool {
 	for e > s && (view[e-1] == ' ' || view[e-1] == '\t' || view[e-1] == '\r' || view[e-1] == '\n') {
 		e--
 	}
-	if e-s < 2 || view[s] != '{' || view[e-1] != '}' {
-		return false
+	if e-s < 2 || !((view[s] == '{' && view[e-1] == '}') || (view[s] == '[' && view[e-1] == ']')) {
+		return false, false
 	}
 
-	var scopeStack [morpheme.MaxExprStackDepth]uint16
-	var seenHashes [64]uint64
+	var scopeStack [morpheme.MaxExprStackDepth]uint32
+	var seenSmall [64]uint64
+	var seenBig *[2048]uint64
 	seenCount := 0
 	punctCount := 0
-	nextScopeID := uint16(1)
+	nextScopeID := uint32(1)
 	depth := 0
+	maxDepth := 0
 	expectKey := false
 
 	for i := s; i < e; i++ {
 		c := view[i]
 		if c >= 0x80 {
-			return false
+			return false, false
 		}
 		if jsonLayoutEsc {
 			if c == '"' {
-				return false
+				return false, false
 			}
 			if c == '\\' {
 				if i+1 >= e {
-					return false
+					return false, false
 				}
 				nx := view[i+1]
 				if nx == 'n' || nx == 'r' || nx == 't' {
@@ -1833,7 +1840,7 @@ func checkJSONDuplicateKeysModeL2(view []byte, jsonLayoutEsc bool) bool {
 					continue
 				}
 				if nx != '"' {
-					return false
+					return false, false
 				}
 				i++
 				c = '"'
@@ -1844,37 +1851,43 @@ func checkJSONDuplicateKeysModeL2(view []byte, jsonLayoutEsc bool) bool {
 			continue
 		case '{':
 			punctCount++
-			if depth >= morpheme.MaxExprStackDepth || punctCount > 512 {
-				return false
+			if depth >= morpheme.MaxExprStackDepth || punctCount > 65536 || nextScopeID >= 0xfffff {
+				return false, false
 			}
 			scopeStack[depth] = nextScopeID
 			nextScopeID++
 			depth++
+			if depth > maxDepth {
+				maxDepth = depth
+			}
 			expectKey = true
 		case '}':
 			if depth <= 0 {
-				return false
+				return false, false
 			}
 			depth--
 			expectKey = false
 		case '[':
 			punctCount++
-			if depth >= morpheme.MaxExprStackDepth || punctCount > 512 {
-				return false
+			if depth >= morpheme.MaxExprStackDepth || punctCount > 65536 {
+				return false, false
 			}
 			scopeStack[depth] = 0
 			depth++
+			if depth > maxDepth {
+				maxDepth = depth
+			}
 			expectKey = false
 		case ']':
 			if depth <= 0 {
-				return false
+				return false, false
 			}
 			depth--
 			expectKey = false
 		case ',':
 			punctCount++
-			if punctCount > 512 {
-				return false
+			if punctCount > 65536 {
+				return false, false
 			}
 			if depth > 0 && scopeStack[depth-1] != 0 {
 				expectKey = true
@@ -1888,12 +1901,18 @@ func checkJSONDuplicateKeysModeL2(view []byte, jsonLayoutEsc bool) bool {
 			h := uint64(14695981039346656037)
 			if jsonLayoutEsc {
 				for i < e {
-					if view[i] >= 0x80 || view[i] == '"' {
-						return false
+					if view[i] == '"' || (expectKey && view[i] >= 0x80) {
+						if seenBig != nil {
+							jsonSeenTablePool.Put(seenBig)
+						}
+						return false, false
 					}
 					if view[i] == '\\' {
 						if i+1 >= e {
-							return false
+							if seenBig != nil {
+								jsonSeenTablePool.Put(seenBig)
+							}
+							return false, false
 						}
 						if view[i+1] == '"' {
 							kEnd = i
@@ -1901,14 +1920,20 @@ func checkJSONDuplicateKeysModeL2(view []byte, jsonLayoutEsc bool) bool {
 							break
 						}
 						if expectKey {
-							return false
+							if seenBig != nil {
+								jsonSeenTablePool.Put(seenBig)
+							}
+							return false, false
 						}
 						switch view[i+1] {
 						case '/', 'n', 'r', 't', '\\':
 							i += 2
 							continue
 						default:
-							return false
+							if seenBig != nil {
+								jsonSeenTablePool.Put(seenBig)
+							}
+							return false, false
 						}
 					}
 					if expectKey {
@@ -1918,19 +1943,36 @@ func checkJSONDuplicateKeysModeL2(view []byte, jsonLayoutEsc bool) bool {
 					i++
 				}
 				if kEnd < 0 {
-					return false
+					if seenBig != nil {
+						jsonSeenTablePool.Put(seenBig)
+					}
+					return false, false
 				}
 			} else {
 				for i < e && view[i] != '"' {
-					if view[i] == '\\' || view[i] >= 0x80 {
-						if expectKey {
-							return false
+					if expectKey && (view[i] == '\\' || view[i] >= 0x80) {
+						if seenBig != nil {
+							jsonSeenTablePool.Put(seenBig)
 						}
-						i++
-						if i >= e {
-							return false
+						return false, false
+					}
+					if view[i] == '\\' {
+						if i+1 >= e {
+							if seenBig != nil {
+								jsonSeenTablePool.Put(seenBig)
+							}
+							return false, false
 						}
-						continue
+						switch view[i+1] {
+						case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+							i += 2
+							continue
+						default:
+							if seenBig != nil {
+								jsonSeenTablePool.Put(seenBig)
+							}
+							return false, false
+						}
 					}
 					if expectKey {
 						h ^= uint64(view[i])
@@ -1939,38 +1981,98 @@ func checkJSONDuplicateKeysModeL2(view []byte, jsonLayoutEsc bool) bool {
 					i++
 				}
 				if i >= e {
-					return false
+					if seenBig != nil {
+						jsonSeenTablePool.Put(seenBig)
+					}
+					return false, false
 				}
 				kEnd = i
 			}
 			strSlice := view[kStart:kEnd]
 			if eqFoldASCII(strSlice, "content-length") || eqFoldASCII(strSlice, "transfer-encoding") ||
 				eqFoldASCII(strSlice, "content_length") || eqFoldASCII(strSlice, "transfer_encoding") {
-				return false
+				return false, false
 			}
 			if expectKey && depth > 0 && scopeStack[depth-1] != 0 {
-				if string(strSlice) == "__proto__" || string(strSlice) == "constructor" || string(strSlice) == "prototype" {
-					return false
+				if (len(strSlice) > 0 && (strSlice[0] == '$' || strSlice[0] == '@')) ||
+					string(strSlice) == "__proto__" || string(strSlice) == "constructor" || string(strSlice) == "prototype" {
+					if seenBig != nil {
+						jsonSeenTablePool.Put(seenBig)
+					}
+					return false, false
 				}
-				tag := (uint64(scopeStack[depth-1]) << 48) | (h & 0x0000ffffffffffff)
+				if seenCount >= 1536 {
+					return false, false
+				}
+				tag := (uint64(scopeStack[depth-1]) << 44) | (h & 0x00000fffffffffff)
 				if tag == 0 {
 					tag = 1
 				}
-				for k := 0; k < seenCount; k++ {
-					if seenHashes[k] == tag {
-						return false
+				if seenBig == nil {
+					for k := 0; k < seenCount; k++ {
+						if seenSmall[k] == tag {
+							return false, false
+						}
 					}
+					if seenCount < len(seenSmall) {
+						seenSmall[seenCount] = tag
+						seenCount++
+						expectKey = false
+						break
+					}
+					seenBig = allocJSONSeenTable(&seenSmall)
 				}
-				if seenCount >= len(seenHashes) {
-					return false
+				slot := uint32(tag^(tag>>33)) & (uint32(len(seenBig)) - 1)
+				for {
+					cur := seenBig[slot]
+					if cur == 0 {
+						seenBig[slot] = tag
+						seenCount++
+						break
+					}
+					if cur == tag {
+						return false, false
+					}
+					slot = (slot + 1) & (uint32(len(seenBig)) - 1)
 				}
-				seenHashes[seenCount] = tag
-				seenCount++
 				expectKey = false
+			}
+		default:
+			if expectKey || !((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' ||
+				c == 'e' || c == 'E' || c == 't' || c == 'r' || c == 'u' ||
+				c == 'f' || c == 'a' || c == 'l' || c == 's' || c == 'n') {
+				return false, false
 			}
 		}
 	}
-	return depth == 0
+	if depth != 0 {
+		if seenBig != nil {
+			jsonSeenTablePool.Put(seenBig)
+		}
+		return false, false
+	}
+	if seenBig != nil {
+		jsonSeenTablePool.Put(seenBig)
+	}
+	return true, maxDepth <= 6
+}
+
+var jsonSeenTablePool = sync.Pool{
+	New: func() any { return new([2048]uint64) },
+}
+
+//go:noinline
+func allocJSONSeenTable(small *[64]uint64) *[2048]uint64 {
+	tbl := jsonSeenTablePool.Get().(*[2048]uint64)
+	clear(tbl[:])
+	for _, tag := range small {
+		slot := uint32(tag^(tag>>33)) & (uint32(len(tbl)) - 1)
+		for tbl[slot] != 0 {
+			slot = (slot + 1) & (uint32(len(tbl)) - 1)
+		}
+		tbl[slot] = tag
+	}
+	return tbl
 }
 
 func checkStaticGraphQLL2(view []byte) bool {

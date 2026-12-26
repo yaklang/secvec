@@ -1814,18 +1814,8 @@ func hasMixedNonHexBase64(b []byte) bool {
 
 //go:noinline
 func tryDecodeBase64ExploitToken(tok []byte) HTTPBehavior {
-	if len(tok) < 12 || len(tok) > 2048 {
+	if !mayDecodePrintableUTF8B64Lead(tok) {
 		return 0
-	}
-	if eq := bytes.IndexByte(tok, '='); eq >= 0 {
-		if len(tok)-eq > 2 {
-			return 0
-		}
-		for k := eq; k < len(tok); k++ {
-			if tok[k] != '=' {
-				return 0
-			}
-		}
 	}
 	var decBuf [1536]byte
 	dn, ok := decodeBase64NoAlloc(decBuf[:], tok)
