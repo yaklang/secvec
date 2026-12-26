@@ -1024,7 +1024,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					meta.cookieToken(normSlice, &st.NormByteMask, true, true) ||
 					isStrictCleanCookieKVList(normSlice, &st.NormByteMask, f.name) ||
 					(meta.component == httpValueOnly && (meta.recordForm(normSlice, true, true, recordAny) ||
-						isStrictCleanTelemetryCookie(meta, sc, rawSlice, normSlice, true, f.name, rawMask, &st.NormByteMask))) {
+						w.cookieTelemetry(index, sc, rawSlice, true))) {
 					return
 				}
 			}

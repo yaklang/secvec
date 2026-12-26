@@ -746,6 +746,7 @@ type zeroSignalAnchor struct {
 type postC99EvalCache struct {
 	index            int
 	head             [2]uint8
+	telemetry        [2]uint8
 	morphChecked     bool
 	morphOK          bool
 	rawShape         bool
@@ -785,7 +786,7 @@ func (w *HTTPRegionWorkspace) cachedCanSkipPostC99Obfuscation(index int, sc *rag
 	if w.postCache.index == index && w.postCache.obfChecked {
 		return w.postCache.obfClean
 	}
-	ok := canSkipPostC99Obfuscation(sc, raw, norm, hasNorm, f, meta, st)
+	ok := w.canSkipPostC99Obfuscation(index, sc, raw, norm, hasNorm, f, meta, st)
 	if w.postCache.index != index {
 		w.resetPostC99Cache(index)
 	}
@@ -3161,7 +3162,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 					(!maskHas(vm, '.') && len(view) >= 16 && len(view) <= 512 && isPureBase64Mask(vm) && !(len(view) >= 4 && (hasMagicB64OrSerLead(view) || hasCaseSensitiveB64Magic(view)))) ||
 					isStrictCleanCookieKVList(view, vm, f.name) ||
 					meta.acceptsKeyHex(raw, &st.RawByteMask) ||
-					isStrictCleanTelemetryCookie(meta, sc, raw, view, hasNorm, f.name, &st.RawByteMask, vm)) &&
+					w.cookieTelemetry(index, sc, raw, hasNorm)) &&
 				!fieldPrototype(sc, hasNorm, view, vm)) {
 			isVerifiedCleanCookieStruct = true
 		}
@@ -3575,7 +3576,42 @@ func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, v
 	return true
 }
 
-func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats) bool {
+const (
+	cookieTelemetryOther uint8 = iota + 1
+	cookieTelemetryMatch
+)
+
+// The three consumers of a completed Cookie lane ask for the same
+// structural proof. The cache belongs to this field's consume call.
+// Raw and decoded projections remain distinct even at equal lengths.
+// Pre-scan decodes, slices and shared-batch copies are never cache keys.
+func (w *HTTPRegionWorkspace) cookieTelemetry(index int, sc *ragel.Scratch, raw []byte, decoded bool) bool {
+	meta := &w.views.fields[index]
+	name := w.frame.batch.slots[index].name
+	original := w.frame.batch.rawSlices[index]
+	st := &sc.Stats
+	view, mask, tr := raw, &st.RawByteMask, ragel.TrackRaw
+	if decoded {
+		view, mask, tr = sc.NormBytes(), &st.NormByteMask, ragel.TrackDecoded
+	}
+	eligible := w.postCache.index == index && sc == w.embed.sc && st.BytesTotal == len(raw) &&
+		len(raw) > 0 && len(original) == len(raw) && &original[0] == &raw[0] && !meta.truncated && (!decoded || len(view) > 0)
+	if eligible {
+		if x := w.postCache.telemetry[tr]; x != 0 {
+			return x == cookieTelemetryMatch
+		}
+	}
+	result := isStrictCleanTelemetryCookie(meta, sc, raw, view, decoded, name, &st.RawByteMask, mask)
+	if eligible {
+		w.postCache.telemetry[tr] = cookieTelemetryOther
+		if result {
+			w.postCache.telemetry[tr] = cookieTelemetryMatch
+		}
+	}
+	return result
+}
+
+func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scratch, raw, norm []byte, hasNorm bool, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats) bool {
 	if canSkipZeroSignalObfuscation(raw, f, meta, st, sc != nil && sc.ZeroDecisionEffects()) {
 		return true
 	}
@@ -3700,7 +3736,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 				}
 			}
 			if !isCookiePair && (!hasNorm || isCleanSingleLayerCookieURL(raw, meta, st)) &&
-				isStrictCleanTelemetryCookie(meta, sc, raw, view, hasNorm, f.name, rm, vm) {
+				w.cookieTelemetry(index, sc, raw, hasNorm) {
 				return true
 			}
 		}

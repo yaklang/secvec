@@ -433,3 +433,75 @@ func BenchmarkHTTPCookieLanes(b *testing.B) {
 		})
 	}
 }
+
+func TestCookieTelemetryFieldLifetime(t *testing.T) {
+	for _, program := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
+		sc, err := program.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		w := new(HTTPRegionWorkspace)
+		w.embed.sc = sc
+		b := &w.frame.batch
+		b.slots = []httpParamRef{{loc: LocCookie, name: "theme"}, {loc: LocCookie, name: "color"}}
+		b.rawSlices = make([][]byte, 2)
+		w.views.fields = make([]httpFieldMeta, 2)
+		raw := []byte("blue%2Esky")
+		b.rawSlices[0] = raw
+		b.rawSlices[1] = raw
+		scan := func() {
+			t.Helper()
+			w.resetPostC99Cache(0)
+			w.views.fields[0] = httpFieldMeta{component: httpValueOnly}
+			if _, err := program.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, sc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		scan()
+		if !maskHas(&sc.Stats.RawByteMask, '%') || !maskHas(&sc.Stats.NormByteMask, '.') || !sc.Stats.HasDecoded || string(sc.NormBytes()) != "blue.sky" {
+			t.Fatal("expected a complete derived view")
+		}
+		for _, decoded := range []bool{false, true, true, false} {
+			if got := w.cookieTelemetry(0, sc, raw, decoded); got != decoded {
+				t.Fatalf("decoded %t returned %t", decoded, got)
+			}
+		}
+		if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryOther || w.postCache.telemetry[ragel.TrackDecoded] != cookieTelemetryMatch {
+			t.Fatal("the two lanes must keep separate outcomes")
+		}
+		// An independent spelling can have exactly the same width and mask.
+		// Only the original slot owns the cached proof.
+		copy(raw, "blue.~text")
+		scan()
+		other := []byte("blue~text.")
+		if len(other) != len(raw) || computeBytePresenceMask(other) != sc.Stats.RawByteMask {
+			t.Fatal("fixture layout")
+		}
+		if !w.cookieTelemetry(0, sc, raw, false) || w.cookieTelemetry(0, sc, other, false) || !w.cookieTelemetry(0, sc, raw, false) {
+			t.Fatal("foreign same-size view read or replaced a field result")
+		}
+		// Reusing the slot and the input storage still starts a new field.
+		copy(raw, "blue_sky_a")
+		scan()
+		if w.postCache.telemetry != [2]uint8{} || !w.cookieTelemetry(0, sc, raw, false) {
+			t.Fatal("stale field state")
+		}
+		if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryMatch || w.postCache.telemetry[ragel.TrackDecoded] != 0 {
+			t.Fatal("raw proof supplied a decoded fact")
+		}
+
+		w.resetPostC99Cache(0)
+		w.cookieTelemetry(1, sc, raw, false)
+		w.cookieTelemetry(0, sc, append([]byte(nil), raw...), false)
+		w.cookieTelemetry(0, sc, raw[:len(raw)-1], false)
+		w.views.fields[0].truncated = true
+		w.cookieTelemetry(0, sc, raw, false)
+		w.views.fields[0].truncated = false
+		w.embed.sc = nil
+		w.cookieTelemetry(0, sc, raw, false)
+		if w.postCache.telemetry != [2]uint8{} {
+			t.Fatal("cached a different field, partial span, copy or foreign scratch")
+		}
+	}
+}

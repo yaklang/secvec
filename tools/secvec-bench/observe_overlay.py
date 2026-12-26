@@ -69,6 +69,7 @@ def setup_stages(sources, cgo):
     # readers the argument is the unconsumed suffix, not the token width.
     # The passes overlay records the committed length at return.
     for file, fn, label, width in (
+        ("sparse_active_v042", "isStrictCleanTelemetryCookie", "cookie.telemetry", "len(view)"),
         ("http_form_plan", "extractPairs", "form.frame", "len(raw)"),
         ("http_assignment_plan", "read", "form.independent", "len(raw)"),
         ("http_assignment_plan", "proof", "form.wire_proof", "len(raw)"),
@@ -161,6 +162,14 @@ def validate_passes(obs):
     # The wire, field, normalized and scratch views must partition each
     # operation. A scratch slice has no identity for a repeated visit.
     views = (".wire", ".raw", ".norm", ".unresolved")
+    # Every post-scan request either computes the proof or reuses the
+    # field-local answer. Pre-scan observations have no committed lane.
+    counts = obs.get("Scan", {}).get("Counts", {})
+    for key in ("Calls", "Bytes"):
+        def count(label):
+            return counts.get("cookie.telemetry." + label, {}).get(key, 0)
+        if count("request") != count("run") + count("reuse"):
+            raise ValueError("cookie proof counts do not reconcile for " + key)
     visits = obs["Visits"]
     for name, total in visits.items():
         if name.endswith(views):
@@ -220,6 +229,11 @@ def setup_passes(sources):
         "http_review": {"detectInto": "defer svprobe.Request(raw).Done()"},
         "sparse_active_v042": {
             "trySkipPreC99ZeroSignal": "defer svprobe.Field(index,raw,nil).Leave()",
+            "cookieTelemetry": 'svprobe.Add("cookie.telemetry.request",len(raw))',
+            "isStrictCleanTelemetryCookie": (
+                'if sc == nil {svprobe.Add("cookie.telemetry.pre",len(raw))} '
+                'else {svprobe.Add("cookie.telemetry.run",len(raw))}'
+            ),
         },
         "http_regions": {"consume": "defer svprobe.Field(i,raw,sc.NormBytes()).Leave()"},
         "document": {"computeBytePresenceMask": 'svprobe.Visit("byte_mask",b,nil)'},
@@ -271,6 +285,9 @@ def setup_passes(sources):
     for name, funcs in hooks.items():
         for func, statement in funcs.items():
             sources[name] = inject(sources[name], func, statement)
+    reuse = "return x == cookieTelemetryMatch"
+    sources["sparse_active_v042"] = patch(
+        sources["sparse_active_v042"], reuse, 'svprobe.Add("cookie.telemetry.reuse",len(raw))\n' + reuse)
     # Measure only committed scalar bytes. Counting len(raw) here would
     # count the remainder of an entire JSON document for every leaf.
     sources["mr/json_scalar"] = patch(

@@ -52,6 +52,19 @@ class TestObserve(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scratch identity"):
             validate_passes({"Visits": visits})
 
+    def test_cookie_projection_accounting(self):
+        counts = {"cookie.telemetry.request": dict(Calls=5, Bytes=40),
+                  "cookie.telemetry.run": dict(Calls=2, Bytes=12),
+                  "cookie.telemetry.pre": dict(Calls=7, Bytes=62),
+                  "cookie.telemetry.reuse": dict(Calls=3, Bytes=28)}
+        obs = {"Visits": {}, "Scan": {"Counts": counts}}
+        validate_passes(obs)
+        for key in ("Calls", "Bytes"):
+            counts["cookie.telemetry.reuse"][key] += 1
+            with self.assertRaisesRegex(ValueError, "cookie proof counts"):
+                validate_passes(obs)
+            counts["cookie.telemetry.reuse"][key] -= 1
+
     def test_require_unique_target(self):
         code = "func (w *Scanner) call(\n value []byte,\n) bool {\nreturn true\n}\n"
         self.assertIn("{\ncount()\nreturn true", inject(code, "call", "count()"))
