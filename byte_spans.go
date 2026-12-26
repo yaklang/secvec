@@ -58,11 +58,13 @@ func headerDelimiters(chars string) *asciispan.Table {
 	return asciispan.New(class)
 }
 
+const headerValueBytes = "<>'\"`${}()\\|%@"
+
 // Token and header character sets.
 var (
 	wordDelimiters            = headerDelimiters(" \t")
 	hostDelimiters            = headerDelimiters("'\"${}<>;/\\@")
-	headerValueDelimiters     = headerDelimiters("<>'\"`${}()\\|%@")
+	headerValueDelimiters     = headerDelimiters(headerValueBytes)
 	headerStatementDelimiters = headerDelimiters("<>'\"`${}();|\\%@")
 	headerQuotedDelimiters    = headerDelimiters("<>'`${}()\\|%@")
 	authorityDelimiters       = headerDelimiters(" \t\r\n'\"<>`${};|\\@%?#")

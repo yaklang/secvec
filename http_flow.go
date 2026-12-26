@@ -673,7 +673,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		hasCL, hasTE := false, false
 		isChunkedReq := false
 		var reqContentEncoding, rawCT, rawTE []byte
-		var rawCTFlags uint64 // follows the retained raw occurrence, even across duplicates
+		var requestMedia, rawCTFlags httpMedia // follows the retained raw occurrence, even across duplicates
 		clCount := 0
 		declaredSize := -1
 		wafBypassHdr := 0.0
@@ -891,22 +891,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 			case "content-type":
-				if rawCT == nil && fd.ContentType == "" && screen != nil &&
-					(httpEqualFold(vBytes, "application/json") || httpEqualFold(vBytes, "application/x-www-form-urlencoded")) {
-					rawCT = vBytes
-					if len(vBytes) == len("application/json") {
-						fd.ContentType = "application/json"
-					} else {
-						fd.ContentType = "application/x-www-form-urlencoded"
-					}
-					screen.regions.declaredCT = fd.ContentType
-					screen.regions.rpc = 0
-					addTypedHeader("content-type", vBytes, false)
-					break
-				}
-				rawMedia, _ := rawContentTypePlan.Matches(vBytes)
-				prevMultipart := rawCTFlags&(1<<mediaMultipart) != 0
-				curMultipart := rawMedia&(1<<mediaMultipart) != 0
+				content, rawMedia, hasDelimiter := screen.projectMedia(vBytes)
+				prevMultipart := rawCTFlags.has(ctMultipart)
+				curMultipart := rawMedia.has(ctMultipart)
 				if screen != nil && (fd.ContentType != "" || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPFramingConflict)
 					if rawCT != nil && len(vBytes) > 0 && !httpEqualFold(rawCT, string(vBytes)) {
@@ -921,24 +908,22 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				// treating its text as a charset or RPC media subtype.
 				// Also recognize comma-prefixed or duplicate Content-Type parser differentials
 				// (e.g., "application/x-www-form-urlencoded, multipart/form-data; boundary=...").
-				const multipart = "multipart/form-data"
-				if screen != nil && ((httpHasPrefixFold(vBytes, multipart) && (len(vBytes) == len(multipart) || vBytes[len(multipart)] == ';')) ||
-					(prevMultipart && !curMultipart)) {
-					fd.ContentType = multipart
+				if screen != nil && (rawMedia.has(ctMultipartExact|ctMultipartParam) || prevMultipart && !curMultipart) {
+					fd.ContentType, requestMedia = "multipart/form-data", normalizedMultipart
 				} else {
-					fd.ContentType = screen.lowerContentType(vBytes)
+					fd.ContentType, requestMedia = content, rawMedia
 				}
-				if curMultipart || prevMultipart || rawMedia&(1<<mediaOctets) != 0 {
+				if curMultipart || prevMultipart || rawMedia.has(ctOctets) {
 					isUpload = 0.95
 				}
 				if screen != nil {
 					screen.regions.declaredCT = fd.ContentType
-					screen.regions.rpc = rpcMedia(fd.ContentType)
+					screen.regions.rpc = requestMedia.rpc()
 				}
-				if pBatch.isRPC(fd.ContentType) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
+				if requestMedia.isRPC(screen != nil) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.95
 				}
-				addTypedHeader("content-type", vBytes, headerValueDelimiters.Contains(vBytes))
+				addTypedHeader("content-type", vBytes, hasDelimiter)
 			case "grpc-encoding", "connect-content-encoding":
 				if screen != nil {
 					if kLow[0] == 'g' {
@@ -1282,7 +1267,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			}
 		}
-		multipart := screen != nil && strings.Contains(fd.ContentType, "multipart/")
+		multipart := screen != nil && requestMedia.has(ctMultipart)
 		if screen != nil && body == nil {
 			pBatch.stats.mark(HTTPMalformedHeader)
 		}
@@ -1354,8 +1339,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocQuery)
 			}
-			if len(body) > 0 && len(rawCT) >= 9 && (multipart || rawCTFlags&(1<<mediaBoundary) != 0) {
-				if (rawCTFlags&(1<<mediaDashBoundary) != 0 && (bytes.HasSuffix(rawCT, []byte("boundary=--")) || bytes.HasSuffix(rawCT, []byte(`boundary="--"`)))) ||
+			if len(body) > 0 && len(rawCT) >= 9 && (multipart || rawCTFlags.has(ctBoundary)) {
+				if (rawCTFlags.has(ctDashBoundary) && (bytes.HasSuffix(rawCT, []byte("boundary=--")) || bytes.HasSuffix(rawCT, []byte(`boundary="--"`)))) ||
 					hasRecordMultipartBoundaryAnomaly(rawCT, body) {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
@@ -1370,7 +1355,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 			}
-			if strings.HasPrefix(fd.ContentType, "text/plain") && len(body) >= 24 &&
+			if requestMedia.has(ctText) && len(body) >= 24 &&
 				(body[0] == ' ' || body[0] == '\t' || body[0] == '\r' || body[0] == '\n') &&
 				hasEmbeddedHTTPRequestLine(body) {
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
@@ -1474,7 +1459,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 		}
 		// Protocol-layer body de-obfuscation (chunked -> gzip/deflate -> UTF-16/UTF-7), zero cost on plain HTTP.
-		isBinaryRPC := pBatch.isRPC(fd.ContentType)
+		isBinaryRPC := requestMedia.isRPC(screen != nil)
 		reqBody := body
 		reqBodyDecoded := false
 		var source *httpBodySource
@@ -1512,8 +1497,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		// A multipart body has independent per-part encodings. Charset
 		// guessing over the envelope can corrupt delimiters and file bytes.
-		media := screen != nil && len(reqBody) > 0 && (strings.HasPrefix(fd.ContentType, "image/") ||
-			fd.ContentType == "application/octet-stream") && screen.screenMedia(reqBody)
+		media := screen != nil && len(reqBody) > 0 && requestMedia.has(ctImage|ctBinary) && screen.screenMedia(reqBody)
 		if !media && !multipart && !isBinaryRPC && (len(reqBody) >= 4 || screen != nil && len(reqBody) > 0) {
 			if screen != nil && screen.regions != nil && screen.regions.fold.enabled {
 				fold := &screen.regions.fold
@@ -1532,7 +1516,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 		}
 		if screen != nil && !reqBodyDecoded && !hasTE && len(reqContentEncoding) == 0 &&
-			(isBinaryRPC && screen.regions.framing.RestoreLatin1Binary || multipart && screen.regions.framing.ProtobufPart && httpEqualFold(rawCT, "multipart/form-data")) {
+			(isBinaryRPC && screen.regions.framing.RestoreLatin1Binary || multipart && screen.regions.framing.ProtobufPart && rawCTFlags.has(ctMultipartExact)) {
 			if dec := screen.recordProto(reqBody); dec != nil {
 				reqBody, reqBodyDecoded = dec, true
 				if source != nil {
@@ -1542,7 +1526,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		if screen != nil && screen.regions.framing.Base64JSON &&
 			screen.stats.Issues&(HTTPTransferCoding|HTTPChunkFraming|HTTPContentCoding|HTTPCharsetError|HTTPBodyDecodeLimit) == 0 {
-			if dec := screen.decodeBase64JSON(reqBody, fd.ContentType); dec != nil {
+			if dec := screen.decodeJSONEnvelope(reqBody, requestMedia.has(ctPlainJSON)); dec != nil {
 				if reqBodyDecoded {
 					screen.stats.DecodedBytes += len(reqBody)
 				}
@@ -1569,8 +1553,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		// Keep the trimmed view for sniffing conflicting structured bodies.
 		bodyData := bodyTrim
 		if screen != nil && !media && len(bodyTrim) != len(reqBody) {
-			mediaType, _, _ := strings.Cut(fd.ContentType, ";")
-			if strings.Trim(mediaType, " \t") == "application/x-www-form-urlencoded" {
+			if requestMedia.has(ctForm) {
 				bodyData = reqBody
 			}
 		}
@@ -1583,7 +1566,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			clCount == 1 && declaredSize == len(body) && !hasTE && len(reqContentEncoding) == 0 &&
 			!reqBodyDecoded && len(bodyTrim) == len(body) && !screen.regions.contentDecoded &&
 			(len(body) == 2 && rawCT == nil && pingTarget == nil ||
-				fd.ContentType == "text/ping" && string(fetchMode) == "no-cors" &&
+				requestMedia.has(ctPing) && string(fetchMode) == "no-cors" &&
 					(bytes.HasPrefix(pingTarget, []byte("https://")) || bytes.HasPrefix(pingTarget, []byte("http://"))) &&
 					httpEqualFold(body[:len(body)-1], fd.ContentType[len("text/"):])) {
 			screen.regions.markerBytes = uint8(len(body))
@@ -1596,7 +1579,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				len(uaBytes) > 0 && string(fetchMode) == "cors" && wafBypassHdr == 0 &&
 				clCount == 1 && declaredSize == len(body) && !hasTE && reqContentEncoding == nil &&
 				!reqBodyDecoded && !screen.regions.contentDecoded && !originSc.HasFlag(hr.httpWireFlags.hostSSRFOrOAST) &&
-				(fd.ContentType == "multipart/form-data" || fd.ContentType == "application/json") &&
+				requestMedia.has(ctMultipartExact|ctJSONExact) &&
 				bytes.HasPrefix(origin, []byte("https://")) && len(referer) == len(origin)+1 &&
 				bytes.HasPrefix(referer, origin) && referer[len(origin)] == '/' {
 				screen.regions.timingHost = originHost
@@ -1617,7 +1600,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		pBatch.formHint = bodySc != nil && bodySc.HasFlag(hr.httpWireFlags.bodyDispHdr)
 		// Request Body
 		if screen != nil && len(bodyTrim) == 0 && len(reqBody) > 0 && !media {
-			if jsonType, _ := jsonMedia(fd.ContentType); jsonType {
+			if jsonType, _ := requestMedia.json(); jsonType {
 				pBatch.stats.mark(HTTPJSONFraming)
 			}
 		}
@@ -1642,7 +1625,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if pBatch.regions != nil {
 				bodyLimit = math.MaxInt
 			}
-			extractBodyParams2x(bodyTrim, bodyData, reqBaseForBody, reqStrForBody, fd.ContentType, rawCT, pBatch, &sketch, bodyLimit)
+			extractProjectedBody(bodyTrim, bodyData, reqBaseForBody, reqStrForBody, fd.ContentType, requestMedia, rawCT, pBatch, &sketch, bodyLimit)
 			scoreBodySemanticSignals2x(bodyData, bodySc, &httpBlock)
 		}
 		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
@@ -1654,7 +1637,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 			}
 			if fd.Method == "POST" && len(rawQuery) > 0 && pBatch.regions.indexReplacement == 0 &&
-				strings.HasPrefix(fd.ContentType, "application/x-www-form-urlencoded") {
+				requestMedia.has(ctFormPrefix) {
 				if rep := findCrossLocationQueryFormConflict(pBatch); rep > 0 {
 					pBatch.regions.indexReplacement = rep
 				}
@@ -1770,6 +1753,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		var kLowStack [48]byte
 		isChunkedResp := false
 		var respContentEncoding []byte
+		var responseMedia httpMedia
 		for len(remLines) > 0 {
 			var ln []byte
 			ln, remLines, _ = httpHeaderLines.Marked(remLines)
@@ -1795,7 +1779,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 			switch string(kLow) {
 			case "content-type":
-				fd.RespContentType = internLowerContentType(vBytes)
+				fd.RespContentType, responseMedia, _ = (*httpParamBatch)(nil).projectMedia(vBytes)
 			case "content-encoding":
 				respContentEncoding = vBytes
 			case "transfer-encoding":
@@ -1856,7 +1840,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		httpBlock[Dim2xHTTPRespAmpDump-88] = clamp01(math.Max(math.Max(respLog*0.75, amp*0.85), math.Max(lat*0.55, exportHdr)))
 
-		sc.analyzeResponseBody2x(respBody, fd.RespContentType, &httpBlock, &sketch)
+		sc.analyzeProjectedResponse(respBody, responseMedia, &httpBlock, &sketch)
 
 		// Joint Request-Response Attack Coupling [Dim2xHTTPCoupling = 117]
 		reqAtk := math.Max(float64(httpBlock[Dim2xHTTPMaxParamAtk-88]), float64(httpBlock[Dim2xHTTPDebugProbe-88]))
@@ -1969,40 +1953,8 @@ func internLowerContentType(vBytes []byte) string {
 }
 
 func (b *httpParamBatch) lowerContentType(vBytes []byte) string {
-	var lowBuf [64]byte
-	if len(vBytes) <= len(lowBuf) {
-		low := lowBuf[:len(vBytes)]
-		for i := 0; i < len(vBytes); i++ {
-			low[i] = asciiLowerLUT[vBytes[i]]
-		}
-		switch string(low) {
-		case "application/json":
-			return "application/json"
-		case "application/json; charset=utf-8":
-			return "application/json; charset=utf-8"
-		case "application/json;charset=utf-8":
-			return "application/json;charset=utf-8"
-		case "application/x-www-form-urlencoded":
-			return "application/x-www-form-urlencoded"
-		case "text/html":
-			return "text/html"
-		case "text/html; charset=utf-8":
-			return "text/html; charset=utf-8"
-		case "text/plain":
-			return "text/plain"
-		case "text/plain; charset=utf-8":
-			return "text/plain; charset=utf-8"
-		case "multipart/form-data":
-			return "multipart/form-data"
-		case "application/octet-stream":
-			return "application/octet-stream"
-		}
-		if b != nil {
-			return b.headerName(low)
-		}
-		return string(low)
-	}
-	return strings.ToLower(string(vBytes))
+	ct, _, _ := b.projectMedia(vBytes)
+	return ct
 }
 
 func splitHTTPHeadBody(raw []byte) (head, body []byte) {
@@ -2668,6 +2620,10 @@ func scoreUserAgent2xBytes(sc *httpProtocolFlags, hasAcceptLang, hasSecFetch boo
 }
 
 func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
+	return extractProjectedBody(body, form, reqBase, reqStr, contentType, declaredMedia(contentType), rawCT, pb, sketch, limit)
+}
+
+func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string, media httpMedia, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
 	if len(body) == 0 {
 		body = form
 	}
@@ -2678,17 +2634,13 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 		if mode := pb.regions.rpc; mode != 0 {
 			return pb.screenRPC(body, mode, sketch), 2
 		}
-	} else if isGRPCOrProtobufContentType(contentType) {
+	} else if media.has(ctRawRPC) {
 		pb.current.container = httpRPC
 		if cnt, ok := dissectGRPCWebBody2x(body, contentType, pb, sketch, limit); ok {
 			return cnt, 2
 		}
 	}
-	isMultipart := strings.Contains(contentType, "multipart/") &&
-		(strings.Contains(contentType, "multipart/form-data") ||
-			strings.Contains(contentType, "multipart/mixed") ||
-			strings.Contains(contentType, "multipart/related") ||
-			strings.Contains(contentType, "multipart/alternative"))
+	isMultipart := media.has(ctMultipartBody)
 	if !isMultipart && len(body) > 16 && body[0] == '-' && body[1] == '-' {
 		isMultipart = pb.formHint
 	}
@@ -2704,7 +2656,7 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 			return cnt, 2
 		}
 	}
-	if strings.Contains(contentType, "application/graphql") && !strings.Contains(contentType, "json") {
+	if media.has(ctRawGraphQL) && !media.has(ctRawJSON) {
 		pb.admitBulkBody(len(body), false)
 		pb.current.container = httpOpaque
 		pb.addBytes(LocBody, "_body", pb.fieldString(body), body)
@@ -2712,12 +2664,12 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 		return 1 + extra, 2
 	}
 	isJSON := body[0] == '{' || body[0] == '['
-	jsonType := strings.Contains(contentType, "json")
+	jsonType := media.has(ctRawJSON)
 	var records jsonFormat
 	if pb.regions != nil && pb.regions.screen {
-		jsonType, records = jsonMedia(contentType)
+		jsonType, records = media.json()
 		if isJSON && jsonType && records == jsonSingle {
-			records = pb.regions.framing.containerFormat(contentType)
+			records = pb.regions.framing.containerFormat(media.has(ctPlainJSON))
 		}
 		if isJSON && !jsonType {
 			isJSON = looksLikeJSONContainer(body)
@@ -2733,7 +2685,7 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 			return 1, 1
 		}
 	}
-	formType := strings.Contains(contentType, "x-www-form-urlencoded")
+	formType := media.has(ctRawForm)
 	pb.current.conflict = (isJSON && formType) || (jsonType && !isJSON && bytes.IndexByte(body, '=') >= 0)
 	if isJSON || jsonType {
 		pb.admitBulkBody(len(body), true)
@@ -2779,9 +2731,8 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 	pb.current.container = httpOpaque
 	// Only complete, explicitly typed bodies can be a single text
 	// field. Never assign this role to a sniffed or nested document.
-	media, _, _ := strings.Cut(contentType, ";")
 	whole := !pb.stats.Incomplete && (pb.regions != nil && pb.regions.screen || len(body) <= 512)
-	pb.current.markdown = whole && strings.TrimSpace(media) == "text/markdown"
+	pb.current.markdown = whole && media.has(ctMarkdown)
 	pb.current.plainText = whole && plainTextDocument(contentType)
 	if pb.regions != nil && pb.regions.screen {
 		pb.admitBulkBody(len(body), false)
@@ -2806,8 +2757,8 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 	}
 	pb.current.markdown, pb.current.plainText = false, false
 	extraXML := 0
-	if (pb.regions != nil && pb.regions.screen || strings.Contains(contentType, "xml")) &&
-		(strings.Contains(contentType, "xml") || bytes.HasPrefix(body, []byte("<?xml")) || bytes.HasPrefix(body, []byte("<!DOCTYPE")) || bytes.HasPrefix(body, []byte("<soap"))) {
+	if (pb.regions != nil && pb.regions.screen || media.has(ctRawXML)) &&
+		(media.has(ctRawXML) || bytes.HasPrefix(body, []byte("<?xml")) || bytes.HasPrefix(body, []byte("<!DOCTYPE")) || bytes.HasPrefix(body, []byte("<soap"))) {
 		extraXML = pb.inspectXMLAndSOAPSupplementary(body, max(0, limit-1))
 	}
 	depth := bytes.Count(body[:minInt(len(body), 1024)], []byte("<")) / 2
@@ -3664,6 +3615,10 @@ func statusCodePrefix(rest []byte) int {
 }
 
 func (f *httpFlowScratch) analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *httpTokenSketch) {
+	f.analyzeProjectedResponse(body, declaredMedia(respCT), hb, sketch)
+}
+
+func (f *httpFlowScratch) analyzeProjectedResponse(body []byte, media httpMedia, hb *[40]float32, sketch *httpTokenSketch) {
 	if len(body) == 0 {
 		return
 	}
@@ -3687,10 +3642,10 @@ func (f *httpFlowScratch) analyzeResponseBody2x(body []byte, respCT string, hb *
 		looksHTML = true
 	}
 
-	if looksHTML || strings.Contains(respCT, "text/html") {
+	if looksHTML || media.has(ctRawHTML) {
 		hb[Dim2xHTTPRespIsHTML-88] = 1.0
 		sketch.addStr("RT:html")
-	} else if looksJSON || strings.Contains(respCT, "json") {
+	} else if looksJSON || media.has(ctRawJSON) {
 		hb[Dim2xHTTPRespIsJSON-88] = 1.0
 		sketch.addStr("RT:json")
 		extractResponseSchemaKeys(sample, sketch, 16)
@@ -3698,7 +3653,7 @@ func (f *httpFlowScratch) analyzeResponseBody2x(body []byte, respCT string, hb *
 
 	// Bulk record dump / CSV / SQL dump signature
 	dumpScore := float64(hb[Dim2xHTTPRespAmpDump-88])
-	if strings.Contains(respCT, "text/csv") || strings.Contains(respCT, "application/sql") || sampleInsInto {
+	if media.has(ctRawDump) || sampleInsInto {
 		dumpScore = math.Max(dumpScore, 0.92)
 	}
 

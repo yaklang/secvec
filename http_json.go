@@ -405,8 +405,8 @@ const (
 	jsonBareKeys     jsonFormat = 1 << 5
 )
 
-func (f HTTPFramingOptions) containerFormat(media string) jsonFormat {
-	if !(f.JSONContainers || f.JSONSingleQuotes || f.JSONBareKeys) || !plainJSONMedia(media) {
+func (f HTTPFramingOptions) containerFormat(plain bool) jsonFormat {
+	if !(f.JSONContainers || f.JSONSingleQuotes || f.JSONBareKeys) || !plain {
 		return jsonSingle
 	}
 	var mode jsonFormat
@@ -486,7 +486,11 @@ func plainJSONMedia(media string) bool {
 // checks tail bits but skips CR/LF. The exact decoded length for this
 // many quanta rules out those skipped bytes and keeps offsets invertible.
 func (pb *httpParamBatch) decodeBase64JSON(raw []byte, media string) []byte {
-	if len(raw) < 4 || len(raw)%4 != 0 || raw[0] != 'e' && raw[0] != 'W' || !plainJSONMedia(media) {
+	return pb.decodeJSONEnvelope(raw, plainJSONMedia(media))
+}
+
+func (pb *httpParamBatch) decodeJSONEnvelope(raw []byte, plain bool) []byte {
+	if len(raw) < 4 || len(raw)%4 != 0 || raw[0] != 'e' && raw[0] != 'W' || !plain {
 		return nil
 	}
 	n := len(raw) / 4 * 3

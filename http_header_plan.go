@@ -80,26 +80,6 @@ var responseHeaderPlan, responseHeaderKeys = func() (*ragel.FieldKeyPlan, []resp
 
 var responseHeaderTokens = ragel.CompileFoldedTokenPlan(':', lowerHTTPToken, "RH:")
 
-const (
-	mediaMultipart = iota
-	mediaOctets
-	mediaBoundary
-	mediaDashBoundary
-)
-
-// The raw occurrence test includes parameters and comma-separated media.
-// Do not infer this from the normalized media type or a later occurrence.
-var rawContentTypePlan = func() *ragel.LiteralMask {
-	p, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: mediaMultipart, Text: "multipart/"}, {Bit: mediaOctets, Text: "octet-stream"},
-		{Bit: mediaBoundary, Text: "boundary="}, {Bit: mediaDashBoundary, Text: "boundary=--"},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
 func headerAlternatives(literals ...string) *ragel.LiteralMask {
 	terms := make([]ragel.LiteralBit, len(literals))
 	for i, text := range literals {

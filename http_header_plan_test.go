@@ -98,7 +98,7 @@ func TestHTTPMediaHeaderFacts(t *testing.T) {
 	tests := []string{"", "APPLICATION/JSON", "Multipart/FoRm-DaTa; Boundary=s", "multipart/mixed; boundary=--", "application/octet-STReam", "text/plain; x=multipart/;sub=octet-stream", "MULTIPART/RELATED; BOUNDARY=\"--\"", "x=y, multipart/mixed; BOUNDARY=--z", "a\x00b boundary=", strings.Repeat("x", 125) + "boundary=--"}
 	for _, v := range tests {
 		raw := []byte(v)
-		f, _ := rawContentTypePlan.Matches(raw)
+		f := uint64(declaredMedia(v))
 		for bit, pattern := range []string{"multipart/", "octet-stream", "boundary=", "boundary=--"} {
 			if (f&(1<<bit) != 0) != containsMIMEFoldASCII(raw, pattern) {
 				t.Fatalf("incorrect content type fact %d at length %d", bit, len(v))
