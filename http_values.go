@@ -205,14 +205,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.canary = dst.canary || sc.TrackHasFlag(tr, e.flags.oastCanaryHost)
 			}
 			rawSlice := w.frame.batch.rawSlices[index]
-			checkSlash := rawSlice
 			var sBuf [512]byte
-			if (f.loc == LocQuery || meta.container == httpForm) && len(rawSlice) <= len(sBuf) && findByte(rawSlice, '%') >= 0 {
-				if dec, ok := singlePercentDecodeUTF8(rawSlice, false, sBuf[:0]); ok {
-					checkSlash = dec
-				}
-			}
-			if rNav, ok := readNavigation(checkSlash, navigationDestination); ok && rNav.relative && rNav.slashes >= 3 {
+			checkSlash, ref := w.fieldViews(meta).navigationText(rawSlice, f.loc == LocQuery || meta.container == httpForm, maskHas(&st.RawByteMask, '%'), sBuf[:])
+			if rNav, ok := ref.navigate(checkSlash, navigationDestination); ok && rNav.relative && rNav.slashes >= 3 {
 				dst.tripleSlash = true
 			}
 		}

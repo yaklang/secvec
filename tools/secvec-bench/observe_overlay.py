@@ -263,6 +263,9 @@ def setup_passes(sources):
             "finishRawAndDecodeStage": 'svprobe.RawStart(lv.n,startI)',
             "finishDecodedAndB64Stage": 'if sc.Stats.HasDecoded{svprobe.Add("norm.track",sc.Stats.NormLen)}',
         },
+        "mr/reference": {"Read": 'svprobe.Visit("uri.reference",b,p)',
+                         "ReadTail": 'svprobe.Visit("uri.tail",b,p)'},
+        "mr/host_plan": {"Inspect": 'svprobe.Visit("uri.host",b,p)'},
         "mr/form_plan": {"Read": 'svprobe.Visit("form.collection",raw,p)'},
         "mr/cookie_line": {"CloseCookie": (
             'defer func(){ if len(line)==0{return}; svprobe.Visit("header.line",line,h.plan.headers); '

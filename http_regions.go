@@ -555,6 +555,16 @@ func (w *HTTPRegionWorkspace) prepareGroups(slots []httpParamRef) {
 	}
 }
 
+// Only the producer of a byte- and mode-identical shared scan may
+// advance ownership of offsets and projections to an adjacent field.
+// No role, label, name-dependent evidence or verdict travels with it.
+func (w *HTTPRegionWorkspace) shareValueFacts(prev, next *httpFieldMeta) {
+	next.shareValueFacts(prev)
+	if w.projections.meta == prev {
+		w.projections.meta = next
+	}
+}
+
 func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
 	if m != w.projections.meta {
 		w.projections.reset()
@@ -1289,10 +1299,7 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 		// value facts. Role, labels and policy belong to this occurrence.
 		if (!captured || i != start) && i > 0 {
 			prev, next := &w.views.fields[i-1], &w.views.fields[i]
-			next.shareValueFacts(prev)
-			if w.projections.meta == prev {
-				w.projections.meta = next
-			}
+			w.shareValueFacts(prev, next)
 		}
 		if !captured || i != start {
 			w.captureLane(i, len(w.frame.batch.rawSlices[i]), sc)

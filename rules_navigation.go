@@ -2,14 +2,12 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"unicode/utf8"
 )
 
 // Preserve the spelling of the scheme and its delimiters. A plain
 // absolute link is data. A changed authority requires a complete host
 // and cannot be inferred from a slash, a query suffix or a mention.
 type navigationRef struct {
-	structure                              ragel.HostFacts
 	host, tail                             []byte
 	slashes                                uint8
 	relative, irregular, userinfo, leading bool
@@ -19,143 +17,9 @@ func readNavigation(b []byte, use destinationUse) (navigationRef, bool) {
 	return readNavigationView(b, use, false)
 }
 
-func readNavigationView(b []byte, use destinationUse, folded bool) (r navigationRef, ok bool) {
-	hadSpace := false
-	for len(b) > 0 && (b[0] == ' ' || b[0] == '\t' || b[0] == '\r' || b[0] == '\n') {
-		r.leading = r.leading || b[0] != ' '
-		hadSpace = hadSpace || b[0] == ' '
-		b = b[1:]
-	}
-	if len(b) < 5 {
-		return r, false
-	}
-	if hadSpace && operandStarts(b, "//") {
-		r.leading = true
-	}
-	r.relative = true
-	if b[0]|32 == 'h' {
-		r.relative = false
-		var token [5]byte
-		n := 0
-		hasUpper := false
-		for len(b) > 0 && b[0] != ':' {
-			c := b[0]
-			b = b[1:]
-			if c == '\t' || c == '\r' || c == '\n' || c == ' ' {
-				r.irregular = true
-				continue
-			}
-			if n == len(token) || !isASCIIAlphaByte(c) {
-				return r, false
-			}
-			if c >= 'A' && c <= 'Z' {
-				hasUpper = true
-			}
-			token[n] = asciiLowerLUT[c]
-			n++
-		}
-		if len(b) == 0 || string(token[:n]) != "http" && string(token[:n]) != "https" {
-			return r, false
-		}
-		r.irregular = r.irregular || hasUpper
-		b = b[1:]
-		if len(b) > 5 && isASCIIAlphaByte(b[0]) && operandStarts(b[1:], "//") {
-			r.irregular = true
-			b = b[1:]
-		}
-	}
-	n := 0
-	for len(b) > 0 && n <= 12 {
-		if b[0] == '/' || b[0] == '\\' {
-			r.irregular = r.irregular || b[0] == '\\'
-			b = b[1:]
-		} else if b[0] >= 128 {
-			c, w := utf8.DecodeRune(b)
-			if c != '／' && c != '＼' && c != '∕' && c != '⁄' && c != '⧸' {
-				break
-			}
-			b = b[w:]
-			r.irregular = true
-		} else if n > 0 && (b[0] == '\t' || b[0] == '\r' || b[0] == '\n') {
-			b = b[1:]
-			r.irregular = true
-			continue
-		} else {
-			break
-		}
-		n++
-	}
-	if n > 12 || r.relative && n < 2 && !(n == 1 && r.irregular) || len(b) < 4 {
-		return r, false
-	}
-	r.slashes = uint8(n)
-	end := len(b)
-	encodedSlashBoundary := false
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if c <= ' ' || c == 127 || c == '<' || c == '>' || c == '"' || c == '\'' || c == 0x60 || c == '{' || c == '}' || c == '|' {
-			return r, false
-		}
-		if end == len(b) && (c == '/' || c == '?' || c == '#' || c == '\\') {
-			end = i
-		}
-		if end == len(b) && r.relative && c == '%' && i+2 < len(b) &&
-			(sliceHasPrefixASCII(b[i:], "%2f") || sliceHasPrefixASCII(b[i:], "%5c")) {
-			end = i
-			encodedSlashBoundary = true
-		}
-	}
-	auth := b[:end]
-	r.tail = b[end:]
-	if encodedSlashBoundary {
-		r.irregular = true
-	}
-	if n == 0 && !r.relative && len(auth) > 4 && auth[0] == '.' {
-		r.structure = destinationHost.Inspect(auth[1:])
-		if !acceptsNavigationHost(auth[1:], &r.structure, false) {
-			return r, false
-		}
-		r.irregular = true
-		r.host = auth[1:]
-		return r, true
-	}
-	if end < 3 || end > 384 {
-		return r, false
-	}
-	// Scheme-relative path references in ordinary analytics fields are
-	// not proof of an authority unless a target slot gives them that role.
-	if n == 0 && !r.irregular && !r.leading && use == incidentalDestination && len(r.tail) != 0 {
-		return r, false
-	}
-	if n == 1 && r.relative {
-		if len(r.tail) == 0 {
-			return r, false
-		}
-		if r.tail[0] == '\\' && (len(r.tail) <= 1 || findByte(r.tail[1:], '\\') >= 0 || findByte(r.tail[1:], '.') >= 0) {
-			return r, false
-		}
-	}
-	r.irregular = r.irregular || n != 2 && (!r.relative || use != incidentalDestination || len(r.tail) > 1 || n >= 4 && len(r.tail) == 1)
-	if at := findLastByte(auth, '@'); at >= 0 {
-		u := auth[:at]
-		hostAfter := auth[at+1:]
-		r.structure = destinationHost.Inspect(hostAfter)
-		user := destinationHost.Inspect(u)
-		simple := user.Simple && len(u) <= 64
-		basicCred := use != fetchDestination && r.structure.Colon < 0 && user.Colon > 0 && simple
-		r.userinfo = at > 0 && (qualifiedHost(&user) || acceptsNavigationHost(u, &user, false) || (folded || basicCred) && simple)
-		if !r.userinfo {
-			return r, false
-		}
-		auth = hostAfter
-	} else {
-		r.structure = destinationHost.Inspect(auth)
-	}
-	if !acceptsNavigationHost(auth, &r.structure, folded) {
-		return r, false
-	}
-	r.host = auth
-	return r, true
+func readNavigationView(b []byte, use destinationUse, folded bool) (navigationRef, bool) {
+	f := destinationSyntax.Read(b)
+	return projectNavigation(b, &f, use, folded)
 }
 
 func navigationHost(auth []byte) bool {
@@ -221,6 +85,11 @@ func isStrictDomainHost(b []byte) bool {
 }
 
 func navigationEdge(b []byte, use destinationUse, origin []byte) string {
+	f := destinationSyntax.Read(b)
+	return projectedNavigationEdge(b, use, origin, &f)
+}
+
+func projectedNavigationEdge(b []byte, use destinationUse, origin []byte, f *ragel.ReferenceFacts) string {
 	if edge := locationHeaderNavigationEdge(b); edge != "" {
 		return edge
 	}
@@ -262,7 +131,7 @@ func navigationEdge(b []byte, use destinationUse, origin []byte) string {
 			}
 		}
 	}
-	r, ok := readNavigation(b, use)
+	r, ok := projectNavigation(b, f, use, false)
 	if !ok {
 		return navigationWrapper(b)
 	}
@@ -275,10 +144,10 @@ func navigationEdge(b []byte, use destinationUse, origin []byte) string {
 		}
 		return "authority_userinfo"
 	}
-	if interiorDomain(&r.structure) {
+	if interiorDomain(&f.Host) {
 		return "authority_prefix_confusion"
 	}
-	if mixedIDN(&r.structure) {
+	if mixedIDN(&f.Host) {
 		return "idn_homograph_authority"
 	}
 	if use == navigationDestination && len(r.host) > 2 && r.host[0] == '[' {
@@ -287,13 +156,14 @@ func navigationEdge(b []byte, use destinationUse, origin []byte) string {
 	if !r.relative && len(r.tail) > 4 && r.tail[0] == '#' && isStrictDomainHost(r.tail[1:]) && !sameNavigationDomain(r.host, r.tail[1:]) {
 		return "fragment_authority_spoof"
 	}
-	if !r.relative && len(r.tail) > 6 && r.tail[0] == '?' && findByte(r.tail[1:], '&') < 0 {
-		if k, v, hasEq := takeOperand(r.tail[1:], '='); hasEq && len(k) >= 1 && len(k) <= 3 && isStrictDomainHost(v) && !sameNavigationDomain(r.host, v) {
+	if !r.relative && len(r.tail) > 6 && r.tail[0] == '?' && f.Tail.Amp < 0 {
+		if at := f.Tail.Equal; at >= 2 && at <= 4 && isStrictDomainHost(r.tail[at+1:]) && !sameNavigationDomain(r.host, r.tail[at+1:]) {
 			return "query_authority_spoof"
 		}
 	}
-	if !r.relative && len(r.tail) > 8 && r.tail[0] == '/' && findByte(r.tail, '?') < 0 {
-		if k, v, hasEq := takeOperand(r.tail[1:], '='); hasEq && routingKey(k) {
+	if !r.relative && len(r.tail) > 8 && r.tail[0] == '/' && f.Tail.Query < 0 {
+		if at := f.Tail.Equal; at >= 1 && routingKey(r.tail[1:at]) {
+			v := r.tail[at+1:]
 			if edge := navigationEdge(v, navigationDestination, r.host); edge != "" {
 				return edge
 			}
@@ -319,15 +189,15 @@ func navigationEdge(b []byte, use destinationUse, origin []byte) string {
 	}
 	if r.irregular || r.leading {
 		if r.relative && len(r.tail) > 0 && r.tail[0] == '\\' && use != navigationDestination && r.slashes <= 2 {
-			if len(r.tail) <= 1 || findByte(r.tail[1:], '\\') >= 0 || findByte(r.tail[1:], '.') >= 0 || findByte(r.tail[1:], '/') >= 0 {
+			if len(r.tail) <= 1 || f.Tail.Backslash >= 0 || f.Tail.Dot >= 0 || f.Tail.Slash >= 0 {
 				return ""
 			}
 		}
 		return "scheme_boundary"
 	}
-	hasPort := !r.structure.Bracketed && r.structure.Colon >= 0
+	hasPort := !f.Host.Bracketed && f.Host.Colon >= 0
 	if r.relative && (use == navigationDestination || hasPort) && (len(origin) == 0 || !sameNavigationDomain(origin, r.host)) {
 		return "relative_authority"
 	}
-	return delegatedNavigationView(r.host, r.tail, false, r.relative)
+	return delegatedRoute(r.host, r.tail, false, r.relative, &f.Tail)
 }

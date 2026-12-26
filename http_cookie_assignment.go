@@ -164,13 +164,13 @@ func (l *cookieViewFacts) filename(b []byte, m *[4]uint64) bool {
 	}
 	return l.fileEvidence
 }
-func (l *cookieViewFacts) resource(b []byte, name string, m *[4]uint64) bool {
+func (l *cookieViewFacts) resource(b []byte, name string, m *[4]uint64, link *referenceField) bool {
 	if l == nil {
-		return fieldResourcePathProofMasked(b, name, m).family != ""
+		return link.fieldResourcePath(b, name, m).family != ""
 	}
 	if !l.pathKnown {
 		l.pathKnown = true
-		l.pathEvidence = fieldResourcePathProofMasked(b, name, m).family != ""
+		l.pathEvidence = link.fieldResourcePath(b, name, m).family != ""
 	}
 	return l.pathEvidence
 }
@@ -193,4 +193,35 @@ func (w *HTTPRegionWorkspace) simpleCookie(index int, sc *ragel.Scratch, view []
 		return false
 	}
 	return w.cookieLane(index, sc, view, decoded).simple(view, m)
+}
+
+// The telemetry grammar has no quoted-pair escapes. Interior quotes
+// reject this projection. An accepted interior excludes precisely the
+// two surrounding quotes; every other byte from the track mask remains.
+var telemetryInterior = compileWireForms("[^\"]*")
+
+func (v *fieldProjections) cookieInterior(b []byte, decoded bool, alphabet *[4]uint64) ([]byte, [4]uint64, *referenceField, bool) {
+	i := 0
+	if decoded {
+		i = 1
+	}
+	var r *referenceField
+	var shape uint8
+	if v != nil {
+		r = &v.inner[i]
+		shape = v.innerShape[i]
+	}
+	inner := b[1 : len(b)-1]
+	if shape == 0 {
+		shape = 1
+		if telemetryInterior.Classify(inner) != 0 {
+			shape = 2
+		}
+		if v != nil {
+			v.innerShape[i] = shape
+		}
+	}
+	mask := *alphabet
+	mask[0] &^= 1 << '"'
+	return inner, mask, r, shape == 2
 }

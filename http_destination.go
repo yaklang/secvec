@@ -112,7 +112,7 @@ func staticOrScriptResourceTail(tail []byte) bool {
 	return false
 }
 
-func protocolRelativeNavigationCandidate(raw []byte, urlCarrier bool) bool {
+func (v *fieldProjections) protocolRelativeNavigationCandidate(raw []byte, urlCarrier bool) bool {
 	b := raw
 	var buf [64]byte
 	if urlCarrier && len(raw) >= 10 && sliceHasPrefixASCII(raw, "%2f%2f") && !sliceHasPrefixASCII(raw, "%2f%2f%2f") {
@@ -130,11 +130,11 @@ func protocolRelativeNavigationCandidate(raw []byte, urlCarrier bool) bool {
 	if b[2] == '*' || findByte(b, '[') >= 0 || findByte(b, ' ') >= 0 || findByte(b, '\n') >= 0 {
 		return false
 	}
-	r, ok := readNavigation(raw, navigationDestination)
+	r, ok := v.reference(false).navigate(raw, navigationDestination)
 	if !ok && urlCarrier && len(raw) <= 3*maxNumericView {
 		var full [3 * maxNumericView]byte
-		if dec, ok2 := singlePercentDecodeUTF8(raw, false, full[:0]); ok2 {
-			r, ok = readNavigation(dec, navigationDestination)
+		if dec, ok2 := v.text(raw, nil, nil, false, full[:0]); ok2 {
+			r, ok = v.uriReference().navigate(dec, navigationDestination)
 		}
 	}
 	if !ok || !r.relative {
@@ -160,21 +160,17 @@ func soleLocationParameter(slots []httpParamRef, index int, loc ParamLocation) b
 	return count == 1 && slots[index].loc == loc
 }
 
-func externalRedirectSchemeOrLoginProof(raw []byte, urlCarrier, onLogin, onRootSole bool, fieldName string, origin []byte) scalarProof {
-	b := raw
+func (v *fieldProjections) externalRedirectSchemeOrLoginProof(raw []byte, urlCarrier, onLogin, onRootSole bool, fieldName string, origin []byte) scalarProof {
 	var buf [3 * maxNumericView]byte
-	if urlCarrier && findByte(raw, '%') >= 0 && len(raw) <= len(buf) {
-		if dec, ok := singlePercentDecodeUTF8(raw, false, buf[:0]); ok {
-			b = dec
-		}
-	}
+	b, ref := v.navigationText(raw, urlCarrier, urlCarrier && len(raw) <= len(buf) && findByte(raw, '%') >= 0, buf[:])
 	if onRootSole {
 		if eq := findByte(b, '='); eq >= 3 && eq <= 16 && (eqFoldASCII(b[:eq], "url") || routingKey(b[:eq])) &&
 			(sliceHasPrefixASCII(b[eq+1:], "http://") || sliceHasPrefixASCII(b[eq+1:], "https://")) {
 			b = b[eq+1:]
+			ref = nil
 		}
 	}
-	r, ok := readNavigation(b, navigationDestination)
+	r, ok := ref.navigate(b, navigationDestination)
 	if !ok || r.relative || len(origin) == 0 || sameNavigationDomain(origin, r.host) {
 		return scalarProof{}
 	}
@@ -242,7 +238,7 @@ func (w *HTTPRegionWorkspace) captureDestinationStats(index int, f httpParamRef,
 	}
 	if use != navigationDestination && len(origin) > 0 && m.depth <= 1 && !m.historyURL &&
 		(f.loc == LocQuery || f.loc == LocBody) && (textBody || !passiveResourceKey(f.name)) &&
-		protocolRelativeNavigationCandidate(raw, urlCarrier) {
+		w.fieldViews(m).protocolRelativeNavigationCandidate(raw, urlCarrier) {
 		// Version metadata on a static asset is not itself a redirect.
 		// Keep the original role for destinationProof so endpoint and
 		// explicit routing evidence still applies.
@@ -276,14 +272,9 @@ func (w *HTTPRegionWorkspace) captureDestinationStats(index int, f httpParamRef,
 	}
 	p, tr := destinationWithViews(raw, st, norm, use, origin, urlCarrier, w.fieldViews(m))
 	if p.family == "" && eqFoldASCII([]byte(f.name), "file") {
-		bFile := raw
 		var fbuf [3 * maxNumericView]byte
-		if urlCarrier && findByte(raw, '%') >= 0 && len(raw) <= len(fbuf) {
-			if dec, ok := singlePercentDecodeUTF8(raw, false, fbuf[:0]); ok {
-				bFile = dec
-			}
-		}
-		if rp := remoteFileInclusionProof(bFile, true); rp.family != "" {
+		bFile, ref := w.fieldViews(m).navigationText(raw, urlCarrier, maskHas(&st.RawByteMask, '%'), fbuf[:])
+		if rp := ref.remoteFile(bFile, true); rp.family != "" {
 			tFile := ragel.TrackRaw
 			if urlCarrier && st.URLEncBytes != 0 {
 				tFile = ragel.TrackDecoded
@@ -305,7 +296,7 @@ func (w *HTTPRegionWorkspace) captureDestinationStats(index int, f httpParamRef,
 		!eqFoldASCII([]byte(f.name), "target") && len(origin) > 0 {
 		onRootSole := string(reqPath) == "/" && (f.loc == LocQuery || f.loc == LocBody) &&
 			soleLocationParameter(w.frame.batch.slots, index, f.loc)
-		if ep := externalRedirectSchemeOrLoginProof(raw, urlCarrier, loginRequestPath(reqPath), onRootSole, f.name, origin); ep.family != "" {
+		if ep := w.fieldViews(m).externalRedirectSchemeOrLoginProof(raw, urlCarrier, loginRequestPath(reqPath), onRootSole, f.name, origin); ep.family != "" {
 			p = ep
 			if urlCarrier && st.URLEncBytes != 0 {
 				tr = ragel.TrackDecoded

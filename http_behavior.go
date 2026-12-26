@@ -185,53 +185,6 @@ func hasSemiDashSQLTail(b []byte, m *[4]uint64, fullMask bool) bool {
 	return false
 }
 
-// captureBehavior runs before top-K admission and before the scanner reuses
-// its lane. A decoded operator must not corroborate a raw-only chain.
-func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x, labels bool) {
-	st := &sc.Stats
-	if w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active {
-		if st.BytesTotal >= 16 && st.NullBytes == 0 &&
-			(st.URLEncBytes != 0 || st.Backslashes != 0 || sc.TrackReg(ragel.TrackRaw, w.engine.regs.activeMarkup) != 0) {
-			w.captureMarkupRegion(index, sc)
-		}
-		if !st.HasFences {
-			m, f := &w.views.fields[index], w.frame.batch.slots[index]
-			if m.filename || f.loc == LocPath {
-				w.captureLocationProof(index, f, m, sc)
-			} else if f.loc == LocQuery || f.loc == LocBody {
-				mask0 := st.RawByteMask[0] | st.NormByteMask[0]
-				if st.BytesTotal >= 14 && !m.literal &&
-					(mask0&(1<<'\n') != 0 || m.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\'))) {
-					w.captureRequestRecord(index, f, m, sc)
-				}
-				if (mask0&(1<<'='|1<<':'|1<<'*') != 0 || st.HighBytes != 0) && w.captureQuerySyntax(index, f, m, sc) {
-					return
-				}
-				if mayCaptureDestination(f, m, w.frame.batch.rawSlices[index], st) {
-					w.captureDestination(index, f, m, sc)
-				}
-			}
-		}
-	}
-	// Both complete tracks have empty byte-level witnesses and no
-	// behavior flags. Check independent sources of evidence before
-	// reusing that result. Roles still apply to ordinary text.
-	if w.embed.witness.ready && w.embed.witness.morphologyOnly {
-		m, f := &w.views.fields[index], &w.frame.batch.slots[index]
-		if m.argument == 0 && !m.filename && sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) == 0 &&
-			(!st.HasDecoded || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.attributeEnd) == 0) && !classicalKeyMayChangeView(f.name) {
-			if st.BytesTotal >= 16 && (f.loc == LocQuery || f.loc == LocBody) && m.component == httpValueOnly && !m.identifier {
-				w.captureDirective(index, *f, m, sc)
-			}
-			if w.context.screen && !st.HasFences && !w.context.securityReport.active && !w.context.telemetry.active {
-				w.captureObfuscation(index, sc, v, true)
-			}
-			return
-		}
-	}
-	w.inspectFieldBehavior(index, sc, v, labels)
-}
-
 func mayCaptureDestination(f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) bool {
 	if len(raw) < 6 || len(raw) > 3*maxProofBytes || m.literal || m.filename || m.fileContent ||
 		m.truncated || m.conflict || m.broken || m.overflow || m.noTrack ||
@@ -1086,9 +1039,9 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						!fieldPrototype(sc, hasNorm, av, avm) &&
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
 						(!maskHas(avm, '.') || (uploadFilenameMasked(rawSlice, false, rawMask).family == "" &&
-							fieldResourcePathProofMasked(rawSlice, f.name, rawMask).family == "" &&
+							w.fieldViews(meta).reference(false).fieldResourcePath(rawSlice, f.name, rawMask).family == "" &&
 							(!hasNorm || (uploadFilenameMasked(av, false, avm).family == "" &&
-								fieldResourcePathProofMasked(av, f.name, avm).family == "")))) {
+								w.fieldViews(meta).reference(hasNorm).fieldResourcePath(av, f.name, avm).family == "")))) {
 						return
 					}
 				}
@@ -1106,7 +1059,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
 						((avm[0]&(1<<'.'|1<<'/')) == 0 ||
 							(uploadFilenameMasked(av, false, avm).family == "" &&
-								fieldResourcePathProofMasked(av, f.name, avm).family == "")) {
+								w.fieldViews(meta).reference(hasNorm).fieldResourcePath(av, f.name, avm).family == "")) {
 						return
 					}
 				}
@@ -1126,9 +1079,9 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
 						((rawMask[0]|avm[0])&(1<<'.'|1<<'/') == 0 ||
 							(uploadFilenameMasked(rawSlice, false, rawMask).family == "" &&
-								fieldResourcePathProofMasked(rawSlice, f.name, rawMask).family == "" &&
+								w.fieldViews(meta).reference(false).fieldResourcePath(rawSlice, f.name, rawMask).family == "" &&
 								(!hasNorm || (uploadFilenameMasked(av, false, avm).family == "" &&
-									fieldResourcePathProofMasked(av, f.name, avm).family == "")))) {
+									w.fieldViews(meta).reference(hasNorm).fieldResourcePath(av, f.name, avm).family == "")))) {
 						return
 					}
 				}
@@ -1170,7 +1123,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 					beh, tr = p.behavior(), ragel.TrackRaw
 				} else if !pureLongDot {
-					if p := fieldResourcePathProofMasked(rawSlice, f.name, rawMask); p.family != "" {
+					if p := w.fieldViews(meta).reference(false).fieldResourcePath(rawSlice, f.name, rawMask); p.family != "" {
 						beh, tr = p.behavior(), ragel.TrackRaw
 					} else if st.URLEncBytes != 0 && len(rawSlice) <= 512 {
 						var ubuf [512]byte
@@ -1185,7 +1138,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					} else if hasNorm {
 						if p := uploadFilenameMasked(normSlice, false, viewMask); p.family != "" {
 							beh, tr = p.behavior(), ragel.TrackDecoded
-						} else if p := fieldResourcePathProofMasked(normSlice, f.name, viewMask); p.family != "" {
+						} else if p := w.fieldViews(meta).reference(true).fieldResourcePath(normSlice, f.name, viewMask); p.family != "" {
 							beh, tr = p.behavior(), ragel.TrackDecoded
 						}
 					}
@@ -1242,7 +1195,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					if hasNorm && (maskHas(rawMask, '.') || maskHas(rawMask, ':')) {
 						if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 							beh, tr = p.behavior(), ragel.TrackRaw
-						} else if p := fieldResourcePathProofMasked(rawSlice, f.name, rawMask); p.family != "" {
+						} else if p := w.fieldViews(meta).reference(false).fieldResourcePath(rawSlice, f.name, rawMask); p.family != "" {
 							beh, tr = p.behavior(), ragel.TrackRaw
 						}
 					}
@@ -1253,7 +1206,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						}
 						if p := uploadFilenameMasked(av, false, viewMask); p.family != "" {
 							beh, tr = p.behavior(), activeTr
-						} else if p := fieldResourcePathProofMasked(av, f.name, viewMask); p.family != "" {
+						} else if p := w.fieldViews(meta).reference(hasNorm).fieldResourcePath(av, f.name, viewMask); p.family != "" {
 							beh, tr = p.behavior(), activeTr
 						}
 					}
@@ -1263,7 +1216,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				!maskHas(rawMask, '\\') && !maskHas(viewMask, '\\') &&
 				!mayInspectObfuscatedParam(rawSlice, rawMask, viewMask, f, meta, false) &&
 				meta.passesEncodedGuard(f.loc, rawSlice, av, rawMask, viewMask) &&
-				isCleanPostC99ColonSlashToken(rawSlice, av, hasNorm, f.name, rawMask, viewMask) {
+				w.fieldViews(meta).cleanColonSlash(rawSlice, av, hasNorm, f.name, rawMask, viewMask) {
 				return
 			} else {
 				beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
@@ -1280,13 +1233,13 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					!maskHas(rawMask, '\\') && !maskHas(viewMask, '\\') &&
 					!mayInspectObfuscatedParam(rawSlice, rawMask, viewMask, f, meta, false) &&
 					meta.passesEncodedGuard(f.loc, rawSlice, av, rawMask, viewMask) &&
-					isCleanPostC99ColonSlashToken(rawSlice, av, hasNorm, f.name, rawMask, viewMask) {
+					w.fieldViews(meta).cleanColonSlash(rawSlice, av, hasNorm, f.name, rawMask, viewMask) {
 					return
 				}
 				if !hasNorm && (rawSlice[0]|32) == 'h' && maskHas(rawMask, '/') &&
 					!hasTailExecExt(rawSlice) && !(maskHas(rawMask, ';') && hasToken(rawSlice, ";.")) &&
 					isStrictCleanPublicHTTPURLPostC99(rawSlice, rawMask) &&
-					fieldResourcePathProofMasked(rawSlice, f.name, rawMask).family == "" {
+					w.fieldViews(meta).reference(false).fieldResourcePath(rawSlice, f.name, rawMask).family == "" {
 					return
 				}
 				if hasNorm && (st.SingleLayerURL || (sc.ZeroDecisionEffects() && st.NestedLayers <= 2 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0)) &&
@@ -1299,7 +1252,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					!hasTailExecExt(rawSlice) && !hasTailExecExt(normSlice) &&
 					!(maskHas(viewMask, ';') && hasToken(normSlice, ";.")) &&
 					isStrictCleanPublicHTTPURLPostC99(normSlice, &st.NormByteMask) &&
-					fieldResourcePathProofMasked(normSlice, f.name, viewMask).family == "" {
+					w.fieldViews(meta).reference(true).fieldResourcePath(normSlice, f.name, viewMask).family == "" {
 					return
 				}
 			}
@@ -1311,7 +1264,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					}
 					if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
-					} else if p := resourcePathProofMasked(rawSlice, rawMask); p.family != "" {
+					} else if p := w.fieldViews(meta).reference(false).resourcePath(rawSlice, rawMask); p.family != "" {
 						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
 					}
 					return
@@ -1325,11 +1278,11 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					scalarProduct(normSlice) {
 					if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
-					} else if p := resourcePathProofMasked(rawSlice, rawMask); p.family != "" {
+					} else if p := w.fieldViews(meta).reference(false).resourcePath(rawSlice, rawMask); p.family != "" {
 						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
 					} else if p := uploadFilenameMasked(normSlice, false, viewMask); p.family != "" {
 						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
-					} else if p := resourcePathProofMasked(normSlice, viewMask); p.family != "" {
+					} else if p := w.fieldViews(meta).reference(true).resourcePath(normSlice, viewMask); p.family != "" {
 						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 					}
 					return
@@ -1381,7 +1334,11 @@ func mayInspectObfuscatedParam(rawSlice []byte, rawMask, viewMask *[4]uint64, f 
 }
 
 func fieldResourcePathProofMasked(b []byte, fieldName string, m *[4]uint64) scalarProof {
-	p := resourcePathProofMasked(b, m)
+	return (*referenceField)(nil).fieldResourcePath(b, fieldName, m)
+}
+
+func (r *referenceField) fieldResourcePath(b []byte, fieldName string, m *[4]uint64) scalarProof {
+	p := r.resourcePath(b, m)
 	if p.chain == "protocol_relative_rfi" && passiveResourceKey(fieldName) {
 		return scalarProof{}
 	}
@@ -1540,7 +1497,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 		if m.container == httpOpaque {
 			if m.plainText && !m.markdown {
-				if p := resourcePathProofMasked(raw, &st.RawByteMask); p.family != "" {
+				if p := w.fieldViews(m).reference(false).resourcePath(raw, &st.RawByteMask); p.family != "" {
 					return p.behavior(), ragel.TrackRaw
 				}
 			}
@@ -1659,7 +1616,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 					!hasTailExecExt(raw) && !hasTailExecExt(norm) &&
 					!(maskHas(&st.NormByteMask, ';') && hasToken(norm, ";.")) &&
 					!fieldPrototype(sc, true, norm, &st.NormByteMask) &&
-					(maskHas(&st.NormByteMask, '/') && fieldResourcePathProofMasked(norm, f.name, &st.NormByteMask).family != "") == false {
+					(maskHas(&st.NormByteMask, '/') && w.fieldViews(m).reference(true).fieldResourcePath(norm, f.name, &st.NormByteMask).family != "") == false {
 					return 0, 0
 				}
 			}

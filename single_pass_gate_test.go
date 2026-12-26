@@ -64,13 +64,17 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"TrimSuffix":    true,
 	}
 	bannedHelpers := map[string]bool{
-		"hasPrefixFold":     true,
-		"hasSuffixFold":     true,
-		"indexFoldASCII":    true,
-		"hasFoldLiteral":    true,
-		"lowerView":         true,
-		"scanTextRuleFlags": true,
-		"scanHTTPWireFlags": true,
+		"hasPrefixFold":                 true,
+		"hasSuffixFold":                 true,
+		"indexFoldASCII":                true,
+		"hasFoldLiteral":                true,
+		"lowerView":                     true,
+		"scanTextRuleFlags":             true,
+		"scanHTTPWireFlags":             true,
+		"interiorTLDConfusion":          true,
+		"navigationHostView":            true,
+		"remoteFileInclusionProofClean": true,
+		"decodePunycodeLabel":           true,
 	}
 
 	fset := token.NewFileSet()

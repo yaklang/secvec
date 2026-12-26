@@ -46,14 +46,14 @@ func destinationWithViews(raw []byte, st *ragel.StreamStats, norm []byte, use de
 	}
 	const syntax = 1<<':' | 1<<'/'
 	if st.RawByteMask[0]&syntax != 0 || st.Backslashes != 0 || st.HighBytes != 0 {
-		if p := destinationProof(raw, use, origin); p.family != "" {
+		if p := views.reference(false).proof(raw, use, origin); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
 	if st.HasDecoded && st.NormLen > 0 && len(norm) > 0 &&
 		(st.NormByteMask[0]&syntax != 0 || st.NormByteMask[1]&(1<<('\\'-64)) != 0 || st.Backslashes != 0 || st.NormHighBytes != 0) &&
 		(st.URLEncBytes > 0 || st.HexUniEsc > 0 || st.HighBytes > 0) && st.NestedLayers <= 2 {
-		if p := destinationProof(norm, use, origin); p.family != "" {
+		if p := views.reference(true).proof(norm, use, origin); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
 	}
@@ -1227,7 +1227,11 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 				loadCleanMorph()
 			}
 			if b[0] == '/' || b[0] == '\\' || len(b) <= 64 || !noSwallowed || morphHitsAny(hits, &proto.pathMask) {
-				if p := resourcePathProofMasked(b, m); p.family != "" {
+				link := list.link
+				if len(b) != len(orig) {
+					link = nil
+				}
+				if p := link.resourcePath(b, m); p.family != "" {
 					return p
 				}
 			}

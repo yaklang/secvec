@@ -93,7 +93,7 @@ func isStrictCleanPctISOTimestamp(raw []byte) bool {
 	return isStrictCleanISOTimestamp(buf[:out])
 }
 
-func isCleanPostC99ColonSlashToken(raw, view []byte, hasNorm bool, fieldName string, rm, vm *[4]uint64) bool {
+func (views *fieldProjections) cleanColonSlash(raw, view []byte, hasNorm bool, fieldName string, rm, vm *[4]uint64) bool {
 	n := len(view)
 	if n < 3 || n > 2048 {
 		return false
@@ -147,11 +147,11 @@ func isCleanPostC99ColonSlashToken(raw, view []byte, hasNorm bool, fieldName str
 		if maskHas(vm, '.') && maskLetter(vm, 'e') && maskLetter(vm, 'y') && maskLetter(vm, 'j') && hasToken(view, "eyj") {
 			return false
 		}
-		if uploadFilenameMasked(view, false, vm).family != "" || fieldResourcePathProofMasked(view, fieldName, vm).family != "" {
+		if uploadFilenameMasked(view, false, vm).family != "" || views.reference(hasNorm).fieldResourcePath(view, fieldName, vm).family != "" {
 			return false
 		}
 		if hasNorm && (maskHas(rm, '.') || maskHas(rm, '/') || maskHas(rm, ':')) {
-			if uploadFilenameMasked(raw, false, rm).family != "" || fieldResourcePathProofMasked(raw, fieldName, rm).family != "" {
+			if uploadFilenameMasked(raw, false, rm).family != "" || views.reference(false).fieldResourcePath(raw, fieldName, rm).family != "" {
 				return false
 			}
 		}
@@ -1265,7 +1265,7 @@ func isStrictCleanTelemetryKVCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[
 	if !ok || len(dec) < 8 {
 		return false
 	}
-	return isStrictCleanTelemetryCookie(meta, nil, raw, dec, len(dec) != len(raw) || maskHas(rm, '+'), name, rm, &dm, nil, nil, eng)
+	return (*fieldProjections)(nil).isStrictCleanTelemetryCookie(meta, nil, raw, dec, len(dec) != len(raw) || maskHas(rm, '+'), name, rm, &dm, nil, nil, eng)
 }
 
 func isStrictCleanCloudflareOrAnalyticsCookiePreC99(raw []byte, rm *[4]uint64, dst []byte, eng *payloadRulesEngine) bool {
@@ -1540,7 +1540,7 @@ func isStrictCleanKVMetaTagsPreC99(raw []byte, rm *[4]uint64, f httpParamRef, ds
 		(eng != nil && !allIdentRunsPassEngine3Gram(view, eng)) {
 		return false
 	}
-	return isCleanPostC99ColonSlashToken(raw, view, hasPct, f.name, rm, vm)
+	return (*fieldProjections)(nil).cleanColonSlash(raw, view, hasPct, f.name, rm, vm)
 }
 
 func isCleanZeroEscapeGraphQLSelectionField(w *HTTPRegionWorkspace, f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) bool {
@@ -2252,7 +2252,7 @@ func (w *HTTPRegionWorkspace) trySkipSharedPostC99ZeroSignalRun(first int, copie
 		if sc.Stats.HasDecoded {
 			next.layers = m.layers
 		}
-		next.shareValueFacts(prev)
+		w.shareValueFacts(prev, next)
 		w.postCache.nextShared(j)
 		s, h, ok := w.trySkipPostC99ZeroSignal(j, b.rawSlices[j])
 		if !ok || s != shape || h != fit {
@@ -2740,18 +2740,21 @@ func hasCleanSpaceParenthesizedLabelsOnly(view []byte) bool {
 	return !inParen
 }
 
-func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, view []byte, hasNorm bool, name string, rm, vm *[4]uint64, wire, projection *cookieViewFacts, eng *payloadRulesEngine) bool {
+func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, view []byte, hasNorm bool, name string, rm, vm *[4]uint64, wire, projection *cookieViewFacts, eng *payloadRulesEngine) bool {
 	if len(raw) < 5 || len(raw) > 4096 || len(view) < 5 || len(view) > 4096 {
 		return false
 	}
 	vCheck := view
 	vmCheck := vm
 	var innerMask [4]uint64
-	if len(vCheck) >= 7 && vCheck[0] == '"' && vCheck[len(vCheck)-1] == '"' &&
-		bytes.IndexByte(vCheck[1:len(vCheck)-1], '"') < 0 {
-		vCheck = vCheck[1 : len(vCheck)-1]
+	link := views.reference(hasNorm)
+	if len(view) >= 7 && view[0] == '"' && view[len(view)-1] == '"' {
+		var ok bool
+		vCheck, innerMask, link, ok = views.cookieInterior(view, hasNorm, vm)
+		if !ok {
+			return false
+		}
 		projection = nil
-		innerMask = computeBytePresenceMask(vCheck)
 		vmCheck = &innerMask
 	}
 	// Strictly allow only [A-Za-z0-9_.\-|~+/=,&:? ] (plus space-prefixed parenthesized timezone labels and KV email values) on view.
@@ -2845,12 +2848,12 @@ func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, v
 		if maskHas(rm, '.') && wire.filename(raw, rm) {
 			return false
 		}
-		if wire.resource(raw, name, rm) {
+		if wire.resource(raw, name, rm, views.reference(false)) {
 			return false
 		}
 		if hasNorm || len(vCheck) != len(raw) {
 			if projection.filename(vCheck, vmCheck) ||
-				projection.resource(vCheck, name, vmCheck) {
+				projection.resource(vCheck, name, vmCheck, link) {
 				return false
 			}
 		}
@@ -2891,7 +2894,11 @@ func (w *HTTPRegionWorkspace) cookieTelemetry(index int, sc *ragel.Scratch, raw 
 		wire = &w.postCache.cookieFacts[ragel.TrackRaw]
 		proj = &w.postCache.cookieFacts[tr]
 	}
-	result := isStrictCleanTelemetryCookie(meta, sc, raw, view, decoded, name, &st.RawByteMask, mask, wire, proj, nil)
+	var views *fieldProjections
+	if eligible {
+		views = w.fieldViews(meta)
+	}
+	result := views.isStrictCleanTelemetryCookie(meta, sc, raw, view, decoded, name, &st.RawByteMask, mask, wire, proj, nil)
 	if eligible {
 		w.postCache.telemetry[tr] = cookieTelemetryOther
 		if result {
@@ -2942,11 +2949,11 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 				return false
 			}
 			if !pureLongDot {
-				if fieldResourcePathProofMasked(raw, f.name, rm).family != "" {
+				if w.fieldViews(meta).reference(false).fieldResourcePath(raw, f.name, rm).family != "" {
 					return false
 				}
 				if hasNorm && (uploadFilenameMasked(view, false, vm).family != "" ||
-					fieldResourcePathProofMasked(view, f.name, vm).family != "") {
+					w.fieldViews(meta).reference(hasNorm).fieldResourcePath(view, f.name, vm).family != "") {
 					return false
 				}
 			}
@@ -3074,7 +3081,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 					!(maskHas(rm, '|') && maskHas(rm, ':')) &&
 					!mayBeSingleLineHeaderSpoofLead(raw, rm) &&
 					!tailCue(rm) &&
-					(!maskHas(rm, '/') || fieldResourcePathProofMasked(raw, f.name, rm).family == "") &&
+					(!maskHas(rm, '/') || w.fieldViews(meta).reference(false).fieldResourcePath(raw, f.name, rm).family == "") &&
 					(len(raw) < 5 || (rm[1]&protoChars1) == 0 || !hasPrototypeBytesFold(raw)) {
 					return true
 				}
@@ -3102,7 +3109,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			!maskHas(rm, '\\') && !maskHas(vm, '\\') && !maskHas(rm, '"') &&
 			!(maskHas(vm, ':') && (routingKey(unsafeStrBytes(f.name)) || isNavigationOrURLTarget(f.name))) &&
 			meta.passesEncodedGuard(f.loc, raw, view, rm, vm) &&
-			isCleanPostC99ColonSlashToken(raw, view, hasNorm, f.name, rm, vm) {
+			w.fieldViews(meta).cleanColonSlash(raw, view, hasNorm, f.name, rm, vm) {
 			return true
 		}
 		if len(view) >= 3 && len(view) <= 256 &&
@@ -3145,11 +3152,11 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 					if maskHas(vm, '.') && maskLetter(vm, 'e') && maskLetter(vm, 'y') && maskLetter(vm, 'j') {
 						return false
 					}
-					if uploadFilenameMasked(view, false, vm).family != "" || fieldResourcePathProofMasked(view, f.name, vm).family != "" {
+					if uploadFilenameMasked(view, false, vm).family != "" || w.fieldViews(meta).reference(hasNorm).fieldResourcePath(view, f.name, vm).family != "" {
 						return false
 					}
 					if hasNorm && (maskHas(rm, '.') || maskHas(rm, ':')) {
-						if uploadFilenameMasked(raw, false, rm).family != "" || fieldResourcePathProofMasked(raw, f.name, rm).family != "" {
+						if uploadFilenameMasked(raw, false, rm).family != "" || w.fieldViews(meta).reference(false).fieldResourcePath(raw, f.name, rm).family != "" {
 							return false
 						}
 					}

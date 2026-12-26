@@ -3098,7 +3098,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		if jp.family == "" && strict {
 			jp = jsonContainerDifferential(b, cursor.CloseMismatch())
 		}
-		if jp.family == "" && records == jsonInText && pb.regions != nil && pb.regions.memberPart {
+		// A complete single-root member stream already evaluated each
+		// scalar and close event. A private record is only applicable
+		// when that projection could not be committed.
+		boundRecord := completeMembers && !multiRoot && extensions == 0 && members.proof.family == ""
+		if jp.family == "" && !boundRecord && records == jsonInText && pb.regions != nil && pb.regions.memberPart {
 			jp = structuredArgument(b)
 		}
 		if jp.family != "" {

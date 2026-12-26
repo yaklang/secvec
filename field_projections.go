@@ -6,8 +6,11 @@ import "github.com/yaklang/minirehs/ragel"
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
 type fieldProjections struct {
-	lane  [2]ragel.PercentProjection
-	lists [2]assignmentProjection
+	lane       [2]ragel.PercentProjection
+	lists      [2]assignmentProjection
+	links      [3]referenceField
+	inner      [2]referenceField
+	innerShape [2]uint8
 
 	kept               [2]ragel.PercentProjection
 	expanded           [2][]byte
@@ -26,6 +29,9 @@ func (v *fieldProjections) reset() {
 	v.kept = [2]ragel.PercentProjection{}
 	v.lists[0].ready, v.lists[1].ready = false, false
 	v.meta = nil
+	v.inner[0].ready, v.inner[1].ready = false, false
+	v.innerShape = [2]uint8{}
+	v.links[0].ready, v.links[1].ready, v.links[2].ready = false, false, false
 	v.jsonSource = nil
 }
 
@@ -198,6 +204,7 @@ type assignmentProjection struct {
 type assignmentInput struct {
 	wire      *fieldProjections
 	structure *assignmentProjection
+	link      *referenceField
 }
 
 func (v *fieldProjections) assignments(decoded bool) assignmentInput {
@@ -205,9 +212,9 @@ func (v *fieldProjections) assignments(decoded bool) assignmentInput {
 		return assignmentInput{}
 	}
 	if decoded {
-		return assignmentInput{structure: &v.lists[1]}
+		return assignmentInput{structure: &v.lists[1], link: &v.links[1]}
 	}
-	return assignmentInput{wire: v, structure: &v.lists[0]}
+	return assignmentInput{wire: v, structure: &v.lists[0], link: &v.links[0]}
 }
 
 // formSuffix is used with the full field, or after an unescaped name and
@@ -221,4 +228,56 @@ func (a assignmentInput) formSuffix(field []byte, start int, dst []byte) []byte 
 		}
 	}
 	return urlUnquoteLoose(field[start:], true, dst[:0])
+}
+
+// A reference records only the Minirehs projection for a single complete
+// spelling. The field owner binds raw, normalized and case-preserving URI
+// text independently. Private slices, trims and nested records use a
+// separate reader. Neither role nor a verdict is shared.
+type referenceField struct {
+	facts ragel.ReferenceFacts
+	ready bool
+}
+
+func (v *fieldProjections) reference(decoded bool) *referenceField {
+	if v == nil {
+		return nil
+	}
+	if decoded {
+		return &v.links[1]
+	}
+	return &v.links[0]
+}
+
+func (v *fieldProjections) uriReference() *referenceField {
+	if v == nil {
+		return nil
+	}
+	return &v.links[2]
+}
+
+func (r *referenceField) read(b []byte) *ragel.ReferenceFacts {
+	if !r.ready {
+		r.facts = destinationSyntax.Read(b)
+		r.ready = true
+	}
+	return &r.facts
+}
+
+func (r *referenceField) navigate(b []byte, use destinationUse) (navigationRef, bool) {
+	if r == nil {
+		return readNavigation(b, use)
+	}
+	return projectNavigation(b, r.read(b), use, false)
+}
+
+// Only use the URI text projection when the admission cap applies to
+// the complete field. A short prefix is a separate decode.
+func (v *fieldProjections) navigationText(b []byte, carrier, encoded bool, buf []byte) ([]byte, *referenceField) {
+	if carrier && encoded && len(b) <= cap(buf) {
+		if dec, ok := v.text(b, nil, nil, false, buf[:0]); ok {
+			return dec, v.uriReference()
+		}
+	}
+	return b, v.reference(false)
 }
