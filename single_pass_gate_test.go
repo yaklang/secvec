@@ -262,7 +262,7 @@ func TestHTTPHeaderRoleDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]int{"requestHTTPPlan": 0, "responseHTTPPlan": 0}
+	seen := map[string]int{"requestHead": 0, "responseHead": 0}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "dissectHTTP" {
@@ -283,7 +283,7 @@ func TestHTTPHeaderRoleDispatch(t *testing.T) {
 					seen[id.Name]++
 				}
 				switch id.Name {
-				case "httpHeaderLines", "requestHeaderTokens", "responseHeaderTokens":
+				case "httpHeaderLines", "requestHeaderTokens", "responseHeaderTokens", "requestHTTPPlan", "responseHTTPPlan":
 					t.Errorf("%s: use the header frame that owns the wire offset", fset.Position(call.Pos()))
 				case "requestHeaderPlan", "responseHeaderPlan":
 					if x.Sel.Name == "Prefix" || x.Sel.Name == "Split" {

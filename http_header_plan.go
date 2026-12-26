@@ -209,6 +209,7 @@ func compileHTTPDirection(headers *ragel.HeaderPlan, response bool, terms map[ra
 		Start: httpStartPlan, Headers: headers, Response: response,
 		Length: hdrContentLength, Transfer: hdrTransferEncoding,
 		ContentType: hdrContentType, Media: httpMediaPlan, Terms: terms,
+		BodyRules: entityRules(response), LineWindow: 16384,
 	})
 	if err != nil {
 		panic(err)

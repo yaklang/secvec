@@ -210,7 +210,7 @@ func (s *httpWireIntegrityState) recordEmbeddedSmuggle(slot int, loc ParamLocati
 	s.alertLoc = loc
 }
 
-func (s *httpWireIntegrityState) beginRequest(method string, rawReq, reqLine, auth, rawPath []byte, userinfo, checkBareLFUpfront bool) {
+func (s *httpWireIntegrityState) beginRequest(method string, auth, rawPath []byte, userinfo bool) {
 	s.reqMethod = method
 	s.reqPath = rawPath
 	if len(auth) > 0 {
@@ -220,10 +220,7 @@ func (s *httpWireIntegrityState) beginRequest(method string, rawReq, reqLine, au
 			s.recordAlert(wireAlertTrustHeader, -1, LocPath)
 		}
 	}
-	// When UnfoldHeaders is off, dissectHTTP tracks mixed bare-LF inline during nextHTTPLine.
-	if checkBareLFUpfront && hasMixedBareLFHeaders(rawReq, len(reqLine)) {
-		s.smuggling |= HTTPSmuggleBareLF
-	}
+
 }
 
 var inlineRequestHeaders = func() *miniMaskAC {
@@ -293,37 +290,6 @@ func inspectOuterRequestLineAndPath(start *ragel.StartLine, rawPath []byte, fact
 		}
 	}
 	return wireAlertNone
-}
-
-func hasMixedBareLFHeaders(raw []byte, afterReqLine int) bool {
-	sawCRLF := afterReqLine >= 2 && afterReqLine <= len(raw) && raw[afterReqLine-1] == '\r'
-	sawBareLF := false
-	limit := min(len(raw), 16384)
-	for i := afterReqLine; i < limit; i++ {
-		next := bytes.IndexByte(raw[i:limit], '\n')
-		if next < 0 {
-			break
-		}
-		i += next
-		isCRLF := i > 0 && raw[i-1] == '\r'
-		// Check for end-of-headers blank line
-		lineStart := i
-		if isCRLF {
-			lineStart--
-		}
-		if lineStart == 0 || raw[lineStart-1] == '\n' {
-			break
-		}
-		if isCRLF {
-			sawCRLF = true
-		} else {
-			sawBareLF = true
-		}
-		if sawCRLF && sawBareLF {
-			return true
-		}
-	}
-	return false
 }
 
 type parsedTrustIP struct {
