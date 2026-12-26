@@ -117,9 +117,9 @@ func scriptedTransfer(v []byte) bool {
 	if string(module) != "http" && string(module) != "https" || !browserAuthority(p.text(7)) {
 		return false
 	}
-	param, expr, end := p.arrowBody(9, int(p.t[6].match))
+	param, expr, end := p.arrowBody(9, int(p.t[6].Mate))
 	return param >= 0 && p.sameName(param, expr) && p.kind(expr+1) == '.' && p.word(expr+2, "pipe") &&
-		p.kind(expr+3) == '(' && int(p.t[expr+3].match) == end-1 && end == expr+8 &&
+		p.kind(expr+3) == '(' && int(p.t[expr+3].Mate) == end-1 && end == expr+8 &&
 		(p.property(expr+4, "process", "stdout") || p.property(expr+4, "process", "stderr")) &&
 		(p.n == end+1 || p.n == end+2 && p.kind(end+1) == ';')
 }

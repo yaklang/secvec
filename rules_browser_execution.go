@@ -61,8 +61,8 @@ func (p *browserCode) computedCall(i, z, param int) bool {
 	if i > 0 && p.kind(i-1) == '.' || !p.globalReceiver(i) || p.kind(i+1) != '[' {
 		return false
 	}
-	j := int(p.t[i+1].match)
-	return j+2 < z && p.kind(j+1) == '(' && int(p.t[j+1].match) < z && p.input(i+2, j, param)
+	j := int(p.t[i+1].Mate)
+	return j+2 < z && p.kind(j+1) == '(' && int(p.t[j+1].Mate) < z && p.input(i+2, j, param)
 }
 
 // A selector result becomes active markup only at a DOM insertion.
@@ -72,7 +72,7 @@ func (p *browserCode) selectorInsertion(i, z, param int) bool {
 		!p.word(i, "appendTo") && !p.word(i, "prependTo") && !p.word(i, "insertBefore") && !p.word(i, "insertAfter") {
 		return false
 	}
-	open := int(p.t[i-2].match)
+	open := int(p.t[i-2].Mate)
 	return (p.word(open-1, "$") || p.word(open-1, "jQuery")) && p.kind(open-2) != '.' &&
 		p.kind(i+2) == jsString && p.kind(i+3) == ')' && p.input(open+1, i-2, param)
 }
@@ -83,10 +83,10 @@ func (p *browserCode) groupedCall() bool {
 	if p.kind(0) != '(' || !p.word(1, "new") || !p.word(2, "Function") || p.kind(3) != '(' {
 		return false
 	}
-	j := int(p.t[0].match)
+	j := int(p.t[0].Mate)
 	z := p.n
 	if p.kind(z-1) == ';' {
 		z--
 	}
-	return int(p.t[3].match) == j-1 && p.kind(j+1) == '(' && int(p.t[j+1].match) == z-1
+	return int(p.t[3].Mate) == j-1 && p.kind(j+1) == '(' && int(p.t[j+1].Mate) == z-1
 }

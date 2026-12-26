@@ -8,20 +8,20 @@ func (p *browserCode) hostMember(i int, object, member string) bool {
 }
 
 func (p *browserCode) callEndsAt(open, end int) bool {
-	return p.kind(open) == '(' && int(p.t[open].match) == end-1
+	return p.kind(open) == '(' && int(p.t[open].Mate) == end-1
 }
 
 // Return a single literal property of a bounded object. Reject duplicate
 // matches, spread syntax and computed keys that could replace the value.
 // An unnamed lookup is only defined for a one-property object.
 func (p *browserCode) literalProperty(i, end int, name string) (int, int) {
-	if p.kind(i) != '{' || int(p.t[i].match) != end-1 {
+	if p.kind(i) != '{' || int(p.t[i].Mate) != end-1 {
 		return -1, 0
 	}
 	a, z := -1, 0
 	for j := i + 1; j < end-1; {
 		if p.kind(j) != jsIdent && p.kind(j) != jsString || p.kind(j+1) != ':' ||
-			p.kind(j) == jsString && (findByte(p.text(j), '\\') >= 0 || p.b[p.t[j].from] == 0x60) {
+			p.kind(j) == jsString && (findByte(p.text(j), '\\') >= 0 || p.b[p.t[j].Start] == 0x60) {
 			return -1, 0
 		}
 		k := p.end(j + 2)
@@ -214,7 +214,7 @@ func (p *browserCode) unverifiedRuntimeListener(external bool, i, end int) strin
 	}
 	var bStart, bEnd int
 	if p.kind(bodyPos) == '{' {
-		if int(p.t[bodyPos].match) != end-1 {
+		if int(p.t[bodyPos].Mate) != end-1 {
 			return ""
 		}
 		bStart, bEnd = bodyPos+1, end-1
@@ -240,7 +240,7 @@ func (p *browserCode) unverifiedRuntimeListener(external bool, i, end int) strin
 	if respParam >= 0 {
 		for k := bStart; k+3 < bEnd; k++ {
 			if p.sameName(k, respParam) && p.kind(k+1) == '(' && p.kind(k+2) == '{' {
-				objEnd := int(p.t[k+2].match)
+				objEnd := int(p.t[k+2].Mate)
 				if objEnd > k+3 && objEnd < bEnd && p.kind(objEnd+1) == ')' {
 					for m := k + 3; m+2 < objEnd; m++ {
 						if p.kind(m+1) == ':' && p.kind(m+2) == jsIdent &&

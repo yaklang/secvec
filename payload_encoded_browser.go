@@ -356,5 +356,5 @@ func browserActionCall(b []byte) bool {
 		z--
 	}
 	return (p.word(i, "alert") || p.word(i, "confirm") || p.word(i, "prompt") || p.word(i, "eval") || p.word(i, "msgbox") || p.word(i, "execute")) &&
-		p.kind(i+1) == '(' && int(p.t[i+1].match) == z-1 && i+2 < z-1
+		p.kind(i+1) == '(' && int(p.t[i+1].Mate) == z-1 && i+2 < z-1
 }

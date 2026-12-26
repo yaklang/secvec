@@ -480,3 +480,52 @@ func TestIslandActivationUsesCompiledPlan(t *testing.T) {
 		t.Errorf("unchecked activation entries %v", targets)
 	}
 }
+
+// Expression policy consumes the declared local grammar. The field
+// and component entries must not perform a second lexical pass.
+func TestScriptConsumerUsesOneProjection(t *testing.T) {
+	files := token.NewFileSet()
+	paths := map[string]map[string]string{
+		"rules_browser_script.go":    {"read": "Feed", "browserExpression": "read", "browserScriptCandidate": "", "browserFieldCandidate": ""},
+		"rules_browser_component.go": {"componentHTML": "Feed"},
+	}
+	for path, entries := range paths {
+		f, err := parser.ParseFile(files, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			name := fn.Name.Name
+			if name == "browserExprPreGate" || name == "isBrowserExprKeyword" {
+				t.Errorf("unexpected additional gate %s", name)
+			}
+			call, active := entries[name]
+			if !active {
+				continue
+			}
+			delete(entries, name)
+			visits := 0
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.ForStmt, *ast.RangeStmt:
+					t.Errorf("%s: %s must consume field facts", files.Position(n.Pos()), name)
+				case *ast.CallExpr:
+					if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == call {
+						visits++
+					}
+				}
+				return true
+			})
+			if call != "" && visits != 1 {
+				t.Errorf("%s: expected one %s call, got %d", name, call, visits)
+			}
+		}
+		if len(entries) != 0 {
+			t.Errorf("unverified consumers in %s: %v", path, entries)
+		}
+	}
+}

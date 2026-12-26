@@ -196,7 +196,7 @@ func scriptBodyAction(b []byte) bool {
 			continue
 		}
 		end := p.end(i + 2)
-		if end <= int(p.t[i+1].match) && p.input(i+4, end, -1) {
+		if end <= int(p.t[i+1].Mate) && p.input(i+4, end, -1) {
 			return true
 		}
 	}

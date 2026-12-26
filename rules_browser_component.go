@@ -1,5 +1,11 @@
 package secvec
 
+type componentCode struct {
+	b []byte
+	t []browserToken
+	n int
+}
+
 // Component markup needs both an unmodified data source and a raw HTML
 // sink. Never import a binding from a sibling component or a different
 // message. Tokens refer to the same local buffer throughout this check.
@@ -12,8 +18,10 @@ func componentHTML(b []byte) bool {
 		return false
 	}
 	var tokens [240]browserToken
-	p := browserLexer{b: b, t: tokens[:]}
-	if !p.scan(true) {
+	r := scriptComponent.Start(tokens[:])
+	facts := r.Feed(b, true)
+	p := componentCode{b: b, t: tokens[:], n: facts.Count}
+	if facts.Status != 0 || p.n == 0 {
 		return false
 	}
 	if view {
@@ -22,32 +30,32 @@ func componentHTML(b []byte) bool {
 	return p.stateBinding()
 }
 
-func (p *browserLexer) token(i int) byte {
+func (p *componentCode) token(i int) byte {
 	if i < 0 || i >= p.n {
 		return 0
 	}
-	return p.t[i].kind
+	return p.t[i].Kind
 }
 
-func (p *browserLexer) id(i int) string {
+func (p *componentCode) id(i int) string {
 	if p.token(i) != jsIdent {
 		return ""
 	}
 	t := p.t[i]
-	return string(p.b[t.from:t.to])
+	return string(p.b[t.Start:t.End])
 }
 
-func (p *browserLexer) closeAt(i int) int {
+func (p *componentCode) closeAt(i int) int {
 	switch p.token(i) {
 	case '(', '[', '{':
-		return int(p.t[i].match)
+		return int(p.t[i].Mate)
 	}
 	return -1
 }
 
 // Match the JSON conversion of the response parameter on this promise.
 // No intervening transform may be treated as an identity operation.
-func (p *browserLexer) responseEnd(i int) int {
+func (p *componentCode) responseEnd(i int) int {
 	if p.id(i) != "fetch" || p.token(i-1) == '.' || p.token(i+1) != '(' || p.closeAt(i+1) != i+3 ||
 		p.token(i+2) != jsString && p.token(i+2) != jsIdent {
 		return -1
@@ -70,7 +78,7 @@ func (p *browserLexer) responseEnd(i int) int {
 	return last + 1
 }
 
-func (p *browserLexer) stateBinding() bool {
+func (p *componentCode) stateBinding() bool {
 	for i := 0; i < p.n; i++ {
 		if p.id(i) != "const" || p.token(i+1) != '[' || p.closeAt(i+1) != i+5 || p.token(i+3) != ',' ||
 			p.token(i+6) != '=' || p.id(i+7) != "useState" || p.token(i+8) != '(' {
@@ -118,7 +126,7 @@ func (p *browserLexer) stateBinding() bool {
 	return false
 }
 
-func (p *browserLexer) renderBinding(i int, state string) bool {
+func (p *componentCode) renderBinding(i int, state string) bool {
 	end := p.closeAt(i)
 	if p.token(i) != '(' || p.token(i+1) != '<' || end <= i+1 {
 		return false
@@ -164,7 +172,7 @@ func (p *browserLexer) renderBinding(i int, state string) bool {
 // A raw template directive depends on a property of this component.
 // Track the original property spelling and keep each destructured
 // response in its own array position.
-func (p *browserLexer) viewBinding() bool {
+func (p *componentCode) viewBinding() bool {
 	end := p.n - 4
 	if p.token(end) != '<' || p.token(end+1) != '/' || p.id(end+2) != "script" || p.token(end+3) != '>' {
 		return false
@@ -191,10 +199,10 @@ func (p *browserLexer) viewBinding() bool {
 				continue
 			}
 			t := p.t[i+4]
-			if p.t[i].from == 0 || !trimWSLUT[p.b[p.t[i].from-1]] || n == len(slots) {
+			if p.t[i].Start == 0 || !trimWSLUT[p.b[p.t[i].Start-1]] || n == len(slots) {
 				return false
 			}
-			name, member, dot := takeOperand(p.b[t.from+1:t.to-1], '.')
+			name, member, dot := takeOperand(p.b[t.Start+1:t.End-1], '.')
 			if variableName(name) && (!dot || variableName(member)) {
 				slots[n] = string(name)
 				n++
@@ -223,7 +231,7 @@ func (p *browserLexer) viewBinding() bool {
 	return false
 }
 
-func (p *browserLexer) assignedResponse(i int, props []string, end int) bool {
+func (p *componentCode) assignedResponse(i int, props []string, end int) bool {
 	var names [8]string
 	n := 0
 	batch := p.token(i) == '['

@@ -1129,7 +1129,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 			(n >= 24 && m[0]&(1<<' '|1<<'/'|1<<'?'|1<<'=') == (1<<' '|1<<'/'|1<<'?'|1<<'='))) {
 			famMask |= pfSQLDoc
 		}
-		if b[0] == '<' || (n >= 9 && n <= 768 && (m[0]&(1<<'('|1<<'='|1<<'<') != 0 || maskHas(m, 0x60))) {
+		if browserFieldCandidate(b, m) {
 			famMask |= pfBrowserXSS
 		}
 		if srvPre {
@@ -1313,20 +1313,6 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 			if !(m[0]&(1<<'/'|1<<':') != 0 && scalarProduct(b) &&
 				m[0]&(1<<';'|1<<'='|1<<'"'|1<<'\''|1<<'<'|1<<'$'|1<<'%'|1<<'\n'|1<<'\r') == 0 &&
 				m[1]&(1<<(0x60&63)|1<<('['&63)|1<<('{'&63)|1<<('\\'&63)) == 0) {
-				isTmpl := operandStarts(b, "{{") && sliceHasSuffixASCII(b, "}}")
-				checkExpr := b
-				if b[0] == '?' {
-					if k, v, ok := takeOperand(b[1:], '='); ok && (eqFoldASCII(k, "callback") || eqFoldASCII(k, "jsonp")) {
-						checkExpr = v
-					} else {
-						break
-					}
-				} else if isTmpl {
-					checkExpr = trimScalar(b[2 : len(b)-2])
-				}
-				if b[0] != '<' && !browserExprPreGate(checkExpr, b[0] == '?', isTmpl) {
-					break
-				}
 				var morphTrack ragel.TrackKind
 				var webSpec *reactiveWebDataSpec
 				if !maskHas(m, '\\') {
