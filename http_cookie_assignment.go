@@ -33,7 +33,7 @@ const (
 // classes, raw space tags and both key hashes come from one cursor.
 // Compare at most 48 key fingerprints. A collision suppresses the
 // corresponding shortcut; it never proves equality or permits a field.
-func inspectCookieAssignments(b []byte, labels bool, eng *payloadRulesEngine) assignmentShape {
+func inspectCookieAssignments(b []byte, labels bool, eng *payloadRulesEngine, out *assignmentProjection) assignmentShape {
 	cur := cookieAssignmentPlan.Read(b)
 	var field ragel.FormPair
 	var r assignmentRecord
@@ -81,6 +81,12 @@ func inspectCookieAssignments(b []byte, labels bool, eng *payloadRulesEngine) as
 		hashes[count] = a.MappedHash
 		count++
 	}
+	// The list projection expects the canonical unwrapped field. Prefix
+	// removal or whitespace trimming would change its offsets.
+	if out != nil && len(b) > 0 && b[0] != '?' && len(trimScalar(b)) == len(b) {
+		out.pairs = r
+		out.ready = true
+	}
 	flags := assignmentsObserved
 	if r.plain(0) {
 		flags |= assignmentPlain
@@ -125,14 +131,29 @@ func (w *HTTPRegionWorkspace) cookieLane(index int, sc *ragel.Scratch, view []by
 }
 
 func (l *cookieViewFacts) keys(b []byte) assignmentShape {
+	return l.projectKeys(b, nil)
+}
+
+func (l *cookieViewFacts) projectKeys(b []byte, out *assignmentProjection) assignmentShape {
 	if l == nil {
-		return inspectCookieAssignments(b, false, nil)
+		return inspectCookieAssignments(b, false, nil, nil)
 	}
 	if l.assignments == 0 {
-		l.assignments = inspectCookieAssignments(b, false, nil)
+		l.assignments = inspectCookieAssignments(b, false, nil, out)
 	}
 	return l.assignments
 }
+
+// Promote the same list offsets to the scalar consumer only after
+// confirming this is the entire tracked spelling.
+func (w *HTTPRegionWorkspace) cookieKeys(index int, sc *ragel.Scratch, view []byte, decoded bool) assignmentShape {
+	lane := w.cookieLane(index, sc, view, decoded)
+	if lane == nil || lane.assignments != 0 {
+		return lane.keys(view)
+	}
+	return lane.projectKeys(view, w.fieldViews(&w.views.fields[index]).assignments(decoded).structure)
+}
+
 func (l *cookieViewFacts) filename(b []byte, m *[4]uint64) bool {
 	if l == nil {
 		return uploadFilenameMasked(b, false, m).family != ""

@@ -1617,9 +1617,9 @@ func (views *fieldProjections) peelHTTPParameterPayloadCold(b []byte, hasSlash, 
 	if hasPct {
 		var urlBuf [2048]byte
 		var urlView []byte
-		if views != nil && len(view) <= len(urlBuf) && len(view) == len(b) && &view[0] == &b[0] {
+		if views != nil && len(view) <= len(views.output[0]) && len(view) == len(b) && &view[0] == &b[0] {
 			form := findByte(view, '+') >= 0 && quotedFormCues.matches(view) != 0
-			urlView, decMask, _ = views.container(view, form, urlBuf[:])
+			urlView, decMask = views.containerPrefix(view, form, len(urlBuf))
 		} else {
 			n := urlDecodeCasePreservingMasked(view, urlBuf[:], &decMask)
 			urlView = urlBuf[:n]

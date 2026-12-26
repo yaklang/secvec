@@ -182,5 +182,5 @@ func (r *assignmentRecord) proof(raw []byte) (scalarProof, bool) {
 		return scalarProof{}, false
 	}
 	facts := uint64(r.tokens|r.tags) & scalarListMask
-	return hppListFromRecord(raw, true, facts, true, false, r), false
+	return (assignmentInput{}).hppListFromRecord(raw, true, facts, true, false, r), false
 }

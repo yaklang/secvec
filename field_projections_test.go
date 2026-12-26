@@ -155,3 +155,107 @@ func TestPercentLayerConsumptionOrder(t *testing.T) {
 		}
 	}
 }
+
+// Plain and percent projections for the same logical field keep different
+// delimiter offsets. The role can change on each occurrence of a value.
+func TestProjectionAssignmentSpans(t *testing.T) {
+	var w HTTPRegionWorkspace
+	var fields [2]httpFieldMeta
+	for round := 0; round < 2; round++ {
+		for _, s := range []string{
+			"a=1&b=2", "ab=1&cd=x&ab=3", "k=aa%20bb&v=%3D%26", "k=ab%00cd+ef%2B", "k=%2", "flag%3D3%26page%3D7",
+			"name=x%2Cy", "a=x%26y%3Dz", "?k=0&r=1", " x=3&a=0 \t", "a=0&b=2&r=3&", "t=1,a=2", "r=%2520",
+		} {
+			for i, data := range []string{s, "p=1&q=2"} {
+				b := []byte(data)
+				v := w.fieldViews(&fields[i])
+				if v.lists[0].ready || v.lists[1].ready {
+					t.Fatal("assignment offsets outlived input")
+				}
+				rm := computeBytePresenceMask(b)
+				if round != 0 {
+					v.layer(b, nil, false, containerPlan)
+				}
+				a := v.assignments(false)
+				name := []byte("field")
+				got := a.hppScalarTokens(nil, b, &rm, unknownScalarFacts)
+				if want := hppScalarTokens(nil, b, &rm, unknownScalarFacts); got != want {
+					t.Fatalf("masked %q got=%v want=%v", data, got, want)
+				}
+				if got, want := a.hppNamedScalarProof(name, b), hppNamedScalarProof(name, b); got != want {
+					t.Fatalf("named %q got=%v want=%v", data, got, want)
+				}
+				var storage [128]byte
+				if end := bytes.IndexByte(b, '='); end >= 0 && bytes.IndexByte(b[:end], '%') < 0 {
+					got := a.formSuffix(b, end+1, storage[:])
+					var oracle [128]byte
+					want := urlUnquoteLoose(b[end+1:], true, oracle[:0])
+					if !bytes.Equal(got, want) {
+						t.Fatalf("spelling drift on %q", data)
+					}
+				}
+				derived := []byte("color=blue&t=23&color=red")
+				d := v.assignments(true)
+				d.hppNamedScalarProof(name, derived)
+				if !v.lists[1].ready || v.lists[1].pairs.n != 3 {
+					t.Fatal("missing derived structure")
+				}
+				if data == "a=1&b=2" && (!v.lists[0].ready || v.lists[0].pairs.n != 2) {
+					t.Fatal("lost wire offsets")
+				}
+				if got, want := a.hppNamedScalarProof(name, b), hppNamedScalarProof(name, b); got != want {
+					t.Fatalf("after derived track %q", data)
+				}
+			}
+		}
+	}
+	w.projections.release()
+	if w.projections.lists != ([2]assignmentProjection{}) {
+		t.Fatal("framing state retained")
+	}
+}
+
+func TestProjectionPrefixAndWhole(t *testing.T) {
+	var v fieldProjections
+	for _, body := range [][]byte{bytes.Repeat([]byte("ab+c%21%2B"), 440), bytes.Repeat([]byte("q"), 2048), bytes.Repeat([]byte("%42"), 1500)} {
+		raw := append(body, []byte("%3A%5B%00%2")...)
+		for _, form := range []bool{true, false} {
+			v.reset()
+			prefix, m := v.containerPrefix(raw, form, 2048)
+			var want [2048]byte
+			var mask [4]uint64
+			plan := containerPlan
+			if form {
+				plan = formContainerPlan
+			}
+			b, _ := plan.Decode(want[:0], raw, &mask)
+			if !bytes.Equal(b, prefix) || m != mask {
+				t.Fatal("prefix includes data from a later position")
+			}
+			all, _, ok := v.layer(raw, nil, form, plan)
+			if !ok || len(all) < len(prefix) || !bytes.HasPrefix(all, prefix) {
+				t.Fatal("whole view lost")
+			}
+		}
+	}
+	v.release()
+}
+
+func TestProjectionMappedAndOriginalKeys(t *testing.T) {
+	for _, s := range []string{"language=en&theme=white", "k=a&k=b", "p=v%3D1&w=bb", "v=1+23&t=green", " +t=1&a=2", "?k=3&w=b"} {
+		var next assignmentProjection
+		raw := []byte(s)
+		inspectCookieAssignments(raw, false, nil, &next)
+		if s[0] == ' ' || s[0] == '?' {
+			if next.ready {
+				t.Fatalf("published offsets from a different span on %q", raw)
+			}
+			continue
+		}
+		var want assignmentRecord
+		want.read(raw)
+		if !next.ready || want != next.pairs {
+			t.Errorf("mapped labels changed structural facts on %q", raw)
+		}
+	}
+}

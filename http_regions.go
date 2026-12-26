@@ -1285,6 +1285,15 @@ func (w *HTTPRegionWorkspace) observeRun(first int, copies uint8, sc *ragel.Scra
 func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, sc *ragel.Scratch, prefix *PVec2x, pending *pendingSpectrum) {
 	for i := start; i < end; i++ {
 		w.resetPostC99Cache(i)
+		// The lane and spelling are equal by construction. Rebind only
+		// value facts. Role, labels and policy belong to this occurrence.
+		if (!captured || i != start) && i > 0 {
+			prev, next := &w.views.fields[i-1], &w.views.fields[i]
+			next.shareValueFacts(prev)
+			if w.projections.meta == prev {
+				w.projections.meta = next
+			}
+		}
 		if !captured || i != start {
 			w.captureLane(i, len(w.frame.batch.rawSlices[i]), sc)
 		}

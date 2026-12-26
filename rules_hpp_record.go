@@ -431,10 +431,10 @@ func hppRecordProofMode(s []byte, isOuter, allowFullScalarAuthority bool) (scala
 }
 
 func hppRecordProofMasked(s []byte, isOuter, allowFullScalarAuthority bool, m *[4]uint64) (scalarProof, bool) {
-	return hppRecordProofTokens(s, isOuter, allowFullScalarAuthority, m, unknownScalarFacts)
+	return (assignmentInput{}).hppRecordProofTokens(s, isOuter, allowFullScalarAuthority, m, unknownScalarFacts)
 }
 
-func hppRecordProofTokens(s []byte, isOuter, allowFullScalarAuthority bool, m *[4]uint64, records scalarFacts) (scalarProof, bool) {
+func (a assignmentInput) hppRecordProofTokens(s []byte, isOuter, allowFullScalarAuthority bool, m *[4]uint64, records scalarFacts) (scalarProof, bool) {
 	originalLen := len(s)
 	s = trimScalar(s)
 	if len(s) < 5 {
@@ -453,14 +453,17 @@ func hppRecordProofTokens(s []byte, isOuter, allowFullScalarAuthority bool, m *[
 	if isOuter && facts&(1<<hppOverlong) != 0 {
 		return scalarProof{}, true
 	}
-	return hppListWithFacts(s, isOuter, facts, true, allowFullScalarAuthority), false
+	if originalLen != len(s) {
+		a.wire = nil
+	}
+	return a.hppListFromRecord(s, isOuter, facts, true, allowFullScalarAuthority, nil), false
 }
 
 func hppListWithFacts(s []byte, isOuter bool, facts uint64, allowEscape, allowFullScalarAuthority bool) scalarProof {
-	return hppListFromRecord(s, isOuter, facts, allowEscape, allowFullScalarAuthority, nil)
+	return (assignmentInput{}).hppListFromRecord(s, isOuter, facts, allowEscape, allowFullScalarAuthority, nil)
 }
 
-func hppListFromRecord(s []byte, isOuter bool, facts uint64, allowEscape, allowFullScalarAuthority bool, record *assignmentRecord) scalarProof {
+func (a assignmentInput) hppListFromRecord(s []byte, isOuter bool, facts uint64, allowEscape, allowFullScalarAuthority bool, record *assignmentRecord) scalarProof {
 	if len(s) < 5 || len(s) > maxProofBytes || facts&(1<<hppBreak) != 0 ||
 		sliceHasPrefixASCII(s, "http://") || sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "data:") {
 		return scalarProof{}
@@ -470,6 +473,7 @@ func hppListFromRecord(s []byte, isOuter bool, facts uint64, allowEscape, allowF
 		if len(s) > 1 && s[1] == '?' {
 			return scalarProof{}
 		}
+		a.wire = nil
 		s = s[1:]
 	}
 	if len(s) < 5 {
@@ -480,7 +484,7 @@ func hppListFromRecord(s []byte, isOuter bool, facts uint64, allowEscape, allowF
 		return scalarProof{}
 	}
 	if facts&(1<<hppEq) != 0 && facts&(1<<hppAmp|1<<hppSemi|1<<hppComma) != 0 {
-		if p := hppAssignmentListCore(s, isOuter, facts, allowFullScalarAuthority, record); p.family != "" {
+		if p := a.hppAssignmentListCore(s, isOuter, facts, allowFullScalarAuthority, record); p.family != "" {
 			return p
 		}
 	}
@@ -488,11 +492,14 @@ func hppListFromRecord(s []byte, isOuter bool, facts uint64, allowEscape, allowF
 		return scalarProof{}
 	}
 	var u1buf, u2buf [1024]byte
-	u1 := urlUnquoteLoose(s, true, u1buf[:0])
+	u1 := a.formSuffix(s, 0, u1buf[:])
 	if facts&(1<<hppEq) != 0 {
 		outerK, outerV, _ := takeOperand(s, '=')
 		if !sliceHasPrefixASCII(outerV, "http%3a") && !sliceHasPrefixASCII(outerV, "https%3a") &&
 			!sliceHasPrefixASCII(outerV, "http://") && !sliceHasPrefixASCII(outerV, "https://") {
+			var kbuf [64]byte
+			var uk []byte
+			keyReady := false
 			for pass := 0; pass < 2; pass++ {
 				cand := u1
 				if pass == 1 {
@@ -507,9 +514,14 @@ func hppListFromRecord(s []byte, isOuter bool, facts uint64, allowEscape, allowF
 					if p := hppListWithFacts(trimmed, false, child, false, true); p.family != "" {
 						return p
 					}
-					var kbuf [64]byte
-					uk := urlUnquoteLoose(outerK, false, kbuf[:0])
-					uk, _, _ = takeOperand(uk, '&')
+					if !keyReady {
+						uk = outerK
+						if len(uk) <= len(kbuf) && findByte(uk, '%') >= 0 {
+							uk = urlUnquoteLoose(uk, false, kbuf[:0])
+						}
+						uk, _, _ = takeOperand(uk, '&')
+						keyReady = true
+					}
 					if isHPPIdent(uk) {
 						s0, rest, has := takeOperand(cand, '&')
 						if has && findByte(rest, '&') < 0 {
@@ -563,16 +575,21 @@ func hppAddParentKind(parents *[32]struct {
 	}
 }
 
-func hppAssignmentListCore(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool, record *assignmentRecord) scalarProof {
+func (a assignmentInput) hppAssignmentListCore(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool, record *assignmentRecord) scalarProof {
 	hasAmp := facts&(1<<hppAmp) != 0
 	hasSemi := facts&(1<<hppSemi) != 0
 
 	// 1. Single key=v1,v2 comma-joined authority conflict
 	if !hasAmp && !hasSemi {
-		k1, v1, _ := takeOperand(s, '=')
+		k1, v1, found := takeOperand(s, '=')
 		var vbuf [512]byte
-		if len(v1) <= len(vbuf) {
-			uv1 := urlUnquoteLoose(v1, true, vbuf[:0])
+		if found && len(v1) <= len(vbuf) {
+			var uv1 []byte
+			if isHPPIdent(k1) {
+				uv1 = a.formSuffix(s, len(k1)+1, vbuf[:])
+			} else {
+				uv1 = urlUnquoteLoose(v1, true, vbuf[:0])
+			}
 			if cidx := findByte(uv1, ','); cidx > 0 && findByte(uv1[cidx+1:], ',') < 0 {
 				if hppAuthorityConflict(k1, uv1[:cidx], uv1[cidx+1:]) {
 					return scalarProof{ClassHPP, "hpp_comma_role"}
@@ -592,6 +609,15 @@ func hppAssignmentListCore(s []byte, isOuter bool, facts uint64, allowFullScalar
 		return scalarProof{}
 	}
 
+	if record == nil && a.structure != nil {
+		projection := a.structure
+		if !projection.ready {
+			projection.pairs = assignmentRecord{}
+			projection.pairs.read(s)
+			projection.ready = true
+		}
+		record = &projection.pairs
+	}
 	if record == nil {
 		return hppStandalonePairs(s, isOuter, facts, allowFullScalarAuthority)
 	}
@@ -1613,10 +1639,14 @@ func hppScalarProof(val []byte) scalarProof {
 }
 
 func hppNamedScalarProof(fieldName, val []byte) scalarProof {
+	return (assignmentInput{}).hppNamedScalarProof(fieldName, val)
+}
+
+func (a assignmentInput) hppNamedScalarProof(fieldName, val []byte) scalarProof {
 	if eqFoldASCII(fieldName, "markdown") {
 		return jwtScalarTamperProof(val, fieldName)
 	}
-	return hppNamedScalarMasked(fieldName, val, nil)
+	return a.hppScalarTokens(fieldName, val, nil, unknownScalarFacts)
 }
 
 func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
@@ -1624,6 +1654,10 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 }
 
 func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) scalarProof {
+	return (assignmentInput{}).hppScalarTokens(fieldName, val, m, shared)
+}
+
+func (a assignmentInput) hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) scalarProof {
 	if m == nil ||
 		(maskLetter(m, 'j') && maskHas(m, '.') && maskLetter(m, 'e') && maskLetter(m, 'y')) ||
 		(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m)) {
@@ -1653,7 +1687,11 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 					if maskHas(m, ',') {
 						facts |= 1 << hppComma
 					}
-					if p := hppListWithFacts(tv, false, facts, false, false); p.family != "" {
+					list := a
+					if len(tv) != len(val) {
+						list.wire = nil
+					}
+					if p := list.hppListFromRecord(tv, false, facts, false, false, nil); p.family != "" {
 						return p
 					}
 				}
@@ -1664,11 +1702,11 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 			if len(tv) >= 5 && len(tv) <= maxProofBytes && !maskHas(m, '<') &&
 				(isASCIIAlphaByte(tv[0]) || tv[0] == '_' || tv[0] == '?') &&
 				findByte(tv[:min(len(tv), 16)], '=') > 0 {
-				if p, _ := hppRecordProofTokens(val, false, false, m, shared); p.family != "" {
+				if p, _ := a.hppRecordProofTokens(val, false, false, m, shared); p.family != "" {
 					return p
 				}
 			}
-		} else if p, _ := hppRecordProofTokens(val, false, false, m, shared); p.family != "" {
+		} else if p, _ := a.hppRecordProofTokens(val, false, false, m, shared); p.family != "" {
 			return p
 		}
 	}
@@ -1689,7 +1727,7 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 			cand = val[eq+1:]
 		}
 		var ubuf [maxProofBytes]byte
-		uval := urlUnquoteLoose(cand, true, ubuf[:0])
+		uval := a.formSuffix(val, len(val)-len(cand), ubuf[:])
 		if p := embeddedHTTPProtocolOrHeaderProof(uval); p.family != "" {
 			return p
 		}
@@ -1700,7 +1738,7 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 		if eq := findByte(val[:min(len(val), 24)], '='); eq > 0 && isHPPIdent(val[:eq]) &&
 			(m != nil || findByte(val, '&') < 0 && findByte(val, '\n') < 0) && findByte(val[eq+1:], '%') >= 0 {
 			var ubuf [maxProofBytes]byte
-			uval := trimScalar(urlUnquoteLoose(val[eq+1:], true, ubuf[:0]))
+			uval := trimScalar(a.formSuffix(val, eq+1, ubuf[:]))
 			if len(uval) >= 8 && uval[0] == '{' {
 				var members jsonTypedMembers
 				if jp := jsonArgumentWithMembers(uval, &members); jp.family != "" {

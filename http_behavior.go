@@ -1122,7 +1122,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						!hasCaseSensitiveB64Magic(rawSlice) && !hasCaseSensitiveB64Magic(av) &&
 						meta.passesEncodedGuard(LocCookie, rawSlice, av, rawMask, avm) &&
 						!fieldPrototype(sc, hasNorm, av, avm) &&
-						(!maskHas(avm, '&') || !maskHas(avm, '=') || w.cookieLane(index, sc, av, hasNorm).keys(av)&assignmentDistinct != 0) &&
+						(!maskHas(avm, '&') || !maskHas(avm, '=') || w.cookieKeys(index, sc, av, hasNorm)&assignmentDistinct != 0) &&
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
 						((rawMask[0]|avm[0])&(1<<'.'|1<<'/') == 0 ||
 							(uploadFilenameMasked(rawSlice, false, rawMask).family == "" &&
@@ -1931,7 +1931,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			if cp := streamedLineProof(sc, raw, nil, true); cp.family != "" {
 				p, tr = cp, ragel.TrackDecoded
 			} else if maskHas(&st.RawByteMask, '%') && len(raw) <= maxProofBytes {
-				if hp := hppNamedScalarProof([]byte(f.name), raw); hp.family != "" {
+				if hp := w.fieldViews(m).assignments(false).hppNamedScalarProof([]byte(f.name), raw); hp.family != "" {
 					p, tr = hp, ragel.TrackDecoded
 				}
 			}

@@ -6,7 +6,8 @@ import "github.com/yaklang/minirehs/ragel"
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
 type fieldProjections struct {
-	lane [2]ragel.PercentProjection
+	lane  [2]ragel.PercentProjection
+	lists [2]assignmentProjection
 
 	kept               [2]ragel.PercentProjection
 	expanded           [2][]byte
@@ -23,12 +24,14 @@ type fieldProjections struct {
 func (v *fieldProjections) reset() {
 	v.lane = [2]ragel.PercentProjection{}
 	v.kept = [2]ragel.PercentProjection{}
+	v.lists[0].ready, v.lists[1].ready = false, false
 	v.meta = nil
 	v.jsonSource = nil
 }
 
 func (v *fieldProjections) release() {
 	v.reset()
+	v.lists = [2]assignmentProjection{}
 	clear(v.escaped[:v.jsonUsed])
 	v.jsonUsed = 0
 	for i, n := range v.used {
@@ -110,6 +113,22 @@ func (v *fieldProjections) container(raw []byte, form bool, dst []byte) ([]byte,
 	return b, mask, ok
 }
 
+// containerPrefix is for consumers that explicitly inspect only the
+// leading bytes. Capture the complete transfer once for later consumers.
+// A truncated view needs its own alphabet: suffix bytes must not count.
+func (v *fieldProjections) containerPrefix(raw []byte, form bool, limit int) ([]byte, [4]uint64) {
+	plan := containerPlan
+	if form {
+		plan = formContainerPlan
+	}
+	b, m, _ := v.layer(raw, nil, form, plan)
+	if len(b) > limit {
+		b = b[:limit:limit]
+		m = ragel.BuildByteSetMask(string(b))
+	}
+	return b, m
+}
+
 func (v *fieldProjections) text(raw []byte, st *ragel.StreamStats, sc *ragel.Scratch, form bool, fallback []byte) ([]byte, bool) {
 	if v == nil || len(raw) > len(v.output[0]) {
 		return fieldPercentText(sc, raw, form, fallback)
@@ -162,4 +181,44 @@ func (v *fieldProjections) json(raw, fallback []byte, benign bool) ([]byte, bool
 		return decodeJSONField(raw, fallback, benign)
 	}
 	return jsonFieldResult(v.escaped[:v.jsonSize:v.jsonSize], v.jsonTags, v.jsonOK, benign)
+}
+
+// Each spelling owns an independent list of assignment offsets. Neither
+// the field role nor a policy result belongs in this projection.
+type assignmentProjection struct {
+	pairs assignmentRecord
+	ready bool
+}
+
+// Only the complete wire spelling can also request a case-preserving
+// transfer layer. Each list uses the same trim and optional leading
+// marker removal before framing. These shorten the field and disable
+// transfer sharing, but preserve the canonical list's offsets. Child
+// lists and further derived views never inherit this structure.
+type assignmentInput struct {
+	wire      *fieldProjections
+	structure *assignmentProjection
+}
+
+func (v *fieldProjections) assignments(decoded bool) assignmentInput {
+	if v == nil {
+		return assignmentInput{}
+	}
+	if decoded {
+		return assignmentInput{structure: &v.lists[1]}
+	}
+	return assignmentInput{wire: v, structure: &v.lists[0]}
+}
+
+// formSuffix is used with the full field, or after an unescaped name and
+// '='. That prefix has exactly the same byte length in both views. A
+// transformed key and a private layer use their own bounded projection.
+func (a assignmentInput) formSuffix(field []byte, start int, dst []byte) []byte {
+	if a.wire != nil && len(field) <= len(a.wire.output[0]) && len(field)-start <= len(dst) {
+		b, _, ok := a.wire.layer(field, nil, true, formContainerPlan)
+		if ok && len(b) >= start {
+			return b[start:]
+		}
+	}
+	return urlUnquoteLoose(field[start:], true, dst[:0])
 }

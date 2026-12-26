@@ -2252,9 +2252,7 @@ func (w *HTTPRegionWorkspace) trySkipSharedPostC99ZeroSignalRun(first int, copie
 		if sc.Stats.HasDecoded {
 			next.layers = m.layers
 		}
-		next.noEncodedProof = next.noEncodedProof || prev.noEncodedProof
-		next.rawRecord |= prev.rawRecord
-		next.normRecord |= prev.normRecord
+		next.shareValueFacts(prev)
 		w.postCache.nextShared(j)
 		s, h, ok := w.trySkipPostC99ZeroSignal(j, b.rawSlices[j])
 		if !ok || s != shape || h != fit {
@@ -2276,6 +2274,16 @@ func (w *HTTPRegionWorkspace) trySkipSharedPostC99ZeroSignalRun(first int, copie
 	}
 	m.extraCopies = 0
 	return true
+}
+
+// shareValueFacts requires the byte and decoder equality checked at
+// enqueue. Completed structure facts apply equally during sparse admission
+// and a full visit. No name, authority or policy evidence travels here.
+func (m *httpFieldMeta) shareValueFacts(prev *httpFieldMeta) {
+	m.noEncodedProof = m.noEncodedProof || prev.noEncodedProof
+	m.rawRecord |= prev.rawRecord
+	m.normRecord |= prev.normRecord
+	m.normCookieForm |= prev.normCookieForm
 }
 
 // nextShared carries only content facts from an adjacent, byte-identical
@@ -2818,7 +2826,7 @@ func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, v
 	if pairs || labels {
 		var shape assignmentShape
 		if labels {
-			shape = inspectCookieAssignments(vCheck, true, eng)
+			shape = inspectCookieAssignments(vCheck, true, eng, nil)
 		} else {
 			shape = projection.keys(vCheck)
 		}

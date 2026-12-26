@@ -426,7 +426,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 		(st.NormByteMask[0]&0xffffffff) == 0 &&
 		!hasRawOnlyPercentProofCue(raw, &st.RawByteMask, &st.NormByteMask)
 	if !skipRedundantRawProve && scalarCue(raw, &st.RawByteMask) {
-		if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).proveScalar(raw, &st.RawByteMask, rawLoader, false); p.family != "" {
+		if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).proveScalar(raw, &st.RawByteMask, rawLoader, false, views.assignments(false)); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
@@ -467,7 +467,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 					return &sc.Morpheme, &sc.Morpheme.NormHits, proto
 				}
 			}
-			if p := trackLiterals(sc, ragel.TrackDecoded, len(b)).proveScalar(b, &st.NormByteMask, normLoader, false); p.family != "" {
+			if p := trackLiterals(sc, ragel.TrackDecoded, len(b)).proveScalar(b, &st.NormByteMask, normLoader, false, views.assignments(true)); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 			proved = b
@@ -949,10 +949,10 @@ func (facts literalEvidence) proveScalarCore(b []byte, m *[4]uint64, morph *rage
 			return morph, hits, proto
 		}
 	}
-	return facts.proveScalar(b, m, loader, caseFoldProved)
+	return facts.proveScalar(b, m, loader, caseFoldProved, assignmentInput{})
 }
 
-func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool) scalarProof {
+func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool, list assignmentInput) scalarProof {
 	var morph *ragel.MorphemeSummary
 	var hits *[4]uint64
 	var proto *reactiveProtocolIOSpec
@@ -1238,7 +1238,10 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 				}
 			}
 		case pfHPP:
-			if p := hppScalarTokens(nil, b, m, records); p.family != "" {
+			if len(b) != len(orig) {
+				list.wire = nil
+			}
+			if p := list.hppScalarTokens(nil, b, m, records); p.family != "" {
 				return p
 			}
 		case pfShortServer:
