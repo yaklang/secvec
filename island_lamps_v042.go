@@ -1069,7 +1069,7 @@ func igniteL1Symbols(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLampH
 		}
 	}
 
-	symbols := islandSymbolPlan(mode).Read(raw)
+	symbols := words.Symbols(islandSymbolPlan(mode))
 	i := 0
 	for i < n {
 		tokStart := i

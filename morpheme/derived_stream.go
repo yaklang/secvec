@@ -3,6 +3,8 @@ package morpheme
 import (
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // derivedDecoder drives single-pass incremental derived-view decoding over raw bytes
@@ -572,4 +574,50 @@ func (dd *derivedDecoder) flushEOF(emit func(runeEvent)) bool {
 	}
 	d.state = drvNormal
 	return truncated
+}
+
+// feedFormUnit consumes an entire printable form transition when the
+// decoder is idle. Incomplete, multibyte and control input stays with the
+// streaming decoder. The derived event still shares its last physical
+// byte with the raw lane for event-budget accounting.
+func (w *Workspace) feedFormUnit(raw, drv *laneLexer, b []byte, tokens *ragel.LexemeCursor) int {
+	pos := w.rawPos
+	value, n := tokens.FormByte(b, int(pos), int(w.derived.drv.outBytes))
+	if n == 0 || value < ' ' || value >= 0x7f {
+		return 0
+	}
+	xf := TransformURLPercent
+	if n == 1 {
+		xf = TransformFormPlus
+	}
+	xf |= w.derived.hypMask()
+	end := pos + uint32(n)
+	if raw != nil {
+		for j := 0; j < n-1; j++ {
+			w.eventsByte = 0
+			at := pos + uint32(j)
+			w.feedLaneRune(raw, runeEvent{r: rune(b[j]), rawStart: at, rawEnd: at + 1, validUTF8: true})
+			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+			}
+		}
+	}
+	w.derived.applied |= xf
+	w.derived.drv.changed = true
+	w.derived.drv.outBytes++
+	w.eventsByte = 0
+	if raw != nil {
+		w.feedLaneRune(raw, runeEvent{r: rune(b[n-1]), rawStart: end - 1, rawEnd: end, validUTF8: true})
+	}
+	w.feedLaneRune(drv, runeEvent{r: rune(value), rawStart: pos, rawEnd: end, transform: xf, validUTF8: true})
+	if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+		w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+	}
+	w.rawPos = end
+	w.Ledger.BytesScanned += uint32(n)
+	if raw != nil {
+		w.Ledger.RunesDecoded += uint32(n)
+	}
+	w.Ledger.DerivedBytesDecoded++
+	return n
 }

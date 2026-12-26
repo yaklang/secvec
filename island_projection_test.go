@@ -126,6 +126,8 @@ func TestIslandFieldViewSources(t *testing.T) {
 	for _, tc := range []islandExample{
 		{name: "RawIndex", text: "Book_42  2LS Store-Front 24mm", mode: morpheme.ModeJSON},
 		{name: "Normalized", text: "Product+Tea+Green%20Leaf+Package+%42ox", mode: morpheme.ModeForm},
+		{name: "BorrowedForm", text: "item%20green+tea%2bpack", mode: morpheme.ModeForm},
+		{name: "SymbolForm", text: "Item%20Green+Tea%2bPack", mode: morpheme.ModeForm},
 		{name: "Symbols", text: "Green 茶馆 Spring Shelf", mode: morpheme.ModeQuery},
 		{name: "Escaped", text: "Book \\u0041rea Label 24mm", mode: morpheme.ModeJSON},
 	} {
@@ -139,7 +141,7 @@ func TestIslandFieldViewSources(t *testing.T) {
 			var field morpheme.IdentifierField
 			var hits []IslandLampHit
 			var diag *[]IslandLampHit
-			if tc.name == "Symbols" {
+			if tc.name == "Symbols" || tc.name == "SymbolForm" {
 				diag = &hits
 			}
 			got := w.igniteIslandView(raw, tc.mode, diag, &field, 0, f, &m, st, false)
@@ -171,8 +173,16 @@ func TestIslandFieldViewSources(t *testing.T) {
 					t.Fatal("missing raw run index")
 				}
 			case "Normalized":
-				if work.MappedWords != 5 || work.LogicalOnly != 1 || work.UsedBytes != work.ProjectedBytes {
+				if work.MappedWords != 5 || work.LogicalOnly != 1 || work.BorrowedFormUnits != 0 || work.UsedBytes != work.ProjectedBytes {
 					t.Fatal("no literal/escaped distinction")
+				}
+			case "BorrowedForm":
+				if work.BorrowedFormUnits != 3 {
+					t.Fatalf("lost exact normalized form units %+v", work)
+				}
+			case "SymbolForm":
+				if work.FormUnits != 3 || work.UsedFormUnits != 3 {
+					t.Fatalf("lost symbol form units %+v", work)
 				}
 			case "Escaped":
 				if work.LogicalOnly == 0 {
@@ -180,5 +190,52 @@ func TestIslandFieldViewSources(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIslandFormTransportSplits(t *testing.T) {
+	for _, text := range []string{"item%20green+tea%2bpack", "item%20green+tea%2BPack", "size%3Dlarge%20box", "name%20%E8%8C%B6+leaf", "note%0D%0Anew+line%2"} {
+		raw := []byte(text)
+		tc := islandExample{name: "FormUnit", text: text, mode: morpheme.ModeForm}
+		w, f, m := prepareIslandField(t, tc, raw)
+		for _, symbols := range []bool{false, true} {
+			var hits []IslandLampHit
+			var diag *[]IslandLampHit
+			if symbols {
+				diag = &hits
+			}
+			var p morpheme.IdentifierField
+			var work ragel.LexemeWork
+			w.embed.islands.lexemeWork = &work
+			w.igniteIslandView(raw, tc.mode, diag, &p, 0, f, &m, &w.embed.sc.Stats, false)
+			a, b := morpheme.NewWorkspace(), morpheme.NewWorkspace()
+			for _, fork := range []bool{false, true} {
+				cfg := morpheme.DefaultConfig()
+				cfg.Mode = tc.mode
+				cfg.DeclaredOnly = true
+				cfg.PreForkDerived = fork
+				cfg.StopOnOverflow = true
+				for i := 0; i <= len(raw); i++ {
+					a.Reset(cfg)
+					b.Reset(cfg)
+					for _, part := range [][]byte{raw[:i], raw[i:]} {
+						a.FeedChunk(part)
+						b.FeedProjected(part, &p)
+					}
+					a.InsertTransportBoundary()
+					b.InsertTransportBoundary()
+					a.Finish()
+					b.Finish()
+					if a.Status != b.Status || a.Ledger != b.Ledger || a.ProjectVector() != b.ProjectVector() ||
+						!slices.Equal(a.PrimaryAtoms(), b.PrimaryAtoms()) || !slices.Equal(a.PrimaryBoundaries(), b.PrimaryBoundaries()) ||
+						!slices.Equal(a.DerivedAtoms(), b.DerivedAtoms()) || !slices.Equal(a.DerivedBoundaries(), b.DerivedBoundaries()) {
+						t.Fatalf("form transport source changed for %q split %d symbols=%t pre-fork=%t", text, i, symbols, fork)
+					}
+				}
+			}
+			if work.Rejected != 0 {
+				t.Fatalf("field binding failed %+v", work)
+			}
+		}
 	}
 }

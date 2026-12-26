@@ -1,6 +1,10 @@
 package morpheme
 
-import "unicode/utf8"
+import (
+	"unicode/utf8"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // runeEvent represents one decoded character delivered in single-pass order
 // together with its exact raw byte span [rawStart, rawEnd) and transform provenance.
@@ -85,20 +89,7 @@ type pctUTF8State struct {
 	xf    TransformMask
 }
 
-var hexValues = func() (digits [256]int8) {
-	for i := range digits {
-		digits[i] = -1
-	}
-	for i := int8(0); i < 10; i++ {
-		digits['0'+i] = i
-	}
-	for i := int8(0); i < 6; i++ {
-		digits['a'+i], digits['A'+i] = 10+i, 10+i
-	}
-	return digits
-}()
-
-func hexVal(b byte) int { return int(hexValues[b]) }
+func hexVal(b byte) int { return ragel.ASCIIHexValue(b) }
 
 // classifyScript identifies the Unicode script family of a rune in O(1) range checks.
 func classifyScript(r rune) ScriptMask {

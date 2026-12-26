@@ -2293,7 +2293,6 @@ func (w *Workspace) feedDualASCIIFast(chunk []byte, tokens *ragel.LexemeCursor, 
 		}
 	}
 	raw, drv := &w.lanes[0].lexer, &w.lanes[1].lexer
-	hyp := w.derived.hypMask()
 
 	i := 0
 	for i < n {
@@ -2301,63 +2300,12 @@ func (w *Workspace) feedDualASCIIFast(chunk []byte, tokens *ragel.LexemeCursor, 
 			return i
 		}
 		b := chunk[i]
-		if pctSpecial && b == '%' {
-			if i+2 >= n {
+		if pctSpecial && b == '%' || plusSpecial && b == '+' {
+			k := w.feedFormUnit(raw, drv, chunk[i:n], tokens)
+			if k == 0 {
 				return i
 			}
-			h1, h2 := hexVal(chunk[i+1]), hexVal(chunk[i+2])
-			if h1 < 0 || h2 < 0 {
-				return i
-			}
-			dec := byte(h1<<4 | h2)
-			if dec < ' ' || dec >= 0x7f {
-				return i
-			}
-			pos := w.rawPos
-			w.eventsByte = 0
-			w.feedLaneRune(raw, runeEvent{r: '%', rawStart: pos, rawEnd: pos + 1, validUTF8: true})
-			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-			}
-			w.eventsByte = 0
-			w.feedLaneRune(raw, runeEvent{r: rune(chunk[i+1]), rawStart: pos + 1, rawEnd: pos + 2, validUTF8: true})
-			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-			}
-			xf := TransformURLPercent | hyp
-			w.derived.applied |= xf
-			d.changed = true
-			d.outBytes++
-			w.eventsByte = 0
-			w.feedLaneRune(raw, runeEvent{r: rune(chunk[i+2]), rawStart: pos + 2, rawEnd: pos + 3, validUTF8: true})
-			w.feedLaneRune(drv, runeEvent{r: rune(dec), rawStart: pos, rawEnd: pos + 3, transform: xf, validUTF8: true})
-			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-			}
-			w.rawPos = pos + 3
-			w.Ledger.BytesScanned += 3
-			w.Ledger.RunesDecoded += 3
-			w.Ledger.DerivedBytesDecoded++
-			i += 3
-			continue
-		}
-		if plusSpecial && b == '+' {
-			pos := w.rawPos
-			xf := TransformFormPlus | hyp
-			w.derived.applied |= xf
-			d.changed = true
-			d.outBytes++
-			w.eventsByte = 0
-			w.feedLaneRune(raw, runeEvent{r: '+', rawStart: pos, rawEnd: pos + 1, validUTF8: true})
-			w.feedLaneRune(drv, runeEvent{r: ' ', rawStart: pos, rawEnd: pos + 1, transform: xf, validUTF8: true})
-			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-			}
-			w.rawPos = pos + 1
-			w.Ledger.BytesScanned++
-			w.Ledger.RunesDecoded++
-			w.Ledger.DerivedBytesDecoded++
-			i++
+			i += k
 			continue
 		}
 		if b < ' ' || b >= 0x7f || (bsSpecial && b == '\\') || (ampSpecial && b == '&') {
@@ -2458,7 +2406,6 @@ func (w *Workspace) feedDerivedOnlyASCIIFast(chunk []byte, tokens *ragel.LexemeC
 		}
 	}
 	drv := &w.lanes[1].lexer
-	hyp := w.derived.hypMask()
 
 	i := 0
 	for i < n {
@@ -2466,49 +2413,12 @@ func (w *Workspace) feedDerivedOnlyASCIIFast(chunk []byte, tokens *ragel.LexemeC
 			return i
 		}
 		b := chunk[i]
-		if pctSpecial && b == '%' {
-			if i+2 >= n {
+		if pctSpecial && b == '%' || plusSpecial && b == '+' {
+			k := w.feedFormUnit(nil, drv, chunk[i:n], tokens)
+			if k == 0 {
 				return i
 			}
-			h1, h2 := hexVal(chunk[i+1]), hexVal(chunk[i+2])
-			if h1 < 0 || h2 < 0 {
-				return i
-			}
-			dec := byte(h1<<4 | h2)
-			if dec < ' ' || dec >= 0x7f {
-				return i
-			}
-			pos := w.rawPos
-			xf := TransformURLPercent | hyp
-			w.derived.applied |= xf
-			d.changed = true
-			d.outBytes++
-			w.eventsByte = 0
-			w.feedLaneRune(drv, runeEvent{r: rune(dec), rawStart: pos, rawEnd: pos + 3, transform: xf, validUTF8: true})
-			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-			}
-			w.rawPos = pos + 3
-			w.Ledger.BytesScanned += 3
-			w.Ledger.DerivedBytesDecoded++
-			i += 3
-			continue
-		}
-		if plusSpecial && b == '+' {
-			pos := w.rawPos
-			xf := TransformFormPlus | hyp
-			w.derived.applied |= xf
-			d.changed = true
-			d.outBytes++
-			w.eventsByte = 0
-			w.feedLaneRune(drv, runeEvent{r: ' ', rawStart: pos, rawEnd: pos + 1, transform: xf, validUTF8: true})
-			if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-				w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-			}
-			w.rawPos = pos + 1
-			w.Ledger.BytesScanned++
-			w.Ledger.DerivedBytesDecoded++
-			i++
+			i += k
 			continue
 		}
 		if b < ' ' || b >= 0x7f || (bsSpecial && b == '\\') || (ampSpecial && b == '&') {
