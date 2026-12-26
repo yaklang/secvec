@@ -2950,7 +2950,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					if bindMembers && !grammar.bad && !incomplete && depth > 0 {
 						bindMembers = len(pb.slots) == slot+1 && quotedToken && i >= len(strBytes)+2
 						if bindMembers {
-							members.valueAt(depth, b, event.Start, event.End, true, slot)
+							spelling := textUnobserved
+							if f.Start == start && f.Closed {
+								spelling = textPlain
+								if f.Escaped {
+									spelling = textEscaped
+								}
+							}
+							members.valueWithText(depth, b, event.Start, event.End, true, slot, spelling)
 							descriptor.scalar(depth, descriptorValue{text: strBytes, quoted: true}, slot+1)
 						}
 					}
