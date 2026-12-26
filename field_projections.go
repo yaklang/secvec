@@ -7,6 +7,7 @@ import "github.com/yaklang/minirehs/ragel"
 // drops all borrowed slices before a field buffer or a request is reused.
 type fieldProjections struct {
 	fieldSource []byte
+	tokens      tokenObservations
 	selection   [2]uint8
 	octets      [2]octetTrack
 	peel        [2]ragel.LiteralView
@@ -32,6 +33,7 @@ type fieldProjections struct {
 
 func (v *fieldProjections) reset() {
 	v.fieldSource = nil
+	v.tokens = tokenObservations{}
 	v.peelReady = 0
 	v.selection = [2]uint8{}
 	v.octets[0].reset()
@@ -228,6 +230,7 @@ type assignmentInput struct {
 	wire      *fieldProjections
 	structure *assignmentProjection
 	link      *referenceField
+	noToken   bool
 }
 
 func (v *fieldProjections) assignments(decoded bool) assignmentInput {

@@ -4372,7 +4372,7 @@ func inspectJWTHdrTamperCold(tok []byte) (string, bool) {
 		}
 		h = joseStrings{[]byte(v.Alg), []byte(v.Kid), []byte(v.Jku), []byte(v.X5u)}
 	}
-	if len(h.kid) != 0 && containsAnyFold(h.kid, "../", `..\`, "/dev/null", "/proc/", "/etc/", "' union ", "\" union ", "|", ";") {
+	if len(h.kid) != 0 && hasKidInjectionToken(h.kid) {
 		return "jwt_kid_header_injection", true
 	}
 	remote := false
@@ -4393,7 +4393,7 @@ func inspectJWTHdrTamperCold(tok []byte) (string, bool) {
 	if eqFoldASCII(algTrim, "none") && validJWTTokenTail(sig) {
 		return "jwt_alg_none_bypass", true
 	}
-	if isJWSSigningAlgName(algTrim) && isEmptyJWTSigTail(sig) && hasPrivilegedJWTClaims(tok) {
+	if isJWSSigningAlgName(algTrim) && isEmptyJWTSigTail(sig) && privilegedClaimSpan(tok, dot1, dot1+1+dot2Rel) {
 		return "jwt_alg_none_bypass", true
 	}
 	if remote {
@@ -4416,22 +4416,13 @@ func isEmptyJWTSigTail(sig []byte) bool {
 	return len(sig) == 0 || isJWTBoundaryAfter(sig[0])
 }
 
-func hasPrivilegedJWTClaims(tok []byte) bool {
-	dot1 := bytes.IndexByte(tok, '.')
-	if dot1 < 8 || dot1+4 >= len(tok) {
-		return false
-	}
-	rest := tok[dot1+1:]
-	dot2 := bytes.IndexByte(rest, '.')
-	if dot2 < 4 || dot2 > 1024 {
+func privilegedClaimSpan(tok []byte, first, second int) bool {
+	if first < 8 || second-first-1 < 4 || second-first-1 > 1024 || second >= len(tok) {
 		return false
 	}
 	var claims [768]byte
-	n, err := base64.RawURLEncoding.Decode(claims[:], rest[:min(dot2, 1024)])
-	if err != nil && n == 0 {
-		return false
-	}
-	return containsAnyFold(claims[:n], `"admin"`, `"root"`, `"superuser"`, `"system"`, `"role":"admin"`, `"is_admin":true`)
+	n, err := base64.RawURLEncoding.Decode(claims[:], tok[first+1:second])
+	return (err == nil || n > 0) && hasPrivilegedClaimsSlice(claims[:n])
 }
 
 // matchSSRFDifferential detects multi-parser URL authority differentials (RFC 3986 vs WHATWG vs Java URL vs curl)

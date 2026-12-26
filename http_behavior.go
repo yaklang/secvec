@@ -86,7 +86,7 @@ type HTTPBehaviorEvidence struct {
 // Auth headers carry a credential contract. An unsigned object in an
 // arbitrary application field has no such contract. Preserve the observation
 // and let independent evidence, including the request model, decide.
-func (s *HTTPScanStats) tokenThreat(m classicalInspectMatch, f httpParamRef, data []byte) bool {
+func (s *HTTPScanStats) tokenThreat(m classicalInspectMatch, f httpParamRef, data []byte, views *fieldProjections) bool {
 	if m.chain == "" {
 		return m.isThreat
 	}
@@ -98,10 +98,7 @@ func (s *HTTPScanStats) tokenThreat(m classicalInspectMatch, f httpParamRef, dat
 			"token", "jwt", "auth_token":
 			return true
 		}
-		if hasPrivilegedJWTClaims(data) || nonCanonicalAlgNoneOrForgedJWT(data) {
-			return true
-		}
-		return false
+		return views.tokenObservations(data).reinforced(data)
 	}
 	return m.isThreat
 }
@@ -363,7 +360,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		serState := mergeSerializationState(ghostSerState, cm.serialState)
 		var threat bool
 		if cm.chain != "" || cm.isThreat {
-			threat = w.frame.batch.stats.tokenThreat(cm, f, rawSlice)
+			threat = w.frame.batch.stats.tokenThreat(cm, f, rawSlice, &w.projections)
 		}
 		unrecordedScript := ok && threat && cm.family == ClassCodeWebShell && cm.behavior == 0
 		if ok && threat && cm.behavior != 0 && !(labels && cm.chain == "js_prototype_pollution") {
@@ -404,7 +401,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			}
 			var decThreat bool
 			if cmDec.chain != "" || cmDec.isThreat {
-				decThreat = w.frame.batch.stats.tokenThreat(cmDec, f, sc.NormBytes())
+				decThreat = w.frame.batch.stats.tokenThreat(cmDec, f, sc.NormBytes(), nil)
 			}
 			if okDec && decThreat {
 				threat = true
@@ -1595,7 +1592,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				if p := jsonParserDifferential(raw, true); p.family != "" {
 					return p.behavior(), ragel.TrackDecoded
 				}
-				if p := w.fieldViews(m).assignments(false).hppNamedScalarProof(nil, raw); p.family != "" {
+				if p := w.fieldViews(m).namedRecord(raw, sc).hppNamedScalarProof(nil, raw); p.family != "" {
 					return p.behavior(), ragel.TrackDecoded
 				}
 				if (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
@@ -1732,7 +1729,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			if cp := w.fieldViews(m).streamedLineProof(sc, raw, nil, true); cp.family != "" {
 				p, tr = cp, ragel.TrackDecoded
 			} else if maskHas(&st.RawByteMask, '%') && len(raw) <= maxProofBytes {
-				if hp := w.fieldViews(m).assignments(false).hppNamedScalarProof([]byte(f.name), raw); hp.family != "" {
+				if hp := w.fieldViews(m).namedRecord(raw, sc).hppNamedScalarProof([]byte(f.name), raw); hp.family != "" {
 					p, tr = hp, ragel.TrackDecoded
 				}
 			}

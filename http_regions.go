@@ -1255,8 +1255,11 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 		w.traceLane(i, sc)
 	}
 	meta.capture(sc)
-	if w.context.screen && sc.Stats.URLEncBytes > 0 && n == sc.Stats.BytesTotal &&
-		(w.frame.batch.slots[i].loc == LocQuery || meta.container == httpForm) {
+	// A JSON scalar with a literal percent can reach both the generic and
+	// named record consumers, even without a complete percent escape.
+	if w.context.screen && n == sc.Stats.BytesTotal &&
+		(sc.Stats.URLEncBytes > 0 && (w.frame.batch.slots[i].loc == LocQuery || meta.container == httpForm) ||
+			meta.container == httpJSON && maskHas(&sc.Stats.RawByteMask, '%')) {
 		w.fieldViews(meta).fieldSource = w.frame.batch.rawSlices[i]
 	}
 	// A low-rank field may never own a slot. Preserve anomalous bytes

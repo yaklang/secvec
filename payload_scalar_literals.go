@@ -12,6 +12,7 @@ const (
 	sfLF
 	sfEncodedControl
 	sfRawTag
+	sfTokenLead
 	sfCount
 )
 
@@ -26,6 +27,9 @@ func (f scalarFacts) exact() bool { return f>>sfCount == 0 }
 var scalarRecordSpecs = func() []miniMaskACPat {
 	pats := []miniMaskACPat{
 		{sfFastCGI, uploadFastCGI.text}, {sfDisposition, uploadDisposition.text}, {sfLF, "%0a"},
+		// Every accepted compact or embedded form requires one of
+		// these spellings. A hit alone is not a token.
+		{sfTokenLead, "eyj"}, {sfTokenLead, "header={"},
 	}
 	pats = append(pats, hppPercentPatterns...)
 	return append(pats, encodedFilenamePatterns...)

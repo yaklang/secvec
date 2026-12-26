@@ -1354,183 +1354,6 @@ func hasFarFutureJWTExp(claims []byte) bool {
 	return digits >= 10 && v >= 2500000000
 }
 
-func hasPrivilegedClaimsSlice(claims []byte) bool {
-	for _, pat := range [...]string{`"admin"`, `"root"`, `"superuser"`, `"system"`, `"role":"admin"`, `"is_admin":true`} {
-		if hasToken(claims, pat) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasKidInjectionToken(kid []byte) bool {
-	for _, pat := range [...]string{"../", `..\`, "/dev/null", "/proc/", "/etc/", "' union ", `" union `, "|", ";"} {
-		if hasToken(kid, pat) {
-			return true
-		}
-	}
-	return false
-}
-
-func jwtScalarTamperProof(data, fieldName []byte) scalarProof {
-	// 1. Standard eyJ...eyJ...sig JWS scan
-	for off := 0; off+12 < len(data); {
-		rel := findByte(data[off+2:], 'J')
-		if rel < 0 {
-			break
-		}
-		i := off + rel
-		off = i + 1
-		if i+12 >= len(data) || data[i] != 'e' || data[i+1] != 'y' {
-			continue
-		}
-		if i > 0 && isB64URLByte(data[i-1]) {
-			continue
-		}
-		j := i + 3
-		for j < len(data) && j-i <= 515 && isB64URLByte(data[j]) {
-			j++
-		}
-		if j-i < 8 || j+5 >= len(data) || data[j] != '.' || data[j+1] != 'e' || data[j+2] != 'y' || data[j+3] != 'J' {
-			continue
-		}
-		cStart := j + 1
-		k := cStart + 3
-		for k < len(data) && k-cStart <= 1027 && isB64URLByte(data[k]) {
-			k++
-		}
-		if k-cStart < 7 || k >= len(data) || data[k] != '.' {
-			continue
-		}
-		sStart := k + 1
-		e := sStart
-		for e < len(data) && e-sStart <= 512 && isB64URLByte(data[e]) {
-			e++
-		}
-		if e < len(data) && !isJWTBoundaryAfter(data[e]) {
-			continue
-		}
-		var hBuf [512]byte
-		hRaw := decodeB64URLLenient(data[i:j], hBuf[:])
-		if len(hRaw) < 8 || hRaw[0] != '{' {
-			continue
-		}
-		var uAlg, uKid, uJku, uX5u [256]byte
-		header := selectTokenHeader(hRaw)
-		alg, _, badAlg := header.value(0, uAlg[:])
-		kid, _, badKid := header.value(1, uKid[:])
-		jku, _, badJku := header.value(2, uJku[:])
-		x5u, _, badX5u := header.value(3, uX5u[:])
-		if badAlg || badKid || badJku || badX5u {
-			continue
-		}
-		if len(kid) > 0 && hasKidInjectionToken(kid) {
-			return scalarProof{ClassAuthTamper, "jwt_kid_header_injection"}
-		}
-		if sliceHasPrefixASCII(jku, "http://") || sliceHasPrefixASCII(x5u, "http://") {
-			return scalarProof{ClassAuthTamper, "jwt_remote_key_url_injection"}
-		}
-		var cBuf [1024]byte
-		cRaw := decodeB64URLLenient(data[cStart:k], cBuf[:])
-		hasPriv := hasPrivilegedClaimsSlice(cRaw)
-		algTrim := trimScalar(alg)
-		sig := data[sStart:e]
-		if eqFoldASCII(algTrim, "none") {
-			allowedField := len(fieldName) == 0 || eqFoldASCII(fieldName, "authorization") ||
-				eqFoldASCII(fieldName, "proxy-authorization") || eqFoldASCII(fieldName, "x-auth-token") ||
-				eqFoldASCII(fieldName, "access_token") || eqFoldASCII(fieldName, "id_token") ||
-				eqFoldASCII(fieldName, "refresh_token") || eqFoldASCII(fieldName, "token") ||
-				eqFoldASCII(fieldName, "jwt") || eqFoldASCII(fieldName, "auth_token")
-			hasBearer := i >= 7 && hasToken(data[:i], "bearer ")
-			if allowedField || hasPriv || string(alg) != "none" || len(sig) > 0 || hasBearer || hasFarFutureJWTExp(cRaw) {
-				return scalarProof{ClassAuthTamper, "jwt_alg_none_bypass"}
-			}
-		} else if isJWSSigningAlgName(algTrim) && len(sig) == 0 && hasPriv {
-			return scalarProof{ClassAuthTamper, "jwt_empty_signature"}
-		}
-	}
-
-	// 2. Unencoded raw JSON JOSE header before .eyJ...
-	if findByte(data[:min(len(data), 513)], '}') > 8 {
-		if idx := seekToken(data, "}.eyj"); idx > 8 && idx <= 512 && idx+5 < len(data) && data[idx+4] == 'J' {
-			openIdx := findLastByte(data[:idx], '{')
-			if openIdx >= 0 {
-				var uKid [256]byte
-				header := selectTokenHeader(data[openIdx : idx+1])
-				kid, _, badKid := header.value(1, uKid[:])
-				if !badKid && len(kid) > 0 && hasKidInjectionToken(kid) {
-					return scalarProof{ClassAuthTamper, "jwt_kid_header_injection"}
-				}
-			}
-		}
-	}
-	// 3. Unencoded decomposed JOSE representation: header={...alg:none...} payload={...} signature=''
-	if hasToken(data, "header={") && hasToken(data, "payload={") && hasToken(data, "signature=") &&
-		(hasToken(data, "'alg':'none'") || hasToken(data, `"alg":"none"`)) {
-		return scalarProof{ClassAuthTamper, "jwt_unencoded_alg_none"}
-	}
-	return scalarProof{}
-}
-
-func nonCanonicalAlgNoneOrForgedJWT(data []byte) bool {
-	if sliceHasPrefixASCII(trimScalar(data), "bearer ") {
-		return true
-	}
-	for i := 0; i+12 < len(data); i++ {
-		if data[i] != 'e' || data[i+1] != 'y' || data[i+2] != 'J' {
-			continue
-		}
-		if i > 0 && isB64URLByte(data[i-1]) {
-			continue
-		}
-		j := i + 3
-		for j < len(data) && j-i <= 515 && isB64URLByte(data[j]) {
-			j++
-		}
-		if j-i < 8 || j+5 >= len(data) || data[j] != '.' || data[j+1] != 'e' || data[j+2] != 'y' || data[j+3] != 'J' {
-			continue
-		}
-		cStart := j + 1
-		k := cStart + 3
-		for k < len(data) && k-cStart <= 1027 && isB64URLByte(data[k]) {
-			k++
-		}
-		if k-cStart < 7 || k >= len(data) || data[k] != '.' {
-			continue
-		}
-		sStart := k + 1
-		e := sStart
-		for e < len(data) && e-sStart <= 512 && isB64URLByte(data[e]) {
-			e++
-		}
-		if e < len(data) && !isJWTBoundaryAfter(data[e]) {
-			continue
-		}
-		var hBuf [512]byte
-		hRaw := decodeB64URLLenient(data[i:j], hBuf[:])
-		if len(hRaw) < 8 || hRaw[0] != '{' {
-			continue
-		}
-		var uAlg [64]byte
-		header := selectTokenHeader(hRaw)
-		alg, ok, bad := header.value(0, uAlg[:])
-		if !ok || bad {
-			continue
-		}
-		if eqFoldASCII(trimScalar(alg), "none") {
-			if string(alg) != "none" || e > sStart {
-				return true
-			}
-			var cBuf [1024]byte
-			cRaw := decodeB64URLLenient(data[cStart:k], cBuf[:])
-			if hasFarFutureJWTExp(cRaw) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func hppScalarProof(val []byte) scalarProof {
 	return hppNamedScalarProof(nil, val)
 }
@@ -1541,7 +1364,10 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 
 func (a assignmentInput) hppNamedScalarProof(fieldName, val []byte) scalarProof {
 	if eqFoldASCII(fieldName, "markdown") {
-		return jwtScalarTamperProof(val, fieldName)
+		if a.noToken {
+			return scalarProof{}
+		}
+		return a.wire.tokenObservations(val).proof(fieldName)
 	}
 	return a.hppScalarTokens(fieldName, val, nil, unknownScalarFacts)
 }
@@ -1555,10 +1381,10 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 }
 
 func (a assignmentInput) hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) scalarProof {
-	if m == nil ||
+	if !a.noToken && shared.has(sfTokenLead) && (m == nil ||
 		(maskLetter(m, 'j') && maskHas(m, '.') && maskLetter(m, 'e') && maskLetter(m, 'y')) ||
-		(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m)) {
-		if p := jwtScalarTamperProof(val, fieldName); p.family != "" {
+		(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m))) {
+		if p := a.wire.tokenObservations(val).proof(fieldName); p.family != "" {
 			return p
 		}
 	}
