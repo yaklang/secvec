@@ -33,14 +33,7 @@ func (m *httpFieldMeta) acceptsNegotiation(name string, raw []byte, rm *[4]uint6
 		return false
 	}
 	if m.wireForm == 0 {
-		var forms uint64
-		if haveMask != nil && !*haveMask {
-			forms, *rm = negotiationForms.ClassifyWithMask(raw)
-			foldPreScanMask(rm)
-			*haveMask = true
-		} else {
-			forms = negotiationForms.Classify(raw)
-		}
+		forms := m.wireFacts(negotiationForms, raw, rm, haveMask, nil)
 		// Preserve independent negative evidence at the field boundary.
 		if forms != 0 && ((maskHas(rm, '.') && hasTailExecExt(raw)) ||
 			(len(raw) <= 4 && dosReservedDeviceProof(raw).family != "")) {
@@ -53,17 +46,7 @@ func (m *httpFieldMeta) acceptsNegotiation(name string, raw []byte, rm *[4]uint6
 }
 
 func (m *httpFieldMeta) cookieWireForm(raw []byte, rm *[4]uint64, haveMask *bool) uint16 {
-	if m.wireForm == 0 {
-		var forms uint64
-		if haveMask != nil && !*haveMask {
-			forms, *rm = cookieForms.ClassifyWithMask(raw)
-			foldPreScanMask(rm)
-			*haveMask = true
-		} else {
-			forms = cookieForms.Classify(raw)
-		}
-		m.wireForm = formChecked | uint16(forms)
-	}
+	m.wireFacts(cookieForms, raw, rm, haveMask, nil)
 	if m.wireForm&formKeyHex != 0 && (hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw)) {
 		m.wireForm &^= formKeyHex
 	}
@@ -339,4 +322,61 @@ func isStrictCleanEmailAddr(view []byte, vm *[4]uint64) bool {
 		return false
 	}
 	return addressForms.Classify(view) == 1
+}
+
+// Match complete header values, including their permitted alphabets.
+// Parentheses in the product grammar are not recursive. The second
+// output in each classifier is a veto, even on a valid first output.
+const (
+	productText = `[-A-Za-z0-9 +./_]`
+	commentText = `[-A-Za-z0-9 +,./:;_]`
+	commentForm = `\(` + commentText + `*\)`
+	hintText    = `[-A-Za-z0-9 +(),./:;=?_]`
+)
+
+var productForms = compileWireForms(
+	`Mozilla/5\.0 `+commentForm+`(?:`+productText+`|`+commentForm+`)*`,
+	`.*(?:[;,][;,]|\.\.|//|--|(?i:compatible)).*`,
+)
+var hintForms = compileWireForms(
+	`"`+hintText+`*(?:"`+hintText+`*"`+hintText+`*)*"`,
+	`.*(?:/.*/|\.\.|--).*`,
+)
+
+// A field has a single wire role. Never assign this result to a
+// transformed spelling or a pair. Admission runs first when requested
+// and can collect the neutral window and alphabet on the same pass.
+func (m *httpFieldMeta) wireFacts(plan *ragel.ASCIIClassifier, raw []byte, rm *[4]uint64, have *bool, win *ragel.SyntaxWindow) uint16 {
+	if m.wireForm == 0 {
+		var got uint64
+		if have != nil && !*have {
+			if win != nil {
+				*win, got = ragel.ObserveSyntax(raw, plan, rm)
+			} else {
+				got, *rm = plan.ClassifyWithMask(raw)
+			}
+			foldPreScanMask(rm)
+			*have = true
+		} else {
+			got = plan.Classify(raw)
+		}
+		m.wireForm = formChecked | uint16(got)
+	}
+	return m.wireForm &^ formChecked
+}
+
+func (m *httpFieldMeta) userAgent(raw []byte) bool {
+	return len(raw) >= 24 && len(raw) <= 384 && m.wireFacts(productForms, raw, nil, nil, nil) == 1
+}
+
+func (m *httpFieldMeta) clientHint(raw []byte, short bool) bool {
+	if short && len(raw) == 2 {
+		return string(raw) == `""` || string(raw) == "?0" || string(raw) == "?1"
+	}
+	return len(raw) >= 4 && len(raw) <= 256 && m.wireFacts(hintForms, raw, nil, nil, nil) == 1
+}
+
+func (m *httpFieldMeta) dollarCookie(raw []byte, mask *[4]uint64) bool {
+	// Plain labels are already a subset of the pipe alphabet.
+	return len(raw) >= 6 && len(raw) <= 96 && maskHas(mask, '$') && m.cookieWireForm(raw, mask, nil)&formLabelDollar != 0
 }

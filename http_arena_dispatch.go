@@ -179,9 +179,9 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.
 			return false
 		}
 		if f.name == "user-agent" {
-			return isStrictCleanBrowserMozillaUA(raw, rm)
+			return meta.userAgent(raw)
 		}
-		if isSecCHUAHeaderName(f.name) && isStrictCleanSecCHUA(raw, rm) {
+		if isSecCHUAHeaderName(f.name) && meta.clientHint(raw, false) {
 			return true
 		}
 		if (f.name == "accept" || f.name == "accept-language") && meta.acceptsNegotiation(f.name, raw, rm, nil) {
@@ -208,7 +208,7 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.
 			return false
 		}
 		if !hasNorm {
-			if isPureCleanCookiePipeMask(rm) || isStrictCleanGclCookie(raw, rm) ||
+			if isPureCleanCookiePipeMask(rm) || meta.dollarCookie(raw, rm) ||
 				w.simpleCookie(index, sc, raw, rm, false) || meta.cookieToken(raw, rm, false, false) {
 				return true
 			}

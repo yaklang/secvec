@@ -489,86 +489,6 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 	}
 }
 
-func isStrictCleanBrowserMozillaUA(raw []byte, m *[4]uint64) bool {
-	const pfx = "Mozilla/5.0 ("
-	if len(raw) < 24 || len(raw) > 384 || string(raw[:len(pfx)]) != pfx {
-		return false
-	}
-	// Forbid %, $, {, }, [, ], <, >, ', ", `, \, =, @, |, &, ?, !, ~, #, *, ^, controls, and non-ASCII.
-	const bad0 = uint64(0xffffffff) | (1 << '!') | (1 << '"') | (1 << '#') | (1 << '$') | (1 << '%') |
-		(1 << '&') | (1 << '\'') | (1 << '*') | (1 << '<') | (1 << '=') | (1 << '>') | (1 << '?')
-	const bad1 = (1 << ('@' - 64)) | (1 << ('[' - 64)) | (1 << ('\\' - 64)) | (1 << (']' - 64)) |
-		(1 << ('^' - 64)) | (1 << ('`' - 64)) | (1 << ('{' - 64)) | (1 << ('|' - 64)) |
-		(1 << ('}' - 64)) | (1 << ('~' - 64)) | (uint64(1) << 63)
-	if (m[0]&bad0)|(m[1]&bad1)|m[2]|m[3] != 0 || hasToken(raw, "compatible") {
-		return false
-	}
-	depth := 0
-	var prev byte
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		switch c {
-		case '(':
-			if depth != 0 {
-				return false
-			}
-			depth = 1
-		case ')':
-			if depth != 1 {
-				return false
-			}
-			depth = 0
-		case ';', ',':
-			if depth == 0 || prev == ';' || prev == ',' {
-				return false
-			}
-		case '.', '/', '-':
-			if prev == c {
-				return false
-			}
-		case ':':
-			if depth == 0 {
-				return false
-			}
-		}
-		prev = c
-	}
-	return depth == 0
-}
-
-func isStrictCleanSecCHUA(raw []byte, m *[4]uint64) bool {
-	if len(raw) < 4 || len(raw) > 256 || raw[0] != '"' || raw[len(raw)-1] != '"' {
-		return false
-	}
-	// Allow only [A-Za-z0-9 ";=,._-?:()/]. Forbid %, $, {, }, [, ], <, >, ', `, \, @, |, &, !, #, *.
-	const bad0 = uint64(0xffffffff) | (1 << '!') | (1 << '#') | (1 << '$') | (1 << '%') |
-		(1 << '&') | (1 << '\'') | (1 << '*') | (1 << '<') | (1 << '>')
-	const bad1 = (1 << ('@' - 64)) | (1 << ('[' - 64)) | (1 << ('\\' - 64)) | (1 << (']' - 64)) |
-		(1 << ('^' - 64)) | (1 << ('`' - 64)) | (1 << ('{' - 64)) | (1 << ('|' - 64)) |
-		(1 << ('}' - 64)) | (1 << ('~' - 64)) | (uint64(1) << 63)
-	if (m[0]&bad0)|(m[1]&bad1)|m[2]|m[3] != 0 {
-		return false
-	}
-	quotes := 0
-	slashes := 0
-	var prev byte
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c == '"' {
-			quotes++
-		} else if c == '/' {
-			slashes++
-			if prev == '/' || slashes > 1 {
-				return false
-			}
-		} else if (c == '.' || c == '-') && prev == c {
-			return false
-		}
-		prev = c
-	}
-	return quotes >= 2 && quotes&1 == 0
-}
-
 var nonCleanCookiePipeMask0, nonCleanCookiePipeMask1 = func() (uint64, uint64) {
 	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
 	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_|-"
@@ -794,50 +714,6 @@ func isStrictCleanPublicHTTPURLPostC99(view []byte, m *[4]uint64) bool {
 		!(maskHas(m, '_') && maskHas(m, '=') && hasToken(view, "artifact_uri="))
 }
 
-func isStrictCleanGclCookie(raw []byte, m *[4]uint64) bool {
-	n := len(raw)
-	if n < 6 || n > 96 || (m[0]&((nonCleanCookiePipeMask0&^(uint64(1)<<'$'))|(1<<':'))) != 0 ||
-		(m[1]&(nonCleanCookiePipeMask1|(1<<('|'-64))))|m[2]|m[3] != 0 {
-		return false
-	}
-	for i := 0; i < n; i++ {
-		if raw[i] == '$' {
-			if i == 0 || i+1 >= n {
-				return false
-			}
-			nx := raw[i+1]
-			if !((nx >= 'a' && nx <= 'z') || (nx >= '0' && nx <= '9')) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func isStrictClean5PartJWECookie(raw []byte, m *[4]uint64) bool {
-	if len(raw) < 40 || len(raw) > 1536 || m[0]&(1<<'=') != 0 ||
-		(m[0]&nonCleanCookieTildeB64Mask0)|(m[1]&nonCleanCookieTildeB64Mask1)|m[2]|m[3] != 0 {
-		return false
-	}
-	dots, emptySegs := 0, 0
-	segStart := 0
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c == '.' {
-			if i == segStart {
-				emptySegs++
-			}
-			dots++
-			segStart = i + 1
-			continue
-		}
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-			return false
-		}
-	}
-	return dots == 4 && emptySegs >= 1 && segStart < len(raw) && !hasToken(raw, "eyjhbgnioijub25l")
-}
-
 // The morphological projection certifies the original primitive set only.
 // Encoded tokens can still have independent evidence. Consult the live
 // track masks before this lane is reused, including on the short path.
@@ -872,10 +748,10 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		!sc.TrackHasFlag(tr, w.engine.flags.httpExecutable) && !sc.HasFlag(w.engine.flags.headerTransition) {
 		if f.loc == LocHeader {
 			if !hasNorm {
-				if f.name == "user-agent" && isStrictCleanBrowserMozillaUA(rawSlice, rawMask) {
+				if f.name == "user-agent" && meta.userAgent(rawSlice) {
 					return
 				}
-				if isSecCHUAHeaderName(f.name) && isStrictCleanSecCHUA(rawSlice, rawMask) {
+				if isSecCHUAHeaderName(f.name) && meta.clientHint(rawSlice, false) {
 					return
 				}
 				if (f.name == "accept" || f.name == "accept-language") && meta.acceptsNegotiation(f.name, rawSlice, rawMask, nil) {
@@ -896,14 +772,14 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				if len(rawSlice) >= 12 && rawSlice[0] == 'e' && rawSlice[1] == 'y' && rawSlice[2] == 'J' &&
 					!maskHas(rawMask, 0x60) && !(maskHas(rawMask, '[') && maskHas(rawMask, '(')) &&
 					!hasTailExecExt(rawSlice) && !(maskHas(rawMask, ';') && hasToken(rawSlice, ";.")) {
-					if meta.benignSerialized || isStrictClean5PartJWECookie(rawSlice, rawMask) {
+					if meta.benignSerialized {
 						return
 					}
 					if len(rawSlice) <= 512 && isPureBase64Mask(rawMask) && meta.labelRoles(rawSlice, w.engine)&labelArgument != 0 {
 						return
 					}
 				}
-				if (isPureCleanCookiePipeMask(rawMask) || isStrictCleanGclCookie(rawSlice, rawMask)) && !mayBeEncodedScalarMask(rawSlice, rawMask) {
+				if (isPureCleanCookiePipeMask(rawMask) || meta.dollarCookie(rawSlice, rawMask)) && !mayBeEncodedScalarMask(rawSlice, rawMask) {
 					return
 				}
 				if meta.cookieToken(rawSlice, rawMask, false, true) {

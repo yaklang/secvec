@@ -256,3 +256,59 @@ func TestAdmissionWholeFieldProjection(t *testing.T) {
 		t.Fatal("terminal and dotted evidence conflated")
 	}
 }
+
+func TestBrowserWireRoleAndVeto(t *testing.T) {
+	for _, c := range []struct {
+		text              string
+		hint, short, want bool
+	}{
+		{"Mozilla/5.0 (Tablet; OS:4.2) Product/1.0 (EN)", false, false, true},
+		{"Mozilla/5.0 (Tablet; OS:4.2) (x (y))", false, false, false},
+		{"Mozilla/5.0 (Test) Product; Ver 2", false, false, false},
+		{"Mozilla/5.0 (Test;, Detail) Product/1.0", false, false, false},
+		{"Mozilla/5.0 (InCOMPATIBLE) Product/1.0", false, false, false},
+		{"Mozilla/5.0 (Tablet; OS) Product/1.0\xff", false, false, false},
+		{`"Example";v="2", "Other/Client";v="3"`, true, false, true},
+		{`"One/2","Two/3"`, true, false, false},
+		{`"One"2"`, true, false, false},
+		{`"One.."`, true, false, false},
+		{"?1", true, true, true}, {"?1", true, false, false},
+	} {
+		raw := []byte(c.text)
+		var m, n httpFieldMeta
+		var mask [4]uint64
+		have := false
+		class := productForms
+		if c.hint {
+			class = hintForms
+		}
+		m.wireFacts(class, raw, &mask, &have, nil)
+		accept := func(p *httpFieldMeta) bool {
+			if c.hint {
+				return p.clientHint(raw, c.short)
+			}
+			return p.userAgent(raw)
+		}
+		if !have || mask != computeBytePresenceMask(raw) || accept(&m) != c.want || accept(&n) != c.want {
+			t.Errorf("wire facts mismatch for %q", c.text)
+		}
+	}
+}
+
+func TestCookieLabelGrammar(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want bool
+	}{
+		{"gabc$z", true}, {"_012$1$g", true}, {"$g1234", false}, {"abcde$", false},
+		{"aaa$$a", false}, {"_012$Z", false}, {"abc.$b", false}, {"ab$z|c", false},
+		{strings.Repeat("f", 95) + "$2", false},
+	} {
+		raw := []byte(c.text)
+		var m httpFieldMeta
+		mask := computeBytePresenceMask(raw)
+		if m.dollarCookie(raw, &mask) != c.want {
+			t.Errorf("%q", c.text)
+		}
+	}
+}

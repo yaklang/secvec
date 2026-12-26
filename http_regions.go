@@ -2651,36 +2651,6 @@ func parseSmallDecimal(b []byte) int {
 	return v
 }
 
-var fastSyntaxWindowTable = func() (table [256]uint64) {
-	for i := range table {
-		b := byte(i)
-		var x uint64
-		switch b {
-		case '\'', '"', 96:
-			x = 1
-		case '(', ')', '[', ']', '{', '}':
-			x = 1 << 8
-		case '%', '\\':
-			x = 1 << 16
-		case '<', '>', '|', '&', '$', ';', '=', '!', '+', '*', '^':
-			x = 1 << 24
-		case '/', ':', ',', '.', '?', '#':
-			x = 1 << 32
-		case ' ', '\t', '\r', '\n', '\v', '\f':
-			x = 1 << 40
-		default:
-			if b < 32 || b == 127 {
-				x = 1 << 48
-			}
-		}
-		if b > 32 && b < 127 && !(b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z') {
-			x |= 1 << 56
-		}
-		table[i] = x
-	}
-	return
-}()
-
 func httpScalarSyntaxWindow(raw []byte, hasSymbols bool) ragel.SyntaxWindow {
 	if !hasSymbols {
 		return ragel.SyntaxWindow{End: min(64, len(raw))}
@@ -2688,59 +2658,12 @@ func httpScalarSyntaxWindow(raw []byte, hasSymbols bool) ragel.SyntaxWindow {
 	return httpFieldWindow(raw, nil)
 }
 
-// httpFieldWindow fuses a requested folded alphabet into the existing
-// window projection. The caller can reuse both facts without a second read.
 func httpFieldWindow(raw []byte, mask *[4]uint64) ragel.SyntaxWindow {
-	n := len(raw)
-	if n == 0 {
-		return ragel.SyntaxWindow{}
+	win, _ := ragel.ObserveSyntax(raw, nil, mask)
+	if mask != nil {
+		foldPreScanMask(mask)
 	}
-	if n <= 64 {
-		var cur uint64
-		for _, b := range raw {
-			if mask != nil {
-				c := asciiLowerLUT[b]
-				mask[c>>6] |= uint64(1) << (c & 63)
-			}
-			cur += fastSyntaxWindowTable[b]
-		}
-		return ragel.SyntaxWindow{
-			Start: 0, End: n,
-			Quotes: uint8(cur), Brackets: uint8(cur >> 8), Escapes: uint8(cur >> 16),
-			Operators: uint8(cur >> 24), Separators: uint8(cur >> 32), Spaces: uint8(cur >> 40),
-			Controls: uint8(cur >> 48), Punctuation: uint8(cur >> 56),
-		}
-	}
-	var prev, cur, best uint64
-	var end int
-	for i, b := range raw {
-		if mask != nil {
-			c := asciiLowerLUT[b]
-			mask[c>>6] |= uint64(1) << (c & 63)
-		}
-		cur += fastSyntaxWindowTable[b]
-		if i&31 == 31 {
-			if i >= 63 {
-				w := prev + cur
-				if end == 0 || w>>56 > best>>56 {
-					best, end = w, i+1
-				}
-			}
-			prev, cur = cur, 0
-		}
-	}
-	if n&31 != 0 {
-		w := prev + cur
-		if end == 0 || w>>56 > best>>56 {
-			best, end = w, n
-		}
-	}
-	return ragel.SyntaxWindow{
-		Start: max(0, ((end-1)/32-1)*32), End: end,
-		Quotes: uint8(best), Brackets: uint8(best >> 8), Escapes: uint8(best >> 16),
-		Operators: uint8(best >> 24), Separators: uint8(best >> 32), Spaces: uint8(best >> 40),
-		Controls: uint8(best >> 48), Punctuation: uint8(best >> 56),
-	}
+	return win
 }
 
 func (w *HTTPRegionWorkspace) isStrictCleanHTTPFastScalar(index int, raw []byte, allowRecurringHdr bool) (scalarKind, bool) {

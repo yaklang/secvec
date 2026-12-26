@@ -1011,13 +1011,6 @@ func isStrictCleanETagHeader(raw []byte, rm *[4]uint64) bool {
 	return true
 }
 
-func isStrictCleanSecCHUAAny(raw []byte, rm *[4]uint64) bool {
-	if len(raw) == 2 && ((raw[0] == '"' && raw[1] == '"') || (raw[0] == '?' && (raw[1] == '0' || raw[1] == '1'))) {
-		return true
-	}
-	return isStrictCleanSecCHUA(raw, rm)
-}
-
 func isWeekdayPrefixASCII(s []byte) bool {
 	if len(s) < 16 || s[3] != ' ' {
 		return false
@@ -1099,7 +1092,8 @@ func isStrictCleanStandardHeaderPreC99(meta *httpFieldMeta, name string, raw []b
 		if n > 384 {
 			return false
 		}
-		return isStrictCleanBrowserMozillaUA(raw, ensureMask())
+		meta.wireFacts(productForms, raw, rm, haveMask, window)
+		return meta.userAgent(raw)
 	case "accept", "accept-language":
 		if n > 384 {
 			return false
@@ -1126,7 +1120,8 @@ func isStrictCleanStandardHeaderPreC99(meta *httpFieldMeta, name string, raw []b
 		return n <= 16 && (string(raw) == "u=0, i" || string(raw) == "u=1, i" || string(raw) == "u=4, i" || string(raw) == "u=0" || string(raw) == "u=1" || string(raw) == "i")
 	default:
 		if strings.HasPrefix(name, "sec-ch-ua") && n <= 256 {
-			return isStrictCleanSecCHUAAny(raw, ensureMask())
+			meta.wireFacts(hintForms, raw, rm, haveMask, window)
+			return meta.clientHint(raw, true)
 		}
 		return false
 	}
@@ -1343,7 +1338,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 			}
 			if n >= 6 && !maskHas(&rm, '%') &&
 				((!maskHas(&rm, '.') && (maskHas(&rm, '~') || c0 == 'G' || c0 == '_') && fm.cookieToken(raw, &rm, false, true)) ||
-					(n <= 96 && maskHas(&rm, '$') && isStrictCleanGclCookie(raw, &rm) && !hasToken(raw, "..") && !hasTailExecExt(raw))) &&
+					(fm.dollarCookie(raw, &rm) && !hasTailExecExt(raw))) &&
 				!(n >= 4 && hasMagicB64OrSerLead(raw)) &&
 				!mayInspectObfuscatedParam(raw, &rm, &rm, &f, fm, false) &&
 				fm.passesEncodedGuard(LocCookie, raw, raw, &rm, &rm) &&
@@ -1881,7 +1876,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	if f.loc == LocHeader {
 		switch f.name {
 		case "user-agent":
-			isVerifiedCleanHeader = !hasNorm && isStrictCleanBrowserMozillaUA(raw, &st.RawByteMask)
+			isVerifiedCleanHeader = !hasNorm && meta.userAgent(raw)
 		case "accept", "accept-language":
 			isVerifiedCleanHeader = !hasNorm && meta.acceptsNegotiation(f.name, raw, &st.RawByteMask, nil)
 			if isAcceptStar && !isVerifiedCleanHeader && st.CommentHits != 0 {
@@ -1900,7 +1895,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			isVerifiedCleanHeader = !hasNorm && isStrictCleanETagHeader(raw, &st.RawByteMask)
 		default:
 			if strings.HasPrefix(f.name, "sec-ch-ua") {
-				isVerifiedCleanHeader = !hasNorm && isStrictCleanSecCHUAAny(raw, &st.RawByteMask)
+				isVerifiedCleanHeader = !hasNorm && meta.clientHint(raw, true)
 			}
 		}
 		if !isVerifiedCleanHeader && !hasNorm {
@@ -2430,7 +2425,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 		if !hasNorm && len(view) >= 12 && !isCookiePair && raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J' &&
 			!maskHas(rm, 0x60) && !(maskHas(rm, '[') && maskHas(rm, '(')) &&
 			!hasTailExecExt(raw) && !(maskHas(rm, ';') && hasToken(raw, ";.")) {
-			if meta.benignSerialized || isStrictClean5PartJWECookie(raw, rm) {
+			if meta.benignSerialized {
 				return true
 			}
 			if len(raw) <= 1536 && isPureBase64Mask(rm) && meta.labelRoles(raw, w.engine)&labelCookie != 0 {
@@ -2439,7 +2434,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 		}
 		if len(view) >= 5 && !mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) {
 			if !hasNorm {
-				if (isPureCleanCookiePipeMask(rm) || isStrictCleanGclCookie(raw, rm) || meta.cookieToken(raw, rm, false, true)) &&
+				if (isPureCleanCookiePipeMask(rm) || meta.dollarCookie(raw, rm) || meta.cookieToken(raw, rm, false, true)) &&
 					w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, view, rm, vm) {
 					return true
 				}
@@ -2471,7 +2466,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 		if !hasNorm {
 			switch f.name {
 			case "user-agent":
-				if isStrictCleanBrowserMozillaUA(raw, rm) {
+				if meta.userAgent(raw) {
 					return true
 				}
 			case "accept", "accept-language":
@@ -2487,7 +2482,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 					return true
 				}
 			default:
-				if strings.HasPrefix(f.name, "sec-ch-ua") && isStrictCleanSecCHUAAny(raw, rm) {
+				if strings.HasPrefix(f.name, "sec-ch-ua") && meta.clientHint(raw, true) {
 					return true
 				}
 			}
