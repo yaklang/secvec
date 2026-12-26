@@ -2534,6 +2534,12 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, all
 	}
 	if extendedFast && withinDecode && f.loc == LocCookie && n >= 5 && n <= 2048 && !keyMayChange {
 		c0 := raw[0]
+		if fm.cookieProjection != 0 {
+			mm := w.views.cookieMask[fm.cookieProjection-1]
+			rm[0], rm[1] = mm[0], mm[1]
+			foldPreScanMask(&rm)
+			haveMask = true
+		}
 		fastCookieOK := false
 		if c0 == '{' || c0 == '%' {
 			fastCookieOK = isStrictCleanIntMapJSONCookiePreC99(raw)

@@ -284,80 +284,12 @@ func elementAssignment(b []byte) bool {
 	return false
 }
 
-// Require a uniform second percent layer during framing. No mixed
-// depth, literal plus, third escape or speculative decoding.
-func repeatedObjectEnd(b []byte, sep byte) (end int, plus, candidate bool) {
-	valid, assignment := true, false
-	for ; end < len(b) && b[end] != sep; end++ {
-		c := b[end]
-		plus = plus || c == '+'
-		if !valid || end >= maxArgumentBytes || c != '%' {
-			continue
-		}
-		if len(b)-end < 5 || b[end+1] != '2' || b[end+2] != '5' {
-			valid = false
-			continue
-		}
-		a, z := unhex(b[end+3]), unhex(b[end+4])
-		if a < 0 || z < 0 {
-			valid = false
-			continue
-		}
-		switch byte(a<<4 | z) {
-		case '%', '+', '(', ')', '<', '>', '\\', ';':
-			valid = false
-		case '=':
-			assignment = true
-		}
-	}
-	return end, plus, valid && assignment && !plus && end <= maxArgumentBytes
+func repeatedObjectEnd(b []byte, sep byte) (int, bool, bool) {
+	return objectAssignments.Scan(b, sep, true)
 }
 
-// Locate the wire separator and a possible quoted event assignment in
-// the same walk. The hint schedules a grammar, never a decision. Leave
-// ambiguous spellings and calls to the normal detector.
-func encodedObjectEnd(b []byte, sep byte) (end int, plus, candidate bool) {
-	// Finish short values directly. Switch only at a token boundary,
-	// after any quote, escape or name already in progress.
-scan:
-	for stop := min(len(b), 32); ; stop = min(len(b), maxArgumentBytes) {
-		// A quote starts a possible name. An opening parenthesis rules
-		// out even an earlier assignment. Both escapes start with %2 and
-		// end in a decimal digit. Such triples cannot hide a literal '+'
-		// or either wire separator ('&', ';'). Never skip malformed input.
-		for end < stop && b[end] != sep {
-			c := b[end]
-			end++
-			if c == '%' && len(b)-end >= 2 && b[end] == '2' && b[end+1]-'0' <= 9 {
-				c = ' ' + (b[end+1] - '0')
-				end += 2
-			}
-			if c == '(' || c == '+' {
-				plus = c == '+'
-				candidate = false
-				break scan
-			}
-			if c != '"' || candidate || len(b)-end < 3 || b[end]|32 != 'o' || b[end+1]|32 != 'n' {
-				continue
-			}
-			end += 2
-			for end < len(b) && end < maxArgumentBytes && isASCIIAlphaByte(b[end]) {
-				end++
-			}
-			candidate = end < len(b) && (b[end] == '=' || b[end] == '%' && httpHasPrefixFold(b[end:], "%3d"))
-		}
-
-		if end >= len(b) || end >= maxArgumentBytes || b[end] == sep {
-			break
-		}
-		end += skipObjectSpan(b[end:], sep)
-	}
-	// After a veto or a length limit, only framing and '+' remain.
-	for end < len(b) && b[end] != sep {
-		plus = plus || b[end] == '+'
-		end++
-	}
-	return end, plus, candidate && end <= maxArgumentBytes
+func encodedObjectEnd(b []byte, sep byte) (int, bool, bool) {
+	return objectAssignments.Scan(b, sep, false)
 }
 
 func sqlEndMarker(b []byte) bool {

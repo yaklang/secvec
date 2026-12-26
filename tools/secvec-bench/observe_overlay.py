@@ -63,11 +63,23 @@ def setup_stages(sources, cgo):
             continue
         for func, size in funcs.items():
             sources[name] = inject(sources[name], func, f'defer svprobe.Start("{func}",{size}).Stop()')
+    sources["http_cookie_plan"] = inject(sources["http_cookie_plan"], "projectCookiePairs",
+      'defer svprobe.Start("cookie.frame",len(raw)).Stop()')
+    # The generic scopes include the nested Cookie scope. Sum only self
+    # times when accounting for work across all locations.
+    for name, fn, label, idx in (
+        ("sparse_active_v042", "trySkipPreC99ZeroSignal","pre","index"),
+        ("sparse_active_v042", "trySkipPostC99ZeroSignal","post","index"),
+        ("http_regions", "consume","consume","i"),
+    ):
+        at = f'defer svprobe.Start("{fn}",len(raw)).Stop()'
+        extra = 'if w.frame.batch.slots['+idx+'].loc==LocCookie {defer svprobe.Start("cookie.'+label+'",len(raw)).Stop()}'
+        sources[name]=patch(sources[name],at,at+chr(10)+extra)
     s = sources["http_regions"]
     s = patch(s, "if skipped {\n\t\t\t\tcontinue",
-              'if skipped {\nsvprobe.Add("pre.skipped",len(raw))\ncontinue')
+              'if skipped {\nsvprobe.Add("pre.skipped",len(raw));if b.slots[i].loc==LocCookie {svprobe.Add("cookie.pre.skipped",len(raw))}\ncontinue')
     at = "if shape, fit, ok := w.trySkipPostC99ZeroSignal(i, raw); ok {"
-    sources["http_regions"] = patch(s, at, at + '\nsvprobe.Add("post.skipped",len(raw))')
+    sources["http_regions"] = patch(s, at, at + '\nsvprobe.Add("post.skipped",len(raw));if w.frame.batch.slots[i].loc==LocCookie {svprobe.Add("cookie.post.skipped",len(raw))}')
     s = inject(sources["mr/stream_exec"], "finishRawAndDecodeStage", "svprobe.RawStart(lv.n,startI)")
     at = "newI := p.runC99RawFast(data, i, opts, sc, lv)"
     sources["mr/stream_exec"] = patch(s, at, at + "\nsvprobe.NativeAdvance(i,newI,n)")

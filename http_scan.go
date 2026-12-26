@@ -57,6 +57,12 @@ func (i HTTPScanIssue) ProtocolOrContainerGap() bool {
 // each stage, not CPU memory traffic. Derived bytes and the payload stage
 // are reported separately from the HTTP program.
 type HTTPScanStats struct {
+	// Cookie names use exact, case-sensitive spelling across request headers.
+	// Fragments lack a usable name/value boundary. Anomalies count pairs
+	// with a non-token name or unmatched edge quotes. These are structural
+	// observations only. Saturating the duplicate index never drops a field.
+	CookieFragments, CookieAnomalies, CookieDuplicates int
+	CookieNamesIncomplete                              bool
 	// Incomplete records framing errors, truncated bodies and decoder limits.
 	Incomplete bool
 	// Issues excludes selection, which happens after scanning.

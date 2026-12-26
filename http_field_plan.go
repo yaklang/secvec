@@ -2,19 +2,6 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
-
-// These are whole wire-value grammars. A match is only a description of
-// syntax. Field role, fragmentation, transform limits and evidence checks
-// still decide whether a fast path is allowed.
-func compileWireForms(exprs ...string) *ragel.ASCIIClassifier {
-	c, err := ragel.CompileASCIIClassifier(exprs, 512)
-	if err != nil {
-		panic(err)
-	}
-	return c
-}
-
 const (
 	mediaToken = `[a-zA-Z0-9]+(?:[.+-][a-zA-Z0-9]+)*`
 	mediaRange = `(?:` + mediaToken + `/(?:` + mediaToken + `|\*)|\*/\*)`
@@ -26,34 +13,6 @@ var negotiationForms = compileWireForms(
 	mediaRange+quality+`(?: *, *`+mediaRange+quality+`)*`,
 	langRange+quality+`(?: *, *`+langRange+quality+`)*`,
 )
-
-const (
-	formAnalytics uint8 = 1 << iota
-	formFBDot
-	formQuotedHex
-	formHexParts
-	formKeyHex
-	formPadded
-	formSensor
-)
-
-// Zero, one or two terminal padding bytes per token. Separators are
-// grammatical boundaries, including the empty token at either end.
-const paddedPart = `[a-zA-Z0-9+/_-]*={0,2}`
-
-var cookieForms = compileWireForms(
-	`G[AS][12]\.[0-9]+(?:\.[0-9]+)*`,
-	`fb\.[0-9]{2,}(?:\.[0-9]+)*`,
-	`"[a-zA-Z0-9_-]{1,24}=[[:xdigit:]-]+"`,
-	`[[:xdigit:]-]{1,40}(?:\|[[:xdigit:]-]{1,40})+`,
-	`[a-zA-Z0-9+/_-]{16,}(?i:\?key=|%3fkey%3d)[[:xdigit:]]{16,64}`,
-	paddedPart+`(?:~`+paddedPart+`)*`,
-	`[[:xdigit:]]{16,64}~`+paddedPart+`(?:[~|]`+paddedPart+`)*`,
-)
-
-// wireForm is local to one field in one message. A header and a cookie
-// cannot share a field. Never use this memo for a transformed track.
-const formChecked = 1 << 7
 
 // Pre-scan masks follow computeBytePresenceMask. The stream itself
 // preserves case. Project the exact mask without revisiting the bytes.
@@ -96,10 +55,10 @@ func (m *httpFieldMeta) cookieWireForm(raw []byte, rm *[4]uint64, haveMask *bool
 		} else {
 			forms = cookieForms.Classify(raw)
 		}
-		if uint8(forms)&formKeyHex != 0 && (hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw)) {
-			forms &^= uint64(formKeyHex)
-		}
 		m.wireForm = formChecked | uint8(forms)
+	}
+	if m.wireForm&formKeyHex != 0 && (hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw)) {
+		m.wireForm &^= formKeyHex
 	}
 	return m.wireForm
 }

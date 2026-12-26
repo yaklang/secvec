@@ -194,6 +194,7 @@ const (
 )
 
 type httpFieldMeta struct {
+	cookieProjection                               byte
 	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool
 	dotQuote, privateSyntax, unfolded, pagePart    bool
@@ -237,11 +238,12 @@ func (a *httpFieldMeta) semanticValue() bool {
 }
 
 type httpParamViews struct {
-	index  httpGroupIndex
-	short  *httpShortGroups
-	fields []httpFieldMeta
-	out    []HTTPParamVector
-	groups map[httpGroup]httpGroupStats
+	cookieMask [48][2]uint64
+	index      httpGroupIndex
+	short      *httpShortGroups
+	fields     []httpFieldMeta
+	out        []HTTPParamVector
+	groups     map[httpGroup]httpGroupStats
 }
 
 // Small requests use field indices in place of a general-purpose map.

@@ -574,6 +574,8 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 	w.budget.fold = httpFoldTrace{}
 	w.budget.timingHost = nil
 	b := &w.frame.batch
+	clear(w.views.cookieMask[:b.cookieProjections])
+	b.cookieProjections = 0
 	clear(b.rawSlices)
 	clear(b.sliceStack[:])
 	clear(b.slots)
