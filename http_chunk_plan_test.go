@@ -47,3 +47,30 @@ func TestTransferChunkFrameProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestTrailerIdentityUsesCompleteNames(t *testing.T) {
+	allowed := 0
+	for id := uint16(1); requestHeaderPlan.Name(id) != ""; id++ {
+		name := requestHeaderPlan.Name(id)
+		if !forbiddenTrailer(id) {
+			allowed++
+		}
+		key := []byte(name)
+		if info := requestHeaderPlan.Identify(key); info.ID != id || forbiddenTrailer(id) != isForbiddenChunkTrailerKey(key) {
+			t.Errorf("inconsistent identity for %q", name)
+		}
+	}
+	if allowed == 0 {
+		t.Fatal("no ordinary names left")
+	}
+	for _, key := range []string{"Host", "cOoKie", "tE", "Content-Length", "X-REAL-IP"} {
+		if !isForbiddenChunkTrailerKey([]byte(key)) {
+			t.Errorf("missing %s", key)
+		}
+	}
+	for _, key := range []string{"Date", "Accept", "Via", "Keep-Alive", "X-Request", "Accept-Language", "Host:extra", "TE ", "", "Host\x00"} {
+		if isForbiddenChunkTrailerKey([]byte(key)) {
+			t.Errorf("unexpected %s", key)
+		}
+	}
+}

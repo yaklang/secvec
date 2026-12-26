@@ -1337,31 +1337,5 @@ func hasHTTPRequestLineAtStart(line []byte) bool {
 }
 
 func isForbiddenChunkTrailerKey(key []byte) bool {
-	switch {
-	case httpEqualFold(key, "content-length"),
-		httpEqualFold(key, "transfer-encoding"),
-		httpEqualFold(key, "host"),
-		httpEqualFold(key, "content-type"),
-		httpEqualFold(key, "content-encoding"),
-		httpEqualFold(key, "authorization"),
-		httpEqualFold(key, "proxy-authorization"),
-		httpEqualFold(key, "cookie"),
-		httpEqualFold(key, "te"),
-		httpEqualFold(key, "trailer"),
-		httpEqualFold(key, "x-forwarded-for"),
-		httpEqualFold(key, "x-real-ip"),
-		httpEqualFold(key, "forwarded"),
-		httpEqualFold(key, "x-original-url"),
-		httpEqualFold(key, "x-rewrite-url"),
-		httpEqualFold(key, "x-override-url"),
-		httpEqualFold(key, "set-cookie"),
-		httpEqualFold(key, "x-admin"),
-		httpEqualFold(key, "x-role"),
-		httpEqualFold(key, "x-user"),
-		httpEqualFold(key, "x-http-method-override"),
-		httpEqualFold(key, "x-forwarded-host"):
-		return true
-	default:
-		return false
-	}
+	return forbiddenTrailer(requestHeaderPlan.Identify(key).ID)
 }

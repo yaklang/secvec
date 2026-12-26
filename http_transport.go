@@ -182,11 +182,24 @@ func (pb *httpParamBatch) chunkSurplus(rem []byte) {
 	}
 }
 
-// Resolve the existing policy once for each registered spelling. The
-// streaming header grammar has already matched the bytes of the key.
+// Both declared and actual trailer fields use the request grammar's
+// IDs. Resolve the policy with that grammar, including at package init.
 var forbiddenTrailerKeys = func() (set [257]bool) {
-	for id := uint16(1); requestHeaderPlan.Name(id) != ""; id++ {
-		set[id] = isForbiddenChunkTrailerKey([]byte(requestHeaderPlan.Name(id)))
+	for _, name := range []string{
+		"content-length", "transfer-encoding", "host",
+		"content-type", "content-encoding", "authorization",
+		"proxy-authorization", "cookie", "te",
+		"trailer", "x-forwarded-for", "x-real-ip",
+		"forwarded", "x-original-url", "x-rewrite-url",
+		"x-override-url", "set-cookie", "x-admin",
+		"x-role", "x-user", "x-http-method-override",
+		"x-forwarded-host",
+	} {
+		id := requestHeaderPlan.Identify([]byte(name)).ID
+		if id == 0 || set[id] {
+			panic("secvec: undeclared or duplicate trailer role " + name)
+		}
+		set[id] = true
 	}
 	return
 }()
