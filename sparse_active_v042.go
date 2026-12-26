@@ -1178,7 +1178,7 @@ func isStrictCleanSingleB64FlatJSONCookiePreC99(raw []byte, rm *[4]uint64, eng *
 	return fieldRecordShape(dec, true, true)&recordObject != 0
 }
 
-func isStrictCleanFlatJSONCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace, meta *httpFieldMeta) bool {
+func isStrictCleanFlatJSONCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace, meta *httpFieldMeta, lane int) bool {
 	eng := w.engine
 	n := len(raw)
 	if n < 7 || n > 4096 || maskHas(rm, '\\') || (rm[2]|rm[3]) != 0 {
@@ -1200,7 +1200,7 @@ func isStrictCleanFlatJSONCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionW
 	if !(raw[0] == '{' || raw[0] == '[' || (n >= 6 && raw[0] == '%' && ((raw[1] == '7' && (raw[2]|32) == 'b') || (raw[1] == '5' && (raw[2]|32) == 'b')))) {
 		return false
 	}
-	dec, dm, ok := decodeSingleLayerPercentPreC99(raw, w.preSkipDecBuf[:])
+	dec, dm, ok := w.admitLayer(meta, lane, raw).layer(raw, nil, false, printableWirePlan)
 	if !ok || len(dec) < 2 || !((dec[0] == '{' && dec[len(dec)-1] == '}') || (dec[0] == '[' && dec[len(dec)-1] == ']')) {
 		return false
 	}
@@ -1494,6 +1494,13 @@ func hasColonOrPct3AInPrefix35(raw []byte) bool {
 	return sawColon
 }
 
+func (w *HTTPRegionWorkspace) admitTags(m *httpFieldMeta, lane int, raw []byte, rm *[4]uint64, f httpParamRef) bool {
+	if maskHas(rm, '%') && (rm[2]|rm[3]) == 0 && !maskHas(rm, '\\') && !maskHas(rm, '+') {
+		w.admitLayer(m, lane, raw)
+	}
+	return w.fieldViews(m).cleanTagList(raw, rm, f, w.preSkipDecBuf[:2048], w.engine)
+}
+
 func (views *fieldProjections) cleanTagList(raw []byte, rm *[4]uint64, f httpParamRef, dst []byte, eng *payloadRulesEngine) bool {
 	n := len(raw)
 	if n < 12 || n > 2048 || (rm[2]|rm[3]) != 0 || maskHas(rm, '\\') || maskHas(rm, '+') {
@@ -1720,7 +1727,7 @@ func isStrictCleanStandardHeaderPreC99(meta *httpFieldMeta, name string, raw []b
 // trySkipPreC99ZeroSignal performs zero-allocation pre-C99 skips on certified clean
 // literals, identifiers, headers, cookies, URLs, and fast scalars before projection. Unresolved
 // fields go directly to the complete region plan, never a speculative scan.
-func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, allowRecurringHdr, extendedFast, noObserver bool, dl int) bool {
+func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byte, allowRecurringHdr, extendedFast, noObserver bool, dl int) bool {
 	fm := &w.views.fields[index]
 	if fm.broken || fm.conflict || fm.truncated || fm.overflow || fm.noTrack ||
 		fm.dotQuote || fm.invalidEscapes != 0 || fm.terminalCommand {
@@ -1917,7 +1924,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, all
 				return true
 			}
 			if (((c0 == '{' || c0 == '[') && !maskHas(&rm, '%')) || (n >= 6 && c0 == '%' && ((raw[1] == '7' && (raw[2]|32) == 'b') || (raw[1] == '5' && (raw[2]|32) == 'b')))) &&
-				isStrictCleanFlatJSONCookiePreC99(raw, &rm, w, fm) {
+				isStrictCleanFlatJSONCookiePreC99(raw, &rm, w, fm, lane) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimStructuredLike+1), 0.80, nil)
 				return true
 			}
@@ -2001,7 +2008,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, all
 				haveMask = true
 			}
 			if (maskHas(&rm, ':') || maskHas(&rm, '%')) && (maskHas(&rm, ',') || maskHas(&rm, '%')) &&
-				w.fieldViews(fm).cleanTagList(raw, &rm, f, w.preSkipDecBuf[:2048], w.engine) {
+				w.admitTags(fm, lane, raw, &rm, f) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true
 			}

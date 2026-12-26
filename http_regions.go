@@ -160,6 +160,7 @@ type HTTPRegionWorkspace struct {
 	activeCookieValues            int
 	postCache                     postC99EvalCache
 	projections                   fieldProjections
+	layers                        [httpScanLanes]*admissionLayer
 	prefixes                      [][88]float32
 	late                          []retainedSpectrum
 	out                           []HTTPRegion
@@ -569,12 +570,22 @@ func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
 	if m != w.projections.meta {
 		w.projections.reset()
 		w.projections.meta = m
+		if m != nil && m.pendingLayer != 0 {
+			if a := w.layers[m.pendingLayer-1]; a != nil && a.owner == m {
+				w.projections.lane[0] = a.layer
+			}
+		}
 	}
 	return &w.projections
 }
 
 func (w *HTTPRegionWorkspace) releaseInput() {
 	w.projections.release()
+	for _, a := range w.layers {
+		if a != nil && a.owner != nil {
+			a.release()
+		}
+	}
 	if r := &w.budget; r.bulkHeld {
 		<-r.bulkSlots
 		r.bulkHeld = false
@@ -713,7 +724,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 			goto enqueueC99
 		}
 		if w.sparseActive {
-			skipped := w.trySkipPreC99ZeroSignal(i, raw, allowRecurringHdr, extendedFastScalar, noObserver, dl)
+			skipped := w.trySkipPreC99ZeroSignal(i, queued%httpScanLanes, raw, allowRecurringHdr, extendedFastScalar, noObserver, dl)
 			if skipped {
 				continue
 			}
