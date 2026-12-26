@@ -99,25 +99,46 @@ func destinationWithViews(raw []byte, st *ragel.StreamStats, norm []byte, use de
 
 const maxProofBytes = 2048
 
-// No scalar production starts with a product/version token or a URL
-// authority. A slash introducing a script comment remains eligible.
-// Native paths and registered launches are handled independently.
+// A product can share a prefix with a protocol or an independent
+// lexical cue. Keep all accepting prefixes on the same view. Only the
+// slash production needs a following byte, which need not be ASCII.
+const (
+	scalarSlash uint64 = 1 << iota
+	scalarScheme
+	scalarArchive
+	scalarEncoded
+	scalarVersion
+	scalarBrowser
+	scalarIsProduct = scalarSlash | scalarScheme
+)
+
+var scalarHeads = compileWireForms(
+	"[a-zA-Z][a-zA-Z0-9_$]{0,15}/",
+	"[a-zA-Z][a-zA-Z0-9_$]{1,15}:/",
+	"(?i:phar://)",
+	"(?i:eyj)",
+	"(?i:http/)",
+	"[ \t-\r]*(?i:new[ \t-\r]|javascript:|vbscript:)",
+)
+
+func scalarHead(b []byte) uint64 {
+	bits, end := scalarHeads.PrefixClasses(b)
+	if bits&scalarSlash != 0 && (end == len(b) || b[end] == '*' || b[end] == '/') {
+		bits &^= scalarSlash
+	}
+	return bits
+}
+
 func scalarProduct(b []byte) bool {
+	return len(b) >= 3 && isASCIIAlphaByte(b[0]) && scalarHead(b)&scalarIsProduct != 0
+}
+
+func scalarGenericProduct(b []byte) bool {
 	if len(b) < 3 || !isASCIIAlphaByte(b[0]) {
 		return false
 	}
-	for i := 1; i+1 < len(b) && i <= 16; i++ {
-		if b[i] == '/' {
-			return b[i+1] != '*' && b[i+1] != '/'
-		}
-		if b[i] == ':' {
-			return i > 1 && b[i+1] == '/'
-		}
-		if !sqlNameByte(b[i]) && b[i] != '$' {
-			break
-		}
-	}
-	return false
+	head := scalarHead(b)
+	return head&scalarIsProduct != 0 && head&scalarArchive == 0
 }
 
 func (facts literalEvidence) scalarCue(b []byte, m *[4]uint64) bool {
@@ -188,14 +209,19 @@ func (facts literalEvidence) scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) >= 6 && len(b) <= maxProofBytes && m[1]&(1<<(0x60&63)) != 0 && m[0]&(1<<'$'|1<<'#') != 0 {
 		return true
 	}
+	var head uint64
+	if len(b) >= 3 && (m[0]&(1<<'/'|1<<':'|1<<'%'|1<<'(') != 0) &&
+		(isASCIIAlphaByte(b[0]) || trimWSLUT[b[0]] && len(b) <= maxProofBytes && maskHas(m, '(')) {
+		head = scalarHead(b)
+	}
 	if len(b) >= 5 && len(b) <= maxProofBytes &&
 		(m[0]&(1<<'&'|1<<';'|1<<',') != 0 && m[0]&(1<<'=') != 0 ||
 			m[0]&(1<<'%') != 0 && facts.escapedSeparator(b, m) ||
-			m[0]&(1<<':'|1<<'%') != 0 && (m[0]&(1<<' '|1<<'\t'|1<<'=') != 0 || b[0] == ':' || b[0] == '/' || sliceHasPrefixASCII(b, "eyj"))) {
+			m[0]&(1<<':'|1<<'%') != 0 && (m[0]&(1<<' '|1<<'\t'|1<<'=') != 0 || b[0] == ':' || b[0] == '/' || head&scalarEncoded != 0)) {
 		return true
 	}
 	if (len(b) >= 6 && len(b) <= 64 && b[0] == '/') ||
-		(len(b) >= 8 && len(b) <= 9 && sliceHasPrefixASCII(b, "http/")) {
+		(len(b) >= 8 && len(b) <= 9 && head&scalarVersion != 0) {
 		return true
 	}
 	if len(b) >= 6 && len(b) <= maxProofBytes && (b[0] == '{' || b[0] == '$' || b[0] == '#' || b[0] == '%' || b[0] == '<' || b[0] == '_' || b[0] == '[' || b[0] == '@' || b[0] >= 0x80) &&
@@ -211,10 +237,10 @@ func (facts literalEvidence) scalarCue(b []byte, m *[4]uint64) bool {
 			return true
 		}
 	}
-	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) && !sliceHasPrefixASCII(b, "phar://") {
+	if m[0]&((1<<'/')|(1<<':')) != 0 && head&scalarIsProduct != 0 && head&scalarArchive == 0 {
 		return false
 	}
-	if len(b) >= 12 && sliceHasPrefixASCII(b, "phar://") {
+	if len(b) >= 12 && head&scalarArchive != 0 {
 		return true
 	}
 	if len(b) >= 3 && len(b) <= 192 && tailCue(m) {
@@ -236,11 +262,7 @@ func (facts literalEvidence) scalarCue(b []byte, m *[4]uint64) bool {
 	if m[0]&(1<<'(') == 0 {
 		return false
 	}
-	b = browserSpace(b)
-	if m[1]&(1<<('['&63)) != 0 {
-		return true
-	}
-	return sliceHasPrefixASCII(b, "new") && len(b) > 3 && trimWSLUT[b[3]] || sliceHasPrefixASCII(b, "javascript:") || sliceHasPrefixASCII(b, "vbscript:")
+	return m[1]&(1<<('['&63)) != 0 || head&scalarBrowser != 0
 }
 
 // nonEncodedScalarMask0 / nonEncodedScalarMask1 mark ASCII bytes (< 128) outside

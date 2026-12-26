@@ -168,21 +168,6 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 	return count, orphanHdrInject
 }
 
-// These are whole wire-value grammars. A match is only a description of
-// syntax. Field role, fragmentation, transform limits and evidence checks
-// still decide whether a fast path is allowed.
-func compileWireForms(exprs ...string) *ragel.ASCIIClassifier {
-	return compileBoundedWireForms(512, exprs...)
-}
-
-func compileBoundedWireForms(maxStates int, exprs ...string) *ragel.ASCIIClassifier {
-	c, err := ragel.CompileASCIIClassifier(exprs, maxStates)
-	if err != nil {
-		panic(err)
-	}
-	return c
-}
-
 const (
 	formAnalytics uint16 = 1 << iota
 	formFBDot

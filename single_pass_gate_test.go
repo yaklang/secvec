@@ -339,6 +339,9 @@ func TestHTTPUnresolvedFieldsHaveOneExecution(t *testing.T) {
 func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
+		"field_reference_plan.go":       {"redirectSchemeEnd", "qualifiedRedirectHost", "cleanRedirectHost", "bareScore"},
+		"rules_uri_ssrf.go":             {"authorityScores", "scoreHostNumbers", "scoreObfuscatedNumericHost", "redirectInput", "useLeadingAuthority", "project", "consume", "OnEOF"},
+		"http_wire_integrity.go":        {"parseFlexibleIPv4"},
 		"http_field_plan.go":            {"cookieLabel", "isStrictCleanEmailAddr", "isFastZeroSignalIdentifier"},
 		"rules_launch_assembly.go":      {"commandAssembly", "assemblyFromFacts"},
 		"rules_launch_setting.go":       {"originalLaunch"},
@@ -348,7 +351,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 		"payload_embed.go":              {"cleanNumberLiteral", "isStrictCleanNumericScalar"},
 		"morpheme_detection.go":         {"readView"},
 		"rules_object_template.go":      {"deserLitPreGate"},
-		"payload_scalar_proof.go":       {"scalarCue", "canObjectTemplatePreMask"},
+		"payload_scalar_proof.go":       {"scalarHead", "scalarGenericProduct", "scalarProduct", "scalarCue", "canObjectTemplatePreMask"},
 		"field_literals.go":             {"objectBoundary", "marshalToken", "escapedSeparator"},
 		"island_lamps_v042.go":          {"checkJSONDuplicateKeysAndDepthL2"},
 		"http_obfuscated_param.go":      {"matchDirectCore", "matchMarkup", "matchKnownDatabaseSyntax", "matchShellOperands", "matchPeeledCore", "inspectParameterFacts"},
@@ -373,7 +376,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 				}
 				found = true
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					if path == "http_field_plan.go" || path == "payload_embed.go" || path == "rules_upload_artifact.go" || path == "field_path_labels.go" {
+					if path == "payload_scalar_proof.go" || path == "field_reference_plan.go" || path == "rules_uri_ssrf.go" || path == "http_wire_integrity.go" || path == "http_field_plan.go" || path == "payload_embed.go" || path == "rules_upload_artifact.go" || path == "field_path_labels.go" {
 						switch n.(type) {
 						case *ast.ForStmt, *ast.RangeStmt:
 							t.Errorf("%s: field grammars belong to Minirehs", files.Position(n.Pos()))
@@ -397,9 +400,9 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 						id = c.Sel.Name
 					}
 					switch path {
-					case "rules_upload_artifact.go", "payload_embed.go", "http_field_plan.go", "rules_object_template.go", "field_literals.go", "payload_scalar_proof.go":
+					case "rules_uri_ssrf.go", "field_reference_plan.go", "http_wire_integrity.go", "rules_upload_artifact.go", "payload_embed.go", "http_field_plan.go", "rules_object_template.go", "field_literals.go", "payload_scalar_proof.go":
 						switch id {
-						case "findByte", "findLastByte", "IndexByte", "LastIndexByte", "seekToken", "hasToken", "hasYsoserialFast", "hasDotMarshalLoadFast":
+						case "findByte", "findLastByte", "IndexByte", "LastIndexByte", "seekToken", "hasToken", "hasYsoserialFast", "hasDotMarshalLoadFast", "sliceHasPrefixASCII", "sliceHasSuffixASCII", "sliceEqualASCII":
 							t.Errorf("%s: %s must use the compiled field dictionary", files.Position(n.Pos()), name)
 						}
 					}

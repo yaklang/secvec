@@ -39,16 +39,16 @@ func isWordByte(b byte) bool {
 }
 
 var (
-	maskFormKVInvalid        = ragel.BuildByteSetMask(" \n\r\t<>'\"")
-	maskSingleKVInvalid      = ragel.BuildByteSetMask(" \n\r\t<>'\"`;|$(){}/\\")
-	maskAngleBrackets        = ragel.BuildByteSetMask("<>")
-	maskURISlashInvalid      = ragel.BuildByteSetMask("<>{}\n\r")
-	maskNewlines             = ragel.BuildByteSetMask("\n\r")
-	maskNginxBlockInvalid    = ragel.BuildByteSetMask("'\"`$|&")
-	maskSpaceDirInvalid      = ragel.BuildByteSetMask(";|&><$`'\"(){}=?")
-	maskSuriHeadInvalid      = ragel.BuildByteSetMask(";|`&\r\n")
-	maskYaraHeadInvalid      = ragel.BuildByteSetMask(";|`$'\"<>")
-	maskURISlugInvalid       = ragel.BuildByteSetMask(" \t\r\n<>'\"")
+	maskFormKVInvalid     = ragel.BuildByteSetMask(" \n\r\t<>'\"")
+	maskSingleKVInvalid   = ragel.BuildByteSetMask(" \n\r\t<>'\"`;|$(){}/\\")
+	maskAngleBrackets     = ragel.BuildByteSetMask("<>")
+	maskURISlashInvalid   = ragel.BuildByteSetMask("<>{}\n\r")
+	maskNewlines          = ragel.BuildByteSetMask("\n\r")
+	maskNginxBlockInvalid = ragel.BuildByteSetMask("'\"`$|&")
+	maskSpaceDirInvalid   = ragel.BuildByteSetMask(";|&><$`'\"(){}=?")
+	maskSuriHeadInvalid   = ragel.BuildByteSetMask(";|`&\r\n")
+	maskYaraHeadInvalid   = ragel.BuildByteSetMask(";|`$'\"<>")
+
 	maskApostropheInvalid    = ragel.BuildByteSetMask("=;|`$<>")
 	maskEmailTSInvalid       = ragel.BuildByteSetMask("'\"<>()[]{};|\\")
 	maskDecNatInvalid        = ragel.BuildByteSetMask("<>{}[]|;$`'")

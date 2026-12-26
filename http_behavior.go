@@ -977,7 +977,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				}
 			}
 			if (meta.container != httpJSON || !maskHas(rawMask, '\\')) && maskHas(rawMask, '/') &&
-				!sc.HasFlag(w.engine.flags.headerTransition) && scalarProduct(rawSlice) && !sliceHasPrefixASCII(rawSlice, "phar://") {
+				!sc.HasFlag(w.engine.flags.headerTransition) && scalarGenericProduct(rawSlice) {
 				if !hasNorm {
 					if (rawSlice[0]|32) == 'h' && w.fieldViews(meta).reference(false).publicHTTP(rawSlice, rawMask, urlLiteral) {
 						return

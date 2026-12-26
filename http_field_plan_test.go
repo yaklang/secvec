@@ -189,6 +189,12 @@ func TestCookieLabelCompletion(t *testing.T) {
 		{signed + strings.Repeat("x", 45) + "..z", false},
 		{"abc$google$_key:123455", true},
 		{"abc$google$4key:123455", false},
+		{"local#alpha:v2", true},
+		{"httpX#alpha:v2", false},
+		{"DatA:#alpha:v2", false},
+		{"Phar:#alpha:v2", false},
+		{"FiLe:#alpha:v2", false},
+		{"FileA#alpha:v2", true},
 		{"1234.22*1", true},
 		{"123..22*1", false},
 	} {

@@ -2,6 +2,21 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// Compile shared field grammars once. A match is only a description of
+// syntax. Field role, fragmentation, transform limits and evidence checks
+// still decide whether a fast path is allowed.
+func compileWireForms(exprs ...string) *ragel.ASCIIClassifier {
+	return compileBoundedWireForms(512, exprs...)
+}
+
+func compileBoundedWireForms(maxStates int, exprs ...string) *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier(exprs, maxStates)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
+
 // A fact is passive. It cannot provide an alert, a rank, or a family
 // without the rule's independent structure and field-role checks.
 const (
@@ -30,6 +45,7 @@ const (
 	factObjectSeries  = factEscapedEquals + 1
 	factObjectCall    = factObjectSeries + 1
 	factObjectMarshal = factObjectCall + 1
+	factReferenceJoin = factObjectMarshal + 1
 	factEscapedAmp    = factRecordBase + hppEscAmp
 )
 
@@ -85,6 +101,9 @@ var fieldLiterals = func() []ragel.LiteralBit {
 	v := append(coreLiterals[:len(coreLiterals):len(coreLiterals)], objectSeries...)
 	v = append(v, objectCall...)
 	v = append(v, objectMarshal...)
+	for _, s := range [...]string{"=http:", "=https:", "=//", "=/\\"} {
+		v = append(v, ragel.LiteralBit{Bit: factReferenceJoin, Text: s})
+	}
 	v = append(v, scalarEscapes[0])
 	for _, p := range deserLiteralSpecs {
 		v = append(v, ragel.LiteralBit{Bit: factObjectBase + p.bit, Text: p.lit})

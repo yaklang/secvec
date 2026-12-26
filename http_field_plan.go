@@ -160,6 +160,7 @@ const (
 	labelDoubleDot
 	labelDoubleDash
 	labelVariables
+	labelScheme
 )
 
 var labelShape = compileWireForms(
@@ -167,6 +168,7 @@ var labelShape = compileWireForms(
 	`[a-zA-Z0-9_.:|#$*-]*\.\.[a-zA-Z0-9_.:|#$*-]*`,
 	`[a-zA-Z0-9_.:|#$-]*--[a-zA-Z0-9_.:|#$-]*`,
 	`(?:[a-zA-Z0-9_:.-]|\$[A-Za-z_])+`,
+	`(?i:http|data:|phar:|file:)[a-zA-Z0-9_.:|#-]*`,
 )
 var labelVersion = compileWireForms(`FPID[0-9]\.[0-9]\.`)
 var labelToken = compileWireForms(`(?:[A-Za-z0-9+/_-]|%2[FfBb])+`)
@@ -226,8 +228,7 @@ func (words *httpWordFacts) cookieLabel(raw []byte, rm *[4]uint64, w *HTTPRegion
 	if n >= 12 && n <= 512 && maskHas(rm, '#') && raw[n-1] != '#' && raw[n-1] != '.' {
 		const hashAllowed0 = (uint64(0x3ff) << '0') | (1 << '#') | (1 << '-') | (1 << '.') | (1 << ':')
 		const hashAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64)) | (1 << ('|' - 64))
-		if (rm[0]&^hashAllowed0) == 0 && (rm[1]&^hashAllowed1) == 0 && labelShape.Classify(raw)&(labelDoubleDot|labelDoubleDash) == 0 &&
-			!sliceHasPrefixASCII(raw, "http") && !sliceHasPrefixASCII(raw, "data:") && !sliceHasPrefixASCII(raw, "phar:") && !sliceHasPrefixASCII(raw, "file:") &&
+		if (rm[0]&^hashAllowed0) == 0 && (rm[1]&^hashAllowed1) == 0 && labelShape.Classify(raw)&(labelDoubleDot|labelDoubleDash|labelScheme) == 0 &&
 			!hasPrototypeBytesFoldMasked(raw, rm) {
 			return true
 		}
