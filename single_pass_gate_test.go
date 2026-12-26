@@ -23,6 +23,7 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"http_field_plan.go",
 		"payload_primitives.go",
 		"payload_scalar_proof.go",
+		"payload_scalar_literals.go",
 		"http_behavior.go",
 		"http_arena_dispatch.go",
 		"morpheme_field.go",

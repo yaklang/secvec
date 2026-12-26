@@ -16,10 +16,11 @@ const (
 	factDisposition
 	factPath
 	factConfig
-	factFastCGI
 	factLocation
 	factImage
 	factObjectBase
+	factRecordBase = factObjectBase + deserBitGadget + 1
+	factFastCGI    = factRecordBase + sfFastCGI
 )
 
 var prototypeLiterals = []ragel.LiteralBit{
@@ -51,7 +52,6 @@ var coreLiterals = append(prototypeLiterals[:len(prototypeLiterals):len(prototyp
 	{Bit: factConfig, Text: uploadURLInclude.text},
 	{Bit: factConfig, Text: uploadOpenBasedir.text},
 	{Bit: factConfig, Text: uploadInclude.text},
-	{Bit: factFastCGI, Text: uploadFastCGI.text},
 	{Bit: factLocation, Text: "location"},
 	{Bit: factImage, Text: "png"},
 	{Bit: factImage, Text: "jpg"},
@@ -61,6 +61,9 @@ var fieldLiterals = func() []ragel.LiteralBit {
 	v := coreLiterals
 	for _, p := range deserLiteralSpecs {
 		v = append(v, ragel.LiteralBit{Bit: factObjectBase + p.bit, Text: p.lit})
+	}
+	for _, p := range scalarRecordSpecs {
+		v = append(v, ragel.LiteralBit{Bit: factRecordBase + p.bit, Text: p.lit})
 	}
 	return v
 }()

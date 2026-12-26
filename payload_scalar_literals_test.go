@@ -80,7 +80,7 @@ func TestScalarRecordFactsAndFallback(t *testing.T) {
 		if facts == unknownScalarFacts {
 			t.Fatal("did not exercise the shared set")
 		}
-		if got, want := uint64(facts)&((1<<sfJWT)-1), hppRecordTokens.matches(field); got != want {
+		if got, want := uint64(facts)&scalarListMask, hppRecordTokens.matches(field); got != want {
 			t.Errorf("record facts %q: %x vs %x", suffix, got, want)
 		}
 		if got, want := hppScalarTokens(nil, field, &mask, facts), hppNamedScalarMasked(nil, field, &mask); got != want {

@@ -432,6 +432,11 @@ func hppRecordProofMode(s []byte, isOuter, allowFullScalarAuthority bool) (scala
 }
 
 func hppRecordProofMasked(s []byte, isOuter, allowFullScalarAuthority bool, m *[4]uint64) (scalarProof, bool) {
+	return hppRecordProofTokens(s, isOuter, allowFullScalarAuthority, m, unknownScalarFacts)
+}
+
+func hppRecordProofTokens(s []byte, isOuter, allowFullScalarAuthority bool, m *[4]uint64, records scalarFacts) (scalarProof, bool) {
+	originalLen := len(s)
 	s = trimScalar(s)
 	if len(s) < 5 {
 		return scalarProof{}, false
@@ -442,7 +447,10 @@ func hppRecordProofMasked(s []byte, isOuter, allowFullScalarAuthority bool, m *[
 	if !isOuter && (sliceHasPrefixASCII(s, "http://") || sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "data:")) {
 		return scalarProof{}, false
 	}
-	facts := hppRecordTokens.matchesModeMasked(s, isOuter, m)
+	facts := uint64(records) & scalarListMask
+	if !records.exact() || originalLen != len(s) {
+		facts = hppRecordTokens.matchesModeMasked(s, isOuter, m)
+	}
 	if isOuter && facts&(1<<hppOverlong) != 0 {
 		return scalarProof{}, true
 	}
@@ -1714,11 +1722,11 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 			if len(tv) >= 5 && len(tv) <= maxProofBytes && !maskHas(m, '<') &&
 				(isASCIIAlphaByte(tv[0]) || tv[0] == '_' || tv[0] == '?') &&
 				findByte(tv[:min(len(tv), 16)], '=') > 0 {
-				if p, _ := hppRecordProofMasked(tv, false, false, m); p.family != "" {
+				if p, _ := hppRecordProofTokens(val, false, false, m, shared); p.family != "" {
 					return p
 				}
 			}
-		} else if p, _ := hppRecordProofMasked(val, false, false, m); p.family != "" {
+		} else if p, _ := hppRecordProofTokens(val, false, false, m, shared); p.family != "" {
 			return p
 		}
 	}
@@ -1733,7 +1741,7 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 			return p
 		}
 	}
-	if percent && len(val) <= maxProofBytes && shared.has(sfLF) && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasPercent0A(val) {
+	if percent && len(val) <= maxProofBytes && shared.has(sfLF) && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && (shared.exact() || hasPercent0A(val)) {
 		cand := val
 		if eq := findByte(val[:min(len(val), 16)], '='); eq > 0 && findByte(val[:eq], '%') < 0 {
 			cand = val[eq+1:]

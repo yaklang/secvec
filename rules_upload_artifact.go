@@ -95,85 +95,39 @@ func isMediaBeforeExecExt(ext []byte) bool {
 	return false
 }
 
-// All encoded forms lead to the same filename fact. Keep the byte
-// ranges for direct UTF-8 separate from the ASCII transfer spellings.
+// Encoded and direct control spellings are emitted by the field program.
 var encodedFilenamePatterns = []miniMaskACPat{
-	{0, "%e2%80%aa"}, {0, "%e2%80%ab"}, {0, "%e2%80%ac"},
-	{0, "%e2%80%ad"}, {0, "%e2%80%ae"}, {0, "%e2%81%a6"},
-	{0, "%e2%81%a7"}, {0, "%e2%81%a8"}, {0, "%e2%81%a9"},
-	{0, `\u202a`}, {0, `\u202b`}, {0, `\u202c`},
-	{0, `\u202d`}, {0, `\u202e`}, {0, `\u2066`},
-	{0, `\u2067`}, {0, `\u2068`}, {0, `\u2069`},
-	{0, "%f3%a0%80"}, {0, "%f3%a0%81"}, {0, `\udb40\udc`},
+	{sfEncodedControl, "%e2%80%aa"}, {sfEncodedControl, "%e2%80%ab"}, {sfEncodedControl, "%e2%80%ac"},
+	{sfEncodedControl, "%e2%80%ad"}, {sfEncodedControl, "%e2%80%ae"}, {sfEncodedControl, "%e2%81%a6"},
+	{sfEncodedControl, "%e2%81%a7"}, {sfEncodedControl, "%e2%81%a8"}, {sfEncodedControl, "%e2%81%a9"},
+	{sfEncodedControl, `\u202a`}, {sfEncodedControl, `\u202b`}, {sfEncodedControl, `\u202c`},
+	{sfEncodedControl, `\u202d`}, {sfEncodedControl, `\u202e`}, {sfEncodedControl, `\u2066`},
+	{sfEncodedControl, `\u2067`}, {sfEncodedControl, `\u2068`}, {sfEncodedControl, `\u2069`},
+	{sfEncodedControl, "%f3%a0%80"}, {sfEncodedControl, "%f3%a0%81"}, {sfEncodedControl, `\udb40\udc`},
+	{sfEncodedControl, "\xe2\x80\xaa"}, {sfEncodedControl, "\xe2\x80\xab"}, {sfEncodedControl, "\xe2\x80\xac"},
+	{sfEncodedControl, "\xe2\x80\xad"}, {sfEncodedControl, "\xe2\x80\xae"}, {sfEncodedControl, "\xe2\x81\xa6"},
+	{sfEncodedControl, "\xe2\x81\xa7"}, {sfEncodedControl, "\xe2\x81\xa8"}, {sfEncodedControl, "\xe2\x81\xa9"},
+	{sfRawTag, "\xf3\xa0\x80"}, {sfRawTag, "\xf3\xa0\x81"},
 }
 
 var encodedFilenameControls = newMiniMaskAC(encodedFilenamePatterns)
 
-func hasBidiOrTagInFilename(b []byte, m *[4]uint64) bool {
-	if maskHas(m, '%') {
-		rem := b
-		for len(rem) >= 9 {
-			idx := findByte(rem, '%')
-			if idx < 0 || idx+9 > len(rem) {
-				break
-			}
-			s := rem[idx:]
-			if sliceHasPrefixASCII(s, "%e2%80%a") && len(s) >= 9 {
-				if c := s[8] | 32; c >= 'a' && c <= 'e' {
-					return true
-				}
-			} else if sliceHasPrefixASCII(s, "%e2%81%a") && len(s) >= 9 {
-				if c := s[8]; c >= '6' && c <= '9' {
-					return true
-				}
-			} else if sliceHasPrefixASCII(s, "%f3%a0%80") || sliceHasPrefixASCII(s, "%f3%a0%81") {
-				return true
-			}
-			rem = rem[idx+1:]
-		}
+func (facts scalarFacts) filenameControl(b []byte, m *[4]uint64) bool {
+	if !facts.exact() {
+		facts = scalarFacts(encodedFilenameControls.matchesMasked(b, m))
 	}
-	if maskHas(m, '\\') {
-		rem := b
-		for len(rem) >= 6 {
-			idx := findByte(rem, '\\')
-			if idx < 0 || idx+6 > len(rem) {
-				break
-			}
-			s := rem[idx:]
-			if sliceHasPrefixASCII(s, `\u202`) {
-				if c := s[5] | 32; c >= 'a' && c <= 'e' {
-					return true
-				}
-			} else if sliceHasPrefixASCII(s, `\u206`) {
-				if c := s[5]; c >= '6' && c <= '9' {
-					return true
-				}
-			} else if sliceHasPrefixASCII(s, `\udb40\udc`) {
-				return true
-			}
-			rem = rem[idx+1:]
-		}
+	if facts.has(sfEncodedControl) {
+		return true
 	}
-	const bidi80Mask = uint64(0x1f) << (0xaa - 128)
-	const bidi81Mask = uint64(0x0f) << (0xa6 - 128)
-	const tagA0Mask = uint64(0x03) << (0x80 - 128)
-	hasDirectE2 := maskHas(m, 0xe2) && (maskHas(m, 0x80) && m[2]&bidi80Mask != 0 || maskHas(m, 0x81) && m[2]&bidi81Mask != 0)
-	hasDirectF3 := maskHas(m, 0xf3) && maskHas(m, 0xa0) && m[2]&tagA0Mask != 0
-	if !hasDirectE2 && !hasDirectF3 {
+	if !facts.has(sfRawTag) || len(b) < 4 {
 		return false
 	}
-	for i := 0; i < len(b); i++ {
-		if i+2 < len(b) && b[i] == 0xe2 {
-			if (b[i+1] == 0x80 && b[i+2] >= 0xaa && b[i+2] <= 0xae) ||
-				(b[i+1] == 0x81 && b[i+2] >= 0xa6 && b[i+2] <= 0xa9) {
-				return true
-			}
-		}
-		if i+3 < len(b) && b[i] == 0xf3 && b[i+1] == 0xa0 && (b[i+2] == 0x80 || b[i+2] == 0x81) {
-			return true
-		}
+	// A raw tag prefix requires one more byte. If the last byte could
+	// complete a prefix, ask about the strictly shorter span.
+	if b[len(b)-1]&0xfe != 0x80 {
+		return true
 	}
-	return false
+	return encodedFilenameControls.matches(b[:len(b)-1])&(1<<sfRawTag) != 0
 }
 
 // uploadFilenameMasked has already checked the size. Control and
@@ -425,12 +379,12 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 	noSpace := m[0]&(1<<' '|1<<'\t') == 0
 
 	// 1 & 2. Unicode Bidi override/isolate or Tag-block characters in a single filename token with '.'
-	if noSpace && dot && (facts.has(sfEncodedControl) || maskHas(m, 0xe2) || maskHas(m, 0xf3)) && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
+	if noSpace && dot && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
 		percent && maskHas(m, '8') && maskLetter(m, 'a') &&
 			(maskHas(m, '0') || maskHas(m, '1')) &&
 			(maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
 		escape && (maskHas(m, '2') || maskLetter(m, 'd'))) {
-		if hasBidiOrTagInFilename(raw, m) {
+		if facts.filenameControl(raw, m) {
 			return scalarProof{ClassFileUpload, "unicode_filename_spoof"}
 		}
 	}

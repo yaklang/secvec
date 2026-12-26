@@ -79,3 +79,60 @@ func TestObjectFactsRespectTrimmedField(t *testing.T) {
 		}
 	}
 }
+
+func TestFieldScalarRecordPlan(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, pat := range scalarRecordSpecs {
+			// Include repeated delimiters, raw binary endings, spaces and
+			// unrelated negative tracks while reusing one field workspace.
+			for _, b := range [][]byte{
+				[]byte("a=blue%26b=green\r\n" + pat.lit),
+				[]byte("item;&,=" + pat.lit + " file.txt"),
+				[]byte("plain"), []byte("%30_blue"),
+			} {
+				if _, err := p.ScanStream(b, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
+					t.Fatal(err)
+				}
+				for tr, val := range [][]byte{b, sc.NormBytes()} {
+					if len(val) == 0 {
+						continue
+					}
+					m := computeBytePresenceMask(val)
+					f := trackLiterals(sc, ragel.TrackKind(tr), len(val))
+					if got, want := f.scalarRecords(len(val), &m), scalarFacts(scalarRecords.matches(val)); got != want || !got.exact() {
+						t.Fatalf("record %d track %d size %d: %x want %x", i, tr, len(val), got, want)
+					}
+					if got := f.scalarRecords(len(val)-1, &m); got != unknownScalarFacts {
+						t.Fatal("record reused on a shorter view")
+					}
+				}
+			}
+		}
+		sc.Close()
+	}
+}
+
+func TestFilenameControlTrailingPrefix(t *testing.T) {
+	const prefix = "\xf3\xa0\x80"
+	for _, tt := range []struct {
+		value string
+		want  bool
+	}{
+		{"blue." + prefix, false}, {"blue." + prefix + "\x81", true}, {"blue." + prefix + "0" + prefix, true},
+		{"abc" + prefix + ".png", true}, {"blue.png", false}, {"blue%ef%bc%8e.png", false},
+		{"blue%ef%bc%8e.png" + prefix, false}, {"blue.\xe2\x81\xa7.png", true},
+	} {
+		b := []byte(tt.value)
+		m := computeBytePresenceMask(b)
+		for _, r := range []scalarFacts{unknownScalarFacts, scalarFacts(scalarRecords.matches(b))} {
+			if got := r.filenameControl(b, &m); got != tt.want {
+				t.Errorf("value %x result %t, want %t", b, got, tt.want)
+			}
+		}
+	}
+}
