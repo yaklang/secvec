@@ -1177,6 +1177,11 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 			records = classifyScalarLiterals(b, m)
 		}
 	}
+	var quotes *quoteIndex
+	if famMask&pfStructuredJSON != 0 && n >= 8 && n <= maxProofBytes {
+		var index quoteIndex
+		quotes = &index
+	}
 	for famMask != 0 {
 		bit := uint32(1) << bits.TrailingZeros32(famMask)
 		famMask &^= bit
@@ -1190,7 +1195,11 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 					schemaPossible = morphHitsAny(hits, &proto.jsonParserMask)
 				}
 			}
-			if p := jsonLargeStructuralProofCore(b, m, schemaPossible); p.family != "" {
+			var q *quoteIndex
+			if famMask&pfStructuredJSON != 0 && quotes != nil && (b[0] == '{' && m[0]&(1<<'"'|1<<':') == 1<<'"'|1<<':' || b[0] == '[' && maskHas(m, '"')) {
+				q = quotes
+			}
+			if p := q.scan(b, true, !facts.known || facts.bits&(1<<factSchema) != 0, schemaPossible, m); p.family != "" {
 				return p
 			}
 		case pfUploadFile:
@@ -1272,13 +1281,13 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 					m[0]&(1<<'('|1<<')'|1<<'.') != (1<<'('|1<<')'|1<<'.') {
 					morphTrack, webSpec = morphTrackOf(true)
 				}
-				if !canSkipStructuredArgument(b, m, morph, morphTrack, webSpec) && !structuredArgumentCanSkipFast(b) {
+				if quotes != nil && !canSkipStructuredArgument(b, m, morph, morphTrack, webSpec) && quotes.requiresArgument(b) {
 					var jf argumentFacts
 					var eligible *argumentFacts
 					if n <= 1024 && m[2]|m[3] == 0 && m[0]&((1<<32-1)|1<<'\''|1<<'$') == 0 && !maskHas(m, '\\') {
 						eligible = &jf
 					}
-					if p, _ := readArgumentView(b, nil, eligible); p.family != "" {
+					if p, _ := readArgumentView(b, nil, eligible, quotes); p.family != "" {
 						return p
 					}
 					if jf.ordinary {

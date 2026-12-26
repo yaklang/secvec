@@ -1,0 +1,65 @@
+package secvec
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestQuotedRecordSharedView(t *testing.T) {
+	for _, tc := range []struct {
+		text   string
+		active bool
+	}{
+		{`{"report":["January","February"],"description":"ready"}`, false},
+		{`{" name ":"today"}`, false},
+		{`{"user":"demo"}`, true},
+		{`{"  user  ":"demo"}`, true},
+		{`{"view":"a\"b"}`, true},
+		{`{"a":["   Content-Length  ","1"]}`, true},
+		{`["literal [ ] { }"]`, false},
+		{`["unterminated`, false},
+		{`["inside;value"]`, true},
+		{`["report ?v"]`, true},
+		{`["ok","计划"]`, true},
+		{"[" + strings.Repeat(`"",`, 681) + `""]`, false},
+	} {
+		b := []byte(tc.text)
+		var idx quoteIndex
+		idx.scan(b, true, true, true, nil)
+		if idx.requiresArgument(b) != tc.active {
+			t.Errorf("role analysis for %.48q = %t", b, idx.active)
+		}
+		var x, y argumentFacts
+		f, ok := readArgumentView(b, nil, &x, &idx)
+		g, ok2 := readArgumentView(b, nil, &y, nil)
+		if f != g || ok != ok2 || x != y {
+			t.Errorf("argument views differ for %.48q", b)
+		}
+	}
+}
+
+func TestQuotedRecordObservationLimits(t *testing.T) {
+	for _, tc := range []struct{ data, kind string }{
+		{"{" + strings.Repeat("[", 43) + strings.Repeat("]", 43) + "}", ""},
+		{"{" + strings.Repeat("[", 44), "deep_nesting"},
+		{"{\"key\":\"" + strings.Repeat("[", 70) + "\"}", ""},
+		{"{\"" + strings.Repeat("a", 1023) + "\":0}", ""},
+		{"{\"" + strings.Repeat("a", 1024) + "\":0}", "oversized_key"},
+		{"{\"" + strings.Repeat("a", 8485) + "\":0}", "oversized_key"},
+		{"{\"" + strings.Repeat("a", 1050) + "\n\":0}", ""},
+		{"{" + strings.Repeat(" ", 8191) + strings.Repeat("[", 46), ""},
+		{"{" + strings.Repeat("\"AnyOf\":[],", 5) + "\"other\":0}", "schema_bomb"},
+		{`{"$Defs":{"a":{"$ref":"#/$defs/a"}}}`, "schema_bomb"},
+		{`{"$Defs":{"a":{"$ref":"#/$defs/a","type":"file"}}}`, ""},
+	} {
+		b := []byte(tc.data)
+		m := computeBytePresenceMask(b)
+		want := scalarProof{}
+		if tc.kind != "" {
+			want = scalarProof{ClassJSONParser, tc.kind}
+		}
+		if got := jsonLargeStructuralProofMasked(b, &m); got != want {
+			t.Errorf("size=%d prefix=%.26q: got %+v want %+v", len(b), b, got, want)
+		}
+	}
+}
