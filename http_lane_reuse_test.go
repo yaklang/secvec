@@ -123,20 +123,30 @@ func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 }
 
 func TestHTTPRecurringValues(t *testing.T) {
-	fields := make([][]byte, 3*httpScanLanes+1)
-	fields[0], fields[1] = []byte("blue"), []byte("blue")
-	// Equal first, middle, last and length. A collision alone and
-	// an occurrence beyond the preview should not enable sharing.
-	fields[4], fields[len(fields)-1] = []byte("brue"), []byte("blue")
-	if adjacent, recurring := regionReuseHintsForScan(fields, nil); !adjacent || recurring {
-		t.Fatal("only the adjacent pair repeats in the preview")
-	}
-	fields[4] = []byte("blue")
-	if adjacent, recurring := regionReuseHintsForScan(fields, nil); !adjacent || !recurring {
-		t.Fatal("expected both kinds of repeats")
-	}
-	if adjacent, recurring := regionReuseHintsForScan(fields[:8], nil); adjacent || recurring {
-		t.Fatal("unexpected admission for a short frame")
+	check := laneParityCheck(t)
+	// The first, middle and last byte and length of these spellings
+	// coincide. Exercise the actual selected fields across the former
+	// preview boundary with both adjacent and recurring values.
+	for _, n := range []int{8, 15, 16, 24, 25, 48, 96} {
+		for _, collision := range []string{"blue", "brue"} {
+			var b strings.Builder
+			b.WriteString("GET /labels?")
+			for i := 0; i < n; i++ {
+				if i != 0 {
+					b.WriteByte('&')
+				}
+				label := fmt.Sprintf("item%02d", i)
+				switch i {
+				case 0, 1, 23, 25, 31, 40, 47, 89:
+					label = "blue"
+				case 4, 24, 27, 33, 45, 88:
+					label = collision
+				}
+				fmt.Fprintf(&b, "field%d=group%%20%s%%20display", i, label)
+			}
+			b.WriteString(" HTTP/1.1\r\nHost: example.invalid\r\n\r\n")
+			check([]byte(b.String()), n, collision)
+		}
 	}
 }
 

@@ -705,7 +705,10 @@ func (w *HTTPRegionWorkspace) scan() error {
 	// observers that can alter a lane keep independent scans.
 	var recurringHint bool
 	if readOnly && !reuseNeutralValues && !reuseHTTPValues && w.headers == nil {
-		_, recurringHint = regionReuseHintsForScan(b.rawSlices, w.views.fields)
+		// Admission can remove most of the first fields. The scanner
+		// sees only real lanes and checks both mode and full identity
+		// in their actual batch. Never preview or hash inactive values.
+		recurringHint = len(b.rawSlices) >= 2*httpScanLanes
 		// Adjacent inputs are confirmed at enqueue time. Private syntax
 		// excludes an individual lane in sameValueMode. A business binding
 		// can also request a reducer by name for otherwise identical fields.
@@ -899,8 +902,8 @@ func (w *HTTPRegionWorkspace) scan() error {
 				if err = w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
 					return err
 				}
-				if recurringHint && !w.scanner.ReuseUnobservedRegions() && reuse {
-					w.scanner.ReuseEqualRegions()
+				if recurringHint {
+					w.scanner.ReuseUnobservedRegions()
 				}
 				started = true
 			}
@@ -1014,38 +1017,6 @@ func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine)
 // Count logical lanes, including shared occurrences. Fast scalar
 // observations do not consume lanes. Match RegionScanner's batch size.
 const httpScanLanes = 8
-
-func regionReuseHintsForScan(fields [][]byte, meta []httpFieldMeta) (adjacent, recurring bool) {
-	const preview = 3 * httpScanLanes
-	if len(fields) < preview {
-		return false, false
-	}
-	var recent [64]uint8
-	for i, raw := range fields[:preview] {
-		if i < len(meta) && meta[i].identifier {
-			continue
-		}
-		n := len(raw)
-		if n < 2 || n > 256 {
-			continue
-		}
-		var key int
-		if n >= 8 {
-			key = valueBucket(raw)
-		} else {
-			key = int(raw[0]*13 ^ raw[n/2]*29 ^ raw[n-1] ^ byte(n))
-		}
-		k := key & 63
-		if j := int(recent[k]); j > 0 && bytes.Equal(fields[j-1], raw) {
-			if j < i {
-				return adjacent, true
-			}
-			adjacent = true
-		}
-		recent[k] = uint8(i + 1)
-	}
-	return adjacent, false
-}
 
 // Form a run only while its first lane is still pending.
 // They must use the same plus and string-decoding mode. There is no
