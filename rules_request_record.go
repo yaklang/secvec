@@ -66,7 +66,7 @@ func inspectRequestRecord(raw []byte, mode ragel.RequestRecordMode, method uint1
 					start++
 				}
 				var leaf recordMatch
-				if p, _ := readStructuredArgument(raw[start:], &leaf); p.family != "" {
+				if p := requestObjectProof(raw[start:], &leaf); p.family != "" {
 					if leaf.family != "" {
 						leaf.start += start
 						leaf.end += start
@@ -74,18 +74,12 @@ func inspectRequestRecord(raw []byte, mode ragel.RequestRecordMode, method uint1
 					}
 					return recordMatch{p, off, len(raw), false}
 				}
-				if jp := jsonParserDifferential(raw[start:], true); jp.family != "" {
-					return recordMatch{jp, off, len(raw), false}
-				}
 				if len(raw[start:]) <= maxNumericView && hasHighByte(raw[start:]) {
 					var folded [maxNumericView]byte
 					if n := foldScalarSyntax(raw[start:], &folded, false); n != 0 {
 						fb := trimScalar(folded[:n])
-						if p, _ := readStructuredArgument(fb, nil); p.family != "" {
+						if p := requestObjectProof(fb, nil); p.family != "" {
 							return recordMatch{p, off, len(raw), true}
-						}
-						if jp := jsonParserDifferential(fb, true); jp.family != "" {
-							return recordMatch{jp, off, len(raw), true}
 						}
 					}
 				}
@@ -275,4 +269,19 @@ func iisActiveTagElement(b []byte) bool {
 	}
 	return eqFoldASCII(t.name, "svg") || eqFoldASCII(t.name, "script") || eqFoldASCII(t.name, "iframe") ||
 		eqFoldASCII(t.name, "object") || eqFoldASCII(t.name, "embed")
+}
+
+// A capture may require a leaf span even if the argument prefilter is
+// inactive. Keep the full member decision and the parser projection on
+// the same spelling. A folded spelling starts with a new index.
+func requestObjectProof(b []byte, leaf *recordMatch) scalarProof {
+	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
+		return jsonParserDifferential(b, true)
+	}
+	var quotes quoteIndex
+	quotes.scan(b, false, false, false, nil)
+	if p, _ := readArgumentView(b, leaf, nil, &quotes); p.family != "" {
+		return p
+	}
+	return jsonParserDifferentialIndexed(b, nil, &quotes)
 }
