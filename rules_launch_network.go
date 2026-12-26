@@ -84,24 +84,8 @@ func qualifiedName(w []byte) bool {
 	if len(w) < 3 || len(w) > 253 {
 		return false
 	}
-	n, dots := 0, 0
-	for i, c := range w {
-		switch {
-		case c == '.':
-			if n == 0 || w[i-1] == '-' {
-				return false
-			}
-			n, dots = 0, dots+1
-			continue
-		case !isASCIIAlphaByte(c) && !jsonDigit(c) && (c != '-' || n == 0):
-			return false
-		}
-		n++
-		if n > 63 {
-			return false
-		}
-	}
-	return dots > 0 && n > 0 && w[len(w)-1] != '-'
+	h := destinationHost.Inspect(w)
+	return qualifiedHost(&h)
 }
 
 func dnsRecordType(w []byte) bool {
