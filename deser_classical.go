@@ -2663,79 +2663,10 @@ func decodeHexJavaStreamPrefix(src, dst []byte) (n int, consumed int, spaced boo
 
 func unescapeJSONIntoStackBufMasked(src, dst []byte) (int, [4]uint64) {
 	var m [4]uint64
-	n := 0
-	for i := 0; i < len(src) && n < len(dst); i++ {
-		if src[i] == '\\' && i+1 < len(src) {
-			switch src[i+1] {
-			case '"', '\\', '/':
-				b := src[i+1]
-				dst[n] = b
-				m[b>>6] |= uint64(1) << (b & 63)
-				n++
-				i++
-				continue
-			case 'n':
-				dst[n] = '\n'
-				m[0] |= uint64(1) << '\n'
-				n++
-				i++
-				continue
-			case 'r':
-				dst[n] = '\r'
-				m[0] |= uint64(1) << '\r'
-				n++
-				i++
-				continue
-			case 'b':
-				dst[n] = '\b'
-				m[0] |= uint64(1) << '\b'
-				n++
-				i++
-				continue
-			case 'f':
-				dst[n] = '\f'
-				m[0] |= uint64(1) << '\f'
-				n++
-				i++
-				continue
-			case 't':
-				dst[n] = '\t'
-				m[0] |= uint64(1) << '\t'
-				n++
-				i++
-				continue
-			case 'x', 'X':
-				if i+3 < len(src) {
-					hi, ok1 := hexNibble(src[i+2])
-					lo, ok2 := hexNibble(src[i+3])
-					if ok1 && ok2 {
-						b := (hi << 4) | lo
-						dst[n] = b
-						m[b>>6] |= uint64(1) << (b & 63)
-						n++
-						i += 3
-						continue
-					}
-				}
-			case 'u', 'U':
-				if i+5 < len(src) {
-					if u, ok := parseHex16Bytes(src[i+2 : i+6]); ok && u <= 0xff {
-						b := byte(u)
-						dst[n] = b
-						m[b>>6] |= uint64(1) << (b & 63)
-						n++
-						i += 5
-						continue
-					}
-				}
-			}
-		}
-		b := src[i]
-		dst[n] = b
-		m[b>>6] |= uint64(1) << (b & 63)
-		n++
-	}
-	return n, m
+	// This byte-oriented view permits a bounded prefix and preserves
+	// unknown escapes. Its caller has no UTF-8 or whole-field guarantee.
+	out, _, _ := byteStringPlan.Decode(dst[:0:len(dst)], src, &m)
+	return len(out), m
 }
 
 func matchTextualDeserializationView(s []byte) (SerializedContentFlags, string, bool) {

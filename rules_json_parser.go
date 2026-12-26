@@ -186,6 +186,10 @@ func largeEncodedJSONStructuralProof(raw []byte, isURL bool) scalarProof {
 }
 
 func largeEncodedJSONStructuralProofWithScratch(raw []byte, isURL bool, sc *ragel.Scratch) scalarProof {
+	return (*fieldProjections)(nil).largeJSONProof(raw, isURL, sc)
+}
+
+func (views *fieldProjections) largeJSONProof(raw []byte, isURL bool, sc *ragel.Scratch) scalarProof {
 	if len(raw) <= 64 || len(raw) > 24576 {
 		return scalarProof{}
 	}
@@ -208,7 +212,7 @@ func largeEncodedJSONStructuralProofWithScratch(raw []byte, isURL bool, sc *rage
 		if raw[0] != '{' && raw[0] != '[' {
 			return scalarProof{}
 		}
-		dec, ok = decodeJSONField(raw, buf[:0], false)
+		dec, ok = views.json(raw, buf[:0], false)
 	}
 	if !ok || len(dec) < 32 {
 		return scalarProof{}

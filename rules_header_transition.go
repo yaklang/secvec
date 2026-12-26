@@ -380,6 +380,12 @@ func encodedCRLFScalarProof(raw, dec []byte, isJSONStr bool) scalarProof {
 }
 
 func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scalarProof {
+	return encodedCRLFWithJSON(raw, dec, isJSONStr, rm, dm, nil)
+}
+
+// jsonView is supplied only for a completed, case-preserving JSON
+// projection. A generic decoded track may contain other transforms.
+func encodedCRLFWithJSON(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte) scalarProof {
 	if len(raw) < 6 || len(raw) > 1536 {
 		return scalarProof{}
 	}
@@ -421,7 +427,9 @@ func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scala
 	var buf1 [1536]byte
 	var buf2 [1536]byte
 	if (isJSONStr || containsFoldSlice(raw, `\u000d`) || containsFoldSlice(raw, `\u000a`)) && findByte(raw, '\\') >= 0 {
-		if v, ok := decodeJSONField(raw, buf1[:0], false); ok {
+		if jsonView != nil {
+			view = jsonView
+		} else if v, ok := decodeJSONField(raw, buf1[:0], false); ok {
 			view = v
 		}
 	} else if findByte(raw, '%') >= 0 {
@@ -434,8 +442,7 @@ func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scala
 		view = dec
 	}
 	for round := 0; round < 2; round++ {
-		if containsFoldSlice(view, "%0d") || containsFoldSlice(view, "%0a") || containsFoldSlice(view, "%250d") || containsFoldSlice(view, "%250a") ||
-			containsFoldSlice(view, "%c2%85") || containsFoldSlice(view, "%25c2%2585") || containsFoldSlice(view, "%e2%80%a8") || containsFoldSlice(view, "%e2%80%a9") {
+		if encodedLineFacts(view, nil)&(linePercent|lineUnicode) != 0 {
 			dst := buf2[:0]
 			if round == 1 {
 				dst = buf1[:0]

@@ -260,7 +260,7 @@ func (w *HTTPRegionWorkspace) captureDestinationStats(index int, f httpParamRef,
 			return
 		}
 		var dst [maxProofBytes]byte
-		if value, ok := decodeJSONField(raw, dst[:0], false); ok {
+		if value, ok := w.fieldViews(m).json(raw, dst[:0], false); ok {
 			p := destinationProof(value, use, origin)
 			if p.family == "" && len(value) != 0 && value[0] == '\\' {
 				p = concealedEndpoint(value)

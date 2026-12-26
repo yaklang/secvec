@@ -86,6 +86,10 @@ func decodeBase64NoAlloc(dst, src []byte) (int, bool) {
 // are inactive. It uses precomputed byte masks for O(1) fast-exit on ordinary parameters and
 // outlines cold stack buffers so normal requests incur zero wasted stack zeroing.
 func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, rawMask, viewMask *[4]uint64, f *httpParamRef, meta *httpFieldMeta, v *PVec2x, immediate bool) HTTPBehavior {
+	return (*fieldProjections)(nil).inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
+}
+
+func (views *fieldProjections) inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, rawMask, viewMask *[4]uint64, f *httpParamRef, meta *httpFieldMeta, v *PVec2x, immediate bool) HTTPBehavior {
 	if meta.filename ||
 		v[Dim2xSuppressSourceCode] >= .50 || v[Dim2xSuppressMinifiedJS] >= .50 || v[Dim2xSuppressArticleHTML] >= .50 {
 		return 0
@@ -177,7 +181,7 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 			}
 			hasSlash := maskHas(rawMask, '\\')
 			if hasSlash && meta.container == httpJSON && !meta.conflict && !meta.broken && !meta.overflow && !meta.truncated &&
-				!meta.filename && meta.invalidEscapes == 0 && (jsonDigit(rawSlice[0]) || rawSlice[0] == '\\') && jsonNumericSQL(rawSlice) {
+				!meta.filename && meta.invalidEscapes == 0 && (jsonDigit(rawSlice[0]) || rawSlice[0] == '\\') && views.jsonNumericSQL(rawSlice) {
 				return HTTPBehaviorSQL
 			}
 			hasPct := maskHas(rawMask, '%')
@@ -200,11 +204,15 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 // Neither view can grow. Consume the whole scalar or keep the original
 // decision, and never expose this speculative view to a benign verifier.
 func jsonNumericSQL(raw []byte) bool {
+	return (*fieldProjections)(nil).jsonNumericSQL(raw)
+}
+
+func (views *fieldProjections) jsonNumericSQL(raw []byte) bool {
 	if len(raw) > maxNumericView {
 		return false
 	}
 	var buf [maxNumericView]byte
-	field, ok := unescapeJSONFieldView(raw, buf[:0])
+	field, ok := views.json(raw, buf[:0], true)
 	if !ok {
 		return false
 	}
@@ -1736,33 +1744,21 @@ func peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool, che
 	return 0
 }
 
+var quotedFormCues = newMiniMaskAC([]miniMaskACPat{{0, "%22"}, {0, "%3a"}, {0, "%27"}})
+
+// The automatic view follows the enclosing grammar. A literal plus in
+// a path stays literal unless an escaped quotation or colon is present.
 func urlDecodeCasePreservingMasked(src, dst []byte, mask *[4]uint64) int {
-	plusAsSpace := bytes.IndexByte(src, '+') >= 0 && (bytes.Contains(src, []byte("%22")) || bytes.Contains(src, []byte("%3A")) ||
-		bytes.Contains(src, []byte("%3a")) || bytes.Contains(src, []byte("%27")))
-	n := 0
-	for i := 0; i < len(src) && n < len(dst); i++ {
-		c := src[i]
-		if c == '%' && i+2 < len(src) {
-			hi, ok1 := hexNibble(src[i+1])
-			lo, ok2 := hexNibble(src[i+2])
-			if ok1 && ok2 {
-				c = (hi << 4) | lo
-				i += 2
-			}
-		} else if plusAsSpace && c == '+' {
-			c = ' '
-		}
-		dst[n] = c
-		mask[c>>6] |= uint64(1) << (c & 63)
-		n++
+	plan := containerPlan
+	if findByte(src, '+') >= 0 && quotedFormCues.matches(src) != 0 {
+		plan = formContainerPlan
 	}
-	return n
+	b, _ := plan.Decode(dst[:0:len(dst)], src, mask)
+	return len(b)
 }
 
 func urlDecodeCasePreserving(src, dst []byte) int {
-	plusAsSpace := bytes.IndexByte(src, '+') >= 0 && (bytes.Contains(src, []byte("%22")) || bytes.Contains(src, []byte("%3A")) ||
-		bytes.Contains(src, []byte("%3a")) || bytes.Contains(src, []byte("%27")))
-	return urlDecodeCasePreservingImpl(src, dst, plusAsSpace)
+	return urlDecodeCasePreservingMasked(src, dst, nil)
 }
 
 func urlDecodeCasePreservingForcePlus(src, dst []byte) int {
@@ -1770,26 +1766,12 @@ func urlDecodeCasePreservingForcePlus(src, dst []byte) int {
 }
 
 func urlDecodeCasePreservingImpl(src, dst []byte, plusAsSpace bool) int {
-	n := 0
-	for i := 0; i < len(src) && n < len(dst); i++ {
-		if src[i] == '%' && i+2 < len(src) {
-			hi, ok1 := hexNibble(src[i+1])
-			lo, ok2 := hexNibble(src[i+2])
-			if ok1 && ok2 {
-				dst[n] = (hi << 4) | lo
-				n++
-				i += 2
-				continue
-			}
-		} else if plusAsSpace && src[i] == '+' {
-			dst[n] = ' '
-			n++
-			continue
-		}
-		dst[n] = src[i]
-		n++
+	plan := containerPlan
+	if plusAsSpace {
+		plan = formContainerPlan
 	}
-	return n
+	b, _ := plan.Decode(dst[:0:len(dst)], src, nil)
+	return len(b)
 }
 
 func hasMixedNonHexBase64(b []byte) bool {

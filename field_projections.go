@@ -6,19 +6,27 @@ import "github.com/yaklang/minirehs/ragel"
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
 type fieldProjections struct {
-	lane   [2]ragel.PercentProjection
-	used   [2]int
-	output [2][3 * maxProofBytes]byte
-	meta   *httpFieldMeta
+	lane               [2]ragel.PercentProjection
+	used               [2]int
+	output             [2][3 * maxProofBytes]byte
+	meta               *httpFieldMeta
+	escaped            [3 * maxProofBytes]byte
+	jsonSource         []byte
+	jsonUsed, jsonSize int
+	jsonTags           uint8
+	jsonOK             bool
 }
 
 func (v *fieldProjections) reset() {
 	v.lane = [2]ragel.PercentProjection{}
 	v.meta = nil
+	v.jsonSource = nil
 }
 
 func (v *fieldProjections) release() {
 	v.reset()
+	clear(v.escaped[:v.jsonUsed])
+	v.jsonUsed = 0
 	for i, n := range v.used {
 		clear(v.output[i][:n])
 		v.used[i] = 0
@@ -77,4 +85,21 @@ func (v *fieldProjections) encodedMasked(raw []byte, mask *[4]uint64) scalarProo
 		return encodedScalarMasked(raw, mask)
 	}
 	return v.meta.encodedRawMasked(raw, mask)
+}
+
+// json shares only the complete outer JSON string of the current field.
+// Each consumer applies its own tag policy even on an already decoded view.
+func (v *fieldProjections) json(raw, fallback []byte, benign bool) ([]byte, bool) {
+	if v == nil || len(raw) == 0 || len(raw) > len(v.escaped) || len(fallback) != 0 {
+		return decodeJSONField(raw, fallback, benign)
+	}
+	if v.jsonSource == nil {
+		v.jsonSource = raw
+		data, tags, ok := jsonFieldPlan.Decode(v.escaped[:0], raw, nil)
+		v.jsonSize, v.jsonTags, v.jsonOK = len(data), tags, ok
+		v.jsonUsed = max(v.jsonUsed, len(data))
+	} else if len(v.jsonSource) != len(raw) || &v.jsonSource[0] != &raw[0] {
+		return decodeJSONField(raw, fallback, benign)
+	}
+	return jsonFieldResult(v.escaped[:v.jsonSize:v.jsonSize], v.jsonTags, v.jsonOK, benign)
 }

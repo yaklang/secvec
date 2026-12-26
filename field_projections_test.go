@@ -64,3 +64,56 @@ func TestProjectionSteadyState(t *testing.T) {
 		t.Fatalf("allocs = %v", n)
 	}
 }
+
+func TestProjectionSharesJSONWithoutSharingPolicy(t *testing.T) {
+	var w HTTPRegionWorkspace
+	var fields [2]httpFieldMeta
+	defer w.Close()
+	for i, tc := range []struct {
+		raw, decoded     string
+		accepted, benign bool
+	}{
+		{`a\u002fb`, "a/b", true, true},
+		{`a\u0062c`, "abc", true, false},
+		{`a\u200bc`, "a\u200bc", true, false},
+		{`a\u000ac`, "a\nc", true, false},
+		{`a\nc`, "a\nc", true, true},
+		{`a\fc`, "a\fc", true, false},
+		{`a\uD800c`, "", false, false},
+		{`text\`, "", false, false},
+		{`te\\xt`, `te\xt`, true, true},
+	} {
+		raw := []byte(tc.raw)
+		slot := w.fieldViews(&fields[i%2])
+		var dst [64]byte
+		for _, strict := range []bool{i%2 == 0, i%2 != 0, i%2 == 0} {
+			data, ok := slot.json(raw, dst[:0], strict)
+			if want := tc.accepted && (!strict || tc.benign); ok != want || ok && string(data) != tc.decoded || !ok && data != nil {
+				t.Fatalf("case %d strict %v: accepted %v data %x", i, strict, ok, data)
+			}
+		}
+		other := bytes.Repeat([]byte("r"), len(raw))
+		if b, ok := slot.json(other, dst[:0], true); !ok || !bytes.Equal(b, other) {
+			t.Fatal("unexpected projection on same-size subview")
+		}
+	}
+	w.releaseInput()
+	if w.projections.jsonSource != nil || w.projections.jsonUsed != 0 || w.projections.escaped != [3 * maxProofBytes]byte{} {
+		t.Fatal("JSON field retained after request")
+	}
+}
+
+func TestProjectionJSONSteadyState(t *testing.T) {
+	var v fieldProjections
+	b := []byte(`plain\u0020text`)
+	if n := testing.AllocsPerRun(250, func() {
+		v.reset()
+		x, ok1 := v.json(b, nil, true)
+		y, ok2 := v.json(b, nil, false)
+		if !ok1 || !ok2 || string(x) != "plain text" || &x[0] != &y[0] {
+			t.Fatal("JSON view not shared")
+		}
+	}); n != 0 {
+		t.Fatalf("allocations = %g", n)
+	}
+}

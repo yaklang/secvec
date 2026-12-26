@@ -35,7 +35,7 @@ func (w *HTTPRegionWorkspace) captureQuerySyntaxView(index int, f httpParamRef, 
 		}
 		b, tr = view, ragel.TrackDecoded
 	} else if m.container == httpJSON && st.Backslashes != 0 && !w.legacyJSONStrings {
-		if view, ok := decodeJSONField(raw, buf[:0], false); ok {
+		if view, ok := w.fieldViews(m).json(raw, buf[:0], false); ok {
 			b, tr = view, ragel.TrackDecoded
 		}
 	}

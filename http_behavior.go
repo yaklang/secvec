@@ -1726,7 +1726,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		immediate := st.BytesTotal != len(rawSlice) || maskHas(viewMask, 0) || maskHas(viewMask, '`') ||
 			maskHas(viewMask, '[') && maskHas(viewMask, '(') || sc.TrackHasFlag(tr, w.engine.flags.httpExecutable)
 		if mayInspectObfuscatedParam(rawSlice, rawMask, viewMask, f, meta, immediate) {
-			beh = inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
+			beh = w.fieldViews(meta).inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
 		}
 	}
 	if beh == 0 {
@@ -2294,7 +2294,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			isJSON := f.loc == LocBody && m.container == httpJSON && len(f.value) > 0 && len(f.value) <= len(raw) &&
 				(st.RawByteMask[1]&(1<<('{'-64)|1<<('['-64)|1<<('\\'-64))) != 0
 			if isURL || isJSON {
-				if jp := largeEncodedJSONStructuralProofWithScratch(raw, isURL, sc); jp.family != "" {
+				if jp := w.fieldViews(m).largeJSONProof(raw, isURL, sc); jp.family != "" {
 					return jp.behavior(), ragel.TrackDecoded
 				}
 			}
@@ -2393,7 +2393,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				!w.legacyJSONStrings && st.Backslashes != 0 && len(raw) <= maxProofBytes &&
 				(maskHas(&st.RawByteMask, '%') || maskHas(&st.RawByteMask, '!') || st.HexUniEsc != 0) {
 				var buf [maxProofBytes]byte
-				if b, ok := decodeJSONField(raw, buf[:0], false); ok && nativeBinding(trimScalar(b)) {
+				if b, ok := w.fieldViews(m).json(raw, buf[:0], false); ok && nativeBinding(trimScalar(b)) {
 					return HTTPBehaviorCommand, ragel.TrackDecoded
 				}
 			}
@@ -2420,7 +2420,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			if m.container == httpJSON && !w.legacyJSONStrings && len(raw) <= 2*maxProofBytes {
 				if maskHas(&st.RawByteMask, '\\') {
 					var buf [2 * maxProofBytes]byte
-					b, ok := decodeJSONField(raw, buf[:0], false)
+					b, ok := w.fieldViews(m).json(raw, buf[:0], false)
 					strictJSON := ok
 					if !ok {
 						b, ok = decodeJSONKeepUploadEscapes(raw, buf[:0])
@@ -2452,7 +2452,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 							}
 						}
 					} else if len(raw) <= maxProofBytes {
-						if p := escapedJSONProof(raw); p.family != "" {
+						if p := w.fieldViews(m).escapedJSONProof(raw); p.family != "" {
 							return p.behavior(), ragel.TrackDecoded
 						}
 					}
@@ -2636,9 +2636,9 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	}
 	if p.family == "" && m.container == httpJSON && !m.literal && !w.legacyJSONStrings {
 		if maskHas(&st.RawByteMask, '\\') {
-			p, tr = escapedJSONProof(raw), ragel.TrackDecoded
+			p, tr = w.fieldViews(m).escapedJSONProof(raw), ragel.TrackDecoded
 			if p.family == "" && len(raw) > maxProofBytes && len(raw) <= 24576 {
-				p, tr = largeEncodedJSONStructuralProof(raw, false), ragel.TrackDecoded
+				p, tr = w.fieldViews(m).largeJSONProof(raw, false, nil), ragel.TrackDecoded
 			}
 		} else if st.RawByteMask[0]&(1<<'%'|1<<'$'|1<<'\r'|1<<'\n') != 0 || st.HighBytes != 0 {
 			if cp := encodedCRLFTracks(raw, nil, true, &st.RawByteMask, nil); cp.family != "" {
@@ -2653,7 +2653,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal {
 		p, tr = encodedParameterWithViews(raw, st, w.fieldViews(m)), ragel.TrackDecoded
 		if p.family == "" && len(raw) > maxProofBytes && len(raw) <= 24576 {
-			p, tr = largeEncodedJSONStructuralProofWithScratch(raw, true, sc), ragel.TrackDecoded
+			p, tr = w.fieldViews(m).largeJSONProof(raw, true, sc), ragel.TrackDecoded
 		}
 	}
 	if p.family == "" && f.loc == LocBody && w.budget.fold.original != nil && !m.literal {
@@ -2862,11 +2862,15 @@ func jsonLeadingNulFilterToken(raw []byte) bool {
 }
 
 func escapedJSONProof(raw []byte) scalarProof {
+	return (*fieldProjections)(nil).escapedJSONProof(raw)
+}
+
+func (views *fieldProjections) escapedJSONProof(raw []byte) scalarProof {
 	if len(raw) < 4 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
 	var buf [maxProofBytes]byte
-	b, ok := decodeJSONField(raw, buf[:0], false)
+	b, ok := views.json(raw, buf[:0], false)
 	if !ok || len(b) >= len(raw) {
 		return scalarProof{}
 	}
@@ -2889,7 +2893,7 @@ func escapedJSONProofDecoded(raw, b []byte, bMask *[4]uint64) scalarProof {
 	if (bMask[0]&(1<<'\n'|1<<'\r') != 0 || bMask[2]|bMask[3] != 0) && headerTransition(b) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}
 	}
-	if cp := encodedCRLFScalarProof(raw, b, true); cp.family != "" {
+	if cp := encodedCRLFWithJSON(raw, b, true, nil, bMask, b); cp.family != "" {
 		return cp
 	}
 	if role, _ := scalarTemplate(b); role != "" {

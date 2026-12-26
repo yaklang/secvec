@@ -377,20 +377,17 @@ func urlUnquoteLoose(raw []byte, plusSpace bool, dst []byte) []byte {
 	if cap(dst) < len(raw) {
 		return raw
 	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] == '%' && i+2 < len(raw) && isHexChar(raw[i+1]) && isHexChar(raw[i+2]) {
-			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			dst = append(dst, b)
-			i += 2
-			continue
-		}
-		if plusSpace && raw[i] == '+' {
-			dst = append(dst, ' ')
-			continue
-		}
-		dst = append(dst, raw[i])
+	plan := containerPlan
+	if plusSpace {
+		plan = formContainerPlan
 	}
-	return dst
+	if len(dst) != 0 && cap(dst)-len(dst) < len(raw) {
+		buf := make([]byte, len(dst), len(dst)+len(raw))
+		copy(buf, dst)
+		dst = buf
+	}
+	b, _ := plan.Decode(dst, raw, nil)
+	return b
 }
 
 func isDigitsOnly(b []byte) bool {
