@@ -339,6 +339,7 @@ func TestHTTPUnresolvedFieldsHaveOneExecution(t *testing.T) {
 func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
+		"morpheme_detection.go":  {"readView"},
 		"http_screen.go":         {"context"},
 		"http_html_example.go":   {"verifiedHTMLExample"},
 		"http_structure.go":      {"verifiedCaption"},
@@ -369,7 +370,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 						id = c.Sel.Name
 					}
 					switch id {
-					case "Decode", "unhex", "singlePercentDecodeUTF8", "singlePercentDecodeKeepNul", "unescapeJSONFieldView", "decodeJSONField", "decodeSingleLayerPercentPreC99", "percentDecodePreserveCase":
+					case "FeedChunk", "Decode", "unhex", "singlePercentDecodeUTF8", "singlePercentDecodeKeepNul", "unescapeJSONFieldView", "decodeJSONField", "decodeSingleLayerPercentPreC99", "percentDecodePreserveCase":
 						t.Errorf("%s: %s must use the committed field spelling", files.Position(n.Pos()), id)
 					}
 					return true

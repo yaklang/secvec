@@ -236,6 +236,21 @@ def diagnose(out, source, base, args, build, run, verify, command, save):
 
 
 def setup_passes(sources):
+    # The complete island observation includes activation and consumption.
+    # Count retained words, actual reuse and bounded losses independently.
+    ledger = (
+        'var ledger ragel.LexemeWork; observer:=&w.embed.islands; '
+        'priorLedger:=observer.lexemeWork; observer.lexemeWork=&ledger; '
+        'defer func(){observer.lexemeWork=priorLedger;'
+        'svprobe.CountWork("lexeme.projected",ledger.Words+ledger.Spaces+ledger.Decimals,ledger.ProjectedBytes);'
+        'svprobe.CountWork("lexeme.consumed",ledger.UsedWords+ledger.UsedSpaces+ledger.UsedDecimals,ledger.UsedBytes);'
+        'svprobe.CountWork("lexeme.index",0,ledger.IndexedBytes);'
+    )
+    for key in ("Words", "Spaces", "Decimals", "UsedWords", "UsedSpaces", "UsedDecimals",
+                "FormUnits", "UsedFormUnits", "BorrowedFormUnits", "MappedWords", "LogicalOnly",
+                "Skipped", "Overflow", "Limited", "Rejected"):
+        ledger += f'svprobe.CountWork("lexeme.{key}",ledger.{key},0);'
+    ledger += '}()'
     hooks = {
         "http_review": {"detectInto": "defer svprobe.Request(raw).Done()"},
         "sparse_active_v042": {
@@ -254,10 +269,13 @@ def setup_passes(sources):
             "checkPercentDecodedViewCore": 'svprobe.Visit("decoded_proof",dec,form)',
         },
         "morpheme_detection": {"readView": 'svprobe.Visit("local_read",raw,mode)'},
-        "morpheme/workspace": {"FeedChunk": 'svprobe.Visit("local_chunk",chunk,nil)'},
+        "morpheme_field": {"observeIslandCore": ledger},
+        "morpheme/identifier_field": {"FeedProjected": 'svprobe.Visit("local_chunk",chunk,nil); if f!=nil && f.field.HasSpans() {svprobe.Add("local.projected",len(chunk))}'},
+        "mr/regions": {"MaterializeCurrent": 'svprobe.Add("region.materialize",0)'},
+        "mr/zero_signal": {"beginZeroSignal": 'svprobe.Add("region.certify",n)'},
         "island_lamps_v042": {
-            "IgniteL1PureASCIIFast": 'svprobe.Visit("activation_ascii",buf,nil)',
-            "IgniteL1MicroDFA": 'svprobe.Visit("activation_dfa",raw,mode)',
+            "igniteL1ASCII": 'svprobe.Visit("activation_ascii",buf,nil)',
+            "igniteL1Symbols": 'svprobe.Visit("activation_dfa",raw,mode)',
         },
         "mr/stream_exec": {
             "finishRawAndDecodeStage": 'svprobe.RawStart(lv.n,startI)',

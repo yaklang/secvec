@@ -96,19 +96,24 @@ func Size(lanes [][]byte) int {
 	return size
 }
 
-func Add(name string, n int) {
+func Add(name string, n int) { CountWork(name, 1, n) }
+
+// CountWork adds a completed group of operations. The count and the byte
+// extent are independent. For example a form escape is one operation,
+// while word spans can cover many bytes.
+func CountWork(name string, calls, n int) {
 	if !active {
 		return
 	}
-	if n < 0 {
-		panic("probe: negative byte count")
+	if calls < 0 || n < 0 {
+		panic("probe: negative operation or byte count")
 	}
 	c := report.Counts[name]
 	if c == nil {
 		c = &Count{}
 		report.Counts[name] = c
 	}
-	c.Calls++
+	c.Calls += int64(calls)
 	c.Bytes += int64(n)
 }
 
