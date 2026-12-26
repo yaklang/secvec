@@ -9,116 +9,6 @@ import (
 	"strings"
 )
 
-// MIME parameter names are insensitive to ASCII case. Boundary values are
-// not. Parse each parameter once and keep quoted semicolons inside the value.
-type mimeParams struct {
-	boundary, altBoundary, name, filename, altFilename, extended, charset []byte
-	cont                                                                  [4][]byte
-	hasCont, malformed                                                    bool
-}
-
-func parseMIMEParams(line []byte) mimeParams {
-	var p mimeParams
-	_, rest, _ := bytes.Cut(line, []byte(";"))
-	for len(rest) > 0 {
-		rest = bytes.TrimLeft(rest, " \t")
-		end := bytes.IndexAny(rest, "=;")
-		if end <= 0 || rest[end] != '=' {
-			p.malformed = true
-			if end < 0 {
-				break
-			}
-			rest = rest[end+1:]
-			continue
-		}
-		key := bytes.TrimRight(rest[:end], " \t")
-		rest = bytes.TrimLeft(rest[end+1:], " \t")
-		var val []byte
-		quoted := false
-		if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
-			quoted = true
-			q := rest[0]
-			if len(rest) >= 4 && rest[1] == q && rest[2] != ';' {
-				j := 2
-				for j+1 < len(rest) && !(rest[j] == q && rest[j+1] == q) {
-					j++
-				}
-				if j+1 < len(rest) && j > 2 {
-					p.malformed = true
-					val = rest[1 : j+1]
-					var extra []byte
-					extra, rest, _ = bytes.Cut(rest[j+2:], []byte(";"))
-					if len(bytes.Trim(extra, " \t")) != 0 {
-						p.malformed = true
-					}
-					goto assignParam
-				}
-			}
-			rest = rest[1:]
-			i := 0
-			for i < len(rest) && rest[i] != q {
-				if rest[i] == '\\' && i+1 < len(rest) {
-					i++
-				}
-				i++
-			}
-			val = rest[:i]
-			if i == len(rest) {
-				p.malformed = true
-				rest = nil
-			} else {
-				var extra []byte
-				extra, rest, _ = bytes.Cut(rest[i+1:], []byte(";"))
-				if len(bytes.Trim(extra, " \t")) != 0 {
-					p.malformed = true
-				}
-			}
-		} else {
-			val, rest, _ = bytes.Cut(rest, []byte(";"))
-			val = bytes.TrimRight(val, " \t")
-		}
-	assignParam:
-		var dest *[]byte
-		switch {
-		case httpEqualFold(key, "boundary"):
-			// Split comma-chained media types (e.g., "boundary=B1, multipart/form-data; boundary=B2")
-			if cIdx := bytes.IndexByte(val, ','); !quoted && cIdx > 0 {
-				p.malformed = true
-				val = bytes.TrimRight(val[:cIdx], " \t\"'")
-			}
-			dest = &p.boundary
-		case httpEqualFold(key, "name"):
-			dest = &p.name
-		case httpEqualFold(key, "filename"):
-			dest = &p.filename
-		case httpEqualFold(key, "filename*"):
-			dest = &p.extended
-		case len(key) >= 10 && len(key) <= 11 && httpHasPrefixFold(key, "filename*"):
-			d := key[9] - '0'
-			if d < 4 && (len(key) == 10 || key[10] == '*') {
-				p.cont[d] = val
-				p.hasCont = true
-			}
-			continue
-		case httpEqualFold(key, "charset"):
-			dest = &p.charset
-		default:
-			continue
-		}
-		if *dest != nil {
-			p.malformed = true
-			if dest == &p.boundary && len(val) > 0 && !bytes.Equal(p.boundary, val) {
-				p.altBoundary = val
-			} else if dest == &p.filename && len(val) > 0 && !bytes.Equal(p.filename, val) {
-				p.altFilename = val
-			}
-			continue
-		}
-		*dest = val
-	}
-	return p
-}
-
 // splitMIMEPart accepts a whole boundary line only. A matching string in
 // the middle of a field or at the start of a longer token is part of it.
 func splitMIMEPart(b, delim []byte) (part, rest []byte, closed, found bool) {
@@ -171,9 +61,7 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 	}
 	// A form-data part needs a named field. Other MIME containers
 	// identify parts by their position, and may omit Content-Disposition.
-	media, _, _ := bytes.Cut(rawCT, []byte(";"))
-	media = trimASCIISpaceBytes(media)
-	requireName := !(httpEqualFold(media, "multipart/mixed") || httpEqualFold(media, "multipart/related") || httpEqualFold(media, "multipart/alternative"))
+	requireName := !params.unnamedParts
 	slotStart := len(pb.slots)
 	added, ok := dissectMultipartWithBoundary(body, params.boundary, pb, sketch, limit, false, requireName)
 	if len(params.altBoundary) > 0 && added < limit {
@@ -362,7 +250,7 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 	if screen && (disp.filename != nil || disp.extended != nil || cte != nil) {
 		pb.regions.timingHost = nil
 	}
-	if screen && added < limit && (isSuspiciousParamKeyBytes(disp.name) || bytes.IndexByte(disp.name, '%') >= 0) {
+	if screen && added < limit && disp.projectName {
 		pb.current.component = httpNameOnly
 		pb.partValue("multipart@name", disp.name, 256)
 		pb.current.component = httpValueOnly
