@@ -291,6 +291,10 @@ func inspectMaskedClassicalKey(raw []byte, keyName string, mask [4]uint64, n int
 // absent carries proofs for a complete, already scanned view. Keep the
 // general path for different windows and for key-specific policies.
 func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
+	return literalEvidence{}.classicalView(raw, keyName, mask, n, allowSSRF, absent)
+}
+
+func (facts literalEvidence) classicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
 	if len(keyName) >= 9 && hasPrototypePollutionPath(keyName) {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
@@ -298,15 +302,19 @@ func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, all
 		}, true
 	}
 	if isJavaKey, isDollarKey := isPolymorphicTypeKeyName(keyName); isJavaKey || isDollarKey {
-		return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true)
+		return facts.classicalPlanFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true)
 	}
 	if len(raw) != n {
 		return inspectDeserializationAndClassical(raw, keyName, allowSSRF)
 	}
-	return inspectClassicalField(raw, mask, allowSSRF, absent)
+	return facts.classicalField(raw, mask, allowSSRF, absent)
 }
 
 func inspectClassicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
+	return literalEvidence{}.classicalField(raw, mask, allowSSRF, absent)
+}
+
+func (facts literalEvidence) classicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
 	n := len(raw)
 	if n < 6 {
 		return classicalInspectMatch{}, false
@@ -315,7 +323,7 @@ func inspectClassicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent cl
 	if plan == 0 && !mayHaveRuntimeFactory(mask, n) {
 		return classicalInspectMatch{}, false
 	}
-	return inspectClassicalPlanMaskedFixed(raw, "", allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0)
+	return facts.classicalPlanFixed(raw, "", allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0)
 }
 
 // Order matches the six dynamic bits following the fixed prefix bits.
@@ -533,6 +541,10 @@ func inspectClassicalPlanMasked(raw []byte, keyName string, allowSSRF bool, plan
 }
 
 func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool) (classicalInspectMatch, bool) {
+	return literalEvidence{}.classicalPlanFixed(raw, keyName, allowSSRF, plan, fixedBits, mask, hasMask, directObject)
+}
+
+func (facts literalEvidence) classicalPlanFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool) (classicalInspectMatch, bool) {
 	if len(raw) == 0 {
 		return classicalInspectMatch{}, false
 	}
@@ -549,6 +561,7 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	sample := raw
 	if len(sample) > 32768 {
 		sample = sample[:32768]
+		facts = literalEvidence{} // shorter than the analyzed track
 	}
 
 	var accSer SerializedContentFlags
@@ -646,7 +659,7 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	var m classicalInspectMatch
 	if plan&checkMarkupAuth != 0 {
 		var ok bool
-		m, ok = matchFoundationalClassicalGapsMasked(sample, allowSSRF, mask, hasMask)
+		m, ok = facts.classicalMarkup(sample, allowSSRF, mask, hasMask)
 		if ok {
 			m.serialized |= accSer
 			m.serialState = mergeSerializationState(m.serialState, accState)
@@ -3806,6 +3819,10 @@ func matchFoundationalClassicalGaps(sample []byte, allowSSRF bool) (classicalIns
 }
 
 func matchFoundationalClassicalGapsMasked(sample []byte, allowSSRF bool, mask [4]uint64, hasMask bool) (classicalInspectMatch, bool) {
+	return literalEvidence{}.classicalMarkup(sample, allowSSRF, mask, hasMask)
+}
+
+func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask [4]uint64, hasMask bool) (classicalInspectMatch, bool) {
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
 	var observed classicalInspectMatch
@@ -3896,7 +3913,7 @@ func matchFoundationalClassicalGapsMasked(sample []byte, allowSSRF bool, mask [4
 	}
 
 	// 7. Spring4Shell Java BeanWrapper ClassLoader property binding (`class.module.classLoader...`)
-	if has('c') && has('l') && has('s') && has('.') && len(sample) <= 1024 && (literalEvidence{}).classBinding(sample) {
+	if has('c') && has('l') && has('s') && has('.') && len(sample) <= 1024 && facts.classBinding(sample) {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
 			chain: "spring4shell_classloader_binding", isThreat: true,

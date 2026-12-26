@@ -738,7 +738,7 @@ func (projection payloadProjection) projectScannedSegment(
 			v2[Dim2xSuppressCleanStruct] = .95
 		}
 		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
-			if cm, ok := inspectClassicalView(morphSrc, "", st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng)); !ok && cm.serialized == 0 {
+			if cm, ok := trackLiterals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, "", st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng)); !ok && cm.serialized == 0 {
 				ws.witness = segmentWitness{ready: true, decodedReady: true}
 			}
 		}

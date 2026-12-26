@@ -49,3 +49,33 @@ func TestLiteralFactsAcrossFieldViews(t *testing.T) {
 		}
 	}
 }
+
+func TestObjectFactsRespectTrimmedField(t *testing.T) {
+	p := getRulesEngine().prog
+	s, err := p.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Some declarations end in whitespace. Compare the old isolated
+	// projection with the merged word on both complete and trimmed views.
+	for i, lit := range deserLiteralSpecs {
+		for _, suffix := range []string{"", " detail", " \r\n"} {
+			b := []byte("  " + strings.ToUpper(lit.lit) + suffix)
+			if _, err = p.ScanStream(b, 0, ragel.StreamOptions{}, s); err != nil {
+				t.Fatal(err)
+			}
+			facts := trackLiterals(s, ragel.TrackRaw, len(b))
+			if !facts.known || trackLiterals(s, ragel.TrackRaw, len(b)-1).known {
+				t.Fatal("invalid track size accepted")
+			}
+			for _, v := range [][]byte{b, trimScalar(b)} {
+				m := computeBytePresenceMask(v)
+				got, want := facts.objectHits(v, &m), deserScalarLiterals.matchesMasked(v, &m)
+				if got != want {
+					t.Fatalf("literal %d, lengths %d/%d: got %x want %x", i, len(v), len(b), got, want)
+				}
+			}
+		}
+	}
+}

@@ -867,7 +867,7 @@ const (
 	deserBitGadget
 )
 
-var deserScalarLiterals = newMiniMaskAC([]miniMaskACPat{
+var deserLiteralSpecs = []miniMaskACPat{
 	{deserBitBinaryFormatter, "binaryformatter.deserialize("},
 	{deserBitProtoPollution, "[prototype]["},
 	{deserBitProtoPollution, "constructor:\n"},
@@ -898,7 +898,9 @@ var deserScalarLiterals = newMiniMaskAC([]miniMaskACPat{
 	{deserBitGadget, "torch.load("},
 	{deserBitGadget, "torch.jit.load("},
 	{deserBitGadget, `"trust_remote_code":true`},
-})
+}
+
+var deserScalarLiterals = newMiniMaskAC(deserLiteralSpecs)
 
 const deserLitFastM0 = (uint64(1) << '(') | (uint64(1) << '\n') | (uint64(1) << '=') |
 	(uint64(1) << '"') | (uint64(1) << '$') | (uint64(1) << '+')
@@ -1218,7 +1220,7 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 	c0 := b[0] | 32
 	var hits uint64
 	if deserLitPreGate(b, m) {
-		hits = deserScalarLiterals.matchesMasked(b, m)
+		hits = facts.objectHits(b, m)
 	}
 
 	// BinaryFormatter.Deserialize is unconditionally unsafe (CA2300 / SYSLIB0011).

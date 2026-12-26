@@ -19,6 +19,7 @@ const (
 	factFastCGI
 	factLocation
 	factImage
+	factObjectBase
 )
 
 var prototypeLiterals = []ragel.LiteralBit{
@@ -31,7 +32,7 @@ var prototypeLiterals = []ragel.LiteralBit{
 
 // All spellings in this set start and end in a non-space byte.
 // Trimming outer whitespace does not invalidate their presence.
-var fieldLiterals = append(prototypeLiterals[:len(prototypeLiterals):len(prototypeLiterals)], []ragel.LiteralBit{
+var coreLiterals = append(prototypeLiterals[:len(prototypeLiterals):len(prototypeLiterals)], []ragel.LiteralBit{
 	{Bit: factClassLoader, Text: "classloader"},
 	{Bit: factClassBinding, Text: "class.module.classloader."},
 	{Bit: factClassBinding, Text: "class.module.classloader["},
@@ -56,11 +57,20 @@ var fieldLiterals = append(prototypeLiterals[:len(prototypeLiterals):len(prototy
 	{Bit: factImage, Text: "jpg"},
 }...)
 
+var fieldLiterals = func() []ragel.LiteralBit {
+	v := coreLiterals
+	for _, p := range deserLiteralSpecs {
+		v = append(v, ragel.LiteralBit{Bit: factObjectBase + p.bit, Text: p.lit})
+	}
+	return v
+}()
+
 // A zero value means this is a separate span or transform. It cannot
 // inherit a negative result from a different view or a partial scan.
 type literalEvidence struct {
 	bits  uint64
 	known bool
+	size  int
 }
 
 func trackLiterals(sc *ragel.Scratch, tr ragel.TrackKind, n int) literalEvidence {
@@ -68,17 +78,32 @@ func trackLiterals(sc *ragel.Scratch, tr ragel.TrackKind, n int) literalEvidence
 		return literalEvidence{}
 	}
 	bits, ok := sc.LiteralFacts(tr)
-	return literalEvidence{bits, ok}
+	return literalEvidence{bits: bits, known: ok, size: n}
 }
 
 // For a value that was never streamed, defer the whole projection until
 // the first rule actually needs it. Subsequent queries read the same word.
-func (f *literalEvidence) contains(b []byte, bits uint64) bool {
+func (f *literalEvidence) resolve(b []byte) uint64 {
 	if !f.known {
 		f.bits, _ = fragmentLiterals.Matches(b)
-		f.known = true
+		f.known, f.size = true, len(b)
 	}
-	return f.bits&bits == bits
+	return f.bits
+}
+
+func (f *literalEvidence) contains(b []byte, bits uint64) bool {
+	return f.resolve(b)&bits == bits
+}
+
+func (f *literalEvidence) objectHits(b []byte, m *[4]uint64) uint64 {
+	hits := f.resolve(b) >> factObjectBase & (1<<(deserBitGadget+1) - 1)
+	// Two declarations have trailing whitespace. If a match might have
+	// been lost to outer trimming, verify the smaller span independently.
+	const sensitive = 1<<deserBitProtoPollution | 1<<deserBitGadget
+	if hits&sensitive != 0 && len(b) != f.size {
+		return deserScalarLiterals.matchesMasked(b, m)
+	}
+	return hits
 }
 
 func compileFieldLiterals(spec []ragel.LiteralBit) *ragel.LiteralMask {

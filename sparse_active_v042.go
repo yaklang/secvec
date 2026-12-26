@@ -3456,14 +3456,14 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			}
 			rawAbs := w.engine.fieldAbsent(sc, ragel.TrackRaw, rawShape) | ^reqClassical
 			if (rawAbs & allClassicalChecks) != allClassicalChecks {
-				if cm, hit := inspectClassicalField(raw, st.RawByteMask, true, rawAbs); hit || cm != (classicalInspectMatch{}) {
+				if cm, hit := trackLiterals(sc, ragel.TrackRaw, len(raw)).classicalField(raw, st.RawByteMask, true, rawAbs); hit || cm != (classicalInspectMatch{}) {
 					return 0, 0, false
 				}
 			}
 			if hasNorm {
 				decAbs := w.engine.fieldAbsent(sc, ragel.TrackDecoded, decShape) | ^reqClassical
 				if (decAbs & allClassicalChecks) != allClassicalChecks {
-					if cm, hit := inspectClassicalField(norm, st.NormByteMask, true, decAbs); hit || cm != (classicalInspectMatch{}) {
+					if cm, hit := trackLiterals(sc, ragel.TrackDecoded, len(norm)).classicalField(norm, st.NormByteMask, true, decAbs); hit || cm != (classicalInspectMatch{}) {
 						return 0, 0, false
 					}
 				}
