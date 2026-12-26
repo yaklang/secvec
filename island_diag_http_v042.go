@@ -374,14 +374,14 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	networkFile, relative, markup, tagged, relay, pattern, hypothesis bool,
 	hitsOut *[]IslandLampHit,
 	words *morpheme.IdentifierField,
-) LampMask {
+) (LampMask, bool) {
 	if w.forceAllLamps {
-		return AllLampsMask
+		return AllLampsMask, false
 	}
 	c := &w.context
 	if (m.markdown && !gate.sequence && !gate.deep) ||
 		(m.plainText && gate.fenced && !message && !binding && !service && !linePair && !counted && !layout) {
-		return 0
+		return 0, false
 	}
 	const ctrlNoWS = (uint64(1)<<32 - 1) &^ (1<<'\n' | 1<<'\r' | 1<<'\t' | 1)
 	m0 := st.RawByteMask[0] | st.NormByteMask[0]
@@ -477,15 +477,15 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		allowedMask |= LampBit(LampBracketOverflow)
 	}
 	if allowedMask == 0 {
-		return 0
+		return 0, false
 	}
 
 	mode := fieldMode(f.loc, m.container)
 	if allowedMask == LampBit(LampBracketOverflow) && hitsOut == nil {
 		if len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) || w.fieldCannotOverflowFast(raw, mode, st, wireBase, words) {
-			return 0
+			return 0, false
 		}
-		return LampBit(LampBracketOverflow)
+		return LampBit(LampBracketOverflow), false
 	}
 	lit := w.igniteIslandView(raw, mode, hitsOut, words, wireBase, f, m, st, hypothesis)
 
@@ -557,8 +557,13 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	if activeAttrPossible {
 		lit |= LampBit(LampHTMLMarkup)
 	}
-	// Exact stack/budget overflow check (replaces coarse gate.deep NormSymbols>=16 dry-fires).
-	if gate.deep && !lit.Has(LampBracketOverflow) {
+	// A selected predicate already schedules the stack reducer, and adding
+	// the depth hint cannot change its grammar set. Markdown filtering and
+	// diagnostics still need the exact activation mask. An early JSON exit
+	// must discharge the deferred limit check before bypassing reduction.
+	deferLimit := gate.deep && !lit.Has(LampBracketOverflow) && !m.markdown &&
+		w.islandDiag == nil && hitsOut == nil && (lit & allowedMask).HasAny(PredicateLampsMask)
+	if gate.deep && !deferLimit && !lit.Has(LampBracketOverflow) {
 		if len(raw) >= 16 && !fieldCannotOverflowStats(raw, f, m, st, wireBase) && !w.fieldCannotOverflowFast(raw, mode, st, wireBase, words) {
 			lit |= LampBit(LampBracketOverflow)
 		}
@@ -581,7 +586,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		}
 		*hitsOut = kept
 	}
-	return lit
+	return lit, deferLimit
 }
 
 func decisionToYieldLamp(d islandDecision, lit LampMask) LampMask {

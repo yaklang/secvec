@@ -270,12 +270,40 @@ def setup_passes(sources):
             "scalarTrackWithViews": 'svprobe.Visit("scalar_proof",raw,form)',
             "checkPercentDecodedViewCore": 'svprobe.Visit("decoded_proof",dec,form)',
         },
-        "morpheme_detection": {"readView": 'svprobe.Visit("local_read",raw,mode)'},
+        "morpheme_detection": {"readView": """svprobe.Visit("local_read",raw,mode)
+if o.lexemeWork!=nil {
+ before:=*o.lexemeWork
+ defer func(){
+  l:=o.lexemeWork
+  svprobe.CountWork("local.consumed",l.UsedWords+l.UsedSpaces+l.UsedDecimals-before.UsedWords-before.UsedSpaces-before.UsedDecimals,l.UsedBytes-before.UsedBytes)
+  svprobe.CountWork("local.form",l.UsedFormUnits+l.BorrowedFormUnits-before.UsedFormUnits-before.BorrowedFormUnits,0)
+  svprobe.Add("local.available",before.ProjectedBytes)
+  svprobe.CountWork("local.unretained",before.Overflow,0)
+ }()
+}"""},
         "morpheme_field": {"observeIslandCore": ledger},
         "morpheme/identifier_field": {"FeedProjected": 'svprobe.Visit("local_chunk",chunk,nil); if f!=nil && f.field.HasSpans() {svprobe.Add("local.projected",len(chunk))}'},
+        # Requested physical length is distinct from bytes the bounded
+        # parser actually accepted. The derived lane can share raw input.
+        "morpheme/workspace": {"feedChunk": """svprobe.Visit("local_input",chunk,w.cfg.Mode)
+phase:="local.direct"
+switch {
+case w.overflowOnly: phase="local.limits"
+case tokens!=nil: phase="local.shared"
+}
+startPos,startDerived:=w.rawPos,w.Ledger.DerivedBytesDecoded
+defer func(){
+ n:=int(w.rawPos-startPos)
+ svprobe.Add(phase,n)
+ if uint64(w.Ledger.DerivedBytesDecoded)>uint64(startDerived) {
+   svprobe.Add(phase+".derived",int(w.Ledger.DerivedBytesDecoded-startDerived))
+ }
+ if n<len(chunk) {svprobe.Add(phase+".unread",len(chunk)-n)}
+}()"""},
         "mr/regions": {"MaterializeCurrent": 'svprobe.Add("region.materialize",0)'},
         "mr/zero_signal": {"beginZeroSignal": 'svprobe.Add("region.certify",n)'},
         "island_lamps_v042": {
+            "checkJSONDuplicateKeysAndDepthL2": 'svprobe.Visit("json_keys",view,jsonLayoutEsc)',
             "igniteL1ASCII": 'svprobe.Visit("activation_ascii",buf,nil)',
             "igniteL1Symbols": 'svprobe.Visit("activation_dfa",raw,mode)',
         },

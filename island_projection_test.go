@@ -239,3 +239,17 @@ func TestIslandFormTransportSplits(t *testing.T) {
 		}
 	}
 }
+
+func TestPredicateReductionAlreadyIncludesDepth(t *testing.T) {
+	for id := LampID(0); id < NumIslandLamps; id++ {
+		m := LampBit(id)
+		if !PredicateLampsMask.Has(id) {
+			continue
+		}
+		for _, lang := range []bool{false, true} {
+			if LampsToActiveGrammars(m, lang) != LampsToActiveGrammars(m|LampBit(LampBracketOverflow), lang) {
+				t.Fatalf("predicate %s needs a separate depth activation", id)
+			}
+		}
+	}
+}

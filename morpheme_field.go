@@ -538,7 +538,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	if x == nil {
 		words = &projection
 	}
-	litMask := w.igniteFieldLampsL1(
+	litMask, deferredLimit := w.igniteFieldLampsL1(
 		raw, f, m, st, v, &gate, wireBase, needExplain,
 		counted, layout, service, memberWrite, linePair, transfer, members, message,
 		escaped, compact, mapping, binding, interpolation, application,
@@ -587,7 +587,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				(mode == morpheme.ModeJSON && st.Backslashes == 0 ||
 					(mode == morpheme.ModeQuery || mode == morpheme.ModeForm) && !maskHas(&st.RawByteMask, '%') && !maskHas(&st.RawByteMask, '+') ||
 					mode == morpheme.ModeHTTPField)
-			if o.ws.DeclaredFieldOverflowsSinglePrechecked(raw, mode, single) {
+			if o.ws.DeclaredFieldOverflowsProjected(raw, mode, single, words) {
 				c.islandOverflow = true
 			}
 			return observedWS
@@ -621,7 +621,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			}
 			if len(jsonView) > 0 {
 				noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(jsonView, jsonLayoutEsc)
-				if noDup && (!litMask.Has(LampBracketOverflow) || shallowOK ||
+				if noDup && (shallowOK || !deferredLimit && !litMask.Has(LampBracketOverflow) ||
 					len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) ||
 					w.fieldCannotOverflowFast(raw, fieldMode(f.loc, m.container), st, wireBase, words)) {
 					if diagEntry != nil {
