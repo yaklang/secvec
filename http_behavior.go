@@ -646,58 +646,6 @@ var nonCleanCookieTildeB64Mask0, nonCleanCookieTildeB64Mask1 = func() (uint64, u
 	return m0, m1
 }()
 
-func isStrictCleanOpaqueTildeB64Cookie(raw []byte, m *[4]uint64) bool {
-	n := len(raw)
-	if n < 16 || (m[0]&nonCleanCookieTildeB64Mask0)|(m[1]&nonCleanCookieTildeB64Mask1)|m[2]|m[3] != 0 {
-		return false
-	}
-	c0 := raw[0]
-	if c0 == '/' || c0 == '-' || c0 == 'P' || (c0|32) == 'g' || (c0|32) == 'y' || (c0|32) == 'r' {
-		return false
-	}
-	if n >= 263 && raw[257] == 'u' {
-		return false
-	}
-	if m[0]&(1<<'=') != 0 {
-		for i := 0; i < n; i++ {
-			if raw[i] == '=' {
-				// Only allow '=' as 1..2 trailing Base64 pad bytes before EOF or '~'.
-				if i+1 < n && raw[i+1] != '~' && !(raw[i+1] == '=' && (i+2 == n || raw[i+2] == '~')) {
-					return false
-				}
-			}
-		}
-	}
-	return true
-}
-
-func isStrictCleanAkamaiSensorCookie(raw []byte, m *[4]uint64) bool {
-	n := len(raw)
-	if n < 36 || n > 2048 || (m[0]&nonCleanCookieTildeB64Mask0)|((m[1]&^(uint64(1)<<('|'-64)))&nonCleanCookieTildeB64Mask1)|m[2]|m[3] != 0 {
-		return false
-	}
-	tilde := findByte(raw, '~')
-	if tilde < 16 || tilde > 64 {
-		return false
-	}
-	for i := 0; i < tilde; i++ {
-		c := raw[i]
-		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	if m[0]&(1<<'=') != 0 {
-		for i := tilde + 1; i < n; i++ {
-			if raw[i] == '=' {
-				if i+1 < n && raw[i+1] != '~' && raw[i+1] != '|' && !(raw[i+1] == '=' && (i+2 == n || raw[i+2] == '~' || raw[i+2] == '|')) {
-					return false
-				}
-			}
-		}
-	}
-	return true
-}
-
 var nonCleanCookieKVMask0, nonCleanCookieKVMask1 = func() (uint64, uint64) {
 	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
 	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-|,&="
@@ -1674,7 +1622,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				if (isPureCleanCookiePipeMask(rawMask) || isStrictCleanGclCookie(rawSlice, rawMask)) && !mayBeEncodedScalarMask(rawSlice, rawMask) {
 					return
 				}
-				if isStrictCleanOpaqueTildeB64Cookie(rawSlice, rawMask) || isStrictCleanAkamaiSensorCookie(rawSlice, rawMask) {
+				if meta.cookieToken(rawSlice, rawMask, false, true) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
 						if p := meta.encodedRaw(rawSlice); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
@@ -1692,7 +1640,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			} else if st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
 				st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 &&
 				st.NormLen == len(rawSlice) && !(maskHas(rawMask, '+') && operandStarts(rawSlice, "+A")) {
-				if isStrictCleanOpaqueTildeB64Cookie(rawSlice, rawMask) || isStrictCleanAkamaiSensorCookie(rawSlice, rawMask) {
+				if meta.cookieToken(rawSlice, rawMask, false, true) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
 						if p := meta.encodedRaw(rawSlice); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
@@ -1708,8 +1656,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			} else if len(normSlice) >= 5 && !mayBeEncodedScalarMask(rawSlice, rawMask) &&
 				isCleanCookiePostC99URL(sc, rawSlice, meta, st) {
 				if isPureCleanCookiePipeMask(&st.NormByteMask) ||
-					isStrictCleanOpaqueTildeB64Cookie(normSlice, &st.NormByteMask) ||
-					isStrictCleanAkamaiSensorCookie(normSlice, &st.NormByteMask) ||
+					meta.cookieToken(normSlice, &st.NormByteMask, true, true) ||
 					isStrictCleanCookieKVList(normSlice, &st.NormByteMask, f.name) ||
 					(meta.component == httpValueOnly && (isStrictCleanFlatJSONCookieAnyElem(normSlice, true, true) ||
 						isStrictCleanTelemetryCookie(meta, sc, rawSlice, normSlice, true, f.name, rawMask, &st.NormByteMask))) {

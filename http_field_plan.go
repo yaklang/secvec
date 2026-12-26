@@ -33,7 +33,13 @@ const (
 	formQuotedHex
 	formHexParts
 	formKeyHex
+	formPadded
+	formSensor
 )
+
+// Zero, one or two terminal padding bytes per token. Separators are
+// grammatical boundaries, including the empty token at either end.
+const paddedPart = `[a-zA-Z0-9+/_-]*={0,2}`
 
 var cookieForms = compileWireForms(
 	`G[AS][12]\.[0-9]+(?:\.[0-9]+)*`,
@@ -41,6 +47,8 @@ var cookieForms = compileWireForms(
 	`"[a-zA-Z0-9_-]{1,24}=[[:xdigit:]-]+"`,
 	`[[:xdigit:]-]{1,40}(?:\|[[:xdigit:]-]{1,40})+`,
 	`[a-zA-Z0-9+/_-]{16,}(?i:\?key=|%3fkey%3d)[[:xdigit:]]{16,64}`,
+	paddedPart+`(?:~`+paddedPart+`)*`,
+	`[[:xdigit:]]{16,64}~`+paddedPart+`(?:[~|]`+paddedPart+`)*`,
 )
 
 // wireForm is local to one field in one message. A header and a cookie
@@ -110,4 +118,36 @@ func (m *httpFieldMeta) acceptsCookieForm(raw []byte, rm *[4]uint64, haveMask *b
 func (m *httpFieldMeta) acceptsKeyHex(raw []byte, rm *[4]uint64) bool {
 	return len(raw) >= 36 && len(raw) <= 384 &&
 		(maskHas(rm, '?') || maskHas(rm, '%')) && m.cookieWireForm(raw, rm, nil)&formKeyHex != 0
+}
+
+// cookieToken interprets only shape bits. Opaque values still need the
+// field's independent transfer, prototype and execution evidence checks.
+// Raw and decoded output bits belong to separate views of the same field.
+func (m *httpFieldMeta) cookieToken(b []byte, mask *[4]uint64, decoded, allowSensor bool) bool {
+	n := len(b)
+	if n < 16 || mask[0]&nonCleanCookieTildeB64Mask0|mask[1]&(nonCleanCookieTildeB64Mask1&^(1<<('|'&63)))|mask[2]|mask[3] != 0 {
+		return false
+	}
+	c := b[0]
+	var need uint8
+	if !maskHas(mask, '|') && c != '/' && c != '-' && c != 'P' && c|32 != 'g' && c|32 != 'y' && c|32 != 'r' &&
+		(n < 263 || b[257] != 'u') {
+		if !maskHas(mask, '=') {
+			return true
+		}
+		need = formPadded
+	}
+	if allowSensor && n >= 36 && n <= 2048 && maskHas(mask, '~') {
+		need |= formSensor
+	}
+	if need == 0 {
+		return false
+	}
+	if !decoded {
+		return m.cookieWireForm(b, mask, nil)&need != 0
+	}
+	if m.normCookieForm == 0 {
+		m.normCookieForm = formChecked | uint8(cookieForms.Classify(b))
+	}
+	return m.normCookieForm&need != 0
 }

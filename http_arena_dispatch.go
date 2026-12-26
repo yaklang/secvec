@@ -209,7 +209,7 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 		}
 		if !hasNorm {
 			if isPureCleanCookiePipeMask(rm) || isStrictCleanGclCookie(raw, rm) ||
-				isStrictCleanCookieKVList(raw, rm, f.name) || isStrictCleanOpaqueTildeB64Cookie(raw, rm) {
+				isStrictCleanCookieKVList(raw, rm, f.name) || meta.cookieToken(raw, rm, false, false) {
 				return true
 			}
 			return false

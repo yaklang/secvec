@@ -103,3 +103,34 @@ func TestHTTPWordFieldCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieTokenTracks(t *testing.T) {
+	id := strings.Repeat("a", 16)
+	for _, tc := range []struct {
+		value          string
+		opaque, sensor bool
+	}{
+		{id, true, true},
+		{id + "=~part==", true, true},
+		{id + "=a", false, false},
+		{id + "===~", false, false},
+		{id + "~part==|" + id, false, true},
+		{id + "~part===|" + id, false, false},
+		{strings.Repeat("a", 15) + "~part==|" + id, false, false},
+		{strings.Repeat("A", 65) + "~part==|" + id, false, false},
+		{"P" + id, false, false},
+		{id + ".", false, false},
+	} {
+		raw := []byte(tc.value)
+		rm := computeBytePresenceMask(raw)
+		var m httpFieldMeta
+		if m.cookieToken(raw, &rm, false, false) != tc.opaque || m.cookieToken(raw, &rm, false, true) != tc.sensor {
+			t.Fatalf("wrong token flags for %q", tc.value)
+		}
+		view := []byte(id + "=x")
+		vm := computeBytePresenceMask(view)
+		if m.cookieToken(view, &vm, true, true) || m.cookieToken(raw, &rm, false, true) != tc.sensor {
+			t.Fatalf("decoded form changed wire evidence for %q", tc.value)
+		}
+	}
+}
