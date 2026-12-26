@@ -14,6 +14,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/yaklang/secvec"
 	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/secvec/triage"
 )
 
 // TriageStep identifies the deterministic remediation bucket from the 4-step SOP.
@@ -1225,21 +1227,21 @@ func runBatchJSONL(path string, jsonOut bool, out io.Writer) error {
 		ByStep:    make(map[TriageStep]int),
 	}
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
 			continue
 		}
-		var item CaseInput
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
+		row, ok, err := triage.DecodeJSONLCase(sc.Bytes(), lineNo)
+		if err != nil {
 			return fmt.Errorf("line %d: %w", lineNo, err)
 		}
-		if item.ID == "" {
-			item.ID = fmt.Sprintf("line-%d", lineNo)
+		if !ok {
+			continue
 		}
+		item := CaseInput{ID: row.ID, Mode: row.Mode, Expected: row.Expected, Input: row.Input, Contrast: row.Contrast}
 		rep := RunTriage(item)
 		sum.Total++
 		sum.ByOutcome[rep.Recommendation.OutcomeType]++
@@ -1271,7 +1273,7 @@ func main() {
 	var (
 		inputFlag    = flag.String("input", "", "Direct payload or request text to diagnose")
 		fileFlag     = flag.String("file", "", "Path to raw payload or raw HTTP request file")
-		jsonlFlag    = flag.String("jsonl", "", "Path to JSONL batch file of {id, mode, expected, input, contrast}")
+		jsonlFlag    = flag.String("jsonl", "", "Path to triage JSONL or secvec-corpus records.jsonl (raw_b64 supported)")
 		modeFlag     = flag.String("mode", "payload", "Input framing mode: payload | query | form | json | http")
 		expectedFlag = flag.String("expected", "", "Expected ground-truth label: attack | benign")
 		contrastFlag = flag.String("contrast", "", "Minimal-edit contrast for the selected field (field value, not a request)")
