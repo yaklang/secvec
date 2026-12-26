@@ -252,3 +252,57 @@ func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 		}
 	}
 }
+
+// Field-name spelling, the line marker and the role share the header
+// grammar. A second name switch in the dissection path would bypass the
+// same identity used for trusted names and malformed fields.
+func TestHTTPHeaderRoleDispatch(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "http_flow.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{"requestHeaderPlan": 0, "responseHeaderPlan": 0}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "dissectHTTP" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch x := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				id, ok := x.X.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				if _, known := seen[id.Name]; known && x.Sel.Name == "Split" {
+					seen[id.Name]++
+				}
+				switch id.Name {
+				case "httpHeaderLines", "requestHeaderTokens", "responseHeaderTokens":
+					t.Errorf("%s: use the header frame that owns the wire offset", fset.Position(call.Pos()))
+				case "requestHeaderPlan", "responseHeaderPlan":
+					if x.Sel.Name == "Prefix" {
+						t.Errorf("%s: reuse the compiled key identity", fset.Position(call.Pos()))
+					}
+				}
+			case *ast.Ident:
+				if x.Name == "string" && len(call.Args) == 1 {
+					if key, ok := call.Args[0].(*ast.Ident); ok && key.Name == "kLow" {
+						t.Errorf("%s: use the compiled role for header dispatch", fset.Position(call.Pos()))
+					}
+				}
+			}
+			return true
+		})
+	}
+	for name, n := range seen {
+		if n != 1 {
+			t.Errorf("%s has %d framing sites, want one", name, n)
+		}
+	}
+}

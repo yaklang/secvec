@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 func TestRequestHeaderPlan(t *testing.T) {
@@ -117,5 +119,223 @@ func TestHTTPResponseStatusField(t *testing.T) {
 				t.Fatalf("status mismatch length %d", len(raw))
 			}
 		}
+	}
+}
+
+// Independent spelling oracles retained for migration checks.
+// A zero entry ends a token. Folding here avoids separate ':' lookup,
+// name validation and case conversion for a normal short header.
+var lowerHTTPToken = func() (table [256]byte) {
+	for i := range table {
+		c := byte(i)
+		if httpFieldName([]byte{c}) {
+			table[i] = toLowerASCII(c)
+		}
+	}
+	return
+}()
+
+func headerNameBytes(line []byte, dst *[48]byte) (int, []byte, []byte, bool) {
+	f := requestHeaderTokens.Header(line, dst[:], false)
+	return f.Delimiter, f.Raw, f.Lower, f.Valid
+}
+
+var requestHeaderTokens = ragel.CompileFoldedTokenPlan(':', lowerHTTPToken, "H:")
+var requestHeaderKeys = func() [][]byte {
+	out := [][]byte{nil}
+	for i := uint16(1); requestHeaderPlan.Name(i) != ""; i++ {
+		out = append(out, []byte(requestHeaderPlan.Name(i)))
+	}
+	return out
+}()
+
+type responseHeaderKey struct {
+	low  []byte
+	hash uint64
+}
+
+var responseHeaderKeys = func() []responseHeaderKey {
+	names := []string{
+		"content-type", "content-encoding", "transfer-encoding", "www-authenticate", "set-cookie",
+		"location", "content-disposition", "content-length", "content-language", "date",
+		"server", "cache-control", "pragma", "expires", "last-modified", "etag", "age",
+		"accept-ranges", "vary", "connection", "content-security-policy",
+		"strict-transport-security", "x-frame-options", "x-content-type-options",
+		"access-control-allow-origin", "x-request-id", "referrer-policy", "via",
+	}
+	keys := make([]responseHeaderKey, len(names)+1)
+	for i, name := range names {
+		var buf [48]byte
+		n, hash := responseHeaderTokens.Prefix([]byte(name+":"), buf[:])
+		if n != len(name)+1 || string(buf[:n-1]) != name {
+			panic("secvec: invalid response header declaration")
+		}
+		keys[i+1] = responseHeaderKey{low: []byte(name), hash: hash}
+	}
+	return keys
+}()
+
+var responseHeaderTokens = ragel.CompileFoldedTokenPlan(':', lowerHTTPToken, "RH:")
+
+func classifyTrustHeader(kLow []byte) (trustHeaderKind, string) {
+	if len(kLow) < 6 {
+		return trustHeaderNone, ""
+	}
+	switch kLow[0] {
+	case 'x':
+		if kLow[1] != '-' {
+			return trustHeaderNone, ""
+		}
+	case 'f', 't':
+	case 'c':
+		if kLow[1] != 'f' && kLow[1] != 'l' {
+			return trustHeaderNone, ""
+		}
+	default:
+		return trustHeaderNone, ""
+	}
+	switch string(kLow) {
+	case "x-forwarded-for":
+		return trustHeaderIPChain, "x-forwarded-for"
+	case "x-forwarded":
+		return trustHeaderIPChain, "x-forwarded"
+	case "forwarded-for":
+		return trustHeaderIPChain, "forwarded-for"
+	case "x-real-ip":
+		return trustHeaderSingleIP, "x-real-ip"
+	case "true-client-ip":
+		return trustHeaderSingleIP, "true-client-ip"
+	case "cf-connecting-ip":
+		return trustHeaderSingleIP, "cf-connecting-ip"
+	case "cf-connecting-ipv6":
+		return trustHeaderSingleIP, "cf-connecting-ipv6"
+	case "fastly-client-ip":
+		return trustHeaderSingleIP, "fastly-client-ip"
+	case "x-client-ip":
+		return trustHeaderSingleIP, "x-client-ip"
+	case "x-cluster-client-ip":
+		return trustHeaderSingleIP, "x-cluster-client-ip"
+	case "x-appengine-user-ip":
+		return trustHeaderSingleIP, "x-appengine-user-ip"
+	case "x-azure-clientip":
+		return trustHeaderSingleIP, "x-azure-clientip"
+	case "x-azure-socketip":
+		return trustHeaderSingleIP, "x-azure-socketip"
+	case "x-envoy-external-address":
+		return trustHeaderSingleIP, "x-envoy-external-address"
+	case "x-custom-ip-authorization":
+		return trustHeaderBypassIP, "x-custom-ip-authorization"
+	case "x-originating-ip":
+		return trustHeaderBypassIP, "x-originating-ip"
+	case "x-remote-ip":
+		return trustHeaderBypassIP, "x-remote-ip"
+	case "x-remote-addr":
+		return trustHeaderBypassIP, "x-remote-addr"
+	case "client-ip":
+		return trustHeaderBypassIP, "client-ip"
+	case "forwarded":
+		return trustHeaderForwarded7239, "forwarded"
+	case "x-forwarded-host":
+		return trustHeaderForwardedHost, "x-forwarded-host"
+	case "x-host":
+		return trustHeaderForwardedHost, "x-host"
+	case "x-original-host":
+		return trustHeaderForwardedHost, "x-original-host"
+	case "x-http-host-override":
+		return trustHeaderForwardedHost, "x-http-host-override"
+	case "x-forwarded-server":
+		return trustHeaderForwardedHost, "x-forwarded-server"
+	case "x-original-url":
+		return trustHeaderRouteOverride, "x-original-url"
+	case "x-rewrite-url":
+		return trustHeaderRouteOverride, "x-rewrite-url"
+	case "x-override-url":
+		return trustHeaderRouteOverride, "x-override-url"
+	case "x-forwarded-uri":
+		return trustHeaderRouteOverride, "x-forwarded-uri"
+	case "x-forwarded-path":
+		return trustHeaderRouteOverride, "x-forwarded-path"
+	case "x-invoke-path":
+		return trustHeaderRouteOverride, "x-invoke-path"
+	case "x-http-method-override":
+		return trustHeaderMethodOverride, "x-http-method-override"
+	case "x-http-method":
+		return trustHeaderMethodOverride, "x-http-method"
+	case "x-method-override":
+		return trustHeaderMethodOverride, "x-method-override"
+	case "x-original-method":
+		return trustHeaderMethodOverride, "x-original-method"
+	case "x-forwarded-method":
+		return trustHeaderMethodOverride, "x-forwarded-method"
+	default:
+		return trustHeaderNone, ""
+	}
+}
+
+func isLegacyScannedTrustHeader(name string) bool {
+	switch name {
+	case "x-forwarded-for", "x-real-ip", "x-client-ip", "x-custom-ip-authorization",
+		"true-client-ip", "x-original-url", "x-rewrite-url", "x-override-url":
+		return true
+	}
+	return false
+}
+
+func isNonTrivialHeaderBytes(kLow, val []byte) bool {
+	if len(kLow) >= 2 && kLow[0] == 'x' && kLow[1] == '-' {
+		return true
+	}
+	switch string(kLow) {
+	case "accept":
+		return headerParameterDelimiters.Contains(val) && !isAcceptNegotiation(val)
+	case "accept-encoding", "connection", "cache-control", "pragma",
+		"upgrade-insecure-requests", "dnt", "te", "priority",
+		"sec-fetch-site", "sec-fetch-dest", "sec-fetch-user",
+		"sec-ch-ua-mobile", "sec-ch-ua-platform":
+		return headerParameterDelimiters.Contains(val)
+	}
+	return true
+}
+
+func TestCompiledHeaderRoles(t *testing.T) {
+	var scratch [48]byte
+	var f ragel.HeaderLine
+	trusted := 0
+	for index, name := range requestHeaderKeys[1:] {
+		want, canonical := classifyTrustHeader(name)
+		legacy := isLegacyScannedTrustHeader(string(name))
+		if want != trustHeaderNone {
+			trusted++
+		}
+		for _, prefix := range []string{strings.ToUpper(string(name)), " " + string(name) + "\t", string(name) + "\r"} {
+			block := []byte(prefix + ": \tblue\r\nNext: green\x00\n")
+			line, _, low := requestHeaderPlan.Split(block, scratch[:], true, &f)
+			if int(f.ID) != index+1 || f.Valid != (len(prefix) == len(name)) || f.HasNUL ||
+				!bytes.Equal(low, name) || string(f.Value(line)) != "blue" || f.Role == 0 {
+				t.Fatalf("field %q %+v", prefix, f)
+			}
+			if trustHeaderKind(f.Class&headerTrustKindMask) != want || (f.Class&headerLegacyScan != 0) != legacy ||
+				want != trustHeaderNone && requestHeaderPlan.Name(f.ID) != canonical {
+				t.Fatalf("field classes %q %+v", prefix, f)
+			}
+			for _, value := range []string{"plain", "text/plain,application/xml", "v;w", "a|b", "a=1", ""} {
+				v := []byte(value)
+				if got := headerParameterValue(f.Role, v); got != isNonTrivialHeaderBytes(name, v) {
+					t.Fatalf("admission %q / %q got %v", prefix, value, got)
+				}
+			}
+		}
+	}
+	if trusted != 36 {
+		t.Fatalf("expected all original proxy and route declarations, got %d", trusted)
+	}
+	raw := []byte("Set-Cookie: theme=dark; Path=/\r\n\r\n")
+	requestHeaderPlan.Split(raw, scratch[:], false, &f)
+	if f.Role != hdrResponseOnly {
+		t.Fatal("request role", f)
+	}
+	responseHeaderPlan.Split(raw, scratch[:], false, &f)
+	if f.Role != hdrSetCookie || f.Class != 0 {
+		t.Fatal("response role", f)
 	}
 }
