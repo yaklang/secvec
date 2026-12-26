@@ -76,7 +76,14 @@ func filenamePath(raw []byte, multipart bool, m *[4]uint64) scalarProof {
 			return scalarProof{}
 		}
 		path = raw[start+slash:]
-	} else if len(raw) < 200 && !(multipart && len(raw) >= 6 && raw[0] == '/') {
+	} else if len(raw) >= 200 {
+		// A long wire leaf may contain non-ASCII bytes. Its ASCII
+		// punctuation is already known from the exact field mask.
+		ascii := [4]uint64{m[0], m[1]}
+		if !uploadPathAlphabet(&ascii) {
+			return scalarProof{}
+		}
+	} else if !(multipart && len(raw) >= 6 && raw[0] == '/') {
 		if !uploadPathAlphabet(m) {
 			return scalarProof{}
 		}
@@ -93,13 +100,8 @@ func filenamePath(raw []byte, multipart bool, m *[4]uint64) scalarProof {
 	dot := f.Last > f.Leaf+1
 	x := f.Terminal
 	if !scheme && len(raw) >= 200 {
-		// Existing high bytes belong to the wire view. Only ASCII
-		// punctuation excludes the extended long-name production.
-		ascii := [4]uint64{f.Path.Mask[0], f.Path.Mask[1]}
-		if uploadPathAlphabet(m) || uploadPathAlphabet(&ascii) {
-			if f.LongestRepeat >= 64 || f.SingleDirectories >= 25 || multipart && n >= 200 || dot && x&extExec != 0 {
-				return scalarProof{ClassFileUpload, "oversized_upload_filename"}
-			}
+		if f.LongestRepeat >= 64 || f.SingleDirectories >= 25 || multipart && n >= 200 || dot && x&extExec != 0 {
+			return scalarProof{ClassFileUpload, "oversized_upload_filename"}
 		}
 	}
 	if !scheme && !uploadPathAlphabet(m) {
