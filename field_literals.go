@@ -212,3 +212,30 @@ func (f literalEvidence) escapedSeparator(b []byte, m *[4]uint64) bool {
 	}
 	return (maskHas(m, '2') && maskHas(m, '6') || maskHas(m, '3') && maskLetter(m, 'd')) && escapeOnly.ContainsAny(b)
 }
+
+// Group spellings at initialization. A query on an independent span
+// visits it once, including when several classes share suffixes.
+type termDictionary struct{ *ragel.LiteralMask }
+type matchedTerms uint64
+
+func compileTermGroups(groups [][]string) termDictionary {
+	if len(groups) > 64 {
+		panic("secvec: too many field term classes")
+	}
+	m, err := ragel.CompileLiteralGroups(groups)
+	if err != nil {
+		panic(err)
+	}
+	return termDictionary{m}
+}
+
+func compileTerms(terms ...string) *ragel.LiteralMask {
+	return compileTermGroups([][]string{terms}).LiteralMask
+}
+
+func (d termDictionary) read(b []byte) matchedTerms {
+	lo, _ := d.Matches(b)
+	return matchedTerms(lo)
+}
+
+func (m matchedTerms) has(bit int) bool { return m&(1<<bit) != 0 }

@@ -543,7 +543,7 @@ func TestScriptConsumerUsesOneProjection(t *testing.T) {
 // Position queries on subspans must not grow local byte walkers again.
 func TestLiteralQueryOwnership(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, path := range []string{"byte_spans.go", "http_deobfuscate.go", "http_screen.go", "http_orm_sql_verify.go", "deser_classical.go", "http_cookie_assignment.go"} {
+	for _, path := range []string{"byte_spans.go", "http_deobfuscate.go", "http_screen.go", "http_orm_sql_verify.go", "deser_classical.go", "http_cookie_assignment.go", "http_protocols.go"} {
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -554,7 +554,7 @@ func TestLiteralQueryOwnership(t *testing.T) {
 				continue
 			}
 			switch fn.Name.Name {
-			case "indexFoldASCII", "indexFoldBytes", "firstByteSpan", "foldedPairStart", "fastSeekFoldedVerified", "containsScalarFold":
+			case "containsAnyFold", "indexFoldASCII", "indexFoldBytes", "firstByteSpan", "foldedPairStart", "fastSeekFoldedVerified", "containsScalarFold":
 				t.Errorf("%s: retired literal walker %s", fset.Position(fn.Pos()), fn.Name.Name)
 			case "fastSeekLowerNeedle", "fastSeekTokenAnyFold", "containsMIMEFoldASCII", "hasBeanOrBracketPrototypePath", "hasPrototypePollutionPath", "hasNameToken":
 				ast.Inspect(fn.Body, func(n ast.Node) bool {

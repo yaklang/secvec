@@ -89,15 +89,19 @@ func isForbiddenORMKeyword(w string) bool {
 	return false
 }
 
+var ormSystemTerms = compileTerms(
+	"@@", "/**/", "isnull(1/0", "floor(rand", "exp(~(", "from mysql.", "sys.databases", "rdb$",
+	"{oj ", "{fn ", "to program ", "from program ", "exec xp", "exec sp_",
+)
+
 func hasForbiddenSQLErrSysToken(b []byte) bool {
-	return containsAnyFold(b,
-		"@@", "/**/", "isnull(1/0", "floor(rand", "exp(~(",
-		"from mysql.", "sys.databases", "rdb$", "{oj ", "{fn ",
-		"to program ", "from program ", "exec xp", "exec sp_")
+	return ormSystemTerms.ContainsAny(b)
 }
 
+var ormSensitiveNamesTerms = compileTerms("password", "passwd", "user_pass", "secret", "api_key", "private_key")
+
 func isSensitiveUnionIdent(b []byte) bool {
-	return containsAnyFold(b, "password", "passwd", "user_pass", "secret", "api_key", "private_key")
+	return ormSensitiveNamesTerms.ContainsAny(b)
 }
 
 func hasWrappedMapperOrPingSQLPrefix(b []byte) bool {
@@ -194,6 +198,11 @@ func isConstantHSQLDBPingSQL(view []byte) bool {
 		(len(tbl) == len("information_schema.system_tables") && hasPrefixFoldBytes(tbl, "information_schema.system_tables"))
 }
 
+var selectKeyRestrictionsTerms = compileTerms(
+	"union", "where ", "information_schema", "pg_catalog", "pg_shadow", "wp_users",
+	"sqlite_master", "sleep", "pg_sleep", "benchmark", "waitfor", "xp_", "<script",
+)
+
 func isSafeSelectKeyBody(b []byte) bool {
 	s := trimASCIISpaceBytes(b)
 	if len(s) == 0 {
@@ -204,7 +213,7 @@ func isSafeSelectKeyBody(b []byte) bool {
 	}
 	return bytes.IndexByte(s, ';') < 0 && !bytes.Contains(s, []byte("--")) && !bytes.Contains(s, []byte("/*")) &&
 		!isSensitiveUnionIdent(s) && !hasForbiddenSQLErrSysToken(s) &&
-		!containsAnyFold(s, "union", "where ", "information_schema", "pg_catalog", "pg_shadow", "wp_users", "sqlite_master", "sleep", "pg_sleep", "benchmark", "waitfor", "xp_", "<script")
+		!selectKeyRestrictionsTerms.ContainsAny(s)
 }
 
 func normalizeMyBatisMapperSQL(b []byte, dst []byte) ([]byte, bool, bool) {
@@ -411,6 +420,18 @@ func hasPrefixFoldBytes(b []byte, lowerPrefix string) bool {
 func isVerifiedORMQueryBytes(view []byte) bool {
 	return isVerifiedORMQueryBytesOpts(view, false)
 }
+
+var (
+	ormExpressionTerms = compileTerms("runtime", "processbuilder", "getclass", "forname", "exec", "__")
+	ormQuotedTerms     = compileTerms(
+		"<script", "javascript:", "/bin/sh", "/bin/bash", "/etc/passwd", "cmd.exe", "powershell",
+		"169.254.",
+	)
+	ormBracketTerms = compileTerms(
+		"xp_cmdshell", "information_schema", "sleep(", "pg_sleep(", "benchmark(", "waitfor",
+		"<script",
+	)
+)
 
 func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 	if hasForbiddenSQLErrSysToken(view) {
@@ -651,7 +672,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 					return false
 				}
 				inner := b[i+2 : i+2+end]
-				if containsAnyFold(inner, "runtime", "processbuilder", "getclass", "forname", "exec", "__") {
+				if ormExpressionTerms.ContainsAny(inner) {
 					return false
 				}
 				for _, c := range inner {
@@ -780,7 +801,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 				return false
 			}
 			lit := b[i+1 : j]
-			if containsAnyFold(lit, "<script", "javascript:", "/bin/sh", "/bin/bash", "/etc/passwd", "cmd.exe", "powershell", "169.254.") {
+			if ormQuotedTerms.ContainsAny(lit) {
 				return false
 			}
 			if !emit(sqlToken{kind: sqlTokStringLit, plain: plain && (member || len(lit) > 0 && isASCIIAlphaByte(lit[0]))}) {
@@ -824,7 +845,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 			if j >= n || j == i+1 {
 				return false
 			}
-			if ch == '[' && containsAnyFold(b[i+1:j], "xp_cmdshell", "information_schema", "sleep(", "pg_sleep(", "benchmark(", "waitfor", "<script") {
+			if ch == '[' && ormBracketTerms.ContainsAny(b[i+1:j]) {
 				return false
 			}
 			quotedIdents++
@@ -1083,12 +1104,17 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 	return hasORMWitness || filtered || appendLog.step == logAppendDone && sqlMockEscapes == 0 && quotedIdents == 0 && placeholders == 0
 }
 
+var (
+	ormReadClausesTerms = compileTerms(" where ", " union ", " having ", " into ", " join ")
+	ormOrderingTerms    = compileTerms(" order by ")
+)
+
 func isSchemaQualifiedReadOnlySelect(seg []byte) bool {
 	s := trimASCIISpaceBytes(seg)
 	if len(s) < 20 || !hasPrefixFoldBytes(s, "select ") || bytes.IndexByte(s, '\'') >= 0 ||
 		bytes.IndexByte(s, '"') >= 0 || bytes.IndexByte(s, '(') >= 0 || bytes.IndexByte(s, ';') >= 0 ||
-		containsAnyFold(s, " where ", " union ", " having ", " into ", " join ") ||
-		!containsAnyFold(s, " order by ") || bytes.IndexByte(s, '.') < 0 {
+		ormReadClausesTerms.ContainsAny(s) ||
+		!ormOrderingTerms.ContainsAny(s) || bytes.IndexByte(s, '.') < 0 {
 		return false
 	}
 	return isVerifiedORMQueryBytesOpts(s, true)

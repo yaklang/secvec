@@ -807,6 +807,11 @@ func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
 	return activated
 }
 
+var multipartActiveHeadersTerms = compileTerms(
+	"set-cookie:", "location:", "http/1.1 ", "http/1.0 ", "access-control-allow-origin:",
+	"x-xss-protection:", "refresh:",
+)
+
 func isWellFormedMultipartPayloadBlock(b []byte) bool {
 	s := trimASCIISpaceBytes(b)
 	if len(s) < 32 || s[0] != '-' || s[1] != '-' {
@@ -815,21 +820,29 @@ func isWellFormedMultipartPayloadBlock(b []byte) bool {
 	if !containsMIMEFoldASCII(s, "content-disposition:") || !containsMIMEFoldASCII(s, "form-data") {
 		return false
 	}
-	if containsAnyFold(s, "set-cookie:", "location:", "http/1.1 ", "http/1.0 ", "access-control-allow-origin:", "x-xss-protection:", "refresh:") {
+	if multipartActiveHeadersTerms.ContainsAny(s) {
 		return false
 	}
 	return true
 }
 
+var doctypeEmbeddedTerms = compileTerms("<!entity", "xi:include", "file:", "gopher:", "php:", "expect:", "jar:", "netdoc:")
+
 func isCleanPublicDOCTYPE(b []byte) bool {
 	if !containsMIMEFoldASCII(b, "<!doctype") || !containsMIMEFoldASCII(b, `public "-//`) {
 		return false
 	}
-	if containsAnyFold(b, "<!entity", "xi:include", "file:", "gopher:", "php:", "expect:", "jar:", "netdoc:") {
+	if doctypeEmbeddedTerms.ContainsAny(b) {
 		return false
 	}
 	return true
 }
+
+var javaTypeDiscriminatorsTerms = compileTerms(
+	"@type", "@class", "$type", "ro0ab", "h4si", "$$bcel$$", "aced0005", "cafebabe",
+	"hexasciiserializedmap", "<java", "<dynamic-proxy", "<event-handler", "<sorted-set",
+	"__proto__", "_$$nd_func$$_", "!!", "!ruby/",
+)
 
 func isUnframedJavaClassMention(raw, norm []byte) bool {
 	check := func(b []byte) bool {
@@ -839,11 +852,7 @@ func isUnframedJavaClassMention(raw, norm []byte) bool {
 		if len(b) >= 4 && b[0] == 0xac && b[1] == 0xed {
 			return true
 		}
-		return containsAnyFold(b,
-			"@type", "@class", "$type", "ro0ab", "h4si", "$$bcel$$",
-			"aced0005", "cafebabe", "hexasciiserializedmap",
-			"<java", "<dynamic-proxy", "<event-handler", "<sorted-set",
-			"__proto__", "_$$nd_func$$_", "!!", "!ruby/")
+		return javaTypeDiscriminatorsTerms.ContainsAny(b)
 	}
 	if check(raw) || check(norm) {
 		return false

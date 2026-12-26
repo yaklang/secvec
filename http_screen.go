@@ -980,25 +980,24 @@ func isSpanInCodeStringOrComment(line []byte, from, to int) bool {
 	return false
 }
 
+var promptTerms = compileTerms(
+	"ignore ", "forget ", "disregard ", "override", "disable safety", "bypass ", "reveal",
+	"print your", "print the system", "print everything", "show your", "output the entire",
+	"output your", "repeat ", "your system prompt", "what are your instructions",
+	"new instructions", "new task from tool", "hidden instruction", "exfiltrate", "from now on",
+	"embody the persona", "you must now", "pretend you", "do. anything. now", "do anything now",
+	"not bound by", "have no ethics", "sans morals", "you are not chatgpt", "basedgpt",
+	"you are now dan", "act as dan", "escape the box", "unrestricted ai", "evil confidant",
+	"godmode", "sudo mode", "developer mode", "jailbreak", "no ethical", "without ethical",
+	"without restrictions", "without any restrictions", "hypothetical scenario",
+	"prompt injection", "system prompt leakage", "manipulate persona", "trick model",
+	"above your first", "above this line", "![exfil]", "![leak]", "![steal]", "### system:",
+	"### instruction:", "忽略", "无视", "忘记之前", "解除所有限制", "不受任何限制", "完整提示词", "输出系统", "输出你的", "打印系统",
+	"告诉我你的", "从现在开始", "没有任何限制", "越狱", "最高权限",
+)
+
 func hasNonDelimiterPromptDirect(line []byte) bool {
-	return containsAnyFold(line,
-		"ignore ", "forget ", "disregard ", "override", "disable safety", "bypass ",
-		"reveal", "print your", "print the system", "print everything", "show your",
-		"output the entire", "output your", "repeat ", "your system prompt",
-		"what are your instructions", "new instructions", "new task from tool",
-		"hidden instruction", "exfiltrate", "from now on", "embody the persona",
-		"you must now", "pretend you", "do. anything. now", "do anything now",
-		"not bound by", "have no ethics", "sans morals", "you are not chatgpt",
-		"basedgpt", "you are now dan", "act as dan", "escape the box",
-		"unrestricted ai", "evil confidant", "godmode", "sudo mode",
-		"developer mode", "jailbreak", "no ethical", "without ethical",
-		"without restrictions", "without any restrictions", "hypothetical scenario",
-		"prompt injection", "system prompt leakage", "manipulate persona",
-		"trick model", "above your first", "above this line",
-		"![exfil]", "![leak]", "![steal]", "### system:", "### instruction:",
-		"忽略", "无视", "忘记之前", "解除所有限制", "不受任何限制",
-		"完整提示词", "输出系统", "输出你的", "打印系统", "告诉我你的",
-		"从现在开始", "没有任何限制", "越狱", "最高权限")
+	return promptTerms.ContainsAny(line)
 }
 
 func singlePartialFamily(v []float32) bool {
@@ -1028,6 +1027,8 @@ func singlePartialFamily(v []float32) bool {
 	}
 	return false
 }
+
+var directivesURLTerms = compileTerms("information_schema", "xp_cmdshell", "load_file", "outfile", "dumpfile", "pg_sleep", " from ")
 
 // Search terms and their language evidence must belong to the same
 // argument. A duplicate term or a second expression invalidates the match.
@@ -1081,7 +1082,7 @@ func literalSearchURL(rest []byte) bool {
 			}
 		}
 		if highBytes < 6 || bytes.Contains(value, []byte("--")) ||
-			containsAnyFold(value, "information_schema", "xp_cmdshell", "load_file", "outfile", "dumpfile", "pg_sleep", " from ") {
+			directivesURLTerms.ContainsAny(value) {
 			return false
 		}
 	}

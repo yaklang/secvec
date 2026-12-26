@@ -112,20 +112,18 @@ func (views *fieldProjections) verifiedInertXMLDocument(raw []byte, f httpParamR
 	return checkInertXMLDocumentAST(view)
 }
 
+var activeMarkupTerms = compileTerms(
+	"<!doctype", "<!entity", "<!element", "<!attlist", "<![cdata[", "xi:include", "xinclude",
+	":include", ":import", "schemalocation", "nonamespaceschemalocation", "xsl:", "xslt",
+	"xml-stylesheet", "system ", "system\t", "system\"", "system'", "public ", "public\"",
+	"public'", "file:", "expect:", "php:", "gopher:", "jar:", "netdoc:", "data:text/html",
+	"data:application", "javascript:", "vbscript:", "<script", "<svg", "<iframe", "<img", "<body",
+	"<embed", "<object", "<applet", "<meta", "<link", "<style", "<form", "<input", "<math",
+	"<details", "<video", "<audio", "<marquee", "<bean", "dynamic-proxy", "objectdataprovider",
+)
+
 func hasActiveXMLOrHTMLConstruct(b []byte) bool {
-	return containsAnyFold(b,
-		"<!doctype", "<!entity", "<!element", "<!attlist", "<![cdata[",
-		"xi:include", "xinclude", ":include", ":import",
-		"schemalocation", "nonamespaceschemalocation",
-		"xsl:", "xslt", "xml-stylesheet",
-		"system ", "system\t", "system\"", "system'",
-		"public ", "public\"", "public'",
-		"file:", "expect:", "php:", "gopher:", "jar:", "netdoc:",
-		"data:text/html", "data:application", "javascript:", "vbscript:",
-		"<script", "<svg", "<iframe", "<img", "<body", "<embed", "<object",
-		"<applet", "<meta", "<link", "<style", "<form", "<input", "<math",
-		"<details", "<video", "<audio", "<marquee",
-		"<bean", "dynamic-proxy", "objectdataprovider")
+	return activeMarkupTerms.ContainsAny(b)
 }
 
 func hasSlashAdjacentDotDot(b []byte) bool {
@@ -297,6 +295,11 @@ func checkInertXMLDocumentAST(view []byte) bool {
 	return elements > 0 && depth == 0 && rootClosed
 }
 
+var (
+	attributeRolesTerms   = compileTerms("srcdoc", "xlink:href", "schemalocation", "nonamespaceschemalocation")
+	attributeActionsTerms = compileTerms("javascript:", "vbscript:", "data:", "file:", "expect:", "php:", "gopher:", "jar:")
+)
+
 func validateXMLAttributes(attrs []byte) bool {
 	i, n := 0, len(attrs)
 	for i < n {
@@ -318,7 +321,7 @@ func validateXMLAttributes(attrs []byte) bool {
 			bytes.IndexByte(attrName, ':') < 0 {
 			return false
 		}
-		if containsAnyFold(attrName, "srcdoc", "xlink:href", "schemalocation", "nonamespaceschemalocation") {
+		if attributeRolesTerms.ContainsAny(attrName) {
 			return false
 		}
 		for i < n && (attrs[i] == ' ' || attrs[i] == '\t' || attrs[i] == '\r' || attrs[i] == '\n') {
@@ -347,7 +350,7 @@ func validateXMLAttributes(attrs []byte) bool {
 			return false
 		}
 		val := attrs[valStart:i]
-		if containsAnyFold(val, "javascript:", "vbscript:", "data:", "file:", "expect:", "php:", "gopher:", "jar:") {
+		if attributeActionsTerms.ContainsAny(val) {
 			return false
 		}
 		i++
@@ -501,6 +504,13 @@ func checkBalancedDelimsAndQuotes(b []byte) bool {
 	return quote == 0 && depth == 0
 }
 
+var expressionEffectsTerms = compileTerms(
+	"constructor", "prototype", "process", "require", "import", "eval", "function(",
+	"new function", "child_process", "exec", "spawn", "fetch", "xmlhttprequest", "document",
+	"window", "globalthis", "alert", "prompt", "confirm", "assign", "setprototypeof", "reflect",
+	"http:", "https:", "javascript:",
+)
+
 func checkInertParenthesizedJSExpr(view []byte) bool {
 	b := trimASCIISpaceBytes(view)
 	if len(b) < 24 || len(b) > 512 || b[0] != '(' || (b[len(b)-1] != '}' && b[len(b)-1] != ')') {
@@ -509,16 +519,16 @@ func checkInertParenthesizedJSExpr(view []byte) bool {
 	if !bytes.Contains(b, []byte("=>")) && !bytes.Contains(b, []byte("get __proto__(")) && !bytes.Contains(b, []byte("set __proto__(")) {
 		return false
 	}
-	if containsAnyFold(b,
-		"constructor", "prototype", "process", "require", "import", "eval",
-		"function(", "new function", "child_process", "exec", "spawn",
-		"fetch", "xmlhttprequest", "document", "window", "globalthis",
-		"alert", "prompt", "confirm", "assign", "setprototypeof", "reflect",
-		"http:", "https:", "javascript:") {
+	if expressionEffectsTerms.ContainsAny(b) {
 		return false
 	}
 	return checkBalancedDelimsAndQuotes(b)
 }
+
+var projectPathsTerms = compileTerms(
+	"/etc", "/proc", "/var", "/usr", "/root", "/home", "/tmp", "passwd", "shadow", "win.ini",
+	"boot.ini", "web.config", ".env", "id_rsa", "authorized_keys", "hosts",
+)
 
 func checkInertJSONProjectConfig(view []byte) bool {
 	b := trimASCIISpaceBytes(view)
@@ -530,10 +540,7 @@ func checkInertJSONProjectConfig(view []byte) bool {
 			bytes.Contains(b, []byte(`"compilerOptions"`)) || bytes.Contains(b, []byte(`"references"`))) {
 		return false
 	}
-	if containsAnyFold(b,
-		"/etc", "/proc", "/var", "/usr", "/root", "/home", "/tmp",
-		"passwd", "shadow", "win.ini", "boot.ini", "web.config", ".env",
-		"id_rsa", "authorized_keys", "hosts") {
+	if projectPathsTerms.ContainsAny(b) {
 		return false
 	}
 	if !bytes.Contains(b, []byte("tsconfig")) || !bytes.Contains(b, []byte(".json")) {

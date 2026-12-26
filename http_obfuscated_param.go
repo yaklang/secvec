@@ -186,19 +186,38 @@ func peeledNumericSQL(view []byte) bool {
 	return n < len(view) && decodedNumericSQL(buf[:n], true)
 }
 
+const (
+	clientScannerVT = iota
+	clientScannerEngine
+	clientScannerPlugin
+	clientFuzzer
+	clientScannerSQL
+	clientScannerWeb
+)
+
+var scannerUserAgents = compileTermGroups([][]string{
+	clientScannerVT:     {"openvas-vt", "openvasvt", "openvas/", "; openvas)"},
+	clientScannerEngine: {"nuclei - ", "nuclei/"},
+	clientScannerPlugin: {"_sql_injection.nasl", ".nasl'"},
+	clientFuzzer:        {"fuzz faster u fool"},
+	clientScannerSQL:    {"sqlmap/"},
+	clientScannerWeb:    {"nikto/"},
+})
+
 func isOffensiveScannerUA(ua []byte, m *[4]uint64, v *PVec2x) bool {
 	if v[DimReconScannerSignal] >= 0.70 {
 		return true
 	}
+	agents := scannerUserAgents.read(ua)
 	if maskLetter(m, 'v') && maskLetter(m, 'p') && maskLetter(m, 'n') && maskLetter(m, 's') &&
-		containsAnyFold(ua, "openvas-vt", "openvasvt", "openvas/", "; openvas)") {
+		agents.has(clientScannerVT) {
 		return true
 	}
-	return maskLetter(m, 'z') && maskLetter(m, 'f') && containsMIMEFoldASCII(ua, "fuzz faster u fool") ||
-		maskLetter(m, 'n') && maskLetter(m, 'u') && maskLetter(m, 'c') && maskLetter(m, 'l') && containsAnyFold(ua, "nuclei - ", "nuclei/") ||
-		maskLetter(m, 'q') && maskLetter(m, 's') && maskHas(m, '/') && containsMIMEFoldASCII(ua, "sqlmap/") ||
-		maskLetter(m, 'k') && maskLetter(m, 'n') && maskHas(m, '/') && containsMIMEFoldASCII(ua, "nikto/") ||
-		maskHas(m, '.') && (maskHas(m, '_') || maskHas(m, '\'')) && containsAnyFold(ua, "_sql_injection.nasl", ".nasl'")
+	return maskLetter(m, 'z') && maskLetter(m, 'f') && agents.has(clientFuzzer) ||
+		maskLetter(m, 'n') && maskLetter(m, 'u') && maskLetter(m, 'c') && maskLetter(m, 'l') && agents.has(clientScannerEngine) ||
+		maskLetter(m, 'q') && maskLetter(m, 's') && maskHas(m, '/') && agents.has(clientScannerSQL) ||
+		maskLetter(m, 'k') && maskLetter(m, 'n') && maskHas(m, '/') && agents.has(clientScannerWeb) ||
+		maskHas(m, '.') && (maskHas(m, '_') || maskHas(m, '\'')) && agents.has(clientScannerPlugin)
 }
 
 //go:noinline
@@ -916,6 +935,8 @@ func foldJSObfuscation(b, dst []byte) int {
 var jsGlobalReceivers = [...]string{"window", "top", "parent", "self", "frames", "this", "globalthis"}
 var jsDangerousSinks = [...]string{"alert", "eval", "prompt", "confirm", "function", "settimeout", "setinterval", "atob"}
 
+var jsHostObjectsTerms = compileTerms("document", "cookie", "domain", "eval")
+
 func hasJSGlobalBracketSink(b []byte) bool {
 	for i := 3; i+6 < len(b); i++ {
 		off := bytes.IndexByte(b[i:len(b)-6], '[')
@@ -962,7 +983,7 @@ func hasJSGlobalBracketSink(b []byte) bool {
 		for _, sink := range jsDangerousSinks {
 			if eqFoldASCII(prop, sink) {
 				after := trimASCIISpaceBytes(b[k+1:])
-				if (len(after) > 0 && after[0] == '(') || containsAnyFold(b, "document", "cookie", "domain", "eval") {
+				if (len(after) > 0 && after[0] == '(') || jsHostObjectsTerms.ContainsAny(b) {
 					return true
 				}
 			}
@@ -1177,11 +1198,13 @@ func matchShellOperands(b []byte, f peelFacts, checked bool) bool {
 	return false
 }
 
+var quotedPathTargetsTerms = compileTerms("/etc/passwd", "/etc/shadow")
+
 //go:noinline
 func hasQuoteSplitCatEtc(b []byte) bool {
 	var stripped [512]byte
 	sn := stripQuotesAndBackslashes(b, stripped[:])
-	return sn >= 10 && containsAnyFold(stripped[:sn], "/etc/passwd", "/etc/shadow")
+	return sn >= 10 && quotedPathTargetsTerms.ContainsAny(stripped[:sn])
 }
 
 func stripQuotesAndBackslashes(src, dst []byte) int {
@@ -1229,6 +1252,8 @@ func hasObjectOperator(b []byte) bool {
 	return false
 }
 
+var predicateClosuresTerms = compileTerms("function", "sleep(", "eval(", "return ", "while(")
+
 // A $where expression must occupy a property slot with its own value.
 // A directive in a comment, rule literal or variable type is not a slot.
 func hasWherePredicate(b []byte) bool {
@@ -1265,7 +1290,7 @@ func hasWherePredicate(b []byte) bool {
 		if n := len(before); n > 0 && before[n-1] == '{' {
 			left := trimASCIISpaceBytes(before[:n-1])
 			if len(left) > 0 && left[len(left)-1] == '=' && (hasPrefixFoldASCII(left, "const ") || hasPrefixFoldASCII(left, "let ") || hasPrefixFoldASCII(left, "var ")) &&
-				!containsAnyFold(expr, "function", "sleep(", "eval(", "return ", "while(") {
+				!predicateClosuresTerms.ContainsAny(expr) {
 				continue
 			}
 		}
@@ -1710,6 +1735,8 @@ func matchPeeledEntityFolded(p []byte) HTTPBehavior {
 	return 0
 }
 
+var nestedSetOperatorsTerms = compileTerms(" union all select ", " union select ")
+
 // A read-only SELECT over an intact derived table can carry a UNION
 // inside that table. This only qualifies the extra peeled-view witness.
 // The normal SQL model and the independent grammar still inspect it.
@@ -1727,7 +1754,7 @@ func nestedUnionProjection(b []byte) bool {
 		return false
 	}
 	projection := b[i+7 : len(b)-len(rest)-1]
-	return !bytes.ContainsAny(projection, "()") && containsAnyFold(projection, " union all select ", " union select ") && !hasForbiddenSQLErrSysToken(b)
+	return !bytes.ContainsAny(projection, "()") && nestedSetOperatorsTerms.ContainsAny(projection) && !hasForbiddenSQLErrSysToken(b)
 }
 
 // Only a lookup with an operand can be evaluated. In particular, rule
@@ -1747,6 +1774,25 @@ func hasLookupTarget(b []byte) bool {
 	return false
 }
 
+const (
+	scriptPhpCall = iota
+	scriptPhpInput
+	scriptPhpInclude
+)
+
+var phpScriptTerms = compileTermGroups([][]string{
+	scriptPhpCall: {
+		"eval(", "system(", "passthru(", "shell_exec(", "assert(", "exec(", "popen(", "proc_open(",
+		"file_put_contents(", "call_user_func(",
+	},
+	scriptPhpInput: {"$_get", "$_post", "$_request", "$_cookie"},
+	scriptPhpInclude: {
+		"include $", "include($", "include_once $", "include_once($", "require $", "require($",
+		"require_once $", "require_once($", "](", "] (", "echo $_", "print $_", "eval ", "system ",
+		"assert ",
+	},
+})
+
 func hasPHPAction(b []byte) bool {
 	for len(b) > 5 {
 		i := fastSeekLowerNeedle(b, "<?php")
@@ -1755,16 +1801,19 @@ func hasPHPAction(b []byte) bool {
 		}
 		code, rest, _ := bytes.Cut(b[i+5:], []byte("?>"))
 		b = rest
-		if containsAnyFold(code, "eval(", "system(", "passthru(", "shell_exec(", "assert(", "exec(", "popen(", "proc_open(", "file_put_contents(", "call_user_func(") {
+		actions := phpScriptTerms.read(code)
+		if actions.has(scriptPhpCall) {
 			return true
 		}
-		if containsAnyFold(code, "$_get", "$_post", "$_request", "$_cookie") &&
-			containsAnyFold(code, "include $", "include($", "include_once $", "include_once($", "require $", "require($", "require_once $", "require_once($", "](", "] (", "echo $_", "print $_", "eval ", "system ", "assert ") {
+		if actions.has(scriptPhpInput) &&
+			actions.has(scriptPhpInclude) {
 			return true
 		}
 	}
 	return false
 }
+
+var interpreterCallsTerms = compileTerms("exec(", "system(", "popen(", "processbuilder(")
 
 // A semicolon elsewhere in a manifest or JS declaration does not run a
 // shell. Bind the executable to a command boundary or an invocation.
@@ -1789,7 +1838,7 @@ func hasInterpreterInvocation(b []byte) bool {
 				left = left[n-96:]
 			}
 			if bytes.HasSuffix(left, []byte(" -e")) || bytes.HasSuffix(left, []byte(" -exec")) ||
-				containsAnyFold(left, "exec(", "system(", "popen(", "processbuilder(") {
+				interpreterCallsTerms.ContainsAny(left) {
 				return true
 			}
 		}
@@ -1879,6 +1928,14 @@ func hasQuotedSQLComparison(b []byte) bool {
 	return false
 }
 
+var (
+	peeledTemplateObjectsTerms = compileTerms(
+		"__class__", "__globals__", "__builtins__", "__mro__", "getruntime", "cycler", "lipsum",
+		"self.", "config.",
+	)
+	peeledJavaMethodsTerms = compileTerms("t(java.lang.", "getruntime", "processbuilder")
+)
+
 func matchPeeledCore(p []byte, f peelFacts) HTTPBehavior {
 	// Expression interpolation and template directives.
 	if f.has(peelBraces) || f.has(peelInterpolation) {
@@ -1886,7 +1943,7 @@ func matchPeeledCore(p []byte, f peelFacts) HTTPBehavior {
 			if end := bytes.Index(p[idx+2:], []byte("}}")); end >= 3 && end <= 128 {
 				expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
 				if isArithmeticTemplateProbe(expr) ||
-					containsAnyFold(expr, "__class__", "__globals__", "__builtins__", "__mro__", "getruntime", "cycler", "lipsum", "self.", "config.") {
+					peeledTemplateObjectsTerms.ContainsAny(expr) {
 					return HTTPBehaviorTemplateProbe
 				}
 			}
@@ -1894,7 +1951,7 @@ func matchPeeledCore(p []byte, f peelFacts) HTTPBehavior {
 		if idx := bytes.Index(p, []byte("#{")); idx >= 0 {
 			if end := bytes.IndexByte(p[idx+2:], '}'); end >= 3 && end <= 128 {
 				expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
-				if isArithmeticTemplateProbe(expr) || containsAnyFold(expr, "t(java.lang.", "getruntime", "processbuilder") {
+				if isArithmeticTemplateProbe(expr) || peeledJavaMethodsTerms.ContainsAny(expr) {
 					return HTTPBehaviorTemplateProbe
 				}
 			}
@@ -2013,8 +2070,10 @@ func matchPeeledCore(p []byte, f peelFacts) HTTPBehavior {
 	return 0
 }
 
+var mailHeadersTerms = compileTerms("\nrcpt to:", "\nmail from:", "\nvrfy ", "\nexpn ")
+
 func hasMailCRLFCommand(p []byte) bool {
-	if containsAnyFold(p, "\nrcpt to:", "\nmail from:", "\nvrfy ", "\nexpn ") {
+	if mailHeadersTerms.ContainsAny(p) {
 		return true
 	}
 	if bytes.Contains(p, []byte("\nquit\r")) || bytes.Contains(p, []byte("\nquit\n")) ||

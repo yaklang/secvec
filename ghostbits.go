@@ -1248,6 +1248,8 @@ func isPlainASCIIAlnum(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
 }
 
+var truncatedResourcesTerms = compileTerms("../", "..\\", "/etc/passwd", "/etc/shadow", "web-inf/web.xml", ".env", "win.ini")
+
 func hasGhostNullTruncation(win *ghostCastWindow, cast []byte) (string, uint8, bool) {
 	for i := 0; i < win.n; i++ {
 		if cast[i] == 0 && win.isGhostAt(i) && i >= 3 && i+2 <= win.n {
@@ -1262,7 +1264,7 @@ func hasGhostNullTruncation(win *ghostCastWindow, cast []byte) (string, uint8, b
 					return ClassCodeWebShell, 8, true
 				}
 			}
-			if containsAnyFold(prefix, "../", "..\\", "/etc/passwd", "/etc/shadow", "web-inf/web.xml", ".env", "win.ini") {
+			if truncatedResourcesTerms.ContainsAny(prefix) {
 				return ClassPathTraversal, 6, true
 			}
 		}
@@ -1349,13 +1351,18 @@ func hasExtensionToken(b []byte, ext string) bool {
 	return false
 }
 
+var foldedPathTargetsTerms = compileTerms(
+	"web-inf/", "meta-inf/", "/etc/passwd", "/etc/shadow", "win.ini", "/proc/self/", ".env",
+	".jsp", ".php",
+)
+
 func hasGhostPathTraversal(cast, orig []byte) bool {
 	hasTrav := bytes.Contains(cast, []byte("../")) || bytes.Contains(cast, []byte("..\\"))
 	if !hasTrav {
 		return false
 	}
 	multiTrav := bytes.Contains(cast, []byte("../../")) || bytes.Contains(cast, []byte("..\\..\\"))
-	sensTarget := containsAnyFold(cast, "web-inf/", "meta-inf/", "/etc/passwd", "/etc/shadow", "win.ini", "/proc/self/", ".env", ".jsp", ".php")
+	sensTarget := foldedPathTargetsTerms.ContainsAny(cast)
 	if !(multiTrav || sensTarget) {
 		return false
 	}
@@ -1364,7 +1371,7 @@ func hasGhostPathTraversal(cast, orig []byte) bool {
 	// boundary or a newly exposed sensitive target.
 	originalMulti := bytes.Contains(orig, []byte("../../")) || bytes.Contains(orig, []byte("..\\..\\"))
 	originalSingle := bytes.Contains(orig, []byte("../")) || bytes.Contains(orig, []byte("..\\"))
-	return multiTrav && !originalMulti || sensTarget && (!originalSingle || !containsAnyFold(orig, "web-inf/", "meta-inf/", "/etc/passwd", "/etc/shadow", "win.ini", "/proc/self/", ".env", ".jsp", ".php"))
+	return multiTrav && !originalMulti || sensTarget && (!originalSingle || !foldedPathTargetsTerms.ContainsAny(orig))
 }
 
 // classifyGhostDeserialization applies the exact two-tier serialization rule to GhostBits-cast
@@ -1428,46 +1435,87 @@ func hasGhostHeaderOrSMTPInjection(win *ghostCastWindow, cast, orig []byte) bool
 	return false
 }
 
+const (
+	ghostClauseResultRow = iota
+	ghostClauseSystemTable
+	ghostClausePredicate
+	ghostClauseSelect
+	ghostClauseUnion
+	ghostClauseFrom
+)
+
+var ghostSQLTerms = compileTermGroups([][]string{
+	ghostClauseResultRow:   {" from ", "null", "@@version", "user(", "database(", "password", "1,2"},
+	ghostClauseSystemTable: {" where ", "pg_sleep(", "information_schema", "xp_cmdshell", "sqlite_master"},
+	ghostClausePredicate: {
+		" or 1=1", " or '1'='1", " and 1=1", "' or true--", "waitfor delay", "sleep(", "benchmark(",
+		"extractvalue(", "updatexml(",
+	},
+	ghostClauseSelect: {"select"},
+	ghostClauseUnion:  {"union"},
+	ghostClauseFrom:   {"from"},
+})
+
 func hasGhostSQLiMasked(b []byte, cm [2]uint64, foldedAlpha uint64) bool {
 	const selAlpha = (uint64(1) << ('s' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('t' - 64))
-	if (foldedAlpha&selAlpha) == selAlpha && containsMIMEFoldASCII(b, "select") {
-		if containsMIMEFoldASCII(b, "union") &&
-			containsAnyFold(b, " from ", "null", "@@version", "user(", "database(", "password", "1,2") {
+	canSelect := foldedAlpha&selAlpha == selAlpha
+	quoted := cm[0]&((uint64(1)<<'\'')|(uint64(1)<<'"')) != 0
+	if !canSelect && !quoted {
+		return false
+	}
+	clauses := ghostSQLTerms.read(b)
+	if canSelect && clauses.has(ghostClauseSelect) {
+		if clauses.has(ghostClauseUnion) &&
+			clauses.has(ghostClauseResultRow) {
 			return true
 		}
-		if containsMIMEFoldASCII(b, "from") &&
-			containsAnyFold(b, " where ", "pg_sleep(", "information_schema", "xp_cmdshell", "sqlite_master") {
+		if clauses.has(ghostClauseFrom) &&
+			clauses.has(ghostClauseSystemTable) {
 			return true
 		}
 	}
-	if cm[0]&((uint64(1)<<'\'')|(uint64(1)<<'"')) != 0 &&
-		containsAnyFold(b, " or 1=1", " or '1'='1", " and 1=1", "' or true--", "waitfor delay", "sleep(", "benchmark(", "extractvalue(", "updatexml(") {
+	if quoted && clauses.has(ghostClausePredicate) {
 		return true
 	}
 	return false
 }
 
 func hasGhostSQLi(b []byte) bool {
-	if containsMIMEFoldASCII(b, "union") && containsMIMEFoldASCII(b, "select") &&
-		(containsAnyFold(b, " from ", "null", "@@version", "user(", "database(", "password", "1,2")) {
+	clauses := ghostSQLTerms.read(b)
+	if clauses.has(ghostClauseUnion) && clauses.has(ghostClauseSelect) &&
+		clauses.has(ghostClauseResultRow) {
 		return true
 	}
-	if containsMIMEFoldASCII(b, "select") && containsMIMEFoldASCII(b, "from") &&
-		containsAnyFold(b, " where ", "pg_sleep(", "information_schema", "xp_cmdshell", "sqlite_master") {
+	if clauses.has(ghostClauseSelect) && clauses.has(ghostClauseFrom) &&
+		clauses.has(ghostClauseSystemTable) {
 		return true
 	}
 	if (bytes.IndexByte(b, '\'') >= 0 || bytes.IndexByte(b, '"') >= 0) &&
-		containsAnyFold(b, " or 1=1", " or '1'='1", " and 1=1", "' or true--", "waitfor delay", "sleep(", "benchmark(", "extractvalue(", "updatexml(") {
+		clauses.has(ghostClausePredicate) {
 		return true
 	}
 	return false
 }
 
+const (
+	ghostTagScriptMarkup = iota
+	ghostTagActiveAttr
+)
+
+var ghostMarkupTerms = compileTermGroups([][]string{
+	ghostTagScriptMarkup: {
+		"<script", "</script>", "javascript:alert(", "javascript:confirm(", "javascript:prompt(",
+		"javascript:eval(",
+	},
+	ghostTagActiveAttr: {"onerror=", "onload=", "onmouseover=", "onfocus=", "ontoggle=", "onanimationstart="},
+})
+
 func hasGhostXSS(b []byte) bool {
-	if containsAnyFold(b, "<script", "</script>", "javascript:alert(", "javascript:confirm(", "javascript:prompt(", "javascript:eval(") {
+	markers := ghostMarkupTerms.read(b)
+	if markers.has(ghostTagScriptMarkup) {
 		return true
 	}
-	if bytes.IndexByte(b, '<') >= 0 && containsAnyFold(b, "onerror=", "onload=", "onmouseover=", "onfocus=", "ontoggle=", "onanimationstart=") {
+	if bytes.IndexByte(b, '<') >= 0 && markers.has(ghostTagActiveAttr) {
 		return true
 	}
 	return false
@@ -1510,14 +1558,24 @@ func hasGhostCMDi(b []byte, mask *[16]uint64) bool {
 	return false
 }
 
+var foldedTemplateTerms = compileTerms(
+	"__class__", "__mro__", "__globals__", "__subclasses__", "__builtins__", "__init__",
+	"java.lang.runtime", "processbuilder", "freemarker.template", "_memberaccess", "getruntime(",
+)
+
 func hasGhostSSTI(b []byte) bool {
 	if (bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))) &&
-		containsAnyFold(b, "__class__", "__mro__", "__globals__", "__subclasses__", "__builtins__", "__init__", "java.lang.runtime", "processbuilder", "freemarker.template", "_memberaccess", "getruntime(") {
+		foldedTemplateTerms.ContainsAny(b) {
 		return true
 	}
 	return false
 }
 
+var foldedReferenceTerms = compileTerms(
+	"gopher://", "dict://", "http://169.254.169.254", "https://169.254.169.254",
+	"http://127.0.0.1", "file:///etc/passwd", "metadata.google.internal",
+)
+
 func hasGhostSSRF(b []byte) bool {
-	return containsAnyFold(b, "gopher://", "dict://", "http://169.254.169.254", "https://169.254.169.254", "http://127.0.0.1", "file:///etc/passwd", "metadata.google.internal")
+	return foldedReferenceTerms.ContainsAny(b)
 }

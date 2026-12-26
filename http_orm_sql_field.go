@@ -8,6 +8,8 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
+var ormEncodedBreaksTerms = compileTerms("%0d", "%0a")
+
 // Verify the original and decoded views before passing a single complete
 // statement to the shared token verifier. Preserve cross-family evidence.
 func (views *fieldProjections) verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
@@ -69,7 +71,7 @@ func (views *fieldProjections) verifiedORMQuery(raw []byte, f httpParamRef, m *h
 			1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24)
 		if st.HTMLEntCount > 0 {
 			allowedORMFamilyMask |= 1 << (Dim2xEvasionPackerObfusc - 24)
-			if bytes.IndexByte(raw, '\r') < 0 && bytes.IndexByte(raw, '\n') < 0 && !containsAnyFold(raw, "%0d", "%0a") {
+			if bytes.IndexByte(raw, '\r') < 0 && bytes.IndexByte(raw, '\n') < 0 && !ormEncodedBreaksTerms.ContainsAny(raw) {
 				allowedORMFamilyMask |= 1 << (Dim2xSubCRLFHeaderSplit - 24)
 			}
 		}

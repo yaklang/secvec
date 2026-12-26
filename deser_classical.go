@@ -996,6 +996,12 @@ func matchUncompressedBinaryDeser(b []byte) (SerializedContentFlags, string, boo
 	return ser, chain, st == serialStateConfirmedThreat
 }
 
+var (
+	clrNamespacesTerms  = compileTerms("system.", "microsoft.", "pair", "triplet")
+	javaNamespacesTerms = compileTerms("com.", "org.", "java.", "javax.", "jakarta.", "sun.")
+	javaContainersTerms = compileTerms("java.util.hashmap", "java.util.hashtable", "java.util.hashset")
+)
+
 func matchUncompressedBinaryDeserState(b []byte) (SerializedContentFlags, string, serializationState) {
 	if len(b) < 6 {
 		return 0, "", serialStateNone
@@ -1053,7 +1059,7 @@ func matchUncompressedBinaryDeserState(b []byte) (SerializedContentFlags, string
 		if hasDangerousDotNetGadget(b) {
 			return SerializedDotNet, "dotnet_viewstate_losformatter_gadget", serialStateConfirmedThreat
 		}
-		if containsAnyFold(b, "system.", "microsoft.", "pair", "triplet") {
+		if clrNamespacesTerms.ContainsAny(b) {
 			if len(b) < 12 {
 				return SerializedDotNet, "", serialStateIncomplete
 			}
@@ -1067,9 +1073,9 @@ func matchUncompressedBinaryDeserState(b []byte) (SerializedContentFlags, string
 	}
 	if ((b[0] == 'H' && b[1] == 0x02 && b[2] == 0x00) || (b[0] == 'c' && (b[1] == 0x00 || b[1] == 0x01 || b[1] == 0x02) && (len(b) > 2 && (b[2] == 0x00 || b[2] == 0x0c))) ||
 		(b[0] == 'M' && b[1] == 't' && b[2] == 0x00 && b[3] >= 4)) &&
-		containsAnyFold(b, "com.", "org.", "java.", "javax.", "jakarta.", "sun.") {
+		javaNamespacesTerms.ContainsAny(b) {
 		if hasDangerousJavaStreamGadget(b) || isDangerousJavaPolymorphicSink(b, b) ||
-			containsAnyFold(b, "java.util.hashmap", "java.util.hashtable", "java.util.hashset") {
+			javaContainersTerms.ContainsAny(b) {
 			return SerializedJavaHessian, "java_hessian_gadget_rpc", serialStateConfirmedThreat
 		}
 		if len(b) < 16 || b[len(b)-1] != 'z' && b[len(b)-1] != 'Z' {
@@ -1250,36 +1256,44 @@ func classifyJavaClassBenignTrust(clsName []byte) serializationState {
 	return serialStateVerifiedBenign
 }
 
+var clrSystemTypesTerms = compileTerms(
+	"system.diagnostics.", "system.reflection.", "system.codedom.", "system.workflow.",
+	"system.activities.", "system.configuration.", "system.management.", "microsoft.visualbasic.",
+)
+
 func classifyBenignDotNetTypeSpec(typeSpec []byte) serializationState {
-	if containsAnyFold(typeSpec, "system.diagnostics.", "system.reflection.", "system.codedom.", "system.workflow.", "system.activities.", "system.configuration.", "system.management.", "microsoft.visualbasic.") {
+	if clrSystemTypesTerms.ContainsAny(typeSpec) {
 		return serialStateUnknown
 	}
 	return serialStateVerifiedBenign
 }
+
+var javaStreamGadgetsTerms = compileTerms(
+	"functors", "transformer", "instantiatefactory", "prototypeclonefactory", "lazymap",
+	"tiedmapentry", "defaultedmap", "dualbidimap", "transformedmap", "beancomparator",
+	"transformingcomparator", "templatesimpl", "abstracttranslet", "translet",
+	"annotationinvocationhandler", "invocationhandler", "jdkdynamicaopproxy", "advisedsupport",
+	"hotswappabletargetsource", "targetsource", "objectfactorydelegating", "autowireutils",
+	"jtatransactionmanager", "abstractplatformtransactionmanager", "usertransaction",
+	"badattributevalueexpexception", "signedobject", "marshalledobject", "rmiconnector",
+	"jmxserviceurl", "unicastref", "liveref", "remoteobject", "rowset", "jndi", "initialcontext",
+	"javax.naming.", "c3p0", "mchange.v2", "poolbackeddatasource", "drivermanagerdatasource",
+	"codehaus.groovy", "apache.groovy", "methodclosure", "convertedclosure", "expando", "bcel",
+	"bsh.", "beanshell", "mozilla.javascript", "rhino", "javassist", "bytebuddy", "aspectj",
+	"storeablecachingmap", "diskfileitem", "deferredfileoutputstream", "fileupload",
+	"processbuilder", "java.lang.runtime", "eventlistenerlist", "undomanager", "uidefaults",
+	"swinglazyvalue", "hibernate.engine", "hibernate.tuple", "typedvalue", "pojonode",
+	"basejsonnode", "rome.", "syndfeed", "clojure.", "vaadin.", "wicket.", "myfaces.",
+	"click.control", "jython", "python.core", "scala.sys.process", "ldap://", "ldaps://",
+	"rmi://", "iiop://", "jdbc:",
+)
 
 // hasDangerousJavaStreamGadget checks a Java 0xACED0005 or Hessian stream for gadget,
 // reflection, dynamic-proxy, JNDI, RMI, JDBC, scripting, bytecode, comparator, or file-sink descriptors.
 // Pure benign containers (LinkedHashMap, ConcurrentHashMap, TreeMap, GregorianCalendar,
 // SimplePrincipalCollection, LRUMap, JobDataMap, LoggerContextVO, MutablePropertyValues, Pair, Msg) return false.
 func hasDangerousJavaStreamGadget(b []byte) bool {
-	if containsAnyFold(b,
-		"functors", "transformer", "instantiatefactory", "prototypeclonefactory",
-		"lazymap", "tiedmapentry", "defaultedmap", "dualbidimap", "transformedmap",
-		"beancomparator", "transformingcomparator", "templatesimpl", "abstracttranslet", "translet",
-		"annotationinvocationhandler", "invocationhandler", "jdkdynamicaopproxy", "advisedsupport",
-		"hotswappabletargetsource", "targetsource", "objectfactorydelegating", "autowireutils",
-		"jtatransactionmanager", "abstractplatformtransactionmanager", "usertransaction",
-		"badattributevalueexpexception", "signedobject", "marshalledobject", "rmiconnector",
-		"jmxserviceurl", "unicastref", "liveref", "remoteobject", "rowset", "jndi", "initialcontext",
-		"javax.naming.", "c3p0", "mchange.v2", "poolbackeddatasource", "drivermanagerdatasource",
-		"codehaus.groovy", "apache.groovy", "methodclosure", "convertedclosure", "expando",
-		"bcel", "bsh.", "beanshell", "mozilla.javascript", "rhino", "javassist", "bytebuddy",
-		"aspectj", "storeablecachingmap", "diskfileitem", "deferredfileoutputstream", "fileupload",
-		"processbuilder", "java.lang.runtime", "eventlistenerlist", "undomanager", "uidefaults",
-		"swinglazyvalue", "hibernate.engine", "hibernate.tuple", "typedvalue",
-		"pojonode", "basejsonnode", "rome.", "syndfeed", "clojure.", "vaadin.", "wicket.",
-		"myfaces.", "click.control", "jython", "python.core", "scala.sys.process",
-		"ldap://", "ldaps://", "rmi://", "iiop://", "jdbc:") {
+	if javaStreamGadgetsTerms.ContainsAny(b) {
 		return true
 	}
 	// URLDNS gadget chain: java.net.URL inside HashMap / Hashtable / HashSet (distinct from benign java.net.URI)
@@ -1290,16 +1304,18 @@ func hasDangerousJavaStreamGadget(b []byte) bool {
 	return false
 }
 
+var clrGadgetsTerms = compileTerms(
+	"objectdataprovider", "typeconfusedelegate", "activitysurrogateselector", "windowsidentity",
+	"claimsprincipal", "windowsprincipal", "sessionsecuritytoken", "formattingrunproperties",
+	"textformattingrunproperties", " assemblyinstaller", "system.configuration.install",
+	"diagnostics.process", "cmd.exe", "powershell", "expandedwrapper", "filesystemutils",
+	"gettersettingspropertyvalue", "psobject", "system.management.automation", "losformatter",
+	"binaryformatter", "soapformatter", "objectstateformatter", "roleprincipal", " tempdata",
+	"system.data.dataset", "system.io.fileinfo", "crossappdomaindelegate", "system.design.parser",
+)
+
 func hasDangerousDotNetGadget(b []byte) bool {
-	return containsAnyFold(b,
-		"objectdataprovider", "typeconfusedelegate", "activitysurrogateselector",
-		"windowsidentity", "claimsprincipal", "windowsprincipal", "sessionsecuritytoken",
-		"formattingrunproperties", "textformattingrunproperties", " assemblyinstaller",
-		"system.configuration.install", "diagnostics.process", "cmd.exe", "powershell",
-		"expandedwrapper", "filesystemutils", "gettersettingspropertyvalue", "psobject",
-		"system.management.automation", "losformatter", "binaryformatter", "soapformatter",
-		"objectstateformatter", "roleprincipal", " tempdata",
-		"system.data.dataset", "system.io.fileinfo", "crossappdomaindelegate", "system.design.parser")
+	return clrGadgetsTerms.ContainsAny(b)
 }
 
 // classifyPickleBytecode validates Python Pickle Protocol 0..5 opcode syntax and separates
@@ -1313,6 +1329,22 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangerous bool, complete bool) {
 	return classifyPickleStream(ops, isProto0, false)
 }
+
+var (
+	pickleCallTargetsTerms   = compileTerms("os.system", "posix.system", "subprocess.popen", "builtins.eval", "builtins.exec")
+	pickleGlobalModulesTerms = compileTerms(
+		"os", "posix", "nt", "subprocess", "builtins", "__builtin__", "importlib", "commands", "pty",
+		"marshal", "codecs",
+	)
+	pickleModuleCallsTerms = compileTerms("os\nsystem", "posix\nsystem", "subprocess\n", "builtins\n", "__builtin__\n")
+	pickleProcessOpsTerms  = compileTerms("system", "popen", "eval", "exec", "subprocess")
+	pickleGlobalRefsTerms  = compileTerms("os\nsystem", "posix\nsystem", "subprocess", "builtins", "__builtin__")
+	pickleTargetNamesTerms = compileTerms(
+		"os.system", "posix.system", "subprocess.popen", "builtins.eval", "builtins.exec",
+		"__builtin__.eval",
+	)
+	pickleInlineNamesTerms = compileTerms("os.system", "posix.system", "subprocess.popen", "builtins.eval")
+)
 
 // Only an unframed token found inside text needs the extra lexical
 // check. A complete stream may mix text GLOBAL with binary opcodes.
@@ -1433,7 +1465,7 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 			}
 			if size > uint64(len(rest)-width) {
 				if !isProto0 && ((sawCallable && unsafeCallable) ||
-					(op == 0x8c && len(rest) >= 10 && containsAnyFold(rest[width:], "os.system", "posix.system", "subprocess.popen", "builtins.eval", "builtins.exec"))) {
+					(op == 0x8c && len(rest) >= 10 && pickleCallTargetsTerms.ContainsAny(rest[width:]))) {
 					return true, true, false
 				}
 				return false, false, false
@@ -1489,8 +1521,7 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 			if !isProto0 {
 				hasValidPair := len(prevStr) > 0 && len(lastStr) > 0 &&
 					isIdentifierModuleBytes(prevStr) && isIdentifierModuleBytes(lastStr)
-				hasExplicitDanger := !hasValidPair && containsAnyFold(ops[:i],
-					"os", "posix", "nt", "subprocess", "builtins", "__builtin__", "importlib", "commands", "pty", "marshal", "codecs")
+				hasExplicitDanger := !hasValidPair && pickleGlobalModulesTerms.ContainsAny(ops[:i])
 				if hasValidPair {
 					sawCallable = true
 					if !isSafePickleCallable(prevStr, lastStr) {
@@ -1505,10 +1536,10 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 		case 'R', 'o', 'b', 0x81, 0x92: // REDUCE, OBJ, BUILD, NEWOBJ, NEWOBJ_EX
 			if !isProto0 && !sawCallable {
 				if !hasOnlySafeStackGlobalBefore(ops[:i]) &&
-					containsAnyFold(ops[:i], "os\nsystem", "posix\nsystem", "subprocess\n", "builtins\n", "__builtin__\n") {
+					pickleModuleCallsTerms.ContainsAny(ops[:i]) {
 					sawCallable, unsafeCallable = true, true
 				} else if (bytes.IndexByte(ops[:i], 0x82) >= 0 || bytes.IndexByte(ops[:i], 0x83) >= 0 || bytes.IndexByte(ops[:i], 0x84) >= 0) &&
-					containsAnyFold(ops, "system", "popen", "eval", "exec", "subprocess") {
+					pickleProcessOpsTerms.ContainsAny(ops) {
 					sawCallable, unsafeCallable = true, true
 				}
 			}
@@ -1532,7 +1563,7 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 				return true, unsafeCallable, true
 			}
 			if !isProto0 && sawStructOp && !sawCallable {
-				if containsAnyFold(ops[:i], "os\nsystem", "posix\nsystem", "subprocess", "builtins", "__builtin__") {
+				if pickleGlobalRefsTerms.ContainsAny(ops[:i]) {
 					return true, true, true
 				}
 				return true, false, true
@@ -1542,8 +1573,8 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 	if sawCallable && (sawInvoke || (!isProto0 && unsafeCallable)) {
 		return true, unsafeCallable, false
 	}
-	if !isProto0 && ((len(lastStr) >= 7 && containsAnyFold(lastStr, "os.system", "posix.system", "subprocess.popen", "builtins.eval", "builtins.exec", "__builtin__.eval")) ||
-		(bytes.IndexByte(ops, 0x8c) >= 0 && containsAnyFold(ops, "os.system", "posix.system", "subprocess.popen", "builtins.eval"))) {
+	if !isProto0 && ((len(lastStr) >= 7 && pickleTargetNamesTerms.ContainsAny(lastStr)) ||
+		(bytes.IndexByte(ops, 0x8c) >= 0 && pickleInlineNamesTerms.ContainsAny(ops))) {
 		return true, true, false
 	}
 	return false, false, false
@@ -1637,6 +1668,17 @@ func classifyRubyMarshalStream(b []byte) (valid bool, dangerous bool) {
 	return valid, dangerous
 }
 
+var (
+	rubyLoadClassesTerms = compileTerms(
+		"gem::installer", "gem::specfetcher", "gem::requirement", "gem::package",
+		"gem::stubspecification", "gem::source", "deprecatedinstancevariableproxy",
+		"activesupport::deprecation", "activesupport::broadcastlogger", "net::writeadapter",
+		"net::bufferedio", "net::protocol", "webrick", "drb::", "open3", "kernel", "tempfile",
+		":system", ":exec", ":eval", ":spawn", ":popen", "/bin/sh", "/bin/bash",
+	)
+	rubyLoadKeysTerms = compileTerms("@command", "@method_id", "@delegate_dc_obj", "@socket", "@src")
+)
+
 func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, complete bool) {
 	if len(b) < 2 {
 		return false, false, false
@@ -1692,14 +1734,7 @@ func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, compl
 	}
 	// Symbols in a session hash can contain arbitrary framework names.
 	// Require an object/class binding or explicit shell executable target.
-	if containsAnyFold(b,
-		"gem::installer", "gem::specfetcher", "gem::requirement", "gem::package",
-		"gem::stubspecification", "gem::source", "deprecatedinstancevariableproxy",
-		"activesupport::deprecation", "activesupport::broadcastlogger",
-		"net::writeadapter", "net::bufferedio", "net::protocol",
-		"webrick", "drb::", "open3", "kernel", "tempfile",
-		":system", ":exec", ":eval", ":spawn", ":popen",
-		"/bin/sh", "/bin/bash") {
+	if rubyLoadClassesTerms.ContainsAny(b) {
 		return true, true, complete
 	}
 	for i := 0; i+4 < len(b); i++ {
@@ -1712,7 +1747,7 @@ func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, compl
 		}
 		cls := b[i+3 : i+3+n]
 		if bytes.Equal(cls, []byte("ERB")) ||
-			(bytes.HasPrefix(cls, []byte("Rack::")) || bytes.HasPrefix(cls, []byte("Sprockets::")) || bytes.HasPrefix(cls, []byte("ActionDispatch::")) || bytes.HasPrefix(cls, []byte("Nokogiri::"))) && containsAnyFold(b, "@command", "@method_id", "@delegate_dc_obj", "@socket", "@src") {
+			(bytes.HasPrefix(cls, []byte("Rack::")) || bytes.HasPrefix(cls, []byte("Sprockets::")) || bytes.HasPrefix(cls, []byte("ActionDispatch::")) || bytes.HasPrefix(cls, []byte("Nokogiri::"))) && rubyLoadKeysTerms.ContainsAny(b) {
 			return true, true, complete
 		}
 	}
@@ -2180,12 +2215,15 @@ func decodeStdBase64ZeroAlloc(dst, src []byte) (int, bool) {
 	return dn, true
 }
 
+var javaBase64FactoriesTerms = compileTerms(
+	"prototypeclonefactory", "invokertransformer", "instantiatefactory", "chainedtransformer",
+	"constanttransformer", "templatesimpl", "annotationinvocationhandler", "jdbcrowsetimpl",
+	"jtatransactionmanager", "commons.collections.functors", "commons.collections4.functors",
+	"java.lang.processbuilder", "java.lang.runtime",
+)
+
 func hasBase64JavaGadgetMarker(decoded []byte) bool {
-	return containsAnyFold(decoded,
-		"prototypeclonefactory", "invokertransformer", "instantiatefactory", "chainedtransformer",
-		"constanttransformer", "templatesimpl", "annotationinvocationhandler", "jdbcrowsetimpl",
-		"jtatransactionmanager", "commons.collections.functors", "commons.collections4.functors",
-		"java.lang.processbuilder", "java.lang.runtime")
+	return javaBase64FactoriesTerms.ContainsAny(decoded)
 }
 
 var b64FixedPrefixes = [...][]byte{
@@ -2912,9 +2950,14 @@ func classifyPHPSerializedObjectState(b []byte) (found bool, dangerous bool, com
 	return found, false, complete
 }
 
+var (
+	phpCommandKeysTerms   = compileTerms("\"cmd\"", "\"command\"", "\"exec\"", "\"shell\"")
+	phpCommandValuesTerms = compileTerms("\"id\"", "\"whoami\"", "\"uname\"", "\"ls\"")
+)
+
 func hasPHPStdClassMaliciousBody(rest []byte) bool {
 	return bytes.Contains(rest, []byte("{S:")) || bytes.Contains(rest, []byte(";S:")) ||
-		(containsAnyFold(rest, "\"cmd\"", "\"command\"", "\"exec\"", "\"shell\"") && containsAnyFold(rest, "\"id\"", "\"whoami\"", "\"uname\"", "\"ls\"")) ||
+		(phpCommandKeysTerms.ContainsAny(rest) && phpCommandValuesTerms.ContainsAny(rest)) ||
 		(bytes.Contains(rest, []byte("s:2:\"id\"")) && bytes.Contains(rest, []byte("s:2:\"ls\"")))
 }
 
@@ -3077,6 +3120,32 @@ func hasCanonicalJavaRootPackage(s, lastSeg []byte) bool {
 	return false
 }
 
+var (
+	javaTypeSinksTerms = compileTerms(
+		"jndi", "rowset", "datasource", ".driver", "drivermanager", ".jdbc.",
+		"java.lang.autocloseable", "java.lang.class", "transactionmanager", "usertransaction", "jta.",
+		"rmi.", "rmiconnector", "corba", "iiop", "naming.", "referenceindirector", "referencemaker",
+		"referenceable", "referencebean", "advisedsupport", "hotswappable", "targetsource",
+		"invocationhandler", "aopproxy", "clientinterceptor", "serviceexporter", "remoting.",
+		"functors", "transformer", "lazymap", "tiedmapentry", "beancomparator", "templatesimpl",
+		"translet", "bcel", "xmldecoder", "processbuilder", "java.lang.runtime", "scriptengine",
+		"groovy.runtime", "methodclosure", "convertedclosure", "bsh.", "beanshell",
+		"mozilla.javascript", "rhino", "javassist", "bytebuddy", "aspectj.weaver",
+		"storeablecachingmap", "diskfileitem", "deferredfileoutputstream", "c3p0", "mchange.v2",
+		"hikari", "druid.pool.", "druiddatasource", "druidxadatasource", "druidabstractdatasource",
+		"ibatis.datasource", "commons.dbcp", "catalina.realm", "catalina.users", "userdatabase",
+		"shiro.realm", "logback.classic.sift", "logback.core.db", "commons.configuration", "xalan.",
+		"unixprintservice", "nashorn.", "nativestring", "cipherinputstream",
+		"xmlmessage$xmldatasource", "java.net.inet", "java.net.url", "classloader", " filewriter",
+		"fileoutputstream",
+	)
+	javaEndpointTerms = compileTerms(
+		"ldap://", "ldaps://", "rmi://", "iiop://", "corbaname:", "jdbc:", "$$bcel$$",
+		"java.naming.provider.url", "java.naming.factory", "autodeserialize", "initsql",
+		"runscript from", "shellexec",
+	)
+)
+
 // isDangerousJavaPolymorphicSink distinguishes dangerous Fastjson / Jackson / XStream / Hessian
 // gadget classes and remote lookup/JDBC/execution sinks from benign serialized value/config beans.
 func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
@@ -3084,31 +3153,10 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 	if len(fqcn) > 3 && (fqcn[0] == '[' || (fqcn[0] == 'L' && fqcn[len(fqcn)-1] == ';')) {
 		return true
 	}
-	if containsAnyFold(fqcn,
-		"jndi", "rowset", "datasource", ".driver", "drivermanager", ".jdbc.", "java.lang.autocloseable", "java.lang.class",
-		"transactionmanager", "usertransaction", "jta.",
-		"rmi.", "rmiconnector", "corba", "iiop", "naming.",
-		"referenceindirector", "referencemaker", "referenceable", "referencebean",
-		"advisedsupport", "hotswappable", "targetsource", "invocationhandler", "aopproxy",
-		"clientinterceptor", "serviceexporter", "remoting.",
-		"functors", "transformer", "lazymap", "tiedmapentry", "beancomparator",
-		"templatesimpl", "translet", "bcel", "xmldecoder",
-		"processbuilder", "java.lang.runtime", "scriptengine",
-		"groovy.runtime", "methodclosure", "convertedclosure",
-		"bsh.", "beanshell", "mozilla.javascript", "rhino", "javassist", "bytebuddy",
-		"aspectj.weaver", "storeablecachingmap",
-		"diskfileitem", "deferredfileoutputstream",
-		"c3p0", "mchange.v2", "hikari", "druid.pool.", "druiddatasource", "druidxadatasource", "druidabstractdatasource", "ibatis.datasource", "commons.dbcp",
-		"catalina.realm", "catalina.users", "userdatabase", "shiro.realm", "logback.classic.sift", "logback.core.db",
-		"commons.configuration", "xalan.", "unixprintservice",
-		"nashorn.", "nativestring", "cipherinputstream", "xmlmessage$xmldatasource",
-		"java.net.inet", "java.net.url", "classloader", " filewriter", "fileoutputstream") {
+	if javaTypeSinksTerms.ContainsAny(fqcn) {
 		return true
 	}
-	if containsAnyFold(fullView,
-		"ldap://", "ldaps://", "rmi://", "iiop://", "corbaname:", "jdbc:",
-		"$$bcel$$", "java.naming.provider.url", "java.naming.factory",
-		"autodeserialize", "initsql", "runscript from", "shellexec") {
+	if javaEndpointTerms.ContainsAny(fullView) {
 		return true
 	}
 	return false
@@ -3369,6 +3417,11 @@ func extractXMLClassAttr(attrSpan []byte) ([]byte, bool) {
 	return nil, false
 }
 
+var springExpressionsTerms = compileTerms(
+	"t(", "new ", "getruntime", "processbuilder", ".exec(", ".forname(", ".getclass(",
+	"classloader", "scriptengine", "initialcontext",
+)
+
 func hasActiveSpringSpELOrJNDI(span []byte) bool {
 	if len(span) < 6 {
 		return false
@@ -3386,7 +3439,7 @@ func hasActiveSpringSpELOrJNDI(span []byte) bool {
 		if end := bytes.IndexByte(expr, '}'); end >= 0 {
 			expr = expr[:end]
 		}
-		if containsAnyFold(expr, "t(", "new ", "getruntime", "processbuilder", ".exec(", ".forname(", ".getclass(", "classloader", "scriptengine", "initialcontext") {
+		if springExpressionsTerms.ContainsAny(expr) {
 			return true
 		}
 		rem = rem[idx+2:]
@@ -3394,11 +3447,27 @@ func hasActiveSpringSpELOrJNDI(span []byte) bool {
 	return false
 }
 
+var (
+	springFactoryOpsTerms = compileTerms(
+		"factory-method=\"exec\"", "factory-method='exec'", "factory-method=\"getruntime\"",
+		"factory-method='getruntime'", "factory-method=\"forname\"", "factory-method='forname'",
+	)
+	springContextClassesTerms = compileTerms(
+		"classpathxmlapplicationcontext", "filesystemxmlapplicationcontext",
+		"genericxmlapplicationcontext",
+	)
+	springBodyTargetsTerms = compileTerms(
+		"getruntime", "processbuilder", "exec", "forname", "defineclass", "initialcontext",
+		"scriptengine", "urlclassloader",
+	)
+	springAttributeTargetsTerms = compileTerms("getruntime", "processbuilder", "exec", "forname", "defineclass", "initialcontext")
+)
+
 func isDangerousSpringBeanNode(clsAttr, attrSpan, nodeBody []byte) bool {
 	if hasActiveSpringSpELOrJNDI(attrSpan) || hasActiveSpringSpELOrJNDI(nodeBody) {
 		return true
 	}
-	if containsAnyFold(attrSpan, `factory-method="exec"`, `factory-method='exec'`, `factory-method="getruntime"`, `factory-method='getruntime'`, `factory-method="forname"`, `factory-method='forname'`) {
+	if springFactoryOpsTerms.ContainsAny(attrSpan) {
 		return true
 	}
 	if len(clsAttr) == 0 {
@@ -3407,16 +3476,59 @@ func isDangerousSpringBeanNode(clsAttr, attrSpan, nodeBody []byte) bool {
 	if isDangerousJavaPolymorphicSink(clsAttr, nodeBody) || isDangerousJavaPolymorphicSink(clsAttr, attrSpan) {
 		return true
 	}
-	if containsAnyFold(clsAttr, "classpathxmlapplicationcontext", "filesystemxmlapplicationcontext", "genericxmlapplicationcontext") {
+	if springContextClassesTerms.ContainsAny(clsAttr) {
 		return true
 	}
 	if containsMIMEFoldASCII(clsAttr, "methodinvoking") &&
-		(containsAnyFold(nodeBody, "getruntime", "processbuilder", "exec", "forname", "defineclass", "initialcontext", "scriptengine", "urlclassloader") ||
-			containsAnyFold(attrSpan, "getruntime", "processbuilder", "exec", "forname", "defineclass", "initialcontext")) {
+		(springBodyTargetsTerms.ContainsAny(nodeBody) ||
+			springAttributeTargetsTerms.ContainsAny(attrSpan)) {
 		return true
 	}
 	return false
 }
+
+const (
+	xmlReadXmlExecution = iota
+	xmlReadJavaRoot
+	xmlReadObject
+	xmlReadNew
+	xmlReadDecoder
+	xmlReadClass
+	xmlReadVoid
+	xmlReadDynamicProxy
+	xmlReadHandler
+	xmlReadSortedSet
+	xmlReadIface
+	xmlReadHandlerElement
+	xmlReadBuilder
+	xmlReadEvent
+)
+
+var xmlObjectTerms = compileTermGroups([][]string{
+	xmlReadXmlExecution:   {"processbuilder", "runtime", "exec", "socket", "urlclassloader", "fileoutputstream", "jndi"},
+	xmlReadJavaRoot:       {"<java"},
+	xmlReadObject:         {"<object"},
+	xmlReadNew:            {"<new"},
+	xmlReadDecoder:        {"xmldecoder"},
+	xmlReadClass:          {"class="},
+	xmlReadVoid:           {"<void"},
+	xmlReadDynamicProxy:   {"<dynamic-proxy"},
+	xmlReadHandler:        {"<event-handler"},
+	xmlReadSortedSet:      {"<sorted-set"},
+	xmlReadIface:          {"<interface>"},
+	xmlReadHandlerElement: {"<handler"},
+	xmlReadBuilder:        {"processbuilder"},
+	xmlReadEvent:          {"eventhandler"},
+})
+
+var (
+	yamlObjectTagsTerms = compileTerms(
+		"gem::", "erb", "deprecatedinstancevariableproxy", "activesupport::", "net::writeadapter",
+		"net::bufferedio", "webrick", "drb::", "open3", "kernel", "tempfile", "rack::",
+	)
+	yamlInvocationsTerms = compileTerms("apply:", "new:", "os.", "posix.", "subprocess.", "builtins.", "eval", "exec")
+	yamlProcessTerms     = compileTerms("os.system", "subprocess", "popen")
+)
 
 func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
@@ -3425,7 +3537,7 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 		if (has('r') || has('R')) && has('/') {
 			if idx := bytes.Index(b, []byte("!ruby/")); idx >= 0 {
 				rest := b[idx+6:]
-				if containsAnyFold(rest, "gem::", "erb", "deprecatedinstancevariableproxy", "activesupport::", "net::writeadapter", "net::bufferedio", "webrick", "drb::", "open3", "kernel", "tempfile", "rack::") {
+				if yamlObjectTagsTerms.ContainsAny(rest) {
 					return SerializedRubyMarshal, "ruby_yaml_psych_gadget", serialStateConfirmedThreat
 				}
 				return SerializedRubyMarshal, "", serialStateUnknown
@@ -3464,8 +3576,8 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 				return SerializedPHPObject, "yaml_php_object_gadget", serialStateConfirmedThreat
 			}
 			if hasPrefixFoldASCII(tag, "python/object") || hasPrefixFoldASCII(tag, "python/name") || hasPrefixFoldASCII(tag, "python/module") {
-				if containsAnyFold(tag, "apply:", "new:", "os.", "posix.", "subprocess.", "builtins.", "eval", "exec") ||
-					containsAnyFold(b, "os.system", "subprocess", "popen") {
+				if yamlInvocationsTerms.ContainsAny(tag) ||
+					yamlProcessTerms.ContainsAny(b) {
 					return SerializedPythonPickle, "pyyaml_object_gadget", serialStateConfirmedThreat
 				}
 				sawYAMLSer |= SerializedPythonPickle
@@ -3499,11 +3611,12 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 		}
 	}
 
+	nodes := xmlObjectTerms.read(scan)
 	// 2. Java XMLDecoder (<java ...><object/new/void class=...>)
-	if (has('j') || has('J')) && (has('v') || has('V')) && containsMIMEFoldASCII(scan, "<java") &&
-		(containsMIMEFoldASCII(scan, "<object") || containsMIMEFoldASCII(scan, "<new") || containsMIMEFoldASCII(scan, "xmldecoder")) &&
-		(containsMIMEFoldASCII(scan, "class=") || containsMIMEFoldASCII(scan, "<void")) {
-		if isDangerousJavaPolymorphicSink(scan, scan) || containsAnyFold(scan, "processbuilder", "runtime", "exec", "socket", "urlclassloader", "fileoutputstream", "jndi") {
+	if (has('j') || has('J')) && (has('v') || has('V')) && nodes.has(xmlReadJavaRoot) &&
+		(nodes.has(xmlReadObject) || nodes.has(xmlReadNew) || nodes.has(xmlReadDecoder)) &&
+		(nodes.has(xmlReadClass) || nodes.has(xmlReadVoid)) {
+		if isDangerousJavaPolymorphicSink(scan, scan) || nodes.has(xmlReadXmlExecution) {
 			return SerializedJavaXML, "java_xmldecoder_gadget", serialStateConfirmedThreat
 		}
 		return SerializedJavaXML, "", serialStateUnknown
@@ -3516,10 +3629,10 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 		evtHdlrAlpha  = (uint64(1) << ('e' - 64)) | (uint64(1) << ('v' - 64)) | (uint64(1) << ('h' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('l' - 64))
 		sortedAlpha   = (uint64(1) << ('s' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('d' - 64))
 	)
-	if has('-') && ((!hasMask || (foldedAlpha&dynProxyAlpha) == dynProxyAlpha) && containsMIMEFoldASCII(scan, "<dynamic-proxy") ||
-		(!hasMask || (foldedAlpha&evtHdlrAlpha) == evtHdlrAlpha) && containsMIMEFoldASCII(scan, "<event-handler") ||
-		(!hasMask || (foldedAlpha&sortedAlpha) == sortedAlpha) && containsMIMEFoldASCII(scan, "<sorted-set")) &&
-		(containsMIMEFoldASCII(scan, "<interface>") || containsMIMEFoldASCII(scan, "<handler") || containsMIMEFoldASCII(scan, "processbuilder") || containsMIMEFoldASCII(scan, "eventhandler")) {
+	if has('-') && ((!hasMask || (foldedAlpha&dynProxyAlpha) == dynProxyAlpha) && nodes.has(xmlReadDynamicProxy) ||
+		(!hasMask || (foldedAlpha&evtHdlrAlpha) == evtHdlrAlpha) && nodes.has(xmlReadHandler) ||
+		(!hasMask || (foldedAlpha&sortedAlpha) == sortedAlpha) && nodes.has(xmlReadSortedSet)) &&
+		(nodes.has(xmlReadIface) || nodes.has(xmlReadHandlerElement) || nodes.has(xmlReadBuilder) || nodes.has(xmlReadEvent)) {
 		return SerializedJavaXML, "xstream_proxy_handler_gadget", serialStateConfirmedThreat
 	}
 
@@ -3719,6 +3832,12 @@ func matchEscapedExpressionInjection(b []byte) (string, bool) {
 	return foldEscapedExpressionIntoStack(b)
 }
 
+var escapedExpressionTerms = compileTerms(
+	"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__", "__import__",
+	"__init__", "_memberaccess", "allowstaticmethodaccess", "java.lang.runtime", "processbuilder",
+	"getruntime()", "forname(", "getclassloader", "freemarker.template.utility.execute",
+)
+
 func foldEscapedExpressionIntoStack(b []byte) (string, bool) {
 	var folded [2048]byte
 	n := 0
@@ -3807,10 +3926,7 @@ func foldEscapedExpressionIntoStack(b []byte) (string, bool) {
 		return "", false
 	}
 	view := folded[:n]
-	if containsAnyFold(view,
-		"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__", "__import__", "__init__",
-		"_memberaccess", "allowstaticmethodaccess", "java.lang.runtime", "processbuilder",
-		"getruntime()", "forname(", "getclassloader", "freemarker.template.utility.execute") {
+	if escapedExpressionTerms.ContainsAny(view) {
 		return "escaped_expression_gadget", true
 	}
 	return "", false
@@ -3830,11 +3946,58 @@ func matchFoundationalClassicalGapsMasked(sample []byte, allowSSRF bool, mask [4
 	return literalEvidence{}.classicalMarkup(sample, allowSSRF, mask, hasMask)
 }
 
+const (
+	markupRefScheme = iota
+	markupXslExtension
+	markupXslDocument
+	markupSsiCommand
+	markupSsiLocation
+	markupSsiResource
+	markupXinclude
+	markupHref
+	markupEsi
+	markupSrc
+	markupXslStyle
+	markupXslTransform
+	markupSsiExec
+	markupSsiInclude
+	markupDoctype
+	markupEntity
+)
+
+var markupTerms = compileTermGroups([][]string{
+	markupRefScheme: {
+		"file:", "http://", "https://", "ftp://", "php:", "jar:", "netdoc:", "/etc/", "c:/",
+		"web-inf",
+	},
+	markupXslExtension: {
+		"java.lang.runtime", "processbuilder", "http://xml.apache.org/xalan/java", "php:function",
+		"msxsl:script",
+	},
+	markupXslDocument:  {"document('", "document(\"", "document(&quot;", "document(&apos;"},
+	markupSsiCommand:   {"cmd=", "cgi="},
+	markupSsiLocation:  {"file=", "virtual="},
+	markupSsiResource:  {"/etc/", "..", "web.xml", ".env", "passwd", "win.ini"},
+	markupXinclude:     {"xi:include"},
+	markupHref:         {"href="},
+	markupEsi:          {"<esi:include"},
+	markupSrc:          {"src="},
+	markupXslStyle:     {"<xsl:stylesheet"},
+	markupXslTransform: {"<xsl:transform"},
+	markupSsiExec:      {"<!--#exec"},
+	markupSsiInclude:   {"<!--#include"},
+	markupDoctype:      {"<!doctype"},
+	markupEntity:       {"<!entity"},
+})
+
+var directoryKeysTerms = compileTerms("uid=", "cn=", "mail=", "objectclass=", "userpassword", "samaccountname", "memberof=", "=*)")
+
 func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask [4]uint64, hasMask bool) (classicalInspectMatch, bool) {
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
 	var observed classicalInspectMatch
 	if has('<') && (has(':') || has('!')) && (hasMask || bytes.IndexByte(sample, '<') >= 0) {
+		tags := markupTerms.read(sample)
 		if has(':') {
 			const (
 				includAlpha = (uint64(1) << ('i' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('u' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('e' - 64))
@@ -3844,8 +4007,8 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 			)
 			// 1. XInclude XXE
 			if (!hasMask || (foldedAlpha&xiAlpha) == xiAlpha) && has('=') &&
-				containsMIMEFoldASCII(sample, "xi:include") && containsMIMEFoldASCII(sample, "href=") &&
-				containsAnyFold(sample, "file:", "http://", "https://", "ftp://", "php:", "jar:", "netdoc:", "/etc/", "c:/", "web-inf") {
+				tags.has(markupXinclude) && tags.has(markupHref) &&
+				tags.has(markupRefScheme) {
 				return classicalInspectMatch{
 					family: ClassXXE, behavior: clsBehXXE,
 					chain: "xxe_xinclude_href", isThreat: true,
@@ -3853,7 +4016,7 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 			}
 			// 3. Edge-Side Includes (ESI)
 			if allowSSRF && (!hasMask || (foldedAlpha&esiAlpha) == esiAlpha) && has('=') &&
-				containsMIMEFoldASCII(sample, "<esi:include") && containsMIMEFoldASCII(sample, "src=") {
+				tags.has(markupEsi) && tags.has(markupSrc) {
 				return classicalInspectMatch{
 					family: ClassSSRF, behavior: clsBehSSRF,
 					chain: "esi_include_ssrf", isThreat: true,
@@ -3861,14 +4024,14 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 			}
 			// 4. XSLT Runtime / Extension Gadget Execution & External document() XXE
 			if (!hasMask || (foldedAlpha&xslAlpha) == xslAlpha) &&
-				(containsMIMEFoldASCII(sample, "<xsl:stylesheet") || containsMIMEFoldASCII(sample, "<xsl:transform")) {
-				if containsAnyFold(sample, "java.lang.runtime", "processbuilder", "http://xml.apache.org/xalan/java", "php:function", "msxsl:script") {
+				(tags.has(markupXslStyle) || tags.has(markupXslTransform)) {
+				if tags.has(markupXslExtension) {
 					return classicalInspectMatch{
 						family: ClassSSTI, behavior: clsBehTemplate,
 						chain: "xslt_extension_exec", isThreat: true,
 					}, true
 				}
-				if containsAnyFold(sample, "document('", "document(\"", "document(&quot;", "document(&apos;") {
+				if tags.has(markupXslDocument) {
 					return classicalInspectMatch{
 						family: ClassXXE, behavior: clsBehXXE,
 						chain: "xxe_xslt_document", isThreat: true,
@@ -3877,17 +4040,17 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 			}
 		}
 		// 2. Server-Side Includes (SSI)
-		if has('!') && has('-') && has('#') && has('=') && bytes.Contains(sample, []byte("<!--#")) &&
-			((containsMIMEFoldASCII(sample, "<!--#exec") && containsAnyFold(sample, "cmd=", "cgi=")) ||
-				(containsMIMEFoldASCII(sample, "<!--#include") && containsAnyFold(sample, "file=", "virtual=") &&
-					containsAnyFold(sample, "/etc/", "..", "web.xml", ".env", "passwd", "win.ini"))) {
+		if has('!') && has('-') && has('#') && has('=') &&
+			((tags.has(markupSsiExec) && tags.has(markupSsiCommand)) ||
+				(tags.has(markupSsiInclude) && tags.has(markupSsiLocation) &&
+					tags.has(markupSsiResource))) {
 			return classicalInspectMatch{
 				family: ClassCMDi, behavior: clsBehCommand,
 				chain: "ssi_directive_injection", isThreat: true,
 			}, true
 		}
 		// 2b. XML DTD External Entity / Remote DTD / Internal Entity Expansion Bomb (Billion Laughs)
-		if has('!') && (containsMIMEFoldASCII(sample, "<!doctype") || containsMIMEFoldASCII(sample, "<!entity")) {
+		if has('!') && (tags.has(markupDoctype) || tags.has(markupEntity)) {
 			if chain := classifyClassicalDTDThreat(sample); chain != "" {
 				return classicalInspectMatch{
 					family: ClassXXE, behavior: clsBehXXE,
@@ -3913,7 +4076,7 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 	if has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) &&
 		(bytes.Contains(sample, []byte("*)(")) || bytes.Contains(sample, []byte(")(|(")) || bytes.Contains(sample, []byte(")(&("))) &&
 		(!hasMask || bytes.IndexByte(sample, '=') > 0) &&
-		containsAnyFold(sample, "uid=", "cn=", "mail=", "objectclass=", "userpassword", "samaccountname", "memberof=", "=*)") {
+		directoryKeysTerms.ContainsAny(sample) {
 		return classicalInspectMatch{
 			family: ClassNoSQLiLDAPi, behavior: 0,
 			chain: "ldap_filter_breakout", isThreat: true,
@@ -4086,6 +4249,11 @@ func readDTDQuotedLiteral(b []byte, start int) (lit []byte, next int, ok bool) {
 	return b[j : j+end], j + end + 1, true
 }
 
+var externalRefsTerms = compileTerms(
+	"file:", "http://", "https://", "ftp://", "php:", "expect:", "jar:", "netdoc:", "gopher:",
+	"data:", "dict:", "ldap:", "ldaps:", "rmi:",
+)
+
 func isExternalOrSensitiveSystemURI(u []byte) bool {
 	u = trimASCIISpaceBytes(u)
 	if len(u) == 0 {
@@ -4094,29 +4262,35 @@ func isExternalOrSensitiveSystemURI(u []byte) bool {
 	if u[0] == '/' || (len(u) >= 3 && u[1] == ':' && (u[2] == '/' || u[2] == '\\')) || (len(u) >= 2 && u[0] == '\\' && u[1] == '\\') {
 		return true
 	}
-	return containsAnyFold(u,
-		"file:", "http://", "https://", "ftp://", "php:", "expect:", "jar:",
-		"netdoc:", "gopher:", "data:", "dict:", "ldap:", "ldaps:", "rmi:")
+	return externalRefsTerms.ContainsAny(u)
 }
+
+var remoteDTDRefsTerms = compileTerms("http://", "https://", "ftp://", "file:", "php:", "expect:", "jar:", "netdoc:", "gopher:")
 
 func isRemoteOrFileDTDURI(u []byte) bool {
 	u = trimASCIISpaceBytes(u)
-	return containsAnyFold(u,
-		"http://", "https://", "ftp://", "file:", "php:", "expect:", "jar:", "netdoc:", "gopher:")
+	return remoteDTDRefsTerms.ContainsAny(u)
 }
 
-func isStandardPublicSchemaCatalog(fpi, uri []byte) bool {
-	if containsAnyFold(uri, "file:", "ftp://", "php:", "expect:", "jar:", "netdoc:", "gopher:") {
-		return false
-	}
-	return containsAnyFold(fpi,
+var (
+	catalogLocalTerms = compileTerms("file:", "ftp://", "php:", "expect:", "jar:", "netdoc:", "gopher:")
+	catalogFPITerms   = compileTerms(
 		"-//w3c//", "-//apple//", "-//sun microsystems//", "-//apache", "-//oasis//",
 		"-//hibernate//", "-//mybatis.org//", "-//spring//", "-//jboss//", "-//ietf//",
-		"-//wapforum//", "-//netscape//", "-//freedesktop//") &&
-		containsAnyFold(uri,
-			"w3.org/", "apple.com/", "java.sun.com/", "oracle.com/", "apache.org/",
-			"oasis-open.org/", "hibernate.org/", "mybatis.org/", "springframework.org/",
-			"jboss.org/", "freedesktop.org/")
+		"-//wapforum//", "-//netscape//", "-//freedesktop//",
+	)
+	catalogDomainTerms = compileTerms(
+		"w3.org/", "apple.com/", "java.sun.com/", "oracle.com/", "apache.org/", "oasis-open.org/",
+		"hibernate.org/", "mybatis.org/", "springframework.org/", "jboss.org/", "freedesktop.org/",
+	)
+)
+
+func isStandardPublicSchemaCatalog(fpi, uri []byte) bool {
+	if catalogLocalTerms.ContainsAny(uri) {
+		return false
+	}
+	return catalogFPITerms.ContainsAny(fpi) &&
+		catalogDomainTerms.ContainsAny(uri)
 }
 
 func countXMLReferencesInLiteral(b []byte) int {

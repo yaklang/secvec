@@ -421,6 +421,11 @@ func isCleanEnumToken(b []byte) bool {
 	return true
 }
 
+var (
+	scalarEscapedOperatorsTerms = compileTerms("%27", "%22", "%3c", "%3e", "%00", "%2e%2e", "$ne", "$gt", "$where", "$regex")
+	scalarBooleanOperatorsTerms = compileTerms(" or ", " and ", "union ", "select ")
+)
+
 // isStrictScalarDomainAttackViolation checks whether a parameter whose learned business
 // history is 100% strict scalar (IntID, Float, UUID, HashToken, Timestamp, EnumIdent)
 // received an injection operator breakout or probe token (catching low-context probes like
@@ -443,7 +448,7 @@ func isStrictScalarDomainAttackViolation(expectedDomains, observedDomain HTTPPar
 		}
 	}
 	if bytes.Contains(rawVal, []byte("..")) || bytes.Contains(rawVal, []byte("--")) || bytes.Contains(rawVal, []byte("/*")) ||
-		containsAnyFold(rawVal, "%27", "%22", "%3c", "%3e", "%00", "%2e%2e", "$ne", "$gt", "$where", "$regex") {
+		scalarEscapedOperatorsTerms.ContainsAny(rawVal) {
 		return true
 	}
 	// Boolean / SQL / fuzz probe words injected into a strictly numeric or UUID field!
@@ -452,12 +457,35 @@ func isStrictScalarDomainAttackViolation(expectedDomains, observedDomain HTTPPar
 		switch {
 		case httpEqualFold(trim, "true"), httpEqualFold(trim, "false"), httpEqualFold(trim, "like"),
 			httpEqualFold(trim, "null"), httpEqualFold(trim, "sleep"), httpEqualFold(trim, "admin"),
-			containsAnyFold(trim, " or ", " and ", "union ", "select "):
+			scalarBooleanOperatorsTerms.ContainsAny(trim):
 			return true
 		}
 	}
 	return false
 }
+
+const (
+	vetoDomainSensitive = iota
+	vetoDomainMarkup
+	vetoDomainDSL
+)
+
+var businessVetoTerms = compileTermGroups([][]string{
+	vetoDomainSensitive: {
+		"${jndi:", "<!entity", "\"@type\"", "\"$type\"", "xp_cmdshell", "into outfile",
+		"into dumpfile", "pg_read_file", "load_file(",
+	},
+	vetoDomainMarkup: {
+		"<script", "javascript:", "onerror=", "onload=", "onmouseover=", "onfocus=", "<svg",
+		"<iframe",
+	},
+	vetoDomainDSL: {
+		"<script", "javascript:", "onerror=", "onload=", "union select", "union all select",
+		"pg_sleep(", "waitfor delay", "benchmark(", "extractvalue(", "updatexml(",
+		"information_schema", "pg_catalog", "sqlite_master", "; drop ", "; delete ", "; insert ",
+		"; update ", "; exec ", "' or '1'='1", "\" or \"1\"=\"1", " or 1=1",
+	},
+})
 
 // isCoherentBusinessDomainField checks whether an elevated field on a RichMarkup or CodeQueryDSL
 // route stays strictly within its learned business dialect with zero cross-domain exploit primitives.
@@ -472,13 +500,14 @@ func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, raw []byte, 
 	if slot != nil && (slot.tracks.command || slot.tracks.subshell || slot.tracks.binary || slot.tracks.expression) {
 		return false
 	}
-	if containsAnyFold(raw, "${jndi:", "<!entity", "\"@type\"", "\"$type\"", "xp_cmdshell", "into outfile", "into dumpfile", "pg_read_file", "load_file(") {
+	veto := businessVetoTerms.read(raw)
+	if veto.has(vetoDomainSensitive) {
 		return false
 	}
 
 	if expectedDomains&HTTPDomainRichMarkup != 0 {
 		// Permitted: benign HTML/Markdown formatting; Vetoed: active script/event-handler XSS or SQLi!
-		if containsAnyFold(raw, "<script", "javascript:", "onerror=", "onload=", "onmouseover=", "onfocus=", "<svg", "<iframe") {
+		if veto.has(vetoDomainMarkup) {
 			return false
 		}
 		if v[DimPrimSQLDML] >= 0.65 && v[DimPrimTautology] >= 0.45 {
@@ -490,11 +519,7 @@ func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, raw []byte, 
 	if expectedDomains&HTTPDomainCodeQueryDSL != 0 {
 		// Permitted: legitimate analytical SQL / GraphQL / code snippets;
 		// Vetoed: XSS script injection, UNION/tautology/time-blind SQLi breakouts, or stacked DDL/DML!
-		if containsAnyFold(raw,
-			"<script", "javascript:", "onerror=", "onload=",
-			"union select", "union all select", "pg_sleep(", "waitfor delay", "benchmark(",
-			"extractvalue(", "updatexml(", "information_schema", "pg_catalog", "sqlite_master",
-			"; drop ", "; delete ", "; insert ", "; update ", "; exec ", "' or '1'='1", "\" or \"1\"=\"1", " or 1=1") {
+		if veto.has(vetoDomainDSL) {
 			return false
 		}
 		if v[DimPrimTautology] >= 0.60 || v[Dim2xSubSQLiUnionStack] >= 0.65 || v[Dim2xSubSQLiTimeError] >= 0.70 {

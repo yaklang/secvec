@@ -317,3 +317,13 @@ func containsScalarFold(buf []byte, sub string) bool {
 	}
 	return false
 }
+
+// Deliberately independent of the multi-term compiler.
+func containsAnyFold(b []byte, terms ...string) bool {
+	for _, s := range terms {
+		if containsScalarFold(b, s) {
+			return true
+		}
+	}
+	return false
+}

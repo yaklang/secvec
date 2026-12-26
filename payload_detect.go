@@ -503,6 +503,8 @@ func (s *payloadStream) applyTwoTierSerializationDecision(r *PayloadDetection) {
 	}
 }
 
+var buildDescriptorsTerms = compileTerms("<groupid>", "<artifactid>", "<dependencies>", "implementation(", "testimplementation(")
+
 func isStructuredLogOrBuildJavaMention(b []byte) bool {
 	if len(b) >= 28 && containsMIMEFoldASCII(b, `"@context"`) &&
 		(containsMIMEFoldASCII(b, "schema.org") || containsMIMEFoldASCII(b, "w3.org/ns/")) {
@@ -512,7 +514,7 @@ func isStructuredLogOrBuildJavaMention(b []byte) bool {
 		return false
 	}
 	// Must genuinely be a structured application log line or Maven/Gradle build descriptor
-	if containsAnyFold(b, "<groupid>", "<artifactid>", "<dependencies>", "implementation(", "testimplementation(") {
+	if buildDescriptorsTerms.ContainsAny(b) {
 		return true
 	}
 	eng := getRulesEngine()
