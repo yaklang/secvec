@@ -11,6 +11,8 @@ const (
 	assignmentNonIdent
 	assignmentLine
 	assignmentLong
+	assignmentNonLabel
+	assignmentSpace
 )
 
 const (
@@ -45,8 +47,12 @@ var fieldAssignments = func() *ragel.AssignmentPlan {
 	for i := range s.Tags {
 		if c := byte(i); !isIdentByteASCII(c) && c != '-' {
 			s.Tags[i] |= assignmentNonIdent
+			if c != '.' {
+				s.Tags[i] |= assignmentNonLabel
+			}
 		}
 	}
+	s.Tags[' '] |= assignmentSpace
 	for _, word := range hppPercentPatterns {
 		s.Fragments = append(s.Fragments, ragel.LiteralBit{Bit: word.bit, Text: word.lit})
 	}

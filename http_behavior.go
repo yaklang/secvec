@@ -660,31 +660,6 @@ var nonCleanCookieKVMask0, nonCleanCookieKVMask1 = func() (uint64, uint64) {
 	return m0, m1
 }()
 
-func isStrictCleanCookieKVList(view []byte, m *[4]uint64, fieldName string) bool {
-	if len(view) < 5 || len(view) > 1024 ||
-		(m[0]&nonCleanCookieKVMask0)|(m[1]&nonCleanCookieKVMask1)|m[2]|m[3] != 0 {
-		return false
-	}
-	if m[0]&(1<<'=') == 0 {
-		return false
-	}
-	if m[0]&(1<<'.') != 0 {
-		if maskLetter(m, 'e') && maskLetter(m, 'y') && maskLetter(m, 'j') {
-			return false
-		}
-		if uploadFilenameMasked(view, false, m).family != "" ||
-			(len(view) <= 4 && fieldResourcePathProofMasked(view, fieldName, m).family != "") {
-			return false
-		}
-	}
-	if maskHas(m, '-') && hasToken(view, "filename") {
-		return false
-	}
-	var record assignmentRecord
-	record.read(view)
-	return !record.invalid && !record.extraEqual && record.plain(0)
-}
-
 var nonCleanAcceptMask0, nonCleanAcceptMask1 = func() (uint64, uint64) {
 	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
 	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 /,;*=.+-"
@@ -995,7 +970,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					}
 					return
 				}
-				if isStrictCleanCookieKVList(rawSlice, rawMask, f.name) {
+				if w.simpleCookie(index, sc, rawSlice, rawMask, false) {
 					return
 				}
 				if meta.component == httpValueOnly && rawSlice[0] == '{' && rawSlice[len(rawSlice)-1] == '}' &&
@@ -1014,7 +989,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					return
 				}
 				if !mayBeEncodedScalarMask(rawSlice, rawMask) &&
-					(isPureCleanCookiePipeMask(rawMask) || isStrictCleanCookieKVList(rawSlice, rawMask, f.name) ||
+					(isPureCleanCookiePipeMask(rawMask) || w.simpleCookie(index, sc, rawSlice, rawMask, false) ||
 						(meta.component == httpValueOnly && meta.recordForm(rawSlice, false, true, recordObject))) {
 					return
 				}
@@ -1022,7 +997,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				isCleanCookiePostC99URL(sc, rawSlice, meta, st) {
 				if isPureCleanCookiePipeMask(&st.NormByteMask) ||
 					meta.cookieToken(normSlice, &st.NormByteMask, true, true) ||
-					isStrictCleanCookieKVList(normSlice, &st.NormByteMask, f.name) ||
+					w.simpleCookie(index, sc, normSlice, &st.NormByteMask, true) ||
 					(meta.component == httpValueOnly && (meta.recordForm(normSlice, true, true, recordAny) ||
 						w.cookieTelemetry(index, sc, rawSlice, true))) {
 					return
@@ -1147,7 +1122,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						!hasCaseSensitiveB64Magic(rawSlice) && !hasCaseSensitiveB64Magic(av) &&
 						cookiePassesEncodedScalarGuardFast(LocCookie, rawSlice, av, rawMask, avm) &&
 						!fieldPrototype(sc, hasNorm, av, avm) &&
-						(!maskHas(avm, '&') || !maskHas(avm, '=') || hasDistinctTelemetryCookieKeys(av)) &&
+						(!maskHas(avm, '&') || !maskHas(avm, '=') || w.cookieLane(index, sc, av, hasNorm).keys(av)&assignmentDistinct != 0) &&
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
 						((rawMask[0]|avm[0])&(1<<'.'|1<<'/') == 0 ||
 							(uploadFilenameMasked(rawSlice, false, rawMask).family == "" &&

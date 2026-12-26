@@ -744,6 +744,7 @@ type zeroSignalAnchor struct {
 }
 
 type postC99EvalCache struct {
+	cookieFacts      [2]cookieViewFacts
 	index            int
 	head             [2]uint8
 	telemetry        [2]uint8
@@ -1922,36 +1923,7 @@ func isStrictCleanTelemetryKVCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[
 	if !ok || len(dec) < 8 {
 		return false
 	}
-	if !isStrictCleanTelemetryCookie(meta, nil, raw, dec, len(dec) != len(raw) || maskHas(rm, '+'), name, rm, &dm) {
-		return false
-	}
-	vCheck := dec
-	if len(vCheck) >= 7 && vCheck[0] == '"' && vCheck[len(vCheck)-1] == '"' {
-		vCheck = vCheck[1 : len(vCheck)-1]
-	}
-	if maskHas(&dm, ' ') {
-		rem := vCheck
-		for len(rem) > 0 {
-			amp := bytes.IndexByte(rem, '&')
-			var seg []byte
-			if amp < 0 {
-				seg, rem = rem, nil
-			} else {
-				seg, rem = rem[:amp], rem[amp+1:]
-			}
-			eq := bytes.IndexByte(seg, '=')
-			if eq <= 0 {
-				return false
-			}
-			val := seg[eq+1:]
-			if bytes.IndexByte(val, ' ') >= 0 {
-				if !isWeekdayPrefixASCII(val) && (eng == nil || !allIdentRunsPassEngine3Gram(val, eng)) {
-					return false
-				}
-			}
-		}
-	}
-	return true
+	return isStrictCleanTelemetryCookie(meta, nil, raw, dec, len(dec) != len(raw) || maskHas(rm, '+'), name, rm, &dm, nil, nil, eng)
 }
 
 func isStrictCleanCloudflareOrAnalyticsCookiePreC99(raw []byte, rm *[4]uint64, dst []byte, eng *payloadRulesEngine) bool {
@@ -3160,7 +3132,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 				((len(view) >= 2 && ((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) && !maskHas(vm, '\\') && meta.recordForm(view, hasNorm, true, recordObjectList)) ||
 					meta.cookieToken(view, vm, hasNorm, true) ||
 					(!maskHas(vm, '.') && len(view) >= 16 && len(view) <= 512 && isPureBase64Mask(vm) && !(len(view) >= 4 && (hasMagicB64OrSerLead(view) || hasCaseSensitiveB64Magic(view)))) ||
-					isStrictCleanCookieKVList(view, vm, f.name) ||
+					w.simpleCookie(index, sc, view, vm, hasNorm) ||
 					meta.acceptsKeyHex(raw, &st.RawByteMask) ||
 					w.cookieTelemetry(index, sc, raw, hasNorm)) &&
 				!fieldPrototype(sc, hasNorm, view, vm)) {
@@ -3385,62 +3357,6 @@ func isCleanSingleLayerCookieURL(raw []byte, meta *httpFieldMeta, st *ragel.Stre
 		!hasNestedOrDensePercentEncoding(raw)
 }
 
-func hasDistinctTelemetryCookieKeys(s []byte) bool {
-	var hashes [48]uint32
-	n := 0
-	rem := s
-	for len(rem) > 0 {
-		amp := bytes.IndexByte(rem, '&')
-		var seg []byte
-		if amp < 0 {
-			seg, rem = rem, nil
-		} else {
-			seg, rem = rem[:amp], rem[amp+1:]
-		}
-		if len(seg) == 0 {
-			return false
-		}
-		eq := bytes.IndexByte(seg, '=')
-		if eq <= 0 || eq > 48 {
-			return false
-		}
-		k := seg[:eq]
-		val := seg[eq+1:]
-		if bytes.IndexByte(val, '=') >= 0 {
-			if !(bytes.HasPrefix(val, []byte("https://")) || bytes.HasPrefix(val, []byte("http://"))) {
-				return false
-			}
-			valMask := computeBytePresenceMask(val)
-			if !isStrictCleanPublicHTTPURLPostC99(val, &valMask) {
-				return false
-			}
-		}
-		h := uint32(2166136261)
-		for i := 0; i < len(k); i++ {
-			c := k[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
-				return false
-			}
-			h = (h ^ uint32(c|0x20)) * 16777619
-		}
-		if eqFoldASCII(k, "_method") || eqFoldASCII(k, "http_method") || eqFoldASCII(k, "x-http-method-override") ||
-			eqFoldASCII(k, "content-length") || eqFoldASCII(k, "content_length") {
-			return false
-		}
-		for i := 0; i < n; i++ {
-			if hashes[i] == h {
-				return false
-			}
-		}
-		if n >= len(hashes) {
-			return false
-		}
-		hashes[n] = h
-		n++
-	}
-	return n > 0
-}
-
 func hasCleanSpaceParenthesizedLabelsOnly(view []byte) bool {
 	inParen := false
 	for i := 0; i < len(view); i++ {
@@ -3466,7 +3382,7 @@ func hasCleanSpaceParenthesizedLabelsOnly(view []byte) bool {
 	return !inParen
 }
 
-func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, view []byte, hasNorm bool, name string, rm, vm *[4]uint64) bool {
+func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, view []byte, hasNorm bool, name string, rm, vm *[4]uint64, wire, projection *cookieViewFacts, eng *payloadRulesEngine) bool {
 	if len(raw) < 5 || len(raw) > 4096 || len(view) < 5 || len(view) > 4096 {
 		return false
 	}
@@ -3476,6 +3392,7 @@ func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, v
 	if len(vCheck) >= 7 && vCheck[0] == '"' && vCheck[len(vCheck)-1] == '"' &&
 		bytes.IndexByte(vCheck[1:len(vCheck)-1], '"') < 0 {
 		vCheck = vCheck[1 : len(vCheck)-1]
+		projection = nil
 		innerMask = computeBytePresenceMask(vCheck)
 		vmCheck = &innerMask
 	}
@@ -3546,8 +3463,18 @@ func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, v
 	if !meta.passesEncodedGuard(LocCookie, raw, vCheck, rm, vmCheck) {
 		return false
 	}
-	if maskHas(vmCheck, '&') && maskHas(vmCheck, '=') && !hasDistinctTelemetryCookieKeys(vCheck) && !hppPlainDistinctAssignments(vCheck, 0) {
-		return false
+	pairs := maskHas(vmCheck, '&') && maskHas(vmCheck, '=')
+	labels := sc == nil && maskHas(vmCheck, ' ')
+	if pairs || labels {
+		var shape assignmentShape
+		if labels {
+			shape = inspectCookieAssignments(vCheck, true, eng)
+		} else {
+			shape = projection.keys(vCheck)
+		}
+		if pairs && shape&(assignmentPlain|assignmentDistinct) == 0 || labels && shape&assignmentValidLabels == 0 {
+			return false
+		}
 	}
 	if maskHas(vmCheck, ':') {
 		if sliceHasPrefixASCII(vCheck, "http/") || sliceHasPrefixASCII(vCheck, "data:") ||
@@ -3557,15 +3484,15 @@ func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, v
 		}
 	}
 	if (rm[0]|vmCheck[0])&(1<<'.'|1<<'/') != 0 {
-		if maskHas(rm, '.') && uploadFilenameMasked(raw, false, rm).family != "" {
+		if maskHas(rm, '.') && wire.filename(raw, rm) {
 			return false
 		}
-		if fieldResourcePathProofMasked(raw, name, rm).family != "" {
+		if wire.resource(raw, name, rm) {
 			return false
 		}
 		if hasNorm || len(vCheck) != len(raw) {
-			if uploadFilenameMasked(vCheck, false, vmCheck).family != "" ||
-				fieldResourcePathProofMasked(vCheck, name, vmCheck).family != "" {
+			if projection.filename(vCheck, vmCheck) ||
+				projection.resource(vCheck, name, vmCheck) {
 				return false
 			}
 		}
@@ -3601,7 +3528,12 @@ func (w *HTTPRegionWorkspace) cookieTelemetry(index int, sc *ragel.Scratch, raw 
 			return x == cookieTelemetryMatch
 		}
 	}
-	result := isStrictCleanTelemetryCookie(meta, sc, raw, view, decoded, name, &st.RawByteMask, mask)
+	var wire, proj *cookieViewFacts
+	if eligible {
+		wire = &w.postCache.cookieFacts[ragel.TrackRaw]
+		proj = &w.postCache.cookieFacts[tr]
+	}
+	result := isStrictCleanTelemetryCookie(meta, sc, raw, view, decoded, name, &st.RawByteMask, mask, wire, proj, nil)
 	if eligible {
 		w.postCache.telemetry[tr] = cookieTelemetryOther
 		if result {
@@ -3612,7 +3544,7 @@ func (w *HTTPRegionWorkspace) cookieTelemetry(index int, sc *ragel.Scratch, raw 
 }
 
 func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scratch, raw, norm []byte, hasNorm bool, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats) bool {
-	if canSkipZeroSignalObfuscation(raw, f, meta, st, sc != nil && sc.ZeroDecisionEffects()) {
+	if w.canSkipZeroSignalObfuscation(index, sc, raw, f, meta, st, sc != nil && sc.ZeroDecisionEffects()) {
 		return true
 	}
 	isCookiePair := meta.component == httpPair && f.loc == LocCookie && meta.argument == 0
@@ -3717,7 +3649,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 					return true
 				}
 				if meta.passesEncodedGuard(f.loc, raw, view, rm, vm) {
-					if isStrictCleanCookieKVList(raw, rm, f.name) {
+					if w.simpleCookie(index, sc, raw, rm, false) {
 						return true
 					}
 					if !isCookiePair && raw[0] == '{' && raw[len(raw)-1] == '}' && !maskHas(rm, '\\') &&
@@ -3730,7 +3662,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 				if isPureCleanCookiePipeMask(vm) ||
 					meta.cookieToken(view, vm, hasNorm, true) ||
 					(!maskHas(vm, '.') && isPureBase64Mask(vm) && !(len(view) >= 4 && hasMagicB64OrSerLead(view))) ||
-					isStrictCleanCookieKVList(view, vm, f.name) ||
+					w.simpleCookie(index, sc, view, vm, hasNorm) ||
 					(!isCookiePair && meta.recordForm(view, hasNorm, true, recordObject)) {
 					return true
 				}

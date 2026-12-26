@@ -99,7 +99,7 @@ func isStrictCleanStandardHeader(name string, raw []byte, rm *[4]uint64) bool {
 	return false
 }
 
-func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats, zeroEff bool) bool {
+func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.Scratch, raw []byte, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats, zeroEff bool) bool {
 	if !zeroEff || len(raw) < 1 || len(raw) > 4096 {
 		return false
 	}
@@ -209,7 +209,7 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 		}
 		if !hasNorm {
 			if isPureCleanCookiePipeMask(rm) || isStrictCleanGclCookie(raw, rm) ||
-				isStrictCleanCookieKVList(raw, rm, f.name) || meta.cookieToken(raw, rm, false, false) {
+				w.simpleCookie(index, sc, raw, rm, false) || meta.cookieToken(raw, rm, false, false) {
 				return true
 			}
 			return false
