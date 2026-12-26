@@ -223,3 +223,60 @@ func TestStreamedHeaderAndUploadLiterals(t *testing.T) {
 		}
 	}
 }
+
+func TestScalarWindowPositionsAndIndependentSpelling(t *testing.T) {
+	for _, p := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			s               string
+			head, call, esc bool
+		}{
+			{"0YSOSERIAL", false, false, false},
+			{"ySoSerIaL ", true, false, false},
+			{"123456ad(X", false, false, false},
+			{"1234567Ad(", false, true, false},
+			{"on(aaaaCT(", false, true, false},
+			{"x%3Dy%26z", false, false, true},
+			{"x%253Dy", false, false, false},
+			{"plain", false, false, false},
+		} {
+			b := []byte(tc.s)
+			if _, err := p.ScanStream(b, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
+				t.Fatal(err)
+			}
+			complete := trackLiterals(sc, ragel.TrackRaw, len(b))
+			if !complete.known {
+				t.Fatal("missing complete facts")
+			}
+			m := computeBytePresenceMask(b)
+			for _, f := range []literalEvidence{complete, {}} {
+				if f.objectBoundary(b, true, false) != tc.head || f.objectBoundary(b, false, true) != tc.call ||
+					f.escapedSeparator(b, &m) != tc.esc {
+					t.Fatalf("window %q known=%v", tc.s, f.known)
+				}
+			}
+			if tc.head && complete.objectBoundary(trimScalar(b), true, false) {
+				t.Fatal("outer space reused after trim")
+			}
+			if tc.s == "x%253Dy" {
+				n := sc.NormBytes()
+				mask := computeBytePresenceMask(n)
+				if string(n) != "x=y" || trackLiterals(sc, ragel.TrackDecoded, len(n)).escapedSeparator(n, &mask) {
+					t.Fatal("normalized spelling must not keep the intermediate separator")
+				}
+				var buf [32]byte
+				var pm [4]uint64
+				v, ok := uriProofPlan.Decode(buf[:0], b, &pm)
+				bits, known := uriProofPlan.FoldedLiteralFacts(sc, len(v))
+				first := literalEvidence{bits: bits, known: known, size: len(v)}
+				if !ok || string(v) != "x%3Dy" || known || !first.escapedSeparator(v, &pm) {
+					t.Fatal("intermediate spelling borrowed a different track's absence")
+				}
+			}
+		}
+		sc.Close()
+	}
+}

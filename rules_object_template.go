@@ -993,7 +993,7 @@ func escapedPickleOrNestedMaskPossible(m *[4]uint64) bool {
 	return false
 }
 
-func deserLitPreGate(b []byte, m *[4]uint64) bool {
+func (facts literalEvidence) deserLitPreGate(b []byte, m *[4]uint64) bool {
 	if m == nil {
 		return true
 	}
@@ -1045,53 +1045,7 @@ func deserLitPreGate(b []byte, m *[4]uint64) bool {
 	if m0&(uint64(1)<<'+') != 0 && (low1&chanServLettersMask) == chanServLettersMask {
 		return true
 	}
-	if (low1&ysoserialLettersMask) == ysoserialLettersMask && hasYsoserialFast(b) {
-		return true
-	}
-	if m0&(uint64(1)<<'(') != 0 {
-		for pos := 0; pos < len(b); {
-			idx := findByte(b[pos:], '(')
-			if idx < 0 {
-				break
-			}
-			p := pos + idx
-			if p >= 9 {
-				c1, c2 := b[p-1]|32, b[p-2]|32
-				switch c1 {
-				case 'd':
-					if c2 == 'a' || c2 == 'e' {
-						return true
-					}
-				case 'e':
-					if c2 == 'z' {
-						return true
-					}
-				case 'g':
-					if c2 == 'n' {
-						return true
-					}
-				case 'l':
-					if c2 == 'm' || c2 == 'e' {
-						return true
-					}
-				case 'm':
-					if c2 == 'a' {
-						return true
-					}
-				case 'n':
-					if c2 == 'o' {
-						return true
-					}
-				case 't':
-					if c2 == 'c' {
-						return true
-					}
-				}
-			}
-			pos = p + 1
-		}
-	}
-	return false
+	return facts.objectBoundary(b, (low1&ysoserialLettersMask) == ysoserialLettersMask, m0&(uint64(1)<<'(') != 0)
 }
 
 const spring4ShellLettersMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('l' - 64)) |
@@ -1153,42 +1107,6 @@ func rmiDGCMaskPossible(m *[4]uint64) bool {
 			(low1&rmiHandlerLettersMask) == rmiHandlerLettersMask)
 }
 
-func hasYsoserialFast(b []byte) bool {
-	for pos := 0; pos+10 <= len(b); {
-		i1 := findByte(b[pos:], 'y')
-		i2 := findByte(b[pos:], 'Y')
-		var idx int
-		if i1 >= 0 && (i2 < 0 || i1 < i2) {
-			idx = i1
-		} else if i2 >= 0 {
-			idx = i2
-		} else {
-			return false
-		}
-		p := pos + idx
-		if p+10 <= len(b) && (b[p+1]|32) == 's' && sliceHasPrefixASCII(b[p:], "ysoserial") {
-			return true
-		}
-		pos = p + 1
-	}
-	return false
-}
-
-func hasDotMarshalLoadFast(b []byte) bool {
-	for pos := 7; pos+5 <= len(b); {
-		idx := findByte(b[pos:], '.')
-		if idx < 0 {
-			return false
-		}
-		p := pos + idx
-		if p >= 7 && p+5 <= len(b) && (b[p+1]|32) == 'l' && sliceHasPrefixASCII(b[p-7:], "marshal.load") {
-			return true
-		}
-		pos = p + 1
-	}
-	return false
-}
-
 func marshalBareMaskPossible(m *[4]uint64) bool {
 	if m == nil {
 		return true
@@ -1222,7 +1140,7 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 	c0 := b[0] | 32
 	var hits uint64
-	if deserLitPreGate(b, m) {
+	if facts.deserLitPreGate(b, m) {
 		hits = facts.objectHits(b, m)
 	}
 
@@ -1279,7 +1197,7 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 	if len(b) >= 24 && rmiDGCMaskPossible(m) && facts.contains(b, 1<<factRMI|1<<factRMISink) {
 		return "java_rmi_dgc_deserialization"
 	}
-	if len(b) >= 15 && marshalBareMaskPossible(m) && hasDotMarshalLoadFast(b) &&
+	if len(b) >= 15 && marshalBareMaskPossible(m) && facts.marshalToken(b) &&
 		(otHas(b, "\\x04\\x08") || otHas(b, "bah")) {
 		return "ruby_marshal_load_gadget"
 	}

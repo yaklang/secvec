@@ -340,6 +340,9 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
 		"morpheme_detection.go":         {"readView"},
+		"rules_object_template.go":      {"deserLitPreGate"},
+		"payload_scalar_proof.go":       {"scalarCue", "canObjectTemplatePreMask"},
+		"field_literals.go":             {"objectBoundary", "marshalToken", "escapedSeparator"},
 		"island_lamps_v042.go":          {"checkJSONDuplicateKeysAndDepthL2"},
 		"http_obfuscated_param.go":      {"matchDirectCore", "matchMarkup", "matchKnownDatabaseSyntax", "matchShellOperands", "matchPeeledCore", "inspectParameterFacts"},
 		"http_screen.go":                {"context"},
@@ -379,6 +382,13 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 						id = c.Name
 					case *ast.SelectorExpr:
 						id = c.Sel.Name
+					}
+					switch path {
+					case "rules_object_template.go", "field_literals.go", "payload_scalar_proof.go":
+						switch id {
+						case "findByte", "IndexByte", "seekToken", "hasToken", "hasYsoserialFast", "hasDotMarshalLoadFast":
+							t.Errorf("%s: %s must use the compiled field dictionary", files.Position(n.Pos()), name)
+						}
 					}
 					if path == "morpheme_detection.go" {
 						switch id {

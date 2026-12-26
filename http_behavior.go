@@ -841,9 +841,9 @@ func isStrictClean5PartJWECookie(raw []byte, m *[4]uint64) bool {
 // The morphological projection certifies the original primitive set only.
 // Encoded tokens can still have independent evidence. Consult the live
 // track masks before this lane is reused, including on the short path.
-func scalarStructureCandidate(raw, view []byte, hasNorm bool, rm, vm *[4]uint64) bool {
-	return len(raw) > 0 && canObjectTemplatePreMask(raw, rm) ||
-		hasNorm && len(view) > 0 && canObjectTemplatePreMask(view, vm)
+func scalarStructureCandidate(sc *ragel.Scratch, raw, view []byte, hasNorm bool, rm, vm *[4]uint64) bool {
+	return len(raw) > 0 && trackLiterals(sc, ragel.TrackRaw, len(raw)).canObjectTemplatePreMask(raw, rm) ||
+		hasNorm && len(view) > 0 && trackLiterals(sc, ragel.TrackDecoded, len(view)).canObjectTemplatePreMask(view, vm)
 }
 
 func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v *PVec2x, verifiedClean bool) {
@@ -974,7 +974,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	if beh == 0 {
 		// Lexically quiet is insufficient for structured user values.
 		if verifiedClean && (f.loc == LocQuery || f.loc == LocBody) &&
-			scalarStructureCandidate(rawSlice, normSlice, hasNorm, rawMask, viewMask) {
+			scalarStructureCandidate(sc, rawSlice, normSlice, hasNorm, rawMask, viewMask) {
 			verifiedClean = false
 		}
 		noExecAndLaunch := verifiedClean &&
@@ -1583,7 +1583,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		isCookie := f.loc == LocCookie
 		if !hasNorm && st.URLEncBytes == 0 && !maskHas(&st.RawByteMask, '%') {
 			if isZeroOrMorphClean && (len(raw) < 256 || !interruptedFieldMask(&st.RawByteMask)) &&
-				!(maskHas(&st.RawByteMask, '{') && maskHas(&st.RawByteMask, '}')) && !scalarCue(raw, &st.RawByteMask) {
+				!(maskHas(&st.RawByteMask, '{') && maskHas(&st.RawByteMask, '}')) && !trackLiterals(sc, ragel.TrackRaw, len(raw)).scalarCue(raw, &st.RawByteMask) {
 				return 0, 0
 			}
 			if ((raw[0] == '{' && raw[len(raw)-1] == '}') || (raw[0] == '[' && raw[len(raw)-1] == ']')) &&
@@ -1603,7 +1603,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				!mayMatchEncodedScalarFast(norm, &st.NormByteMask) {
 				if isZeroOrMorphClean && (len(raw) < 256 || (!interruptedFieldMask(&st.RawByteMask) && !interruptedFieldMask(&st.NormByteMask))) &&
 					!(maskHas(&st.NormByteMask, '{') && maskHas(&st.NormByteMask, '}')) &&
-					!scalarCue(raw, &st.RawByteMask) && !scalarCue(norm, &st.NormByteMask) {
+					!trackLiterals(sc, ragel.TrackRaw, len(raw)).scalarCue(raw, &st.RawByteMask) && !trackLiterals(sc, ragel.TrackDecoded, len(norm)).scalarCue(norm, &st.NormByteMask) {
 					return 0, 0
 				}
 				if len(norm) >= 2 && ((norm[0] == '{' && norm[len(norm)-1] == '}') || (norm[0] == '[' && norm[len(norm)-1] == ']')) &&
@@ -1941,7 +1941,7 @@ func canSkipScalarTrackProofO1(raw []byte, sc *ragel.Scratch, hasNorm, isCookie 
 		return false
 	}
 	if !hasNorm && st.URLEncBytes == 0 && !maskHas(&st.RawByteMask, '%') {
-		return !scalarCue(raw, &st.RawByteMask)
+		return !trackLiterals(sc, ragel.TrackRaw, len(raw)).scalarCue(raw, &st.RawByteMask)
 	}
 	if hasNorm && st.NormLen > 4 && (st.SingleLayerURL || (isCookie && isCleanSingleLayerCookieURL(raw, m, st))) && !maskHas(&st.NormByteMask, '%') {
 		norm := sc.NormBytes()
@@ -1951,7 +1951,7 @@ func canSkipScalarTrackProofO1(raw []byte, sc *ragel.Scratch, hasNorm, isCookie 
 			nfb != 'd' && st.NormTrim.FirstByte != '<' && st.NormTrim.FirstByte != '\'' && st.NormTrim.FirstByte != '"' &&
 			!(maskHas(&st.NormByteMask, '+') && operandStarts(norm, "+A")) &&
 			!(maskHas(&st.NormByteMask, '{') && maskHas(&st.NormByteMask, '}')) &&
-			!scalarCue(raw, &st.RawByteMask) && !scalarCue(norm, &st.NormByteMask) {
+			!trackLiterals(sc, ragel.TrackRaw, len(raw)).scalarCue(raw, &st.RawByteMask) && !trackLiterals(sc, ragel.TrackDecoded, len(norm)).scalarCue(norm, &st.NormByteMask) {
 			return true
 		}
 	}

@@ -109,7 +109,7 @@ func (views *fieldProjections) displayField(raw, view []byte, hasNorm bool, fiel
 	}
 	// Punctuation allowed in a display token may also be part of a
 	// serialized object. Defer both representations to the scalar parser.
-	if scalarStructureCandidate(raw, view, hasNorm, rm, vm) {
+	if scalarStructureCandidate(nil, raw, view, hasNorm, rm, vm) {
 		return false
 	}
 	c0 := view[0]
@@ -2358,7 +2358,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		!mayRankOpaqueScalar(n, &st.RawByteMask) &&
 		!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) &&
 		!fieldPrototype(sc, false, raw, &st.RawByteMask) &&
-		((f.loc != LocQuery && f.loc != LocBody) || !canObjectTemplatePreMask(raw, &st.RawByteMask)) {
+		((f.loc != LocQuery && f.loc != LocBody) || !trackLiterals(sc, ragel.TrackRaw, len(raw)).canObjectTemplatePreMask(raw, &st.RawByteMask)) {
 		shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
 		if st.Spaces > 0 {
 			shape, fit = uint8(DimNaturalTextLike+1), 0.80
@@ -2760,7 +2760,9 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 	rm := &st.RawByteMask
 	vm := rm
 	view := raw
+	cueTrack := ragel.TrackRaw
 	if hasNorm {
+		cueTrack = ragel.TrackDecoded
 		vm = &st.NormByteMask
 		view = norm
 	}
@@ -2971,7 +2973,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			!(maskHas(vm, ' ') && (maskHas(vm, '-') || (view[0] >= '0' && view[0] <= '9'))) &&
 			w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, view, rm, vm) &&
 			!hasMagicB64OrSerLead(view) && !sliceHasPrefixASCII(view, "http/") && !sliceHasPrefixASCII(view, "data:") && !sliceHasPrefixASCII(view, "phar:") &&
-			!scalarCue(view, vm) {
+			!trackLiterals(sc, cueTrack, len(view)).scalarCue(view, vm) {
 			const cleanTextAllowed0 = (uint64(0x3ff) << '0') | (1 << ' ') | (1 << ',') | (1 << '-') | (1 << '.') | (1 << ':')
 			const cleanTextAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
 			if (vm[0]&^cleanTextAllowed0) == 0 && (vm[1]&^cleanTextAllowed1) == 0 {
@@ -3013,7 +3015,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 		(rm[0]&(1<<'$'|1<<':') != (1<<'$' | 1<<':')) &&
 		(f.loc == LocHeader || !mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false)) &&
 		w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, view, rm, vm) &&
-		!scalarCue(raw, rm) && (!hasNorm || !scalarCue(view, vm)) {
+		!trackLiterals(sc, ragel.TrackRaw, len(raw)).scalarCue(raw, rm) && (!hasNorm || !trackLiterals(sc, cueTrack, len(view)).scalarCue(view, vm)) {
 		return true
 	}
 	return false

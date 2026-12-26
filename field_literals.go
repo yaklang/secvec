@@ -19,13 +19,18 @@ const (
 	factLocation
 	factImage
 	factObjectBase
-	factRecordBase  = factObjectBase + deserBitGadget + 1
-	factFastCGI     = factRecordBase + sfFastCGI
-	factHeadBase    = factRecordBase + sfCount
-	factSchema      = factHeadBase + len(islandHeadClasses)
-	factLineBase    = factSchema + 1
-	factLineLookup  = factLineBase + 4
-	factExcerptBase = factLineLookup + 1
+	factRecordBase    = factObjectBase + deserBitGadget + 1
+	factFastCGI       = factRecordBase + sfFastCGI
+	factHeadBase      = factRecordBase + sfCount
+	factSchema        = factHeadBase + len(islandHeadClasses)
+	factLineBase      = factSchema + 1
+	factLineLookup    = factLineBase + 4
+	factExcerptBase   = factLineLookup + 1
+	factEscapedEquals = factExcerptBase + upExcerptCount
+	factObjectSeries  = factEscapedEquals + 1
+	factObjectCall    = factObjectSeries + 1
+	factObjectMarshal = factObjectCall + 1
+	factEscapedAmp    = factRecordBase + hppEscAmp
 )
 
 var prototypeLiterals = []ragel.LiteralBit{
@@ -62,8 +67,25 @@ var coreLiterals = append(prototypeLiterals[:len(prototypeLiterals):len(prototyp
 	{Bit: factImage, Text: "jpg"},
 }...)
 
+var objectSeries = []ragel.LiteralBit{{Bit: factObjectSeries, Text: "ysoserial"}}
+var objectCall = []ragel.LiteralBit{
+	{Bit: factObjectCall, Text: "ad("}, {Bit: factObjectCall, Text: "ed("},
+	{Bit: factObjectCall, Text: "ze("}, {Bit: factObjectCall, Text: "ng("},
+	{Bit: factObjectCall, Text: "ml("}, {Bit: factObjectCall, Text: "el("},
+	{Bit: factObjectCall, Text: "am("}, {Bit: factObjectCall, Text: "on("},
+	{Bit: factObjectCall, Text: "ct("},
+}
+var objectMarshal = []ragel.LiteralBit{{Bit: factObjectMarshal, Text: "marshal.load"}}
+var scalarEscapes = []ragel.LiteralBit{
+	{Bit: factEscapedEquals, Text: "%3d"},
+	{Bit: factEscapedAmp, Text: "%26"}, // already declared in scalarRecordSpecs
+}
+
 var fieldLiterals = func() []ragel.LiteralBit {
-	v := coreLiterals
+	v := append(coreLiterals[:len(coreLiterals):len(coreLiterals)], objectSeries...)
+	v = append(v, objectCall...)
+	v = append(v, objectMarshal...)
+	v = append(v, scalarEscapes[0])
 	for _, p := range deserLiteralSpecs {
 		v = append(v, ragel.LiteralBit{Bit: factObjectBase + p.bit, Text: p.lit})
 	}
@@ -140,6 +162,10 @@ func compileFieldLiterals(spec []ragel.LiteralBit) *ragel.LiteralMask {
 
 var (
 	fragmentLiterals = compileFieldLiterals(fieldLiterals)
+	seriesOnly       = compileFieldLiterals(objectSeries)
+	callOnly         = compileFieldLiterals(objectCall)
+	marshalOnly      = compileFieldLiterals(objectMarshal)
+	escapeOnly       = compileFieldLiterals(scalarEscapes)
 	prototypeOnly    = compileFieldLiterals(prototypeLiterals)
 )
 
@@ -163,4 +189,29 @@ func fieldPrototype(sc *ragel.Scratch, decoded bool, b []byte, m *[4]uint64) boo
 	}
 	bits, _ := prototypeOnly.MatchesMasked(b, m)
 	return bits&(1<<factPrototype) != 0
+}
+
+// A submitted alphabet can include bytes removed by outer trimming.
+// Bind the exact window to the checked slice when positions matter.
+func (f literalEvidence) objectBoundary(b []byte, series, calls bool) bool {
+	if len(b) < 10 {
+		return false
+	}
+	complete := f.known && f.size == len(b)
+	return series && seriesOnly.ContainsWithin(b, 0, 1, complete, f.bits&(1<<factObjectSeries) != 0) ||
+		calls && callOnly.ContainsWithin(b, 7, 0, complete, f.bits&(1<<factObjectCall) != 0)
+}
+
+func (f literalEvidence) marshalToken(b []byte) bool {
+	if f.known && len(b) == f.size {
+		return f.bits&(1<<factObjectMarshal) != 0
+	}
+	return marshalOnly.ContainsAny(b)
+}
+
+func (f literalEvidence) escapedSeparator(b []byte, m *[4]uint64) bool {
+	if f.known && len(b) == f.size {
+		return f.bits&(1<<factEscapedAmp|1<<factEscapedEquals) != 0
+	}
+	return (maskHas(m, '2') && maskHas(m, '6') || maskHas(m, '3') && maskLetter(m, 'd')) && escapeOnly.ContainsAny(b)
 }
