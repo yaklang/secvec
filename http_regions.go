@@ -1255,6 +1255,10 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 		w.traceLane(i, sc)
 	}
 	meta.capture(sc)
+	if w.context.screen && sc.Stats.URLEncBytes > 0 && n == sc.Stats.BytesTotal &&
+		(w.frame.batch.slots[i].loc == LocQuery || meta.container == httpForm) {
+		w.fieldViews(meta).fieldSource = w.frame.batch.rawSlices[i]
+	}
 	// A low-rank field may never own a slot. Preserve anomalous bytes
 	// from every lane before top-K selection can discard their evidence.
 	if w.context.screen && (!w.values.blockPass || !w.values.hardAnomaly || w.values.letterIndex != 0 || w.values.markerIndex != 0) {

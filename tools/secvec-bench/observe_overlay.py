@@ -282,7 +282,7 @@ if o.lexemeWork!=nil {
  }()
 }"""},
         "morpheme_field": {"observeIslandCore": ledger},
-        "morpheme/identifier_field": {"FeedProjected": 'svprobe.Visit("local_chunk",chunk,nil); if f!=nil && f.field.HasSpans() {svprobe.Add("local.projected",len(chunk))}'},
+        "morpheme/identifier_field": {"feedField": 'svprobe.Visit("local_chunk",chunk,nil); if form.Valid() && (w.cfg.Mode==ModeQuery || w.cfg.Mode==ModeForm) {svprobe.Add("local.committed_form",len(chunk))}; if f!=nil && f.field.HasSpans() {svprobe.Add("local.projected",len(chunk))}'},
         # Requested physical length is distinct from bytes the bounded
         # parser actually accepted. The derived lane can share raw input.
         "morpheme/workspace": {"feedChunk": """svprobe.Visit("local_input",chunk,w.cfg.Mode)
@@ -385,6 +385,14 @@ defer func(){
     for name, funcs in hooks.items():
         for func, statement in funcs.items():
             sources[name] = inject(sources[name], func, statement)
+    # Count a committed spelling only at use. Binding a field does not
+    # imply its decoder consumes every form transition (or any transition).
+    at = "return c.form.value[view], width"
+    sources["mr/lexeme_transport"] = patch(
+        sources["mr/lexeme_transport"], at, 'svprobe.Add("local.form.reused",width)\n' + at)
+    at = "x, ok := escapeOctet(b[1:])"
+    sources["mr/lexeme_transport"] = patch(
+        sources["mr/lexeme_transport"], at, 'svprobe.Add("local.form.decode",3)\n' + at)
     reuse = "return x == cookieTelemetryMatch"
     sources["sparse_active_v042"] = patch(
         sources["sparse_active_v042"], reuse, 'svprobe.Add("cookie.telemetry.reuse",len(raw))\n' + reuse)

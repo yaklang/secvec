@@ -458,7 +458,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			o.ws = morpheme.NewWorkspace()
 		}
 		single, _ := morpheme.SelectFieldViews(mode, len(raw), completeFieldStats(st, wireBase), false, false)
-		if o.ws.DeclaredFieldOverflowsSinglePrechecked(raw, mode, single) {
+		if o.ws.DeclaredFieldOverflowsWithForm(raw, mode, single, nil, w.committedForm(m, raw)) {
 			c.islandOverflow = true
 		}
 		return observedWS
@@ -529,7 +529,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				o.ws = morpheme.NewWorkspace()
 			}
 			single, _ := morpheme.SelectFieldViews(mode, len(raw), st, false, false)
-			if o.ws.DeclaredFieldOverflowsProjected(raw, mode, single, words) {
+			if o.ws.DeclaredFieldOverflowsWithForm(raw, mode, single, words, w.committedForm(m, raw)) {
 				c.islandOverflow = true
 			}
 			return observedWS
@@ -596,7 +596,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			Transfer: transfer, Hypothesis: hypothesis, Operand: escaped || binding, Compact: compact,
 			Columns: mapping, Layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st),
 			Pair: linePair, SingleView: single, PreForkDerived: preFork, StopAfterRetained: membersOnly,
-			ActiveGrammars: activeG, Words: words,
+			ActiveGrammars: activeG, Words: words, Form: w.committedForm(m, raw),
 		})
 		observedWS = x
 		if membersOnly && !x.Status.HasOverflow() && x.EffectiveTotalAtoms() > morpheme.MaxRetainedAtoms {

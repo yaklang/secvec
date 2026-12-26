@@ -6,15 +6,16 @@ import "github.com/yaklang/minirehs/ragel"
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
 type fieldProjections struct {
-	selection  [2]uint8
-	octets     [2]octetTrack
-	peel       [2]ragel.LiteralView
-	peelReady  uint8
-	lane       [2]ragel.PercentProjection
-	lists      [2]assignmentProjection
-	links      [3]referenceField
-	inner      [2]referenceField
-	innerShape [2]uint8
+	fieldSource []byte
+	selection   [2]uint8
+	octets      [2]octetTrack
+	peel        [2]ragel.LiteralView
+	peelReady   uint8
+	lane        [2]ragel.PercentProjection
+	lists       [2]assignmentProjection
+	links       [3]referenceField
+	inner       [2]referenceField
+	innerShape  [2]uint8
 
 	kept               [2]ragel.PercentProjection
 	expanded           [2][]byte
@@ -30,6 +31,7 @@ type fieldProjections struct {
 }
 
 func (v *fieldProjections) reset() {
+	v.fieldSource = nil
 	v.peelReady = 0
 	v.selection = [2]uint8{}
 	v.octets[0].reset()
@@ -81,7 +83,13 @@ func (v *fieldProjections) layer(raw []byte, sc *ragel.Scratch, form bool, accep
 			i = 1 - i
 		} else {
 			v.used[i] = max(v.used[i], len(raw))
-			*slot = base.Project(v.output[i][:0], raw, sc)
+			// Only bind an immutable source owned by the HTTP workspace.
+			// Private views can point into temporary stack storage.
+			if src := v.fieldSource; len(src) > 0 && len(src) == len(raw) && &src[0] == &raw[0] {
+				*slot = base.ProjectField(v.output[i][:0], src, sc)
+			} else {
+				*slot = base.Project(v.output[i][:0], raw, sc)
+			}
 		}
 	}
 	if b, m, ok, known := slot.Read(accept); known {
@@ -295,4 +303,17 @@ func (v *fieldProjections) navigationText(b []byte, carrier, encoded bool, buf [
 		}
 	}
 	return b, v.reference(false)
+}
+
+// A later reducer may only borrow a layer that this exact field has
+// already produced. No prefetch or secondary decode is requested here.
+func (w *HTTPRegionWorkspace) committedForm(m *httpFieldMeta, raw []byte) ragel.FormSpelling {
+	if w.projections.meta == m && m != nil {
+		for i := range w.projections.lane {
+			if f := w.projections.lane[i].FormSpelling(raw); f.Valid() {
+				return f
+			}
+		}
+	}
+	return ragel.FormSpelling{}
 }
