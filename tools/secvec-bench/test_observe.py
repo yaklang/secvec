@@ -1,7 +1,7 @@
 import unittest
 
 from observe import summary, INVARIANTS, METRICS
-from observe_overlay import inject, validate_stages, summarize_stages
+from observe_overlay import inject, validate_passes, validate_stages, summarize_stages
 
 
 class TestObserve(unittest.TestCase):
@@ -33,6 +33,24 @@ class TestObserve(unittest.TestCase):
         counts["raw.native_continuation"]["Bytes"] = 9
         with self.assertRaises(ValueError):
             validate_stages(obs)
+
+    def test_visits(self):
+        wire = dict(Calls=2, SubmittedBytes=14, SearchedBytes=0, Repeats=1,
+                    RepeatedBytes=7, RepeatedSearchedBytes=0, Unidentified=0)
+        unknown = dict(wire, Calls=1, SubmittedBytes=7, Repeats=0,
+                       RepeatedBytes=0, Unidentified=1)
+        total = {k: wire[k] + unknown[k] for k in wire}
+        visits = {"json.string": total, "json.string.wire": wire,
+                  "json.string.unresolved": unknown}
+        validate_passes({"Visits": visits})
+        total["SubmittedBytes"] += 1
+        with self.assertRaisesRegex(ValueError, "view totals"):
+            validate_passes({"Visits": visits})
+        total["SubmittedBytes"] -= 1
+        unknown["Repeats"] = 1
+        total["Repeats"] += 1
+        with self.assertRaisesRegex(ValueError, "scratch identity"):
+            validate_passes({"Visits": visits})
 
     def test_require_unique_target(self):
         code = "func (w *Scanner) call(\n value []byte,\n) bool {\nreturn true\n}\n"

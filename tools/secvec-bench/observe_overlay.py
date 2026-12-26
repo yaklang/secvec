@@ -65,6 +65,19 @@ def setup_stages(sources, cgo):
             sources[name] = inject(sources[name], func, f'defer svprobe.Start("{func}",{size}).Stop()')
     sources["http_cookie_plan"] = inject(sources["http_cookie_plan"], "projectCookiePairs",
       'defer svprobe.Start("cookie.frame",len(raw)).Stop()')
+    # Separate framing from downstream consumption. For the JSON token
+    # readers the argument is the unconsumed suffix, not the token width.
+    # The passes overlay records the committed length at return.
+    for file, fn, label, width in (
+        ("http_form_plan", "extractPairs", "form.frame", "len(raw)"),
+        ("http_assignment_plan", "read", "form.independent", "len(raw)"),
+        ("http_assignment_plan", "proof", "form.wire_proof", "len(raw)"),
+        ("rules_hpp_record", "comparePairs", "form.compare", "len(s)"),
+        ("http_media_plan", "projectMedia", "media.project", "len(raw)"),
+        ("mr/json_string", "read", "json.string", "0"),
+        ("mr/json_scalar", "Scalar", "json.scalar", "0"),
+    ):
+        sources[file] = inject(sources[file], fn, f'defer svprobe.Start("{label}",{width}).Stop()')
     # The generic scopes include the nested Cookie scope. Sum only self
     # times when accounting for work across all locations.
     for name, fn, label, idx in (
@@ -143,6 +156,30 @@ def validate_stages(obs):
         raise ValueError("native continuation exceeds remaining bytes")
 
 
+def validate_passes(obs):
+    # The wire, field, normalized and scratch views must partition each
+    # operation. A scratch slice has no identity for a repeated visit.
+    views = (".wire", ".raw", ".norm", ".unresolved")
+    visits = obs["Visits"]
+    for name, total in visits.items():
+        if name.endswith(views):
+            if name.rsplit(".", 1)[0] not in visits:
+                raise ValueError("missing operation for " + name)
+            continue
+        parts = [visits.get(name + view, {}) for view in views]
+        for key, count in total.items():
+            if sum(part.get(key, 0) for part in parts) != count:
+                raise ValueError(f"view totals do not reconcile for {name}.{key}")
+        unresolved = parts[-1]
+        if (unresolved.get("Repeats", 0) or
+                unresolved.get("Calls", 0) != total["Unidentified"]):
+            raise ValueError("invalid scratch identity for " + name)
+        if (total["Repeats"] > total["Calls"] - total["Unidentified"] or
+                total["RepeatedBytes"] > total["SubmittedBytes"] or
+                total["SearchedBytes"] > total["SubmittedBytes"]):
+            raise ValueError("impossible visit counts for " + name)
+
+
 def diagnose(out, source, base, args, build, run, verify, command, save):
     dep = Path(command("go", "list", "-m", "-f", "{{.Dir}}", MINI).strip())
     for mode, n in (("stages", args.stages), ("passes", int(args.passes))):
@@ -170,6 +207,8 @@ def diagnose(out, source, base, args, build, run, verify, command, save):
             if mode == "stages":
                 validate_stages(row["Observation"])
                 rows.append(row["Observation"])
+            else:
+                validate_passes(row["Observation"])
         if rows:
             save(out / "stages.json", summarize_stages(rows))
 
@@ -198,6 +237,17 @@ def setup_passes(sources):
             "finishRawAndDecodeStage": 'svprobe.RawStart(lv.n,startI)',
             "finishDecodedAndB64Stage": 'if sc.Stats.HasDecoded{svprobe.Add("norm.track",sc.Stats.NormLen)}',
         },
+        "mr/form_plan": {"Read": 'svprobe.Visit("form.collection",raw,p)'},
+        "mr/cookie_grammar": {"Read": 'svprobe.Visit("cookie.collection",raw,g)'},
+        "mr/media_plan": {"ReadInto": 'svprobe.Visit("media.value",b,p)'},
+        "mr/json_string": {"read": (
+            'defer func(){ n:=f.End; if f.Closed {n++}; '
+            'svprobe.Visit("json.string",b[:n],p) }()'
+        )},
+        "http_assignment_plan": {
+            "read": 'svprobe.Visit("form.independent",raw,nil)',
+            "proof": 'svprobe.Add("form.wire_proof",len(raw))',
+        },
         "mr/percent_plan": {"decode": 'svprobe.Visit("percent_decode",src,p)'},
         "mr/escape_plan": {"Decode": 'svprobe.Visit("escape_decode",src,p)'},
         "mr/literal_mask": {"Matches": 'svprobe.Visit("literal_plan",data,m)'},
@@ -212,6 +262,11 @@ def setup_passes(sources):
     for name, funcs in hooks.items():
         for func, statement in funcs.items():
             sources[name] = inject(sources[name], func, statement)
+    # Measure only committed scalar bytes. Counting len(raw) here would
+    # count the remainder of an entire JSON document for every leaf.
+    sources["mr/json_scalar"] = patch(
+        sources["mr/json_scalar"], "r.read(raw, true)",
+        'r.read(raw, true)\nsvprobe.Visit("json.scalar",raw[:r.token.End],p)')
     s = sources["mr/stream_exec"]
     at = "newI := p.runC99RawFast(data, i, opts, sc, lv)"
     s = patch(s, at, at + "\nsvprobe.NativeAdvance(i,newI,n)")
