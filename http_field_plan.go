@@ -445,3 +445,29 @@ func (v *fieldProjections) labelSyntax(b []byte, decoded, interior bool) labelSy
 	}
 	return x
 }
+
+// The scheme spelling here is case sensitive. A header projected as
+// a pair or a truncated span is independent of the exposed value.
+var pageSchemes = compileWireForms("http://", "https://")
+
+const webTLS uint16 = 1 << 1
+
+func webPrefix(raw []byte) uint16 {
+	bits, _ := pageSchemes.LongestPrefix(raw)
+	return uint16(bits)
+}
+
+// Only identical complete Referer views share the prefix result. As with
+// negotiation forms, wireForm is bound to a single role and field.
+func (m *httpFieldMeta) webReferer(raw []byte, value string) bool {
+	if len(raw) < 7 {
+		return false
+	}
+	if len(raw) != len(value) || &raw[0] != &unsafeStrBytes(value)[0] {
+		return webPrefix(raw) != 0
+	}
+	if m.wireForm == 0 {
+		m.wireForm = formChecked | webPrefix(raw)
+	}
+	return m.wireForm&^formChecked != 0
+}

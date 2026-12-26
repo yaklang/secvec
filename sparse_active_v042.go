@@ -3,7 +3,6 @@
 package secvec
 
 import (
-	"bytes"
 	"math"
 	"math/bits"
 	"strings"
@@ -1219,7 +1218,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	}
 	if f.loc == LocHeader && w.structure == nil && withinDecode && !isProxyTrustHeaderName(f.name) {
 		if f.name == "referer" && w.context.active && w.context.screen &&
-			(bytes.HasPrefix(raw, []byte("https://")) || bytes.HasPrefix(raw, []byte("http://"))) {
+			fm.webReferer(raw, f.value) {
 			w.context.page = true
 		}
 		if extendedFast {
@@ -1770,7 +1769,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		if f.name == "_protocol" || f.name == "_uri_path" ||
 			!w.frame.batch.wireIntegrity.simplePath() ||
 			st.HasDecoded || st.URLEncBytes != 0 || st.Backslashes != 0 ||
-			st.HasAnyRawByte(&nonFieldWord) || bytes.IndexByte(raw, '.') >= 0 ||
+			st.HasAnyRawByte(&nonFieldWord) || maskHas(&st.RawByteMask, '.') ||
 			(n >= 8 && (mayBeCleanEncodedScalar(raw) || peelURLPathBase64(raw) != 0)) {
 			return 0, 0, false
 		}
@@ -2015,7 +2014,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	}
 
 	if w.context.active && w.context.screen && f.loc == LocHeader && f.name == "referer" &&
-		(bytes.HasPrefix(raw, []byte("https://")) || bytes.HasPrefix(raw, []byte("http://"))) {
+		meta.webReferer(raw, f.value) {
 		w.context.page = true
 	}
 	shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
@@ -2039,66 +2038,6 @@ func isCleanCookiePostC99URL(sc *ragel.Scratch, raw []byte, meta *httpFieldMeta,
 		st.NestedLayers <= 2 && meta.layers <= 2 &&
 		st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 &&
 		!maskHas(&st.NormByteMask, '%')
-}
-
-func isStrictCleanClientHintBrandList(view []byte, vm *[4]uint64) bool {
-	n := len(view)
-	if n < 6 || n > 512 || !maskHas(vm, ';') {
-		return false
-	}
-	const chAllowed0 = (uint64(0x3ff) << '0') | (1 << ' ') | (1 << '-') | (1 << '.') | (1 << ':') | (1 << ';')
-	const chAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64)) | (1 << ('|' - 64))
-	if (vm[0]&^chAllowed0) != 0 || (vm[1]&^chAllowed1) != 0 || (vm[2]|vm[3]) != 0 {
-		return false
-	}
-	rem := view
-	segs := 0
-	for len(rem) > 0 {
-		pipe := bytes.IndexByte(rem, '|')
-		var seg []byte
-		if pipe < 0 {
-			seg, rem = rem, nil
-		} else {
-			seg, rem = rem[:pipe], rem[pipe+1:]
-			if len(rem) == 0 {
-				return false
-			}
-		}
-		semi := bytes.IndexByte(seg, ';')
-		if semi < 2 || semi > 48 || semi+1 >= len(seg) {
-			return false
-		}
-		brand, ver := seg[:semi], seg[semi+1:]
-		if len(ver) < 1 || len(ver) > 32 || ver[0] < '0' || ver[0] > '9' || ver[len(ver)-1] < '0' || ver[len(ver)-1] > '9' {
-			return false
-		}
-		b0 := brand[0]
-		if !((b0 >= 'A' && b0 <= 'Z') || (b0 >= 'a' && b0 <= 'z') || (b0 >= '0' && b0 <= '9')) || brand[len(brand)-1] == ' ' {
-			return false
-		}
-		for i := 0; i < len(brand); i++ {
-			if i+1 < len(brand) && ((brand[i] == '.' && brand[i+1] == '.') || (brand[i] == '-' && brand[i+1] == '-')) {
-				return false
-			}
-		}
-		prevDot := false
-		for i := 0; i < len(ver); i++ {
-			vc := ver[i]
-			if vc == '.' {
-				if prevDot {
-					return false
-				}
-				prevDot = true
-				continue
-			}
-			if vc < '0' || vc > '9' {
-				return false
-			}
-			prevDot = false
-		}
-		segs++
-	}
-	return segs >= 1 && !hasPrototypeBytesFoldMasked(view, vm)
 }
 
 func isCleanSingleLayerCookieURL(raw []byte, meta *httpFieldMeta, st *ragel.StreamStats) bool {
@@ -2334,7 +2273,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 	switch f.loc {
 	case LocPath:
 		if !hasNorm && st.URLEncBytes == 0 && st.Backslashes == 0 &&
-			bytes.IndexByte(raw, '.') < 0 && !st.HasAnyRawByte(&nonFieldWord) &&
+			!maskHas(rm, '.') && !st.HasAnyRawByte(&nonFieldWord) &&
 			w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, raw, rm, rm) {
 			return true
 		}

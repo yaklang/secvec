@@ -24,7 +24,15 @@ const (
 	textClassified
 )
 
-func compileAdmissionText(record bool, forms *ragel.ASCIIClassifier) *ragel.TextPlan {
+type admissionGrammar uint8
+
+const (
+	admissionLabel admissionGrammar = iota
+	admissionRecord
+	admissionBrand
+)
+
+func compileAdmissionText(kind admissionGrammar, forms *ragel.ASCIIClassifier) *ragel.TextPlan {
 	s := ragel.TextSpec{Forms: forms}
 	add := func(c ragel.Class, mode ragel.WordMatch, fold bool, values ...string) {
 		for _, v := range values {
@@ -34,9 +42,12 @@ func compileAdmissionText(record bool, forms *ragel.ASCIIClassifier) *ragel.Text
 	for _, t := range prototypeLiterals {
 		add(textPrototype, ragel.WordContains, true, t.Text)
 	}
-	if record {
+	switch kind {
+	case admissionBrand:
+		add(textRepeated, ragel.WordContains, false, "..", "--")
+	case admissionRecord:
 		add(textRecordKey, ragel.WordContains, true, "alg", "jku", "x5u", "kid", "oast")
-	} else {
+	default:
 		add(textRepeated, ragel.WordContains, false, "..", "//", "--")
 		add(textKeyPart, ragel.WordContains, true, "eyj")
 		add(textCommand, ragel.WordPrefix, true, "mv ", "cp ", "dd ")
@@ -52,9 +63,9 @@ func compileAdmissionText(record bool, forms *ragel.ASCIIClassifier) *ragel.Text
 }
 
 var (
-	cookieRecordText = compileAdmissionText(true, nil)
-	displayText      = compileAdmissionText(false, nil)
-	tagText          = compileAdmissionText(false, compileWireForms(tagPair+"(?:,"+tagPair+")+,?"))
+	cookieRecordText = compileAdmissionText(admissionRecord, nil)
+	displayText      = compileAdmissionText(admissionLabel, nil)
+	tagText          = compileAdmissionText(admissionLabel, compileWireForms(tagPair+"(?:,"+tagPair+")+,?"))
 )
 
 type admissionText struct {
@@ -309,4 +320,19 @@ func (w *HTTPRegionWorkspace) telemetryField(meta *httpFieldMeta, lane int, raw 
 	}
 	bits, _ := telemetryID.LongestPrefix(raw)
 	return bits != 0 && !telemetryDots.ContainsAny(view) && !hasTailExecExt(view) && !hasPrototypeBytesFoldMasked(view, &vm) && meta.passesEncodedGuard(LocCookie, raw, view, rm, &vm)
+}
+
+// A brand is 2..48 bytes and a version is 1..32 bytes. Internal dots
+// are permitted. Consecutive dots or dashes and reserved names veto
+// the form on the same spelling, including across chunk boundaries.
+const clientBrand = `[a-zA-Z0-9][a-zA-Z0-9_.: -]{0,46}[a-zA-Z0-9_.:-];[0-9](?:[0-9.]{0,30}[0-9])?`
+
+var clientBrandList = compileAdmissionText(admissionBrand, compileWireForms(clientBrand+`(?:\|`+clientBrand+`)*`))
+
+func isStrictCleanClientHintBrandList(view []byte, mask *[4]uint64) bool {
+	if len(view) < 6 || len(view) > 512 || !maskHas(mask, ';') {
+		return false
+	}
+	r := clientBrandList.Start(nil)
+	return r.Feed(view, true, nil) == 0 && r.Forms != 0 && r.Classes&(textPrototype|textRepeated) == 0
 }

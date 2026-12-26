@@ -342,7 +342,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 		"field_reference_plan.go":       {"redirectSchemeEnd", "qualifiedRedirectHost", "cleanRedirectHost", "bareScore"},
 		"rules_uri_ssrf.go":             {"authorityScores", "scoreHostNumbers", "scoreObfuscatedNumericHost", "redirectInput", "useLeadingAuthority", "project", "consume", "OnEOF"},
 		"http_wire_integrity.go":        {"parseFlexibleIPv4"},
-		"http_field_plan.go":            {"cookieListField", "cookieLabel", "isStrictCleanEmailAddr", "isFastZeroSignalIdentifier"},
+		"http_field_plan.go":            {"cookieListField", "cookieLabel", "isStrictCleanEmailAddr", "isFastZeroSignalIdentifier", "webReferer", "webPrefix"},
 		"rules_launch_assembly.go":      {"commandAssembly", "assemblyFromFacts"},
 		"rules_launch_setting.go":       {"originalLaunch"},
 		"rules_launch_spelling.go":      {"escapedNativeProgram", "markedInvocation"},
@@ -361,7 +361,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 		"http_structured_doc_verify.go": {"verifiedInertXMLDocument", "verifiedInertCodeConfigSnippet"},
 		"http_template_verify.go":       {"verifiedDeclarativeTemplate"},
 		"http_orm_sql_field.go":         {"verifiedORMQuery", "isVerifiedORMQueryView"},
-		"http_admission_text.go":        {"tagField", "cookieRecordField", "projectAdmission", "labelRoles", "telemetryField"},
+		"http_admission_text.go":        {"tagField", "cookieRecordField", "projectAdmission", "labelRoles", "telemetryField", "isStrictCleanClientHintBrandList"},
 	} {
 		f, err := parser.ParseFile(files, path, nil, 0)
 		if err != nil {

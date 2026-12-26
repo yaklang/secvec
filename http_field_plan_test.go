@@ -389,3 +389,53 @@ func TestCookieListTransfer(t *testing.T) {
 		}
 	}
 }
+
+func TestClientHintListFieldAndChunkBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		ok    bool
+	}{
+		{"ABC;12", true}, {"ab;1", false}, {"ab;1|de;2", true},
+		{"abc.123: beta;2.0|XYZ;11", true}, {"ABC.;1", true},
+		{"a;1234", false}, {"_ABC;1", false}, {"AB ;123", false},
+		{"ABC;12|", false}, {"ABC;1..2", false}, {"ABC;1.", false},
+		{"A--B;2", false}, {"A..B;2", false}, {"aConstructor;2", false},
+		{strings.Repeat("C", 48) + ";" + strings.Repeat("1", 32), true},
+		{strings.Repeat("C", 49) + ";12", false}, {"ABC;" + strings.Repeat("3", 33), false},
+		{"Cloud;1|trail;2|abc;4", true}, {"Cloud;1||trail;2", false},
+	} {
+		b := []byte(tc.value)
+		m := computeBytePresenceMask(b)
+		if got := isStrictCleanClientHintBrandList(b, &m); got != tc.ok {
+			t.Fatalf("list %q accepted=%v", tc.value, got)
+		}
+		for i := 0; i <= len(b); i++ {
+			r := clientBrandList.Start(nil)
+			r.Feed(b[:i], false, nil)
+			ok := r.Feed(b[i:], true, nil) == 0 && len(b) >= 6 && r.Forms == 1 && r.Classes&(textRepeated|textPrototype) == 0
+			if ok != tc.ok {
+				t.Fatalf("list %q split %d accepted=%v", tc.value, i, ok)
+			}
+		}
+	}
+}
+func TestWebRefererFieldIdentity(t *testing.T) {
+	for _, v := range []struct {
+		s      string
+		prefix uint16
+	}{
+		{"https://", 2}, {"https://site.example/", 2}, {"http://", 1}, {"HTTP://site.example/", 0}, {" https://abc", 0}, {"hTtps://", 0}, {"https:/", 0},
+	} {
+		var m httpFieldMeta
+		raw := unsafeStrBytes(v.s)
+		if webPrefix(raw) != v.prefix || m.webReferer(raw, v.s) != (v.prefix != 0) {
+			t.Errorf("wrong scheme for %q", v.s)
+		}
+		if m.webReferer([]byte("unrelated"), v.s) || !m.webReferer([]byte("https://"), v.s) {
+			t.Errorf("mixed views for %q", v.s)
+		}
+		if m.webReferer(raw, v.s) != (v.prefix != 0) {
+			t.Errorf("changed prefix for %q", v.s)
+		}
+	}
+}
