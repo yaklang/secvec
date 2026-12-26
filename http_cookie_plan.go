@@ -15,7 +15,27 @@ var objectAssignments = func() *ragel.EncodedObjectPlan {
 	return p
 }()
 
-func compileCookieFields(screen bool) *ragel.CookiePlan {
+const cookieTerminal ragel.FactID = 1
+
+// A fragment can acquire a terminal role only after a real delimiter.
+// The grammar excludes key/value pairs, including a value containing
+// these same bytes. The result is only a prerequisite for shell syntax.
+func cookieFragmentSchema() ragel.Schema {
+	const terminal ragel.Class = 1
+	return ragel.Schema{
+		Words: []ragel.Word{
+			{ID: 1, Text: " ", Match: ragel.WordContains, Class: terminal},
+			{ID: 2, Text: "\t", Match: ragel.WordContains, Class: terminal},
+			{ID: 3, Text: "whoami", Match: ragel.WordExact, Class: terminal},
+			{ID: 4, Text: "printenv", Match: ragel.WordExact, Class: terminal},
+		},
+		Grammar: ragel.Grammar{Rules: []ragel.Production{
+			ragel.When(cookieTerminal, ragel.AllOf(ragel.InRole(ragel.CookieLaterFragment), ragel.HasClass(terminal))),
+		}},
+	}
+}
+
+func compileCookieFields(screen bool) *ragel.CookieGrammar {
 	spec := ragel.CookieSpec{
 		NameContains:  commonNameWords,
 		NameSpecial:   " \t/%<>'\"\x60\x24{}()|\\",
@@ -28,7 +48,14 @@ func compileCookieFields(screen bool) *ragel.CookiePlan {
 		spec.MaxValueBytes = 2048
 		spec.MaxFormBytes = 256
 	}
-	p, err := ragel.CompileCookiePlan(spec)
+	schema := ragel.CookieSchema{Fields: spec}
+	if screen {
+		schema.Fragment = cookieFragmentSchema()
+	} else {
+		schema.ExtraForms = overflowCookieValue
+		schema.MaxExtraBytes = 128
+	}
+	p, err := ragel.CompileCookieSchema(schema)
 	if err != nil {
 		panic(err)
 	}
@@ -48,10 +75,6 @@ var overflowCookieValue = func() *ragel.ASCIIClassifier {
 	return p
 }()
 
-func isTrivialSafeCookieValue(v []byte) bool {
-	return len(v) > 0 && len(v) <= 128 && overflowCookieValue.Classify(v) == 1
-}
-
 func extractCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int) (int, bool) {
 	var names ragel.CookieNames
 	return projectCookiePairs(raw, reqBase, reqStr, pb, limit, &names)
@@ -64,8 +87,8 @@ func projectCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		plan = screenCookieFields
 	}
 	cur := plan.Read(raw)
-	var item ragel.CookiePair
-	for cur.Next(&item, names) {
+	var item ragel.CookieEvent
+	for cur.Next(&item, names, pb.regions == nil && pb.cookies >= limit) {
 		pair := raw[item.Start:item.End]
 		if item.Equal <= item.Start {
 			if item.OrphanHeader && len(pair) >= 8 {
@@ -73,7 +96,7 @@ func projectCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			}
 			pb.stats.CookieFragments++
 			if screen {
-				pb.current.terminalCommand = !item.First && item.Equal < 0 && orphanOperation(pair)
+				pb.current.terminalCommand = !item.First && item.Equal < 0 && fragmentOperation(pair, item.Has(cookieTerminal))
 				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
 				pb.current.terminalCommand = false
 				count++
@@ -96,7 +119,7 @@ func projectCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			embed = pair
 		}
 		if pb.regions == nil {
-			if pb.cookies >= limit && !item.NameMatch && isTrivialSafeCookieValue(value) {
+			if !item.NameMatch && len(value) != 0 && item.ExtraKnown && item.ExtraForms == 1 {
 				pb.stats.FilteredCookies++
 				continue
 			}
