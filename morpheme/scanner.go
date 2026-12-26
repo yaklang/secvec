@@ -4,6 +4,8 @@ import (
 	"math"
 	"math/bits"
 	"unicode/utf8"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 const (
@@ -38,130 +40,6 @@ type SymbolEntry struct {
 	RepeatCount uint16
 	FirstAtomID uint32
 	InlineBytes [MaxVerifySpanBytes]byte
-}
-
-// keywordLookup classifies universal formal-language structural keywords without
-// binding the whole input to one language. Returns (RoleMask, OperatorCode, isKeyword).
-func classifyStructuralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
-	switch len(foldBytes) {
-	case 2:
-		if eqFold2(foldBytes, 'o', 'r') {
-			return RoleKeyword | RoleLogicalOp, OpOr, true
-		}
-		if eqFold2(foldBytes, 'i', 'n') {
-			return RoleKeyword | RoleCmpOp, OpIn, true
-		}
-		if eqFold2(foldBytes, 'i', 's') {
-			return RoleKeyword | RoleCmpOp, OpIs, true
-		}
-		if eqFold2(foldBytes, 'i', 'f') || eqFold2(foldBytes, 'a', 's') || eqFold2(foldBytes, 'd', 'o') {
-			return RoleKeyword, OpNone, true
-		}
-	case 3:
-		if eqFold3(foldBytes, 'a', 'n', 'd') {
-			return RoleKeyword | RoleLogicalOp, OpAnd, true
-		}
-		if eqFold3(foldBytes, 'x', 'o', 'r') {
-			return RoleKeyword | RoleLogicalOp, OpXor, true
-		}
-		if eqFold3(foldBytes, 'n', 'o', 't') {
-			return RoleKeyword | RoleLogicalOp | RolePrefixOp, OpNot, true
-		}
-		if eqFold3(foldBytes, 'd', 'i', 'v') {
-			return RoleKeyword | RoleArithOp, OpDiv, true
-		}
-		if eqFold3(foldBytes, 'm', 'o', 'd') {
-			return RoleKeyword | RoleArithOp, OpMod, true
-		}
-		if eqFold3(foldBytes, 'e', 'n', 'd') {
-			return RoleKeyword | RoleEnd, OpNone, true
-		}
-		if eqFold3(foldBytes, 'f', 'o', 'r') || eqFold3(foldBytes, 'v', 'a', 'r') ||
-			eqFold3(foldBytes, 'l', 'e', 't') || eqFold3(foldBytes, 'n', 'e', 'w') ||
-			eqFold3(foldBytes, 's', 'e', 't') {
-			return RoleKeyword, OpNone, true
-		}
-	case 4:
-		if eqFold4(foldBytes, 'n', 'u', 'l', 'l') {
-			return RoleKeyword | RoleNullLiteral, OpNone, true
-		}
-		if eqFold4(foldBytes, 't', 'r', 'u', 'e') {
-			return RoleKeyword | RoleBoolLiteral, OpNone, true
-		}
-		if eqFold4(foldBytes, 'l', 'i', 'k', 'e') {
-			return RoleKeyword | RoleCmpOp, OpLike, true
-		}
-		if eqFold4(foldBytes, 'f', 'r', 'o', 'm') {
-			return RoleKeyword | RoleSourceClause, OpNone, true
-		}
-		switch {
-		case eqFold4(foldBytes, 'c', 'a', 's', 'e'):
-			return RoleKeyword | RoleChoice, OpNone, true
-		case eqFold4(foldBytes, 'w', 'h', 'e', 'n'):
-			return RoleKeyword | RoleGuard, OpNone, true
-		case eqFold4(foldBytes, 't', 'h', 'e', 'n'):
-			return RoleKeyword | RoleConsequent, OpNone, true
-		case eqFold4(foldBytes, 'e', 'l', 's', 'e'):
-			return RoleKeyword | RoleAlternative, OpNone, true
-		}
-		if eqFold4(foldBytes, 'j', 'o', 'i', 'n') ||
-			eqFold4(foldBytes, 'i', 'n', 't', 'o') || eqFold4(foldBytes, 'e', 'x', 'e', 'c') ||
-			eqFold4(foldBytes, 'e', 'v', 'a', 'l') || eqFold4(foldBytes, 'w', 'i', 't', 'h') ||
-			eqFold4(foldBytes, 'd', 'r', 'o', 'p') || eqFold4(foldBytes, 'c', 'a', 's', 't') {
-			return RoleKeyword, OpNone, true
-		}
-	case 5:
-		if eqFoldSlice(foldBytes, "false") {
-			return RoleKeyword | RoleBoolLiteral, OpNone, true
-		}
-		if eqFoldSlice(foldBytes, "ilike") || eqFoldSlice(foldBytes, "rlike") {
-			return RoleKeyword | RoleCmpOp, OpLike, true
-		}
-		if eqFoldSlice(foldBytes, "union") {
-			return RoleKeyword | RoleSetConnector, OpNone, true
-		}
-		if eqFoldSlice(foldBytes, "where") {
-			return RoleKeyword | RoleFilterClause, OpNone, true
-		}
-		if eqFoldSlice(foldBytes, "order") || eqFoldSlice(foldBytes, "group") ||
-			eqFoldSlice(foldBytes, "limit") || eqFoldSlice(foldBytes, "alter") ||
-			eqFoldSlice(foldBytes, "while") || eqFoldSlice(foldBytes, "async") ||
-			eqFoldSlice(foldBytes, "await") || eqFoldSlice(foldBytes, "const") ||
-			eqFoldSlice(foldBytes, "class") {
-			return RoleKeyword, OpNone, true
-		}
-	case 6:
-		if eqFoldSlice(foldBytes, "regexp") {
-			return RoleKeyword | RoleCmpOp, OpLike, true
-		}
-		if eqFoldSlice(foldBytes, "select") {
-			return RoleKeyword | RoleProjection, OpNone, true
-		}
-		if eqFoldSlice(foldBytes, "having") {
-			return RoleKeyword | RoleFilterClause, OpNone, true
-		}
-		if eqFoldSlice(foldBytes, "insert") ||
-			eqFoldSlice(foldBytes, "update") || eqFoldSlice(foldBytes, "delete") ||
-			eqFoldSlice(foldBytes, "create") ||
-			eqFoldSlice(foldBytes, "return") || eqFoldSlice(foldBytes, "import") ||
-			eqFoldSlice(foldBytes, "typeof") || eqFoldSlice(foldBytes, "export") {
-			return RoleKeyword, OpNone, true
-		}
-	case 7:
-		if eqFoldSlice(foldBytes, "between") {
-			return RoleKeyword | RoleCmpOp, OpBetween, true
-		}
-		if eqFoldSlice(foldBytes, "declare") || eqFoldSlice(foldBytes, "execute") ||
-			eqFoldSlice(foldBytes, "default") {
-			return RoleKeyword, OpNone, true
-		}
-	case 8:
-		if eqFoldSlice(foldBytes, "function") || eqFoldSlice(foldBytes, "distinct") ||
-			eqFoldSlice(foldBytes, "database") || eqFoldSlice(foldBytes, "truncate") {
-			return RoleKeyword, OpNone, true
-		}
-	}
-	return 0, OpNone, false
 }
 
 // lexMode tracks the active single-pass token accumulation state inside one lane.
@@ -243,19 +121,14 @@ type laneLexerCore struct {
 	// Identifier / string accumulator
 	rawHash       uint64
 	foldHash      uint64
-	homoFoldHash  uint64
+	ident         ragel.LexemeFacts
+	comparison    ragel.LexemeMatch
 	inlineBuf     [MaxVerifySpanBytes]byte
-	foldBuf       [MaxVerifySpanBytes]byte
-	homoBuf       [MaxVerifySpanBytes]byte
 	inlineLen     uint16
 	quotedNameLen uint8
 	spelling      quotedSpelling
 	literal       LiteralForm
-	foldLen       uint16
-	homoLen       uint16
 	sigil         byte
-	hasJoiner     bool
-	hasDigitInID  bool
 
 	// Quoted string / bounded lookahead disambiguation state
 	quoteChar       rune
@@ -1851,27 +1724,22 @@ func magKeyFromUint64(neg bool, v uint64) uint64 {
 	return BuildOrderPreservingMagKey(neg, uint16(n), padTop14(top14, cnt))
 }
 
-func (l *laneLexer) startIdent(firstRune rune, sigil byte, ev runeEvent, vStart, vEnd uint32) {
+func (l *laneLexer) beginIdent(pos, view uint32, sigil byte, xf TransformMask) {
 	l.mode = lexIdent
-	l.tokRawStart = ev.rawStart
-	l.tokRawEnd = ev.rawEnd
-	l.tokViewStart = vStart
-	l.tokViewEnd = vEnd
-	l.tokTransform = ev.transform
-	l.tokFlags = AtomFlagMappingExact
-	l.tokScripts = 0
-	l.rawHash = fnvOffset64
-	l.foldHash = fnvOffset64
-	l.homoFoldHash = fnvOffset64
-	l.inlineLen = 0
-	l.foldLen, l.homoLen = 0, 0
-	l.sigil = sigil
-	l.hasJoiner = false
-	l.hasDigitInID = false
+	l.tokRawStart, l.tokViewStart = pos, view
+	l.tokTransform = xf
+	l.tokFlags, l.tokScripts = AtomFlagMappingExact, 0
+	l.ident = identifierWords.StartFacts()
+	l.inlineLen, l.sigil = 0, sigil
 	if sigil != 0 {
-		l.rawHash = fnvStep(l.rawHash, sigil)
-		l.foldHash = fnvStep(l.foldHash, sigil)
+		l.ident.RawHash = fnvStep(l.ident.RawHash, sigil)
+		l.ident.FoldHash = fnvStep(l.ident.FoldHash, sigil)
 	}
+}
+
+func (l *laneLexer) startIdent(firstRune rune, sigil byte, ev runeEvent, vStart, vEnd uint32) {
+	l.beginIdent(ev.rawStart, vStart, sigil, ev.transform)
+	l.tokRawEnd, l.tokViewEnd = ev.rawEnd, vEnd
 	l.appendIdentRune(firstRune)
 }
 
@@ -1881,31 +1749,15 @@ func (l *laneLexer) appendIdentRune(r rune) {
 		return
 	}
 	if l.tokFlags&AtomFlagNonASCII == 0 {
-		l.homoFoldHash = l.foldHash
-		l.homoLen = l.foldLen
-		if n := minInt(int(l.foldLen), MaxVerifySpanBytes); n > 0 {
-			copy(l.homoBuf[:n], l.foldBuf[:n])
-		}
+		l.comparison = l.ident.Match
 	}
 	sc := classifyScript(r)
 	l.tokScripts |= sc
-	if r >= 0x80 {
-		l.tokFlags |= AtomFlagNonASCII
-		if sc&(ScriptHanCJK|ScriptKanaHangul|ScriptArabicHeb) != 0 {
-			l.tokFlags |= AtomFlagCJKOrIntlWord
-		}
+	l.tokFlags |= AtomFlagNonASCII
+	if sc&(ScriptHanCJK|ScriptKanaHangul|ScriptArabicHeb) != 0 {
+		l.tokFlags |= AtomFlagCJKOrIntlWord
 	}
-	if r >= 'A' && r <= 'Z' {
-		l.tokFlags |= AtomFlagHasUpper
-	} else if r >= 'a' && r <= 'z' {
-		l.tokFlags |= AtomFlagHasLower
-	} else if isASCIIDigit(r) {
-		l.hasDigitInID = true
-	} else if r == '_' {
-		l.hasJoiner = true
-	}
-
-	l.rawHash = fnvRune(l.rawHash, r)
+	l.ident.RawHash = fnvRune(l.ident.RawHash, r)
 	var enc [4]byte
 	n := utf8.EncodeRune(enc[:], r)
 	for i := 0; i < n; i++ {
@@ -1921,179 +1773,38 @@ func (l *laneLexer) appendIdentRune(r rune) {
 	fr := r
 	if folded, ok := foldCompatibilityRune(r); ok {
 		fr = folded
-		if r >= 0x80 {
-			l.tokFlags |= AtomFlagFullwidthFolded
-		}
+		l.tokFlags |= AtomFlagFullwidthFolded
 	}
 	if fr >= 'A' && fr <= 'Z' {
 		fr += 32
 	}
-	l.foldHash = fnvRune(l.foldHash, fr)
-	l.foldLen = appendFoldedRune(&l.foldBuf, l.foldLen, fr)
+	l.ident.FoldHash = fnvRune(l.ident.FoldHash, fr)
+	l.ident.Match.Advance(fr)
 
-	// A mixed-script comparison key may have fewer bytes than the
-	// ordinary fold. Keep the original symbol and its hash independent.
+	// Compare only the optional alternate spelling. Symbol identity
+	// always uses the original bounded octets and hash above.
 	hr := fr
 	if hb, ok := foldHomoglyphASCII(r); ok {
 		hr = rune(lowerASCII(hb))
 	}
-	l.homoLen = appendFoldedRune(&l.homoBuf, l.homoLen, hr)
-	l.homoFoldHash = fnvRune(l.homoFoldHash, hr)
+	l.comparison.Advance(hr)
 }
 
-// ASCII needs neither UTF-8 expansion nor compatibility lookup. An
-// earlier non-ASCII letter may have made the two folded lengths differ.
 func (l *laneLexer) appendIdentASCII(b byte) {
-	fold := b
-	if b >= 'a' && b <= 'z' {
-		l.tokScripts |= ScriptASCII
-		l.tokFlags |= AtomFlagHasLower
-	} else if b >= 'A' && b <= 'Z' {
-		l.tokScripts |= ScriptASCII
-		l.tokFlags |= AtomFlagHasUpper
-		fold = b + ('a' - 'A')
-	} else if b >= '0' && b <= '9' {
-		l.hasDigitInID = true
-	} else if b == '_' {
-		l.hasJoiner = true
-	}
-	l.rawHash = (l.rawHash ^ uint64(b)) * fnvPrime64
+	fold := l.ident.PushASCII(b)
 	if l.inlineLen < MaxVerifySpanBytes {
 		l.inlineBuf[l.inlineLen] = b
 	}
 	if l.inlineLen != ^uint16(0) {
 		l.inlineLen++
 	}
-	l.foldHash = (l.foldHash ^ uint64(fold)) * fnvPrime64
-	if l.foldLen < MaxVerifySpanBytes {
-		l.foldBuf[l.foldLen] = fold
-		l.foldLen++
-	} else if l.foldLen == MaxVerifySpanBytes {
-		l.foldLen = MaxVerifySpanBytes + 1
-	}
 	if l.tokFlags&AtomFlagNonASCII != 0 {
-		l.homoFoldHash = (l.homoFoldHash ^ uint64(fold)) * fnvPrime64
-		l.homoLen = appendFoldedASCII(&l.homoBuf, l.homoLen, fold)
+		l.comparison.Advance(rune(fold))
 	}
-}
-
-func appendFoldedASCII(buf *[MaxVerifySpanBytes]byte, n uint16, b byte) uint16 {
-	if n >= MaxVerifySpanBytes {
-		return MaxVerifySpanBytes + 1
-	}
-	buf[n] = b
-	return n + 1
-}
-
-// A key too long to verify stays ineligible even after a 64 KiB token.
-func appendFoldedRune(buf *[MaxVerifySpanBytes]byte, n uint16, r rune) uint16 {
-	if n >= MaxVerifySpanBytes {
-		return MaxVerifySpanBytes + 1
-	}
-	if r < utf8.RuneSelf {
-		buf[n] = byte(r)
-		return n + 1
-	}
-	if int(n)+utf8.RuneLen(r) > len(buf) {
-		return MaxVerifySpanBytes + 1
-	}
-	return n + uint16(utf8.EncodeRune(buf[n:], r))
 }
 
 func (l *laneLexer) mixedLetterScripts() bool {
-	return l.tokScripts&ScriptASCII != 0 && l.tokScripts&(ScriptCyrillic|ScriptGreek) != 0
-}
-
-func classifyUniversalLiteralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
-	switch len(foldBytes) {
-	case 4:
-		if eqFold4(foldBytes, 'n', 'u', 'l', 'l') {
-			return RoleKeyword | RoleNullLiteral, OpNone, true
-		}
-		if eqFold4(foldBytes, 't', 'r', 'u', 'e') {
-			return RoleKeyword | RoleBoolLiteral, OpNone, true
-		}
-	case 5:
-		if eqFoldSlice(foldBytes, "false") {
-			return RoleKeyword | RoleBoolLiteral, OpNone, true
-		}
-	}
-	return 0, OpNone, false
-}
-
-func (l *laneLexer) structuralWordFor(cfg Config) (RoleMask, OperatorCode, bool) {
-	sqlOn := cfg.astEnabled(GrammarASTSQL) || cfg.grammarEnabled(GrammarLangObservers)
-	if !sqlOn {
-		if !cfg.astEnabled(GrammarASTCalls | GrammarASTTemplate | GrammarASTShell) {
-			if l.foldLen <= MaxVerifySpanBytes {
-				return classifyUniversalLiteralWord(l.foldBuf[:l.foldLen])
-			}
-			return 0, OpNone, false
-		}
-		// Non-SQL mode: retain universal literals and JS/template/shell structural words,
-		// physically skipping SQL-only clause/comparison/DDL keywords!
-		checkNonSQL := func(fb []byte) (RoleMask, OperatorCode, bool) {
-			if r, op, ok := classifyUniversalLiteralWord(fb); ok {
-				return r, op, true
-			}
-			switch len(fb) {
-			case 2:
-				if eqFold2(fb, 'i', 'f') || eqFold2(fb, 'i', 'n') || eqFold2(fb, 'd', 'o') {
-					return classifyStructuralWord(fb)
-				}
-			case 3:
-				if eqFold3(fb, 'f', 'o', 'r') || eqFold3(fb, 'v', 'a', 'r') || eqFold3(fb, 'l', 'e', 't') ||
-					eqFold3(fb, 'n', 'e', 'w') || eqFold3(fb, 's', 'e', 't') || eqFold3(fb, 'e', 'n', 'd') {
-					return RoleKeyword, OpNone, true
-				}
-			case 4:
-				if eqFold4(fb, 'e', 'v', 'a', 'l') || eqFold4(fb, 'e', 'x', 'e', 'c') ||
-					eqFold4(fb, 'e', 'l', 's', 'e') || eqFold4(fb, 'w', 'i', 't', 'h') {
-					return classifyStructuralWord(fb)
-				}
-			case 5:
-				if eqFoldSlice(fb, "while") || eqFoldSlice(fb, "async") || eqFoldSlice(fb, "await") ||
-					eqFoldSlice(fb, "const") || eqFoldSlice(fb, "class") {
-					return RoleKeyword, OpNone, true
-				}
-			case 6:
-				if eqFoldSlice(fb, "return") || eqFoldSlice(fb, "import") || eqFoldSlice(fb, "typeof") || eqFoldSlice(fb, "export") {
-					return RoleKeyword, OpNone, true
-				}
-			case 7:
-				if eqFoldSlice(fb, "default") {
-					return RoleKeyword, OpNone, true
-				}
-			case 8:
-				if eqFoldSlice(fb, "function") {
-					return RoleKeyword, OpNone, true
-				}
-			}
-			return 0, OpNone, false
-		}
-		if l.foldLen <= MaxVerifySpanBytes {
-			if roles, op, ok := checkNonSQL(l.foldBuf[:l.foldLen]); ok {
-				return roles, op, true
-			}
-		}
-		if l.homoLen <= MaxVerifySpanBytes && l.mixedLetterScripts() {
-			return checkNonSQL(l.homoBuf[:l.homoLen])
-		}
-		return 0, OpNone, false
-	}
-	return l.structuralWord()
-}
-
-func (l *laneLexer) structuralWord() (RoleMask, OperatorCode, bool) {
-	if l.foldLen <= MaxVerifySpanBytes {
-		if roles, op, ok := classifyStructuralWord(l.foldBuf[:l.foldLen]); ok {
-			return roles, op, true
-		}
-	}
-	if l.homoLen <= MaxVerifySpanBytes && l.mixedLetterScripts() {
-		return classifyStructuralWord(l.homoBuf[:l.homoLen])
-	}
-	return 0, OpNone, false
+	return l.ident.Shape&(ragel.LexemeUpper|ragel.LexemeLower) != 0 && l.tokScripts&(ScriptCyrillic|ScriptGreek) != 0
 }
 
 func (w *Workspace) tryContinueIdent(l *laneLexer, ev runeEvent, vStart, vEnd uint32) bool {
@@ -2131,6 +1842,17 @@ func (w *Workspace) tryContinueIdent(l *laneLexer, ev runeEvent, vStart, vEnd ui
 func (w *Workspace) finishIdentAtom(l *laneLexer) {
 	l.mode = lexIdle
 	flags := l.tokFlags | AtomFlagComplete
+	shape := l.ident.Shape
+	if shape&ragel.LexemeUpper != 0 {
+		flags |= AtomFlagHasUpper
+	}
+	if shape&ragel.LexemeLower != 0 {
+		flags |= AtomFlagHasLower
+	}
+	if shape&(ragel.LexemeUpper|ragel.LexemeLower) != 0 {
+		l.tokScripts |= ScriptASCII
+	}
+	joiner, digit := shape&ragel.LexemeUnderscore != 0, shape&ragel.LexemeDigit != 0
 	if l.tokTransform != 0 {
 		flags |= AtomFlagFromDecoded
 	}
@@ -2148,17 +1870,11 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 	var op OperatorCode
 
 	// Check if this is an adjacent numeric unit suffix (e.g. 100px, 50ms, 32GB)
-	if l.pendBound.KindMask&BoundNumIdent != 0 && l.sigil == 0 && l.foldLen <= 4 && !l.hasDigitInID {
-		fb := l.foldBuf[:l.foldLen]
-		if eqFoldSlice(fb, "px") || eqFoldSlice(fb, "ms") || eqFoldSlice(fb, "gb") ||
-			eqFoldSlice(fb, "mb") || eqFoldSlice(fb, "kb") || eqFoldSlice(fb, "em") ||
-			eqFoldSlice(fb, "vh") || eqFoldSlice(fb, "vw") || eqFoldSlice(fb, "cm") ||
-			eqFoldSlice(fb, "mm") || eqFoldSlice(fb, "hz") || eqFoldSlice(fb, "db") {
-			kind = AtomNumericSuffix
-		}
+	if l.pendBound.KindMask&BoundNumIdent != 0 && l.sigil == 0 && !digit && l.ident.Match.Classes()&unitClass != 0 {
+		kind = AtomNumericSuffix
 	}
 
-	if l.sigil == 0 && !l.hasJoiner && flags&AtomFlagNonASCII == 0 {
+	if l.sigil == 0 && !joiner && flags&AtomFlagNonASCII == 0 {
 		flags |= AtomFlagAlphaNumeric
 	}
 	if kwRoles, kwOp, ok := l.structuralWord(); ok && l.sigil == 0 {
@@ -2177,18 +1893,18 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 			roles |= RoleVarSigil
 		case mixedHomoglyph:
 			kind = AtomMixedIdentifier
-		case flags&AtomFlagCJKOrIntlWord != 0 && !l.hasJoiner && !l.hasDigitInID:
+		case flags&AtomFlagCJKOrIntlWord != 0 && !joiner && !digit:
 			kind = AtomWord
 			roles |= RoleNaturalWord
-		case l.hasJoiner || l.hasDigitInID:
+		case joiner || digit:
 			kind = AtomMixedIdentifier
-		case !l.hasJoiner && !l.hasDigitInID && flags&AtomFlagHasUpper != 0 && flags&AtomFlagHasLower != 0:
+		case !joiner && !digit && flags&AtomFlagHasUpper != 0 && flags&AtomFlagHasLower != 0:
 			// PascalCase / camelCase candidate
 			if l.inlineLen > 0 && l.inlineBuf[0] >= 'A' && l.inlineBuf[0] <= 'Z' && l.inlineLen > 2 {
 				kind = AtomTypeNameCandidate
 				roles |= RoleNaturalWord
 			}
-		case !l.hasJoiner && !l.hasDigitInID:
+		case !joiner && !digit:
 			// Pure alphabetic word holds BOTH Identifier and NaturalWord candidate roles until context resolves!
 			roles |= RoleNaturalWord
 		}
@@ -2196,7 +1912,7 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 
 	// Register/lookup in bounded collision-checked local symbol table
 	symSlot, repeated, exactVerified := w.lookupOrBindSymbol(
-		l.view, l.fieldID, l.scopeID, l.rawHash, l.foldHash, l.inlineLen, l.inlineBuf[:minInt(int(l.inlineLen), MaxVerifySpanBytes)],
+		l.view, l.fieldID, l.scopeID, l.ident.RawHash, l.ident.FoldHash, l.inlineLen, l.inlineBuf[:minInt(int(l.inlineLen), MaxVerifySpanBytes)],
 	)
 	if repeated {
 		flags |= AtomFlagRepeatedLocalSym
@@ -2216,8 +1932,8 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 		RawEnd:    l.tokRawEnd,
 		ViewStart: l.tokViewStart,
 		ViewEnd:   l.tokViewEnd,
-		RawHash:   l.rawHash,
-		FoldHash:  l.foldHash,
+		RawHash:   l.ident.RawHash,
+		FoldHash:  l.ident.FoldHash,
 		ByteLen:   l.inlineLen,
 		Scripts:   l.tokScripts,
 		FieldID:   l.fieldID,
@@ -2391,20 +2107,7 @@ func (w *Workspace) feedASCIIFast(chunk []byte) int {
 			}
 			if (b|0x20) >= 'a' && (b|0x20) <= 'z' || b == '_' {
 				pos0, v0 := w.rawPos, l.viewPos
-				l.mode = lexIdent
-				l.tokRawStart = pos0
-				l.tokViewStart = v0
-				l.tokTransform = 0
-				l.tokFlags = AtomFlagMappingExact
-				l.tokScripts = 0
-				l.rawHash = fnvOffset64
-				l.foldHash = fnvOffset64
-				l.homoFoldHash = fnvOffset64
-				l.inlineLen = 0
-				l.foldLen, l.homoLen = 0, 0
-				l.sigil = 0
-				l.hasJoiner = false
-				l.hasDigitInID = false
+				l.beginIdent(pos0, v0, 0, 0)
 				j := i
 				for j < n && asciiIdentByte(chunk[j]) {
 					l.appendIdentASCII(chunk[j])
@@ -2835,20 +2538,7 @@ func (w *Workspace) feedDualASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSp
 			}
 			if (b|0x20) >= 'a' && (b|0x20) <= 'z' || b == '_' {
 				pos0, vRaw, vDrv := w.rawPos, raw.viewPos, drv.viewPos
-				raw.mode = lexIdent
-				raw.tokRawStart = pos0
-				raw.tokViewStart = vRaw
-				raw.tokTransform = 0
-				raw.tokFlags = AtomFlagMappingExact
-				raw.tokScripts = 0
-				raw.rawHash = fnvOffset64
-				raw.foldHash = fnvOffset64
-				raw.homoFoldHash = fnvOffset64
-				raw.inlineLen = 0
-				raw.foldLen, raw.homoLen = 0, 0
-				raw.sigil = 0
-				raw.hasJoiner = false
-				raw.hasDigitInID = false
+				raw.beginIdent(pos0, vRaw, 0, 0)
 				j := i
 				for j < n && asciiIdentByte(chunk[j]) {
 					raw.appendIdentASCII(chunk[j])
@@ -2860,26 +2550,12 @@ func (w *Workspace) feedDualASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSp
 				raw.tokViewEnd = vRaw + k
 
 				drv.mode = lexIdent
-				drv.tokRawStart = pos0
-				drv.tokRawEnd = pos0 + k
-				drv.tokViewStart = vDrv
-				drv.tokViewEnd = vDrv + k
-				drv.viewPos = vDrv + k
-				drv.tokTransform = 0
-				drv.tokFlags = raw.tokFlags
-				drv.tokScripts = raw.tokScripts
-				drv.rawHash = raw.rawHash
-				drv.foldHash = raw.foldHash
-				drv.homoFoldHash = raw.homoFoldHash
-				drv.inlineLen = raw.inlineLen
-				drv.foldLen = raw.foldLen
-				drv.homoLen = raw.homoLen
-				drv.sigil = 0
-				drv.hasJoiner = raw.hasJoiner
-				drv.hasDigitInID = raw.hasDigitInID
+				drv.tokRawStart, drv.tokRawEnd = pos0, pos0+k
+				drv.tokViewStart, drv.tokViewEnd, drv.viewPos = vDrv, vDrv+k, vDrv+k
+				drv.tokTransform, drv.tokFlags, drv.tokScripts = 0, raw.tokFlags, 0
+				drv.ident, drv.inlineLen, drv.sigil = raw.ident, raw.inlineLen, 0
 				m := minInt(int(k), MaxVerifySpanBytes)
 				copy(drv.inlineBuf[:m], raw.inlineBuf[:m])
-				copy(drv.foldBuf[:m], raw.foldBuf[:m])
 
 				w.rawPos = pos0 + k
 				d.outBytes += k

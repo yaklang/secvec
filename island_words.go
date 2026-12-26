@@ -3,7 +3,7 @@ package secvec
 import (
 	"math/bits"
 
-	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/morpheme"
 )
 
 // The two activation paths share one whole-word classifier. The GraphQL
@@ -13,8 +13,8 @@ var islandWordClasses = [...]uint8{
 	ecSQLStrongKw, ecSQLConnKw, ecSQLFuncKw, ecGraphQLKw, ecProtoKw, ecJSSinkKw, ecShellHeadKw, ecShellHeadKw,
 }
 
-var islandWords = func() *ragel.LexemePlan {
-	cls, err := ragel.CompileASCIIClassifier([]string{
+var islandIdentifiers = func() *morpheme.IdentifierPlan {
+	p, err := morpheme.CompileIdentifierPlan([]string{
 		`(?i:union|rlike|select|having|regexp|waitfor|declare)`,
 		`(?i:or|is|and|xor|not|div|mod|from|null|like|case|when|into|where|ilike|between)`,
 		`(?i:if|chr|ord|hex|elt|iif|md5|char|cast|user|sleep|ascii|unhex|count|concat|substr|nullif|` +
@@ -32,18 +32,17 @@ var islandWords = func() *ragel.LexemePlan {
 			`onmouseup|onmousemove|onmouseout|onkeydown|onkeypress|ondblclick|onfocusin|onfocusout|` +
 			`oncontextmenu|onanimationstart|onanimationend|ontransitionend|onpointerover|onpointerdown|` +
 			`onpointerenter|onbeforetoggle)`,
-	}, 1024)
-	if err != nil {
-		panic(err)
-	}
-	p, err := ragel.CompileLexemePlan("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", cls)
+	})
 	if err != nil {
 		panic(err)
 	}
 	return p
 }()
 
+var islandWords = islandIdentifiers.Lexemes()
+
 func islandWordClass(mask uint64) (uint8, bool) {
+	mask = morpheme.AdditionalClasses(mask)
 	if mask == 0 {
 		return ecWord, false
 	}
