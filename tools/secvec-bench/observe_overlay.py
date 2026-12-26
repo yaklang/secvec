@@ -63,8 +63,12 @@ def setup_stages(sources, cgo):
             continue
         for func, size in funcs.items():
             sources[name] = inject(sources[name], func, f'defer svprobe.Start("{func}",{size}).Stop()')
-    sources["http_cookie_plan"] = inject(sources["http_cookie_plan"], "projectCookiePairs",
-      'defer svprobe.Start("cookie.frame",len(raw)).Stop()')
+    sources["http_cookie_plan"] = inject(sources["http_cookie_plan"], "consumeCookiePairs",
+      'defer svprobe.Start("cookie.frame",0).Stop()')
+    # A wire cursor initially borrows the unconsumed HTTP suffix. The
+    # actual width is known only after the final pair has committed.
+    sources["mr/cookie_line"] = inject(sources["mr/cookie_line"], "CloseCookie",
+      'defer func(){svprobe.Add("cookie.header",out.ValueEnd-out.ValueStart)}()')
     # Separate framing from downstream consumption. For the JSON token
     # readers the argument is the unconsumed suffix, not the token width.
     # The passes overlay records the committed length at return.
@@ -260,6 +264,12 @@ def setup_passes(sources):
             "finishDecodedAndB64Stage": 'if sc.Stats.HasDecoded{svprobe.Add("norm.track",sc.Stats.NormLen)}',
         },
         "mr/form_plan": {"Read": 'svprobe.Visit("form.collection",raw,p)'},
+        "mr/cookie_line": {"CloseCookie": (
+            'defer func(){ if len(line)==0{return}; svprobe.Visit("header.line",line,h.plan.headers); '
+            'if out.ID!=0 && out.Valid {svprobe.Add("header.declared",out.NameEnd-out.NameStart)}; '
+            'b:=out.Value(line); svprobe.Visit("cookie.collection",b,cookies.grammar); '
+            'svprobe.Add("cookie.header",len(b)) }()'
+        )},
         "mr/cookie_grammar": {"Read": 'svprobe.Visit("cookie.collection",raw,g)'},
         # Like JSON strings, Split receives the rest of the block. Only
         # committed physical lines are distinct visits. Count projected

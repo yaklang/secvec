@@ -81,12 +81,19 @@ func extractCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 }
 
 func projectCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int, names *ragel.CookieNames) (count int, orphanHdrInject bool) {
-	screen := pb.regions != nil && pb.regions.screen
-	plan := cookieFields
-	if screen {
-		plan = screenCookieFields
+	cur := pb.cookieGrammar().Read(raw)
+	return consumeCookiePairs(raw, reqBase, reqStr, pb, limit, names, &cur)
+}
+
+func (pb *httpParamBatch) cookieGrammar() *ragel.CookieGrammar {
+	if pb.regions != nil && pb.regions.screen {
+		return screenCookieFields
 	}
-	cur := plan.Read(raw)
+	return cookieFields
+}
+
+func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int, names *ragel.CookieNames, cur *ragel.CookieBatch) (count int, orphanHdrInject bool) {
+	screen := pb.regions != nil && pb.regions.screen
 	var item ragel.CookieEvent
 	for cur.Next(&item, names, pb.regions == nil && pb.cookies >= limit) {
 		pair := raw[item.Start:item.End]

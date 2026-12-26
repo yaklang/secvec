@@ -684,6 +684,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 
 		var cookieNames ragel.CookieNames
+		cookies := pBatch.cookieGrammar().CookieHeaders()
 		var kLowStack [48]byte
 		var field ragel.HeaderLine
 		var control ragel.HTTPControl
@@ -721,7 +722,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		for len(remLines) > 0 {
 			block := remLines
 			var ln, kLow []byte
-			ln, remLines, kLow = requestHead.SplitHeader(remLines, kLowStack[:], wireSketch, &field, &control)
+			ln, remLines, kLow = requestHead.OpenHeader(remLines, kLowStack[:], wireSketch, &field, &control, &cookies)
+			var orphanHdrInject bool
+			streamingCookie := cookies.InHeader()
+			if streamingCookie {
+				_, orphanHdrInject = consumeCookiePairs(block[field.Delimiter+1:], rawReq, reqStr, pBatch, 24, &cookieNames, &cookies)
+				ln, remLines = requestHead.CloseCookie(block, &field, &cookies)
+			}
 			if len(ln) == 0 {
 				if len(block)-len(remLines) > 2 && requestHead.MixedContinuation(remLines) {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleBareLF
@@ -927,7 +934,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if httpBlock[Dim2xHTTPHasAuth-88] < 0.8 {
 					httpBlock[Dim2xHTTPHasAuth-88] = 0.8
 				}
-				_, orphanHdrInject := projectCookiePairs(vBytes, rawReq, reqStr, pBatch, 24, &cookieNames)
+				if !streamingCookie {
+					_, orphanHdrInject = projectCookiePairs(vBytes, rawReq, reqStr, pBatch, 24, &cookieNames)
+				}
 				if screen != nil && ((cookieHdrCount > 1 && !bytes.HasSuffix(trimScalar(reqLine), []byte(" HTTP/2"))) ||
 					orphanHdrInject) {
 					pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict

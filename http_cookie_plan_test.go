@@ -185,3 +185,46 @@ func TestCookieGrammarPropertyAcrossChunks(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieGrammarOwnsPhysicalLine(t *testing.T) {
+	const req = "GET /hello HTTP/1.1\r\nCookie:  id=abc; abc=a b ; id=def  \t\r\nCookie: other=ok\r\nHost: example.test\r\n\r\n"
+	for _, g := range []*ragel.CookieGrammar{cookieFields, screenCookieFields} {
+		var h ragel.HTTPHead
+		var start ragel.StartLine
+		var field ragel.HeaderLine
+		var ctl ragel.HTTPControl
+		var ids ragel.CookieNames
+		var key [48]byte
+		_, rest := h.SplitStart(requestHTTPPlan, []byte(req), &start)
+		cur := g.CookieHeaders()
+		pairs, dups, fields := 0, 0, 0
+		for len(rest) > 0 {
+			block := rest
+			var ln []byte
+			ln, rest, _ = h.OpenHeader(block, key[:], false, &field, &ctl, &cur)
+			if cur.InHeader() != (field.Role == hdrCookie) {
+				t.Fatal("cookie role dispatched via an independent header scan")
+			}
+			if cur.InHeader() {
+				fields++
+				var event ragel.CookieEvent
+				for cur.Next(&event, &ids, false) {
+					if event.Duplicate {
+						dups++
+					}
+					pairs++
+				}
+				ln, rest = h.CloseCookie(block, &field, &cur)
+				if fields == 1 && string(field.Value(ln)) != "id=abc; abc=a b ; id=def" {
+					t.Fatal("value trim")
+				}
+			}
+			if field.Role == hdrHost && string(field.Value(ln)) != "example.test" {
+				t.Fatal("adjacent header")
+			}
+		}
+		if pairs != 4 || fields != 2 || dups != 1 {
+			t.Fatalf("%d %d %d", pairs, fields, dups)
+		}
+	}
+}

@@ -205,9 +205,13 @@ var responseLoginTerms = headerAlternatives("login", "auth", "sso")
 var responseDownloadTerms = headerAlternatives("attachment", "filename=")
 
 func compileHTTPDirection(headers *ragel.HeaderPlan, response bool, terms map[ragel.Role]*ragel.LiteralMask) *ragel.HTTPPlan {
+	var cookie ragel.Role
+	if !response {
+		cookie = hdrCookie
+	}
 	p, err := ragel.CompileHTTPPlan(ragel.HTTPSpec{
 		Start: httpStartPlan, Headers: headers, Response: response,
-		Length: hdrContentLength, Transfer: hdrTransferEncoding,
+		Length: hdrContentLength, Transfer: hdrTransferEncoding, Cookie: cookie,
 		ContentType: hdrContentType, Media: httpMediaPlan, Terms: terms,
 		BodyRules: entityRules(response), LineWindow: 16384,
 	})

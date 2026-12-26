@@ -223,7 +223,7 @@ func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 							}
 						}
 					}
-					pairCursor := name == "http_cookie_plan.go" && fn.Name.Name == "projectCookiePairs" || name == "http_form_plan.go" && fn.Name.Name == "extractPairs"
+					pairCursor := name == "http_cookie_plan.go" && fn.Name.Name == "consumeCookiePairs" || name == "http_form_plan.go" && fn.Name.Name == "extractPairs"
 					if loop, ok := v.(*ast.ForStmt); ok && pairCursor {
 						if call, ok := loop.Cond.(*ast.CallExpr); ok {
 							if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Next" {
@@ -262,7 +262,7 @@ func TestHTTPHeaderRoleDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]int{"requestHead": 0, "responseHead": 0}
+	seen := map[string]int{"requestHead.OpenHeader": 0, "requestHead.CloseCookie": 0, "responseHead.SplitHeader": 0}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "dissectHTTP" {
@@ -279,8 +279,12 @@ func TestHTTPHeaderRoleDispatch(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if _, known := seen[id.Name]; known && x.Sel.Name == "SplitHeader" {
-					seen[id.Name]++
+				callName := id.Name + "." + x.Sel.Name
+				if _, known := seen[callName]; known {
+					seen[callName]++
+				}
+				if callName == "requestHead.SplitHeader" {
+					t.Errorf("%s: cookie and physical header must use the same cursor", fset.Position(call.Pos()))
 				}
 				switch id.Name {
 				case "httpHeaderLines", "requestHeaderTokens", "responseHeaderTokens", "requestHTTPPlan", "responseHTTPPlan":
