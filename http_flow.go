@@ -2278,26 +2278,6 @@ func hasHeaderAfterBlankLine(tb []byte) bool {
 		httpEqualFold(hk, "content-length") || httpEqualFold(hk, "host")
 }
 
-func findCrossLocationQueryFormConflict(pb *httpParamBatch) int {
-	for bi := 0; bi < len(pb.slots); bi++ {
-		bf := pb.slots[bi]
-		if bf.loc != LocBody || len(bf.name) == 0 || bf.name[0] == '_' || len(bf.value) == 0 {
-			continue
-		}
-		bn := []byte(bf.name)
-		if !isHPPIdent(bn) || eqFoldASCII(bn, "role") || eqFoldASCII(bn, "admin") || eqFoldASCII(bn, "_method") {
-			continue
-		}
-		for qi := 0; qi < bi; qi++ {
-			qf := pb.slots[qi]
-			if qf.loc == LocQuery && qf.name == bf.name && len(qf.value) > 0 && qf.value != bf.value {
-				return bi + 1
-			}
-		}
-	}
-	return 0
-}
-
 func scoreUserAgent2xBytes(sc *httpProtocolFlags, hasAcceptLang, hasSecFetch bool, hdrCount int, hb *[40]float32) {
 	if sc == nil {
 		hb[Dim2xHTTPScannerUA-88] = 0.70

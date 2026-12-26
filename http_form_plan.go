@@ -188,3 +188,31 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 	}
 	return count
 }
+
+// The field budget has already been applied to these slots. There can
+// be no more distinct bindings than admitted slots. Keep query and form
+// spelling separate from normalized or joined argument views.
+func findCrossLocationQueryFormConflict(pb *httpParamBatch) int {
+	queries := ragel.StartFieldBindings(len(pb.slots))
+	defer queries.Reset(0)
+	at, status := queries.FirstDifference(len(pb.slots), func(i int) (string, string, ragel.BindingRole) {
+		field := &pb.slots[i]
+		key := field.name
+		if len(field.value) == 0 || len(key) == 0 || len(key) > maxPairIdentifier || key[0] == '_' {
+			return "", "", ragel.SkipBinding
+		}
+		switch field.loc {
+		case LocQuery:
+			return key, field.value, ragel.PublishBinding
+		case LocBody:
+			if pairKeyForms.Classify([]byte(key)) == pairIdentifier {
+				return key, field.value, ragel.CompareBinding
+			}
+		}
+		return "", "", ragel.SkipBinding
+	})
+	if status != 0 {
+		pb.stats.mark(HTTPFieldLimit)
+	}
+	return at + 1
+}

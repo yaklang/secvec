@@ -306,18 +306,6 @@ func overlongOrUEscapeProof(raw []byte) bool {
 	return len(raw) >= 6 && findByte(raw, '%') >= 0 && hppPercentTokens.matches(raw)&(1<<hppOverlong) != 0
 }
 
-func isHPPIdent(b []byte) bool {
-	if len(b) == 0 || len(b) > 33 || (!isASCIIAlphaByte(b[0]) && b[0] != '_') {
-		return false
-	}
-	for i := 1; i < len(b); i++ {
-		if !isIdentByteASCII(b[i]) && b[i] != '-' {
-			return false
-		}
-	}
-	return true
-}
-
 func parseBracketKey(b []byte) (root, subs []byte, ok bool) {
 	if len(b) == 0 || (!isASCIIAlphaByte(b[0]) && b[0] != '_') {
 		return nil, nil, false
