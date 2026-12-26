@@ -173,7 +173,10 @@ func TestIslandFieldViewSources(t *testing.T) {
 					t.Fatal("missing raw run index")
 				}
 			case "Normalized":
-				if work.MappedWords != 5 || work.LogicalOnly != 1 || work.BorrowedFormUnits != 0 || work.UsedBytes != work.ProjectedBytes {
+				// The folded track can supply all four '+' and both percent
+				// units, even though the escaped word is logical only. The
+				// atom comparison above also checks that %42 kept its case.
+				if work.MappedWords != 5 || work.LogicalOnly != 1 || work.BorrowedFormUnits != 6 || work.UsedBytes != work.ProjectedBytes {
 					t.Fatal("no literal/escaped distinction")
 				}
 			case "BorrowedForm":
