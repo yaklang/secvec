@@ -122,6 +122,14 @@ func (r *PayloadDetection) checkContext(e *payloadRulesEngine, sc *ragel.Scratch
 		certain, reattributedRecon = true, true
 	}
 	r.Alert = high && (certain || margin >= model.decision) || supported && (certain || margin >= model.high)
+	// Only contextualize an existing model prediction, with the same
+	// support requirement. A checksum computed over a literal is observable
+	// output but a standalone source sample supplies no execution context.
+	if !r.Alert && supported && p.Label == ClassCMDi && literalChecksumStatement(e, sc, m) {
+		r.Alert = true
+		r.ContextRequired = true
+		r.Source = PayloadFromContext
+	}
 	r.Review = !r.Alert && margin >= model.weak
 	if reattributedRecon && r.Alert {
 		r.Family = ClassReconScanner
@@ -208,14 +216,22 @@ func payloadLiteral(e *payloadRulesEngine, sc *ragel.Scratch, cues payloadCues, 
 	return false
 }
 
+func payloadDocumentCues(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, tr ragel.TrackKind) (code, markup bool) {
+	f := &e.flags
+	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
+	slot := func(id ragel.SlotID) bool { return sc.TrackSlot(tr, id) > 0 }
+	code = flag(f.leadingComment) || flag(f.leadingCode) || slot(e.slots.srcDecls) || slot(e.slots.srcKeywords) || slot(e.slots.jsModuleHdr) || slot(e.slots.mdMarkers) || m.sourceCodeSignal > .2 || m.minJSSignal > .2
+	markup = flag(f.leadingMarkup) || flag(f.htmlDocMarkup) || flag(f.xmlCloseTag) || slot(e.slots.htmlBlocks)
+	return
+}
+
 func corroboratedPayload(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, p *Prediction, tr ragel.TrackKind) bool {
 	f, c := &e.flags, &e.ids
 	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
 	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
 	slot := func(id ragel.SlotID) bool { return sc.TrackSlot(tr, id) > 0 }
 	sql := sc.HasFlag(f.standaloneSQL)
-	code := flag(f.leadingComment) || flag(f.leadingCode) || slot(e.slots.srcDecls) || slot(e.slots.srcKeywords) || slot(e.slots.jsModuleHdr) || slot(e.slots.mdMarkers) || m.sourceCodeSignal > .2 || m.minJSSignal > .2
-	markup := flag(f.leadingMarkup) || flag(f.htmlDocMarkup) || flag(f.xmlCloseTag) || slot(e.slots.htmlBlocks)
+	code, markup := payloadDocumentCues(e, sc, m, tr)
 	if m.hardExploit && !sql && !markup && !sc.HasFlag(f.leadingMarkup) && !sc.HasFlag(f.xmlCloseTag) {
 		return true
 	}
@@ -302,4 +318,18 @@ func isBenignReconProbeContext(e *payloadRulesEngine, sc *ragel.Scratch, m *segm
 
 func corroboratedReconProbe(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, tr ragel.TrackKind) bool {
 	return sc.TrackHasUnfencedFlag(tr, e.flags.vulnAssessProbe) && !isBenignReconProbeContext(e, sc, m, tr)
+}
+
+func literalChecksumStatement(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary) bool {
+	if !sc.MorphemeReady() || !sc.Morpheme.HasRawRule(e.reactive.outputChecksum) {
+		return false
+	}
+	code, markup := payloadDocumentCues(e, sc, m, ragel.TrackRaw)
+	st := &sc.Stats
+	return !code && !markup && !m.inCodeFence && !st.HasFences && !st.HasDecoded && st.ValidUTF8 &&
+		sc.Morpheme.Status == ragel.MorphemeStatusComplete && sc.Morpheme.BoundMask&ragel.MorphBoundCommentCand == 0 &&
+		st.Ctrls == 0 && st.NullBytes == 0 && st.Backslashes == 0 && st.B64Len == 0 &&
+		st.Freq[';'] == 1 && st.Freq['('] == 1 && st.Freq[')'] == 1 && st.QuotesSingle+st.QuotesDouble == 2 &&
+		st.RawTrim.LastByte == ';' && st.Freq['\n'] == 0 && st.Freq['\r'] == 0 &&
+		!sc.HasFlag(e.flags.standaloneSQL) && !sc.HasFlag(e.flags.tmplDelims)
 }

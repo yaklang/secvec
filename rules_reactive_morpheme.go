@@ -6,10 +6,11 @@ import "github.com/yaklang/minirehs/ragel"
 // rule IDs and 256-bit group masks partitioned across 4 disjoint sub-domains so
 // online HTTP/Payload behavior & island gates dispatch in O(1) from sc.Morpheme.
 type reactiveMorphemeSpec struct {
-	cb    reactiveCallbacksSpec
-	web   reactiveWebDataSpec
-	proto reactiveProtocolIOSpec
-	gate  reactiveGateSpec
+	cb             reactiveCallbacksSpec
+	web            reactiveWebDataSpec
+	proto          reactiveProtocolIOSpec
+	gate           reactiveGateSpec
+	outputChecksum ragel.MorphemeRuleID
 }
 
 func registerReactiveMorpheme(b *ragel.Builder, s *embedRulesSpec) {
@@ -17,6 +18,21 @@ func registerReactiveMorpheme(b *ragel.Builder, s *embedRulesSpec) {
 	registerReactiveWebData(b, s)
 	registerReactiveProtocolIO(b, s)
 	registerReactiveGate(b, s)
+
+	// A single, explicitly terminated output statement with a quoted
+	// argument to a checksum function. This is a grammar witness for
+	// payload classification, never a decision on a word or a substring.
+	head := b.MorphemeClass("output_directive", "echo", "print")
+	checks := b.MorphemeClass("scalar_checksum", "md5", "sha1", "crc32")
+	s.reactive.outputChecksum = b.AddMorphemeRuleTracks("literal_checksum_output", ragel.TrackMaskRaw,
+		ragel.MorphStepIdentClass(head).AtFirst(),
+		ragel.MorphStepIdentClass(checks).ReqBound(ragel.MorphBoundWhitespace|ragel.MorphBoundWhitespaceRun),
+		ragel.MorphStepPunct('('),
+		ragel.MorphStepFam(1<<ragel.MorphFamQuoteString).ClosedString().LenBetween(3, 0),
+		ragel.MorphStepPunct(')'),
+		ragel.MorphStepPunct(';'),
+		ragel.MorphStepEOF(0),
+	)
 }
 
 func reactiveSetRuleBit(mask *[4]uint64, id ragel.MorphemeRuleID) {
