@@ -880,74 +880,6 @@ func isStrictCleanPublicHTTPURLPostC99(view []byte, m *[4]uint64) bool {
 		!(maskHas(m, '_') && maskHas(m, '=') && hasToken(view, "artifact_uri="))
 }
 
-func isBlockedFastJSONCookieOnlyKey(k []byte) bool {
-	switch string(k) {
-	case "constructor", "prototype", "classloader",
-		"role", "roles", "user_role", "account_role", "access_level",
-		"admin", "isadmin", "is_admin",
-		"permissions", "permission", "privileges",
-		"http_method", "x-http-method-override",
-		"content-length", "content_length", "transfer-encoding", "transfer_encoding",
-		"cmd", "command", "args", "arguments", "argv",
-		"alg", "jku", "x5u", "kid",
-		"run", "exec", "script", "shell", "sh", "inline", "entrypoint",
-		"eval", "evalsha", "loadstring", "function", "sleep",
-		"phar", "machinekey", "binaryformatter", "serialize_handler",
-		"php_session_upload_progress", "hessian", "ysoserial", "unicastref",
-		"dgcimpl_stub", "remoteobjectinvocationhandler", "unserialize", "nd_func",
-		"channelservices", "crossappdomaindelegate", "objectinputstream",
-		"enabledefaulttyping", "xstream", "kryo", "readclassandobject",
-		"setregistrationrequired", "marshal", "keras", "onnx", "onnxruntime",
-		"torch", "tokenizer_config", "antbuilder", "ognl", "trust_remote_code":
-		return true
-	default:
-		return false
-	}
-}
-
-func isBlockedFastJSONCookieKey(k []byte) bool {
-	switch string(k) {
-	case "constructor", "prototype",
-		"role", "roles", "user_role", "account_role", "access_level",
-		"admin", "isadmin", "is_admin",
-		"action", "scope",
-		"http_method", "x-http-method-override",
-		"user", "username",
-		"cmd", "command", "args", "arguments", "argv",
-		"alg", "payload", "claims",
-		"permissions", "permission",
-		"content-length", "content_length", "transfer-encoding", "transfer_encoding",
-		"scripts", "spec", "containers", "initcontainers",
-		"securitycontext", "privileged", "allowprivilegeescalation",
-		"capabilities", "add", "volumes", "hostpath", "path",
-		"jsonrpc", "method", "op", "kid",
-		"url", "uri", "endpoint", "artifact_uri", "callback",
-		"run", "exec", "script", "shell", "sh", "inline", "entrypoint",
-		"pre_hook", "post_hook", "preinstall", "install", "postinstall",
-		"execstart", "execstartpre", "execstartpost", "execstop",
-		"id", "uid", "user_id", "userid", "login", "email",
-		"password", "passwd", "pwd", "pass", "secret", "token",
-		"access_token", "api_key", "apikey", "credential",
-		"tenant_id", "account_id", "auth",
-		"privileges", "groups",
-		"mapreduce", "map", "reduce", "init", "accumulate", "finalize", "body",
-		"match_all", "wildcard", "where",
-		"eval", "evalsha", "config", "flushall", "flushdb", "slaveof", "replicaof",
-		"module", "keys", "redis", "loadstring", "function", "sleep", "fragment",
-		"classloader", "phar", "machinekey", "binaryformatter", "serialize_handler",
-		"php_session_upload_progress", "hessian", "ysoserial", "unicastref",
-		"dgcimpl_stub", "remoteobjectinvocationhandler", "unserialize", "nd_func",
-		"channelservices", "crossappdomaindelegate", "objectinputstream",
-		"enabledefaulttyping", "xstream", "kryo", "readclassandobject",
-		"setregistrationrequired", "marshal", "keras", "onnx", "onnxruntime",
-		"torch", "tokenizer_config", "antbuilder", "base64", "ognl", "validation",
-		"trust_remote_code":
-		return true
-	default:
-		return false
-	}
-}
-
 func isStrictCleanGclCookie(raw []byte, m *[4]uint64) bool {
 	n := len(raw)
 	if n < 6 || n > 96 || (m[0]&((nonCleanCookiePipeMask0&^(uint64(1)<<'$'))|(1<<':'))) != 0 ||
@@ -990,557 +922,6 @@ func isStrictClean5PartJWECookie(raw []byte, m *[4]uint64) bool {
 		}
 	}
 	return dots == 4 && emptySegs >= 1 && segStart < len(raw) && !hasToken(raw, "eyjhbgnioijub25l")
-}
-
-func isStrictCleanFlatJSONCookie(view []byte, allowValSpace bool) bool {
-	return isStrictCleanFlatJSONCookieLoc(view, allowValSpace, false)
-}
-
-func isCleanFlatJSONRichStringVal(val []byte) bool {
-	if len(val) > 512 {
-		return false
-	}
-	if len(val) >= 4 && (sliceHasPrefixASCII(val, "eyj") || sliceHasPrefixASCII(val, "ro0a") ||
-		sliceHasPrefixASCII(val, "gasv") || sliceHasPrefixASCII(val, "aced") ||
-		sliceHasPrefixASCII(val, "http/") || sliceHasPrefixASCII(val, "data:") ||
-		sliceHasPrefixASCII(val, "phar:") || sliceHasPrefixASCII(val, "file:") ||
-		sliceHasPrefixASCII(val, "gopher:") || sliceHasPrefixASCII(val, "dict:") ||
-		sliceHasPrefixASCII(val, "ldap:") || sliceHasPrefixASCII(val, "javascript:") ||
-		sliceHasPrefixASCII(val, "vbscript:") || sliceHasPrefixASCII(val, "jar:")) {
-		return false
-	}
-	hasDot, hasSlash := false, false
-	for j := 0; j < len(val); j++ {
-		c := val[j]
-		if c == '.' {
-			hasDot = true
-			if j+1 < len(val) && val[j+1] == '.' {
-				return false
-			}
-		} else if c == '-' {
-			if j+1 < len(val) && val[j+1] == '-' {
-				return false
-			}
-		} else if c == '/' {
-			hasSlash = true
-			if j+1 < len(val) && val[j+1] == '/' {
-				if !((j == 5 && sliceHasPrefixASCII(val, "http://")) || (j == 6 && sliceHasPrefixASCII(val, "https://"))) {
-					return false
-				}
-			}
-		}
-	}
-	if hasDot && (val[len(val)-1] == '.' || hasTailExecExt(val)) {
-		return false
-	}
-	if hasSlash && len(val) > 1 && !(sliceHasPrefixASCII(val, "https://") || sliceHasPrefixASCII(val, "http://")) {
-		valMask := computeBytePresenceMask(val)
-		if uploadFilenameMasked(val, false, &valMask).family != "" || fieldResourcePathProofMasked(val, "", &valMask).family != "" {
-			return false
-		}
-	}
-	return true
-}
-
-func isStrictCleanFlatJSONCookieLoc(view []byte, allowValSpace, isCookie bool) bool {
-	n := len(view)
-	maxLen := 1536
-	if allowValSpace || isCookie {
-		maxLen = 4096
-	}
-	if n < 7 || n > maxLen || view[0] != '{' || view[n-1] != '}' {
-		return false
-	}
-	var keys [64][]byte
-	var keyScope [64]uint8
-	keyCnt := 0
-	depth := 1
-	scopeSeq := uint8(1)
-	curScope := uint8(1)
-	var parentScope [6]uint8
-	i := 1
-	for {
-		for allowValSpace && i < n-1 && view[i] == ' ' {
-			i++
-		}
-		if i >= n-1 || view[i] != '"' || keyCnt >= len(keys) {
-			return false
-		}
-		i++
-		kStart := i
-		for i < n-1 && view[i] != '"' {
-			c := view[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || (isCookie && c == '.')) {
-				return false
-			}
-			i++
-		}
-		if i >= n-1 || view[i] != '"' {
-			return false
-		}
-		k := view[kStart:i]
-		if len(k) < 1 || len(k) > 48 || !((k[0] >= 'a' && k[0] <= 'z') || (k[0] >= 'A' && k[0] <= 'Z') || (isCookie && k[0] == '_')) {
-			return false
-		}
-		var kLowBuf [48]byte
-		for j := 0; j < len(k); j++ {
-			kLowBuf[j] = asciiLowerLUT[k[j]]
-		}
-		kLow := kLowBuf[:len(k)]
-		if isCookie {
-			if isBlockedFastJSONCookieOnlyKey(kLow) || hasToken(kLow, "proto") || hasToken(kLow, "constructor") {
-				return false
-			}
-		} else if isBlockedFastJSONCookieKey(kLow) {
-			return false
-		}
-		for prev := 0; prev < keyCnt; prev++ {
-			if keyScope[prev] != curScope {
-				continue
-			}
-			pk := keys[prev]
-			if len(pk) == len(kLow) {
-				same := true
-				for j := 0; j < len(pk); j++ {
-					if asciiLowerLUT[pk[j]] != kLow[j] {
-						same = false
-						break
-					}
-				}
-				if same {
-					return false
-				}
-			}
-		}
-		keys[keyCnt] = k
-		keyScope[keyCnt] = curScope
-		keyCnt++
-		i++
-		for allowValSpace && i < n-1 && view[i] == ' ' {
-			i++
-		}
-		if i >= n-1 || view[i] != ':' {
-			return false
-		}
-		i++
-		for allowValSpace && i < n-1 && view[i] == ' ' {
-			i++
-		}
-		if i >= n-1 {
-			return false
-		}
-		switch view[i] {
-		case '"':
-			i++
-			vStart := i
-			var segClasses byte
-			hasDot, hasRich := false, false
-			for i < n-1 && view[i] != '"' {
-				c := view[i]
-				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-					segClasses |= httpB64TokenClass[c]
-				} else if c == '.' && i > vStart && view[i-1] != '.' {
-					hasDot = true
-				} else if allowValSpace && (c == ' ' || c == ':' || c == '/' || c == '+' || c == '=' || c == ',' || c == '?' || c == '&' || c == '~' || c == '|') {
-					hasRich = true
-				} else {
-					return false
-				}
-				i++
-			}
-			if i >= n-1 || view[i] != '"' {
-				return false
-			}
-			val := view[vStart:i]
-			if hasRich {
-				if !isCleanFlatJSONRichStringVal(val) {
-					return false
-				}
-			} else {
-				if len(val) > 128 || (hasDot && (val[len(val)-1] == '.' || hasTailExecExt(val))) {
-					return false
-				}
-				if len(val) >= 4 && (sliceHasPrefixASCII(val, "eyj") || sliceHasPrefixASCII(val, "ro0a") || sliceHasPrefixASCII(val, "gasv") || sliceHasPrefixASCII(val, "aced")) {
-					return false
-				}
-			}
-			if !allowValSpace && len(val) >= 16 && (len(val) > 680 || len(val)%4 != 1) &&
-				segClasses&(httpB64Upper|httpB64Other) == (httpB64Upper|httpB64Other) &&
-				(segClasses&httpB64Punct != 0 || len(val) >= 24) &&
-				httpSegmentTriggersBase64Peek(val, segClasses) {
-				return false
-			}
-			i++
-		case '[':
-			if i+1 < n-1 && view[i+1] == ']' {
-				i += 2
-			} else if allowValSpace {
-				i++
-				elems := 0
-				for {
-					for i < n-1 && view[i] == ' ' {
-						i++
-					}
-					if i < n-1 && view[i] == ']' {
-						i++
-						break
-					}
-					if elems >= 32 || i >= n-1 {
-						return false
-					}
-					elems++
-					if view[i] == '{' && depth < 4 {
-						objStart := i
-						braceDepth := 0
-						inQ := false
-						for i < n-1 {
-							ch := view[i]
-							if ch == '"' {
-								inQ = !inQ
-							} else if !inQ {
-								if ch == '{' {
-									braceDepth++
-								} else if ch == '}' {
-									braceDepth--
-									if braceDepth == 0 {
-										i++
-										break
-									}
-								}
-							}
-							i++
-						}
-						if braceDepth != 0 || !isStrictCleanFlatJSONCookieLoc(view[objStart:i], allowValSpace, isCookie) {
-							return false
-						}
-					} else if view[i] == '"' {
-						i++
-						sStart := i
-						for i < n-1 && view[i] != '"' {
-							c := view[i]
-							if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == ':' || c == '/') {
-								return false
-							}
-							i++
-						}
-						if i >= n-1 || view[i] != '"' || !isCleanFlatJSONRichStringVal(view[sStart:i]) {
-							return false
-						}
-						i++
-					} else if view[i] == 't' && i+4 <= n-1 && string(view[i:i+4]) == "true" {
-						i += 4
-					} else if view[i] == 'f' && i+5 <= n-1 && string(view[i:i+5]) == "false" {
-						i += 5
-					} else if view[i] == 'n' && i+4 <= n-1 && string(view[i:i+4]) == "null" {
-						i += 4
-					} else {
-						if view[i] == '-' {
-							i++
-						}
-						dStart := i
-						for i < n-1 && view[i] >= '0' && view[i] <= '9' {
-							i++
-						}
-						if i == dStart || i-dStart > 16 {
-							return false
-						}
-						if i < n-1 && view[i] == '.' {
-							i++
-							fStart := i
-							for i < n-1 && view[i] >= '0' && view[i] <= '9' {
-								i++
-							}
-							if i == fStart || i-fStart > 8 {
-								return false
-							}
-						}
-					}
-					for i < n-1 && view[i] == ' ' {
-						i++
-					}
-					if i < n-1 && view[i] == ']' {
-						i++
-						break
-					}
-					if i >= n-1 || view[i] != ',' {
-						return false
-					}
-					i++
-				}
-			} else {
-				return false
-			}
-		case '{':
-			if i+1 < n-1 && view[i+1] == '}' {
-				i += 2
-			} else {
-				if depth >= 5 {
-					return false
-				}
-				parentScope[depth] = curScope
-				depth++
-				scopeSeq++
-				curScope = scopeSeq
-				i++
-				continue
-			}
-		case 't':
-			if i+4 > n-1 || string(view[i:i+4]) != "true" {
-				return false
-			}
-			i += 4
-		case 'f':
-			if i+5 > n-1 || string(view[i:i+5]) != "false" {
-				return false
-			}
-			i += 5
-		case 'n':
-			if i+4 > n-1 || string(view[i:i+4]) != "null" {
-				return false
-			}
-			i += 4
-		default:
-			if allowValSpace && view[i] == '-' {
-				i++
-			}
-			if i >= n-1 || view[i] < '0' || view[i] > '9' {
-				return false
-			}
-			dStart := i
-			for i < n-1 && view[i] >= '0' && view[i] <= '9' {
-				i++
-			}
-			if i-dStart > 16 || (i-dStart > 1 && view[dStart] == '0') {
-				return false
-			}
-			if allowValSpace && i < n-1 && view[i] == '.' {
-				i++
-				fStart := i
-				for i < n-1 && view[i] >= '0' && view[i] <= '9' {
-					i++
-				}
-				if i == fStart || i-fStart > 10 {
-					return false
-				}
-			}
-		}
-		for allowValSpace && i < n-1 && view[i] == ' ' {
-			i++
-		}
-		for depth > 1 && i < n-1 && view[i] == '}' {
-			depth--
-			curScope = parentScope[depth]
-			i++
-			for allowValSpace && i < n-1 && view[i] == ' ' {
-				i++
-			}
-		}
-		if depth == 1 && i == n-1 {
-			return view[i] == '}'
-		}
-		if i >= n-1 || view[i] != ',' {
-			return false
-		}
-		i++
-	}
-}
-
-func isStrictCleanFlatJSONArrayOrObjectLoc(view []byte, allowValSpace, isCookie bool) bool {
-	n := len(view)
-	if n < 2 || n > 4096 {
-		return false
-	}
-	if view[0] == '{' && view[n-1] == '}' {
-		if n == 2 {
-			return true
-		}
-		return isStrictCleanFlatJSONCookieLoc(view, allowValSpace, isCookie)
-	}
-	if view[0] == '[' && view[n-1] == ']' {
-		if n == 2 {
-			return true
-		}
-		i := 1
-		objs := 0
-		for {
-			for allowValSpace && i < n-1 && view[i] == ' ' {
-				i++
-			}
-			if i == n-1 && view[i] == ']' {
-				return objs > 0
-			}
-			if objs >= 16 || i >= n-1 || view[i] != '{' {
-				return false
-			}
-			objStart := i
-			braceDepth := 0
-			inQ := false
-			for i < n-1 {
-				ch := view[i]
-				if ch == '"' {
-					inQ = !inQ
-				} else if !inQ {
-					if ch == '{' {
-						braceDepth++
-					} else if ch == '}' {
-						braceDepth--
-						if braceDepth == 0 {
-							i++
-							break
-						}
-					}
-				}
-				i++
-			}
-			if braceDepth != 0 || !isStrictCleanFlatJSONCookieLoc(view[objStart:i], allowValSpace, isCookie) {
-				return false
-			}
-			objs++
-			for allowValSpace && i < n-1 && view[i] == ' ' {
-				i++
-			}
-			if i == n-1 && view[i] == ']' {
-				return true
-			}
-			if i >= n-1 || view[i] != ',' {
-				return false
-			}
-			i++
-		}
-	}
-	return false
-}
-
-func isStrictCleanFlatJSONCookieAnyElem(view []byte, allowValSpace, isCookie bool) bool {
-	n := len(view)
-	if n < 2 || n > 4096 {
-		return false
-	}
-	if view[0] == '{' && view[n-1] == '}' {
-		if n == 2 {
-			return true
-		}
-		return isStrictCleanFlatJSONCookieLoc(view, allowValSpace, isCookie)
-	}
-	if view[0] == '[' && view[n-1] == ']' {
-		if n == 2 {
-			return true
-		}
-		i := 1
-		elems := 0
-		for {
-			for allowValSpace && i < n-1 && view[i] == ' ' {
-				i++
-			}
-			if i == n-1 && view[i] == ']' {
-				return elems > 0
-			}
-			if elems >= 32 || i >= n-1 {
-				return false
-			}
-			switch view[i] {
-			case '{':
-				if elems >= 16 {
-					return false
-				}
-				objStart := i
-				braceDepth := 0
-				inQ := false
-				for i < n-1 {
-					ch := view[i]
-					if ch == '"' {
-						inQ = !inQ
-					} else if !inQ {
-						if ch == '{' {
-							braceDepth++
-						} else if ch == '}' {
-							braceDepth--
-							if braceDepth == 0 {
-								i++
-								break
-							}
-						}
-					}
-					i++
-				}
-				if braceDepth != 0 || !isStrictCleanFlatJSONCookieLoc(view[objStart:i], allowValSpace, isCookie) {
-					return false
-				}
-			case '"':
-				i++
-				sStart := i
-				for i < n-1 && view[i] != '"' {
-					c := view[i]
-					if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == ':' || c == '/' {
-						i++
-						continue
-					}
-					if isCookie && c == ';' && i > sStart && i+1 < n-1 {
-						p, nx := view[i-1], view[i+1]
-						pOK := (p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || (p >= '0' && p <= '9')
-						nxOK := (nx >= 'a' && nx <= 'z') || (nx >= 'A' && nx <= 'Z') || (nx >= '0' && nx <= '9')
-						if pOK && nxOK {
-							i++
-							continue
-						}
-					}
-					return false
-				}
-				if i >= n-1 || view[i] != '"' || !isCleanFlatJSONRichStringVal(view[sStart:i]) {
-					return false
-				}
-				i++
-			case 't':
-				if i+4 > n-1 || string(view[i:i+4]) != "true" {
-					return false
-				}
-				i += 4
-			case 'f':
-				if i+5 > n-1 || string(view[i:i+5]) != "false" {
-					return false
-				}
-				i += 5
-			case 'n':
-				if i+4 > n-1 || string(view[i:i+4]) != "null" {
-					return false
-				}
-				i += 4
-			default:
-				if allowValSpace && view[i] == '-' {
-					i++
-				}
-				dStart := i
-				for i < n-1 && view[i] >= '0' && view[i] <= '9' {
-					i++
-				}
-				if i == dStart || i-dStart > 16 || (i-dStart > 1 && view[dStart] == '0') {
-					return false
-				}
-				if i < n-1 && view[i] == '.' {
-					i++
-					fStart := i
-					for i < n-1 && view[i] >= '0' && view[i] <= '9' {
-						i++
-					}
-					if i == fStart || i-fStart > 8 {
-						return false
-					}
-				}
-			}
-			elems++
-			for allowValSpace && i < n-1 && view[i] == ' ' {
-				i++
-			}
-			if i == n-1 && view[i] == ']' {
-				return true
-			}
-			if i >= n-1 || view[i] != ',' {
-				return false
-			}
-			i++
-		}
-	}
-	return false
 }
 
 // The morphological projection certifies the original primitive set only.
@@ -1611,9 +992,9 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						}
 						var decBuf [384]byte
 						if len(trimmed) <= 512 {
-							if dn, err := strictRawStdB64.Decode(decBuf[:], trimmed); err == nil && isStrictCleanFlatJSONCookie(decBuf[:dn], true) {
+							if dn, err := strictRawStdB64.Decode(decBuf[:], trimmed); err == nil && fieldRecordShape(decBuf[:dn], true, false)&recordObject != 0 {
 								return
-							} else if dn, err := strictRawURLB64.Decode(decBuf[:], trimmed); err == nil && isStrictCleanFlatJSONCookie(decBuf[:dn], true) {
+							} else if dn, err := strictRawURLB64.Decode(decBuf[:], trimmed); err == nil && fieldRecordShape(decBuf[:dn], true, false)&recordObject != 0 {
 								return
 							}
 						}
@@ -1634,7 +1015,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					return
 				}
 				if meta.component == httpValueOnly && rawSlice[0] == '{' && rawSlice[len(rawSlice)-1] == '}' &&
-					!maskHas(rawMask, '\\') && isStrictCleanFlatJSONCookieLoc(rawSlice, true, true) {
+					!maskHas(rawMask, '\\') && meta.recordForm(rawSlice, false, true, recordObject) {
 					return
 				}
 			} else if st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
@@ -1650,7 +1031,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				}
 				if !mayBeEncodedScalarMask(rawSlice, rawMask) &&
 					(isPureCleanCookiePipeMask(rawMask) || isStrictCleanCookieKVList(rawSlice, rawMask, f.name) ||
-						(meta.component == httpValueOnly && isStrictCleanFlatJSONCookieLoc(rawSlice, true, true))) {
+						(meta.component == httpValueOnly && meta.recordForm(rawSlice, false, true, recordObject))) {
 					return
 				}
 			} else if len(normSlice) >= 5 && !mayBeEncodedScalarMask(rawSlice, rawMask) &&
@@ -1658,7 +1039,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				if isPureCleanCookiePipeMask(&st.NormByteMask) ||
 					meta.cookieToken(normSlice, &st.NormByteMask, true, true) ||
 					isStrictCleanCookieKVList(normSlice, &st.NormByteMask, f.name) ||
-					(meta.component == httpValueOnly && (isStrictCleanFlatJSONCookieAnyElem(normSlice, true, true) ||
+					(meta.component == httpValueOnly && (meta.recordForm(normSlice, true, true, recordAny) ||
 						isStrictCleanTelemetryCookie(meta, sc, rawSlice, normSlice, true, f.name, rawMask, &st.NormByteMask))) {
 					return
 				}
@@ -1719,7 +1100,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					if len(av) >= 2 && ((av[0] == '{' && av[len(av)-1] == '}') || (av[0] == '[' && av[len(av)-1] == ']')) &&
 						(sc.EnsureBehaviorWitness(rawSlice)&(ragel.WitnessProtoToken|(ragel.WitnessProtoToken<<ragel.WitnessNormShift))) == 0 &&
 						cookiePassesEncodedScalarGuardFast(f.loc, rawSlice, av, rawMask, avm) &&
-						(len(av) == 2 || isStrictCleanFlatJSONCookieAnyElem(av, true, false)) {
+						(len(av) == 2 || meta.recordForm(av, hasNorm, false, recordAny)) {
 						return
 					}
 					if isStrictCleanClientHintBrandList(av, avm) &&
@@ -2289,7 +1670,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			}
 			if ((raw[0] == '{' && raw[len(raw)-1] == '}') || (raw[0] == '[' && raw[len(raw)-1] == ']')) &&
 				st.HighBytes == 0 && (sc.EnsureBehaviorWitness(raw)&ragel.WitnessProtoToken) == 0 &&
-				(len(raw) == 2 || isStrictCleanFlatJSONArrayOrObjectLoc(raw, true, isCookie)) {
+				(len(raw) == 2 || m.recordForm(raw, false, isCookie, recordObjectList)) {
 				return 0, 0
 			}
 		} else if hasNorm && !maskHas(&st.NormByteMask, '%') && !maskHas(&st.NormByteMask, '\\') {
@@ -2310,7 +1691,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				if len(norm) >= 2 && ((norm[0] == '{' && norm[len(norm)-1] == '}') || (norm[0] == '[' && norm[len(norm)-1] == ']')) &&
 					st.HighBytes == 0 && st.NormHighBytes == 0 &&
 					(sc.EnsureBehaviorWitness(raw)&(ragel.WitnessProtoToken|(ragel.WitnessProtoToken<<ragel.WitnessNormShift))) == 0 &&
-					(len(norm) == 2 || isStrictCleanFlatJSONArrayOrObjectLoc(norm, true, isCookie)) {
+					(len(norm) == 2 || m.recordForm(norm, true, isCookie, recordObjectList)) {
 					return 0, 0
 				}
 				if isCookie && isZeroOrMorphClean && st.HighBytes == 0 && st.NormHighBytes == 0 &&

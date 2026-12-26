@@ -1723,10 +1723,10 @@ func isStrictCleanSingleB64FlatJSONCookiePreC99(raw []byte, rm *[4]uint64, eng *
 		(maskHas(&dm, ' ') && eng != nil && !allIdentRunsPassEngine3Gram(dec, eng)) {
 		return false
 	}
-	return isStrictCleanFlatJSONCookieLoc(dec, true, true)
+	return fieldRecordShape(dec, true, true)&recordObject != 0
 }
 
-func isStrictCleanFlatJSONCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace) bool {
+func isStrictCleanFlatJSONCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace, meta *httpFieldMeta) bool {
 	eng := w.engine
 	n := len(raw)
 	if n < 7 || n > 4096 || maskHas(rm, '\\') || (rm[2]|rm[3]) != 0 {
@@ -1743,7 +1743,7 @@ func isStrictCleanFlatJSONCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionW
 			(maskHas(rm, ' ') && eng != nil && !allIdentRunsPassEngine3Gram(raw, eng)) {
 			return false
 		}
-		return isStrictCleanFlatJSONArrayOrObjectLoc(raw, true, true)
+		return meta.recordForm(raw, false, true, recordObjectList)
 	}
 	if !(raw[0] == '{' || raw[0] == '[' || (n >= 6 && raw[0] == '%' && ((raw[1] == '7' && (raw[2]|32) == 'b') || (raw[1] == '5' && (raw[2]|32) == 'b')))) {
 		return false
@@ -1760,7 +1760,7 @@ func isStrictCleanFlatJSONCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionW
 		(maskHas(&dm, ' ') && eng != nil && !allIdentRunsPassEngine3Gram(dec, eng)) {
 		return false
 	}
-	return isStrictCleanFlatJSONArrayOrObjectLoc(dec, true, true)
+	return fieldRecordShape(dec, true, true)&recordObjectList != 0
 }
 
 func isStrictCleanAlnumPipeCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace) bool {
@@ -2558,7 +2558,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, all
 				return true, false
 			}
 			if (((c0 == '{' || c0 == '[') && !maskHas(&rm, '%')) || (n >= 6 && c0 == '%' && ((raw[1] == '7' && (raw[2]|32) == 'b') || (raw[1] == '5' && (raw[2]|32) == 'b')))) &&
-				isStrictCleanFlatJSONCookiePreC99(raw, &rm, w) {
+				isStrictCleanFlatJSONCookiePreC99(raw, &rm, w, fm) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimStructuredLike+1), 0.80, nil)
 				return true, false
 			}
@@ -3075,7 +3075,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) &&
 			st.Backslashes == 0 && st.B64Len == 0 && !maskHas(&st.RawByteMask, '\\') && !maskHas(vm, '\\') &&
 			(!hasNorm || (st.SingleLayerURL && !maskHas(vm, '%'))) &&
-			!fieldPrototype(sc, hasNorm, view, vm) && isStrictCleanFlatJSONArrayOrObjectLoc(view, true, false) {
+			!fieldPrototype(sc, hasNorm, view, vm) && meta.recordForm(view, hasNorm, false, recordObjectList) {
 			isCleanQueryBodyFlatJSON = true
 		} else if hasCurly {
 			return 0, 0, false
@@ -3127,7 +3127,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		if (len(view) == 2 && view[0] == '{' && view[1] == '}') ||
 			(isPureCleanCookiePipeMask(vm) && !fieldPrototype(sc, hasNorm, view, vm)) ||
 			(len(view) >= 5 &&
-				((len(view) >= 2 && ((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) && !maskHas(vm, '\\') && isStrictCleanFlatJSONArrayOrObjectLoc(view, true, true)) ||
+				((len(view) >= 2 && ((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) && !maskHas(vm, '\\') && meta.recordForm(view, hasNorm, true, recordObjectList)) ||
 					meta.cookieToken(view, vm, hasNorm, true) ||
 					(!maskHas(vm, '.') && len(view) >= 16 && len(view) <= 512 && isPureBase64Mask(vm) && !(len(view) >= 4 && (hasMagicB64OrSerLead(view) || hasCaseSensitiveB64Magic(view)))) ||
 					isStrictCleanCookieKVList(view, vm, f.name) ||
@@ -3637,9 +3637,9 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 				}
 				var decBuf [1152]byte
 				if strictRawStdB64.DecodedLen(len(trimmed)) <= len(decBuf) {
-					if dn, err := strictRawStdB64.Decode(decBuf[:], trimmed); err == nil && !hasPrototypeBytesFold(decBuf[:dn]) && isStrictCleanFlatJSONCookieLoc(decBuf[:dn], true, true) {
+					if dn, err := strictRawStdB64.Decode(decBuf[:], trimmed); err == nil && !hasPrototypeBytesFold(decBuf[:dn]) && fieldRecordShape(decBuf[:dn], true, true)&recordObject != 0 {
 						return true
-					} else if dn, err := strictRawURLB64.Decode(decBuf[:], trimmed); err == nil && !hasPrototypeBytesFold(decBuf[:dn]) && isStrictCleanFlatJSONCookieLoc(decBuf[:dn], true, true) {
+					} else if dn, err := strictRawURLB64.Decode(decBuf[:], trimmed); err == nil && !hasPrototypeBytesFold(decBuf[:dn]) && fieldRecordShape(decBuf[:dn], true, true)&recordObject != 0 {
 						return true
 					}
 				}
@@ -3656,7 +3656,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 						return true
 					}
 					if !isCookiePair && raw[0] == '{' && raw[len(raw)-1] == '}' && !maskHas(rm, '\\') &&
-						isStrictCleanFlatJSONCookieLoc(raw, true, true) {
+						meta.recordForm(raw, false, true, recordObject) {
 						return true
 					}
 				}
@@ -3666,7 +3666,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 					meta.cookieToken(view, vm, hasNorm, true) ||
 					(!maskHas(vm, '.') && isPureBase64Mask(vm) && !(len(view) >= 4 && hasMagicB64OrSerLead(view))) ||
 					isStrictCleanCookieKVList(view, vm, f.name) ||
-					(!isCookiePair && isStrictCleanFlatJSONCookieLoc(view, true, true)) {
+					(!isCookiePair && meta.recordForm(view, hasNorm, true, recordObject)) {
 					return true
 				}
 			}
@@ -3767,7 +3767,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 			!maskHas(rm, '\\') && !maskHas(vm, '\\') && st.B64Len == 0 &&
 			meta.passesEncodedGuard(f.loc, raw, view, rm, vm) &&
 			!fieldPrototype(sc, hasNorm, view, vm) &&
-			isStrictCleanFlatJSONArrayOrObjectLoc(view, true, false) {
+			meta.recordForm(view, hasNorm, false, recordObjectList) {
 			return true
 		}
 		if len(view) >= 5 && len(view) <= 4096 &&
