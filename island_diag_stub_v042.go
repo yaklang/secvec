@@ -24,11 +24,6 @@ func hasACEDPrefix(b []byte) bool {
 	return len(b) >= 4 && (b[0]|0x20) == 'a' && (b[1]|0x20) == 'c' && (b[2]|0x20) == 'e' && (b[3]|0x20) == 'd'
 }
 
-func classicalKeyMayChangeView(name string) bool {
-	java, dollar := isPolymorphicTypeKeyName(name)
-	return java || dollar || len(name) >= 9 && hasPrototypePollutionPath(name)
-}
-
 // DiagnoseHTTPIslandsWithFraming retains the payload fallback for default
 // inputs. An explicitly requested HTTP contract needs the HTTP detector.
 func DiagnoseHTTPIslandsWithFraming(rawHTTP []byte, expected string, framing HTTPFramingOptions) (IslandSingleDiagReport, error) {

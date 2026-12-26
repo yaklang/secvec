@@ -218,11 +218,6 @@ func mayCaptureDestination(f httpParamRef, m *httpFieldMeta, raw []byte, st *rag
 	return true
 }
 
-func classicalKeyMayChangeView(name string) bool {
-	java, dollar := isPolymorphicTypeKeyName(name)
-	return java || dollar || len(name) >= 9 && hasPrototypePollutionPath(name)
-}
-
 func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch, v *PVec2x, labels bool) {
 	st := &sc.Stats
 	f := w.frame.batch.slots[index]
@@ -345,7 +340,8 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		}
 		rawSlice := w.frame.batch.rawSlices[index]
 		allowSSRF := !w.context.securityReport.active && !w.context.telemetry.active && !meta.filename
-		keyChangesView := classicalKeyMayChangeView(f.name)
+		key := meta.binding(f.name)
+		keyChangesView := key.affectsValue()
 		reuse := cache.ready && !keyChangesView
 		cm, ok := cache.raw, cache.rawOK
 		if !reuse || (!allowSSRF && cm.family == ClassSSRF) {
@@ -354,7 +350,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 				rawAbsent = absentClassical(sc, ragel.TrackRaw, w.engine)
 			}
 			wire := w.wireProjection(meta, st)
-			cm, ok = wire.literals(sc, ragel.TrackRaw, len(rawSlice)).classicalView(rawSlice, f.name, st.RawByteMask, st.BytesTotal, allowSSRF, rawAbsent, wire)
+			cm, ok = wire.literals(sc, ragel.TrackRaw, len(rawSlice)).classicalView(rawSlice, key, st.RawByteMask, st.BytesTotal, allowSSRF, rawAbsent, wire)
 		}
 		serFlags := ghostSer | cm.serialized
 		serState := mergeSerializationState(ghostSerState, cm.serialState)
@@ -390,7 +386,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 				if !meta.truncated && !keyChangesView {
 					decAbsent = absentClassical(sc, ragel.TrackDecoded, w.engine)
 				}
-				cmDec, okDec = w.wireProjection(meta, st).literals(sc, ragel.TrackDecoded, len(sc.NormBytes())).classicalView(sc.NormBytes(), f.name, st.NormByteMask, st.NormLen, allowSSRF, decAbsent, nil)
+				cmDec, okDec = w.wireProjection(meta, st).literals(sc, ragel.TrackDecoded, len(sc.NormBytes())).classicalView(sc.NormBytes(), key, st.NormByteMask, st.NormLen, allowSSRF, decAbsent, nil)
 			}
 			if meta.truncated && (!okDec || !cmDec.isThreat || cmDec.behavior != clsBehXXE) {
 				cmDec, okDec = classicalInspectMatch{}, false
@@ -442,7 +438,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 				for back := index - 1; back >= 0 && index-back <= 4; back-- {
 					pm := &w.views.fields[back]
 					if pm.container == httpJSON && pm.component == httpNameOnly && pm.scope == meta.scope {
-						if isJ, isD := isPolymorphicTypeKeyName(w.frame.batch.slots[back].name); isJ || isD {
+						if pm.binding(w.frame.batch.slots[back].name)&bindingType != 0 {
 							pm.benignSerialized = true
 						}
 					}

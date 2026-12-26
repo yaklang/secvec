@@ -11,7 +11,6 @@ import (
 
 	"github.com/klauspost/compress/flate"
 	"github.com/klauspost/compress/gzip"
-	"github.com/yaklang/minirehs/ragel"
 )
 
 // SerializedContentFlags identifies format-verified serialized object or archive
@@ -122,32 +121,6 @@ const (
 	clsBehSSRF       = 11
 	clsBehAuthTamper = 15 // HTTPBehaviorAuthTamper, distinct from wire trust violations.
 )
-
-func isPolymorphicTypeKeyName(keyName string) (isJavaKey, isDollarKey bool) {
-	// Only the last component can discriminate a type. A candidate
-	// suffix must start at byte zero or immediately after a dot.
-	n := len(keyName)
-	if n < 5 {
-		return false, false
-	}
-	if n == 5 || keyName[n-6] == '.' {
-		switch keyName[n-5:] {
-		case "@type":
-			return true, false
-		case "$type":
-			return false, true
-		}
-	}
-	if n >= 6 && (n == 6 || keyName[n-7] == '.') {
-		switch keyName[n-6:] {
-		case "@class":
-			return true, false
-		case "__type":
-			return false, true
-		}
-	}
-	return false, false
-}
 
 // JWTObservations retains token properties independently of exploit evidence.
 // A detector cannot establish an application's issuer or signing policy.
@@ -299,24 +272,24 @@ func inspectMaskedClassicalKey(raw []byte, keyName string, mask [4]uint64, n int
 // absent carries proofs for a complete, already scanned view. Keep the
 // general path for different windows and for key-specific policies.
 func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
-	return literalEvidence{}.classicalView(raw, keyName, mask, n, allowSSRF, absent, nil)
+	return literalEvidence{}.classicalView(raw, bindingOf(keyName), mask, n, allowSSRF, absent, nil)
 }
 
-func (facts literalEvidence) classicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan, wire *fieldProjections) (classicalInspectMatch, bool) {
+func (facts literalEvidence) classicalView(raw []byte, key bindingRole, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan, wire *fieldProjections) (classicalInspectMatch, bool) {
 	if len(raw) != n {
 		wire = nil
 	}
-	if len(keyName) >= 9 && hasPrototypePollutionPath(keyName) {
+	if key&bindingPrototype != 0 {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
 			chain: "prototype_pollution_path", isThreat: true,
 		}, true
 	}
-	if isJavaKey, isDollarKey := isPolymorphicTypeKeyName(keyName); isJavaKey || isDollarKey {
-		return facts.classicalPlanFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true, wire)
+	if key&bindingType != 0 {
+		return facts.classicalPlanFixed(raw, key, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true, wire)
 	}
 	if len(raw) != n {
-		return inspectDeserializationAndClassical(raw, keyName, allowSSRF)
+		return inspectDeserializationAndClassical(raw, "", allowSSRF)
 	}
 	return facts.projectClassical(raw, mask, allowSSRF, absent, wire)
 }
@@ -338,7 +311,7 @@ func (facts literalEvidence) projectClassical(raw []byte, mask [4]uint64, allowS
 	if plan == 0 && !mayHaveRuntimeFactory(mask, n) {
 		return classicalInspectMatch{}, false
 	}
-	return facts.classicalPlanFixed(raw, "", allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0, views)
+	return facts.classicalPlanFixed(raw, 0, allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0, views)
 }
 
 // Order matches the six dynamic bits following the fixed prefix bits.
@@ -556,17 +529,17 @@ func inspectClassicalPlanMasked(raw []byte, keyName string, allowSSRF bool, plan
 }
 
 func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool) (classicalInspectMatch, bool) {
-	return literalEvidence{}.classicalPlanFixed(raw, keyName, allowSSRF, plan, fixedBits, mask, hasMask, directObject, nil)
+	return literalEvidence{}.classicalPlanFixed(raw, bindingOf(keyName), allowSSRF, plan, fixedBits, mask, hasMask, directObject, nil)
 }
 
-func (facts literalEvidence) classicalPlanFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool, views *fieldProjections) (classicalInspectMatch, bool) {
+func (facts literalEvidence) classicalPlanFixed(raw []byte, key bindingRole, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool, views *fieldProjections) (classicalInspectMatch, bool) {
 	if len(raw) == 0 {
 		return classicalInspectMatch{}, false
 	}
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 
 	// 0. Check key name itself for deep bracket/dot prototype pollution
-	if len(keyName) >= 9 && hasPrototypePollutionPath(keyName) {
+	if key&bindingPrototype != 0 {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
 			chain: "prototype_pollution_path", isThreat: true,
@@ -584,12 +557,12 @@ func (facts literalEvidence) classicalPlanFixed(raw []byte, keyName string, allo
 	var accState serializationState
 
 	// 0b. Dissected JSON leaf key "@type" / "@class" / "$type" where raw is the extracted class value
-	if isJavaKey, isDollarKey := isPolymorphicTypeKeyName(keyName); isJavaKey || isDollarKey {
+	if key&bindingType != 0 {
 		val := trimASCIISpaceBytes(sample)
 		if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
 			val = val[1 : len(val)-1]
 		}
-		if isDollarKey && bytes.IndexByte(val, '.') > 0 && bytes.IndexByte(val, ',') > 0 {
+		if key&bindingDollar != 0 && bytes.IndexByte(val, '.') > 0 && bytes.IndexByte(val, ',') > 0 {
 			accSer |= SerializedDotNet
 			if hasDangerousDotNetGadget(val) {
 				return classicalInspectMatch{
@@ -724,56 +697,6 @@ func runtimeFactoryRef(s []byte) bool {
 		}
 	}
 	return false
-}
-
-// The two key predicates consume one dictionary per key, including
-// punctuation witnesses. The string stays immutable for the whole query.
-const (
-	keyBracket = iota
-	keyClass
-	keyUnderscore
-	keyCtor
-	keyProto
-	keySeparator
-)
-
-var bindingKeys = compileFieldLiterals([]ragel.LiteralBit{
-	{Bit: keyBracket, Text: "[prototype]["},
-	{Bit: keyClass, Text: "class.module.classloader."},
-	{Bit: keyUnderscore, Text: "__proto__"},
-	{Bit: keyCtor, Text: "constructor"},
-	{Bit: keyProto, Text: "prototype"},
-	{Bit: keySeparator, Text: "["}, {Bit: keySeparator, Text: "]"}, {Bit: keySeparator, Text: "."},
-	{Bit: keySeparator, Text: ":"}, {Bit: keySeparator, Text: "\""}, {Bit: keySeparator, Text: "'"}, {Bit: keySeparator, Text: "%"},
-})
-
-func bindingPath(bits uint64, key string) bool {
-	// A class marker beginning after an initial dot did not have a
-	// nonempty first component. Bracket paths use their own extent.
-	return len(key) >= 14 && bits&(1<<keyBracket) != 0 || bits&(1<<keyClass) != 0 && key[0] != '.'
-}
-
-func hasBeanOrBracketPrototypePath(key string) bool {
-	if len(key) < 14 {
-		return false
-	}
-	bits, _ := bindingKeys.MatchesString(key)
-	return bindingPath(bits, key)
-}
-
-func hasPrototypePollutionPath(key string) bool {
-	if len(key) < 9 {
-		return false
-	}
-	bits, _ := bindingKeys.MatchesString(key)
-	if bindingPath(bits, key) {
-		return true
-	}
-	if bits&(1<<keyUnderscore) != 0 {
-		return len(key) == 9 || bits&(1<<keySeparator) != 0
-	}
-	const pair = 1<<keyCtor | 1<<keyProto
-	return len(key) >= len("constructorprototype") && bits&pair == pair
 }
 
 var pharDoubleUnderscore = []byte("__")

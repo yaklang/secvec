@@ -347,7 +347,7 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 	fullInspect := !witnessMorphOnly || meta.argument != 0 || meta.filename ||
 		(!zeroEff && (sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) != 0 ||
 			(st.HasDecoded && sc.TrackReg(ragel.TrackDecoded, w.engine.regs.attributeEnd) != 0))) ||
-		classicalKeyMayChangeView(f.name)
+		meta.binding(f.name).affectsValue()
 	if fullInspect {
 		mask |= candFullInspect
 	} else {

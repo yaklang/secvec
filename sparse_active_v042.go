@@ -913,18 +913,6 @@ var (
 	printableCookiePlan = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, EscapedPlusAsSpace: true, Reject: printableWireReject})
 )
 
-func fastClassicalKeyMayChangeView(name string) bool {
-	n := len(name)
-	if n < 5 {
-		return false
-	}
-	last := name[n-1] | 0x20
-	if n < 9 && last != 'e' && last != 's' {
-		return false
-	}
-	return classicalKeyMayChangeView(name)
-}
-
 func cookiePassesEncodedScalarGuardFast(loc ParamLocation, raw, view []byte, rm, vm *[4]uint64) bool {
 	return (*httpFieldMeta)(nil).passesEncodedGuard(loc, raw, view, rm, vm)
 }
@@ -1171,7 +1159,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		w.skipZeroSignalValueStats(index, 0, f.loc, f.name, 0, 0, nil)
 		return true
 	}
-	beanProtoName = (f.loc == LocQuery || f.loc == LocBody) && len(f.name) >= 14 && hasBeanOrBracketPrototypePath(f.name)
+	beanProtoName = (f.loc == LocQuery || f.loc == LocBody) && len(f.name) >= 14 && fm.binding(f.name)&bindingBean != 0
 	if !beanProtoName && n <= maxPendingDecimal &&
 		(raw[0]-'0' <= 9 || (raw[0] == '-' && f.loc != LocPath && noObserver)) &&
 		isStrictCleanNumericScalar(raw) {
@@ -1179,7 +1167,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		return true
 	}
 	if f.loc == LocPath {
-		if noObserver && f.name != "_protocol" && f.name != "_uri_path" && !fastClassicalKeyMayChangeView(f.name) &&
+		if noObserver && f.name != "_protocol" && f.name != "_uri_path" && !fm.binding(f.name).affectsValue() &&
 			w.frame.batch.wireIntegrity.simplePath() {
 			if !disableExtendedFastScalar && n <= maxPendingScalar && isStrictCleanUUIDOrHex(raw) && !hasACEDPrefix(raw) &&
 				!(n >= 8 && (mayBeCleanEncodedScalar(raw) || peelURLPathBase64(raw) != 0)) {
@@ -1202,7 +1190,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimHashLike+1), 1, nil)
 		return true
 	}
-	keyMayChange = fastClassicalKeyMayChangeView(f.name)
+	keyMayChange = fm.binding(f.name).affectsValue()
 	if n <= 23 && !keyMayChange && admitsIdentifier(raw, w.engine, !noObserver) {
 		if !(n >= 8 && mayBeCleanEncodedScalar(raw)) &&
 			!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) {
@@ -1787,8 +1775,8 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			return 0, 0, false
 		}
 	}
-	if fastClassicalKeyMayChangeView(f.name) ||
-		((f.loc == LocQuery || f.loc == LocBody) && (isDirectiveFieldName(f.name) || (len(f.name) >= 14 && hasBeanOrBracketPrototypePath(f.name)))) {
+	if meta.binding(f.name).affectsValue() ||
+		((f.loc == LocQuery || f.loc == LocBody) && isDirectiveFieldName(f.name)) {
 		return 0, 0, false
 	}
 	hasNorm := st.HasDecoded && st.NormLen > 0
@@ -1872,7 +1860,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		if !isVerifiedCleanHeader && !hasNorm {
 			if _, ok := w.lookupHTTPConstHeader(index, raw, true); ok {
 				isVerifiedCleanHeader = true
-			} else if !fastClassicalKeyMayChangeView(f.name) && n <= 512 {
+			} else if !meta.binding(f.name).affectsValue() && n <= 512 {
 				haveRawMask := true
 				rmCopy := st.RawByteMask
 				if isStrictCleanStandardHeaderPreC99(meta, f.name, raw, &rmCopy, &haveRawMask, nil) {

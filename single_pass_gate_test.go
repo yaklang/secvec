@@ -19,7 +19,7 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"payload_embed.go",
 		"payload_field_decode.go",
 		"field_projections.go", "destination_plan.go",
-		"field_literals.go",
+		"field_literals.go", "field_binding.go",
 		"http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_form_plan.go",
 		"island_words.go",
 		"island_symbols.go",
@@ -543,7 +543,7 @@ func TestScriptConsumerUsesOneProjection(t *testing.T) {
 // Position queries on subspans must not grow local byte walkers again.
 func TestLiteralQueryOwnership(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, path := range []string{"byte_spans.go", "http_deobfuscate.go", "http_screen.go", "http_orm_sql_verify.go", "deser_classical.go", "http_cookie_assignment.go", "http_protocols.go"} {
+	for _, path := range []string{"byte_spans.go", "http_deobfuscate.go", "http_screen.go", "http_orm_sql_verify.go", "deser_classical.go", "http_cookie_assignment.go", "http_protocols.go", "field_binding.go", "sparse_active_v042.go", "http_behavior.go"} {
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -554,9 +554,9 @@ func TestLiteralQueryOwnership(t *testing.T) {
 				continue
 			}
 			switch fn.Name.Name {
-			case "containsAnyFold", "indexFoldASCII", "indexFoldBytes", "firstByteSpan", "foldedPairStart", "fastSeekFoldedVerified", "containsScalarFold":
+			case "classicalKeyMayChangeView", "fastClassicalKeyMayChangeView", "hasBeanOrBracketPrototypePath", "hasPrototypePollutionPath", "isPolymorphicTypeKeyName", "containsAnyFold", "indexFoldASCII", "indexFoldBytes", "firstByteSpan", "foldedPairStart", "fastSeekFoldedVerified", "containsScalarFold":
 				t.Errorf("%s: retired literal walker %s", fset.Position(fn.Pos()), fn.Name.Name)
-			case "fastSeekLowerNeedle", "fastSeekTokenAnyFold", "containsMIMEFoldASCII", "hasBeanOrBracketPrototypePath", "hasPrototypePollutionPath", "hasNameToken":
+			case "fastSeekLowerNeedle", "fastSeekTokenAnyFold", "containsMIMEFoldASCII", "bindingOf", "binding", "hasNameToken":
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
 					switch n.(type) {
 					case *ast.ForStmt, *ast.RangeStmt:

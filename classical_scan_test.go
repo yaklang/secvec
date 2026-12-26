@@ -327,3 +327,9 @@ func containsAnyFold(b []byte, terms ...string) bool {
 	}
 	return false
 }
+
+func hasPrototypePollutionPath(name string) bool { return bindingOf(name)&bindingPrototype != 0 }
+func isPolymorphicTypeKeyName(name string) (bool, bool) {
+	k := bindingOf(name)
+	return k&bindingJava != 0, k&bindingDollar != 0
+}

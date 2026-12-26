@@ -1327,7 +1327,7 @@ func (w *HTTPRegionWorkspace) inspectScalarTokenFast(index int, loc ParamLocatio
 		return
 	}
 	if (loc == LocQuery || loc == LocBody) && len(w.frame.batch.slots[index].name) >= 14 &&
-		hasBeanOrBracketPrototypePath(w.frame.batch.slots[index].name) {
+		w.views.fields[index].binding(w.frame.batch.slots[index].name)&bindingBean != 0 {
 		if tier := httpBehaviorTier(HTTPBehaviorDeserialization, HTTPBasisUnknown); tier > w.context.evidenceTier {
 			w.context.evidence = HTTPBehaviorEvidence{Kind: HTTPBehaviorDeserialization, Track: ragel.TrackRaw, Index: index, Location: loc}
 			w.context.evidenceTier = tier
@@ -2315,7 +2315,7 @@ func (w *HTTPRegionWorkspace) lookupHTTPConstContainer(index int, raw []byte) (*
 	if m.identifier || m.component != httpValueOnly || m.quotedRecord || m.terminalCommand ||
 		m.filename || m.fileContent || m.literal || m.dotQuote || m.argument != 0 ||
 		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.markdown || m.plainText ||
-		m.invalidEscapes != 0 || w.context.settings.observe(index) || classicalKeyMayChangeView(f.name) {
+		m.invalidEscapes != 0 || w.context.settings.observe(index) || m.binding(f.name).affectsValue() {
 		return nil, false
 	}
 	t := getHTTPFastScalarTables(w.engine)
@@ -2500,10 +2500,10 @@ func (w *HTTPRegionWorkspace) joinedScalarScope(index int, raw []byte, allowRecu
 		return 0, false
 	}
 	if m.identifier {
-		if hasPrototypePollutionPath(f.name) {
+		if m.binding(f.name)&bindingPrototype != 0 {
 			return 0, false
 		}
-	} else if classicalKeyMayChangeView(f.name) {
+	} else if m.binding(f.name).affectsValue() {
 		return 0, false
 	}
 	if n == 1 && c0 == '-' {
@@ -2729,7 +2729,7 @@ func (w *HTTPRegionWorkspace) delimitedScope(index int, raw []byte) (admit, allo
 		(m.argument != 0 && !(isJSONBody && m.argument == ragel.SyntaxJSON)) ||
 		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack ||
 		m.markdown || m.plainText || m.terminalCommand || m.invalidEscapes != 0 || n != len(f.value) ||
-		w.context.settings.observe(index) || classicalKeyMayChangeView(f.name) {
+		w.context.settings.observe(index) || m.binding(f.name).affectsValue() {
 		return false, false
 	}
 	// Exclude ISO timestamps (YYYY-MM-DDTHH:MM:SS) which trigger morphCleanTimestamp.

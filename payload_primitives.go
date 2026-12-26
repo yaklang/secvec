@@ -738,7 +738,7 @@ func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
 		}
 	}
 
-	cm, clsOK := wire.literals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, "", m, st.BytesTotal, true, absentClassical(ws.sc, ragel.TrackRaw, eng), wire)
+	cm, clsOK := wire.literals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, 0, m, st.BytesTotal, true, absentClassical(ws.sc, ragel.TrackRaw, eng), wire)
 	w.raw, w.rawOK = cm, clsOK
 	outSum.serializedContent |= cm.serialized
 	serState := mergeSerializationState(gm.serialState, cm.serialState)
@@ -752,7 +752,7 @@ func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
 	} else {
 		w.decodedReady = false
 		if !clsOK && decViewActive && len(normView) > 0 {
-			cmDec, okDec := wire.literals(ws.sc, ragel.TrackDecoded, len(normView)).classicalView(normView, "", st.NormByteMask, st.NormLen, true, absentClassical(ws.sc, ragel.TrackDecoded, eng), nil)
+			cmDec, okDec := wire.literals(ws.sc, ragel.TrackDecoded, len(normView)).classicalView(normView, 0, st.NormByteMask, st.NormLen, true, absentClassical(ws.sc, ragel.TrackDecoded, eng), nil)
 			w.decoded, w.decodedOK, w.decodedReady = cmDec, okDec, true
 			outSum.serializedContent |= cmDec.serialized
 			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {
