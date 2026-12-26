@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"slices"
 	"testing"
+
+	"github.com/yaklang/secvec/internal/asciispan"
 )
 
 func TestOperandSpanParity(t *testing.T) {
@@ -102,6 +104,20 @@ func TestSegmentSpanClassUnion(t *testing.T) {
 		}
 	}
 }
+
+// Preserve SIMD delimiter coverage as an independent reference. Live
+// JSON strings are now consumed by the compiled Minirehs plan.
+var jsonSpan = func() *asciispan.Table {
+	var class [256]uint16
+	for b, f := range segmentByte {
+		class[b] = uint16(f)
+		if b == '"' || b == '\\' || b < 32 || b >= 128 {
+			class[b] = asciispan.Stop
+		}
+	}
+	return asciispan.New(class)
+}()
+
 func TestHTTPSpanStopsBeforeDelimiter(t *testing.T) {
 	for k := 0; k < 256; k++ {
 		for _, c := range []byte{0, '\t', '\n', '"', '\\', 0x7f, 0x80, 0xff, '&', '+', '%', '='} {

@@ -1,8 +1,6 @@
 package secvec
 
 import (
-	"encoding/binary"
-	"math/bits"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -227,27 +225,60 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 	return g.readStringPlan(b, i, entry, policy, false)
 }
 
-// Consume whole ASCII words up to a quote, escape, control or high byte.
-// Borrow can mark additional lanes after a hit. Little-endian order keeps
-// the first hit exact. Leave the short tail to the normal grammar.
-func jsonASCIIEnd(b []byte, i int) int {
-	const ones = 0x0101010101010101
-	for end := len(b) - 8; i <= end; {
-		word := binary.LittleEndian.Uint64(b[i : i+8])
-		stop := word | (word - 0x20*ones) | ((word ^ ('"' * ones)) - ones) | ((word ^ ('\\' * ones)) - ones)
-		if mask := stop & (0x80 * ones); mask != 0 {
-			return i + bits.TrailingZeros64(mask)/8
-		}
-		i += 8
+// String framing, spelling and raw flags share the same Minirehs
+// transitions. The two declarations differ only in the name projection.
+func compileJSONText(names *ragel.NamePlan) *ragel.JSONStringPlan {
+	spec := ragel.JSONStringSpec{
+		Names:              names,
+		BeforeEscapedQuote: "..",
+		MatchUnit:          func(v uint16) bool { return byte(v) >= 0x80 && unicode.IsLetter(rune(v)) },
 	}
-	return i
+	if names != nil {
+		spec.Spelling = &ragel.JSONSpellingSpec{ChangedOnly: true,
+			Exact: []string{"@type", "$type", "__proto__"},
+			Map: func(u uint16) ragel.JSONMapping {
+				b, c := morpheme.ComparisonSymbol(rune(u))
+				var alternate byte
+				if u < 128 || u >= 256 && isCastPrintableASCII(byte(u)) {
+					alternate = byte(u)
+				}
+				return ragel.JSONMapping{Byte: b, Tags: byte(c), Alternate: alternate}
+			},
+		}
+	}
+	for i, f := range segmentByte {
+		spec.RawTags[i] = uint16(f)
+	}
+	p, err := ragel.CompileJSONStrings(spec)
+	if err != nil {
+		panic(err)
+	}
+	return p
 }
 
+var (
+	jsonText       = compileJSONText(nil)
+	jsonMemberText = compileJSONText(jsonNames)
+)
+
+// Keep the projected content local until a colon commits the member
+// role. Only a retained decoded key needs storage in the message arena.
+type jsonKeyProjection struct {
+	projected bool
+	facts     ragel.JSONString
+	spelling  ragel.JSONSpelling
+	data      [256]byte
+}
+
+func jsonASCIIEnd(b []byte, i int) int { return i + ragel.JSONASCIIEnd(b[i:]) }
+
 func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, policy, boundariesOnly bool) ([]byte, int) {
+	return g.readProjectedString(b, i, entry, policy, boundariesOnly, nil)
+}
+
+func (g *jsonGrammar) readProjectedString(b []byte, i int, entry *httpFieldMeta, policy, boundariesOnly bool, key *jsonKeyProjection) ([]byte, int) {
 	start := i + 1
 	g.letterEscapes = 0
-	g.dotQuote, g.keyEscape, g.keySurrogate = false, false, false
-	g.layoutEscapes = 0
 	g.quotedRecord, g.linkedTypes = false, 0
 	i = start
 	if entry != nil && policy {
@@ -260,122 +291,50 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 			g.letterEscapes = -1
 		}
 	}
-	runStart := i
-	g.escapedScalar.n = 0
-	if i != start || g.state.WantsKey() {
-		g.escapedScalar.n = -1
+	var local ragel.JSONString
+	f := &local
+	g.escapedScalar.n = -1
+	if key != nil && i == start && g.state.WantsKey() {
+		f = &key.facts
+		jsonMemberText.ReadInto(b[i:], key.data[:], f, &key.spelling)
+		key.projected = f.Closed && f.Status&ragel.Invalid == 0 && (!f.Escaped || f.Status&ragel.Overflow == 0)
+	} else {
+		var dst []byte
+		if i == start && !g.state.WantsKey() {
+			dst = g.escapedScalar.data[:]
+		}
+		if boundariesOnly {
+			jsonText.BoundariesInto(b[i:], dst, f)
+		} else {
+			jsonText.ReadInto(b[i:], dst, f, nil)
+		}
+		if dst != nil && !f.Simple && !f.Surrogate && f.Status == 0 {
+			g.escapedScalar.n = 0
+			if f.Escaped {
+				g.escapedScalar.n = f.Bytes
+			}
+		}
 	}
-	// Prefix parsers and escapes can consume bytes outside this loop.
-	// Use the full candidate set unless the entire string was observed.
+	g.dotQuote, g.keyEscape, g.keySurrogate = f.BeforeQuote, f.Escaped, f.Surrogate
+	g.layoutEscapes = f.LayoutEscapes
+	if f.Simple || f.MatchedUnits != f.UnicodeUnits {
+		g.letterEscapes = -1
+	} else if g.letterEscapes >= 0 {
+		g.letterEscapes = f.UnicodeUnits
+	}
 	g.observed = 0
-	if boundariesOnly && len(b)-i >= 8 {
-		i = jsonASCIIEnd(b, i)
-		if i < len(b) && b[i] == '"' {
-			return b[start:i], i + 1
+	if f.Closed {
+		g.observed = segmentFlags(f.Tags)
+		if !boundariesOnly && !f.Escaped && i == start {
+			g.observed |= segmentInspected
 		}
 	}
-	var observed segmentFlags
-	if i == start {
-		observed = segmentInspected
+	g.bad = g.bad || f.Status&ragel.Invalid != 0
+	end := i + f.End
+	if !f.Closed {
+		return b[start:end], end
 	}
-	for i < len(b) {
-		if len(b)-i >= 48 && b[i] >= 32 && b[i] < 128 && b[i] != '"' && b[i] != '\\' {
-			n, seen := jsonSpan.Scan(b[i:])
-			observed |= segmentFlags(seen)
-			i += n
-			if i == len(b) {
-				break
-			}
-		}
-		c := b[i]
-		if c == '"' {
-			if g.keyEscape && g.escapedScalar.n >= 0 {
-				g.escapedScalar.literal(b[runStart:i])
-			}
-			g.observed = observed
-			return b[start:i], i + 1
-		}
-		observed |= segmentByte[c]
-		switch {
-		case c == '\\':
-			if g.escapedScalar.n >= 0 {
-				g.escapedScalar.literal(b[runStart:i])
-			}
-			g.keyEscape = true
-			observed &^= segmentInspected
-			i++
-			if i == len(b) {
-				break
-			}
-			// An escaped closing quote immediately after two dots
-			// resembles a path separator on the raw track. Request an
-			// independent field interpretation only for these strings.
-			if b[i] == '"' && i-start >= 3 && b[i-2] == '.' && b[i-3] == '.' {
-				g.dotQuote = true
-			}
-			switch b[i] {
-			case 'n', 'r', 't':
-				// Count actual JSON layout escapes, not a literal
-				// backslash followed by a letter. Undercounting after
-				// saturation cannot explain all backslashes.
-				if g.layoutEscapes < 65535 {
-					g.layoutEscapes++
-				}
-				fallthrough
-			case '"', '\\', '/', 'b', 'f':
-				g.letterEscapes = -1
-				g.escapedScalar.n = -1
-				i++
-			case 'u':
-				i++
-				var value rune
-				for j := 0; j < 4; j++ {
-					if i == len(b) {
-						g.bad = true
-						break
-					}
-					d := unhex(b[i])
-					if d < 0 {
-						g.bad = true
-						break
-					}
-					value = value<<4 | rune(d)
-					i++
-				}
-				if g.escapedScalar.n >= 0 {
-					g.escapedScalar.unit(value)
-				}
-				runStart = i
-				if value >= 0xd800 && value <= 0xdfff {
-					g.keySurrogate = true
-				}
-				// A single-byte low projection of a Unicode letter can
-				// look like invalid UTF-8. Never mark ASCII escapes,
-				// surrogate halves or low bytes that introduce syntax.
-				if g.letterEscapes >= 0 && byte(value) >= 0x80 && unicode.IsLetter(value) {
-					g.letterEscapes++
-				} else {
-					g.letterEscapes = -1
-				}
-			default:
-				g.bad = true
-				i++
-			}
-		case c >= utf8.RuneSelf:
-			_, n := utf8.DecodeRune(b[i:])
-			if n == 1 {
-				g.bad = true
-			}
-			i += n
-		default:
-			if c < ' ' {
-				g.bad = true
-			}
-			i++
-		}
-	}
-	g.bad = true
-	return b[start:], len(b)
+	return b[start:end], end + 1
 }
 
 func jsonDigit(c byte) bool { return '0' <= c && c <= '9' }

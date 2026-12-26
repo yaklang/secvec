@@ -9,28 +9,41 @@ type ShortSpelling struct {
 	latin, other bool
 }
 
-func (s *ShortSpelling) Add(r rune) {
-	if int(s.n) >= len(s.data) {
-		s.n = MaxVerifySpanBytes + 1
-		return
-	}
+// SpellingClass is the per-symbol contribution to a comparison form.
+// These flags may be accumulated over an already decoded sequence.
+type SpellingClass uint8
+
+const (
+	SpellingLatin SpellingClass = 1 << iota
+	SpellingOther
+	SpellingInvalid
+)
+
+// ComparisonSymbol is shared by the incremental consumer and by
+// grammars that compile this projection into their decoder tables.
+func ComparisonSymbol(r rune) (byte, SpellingClass) {
 	switch {
 	case isASCIIAlpha(r):
-		s.latin = true
+		return byte(r), SpellingLatin
 	case isASCIIDigit(r) || r == '_' || r == '-':
+		return byte(r), 0
 	case r >= 128:
-		b, ok := foldHomoglyphASCII(r)
-		if !ok {
-			s.n = MaxVerifySpanBytes + 1
-			return
+		if b, ok := foldHomoglyphASCII(r); ok {
+			return b, SpellingOther
 		}
-		r = rune(b)
-		s.other = true
-	default:
+	}
+	return byte(r), SpellingInvalid
+}
+
+func (s *ShortSpelling) Add(r rune) {
+	b, class := ComparisonSymbol(r)
+	if class == SpellingInvalid || int(s.n) >= len(s.data) {
 		s.n = MaxVerifySpanBytes + 1
 		return
 	}
-	s.data[s.n] = byte(r)
+	s.latin = s.latin || class == SpellingLatin
+	s.other = s.other || class == SpellingOther
+	s.data[s.n] = b
 	s.n++
 }
 

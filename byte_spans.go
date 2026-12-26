@@ -30,17 +30,6 @@ func scanSegmentSpan(raw []byte, i int, stop, flags segmentFlags) (int, segmentF
 	return i + n, flags | segmentFlags(seen)
 }
 
-var jsonSpan = func() *asciispan.Table {
-	var class [256]uint16
-	for b, f := range segmentByte {
-		class[b] = uint16(f)
-		if b == '"' || b == '\\' || b < 32 || b >= 128 {
-			class[b] = asciispan.Stop
-		}
-	}
-	return asciispan.New(class)
-}()
-
 // URL form fields substitute spaces for '+'. Carry the substitution
 // separately so it cannot leak into the interpreted alphabet.
 var (

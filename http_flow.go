@@ -2842,6 +2842,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	var incomplete bool
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
+	var projectedKey jsonKeyProjection
 	var members memberReader
 	var scalarNames scalarMemberNames
 	var bindings jsonMemberBindings
@@ -3113,6 +3114,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			i++
 		case '"':
 			var strBytes []byte
+			projectedKey.projected = false
 			var next int
 			quotedToken := b[i] == '"'
 			if !quotedToken {
@@ -3124,7 +3126,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					policy && depth == 2 && string(pendingKey) == "original-policy") {
 					entry = &pb.current
 				}
-				strBytes, next = grammar.readStringPlan(b, i, entry, policy, pb.regions.jsonBoundariesOnly)
+				strBytes, next = grammar.readProjectedString(b, i, entry, policy, pb.regions.jsonBoundariesOnly, &projectedKey)
 			} else {
 				strBytes, next = readJSONStringBytes(b, i)
 			}
@@ -3193,46 +3195,36 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				keyForCheck := strBytes
 				var unescKey, canonicalKey []byte
 				if (strict && quotedToken && grammar.keyEscape) || (!(strict && quotedToken) && bytes.IndexByte(strBytes, '\\') >= 0) {
-					if bindScalars && grammar.keyEscape && quotedToken {
+					if projectedKey.projected {
+						unescKey = pb.allocScratch(projectedKey.facts.Bytes)
+						copy(unescKey, projectedKey.data[:projectedKey.facts.Bytes])
+						if bindScalars {
+							bindings.projectedKey(&projectedKey)
+						}
+					} else if bindScalars && grammar.keyEscape && quotedToken {
 						unescKey, _ = bindings.decodeName(strBytes, pb)
 					} else {
 						unescKey, _ = unescapeJSONRawSlice(strBytes, pb, 256)
 					}
 					canonicalKey = unescKey
 					if len(unescKey) > 0 {
-						// Also check Ghost-Bit JSON key cast (e.g. "\u4e40type" -> "@type", "\u4e24type" -> "$type")
-						if hasGhostBitsCandidate(strBytes) {
-							var castKey [64]byte
-							cn := 0
-							ghosted := false
-							for _, r := range string(unescKey) {
-								if cn >= len(castKey) {
-									cn = 0
-									break
-								}
-								if r >= 0x0100 && r <= 0xffff {
-									low := byte(r & 0xff)
-									if !isCastPrintableASCII(low) {
-										cn = 0
-										break
-									}
-									castKey[cn] = low
-									cn++
-									ghosted = true
-								} else if r < 0x80 {
-									castKey[cn] = byte(r)
-									cn++
-								} else {
-									cn = 0
-									break
-								}
-							}
-							if ghosted && (string(castKey[:cn]) == "@type" || string(castKey[:cn]) == "$type" || string(castKey[:cn]) == "__proto__") {
-								pb.stats.GhostBits |= HTTPGhostBitsBCELDeser
-								dst := pb.allocScratch(cn)
-								copy(dst, castKey[:cn])
-								unescKey = dst
-							}
+						// A comparison form changes only the screen, never the
+						// canonical key used for sibling identity.
+						var alias string
+						if projectedKey.projected {
+							alias = projectedKey.spelling.Exact
+						} else if hasGhostBitsCandidate(strBytes) {
+							// Legacy extensions can use a different decoder.
+							// Supply that decoded value to the same vocabulary.
+							var spelling ragel.JSONSpelling
+							jsonMemberText.ProjectDecoded(unescKey, &spelling)
+							alias = spelling.Exact
+						}
+						if alias != "" {
+							pb.stats.GhostBits |= HTTPGhostBitsBCELDeser
+							unescKey = pb.allocScratch(len(alias))
+							copy(unescKey, alias)
+							projectedKey.projected = false
 						}
 						keyForCheck = unescKey
 					}
@@ -3242,7 +3234,13 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 				var suspicious, identifier bool
 				if strict {
-					suspicious, identifier = screenJSONKey(keyForCheck)
+					if projectedKey.projected {
+						v := projectedKey.facts.Name
+						suspicious = v.Contains || v.Exact
+						identifier = !suspicious && httpNameShape(v.Shape).identifier(len(keyForCheck))
+					} else {
+						suspicious, identifier = screenJSONKey(keyForCheck)
+					}
 				} else {
 					if pb.regions == nil {
 						sketch.addPrefixLowerBytes("JK:", keyForCheck)
@@ -3556,22 +3554,13 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 // and returns the zero-copy raw interior slice b[startQuote+1 : endQuote] without allocating.
 func readJSONStringBytes(b []byte, startQuote int) ([]byte, int) {
 	start := startQuote + 1
-	i := start
-	for i < len(b) {
-		c := b[i]
-		if c == '"' {
-			return b[start:i], i + 1
-		}
-		if c == '\\' {
-			if i+1 < len(b) {
-				i += 2
-				continue
-			}
-			return b[start : i+1], len(b)
-		}
-		i++
+	var token ragel.JSONString
+	jsonText.BoundariesInto(b[start:], nil, &token)
+	end := start + token.End
+	if token.Closed {
+		return b[start:end], end + 1
 	}
-	return b[start:], len(b)
+	return b[start:end], end
 }
 
 func poolParamVectors2x(params []ParamSlot, hb *[40]float32) [88]float32 {

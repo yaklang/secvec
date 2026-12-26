@@ -2,7 +2,6 @@ package secvec
 
 import (
 	"math"
-	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/morpheme"
@@ -16,13 +15,27 @@ type jsonMemberBindings struct {
 	table                    morpheme.MemberTable
 	name                     []byte
 	escaped, decoded, visual bool
-	spelling                 morpheme.ShortSpelling
+	mixed                    [morpheme.MaxVerifySpanBytes]byte
+	mixedLen                 int
 	replacement              int // one-based field ordinal
 }
 
 func (s *jsonMemberBindings) decodeName(raw []byte, pb *httpParamBatch) ([]byte, bool) {
-	s.spelling = morpheme.ShortSpelling{}
-	return decodeEscapedSlice(raw, pb, 256, &s.spelling)
+	var spelling morpheme.ShortSpelling
+	name, meta := decodeEscapedSlice(raw, pb, 256, &spelling)
+	s.mixedLen = copy(s.mixed[:], spelling.Mixed())
+	return name, meta
+}
+
+func (s *jsonMemberBindings) projectedKey(q *jsonKeyProjection) {
+	s.mixedLen = 0
+	f := q.facts
+	if f.Simple || f.RawNonASCII || f.Surrogate || q.spelling.Tags != byte(morpheme.SpellingLatin|morpheme.SpellingOther) {
+		return
+	}
+	if b := q.spelling.Bytes(); len(b) <= len(s.mixed) {
+		s.mixedLen = copy(s.mixed[:], b)
+	}
 }
 
 func (s *jsonMemberBindings) key(raw, unescaped []byte, g *jsonGrammar) {
@@ -85,7 +98,9 @@ func (s *jsonMemberBindings) scalar(scope int, g *jsonGrammar, value []byte, quo
 	}
 	var mixed []byte
 	if s.escaped {
-		mixed = s.spelling.Mixed()
+		if s.mixedLen > 0 {
+			mixed = s.mixed[:s.mixedLen]
+		}
 	}
 	var r morpheme.MemberComparison
 	decoded := s.escaped || quoted && g.keyEscape
@@ -107,21 +122,4 @@ func (s *jsonMemberBindings) scalar(scope int, g *jsonGrammar, value []byte, quo
 type escapedMemberValue struct {
 	data [morpheme.MaxVerifySpanBytes]byte
 	n    int
-}
-
-func (v *escapedMemberValue) literal(run []byte) {
-	if v.n < 0 || len(run) > len(v.data)-v.n {
-		v.n = -1
-		return
-	}
-	v.n += copy(v.data[v.n:], run)
-}
-
-func (v *escapedMemberValue) unit(r rune) {
-	n := utf8.RuneLen(r)
-	if v.n < 0 || n < 1 || n > len(v.data)-v.n {
-		v.n = -1
-		return
-	}
-	v.n += utf8.EncodeRune(v.data[v.n:], r)
 }
