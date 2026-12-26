@@ -870,7 +870,7 @@ func (x *httpWordFacts) projectHTTPWords(raw []byte, tables *httpFastScalarTable
 		ifSep = ifSep || n == 2 && isStage0Blocked2CharWord(seg[0], seg[1])
 		ifPath = ifPath || part.Hits&wordPathHit != 0
 		if n >= 3 && n <= 10 && isShortCommandActionWord(seg) ||
-			part.Hits&wordBaseHit != 0 && (n < 3 || n > 48 || !tables.isVerifiedCleanWord(seg)) {
+			part.Hits&wordBaseHit != 0 && (n < 3 || n > 48 || tables.cleanWords.Lookup(seg) == 0) {
 			return
 		}
 	}
@@ -1367,17 +1367,13 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	if extendedFast && withinDecode && !keyMayChange && n <= 128 &&
 		identCharIdxLUT[raw[0]] != 0 && identCharIdxLUT[raw[n-1]] != 0 {
 		if canRunStage0 {
-			if n <= 48 && getHTTPFastScalarTables(w.engine).isVerifiedCleanWord(raw) &&
-				!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) {
-				fit := float32(1)
-				for _, c := range raw {
-					if c < 'A' || (c > 'Z' && c < 'a') || c > 'z' {
-						fit = 0.32
-						break
-					}
+			if n <= 48 {
+				t := getHTTPFastScalarTables(w.engine)
+				if id := t.cleanWords.Lookup(raw); id != 0 &&
+					!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) {
+					w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), t.fit[id-1], nil)
+					return true
 				}
-				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), fit, nil)
-				return true
 			}
 		} else if fastKind, ok := w.isStrictCleanHTTPFastScalar(index, raw, allowRecurringHdr); ok &&
 			!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) {

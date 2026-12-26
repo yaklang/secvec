@@ -2018,28 +2018,25 @@ func httpSegmentTriggersBase64Peek(seg []byte, classes byte) bool {
 }
 
 type httpConstHeaderEntry struct {
-	name   string
-	raw    string
 	prefix PVec2x
 	window ragel.SyntaxWindow
 	valid  bool
 }
 
-const (
-	httpCleanWordSlots   = 1024
-	httpConstHeaderSlots = 256
-)
+type verifiedHeaders struct {
+	words  *ragel.ExactWords
+	values []httpConstHeaderEntry
+}
 
 type httpFastScalarTables struct {
-	words         *ragel.WordPlan
-	baseReject    identRejectTable
-	dotReject     identRejectTable
-	cleanWords    [httpCleanWordSlots]string
-	cleanDotWords [httpCleanWordSlots]string
-	constHeaders  [httpConstHeaderSlots]httpConstHeaderEntry
-	emptyObj      httpConstHeaderEntry
-	emptyArr      httpConstHeaderEntry
-	starVal       httpConstHeaderEntry
+	words                     *ragel.WordPlan
+	baseReject, dotReject     identRejectTable
+	cleanWords, cleanDotWords *ragel.ExactWords
+	fit                       []float32
+	constHeaders              map[string]verifiedHeaders
+	emptyObj                  httpConstHeaderEntry
+	emptyArr                  httpConstHeaderEntry
+	starVal                   httpConstHeaderEntry
 }
 
 var (
@@ -2047,71 +2044,18 @@ var (
 	httpFastScalarData httpFastScalarTables
 )
 
-func httpCleanWordHash(b []byte) uint32 {
-	var h uint32 = 2166136261
-	for _, c := range b {
-		h ^= uint32(c)
-		h *= 16777619
+func compileExactWords(words []string) *ragel.ExactWords {
+	p, err := ragel.CompileExactWords(words)
+	if err != nil {
+		panic(err)
 	}
-	return h
-}
-
-func httpConstHeaderHash(name string, raw []byte) uint32 {
-	var h uint32 = 2166136261
-	for i := 0; i < len(name); i++ {
-		h ^= uint32(name[i])
-		h *= 16777619
-	}
-	h ^= ':'
-	h *= 16777619
-	for _, c := range raw {
-		h ^= uint32(c)
-		h *= 16777619
-	}
-	return h
-}
-
-func (t *httpFastScalarTables) isVerifiedCleanWord(raw []byte) bool {
-	mask := uint32(httpCleanWordSlots - 1)
-	slot := httpCleanWordHash(raw) & mask
-	for step := uint32(0); step < 8; step++ {
-		s := t.cleanWords[(slot+step)&mask]
-		if s == "" {
-			return false
-		}
-		if len(s) == len(raw) && string(raw) == s {
-			return true
-		}
-	}
-	return false
-}
-
-func (t *httpFastScalarTables) isVerifiedCleanDotWord(raw []byte) bool {
-	mask := uint32(httpCleanWordSlots - 1)
-	slot := httpCleanWordHash(raw) & mask
-	for step := uint32(0); step < 8; step++ {
-		s := t.cleanDotWords[(slot+step)&mask]
-		if s == "" {
-			return false
-		}
-		if len(s) == len(raw) && string(raw) == s {
-			return true
-		}
-	}
-	return false
+	return p
 }
 
 func (t *httpFastScalarTables) lookupConstHeader(name string, raw []byte) (*httpConstHeaderEntry, bool) {
-	mask := uint32(httpConstHeaderSlots - 1)
-	slot := httpConstHeaderHash(name, raw) & mask
-	for step := uint32(0); step < 8; step++ {
-		e := &t.constHeaders[(slot+step)&mask]
-		if !e.valid {
-			return nil, false
-		}
-		if e.name == name && len(e.raw) == len(raw) && string(raw) == e.raw {
-			return e, true
-		}
+	h := t.constHeaders[name]
+	if id := h.words.Lookup(raw); id != 0 {
+		return &h.values[id-1], true
 	}
 	return nil, false
 }
@@ -2193,44 +2137,84 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 		tmpW.engine = e
 		tmpW.embed.sc = sc
 
+		// Declare the previously certified spellings exactly. Generating
+		// additional case variants would expand the old finite vocabulary
+		// when a previously full hash bucket is replaced by a trie.
+		// Every entry must still pass the active engine's self-checks.
 		wordSeeds := [...]string{
-			"browser", "Windows", "macOS", "Linux", "Android", "iPhone", "Macintosh",
-			"Chrome", "Safari", "Firefox", "Mozilla", "Unknown",
-			"standard", "undefined", "Everyone", "delivery", "XMLHttpRequest",
-			"product", "products", "productId", "product_id", "product_article_id",
-			"storefront", "storefront-renderer", "consent", "performance", "consent_performance",
-			"default", "application", "enabled", "disabled", "active", "inactive",
-			"pending", "completed", "success", "failed", "error", "warning", "info", "debug",
-			"created", "updated", "deleted", "published", "archived", "desktop", "mobile", "tablet",
-			"session", "token", "refresh", "access", "client", "server", "version", "release",
-			"production", "staging", "development", "category", "categories", "collection", "collections",
-			"search", "filter", "sort", "order", "asc", "desc", "offset", "page", "limit", "count", "total",
-			"currency", "country", "language", "locale", "timezone", "region", "channel", "platform",
-			"source", "medium", "campaign", "customer", "account", "profile", "guest", "member", "anonymous",
-			"boolean", "string", "number", "integer", "object", "array", "true", "false", "null", "none",
-			"surface", "format", "internal", "status", "summary", "content", "message", "response", "request",
-			"web", "direct", "stable", "missing", "next", "nextgen", "sales_channel",
-			"OptanonAlertBoxClosed", "OptanonConsent", "QuantumMetricUserID", "QuantumMetricSessionID",
-			"optimizelyEndUserId", "ConstructorioID_client_id", "_hjAbsoluteSessionInProgress",
-			"PHPSESSID", "JSESSIONID", "startTimeUnixNano", "endTimeUnixNano", "traceId", "spanId",
-			"withOfflineChannelContent", "product_list_sorted", "sortby_applied", "checkout_started",
-			"performanceClient", "sdkPageView", "pageType", "TypeA", "touchpoint", "traceIdOfTheView",
-			"the", "and", "for", "with", "from", "this", "that", "have", "will", "your",
-			"more", "view", "home", "shop", "cart", "item", "items", "name", "type", "data",
-			"time", "date", "user", "users", "list", "open", "close", "click", "store", "value",
-			"codeVersion", "stringValue", "intValue", "boolValue", "doubleValue", "arrayValue", "kvlistValue",
-			"increment", "decrement", "algolia", "clarity", "register", "collect", "attributes", "resource",
-			"scopeSpans", "resourceSpans", "instrumentation", "telemetry", "sdkVersion", "serviceName",
-			"environment", "deployment", "operation", "component", "hostname", "instance", "namespace",
-			"container", "navigator", "document", "location", "referrer", "timestamp", "duration",
-			"experiment", "variation", "treatment", "control", "impression", "conversion", "engagement",
-			"interaction", "visibility", "viewport", "resolution", "orientation", "connection", "bandwidth",
+			"browser", "BROWSER", "Windows", "windows", "WINDOWS", "macOS", "macos", "MACOS", "Linux",
+			"linux", "LINUX", "Android", "android", "ANDROID", "iPhone", "iphone", "IPHONE", "Macintosh",
+			"macintosh", "MACINTOSH", "Chrome", "chrome", "CHROME", "Safari", "safari", "SAFARI", "Firefox",
+			"firefox", "FIREFOX", "Mozilla", "mozilla", "MOZILLA", "Unknown", "unknown", "UNKNOWN",
+			"standard", "STANDARD", "undefined", "UNDEFINED", "Everyone", "everyone", "EVERYONE",
+			"delivery", "DELIVERY", "XMLHttpRequest", "xmlhttprequest", "XMLHTTPREQUEST", "product",
+			"PRODUCT", "products", "PRODUCTS", "productId", "productid", "PRODUCTID", "product_id",
+			"PRODUCT_ID", "product_article_id", "PRODUCT_ARTICLE_ID", "storefront", "STOREFRONT",
+			"storefront-renderer", "STOREFRONT-RENDERER", "consent", "CONSENT", "performance",
+			"PERFORMANCE", "consent_performance", "CONSENT_PERFORMANCE", "default", "DEFAULT",
+			"application", "APPLICATION", "enabled", "ENABLED", "disabled", "DISABLED", "active", "ACTIVE",
+			"inactive", "INACTIVE", "pending", "PENDING", "completed", "COMPLETED", "success", "SUCCESS",
+			"failed", "FAILED", "error", "ERROR", "warning", "WARNING", "info", "INFO", "debug", "DEBUG",
+			"created", "CREATED", "updated", "UPDATED", "deleted", "DELETED", "published", "PUBLISHED",
+			"archived", "ARCHIVED", "desktop", "DESKTOP", "mobile", "MOBILE", "tablet", "TABLET", "session",
+			"SESSION", "token", "TOKEN", "refresh", "REFRESH", "access", "ACCESS", "client", "CLIENT",
+			"server", "SERVER", "version", "VERSION", "release", "RELEASE", "production", "PRODUCTION",
+			"staging", "STAGING", "development", "DEVELOPMENT", "category", "CATEGORY", "categories",
+			"CATEGORIES", "collection", "COLLECTION", "collections", "COLLECTIONS", "search", "SEARCH",
+			"filter", "FILTER", "sort", "SORT", "order", "ORDER", "asc", "ASC", "desc", "DESC", "offset",
+			"OFFSET", "page", "PAGE", "limit", "LIMIT", "count", "COUNT", "total", "TOTAL", "currency",
+			"CURRENCY", "country", "COUNTRY", "language", "LANGUAGE", "locale", "LOCALE", "timezone",
+			"TIMEZONE", "region", "REGION", "channel", "CHANNEL", "platform", "PLATFORM", "source",
+			"SOURCE", "medium", "MEDIUM", "campaign", "CAMPAIGN", "customer", "CUSTOMER", "account",
+			"ACCOUNT", "profile", "PROFILE", "guest", "GUEST", "member", "MEMBER", "anonymous", "ANONYMOUS",
+			"boolean", "BOOLEAN", "string", "STRING", "number", "NUMBER", "integer", "INTEGER", "object",
+			"OBJECT", "array", "ARRAY", "true", "TRUE", "false", "FALSE", "null", "NULL", "none", "NONE",
+			"surface", "SURFACE", "format", "FORMAT", "internal", "INTERNAL", "status", "STATUS", "summary",
+			"SUMMARY", "content", "CONTENT", "message", "MESSAGE", "response", "RESPONSE", "request",
+			"REQUEST", "web", "WEB", "direct", "DIRECT", "stable", "STABLE", "missing", "MISSING", "next",
+			"NEXT", "nextgen", "NEXTGEN", "sales_channel", "SALES_CHANNEL", "OptanonConsent",
+			"optanonconsent", "OPTANONCONSENT", "QuantumMetricUserID", "quantummetricuserid",
+			"QUANTUMMETRICUSERID", "QuantumMetricSessionID", "quantummetricsessionid",
+			"QUANTUMMETRICSESSIONID", "optimizelyEndUserId", "optimizelyenduserid", "OPTIMIZELYENDUSERID",
+			"ConstructorioID_client_id", "constructorioid_client_id", "CONSTRUCTORIOID_CLIENT_ID",
+			"_hjAbsoluteSessionInProgress", "_hjabsolutesessioninprogress", "_HJABSOLUTESESSIONINPROGRESS",
+			"phpsessid", "JSESSIONID", "jsessionid", "startTimeUnixNano", "starttimeunixnano",
+			"STARTTIMEUNIXNANO", "endTimeUnixNano", "endtimeunixnano", "ENDTIMEUNIXNANO", "traceId",
+			"traceid", "TRACEID", "spanId", "spanid", "SPANID", "withOfflineChannelContent",
+			"withofflinechannelcontent", "WITHOFFLINECHANNELCONTENT", "product_list_sorted",
+			"PRODUCT_LIST_SORTED", "sortby_applied", "SORTBY_APPLIED", "checkout_started",
+			"CHECKOUT_STARTED", "performanceClient", "performanceclient", "PERFORMANCECLIENT",
+			"sdkPageView", "sdkpageview", "SDKPAGEVIEW", "pageType", "pagetype", "PAGETYPE", "TypeA",
+			"typea", "TYPEA", "touchpoint", "TOUCHPOINT", "traceIdOfTheView", "traceidoftheview",
+			"TRACEIDOFTHEVIEW", "the", "THE", "and", "AND", "for", "FOR", "with", "WITH", "from", "this",
+			"THIS", "that", "THAT", "have", "HAVE", "will", "WILL", "your", "YOUR", "more", "MORE", "view",
+			"VIEW", "home", "HOME", "shop", "SHOP", "cart", "CART", "item", "ITEM", "items", "ITEMS",
+			"name", "NAME", "type", "TYPE", "data", "DATA", "time", "TIME", "date", "DATE", "user", "USER",
+			"users", "USERS", "list", "LIST", "open", "OPEN", "close", "CLOSE", "click", "CLICK", "store",
+			"STORE", "value", "VALUE", "codeVersion", "codeversion", "CODEVERSION", "stringValue",
+			"stringvalue", "STRINGVALUE", "intValue", "intvalue", "INTVALUE", "boolValue", "boolvalue",
+			"BOOLVALUE", "arrayValue", "arrayvalue", "ARRAYVALUE", "kvlistValue", "kvlistvalue",
+			"KVLISTVALUE", "increment", "INCREMENT", "decrement", "DECREMENT", "algolia", "ALGOLIA",
+			"clarity", "CLARITY", "register", "REGISTER", "COLLECT", "attributes", "ATTRIBUTES", "resource",
+			"RESOURCE", "scopeSpans", "scopespans", "SCOPESPANS", "resourceSpans", "resourcespans",
+			"RESOURCESPANS", "instrumentation", "INSTRUMENTATION", "telemetry", "TELEMETRY", "sdkVersion",
+			"sdkversion", "SDKVERSION", "serviceName", "servicename", "SERVICENAME", "environment",
+			"ENVIRONMENT", "deployment", "DEPLOYMENT", "operation", "OPERATION", "component", "COMPONENT",
+			"instance", "INSTANCE", "namespace", "NAMESPACE", "container", "CONTAINER", "navigator",
+			"NAVIGATOR", "referrer", "REFERRER", "timestamp", "TIMESTAMP", "duration", "DURATION",
+			"experiment", "EXPERIMENT", "variation", "VARIATION", "treatment", "TREATMENT", "control",
+			"CONTROL", "impression", "IMPRESSION", "conversion", "CONVERSION", "engagement", "ENGAGEMENT",
+			"interaction", "INTERACTION", "visibility", "VISIBILITY", "viewport", "VIEWPORT", "resolution",
+			"RESOLUTION", "orientation", "ORIENTATION", "connection", "CONNECTION", "bandwidth",
+			"BANDWIDTH",
 		}
+		var admitted []string
 		tryAdmitWord := func(word string) {
 			if len(word) < 3 || len(word) > 48 || word[0] == '-' || strings.Contains(word, "--") {
 				return
 			}
 			raw := []byte(word)
+			fit := float32(1)
 			hasLetter := false
 			for _, c := range raw {
 				z := identCharIdxLUT[c]
@@ -2239,6 +2223,8 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 				}
 				if z <= 26 {
 					hasLetter = true
+				} else {
+					fit = 0.32
 				}
 			}
 			if !hasLetter || hasACEDPrefix(raw) || hasCaseSensitiveB64Magic(raw) || isShortCommandActionWord(raw) {
@@ -2273,25 +2259,15 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 					return
 				}
 			}
-			mask := uint32(httpCleanWordSlots - 1)
-			slot := httpCleanWordHash(raw) & mask
-			for step := uint32(0); step < 8; step++ {
-				idx := (slot + step) & mask
-				if t.cleanWords[idx] == word {
-					return
-				}
-				if t.cleanWords[idx] == "" {
-					t.cleanWords[idx] = word
-					return
-				}
-			}
+			admitted = append(admitted, word)
+			t.fit = append(t.fit, fit)
 		}
 		for _, w0 := range wordSeeds {
 			tryAdmitWord(w0)
-			tryAdmitWord(strings.ToLower(w0))
-			tryAdmitWord(strings.ToUpper(w0))
 		}
 
+		t.cleanWords = compileExactWords(admitted)
+		var dotted []string
 		dotWordSeeds := [...]string{
 			"ASP.NET_SessionId", "__rtbh.lid", "__rtbh.uid", "_ce.clock_data", "_ce.clock_event",
 			"scarab.profile", "client.language", "entity.type", "entity.hints",
@@ -2335,17 +2311,10 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 			if !okBits {
 				continue
 			}
-			mask := uint32(httpCleanWordSlots - 1)
-			slot := httpCleanWordHash(raw) & mask
-			for step := uint32(0); step < 8; step++ {
-				idx := (slot + step) & mask
-				if t.cleanDotWords[idx] == "" {
-					t.cleanDotWords[idx] = dw
-					break
-				}
-			}
+			dotted = append(dotted, dw)
 		}
 
+		t.cleanDotWords = compileExactWords(dotted)
 		initEmptyContainer := func(lit string, dst *httpConstHeaderEntry) {
 			raw := []byte(lit)
 			if _, err := e.prog.ScanStream(raw, 0, opts, sc); err != nil {
@@ -2366,7 +2335,7 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 			if maxParamSlotAttack(&vRef) != 0 {
 				return
 			}
-			dst.raw, dst.window, dst.valid = lit, st.SyntaxWindow, true
+			dst.window, dst.valid = st.SyntaxWindow, true
 			copy(dst.prefix[:], vRef[:88])
 		}
 		initEmptyContainer("{}", &t.emptyObj)
@@ -2417,6 +2386,8 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 			{"content-type", "text/plain;charset=UTF-8"},
 			{"content-type", "text/plain; charset=utf-8"},
 		}
+		t.constHeaders = make(map[string]verifiedHeaders)
+		byName := make(map[string][]string)
 		for _, h := range constHdrSeeds {
 			raw := []byte(h.val)
 			if len(raw) == 0 {
@@ -2443,18 +2414,18 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 			if maxParamSlotAttack(&vRef) != 0 {
 				continue
 			}
-			mask := uint32(httpConstHeaderSlots - 1)
-			slot := httpConstHeaderHash(h.name, raw) & mask
-			for step := uint32(0); step < 8; step++ {
-				idx := (slot + step) & mask
-				if !t.constHeaders[idx].valid {
-					var entry httpConstHeaderEntry
-					entry.name, entry.raw, entry.window, entry.valid = h.name, h.val, st.SyntaxWindow, true
-					copy(entry.prefix[:], vRef[:88])
-					t.constHeaders[idx] = entry
-					break
-				}
-			}
+			var entry httpConstHeaderEntry
+			entry.window, entry.valid = st.SyntaxWindow, true
+			copy(entry.prefix[:], vRef[:88])
+			byName[h.name] = append(byName[h.name], h.val)
+			header := t.constHeaders[h.name]
+			header.values = append(header.values, entry)
+			t.constHeaders[h.name] = header
+		}
+		for name, values := range byName {
+			header := t.constHeaders[name]
+			header.words = compileExactWords(values)
+			t.constHeaders[name] = header
 		}
 	})
 	return &httpFastScalarData
@@ -2905,7 +2876,7 @@ func (w *HTTPRegionWorkspace) isStrictCleanHTTPFastScalar(index int, raw []byte,
 			return 0, false
 		}
 		if segBaseReject {
-			if n >= 3 && n <= 48 && tables.isVerifiedCleanWord(raw) {
+			if n >= 3 && n <= 48 && tables.cleanWords.Lookup(raw) != 0 {
 				return cleanIdent, true
 			}
 			return 0, false
@@ -2935,7 +2906,7 @@ func (w *HTTPRegionWorkspace) isStrictCleanHTTPFastScalar(index int, raw []byte,
 	if n >= 12 && findBase64DeserCandidateIdx(raw) >= 0 {
 		return 0, false
 	}
-	if !hasTilde && n >= 4 && n <= 48 && tables.isVerifiedCleanDotWord(raw) {
+	if !hasTilde && n >= 4 && n <= 48 && tables.cleanDotWords.Lookup(raw) != 0 {
 		return cleanDotTilde, true
 	}
 
