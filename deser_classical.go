@@ -650,7 +650,7 @@ func (facts literalEvidence) classicalPlanFixed(raw []byte, keyName string, allo
 	// 3. Text/Structured Deserialization: PHP POP, Jackson @class / 2-tuple, Fastjson @type,
 	//    .NET $type, XMLDecoder / XStream / SnakeYAML, Prototype Pollution, Hex Java Stream
 	if plan&checkStructure != 0 {
-		if ser, chain, st := matchTextualTrack(sample, mask, hasMask, directObject); ser != 0 || st == serialStateConfirmedThreat {
+		if ser, chain, st := facts.octets.matchTextualTrack(sample, mask, hasMask, directObject); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
 			accState = mergeSerializationState(accState, st)
 			if st == serialStateConfirmedThreat {
@@ -2376,21 +2376,19 @@ func needsTextUnescape(sample []byte, quotes bool) bool {
 	return false
 }
 
-var deserUnescPool = sync.Pool{New: func() any { return new([4096]byte) }}
-
 func matchTextualDeserializationMasked(sample []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, bool) {
 	ser, chain, st := matchTextualDeserializationMaskedState(sample, mask, hasMask)
 	return ser, chain, st == serialStateConfirmedThreat
 }
 
 func matchTextualDeserializationMaskedState(sample []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
-	return matchTextualTrack(sample, mask, hasMask, true)
+	return (*octetTrack)(nil).matchTextualTrack(sample, mask, hasMask, true)
 }
 
 // directObject can only be ruled out by the literal flags on this exact
 // track. Arrays and XML need no such literal. Unescaping can create one,
 // so the materialized view below always runs the full checks.
-func matchTextualTrack(sample []byte, mask [4]uint64, hasMask, directObject bool) (SerializedContentFlags, string, serializationState) {
+func (o *octetTrack) matchTextualTrack(sample []byte, mask [4]uint64, hasMask, directObject bool) (SerializedContentFlags, string, serializationState) {
 	var ser SerializedContentFlags
 	var st serializationState
 	if s1, chain, st1 := matchTextualView(sample, mask, hasMask, directObject); s1 != 0 || st1 == serialStateConfirmedThreat {
@@ -2404,7 +2402,7 @@ func matchTextualTrack(sample []byte, mask [4]uint64, hasMask, directObject bool
 	if !hasMask || mask['\\'>>6]&(uint64(1)<<('\\'&63)) != 0 {
 		quotes := !hasMask || mask[0]&(uint64(1)<<'"') != 0 && mayHaveQuoteEscapedStructure(mask)
 		if (quotes || mask[1]&escFollow != 0) && needsTextUnescape(sample, quotes) {
-			if s2, chain, st2 := matchTextualDeserializationEscapedState(sample); s2 != 0 || st2 == serialStateConfirmedThreat {
+			if s2, chain, st2 := o.matchTextualDeserializationEscapedState(sample); s2 != 0 || st2 == serialStateConfirmedThreat {
 				ser |= s2
 				if st2 == serialStateConfirmedThreat {
 					return ser, chain, serialStateConfirmedThreat
@@ -2439,22 +2437,21 @@ func mayHaveQuoteEscapedStructure(mask [4]uint64) bool {
 		(has('.') && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters)
 }
 
-func matchTextualDeserializationEscapedState(sample []byte) (SerializedContentFlags, string, serializationState) {
-	buf := deserUnescPool.Get().(*[4096]byte)
-	defer deserUnescPool.Put(buf)
-	n, umask := unescapeJSONIntoStackBufMasked(sample, buf[:])
+func (o *octetTrack) matchTextualDeserializationEscapedState(sample []byte) (SerializedContentFlags, string, serializationState) {
+	var buf [4096]byte
+	view, umask := o.read(sample, buf[:], false)
+	n := len(view)
 	if n == 0 {
 		return 0, "", serialStateNone
 	}
-	view := buf[:n]
 	var buf2 [1024]byte
 	doubleHexEsc := false
 	if n < len(sample) && n <= len(buf2) && umask[1]&(1<<('\\'&63)) != 0 {
 		if bytes.Contains(view, []byte("\\xac\\xed")) || bytes.Contains(view, []byte("\\xAC\\xED")) {
 			doubleHexEsc = true
 		}
-		if n2, umask2 := unescapeJSONIntoStackBufMasked(view, buf2[:]); n2 > 0 && n2 < n {
-			view, umask = buf2[:n2], umask2
+		if next, mask := o.read(view, buf2[:], true); len(next) > 0 && len(next) < n {
+			view, umask = next, mask
 		}
 	}
 	ser, chain, st := matchTextualDeserializationViewMaskedState(view, umask, true)

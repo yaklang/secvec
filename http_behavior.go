@@ -356,7 +356,8 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			if st.BytesTotal == len(rawSlice) && !keyChangesView {
 				rawAbsent = absentClassical(sc, ragel.TrackRaw, w.engine)
 			}
-			cm, ok = trackLiterals(sc, ragel.TrackRaw, len(rawSlice)).classicalView(rawSlice, f.name, st.RawByteMask, st.BytesTotal, allowSSRF, rawAbsent, w.wireProjection(meta, st))
+			wire := w.wireProjection(meta, st)
+			cm, ok = wire.literals(sc, ragel.TrackRaw, len(rawSlice)).classicalView(rawSlice, f.name, st.RawByteMask, st.BytesTotal, allowSSRF, rawAbsent, wire)
 		}
 		serFlags := ghostSer | cm.serialized
 		serState := mergeSerializationState(ghostSerState, cm.serialState)
@@ -392,7 +393,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 				if !meta.truncated && !keyChangesView {
 					decAbsent = absentClassical(sc, ragel.TrackDecoded, w.engine)
 				}
-				cmDec, okDec = trackLiterals(sc, ragel.TrackDecoded, len(sc.NormBytes())).classicalView(sc.NormBytes(), f.name, st.NormByteMask, st.NormLen, allowSSRF, decAbsent, nil)
+				cmDec, okDec = w.wireProjection(meta, st).literals(sc, ragel.TrackDecoded, len(sc.NormBytes())).classicalView(sc.NormBytes(), f.name, st.NormByteMask, st.NormLen, allowSSRF, decAbsent, nil)
 			}
 			if meta.truncated && (!okDec || !cmDec.isThreat || cmDec.behavior != clsBehXXE) {
 				cmDec, okDec = classicalInspectMatch{}, false
@@ -1507,7 +1508,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 					return HTTPBehaviorTemplateProbe, ragel.TrackRaw
 				}
 			}
-			if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).objectTemplate(raw, &st.RawByteMask); p.family != "" {
+			if p := w.wireProjection(m, st).literals(sc, ragel.TrackRaw, len(raw)).objectTemplate(raw, &st.RawByteMask); p.family != "" {
 				return p.behavior(), ragel.TrackRaw
 			}
 			if !m.markdown && !m.fileContent && len(raw) <= 3*maxProofBytes {
@@ -1658,7 +1659,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 						return p.behavior(), ragel.TrackRaw
 					}
 				}
-				if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).objectTemplate(raw, &st.RawByteMask); p.family != "" {
+				if p := w.wireProjection(m, st).literals(sc, ragel.TrackRaw, len(raw)).objectTemplate(raw, &st.RawByteMask); p.family != "" {
 					return p.behavior(), ragel.TrackRaw
 				}
 			}

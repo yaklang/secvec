@@ -329,7 +329,16 @@ def setup_passes(sources):
             'svprobe.Visit("percent_decode",raw,containerPlan); '
             'svprobe.Visit("percent_spelling",raw,[2]bool{})}'
         )},
-        "mr/escape_plan": {"Decode": 'svprobe.Visit("escape_decode",src,p)'},
+        "mr/escape_plan": {"decode": 'svprobe.Visit("escape_decode",src,p)',
+            "Prefix": """beforeOctet:=c.read
+defer func(){
+ if p==nil||p!=c.plan||len(src)!=c.length {svprobe.Add("octet.incompatible",len(src));return}
+ switch {
+ case c.read==beforeOctet: svprobe.Add("octet.borrow",min(len(dst),c.written))
+ case beforeOctet==0: svprobe.Add("octet.first",c.read)
+ default: svprobe.Add("octet.continue",c.read-beforeOctet)
+ }
+}()"""},
         "mr/literal_mask": {"Matches": 'svprobe.Visit("literal_plan",data,m)'},
         "mr/ascii_classifier": {
             "Classify": 'svprobe.Visit("ascii_plan",data,m)',

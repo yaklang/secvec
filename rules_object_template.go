@@ -72,6 +72,9 @@ func objectTemplateScalarProofMasked(b []byte, m *[4]uint64) scalarProof {
 
 func (facts literalEvidence) objectTemplate(b []byte, m *[4]uint64) scalarProof {
 	b = trimScalar(b)
+	if facts.size != len(b) {
+		facts.octets = nil
+	}
 	if len(b) < 6 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
@@ -1575,14 +1578,12 @@ func (facts literalEvidence) escapedRecord(b []byte, m *[4]uint64) string {
 			(low1&builtinLettersMask) == builtinLettersMask))) &&
 		findByte(b, '\\') >= 0 && findByte(b, '.') > 0 {
 		var u1 [512]byte
-		n1, _ := unescapeJSONIntoStackBufMasked(b, u1[:])
-		view := u1[:n1]
+		view, _ := facts.octets.read(b, u1[:], false)
 		// If double-escaped (`\\n` -> `\n`), unescape one bounded literal layer
 		if findByte(view, '\\') >= 0 {
 			var u2 [512]byte
-			n2, _ := unescapeJSONIntoStackBufMasked(view, u2[:])
-			if n2 > 0 {
-				view = u2[:n2]
+			if next, _ := facts.octets.read(view, u2[:], true); len(next) > 0 {
+				view = next
 			}
 		}
 		if findByte(view, '\n') > 0 && (otHas(view, "cos\nsystem\n") || otHas(view, "cposix\nsystem\n") ||

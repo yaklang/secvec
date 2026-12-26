@@ -568,7 +568,7 @@ func (w *HTTPRegionWorkspace) shareValueFacts(prev, next *httpFieldMeta) {
 
 // Only the original wire track may contribute a complete transfer.
 func (w *HTTPRegionWorkspace) wireProjection(m *httpFieldMeta, st *ragel.StreamStats) *fieldProjections {
-	if m != nil && maskHas(&st.RawByteMask, '%') {
+	if m != nil && (maskHas(&st.RawByteMask, '%') || maskHas(&st.RawByteMask, '\\') || maskHas(&st.NormByteMask, '\\')) {
 		return w.fieldViews(m)
 	}
 	return nil
@@ -1863,14 +1863,14 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 		}
 	}
 	var wire *fieldProjections
-	if owner != nil && !owner.truncated && maskHas(&st.RawByteMask, '%') {
-		wire = w.fieldViews(owner)
+	if owner != nil && !owner.truncated {
+		wire = w.wireProjection(owner, st)
 	}
-	if cm, ok := trackLiterals(sc, ragel.TrackRaw, len(raw)).projectClassical(raw, st.RawByteMask, true, eng.fieldAbsent(sc, ragel.TrackRaw, rawShape), wire); ok || cm != (classicalInspectMatch{}) {
+	if cm, ok := wire.literals(sc, ragel.TrackRaw, len(raw)).projectClassical(raw, st.RawByteMask, true, eng.fieldAbsent(sc, ragel.TrackRaw, rawShape), wire); ok || cm != (classicalInspectMatch{}) {
 		return false
 	}
 	if dec {
-		if cm, ok := trackLiterals(sc, ragel.TrackDecoded, len(norm)).classicalField(norm, st.NormByteMask, true, eng.fieldAbsent(sc, ragel.TrackDecoded, decShape)); ok || cm != (classicalInspectMatch{}) {
+		if cm, ok := wire.literals(sc, ragel.TrackDecoded, len(norm)).classicalField(norm, st.NormByteMask, true, eng.fieldAbsent(sc, ragel.TrackDecoded, decShape)); ok || cm != (classicalInspectMatch{}) {
 			return false
 		}
 	}

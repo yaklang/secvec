@@ -426,7 +426,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 		(st.NormByteMask[0]&0xffffffff) == 0 &&
 		!hasRawOnlyPercentProofCue(raw, &st.RawByteMask, &st.NormByteMask)
 	if !skipRedundantRawProve && scalarCue(raw, &st.RawByteMask) {
-		if p := trackLiterals(sc, ragel.TrackRaw, len(raw)).proveScalar(raw, &st.RawByteMask, rawLoader, false, views.assignments(false)); p.family != "" {
+		if p := views.literals(sc, ragel.TrackRaw, len(raw)).proveScalar(raw, &st.RawByteMask, rawLoader, false, views.assignments(false)); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
@@ -467,7 +467,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 					return &sc.Morpheme, &sc.Morpheme.NormHits, proto
 				}
 			}
-			if p := trackLiterals(sc, ragel.TrackDecoded, len(b)).proveScalar(b, &st.NormByteMask, normLoader, false, views.assignments(true)); p.family != "" {
+			if p := views.literals(sc, ragel.TrackDecoded, len(b)).proveScalar(b, &st.NormByteMask, normLoader, false, views.assignments(true)); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 			proved = b
@@ -1050,6 +1050,9 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 
 	orig := b
 	b = trimScalar(b)
+	if len(b) != len(orig) {
+		facts.octets = nil
+	}
 	n := len(b)
 	if n == 0 {
 		return scalarProof{}

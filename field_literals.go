@@ -91,9 +91,10 @@ var fieldLiterals = func() []ragel.LiteralBit {
 // A zero value means this is a separate span or transform. It cannot
 // inherit a negative result from a different view or a partial scan.
 type literalEvidence struct {
-	bits  uint64
-	known bool
-	size  int
+	octets *octetTrack
+	bits   uint64
+	known  bool
+	size   int
 }
 
 func trackLiterals(sc *ragel.Scratch, tr ragel.TrackKind, n int) literalEvidence {
