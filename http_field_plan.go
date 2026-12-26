@@ -398,8 +398,6 @@ func (m *httpFieldMeta) dollarCookie(raw []byte, mask *[4]uint64) bool {
 // Delimiters have distinct roles. Only transport-decoded semicolons with
 // alphanumeric neighbours may separate labels. A parenthesized label is
 // flat and follows a space. Dollar suffixes have their own alphabet.
-type labelSyntaxBits uint8
-
 const (
 	labelUnquoted labelSyntaxBits = 1 << iota
 	labelParentheses
@@ -470,4 +468,18 @@ func (m *httpFieldMeta) webReferer(raw []byte, value string) bool {
 		m.wireForm = formChecked | webPrefix(raw)
 	}
 	return m.wireForm&^formChecked != 0
+}
+
+// A later reducer may only borrow a layer that this exact field has
+// already produced. No prefetch or secondary decode is requested here.
+func (w *HTTPRegionWorkspace) committedForm(m *httpFieldMeta, raw []byte) ragel.FormSpelling {
+	if m == nil || w.projections.meta != m {
+		return ragel.FormSpelling{}
+	}
+	// Prefer the form lane. The container lane is equivalent only when
+	// the recorded plus spelling and original extent agree.
+	if f := w.projections.lane[1].FormSpelling(raw); f.Valid() {
+		return f
+	}
+	return w.projections.lane[0].FormSpelling(raw)
 }

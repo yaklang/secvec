@@ -2,6 +2,9 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// labelSyntaxBits is the stored result of the HTTP label projection.
+type labelSyntaxBits uint8
+
 // fieldProjections belongs to one complete wire field. No offsets, prefixes,
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
@@ -306,18 +309,4 @@ func (v *fieldProjections) navigationText(b []byte, carrier, encoded bool, buf [
 		}
 	}
 	return b, v.reference(false)
-}
-
-// A later reducer may only borrow a layer that this exact field has
-// already produced. No prefetch or secondary decode is requested here.
-func (w *HTTPRegionWorkspace) committedForm(m *httpFieldMeta, raw []byte) ragel.FormSpelling {
-	if m == nil || w.projections.meta != m {
-		return ragel.FormSpelling{}
-	}
-	// Prefer the form lane. The container lane is equivalent only when
-	// the recorded plus spelling and original extent agree.
-	if f := w.projections.lane[1].FormSpelling(raw); f.Valid() {
-		return f
-	}
-	return w.projections.lane[0].FormSpelling(raw)
 }

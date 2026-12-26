@@ -1,3 +1,5 @@
+//go:build minirehs_regions
+
 package secvec
 
 import "testing"
