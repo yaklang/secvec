@@ -457,6 +457,10 @@ func hppRecordProofTokens(s []byte, isOuter, allowFullScalarAuthority bool, m *[
 }
 
 func hppListWithFacts(s []byte, isOuter bool, facts uint64, allowEscape, allowFullScalarAuthority bool) scalarProof {
+	return hppListFromRecord(s, isOuter, facts, allowEscape, allowFullScalarAuthority, nil)
+}
+
+func hppListFromRecord(s []byte, isOuter bool, facts uint64, allowEscape, allowFullScalarAuthority bool, record *assignmentRecord) scalarProof {
 	if len(s) < 5 || len(s) > maxProofBytes || facts&(1<<hppBreak) != 0 ||
 		sliceHasPrefixASCII(s, "http://") || sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "data:") {
 		return scalarProof{}
@@ -476,7 +480,7 @@ func hppListWithFacts(s []byte, isOuter bool, facts uint64, allowEscape, allowFu
 		return scalarProof{}
 	}
 	if facts&(1<<hppEq) != 0 && facts&(1<<hppAmp|1<<hppSemi|1<<hppComma) != 0 {
-		if p := hppAssignmentListCore(s, isOuter, facts, allowFullScalarAuthority); p.family != "" {
+		if p := hppAssignmentListCore(s, isOuter, facts, allowFullScalarAuthority, record); p.family != "" {
 			return p
 		}
 	}
@@ -559,7 +563,7 @@ func hppAddParentKind(parents *[32]struct {
 	}
 }
 
-func hppAssignmentListCore(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
+func hppAssignmentListCore(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool, record *assignmentRecord) scalarProof {
 	hasAmp := facts&(1<<hppAmp) != 0
 	hasSemi := facts&(1<<hppSemi) != 0
 
@@ -588,80 +592,34 @@ func hppAssignmentListCore(s []byte, isOuter bool, facts uint64, allowFullScalar
 		return scalarProof{}
 	}
 
-	return hppAmpersandList(s, isOuter, facts, allowFullScalarAuthority)
-}
-
-// hppPlainDistinctAssignments returns true when s consists solely of 2..32
-// distinct case-folded plain-identifier `key=value` pairs with no bracketed,
-// dotted, space-padded, escaped, method-override, Content-Length, or comma-role
-// triggers, allowing benign multi-parameter queries/forms to skip the 24 KiB
-// hppAmpersandListSlow arena.
-func hppPlainDistinctAssignments(s []byte, facts uint64) bool {
-	const escapes = uint16(segmentPercent | segmentPlus)
-	var hashes [32]uint32
-	n := 0
-	pos := 0
-	for pos < len(s) {
-		if n >= len(hashes) {
-			return false
-		}
-		eq, keyFlags := queryKeySpan.Scan(s[pos:])
-		if eq <= 0 || eq > 48 || pos+eq >= len(s) || s[pos+eq] != '=' {
-			return true // invalid assignment syntax: hppAmpersandListSlow immediately returns {}
-		}
-		if keyFlags&escapes != 0 {
-			return false
-		}
-		k := s[pos : pos+eq]
-		h := uint32(2166136261)
-		for i := 0; i < len(k); i++ {
-			c := k[i]
-			if !isIdentByteASCII(c) && c != '-' {
-				return false
-			}
-			h = (h ^ uint32(asciiLowerLUT[c])) * 16777619
-		}
-		if eqFoldASCII(k, "_method") || eqFoldASCII(k, "http_method") || eqFoldASCII(k, "x-http-method-override") ||
-			eqFoldASCII(k, "content-length") || eqFoldASCII(k, "content_length") {
-			return false
-		}
-		valueAt := pos + eq + 1
-		size, valueFlags := querySpan.Scan(s[valueAt:])
-		segEnd := valueAt + size
-		v := s[valueAt:segEnd]
-		if valueFlags&uint16(segmentPercent) != 0 && facts&(1<<hppEscAmp|1<<hppDoubleAmp) != 0 {
-			return false
-		}
-		if (findByte(v, ',') >= 0 || valueFlags&uint16(segmentPercent) != 0) &&
-			(eqFoldASCII(k, "role") || eqFoldASCII(k, "roles") || eqFoldASCII(k, "user_role") || eqFoldASCII(k, "access_level")) {
-			return false
-		}
-		for j := 0; j < n; j++ {
-			if hashes[j] == h {
-				return false
-			}
-		}
-		hashes[n] = h
-		n++
-		if segEnd >= len(s) {
-			break
-		}
-		pos = segEnd + 1
-		if pos == len(s) {
-			return true
-		}
+	if record == nil {
+		return hppStandalonePairs(s, isOuter, facts, allowFullScalarAuthority)
 	}
-	return true
+	return record.compare(s, isOuter, facts, allowFullScalarAuthority)
 }
 
-func hppAmpersandList(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
-	if hppPlainDistinctAssignments(s, facts) {
+// A standalone field has no parent cursor. HTTP query and body fields
+// already own a committed record and never take this framing path.
+func hppPlainDistinctAssignments(s []byte, facts uint64) bool {
+	var record assignmentRecord
+	record.read(s)
+	return record.plain(facts)
+}
+
+func hppStandalonePairs(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
+	var record assignmentRecord
+	record.read(s)
+	return record.compare(s, isOuter, facts, allowFullScalarAuthority)
+}
+
+func (r *assignmentRecord) compare(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
+	if r.n < 2 || r.invalid || r.overflow || r.trailing || r.plain(facts) {
 		return scalarProof{}
 	}
-	return hppAmpersandListSlow(s, isOuter, facts, allowFullScalarAuthority)
+	return r.comparePairs(s, isOuter, facts, allowFullScalarAuthority)
 }
 
-func hppAmpersandListSlow(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
+func (r *assignmentRecord) comparePairs(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
 	// 3. '&'-separated assignment list (2..32 pairs) using integer arena offsets (0 pointer escapes)
 	type span struct{ a, b int }
 	type kvPair struct {
@@ -673,23 +631,19 @@ func hppAmpersandListSlow(s []byte, isOuter bool, facts uint64, allowFullScalarA
 	arenaUsed := copy(decArena[:], s)
 	sView := decArena[:arenaUsed]
 
-	nPairs := 0
+	nPairs := r.n
 	pos := 0
-	for pos < len(sView) {
-		// A key stops at either delimiter. A value owns any subsequent '='.
-		// Reuse escape flags from delimiting each span for both decode layers.
-		const escapes = uint16(segmentPercent | segmentPlus)
-		eq, keyFlags := queryKeySpan.Scan(sView[pos:])
-		if eq <= 0 || eq > 48 || pos+eq >= len(sView) || sView[pos+eq] != '=' || nPairs >= len(pairs) {
+	for i := 0; i < nPairs; i++ {
+		entry := &r.fields[i]
+		const escapes = assignmentPercent | assignmentPlus
+		if entry.key&assignmentLong != 0 {
 			return scalarProof{}
 		}
-		valueAt := pos + eq + 1
-		size, valueFlags := querySpan.Scan(sView[valueAt:])
-		segEnd := valueAt + size
-		hasNext := segEnd < len(sView)
-		rkSpan := span{pos, pos + eq}
-		rvSpan := span{valueAt, segEnd}
-
+		keyFlags, valueFlags := entry.key, entry.value
+		eq, segEnd := int(entry.equal), int(entry.end)
+		rkSpan := span{pos, eq}
+		rvSpan := span{eq + 1, segEnd}
+		pos = segEnd + 1
 		ukDecSpan := rkSpan
 		if keyFlags&escapes != 0 {
 			if arenaUsed+(rkSpan.b-rkSpan.a) <= len(decArena) {
@@ -712,7 +666,7 @@ func hppAmpersandListSlow(s []byte, isOuter bool, facts uint64, allowFullScalarA
 			}
 		}
 		u2Span := uvSpan
-		if valueFlags&uint16(segmentPercent) != 0 && (findByte(decArena[uvSpan.a:uvSpan.b], '%') >= 0 || findByte(decArena[uvSpan.a:uvSpan.b], '+') >= 0) {
+		if valueFlags&assignmentPercent != 0 && (findByte(decArena[uvSpan.a:uvSpan.b], '%') >= 0 || findByte(decArena[uvSpan.a:uvSpan.b], '+') >= 0) {
 			if arenaUsed+(uvSpan.b-uvSpan.a) <= len(decArena) {
 				out := urlUnquoteLoose(decArena[uvSpan.a:uvSpan.b], true, decArena[arenaUsed:arenaUsed])
 				u2Span = span{arenaUsed, arenaUsed + len(out)}
@@ -720,18 +674,7 @@ func hppAmpersandListSlow(s []byte, isOuter bool, facts uint64, allowFullScalarA
 			}
 		}
 
-		pairs[nPairs] = kvPair{rawK: rkSpan, rawV: rvSpan, uk: ukSpan, ukDec: ukDecSpan, uv: uvSpan, u2: u2Span}
-		nPairs++
-		if !hasNext {
-			break
-		}
-		pos = segEnd + 1
-		if pos == len(sView) {
-			return scalarProof{}
-		}
-	}
-	if nPairs < 2 {
-		return scalarProof{}
+		pairs[i] = kvPair{rawK: rkSpan, rawV: rvSpan, uk: ukSpan, ukDec: ukDecSpan, uv: uvSpan, u2: u2Span}
 	}
 
 	var parents [32]struct {
@@ -776,17 +719,18 @@ func hppAmpersandListSlow(s []byte, isOuter bool, facts uint64, allowFullScalarA
 
 	for idx := 0; idx < nPairs; idx++ {
 		p := pairs[idx]
-		rawK := decArena[p.rawK.a:p.rawK.b]
+		keyClass := ragel.Class(r.fields[idx].class)
+		changedKey := p.ukDec != p.rawK
 		rawV := decArena[p.rawV.a:p.rawV.b]
 		uk := decArena[p.uk.a:p.uk.b]
 		ukDec := decArena[p.ukDec.a:p.ukDec.b]
 		uv := decArena[p.uv.a:p.uv.b]
 		u2 := decArena[p.u2.a:p.u2.b]
 
-		if (eqFoldASCII(ukDec, "_method") || eqFoldASCII(rawK, "_method")) && eqFoldASCII(uv, "delete") {
+		if (keyClass&assignmentMethod != 0 || changedKey && eqFoldASCII(ukDec, "_method")) && eqFoldASCII(uv, "delete") {
 			return scalarProof{ClassHTTPSmuggling, "form_method_override_delete"}
 		}
-		if eqFoldASCII(ukDec, "content-length") || eqFoldASCII(ukDec, "content_length") {
+		if keyClass&assignmentLength != 0 || changedKey && (eqFoldASCII(ukDec, "content-length") || eqFoldASCII(ukDec, "content_length")) {
 			if clv, neg, ok := parseSignedHeaderInt(trimScalar(uv)); ok {
 				if neg {
 					return scalarProof{ClassHTTPSmuggling, "form_negative_content_length"}
@@ -798,18 +742,17 @@ func hppAmpersandListSlow(s []byte, isOuter bool, facts uint64, allowFullScalarA
 				firstFormCL = clv
 			}
 		}
-		if (eqFoldASCII(rawK, "_method") || eqFoldASCII(rawK, "http_method") || eqFoldASCII(rawK, "x-http-method-override")) &&
+		if keyClass&assignmentVerb != 0 &&
 			(eqFoldASCII(rawV, "delete") || eqFoldASCII(rawV, "put") || eqFoldASCII(rawV, "patch")) {
 			hasOverrideVerb = true
 		}
-		if ((eqFoldASCII(rawK, "admin") || eqFoldASCII(rawK, "is_admin") || eqFoldASCII(rawK, "isadmin")) && isBoolTrueVal(rawV)) ||
-			(eqFoldASCII(rawK, "role") && (eqFoldASCII(rawV, "admin") || eqFoldASCII(rawV, "root") || eqFoldASCII(rawV, "superuser"))) {
+		if (keyClass&assignmentAdmin != 0 && isBoolTrueVal(rawV)) ||
+			(keyClass&assignmentPrimaryRole != 0 && (eqFoldASCII(rawV, "admin") || eqFoldASCII(rawV, "root") || eqFoldASCII(rawV, "superuser"))) {
 			hasPrivSibling = true
 		}
 
 		// Inner double-encoded & repeating same base key
-		if facts&(1<<hppDoubleAmp) != 0 && hasToken(rawV, "%2526") ||
-			(!isOuter && facts&(1<<hppEscAmp) != 0 && hasToken(rawV, "%26")) {
+		if observed := facts & uint64(r.fields[idx].tokens); observed&(1<<hppDoubleAmp) != 0 || !isOuter && observed&(1<<hppEscAmp) != 0 {
 			if !sliceHasPrefixASCII(rawV, "http%3a") && !sliceHasPrefixASCII(rawV, "https%3a") &&
 				!sliceHasPrefixASCII(rawV, "http://") && !sliceHasPrefixASCII(rawV, "https://") {
 				baseK, _, _ := takeOperand(uk, '[')

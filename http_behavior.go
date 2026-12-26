@@ -680,25 +680,9 @@ func isStrictCleanCookieKVList(view []byte, m *[4]uint64, fieldName string) bool
 	if maskHas(m, '-') && hasToken(view, "filename") {
 		return false
 	}
-	if !hppPlainDistinctAssignments(view, 0) {
-		return false
-	}
-	// Verify every '&'-delimited segment has exactly one '=' with non-empty key.
-	rem := view
-	for len(rem) > 0 {
-		amp := findByte(rem, '&')
-		var seg []byte
-		if amp < 0 {
-			seg, rem = rem, nil
-		} else {
-			seg, rem = rem[:amp], rem[amp+1:]
-		}
-		eq := findByte(seg, '=')
-		if eq <= 0 || findByte(seg[eq+1:], '=') >= 0 {
-			return false
-		}
-	}
-	return true
+	var record assignmentRecord
+	record.read(view)
+	return !record.invalid && !record.extraEqual && record.plain(0)
 }
 
 var nonCleanAcceptMask0, nonCleanAcceptMask1 = func() (uint64, uint64) {

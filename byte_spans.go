@@ -30,26 +30,6 @@ func scanSegmentSpan(raw []byte, i int, stop, flags segmentFlags) (int, segmentF
 	return i + n, flags | segmentFlags(seen)
 }
 
-// URL form fields substitute spaces for '+'. Carry the substitution
-// separately so it cannot leak into the interpreted alphabet.
-var (
-	querySpan    = newQuerySpan(false)
-	queryKeySpan = newQuerySpan(true)
-)
-
-func newQuerySpan(key bool) *asciispan.Table {
-	var class [256]uint16
-	for b, f := range segmentByte {
-		class[b] = uint16(f)
-	}
-	class['&'] = asciispan.Stop
-	if key {
-		class['='] = asciispan.Stop
-	}
-	class['+'] = uint16(segmentByte[' '] | segmentPlus)
-	return asciispan.New(class)
-}
-
 func headerDelimiters(chars string) *asciispan.Table {
 	var class [256]uint16
 	for i := 0; i < len(chars); i++ {

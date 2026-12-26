@@ -118,6 +118,26 @@ var jsonSpan = func() *asciispan.Table {
 	return asciispan.New(class)
 }()
 
+// URL form fields substitute spaces for '+'. Carry the substitution
+// separately so it cannot leak into the interpreted alphabet.
+var (
+	querySpan    = newQuerySpan(false)
+	queryKeySpan = newQuerySpan(true)
+)
+
+func newQuerySpan(key bool) *asciispan.Table {
+	var class [256]uint16
+	for b, f := range segmentByte {
+		class[b] = uint16(f)
+	}
+	class['&'] = asciispan.Stop
+	if key {
+		class['='] = asciispan.Stop
+	}
+	class['+'] = uint16(segmentByte[' '] | segmentPlus)
+	return asciispan.New(class)
+}
+
 func TestHTTPSpanStopsBeforeDelimiter(t *testing.T) {
 	for k := 0; k < 256; k++ {
 		for _, c := range []byte{0, '\t', '\n', '"', '\\', 0x7f, 0x80, 0xff, '&', '+', '%', '='} {

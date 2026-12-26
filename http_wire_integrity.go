@@ -170,7 +170,13 @@ func (s *httpWireIntegrityState) onInsert(at int) {
 // framing conflict or displace independent evidence inside a parsed field.
 // Apply the same precedence to query strings and URL-encoded bodies.
 func (s *httpWireIntegrityState) observeParameterRecord(raw []byte, start int, loc ParamLocation) {
-	hp, overlong := hppRecordProof(raw, true)
+	var record assignmentRecord
+	record.read(raw)
+	s.observeProjectedParameters(raw, start, loc, &record)
+}
+
+func (s *httpWireIntegrityState) observeProjectedParameters(raw []byte, start int, loc ParamLocation, r *assignmentRecord) {
+	hp, overlong := r.proof(raw)
 	switch {
 	case overlong:
 		s.recordFallback(wireAlertSmuggling, start)

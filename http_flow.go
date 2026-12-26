@@ -629,36 +629,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 		if len(rawQuery) > 0 {
 			qStart := len(pBatch.slots)
-			_ = extractPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48, false)
+			var record assignmentRecord
+			_ = extractAssignmentPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48, false, &record)
 			if screen != nil {
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
-				longQuery := len(rawQuery) > maxProofBytes
-				multiSlots := len(pBatch.slots)-qStart >= 2
-				var hasPct, hasPctSep, hasAmp, hasSemi, hasComma, hasCRLF bool
-				for qi := 0; qi < len(rawQuery); qi++ {
-					switch rawQuery[qi] {
-					case '%':
-						hasPct = true
-						if qi+2 < len(rawQuery) {
-							c1 := rawQuery[qi+1]
-							if c1 == '0' || c1 == '2' || c1 == '3' {
-								hasPctSep = true
-							}
-						}
-					case '&':
-						hasAmp = true
-					case ';':
-						hasSemi = true
-					case ',':
-						hasComma = true
-					case '\n', '\r':
-						hasCRLF = true
-					}
-				}
-				if multiSlots || longQuery || hasSemi || hasComma || hasCRLF || (hasPct && (hasAmp || hasPctSep)) {
-					if !(!longQuery && !hasPct && !hasSemi && !hasCRLF && hppPlainDistinctAssignments(trimScalar(rawQuery), 0)) {
-						pBatch.wireIntegrity.observeParameterRecord(rawQuery, qStart, LocQuery)
-					}
+				if record.needsQueryProof(rawQuery, len(pBatch.slots)-qStart >= 2) {
+					pBatch.wireIntegrity.observeProjectedParameters(rawQuery, qStart, LocQuery, &record)
 				}
 			}
 		}
@@ -2693,7 +2669,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			// Classify the actual document. An enabled extension need not
 			// have been used. Revoke RPC eligibility on the first extended
 			// token or additional root while scanning the body.
-			r.jsonRoot = jsonType && plainJSONMedia(contentType)
+			r.jsonRoot = jsonType && media.has(ctPlainJSON)
 		}
 		return scanJSONLeaves2x(body, reqBase, reqStr, pb, sketch, limit, records)
 	}
@@ -2705,7 +2681,8 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 		pb.current.container = httpForm
 		fStart := len(pb.slots)
 		textQuery := !formType && len(form) == len(body) && len(body) > 0 && body[0] == '?' && &form[0] == &body[0] && plainTextDocument(contentType)
-		cnt := extractPairs(form, reqBase, reqStr, LocBody, pb, limit, textQuery)
+		var record assignmentRecord
+		cnt := extractAssignmentPairs(form, reqBase, reqStr, LocBody, pb, limit, textQuery, &record)
 		if pb.regions != nil && pb.regions.screen {
 			// Preserve the original inferred form result. Only a single
 			// unchanged pair can also be the exact declared text record.
@@ -2717,7 +2694,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			before := len(pb.slots)
 			pb.emitHPPJoinedViews(LocBody, fStart)
 			cnt += len(pb.slots) - before
-			pb.wireIntegrity.observeParameterRecord(form, fStart, LocBody)
+			pb.wireIntegrity.observeProjectedParameters(form, fStart, LocBody, &record)
 			if !formType && len(pb.slots) > fStart && pb.regions.members.proof.family == "" && len(body) <= maxProofBytes {
 				if p := serverScriptProof(body); p.family != "" {
 					pb.regions.members = memberObservation{proof: p, slot: fStart}
