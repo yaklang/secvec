@@ -16,6 +16,17 @@ func (p *IdentifierPlan) BeginField(raw []byte, base int, runs ragel.RunIndex, b
 	return IdentifierField{field: p.projection.Begin(raw, base, runs, buf, work)}
 }
 
+// BeginNormalized binds an existing normalized track without treating its
+// logical spelling as the original. Consumers still see original offsets.
+func (p *IdentifierPlan) BeginNormalized(raw []byte, sc *ragel.Scratch, buf *ragel.LexemeBuffer, work *ragel.LexemeWork) (IdentifierField, bool) {
+	field, ok := p.projection.BeginNormalized(raw, 0, sc, buf, work)
+	return IdentifierField{field: field}, ok
+}
+
+func (f *IdentifierField) StartSymbolWord(at int) ragel.SymbolWord {
+	return f.field.StartSymbolWord(at)
+}
+
 func (f *IdentifierField) Word(at int) (int, uint64, uint32) { return f.field.Word(at) }
 func (f *IdentifierField) Horizontal(at int) int             { return f.field.Horizontal(at) }
 func (f *IdentifierField) Decimal(at int) int                { return f.field.Decimal(at) }
@@ -101,7 +112,7 @@ func numberPrefix(b []byte, at uint32, c *ragel.LexemeCursor) (uint64, int) {
 	return ragel.DecimalPrefix(b, topDigits)
 }
 
-// A literalRun is local to feedASCIIFast; no replay token carries it.
+// A literalRun is local to a single aligned lane; no replay token carries it.
 type literalRun struct {
 	b      []byte
 	tokens *ragel.LexemeCursor
@@ -182,4 +193,38 @@ func literalTrack(field []byte, mode InputMode, st *ragel.StreamStats) bool {
 		}
 	}
 	return true
+}
+
+// feedLiteral admits a raw interval on one lane only after its decoder
+// has established passthrough and capped b to both budgets. Any events
+// caused by the lookahead still belong to the first byte.
+func (w *Workspace) feedLiteral(l *laneLexer, b []byte, tokens *ragel.LexemeCursor, derived bool) int {
+	pos := w.rawPos
+	w.rawPos++
+	w.Ledger.BytesScanned++
+	if derived {
+		w.derived.drv.outBytes++
+		w.Ledger.DerivedBytesDecoded++
+	} else {
+		w.Ledger.RunesDecoded++
+	}
+	w.eventsByte = 0
+	run := literalRun{b: b, tokens: tokens}
+	w.feedLaneInput(l, runeEvent{r: rune(b[0]), rawStart: pos, rawEnd: pos + 1, validUTF8: true}, &run)
+	if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+		w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+	}
+	if run.extra > 0 {
+		k := uint32(run.extra)
+		w.rawPos += k
+		w.Ledger.BytesScanned += k
+		if derived {
+			w.derived.drv.outBytes += k
+			w.Ledger.DerivedBytesDecoded += k
+		} else {
+			w.Ledger.RunesDecoded += k
+		}
+		w.eventsByte = 0
+	}
+	return 1 + run.extra
 }

@@ -316,6 +316,46 @@ func computeLegacyGateLampMask(
 	return m
 }
 
+// igniteIslandView selects exactly one activation view. Only a scratch
+// belonging to the original field can lend source mappings or run indexes.
+func (w *HTTPRegionWorkspace) igniteIslandView(raw []byte, mode morpheme.InputMode, hits *[]IslandLampHit, words *morpheme.IdentifierField, wireBase int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, hypothesis bool) LampMask {
+	o, sc := &w.embed.islands, w.embed.sc
+	same := wireBase == 0 && sc != nil && st == &sc.Stats && st.BytesTotal == len(raw)
+	if wireBase == 0 && hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
+		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
+			if words == nil {
+				return IgniteL1PureASCIIFast(raw)
+			}
+			var runs ragel.RunIndex
+			if same {
+				runs = sc.TrackRuns(ragel.TrackRaw)
+			}
+			*words = o.beginWords(raw, runs)
+			return igniteL1ASCII(raw, words)
+		}
+		form := st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
+			(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded))
+		record := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
+			st.URLEncBytes == 0 && st.Backslashes > 0 && !maskHas(&st.NormByteMask, '\\')
+		if (form || record) && st.HasDecoded && sc != nil {
+			if norm := sc.NormBytes(); len(norm) == st.NormLen {
+				if words != nil && same {
+					if projected, ok := islandIdentifiers.BeginNormalized(raw, sc, o.wordBuffer(), o.lexemeWork); ok {
+						*words = projected
+						return igniteL1ASCII(norm, words)
+					}
+				}
+				return IgniteL1PureASCIIFast(norm)
+			}
+		}
+	}
+	if words == nil {
+		return IgniteL1MicroDFA(raw, mode, hits)
+	}
+	*words = o.beginWords(raw, ragel.RunIndex{})
+	return igniteL1Symbols(raw, mode, hits, words)
+}
+
 // igniteFieldLampsL1 executes the L1 dynamic 1..X logical-byte Micro-DFA and
 // intersects (`&`) the ignited lamps with the field's exact protocol/container
 // admission mask (`allowedMask`), eliminating single-byte union backdoors while
@@ -447,42 +487,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		}
 		return LampBit(LampBracketOverflow)
 	}
-	var lit LampMask
-	// Reuse C99 single-pass normalized ASCII stream directly when available,
-	// eliminating duplicate %XX / + / UTF-8 decoding in Go.
-	if wireBase == 0 && hitsOut == nil && st.HighBytes == 0 && st.NormHighBytes == 0 &&
-		st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
-		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
-			if words == nil {
-				lit = IgniteL1PureASCIIFast(raw)
-			} else {
-				var runs ragel.RunIndex
-				if sc := w.embed.sc; sc != nil && st == &sc.Stats && st.BytesTotal == len(raw) {
-					runs = sc.TrackRuns(ragel.TrackRaw)
-				}
-				*words = w.embed.islands.beginWords(raw, runs)
-				lit = igniteL1ASCII(raw, words)
-			}
-		} else if st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
-			(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded)) && st.HasDecoded && w.embed.sc != nil {
-			if norm := w.embed.sc.NormBytes(); len(norm) == st.NormLen {
-				lit = IgniteL1PureASCIIFast(norm)
-			} else {
-				lit = IgniteL1MicroDFA(raw, mode, nil)
-			}
-		} else if f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
-			st.URLEncBytes == 0 && st.Backslashes > 0 && st.HasDecoded && !maskHas(&st.NormByteMask, '\\') && w.embed.sc != nil {
-			if norm := w.embed.sc.NormBytes(); len(norm) == st.NormLen {
-				lit = IgniteL1PureASCIIFast(norm)
-			} else {
-				lit = IgniteL1MicroDFA(raw, mode, nil)
-			}
-		} else {
-			lit = IgniteL1MicroDFA(raw, mode, nil)
-		}
-	} else {
-		lit = IgniteL1MicroDFA(raw, mode, hitsOut)
-	}
+	lit := w.igniteIslandView(raw, mode, hitsOut, words, wireBase, f, m, st, hypothesis)
 
 	// Single quote + comparison/operator safety net for quote-escaped SQLi without keywords.
 	if m0&(1<<'\'') != 0 && m0&(1<<'='|1<<'<'|1<<'>'|1<<';'|1<<')'|1<<'-'|1<<'*') != 0 {

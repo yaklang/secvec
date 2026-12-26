@@ -45,6 +45,11 @@ func syntheticIslandExamples() []islandExample {
 // Supply fresh track statistics for the exact field without involving HTTP framing.
 func prepareIslandField(t testing.TB, tc islandExample, raw []byte) (*HTTPRegionWorkspace, httpParamRef, httpFieldMeta) {
 	t.Helper()
+	return prepareIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true})
+}
+
+func prepareIslandTracks(t testing.TB, tc islandExample, raw []byte, opts ragel.StreamOptions) (*HTTPRegionWorkspace, httpParamRef, httpFieldMeta) {
+	t.Helper()
 	w := new(HTTPRegionWorkspace)
 	w.engine = getRulesEngine()
 	sc, err := w.engine.prog.NewScratch()
@@ -64,7 +69,7 @@ func prepareIslandField(t testing.TB, tc islandExample, raw []byte) (*HTTPRegion
 	case morpheme.ModeForm:
 		m.container = httpForm
 	}
-	if _, err = w.engine.prog.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, sc); err != nil {
+	if _, err = w.engine.prog.ScanStream(raw, 0, opts, sc); err != nil {
 		t.Fatal(err)
 	}
 	if sc.Stats.HasDecoded {
@@ -114,5 +119,66 @@ func TestIslandASCIIFieldProjection(t *testing.T) {
 			t.Fatalf("partial projection %+v", work)
 		}
 		t.Logf("%s projection=%+v", tc.name, work)
+	}
+}
+
+func TestIslandFieldViewSources(t *testing.T) {
+	for _, tc := range []islandExample{
+		{name: "RawIndex", text: "Book_42  2LS Store-Front 24mm", mode: morpheme.ModeJSON},
+		{name: "Normalized", text: "Product+Tea+Green%20Leaf+Package+%42ox", mode: morpheme.ModeForm},
+		{name: "Symbols", text: "Green 茶馆 Spring Shelf", mode: morpheme.ModeQuery},
+		{name: "Escaped", text: "Book \\u0041rea Label 24mm", mode: morpheme.ModeJSON},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(tc.text)
+			w, f, m := prepareIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true, CollectRawLayout: true, CollectDecodedLayout: true, ExtendedLayout: true})
+			o := &w.embed.islands
+			st := &w.embed.sc.Stats
+			var work ragel.LexemeWork
+			o.lexemeWork = &work
+			var field morpheme.IdentifierField
+			var hits []IslandLampHit
+			var diag *[]IslandLampHit
+			if tc.name == "Symbols" {
+				diag = &hits
+			}
+			got := w.igniteIslandView(raw, tc.mode, diag, &field, 0, f, &m, st, false)
+			var first []IslandLampHit
+			if diag != nil {
+				diag = &first
+			}
+			want := w.igniteIslandView(raw, tc.mode, diag, nil, 0, f, &m, st, false)
+			if got != want || !slices.Equal(hits, first) {
+				t.Fatalf("different activation or source ranges %x vs %x", got, want)
+			}
+			view := islandView{preForkDerived: tc.mode == morpheme.ModeForm}
+			var control islandObserver
+			plain := control.readView(raw, tc.mode, view)
+			view.words = &field
+			shared := o.readView(raw, tc.mode, view)
+			if shared.Status != plain.Status || shared.Ledger != plain.Ledger || !slices.Equal(shared.PrimaryAtoms(), plain.PrimaryAtoms()) ||
+				!slices.Equal(shared.DerivedAtoms(), plain.DerivedAtoms()) || !slices.Equal(shared.PrimaryBoundaries(), plain.PrimaryBoundaries()) ||
+				!slices.Equal(shared.DerivedBoundaries(), plain.DerivedBoundaries()) || shared.ProjectVector() != plain.ProjectVector() {
+				t.Fatal("wire spelling or transport semantics changed")
+			}
+			t.Logf("%s %+v", tc.name, work)
+			if work.UsedWords == 0 || work.Rejected != 0 {
+				t.Fatalf("projection not consumed %+v", work)
+			}
+			switch tc.name {
+			case "RawIndex":
+				if work.IndexedBytes == 0 {
+					t.Fatal("missing raw run index")
+				}
+			case "Normalized":
+				if work.MappedWords != 5 || work.LogicalOnly != 1 || work.UsedBytes != work.ProjectedBytes {
+					t.Fatal("no literal/escaped distinction")
+				}
+			case "Escaped":
+				if work.LogicalOnly == 0 {
+					t.Fatal("joined an escaped word")
+				}
+			}
+		})
 	}
 }

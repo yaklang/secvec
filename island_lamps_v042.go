@@ -997,6 +997,11 @@ func igniteL1ASCII(buf []byte, words *morpheme.IdentifierField) LampMask {
 // C1 NEL, ZWSP, Unicode slashes, and mixed-script homoglyphs), and Word/Num/Space role folding.
 // When hitsOut != nil (diagnostic mode), it records exact wire-offset ignition witnesses.
 func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLampHit) LampMask {
+	words := islandIdentifiers.BeginField(raw, 0, ragel.RunIndex{}, nil, nil)
+	return igniteL1Symbols(raw, mode, hitsOut, &words)
+}
+
+func igniteL1Symbols(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLampHit, words *morpheme.IdentifierField) LampMask {
 	n := len(raw)
 	if n == 0 {
 		return 0
@@ -1346,9 +1351,14 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 			if state == sWordDotOrColon {
 				sawDottedWord = true
 			}
-			wordBuf[0] = lb
-			word := islandWords.Start()
-			islandWords.Step(&word, lb)
+			// Only diagnostics need the spelling; the machine observes
+			// the last byte of the same bounded prefix as before.
+			lastPrefix := lb
+			if hitsOut != nil {
+				wordBuf[0] = lb
+			}
+			word := words.StartSymbolWord(tokStart)
+			word.Step(cur)
 			wLen := 1
 			sawConfusable := false
 			for i < n {
@@ -1364,11 +1374,14 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 					i = symbols.Next().End
 					continue
 				}
-				if uk2 != utf8FoldedASCII || !islandWords.Step(&word, lb2) {
+				if uk2 != utf8FoldedASCII || !word.Step(peek) {
 					break
 				}
 				if wLen < len(wordBuf) {
-					wordBuf[wLen] = lb2
+					lastPrefix = lb2
+					if hitsOut != nil {
+						wordBuf[wLen] = lb2
+					}
 				}
 				wLen++
 				lastTrimLB = lb2
@@ -1383,7 +1396,7 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 				continue
 			}
 			sub := wordBuf[:min(wLen, len(wordBuf))]
-			classes, wHash := islandWords.Result(word)
+			classes, wHash := word.Finish(i)
 			wec, event := islandWordClass(classes)
 			if event && i < n {
 				peek := symbols.Peek()
@@ -1402,7 +1415,7 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 				wordEx = string(sub)
 			}
 			step(wec, tokStart, i, wordEx)
-			prevLB = sub[len(sub)-1]
+			prevLB = lastPrefix
 			lastWordHash = wHash
 			prevIsWord = true
 			prevWordWasShell = wec == ecShellHeadKw || wec == ecJSSinkKw

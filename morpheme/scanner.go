@@ -2265,23 +2265,7 @@ func (w *Workspace) feedASCIIFast(chunk []byte, tokens *ragel.LexemeCursor) int 
 			continue
 		}
 
-		pos := w.rawPos
-		w.rawPos = pos + 1
-		w.Ledger.BytesScanned++
-		w.Ledger.RunesDecoded++
-		w.eventsByte = 0
-		run := literalRun{b: chunk[i:n], tokens: tokens}
-		w.feedLaneInput(l, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}, &run)
-		if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-		}
-		if run.extra != 0 {
-			w.rawPos += uint32(run.extra)
-			w.Ledger.BytesScanned += uint32(run.extra)
-			w.Ledger.RunesDecoded += uint32(run.extra)
-			w.eventsByte = 0
-		}
-		i += 1 + run.extra
+		i += w.feedLiteral(l, chunk[i:n], tokens, false)
 	}
 	return i
 }
@@ -2543,17 +2527,7 @@ func (w *Workspace) feedDerivedOnlyASCIIFast(chunk []byte, tokens *ragel.LexemeC
 			i = j
 			continue
 		}
-		pos := w.rawPos
-		w.rawPos = pos + 1
-		d.outBytes++
-		w.Ledger.BytesScanned++
-		w.Ledger.DerivedBytesDecoded++
-		w.eventsByte = 0
-		w.feedLaneRune(drv, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
-		if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-		}
-		i++
+		i += w.feedLiteral(drv, chunk[i:n], tokens, true)
 	}
 	return i
 }
