@@ -75,7 +75,9 @@ func (views *fieldProjections) inspectHTTPObfuscatedParameter(rawSlice, normSlic
 		return 0
 	}
 	view := rawSlice
+	var track uint8
 	if hasNorm && len(normSlice) > 0 {
+		track = 1
 		view = normSlice
 	}
 	if len(view) == 0 || len(view) > 6144 {
@@ -91,7 +93,7 @@ func (views *fieldProjections) inspectHTTPObfuscatedParameter(rawSlice, normSlic
 		}
 		if immediate && ((viewMask[0]&jsMarkupMask0 != 0) || (viewMask[1]&jsMarkupMask1 != 0)) &&
 			(maskHas(viewMask, '<') || maskHas(viewMask, '[') || maskHas(viewMask, '&')) {
-			if beh := matchObfuscatedJSMarkupMasked(view, viewMask); beh != 0 {
+			if beh := inspectParameterFacts(view, views.parameterFacts(view, track), viewMarkup|viewMasked); beh != 0 {
 				return beh
 			}
 		}
@@ -105,30 +107,25 @@ func (views *fieldProjections) inspectHTTPObfuscatedParameter(rawSlice, normSlic
 
 	// 2. Suspicious multipart/body field names (e.g. Content-Disposition: form-data; name="/static/img/../../etc/passwd").
 	if f.loc == LocBody && meta.component == httpNameOnly {
-		if beh := matchDirectParameterExploitMasked(view, viewMask); beh != 0 {
-			return beh
-		}
-		if beh := matchPeeledHighCertaintyExploit(view); beh != 0 {
-			return beh
-		}
-		return 0
-	}
 
-	// 3. Obfuscated JS global bracket calls, JSFuck, HTML entity/NUL evasions, and active markup.
-	if immediate && (f.loc == LocQuery || f.loc == LocBody || f.loc == LocCookie) &&
-		((viewMask[0]&jsMarkupMask0 != 0) || (viewMask[1]&jsMarkupMask1 != 0)) {
-		if beh := matchObfuscatedJSMarkupMasked(view, viewMask); beh != 0 {
-			return beh
-		}
+		return inspectParameterFacts(view, views.parameterFacts(view, track), viewDirect|viewPeeled|viewMasked)
 	}
-
-	// 4. Query & Body parameter chains and multi-layer \u00HH / %XX / Base64 scalar peeling.
-	if f.loc == LocQuery || f.loc == LocBody {
-		if immediate && ((viewMask[0]&directMask0 != 0) || (viewMask[1]&directMask1 != 0)) {
-			if beh := matchDirectParameterExploitMasked(view, viewMask); beh != 0 {
+	// Disjoint checks share the same facts only on this spelling.
+	if immediate && (f.loc == LocQuery || f.loc == LocBody || f.loc == LocCookie) {
+		var checks viewChecks
+		if viewMask[0]&jsMarkupMask0 != 0 || viewMask[1]&jsMarkupMask1 != 0 {
+			checks |= viewMarkup
+		}
+		if f.loc != LocCookie && (viewMask[0]&directMask0 != 0 || viewMask[1]&directMask1 != 0) {
+			checks |= viewDirect
+		}
+		if checks != 0 {
+			if beh := inspectParameterFacts(view, views.parameterFacts(view, track), checks|viewMasked); beh != 0 {
 				return beh
 			}
 		}
+	}
+	if f.loc == LocQuery || f.loc == LocBody {
 		if meta.component == httpValueOnly && len(rawSlice) >= 12 {
 			// An outer form encoding can leave one URL layer on the
 			// normalized view. Never infer another plus-to-space rewrite.
@@ -150,7 +147,7 @@ func (views *fieldProjections) inspectHTTPObfuscatedParameter(rawSlice, normSlic
 				}
 			} else if hasSlash || hasQuote || !hasNorm || isPureBase64Mask(viewMask) ||
 				viewMask[0]&peeledTriggerMask0 != 0 || viewMask[1]&peeledTriggerMask1 != 0 {
-				return views.peelHTTPParameterPayloadCold(rawSlice, hasSlash, hasPct, hasQuote, view)
+				return views.peelHTTPParameterPayloadCold(rawSlice, hasSlash, hasPct, hasQuote, view, track)
 			}
 		}
 	}
@@ -227,7 +224,7 @@ func inspectLargeFieldTail(tail []byte) HTTPBehavior {
 	if beh := inspectPeelAndMarkup(tail, cues); beh != 0 {
 		return beh
 	}
-	if bytes.IndexByte(tail, '%') >= 0 || bytes.IndexByte(tail, '+') >= 0 {
+	if cues.char('%') || cues.char('+') {
 		var dec [2048]byte
 		if n := urlDecodeCasePreservingForcePlus(tail, dec[:]); n > 0 && !bytes.Equal(tail, dec[:n]) {
 			d := dec[:n]
@@ -235,12 +232,12 @@ func inspectLargeFieldTail(tail []byte) HTTPBehavior {
 			if beh := inspectPeelAndMarkup(d, next); beh != 0 {
 				return beh
 			}
-			if beh := matchDirectWithCues(d, next); beh != 0 {
+			if beh := matchDirectCore(d, next, directAfterPeel); beh != 0 {
 				return beh
 			}
 		}
 	}
-	return matchDirectWithCues(tail, cues)
+	return matchDirectCore(tail, cues, directAfterPeel)
 }
 
 // A single index lookup pass serves all recognizers for this view. A
@@ -248,11 +245,11 @@ func inspectLargeFieldTail(tail []byte) HTTPBehavior {
 // The peeled core also checks embedded tags and event sinks. Keep the
 // original precedence (raw and folded peeled checks, then raw and folded
 // markup checks) while sharing each entity fold and its index.
-func inspectPeelAndMarkup(b []byte, cues peelCue) HTTPBehavior {
-	if beh := matchPeeledCore(b, cues); beh != 0 {
+func inspectPeelAndMarkup(b []byte, f peelFacts) HTTPBehavior {
+	if beh := matchPeeledCore(b, f); beh != 0 {
 		return beh
 	}
-	if mayFoldHTMLEntity(b, cues) {
+	if f.mayFoldHTMLEntity() {
 		// The initial entity verifier sees a shorter prefix than the
 		// markup verifier. Beyond it, preserve both boundaries and
 		// let raw markup win before considering later decoded evidence.
@@ -260,29 +257,29 @@ func inspectPeelAndMarkup(b []byte, cues peelCue) HTTPBehavior {
 			if beh := matchPeeledEntityFolded(b); beh != 0 {
 				return beh
 			}
-			return matchMarkupWithCues(b, cues)
+			return matchMarkupWithCues(b, f)
 		}
-		return inspectPeeledEntityPair(b, cues)
+		return inspectPeeledEntityPair(b, f)
 	}
-	return matchMarkupCore(b, cues&^(cueEmbed|cueAction))
+	return matchMarkupCore(b, f.without(cueEmbed|cueAction))
 }
 
 //go:noinline
-func inspectPeeledEntityPair(b []byte, cues peelCue) HTTPBehavior {
+func inspectPeeledEntityPair(b []byte, f peelFacts) HTTPBehavior {
 	var folded [2048]byte
 	n, changed := foldHTMLNullAndEntities(b, folded[:])
 	if !changed || n == 0 {
-		return matchMarkupCore(b, cues&^(cueEmbed|cueAction))
+		return matchMarkupCore(b, f.without(cueEmbed|cueAction))
 	}
 	d := folded[:n]
 	next := peekPeelCues(d)
 	if beh := matchPeeledCore(d, next); beh != 0 {
 		return beh
 	}
-	if beh := matchMarkupCore(b, cues&^(cueEmbed|cueAction)); beh != 0 {
+	if beh := matchMarkupCore(b, f.without(cueEmbed|cueAction)); beh != 0 {
 		return beh
 	}
-	return matchMarkupCore(d, next&^(cueEmbed|cueAction))
+	return matchMarkupCore(d, next.without(cueEmbed|cueAction))
 }
 
 //go:noinline
@@ -404,8 +401,8 @@ func hasCRLFHeaderSplit(b []byte) bool {
 
 // Named entities have a terminating semicolon. Numeric forms can omit
 // it, but must start with &#. Query separators alone require no folding.
-func mayFoldHTMLEntity(b []byte, cues peelCue) bool {
-	return cues&cueEntity != 0 || bytes.IndexByte(b, 0) >= 0 || bytes.Contains(b, []byte("&#"))
+func (f *peelFacts) mayFoldHTMLEntity() bool {
+	return f.has(peelNamedEntity) || f.char(0) || f.has(peelNumericEntity)
 }
 
 // foldHTMLNullAndEntities strips embedded NUL bytes and decodes HTML numeric entities
@@ -499,63 +496,14 @@ func matchHTMLNamedEntity(s []byte) (byte, int, bool) {
 	return 0, 0, false
 }
 
-func matchObfuscatedJSMarkupMasked(b []byte, m *[4]uint64) HTTPBehavior {
-	if maskHas(m, '[') && maskHas(m, '(') {
-		if maskHas(m, '{') && maskHas(m, '!') && maskHas(m, '+') &&
-			(bytes.Contains(b, []byte("(+{}+[])")) || bytes.Contains(b, []byte("(![]+[])"))) &&
-			(bytes.Contains(b, []byte("[+!![]]")) || bytes.Contains(b, []byte("[+!+[]]")) || bytes.Contains(b, []byte("[!![]]"))) {
-			return HTTPBehaviorActiveMarkup
-		}
-		if maskHas(m, '\\') || maskHas(m, '+') || maskHas(m, '*') || maskHas(m, '.') {
-			if matchFoldedJSGlobalBracket(b) {
-				return HTTPBehaviorActiveMarkup
-			}
-		} else if hasJSGlobalBracketSink(b) {
-			return HTTPBehaviorActiveMarkup
-		}
-	}
-	if maskHas(m, '=') && maskLetter(m, 'o') && maskLetter(m, 'n') && hasHTMLEventSink(b) {
-		return HTTPBehaviorActiveMarkup
-	}
-	if maskHas(m, '<') && matchActiveEmbedTags(b) {
-		return HTTPBehaviorActiveMarkup
-	}
-	if maskHas(m, '=') && (maskHas(m, '"') || maskHas(m, '\'')) && maskHas(m, '/') &&
-		(maskHas(m, '&') || maskHas(m, '(')) {
-		if bytes.IndexByte(b, '/') >= 0 && (containsMIMEFoldASCII(b, `"/onerror="`) || containsMIMEFoldASCII(b, `'/onerror='`) || containsMIMEFoldASCII(b, `"/onload="`)) &&
-			(containsMIMEFoldASCII(b, "&lpar;") || containsMIMEFoldASCII(b, "&#") || bytes.IndexByte(b, '(') >= 0) {
-			return HTTPBehaviorActiveMarkup
-		}
-	}
-	if maskHas(m, 0) || maskHas(m, '&') && (maskHas(m, '#') && bytes.Contains(b, []byte("&#")) || maskHas(m, ';') && hasNamedEntity(b)) {
-		return matchObfuscatedJSMarkupEntityFolded(b)
-	}
-	return 0
+func matchMarkupWithCues(b []byte, f peelFacts) HTTPBehavior {
+	return inspectMarkup(b, f, false)
 }
-
-func hasNamedEntity(b []byte) bool {
-	for len(b) >= 4 {
-		i := bytes.IndexByte(b, '&')
-		if i < 0 {
-			return false
-		}
-		if _, _, ok := matchHTMLNamedEntity(b[i:]); ok {
-			return true
-		}
-		b = b[i+1:]
-	}
-	return false
-}
-
-func matchObfuscatedJSMarkup(b []byte) HTTPBehavior {
-	return matchMarkupWithCues(b, peekPeelCues(b))
-}
-
-func matchMarkupWithCues(b []byte, cues peelCue) HTTPBehavior {
-	if beh := matchMarkupCore(b, cues); beh != 0 {
+func inspectMarkup(b []byte, f peelFacts, masked bool) HTTPBehavior {
+	if beh := matchMarkup(b, f, masked); beh != 0 {
 		return beh
 	}
-	if mayFoldHTMLEntity(b, cues) {
+	if f.mayFoldHTMLEntity() {
 		return matchObfuscatedJSMarkupEntityFolded(b)
 	}
 	return 0
@@ -577,59 +525,17 @@ func matchObfuscatedJSMarkupEntityFolded(b []byte) HTTPBehavior {
 }
 
 //go:noinline
-func matchFoldedJSGlobalBracket(b []byte) bool {
-	slash, plus := bytes.IndexByte(b, '\\') >= 0, bytes.IndexByte(b, '+') >= 0
-	if !slash && !plus && !bytes.Contains(b, []byte("/*")) && !containsMIMEFoldASCII(b, ".source") {
+func matchFoldedJSGlobalBracket(b []byte, f peelFacts) bool {
+	if !f.char('\\') && !f.char('+') && !f.has(peelComment) && !f.has(peelSource) {
 		return hasJSGlobalBracketSink(b)
 	}
 	// Even an identity fold is bounded by the staging buffer.
-	if !potentialJSFold(b, slash, plus) {
+	if !f.has(peelJsEscape) && !f.has(peelComment) && !(f.char('/') && f.has(peelSource)) && !(f.char('+') && (f.char('\'') || f.char('"'))) {
 		return hasJSGlobalBracketSink(b[:min(len(b), 2048)])
 	}
 	var folded [2048]byte
 	fn := foldJSObfuscation(b, folded[:])
 	return fn > 0 && hasJSGlobalBracketSink(folded[:fn])
-}
-
-// Every rewrite in foldJSObfuscation starts with a hex escape,
-// a block comment, a regexp source or a quoted concatenation.
-// A possible rewrite still goes through the full grammar.
-func potentialJSFold(b []byte, slash, plus bool) bool {
-	if slash {
-		for tail := b; len(tail) >= 4; {
-			i := bytes.IndexByte(tail, '\\')
-			if i < 0 || i+3 >= len(tail) {
-				break
-			}
-			if c := tail[i+1] | 32; c == 'x' || c == 'u' {
-				return true
-			}
-			tail = tail[i+1:]
-		}
-	}
-	if bytes.IndexByte(b, '/') >= 0 && (bytes.Contains(b, []byte("/*")) || containsMIMEFoldASCII(b, ".source")) {
-		return true
-	}
-	if plus {
-		for tail := b; len(tail) >= 3; {
-			i := bytes.IndexByte(tail, '+')
-			if i < 0 || i+1 >= len(tail) {
-				break
-			}
-			j := i + 1
-			for j < len(tail) && tail[j] == ' ' {
-				j++
-			}
-			if j == len(tail) {
-				break
-			}
-			if q := tail[j]; q == '\'' || q == '"' {
-				return true
-			}
-			tail = tail[j:]
-		}
-	}
-	return false
 }
 
 // Bind src to the current opening tag. A standalone load or attribute
@@ -742,28 +648,31 @@ func activeSourceScheme(b []byte) bool {
 	return true
 }
 
-func matchMarkupCore(b []byte, cues peelCue) HTTPBehavior {
-	if bytes.IndexByte(b, '[') >= 0 && bytes.IndexByte(b, '(') >= 0 &&
-		(cues&cueReceiver != 0 || bytes.IndexByte(b, '\\') >= 0 || bytes.Contains(b, []byte("/*")) || bytes.IndexByte(b, '+') >= 0 || containsMIMEFoldASCII(b, ".source")) {
-		if (bytes.Contains(b, []byte("(+{}+[])")) || bytes.Contains(b, []byte("(![]+[])"))) &&
-			(bytes.Contains(b, []byte("[+!![]]")) || bytes.Contains(b, []byte("[+!+[]]")) || bytes.Contains(b, []byte("[!![]]"))) {
+func matchMarkup(b []byte, f peelFacts, masked bool) HTTPBehavior {
+	if f.char('[') && f.char('(') &&
+		(masked || f.cues()&cueReceiver != 0 || f.char('\\') || f.has(peelComment) || f.char('+') || f.has(peelSource)) {
+		if (!masked || f.char('{')) && (f.has(peelBracketSum) || f.has(peelBracketNot)) &&
+			(f.has(peelBracketTruthy) || f.has(peelBracketCast) || f.has(peelBracketBool)) {
 			return HTTPBehaviorActiveMarkup
 		}
-		if matchFoldedJSGlobalBracket(b) {
+		if matchFoldedJSGlobalBracket(b, f) {
 			return HTTPBehaviorActiveMarkup
 		}
 	}
-	if cues&cueAction != 0 && hasHTMLEventSink(b) {
+	if (masked || f.cues()&cueAction != 0) && f.char('=') && maskLetter(&f.Mask, 'o') && maskLetter(&f.Mask, 'n') && hasHTMLEventSink(b) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if cues&cueEmbed != 0 && matchActiveEmbedTags(b) {
+	if (masked || f.cues()&cueEmbed != 0) && f.char('<') && matchActiveEmbedTags(b) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if cues&cueScript != 0 && (containsMIMEFoldASCII(b, `"/onerror="`) || containsMIMEFoldASCII(b, `'/onerror='`) || containsMIMEFoldASCII(b, `"/onload="`)) &&
-		(containsMIMEFoldASCII(b, "&lpar;") || containsMIMEFoldASCII(b, "&#") || bytes.IndexByte(b, '(') >= 0) {
+	if (f.has(peelOnErrorDouble) || f.has(peelOnErrorSingle) || f.has(peelOnLoadDouble)) &&
+		(f.has(peelParenEntity) || f.has(peelNumericEntity) || f.char('(')) {
 		return HTTPBehaviorActiveMarkup
 	}
 	return 0
+}
+func matchMarkupCore(b []byte, f peelFacts) HTTPBehavior {
+	return matchMarkup(b, f, false)
 }
 
 // Only the value assigned to the event can supply an execution primitive.
@@ -1081,132 +990,85 @@ func isCleanShellCommandSpan(b []byte, allowUTF8 bool) bool {
 	return true
 }
 
-func matchDirectParameterExploitMasked(b []byte, m *[4]uint64) HTTPBehavior {
-	if (maskHas(m, '%') && maskHas(m, '{')) || maskHas(m, '@') {
-		if (bytes.Contains(b, []byte("%{")) && (containsMIMEFoldASCII(b, "#context") || containsMIMEFoldASCII(b, "@ognl.") ||
-			containsMIMEFoldASCII(b, "@java.lang.") || containsMIMEFoldASCII(b, "processbuilder") ||
-			containsMIMEFoldASCII(b, "_memberaccess") || containsMIMEFoldASCII(b, "getruntime"))) ||
-			(containsMIMEFoldASCII(b, "@java.lang.system@") || containsMIMEFoldASCII(b, "@java.lang.runtime@")) {
-			return HTTPBehaviorTemplateProbe
-		}
-	}
-	if maskHas(m, '-') && maskHas(m, '_') {
-		if containsMIMEFoldASCII(b, "allow_url_include") && (containsMIMEFoldASCII(b, "-d ") || containsMIMEFoldASCII(b, "-d+")) {
-			return HTTPBehaviorCommand
-		}
-	}
-	if maskHas(m, '(') && (maskHas(m, '&') || maskHas(m, '.')) {
-		if containsMIMEFoldASCII(b, "scripttimeout") ||
-			((containsMIMEFoldASCII(b, "ev al") || containsMIMEFoldASCII(b, "eval(") || containsMIMEFoldASCII(b, "eval (")) &&
-				bytes.Contains(b, []byte(`"&"`)) && containsAnyFold(b, "createobject", "wscript", "execute", "server.")) {
-			return HTTPBehaviorCommand
-		}
-	}
-	if maskHas(m, '`') {
-		if matchBacktickCmd(b) {
-			return HTTPBehaviorCommand
-		}
-	}
-	if maskHas(m, '|') || maskHas(m, ';') || maskHas(m, '&') &&
-		(maskHas(m, ' ') || maskHas(m, '$') || maskHas(m, '+') || maskLetter(m, 'w') && maskLetter(m, 'h') && maskLetter(m, 'i')) {
-		if matchShellSeparatorCmd(b) {
-			return HTTPBehaviorCommand
-		}
-	}
-	if maskHas(m, '/') && maskHas(m, '*') && maskHas(m, '!') {
-		if bytes.Contains(b, []byte("/*!")) && containsMIMEFoldASCII(b, "union") && containsMIMEFoldASCII(b, "select") {
-			return HTTPBehaviorSQL
-		}
-	}
-	if maskHas(m, '(') && (maskHas(m, '=') || maskHas(m, '!')) && maskHas(m, '_') {
-		if (containsMIMEFoldASCII(b, "json_extract(") || containsMIMEFoldASCII(b, "json_depth(")) &&
-			containsAnyFold(b, " and ", " or ") && (bytes.IndexByte(b, '=') >= 0 || bytes.Contains(b, []byte("!="))) {
-			return HTTPBehaviorSQL
-		}
-	}
-	if maskHas(m, '@') && maskHas(m, ' ') {
-		if containsMIMEFoldASCII(b, "declare @") && containsAnyFold(b, "select @", "master.sys.", "system_user") {
-			return HTTPBehaviorSQL
-		}
-	}
-	if maskHas(m, '\'') && maskHas(m, '|') && (maskHas(m, '#') || maskHas(m, '-')) {
-		if bytes.Contains(b, []byte("||")) && containsMIMEFoldASCII(b, "=(select ") &&
-			(bytes.IndexByte(b, '#') >= 0 || bytes.Contains(b, []byte("--"))) {
-			return HTTPBehaviorSQL
-		}
-	}
-	if maskHas(m, '*') && maskHas(m, ' ') && (b[0] == ' ' || (b[0]|0x20) == 's') {
-		tb := trimASCIISpaceBytes(b)
-		if hasPrefixFoldASCII(tb, "select * from ") {
-			tail := tb[len("select * from "):]
-			if hasPrefixFoldASCII(tail, "all_tables") || hasPrefixFoldASCII(tail, "dba_users") ||
-				hasPrefixFoldASCII(tail, "v$version") || hasPrefixFoldASCII(tail, "information_schema.") ||
-				hasPrefixFoldASCII(tail, "pg_catalog.") || hasPrefixFoldASCII(tail, "sqlite_master") {
-				return HTTPBehaviorSQL
-			}
-		}
-	}
-	if maskHas(m, '$') || (maskHas(m, '(') && (maskHas(m, '.') || maskHas(m, '=') || maskHas(m, ';'))) ||
-		(maskHas(m, ':') && maskHas(m, '.')) {
-		if beh := matchNoSQLOrLDAPMasked(b, m); beh != 0 {
-			return beh
-		}
-	}
-	return 0
-}
+type directScope uint8
 
-func matchDirectParameterExploit(b []byte) HTTPBehavior {
-	return matchDirectWithCues(b, peekPeelCues(b))
-}
+const (
+	directStandalone directScope = iota
+	directMasked
+	directAfterPeel
+)
 
-func matchDirectWithCues(b []byte, cues peelCue) HTTPBehavior {
+// The caller chooses the evidence policy. A tail that reaches this stage
+// has already passed the shared checks on this exact view.
+func matchDirectCore(b []byte, f peelFacts, scope directScope) HTTPBehavior {
+	masked := scope == directMasked
+	checked := scope == directAfterPeel
+
 	// Struts2 / OGNL parameter expressions
-	if cues&(cueVM|cueDirect) != 0 {
-		if (bytes.Contains(b, []byte("%{")) && (containsMIMEFoldASCII(b, "#context") || containsMIMEFoldASCII(b, "@ognl.") ||
-			containsMIMEFoldASCII(b, "@java.lang.") || containsMIMEFoldASCII(b, "processbuilder") ||
-			containsMIMEFoldASCII(b, "_memberaccess") || containsMIMEFoldASCII(b, "getruntime"))) ||
-			(containsMIMEFoldASCII(b, "@java.lang.system@") || containsMIMEFoldASCII(b, "@java.lang.runtime@")) {
+	if f.cues()&(cueVM|cueDirect) != 0 {
+		if (f.has(peelExpression) && (f.has(peelContext) || f.has(peelOgnl) ||
+			f.has(peelJavaLang) || f.has(peelProcessBuilder) ||
+			f.has(peelMemberAccess) || f.has(peelGetRuntime))) ||
+			(f.has(peelJavaSystem) || f.has(peelJavaRuntime)) {
 			return HTTPBehaviorTemplateProbe
 		}
 		// PHP CGI command-line flag injection
-		if containsMIMEFoldASCII(b, "allow_url_include") && (containsMIMEFoldASCII(b, "-d ") || containsMIMEFoldASCII(b, "-d+")) {
+		if f.has(peelAllowInclude) && (f.has(peelFlagSpace) || f.has(peelFlagPlus)) {
 			return HTTPBehaviorCommand
 		}
 		// VBScript obfuscated Eval/Execute concatenation
-		if containsMIMEFoldASCII(b, "scripttimeout") ||
-			((containsMIMEFoldASCII(b, "ev al") || containsMIMEFoldASCII(b, "eval(") || containsMIMEFoldASCII(b, "eval (")) &&
-				bytes.Contains(b, []byte(`"&"`)) && containsAnyFold(b, "createobject", "wscript", "execute", "server.")) {
+		if (!masked || f.char('(') && (f.char('&') || f.char('.'))) && (f.has(peelScriptTimeout) ||
+			((f.has(peelSplitEval) || f.has(peelEval) || f.has(peelEvalSpace)) &&
+				f.has(peelConcat) && f.has(peelScriptTarget))) {
 			return HTTPBehaviorCommand
 		}
 	}
-	if matchBacktickCmd(b) || cues&cueShell != 0 && hasShellSeparator(b) && matchShellOperands(b) {
+
+	if !checked && f.char(0x60) && matchBacktickCmd(b) {
 		return HTTPBehaviorCommand
 	}
-	if cues&(cueSQL|cueUnion|cueDirect) != 0 {
-		if bytes.Contains(b, []byte("/*!")) && containsMIMEFoldASCII(b, "union") && containsMIMEFoldASCII(b, "select") {
+	if f.cues()&cueShell != 0 && f.shellSeparator(masked) && matchShellOperands(b, f, checked) {
+		return HTTPBehaviorCommand
+	}
+	if f.cues()&(cueSQL|cueUnion|cueDirect) != 0 {
+		if f.has(peelCommentBang) && f.has(peelUnion) && f.has(peelSelect) {
 			return HTTPBehaviorSQL
 		}
-		if (containsMIMEFoldASCII(b, "json_extract(") || containsMIMEFoldASCII(b, "json_depth(")) &&
-			containsAnyFold(b, " and ", " or ") && (bytes.IndexByte(b, '=') >= 0 || bytes.Contains(b, []byte("!="))) {
+		if !checked && f.databaseExpression() {
 			return HTTPBehaviorSQL
 		}
-		if containsMIMEFoldASCII(b, "declare @") && containsAnyFold(b, "select @", "master.sys.", "system_user") {
+		if f.char('\'') && f.has(peelPipes) &&
+			f.has(peelSubSelect) && (f.char('#') || f.has(peelDashes)) {
 			return HTTPBehaviorSQL
 		}
-		if bytes.IndexByte(b, '\'') >= 0 && bytes.Contains(b, []byte("||")) &&
-			containsMIMEFoldASCII(b, "=(select ") && (bytes.IndexByte(b, '#') >= 0 || bytes.Contains(b, []byte("--"))) {
-			return HTTPBehaviorSQL
-		}
-		if hasPrefixFoldASCII(trimASCIISpaceBytes(b), "select * from ") {
-			tail := trimASCIISpaceBytes(b)[len("select * from "):]
-			if hasPrefixFoldASCII(tail, "all_tables") || hasPrefixFoldASCII(tail, "dba_users") ||
-				hasPrefixFoldASCII(tail, "v$version") || hasPrefixFoldASCII(tail, "information_schema.") ||
-				hasPrefixFoldASCII(tail, "pg_catalog.") || hasPrefixFoldASCII(tail, "sqlite_master") {
-				return HTTPBehaviorSQL
+		if f.has(peelSelectFrom) && (!masked || b[0] == ' ' || (b[0]|0x20) == 's') {
+			start := trimASCIISpaceBytes(b)
+			if hasPrefixFoldASCII(start, "select * from ") {
+				tail := start[len("select * from "):]
+				if hasPrefixFoldASCII(tail, "all_tables") || hasPrefixFoldASCII(tail, "dba_users") ||
+					hasPrefixFoldASCII(tail, "v$version") || hasPrefixFoldASCII(tail, "information_schema.") ||
+					hasPrefixFoldASCII(tail, "pg_catalog.") || hasPrefixFoldASCII(tail, "sqlite_master") {
+					return HTTPBehaviorSQL
+				}
 			}
 		}
 	}
-	return matchKnownDatabaseSyntax(b, cues)
+	if checked {
+		return 0
+	}
+	return matchKnownDatabaseSyntax(b, f, masked)
+}
+func (f *peelFacts) dateLoop() bool {
+	return f.has(peelDate) && f.has(peelWhile) && f.has(peelDateDelta)
+}
+func (f *peelFacts) databaseExpression() bool {
+	return ((f.has(peelJsonExtract) || f.has(peelJsonDepth)) && f.has(peelLogical) && f.char('=')) ||
+		(f.has(peelDeclare) && f.has(peelDeclarationSource))
+}
+
+func (f *peelFacts) shellSeparator(masked bool) bool {
+	return f.char('|') || f.char(';') || f.char('&') && (!masked || f.char(' ') || f.char('$') || f.char('+') ||
+		maskLetter(&f.Mask, 'w') && maskLetter(&f.Mask, 'h') && maskLetter(&f.Mask, 'i'))
 }
 
 // Keep the command verb inside the matching substitution.
@@ -1287,37 +1149,29 @@ func separatedCommand(b []byte, name string) bool {
 	return false
 }
 
-func hasShellSeparator(b []byte) bool {
-	return bytes.IndexByte(b, '|') >= 0 || bytes.IndexByte(b, ';') >= 0 || bytes.IndexByte(b, '&') >= 0
-}
-
-func matchShellSeparatorCmd(b []byte) bool {
-	return hasShellSeparator(b) && peekPeelCues(b)&cueShell != 0 && matchShellOperands(b)
-}
-
 // The caller has verified a separator and a shell cue on this view.
-func matchShellOperands(b []byte) bool {
-	if containsMIMEFoldASCII(b, "whoami") && separatedCommand(b, "whoami") && !containsMIMEFoldASCII(b, "echo ") {
+func matchShellOperands(b []byte, f peelFacts, checked bool) bool {
+	if !checked && f.has(peelWhoami) && separatedCommand(b, "whoami") && !f.has(peelEcho) {
 		return true
 	}
-	if containsMIMEFoldASCII(b, "&& ls /etc") || containsMIMEFoldASCII(b, "; ls /etc") || containsMIMEFoldASCII(b, "| ls /etc") {
+	if f.has(peelListAnd) || f.has(peelListSemi) || f.has(peelListPipe) {
 		return true
 	}
-	if (containsMIMEFoldASCII(b, ";wget http") || containsMIMEFoldASCII(b, ";curl http") ||
-		containsMIMEFoldASCII(b, "|wget http") || containsMIMEFoldASCII(b, "|curl http") ||
-		containsMIMEFoldASCII(b, "rm -rf /tmp/")) &&
-		(containsMIMEFoldASCII(b, "chmod ") || containsMIMEFoldASCII(b, "http://") || containsMIMEFoldASCII(b, "https://")) {
+	if (f.has(peelWgetSemi) || f.has(peelCurlSemi) ||
+		f.has(peelWgetPipe) || f.has(peelCurlPipe) ||
+		f.has(peelRemoveTemp)) &&
+		(f.has(peelChmod) || f.has(peelHttp) || f.has(peelHttps)) {
 		return true
 	}
-	if containsMIMEFoldASCII(b, "$ifs") &&
-		containsAnyFold(b, "getent", "echo", "cat", "curl", "wget", "whoami", "$((") {
+	if f.has(peelIfs) &&
+		f.has(peelIfsOperand) {
 		return true
 	}
-	if containsAnyFold(b, "getent hosts", "getent+hosts") ||
-		(containsMIMEFoldASCII(b, "set /a ") && bytes.IndexByte(b, '*') >= 0) {
+	if f.has(peelLookupHosts) ||
+		(f.has(peelArithmetic) && f.char('*')) {
 		return true
 	}
-	if containsMIMEFoldASCII(b, "cat ") && bytes.IndexAny(b, `'"`) >= 0 {
+	if f.has(peelCat) && (f.char('\'') || f.char('"')) {
 		return hasQuoteSplitCatEtc(b)
 	}
 	return false
@@ -1515,64 +1369,73 @@ func hasCompoundFilter(b []byte) bool {
 	return false
 }
 
-func matchNoSQLOrLDAPMasked(b []byte, m *[4]uint64) HTTPBehavior {
-	if maskHas(m, '$') {
-		if maskHas(m, ':') {
-			if hasWherePredicate(b) {
+func matchKnownDatabaseSyntax(b []byte, f peelFacts, masked bool) HTTPBehavior {
+	if f.cues()&cueDatabase != 0 || masked {
+		if f.char('$') && f.char(':') {
+			if f.has(peelWhere) && hasWherePredicate(b) {
 				return HTTPBehaviorSQL
 			}
-			if (maskHas(m, '[') || maskHas(m, '{')) && (maskHas(m, '\'') || maskHas(m, ',') || maskHas(m, '"')) &&
-				hasObjectOperator(b) {
+			if (f.char('[') || f.char('{')) && (f.char('\'') || f.char(',') || f.char('"')) && hasObjectOperator(b) {
 				return HTTPBehaviorSQL
 			}
 		}
-	}
-	if maskHas(m, '.') && maskHas(m, '(') {
-		if hasDatabaseCall(b) {
+		if f.has(peelDb) && f.char('(') && hasDatabaseCall(b) {
+			return HTTPBehaviorSQL
+		}
+		if (!masked || f.char(';')) && f.dateLoop() {
+			return HTTPBehaviorSQL
+		}
+		if f.has(peelOid) && f.has(peelAssignment) {
 			return HTTPBehaviorSQL
 		}
 	}
-	if maskHas(m, '(') && maskHas(m, ';') {
-		if containsMIMEFoldASCII(b, "new date()") && containsMIMEFoldASCII(b, "while(") &&
-			containsAnyFold(b, "-date", "curdate") {
-			return HTTPBehaviorSQL
-		}
-	}
-	if maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '=') {
-		if hasCompoundFilter(b) {
-			return HTTPBehaviorSQL
-		}
-	}
-	if maskHas(m, ':') && maskHas(m, '.') && maskHas(m, '=') {
-		if bytes.Contains(b, []byte(":2.5.13.")) && bytes.Contains(b, []byte(":=")) {
-			return HTTPBehaviorSQL
-		}
+	if f.has(peelFilter) && f.char('=') && f.char(')') && hasCompoundFilter(b) {
+		return HTTPBehaviorSQL
 	}
 	return 0
 }
 
-func matchKnownDatabaseSyntax(b []byte, cues peelCue) HTTPBehavior {
-	if cues&cueDatabase != 0 {
-		if hasWherePredicate(b) {
-			return HTTPBehaviorSQL
+type viewChecks uint8
+
+const (
+	viewMarkup viewChecks = 1 << iota
+	viewDirect
+	viewPeeled
+	viewMasked
+)
+
+// A new spelling owns one cursor. A decoded child cannot inherit the
+// parent's checks, even when lengths or byte masks happen to coincide.
+func inspectParameterView(b []byte, checks viewChecks) HTTPBehavior {
+	if checks&(viewMarkup|viewDirect|viewPeeled) == 0 {
+		return 0
+	}
+	f := peekPeelCues(b)
+	return inspectParameterFacts(b, f, checks)
+}
+func inspectParameterFacts(b []byte, f peelFacts, checks viewChecks) HTTPBehavior {
+	masked := checks&viewMasked != 0
+	if checks&viewMarkup != 0 {
+		if h := inspectMarkup(b, f, masked); h != 0 {
+			return h
 		}
-		if hasObjectOperator(b) &&
-			(bytes.IndexAny(b, "[{") >= 0) && (bytes.IndexAny(b, "',\"") >= 0) {
-			return HTTPBehaviorSQL
+		f.completed |= viewMarkup
+	}
+	if checks&viewDirect != 0 {
+		scope := directStandalone
+		if masked {
+			scope = directMasked
 		}
-		if hasDatabaseCall(b) {
-			return HTTPBehaviorSQL
+		if h := matchDirectCore(b, f, scope); h != 0 {
+			return h
 		}
-		if containsMIMEFoldASCII(b, "new date()") && containsMIMEFoldASCII(b, "while(") &&
-			containsAnyFold(b, "-date", "curdate") {
-			return HTTPBehaviorSQL
-		}
-		if bytes.Contains(b, []byte(":2.5.13.")) && bytes.Contains(b, []byte(":=")) {
-			return HTTPBehaviorSQL
+		f.completed |= viewDirect
+		if masked {
+			f.completed |= viewMasked
 		}
 	}
-	if hasCompoundFilter(b) {
-		return HTTPBehaviorSQL
+	if checks&viewPeeled != 0 {
+		return matchPeeledWithCues(b, f)
 	}
 	return 0
 }
@@ -1581,33 +1444,25 @@ func matchKnownDatabaseSyntax(b []byte, cues peelCue) HTTPBehavior {
 // ASCII case, and peels strictly formatted Base64 scalar tokens on the stack.
 //
 //go:noinline
-func peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool, checked []byte) HTTPBehavior {
-	return (*fieldProjections)(nil).peelHTTPParameterPayloadCold(b, hasSlash, hasPct, hasQuote, checked)
-}
-func (views *fieldProjections) peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool, checked []byte) HTTPBehavior {
+func (views *fieldProjections) peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool, checked []byte, track uint8) HTTPBehavior {
 	if len(b) < 12 || len(b) > 6144 {
 		return 0
 	}
 	view := b
 
 	// Step 1: Fold JSON \u00HH / \xHH escapes FIRST (so `\u0025` becomes `%` before URL-decoding).
-	if hasSlash && (containsMIMEFoldASCII(view, `\u00`) || containsMIMEFoldASCII(view, `\x`)) {
+	if hasSlash && views.hasScalarEscape(view) {
 		var uBuf [2048]byte
 		un := foldUnicodeHexEscapes(view, uBuf[:])
 		if un >= 8 {
 			uView := uBuf[:un]
-			if beh := matchObfuscatedJSMarkup(uView); beh != 0 {
-				return beh
-			}
-			if beh := matchDirectParameterExploit(uView); beh != 0 {
-				return beh
-			}
-			if beh := matchPeeledHighCertaintyExploit(uView); beh != 0 {
+			facts := peekPeelCues(uView)
+			if beh := inspectParameterFacts(uView, facts, viewMarkup|viewDirect|viewPeeled); beh != 0 {
 				return beh
 			}
 			view = uView
-			hasPct = hasPct || bytes.IndexByte(view, '%') >= 0
-			hasQuote = hasQuote || bytes.IndexByte(view, '"') >= 0
+			hasPct = hasPct || facts.char('%')
+			hasQuote = hasQuote || facts.char('"')
 		}
 	}
 
@@ -1630,39 +1485,40 @@ func (views *fieldProjections) peelHTTPParameterPayloadCold(b []byte, hasSlash, 
 				// The scanner's normalized track can contain the exact same
 				// bytes. Only reuse recognition on byte equality: folding case
 				// or interpreting '+' differently can change the result.
-				if !bytes.Equal(urlView, checked) {
-					if (decMask[0]&jsMarkupMask0 != 0) || (decMask[1]&jsMarkupMask1 != 0) {
-						if beh := matchObfuscatedJSMarkupMasked(urlView, &decMask); beh != 0 {
-							return beh
-						}
+				var checks viewChecks
+				same := bytes.Equal(urlView, checked)
+				if !same {
+					if decMask[0]&jsMarkupMask0 != 0 || decMask[1]&jsMarkupMask1 != 0 {
+						checks |= viewMarkup
 					}
-					if (decMask[0]&directMask0 != 0) || (decMask[1]&directMask1 != 0) {
-						if beh := matchDirectParameterExploitMasked(urlView, &decMask); beh != 0 {
-							return beh
-						}
+					if decMask[0]&directMask0 != 0 || decMask[1]&directMask1 != 0 {
+						checks |= viewDirect
 					}
 				}
-				if (decMask[0]&peeledTriggerMask0 != 0) || (decMask[1]&peeledTriggerMask1 != 0) {
-					if beh := matchPeeledHighCertaintyExploit(urlView); beh != 0 {
+				if decMask[0]&peeledTriggerMask0 != 0 || decMask[1]&peeledTriggerMask1 != 0 {
+					checks |= viewPeeled
+				}
+				if checks != 0 || maskHas(&decMask, '\\') {
+					var facts peelFacts
+					if same {
+						facts = views.parameterFacts(urlView, track)
+					} else {
+						facts = peekPeelCues(urlView)
+					}
+					if beh := inspectParameterFacts(urlView, facts, checks|viewMasked); beh != 0 {
 						return beh
 					}
-				}
-				if maskHas(&decMask, '\\') && (containsMIMEFoldASCII(urlView, `\u00`) || containsMIMEFoldASCII(urlView, `\x`)) {
-					var uBuf2 [2048]byte
-					un2 := foldUnicodeHexEscapes(urlView, uBuf2[:])
-					if un2 >= 8 {
-						u2 := uBuf2[:un2]
-						if beh := matchObfuscatedJSMarkup(u2); beh != 0 {
-							return beh
+					if facts.has(peelScalarEscape) {
+						var uBuf2 [2048]byte
+						un2 := foldUnicodeHexEscapes(urlView, uBuf2[:])
+						if un2 >= 8 {
+							u2 := uBuf2[:un2]
+							if beh := inspectParameterView(u2, viewMarkup|viewDirect|viewPeeled); beh != 0 {
+								return beh
+							}
+							urlView = u2
+							hasDecMask = false
 						}
-						if beh := matchDirectParameterExploit(u2); beh != 0 {
-							return beh
-						}
-						if beh := matchPeeledHighCertaintyExploit(u2); beh != 0 {
-							return beh
-						}
-						urlView = u2
-						hasDecMask = false
 					}
 				}
 				view = urlView
@@ -1830,11 +1686,11 @@ func matchPeeledHighCertaintyExploit(p []byte) HTTPBehavior {
 	return matchPeeledWithCues(p, peekPeelCues(p))
 }
 
-func matchPeeledWithCues(p []byte, cues peelCue) HTTPBehavior {
-	if beh := matchPeeledCore(p, cues); beh != 0 {
+func matchPeeledWithCues(p []byte, f peelFacts) HTTPBehavior {
+	if beh := matchPeeledCore(p, f); beh != 0 {
 		return beh
 	}
-	if mayFoldHTMLEntity(p, cues) {
+	if (f.completed&viewMarkup == 0 || len(p) > peeledEntityLimit) && f.mayFoldHTMLEntity() {
 		return matchPeeledEntityFolded(p)
 	}
 	return 0
@@ -2020,9 +1876,9 @@ func hasQuotedSQLComparison(b []byte) bool {
 	return false
 }
 
-func matchPeeledCore(p []byte, cues peelCue) HTTPBehavior {
+func matchPeeledCore(p []byte, f peelFacts) HTTPBehavior {
 	// Expression interpolation and template directives.
-	if bytes.IndexByte(p, '{') >= 0 {
+	if f.has(peelBraces) || f.has(peelInterpolation) {
 		if idx := bytes.Index(p, []byte("{{")); idx >= 0 {
 			if end := bytes.Index(p[idx+2:], []byte("}}")); end >= 3 && end <= 128 {
 				expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
@@ -2041,114 +1897,113 @@ func matchPeeledCore(p []byte, cues peelCue) HTTPBehavior {
 			}
 		}
 	}
-	if cues&cueTag != 0 && containsMIMEFoldASCII(p, "<#assign") &&
-		containsAnyFold(p, "?new()", "freemarker.template.utility.execute", "objectconstructor") {
+	if f.cues()&cueTag != 0 && f.has(peelAssign) &&
+		f.has(peelConstructor) {
 		return HTTPBehaviorTemplateProbe
 	}
-	if cues&cueVM != 0 {
-		if hasLookupTarget(p) || containsMIMEFoldASCII(p, "@java.lang.system@") ||
-			containsMIMEFoldASCII(p, "@java.lang.runtime@") ||
-			(bytes.Contains(p, []byte("%{")) && containsAnyFold(p, "#context", "@ognl.", "processbuilder")) {
+	if f.cues()&cueVM != 0 {
+		if hasLookupTarget(p) || f.has(peelJavaSystem) ||
+			f.has(peelJavaRuntime) ||
+			(f.has(peelExpression) && f.has(peelRuntimeObject)) {
 			return HTTPBehaviorTemplateProbe
 		}
 	}
-	if cues&cueTag != 0 {
-		if containsMIMEFoldASCII(p, "<!--#exec ") && containsAnyFold(p, "cmd=", "cgi=") {
+	if f.cues()&cueTag != 0 {
+		if f.has(peelExecDirective) && f.has(peelExecAttribute) {
 			return HTTPBehaviorCommand
 		}
-		if containsMIMEFoldASCII(p, "<!--#include ") && containsAnyFold(p, "file=", "virtual=") {
+		if f.has(peelIncludeDirective) && f.has(peelIncludeAttribute) {
 			return HTTPBehaviorSystemPath
 		}
 		if hasPHPAction(p) {
 			return HTTPBehaviorServerScript
 		}
-		if containsMIMEFoldASCII(p, "<!entity") && (containsMIMEFoldASCII(p, "system ") || containsMIMEFoldASCII(p, "file://")) {
+		if f.has(peelEntity) && (f.has(peelExternalSystem) || f.has(peelLocalFile)) {
 			return HTTPBehaviorExternalEntity
 		}
 	}
-	if cues&cueEmbed != 0 && matchActiveEmbedTags(p) {
+	if f.completed&viewMarkup == 0 && f.cues()&cueEmbed != 0 && matchActiveEmbedTags(p) {
 		return HTTPBehaviorActiveMarkup
 	}
 
-	if cues&cueAction != 0 && hasHTMLEventSink(p) {
+	if f.completed&viewMarkup == 0 && f.char('=') && f.cues()&cueAction != 0 && hasHTMLEventSink(p) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if cues&cueScript != 0 && cues&cueAction != 0 && (containsMIMEFoldASCII(p, "javascript:") || containsMIMEFoldASCII(p, "vbscript:")) && scriptAction(p) {
+	if f.cues()&cueScript != 0 && f.cues()&cueAction != 0 && (f.has(peelJsScheme) || f.has(peelVbScheme)) && scriptAction(p) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if cues&cueAction != 0 && len(p) > 1 && (p[0] == '"' || p[0] == '\'') && (bytes.Contains(p, []byte("\")")) || bytes.Contains(p, []byte("')"))) && scriptAction(p[1:]) {
+	if f.cues()&cueAction != 0 && len(p) > 1 && (p[0] == '"' || p[0] == '\'') && (f.has(peelQuotedEndDouble) || f.has(peelQuotedEndSingle)) && scriptAction(p[1:]) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if cues&cueScript != 0 && (containsMIMEFoldASCII(p, `"/onerror=`) || containsMIMEFoldASCII(p, `'/onerror=`)) &&
-		containsAnyFold(p, "&lpar;", "&#", "alert", "prompt", "confirm") {
+	if f.cues()&cueScript != 0 && (f.has(peelOnErrorDoubleStart) || f.has(peelOnErrorSingleStart)) &&
+		f.has(peelEventOperand) {
 		return HTTPBehaviorActiveMarkup
 	}
 
 	// Path Traversal, Sensitive System Paths, and Windows UNC Admin Shares
-	if cues&cuePath != 0 {
-		if bytes.Contains(p, []byte("../../../")) || bytes.Contains(p, []byte(`..\..\`)) ||
-			((bytes.Contains(p, []byte("../")) || bytes.Contains(p, []byte(`..\`))) &&
-				containsAnyFold(p, "etc/passwd", "etc/shadow", "web-inf/web.xml", "win.ini", "boot.ini", "ntuser.dat")) ||
+	if f.cues()&cuePath != 0 {
+		if f.has(peelParents) || f.has(peelParentsWin) ||
+			((f.has(peelParent) || f.has(peelParentWin)) &&
+				f.has(peelSystemPath)) ||
 			eqFoldASCII(trimASCIISpaceBytes(p), "/etc/passwd") || eqFoldASCII(trimASCIISpaceBytes(p), "/etc/shadow") ||
-			containsMIMEFoldASCII(p, "/etc/passwd\x00") || containsMIMEFoldASCII(p, "/web-inf/web.xml") {
+			f.has(peelTerminatedPath) || f.has(peelWebDescriptor) {
 			return HTTPBehaviorSystemPath
 		}
-		if bytes.HasPrefix(trimASCIISpaceBytes(p), []byte(`\\`)) && bytes.Contains(p, []byte(`$\`)) &&
-			containsAnyFold(p, "ntuser.dat", `users\`, `\windows\`, "boot.ini", "win.ini") {
+		if bytes.HasPrefix(trimASCIISpaceBytes(p), []byte(`\\`)) && f.has(peelShare) &&
+			f.has(peelWindowsPath) {
 			return HTTPBehaviorSystemPath
 		}
 	}
 	// OS Command Execution
-	if cues&cueShell != 0 && bytes.IndexAny(p, "|;&`$") >= 0 {
-		if containsMIMEFoldASCII(p, "whoami") && separatedCommand(p, "whoami") || hasInterpreterInvocation(p) || containsAnyFold(p,
-			"cmd.exe /c", "cat /etc/passwd", "xp_cmdshell",
-			"getent hosts", "getent+hosts", ";wget http", "|wget http", ";curl http", "|curl http",
-			"&& ls /etc", "; ls /etc", "| ls /etc") {
+	if f.cues()&cueShell != 0 && (f.char('|') || f.char(';') || f.char('&') || f.char('`') || f.char('$')) {
+		if f.has(peelWhoami) && separatedCommand(p, "whoami") || hasInterpreterInvocation(p) || f.has(peelShellOperand) {
 			return HTTPBehaviorCommand
 		}
-		if containsMIMEFoldASCII(p, "$ifs") &&
-			containsAnyFold(p, "getent", "echo", "cat", "curl", "wget", "whoami", "$((") {
+		if f.has(peelIfs) &&
+			f.has(peelIfsOperand) {
 			return HTTPBehaviorCommand
 		}
-		if containsMIMEFoldASCII(p, "set /a ") && bytes.IndexByte(p, '*') >= 0 {
+		if f.has(peelArithmetic) && f.char('*') {
 			return HTTPBehaviorCommand
 		}
 	}
-	if matchBacktickCmd(p) || shellSubstitution(p) {
+	if f.completed&viewDirect == 0 && f.char(0x60) && matchBacktickCmd(p) || f.has(peelSubstitute) && shellSubstitution(p) {
 		return HTTPBehaviorCommand
 	}
 
 	// SQL injection
-	if cues&cueUnion != 0 && hasUnionProjection(p) &&
-		(bytes.IndexAny(p, "',()") >= 0 || containsAnyFold(p, " from ", "null", "1,2")) && !nestedUnionProjection(p) {
+	if f.has(peelUnion) && hasUnionProjection(p) &&
+		((f.char('\'') || f.char(',') || f.char('(') || f.char(')')) || f.has(peelUnionProjection)) && !nestedUnionProjection(p) {
 		return HTTPBehaviorSQL
 	}
-	if cues&cueSQL != 0 {
-		if containsMIMEFoldASCII(p, "from(select(sleep(") ||
-			((containsMIMEFoldASCII(p, "json_extract(") || containsMIMEFoldASCII(p, "json_depth(")) &&
-				containsAnyFold(p, " and ", " or ") && (bytes.IndexByte(p, '=') >= 0 || bytes.Contains(p, []byte("!=")))) ||
-			(containsMIMEFoldASCII(p, "declare @") && containsAnyFold(p, "select @", "master.sys.", "system_user")) {
+	if f.cues()&cueSQL != 0 {
+		if f.has(peelSelectSleep) || f.completed&viewDirect == 0 && f.databaseExpression() {
 			return HTTPBehaviorSQL
 		}
 	}
 	// A complete numeric scalar can contain tabs or block comments
 	// instead of the literal spaces used by the cue dictionary.
-	if len(p) >= 8 && (jsonDigit(p[0]) || cues&cuePredicate != 0) && decodedNumericSQL(trimASCIISpaceBytes(p), true) {
+	if len(p) >= 8 && (jsonDigit(p[0]) || f.cues()&cuePredicate != 0) && decodedNumericSQL(trimASCIISpaceBytes(p), true) {
 		return HTTPBehaviorSQL
 	}
-	if cues&cuePredicate != 0 {
-		if (bytes.IndexAny(p, "'\"") >= 0 && (hasQuotedSQLComparison(p) || containsAnyFold(p, "waitfor delay", "pg_sleep(", "benchmark(", "extractvalue("))) ||
-			(bytes.Contains(p, []byte(") #")) && containsAnyFold(p, "\nor ", " or ")) {
+	if f.cues()&cuePredicate != 0 {
+		if ((f.char('\'') || f.char('"')) && (hasQuotedSQLComparison(p) || f.has(peelPredicate))) ||
+			(f.has(peelCloseHash) && f.has(peelOr)) {
 			return HTTPBehaviorSQL
 		}
 	}
 	// NoSQL / LDAP Injection
-	if beh := matchKnownDatabaseSyntax(p, cues); beh != 0 {
-		return beh
+	if f.completed&viewDirect == 0 {
+		if beh := matchKnownDatabaseSyntax(p, f, false); beh != 0 {
+			return beh
+		}
+	} else if f.completed&viewMasked != 0 && !f.char(';') && f.dateLoop() {
+		// An immediate-only check requires the statement terminator.
+		return HTTPBehaviorSQL
 	}
 
 	// Mail / Protocol CRLF Injection (SMTP / IMAP line-start commands)
-	if cues&cueMail != 0 && bytes.IndexByte(p, '\n') >= 0 && hasMailCRLFCommand(p) {
+	if f.cues()&cueMail != 0 && f.char('\n') && hasMailCRLFCommand(p) {
 		return HTTPBehaviorSmuggling
 	}
 

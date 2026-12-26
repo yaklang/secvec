@@ -70,11 +70,7 @@ func TestHTTPObfuscatedMarkupScope(t *testing.T) {
 		{`<script>prompt('confirm')</script>`, true},
 	} {
 		b := []byte(tc.value)
-		var m [4]uint64
-		for _, c := range b {
-			m[c>>6] |= 1 << (c & 63)
-		}
-		for i, got := range [...]HTTPBehavior{matchObfuscatedJSMarkupMasked(b, &m), matchObfuscatedJSMarkup(b), matchPeeledHighCertaintyExploit(b)} {
+		for i, got := range [...]HTTPBehavior{inspectParameterView(b, viewMarkup|viewMasked), inspectParameterView(b, viewMarkup), matchPeeledHighCertaintyExploit(b)} {
 			if (got == HTTPBehaviorActiveMarkup) != tc.active {
 				t.Errorf("view %d: %q behavior=%d", i, tc.value, got)
 			}
@@ -91,7 +87,7 @@ func TestHTTPObfuscatedTokenScope(t *testing.T) {
 		if h := matchPeeledHighCertaintyExploit([]byte(b)); h != 0 {
 			t.Errorf("%q behavior=%d", b, h)
 		}
-		if h := matchDirectParameterExploit([]byte(b)); h != 0 {
+		if h := inspectParameterView([]byte(b), viewDirect); h != 0 {
 			t.Errorf("%q direct=%d", b, h)
 		}
 	}
@@ -187,10 +183,12 @@ func TestHTTPObfuscatedCueParity(t *testing.T) {
 			for _, n := range []int{0, 1, 3, 8, 127} {
 				b := []byte(strings.Repeat(" ", n) + view)
 				cues := peekPeelCues(b)
-				for _, match := range []func([]byte, peelCue) HTTPBehavior{
+				for _, match := range []func([]byte, peelFacts) HTTPBehavior{
 					matchPeeledCore, matchDirectWithCues, matchMarkupCore,
 				} {
-					if got, want := match(b, cues), match(b, ^peelCue(0)); got != want {
+					all := cues
+					all.Bits[0] |= (1 << cueBitCount) - 1
+					if got, want := match(b, cues), match(b, all); got != want {
 						t.Fatalf("%q at offset %d gave %d, want %d", view, n, got, want)
 					}
 				}
@@ -272,7 +270,7 @@ func TestHTTPObfuscatedDatabaseBinding(t *testing.T) {
 		{`*)(|(user=*)(uid=x))`, true},
 	} {
 		b := []byte(tc.value)
-		for i, h := range [...]HTTPBehavior{matchDirectParameterExploit(b), matchDirectParameterExploitMasked(b, allBytesMaskForTest(b)), matchPeeledHighCertaintyExploit(b)} {
+		for i, h := range [...]HTTPBehavior{inspectParameterView(b, viewDirect), inspectParameterView(b, viewDirect|viewMasked), matchPeeledHighCertaintyExploit(b)} {
 			if (h == HTTPBehaviorSQL) != tc.active {
 				t.Errorf("view %d: %q got %v", i, b, h)
 			}
@@ -384,7 +382,7 @@ func TestHTTPObfuscatedSharedFolds(t *testing.T) {
 			if strings.ContainsAny(s, "+\\") || strings.Contains(s, ".source") {
 				var folded [2048]byte
 				n := foldJSObfuscation(b, folded[:])
-				if matchFoldedJSGlobalBracket(b) != hasJSGlobalBracketSink(folded[:n]) {
+				if matchFoldedJSGlobalBracket(b, cues) != hasJSGlobalBracketSink(folded[:n]) {
 					t.Fatalf("bracket fold %q with %d padding bytes", s, pad)
 				}
 			}
@@ -428,5 +426,99 @@ func TestHTTPObfuscatedEntityWindowPriority(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Run each evidence policy separately for the precedence oracle.
+func matchDirectWithCues(b []byte, f peelFacts) HTTPBehavior {
+	return matchDirectCore(b, f, directStandalone)
+}
+
+// The oracle is deliberately independent of the compiled table. Check
+// punctuation and the complete output set, including shared suffixes.
+func TestHTTPPeelDictionary(t *testing.T) {
+	var spec []ragel.LiteralBit
+	visitPeelDictionary(func(bit int, words ...string) {
+		for _, w := range words {
+			spec = append(spec, ragel.LiteralBit{Text: w, Bit: bit})
+		}
+	})
+	for _, word := range spec {
+		s := "[@" + strings.ToUpper(word.Text) + "|]" + string([]byte{0, 'a', 0xff})
+		var byteset [4]uint64
+		for i := range []byte(s) {
+			c := s[i]
+			byteset[c>>6] |= 1 << (c & 63)
+		}
+		var want [2]uint64
+		fold := strings.ToLower(s[:len(s)-1]) + "\xff"
+		for _, key := range spec {
+			if strings.Contains(fold, key.Text) {
+				want[key.Bit>>6] |= 1 << (key.Bit & 63)
+			}
+		}
+		b := []byte(s)
+		for i := 0; i <= len(b); i++ {
+			var v ragel.LiteralView
+			peelDictionary.Observe(&v, b[:i])
+			peelDictionary.Observe(&v, b[i:])
+			if v.Mask != byteset || v.Bits != want {
+				t.Fatalf("bit %d split %d got %x, want %x", word.Bit, i, v.Bits, want)
+			}
+		}
+	}
+}
+
+func TestHTTPPeelSeparatePolicies(t *testing.T) {
+	// A completed direct check cannot suppress an independent core decision.
+	verify := func(b []byte) {
+		f := peekPeelCues(b)
+		for checks := viewChecks(1); checks < viewMasked*2; checks++ {
+			var want HTTPBehavior
+			masked := checks&viewMasked != 0
+			if checks&viewMarkup != 0 {
+				want = inspectMarkup(b, f, masked)
+			}
+			if want == 0 && checks&viewDirect != 0 {
+				scope := directStandalone
+				if masked {
+					scope = directMasked
+				}
+				want = matchDirectCore(b, f, scope)
+			}
+			if want == 0 && checks&viewPeeled != 0 {
+				want = matchPeeledWithCues(b, f)
+			}
+			if got := inspectParameterFacts(b, f, checks); got != want {
+				t.Fatalf("scope %d length %d: %d != %d", checks, len(b), got, want)
+			}
+		}
+		if inspectPeelAndMarkup(b, f) == 0 && matchDirectCore(b, f, directAfterPeel) != matchDirectCore(b, f, directStandalone) {
+			t.Fatalf("tail result changed for length %d", len(b))
+		}
+	}
+	visitPeelDictionary(func(_ int, words ...string) {
+		for _, word := range words {
+			verify([]byte(word))
+			verify([]byte("label=[" + strings.ToUpper(word) + "] + note(&amp;)"))
+		}
+	})
+	for _, n := range []int{3, 512, 1535, 1536, 1537, 2047, 2048, 2049} {
+		verify([]byte("name=ABC" + strings.Repeat(" ", n) + "&lt;b&gt;note\x00"))
+	}
+}
+func TestHTTPPeelProjectionOwnership(t *testing.T) {
+	var v fieldProjections
+	a := v.parameterFacts([]byte("photo+2026"), 0)
+	a.completed = viewMarkup
+	b := v.parameterFacts([]byte("photo 2026"), 1)
+	c := v.parameterFacts([]byte("photo+2026"), 0)
+	if !a.char('+') || b.char('+') || c.completed != 0 || c.Mask != a.Mask {
+		t.Fatal("view or policy state crossed tracks")
+	}
+	v.reset()
+	d := v.parameterFacts([]byte("photo 2026"), 0)
+	if d.char('+') || d.Mask != b.Mask {
+		t.Fatal("field reset retained literal facts")
 	}
 }

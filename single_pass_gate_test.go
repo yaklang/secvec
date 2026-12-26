@@ -339,11 +339,12 @@ func TestHTTPUnresolvedFieldsHaveOneExecution(t *testing.T) {
 func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
-		"morpheme_detection.go":  {"readView"},
-		"http_screen.go":         {"context"},
-		"http_html_example.go":   {"verifiedHTMLExample"},
-		"http_structure.go":      {"verifiedCaption"},
-		"http_admission_text.go": {"tagField", "cookieRecordField", "projectAdmission"},
+		"morpheme_detection.go":    {"readView"},
+		"http_obfuscated_param.go": {"matchDirectCore", "matchMarkup", "matchKnownDatabaseSyntax", "matchShellOperands", "matchPeeledCore", "inspectParameterFacts"},
+		"http_screen.go":           {"context"},
+		"http_html_example.go":     {"verifiedHTMLExample"},
+		"http_structure.go":        {"verifiedCaption"},
+		"http_admission_text.go":   {"tagField", "cookieRecordField", "projectAdmission"},
 	} {
 		f, err := parser.ParseFile(files, path, nil, 0)
 		if err != nil {
@@ -368,6 +369,18 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 						id = c.Name
 					case *ast.SelectorExpr:
 						id = c.Sel.Name
+					}
+					if path == "http_obfuscated_param.go" {
+						switch id {
+						case "peekPeelCues", "peelBucket", "peelHit":
+							t.Errorf("%s: %s must consume committed dictionary facts", files.Position(n.Pos()), name)
+						case "IndexByte", "IndexAny", "Contains", "containsAnyFold", "containsMIMEFoldASCII":
+							if len(call.Args) > 0 {
+								if base, ok := call.Args[0].(*ast.Ident); ok && (base.Name == "b" || base.Name == "p") {
+									t.Errorf("%s: repeated whole-view %s in %s", files.Position(n.Pos()), id, name)
+								}
+							}
+						}
 					}
 					switch id {
 					case "FeedChunk", "Decode", "unhex", "singlePercentDecodeUTF8", "singlePercentDecodeKeepNul", "unescapeJSONFieldView", "decodeJSONField", "decodeSingleLayerPercentPreC99", "percentDecodePreserveCase":

@@ -3,14 +3,14 @@
 package secvec
 
 import (
-	"encoding/binary"
+	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
 )
 
 // A cue is a necessary substring of a verifier on the current decoded
-// view. It never establishes evidence. Short delimiters take their own
-// byte checks, independent of this index.
+// view. It never establishes evidence. The same automaton
+// records full literals and the exact byte set for this view.
 type peelCue uint32
 
 const (
@@ -29,15 +29,8 @@ const (
 	cueEntity
 	cueTag
 	cueReceiver
+	cueBitCount = iota
 )
-
-type peelSlot struct {
-	key   uint32
-	mask  uint32
-	kinds peelCue
-}
-
-func peelBucket(key uint32) uint32 { return key * 0x9e3779d1 >> 21 }
 
 // Keep the static scanner and the index for transformed bytes on the
 // same literal vocabulary. A verifier can use any one of its anchors.
@@ -78,51 +71,287 @@ func registerHTTPPeelCues(b *ragel.Builder, f *payloadFlagIDs) {
 	b.RuleFlag(f.httpExecutable, ciLitGroupNoGate(b, immediatePeelLiterals()...))
 }
 
-// Fold even nonletters here. Both sides use the same operation and
-// collisions enable the union of the affected verifiers. Only the exact
-// recognizers distinguish punctuation, case and token boundaries.
-var peelIndex = func() [2048]peelSlot {
-	var table [2048]peelSlot
-	add := func(k peelCue, literals ...string) {
-		for _, s := range literals {
-			key := binary.LittleEndian.Uint32([]byte(s)) | 0x20202020
-			slot := &table[peelBucket(key)]
-			if slot.kinds == 0 {
-				slot.key = key
-				slot.mask = 0xffffffff
-			} else if slot.key != key {
-				slot.key = 0
-				slot.mask = 0
-			}
-			slot.kinds |= k
-		}
-	}
-	visitPeelLiterals(add)
-	return table
-}()
+// Low bits gate conditional checks. The remaining bits record the full
+// (punctuation-sensitive, ASCII case-insensitive) dictionary predicates.
+// These are facts about one spelling, never a classification.
+const (
+	peelContext = iota + cueBitCount
+	peelOgnl
+	peelJavaLang
+	peelProcessBuilder
+	peelMemberAccess
+	peelGetRuntime
+	peelJavaSystem
+	peelJavaRuntime
+	peelAllowInclude
+	peelFlagSpace
+	peelFlagPlus
+	peelScriptTimeout
+	peelSplitEval
+	peelEval
+	peelEvalSpace
+	peelScriptTarget
+	peelUnion
+	peelSelect
+	peelJsonExtract
+	peelJsonDepth
+	peelLogical
+	peelDeclare
+	peelDeclarationSource
+	peelSubSelect
+	peelSource
+	peelOnErrorDouble
+	peelOnErrorSingle
+	peelOnLoadDouble
+	peelParenEntity
+	peelNumericEntity
+	peelWhoami
+	peelEcho
+	peelListAnd
+	peelListSemi
+	peelListPipe
+	peelWgetSemi
+	peelCurlSemi
+	peelWgetPipe
+	peelCurlPipe
+	peelRemoveTemp
+	peelChmod
+	peelHttp
+	peelHttps
+	peelIfs
+	peelIfsOperand
+	peelLookupHosts
+	peelArithmetic
+	peelCat
+	peelDate
+	peelWhile
+	peelDateDelta
+	peelAssign
+	peelConstructor
+	peelRuntimeObject
+	peelExecDirective
+	peelExecAttribute
+	peelIncludeDirective
+	peelIncludeAttribute
+	peelEntity
+	peelExternalSystem
+	peelLocalFile
+	peelJsScheme
+	peelVbScheme
+	peelOnErrorDoubleStart
+	peelOnErrorSingleStart
+	peelEventOperand
+	peelSystemPath
+	peelTerminatedPath
+	peelWebDescriptor
+	peelWindowsPath
+	peelShellOperand
+	peelUnionProjection
+	peelSelectSleep
+	peelPredicate
+	peelOr
+	peelExpression
+	peelConcat
+	peelCommentBang
+	peelPipes
+	peelDashes
+	peelComment
+	peelBracketSum
+	peelBracketNot
+	peelBracketTruthy
+	peelBracketCast
+	peelBracketBool
+	peelOid
+	peelAssignment
+	peelQuotedEndDouble
+	peelQuotedEndSingle
+	peelParents
+	peelParentsWin
+	peelParent
+	peelParentWin
+	peelShare
+	peelCloseHash
+	peelFilter
+	peelSubstitute
+	peelWhere
+	peelDb
+	peelJsEscape
+	peelScalarEscape
+	peelBraces
+	peelInterpolation
+	peelSelectFrom
+	peelNamedEntity
+)
 
-func peelHit(key uint32) peelCue {
-	// An empty or colliding bucket admits its full set. Only singleton
-	// buckets require exact equality of the four folded bytes.
-	s := peelIndex[peelBucket(key)]
-	var r peelCue
-	if s.key == s.mask&key {
-		r = s.kinds
-	}
-	return r
+func visitPeelDictionary(add func(int, ...string)) {
+	visitPeelLiterals(func(kind peelCue, words ...string) {
+		if kind == cueEntity {
+			add(peelNamedEntity, words...)
+		}
+		for _, word := range words {
+			add(bits.TrailingZeros32(uint32(kind)), word[:4])
+		}
+	})
+	add(peelContext, "#context")
+	add(peelOgnl, "@ognl.")
+	add(peelJavaLang, "@java.lang.")
+	add(peelProcessBuilder, "processbuilder")
+	add(peelMemberAccess, "_memberaccess")
+	add(peelGetRuntime, "getruntime")
+	add(peelJavaSystem, "@java.lang.system@")
+	add(peelJavaRuntime, "@java.lang.runtime@")
+	add(peelAllowInclude, "allow_url_include")
+	add(peelFlagSpace, "-d ")
+	add(peelFlagPlus, "-d+")
+	add(peelScriptTimeout, "scripttimeout")
+	add(peelSplitEval, "ev al")
+	add(peelEval, "eval(")
+	add(peelEvalSpace, "eval (")
+	add(peelScriptTarget, "createobject", "wscript", "execute", "server.")
+	add(peelUnion, "union")
+	add(peelSelect, "select")
+	add(peelJsonExtract, "json_extract(")
+	add(peelJsonDepth, "json_depth(")
+	add(peelLogical, " and ", " or ")
+	add(peelDeclare, "declare @")
+	add(peelDeclarationSource, "select @", "master.sys.", "system_user")
+	add(peelSubSelect, "=(select ")
+	add(peelSource, ".source")
+	add(peelOnErrorDouble, `"/onerror="`)
+	add(peelOnErrorSingle, `'/onerror='`)
+	add(peelOnLoadDouble, `"/onload="`)
+	add(peelParenEntity, "&lpar;")
+	add(peelNumericEntity, "&#")
+	add(peelWhoami, "whoami")
+	add(peelEcho, "echo ")
+	add(peelListAnd, "&& ls /etc")
+	add(peelListSemi, "; ls /etc")
+	add(peelListPipe, "| ls /etc")
+	add(peelWgetSemi, ";wget http")
+	add(peelCurlSemi, ";curl http")
+	add(peelWgetPipe, "|wget http")
+	add(peelCurlPipe, "|curl http")
+	add(peelRemoveTemp, "rm -rf /tmp/")
+	add(peelChmod, "chmod ")
+	add(peelHttp, "http://")
+	add(peelHttps, "https://")
+	add(peelIfs, "$ifs")
+	add(peelIfsOperand, "getent", "echo", "cat", "curl", "wget", "whoami", "$((")
+	add(peelLookupHosts, "getent hosts", "getent+hosts")
+	add(peelArithmetic, "set /a ")
+	add(peelCat, "cat ")
+	add(peelDate, "new date()")
+	add(peelWhile, "while(")
+	add(peelDateDelta, "-date", "curdate")
+	add(peelAssign, "<#assign")
+	add(peelConstructor, "?new()", "freemarker.template.utility.execute", "objectconstructor")
+	add(peelRuntimeObject, "#context", "@ognl.", "processbuilder")
+	add(peelExecDirective, "<!--#exec ")
+	add(peelExecAttribute, "cmd=", "cgi=")
+	add(peelIncludeDirective, "<!--#include ")
+	add(peelIncludeAttribute, "file=", "virtual=")
+	add(peelEntity, "<!entity")
+	add(peelExternalSystem, "system ")
+	add(peelLocalFile, "file://")
+	add(peelJsScheme, "javascript:")
+	add(peelVbScheme, "vbscript:")
+	add(peelOnErrorDoubleStart, `"/onerror=`)
+	add(peelOnErrorSingleStart, `'/onerror=`)
+	add(peelEventOperand, "&lpar;", "&#", "alert", "prompt", "confirm")
+	add(peelSystemPath, "etc/passwd", "etc/shadow", "web-inf/web.xml", "win.ini", "boot.ini", "ntuser.dat")
+	add(peelTerminatedPath, "/etc/passwd\x00")
+	add(peelWebDescriptor, "/web-inf/web.xml")
+	add(peelWindowsPath, "ntuser.dat", `users\`, `\windows\`, "boot.ini", "win.ini")
+	add(peelShellOperand, "cmd.exe /c", "cat /etc/passwd", "xp_cmdshell", "getent hosts", "getent+hosts", ";wget http", "|wget http", ";curl http", "|curl http", "&& ls /etc", "; ls /etc", "| ls /etc")
+	add(peelUnionProjection, " from ", "null", "1,2")
+	add(peelSelectSleep, "from(select(sleep(")
+	add(peelPredicate, "waitfor delay", "pg_sleep(", "benchmark(", "extractvalue(")
+	add(peelOr, "\nor ", " or ")
+	add(peelExpression, "%{")
+	add(peelConcat, `"&"`)
+	add(peelCommentBang, "/*!")
+	add(peelPipes, "||")
+	add(peelDashes, "--")
+	add(peelComment, "/*")
+	add(peelBracketSum, "(+{}+[])")
+	add(peelBracketNot, "(![]+[])")
+	add(peelBracketTruthy, "[+!![]]")
+	add(peelBracketCast, "[+!+[]]")
+	add(peelBracketBool, "[!![]]")
+	add(peelOid, ":2.5.13.")
+	add(peelAssignment, ":=")
+	add(peelQuotedEndDouble, "\")")
+	add(peelQuotedEndSingle, "')")
+	add(peelParents, "../../../")
+	add(peelParentsWin, `..\..\`)
+	add(peelParent, "../")
+	add(peelParentWin, `..\`)
+	add(peelShare, `$\`)
+	add(peelCloseHash, ") #")
+	add(peelFilter, "(&(", "(|(")
+	add(peelSubstitute, "$(")
+	add(peelWhere, "$where")
+	add(peelDb, "db.")
+	add(peelJsEscape, "\\u", "\\x")
+	add(peelScalarEscape, "\\u00", "\\x")
+	add(peelBraces, "{{")
+	add(peelInterpolation, "#{")
+	add(peelSelectFrom, "select * from ")
+
 }
 
-func peekPeelCues(b []byte) peelCue {
-	var all peelCue
-	// Each load covers five consecutive four-byte windows.
-	for len(b) >= 8 {
-		a := binary.LittleEndian.Uint64(b) | 0x2020202020202020
-		all |= peelHit(uint32(a)) | peelHit(uint32(a>>8)) | peelHit(uint32(a>>16)) | peelHit(uint32(a>>24)) | peelHit(uint32(a>>32))
-		b = b[5:]
+var peelDictionary = func() *ragel.LiteralMask {
+	var spec []ragel.LiteralBit
+	visitPeelDictionary(func(bit int, words ...string) {
+		for _, word := range words {
+			spec = append(spec, ragel.LiteralBit{Text: word, Bit: bit})
+		}
+	})
+	return compileFieldLiterals(spec)
+}()
+
+type peelFacts struct {
+	ragel.LiteralView
+	// View-local completion never travels with the shared literal facts.
+	completed viewChecks
+}
+
+func (f *peelFacts) has(bit int) bool { return f.Bits[bit>>6]&(1<<(bit&63)) != 0 }
+func (f *peelFacts) char(c byte) bool { return maskHas(&f.Mask, c) }
+func (f *peelFacts) cues() peelCue    { return peelCue(f.Bits[0]) & ((1 << cueBitCount) - 1) }
+func (f peelFacts) without(mask peelCue) peelFacts {
+	f.Bits[0] &^= uint64(mask)
+	return f
+}
+
+func peekPeelCues(b []byte) (f peelFacts) {
+	peelDictionary.Observe(&f.LiteralView, b)
+	return
+}
+
+// A shared scan can advance to another field with the same spelling.
+// Reuse only the immutable Minirehs output. Each consumer separately
+// chooses its policies and starts with an empty completion set.
+func (v *fieldProjections) parameterFacts(b []byte, track uint8) peelFacts {
+	if v == nil {
+		return peekPeelCues(b)
 	}
-	for len(b) >= 4 {
-		all |= peelHit(binary.LittleEndian.Uint32(b) | 0x20202020)
-		b = b[1:]
+	bit := uint8(1) << track
+	if v.peelReady&bit == 0 {
+		v.peel[track] = peekPeelCues(b).LiteralView
+		v.peelReady |= bit
 	}
-	return all
+	return peelFacts{LiteralView: v.peel[track]}
+}
+
+var scalarEscapeLiterals = compileFieldLiterals([]ragel.LiteralBit{
+	{Bit: 0, Text: "\\u00"}, {Bit: 0, Text: "\\x"},
+})
+
+func (v *fieldProjections) hasScalarEscape(raw []byte) bool {
+	if v != nil && v.peelReady&1 != 0 {
+		f := v.parameterFacts(raw, 0)
+		return f.has(peelScalarEscape)
+	}
+	return scalarEscapeLiterals.ContainsAny(raw)
 }
