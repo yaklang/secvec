@@ -340,6 +340,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
 		"http_field_plan.go":            {"cookieLabel", "isStrictCleanEmailAddr", "isFastZeroSignalIdentifier"},
+		"field_path_labels.go":          {"filenamePath", "hasUploadDirSegment"},
 		"rules_upload_artifact.go":      {"extensionClasses", "hasTailExecExt", "hasTailPrimaryScriptExt", "tailSafeExtDot"},
 		"payload_embed.go":              {"cleanNumberLiteral", "isStrictCleanNumericScalar"},
 		"morpheme_detection.go":         {"readView"},
@@ -369,7 +370,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 				}
 				found = true
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					if path == "http_field_plan.go" || path == "payload_embed.go" || path == "rules_upload_artifact.go" {
+					if path == "http_field_plan.go" || path == "payload_embed.go" || path == "rules_upload_artifact.go" || path == "field_path_labels.go" {
 						switch n.(type) {
 						case *ast.ForStmt, *ast.RangeStmt:
 							t.Errorf("%s: field grammars belong to Minirehs", files.Position(n.Pos()))
