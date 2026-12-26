@@ -863,7 +863,7 @@ const (
 	deserBitGadget
 )
 
-var deserScalarLiterals = newLiteralSet([]miniMaskACPat{
+var deserScalarLiterals = newMiniMaskAC([]miniMaskACPat{
 	{deserBitBinaryFormatter, "binaryformatter.deserialize("},
 	{deserBitProtoPollution, "[prototype]["},
 	{deserBitProtoPollution, "constructor:\n"},

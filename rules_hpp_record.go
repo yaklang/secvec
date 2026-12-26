@@ -229,78 +229,32 @@ const (
 	hppDoubleAmp
 )
 
-var hppPercentTokens = newMiniMaskAC([]miniMaskACPat{
+var hppPercentSpec = []miniMaskACPat{
 	{hppOverlong, "%c0%af"}, {hppOverlong, "%e0%80%af"}, {hppOverlong, "%f0%80%80%af"},
 	{hppOverlong, "%c0%ae"}, {hppOverlong, "%u0027"}, {hppOverlong, "%u0022"},
 	{hppOverlong, "%u002f"}, {hppOverlong, "%u003c"}, {hppOverlong, "%u005c"},
 	{hppComma, "%2c"}, {hppEscAmp, "%26"}, {hppDoubleAmp, "%2526"},
-})
+}
+
+var (
+	hppPercentTokens = newMiniMaskAC(hppPercentSpec)
+	hppAllTokens     = newMiniMaskAC(append([]miniMaskACPat{
+		{hppAmp, "&"}, {hppSemi, ";"}, {hppComma, ","}, {hppEq, "="},
+		{hppBreak, "\n"}, {hppBreak, "\r"}, {hppBreak, "<"},
+	}, hppPercentSpec...))
+	hppLineBreak = newMiniMaskAC([]miniMaskACPat{{0, "%0a"}})
+)
 
 type hppRecordMatcher struct{}
 
 var hppRecordTokens hppRecordMatcher
 
 func (hppRecordMatcher) matches(s []byte) uint64 {
-	var facts uint64
-	hasPct := false
-	for _, c := range s {
-		switch c {
-		case '&':
-			facts |= 1 << hppAmp
-		case ';':
-			facts |= 1 << hppSemi
-		case ',':
-			facts |= 1 << hppComma
-		case '=':
-			facts |= 1 << hppEq
-		case '\n', '\r', '<':
-			facts |= 1 << hppBreak
-		case '%':
-			hasPct = true
-		}
-	}
-	if hasPct {
-		facts |= hppPercentTokens.matches(s)
-	}
-	return facts
-}
-
-func scanInnerHPPPercent(s []byte) uint64 {
-	var facts uint64
-	rem := s
-	for len(rem) >= 3 {
-		idx := findByte(rem, '%')
-		if idx < 0 || idx+3 > len(rem) {
-			break
-		}
-		if rem[idx+1] == '2' {
-			c2 := rem[idx+2]
-			if c2 == '6' {
-				facts |= 1 << hppEscAmp
-			} else if c2|32 == 'c' {
-				facts |= 1 << hppComma
-			} else if c2 == '5' && idx+5 <= len(rem) && rem[idx+3] == '2' && rem[idx+4] == '6' {
-				facts |= 1 << hppDoubleAmp
-			}
-		}
-		rem = rem[idx+1:]
-	}
-	return facts
+	return hppAllTokens.matches(s)
 }
 
 func hasPercent0A(s []byte) bool {
-	rem := s
-	for len(rem) >= 3 {
-		idx := findByte(rem, '%')
-		if idx < 0 || idx+3 > len(rem) {
-			return false
-		}
-		if rem[idx+1] == '0' && (rem[idx+2]|32) == 'a' {
-			return true
-		}
-		rem = rem[idx+1:]
-	}
-	return false
+	return hppLineBreak.matches(s) != 0
 }
 
 var (
@@ -340,7 +294,7 @@ func (hppRecordMatcher) matchesModeMasked(s []byte, isOuter bool, m *[4]uint64) 
 		if isOuter {
 			facts |= hppPercentTokens.matchesMasked(s, m)
 		} else if maskHas(m, '2') && (maskHas(m, '6') || facts&(1<<hppComma) == 0 && maskLetter(m, 'c')) {
-			facts |= scanInnerHPPPercent(s)
+			facts |= hppPercentTokens.matches(s) & (1<<hppEscAmp | 1<<hppComma | 1<<hppDoubleAmp)
 		}
 	}
 	return facts

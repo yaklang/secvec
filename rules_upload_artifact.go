@@ -334,7 +334,7 @@ const (
 	upExcerptTEChunked
 )
 
-var uploadPartExcerptSet = newLiteralSet([]miniMaskACPat{
+var uploadPartExcerptSet = newMiniMaskAC([]miniMaskACPat{
 	{upExcerptDisp, "content-disposition:"},
 	{upExcerptFnameEq, "filename="},
 	{upExcerptFnameStar, "filename*="},
