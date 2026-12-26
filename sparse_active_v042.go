@@ -2655,6 +2655,10 @@ checkStage0:
 	return false, false
 }
 
+func mayRankOpaqueScalar(n int, m *[4]uint64) bool {
+	return n >= 16 && isPureBase64Mask(m)
+}
+
 func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 	index int,
 	raw []byte,
@@ -2714,7 +2718,10 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 		if syms*10 > n {
 			return false
 		}
-		if n >= 8 && mayHaveQueryBodyEncodedScalar(raw) {
+		// Preserve the stream's selection/rank for opaque transfer tokens.
+		// Rejecting a printable prefix alone does not prove that the
+		// payload model can discard this value.
+		if mayRankOpaqueScalar(n, rm) || n >= 8 && mayHaveQueryBodyEncodedScalar(raw) {
 			return false
 		}
 	case LocCookie:
@@ -3161,7 +3168,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		(st.RawByteMask[0]&pureWordPunct0) == 0 && (st.RawByteMask[1]&pureWordPunct1) == 0 &&
 		(st.RawByteMask[2]|st.RawByteMask[3]) == 0 &&
 		!st.HasAnyActiveByte(false, &maskRegexRuleCand) && !st.HasAnyActiveByte(false, &maskCfgLogCand) &&
-		!(n >= 16 && isPureBase64Mask(&st.RawByteMask)) &&
+		!mayRankOpaqueScalar(n, &st.RawByteMask) &&
 		!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) &&
 		!fieldPrototype(sc, false, raw, &st.RawByteMask) &&
 		((f.loc != LocQuery && f.loc != LocBody) || !canObjectTemplatePreMask(raw, &st.RawByteMask)) {
