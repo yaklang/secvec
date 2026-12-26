@@ -221,7 +221,8 @@ func TestProjectionPrefixAndWhole(t *testing.T) {
 		raw := append(body, []byte("%3A%5B%00%2")...)
 		for _, form := range []bool{true, false} {
 			v.reset()
-			prefix, m := v.containerPrefix(raw, form, 2048)
+			var f peelFacts
+			prefix, m, projected := v.containerPrefix(raw, form, 2048, &f)
 			var want [2048]byte
 			var mask [4]uint64
 			plan := containerPlan
@@ -233,7 +234,7 @@ func TestProjectionPrefixAndWhole(t *testing.T) {
 				t.Fatal("prefix includes data from a later position")
 			}
 			all, _, ok := v.layer(raw, nil, form, plan)
-			if !ok || len(all) < len(prefix) || !bytes.HasPrefix(all, prefix) {
+			if !ok || projected != (len(all) > len(prefix)) || projected && f != peekPeelCues(prefix) || len(all) < len(prefix) || !bytes.HasPrefix(all, prefix) {
 				t.Fatal("whole view lost")
 			}
 		}

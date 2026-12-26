@@ -355,3 +355,20 @@ func (v *fieldProjections) hasScalarEscape(raw []byte) bool {
 	}
 	return scalarEscapeLiterals.ContainsAny(raw)
 }
+
+// A partial output window cannot use the complete transfer mask.
+// Its bounded dictionary reader already produces the exact alphabet,
+// including punctuation and ASCII case, while resolving its anchors.
+func (v *fieldProjections) containerPrefix(raw []byte, form bool, limit int, f *peelFacts) ([]byte, [4]uint64, bool) {
+	p := containerPlan
+	if form {
+		p = formContainerPlan
+	}
+	b, m, _ := v.layer(raw, nil, form, p)
+	if len(b) <= limit {
+		return b, m, false
+	}
+	b = b[:limit:limit]
+	*f = peekPeelCues(b)
+	return b, f.Mask, true
+}

@@ -131,22 +131,6 @@ func (v *fieldProjections) container(raw []byte, form bool, dst []byte) ([]byte,
 	return b, mask, ok
 }
 
-// containerPrefix is for consumers that explicitly inspect only the
-// leading bytes. Capture the complete transfer once for later consumers.
-// A truncated view needs its own alphabet: suffix bytes must not count.
-func (v *fieldProjections) containerPrefix(raw []byte, form bool, limit int) ([]byte, [4]uint64) {
-	plan := containerPlan
-	if form {
-		plan = formContainerPlan
-	}
-	b, m, _ := v.layer(raw, nil, form, plan)
-	if len(b) > limit {
-		b = b[:limit:limit]
-		m = ragel.BuildByteSetMask(string(b))
-	}
-	return b, m
-}
-
 func (v *fieldProjections) text(raw []byte, st *ragel.StreamStats, sc *ragel.Scratch, form bool, fallback []byte) ([]byte, bool) {
 	if v == nil || len(raw) > len(v.output[0]) {
 		return fieldPercentText(sc, raw, form, fallback)

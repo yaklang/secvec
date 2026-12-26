@@ -1472,9 +1472,11 @@ func (views *fieldProjections) peelHTTPParameterPayloadCold(b []byte, hasSlash, 
 	if hasPct {
 		var urlBuf [2048]byte
 		var urlView []byte
+		var facts peelFacts
+		var prefix bool
 		if views != nil && len(view) <= len(views.output[0]) && len(view) == len(b) && &view[0] == &b[0] {
 			form := findByte(view, '+') >= 0 && quotedFormCues.matches(view) != 0
-			urlView, decMask = views.containerPrefix(view, form, len(urlBuf))
+			urlView, decMask, prefix = views.containerPrefix(view, form, len(urlBuf), &facts)
 		} else {
 			n := urlDecodeCasePreservingMasked(view, urlBuf[:], &decMask)
 			urlView = urlBuf[:n]
@@ -1499,11 +1501,12 @@ func (views *fieldProjections) peelHTTPParameterPayloadCold(b []byte, hasSlash, 
 					checks |= viewPeeled
 				}
 				if checks != 0 || maskHas(&decMask, '\\') {
-					var facts peelFacts
-					if same {
-						facts = views.parameterFacts(urlView, track)
-					} else {
-						facts = peekPeelCues(urlView)
+					if !prefix {
+						if same {
+							facts = views.parameterFacts(urlView, track)
+						} else {
+							facts = peekPeelCues(urlView)
+						}
 					}
 					if beh := inspectParameterFacts(urlView, facts, checks|viewMasked); beh != 0 {
 						return beh
