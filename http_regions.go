@@ -160,6 +160,8 @@ type HTTPRegionWorkspace struct {
 	zeroAnchorN                   int
 	zeroNameAnchor                int
 	postCache                     postC99EvalCache
+	projectionSlot                *httpFieldMeta
+	projections                   fieldProjections
 	prefixes                      [][88]float32
 	late                          []retainedSpectrum
 	out                           []HTTPRegion
@@ -562,7 +564,17 @@ func (w *HTTPRegionWorkspace) prepareGroups(slots []httpParamRef) {
 	}
 }
 
+func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
+	if m != w.projectionSlot {
+		w.projections.reset()
+		w.projectionSlot = m
+	}
+	return &w.projections
+}
+
 func (w *HTTPRegionWorkspace) releaseInput() {
+	w.projectionSlot = nil
+	w.projections.release()
 	if r := &w.budget; r.bulkHeld {
 		<-r.bulkSlots
 		r.bulkHeld = false

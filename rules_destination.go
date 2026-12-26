@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
 import "unicode/utf8"
 
 // A destination is a whole scalar, never a substring in a document,
@@ -486,17 +488,21 @@ func hasSelectiveEncodedSlashAt(raw []byte) bool {
 }
 
 func obscuredPercentNavigation(raw []byte, urlCarrier bool, use destinationUse, origin []byte) scalarProof {
+	return percentNavigationView(raw, urlCarrier, use, origin, nil, nil)
+}
+func percentNavigationView(raw []byte, urlCarrier bool, use destinationUse, origin []byte, views *fieldProjections, st *ragel.StreamStats) scalarProof {
 	if len(raw) < 8 || len(raw) > 3*maxNumericView || findByte(raw, '%') < 0 {
 		return scalarProof{}
 	}
 	work := raw
 	var buf1 [3 * maxNumericView]byte
 	if urlCarrier {
-		dec, ok := singlePercentDecodeUTF8(raw, false, buf1[:0])
+		dec, ok := views.text(raw, st, nil, false, buf1[:0])
 		if !ok {
 			return scalarProof{}
 		}
 		work = dec
+		views = nil // subsequent operations consume a new layer
 	}
 	if len(work) < 6 {
 		return scalarProof{}
@@ -562,7 +568,7 @@ func obscuredPercentNavigation(raw []byte, urlCarrier bool, use destinationUse, 
 		sliceHasPrefixASCII(work, "%68%74%74%70") || sliceHasPrefixASCII(work, "%48%54%54%50") ||
 		(!urlCarrier && sliceHasPrefixASCII(work, "http%3a%2f%2f") && findByte(work, '&') < 0) {
 		var pbuf [maxNumericView]byte
-		if dec, ok := singlePercentDecodeUTF8(work, false, pbuf[:0]); ok {
+		if dec, ok := views.text(work, st, nil, false, pbuf[:0]); ok {
 			if _, ok := readNavigation(dec, navigationDestination); ok {
 				return scalarProof{ClassOpenRedirect, "scheme_boundary"}
 			}
@@ -572,7 +578,7 @@ func obscuredPercentNavigation(raw []byte, urlCarrier bool, use destinationUse, 
 		return scalarProof{}
 	}
 	var buf2 [3 * maxNumericView]byte
-	dec1, ok := singlePercentDecodeUTF8(work, false, buf2[:0])
+	dec1, ok := views.text(work, st, nil, false, buf2[:0])
 	if !ok {
 		return scalarProof{}
 	}

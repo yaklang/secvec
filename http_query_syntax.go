@@ -29,7 +29,7 @@ func (w *HTTPRegionWorkspace) captureQuerySyntaxView(index int, f httpParamRef, 
 	b, tr := raw, ragel.TrackRaw
 	var buf [3072]byte
 	if (st.URLEncBytes != 0 || st.QueryPlusDecoded) && (f.loc == LocQuery || m.container == httpForm) {
-		view, ok := fieldPercentText(sc, raw, true, buf[:0])
+		view, ok := w.fieldViews(m).text(raw, st, sc, true, buf[:0])
 		if !ok {
 			return false
 		}

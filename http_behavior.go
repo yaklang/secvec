@@ -1676,7 +1676,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				}
 				if isStrictCleanOpaqueTildeB64Cookie(rawSlice, rawMask) || isStrictCleanAkamaiSensorCookie(rawSlice, rawMask) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
-						if p := encodedScalar(rawSlice); p.family != "" {
+						if p := w.fieldViews(meta).encoded(rawSlice); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 						}
 					}
@@ -1694,7 +1694,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				st.NormLen == len(rawSlice) && !(maskHas(rawMask, '+') && operandStarts(rawSlice, "+A")) {
 				if isStrictCleanOpaqueTildeB64Cookie(rawSlice, rawMask) || isStrictCleanAkamaiSensorCookie(rawSlice, rawMask) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
-						if p := encodedScalar(rawSlice); p.family != "" {
+						if p := w.fieldViews(meta).encoded(rawSlice); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 						}
 					}
@@ -1863,10 +1863,10 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				return
 			}
 			if mayBeEncodedScalarMask(rawSlice, rawMask) {
-				beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
+				beh, tr = w.fieldViews(meta).encoded(rawSlice).behavior(), ragel.TrackDecoded
 			}
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
-				beh = encodedParameterProof(rawSlice, st).behavior()
+				beh = encodedParameterWithViews(rawSlice, st, w.fieldViews(meta)).behavior()
 			}
 			if beh == 0 && len(rawSlice) >= 6 && len(rawSlice) <= 64 && (rawSlice[0] == '/' || sliceHasPrefixASCII(rawSlice, "http/")) {
 				if p := hppNamedScalarMasked([]byte(f.name), rawSlice, rawMask); p.family != "" {
@@ -2580,7 +2580,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			st.CommentHits != 0 && maskHas(&st.NormByteMask, '{') ||
 			maskHas(&st.NormByteMask, '\n') && maskHas(&st.NormByteMask, '|')) && len(raw) <= 3*maxProofBytes {
 		var buf [3 * maxProofBytes]byte
-		if b, ok := fieldPercentText(sc, raw, true, buf[:0]); ok {
+		if b, ok := w.fieldViews(m).text(raw, st, sc, true, buf[:0]); ok {
 			if p := structuredArgument(trimScalar(b)); p.family != "" {
 				return p.behavior(), ragel.TrackDecoded
 			}
@@ -2599,7 +2599,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if !m.literal && (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes != 0 && st.NestedLayers > 1 &&
 		len(raw) <= 3*maxNumericView {
 		var buf [3 * maxNumericView]byte
-		if b, ok := fieldPercentText(sc, raw, true, buf[:0]); ok {
+		if b, ok := w.fieldViews(m).text(raw, st, sc, true, buf[:0]); ok {
 			// Removing a directional mark on the search track counts as
 			// another transformation. Preserve actual line boundaries in
 			// the original field and require a complete instruction there.
@@ -2632,7 +2632,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	var p scalarProof
 	var tr ragel.TrackKind
 	if !canSkipScalarTrackProofO1(raw, sc, hasNorm, f.loc == LocCookie, m) {
-		p, tr = scalarTrackProof(raw, sc, f.loc == LocQuery || m.container == httpForm)
+		p, tr = scalarTrackWithViews(raw, sc, f.loc == LocQuery || m.container == httpForm, w.fieldViews(m))
 	}
 	if p.family == "" && m.container == httpJSON && !m.literal && !w.legacyJSONStrings {
 		if maskHas(&st.RawByteMask, '\\') {
@@ -2651,7 +2651,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 	}
 	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal {
-		p, tr = encodedParameterProof(raw, st), ragel.TrackDecoded
+		p, tr = encodedParameterWithViews(raw, st, w.fieldViews(m)), ragel.TrackDecoded
 		if p.family == "" && len(raw) > maxProofBytes && len(raw) <= 24576 {
 			p, tr = largeEncodedJSONStructuralProofWithScratch(raw, true, sc), ragel.TrackDecoded
 		}
@@ -2771,6 +2771,10 @@ func pairedBrowserFragment(b []byte) bool {
 // Transport normalization can fold the case of a Base64 alphabet.
 // Recover its original spelling only for one full query/form field.
 func encodedParameterProof(raw []byte, st *ragel.StreamStats) scalarProof {
+	return encodedParameterWithViews(raw, st, nil)
+}
+
+func encodedParameterWithViews(raw []byte, st *ragel.StreamStats, views *fieldProjections) scalarProof {
 	singleCleanURL := st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen > 0 && !maskHas(&st.NormByteMask, '%')
 	if !singleCleanURL || (st.NormTrim.FirstByte|0x20) == 'd' || st.NormTrim.FirstByte == '<' || st.NormTrim.FirstByte == '\'' || st.NormTrim.FirstByte == '"' {
 		if encodedBrowserDocument(raw, true) {
@@ -2815,7 +2819,7 @@ func encodedParameterProof(raw []byte, st *ragel.StreamStats) scalarProof {
 	if !(st.SingleLayerURL && !maskHas(&st.NormByteMask, '%')) &&
 		st.RawByteMask[0]&((1<<'2')|(1<<'5')) == ((1<<'2')|(1<<'5')) && containsMIMEFoldASCII(raw, "%25") {
 		var d1 [3 * maxNumericView]byte
-		if b1, ok := singlePercentDecodeUTF8(raw, true, d1[:0]); ok && len(b1) < len(raw) && findByte(b1, '%') >= 0 {
+		if b1, ok := views.text(raw, st, nil, true, d1[:0]); ok && len(b1) < len(raw) && findByte(b1, '%') >= 0 {
 			if p := objectTemplateScalarProof(b1); p.family != "" {
 				return p
 			}

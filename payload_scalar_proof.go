@@ -22,6 +22,9 @@ func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse, origin 
 }
 
 func destinationTrackStats(raw []byte, st *ragel.StreamStats, norm []byte, use destinationUse, origin []byte, urlCarrier bool) (scalarProof, ragel.TrackKind) {
+	return destinationWithViews(raw, st, norm, use, origin, urlCarrier, nil)
+}
+func destinationWithViews(raw []byte, st *ragel.StreamStats, norm []byte, use destinationUse, origin []byte, urlCarrier bool, views *fieldProjections) (scalarProof, ragel.TrackKind) {
 	if len(raw) < 6 || len(raw) > maxProofBytes*3 || st.HasFences {
 		return scalarProof{}, ragel.TrackRaw
 	}
@@ -31,7 +34,7 @@ func destinationTrackStats(raw []byte, st *ragel.StreamStats, norm []byte, use d
 		}
 		if st.Freq[0] == 0 && len(raw) <= 3*maxNumericView &&
 			(sliceHasPrefixASCII(raw, "%ff%fe") || sliceHasPrefixASCII(raw, "%fe%ff") || sliceHasPrefixASCII(raw, "%25ff%25fe") || sliceHasPrefixASCII(raw, "%25fe%25ff")) {
-			if p := obscuredPercentNavigation(raw, urlCarrier, use, origin); p.family != "" {
+			if p := percentNavigationView(raw, urlCarrier, use, origin, views, st); p.family != "" {
 				tr := ragel.TrackRaw
 				if urlCarrier {
 					tr = ragel.TrackDecoded
@@ -74,7 +77,7 @@ func destinationTrackStats(raw []byte, st *ragel.StreamStats, norm []byte, use d
 		// scheme obfuscation. A non-carrier can instead expose a delimiter.
 		if !plainURLLayer(raw, st) || hasUpper || !urlCarrier &&
 			(st.NormByteMask[0]&syntax != 0 || maskHas(&st.NormByteMask, '\\')) {
-			if p := obscuredPercentNavigation(raw, urlCarrier, use, origin); p.family != "" {
+			if p := percentNavigationView(raw, urlCarrier, use, origin, views, st); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 		}
@@ -82,7 +85,7 @@ func destinationTrackStats(raw []byte, st *ragel.StreamStats, norm []byte, use d
 	if st.URLEncBytes != 0 && st.HighBytes == 0 && len(raw) <= 3*maxNumericView &&
 		(st.NormHighBytes != 0 || st.EvasionUnicodeHits != 0 || st.LatinFoldHits != 0 || st.NestedLayers == 2) {
 		var buf [3 * maxNumericView]byte
-		if view, ok := singlePercentDecodeUTF8(raw, false, buf[:0]); ok && len(view) >= 8 {
+		if view, ok := views.text(raw, st, nil, false, buf[:0]); ok && len(view) >= 8 {
 			if p := destinationProof(view, use, origin); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
@@ -343,6 +346,10 @@ func nonTokenURLLayer(raw []byte, st *ragel.StreamStats) bool {
 // member expression, retain the spelling of identifiers after transport
 // decoding. The search view can conflate distinct callback parameters.
 func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ragel.TrackKind) {
+	return scalarTrackWithViews(raw, sc, form, nil)
+}
+
+func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *fieldProjections) (scalarProof, ragel.TrackKind) {
 	st := &sc.Stats
 	const dataHTMLReq0 = 1<<':' | 1<<'/' | 1<<';' | 1<<','
 	const shiftUTF7Req0 = 1<<'+' | 1<<'%'
@@ -354,7 +361,7 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 		return scalarProof{ClassSQLi, "encoded_statement"}, ragel.TrackDecoded
 	}
 	if mayBeEncodedScalarMask(raw, &st.RawByteMask) && !nonTokenURLLayer(raw, st) {
-		if p := encodedScalar(raw); p.family != "" {
+		if p := views.encoded(raw); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
 	}
@@ -439,7 +446,7 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) && len(raw) <= 3*maxExpression && len(b) <= maxExpression &&
 				maskHas(&st.NormByteMask, '.') && (maskHas(&st.NormByteMask, '(') || maskHas(&st.NormByteMask, '=')) {
 				var original [3 * maxExpression]byte
-				if v, ok := singlePercentDecodeUTF8(raw, true, original[:0]); ok && eqFoldASCII(v, b) {
+				if v, ok := views.text(raw, st, sc, true, original[:0]); ok && eqFoldASCII(v, b) {
 					b = v
 					// Strict decoding succeeded, so the spelling cannot
 					// contain a NUL that the private decoder would retain.
@@ -520,6 +527,15 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			}
 			if p := checkPercentDecodedViewCore(sc.NormBytes(), proved, &st.NormByteMask, st, form, decMorph, decHits, proto, singleURL); p.family != "" {
 				return p, ragel.TrackDecoded
+			}
+		} else if views != nil {
+			if dec, mask, ok := views.percent(raw, st, sc, form, false); ok && len(dec) <= maxProofBytes {
+				if decMorph != nil && len(dec) != st.NormLen {
+					decMorph, decHits = nil, nil
+				}
+				if p := checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL); p.family != "" {
+					return p, ragel.TrackDecoded
+				}
 			}
 		} else if len(raw) <= 512 {
 			var smallBuf [512]byte

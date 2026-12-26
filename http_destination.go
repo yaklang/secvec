@@ -262,7 +262,7 @@ func (w *HTTPRegionWorkspace) captureDestinationStats(index int, f httpParamRef,
 		}
 		return
 	}
-	p, tr := destinationTrackStats(raw, st, norm, use, origin, urlCarrier)
+	p, tr := destinationWithViews(raw, st, norm, use, origin, urlCarrier, w.fieldViews(m))
 	if p.family == "" && eqFoldASCII([]byte(f.name), "file") {
 		bFile := raw
 		var fbuf [3 * maxNumericView]byte

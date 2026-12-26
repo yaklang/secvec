@@ -37,7 +37,7 @@ func (w *HTTPRegionWorkspace) captureMarkupRegion(index int, sc *ragel.Scratch) 
 		var b []byte
 		var ok bool
 		if isURL {
-			b, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
+			b, ok = w.fieldViews(m).text(raw, st, sc, true, buf[:0])
 		} else {
 			b, ok = decodeJSONField(raw, buf[:0], false)
 		}
