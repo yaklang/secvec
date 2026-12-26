@@ -497,13 +497,34 @@ func TestMorphemeTransferWireScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const token = "JyBCRSA0Mj00Mi0t"
 	for _, mode := range []string{"query", "form", "json", "http"} {
-		const token = "JyBCRSA0Mj00Mi0t"
 		b, part := islandRequest(t, mode, token)
 		r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
 		if err != nil || !r.Alert || sh.WouldBlock() || x.Family != ClassSQLi || !x.Evidence.Decoded || !x.Evidence.Localized ||
 			x.Uncertainty&RequiresFieldContext == 0 || x.Evidence.Start != bytes.Index(b, part) || x.Evidence.End-x.Evidence.Start != len(part) {
 			t.Errorf("%s: source=%s uncertainty=%v alert=%t block=%t family=%s span=%+v %v", mode, r.Attribution.Source, x.Uncertainty, r.Alert, sh.WouldBlock(), x.Family, x.Evidence, err)
+		}
+	}
+	// Spell the same existing fixture with mixed case and entirely
+	// escaped letters. Only the wire length may change.
+	for _, mode := range []string{"query", "form"} {
+		for _, format := range []string{"%%%02X", "%%%02x"} {
+			var part strings.Builder
+			for i := 0; i < len(token); i++ {
+				fmt.Fprintf(&part, format, token[i])
+			}
+			wire := part.String()
+			b, err := FrameModeBytes(mode, "a=other&v="+wire+"&b=neutral")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			start := bytes.Index(b, []byte(wire))
+			if err != nil || !r.Alert || sh.WouldBlock() || x.Family != ClassSQLi || !x.Evidence.Decoded ||
+				!x.Evidence.Localized || start < 0 || x.Evidence.Start != start || x.Evidence.End != start+len(wire) {
+				t.Errorf("%s %s: got %v %s @%d..%d, want field %d..%d: %v", mode, format, r.Alert, x.Family, x.Evidence.Start, x.Evidence.End, start, start+len(wire), err)
+			}
 		}
 	}
 	for _, raw := range []string{

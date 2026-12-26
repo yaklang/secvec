@@ -380,14 +380,20 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	}
 	var gate islandGate
 	gate.observe(st)
+	// The normalized stream may fold both literal and escaped uppercase
+	// bytes. A transfer token needs the original spelling of the declared
+	// transport layer. A changed character class alone is not a second layer.
+	exactTransfer := false
+	urlValue := f.loc == LocQuery || m.container == httpForm
 	if gate.transfer && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.Backslashes == 0 {
-		if st.URLEncBytes == 0 && !st.HasDecoded && st.RawByteMask[0]&(1<<'+'|1<<'/'|1<<'='|1<<'%') == 0 &&
-			!morpheme.MayHaveTextTransferASCII(raw) {
-			gate.transfer = false
-		} else if (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded && st.NormHighBytes == 0 && w.embed.sc != nil {
-			norm := w.embed.sc.NormBytes()
-			if len(norm) == st.NormLen && !morpheme.MayHaveTextTransferASCII(raw) && !morpheme.MayHaveTextTransferASCII(norm) {
-				gate.transfer = false
+		if st.URLEncBytes == 0 && !st.HasDecoded && st.RawByteMask[0]&(1<<'+'|1<<'/'|1<<'='|1<<'%') == 0 {
+			gate.transfer = morpheme.MayHaveTextTransferASCII(raw)
+		} else if urlValue && st.SingleLayerURL && st.HasDecoded &&
+			st.NormHighBytes == 0 && w.embed.sc != nil && len(raw) <= 3*morpheme.MaxTransferToken {
+			if b, ok := w.fieldViews(m).text(raw, st, w.embed.sc, true, nil); ok && len(b) == st.NormLen {
+				gate.transfer = morpheme.MayHaveTextTransferASCII(b)
+				exactTransfer = gate.transfer && m.layers == 1 && !m.conflict && !m.residual && !m.broken &&
+					!m.truncated && m.invalidEscapes == 0 && st.URLEncBytes >= 3 && !st.QueryPlusDecoded
 			}
 		}
 	}
@@ -432,7 +438,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			raw = fold.original[span.Start-fold.base : span.End-fold.base]
 		}
 	}
-	transfer := gate.transfer && !m.plainText && wireBase == 0 && !m.unstable && !m.markdown
+	transfer := gate.transfer && !m.plainText && wireBase == 0 && (!m.unstable || exactTransfer) && !m.markdown
 	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 2 && wireBase == 0
 	message := gate.message && !m.markdown && !m.conflict && m.layers <= 1 && wireBase == 0
 	hasDomain := needExplain && hasIslandDomain(v)
@@ -929,7 +935,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	if onlyStructure && !d.recover {
 		return observedWS
 	}
-	if d.family == "" && transfer {
+	if d.family == "" && transfer && (!m.unstable || x.DeclaredTransportOnly()) {
 		d = w.families.transferDecision(x, uint32(len(raw)))
 		if x.Status.HasOverflow() {
 			c.islandOverflow = true

@@ -30,9 +30,34 @@ func transferShape(st *ragel.StreamStats) bool {
 		!st.QueryPlusDecoded && st.NormByteMask[0]&(1<<'.'|1<<' ') != 0 {
 		return false
 	}
-	return n >= 8 && n <= 3*morpheme.MaxTransferToken && st.HighBytes == 0 &&
-		(n%4 == 0 && n <= morpheme.MaxTransferToken || lo&(1<<'%') != 0) &&
-		lo & ^allowed == 0 && hi & ^(upper|lower) == 0 && hi&upper != 0 && hi&lower != 0
+	if n < 8 || n > 3*morpheme.MaxTransferToken || st.HighBytes != 0 {
+		return false
+	}
+	if (n%4 == 0 && n <= morpheme.MaxTransferToken || lo&(1<<'%') != 0) &&
+		lo&^allowed == 0 && hi&^(upper|lower) == 0 && hi&upper != 0 && hi&lower != 0 {
+		return true
+	}
+	return lo&(1<<'%') != 0 && declaredTransferShape(st)
+}
+
+// declaredTransferShape uses only length and alphabet facts from the
+// stream. Percent escapes need not have the token's original case.
+func declaredTransferShape(st *ragel.StreamStats) bool {
+	const digits uint64 = (1<<10 - 1) << '0'
+	const upper uint64 = (1<<26 - 1) << ('A' - 64)
+	const lower uint64 = (1<<26 - 1) << ('a' - 64)
+	const alphabet = digits | 1<<'+' | 1<<'/' | 1<<'='
+	lo, n := st.RawByteMask[0], st.BytesTotal
+	if st.SingleLayerURL && st.HasDecoded && st.URLEncBytes >= 3 && lo&(1<<'%') != 0 &&
+		!st.QueryPlusDecoded && lo&(1<<'+') == 0 && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+		st.Backslashes == 0 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 &&
+		st.NullBytes == 0 && st.NormLen > 0 && n-st.NormLen == 2*(st.URLEncBytes/3) &&
+		st.NormByteMask != ([4]uint64{}) && st.NormByteMask[0]&(1<<'%') == 0 {
+		return st.NormLen >= 8 && st.NormLen <= morpheme.MaxTransferToken && st.NormLen%4 == 0 &&
+			st.NormByteMask[0]&^alphabet == 0 && st.NormByteMask[1]&^(upper|lower) == 0 &&
+			st.NormByteMask[1] != 0
+	}
+	return false
 }
 
 // This is an admission hint only. Short scalars have no full scan
