@@ -283,6 +283,8 @@ type payloadStream struct {
 	sum             segmentSummary
 	pre             payloadCues
 	islandGate      islandGate
+	margins         ragel.LetterMargins
+	checkMargins    bool
 	vector          PVec2x
 	err             error
 }
@@ -308,7 +310,10 @@ func payloadStreamUsing(raw []byte, ws *embedWorkspace) payloadStream {
 		ws.longSpans = spans[:0]
 	}
 	ws.docOuterJSON = info.docOuterJSON
-	return payloadStream{engine: e, ws: ws, pooled: pooled, raw: raw, spans: spans, info: info}
+	// Only identical letter endpoints can nominate a padded
+	// syntax window. Ordinary segments keep their original scan plan.
+	padded := len(raw) > 2*marginWindow && uint64(len(raw)) <= uint64(^uint32(0)) && raw[0] == raw[len(raw)-1] && (raw[0]|32)-'a' < 26
+	return payloadStream{engine: e, ws: ws, pooled: pooled, raw: raw, spans: spans, info: info, checkMargins: padded}
 }
 
 func (s *payloadStream) close() {
@@ -350,6 +355,9 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 	}
 	e, ws := s.engine, s.ws
 	opts := summaryStreamOptions(e, len(b))
+	if s.checkMargins && b[0] == s.raw[0] && b[len(b)-1] == s.raw[0] {
+		opts.EnableSyntaxWindow = true
+	}
 	opts.ContentMinBytes = s.contentMinBytes
 	opts.CollectRawLayout = len(b) == len(s.raw) && (indexLiteral(b) || indexBinding(b))
 	opts.CollectDecodedLayout = len(b) == len(s.raw) && indexProjection(b)
@@ -384,6 +392,13 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 	if ws.sc.Stats.BytesTotal != len(scanTarget) {
 		s.err = errors.New("secvec: segment scan incomplete")
 		return part, 0, false
+	}
+	if s.checkMargins {
+		if part.StartsFence || part.Kind == SegKindHTMLCodeBlock || part.Kind == SegKindMarkdownFence || s.ws.mathFoldCount != 0 {
+			s.checkMargins = false
+		} else {
+			s.checkMargins = s.margins.Add(part.Start, &ws.sc.Stats)
+		}
 	}
 	s.islandGate.observe(&ws.sc.Stats)
 	initial = s.ctx

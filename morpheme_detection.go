@@ -519,6 +519,21 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		gate.sourceDocument && !r.Alert && !r.Review && !messageOnly && !tagged {
 		return
 	}
+	// A confirmed expression can localize an unbound model/context
+	// result. Never displace an independent chain or unrelated evidence.
+	if s.checkMargins && !r.Review && !r.Incomplete && !r.Prediction.AllowlistVetoed && !gate.sourceDocument &&
+		(!r.Alert || (r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (!r.Evidence.Localized || r.Family == ClassSSTI && !r.Evidence.Decoded)) {
+		if d := s.marginInterpolation(trace); d.recover {
+			if r.Alert && r.Evidence.Localized {
+				if int(d.start) <= r.Evidence.ByteStart && int(d.end) >= r.Evidence.ByteEnd && islandSegment(segments, int(d.start)) == r.Evidence.Index {
+					r.Evidence.ByteStart, r.Evidence.ByteEnd = int(d.start), int(d.end)
+				}
+				return
+			}
+			commitIsland(r, segments, trace, d)
+			return
+		}
+	}
 	// A chain that locates a sensitive path or an address alone says
 	// nothing about how that literal will be consumed.
 	literal := r.Evidence.DominantChain == s.engine.prog.ChainName(s.engine.ids.pathSensitiveFile) ||
@@ -714,21 +729,29 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	if !d.recover || d.start >= d.end || int(d.end) > len(s.raw) || r.Alert && r.Source == PayloadFromBehavior && r.Family != "" && r.Family != d.family {
 		return
 	}
+	commitIsland(r, segments, trace, d)
+}
+
+func islandSegment(segments []SegmentSpan, start int) int {
 	// Never borrow a score, a chain name or a segment index from another
 	// part of the document. A verified local predicate has its own span.
 	idx, at := 0, 0
 	for _, seg := range segments {
-		if int(d.start) < seg.End {
+		if start < seg.End {
 			if seg.StartsFence || seg.Kind == SegKindHTMLCodeBlock || seg.Kind == SegKindMarkdownFence {
-				return
+				return -1
 			}
-			idx += (int(d.start) - at) / summaryDecodeBytes
+			idx += (start - at) / summaryDecodeBytes
 			break
 		}
 		idx += (seg.End - at + summaryDecodeBytes - 1) / summaryDecodeBytes
 		at = seg.End
 	}
-	if idx >= r.Segments {
+	return idx
+}
+func commitIsland(r *PayloadDetection, segments []SegmentSpan, trace *familyTrace, d islandDecision) {
+	idx := islandSegment(segments, int(d.start))
+	if idx < 0 || idx >= r.Segments {
 		return
 	}
 	r.Alert, r.Review, r.Family = true, false, d.family
