@@ -214,15 +214,6 @@ func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 							break
 						} // compile-time byte classes
 					}
-					if loop, ok := v.(*ast.ForStmt); ok && name == "http_cookie_plan.go" && fn.Name.Name == "observeSetCookie" {
-						if init, ok := loop.Init.(*ast.AssignStmt); ok && len(init.Rhs) == 1 {
-							if call, ok := init.Rhs[0].(*ast.CallExpr); ok {
-								if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Next" {
-									break
-								}
-							}
-						}
-					}
 					pairCursor := name == "http_cookie_plan.go" && fn.Name.Name == "consumeCookiePairs" || name == "http_form_plan.go" && fn.Name.Name == "extractPairs"
 					if loop, ok := v.(*ast.ForStmt); ok && pairCursor {
 						if call, ok := loop.Cond.(*ast.CallExpr); ok {

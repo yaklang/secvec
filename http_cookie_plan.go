@@ -219,20 +219,9 @@ var responseCookieFields = func() *ragel.SetCookiePlan {
 	return p
 }()
 
-func (stats *HTTPScanStats) observeSetCookie(raw []byte) {
+func (stats *HTTPScanStats) consumeSetCookie(f ragel.SetCookieFacts) {
 	stats.SetCookieFields++
-	reader := responseCookieFields.Reader()
-	var part ragel.SetCookiePart
-	for n, ok := reader.Next(raw, true, &part); ok; n, ok = reader.Next(raw, true, &part) {
-		raw = raw[n:]
-		if part.Control || part.Unbalanced || part.BadName || part.Primary && part.Equal < 0 {
-			stats.SetCookieAnomalies++
-		}
-		if !part.Primary && part.End > part.Start {
-			stats.SetCookieAttributes++
-			if part.Duplicate {
-				stats.SetCookieDuplicateAttributes++
-			}
-		}
-	}
+	stats.SetCookieAttributes += f.Attributes
+	stats.SetCookieAnomalies += f.Malformed
+	stats.SetCookieDuplicateAttributes += f.Duplicates
 }

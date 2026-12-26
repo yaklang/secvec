@@ -1699,7 +1699,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			case hdrContentEncoding:
 				respContentEncoding = vBytes
 			case hdrSetCookie:
-				sc.batch.stats.observeSetCookie(vBytes)
+				sc.batch.stats.consumeSetCookie(control.SetCookie)
 			case hdrChallenge:
 				authChal = 0.85
 			case hdrLocation:
