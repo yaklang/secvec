@@ -45,18 +45,24 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 		}
 		tr = ragel.TrackDecoded
 	}
-	p := requestRecordProof(b)
-	if p.family == "" && w.frame.batch.stats.Incomplete {
-		if sp := embeddedHTTPProtocolOrHeaderProofMode(b, false); sp.family != "" {
-			p = recordMatch{sp, 0, len(b), tr == ragel.TrackDecoded}
-		}
-	}
+	// The fallbacks retain priority over the protocol decision that
+	// was deferred to a complete morpheme envelope.
+	var deferred scalarProof
+	p := requestRecordDecision(b, &deferred)
+	p = p.withDeferredProtocol(deferred, w.frame.batch.stats.Incomplete, len(b), tr)
 	if p.decoded {
 		tr = ragel.TrackDecoded
 	}
 	if beh := p.behavior(); beh != 0 {
 		w.recordFieldProof(index, f.loc, beh, tr)
 	}
+}
+
+func (p recordMatch) withDeferredProtocol(deferred scalarProof, incomplete bool, size int, tr ragel.TrackKind) recordMatch {
+	if p.family == "" && incomplete && deferred.family != "" {
+		return recordMatch{deferred, 0, size, tr == ragel.TrackDecoded}
+	}
+	return p
 }
 
 func decodeJSONKeepUploadEscapes(raw, dst []byte) ([]byte, bool) {

@@ -2371,13 +2371,30 @@ func embeddedHTTPProtocolOrHeaderProof(b []byte) scalarProof {
 }
 
 func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scalarProof {
+	if !canDeferMorpheme {
+		return readEmbeddedHTTPProtocol(b, nil)
+	}
+	var deferred scalarProof
+	return readEmbeddedHTTPProtocol(b, &deferred)
+}
+
+// Standalone callers own a trimmed capture only. Keep its tables off
+// the stack of the request path, which has already framed this spelling.
+func readEmbeddedHTTPProtocol(b []byte, deferred *scalarProof) scalarProof {
 	if len(b) < 12 || len(b) > 3*maxProofBytes {
 		return scalarProof{}
 	}
 	bs := trimScalar(b)
-	var fields [40]ragel.RecordHTTPLine
-	var members [12]ragel.RecordHTTPMember
-	f := capturedRecordPlan.Read(bs, false, fields[:], members[:])
+	var fields [recordHeaderLimit]ragel.RecordHTTPLine
+	var members [recordMemberLimit]ragel.RecordHTTPMember
+	f := ragel.RecordHTTPCapture{RecordHTTPFacts: capturedRecordPlan.Read(bs, false, fields[:], members[:]), End: len(bs)}
+	return embeddedHTTPProtocolFromCapture(b, bs, &f, fields[:], members[:], deferred)
+}
+
+// b owns the original outer padding. All record offsets belong to bs.
+// A non-nil deferred slot requests the normal morpheme handoff, retaining
+// the exact result that would otherwise require re-reading the record.
+func embeddedHTTPProtocolFromCapture(b, bs []byte, f *ragel.RecordHTTPCapture, fields []ragel.RecordHTTPLine, members []ragel.RecordHTTPMember, deferred *scalarProof) scalarProof {
 	e := &f.First
 	head, body, hasSep := bs[:f.HeadEnd], bs[f.BodyStart:], f.Separated
 	if f.HeadLo&(1<<recordFenceBit) != 0 || hasFenceMarkers(body) {
@@ -2459,52 +2476,6 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 		return scalarProof{ClassHTTPSmuggling, "extra_token_request_line"}
 	}
 
-	// Admission precedes header-specific decisions. The same bounded
-	// table supplies both phases, including a possible field-only block.
-	headers := fields[:f.Lines]
-	validCnt := 0
-	for i := range headers {
-		h := &headers[i]
-		if !hasReqLine && i >= 24 {
-			return scalarProof{}
-		}
-		if h.Empty() || h.Continuation {
-			continue
-		}
-		if hasReqLine && bs[h.Start] == ';' {
-			return scalarProof{ClassHTTPSmuggling, "cookie_line_continuation_smuggle"}
-		}
-		if h.PseudoID != 0 {
-			return scalarProof{ClassHTTPSmuggling, "h2_pseudo_in_http1"}
-		}
-		if !hasReqLine && validCnt >= 2 && h.End == h.Start+1 && bs[h.Start] == '0' {
-			headers, body = headers[:i], head[h.Start:]
-			break
-		}
-		if hasReqLine {
-			if h.StartValid {
-				return scalarProof{ClassHTTPSmuggling, "double_request_line"}
-			}
-			if h.Delimiter >= 0 && !h.SimpleName && eqFoldASCII(bs[h.NameStart:h.NameEnd], "x(fwd)for") {
-				var v ragel.MediaFacts
-				recordForwardedIPs.ReadInto(bs[h.ValueStart:h.ValueEnd], nil, &v)
-				if v.Classes&(recordLocalIP|recordLocalName) != 0 {
-					return scalarProof{ClassAuthTamper, "spoofed_xff_header_name"}
-				}
-			}
-			if recordHeaders.Name(h.ID) == "x_forwarded_for" && h.ValueClass&(recordLocalIP|recordLocalName) != 0 {
-				return scalarProof{ClassAuthTamper, "spoofed_xff_header_name"}
-			}
-		}
-		if !h.SimpleName || h.NameEnd-h.NameStart > 64 || !hasReqLine && h.NameEnd-h.NameStart > 48 {
-			return scalarProof{}
-		}
-		validCnt++
-	}
-	if !hasReqLine && validCnt < 2 {
-		return scalarProof{}
-	}
-
 	var (
 		lastKey                     string
 		lastClass                   ragel.Class
@@ -2525,7 +2496,7 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 		nAccepts                    int
 		seenHdrs                    [32][]byte
 		nSeenHdrs                   int
-		declaredTrailers            [12][]byte
+		declaredTrailers            [recordMemberLimit][]byte
 		nTrailers                   int
 		upgrade, conn, teHdr, ctHdr []byte
 		ctDistinct                  bool
@@ -2533,16 +2504,13 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 		boundary                    ragel.RecordHTTPParameter
 		wsKey, wsVer, h2Settings    []byte
 		hasWSKey, hasWSVer, hasH2S  bool
-		routeOverrides              int
 		firstXUser                  []byte
 		xUserDistinct               bool
 	)
 
-	for i := range headers {
-		h := &headers[i]
-		if h.Empty() {
-			continue
-		}
+	// Apply each field at most once. Keep its first decision provisional
+	// until the entire block passes the higher-priority admission checks.
+	consume := func(h *ragel.RecordHTTPLine, key string) scalarProof {
 		if h.Continuation {
 			if lastClass&recordAuthFold != 0 {
 				return scalarProof{ClassAuthTamper, "obs_fold_auth_header"}
@@ -2557,11 +2525,11 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 			if f.HeadLo&both == both {
 				return scalarProof{ClassHTTPSmuggling, "obs_fold_cl_te"}
 			}
-			continue
+			return scalarProof{}
 		}
 		kTrim, vStr := bs[h.NameStart:h.NameEnd], bs[h.ValueStart:h.ValueEnd]
 		badColonWS := h.Start != h.NameStart || h.NameEnd != h.Delimiter
-		lastKey, lastClass = recordHeaders.Name(h.ID), h.Class
+		lastKey, lastClass = key, h.Class
 		if nSeenHdrs < len(seenHdrs) {
 			seenHdrs[nSeenHdrs] = kTrim
 			nSeenHdrs++
@@ -2680,7 +2648,6 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 		case "x-original-url", "x-rewrite-url",
 			"x-override-url", "x-envoy-original-path",
 			"x-envoy-original-url":
-			routeOverrides++
 			return scalarProof{ClassAuthTamper, "embedded_route_override"}
 		case "x-custom-ip-authorization", "x-originating-ip":
 			if h.ValueClass&recordLocalIP != 0 {
@@ -2716,10 +2683,55 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 				return scalarProof{ClassOpenRedirect, "embedded_oss_referer_spoof"}
 			}
 		}
+		return scalarProof{}
 	}
-
-	if routeOverrides >= 2 {
-		return scalarProof{ClassAuthTamper, "dual_route_override"}
+	var pending scalarProof
+	validCnt := 0
+	for i := 0; i < f.Lines; i++ {
+		if !hasReqLine && i >= 24 {
+			return scalarProof{}
+		}
+		h := f.Line(fields, i)
+		if h.Empty() {
+			continue
+		}
+		var key string
+		if !h.Continuation {
+			key = captureHeaders.Name(h.ID)
+			if hasReqLine && bs[h.Start] == ';' {
+				return scalarProof{ClassHTTPSmuggling, "cookie_line_continuation_smuggle"}
+			}
+			if h.PseudoID != 0 {
+				return scalarProof{ClassHTTPSmuggling, "h2_pseudo_in_http1"}
+			}
+			if !hasReqLine && validCnt >= 2 && h.End == h.Start+1 && bs[h.Start] == '0' {
+				body = head[h.Start:]
+				break
+			}
+			if hasReqLine {
+				if h.StartValid {
+					return scalarProof{ClassHTTPSmuggling, "double_request_line"}
+				}
+				// An undeclared name may carry the explicit recovery
+				// projection, but it remains invalid for admission.
+				if (key == "x_forwarded_for" || h.ID == 0 && !h.SimpleName) && h.ValueClass&(recordLocalIP|recordLocalName) != 0 {
+					return scalarProof{ClassAuthTamper, "spoofed_xff_header_name"}
+				}
+			}
+			if !h.SimpleName || h.NameEnd-h.NameStart > 64 || !hasReqLine && h.NameEnd-h.NameStart > 48 {
+				return scalarProof{}
+			}
+			validCnt++
+		}
+		if pending.family == "" {
+			pending = consume(h, key)
+		}
+	}
+	if !hasReqLine && validCnt < 2 {
+		return scalarProof{}
+	}
+	if pending.family != "" {
+		return pending
 	}
 	if nAccepts >= 2 && accepts&(recordHTML|recordJSON|recordAnyType) == recordHTML|recordJSON {
 		return scalarProof{ClassHTTPSmuggling, "contradictory_accept_headers"}
@@ -2767,14 +2779,16 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 	if clCount > 1 || (clCount > 0 && teCount > 0) || teCount > 1 {
 		// Defer canonical CRLF HTTP/1.1 origin-form messages with a single-line non-smuggled body
 		// to morpheme_envelope.go (messageConflict) for exact sub-span localization and RequiresFieldContext.
-		if canDeferMorpheme && hasReqLine && version == "HTTP/1.1" && isStandardMorphemeEnvelopeMethod(method) &&
+		conflict := scalarProof{ClassHTTPSmuggling, "cl_te_header_conflict"}
+		if deferred != nil && hasReqLine && version == "HTTP/1.1" && isStandardMorphemeEnvelopeMethod(method) &&
 			len(target) > 1 && target[0] == '/' && e.QueryStart < 0 &&
 			firstHost != nil && !hostDistinct && len(body) > 0 && hasSep &&
 			f.HasCR && findByte(trimScalar(body), '\n') < 0 && !hasSmuggledRequestOrRedirectInBody(body) &&
 			((clCount >= 2 && clDistinct && teCount == 0) || (clCount == 1 && teCount == 1 && firstTE&recordChunked != 0)) {
+			*deferred = conflict
 			return scalarProof{}
 		}
-		return scalarProof{ClassHTTPSmuggling, "cl_te_header_conflict"}
+		return conflict
 	}
 	if teCount > 0 && firstTE&recordChunked == 0 && firstTE&recordHasChunked != 0 {
 		return scalarProof{ClassHTTPSmuggling, "stacked_transfer_encoding"}

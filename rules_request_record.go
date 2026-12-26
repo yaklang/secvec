@@ -18,15 +18,21 @@ type recordMatch struct {
 	decoded    bool
 }
 
-func requestRecordProof(raw []byte) (out recordMatch) {
-	mode, method, active := requestRecordMode(raw)
-	if !active {
-		return requestRecordFallback(raw, nil)
-	}
-	return inspectRequestRecord(raw, mode, method)
+func requestRecordProof(raw []byte) recordMatch {
+	var deferred scalarProof
+	return requestRecordDecision(raw, &deferred)
 }
 
-func inspectRequestRecord(raw []byte, mode ragel.RequestRecordMode, method uint16) (out recordMatch) {
+func requestRecordDecision(raw []byte, deferred *scalarProof) (out recordMatch) {
+	*deferred = scalarProof{}
+	mode, method, active := requestRecordMode(raw)
+	if !active {
+		return requestRecordFallback(raw, nil, deferred)
+	}
+	return inspectRequestRecord(raw, mode, method, deferred)
+}
+
+func inspectRequestRecord(raw []byte, mode ragel.RequestRecordMode, method uint16, deferred *scalarProof) (out recordMatch) {
 	f := requestRecordFrame{mode: mode}
 	if r, ok := f.read(raw); ok {
 		if int(method) > lastStandardRequestMethod && (r.depthInfinity || r.targetEtc) {
@@ -107,11 +113,11 @@ func inspectRequestRecord(raw []byte, mode ragel.RequestRecordMode, method uint1
 			}
 		}
 	}
-	return requestRecordFallback(raw, &f)
+	return requestRecordFallback(raw, &f, deferred)
 }
 
-func requestRecordFallback(raw []byte, f *requestRecordFrame) (out recordMatch) {
-	if p := requestRecordProtocolProof(raw, f); p.family != "" {
+func requestRecordFallback(raw []byte, f *requestRecordFrame, deferred *scalarProof) (out recordMatch) {
+	if p := requestRecordProtocolProof(raw, f, deferred); p.family != "" {
 		return recordMatch{p, 0, len(raw), false}
 	}
 	if p := bodyExcerptJSONProof(raw, f); p.family != "" {
@@ -177,9 +183,15 @@ func recordPredicate(b []byte, changed bool) (scalarProof, bool) {
 	return scalarProof{}, false
 }
 
-func requestRecordProtocolProof(raw []byte, f *requestRecordFrame) scalarProof {
-	if p := embeddedHTTPProtocolOrHeaderProof(raw); p.family != "" {
-		return p
+func requestRecordProtocolProof(raw []byte, f *requestRecordFrame, deferred *scalarProof) scalarProof {
+	var protocol scalarProof
+	if f == nil {
+		protocol = readEmbeddedHTTPProtocol(raw, deferred)
+	} else {
+		protocol = embeddedHTTPProtocolFromCapture(raw, raw[:f.capture.End], &f.capture, f.fields[:], f.members[:], deferred)
+	}
+	if protocol.family != "" {
+		return protocol
 	}
 	if p := requestRecordSOAPProof(raw); p.family != "" {
 		return p
@@ -198,50 +210,53 @@ func requestRecordProtocolProof(raw []byte, f *requestRecordFrame) scalarProof {
 	if v.Inline && (sliceHasSuffixASCII(raw, "\r\n\r\n") || sliceHasSuffixASCII(raw, "\n\n")) && len(trimScalar(rest)) == 0 {
 		return scalarProof{ClassJSONParser, "inline_request_line_header"}
 	}
-	var prev foldHeader
+	// Exact fields already admitted by the request projection cannot
+	// be continuations. Resume at the first undecided field and carry
+	// only its immediate predecessor across the boundary.
 	headers := f.headers()
-	for i := range headers[:min(len(headers), 32)] {
+	end := min(len(headers), 32)
+	if f.foldStart >= end {
+		return scalarProof{}
+	}
+	var prev ragel.HeaderIdentity
+	if f.foldStart > 0 {
+		prev = headers[f.foldStart-1].HeaderIdentity
+	}
+	for i := f.foldStart; i < end; i++ {
 		h := &headers[i]
 		if h.Empty() {
 			break
 		}
 		if h.Continuation {
-			if prev.critical(h) {
+			if criticalRequestFold(prev, h) {
 				return scalarProof{ClassJSONParser, "critical_obs_fold"}
 			}
 			continue
 		}
-		prev = foldHeader{h.Class, h.ID, h.ExtraID}
+		prev = h.HeaderIdentity
 	}
 	return scalarProof{}
 }
 
-type foldHeader struct {
-	class ragel.Class
-	id    uint16
-	extra uint16
-}
-
-func (prev foldHeader) critical(h *ragel.RecordHTTPLine) bool {
+func criticalRequestFold(prev ragel.HeaderIdentity, h *ragel.RecordHTTPLine) bool {
 	if !h.FoldContent {
 		return false
 	}
 	if n := h.NameEnd - h.NameStart; h.CompactName && n >= 2 && n <= 32 && h.ValueStart < h.ValueEnd {
 		return true
 	}
-	if prev.class&(recordCriticalFold|recordAuthFold) != 0 {
+	if prev.Class&(recordCriticalFold|recordAuthFold) != 0 {
 		return true
 	}
-	return (recordHeaders.Name(prev.id) == "x-forwarded-for" || requestExtraHeaders.Name(prev.extra) == "via") && (h.FoldFirst == ',' || h.FoldHit)
+	return (captureHeaders.Name(prev.ID) == "x-forwarded-for" || prev.Role == requestVia) && (h.FoldFirst == ',' || h.FoldHit)
 }
 
 // The message reader also calls this adapter with an already isolated
 // folded line. The excerpt path uses the existing table entry directly.
 func criticalObsFoldLine(prevHdr, foldedLine []byte) bool {
-	main, extra := requestExcerptPlan.Names(prevHdr)
-	prev := foldHeader{main.Class, main.ID, extra.ID}
+	prev := captureHeaders.Identify(prevHdr)
 	h := requestExcerptPlan.Field(foldedLine)
-	return prev.critical(&h)
+	return criticalRequestFold(prev, &h)
 }
 
 func bodyExcerptJSONProof(raw []byte, f *requestRecordFrame) scalarProof {

@@ -73,7 +73,7 @@ func TestRequestExcerptLimits(t *testing.T) {
 		if !active || ok != tc.valid {
 			t.Fatalf("size=%d got %v want %v", len(raw), ok, tc.valid)
 		}
-		if len(raw) < maxProofBytes && requestRecordProtocolProof(raw, &f).family != "" {
+		if len(raw) < maxProofBytes && requestRecordProtocolProof(raw, &f, &scalarProof{}).family != "" {
 			t.Fatal("ordinary header")
 		}
 	}

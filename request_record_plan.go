@@ -2,50 +2,8 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-const (
-	requestPathParent = iota
-	requestPathParentEnd
-	requestPathLeaf
-)
-
-const (
-	requestDepth ragel.Role = iota + 1
-	requestDestination
-	requestVia
-)
-
-var requestExtraHeaders = func() *ragel.HeaderPlan {
-	var s headerSchema
-	s.add(requestDepth, 0, "depth")
-	s.add(requestDestination, 0, "destination", "x-target")
-	s.add(requestVia, 0, "via")
-	return s.compile("")
-}()
-
-const requestMultipartBit = 0
-
 var requestExcerptPlan = func() *ragel.RequestRecordPlan {
-	media, err := ragel.CompileMediaPlan(ragel.MediaSpec{Terms: []ragel.MediaTerm{
-		{ID: 1, Scope: ragel.MediaEssence, Match: ragel.WordExact, Text: "application/x-www-form-urlencoded", Class: recordForm},
-		{ID: 2, Scope: ragel.MediaEssence, Match: ragel.WordExact, Text: "application/json", Class: recordJSON},
-		{ID: 3, Scope: ragel.MediaEssence, Match: ragel.WordExact, Text: "application/json-patch+json", Class: recordJSON},
-		{ID: 4, Scope: ragel.MediaEssence, Match: ragel.WordExact, Text: "multipart/form-data", Class: recordFormData},
-	}})
-	if err != nil {
-		panic(err)
-	}
-	head, err := ragel.CompileLiteralMask([]ragel.LiteralBit{{Bit: requestMultipartBit, Text: "multipart/form-data"}})
-	if err != nil {
-		panic(err)
-	}
-	mask, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: requestPathParent, Text: "/../"}, {Bit: requestPathParent, Text: "..%2f"}, {Bit: requestPathParent, Text: "%2e%2e"},
-		{Bit: requestPathParentEnd, Text: "/.."}, {Bit: requestPathLeaf, Text: "/actuator/env"}, {Bit: requestPathLeaf, Text: "/actuator/heapdump"},
-	})
-	if err != nil {
-		panic(err)
-	}
-	path, err := ragel.CompilePathSchema(ragel.PathSchema{Whole: mask})
+	path, err := ragel.CompilePathSchema(ragel.PathSchema{Whole: recordTargetMask})
 	if err != nil {
 		panic(err)
 	}
@@ -56,11 +14,7 @@ var requestExcerptPlan = func() *ragel.RequestRecordPlan {
 		panic(err)
 	}
 	p, err := ragel.CompileRequestRecordPlan(ragel.RequestRecordSpec{
-		Records: capturedRecordPlan, Extra: requestExtraHeaders, Path: path, Head: head,
-		Fields: []ragel.RecordHTTPField{
-			{Role: recordTE, Media: recordTransfer},
-			{Role: recordCT, Media: media, Parameter: recordBoundary},
-		},
+		Records: capturedRecordPlan, Path: path,
 		Inline: inline.compile(""), Markers: []string{" http/1.1 ", " http/1.0 "}, MarkerOffset: 4, Continuation: fold,
 	})
 	if err != nil {
@@ -91,13 +45,21 @@ func requestMethodID(raw []byte) uint16 {
 }
 func recordMethod(raw []byte) bool { return requestMethodID(raw) != 0 }
 
+const (
+	recordHeaderLimit = 40
+	recordMemberLimit = 12
+)
+
 // Shared by the argument and protocol consumers. A missing or rejected
 // request does not discard previously committed physical fields.
 type requestRecordFrame struct {
-	facts  ragel.RequestRecordFacts
-	fields [32]ragel.RecordHTTPLine
-	mode   ragel.RequestRecordMode
-	kind   ragel.Class
+	facts     ragel.RequestRecordFacts
+	capture   ragel.RecordHTTPCapture
+	fields    [recordHeaderLimit]ragel.RecordHTTPLine
+	members   [recordMemberLimit]ragel.RecordHTTPMember
+	mode      ragel.RequestRecordMode
+	kind      ragel.Class
+	foldStart int // admitted non-continuation prefix of raw HTTP/1 fields
 }
 
 func (f *requestRecordFrame) headers() []ragel.RecordHTTPLine {
@@ -105,8 +67,10 @@ func (f *requestRecordFrame) headers() []ragel.RecordHTTPLine {
 }
 
 func (f *requestRecordFrame) read(raw []byte) (r requestRecord, ok bool) {
-	f.kind = 0
-	f.facts = requestExcerptPlan.Read(raw, f.mode, f.fields[:], nil)
+	f.kind, f.foldStart = 0, 0
+	// Only admitted unindented starts enter this path. The capture
+	// view therefore needs right trimming only.
+	f.facts, f.capture = requestExcerptPlan.ReadCapture(raw, f.mode, f.fields[:], f.members[:])
 	if f.mode == ragel.RequestFields {
 		return
 	}
@@ -165,8 +129,11 @@ func (f *requestRecordFrame) read(raw []byte) (r requestRecord, ok bool) {
 			return
 		}
 		exact := h.NameStart == h.Start && h.NameEnd == h.Delimiter
-		if !h2 && (!h.SimpleName || !exact) {
-			return
+		if !h2 {
+			if !h.SimpleName || !exact {
+				return
+			}
+			f.foldStart = i + 1
 		}
 		if !exact {
 			continue
@@ -185,15 +152,24 @@ func (f *requestRecordFrame) read(raw []byte) (r requestRecord, ok bool) {
 				return
 			}
 			r.media = raw[h.ValueStart:h.EssenceEnd]
-			f.kind = h.ValueClass
+			switch h.ValueClass & (recordJSONEssence | recordFormEssence | recordMultipartEssence) {
+			case recordJSONEssence:
+				f.kind = recordJSON
+			case recordFormEssence:
+				f.kind = recordForm
+			case recordMultipartEssence:
+				f.kind = recordFormData
+			default:
+				f.kind = 0
+			}
 		case recordTE:
 			r.chunked = r.chunked || h.ValueClass&recordHasChunked != 0
-		}
-		if !h2 && h.ExtraID != 0 {
-			switch requestExtraHeaders.Name(h.ExtraID) {
-			case "depth":
+		case requestDepth:
+			if !h2 {
 				r.depthInfinity = r.depthInfinity || eqFoldASCII(val, "infinity")
-			case "x-target", "destination":
+			}
+		case requestDestination:
+			if !h2 {
 				r.targetEtc = r.targetEtc || sliceHasPrefixASCII(val, "/etc/") || sliceHasPrefixASCII(val, "/proc/") || sliceHasPrefixASCII(val, "/var/run/")
 			}
 		}
