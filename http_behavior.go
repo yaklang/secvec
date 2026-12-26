@@ -218,7 +218,7 @@ func mayCaptureDestination(f httpParamRef, m *httpFieldMeta, raw []byte, st *rag
 	return true
 }
 
-func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch, v *PVec2x, labels bool) {
+func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch, v *PVec2x, labels bool, exec behaviorExec) {
 	st := &sc.Stats
 	f := w.frame.batch.slots[index]
 	meta := &w.views.fields[index]
@@ -255,7 +255,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		// Attribute boundaries have independent registers. Argument, key,
 		// filename and directive checks still run for the individual field.
 		if ((cache.ready && cache.morphologyOnly) ||
-			(sc.ZeroDecisionEffects() && !(f.loc == LocPath && f.name == "_uri_path" && mask[0]&(1<<'*') != 0))) &&
+			(exec&execZeroEffects != 0 && !(f.loc == LocPath && f.name == "_uri_path" && mask[0]&(1<<'*') != 0))) &&
 			sc.TrackReg(tr, w.engine.regs.attributeEnd) == 0 {
 			continue
 		}
@@ -452,34 +452,14 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			verifiedClean := !threat && !unrecordedScript && !hasPendingGhost
 			if verifiedClean {
 				hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
-				noExec := sc.ZeroDecisionEffects() || (!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.httpExecutable) &&
-					(!hasNorm || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.httpExecutable)) &&
-					!sc.HasFlag(w.engine.flags.headerTransition) &&
-					!sc.HasFlag(w.engine.flags.templateRuntime) &&
-					!sc.HasFlag(w.engine.flags.sliceProgram) &&
-					!sc.HasFlag(w.engine.flags.nativeWord) &&
-					!sc.HasFlag(w.engine.flags.nativeBinding) &&
-					sc.TrackReg(ragel.TrackRaw, w.engine.regs.scalarLaunch) == 0 &&
-					(!hasNorm || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.scalarLaunch) == 0) &&
-					!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.interruptedClause) &&
-					(!hasNorm || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.interruptedClause)))
-				if noExec {
-					var normView []byte
-					if hasNorm {
-						if f.loc == LocCookie && st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
-							st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 &&
-							st.NormLen == len(rawSlice) && !(maskHas(&st.RawByteMask, '+') && operandStarts(rawSlice, "+A")) {
-							hasNorm = false
-						} else {
-							normView = sc.NormBytes()
-						}
-					}
-					if w.cachedCanSkipPostC99Obfuscation(index, sc, rawSlice, normView, hasNorm, f, meta, st) {
-						return
-					}
+				if exec == 0 {
+					exec = w.readBehaviorExec(index, sc, verifiedClean)
+				}
+				if exec.quiet(hasNorm) && w.skipBehaviorObfuscation(index, sc, rawSlice, f, meta, hasNorm) {
+					return
 				}
 			}
-			w.captureObfuscation(index, sc, v, verifiedClean)
+			w.captureObfuscation(index, sc, v, verifiedClean, exec)
 		}
 	}
 }
@@ -575,7 +555,7 @@ func scalarStructureCandidate(sc *ragel.Scratch, raw, view []byte, hasNorm bool,
 		hasNorm && len(view) > 0 && trackLiterals(sc, ragel.TrackDecoded, len(view)).canObjectTemplatePreMask(view, vm)
 }
 
-func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v *PVec2x, verifiedClean bool) {
+func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v *PVec2x, verifiedClean bool, exec behaviorExec) {
 	if w.context.evidenceTier >= 3 {
 		return
 	}
@@ -595,10 +575,14 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	if hasNorm {
 		tr = ragel.TrackDecoded
 	}
+	if exec == 0 {
+		exec = w.readBehaviorExec(index, sc, verifiedClean)
+	}
+	active := exec.selected(hasNorm)
 	if (f.loc == LocHeader || f.loc == LocCookie) && verifiedClean &&
 		st.BytesTotal == len(rawSlice) && st.NullBytes == 0 && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 		!meta.filename && !meta.truncated && !meta.broken && !meta.conflict &&
-		!sc.TrackHasFlag(tr, w.engine.flags.httpExecutable) && !sc.HasFlag(w.engine.flags.headerTransition) {
+		active&(execHTTP|execHeader) == 0 {
 		if f.loc == LocHeader {
 			if !hasNorm {
 				if f.name == "user-agent" && meta.userAgent(rawSlice) {
@@ -650,9 +634,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					!maskHas(rawMask, '\\') && meta.recordForm(rawSlice, false, true, recordObject) {
 					return
 				}
-			} else if st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
-				st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 &&
-				st.NormLen == len(rawSlice) && !(maskHas(rawMask, '+') && operandStarts(rawSlice, "+A")) {
+			} else if cookiePlusOnly(st, rawSlice) {
 				if meta.cookieToken(rawSlice, rawMask, false, true) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
 						if p := w.fieldViews(meta).encodedMasked(rawSlice, rawMask); p.family != "" {
@@ -684,7 +666,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// NUL elision, computed receivers and backticks do not depend on a
 		// fixed literal. A partial scan cannot certify the absence of a cue.
 		immediate := st.BytesTotal != len(rawSlice) || maskHas(viewMask, 0) || maskHas(viewMask, '`') ||
-			maskHas(viewMask, '[') && maskHas(viewMask, '(') || sc.TrackHasFlag(tr, w.engine.flags.httpExecutable)
+			maskHas(viewMask, '[') && maskHas(viewMask, '(') || active&execHTTP != 0
 		if mayInspectObfuscatedParam(rawSlice, rawMask, viewMask, f, meta, immediate) {
 			views := w.fieldViews(meta)
 			if f.loc != LocHeader && !meta.truncated {
@@ -699,17 +681,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			scalarStructureCandidate(sc, rawSlice, normSlice, hasNorm, rawMask, viewMask) {
 			verifiedClean = false
 		}
-		noExecAndLaunch := verifiedClean &&
-			!sc.TrackHasFlag(tr, w.engine.flags.httpExecutable) &&
-			!sc.HasFlag(w.engine.flags.headerTransition) &&
-			!sc.HasFlag(w.engine.flags.templateRuntime) &&
-			!sc.HasFlag(w.engine.flags.sliceProgram) &&
-			!sc.HasFlag(w.engine.flags.nativeWord) &&
-			!sc.HasFlag(w.engine.flags.nativeBinding) &&
-			sc.TrackReg(ragel.TrackRaw, w.engine.regs.scalarLaunch) == 0 &&
-			(!hasNorm || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.scalarLaunch) == 0) &&
-			!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.interruptedClause) &&
-			(!hasNorm || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.interruptedClause))
+		noExecAndLaunch := verifiedClean && active&execBoth == 0
 		if noExecAndLaunch && w.cachedCanSkipPostC99Obfuscation(index, sc, rawSlice, normSlice, hasNorm, *f, meta, st) {
 			return
 		}
@@ -815,8 +787,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// tag, a call or an assignment. JSON escapes can introduce any
 		// of these on the private field view.
 		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'>' | 1<<'(' | 1<<'=' | 1<<':' | 1<<'+' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*' | 1<<'%' | 1<<'$'
-		if !sc.HasFlag(w.engine.flags.headerTransition) && !sc.HasFlag(w.engine.flags.templateRuntime) &&
-			!sc.HasFlag(w.engine.flags.sliceProgram) && !sc.HasFlag(w.engine.flags.nativeWord) && !sc.HasFlag(w.engine.flags.nativeBinding) &&
+		if active&execGlobal == 0 &&
 			(rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)|1<<('{'&63)|1<<('['&63)|1<<('@'&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (rawMask[0]|viewMask[0])&(1<<8|1<<'\f'|1<<'\v') == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
@@ -877,8 +848,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			(rawMask[0]&^(uint64(1)<<' ')) == 0 && (rawMask[1]&^0x07fffffe07fffffe) == 0 &&
 			(rawSlice[0]|32) != 'e' &&
 			!(len(rawSlice) >= 6 && rawSlice[2] == ' ' && (sliceHasPrefixASCII(rawSlice, "mv ") || sliceHasPrefixASCII(rawSlice, "cp ") || sliceHasPrefixASCII(rawSlice, "dd "))) &&
-			!sc.TrackHasFlag(tr, w.engine.flags.httpExecutable) && !sc.HasFlag(w.engine.flags.headerTransition) &&
-			!sc.HasFlag(w.engine.flags.nativeWord) && !sc.HasFlag(w.engine.flags.nativeBinding) {
+			active&(execHTTP|execHeader|execNative) == 0 {
 			return
 		} else if verifiedClean && (f.loc == LocQuery || f.loc == LocBody) &&
 			meta.component == httpValueOnly && !meta.filename && !meta.truncated && !meta.broken && !meta.conflict &&
@@ -890,9 +860,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			!maskHas(viewMask, ' ') &&
 			(viewMask[0]&nonCleanCookiePipeMask0) == 0 && (viewMask[1]&(nonCleanCookiePipeMask1|(1<<('|'-64))|(1<<('~'-64)))) == 0 &&
 			(viewMask[2]|viewMask[3]) == 0 &&
-			!sc.TrackHasFlag(tr, w.engine.flags.httpExecutable) && !sc.HasFlag(w.engine.flags.headerTransition) &&
-			!sc.HasFlag(w.engine.flags.templateRuntime) && !sc.HasFlag(w.engine.flags.sliceProgram) &&
-			!sc.HasFlag(w.engine.flags.nativeWord) && !sc.HasFlag(w.engine.flags.nativeBinding) {
+			active&(execHTTP|execGlobal) == 0 {
 			av := rawSlice
 			if hasNorm {
 				av = normSlice
@@ -943,7 +911,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				w.fieldViews(meta).cleanColonSlash(rawSlice, av, hasNorm, f.name, rawMask, viewMask) {
 				return
 			} else {
-				beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
+				beh, tr = w.completeArgument(index, *f, meta, sc, rawSlice, hasNorm)
 			}
 		} else {
 			if noExecAndLaunch && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
@@ -966,7 +934,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					w.fieldViews(meta).reference(false).fieldResourcePath(rawSlice, f.name, rawMask).family == "" {
 					return
 				}
-				if hasNorm && (st.SingleLayerURL || (sc.ZeroDecisionEffects() && st.NestedLayers <= 2 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0)) &&
+				if hasNorm && (st.SingleLayerURL || (exec&execZeroEffects != 0 && st.NestedLayers <= 2 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0)) &&
 					st.Backslashes == 0 && (normSlice[0]|32) == 'h' &&
 					!maskHas(&st.NormByteMask, '%') &&
 					rawMask[0]&(1<<'\n'|1<<'\r'|1<<0|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<'$') == 0 &&
@@ -981,7 +949,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				}
 			}
 			if (meta.container != httpJSON || !maskHas(rawMask, '\\')) && maskHas(rawMask, '/') &&
-				!sc.HasFlag(w.engine.flags.headerTransition) && scalarGenericProduct(rawSlice) {
+				active&execHeader == 0 && scalarGenericProduct(rawSlice) {
 				if !hasNorm {
 					if (rawSlice[0]|32) == 'h' && w.fieldViews(meta).reference(false).publicHTTP(rawSlice, rawMask, urlLiteral) {
 						return
@@ -1012,7 +980,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					return
 				}
 			}
-			beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
+			beh, tr = w.completeArgument(index, *f, meta, sc, rawSlice, hasNorm)
 		}
 	}
 	if beh == 0 || beh == HTTPBehaviorSQL && w.isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
@@ -1143,7 +1111,7 @@ func (p scalarProof) behavior() HTTPBehavior {
 	return 0
 }
 
-func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, raw []byte, hasNorm bool) (HTTPBehavior, ragel.TrackKind) {
+func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, raw []byte, hasNorm bool) (HTTPBehavior, ragel.TrackKind) {
 	st := &sc.Stats
 	if m.component == httpPair {
 		// Only a self-identifying fragment may own the pair separator.
@@ -1277,7 +1245,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		(!hasNorm || sc.TrackActiveChainMask(ragel.TrackDecoded) == 0) &&
 		!sc.TrackHasAnyFlag(ragel.TrackRaw, &w.engine.primitiveFlags) &&
 		(!hasNorm || !sc.TrackHasAnyFlag(ragel.TrackDecoded, &w.engine.primitiveFlags)) {
-		isZeroOrMorphClean := sc.ZeroDecisionEffects() || w.isPostC99MorphCleanNoExecBool(sc)
+		isZeroOrMorphClean := sc.ZeroDecisionEffects() || w.cachedPostC99MorphCleanNoExecBool(index, sc)
 		isCookie := f.loc == LocCookie
 		if !hasNorm && st.URLEncBytes == 0 && !maskHas(&st.RawByteMask, '%') {
 			if isZeroOrMorphClean && (len(raw) < 256 || !interruptedFieldMask(&st.RawByteMask)) &&

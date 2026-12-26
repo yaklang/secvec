@@ -146,8 +146,7 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.
 			return false
 		}
 		if (vm[0]|rm[0])&(1<<'.'|1<<':'|1<<'/'|1<<';') != 0 {
-			if hasNorm || st.URLEncBytes != 0 || len(raw) <= 4 || (rm[0]&(1<<':'|1<<';')) != 0 ||
-				mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) {
+			if hasNorm || st.URLEncBytes != 0 || len(raw) <= 4 || (rm[0]&(1<<':'|1<<';')) != 0 {
 				return false
 			}
 			if uploadFilenameMasked(raw, false, rm).family != "" {
@@ -273,6 +272,108 @@ func canSkipZeroSignalIsland(w *HTTPRegionWorkspace, index int, raw []byte, f ht
 	return true
 }
 
+// The low bits select consumers. The high half carries only read-only
+// machine facts for this visit, never the result of checking a spelling.
+// In particular a Cookie '+' override applies only to the skip proof.
+const behaviorExecShift = 16
+
+type behaviorExec uint16
+
+// Compile the overlapping rejection predicates into masks. The global
+// groups are nested: a header transition also vetoes the native-only
+// shortcut, and either vetoes the full program shortcut. HasFlag includes
+// Base64, even when neither scalar consumer can use a decoded view.
+const (
+	execZeroEffects behaviorExec = 1 << iota
+	execChecked
+	execHeader
+	execNative
+	execProgram
+	execRawHTTP
+	execDecodedHTTP
+	execRawOperation
+	execDecodedOperation
+
+	execGlobal = execHeader | execNative | execProgram
+	execHTTP   = execRawHTTP | execDecodedHTTP
+	execRaw    = execGlobal | execRawHTTP | execRawOperation
+	execBoth   = execRaw | execDecodedHTTP | execDecodedOperation
+)
+
+// Read each signal at most once. An operation on the raw track vetoes
+// both launch checks; only the selected track supplies HTTP execution
+// in captureObfuscation. A zero value means demand was deferred.
+func (w *HTTPRegionWorkspace) readBehaviorExec(index int, sc *ragel.Scratch, needOperations bool) behaviorExec {
+	x := execChecked
+	e := w.engine
+	f := &e.flags
+	decoded := sc.Stats.HasDecoded
+	// Only isPostC99MorphCleanCore(false) certifies the five global flags,
+	// both launch registers and HTTP on the active track. A morphology
+	// witness alone does not. The cache is reset on every field visit.
+	proven := w.postCache.index == index && w.postCache.morphChecked && w.postCache.morphOK && sc == w.embed.sc
+	if (decoded || !proven) && sc.TrackHasFlag(ragel.TrackRaw, f.httpExecutable) {
+		x |= execRawHTTP
+	}
+	if !proven {
+		if decoded && sc.TrackHasFlag(ragel.TrackDecoded, f.httpExecutable) {
+			x |= execDecodedHTTP
+		}
+		if sc.HasFlag(f.headerTransition) {
+			return x | execHeader
+		}
+		if sc.HasFlag(f.nativeWord) || sc.HasFlag(f.nativeBinding) {
+			return x | execNative
+		}
+		if sc.HasFlag(f.templateRuntime) || sc.HasFlag(f.sliceProgram) {
+			return x | execProgram
+		}
+	}
+	if !needOperations || (x&execRawHTTP != 0 && (!decoded || x&execDecodedHTTP != 0)) {
+		return x
+	}
+	if (!proven && sc.TrackReg(ragel.TrackRaw, e.regs.scalarLaunch) != 0) || sc.TrackHasFlag(ragel.TrackRaw, f.interruptedClause) {
+		return x | execRawOperation
+	}
+	if decoded && ((!proven && sc.TrackReg(ragel.TrackDecoded, e.regs.scalarLaunch) != 0) || sc.TrackHasFlag(ragel.TrackDecoded, f.interruptedClause)) {
+		x |= execDecodedOperation
+	}
+	return x
+}
+
+func (x behaviorExec) quiet(hasNorm bool) bool {
+	if hasNorm {
+		return x != 0 && x&execBoth == 0
+	}
+	return x != 0 && x&execRaw == 0
+}
+
+func (x behaviorExec) selected(hasNorm bool) behaviorExec {
+	if hasNorm {
+		return x &^ execRawHTTP
+	}
+	return x &^ (execDecodedHTTP | execDecodedOperation)
+}
+
+func cookiePlusOnly(st *ragel.StreamStats, raw []byte) bool {
+	return st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
+		st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 &&
+		st.NormLen == len(raw) && !(maskHas(&st.RawByteMask, '+') && operandStarts(raw, "+A"))
+}
+
+func (w *HTTPRegionWorkspace) skipBehaviorObfuscation(index int, sc *ragel.Scratch, raw []byte, f httpParamRef, meta *httpFieldMeta, hasNorm bool) bool {
+	st := &sc.Stats
+	var norm []byte
+	if hasNorm {
+		if f.loc == LocCookie && cookiePlusOnly(st, raw) {
+			hasNorm = false
+		} else {
+			norm = sc.NormBytes()
+		}
+	}
+	return w.cachedCanSkipPostC99Obfuscation(index, sc, raw, norm, hasNorm, f, meta, st)
+}
+
 func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 	index int,
 	f httpParamRef,
@@ -285,18 +386,6 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 	sc := w.embed.sc
 	raw := w.frame.batch.rawSlices[index]
 	var mask uint32
-
-	noExecFlags := zeroEff || (!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.httpExecutable) &&
-		(!st.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.httpExecutable)) &&
-		!sc.HasFlag(w.engine.flags.headerTransition) &&
-		!sc.HasFlag(w.engine.flags.templateRuntime) &&
-		!sc.HasFlag(w.engine.flags.sliceProgram) &&
-		!sc.HasFlag(w.engine.flags.nativeWord) &&
-		!sc.HasFlag(w.engine.flags.nativeBinding) &&
-		sc.TrackReg(ragel.TrackRaw, w.engine.regs.scalarLaunch) == 0 &&
-		(!st.HasDecoded || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.scalarLaunch) == 0) &&
-		!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.interruptedClause) &&
-		(!st.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.interruptedClause)))
 
 	screenOnly := w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active
 	if screenOnly {
@@ -341,25 +430,30 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 				((f.name == "content" || f.name == "text") && meta.inputRole == userInput && w.context.jsonBody && !w.budget.ambiguousPrompt)) {
 			mask |= candDirective
 		}
-		if screenOnly && !st.HasFences {
-			hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
-			if f.loc == LocCookie && st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
-				st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 &&
-				st.NormLen == len(raw) && !(maskHas(&st.RawByteMask, '+') && operandStarts(raw, "+A")) {
-				hasNorm = false
-			}
-			var norm []byte
-			if hasNorm && sc != nil {
-				norm = sc.NormBytes()
-			}
-			if !(noExecFlags && w.cachedCanSkipPostC99Obfuscation(index, sc, raw, norm, hasNorm, f, meta, st)) {
-				mask |= candObfuscation
-			}
-		}
 	}
 
-	if (f.loc == LocQuery || f.loc == LocBody) && !w.cachedCanSkipZeroSignalIsland(index, raw, f, meta, st, noExecFlags, morphClean) {
+	// Island exclusion cannot depend on execution flags when morphology
+	// already requires inspection. Defer the full-inspection demand until
+	// the earlier evidence, argument and serialization checks have run.
+	obfuscation := !fullInspect && screenOnly && !st.HasFences
+	island := f.loc == LocQuery || f.loc == LocBody
+	var exec behaviorExec
+	if zeroEff {
+		exec = execZeroEffects
+	} else if obfuscation || island && morphClean {
+		exec = w.readBehaviorExec(index, sc, true)
+	}
+	// Admission considers every decoded track, even an empty or capped
+	// one. Only the spelling proof below needs a complete nonempty view.
+	noExecFlags := exec.quiet(st.HasDecoded)
+	if obfuscation && (!noExecFlags || !w.skipBehaviorObfuscation(index, sc, raw, f, meta, st.HasDecoded && st.NormLen > 0 && !meta.truncated)) {
+		mask |= candObfuscation
+	}
+	if island && !w.cachedCanSkipZeroSignalIsland(index, raw, f, meta, st, noExecFlags, morphClean) {
 		mask |= candIsland
+	}
+	if mask&(candFullInspect|candObfuscation) != 0 {
+		mask |= uint32(exec) << behaviorExecShift
 	}
 	return mask
 }
@@ -398,13 +492,13 @@ func (w *HTTPRegionWorkspace) captureBehaviorMasked(index int, sc *ragel.Scratch
 		return
 	}
 	if (candMask & candFullInspect) != 0 {
-		w.inspectFieldBehavior(index, sc, v, labels)
+		w.inspectFieldBehavior(index, sc, v, labels, behaviorExec(candMask>>behaviorExecShift))
 		return
 	}
 	if (candMask & candDirective) != 0 {
 		w.captureDirective(index, w.frame.batch.slots[index], &w.views.fields[index], sc)
 	}
 	if (candMask & candObfuscation) != 0 {
-		w.captureObfuscation(index, sc, v, true)
+		w.captureObfuscation(index, sc, v, true, behaviorExec(candMask>>behaviorExecShift))
 	}
 }

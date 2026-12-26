@@ -1555,11 +1555,6 @@ func sparseTextRejectFlags(e *payloadRulesEngine) [ragel.FlagWords]uint64 {
 	return m
 }
 
-func (w *HTTPRegionWorkspace) isPostC99MorphCleanNoExecBool(sc *ragel.Scratch) bool {
-	_, _, ok := w.isPostC99MorphCleanNoExec(sc)
-	return ok
-}
-
 // isPostC99MorphCleanNoExec certifies in O(1) that the single-pass C99 scan fired zero
 // attack chains, zero primitive/textReject flags, zero threat slots, zero URL authority registers,
 // zero Base64 chains/serialization magic, and zero executable/template/header-transition flags.
