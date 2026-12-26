@@ -1,0 +1,181 @@
+package secvec
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/morpheme"
+)
+
+// The same compiled name grammar is used for URL query and form fields.
+// Membership of a name or a shape never certifies its value.
+var (
+	commonNameWords  = []string{"..", "union", "select"}
+	commonReserved   = []string{"__proto__", "__type", "constructor", "prototype", "@type"}
+	formNames        = compileFieldNames(commonNameWords, " \t/%=<>'\"\x60\x24{}();|\\")
+	jsonNames        = compileFieldNames(nil, "<>'\"\x60\x24{}();|\\")
+	metadataNames    = compileFieldNames(commonNameWords, "")
+	formFields       = compileFormFields(false)
+	screenFormFields = compileFormFields(true)
+)
+
+func compileFieldNames(words []string, special string) *ragel.NamePlan {
+	p, err := ragel.CompileNamePlan(ragel.NameSpec{Contains: words, Exact: commonReserved, Special: special})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+func compileFormFields(screen bool) *ragel.FormPlan {
+	spec := ragel.FormSpec{Names: formNames, Root: '/'}
+	for c, f := range segmentByte {
+		spec.ValueFlags[c] = uint16(f)
+	}
+	if screen {
+		spec.Objects = objectAssignments
+		spec.MaxDepth = morpheme.MaxExprStackDepth
+		spec.MaxPartBytes = morpheme.MaxVerifySpanBytes
+	}
+	p, err := ragel.CompileFormPlan(spec)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+const columnProjectionWord = 2 // select
+
+// Each collection owns one cursor and one ordering ledger. Projected
+// values never borrow quotes, separators or state from a neighbour.
+
+func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int, textQuery bool) int {
+	if loc == LocCookie {
+		cnt, _ := extractCookiePairs(raw, reqBase, reqStr, pb, limit)
+		return cnt
+	}
+	var indexes indexedParams
+	track := pb.regions != nil && pb.regions.screen && pb.regions.indexReplacement == 0
+	plan := formFields
+	if pb.regions != nil && pb.regions.screen {
+		plan = screenFormFields
+	}
+	cur := plan.Read(raw)
+	var field ragel.FormPair
+	var keyIndex ragel.FormIndex
+	var path *ragel.FormIndex
+	if track {
+		path = &keyIndex
+	}
+	count := 0
+	for cur.Next(&field, path) {
+		first := field.Start == 0
+		pair := raw[field.Start:field.End]
+		eq := field.Equal - field.Start
+		hasValue, plus := field.Equal >= 0, field.Plus
+		rooted := field.Rooted
+		var observed segmentFlags
+		if field.Observed {
+			observed = segmentInspected | segmentFlags(field.ValueFlags)
+		}
+		bindingFlags := observed
+		if rooted {
+			observed |= segmentByte['/']
+		}
+		if !hasValue || plus || field.End+1 == len(raw) {
+			track = false
+			path = nil
+		}
+		if len(pair) == 0 {
+			continue
+		}
+		count++
+		var k []byte
+		var projection bool
+		value, embed := pair, pair
+		if hasValue {
+			k, value = pair[:eq], pair[eq+1:]
+			if eq >= 22 && len(pair)%4 == 0 &&
+				(len(value) == 0 || (len(value) == 1 && value[0] == '=')) && field.RawBase64Alphabet {
+				hasValue, k, value, embed = false, nil, pair, pair
+				// The whole spelling is the operand, not just the suffix
+				// after '='. A value-only proof cannot cover this view.
+				observed = 0
+				track = false
+				path = nil
+			} else {
+				// An exact projection keyword is a name in APIs that accept
+				// column lists. Keep both regions and do not mix the name into
+				// the value. Compound or escaped keys retain the joint view.
+				projection = field.Name.Contains && len(value) > 0 && pb.regions != nil && pb.regions.screen &&
+					eq == 6 && formNames.First(field.Name, columnProjectionWord)
+				if projection || !field.Name.Contains && !field.Name.Exact {
+					embed = value
+				}
+			}
+		}
+		over := count > limit
+		if pb.regions != nil {
+			// Don't allocate a normalized copy of a rejected form value.
+			if plus && pb.skipRegion(loc, len(embed)) {
+				continue
+			}
+			over = false
+		}
+		if over && !pb.reserveOverflow(loc, len(k)+len(value), embed) {
+			continue
+		}
+		name := "_raw"
+		if hasValue {
+			name = reqSliceString(reqBase, reqStr, k)
+		}
+		if plus {
+			dst := pb.allocScratch(len(embed))
+			if changed, ok := cur.Copy(dst, field.End-len(embed), field.End); ok {
+				pb.current.formPlus = changed
+				embed = dst
+			} else {
+				pb.stats.mark(HTTPFieldDecodeLimit)
+				observed = 0
+			}
+		}
+		v := reqSliceString(reqBase, reqStr, value)
+		if over {
+			pb.addOverflow(loc, name, v, embed)
+			pb.current.formPlus = false
+		} else {
+			if hasValue && len(embed) > len(value) {
+				pb.current.component = httpPair
+			}
+			pb.current.eventCandidate = field.AssignmentDepth == 1
+			pb.current.boundEvent = field.AssignmentDepth == 2
+			if len(embed) == len(value) {
+				pb.current.observed = observed
+			}
+			ordinal := len(pb.slots)
+			pb.addBytes(loc, name, v, embed)
+			if track {
+				binding := name
+				// Only a query in a whole declared text body owns an
+				// introducer. Preserve the framed name for all other uses.
+				if first && textQuery && len(binding) > 0 && binding[0] == '?' {
+					binding = binding[1:]
+				}
+				track = indexes.record(&keyIndex, field.Name, binding, pb, ordinal, bindingFlags, rooted)
+				if !track {
+					path = nil
+				}
+			}
+			pb.current.observed = 0
+			pb.current.eventCandidate = false
+			pb.current.boundEvent = false
+			pb.current.formPlus = false
+			pb.current.component = httpValueOnly
+			if projection || pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && httpNameShape(field.Name.Shape).identifier(len(k)) {
+				pb.addIdentifier(loc, name)
+			}
+		}
+	}
+	if track {
+		pb.regions.indexReplacement = indexes.selectedReplacement()
+	}
+	return count
+}

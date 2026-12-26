@@ -306,7 +306,7 @@ func TestPairKeyTransitions(t *testing.T) {
 	// of the encoded state or the byte class table.
 	check := func(name string) {
 		t.Helper()
-		var k httpKeyState
+
 		var shape httpNameShape
 		lower := make([]byte, 0, len(name))
 		var suspicious, selectKey bool
@@ -336,8 +336,8 @@ func TestPairKeyTransitions(t *testing.T) {
 					suspicious = selectKey || strings.HasSuffix(s, "..") || strings.HasSuffix(s, "union")
 				}
 			}
-			k.step(name[i])
-			if k.shape != shape || k.suspicious() != suspicious || (k.prefixes&keySelectEnd != 0) != selectKey {
+			k := formNames.Inspect([]byte(name[:i+1]))
+			if httpNameShape(k.FirstShape) != shape || k.Contains != suspicious || formNames.First(k, columnProjectionWord) != selectKey {
 				t.Fatalf("prefix %q, shape=%x suspicious=%v select=%v, got %+v", name[:i+1], shape, suspicious, selectKey, k)
 			}
 		}
@@ -368,6 +368,22 @@ func TestMetadataKeyTransitions(t *testing.T) {
 		c, q := isMetadataKey(tc.name, LocCookie), isMetadataKey(tc.name, LocQuery)
 		if c != tc.cookie || q != tc.query {
 			t.Errorf("key %q cookie=%t query=%t", tc.name, c, q)
+		}
+	}
+}
+
+func TestQueryProjectionFollowsExactField(t *testing.T) {
+	for _, loc := range []ParamLocation{LocQuery, LocBody} {
+		for _, tail := range []string{"", "&next=" + strings.Repeat("x", 80)} {
+			for _, form := range []string{"a=%7b%22onpanel=word", "b=%257b%2522label%253dword", strings.Repeat("Ab0x", 6) + "AZ=="} {
+				b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
+				b.init()
+				extractPairs([]byte(form+tail), nil, "", loc, b, 24, false)
+				m := b.views.fields[0]
+				if m.eventCandidate || m.boundEvent || m.observed != 0 {
+					t.Fatalf("partial evidence on %s %+v", form, m)
+				}
+			}
 		}
 	}
 }

@@ -142,19 +142,6 @@ func (b *httpParamBatch) jsonKeyExpression(k string) string {
 	return `"` + k + `":`
 }
 
-func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
-	dst := b.allocScratch(len(src))
-	for i := 0; i < len(src); i++ {
-		if src[i] == '+' {
-			b.current.formPlus = true
-			dst[i] = ' '
-		} else {
-			dst[i] = src[i]
-		}
-	}
-	return dst
-}
-
 // A contiguous body fold has a monotone source map. It is never
 // available for compressed, chunked or otherwise transformed requests.
 type httpFoldTrace struct {
@@ -1820,6 +1807,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if containsMIMEFoldASCII(vBytes, "chunked") {
 					isChunkedResp = true
 				}
+			case "set-cookie":
+				sc.batch.stats.observeSetCookie(vBytes)
 			case "www-authenticate":
 				authChal = 0.85
 			case "location":
@@ -2604,13 +2593,8 @@ func parsePositiveIntFast(s string) (int, bool) {
 }
 
 func isSuspiciousParamKeyBytes(k []byte) bool {
-	if len(k) == 0 {
-		return false
-	}
-	if reservedHTTPKey(k) {
-		return true
-	}
-	return keyDelimiters.Contains(k)
+	result := jsonNames.Inspect(k)
+	return result.Contains || result.Exact
 }
 
 func hasSuspiciousOverflowBytes(b []byte) bool {
@@ -2621,170 +2605,6 @@ func hasSuspiciousOverflowBytes(b []byte) bool {
 		}
 	}
 	return containsMIMEFoldASCII(b, "__proto__") || containsMIMEFoldASCII(b, "constructor")
-}
-
-// extractPairs walks each key while finding its boundary. Query and form
-// separators have URL semantics. Cookies use semicolons and literal pluses.
-func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int, textQuery bool) int {
-	if loc == LocCookie {
-		cnt, _ := extractCookiePairs(raw, reqBase, reqStr, pb, limit)
-		return cnt
-	}
-	var indexes indexedParams
-	track := pb.regions != nil && pb.regions.screen && pb.regions.indexReplacement == 0
-	sep := byte('&')
-	count := 0
-	for first := true; len(raw) > 0; first = false {
-		var key httpKeyState
-		plus := false
-		eq := 0
-		for eq < len(raw) && raw[eq] != sep && raw[eq] != '=' {
-			c := raw[eq]
-			if c == '+' {
-				c = ' '
-				plus = true
-			}
-			key.step(c)
-			eq++
-		}
-		var observed segmentFlags
-		hasValue := eq < len(raw) && raw[eq] == '='
-		end := eq
-		var eventCandidate, boundEvent, rooted bool
-		if hasValue {
-			value := raw[eq+1:]
-			if len(value) >= 24 && value[0] == '%' && pb.regions != nil && pb.regions.screen && httpHasPrefixFold(value, "%7b%22") {
-				n, valuePlus, candidate := encodedObjectEnd(value, sep)
-				end = eq + 1 + n
-				eventCandidate = candidate
-				plus = plus || valuePlus
-			} else if len(value) >= 40 && value[0] == '%' && pb.regions != nil && pb.regions.screen && httpHasPrefixFold(value, "%257b%2522") {
-				n, valuePlus, candidate := repeatedObjectEnd(value, sep)
-				end = eq + 1 + n
-				boundEvent = candidate
-				plus = plus || valuePlus
-			} else if plus {
-				end = len(raw)
-				if j := bytes.IndexByte(raw[eq+1:], sep); j >= 0 {
-					end = eq + 1 + j
-				}
-			} else {
-				// Fold the URL-form plus substitution into the alphabet
-				// used by semantic ranking, in the existing boundary walk.
-				observed = segmentInspected
-				end = eq + 1
-				// A leading root separator is separate from the component.
-				// Restore it to the field's flags after the same value walk.
-				if track && end < len(raw) && raw[end] == '/' {
-					rooted = true
-					end++
-				}
-				if len(raw)-end >= 48 && raw[end] != '&' && raw[end+1] != '&' && raw[end+2] != '&' && raw[end+3] != '&' {
-					n, seen := querySpan.Scan(raw[end:])
-					end += n
-					plus = segmentFlags(seen)&segmentPlus != 0
-					observed |= segmentFlags(seen) &^ segmentPlus
-				} else {
-					for end < len(raw) && raw[end] != sep {
-						c := raw[end]
-						if c == '+' {
-							plus = true
-							c = ' '
-						}
-						observed |= segmentByte[c]
-						end++
-					}
-				}
-			}
-		}
-		bindingFlags := observed
-		if rooted {
-			observed |= segmentByte['/']
-		}
-		pair := raw[:end]
-		if !hasValue || plus || end+1 == len(raw) {
-			track = false
-		}
-		raw = raw[min(len(raw), end+1):]
-		if len(pair) == 0 {
-			continue
-		}
-		count++
-		var k []byte
-		var projection bool
-		value, embed := pair, pair
-		if hasValue {
-			k, value = pair[:eq], pair[eq+1:]
-			if eq >= 22 && len(pair)%4 == 0 &&
-				(len(value) == 0 || (len(value) == 1 && value[0] == '=')) && isPurePaddedBase64Key(k) {
-				hasValue, k, value, embed = false, nil, pair, pair
-			} else {
-				// An exact projection keyword is a name in APIs that accept
-				// column lists. Keep both regions and do not mix the name into
-				// the value. Compound or escaped keys retain the joint view.
-				projection = key.suspicious() && len(value) > 0 && pb.regions != nil && pb.regions.screen &&
-					eq == 6 && key.prefixes&keySelectEnd != 0
-				if projection || !key.suspicious() && !reservedHTTPKey(k) {
-					embed = value
-				}
-			}
-		}
-		over := count > limit
-		if pb.regions != nil {
-			// Don't allocate a normalized copy of a rejected form value.
-			if plus && pb.skipRegion(loc, len(embed)) {
-				continue
-			}
-			over = false
-		}
-		if over && !pb.reserveOverflow(loc, len(k)+len(value), embed) {
-			continue
-		}
-		name := "_raw"
-		if hasValue {
-			name = reqSliceString(reqBase, reqStr, k)
-		}
-		if plus {
-			embed = pb.replacePlusBytes(embed)
-		}
-		v := reqSliceString(reqBase, reqStr, value)
-		if over {
-			pb.addOverflow(loc, name, v, embed)
-			pb.current.formPlus = false
-		} else {
-			if hasValue && len(embed) > len(value) {
-				pb.current.component = httpPair
-			}
-			pb.current.eventCandidate = eventCandidate
-			pb.current.boundEvent = boundEvent
-			if len(embed) == len(value) {
-				pb.current.observed = observed
-			}
-			ordinal := len(pb.slots)
-			pb.addBytes(loc, name, v, embed)
-			if track {
-				binding := name
-				// Only a query in a whole declared text body owns an
-				// introducer. Preserve the framed name for all other uses.
-				if first && textQuery && len(binding) > 0 && binding[0] == '?' {
-					binding = binding[1:]
-				}
-				track = indexes.record(&key, binding, pb, ordinal, bindingFlags, rooted)
-			}
-			pb.current.observed = 0
-			pb.current.eventCandidate = false
-			pb.current.boundEvent = false
-			pb.current.formPlus = false
-			pb.current.component = httpValueOnly
-			if projection || pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && key.shape.identifier(len(k)) {
-				pb.addIdentifier(loc, name)
-			}
-		}
-	}
-	if track {
-		pb.regions.indexReplacement = indexes.selectedReplacement()
-	}
-	return count
 }
 
 func isLegacyScannedTrustHeader(name string) bool {
@@ -2829,24 +2649,6 @@ func findCrossLocationQueryFormConflict(pb *httpParamBatch) int {
 		}
 	}
 	return 0
-}
-
-func isPurePaddedBase64Key(k []byte) bool {
-	var kinds uint8
-	for _, c := range k {
-		switch {
-		case c >= 'A' && c <= 'Z':
-			kinds |= 1
-		case c >= 'a' && c <= 'z':
-			kinds |= 2
-		case c >= '0' && c <= '9':
-			kinds |= 4
-		case c == '+' || c == '/' || c == '-' || c == '_':
-		default:
-			return false
-		}
-	}
-	return kinds == 7
 }
 
 func scoreUserAgent2xBytes(sc *httpProtocolFlags, hasAcceptLang, hasSecFetch bool, hdrCount int, hb *[40]float32) {

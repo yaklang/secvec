@@ -154,29 +154,12 @@ func browserReportProxy(fd *FlowDissection, rawReq []byte) string {
 // contains just the right hand side. Permit one escaped @ between identifiers
 // in organization-scoped cookie names.
 func isMetadataKey(name string, loc ParamLocation) bool {
-	// The alphabet below already excludes key delimiters.
-	if name == "" || reservedHTTPKey([]byte(name)) {
-		return false
+	var join byte
+	if loc == LocCookie {
+		join = '@'
 	}
-	allowOrg := loc == LocCookie
-	var prefixes uint16
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		prefixes = advanceKeyPrefixes(prefixes, httpKeySymbols[c].positions)
-		if prefixes&keyWords != 0 {
-			return false
-		}
-		if isASCIIAlphaByte(c) || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' {
-			continue
-		}
-		if allowOrg && i > 0 && i+3 < len(name) && name[i:i+3] == "%40" {
-			allowOrg = false
-			i += 2
-			continue
-		}
-		return false
-	}
-	return true
+	f, ok := metadataNames.Identifier([]byte(name), join)
+	return ok && !f.Exact && !f.Contains
 }
 
 func isMetricCookie(value string) bool {

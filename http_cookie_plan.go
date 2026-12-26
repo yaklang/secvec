@@ -17,9 +17,9 @@ var objectAssignments = func() *ragel.EncodedObjectPlan {
 
 func compileCookieFields(screen bool) *ragel.CookiePlan {
 	spec := ragel.CookieSpec{
-		NameContains:  []string{"..", "union", "select"},
+		NameContains:  commonNameWords,
 		NameSpecial:   " \t/%<>'\"\x60\x24{}()|\\",
-		NameExact:     []string{"__proto__", "__type", "constructor", "prototype", "@type"},
+		NameExact:     commonReserved,
 		OrphanHeaders: []string{"host", "set-cookie", "location", "transfer-encoding", "content-length"},
 	}
 	if screen {
@@ -176,3 +176,33 @@ var cookieForms = compileWireForms(
 // wireForm is local to one field in one message. A header and a cookie
 // cannot share a field. Never use this memo for a transformed track.
 const formChecked = 1 << 7
+
+// Response attributes never join the request index. The counters describe
+// spelling and structure only; no value or identifier leaves the cursor.
+var responseCookieFields = func() *ragel.SetCookiePlan {
+	p, err := ragel.CompileSetCookiePlan(ragel.SetCookieSpec{
+		Attributes: []string{"Secure", "HttpOnly", "SameSite", "Path", "Domain", "Expires", "Max-Age", "Partitioned"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+func (stats *HTTPScanStats) observeSetCookie(raw []byte) {
+	stats.SetCookieFields++
+	reader := responseCookieFields.Reader()
+	var part ragel.SetCookiePart
+	for n, ok := reader.Next(raw, true, &part); ok; n, ok = reader.Next(raw, true, &part) {
+		raw = raw[n:]
+		if part.Control || part.Unbalanced || part.BadName || part.Primary && part.Equal < 0 {
+			stats.SetCookieAnomalies++
+		}
+		if !part.Primary && part.End > part.Start {
+			stats.SetCookieAttributes++
+			if part.Duplicate {
+				stats.SetCookieDuplicateAttributes++
+			}
+		}
+	}
+}

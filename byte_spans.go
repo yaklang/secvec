@@ -78,7 +78,6 @@ var (
 	headerQuotedDelimiters    = headerDelimiters("<>'`${}()\\|%@")
 	authorityDelimiters       = headerDelimiters(" \t\r\n'\"<>`${};|\\@%?#")
 	headerParameterDelimiters = headerDelimiters("<>'\"`${}();|\\=%@")
-	keyDelimiters             = headerDelimiters("<>'\"`${}();|\\")
 )
 
 // After crossing the target, delimiters can also trigger statement

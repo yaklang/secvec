@@ -20,7 +20,7 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"payload_field_decode.go",
 		"field_projections.go",
 		"field_literals.go",
-		"http_field_plan.go", "http_cookie_plan.go",
+		"http_field_plan.go", "http_cookie_plan.go", "http_form_plan.go",
 		"island_words.go",
 		"island_symbols.go",
 		"payload_primitives.go",
@@ -196,7 +196,7 @@ func TestRelativeReferenceGuard(t *testing.T) {
 // substring matcher here would undo the work sharing between consumers.
 func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, name := range []string{"field_literals.go", "http_field_plan.go", "http_cookie_plan.go", "field_projections.go", "island_words.go"} {
+	for _, name := range []string{"field_literals.go", "http_field_plan.go", "http_cookie_plan.go", "http_form_plan.go", "field_projections.go", "island_words.go"} {
 		f, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -209,7 +209,22 @@ func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				switch v := n.(type) {
 				case *ast.ForStmt, *ast.RangeStmt:
-					if loop, ok := v.(*ast.ForStmt); ok && name == "http_cookie_plan.go" && fn.Name.Name == "projectCookiePairs" {
+					if rng, ok := v.(*ast.RangeStmt); ok && name == "http_form_plan.go" && fn.Name.Name == "compileFormFields" {
+						if table, ok := rng.X.(*ast.Ident); ok && table.Name == "segmentByte" {
+							break
+						} // compile-time byte classes
+					}
+					if loop, ok := v.(*ast.ForStmt); ok && name == "http_cookie_plan.go" && fn.Name.Name == "observeSetCookie" {
+						if init, ok := loop.Init.(*ast.AssignStmt); ok && len(init.Rhs) == 1 {
+							if call, ok := init.Rhs[0].(*ast.CallExpr); ok {
+								if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Next" {
+									break
+								}
+							}
+						}
+					}
+					pairCursor := name == "http_cookie_plan.go" && fn.Name.Name == "projectCookiePairs" || name == "http_form_plan.go" && fn.Name.Name == "extractPairs"
+					if loop, ok := v.(*ast.ForStmt); ok && pairCursor {
 						if call, ok := loop.Cond.(*ast.CallExpr); ok {
 							if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Next" {
 								break // typed pair cursor, not a loop over input bytes
