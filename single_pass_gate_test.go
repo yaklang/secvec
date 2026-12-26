@@ -340,6 +340,9 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
 		"http_field_plan.go":            {"cookieLabel", "isStrictCleanEmailAddr", "isFastZeroSignalIdentifier"},
+		"rules_launch_assembly.go":      {"commandAssembly", "assemblyFromFacts"},
+		"rules_launch_setting.go":       {"originalLaunch"},
+		"rules_launch_spelling.go":      {"escapedNativeProgram", "markedInvocation"},
 		"field_path_labels.go":          {"filenamePath", "hasUploadDirSegment"},
 		"rules_upload_artifact.go":      {"extensionClasses", "hasTailExecExt", "hasTailPrimaryScriptExt", "tailSafeExtDot"},
 		"payload_embed.go":              {"cleanNumberLiteral", "isStrictCleanNumericScalar"},
@@ -416,6 +419,12 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 									t.Errorf("%s: repeated whole-view %s in %s", files.Position(n.Pos()), id, name)
 								}
 							}
+						}
+					}
+					if path == "rules_launch_spelling.go" {
+						switch id {
+						case "findByte", "findLastByte", "takeOperand", "seekToken":
+							t.Errorf("%s: consume the committed marker and word spans", files.Position(n.Pos()))
 						}
 					}
 					switch id {
