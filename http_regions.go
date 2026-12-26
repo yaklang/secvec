@@ -160,7 +160,6 @@ type HTTPRegionWorkspace struct {
 	zeroAnchorN                   int
 	zeroNameAnchor                int
 	postCache                     postC99EvalCache
-	projectionSlot                *httpFieldMeta
 	projections                   fieldProjections
 	prefixes                      [][88]float32
 	late                          []retainedSpectrum
@@ -565,15 +564,14 @@ func (w *HTTPRegionWorkspace) prepareGroups(slots []httpParamRef) {
 }
 
 func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
-	if m != w.projectionSlot {
+	if m != w.projections.meta {
 		w.projections.reset()
-		w.projectionSlot = m
+		w.projections.meta = m
 	}
 	return &w.projections
 }
 
 func (w *HTTPRegionWorkspace) releaseInput() {
-	w.projectionSlot = nil
 	w.projections.release()
 	if r := &w.budget; r.bulkHeld {
 		<-r.bulkSlots
@@ -1421,7 +1419,7 @@ func (w *HTTPRegionWorkspace) inspectScalarTokenFast(index int, loc ParamLocatio
 		m := &w.views.fields[index]
 		if m.semanticValue() && !m.filename && !m.fileContent && !m.literal && m.invalidEscapes == 0 {
 			if !cleanNoEqPct || mayBeCleanEncodedScalar(raw) {
-				kind = encodedScalar(raw).behavior()
+				kind = m.encodedRaw(raw).behavior()
 			}
 		}
 		if kind == 0 && (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly {
@@ -1510,7 +1508,7 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 					w.observeIsland(index, f, meta, st, v, nil)
 				}
 			} else {
-				zeroEff := w.embed.sc.ZeroTrackEffects()
+				zeroEff := w.embed.sc.ZeroDecisionEffects()
 				morphClean := (w.embed.witness.ready && w.embed.witness.morphologyOnly) ||
 					(maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0 && v[Dim2xFormatProtoAnomaly] == 0 &&
 						(zeroEff || w.cachedPostC99MorphCleanNoExecBool(index, w.embed.sc)))
@@ -1772,7 +1770,7 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 		st.NullBytes != 0 || st.NestedLayers != 0 || st.URLEncBytes != 0 {
 		return false
 	}
-	zeroEff := sc.ZeroTrackEffects()
+	zeroEff := sc.ZeroDecisionEffects()
 	if !zeroEff {
 		if shape, full := eng.fieldEffects(sc, ragel.TrackRaw); shape || full {
 			return false
@@ -1886,7 +1884,7 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 			b64 = &st.B64Sketch12
 		}
 	}
-	zeroEff := sc.ZeroTrackEffects()
+	zeroEff := sc.ZeroDecisionEffects()
 	var rawShape, full bool
 	if !zeroEff {
 		rawShape, full = eng.fieldEffects(sc, ragel.TrackRaw)

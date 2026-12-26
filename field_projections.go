@@ -9,14 +9,12 @@ type fieldProjections struct {
 	lane   [2]ragel.PercentProjection
 	used   [2]int
 	output [2][3 * maxProofBytes]byte
-	proof  scalarProof
-	proved bool
+	meta   *httpFieldMeta
 }
 
 func (v *fieldProjections) reset() {
 	v.lane = [2]ragel.PercentProjection{}
-	v.proof = scalarProof{}
-	v.proved = false
+	v.meta = nil
 }
 
 func (v *fieldProjections) release() {
@@ -56,13 +54,23 @@ func (v *fieldProjections) text(raw []byte, st *ragel.StreamStats, sc *ragel.Scr
 	return b, ok
 }
 
+// A complete raw token proof is independent of header, cookie and argument
+// policy. Share only a finished negative analysis, never an eligibility
+// check. Decoded tracks and stripped subspans must use another proof.
+func (m *httpFieldMeta) encodedRaw(raw []byte) scalarProof {
+	if m != nil && m.noEncodedProof {
+		return scalarProof{}
+	}
+	p := encodedScalar(raw)
+	if m != nil && p.family == "" {
+		m.noEncodedProof = true
+	}
+	return p
+}
+
 func (v *fieldProjections) encoded(raw []byte) scalarProof {
 	if v == nil {
 		return encodedScalar(raw)
 	}
-	if !v.proved {
-		v.proof = encodedScalar(raw)
-		v.proved = true
-	}
-	return v.proof
+	return v.meta.encodedRaw(raw)
 }

@@ -38,7 +38,7 @@ func TestProjectionBelongsToSingleHTTPField(t *testing.T) {
 		}
 	}
 	w.releaseInput()
-	if w.projectionSlot != nil || w.projections.proved || w.projections.used != [2]int{} {
+	if w.projections.meta != nil || w.projections.used != [2]int{} {
 		t.Fatal("projection survived input release")
 	}
 	for _, b := range w.projections.output {

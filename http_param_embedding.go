@@ -213,6 +213,7 @@ type httpFieldMeta struct {
 	benignUnsignedJWT, cleanBareResource           bool
 	navigationTarget, closedSearch                 bool
 	inputRole, wireForm                            uint8
+	noEncodedProof                                 bool // only for the complete, unmodified raw value
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
 	scope                                          int
 	parent                                         uint64

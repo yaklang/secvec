@@ -840,7 +840,7 @@ func (w *HTTPRegionWorkspace) isPostDestVerifiedCleanPublicHTTPURL(index int, f 
 		return false
 	}
 	if !st.HasDecoded && st.URLEncBytes == 0 {
-		return !hasTailExecExt(raw) && !hasPrototypeBytesFoldMasked(raw, &st.RawByteMask) &&
+		return !hasTailExecExt(raw) && !fieldPrototype(sc, false, raw, &st.RawByteMask) &&
 			isStrictCleanPublicHTTPURLPostC99(raw, &st.RawByteMask) &&
 			fieldResourcePathProofMasked(raw, f.name, &st.RawByteMask).family == ""
 	}
@@ -852,7 +852,7 @@ func (w *HTTPRegionWorkspace) isPostDestVerifiedCleanPublicHTTPURL(index int, f 
 		return false
 	}
 	return !hasTailExecExt(raw) && !hasTailExecExt(norm) &&
-		!hasPrototypeBytesFoldMasked(norm, &st.NormByteMask) &&
+		!fieldPrototype(sc, true, norm, &st.NormByteMask) &&
 		isStrictCleanPublicHTTPURLPostC99(norm, &st.NormByteMask) &&
 		fieldResourcePathProofMasked(norm, f.name, &st.NormByteMask).family == ""
 }
@@ -1345,42 +1345,7 @@ func hasPrototypeBytesFold(raw []byte) bool {
 }
 
 func hasPrototypeBytesFoldMasked(raw []byte, rm *[4]uint64) bool {
-	n := len(raw)
-	if n < 5 {
-		return false
-	}
-	if (rm[1] & ((uint64(1) << ('[' - 64)) | (uint64(1) << (']' - 64)))) != 0 {
-		return true
-	}
-	folded := rm[1] | (rm[1] >> 32)
-	const reqRorL = (uint64(1) << ('R' - 64)) | (uint64(1) << ('L' - 64))
-	const reqTorS = (uint64(1) << ('T' - 64)) | (uint64(1) << ('S' - 64))
-	if (folded&reqRorL) == 0 || (folded&reqTorS) == 0 {
-		return false
-	}
-	if !maskLetter(rm, 'o') && !maskHas(rm, '.') {
-		return false
-	}
-	if n >= 9 && maskLetter(rm, 'p') && maskLetter(rm, 'r') && maskLetter(rm, 'o') && maskLetter(rm, 't') {
-		if maskHas(rm, '_') && hasToken(raw, "__proto__") {
-			return true
-		}
-		if maskLetter(rm, 'y') && maskLetter(rm, 'e') && hasToken(raw, "prototype") {
-			return true
-		}
-	}
-	if n >= 11 && maskLetter(rm, 'c') && maskLetter(rm, 'o') && maskLetter(rm, 'r') {
-		if maskLetter(rm, 'n') && maskLetter(rm, 'u') && hasToken(raw, "constructor") {
-			return true
-		}
-		if maskLetter(rm, 'l') && maskLetter(rm, 'a') && maskLetter(rm, 's') && hasToken(raw, "classloader") {
-			return true
-		}
-	}
-	if n >= 6 && maskHas(rm, '.') && maskLetter(rm, 'c') && maskLetter(rm, 'l') && maskLetter(rm, 'a') && maskLetter(rm, 's') && hasToken(raw, "class.") {
-		return true
-	}
-	return false
+	return fieldPrototype(nil, false, raw, rm)
 }
 
 // allIdentRunsPassEngine3Gram verifies in a single linear pass that every maximal
@@ -1690,6 +1655,10 @@ func isStrictCleanEmailAddr(view []byte, vm *[4]uint64) bool {
 }
 
 func cookiePassesEncodedScalarGuardFast(loc ParamLocation, raw, view []byte, rm, vm *[4]uint64) bool {
+	return (*httpFieldMeta)(nil).passesEncodedGuard(loc, raw, view, rm, vm)
+}
+
+func (meta *httpFieldMeta) passesEncodedGuard(loc ParamLocation, raw, view []byte, rm, vm *[4]uint64) bool {
 	if (maskHas(rm, '+') && operandStarts(raw, "+A")) ||
 		(maskHas(rm, '%') && sliceHasPrefixASCII(raw, "%2b")) ||
 		(len(view) != len(raw) && maskHas(vm, '+') && operandStarts(view, "+A")) {
@@ -1701,7 +1670,7 @@ func cookiePassesEncodedScalarGuardFast(loc ParamLocation, raw, view []byte, rm,
 				(len(raw) >= 12 && findBase64DeserCandidateIdx(raw) >= 0)) {
 			return false
 		}
-		if mayMatchEncodedScalarFast(raw, rm) && encodedScalar(raw).family != "" {
+		if mayMatchEncodedScalarFast(raw, rm) && meta.encodedRaw(raw).family != "" {
 			return false
 		}
 	}
@@ -1976,7 +1945,7 @@ func isStrictCleanTelemetryKVCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[
 				const gadsAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
 				if (vm[0]&^gadsAllowed0) == 0 && (vm[1]&^gadsAllowed1) == 0 &&
 					!hasToken(view, "..") && !hasTailExecExt(view) && !hasPrototypeBytesFoldMasked(view, vm) &&
-					cookiePassesEncodedScalarGuardFast(LocCookie, raw, view, rm, vm) {
+					meta.passesEncodedGuard(LocCookie, raw, view, rm, vm) {
 					return true
 				}
 			}
@@ -2592,7 +2561,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, all
 					haveMask = true
 				}
 				if !maskHas(&rm, '.') && !maskHas(&rm, '%') && isPureBase64Mask(&rm) &&
-					cookiePassesEncodedScalarGuardFast(LocHeader, raw, raw, &rm, &rm) {
+					fm.passesEncodedGuard(LocHeader, raw, raw, &rm, &rm) {
 					w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimB64JWTLike+1), 0.85, nil)
 					return true, false
 				}
@@ -2649,7 +2618,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, all
 					(n <= 96 && maskHas(&rm, '$') && isStrictCleanGclCookie(raw, &rm) && !hasToken(raw, "..") && !hasTailExecExt(raw))) &&
 				!(n >= 4 && hasMagicB64OrSerLead(raw)) &&
 				!mayInspectObfuscatedParam(raw, &rm, &rm, &f, fm, false) &&
-				cookiePassesEncodedScalarGuardFast(LocCookie, raw, raw, &rm, &rm) &&
+				fm.passesEncodedGuard(LocCookie, raw, raw, &rm, &rm) &&
 				!hasPrototypeBytesFoldMasked(raw, &rm) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true, false
@@ -2902,7 +2871,7 @@ func sparseThreatSlotMask(f *payloadSlotIDs) (out [ragel.MaxSlots / 64]uint64) {
 }
 
 func sparseFieldEffects(eng *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
-	if sc.ZeroTrackEffects() {
+	if sc.ZeroDecisionEffects() {
 		return false, false
 	}
 	threatSlots := sparseThreatSlotMask(&eng.slots)
@@ -2968,7 +2937,7 @@ func (w *HTTPRegionWorkspace) isPostC99MorphCleanCore(sc *ragel.Scratch, allowUR
 			return false, false, false
 		}
 	}
-	if sc.ZeroTrackEffects() {
+	if sc.ZeroDecisionEffects() {
 		return false, false, true
 	}
 	reject := getSparsePostRejectFlags(e)
@@ -3417,7 +3386,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) &&
 			st.Backslashes == 0 && st.B64Len == 0 && !maskHas(&st.RawByteMask, '\\') && !maskHas(vm, '\\') &&
 			(!hasNorm || (st.SingleLayerURL && !maskHas(vm, '%'))) &&
-			!hasPrototypeBytesFoldMasked(view, vm) && isStrictCleanFlatJSONArrayOrObjectLoc(view, true, false) {
+			!fieldPrototype(sc, hasNorm, view, vm) && isStrictCleanFlatJSONArrayOrObjectLoc(view, true, false) {
 			isCleanQueryBodyFlatJSON = true
 		} else if hasCurly {
 			return 0, 0, false
@@ -3467,7 +3436,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	if f.loc == LocCookie && !isCookiePair && len(view) >= 2 && len(view) <= 4096 &&
 		st.Backslashes == 0 && (!hasNorm || isCleanSingleLayerCookieURL(raw, meta, st)) {
 		if (len(view) == 2 && view[0] == '{' && view[1] == '}') ||
-			(isPureCleanCookiePipeMask(vm) && !hasPrototypeBytesFoldMasked(view, vm)) ||
+			(isPureCleanCookiePipeMask(vm) && !fieldPrototype(sc, hasNorm, view, vm)) ||
 			(len(view) >= 5 &&
 				((len(view) >= 2 && ((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) && !maskHas(vm, '\\') && isStrictCleanFlatJSONArrayOrObjectLoc(view, true, true)) ||
 					isStrictCleanOpaqueTildeB64Cookie(view, vm) ||
@@ -3476,14 +3445,14 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 					isStrictCleanCookieKVList(view, vm, f.name) ||
 					meta.acceptsKeyHex(raw, &st.RawByteMask) ||
 					isStrictCleanTelemetryCookie(meta, sc, raw, view, hasNorm, f.name, &st.RawByteMask, vm)) &&
-				!hasPrototypeBytesFoldMasked(view, vm)) {
+				!fieldPrototype(sc, hasNorm, view, vm)) {
 			isVerifiedCleanCookieStruct = true
 		}
 	} else if isCookiePair && len(view) >= 5 && len(view) <= 512 && st.Backslashes == 0 &&
 		(!hasNorm || isCleanSingleLayerCookieURL(raw, meta, st)) &&
 		!maskHas(&st.RawByteMask, '<') && !maskHas(&st.RawByteMask, '?') && !maskHas(&st.RawByteMask, '`') &&
 		!maskHas(vm, '<') && !maskHas(vm, '?') && !maskHas(vm, '`') &&
-		!hasPrototypeBytesFoldMasked(view, vm) {
+		!fieldPrototype(sc, hasNorm, view, vm) {
 		isVerifiedCleanCookieStruct = true
 	}
 	isCleanQueryBodyKVMeta := (f.loc == LocQuery || f.loc == LocBody) &&
@@ -3505,14 +3474,14 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	const pureWordPunct1 = (1 << ('\\' - 64)) | (1 << ('|' - 64)) | (1 << ('`' - 64)) | (1 << ('~' - 64)) |
 		(1 << ('@' - 64)) | (1 << ('^' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) |
 		(1 << ('[' - 64)) | (1 << (']' - 64)) | (uint64(1) << 63)
-	if sc.ZeroTrackEffects() && !hasNorm && n >= 5 && n <= 4096 && st.B64Len == 0 &&
+	if sc.ZeroDecisionEffects() && !hasNorm && n >= 5 && n <= 4096 && st.B64Len == 0 &&
 		!(st.Spaces > 0 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9') &&
 		(st.RawByteMask[0]&pureWordPunct0) == 0 && (st.RawByteMask[1]&pureWordPunct1) == 0 &&
 		(st.RawByteMask[2]|st.RawByteMask[3]) == 0 &&
 		!st.HasAnyActiveByte(false, &maskRegexRuleCand) && !st.HasAnyActiveByte(false, &maskCfgLogCand) &&
 		!(n >= 16 && isPureBase64Mask(&st.RawByteMask)) &&
 		!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) &&
-		!hasPrototypeBytesFoldMasked(raw, &st.RawByteMask) &&
+		!fieldPrototype(sc, false, raw, &st.RawByteMask) &&
 		((f.loc != LocQuery && f.loc != LocBody) || !canObjectTemplatePreMask(raw, &st.RawByteMask)) {
 		shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
 		if st.Spaces > 0 {
@@ -3618,7 +3587,7 @@ func isCleanCookiePostC99URL(sc *ragel.Scratch, raw []byte, meta *httpFieldMeta,
 	if isCleanSingleLayerCookieURL(raw, meta, st) {
 		return true
 	}
-	return sc != nil && sc.ZeroTrackEffects() && st.Backslashes == 0 && st.BytesTotal == len(raw) &&
+	return sc != nil && sc.ZeroDecisionEffects() && st.Backslashes == 0 && st.BytesTotal == len(raw) &&
 		st.NestedLayers <= 2 && meta.layers <= 2 &&
 		st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 &&
 		!maskHas(&st.NormByteMask, '%')
@@ -3822,7 +3791,7 @@ func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, v
 	if maskHas(vmCheck, '@') {
 		if !maskHas(vmCheck, '&') || !maskHas(vmCheck, '=') || maskHas(vmCheck, '?') ||
 			hasToken(vCheck, "://") || hasToken(vCheck, "@type") || hasToken(vCheck, "@class") ||
-			hasPrototypeBytesFoldMasked(vCheck, vmCheck) {
+			fieldPrototype(sc, hasNorm, vCheck, vmCheck) {
 			return false
 		}
 	}
@@ -3856,7 +3825,7 @@ func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, v
 			}
 		}
 	}
-	if !cookiePassesEncodedScalarGuardFast(LocCookie, raw, vCheck, rm, vmCheck) {
+	if !meta.passesEncodedGuard(LocCookie, raw, vCheck, rm, vmCheck) {
 		return false
 	}
 	if maskHas(vmCheck, '&') && maskHas(vmCheck, '=') && !hasDistinctTelemetryCookieKeys(vCheck) && !hppPlainDistinctAssignments(vCheck, 0) {
@@ -3890,7 +3859,7 @@ func isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, v
 }
 
 func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats) bool {
-	if canSkipZeroSignalObfuscation(raw, f, meta, st, sc != nil && sc.ZeroTrackEffects()) {
+	if canSkipZeroSignalObfuscation(raw, f, meta, st, sc != nil && sc.ZeroDecisionEffects()) {
 		return true
 	}
 	isCookiePair := meta.component == httpPair && f.loc == LocCookie && meta.argument == 0
@@ -3919,7 +3888,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 	const syntax1 = 1<<('|'&63) | 1<<(0x60&63) | 1<<('{'&63) | 1<<('['&63) | 1<<('@'&63)
 	if !isCookiePair && (f.loc != LocHeader || f.name != "user-agent") && len(raw) <= 4096 && (rm[0]|vm[0])&syntax0 == 0 && (rm[1]|vm[1])&syntax1 == 0 &&
 		!maskHas(rm, '\\') && !maskHas(vm, '\\') &&
-		cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) &&
+		meta.passesEncodedGuard(f.loc, raw, view, rm, vm) &&
 		!(st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm)) &&
 		!(len(raw) >= 6 && len(raw) <= 64 && (raw[0] == '/' || sliceHasPrefixASCII(raw, "http/"))) {
 		if (rm[0]|vm[0])&(1<<'.'|1<<'/') != 0 || (rm[1]|vm[1])&(1<<('\\'&63)|1<<('~'&63)) != 0 || (len(raw) >= 3 && len(raw) <= 4) {
@@ -3947,7 +3916,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 	case LocPath:
 		if !hasNorm && st.URLEncBytes == 0 && st.Backslashes == 0 &&
 			bytes.IndexByte(raw, '.') < 0 && !st.HasAnyRawByte(&nonFieldWord) &&
-			cookiePassesEncodedScalarGuardFast(f.loc, raw, raw, rm, rm) {
+			meta.passesEncodedGuard(f.loc, raw, raw, rm, rm) {
 			return true
 		}
 	case LocCookie:
@@ -3960,11 +3929,11 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 			return true
 		}
 		if len(view) >= 2 && len(view) < 5 && !isCookiePair && isPureCleanCookiePipeMask(vm) &&
-			cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) {
+			meta.passesEncodedGuard(f.loc, raw, view, rm, vm) {
 			return true
 		}
 		if !hasNorm && len(view) >= 6 && len(view) <= 254 && maskHas(vm, '@') && maskHas(vm, '.') &&
-			isStrictCleanEmailAddr(view, vm) && cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) {
+			isStrictCleanEmailAddr(view, vm) && meta.passesEncodedGuard(f.loc, raw, view, rm, vm) {
 			return true
 		}
 		if !hasNorm && len(view) >= 12 && !isCookiePair && raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J' &&
@@ -3991,10 +3960,10 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 		if len(view) >= 5 && !mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) {
 			if !hasNorm {
 				if (isPureCleanCookiePipeMask(rm) || isStrictCleanGclCookie(raw, rm) || isStrictCleanOpaqueTildeB64Cookie(raw, rm) || isStrictCleanAkamaiSensorCookie(raw, rm)) &&
-					cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) {
+					meta.passesEncodedGuard(f.loc, raw, view, rm, vm) {
 					return true
 				}
-				if cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) {
+				if meta.passesEncodedGuard(f.loc, raw, view, rm, vm) {
 					if isStrictCleanCookieKVList(raw, rm, f.name) {
 						return true
 					}
@@ -4003,7 +3972,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 						return true
 					}
 				}
-			} else if st.Backslashes == 0 && cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) &&
+			} else if st.Backslashes == 0 && meta.passesEncodedGuard(f.loc, raw, view, rm, vm) &&
 				isCleanSingleLayerCookieURL(raw, meta, st) {
 				if isPureCleanCookiePipeMask(vm) ||
 					isStrictCleanOpaqueTildeB64Cookie(view, vm) ||
@@ -4059,7 +4028,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 				const protoChars1 = (uint64(1) << ('[' - 64)) | (uint64(1) << (']' - 64)) | (uint64(1) << ('_' - 64)) |
 					(uint64(1) << ('p' - 64)) | (uint64(1) << ('P' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('C' - 64))
 				if !hasMagicB64OrSerLead(raw) &&
-					cookiePassesEncodedScalarGuardFast(f.loc, raw, raw, rm, rm) &&
+					meta.passesEncodedGuard(f.loc, raw, raw, rm, rm) &&
 					!(maskHas(rm, '|') && maskHas(rm, ':')) &&
 					!mayBeSingleLineHeaderSpoofLead(raw, rm) &&
 					!tailCue(rm) &&
@@ -4090,7 +4059,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 		if (!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(vm, '%') && !st.QueryPlusDecoded && !maskHas(rm, '+'))) &&
 			!maskHas(rm, '\\') && !maskHas(vm, '\\') && !maskHas(rm, '"') &&
 			!(maskHas(vm, ':') && (routingKey(unsafeStrBytes(f.name)) || isNavigationOrURLTarget(f.name))) &&
-			cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) &&
+			meta.passesEncodedGuard(f.loc, raw, view, rm, vm) &&
 			isCleanPostC99ColonSlashToken(raw, view, hasNorm, f.name, rm, vm) {
 			return true
 		}
@@ -4103,14 +4072,14 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 			return true
 		}
 		if len(view) >= 6 && len(view) <= 254 && maskHas(vm, '@') && maskHas(vm, '.') &&
-			isStrictCleanEmailAddr(view, vm) && cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) {
+			isStrictCleanEmailAddr(view, vm) && meta.passesEncodedGuard(f.loc, raw, view, rm, vm) {
 			return true
 		}
 		if (!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(vm, '%'))) &&
 			len(view) >= 2 && ((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) &&
 			!maskHas(rm, '\\') && !maskHas(vm, '\\') && st.B64Len == 0 &&
-			cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) &&
-			!hasPrototypeBytesFoldMasked(view, vm) &&
+			meta.passesEncodedGuard(f.loc, raw, view, rm, vm) &&
+			!fieldPrototype(sc, hasNorm, view, vm) &&
 			isStrictCleanFlatJSONArrayOrObjectLoc(view, true, false) {
 			return true
 		}
@@ -4119,7 +4088,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 			view[0] != ' ' && view[len(view)-1] != ' ' && (view[len(view)-1] != '.' || maskHas(vm, ' ')) &&
 			view[0] != '/' && view[0] != ':' && view[0] != '-' &&
 			!(maskHas(vm, ' ') && (maskHas(vm, '-') || (view[0] >= '0' && view[0] <= '9'))) &&
-			cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) &&
+			meta.passesEncodedGuard(f.loc, raw, view, rm, vm) &&
 			!hasMagicB64OrSerLead(view) && !sliceHasPrefixASCII(view, "http/") && !sliceHasPrefixASCII(view, "data:") && !sliceHasPrefixASCII(view, "phar:") &&
 			!scalarCue(view, vm) {
 			const cleanTextAllowed0 = (uint64(0x3ff) << '0') | (1 << ' ') | (1 << ',') | (1 << '-') | (1 << '.') | (1 << ':')
@@ -4162,7 +4131,7 @@ func canSkipPostC99Obfuscation(sc *ragel.Scratch, raw, norm []byte, hasNorm bool
 		(rm[0]&(1<<':'|1<<'/'|1<<';'|1<<',') != (1<<':' | 1<<'/' | 1<<';' | 1<<',')) &&
 		(rm[0]&(1<<'$'|1<<':') != (1<<'$' | 1<<':')) &&
 		(f.loc == LocHeader || !mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false)) &&
-		cookiePassesEncodedScalarGuardFast(f.loc, raw, view, rm, vm) &&
+		meta.passesEncodedGuard(f.loc, raw, view, rm, vm) &&
 		!scalarCue(raw, rm) && (!hasNorm || !scalarCue(view, vm)) {
 		return true
 	}

@@ -310,7 +310,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		// Attribute boundaries have independent registers. Argument, key,
 		// filename and directive checks still run for the individual field.
 		if ((cache.ready && cache.morphologyOnly) ||
-			(sc.ZeroTrackEffects() && !(f.loc == LocPath && f.name == "_uri_path" && mask[0]&(1<<'*') != 0))) &&
+			(sc.ZeroDecisionEffects() && !(f.loc == LocPath && f.name == "_uri_path" && mask[0]&(1<<'*') != 0))) &&
 			sc.TrackReg(tr, w.engine.regs.attributeEnd) == 0 {
 			continue
 		}
@@ -502,7 +502,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			verifiedClean := !threat && !unrecordedScript && !hasPendingGhost
 			if verifiedClean {
 				hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
-				noExec := sc.ZeroTrackEffects() || (!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.httpExecutable) &&
+				noExec := sc.ZeroDecisionEffects() || (!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.httpExecutable) &&
 					(!hasNorm || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.httpExecutable)) &&
 					!sc.HasFlag(w.engine.flags.headerTransition) &&
 					!sc.HasFlag(w.engine.flags.templateRuntime) &&
@@ -1676,7 +1676,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				}
 				if isStrictCleanOpaqueTildeB64Cookie(rawSlice, rawMask) || isStrictCleanAkamaiSensorCookie(rawSlice, rawMask) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
-						if p := w.fieldViews(meta).encoded(rawSlice); p.family != "" {
+						if p := meta.encodedRaw(rawSlice); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 						}
 					}
@@ -1694,7 +1694,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				st.NormLen == len(rawSlice) && !(maskHas(rawMask, '+') && operandStarts(rawSlice, "+A")) {
 				if isStrictCleanOpaqueTildeB64Cookie(rawSlice, rawMask) || isStrictCleanAkamaiSensorCookie(rawSlice, rawMask) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
-						if p := w.fieldViews(meta).encoded(rawSlice); p.family != "" {
+						if p := meta.encodedRaw(rawSlice); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 						}
 					}
@@ -1796,7 +1796,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						!hasMagicB64OrSerLead(rawSlice) && !hasMagicB64OrSerLead(av) &&
 						!hasCaseSensitiveB64Magic(rawSlice) && !hasCaseSensitiveB64Magic(av) &&
 						cookiePassesEncodedScalarGuardFast(f.loc, rawSlice, av, rawMask, avm) &&
-						!hasPrototypeBytesFoldMasked(av, avm) &&
+						!fieldPrototype(sc, hasNorm, av, avm) &&
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
 						(!maskHas(avm, '.') || (uploadFilenameMasked(rawSlice, false, rawMask).family == "" &&
 							fieldResourcePathProofMasked(rawSlice, f.name, rawMask).family == "" &&
@@ -1815,7 +1815,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						!(maskHas(avm, '|') && maskHas(avm, ':')) &&
 						!hasMagicB64OrSerLead(av) && !hasCaseSensitiveB64Magic(av) &&
 						cookiePassesEncodedScalarGuardFast(LocHeader, av, av, avm, avm) &&
-						!hasPrototypeBytesFoldMasked(av, avm) &&
+						!fieldPrototype(sc, hasNorm, av, avm) &&
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
 						((avm[0]&(1<<'.'|1<<'/')) == 0 ||
 							(uploadFilenameMasked(av, false, avm).family == "" &&
@@ -1834,7 +1834,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						!hasMagicB64OrSerLead(rawSlice) && !hasMagicB64OrSerLead(av) &&
 						!hasCaseSensitiveB64Magic(rawSlice) && !hasCaseSensitiveB64Magic(av) &&
 						cookiePassesEncodedScalarGuardFast(LocCookie, rawSlice, av, rawMask, avm) &&
-						!hasPrototypeBytesFoldMasked(av, avm) &&
+						!fieldPrototype(sc, hasNorm, av, avm) &&
 						(!maskHas(avm, '&') || !maskHas(avm, '=') || hasDistinctTelemetryCookieKeys(av)) &&
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
 						((rawMask[0]|avm[0])&(1<<'.'|1<<'/') == 0 ||
@@ -1863,7 +1863,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				return
 			}
 			if mayBeEncodedScalarMask(rawSlice, rawMask) {
-				beh, tr = w.fieldViews(meta).encoded(rawSlice).behavior(), ragel.TrackDecoded
+				beh, tr = meta.encodedRaw(rawSlice).behavior(), ragel.TrackDecoded
 			}
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
 				beh = encodedParameterWithViews(rawSlice, st, w.fieldViews(meta)).behavior()
@@ -2002,7 +2002,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					fieldResourcePathProofMasked(rawSlice, f.name, rawMask).family == "" {
 					return
 				}
-				if hasNorm && (st.SingleLayerURL || (sc.ZeroTrackEffects() && st.NestedLayers <= 2 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0)) &&
+				if hasNorm && (st.SingleLayerURL || (sc.ZeroDecisionEffects() && st.NestedLayers <= 2 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0)) &&
 					st.Backslashes == 0 && (normSlice[0]|32) == 'h' &&
 					!maskHas(&st.NormByteMask, '%') &&
 					rawMask[0]&(1<<'\n'|1<<'\r'|1<<0|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<'$') == 0 &&
@@ -2333,7 +2333,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		(!hasNorm || sc.TrackActiveChainMask(ragel.TrackDecoded) == 0) &&
 		!sc.TrackHasAnyFlag(ragel.TrackRaw, &w.engine.primitiveFlags) &&
 		(!hasNorm || !sc.TrackHasAnyFlag(ragel.TrackDecoded, &w.engine.primitiveFlags)) {
-		isZeroOrMorphClean := sc.ZeroTrackEffects() || w.isPostC99MorphCleanNoExecBool(sc)
+		isZeroOrMorphClean := sc.ZeroDecisionEffects() || w.isPostC99MorphCleanNoExecBool(sc)
 		isCookie := f.loc == LocCookie
 		if !hasNorm && st.URLEncBytes == 0 && !maskHas(&st.RawByteMask, '%') {
 			if isZeroOrMorphClean && (len(raw) < 256 || !interruptedFieldMask(&st.RawByteMask)) &&
@@ -2371,7 +2371,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 					(st.NormByteMask[1]&(1<<(0x60&63)|1<<('{'&63)|1<<('}'&63)|1<<('\\'&63))) == 0 &&
 					!hasTailExecExt(raw) && !hasTailExecExt(norm) &&
 					!(maskHas(&st.NormByteMask, ';') && hasToken(norm, ";.")) &&
-					!hasPrototypeBytesFoldMasked(norm, &st.NormByteMask) &&
+					!fieldPrototype(sc, true, norm, &st.NormByteMask) &&
 					(maskHas(&st.NormByteMask, '/') && fieldResourcePathProofMasked(norm, f.name, &st.NormByteMask).family != "") == false {
 					return 0, 0
 				}

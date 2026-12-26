@@ -1477,6 +1477,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 
 	registerPayloadFlagsAndSlots(b, m.spec)
 	registerReactiveMorpheme(b, m.spec)
+	b.ObserveLiterals(fieldLiterals...)
 }
 
 // mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged
@@ -1518,9 +1519,9 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	}
 
 	return &payloadRulesEngine{
-		wordReject:        wordRejectFlags(&spec.flags),
+		wordReject:        prog.DecisionFlags(wordRejectFlags(&spec.flags)),
 		wordSlots:         wordSlotMask(&spec.slots),
-		textReject:        textRejectFlags(&spec.flags),
+		textReject:        prog.DecisionFlags(textRejectFlags(&spec.flags)),
 		primitiveFlags:    primitiveFlagMask(&spec.flags),
 		corroboratedFlags: corroboratedFlagMask(&spec.flags),
 		prog:              prog,

@@ -615,7 +615,7 @@ func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch)
 // the text checks. A grammar score or a chain always needs the full
 // projection, independent of the flag result.
 func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
-	if sc.ZeroTrackEffects() {
+	if sc.ZeroDecisionEffects() {
 		return false, false
 	}
 	n := eng.prog.NumChains()
@@ -632,7 +632,7 @@ func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKin
 // When fieldEffects found neither a shape nor a full projection, the
 // only classical flag allowed by wordRejectFlags is classicalMarkup.
 func (eng *payloadRulesEngine) fieldAbsent(sc *ragel.Scratch, tr ragel.TrackKind, shape bool) classicalPlan {
-	if sc.ZeroTrackEffects() {
+	if sc.ZeroDecisionEffects() {
 		return checkEncoded | checkExpression | checkAuthority | checkStructure | checkMarkupAuth
 	}
 	if shape {

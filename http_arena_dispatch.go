@@ -151,7 +151,7 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 		}
 		if hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw) ||
 			mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) ||
-			(mayMatchEncodedScalarFast(raw, rm) && encodedScalar(raw).family != "") ||
+			(mayMatchEncodedScalarFast(raw, rm) && meta.encodedRaw(raw).family != "") ||
 			(hasNorm && isPureBase64Mask(vm)) {
 			return false
 		}
@@ -198,12 +198,12 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 		if (rm[0]&hdrSyntax0) != 0 || (rm[1]&hdrSyntax1) != 0 {
 			return false
 		}
-		return !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || encodedScalar(raw).family == "")
+		return !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || meta.encodedRaw(raw).family == "")
 	case LocCookie:
 		if meta.component != httpValueOnly {
 			return false
 		}
-		rawEncOK := !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || encodedScalar(raw).family == "")
+		rawEncOK := !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || meta.encodedRaw(raw).family == "")
 		if !rawEncOK {
 			return false
 		}
