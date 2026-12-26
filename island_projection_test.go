@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 type islandExample struct {
 	name, text string
 	mode       morpheme.InputMode
-	view       islandView
+	view       morpheme.FieldRequest
 }
 
 func syntheticIslandExamples() []islandExample {
@@ -24,21 +24,21 @@ func syntheticIslandExamples() []islandExample {
 	const note = "Store receipt 21, spring collection, published on 12 May. "
 	const east = "目录名称和展示颜色，春季绿茶与糕点。"
 	varied := strings.Repeat("catalog.item(productId, quantity, price) = total; ", 8)
-	plain := islandView{singleView: true}
-	doc := islandView{singleView: true, activeGrammars: LampsToActiveGrammars(LampBit(LampJSONMembers), false)}
+	plain := morpheme.FieldRequest{SingleView: true}
+	doc := morpheme.FieldRequest{SingleView: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampJSONMembers), false)}
 	form := url.QueryEscape(records)
 	return []islandExample{
 		{"Short", "Summer item 123", morpheme.ModeJSON, plain},
 		{"Description", strings.Repeat(note, 7), morpheme.ModeJSON, plain},
 		{"Names", strings.Repeat("lightBlueNotesOneTwoThreeFourFive00345 ", 10), morpheme.ModeJSON, plain},
 		{"Record", records, morpheme.ModeJSON, doc},
-		{"Layout", strings.Repeat("size: medium\ncolor: blue\n", 12), morpheme.ModeJSON, islandView{layout: true, singleView: true}},
+		{"Layout", strings.Repeat("size: medium\ncolor: blue\n", 12), morpheme.ModeJSON, morpheme.FieldRequest{Layout: true, SingleView: true}},
 		{"Structured", varied, morpheme.ModeJSON, plain},
-		{"Encoded", url.QueryEscape(varied), morpheme.ModeForm, islandView{}},
-		{"Form", form, morpheme.ModeForm, islandView{preForkDerived: true, activeGrammars: doc.activeGrammars}},
-		{"Unicode", strings.Repeat(east, 7), morpheme.ModeJSON, islandView{}},
-		{"Escaped", strings.Repeat(`The \u0062ook \"notes\" and writing tools. `, 8), morpheme.ModeJSON, islandView{}},
-		{"Mixed", strings.Repeat("name=Tea&size=Medium&active=true; ", 12), morpheme.ModeQuery, islandView{}},
+		{"Encoded", url.QueryEscape(varied), morpheme.ModeForm, morpheme.FieldRequest{}},
+		{"Form", form, morpheme.ModeForm, morpheme.FieldRequest{PreForkDerived: true, ActiveGrammars: doc.ActiveGrammars}},
+		{"Unicode", strings.Repeat(east, 7), morpheme.ModeJSON, morpheme.FieldRequest{}},
+		{"Escaped", strings.Repeat(`The \u0062ook \"notes\" and writing tools. `, 8), morpheme.ModeJSON, morpheme.FieldRequest{}},
+		{"Mixed", strings.Repeat("name=Tea&size=Medium&active=true; ", 12), morpheme.ModeQuery, morpheme.FieldRequest{}},
 	}
 }
 
@@ -106,7 +106,7 @@ func TestIslandASCIIFieldProjection(t *testing.T) {
 			t.Fatalf("%s L1 changed: %x vs %x", tc.name, got, want)
 		}
 		view := tc.view
-		view.words = &field
+		view.Words = &field
 		x := o.readView(raw, tc.mode, view)
 		var plain islandObserver
 		y := plain.readView(raw, tc.mode, tc.view)
@@ -153,10 +153,10 @@ func TestIslandFieldViewSources(t *testing.T) {
 			if got != want || !slices.Equal(hits, first) {
 				t.Fatalf("different activation or source ranges %x vs %x", got, want)
 			}
-			view := islandView{preForkDerived: tc.mode == morpheme.ModeForm}
+			view := morpheme.FieldRequest{PreForkDerived: tc.mode == morpheme.ModeForm}
 			var control islandObserver
 			plain := control.readView(raw, tc.mode, view)
-			view.words = &field
+			view.Words = &field
 			shared := o.readView(raw, tc.mode, view)
 			if shared.Status != plain.Status || shared.Ledger != plain.Ledger || !slices.Equal(shared.PrimaryAtoms(), plain.PrimaryAtoms()) ||
 				!slices.Equal(shared.DerivedAtoms(), plain.DerivedAtoms()) || !slices.Equal(shared.PrimaryBoundaries(), plain.PrimaryBoundaries()) ||

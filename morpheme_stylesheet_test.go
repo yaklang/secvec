@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 const themeSheet = "<f:transform xmlns:f='http://www.w3.org/1999/XSL/Transform' version='2.0'><f:include href='https://themes.example.test/day.xsl'/></f:transform>"
@@ -34,7 +34,7 @@ func TestMorphemeStylesheetOwnership(t *testing.T) {
 		strings.Replace(themeSheet, "version=", "version='1.0' version=", 1),
 		themeSheet[:len(themeSheet)-1], themeSheet + " appendix", "docs " + themeSheet, "~~~\n" + themeSheet + "\n~~~",
 	} {
-		if d := stylesheetReference(o.readView([]byte(s), morpheme.ModePayload, islandView{layout: true})); d.recover {
+		if d := stylesheetReference(o.readView([]byte(s), morpheme.ModePayload, morpheme.FieldRequest{Layout: true})); d.recover {
 			t.Errorf("unbound or ambiguous document %d", i)
 		}
 	}

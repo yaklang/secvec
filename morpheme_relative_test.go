@@ -1,7 +1,7 @@
 package secvec
 
 import (
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 	"net/url"
 	"strings"
 	"testing"
@@ -36,7 +36,7 @@ func TestMorphemeRelativePath(t *testing.T) {
 		}
 	}
 	for _, s := range []string{head + url.QueryEscape(relativePages) + "&n=1" + tail, head + url.QueryEscape(relativePages) + tail + "tail", head + url.QueryEscape("../../guide/coｖer") + tail} {
-		w := o.readView([]byte(s), morpheme.ModePayload, islandView{operand: true})
+		w := o.readView([]byte(s), morpheme.ModePayload, morpheme.FieldRequest{Operand: true})
 		if d := (*familyTrace)(nil).requestRelation(w); d.recover && d.family == ClassPathTraversal {
 			t.Fatal("unbound nested operand")
 		}

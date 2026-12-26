@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 func TestMorphemeRouteOwnership(t *testing.T) {
@@ -37,7 +37,7 @@ func TestMorphemeRouteOwnership(t *testing.T) {
 		{"//shop.invalid/go?to=", dst, false},
 		{"/" + strings.Repeat("g", morpheme.MaxVerifySpanBytes+1) + "?to=", dst, false},
 	} {
-		w := o.readView([]byte(v.head+v.target), morpheme.ModePayload, islandView{operand: true})
+		w := o.readView([]byte(v.head+v.target), morpheme.ModePayload, morpheme.FieldRequest{Operand: true})
 		d := routeReference(w, []byte(base))
 		if d.recover != v.match || v.match && (!d.contextual || !d.decoded || d.family != ClassOpenRedirect || int(d.start) != len(v.head) || int(d.end) != len(v.head)+len(v.target)) {
 			t.Errorf("%q %q got %+v", v.head, v.target, d)

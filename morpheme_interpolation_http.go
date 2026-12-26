@@ -29,7 +29,7 @@ func (w *HTTPRegionWorkspace) observeLiteralInterpolation(index int, f httpParam
 		return false
 	}
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), morpheme.FieldRequest{})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true

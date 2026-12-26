@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 func TestMorphemeLinePairOwnership(t *testing.T) {
@@ -35,7 +35,7 @@ func TestMorphemeLinePairOwnership(t *testing.T) {
 		{morpheme.ModePayload, "manual%0d%0aLink: <https://static.example.test/>; rel=\"help%0d%0a", false},
 		{morpheme.ModeForm, url.QueryEscape(url.QueryEscape(v)), false},
 	} {
-		w := o.readView([]byte(item.value), item.mode, islandView{pair: true})
+		w := o.readView([]byte(item.value), item.mode, morpheme.FieldRequest{Pair: true})
 		d := splitReference(w)
 		if d.recover != item.ok || item.ok && (!d.contextual || !d.decoded || !d.structural || d.family != ClassCRLF || d.start != 6 || int(d.end) != len(item.value)) {
 			t.Errorf("mode %d %q: got %+v", item.mode, item.value, d)

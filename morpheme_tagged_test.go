@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 const taggedNote = "!!js/function \"function(p){return p.show('teal')}\""
@@ -22,7 +22,7 @@ func TestMorphemeTaggedCall(t *testing.T) {
 	}
 	var o islandObserver
 	for _, v := range []string{strings.Replace(taggedNote, "js", "color", 1), "!!js/function \"just words\"", "not a tag " + taggedNote, "~~~\n" + taggedNote + "\n~~~", taggedNote + " note", taggedNote[:len(taggedNote)-1]} {
-		if d := taggedCallableDecision(o.readView([]byte(v), morpheme.ModePayload, islandView{layout: true})); d.recover {
+		if d := taggedCallableDecision(o.readView([]byte(v), morpheme.ModePayload, morpheme.FieldRequest{Layout: true})); d.recover {
 			t.Errorf("unbound declaration %q", v)
 		}
 	}
