@@ -1,8 +1,6 @@
 package secvec
 
 import (
-	"math/bits"
-
 	"github.com/yaklang/minirehs/morpheme"
 )
 
@@ -40,12 +38,3 @@ var islandIdentifiers = func() *morpheme.IdentifierPlan {
 }()
 
 var islandWords = islandIdentifiers.Lexemes()
-
-func islandWordClass(mask uint64) (uint8, bool) {
-	mask = morpheme.AdditionalClasses(mask)
-	if mask == 0 {
-		return ecWord, false
-	}
-	i := bits.TrailingZeros64(mask)
-	return islandWordClasses[i], i == len(islandWordClasses)-1
-}

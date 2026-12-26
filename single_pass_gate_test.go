@@ -398,3 +398,53 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 		}
 	}
 }
+
+// Activation in SecVec may declare the automaton or format its event
+// list. The field bytes are traversed only by the Minirehs plan.
+func TestIslandActivationUsesCompiledPlan(t *testing.T) {
+	files := token.NewFileSet()
+	f, err := parser.ParseFile(files, "island_lamps_v042.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := map[string]string{"igniteL1ASCII": "buf", "igniteL1Symbols": "raw"}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		name := fn.Name.Name
+		raw, ok := targets[name]
+		if !ok {
+			continue
+		}
+		delete(targets, name)
+		count := 0
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch v := n.(type) {
+			case *ast.IndexExpr:
+				if x, ok := v.X.(*ast.Ident); ok && x.Name == raw {
+					t.Errorf("%s: activation re-reads field bytes", files.Position(n.Pos()))
+				}
+			case *ast.RangeStmt:
+				if x, ok := v.X.(*ast.Ident); ok && x.Name == raw {
+					t.Errorf("%s: activation ranges over the field", files.Position(n.Pos()))
+				}
+			case *ast.SelectorExpr:
+				switch v.Sel.Name {
+				case "Activate":
+					count++
+				case "Next", "Peek", "Word", "Decimal", "Horizontal", "Step", "Prefix", "Classify", "Decode", "FeedChunk", "StartSymbolWord":
+					t.Errorf("%s: activation consumes tokens outside the compiled plan", files.Position(n.Pos()))
+				}
+			}
+			return true
+		})
+		if count != 1 {
+			t.Errorf("%s: expected one activation plan, got %d", name, count)
+		}
+	}
+	if len(targets) > 0 {
+		t.Errorf("unchecked activation entries %v", targets)
+	}
+}

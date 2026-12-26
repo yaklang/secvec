@@ -425,13 +425,13 @@ const (
 	sBQuote               // '`'
 )
 
-var (
-	l1DFA     [64][32]uint8
-	l1Emit    [64]uint32
-	l1ASCIIEC [256]uint8
-)
-
-func init() {
+// The declaration is compiled once. Only the immutable plan survives.
+var islandActivation = func() *ragel.ActivationPlan {
+	var (
+		l1DFA     [64][32]uint8
+		l1Emit    [64]uint32
+		l1ASCIIEC [256]uint8
+	)
 	for c := 0; c < 256; c++ {
 		switch {
 		case c == ' ' || c == '\t':
@@ -712,7 +712,36 @@ func init() {
 	l1DFA[sBQuote][ecJSSinkKw] = eShellSub
 	l1DFA[sBQuote][ecDollar] = eShellSub
 	l1DFA[sBQuote][ecSlash] = eShellSub
-}
+	bit := func(id LampID) uint32 { return uint32(LampBit(id)) }
+	pred, dispatch, member := bit(LampSQLPredicate), bit(LampShellDispatch), bit(LampJSMemberCall)
+	plan, err := islandIdentifiers.CompileActivation(ragel.ActivationSpec{
+		ByteClass: l1ASCIIEC, Next: l1DFA, Emit: l1Emit,
+		Word: ecWord, Space: ecSpace, Number: ecNum, WordClasses: islandWordClasses[:],
+		AttributeWords: 1 << (len(islandWordClasses) - 1),
+		HeadClasses:    1<<ecShellHeadKw | 1<<ecJSSinkKw, CallStates: 1<<sWord | 1<<sJSSinkCand,
+		QualifiedState: sWordDotOrColon, DoubleDotState: sDot2, WideTag: wideTag,
+		SlashInitial: 'c', DepthLimit: morpheme.MaxExprStackDepth,
+		Pairs: []ragel.ActivationPair{
+			{First: '/', Second: '*', Emit: pred}, {First: '*', Second: '/', Emit: pred},
+			{First: '-', Second: '-', Emit: pred}, {First: '!', Second: '=', Emit: pred},
+			{First: '|', Second: '|', Emit: pred}, {First: '&', Second: '&', Emit: pred},
+			{First: '\'', Second: ')', Emit: pred}, {First: '"', Second: ')', Emit: pred},
+		},
+		Effects: ragel.ActivationEffects{
+			Invalid: bit(LampCtrlDelimPred) | pred, Mixed: bit(LampMemberWrite) | bit(LampJSONMembers),
+			QuerySeparator: bit(LampServiceURL), IndexWrite: bit(LampNoSQLOp), RepeatedKey: bit(LampNoSQLOp),
+			Option: dispatch, HashSuffix: dispatch, SlashArgument: dispatch, Qualified: dispatch,
+			DoubleCall: member, SingleCall: member | pred, SequenceCall: dispatch | pred, AfterSign: pred,
+			NestedCall: member, Relative: bit(LampRelativePath), Modifier: bit(LampTaggedCall),
+			Attribute: bit(LampHTMLMarkup), QuotedTail: bit(LampQuotedSeq) | pred, QuotedSign: bit(LampQuotedSeq),
+			DetachedSign: pred, SpacedSigns: pred, ObjectMembers: bit(LampJSONMembers), Depth: bit(LampBracketOverflow),
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return plan
+}()
 
 // IgniteL1PureASCIIFast executes the L1 Micro-DFA directly over an already-decoded
 // pure ASCII buffer (plain raw or C99 sc.NormBytes()), avoiding all secondary
@@ -723,272 +752,11 @@ func IgniteL1PureASCIIFast(buf []byte) LampMask {
 }
 
 func igniteL1ASCII(buf []byte, words *morpheme.IdentifierField) LampMask {
-	n := len(buf)
-	if n == 0 {
-		return 0
+	mask, ok := words.Activate(islandActivation, nil, nil)
+	if !ok {
+		return AllLampsMask
 	}
-	var lit uint32
-	state := sIdle
-	var prevLB byte
-	openTagDepth := 0
-	bareCallDepth := -1
-	inURLQueryEq := false
-	seenQMark := false
-	firstTrimLB := byte(0)
-	lastTrimLB := byte(0)
-	sawJSONQuote := false
-	sawJSONColon := false
-	sawJSONComma := false
-	bracketDepth := 0
-	maxBracketDepth := 0
-	sawSemi := false
-	sawQuote := false
-	sawAmpOrSemiAfterEq := false
-	sawFirstEq := false
-	prevIsWord := false
-	prevWordWasShell := false
-	var lastWordHash uint32
-	var eqKeyHashes [16]uint32
-	eqKeyCount := 0
-	minusCount := 0
-	filterMinusCount := 0
-	spaceRuns := 0
-	wordRuns := 0
-	sawDottedWord := false
-
-	i := 0
-	for i < n {
-		lb := buf[i]
-		if lb > ' ' {
-			if firstTrimLB == 0 {
-				firstTrimLB = lb
-			}
-			lastTrimLB = lb
-		}
-		if lb == '?' {
-			seenQMark = true
-			inURLQueryEq = false
-		} else if lb == '&' && seenQMark {
-			inURLQueryEq = false
-		} else if lb == '=' && seenQMark && !inURLQueryEq {
-			inURLQueryEq = true
-		} else if inURLQueryEq && (lb == '/' || lb == '\\') {
-			lit |= uint32(LampBit(LampServiceURL))
-			inURLQueryEq = false
-		}
-
-		switch lb {
-		case '=':
-			if prevLB == ']' {
-				lit |= uint32(LampBit(LampNoSQLOp))
-			}
-			if prevIsWord {
-				dupKey := eqKeyCount >= len(eqKeyHashes)
-				for k := 0; k < eqKeyCount && !dupKey; k++ {
-					if eqKeyHashes[k] == lastWordHash {
-						dupKey = true
-					}
-				}
-				if dupKey {
-					if sawAmpOrSemiAfterEq {
-						lit |= uint32(LampBit(LampNoSQLOp))
-					}
-				} else {
-					eqKeyHashes[eqKeyCount] = lastWordHash
-					eqKeyCount++
-				}
-			}
-			if !sawFirstEq {
-				sawFirstEq = true
-			}
-		case '&':
-			if sawFirstEq {
-				sawAmpOrSemiAfterEq = true
-			}
-		case ';':
-			sawSemi = true
-			if sawFirstEq {
-				sawAmpOrSemiAfterEq = true
-			}
-		case '-':
-			minusCount++
-			nextIsAlnum := i+1 < n && ((buf[i+1] >= 'a' && buf[i+1] <= 'z') || (buf[i+1] >= 'A' && buf[i+1] <= 'Z') || (buf[i+1] >= '0' && buf[i+1] <= '9') || buf[i+1] == '_')
-			if !((prevIsWord || prevLB == '0') && nextIsAlnum) {
-				filterMinusCount++
-			}
-			if prevLB == ' ' && wordRuns >= 1 && (spaceRuns <= 2 || prevWordWasShell || sawSemi) {
-				nextNonSpace := i+1 < n && buf[i+1] != ' ' && buf[i+1] != '\t' && buf[i+1] != '\r' && buf[i+1] != '\n'
-				if prevWordWasShell || nextNonSpace {
-					lit |= uint32(LampBit(LampShellDispatch))
-				}
-			}
-		case '#':
-			if prevLB == ' ' && (wordRuns >= 2 || (wordRuns >= 1 && spaceRuns >= 2)) {
-				lit |= uint32(LampBit(LampShellDispatch))
-			}
-		case '/':
-			if prevLB == ' ' && wordRuns >= 1 && ((firstTrimLB|0x20) == 'c' || prevWordWasShell || sawSemi || spaceRuns == 1) {
-				lit |= uint32(LampBit(LampShellDispatch))
-			}
-		case '"':
-			sawQuote = true
-			sawJSONQuote = true
-			if bareCallDepth >= 0 {
-				lit |= uint32(LampBit(LampJSMemberCall))
-				if sawSemi {
-					lit |= uint32(LampBit(LampShellDispatch) | LampBit(LampSQLPredicate))
-				}
-			}
-		case '\'':
-			sawQuote = true
-			if bareCallDepth >= 0 {
-				lit |= uint32(LampBit(LampJSMemberCall) | LampBit(LampSQLPredicate))
-				if sawSemi {
-					lit |= uint32(LampBit(LampShellDispatch))
-				}
-			}
-		case ':':
-			sawJSONColon = true
-		case ',':
-			sawJSONComma = true
-		case '<':
-			if i+1 < n && ((buf[i+1] >= 'a' && buf[i+1] <= 'z') || (buf[i+1] >= 'A' && buf[i+1] <= 'Z') || buf[i+1] == '/') {
-				openTagDepth++
-			}
-		case '(':
-			if prevLB == '-' || prevLB == ';' {
-				lit |= uint32(LampBit(LampSQLPredicate))
-			}
-			wasBareWord := (state == sWord || state == sJSSinkCand)
-			bracketDepth++
-			if bracketDepth > maxBracketDepth {
-				maxBracketDepth = bracketDepth
-			}
-			if wasBareWord && bareCallDepth < 0 {
-				bareCallDepth = bracketDepth
-				if sawSemi {
-					lit |= uint32(LampBit(LampShellDispatch) | LampBit(LampSQLPredicate))
-				}
-			} else if bareCallDepth >= 0 {
-				lit |= uint32(LampBit(LampJSMemberCall))
-			}
-		case '[', '{':
-			bracketDepth++
-			if bracketDepth > maxBracketDepth {
-				maxBracketDepth = bracketDepth
-			}
-		case ')':
-			if bareCallDepth == bracketDepth {
-				bareCallDepth = -1
-			}
-			if bracketDepth > 0 {
-				bracketDepth--
-			}
-		case ']', '}':
-			if bracketDepth > 0 {
-				bracketDepth--
-			}
-		}
-
-		// Pair-sensitive 2-char operator disambiguation
-		if (prevLB == '/' && lb == '*') || (prevLB == '*' && lb == '/') ||
-			(prevLB == '-' && lb == '-') || (prevLB == '!' && lb == '=') ||
-			(prevLB == '|' && lb == '|') || (prevLB == '&' && lb == '&') ||
-			(prevLB == '\'' && lb == ')') || (prevLB == '"' && lb == ')') {
-			lit |= uint32(LampBit(LampSQLPredicate))
-		}
-		if prevLB == '!' && (lb == '!' || lb == '<') {
-			lit |= uint32(LampBit(LampTaggedCall))
-		}
-		if prevLB == '.' && lb == '.' && i+1 < n && (buf[i+1] == '/' || buf[i+1] == '\\') {
-			lit |= uint32(LampBit(LampRelativePath))
-		}
-
-		// Arrow '->' / '=>' and HTML '<tag ...>' close '>' disambiguation: NEVER light LampSQLPredicate!
-		if lb == '>' && (prevLB == '-' || prevLB == '=' || openTagDepth > 0) {
-			if openTagDepth > 0 && prevLB != '-' && prevLB != '=' {
-				openTagDepth--
-			}
-			state = sIdle
-			prevLB = lb
-			prevIsWord = false
-			prevWordWasShell = false
-			i++
-			continue
-		}
-
-		ec := l1ASCIIEC[lb]
-		switch ec {
-		case ecSpace:
-			spaceRuns++
-			i += words.Horizontal(i)
-			if sawDottedWord {
-				lit |= uint32(LampBit(LampShellDispatch))
-			}
-			state = l1DFA[state][ecSpace]
-			lit |= l1Emit[state]
-			prevLB = ' '
-			prevIsWord = false
-
-		case ecNum:
-			i += words.Decimal(i)
-			lastTrimLB = buf[i-1]
-			state = l1DFA[state][ecNum]
-			lit |= l1Emit[state]
-			prevLB = '0'
-			prevIsWord = false
-			prevWordWasShell = false
-
-		case ecWord:
-			wordRuns++
-			if state == sWordDotOrColon {
-				sawDottedWord = true
-			}
-			end, classes, wHash := words.Word(i)
-			i += end
-			lastTrimLB = buf[i-1]
-			wec, event := islandWordClass(classes)
-			if event && i < n && (buf[i] == '=' || buf[i] == ' ' || buf[i] == '\t') {
-				lit |= uint32(LampBit(LampHTMLMarkup))
-			}
-			state = l1DFA[state][wec]
-			lit |= l1Emit[state]
-			prevLB = lastTrimLB
-			lastWordHash = wHash
-			prevIsWord = true
-			prevWordWasShell = wec == ecShellHeadKw || wec == ecJSSinkKw
-
-		default:
-			i++
-			state = l1DFA[state][ec]
-			lit |= l1Emit[state]
-			prevLB = lb
-			prevIsWord = false
-			prevWordWasShell = false
-		}
-	}
-
-	if (firstTrimLB == '\'' || firstTrimLB == '"') && (lastTrimLB == '-' || lastTrimLB == '#' || sawSemi) {
-		lit |= uint32(LampBit(LampQuotedSeq) | LampBit(LampSQLPredicate))
-	} else if sawQuote && sawSemi && minusCount >= 1 {
-		lit |= uint32(LampBit(LampQuotedSeq))
-		if filterMinusCount >= 1 {
-			lit |= uint32(LampBit(LampSQLPredicate))
-		}
-	}
-	if sawDottedWord && spaceRuns >= 1 {
-		lit |= uint32(LampBit(LampShellDispatch))
-	}
-	if filterMinusCount >= 2 && spaceRuns >= 2 && wordRuns >= 1 {
-		lit |= uint32(LampBit(LampSQLPredicate))
-	}
-	if firstTrimLB == '{' && lastTrimLB == '}' && sawJSONQuote && sawJSONColon && sawJSONComma {
-		lit |= uint32(LampBit(LampJSONMembers))
-	}
-	if maxBracketDepth >= morpheme.MaxExprStackDepth {
-		lit |= uint32(LampBit(LampBracketOverflow))
-	}
-	return LampMask(lit)
+	return LampMask(mask)
 }
 
 // IgniteL1MicroDFA scans raw using inline logical unescaping, UTF-8 multi-byte
@@ -1001,458 +769,27 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 }
 
 func igniteL1Symbols(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLampHit, words *morpheme.IdentifierField) LampMask {
-	n := len(raw)
-	if n == 0 {
-		return 0
+	var events []ragel.ActivationHit
+	var sink *[]ragel.ActivationHit
+	if hitsOut != nil {
+		sink = &events
 	}
-	var lit uint32
-	state := sIdle
-	var wordBuf [24]byte
-	var prevLB byte
-	openTagDepth := 0
-	bareCallDepth := -1
-	inURLQueryEq := false
-	seenQMark := false
-	firstTrimLB := byte(0)
-	lastTrimLB := byte(0)
-	sawJSONQuote := false
-	sawJSONColon := false
-	sawJSONComma := false
-	sawWideQuote := false
-	bracketDepth := 0
-	maxBracketDepth := 0
-	sawSemi := false
-	sawQuote := false
-	sawAmpOrSemiAfterEq := false
-	sawFirstEq := false
-	prevIsWord := false
-	prevWordWasShell := false
-	var lastWordHash uint32
-	var eqKeyHashes [16]uint32
-	eqKeyCount := 0
-	minusCount := 0
-	filterMinusCount := 0
-	spaceRuns := 0
-	wordRuns := 0
-	sawDottedWord := false
-
-	recordEmit := func(em uint32, wStart, wEnd int, logicalEx string) {
-		newBits := em &^ lit
-		lit |= em
-		if hitsOut != nil && newBits != 0 {
-			if wStart < 0 {
-				wStart = 0
-			}
-			if wEnd > n {
-				wEnd = n
-			}
-			rawEx := string(raw[wStart:min(n, max(wEnd, min(n, wStart+16)))])
-			for id := LampID(0); id < NumIslandLamps; id++ {
-				if newBits&(1<<uint(id)) != 0 {
-					*hitsOut = append(*hitsOut, IslandLampHit{
-						Lamp:           id.String(),
-						LampID:         id,
-						WireSpan:       [2]int{wStart, wEnd},
-						RawExcerpt:     rawEx,
-						LogicalExcerpt: logicalEx,
-					})
-				}
+	mask, ok := words.Activate(islandActivation, islandSymbolPlan(mode), sink)
+	if !ok {
+		return AllLampsMask
+	}
+	for _, event := range events {
+		excerpt := string(raw[event.Start:min(len(raw), max(event.End, event.Start+16))])
+		for id := LampID(0); id < NumIslandLamps; id++ {
+			if event.Bits&(1<<id) != 0 {
+				*hitsOut = append(*hitsOut, IslandLampHit{
+					Lamp: id.String(), LampID: id, WireSpan: [2]int{event.Start, event.End},
+					RawExcerpt: excerpt, LogicalExcerpt: event.Logical,
+				})
 			}
 		}
 	}
-
-	step := func(ec uint8, wStart, wEnd int, logicalEx string) {
-		state = l1DFA[state][ec]
-		if em := l1Emit[state]; em != 0 {
-			recordEmit(em, wStart, wEnd, logicalEx)
-		}
-	}
-
-	symbols := words.Symbols(islandSymbolPlan(mode))
-	i := 0
-	for i < n {
-		tokStart := i
-		cur := symbols.Next()
-		uk, lb, esc, wideFold := cur.Class, cur.Byte, cur.Source != ragel.SymbolRaw, cur.Tags&wideTag != 0
-		i = cur.End
-
-		switch uk {
-		case utf8ElideJoiner:
-			continue
-		case utf8InvalidOrCtrl:
-			recordEmit(uint32(LampBit(LampCtrlDelimPred)|LampBit(LampSQLPredicate)), tokStart, i, "<invalid-utf8-ctrl>")
-			prevLB = 0
-			prevIsWord = false
-			prevWordWasShell = false
-			continue
-		case utf8NaturalSpace:
-			step(ecSpace, tokStart, i, " ")
-			prevLB = ' '
-			prevIsWord = false
-			continue
-		case utf8NaturalWord, utf8ConfusableID:
-			// Consume contiguous natural / multilingual / ASCII word run; detect mixed ASCII + Cyrillic/Greek homoglyph!
-			sawASCII := false
-			sawConfusable := (uk == utf8ConfusableID)
-			for i < n {
-				peek := symbols.Peek()
-				uk2, lb2 := peek.Class, peek.Byte
-				if uk2 == utf8ElideJoiner {
-					i = symbols.Next().End
-					continue
-				}
-				if uk2 == utf8NaturalWord || uk2 == utf8ConfusableID {
-					if uk2 == utf8ConfusableID {
-						sawConfusable = true
-					}
-					i = symbols.Next().End
-					continue
-				}
-				if uk2 == utf8FoldedASCII && ((lb2 >= 'a' && lb2 <= 'z') || (lb2 >= 'A' && lb2 <= 'Z') || lb2 == '_' || (lb2 >= '0' && lb2 <= '9')) {
-					sawASCII = true
-					i = symbols.Next().End
-					continue
-				}
-				break
-			}
-			if sawASCII && sawConfusable {
-				recordEmit(uint32(LampBit(LampMemberWrite)|LampBit(LampJSONMembers)), tokStart, i, "<mixed-script-homoglyph>")
-			}
-			step(ecWord, tokStart, i, "<Word>")
-			prevLB = 'a'
-			prevIsWord = false
-			prevWordWasShell = false
-			continue
-		}
-
-		// uk == utf8FoldedASCII (either native ASCII, decoded %XX / \uXXXX / HTML entity, or folded fullwidth U+FF01..U+FF5E!)
-		if wideFold && (lb == '\'' || lb == '"' || lb == ';') {
-			sawWideQuote = true
-		}
-		if lb > ' ' {
-			if firstTrimLB == 0 {
-				firstTrimLB = lb
-			}
-			lastTrimLB = lb
-		}
-
-		if lb == '?' {
-			seenQMark = true
-			inURLQueryEq = false
-		} else if lb == '&' && seenQMark {
-			inURLQueryEq = false
-		} else if lb == '=' && seenQMark && !inURLQueryEq {
-			inURLQueryEq = true
-		} else if inURLQueryEq && (lb == '/' || lb == '\\' || (lb == '%' && esc)) {
-			recordEmit(uint32(LampBit(LampServiceURL)), tokStart, i, "route_target_slash")
-			inURLQueryEq = false
-		}
-
-		switch lb {
-		case '=':
-			if prevLB == ']' {
-				recordEmit(uint32(LampBit(LampNoSQLOp)), max(0, tokStart-1), i, "]=")
-			}
-			if prevIsWord {
-				dupKey := eqKeyCount >= len(eqKeyHashes)
-				for k := 0; k < eqKeyCount && !dupKey; k++ {
-					if eqKeyHashes[k] == lastWordHash {
-						dupKey = true
-					}
-				}
-				if dupKey {
-					if sawAmpOrSemiAfterEq {
-						recordEmit(uint32(LampBit(LampNoSQLOp)), tokStart, i, "&k=")
-					}
-				} else {
-					eqKeyHashes[eqKeyCount] = lastWordHash
-					eqKeyCount++
-				}
-			}
-			if !sawFirstEq {
-				sawFirstEq = true
-			}
-		case '&':
-			if sawFirstEq {
-				sawAmpOrSemiAfterEq = true
-			}
-		case ';':
-			sawSemi = true
-			if sawFirstEq {
-				sawAmpOrSemiAfterEq = true
-			}
-		case '-':
-			minusCount++
-			nextIsAlnum := false
-			nextNonSpace := false
-			if i < n {
-				peek := symbols.Peek()
-				uk2, lb2 := peek.Class, peek.Byte
-				nextNonSpace = uk2 != utf8NaturalSpace && !(uk2 == utf8FoldedASCII && (lb2 == ' ' || lb2 == '\t' || lb2 == '\r' || lb2 == '\n'))
-				nextIsAlnum = uk2 == utf8FoldedASCII && ((lb2 >= 'a' && lb2 <= 'z') || (lb2 >= 'A' && lb2 <= 'Z') || (lb2 >= '0' && lb2 <= '9') || lb2 == '_')
-			}
-			if !((prevIsWord || prevLB == '0') && nextIsAlnum) {
-				filterMinusCount++
-			}
-			if prevLB == ' ' && wordRuns >= 1 && (spaceRuns <= 2 || prevWordWasShell || sawSemi) {
-				if prevWordWasShell || nextNonSpace {
-					recordEmit(uint32(LampBit(LampShellDispatch)), tokStart, i, " -")
-				}
-			}
-		case '#':
-			if prevLB == ' ' && (wordRuns >= 2 || (wordRuns >= 1 && spaceRuns >= 2)) {
-				recordEmit(uint32(LampBit(LampShellDispatch)), tokStart, i, " #")
-			}
-		case '/':
-			if prevLB == ' ' && wordRuns >= 1 && ((firstTrimLB|0x20) == 'c' || prevWordWasShell || sawSemi || spaceRuns == 1) {
-				recordEmit(uint32(LampBit(LampShellDispatch)), tokStart, i, " /")
-			}
-		case '"':
-			sawQuote = true
-			sawJSONQuote = true
-			if bareCallDepth >= 0 {
-				em := uint32(LampBit(LampJSMemberCall))
-				if sawSemi {
-					em |= uint32(LampBit(LampShellDispatch) | LampBit(LampSQLPredicate))
-				}
-				recordEmit(em, tokStart, i, `call("...")`)
-			}
-		case '\'':
-			sawQuote = true
-			if bareCallDepth >= 0 {
-				em := uint32(LampBit(LampJSMemberCall) | LampBit(LampSQLPredicate))
-				if sawSemi {
-					em |= uint32(LampBit(LampShellDispatch))
-				}
-				recordEmit(em, tokStart, i, `call('...')`)
-			}
-		case ':':
-			sawJSONColon = true
-		case ',':
-			sawJSONComma = true
-		case '<':
-			if i < n {
-				peek := symbols.Peek()
-				uk2, lb2 := peek.Class, peek.Byte
-				if uk2 == utf8FoldedASCII && ((lb2 >= 'a' && lb2 <= 'z') || (lb2 >= 'A' && lb2 <= 'Z') || lb2 == '/') {
-					openTagDepth++
-				}
-			}
-		case '(':
-			if prevLB == '-' || prevLB == ';' {
-				recordEmit(uint32(LampBit(LampSQLPredicate)), max(0, tokStart-1), i, "-(")
-			}
-			wasBareWord := (state == sWord || state == sJSSinkCand)
-			bracketDepth++
-			if bracketDepth > maxBracketDepth {
-				maxBracketDepth = bracketDepth
-			}
-			if wasBareWord && bareCallDepth < 0 {
-				bareCallDepth = bracketDepth
-				if sawSemi {
-					recordEmit(uint32(LampBit(LampShellDispatch)|LampBit(LampSQLPredicate)), tokStart, i, ";call(")
-				}
-			} else if bareCallDepth >= 0 {
-				recordEmit(uint32(LampBit(LampJSMemberCall)), tokStart, i, "nested_call(")
-			}
-		case '[', '{':
-			bracketDepth++
-			if bracketDepth > maxBracketDepth {
-				maxBracketDepth = bracketDepth
-			}
-		case ')':
-			if bareCallDepth == bracketDepth {
-				bareCallDepth = -1
-			}
-			if bracketDepth > 0 {
-				bracketDepth--
-			}
-		case ']', '}':
-			if bracketDepth > 0 {
-				bracketDepth--
-			}
-		}
-
-		if (prevLB == '/' && lb == '*') || (prevLB == '*' && lb == '/') ||
-			(prevLB == '-' && lb == '-') || (prevLB == '!' && lb == '=') ||
-			(prevLB == '|' && lb == '|') || (prevLB == '&' && lb == '&') ||
-			(prevLB == '\'' && lb == ')') || (prevLB == '"' && lb == ')') {
-			var ex string
-			if hitsOut != nil {
-				ex = string([]byte{prevLB, lb})
-			}
-			recordEmit(uint32(LampBit(LampSQLPredicate)), max(0, tokStart-1), i, ex)
-		}
-		if prevLB == '.' && lb == '/' && state == sDot2 {
-			recordEmit(uint32(LampBit(LampRelativePath)), max(0, tokStart-2), i, "../")
-		}
-		if prevLB == '!' && (lb == '!' || lb == '<') {
-			recordEmit(uint32(LampBit(LampTaggedCall)), max(0, tokStart-1), i, "!!")
-		}
-
-		// Arrow '->' / '=>' and HTML '<tag ...>' close '>' disambiguation
-		if lb == '>' && (prevLB == '-' || prevLB == '=' || openTagDepth > 0) {
-			if openTagDepth > 0 && prevLB != '-' && prevLB != '=' {
-				openTagDepth--
-			}
-			state = sIdle
-			prevLB = lb
-			prevIsWord = false
-			prevWordWasShell = false
-			continue
-		}
-
-		ec := l1ASCIIEC[lb]
-		switch ec {
-		case ecSpace:
-			spaceRuns++
-			for i < n {
-				peek := symbols.Peek()
-				uk2, lb2 := peek.Class, peek.Byte
-				if uk2 == utf8ElideJoiner {
-					i = symbols.Next().End
-					continue
-				}
-				if (uk2 == utf8FoldedASCII && (lb2 == ' ' || lb2 == '\t')) || uk2 == utf8NaturalSpace {
-					i = symbols.Next().End
-					continue
-				}
-				break
-			}
-			if sawDottedWord {
-				recordEmit(uint32(LampBit(LampShellDispatch)), tokStart, i, "qualified_word ")
-			}
-			step(ecSpace, tokStart, i, " ")
-			prevLB = ' '
-			prevIsWord = false
-
-		case ecNum:
-			for i < n {
-				peek := symbols.Peek()
-				uk2, lb2 := peek.Class, peek.Byte
-				if uk2 == utf8ElideJoiner {
-					i = symbols.Next().End
-					continue
-				}
-				if uk2 != utf8FoldedASCII || lb2 < '0' || lb2 > '9' {
-					break
-				}
-				lastTrimLB = lb2
-				i = symbols.Next().End
-			}
-			step(ecNum, tokStart, i, "<Num>")
-			prevLB = '0'
-			prevIsWord = false
-			prevWordWasShell = false
-
-		case ecWord:
-			wordRuns++
-			if state == sWordDotOrColon {
-				sawDottedWord = true
-			}
-			// Only diagnostics need the spelling; the machine observes
-			// the last byte of the same bounded prefix as before.
-			lastPrefix := lb
-			if hitsOut != nil {
-				wordBuf[0] = lb
-			}
-			word := words.StartSymbolWord(tokStart)
-			word.Step(cur)
-			wLen := 1
-			sawConfusable := false
-			for i < n {
-				peek := symbols.Peek()
-				uk2, lb2 := peek.Class, peek.Byte
-				if uk2 == utf8ElideJoiner {
-					i = symbols.Next().End
-					continue
-				}
-				if uk2 == utf8ConfusableID {
-					sawConfusable = true
-					wLen++
-					i = symbols.Next().End
-					continue
-				}
-				if uk2 != utf8FoldedASCII || !word.Step(peek) {
-					break
-				}
-				if wLen < len(wordBuf) {
-					lastPrefix = lb2
-					if hitsOut != nil {
-						wordBuf[wLen] = lb2
-					}
-				}
-				wLen++
-				lastTrimLB = lb2
-				i = symbols.Next().End
-			}
-			if sawConfusable {
-				recordEmit(uint32(LampBit(LampMemberWrite)|LampBit(LampJSONMembers)), tokStart, i, "<mixed-script-homoglyph>")
-				step(ecWord, tokStart, i, "<HomoglyphWord>")
-				prevLB = 'a'
-				prevIsWord = false
-				prevWordWasShell = false
-				continue
-			}
-			sub := wordBuf[:min(wLen, len(wordBuf))]
-			classes, wHash := word.Finish(i)
-			wec, event := islandWordClass(classes)
-			if event && i < n {
-				peek := symbols.Peek()
-				ukNext, lbNext, nextAfterEq := peek.Class, peek.Byte, peek.End
-				if ukNext == utf8FoldedASCII &&
-					(lbNext == '=' || lbNext == ' ' || lbNext == '\t') {
-					var ex string
-					if hitsOut != nil {
-						ex = string(sub) + "="
-					}
-					recordEmit(uint32(LampBit(LampHTMLMarkup)), tokStart, nextAfterEq, ex)
-				}
-			}
-			var wordEx string
-			if hitsOut != nil {
-				wordEx = string(sub)
-			}
-			step(wec, tokStart, i, wordEx)
-			prevLB = lastPrefix
-			lastWordHash = wHash
-			prevIsWord = true
-			prevWordWasShell = wec == ecShellHeadKw || wec == ecJSSinkKw
-
-		default:
-			var ex string
-			if hitsOut != nil {
-				ex = string([]byte{lb})
-			}
-			step(ec, tokStart, i, ex)
-			prevLB = lb
-			prevIsWord = false
-			prevWordWasShell = false
-		}
-	}
-
-	if (sawWideQuote || firstTrimLB == '\'' || firstTrimLB == '"') && (lastTrimLB == '-' || lastTrimLB == '#' || sawSemi || sawJSONColon) {
-		recordEmit(uint32(LampBit(LampQuotedSeq)|LampBit(LampSQLPredicate)), 0, n, "<quoted-sequence-operand>")
-	} else if sawQuote && sawSemi && minusCount >= 1 {
-		em := uint32(LampBit(LampQuotedSeq))
-		if filterMinusCount >= 1 {
-			em |= uint32(LampBit(LampSQLPredicate))
-		}
-		recordEmit(em, 0, n, "<quoted-sequence-operand>")
-	}
-	if sawDottedWord && spaceRuns >= 1 {
-		recordEmit(uint32(LampBit(LampShellDispatch)), 0, n, "<qualified-word-app>")
-	}
-	if filterMinusCount >= 2 && spaceRuns >= 2 && wordRuns >= 1 {
-		recordEmit(uint32(LampBit(LampSQLPredicate)), 0, n, "<scalar-filter>")
-	}
-	if firstTrimLB == '{' && lastTrimLB == '}' && sawJSONQuote && sawJSONColon && sawJSONComma {
-		recordEmit(uint32(LampBit(LampJSONMembers)), 0, n, "{...members...}")
-	}
-	if maxBracketDepth >= morpheme.MaxExprStackDepth {
-		recordEmit(uint32(LampBit(LampBracketOverflow)), 0, n, "depth>=16")
-	}
-	return LampMask(lit)
+	return LampMask(mask)
 }
 
 // ============================================================================
