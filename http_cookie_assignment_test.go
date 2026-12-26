@@ -5,6 +5,8 @@ package secvec
 import (
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 func TestCookieAssignmentFacts(t *testing.T) {
@@ -26,7 +28,7 @@ func TestCookieAssignmentFacts(t *testing.T) {
 		b := []byte(tc.data)
 		var lane cookieViewFacts
 		m := computeBytePresenceMask(b)
-		if got := lane.simple(b, &m); got != tc.simple {
+		if got := lane.simple(b, &m, nil, false); got != tc.simple {
 			t.Errorf("%q simple %t", b, got)
 		}
 		if got := lane.keys(b)&assignmentDistinct != 0; got != tc.distinct {
@@ -48,5 +50,33 @@ func TestCookieAssignmentProjectionIsolation(t *testing.T) {
 	}
 	if n := testing.AllocsPerRun(100, func() { scratch.keys(raw) }); n != 0 {
 		t.Fatal(n)
+	}
+}
+
+func TestCookieNameTokenTrackScope(t *testing.T) {
+	for _, prog := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
+		sc, err := prog.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := []byte("label=file%6Eame-7")
+		if _, err := prog.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
+			t.Fatal(err)
+		}
+		var wire, decoded cookieViewFacts
+		if !trackLiterals(sc, ragel.TrackRaw, len(raw)).known || !trackLiterals(sc, ragel.TrackDecoded, len(sc.NormBytes())).known {
+			t.Fatal("missing complete tracks")
+		}
+		if wire.hasNameToken(raw, sc, false) || !decoded.hasNameToken(sc.NormBytes(), sc, true) {
+			t.Fatal("crossed the spelling boundary")
+		}
+		var interior *cookieViewFacts
+		if !interior.hasNameToken([]byte("label=FiLeNaMe-007"), sc, false) || interior.hasNameToken([]byte("label=blue-gray7"), sc, true) {
+			t.Fatal("interior borrowed the parent facts")
+		}
+		if decoded.hasNameToken(sc.NormBytes()[:5], sc, true) {
+			t.Fatal("prefix borrowed a whole track")
+		}
+		sc.Close()
 	}
 }

@@ -56,7 +56,7 @@ func (views *fieldProjections) verifiedORMQuery(raw []byte, f httpParamRef, m *h
 
 	isPing := isConstantHSQLDBPingSQL(view)
 	hasMyBatis := isPing || bytes.Contains(view, []byte("#{")) || bytes.Contains(view, []byte("<include")) ||
-		indexFoldBytes(view, "<selectkey") >= 0 ||
+		fastSeekLowerNeedle(view, "<selectkey") >= 0 ||
 		(bytes.Contains(view, []byte("#if(")) && bytes.Contains(view, []byte("@{")))
 	allowedORMFamilyMask := uint64(1<<(DimPrimSQLDML-24) | 1<<(DimPrimSQLFunc-24) |
 		1<<(DimPrimTautology-24) | 1<<(Dim2xSubSQLiTimeError-24) | 1<<(Dim2xSubSQLiUnionStack-24) |

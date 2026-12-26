@@ -175,14 +175,32 @@ func (l *cookieViewFacts) resource(b []byte, name string, m *[4]uint64, link *re
 	return l.pathEvidence
 }
 
-func (l *cookieViewFacts) simple(view []byte, m *[4]uint64) bool {
+// Only complete raw or decoded lanes can consume the committed bank.
+// A quoted interior, pre-scan value or non-materialized track has no
+// authority over its parent's literal facts.
+var cookieNameToken = ragel.CompileFoldedLiteral("filename")
+
+func (l *cookieViewFacts) hasNameToken(view []byte, sc *ragel.Scratch, decoded bool) bool {
+	if l != nil && sc != nil {
+		tr := ragel.TrackRaw
+		if decoded {
+			tr = ragel.TrackDecoded
+		}
+		if f := trackLiterals(sc, tr, len(view)); f.known {
+			return f.bits&(1<<(factExcerptBase+upExcerptName)) != 0
+		}
+	}
+	return cookieNameToken.Index(view) >= 0
+}
+
+func (l *cookieViewFacts) simple(view []byte, m *[4]uint64, sc *ragel.Scratch, decoded bool) bool {
 	if len(view) < 5 || len(view) > 1024 || (m[0]&nonCleanCookieKVMask0)|(m[1]&nonCleanCookieKVMask1)|m[2]|m[3] != 0 || m[0]&(1<<'=') == 0 {
 		return false
 	}
 	if m[0]&(1<<'.') != 0 && (maskLetter(m, 'e') && maskLetter(m, 'y') && maskLetter(m, 'j') || l.filename(view, m)) {
 		return false
 	}
-	if maskHas(m, '-') && hasToken(view, "filename") {
+	if maskHas(m, '-') && l.hasNameToken(view, sc, decoded) {
 		return false
 	}
 	return l.keys(view)&assignmentSimple != 0
@@ -192,7 +210,7 @@ func (w *HTTPRegionWorkspace) simpleCookie(index int, sc *ragel.Scratch, view []
 	if m[0]&(1<<'=') == 0 {
 		return false
 	}
-	return w.cookieLane(index, sc, view, decoded).simple(view, m)
+	return w.cookieLane(index, sc, view, decoded).simple(view, m, sc, decoded)
 }
 
 // The telemetry grammar has no quoted-pair escapes. Interior quotes

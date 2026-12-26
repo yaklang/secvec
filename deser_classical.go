@@ -6,12 +6,12 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
-	"strings"
 	"sync"
 	"unicode/utf8"
 
 	"github.com/klauspost/compress/flate"
 	"github.com/klauspost/compress/gzip"
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // SerializedContentFlags identifies format-verified serialized object or archive
@@ -726,40 +726,54 @@ func runtimeFactoryRef(s []byte) bool {
 	return false
 }
 
+// The two key predicates consume one dictionary per key, including
+// punctuation witnesses. The string stays immutable for the whole query.
+const (
+	keyBracket = iota
+	keyClass
+	keyUnderscore
+	keyCtor
+	keyProto
+	keySeparator
+)
+
+var bindingKeys = compileFieldLiterals([]ragel.LiteralBit{
+	{Bit: keyBracket, Text: "[prototype]["},
+	{Bit: keyClass, Text: "class.module.classloader."},
+	{Bit: keyUnderscore, Text: "__proto__"},
+	{Bit: keyCtor, Text: "constructor"},
+	{Bit: keyProto, Text: "prototype"},
+	{Bit: keySeparator, Text: "["}, {Bit: keySeparator, Text: "]"}, {Bit: keySeparator, Text: "."},
+	{Bit: keySeparator, Text: ":"}, {Bit: keySeparator, Text: "\""}, {Bit: keySeparator, Text: "'"}, {Bit: keySeparator, Text: "%"},
+})
+
+func bindingPath(bits uint64, key string) bool {
+	// A class marker beginning after an initial dot did not have a
+	// nonempty first component. Bracket paths use their own extent.
+	return len(key) >= 14 && bits&(1<<keyBracket) != 0 || bits&(1<<keyClass) != 0 && key[0] != '.'
+}
+
 func hasBeanOrBracketPrototypePath(key string) bool {
-	if len(key) >= 14 && strings.IndexByte(key, '[') >= 0 && containsScalarFold(key, "[prototype][") {
-		return true
+	if len(key) < 14 {
+		return false
 	}
-	return len(key) >= 24 && strings.IndexByte(key, '.') > 0 && containsScalarFold(key, "class.module.classloader.")
+	bits, _ := bindingKeys.MatchesString(key)
+	return bindingPath(bits, key)
 }
 
 func hasPrototypePollutionPath(key string) bool {
-	// Most keys can be ruled out by length and punctuation without
-	// materialising a mutable copy in the HTTP field loop.
 	if len(key) < 9 {
 		return false
 	}
-	if hasBeanOrBracketPrototypePath(key) {
+	bits, _ := bindingKeys.MatchesString(key)
+	if bindingPath(bits, key) {
 		return true
 	}
-	if len(key) < len("constructorprototype") {
-		// Only __proto__ fits. Its underscore pairs start seven bytes
-		// apart. For lengths 9..19 the middle eight bytes contain at
-		// least one complete pair, even at either end of the key.
-		const ones uint64 = 0x0101010101010101
-		mid := len(key) / 2
-		x := binary.LittleEndian.Uint64([]byte(key[mid-4:mid+4])) ^ ('_' * ones)
-		pairs := x | (x >> 8)
-		// A zero byte in the low seven lanes signals a possible pair.
-		if (pairs-ones)&^pairs&0x0080808080808080 == 0 {
-			return false
-		}
+	if bits&(1<<keyUnderscore) != 0 {
+		return len(key) == 9 || bits&(1<<keySeparator) != 0
 	}
-	if strings.IndexByte(key, '_') >= 0 && containsScalarFold(key, "__proto__") {
-		return len(key) == 9 || strings.IndexAny(key, "[].:\"'%") >= 0
-	}
-	return len(key) >= len("constructorprototype") &&
-		containsScalarFold(key, "constructor") && containsScalarFold(key, "prototype")
+	const pair = 1<<keyCtor | 1<<keyProto
+	return len(key) >= len("constructorprototype") && bits&pair == pair
 }
 
 var pharDoubleUnderscore = []byte("__")

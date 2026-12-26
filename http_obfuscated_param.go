@@ -578,7 +578,7 @@ func matchActiveEmbedTags(b []byte) bool {
 		prefix := b[:len(b)-len(after)-1]
 		standalone := len(prefix) == 0
 		for len(tag) > 0 {
-			a := indexFoldASCII(tag, "src")
+			a := fastSeekLowerNeedle(tag, "src")
 			if a < 0 {
 				break
 			}
@@ -1233,7 +1233,7 @@ func hasObjectOperator(b []byte) bool {
 // A directive in a comment, rule literal or variable type is not a slot.
 func hasWherePredicate(b []byte) bool {
 	for off := 0; off < len(b); {
-		i := indexFoldASCII(b[off:], "$where")
+		i := fastSeekLowerNeedle(b[off:], "$where")
 		if i < 0 {
 			return false
 		}
@@ -1278,7 +1278,7 @@ func hasWherePredicate(b []byte) bool {
 // passed by application code, does not by itself demonstrate injection.
 func hasDatabaseCall(b []byte) bool {
 	for off := 0; off < len(b); {
-		i := indexFoldASCII(b[off:], "db.")
+		i := fastSeekLowerNeedle(b[off:], "db.")
 		if i < 0 {
 			return false
 		}
@@ -1718,7 +1718,7 @@ func nestedUnionProjection(b []byte) bool {
 	if !hasPrefixFoldASCII(b, "select ") || bytes.IndexAny(b, ";'\"/\\#=<>!") >= 0 || bytes.Contains(b, []byte("--")) {
 		return false
 	}
-	i := indexFoldASCII(b, " from (select ")
+	i := fastSeekLowerNeedle(b, " from (select ")
 	if i < 0 {
 		return false
 	}
@@ -1735,7 +1735,7 @@ func nestedUnionProjection(b []byte) bool {
 func hasLookupTarget(b []byte) bool {
 	const prefix = "${jndi:"
 	for len(b) > len(prefix) {
-		i := indexFoldASCII(b, prefix)
+		i := fastSeekLowerNeedle(b, prefix)
 		if i < 0 {
 			return false
 		}
@@ -1749,7 +1749,7 @@ func hasLookupTarget(b []byte) bool {
 
 func hasPHPAction(b []byte) bool {
 	for len(b) > 5 {
-		i := indexFoldASCII(b, "<?php")
+		i := fastSeekLowerNeedle(b, "<?php")
 		if i < 0 {
 			return false
 		}
@@ -1771,7 +1771,7 @@ func hasPHPAction(b []byte) bool {
 func hasInterpreterInvocation(b []byte) bool {
 	for _, name := range [...]string{"/bin/sh", "/bin/bash", "powershell"} {
 		for off := 0; off < len(b); {
-			i := indexFoldASCII(b[off:], name)
+			i := fastSeekLowerNeedle(b[off:], name)
 			if i < 0 {
 				break
 			}
@@ -1805,7 +1805,7 @@ func hasUnionProjection(b []byte) bool {
 	rule := hasPrefixFoldASCII(t, "rule ") && t[len(t)-1] == '}' && containsMIMEFoldASCII(t, "strings:") && containsMIMEFoldASCII(t, "condition:")
 	alert := hasPrefixFoldASCII(t, "alert ") && bytes.HasSuffix(t, []byte(";)")) && containsMIMEFoldASCII(t, " -> ") && containsMIMEFoldASCII(t, "content:")
 	for len(t) >= 7 {
-		i := indexFoldASCII(t, "union")
+		i := fastSeekLowerNeedle(t, "union")
 		if i < 0 {
 			return false
 		}
@@ -1861,7 +1861,7 @@ func hasExplanatoryParagraph(b []byte) bool {
 func hasQuotedSQLComparison(b []byte) bool {
 	for _, test := range [...]string{" or 1=1", " and 1=2", " or '1'='1", " and '1'='2"} {
 		for off := 0; off < len(b); {
-			i := indexFoldASCII(b[off:], test)
+			i := fastSeekLowerNeedle(b[off:], test)
 			if i < 0 {
 				break
 			}

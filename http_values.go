@@ -216,8 +216,8 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				x.decoded() && sc.TrackChainHits(ragel.TrackDecoded, e.ids.xssEventAttr) > 0
 			if !st.HasFences {
 				rawSlice := w.frame.batch.rawSlices[index]
-				hasIframe := indexFoldBytes(rawSlice, "<iframe") >= 0 ||
-					(x.decoded() && indexFoldBytes(sc.NormBytes(), "<iframe") >= 0)
+				hasIframe := fastSeekLowerNeedle(rawSlice, "<iframe") >= 0 ||
+					(x.decoded() && fastSeekLowerNeedle(sc.NormBytes(), "<iframe") >= 0)
 				for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 					if tr == ragel.TrackDecoded && !x.decoded() {
 						break

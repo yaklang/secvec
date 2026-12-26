@@ -2233,7 +2233,7 @@ func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta,
 			}
 		}
 	}
-	if maskHas(vmCheck, '-') && maskLetter(vmCheck, 'f') && maskLetter(vmCheck, 'i') && hasToken(vCheck, "filename") {
+	if maskHas(vmCheck, '-') && maskLetter(vmCheck, 'f') && maskLetter(vmCheck, 'i') && projection.hasNameToken(vCheck, sc, hasNorm) {
 		return false
 	}
 	return true

@@ -922,7 +922,7 @@ func isQuotedOrCommentedChatDelimiterRef(raw []byte, sc *ragel.Scratch, hasDec, 
 		for _, delim := range chatFormatDelimiterLiterals {
 			pos := 0
 			for pos+len(delim) <= len(line) {
-				rel := indexFoldASCII(line[pos:], delim)
+				rel := fastSeekLowerNeedle(line[pos:], delim)
 				if rel < 0 {
 					break
 				}
@@ -944,38 +944,6 @@ func isQuotedOrCommentedChatDelimiterRef(raw []byte, sc *ragel.Scratch, hasDec, 
 		}
 	}
 	return sawCoveredDelim
-}
-
-func indexFoldASCII(haystack []byte, needleLower string) int {
-	nLen := len(needleLower)
-	if nLen == 0 || len(haystack) < nLen {
-		return -1
-	}
-	c0 := needleLower[0]
-	for i := 0; i+nLen <= len(haystack); i++ {
-		h := haystack[i]
-		if h >= 'A' && h <= 'Z' {
-			h |= 0x20
-		}
-		if h != c0 {
-			continue
-		}
-		match := true
-		for j := 1; j < nLen; j++ {
-			hj := haystack[i+j]
-			if hj >= 'A' && hj <= 'Z' {
-				hj |= 0x20
-			}
-			if hj != needleLower[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return i
-		}
-	}
-	return -1
 }
 
 func isSpanInCodeStringOrComment(line []byte, from, to int) bool {

@@ -371,7 +371,7 @@ func normalizeMyBatisMapperSQL(b []byte, dst []byte) ([]byte, bool, bool) {
 							}
 							dst = append(dst, " mybatis_include "...)
 						} else if tag == "selectkey" && !closing && !selfClose {
-							closeIdx := indexFoldBytes(b[j+1:], "</selectkey>")
+							closeIdx := fastSeekLowerNeedle(b[j+1:], "</selectkey>")
 							if closeIdx < 0 || !isSafeSelectKeyBody(b[j+1:j+1+closeIdx]) {
 								return nil, false, false
 							}
@@ -405,16 +405,6 @@ func hasPrefixFoldBytes(b []byte, lowerPrefix string) bool {
 	return true
 }
 
-func indexFoldBytes(b []byte, lowerSub string) int {
-	m := len(lowerSub)
-	for i := 0; i+m <= len(b); i++ {
-		if hasPrefixFoldBytes(b[i:], lowerSub) {
-			return i
-		}
-	}
-	return -1
-}
-
 // isVerifiedORMQueryBytes lexes a complete SQL query string and enforces single-statement
 // boundaries, balanced quotes/parens, absence of comments/tautologies/dangerous SQL functions,
 // safe UNION projections, and an explicit ORM parameterization or dialect-identifier witness.
@@ -437,7 +427,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 	var mbBuf [4096]byte
 	hasMyBatis := false
 	if bytes.Contains(b, []byte("#{")) || bytes.Contains(b, []byte("<include")) ||
-		indexFoldBytes(b, "<selectkey") >= 0 ||
+		fastSeekLowerNeedle(b, "<selectkey") >= 0 ||
 		hasPrefixFoldBytes(b, "<![cdata[") ||
 		(bytes.Contains(b, []byte("#if(")) && bytes.Contains(b, []byte("@{"))) {
 		var ok bool

@@ -292,3 +292,28 @@ func TestMixedProtocolValueRetainsItsFormat(t *testing.T) {
 		}
 	}
 }
+
+// Independent scalar oracle for the compiled position query.
+func containsScalarFold(buf []byte, sub string) bool {
+	m := len(sub)
+	if m == 0 {
+		return false
+	}
+	c0 := sub[0]
+	for i := 0; i <= len(buf)-m; i++ {
+		if toLowerASCII(buf[i]) != c0 {
+			continue
+		}
+		ok := true
+		for j := 1; j < m; j++ {
+			if toLowerASCII(buf[i+j]) != sub[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}

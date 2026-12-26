@@ -2500,7 +2500,7 @@ func (w *HTTPRegionWorkspace) joinedScalarScope(index int, raw []byte, allowRecu
 		return 0, false
 	}
 	if m.identifier {
-		if hasPrototypePollutionPath(f.name) || hasBeanOrBracketPrototypePath(f.name) {
+		if hasPrototypePollutionPath(f.name) {
 			return 0, false
 		}
 	} else if classicalKeyMayChangeView(f.name) {
