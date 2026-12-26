@@ -3,6 +3,8 @@ package morpheme
 import (
 	"math/bits"
 	"unsafe"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // laneState holds all O(1) pre-allocated working buffers for one view lane
@@ -463,7 +465,7 @@ func (w *Workspace) prevAtomIsValueOperand(v ViewKind) bool {
 // feedLaneRune. No continuation can fork the lane or emit an atom.
 // A pending escape, active input observer or exhausted budget always
 // returns control to the byte path without consuming the next event.
-func (w *Workspace) extendIdentifiers(b []byte) int {
+func (w *Workspace) extendIdentifiers(b []byte, tokens *ragel.LexemeCursor) int {
 	raw, derived := &w.lanes[0].lexer, &w.lanes[1].lexer
 	both := w.lanes[1].active
 	n := len(b)
@@ -484,17 +486,10 @@ func (w *Workspace) extendIdentifiers(b []byte) int {
 			}
 		}
 	}
-	i := 0
-	for _, c := range b[:n] {
-		if !asciiIdentByte(c) {
-			break
-		}
-		raw.appendIdentASCII(c)
-		if both {
-			derived.appendIdentASCII(c)
-		}
-		i++
+	if !both {
+		derived = nil
 	}
+	i := raw.extendASCII(b[:n], w.rawPos, derived, tokens)
 	if i == 0 {
 		return 0
 	}
@@ -567,6 +562,10 @@ func (w *Workspace) DeclaredFieldOverflowsSinglePrechecked(field []byte, mode In
 // FeedChunk scans the next physical byte chunk of the input in single-pass streaming order.
 // Arbitrary chunk splits (including 1-byte chunks) yield bit-identical morphemes and vectors.
 func (w *Workspace) FeedChunk(chunk []byte) {
+	w.feedChunk(chunk, nil)
+}
+
+func (w *Workspace) feedChunk(chunk []byte, tokens *ragel.LexemeCursor) {
 	if w.finished || len(chunk) == 0 {
 		return
 	}
@@ -612,7 +611,7 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 		batchIdent := wire && !w.observeColumns && !liveOperand && !w.transfer
 		noObserverFast := !w.observeColumns && !liveOperand && !w.transfer
 		if !wire && w.lanes[1].active && noObserverFast && (!w.observeLayout || w.layout.invalid) && w.derived.isPassthroughIdle() {
-			if n := w.feedDerivedOnlyASCIIFast(chunk[i:], pctSpecial, bsSpecial, ampSpecial, plusSpecial); n > 0 {
+			if n := w.feedDerivedOnlyASCIIFast(chunk[i:], tokens, pctSpecial, bsSpecial, ampSpecial, plusSpecial); n > 0 {
 				i += n - 1
 				continue
 			}
@@ -620,12 +619,12 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 		if wire && !w.observeColumns && !liveOperand && (!w.transfer || !w.lanes[1].active && w.lanes[0].text.invalid) &&
 			(!w.observeLayout || w.layout.invalid) && w.rawUTF8.bufLen == 0 {
 			if !w.lanes[1].active {
-				if n := w.feedASCIIFast(chunk[i:]); n > 0 {
+				if n := w.feedASCIIFast(chunk[i:], tokens); n > 0 {
 					i += n - 1
 					continue
 				}
 			} else if !w.transfer && w.derived.isPassthroughIdle() {
-				if n := w.feedDualASCIIFast(chunk[i:], pctSpecial, bsSpecial, ampSpecial, plusSpecial); n > 0 {
+				if n := w.feedDualASCIIFast(chunk[i:], tokens, pctSpecial, bsSpecial, ampSpecial, plusSpecial); n > 0 {
 					i += n - 1
 					continue
 				}
@@ -633,7 +632,7 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 		}
 		b := chunk[i]
 		if b < 0x80 && batchIdent && w.lanes[0].lexer.canAppendASCII() && w.rawUTF8.bufLen == 0 && asciiIdentByte(b) {
-			if n := w.extendIdentifiers(chunk[i:]); n > 0 {
+			if n := w.extendIdentifiers(chunk[i:], tokens); n > 0 {
 				i += n - 1
 				continue
 			}

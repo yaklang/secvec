@@ -257,11 +257,17 @@ func (l *laneLexer) canAppendASCII() bool {
 }
 
 func asciiIdentByte(b byte) bool {
-	return b|32 >= 'a' && b|32 <= 'z' || b >= '0' && b <= '9' || b == '_'
+	return identifierWords.Accepts(b)
 }
 
 // feedLaneRune advances the single-pass lane lexer by one runeEvent.
 func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
+	w.feedLaneInput(l, ev, nil)
+}
+
+// Only a literal run in the current physical chunk can offer a longer
+// token. Delayed quote, fence and escape events always dispatch one rune.
+func (w *Workspace) feedLaneInput(l *laneLexer, ev runeEvent, run *literalRun) {
 	// Feed observers before taking this path. Controls, mixed CJK
 	// boundaries and decoded transforms require the normal reducer.
 	if l.canAppendASCII() && ev.transform == 0 && uint32(ev.r) < utf8.RuneSelf && asciiIdentByte(byte(ev.r)) && ev.validUTF8 {
@@ -498,13 +504,13 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			continue
 
 		case lexIdle:
-			w.feedIdleRune(l, ev, vStart, vEnd)
+			w.feedIdleRune(l, ev, vStart, vEnd, run)
 			return
 		}
 	}
 }
 
-func (w *Workspace) feedIdleRune(l *laneLexer, ev runeEvent, vStart, vEnd uint32) {
+func (w *Workspace) feedIdleRune(l *laneLexer, ev runeEvent, vStart, vEnd uint32, run *literalRun) {
 	r := ev.r
 
 	if (r == 0x60 || r == '~') && !l.fence.replay && (!l.hasPrevAtom && l.prevViewEnd == 0 || l.pendBound.KindMask&(BoundLineBreak|BoundHTTPField) != 0) {
@@ -533,6 +539,12 @@ func (w *Workspace) feedIdleRune(l *laneLexer, ev runeEvent, vStart, vEnd uint32
 			return
 		}
 		if (r|0x20) >= 'a' && (r|0x20) <= 'z' || r == '_' {
+			// The preceding token has committed. Only now may its lookahead
+			// become an identifier, and never past an intervening stop.
+			if run != nil && !((w.overflowOnly || w.cfg.StopOnOverflow) && w.Status.HasOverflow()) {
+				run.extra = l.openLiteral(run.b, ev.rawStart, vStart, run.tokens) - 1
+				return
+			}
 			l.startIdent(r, 0, ev, vStart, vEnd)
 			return
 		}
@@ -1996,7 +2008,7 @@ func minInt(a, b int) int {
 // feedASCIIFast scans printable non-trigger ASCII runs directly on Lane 0 when
 // Lane 1 is inactive, rawUTF8 has no carry, and no per-rune input observers are
 // attached. It preserves 100% bit-exact chunk-split determinism with FeedChunk.
-func (w *Workspace) feedASCIIFast(chunk []byte) int {
+func (w *Workspace) feedASCIIFast(chunk []byte, tokens *ragel.LexemeCursor) int {
 	n := len(chunk)
 	if maxB := w.cfg.Budget.MaxInputBytes; maxB > 0 {
 		if w.rawPos >= maxB {
@@ -2024,11 +2036,7 @@ func (w *Workspace) feedASCIIFast(chunk []byte) int {
 		case lexIdent:
 			if l.canAppendASCII() {
 				if asciiIdentByte(b) {
-					j := i
-					for j < n && asciiIdentByte(chunk[j]) {
-						l.appendIdentASCII(chunk[j])
-						j++
-					}
+					j := i + l.extendASCII(chunk[i:n], w.rawPos, nil, tokens)
 					k := uint32(j - i)
 					w.rawPos += k
 					w.Ledger.BytesScanned += k
@@ -2040,104 +2048,31 @@ func (w *Workspace) feedASCIIFast(chunk []byte) int {
 					continue
 				}
 				if b == ' ' {
-					w.eventsByte = 0
-					w.finishIdentAtom(l)
-					if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-						w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-					}
-					j := i + 1
-					for j < n && chunk[j] == ' ' {
-						j++
-					}
-					k := uint32(j - i)
-					pos0, v0 := w.rawPos, l.viewPos
-					if l.pendBound.KindMask == 0 && l.pendBound.RawStart == l.pendBound.RawEnd {
-						l.pendBound.RawStart = pos0
-						l.pendBound.ViewStart = v0
-					}
-					if k > 1 || l.pendBound.KindMask&BoundWhitespace != 0 {
-						l.pendBound.KindMask |= BoundWhitespace | BoundWhitespaceRun
-					} else {
-						l.pendBound.KindMask |= BoundWhitespace
-					}
-					l.pendBound.Flags |= BoundFlagExplicit
-					if pos0+k > l.pendBound.RawEnd {
-						l.pendBound.RawEnd = pos0 + k
-					}
-					l.pendBound.ViewEnd = v0 + k
-					l.viewPos = v0 + k
-					w.rawPos = pos0 + k
-					w.Ledger.BytesScanned += k
-					w.Ledger.RunesDecoded += k
-					w.eventsByte = 0
-					i = j
+					i += w.consumeSpaces(l, nil, chunk[i:n], tokens)
 					continue
 				}
 			}
 
 		case lexIdle:
 			if b == ' ' {
-				j := i + 1
-				for j < n && chunk[j] == ' ' {
-					j++
-				}
-				k := uint32(j - i)
-				pos0, v0 := w.rawPos, l.viewPos
-				if l.pendBound.KindMask == 0 && l.pendBound.RawStart == l.pendBound.RawEnd {
-					l.pendBound.RawStart = pos0
-					l.pendBound.ViewStart = v0
-				}
-				if k > 1 || l.pendBound.KindMask&BoundWhitespace != 0 {
-					l.pendBound.KindMask |= BoundWhitespace | BoundWhitespaceRun
-				} else {
-					l.pendBound.KindMask |= BoundWhitespace
-				}
-				l.pendBound.Flags |= BoundFlagExplicit
-				if pos0+k > l.pendBound.RawEnd {
-					l.pendBound.RawEnd = pos0 + k
-				}
-				l.pendBound.ViewEnd = v0 + k
-				l.viewPos = v0 + k
-				w.rawPos = pos0 + k
-				w.Ledger.BytesScanned += k
-				w.Ledger.RunesDecoded += k
-				w.eventsByte = 0
-				i = j
+				i += w.consumeSpaces(l, nil, chunk[i:n], tokens)
 				continue
 			}
 			if (b|0x20) >= 'a' && (b|0x20) <= 'z' || b == '_' {
 				pos0, v0 := w.rawPos, l.viewPos
-				l.beginIdent(pos0, v0, 0, 0)
-				j := i
-				for j < n && asciiIdentByte(chunk[j]) {
-					l.appendIdentASCII(chunk[j])
-					j++
-				}
-				k := uint32(j - i)
+				nWord := l.openLiteral(chunk[i:n], pos0, v0, tokens)
+				k := uint32(nWord)
 				w.rawPos = pos0 + k
 				w.Ledger.BytesScanned += k
 				w.Ledger.RunesDecoded += k
 				w.eventsByte = 0
-				l.viewPos = v0 + k
-				l.tokRawEnd = pos0 + k
-				l.tokViewEnd = v0 + k
-				i = j
+				i += nWord
 				continue
 			}
 			if b >= '1' && b <= '9' {
 				pos0, v0 := w.rawPos, l.viewPos
-				acc := uint64(b - '0')
-				lim := minInt(n, i+14)
-				j := i + 1
-				for j < lim {
-					c := chunk[j]
-					if c < '0' || c > '9' {
-						break
-					}
-					acc = acc*10 + uint64(c-'0')
-					j++
-				}
-				k := j - i
+				acc, k := numberPrefix(chunk[i:n], pos0, tokens)
+				j := i + k
 				uk := uint32(k)
 				l.mode = lexNumber
 				l.tokRawStart = pos0
@@ -2335,11 +2270,18 @@ func (w *Workspace) feedASCIIFast(chunk []byte) int {
 		w.Ledger.BytesScanned++
 		w.Ledger.RunesDecoded++
 		w.eventsByte = 0
-		w.feedLaneRune(l, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+		run := literalRun{b: chunk[i:n], tokens: tokens}
+		w.feedLaneInput(l, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}, &run)
 		if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
 			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
 		}
-		i++
+		if run.extra != 0 {
+			w.rawPos += uint32(run.extra)
+			w.Ledger.BytesScanned += uint32(run.extra)
+			w.Ledger.RunesDecoded += uint32(run.extra)
+			w.eventsByte = 0
+		}
+		i += 1 + run.extra
 	}
 	return i
 }
@@ -2347,7 +2289,7 @@ func (w *Workspace) feedASCIIFast(chunk []byte) int {
 // feedDualASCIIFast scans printable non-special ASCII runs across both active
 // lanes simultaneously when Derived is in passthrough-idle state and no input
 // observers require per-rune feedInput callbacks.
-func (w *Workspace) feedDualASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSpecial, plusSpecial bool) int {
+func (w *Workspace) feedDualASCIIFast(chunk []byte, tokens *ragel.LexemeCursor, pctSpecial, bsSpecial, ampSpecial, plusSpecial bool) int {
 	n := len(chunk)
 	if maxB := w.cfg.Budget.MaxInputBytes; maxB > 0 {
 		if w.rawPos >= maxB {
@@ -2440,13 +2382,7 @@ func (w *Workspace) feedDualASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSp
 
 		if raw.mode == lexIdent && drv.mode == lexIdent && raw.canAppendASCII() && drv.canAppendASCII() {
 			if asciiIdentByte(b) {
-				j := i
-				for j < n && asciiIdentByte(chunk[j]) {
-					c := chunk[j]
-					raw.appendIdentASCII(c)
-					drv.appendIdentASCII(c)
-					j++
-				}
+				j := i + raw.extendASCII(chunk[i:n], w.rawPos, drv, tokens)
 				k := uint32(j - i)
 				w.rawPos += k
 				d.outBytes += k
@@ -2462,88 +2398,18 @@ func (w *Workspace) feedDualASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSp
 				continue
 			}
 			if b == ' ' {
-				w.eventsByte = 0
-				w.finishIdentAtom(raw)
-				w.finishIdentAtom(drv)
-				if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
-					w.Ledger.MaxEventsOnSingleByte = w.eventsByte
-				}
-				j := i + 1
-				for j < n && chunk[j] == ' ' {
-					j++
-				}
-				k := uint32(j - i)
-				pos0 := w.rawPos
-				for _, l := range [2]*laneLexer{raw, drv} {
-					v0 := l.viewPos
-					if l.pendBound.KindMask == 0 && l.pendBound.RawStart == l.pendBound.RawEnd {
-						l.pendBound.RawStart = pos0
-						l.pendBound.ViewStart = v0
-					}
-					if k > 1 || l.pendBound.KindMask&BoundWhitespace != 0 {
-						l.pendBound.KindMask |= BoundWhitespace | BoundWhitespaceRun
-					} else {
-						l.pendBound.KindMask |= BoundWhitespace
-					}
-					l.pendBound.Flags |= BoundFlagExplicit
-					if pos0+k > l.pendBound.RawEnd {
-						l.pendBound.RawEnd = pos0 + k
-					}
-					l.pendBound.ViewEnd = v0 + k
-					l.viewPos = v0 + k
-				}
-				w.rawPos = pos0 + k
-				d.outBytes += k
-				w.Ledger.BytesScanned += k
-				w.Ledger.RunesDecoded += k
-				w.Ledger.DerivedBytesDecoded += k
-				w.eventsByte = 0
-				i = j
+				i += w.consumeSpaces(raw, drv, chunk[i:n], tokens)
 				continue
 			}
 		} else if raw.mode == lexIdle && drv.mode == lexIdle {
 			if b == ' ' {
-				j := i + 1
-				for j < n && chunk[j] == ' ' {
-					j++
-				}
-				k := uint32(j - i)
-				pos0 := w.rawPos
-				for _, l := range [2]*laneLexer{raw, drv} {
-					v0 := l.viewPos
-					if l.pendBound.KindMask == 0 && l.pendBound.RawStart == l.pendBound.RawEnd {
-						l.pendBound.RawStart = pos0
-						l.pendBound.ViewStart = v0
-					}
-					if k > 1 || l.pendBound.KindMask&BoundWhitespace != 0 {
-						l.pendBound.KindMask |= BoundWhitespace | BoundWhitespaceRun
-					} else {
-						l.pendBound.KindMask |= BoundWhitespace
-					}
-					l.pendBound.Flags |= BoundFlagExplicit
-					if pos0+k > l.pendBound.RawEnd {
-						l.pendBound.RawEnd = pos0 + k
-					}
-					l.pendBound.ViewEnd = v0 + k
-					l.viewPos = v0 + k
-				}
-				w.rawPos = pos0 + k
-				d.outBytes += k
-				w.Ledger.BytesScanned += k
-				w.Ledger.RunesDecoded += k
-				w.Ledger.DerivedBytesDecoded += k
-				w.eventsByte = 0
-				i = j
+				i += w.consumeSpaces(raw, drv, chunk[i:n], tokens)
 				continue
 			}
 			if (b|0x20) >= 'a' && (b|0x20) <= 'z' || b == '_' {
 				pos0, vRaw, vDrv := w.rawPos, raw.viewPos, drv.viewPos
 				raw.beginIdent(pos0, vRaw, 0, 0)
-				j := i
-				for j < n && asciiIdentByte(chunk[j]) {
-					raw.appendIdentASCII(chunk[j])
-					j++
-				}
+				j := i + raw.extendASCII(chunk[i:n], w.rawPos, nil, tokens)
 				k := uint32(j - i)
 				raw.viewPos = vRaw + k
 				raw.tokRawEnd = pos0 + k
@@ -2588,7 +2454,7 @@ func (w *Workspace) feedDualASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSp
 
 // feedDerivedOnlyASCIIFast scans printable ASCII, '%HH' printable escapes, and '+' form spaces
 // directly into lanes[1] when lanes[0] is inactive (e.g. DeclaredFieldOverflows or StopAfterRetained).
-func (w *Workspace) feedDerivedOnlyASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSpecial, plusSpecial bool) int {
+func (w *Workspace) feedDerivedOnlyASCIIFast(chunk []byte, tokens *ragel.LexemeCursor, pctSpecial, bsSpecial, ampSpecial, plusSpecial bool) int {
 	n := len(chunk)
 	if maxB := w.cfg.Budget.MaxInputBytes; maxB > 0 {
 		if w.rawPos >= maxB {
@@ -2665,11 +2531,7 @@ func (w *Workspace) feedDerivedOnlyASCIIFast(chunk []byte, pctSpecial, bsSpecial
 			return i
 		}
 		if drv.mode == lexIdent && drv.canAppendASCII() && asciiIdentByte(b) {
-			j := i
-			for j < n && asciiIdentByte(chunk[j]) {
-				drv.appendIdentASCII(chunk[j])
-				j++
-			}
+			j := i + drv.extendASCII(chunk[i:n], w.rawPos, nil, tokens)
 			k := uint32(j - i)
 			w.rawPos += k
 			d.outBytes += k

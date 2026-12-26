@@ -44,7 +44,10 @@ const (
 )
 
 // IdentifierPlan keeps the structural vocabulary fixed across consumers.
-type IdentifierPlan struct{ words *ragel.LexemePlan }
+type IdentifierPlan struct {
+	words      *ragel.LexemePlan
+	projection *ragel.LexemeProjection
+}
 
 // Lexemes exposes the immutable word grammar to the first consumer.
 func (p *IdentifierPlan) Lexemes() *ragel.LexemePlan { return p.words }
@@ -67,7 +70,11 @@ func CompileIdentifierPlan(additional []string) (*IdentifierPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &IdentifierPlan{words: words}, nil
+	projection, err := ragel.CompileLexemeProjection(words, topDigits)
+	if err != nil {
+		return nil, err
+	}
+	return &IdentifierPlan{words: words, projection: projection}, nil
 }
 
 // AdditionalClasses returns the consumer's class mask for this spelling.

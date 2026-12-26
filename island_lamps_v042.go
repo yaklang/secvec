@@ -719,6 +719,11 @@ func init() {
 // pure ASCII buffer (plain raw or C99 sc.NormBytes()), avoiding all secondary
 // URL/JSON/HTML/UTF-8 decoding branches on the HTTP hot path.
 func IgniteL1PureASCIIFast(buf []byte) LampMask {
+	words := islandIdentifiers.BeginField(buf, 0, ragel.RunIndex{}, nil, nil)
+	return igniteL1ASCII(buf, &words)
+}
+
+func igniteL1ASCII(buf []byte, words *morpheme.IdentifierField) LampMask {
 	n := len(buf)
 	if n == 0 {
 		return 0
@@ -917,10 +922,7 @@ func IgniteL1PureASCIIFast(buf []byte) LampMask {
 		switch ec {
 		case ecSpace:
 			spaceRuns++
-			i++
-			for i < n && (buf[i] == ' ' || buf[i] == '\t') {
-				i++
-			}
+			i += words.Horizontal(i)
 			if sawDottedWord {
 				lit |= uint32(LampBit(LampShellDispatch))
 			}
@@ -930,11 +932,8 @@ func IgniteL1PureASCIIFast(buf []byte) LampMask {
 			prevIsWord = false
 
 		case ecNum:
-			i++
-			for i < n && buf[i] >= '0' && buf[i] <= '9' {
-				lastTrimLB = buf[i]
-				i++
-			}
+			i += words.Decimal(i)
+			lastTrimLB = buf[i-1]
 			state = l1DFA[state][ecNum]
 			lit |= l1Emit[state]
 			prevLB = '0'
@@ -946,7 +945,7 @@ func IgniteL1PureASCIIFast(buf []byte) LampMask {
 			if state == sWordDotOrColon {
 				sawDottedWord = true
 			}
-			end, classes, wHash := islandWords.Prefix(buf[i:])
+			end, classes, wHash := words.Word(i)
 			i += end
 			lastTrimLB = buf[i-1]
 			wec, event := islandWordClass(classes)

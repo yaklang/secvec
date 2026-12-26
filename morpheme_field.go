@@ -532,12 +532,18 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			hitsPtr = &diagEntry.hits
 		}
 	}
+	// Only an unobserved field can have a second lexical consumer.
+	var projection morpheme.IdentifierField
+	var words *morpheme.IdentifierField
+	if x == nil {
+		words = &projection
+	}
 	litMask := w.igniteFieldLampsL1(
 		raw, f, m, st, v, &gate, wireBase, needExplain,
 		counted, layout, service, memberWrite, linePair, transfer, members, message,
 		escaped, compact, mapping, binding, interpolation, application,
 		networkFile, relative, markup, tagged, relay, pattern, hypothesis,
-		hitsPtr,
+		hitsPtr, words,
 	)
 	if diagEntry != nil {
 		diagEntry.litMask = litMask
@@ -659,7 +665,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact,
 			columns: mapping, layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st),
 			pair: linePair, singleView: single, preForkDerived: preFork, stopAfterRetained: membersOnly,
-			activeGrammars: activeG,
+			activeGrammars: activeG, words: words,
 		})
 		observedWS = x
 		if membersOnly && !x.Status.HasOverflow() && x.EffectiveTotalAtoms() > morpheme.MaxRetainedAtoms {

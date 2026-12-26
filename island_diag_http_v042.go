@@ -333,6 +333,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	escaped, compact, mapping, binding, interpolation, application,
 	networkFile, relative, markup, tagged, relay, pattern, hypothesis bool,
 	hitsOut *[]IslandLampHit,
+	words *morpheme.IdentifierField,
 ) LampMask {
 	if w.forceAllLamps {
 		return AllLampsMask
@@ -452,7 +453,16 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	if wireBase == 0 && hitsOut == nil && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 		st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
 		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
-			lit = IgniteL1PureASCIIFast(raw)
+			if words == nil {
+				lit = IgniteL1PureASCIIFast(raw)
+			} else {
+				var runs ragel.RunIndex
+				if sc := w.embed.sc; sc != nil && st == &sc.Stats && st.BytesTotal == len(raw) {
+					runs = sc.TrackRuns(ragel.TrackRaw)
+				}
+				*words = w.embed.islands.beginWords(raw, runs)
+				lit = igniteL1ASCII(raw, words)
+			}
 		} else if st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
 			(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded)) && st.HasDecoded && w.embed.sc != nil {
 			if norm := w.embed.sc.NormBytes(); len(norm) == st.NormLen {

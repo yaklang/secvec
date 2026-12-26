@@ -72,19 +72,15 @@ func (r *fieldLayout) observeIdentASCII(span []byte, fieldID uint16, rawStart ui
 		r.invalid = true
 		return
 	}
-	for _, c := range span {
-		i := r.n
-		r.n++
-		r.text[i] = c
-		r.ink[i+1] = i + 1
-		r.blank[i+1] = r.blank[i]
-		r.line[i+1] = r.line[i]
-		if c == '$' {
-			r.mark[i+1] = i + 1
-		} else {
-			r.mark[i+1] = r.mark[i]
-		}
+	// The compiled identifier alphabet excludes punctuation, whitespace
+	// and line breaks. Only position summaries vary inside this span.
+	first, end := int(r.n), int(r.n)+len(span)
+	copy(r.text[first:end], span)
+	for i := first + 1; i <= end; i++ {
+		r.ink[i] = byte(i)
+		r.blank[i], r.line[i], r.mark[i] = r.blank[first], r.line[first], r.mark[first]
 	}
+	r.n = uint8(end)
 	r.pos = rawStart + uint32(len(span))
 	r.cr = false
 }

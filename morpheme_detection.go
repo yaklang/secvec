@@ -9,7 +9,18 @@ import (
 // calls DetectPayload, invokes a second Ragel scan or materializes a
 // normalized string. A worker that handles only plain scalars pays no
 // workspace allocation.
-type islandObserver struct{ ws *morpheme.Workspace }
+type islandObserver struct {
+	ws         *morpheme.Workspace
+	spans      *ragel.LexemeBuffer
+	lexemeWork *ragel.LexemeWork // optional local work ledger
+}
+
+func (o *islandObserver) beginWords(raw []byte, runs ragel.RunIndex) morpheme.IdentifierField {
+	if o.spans == nil {
+		o.spans = new(ragel.LexemeBuffer)
+	}
+	return islandIdentifiers.BeginField(raw, 0, runs, o.spans, o.lexemeWork)
+}
 
 func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Workspace {
 	return o.readField(raw, mode, false)
@@ -19,6 +30,7 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 }
 
 type islandView struct {
+	words                                                         *morpheme.IdentifierField
 	transfer, hypothesis, operand, compact, columns, layout, pair bool
 	singleView, preForkDerived, stopAfterRetained                 bool
 	activeGrammars                                                uint32
@@ -62,7 +74,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	} else if view.pair && !view.hypothesis {
 		w.ObserveEscapedLinePair()
 	}
-	w.FeedChunk(raw)
+	w.FeedProjected(raw, view.words)
 	if cfg.DeclaredOnly {
 		w.InsertTransportBoundary()
 	}
