@@ -3,6 +3,8 @@ package secvec
 import (
 	"encoding/base64"
 	"math/bits"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 func hppAuthorityConflict(name, a, b []byte) bool {
@@ -2423,61 +2425,28 @@ func stripHostPortSlice(h []byte) []byte {
 	return h
 }
 
+var requestColumns = ragel.CompileColumnPlan(' ', '\t')
+
 func splitFirstRequestLine(line []byte) (rawMethod, target, ver []byte, hasTabOrDoubleSpace, ok bool) {
-	if len(line) < 10 {
+	_, record := requestColumns.Split(line)
+	return splitRequestRecord(line, record)
+}
+
+func splitRequestRecord(line []byte, c ragel.Columns) (rawMethod, target, ver []byte, hasTabOrDoubleSpace, ok bool) {
+	if len(line) < 10 || c.HeadEnd < 3 || c.Start == c.End || c.Tail == len(line) || !isKnownRecordHTTPMethod(line[:c.HeadEnd]) {
 		return nil, nil, nil, false, false
 	}
-	i := 0
-	for i < len(line) && isASCIIAlphaByte(line[i]) {
-		i++
-	}
-	if i < 3 || i >= len(line) || (line[i] != ' ' && line[i] != '\t') {
-		return nil, nil, nil, false, false
-	}
-	rawMethod = line[:i]
-	if !isKnownRecordHTTPMethod(rawMethod) {
-		return nil, nil, nil, false, false
-	}
-	ws1 := 0
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
-		if line[i] == '\t' {
-			hasTabOrDoubleSpace = true
-		}
-		ws1++
-		i++
-	}
-	if ws1 > 1 {
-		hasTabOrDoubleSpace = true
-	}
-	tStart := i
-	for i < len(line) && line[i] != ' ' && line[i] != '\t' {
-		i++
-	}
-	if i == tStart || i >= len(line) {
-		return nil, nil, nil, false, false
-	}
-	target = line[tStart:i]
-	ws2 := 0
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
-		if line[i] == '\t' {
-			hasTabOrDoubleSpace = true
-		}
-		ws2++
-		i++
-	}
-	if ws2 > 1 {
-		hasTabOrDoubleSpace = true
-	}
-	ver = line[i:]
+	ver = line[c.Tail:]
 	if len(ver) < 6 || !sliceHasPrefixASCII(ver, "http/") {
 		return nil, nil, nil, false, false
 	}
-	for _, c := range ver[5:] {
-		if !jsonDigit(c) && c != '.' {
+	for _, ch := range ver[5:] {
+		if !jsonDigit(ch) && ch != '.' {
 			return nil, nil, nil, false, false
 		}
 	}
-	return rawMethod, target, ver, hasTabOrDoubleSpace, true
+	unusual := c.Start != c.HeadEnd+1 || c.Tail != c.End+1 || line[c.HeadEnd] != ' ' || line[c.End] != ' '
+	return line[:c.HeadEnd], line[c.Start:c.End], ver, unusual, true
 }
 
 func embeddedHTTPProtocolOrHeaderProof(b []byte) scalarProof {

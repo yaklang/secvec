@@ -612,7 +612,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		var body []byte
 
 		reqLine, remLines := nextHTTPLine(rawReq)
-		m, target, ambiguous := parseRequestLineBytes(reqLine)
+		outer, record := requestColumns.Split(reqLine)
+		m, target, ambiguous := requestTarget(reqLine, outer)
 		if ambiguous && sc.batch.regions != nil && sc.batch.regions.screen {
 			sc.batch.stats.mark(HTTPAmbiguousTarget)
 		}
@@ -791,7 +792,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if len(pBatch.slots) > prev {
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocPath)
 				}
-			} else if wk := inspectOuterRequestLineAndPath(reqLine, rawPath); wk != wireAlertNone {
+			} else if wk := inspectOuterRequestLineAndPath(reqLine, rawPath, record); wk != wireAlertNone {
 				pBatch.wireIntegrity.recordAlert(wk, -1, LocPath)
 			}
 		}
@@ -2043,8 +2044,13 @@ func supportedRequestLine(line, target, raw []byte, wire bool) bool {
 }
 
 func parseRequestLineBytes(line []byte) (method string, target []byte, ambiguous bool) {
-	sp1 := bytes.IndexByte(line, ' ')
-	if sp1 <= 0 {
+	outer, _ := requestColumns.Split(line)
+	return requestTarget(line, outer)
+}
+
+func requestTarget(line []byte, columns ragel.Columns) (method string, target []byte, ambiguous bool) {
+	sp1 := columns.HeadEnd
+	if sp1 == 0 || sp1 == len(line) {
 		return "GET", line, true
 	}
 	mBytes := line[:sp1]
@@ -2066,11 +2072,9 @@ func parseRequestLineBytes(line []byte) (method string, target []byte, ambiguous
 	default:
 		method = strings.ToUpper(string(mBytes))
 	}
-	rest := line[sp1+1:]
-	for len(rest) > 0 && rest[0] == ' ' {
-		rest = rest[1:]
-	}
-	if sp2 := bytes.IndexByte(rest, ' '); sp2 >= 0 {
+	rest := line[columns.Start:]
+	if columns.End < len(line) {
+		sp2 := columns.End - columns.Start
 		// A proxy or log exporter may have decoded spaces in the target.
 		// Retain the entire value for inspection and flag uncertain framing.
 		if version := rest[sp2+1:]; len(version) > 8 || !bytes.HasPrefix(version, []byte("HTTP/")) {

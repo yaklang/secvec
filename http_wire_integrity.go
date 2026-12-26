@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"strings"
 	"unsafe"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // HTTPSmugglingFlags identifies HTTP/1.x parser-differential desynchronization
@@ -217,32 +219,20 @@ func (s *httpWireIntegrityState) beginRequest(method string, rawReq, reqLine, ta
 	}
 }
 
-func inlineEncodedRequestLineHeader(target []byte) bool {
-	if len(target) < 16 || len(target) > 512 {
-		return false
-	}
-	// The two wire spellings share both delimiters and differ by
-	// one version digit. A percent at the suffix can also start a match.
-	const prefix = "%20http/1."
-	const width = len(prefix) + 1 + len("%20")
-	for off := 1; off+width < len(target); {
-		pos := bytes.IndexByte(target[off:len(target)-width], '%')
-		if pos < 0 {
-			break
-		}
-		i := off + pos
-		off = i + 1
-		if v := target[i+len(prefix)]; (v != '0' && v != '1') || string(target[i+width-3:i+width]) != "%20" || !httpHasPrefixFold(target[i:], prefix) {
-			continue
-		}
-		tail := target[i+width:]
-		for _, hdr := range [...]string{"host:", "host%3a", "content-length:", "content-length%3a", "transfer-encoding:", "transfer-encoding%3a", "x-forwarded-for:", "x-forwarded-for%3a", "authorization:", "authorization%3a"} {
-			if httpHasPrefixFold(tail, hdr) {
-				return true
+var inlineRequestHeaders = func() *miniMaskAC {
+	var patterns []miniMaskACPat
+	for _, version := range []string{"%20http/1.0%20", "%20http/1.1%20"} {
+		for _, key := range []string{"host", "content-length", "transfer-encoding", "x-forwarded-for", "authorization"} {
+			for _, sep := range []string{":", "%3a"} {
+				patterns = append(patterns, miniMaskACPat{0, version + key + sep})
 			}
 		}
 	}
-	return false
+	return newMiniMaskAC(patterns)
+}()
+
+func inlineEncodedRequestLineHeader(target []byte) bool {
+	return len(target) >= 16 && len(target) <= 512 && inlineRequestHeaders.matches(target[1:]) != 0
 }
 
 func isHTTP2PseudoHeaderOnHTTP1(ln []byte) bool {
@@ -257,11 +247,39 @@ func isHTTP2PseudoHeaderOnHTTP1(ln []byte) bool {
 	return false
 }
 
-func inspectOuterRequestLineAndPath(reqLine, rawPath []byte) httpWireAlertKind {
+const (
+	pathWireAnomaly = iota
+	pathPrivilege
+	pathWirePercent
+	pathSeparator
+)
+
+var pathPrivilegeSpecs = []miniMaskACPat{
+	{pathPrivilege, ";admin=true"}, {pathPrivilege, ";admin=1"},
+	{pathPrivilege, ";is_admin=true"}, {pathPrivilege, ";role=admin"},
+}
+var pathPrivilegeTokens = newMiniMaskAC(pathPrivilegeSpecs)
+var pathWireTokens = func() *miniMaskAC {
+	patterns := []miniMaskACPat{
+		{pathWireAnomaly, "%ef%bc%8f"}, {pathWireAnomaly, "/..%2f"},
+		{pathWireAnomaly, "%2e%2e%2f"}, {pathWireAnomaly, "%00"},
+		{pathWireAnomaly, "%e2%88%95"}, {pathWireAnomaly, "..%5c"},
+		{pathWireAnomaly, "/..;/"}, {pathWireAnomaly, "/.;/"},
+		{pathWirePercent, "%"}, {pathSeparator, ";"}, {pathSeparator, "%3b"},
+	}
+	for _, t := range hppPercentPatterns {
+		if t.bit == hppOverlong {
+			patterns = append(patterns, miniMaskACPat{pathWireAnomaly, t.lit})
+		}
+	}
+	return newMiniMaskAC(append(patterns, pathPrivilegeSpecs...))
+}()
+
+func inspectOuterRequestLineAndPath(reqLine, rawPath []byte, record ragel.Columns) httpWireAlertKind {
 	if bytes.HasPrefix(reqLine, []byte("PRI ")) && containsMIMEFoldASCII(reqLine[:min(len(reqLine), 40)], "HTTP/2.0") {
 		return wireAlertSmuggling
 	}
-	if rm, _, vr, wsAnom, ok := splitFirstRequestLine(reqLine); ok {
+	if rm, _, vr, wsAnom, ok := splitRequestRecord(reqLine, record); ok {
 		for _, c := range rm {
 			if c >= 'a' && c <= 'z' {
 				return wireAlertSmuggling
@@ -282,21 +300,18 @@ func inspectOuterRequestLineAndPath(reqLine, rawPath []byte) httpWireAlertKind {
 			return wireAlertSmuggling
 		}
 	}
-	if len(rawPath) > 0 {
-		if containsMIMEFoldASCII(rawPath, "%ef%bc%8f") || containsMIMEFoldASCII(rawPath, "/..%2f") ||
-			containsMIMEFoldASCII(rawPath, "%2e%2e%2f") || containsMIMEFoldASCII(rawPath, "%00") ||
-			containsMIMEFoldASCII(rawPath, "%e2%88%95") || containsMIMEFoldASCII(rawPath, "..%5c") ||
-			bytes.Contains(rawPath, []byte("/..;/")) || bytes.Contains(rawPath, []byte("/.;/")) ||
-			overlongOrUEscapeProof(rawPath) {
-			return wireAlertSmuggling
-		}
+	facts := pathWireTokens.matches(rawPath)
+	if facts&(1<<pathWireAnomaly) != 0 {
+		return wireAlertSmuggling
+	}
+	// A single unquote can produce ';' only from ';' or '%3b'.
+	// Longer paths retain the wire interpretation and its original limit.
+	if facts&(1<<pathSeparator) != 0 {
 		var pbuf [1024]byte
-		pchk := rawPath
-		if len(rawPath) <= len(pbuf) && bytes.IndexByte(rawPath, '%') >= 0 {
-			pchk = urlUnquoteLoose(rawPath, false, pbuf[:0])
+		if len(rawPath) <= len(pbuf) && facts&(1<<pathWirePercent) != 0 {
+			facts = pathPrivilegeTokens.matches(urlUnquoteLoose(rawPath, false, pbuf[:0]))
 		}
-		if containsMIMEFoldASCII(pchk, ";admin=true") || containsMIMEFoldASCII(pchk, ";admin=1") ||
-			containsMIMEFoldASCII(pchk, ";is_admin=true") || containsMIMEFoldASCII(pchk, ";role=admin") {
+		if facts&(1<<pathPrivilege) != 0 {
 			return wireAlertHPP
 		}
 	}
