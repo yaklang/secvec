@@ -200,7 +200,7 @@ func TestRelativeReferenceGuard(t *testing.T) {
 // substring matcher here would undo the work sharing between consumers.
 func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, name := range []string{"field_literals.go", "http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_form_plan.go", "field_projections.go", "destination_plan.go", "island_words.go"} {
+	for _, name := range []string{"field_literals.go", "scalar_record_plan.go", "http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_form_plan.go", "field_projections.go", "destination_plan.go", "island_words.go"} {
 		f, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)

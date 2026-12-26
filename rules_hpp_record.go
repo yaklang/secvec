@@ -1372,105 +1372,6 @@ func hasKidInjectionToken(kid []byte) bool {
 	return false
 }
 
-func extractFlatJSONStringField(obj []byte, field string, dst []byte) ([]byte, bool, bool) {
-	// Returns (value, found, nonStringType)
-	if len(obj) < 2 || obj[0] != '{' {
-		return nil, false, false
-	}
-	i := 1
-	for i < len(obj) {
-		for i < len(obj) && (obj[i] <= ' ' || obj[i] == ',') {
-			i++
-		}
-		if i >= len(obj) || obj[i] == '}' {
-			break
-		}
-		if obj[i] != '"' {
-			return nil, false, false
-		}
-		kStart := i + 1
-		i++
-		for i < len(obj) && obj[i] != '"' {
-			if obj[i] == '\\' && i+1 < len(obj) {
-				i += 2
-				continue
-			}
-			i++
-		}
-		if i >= len(obj) {
-			return nil, false, false
-		}
-		key := obj[kStart:i]
-		i++
-		for i < len(obj) && obj[i] <= ' ' {
-			i++
-		}
-		if i >= len(obj) || obj[i] != ':' {
-			return nil, false, false
-		}
-		i++
-		for i < len(obj) && obj[i] <= ' ' {
-			i++
-		}
-		if i >= len(obj) {
-			return nil, false, false
-		}
-		matchKey := string(key) == field
-		if obj[i] == '"' {
-			vStart := i + 1
-			i++
-			for i < len(obj) && obj[i] != '"' {
-				if obj[i] == '\\' && i+1 < len(obj) {
-					i += 2
-					continue
-				}
-				i++
-			}
-			if i >= len(obj) {
-				return nil, false, false
-			}
-			rawVal := obj[vStart:i]
-			i++
-			if matchKey {
-				if findByte(rawVal, '\\') >= 0 && len(rawVal) <= len(dst) {
-					n, _ := unescapeJSONIntoStackBufMasked(rawVal, dst)
-					return dst[:n], true, false
-				}
-				return rawVal, true, false
-			}
-		} else {
-			if matchKey {
-				return nil, true, true
-			}
-			depth := 0
-			for i < len(obj) {
-				c := obj[i]
-				if c == '"' {
-					i++
-					for i < len(obj) && obj[i] != '"' {
-						if obj[i] == '\\' && i+1 < len(obj) {
-							i += 2
-							continue
-						}
-						i++
-					}
-				} else if c == '{' || c == '[' {
-					depth++
-				} else if c == '}' || c == ']' {
-					if depth == 0 {
-						break
-					}
-					depth--
-				} else if c == ',' && depth == 0 {
-					break
-				}
-				i++
-			}
-		}
-	}
-	return nil, false, false
-}
-
 func jwtScalarTamperProof(data, fieldName []byte) scalarProof {
 	// 1. Standard eyJ...eyJ...sig JWS scan
 	for off := 0; off+12 < len(data); {
@@ -1515,10 +1416,11 @@ func jwtScalarTamperProof(data, fieldName []byte) scalarProof {
 			continue
 		}
 		var uAlg, uKid, uJku, uX5u [256]byte
-		alg, _, badAlg := extractFlatJSONStringField(hRaw, "alg", uAlg[:])
-		kid, _, badKid := extractFlatJSONStringField(hRaw, "kid", uKid[:])
-		jku, _, badJku := extractFlatJSONStringField(hRaw, "jku", uJku[:])
-		x5u, _, badX5u := extractFlatJSONStringField(hRaw, "x5u", uX5u[:])
+		header := selectTokenHeader(hRaw)
+		alg, _, badAlg := header.value(0, uAlg[:])
+		kid, _, badKid := header.value(1, uKid[:])
+		jku, _, badJku := header.value(2, uJku[:])
+		x5u, _, badX5u := header.value(3, uX5u[:])
 		if badAlg || badKid || badJku || badX5u {
 			continue
 		}
@@ -1554,7 +1456,8 @@ func jwtScalarTamperProof(data, fieldName []byte) scalarProof {
 			openIdx := findLastByte(data[:idx], '{')
 			if openIdx >= 0 {
 				var uKid [256]byte
-				kid, _, badKid := extractFlatJSONStringField(data[openIdx:idx+1], "kid", uKid[:])
+				header := selectTokenHeader(data[openIdx : idx+1])
+				kid, _, badKid := header.value(1, uKid[:])
 				if !badKid && len(kid) > 0 && hasKidInjectionToken(kid) {
 					return scalarProof{ClassAuthTamper, "jwt_kid_header_injection"}
 				}
@@ -1609,7 +1512,8 @@ func nonCanonicalAlgNoneOrForgedJWT(data []byte) bool {
 			continue
 		}
 		var uAlg [64]byte
-		alg, ok, bad := extractFlatJSONStringField(hRaw, "alg", uAlg[:])
+		header := selectTokenHeader(hRaw)
+		alg, ok, bad := header.value(0, uAlg[:])
 		if !ok || bad {
 			continue
 		}

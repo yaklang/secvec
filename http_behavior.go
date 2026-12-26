@@ -432,7 +432,9 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			}
 		}
 		w.frame.batch.stats.SerializedContent |= serFlags
-		if !threat && !hasPendingGhost && ok && cm.jwtObservation() == JWTUnsigned && !hasPrivilegedJWTClaims(rawSlice) {
+		// tokenThreat already required the privilege check to be negative
+		// for this exact unsigned observation and original field.
+		if !threat && !hasPendingGhost && ok && cm.jwtObservation() == JWTUnsigned {
 			meta.benignUnsignedJWT = true
 		}
 		if serFlags != 0 && serState == serialStateVerifiedBenign && !threat && !hasPendingGhost && !meta.truncated && !meta.broken &&
