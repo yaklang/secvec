@@ -340,54 +340,65 @@ const lineLookup = "${logback:"
 
 var encodedBreakSpecs = []miniMaskACPat{
 	{0, "%0d"}, {0, "%0a"}, {0, "%250d"}, {0, "%250a"},
-	{1, "\\u000d"}, {1, "\\u000a"}, {1, "\\r"}, {1, "\\n"},
+	{4, "\\u000d"}, {4, "\\u000a"}, {1, "\\r"}, {1, "\\n"},
 	{2, "%1b"},
 	{3, "%c2%85"}, {3, "%25c2%2585"}, {3, "%e2%80%a8"}, {3, "%e2%80%a9"},
 }
 
-var encodedBreaks = newMiniMaskAC(encodedBreakSpecs)
+var lineDictionary = func() []ragel.LiteralBit {
+	spec := []ragel.LiteralBit{{Bit: factLineLookup, Text: lineLookup}}
+	for _, p := range encodedBreakSpecs {
+		spec = append(spec, ragel.LiteralBit{Bit: factLineBase + p.bit, Text: p.lit})
+	}
+	return spec
+}()
+var lineOnly = compileFieldLiterals(lineDictionary)
 
 const (
 	linePercent uint64 = 1 << iota
 	lineSlash
 	lineEscape
 	lineUnicode
-	lineBreaks = linePercent | lineSlash | lineUnicode
+	lineJSON
+	lineLookupHit
+	lineBreaks = linePercent | lineSlash | lineUnicode | lineJSON
 )
 
-func (f literalEvidence) hasLineLookup(b []byte) bool {
-	if f.known && f.size == len(b) {
-		return f.bits&(1<<factLineLookup) != 0
-	}
-	return containsFoldSlice(b, lineLookup)
+type lineProjection struct {
+	bits        uint64
+	low         uint64
+	high, slash bool
 }
+
+// The wire and normalized track share their stream's passive word and
+// alphabet. Independent spellings without an alphabet collect both together.
+func (f literalEvidence) projectLine(b []byte, m *[4]uint64) lineProjection {
+	if len(b) == 0 {
+		return lineProjection{}
+	}
+	var bits uint64
+	if m == nil {
+		var v ragel.LiteralView
+		lineOnly.Observe(&v, b)
+		bits, m = v.Bits[0], &v.Mask
+	} else if f.known && f.size == len(b) {
+		bits = f.bits
+	} else if maskHas(m, '%') || maskHas(m, '\\') || maskHas(m, '$') && maskHas(m, ':') {
+		bits, _ = lineOnly.MatchesMasked(b, m)
+	}
+	return lineProjection{
+		bits: bits >> factLineBase & (lineLookupHit | lineEscape | lineBreaks),
+		low:  m[0], high: m[2]|m[3] != 0, slash: maskHas(m, '\\'),
+	}
+}
+
+func (v lineProjection) hasBreak() bool { return v.low&(1<<'\r'|1<<'\n') != 0 }
 
 func encodedLineFacts(b []byte, m *[4]uint64) uint64 {
 	return literalEvidence{}.lineFacts(b, m)
 }
-
 func (f literalEvidence) lineFacts(b []byte, m *[4]uint64) uint64 {
-	var eligible uint64
-	if m == nil || maskHas(m, '%') && maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd')) {
-		eligible |= linePercent
-	}
-	if m == nil || maskHas(m, '\\') {
-		eligible |= lineSlash
-	}
-	if m == nil || maskHas(m, '%') && (maskLetter(m, 'c') || maskLetter(m, 'e')) {
-		eligible |= lineUnicode
-	}
-	const esc = 1<<'%' | 1<<'1'
-	if m == nil || m[0]&esc == esc && maskLetter(m, 'b') {
-		eligible |= lineEscape
-	}
-	if eligible == 0 {
-		return 0
-	}
-	if f.known && f.size == len(b) {
-		return f.bits >> factLineBase & eligible
-	}
-	return encodedBreaks.matchesMasked(b, m) & eligible
+	return f.projectLine(b, m).bits &^ lineLookupHit
 }
 
 // encodedCRLFScalarProof detects multi-encoded CRLF header/HTML splitting,
@@ -424,15 +435,10 @@ func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, r
 	if len(raw) < 6 || len(raw) > 1536 {
 		return scalarProof{}
 	}
-	const lookup = 1<<'$' | 1<<':'
-	if (rm == nil || rm[0]&lookup == lookup) && r.hasLineLookup(raw) ||
-		len(dec) > 0 && (dm == nil || dm[0]&lookup == lookup) && d.hasLineLookup(dec) {
+	wire, norm := r.projectLine(raw, rm), d.projectLine(dec, dm)
+	rawFacts, decFacts := wire.bits, norm.bits
+	if (rawFacts|decFacts)&lineLookupHit != 0 {
 		return scalarProof{ClassCRLF, "logback_lookup"}
-	}
-	rawFacts := r.lineFacts(raw, rm)
-	var decFacts uint64
-	if len(dec) != 0 {
-		decFacts = d.lineFacts(dec, dm)
 	}
 	if (rawFacts|decFacts)&lineEscape != 0 {
 		src := raw
@@ -443,53 +449,58 @@ func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, r
 			return scalarProof{ClassCRLF, "terminal_escape"}
 		}
 	}
-	if len(raw) <= 512 && (rm == nil && hasHighByte(raw) || rm != nil && rm[2]|rm[3] != 0) {
+	if len(raw) <= 512 && wire.high {
 		if p := fullwidthOrUnicodeCRLF(raw); p.family != "" {
 			return p
 		}
 	}
-	if len(dec) > 0 && len(dec) <= 512 && (dm == nil && hasHighByte(dec) || dm != nil && dm[2]|dm[3] != 0) {
+	if len(dec) <= 512 && norm.high {
 		if p := fullwidthOrUnicodeCRLF(dec); p.family != "" {
 			return p
 		}
 	}
-	hasRawBreak := rm != nil && rm[0]&(1<<'\r'|1<<'\n') != 0 ||
-		rm == nil && (findByte(raw, '\r') >= 0 || findByte(raw, '\n') >= 0)
-	if !hasRawBreak && (rawFacts|decFacts)&lineBreaks == 0 {
+	if !wire.hasBreak() && (rawFacts|decFacts)&lineBreaks == 0 {
 		return scalarProof{}
 	}
 	view := raw
-	var buf1 [1536]byte
-	var buf2 [1536]byte
-	if (isJSONStr || containsFoldSlice(raw, `\u000d`) || containsFoldSlice(raw, `\u000a`)) && findByte(raw, '\\') >= 0 {
+	var buf1, buf2 [1536]byte
+	if wire.slash && (isJSONStr || rawFacts&lineJSON != 0) {
 		if jsonView != nil {
 			view = jsonView
 		} else if v, ok := views.readJSON(raw, buf1[:0], false); ok {
 			view = v
 		}
-	} else if rm != nil && maskHas(rm, '%') || rm == nil && findByte(raw, '%') >= 0 {
+	} else if wire.low&(1<<'%') != 0 {
 		if v, ok := views.text(raw, nil, nil, !isJSONStr, buf1[:0]); ok {
 			view = v
-		} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0 || decFacts&lineBreaks != 0) {
+		} else if norm.hasBreak() || decFacts&lineBreaks != 0 {
 			view = dec
 		}
-	} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0) {
+	} else if norm.hasBreak() {
 		view = dec
 	}
-	for round := 0; round < 2; round++ {
-		if encodedLineFacts(view, nil)&(linePercent|lineUnicode) != 0 {
-			dst := buf2[:0]
-			if round == 1 {
-				dst = buf1[:0]
-			}
-			if v, ok := singlePercentDecodeUTF8(view, false, dst); ok && len(v) < len(view) {
-				view = v
-				continue
-			}
-		}
-		break
+
+	// Only a new spelling needs a fresh projection. Both committed
+	// tracks have already passed their wide-character checks above.
+	current, independent := wire, false
+	if len(view) > 0 && len(view) == len(dec) && &view[0] == &dec[0] {
+		current = norm
+	} else if len(view) != len(raw) || &view[0] != &raw[0] {
+		current, independent = literalEvidence{}.projectLine(view, nil), true
 	}
-	if len(view) <= 512 && hasHighByte(view) {
+	for round := 0; round < 2 && current.bits&(linePercent|lineUnicode) != 0; round++ {
+		dst := buf2[:0]
+		if round == 1 {
+			dst = buf1[:0]
+		}
+		v, ok := singlePercentDecodeUTF8(view, false, dst)
+		if !ok || len(v) >= len(view) {
+			break
+		}
+		view, independent = v, true
+		current = literalEvidence{}.projectLine(view, nil)
+	}
+	if independent && len(view) <= 512 && current.high {
 		if p := fullwidthOrUnicodeCRLF(view); p.family != "" {
 			return p
 		}

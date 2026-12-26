@@ -1226,10 +1226,8 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 				}
 			}
 		case pfCRLF:
-			if findByte(orig, '\n') >= 0 || findByte(orig, '\r') >= 0 {
-				if cp := (*fieldProjections)(nil).checkLineViews(orig, nil, false, nil, nil, nil, facts, literalEvidence{}); cp.family != "" {
-					return cp
-				}
+			if cp := (*fieldProjections)(nil).checkLineViews(orig, nil, false, m, nil, nil, facts, literalEvidence{}); cp.family != "" {
+				return cp
 			}
 		case pfHPP:
 			if len(b) != len(orig) {

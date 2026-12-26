@@ -24,7 +24,7 @@ const (
 	factHeadBase      = factRecordBase + sfCount
 	factSchema        = factHeadBase + len(islandHeadClasses)
 	factLineBase      = factSchema + 1
-	factLineLookup    = factLineBase + 4
+	factLineLookup    = factLineBase + 5
 	factExcerptBase   = factLineLookup + 1
 	factEscapedEquals = factExcerptBase + upExcerptCount
 	factObjectSeries  = factEscapedEquals + 1
@@ -100,10 +100,7 @@ var fieldLiterals = func() []ragel.LiteralBit {
 			v = append(v, ragel.LiteralBit{Bit: factHeadBase + i, Text: word})
 		}
 	}
-	v = append(v, ragel.LiteralBit{Bit: factLineLookup, Text: lineLookup})
-	for _, p := range encodedBreakSpecs {
-		v = append(v, ragel.LiteralBit{Bit: factLineBase + p.bit, Text: p.lit})
-	}
+	v = append(v, lineDictionary...)
 	for _, p := range uploadExcerptSpecs {
 		v = append(v, ragel.LiteralBit{Bit: factExcerptBase + p.bit, Text: p.lit})
 	}
