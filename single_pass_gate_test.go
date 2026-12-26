@@ -339,6 +339,7 @@ func TestHTTPUnresolvedFieldsHaveOneExecution(t *testing.T) {
 func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
+		"http_field_plan.go":            {"cookieLabel"},
 		"morpheme_detection.go":         {"readView"},
 		"rules_object_template.go":      {"deserLitPreGate"},
 		"payload_scalar_proof.go":       {"scalarCue", "canObjectTemplatePreMask"},
@@ -366,6 +367,12 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 				}
 				found = true
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if path == "http_field_plan.go" {
+						switch n.(type) {
+						case *ast.ForStmt, *ast.RangeStmt:
+							t.Errorf("%s: field grammars belong to Minirehs", files.Position(n.Pos()))
+						}
+					}
 					if path == "island_lamps_v042.go" {
 						switch n.(type) {
 						case *ast.IndexExpr, *ast.ForStmt, *ast.RangeStmt:
@@ -384,9 +391,9 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 						id = c.Sel.Name
 					}
 					switch path {
-					case "rules_object_template.go", "field_literals.go", "payload_scalar_proof.go":
+					case "http_field_plan.go", "rules_object_template.go", "field_literals.go", "payload_scalar_proof.go":
 						switch id {
-						case "findByte", "IndexByte", "seekToken", "hasToken", "hasYsoserialFast", "hasDotMarshalLoadFast":
+						case "findByte", "findLastByte", "IndexByte", "LastIndexByte", "seekToken", "hasToken", "hasYsoserialFast", "hasDotMarshalLoadFast":
 							t.Errorf("%s: %s must use the compiled field dictionary", files.Position(n.Pos()), name)
 						}
 					}

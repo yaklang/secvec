@@ -164,3 +164,123 @@ func isStrictCleanAlnumPipeCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[4]
 	}
 	return meta.passesEncodedGuard(LocCookie, raw, view, rm, vm) && (!maskHas(vm, '.') || !hasTailExecExt(view))
 }
+
+// These grammars are conditional on the committed alphabet. Keeping them
+// off the common cookie DFA avoids a product with the numeric map grammar.
+const (
+	labelSigned uint64 = 1 << iota
+	labelDoubleDot
+	labelDoubleDash
+	labelVariables
+)
+
+var labelShape = compileWireForms(
+	`[a-zA-Z0-9_.]{24,}-[0-9]{10}-1\.[a-zA-Z0-9_.-]+`,
+	`[a-zA-Z0-9_.:|#$*-]*\.\.[a-zA-Z0-9_.:|#$*-]*`,
+	`[a-zA-Z0-9_.:|#$-]*--[a-zA-Z0-9_.:|#$-]*`,
+	`(?:[a-zA-Z0-9_:.-]|\$[A-Za-z_])+`,
+)
+var labelVersion = compileWireForms(`FPID[0-9]\.[0-9]\.`)
+var labelToken = compileWireForms(`(?:[A-Za-z0-9+/_-]|%2[FfBb])+`)
+var labelTimestamp = compileWireForms(`=*(?:%3[Dd])*\.[0-9]{9,13}`)
+var labelHead = ragel.Base64Frame{Outer: ragel.Base64Label{IgnoreCRLF: true}, Prefix: "gcp-", MinSize: 18}
+var labelLayer = ragel.Base64Label{TrimPadding: true, IgnoreCRLF: true}
+
+var labelID = ragel.Base64Frame{Outer: labelLayer, Prefix: "uid=", MinSize: 48, Inner: &labelLayer}
+
+func (words *httpWordFacts) cookieLabel(raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace, meta *httpFieldMeta) bool {
+	eng := w.engine
+	n := len(raw)
+	if n < 5 || n > 1024 || (rm[2]|rm[3]) != 0 {
+		return false
+	}
+	// Admit a lowercase final label only after the common word plan
+	// has checked the entire field, including cross-word delimiters.
+	const domAllowed0 = (uint64(0x3ff) << '0') | (1 << '-') | (1 << '.')
+	const domAllowed1 = uint64(0x3ffffff) << ('a' - 64)
+	if n <= 64 && maskHas(rm, '.') && rm[0]&^domAllowed0 == 0 && rm[1]&^domAllowed1 == 0 &&
+		raw[n-1] != '.' && raw[n-1] != '-' && eng != nil {
+		words.projectHTTPWords(raw, getHTTPFastScalarTables(eng))
+		t := words.lowerTail
+		if words.ok && words.pairs&pairDots == 0 && t >= 2 && t <= 8 && n-t > 1 && raw[n-t-1] == '.' &&
+			!isExecExt(raw[n-t:]) && !hasPrototypeBytesFoldMasked(raw, rm) {
+			return true
+		}
+	}
+	// The core width counts transmitted bytes, including a complete
+	// encoded separator. Padding and timestamp are separate productions.
+	if n >= 48 && n <= 128 && raw[0] == 'F' && labelVersion.Classify(raw[:8]) != 0 {
+		_, end := labelToken.LongestPrefix(raw[8:])
+		if end >= 20 && labelTimestamp.Classify(raw[8+end:]) != 0 && !hasMagicB64OrSerLead(raw[8:8+end]) {
+			return true
+		}
+	}
+	if n >= 80 && n <= 768 && maskHas(rm, '-') && maskHas(rm, '.') && !maskHas(rm, '%') &&
+		!(raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J') && rm[0]&^domAllowed0 == 0 && rm[1]&^(domAllowed1|(1<<('_'-64))|0x07fffffe) == 0 &&
+		labelShape.Classify(raw)&(labelSigned|labelDoubleDot) == labelSigned && !hasPrototypeBytesFoldMasked(raw, rm) {
+		return true
+	}
+	if n >= 8 && n <= 1024 && maskHas(rm, '*') && maskHas(rm, '.') {
+		const dyAllowed0 = (uint64(0x3ff) << '0') | (1 << '.') | (1 << '*')
+		if (rm[0]&^dyAllowed0) == 0 && rm[1] == 0 && raw[0] >= '0' && raw[0] <= '9' && raw[n-1] >= '0' && raw[n-1] <= '9' && labelShape.Classify(raw)&labelDoubleDot == 0 {
+			return true
+		}
+	}
+	// 6. Tealium utag_main: "v_id:<hex>$_sn:<d>$_se:<d>..." (pure [A-Za-z0-9_.\-:$]+ where every '$' is followed by [A-Za-z_]).
+	if n >= 16 && n <= 1024 && maskHas(rm, '$') && maskHas(rm, ':') {
+		const utagAllowed0 = (uint64(0x3ff) << '0') | (1 << '$') | (1 << '-') | (1 << '.') | (1 << ':')
+		const utagAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
+		if (rm[0]&^utagAllowed0) == 0 && (rm[1]&^utagAllowed1) == 0 && raw[0] != '.' && raw[0] != ':' && raw[n-1] != '.' &&
+			labelShape.Classify(raw)&(labelDoubleDot|labelDoubleDash|labelVariables) == labelVariables && !hasPrototypeBytesFoldMasked(raw, rm) {
+			return true
+		}
+	}
+	if n >= 12 && n <= 512 && maskHas(rm, '#') && raw[n-1] != '#' && raw[n-1] != '.' {
+		const hashAllowed0 = (uint64(0x3ff) << '0') | (1 << '#') | (1 << '-') | (1 << '.') | (1 << ':')
+		const hashAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64)) | (1 << ('|' - 64))
+		if (rm[0]&^hashAllowed0) == 0 && (rm[1]&^hashAllowed1) == 0 && labelShape.Classify(raw)&(labelDoubleDot|labelDoubleDash) == 0 &&
+			!sliceHasPrefixASCII(raw, "http") && !sliceHasPrefixASCII(raw, "data:") && !sliceHasPrefixASCII(raw, "phar:") && !sliceHasPrefixASCII(raw, "file:") &&
+			!hasPrototypeBytesFoldMasked(raw, rm) {
+			return true
+		}
+	}
+	// 8. LiveConnect _lc2_fpi ("<12hex>--<26alnum>") & GCP checkout_session_token ("Z2NwL..." -> "gcp-<region>:<ulid>...").
+	if n >= 32 && n <= 64 && maskHas(rm, '-') && !maskHas(rm, '.') && !maskHas(rm, '%') {
+		const lcAllowed0 = (uint64(0x3ff) << '0') | (1 << '-')
+		const lcAllowed1 = (uint64(0x3ffffff) << ('a' - 64))
+		if (rm[0]&^lcAllowed0) == 0 && (rm[1]&^lcAllowed1) == 0 && raw[0] != '-' && raw[n-1] != '-' {
+			return true
+		}
+	}
+	if n >= 48 && n <= 3072 && raw[0] == 'Z' && raw[1] == '2' && raw[2] == 'N' && raw[3] == 'w' && raw[4] == 'L' {
+		const gcpAllowed0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '-') | (1 << '/') | (1 << '=') | (1 << '%')
+		const gcpAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
+		if (rm[0]&^gcpAllowed0) == 0 && (rm[1]&^gcpAllowed1) == 0 {
+			view := raw
+			if maskHas(rm, '%') {
+				var ok bool
+				view, _, ok = w.fieldViews(meta).layer(raw, nil, false, printableWirePlan)
+				if !ok {
+					view = nil
+				}
+			}
+			if len(view) >= 40 {
+				var head [18]byte
+				facts := labelHead.Project(view[:24], head[:])
+				if facts.Status == 0 {
+					return true
+				}
+			}
+		}
+	}
+	// 4. Pinterest _pin_unauth: Base64 of "uid=<base64-of-36char-uuid>" (starts with "dWlkP[A-Z]").
+	if n >= 64 && n <= 128 && !maskHas(rm, '%') && !maskHas(rm, '.') &&
+		raw[0] == 'd' && raw[1] == 'W' && raw[2] == 'l' && raw[3] == 'k' && raw[4] == 'P' &&
+		(raw[5] >= 'A' && raw[5] <= 'Z') &&
+		isPureBase64Mask(rm) {
+		var body [100]byte
+		facts := labelID.Project(raw, body[:])
+		return facts.Status == 0 && facts.Written == 36 && isStrictCleanUUIDOrHex(body[:36])
+	}
+	return false
+}

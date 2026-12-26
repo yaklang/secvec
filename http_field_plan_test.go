@@ -97,7 +97,7 @@ func TestHTTPWordFieldCompletion(t *testing.T) {
 			if early {
 				mask = computeBytePresenceMask(raw)
 			}
-			if ok := w.tryVerifyPreC99PureASCIIZeroSignal(0, raw, f, &mask, early); ok != c.allowed {
+			if ok := w.tryVerifyPreC99PureASCIIZeroSignal(0, raw, f, &mask, early, &httpWordFacts{}); ok != c.allowed {
 				t.Errorf("caption %q, mask ready %v, accepted %v", c.text, early, ok)
 			}
 		}
@@ -166,6 +166,40 @@ func TestWireCookieConditionalForms(t *testing.T) {
 		var c httpFieldMeta
 		if got := isStrictCleanAlnumPipeCookiePreC99(&c, raw, &mask, &w); got != tc.partsOK {
 			t.Errorf("segment form %q got %t", raw, got)
+		}
+	}
+}
+
+func TestCookieLabelCompletion(t *testing.T) {
+	w := &HTTPRegionWorkspace{engine: getRulesEngine()}
+	prefix := "FPID2.2." + strings.Repeat("a%2b", 6)
+	signed := strings.Repeat("abc", 9) + "-1234567890-1."
+	for _, c := range []struct {
+		text    string
+		allowed bool
+	}{
+		{"aaa-ice.pie", true},
+		{"aaa-ice.PiE", false},
+		{"aaa..box.net", false},
+		{"box.net-uk", false},
+		{prefix + "==%3d.1234567890", true},
+		{prefix + "%3d==.1234567890", false},
+		{prefix + "===%3d.12345678", false},
+		{signed + strings.Repeat("x", 48), true},
+		{signed + strings.Repeat("x", 45) + "..z", false},
+		{"abc$google$_key:123455", true},
+		{"abc$google$4key:123455", false},
+		{"1234.22*1", true},
+		{"123..22*1", false},
+	} {
+		raw := []byte(c.text)
+		mask := computeBytePresenceMask(raw)
+		var x httpWordFacts
+		if got := x.cookieLabel(raw, &mask, w, &httpFieldMeta{}); got != c.allowed {
+			t.Errorf("label %q accepted=%v", c.text, got)
+		}
+		if strings.HasPrefix(c.text, "box.") && !x.ready {
+			t.Fatal("missing committed word result")
 		}
 	}
 }

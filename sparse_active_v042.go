@@ -802,7 +802,9 @@ const (
 const (
 	pairAlways = 1 << iota
 	pairRepeated
+	pairDots
 	wordNonDigit = 1 << 3
+	wordNonLower = 1 << 4
 )
 
 // Declare projections on the same token boundaries. Only the consumer
@@ -817,11 +819,14 @@ func compileHTTPWords(t *httpFastScalarTables) *ragel.WordPlan {
 			{First: ':', Second: ':', Bits: pairAlways},
 			{First: '0', Second: 'X', Bits: pairAlways},
 			{First: '0', Second: 'x', Bits: pairAlways},
-			{First: '.', Second: '.', Bits: pairRepeated},
+			{First: '.', Second: '.', Bits: pairRepeated | pairDots},
 			{First: '-', Second: '-', Bits: pairRepeated},
 		},
 	}
 	for c, id := range spec.Code {
+		if c < 'a' || c > 'z' {
+			spec.Tags[c] |= wordNonLower
+		}
 		if c < '0' || c > '9' {
 			spec.Tags[c] |= wordNonDigit
 		}
@@ -834,7 +839,18 @@ func compileHTTPWords(t *httpFastScalarTables) *ragel.WordPlan {
 
 // Span-level decisions can depend on separators later in the same
 // field. Defer these conditions until EOF instead of peeking ahead.
-func projectHTTPWords(raw []byte, tables *httpFastScalarTables) (mask [4]uint64, symbols int, repeated, ok bool) {
+// Results apply only to the current spelling. A word rejection is
+// terminal for both the label and general pre-admission consumers.
+type httpWordFacts struct {
+	mask      [4]uint64
+	symbols   int
+	lowerTail int
+	pairs     byte
+	ready, ok bool
+}
+
+func (x *httpWordFacts) projectHTTPWords(raw []byte, tables *httpFastScalarTables) {
+	x.ready = true
 	it := tables.words.Words(raw)
 	var ifDot, ifPath, ifSep bool
 	for part, more := it.Next(); more; part, more = it.Next() {
@@ -843,7 +859,10 @@ func projectHTTPWords(raw []byte, tables *httpFastScalarTables) (mask [4]uint64,
 		if part.Tags&wordNonDigit == 0 {
 			ifDot = ifDot || n > 1 && seg[0] == '0' || n <= 3 && isReservedIPFirstOctet(parseSmallDecimal(seg))
 		}
-		cls := part.Tags &^ wordNonDigit
+		if part.End == len(raw) && part.Tags&wordNonLower == 0 {
+			x.lowerTail = n
+		}
+		cls := part.Tags &^ (wordNonDigit | wordNonLower)
 		if n >= 16 && (n > 680 || n%4 != 1) && cls&(httpB64Upper|httpB64Other) == httpB64Upper|httpB64Other &&
 			(cls&httpB64Punct != 0 || n >= 24) && httpSegmentTriggersBase64Peek(seg, cls) {
 			return
@@ -855,17 +874,12 @@ func projectHTTPWords(raw []byte, tables *httpFastScalarTables) (mask [4]uint64,
 			return
 		}
 	}
-	mask = it.Mask
+	mask := it.Mask
 	dot := maskHas(&mask, '.')
 	path := dot || maskHas(&mask, '/') || maskHas(&mask, ':')
 	sep := path || maskHas(&mask, ' ') || maskHas(&mask, '|') || maskHas(&mask, ',')
-	ok = it.Pairs&pairAlways == 0 && !(ifDot && dot || ifPath && path || ifSep && sep)
-	return mask, it.Count, it.Pairs&pairRepeated != 0, ok
-}
-
-func passesFastStage0PureASCII3Gram(raw []byte, tables *httpFastScalarTables) bool {
-	_, _, _, ok := projectHTTPWords(raw, tables)
-	return ok
+	x.ok = it.Pairs&pairAlways == 0 && !(ifDot && dot || ifPath && path || ifSep && sep)
+	x.mask, x.symbols, x.pairs = mask, it.Count, it.Pairs
 }
 
 func cleanIdentifierSpan(view []byte, part ragel.WordSpan) bool {
@@ -1234,201 +1248,6 @@ func isStrictCleanTelemetryKVCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[
 	return (*fieldProjections)(nil).isStrictCleanTelemetryCookie(meta, nil, raw, dec, len(dec) != len(raw) || maskHas(rm, '+'), name, rm, &dm, nil, nil, eng)
 }
 
-func isStrictCleanCloudflareOrAnalyticsCookiePreC99(raw []byte, rm *[4]uint64, dst []byte, eng *payloadRulesEngine) bool {
-	n := len(raw)
-	if n < 5 || n > 1024 || (rm[2]|rm[3]) != 0 {
-		return false
-	}
-	// 1. Clean lowercase domain cookie (e.g. "glossier.com", ".framebridge.com") — zero uppercase so never Base64.
-	const domAllowed0 = (uint64(0x3ff) << '0') | (1 << '-') | (1 << '.')
-	const domAllowed1 = uint64(0x3ffffff) << ('a' - 64)
-	if n >= 5 && n <= 64 && maskHas(rm, '.') && (rm[0]&^domAllowed0) == 0 && (rm[1]&^domAllowed1) == 0 &&
-		raw[n-1] != '.' && raw[n-1] != '-' && !hasToken(raw, "..") {
-		lastDot := findLastByte(raw, '.')
-		if lastDot > 0 && n-1-lastDot >= 2 && n-1-lastDot <= 8 {
-			tld := raw[lastDot+1:]
-			allLow := true
-			for _, c := range tld {
-				if c < 'a' || c > 'z' {
-					allLow = false
-					break
-				}
-			}
-			if allLow && !isExecExt(tld) && !hasPrototypeBytesFold(raw) &&
-				eng != nil && passesFastStage0PureASCII3Gram(raw, getHTTPFastScalarTables(eng)) {
-				return true
-			}
-		}
-	}
-	// 2. GA FPID cookie: "FPID2.2.<b64>(=|%3D)?.<10digits>"
-	if n >= 48 && n <= 128 && raw[0] == 'F' && raw[1] == 'P' && raw[2] == 'I' && raw[3] == 'D' &&
-		(raw[4] >= '0' && raw[4] <= '9') && raw[5] == '.' && (raw[6] >= '0' && raw[6] <= '9') && raw[7] == '.' {
-		lastDot := findLastByte(raw, '.')
-		if lastDot > 24 && n-1-lastDot >= 9 && n-1-lastDot <= 13 {
-			tsOK := true
-			for _, c := range raw[lastDot+1:] {
-				if c < '0' || c > '9' {
-					tsOK = false
-					break
-				}
-			}
-			if tsOK {
-				mid := raw[8:lastDot]
-				for len(mid) >= 3 && mid[len(mid)-3] == '%' && mid[len(mid)-2] == '3' && (mid[len(mid)-1]|32) == 'd' {
-					mid = mid[:len(mid)-3]
-				}
-				for len(mid) > 0 && mid[len(mid)-1] == '=' {
-					mid = mid[:len(mid)-1]
-				}
-				b64OK := len(mid) >= 20
-				for mi := 0; mi < len(mid); mi++ {
-					c := mid[mi]
-					if c == '%' && mi+2 < len(mid) && mid[mi+1] == '2' && ((mid[mi+2]|32) == 'f' || (mid[mi+2]|32) == 'b') {
-						mi += 2
-						continue
-					}
-					if httpBase64Index[c] >= 64 && c != '/' && c != '+' {
-						b64OK = false
-						break
-					}
-				}
-				if b64OK && !hasMagicB64OrSerLead(mid) {
-					return true
-				}
-			}
-		}
-	}
-	// 3. Cloudflare __cf_bm / cf_clearance: "<b64url_or_dot>-<10digits>-1.<d>.<d>.<d>-<b64url_or_dot>"
-	if n >= 80 && n <= 768 && maskHas(rm, '-') && maskHas(rm, '.') && !maskHas(rm, '%') && !(raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J') {
-		const cfAllowed0 = (uint64(0x3ff) << '0') | (1 << '-') | (1 << '.')
-		const cfAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
-		if (rm[0]&^cfAllowed0) == 0 && (rm[1]&^cfAllowed1) == 0 && !hasToken(raw, "..") && hasToken(raw, "-1.") {
-			d1 := findByte(raw, '-')
-			if d1 >= 24 && d1+14 < n && raw[d1+11] == '-' && raw[d1+12] == '1' && raw[d1+13] == '.' {
-				tsOK := true
-				for k := d1 + 1; k <= d1+10; k++ {
-					if raw[k] < '0' || raw[k] > '9' {
-						tsOK = false
-						break
-					}
-				}
-				if tsOK && !hasPrototypeBytesFoldMasked(raw, rm) {
-					return true
-				}
-			}
-		}
-	}
-	// 5. DynamicYield _dy_soct: "<digits>.<digits>.<digits>*..." (pure [0-9.*]+, zero ..).
-	if n >= 8 && n <= 1024 && maskHas(rm, '*') && maskHas(rm, '.') {
-		const dyAllowed0 = (uint64(0x3ff) << '0') | (1 << '.') | (1 << '*')
-		if (rm[0]&^dyAllowed0) == 0 && rm[1] == 0 && raw[0] >= '0' && raw[0] <= '9' && raw[n-1] >= '0' && raw[n-1] <= '9' && !hasToken(raw, "..") {
-			return true
-		}
-	}
-	// 6. Tealium utag_main: "v_id:<hex>$_sn:<d>$_se:<d>..." (pure [A-Za-z0-9_.\-:$]+ where every '$' is followed by [A-Za-z_]).
-	if n >= 16 && n <= 1024 && maskHas(rm, '$') && maskHas(rm, ':') {
-		const utagAllowed0 = (uint64(0x3ff) << '0') | (1 << '$') | (1 << '-') | (1 << '.') | (1 << ':')
-		const utagAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
-		if (rm[0]&^utagAllowed0) == 0 && (rm[1]&^utagAllowed1) == 0 && raw[0] != '.' && raw[0] != ':' && raw[n-1] != '.' && !hasToken(raw, "..") && !hasToken(raw, "--") {
-			dollarOK := true
-			for i := 0; i < n; i++ {
-				if raw[i] == '$' {
-					if i+1 >= n {
-						dollarOK = false
-						break
-					}
-					nx := raw[i+1]
-					if !((nx >= 'a' && nx <= 'z') || (nx >= 'A' && nx <= 'Z') || nx == '_') {
-						dollarOK = false
-						break
-					}
-				}
-			}
-			if dollarOK && !hasPrototypeBytesFoldMasked(raw, rm) {
-				return true
-			}
-		}
-	}
-	// 7. Adobe mbox / FullStory fs_uid: '#'-delimited session/UUID tokens ([A-Za-z0-9_.\-|:#]+, raw[n-1] != '#').
-	if n >= 12 && n <= 512 && maskHas(rm, '#') && raw[n-1] != '#' && raw[n-1] != '.' {
-		const hashAllowed0 = (uint64(0x3ff) << '0') | (1 << '#') | (1 << '-') | (1 << '.') | (1 << ':')
-		const hashAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64)) | (1 << ('|' - 64))
-		if (rm[0]&^hashAllowed0) == 0 && (rm[1]&^hashAllowed1) == 0 && !hasToken(raw, "..") && !hasToken(raw, "--") &&
-			!sliceHasPrefixASCII(raw, "http") && !sliceHasPrefixASCII(raw, "data:") && !sliceHasPrefixASCII(raw, "phar:") && !sliceHasPrefixASCII(raw, "file:") &&
-			!hasPrototypeBytesFoldMasked(raw, rm) {
-			return true
-		}
-	}
-	// 8. LiveConnect _lc2_fpi ("<12hex>--<26alnum>") & GCP checkout_session_token ("Z2NwL..." -> "gcp-<region>:<ulid>...").
-	if n >= 32 && n <= 64 && maskHas(rm, '-') && !maskHas(rm, '.') && !maskHas(rm, '%') {
-		const lcAllowed0 = (uint64(0x3ff) << '0') | (1 << '-')
-		const lcAllowed1 = (uint64(0x3ffffff) << ('a' - 64))
-		if (rm[0]&^lcAllowed0) == 0 && (rm[1]&^lcAllowed1) == 0 && raw[0] != '-' && raw[n-1] != '-' {
-			return true
-		}
-	}
-	if n >= 48 && n <= 3072 && raw[0] == 'Z' && raw[1] == '2' && raw[2] == 'N' && raw[3] == 'w' && raw[4] == 'L' {
-		const gcpAllowed0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '-') | (1 << '/') | (1 << '=') | (1 << '%')
-		const gcpAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
-		if (rm[0]&^gcpAllowed0) == 0 && (rm[1]&^gcpAllowed1) == 0 {
-			view := raw
-			if maskHas(rm, '%') {
-				var ok bool
-				var dm [4]uint64
-				view, dm, ok = decodeSingleLayerPercentPreC99(raw, dst)
-				_ = dm
-				if !ok {
-					view = nil
-				}
-			}
-			if len(view) >= 40 {
-				for len(view) > 0 && view[len(view)-1] == '=' {
-					view = view[:len(view)-1]
-				}
-				// Verify first 24 Base64 chars decode to "gcp-[a-z0-9-]+"
-				var pfx [18]byte
-				if len(view) >= 24 {
-					if dn, err := strictRawStdB64.Decode(pfx[:], view[:24]); err == nil && dn == 18 && string(pfx[:4]) == "gcp-" {
-						return true
-					} else if dn, err := strictRawURLB64.Decode(pfx[:], view[:24]); err == nil && dn == 18 && string(pfx[:4]) == "gcp-" {
-						return true
-					}
-				}
-			}
-		}
-	}
-	// 4. Pinterest _pin_unauth: Base64 of "uid=<base64-of-36char-uuid>" (starts with "dWlkP[A-Z]").
-	if n >= 64 && n <= 128 && !maskHas(rm, '%') && !maskHas(rm, '.') &&
-		raw[0] == 'd' && raw[1] == 'W' && raw[2] == 'l' && raw[3] == 'k' && raw[4] == 'P' &&
-		(raw[5] >= 'A' && raw[5] <= 'Z') &&
-		isPureBase64Mask(rm) {
-		trimmed := raw
-		for len(trimmed) > 0 && trimmed[len(trimmed)-1] == '=' {
-			trimmed = trimmed[:len(trimmed)-1]
-		}
-		var d1 [100]byte
-		dn, err := strictRawStdB64.Decode(d1[:], trimmed)
-		if err != nil {
-			dn, err = strictRawURLB64.Decode(d1[:], trimmed)
-		}
-		if err == nil && dn >= 48 && string(d1[:4]) == "uid=" {
-			inner := d1[4:dn]
-			for len(inner) > 0 && inner[len(inner)-1] == '=' {
-				inner = inner[:len(inner)-1]
-			}
-			var d2 [64]byte
-			dn2, err2 := strictRawStdB64.Decode(d2[:], inner)
-			if err2 != nil {
-				dn2, err2 = strictRawURLB64.Decode(d2[:], inner)
-			}
-			if err2 == nil && dn2 == 36 && isStrictCleanUUIDOrHex(d2[:36]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func isCleanZeroEscapeGraphQLSelectionField(w *HTTPRegionWorkspace, f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) bool {
 	if len(raw) < 12 || len(raw) > 16384 ||
 		w.frame.batch.stats.GraphQLFlags&(HTTPGraphQLIntrospection|HTTPGraphQLAliasAmplification|HTTPGraphQLDirectiveOverload|HTTPGraphQLDepthExcess) != 0 {
@@ -1544,6 +1363,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	withinDecode := dl <= 0 || n <= dl
 	var rm [4]uint64
 	var haveMask, beanProtoName, keyMayChange, canRunStage0 bool
+	var wordFacts httpWordFacts
 
 	if fm.identifier {
 		if fm.argument != 0 {
@@ -1748,7 +1568,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true
 			}
-			if isStrictCleanCloudflareOrAnalyticsCookiePreC99(raw, &rm, w.preSkipDecBuf[:3072], w.engine) {
+			if wordFacts.cookieLabel(raw, &rm, w, fm) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true
 			}
@@ -1821,7 +1641,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		}
 	}
 checkStage0:
-	if canRunStage0 && w.tryVerifyPreC99PureASCIIZeroSignal(index, raw, f, &rm, haveMask) {
+	if canRunStage0 && w.tryVerifyPreC99PureASCIIZeroSignal(index, raw, f, &rm, haveMask, &wordFacts) {
 		return true
 	}
 	return false
@@ -1836,7 +1656,7 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 	raw []byte,
 	f httpParamRef,
 	rm *[4]uint64,
-	haveMask bool,
+	haveMask bool, words *httpWordFacts,
 ) bool {
 	n := len(raw)
 	switch f.loc {
@@ -1871,8 +1691,11 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 	if c0 == ' ' || cn == ' ' || c0 == '/' || c0 == ':' || c0 == '-' || c0 == '.' {
 		return false
 	}
-	exact, syms, repeated, ok := projectHTTPWords(raw, getHTTPFastScalarTables(w.engine))
-	if !ok || repeated || (cn == '.' && !maskHas(&exact, ' ')) || exact[2]|exact[3] != 0 || exact[0]&rejectCommon0 != 0 || exact[1]&rejectCommon1 != 0 {
+	if !words.ready {
+		words.projectHTTPWords(raw, getHTTPFastScalarTables(w.engine))
+	}
+	exact, syms := words.mask, words.symbols
+	if !words.ok || words.pairs&pairRepeated != 0 || (cn == '.' && !maskHas(&exact, ' ')) || exact[2]|exact[3] != 0 || exact[0]&rejectCommon0 != 0 || exact[1]&rejectCommon1 != 0 {
 		return false
 	}
 	if !haveMask {
