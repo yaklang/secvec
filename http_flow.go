@@ -3253,89 +3253,40 @@ func (f *httpFlowScratch) analyzeProjectedResponse(body []byte, media entityProj
 	if len(body) == 0 {
 		return
 	}
-	sample := body
-	if len(sample) > 4096 {
-		sample = sample[:4096]
-	}
-	trim := trimASCIISpaceBytes(sample)
-	if len(trim) == 0 {
+	hr := getRulesEngine().http()
+	var keys [responseKeyBudget]ragel.ResponseKey
+	declared := responseClasses(media)
+	facts := f.response.scanResponse(hr.respProg, body, declared, keys[:], &f.batch.stats)
+	if facts.TrimStart == facts.TrimEnd {
 		return
 	}
-
-	looksJSON := trim[0] == '{' || trim[0] == '['
-	headTrim := trim[:minInt(len(trim), 256)]
-	looksHTML := httpHasPrefixFold(trim, "<!doctype html") || httpHasPrefixFold(trim, "<html")
-
-	hr := getRulesEngine().http()
-	sc := f.response.scan(hr.respProg, sample, &f.batch.stats)
-	sampleInsInto := sc.HasFlag(hr.insertInto)
-	if end := int(sc.Reg(hr.firstHTML)); end > 0 && end <= cap(sample)-cap(trim)+len(headTrim) {
-		looksHTML = true
-	}
-
-	if looksHTML || media.active(entityHTML) {
-		hb[Dim2xHTTPRespIsHTML-88] = 1.0
+	sc := f.response.scratch
+	htmlEnd := int(sc.Reg(hr.firstHTML))
+	classes := declared | facts.Classes
+	if classes&responseHTMLClass != 0 ||
+		htmlEnd > 0 && htmlEnd <= min(facts.TrimEnd, facts.TrimStart+responseHeadBytes) {
+		hb[Dim2xHTTPRespIsHTML-88] = 1
 		sketch.addStr("RT:html")
-	} else if looksJSON || media.active(entityJSON) {
-		hb[Dim2xHTTPRespIsJSON-88] = 1.0
+	} else if classes&responseJSONClass != 0 {
+		hb[Dim2xHTTPRespIsJSON-88] = 1
 		sketch.addStr("RT:json")
-		extractResponseSchemaKeys(sample, sketch, 16)
+		for _, key := range keys[:facts.Keys] {
+			sketch.recordHash(key.Hash)
+		}
 	}
 
 	// Bulk record dump / CSV / SQL dump signature
 	dumpScore := float64(hb[Dim2xHTTPRespAmpDump-88])
-	if media.active(entityDump) || sampleInsInto {
+	if media.active(entityDump) || sc.HasFlag(hr.insertInto) {
 		dumpScore = math.Max(dumpScore, 0.92)
 	}
 
-	lineCount, commaLines, colonLines := 0, 0, 0
-	pos := 0
-	for {
-		nl := bytes.IndexByte(sample[pos:], '\n')
-		var ln []byte
-		if nl < 0 {
-			ln = sample[pos:]
-		} else {
-			ln = sample[pos : pos+nl]
-		}
-		if lineCount < 16 {
-			commas := 0
-			hasBrace := false
-			for i := 0; i < len(ln); i++ {
-				if ln[i] == ',' {
-					commas++
-				} else if ln[i] == '{' || ln[i] == '}' {
-					hasBrace = true
-					break
-				}
-			}
-			if !hasBrace && commas >= 2 {
-				commaLines++
-			}
-		}
-		colons := 0
-		for i := 0; i < len(ln); i++ {
-			if ln[i] == ':' {
-				colons++
-				if colons >= 5 {
-					colonLines++
-					break
-				}
-			}
-		}
-		lineCount++
-		if nl < 0 {
-			break
-		}
-		pos += nl + 1
-	}
-
-	if lineCount >= 4 && commaLines >= 3 {
+	if facts.Lines >= 4 && facts.CommaLines >= 3 {
 		dumpScore = math.Max(dumpScore, 0.88)
 	}
 	hb[Dim2xHTTPRespAmpDump-88] = clamp01(dumpScore)
 
-	// Single-pass compiled minirehs C99 MVS scan for Stack/SQL, Secret, DirList, & Command Echo leaks
+	// These slots were produced by the same bounded response cursor.
 	stackHits, secHits := int(sc.Slot(hr.respSlots[0])), int(sc.Slot(hr.respSlots[1]))
 	dirHits, echoHits := int(sc.Slot(hr.respSlots[2])), int(sc.Slot(hr.respSlots[3]))
 	if stackHits > 0 {
@@ -3348,28 +3299,10 @@ func (f *httpFlowScratch) analyzeProjectedResponse(body []byte, media entityProj
 		hb[Dim2xHTTPLeakDirList-88] = clamp01(0.65 + 0.35*float64(dirHits))
 	}
 	colonLineBonus := 0.0
-	if lineCount >= 4 && colonLines >= 3 {
+	if facts.Lines >= 4 && facts.ColonLines >= 3 {
 		colonLineBonus = 0.45
 	}
 	hb[Dim2xHTTPEchoCmd-88] = clamp01(float64(echoHits)*0.55 + colonLineBonus)
-}
-
-func extractResponseSchemaKeys(sample []byte, sketch *httpTokenSketch, limit int) {
-	added := 0
-	for i := 0; i < len(sample) && added < limit; i++ {
-		if sample[i] == '"' {
-			keyBytes, next := readJSONStringBytes(sample, i)
-			i = next
-			j := i
-			for j < len(sample) && sample[j] <= ' ' {
-				j++
-			}
-			if j < len(sample) && sample[j] == ':' && len(keyBytes) <= 32 {
-				sketch.addPrefixLowerBytes("RK:", keyBytes)
-				added++
-			}
-		}
-	}
 }
 
 func minInt(a, b int) int {
