@@ -130,6 +130,7 @@ type HTTPRegionWorkspace struct {
 	scalarSpelling                scalarSpelling
 	fastKeys                      [(maxHTTPFastScalarBytes + 3) / 4]uint32
 	batchStart                    int // first field that may still be pending in a scanner lane
+	rankUntil                     int // exclusive end of a group that must enter ranking
 	refocused                     int
 	groupPeak                     int
 	short                         httpShortGroups
@@ -677,9 +678,10 @@ func (w *HTTPRegionWorkspace) scan() error {
 		opts.SkipSubMachines |= uint64(1) << e.subs.regionGrams
 	}
 	cache := w.headers.begin(w)
-	w.batchStart = 0
-	readOnly := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
-		w.audit.contentMin() == 0 && w.content.mode == ContentOff && w.sampling.active == 0 && w.probe == nil
+	w.batchStart, w.rankUntil = 0, 0
+	canGroup := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
+		w.audit.contentMin() == 0 && w.content.mode == ContentOff && w.sampling.active == 0
+	readOnly := canGroup && w.probe == nil
 	reuse := readOnly && !w.budget.arguments && !w.budget.dotQuote
 	// Only one value cache is active. The two-scratch variant takes
 	// precedence when built with both tags. A profile or a specialized
@@ -714,6 +716,11 @@ func (w *HTTPRegionWorkspace) scan() error {
 		// can also request a reducer by name for otherwise identical fields.
 		reuse = reuse || w.budget.business == nil
 	}
+	// A selection probe receives independent physical lanes, but observes
+	// exactly the same logical runs and field admission as the detector.
+	group := reuse || (canGroup && w.probe != nil && w.sparseActive &&
+		(!w.budget.arguments && !w.budget.dotQuote || w.headers == nil && w.budget.business == nil))
+	var mirrorEnd int
 	started := false
 	var keys rollingGramKeys
 	// Scalar projection owns a payload prefix. A queued value goes to
@@ -736,6 +743,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 	b.stats.BatchedFields, b.stats.PayloadBatches = 0, 0
 	for i := 0; i < len(b.rawSlices); i++ {
 		raw := b.rawSlices[i]
+		if i < mirrorEnd {
+			goto enqueueC99
+		}
 		if w.forceAllLamps && len(raw) > 0 && (b.slots[i].loc == LocQuery || b.slots[i].loc == LocBody) &&
 			!w.views.fields[i].identifier && !w.views.fields[i].literal {
 			goto enqueueC99
@@ -910,26 +920,34 @@ func (w *HTTPRegionWorkspace) scan() error {
 			queued++
 			// Empty values and scalars never reach the scanner. Reject
 			// different final bytes cheaply, then verify the full bytes and mode.
-			if reuse && len(raw) > 0 && len(raw) == len(prior) && prior[len(raw)-1] == raw[len(raw)-1] &&
+			if group && i >= mirrorEnd && len(raw) > 0 && len(raw) == len(prior) && prior[len(raw)-1] == raw[len(raw)-1] &&
 				bytes.Equal(prior, raw) && w.shareLane(first, i) {
-				// Keep the logical batch boundary: a fast scalar may run
-				// before pending visitors, but never before a committed batch.
-				// Empty placeholder lanes would still initialize a full scratch.
-				compacted = true
-				b.stats.BatchedFields++
-				if queued%httpScanLanes == 0 {
+				full := queued%httpScanLanes == 0
+				if full {
 					w.extendRun(first, i, raw)
-					if err = w.scanner.Flush(); err != nil {
-						return err
-					}
-					compacted = false
-					// The callback may also complete whole subsequent
-					// batches, or the partial batch at the end of the frame.
-					i = w.batchStart - 1
 				}
-				continue
+				if reuse {
+					// A fast scalar may run before pending visitors, never
+					// before a committed logical batch.
+					compacted = true
+					b.stats.BatchedFields++
+					if full {
+						if err = w.scanner.Flush(); err != nil {
+							return err
+						}
+						compacted = false
+						i = w.batchStart - 1
+					}
+					continue
+				}
+				if full {
+					// Extended members already passed the enqueue checks.
+					mirrorEnd = i + 1 + int(w.views.fields[first].extraCopies)
+					prior = nil
+				}
+			} else {
+				first, prior = i, raw
 			}
-			first, prior = i, raw
 			if reuseNeutralValues && memo != nil {
 				if reserve, hit := memo.lookup(w, i, raw); reserve {
 					// A pin requires its own callback. Exclude this lane
@@ -1074,11 +1092,39 @@ func (w *HTTPRegionWorkspace) extendRun(head, i int, raw []byte) {
 	w.views.fields[head].extraCopies = uint8(n)
 }
 
+// A routing or binding role keeps its whole group in ranking. The field
+// names have independent projections even when all values are identical.
+// Probes still visit every lane, so only a compacted scan advances past
+// the group and consumes the remaining fields on the first callback.
+func (w *HTTPRegionWorkspace) beginRun(first int, head *httpFieldMeta) {
+	end := first + 1 + int(head.copies) + int(head.extraCopies)
+	if w.sparseActive {
+		b := &w.frame.batch
+		if loc := b.slots[first].loc; loc == LocQuery || loc == LocBody {
+			for j := first; j < end; j++ {
+				m, name := &w.views.fields[j], b.slots[j].name
+				if m.hasNameUse(name, useRoute|useTarget) || len(name) >= 14 && m.nameBinding&bindingBean != 0 {
+					w.rankUntil = end
+					break
+				}
+			}
+		}
+	}
+	if w.probe != nil {
+		head.copies, head.extraCopies = 0, 0
+	} else {
+		w.batchStart = end
+	}
+}
+
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	w.resetPostC99Cache(i)
-	w.batchStart = i + 1 + int(w.views.fields[i].copies) + int(w.views.fields[i].extraCopies)
+	w.batchStart = i + 1
+	if head := &w.views.fields[i]; head.copies != 0 {
+		w.beginRun(i, head)
+	}
 	var repeated *httpRepeatedValue
 	if reuseHTTPValues && w.views.fields[i].repeatSlot != 0 {
 		raw = w.frame.batch.rawSlices[i]
@@ -1132,7 +1178,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	meta := &w.views.fields[i]
 	w.embed.sc = sc
 	w.captureLane(i, len(raw), sc)
-	if w.sparseActive && repeated == nil && slot < 0 {
+	if w.sparseActive && repeated == nil && slot < 0 && i >= w.rankUntil {
 		if meta.copies == 0 {
 			if shape, fit, ok := w.trySkipPostC99ZeroSignal(i, raw); ok {
 				if meta.identifier {
