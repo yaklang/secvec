@@ -81,7 +81,8 @@ func TestCookieInteriorSeparateReferences(t *testing.T) {
 		b := []byte(s)
 		mask := computeBytePresenceMask(b)
 		for _, decoded := range []bool{true, false, true} {
-			got, m, r, ok := w.cookieInterior(b, decoded, &mask)
+			got, m, r, bits := w.cookieInterior(b, decoded, &mask)
+			ok := bits&labelUnquoted != 0
 			if ok != (!bytes.Contains(b[1:len(b)-1], []byte{'"'})) {
 				t.Fatal(s)
 			}

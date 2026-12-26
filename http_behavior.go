@@ -935,7 +935,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					const cookieSafeObf1 = (1 << ('\\' - 64)) | (1 << ('`' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) | (1 << ('[' - 64)) | (1 << (']' - 64)) | (1 << ('^' - 64)) | (uint64(1) << 63)
 					if (avm[0]&cookieSafeObf0) == 0 && (avm[1]&cookieSafeObf1) == 0 && (avm[2]|avm[3]) == 0 &&
 						len(av) >= 2 && len(av) <= 4096 && av[0] != '/' && av[0] != '-' && av[len(av)-1] != '.' &&
-						(!maskHas(avm, '$') || hasOnlySafeAnalyticsDollar(av)) &&
+						(!maskHas(avm, '$') || w.fieldViews(meta).labelSyntax(av, hasNorm, false).dollar()) &&
 						!(maskHas(avm, ';') && (maskHas(rawMask, ';') || hasToken(av, ";.") || hasToken(av, "; "))) &&
 						!hasToken(av, "..") && !hasToken(av, "--") && !hasToken(av, "://") &&
 						!hasMagicB64OrSerLead(rawSlice) && !hasMagicB64OrSerLead(av) &&
@@ -1286,30 +1286,6 @@ func (p scalarProof) behavior() HTTPBehavior {
 	return 0
 }
 
-func hasOnlySafeAnalyticsDollar(b []byte) bool {
-	for i := 0; i < len(b); i++ {
-		if b[i] != '$' {
-			continue
-		}
-		if i+1 >= len(b) {
-			return false
-		}
-		nx := b[i+1]
-		if !((nx >= 'a' && nx <= 'z') || (nx >= 'A' && nx <= 'Z') || (nx >= '0' && nx <= '9') || nx == '_') {
-			return false
-		}
-		rem := b[i+1:]
-		if sliceHasPrefixASCII(rem, "_get") || sliceHasPrefixASCII(rem, "_post") ||
-			sliceHasPrefixASCII(rem, "_request") || sliceHasPrefixASCII(rem, "_cookie") ||
-			sliceHasPrefixASCII(rem, "_server") || sliceHasPrefixASCII(rem, "_files") ||
-			sliceHasPrefixASCII(rem, "globals") || sliceHasPrefixASCII(rem, "argv") ||
-			sliceHasPrefixASCII(rem, "ifs") || sliceHasPrefixASCII(rem, "path") {
-			return false
-		}
-	}
-	return true
-}
-
 func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, raw []byte, hasNorm bool) (HTTPBehavior, ragel.TrackKind) {
 	st := &sc.Stats
 	if m.component == httpPair {
@@ -1434,7 +1410,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				!maskHas(&st.RawByteMask, 0xc2) && !maskHas(&st.RawByteMask, 0xe2) && !maskHas(&st.RawByteMask, 0xef) &&
 				!maskHas(&st.NormByteMask, 0xc2) && !maskHas(&st.NormByteMask, 0xe2) && !maskHas(&st.NormByteMask, 0xef))) &&
 		(st.RawByteMask[0]&(1<<'\r'|1<<'\n'|1<<0x1b|1<<8|1<<'\f'|1<<'\v')) == 0 &&
-		(!maskHas(&st.RawByteMask, '$') || hasOnlySafeAnalyticsDollar(raw)) &&
+		(!maskHas(&st.RawByteMask, '$') || w.fieldViews(m).labelSyntax(raw, false, false).dollar()) &&
 		(st.RawByteMask[0]&(1<<':'|1<<'/'|1<<';'|1<<',')) != (1<<':'|1<<'/'|1<<';'|1<<',') &&
 		!(maskHas(&st.RawByteMask, '+') && operandStarts(raw, "+A")) &&
 		!(maskHas(&st.RawByteMask, '%') && sliceHasPrefixASCII(raw, "%2b")) &&
@@ -1461,7 +1437,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			nfb := st.NormTrim.FirstByte | 0x20
 			if len(norm) == st.NormLen &&
 				(st.NormByteMask[0]&(1<<'\r'|1<<'\n'|1<<0x1b|1<<8|1<<'\f'|1<<'\v')) == 0 &&
-				(!maskHas(&st.NormByteMask, '$') || hasOnlySafeAnalyticsDollar(norm)) &&
+				(!maskHas(&st.NormByteMask, '$') || w.fieldViews(m).labelSyntax(norm, true, false).dollar()) &&
 				nfb != 'd' && st.NormTrim.FirstByte != '<' && st.NormTrim.FirstByte != '\'' && st.NormTrim.FirstByte != '"' &&
 				!(maskHas(&st.NormByteMask, '+') && operandStarts(norm, "+A")) &&
 				!hasMagicB64OrSerLead(norm) && !hasCaseSensitiveB64Magic(norm) &&

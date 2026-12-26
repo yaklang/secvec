@@ -2149,31 +2149,6 @@ func isCleanSingleLayerCookieURL(raw []byte, meta *httpFieldMeta, st *ragel.Stre
 		!hasNestedOrDensePercentEncoding(raw)
 }
 
-func hasCleanSpaceParenthesizedLabelsOnly(view []byte) bool {
-	inParen := false
-	for i := 0; i < len(view); i++ {
-		c := view[i]
-		if c == '(' {
-			if inParen || i == 0 || view[i-1] != ' ' {
-				return false
-			}
-			inParen = true
-			continue
-		}
-		if c == ')' {
-			if !inParen {
-				return false
-			}
-			inParen = false
-			continue
-		}
-		if inParen && !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == ' ') {
-			return false
-		}
-	}
-	return !inParen
-}
-
 func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, view []byte, hasNorm bool, name string, rm, vm *[4]uint64, wire, projection *cookieViewFacts, eng *payloadRulesEngine) bool {
 	if len(raw) < 5 || len(raw) > 4096 || len(view) < 5 || len(view) > 4096 {
 		return false
@@ -2181,11 +2156,11 @@ func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta,
 	vCheck := view
 	vmCheck := vm
 	var innerMask [4]uint64
+	var shape labelSyntaxBits
 	link := views.reference(hasNorm)
 	if len(view) >= 7 && view[0] == '"' && view[len(view)-1] == '"' {
-		var ok bool
-		vCheck, innerMask, link, ok = views.cookieInterior(view, hasNorm, vm)
-		if !ok {
+		vCheck, innerMask, link, shape = views.cookieInterior(view, hasNorm, vm)
+		if shape&labelUnquoted == 0 {
 			return false
 		}
 		projection = nil
@@ -2197,25 +2172,18 @@ func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta,
 	if (vmCheck[0]&^telAllowed0) != 0 || (vmCheck[1]&^telAllowed1) != 0 || (vmCheck[2]|vmCheck[3]|rm[2]|rm[3]) != 0 {
 		return false
 	}
-	if maskHas(vmCheck, '$') && !hasOnlySafeAnalyticsDollar(vCheck) {
-		return false
-	}
-	if maskHas(vmCheck, ';') {
-		if maskHas(rm, ';') {
+	if vmCheck[0]&(1<<'$'|1<<';'|1<<'('|1<<')') != 0 {
+		if maskHas(vmCheck, ';') && maskHas(rm, ';') {
 			return false
 		}
-		for i := 0; i < len(vCheck); i++ {
-			if vCheck[i] == ';' {
-				if i == 0 || i+1 >= len(vCheck) {
-					return false
-				}
-				p, nx := vCheck[i-1], vCheck[i+1]
-				pOK := (p >= 'A' && p <= 'Z') || (p >= 'a' && p <= 'z') || (p >= '0' && p <= '9')
-				nxOK := (nx >= 'A' && nx <= 'Z') || (nx >= 'a' && nx <= 'z') || (nx >= '0' && nx <= '9')
-				if !pOK || !nxOK {
-					return false
-				}
-			}
+		if shape == 0 {
+			shape = views.labelSyntax(vCheck, hasNorm, false)
+		}
+		if !shape.dollar() || shape&labelBadSeparator != 0 || shape&labelParentheses == 0 {
+			return false
+		}
+		if vmCheck[0]&(1<<'('|1<<')') != 0 && !(maskHas(vmCheck, '&') && maskHas(vmCheck, '=')) {
+			return false
 		}
 	}
 	if maskHas(vmCheck, '@') {
@@ -2227,11 +2195,6 @@ func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta,
 	}
 	if maskHas(vmCheck, '?') && !meta.acceptsKeyHex(raw, rm) {
 		if !(maskHas(vmCheck, '&') && maskHas(vmCheck, '=') && hasToken(vCheck, "://")) {
-			return false
-		}
-	}
-	if (vmCheck[0] & ((1 << '(') | (1 << ')'))) != 0 {
-		if !(maskHas(vmCheck, '&') && maskHas(vmCheck, '=') && hasCleanSpaceParenthesizedLabelsOnly(vCheck)) {
 			return false
 		}
 	}

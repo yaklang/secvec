@@ -198,30 +198,18 @@ func (w *HTTPRegionWorkspace) simpleCookie(index int, sc *ragel.Scratch, view []
 // The telemetry grammar has no quoted-pair escapes. Interior quotes
 // reject this projection. An accepted interior excludes precisely the
 // two surrounding quotes; every other byte from the track mask remains.
-var telemetryInterior = compileWireForms("[^\"]*")
-
-func (v *fieldProjections) cookieInterior(b []byte, decoded bool, alphabet *[4]uint64) ([]byte, [4]uint64, *referenceField, bool) {
+func (v *fieldProjections) cookieInterior(b []byte, decoded bool, alphabet *[4]uint64) ([]byte, [4]uint64, *referenceField, labelSyntaxBits) {
 	i := 0
 	if decoded {
 		i = 1
 	}
 	var r *referenceField
-	var shape uint8
 	if v != nil {
 		r = &v.inner[i]
-		shape = v.innerShape[i]
 	}
 	inner := b[1 : len(b)-1]
-	if shape == 0 {
-		shape = 1
-		if telemetryInterior.Classify(inner) != 0 {
-			shape = 2
-		}
-		if v != nil {
-			v.innerShape[i] = shape
-		}
-	}
+	shape := v.labelSyntax(inner, decoded, true)
 	mask := *alphabet
 	mask[0] &^= 1 << '"'
-	return inner, mask, r, shape == 2
+	return inner, mask, r, shape
 }

@@ -378,5 +378,57 @@ func (m *httpFieldMeta) clientHint(raw []byte, short bool) bool {
 
 func (m *httpFieldMeta) dollarCookie(raw []byte, mask *[4]uint64) bool {
 	// Plain labels are already a subset of the pipe alphabet.
-	return len(raw) >= 6 && len(raw) <= 96 && maskHas(mask, '$') && m.cookieWireForm(raw, mask, nil)&formLabelDollar != 0
+	// A complete pair also carries its key and assignment delimiter.
+	return m.component == httpValueOnly && len(raw) >= 6 && len(raw) <= 96 && maskHas(mask, '$') && m.cookieWireForm(raw, mask, nil)&formLabelDollar != 0
+}
+
+// Delimiters have distinct roles. Only transport-decoded semicolons with
+// alphanumeric neighbours may separate labels. A parenthesized label is
+// flat and follows a space. Dollar suffixes have their own alphabet.
+type labelSyntaxBits uint8
+
+const (
+	labelUnquoted labelSyntaxBits = 1 << iota
+	labelParentheses
+	labelBadSeparator
+	labelDollarWord
+	labelReservedWord
+	labelProjected
+)
+
+var labelForms = compileWireForms(
+	`[^"]*`,
+	`(?:[^()]| \([A-Za-z ]*\))*`,
+	`(?s:;.*|.*;|.*(?:[^A-Za-z0-9];|;[^A-Za-z0-9]).*)`,
+)
+var labelSuffixes = compileWireForms(
+	`(?:[^$]|\$[A-Za-z0-9_])*`,
+	`(?s:.*\$(?i:_get|_post|_request|_cookie|_server|_files|globals|argv|ifs|path).*)`,
+)
+
+func (s labelSyntaxBits) dollar() bool {
+	return s&(labelDollarWord|labelReservedWord) == labelDollarWord
+}
+
+// Keys are (wire or normalized, entire value or quote interior). A private
+// admission spelling has no owner and cannot populate these four slots.
+func (v *fieldProjections) labelSyntax(b []byte, decoded, interior bool) labelSyntaxBits {
+	i := 0
+	if decoded {
+		i = 1
+	}
+	if interior {
+		i += 2
+	}
+	if v != nil && v.labels[i] != 0 {
+		return v.labels[i]
+	}
+	// High octets are opaque outside the ASCII-only telemetry grammar.
+	// They cannot satisfy an identifier next to a dollar or separator.
+	body, suffix := labelForms.ClassifyWithOpaque(b, labelSuffixes, 127)
+	x := labelProjected | labelSyntaxBits(body) | labelSyntaxBits(suffix)*labelDollarWord
+	if v != nil {
+		v.labels[i] = x
+	}
+	return x
 }

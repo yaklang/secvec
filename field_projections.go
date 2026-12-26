@@ -15,7 +15,7 @@ type fieldProjections struct {
 	lists       [2]assignmentProjection
 	links       [3]referenceField
 	inner       [2]referenceField
-	innerShape  [2]uint8
+	labels      [4]labelSyntaxBits
 
 	kept               [2]ragel.PercentProjection
 	expanded           [2][]byte
@@ -41,7 +41,7 @@ func (v *fieldProjections) reset() {
 	v.lists[0].ready, v.lists[1].ready = false, false
 	v.meta = nil
 	v.inner[0].ready, v.inner[1].ready = false, false
-	v.innerShape = [2]uint8{}
+	v.labels = [4]labelSyntaxBits{}
 	v.links[0].ready, v.links[1].ready, v.links[2].ready = false, false, false
 	v.jsonSource = nil
 }

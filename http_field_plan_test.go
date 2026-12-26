@@ -310,5 +310,43 @@ func TestCookieLabelGrammar(t *testing.T) {
 		if m.dollarCookie(raw, &mask) != c.want {
 			t.Errorf("%q", c.text)
 		}
+		m.component = httpPair
+		if m.dollarCookie(raw, &mask) {
+			t.Fatal("value role borrowed by pair")
+		}
+	}
+}
+
+func TestLabelOwnersAndDelimiters(t *testing.T) {
+	var v fieldProjections
+	for _, tc := range []struct {
+		text                        string
+		decoded, interior, word, ok bool
+	}{
+		{"abc$z;D", false, false, true, true},
+		{"name (Local Time);1", true, false, true, false},
+		{"a;B$_poST_v2", false, true, false, true},
+		{"abc (UTC)", true, true, true, true},
+	} {
+		for pass := 0; pass < 2; pass++ {
+			s := v.labelSyntax([]byte(tc.text), tc.decoded, tc.interior)
+			if s.dollar() != tc.word || (s&labelParentheses != 0 && s&labelBadSeparator == 0) != tc.ok {
+				t.Fatalf("label %q pass %d bits %x", tc.text, pass, s)
+			}
+		}
+	}
+	v.reset()
+	if v.labelSyntax([]byte("Z$"), false, false).dollar() {
+		t.Fatal("previous field retained")
+	}
+	for _, s := range []string{"$_Get", "A$ifS", "$_server", "a$$", "$@abc", "$é"} {
+		if (*fieldProjections)(nil).labelSyntax([]byte(s), false, false).dollar() {
+			t.Errorf("unexpected suffix in %q", s)
+		}
+	}
+	for _, s := range []string{"é$a", "$_alpha", "$A9$2", "A$0"} {
+		if !(*fieldProjections)(nil).labelSyntax([]byte(s), false, false).dollar() {
+			t.Errorf("missing suffix in %q", s)
+		}
 	}
 }
