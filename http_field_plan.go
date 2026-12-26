@@ -112,7 +112,7 @@ func (m *httpFieldMeta) acceptsNumericMap(raw []byte, rm *[4]uint64, haveMask *b
 	return bits&(1<<factPrototype) == 0
 }
 
-func isStrictCleanAlnumPipeCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace) bool {
+func (w *HTTPRegionWorkspace) cookieListField(meta *httpFieldMeta, lane int, raw []byte, rm *[4]uint64) bool {
 	eng := w.engine
 	n := len(raw)
 	if n < 8 || n > 512 || (rm[2]|rm[3]) != 0 {
@@ -129,26 +129,38 @@ func isStrictCleanAlnumPipeCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[4]
 	if eng == nil {
 		return false
 	}
-	var projected []byte
-	view := raw
-	if maskHas(rm, '%') {
-		projected = w.preSkipDecBuf[:n]
-		view = projected
+	if meta.wireForm&formChecked != 0 && meta.wireForm&formDelimited == 0 {
+		return false
 	}
-	cur := cookieParts.Start(eng.identifierWords)
+	// The only allowed escapes are a separator and a slash. Neither
+	// may open the first item. In particular an already projected
+	// record starting with an escaped bracket cannot start a list.
+	if raw[0] == '%' {
+		return false
+	}
+	view, vm := raw, rm
 	reject := false
-	status := cur.Feed(raw, projected, true, func(part ragel.WordSpan) {
+	check := func(part ragel.WordSpan) {
 		if !reject && !cleanIdentifierSpan(view, part) {
 			reject = true
 		}
-	})
-	if status != 0 || reject || cur.Bits[0]&(1<<factPrototype) != 0 {
-		return false
 	}
-	view = view[:cur.Bytes]
-	vm := rm
-	if projected != nil {
-		vm = &cur.Mask
+	if maskHas(rm, '%') {
+		a := w.reserveLayer(meta, lane, n)
+		view = a.data[:n]
+		field := cookieParts.StartPercent(eng.identifierWords, containerPlan, view, nil)
+		status := field.Feed(raw, true, check)
+		a.layer = field.Projection()
+		w.fieldViews(meta).lane[0] = a.layer
+		if status != 0 || reject || field.Parts.Bits[0]&(1<<factPrototype) != 0 {
+			return false
+		}
+		view, vm = view[:field.Parts.Bytes], &field.Parts.Mask
+	} else {
+		cur := cookieParts.Start(eng.identifierWords)
+		if cur.Feed(raw, nil, true, check) != 0 || reject || cur.Bits[0]&(1<<factPrototype) != 0 {
+			return false
+		}
 	}
 	return meta.passesEncodedGuard(LocCookie, raw, view, rm, vm) && (!maskHas(vm, '.') || !hasTailExecExt(view))
 }

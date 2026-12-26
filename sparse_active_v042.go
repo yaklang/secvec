@@ -1295,7 +1295,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimStructuredLike+1), 0.80, nil)
 				return true
 			}
-			if n >= 8 && n <= 512 && (maskHas(&rm, '|') || maskHas(&rm, '%')) && isStrictCleanAlnumPipeCookiePreC99(fm, raw, &rm, w) {
+			if n >= 8 && n <= 512 && (maskHas(&rm, '|') || maskHas(&rm, '%')) && w.cookieListField(fm, lane, raw, &rm) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true
 			}

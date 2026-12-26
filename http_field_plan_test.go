@@ -163,9 +163,11 @@ func TestWireCookieConditionalForms(t *testing.T) {
 		if got := f.acceptsNumericMap(raw, &mask, &have); got != tc.mapOK {
 			t.Errorf("numeric map %q got %t", raw, got)
 		}
-		var c httpFieldMeta
-		if got := isStrictCleanAlnumPipeCookiePreC99(&c, raw, &mask, &w); got != tc.partsOK {
-			t.Errorf("segment form %q got %t", raw, got)
+		for _, forms := range []uint16{0, formChecked | uint16(cookieForms.Classify(raw))} {
+			c := httpFieldMeta{wireForm: forms}
+			if got := w.cookieListField(&c, 0, raw, &mask); got != tc.partsOK {
+				t.Errorf("segment form %q/%x got %t", raw, forms, got)
+			}
 		}
 	}
 }
@@ -353,6 +355,37 @@ func TestLabelOwnersAndDelimiters(t *testing.T) {
 	for _, s := range []string{"é$a", "$_alpha", "$A9$2", "A$0"} {
 		if !(*fieldProjections)(nil).labelSyntax([]byte(s), false, false).dollar() {
 			t.Errorf("missing suffix in %q", s)
+		}
+	}
+}
+
+func TestCookieListTransfer(t *testing.T) {
+	w := &HTTPRegionWorkspace{engine: getRulesEngine()}
+	defer w.Close()
+	var fields [2]httpFieldMeta
+	for i, text := range []string{"1234%7C5678", "9876%7c5432."} {
+		m := &fields[i]
+		raw := []byte(text)
+		m.wireForm = formChecked | uint16(cookieForms.Classify(raw))
+		mask := computeBytePresenceMask(raw)
+		if accepted := w.cookieListField(m, i, raw, &mask); accepted != (i == 0) {
+			t.Fatalf("unexpected list acceptance at %d", i)
+		}
+		if m.pendingLayer != uint8(i+1) {
+			t.Fatalf("missing committed view at %d", i)
+		}
+	}
+	for i, want := range []string{"1234|5678", "9876|5432."} {
+		projection := &w.fieldViews(&fields[i]).lane[0]
+		v, _, ok, known := projection.Read(printableCookiePlan)
+		if !known || !ok || string(v) != want || &v[0] != &w.layers[i].data[0] {
+			t.Fatalf("view was lost or replaced at %d", i)
+		}
+	}
+	w.releaseInput()
+	for _, slot := range w.layers[:2] {
+		if slot.owner != nil || slot.used != 0 || slot.data[0] != 0 {
+			t.Fatal("borrowed cookie view survived release")
 		}
 	}
 }

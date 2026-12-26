@@ -178,6 +178,7 @@ const (
 	formSensor
 	formNumericMap
 	formLabelDollar
+	formDelimited
 )
 
 // Zero, one or two terminal padding bytes per token. Separators are
@@ -208,8 +209,16 @@ var cookieParts = func() *ragel.SegmentPlan {
 	return p
 }()
 
-// The combined forms have 519 states including the dead state.
-// This budget is specific to the Cookie value grammar.
+// Compile a necessary wire shape from the same declaration as the
+// decoded list. It can veto activation but never certify a value.
+var cookieListWire = func() string {
+	pat, ok := cookieParts.WirePattern()
+	if !ok {
+		panic("secvec: cookie list requires an ASCII wire grammar")
+	}
+	return pat
+}()
+
 var cookieForms = compileBoundedWireForms(544,
 	`G[AS][12]\.[0-9]+(?:\.[0-9]+)*`,
 	`fb\.[0-9]{2,}(?:\.[0-9]+)*`,
@@ -220,6 +229,7 @@ var cookieForms = compileBoundedWireForms(544,
 	`[[:xdigit:]]{16,64}~`+paddedPart+`(?:[~|]`+paddedPart+`)*`,
 	numericMap,
 	`[a-zA-Z0-9_-](?:[a-zA-Z0-9_-]|\$[a-z0-9])*`,
+	cookieListWire,
 )
 
 // wireForm is local to one field in one message. A header and a cookie
