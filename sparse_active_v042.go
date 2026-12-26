@@ -8,7 +8,6 @@ import (
 	"math/bits"
 	"strings"
 	"sync"
-	"unicode/utf8"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -121,145 +120,11 @@ func hasNestedOrDensePercentEncoding(raw []byte) bool {
 	return false
 }
 
-// mayDecodePrintableBase64 checks in O(1) (decoding at most the first 8 Base64 chars = 6 bytes)
-// whether raw could be a Base64-encoded ASCII/UTF-8 payload, rejecting 99.8% of ordinary
-// CamelCase/PascalCase identifiers ("Application", "CustomerOrder") in ~3 ns while retaining
-// 100% of real Base64-encoded attack payloads (e.g. "U0VMRUNU...", "Y2F0IC9ldGMvcGFzc3dk").
-func b64ValFast(c byte) int {
-	switch {
-	case c >= 'A' && c <= 'Z':
-		return int(c - 'A')
-	case c >= 'a' && c <= 'z':
-		return int(c-'a') + 26
-	case c >= '0' && c <= '9':
-		return int(c-'0') + 52
-	case c == '+' || c == '-':
-		return 62
-	case c == '/' || c == '_':
-		return 63
-	default:
-		return -1
-	}
-}
-
-func validUTF8PrefixBytes(b []byte) bool {
-	for len(b) > 0 {
-		c := b[0]
-		if c < 0x80 {
-			b = b[1:]
-			continue
-		}
-		if utf8.FullRune(b) {
-			r, sz := utf8.DecodeRune(b)
-			if r == utf8.RuneError && sz == 1 {
-				return false
-			}
-			b = b[sz:]
-			continue
-		}
-		if len(b) >= 4 || c < 0xC2 || c > 0xF4 {
-			return false
-		}
-		if c < 0xE0 {
-			return true
-		}
-		if len(b) >= 2 {
-			b1 := b[1]
-			switch {
-			case c == 0xE0 && (b1 < 0xA0 || b1 > 0xBF):
-				return false
-			case c == 0xED && (b1 < 0x80 || b1 > 0x9F):
-				return false
-			case c == 0xF0 && (b1 < 0x90 || b1 > 0xBF):
-				return false
-			case c == 0xF4 && (b1 < 0x80 || b1 > 0x8F):
-				return false
-			case b1 < 0x80 || b1 > 0xBF:
-				return false
-			}
-			if c < 0xF0 {
-				return true
-			}
-			if len(b) == 3 && (b[2] < 0x80 || b[2] > 0xBF) {
-				return false
-			}
-		}
-		return true
-	}
-	return true
-}
-
-// mayDecodePrintableUTF8B64Lead checks in O(1) (decoding at most 3 Base64 quads = 9 bytes
-// with zero stack buffer allocation) whether tok can pass tryDecodeBase64ExploitToken's
-// decodeBase64NoAlloc + isPrintableUTF8Text gate.
-func mayDecodePrintableUTF8B64Lead(tok []byte) bool {
-	origLen := len(tok)
-	if origLen < 12 || origLen > 2048 {
-		return false
-	}
-	n := origLen
-	for n > 0 && tok[n-1] == '=' {
-		n--
-	}
-	if origLen-n > 2 || n < 11 || (n&3) == 1 {
-		return false
-	}
-	var dec [9]byte
-	dn := 0
-	quads := min(n/4, 3)
-	for q := 0; q < quads; q++ {
-		si := q * 4
-		v0, v1, v2, v3 := httpBase64Index[tok[si]], httpBase64Index[tok[si+1]], httpBase64Index[tok[si+2]], httpBase64Index[tok[si+3]]
-		if (v0|v1|v2|v3)&0xc0 != 0 {
-			return false
-		}
-		d0 := (v0 << 2) | (v1 >> 4)
-		d1 := (v1 << 4) | (v2 >> 2)
-		d2 := (v2 << 6) | v3
-		if (d0 < 0x20 && d0 != '\t' && d0 != '\n' && d0 != '\r' || d0 == 0x7f) ||
-			(d1 < 0x20 && d1 != '\t' && d1 != '\n' && d1 != '\r' || d1 == 0x7f) ||
-			(d2 < 0x20 && d2 != '\t' && d2 != '\n' && d2 != '\r' || d2 == 0x7f) {
-			return false
-		}
-		dec[dn], dec[dn+1], dec[dn+2] = d0, d1, d2
-		dn += 3
-	}
-	if n == 11 {
-		v0, v1, v2 := httpBase64Index[tok[8]], httpBase64Index[tok[9]], httpBase64Index[tok[10]]
-		if (v0|v1|v2)&0xc0 != 0 {
-			return false
-		}
-		d0 := (v0 << 2) | (v1 >> 4)
-		d1 := (v1 << 4) | (v2 >> 2)
-		if (d0 < 0x20 && d0 != '\t' && d0 != '\n' && d0 != '\r' || d0 == 0x7f) ||
-			(d1 < 0x20 && d1 != '\t' && d1 != '\n' && d1 != '\r' || d1 == 0x7f) {
-			return false
-		}
-		dec[dn], dec[dn+1] = d0, d1
-		dn += 2
-	}
-	return validUTF8PrefixBytes(dec[:dn])
-}
-
 // The hint and the complete decoder share the same compiled alphabet.
 // A hinted assignment still requires exact validation before projection.
 func mayMatchEncodedScalarFast(raw []byte, rm *[4]uint64) bool {
 	return mayBeEncodedScalarMask(raw, rm) &&
 		(scalarTransfers.Hex(raw).Kind() != ragel.NoTransfer || len(raw) <= 344 && scalarTransfers.MayField(raw, rm))
-}
-
-func mayHaveQueryBodyEncodedScalar(raw []byte) bool {
-	n := len(raw)
-	if n < 8 {
-		return false
-	}
-	if mayBeCleanEncodedScalar(raw) || mayDecodePrintableUTF8B64Lead(raw) {
-		return true
-	}
-	if hexTransferSize(n, raw[0]) && morpheme.MayHaveTextTransferASCII(raw) {
-		return true
-	}
-	return (n&3) == 0 && n <= morpheme.MaxTransferToken && mayDecodePrintableBase64(raw)
 }
 
 func isStrictCleanIntMapJSONCookiePreC99(raw []byte) bool {
@@ -450,36 +315,6 @@ func isCleanPostC99ColonSlashToken(raw, view []byte, hasNorm bool, fieldName str
 		}
 		if hasNorm && (maskHas(rm, '.') || maskHas(rm, '/') || maskHas(rm, ':')) {
 			if uploadFilenameMasked(raw, false, rm).family != "" || fieldResourcePathProofMasked(raw, fieldName, rm).family != "" {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func mayDecodePrintableBase64(raw []byte) bool {
-	n := len(raw)
-	for n > 0 && raw[n-1] == '=' {
-		n--
-	}
-	if n < 8 || (n&3) == 1 {
-		return false
-	}
-	// Check all bytes belong to Base64/Base64URL alphabet and decode leading quads.
-	quads := min(n/4, 3)
-	for q := 0; q < quads; q++ {
-		v0 := b64ValFast(raw[q*4])
-		v1 := b64ValFast(raw[q*4+1])
-		v2 := b64ValFast(raw[q*4+2])
-		v3 := b64ValFast(raw[q*4+3])
-		if (v0 | v1 | v2 | v3) < 0 {
-			return false
-		}
-		d0 := byte((v0 << 2) | (v1 >> 4))
-		d1 := byte(((v1 & 0x0f) << 4) | (v2 >> 2))
-		d2 := byte(((v2 & 0x03) << 6) | v3)
-		for _, d := range [3]byte{d0, d1, d2} {
-			if (d < 0x20 && d != '\t' && d != '\n' && d != '\r') || d >= 0x7f {
 				return false
 			}
 		}

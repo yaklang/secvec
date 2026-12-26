@@ -3450,37 +3450,6 @@ func isSecCHUAHeaderName(name string) bool {
 	}
 }
 
-// mayBeCleanEncodedScalar is an exact O(1) necessary filter for encodedScalar(raw)
-// when raw is guaranteed to contain no '=' and no '%' bytes.
-func mayBeCleanEncodedScalar(raw []byte) bool {
-	n := len(raw)
-	if n < 8 || n > 384 {
-		return false
-	}
-	c0 := raw[0]
-	if n&1 == 0 && (c0 == '2' || c0 == '3' || c0 == '6' || c0 == '7') {
-		return true
-	}
-	if n > 344 || n%4 == 1 || (c0 != 'C' && !(c0 >= 'I' && c0 <= 'Z' || c0 >= 'a' && c0 <= 'f')) {
-		return false
-	}
-	for q := 0; q < 8; q += 4 {
-		x, y, z, t := httpBase64Index[raw[q]], httpBase64Index[raw[q+1]], httpBase64Index[raw[q+2]], httpBase64Index[raw[q+3]]
-		if x|y|z|t >= 64 {
-			return false
-		}
-		d0 := x<<2 | y>>4
-		d1 := y<<4 | z>>2
-		d2 := z<<6 | t
-		if (d0 < ' ' && d0 != '\t' || d0 > 126) ||
-			(d1 < ' ' && d1 != '\t' || d1 > 126) ||
-			(d2 < ' ' && d2 != '\t' || d2 > 126) {
-			return false
-		}
-	}
-	return true
-}
-
 func neutralFastScalarField(f httpParamRef, m *httpFieldMeta, raw []byte) bool {
 	if m.risk != 0 || m.noTrack || m.overflow || m.filename ||
 		(f.loc != LocQuery && f.loc != LocBody) || m.component != httpValueOnly ||

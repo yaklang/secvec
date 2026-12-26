@@ -38,49 +38,6 @@ const (
 		(uint64(1) << ('_' - 64)) | (uint64(1) << ('`' - 64)) | (uint64(1) << ('{' - 64)) | (uint64(1) << ('|' - 64))
 )
 
-// decodeBase64NoAlloc decodes standard or URL-safe Base64 (with or without '=' padding)
-// directly into dst without escaping dst or src to the heap.
-func decodeBase64NoAlloc(dst, src []byte) (int, bool) {
-	n := len(src)
-	for n > 0 && src[n-1] == '=' {
-		n--
-	}
-	if n < 11 || n%4 == 1 {
-		return 0, false
-	}
-	di := 0
-	si := 0
-	for si+4 <= n {
-		v0, v1, v2, v3 := httpBase64Index[src[si]], httpBase64Index[src[si+1]], httpBase64Index[src[si+2]], httpBase64Index[src[si+3]]
-		if (v0|v1|v2|v3)&0xc0 != 0 || di+3 > len(dst) {
-			return 0, false
-		}
-		dst[di] = (v0 << 2) | (v1 >> 4)
-		dst[di+1] = (v1 << 4) | (v2 >> 2)
-		dst[di+2] = (v2 << 6) | v3
-		di += 3
-		si += 4
-	}
-	rem := n - si
-	if rem == 2 {
-		v0, v1 := httpBase64Index[src[si]], httpBase64Index[src[si+1]]
-		if (v0|v1)&0xc0 != 0 || di+1 > len(dst) {
-			return 0, false
-		}
-		dst[di] = (v0 << 2) | (v1 >> 4)
-		di++
-	} else if rem == 3 {
-		v0, v1, v2 := httpBase64Index[src[si]], httpBase64Index[src[si+1]], httpBase64Index[src[si+2]]
-		if (v0|v1|v2)&0xc0 != 0 || di+2 > len(dst) {
-			return 0, false
-		}
-		dst[di] = (v0 << 2) | (v1 >> 4)
-		dst[di+1] = (v1 << 4) | (v2 >> 2)
-		di += 2
-	}
-	return di, true
-}
-
 // inspectHTTPObfuscatedParameter performs zero-allocation, bounded deobfuscation and peeling
 // on HTTP request parameters when genre suppressors (source code, minified JS, technical docs)
 // are inactive. It uses precomputed byte masks for O(1) fast-exit on ordinary parameters and
@@ -1805,18 +1762,12 @@ func hasMixedNonHexBase64(b []byte) bool {
 
 //go:noinline
 func tryDecodeBase64ExploitToken(tok []byte) HTTPBehavior {
-	if !mayDecodePrintableUTF8B64Lead(tok) {
-		return 0
-	}
 	var decBuf [1536]byte
-	dn, ok := decodeBase64NoAlloc(decBuf[:], tok)
-	if !ok || dn < 8 {
+	dn := decodeHTTPBase64(decBuf[:], tok)
+	if dn == 0 {
 		return 0
 	}
 	dec := decBuf[:dn]
-	if !isPrintableUTF8Text(dec) {
-		return 0
-	}
 	if beh := inspectPeelAndMarkup(dec, peekPeelCues(dec)); beh != 0 {
 		return beh
 	}
@@ -1867,19 +1818,9 @@ func tryDecodeSingleBase64Leaf(tok []byte) HTTPBehavior {
 	if len(tok) < 12 || len(tok) > 1024 {
 		return 0
 	}
-	if eq := bytes.IndexByte(tok, '='); eq >= 0 {
-		if len(tok)-eq > 2 {
-			return 0
-		}
-		for k := eq; k < len(tok); k++ {
-			if tok[k] != '=' {
-				return 0
-			}
-		}
-	}
 	var decBuf [768]byte
-	dn, ok := decodeBase64NoAlloc(decBuf[:], tok)
-	if !ok || dn < 8 || !isPrintableUTF8Text(decBuf[:dn]) {
+	dn := decodeHTTPBase64(decBuf[:], tok)
+	if dn == 0 {
 		return 0
 	}
 	return matchPeeledHighCertaintyExploit(decBuf[:dn])
