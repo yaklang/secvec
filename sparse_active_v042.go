@@ -1240,12 +1240,23 @@ func (w *HTTPRegionWorkspace) sparseDropsZeroSignalTopK() bool {
 	return w.sparseActive && sel.ExpandAt >= minHTTPValueRank && sel.MinK <= 2 && !(sel.MinK > 0 && sel.MinK == sel.MaxK)
 }
 
+func (w *HTTPRegionWorkspace) observeNeutralWindow(win ragel.SyntaxWindow) {
+	if win.End != 0 {
+		for i, v := range windowFeatures(win) {
+			w.zeroSigWindow[i] = max(w.zeroSigWindow[i], v)
+		}
+	}
+}
+
 func (w *HTTPRegionWorkspace) skipZeroSignalValueStats(index, rawLen int, loc ParamLocation, name string, shape uint8, fit float32, st *ragel.StreamStats) {
 	if st == nil && w.structure != nil {
 		w.views.fields[index].fastScalar = true
 	}
 	w.totals.observeShape(&w.views, index, loc, name, shape, fit, 0)
 	if w.collectGlobal {
+		if w.collectWindows && st != nil {
+			w.observeNeutralWindow(st.SyntaxWindow)
+		}
 		if shape > 0 && shape <= 6 {
 			idx := shape - 1
 			if fit > w.zeroSigPeaks[idx] {
@@ -2321,14 +2332,19 @@ func isCleanZeroEscapeGraphQLSelectionField(w *HTTPRegionWorkspace, f httpParamR
 	return !hasPrototypeBytesFoldMasked(view, vm)
 }
 
-func isStrictCleanStandardHeaderPreC99(meta *httpFieldMeta, name string, raw []byte, rm *[4]uint64, haveMask *bool) bool {
+func isStrictCleanStandardHeaderPreC99(meta *httpFieldMeta, name string, raw []byte, rm *[4]uint64, haveMask *bool, window *ragel.SyntaxWindow) bool {
 	n := len(raw)
 	if n == 0 || n > 512 {
 		return false
 	}
 	ensureMask := func() *[4]uint64 {
 		if !*haveMask {
-			*rm = computeBytePresenceMask(raw)
+			if window != nil {
+				*rm = [4]uint64{}
+				*window = httpFieldWindow(raw, rm)
+			} else {
+				*rm = computeBytePresenceMask(raw)
+			}
 			*haveMask = true
 		}
 		return rm
@@ -2522,7 +2538,13 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, all
 			}
 			// The default workspace must not retain raw header bytes or
 			// request-backed field names across messages.
-			if n <= 512 && isStrictCleanStandardHeaderPreC99(fm, f.name, raw, &rm, &haveMask) {
+			var win ragel.SyntaxWindow
+			var observe *ragel.SyntaxWindow
+			if w.collectGlobal && w.collectWindows {
+				observe = &win
+			}
+			if n <= 512 && isStrictCleanStandardHeaderPreC99(fm, f.name, raw, &rm, &haveMask, observe) {
+				w.observeNeutralWindow(win)
 				shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
 				if haveMask && maskHas(&rm, ' ') {
 					shape, fit = uint8(DimNaturalTextLike+1), 0.80
@@ -3121,7 +3143,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			} else if !fastClassicalKeyMayChangeView(f.name) && n <= 512 {
 				haveRawMask := true
 				rmCopy := st.RawByteMask
-				if isStrictCleanStandardHeaderPreC99(meta, f.name, raw, &rmCopy, &haveRawMask) {
+				if isStrictCleanStandardHeaderPreC99(meta, f.name, raw, &rmCopy, &haveRawMask, nil) {
 					isVerifiedCleanHeader = true
 				}
 			}

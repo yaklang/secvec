@@ -200,6 +200,14 @@ func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) 
 		return
 	}
 	t := &w.totals
+	// A sparse selection without field risk has no ranked syntax context.
+	// Preserve the measured neutral window in this case only. Stronger
+	// fields keep their own window and cannot be diluted by neutral peers.
+	if w.sparseActive && w.collectWindows && t.first == 0 && w.zeroSignalValues != 0 {
+		for i, v := range w.zeroSigWindow {
+			g[40+i] = max(g[40+i], v)
+		}
+	}
 	inv := 1 / float32(n)
 	active := n - w.zeroSignalValues
 	if active > 0 {

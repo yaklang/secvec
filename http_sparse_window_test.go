@@ -1,0 +1,72 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"math/rand"
+	"testing"
+)
+
+func TestSparseFoldedWindowMatchesSeparateFacts(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	for _, size := range []int{0, 1, 31, 32, 33, 63, 64, 65, 95, 96, 97, 255, 256, 511, 512} {
+		data := make([]byte, size)
+		for round := 0; round < 36; round++ {
+			for i := range data {
+				data[i] = byte(rng.Intn(256))
+			}
+			var mask [4]uint64
+			got := httpFieldWindow(data, &mask)
+			if want := httpScalarSyntaxWindow(data, true); got != want {
+				t.Fatalf("n=%d round=%d window=%+v want %+v", size, round, got, want)
+			}
+			if mask != computeBytePresenceMask(data) {
+				t.Fatalf("n=%d round=%d folded alphabet", size, round)
+			}
+		}
+	}
+}
+
+func TestNeutralWindowOnlyFillsUnrankedSparseContext(t *testing.T) {
+	const value = "ExampleBrowser/8.0 (Desktop; Device X) Client/2.1"
+	win := httpScalarSyntaxWindow([]byte(value), true)
+	want := windowFeatures(win)
+	if want[1] == 0 || want[5] == 0 {
+		t.Fatal("expected punctuation and spaces")
+	}
+	for _, tc := range []struct {
+		name            string
+		rank            float32
+		sparse, windows bool
+		skipped         int
+		restore         bool
+	}{
+		{"missing", 0, true, true, 1, true},
+		{"ranked", .01, true, true, 1, false},
+		{"dense", 0, false, true, 1, false},
+		{"off", 0, true, false, 1, false},
+		{"none", 0, true, true, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &HTTPRegionWorkspace{sparseActive: tc.sparse, collectWindows: tc.windows, zeroSignalValues: tc.skipped}
+			w.totals.first = tc.rank
+			w.observeNeutralWindow(win)
+			w.observeNeutralWindow(httpScalarSyntaxWindow([]byte("abc"), false))
+			var v HTTPGlobalVector
+			v[40] = .5
+			v.finish(w, 2, 1)
+			if v[40] != .5 {
+				t.Fatalf("existing peak=%g", v[40])
+			}
+			for i := 1; i < 8; i++ {
+				var expected float32
+				if tc.restore {
+					expected = want[i]
+				}
+				if v[40+i] != expected {
+					t.Errorf("feature %d=%g want %g", 40+i, v[40+i], expected)
+				}
+			}
+		})
+	}
+}
