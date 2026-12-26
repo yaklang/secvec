@@ -24,3 +24,15 @@ func TestMIMEProjection(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestMIMEEmptyProjection(t *testing.T) {
+	if p := parseMIMEParams([]byte("text/plain; name= \t")); p.name != nil || p.malformed {
+		t.Fatal("end of field", p)
+	}
+	if p := parseMIMEParams([]byte("text/plain; name= ; name=next")); p.name == nil || len(p.name) != 0 || !p.malformed {
+		t.Fatal("empty before semicolon", p)
+	}
+	if p := parseMIMEParams([]byte("form-data; name=group; filename=\"\"blue; green.txt\"\"")); string(p.filename) != "\"blue; green.txt\"" || !p.malformed {
+		t.Fatal("doubled quote", p)
+	}
+}

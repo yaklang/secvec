@@ -51,6 +51,11 @@ type mimeParams struct {
 }
 
 func (p *mimeParams) project(e *ragel.MIMEParameter, value []byte) {
+	// The historical API treats an unquoted empty value at field EOF
+	// as absent. An empty value before a semicolon is still present.
+	if !e.Terminated && e.Quote == 0 && len(value) == 0 {
+		value = nil
+	}
 	if e.Duplicate {
 		switch e.Role {
 		case mimeBoundary:
