@@ -138,7 +138,7 @@ func TestJSONFieldActivation(t *testing.T) {
 		for c.Next(&e) {
 			if e.Kind == ragel.JSONStringValue {
 				count++
-				if c.TextMarks().EscapedLine != tc.marks || (c.field.raw != nil) != tc.marks {
+				if c.TextMarks().EscapedLine != tc.marks || (c.field.to > c.field.from) != tc.marks {
 					t.Fatalf("len=%d expected marks=%t", len(tc.raw), tc.marks)
 				}
 			}

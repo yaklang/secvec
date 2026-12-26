@@ -174,7 +174,7 @@ func (p jsonWirePlan) Read(raw []byte, parent uint64) jsonWireCursor {
 		b := trimScalar(raw)
 		if len(b) >= 7 && len(b) <= 512 && b[0] == '{' {
 			p.plan = p.field
-			c.field.init(raw, b, true, true, true)
+			c.field = jsonFieldProjection(raw, b, true, true, true)
 		}
 	}
 	c.JSONCursor = p.plan.Read(raw, parent)
@@ -185,7 +185,7 @@ func (c *jsonWireCursor) Next(e *ragel.JSONEvent) bool {
 	if !c.JSONCursor.Next(e) {
 		return false
 	}
-	if c.field.raw != nil && e.Kind != ragel.JSONPrefix {
+	if c.field.to > c.field.from && e.Kind != ragel.JSONPrefix {
 		c.field.observe(&c.JSONCursor, *e)
 	}
 	return true

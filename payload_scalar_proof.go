@@ -1296,7 +1296,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 				}
 			}
 			if n <= 1024 && (b[0] == '{' || b[0] == 0xef) {
-				if p := jsonParserDifferentialMasked(b, true, m); p.family != "" {
+				if p := jsonParserDifferentialIndexed(b, m, quotes); p.family != "" {
 					return p
 				}
 			}

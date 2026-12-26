@@ -27,16 +27,15 @@ func (v *jsonFieldObservation) layoutProof(b []byte) scalarProof {
 }
 
 type jsonFieldReducer struct {
-	raw                       []byte
-	from                      int
+	from, to                  int
 	scalars, controls, layout bool
 	members                   ragel.JSONMemberView
 	result                    jsonFieldObservation
 }
 
-func (r *jsonFieldReducer) init(raw, b []byte, scalars, controls, layout bool) {
+func jsonFieldProjection(raw, b []byte, scalars, controls, layout bool) jsonFieldReducer {
 	from := cap(raw) - cap(b)
-	*r = jsonFieldReducer{raw: raw[:from+len(b)], from: from, scalars: scalars, controls: controls, layout: layout}
+	return jsonFieldReducer{to: from + len(b), from: from, scalars: scalars, controls: controls, layout: layout}
 }
 
 func (r *jsonFieldReducer) finish(close ragel.JSONCloseMismatch) jsonFieldObservation {
@@ -51,7 +50,7 @@ func jsonControlMark(t ragel.JSONTextMarks) bool {
 }
 
 func (r *jsonFieldReducer) observe(c *ragel.JSONCursor, e ragel.JSONEvent) {
-	if e.Start < r.from || e.Start >= len(r.raw) {
+	if e.Start < r.from || e.Start >= r.to {
 		return
 	}
 	if r.layout {
@@ -78,7 +77,7 @@ func (r *jsonFieldReducer) observe(c *ragel.JSONCursor, e ragel.JSONEvent) {
 		}
 		// Only a marked value needs its parent's role. Ordinary fields
 		// bypass both the dictionary lookup and the byte escape dialect.
-		if t.Name.Start != 0 && t.Name.End <= len(r.raw) && isScopedJSONControlMember(argumentMemberKnownEscape(r.raw[t.Name.Start:t.Name.End], t.NameEscaped)) {
+		if t.Name.Start != 0 && t.Name.End <= r.to && isScopedJSONControlMember(argumentMemberKnownEscape(c.Slice(t.Name.Start, t.Name.End), t.NameEscaped)) {
 			r.result.scalar = scalarProof{ClassJSONParser, "control_in_privileged_value"}
 			return
 		}
@@ -144,8 +143,7 @@ func (req jsonFieldRequest) read(b []byte) jsonFieldObservation {
 		projection |= fieldQuoteTags
 	}
 	c := jsonFieldPlans[i][projection].Read(b, 0)
-	var r jsonFieldReducer
-	r.init(b, b, req.scalars, controls, req.layout)
+	r := jsonFieldProjection(b, b, req.scalars, controls, req.layout)
 	if build {
 		quotes.n, quotes.ready, quotes.active = 0, true, false
 	}

@@ -1702,13 +1702,11 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 			var ubuf [maxProofBytes]byte
 			uval := trimScalar(urlUnquoteLoose(val[eq+1:], true, ubuf[:0]))
 			if len(uval) >= 8 && uval[0] == '{' {
-				if jp := structuredArgument(uval); jp.family != "" {
+				var members jsonTypedMembers
+				if jp := jsonArgumentWithMembers(uval, &members); jp.family != "" {
 					return jp
 				}
-				if jp := jsonParserDifferential(uval, true); jp.family != "" {
-					return jp
-				}
-				if findByte(uval, '%') < 0 && hasDuplicateTypedJSONKey(uval) {
+				if findByte(uval, '%') < 0 && members.conflict {
 					return scalarProof{ClassJSONParser, "duplicate_json_member"}
 				}
 			}
@@ -2845,10 +2843,7 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 			}
 		}
 		if tb := trimScalar(body); len(tb) >= 8 && len(tb) <= maxProofBytes && tb[0] == '{' {
-			if jp := structuredArgument(tb); jp.family != "" {
-				return jp
-			}
-			if jp := jsonParserDifferential(tb, true); jp.family != "" {
+			if jp := jsonArgumentDifferential(tb); jp.family != "" {
 				return jp
 			}
 		}
