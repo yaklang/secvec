@@ -391,66 +391,9 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			}
 		}
 	}
-	if sc := w.embed.sc; sc != nil && sc.MorphemeReady() && w.engine != nil && sc.Morpheme.Status != 0 &&
-		st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+	if (gate.qualified || gate.dispatch) && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
-		plain := st.URLEncBytes == 0 && !st.HasDecoded &&
-			(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%'|1<<'+') == 0) &&
-			(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0)
-		urlTrack := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded
-		if plain || urlTrack {
-			rg := &w.engine.reactive.gate
-			if gate.qualified {
-				if plain && (st.RawByteMask[0]&(1<<',') != 0 || !sc.Morpheme.HasRawRule(rg.qualifiedHead)) ||
-					urlTrack && !sc.Morpheme.HasRule(rg.qualifiedHead) {
-					gate.qualified = false
-				}
-			}
-			if gate.dispatch {
-				mask0 := st.RawByteMask[0] | st.NormByteMask[0]
-				mask1 := st.RawByteMask[1] | st.NormByteMask[1]
-				hasCtrlSep := mask0&(1<<';'|1<<'&'|1<<'>') != 0 || mask1&(1<<('|'-64)) != 0 ||
-					attachedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && attachedShape(st.NormTrim, st.NormByteMask)
-				if !hasCtrlSep {
-					hasCmd := plain && sc.Morpheme.HasRawRule(rg.dispatchCmdHead) || urlTrack && sc.Morpheme.HasRule(rg.dispatchCmdHead)
-					hasDisp := mask0&(1<<'#') != 0 && (plain && sc.Morpheme.HasRawRule(rg.dispatchDisplayHead) || urlTrack && sc.Morpheme.HasRule(rg.dispatchDisplayHead))
-					if !hasCmd && !hasDisp {
-						gate.dispatch = false
-					}
-				}
-			}
-		}
-	} else if (w.embed.sc == nil || !w.embed.sc.MorphemeReady()) && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
-		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
-		var normView []byte
-		if w.embed.sc != nil {
-			normView = w.embed.sc.NormBytes()
-		}
-		plain := st.URLEncBytes == 0 && !st.HasDecoded &&
-			(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%'|1<<'+') == 0) &&
-			(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0)
-		urlTrack := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded && len(normView) > 0
-		if plain || urlTrack {
-			if gate.qualified {
-				if plain && (st.RawByteMask[0]&(1<<',') != 0 || !fastHasGateQualifiedHead(raw)) ||
-					urlTrack && !fastHasGateQualifiedHead(raw) && !fastHasGateQualifiedHead(normView) {
-					gate.qualified = false
-				}
-			}
-			if gate.dispatch {
-				mask0 := st.RawByteMask[0] | st.NormByteMask[0]
-				mask1 := st.RawByteMask[1] | st.NormByteMask[1]
-				hasCtrlSep := mask0&(1<<';'|1<<'&'|1<<'>') != 0 || mask1&(1<<('|'-64)) != 0 ||
-					attachedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && attachedShape(st.NormTrim, st.NormByteMask)
-				if !hasCtrlSep {
-					hasCmd := plain && fastHasGateCmdHead(raw) || urlTrack && (fastHasGateCmdHead(raw) || fastHasGateCmdHead(normView))
-					hasDisp := mask0&(1<<'#') != 0 && (plain && fastHasGateDisplayHead(raw) || urlTrack && (fastHasGateDisplayHead(raw) || fastHasGateDisplayHead(normView)))
-					if !hasCmd && !hasDisp {
-						gate.dispatch = false
-					}
-				}
-			}
-		}
+		w.refineIslandHead(index, raw, f, m, st, &gate)
 	}
 	serviceFirst := st.RawTrim.FirstByte | 0x20
 	normServiceFirst := st.NormTrim.FirstByte | 0x20

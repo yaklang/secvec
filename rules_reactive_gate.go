@@ -10,14 +10,19 @@ type reactiveGateSpec struct {
 	dispatchDisplayHead ragel.MorphemeRuleID
 }
 
+// Shared by the full morpheme program and its projected first-token gate.
+var islandHeadClasses = [...][]string{
+	{"nslookup", "dig", "host", "ping", "ping6", "curl", "wget"},
+	{"cmd"},
+	{"echo", "printf"},
+}
+
 func registerReactiveGate(b *ragel.Builder, s *embedRulesSpec) {
 	g := &s.reactive.gate
 
-	clsQualified := b.MorphemeClass("gate_qualified_heads",
-		"nslookup", "dig", "host", "ping", "ping6", "curl", "wget",
-	)
-	clsDispatchCmd := b.MorphemeClass("gate_dispatch_cmd", "cmd")
-	clsDispatchDisplay := b.MorphemeClass("gate_dispatch_display", "echo", "printf")
+	clsQualified := b.MorphemeClass("gate_qualified_heads", islandHeadClasses[0]...)
+	clsDispatchCmd := b.MorphemeClass("gate_dispatch_cmd", islandHeadClasses[1]...)
+	clsDispatchDisplay := b.MorphemeClass("gate_dispatch_display", islandHeadClasses[2]...)
 
 	g.qualifiedHead = b.AddMorphemeRule("gate_qualified_head",
 		ragel.MorphStepIdentClass(clsQualified).AtFirst(),

@@ -745,6 +745,7 @@ type zeroSignalAnchor struct {
 
 type postC99EvalCache struct {
 	index            int
+	head             [2]uint8
 	morphChecked     bool
 	morphOK          bool
 	rawShape         bool

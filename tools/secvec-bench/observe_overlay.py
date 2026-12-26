@@ -191,6 +191,7 @@ def setup_passes(sources):
         "mr/literal_mask": {"Matches": 'svprobe.Visit("literal_plan",data,m)'},
         "mr/ascii_classifier": {
             "Classify": 'svprobe.Visit("ascii_plan",data,m)',
+            "LongestPrefix": 'svprobe.Visit("prefix_plan",data,m)',
             "ClassifyWithMask": 'svprobe.Visit("ascii_plan",data,m)',
         },
         "mr/word_plan": {"Words": 'svprobe.Visit("word_cursor",data,p)'},

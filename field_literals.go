@@ -21,6 +21,7 @@ const (
 	factObjectBase
 	factRecordBase = factObjectBase + deserBitGadget + 1
 	factFastCGI    = factRecordBase + sfFastCGI
+	factHeadBase   = factRecordBase + sfCount
 )
 
 var prototypeLiterals = []ragel.LiteralBit{
@@ -64,6 +65,11 @@ var fieldLiterals = func() []ragel.LiteralBit {
 	}
 	for _, p := range scalarRecordSpecs {
 		v = append(v, ragel.LiteralBit{Bit: factRecordBase + p.bit, Text: p.lit})
+	}
+	for i, words := range islandHeadClasses {
+		for _, word := range words {
+			v = append(v, ragel.LiteralBit{Bit: factHeadBase + i, Text: word})
+		}
 	}
 	return v
 }()

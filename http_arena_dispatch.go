@@ -276,13 +276,13 @@ func canSkipZeroSignalIsland(w *HTTPRegionWorkspace, index int, raw []byte, f ht
 		return false
 	}
 	if totalSpaces > 0 && (m0&(1<<'/')) != 0 {
-		if singleURL || (cmdSlashTrack(st.RawTrim, st.RawByteMask) && fastHasGateCmdHead(raw)) {
+		if singleURL || (cmdSlashTrack(st.RawTrim, st.RawByteMask) && w.islandHead(index, st, raw, false)&headCmd != 0) {
 			return false
 		}
 	}
 	if (m0&(1<<'.')) != 0 && (totalSpaces > 0 || (m0&(1<<'+'|1<<'\t')) != 0) &&
 		(m0&(1<<',')) == 0 {
-		if singleURL || (qualifiedTrack(st.RawTrim, m0) && fastHasGateQualifiedHead(raw)) {
+		if singleURL || (qualifiedTrack(st.RawTrim, m0) && w.islandHead(index, st, raw, false)&headQualified != 0) {
 			return false
 		}
 	}
