@@ -162,7 +162,8 @@ var responseHeaderPlan = func() *ragel.HeaderPlan {
 	s.add(hdrSetCookie, 0, "set-cookie")
 	s.add(hdrLocation, 0, "location")
 	s.add(hdrDisposition, 0, "content-disposition")
-	s.add(0, 0, "content-length", "content-language", "date", "server")
+	s.add(hdrContentLength, 0, "content-length")
+	s.add(0, 0, "content-language", "date", "server")
 	s.add(0, 0, "cache-control", "pragma", "expires", "last-modified")
 	s.add(0, 0, "etag", "age", "accept-ranges", "vary")
 	s.add(0, 0, "connection", "content-security-policy", "strict-transport-security", "x-frame-options")
@@ -202,3 +203,22 @@ func headerAlternatives(literals ...string) *ragel.LiteralMask {
 
 var responseLoginTerms = headerAlternatives("login", "auth", "sso")
 var responseDownloadTerms = headerAlternatives("attachment", "filename=")
+
+func compileHTTPDirection(headers *ragel.HeaderPlan, response bool, terms map[ragel.Role]*ragel.LiteralMask) *ragel.HTTPPlan {
+	p, err := ragel.CompileHTTPPlan(ragel.HTTPSpec{
+		Start: httpStartPlan, Headers: headers, Response: response,
+		Length: hdrContentLength, Transfer: hdrTransferEncoding,
+		ContentType: hdrContentType, Media: httpMediaPlan, Terms: terms,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+var requestHTTPPlan = compileHTTPDirection(requestHeaderPlan, false, map[ragel.Role]*ragel.LiteralMask{
+	hdrTE: headerAlternatives("chunked"),
+})
+var responseHTTPPlan = compileHTTPDirection(responseHeaderPlan, true, map[ragel.Role]*ragel.LiteralMask{
+	hdrLocation: responseLoginTerms, hdrDisposition: responseDownloadTerms,
+})

@@ -206,43 +206,71 @@ var normalizedMultipart = declaredMedia("multipart/form-data")
 // The wire occurrence, including parameters and casing, is still
 // retained by the caller. Only the resulting string may be interned.
 func (b *httpParamBatch) projectMedia(raw []byte) (string, httpMedia, bool) {
-	var buf [64]byte
-	if len(raw) > len(buf) {
-		return b.projectLongMedia(raw)
+	// Only callers with a stand-alone media value enter here.
+	control := ragel.HTTPControl{Kind: ragel.HTTPMedia}
+	low := control.Folded[:]
+	if len(raw) > len(low) {
+		low = nil
 	}
-	var f ragel.MediaFacts
-	low := buf[:len(raw)]
-	httpMediaPlan.ReadInto(raw, low, &f)
+	httpMediaPlan.ReadInto(raw, low, &control.Media)
+	if low == nil {
+		// Stand-alone values do not have a captured header prefix.
+		return b.finishLongMedia(raw, &control, false)
+	}
+	return b.consumeMedia(raw, &control)
+}
+
+func (b *httpParamBatch) consumeMedia(raw []byte, control *ragel.HTTPControl) (string, httpMedia, bool) {
+	if len(raw) > len(control.Folded) {
+		return b.finishLongMedia(raw, control, true)
+	}
+	f := &control.Media
 	ct := f.Canonical
 	if ct == "" && len(raw) > 0 {
+		low := control.Folded[:len(raw)]
 		if b != nil {
 			ct = b.headerName(low)
 		} else {
 			ct = string(low)
 		}
 	}
-	return ct, mediaClasses(&f, ct), f.Tags&1 != 0
+	return ct, mediaClasses(f, ct), f.Tags&1 != 0
 }
 
-func (b *httpParamBatch) projectLongMedia(raw []byte) (string, httpMedia, bool) {
-	var f ragel.MediaFacts
-	var low []byte
-	if b != nil && b.regions != nil {
-		low = b.allocScratch(len(raw))
-	} else {
-		low = make([]byte, len(raw))
-	}
-	httpMediaPlan.ReadInto(raw, low, &f)
+func (b *httpParamBatch) finishLongMedia(raw []byte, control *ragel.HTTPControl, hasPrefix bool) (string, httpMedia, bool) {
+	f := &control.Media
 	var ct string
 	if f.NonASCII {
+		// Unicode mapping can change both spelling and length. This is
+		// a distinct legacy view, never another parse of the raw bytes.
 		ct = strings.ToLower(string(raw))
-		httpMediaPlan.ReadInto([]byte(ct), nil, &f)
-	} else if b != nil {
-		ct = b.fieldString(low)
-	} else {
-		ct = string(low)
+		var mapped ragel.MediaFacts
+		httpMediaPlan.ReadInto([]byte(ct), nil, &mapped)
+		return ct, mediaClasses(&mapped, ct), mapped.Tags&1 != 0
 	}
-	return ct, mediaClasses(&f, ct), f.Tags&1 != 0
+	if !f.Upper {
+		if b != nil {
+			ct = b.fieldString(raw)
+		} else {
+			ct = string(raw)
+		}
+	} else if !hasPrefix {
+		ct = strings.ToLower(string(raw))
+	} else {
+		var low []byte
+		if b != nil && b.regions != nil {
+			low = b.allocScratch(len(raw))
+		} else {
+			low = make([]byte, len(raw))
+		}
+		control.CopyMedia(low, raw)
+		if b != nil {
+			ct = b.fieldString(low)
+		} else {
+			ct = string(low)
+		}
+	}
+	return ct, mediaClasses(f, ct), f.Tags&1 != 0
 }
 
 func (m httpMedia) isRPC(screen bool) bool {

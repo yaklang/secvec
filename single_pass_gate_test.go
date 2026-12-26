@@ -262,7 +262,7 @@ func TestHTTPHeaderRoleDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]int{"requestHeaderPlan": 0, "responseHeaderPlan": 0}
+	seen := map[string]int{"requestHTTPPlan": 0, "responseHTTPPlan": 0}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "dissectHTTP" {
@@ -279,18 +279,21 @@ func TestHTTPHeaderRoleDispatch(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if _, known := seen[id.Name]; known && x.Sel.Name == "Split" {
+				if _, known := seen[id.Name]; known && x.Sel.Name == "SplitHeader" {
 					seen[id.Name]++
 				}
 				switch id.Name {
 				case "httpHeaderLines", "requestHeaderTokens", "responseHeaderTokens":
 					t.Errorf("%s: use the header frame that owns the wire offset", fset.Position(call.Pos()))
 				case "requestHeaderPlan", "responseHeaderPlan":
-					if x.Sel.Name == "Prefix" {
+					if x.Sel.Name == "Prefix" || x.Sel.Name == "Split" {
 						t.Errorf("%s: reuse the compiled key identity", fset.Position(call.Pos()))
 					}
 				}
 			case *ast.Ident:
+				if x.Name == "hasRawTEAnomaly" {
+					t.Errorf("%s: consume the transfer-control projection", fset.Position(call.Pos()))
+				}
 				if x.Name == "string" && len(call.Args) == 1 {
 					if key, ok := call.Args[0].(*ast.Ident); ok && key.Name == "kLow" {
 						t.Errorf("%s: use the compiled role for header dispatch", fset.Position(call.Pos()))

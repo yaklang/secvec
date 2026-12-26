@@ -125,7 +125,7 @@ type partDeferred struct {
 type multipartProjection struct {
 	pb           *httpParamBatch
 	body         []byte
-	sketch       *httpTokenSketch
+	sketch       httpTokenSketch
 	limit, added int
 	requireName  bool
 	pending      [2]partPending
@@ -235,7 +235,7 @@ func (m *multipartProjection) commit(e ragel.MultipartPart, h *partProjection) {
 	if !e.HasBody || e.RecoveredSeparator || h.folded || h.malformed {
 		m.pb.multipartIssue()
 	}
-	m.added += m.pb.addMIMEPart(m.body[e.BodyStart:e.End], h, m.sketch, e.Part, m.limit-m.added, m.requireName)
+	m.added += m.pb.addMIMEPart(m.body[e.BodyStart:e.End], h, &m.sketch, e.Part, m.limit-m.added, m.requireName)
 }
 
 func (m *multipartProjection) finish(f ragel.MultipartFacts, primary bool) bool {
@@ -266,12 +266,22 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 	if pb.regions != nil && pb.regions.screen {
 		plan = screenMultipartPlan
 	}
-	var r ragel.MultipartReader
+	if pb.multipartReader == nil {
+		pb.multipartReader = new(ragel.MultipartReader)
+	}
+	r := pb.multipartReader
 	if err := r.Reset(plan, 0, params.boundary, params.altBoundary); err != nil {
 		pb.multipartIssue()
 		return 0, false
 	}
-	m := multipartProjection{pb: pb, body: body, sketch: sketch, limit: limit, requireName: !params.unnamedParts}
+	m := multipartProjection{pb: pb, body: body, limit: limit, requireName: !params.unnamedParts}
+	// A staged part may persist until the alternate lane closes.
+	// Keep the tiny wire accumulator local to this message. Capturing
+	// the caller's address would force a heap escape on every request.
+	if pb.regions == nil && sketch != nil {
+		m.sketch = *sketch
+		defer func() { *sketch = m.sketch }()
+	}
 	slotStart := len(pb.slots)
 	if err := r.Feed(body, true, ragel.MultipartSink{Admit: m.admit, Parameter: m.parameter, Header: m.header, Part: m.part}); err != nil {
 		pb.multipartIssue()

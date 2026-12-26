@@ -38,16 +38,6 @@ const (
 
 const maxAntiPaddingSentinelBytes = 4 << 20 // 4 MiB bounded tail sentinel sweep budget
 
-// isMIMEPartHeaderStart recognizes valid opening headers of a multipart part
-// even when Content-Type or Content-ID precedes Content-Disposition (multipart/related, batch RPC, etc.).
-func isMIMEPartHeaderStart(tail []byte) bool {
-	return httpHasPrefixFold(tail, "content-disposition:") ||
-		httpHasPrefixFold(tail, "content-type:") ||
-		httpHasPrefixFold(tail, "content-transfer-encoding:") ||
-		httpHasPrefixFold(tail, "content-id:") ||
-		httpHasPrefixFold(tail, "content-length:")
-}
-
 // isRecognizablePlaintextContainer checks whether a body claiming compressed Content-Encoding
 // is actually an already-inflated UTF-8 JSON, Form, XML, or Multipart payload with no NUL bytes.
 func isRecognizablePlaintextContainer(raw []byte, contentType string) bool {

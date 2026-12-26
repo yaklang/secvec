@@ -20,6 +20,7 @@ type httpParamRef struct {
 
 type httpParamBatch struct {
 	cookieProjections uint8
+	multipartReader   *ragel.MultipartReader
 	identifiers       []httpIdentifier
 	jsonTypes         []int
 	// An optional region consumer takes the framed spans before legacy
@@ -559,7 +560,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		var body []byte
 
 		var start ragel.StartLine
-		reqLine, remLines := httpStartPlan.Split(rawReq, false, &start)
+		reqLine, remLines := requestHTTPPlan.SplitStart(rawReq, &start)
 		m, target, rawPath, rawQuery, authority := requestFields(reqLine, &start)
 		ambiguous := start.Ambiguous
 		if ambiguous && sc.batch.regions != nil && sc.batch.regions.screen {
@@ -630,7 +631,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		hasAcceptLang, hasSecFetch := false, false
 		var fetchMode, pingTarget []byte
 		var originSeen, markerConflict bool
-		hasCL, hasTE := false, false
+		var hasCL, hasTE, identityTE, chunkedTE bool
 		isChunkedReq := false
 		var reqContentEncoding, rawCT, rawTE []byte
 		var requestMedia, rawCTFlags httpMedia // follows the retained raw occurrence, even across duplicates
@@ -691,6 +692,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		var cookieNames ragel.CookieNames
 		var kLowStack [48]byte
 		var field ragel.HeaderLine
+		var control ragel.HTTPControl
 		var prevHdrRaw []byte
 		var (
 			authHdrCount, proxyAuthHdrCount, fwdAuthHdrCount, cookieHdrCount int
@@ -699,7 +701,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			nAcceptHdrs                                                      int
 			seenHdrNames                                                     [48][]byte
 			nSeenHdrNames                                                    int
-			upgradeVal, connVal, teHdrVal                                    []byte
+			upgradeVal, connVal                                              []byte
 			wsKeyVal, wsVerVal, h2SettingsVal                                []byte
 			hasWSKeyHdr, hasWSVerHdr, hasH2SettingsHdr                       bool
 		)
@@ -725,7 +727,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		for len(remLines) > 0 {
 			block := remLines
 			var ln, kLow []byte
-			ln, remLines, kLow = requestHeaderPlan.Split(remLines, kLowStack[:], wireSketch, &field)
+			ln, remLines, kLow = requestHTTPPlan.SplitHeader(remLines, kLowStack[:], wireSketch, len(rawReq), &field, &control)
 			if len(ln) == 0 {
 				if !unfoldHdrs && len(block)-len(remLines) > 2 && hasMixedBareLFHeaders(rawReq, len(reqLine)) {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleBareLF
@@ -839,7 +841,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 			case hdrContentType:
-				content, rawMedia, hasDelimiter := screen.projectMedia(vBytes)
+				content, rawMedia, hasDelimiter := screen.consumeMedia(vBytes, &control)
 				prevMultipart := rawCTFlags.has(ctMultipart)
 				curMultipart := rawMedia.has(ctMultipart)
 				if screen != nil && (fd.ContentType != "" || len(vBytes) == 0) {
@@ -956,7 +958,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.stats.mark(HTTPBodyLengthMismatch)
 				}
 				badCLName := len(kBytes) != colon
-				leadingZeroOrOverflowCL := (len(vBytes) > 1 && vBytes[0] == '0') || len(vBytes) >= 16
+				leadingZeroOrOverflowCL := control.LeadingZero || len(vBytes) >= 16
 				if badCLName || leadingZeroOrOverflowCL {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleCLConflict
 					if wafBypassHdr < 0.95 {
@@ -965,27 +967,20 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				hasCL = true
 				clCount++
-				declaredSize = 0
-				clAdded := false
-				for ci := 0; ci < len(vBytes); ci++ {
-					if vBytes[ci] < '0' || vBytes[ci] > '9' {
-						pBatch.wireIntegrity.smuggling |= HTTPSmuggleCLConflict
-						if wafBypassHdr < 0.92 {
-							wafBypassHdr = 0.92
-						}
-						prev := len(pBatch.slots)
-						addHeaderParam("content-length", vBytes)
-						if len(pBatch.slots) > prev {
-							pBatch.wireIntegrity.clSlot = len(pBatch.slots) - 1
-							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, pBatch.wireIntegrity.clSlot, LocHeader)
-						}
-						clAdded = true
-						declaredSize = -1
-						break
+				declaredSize = control.Length
+				clAdded := control.InvalidLength
+				if clAdded {
+					pBatch.wireIntegrity.smuggling |= HTTPSmuggleCLConflict
+					if wafBypassHdr < 0.92 {
+						wafBypassHdr = 0.92
 					}
-					if declaredSize <= len(rawReq) {
-						declaredSize = declaredSize*10 + int(vBytes[ci]-'0')
+					prev := len(pBatch.slots)
+					addHeaderParam("content-length", vBytes)
+					if len(pBatch.slots) > prev {
+						pBatch.wireIntegrity.clSlot = len(pBatch.slots) - 1
+						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, pBatch.wireIntegrity.clSlot, LocHeader)
 					}
+					declaredSize = -1
 				}
 				if declaredSize >= 0 {
 					if pBatch.wireIntegrity.hasValidCL && pBatch.wireIntegrity.firstCLVal != declaredSize {
@@ -1010,19 +1005,18 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			case hdrTransferEncoding:
 				badTEName := len(kBytes) != colon
-				rawAfterColon := ln[colon+1:]
-				badTERawWS := hasRawTEAnomaly(rawAfterColon) || bytes.HasSuffix(trimScalar(reqLine), []byte(" HTTP/1.0"))
-				nonCanonicalTE := hasTE || len(vBytes) == 0 || !httpEqualFold(vBytes, "chunked") || badTEName || badTERawWS
-				if screen != nil && (hasTE || !httpEqualFold(vBytes, "chunked")) {
+				badTERawWS := control.ControlByte || control.DoubleSpace || control.TrailingSpace || bytes.HasSuffix(trimScalar(reqLine), []byte(" HTTP/1.0"))
+				nonCanonicalTE := hasTE || len(vBytes) == 0 || !control.Chunked || badTEName || badTERawWS
+				if screen != nil && (hasTE || !control.Chunked) {
 					pBatch.stats.mark(HTTPTransferCoding)
-					if len(vBytes) > 0 && !httpEqualFold(vBytes, "chunked") {
+					if len(vBytes) > 0 && !control.Chunked {
 						pBatch.stats.mark(HTTPUnsupportedCoding)
 					}
 				}
 				dupTE := hasTE
 				hasTE = true
-				rawTE = vBytes
-				teHasChunked := containsMIMEFoldASCII(vBytes, "chunked")
+				rawTE, identityTE = vBytes, control.Identity
+				teHasChunked := control.ContainsChunked
 				if teHasChunked {
 					isChunkedReq = true
 				}
@@ -1077,7 +1071,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 							nAcceptHdrs++
 						}
 					case hdrTE:
-						teHdrVal = vBytes
+						chunkedTE = control.Lo != 0
 					case hdrTrailer:
 						trRem := vBytes
 						for len(trRem) > 0 {
@@ -1241,7 +1235,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 			}
-			if hasCL && containsMIMEFoldASCII(teHdrVal, "chunked") {
+			if hasCL && chunkedTE {
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleCLTEDesync
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 			}
@@ -1288,7 +1282,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 				}
 			}
-			if hasTE && httpEqualFold(rawTE, "identity") && bytes.Contains(body, []byte("\r\n0\r\n\r\n")) {
+			if hasTE && identityTE && bytes.Contains(body, []byte("\r\n0\r\n\r\n")) {
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 			}
@@ -1663,7 +1657,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		exportHdr := 0.0
 
 		var start ragel.StartLine
-		_, remLines := httpStartPlan.Split(rawResp, true, &start)
+		_, remLines := responseHTTPPlan.SplitStart(rawResp, &start)
 		status := start.Code
 		fd.StatusCode = status
 		sClass := status / 100
@@ -1695,12 +1689,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 		var kLowStack [48]byte
 		var field ragel.HeaderLine
+		var control ragel.HTTPControl
 		isChunkedResp := false
 		var respContentEncoding []byte
 		var responseMedia httpMedia
 		for len(remLines) > 0 {
 			var ln []byte
-			ln, remLines, _ = responseHeaderPlan.Split(remLines, kLowStack[:], true, &field)
+			ln, remLines, _ = responseHTTPPlan.SplitHeader(remLines, kLowStack[:], true, len(rawResp), &field, &control)
 			if len(ln) == 0 {
 				body = remLines
 				break
@@ -1712,11 +1707,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			vBytes := field.Value(ln)
 			switch field.Role {
 			case hdrContentType:
-				fd.RespContentType, responseMedia, _ = (*httpParamBatch)(nil).projectMedia(vBytes)
+				fd.RespContentType, responseMedia, _ = (*httpParamBatch)(nil).consumeMedia(vBytes, &control)
 			case hdrContentEncoding:
 				respContentEncoding = vBytes
 			case hdrTransferEncoding:
-				if containsMIMEFoldASCII(vBytes, "chunked") {
+				if control.ContainsChunked {
 					isChunkedResp = true
 				}
 			case hdrSetCookie:
@@ -1724,11 +1719,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			case hdrChallenge:
 				authChal = 0.85
 			case hdrLocation:
-				if responseLoginTerms.ContainsAny(vBytes) {
+				if control.Lo != 0 {
 					authChal = 0.75
 				}
 			case hdrDisposition:
-				if responseDownloadTerms.ContainsAny(vBytes) {
+				if control.Lo != 0 {
 					exportHdr = 0.92
 				}
 			}
