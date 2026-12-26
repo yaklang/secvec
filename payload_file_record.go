@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/secvec/morpheme"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/morpheme"
+)
 
 // fileRecordFrame consumes exactly one metadata line and one MIME line.
 func fileRecordFrame(b []byte) (ext, media, body []byte) {
@@ -217,26 +220,27 @@ func plainHTTPMessageKind(b []byte) string {
 	if len(b) < 24 || len(b) > 1024 {
 		return ""
 	}
-	head, body, ok := cutCRLFHeaderBlock(b)
-	if !ok {
+	var fields [8]ragel.RecordHTTPLine
+	isReq := string(b[:5]) != "HTTP/"
+	f := plainRecordPlan.Read(b, !isReq, fields[:], nil)
+	if !f.Separated || f.BareBreak || f.Status&ragel.Overflow != 0 || f.Lines == 0 {
 		return ""
 	}
-	startLine, rest, ok := nextStrictCRLFLine(head)
-	if !ok || len(rest) == 0 {
-		return ""
-	}
-	isReq := false
+	body := b[f.BodyStart:]
+	e := &f.First
 	readOnlyMethod := false
 	statusCode := 0
-	if m, target, ok := parsePlainHTTPRequestLine(startLine); ok {
-		if !validPlainOriginPath(target) {
+	if isReq {
+		if e.End <= 14 || !e.RecordValid || !e.HTTP1 || e.Unusual || e.RecordLower || e.RecordVersion != "HTTP/1.1" {
 			return ""
 		}
-		isReq = true
-		readOnlyMethod = m == "GET" || m == "HEAD"
+		readOnlyMethod = e.RecordMethod == "GET" || e.RecordMethod == "HEAD"
+		if (!readOnlyMethod && e.RecordMethod != "POST") || !validPlainOriginPath(b[e.Record.Start:e.Record.End]) {
+			return ""
+		}
 	} else {
-		statusCode = parsePlainHTTPStatusLine(startLine)
-		if statusCode == 0 {
+		statusCode = e.Code
+		if !plainStatusReason(b[:e.End], statusCode) {
 			return ""
 		}
 	}
@@ -261,24 +265,12 @@ func plainHTTPMessageKind(b []byte) string {
 	ctype := ""
 	var boundary []byte
 	prevXReqID := false
-	lines := 0
-	for len(rest) > 0 {
-		var line []byte
-		if idx := findCRLF(rest); idx >= 0 {
-			line, rest = rest[:idx], rest[idx+2:]
-			if len(rest) == 0 {
-				return ""
-			}
-		} else {
-			line, rest = rest, nil
-		}
-		if hasBareCROrLF(line) {
+	for i := range fields[:f.Lines] {
+		h := &fields[i]
+		if h.Empty() {
 			return ""
 		}
-		lines++
-		if lines > 8 || len(line) == 0 {
-			return ""
-		}
+		line := b[h.Start:h.End]
 		if line[0] == ' ' {
 			if !prevXReqID || len(body) != 0 || !plainASCIITokenRange(line[1:], 1, 32, false) {
 				return ""
@@ -287,79 +279,82 @@ func plainHTTPMessageKind(b []byte) string {
 			continue
 		}
 		prevXReqID = false
-		colon := findByte(line, ':')
-		if colon < 2 || colon > 32 || colon+2 > len(line) || line[colon+1] != ' ' || !plainHeaderNameBytes(line[:colon]) {
+		// The closed vocabulary contains only canonical token names.
+		if !h.Valid || h.ID == 0 || h.Delimiter+2 > h.End || b[h.Delimiter+1] != ' ' {
 			return ""
 		}
-		name, val := line[:colon], line[colon+2:]
+		val := b[h.Delimiter+2 : h.End]
+		trimmed := h.ValueStart == h.Delimiter+2 && h.ValueEnd == h.End
 		var bit uint32
-		switch {
-		case eqFoldASCII(name, "host"):
+		switch recordHeaders.Name(h.ID) {
+		case "host":
 			if !isReq || !plainDottedAuthority(val) {
 				return ""
 			}
 			bit = hdrHost
-		case eqFoldASCII(name, "content-length"):
-			n, ok := plainBoundedDecimal(val, 4096)
-			if !ok {
+		case "content-length":
+			if !trimmed || !h.Numeric || len(val) > 5 || len(val) > 1 && val[0] == '0' || h.Decimal > 4096 {
 				return ""
 			}
-			clVal = n
+			clVal = h.Decimal
 			bit = hdrContentLength
-		case eqFoldASCII(name, "transfer-encoding"):
-			if !eqFoldASCII(val, "chunked") {
+		case "transfer-encoding":
+			if !trimmed || h.ValueClass&recordChunked == 0 {
 				return ""
 			}
 			bit = hdrTransferEncoding
-		case eqFoldASCII(name, "content-type"):
-			kind, bnd := parsePlainContentType(val, isReq)
+		case "content-type":
+			if !trimmed {
+				return ""
+			}
+			kind, bnd := plainRecordType(b, h, isReq)
 			if kind == "" {
 				return ""
 			}
 			ctype, boundary = kind, bnd
 			bit = hdrContentType
-		case eqFoldASCII(name, "authorization"):
+		case "authorization":
 			if !plainBearerToken(val) {
 				return ""
 			}
 			bit = hdrAuthorization
-		case eqFoldASCII(name, "proxy-authorization"):
+		case "proxy-authorization":
 			if !plainBearerToken(val) {
 				return ""
 			}
 			bit = hdrProxyAuthorization
-		case eqFoldASCII(name, "x-request-id"):
+		case "x-request-id":
 			if !plainASCIITokenRange(val, 1, 64, true) {
 				return ""
 			}
 			prevXReqID = true
 			bit = hdrXRequestID
-		case eqFoldASCII(name, "x-http-method-override"):
+		case "x-http-method-override":
 			if string(val) != "GET" && string(val) != "HEAD" {
 				return ""
 			}
 			bit = hdrXMethodOverride
-		case eqFoldASCII(name, "cache-control"):
+		case "cache-control":
 			if !plainCacheControlValue(val) {
 				return ""
 			}
 			bit = hdrCacheControl
-		case eqFoldASCII(name, "connection"):
+		case "connection":
 			if !eqFoldASCII(val, "close") && !eqFoldASCII(val, "keep-alive") {
 				return ""
 			}
 			bit = hdrConnection
-		case eqFoldASCII(name, "user-agent"):
+		case "user-agent":
 			if !plainClientHeaderValue(val) {
 				return ""
 			}
 			bit = hdrUserAgent
-		case eqFoldASCII(name, "accept"):
+		case "accept":
 			if !plainClientHeaderValue(val) {
 				return ""
 			}
 			bit = hdrAccept
-		case eqFoldASCII(name, "location"):
+		case "location":
 			if isReq || (statusCode != 301 && statusCode != 302) || !plainHTTPSLocation(val) {
 				return ""
 			}
@@ -372,7 +367,7 @@ func plainHTTPMessageKind(b []byte) string {
 		}
 		seen |= bit
 	}
-	if lines == 0 || (isReq && seen&hdrHost == 0) {
+	if isReq && seen&hdrHost == 0 {
 		return ""
 	}
 	hasCL, hasTE := seen&hdrContentLength != 0, seen&hdrTransferEncoding != 0
@@ -441,32 +436,6 @@ func plainHTTPMessageKind(b []byte) string {
 	return "response"
 }
 
-func findCRLF(b []byte) int {
-	for i := 0; i+1 < len(b); i++ {
-		if b[i] == '\r' && b[i+1] == '\n' {
-			return i
-		}
-	}
-	return -1
-}
-
-func cutCRLFHeaderBlock(b []byte) (head, body []byte, ok bool) {
-	for i := 0; i+3 < len(b); i++ {
-		if b[i] == '\r' && b[i+1] == '\n' && b[i+2] == '\r' && b[i+3] == '\n' {
-			return b[:i], b[i+4:], true
-		}
-	}
-	return nil, nil, false
-}
-
-func nextStrictCRLFLine(b []byte) (line, rest []byte, ok bool) {
-	idx := findCRLF(b)
-	if idx <= 0 || hasBareCROrLF(b[:idx]) {
-		return nil, nil, false
-	}
-	return b[:idx], b[idx+2:], true
-}
-
 func hasBareCROrLF(b []byte) bool {
 	for _, c := range b {
 		if c == '\r' || c == '\n' {
@@ -476,43 +445,26 @@ func hasBareCROrLF(b []byte) bool {
 	return false
 }
 
-func parsePlainHTTPRequestLine(line []byte) (method string, target []byte, ok bool) {
-	const suffix = " HTTP/1.1"
-	if len(line) <= len(suffix)+5 || string(line[len(line)-len(suffix):]) != suffix {
-		return "", nil, false
+func plainStatusReason(line []byte, code int) bool {
+	if len(line) < 14 || string(line[:9]) != "HTTP/1.1 " || line[12] != ' ' {
+		return false
 	}
-	rem := line[:len(line)-len(suffix)]
-	sp := findByte(rem, ' ')
-	if sp <= 0 {
-		return "", nil, false
+	reason := string(line[13:])
+	switch code {
+	case 200:
+		return reason == "OK"
+	case 204:
+		return reason == "No Content"
+	case 301:
+		return reason == "Moved Permanently"
+	case 302:
+		return reason == "Found"
+	case 304:
+		return reason == "Not Modified"
+	case 404:
+		return reason == "Not Found"
 	}
-	m := string(rem[:sp])
-	if m != "GET" && m != "HEAD" && m != "POST" {
-		return "", nil, false
-	}
-	target = rem[sp+1:]
-	if findByte(target, ' ') >= 0 {
-		return "", nil, false
-	}
-	return m, target, true
-}
-
-func parsePlainHTTPStatusLine(line []byte) int {
-	switch string(line) {
-	case "HTTP/1.1 200 OK":
-		return 200
-	case "HTTP/1.1 204 No Content":
-		return 204
-	case "HTTP/1.1 301 Moved Permanently":
-		return 301
-	case "HTTP/1.1 302 Found":
-		return 302
-	case "HTTP/1.1 304 Not Modified":
-		return 304
-	case "HTTP/1.1 404 Not Found":
-		return 404
-	}
-	return 0
+	return false
 }
 
 func validPlainOriginPath(p []byte) bool {
@@ -548,18 +500,6 @@ func validPlainOriginPath(p []byte) bool {
 			}
 		}
 		if !plainASCIITokenRange(seg, 1, 64, false) {
-			return false
-		}
-	}
-	return true
-}
-
-func plainHeaderNameBytes(b []byte) bool {
-	if len(b) < 2 || len(b) > 32 || !isASCIIAlphaByte(b[0]) {
-		return false
-	}
-	for _, c := range b[1:] {
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '-' {
 			return false
 		}
 	}
@@ -626,24 +566,23 @@ func plainBoundedDecimal(b []byte, maxVal int) (int, bool) {
 	return n, n <= maxVal
 }
 
-func parsePlainContentType(val []byte, isReq bool) (string, []byte) {
-	if eqFoldASCII(val, "text/plain") || eqFoldASCII(val, "text/plain; charset=utf-8") {
+func plainRecordType(b []byte, h *ragel.RecordHTTPLine, isReq bool) (string, []byte) {
+	switch c := h.ValueClass; {
+	case c&recordTextType != 0:
 		return "text", nil
-	}
-	if eqFoldASCII(val, "application/json") || eqFoldASCII(val, "application/json; charset=utf-8") || eqFoldASCII(val, "application/json; charset=gb18030") {
+	case c&recordJSON != 0:
 		return "json", nil
-	}
-	if eqFoldASCII(val, "application/x-www-form-urlencoded") || eqFoldASCII(val, "application/x-www-form-urlencoded; charset=utf-8") {
+	case c&recordForm != 0:
 		return "form", nil
-	}
-	if !isReq && eqFoldASCII(val, "text/html") {
+	case !isReq && c&recordHTML != 0:
 		return "html", nil
-	}
-	const mp = "multipart/form-data; boundary="
-	if len(val) > len(mp) && eqFoldASCII(val[:len(mp)], mp) {
-		bnd := val[len(mp):]
-		if plainASCIITokenRange(bnd, 3, 40, false) {
-			return "multipart", bnd
+	case c&recordFormData != 0:
+		a := h.Parameter
+		if a.Role == mimeBoundary && !a.Quoted && a.ValueStart == h.ValueStart+len(recordBoundaryPrefix) && a.ValueEnd == h.ValueEnd {
+			bnd := b[a.ValueStart:a.ValueEnd]
+			if plainASCIITokenRange(bnd, 3, 40, false) {
+				return "multipart", bnd
+			}
 		}
 	}
 	return "", nil
@@ -697,32 +636,36 @@ func plainHTTPSLocation(val []byte) bool {
 }
 
 func decodePlainChunkedBody(b, dst []byte) ([]byte, bool) {
-	pos := 0
-	for {
-		rn := findCRLF(b[pos:])
-		if rn <= 0 || rn > 4 {
+	var r ragel.ChunkReader
+	if r.Reset(transferChunks, 0, 1024-len(dst)) != nil {
+		return nil, false
+	}
+	var e ragel.ChunkEvent
+	for pos := 0; !r.Done(); {
+		n, ok, err := r.Next(b[pos:], true, &e)
+		if err != nil {
 			return nil, false
 		}
-		sz := 0
-		for _, c := range b[pos : pos+rn] {
-			if !isHexChar(c) {
+		pos += n
+		if !ok {
+			continue
+		}
+		switch e.Kind {
+		case ragel.ChunkSize:
+			if e.Status != 0 || e.Line.Extension || e.Line.Digits > 4 || e.Line.Size > 512 {
 				return nil, false
 			}
-			sz = (sz << 4) | int(decodeHexNibble(c))
-		}
-		pos += rn + 2
-		if sz == 0 {
-			if pos+2 == len(b) && b[pos] == '\r' && b[pos+1] == '\n' {
-				return dst, true
-			}
+		case ragel.ChunkData:
+			dst = append(dst, b[e.Data.RawStart:e.Data.RawEnd]...)
+		case ragel.ChunkTrailer:
 			return nil, false
 		}
-		if sz > 512 || len(dst)+sz > 1024 || pos+sz+2 > len(b) || b[pos+sz] != '\r' || b[pos+sz+1] != '\n' {
-			return nil, false
-		}
-		dst = append(dst, b[pos:pos+sz]...)
-		pos += sz + 2
 	}
+	f := r.Facts()
+	if f.Status != 0 || !f.Complete || f.Trailers != 0 || f.Next != len(b) {
+		return nil, false
+	}
+	return dst, true
 }
 
 func httpExcerptSensitiveKey(k []byte) bool {
@@ -947,46 +890,4 @@ func plainStatusHeadingHTML(b []byte) bool {
 		}
 	}
 	return true
-}
-
-func plainSingleTextMultipart(b, boundary []byte) bool {
-	if len(boundary) == 0 || len(b) > 384 || !operandStarts(b, "--") {
-		return false
-	}
-	b = b[2:]
-	if len(b) <= len(boundary)+2 || string(b[:len(boundary)]) != string(boundary) || b[len(boundary)] != '\r' || b[len(boundary)+1] != '\n' {
-		return false
-	}
-	b = b[len(boundary)+2:]
-	disp, b, ok := nextStrictCRLFLine(b)
-	const dispPrefix = "Content-Disposition: form-data; name=\""
-	if !ok || !operandStarts(disp, dispPrefix) {
-		return false
-	}
-	disp = disp[len(dispPrefix):]
-	q1 := findByte(disp, '"')
-	if q1 <= 0 || httpExcerptSensitiveKey(disp[:q1]) {
-		return false
-	}
-	disp = disp[q1+1:]
-	const fnPrefix = "; filename=\""
-	if !operandStarts(disp, fnPrefix) || disp[len(disp)-1] != '"' {
-		return false
-	}
-	fn := disp[len(fnPrefix) : len(disp)-1]
-	dot := findByte(fn, '.')
-	if dot <= 0 || string(fn[dot+1:]) != "txt" || !plainASCIITokenRange(fn[:dot], 1, 32, false) {
-		return false
-	}
-	ct, b, ok := nextStrictCRLFLine(b)
-	if !ok || !eqFoldASCII(ct, "content-type: text/plain") || !operandStarts(b, "\r\n") {
-		return false
-	}
-	b = b[2:]
-	content, tail, ok := nextStrictCRLFLine(b)
-	if !ok || !plainSingleLineText(content) || !operandStarts(tail, "--") {
-		return false
-	}
-	tail = tail[2:]
-	return len(tail) == len(boundary)+4 && string(tail[:len(boundary)]) == string(boundary) && string(tail[len(boundary):]) == "--\r\n"
 }
