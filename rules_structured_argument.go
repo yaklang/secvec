@@ -460,10 +460,7 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 			}
 			tInner := trimScalar(inner)
 			if len(tInner) >= 8 && len(tInner) <= 512 && tInner[0] == '{' && tInner[len(tInner)-1] == '}' {
-				if sp := structuredArgument(tInner); sp.family != "" {
-					return sp
-				}
-				if jp := jsonParserDifferential(tInner, false); jp.family != "" {
+				if jp := jsonArgumentDifferential(tInner); jp.family != "" {
 					return jp
 				}
 				if wasEscaped && isDoubleEncodedQueryOperatorJSON(tInner) {

@@ -8,7 +8,7 @@ import (
 // Single, line-delimited, mixed-text and adjacent roots have separate
 // framing contracts. Extensions are opt-in on explicitly declared bodies.
 // The dissection API retains its original loose scalar and depth limits.
-func compileJSONBody(format jsonFormat, strict, boundaries bool) *ragel.JSONContainerPlan {
+func compileJSONBody(format jsonFormat, strict, boundaries, marks bool) *ragel.JSONContainerPlan {
 	s := ragel.JSONContainerSpec{
 		Keys: jsonMemberText, Strings: jsonText, Scalars: jsonScalars,
 		Paths: true, RecoverKeys: true, Loose: !strict, BoundariesOnly: boundaries,
@@ -26,6 +26,7 @@ func compileJSONBody(format jsonFormat, strict, boundaries bool) *ragel.JSONCont
 	if strict {
 		s.Limits.Depth = screenJSONDepth
 		s.CheckDelimiters = true
+		s.TextMarks = marks
 		s.MaxStringBytes = morpheme.MaxVerifySpanBytes
 		s.BareKeys = format&jsonBareKeys != 0
 		switch format &^ (jsonSingleQuotes | jsonBareKeys) {
@@ -44,25 +45,33 @@ func compileJSONBody(format jsonFormat, strict, boundaries bool) *ragel.JSONCont
 	return p
 }
 
-var looseJSONBody = compileJSONBody(jsonSingle, false, true)
-var looseQuotedJSONBody = compileJSONBody(jsonSingleQuotes, false, true)
-var screenJSONBodies = func() (plans [2][4][4]*ragel.JSONContainerPlan) {
+var looseJSONBody = compileJSONBody(jsonSingle, false, true, false)
+var looseQuotedJSONBody = compileJSONBody(jsonSingleQuotes, false, true, false)
+var screenJSONBodies = func() (plans [2][4][4]jsonWirePlan) {
 	for mode := range plans {
 		for ext := range plans[mode] {
 			for record := range plans[mode][ext] {
-				plans[mode][ext][record] = compileJSONBody(jsonFormat(ext)<<4|jsonFormat(record), true, mode != 0)
+				format := jsonFormat(ext)<<4 | jsonFormat(record)
+				plans[mode][ext][record] = jsonWirePlan{
+					plan:  compileJSONBody(format, true, mode != 0, false),
+					field: compileJSONBody(format, true, mode != 0, true),
+				}
 			}
 		}
 	}
 	return
 }()
 
-func jsonBodyPlan(r *httpRegionBudget, format jsonFormat) *ragel.JSONContainerPlan {
+type jsonWirePlan struct {
+	plan, field *ragel.JSONContainerPlan
+}
+
+func jsonBodyPlan(r *httpRegionBudget, format jsonFormat) jsonWirePlan {
 	if r == nil || !r.screen {
 		if format&jsonSingleQuotes != 0 {
-			return looseQuotedJSONBody
+			return jsonWirePlan{plan: looseQuotedJSONBody}
 		}
-		return looseJSONBody
+		return jsonWirePlan{plan: looseJSONBody}
 	}
 	mode := 0
 	if r.jsonBoundariesOnly {
@@ -73,7 +82,7 @@ func jsonBodyPlan(r *httpRegionBudget, format jsonFormat) *ragel.JSONContainerPl
 
 // nextPrefix only delegates a bounded, validated prefix. The cursor
 // resumes at the first unclaimed byte, even in malformed input.
-func (g *jsonGrammar) nextPrefix(cursor *ragel.JSONCursor, b []byte, start int, entry *httpFieldMeta, policy bool) {
+func (g *jsonGrammar) nextPrefix(cursor *jsonWireCursor, b []byte, start int, entry *httpFieldMeta, policy bool) {
 	if err := cursor.AdvancePrefix(g.stringPrefix(b, start, entry, policy)); err != nil {
 		panic(err)
 	}
@@ -145,30 +154,43 @@ func (r *memberReader) projectedName(depth int, raw, decoded []byte, from int, e
 	a.name = valueSpan{uint16(from), uint16(from + len(raw))}
 }
 
-// Preserve the scalar policy's precedence. Only the object window
-// eligible for its closing-delimiter proof needs an alternate dispatch.
-// All other inputs use the shared policy unchanged. The wire offset of
-// the first mismatch is already known, including for a damaged document.
-func jsonContainerDifferential(raw []byte, close ragel.JSONCloseMismatch) scalarProof {
-	b := trimScalar(raw)
-	if len(b) < 10 || len(b) > 320 || b[0] != '{' || b[1] != '"' || operandStarts(b, "{\"／／") {
-		return jsonParserDifferential(b, true)
-	}
-	if p := json5SingleQuotedProof(b); p.family != "" {
-		return p
-	}
-	if p := jsonControlOrNumberDifferential(b); p.family != "" {
-		return p
-	}
-	if p := jsonCommentOrTrailingDifferential(b); p.family != "" {
-		return p
-	}
-	if jsonMismatchedClose(close, cap(raw)-cap(b)+len(b)) {
-		return scalarProof{ClassJSONParser, "mismatched_delimiter"}
-	}
-	return scalarProof{}
+// scanJSONLeaves2x already reduced this exact wire view.
+func jsonContainerDifferential(raw []byte, facts jsonFieldObservation) scalarProof {
+	return jsonFieldDifferential(raw, nil, &facts, nil)
 }
 
-func jsonMismatchedClose(close ragel.JSONCloseMismatch, end int) bool {
-	return close.Found != 0 && close.MaxDepth < 32 && (close.Expected == 0 || close.Start >= end-3)
+// The HTTP dissection loop consumes the same tokens as the projections.
+// The private adapter preserves its existing handoff at CloseMismatch.
+type jsonWireCursor struct {
+	ragel.JSONCursor
+	field jsonFieldReducer
+}
+
+func (p jsonWirePlan) Read(raw []byte, parent uint64) jsonWireCursor {
+	// Only bounded objects consume the spelling marks. Select the
+	// immutable plan before the first event, including for padded input.
+	var c jsonWireCursor
+	if p.field != nil && len(raw) >= 7 && (len(raw) <= 512 || trimWSLUT[raw[0]] || trimWSLUT[raw[len(raw)-1]]) {
+		b := trimScalar(raw)
+		if len(b) >= 7 && len(b) <= 512 && b[0] == '{' {
+			p.plan = p.field
+			c.field.init(raw, b, true, true, true)
+		}
+	}
+	c.JSONCursor = p.plan.Read(raw, parent)
+	return c
+}
+
+func (c *jsonWireCursor) Next(e *ragel.JSONEvent) bool {
+	if !c.JSONCursor.Next(e) {
+		return false
+	}
+	if c.field.raw != nil && e.Kind != ragel.JSONPrefix {
+		c.field.observe(&c.JSONCursor, *e)
+	}
+	return true
+}
+
+func (c *jsonWireCursor) CloseMismatch() jsonFieldObservation {
+	return c.field.finish(c.JSONCursor.CloseMismatch())
 }
