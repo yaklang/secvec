@@ -200,8 +200,17 @@ func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) 
 		return
 	}
 	t := &w.totals
-	inv := 1 / float32(n)
+	// Splitting a Cookie header creates several values from a single
+	// metadata field. When only unranked Cookie fragments survive sparse
+	// selection, include their surrounding header context. Never let a
+	// skipped header alter the window of an independently active field.
 	active := n - w.zeroSignalValues
+	if w.sparseActive && w.collectWindows && t.first == 0 && active > 0 && active == w.activeCookieValues && w.zeroSignalValues != 0 {
+		for i, v := range w.zeroSigWindow {
+			g[40+i] = max(g[40+i], v)
+		}
+	}
+	inv := 1 / float32(n)
 	if active > 0 {
 		if w.sparseActive && w.zeroSignalValues > 0 {
 			for idx := 0; idx < 6; idx++ {

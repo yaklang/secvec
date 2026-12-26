@@ -156,6 +156,8 @@ type HTTPRegionWorkspace struct {
 	zeroSignalBytes               int
 	zeroSigPeaks                  [10]float32
 	zeroSigSums                   [8]float32
+	zeroSigWindow                 [8]float32
+	activeCookieValues            int
 	zeroAnchors                   [2]zeroSignalAnchor
 	zeroAnchorN                   int
 	zeroNameAnchor                int
@@ -267,6 +269,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.zeroSignalBytes = 0
 	w.zeroSigPeaks = [10]float32{}
 	w.zeroSigSums = [8]float32{}
+	w.zeroSigWindow = [8]float32{}
+	w.activeCookieValues = 0
 	w.zeroAnchorN = 0
 	w.zeroNameAnchor = -1
 	w.zeroActiveRequest = false
@@ -1581,6 +1585,9 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 		}
 		score = httpRegionScore(v, risk)
 		if w.collectGlobal {
+			if f.loc == LocCookie {
+				w.activeCookieValues++
+			}
 			if decimal {
 				w.global.observeDecimal(v)
 			} else {
@@ -2747,16 +2754,26 @@ var fastSyntaxWindowTable = func() (table [256]uint64) {
 }()
 
 func httpScalarSyntaxWindow(raw []byte, hasSymbols bool) ragel.SyntaxWindow {
+	if !hasSymbols {
+		return ragel.SyntaxWindow{End: min(64, len(raw))}
+	}
+	return httpFieldWindow(raw, nil)
+}
+
+// httpFieldWindow fuses a requested folded alphabet into the existing
+// window projection. The caller can reuse both facts without a second read.
+func httpFieldWindow(raw []byte, mask *[4]uint64) ragel.SyntaxWindow {
 	n := len(raw)
 	if n == 0 {
 		return ragel.SyntaxWindow{}
 	}
-	if !hasSymbols {
-		return ragel.SyntaxWindow{Start: 0, End: min(64, n)}
-	}
 	if n <= 64 {
 		var cur uint64
 		for _, b := range raw {
+			if mask != nil {
+				c := asciiLowerLUT[b]
+				mask[c>>6] |= uint64(1) << (c & 63)
+			}
 			cur += fastSyntaxWindowTable[b]
 		}
 		return ragel.SyntaxWindow{
@@ -2769,6 +2786,10 @@ func httpScalarSyntaxWindow(raw []byte, hasSymbols bool) ragel.SyntaxWindow {
 	var prev, cur, best uint64
 	var end int
 	for i, b := range raw {
+		if mask != nil {
+			c := asciiLowerLUT[b]
+			mask[c>>6] |= uint64(1) << (c & 63)
+		}
 		cur += fastSyntaxWindowTable[b]
 		if i&31 == 31 {
 			if i >= 63 {
