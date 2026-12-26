@@ -484,14 +484,14 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 		if !(st.SingleLayerURL && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 			st.RawByteMask[0]&(1<<'\r'|1<<'\n'|1<<'$') == 0 && !maskHas(&st.RawByteMask, '\\') &&
 			st.NormByteMask[0]&(1<<'\r'|1<<'\n'|1<<0x1b|1<<'%'|1<<'$') == 0) {
-			if cp := encodedCRLFTracks(raw, b, false, &st.RawByteMask, &st.NormByteMask); cp.family != "" {
+			if cp := streamedLineProof(sc, raw, b, false); cp.family != "" {
 				return cp, ragel.TrackDecoded
 			}
 		}
 	} else if st.HighBytes != 0 || st.RawByteMask[0]&(1<<'\r'|1<<'\n') != 0 ||
 		st.RawByteMask[0]&(1<<'$'|1<<':') == (1<<'$'|1<<':') || maskHas(&st.RawByteMask, '\\') ||
 		st.RawByteMask[0]&(1<<'%') != 0 && (st.RawByteMask[0]&(1<<'0'|1<<'1') != 0 || maskLetter(&st.RawByteMask, 'c') || maskLetter(&st.RawByteMask, 'e')) {
-		if cp := encodedCRLFTracks(raw, nil, false, &st.RawByteMask, nil); cp.family != "" {
+		if cp := streamedLineProof(sc, raw, nil, false); cp.family != "" {
 			return cp, ragel.TrackDecoded
 		}
 	}
@@ -1233,7 +1233,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 			}
 		case pfCRLF:
 			if findByte(orig, '\n') >= 0 || findByte(orig, '\r') >= 0 {
-				if cp := encodedCRLFScalarProof(orig, nil, false); cp.family != "" {
+				if cp := checkLineViews(orig, nil, false, nil, nil, nil, facts, literalEvidence{}); cp.family != "" {
 					return cp
 				}
 			}
@@ -1260,7 +1260,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 		case pfUploadPart:
 			loadCleanMorph()
 			if !noSwallowed || morphHitsAny(hits, &proto.uploadPartMask) {
-				if p := uploadPartExcerptProofMasked(b, m); p.family != "" {
+				if p := facts.uploadExcerpt(b, m); p.family != "" {
 					return p
 				}
 			}

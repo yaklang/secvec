@@ -19,10 +19,13 @@ const (
 	factLocation
 	factImage
 	factObjectBase
-	factRecordBase = factObjectBase + deserBitGadget + 1
-	factFastCGI    = factRecordBase + sfFastCGI
-	factHeadBase   = factRecordBase + sfCount
-	factSchema     = factHeadBase + len(islandHeadClasses)
+	factRecordBase  = factObjectBase + deserBitGadget + 1
+	factFastCGI     = factRecordBase + sfFastCGI
+	factHeadBase    = factRecordBase + sfCount
+	factSchema      = factHeadBase + len(islandHeadClasses)
+	factLineBase    = factSchema + 1
+	factLineLookup  = factLineBase + 4
+	factExcerptBase = factLineLookup + 1
 )
 
 var prototypeLiterals = []ragel.LiteralBit{
@@ -74,6 +77,13 @@ var fieldLiterals = func() []ragel.LiteralBit {
 		for _, word := range words {
 			v = append(v, ragel.LiteralBit{Bit: factHeadBase + i, Text: word})
 		}
+	}
+	v = append(v, ragel.LiteralBit{Bit: factLineLookup, Text: lineLookup})
+	for _, p := range encodedBreakSpecs {
+		v = append(v, ragel.LiteralBit{Bit: factLineBase + p.bit, Text: p.lit})
+	}
+	for _, p := range uploadExcerptSpecs {
+		v = append(v, ragel.LiteralBit{Bit: factExcerptBase + p.bit, Text: p.lit})
 	}
 	return v
 }()

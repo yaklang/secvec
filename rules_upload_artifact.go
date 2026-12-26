@@ -288,15 +288,30 @@ const (
 	upExcerptFnameStar
 	upExcerptFnameStar0
 	upExcerptTEChunked
+	upExcerptH2Method
+	upExcerptH2Path
+	upExcerptName
+	upExcerptFilenameColon
+	upExcerptFolded
+	upExcerptBoundary
+	upExcerptBoundaryName
+	upExcerptCount
 )
 
-var uploadPartExcerptSet = newMiniMaskAC([]miniMaskACPat{
+var uploadExcerptSpecs = []miniMaskACPat{
 	{upExcerptDisp, "content-disposition:"},
 	{upExcerptFnameEq, "filename="},
 	{upExcerptFnameStar, "filename*="},
 	{upExcerptFnameStar0, "filename*0"},
 	{upExcerptTEChunked, "transfer-encoding: chunked"},
-})
+	{upExcerptH2Method, ":method:"}, {upExcerptH2Path, ":path:"}, {upExcerptName, "filename"},
+	{upExcerptFilenameColon, "filename:"},
+	{upExcerptFolded, ";\r\n filename"}, {upExcerptFolded, ";\n filename"},
+	{upExcerptFolded, ";\r\n\tfilename"}, {upExcerptFolded, ";\n\tfilename"},
+	{upExcerptBoundary, "boundary="}, {upExcerptBoundaryName, `name="boundary"`},
+}
+
+var uploadPartExcerptSet = newMiniMaskAC(uploadExcerptSpecs)
 
 func hasTailPrimaryScriptExt(raw []byte) bool {
 	n := len(raw)
@@ -1510,6 +1525,10 @@ func uploadPartExcerptProof(raw []byte) scalarProof {
 }
 
 func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
+	return literalEvidence{}.uploadExcerpt(raw, m)
+}
+
+func (f literalEvidence) uploadExcerpt(raw []byte, m *[4]uint64) scalarProof {
 	if len(raw) < 16 || len(raw) > 2*maxProofBytes {
 		return scalarProof{}
 	}
@@ -1526,35 +1545,38 @@ func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 			return scalarProof{}
 		}
 	}
-	bits := uploadPartExcerptSet.matchesMasked(raw, m)
+	var tokens uint64
+	if f.known && f.size == len(raw) {
+		tokens = f.bits >> factExcerptBase & (1<<upExcerptCount - 1)
+	} else {
+		tokens = uploadPartExcerptSet.matchesMasked(raw, m)
+	}
+	// Only the five direct markers exclude the alternative H2 grammar.
+	bits := tokens & (1<<upExcerptH2Method - 1)
 	const directMask = (uint64(1) << upExcerptDisp) | (uint64(1) << upExcerptFnameEq) |
 		(uint64(1) << upExcerptFnameStar) | (uint64(1) << upExcerptFnameStar0)
 	h2Match := bits == 0 && (m == nil || uploadH2Method.possible(m) && uploadH2Path.possible(m)) &&
-		hasToken(raw, ":method:") && hasToken(raw, ":path:")
+		tokens&(1<<upExcerptH2Method|1<<upExcerptH2Path) == 1<<upExcerptH2Method|1<<upExcerptH2Path
 	if bits&directMask == 0 &&
-		!(bits&(uint64(1)<<upExcerptTEChunked) != 0 && hasToken(raw, "filename")) &&
+		!(bits&(uint64(1)<<upExcerptTEChunked) != 0 && tokens&(1<<upExcerptName) != 0) &&
 		!h2Match {
 		return scalarProof{}
 	}
 	if (m == nil || maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
 		return scalarProof{}
 	}
-	return inspectEmbeddedPartSnippet(raw)
+	return inspectPartTokens(raw, tokens)
 }
 
-func hasFoldedDispositionFilename(b []byte) bool {
-	if !hasToken(b, "content-disposition:") {
+func multipartBoundaryConflict(b []byte, tokens uint64) bool {
+	const named = 1<<upExcerptBoundaryName | 1<<upExcerptDisp | 1<<upExcerptFnameEq
+	if tokens&named == named {
+		return true
+	}
+	if tokens&(1<<upExcerptBoundary) == 0 {
 		return false
 	}
-	for _, pat := range [...]string{";\r\n filename", ";\n filename", ";\r\n\tfilename", ";\n\tfilename"} {
-		if hasToken(b, pat) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasMultipartBoundaryConflict(b []byte) bool {
+	// A literal match cannot prove that two occurrences share a line.
 	if idx := seekToken(b, "boundary="); idx >= 0 {
 		rest := b[idx+len("boundary="):]
 		line, _, _ := takeOperand(rest, '\n')
@@ -1562,14 +1584,20 @@ func hasMultipartBoundaryConflict(b []byte) bool {
 			return true
 		}
 	}
-	return hasToken(b, `name="boundary"`) && hasToken(b, "content-disposition:") && hasToken(b, "filename=")
+	return false
 }
 
 func inspectEmbeddedPartSnippet(raw []byte) scalarProof {
-	foldedDisp := hasFoldedDispositionFilename(raw)
-	boundaryConflict := hasMultipartBoundaryConflict(raw)
-	chunkedUpload := hasToken(raw, "transfer-encoding: chunked") && (hasToken(raw, "filename=") || hasToken(raw, "filename:"))
-	h2Upload := hasToken(raw, ":method:") && hasToken(raw, ":path:")
+	return inspectPartTokens(raw, uploadPartExcerptSet.matches(raw))
+}
+
+func inspectPartTokens(raw []byte, tokens uint64) scalarProof {
+	const folded = 1<<upExcerptDisp | 1<<upExcerptFolded
+	const h2 = 1<<upExcerptH2Method | 1<<upExcerptH2Path
+	foldedDisp := tokens&folded == folded
+	boundaryConflict := multipartBoundaryConflict(raw, tokens)
+	chunkedUpload := tokens&(1<<upExcerptTEChunked) != 0 && tokens&(1<<upExcerptFnameEq|1<<upExcerptFilenameColon) != 0
+	h2Upload := tokens&h2 == h2
 
 	var unfolded [2 * maxProofBytes]byte
 	if len(raw) > len(unfolded) {

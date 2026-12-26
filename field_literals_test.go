@@ -179,3 +179,47 @@ func TestFoldedFactsStayWithinHTTPField(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamedHeaderAndUploadLiterals(t *testing.T) {
+	for _, p := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		specs := append(append([]miniMaskACPat(nil), encodedBreakSpecs...), uploadExcerptSpecs...)
+		for _, item := range specs {
+			raw := []byte("a%20b " + strings.ToUpper(item.lit) + " text")
+			if _, err = p.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
+				t.Fatal(err)
+			}
+			dec := sc.NormBytes()
+			for tr, b := range [][]byte{raw, dec} {
+				if len(b) == 0 {
+					continue
+				}
+				f := trackLiterals(sc, ragel.TrackKind(tr), len(b))
+				m := computeBytePresenceMask(b)
+				if !f.known || f.lineFacts(b, &m) != encodedLineFacts(b, &m) {
+					t.Fatalf("line projection for %q track %d", item.lit, tr)
+				}
+				got := f.bits >> factExcerptBase & (1<<upExcerptCount - 1)
+				if want := uploadPartExcerptSet.matches(b); got != want {
+					t.Fatalf("part projection for %q track %d got %x want %x", item.lit, tr, got, want)
+				}
+				if g, w := f.uploadExcerpt(b, &m), uploadPartExcerptProofMasked(b, &m); g != w {
+					t.Fatalf("part classification for %q track %d", item.lit, tr)
+				}
+				// A subspan cannot inherit the enclosing field's matches.
+				sub := b[len(b)-4:]
+				if f.lineFacts(sub, nil) != 0 {
+					t.Fatalf("inherited line facts for %q", item.lit)
+				}
+			}
+			rm, dm := &sc.Stats.RawByteMask, &sc.Stats.NormByteMask
+			if g, w := streamedLineProof(sc, raw, dec, false), encodedCRLFTracks(raw, dec, false, rm, dm); g != w {
+				t.Fatalf("line classification for %q got %+v want %+v", item.lit, g, w)
+			}
+		}
+	}
+}
