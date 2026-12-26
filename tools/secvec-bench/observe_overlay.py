@@ -74,10 +74,17 @@ def setup_stages(sources, cgo):
         ("http_assignment_plan", "read", "form.independent", "len(raw)"),
         ("http_assignment_plan", "proof", "form.wire_proof", "len(raw)"),
         ("rules_hpp_record", "comparePairs", "form.compare", "len(s)"),
-        ("http_media_plan", "projectMedia", "media.project", "len(raw)"),
-        ("mr/header_plan", "Split", "header.frame", "0"),
+        ("http_media_plan", "consumeMedia", "media.project", "len(raw)"),
+        ("http_cookie_assignment", "inspectCookieAssignments", "cookie.assignments", "len(b)"),
+        ("mr/http_plan", "controlLine", "header.control", "0"),
+        ("mr/http_start", "Split", "message.start", "0"),
+        ("mr/json_container", "next", "json.container", "0"),
+        ("mr/json_container_string", "stringBytes", "json.value", "0"),
+        ("mr/chunked", "Next", "transport.chunk", "0"),
+        ("mr/multipart", "Feed", "multipart.frame", "0"),
+        ("mr/header_plan", "split", "header.frame", "0"),
         ("mr/json_string", "read", "json.string", "0"),
-        ("mr/json_scalar", "Scalar", "json.scalar", "0"),
+        ("mr/json_scalar", "readField", "json.scalar", "0"),
     ):
         sources[file] = inject(sources[file], fn, f'defer svprobe.Start("{label}",{width}).Stop()')
     # The generic scopes include the nested Cookie scope. Sum only self
@@ -257,11 +264,20 @@ def setup_passes(sources):
         # Like JSON strings, Split receives the rest of the block. Only
         # committed physical lines are distinct visits. Count projected
         # value bytes separately from the frame that owns them.
-        "mr/header_plan": {"Split": (
+        "mr/header_plan": {"split": (
             'defer func(){ if len(line)==0 {return}; svprobe.Visit("header.line",line,p); '
             'if out.ID!=0 && out.Valid {svprobe.Add("header.declared",out.NameEnd-out.NameStart)}; '
             'if out.ValueMask!=0 {svprobe.Add("header.marked",out.ValueEnd-out.ValueStart)} }()'
         )},
+        "mr/http_plan": {"controlLine": (
+            'defer func(){ svprobe.Add("header.control",f.ValueEnd-f.ValueStart); '
+            'if c.Kind==HTTPMedia {svprobe.Visit("media.value",line[f.ValueStart:f.ValueEnd],p.media)} }()'
+        )},
+        "mr/json_container": {
+            "Read": 'svprobe.Visit("json.container",data,p)',
+            "next": ('initialPos:=r.pos; defer func(){svprobe.Add("json.advance",r.pos-initialPos)}()'),
+        },
+        "mr/json_container_string": {"startString": 'svprobe.Add("json.starts",0)'},
         "mr/media_plan": {"ReadInto": 'svprobe.Visit("media.value",b,p)'},
         "mr/json_string": {"read": (
             'defer func(){ n:=f.End; if f.Closed {n++}; '
@@ -288,6 +304,16 @@ def setup_passes(sources):
     reuse = "return x == cookieTelemetryMatch"
     sources["sparse_active_v042"] = patch(
         sources["sparse_active_v042"], reuse, 'svprobe.Add("cookie.telemetry.reuse",len(raw))\n' + reuse)
+    # A full contiguous ASCII string already goes through plan.read.
+    # The key and incremental paths below are mutually exclusive with it.
+    at = "s.jsonStringProgress, s.decoder, s.done = part.jsonStringProgress, part.decoder, part.done"
+    sources["mr/json_container_string"] = patch(
+        sources["mr/json_container_string"], at,
+        'svprobe.Visit("json.string",b[:n],s.plan)\n' + at)
+    at = "r.pos += r.num.readField(b[i:], final, r.lex, r.p.spec.Records == JSONQuotedRecord)"
+    sources["mr/json_container"] = patch(
+        sources["mr/json_container"], at,
+        'scalarFrom:=r.pos\n' + at + '\nsvprobe.Visit("json.scalar",b[i:i+r.pos-scalarFrom],r.p.spec.Scalars)')
     # Measure only committed scalar bytes. Counting len(raw) here would
     # count the remainder of an entire JSON document for every leaf.
     sources["mr/json_scalar"] = patch(
