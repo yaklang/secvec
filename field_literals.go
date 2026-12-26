@@ -130,9 +130,11 @@ var fieldLiterals = func() []ragel.LiteralBit {
 // inherit a negative result from a different view or a partial scan.
 type literalEvidence struct {
 	octets *octetTrack
+	source *ragel.Scratch
 	bits   uint64
-	known  bool
 	size   int
+	track  ragel.TrackKind
+	known  bool
 }
 
 func trackLiterals(sc *ragel.Scratch, tr ragel.TrackKind, n int) literalEvidence {
@@ -140,7 +142,7 @@ func trackLiterals(sc *ragel.Scratch, tr ragel.TrackKind, n int) literalEvidence
 		return literalEvidence{}
 	}
 	bits, ok := sc.LiteralFacts(tr)
-	return literalEvidence{bits: bits, known: ok, size: n}
+	return literalEvidence{bits: bits, known: ok, size: n, source: sc, track: tr}
 }
 
 // For a value that was never streamed, defer the whole projection until
@@ -258,3 +260,14 @@ func (d termDictionary) read(b []byte) matchedTerms {
 }
 
 func (m matchedTerms) has(bit int) bool { return m&(1<<bit) != 0 }
+
+// A pass through the main automaton commits all bound families together.
+// A separate span or a private spelling has no stream evidence to borrow.
+func (f literalEvidence) terms(d termDictionary, b []byte) matchedTerms {
+	if f.source != nil && len(b) == f.size {
+		if bits, ok := f.source.ObservedMask(f.track, d.LiteralMask); ok {
+			return matchedTerms(bits[0])
+		}
+	}
+	return d.read(b)
+}

@@ -522,3 +522,61 @@ func TestHTTPPeelProjectionOwnership(t *testing.T) {
 		t.Fatal("field reset retained literal facts")
 	}
 }
+
+func TestHTTPFieldDictionaryTrackIsolation(t *testing.T) {
+	e := getRulesEngine()
+	ws := e.acquireWorkspace()
+	defer e.releaseWorkspace(ws)
+	opts := ragel.StreamOptions{
+		EnableInlineDecode: true, MaxDecodeBytes: 2048, EnableBase64Peek: true,
+		CollectMorphology: true, SkipLegacyMaterialize: true,
+		SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog,
+	}
+	var v fieldProjections
+	check := func(s string) {
+		v.reset()
+		raw := []byte(s)
+		if _, err := e.prog.ScanStream(raw, 0, opts, ws.sc); err != nil {
+			t.Fatal(err)
+		}
+		for tr, b := range [][]byte{raw, ws.sc.NormBytes()} {
+			kind := ragel.TrackKind(tr)
+			if tr == 1 && !ws.sc.Stats.HasDecoded {
+				if _, ok := ws.sc.ObservedMask(kind, peelDictionary); ok {
+					t.Fatal("unavailable track retained facts")
+				}
+				continue
+			}
+			v.projectParameterTrack(ws.sc, kind, len(raw)+1)
+			if v.peelReady&(1<<tr) != 0 {
+				t.Fatal("truncated lane subscribed")
+			}
+			v.projectParameterTrack(ws.sc, kind, len(raw))
+			if v.peelReady&(1<<tr) == 0 {
+				t.Fatalf("complete track %d lost binding", tr)
+			}
+			want := peekPeelCues(b)
+			if v.peel[tr].Bits != want.Bits || v.peel[tr].Mask != want.Mask {
+				t.Fatalf("track %d dictionary delta %x/%x, alphabet equal %v", tr, v.peel[tr].Bits[0]^want.Bits[0], v.peel[tr].Bits[1]^want.Bits[1], v.peel[tr].Mask == want.Mask)
+			}
+			if x, ok := ws.sc.ObservedMask(kind, markupTerms.LiteralMask); !ok || matchedTerms(x[0]) != markupTerms.read(b) {
+				t.Fatalf("track %d markup delta", tr)
+			}
+			if n := len(b) / 2; n > 0 && trackLiterals(ws.sc, kind, len(b)).terms(markupTerms, b[:n]) != markupTerms.read(b[:n]) {
+				t.Fatal("partial span used the full term set")
+			}
+		}
+	}
+	visitPeelDictionary(func(_ int, words ...string) {
+		for _, w := range words {
+			word := strings.ToUpper(w)
+			mid := len(word) / 2
+			check("L:" + word + "-R")
+			check("L:" + word[:mid] + fmt.Sprintf("%%%02X", word[mid]) + word[mid+1:] + "-R")
+			check("catalogue")
+		}
+	})
+	for _, s := range []string{"<article><a HrEf=sample>", "image%20src=a", "<%78sl:stylesheet>", "新品", "\x00", "title"} {
+		check(s)
+	}
+}

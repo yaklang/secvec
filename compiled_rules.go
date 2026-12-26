@@ -1504,6 +1504,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	registerPayloadFlagsAndSlots(b, m.spec)
 	registerReactiveMorpheme(b, m.spec)
 	b.ObserveLiterals(fieldLiterals...)
+	b.ObserveMask(markupTerms.LiteralMask)
+	registerRegionLiterals(b)
 }
 
 // mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged

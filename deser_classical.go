@@ -3920,7 +3920,7 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
 	var observed classicalInspectMatch
 	if has('<') && (has(':') || has('!')) && (hasMask || bytes.IndexByte(sample, '<') >= 0) {
-		tags := markupTerms.read(sample)
+		tags := facts.terms(markupTerms, sample)
 		if has(':') {
 			const (
 				includAlpha = (uint64(1) << ('i' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('u' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('e' - 64))

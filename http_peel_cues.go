@@ -324,6 +324,32 @@ func (f peelFacts) without(mask peelCue) peelFacts {
 	return f
 }
 
+func registerRegionLiterals(b *ragel.Builder) {
+	b.ObserveMask(peelDictionary)
+}
+
+// Bind only the live track of the complete batch slot. A normalized
+// span has its own alphabet and dictionary bits. Copy those facts
+// before the scanner advances and keep completion local to each policy.
+func (v *fieldProjections) projectParameterTrack(sc *ragel.Scratch, tr ragel.TrackKind, n int) {
+	if n == 0 || n != sc.Stats.BytesTotal {
+		return
+	}
+	bits, ok := sc.ObservedMask(tr, peelDictionary)
+	if !ok {
+		return
+	}
+	alphabet := &sc.Stats.RawByteMask
+	if tr == ragel.TrackDecoded {
+		if sc.Stats.NormLen != len(sc.NormBytes()) {
+			return
+		}
+		alphabet = &sc.Stats.NormByteMask
+	}
+	v.peel[tr] = ragel.LiteralView{Bits: bits, Mask: *alphabet}
+	v.peelReady |= 1 << tr
+}
+
 func peekPeelCues(b []byte) (f peelFacts) {
 	peelDictionary.Observe(&f.LiteralView, b)
 	return

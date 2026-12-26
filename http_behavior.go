@@ -686,7 +686,11 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		immediate := st.BytesTotal != len(rawSlice) || maskHas(viewMask, 0) || maskHas(viewMask, '`') ||
 			maskHas(viewMask, '[') && maskHas(viewMask, '(') || sc.TrackHasFlag(tr, w.engine.flags.httpExecutable)
 		if mayInspectObfuscatedParam(rawSlice, rawMask, viewMask, f, meta, immediate) {
-			beh = w.fieldViews(meta).inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
+			views := w.fieldViews(meta)
+			if f.loc != LocHeader && !meta.truncated {
+				views.projectParameterTrack(sc, tr, len(rawSlice))
+			}
+			beh = views.inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
 		}
 	}
 	if beh == 0 {
