@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode/utf8"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -553,7 +552,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		httpBlock[Dim2xHasHTTPCtx-88] = 1.0
 	}
 
-	var rawPathBytes []byte
+	var dynamicRequestPath bool
 
 	// ==================== 1. Parse HTTP Request ====================
 	if len(rawReq) > 0 {
@@ -572,7 +571,6 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			sketch.addPrefixStr("M:", m)
 		}
 
-		rawPathBytes = rawPath
 		fd.RawPath = reqSliceString(rawReq, reqStr, rawPath)
 
 		pBatch := &sc.batch
@@ -594,6 +592,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		sc.endpoint = append(sc.endpoint, ' ')
 		endpoint, depth, dynCount := normalizePathInto(rawPath, rawReq, reqStr, sc.endpoint, pBatch)
 		pathSlots := len(pBatch.slots)
+		pathProjection := &pBatch.wireIntegrity.path
+		dynamicRequestPath = pathProjection.facts.Last&(1<<pathDynamic) != 0
 		// Preserve the empty-slice representation for a header-only request.
 		hasFields := pathSlots > 0 || len(rawQuery) > 0 || len(remLines) > 2
 		sc.endpoint = endpoint
@@ -718,7 +718,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if len(pBatch.slots) > prev {
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocPath)
 				}
-			} else if wk := inspectOuterRequestLineAndPath(&start, rawPath); wk != wireAlertNone {
+			} else if wk := inspectOuterRequestLineAndPath(&start, rawPath, pathProjection.facts.Seen); wk != wireAlertNone {
 				pBatch.wireIntegrity.recordAlert(wk, -1, LocPath)
 			}
 		}
@@ -1513,7 +1513,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					httpEqualFold(body[:len(body)-1], fd.ContentType[len("text/"):])) {
 			screen.regions.markerBytes = uint8(len(body))
 		}
-		pathSc, uaSc, bodySc, originSc := sc.request.scan(rawPath, uaBytes, bodyData, originHost, &pBatch.stats)
+		pathSc, uaSc, bodySc, originSc := sc.request.projected(pathProjection, uaBytes, bodyData, originHost, &pBatch.stats)
 		if originSc != nil {
 			// Corroborate a page domain before considering timing metadata.
 			// Neither header establishes a trusted caller.
@@ -1532,8 +1532,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		// Keep the original path as a screening region if separators
 		// could split a single expression. Never join separate path
 		// slots, or alter the legacy endpoint template and depth.
-		if pathSc != nil && (pathSc.HasFlag(hr.pathFlags.sensitive) || rawPath[min(len(rawPath), 256)-1] == '~' ||
-			screen != nil && len(rawPath) >= 7 && rawPath[0] == '/' && rawPath[1] == '/' && pathNormalizationProof(rawPath, true).family != "" ||
+		if pathSc != nil && (pathSc.HasFlag(hr.pathFlags.sensitive) || pathProjection.facts.WindowByte == '~' ||
+			screen != nil && len(rawPath) >= 7 && rawPath[0] == '/' && rawPath[1] == '/' && pathProjection.normal.family != "" ||
 			screen != nil && len(rawPath) <= maxNumericView && pathSc.HasFlag(hr.pathFlags.commentGap) && commentSQLPath.Match(rawPath)) {
 			// Keep the original path/query/header order after deferred path scoring.
 			pBatch.insert(pathSlots, LocPath, "_uri_path", fd.RawPath, rawPath)
@@ -1790,7 +1790,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		httpBlock[Dim2xHTTPCoupling-88] = clamp01(math.Sqrt(reqAtk * respBad))
 
 		// Encrypted WebShell (Behinder/Godzilla/AntSword) non-browser POST -> 200 compact high-entropy interaction [119]
-		if fd.Method == "POST" && hasDynamicScriptExt(rawPathBytes) && httpBlock[Dim2xHTTPBrowserUA-88] < 0.6 &&
+		if fd.Method == "POST" && dynamicRequestPath && httpBlock[Dim2xHTTPBrowserUA-88] < 0.6 &&
 			httpBlock[Dim2xHTTPStatus2xx3xx-88] >= 0.9 && httpBlock[Dim2xHTTPRespIsHTML-88] == 0 {
 			if pooled88[DimB64JWTLike] >= 0.70 || pooled88[DimShannonEntropy] >= 0.68 || pooled88[DimPrimWebShellCode] >= 0.5 {
 				httpBlock[Dim2xHTTPWebShellInteract-88] = 0.92
@@ -1962,44 +1962,6 @@ func pathIndexName(i int) string {
 	return "path." + strconv.Itoa(i)
 }
 
-func isEmbeddedURLSchemeSeg(seg []byte) bool {
-	if len(seg) < 4 {
-		return false
-	}
-	if seg[len(seg)-1] == ':' {
-		scheme := seg[:len(seg)-1]
-		for i := 0; i < len(scheme); i++ {
-			c := scheme[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))) {
-				return false
-			}
-		}
-		return httpHasPrefixFold(seg, "http:") || httpHasPrefixFold(seg, "https:") ||
-			httpHasPrefixFold(seg, "gopher:") || httpHasPrefixFold(seg, "dict:") ||
-			httpHasPrefixFold(seg, "file:") || httpHasPrefixFold(seg, "ftp:") ||
-			httpHasPrefixFold(seg, "tftp:") || httpHasPrefixFold(seg, "ldap:") ||
-			httpHasPrefixFold(seg, "ldaps:") || httpHasPrefixFold(seg, "rmi:") ||
-			httpHasPrefixFold(seg, "phar:") || httpHasPrefixFold(seg, "expect:")
-	}
-	// Partially encoded scheme opener followed by literal slash, e.g. /preview/https%3A//169.254.169.254/latest
-	return httpHasPrefixFold(seg, "http%3a") || httpHasPrefixFold(seg, "https%3a") ||
-		httpHasPrefixFold(seg, "gopher%3a") || httpHasPrefixFold(seg, "dict%3a") || httpHasPrefixFold(seg, "file%3a")
-}
-
-func isEmbeddedHostAuthoritySeg(seg []byte) bool {
-	if len(seg) < 4 {
-		return false
-	}
-	if seg[0] == '[' && seg[len(seg)-1] == ']' && bytes.IndexByte(seg, ':') > 0 {
-		return true
-	}
-	if seg[0] >= '0' && seg[0] <= '9' && (bytes.IndexByte(seg, '.') > 0 || httpHasPrefixFold(seg, "0x")) {
-		s, r := scoreObfuscatedNumericHost(seg)
-		return s > 0 || r > 0
-	}
-	return false
-}
-
 // Collect segment facts in one pass. Repeated pluses can delimit an
 // embedded expression, but a plus in a path is still a literal byte.
 const (
@@ -2011,9 +1973,13 @@ const (
 	pathPlus
 	// The extra tag controls only construction of the lowercase template.
 	pathNeedsFold = 1 << 8
+	pathB64Upper  = 1 << 9
+	pathB64Lower  = 1 << 10
+	pathDot       = 1 << 11
+	pathColon     = 1 << 12
 )
 
-var pathFields = func() *ragel.DelimiterPlan {
+var pathFields = func() *ragel.PathPlan {
 	var classes [256]uint16
 	for i := range classes {
 		c := byte(i)
@@ -2026,6 +1992,12 @@ var pathFields = func() *ragel.DelimiterPlan {
 		if c >= 'A' && c <= 'Z' {
 			classes[i] |= pathNeedsFold
 		}
+		if c >= 'G' && c <= 'Z' {
+			classes[i] |= pathB64Upper
+		}
+		if c >= 'g' && c <= 'z' {
+			classes[i] |= pathB64Lower
+		}
 		if c >= 0x80 {
 			classes[i] |= pathHigh
 		}
@@ -2035,30 +2007,24 @@ var pathFields = func() *ragel.DelimiterPlan {
 	}
 	classes['%'] |= pathPercent
 	classes['+'] |= pathPlus
-	return ragel.CompileDelimiterPlan("/", "+", classes)
+	classes['.'] |= pathDot
+	classes[':'] |= pathColon
+	p, err := ragel.CompilePathSchema(ragel.PathSchema{
+		Segment: compileSegmentSchema(), Tags: classes, Count: '+', Whole: wholePathMask(), Window: 256,
+		CountBits: [2]uint64{1 << pathHidden, 1 << pathKnownDir}, UUID: true, Base64: true,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
 }()
 
-func pathFacts(seg []byte) (mask byte, plus int) {
-	flags, plus := pathFields.Facts(seg)
-	return byte(flags), plus
-}
-
 func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb *httpParamBatch) (endpoint []byte, depth, dynCount int) {
-	if len(rawPath) == 0 || (len(rawPath) == 1 && rawPath[0] == '/') {
-		return append(tplBuf, '/'), 0, 0
-	}
-	lo := 0
-	for lo < len(rawPath) && rawPath[lo] == '/' {
-		lo++
-	}
-	hi := len(rawPath)
-	for hi > lo && rawPath[hi-1] == '/' {
-		hi--
-	}
-	if lo >= hi {
-		return append(tplBuf, '/'), 0, 0
-	}
-
+	projection := &pb.wireIntegrity.path
+	*projection = httpPathProjection{}
+	screen := pb.regions != nil && pb.regions.screen
+	var cursor ragel.PathReader
+	_ = cursor.Reset(pathFields, 0)
 	prefixLen := len(tplBuf)
 
 	addPath := func(index int, val []byte) {
@@ -2068,24 +2034,35 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			pb.addOverflow(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
 		}
 	}
-	segIdx := 0
-	pos := lo
-	for pos <= hi {
-		size, mask, plus := pathFields.Span(rawPath[pos:hi])
-		segStart, segEnd := pos, pos+size
-		hasMoreSegs := segEnd < hi
-		seg := rawPath[segStart:segEnd]
-		curIdx := segIdx
-		segIdx++
-		pos = segEnd + 1
-
-		if len(seg) == 0 {
+	rem := rawPath
+	var v ragel.PathSegment
+	embedded := false
+	for {
+		n, ok, err := cursor.Next(rem, true, &v)
+		if err != nil {
+			panic(err)
+		}
+		rem = rem[n:]
+		if !ok {
+			projection.commit(cursor.Facts(), rawPath, screen)
+			break
+		}
+		if !v.More {
+			projection.commit(cursor.Facts(), rawPath, screen)
+		}
+		if embedded {
+			if !v.More {
+				break
+			}
 			continue
 		}
+		segStart, segEnd, mask, plus, curIdx := v.Start, v.End, v.Tags, v.Count, v.Index
+		seg := rawPath[segStart:segEnd]
 
 		// Preserve path-embedded URLs (e.g. /preview/http://169.254.169.254/latest or /proxy/https%3A//...)
 		// as a single intact LocPath parameter instead of shattering scheme and authority across '/' splits!
-		if hasMoreSegs && (seg[len(seg)-1] == ':' || mask&pathPercent != 0) && isEmbeddedURLSchemeSeg(seg) {
+		if v.More && v.Has(pathEmbedded) && (v.Last != ':' || v.Classes&pathScheme != 0) {
+			projection.proxy = segStart == 1 && v.Classes&pathHTTPScheme != 0 && segEnd+1 < len(rawPath) && rawPath[segEnd+1] == '/'
 			emb := rawPath[segStart:]
 			depth++
 			dynCount++
@@ -2094,7 +2071,8 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			if pb.regions != nil && pb.regions.screen {
 				pb.regions.pathField = len(pb.slots)
 			}
-			break
+			embedded = true
+			continue
 		}
 
 		before := len(pb.slots)
@@ -2104,7 +2082,7 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			tplBuf = append(tplBuf, "/{int}"...)
 			dynCount++
 			addPath(curIdx, seg)
-		case isUUIDSegBytes(seg):
+		case v.UUID:
 			tplBuf = append(tplBuf, "/{uuid}"...)
 			dynCount++
 			addPath(curIdx, seg)
@@ -2112,7 +2090,7 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			tplBuf = append(tplBuf, "/{hex}"...)
 			dynCount++
 			addPath(curIdx, seg)
-		case mask&pathSpecial != 0 || (len(seg) == 2 && seg[0] == '.' && seg[1] == '.') || isEmbeddedHostAuthoritySeg(seg):
+		case mask&pathSpecial != 0 || v.Classes&pathParent != 0 || hostAuthoritySegment(seg, &v):
 			tplBuf = append(tplBuf, "/{suspect}"...)
 			dynCount++
 			addPath(curIdx, seg)
@@ -2120,8 +2098,7 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			// Extra screening regions do not change the endpoint template,
 			// dynamic segment count or legacy embedding. Charge the usual
 			// field and byte budgets and preserve the original spelling.
-			if pb.regions != nil && pb.regions.screen && ((plus >= 2 && len(seg) >= 6) || isCandidateBase64PathSeg(seg) ||
-				!hasMoreSegs && uploadRequestPathProof(rawPath).family != "") {
+			if pb.regions != nil && pb.regions.screen && ((plus >= 2 && len(seg) >= 6) || pathBase64Candidate(&v) || !v.More && projection.upload.family != "") {
 				addPath(curIdx, seg)
 			}
 			tplBuf = append(tplBuf, '/')
@@ -2141,69 +2118,22 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 				pb.regions.pathField = len(pb.slots)
 			}
 		}
+		if !v.More {
+			break
+		}
+	}
+	if screen {
+		f := &projection.facts
+		const rawCandidates = 1<<pathSensitiveSuffix | 1<<pathSensitiveComposite | 1<<pathSensitiveContains | 1<<pathComment
+		if len(pb.slots) > 0 || len(rawPath) >= 2 && rawPath[0] == '/' && rawPath[1] == '/' ||
+			f.Counts[0] > 0 || f.WindowSeen&rawCandidates != 0 || f.WindowByte == '~' {
+			projection.normal = pathNormalizationProofMasked(rawPath, true, &f.Mask)
+		}
 	}
 	if len(tplBuf) == prefixLen {
 		return append(tplBuf, '/'), depth, dynCount
 	}
 	return tplBuf, depth, dynCount
-}
-
-// Extra text regions are only useful if the decoded prefix could be
-// printable UTF-8. Validate its first two quartets before competing for
-// field slots. A rune split at the peek boundary remains a candidate.
-// Existing dynamic, escaped and suspicious segments are not gated here.
-func isCandidateBase64PathSeg(b []byte) bool {
-	if len(b) < 12 || len(b) > 2048 || len(b)%4 == 1 {
-		return false
-	}
-	var prefix [6]byte
-	for i := 0; i < 2; i++ {
-		v := b[4*i : 4*i+4]
-		x, y, z, t := httpBase64Index[v[0]], httpBase64Index[v[1]], httpBase64Index[v[2]], httpBase64Index[v[3]]
-		if x|y|z|t >= 64 {
-			return false
-		}
-		prefix[i*3] = x<<2 | y>>4
-		prefix[i*3+1] = y<<4 | z>>2
-		prefix[i*3+2] = z<<6 | t
-	}
-	for text := prefix[:]; len(text) > 0; {
-		c := text[0]
-		if c < utf8.RuneSelf {
-			if c < 32 && c != '\r' && c != '\n' && c != '\t' || c == 127 {
-				return false
-			}
-			text = text[1:]
-			continue
-		}
-		if !utf8.FullRune(text) {
-			break
-		}
-		_, n := utf8.DecodeRune(text)
-		if n == 1 {
-			return false
-		}
-		text = text[n:]
-	}
-	padded := b[len(b)-1] == '='
-	if padded {
-		if len(b)%4 != 0 {
-			return false
-		}
-		b = b[:len(b)-1]
-		if b[len(b)-1] == '=' {
-			b = b[:len(b)-1]
-		}
-	}
-	var upper, lower bool
-	for _, c := range b {
-		if httpBase64Index[c] == 0xff {
-			return false
-		}
-		upper = upper || c >= 'G' && c <= 'Z'
-		lower = lower || c >= 'g' && c <= 'z'
-	}
-	return padded || upper && lower
 }
 
 var httpBase64Index = func() [256]uint8 {

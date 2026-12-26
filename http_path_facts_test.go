@@ -37,10 +37,11 @@ func FuzzPathFacts(f *testing.F) {
 		if n > 0 {
 			want |= pathPlus
 		}
-		if mask, plus := pathFacts(b); mask != want || plus != n {
+		v := pathFields.Segment(b)
+		if mask, plus := byte(v.Tags), v.Count; mask != want || plus != n {
 			t.Fatalf("mask=%x want=%x plus=%d want=%d", mask, want, plus, n)
 		}
-		if isEmbeddedURLSchemeSeg(b) && b[len(b)-1] != ':' && want&pathPercent == 0 {
+		if v.Classes&(pathScheme|pathEscapedScheme) != 0 && b[len(b)-1] != ':' && want&pathPercent == 0 {
 			t.Fatal("skipped an embedded URL scheme")
 		}
 	})

@@ -910,28 +910,6 @@ func hasUploadDirSegment(pathPart []byte) bool {
 	return false
 }
 
-func uploadRequestPathProof(rawPath []byte) scalarProof {
-	if len(rawPath) < 10 || len(rawPath) > 512 || rawPath[0] != '/' {
-		return scalarProof{}
-	}
-	pathPart := rawPath
-	if q := findByte(pathPart, '?'); q >= 0 {
-		pathPart = pathPart[:q]
-	}
-	// Require at least two directory separators so root endpoints like /upload.php are never matched.
-	firstSlash := findByte(pathPart[1:], '/')
-	if firstSlash < 0 {
-		return scalarProof{}
-	}
-	if sliceHasPrefixASCII(pathPart, "/http://") || sliceHasPrefixASCII(pathPart, "/https://") {
-		pathPart = pathPart[1:]
-	}
-	if !hasUploadDirSegment(pathPart) {
-		return scalarProof{}
-	}
-	return uploadFilenameProof(pathPart, false)
-}
-
 func doubleExtensionFamily(base []byte) string {
 	d1 := findByte(base, '.')
 	if d1 <= 0 || findByte(base[d1+1:], '.') <= 0 {

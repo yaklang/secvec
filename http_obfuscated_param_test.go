@@ -101,13 +101,15 @@ func TestHTTPObfuscatedPathCandidate(t *testing.T) {
 	for _, s := range []string{"alpha report", "topic中文 label", "Read / write example."} {
 		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawURLEncoding} {
 			token := enc.EncodeToString([]byte(s))
-			if !isCandidateBase64PathSeg([]byte(token)) {
+			v := pathFields.Segment([]byte(token))
+			if !pathBase64Candidate(&v) {
 				t.Errorf("text segment %q missed", token)
 			}
 		}
 	}
 	for _, s := range []string{"userProfileEntry", base64.StdEncoding.EncodeToString([]byte("abc\xff\x00abcde")), "alphaProfile===="} {
-		if isCandidateBase64PathSeg([]byte(s)) {
+		v := pathFields.Segment([]byte(s))
+		if pathBase64Candidate(&v) {
 			t.Errorf("binary or malformed route %q admitted", s)
 		}
 	}

@@ -113,6 +113,7 @@ type httpWireIntegrityState struct {
 	fallbackSlot int
 	reqAuthority []byte
 	reqPath      []byte
+	path         httpPathProjection
 	reqMethod    string
 	firstHost    []byte
 	pendingXFHs  [4][]byte
@@ -261,23 +262,8 @@ var pathPrivilegeSpecs = []miniMaskACPat{
 	{pathPrivilege, ";is_admin=true"}, {pathPrivilege, ";role=admin"},
 }
 var pathPrivilegeTokens = newMiniMaskAC(pathPrivilegeSpecs)
-var pathWireTokens = func() *miniMaskAC {
-	patterns := []miniMaskACPat{
-		{pathWireAnomaly, "%ef%bc%8f"}, {pathWireAnomaly, "/..%2f"},
-		{pathWireAnomaly, "%2e%2e%2f"}, {pathWireAnomaly, "%00"},
-		{pathWireAnomaly, "%e2%88%95"}, {pathWireAnomaly, "..%5c"},
-		{pathWireAnomaly, "/..;/"}, {pathWireAnomaly, "/.;/"},
-		{pathWirePercent, "%"}, {pathSeparator, ";"}, {pathSeparator, "%3b"},
-	}
-	for _, t := range hppPercentPatterns {
-		if t.bit == hppOverlong {
-			patterns = append(patterns, miniMaskACPat{pathWireAnomaly, t.lit})
-		}
-	}
-	return newMiniMaskAC(append(patterns, pathPrivilegeSpecs...))
-}()
 
-func inspectOuterRequestLineAndPath(start *ragel.StartLine, rawPath []byte) httpWireAlertKind {
+func inspectOuterRequestLineAndPath(start *ragel.StartLine, rawPath []byte, facts uint64) httpWireAlertKind {
 	if start.RecordValid {
 		if start.RecordLower || start.Unusual || start.RecordVersion == "" {
 			return wireAlertSmuggling
@@ -291,7 +277,7 @@ func inspectOuterRequestLineAndPath(start *ragel.StartLine, rawPath []byte) http
 			}
 		}
 	}
-	facts := pathWireTokens.matches(rawPath)
+
 	if facts&(1<<pathWireAnomaly) != 0 {
 		return wireAlertSmuggling
 	}

@@ -158,32 +158,14 @@ func (r *httpRules) registerPath(b *ragel.Builder) {
 		debugProbe:   b.Flag("path_debug_probe"),
 		debugMetrics: b.Flag("path_debug_metrics"),
 	}
-	httpRuleFlagIf(b, flags.staticExt, ciLitGroupNoGate(b,
-		".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map", ".webp",
-	), func(data []byte, _, end int) bool { return end == len(data) })
-	b.RuleFlag(flags.authLogin, ciLitGroupNoGate(b,
-		"/login", "/signin", "/sign-in", "/oauth", "/sso", "/auth/", "/authenticate", "/token", "/mfa", "/2fa", "/session",
-	))
-	b.RuleFlag(flags.bulkExport, ciLitGroupNoGate(b,
-		"/export", "/backup", "/dump", "/download/all", "/batch-download", ".sql", ".csv", ".tar.gz", ".bak",
-	))
-	b.RuleFlag(flags.upload, ciLitGroupNoGate(b,
-		"/upload", "/avatar", "/import", "/attachment", "/media",
-	))
-	b.RuleFlag(flags.webhookRPC, ciLitGroupNoGate(b,
-		"/webhook", "/callback", "/notify", "/rpc", "/jsonrpc", "/graphql", "/mcp", "/grpc",
-	))
-	b.RuleFlag(flags.admin, ciLitGroupNoGate(b,
-		"/admin", "/manage", "/console", "/internal", "/system", "/settings", "/config",
-		"/role", "/permission", ".php", ".jsp", ".asp", ".aspx", "/cgi-bin",
-	))
-	b.RuleFlag(flags.debugProbe, ciLitGroupNoGate(b,
-		"/.env", "/.git", "/actuator", "/swagger", "/openapi", "/api-docs",
-		"/debug", "/phpinfo", "/server-status", "/pprof", "/heapdump", "/trace",
-	))
-	b.RuleFlag(flags.debugMetrics, ciLitGroupNoGate(b,
-		"/metrics", "/.well-known",
-	))
+	httpRuleFlagIf(b, flags.staticExt, ciLitGroupNoGate(b, pathStaticWords...), func(data []byte, _, end int) bool { return end == len(data) })
+	b.RuleFlag(flags.authLogin, ciLitGroupNoGate(b, pathAuthWords...))
+	b.RuleFlag(flags.bulkExport, ciLitGroupNoGate(b, pathBulkWords...))
+	b.RuleFlag(flags.upload, ciLitGroupNoGate(b, pathUploadWords...))
+	b.RuleFlag(flags.webhookRPC, ciLitGroupNoGate(b, pathRPCWords...))
+	b.RuleFlag(flags.admin, ciLitGroupNoGate(b, pathAdminWords...))
+	b.RuleFlag(flags.debugProbe, ciLitGroupNoGate(b, pathDebugWords...))
+	b.RuleFlag(flags.debugMetrics, ciLitGroupNoGate(b, pathMetricsWords...))
 	b.RuleFlag(flags.commentGap, b.Lit("/**/"))
 	r.pathFlags = flags
 }
@@ -203,15 +185,9 @@ func (r *httpRules) registerSensitivePath(b *ragel.Builder) {
 			(len(tail) > len(known) && tail[len(known)] != '/')
 	})
 	atEnd := func(data []byte, _, end int) bool { return end == min(len(data), 256) }
-	httpRuleFlagIf(b, id, ciLitGroupNoGate(b, ".env", ".bak", ".swp", ".old", ".save", ".pem", ".key", ".tfvars", ".sql"), atEnd)
-	httpRuleFlagIf(b, id, ciLitGroupNoGate(b, ".tfvars.json", ".sql.gz", ".sql.zip", ".sqlite"), atEnd)
-	httpRuleFlagIf(b, id, ciLitGroupNoGate(b,
-		"wp-config", "web.config", "id_rsa", "id_ed25519", "id_dsa", "authorized_keys", "credentials.json",
-		"accesstokens.json", "client_secret", "aws-secret", "aws.env.", "_.env.", "/.env", "/%2eenv", "/.%2e",
-		"secrets.yml", "database.yml", "databases.yml", "parameters.yml", "laravel.log", "debug.log", "error.log",
-		"v2/_catalog", "boaform/", "actuator/", "telescope/", "invokefunction", "etc/passwd", "etc/shadow",
-		"etc/env.php", "etc/local.xml", "proc/self", "web-inf/", "meta-inf/", "phpinfo", "settings.php",
-	), func(_ []byte, _, end int) bool { return end <= 256 })
+	httpRuleFlagIf(b, id, ciLitGroupNoGate(b, pathSensitiveSuffixWords...), atEnd)
+	httpRuleFlagIf(b, id, ciLitGroupNoGate(b, pathSensitiveCompositeWords...), atEnd)
+	httpRuleFlagIf(b, id, ciLitGroupNoGate(b, pathSensitiveContainsWords...), func(_ []byte, _, end int) bool { return end <= 256 })
 }
 
 func (r *httpRules) registerUA(b *ragel.Builder) {

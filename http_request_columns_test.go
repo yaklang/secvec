@@ -55,7 +55,10 @@ func TestWirePathLiteralViews(t *testing.T) {
 		{strings.Repeat("x", 1025-len("%3badmin=1")) + "%3badmin=1", wireAlertNone},
 		{strings.Repeat("x", 1025) + ";admin=1", wireAlertHPP},
 	} {
-		if got := inspectOuterRequestLineAndPath(&v, []byte(tc.path)); got != tc.want {
+		var b httpParamBatch
+		raw := []byte(tc.path)
+		normalizePathInto(raw, raw, tc.path, nil, &b)
+		if got := inspectOuterRequestLineAndPath(&v, raw, b.wireIntegrity.path.facts.Seen); got != tc.want {
 			t.Errorf("length %d got kind %d want %d", len(tc.path), got, tc.want)
 		}
 	}

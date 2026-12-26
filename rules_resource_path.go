@@ -572,10 +572,14 @@ func pathNormalizationProofMasked(b []byte, isWireRequestPath bool, m *[4]uint64
 	}
 	// Control byte or backslash-dot traversal on wire URI path (e.g. /\..\x07dmin)
 	if isWireRequestPath {
-		for _, c := range b {
-			if c < 0x20 && c != '\t' {
-				return scalarProof{ClassPathTraversal, "wire_path_control_byte"}
+		if m == nil {
+			for _, c := range b {
+				if c < 0x20 && c != '\t' {
+					return scalarProof{ClassPathTraversal, "wire_path_control_byte"}
+				}
 			}
+		} else if m[0]&(0xffffffff&^(1<<'\t')) != 0 {
+			return scalarProof{ClassPathTraversal, "wire_path_control_byte"}
 		}
 		if operandStarts(b, `/\..`) || operandStarts(b, "/./") || operandStarts(b, "/.//") {
 			return scalarProof{ClassPathTraversal, "wire_dot_segment_normalization"}
