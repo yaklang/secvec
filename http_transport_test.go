@@ -67,6 +67,7 @@ func TestScreenFramingAndLimits(t *testing.T) {
 
 func TestScreenStandardByteLimit(t *testing.T) {
 	f, cfg, w := screenWorker(t)
+	cfg.DisableSparseActive = true
 	cfg.Limits.MaxBytes, cfg.MaxDecodeBytes = 2048, 2048
 	if w.SetStandardByteLimit(-1) == nil || (*HTTPRegionWorkspace)(nil).SetStandardByteLimit(0) == nil ||
 		w.SetStandardByteLimit(128) != nil {
@@ -112,6 +113,7 @@ func TestScreenStandardByteLimit(t *testing.T) {
 
 func TestScreenRecordReserve(t *testing.T) {
 	_, cfg, w := screenWorker(t)
+	cfg.DisableSparseActive = true
 	_, _, uniform := screenWorker(t)
 	cfg.Limits.MaxBytes, cfg.MaxDecodeBytes = 512, 512
 	const json = "Content-Type: application/json\r\n"

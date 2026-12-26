@@ -104,6 +104,9 @@ func (e *ExperimentalMorphemeEngine) TraceHTTPInto(raw []byte, w *HTTPRegionWork
 	// interval separately from any localized subexpression. Never
 	// add offsets in the folded text to the original interval.
 	defer func() { w.foldedTrace = nil; w.SetFramingOptions(previous) }()
+	previousExecution := w.execution
+	w.execution = []FieldExecution{}
+	defer func() { w.execution = previousExecution }()
 	w.beginTrace(nil)
 	r, sh, out, err := e.HTTPDet.ShadowResultInto(raw, e.HTTPCfg, nil, w, HTTPInputComplete)
 	trace := w.endTrace(&r, err)
@@ -137,7 +140,11 @@ func (e *ExperimentalMorphemeEngine) TraceHTTPInto(raw []byte, w *HTTPRegionWork
 		if m.textPair {
 			mode = morpheme.ModeHTTPField
 		}
-		fields = append(fields, MorphemeHTTPField{Index: i, Location: t.Location, Mode: mode,
+		var exec *FieldExecution
+		if i < len(w.execution) {
+			exec = &w.execution[i]
+		}
+		fields = append(fields, MorphemeHTTPField{Execution: exec, Index: i, Location: t.Location, Mode: mode,
 			Raw: raw[span.Start:span.End], Wire: span, Attributed: out.Evidence.Field != nil && out.Evidence.Field.Index == i && out.Evidence.Field.Location == t.Location})
 	}
 	return out, sh, fields, err

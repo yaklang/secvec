@@ -150,6 +150,7 @@ func TestTraceComponents(t *testing.T) {
 
 func TestScreenNameBudgetAndValueIsolation(t *testing.T) {
 	_, cfg, w := screenWorker(t)
+	cfg.DisableSparseActive = true
 	d, _ := DefaultHTTPDetector()
 	for _, test := range []struct {
 		wire string

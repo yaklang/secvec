@@ -336,12 +336,16 @@ func countByteInSlice(b []byte, target byte) int {
 
 // Group spellings by the alphabet required in the current view.
 // Private JSON views may have no mask, so keep all groups eligible.
-var encodedBreaks = newLiteralSet([]miniMaskACPat{
+const lineLookup = "${logback:"
+
+var encodedBreakSpecs = []miniMaskACPat{
 	{0, "%0d"}, {0, "%0a"}, {0, "%250d"}, {0, "%250a"},
 	{1, "\\u000d"}, {1, "\\u000a"}, {1, "\\r"}, {1, "\\n"},
 	{2, "%1b"},
 	{3, "%c2%85"}, {3, "%25c2%2585"}, {3, "%e2%80%a8"}, {3, "%e2%80%a9"},
-})
+}
+
+var encodedBreaks = newMiniMaskAC(encodedBreakSpecs)
 
 const (
 	linePercent uint64 = 1 << iota
@@ -351,7 +355,18 @@ const (
 	lineBreaks = linePercent | lineSlash | lineUnicode
 )
 
+func (f literalEvidence) hasLineLookup(b []byte) bool {
+	if f.known && f.size == len(b) {
+		return f.bits&(1<<factLineLookup) != 0
+	}
+	return containsFoldSlice(b, lineLookup)
+}
+
 func encodedLineFacts(b []byte, m *[4]uint64) uint64 {
+	return literalEvidence{}.lineFacts(b, m)
+}
+
+func (f literalEvidence) lineFacts(b []byte, m *[4]uint64) uint64 {
 	var eligible uint64
 	if m == nil || maskHas(m, '%') && maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd')) {
 		eligible |= linePercent
@@ -369,6 +384,9 @@ func encodedLineFacts(b []byte, m *[4]uint64) uint64 {
 	if eligible == 0 {
 		return 0
 	}
+	if f.known && f.size == len(b) {
+		return f.bits >> factLineBase & eligible
+	}
 	return encodedBreaks.matchesMasked(b, m) & eligible
 }
 
@@ -380,18 +398,38 @@ func encodedCRLFScalarProof(raw, dec []byte, isJSONStr bool) scalarProof {
 }
 
 func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scalarProof {
+	return encodedCRLFWithJSON(raw, dec, isJSONStr, rm, dm, nil)
+}
+
+// jsonView is supplied only for a completed, case-preserving JSON
+// projection. A generic decoded track may contain other transforms.
+func encodedCRLFWithJSON(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte) scalarProof {
+	return checkLineViews(raw, dec, isJSONStr, rm, dm, jsonView, literalEvidence{}, literalEvidence{})
+}
+
+func streamedLineProof(sc *ragel.Scratch, raw, dec []byte, isJSONStr bool) scalarProof {
+	st := &sc.Stats
+	r := trackLiterals(sc, ragel.TrackRaw, len(raw))
+	var d literalEvidence
+	if len(dec) > 0 {
+		d = trackLiterals(sc, ragel.TrackDecoded, len(dec))
+	}
+	return checkLineViews(raw, dec, isJSONStr, &st.RawByteMask, &st.NormByteMask, nil, r, d)
+}
+
+func checkLineViews(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte, r, d literalEvidence) scalarProof {
 	if len(raw) < 6 || len(raw) > 1536 {
 		return scalarProof{}
 	}
 	const lookup = 1<<'$' | 1<<':'
-	if (rm == nil || rm[0]&lookup == lookup) && containsFoldSlice(raw, "${logback:") ||
-		len(dec) > 0 && (dm == nil || dm[0]&lookup == lookup) && containsFoldSlice(dec, "${logback:") {
+	if (rm == nil || rm[0]&lookup == lookup) && r.hasLineLookup(raw) ||
+		len(dec) > 0 && (dm == nil || dm[0]&lookup == lookup) && d.hasLineLookup(dec) {
 		return scalarProof{ClassCRLF, "logback_lookup"}
 	}
-	rawFacts := encodedLineFacts(raw, rm)
+	rawFacts := r.lineFacts(raw, rm)
 	var decFacts uint64
 	if len(dec) != 0 {
-		decFacts = encodedLineFacts(dec, dm)
+		decFacts = d.lineFacts(dec, dm)
 	}
 	if (rawFacts|decFacts)&lineEscape != 0 {
 		src := raw
@@ -421,7 +459,9 @@ func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scala
 	var buf1 [1536]byte
 	var buf2 [1536]byte
 	if (isJSONStr || containsFoldSlice(raw, `\u000d`) || containsFoldSlice(raw, `\u000a`)) && findByte(raw, '\\') >= 0 {
-		if v, ok := decodeJSONField(raw, buf1[:0], false); ok {
+		if jsonView != nil {
+			view = jsonView
+		} else if v, ok := decodeJSONField(raw, buf1[:0], false); ok {
 			view = v
 		}
 	} else if findByte(raw, '%') >= 0 {
@@ -434,8 +474,7 @@ func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scala
 		view = dec
 	}
 	for round := 0; round < 2; round++ {
-		if containsFoldSlice(view, "%0d") || containsFoldSlice(view, "%0a") || containsFoldSlice(view, "%250d") || containsFoldSlice(view, "%250a") ||
-			containsFoldSlice(view, "%c2%85") || containsFoldSlice(view, "%25c2%2585") || containsFoldSlice(view, "%e2%80%a8") || containsFoldSlice(view, "%e2%80%a9") {
+		if encodedLineFacts(view, nil)&(linePercent|lineUnicode) != 0 {
 			dst := buf2[:0]
 			if round == 1 {
 				dst = buf1[:0]

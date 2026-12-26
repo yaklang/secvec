@@ -135,10 +135,27 @@ func fieldMode(loc ParamLocation, container uint8) morpheme.InputMode {
 	}
 }
 
+// FieldExecution describes the native path in a diagnostic replay. The
+// offline X-ray may construct additional evidence. A missing morpheme
+// observation means the lazy observer was not requested, not a negative
+// match. The two hit counts are distinct compiled rules on each track.
+type FieldExecution struct {
+	Route      string `json:"route,omitempty"`
+	ZeroSignal bool   `json:"zero_signal,omitempty"`
+	Minirehs   bool   `json:"minirehs_stream,omitempty"`
+	Decoded    bool   `json:"decoded,omitempty"`
+	Layers     int    `json:"layers,omitempty"`
+	Morpheme   bool   `json:"morpheme_materialized,omitempty"`
+	Status     uint16 `json:"morpheme_status,omitempty"`
+	RawHits    int    `json:"raw_hits,omitempty"`
+	NormHits   int    `json:"normalized_hits,omitempty"`
+}
+
 // MorphemeHTTPField describes one complete input value for offline
 // diagnostics. Wire is empty when only a dissector value is available.
 // Raw may borrow the request, and must not be retained across requests.
 type MorphemeHTTPField struct {
+	Execution  *FieldExecution
 	Index      int
 	Location   ParamLocation
 	Mode       morpheme.InputMode

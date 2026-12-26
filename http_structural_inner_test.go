@@ -14,6 +14,7 @@ import (
 
 func TestHTTPStructureCookieView(t *testing.T) {
 	_, cfg, w := screenWorker(t)
+	cfg.DisableSparseActive = true
 	d, err := DefaultHTTPDetector()
 	if err != nil {
 		t.Fatal(err)

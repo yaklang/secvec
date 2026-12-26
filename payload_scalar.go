@@ -196,7 +196,8 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 	var headDigits, headOps, repeat, periodic int
 	var history, gram uint32
 	var prev uint8
-	delayGrams := pending != nil && pending.grams != nil
+	lazyGrams := pending != nil && n >= 3 && len(pending.lazyRaw) >= n
+	delayGrams := !lazyGrams && pending != nil && pending.grams != nil
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
 	for i, b := range raw {
 		if i == n/2 {
@@ -221,15 +222,17 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 			periodic++
 		}
 		history = history<<8 | uint32(b)
-		gram = gram<<8 | uint32(asciiLowerLUT[b])
-		if i >= 2 {
-			if delayGrams {
-				pending.grams[i-2] = gram
-			} else {
-				if i >= 3 {
-					sketchGram4(uint64(gram), dst)
+		if !lazyGrams {
+			gram = gram<<8 | uint32(asciiLowerLUT[b])
+			if i >= 2 {
+				if delayGrams {
+					pending.grams[i-2] = gram
+				} else {
+					if i >= 3 {
+						sketchGram4(uint64(gram), dst)
+					}
+					sketchGram3(uint64(gram&0xffffff), dst)
 				}
-				sketchGram3(uint64(gram&0xffffff), dst)
 			}
 		}
 	}
@@ -375,11 +378,12 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 	var headDigits, headOps, repeat, periodic int
 	var history, gram uint32
 	var prev uint8
-	packedDefer := pending != nil && pending.packedKeyBytes != 0 && len(pending.grams) >= (n+3)/4
+	lazyGrams := pending != nil && n >= 3 && len(pending.lazyRaw) >= n
+	packedDefer := !lazyGrams && pending != nil && pending.packedKeyBytes != 0 && len(pending.grams) >= (n+3)/4
 	if pending != nil && n > maxPendingScalar && !packedDefer {
 		pending.grams = nil
 	}
-	delayGrams := pending != nil && pending.grams != nil && !packedDefer
+	delayGrams := !lazyGrams && pending != nil && pending.grams != nil && !packedDefer
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
 	for base := 0; base < n; base += 255 {
 		end := min(n, base+255)
@@ -407,19 +411,21 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 				periodic++
 			}
 			history = history<<8 | uint32(b)
-			gram = gram<<8 | uint32(asciiLowerLUT[b])
-			if packedDefer {
-				if i&3 == 3 {
-					pending.grams[i>>2] = gram
-				}
-			} else if i >= 2 {
-				if delayGrams {
-					pending.grams[i-2] = gram
-				} else {
-					if i >= 3 {
-						sketchGram4(uint64(gram), dst)
+			if !lazyGrams {
+				gram = gram<<8 | uint32(asciiLowerLUT[b])
+				if packedDefer {
+					if i&3 == 3 {
+						pending.grams[i>>2] = gram
 					}
-					sketchGram3(uint64(gram&0xffffff), dst)
+				} else if i >= 2 {
+					if delayGrams {
+						pending.grams[i-2] = gram
+					} else {
+						if i >= 3 {
+							sketchGram4(uint64(gram), dst)
+						}
+						sketchGram3(uint64(gram&0xffffff), dst)
+					}
 				}
 			}
 		}
@@ -441,17 +447,18 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 			}
 		}
 	}
-	if packedDefer {
-		if (n-1)&3 != 3 {
-			pending.grams[(n-1)>>2] = gram
+	if !lazyGrams {
+		if packedDefer {
+			if (n-1)&3 != 3 {
+				pending.grams[(n-1)>>2] = gram
+			}
+			pending.grams = pending.grams[:(n+3)/4]
+		} else if n < 3 {
+			shortGram(gram, n, dst)
+		} else if !delayGrams && (pending == nil || n > 256) {
+			// Short delayed sketches are normalized by finishScalar.
+			normalizeGram(dst)
 		}
-		pending.grams = pending.grams[:(n+3)/4]
-	} else if n < 3 {
-		shortGram(gram, n, dst)
-	} else if !delayGrams && (pending == nil || n > 256) {
-		// With at most 255 transitions finishScalar owns normalization.
-		// A wider scalar materializes immediately unless it has packed keys.
-		normalizeGram(dst)
 	}
 	if n > 1 {
 		var sum float64
@@ -471,7 +478,7 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 			}
 		} else {
 			if pending != nil {
-				if packedDefer {
+				if lazyGrams || packedDefer {
 					pending.n = n
 				} else {
 					pending.n, pending.grams = 0, nil

@@ -17,8 +17,15 @@ import (
 func TestZeroImperativeStringRescans(t *testing.T) {
 	files := []string{
 		"payload_embed.go",
+		"payload_field_decode.go",
+		"field_projections.go",
+		"field_literals.go",
+		"http_field_plan.go", "http_cookie_plan.go", "http_form_plan.go",
+		"island_words.go",
+		"island_symbols.go",
 		"payload_primitives.go",
 		"payload_scalar_proof.go",
+		"payload_scalar_literals.go",
 		"http_behavior.go",
 		"http_arena_dispatch.go",
 		"morpheme_field.go",
@@ -181,6 +188,67 @@ func TestRelativeReferenceGuard(t *testing.T) {
 		sc := ws.sc
 		if !sc.TrackHasFlag(tc.track, f.hasDotDotSlash) || sc.TrackHasFlag(tc.track, f.relPathInvalid) != tc.invalid || sc.TrackHasUnfencedFlag(tc.track, f.hasDotDotSlash) != tc.unfenced {
 			t.Fatalf("reference %q track %d start %d observed=%v invalid=%v unfenced=%v", tc.raw, tc.track, tc.start, sc.TrackHasFlag(tc.track, f.hasDotDotSlash), sc.TrackHasFlag(tc.track, f.relPathInvalid), sc.TrackHasUnfencedFlag(tc.track, f.hasDotDotSlash))
+		}
+	}
+}
+
+// Field-side rules receive facts. Reintroducing a local scan or fallback
+// substring matcher here would undo the work sharing between consumers.
+func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
+	fset := token.NewFileSet()
+	for _, name := range []string{"field_literals.go", "http_field_plan.go", "http_cookie_plan.go", "http_form_plan.go", "field_projections.go", "island_words.go"} {
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, node := range f.Decls {
+			fn, ok := node.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch v := n.(type) {
+				case *ast.ForStmt, *ast.RangeStmt:
+					if rng, ok := v.(*ast.RangeStmt); ok && name == "http_form_plan.go" && fn.Name.Name == "compileFormFields" {
+						if table, ok := rng.X.(*ast.Ident); ok && table.Name == "segmentByte" {
+							break
+						} // compile-time byte classes
+					}
+					if loop, ok := v.(*ast.ForStmt); ok && name == "http_cookie_plan.go" && fn.Name.Name == "observeSetCookie" {
+						if init, ok := loop.Init.(*ast.AssignStmt); ok && len(init.Rhs) == 1 {
+							if call, ok := init.Rhs[0].(*ast.CallExpr); ok {
+								if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Next" {
+									break
+								}
+							}
+						}
+					}
+					pairCursor := name == "http_cookie_plan.go" && fn.Name.Name == "projectCookiePairs" || name == "http_form_plan.go" && fn.Name.Name == "extractPairs"
+					if loop, ok := v.(*ast.ForStmt); ok && pairCursor {
+						if call, ok := loop.Cond.(*ast.CallExpr); ok {
+							if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Next" {
+								break // typed pair cursor, not a loop over input bytes
+							}
+						}
+					}
+					if name != "field_projections.go" || fn.Name.Name != "release" {
+						t.Errorf("%s: put byte parsing in the compiled field plan", fset.Position(n.Pos()))
+					}
+				case *ast.CallExpr:
+					var callee string
+					switch c := v.Fun.(type) {
+					case *ast.Ident:
+						callee = c.Name
+					case *ast.SelectorExpr:
+						callee = c.Sel.Name
+					}
+					switch callee {
+					case "hasToken", "otHas", "otIndexAt", "seekToken", "fastSeekFoldedVerified", "fastSeekLowerNeedle", "fastSeekTokenAnyFold", "ScanStream", "ScanRegion":
+						t.Errorf("%s: %s cannot rescan a projected field", fset.Position(n.Pos()), callee)
+					}
+				}
+				return true
+			})
 		}
 	}
 }

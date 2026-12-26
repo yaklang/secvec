@@ -90,6 +90,27 @@ func (w *Workspace) CompleteInterpolation() (Interpolation, bool) {
 	return w.interpolationRange(a, g)
 }
 
+// IsolatedInterpolation reduces a complete non-letter interval inside
+// a retained raw syntax window. A caller must separately verify both
+// margins and the interval's byte width. No pre-existing identifier or
+// neighboring field can supply an operand.
+func (w *Workspace) IsolatedInterpolation(width int) (Interpolation, bool) {
+	a, g, _, ok := w.structuralField()
+	if !ok || w.DerivedChanged() || width <= 0 || width > int(w.rawPos) {
+		return Interpolation{}, false
+	}
+	if len(a) > 0 && a[0].IsIdentifierLike() {
+		a, g = a[1:], g[1:]
+	}
+	if n := len(a); n > 0 && a[n-1].IsIdentifierLike() {
+		a, g = a[:n-1], g[:n-1]
+	}
+	if len(a) < 3 || int(a[len(a)-1].RawEnd-a[0].RawStart) != width {
+		return Interpolation{}, false
+	}
+	return w.interpolationRange(a, g)
+}
+
 func (w *Workspace) interpolationRange(a []Atom, g []BoundaryEvidence) (Interpolation, bool) {
 	var p Interpolation
 	if len(a) < 3 || !p.delimit(a) {

@@ -27,6 +27,7 @@ func TestBrowserOriginMessage(t *testing.T) {
 		}
 	}
 	d, cfg := businessWorker(t)
+	cfg.DisableSparseActive = true
 	var w HTTPRegionWorkspace
 	defer w.Close()
 	for _, tc := range []struct {

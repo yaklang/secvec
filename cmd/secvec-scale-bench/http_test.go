@@ -307,7 +307,7 @@ func TestHTTPEnvelope(t *testing.T) {
 			if err := json.Unmarshal(dst.Bytes(), &r); err != nil {
 				t.Fatal(err)
 			}
-			if r.Groups["media/no-body"].Records != 2 || r.InputBytes != int64(len(sample)*2) || r.PayloadBytes == 0 || r.Selected == 0 || len(r.Models) != 4 {
+			if r.Groups["media/no-body"].Records != 2 || r.InputBytes != int64(len(sample)*2) || r.PayloadBytes == 0 || r.Fields != 2 || r.Selected != 0 || len(r.Models) != 4 {
 				t.Fatal(m, r)
 			}
 			if trusted {

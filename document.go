@@ -1337,7 +1337,7 @@ func trackHasChainActivity(sc *ragel.Scratch, tr ragel.TrackKind, numChains int)
 }
 
 func hasAnyChainActivity(sc *ragel.Scratch, numChains int, hasDec, hasB64 bool) bool {
-	if sc.ZeroTrackEffects() {
+	if sc.ZeroDecisionEffects() {
 		return false
 	}
 	if numChains <= 64 {

@@ -896,79 +896,6 @@ func (r *memberReader) closeAt(depth int, b []byte) {
 	}
 }
 
-func readArgJSONString(b []byte, startQuote int) (v []byte, next int, escaped bool) {
-	start := startQuote + 1
-	i := start
-	for i < len(b) {
-		c := b[i]
-		if c == '"' {
-			return b[start:i], i + 1, escaped
-		}
-		if c == '\\' {
-			escaped = true
-			if i+1 < len(b) {
-				i += 2
-				continue
-			}
-			return b[start : i+1], len(b), true
-		}
-		i++
-	}
-	return b[start:], len(b), escaped
-}
-
-// structuredArgumentCanSkipFast performs a stack-free single-pass check over b
-// before allocating the 3.3KB memberReader stack. It returns true ONLY when
-// every JSON key is unescaped otherMember and no string value or array tuple
-// can trigger any value-level observation.
-func structuredArgumentCanSkipFast(b []byte) bool {
-	n := len(b)
-	for i := 0; i < n; {
-		if b[i] != '"' {
-			i++
-			continue
-		}
-		start := i + 1
-		j := start
-		for j < n {
-			c := b[j]
-			if c == '"' {
-				break
-			}
-			if c == '\\' || c == ';' || c == '\n' || c == '\r' || c == '\'' || c == '$' || c == '*' || c == '?' || c >= 0x80 {
-				return false
-			}
-			j++
-		}
-		if j >= n {
-			return true
-		}
-		v := b[start:j]
-		k := j + 1
-		for k < n && (b[k] == ' ' || b[k] == '\t' || b[k] == '\n' || b[k] == '\r') {
-			k++
-		}
-		if k < n && b[k] == ':' {
-			if argumentMemberKnownEscape(v, false) != otherMember {
-				return false
-			}
-			i = k + 1
-			continue
-		}
-		if len(v) >= 8 {
-			tv := trimScalar(v)
-			if len(tv) == 14 && (tv[0]|32) == 'c' && eqFoldASCII(tv, "content-length") {
-				return false
-			}
-			if findByte(v, '(') >= 0 || (len(v) >= 16 && (findByte(v, ' ') >= 0 || findByte(v, '\t') >= 0)) {
-				return false
-			}
-		}
-		i = k
-	}
-	return true
-}
-
 // Reuse the scan grammar's token ordering for a JSON document inside a
 // string parameter. The outer HTTP JSON scanner still owns the envelope.
 func structuredArgument(b []byte) scalarProof {
@@ -980,16 +907,17 @@ func analyzeArgument(b []byte) (scalarProof, bool) {
 	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
 		return scalarProof{}, false
 	}
-	if structuredArgumentCanSkipFast(b) {
+	var quotes quoteIndex
+	if !quotes.requiresArgument(b) {
 		return scalarProof{}, false
 	}
-	return readStructuredArgument(b, nil)
+	return readArgumentView(b, nil, nil, &quotes)
 }
 
 // A request excerpt can attribute a finding to the precise bytes of
 // a nested scalar. Keep the match provisional until the envelope closes.
 func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
-	return readArgumentView(b, match, nil)
+	return readArgumentView(b, match, nil, nil)
 }
 
 // With no escapes or control bytes, a complete read already verifies
@@ -998,7 +926,7 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 // and all malformed inputs.
 type argumentFacts struct{ ordinary bool }
 
-func readArgumentView(b []byte, match *recordMatch, facts *argumentFacts) (scalarProof, bool) {
+func readArgumentView(b []byte, match *recordMatch, facts *argumentFacts, quotes *quoteIndex) (scalarProof, bool) {
 	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
 		return scalarProof{}, false
 	}
@@ -1007,6 +935,7 @@ func readArgumentView(b []byte, match *recordMatch, facts *argumentFacts) (scala
 	var state ragel.JSONState
 	depth := 0
 	ordinary := facts != nil
+	quoteNumber := 0
 	for i := 0; i < len(b); {
 		c := b[i]
 		a := &r.stack[depth]
@@ -1044,10 +973,29 @@ func readArgumentView(b []byte, match *recordMatch, facts *argumentFacts) (scala
 		default:
 			start := i
 			if c == '"' {
-				v, end, esc := readArgJSONString(b, i)
-				if end <= i+1 || end != i+len(v)+2 || b[end-1] != '"' {
-					return scalarProof{}, false
+				var end int
+				var esc bool
+				if quotes != nil {
+					if quoteNumber >= quotes.n {
+						return scalarProof{}, false
+					}
+					q := quotes.ends[quoteNumber]
+					quoteNumber++
+					end = int(q & 0x7fff)
+					esc = q>>15 != 0
+					if end <= i+1 {
+						return scalarProof{}, false
+					}
+				} else {
+					cursor := quotedRecordPlan.Quotes(b[i:])
+					q, ok := cursor.Next(nil)
+					if !ok || !q.Closed {
+						return scalarProof{}, false
+					}
+					end = i + q.End + 1
+					esc = q.Escaped
 				}
+				v := b[i+1 : end-1]
 				if ordinary && len(v) == 5 && (eqFoldASCII(v, "anyOf") || eqFoldASCII(v, "oneOf") || eqFoldASCII(v, "allOf")) {
 					ordinary = false
 				}

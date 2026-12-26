@@ -243,7 +243,7 @@ func TestFlowCorpusRouteGroupIsolation(t *testing.T) {
 	}
 	_ = f.Close()
 
-	reqTr, reqHo, respTr, respHo, tfcTr, tfcHo, err := loadFlowCorpusParallel(validPath)
+	reqTr, reqHo, respTr, respHo, tfcTr, _, tfcHo, err := loadFlowCorpusParallel(validPath)
 	if err != nil {
 		t.Fatalf("loadFlowCorpusParallel valid: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestFlowCorpusRouteGroupIsolation(t *testing.T) {
 		_ = lenc.Encode(r)
 	}
 	_ = lf.Close()
-	if _, _, _, _, _, _, err := loadFlowCorpusParallel(leakPath); err == nil {
+	if _, _, _, _, _, _, _, err := loadFlowCorpusParallel(leakPath); err == nil {
 		t.Fatal("expected error on route_group leakage across train and holdout")
 	}
 }

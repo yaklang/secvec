@@ -97,19 +97,10 @@ type labeledDiagCase struct {
 	TrueStep     TriageStep
 }
 
-// LoadJSONLCases reads either user triage JSONL ({id, mode, expected, input, contrast})
-// or secvec-corpus evaluation JSONL ({sample_id, mode, expected/slice, expected_family, track/category, input, raw_b64}).
-func LoadJSONLCases(path string, maxCases, stride int) ([]CaseInput, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	if stride <= 0 {
-		stride = 1
-	}
-
+// DecodeJSONLCase decodes one triage or evaluation record. Captured
+// wire bytes take precedence over display text, including invalid UTF-8.
+// The boolean is false for unlabeled boundary cases.
+func DecodeJSONLCase(line []byte, lineNo int) (CaseInput, bool, error) {
 	type rawFlexRow struct {
 		ID             string `json:"id"`
 		SampleID       string `json:"sample_id"`
@@ -122,6 +113,69 @@ func LoadJSONLCases(path string, maxCases, stride int) ([]CaseInput, error) {
 		Input          string `json:"input"`
 		RawB64         string `json:"raw_b64"`
 		Contrast       string `json:"contrast"`
+	}
+
+	var row rawFlexRow
+	if err := json.Unmarshal(line, &row); err != nil {
+		return CaseInput{}, false, err
+	}
+	id := nonEmpty(row.ID, row.SampleID)
+	if id == "" {
+		id = fmt.Sprintf("line-%d", lineNo)
+	}
+	exp := nonEmpty(row.Expected, row.Slice)
+	// Skip ambiguous "boundary" unlabeled slices when evaluating strict FP/FN
+	if strings.EqualFold(exp, "boundary") {
+		return CaseInput{}, false, nil
+	}
+	inp := row.Input
+	mode := strings.ToLower(strings.TrimSpace(row.Mode))
+	if mode == "" {
+		mode = "payload"
+	}
+	if row.RawB64 != "" {
+		dec, err := base64.StdEncoding.DecodeString(row.RawB64)
+		if err != nil {
+			return CaseInput{}, false, fmt.Errorf("invalid raw_b64: %w", err)
+		}
+		// Prefer the captured bytes, including invalid UTF-8 and framing.
+		// Corpus query/form/JSON entries include a full HTTP envelope.
+		inp = string(dec)
+		if mode != "payload" && mode != "http" {
+			first, _, _ := strings.Cut(inp, "\n")
+			if strings.Contains(first, " HTTP/") {
+				mode = "http"
+			}
+		}
+	}
+	if inp == "" {
+		return CaseInput{}, false, fmt.Errorf("missing input")
+	}
+	if _, normalized := parseInputMode(mode); normalized != mode {
+		return CaseInput{}, false, fmt.Errorf("unsupported mode %q", mode)
+	}
+	return CaseInput{
+		ID:             id,
+		Mode:           mode,
+		Expected:       exp,
+		ExpectedFamily: nonEmpty(row.ExpectedFamily, row.Category),
+		Track:          nonEmpty(row.Track, row.Category),
+		Input:          inp,
+		Contrast:       row.Contrast,
+	}, true, nil
+}
+
+// LoadJSONLCases reads either user triage JSONL ({id, mode, expected, input, contrast})
+// or secvec-corpus evaluation JSONL ({sample_id, mode, expected/slice, expected_family, track/category, input, raw_b64}).
+func LoadJSONLCases(path string, maxCases, stride int) ([]CaseInput, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	if stride <= 0 {
+		stride = 1
 	}
 
 	var out []CaseInput
@@ -139,54 +193,14 @@ func LoadJSONLCases(path string, maxCases, stride int) ([]CaseInput, error) {
 		if stride > 1 && (keptIdx-1)%stride != 0 {
 			continue
 		}
-		var row rawFlexRow
-		if err := json.Unmarshal(line, &row); err != nil {
+		row, ok, err := DecodeJSONLCase(line, lineNo)
+		if err != nil {
 			return nil, fmt.Errorf("%s:%d: %w", path, lineNo, err)
 		}
-		id := nonEmpty(row.ID, row.SampleID)
-		if id == "" {
-			id = fmt.Sprintf("line-%d", lineNo)
-		}
-		exp := nonEmpty(row.Expected, row.Slice)
-		// Skip ambiguous "boundary" unlabeled slices when evaluating strict FP/FN
-		if strings.EqualFold(exp, "boundary") {
+		if !ok {
 			continue
 		}
-		inp := row.Input
-		mode := strings.ToLower(strings.TrimSpace(row.Mode))
-		if mode == "" {
-			mode = "payload"
-		}
-		if row.RawB64 != "" {
-			dec, err := base64.StdEncoding.DecodeString(row.RawB64)
-			if err != nil {
-				return nil, fmt.Errorf("%s:%d: invalid raw_b64: %w", path, lineNo, err)
-			}
-			// Prefer the captured bytes, including invalid UTF-8 and framing.
-			// Corpus query/form/JSON entries include a full HTTP envelope.
-			inp = string(dec)
-			if mode != "payload" && mode != "http" {
-				first, _, _ := strings.Cut(inp, "\n")
-				if strings.Contains(first, " HTTP/") {
-					mode = "http"
-				}
-			}
-		}
-		if inp == "" {
-			return nil, fmt.Errorf("%s:%d: missing input", path, lineNo)
-		}
-		if _, normalized := parseInputMode(mode); normalized != mode {
-			return nil, fmt.Errorf("%s:%d: unsupported mode %q", path, lineNo, mode)
-		}
-		out = append(out, CaseInput{
-			ID:             id,
-			Mode:           mode,
-			Expected:       exp,
-			ExpectedFamily: nonEmpty(row.ExpectedFamily, row.Category),
-			Track:          nonEmpty(row.Track, row.Category),
-			Input:          inp,
-			Contrast:       row.Contrast,
-		})
+		out = append(out, row)
 		if maxCases > 0 && len(out) >= maxCases {
 			break
 		}

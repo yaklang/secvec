@@ -58,6 +58,7 @@ func NewHTTPEdgeWithContent(tenant string, secret [32]byte, cfg HTTPMultiConfig,
 		cfg.MaxDecodeBytes < 0 || cfg.MaxDecodeBytes > math.MaxInt/2 || cfg.Selection.MaxK <= 0 || cfg.Selection.MaxK > 256 || top.Reset(cfg.Selection) != nil {
 		return nil, errors.New("secvec: edge needs finite byte, region and K (1..256) budgets and the built-in HTTP ranker and windows")
 	}
+	cfg.DisableSparseActive = true
 	detector, err := DefaultHTTPDetector()
 	if err != nil {
 		return nil, err

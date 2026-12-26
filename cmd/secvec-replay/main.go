@@ -162,16 +162,19 @@ func parse(args []string, diag io.Writer) (options, error) {
 		if o.dim != 128 || o.closed && o.profile == "" || o.budget.StandardBytes < 0 || cfg.Limits.MaxRegions <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.MaxDecodeBytes <= 0 {
 			return options{}, errors.New("HTTP replay requires positive budgets and a trusted profile for closed mode")
 		}
+		explicitMinK := false
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "min-k" {
+				explicitMinK = true
+			}
+		})
+		if explicitMinK && cfg.Selection.MinK > 0 {
+			cfg.DisableSparseActive = true
+		}
 		if cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < c.Selection.MinK {
 			// A single -max-k 1 is a useful ablation. Never silently
 			// override an explicit incompatible pair.
-			explicit := false
-			flags.Visit(func(f *flag.Flag) {
-				if f.Name == "min-k" {
-					explicit = true
-				}
-			})
-			if !explicit {
+			if !explicitMinK {
 				cfg.Selection.MinK = cfg.Selection.MaxK
 			}
 		}

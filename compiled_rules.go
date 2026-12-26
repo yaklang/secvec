@@ -399,6 +399,7 @@ type payloadRulesEngine struct {
 	corroboratedFlags [ragel.FlagWords]uint64
 	prog              *ragel.Program
 	identRejectPairs  identRejectTable
+	identifierWords   *ragel.WordPlan
 	ids               payloadChainIDs
 	flags             payloadFlagIDs
 	slots             payloadSlotIDs
@@ -516,6 +517,26 @@ func (e *payloadRulesEngine) releaseBatchWorkspace(bws *embedBatchWorkspace) {
 const identStride = 39
 
 type identRejectTable [identStride * identStride]uint64
+
+const wordHasLetter = 1
+
+func compileIdentifierPlan(reject *identRejectTable) *ragel.WordPlan {
+	spec := ragel.WordSpec{Stride: identStride, Code: identCharIdxLUT, Trigrams: [][]uint64{reject[:]}}
+	for c, id := range spec.Code {
+		if id > 0 && id <= 26 {
+			spec.Tags[c] = wordHasLetter
+		}
+	}
+	return mustWordPlan(spec)
+}
+
+func mustWordPlan(spec ragel.WordSpec) *ragel.WordPlan {
+	p, err := ragel.CompileWordPlan(spec)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
 
 type gatePatternCollector struct {
 	identRejectPairs identRejectTable
@@ -1477,6 +1498,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 
 	registerPayloadFlagsAndSlots(b, m.spec)
 	registerReactiveMorpheme(b, m.spec)
+	b.ObserveLiterals(fieldLiterals...)
 }
 
 // mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged
@@ -1518,13 +1540,14 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	}
 
 	return &payloadRulesEngine{
-		wordReject:        wordRejectFlags(&spec.flags),
+		wordReject:        prog.DecisionFlags(wordRejectFlags(&spec.flags)),
 		wordSlots:         wordSlotMask(&spec.slots),
-		textReject:        textRejectFlags(&spec.flags),
+		textReject:        prog.DecisionFlags(textRejectFlags(&spec.flags)),
 		primitiveFlags:    primitiveFlagMask(&spec.flags),
 		corroboratedFlags: corroboratedFlagMask(&spec.flags),
 		prog:              prog,
 		identRejectPairs:  gc.identRejectPairs,
+		identifierWords:   compileIdentifierPlan(&gc.identRejectPairs),
 		ids:               spec.ids,
 		flags:             spec.flags,
 		slots:             spec.slots,

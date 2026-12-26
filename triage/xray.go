@@ -228,7 +228,7 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 	msum := buildMorphemeSummary(ws, semVec, pvec2x, minirehsSyn, effectiveVecBytes, normMode)
 	msum.OverflowFields = overflow
 	if selected != nil {
-		msum.Field = &FieldCoordinates{Index: selected.Index, Location: string(selected.Location), Attributed: selected.Attributed}
+		msum.Field = &FieldCoordinates{Execution: selected.Execution, Index: selected.Index, Location: string(selected.Location), Attributed: selected.Attributed}
 		if span := selected.Wire; span.End > span.Start {
 			msum.Field.WireSpan = &[2]int{span.Start, span.End}
 		}
@@ -263,6 +263,21 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 
 	// Directions 1 & 4: Earliest Semantic Divergence + 5-Way Root-Cause Attribution + 4-Step Governance
 	rec, traces := classifyFullChainDiagnosis(c, expNorm, outcome, base, ws, semVec, pvec2x, msum, compProfile, modelContrib, contrastDiag)
+
+	if rec.Step == Step3CalibrateOrTrainModel {
+		var path *secvec.FieldExecution
+		if msum.Field != nil {
+			path = msum.Field.Execution
+		}
+		status, action := CalibrationAdvice(path, contrastDiag != nil, contrastDiag != nil && contrastDiag.SeparableInSemantic128)
+		rec.CalibrationEvidence = status
+		if status != "contrast_separable" {
+			rec.Summary = action
+			rec.NextActions = []string{action}
+		} else {
+			rec.NextActions = append([]string{action}, rec.NextActions...)
+		}
+	}
 
 	return TriageReport{
 		ID:                 c.ID,

@@ -61,29 +61,6 @@ func newQuerySpan(key bool) *asciispan.Table {
 	return asciispan.New(class)
 }
 
-// A quoted assignment must start with "o or %22o, with either case
-// of o. A veto starts with +, ( or %28. Include both wire separators
-// even though only one is active. Extra hits just end the fast span.
-var objectPairs = func() *asciispan.Pairs {
-	var rows [256]uint64
-	for _, c := range []byte{';', '&', '(', '+'} {
-		rows[c] = ^uint64(0)
-	}
-	rows['"'] = 1<<('o'&63) | 1<<('O'&63)
-	rows['2'] = rows['"'] | 1<<('8'&63)
-	return asciispan.NewPairs(&rows)
-}()
-
-func skipObjectSpan(b []byte, sep byte) int {
-	if objectPairs == nil || len(b) <= 32 || sep != ';' && sep != '&' {
-		return 0
-	}
-	n, hits := objectPairs.Scan(b)
-	// The first hit (or the end of the last complete block) can
-	// be the last digit of %22. Keep two bytes for the scalar parser.
-	return max(0, n-32+bits.TrailingZeros32(hits)-2)
-}
-
 func headerDelimiters(chars string) *asciispan.Table {
 	var class [256]uint16
 	for i := 0; i < len(chars); i++ {
@@ -101,7 +78,6 @@ var (
 	headerQuotedDelimiters    = headerDelimiters("<>'`${}()\\|%@")
 	authorityDelimiters       = headerDelimiters(" \t\r\n'\"<>`${};|\\@%?#")
 	headerParameterDelimiters = headerDelimiters("<>'\"`${}();|\\=%@")
-	keyDelimiters             = headerDelimiters("<>'\"`${}();|\\")
 )
 
 // After crossing the target, delimiters can also trigger statement

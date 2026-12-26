@@ -228,7 +228,8 @@ func encodedBrowserDocument(raw []byte, percent bool) bool {
 		return false
 	}
 	b := raw
-	if percent && (raw[0] == '%' || sliceHasPrefixASCII(raw, "data") || raw[0] == '<' || raw[0] == '\'' || raw[0] == '"') {
+	if percent && (sliceHasPrefixASCII(raw, "data") || raw[0] == '<' || raw[0] == '\'' || raw[0] == '"' ||
+		(raw[0] == '%' && len(raw) >= 3 && (raw[1] == '2' || raw[1] == '3' || raw[1] == '4' || raw[1] == '6' || raw[1] == '0'))) {
 		var buf [maxProofBytes]byte
 		for i := 0; i < 4; i++ {
 			n, mask, ok := decodePercentIntoMasked(b, buf[:])

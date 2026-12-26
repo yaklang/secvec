@@ -41,12 +41,73 @@ func isDirectiveFieldName(name string) bool {
 	return false
 }
 
-func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats, zeroEff bool) bool {
-	if !zeroEff || len(raw) < 5 || len(raw) > 1024 {
+func isStrictCleanStandardHeader(name string, raw []byte, rm *[4]uint64) bool {
+	if len(raw) == 0 || len(raw) > 256 || (rm[2]|rm[3]) != 0 || (rm[0]&0xffffffff) != 0 || (rm[1]>>63) != 0 {
 		return false
 	}
-	if st.HasDecoded || st.URLEncBytes != 0 || st.Backslashes != 0 || st.NullBytes != 0 ||
-		st.HighBytes != 0 || st.NormHighBytes != 0 || st.BytesTotal != len(raw) {
+	if raw[0] == ' ' || raw[len(raw)-1] == ' ' || raw[len(raw)-1] == '.' {
+		return false
+	}
+	switch name {
+	case "accept-encoding", "cache-control", "pragma", "connection", "te":
+		return isStrictCleanAcceptHeader(raw, rm)
+	case "content-type":
+		if maskHas(rm, ';') {
+			return eqFoldASCII(raw, "application/json; charset=utf-8") ||
+				eqFoldASCII(raw, "application/json;charset=utf-8") ||
+				eqFoldASCII(raw, "text/html; charset=utf-8") ||
+				eqFoldASCII(raw, "text/plain; charset=utf-8") ||
+				eqFoldASCII(raw, "application/x-www-form-urlencoded; charset=utf-8")
+		}
+		return isStrictCleanAcceptHeader(raw, rm)
+	case "host", "x-forwarded-host":
+		const hostBad0 = ^uint64(1<<'-' | 1<<'.' | 1<<':' | (uint64(0x3ff) << '0'))
+		const hostBad1 = ^uint64((uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)))
+		if (rm[0]&hostBad0)|(rm[1]&hostBad1) != 0 || raw[0] == '.' || raw[0] == ':' || raw[0] == '-' {
+			return false
+		}
+		return !(maskHas(rm, '.') && (hasToken(raw, "..") || hasTailExecExt(raw)))
+	case "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip":
+		const ipBad0 = ^uint64(1<<' ' | 1<<',' | 1<<'.' | 1<<':' | (uint64(0x3ff) << '0'))
+		const ipBad1 = ^uint64((uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64)))
+		if (rm[0]&ipBad0)|(rm[1]&ipBad1) != 0 {
+			return false
+		}
+		return !(maskHas(rm, '.') && hasToken(raw, ".."))
+	case "date", "if-modified-since", "expires", "last-modified":
+		const dateBad0 = ^uint64(1<<' ' | 1<<',' | 1<<':' | 1<<'-' | 1<<'+' | (uint64(0x3ff) << '0'))
+		const dateBad1 = ^uint64((uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)))
+		return len(raw) >= 16 && len(raw) <= 40 && (rm[0]&dateBad0)|(rm[1]&dateBad1) == 0
+	case "etag", "if-none-match":
+		if len(raw) >= 4 && len(raw) <= 96 && raw[len(raw)-1] == '"' {
+			inner := raw
+			if len(inner) >= 4 && inner[0] == 'W' && inner[1] == '/' && inner[2] == '"' {
+				inner = inner[3 : len(inner)-1]
+			} else if inner[0] == '"' {
+				inner = inner[1 : len(inner)-1]
+			} else {
+				return false
+			}
+			for _, c := range inner {
+				if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-' || c == '_') {
+					return false
+				}
+			}
+			return len(inner) >= 2
+		}
+	}
+	return false
+}
+
+func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats, zeroEff bool) bool {
+	if !zeroEff || len(raw) < 1 || len(raw) > 4096 {
+		return false
+	}
+	allowURLSchemeSlashes := f.loc == LocHeader && (f.name == "referer" || f.name == "origin") &&
+		!st.HasDecoded && len(raw) >= 11 && (raw[0]|0x20) == 'h'
+	if st.Backslashes != 0 || st.NullBytes != 0 || st.HighBytes != 0 || st.NormHighBytes != 0 ||
+		(st.CommentHits != 0 && !allowURLSchemeSlashes) || st.HexUniEsc != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 ||
+		st.BytesTotal != len(raw) {
 		return false
 	}
 	if meta.filename || meta.truncated || meta.broken || meta.conflict || meta.invalidEscapes != 0 || meta.literal {
@@ -56,41 +117,104 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 	if (rm[2] | rm[3]) != 0 {
 		return false
 	}
+	hasNorm := st.HasDecoded && st.NormLen > 0
+	if hasNorm || st.URLEncBytes != 0 {
+		formLike := f.loc == LocQuery || meta.container == httpForm || f.loc == LocCookie
+		if !st.SingleLayerURL || st.NormLen < 5 || st.NormLen > 4096 ||
+			st.BytesTotal-st.NormLen != 2*(st.URLEncBytes/3) ||
+			maskHas(&st.NormByteMask, '%') ||
+			(maskHas(rm, '+') && formLike != st.QueryPlusDecoded) ||
+			(st.NormByteMask[2]|st.NormByteMask[3]) != 0 {
+			return false
+		}
+	} else if len(raw) < 5 {
+		if len(raw) >= 3 && (raw[0] >= 'A' && raw[0] <= 'Z' || (rm[0]&(1<<'.'|1<<':'|1<<'/'|1<<';'|1<<'%')) != 0) {
+			return false
+		}
+		if f.loc != LocQuery && f.loc != LocBody && f.loc != LocHeader && f.loc != LocCookie {
+			return false
+		}
+	}
+	vm := rm
+	if hasNorm {
+		vm = &st.NormByteMask
+	}
 	switch f.loc {
 	case LocQuery, LocBody:
-		if meta.component != httpValueOnly {
+		if meta.component != httpValueOnly || (meta.container == httpJSON && maskHas(rm, '\\')) ||
+			(maskHas(vm, ':') && (routingKey(unsafeStrBytes(f.name)) || isNavigationOrURLTarget(f.name))) {
 			return false
 		}
-		if (rm[0]&nonCleanCookiePipeMask0) != 0 || (rm[1]&(nonCleanCookiePipeMask1|(1<<('|'-64))|(1<<('~'-64)))) != 0 {
+		if (vm[0]&nonCleanCookiePipeMask0) != 0 || (vm[1]&(nonCleanCookiePipeMask1|(1<<('|'-64))|(1<<('~'-64)))) != 0 ||
+			(maskHas(vm, ' ') && ((hasNorm && st.NormTrim.FirstByte >= '0' && st.NormTrim.FirstByte <= '9') || (!hasNorm && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9'))) {
 			return false
 		}
-		c0 := raw[0] | 32
-		if c0 == 'g' || c0 == 'y' || c0 == 'r' || c0 == 'b' {
+		if hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw) ||
+			mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) ||
+			(mayMatchEncodedScalarFast(raw, rm) && meta.encodedRaw(raw).family != "") ||
+			(hasNorm && isPureBase64Mask(vm)) {
 			return false
 		}
-		if isPureBase64Mask(rm) || mayBeEncodedScalarMask(raw, rm) {
+		if maskHas(vm, '.') && maskLetter(vm, 'e') && maskLetter(vm, 'y') && maskLetter(vm, 'j') {
 			return false
 		}
-		if maskHas(rm, '.') && maskLetter(rm, 'e') && maskLetter(rm, 'y') && maskLetter(rm, 'j') {
+		if !hasNorm && len(raw) <= 64 && (raw[0] == '/' || sliceHasPrefixASCII(raw, "http/")) {
 			return false
 		}
-		if len(raw) <= 64 && (raw[0] == '/' || sliceHasPrefixASCII(raw, "http/")) {
-			return false
-		}
-		if rm[0]&(1<<'.'|1<<':'|1<<'/'|1<<';') != 0 {
-			return false
+		if (vm[0]|rm[0])&(1<<'.'|1<<':'|1<<'/'|1<<';') != 0 {
+			if hasNorm || st.URLEncBytes != 0 || len(raw) <= 4 || (rm[0]&(1<<':'|1<<';')) != 0 ||
+				mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) {
+				return false
+			}
+			if uploadFilenameMasked(raw, false, rm).family != "" {
+				return false
+			}
+			if maskHas(rm, '/') && fieldResourcePathProofMasked(raw, f.name, rm).family != "" {
+				return false
+			}
 		}
 		return true
 	case LocHeader:
-		if f.name == "user-agent" {
+		if hasNorm {
 			return false
+		}
+		if f.name == "user-agent" {
+			return isStrictCleanBrowserMozillaUA(raw, rm)
+		}
+		if isSecCHUAHeaderName(f.name) && isStrictCleanSecCHUA(raw, rm) {
+			return true
+		}
+		if (f.name == "accept" || f.name == "accept-language") && meta.acceptsNegotiation(f.name, raw, rm, nil) {
+			return true
+		}
+		if (f.name == "referer" || f.name == "origin") && isStrictCleanPublicHTTPURL(raw, rm) {
+			return true
+		}
+		if isStrictCleanStandardHeader(f.name, raw, rm) {
+			return true
 		}
 		const hdrSyntax0 = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'>' | 1<<'(' | 1<<'=' | 1<<':' | 1<<'+' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*' | 1<<'%' | 1<<'$' | 1<<'\'' | 1<<'"' | 1<<8 | 1<<'\f' | 1<<'\v' | 1<<'.' | 1<<'/'
 		const hdrSyntax1 = 1<<('|'&63) | 1<<(0x60&63) | 1<<('{'&63) | 1<<('['&63) | 1<<('@'&63) | 1<<('\\'&63) | 1<<('~'&63)
 		if (rm[0]&hdrSyntax0) != 0 || (rm[1]&hdrSyntax1) != 0 {
 			return false
 		}
-		return !mayBeEncodedScalarMask(raw, rm)
+		return !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || meta.encodedRaw(raw).family == "")
+	case LocCookie:
+		if meta.component != httpValueOnly {
+			return false
+		}
+		rawEncOK := !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || meta.encodedRaw(raw).family == "")
+		if !rawEncOK {
+			return false
+		}
+		if !hasNorm {
+			if isPureCleanCookiePipeMask(rm) || isStrictCleanGclCookie(raw, rm) ||
+				isStrictCleanCookieKVList(raw, rm, f.name) || meta.cookieToken(raw, rm, false, false) {
+				return true
+			}
+			return false
+		}
+		return isPureCleanCookiePipeMask(vm)
 	}
 	return false
 }
@@ -101,39 +225,66 @@ func canSkipZeroSignalIsland(w *HTTPRegionWorkspace, index int, raw []byte, f ht
 		meta.literal || !st.ValidUTF8 {
 		return true
 	}
-	if !zeroEff || !morphClean || w.budget.fold.original != nil || c.settings.observe(index) {
+	if w.forceAllLamps || !zeroEff || !morphClean || w.budget.fold.original != nil || c.settings.observe(index) {
 		return false
 	}
 	if meta.textPair || meta.fileContent || c.xml || meta.residual || meta.invalidEscapes != 0 {
 		return false
 	}
-	if st.NullBytes != 0 || st.HighBytes != 0 || st.NormHighBytes != 0 || st.URLEncBytes != 0 ||
-		st.HasDecoded || st.Backslashes != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0 ||
+	if st.NullBytes != 0 || st.HighBytes != 0 || st.NormHighBytes != 0 ||
+		st.Backslashes != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0 ||
 		st.EvasionUnicodeHits != 0 || st.CommentHits != 0 || st.HasFences ||
 		st.RawMaxBracketNest >= morpheme.MaxExprStackDepth || st.BytesTotal != len(raw) {
 		return false
 	}
-	const forbidden0 = 1<<';' | 1<<'>' | 1<<'<' | 1<<'=' | 1<<'\'' | 1<<'"' | 1<<'(' | 1<<')' |
-		1<<'$' | 1<<'#' | 1<<'&' | 1<<'*' | 1<<'?' | 1<<'%' | 1<<'\r' | 1<<'\n' |
+	singleURL := st.HasDecoded || st.URLEncBytes != 0
+	if singleURL {
+		if !st.SingleLayerURL || !st.NormValidUTF8 || meta.layers > 1 ||
+			st.BytesTotal-st.NormLen != 2*(st.URLEncBytes/3) ||
+			maskHas(&st.NormByteMask, '%') ||
+			(st.NormByteMask[2]|st.NormByteMask[3]) != 0 {
+			return false
+		}
+	}
+	const forbidden0Base = 1<<';' | 1<<'>' | 1<<'<' | 1<<'=' | 1<<'\'' | 1<<'"' | 1<<'(' | 1<<')' |
+		1<<'$' | 1<<'#' | 1<<'&' | 1<<'*' | 1<<'?' | 1<<'\r' | 1<<'\n' |
 		((uint64(1)<<32 - 1) &^ (1 << '\t'))
 	const forbidden1 = 1<<('\\'-64) | 1<<('|'-64) | 1<<('`'-64) | 1<<('{'-64) | 1<<('}'-64) |
 		1<<('['-64) | 1<<(']'-64)
-	m0, m1 := st.RawByteMask[0], st.RawByteMask[1]
+	m0 := st.RawByteMask[0] | st.NormByteMask[0]
+	m1 := st.RawByteMask[1] | st.NormByteMask[1]
+	forbidden0 := uint64(forbidden0Base)
+	if !singleURL {
+		forbidden0 |= 1 << '%'
+	}
 	if (m0&forbidden0) != 0 || (m1&forbidden1) != 0 || (st.RawByteMask[2]|st.RawByteMask[3]) != 0 {
 		return false
 	}
 	if transferShape(st) {
+		if singleURL || !st.ValidUTF8 || st.HighBytes != 0 || st.Backslashes != 0 ||
+			st.RawByteMask[0]&(1<<'%'|1<<'+') != 0 ||
+			morpheme.MayHaveTextTransferASCII(raw) {
+			return false
+		}
+	}
+	if (m0&(1<<'.')) != 0 && (mappingTrack(st.RawTrim, st.RawByteMask, false) || (singleURL && mappingTrack(st.NormTrim, st.NormByteMask, false))) {
 		return false
 	}
-	if (m0&(1<<'.')) != 0 && mappingTrack(st.RawTrim, st.RawByteMask, false) {
+	totalSpaces := st.Spaces + st.NormSpaces
+	if totalSpaces > 0 && ((st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9') ||
+		(singleURL && st.NormTrim.FirstByte >= '0' && st.NormTrim.FirstByte <= '9')) {
 		return false
 	}
-	if st.Spaces > 0 && (m0&(1<<'/')) != 0 && cmdSlashTrack(st.RawTrim, st.RawByteMask) && fastHasGateCmdHead(raw) {
-		return false
+	if totalSpaces > 0 && (m0&(1<<'/')) != 0 {
+		if singleURL || (cmdSlashTrack(st.RawTrim, st.RawByteMask) && w.islandHead(index, st, raw, false)&headCmd != 0) {
+			return false
+		}
 	}
-	if (m0&(1<<'.')) != 0 && (st.Spaces > 0 || (m0&(1<<'+'|1<<'\t')) != 0) &&
-		(m0&(1<<',')) == 0 && qualifiedTrack(st.RawTrim, m0) && fastHasGateQualifiedHead(raw) {
-		return false
+	if (m0&(1<<'.')) != 0 && (totalSpaces > 0 || (m0&(1<<'+'|1<<'\t')) != 0) &&
+		(m0&(1<<',')) == 0 {
+		if singleURL || (qualifiedTrack(st.RawTrim, m0) && w.islandHead(index, st, raw, false)&headQualified != 0) {
+			return false
+		}
 	}
 	return true
 }
@@ -151,6 +302,18 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 	raw := w.frame.batch.rawSlices[index]
 	var mask uint32
 
+	noExecFlags := zeroEff || (!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.httpExecutable) &&
+		(!st.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.httpExecutable)) &&
+		!sc.HasFlag(w.engine.flags.headerTransition) &&
+		!sc.HasFlag(w.engine.flags.templateRuntime) &&
+		!sc.HasFlag(w.engine.flags.sliceProgram) &&
+		!sc.HasFlag(w.engine.flags.nativeWord) &&
+		!sc.HasFlag(w.engine.flags.nativeBinding) &&
+		sc.TrackReg(ragel.TrackRaw, w.engine.regs.scalarLaunch) == 0 &&
+		(!st.HasDecoded || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.scalarLaunch) == 0) &&
+		!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.interruptedClause) &&
+		(!st.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.interruptedClause)))
+
 	screenOnly := w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active
 	if screenOnly {
 		if st.BytesTotal >= 16 && st.NullBytes == 0 &&
@@ -166,12 +329,7 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 					(mask0&(1<<'\n') != 0 || meta.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\'))) {
 					mask |= candRequestRecord
 				}
-				const qSyntax = 1<<'(' | 1<<')' | 1<<'='
-				if st.HighBytes != 0 ||
-					mask0&(1<<'$'|1<<':') == (1<<'$'|1<<':') ||
-					(st.Backslashes != 0 && mask0&(1<<'*'|1<<'=') != 0) ||
-					mask0&((1<<')')|(1<<'*')|(1<<'=')) == ((1<<')')|(1<<'*')|(1<<'=')) ||
-					mask0&qSyntax == qSyntax {
+				if mask0&(1<<'='|1<<':'|1<<'*') != 0 || st.HighBytes != 0 {
 					mask |= candQuerySyntax
 				}
 				if mayCaptureDestination(f, meta, raw, st) {
@@ -181,7 +339,8 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 		}
 	}
 
-	fullInspect := !morphClean || meta.argument != 0 || meta.filename ||
+	witnessMorphOnly := w.embed.witness.ready && w.embed.witness.morphologyOnly
+	fullInspect := !witnessMorphOnly || meta.argument != 0 || meta.filename ||
 		(!zeroEff && (sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) != 0 ||
 			(st.HasDecoded && sc.TrackReg(ragel.TrackDecoded, w.engine.regs.attributeEnd) != 0))) ||
 		classicalKeyMayChangeView(f.name)
@@ -189,15 +348,29 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 		mask |= candFullInspect
 	} else {
 		if st.BytesTotal >= 16 && (f.loc == LocQuery || f.loc == LocBody) &&
-			meta.component == httpValueOnly && !meta.identifier && isDirectiveFieldName(f.name) {
+			meta.component == httpValueOnly && !meta.identifier &&
+			(f.name == "prompt" || f.name == "user_prompt" || f.name == "user_message" ||
+				((f.name == "content" || f.name == "text") && meta.inputRole == userInput && w.context.jsonBody && !w.budget.ambiguousPrompt)) {
 			mask |= candDirective
 		}
-		if screenOnly && !st.HasFences && !canSkipZeroSignalObfuscation(raw, f, meta, st, zeroEff) {
-			mask |= candObfuscation
+		if screenOnly && !st.HasFences {
+			hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
+			if f.loc == LocCookie && st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
+				st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 &&
+				st.NormLen == len(raw) && !(maskHas(&st.RawByteMask, '+') && operandStarts(raw, "+A")) {
+				hasNorm = false
+			}
+			var norm []byte
+			if hasNorm && sc != nil {
+				norm = sc.NormBytes()
+			}
+			if !(noExecFlags && w.cachedCanSkipPostC99Obfuscation(index, sc, raw, norm, hasNorm, f, meta, st)) {
+				mask |= candObfuscation
+			}
 		}
 	}
 
-	if (f.loc == LocQuery || f.loc == LocBody) && !canSkipZeroSignalIsland(w, index, raw, f, meta, st, zeroEff, morphClean) {
+	if (f.loc == LocQuery || f.loc == LocBody) && !w.cachedCanSkipZeroSignalIsland(index, raw, f, meta, st, noExecFlags, morphClean) {
 		mask |= candIsland
 	}
 	return mask
@@ -224,6 +397,17 @@ func (w *HTTPRegionWorkspace) captureBehaviorMasked(index int, sc *ragel.Scratch
 				w.captureDestination(index, f, m, sc)
 			}
 		}
+		if w.context.evidenceTier >= 4 && !w.values.shadowing {
+			return
+		}
+	}
+	if (candMask&(candFullInspect|candObfuscation)) != 0 && !labels && w.context.evidence.Kind == 0 &&
+		w.isPostDestVerifiedCleanPublicHTTPURL(index, w.frame.batch.slots[index], &w.views.fields[index], sc, v) {
+		if w.postCache.index != index {
+			w.resetPostC99Cache(index)
+		}
+		w.postCache.postDestCleanURL = true
+		return
 	}
 	if (candMask & candFullInspect) != 0 {
 		w.inspectFieldBehavior(index, sc, v, labels)

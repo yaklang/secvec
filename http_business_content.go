@@ -183,6 +183,9 @@ func businessShape(f httpParamRef, role HTTPParamRole, m *httpFieldMeta, v *PVec
 		if v[DimNumericPurity] >= .9 || m.businessScalar >= '0' && m.businessScalar <= '9' || m.businessScalar == '-' || m.businessScalar == '.' {
 			return shapeNumber
 		}
+		if v[DimNaturalTextLike] >= .5 {
+			return shapePhrase
+		}
 		return shapeWord
 	}
 	mask, n, d, a, spaces, hi, slash := &st.RawByteMask, st.BytesTotal, st.Digits, st.Alphas, st.Spaces, st.HighBytes, st.Slashes

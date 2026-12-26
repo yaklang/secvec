@@ -35,7 +35,7 @@ func TestAssets(t *testing.T) {
 	if err := json.Unmarshal(encoded, &a); err != nil || len(a) != len(files) {
 		t.Fatalf("bad output: %v", err)
 	}
-	want := map[string]int{"SVHRNK01": 26, "SVHREQ01": 140, "SVHTTP01": 89, "SVHVAL01": 117, "SVHREV01": 91}
+	want := map[string]int{"SVHRNK01": 26, "SVHREQ01": 142, "SVHTTP01": 89, "SVHVAL01": 117, "SVHREV01": 91}
 	for i, x := range a {
 		for k, p := range x.Consumers {
 			if n, ok := want[k]; ok && count(p.Mask) != n {

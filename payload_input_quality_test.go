@@ -108,7 +108,7 @@ func TestIdentifierPairGate(t *testing.T) {
 			gc.markIdent3Gram(string(word))
 		}
 	}
-	eng := &payloadRulesEngine{identRejectPairs: gc.identRejectPairs}
+	eng := &payloadRulesEngine{identRejectPairs: gc.identRejectPairs, identifierWords: compileIdentifierPlan(&gc.identRejectPairs)}
 	for i := range alphabet {
 		for j := range alphabet {
 			for k := range alphabet {

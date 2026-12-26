@@ -1,6 +1,35 @@
 package secvec
 
-import "unicode/utf8"
+import (
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// All one-layer transports use a compiled Minirehs byte action table.
+// URI, form, cookie, and permissive container views have different
+// contracts for plus, invalid triplets, controls and escaped NULs.
+var (
+	percentControls = [4]uint64{0xffffffff &^ (1<<'\t' | 1<<'\r' | 1<<'\n'), 1 << 63}
+	uriTextPlan     = ragel.CompilePercentPlan(ragel.PercentOptions{RequireUTF8: true, Reject: percentControls})
+	formTextPlan    = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, RequireUTF8: true, Reject: percentControls})
+	uriProofPlan    = ragel.CompilePercentPlan(ragel.PercentOptions{PreserveEscapedNUL: true, Reject: percentControls})
+	formProofPlan   = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, PreserveEscapedNUL: true, Reject: percentControls})
+	containerPlan   = ragel.CompilePercentPlan(ragel.PercentOptions{AllowMalformed: true})
+)
+
+// The current field must own sc. A raw subspan or a second transport
+// layer must use singlePercentDecodeUTF8 instead.
+func fieldPercentText(sc *ragel.Scratch, raw []byte, form bool, dst []byte) ([]byte, bool) {
+	plan := uriTextPlan
+	if form {
+		plan = formTextPlan
+	}
+	if sc != nil && len(raw) == sc.Stats.BytesTotal && (len(raw) <= 16384 || cap(dst) >= len(raw)) {
+		if v, ok := plan.Borrow(sc); ok {
+			return v, true
+		}
+	}
+	return singlePercentDecodeUTF8(raw, form, dst)
+}
 
 func maskHas(m *[4]uint64, c byte) bool {
 	return m[c>>6]&(uint64(1)<<(c&63)) != 0
@@ -24,33 +53,15 @@ func singlePercentDecodeUTF8(raw []byte, queryPlus bool, dst []byte) ([]byte, bo
 		}
 		dst = make([]byte, 0, len(raw))
 	}
-	for i := 0; i < len(raw); i++ {
-		ch := raw[i]
-		if ch == '%' {
-			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
-				return nil, false
-			}
-			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
-				return nil, false
-			}
-			dst = append(dst, b)
-			i += 2
-			continue
-		}
-		if queryPlus && ch == '+' {
-			dst = append(dst, ' ')
-			continue
-		}
-		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f {
-			return nil, false
-		}
-		dst = append(dst, ch)
+	plan := uriTextPlan
+	if queryPlus {
+		plan = formTextPlan
 	}
-	if !utf8.Valid(dst) {
+	out, ok := plan.Decode(dst, raw, nil)
+	if !ok {
 		return nil, false
 	}
-	return dst, true
+	return out, true
 }
 
 func isSafeJSONUnicodeCodepoint(cp uint16) bool {
@@ -66,63 +77,65 @@ func isSafeJSONUnicodeCodepoint(cp uint16) bool {
 	return true
 }
 
-// Benign proofs reject escapes that can introduce identifiers or
-// change quoting. A positive grammar may consume the literal spelling
-// of that same field. Never use the latter to suppress a decision.
+const (
+	jsonNoExemption = 1 << iota
+	jsonInvalidUnit
+)
+
+// These are policy tags on escape events, not on literal unescaped bytes.
+// A structural proof can use line and formatting code points. The stricter
+// data-only interpretation rejects them and escaped identifier characters.
+func jsonUnitTags(cp uint16) uint8 {
+	if isSafeJSONUnicodeCodepoint(cp) {
+		return 0
+	}
+	if cp >= 0x20 && cp <= 0x7e || cp == '\r' || cp == '\n' || cp == '\b' || cp == '\f' ||
+		cp == 0x85 || cp == 0x2028 || cp == 0x2029 || cp == 0x00ad ||
+		cp >= 0x200b && cp <= 0x200f || cp >= 0x202a && cp <= 0x202e || cp >= 0x2060 && cp <= 0x2069 {
+		return jsonNoExemption
+	}
+	return jsonNoExemption | jsonInvalidUnit
+}
+
+func compileFieldEscapes(o ragel.EscapeOptions) *ragel.EscapePlan {
+	o.Codes = []ragel.EscapeCode{
+		{Code: '"', Value: '"'}, {Code: '\\', Value: '\\'}, {Code: '/', Value: '/'},
+		{Code: 'b', Value: '\b', Tags: jsonNoExemption}, {Code: 'f', Value: '\f', Tags: jsonNoExemption},
+		{Code: 'n', Value: '\n'}, {Code: 'r', Value: '\r'}, {Code: 't', Value: '\t'},
+	}
+	p, err := ragel.CompileEscapePlan(o)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+var (
+	jsonFieldPlan     = compileFieldEscapes(ragel.EscapeOptions{Hex16: "u", Hex16Tags: jsonUnitTags})
+	byteStringPlan    = compileFieldEscapes(ragel.EscapeOptions{Hex8: "xX", Hex16: "uU", ByteOnly: true, KeepUnknown: true})
+	formContainerPlan = ragel.CompilePercentPlan(ragel.PercentOptions{AllowMalformed: true, PlusAsSpace: true})
+)
+
+func jsonFieldResult(data []byte, tags uint8, ok, benign bool) ([]byte, bool) {
+	if !ok || tags&jsonInvalidUnit != 0 || benign && tags&jsonNoExemption != 0 {
+		return nil, false
+	}
+	return data, true
+}
+
 func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
-	if cap(dst) < len(raw) {
+	if cap(dst)-len(dst) < len(raw) {
 		if len(raw) > 16384 {
 			return nil, false
 		}
-		dst = make([]byte, 0, len(raw))
-	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] != '\\' {
-			dst = append(dst, raw[i])
-			continue
-		}
-		if i+1 >= len(raw) {
-			return nil, false
-		}
-		i++
-		switch raw[i] {
-		case '"', '\\', '/':
-			dst = append(dst, raw[i])
-		case 'b', 'f':
-			if benign {
-				return nil, false
-			}
-			if raw[i] == 'b' {
-				dst = append(dst, '\b')
-			} else {
-				dst = append(dst, '\f')
-			}
-		case 'n':
-			dst = append(dst, '\n')
-		case 'r':
-			dst = append(dst, '\r')
-		case 't':
-			dst = append(dst, '\t')
-		case 'u':
-			if i+4 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) || !isHexChar(raw[i+3]) || !isHexChar(raw[i+4]) {
-				return nil, false
-			}
-			hi := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			lo := (decodeHexNibble(raw[i+3]) << 4) | decodeHexNibble(raw[i+4])
-			cp := (uint16(hi) << 8) | uint16(lo)
-			// Escaped line separators are legal values in JSON. A positive
-			// field grammar may bind them to a new token. They remain
-			// ineligible for data-only or template exemptions.
-			line := cp == '\r' || cp == '\n' || cp == '\b' || cp == '\f' || cp == 0x85 || cp == 0x2028 || cp == 0x2029
-			format := cp == 0x00ad || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x2069)
-			if !isSafeJSONUnicodeCodepoint(cp) && (benign || !line && !format && (cp < 0x20 || cp > 0x7e)) {
-				return nil, false
-			}
-			dst = utf8.AppendRune(dst, rune(cp))
-			i += 4
-		default:
-			return nil, false
+		if cap(dst) < len(raw) {
+			dst = make([]byte, 0, len(raw))
+		} else {
+			buf := make([]byte, len(dst), len(dst)+len(raw))
+			copy(buf, dst)
+			dst = buf
 		}
 	}
-	return dst, true
+	b, tags, ok := jsonFieldPlan.Decode(dst, raw, nil)
+	return jsonFieldResult(b, tags, ok, benign)
 }

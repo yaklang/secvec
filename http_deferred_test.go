@@ -76,6 +76,7 @@ func TestDeferredIdentifierSpectrum(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.DisableSparseActive = true
 	var lazy, eager HTTPRegionWorkspace
 	defer lazy.Close()
 	defer eager.Close()

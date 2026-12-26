@@ -21,7 +21,6 @@ func encodedScalarMasked(raw []byte, m *[4]uint64) scalarProof {
 	if len(raw) < 8 || len(raw) > 344 {
 		return scalarProof{}
 	}
-	var buf [2][258]byte
 	b := raw
 	if eq := findByte(b, '='); eq >= 1 && eq <= 24 && eq+8 <= len(b) && b[eq+1] != '=' && isASCIIAlphaByte(b[0]) {
 		validKey := true
@@ -35,6 +34,24 @@ func encodedScalarMasked(raw []byte, m *[4]uint64) scalarProof {
 			b = b[eq+1:]
 		}
 	}
+	// Fast O(1) prefix gate avoiding 516-byte stack duffzero when the first layer cannot decode.
+	if findByte(b, '%') < 0 {
+		if len(b) < 4 || len(b) > 344 || len(b)%4 == 1 {
+			return scalarProof{}
+		}
+		c0 := b[0]
+		if c0 != 'C' && !(c0 >= 'I' && c0 <= 'Z' || c0 >= 'a' && c0 <= 'f') {
+			return scalarProof{}
+		}
+		x, y := scalarBase64Digits[c0], scalarBase64Digits[b[1]]
+		z, w := scalarBase64Digits[b[2]], scalarBase64Digits[b[3]]
+		if x|y|z|w > 63 || !scalarPrintable(x<<2|y>>4) || !scalarPrintable(y<<4|z>>2) || !scalarPrintable(z<<6|w) {
+			return scalarProof{}
+		}
+	} else if len(b) > 258 || findByte(b, '+') >= 0 {
+		return scalarProof{}
+	}
+	var buf [2][258]byte
 	sawBase64 := false
 	for depth := 0; depth < 3; depth++ {
 		if len(b) < 4 {

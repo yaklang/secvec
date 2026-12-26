@@ -3,6 +3,8 @@ package secvec
 import (
 	"encoding/base64"
 	"math/bits"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 func hppAuthorityConflict(name, a, b []byte) bool {
@@ -236,73 +238,25 @@ var hppPercentPatterns = []miniMaskACPat{
 	{hppComma, "%2c"}, {hppEscAmp, "%26"}, {hppDoubleAmp, "%2526"},
 }
 
-var hppPercentTokens = newLiteralSet(hppPercentPatterns)
+var (
+	hppPercentTokens = newMiniMaskAC(hppPercentPatterns)
+	hppAllTokens     = newMiniMaskAC(append([]miniMaskACPat{
+		{hppAmp, "&"}, {hppSemi, ";"}, {hppComma, ","}, {hppEq, "="},
+		{hppBreak, "\n"}, {hppBreak, "\r"}, {hppBreak, "<"},
+	}, hppPercentPatterns...))
+	hppLineBreak = newMiniMaskAC([]miniMaskACPat{{0, "%0a"}})
+)
 
 type hppRecordMatcher struct{}
 
 var hppRecordTokens hppRecordMatcher
 
 func (hppRecordMatcher) matches(s []byte) uint64 {
-	var facts uint64
-	hasPct := false
-	for _, c := range s {
-		switch c {
-		case '&':
-			facts |= 1 << hppAmp
-		case ';':
-			facts |= 1 << hppSemi
-		case ',':
-			facts |= 1 << hppComma
-		case '=':
-			facts |= 1 << hppEq
-		case '\n', '\r', '<':
-			facts |= 1 << hppBreak
-		case '%':
-			hasPct = true
-		}
-	}
-	if hasPct {
-		facts |= hppPercentTokens.matches(s)
-	}
-	return facts
-}
-
-func scanInnerHPPPercent(s []byte) uint64 {
-	var facts uint64
-	rem := s
-	for len(rem) >= 3 {
-		idx := findByte(rem, '%')
-		if idx < 0 || idx+3 > len(rem) {
-			break
-		}
-		if rem[idx+1] == '2' {
-			c2 := rem[idx+2]
-			if c2 == '6' {
-				facts |= 1 << hppEscAmp
-			} else if c2|32 == 'c' {
-				facts |= 1 << hppComma
-			} else if c2 == '5' && idx+5 <= len(rem) && rem[idx+3] == '2' && rem[idx+4] == '6' {
-				facts |= 1 << hppDoubleAmp
-			}
-		}
-		rem = rem[idx+1:]
-	}
-	return facts
+	return hppAllTokens.matches(s)
 }
 
 func hasPercent0A(s []byte) bool {
-	rem := s
-	for len(rem) >= 3 {
-		idx := findByte(rem, '%')
-		if idx < 0 || idx+3 > len(rem) {
-			return false
-		}
-		if rem[idx+1] == '0' && (rem[idx+2]|32) == 'a' {
-			return true
-		}
-		rem = rem[idx+1:]
-	}
-	return false
+	return hppLineBreak.matches(s) != 0
 }
 
 var (
@@ -342,7 +296,7 @@ func (hppRecordMatcher) matchesModeMasked(s []byte, isOuter bool, m *[4]uint64) 
 		if isOuter {
 			facts |= hppPercentTokens.matchesMasked(s, m)
 		} else if maskHas(m, '2') && (maskHas(m, '6') || facts&(1<<hppComma) == 0 && maskLetter(m, 'c')) {
-			facts |= scanInnerHPPPercent(s)
+			facts |= hppPercentTokens.matches(s) & (1<<hppEscAmp | 1<<hppComma | 1<<hppDoubleAmp)
 		}
 	}
 	return facts
@@ -425,20 +379,17 @@ func urlUnquoteLoose(raw []byte, plusSpace bool, dst []byte) []byte {
 	if cap(dst) < len(raw) {
 		return raw
 	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] == '%' && i+2 < len(raw) && isHexChar(raw[i+1]) && isHexChar(raw[i+2]) {
-			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			dst = append(dst, b)
-			i += 2
-			continue
-		}
-		if plusSpace && raw[i] == '+' {
-			dst = append(dst, ' ')
-			continue
-		}
-		dst = append(dst, raw[i])
+	plan := containerPlan
+	if plusSpace {
+		plan = formContainerPlan
 	}
-	return dst
+	if len(dst) != 0 && cap(dst)-len(dst) < len(raw) {
+		buf := make([]byte, len(dst), len(dst)+len(raw))
+		copy(buf, dst)
+		dst = buf
+	}
+	b, _ := plan.Decode(dst, raw, nil)
+	return b
 }
 
 func isDigitsOnly(b []byte) bool {
@@ -480,6 +431,11 @@ func hppRecordProofMode(s []byte, isOuter, allowFullScalarAuthority bool) (scala
 }
 
 func hppRecordProofMasked(s []byte, isOuter, allowFullScalarAuthority bool, m *[4]uint64) (scalarProof, bool) {
+	return hppRecordProofTokens(s, isOuter, allowFullScalarAuthority, m, unknownScalarFacts)
+}
+
+func hppRecordProofTokens(s []byte, isOuter, allowFullScalarAuthority bool, m *[4]uint64, records scalarFacts) (scalarProof, bool) {
+	originalLen := len(s)
 	s = trimScalar(s)
 	if len(s) < 5 {
 		return scalarProof{}, false
@@ -490,7 +446,10 @@ func hppRecordProofMasked(s []byte, isOuter, allowFullScalarAuthority bool, m *[
 	if !isOuter && (sliceHasPrefixASCII(s, "http://") || sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "data:")) {
 		return scalarProof{}, false
 	}
-	facts := hppRecordTokens.matchesModeMasked(s, isOuter, m)
+	facts := uint64(records) & scalarListMask
+	if !records.exact() || originalLen != len(s) {
+		facts = hppRecordTokens.matchesModeMasked(s, isOuter, m)
+	}
 	if isOuter && facts&(1<<hppOverlong) != 0 {
 		return scalarProof{}, true
 	}
@@ -1762,11 +1721,11 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 			if len(tv) >= 5 && len(tv) <= maxProofBytes && !maskHas(m, '<') &&
 				(isASCIIAlphaByte(tv[0]) || tv[0] == '_' || tv[0] == '?') &&
 				findByte(tv[:min(len(tv), 16)], '=') > 0 {
-				if p, _ := hppRecordProofMasked(tv, false, false, m); p.family != "" {
+				if p, _ := hppRecordProofTokens(val, false, false, m, shared); p.family != "" {
 					return p
 				}
 			}
-		} else if p, _ := hppRecordProofMasked(val, false, false, m); p.family != "" {
+		} else if p, _ := hppRecordProofTokens(val, false, false, m, shared); p.family != "" {
 			return p
 		}
 	}
@@ -1781,7 +1740,7 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) sc
 			return p
 		}
 	}
-	if percent && len(val) <= maxProofBytes && shared.has(sfLF) && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasPercent0A(val) {
+	if percent && len(val) <= maxProofBytes && shared.has(sfLF) && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && (shared.exact() || hasPercent0A(val)) {
 		cand := val
 		if eq := findByte(val[:min(len(val), 16)], '='); eq > 0 && findByte(val[:eq], '%') < 0 {
 			cand = val[eq+1:]
@@ -2038,6 +1997,67 @@ func checkSmuggledLineCandidate(ln, afterLine []byte) bool {
 		}
 	}
 	return true
+}
+
+func mayBeSingleLineHeaderSpoofLead(bs []byte, m *[4]uint64) bool {
+	if len(bs) < 12 || len(bs) > maxProofBytes {
+		return false
+	}
+	c0, c1 := bs[0]|32, bs[1]|32
+	switch {
+	case bs[0] == ':':
+		if c1 == 'a' || c1 == 'm' || c1 == 'p' || c1 == 's' || c1 == 'r' {
+			return true
+		}
+	case c0 == 't':
+		if c1 == 'r' || c1 == 'e' {
+			return true
+		}
+	case c0 == 'h':
+		if c1 == 'o' {
+			return true
+		}
+	case c0 == 'c':
+		if c1 == 'f' || c1 == 'l' || c1 == 'o' {
+			return true
+		}
+	case c0 == 'f':
+		if c1 == 'o' {
+			return true
+		}
+	case c0 == 'x':
+		if bs[1] == '-' {
+			return true
+		}
+	case c0 == 's':
+		if c1 == 'e' {
+			return true
+		}
+	case c0 == 'p':
+		if c1 == 'r' || c1 == 'o' {
+			return true
+		}
+	case c0 == 'd':
+		if c1 == 'e' {
+			return true
+		}
+	case c0 == 'g':
+		if c1 == 'e' {
+			return true
+		}
+	case c0 == 'u':
+		if c1 == 'p' {
+			return true
+		}
+	case c0 == 'a':
+		if c1 == 'c' {
+			return true
+		}
+	}
+	if len(bs) >= 23 && (m == nil || (m[0]&(1<<','|1<<':'|1<<' ') == (1<<','|1<<':'|1<<' ') && maskLetter(m, 'u') && maskLetter(m, 'w') && maskHas(m, '2'))) {
+		return true
+	}
+	return false
 }
 
 func singleLineHeaderSpoofProof(bs []byte) scalarProof {
@@ -2405,61 +2425,28 @@ func stripHostPortSlice(h []byte) []byte {
 	return h
 }
 
+var requestColumns = ragel.CompileColumnPlan(' ', '\t')
+
 func splitFirstRequestLine(line []byte) (rawMethod, target, ver []byte, hasTabOrDoubleSpace, ok bool) {
-	if len(line) < 10 {
+	_, record := requestColumns.Split(line)
+	return splitRequestRecord(line, record)
+}
+
+func splitRequestRecord(line []byte, c ragel.Columns) (rawMethod, target, ver []byte, hasTabOrDoubleSpace, ok bool) {
+	if len(line) < 10 || c.HeadEnd < 3 || c.Start == c.End || c.Tail == len(line) || !isKnownRecordHTTPMethod(line[:c.HeadEnd]) {
 		return nil, nil, nil, false, false
 	}
-	i := 0
-	for i < len(line) && isASCIIAlphaByte(line[i]) {
-		i++
-	}
-	if i < 3 || i >= len(line) || (line[i] != ' ' && line[i] != '\t') {
-		return nil, nil, nil, false, false
-	}
-	rawMethod = line[:i]
-	if !isKnownRecordHTTPMethod(rawMethod) {
-		return nil, nil, nil, false, false
-	}
-	ws1 := 0
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
-		if line[i] == '\t' {
-			hasTabOrDoubleSpace = true
-		}
-		ws1++
-		i++
-	}
-	if ws1 > 1 {
-		hasTabOrDoubleSpace = true
-	}
-	tStart := i
-	for i < len(line) && line[i] != ' ' && line[i] != '\t' {
-		i++
-	}
-	if i == tStart || i >= len(line) {
-		return nil, nil, nil, false, false
-	}
-	target = line[tStart:i]
-	ws2 := 0
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
-		if line[i] == '\t' {
-			hasTabOrDoubleSpace = true
-		}
-		ws2++
-		i++
-	}
-	if ws2 > 1 {
-		hasTabOrDoubleSpace = true
-	}
-	ver = line[i:]
+	ver = line[c.Tail:]
 	if len(ver) < 6 || !sliceHasPrefixASCII(ver, "http/") {
 		return nil, nil, nil, false, false
 	}
-	for _, c := range ver[5:] {
-		if !jsonDigit(c) && c != '.' {
+	for _, ch := range ver[5:] {
+		if !jsonDigit(ch) && ch != '.' {
 			return nil, nil, nil, false, false
 		}
 	}
-	return rawMethod, target, ver, hasTabOrDoubleSpace, true
+	unusual := c.Start != c.HeadEnd+1 || c.Tail != c.End+1 || line[c.HeadEnd] != ' ' || line[c.End] != ' '
+	return line[:c.HeadEnd], line[c.Start:c.End], ver, unusual, true
 }
 
 func embeddedHTTPProtocolOrHeaderProof(b []byte) scalarProof {

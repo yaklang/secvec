@@ -79,6 +79,7 @@ func TestUserAgentCacheParity(t *testing.T) {
 
 func TestUserAgentCacheNoAdmission(t *testing.T) {
 	f, cfg, w := screenWorker(t)
+	cfg.DisableSparseActive = true
 	if err := w.SetUserAgentCache(32); err != nil {
 		t.Fatal(err)
 	}

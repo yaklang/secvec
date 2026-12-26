@@ -5,8 +5,8 @@
 # SecVec
 
 [![CI](https://github.com/yaklang/secvec/actions/workflows/ci.yml/badge.svg)](https://github.com/yaklang/secvec/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.4.0)
-[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.4.0)
+[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.4.2)
+[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.4.2)
 [![License: AGPL-3.0 / Commercial](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20Commercial-177669.svg)](LICENSE)
 
 **Context-Aware Security Detection & HTTP Traffic Intelligence**
@@ -14,6 +14,8 @@
 具备业务上下文理解能力的轻量级安全检测与 HTTP 流量分析引擎。
 
 SecVec is a Go library for examining **arbitrary bytes** or **one HTTP request**. It runs locally on the CPU and ships with its own classifiers. A gateway, WAF, NDR sensor or proxy can use the result to triage alerts, inspect an API parameter or locate evidence in a long document.
+
+**[v0.4.2](https://github.com/yaklang/secvec/releases/tag/v0.4.2)** shares compiled Cookie, Set-Cookie, query, form and header plans with Minirehs. Structured HTTP detection uses sparse field selection by default. The embedded models have changed. Replay representative traffic in shadow mode and compare alerts, reviews and incomplete results before rollout.
 
 **[v0.4.0](https://github.com/yaklang/secvec/releases/tag/v0.4.0)** adds a streaming [morpheme analyzer](morpheme) for selected fields and payloads. It uses local syntax and field boundaries to interpret SQL predicates, command arguments and browser expressions. The analyzer has its own budget and semantic vectors. The 64, 128 and 256 dimensional feature layouts are unchanged. Extra analysis takes CPU time. Check the release measurements and replay your traffic in shadow mode before rollout.
 
@@ -27,7 +29,7 @@ SecVec is a Go library for examining **arbitrary bytes** or **one HTTP request**
 
 **v0.3.5** added checks for UTF-16 narrowing casts (Ghost Bits), ambiguous HTTP framing, proxy trust headers, and structured XML, GraphQL, Protobuf and multipart inputs. `SerializedContentFlags` identifies serialized formats independently of threat alerts. `SentinelSwept()` reports bounded checks of omitted data. `HTTPRegionReport.VerifiedBusinessRead()` checks scan coverage and field selection together. The release also adds business context and request-response analysis with `AnalyzeExchangeInto`. Start with mirrored traffic. The caller owns enforcement. Optional semantic ranking needs separate models.
 
-[Website / 中文](https://secvec.yaklang.com/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.4.0)
+[Website / 中文](https://secvec.yaklang.com/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.4.2)
 
 **For maintainers · 算法维护**　SecVec 基础攻击检测进入长尾维护阶段。遇到大面积漏报、误报或覆盖下降时，优先解决共同根因。参见[长尾排查与主要矛盾处理方法](CONTRIBUTING.md)。
 
@@ -38,7 +40,7 @@ Use Go **1.22.12** or later. In an existing module, run just the last command.
 ```sh
 mkdir secvec-demo && cd secvec-demo
 go mod init example.org/secvec-demo
-go get github.com/yaklang/secvec@v0.4.0
+go get github.com/yaklang/secvec@v0.4.2
 ```
 
 Both `CGO_ENABLED=0` and `CGO_ENABLED=1` work. The latter requires a C compiler. The `minirehs_regions` tag enables the structured HTTP detector with either backend. The two programs below are independent. Save one at a time as `main.go`.
@@ -183,6 +185,8 @@ The payload detector combines local evidence with document features such as code
 
 ## Detection quality
 
+The [v0.4.2 evaluation](https://github.com/yaklang/secvec/releases/tag/v0.4.2) reports raw and reviewed labels separately. In the mixed WCP subset, the detector alerted on 9,986 of 10,000 positives and 1 of 10,000 negatives. On Wild it alerted on 1,667 of 1,709 positives and none of 1,845 negatives. These counts describe the named panels.
+
 The following v0.3.9 results use the same embedded models as v0.3.8. HTTP quality replays use `ShadowInto` with complete input, `DefaultHTTPScreenConfig` and no profile. The trusted records row uses `ReconstructedHTTPConfig` on the same requests. The WCP throughput test calls `DetectInto`. We replayed 42 development panels in 55 configurations. All six configurations with both CGO and Pure Go results matched record for record.
 
 | Input and API | Positive / negative | Hits (rate) | Misses | False alerts (rate) | Review | Incomplete |
@@ -209,7 +213,7 @@ The following v0.3.9 results use the same embedded models as v0.3.8. HTTP qualit
 
 ## Performance
 
-See the [v0.4.0 release measurements](https://github.com/yaklang/secvec/releases/tag/v0.4.0) for the current detector. The historical results below use earlier detection paths.
+See the [v0.4.2 release measurements](https://github.com/yaklang/secvec/releases/tag/v0.4.2) for the current detector. The historical results below use earlier detection paths.
 
 The [v0.3.7 release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.7) include the single-worker HTTP measurements on the 20,000-request WCP timing panel. Complete throughput counts only bytes from fully inspected requests and includes time spent on all requests. The seven-panel quality replay above includes that panel.
 
@@ -232,7 +236,7 @@ In v0.3.5, at 16 workers, CGO HTTP reached **4,602 Mbps** (`852,856 QPS`) and sh
 
 ## Upgrading from v0.2.12
 
-Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.4.0` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.7` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
+Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.4.2` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.9` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
 
 | Surface | Upgrade notes |
 | --- | --- |

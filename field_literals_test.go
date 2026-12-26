@@ -1,0 +1,225 @@
+package secvec
+
+import (
+	"math/rand"
+	"strings"
+	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+func TestLiteralFactsAcrossFieldViews(t *testing.T) {
+	e := getRulesEngine()
+	all, err := ragel.CompileLiteralMask(fieldLiterals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		s, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := rand.New(rand.NewSource(416))
+		for n := 0; n < 300; n++ {
+			words := []string{"sample", "Mixed Case", "component", "home.page", "plan%2ename", "蓝色"}
+			if n%3 == 0 {
+				words = append(words, strings.ToUpper(fieldLiterals[n%len(fieldLiterals)].Text))
+			}
+			if n%5 == 0 {
+				words = append(words, "pr%6ftotype")
+			}
+			r.Shuffle(len(words), func(i, j int) { words[i], words[j] = words[j], words[i] })
+			raw := []byte(strings.Join(words, " "))
+			if _, err := p.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true}, s); err != nil {
+				t.Fatal(err)
+			}
+			for i, b := range [][]byte{raw, s.NormBytes()} {
+				if len(b) == 0 {
+					continue
+				}
+				f, ok := s.LiteralFacts(ragel.TrackKind(i))
+				expect, _ := all.Matches(b)
+				if !ok || f != expect {
+					t.Fatalf("case %d track %d facts=%x ready=%t expected=%x", n, i, f, ok, expect)
+				}
+				if b := p.DecisionFlags(e.wordReject); b != e.wordReject {
+					t.Fatal("fact bits can reject words")
+				}
+			}
+		}
+	}
+}
+
+func TestObjectFactsRespectTrimmedField(t *testing.T) {
+	p := getRulesEngine().prog
+	s, err := p.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Some declarations end in whitespace. Compare the old isolated
+	// projection with the merged word on both complete and trimmed views.
+	for i, lit := range deserLiteralSpecs {
+		for _, suffix := range []string{"", " detail", " \r\n"} {
+			b := []byte("  " + strings.ToUpper(lit.lit) + suffix)
+			if _, err = p.ScanStream(b, 0, ragel.StreamOptions{}, s); err != nil {
+				t.Fatal(err)
+			}
+			facts := trackLiterals(s, ragel.TrackRaw, len(b))
+			if !facts.known || trackLiterals(s, ragel.TrackRaw, len(b)-1).known {
+				t.Fatal("invalid track size accepted")
+			}
+			for _, v := range [][]byte{b, trimScalar(b)} {
+				m := computeBytePresenceMask(v)
+				got, want := facts.objectHits(v, &m), deserScalarLiterals.matchesMasked(v, &m)
+				if got != want {
+					t.Fatalf("literal %d, lengths %d/%d: got %x want %x", i, len(v), len(b), got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestFieldScalarRecordPlan(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, pat := range scalarRecordSpecs {
+			// Include repeated delimiters, raw binary endings, spaces and
+			// unrelated negative tracks while reusing one field workspace.
+			for _, b := range [][]byte{
+				[]byte("a=blue%26b=green\r\n" + pat.lit),
+				[]byte("item;&,=" + pat.lit + " file.txt"),
+				[]byte("plain"), []byte("%30_blue"),
+			} {
+				if _, err := p.ScanStream(b, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
+					t.Fatal(err)
+				}
+				for tr, val := range [][]byte{b, sc.NormBytes()} {
+					if len(val) == 0 {
+						continue
+					}
+					m := computeBytePresenceMask(val)
+					f := trackLiterals(sc, ragel.TrackKind(tr), len(val))
+					if got, want := f.scalarRecords(len(val), &m), scalarFacts(scalarRecords.matches(val)); got != want || !got.exact() {
+						t.Fatalf("record %d track %d size %d: %x want %x", i, tr, len(val), got, want)
+					}
+					if got := f.scalarRecords(len(val)-1, &m); got != unknownScalarFacts {
+						t.Fatal("record reused on a shorter view")
+					}
+				}
+			}
+		}
+		sc.Close()
+	}
+}
+
+func TestFilenameControlTrailingPrefix(t *testing.T) {
+	const prefix = "\xf3\xa0\x80"
+	for _, tt := range []struct {
+		value string
+		want  bool
+	}{
+		{"blue." + prefix, false}, {"blue." + prefix + "\x81", true}, {"blue." + prefix + "0" + prefix, true},
+		{"abc" + prefix + ".png", true}, {"blue.png", false}, {"blue%ef%bc%8e.png", false},
+		{"blue%ef%bc%8e.png" + prefix, false}, {"blue.\xe2\x81\xa7.png", true},
+	} {
+		b := []byte(tt.value)
+		m := computeBytePresenceMask(b)
+		for _, r := range []scalarFacts{unknownScalarFacts, scalarFacts(scalarRecords.matches(b))} {
+			if got := r.filenameControl(b, &m); got != tt.want {
+				t.Errorf("value %x result %t, want %t", b, got, tt.want)
+			}
+		}
+	}
+}
+
+func TestFoldedFactsStayWithinHTTPField(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		observed := 0
+		for _, lit := range fieldLiterals {
+			for _, text := range []string{"Dir%2F" + strings.ToUpper(lit.Text), "Dir%2FMix+Home", "plain"} {
+				raw := []byte(text)
+				if _, err = p.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, sc); err != nil {
+					t.Fatal(err)
+				}
+				var buf [512]byte
+				for _, plan := range []*ragel.PercentPlan{uriProofPlan, formProofPlan} {
+					decoded, ok := plan.Decode(buf[:0], raw, nil)
+					if !ok {
+						continue
+					}
+					bits, aligned := plan.FoldedLiteralFacts(sc, len(decoded))
+					if aligned {
+						if text == "plain" || strings.Contains(text, "+") && sc.Stats.QueryPlusDecoded != (plan == formProofPlan) {
+							t.Fatal("evidence reused for a different field or plus convention")
+						}
+						want, _ := fragmentLiterals.Matches(decoded)
+						if bits != want {
+							t.Fatalf("folded evidence %x, independent %x", bits, want)
+						}
+						if bits != 0 {
+							observed++
+						}
+					}
+				}
+			}
+		}
+		if observed == 0 {
+			t.Fatal("no passive literal evidence on aligned views")
+		}
+	}
+}
+
+func TestStreamedHeaderAndUploadLiterals(t *testing.T) {
+	for _, p := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		specs := append(append([]miniMaskACPat(nil), encodedBreakSpecs...), uploadExcerptSpecs...)
+		for _, item := range specs {
+			raw := []byte("a%20b " + strings.ToUpper(item.lit) + " text")
+			if _, err = p.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
+				t.Fatal(err)
+			}
+			dec := sc.NormBytes()
+			for tr, b := range [][]byte{raw, dec} {
+				if len(b) == 0 {
+					continue
+				}
+				f := trackLiterals(sc, ragel.TrackKind(tr), len(b))
+				m := computeBytePresenceMask(b)
+				if !f.known || f.lineFacts(b, &m) != encodedLineFacts(b, &m) {
+					t.Fatalf("line projection for %q track %d", item.lit, tr)
+				}
+				got := f.bits >> factExcerptBase & (1<<upExcerptCount - 1)
+				if want := uploadPartExcerptSet.matches(b); got != want {
+					t.Fatalf("part projection for %q track %d got %x want %x", item.lit, tr, got, want)
+				}
+				if g, w := f.uploadExcerpt(b, &m), uploadPartExcerptProofMasked(b, &m); g != w {
+					t.Fatalf("part classification for %q track %d", item.lit, tr)
+				}
+				// A subspan cannot inherit the enclosing field's matches.
+				sub := b[len(b)-4:]
+				if f.lineFacts(sub, nil) != 0 {
+					t.Fatalf("inherited line facts for %q", item.lit)
+				}
+			}
+			rm, dm := &sc.Stats.RawByteMask, &sc.Stats.NormByteMask
+			if g, w := streamedLineProof(sc, raw, dec, false), encodedCRLFTracks(raw, dec, false, rm, dm); g != w {
+				t.Fatalf("line classification for %q got %+v want %+v", item.lit, g, w)
+			}
+		}
+	}
+}

@@ -57,6 +57,16 @@ func (i HTTPScanIssue) ProtocolOrContainerGap() bool {
 // each stage, not CPU memory traffic. Derived bytes and the payload stage
 // are reported separately from the HTTP program.
 type HTTPScanStats struct {
+	// Cookie names use exact, case-sensitive spelling across request headers.
+	// Fragments lack a usable name/value boundary. Anomalies count pairs
+	// with a non-token name or unmatched edge quotes. These are structural
+	// observations only. Saturating the duplicate index never drops a field.
+	CookieFragments, CookieAnomalies, CookieDuplicates int
+	CookieNamesIncomplete                              bool
+	// SetCookie counters describe response syntax only. Attributes count
+	// nonempty parts. Duplicates cover configured, case-insensitive names
+	// within one header. Anomalies count malformed parts, not verdicts.
+	SetCookieFields, SetCookieAttributes, SetCookieDuplicateAttributes, SetCookieAnomalies int
 	// Incomplete records framing errors, truncated bodies and decoder limits.
 	Incomplete bool
 	// Issues excludes selection, which happens after scanning.
@@ -312,21 +322,11 @@ func (s httpNameShape) identifier(n int) bool {
 // For short JSON keys, collect the identifier shape during the syntax
 // check. Keep the original sensitive-key behavior even on long keys.
 func screenJSONKey(k []byte) (suspicious, identifier bool) {
-	if len(k) < 6 || len(k) > 255 {
-		return isSuspiciousParamKeyBytes(k), false
-	}
-	if reservedHTTPKey(k) {
+	facts := jsonNames.Inspect(k)
+	if facts.Contains || facts.Exact {
 		return true, false
 	}
-	var shape httpNameShape
-	for _, c := range k {
-		switch c {
-		case '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\':
-			return true, false
-		}
-		shape += httpKeySymbols[c].shape
-	}
-	return false, shape.identifier(len(k))
+	return false, httpNameShape(facts.Shape).identifier(len(k))
 }
 
 type httpIdentifier struct {
@@ -357,100 +357,6 @@ func (b *httpParamBatch) flushIdentifiers() {
 	b.current = saved
 	clear(b.identifiers)
 	b.identifiers = b.identifiers[:0]
-}
-
-// Each bit represents a matched prefix of "..", "union" or "select".
-// The next character advances all prefixes together, including overlaps.
-// Delimiters have their own one-byte pattern. The metadata grammar can
-// test just the three words and keep its distinct escape policy.
-const (
-	keyDotStart    uint16 = 1
-	keyDotEnd             = keyDotStart << (len("..") - 1)
-	keyUnionStart         = keyDotEnd << 1
-	keyUnionEnd           = keyUnionStart << (len("union") - 1)
-	keySelectStart        = keyUnionEnd << 1
-	keySelectEnd          = keySelectStart << (len("select") - 1)
-	keyDelimiter          = keySelectEnd << 1
-
-	keyStarts = keyDotStart | keyUnionStart | keySelectStart | keyDelimiter
-	keyWords  = keyDotEnd | keyUnionEnd | keySelectEnd
-)
-
-type httpKeySymbol struct {
-	shape     httpNameShape
-	positions uint16
-}
-
-var httpKeySymbols = func() (table [256]httpKeySymbol) {
-	for i := 'a'; i <= 'z'; i++ {
-		table[i].shape = nameLower
-		table[i-'a'+'A'].shape = nameUpper
-	}
-	table['.'].shape = nameDot
-	table['_'].shape = nameOther
-	for c := '0'; c <= '9'; c++ {
-		table[c].shape = nameOther
-	}
-	register := func(word string, at uint16) {
-		for i := 0; i < len(word); i++ {
-			c := word[i]
-			table[c].positions |= at
-			if c >= 'a' && c <= 'z' {
-				table[c-'a'+'A'].positions |= at
-			}
-			at <<= 1
-		}
-	}
-	register("..", keyDotStart)
-	register("union", keyUnionStart)
-	register("select", keySelectStart)
-	for _, c := range []byte{' ', '\t', '/', '%', '=', '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\'} {
-		table[c].positions |= keyDelimiter
-	}
-	return
-}()
-
-type httpKeyState struct {
-	joins     uint8
-	afterJoin bool
-	index     indexSuffix
-	shape     httpNameShape
-	prefixes  uint16
-}
-
-func advanceKeyPrefixes(prefixes, positions uint16) uint16 {
-	// The start bit of each word is injected independently. A shift out
-	// of one word cannot add a continuation to its neighbour.
-	return (prefixes<<1 | keyStarts) & positions
-}
-
-func (k *httpKeyState) suspicious() bool {
-	return k.prefixes&(keyWords|keyDelimiter) != 0
-}
-
-func (k *httpKeyState) step(c byte) {
-	if !k.suspicious() {
-		// Count complete word joins for the binding ledger only.
-		// The legacy identifier features still use the original shape.
-		if c == '-' {
-			if k.shape == 0 || k.afterJoin || k.index.open || k.joins == 255 {
-				k.index.invalid = true
-			}
-			k.joins++
-			k.afterJoin = true
-		} else if k.afterJoin {
-			if !isASCIIAlpha(c) && c != '_' {
-				k.index.invalid = true
-			}
-			k.afterJoin = false
-		}
-		if c == '[' || k.index.open {
-			k.index.observe(c)
-		}
-		s := httpKeySymbols[c]
-		k.shape += s.shape
-		k.prefixes = advanceKeyPrefixes(k.prefixes, s.positions)
-	}
 }
 
 func reservedHTTPKey(name []byte) bool {

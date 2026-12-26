@@ -1,0 +1,46 @@
+import unittest
+
+from observe import summary, INVARIANTS, METRICS
+from observe_overlay import inject, validate_stages, summarize_stages
+
+
+class TestObserve(unittest.TestCase):
+    def test_invariants(self):
+        off = dict.fromkeys(INVARIANTS + METRICS, 10)
+        off["Mode"] = "off"
+        cpu = dict(off, Mode="cpu", TimeNs=15, RawMbps=8)
+        pair = {"cpu": cpu, "off": off}
+        both = summary([pair])
+        self.assertEqual(both["off"]["RawMbps"], 10)
+        self.assertEqual(both["PairedDeltaPctTimeNs"], 50)
+        self.assertAlmostEqual(both["PairedDeltaPctRawMbps"], -20)
+        for key in INVARIANTS:
+            with self.assertRaises(ValueError):
+                summary([{"off": off, "cpu": dict(cpu, **{key: 9})}])
+
+    def test_timings(self):
+        timing = dict(Calls=1, InputBytes=10, SelfNs=2, InclusiveNs=5)
+        child = dict(timing, SelfNs=3, InclusiveNs=3)
+        counts = {"raw.input": {"Bytes": 10}, "raw.remaining": {"Bytes": 4},
+                  "raw.initial_native_committed": {"Bytes": 6}, "raw.native_continuation": {"Bytes": 3}}
+        obs = dict(Timings={"detectInto": timing, "consume": child}, Counts=counts)
+        validate_stages(obs)
+        self.assertEqual(summarize_stages([obs, obs])["MedianTimings"]["consume"]["SelfNs"], 3)
+        child["SelfNs"] = 2
+        with self.assertRaises(ValueError):
+            validate_stages(obs)
+        child["SelfNs"] = 3
+        counts["raw.native_continuation"]["Bytes"] = 9
+        with self.assertRaises(ValueError):
+            validate_stages(obs)
+
+    def test_require_unique_target(self):
+        code = "func (w *Scanner) call(\n value []byte,\n) bool {\nreturn true\n}\n"
+        self.assertIn("{\ncount()\nreturn true", inject(code, "call", "count()"))
+        for src in (code * 2, ""):
+            with self.assertRaises(ValueError):
+                inject(src, "call", "count()")
+
+
+if __name__ == "__main__":
+    unittest.main()

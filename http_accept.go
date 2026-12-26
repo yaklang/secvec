@@ -1,55 +1,76 @@
 package secvec
 
-import "bytes"
+import (
+	"bytes"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+const acceptWildcard = 1 // The first declared key is the wildcard type.
+
+var acceptMediaKeys = func() *ragel.FieldKeyPlan {
+	p, err := ragel.CompileFieldKeyPlan('/', []string{
+		"*", "image", "text", "application", "audio", "video",
+		"font", "model", "message", "multipart", "haptics",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+// Project the existing codec/name alphabet while locating the subtype.
+// Its initial byte has a stricter alphabet than the rest of the token.
+var acceptSubtype = func() *ragel.DelimiterPlan {
+	var invalid [256]uint16
+	for i := range invalid {
+		if !isAcceptName([]byte{'a', byte(i)}) {
+			invalid[i] = 1
+		}
+	}
+	return ragel.CompileDelimiterPlan(";, \t", "", invalid)
+}()
+
+var acceptParameterEnd = ragel.CompileDelimiterPlan(",", "", [256]uint16{})
 
 // isAcceptNegotiation recognizes media ranges with optional weights, audio or
 // video codec identifiers, and the signed-exchange version. The whole field
 // must match. Commas in quoted codec lists belong to the same media range.
 func isAcceptNegotiation(value []byte) bool {
-	start := 0
-	var quote byte
-	for i, c := range value {
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch c {
-		case '\'', '"':
-			quote = c
-		case ',':
-			if !isAcceptMediaRange(value[start:i]) {
-				return false
-			}
-			start = i + 1
-		}
-	}
-	return quote == 0 && isAcceptMediaRange(value[start:])
-}
-
-func isAcceptMediaRange(field []byte) bool {
-	media, params, hasParams := bytes.Cut(field, []byte(";"))
-	media = bytes.Trim(media, " \t")
-	typ, sub, ok := bytes.Cut(media, []byte("/"))
-	if !ok {
-		return false
-	}
-	if !bytes.Equal(media, []byte("*/*")) {
-		known := false
-		for _, name := range [...]string{"image", "text", "application", "audio", "video", "font", "model", "message", "multipart", "haptics"} {
-			if sliceEqualASCII(typ, name) {
-				known = true
-				break
-			}
-		}
-		if !known || (!bytes.Equal(sub, []byte("*")) && !isAcceptName(sub)) {
+	for {
+		item := skipHTTPWhitespace(value)
+		id, start := acceptMediaKeys.Prefix(item)
+		if id == 0 {
 			return false
 		}
+		n, invalid, _ := acceptSubtype.Span(item[start:])
+		if n == 0 || n > 127 {
+			return false
+		}
+		if !(n == 1 && item[start] == '*') && (id == acceptWildcard || invalid != 0 || !isAcceptName(item[start:start+1])) {
+			return false
+		}
+		end := start + n
+		rest := skipHTTPWhitespace(item[end:])
+		if len(rest) > 0 && rest[0] == ';' {
+			params := rest[1:]
+			stop, closed := acceptParameterEnd.UnquotedEnd(params, '\'', '"')
+			if !closed || !acceptOptions(item[:end], item[:start-1], params[:stop]) {
+				return false
+			}
+			rest = params[stop:]
+		}
+		if len(rest) == 0 {
+			return true
+		}
+		if rest[0] != ',' {
+			return false
+		}
+		value = rest[1:]
 	}
-	if !hasParams {
-		return true
-	}
+}
+
+func acceptOptions(media, typ, params []byte) bool {
 	option, weight, hasWeight := bytes.Cut(params, []byte(";"))
 	option = bytes.Trim(option, " \t")
 	if isAcceptWeight(option) {

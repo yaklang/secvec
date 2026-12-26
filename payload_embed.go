@@ -396,33 +396,8 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 	if n >= 8 && raw[0] == 'P' && (raw[1] == 'D' || raw[1] == 'H') {
 		return false
 	}
-	x := identCharIdxLUT[raw[0]]
-	if x == 0 {
-		return false
-	}
-	if n == 1 {
-		return x <= 26
-	}
-	y := identCharIdxLUT[raw[1]]
-	if y == 0 {
-		return false
-	}
-	// Only the letter codes are in 1..26. Keep the smallest valid
-	// code to require a letter anywhere, including the first pair.
-	least := min(x, y)
-	for _, c := range raw[2:] {
-		z := identCharIdxLUT[c]
-		if z == 0 {
-			return false
-		}
-		idx := uint16(x)*identStride + uint16(y)
-		if eng.identRejectPairs[idx]>>(z&63)&1 != 0 {
-			return false
-		}
-		least = min(least, z)
-		x, y = y, z
-	}
-	return least <= 26
+	tags, hits, word := eng.identifierWords.MatchWord(raw)
+	return word && hits == 0 && tags&wordHasLetter != 0
 }
 
 // evaluateSegmentVector runs the single-pass minirehs/ragel compiled program and byte morphology
@@ -763,7 +738,7 @@ func (projection payloadProjection) projectScannedSegment(
 			v2[Dim2xSuppressCleanStruct] = .95
 		}
 		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
-			if cm, ok := inspectClassicalView(morphSrc, "", st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng)); !ok && cm.serialized == 0 {
+			if cm, ok := trackLiterals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, "", st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng)); !ok && cm.serialized == 0 {
 				ws.witness = segmentWitness{ready: true, decodedReady: true}
 			}
 		}
@@ -1275,6 +1250,22 @@ type pendingSpectrum struct {
 	normalized, merge, normalizedKeys bool
 	packedKeyBytes                    uint16
 	grams                             []uint32
+	lazyRaw                           []byte
+}
+
+func projectLazyRawGrams(raw []byte, dst *[SketchDimCount]float32) {
+	clear(dst[:])
+	var gram uint32
+	for i, b := range raw {
+		gram = gram<<8 | uint32(asciiLowerLUT[b])
+		if i >= 2 {
+			if i >= 3 {
+				sketchGram4(uint64(gram), dst)
+			}
+			sketchGram3(uint64(gram&0xffffff), dst)
+		}
+	}
+	normalizeGram(dst)
 }
 
 func (p *pendingSpectrum) finishScalar(v []float32) {
@@ -1286,7 +1277,9 @@ func (p *pendingSpectrum) finishScalar(v []float32) {
 		return
 	}
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
-	if p.packedKeyBytes != 0 {
+	if len(p.lazyRaw) >= 3 {
+		projectLazyRawGrams(p.lazyRaw[:n], dst)
+	} else if p.packedKeyBytes != 0 {
 		projectRegionGrams(dst, p.grams, p.packedKeyBytes)
 	} else if p.grams != nil {
 		klen := n - 2

@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+// Step is the unfiltered streaming reference, including all suffix outputs.
+type literalStepReference struct{ m *miniMaskAC }
+
+func (r literalStepReference) matches(b []byte) (bits uint64) {
+	var state uint16
+	for _, c := range b {
+		next, out, _ := r.m.step(state, c)
+		state = next
+		bits |= out
+	}
+	return
+}
+
 func TestLiteralSetStreamingParity(t *testing.T) {
 	r := rand.New(rand.NewSource(471))
 	for _, count := range []int{2, 25, 160} {
@@ -18,10 +31,7 @@ func TestLiteralSetStreamingParity(t *testing.T) {
 			corpus = append(corpus, term[:]...)
 			corpus = append(corpus, "cabC"...)
 		}
-		stream, set := newMiniMaskAC(pats), newLiteralSet(pats)
-		if (len(set.trans) > 1<<16) != (count == 160) {
-			t.Fatalf("unexpected test table size %d for %d patterns", len(set.trans), count)
-		}
+		stream, set := literalStepReference{newMiniMaskAC(pats)}, newMiniMaskAC(pats)
 		for i := range corpus {
 			field := corpus[i:min(i+1+r.Intn(65), len(corpus))]
 			if a, b := set.matches(field), stream.matches(field); a != b {
@@ -38,7 +48,7 @@ func TestLiteralSetTerminalParity(t *testing.T) {
 		{0, "ab"}, {1, "abc"}, {2, "defghijklabc"}, {3, "%0d"},
 		{4, "bc"}, {5, "a\x00b"}, {6, "c5"}, {63, "efghijklabc"},
 	}
-	stream, set := newMiniMaskAC(pats), newLiteralSet(pats)
+	stream, set := literalStepReference{newMiniMaskAC(pats)}, newMiniMaskAC(pats)
 	r := rand.New(rand.NewSource(1784))
 	var b [257]byte
 	for i := 0; i < 128; i++ {
@@ -70,7 +80,7 @@ func TestScalarRecordFactsAndFallback(t *testing.T) {
 		if facts == unknownScalarFacts {
 			t.Fatal("did not exercise the shared set")
 		}
-		if got, want := uint64(facts)&((1<<sfJWT)-1), hppRecordTokens.matches(field); got != want {
+		if got, want := uint64(facts)&scalarListMask, hppRecordTokens.matches(field); got != want {
 			t.Errorf("record facts %q: %x vs %x", suffix, got, want)
 		}
 		if got, want := hppScalarTokens(nil, field, &mask, facts), hppNamedScalarMasked(nil, field, &mask); got != want {

@@ -69,23 +69,37 @@ func (w *HTTPRegionWorkspace) SetSelectionProbe(o *HTTPSelectionProbe) error {
 }
 
 type httpSelectionProbe struct {
-	options HTTPSelectionProbe
-	top     ragel.RegionTopK
-	slots   []httpSelectionSlot
-	fields  []HTTPRegion
+	options     HTTPSelectionProbe
+	top         ragel.RegionTopK
+	denseGlobal HTTPGlobalVector
+	useDense    bool
+	slots       []httpSelectionSlot
+	fields      []HTTPRegion
 }
 
 type httpSelectionSlot struct {
 	prefix [88]float32
 	window ragel.SyntaxWindow
+	meta   httpFieldMeta
+	hasAlt bool
 }
 
-func (p *httpSelectionProbe) begin(windows bool) error {
+func (p *httpSelectionProbe) isSparse(sparseActive bool) bool {
+	sel := p.options.Selection
+	return sparseActive && sel.ExpandAt >= minHTTPValueRank && sel.MinK <= 2 && !(sel.MinK > 0 && sel.MinK == sel.MaxK)
+}
+
+func (p *httpSelectionProbe) begin(windows, sparseActive bool) error {
 	if !windows && p.options.Order == HTTPSelectionWindow {
 		return errors.New("secvec: window selection probe requires syntax windows")
 	}
 	p.slots, p.fields = p.slots[:0], p.fields[:0]
-	return p.top.Reset(p.options.Selection)
+	p.useDense = sparseActive && !p.isSparse(sparseActive)
+	if p.useDense {
+		p.denseGlobal = HTTPGlobalVector{}
+	}
+	sel := p.options.Selection
+	return p.top.Reset(sel)
 }
 
 // Keep expansion and all primary scores intact. Within low score ties
@@ -118,6 +132,12 @@ func (p *httpSelectionProbe) offer(i int, score, risk float32, n int, m *httpFie
 	s := &p.slots[slot]
 	copy(s.prefix[:], v[:88])
 	s.window = window
+	if m != nil {
+		s.meta = *m
+		s.hasAlt = true
+	} else {
+		s.hasAlt = false
+	}
 }
 
 func (p *httpSelectionProbe) finish(w *HTTPRegionWorkspace, route *httpTokenSketch, count float32) {
@@ -125,15 +145,34 @@ func (p *httpSelectionProbe) finish(w *HTTPRegionWorkspace, route *httpTokenSket
 	for _, r := range p.top.Finish() {
 		f, slot := &b.slots[r.Index], &p.slots[r.Slot]
 		p.fields = append(p.fields, HTTPRegion{Index: r.Index, Location: f.loc, Rank: r.Score, Window: slot.window})
+		savedMeta := w.views.fields[r.Index]
+		if p.useDense && slot.hasAlt {
+			w.views.fields[r.Index] = slot.meta
+		}
 		w.totals.finishPrefix(&w.views, r.Index, f, &slot.prefix, &w.budget.block, b, route, count, &p.fields[len(p.fields)-1].Vector)
+		if p.useDense && slot.hasAlt {
+			w.views.fields[r.Index] = savedMeta
+		}
 	}
 	// Use the production pooling arithmetic on isolated storage. The
 	// observer cannot mutate the prediction's fields or global vector.
 	var report HTTPMultiReport
-	copy(report.Vector[:128], w.global[:])
+	if p.useDense {
+		n := len(w.frame.batch.slots) - w.totals.identifiers
+		savedSparse, savedZV := w.sparseActive, w.zeroSignalValues
+		w.sparseActive, w.zeroSignalValues = false, 0
+		p.denseGlobal.finish(w, n, count)
+		w.sparseActive, w.zeroSignalValues = savedSparse, savedZV
+		copy(report.Vector[:128], p.denseGlobal[:])
+	} else {
+		copy(report.Vector[:128], w.global[:])
+	}
 	report.Regions.Fields = p.fields
 	report.pool()
 	dropped, highest := p.top.Discarded()
+	if p.isSparse(w.sparseActive) {
+		dropped += w.zeroSignalValues
+	}
 	p.options.Visit(HTTPSelectionSample{
 		Vector: report.Vector, Fields: p.fields[:len(p.fields):len(p.fields)], Deselected: dropped, MaxDeselected: highest,
 		SelectionCapped: dropped > 0 && highest >= p.options.Selection.ExpandAt,

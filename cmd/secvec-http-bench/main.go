@@ -652,6 +652,16 @@ func benchmark(src io.Reader, out io.Writer, cfg secvec.HTTPMultiConfig, format 
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "observe" {
+		if err := observeHTTP(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return
+			}
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	format := flag.String("format", "jsonl", "input on stdin, jsonl (base64 request and optional benign/attack label) or framed (big-endian ID, byte label, big-endian length, request)")
 	runs := flag.Int("runs", 3, "timed traversals of the input")
 	capBytes := flag.Int64("max-bytes", 256<<20, "maximum sum of request lengths in bytes")

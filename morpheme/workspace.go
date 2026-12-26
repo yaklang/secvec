@@ -119,50 +119,6 @@ func WorkspaceFixedBytes() uintptr {
 	return unsafe.Sizeof(Workspace{})
 }
 
-func (w *Workspace) resetForOverflow(cfg Config) {
-	w.overflowOnly = true
-	if cfg.Budget.MaxInputBytes == 0 {
-		cfg.Budget = DefaultBudget()
-	}
-	w.cfg = cfg
-	w.Status = 0
-	w.Ledger = ResourceLedger{}
-	w.finished = false
-	w.transfer = false
-	w.observeOperand = false
-	w.observeColumns = false
-	w.observeLayout = false
-	w.rawPos = 0
-	w.curFieldID = 0
-	w.eventsByte = 0
-	w.rawUTF8.reset()
-	derivedView := ViewUnicodeFold
-	switch cfg.Mode {
-	case ModeQuery, ModeForm:
-		derivedView = ViewURL
-	case ModeJSON:
-		derivedView = ViewJSON
-	}
-	w.derived.reset(cfg.Mode, cfg.HypothesisDecode, cfg.Budget.MaxDecodeBytes)
-	w.derived.declaredOnly = cfg.DeclaredOnly
-	w.resetLane(0, ViewRaw, 0, true)
-	enableDerived := cfg.EnableDerivedView && cfg.Budget.MaxDerivedViews > 0
-	wasDerivedDirty := w.derivedForked || w.lanes[1].active
-	w.derivedEnabled = enableDerived
-	w.derivedForked = false
-	w.derivedView = derivedView
-	if wasDerivedDirty {
-		w.resetLane(1, derivedView, 0, false)
-	} else {
-		w.lanes[1].active = false
-		w.lanes[1].lexer.view = derivedView
-	}
-	w.Ledger.ActiveViews = 1
-	if cfg.EnableDerivedView && cfg.Budget.MaxDerivedViews == 0 {
-		w.Status |= StatusOverflowViews | StatusPartial
-	}
-}
-
 // Reset prepares the Workspace for a new streaming input in O(1) time with 0 heap allocations.
 func (w *Workspace) Reset(cfg Config) {
 	if cfg.Budget.MaxInputBytes == 0 {
@@ -198,7 +154,11 @@ func (w *Workspace) Reset(cfg Config) {
 	w.derivedEnabled = enableDerived
 	w.derivedForked = false
 	w.derivedView = derivedView
-	if wasDerivedDirty {
+	if cfg.PreForkDerived && enableDerived && cfg.DeclaredOnly && cfg.Mode != ModePayload {
+		w.derivedForked = true
+		w.lanes[0].active = false
+		w.resetLane(1, derivedView, 0, true)
+	} else if wasDerivedDirty {
 		w.resetLane(1, derivedView, 0, false)
 	} else {
 		w.lanes[1].active = false
@@ -422,29 +382,27 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	if ln.lines.pending || ln.lines.invalid || ln.lines.count != 0 || ln.lines.headLen != 0 || ln.lines.section != 0 {
 		ln.lines = lineLayout{}
 	}
+	// Totals belong to the previous field. Clear every histogram they
+	// own before retiring them, even for inactive and overflow-only lanes.
+	// Otherwise a check emitting no atoms or composites hides dirty state
+	// from the next field. A later fork can copy it to the decoded lane.
+	if ln.totalAtoms != 0 {
+		ln.atomHist = [NumAtomKinds]uint32{}
+		ln.famHist = [NumAtomFamilies]uint32{}
+		ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
+	}
+	if ln.totalBounds != 0 {
+		ln.boundBitCounts = [24]uint32{}
+	}
+	if ln.totalComps != 0 {
+		ln.compHist = [NumCompositeKinds]uint32{}
+		ln.truthHist = [6]uint32{}
+	}
+	ln.langSummary = LanguageSummary{}
+	ln.totalAtoms, ln.totalBounds, ln.totalComps, ln.totalRels = 0, 0, 0, 0
+	ln.retainedAtomN, ln.retainedBoundN, ln.retainedCompN = 0, 0, 0
+	ln.relationN, ln.islandCount, ln.fragMask = 0, 0, 0
 	if !active {
-		if ln.totalAtoms != 0 {
-			ln.atomHist = [NumAtomKinds]uint32{}
-			ln.famHist = [NumAtomFamilies]uint32{}
-			ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
-		}
-		if ln.totalBounds != 0 {
-			ln.boundBitCounts = [24]uint32{}
-		}
-		if ln.totalComps != 0 {
-			ln.compHist = [NumCompositeKinds]uint32{}
-			ln.truthHist = [6]uint32{}
-		}
-		ln.totalAtoms = 0
-		ln.totalBounds = 0
-		ln.totalComps = 0
-		ln.totalRels = 0
-		ln.retainedAtomN = 0
-		ln.retainedBoundN = 0
-		ln.retainedCompN = 0
-		ln.relationN = 0
-		ln.islandCount = 0
-		ln.fragMask = 0
 		return
 	}
 	ln.lexer.reset(view, fieldID)
@@ -452,39 +410,9 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.sr.reset()
 	ln.obs = langObserverState{}
 
-	hadAtoms := ln.totalAtoms != 0
-	hadBounds := ln.totalBounds != 0
-	hadComps := ln.totalComps != 0
-	ln.ringHead = 0
-	ln.ringCount = 0
-	ln.totalAtoms = 0
-	ln.totalBounds = 0
-	ln.totalComps = 0
-	ln.totalRels = 0
-	ln.retainedAtomN = 0
-	ln.retainedBoundN = 0
-	ln.retainedCompN = 0
-	ln.relationN = 0
-	ln.islandCount = 0
-	ln.symbolCount = 0
-	ln.symbolCursor = 0
+	ln.ringHead, ln.ringCount = 0, 0
+	ln.symbolCount, ln.symbolCursor = 0, 0
 	ln.sealedCount, ln.sealedEvicted, ln.sealedEnd = 0, 0, 0
-
-	if !w.overflowOnly {
-		if hadAtoms {
-			ln.atomHist = [NumAtomKinds]uint32{}
-			ln.famHist = [NumAtomFamilies]uint32{}
-			ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
-		}
-		if hadBounds {
-			ln.boundBitCounts = [24]uint32{}
-		}
-		if hadComps {
-			ln.compHist = [NumCompositeKinds]uint32{}
-			ln.truthHist = [6]uint32{}
-		}
-	}
-	ln.fragMask = 0
 	ln.lowConfBounds = 0
 	ln.decodedBounds = 0
 	ln.decodedAtoms = 0
@@ -496,9 +424,6 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.maxQuoteDepth = 0
 	ln.maxBracketDepth = 0
 	ln.curBracketDepth = 0
-	if !w.overflowOnly && hadAtoms {
-		ln.langSummary = LanguageSummary{}
-	}
 }
 
 func (w *Workspace) laneIndex(v ViewKind) int {
@@ -608,12 +533,19 @@ func (w *Workspace) DeclaredFieldOverflowsSingle(field []byte, mode InputMode, s
 	if declaredFieldCannotOverflowASCII(field, mode) {
 		return false
 	}
+	return w.DeclaredFieldOverflowsSinglePrechecked(field, mode, singleView)
+}
+
+// DeclaredFieldOverflowsSinglePrechecked is DeclaredFieldOverflowsSingle when
+// declaredFieldCannotOverflowASCII has already been evaluated by the caller.
+func (w *Workspace) DeclaredFieldOverflowsSinglePrechecked(field []byte, mode InputMode, singleView bool) bool {
 	cfg := DefaultConfig()
 	cfg.Mode, cfg.DeclaredOnly, cfg.Route, cfg.StopOnOverflow = mode, true, RouteShiftReduceB, true
 	if singleView && mode != ModePayload && len(field) <= int(cfg.Budget.MaxDecodeBytes) {
 		cfg.EnableDerivedView = false
 	}
-	w.resetForOverflow(cfg)
+	w.Reset(cfg)
+	w.overflowOnly = true
 	// A complete leading transport escape changes the effective lane
 	// before any expression can form on the wire. Subsequent raw atoms
 	// do not enter the reducer. Even one atom per byte is well below
@@ -800,6 +732,9 @@ func (w *Workspace) InsertTransportBoundary() {
 	for i := 0; i < MaxActiveViews; i++ {
 		ln := &w.lanes[i]
 		if !ln.active {
+			if i == 0 && w.curFieldID == 1 {
+				ln.sealedEnd = w.rawPos
+			}
 			continue
 		}
 		if i == 0 {
@@ -821,8 +756,10 @@ func (w *Workspace) InsertTransportBoundary() {
 			w.derived.pendingControl = 0
 		}
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
-		ln.finishWordApplication()
-		ln.finishArguments()
+		if w.cfg.grammarEnabled(GrammarApplication) {
+			ln.finishWordApplication()
+			ln.finishArguments()
+		}
 		tb := BoundaryEvidence{
 			KindMask:  BoundHTTPField,
 			RawStart:  w.rawPos,
@@ -917,8 +854,10 @@ func (w *Workspace) Finish() {
 		}
 		wasUnclosedBlockComment := (ln.lexer.mode == lexBlockComment)
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
-		ln.finishWordApplication()
-		ln.finishArguments()
+		if w.cfg.grammarEnabled(GrammarApplication) {
+			ln.finishWordApplication()
+			ln.finishArguments()
+		}
 		if wasUnclosedBlockComment {
 			ln.fragMask |= fragBit(FragMissingTerminator) | fragBit(FragRightOpenFragment)
 			w.Status |= StatusPartial
@@ -928,8 +867,10 @@ func (w *Workspace) Finish() {
 		eofBnd.RawEnd = w.rawPos
 		eofBnd.ViewEnd = ln.lexer.viewPos
 		w.recordBoundaryOnly(i, eofBnd)
-		w.flushShiftReduceAtBarrier(i, eofBnd)
-		if !w.overflowOnly {
+		if w.cfg.grammarEnabled(GrammarShiftReduce) {
+			w.flushShiftReduceAtBarrier(i, eofBnd)
+		}
+		if !w.overflowOnly && w.cfg.grammarEnabled(GrammarLangObservers) {
 			ln.langSummary = finalizeLanguageSummary(&ln.obs, ln.totalAtoms)
 			if ln.langSummary.Ambiguity > 0.72 {
 				w.Status |= StatusAmbiguous
@@ -1041,7 +982,7 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 	if !w.overflowOnly {
 		ln.atomHist[atom.Kind]++
 		ln.famHist[newFam]++
-		if l.hasPrevAtom {
+		if l.hasPrevAtom && w.cfg.grammarEnabled(GrammarLangObservers) {
 			ln.famTrans[l.prevAtomFam][newFam]++
 		}
 		if atom.Flags&AtomFlagFromDecoded != 0 {
@@ -1129,17 +1070,21 @@ func (w *Workspace) recordBoundComposite(laneIdx int, comp CompositeAtom, b Bind
 		return
 	}
 	ln.totalComps++
-	if comp.Kind == CompNumericComparison {
-		ln.sequences.relation = comp
-		ln.sequences.witness = callWitness{}
-	} else if comp.Kind == CompFunctionCall || comp.Kind == CompPredicateFragment {
-		ln.sequences.observeCallWitness(comp, b)
+	if w.cfg.grammarEnabled(GrammarSequences) {
+		if comp.Kind == CompNumericComparison {
+			ln.sequences.relation = comp
+			ln.sequences.witness = callWitness{}
+		} else if comp.Kind == CompFunctionCall || comp.Kind == CompPredicateFragment {
+			ln.sequences.observeCallWitness(comp, b)
+		}
 	}
-	if comp.Kind == CompFunctionCall {
-		ln.bindMethod(comp)
+	if w.cfg.grammarEnabled(GrammarCallsAndLiterals) {
+		if comp.Kind == CompFunctionCall {
+			ln.bindMethod(comp)
+		}
+		ln.calls.reduce(comp)
+		ln.literals.closeElement(comp)
 	}
-	ln.calls.reduce(comp)
-	ln.literals.closeElement(comp)
 	w.Ledger.CompositesReduced++
 	ln.compHist[comp.Kind]++
 	if int(comp.Truth) < len(ln.truthHist) {

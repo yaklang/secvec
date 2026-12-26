@@ -194,6 +194,7 @@ const (
 )
 
 type httpFieldMeta struct {
+	cookieProjection                               byte
 	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool
 	dotQuote, privateSyntax, unfolded, pagePart    bool
@@ -212,7 +213,9 @@ type httpFieldMeta struct {
 	boundEvent, historyURL, benignSerialized       bool
 	benignUnsignedJWT, cleanBareResource           bool
 	navigationTarget, closedSearch                 bool
-	inputRole                                      uint8
+	inputRole, wireForm, normCookieForm            uint8
+	rawRecord, normRecord                          uint8
+	noEncodedProof                                 bool // only for the complete, unmodified raw value
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
 	scope                                          int
 	parent                                         uint64
@@ -235,11 +238,12 @@ func (a *httpFieldMeta) semanticValue() bool {
 }
 
 type httpParamViews struct {
-	index  httpGroupIndex
-	short  *httpShortGroups
-	fields []httpFieldMeta
-	out    []HTTPParamVector
-	groups map[httpGroup]httpGroupStats
+	cookieMask [48][2]uint64
+	index      httpGroupIndex
+	short      *httpShortGroups
+	fields     []httpFieldMeta
+	out        []HTTPParamVector
+	groups     map[httpGroup]httpGroupStats
 }
 
 // Small requests use field indices in place of a general-purpose map.
@@ -458,6 +462,11 @@ type httpFieldTotals struct {
 }
 
 func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, name string, v *PVec2x, risk float32) {
+	shape, fit := fieldShape(v)
+	t.observeShape(w, i, loc, name, shape, fit, risk)
+}
+
+func (t *httpFieldTotals) observeShape(w *httpParamViews, i int, loc ParamLocation, name string, shape uint8, fit, risk float32) {
 	t.counts[locationIndex(loc)]++
 	t.sum += float64(risk)
 	if risk >= t.first {
@@ -466,7 +475,7 @@ func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, n
 		t.second = risk
 	}
 	m := &w.fields[i]
-	m.shape, m.fit = fieldShape(v)
+	m.shape, m.fit = shape, fit
 	m.risk = risk
 	if s := w.short; s != nil {
 		slot := s.entry(w, i)

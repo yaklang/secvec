@@ -95,85 +95,39 @@ func isMediaBeforeExecExt(ext []byte) bool {
 	return false
 }
 
-// All encoded forms lead to the same filename fact. Keep the byte
-// ranges for direct UTF-8 separate from the ASCII transfer spellings.
+// Encoded and direct control spellings are emitted by the field program.
 var encodedFilenamePatterns = []miniMaskACPat{
-	{0, "%e2%80%aa"}, {0, "%e2%80%ab"}, {0, "%e2%80%ac"},
-	{0, "%e2%80%ad"}, {0, "%e2%80%ae"}, {0, "%e2%81%a6"},
-	{0, "%e2%81%a7"}, {0, "%e2%81%a8"}, {0, "%e2%81%a9"},
-	{0, `\u202a`}, {0, `\u202b`}, {0, `\u202c`},
-	{0, `\u202d`}, {0, `\u202e`}, {0, `\u2066`},
-	{0, `\u2067`}, {0, `\u2068`}, {0, `\u2069`},
-	{0, "%f3%a0%80"}, {0, "%f3%a0%81"}, {0, `\udb40\udc`},
+	{sfEncodedControl, "%e2%80%aa"}, {sfEncodedControl, "%e2%80%ab"}, {sfEncodedControl, "%e2%80%ac"},
+	{sfEncodedControl, "%e2%80%ad"}, {sfEncodedControl, "%e2%80%ae"}, {sfEncodedControl, "%e2%81%a6"},
+	{sfEncodedControl, "%e2%81%a7"}, {sfEncodedControl, "%e2%81%a8"}, {sfEncodedControl, "%e2%81%a9"},
+	{sfEncodedControl, `\u202a`}, {sfEncodedControl, `\u202b`}, {sfEncodedControl, `\u202c`},
+	{sfEncodedControl, `\u202d`}, {sfEncodedControl, `\u202e`}, {sfEncodedControl, `\u2066`},
+	{sfEncodedControl, `\u2067`}, {sfEncodedControl, `\u2068`}, {sfEncodedControl, `\u2069`},
+	{sfEncodedControl, "%f3%a0%80"}, {sfEncodedControl, "%f3%a0%81"}, {sfEncodedControl, `\udb40\udc`},
+	{sfEncodedControl, "\xe2\x80\xaa"}, {sfEncodedControl, "\xe2\x80\xab"}, {sfEncodedControl, "\xe2\x80\xac"},
+	{sfEncodedControl, "\xe2\x80\xad"}, {sfEncodedControl, "\xe2\x80\xae"}, {sfEncodedControl, "\xe2\x81\xa6"},
+	{sfEncodedControl, "\xe2\x81\xa7"}, {sfEncodedControl, "\xe2\x81\xa8"}, {sfEncodedControl, "\xe2\x81\xa9"},
+	{sfRawTag, "\xf3\xa0\x80"}, {sfRawTag, "\xf3\xa0\x81"},
 }
 
-var encodedFilenameControls = newLiteralSet(encodedFilenamePatterns)
+var encodedFilenameControls = newMiniMaskAC(encodedFilenamePatterns)
 
-func hasBidiOrTagInFilename(b []byte, m *[4]uint64) bool {
-	if maskHas(m, '%') {
-		rem := b
-		for len(rem) >= 9 {
-			idx := findByte(rem, '%')
-			if idx < 0 || idx+9 > len(rem) {
-				break
-			}
-			s := rem[idx:]
-			if sliceHasPrefixASCII(s, "%e2%80%a") && len(s) >= 9 {
-				if c := s[8] | 32; c >= 'a' && c <= 'e' {
-					return true
-				}
-			} else if sliceHasPrefixASCII(s, "%e2%81%a") && len(s) >= 9 {
-				if c := s[8]; c >= '6' && c <= '9' {
-					return true
-				}
-			} else if sliceHasPrefixASCII(s, "%f3%a0%80") || sliceHasPrefixASCII(s, "%f3%a0%81") {
-				return true
-			}
-			rem = rem[idx+1:]
-		}
+func (facts scalarFacts) filenameControl(b []byte, m *[4]uint64) bool {
+	if !facts.exact() {
+		facts = scalarFacts(encodedFilenameControls.matchesMasked(b, m))
 	}
-	if maskHas(m, '\\') {
-		rem := b
-		for len(rem) >= 6 {
-			idx := findByte(rem, '\\')
-			if idx < 0 || idx+6 > len(rem) {
-				break
-			}
-			s := rem[idx:]
-			if sliceHasPrefixASCII(s, `\u202`) {
-				if c := s[5] | 32; c >= 'a' && c <= 'e' {
-					return true
-				}
-			} else if sliceHasPrefixASCII(s, `\u206`) {
-				if c := s[5]; c >= '6' && c <= '9' {
-					return true
-				}
-			} else if sliceHasPrefixASCII(s, `\udb40\udc`) {
-				return true
-			}
-			rem = rem[idx+1:]
-		}
+	if facts.has(sfEncodedControl) {
+		return true
 	}
-	const bidi80Mask = uint64(0x1f) << (0xaa - 128)
-	const bidi81Mask = uint64(0x0f) << (0xa6 - 128)
-	const tagA0Mask = uint64(0x03) << (0x80 - 128)
-	hasDirectE2 := maskHas(m, 0xe2) && (maskHas(m, 0x80) && m[2]&bidi80Mask != 0 || maskHas(m, 0x81) && m[2]&bidi81Mask != 0)
-	hasDirectF3 := maskHas(m, 0xf3) && maskHas(m, 0xa0) && m[2]&tagA0Mask != 0
-	if !hasDirectE2 && !hasDirectF3 {
+	if !facts.has(sfRawTag) || len(b) < 4 {
 		return false
 	}
-	for i := 0; i < len(b); i++ {
-		if i+2 < len(b) && b[i] == 0xe2 {
-			if (b[i+1] == 0x80 && b[i+2] >= 0xaa && b[i+2] <= 0xae) ||
-				(b[i+1] == 0x81 && b[i+2] >= 0xa6 && b[i+2] <= 0xa9) {
-				return true
-			}
-		}
-		if i+3 < len(b) && b[i] == 0xf3 && b[i+1] == 0xa0 && (b[i+2] == 0x80 || b[i+2] == 0x81) {
-			return true
-		}
+	// A raw tag prefix requires one more byte. If the last byte could
+	// complete a prefix, ask about the strictly shorter span.
+	if b[len(b)-1]&0xfe != 0x80 {
+		return true
 	}
-	return false
+	return encodedFilenameControls.matches(b[:len(b)-1])&(1<<sfRawTag) != 0
 }
 
 // uploadFilenameMasked has already checked the size. Control and
@@ -334,15 +288,30 @@ const (
 	upExcerptFnameStar
 	upExcerptFnameStar0
 	upExcerptTEChunked
+	upExcerptH2Method
+	upExcerptH2Path
+	upExcerptName
+	upExcerptFilenameColon
+	upExcerptFolded
+	upExcerptBoundary
+	upExcerptBoundaryName
+	upExcerptCount
 )
 
-var uploadPartExcerptSet = newLiteralSet([]miniMaskACPat{
+var uploadExcerptSpecs = []miniMaskACPat{
 	{upExcerptDisp, "content-disposition:"},
 	{upExcerptFnameEq, "filename="},
 	{upExcerptFnameStar, "filename*="},
 	{upExcerptFnameStar0, "filename*0"},
 	{upExcerptTEChunked, "transfer-encoding: chunked"},
-})
+	{upExcerptH2Method, ":method:"}, {upExcerptH2Path, ":path:"}, {upExcerptName, "filename"},
+	{upExcerptFilenameColon, "filename:"},
+	{upExcerptFolded, ";\r\n filename"}, {upExcerptFolded, ";\n filename"},
+	{upExcerptFolded, ";\r\n\tfilename"}, {upExcerptFolded, ";\n\tfilename"},
+	{upExcerptBoundary, "boundary="}, {upExcerptBoundaryName, `name="boundary"`},
+}
+
+var uploadPartExcerptSet = newMiniMaskAC(uploadExcerptSpecs)
 
 func hasTailPrimaryScriptExt(raw []byte) bool {
 	n := len(raw)
@@ -425,12 +394,12 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 	noSpace := m[0]&(1<<' '|1<<'\t') == 0
 
 	// 1 & 2. Unicode Bidi override/isolate or Tag-block characters in a single filename token with '.'
-	if noSpace && dot && (facts.has(sfEncodedControl) || maskHas(m, 0xe2) || maskHas(m, 0xf3)) && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
+	if noSpace && dot && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
 		percent && maskHas(m, '8') && maskLetter(m, 'a') &&
 			(maskHas(m, '0') || maskHas(m, '1')) &&
 			(maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
 		escape && (maskHas(m, '2') || maskLetter(m, 'd'))) {
-		if hasBidiOrTagInFilename(raw, m) {
+		if facts.filenameControl(raw, m) {
 			return scalarProof{ClassFileUpload, "unicode_filename_spoof"}
 		}
 	}
@@ -1055,10 +1024,18 @@ func uploadConfigProof(raw []byte) scalarProof {
 }
 
 func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
-	return uploadConfigTokens(raw, m, unknownScalarFacts)
+	return literalEvidence{}.uploadConfig(raw, m)
 }
 
-func uploadConfigTokens(raw []byte, m *[4]uint64, facts scalarFacts) scalarProof {
+func uploadConfigTokens(raw []byte, m *[4]uint64, records scalarFacts) scalarProof {
+	return literalEvidence{}.uploadConfigWithTokens(raw, m, records)
+}
+
+func (facts literalEvidence) uploadConfig(raw []byte, m *[4]uint64) scalarProof {
+	return facts.uploadConfigWithTokens(raw, m, unknownScalarFacts)
+}
+
+func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, records scalarFacts) scalarProof {
 	if len(raw) < 12 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
@@ -1133,11 +1110,7 @@ func uploadConfigTokens(raw []byte, m *[4]uint64, facts scalarFacts) scalarProof
 
 	// 2. PHP .user.ini / .htaccess runtime directives (preserving morpheme_mapping_test fixtures)
 	if (maskHas(m, '=') || maskLetter(m, 'p') && maskLetter(m, 'h') && m[0]&(1<<' '|1<<'\t') != 0) &&
-		(facts.has(sfPrepend) && uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
-			facts.has(sfPrepend) && uploadAppend.possible(m) && hasToken(raw, uploadAppend.text) ||
-			uploadURLInclude.possible(m) && hasToken(raw, uploadURLInclude.text) ||
-			uploadOpenBasedir.possible(m) && hasToken(raw, uploadOpenBasedir.text) ||
-			facts.has(sfInclude) && uploadInclude.possible(m) && hasToken(raw, uploadInclude.text)) &&
+		facts.contains(raw, 1<<factConfig) &&
 		!vetoed() &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
@@ -1200,8 +1173,8 @@ func uploadConfigTokens(raw []byte, m *[4]uint64, facts scalarFacts) scalarProof
 	}
 
 	// 5. Nginx fastcgi_pass on image location
-	if facts.has(sfFastCGI) && uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
-		hasToken(raw, uploadFastCGI.text) && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
+	if records.has(sfFastCGI) && uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
+		facts.contains(raw, 1<<factFastCGI|1<<factLocation|1<<factImage) {
 		if !vetoed() {
 			return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
 		}
@@ -1552,6 +1525,10 @@ func uploadPartExcerptProof(raw []byte) scalarProof {
 }
 
 func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
+	return literalEvidence{}.uploadExcerpt(raw, m)
+}
+
+func (f literalEvidence) uploadExcerpt(raw []byte, m *[4]uint64) scalarProof {
 	if len(raw) < 16 || len(raw) > 2*maxProofBytes {
 		return scalarProof{}
 	}
@@ -1568,35 +1545,38 @@ func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 			return scalarProof{}
 		}
 	}
-	bits := uploadPartExcerptSet.matchesMasked(raw, m)
+	var tokens uint64
+	if f.known && f.size == len(raw) {
+		tokens = f.bits >> factExcerptBase & (1<<upExcerptCount - 1)
+	} else {
+		tokens = uploadPartExcerptSet.matchesMasked(raw, m)
+	}
+	// Only the five direct markers exclude the alternative H2 grammar.
+	bits := tokens & (1<<upExcerptH2Method - 1)
 	const directMask = (uint64(1) << upExcerptDisp) | (uint64(1) << upExcerptFnameEq) |
 		(uint64(1) << upExcerptFnameStar) | (uint64(1) << upExcerptFnameStar0)
 	h2Match := bits == 0 && (m == nil || uploadH2Method.possible(m) && uploadH2Path.possible(m)) &&
-		hasToken(raw, ":method:") && hasToken(raw, ":path:")
+		tokens&(1<<upExcerptH2Method|1<<upExcerptH2Path) == 1<<upExcerptH2Method|1<<upExcerptH2Path
 	if bits&directMask == 0 &&
-		!(bits&(uint64(1)<<upExcerptTEChunked) != 0 && hasToken(raw, "filename")) &&
+		!(bits&(uint64(1)<<upExcerptTEChunked) != 0 && tokens&(1<<upExcerptName) != 0) &&
 		!h2Match {
 		return scalarProof{}
 	}
 	if (m == nil || maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
 		return scalarProof{}
 	}
-	return inspectEmbeddedPartSnippet(raw)
+	return inspectPartTokens(raw, tokens)
 }
 
-func hasFoldedDispositionFilename(b []byte) bool {
-	if !hasToken(b, "content-disposition:") {
+func multipartBoundaryConflict(b []byte, tokens uint64) bool {
+	const named = 1<<upExcerptBoundaryName | 1<<upExcerptDisp | 1<<upExcerptFnameEq
+	if tokens&named == named {
+		return true
+	}
+	if tokens&(1<<upExcerptBoundary) == 0 {
 		return false
 	}
-	for _, pat := range [...]string{";\r\n filename", ";\n filename", ";\r\n\tfilename", ";\n\tfilename"} {
-		if hasToken(b, pat) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasMultipartBoundaryConflict(b []byte) bool {
+	// A literal match cannot prove that two occurrences share a line.
 	if idx := seekToken(b, "boundary="); idx >= 0 {
 		rest := b[idx+len("boundary="):]
 		line, _, _ := takeOperand(rest, '\n')
@@ -1604,14 +1584,20 @@ func hasMultipartBoundaryConflict(b []byte) bool {
 			return true
 		}
 	}
-	return hasToken(b, `name="boundary"`) && hasToken(b, "content-disposition:") && hasToken(b, "filename=")
+	return false
 }
 
 func inspectEmbeddedPartSnippet(raw []byte) scalarProof {
-	foldedDisp := hasFoldedDispositionFilename(raw)
-	boundaryConflict := hasMultipartBoundaryConflict(raw)
-	chunkedUpload := hasToken(raw, "transfer-encoding: chunked") && (hasToken(raw, "filename=") || hasToken(raw, "filename:"))
-	h2Upload := hasToken(raw, ":method:") && hasToken(raw, ":path:")
+	return inspectPartTokens(raw, uploadPartExcerptSet.matches(raw))
+}
+
+func inspectPartTokens(raw []byte, tokens uint64) scalarProof {
+	const folded = 1<<upExcerptDisp | 1<<upExcerptFolded
+	const h2 = 1<<upExcerptH2Method | 1<<upExcerptH2Path
+	foldedDisp := tokens&folded == folded
+	boundaryConflict := multipartBoundaryConflict(raw, tokens)
+	chunkedUpload := tokens&(1<<upExcerptTEChunked) != 0 && tokens&(1<<upExcerptFnameEq|1<<upExcerptFilenameColon) != 0
+	h2Upload := tokens&h2 == h2
 
 	var unfolded [2 * maxProofBytes]byte
 	if len(raw) > len(unfolded) {
@@ -2103,36 +2089,13 @@ func singlePercentDecodeKeepNulMask(raw []byte, queryPlus bool, dst []byte, mask
 	if cap(dst) < len(raw) || len(raw) > 3*maxProofBytes {
 		return nil, false
 	}
-	for i := 0; i < len(raw); i++ {
-		ch := raw[i]
-		if ch == '%' {
-			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
-				return nil, false
-			}
-			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			if b == 0 {
-				if len(dst)+3 > cap(dst) {
-					return nil, false
-				}
-				dst = append(dst, '%', '0', '0')
-				if mask != nil {
-					mask[0] |= 1<<'%' | 1<<'0'
-				}
-				i += 2
-				continue
-			}
-			ch = b
-			i += 2
-		} else if queryPlus && ch == '+' {
-			ch = ' '
-		}
-		if mask != nil {
-			mask[ch>>6] |= uint64(1) << (ch & 63)
-		}
-		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f || len(dst) >= cap(dst) {
-			return nil, false
-		}
-		dst = append(dst, ch)
+	plan := uriProofPlan
+	if queryPlus {
+		plan = formProofPlan
 	}
-	return dst, true
+	out, ok := plan.Decode(dst, raw, mask)
+	if !ok {
+		return nil, false
+	}
+	return out, true
 }

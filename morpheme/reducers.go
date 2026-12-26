@@ -342,32 +342,47 @@ func (w *Workspace) processAtomAndBoundary(laneIdx int, bnd *BoundaryEvidence, a
 
 	// Enforce hard transport barrier: flush & isolate previous field's partial state!
 	if bnd.BlocksReduction() {
-		w.flushShiftReduceAtBarrier(laneIdx, *bnd)
+		if w.cfg.grammarEnabled(GrammarShiftReduce) {
+			w.flushShiftReduceAtBarrier(laneIdx, *bnd)
+		}
 		ln.win.count = 0
 	}
 
 	// Idle observers have no pending production to cancel or advance.
-	if ln.projection.step != projOff || atom.Roles&RoleProjection != 0 {
+	if w.cfg.grammarEnabled(GrammarProjection) && (ln.projection.step != projOff || atom.Roles&RoleProjection != 0) {
 		ln.observeProjection(*bnd, *atom)
 	}
-	if ln.calls.pending.headLen != 0 || atom.Kind == AtomStringLiteralCandidate {
+	callsLit := w.cfg.grammarEnabled(GrammarCallsAndLiterals)
+	if callsLit && (ln.calls.pending.headLen != 0 || atom.Kind == AtomStringLiteralCandidate) {
 		ln.observeCall(*bnd, *atom)
 	}
 	if atom.Kind == AtomStringLiteralCandidate {
-		ln.observeString(*atom)
-		ln.bindLiteral(*bnd, *atom)
+		if callsLit || w.cfg.grammarEnabled(GrammarStringsOnly|GrammarApplication) {
+			ln.observeString(*atom)
+		}
+		if callsLit {
+			ln.bindLiteral(*bnd, *atom)
+		}
 	}
 	switch w.cfg.Route {
 	case RouteFixedWindowA:
-		w.reduceFixedWindowA(laneIdx, *bnd, *atom)
+		if w.cfg.grammarEnabled(GrammarShiftReduce) {
+			w.reduceFixedWindowA(laneIdx, *bnd, *atom)
+		}
 	case RouteShiftReduceB:
-		w.reduceShiftReduceB(laneIdx, bnd, atom, false)
+		if w.cfg.grammarEnabled(GrammarShiftReduce) {
+			w.reduceShiftReduceB(laneIdx, bnd, atom, false)
+		}
 	case RouteMultiObserverC:
-		w.observeLanguagesC(laneIdx, bnd, atom, nil)
+		if w.cfg.grammarEnabled(GrammarLangObservers) {
+			w.observeLanguagesC(laneIdx, bnd, atom, nil)
+		}
 	case RouteHybridBC:
-		w.reduceShiftReduceB(laneIdx, bnd, atom, true)
+		if w.cfg.grammarEnabled(GrammarShiftReduce) {
+			w.reduceShiftReduceB(laneIdx, bnd, atom, w.cfg.grammarEnabled(GrammarLangObservers))
+		}
 	}
-	if atom.Kind == AtomCommentBoundary {
+	if atom.Kind == AtomCommentBoundary && w.cfg.grammarEnabled(GrammarSequences) {
 		ln.closeSequence(*atom)
 	}
 }
@@ -562,7 +577,8 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 	}
 
 	// 3. Markup Tag Open / Close handling (<tag attr=val> ... </tag>)
-	if atom.Roles&RoleTagOpen != 0 && (atom.Kind == AtomTagOpenCandidate || (atom.Op == OpLt && bnd.KindMask&BoundTag != 0 && !w.topIsNumericOrExpr(sr))) {
+	markupOn := w.cfg.astEnabled(GrammarASTMarkup)
+	if markupOn && atom.Roles&RoleTagOpen != 0 && (atom.Kind == AtomTagOpenCandidate || (atom.Op == OpLt && bnd.KindMask&BoundTag != 0 && !w.topIsNumericOrExpr(sr))) {
 		// Defer '<' disambiguation: push as dual candidate; if followed by identifier with zero whitespace -> TagOpen!
 		w.pushStackNode(laneIdx, &exprStackNode{
 			itemKind: stkOperator,
@@ -583,7 +599,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 	}
 
 	// Convert `<` + adjacent `ident` into `stkTagOpen` (`<script`, `<img`, `</script`, or sibling `<div><span>`)!
-	if atom.IsIdentifierLike() && sr.depth > 0 {
+	if markupOn && atom.IsIdentifierLike() && sr.depth > 0 {
 		top := &sr.stack[sr.depth-1]
 		prevIsNonTagExpr := sr.depth >= 2 && sr.stack[sr.depth-2].itemKind == stkOperand &&
 			sr.stack[sr.depth-2].compKind != CompElementStart && sr.stack[sr.depth-2].compKind != CompClosedElement
@@ -609,7 +625,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 	}
 
 	// Close of `<tag ...>` on `>` or `/>`
-	if (atom.Op == OpGt || atom.Kind == AtomTagCloseCandidate) && sr.openTags > 0 {
+	if markupOn && (atom.Op == OpGt || atom.Kind == AtomTagCloseCandidate) && sr.openTags > 0 {
 		if idx := findTopTagOpen(sr); idx >= 0 {
 			// Fold any attribute assignments inside `<tag attr=val>`
 			w.reduceStackAbove(laneIdx, idx, 1, notifyObservers)
@@ -675,11 +691,12 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 		}
 		// Bind a qualified owner before arguments or a subscript. Each
 		// owner can share a frame with its opening delimiter.
-		if sr.depth >= 3 && sr.stack[sr.depth-2].roles&RoleMemberAccess != 0 &&
+		callsOn := w.cfg.astEnabled(GrammarASTCalls)
+		if callsOn && sr.depth >= 3 && sr.stack[sr.depth-2].roles&RoleMemberAccess != 0 &&
 			atom.Roles&(RoleParenOpen|RoleSquareOpen) != 0 {
 			w.reduceStackAbove(laneIdx, findTopBarrierIndex(sr), operatorPrecedence(OpDot, RoleMemberAccess), notifyObservers)
 		}
-		if sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperand &&
+		if callsOn && sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperand &&
 			(sr.stack[sr.depth-1].roles&RoleIdentifier != 0 || sr.stack[sr.depth-1].compKind == CompMemberAccess) &&
 			atom.Roles&RoleParenOpen != 0 && atom.Roles&RoleTemplateDelim == 0 {
 			if sr.stack[sr.depth-1].roles&RoleGuard != 0 && ln.startsGuard(*atom) {
@@ -691,7 +708,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 				sr.stack[sr.depth-1].roles |= RoleCallableCand
 			}
 		}
-		if atom.Roles&RoleTemplateDelim != 0 {
+		if atom.Roles&RoleTemplateDelim != 0 && w.cfg.astEnabled(GrammarASTTemplate|GrammarASTShell) {
 			ln.fragMask |= fragBit(FragEmbeddedLanguageFragment)
 			ln.obs.embeddedIslands++
 		}
@@ -796,11 +813,11 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 		// Template / Subshell `{{ ... }}`, `$( ... )`, `${ ... }` vs GroupExpression `( ... )`
 		compKind := CompGroupExpr
 		frag := FragClosedExpression
-		if openNode.indexed {
+		if openNode.indexed && w.cfg.astEnabled(GrammarASTCalls) {
 			compKind = CompMemberAccess
 			w.recordRelation(laneIdx, SemanticRelation{StructKind: StructOwnerAttribute, View: atom.View,
 				Flags: RelFlagSameField | RelFlagSameView, RawStart: openNode.rawStart, RawEnd: atom.RawEnd, LeftSlot: openNode.val.SymSlot})
-		} else if openNode.roles&RoleTemplateDelim != 0 {
+		} else if openNode.roles&RoleTemplateDelim != 0 && w.cfg.astEnabled(GrammarASTTemplate|GrammarASTShell) {
 			compKind = CompSubshellOrTemplate
 			frag = FragEmbeddedLanguageFragment
 		}
@@ -899,7 +916,9 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 
 	// 7. Value Operands (Numbers, Identifiers, Strings, Booleans, Null)
 	if isValueAtom(atom) {
-		w.reduceAdjacentClause(laneIdx, *atom)
+		if w.cfg.astEnabled(GrammarASTSQL) {
+			w.reduceAdjacentClause(laneIdx, *atom)
+		}
 		// A branch delimiter ends the guard even inside an enclosing
 		// group. Do not let its result arm replace the comparison RHS.
 		if atom.Roles&RoleConsequent != 0 && sr.depth >= 3 && sr.stack[sr.depth-1].itemKind == stkOperand &&
@@ -987,7 +1006,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 	}
 
 	// 8. Operators (Arithmetic, Comparison, Logical, MemberAccess, Assignment, ColonKV, Pipe)
-	if (atom.Op == OpDiv || atom.Kind == AtomEscape && atom.Roles&RolePathSlash != 0) &&
+	if w.cfg.astEnabled(GrammarASTPath) && (atom.Op == OpDiv || atom.Kind == AtomEscape && atom.Roles&RolePathSlash != 0) &&
 		w.reduceRelativeSegment(laneIdx, *atom) {
 		return
 	}
@@ -1153,7 +1172,7 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 			}
 
 			// Isolated right-hand predicate with missing LHS (e.g. `OR 1=1` reduced after `1=1` completes!)
-			if !hasLeftOperand && opNode.roles&RoleLogicalOp != 0 && opNode.prec >= minPrec {
+			if !hasLeftOperand && opNode.roles&RoleLogicalOp != 0 && opNode.prec >= minPrec && w.cfg.astEnabled(GrammarASTSQL) {
 				rhs := &sr.stack[d-1]
 				truth := foldLogical(TruthUnknown, opNode.op, rhs.val.Truth)
 				sr.depth -= 2
@@ -1264,6 +1283,17 @@ func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs *exprStac
 
 	switch {
 	case opNode.op == OpDot || opNode.op == OpNamespace || opNode.op == OpArrow:
+		if !w.cfg.astEnabled(GrammarASTCalls | GrammarASTPath) {
+			w.pushStackNode(laneIdx, &exprStackNode{
+				itemKind: stkOperand, roles: rhs.roles, val: resVal,
+				rawStart: lhs.rawStart, rawEnd: rhs.rawEnd, before: lhs.before,
+				fieldID: lhs.fieldID, scopeID: lhs.scopeID,
+				lowConf: lhs.lowConf || opNode.lowConf || rhs.lowConf,
+				decoded: lhs.decoded || opNode.decoded || rhs.decoded,
+				inFence: lhs.inFence || opNode.inFence || rhs.inFence,
+			})
+			return
+		}
 		compKind = CompMemberAccess
 		w.recordRelation(laneIdx, SemanticRelation{
 			StructKind: StructOwnerAttribute, Op: opNode.op, View: view, Flags: relFlags,
@@ -1278,6 +1308,17 @@ func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs *exprStac
 		})
 
 	case opNode.op == OpPipe || opNode.op == OpRedirect:
+		if !w.cfg.astEnabled(GrammarASTShell | GrammarASTTemplate) {
+			w.pushStackNode(laneIdx, &exprStackNode{
+				itemKind: stkOperand, roles: rhs.roles, val: resVal,
+				rawStart: lhs.rawStart, rawEnd: rhs.rawEnd, before: lhs.before,
+				fieldID: lhs.fieldID, scopeID: lhs.scopeID,
+				lowConf: lhs.lowConf || opNode.lowConf || rhs.lowConf,
+				decoded: lhs.decoded || opNode.decoded || rhs.decoded,
+				inFence: lhs.inFence || opNode.inFence || rhs.inFence,
+			})
+			return
+		}
 		compKind = CompPipelineChain
 		sk := StructProducerConsumer
 		if opNode.op == OpRedirect {

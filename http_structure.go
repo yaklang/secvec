@@ -55,7 +55,7 @@ func (w *HTTPRegionWorkspace) isolatedTerminator(i int, sc *ragel.Scratch) bool 
 // Require every byte to be a letter or one punctuation mark on a complete
 // scalar. Preserve the original conflict bit for all other resolutions.
 func neutralRankedField(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, sc *ragel.Scratch) bool {
-	return st != nil && sc != nil && (sc.ZeroTrackEffects() || sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{}) &&
+	return st != nil && sc != nil && (sc.ZeroDecisionEffects() || sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{}) &&
 		m.risk == 0 && !m.noTrack && !m.overflow && !m.filename &&
 		(f.loc == LocQuery || f.loc == LocBody) && m.component == httpValueOnly &&
 		!st.HasDecoded && st.B64Len == 0 && st.BytesTotal == len(f.value) && st.Alphas > 0 &&

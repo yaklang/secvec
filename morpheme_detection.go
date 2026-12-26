@@ -20,7 +20,8 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 
 type islandView struct {
 	transfer, hypothesis, operand, compact, columns, layout, pair bool
-	singleView, stopAfterRetained                                 bool
+	singleView, preForkDerived, stopAfterRetained                 bool
+	activeGrammars                                                uint32
 }
 
 func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
@@ -30,6 +31,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	w := o.ws
 	cfg := morpheme.DefaultConfig()
 	cfg.Mode = mode
+	cfg.ActiveGrammars = view.activeGrammars
 	cfg.HypothesisDecode = view.hypothesis
 	cfg.DeclaredOnly = mode != morpheme.ModePayload
 	cfg.StopOnOverflow = true
@@ -40,6 +42,8 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	privateView := view.operand || view.pair || view.compact || view.transfer || view.hypothesis
 	if view.singleView && mode != morpheme.ModePayload && !privateView && len(raw) <= int(cfg.Budget.MaxDecodeBytes) {
 		cfg.EnableDerivedView = false
+	} else if view.preForkDerived && mode != morpheme.ModePayload && !privateView && len(raw) < int(cfg.Budget.MaxAtoms) {
+		cfg.PreForkDerived = true
 	}
 	w.Reset(cfg)
 	if view.layout && !view.hypothesis {
@@ -74,6 +78,20 @@ type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause                bool
 	interruption, projection, invocation, qualified, filter, indexed                 bool
 	sourceDocument, sequence, method, transfer, dispatch, members, message, escaped  bool
+}
+
+func canStartEmbeddedHTTPRequest(st *ragel.StreamStats) bool {
+	okByte := func(b byte) bool {
+		if b == 0 {
+			return false
+		}
+		if b < ' ' || b >= 0x80 || b == '%' || b == '\\' || b == '&' {
+			return true
+		}
+		lb := b | 0x20
+		return lb == 'g' || lb == 'p' || lb == 'd'
+	}
+	return okByte(st.RawTrim.FirstByte) || (st.HasDecoded && okByte(st.NormTrim.FirstByte))
 }
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
@@ -152,7 +170,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	const message = 1<<'/' | 1<<'.' | 1<<':' | 1<<'-'
 	const pair = 1<<'\r' | 1<<'\n'
 	canHaveHiddenLineBreak := !st.SingleLayerURL || st.HighBytes != 0 || st.NormHighBytes != 0 || st.Backslashes != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0
-	g.message = g.message || mask&message == message && (mask&pair == pair || canHaveHiddenLineBreak && (st.URLEncBytes >= 6 || st.Backslashes >= 4))
+	canStartReq := canStartEmbeddedHTTPRequest(st)
+	g.message = g.message || canStartReq && mask&message == message && (mask&pair == pair || canHaveHiddenLineBreak && (st.URLEncBytes >= 6 || st.Backslashes >= 4))
 	// A filter has two operand gaps and a suffix marker. Counts are
 	// admission hints only. Wide digits and operators need not appear
 	// in the ASCII buckets, and URL encoding can hide their separators.
@@ -161,7 +180,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	// A compact, escaped assignment can carry its own grammar. The
 	// masks never bind the assignment to a field or establish syntax.
 	const target = 1<<'?' | 1<<'=' | 1<<'/' | 1<<'.' | 1<<':'
-	g.escaped = g.escaped || mask&target == target && st.URLEncBytes > 0 && (mask&pair != 0 || canHaveHiddenLineBreak && (st.Backslashes >= 4 || st.HasDecoded && st.RawByteMask[0]&(1<<'%') != 0))
+	g.escaped = g.escaped || canStartReq && mask&target == target && st.URLEncBytes > 0 && (mask&pair != 0 || canHaveHiddenLineBreak && (st.Backslashes >= 4 || st.HasDecoded && st.RawByteMask[0]&(1<<'%') != 0))
 	// A projection may have no digits, quotes or comparisons.
 	const listOrStar = 1<<',' | 1<<'*'
 
@@ -175,7 +194,9 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	// Percent or JSON escapes can hide an entire nested group from
 	// raw bracket counts. Admit the decoded shape using its existing mask.
 	const openHigh = 1<<('['-64) | 1<<('{'-64)
-	nested := st.HasDecoded && st.NormSymbols >= morpheme.MaxExprStackDepth &&
+	nested := st.HasDecoded &&
+		(st.URLEncBytes > 0 || st.Backslashes > 0 || st.HTMLEntCount > 0 || st.HexUniEsc > 0 || st.HighBytes > 0) &&
+		st.NormSymbols >= morpheme.MaxExprStackDepth &&
 		(st.NormByteMask[0]&(1<<'(') != 0 || st.NormByteMask[1]&openHigh != 0)
 	g.deep = g.deep || st.RawMaxBracketNest >= morpheme.MaxExprStackDepth || nested
 	g.fenced = g.fenced || st.HasFences
@@ -498,6 +519,21 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		gate.sourceDocument && !r.Alert && !r.Review && !messageOnly && !tagged {
 		return
 	}
+	// A confirmed expression can localize an unbound model/context
+	// result. Never displace an independent chain or unrelated evidence.
+	if s.checkMargins && !r.Review && !r.Incomplete && !r.Prediction.AllowlistVetoed && !gate.sourceDocument &&
+		(!r.Alert || (r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (!r.Evidence.Localized || r.Family == ClassSSTI && !r.Evidence.Decoded)) {
+		if d := s.marginInterpolation(trace); d.recover {
+			if r.Alert && r.Evidence.Localized {
+				if int(d.start) <= r.Evidence.ByteStart && int(d.end) >= r.Evidence.ByteEnd && islandSegment(segments, int(d.start)) == r.Evidence.Index {
+					r.Evidence.ByteStart, r.Evidence.ByteEnd = int(d.start), int(d.end)
+				}
+				return
+			}
+			commitIsland(r, segments, trace, d)
+			return
+		}
+	}
 	// A chain that locates a sensitive path or an address alone says
 	// nothing about how that literal will be consumed.
 	literal := r.Evidence.DominantChain == s.engine.prog.ChainName(s.engine.ids.pathSensitiveFile) ||
@@ -693,21 +729,29 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	if !d.recover || d.start >= d.end || int(d.end) > len(s.raw) || r.Alert && r.Source == PayloadFromBehavior && r.Family != "" && r.Family != d.family {
 		return
 	}
+	commitIsland(r, segments, trace, d)
+}
+
+func islandSegment(segments []SegmentSpan, start int) int {
 	// Never borrow a score, a chain name or a segment index from another
 	// part of the document. A verified local predicate has its own span.
 	idx, at := 0, 0
 	for _, seg := range segments {
-		if int(d.start) < seg.End {
+		if start < seg.End {
 			if seg.StartsFence || seg.Kind == SegKindHTMLCodeBlock || seg.Kind == SegKindMarkdownFence {
-				return
+				return -1
 			}
-			idx += (int(d.start) - at) / summaryDecodeBytes
+			idx += (start - at) / summaryDecodeBytes
 			break
 		}
 		idx += (seg.End - at + summaryDecodeBytes - 1) / summaryDecodeBytes
 		at = seg.End
 	}
-	if idx >= r.Segments {
+	return idx
+}
+func commitIsland(r *PayloadDetection, segments []SegmentSpan, trace *familyTrace, d islandDecision) {
+	idx := islandSegment(segments, int(d.start))
+	if idx < 0 || idx >= r.Segments {
 		return
 	}
 	r.Alert, r.Review, r.Family = true, false, d.family

@@ -27,16 +27,16 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 	var ok bool
 	switch {
 	case (f.loc == LocQuery || m.container == httpForm) && (st.URLEncBytes != 0 || st.QueryPlusDecoded):
-		b, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
-		if !ok && st.NullBytes != 0 {
-			b, ok = singlePercentDecodeKeepNul(raw, true, buf[:0])
+		b, ok = w.fieldViews(m).text(raw, st, sc, true, buf[:0])
+		if !ok && st.NullBytes != 0 && len(raw) <= len(buf) {
+			b, _, ok = w.fieldViews(m).percent(raw, st, sc, true, false)
 		}
 		if !ok {
 			return
 		}
 		tr = ragel.TrackDecoded
 	case m.container == httpJSON && (st.Backslashes > 0 || maskHas(&st.RawByteMask, '\\')) && !w.legacyJSONStrings:
-		b, ok = decodeJSONField(raw, buf[:0], false)
+		b, ok = w.fieldViews(m).json(raw, buf[:0], false)
 		if !ok {
 			b, ok = decodeJSONKeepUploadEscapes(raw, buf[:0])
 		}
