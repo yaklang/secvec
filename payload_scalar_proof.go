@@ -258,7 +258,12 @@ var nonEncodedScalarMask0, nonEncodedScalarMask1 = func() (uint64, uint64) {
 }()
 
 func hasRawOnlyPercentProofCue(raw []byte, rm, nm *[4]uint64) bool {
-	if maskHas(rm, '=') && (rm[0]&(1<<'&'|1<<';'|1<<',')) != 0 {
+	// Keep raw suffix and delimiter proofs even when the normalized
+	// representation can also be inspected.
+	if rm[0]&(1<<'.'|1<<'=') != 0 ||
+		maskHas(rm, '2') && (maskHas(rm, '6') || maskLetter(rm, 'c')) ||
+		maskHas(rm, '0') && (maskLetter(rm, 'a') || maskLetter(rm, 'd')) ||
+		maskLetter(rm, 'e') && maskHas(rm, '8') {
 		return true
 	}
 	if !maskHas(rm, '%') {

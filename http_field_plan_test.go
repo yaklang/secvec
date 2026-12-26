@@ -1,0 +1,75 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestNegotiationFieldRole(t *testing.T) {
+	for _, c := range []struct {
+		text        string
+		media, lang bool
+	}{
+		{"application/json", true, false},
+		{"text/html, application/xhtml+xml;q=0.95, */*;q=0.1", true, false},
+		{"en-US, zh-CN;q=0.65, *;q=0", false, true},
+		{"zh-Hant-TW", false, true},
+		{"English", false, true},
+		{"text/*;q=1.01", false, false},
+		{"text/", false, false},
+		{"image/*;", false, false},
+		{"en-US,", false, false},
+		{"application/json\n", false, false},
+		{"\xfftext/html", false, false},
+		{"", false, false},
+	} {
+		raw := []byte(c.text)
+		var m httpFieldMeta
+		var rm [4]uint64
+		var have bool
+		if m.acceptsNegotiation("accept", raw, &rm, &have) != c.media ||
+			m.acceptsNegotiation("accept-language", raw, &rm, nil) != c.lang ||
+			m.acceptsNegotiation("cookie", raw, &rm, nil) {
+			t.Errorf("unexpected negotiation role for %q", c.text)
+		}
+		if have && rm != computeBytePresenceMask(raw) {
+			t.Errorf("mask mismatch for %q", c.text)
+		}
+	}
+}
+
+func TestCookieWireForms(t *testing.T) {
+	for _, c := range []struct {
+		text  string
+		valid bool
+	}{
+		{"GA1.1.123456.1700000000", true},
+		{"GS2.2..123456", false},
+		{"fb.12.345678", true},
+		{`"abc_3=FF01-2"`, true},
+		{`"abc_3=FF01-Z"`, false},
+		{"ffff-01|abcd|111", true},
+		{"ffff-01||abcd", false},
+		{strings.Repeat("0", 41) + "|ab", false},
+		{strings.Repeat("A", 18) + "%3fKEY%3D" + strings.Repeat("0", 16), true},
+		{strings.Repeat("A", 18) + "?key=" + strings.Repeat("f", 65), false},
+		{" " + strings.Repeat("A", 18) + "?key=" + strings.Repeat("0", 16), false},
+		{strings.Repeat("a", 20) + "\x00ABC\ng", false},
+	} {
+		raw := []byte(c.text)
+		var m httpFieldMeta
+		var rm [4]uint64
+		var have bool
+		if m.acceptsCookieForm(raw, &rm, &have) != c.valid {
+			t.Errorf("wrong shape for %q", c.text)
+		}
+		if have && rm != computeBytePresenceMask(raw) {
+			t.Errorf("mask mismatch for %q", c.text)
+		}
+		if m.acceptsCookieForm(raw, &rm, nil) != c.valid {
+			t.Fatal("inconsistent cached facts")
+		}
+	}
+}

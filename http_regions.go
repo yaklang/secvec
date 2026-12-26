@@ -164,16 +164,6 @@ type HTTPRegionWorkspace struct {
 	out                           []HTTPRegion
 	peak                          [5]float32
 	preSkipDecBuf                 [4096]byte
-	cleanHdrMemo                  [32]cleanStdHdrCacheSlot
-}
-
-type cleanStdHdrCacheSlot struct {
-	h     uint64
-	n     uint16
-	shape uint8
-	fit   float32
-	name  string
-	raw   [384]byte
 }
 
 func (w *HTTPRegionWorkspace) ensureFast() *ragel.FastASCIIScratch {
@@ -3698,7 +3688,7 @@ func (w *HTTPRegionWorkspace) tryFastCleanBrowserHeaderScalar(index int, raw []b
 		}
 		maxNest = 1
 	} else if isAccept {
-		if len(raw) < 4 || len(raw) > 384 || !isStrictCleanAcceptHeader(raw, &rawMask) {
+		if len(raw) < 4 || len(raw) > 384 || !m.acceptsNegotiation(f.name, raw, &rawMask, nil) {
 			return 0, 0, 0, false, 0, false
 		}
 	} else if isURLHdr {

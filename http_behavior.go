@@ -254,33 +254,15 @@ func mayCaptureDestination(f httpParamRef, m *httpFieldMeta, raw []byte, st *rag
 		if !isASCIIAlphaByte(fb) || st.RawByteMask[0]&(1<<':') == 0 {
 			return false
 		}
-		if st.RawByteMask[0]&(1<<'/') == 0 {
-			lfb := fb | 0x20
-			if lfb != 'j' && lfb != 'v' && lfb != 'd' && lfb != 'h' {
-				return false
-			}
-		}
-		if st.RawTrim.LeadWS == 0 {
-			lim := min(len(raw), 33)
-			colon := findByte(raw[:lim], ':')
-			if (len(raw) > 33 && colon < 0) || (colon >= 0 && colon+1 < len(raw) && raw[colon+1] == ':') {
-				return false
-			}
+		if st.RawTrim.LeadWS == 0 && len(raw) > 33 && findByte(raw[:33], ':') < 0 {
+			return false
 		}
 	} else if st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen > 0 && st.Backslashes == 0 &&
 		st.HighBytes == 0 && st.NormHighBytes == 0 && st.NullBytes == 0 &&
 		!maskHas(&st.NormByteMask, '%') && (st.RawByteMask[1]|st.NormByteMask[1])&(1<<('\\'-64)) == 0 {
 		nfb := st.NormTrim.FirstByte
-		if nfb != '/' {
-			if !isASCIIAlphaByte(nfb) || st.NormByteMask[0]&(1<<':') == 0 {
-				return false
-			}
-			if st.NormByteMask[0]&(1<<'/') == 0 {
-				lnfb := nfb | 0x20
-				if lnfb != 'j' && lnfb != 'v' && lnfb != 'd' && lnfb != 'h' {
-					return false
-				}
-			}
+		if nfb != '/' && (!isASCIIAlphaByte(nfb) || st.NormByteMask[0]&(1<<':') == 0) {
+			return false
 		}
 	}
 	return true
@@ -1616,6 +1598,11 @@ func isStrictCleanFlatJSONCookieAnyElem(view []byte, allowValSpace, isCookie boo
 // The morphological projection certifies the original primitive set only.
 // Encoded tokens can still have independent evidence. Consult the live
 // track masks before this lane is reused, including on the short path.
+func scalarStructureCandidate(raw, view []byte, hasNorm bool, rm, vm *[4]uint64) bool {
+	return len(raw) > 0 && canObjectTemplatePreMask(raw, rm) ||
+		hasNorm && len(view) > 0 && canObjectTemplatePreMask(view, vm)
+}
+
 func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v *PVec2x, verifiedClean bool) {
 	if w.context.evidenceTier >= 3 {
 		return
@@ -1648,7 +1635,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				if isSecCHUAHeaderName(f.name) && isStrictCleanSecCHUA(rawSlice, rawMask) {
 					return
 				}
-				if (f.name == "accept" || f.name == "accept-language") && isStrictCleanAcceptHeader(rawSlice, rawMask) {
+				if (f.name == "accept" || f.name == "accept-language") && meta.acceptsNegotiation(f.name, rawSlice, rawMask, nil) {
 					return
 				}
 				if (f.name == "referer" || f.name == "origin") && isStrictCleanPublicHTTPURL(rawSlice, rawMask) {
@@ -1725,7 +1712,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					isStrictCleanAkamaiSensorCookie(normSlice, &st.NormByteMask) ||
 					isStrictCleanCookieKVList(normSlice, &st.NormByteMask, f.name) ||
 					(meta.component == httpValueOnly && (isStrictCleanFlatJSONCookieAnyElem(normSlice, true, true) ||
-						isStrictCleanTelemetryCookie(sc, rawSlice, normSlice, true, f.name, rawMask, &st.NormByteMask))) {
+						isStrictCleanTelemetryCookie(meta, sc, rawSlice, normSlice, true, f.name, rawMask, &st.NormByteMask))) {
 					return
 				}
 			}
@@ -1743,6 +1730,11 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		}
 	}
 	if beh == 0 {
+		// Lexically quiet is insufficient for structured user values.
+		if verifiedClean && (f.loc == LocQuery || f.loc == LocBody) &&
+			scalarStructureCandidate(rawSlice, normSlice, hasNorm, rawMask, viewMask) {
+			verifiedClean = false
+		}
 		noExecAndLaunch := verifiedClean &&
 			!sc.TrackHasFlag(tr, w.engine.flags.httpExecutable) &&
 			!sc.HasFlag(w.engine.flags.headerTransition) &&
@@ -1778,7 +1770,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				if (f.loc == LocQuery || f.loc == LocBody) && meta.component == httpValueOnly &&
 					!routingKey(unsafeStrBytes(f.name)) && !isNavigationOrURLTarget(f.name) {
 					if len(av) >= 2 && ((av[0] == '{' && av[len(av)-1] == '}') || (av[0] == '[' && av[len(av)-1] == ']')) &&
-						(st.BehaviorWitness&(ragel.WitnessProtoToken|(ragel.WitnessProtoToken<<ragel.WitnessNormShift))) == 0 &&
+						(sc.EnsureBehaviorWitness(rawSlice)&(ragel.WitnessProtoToken|(ragel.WitnessProtoToken<<ragel.WitnessNormShift))) == 0 &&
 						cookiePassesEncodedScalarGuardFast(f.loc, rawSlice, av, rawMask, avm) &&
 						(len(av) == 2 || isStrictCleanFlatJSONCookieAnyElem(av, true, false)) {
 						return
@@ -1813,9 +1805,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						return
 					}
 				}
-				if f.loc == LocHeader && !hasNorm && !meta.unfolded &&
-					f.name != "authorization" && f.name != "proxy-authorization" && f.name != "host" && f.name != "cookie" &&
-					!isProxyTrustHeaderName(f.name) && !reservedHTTPKey([]byte(f.name)) {
+				if f.loc == LocHeader && !hasNorm && !meta.unfolded && recurringHeader(f.name) {
 					const hdrSafeObf0 = uint64(0xffffffff) | (1 << '<') | (1 << '>') | (1 << '\'') | (1 << '"') | (1 << '(') | (1 << ')') | (1 << '#') | (1 << '$') | (1 << ';')
 					const hdrSafeObf1 = (1 << ('\\' - 64)) | (1 << ('`' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) | (1 << ('[' - 64)) | (1 << (']' - 64)) | (1 << ('^' - 64)) | (uint64(1) << 63)
 					if len(av) >= 2 && len(av) <= 1024 &&
@@ -2351,7 +2341,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				return 0, 0
 			}
 			if ((raw[0] == '{' && raw[len(raw)-1] == '}') || (raw[0] == '[' && raw[len(raw)-1] == ']')) &&
-				st.HighBytes == 0 && (st.BehaviorWitness&ragel.WitnessProtoToken) == 0 &&
+				st.HighBytes == 0 && (sc.EnsureBehaviorWitness(raw)&ragel.WitnessProtoToken) == 0 &&
 				(len(raw) == 2 || isStrictCleanFlatJSONArrayOrObjectLoc(raw, true, isCookie)) {
 				return 0, 0
 			}
@@ -2372,7 +2362,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				}
 				if len(norm) >= 2 && ((norm[0] == '{' && norm[len(norm)-1] == '}') || (norm[0] == '[' && norm[len(norm)-1] == ']')) &&
 					st.HighBytes == 0 && st.NormHighBytes == 0 &&
-					(st.BehaviorWitness&(ragel.WitnessProtoToken|(ragel.WitnessProtoToken<<ragel.WitnessNormShift))) == 0 &&
+					(sc.EnsureBehaviorWitness(raw)&(ragel.WitnessProtoToken|(ragel.WitnessProtoToken<<ragel.WitnessNormShift))) == 0 &&
 					(len(norm) == 2 || isStrictCleanFlatJSONArrayOrObjectLoc(norm, true, isCookie)) {
 					return 0, 0
 				}

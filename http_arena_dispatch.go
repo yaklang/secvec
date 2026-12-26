@@ -184,7 +184,7 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 		if isSecCHUAHeaderName(f.name) && isStrictCleanSecCHUA(raw, rm) {
 			return true
 		}
-		if (f.name == "accept" || f.name == "accept-language") && isStrictCleanAcceptHeader(raw, rm) {
+		if (f.name == "accept" || f.name == "accept-language") && meta.acceptsNegotiation(f.name, raw, rm, nil) {
 			return true
 		}
 		if (f.name == "referer" || f.name == "origin") && isStrictCleanPublicHTTPURL(raw, rm) {

@@ -212,7 +212,7 @@ type httpFieldMeta struct {
 	boundEvent, historyURL, benignSerialized       bool
 	benignUnsignedJWT, cleanBareResource           bool
 	navigationTarget, closedSearch                 bool
-	inputRole                                      uint8
+	inputRole, wireForm                            uint8
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
 	scope                                          int
 	parent                                         uint64

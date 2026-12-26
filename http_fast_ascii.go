@@ -721,7 +721,7 @@ func (w *HTTPRegionWorkspace) captureObfuscationFastASCII(index int, norm []byte
 				if isSecCHUAHeaderName(f.name) && isStrictCleanSecCHUA(rawSlice, rawMask) {
 					return
 				}
-				if (f.name == "accept" || f.name == "accept-language") && isStrictCleanAcceptHeader(rawSlice, rawMask) {
+				if (f.name == "accept" || f.name == "accept-language") && meta.acceptsNegotiation(f.name, rawSlice, rawMask, nil) {
 					return
 				}
 				if (f.name == "referer" || f.name == "origin") && isStrictCleanPublicHTTPURL(rawSlice, rawMask) {
