@@ -208,3 +208,11 @@ func (s *requestScan) projected(p *httpPathProjection, ua, body, origin []byte, 
 	}
 	return
 }
+
+// A separately framed path starts with no projected directories. Both
+// entry points consume the same segment and whole-path facts.
+func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb *httpParamBatch) ([]byte, int, int) {
+	var cursor ragel.PathPrefix
+	_ = cursor.Reset(pathFields)
+	return normalizePathPrefix(rawPath, reqBase, reqStr, tplBuf, pb, &cursor)
+}

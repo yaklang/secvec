@@ -561,7 +561,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 		var start ragel.StartLine
 		var requestHead ragel.HTTPHead
-		reqLine, remLines := requestHead.SplitStart(requestHTTPPlan, rawReq, &start)
+		var pathPrefix ragel.PathPrefix
+		reqLine, remLines := requestHead.SplitStartPath(requestHTTPPlan, rawReq, &start, pathFields, &pathPrefix)
 		m, target, rawPath, rawQuery, authority := requestFields(reqLine, &start)
 		ambiguous := start.Ambiguous
 		if ambiguous && sc.batch.regions != nil && sc.batch.regions.screen {
@@ -592,7 +593,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		sc.endpoint = append(sc.endpoint[:0], m...)
 		sc.endpoint = append(sc.endpoint, ' ')
-		endpoint, depth, dynCount := normalizePathInto(rawPath, rawReq, reqStr, sc.endpoint, pBatch)
+		endpoint, depth, dynCount := normalizePathPrefix(rawPath, rawReq, reqStr, sc.endpoint, pBatch, &pathPrefix)
 		pathSlots := len(pBatch.slots)
 		pathProjection := &pBatch.wireIntegrity.path
 		dynamicRequestPath = pathProjection.facts.Last&(1<<pathDynamic) != 0
@@ -1998,12 +1999,10 @@ var pathFields = func() *ragel.PathPlan {
 	return p
 }()
 
-func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb *httpParamBatch) (endpoint []byte, depth, dynCount int) {
+func normalizePathPrefix(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb *httpParamBatch, cursor *ragel.PathPrefix) (endpoint []byte, depth, dynCount int) {
 	projection := &pb.wireIntegrity.path
 	*projection = httpPathProjection{}
 	screen := pb.regions != nil && pb.regions.screen
-	var cursor ragel.PathReader
-	_ = cursor.Reset(pathFields, 0)
 	prefixLen := len(tplBuf)
 
 	addPath := func(index int, val []byte) {
@@ -2013,15 +2012,13 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			pb.addOverflow(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
 		}
 	}
-	rem := rawPath
 	var v ragel.PathSegment
 	embedded := false
 	for {
-		n, ok, err := cursor.Next(rem, true, &v)
+		ok, err := cursor.Next(rawPath, &v)
 		if err != nil {
 			panic(err)
 		}
-		rem = rem[n:]
 		if !ok {
 			projection.commit(cursor.Facts(), rawPath, screen)
 			break
