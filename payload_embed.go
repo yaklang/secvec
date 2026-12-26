@@ -396,33 +396,8 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 	if n >= 8 && raw[0] == 'P' && (raw[1] == 'D' || raw[1] == 'H') {
 		return false
 	}
-	x := identCharIdxLUT[raw[0]]
-	if x == 0 {
-		return false
-	}
-	if n == 1 {
-		return x <= 26
-	}
-	y := identCharIdxLUT[raw[1]]
-	if y == 0 {
-		return false
-	}
-	// Only the letter codes are in 1..26. Keep the smallest valid
-	// code to require a letter anywhere, including the first pair.
-	least := min(x, y)
-	for _, c := range raw[2:] {
-		z := identCharIdxLUT[c]
-		if z == 0 {
-			return false
-		}
-		idx := uint16(x)*identStride + uint16(y)
-		if eng.identRejectPairs[idx]>>(z&63)&1 != 0 {
-			return false
-		}
-		least = min(least, z)
-		x, y = y, z
-	}
-	return least <= 26
+	tags, hits, word := eng.identifierWords.MatchWord(raw)
+	return word && hits == 0 && tags&wordHasLetter != 0
 }
 
 // evaluateSegmentVector runs the single-pass minirehs/ragel compiled program and byte morphology

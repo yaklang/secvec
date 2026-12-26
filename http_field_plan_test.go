@@ -73,3 +73,33 @@ func TestCookieWireForms(t *testing.T) {
 		}
 	}
 }
+
+// A final dot in natural text is evaluated after the whole field's
+// separators are known. Supplying a mask early must not change this.
+func TestHTTPWordFieldCompletion(t *testing.T) {
+	w := new(HTTPRegionWorkspace)
+	w.engine = getRulesEngine()
+	w.views.fields = make([]httpFieldMeta, 1)
+	w.views.groups = make(map[httpGroup]httpGroupStats)
+	f := httpParamRef{loc: LocQuery, name: "caption"}
+	for _, c := range []struct {
+		text    string
+		allowed bool
+	}{
+		{"simple flower.", true},
+		{"simpleflower.", false},
+		{"simple  flower..", false},
+		{"simple flower", true},
+	} {
+		raw := []byte(c.text)
+		for _, early := range []bool{true, false} {
+			var mask [4]uint64
+			if early {
+				mask = computeBytePresenceMask(raw)
+			}
+			if ok := w.tryVerifyPreC99PureASCIIZeroSignal(0, raw, f, &mask, early); ok != c.allowed {
+				t.Errorf("caption %q, mask ready %v, accepted %v", c.text, early, ok)
+			}
+		}
+	}
+}

@@ -2096,6 +2096,7 @@ type httpFastScalarTables struct {
 	fastURLWordReject  [ragel.FlagWords]uint64
 	blockedRegsMask    [ragel.MaxRegs / 64]uint64
 	blockedURLRegsMask [ragel.MaxRegs / 64]uint64
+	words              *ragel.WordPlan
 	baseReject         identRejectTable
 	dotReject          identRejectTable
 	cleanWords         [httpCleanWordSlots]string
@@ -2300,6 +2301,7 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 			mark3(&t.dotReject, pfx)
 		}
 
+		t.words = compileHTTPWords(t)
 		// Self-certify common benign words and constant RFC header values directly
 		// against e.prog.ScanStream so every admitted entry is proven 0.0 ULP exact.
 		sc, err := e.prog.NewScratch()

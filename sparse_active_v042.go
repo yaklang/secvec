@@ -1348,9 +1348,6 @@ func hasPrototypeBytesFoldMasked(raw []byte, rm *[4]uint64) bool {
 	return fieldPrototype(nil, false, raw, rm)
 }
 
-// allIdentRunsPassEngine3Gram verifies in a single linear pass that every maximal
-// identifier run ([A-Za-z0-9_-]) in view passes the compiled C99 engine 3-gram
-// rejection bitset (eng.identRejectPairs), mathematically certifying zero C99 keyword hits.
 func isStage0Blocked2CharWord(b0, b1 byte) bool {
 	switch (uint16(b0|0x20) << 8) | uint16(b1|0x20) {
 	case 'i'<<8 | 'd', 'l'<<8 | 's', 's'<<8 | 'h', 'n'<<8 | 'c',
@@ -1368,132 +1365,88 @@ func isStage0Blocked2CharWord(b0, b1 byte) bool {
 	}
 }
 
-func passesFastStage0PureASCII3Gram(raw []byte, rm *[4]uint64, tables *httpFastScalarTables) bool {
-	n := len(raw)
-	hasDot := maskHas(rm, '.')
-	hasDotOrPath := hasDot || maskHas(rm, '/') || maskHas(rm, ':')
-	hasSep := maskHas(rm, ' ') || hasDotOrPath || maskHas(rm, '|') || maskHas(rm, ',')
-	segStart := 0
-	segAllDigits := true
-	var segClasses byte
-	var segBaseReject, segDotReject bool
-	var x, y uint8
-	var prev byte
-	checkSeg := func(end int) bool {
-		segLen := end - segStart
-		if segLen <= 0 {
-			return true
-		}
-		seg := raw[segStart:end]
-		if hasDot && segAllDigits {
-			if segLen > 1 && seg[0] == '0' {
-				return false
-			}
-			if segLen <= 3 && isReservedIPFirstOctet(parseSmallDecimal(seg)) {
-				return false
-			}
-		}
-		if segLen >= 16 && (segLen > 680 || segLen%4 != 1) &&
-			segClasses&(httpB64Upper|httpB64Other) == (httpB64Upper|httpB64Other) &&
-			(segClasses&httpB64Punct != 0 || segLen >= 24) &&
-			httpSegmentTriggersBase64Peek(seg, segClasses) {
-			return false
-		}
-		if segLen == 2 && hasSep && isStage0Blocked2CharWord(seg[0], seg[1]) {
-			return false
-		}
-		if segLen >= 3 && segLen <= 10 && isShortCommandActionWord(seg) {
-			return false
-		}
-		if segDotReject {
-			return false
-		}
-		if segBaseReject {
-			if segLen < 3 || segLen > 48 || !tables.isVerifiedCleanWord(seg) {
-				return false
-			}
-		}
-		return true
+const (
+	wordBaseHit = 1 << iota
+	wordPathHit
+)
+
+const (
+	pairAlways = 1 << iota
+	pairRepeated
+	wordNonDigit = 1 << 3
+)
+
+// Declare projections on the same token boundaries. Only the consumer
+// decides whether path and separator-specific evidence is relevant.
+func compileHTTPWords(t *httpFastScalarTables) *ragel.WordPlan {
+	spec := ragel.WordSpec{
+		Stride: identStride, Code: identCharIdxLUT, Tags: httpB64TokenClass,
+		Trigrams: [][]uint64{t.baseReject[:], t.dotReject[:]},
+		Pairs: []ragel.BytePair{
+			{First: '/', Second: '/', Bits: pairAlways},
+			{First: ':', Second: '/', Bits: pairAlways},
+			{First: ':', Second: ':', Bits: pairAlways},
+			{First: '0', Second: 'X', Bits: pairAlways},
+			{First: '0', Second: 'x', Bits: pairAlways},
+			{First: '.', Second: '.', Bits: pairRepeated},
+			{First: '-', Second: '-', Bits: pairRepeated},
+		},
 	}
-	for i := 0; i < n; i++ {
-		c := raw[i]
-		if (c == '/' && (prev == '/' || prev == ':')) ||
-			(c == ':' && prev == ':') ||
-			(prev == '0' && (c|0x20) == 'x') {
-			return false
-		}
-		z := identCharIdxLUT[c]
-		if z == 0 {
-			if !checkSeg(i) {
-				return false
-			}
-			segStart = i + 1
-			segAllDigits = true
-			segClasses = 0
-			segBaseReject, segDotReject = false, false
-			x, y = 0, 0
-			prev = c
-			continue
-		}
+	for c, id := range spec.Code {
 		if c < '0' || c > '9' {
-			segAllDigits = false
+			spec.Tags[c] |= wordNonDigit
 		}
-		segClasses |= httpB64TokenClass[c]
-		if i-segStart >= 2 {
-			idx := uint16(x)*identStride + uint16(y)
-			bit := uint64(1) << (z & 63)
-			if tables.baseReject[idx]&bit != 0 {
-				segBaseReject = true
-			}
-			if hasDotOrPath && tables.dotReject[idx]&bit != 0 {
-				segDotReject = true
-			}
+		if (id == 0 || id >= 37) && c != ' ' {
+			spec.Count[c>>6] |= 1 << uint(c&63)
 		}
-		x, y = y, z
-		prev = c
 	}
-	return checkSeg(n)
+	return mustWordPlan(spec)
+}
+
+// Span-level decisions can depend on separators later in the same
+// field. Defer these conditions until EOF instead of peeking ahead.
+func projectHTTPWords(raw []byte, tables *httpFastScalarTables) (mask [4]uint64, symbols int, repeated, ok bool) {
+	it := tables.words.Words(raw)
+	var ifDot, ifPath, ifSep bool
+	for part, more := it.Next(); more; part, more = it.Next() {
+		seg := raw[part.Start:part.End]
+		n := len(seg)
+		if part.Tags&wordNonDigit == 0 {
+			ifDot = ifDot || n > 1 && seg[0] == '0' || n <= 3 && isReservedIPFirstOctet(parseSmallDecimal(seg))
+		}
+		cls := part.Tags &^ wordNonDigit
+		if n >= 16 && (n > 680 || n%4 != 1) && cls&(httpB64Upper|httpB64Other) == httpB64Upper|httpB64Other &&
+			(cls&httpB64Punct != 0 || n >= 24) && httpSegmentTriggersBase64Peek(seg, cls) {
+			return
+		}
+		ifSep = ifSep || n == 2 && isStage0Blocked2CharWord(seg[0], seg[1])
+		ifPath = ifPath || part.Hits&wordPathHit != 0
+		if n >= 3 && n <= 10 && isShortCommandActionWord(seg) ||
+			part.Hits&wordBaseHit != 0 && (n < 3 || n > 48 || !tables.isVerifiedCleanWord(seg)) {
+			return
+		}
+	}
+	mask = it.Mask
+	dot := maskHas(&mask, '.')
+	path := dot || maskHas(&mask, '/') || maskHas(&mask, ':')
+	sep := path || maskHas(&mask, ' ') || maskHas(&mask, '|') || maskHas(&mask, ',')
+	ok = it.Pairs&pairAlways == 0 && !(ifDot && dot || ifPath && path || ifSep && sep)
+	return mask, it.Count, it.Pairs&pairRepeated != 0, ok
+}
+
+func passesFastStage0PureASCII3Gram(raw []byte, tables *httpFastScalarTables) bool {
+	_, _, _, ok := projectHTTPWords(raw, tables)
+	return ok
 }
 
 func allIdentRunsPassEngine3Gram(view []byte, eng *payloadRulesEngine) bool {
 	if eng == nil {
 		return false
 	}
-	n := len(view)
-	for i := 0; i < n; {
-		x := identCharIdxLUT[view[i]]
-		if x == 0 {
-			i++
-			continue
-		}
-		start := i
-		i++
-		if i >= n {
-			break
-		}
-		y := identCharIdxLUT[view[i]]
-		if y == 0 {
-			i++
-			continue
-		}
-		i++
-		for i < n {
-			z := identCharIdxLUT[view[i]]
-			if z == 0 {
-				break
-			}
-			idx := uint16(x)*identStride + uint16(y)
-			if eng.identRejectPairs[idx]>>(z&63)&1 != 0 {
-				return false
-			}
-			x, y = y, z
-			i++
-		}
-		run := view[start:i]
-		if len(run) >= 8 && run[0] == 'P' && (run[1] == 'D' || run[1] == 'H') {
-			return false
-		}
-		if len(run) >= 4 && hasMagicB64OrSerLead(run) {
+	it := eng.identifierWords.Words(view)
+	for part, more := it.Next(); more; part, more = it.Next() {
+		run := view[part.Start:part.End]
+		if part.Hits != 0 || len(run) >= 8 && run[0] == 'P' && (run[1] == 'D' || run[1] == 'H') || len(run) >= 4 && hasMagicB64OrSerLead(run) {
 			return false
 		}
 	}
@@ -2009,7 +1962,7 @@ func isStrictCleanCloudflareOrAnalyticsCookiePreC99(raw []byte, rm *[4]uint64, d
 				}
 			}
 			if allLow && !isExecExt(tld) && !hasPrototypeBytesFold(raw) &&
-				eng != nil && passesFastStage0PureASCII3Gram(raw, rm, getHTTPFastScalarTables(eng)) {
+				eng != nil && passesFastStage0PureASCII3Gram(raw, getHTTPFastScalarTables(eng)) {
 				return true
 			}
 		}
@@ -2735,57 +2688,19 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 		(1 << '<') | (1 << '=') | (1 << '>') | (1 << '?')
 	const rejectCommon1 = (1 << ('@' - 64)) | (1 << ('[' - 64)) | (1 << ('\\' - 64)) | (1 << (']' - 64)) |
 		(1 << ('^' - 64)) | (1 << ('`' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) | (uint64(1) << 63)
-	const alnum0 = uint64(0x3ff) << '0'
-	const alnum1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64))
-	allowSpaceAsNonSym := f.loc != LocCookie
-	syms := 0
-	if !haveMask {
-		for _, c := range [5]byte{raw[0], raw[n>>2], raw[n>>1], raw[(3*n)>>2], raw[n-1]} {
-			if c >= 0x80 || (c < 64 && (rejectCommon0&(uint64(1)<<c)) != 0) || (c >= 64 && (rejectCommon1&(uint64(1)<<(c-64))) != 0) {
-				return false
-			}
-		}
-		var m [4]uint64
-		for i := 0; i < n; i++ {
-			c := raw[i]
-			if c >= 0x80 {
-				return false
-			}
-			if c < 64 {
-				bit := uint64(1) << c
-				if (rejectCommon0 & bit) != 0 {
-					return false
-				}
-				m[0] |= bit
-				if (alnum0&bit) == 0 && !(allowSpaceAsNonSym && c == ' ') {
-					syms++
-				}
-			} else {
-				bit := uint64(1) << (c - 64)
-				if (rejectCommon1 & bit) != 0 {
-					return false
-				}
-				m[1] |= bit
-				if (alnum1 & bit) == 0 {
-					syms++
-				}
-			}
-		}
-		*rm = m
-	} else {
-		if (rm[2]|rm[3]) != 0 || (rm[0]&rejectCommon0) != 0 || (rm[1]&rejectCommon1) != 0 {
-			return false
-		}
-		for i := 0; i < n; i++ {
-			c := raw[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (allowSpaceAsNonSym && c == ' ')) {
-				syms++
-			}
-		}
+	if haveMask && (rm[2]|rm[3] != 0 || rm[0]&rejectCommon0 != 0 || rm[1]&rejectCommon1 != 0) {
+		return false
 	}
 	c0, cn := raw[0], raw[n-1]
-	if c0 == ' ' || cn == ' ' || c0 == '/' || c0 == ':' || c0 == '-' || c0 == '.' || (cn == '.' && !maskHas(rm, ' ')) {
+	if c0 == ' ' || cn == ' ' || c0 == '/' || c0 == ':' || c0 == '-' || c0 == '.' {
 		return false
+	}
+	exact, syms, repeated, ok := projectHTTPWords(raw, getHTTPFastScalarTables(w.engine))
+	if !ok || repeated || (cn == '.' && !maskHas(&exact, ' ')) || exact[2]|exact[3] != 0 || exact[0]&rejectCommon0 != 0 || exact[1]&rejectCommon1 != 0 {
+		return false
+	}
+	if !haveMask {
+		*rm = exact
 	}
 	switch f.loc {
 	case LocQuery, LocBody:
@@ -2796,9 +2711,6 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 			(n >= 6 && raw[2] == ' ' && (sliceHasPrefixASCII(raw, "mv ") || sliceHasPrefixASCII(raw, "cp ") || sliceHasPrefixASCII(raw, "dd ")))) {
 			return false
 		}
-		if (maskHas(rm, '.') && hasToken(raw, "..")) || (maskHas(rm, '-') && hasToken(raw, "--")) {
-			return false
-		}
 		if syms*10 > n {
 			return false
 		}
@@ -2806,16 +2718,14 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 			return false
 		}
 	case LocCookie:
-		if maskHas(rm, '+') || maskHas(rm, ' ') || (maskHas(rm, '.') && (hasToken(raw, "..") || hasTailExecExt(raw))) ||
-			(maskHas(rm, '-') && hasToken(raw, "--")) {
+		if maskHas(rm, '+') || maskHas(rm, ' ') || (maskHas(rm, '.') && hasTailExecExt(raw)) {
 			return false
 		}
 		if syms*10 > n && !isPureCleanCookiePipeMask(rm) {
 			return false
 		}
 	case LocHeader:
-		if (maskHas(rm, '.') && (hasToken(raw, "..") || hasTailExecExt(raw))) ||
-			(maskHas(rm, '-') && hasToken(raw, "--")) ||
+		if (maskHas(rm, '.') && hasTailExecExt(raw)) ||
 			(maskHas(rm, '|') && maskHas(rm, ':')) ||
 			mayBeSingleLineHeaderSpoofLead(raw, rm) {
 			return false
@@ -2827,11 +2737,6 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 	if hasACEDPrefix(raw) || hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw) ||
 		!cookiePassesEncodedScalarGuardFast(f.loc, raw, raw, rm, rm) ||
 		hasPrototypeBytesFoldMasked(raw, rm) {
-		return false
-	}
-	e := w.engine
-	tables := getHTTPFastScalarTables(e)
-	if !passesFastStage0PureASCII3Gram(raw, rm, tables) {
 		return false
 	}
 	if maskHas(rm, '.') && mayHaveRuntimeFactory(*rm, n) {
