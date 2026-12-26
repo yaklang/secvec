@@ -220,6 +220,7 @@ type httpFieldMeta struct {
 	rawRecord, normRecord, labelRecord             uint8
 	noEncodedProof                                 bool // only for the complete, unmodified raw value
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
+	cookieObject                                   byte // one-layer literal and space facts on a complete Cookie value
 	scope                                          int
 	parent                                         uint64
 	depth                                          int

@@ -46,7 +46,7 @@ func compileAdmissionText(kind admissionGrammar, forms *ragel.ASCIIClassifier) *
 	case admissionBrand:
 		add(textRepeated, ragel.WordContains, false, "..", "--")
 	case admissionRecord:
-		add(textRecordKey, ragel.WordContains, true, "alg", "jku", "x5u", "kid", "oast")
+		add(textRecordKey, ragel.WordContains, true, recordKeyParts...)
 	default:
 		add(textRepeated, ragel.WordContains, false, "..", "//", "--")
 		add(textKeyPart, ragel.WordContains, true, "eyj")
@@ -64,8 +64,15 @@ func compileAdmissionText(kind admissionGrammar, forms *ragel.ASCIIClassifier) *
 
 var (
 	cookieRecordText = compileAdmissionText(admissionRecord, nil)
-	displayText      = compileAdmissionText(admissionLabel, nil)
-	tagText          = compileAdmissionText(admissionLabel, compileWireForms(tagPair+"(?:,"+tagPair+")+,?"))
+	cookieWordsOnly  = func() *ragel.TextPlan {
+		p, err := ragel.CompileTextPlan(ragel.TextSpec{})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	displayText = compileAdmissionText(admissionLabel, nil)
+	tagText     = compileAdmissionText(admissionLabel, compileWireForms(tagPair+"(?:,"+tagPair+")+,?"))
 )
 
 type admissionText struct {
@@ -168,7 +175,26 @@ func (w *HTTPRegionWorkspace) cookieRecordField(m *httpFieldMeta, lane int, raw 
 		return false
 	}
 	encoded := maskHas(rm, '%')
-	x, ok := w.projectAdmission(m, lane, raw, encoded, cookieRecordText)
+	var x admissionText
+	var ok bool
+	if encoded && m.cookieObject&cookieObjectKnown != 0 {
+		// The committed plan recognized both literal sets, but never
+		// substitutes for the case-preserving layer or its strict policy.
+		// Keep the same layer available even on rejection.
+		if m.cookieObject&(cookieObjectSpace|cookieObjectMarker) == cookieObjectSpace {
+			x, ok = w.projectAdmission(m, lane, raw, true, cookieWordsOnly)
+		} else {
+			a := w.reserveLayer(m, lane, len(raw))
+			a.layer = containerPlan.Project(a.data[:0], raw, nil)
+			w.fieldViews(m).lane[0] = a.layer
+			x.view, x.mask, ok, _ = a.layer.Read(printableWirePlan)
+			if m.cookieObject&cookieObjectMarker != 0 {
+				return false
+			}
+		}
+	} else {
+		x, ok = w.projectAdmission(m, lane, raw, encoded, cookieRecordText)
+	}
 	if !ok || len(x.view) < 2 || x.classes&(textPrototype|textRecordKey) != 0 || x.wordRejected && maskHas(&x.mask, ' ') {
 		return false
 	}

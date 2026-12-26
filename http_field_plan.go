@@ -2,12 +2,7 @@
 
 package secvec
 
-import (
-	"regexp"
-	"strings"
-
-	"github.com/yaklang/minirehs/ragel"
-)
+import "github.com/yaklang/minirehs/ragel"
 
 const (
 	mediaToken = `[a-zA-Z0-9]+(?:[.+-][a-zA-Z0-9]+)*`
@@ -295,18 +290,12 @@ const (
 	prototypeIdentifier
 )
 
-var identifierForms = func() *ragel.ASCIIClassifier {
-	words := make([]string, len(prototypeLiterals))
-	for i, p := range prototypeLiterals {
-		words[i] = regexp.QuoteMeta(p.Text)
-	}
-	return compileWireForms(
-		`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`,
-		`[A-Za-z0-9_-]+`,
-		`[A-Za-z0-9-]+`,
-		`[A-Za-z0-9_.-]*(?i:`+strings.Join(words, "|")+`)[A-Za-z0-9_.-]*`,
-	)
-}()
+var identifierForms = compileWireForms(
+	`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`,
+	`[A-Za-z0-9_-]+`,
+	`[A-Za-z0-9-]+`,
+	`[A-Za-z0-9_.-]*(?i:`+prototypePattern+`)[A-Za-z0-9_.-]*`,
+)
 
 func isFastZeroSignalIdentifier(loc ParamLocation, raw []byte) bool {
 	n := len(raw)

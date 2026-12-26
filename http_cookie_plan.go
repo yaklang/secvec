@@ -1,6 +1,11 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"regexp"
+	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // Cookie and form values share the assignment grammar. The transport
 // chooses the field boundary and the meaning of '+'.
@@ -35,7 +40,34 @@ func cookieFragmentSchema() ragel.Schema {
 	}
 }
 
-func compileCookieFields(screen bool) *ragel.CookieGrammar {
+var recordKeyParts = []string{"alg", "jku", "x5u", "kid", "oast"}
+
+const (
+	cookieObjectMarker byte = 1 << iota
+	cookieObjectSpace
+	cookieObjectKnown
+)
+
+// The identifier and Cookie compilers consume the same escaped dictionary.
+var prototypePattern = func() string {
+	words := make([]string, len(prototypeLiterals))
+	for i, p := range prototypeLiterals {
+		words[i] = regexp.QuoteMeta(p.Text)
+	}
+	return strings.Join(words, "|")
+}()
+
+// Both marker classes veto the same admission rule. The separate space
+// output is the sole trigger for identifier-word evidence in that rule.
+var cookieObjectForms = func() *ragel.ASCIIClassifier {
+	parts := []string{prototypePattern}
+	for _, part := range recordKeyParts {
+		parts = append(parts, regexp.QuoteMeta(part))
+	}
+	return compileWireForms("(?si:.*(?:"+strings.Join(parts, "|")+").*)", "(?s:.* .*)")
+}()
+
+func cookieFieldSchema(screen bool) ragel.CookieSchema {
 	spec := ragel.CookieSpec{
 		NameContains:  commonNameWords,
 		NameSpecial:   " \t/%<>'\"\x60\x24{}()|\\",
@@ -55,7 +87,14 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 		schema.ExtraForms = overflowCookieValue
 		schema.MaxExtraBytes = 128
 	}
-	p, err := ragel.CompileCookieSchema(schema)
+	return schema
+}
+
+func compileCookieFields(screen bool) *ragel.CookieGrammar {
+	p, err := ragel.CompileCookieSchema(cookieFieldSchema(screen))
+	if err == nil && screen {
+		p, err = p.WithObjectForms(cookieObjectForms)
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -150,6 +189,9 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			pb.current.cookieProjection = pb.cookieProjections
 			if v.FormsKnown {
 				pb.current.wireForm = formChecked | uint16(v.Forms)
+				if screen && item.ExtraKnown {
+					pb.current.cookieObject = cookieObjectKnown | byte(item.ExtraForms)
+				}
 			}
 		}
 		pb.current.eventCandidate = item.AssignmentDepth == 1
@@ -157,6 +199,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		name := reqSliceString(reqBase, reqStr, k)
 		pb.addBytes(LocCookie, name, reqSliceString(reqBase, reqStr, value), embed)
 		pb.current.cookieProjection = 0
+		pb.current.cookieObject = 0
 		pb.current.wireForm = 0
 		pb.current.eventCandidate = false
 		pb.current.boundEvent = false
