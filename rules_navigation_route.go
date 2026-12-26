@@ -119,11 +119,12 @@ func delegatedRoute(origin, tail []byte, application, outerRelative bool, t *rag
 	fetchSeg := dispatch || eqFoldASCII(path, "fetch") || eqFoldASCII(path, "img") || eqFoldASCII(path, "preview")
 	shortBackslashRoute := !dispatch && len(path) >= 1 && len(path) <= 4
 	login := eqFoldASCII(path, "login") || eqFoldASCII(path, "signin") || eqFoldASCII(path, "logout")
-	collection := !dispatch && !fetchSeg && findByte(query, '&') >= 0
+	collection := false
 	external := false
 	var buf [maxProofBytes]byte
 	for len(query) > 0 {
-		pair, next, _ := takeOperand(query, '&')
+		pair, next, separated := takeOperand(query, '&')
+		collection = collection || separated && !fetchSeg
 		query = next
 		key, value, _ := takeOperand(pair, '=')
 		if len(value) == 0 {

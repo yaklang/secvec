@@ -332,7 +332,11 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 				if mask0&(1<<'='|1<<':'|1<<'*') != 0 || st.HighBytes != 0 {
 					mask |= candQuerySyntax
 				}
-				if mayCaptureDestination(f, meta, raw, st) {
+				requested := w.postCache.destinationRequested
+				if w.postCache.index != index || !w.postCache.destinationChecked {
+					requested = mayCaptureDestination(f, meta, raw, st)
+				}
+				if requested {
 					mask |= candDestination
 				}
 			}

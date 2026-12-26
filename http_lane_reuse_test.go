@@ -507,10 +507,10 @@ func TestCookieTelemetryFieldLifetime(t *testing.T) {
 }
 
 func TestSharedPostScanPolicyIsolation(t *testing.T) {
-	cache := postC99EvalCache{index: 2, obfChecked: true, obfClean: true, morphChecked: true, rawShape: true, telemetry: [2]uint8{1, 2}}
+	cache := postC99EvalCache{index: 2, destinationChecked: true, destinationRequested: true, obfChecked: true, obfClean: true, morphChecked: true, rawShape: true, telemetry: [2]uint8{1, 2}}
 	cache.cookieFacts[0] = cookieViewFacts{assignments: assignmentSimple, fileKnown: true, pathKnown: true, pathEvidence: true}
 	cache.nextShared(3)
-	if !cache.morphChecked || !cache.rawShape || !cache.cookieFacts[0].fileKnown || cache.cookieFacts[0].assignments != assignmentSimple || cache.cookieFacts[0].pathKnown || cache.obfChecked || cache.telemetry != [2]uint8{} {
+	if !cache.morphChecked || !cache.rawShape || !cache.cookieFacts[0].fileKnown || cache.cookieFacts[0].assignments != assignmentSimple || cache.cookieFacts[0].pathKnown || cache.obfChecked || cache.destinationChecked || cache.destinationRequested || cache.telemetry != [2]uint8{} {
 		t.Fatal("cross-field policy leak or dropped content facts")
 	}
 	cache.nextShared(5)

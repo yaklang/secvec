@@ -163,19 +163,20 @@ func isProxyTrustHeaderName(name string) bool {
 }
 
 type postC99EvalCache struct {
-	cookieFacts      [2]cookieViewFacts
-	index            int
-	head             [2]uint8
-	telemetry        [2]uint8
-	morphChecked     bool
-	morphOK          bool
-	rawShape         bool
-	decShape         bool
-	obfChecked       bool
-	obfClean         bool
-	islChecked       bool
-	islClean         bool
-	postDestCleanURL bool
+	cookieFacts                              [2]cookieViewFacts
+	index                                    int
+	head                                     [2]uint8
+	telemetry                                [2]uint8
+	morphChecked                             bool
+	morphOK                                  bool
+	rawShape                                 bool
+	decShape                                 bool
+	obfChecked                               bool
+	obfClean                                 bool
+	islChecked                               bool
+	islClean                                 bool
+	postDestCleanURL                         bool
+	destinationChecked, destinationRequested bool
 }
 
 func (w *HTTPRegionWorkspace) resetPostC99Cache(index int) {
@@ -1957,7 +1958,14 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 				mask0&qSyntax == qSyntax {
 				return 0, 0, false
 			}
-			if mayCaptureDestination(f, meta, raw, st) {
+			// Hand the requested role to this slot's consumer only.
+			// Another field can have the same bytes and a different name.
+			requested := mayCaptureDestination(f, meta, raw, st)
+			if w.postCache.index == index {
+				w.postCache.destinationChecked = true
+				w.postCache.destinationRequested = requested
+			}
+			if requested {
 				return 0, 0, false
 			}
 		}
@@ -2314,16 +2322,20 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			pureLongDot := st.URLEncBytes == 0 && !hasNorm && len(raw) > 4 &&
 				(rm[0]|vm[0])&(1<<'/') == 0 &&
 				(rm[1]|vm[1])&(1<<('\\'&63)|1<<('~'&63)) == 0
-			if uploadFilenameMasked(raw, false, rm).family != "" {
+			wire := w.cookieLane(index, sc, raw, false)
+			if wire.filename(raw, rm) {
 				return false
 			}
 			if !pureLongDot {
-				if w.fieldViews(meta).reference(false).fieldResourcePath(raw, f.name, rm).family != "" {
+				if wire.resource(raw, f.name, rm, w.fieldViews(meta).reference(false)) {
 					return false
 				}
-				if hasNorm && (uploadFilenameMasked(view, false, vm).family != "" ||
-					w.fieldViews(meta).reference(hasNorm).fieldResourcePath(view, f.name, vm).family != "") {
-					return false
+				if hasNorm {
+					projection := w.cookieLane(index, sc, view, true)
+					if projection.filename(view, vm) ||
+						projection.resource(view, f.name, vm, w.fieldViews(meta).reference(true)) {
+						return false
+					}
 				}
 			}
 		}
