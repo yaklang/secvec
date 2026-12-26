@@ -117,3 +117,41 @@ func TestProjectionJSONSteadyState(t *testing.T) {
 		t.Fatalf("allocations = %g", n)
 	}
 }
+
+func TestPercentLayerConsumptionOrder(t *testing.T) {
+	var v fieldProjections
+	defer v.release()
+	for _, input := range []string{"k=One%2Btwo+Three", "X%00abc%41", "%00%00abc", "%43bad%zz", "%FE", "hello+%20", "Ab%0A%01", "%", "a%00\x00", "x%25y", "a%2E.file"} {
+		b := []byte(input)
+		var storage [192]byte
+		for start := 0; start < 6; start++ {
+			v.reset()
+			for j := 0; j < 7; j++ {
+				mode := (start + j) % 6
+				form := mode >= 3
+				var got []byte
+				var mask [4]uint64
+				var ok bool
+				if mode%3 == 0 {
+					got, mask, ok = v.container(b, form, storage[:])
+				} else {
+					got, mask, ok = v.percent(b, nil, nil, form, mode%3 == 1)
+				}
+				p := []*ragel.PercentPlan{containerPlan, uriTextPlan, uriProofPlan, formContainerPlan, formTextPlan, formProofPlan}[mode]
+				var expected [4]uint64
+				want, valid := p.Decode(storage[:0], b, &expected)
+				if ok != valid || ok && (!bytes.Equal(got, want) || mask != expected) || !ok && (got != nil || mask != [4]uint64{}) {
+					t.Fatalf("consumer %d order %d input %q", mode, start, input)
+				}
+			}
+		}
+	}
+	v.release()
+	for _, buf := range v.expanded {
+		for _, c := range buf {
+			if c != 0 {
+				t.Fatal("expanded view retained")
+			}
+		}
+	}
+}

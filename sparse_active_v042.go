@@ -1777,7 +1777,7 @@ func isStrictCleanFlatJSONCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionW
 	return fieldRecordShape(dec, true, true)&recordObjectList != 0
 }
 
-func isStrictCleanAlnumPipeCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace) bool {
+func isStrictCleanAlnumPipeCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace) bool {
 	eng := w.engine
 	n := len(raw)
 	if n < 8 || n > 512 || (rm[2]|rm[3]) != 0 {
@@ -1854,7 +1854,7 @@ func isStrictCleanAlnumPipeCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegion
 		}
 		vm = &dm
 	}
-	if !cookiePassesEncodedScalarGuardFast(LocCookie, raw, view, rm, vm) ||
+	if !meta.passesEncodedGuard(LocCookie, raw, view, rm, vm) ||
 		hasPrototypeBytesFoldMasked(view, vm) ||
 		(maskHas(vm, '.') && hasTailExecExt(view)) {
 		return false
@@ -2564,7 +2564,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, all
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimStructuredLike+1), 0.80, nil)
 				return true, false
 			}
-			if n >= 8 && n <= 512 && (maskHas(&rm, '|') || maskHas(&rm, '%')) && isStrictCleanAlnumPipeCookiePreC99(raw, &rm, w) {
+			if n >= 8 && n <= 512 && (maskHas(&rm, '|') || maskHas(&rm, '%')) && isStrictCleanAlnumPipeCookiePreC99(fm, raw, &rm, w) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true, false
 			}

@@ -1058,12 +1058,12 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					!routingKey(unsafeStrBytes(f.name)) && !isNavigationOrURLTarget(f.name) {
 					if len(av) >= 2 && ((av[0] == '{' && av[len(av)-1] == '}') || (av[0] == '[' && av[len(av)-1] == ']')) &&
 						(sc.EnsureBehaviorWitness(rawSlice)&(ragel.WitnessProtoToken|(ragel.WitnessProtoToken<<ragel.WitnessNormShift))) == 0 &&
-						cookiePassesEncodedScalarGuardFast(f.loc, rawSlice, av, rawMask, avm) &&
+						meta.passesEncodedGuard(f.loc, rawSlice, av, rawMask, avm) &&
 						(len(av) == 2 || meta.recordForm(av, hasNorm, false, recordAny)) {
 						return
 					}
 					if isStrictCleanClientHintBrandList(av, avm) &&
-						cookiePassesEncodedScalarGuardFast(f.loc, rawSlice, av, rawMask, avm) {
+						meta.passesEncodedGuard(f.loc, rawSlice, av, rawMask, avm) {
 						return
 					}
 					const qbSafeProse0 = uint64(0xffffffff) | (1 << '"') | (1 << '#') | (1 << '$') | (1 << '%') |
@@ -1082,7 +1082,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						!hasToken(av, "..") && !hasToken(av, "--") && !hasToken(av, "''") &&
 						!hasMagicB64OrSerLead(rawSlice) && !hasMagicB64OrSerLead(av) &&
 						!hasCaseSensitiveB64Magic(rawSlice) && !hasCaseSensitiveB64Magic(av) &&
-						cookiePassesEncodedScalarGuardFast(f.loc, rawSlice, av, rawMask, avm) &&
+						meta.passesEncodedGuard(f.loc, rawSlice, av, rawMask, avm) &&
 						!fieldPrototype(sc, hasNorm, av, avm) &&
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
 						(!maskHas(avm, '.') || (uploadFilenameMasked(rawSlice, false, rawMask).family == "" &&
@@ -1120,7 +1120,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						!hasToken(av, "..") && !hasToken(av, "--") && !hasToken(av, "://") &&
 						!hasMagicB64OrSerLead(rawSlice) && !hasMagicB64OrSerLead(av) &&
 						!hasCaseSensitiveB64Magic(rawSlice) && !hasCaseSensitiveB64Magic(av) &&
-						cookiePassesEncodedScalarGuardFast(LocCookie, rawSlice, av, rawMask, avm) &&
+						meta.passesEncodedGuard(LocCookie, rawSlice, av, rawMask, avm) &&
 						!fieldPrototype(sc, hasNorm, av, avm) &&
 						(!maskHas(avm, '&') || !maskHas(avm, '=') || w.cookieLane(index, sc, av, hasNorm).keys(av)&assignmentDistinct != 0) &&
 						(!maskHas(avm, ':') || singleLineHeaderSpoofProof(av).family == "") &&
@@ -1262,7 +1262,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				(!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(viewMask, '%'))) &&
 				!maskHas(rawMask, '\\') && !maskHas(viewMask, '\\') &&
 				!mayInspectObfuscatedParam(rawSlice, rawMask, viewMask, f, meta, false) &&
-				cookiePassesEncodedScalarGuardFast(f.loc, rawSlice, av, rawMask, viewMask) &&
+				meta.passesEncodedGuard(f.loc, rawSlice, av, rawMask, viewMask) &&
 				isCleanPostC99ColonSlashToken(rawSlice, av, hasNorm, f.name, rawMask, viewMask) {
 				return
 			} else {
@@ -1279,7 +1279,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					(!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(viewMask, '%'))) &&
 					!maskHas(rawMask, '\\') && !maskHas(viewMask, '\\') &&
 					!mayInspectObfuscatedParam(rawSlice, rawMask, viewMask, f, meta, false) &&
-					cookiePassesEncodedScalarGuardFast(f.loc, rawSlice, av, rawMask, viewMask) &&
+					meta.passesEncodedGuard(f.loc, rawSlice, av, rawMask, viewMask) &&
 					isCleanPostC99ColonSlashToken(rawSlice, av, hasNorm, f.name, rawMask, viewMask) {
 					return
 				}
@@ -2064,12 +2064,12 @@ func encodedParameterProof(raw []byte, st *ragel.StreamStats) scalarProof {
 func encodedParameterWithViews(raw []byte, st *ragel.StreamStats, views *fieldProjections) scalarProof {
 	singleCleanURL := st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen > 0 && !maskHas(&st.NormByteMask, '%')
 	if !singleCleanURL || (st.NormTrim.FirstByte|0x20) == 'd' || st.NormTrim.FirstByte == '<' || st.NormTrim.FirstByte == '\'' || st.NormTrim.FirstByte == '"' {
-		if encodedBrowserDocument(raw, true) {
+		if views.encodedBrowserDocument(raw, true) {
 			return scalarProof{ClassXSS, "encoded_document"}
 		}
 	}
 	if !singleCleanURL || maskHas(&st.RawByteMask, '+') || maskHas(&st.NormByteMask, '+') {
-		if shiftedSQLDocument(raw, true) {
+		if views.shiftedSQLDocument(raw, true) {
 			return scalarProof{ClassSQLi, "encoded_statement"}
 		}
 	}
@@ -2092,11 +2092,11 @@ func encodedParameterWithViews(raw []byte, st *ragel.StreamStats, views *fieldPr
 		}
 		if mayNeedDecCheck {
 			var dst [344]byte
-			if n, _, ok := decodePercentIntoMasked(raw, dst[:]); ok && n < len(raw) {
-				if p := encodedScalar(dst[:n]); p.family != "" {
+			if dec, _, ok := views.container(raw, false, dst[:]); ok && len(dec) < len(raw) {
+				if p := encodedScalar(dec); p.family != "" {
 					return p
 				}
-				if p := objectTemplateScalarProof(dst[:n]); p.family != "" {
+				if p := objectTemplateScalarProof(dec); p.family != "" {
 					return p
 				}
 			}

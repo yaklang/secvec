@@ -193,7 +193,7 @@ func (views *fieldProjections) inspectHTTPObfuscatedParameter(rawSlice, normSlic
 				}
 			} else if hasSlash || hasQuote || !hasNorm || isPureBase64Mask(viewMask) ||
 				viewMask[0]&peeledTriggerMask0 != 0 || viewMask[1]&peeledTriggerMask1 != 0 {
-				return peelHTTPParameterPayloadCold(rawSlice, hasSlash, hasPct, hasQuote, view)
+				return views.peelHTTPParameterPayloadCold(rawSlice, hasSlash, hasPct, hasQuote, view)
 			}
 		}
 	}
@@ -1625,6 +1625,9 @@ func matchKnownDatabaseSyntax(b []byte, cues peelCue) HTTPBehavior {
 //
 //go:noinline
 func peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool, checked []byte) HTTPBehavior {
+	return (*fieldProjections)(nil).peelHTTPParameterPayloadCold(b, hasSlash, hasPct, hasQuote, checked)
+}
+func (views *fieldProjections) peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool, checked []byte) HTTPBehavior {
 	if len(b) < 12 || len(b) > 6144 {
 		return 0
 	}
@@ -1656,10 +1659,16 @@ func peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool, che
 	hasDecMask := false
 	if hasPct {
 		var urlBuf [2048]byte
-		un := urlDecodeCasePreservingMasked(view, urlBuf[:], &decMask)
+		var urlView []byte
+		if views != nil && len(view) <= len(urlBuf) && len(view) == len(b) && &view[0] == &b[0] {
+			form := findByte(view, '+') >= 0 && quotedFormCues.matches(view) != 0
+			urlView, decMask, _ = views.container(view, form, urlBuf[:])
+		} else {
+			n := urlDecodeCasePreservingMasked(view, urlBuf[:], &decMask)
+			urlView = urlBuf[:n]
+		}
 		hasDecMask = true
-		if un >= 8 {
-			urlView := urlBuf[:un]
+		if len(urlView) >= 8 {
 			if !bytes.Equal(urlView, view) {
 				// The scanner's normalized track can contain the exact same
 				// bytes. Only reuse recognition on byte equality: folding case

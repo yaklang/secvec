@@ -6,7 +6,10 @@ import "github.com/yaklang/minirehs/ragel"
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
 type fieldProjections struct {
-	lane               [2]ragel.PercentProjection
+	lane [2]ragel.PercentProjection
+
+	kept               [2]ragel.PercentProjection
+	expanded           [2][]byte
 	used               [2]int
 	output             [2][3 * maxProofBytes]byte
 	meta               *httpFieldMeta
@@ -19,6 +22,7 @@ type fieldProjections struct {
 
 func (v *fieldProjections) reset() {
 	v.lane = [2]ragel.PercentProjection{}
+	v.kept = [2]ragel.PercentProjection{}
 	v.meta = nil
 	v.jsonSource = nil
 }
@@ -29,29 +33,81 @@ func (v *fieldProjections) release() {
 	v.jsonUsed = 0
 	for i, n := range v.used {
 		clear(v.output[i][:n])
+		clear(v.expanded[i])
 		v.used[i] = 0
 	}
 }
 
-// The proof spelling preserves escaped NULs. Minirehs can also serve the
-// stricter text view from it, including conclusive UTF-8/NUL rejections.
-// A literal plus requires separate form and URI projections.
-func (v *fieldProjections) percent(raw []byte, st *ragel.StreamStats, sc *ragel.Scratch, form, text bool) ([]byte, [4]uint64, bool) {
-	i, primary, accept := 0, uriProofPlan, uriTextPlan
-	if form && (st == nil || st.BytesTotal != len(raw) || maskHas(&st.RawByteMask, '+')) {
-		i, primary, accept = 1, formProofPlan, formTextPlan
+// Keep one permissive, case-preserving transport layer for each
+// actual plus spelling. Minirehs applies the individual rejection,
+// UTF-8 and escaped-NUL policies using its committed decode trace.
+// Only a proof that preserves an escaped NUL needs additional storage.
+func (v *fieldProjections) layer(raw []byte, sc *ragel.Scratch, form bool, accept *ragel.PercentPlan) ([]byte, [4]uint64, bool) {
+	if len(raw) > len(v.output[0]) {
+		return nil, [4]uint64{}, false
 	}
-	if !text {
-		accept = primary
+	i, base := 0, containerPlan
+	if form {
+		i, base = 1, formContainerPlan
 	}
+	// The workspace binds projections to the complete field before
+	// admission. Private layers and subspans pass a nil receiver and may
+	// be backed by stack storage. Do not retain raw here.
 	slot := &v.lane[i]
+	if _, _, _, known := slot.Read(base); !known {
+		if _, _, _, shared := v.lane[1-i].Read(base); shared {
+			slot = &v.lane[1-i]
+			i = 1 - i
+		} else {
+			v.used[i] = max(v.used[i], len(raw))
+			*slot = base.Project(v.output[i][:0], raw, sc)
+		}
+	}
 	if b, m, ok, known := slot.Read(accept); known {
 		return b, m, ok
 	}
-	v.used[i] = max(v.used[i], len(raw))
-	*slot = primary.Project(v.output[i][:0], raw, sc)
-	b, m, ok, _ := slot.Read(accept)
+	if b, m, ok, known := v.kept[i].Read(accept); known {
+		return b, m, ok
+	}
+	if len(v.expanded[i]) < len(raw) {
+		v.expanded[i] = make([]byte, len(raw))
+	}
+	v.kept[i] = slot.ExpandNUL(v.expanded[i])
+	b, m, ok, _ := v.kept[i].Read(accept)
 	return b, m, ok
+}
+
+func (v *fieldProjections) percent(raw []byte, st *ragel.StreamStats, sc *ragel.Scratch, form, text bool) ([]byte, [4]uint64, bool) {
+	accept := uriProofPlan
+	if form {
+		accept = formProofPlan
+	}
+	if text {
+		accept = uriTextPlan
+		if form {
+			accept = formTextPlan
+		}
+	}
+	return v.layer(raw, sc, form, accept)
+}
+
+// A bounded consumer never borrows a truncated result. A prefix-only
+// caller uses its original destination when the source exceeds its cap.
+func (v *fieldProjections) container(raw []byte, form bool, dst []byte) ([]byte, [4]uint64, bool) {
+	p := containerPlan
+	if form {
+		p = formContainerPlan
+	}
+	if v != nil && len(raw) <= len(v.output[0]) {
+		b, m, ok := v.layer(raw, nil, form, p)
+		if len(b) > len(dst) {
+			return nil, [4]uint64{}, false
+		}
+		return b, m, ok
+	}
+	var mask [4]uint64
+	b, ok := p.Decode(dst[:0:len(dst)], raw, &mask)
+	return b, mask, ok
 }
 
 func (v *fieldProjections) text(raw []byte, st *ragel.StreamStats, sc *ragel.Scratch, form bool, fallback []byte) ([]byte, bool) {
