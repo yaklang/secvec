@@ -128,14 +128,14 @@ func TestHTTPRecurringValues(t *testing.T) {
 	// Equal first, middle, last and length. A collision alone and
 	// an occurrence beyond the preview should not enable sharing.
 	fields[4], fields[len(fields)-1] = []byte("brue"), []byte("blue")
-	if adjacent, recurring := regionReuseHints(fields); !adjacent || recurring {
+	if adjacent, recurring := regionReuseHintsForScan(fields, nil); !adjacent || recurring {
 		t.Fatal("only the adjacent pair repeats in the preview")
 	}
 	fields[4] = []byte("blue")
-	if adjacent, recurring := regionReuseHints(fields); !adjacent || !recurring {
+	if adjacent, recurring := regionReuseHintsForScan(fields, nil); !adjacent || !recurring {
 		t.Fatal("expected both kinds of repeats")
 	}
-	if adjacent, recurring := regionReuseHints(fields[:8]); adjacent || recurring {
+	if adjacent, recurring := regionReuseHintsForScan(fields[:8], nil); adjacent || recurring {
 		t.Fatal("unexpected admission for a short frame")
 	}
 }

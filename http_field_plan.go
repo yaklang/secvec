@@ -2,6 +2,8 @@
 
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
 const (
 	mediaToken = `[a-zA-Z0-9]+(?:[.+-][a-zA-Z0-9]+)*`
 	mediaRange = `(?:` + mediaToken + `/(?:` + mediaToken + `|\*)|\*/\*)`
@@ -120,4 +122,45 @@ func (m *httpFieldMeta) acceptsNumericMap(raw []byte, rm *[4]uint64, haveMask *b
 	}
 	bits, _ := prototypeOnly.MatchesMasked(raw, rm)
 	return bits&(1<<factPrototype) == 0
+}
+
+func isStrictCleanAlnumPipeCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace) bool {
+	eng := w.engine
+	n := len(raw)
+	if n < 8 || n > 512 || (rm[2]|rm[3]) != 0 {
+		return false
+	}
+	const segAllowed0 = (uint64(0x3ff) << '0') | (1 << '-') | (1 << '.') | (1 << '%')
+	const segAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64)) | (1 << ('|' - 64))
+	if (rm[0]&^segAllowed0) != 0 || (rm[1]&^segAllowed1) != 0 {
+		return false
+	}
+	if n >= 3 && raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J' {
+		return false
+	}
+	if eng == nil {
+		return false
+	}
+	var projected []byte
+	view := raw
+	if maskHas(rm, '%') {
+		projected = w.preSkipDecBuf[:n]
+		view = projected
+	}
+	cur := cookieParts.Start(eng.identifierWords)
+	reject := false
+	status := cur.Feed(raw, projected, true, func(part ragel.WordSpan) {
+		if !reject && !cleanIdentifierSpan(view, part) {
+			reject = true
+		}
+	})
+	if status != 0 || reject || cur.Bits[0]&(1<<factPrototype) != 0 {
+		return false
+	}
+	view = view[:cur.Bytes]
+	vm := rm
+	if projected != nil {
+		vm = &cur.Mask
+	}
+	return meta.passesEncodedGuard(LocCookie, raw, view, rm, vm) && (!maskHas(vm, '.') || !hasTailExecExt(view))
 }

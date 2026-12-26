@@ -304,3 +304,24 @@ func TestHTTPHeaderRoleDispatch(t *testing.T) {
 		}
 	}
 }
+
+// A prefilter may certify a field or enqueue it unchanged. Incomplete
+// speculative lanes would need a second execution on the same input.
+func TestHTTPUnresolvedFieldsHaveOneExecution(t *testing.T) {
+	files := token.NewFileSet()
+	for _, path := range []string{"http_regions.go", "sparse_active_v042.go"} {
+		f, err := parser.ParseFile(files, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if s, ok := n.(*ast.SelectorExpr); ok {
+				method := s.Sel.Name
+				if method == "MaterializeCurrent" || strings.HasPrefix(method, "Push") && strings.HasSuffix(method, "ZeroSignal") {
+					t.Errorf("%s must use one complete region execution, found %s", files.Position(s.Pos()), method)
+				}
+			}
+			return true
+		})
+	}
+}

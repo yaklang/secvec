@@ -158,9 +158,6 @@ type HTTPRegionWorkspace struct {
 	zeroSigSums                   [8]float32
 	zeroSigWindow                 [8]float32
 	activeCookieValues            int
-	zeroAnchors                   [2]zeroSignalAnchor
-	zeroAnchorN                   int
-	zeroNameAnchor                int
 	postCache                     postC99EvalCache
 	projections                   fieldProjections
 	prefixes                      [][88]float32
@@ -271,8 +268,6 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.zeroSigSums = [8]float32{}
 	w.zeroSigWindow = [8]float32{}
 	w.activeCookieValues = 0
-	w.zeroAnchorN = 0
-	w.zeroNameAnchor = -1
 	w.zeroActiveRequest = false
 	w.postCache = postC99EvalCache{index: -1}
 	w.sparseActive = w.computeSparseActiveEligible(cfg, global)
@@ -673,72 +668,15 @@ func (w *HTTPRegionWorkspace) scan() error {
 	// payload scan. Every field still goes through consume with its own
 	// name, position, context, ranking and evidence. Older scanners and
 	// observers that can alter a lane keep independent scans.
-	var adjacent, recurringHint bool
+	var recurringHint bool
 	if readOnly && !reuseNeutralValues && !reuseHTTPValues && w.headers == nil {
-		adjacent, recurringHint = regionReuseHintsForScan(b.rawSlices, w.views.fields)
-		if !adjacent {
-			for k := 1; k < len(b.rawSlices); k++ {
-				a, cur := b.rawSlices[k-1], b.rawSlices[k]
-				if len(a) > 0 && len(a) == len(cur) && a[0] == cur[0] && a[len(a)-1] == cur[len(cur)-1] &&
-					!w.views.fields[k-1].identifier && !w.views.fields[k].identifier && bytes.Equal(a, cur) {
-					adjacent = true
-					break
-				}
-			}
-		}
-		// A business binding can request a reducer by name. Otherwise
-		// sameValueMode can exclude each private grammar before folding
-		// a run, even when another field in the request needs one.
-		if adjacent && w.budget.business == nil {
-			reuse = true
-		}
+		_, recurringHint = regionReuseHintsForScan(b.rawSlices, w.views.fields)
+		// Adjacent inputs are confirmed at enqueue time. Private syntax
+		// excludes an individual lane in sameValueMode. A business binding
+		// can also request a reducer by name for otherwise identical fields.
+		reuse = reuse || w.budget.business == nil
 	}
-	scannerMode := 0 // 0=stopped, 1=arena24(single-CGO super-batch), 2=batch8(L2-resident 8 lanes + scanShared)
-	totalScanned := 0
-	totalBatches := 0
-	segmentedArena := false
-	finishActiveScanner := func() error {
-		if scannerMode == 0 {
-			return nil
-		}
-		st, err := w.scanner.Finish()
-		totalScanned += st.Scanned
-		totalBatches += st.Batches
-		scannerMode = 0
-		return err
-	}
-	ensureScannerMode := func(_ bool) error {
-		want := 2
-		if scannerMode == want {
-			return nil
-		}
-		if scannerMode != 0 {
-			segmentedArena = true
-			if err := finishActiveScanner(); err != nil {
-				return err
-			}
-		}
-		if hasSyntaxPlan {
-			if err := applySyntaxPlan(); err != nil {
-				return err
-			}
-			w.scanner.SetPerSlotSyntax(true)
-		}
-		if err := w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
-			return err
-		}
-		if want == 1 {
-			if !w.scanner.EnableArena() {
-				want = 2
-			}
-		} else if recurringHint {
-			if !w.scanner.ReuseUnobservedRegions() && reuse {
-				w.scanner.ReuseEqualRegions()
-			}
-		}
-		scannerMode = want
-		return nil
-	}
+	started := false
 	var keys rollingGramKeys
 	// Scalar projection owns a payload prefix. A queued value goes to
 	// consume with a different vector and never uses this scratch.
@@ -765,7 +703,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 			goto enqueueC99
 		}
 		if w.sparseActive {
-			skipped, _ := w.trySkipPreC99ZeroSignal(i, raw, allowRecurringHdr, extendedFastScalar, noObserver, dl)
+			skipped := w.trySkipPreC99ZeroSignal(i, raw, allowRecurringHdr, extendedFastScalar, noObserver, dl)
 			if skipped {
 				continue
 			}
@@ -917,13 +855,25 @@ func (w *HTTPRegionWorkspace) scan() error {
 			var err error
 			fm := &w.views.fields[i]
 			needSyntax := hasSyntaxPlan && (fm.argument != 0 || fm.dotQuote || w.budget.business != nil)
-			if err = ensureScannerMode(needSyntax); err != nil {
-				return err
+			if !started {
+				if hasSyntaxPlan {
+					if err = applySyntaxPlan(); err != nil {
+						return err
+					}
+					w.scanner.SetPerSlotSyntax(true)
+				}
+				if err = w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
+					return err
+				}
+				if recurringHint && !w.scanner.ReuseUnobservedRegions() && reuse {
+					w.scanner.ReuseEqualRegions()
+				}
+				started = true
 			}
 			queued++
 			// Empty values and scalars never reach the scanner. Reject
 			// different final bytes cheaply, then verify the full bytes and mode.
-			if scannerMode == 2 && reuse && len(raw) == len(prior) && prior[len(raw)-1] == raw[len(raw)-1] &&
+			if reuse && len(raw) > 0 && len(raw) == len(prior) && prior[len(raw)-1] == raw[len(raw)-1] &&
 				bytes.Equal(prior, raw) && w.shareLane(first, i) {
 				// Keep the logical batch boundary: a fast scalar may run
 				// before pending visitors, but never before a committed batch.
@@ -998,18 +948,18 @@ func (w *HTTPRegionWorkspace) scan() error {
 			}
 		}
 	}
-	err := finishActiveScanner()
+	var err error
+	if started {
+		st, finishErr := w.scanner.Finish()
+		b.stats.BatchedFields += st.Scanned
+		b.stats.PayloadBatches += st.Batches
+		err = finishErr
+	}
 	if reuseHTTPValues && w.repeats != nil && w.repeats.err != nil {
 		return w.repeats.err
 	}
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
-	b.stats.BatchedFields += totalScanned
-	if segmentedArena && !compacted && !recurringHint {
-		b.stats.PayloadBatches += (totalScanned + httpScanLanes - 1) / httpScanLanes
-	} else {
-		b.stats.PayloadBatches += totalBatches
-	}
 	return err
 }
 
@@ -1031,45 +981,6 @@ func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine)
 // observations do not consume lanes. Match RegionScanner's batch size.
 const httpScanLanes = 8
 
-func regionReuseHintsForSparseScan(fields [][]byte, meta []httpFieldMeta, slots []httpParamRef) (adjacent, recurring bool) {
-	if len(fields) < 3*httpScanLanes {
-		return false, false
-	}
-	var recent [64]uint16
-	checked := 0
-	for i, raw := range fields {
-		if i < len(meta) && (meta[i].identifier || meta[i].literal) {
-			continue
-		}
-		if i < len(slots) && (slots[i].loc == LocHeader || slots[i].loc == LocCookie || slots[i].loc == LocPath) {
-			continue
-		}
-		n := len(raw)
-		if n < 4 || n > 1024 {
-			continue
-		}
-		checked++
-		var key int
-		if n >= 8 {
-			key = valueBucket(raw)
-		} else {
-			key = int(raw[0]*13 ^ raw[n/2]*29 ^ raw[n-1] ^ byte(n))
-		}
-		k := key & 63
-		if j := int(recent[k]); j > 0 && bytes.Equal(fields[j-1], raw) {
-			if j == i {
-				adjacent = true
-			}
-			return adjacent, true
-		}
-		recent[k] = uint16(i + 1)
-		if checked >= 40 {
-			break
-		}
-	}
-	return adjacent, false
-}
-
 func regionReuseHintsForScan(fields [][]byte, meta []httpFieldMeta) (adjacent, recurring bool) {
 	const preview = 3 * httpScanLanes
 	if len(fields) < preview {
@@ -1080,35 +991,6 @@ func regionReuseHintsForScan(fields [][]byte, meta []httpFieldMeta) (adjacent, r
 		if i < len(meta) && meta[i].identifier {
 			continue
 		}
-		n := len(raw)
-		if n < 2 || n > 256 {
-			continue
-		}
-		var key int
-		if n >= 8 {
-			key = valueBucket(raw)
-		} else {
-			key = int(raw[0]*13 ^ raw[n/2]*29 ^ raw[n-1] ^ byte(n))
-		}
-		k := key & 63
-		if j := int(recent[k]); j > 0 && bytes.Equal(fields[j-1], raw) {
-			if j < i {
-				return adjacent, true
-			}
-			adjacent = true
-		}
-		recent[k] = uint8(i + 1)
-	}
-	return adjacent, false
-}
-
-func regionReuseHints(fields [][]byte) (adjacent, recurring bool) {
-	const preview = 3 * httpScanLanes
-	if len(fields) < preview {
-		return false, false
-	}
-	var recent [64]uint8
-	for i, raw := range fields[:preview] {
 		n := len(raw)
 		if n < 2 || n > 256 {
 			continue
@@ -1244,13 +1126,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	}
 	meta := &w.views.fields[i]
 	w.embed.sc = sc
-	if sc.Stats.ZeroSignalCertified {
-		if sc.Stats.HasDecoded {
-			meta.layers = 1
-		}
-	} else {
-		w.captureLane(i, len(raw), sc)
-	}
+	w.captureLane(i, len(raw), sc)
 	if w.sparseActive && repeated == nil && slot < 0 {
 		if meta.copies == 0 {
 			if shape, fit, ok := w.trySkipPostC99ZeroSignal(i, raw); ok {
@@ -1269,10 +1145,6 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			meta.copies = 0
 			return
 		}
-	}
-	if sc.Stats.ZeroSignalCertified {
-		_ = w.scanner.MaterializeCurrent(raw, sc)
-		w.captureLane(i, len(raw), sc)
 	}
 	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
 	var summary segmentSummary
