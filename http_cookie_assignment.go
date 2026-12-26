@@ -67,7 +67,7 @@ func inspectCookieAssignments(b []byte, labels bool, eng *payloadRulesEngine, ou
 				continue
 			}
 			m := computeBytePresenceMask(val)
-			if !isStrictCleanPublicHTTPURLPostC99(val, &m) {
+			if !(*referenceField)(nil).publicHTTP(val, &m, urlQuerySpaces) {
 				distinct = false
 				continue
 			}

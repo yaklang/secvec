@@ -171,7 +171,7 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.
 		if (f.name == "accept" || f.name == "accept-language") && meta.acceptsNegotiation(f.name, raw, rm, nil) {
 			return true
 		}
-		if (f.name == "referer" || f.name == "origin") && isStrictCleanPublicHTTPURL(raw, rm) {
+		if (f.name == "referer" || f.name == "origin") && w.fieldViews(meta).reference(false).publicHTTP(raw, rm, urlLiteral) {
 			return true
 		}
 		if isStrictCleanStandardHeader(f.name, raw, rm) {

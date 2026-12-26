@@ -264,7 +264,7 @@ func (w *HTTPRegionWorkspace) isPostDestVerifiedCleanPublicHTTPURL(index int, f 
 	}
 	if !st.HasDecoded && st.URLEncBytes == 0 {
 		return !hasTailExecExt(raw) && !fieldPrototype(sc, false, raw, &st.RawByteMask) &&
-			isStrictCleanPublicHTTPURLPostC99(raw, &st.RawByteMask) &&
+			w.fieldViews(meta).reference(false).publicHTTP(raw, &st.RawByteMask, urlQuerySpaces) &&
 			fieldResourcePathProofMasked(raw, f.name, &st.RawByteMask).family == ""
 	}
 	if !st.HasDecoded || st.NormLen <= 0 || st.NestedLayers > 2 || (st.NormByteMask[2]|st.NormByteMask[3]) != 0 {
@@ -276,7 +276,7 @@ func (w *HTTPRegionWorkspace) isPostDestVerifiedCleanPublicHTTPURL(index int, f 
 	}
 	return !hasTailExecExt(raw) && !hasTailExecExt(norm) &&
 		!fieldPrototype(sc, true, norm, &st.NormByteMask) &&
-		isStrictCleanPublicHTTPURLPostC99(norm, &st.NormByteMask) &&
+		w.fieldViews(meta).reference(true).publicHTTP(norm, &st.NormByteMask, urlQuerySpaces) &&
 		fieldResourcePathProofMasked(norm, f.name, &st.NormByteMask).family == ""
 }
 
@@ -1843,12 +1843,12 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			}
 		case "referer", "origin":
 			if !hasNorm {
-				isVerifiedCleanHeader = isStrictCleanPublicHTTPURL(raw, &st.RawByteMask)
+				isVerifiedCleanHeader = w.fieldViews(meta).reference(false).publicHTTP(raw, &st.RawByteMask, urlLiteral)
 			} else {
 				isVerifiedCleanHeader = st.RawByteMask[0]&(1<<'\n'|1<<'\r'|1<<0|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<'$') == 0 &&
 					st.RawByteMask[1]&(1<<('\\'&63)|1<<('|'&63)|1<<('{'&63)|1<<(0x60&63)) == 0 &&
 					!hasTailExecExt(raw) && !(maskHas(&st.RawByteMask, ';') && hasToken(raw, ";.")) &&
-					isStrictCleanPublicHTTPURLSafeQueryPct(norm, vm)
+					w.fieldViews(meta).reference(true).publicHTTP(norm, vm, urlQueryEscapes)
 			}
 		case "if-none-match", "etag":
 			isVerifiedCleanHeader = !hasNorm && isStrictCleanETagHeader(raw, &st.RawByteMask)
@@ -1988,7 +1988,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			}
 		} else {
 			reqClassical := allClassicalChecks
-			if ((f.loc == LocHeader && (f.name == "referer" || f.name == "origin") && isStrictCleanPublicHTTPURLSafeQueryPct(view, vm)) &&
+			if ((f.loc == LocHeader && (f.name == "referer" || f.name == "origin") && w.fieldViews(meta).reference(hasNorm).publicHTTP(view, vm, urlQueryEscapes)) &&
 				(!hasNorm || ((st.SingleLayerURL || plainURLLayer(raw, st)) && !hasActionablePercentDirect(raw)))) ||
 				(!hasNorm && st.Backslashes == 0 && (f.loc == LocQuery || f.loc == LocBody || f.loc == LocCookie) && maskHas(vm, '@') && isStrictCleanEmailAddr(view, vm)) {
 				reqClassical &^= checkAuthority
@@ -2407,7 +2407,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 					return true
 				}
 			case "referer", "origin":
-				if isStrictCleanPublicHTTPURL(raw, rm) {
+				if w.fieldViews(meta).reference(false).publicHTTP(raw, rm, urlLiteral) {
 					return true
 				}
 			case "if-none-match", "etag":
@@ -2449,7 +2449,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			rm[0]&(1<<'\n'|1<<'\r'|1<<0|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<'$') == 0 &&
 			rm[1]&(1<<('\\'&63)|1<<('|'&63)|1<<('{'&63)|1<<(0x60&63)) == 0 &&
 			!hasTailExecExt(raw) && !(maskHas(rm, ';') && hasToken(raw, ";.")) &&
-			isStrictCleanPublicHTTPURLSafeQueryPct(norm, vm) {
+			w.fieldViews(meta).reference(true).publicHTTP(norm, vm, urlQueryEscapes) {
 			return true
 		}
 	case LocQuery, LocBody:

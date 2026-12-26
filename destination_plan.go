@@ -8,6 +8,13 @@ const (
 	domainInterior = 1 << iota
 	domainPrefix
 	domainACE
+	domainServiceIO
+	domainIO
+	domainServiceME
+	domainME
+	domainPrivate
+	domainMetadata
+	domainGoog
 )
 
 const (
@@ -21,6 +28,9 @@ var destinationHost = func() *ragel.HostPlan {
 			"(?i:com|net|org|edu|gov|example)",
 			"(?i:example-.+)",
 			"(?i:xn--..+)",
+			"(?i:nip|sslip|xip)", "(?i:io)",
+			"(?i:localtest|lvh|vcap)", "(?i:me)",
+			"(?i:localhost|local|internal)", "(?i:metadata)", "(?i:goog)",
 		},
 		Decoded: []ragel.HostRuneRange{
 			{Lo: 'a', Hi: 'z', Bit: latinLabel}, {Lo: 'A', Hi: 'Z', Bit: latinLabel},
@@ -72,7 +82,10 @@ const (
 )
 
 var destinationSyntax = func() *ragel.ReferencePlan {
-	query, err := ragel.CompileLiteralMask([]ragel.LiteralBit{{Bit: 0, Text: "#intent;"}})
+	query, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
+		{Bit: 0, Text: "#intent;"},
+		{Bit: 1, Text: "--"}, {Bit: 1, Text: "; "},
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -87,6 +100,17 @@ var destinationSyntax = func() *ragel.ReferencePlan {
 		},
 		Tolerant: referenceWeb, Host: destinationHost, Query: query, MaxSeparators: 12, MaxAuthority: 384,
 		Separators: "／＼∕⁄⧸",
+		Components: &ragel.ReferenceComponents{
+			Schemes: referenceWeb,
+			Terms: compileFieldLiterals([]ragel.LiteralBit{
+				{Text: ".."}, {Text: ";."}, {Text: "models:/"}, {Text: "artifact_uri="},
+			}),
+			Extension: extensionForms,
+			PercentBytes: [4]uint64{
+				1<<' ' | 1<<',' | 1<<':' | 1<<';' | 1<<'/' | 1<<'?' | 1<<'=' | 1<<'&' | 1<<'+',
+				1 << ('|' & 63),
+			},
+		},
 	})
 	if err != nil {
 		panic(err)

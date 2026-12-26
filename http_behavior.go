@@ -567,148 +567,6 @@ func isStrictCleanAcceptHeader(view []byte, m *[4]uint64) bool {
 	return true
 }
 
-func isStrictCleanPublicHTTPURL(view []byte, m *[4]uint64) bool {
-	const bad0 = (uint64(1) << 33) - 1 | (1 << '"') | (1 << '\'') | (1 << '%') | (1 << '$') | (1 << '<') | (1 << '>')
-	const bad1 = (1 << ('@' & 63)) | (1 << ('[' & 63)) | (1 << ('\\' & 63)) | (1 << (']' & 63)) |
-		(1 << (0x60 & 63)) | (1 << ('{' & 63)) | (1 << ('|' & 63)) | (1 << ('}' & 63)) | (uint64(1) << 63)
-	if len(view) < 11 || len(view) > 4096 || (m[0]&bad0)|(m[1]&bad1)|m[2]|m[3] != 0 {
-		return false
-	}
-	last := view[len(view)-1]
-	if last == '?' || last == '.' {
-		return false
-	}
-	authEnd := 0
-	if sliceHasPrefixASCII(view, "https://") {
-		authEnd = 8
-	} else if sliceHasPrefixASCII(view, "http://") {
-		authEnd = 7
-	} else {
-		return false
-	}
-	if !verifyCleanFastPublicHTTPURL(view, authEnd, m) {
-		return false
-	}
-	rest := view[authEnd:]
-	if slash := findByte(rest, '/'); slash >= 0 {
-		tail := rest[slash:]
-		if sliceHasPrefixASCII(tail, "/./") {
-			return false
-		}
-		pathEnd := len(tail)
-		for i := 0; i < len(tail); i++ {
-			if tail[i] == '?' || tail[i] == '#' {
-				pathEnd = i
-				break
-			}
-		}
-		pathPart := tail[:pathEnd]
-		if dot := findLastByte(pathPart, '.'); dot > 0 && isExecExt(pathPart[dot+1:]) {
-			return false
-		}
-	}
-	if hasToken(view, "..") || (maskHas(m, ';') && hasToken(view, ";.")) {
-		return false
-	}
-	if maskLetter(m, 'm') && hasToken(view, "models:/") {
-		return false
-	}
-	if maskHas(m, '_') && maskHas(m, '=') && hasToken(view, "artifact_uri=") {
-		return false
-	}
-	return true
-}
-
-// isStrictCleanPublicHTTPURLSafeQueryPct extends isStrictCleanPublicHTTPURL for post-destination
-// obfuscation checks when a URL's query string contains residual benign RFC 3986 percent-escapes
-// (e.g. %20, %2C, %3A, %3B, %2F, %3F, %3D, %26, %2B, %7C from nested analytics query parameters).
-func isStrictCleanPublicHTTPURLSafeQueryPct(view []byte, m *[4]uint64) bool {
-	if !maskHas(m, '%') {
-		return isStrictCleanPublicHTTPURL(view, m)
-	}
-	const bad0 = (uint64(1) << 33) - 1 | (1 << '"') | (1 << '\'') | (1 << '$') | (1 << '<') | (1 << '>')
-	const bad1 = (1 << ('@' & 63)) | (1 << ('[' & 63)) | (1 << ('\\' & 63)) | (1 << (']' & 63)) |
-		(1 << (0x60 & 63)) | (1 << ('{' & 63)) | (1 << ('|' & 63)) | (1 << ('}' & 63)) | (uint64(1) << 63)
-	if len(view) < 14 || len(view) > 4096 || (m[0]&bad0)|(m[1]&bad1)|m[2]|m[3] != 0 {
-		return false
-	}
-	qIdx := findByte(view, '?')
-	if qIdx < 10 || findByte(view[:qIdx], '%') >= 0 {
-		return false
-	}
-	q := view[qIdx+1:]
-	for i := 0; i < len(q); i++ {
-		if q[i] != '%' {
-			continue
-		}
-		if i+2 >= len(q) {
-			return false
-		}
-		h1, h2 := ragel.ASCIIHexValue(q[i+1]), ragel.ASCIIHexValue(q[i+2])
-		if h1 < 0 || h2 < 0 {
-			return false
-		}
-		switch byte(h1<<4 | h2) {
-		case ' ', ',', ':', ';', '/', '?', '=', '&', '+', '|':
-		default:
-			return false
-		}
-		i += 2
-	}
-	noPctMask := *m
-	noPctMask[0] &^= 1 << '%'
-	return isStrictCleanPublicHTTPURL(view[:qIdx], &noPctMask) &&
-		!hasToken(view, "..") && !(maskHas(m, ';') && hasToken(view, ";.")) &&
-		!(maskLetter(m, 'm') && hasToken(view, "models:/")) &&
-		!(maskHas(m, '_') && maskHas(m, '=') && hasToken(view, "artifact_uri="))
-}
-
-func isStrictCleanPublicHTTPURLPostC99(view []byte, m *[4]uint64) bool {
-	if !maskHas(m, ' ') {
-		return isStrictCleanPublicHTTPURLSafeQueryPct(view, m)
-	}
-	const bad0 = (uint64(1) << 32) - 1 | (1 << '"') | (1 << '\'') | (1 << '$') | (1 << '<') | (1 << '>')
-	const bad1 = (1 << ('@' & 63)) | (1 << ('[' & 63)) | (1 << ('\\' & 63)) | (1 << (']' & 63)) |
-		(1 << (0x60 & 63)) | (1 << ('{' & 63)) | (1 << ('|' & 63)) | (1 << ('}' & 63)) | (uint64(1) << 63)
-	if len(view) < 14 || len(view) > 4096 || (m[0]&bad0)|(m[1]&bad1)|m[2]|m[3] != 0 {
-		return false
-	}
-	qIdx := findByte(view, '?')
-	if qIdx < 10 || findByte(view[:qIdx], ' ') >= 0 || findByte(view[:qIdx], '%') >= 0 {
-		return false
-	}
-	q := view[qIdx+1:]
-	if hasToken(q, "--") || (maskHas(m, ';') && hasToken(q, "; ")) {
-		return false
-	}
-	if maskHas(m, '%') {
-		for i := 0; i < len(q); i++ {
-			if q[i] != '%' {
-				continue
-			}
-			if i+2 >= len(q) {
-				return false
-			}
-			h1, h2 := ragel.ASCIIHexValue(q[i+1]), ragel.ASCIIHexValue(q[i+2])
-			if h1 < 0 || h2 < 0 {
-				return false
-			}
-			switch byte(h1<<4 | h2) {
-			case ' ', ',', ':', ';', '/', '?', '=', '&', '+', '|':
-			default:
-				return false
-			}
-			i += 2
-		}
-	}
-	headMask := *m
-	headMask[0] &^= (1 << ' ') | (1 << '%')
-	return isStrictCleanPublicHTTPURL(view[:qIdx], &headMask) &&
-		!hasToken(view, "..") && !(maskHas(m, ';') && hasToken(view, ";.")) &&
-		!(maskLetter(m, 'm') && hasToken(view, "models:/")) &&
-		!(maskHas(m, '_') && maskHas(m, '=') && hasToken(view, "artifact_uri="))
-}
-
 // The morphological projection certifies the original primitive set only.
 // Encoded tokens can still have independent evidence. Consult the live
 // track masks before this lane is reused, including on the short path.
@@ -752,14 +610,14 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				if (f.name == "accept" || f.name == "accept-language") && meta.acceptsNegotiation(f.name, rawSlice, rawMask, nil) {
 					return
 				}
-				if (f.name == "referer" || f.name == "origin") && isStrictCleanPublicHTTPURL(rawSlice, rawMask) {
+				if (f.name == "referer" || f.name == "origin") && w.fieldViews(meta).reference(false).publicHTTP(rawSlice, rawMask, urlLiteral) {
 					return
 				}
 			} else if (f.name == "referer" || f.name == "origin") &&
 				rawMask[0]&(1<<'\n'|1<<'\r'|1<<0|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<'$') == 0 &&
 				rawMask[1]&(1<<('\\'&63)|1<<('|'&63)|1<<('{'&63)|1<<(0x60&63)) == 0 &&
 				!hasTailExecExt(rawSlice) && !(maskHas(rawMask, ';') && hasToken(rawSlice, ";.")) &&
-				isStrictCleanPublicHTTPURLPostC99(normSlice, &st.NormByteMask) {
+				w.fieldViews(meta).reference(true).publicHTTP(normSlice, &st.NormByteMask, urlQuerySpaces) {
 				return
 			}
 		} else if f.loc == LocCookie && len(rawSlice) >= 5 {
@@ -1100,7 +958,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				}
 				if !hasNorm && (rawSlice[0]|32) == 'h' && maskHas(rawMask, '/') &&
 					!hasTailExecExt(rawSlice) && !(maskHas(rawMask, ';') && hasToken(rawSlice, ";.")) &&
-					isStrictCleanPublicHTTPURLPostC99(rawSlice, rawMask) &&
+					w.fieldViews(meta).reference(false).publicHTTP(rawSlice, rawMask, urlQuerySpaces) &&
 					w.fieldViews(meta).reference(false).fieldResourcePath(rawSlice, f.name, rawMask).family == "" {
 					return
 				}
@@ -1113,7 +971,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					st.NormByteMask[1]&(1<<('\\'&63)|1<<('|'&63)|1<<('{'&63)|1<<(0x60&63)) == 0 &&
 					!hasTailExecExt(rawSlice) && !hasTailExecExt(normSlice) &&
 					!(maskHas(viewMask, ';') && hasToken(normSlice, ";.")) &&
-					isStrictCleanPublicHTTPURLPostC99(normSlice, &st.NormByteMask) &&
+					w.fieldViews(meta).reference(true).publicHTTP(normSlice, &st.NormByteMask, urlQuerySpaces) &&
 					w.fieldViews(meta).reference(true).fieldResourcePath(normSlice, f.name, viewMask).family == "" {
 					return
 				}
@@ -1121,7 +979,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			if (meta.container != httpJSON || !maskHas(rawMask, '\\')) && maskHas(rawMask, '/') &&
 				!sc.HasFlag(w.engine.flags.headerTransition) && scalarProduct(rawSlice) && !sliceHasPrefixASCII(rawSlice, "phar://") {
 				if !hasNorm {
-					if (rawSlice[0]|32) == 'h' && isStrictCleanPublicHTTPURL(rawSlice, rawMask) {
+					if (rawSlice[0]|32) == 'h' && w.fieldViews(meta).reference(false).publicHTTP(rawSlice, rawMask, urlLiteral) {
 						return
 					}
 					if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
