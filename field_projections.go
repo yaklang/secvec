@@ -167,19 +167,34 @@ func (v *fieldProjections) encodedMasked(raw []byte, mask *[4]uint64) scalarProo
 	return v.meta.encodedProjection(raw, mask, v)
 }
 
-// json shares only the complete outer JSON string of the current field.
-// Each consumer applies its own tag policy even on an already decoded view.
+// Only a field owner may retain its source until the next handoff.
+// A negative size denotes an unmaterialized projection. A failed decode
+// is a committed result too, and must not restart on the next consumer.
+func (v *fieldProjections) bindJSON(raw []byte) {
+	if v != nil && v.jsonSource == nil && len(raw) > 0 && len(raw) <= len(v.escaped) {
+		v.jsonSource = raw
+		v.jsonSize = -1
+	}
+}
+
 func (v *fieldProjections) json(raw, fallback []byte, benign bool) ([]byte, bool) {
-	if v == nil || len(raw) == 0 || len(raw) > len(v.escaped) || len(fallback) != 0 {
+	if len(fallback) == 0 {
+		v.bindJSON(raw)
+	}
+	return v.readJSON(raw, fallback, benign)
+}
+
+// readJSON never retains the argument. Temporary, prefixed and nested
+// views therefore stay local even when the owning field is projected.
+// Independent consumers apply their own policy to the same tags.
+func (v *fieldProjections) readJSON(raw, fallback []byte, benign bool) ([]byte, bool) {
+	if v == nil || len(raw) == 0 || len(fallback) != 0 || len(v.jsonSource) != len(raw) || &v.jsonSource[0] != &raw[0] {
 		return decodeJSONField(raw, fallback, benign)
 	}
-	if v.jsonSource == nil {
-		v.jsonSource = raw
+	if v.jsonSize < 0 {
 		data, tags, ok := jsonFieldPlan.Decode(v.escaped[:0], raw, nil)
 		v.jsonSize, v.jsonTags, v.jsonOK = len(data), tags, ok
 		v.jsonUsed = max(v.jsonUsed, len(data))
-	} else if len(v.jsonSource) != len(raw) || &v.jsonSource[0] != &raw[0] {
-		return decodeJSONField(raw, fallback, benign)
 	}
 	return jsonFieldResult(v.escaped[:v.jsonSize:v.jsonSize], v.jsonTags, v.jsonOK, benign)
 }

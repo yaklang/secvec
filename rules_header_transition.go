@@ -414,6 +414,9 @@ func (views *fieldProjections) streamedLineProof(sc *ragel.Scratch, raw, dec []b
 	if len(dec) > 0 {
 		d = trackLiterals(sc, ragel.TrackDecoded, len(dec))
 	}
+	if len(raw) <= 1536 && maskHas(&st.RawByteMask, '\\') {
+		views.bindJSON(raw)
+	}
 	return views.checkLineViews(raw, dec, isJSONStr, &st.RawByteMask, &st.NormByteMask, nil, r, d)
 }
 
@@ -461,7 +464,7 @@ func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, r
 	if (isJSONStr || containsFoldSlice(raw, `\u000d`) || containsFoldSlice(raw, `\u000a`)) && findByte(raw, '\\') >= 0 {
 		if jsonView != nil {
 			view = jsonView
-		} else if v, ok := views.json(raw, buf1[:0], false); ok {
+		} else if v, ok := views.readJSON(raw, buf1[:0], false); ok {
 			view = v
 		}
 	} else if rm != nil && maskHas(rm, '%') || rm == nil && findByte(raw, '%') >= 0 {

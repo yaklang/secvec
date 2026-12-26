@@ -259,3 +259,28 @@ func TestProjectionMappedAndOriginalKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONBorrowedInput(t *testing.T) {
+	var v fieldProjections
+	owned := []byte("abc\\t")
+	v.bindJSON(owned)
+	// A same-length temporary slice may occur while the full view is
+	// pending. It must not be retained or fill the owner's projection.
+	if n := testing.AllocsPerRun(50, func() {
+		local := [5]byte{'x', 'y', 'z', '\\', 'n'}
+		var dst [5]byte
+		b, ok := v.readJSON(local[:], dst[:0], true)
+		if !ok || string(b) != "xyz\n" {
+			t.Fatal("temporary view")
+		}
+	}); n != 0 {
+		t.Fatalf("borrowed JSON allocated %.2f times", n)
+	}
+	if v.jsonSize >= 0 {
+		t.Fatal("temporary view committed as owner")
+	}
+	b, ok := v.readJSON(owned, nil, true)
+	if !ok || string(b) != "abc\t" {
+		t.Fatal("owner not recovered")
+	}
+}
