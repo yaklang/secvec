@@ -159,3 +159,27 @@ func (l *laneLexer) advanceSpaces(pos, k uint32) {
 	l.viewPos += k
 	bound.ViewEnd = l.viewPos
 }
+
+// literalTrack uses the raw mask, never the normalized alphabet. The
+// standalone API has no upstream byte facts, so it checks the source.
+func literalTrack(field []byte, mode InputMode, st *ragel.StreamStats) bool {
+	var first, second byte
+	switch mode {
+	case ModeQuery, ModeForm:
+		first, second = '%', '+'
+	case ModeJSON:
+		first, second = '\\', '\\'
+	default:
+		return true
+	}
+	if st != nil && st.BytesTotal == len(field) && st.RawByteMask != [4]uint64{} {
+		m := &st.RawByteMask
+		return m[first>>6]&(uint64(1)<<(first&63)) == 0 && m[second>>6]&(uint64(1)<<(second&63)) == 0
+	}
+	for _, c := range field {
+		if c == first || c == second {
+			return false
+		}
+	}
+	return true
+}

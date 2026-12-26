@@ -102,7 +102,7 @@ func literalPercentShape(t ragel.TrackTrimStats, mask uint64) bool {
 		mask&shape == shape && mask&(1<<'\''|1<<'"') != 0 && mask&(1<<'\n'|1<<'\r') == 0
 }
 
-func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(raw []byte, mode morpheme.InputMode, st *ragel.StreamStats, wireBase int) bool {
+func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(raw []byte, mode morpheme.InputMode, st *ragel.StreamStats, wireBase int, words *morpheme.IdentifierField) bool {
 	if wireBase != 0 || st.BytesTotal != len(raw) {
 		return false
 	}
@@ -124,7 +124,7 @@ func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(raw []byte, mode morpheme.
 			return true
 		}
 	}
-	return morpheme.DeclaredFieldCannotOverflowASCII(raw, mode)
+	return words.ProveLimits(raw, mode, st)
 }
 
 func fieldCannotOverflowStats(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, wireBase int) bool {
@@ -490,7 +490,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			return observedWS
 		}
 		mode := fieldMode(f.loc, m.container)
-		if w.fieldCannotOverflowFast(raw, mode, st, wireBase) {
+		if w.fieldCannotOverflowFast(raw, mode, st, wireBase, nil) {
 			if diagEntry != nil {
 				diagEntry.level = IslandLevelL2MicroScan
 			}
@@ -623,7 +623,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(jsonView, jsonLayoutEsc)
 				if noDup && (!litMask.Has(LampBracketOverflow) || shallowOK ||
 					len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) ||
-					w.fieldCannotOverflowFast(raw, fieldMode(f.loc, m.container), st, wireBase)) {
+					w.fieldCannotOverflowFast(raw, fieldMode(f.loc, m.container), st, wireBase, words)) {
 					if diagEntry != nil {
 						diagEntry.level = IslandLevelL2MicroScan
 					}

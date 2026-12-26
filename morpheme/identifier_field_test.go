@@ -149,3 +149,39 @@ func TestIdentifierFieldBudgetsAndIsolation(t *testing.T) {
 		t.Fatalf("transport spans %+v", work)
 	}
 }
+
+func TestIdentifierFieldIndependentConsumers(t *testing.T) {
+	p, err := CompileIdentifierPlan(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spans ragel.LexemeBuffer
+	w := NewWorkspace()
+	for _, mode := range []InputMode{ModeQuery, ModeJSON, ModeHTTPField} {
+		for _, text := range []string{"Tea and Coffee or Green Leaves", "Kitchen-wear and Shelf Labels", "Receipt 401 Size 23mm",
+			"Delivery%20Address+Postcode", "Recipe\\u0020Book Volume 2", "Fresh 色彩 Label"} {
+			src := []byte(text)
+			var work ragel.LexemeWork
+			f := projectLabels(p, src, 0, &spans, &work)
+			st := ragel.StreamStats{BytesTotal: len(src)}
+			for _, b := range src {
+				st.RawByteMask[b>>6] |= 1 << (b & 63)
+			}
+			want := DeclaredFieldCannotOverflowASCII(src, mode)
+			if got := f.ProveLimits(src, mode, &st); got != want {
+				t.Fatalf("limit proof changed for %d %q", mode, text)
+			}
+			checked := work.UsedWords
+			cfg := DefaultConfig()
+			cfg.DeclaredOnly = true
+			cfg.Mode = mode
+			w.Reset(cfg)
+			w.FeedProjected(src, &f)
+			w.InsertTransportBoundary()
+			w.Finish()
+			if text == "Tea and Coffee or Green Leaves" && (checked != 6 || work.UsedWords-checked != 6) {
+				t.Fatalf("lost spans between consumers %+v", work)
+			}
+		}
+	}
+}

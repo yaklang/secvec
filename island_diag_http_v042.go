@@ -442,7 +442,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 
 	mode := fieldMode(f.loc, m.container)
 	if allowedMask == LampBit(LampBracketOverflow) && hitsOut == nil {
-		if len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) || w.fieldCannotOverflowFast(raw, mode, st, wireBase) {
+		if len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) || w.fieldCannotOverflowFast(raw, mode, st, wireBase, words) {
 			return 0
 		}
 		return LampBit(LampBracketOverflow)
@@ -554,7 +554,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	}
 	// Exact stack/budget overflow check (replaces coarse gate.deep NormSymbols>=16 dry-fires).
 	if gate.deep && !lit.Has(LampBracketOverflow) {
-		if len(raw) >= 16 && !fieldCannotOverflowStats(raw, f, m, st, wireBase) && !w.fieldCannotOverflowFast(raw, mode, st, wireBase) {
+		if len(raw) >= 16 && !fieldCannotOverflowStats(raw, f, m, st, wireBase) && !w.fieldCannotOverflowFast(raw, mode, st, wireBase, words) {
 			lit |= LampBit(LampBracketOverflow)
 		}
 	}

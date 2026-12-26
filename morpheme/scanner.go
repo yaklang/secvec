@@ -2705,14 +2705,19 @@ func nextDeclaredASCIIByte(field []byte, i int, mode InputMode) (b byte, next in
 	return c, i + 1, true
 }
 
-// DeclaredFieldCannotOverflowASCII proves in a single zero-allocation byte pass
-// that DeclaredFieldOverflows(field, mode) is false. Returning false falls back
-// to full Workspace evaluation, guaranteeing 0.000% semantic drift.
+// DeclaredFieldCannotOverflowASCII proves that a declared field fits the
+// default limits. A failed proof still requires the existing budget reducer.
 func DeclaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 	return declaredFieldCannotOverflowASCII(field, mode)
 }
 
 func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
+	return (*IdentifierField)(nil).ProveLimits(field, mode, nil)
+}
+
+// ProveLimits accepts the complete original field statistics from the
+// current scan. Standalone callers without a track may pass nil.
+func (f *IdentifierField) ProveLimits(field []byte, mode InputMode, st *ragel.StreamStats) bool {
 	n := len(field)
 	if n < 16 {
 		return true
@@ -2720,22 +2725,10 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 	if n > 32760 {
 		return false
 	}
-
-	singleStream := true
-	if mode == ModeQuery || mode == ModeForm {
-		for k := 0; k < n; k++ {
-			if field[k] == '%' || field[k] == '+' {
-				singleStream = false
-				break
-			}
-		}
-	} else if mode == ModeJSON {
-		for k := 0; k < n; k++ {
-			if field[k] == '\\' {
-				singleStream = false
-				break
-			}
-		}
+	singleStream := literalTrack(field, mode, st)
+	var cursor ragel.LexemeCursor
+	if singleStream && f != nil && f.field.HasSpans() {
+		cursor = f.field.Cursor(field, 0)
 	}
 	if !singleStream && n > 16384 {
 		return false
@@ -2746,7 +2739,6 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 	prevWasOperand := false
 	afterValOp := false
 	var precMask uint16
-	var wbuf [8]byte
 
 	scopeClean := true
 	delimDepth := 0
@@ -2798,9 +2790,14 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			continue
 		}
 		if (b|0x20) >= 'a' && (b|0x20) <= 'z' || b == '_' {
-			wbuf[0] = b
-			wlen := 1
-			j := nextI
+			var word ragel.LexemeFacts
+			j := i + cursor.Word(&word, i, i, n-i)
+			match := word.Match
+			if j == i {
+				match = identifierWords.StartFacts().Match
+				match.Advance(rune(b))
+				j = nextI
+			}
 			for j < n {
 				c, nextJ, okC := nextDeclaredASCIIByte(field, j, mode)
 				if !okC {
@@ -2810,96 +2807,28 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 					if c == '-' && nextJ < n {
 						nc, _, okN := nextDeclaredASCIIByte(field, nextJ, mode)
 						if okN && ((nc|0x20) >= 'a' && (nc|0x20) <= 'z' || nc == '_') {
-							wlen = 8 // mixed hyphenated identifier cannot match any keyword
+							// A hyphenated name is a single operand, never a keyword.
+							match = ragel.LexemeMatch{}
 							j = nextJ
 							continue
 						}
 					}
 					break
 				}
-				if wlen < len(wbuf) {
-					wbuf[wlen] = c
-				}
-				wlen++
+				match.Advance(rune(c))
 				j = nextJ
 			}
-			isOpWord := false
-			if wlen >= 2 && wlen <= 7 {
-				word := wbuf[:wlen]
-				switch wlen {
-				case 2:
-					if eqFold2(word, 'o', 'r') {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec20
-					} else if eqFold2(word, 'i', 'n') || eqFold2(word, 'i', 's') {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec40
-					}
-				case 3:
-					if eqFold3(word, 'n', 'o', 't') {
-						isOpWord = true
-						stackers++
-						openOrUnary = true
-					} else if eqFold3(word, 'a', 'n', 'd') {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec25
-					} else if eqFold3(word, 'x', 'o', 'r') {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec22
-					} else if eqFold3(word, 'd', 'i', 'v') || eqFold3(word, 'm', 'o', 'd') {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec60
-					}
-				case 4:
-					if eqFold4(word, 'l', 'i', 'k', 'e') {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec40
-					}
-				case 5:
-					if eqFoldSlice(word, "where") {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec16
-					} else if eqFoldSlice(word, "ilike") || eqFoldSlice(word, "rlike") {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec40
-					}
-				case 6:
-					if eqFoldSlice(word, "having") {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec16
-					} else if eqFoldSlice(word, "regexp") {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec40
-					}
-				case 7:
-					if eqFoldSlice(word, "between") {
-						isOpWord = true
-						stackers++
-						precMask |= ovPrec40
-					}
+			spec := structuralClass(match.Classes())
+			if spec != nil && (spec.precedence != 0 || spec.op == OpNot) {
+				stackers++
+				precMask |= spec.precedence
+				openOrUnary = openOrUnary || spec.op == OpNot || !prevWasOperand
+				prevWasOperand = false
+				maxSt := 7 - delimDepth
+				if stackers > maxSt && (openOrUnary || bits.OnesCount16(precMask) > maxSt-1) {
+					return false
 				}
-				if isOpWord {
-					if !prevWasOperand {
-						openOrUnary = true
-					}
-					prevWasOperand = false
-					maxSt := 7 - delimDepth
-					if stackers > maxSt && (openOrUnary || bits.OnesCount16(precMask) > maxSt-1) {
-						return false
-					}
-				}
-			}
-			if !isOpWord {
+			} else {
 				prevWasOperand = true
 			}
 			afterValOp = false
