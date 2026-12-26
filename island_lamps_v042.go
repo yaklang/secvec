@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/morpheme"
 )
 
@@ -715,364 +715,6 @@ func init() {
 	l1DFA[sBQuote][ecSlash] = eShellSub
 }
 
-func classifyFoldedWordEC(word []byte) uint8 {
-	n := len(word)
-	if n < 2 || n > 20 {
-		return ecWord
-	}
-	c0 := word[0] | 0x20
-	c1 := word[1] | 0x20
-
-	// Prototype / classLoader pollution keywords
-	switch n {
-	case 5:
-		if eqFoldASCII(word, "class") {
-			return ecProtoKw
-		}
-	case 6:
-		if string(word) == "Object" {
-			return ecProtoKw
-		}
-	case 9:
-		if string(word) == "__proto__" || string(word) == "prototype" {
-			return ecProtoKw
-		}
-	case 11:
-		if string(word) == "constructor" || eqFoldASCII(word, "classloader") {
-			return ecProtoKw
-		}
-	}
-
-	// GraphQL selection keywords
-	if (n == 5 && string(word) == "query") ||
-		(n == 8 && (string(word) == "mutation" || string(word) == "fragment")) ||
-		(n == 12 && string(word) == "subscription") {
-		return ecGraphQLKw
-	}
-
-	// HTML on* event handler
-	if c0 == 'o' && c1 == 'n' && n >= 5 && n <= 18 && isKnownHTMLOnEventFold(word) {
-		return ecShellHeadKw
-	}
-
-	switch n {
-	case 2:
-		if c0 == 'o' && c1 == 'r' || (c0 == 'i' && c1 == 's') {
-			return ecSQLConnKw
-		}
-		if c0 == 'i' && c1 == 'f' {
-			return ecSQLFuncKw
-		}
-		if (c0 == 'i' && c1 == 'd') || (c0 == 's' && c1 == 'h') || (c0 == 'n' && c1 == 'c') || (c0 == 'l' && c1 == 's') {
-			return ecShellHeadKw
-		}
-	case 3:
-		if eqFoldASCII(word, "and") || eqFoldASCII(word, "xor") || eqFoldASCII(word, "not") ||
-			eqFoldASCII(word, "div") || eqFoldASCII(word, "mod") {
-			return ecSQLConnKw
-		}
-		if eqFoldASCII(word, "chr") || eqFoldASCII(word, "ord") || eqFoldASCII(word, "hex") ||
-			eqFoldASCII(word, "elt") || eqFoldASCII(word, "iif") || eqFoldASCII(word, "md5") {
-			return ecSQLFuncKw
-		}
-		if eqFoldASCII(word, "cmd") || eqFoldASCII(word, "cat") || eqFoldASCII(word, "env") ||
-			eqFoldASCII(word, "php") || eqFoldASCII(word, "awk") || eqFoldASCII(word, "sed") {
-			return ecShellHeadKw
-		}
-	case 4:
-		if eqFoldASCII(word, "from") || eqFoldASCII(word, "null") || eqFoldASCII(word, "like") ||
-			eqFoldASCII(word, "case") || eqFoldASCII(word, "when") || eqFoldASCII(word, "into") {
-			return ecSQLConnKw
-		}
-		if eqFoldASCII(word, "char") || eqFoldASCII(word, "cast") || eqFoldASCII(word, "user") {
-			return ecSQLFuncKw
-		}
-		if eqFoldASCII(word, "eval") || eqFoldASCII(word, "exec") || eqFoldASCII(word, "atob") {
-			return ecJSSinkKw
-		}
-		if eqFoldASCII(word, "bash") || eqFoldASCII(word, "curl") || eqFoldASCII(word, "wget") ||
-			eqFoldASCII(word, "perl") || eqFoldASCII(word, "ruby") || eqFoldASCII(word, "ping") ||
-			eqFoldASCII(word, "echo") {
-			return ecShellHeadKw
-		}
-	case 5:
-		if eqFoldASCII(word, "union") || eqFoldASCII(word, "rlike") {
-			return ecSQLStrongKw
-		}
-		if eqFoldASCII(word, "where") || eqFoldASCII(word, "ilike") {
-			return ecSQLConnKw
-		}
-		if eqFoldASCII(word, "sleep") || eqFoldASCII(word, "ascii") || eqFoldASCII(word, "unhex") ||
-			eqFoldASCII(word, "count") {
-			return ecSQLFuncKw
-		}
-		if eqFoldASCII(word, "alert") || eqFoldASCII(word, "popen") || eqFoldASCII(word, "fetch") {
-			return ecJSSinkKw
-		}
-		if eqFoldASCII(word, "uname") || eqFoldASCII(word, "chmod") {
-			return ecShellHeadKw
-		}
-	case 6:
-		if eqFoldASCII(word, "select") || eqFoldASCII(word, "having") || eqFoldASCII(word, "regexp") {
-			return ecSQLStrongKw
-		}
-		if eqFoldASCII(word, "concat") || eqFoldASCII(word, "substr") || eqFoldASCII(word, "nullif") {
-			return ecSQLFuncKw
-		}
-		if eqFoldASCII(word, "prompt") || eqFoldASCII(word, "import") || eqFoldASCII(word, "system") ||
-			eqFoldASCII(word, "assert") {
-			return ecJSSinkKw
-		}
-		if eqFoldASCII(word, "entity") || eqFoldASCII(word, "public") ||
-			eqFoldASCII(word, "whoami") || eqFoldASCII(word, "python") {
-			return ecShellHeadKw
-		}
-	case 7:
-		if eqFoldASCII(word, "waitfor") || eqFoldASCII(word, "declare") {
-			return ecSQLStrongKw
-		}
-		if eqFoldASCII(word, "between") {
-			return ecSQLConnKw
-		}
-		if eqFoldASCII(word, "convert") || eqFoldASCII(word, "version") {
-			return ecSQLFuncKw
-		}
-		if eqFoldASCII(word, "confirm") || eqFoldASCII(word, "phpinfo") || eqFoldASCII(word, "require") {
-			return ecJSSinkKw
-		}
-	case 8:
-		if eqFoldASCII(word, "pg_sleep") || eqFoldASCII(word, "make_set") || eqFoldASCII(word, "coalesce") ||
-			eqFoldASCII(word, "database") {
-			return ecSQLFuncKw
-		}
-		if eqFoldASCII(word, "Function") || eqFoldASCII(word, "passthru") {
-			return ecJSSinkKw
-		}
-		if eqFoldASCII(word, "nslookup") {
-			return ecShellHeadKw
-		}
-	case 9:
-		if eqFoldASCII(word, "benchmark") || eqFoldASCII(word, "substring") || eqFoldASCII(word, "updatexml") ||
-			eqFoldASCII(word, "dbms_pipe") {
-			return ecSQLFuncKw
-		}
-		if eqFoldASCII(word, "proc_open") {
-			return ecJSSinkKw
-		}
-	case 10:
-		if eqFoldASCII(word, "settimeout") || eqFoldASCII(word, "shell_exec") || eqFoldASCII(word, "execscript") {
-			return ecJSSinkKw
-		}
-		if eqFoldASCII(word, "stylesheet") || eqFoldASCII(word, "powershell") {
-			return ecShellHeadKw
-		}
-	case 11:
-		if eqFoldASCII(word, "setinterval") {
-			return ecJSSinkKw
-		}
-	case 12:
-		if eqFoldASCII(word, "extractvalue") {
-			return ecSQLFuncKw
-		}
-	}
-	return ecWord
-}
-
-func isKnownHTMLOnEventFold(w []byte) bool {
-	switch len(w) {
-	case 5:
-		return eqFoldASCII(w, "oncut") || eqFoldASCII(w, "onaux")
-	case 6:
-		return eqFoldASCII(w, "onload") || eqFoldASCII(w, "onblur") || eqFoldASCII(w, "oncopy") ||
-			eqFoldASCII(w, "ondrag") || eqFoldASCII(w, "ondrop") || eqFoldASCII(w, "onplay") ||
-			eqFoldASCII(w, "onshow")
-	case 7:
-		return eqFoldASCII(w, "onerror") || eqFoldASCII(w, "onclick") || eqFoldASCII(w, "onfocus") ||
-			eqFoldASCII(w, "oninput") || eqFoldASCII(w, "onkeyup") || eqFoldASCII(w, "onpaste") ||
-			eqFoldASCII(w, "onwheel") || eqFoldASCII(w, "onclose") || eqFoldASCII(w, "onended") ||
-			eqFoldASCII(w, "onabort") || eqFoldASCII(w, "onreset")
-	case 8:
-		return eqFoldASCII(w, "onchange") || eqFoldASCII(w, "onsubmit") || eqFoldASCII(w, "ontoggle") ||
-			eqFoldASCII(w, "onscroll") || eqFoldASCII(w, "onresize") || eqFoldASCII(w, "onselect") ||
-			eqFoldASCII(w, "onsearch")
-	default:
-		return eqFoldASCII(w, "onmouseover") || eqFoldASCII(w, "onmouseenter") || eqFoldASCII(w, "onmouseleave") ||
-			eqFoldASCII(w, "onmousedown") || eqFoldASCII(w, "onmouseup") || eqFoldASCII(w, "onmousemove") ||
-			eqFoldASCII(w, "onmouseout") || eqFoldASCII(w, "onkeydown") || eqFoldASCII(w, "onkeypress") ||
-			eqFoldASCII(w, "ondblclick") || eqFoldASCII(w, "onfocusin") || eqFoldASCII(w, "onfocusout") ||
-			eqFoldASCII(w, "oncontextmenu") || eqFoldASCII(w, "onanimationstart") || eqFoldASCII(w, "onanimationend") ||
-			eqFoldASCII(w, "ontransitionend") || eqFoldASCII(w, "onpointerover") || eqFoldASCII(w, "onpointerdown") ||
-			eqFoldASCII(w, "onpointerenter") || eqFoldASCII(w, "onbeforetoggle") || eqFoldASCII(w, "oncontentvisibilityautostatechange")
-	}
-}
-
-// utf8LogicalKind classifies decoded non-ASCII UTF-8 runes without false-igniting on CJK/natural text.
-type utf8LogicalKind uint8
-
-const (
-	utf8NaturalWord   utf8LogicalKind = iota // CJK ideographs, Kana, Hangul, Latin/Arabic/etc. -> ecWord (0 lamps!)
-	utf8NaturalSpace                         // NBSP, CJK natural spaces/punctuation -> ecSpace (0 lamps!)
-	utf8ElideJoiner                          // ZWSP / BOM / soft-hyphen -> elided inline (reassembles SEL\u200BECT!)
-	utf8FoldedASCII                          // Fullwidth U+FF01..U+FF5E, Unicode slash, Math Alnum -> folded ASCII byte!
-	utf8ConfusableID                         // Cyrillic/Greek letter (checked for mixed-script homoglyph with ASCII!)
-	utf8InvalidOrCtrl                        // Invalid/overlong UTF-8 -> evasion control lamp
-)
-
-func classifyAndFoldUTF8Rune(r rune, width int) (utf8LogicalKind, byte) {
-	if r == utf8.RuneError && width == 1 {
-		return utf8InvalidOrCtrl, 0
-	}
-	// Fullwidth ASCII compatibility block U+FF01..U+FF5E ('！'..'～' -> '!'..'~')
-	if r >= 0xFF01 && r <= 0xFF5E {
-		return utf8FoldedASCII, byte(r - 0xFEE0)
-	}
-	// Zero-width / invisible token-splitting evasion joiners
-	if (r >= 0x200B && r <= 0x200F) || r == 0x2060 || r == 0xFEFF || r == 0x00AD || r == 0x034F {
-		return utf8ElideJoiner, 0
-	}
-	// C1 control whitespace (e.g. U+0085 NEL in 1%c2%85OR%c2%851=1) and Unicode spaces
-	if (r >= 0x0080 && r <= 0x009F) || r == 0x00A0 || r == 0x1680 ||
-		(r >= 0x2000 && r <= 0x200A) || r == 0x2028 || r == 0x2029 || r == 0x202F || r == 0x205F || r == 0x3000 {
-		if r >= 0x0080 && r <= 0x009F && r != 0x0085 {
-			return utf8InvalidOrCtrl, 0
-		}
-		return utf8FoldedASCII, ' '
-	}
-	// Unicode division/fraction/set slashes used in path traversal
-	if r == 0x2044 || r == 0x2215 || r == 0x29F8 || r == 0xFE68 {
-		return utf8FoldedASCII, '/'
-	}
-	// Mathematical Alphanumeric Symbols (U+1D400..U+1D7FF) -> fold to ASCII letter/digit!
-	if r >= 0x1D400 && r <= 0x1D7FF {
-		if r >= 0x1D7CE {
-			return utf8FoldedASCII, '0' + byte((r-0x1D7CE)%10)
-		}
-		off := int(r-0x1D400) % 52
-		if off < 26 {
-			return utf8FoldedASCII, 'A' + byte(off)
-		}
-		return utf8FoldedASCII, 'a' + byte(off-26)
-	}
-	// CJK general punctuation (。 ， 、 《 》 「 」 【 】 — …) -> natural separator (0 lamps!)
-	if (r >= 0x3001 && r <= 0x303F) || (r >= 0x2010 && r <= 0x2027) || (r >= 0xFE10 && r <= 0xFE4F) {
-		return utf8NaturalSpace, ' '
-	}
-	// Cyrillic (U+0400..U+052F) or Greek (U+0370..U+03FF): natural in pure Cyrillic/Greek words,
-	// confusable ONLY if mixed with ASCII inside the same identifier!
-	if (r >= 0x0370 && r <= 0x03FF) || (r >= 0x0400 && r <= 0x052F) {
-		return utf8ConfusableID, 'a'
-	}
-	// Standard CJK Ideographs (U+4E00..U+9FFF, U+3400..U+4DBF, U+20000..U+2FA1F),
-	// Kana (U+3040..U+30FF), Hangul (U+AC00..U+D7AF), Latin-1/Extended, Arabic, Devanagari, Emoji -> ecWord (0 lamps!)
-	return utf8NaturalWord, 'a'
-}
-
-// decodeLogicalStep decodes 1..6 physical wire bytes into a single logical step.
-func decodeLogicalStep(raw []byte, i int, mode morpheme.InputMode) (kind utf8LogicalKind, lb byte, next int, escaped, wideFolded bool) {
-	b := raw[i]
-	n := len(raw)
-	if (mode == morpheme.ModeQuery || mode == morpheme.ModeForm || mode == morpheme.ModePayload) && b == '%' && i+2 < n {
-		h, l := unhex(raw[i+1]), unhex(raw[i+2])
-		if h >= 0 && l >= 0 {
-			dec := byte(h<<4 | l)
-			if dec < 0x80 {
-				return utf8FoldedASCII, dec, i + 3, true, false
-			}
-			// Reassemble up to 4 percent-encoded UTF-8 bytes (e.g. %EF%BC%87 fullwidth quote or %E4%B8%AD CJK!)
-			var ubuf [4]byte
-			ubuf[0] = dec
-			ulen := 1
-			pos := i + 3
-			for ulen < 4 && pos+2 < n && raw[pos] == '%' {
-				h2, l2 := unhex(raw[pos+1]), unhex(raw[pos+2])
-				if h2 < 0 || l2 < 0 {
-					break
-				}
-				d2 := byte(h2<<4 | l2)
-				if d2 < 0x80 || d2 >= 0xC0 {
-					break
-				}
-				ubuf[ulen] = d2
-				ulen++
-				pos += 3
-				if utf8.FullRune(ubuf[:ulen]) {
-					break
-				}
-			}
-			r, rw := utf8.DecodeRune(ubuf[:ulen])
-			uk, fb := classifyAndFoldUTF8Rune(r, rw)
-			consumed := i + 3*rw
-			if rw <= 1 && !utf8.FullRune(ubuf[:1]) {
-				uk = utf8InvalidOrCtrl
-				consumed = i + 3
-			}
-			return uk, fb, consumed, true, uk == utf8FoldedASCII && r >= 0xFF01
-		}
-	}
-	if (mode == morpheme.ModeQuery || mode == morpheme.ModeForm) && b == '+' {
-		return utf8FoldedASCII, ' ', i + 1, true, false
-	}
-	if (mode == morpheme.ModeJSON || mode == morpheme.ModePayload) && b == '\\' && i+1 < n {
-		switch raw[i+1] {
-		case '"', '\\', '/':
-			return utf8FoldedASCII, raw[i+1], i + 2, true, false
-		case 'n':
-			return utf8FoldedASCII, '\n', i + 2, true, false
-		case 'r':
-			return utf8FoldedASCII, '\r', i + 2, true, false
-		case 't':
-			return utf8FoldedASCII, '\t', i + 2, true, false
-		case 'b':
-			return utf8FoldedASCII, '\b', i + 2, true, false
-		case 'f':
-			return utf8FoldedASCII, '\f', i + 2, true, false
-		case 'u':
-			if i+5 < n {
-				h0, h1, h2, h3 := unhex(raw[i+2]), unhex(raw[i+3]), unhex(raw[i+4]), unhex(raw[i+5])
-				if h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0 {
-					cp := rune(h0<<12 | h1<<8 | h2<<4 | h3)
-					if cp >= 0xD800 && cp <= 0xDBFF && i+11 < n && raw[i+6] == '\\' && raw[i+7] == 'u' {
-						l0, l1, l2, l3 := unhex(raw[i+8]), unhex(raw[i+9]), unhex(raw[i+10]), unhex(raw[i+11])
-						if l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0 {
-							lo := rune(l0<<12 | l1<<8 | l2<<4 | l3)
-							if lo >= 0xDC00 && lo <= 0xDFFF {
-								full := 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
-								uk, fb := classifyAndFoldUTF8Rune(full, 4)
-								return uk, fb, i + 12, true, uk == utf8FoldedASCII && full >= 0xFF01
-							}
-						}
-					}
-					if cp < 0x80 {
-						return utf8FoldedASCII, byte(cp), i + 6, true, false
-					}
-					uk, fb := classifyAndFoldUTF8Rune(cp, 2)
-					return uk, fb, i + 6, true, uk == utf8FoldedASCII && cp >= 0xFF01
-				}
-			}
-		}
-	}
-	if b == '&' && i+3 < n {
-		if i+4 <= n && eqFoldASCII(raw[i:i+4], "&lt;") {
-			return utf8FoldedASCII, '<', i + 4, true, false
-		}
-		if i+4 <= n && eqFoldASCII(raw[i:i+4], "&gt;") {
-			return utf8FoldedASCII, '>', i + 4, true, false
-		}
-		if i+6 <= n && eqFoldASCII(raw[i:i+6], "&quot;") {
-			return utf8FoldedASCII, '"', i + 6, true, false
-		}
-		if i+6 <= n && eqFoldASCII(raw[i:i+6], "&apos;") {
-			return utf8FoldedASCII, '\'', i + 6, true, false
-		}
-	}
-	if b < 0x80 {
-		return utf8FoldedASCII, b, i + 1, false, false
-	}
-	r, rw := utf8.DecodeRune(raw[i:])
-	uk, fb := classifyAndFoldUTF8Rune(r, rw)
-	return uk, fb, i + rw, false, uk == utf8FoldedASCII && r >= 0xFF01
-}
-
 // IgniteL1PureASCIIFast executes the L1 Micro-DFA directly over an already-decoded
 // pure ASCII buffer (plain raw or C99 sc.NormBytes()), avoiding all secondary
 // URL/JSON/HTML/UTF-8 decoding branches on the HTTP hot path.
@@ -1304,28 +946,16 @@ func IgniteL1PureASCIIFast(buf []byte) LampMask {
 			if state == sWordDotOrColon {
 				sawDottedWord = true
 			}
-			wStart := i
-			wHash := uint32(2166136261)
-			wHash = (wHash ^ uint32(buf[i])) * 16777619
-			i++
-			for i < n {
-				c := buf[i]
-				if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9')) {
-					break
-				}
-				wHash = (wHash ^ uint32(c)) * 16777619
-				lastTrimLB = c
-				i++
-			}
-			sub := buf[wStart:i]
-			wec := classifyFoldedWordEC(sub)
-			if wec == ecShellHeadKw && i < n && (sub[0]|0x20) == 'o' && (sub[1]|0x20) == 'n' &&
-				(buf[i] == '=' || buf[i] == ' ' || buf[i] == '\t') {
+			end, classes, wHash := islandWords.Prefix(buf[i:])
+			i += end
+			lastTrimLB = buf[i-1]
+			wec, event := islandWordClass(classes)
+			if event && i < n && (buf[i] == '=' || buf[i] == ' ' || buf[i] == '\t') {
 				lit |= uint32(LampBit(LampHTMLMarkup))
 			}
 			state = l1DFA[state][wec]
 			lit |= l1Emit[state]
-			prevLB = sub[len(sub)-1]
+			prevLB = lastTrimLB
 			lastWordHash = wHash
 			prevIsWord = true
 			prevWordWasShell = wec == ecShellHeadKw || wec == ecJSSinkKw
@@ -1435,11 +1065,13 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 		}
 	}
 
+	symbols := islandSymbolPlan(mode).Read(raw)
 	i := 0
 	for i < n {
 		tokStart := i
-		uk, lb, next, esc, wideFold := decodeLogicalStep(raw, i, mode)
-		i = next
+		cur := symbols.Next()
+		uk, lb, esc, wideFold := cur.Class, cur.Byte, cur.Source != ragel.SymbolRaw, cur.Tags&wideTag != 0
+		i = cur.End
 
 		switch uk {
 		case utf8ElideJoiner:
@@ -1460,21 +1092,22 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 			sawASCII := false
 			sawConfusable := (uk == utf8ConfusableID)
 			for i < n {
-				uk2, lb2, next2, _, _ := decodeLogicalStep(raw, i, mode)
+				peek := symbols.Peek()
+				uk2, lb2 := peek.Class, peek.Byte
 				if uk2 == utf8ElideJoiner {
-					i = next2
+					i = symbols.Next().End
 					continue
 				}
 				if uk2 == utf8NaturalWord || uk2 == utf8ConfusableID {
 					if uk2 == utf8ConfusableID {
 						sawConfusable = true
 					}
-					i = next2
+					i = symbols.Next().End
 					continue
 				}
 				if uk2 == utf8FoldedASCII && ((lb2 >= 'a' && lb2 <= 'z') || (lb2 >= 'A' && lb2 <= 'Z') || lb2 == '_' || (lb2 >= '0' && lb2 <= '9')) {
 					sawASCII = true
-					i = next2
+					i = symbols.Next().End
 					continue
 				}
 				break
@@ -1550,7 +1183,8 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 			nextIsAlnum := false
 			nextNonSpace := false
 			if i < n {
-				uk2, lb2, _, _, _ := decodeLogicalStep(raw, i, mode)
+				peek := symbols.Peek()
+				uk2, lb2 := peek.Class, peek.Byte
 				nextNonSpace = uk2 != utf8NaturalSpace && !(uk2 == utf8FoldedASCII && (lb2 == ' ' || lb2 == '\t' || lb2 == '\r' || lb2 == '\n'))
 				nextIsAlnum = uk2 == utf8FoldedASCII && ((lb2 >= 'a' && lb2 <= 'z') || (lb2 >= 'A' && lb2 <= 'Z') || (lb2 >= '0' && lb2 <= '9') || lb2 == '_')
 			}
@@ -1595,7 +1229,8 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 			sawJSONComma = true
 		case '<':
 			if i < n {
-				uk2, lb2, _, _, _ := decodeLogicalStep(raw, i, mode)
+				peek := symbols.Peek()
+				uk2, lb2 := peek.Class, peek.Byte
 				if uk2 == utf8FoldedASCII && ((lb2 >= 'a' && lb2 <= 'z') || (lb2 >= 'A' && lb2 <= 'Z') || lb2 == '/') {
 					openTagDepth++
 				}
@@ -1669,13 +1304,14 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 		case ecSpace:
 			spaceRuns++
 			for i < n {
-				uk2, lb2, next2, _, _ := decodeLogicalStep(raw, i, mode)
+				peek := symbols.Peek()
+				uk2, lb2 := peek.Class, peek.Byte
 				if uk2 == utf8ElideJoiner {
-					i = next2
+					i = symbols.Next().End
 					continue
 				}
 				if (uk2 == utf8FoldedASCII && (lb2 == ' ' || lb2 == '\t')) || uk2 == utf8NaturalSpace {
-					i = next2
+					i = symbols.Next().End
 					continue
 				}
 				break
@@ -1689,16 +1325,17 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 
 		case ecNum:
 			for i < n {
-				uk2, lb2, next2, _, _ := decodeLogicalStep(raw, i, mode)
+				peek := symbols.Peek()
+				uk2, lb2 := peek.Class, peek.Byte
 				if uk2 == utf8ElideJoiner {
-					i = next2
+					i = symbols.Next().End
 					continue
 				}
 				if uk2 != utf8FoldedASCII || lb2 < '0' || lb2 > '9' {
 					break
 				}
 				lastTrimLB = lb2
-				i = next2
+				i = symbols.Next().End
 			}
 			step(ecNum, tokStart, i, "<Num>")
 			prevLB = '0'
@@ -1711,32 +1348,32 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 				sawDottedWord = true
 			}
 			wordBuf[0] = lb
-			wHash := uint32(2166136261)
-			wHash = (wHash ^ uint32(lb)) * 16777619
+			word := islandWords.Start()
+			islandWords.Step(&word, lb)
 			wLen := 1
 			sawConfusable := false
 			for i < n {
-				uk2, lb2, next2, _, _ := decodeLogicalStep(raw, i, mode)
+				peek := symbols.Peek()
+				uk2, lb2 := peek.Class, peek.Byte
 				if uk2 == utf8ElideJoiner {
-					i = next2
+					i = symbols.Next().End
 					continue
 				}
 				if uk2 == utf8ConfusableID {
 					sawConfusable = true
 					wLen++
-					i = next2
+					i = symbols.Next().End
 					continue
 				}
-				if uk2 != utf8FoldedASCII || !((lb2 >= 'a' && lb2 <= 'z') || (lb2 >= 'A' && lb2 <= 'Z') || lb2 == '_' || (lb2 >= '0' && lb2 <= '9')) {
+				if uk2 != utf8FoldedASCII || !islandWords.Step(&word, lb2) {
 					break
 				}
-				wHash = (wHash ^ uint32(lb2)) * 16777619
 				if wLen < len(wordBuf) {
 					wordBuf[wLen] = lb2
 				}
 				wLen++
 				lastTrimLB = lb2
-				i = next2
+				i = symbols.Next().End
 			}
 			if sawConfusable {
 				recordEmit(uint32(LampBit(LampMemberWrite)|LampBit(LampJSONMembers)), tokStart, i, "<mixed-script-homoglyph>")
@@ -1747,13 +1384,12 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 				continue
 			}
 			sub := wordBuf[:min(wLen, len(wordBuf))]
-			wec := ecWord
-			if wLen <= len(wordBuf) {
-				wec = classifyFoldedWordEC(sub)
-			}
-			if wec == ecShellHeadKw && i < n {
-				ukNext, lbNext, nextAfterEq, _, _ := decodeLogicalStep(raw, i, mode)
-				if ukNext == utf8FoldedASCII && (sub[0]|0x20) == 'o' && (sub[1]|0x20) == 'n' &&
+			classes, wHash := islandWords.Result(word)
+			wec, event := islandWordClass(classes)
+			if event && i < n {
+				peek := symbols.Peek()
+				ukNext, lbNext, nextAfterEq := peek.Class, peek.Byte, peek.End
+				if ukNext == utf8FoldedASCII &&
 					(lbNext == '=' || lbNext == ' ' || lbNext == '\t') {
 					var ex string
 					if hitsOut != nil {

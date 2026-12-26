@@ -21,6 +21,8 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"field_projections.go",
 		"field_literals.go",
 		"http_field_plan.go",
+		"island_words.go",
+		"island_symbols.go",
 		"payload_primitives.go",
 		"payload_scalar_proof.go",
 		"payload_scalar_literals.go",
@@ -194,7 +196,7 @@ func TestRelativeReferenceGuard(t *testing.T) {
 // substring matcher here would undo the work sharing between consumers.
 func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, name := range []string{"field_literals.go", "http_field_plan.go", "field_projections.go"} {
+	for _, name := range []string{"field_literals.go", "http_field_plan.go", "field_projections.go", "island_words.go"} {
 		f, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
