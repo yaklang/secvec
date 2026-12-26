@@ -65,6 +65,21 @@ class TestObserve(unittest.TestCase):
                 validate_passes(obs)
             counts["cookie.telemetry.reuse"][key] -= 1
 
+    def test_literal_projection_accounting(self):
+        for family in ("markup", "parameter"):
+            prefix = f"literal.{family}."
+            counts = {prefix + "request": dict(Calls=5, Bytes=41),
+                      prefix + "projected": dict(Calls=3, Bytes=33),
+                      prefix + "independent": dict(Calls=2, Bytes=8),
+                      prefix + "bound": dict(Calls=11, Bytes=87)}
+            obs = {"Visits": {}, "Scan": {"Counts": counts}}
+            validate_passes(obs)
+            for key in ("Calls", "Bytes"):
+                counts[prefix + "independent"][key] += 1
+                with self.assertRaisesRegex(ValueError, family + " literal counts"):
+                    validate_passes(obs)
+                counts[prefix + "independent"][key] -= 1
+
     def test_require_unique_target(self):
         code = "func (w *Scanner) call(\n value []byte,\n) bool {\nreturn true\n}\n"
         self.assertIn("{\ncount()\nreturn true", inject(code, "call", "count()"))

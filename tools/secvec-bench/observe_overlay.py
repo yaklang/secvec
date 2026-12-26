@@ -183,6 +183,12 @@ def validate_passes(obs):
             return counts.get("cookie.telemetry." + label, {}).get(key, 0)
         if count("request") != count("run") + count("reuse"):
             raise ValueError("cookie proof counts do not reconcile for " + key)
+    for family in ("markup", "parameter"):
+        for key in ("Calls", "Bytes"):
+            def bank(label):
+                return counts.get("literal." + family + "." + label, {}).get(key, 0)
+            if bank("request") != bank("projected") + bank("independent"):
+                raise ValueError(f"{family} literal counts do not reconcile for {key}")
     visits = obs["Visits"]
     for name, total in visits.items():
         if name.endswith(views):
@@ -265,7 +271,7 @@ def setup_passes(sources):
         },
         "http_regions": {"consume": "defer svprobe.Field(i,raw,sc.NormBytes()).Leave()"},
         "document": {"computeBytePresenceMask": 'svprobe.Visit("byte_mask",b,nil)'},
-        "byte_spans": {"fastSeekFoldedVerified": 'svprobe.Visit("seek",b,needle)'},
+        "mr/literal_index": {"Index": 'svprobe.Visit("seek",b,p.text)'},
         "payload_scalar_proof": {
             "scalarTrackWithViews": 'svprobe.Visit("scalar_proof",raw,form)',
             "checkPercentDecodedViewCore": 'svprobe.Visit("decoded_proof",dec,form)',
@@ -385,6 +391,25 @@ defer func(){
     for name, funcs in hooks.items():
         for func, statement in funcs.items():
             sources[name] = inject(sources[name], func, statement)
+    # Count actual readers separately from lane binding. A field can
+    # match a dictionary and never enter the corresponding verifier.
+    literal = inject(sources["field_literals"], "terms",
+                     'svprobe.Add("literal.markup.request",len(b))')
+    for at, mode in (("return matchedTerms(bits[0])", "projected"),
+                     ("return d.read(b)", "independent")):
+        literal = patch(literal, at, f'svprobe.Add("literal.markup.{mode}",len(b));' + at)
+    sources["field_literals"] = literal
+    cues = inject(sources["http_peel_cues"], "parameterFacts", """
+svprobe.Add("literal.parameter.request",len(b))
+if v!=nil && v.peelReady&(1<<track)!=0 {
+  svprobe.Add("literal.parameter.projected",len(b))
+} else {
+  svprobe.Add("literal.parameter.independent",len(b))
+}""")
+    cues = inject(cues, "peekPeelCues", 'svprobe.Visit("parameter_dictionary",b,nil)')
+    bound = "v.peelReady |= 1 << tr"
+    sources["http_peel_cues"] = patch(
+        cues, bound, bound + '\nsvprobe.Add("literal.parameter.bound",n)')
     # Count a committed spelling only at use. Binding a field does not
     # imply its decoder consumes every form transition (or any transition).
     at = "return c.form.value[view], width"
