@@ -71,7 +71,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 	count := 0
 	for cur.Next(&field, path) {
 		if record != nil && plan == screenAssignmentFields {
-			record.observe(&field, cur.Assignment(), len(raw))
+			record.observeWire(&field, &cur, len(raw))
 		}
 		details := cur.Details()
 		pair := raw[field.Start:field.End]

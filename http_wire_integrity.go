@@ -170,12 +170,6 @@ func (s *httpWireIntegrityState) onInsert(at int) {
 // An encoding anomaly is a fallback signal. It cannot establish a wire
 // framing conflict or displace independent evidence inside a parsed field.
 // Apply the same precedence to query strings and URL-encoded bodies.
-func (s *httpWireIntegrityState) observeParameterRecord(raw []byte, start int, loc ParamLocation) {
-	var record assignmentRecord
-	record.read(raw)
-	s.observeProjectedParameters(raw, start, loc, &record)
-}
-
 func (s *httpWireIntegrityState) observeProjectedParameters(raw []byte, start int, loc ParamLocation, r *assignmentRecord) {
 	hp, overlong := r.proof(raw)
 	switch {

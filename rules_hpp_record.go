@@ -609,33 +609,26 @@ func (a assignmentInput) hppAssignmentListCore(s []byte, isOuter bool, facts uin
 		return scalarProof{}
 	}
 
-	if record == nil && a.structure != nil {
-		projection := a.structure
-		if !projection.ready {
-			projection.pairs = assignmentRecord{}
-			projection.pairs.read(s)
-			projection.ready = true
-		}
-		record = &projection.pairs
+	if record != nil {
+		return record.compare(s, isOuter, facts, allowFullScalarAuthority)
 	}
-	if record == nil {
-		return hppStandalonePairs(s, isOuter, facts, allowFullScalarAuthority)
-	}
-	return record.compare(s, isOuter, facts, allowFullScalarAuthority)
+	return a.compareAssignments(s, isOuter, facts, allowFullScalarAuthority)
 }
 
-// A standalone field has no parent cursor. HTTP query and body fields
-// already own a committed record and never take this framing path.
-func hppPlainDistinctAssignments(s []byte, facts uint64) bool {
-	var record assignmentRecord
-	record.read(s)
-	return record.plain(facts)
-}
-
-func hppStandalonePairs(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
-	var record assignmentRecord
-	record.read(s)
-	return record.compare(s, isOuter, facts, allowFullScalarAuthority)
+// A field's raw and selected tracks have independent owners. Private
+// layers use the same cursor without retaining offsets beyond this call.
+func (a assignmentInput) compareAssignments(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
+	var detached assignmentProjection
+	x := a.structure
+	if x == nil {
+		x = &detached
+	}
+	if !x.ready {
+		x.pairs = assignmentRecord{}
+		x.pairs.read(s)
+		x.ready = true
+	}
+	return x.pairs.compare(s, isOuter, facts, allowFullScalarAuthority)
 }
 
 func (r *assignmentRecord) compare(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {

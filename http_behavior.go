@@ -1751,12 +1751,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				if p := jsonParserDifferential(raw, true); p.family != "" {
 					return p.behavior(), ragel.TrackDecoded
 				}
-				if p := hppScalarProof(raw); p.family != "" {
+				if p := w.fieldViews(m).assignments(false).hppNamedScalarProof(nil, raw); p.family != "" {
 					return p.behavior(), ragel.TrackDecoded
 				}
 				if (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
-					var ubuf [3 * maxProofBytes]byte
-					if dec, ok := singlePercentDecodeKeepNul(raw, true, ubuf[:0]); ok {
+					if dec, _, ok := w.fieldViews(m).percent(raw, st, sc, true, false); ok {
 						if len(dec) <= maxProofBytes {
 							if p := resourcePathProof(dec); p.family != "" {
 								return p.behavior(), ragel.TrackDecoded

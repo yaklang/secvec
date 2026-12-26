@@ -16,10 +16,10 @@ func TestAssignmentWireFacts(t *testing.T) {
 		c := screenAssignmentFields.Read(raw)
 		var f ragel.FormPair
 		for c.Next(&f, nil) {
-			r.observe(&f, c.Assignment(), len(raw))
+			r.observeWire(&f, &c, len(raw))
 		}
 		want := hppRecordTokens.matches(raw)
-		if got := uint64(r.tags|r.tokens) & scalarListMask; got != want {
+		if got := uint64(r.tags|r.tokens|r.wireTags|r.wireTokens) & scalarListMask; got != want {
 			t.Fatalf("flags %q %x want %x", raw, got, want)
 		}
 		hp, over := r.proof(raw)
@@ -41,13 +41,13 @@ func TestAssignmentWireFacts(t *testing.T) {
 		}
 		for _, multi := range []bool{false, true} {
 			expected := (multi || hasSemi || hasComma || hasLines || hasPct && hasSep) &&
-				(hasPct || hasSemi || hasLines || !hppPlainDistinctAssignments(trimScalar(raw), 0))
+				(hasPct || hasSemi || hasLines || !independentPlainAssignments(trimScalar(raw), 0))
 			if r.needsQueryProof(raw, multi) != expected {
 				t.Fatalf("admission %q multi=%t want %t", raw, multi, expected)
 			}
 		}
 	}
-	for _, s := range []string{"", "k=a+b&sort=asc&filter=%2F", "name=%2", "name=%2&next=abc", "pair=%30&k=%2C", "name=ab&Name=cd", "items[0]=0&items[1]=1", "q==a&b=+", "%2=3", "k=%2=3", "  city=深 圳  ", "a=%2F+b&&c=d", "k=1&", strings.Repeat("x=1&", 33), strings.Repeat("a", 65537) + "=b&name=x"} {
+	for _, s := range []string{"", "  city=one&name=two  ", "   ", " city=1&   ", "  &city=two", " role=a,b&name=x    ", " name=one&Name=two\\n", "\\rlabel=xx%2 \\n", "  page=2&sort=desc& ", strings.Repeat(" ", 65537) + "name=one&name=two  ", "k=a+b&sort=asc&filter=%2F", "name=%2", "name=%2&next=abc", "pair=%30&k=%2C", "name=ab&Name=cd", "items[0]=0&items[1]=1", "q==a&b=+", "%2=3", "k=%2=3", "  city=深 圳  ", "a=%2F+b&&c=d", "k=1&", strings.Repeat("x=1&", 33), strings.Repeat("a", 65537) + "=b&name=x"} {
 		check([]byte(s))
 	}
 	rng := rand.New(rand.NewSource(4140))
@@ -63,12 +63,12 @@ func TestAssignmentWireFacts(t *testing.T) {
 
 func TestAssignmentExclusionUsesOnlyHints(t *testing.T) {
 	for _, s := range []string{"page=2&sort=desc", "key=name=value", "a=1&b=2&c=3", "abc=+&def=%2f"} {
-		if !hppPlainDistinctAssignments([]byte(s), 0) {
+		if !independentPlainAssignments([]byte(s), 0) {
 			t.Fatalf("exclusion missed %q", s)
 		}
 	}
 	for _, s := range []string{"Page=1&pAge=2", "p[]=2&p[]=4", "sort=asc&ROLE=a,b", "page=1&_method=read", "num=4&Content-Length=2", "a+b=c&x=y", "%61=b&foo=bar"} {
-		if hppPlainDistinctAssignments([]byte(s), 0) {
+		if independentPlainAssignments([]byte(s), 0) {
 			t.Fatalf("excluded %q", s)
 		}
 	}
@@ -79,4 +79,20 @@ func TestAssignmentExclusionUsesOnlyHints(t *testing.T) {
 	if r.plain(0) || r.compare(raw, true, 1<<hppAmp|1<<hppEq, false).family != "" {
 		t.Fatal("a hash collision must require comparison and cannot establish identity")
 	}
+}
+
+func (s *httpWireIntegrityState) observeParameterRecord(raw []byte, start int, loc ParamLocation) {
+	var record assignmentRecord
+	cur := screenAssignmentFields.Read(raw)
+	var f ragel.FormPair
+	for cur.Next(&f, nil) {
+		record.observeWire(&f, &cur, len(raw))
+	}
+	s.observeProjectedParameters(raw, start, loc, &record)
+}
+
+func independentPlainAssignments(s []byte, facts uint64) bool {
+	var r assignmentRecord
+	r.read(s)
+	return r.plain(facts)
 }

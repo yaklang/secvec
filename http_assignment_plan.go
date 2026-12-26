@@ -68,8 +68,14 @@ var fieldAssignments = func() *ragel.AssignmentPlan {
 }()
 
 var (
-	screenAssignmentFields = screenFormFields.WithAssignments(fieldAssignments)
-	standaloneAssignments  = formFields.WithAssignments(fieldAssignments)
+	screenAssignmentFields = func() *ragel.FormPlan {
+		p, err := screenFormFields.WithAssignments(fieldAssignments).WithAssignmentPadding(trimWSLUT)
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	standaloneAssignments = formFields.WithAssignments(fieldAssignments)
 )
 
 type assignmentField struct {
@@ -83,6 +89,8 @@ type assignmentField struct {
 // Spans are used only by the bounded proof path. Large records keep
 // their aggregate wire facts and follow the existing size policy.
 type assignmentRecord struct {
+	leading, trailingBytes                  int
+	wireTags, wireTokens                    uint16
 	fields                                  [32]assignmentField
 	n                                       int
 	tags                                    uint16
@@ -115,6 +123,35 @@ func (r *assignmentRecord) observe(f *ragel.FormPair, a ragel.Assignment, size i
 	}
 	r.fields[r.n] = assignmentField{a.KeyHash, uint16(f.Equal), uint16(f.End), a.KeyTags, a.ValueTags, uint8(a.KeyClass), uint8(a.ValueTokens)}
 	r.n++
+}
+
+// The HTTP framer keeps the original name, value and spans. The HPP
+// proof uses offsets in the canonical assignment projection. Preserve
+// untrimmed wire tags for admission even when the final run is discarded.
+func (r *assignmentRecord) observeWire(field *ragel.FormPair, cur *ragel.FormCursor, size int) {
+	a, edge := cur.Assignment(), cur.AssignmentEdges()
+	if edge.Leading != 0 {
+		r.leading = edge.Leading
+	}
+	r.trailingBytes = edge.Trailing
+	r.wireTags |= edge.Tags
+	r.wireTokens |= uint16(edge.EndTokens)
+	if r.leading == 0 && edge.Trailing == 0 {
+		r.observe(field, a, size)
+		return
+	}
+	f := *field
+	size -= r.leading + edge.Trailing
+	f.Start = max(0, f.Start-r.leading)
+	f.End -= r.leading + edge.Trailing
+	if f.Equal >= 0 {
+		f.Equal -= r.leading
+	}
+	if f.Start == size {
+		r.trailing = f.Start > 0
+		return
+	}
+	r.observe(&f, a, size)
 }
 
 func (r *assignmentRecord) read(raw []byte) {
@@ -153,25 +190,21 @@ func (r *assignmentRecord) plain(facts uint64) bool {
 }
 
 func (r *assignmentRecord) needsQueryProof(raw []byte, multi bool) bool {
+	tags, tokens := r.tags|r.wireTags, r.tokens|r.wireTokens
 	long := len(raw) > maxProofBytes
-	pct := r.tags&assignmentPercent != 0
-	if !multi && !long && r.tags&(1<<hppSemi|1<<hppComma|assignmentLine) == 0 &&
-		!(pct && (r.tags&(1<<hppAmp) != 0 || r.tokens&assignmentPrefix != 0)) {
+	pct := tags&assignmentPercent != 0
+	if !multi && !long && tags&(1<<hppSemi|1<<hppComma|assignmentLine) == 0 &&
+		!(pct && (tags&(1<<hppAmp) != 0 || tokens&assignmentPrefix != 0)) {
 		return false
 	}
-	if long || pct || r.tags&(1<<hppSemi|assignmentLine) != 0 {
+	if long || pct || tags&(1<<hppSemi|assignmentLine) != 0 {
 		return true
-	}
-	if trimmed := trimScalar(raw); len(trimmed) != len(raw) {
-		return !hppPlainDistinctAssignments(trimmed, 0)
 	}
 	return !r.plain(0)
 }
 
 func (r *assignmentRecord) proof(raw []byte) (scalarProof, bool) {
-	if len(trimScalar(raw)) != len(raw) {
-		return hppRecordProof(raw, true)
-	}
+	raw = raw[r.leading : len(raw)-r.trailingBytes]
 	if len(raw) < 5 {
 		return scalarProof{}, false
 	}
