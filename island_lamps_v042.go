@@ -251,56 +251,61 @@ type IslandDimScore struct {
 }
 
 type IslandFieldDiag struct {
-	Execution      *FieldExecution     `json:"execution,omitempty"`
-	Index          int                 `json:"index"`
-	Location       string              `json:"location"`
-	Name           string              `json:"name"`
-	RawLen         int                 `json:"raw_len"`
-	ZeroSignalSkip bool                `json:"zero_signal_skipped,omitempty"`
-	Level          string              `json:"level"`
-	LevelID        IslandLevel         `json:"level_id"`
-	LitMask        uint32              `json:"lit_mask"`
-	LitLamps       []string            `json:"lit_lamps,omitempty"`
-	YieldMask      uint32              `json:"yield_mask"`
-	YieldLamps     []string            `json:"yield_lamps,omitempty"`
-	ForcedYield    uint32              `json:"forced_yield_mask,omitempty"`
-	ForcedLamps    []string            `json:"forced_yield_lamps,omitempty"`
-	DarkLamps      []string            `json:"dark_lamps,omitempty"`
-	ActiveGrammars uint32              `json:"active_grammars,omitempty"`
-	Hits           []IslandLampHit     `json:"ignition_hits,omitempty"`
-	YieldFamily    string              `json:"yield_family,omitempty"`
-	YieldSpan      [2]int              `json:"yield_span,omitempty"`
-	Recover        bool                `json:"recover,omitempty"`
-	Atoms          []IslandAtomSummary `json:"atoms,omitempty"`
-	StackStall     string              `json:"stack_stall,omitempty"`
+	Execution         *FieldExecution     `json:"execution,omitempty"`
+	Index             int                 `json:"index"`
+	Location          string              `json:"location"`
+	Name              string              `json:"name"`
+	RawLen            int                 `json:"raw_len"`
+	ZeroSignalSkip    bool                `json:"zero_signal_skipped,omitempty"`
+	Level             string              `json:"level"`
+	LevelID           IslandLevel         `json:"level_id"`
+	LitMask           uint32              `json:"lit_mask"`
+	LitLamps          []string            `json:"lit_lamps,omitempty"`
+	YieldMask         uint32              `json:"yield_mask"`
+	YieldLamps        []string            `json:"yield_lamps,omitempty"`
+	ForcedYieldFamily string              `json:"forced_yield_family,omitempty"`
+	ForcedYieldSpan   [2]int              `json:"forced_yield_span,omitempty"`
+	ForcedYield       uint32              `json:"forced_yield_mask,omitempty"`
+	ForcedLamps       []string            `json:"forced_yield_lamps,omitempty"`
+	DarkLamps         []string            `json:"dark_lamps,omitempty"`
+	ActiveGrammars    uint32              `json:"active_grammars,omitempty"`
+	Hits              []IslandLampHit     `json:"ignition_hits,omitempty"`
+	YieldFamily       string              `json:"yield_family,omitempty"`
+	YieldSpan         [2]int              `json:"yield_span,omitempty"`
+	Recover           bool                `json:"recover,omitempty"`
+	Atoms             []IslandAtomSummary `json:"atoms,omitempty"`
+	StackStall        string              `json:"stack_stall,omitempty"`
 }
 
 type IslandSingleDiagReport struct {
-	Surface         string            `json:"surface"` // "payload" or "http"
-	Mode            string            `json:"mode"`
-	Expected        string            `json:"expected,omitempty"`
-	ReactiveAlert   bool              `json:"reactive_alert"`
-	ReactiveReview  bool              `json:"reactive_review"`
-	ReactiveFamily  string            `json:"reactive_family,omitempty"`
-	ReactiveSource  string            `json:"reactive_source,omitempty"`
-	ReactiveRisk    float32           `json:"reactive_risk"`
-	ForcedAlert     bool              `json:"forced_alert"`
-	ForcedReview    bool              `json:"forced_review"`
-	ForcedFamily    string            `json:"forced_family,omitempty"`
-	ForcedRisk      float32           `json:"forced_risk"`
-	LitMaskUnion    uint32            `json:"lit_mask_union"`
-	LitLamps        []string          `json:"lit_lamps,omitempty"`
-	YieldMaskUnion  uint32            `json:"yield_mask_union"`
-	YieldLamps      []string          `json:"yield_lamps,omitempty"`
-	ForcedYieldMask uint32            `json:"forced_yield_mask_union"`
-	DarkLampMask    uint32            `json:"dark_lamp_mask"`
-	DarkLamps       []string          `json:"dark_lamps,omitempty"`
-	FNBucket        FNTriageBucket    `json:"fn_bucket,omitempty"`
-	FPBucket        FPTriageBucket    `json:"fp_bucket,omitempty"`
-	Diagnosis       string            `json:"diagnosis"`
-	ActivatedDims   []IslandDimScore  `json:"activated_dims,omitempty"`
-	SuppressedDims  []IslandDimScore  `json:"suppressed_dims,omitempty"`
-	Fields          []IslandFieldDiag `json:"fields,omitempty"`
+	Surface        string  `json:"surface"` // "payload" or "http"
+	Mode           string  `json:"mode"`
+	Expected       string  `json:"expected,omitempty"`
+	ReactiveAlert  bool    `json:"reactive_alert"`
+	ReactiveReview bool    `json:"reactive_review"`
+	ReactiveFamily string  `json:"reactive_family,omitempty"`
+	ReactiveSource string  `json:"reactive_source,omitempty"`
+	ReactiveRisk   float32 `json:"reactive_risk"`
+	// Only HTTP runs a second detector. Payload forcing reports grammar
+	// candidates alone, independent of the production verdict.
+	ForcedVerdictAvailable bool              `json:"forced_verdict_available"`
+	ForcedAlert            bool              `json:"forced_alert"`
+	ForcedReview           bool              `json:"forced_review"`
+	ForcedFamily           string            `json:"forced_family,omitempty"`
+	ForcedRisk             float32           `json:"forced_risk"`
+	LitMaskUnion           uint32            `json:"lit_mask_union"`
+	LitLamps               []string          `json:"lit_lamps,omitempty"`
+	YieldMaskUnion         uint32            `json:"yield_mask_union"`
+	YieldLamps             []string          `json:"yield_lamps,omitempty"`
+	ForcedYieldMask        uint32            `json:"forced_yield_mask_union"`
+	DarkLampMask           uint32            `json:"dark_lamp_mask"`
+	DarkLamps              []string          `json:"dark_lamps,omitempty"`
+	FNBucket               FNTriageBucket    `json:"fn_bucket,omitempty"`
+	FPBucket               FPTriageBucket    `json:"fp_bucket,omitempty"`
+	Diagnosis              string            `json:"diagnosis"`
+	ActivatedDims          []IslandDimScore  `json:"activated_dims,omitempty"`
+	SuppressedDims         []IslandDimScore  `json:"suppressed_dims,omitempty"`
+	Fields                 []IslandFieldDiag `json:"fields,omitempty"`
 }
 
 type IslandLampStats struct {
@@ -2268,13 +2273,9 @@ func DiagnosePayloadIslands(payload []byte, mode morpheme.InputMode, expected st
 	cfgForced.ActiveGrammars = 0
 	wsForced.Scan(payload, cfgForced)
 	forcedYield, forcedFam, forcedSpan := inferWorkspaceYieldLamps(wsForced)
-	if yieldFam == "" && forcedFam != "" && lit.HasAny(forcedYield) {
-		yieldMask, yieldFam, yieldSpan = forcedYield, forcedFam, forcedSpan
-	}
-
 	darkMask := forcedYield &^ lit
 
-	pRes, derr := pm.DetectPayload(payload)
+	pRes, derr := pm.DetectPayloadResult(payload, PayloadResultOptions{})
 	if derr != nil {
 		return IslandSingleDiagReport{}, derr
 	}
@@ -2282,26 +2283,28 @@ func DiagnosePayloadIslands(payload []byte, mode morpheme.InputMode, expected st
 	actDims, supDims := summarizeDiagVector(&v2)
 
 	fd := IslandFieldDiag{
-		Index:          0,
-		Location:       modeString(mode),
-		Name:           "_payload",
-		RawLen:         len(payload),
-		Level:          level.String(),
-		LevelID:        level,
-		LitMask:        uint32(lit),
-		LitLamps:       lit.Names(),
-		YieldMask:      uint32(yieldMask),
-		YieldLamps:     yieldMask.Names(),
-		ForcedYield:    uint32(forcedYield),
-		ForcedLamps:    forcedYield.Names(),
-		DarkLamps:      darkMask.Names(),
-		ActiveGrammars: activeG,
-		Hits:           hits,
-		YieldFamily:    yieldFam,
-		YieldSpan:      yieldSpan,
-		Recover:        yieldMask != 0,
-		Atoms:          summarizeWorkspaceAtoms(wsForced, payload),
-		StackStall:     summarizeWorkspaceStall(wsForced),
+		Index:             0,
+		Location:          modeString(mode),
+		Name:              "_payload",
+		RawLen:            len(payload),
+		Level:             level.String(),
+		LevelID:           level,
+		LitMask:           uint32(lit),
+		LitLamps:          lit.Names(),
+		YieldMask:         uint32(yieldMask),
+		YieldLamps:        yieldMask.Names(),
+		ForcedYield:       uint32(forcedYield),
+		ForcedYieldFamily: forcedFam,
+		ForcedYieldSpan:   forcedSpan,
+		ForcedLamps:       forcedYield.Names(),
+		DarkLamps:         darkMask.Names(),
+		ActiveGrammars:    activeG,
+		Hits:              hits,
+		YieldFamily:       yieldFam,
+		YieldSpan:         yieldSpan,
+		Recover:           yieldMask != 0,
+		Atoms:             summarizeWorkspaceAtoms(wsForced, payload),
+		StackStall:        summarizeWorkspaceStall(wsForced),
 	}
 
 	rep := IslandSingleDiagReport{
@@ -2311,12 +2314,8 @@ func DiagnosePayloadIslands(payload []byte, mode morpheme.InputMode, expected st
 		ReactiveAlert:   pRes.Alert,
 		ReactiveReview:  pRes.Review,
 		ReactiveFamily:  pRes.Family,
-		ReactiveSource:  string(pRes.Source),
-		ReactiveRisk:    pRes.Risk,
-		ForcedAlert:     pRes.Alert || forcedYield != 0 && forcedFam != "",
-		ForcedReview:    pRes.Review,
-		ForcedFamily:    firstNonEmpty(pRes.Family, forcedFam),
-		ForcedRisk:      pRes.Risk,
+		ReactiveSource:  pRes.Attribution,
+		ReactiveRisk:    float32(pRes.RiskScore),
 		LitMaskUnion:    uint32(lit),
 		LitLamps:        lit.Names(),
 		YieldMaskUnion:  uint32(yieldMask),
@@ -2494,9 +2493,9 @@ func classifySingleDiagVerdict(rep *IslandSingleDiagReport) {
 		rep.Diagnosis = fmt.Sprintf("Aligned detection: Alert=true (family=%q, lit=%v, yield=%v).", rep.ReactiveFamily, rep.LitLamps, rep.YieldLamps)
 		return
 	}
-	if rep.DarkLampMask != 0 || (rep.ForcedAlert && !rep.ReactiveAlert) || (rep.ForcedYieldMask != 0 && rep.YieldMaskUnion == 0) {
+	if rep.DarkLampMask != 0 || (rep.ForcedVerdictAvailable && rep.ForcedAlert && !rep.ReactiveAlert) || (rep.ForcedYieldMask != 0 && rep.YieldMaskUnion == 0) {
 		rep.FNBucket = FNTriageL1DarkLamp
-		rep.Diagnosis = fmt.Sprintf("%s: Reactive missed lamps %v that yielded attack structure under ForceAllLampsLit! Fix L1 Micro-DFA ignition transitions.", FNTriageL1DarkLamp, rep.DarkLamps)
+		rep.Diagnosis = fmt.Sprintf("%s: Compare activation, field boundaries and forced grammar candidates for lamps %v. Confirm the field context and actual verdict before attributing a miss.", FNTriageL1DarkLamp, rep.DarkLamps)
 		return
 	}
 	if rep.ForcedYieldMask == 0 {
@@ -2505,7 +2504,7 @@ func classifySingleDiagVerdict(rep *IslandSingleDiagReport) {
 		return
 	}
 	rep.FNBucket = FNTriageL3ModelSuppressed
-	rep.Diagnosis = fmt.Sprintf("%s: Island yielded %v, but downstream classifier/suppressor returned Alert=false (risk=%.4f, suppressors=%d). Tune model weights or bounded suppression.", FNTriageL3ModelSuppressed, rep.YieldLamps, rep.ReactiveRisk, len(rep.SuppressedDims))
+	rep.Diagnosis = fmt.Sprintf("%s: Inspect the evidence for grammar candidates %v and the final non-alert decision (risk=%.4f, suppressors=%d).", FNTriageL3ModelSuppressed, rep.YieldLamps, rep.ReactiveRisk, len(rep.SuppressedDims))
 }
 
 func modeString(m morpheme.InputMode) string {
@@ -2536,8 +2535,10 @@ func (r IslandSingleDiagReport) FormatMarkdown() string {
 	fmt.Fprintf(&b, "- **Expected**: `%s`\n", firstNonEmpty(r.Expected, "exploratory"))
 	fmt.Fprintf(&b, "- **Reactive Verdict**: `Alert=%t, Review=%t, Family=%q, Source=%q, Risk=%.4f`\n",
 		r.ReactiveAlert, r.ReactiveReview, r.ReactiveFamily, r.ReactiveSource, r.ReactiveRisk)
-	fmt.Fprintf(&b, "- **ForceAllLampsLit Oracle**: `Alert=%t, Review=%t, Family=%q, ForcedYield=%v`\n",
-		r.ForcedAlert, r.ForcedReview, r.ForcedFamily, LampMask(r.ForcedYieldMask).Names())
+	if r.ForcedVerdictAvailable {
+		fmt.Fprintf(&b, "- **Forced HTTP verdict**: `Alert=%t, Review=%t, Family=%q, Risk=%.4f`\n", r.ForcedAlert, r.ForcedReview, r.ForcedFamily, r.ForcedRisk)
+	}
+	fmt.Fprintf(&b, "- **Forced grammar candidates**: `%v`\n", LampMask(r.ForcedYieldMask).Names())
 	if r.FNBucket != "" {
 		fmt.Fprintf(&b, "- **FN Triage Verdict**: **`%s`**\n", r.FNBucket)
 	}
@@ -2556,7 +2557,10 @@ func (r IslandSingleDiagReport) FormatMarkdown() string {
 			fmt.Fprintf(&b, "- **LitLamps**: `%v` | **YieldLamps**: `%v` | **DarkLamps**: `%v` | **ActiveGrammars**: `0x%08x`\n",
 				f.LitLamps, f.YieldLamps, f.DarkLamps, f.ActiveGrammars)
 			if f.YieldFamily != "" {
-				fmt.Fprintf(&b, "- **Yielded Span**: `%s` @ `raw[%d..%d]` (`recover=%t`)\n", f.YieldFamily, f.YieldSpan[0], f.YieldSpan[1], f.Recover)
+				fmt.Fprintf(&b, "- **Yielded Span**: `%s` @ `raw[%d..%d)` (`recover=%t`)\n", f.YieldFamily, f.YieldSpan[0], f.YieldSpan[1], f.Recover)
+			}
+			if f.ForcedYieldFamily != "" {
+				fmt.Fprintf(&b, "- **Forced grammar span**: `%s` @ `raw[%d..%d)`\n", f.ForcedYieldFamily, f.ForcedYieldSpan[0], f.ForcedYieldSpan[1])
 			}
 			for _, h := range f.Hits {
 				fmt.Fprintf(&b, "  - `%s` LIT @ `raw[%d..%d]` (`raw=%q` -> `logical=%q`)\n",

@@ -647,6 +647,11 @@ var diagHTTPDetOnce = sync.OnceValues(func() (*HTTPDetector, error) {
 // diagnosis on a single raw HTTP/1.x request, returning per-field lamp ignition
 // witnesses, L0–L4 tiers, yielded spans, and automatic [FN-L1/L2/L3] or [FP-L1/L3] triage.
 func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagReport, error) {
+	return DiagnoseHTTPIslandsWithFraming(rawHTTP, expected, HTTPFramingOptions{})
+}
+
+// DiagnoseHTTPIslandsWithFraming applies the same input contract to both detector passes.
+func DiagnoseHTTPIslandsWithFraming(rawHTTP []byte, expected string, framing HTTPFramingOptions) (IslandSingleDiagReport, error) {
 	det, err := diagHTTPDetOnce()
 	if err != nil {
 		return IslandSingleDiagReport{}, err
@@ -659,10 +664,11 @@ func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagRepor
 	// Pass 1: Reactive L0–L4 with diagnostic capture
 	var wReactive HTTPRegionWorkspace
 	defer wReactive.Close()
+	wReactive.SetFramingOptions(framing)
 	wReactive.execution = []FieldExecution{}
 	sessR := &islandDiagSession{collectHits: true}
 	wReactive.islandDiag = sessR
-	resR, err := det.DetectInto(rawHTTP, cfg, nil, &wReactive)
+	resR, _, verdictR, err := det.ShadowResultInto(rawHTTP, cfg, nil, &wReactive, HTTPInputComplete)
 	if err != nil {
 		return IslandSingleDiagReport{}, err
 	}
@@ -670,10 +676,11 @@ func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagRepor
 	// Pass 2: ForceAllLampsLit Oracle
 	var wForced HTTPRegionWorkspace
 	defer wForced.Close()
+	wForced.SetFramingOptions(framing)
 	sessF := &islandDiagSession{collectHits: false}
 	wForced.islandDiag = sessF
 	wForced.forceAllLamps = true
-	resF, err := det.DetectInto(rawHTTP, cfg, nil, &wForced)
+	_, _, verdictF, err := det.ShadowResultInto(rawHTTP, cfg, nil, &wForced, HTTPInputComplete)
 	if err != nil {
 		return IslandSingleDiagReport{}, err
 	}
@@ -705,26 +712,24 @@ func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagRepor
 		fr := IslandFieldDiag{
 			Index:    i,
 			Location: string(field.loc), Name: field.name, RawLen: field.length, Execution: execution,
-			ZeroSignalSkip: execution != nil && execution.ZeroSignal,
-			Level:          er.level.String(),
-			LevelID:        er.level,
-			LitMask:        uint32(er.litMask),
-			LitLamps:       er.litMask.Names(),
-			YieldMask:      uint32(er.yieldMask),
-			YieldLamps:     er.yieldMask.Names(),
-			ForcedYield:    uint32(ef.yieldMask),
-			ForcedLamps:    ef.yieldMask.Names(),
-			DarkLamps:      dark.Names(),
-			ActiveGrammars: er.activeGrammars,
-			Hits:           er.hits,
-			YieldFamily:    firstNonEmpty(er.yieldFamily, ef.yieldFamily),
-			YieldSpan:      er.yieldSpan,
-			Recover:        er.recover,
-			Atoms:          ef.atoms,
-			StackStall:     ef.stackStall,
-		}
-		if fr.YieldSpan == ([2]int{}) {
-			fr.YieldSpan = ef.yieldSpan
+			ZeroSignalSkip:    execution != nil && execution.ZeroSignal,
+			Level:             er.level.String(),
+			LevelID:           er.level,
+			LitMask:           uint32(er.litMask),
+			LitLamps:          er.litMask.Names(),
+			YieldMask:         uint32(er.yieldMask),
+			YieldLamps:        er.yieldMask.Names(),
+			ForcedYield:       uint32(ef.yieldMask),
+			ForcedLamps:       ef.yieldMask.Names(),
+			DarkLamps:         dark.Names(),
+			ActiveGrammars:    er.activeGrammars,
+			Hits:              er.hits,
+			YieldFamily:       er.yieldFamily,
+			ForcedYieldFamily: ef.yieldFamily, ForcedYieldSpan: ef.yieldSpan,
+			YieldSpan:  er.yieldSpan,
+			Recover:    er.recover,
+			Atoms:      ef.atoms,
+			StackStall: ef.stackStall,
 		}
 		fieldReports = append(fieldReports, fr)
 	}
@@ -738,42 +743,20 @@ func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagRepor
 		supDims = append(supDims, s...)
 	}
 
-	rFam := resR.Evidence.Kind.family()
-	fFam := resF.Evidence.Kind.family()
-	for i := range fieldReports {
-		if rFam == "" && i < len(sessR.fields) && sessR.fields[i].yieldFamily != "" {
-			rFam = sessR.fields[i].yieldFamily
-		}
-		if i < len(sessF.fields) && fFam == "" && sessF.fields[i].yieldFamily != "" {
-			fFam = sessF.fields[i].yieldFamily
-		}
-	}
-	var rRisk, fRisk float32
-	for _, x := range resR.Regions.LocationMax {
-		if x > rRisk {
-			rRisk = x
-		}
-	}
-	for _, x := range resF.Regions.LocationMax {
-		if x > fRisk {
-			fRisk = x
-		}
-	}
-
 	darkUnion := forcedDifferences(sessR.fields, sessF.fields)
 	rep := IslandSingleDiagReport{
-		Surface:         "http",
-		Mode:            "http_detector",
-		Expected:        expected,
-		ReactiveAlert:   resR.Alert,
-		ReactiveReview:  resR.Review,
-		ReactiveFamily:  rFam,
-		ReactiveSource:  string(resR.Attribution.Source),
-		ReactiveRisk:    rRisk,
-		ForcedAlert:     resF.Alert,
-		ForcedReview:    resF.Review,
-		ForcedFamily:    fFam,
-		ForcedRisk:      fRisk,
+		Surface:                "http",
+		Mode:                   "http_detector",
+		Expected:               expected,
+		ReactiveAlert:          verdictR.Alert,
+		ReactiveReview:         verdictR.Review,
+		ReactiveFamily:         verdictR.Family,
+		ReactiveSource:         verdictR.Attribution,
+		ReactiveRisk:           float32(verdictR.RiskScore),
+		ForcedVerdictAvailable: true, ForcedAlert: verdictF.Alert,
+		ForcedReview:    verdictF.Review,
+		ForcedFamily:    verdictF.Family,
+		ForcedRisk:      float32(verdictF.RiskScore),
 		LitMaskUnion:    uint32(litUnion),
 		LitLamps:        litUnion.Names(),
 		YieldMaskUnion:  uint32(yieldUnion),
@@ -849,6 +832,11 @@ func readNextCorpusHTTPRequest(br *bufio.Reader, sc *bufio.Scanner, format strin
 // optional Before-vs-After legacy islandGate DryFire comparison, and the ForceAllLampsLit
 // zero-miss differential oracle (DarkLampBugs == 0).
 func ProfileHTTPIslandCorpus(r io.Reader, format string, verifyOracle bool, compareLegacy bool) (IslandCorpusProfileReport, error) {
+	return ProfileHTTPIslandCorpusWithFraming(r, format, verifyOracle, compareLegacy, HTTPFramingOptions{})
+}
+
+// ProfileHTTPIslandCorpusWithFraming applies the same input contract to both detector passes.
+func ProfileHTTPIslandCorpusWithFraming(r io.Reader, format string, verifyOracle bool, compareLegacy bool, framing HTTPFramingOptions) (IslandCorpusProfileReport, error) {
 	det, err := diagHTTPDetOnce()
 	if err != nil {
 		return IslandCorpusProfileReport{}, err
@@ -860,7 +848,9 @@ func ProfileHTTPIslandCorpus(r io.Reader, format string, verifyOracle bool, comp
 
 	var wReactive, wForced HTTPRegionWorkspace
 	defer wReactive.Close()
+	wReactive.SetFramingOptions(framing)
 	defer wForced.Close()
+	wForced.SetFramingOptions(framing)
 	sessR := &islandDiagSession{compareLegacy: compareLegacy}
 	wReactive.islandDiag = sessR
 
@@ -898,7 +888,7 @@ func ProfileHTTPIslandCorpus(r io.Reader, format string, verifyOracle bool, comp
 		reuse = raw[:0]
 		reqIdx++
 
-		resR, derr := det.DetectInto(raw, cfg, nil, &wReactive)
+		resR, _, verdictR, derr := det.ShadowResultInto(raw, cfg, nil, &wReactive, HTTPInputComplete)
 		if derr != nil {
 			return IslandCorpusProfileReport{}, fmt.Errorf("request %d reactive: %w", reqIdx, derr)
 		}
@@ -938,7 +928,7 @@ func ProfileHTTPIslandCorpus(r io.Reader, format string, verifyOracle bool, comp
 				}
 				if fe.yieldMask.Has(id) {
 					sessR.yieldCounts[id]++
-					if resR.Alert && resR.Attribution.Source == HTTPAlertMorpheme && resR.Attribution.Index == idx {
+					if verdictR.Alert && resR.Attribution.Source == HTTPAlertMorpheme && resR.Attribution.Index == idx {
 						sessR.impactCounts[id]++
 					}
 				}
@@ -950,25 +940,25 @@ func ProfileHTTPIslandCorpus(r io.Reader, format string, verifyOracle bool, comp
 		}
 
 		if verifyOracle {
-			resF, ferr := det.DetectInto(raw, cfg, nil, &wForced)
+			_, _, verdictF, ferr := det.ShadowResultInto(raw, cfg, nil, &wForced, HTTPInputComplete)
 			if ferr != nil {
 				return IslandCorpusProfileReport{}, fmt.Errorf("request %d oracle: %w", reqIdx, ferr)
 			}
 			dark := forcedDifferences(sessR.fields, sessF.fields)
-			missedAttackAlert := resF.Alert && !resR.Alert
-			if resF.Alert != resR.Alert {
+			missedAttackAlert := verdictF.Alert && !verdictR.Alert
+			if verdictF.Alert != verdictR.Alert {
 				alertDrifts++
 			}
-			if missedAttackAlert || (dark != 0 && lbl == "attack" && !resR.Alert) {
+			if missedAttackAlert || (dark != 0 && lbl == "attack" && !verdictR.Alert) {
 				darkBugs++
 				if len(diffs) < 32 {
 					diffs = append(diffs, IslandOracleDiff{
 						RequestIndex:   reqIdx,
 						Label:          lbl,
-						ReactiveAlert:  resR.Alert,
-						ForcedAlert:    resF.Alert,
-						ReactiveFamily: resR.Evidence.Kind.family(),
-						ForcedFamily:   resF.Evidence.Kind.family(),
+						ReactiveAlert:  verdictR.Alert,
+						ForcedAlert:    verdictF.Alert,
+						ReactiveFamily: verdictR.Family,
+						ForcedFamily:   verdictF.Family,
 						DarkLamps:      dark.Names(),
 					})
 				}

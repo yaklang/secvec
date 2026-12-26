@@ -193,3 +193,66 @@ func TestIslandWhiteBoxDiagModesAndZeroAllocHotPath(t *testing.T) {
 		t.Fatalf("production hot path allocated %.2f allocs/op, want 0", allocs)
 	}
 }
+
+func TestIslandDiagKeepsCandidatesSeparate(t *testing.T) {
+	for _, sample := range []string{"<strong>Annual report</strong>", "/assets/2026/annual/report.pdf"} {
+		rep, err := DiagnosePayloadIslands([]byte(sample), morpheme.ModePayload, "benign")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.ReactiveAlert || rep.ForcedVerdictAvailable || rep.ForcedAlert || rep.ForcedFamily != "" || rep.ForcedRisk != 0 || rep.ForcedReview {
+			t.Errorf("grammar candidates promoted to verdict for %q", sample)
+		}
+		if sample[0] == '<' && (rep.ForcedYieldMask == 0 || len(rep.Fields) != 1 || rep.Fields[0].ForcedYieldFamily == "" || rep.Fields[0].ForcedYieldSpan[1] <= rep.Fields[0].ForcedYieldSpan[0]) {
+			t.Errorf("missing grammar candidate for %q: %+v", sample, rep.Fields)
+		}
+		if strings.Contains(rep.FormatMarkdown(), "Forced HTTP verdict") {
+			t.Error("payload has no forced detector verdict")
+		}
+	}
+}
+
+func TestIslandDiagReportsHTTPDetectorVerdict(t *testing.T) {
+	d, err := diagHTTPDetOnce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"%3Cstrong%3EAnnual+report%3C%2Fstrong%3E", "%2Fassets%2F2026%2Fannual%2Freport.pdf", "print", "missing-length"} {
+		raw := []byte("GET /preview?q=" + query + " HTTP/1.1\r\nHost: example.test\r\n\r\n")
+		framing := HTTPFramingOptions{}
+		if query == "missing-length" {
+			raw = append(raw, 'x')
+			framing.WireMessage = true
+		}
+		rep, err := DiagnoseHTTPIslandsWithFraming(raw, "benign", framing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, force := range []bool{false, true} {
+			var w HTTPRegionWorkspace
+			w.SetFramingOptions(framing)
+			w.forceAllLamps = force
+			want, err := d.DetectResultInto(raw, cfg, nil, &w, HTTPInputComplete)
+			w.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !rep.ForcedVerdictAvailable {
+				t.Fatal("missing forced verdict")
+			}
+			alert, review, family, risk := rep.ReactiveAlert, rep.ReactiveReview, rep.ReactiveFamily, rep.ReactiveRisk
+			if force {
+				alert, review, family, risk = rep.ForcedAlert, rep.ForcedReview, rep.ForcedFamily, rep.ForcedRisk
+			} else if rep.ReactiveSource != want.Attribution {
+				t.Errorf("source mismatch: %q != %q", rep.ReactiveSource, want.Attribution)
+			}
+			if alert != want.Alert || review != want.Review || family != want.Family || risk != float32(want.RiskScore) {
+				t.Errorf("forced=%t: diag %v %v %q %v, detector %v %v %q %v", force, alert, review, family, risk, want.Alert, want.Review, want.Family, want.RiskScore)
+			}
+		}
+	}
+}

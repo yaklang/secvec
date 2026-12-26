@@ -3,6 +3,7 @@
 // L0–L4 funnel / ForceAllLampsLit differential oracle CLI for SecVec.
 //
 // Modes:
+//
 //  1. Single-sample FN/FP diagnosis:
 //     go run -tags minirehs_regions ./cmd/secvec-island-diag -payload "1' OR 1=1--" -mode query -expect sqli
 //     go run -tags minirehs_regions ./cmd/secvec-island-diag -http-raw ./req.http -expect benign
@@ -53,7 +54,9 @@ func main() {
 	jsonOut := flag.String("json-out", "", "Write JSON report to file path")
 	mdOut := flag.String("md-out", "", "Write Markdown report to file path")
 	asJSON := flag.Bool("json", false, "Print JSON to stdout instead of Markdown")
+	wire := flag.Bool("wire-message", false, "Require one complete HTTP/1 wire message for both HTTP passes")
 	flag.Parse()
+	framing := secvec.HTTPFramingOptions{WireMessage: *wire}
 
 	if *batchFile != "" {
 		in := os.Stdin
@@ -66,7 +69,7 @@ func main() {
 			defer f.Close()
 			in = f
 		}
-		rep, err := secvec.ProfileHTTPIslandCorpus(in, *formatFlag, *verifyOracle, *compareLegacy)
+		rep, err := secvec.ProfileHTTPIslandCorpusWithFraming(in, *formatFlag, *verifyOracle, *compareLegacy, framing)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "batch profile error: %v\n", err)
 			os.Exit(1)
@@ -109,14 +112,14 @@ func main() {
 			fmt.Fprintf(os.Stderr, "read http-raw: %v\n", rerr)
 			os.Exit(1)
 		}
-		rep, err = secvec.DiagnoseHTTPIslands(raw, *expectFlag)
+		rep, err = secvec.DiagnoseHTTPIslandsWithFraming(raw, *expectFlag, framing)
 	case *httpB64 != "":
 		raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(*httpB64))
 		if derr != nil {
 			fmt.Fprintf(os.Stderr, "decode http-b64: %v\n", derr)
 			os.Exit(1)
 		}
-		rep, err = secvec.DiagnoseHTTPIslands(raw, *expectFlag)
+		rep, err = secvec.DiagnoseHTTPIslandsWithFraming(raw, *expectFlag, framing)
 	case *payloadFile != "":
 		raw, rerr := os.ReadFile(*payloadFile)
 		if rerr != nil {
