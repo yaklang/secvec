@@ -8,10 +8,13 @@ import "github.com/yaklang/minirehs/ragel"
 // Require the whole value and the declared transport representation.
 // Compatibility folding may strengthen evidence but cannot clear it.
 func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
-	return w.captureQuerySyntaxStats(index, f, m, &sc.Stats)
+	return w.captureQuerySyntaxView(index, f, m, &sc.Stats, sc)
 }
 
 func (w *HTTPRegionWorkspace) captureQuerySyntaxStats(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	return w.captureQuerySyntaxView(index, f, m, st, nil)
+}
+func (w *HTTPRegionWorkspace) captureQuerySyntaxView(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, sc *ragel.Scratch) bool {
 	const syntax = 1<<'(' | 1<<')' | 1<<'='
 	mask0 := st.RawByteMask[0] | st.NormByteMask[0]
 	object := mask0&(1<<'$'|1<<':') == 1<<'$'|1<<':'
@@ -26,7 +29,7 @@ func (w *HTTPRegionWorkspace) captureQuerySyntaxStats(index int, f httpParamRef,
 	b, tr := raw, ragel.TrackRaw
 	var buf [3072]byte
 	if (st.URLEncBytes != 0 || st.QueryPlusDecoded) && (f.loc == LocQuery || m.container == httpForm) {
-		view, ok := singlePercentDecodeUTF8(raw, true, buf[:0])
+		view, ok := fieldPercentText(sc, raw, true, buf[:0])
 		if !ok {
 			return false
 		}

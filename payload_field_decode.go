@@ -1,6 +1,36 @@
 package secvec
 
-import "unicode/utf8"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"unicode/utf8"
+)
+
+// All one-layer transports use a compiled Minirehs byte action table.
+// URI, form, cookie, and permissive container views have different
+// contracts for plus, invalid triplets, controls and escaped NULs.
+var (
+	percentControls = [4]uint64{0xffffffff &^ (1<<'\t' | 1<<'\r' | 1<<'\n'), 1 << 63}
+	uriTextPlan     = ragel.CompilePercentPlan(ragel.PercentOptions{RequireUTF8: true, Reject: percentControls})
+	formTextPlan    = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, RequireUTF8: true, Reject: percentControls})
+	uriProofPlan    = ragel.CompilePercentPlan(ragel.PercentOptions{PreserveEscapedNUL: true, Reject: percentControls})
+	formProofPlan   = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, PreserveEscapedNUL: true, Reject: percentControls})
+	containerPlan   = ragel.CompilePercentPlan(ragel.PercentOptions{AllowMalformed: true})
+)
+
+// The current field must own sc. A raw subspan or a second transport
+// layer must use singlePercentDecodeUTF8 instead.
+func fieldPercentText(sc *ragel.Scratch, raw []byte, form bool, dst []byte) ([]byte, bool) {
+	plan := uriTextPlan
+	if form {
+		plan = formTextPlan
+	}
+	if sc != nil && len(raw) == sc.Stats.BytesTotal && (len(raw) <= 16384 || cap(dst) >= len(raw)) {
+		if v, ok := plan.Borrow(sc); ok {
+			return v, true
+		}
+	}
+	return singlePercentDecodeUTF8(raw, form, dst)
+}
 
 func maskHas(m *[4]uint64, c byte) bool {
 	return m[c>>6]&(uint64(1)<<(c&63)) != 0
@@ -24,33 +54,15 @@ func singlePercentDecodeUTF8(raw []byte, queryPlus bool, dst []byte) ([]byte, bo
 		}
 		dst = make([]byte, 0, len(raw))
 	}
-	for i := 0; i < len(raw); i++ {
-		ch := raw[i]
-		if ch == '%' {
-			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
-				return nil, false
-			}
-			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
-				return nil, false
-			}
-			dst = append(dst, b)
-			i += 2
-			continue
-		}
-		if queryPlus && ch == '+' {
-			dst = append(dst, ' ')
-			continue
-		}
-		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f {
-			return nil, false
-		}
-		dst = append(dst, ch)
+	plan := uriTextPlan
+	if queryPlus {
+		plan = formTextPlan
 	}
-	if !utf8.Valid(dst) {
+	out, ok := plan.Decode(dst, raw, nil)
+	if !ok {
 		return nil, false
 	}
-	return dst, true
+	return out, true
 }
 
 func isSafeJSONUnicodeCodepoint(cp uint16) bool {

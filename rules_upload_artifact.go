@@ -2095,36 +2095,13 @@ func singlePercentDecodeKeepNulMask(raw []byte, queryPlus bool, dst []byte, mask
 	if cap(dst) < len(raw) || len(raw) > 3*maxProofBytes {
 		return nil, false
 	}
-	for i := 0; i < len(raw); i++ {
-		ch := raw[i]
-		if ch == '%' {
-			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
-				return nil, false
-			}
-			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			if b == 0 {
-				if len(dst)+3 > cap(dst) {
-					return nil, false
-				}
-				dst = append(dst, '%', '0', '0')
-				if mask != nil {
-					mask[0] |= 1<<'%' | 1<<'0'
-				}
-				i += 2
-				continue
-			}
-			ch = b
-			i += 2
-		} else if queryPlus && ch == '+' {
-			ch = ' '
-		}
-		if mask != nil {
-			mask[ch>>6] |= uint64(1) << (ch & 63)
-		}
-		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f || len(dst) >= cap(dst) {
-			return nil, false
-		}
-		dst = append(dst, ch)
+	plan := uriProofPlan
+	if queryPlus {
+		plan = formProofPlan
 	}
-	return dst, true
+	out, ok := plan.Decode(dst, raw, mask)
+	if !ok {
+		return nil, false
+	}
+	return out, true
 }

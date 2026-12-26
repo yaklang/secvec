@@ -1807,47 +1807,8 @@ func peelURLDecodedDeserState(s []byte) (SerializedContentFlags, string, seriali
 
 func decodePercentIntoMasked(s, dst []byte) (int, [4]uint64, bool) {
 	var m [4]uint64
-	n := 0
-	for len(s) > 0 && n < len(dst) {
-		span := min(len(s), len(dst)-n)
-		i := bytes.IndexByte(s[:span], '%')
-		if i < 0 {
-			chunk := s[:span]
-			copy(dst[n:], chunk)
-			for _, b := range chunk {
-				m[b>>6] |= uint64(1) << (b & 63)
-			}
-			n += len(chunk)
-			s = s[len(chunk):]
-			break
-		}
-		if i > 0 {
-			chunk := s[:i]
-			copy(dst[n:], chunk)
-			for _, b := range chunk {
-				m[b>>6] |= uint64(1) << (b & 63)
-			}
-			n += i
-		}
-		s = s[i:]
-		if len(s) >= 3 {
-			hi, ok1 := hexNibble(s[1])
-			lo, ok2 := hexNibble(s[2])
-			if ok1 && ok2 {
-				b := hi<<4 | lo
-				dst[n] = b
-				m[b>>6] |= uint64(1) << (b & 63)
-				n++
-				s = s[3:]
-				continue
-			}
-		}
-		dst[n] = '%'
-		m[0] |= uint64(1) << '%'
-		n++
-		s = s[1:]
-	}
-	return n, m, len(s) == 0
+	v, ok := containerPlan.Decode(dst[:0:len(dst)], s, &m)
+	return len(v), m, ok
 }
 
 func peelCleanBase64Deser(s []byte) (SerializedContentFlags, string, bool) {

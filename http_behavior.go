@@ -2580,7 +2580,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			st.CommentHits != 0 && maskHas(&st.NormByteMask, '{') ||
 			maskHas(&st.NormByteMask, '\n') && maskHas(&st.NormByteMask, '|')) && len(raw) <= 3*maxProofBytes {
 		var buf [3 * maxProofBytes]byte
-		if b, ok := singlePercentDecodeUTF8(raw, true, buf[:0]); ok {
+		if b, ok := fieldPercentText(sc, raw, true, buf[:0]); ok {
 			if p := structuredArgument(trimScalar(b)); p.family != "" {
 				return p.behavior(), ragel.TrackDecoded
 			}
@@ -2599,7 +2599,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if !m.literal && (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes != 0 && st.NestedLayers > 1 &&
 		len(raw) <= 3*maxNumericView {
 		var buf [3 * maxNumericView]byte
-		if b, ok := singlePercentDecodeUTF8(raw, true, buf[:0]); ok {
+		if b, ok := fieldPercentText(sc, raw, true, buf[:0]); ok {
 			// Removing a directional mark on the search track counts as
 			// another transformation. Preserve actual line boundaries in
 			// the original field and require a complete instruction there.

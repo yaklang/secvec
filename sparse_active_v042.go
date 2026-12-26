@@ -1529,37 +1529,19 @@ func allIdentRunsPassEngine3Gram(view []byte, eng *payloadRulesEngine) bool {
 	return true
 }
 
+var (
+	printableWireReject = [4]uint64{0xffffffff | 1<<'%', 1<<('\\'-64) | 1<<63, ^uint64(0), ^uint64(0)}
+	printableWirePlan   = ragel.CompilePercentPlan(ragel.PercentOptions{Reject: printableWireReject})
+	printableCookiePlan = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, EscapedPlusAsSpace: true, Reject: printableWireReject})
+)
+
 func decodeSingleLayerPercentPreC99(raw, dst []byte) ([]byte, [4]uint64, bool) {
 	var dm [4]uint64
-	out := 0
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c == '%' {
-			if i+2 >= len(raw) {
-				return nil, dm, false
-			}
-			hi := fastHexNibble(raw[i+1])
-			lo := fastHexNibble(raw[i+2])
-			if (hi | lo) < 0 {
-				return nil, dm, false
-			}
-			c = byte((hi << 4) | lo)
-			i += 2
-			if c == '%' {
-				return nil, dm, false
-			}
-		}
-		if c < 0x20 || c >= 0x7f || c == '\\' {
-			return nil, dm, false
-		}
-		if out >= len(dst) {
-			return nil, dm, false
-		}
-		dst[out] = c
-		out++
-		dm[c>>6] |= uint64(1) << (c & 63)
+	v, ok := printableWirePlan.Decode(dst[:0:len(dst)], raw, &dm)
+	if !ok {
+		return nil, dm, false
 	}
-	return dst[:out], dm, true
+	return v, dm, true
 }
 
 func isCleanDotlessWireReqPath(reqPath []byte) bool {
@@ -1953,39 +1935,11 @@ func isWeekdayPrefixASCII(s []byte) bool {
 
 func decodeSingleLayerCookiePercentPlusPreC99(raw, dst []byte) ([]byte, [4]uint64, bool) {
 	var dm [4]uint64
-	out := 0
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c == '+' {
-			c = ' '
-		} else if c == '%' {
-			if i+2 >= len(raw) {
-				return nil, dm, false
-			}
-			hi, lo := fastHexNibble(raw[i+1]), fastHexNibble(raw[i+2])
-			if (hi | lo) < 0 {
-				return nil, dm, false
-			}
-			c = byte((hi << 4) | lo)
-			i += 2
-			if c == '%' {
-				return nil, dm, false
-			}
-			if c == '+' {
-				c = ' '
-			}
-		}
-		if c < 0x20 || c >= 0x7f || c == '\\' {
-			return nil, dm, false
-		}
-		if out >= len(dst) {
-			return nil, dm, false
-		}
-		dst[out] = c
-		out++
-		dm[c>>6] |= uint64(1) << (c & 63)
+	v, ok := printableCookiePlan.Decode(dst[:0:len(dst)], raw, &dm)
+	if !ok {
+		return nil, dm, false
 	}
-	return dst[:out], dm, true
+	return v, dm, true
 }
 
 func isStrictCleanTelemetryKVCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[4]uint64, name string, w *HTTPRegionWorkspace) bool {
