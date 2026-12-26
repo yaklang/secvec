@@ -1254,6 +1254,12 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	if w.sparseActive && repeated == nil && slot < 0 {
 		if meta.copies == 0 {
 			if shape, fit, ok := w.trySkipPostC99ZeroSignal(i, raw); ok {
+				if meta.identifier {
+					w.skipZeroSignalIdentifier(i, len(raw))
+				} else {
+					f := w.frame.batch.slots[i]
+					w.skipZeroSignalValueStats(i, len(raw), f.loc, f.name, shape, fit, &sc.Stats)
+				}
 				if probe != nil {
 					probe.rememberZeroSignal(w, len(raw), shape, fit)
 				}

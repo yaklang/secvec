@@ -2894,52 +2894,66 @@ func (w *HTTPRegionWorkspace) isPostC99MorphCleanCore(sc *ragel.Scratch, allowUR
 func (w *HTTPRegionWorkspace) trySkipSharedPostC99ZeroSignalRun(first int, copies uint8, sc *ragel.Scratch) bool {
 	m := &w.views.fields[first]
 	total := int(copies) + 1 + int(m.extraCopies)
-	// First check the head without mutating state unless all copies in the run also qualify,
-	// or commit per-copy directly if every slot in the shared run has a clean field name.
-	for j := first; j < first+total; j++ {
-		fj := w.frame.batch.slots[j]
-		mj := &w.views.fields[j]
-		if mj.broken || mj.conflict || mj.truncated || mj.overflow || mj.noTrack ||
-			mj.dotQuote || mj.invalidEscapes != 0 || mj.terminalCommand || mj.literal ||
-			mj.filename || mj.fileContent || mj.component != httpValueOnly {
-			return false
-		}
-		if fastClassicalKeyMayChangeView(fj.name) ||
-			((fj.loc == LocQuery || fj.loc == LocBody) && (isDirectiveFieldName(fj.name) || (len(fj.name) >= 14 && hasBeanOrBracketPrototypePath(fj.name)))) ||
-			(fj.loc == LocQuery || fj.loc == LocBody) && (routingKey(unsafeStrBytes(fj.name)) || isNavigationOrURLTarget(fj.name)) {
-			return false
-		}
-	}
-	raw := w.frame.batch.rawSlices[first]
-	if _, _, ok := w.trySkipPostC99ZeroSignal(first, raw); !ok {
+	// Sharing a scanner lane proves byte and view identity, not that
+	// the names, roles or policy of the fields are interchangeable.
+	b := &w.frame.batch
+	n := len(b.rawSlices[first])
+	shape, fit, ok := w.trySkipPostC99ZeroSignal(first, b.rawSlices[first])
+	if !ok {
 		return false
 	}
-	end := first + int(copies) + 1
-	for j := first + 1; j < end; j++ {
-		w.captureLane(j, len(raw), sc)
-		if _, _, ok := w.trySkipPostC99ZeroSignal(j, raw); !ok {
-			// Unreachable given identical raw bytes/sc and pre-validated field names/meta.
-			return true
+	// Do not account for any slot until every slot has passed its own
+	// eligibility checks. A later refusal must fall through to the full
+	// projection with every capture, trace and counter still pending.
+	for j := first + 1; j < first+total; j++ {
+		prev, next := &w.views.fields[j-1], &w.views.fields[j]
+		if sc.Stats.HasDecoded {
+			next.layers = m.layers
+		}
+		next.noEncodedProof = next.noEncodedProof || prev.noEncodedProof
+		next.rawRecord |= prev.rawRecord
+		next.normRecord |= prev.normRecord
+		w.postCache.nextShared(j)
+		s, h, ok := w.trySkipPostC99ZeroSignal(j, b.rawSlices[j])
+		if !ok || s != shape || h != fit {
+			return false
 		}
 	}
-	for stop := end + int(m.extraCopies); end < stop; {
-		next := min(stop, end+httpScanLanes)
-		for j := end; j < next; j++ {
-			w.captureLane(j, len(raw), sc)
-			_, _, _ = w.trySkipPostC99ZeroSignal(j, raw)
+	for j := first; j < first+total; j++ {
+		if j != first {
+			w.captureLane(j, n, sc)
 		}
-		w.frame.batch.stats.BatchedFields += next - end
-		w.frame.batch.stats.PayloadBatches++
+		f := b.slots[j]
+		w.skipZeroSignalValueStats(j, n, f.loc, f.name, shape, fit, &sc.Stats)
+	}
+	for end, stop := first+int(copies)+1, first+total; end < stop; {
+		next := min(stop, end+httpScanLanes)
+		b.stats.BatchedFields += next - end
+		b.stats.PayloadBatches++
 		end = next
 	}
 	m.extraCopies = 0
 	return true
 }
 
-// trySkipPostC99ZeroSignal certifies in strict O(1) register bitmask checks after the
-// single-pass C99 scan that a region produced zero attack primitives/chains and carries
-// zero out-of-band obfuscation, protocol, classical, or grammar-island cues, recording it
-// directly into O(1) background statistics without 88d PVec2x float projection or Top-K ranking.
+// nextShared carries only content facts from an adjacent, byte-identical
+// lane in the same decoding mode. A resource proof depends on the name.
+// Any final skip, telemetry, or island decision remains field-local.
+func (c *postC99EvalCache) nextShared(index int) {
+	if c.index+1 != index {
+		*c = postC99EvalCache{index: index}
+		return
+	}
+	prev := c.cookieFacts
+	*c = postC99EvalCache{index: index, morphChecked: c.morphChecked, morphOK: c.morphOK, rawShape: c.rawShape, decShape: c.decShape}
+	for tr := range prev {
+		x := prev[tr]
+		c.cookieFacts[tr] = cookieViewFacts{assignments: x.assignments, fileKnown: x.fileKnown, fileEvidence: x.fileEvidence}
+	}
+}
+
+// trySkipPostC99ZeroSignal checks the field after the native projection.
+// The caller owns background statistics and trace publication.
 func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (uint8, float32, bool) {
 	meta := &w.views.fields[index]
 	f := w.frame.batch.slots[index]
@@ -2997,7 +3011,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 				(uint64(1) << ('p' - 64)) | (uint64(1) << ('P' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('C' - 64))
 			rawMayProto := n >= 5 && (st.RawByteMask[1]&protoChars1) != 0
 			if !st.HasDecoded && st.URLEncBytes == 0 && (!rawMayProto || !hasPrototypeBytesFold(raw)) {
-				w.skipZeroSignalIdentifier(index, n)
+
 				return uint8(DimAlphaIdentPurity + 1), 1, true
 			}
 			if f.loc == LocCookie && st.SingleLayerURL && st.NormLen > 0 && st.NormValidUTF8 &&
@@ -3006,7 +3020,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 				(st.NormByteMask[1]&(1<<('{'&63)|1<<('}'&63)|1<<(0x60&63)|1<<('\\'&63))) == 0 &&
 				(!rawMayProto || !hasPrototypeBytesFold(raw)) &&
 				(st.NormLen < 5 || (st.NormByteMask[1]&protoChars1) == 0 || !hasPrototypeBytesFold(sc.NormBytes())) {
-				w.skipZeroSignalIdentifier(index, n)
+
 				return uint8(DimAlphaIdentPurity + 1), 1, true
 			}
 		}
@@ -3179,7 +3193,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		} else if st.Digits == 0 && st.Symbols == 0 {
 			fit = 1.0
 		}
-		w.skipZeroSignalValueStats(index, n, f.loc, f.name, shape, fit, st)
+
 		return shape, fit, true
 	}
 
@@ -3269,7 +3283,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	} else if st.Digits == 0 && st.Symbols == 0 && !hasNorm {
 		fit = 1.0
 	}
-	w.skipZeroSignalValueStats(index, n, f.loc, f.name, shape, fit, st)
+
 	return shape, fit, true
 }
 

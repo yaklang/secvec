@@ -505,3 +505,33 @@ func TestCookieTelemetryFieldLifetime(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedPostScanPolicyIsolation(t *testing.T) {
+	cache := postC99EvalCache{index: 2, obfChecked: true, obfClean: true, morphChecked: true, rawShape: true, telemetry: [2]uint8{1, 2}}
+	cache.cookieFacts[0] = cookieViewFacts{assignments: assignmentSimple, fileKnown: true, pathKnown: true, pathEvidence: true}
+	cache.nextShared(3)
+	if !cache.morphChecked || !cache.rawShape || !cache.cookieFacts[0].fileKnown || cache.cookieFacts[0].assignments != assignmentSimple || cache.cookieFacts[0].pathKnown || cache.obfChecked || cache.telemetry != [2]uint8{} {
+		t.Fatal("cross-field policy leak or dropped content facts")
+	}
+	cache.nextShared(5)
+	if cache != (postC99EvalCache{index: 5}) {
+		t.Fatal("facts persisted outside the shared run")
+	}
+}
+
+func TestSharedPostScanMixedNames(t *testing.T) {
+	check := laneParityCheck(t)
+	names := []string{"blue", "green", "lang", "edition", "page", "key", "location", "resource", "target"}
+	for _, s := range []string{"summer", "item=small", "hello%20world", "day%3Dmonday", "%7B%22page%22%3A1%7D", "/assets/images/sky.png", "[1,2,3]", "Q2hhcHRlcjE="} {
+		for _, n := range []int{3, 19, 41} {
+			q, c := make([]string, n), make([]string, n)
+			for i := range q {
+				q[i] = names[i%len(names)] + fmt.Sprint(i) + "=" + s
+				c[i] = q[i]
+			}
+			q[n-1] = "target=" + s
+			check([]byte("GET /?"+strings.Join(q, "&")+" HTTP/1.1\r\nHost: example.invalid\r\n\r\n"), n, s)
+			check([]byte("GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: "+strings.Join(c, "; ")+"\r\n\r\n"), n, s)
+		}
+	}
+}
