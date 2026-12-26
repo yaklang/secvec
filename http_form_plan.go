@@ -67,7 +67,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 	}
 	count := 0
 	for cur.Next(&field, path) {
-		first := field.Start == 0
+		details := cur.Details()
 		pair := raw[field.Start:field.End]
 		eq := field.Equal - field.Start
 		hasValue, plus := field.Equal >= 0, field.Plus
@@ -94,7 +94,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		if hasValue {
 			k, value = pair[:eq], pair[eq+1:]
 			if eq >= 22 && len(pair)%4 == 0 &&
-				(len(value) == 0 || (len(value) == 1 && value[0] == '=')) && field.RawBase64Alphabet {
+				details.PaddingOnly && field.RawBase64Alphabet {
 				hasValue, k, value, embed = false, nil, pair, pair
 				// The whole spelling is the operand, not just the suffix
 				// after '='. A value-only proof cannot cover this view.
@@ -106,9 +106,12 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				// column lists. Keep both regions and do not mix the name into
 				// the value. Compound or escaped keys retain the joint view.
 				projection = field.Name.Contains && len(value) > 0 && pb.regions != nil && pb.regions.screen &&
-					eq == 6 && formNames.First(field.Name, columnProjectionWord)
+					formNames.WholeFirst(field.Name, columnProjectionWord, eq)
 				if projection || !field.Name.Contains && !field.Name.Exact {
 					embed = value
+					// Only raw pluses inside the chosen view require a
+					// materialized form value. Framing used the whole pair.
+					plus = details.ValuePlus
 				}
 			}
 		}
@@ -156,7 +159,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				binding := name
 				// Only a query in a whole declared text body owns an
 				// introducer. Preserve the framed name for all other uses.
-				if first && textQuery && len(binding) > 0 && binding[0] == '?' {
+				if field.Start == 0 && textQuery && details.Introduced {
 					binding = binding[1:]
 				}
 				track = indexes.record(&keyIndex, field.Name, binding, pb, ordinal, bindingFlags, rooted)
