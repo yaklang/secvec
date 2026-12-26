@@ -1179,7 +1179,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			pending.packedKeyBytes = r.packedKeyBytes
 		}
 	}
-	if featureplan.Eager || !w.projectScannedToken(raw, &v, pending) {
+	if featureplan.Eager || !w.projectScannedToken(raw, &v, pending, meta) {
 		sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 		summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
 		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
@@ -1703,11 +1703,11 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 
 // Work from the final scan state, including EOF, before ranking. A plain
 // word needs fewer checks than a field with punctuation or escapes.
-func (w *HTTPRegionWorkspace) projectScannedToken(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+func (w *HTTPRegionWorkspace) projectScannedToken(raw []byte, v2 *PVec2x, pending *pendingSpectrum, owner *httpFieldMeta) bool {
 	if w.projectScannedWord(raw, v2, pending) {
 		return true
 	}
-	return w.projectTextMorphology(raw, v2, pending)
+	return w.projectTextMorphology(raw, v2, pending, owner)
 }
 
 func printableFieldTrack(mask *[4]uint64) bool {
@@ -1766,7 +1766,7 @@ func finishDecodedLetterProse(st *ragel.StreamStats, v2 *PVec2x) {
 // A chain, an unclassified flag or a grammar slot on either track
 // requires full projection. Printable raw ASCII excludes binary signals.
 // Keep the leading and trailing syntax tests independent of the flags.
-func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pending *pendingSpectrum, owner *httpFieldMeta) bool {
 	ws, eng := &w.embed, w.engine
 	sc := ws.sc
 	st := &sc.Stats
@@ -1836,7 +1836,11 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 			return false
 		}
 	}
-	if cm, ok := trackLiterals(sc, ragel.TrackRaw, len(raw)).classicalField(raw, st.RawByteMask, true, eng.fieldAbsent(sc, ragel.TrackRaw, rawShape)); ok || cm != (classicalInspectMatch{}) {
+	var wire *fieldProjections
+	if owner != nil && !owner.truncated && maskHas(&st.RawByteMask, '%') {
+		wire = w.fieldViews(owner)
+	}
+	if cm, ok := trackLiterals(sc, ragel.TrackRaw, len(raw)).projectClassical(raw, st.RawByteMask, true, eng.fieldAbsent(sc, ragel.TrackRaw, rawShape), wire); ok || cm != (classicalInspectMatch{}) {
 		return false
 	}
 	if dec {
@@ -2319,7 +2323,7 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 				return
 			}
 			var vRef PVec2x
-			if featureplan.Eager || !tmpW.projectScannedToken(raw, &vRef, nil) {
+			if featureplan.Eager || !tmpW.projectScannedToken(raw, &vRef, nil, nil) {
 				var summary segmentSummary
 				sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 				summarizePreScannedSegment(e, &tmpW.embed, raw, sp, 0, &summary)
@@ -2396,7 +2400,7 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 				continue
 			}
 			var vRef PVec2x
-			if featureplan.Eager || !tmpW.projectScannedToken(raw, &vRef, nil) {
+			if featureplan.Eager || !tmpW.projectScannedToken(raw, &vRef, nil, nil) {
 				var summary segmentSummary
 				sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 				summarizePreScannedSegment(e, &tmpW.embed, raw, sp, 0, &summary)

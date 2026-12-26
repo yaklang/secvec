@@ -360,22 +360,26 @@ func (d *docContextTrackState) sqlFragment(c *ragel.ActionCtx) {
 			}
 			return
 		}
-		// Percent decoding can expose a separator inside a keyword.
-		// The normal track already collapsed that comment into a gap.
-		if lead && c.Track() == ragel.TrackDecoded && (c.Stats().CommentHits != 0 || (p[0]|32) == 's') && c.Stats().URLEncBytes != 0 &&
-			len(c.RawInput()) <= 3*maxNumericView && interruptedTransport(c.RawInput()) {
-			c.SetFlag(d.spec.flags.sqlFragment)
+		// The normalized track may collapse delimiters or remove formatting.
+		// Materialize its case-preserving transfer only once for both checks.
+		st := c.Stats()
+		if c.Track() != ragel.TrackDecoded || st.URLEncBytes == 0 || len(c.RawInput()) > 3*maxNumericView {
 			return
 		}
-		// The normalizer can remove a formatting mark. Recover a single
-		// transport layer only to check its position within a keyword.
-		// A counter alone cannot tell a keyword from an identifier.
-		if c.Track() != ragel.TrackDecoded || c.Stats().EvasionUnicodeHits == 0 || c.Stats().URLEncBytes == 0 || len(c.RawInput()) > 3*maxNumericView {
+		checkSplit := lead && (st.CommentHits != 0 || (p[0]|32) == 's')
+		if !checkSplit && st.EvasionUnicodeHits == 0 {
 			return
 		}
 		var field [maxNumericView]byte
 		n, _, complete := decodePercentIntoMasked(c.RawInput(), field[:])
 		if !complete {
+			return
+		}
+		if checkSplit && interruptedTransport(field[:n]) {
+			c.SetFlag(d.spec.flags.sqlFragment)
+			return
+		}
+		if st.EvasionUnicodeHits == 0 {
 			return
 		}
 		p = field[:n]

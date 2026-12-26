@@ -21,7 +21,7 @@ func pluginArgument(raw string) bool {
 // A resource by itself can be an ordinary document. Require an explicit
 // unrestricted script permission on the same completed element. The
 // permission and its source must have unique, unambiguous owners.
-func embeddedAccess(sc *ragel.Scratch, s *ragel.SyntaxSummary, resources *ragel.ResourceRelationSet, field *ragel.FieldSyntax, raw string) bool {
+func (views *fieldProjections) embeddedAccess(sc *ragel.Scratch, s *ragel.SyntaxSummary, resources *ragel.ResourceRelationSet, field *ragel.FieldSyntax, raw string) bool {
 	if !pluginArgument(raw) || resources == nil || s.Status.Incomplete() || s.Markup.Elements != 1 ||
 		s.Markup.Attributes < 2 || s.Markup.Attributes > ragel.MaxHTMLAttributes {
 		return false
@@ -36,7 +36,7 @@ func embeddedAccess(sc *ragel.Scratch, s *ragel.SyntaxSummary, resources *ragel.
 	// Legacy plugin dialects can put the source in a generic
 	// attribute, or supply an explicit end tag for a void element.
 	// Only accept a single owned source with its exact permission.
-	if attrs.Count == 2 && legacyPlugin(raw, s, field, attrs, resources) {
+	if attrs.Count == 2 && views.legacyPlugin(raw, s, field, attrs, resources) {
 		return true
 	}
 	if resources.Seen != 1 || resources.Count != 1 || s.Markup.Status != ragel.SyntaxComplete ||
@@ -218,12 +218,12 @@ func (a *argumentState) wrappedCallBound(s *ragel.SyntaxSummary) bool {
 // Use the parser's attribute intervals on the very same field view.
 // Never combine a type or permission from one element with another's
 // resource. An encoded attribute name cannot supply this binding.
-func legacyPlugin(raw string, s *ragel.SyntaxSummary, f *ragel.FieldSyntax, attrs *ragel.HTMLAttributeSet, resources *ragel.ResourceRelationSet) bool {
+func (views *fieldProjections) legacyPlugin(raw string, s *ragel.SyntaxSummary, f *ragel.FieldSyntax, attrs *ragel.HTMLAttributeSet, resources *ragel.ResourceRelationSet) bool {
 	if attrs.Count != 2 || len(raw) > 384 || resources.Seen != resources.Count || resources.Count > 1 {
 		return false
 	}
 	var buf [384]byte
-	view := resourceElementView(raw, f, s.Processed, buf[:0])
+	view := views.resourceElementView(raw, f, s.Processed, buf[:0])
 	if view == nil {
 		return false
 	}
@@ -296,7 +296,7 @@ func remotePlugin(v []byte) bool {
 
 // Interpret parser offsets only against a view we can reproduce exactly.
 // No entity decoding or recursive unescaping is allowed at this layer.
-func resourceElementView(raw string, f *ragel.FieldSyntax, processed uint32, scratch []byte) []byte {
+func (views *fieldProjections) resourceElementView(raw string, f *ragel.FieldSyntax, processed uint32, scratch []byte) []byte {
 	if len(raw) > cap(scratch) {
 		return nil
 	}
@@ -306,7 +306,7 @@ func resourceElementView(raw string, f *ragel.FieldSyntax, processed uint32, scr
 			return nil
 		}
 		var ok bool
-		view, ok = singlePercentDecodeUTF8([]byte(raw), f.Encoding == ragel.FieldForm, scratch[:0])
+		view, ok = views.text(unsafeStrBytes(raw), nil, nil, f.Encoding == ragel.FieldForm, scratch[:0])
 		if !ok {
 			return nil
 		}
@@ -322,7 +322,7 @@ func resourceElementView(raw string, f *ragel.FieldSyntax, processed uint32, scr
 // A legacy image source cannot establish execution in a modern browser.
 // Report only a literal script scheme with a complete property write on
 // the same owned attribute. Never count this as a direct invocation.
-func legacyMediaWrite(raw string, s *ragel.SyntaxSummary, f *ragel.FieldSyntax, resources *ragel.ResourceRelationSet) bool {
+func (views *fieldProjections) legacyMediaWrite(raw string, s *ragel.SyntaxSummary, f *ragel.FieldSyntax, resources *ragel.ResourceRelationSet) bool {
 	if resources == nil || resources.Seen != 1 || resources.Count != 1 || s.Markup.Elements != 1 ||
 		s.Markup.Attributes != 1 || s.Markup.Status != ragel.SyntaxComplete || s.Markup.Recoveries != 0 {
 		return false
@@ -335,7 +335,7 @@ func legacyMediaWrite(raw string, s *ragel.SyntaxSummary, f *ragel.FieldSyntax, 
 		return false
 	}
 	var buf [384]byte
-	view := resourceElementView(raw, f, s.Processed, buf[:0])
+	view := views.resourceElementView(raw, f, s.Processed, buf[:0])
 	// The resource parser has already classified the owning element.
 	// FieldPercent preserves a form separator. Only an unchanged source
 	// plus is eligible here, never a percent-encoded literal plus.

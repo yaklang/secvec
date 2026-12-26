@@ -305,7 +305,11 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		return
 	}
 	if meta.argument != 0 {
-		if kind, field, state := argumentBehavior(sc, f, meta); kind != 0 {
+		var fields *fieldProjections
+		if len(f.value) > 0 && len(f.value) == len(w.frame.batch.rawSlices[index]) && &unsafeStrBytes(f.value)[0] == &w.frame.batch.rawSlices[index][0] {
+			fields = w.fieldViews(meta)
+		}
+		if kind, field, state := fields.argumentBehavior(sc, f, meta); kind != 0 {
 			if !(kind == HTTPBehaviorSQL && state != nil && state.at(0) == argSelect &&
 				isBenignStandaloneORMField(sc, w.engine, w.frame.batch.rawSlices[index], f, meta)) {
 				basis := argumentBasis(state, field, kind, f.loc)
@@ -1482,7 +1486,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				return HTTPBehaviorCommand, ragel.TrackRaw
 			}
 		}
-		if !st.HasFences && len(raw) <= maxNumericView && shiftedSQLDocument(raw, false) {
+		if !st.HasFences && len(raw) <= maxNumericView && w.fieldViews(m).shiftedSQLDocument(raw, false) {
 			return HTTPBehaviorSQL, ragel.TrackDecoded
 		}
 	}

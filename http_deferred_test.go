@@ -289,7 +289,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 	}
 	project := w.projectScannedWord
 	if text {
-		project = w.projectScannedToken
+		project = func(raw []byte, v *PVec2x, p *pendingSpectrum) bool { return w.projectScannedToken(raw, v, p, nil) }
 	}
 	check := func(raw []byte) bool {
 		t.Helper()
@@ -531,7 +531,7 @@ func TestFieldPercentEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			var v PVec2x
-			fast := w.projectTextMorphology(raw, &v, nil) && !w.fieldMayNeedGhost(&sc.Stats, sc.NormBytes())
+			fast := w.projectTextMorphology(raw, &v, nil, nil) && !w.fieldMayNeedGhost(&sc.Stats, sc.NormBytes())
 			if fast != (tc.clean && lim == len(raw)) {
 				t.Errorf("%q at %d got shortcut %v", raw, lim, fast)
 			}

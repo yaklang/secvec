@@ -310,7 +310,7 @@ func (facts literalEvidence) classicalView(raw []byte, keyName string, mask [4]u
 		}, true
 	}
 	if isJavaKey, isDollarKey := isPolymorphicTypeKeyName(keyName); isJavaKey || isDollarKey {
-		return facts.classicalPlanFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true)
+		return facts.classicalPlanFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true, nil)
 	}
 	if len(raw) != n {
 		return inspectDeserializationAndClassical(raw, keyName, allowSSRF)
@@ -323,6 +323,10 @@ func inspectClassicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent cl
 }
 
 func (facts literalEvidence) classicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
+	return facts.projectClassical(raw, mask, allowSSRF, absent, nil)
+}
+
+func (facts literalEvidence) projectClassical(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan, views *fieldProjections) (classicalInspectMatch, bool) {
 	n := len(raw)
 	if n < 6 {
 		return classicalInspectMatch{}, false
@@ -331,7 +335,7 @@ func (facts literalEvidence) classicalField(raw []byte, mask [4]uint64, allowSSR
 	if plan == 0 && !mayHaveRuntimeFactory(mask, n) {
 		return classicalInspectMatch{}, false
 	}
-	return facts.classicalPlanFixed(raw, "", allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0)
+	return facts.classicalPlanFixed(raw, "", allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0, views)
 }
 
 // Order matches the six dynamic bits following the fixed prefix bits.
@@ -549,10 +553,10 @@ func inspectClassicalPlanMasked(raw []byte, keyName string, allowSSRF bool, plan
 }
 
 func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool) (classicalInspectMatch, bool) {
-	return literalEvidence{}.classicalPlanFixed(raw, keyName, allowSSRF, plan, fixedBits, mask, hasMask, directObject)
+	return literalEvidence{}.classicalPlanFixed(raw, keyName, allowSSRF, plan, fixedBits, mask, hasMask, directObject, nil)
 }
 
-func (facts literalEvidence) classicalPlanFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool) (classicalInspectMatch, bool) {
+func (facts literalEvidence) classicalPlanFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool, views *fieldProjections) (classicalInspectMatch, bool) {
 	if len(raw) == 0 {
 		return classicalInspectMatch{}, false
 	}
@@ -569,6 +573,7 @@ func (facts literalEvidence) classicalPlanFixed(raw []byte, keyName string, allo
 	sample := raw
 	if len(sample) > 32768 {
 		sample = sample[:32768]
+		views = nil
 		facts = literalEvidence{} // shorter than the analyzed track
 	}
 
@@ -628,7 +633,7 @@ func (facts literalEvidence) classicalPlanFixed(raw []byte, keyName string, allo
 	}
 	// 2. Peel URL -> Base64/URL-Base64 -> Gzip/Zlib head (Shiro/ViewState/Spring/Celery/Rails)
 	if plan&checkEncoded != 0 {
-		if ser, chain, st := peelEncodedCompressedDeserPlanFixedState(sample, plan, fixedBits); ser != 0 || st == serialStateConfirmedThreat {
+		if ser, chain, st := views.encodedDeserialization(sample, plan, fixedBits); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
 			accState = mergeSerializationState(accState, st)
 			if st == serialStateConfirmedThreat {
@@ -1718,6 +1723,10 @@ func peelEncodedCompressedDeserPlanFixed(sample []byte, plan classicalPlan, fixe
 }
 
 func peelEncodedCompressedDeserPlanFixedState(sample []byte, plan classicalPlan, fixedBits uint32) (SerializedContentFlags, string, serializationState) {
+	return (*fieldProjections)(nil).encodedDeserialization(sample, plan, fixedBits)
+}
+
+func (views *fieldProjections) encodedDeserialization(sample []byte, plan classicalPlan, fixedBits uint32) (SerializedContentFlags, string, serializationState) {
 	s := trimASCIISpaceBytes(sample)
 	if len(s) < 12 {
 		return 0, "", serialStateNone
@@ -1725,16 +1734,20 @@ func peelEncodedCompressedDeserPlanFixedState(sample []byte, plan classicalPlan,
 	if len(s) >= 14 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
 		s = s[1 : len(s)-1]
 	}
+	// Whitespace and matching quotes change the source extent.
+	if len(sample) != len(s) {
+		views = nil
+	}
 	allowDyn := plan&checkBase64Dynamic != 0
 	if plan&checkPercentEncoded != 0 {
 		head := s[:min(len(s), 160)]
 		if bytes.IndexByte(head, '%') >= 0 {
 			if hasActionablePercentDirect(s) {
-				return peelURLDecodedDeserState(s)
+				return views.percentDeserialization(s)
 			}
 			if plan&checkBase64Encoded != 0 {
 				if idx := findBase64DeserCandidateIdxWithFixed(s, 0, len(s)-12, allowDyn, fixedBits); idx >= 0 {
-					return peelURLDecodedDeserState(s)
+					return views.percentDeserialization(s)
 				}
 			}
 			return 0, "", serialStateNone
@@ -1782,16 +1795,20 @@ func hasActionablePercentDirect(s []byte) bool {
 var urlDecodePool = sync.Pool{New: func() any { return new([5464]byte) }}
 
 func peelURLDecodedDeser(s []byte) (SerializedContentFlags, string, bool) {
-	ser, chain, st := peelURLDecodedDeserState(s)
+	ser, chain, st := (*fieldProjections)(nil).percentDeserialization(s)
 	return ser, chain, st == serialStateConfirmedThreat
 }
 
-func peelURLDecodedDeserState(s []byte) (SerializedContentFlags, string, serializationState) {
+func (views *fieldProjections) percentDeserialization(s []byte) (SerializedContentFlags, string, serializationState) {
 	var smallBuf [256]byte
 	var dec []byte
 	var umask [4]uint64
 	var fullURL bool
-	if len(s) <= len(smallBuf) {
+	// Only a complete projection inside the original output budget may
+	// replace the bounded decoder. Larger sources may have partial evidence.
+	if views != nil && len(s) <= 5464 {
+		dec, umask, fullURL = views.layer(s, nil, false, containerPlan)
+	} else if len(s) <= len(smallBuf) {
 		var n int
 		n, umask, fullURL = decodePercentIntoMasked(s, smallBuf[:])
 		dec = smallBuf[:n]
