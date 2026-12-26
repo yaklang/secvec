@@ -26,18 +26,13 @@ func (a *admissionLayer) release() {
 
 // Only the entire, unmodified wire field may be committed here. The
 // permissive plan preserves enough provenance for stricter proof plans.
-func (w *HTTPRegionWorkspace) admitLayer(m *httpFieldMeta, lane int, raw []byte) *fieldProjections {
-	v := w.fieldViews(m)
+func (w *HTTPRegionWorkspace) reserveLayer(m *httpFieldMeta, lane, n int) *admissionLayer {
 	a := w.layers[lane]
 	if a == nil {
 		a = new(admissionLayer)
 		w.layers[lane] = a
-	} else if a.owner == m {
-		return v
 	}
-	a.owner, a.used = m, max(a.used, len(raw))
-	a.layer = containerPlan.Project(a.data[:0], raw, nil)
+	a.owner, a.used = m, max(a.used, min(len(a.data), n))
 	m.pendingLayer = uint8(lane + 1)
-	v.lane[0] = a.layer
-	return v
+	return a
 }

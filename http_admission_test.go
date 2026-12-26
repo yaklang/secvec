@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -16,9 +17,9 @@ func TestAdmissionLayerOwnershipAndSpelling(t *testing.T) {
 	for round := 0; round < 2; round++ {
 		// A skipped value takes no logical lane away from the next field.
 		var skipped httpFieldMeta
-		w.admitLayer(&skipped, 0, bytes.Repeat([]byte{'s'}, 4096))
+		w.projectAdmission(&skipped, 0, bytes.Repeat([]byte{'s'}, 4096), true, tagText)
 		for i, raw := range values {
-			w.admitLayer(&fields[round*httpScanLanes+i], i, []byte(raw))
+			w.projectAdmission(&fields[round*httpScanLanes+i], i, []byte(raw), true, tagText)
 		}
 		if _, _, _, known := w.fieldViews(&skipped).lane[0].Read(containerPlan); known {
 			t.Fatal("displaced field borrowed another lane's spelling")
@@ -50,6 +51,49 @@ func TestAdmissionLayerOwnershipAndSpelling(t *testing.T) {
 		}
 		if _, _, _, known := a.layer.Read(containerPlan); known {
 			t.Fatalf("lane %d retained transfer", i)
+		}
+	}
+}
+
+func TestAdmissionLexicalFacts(t *testing.T) {
+	w := new(HTTPRegionWorkspace)
+	f := httpParamRef{loc: LocQuery, name: "colors"}
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{
+		{"color:red,size:small", true}, {"color:red,size:small,", true},
+		{"xv:one,two:a:b", true}, {"aa:bbb,c:ezz", false},
+		{"color:red,,size:small", false}, {"color:red,size:/shoe", false},
+		{"color:red,size:shoe--a", false}, {"color:red,size:s//s", false},
+		{"color:red,size:..", false}, {"color:red|size:foo", false},
+		{"color:red%2csize:small", true}, {"color%3Ared%2csize%3Asmall", false}, {"color%253Ared%2csize%3Asmall", false},
+		{"color:red,size:%", false}, {"color:red,size:", false},
+		{strings.Repeat("x", 32) + ":red,size:small", true},
+		{strings.Repeat("x", 33) + ":red,size:small", false},
+		{"color:red,size:" + strings.Repeat("x", 128), true},
+		{"color:red,size:" + strings.Repeat("x", 129), false},
+	} {
+		b := []byte(tc.value)
+		rm := computeBytePresenceMask(b)
+		m := new(httpFieldMeta)
+		got := w.tagField(m, 0, b, &rm, f)
+		if got != tc.valid {
+			t.Errorf("%q=%t", b, got)
+		}
+		if !maskHas(&rm, '%') && w.scannedTags(m, b, &rm, f, false) != got {
+			t.Fatalf("inconsistent handoff %q", b)
+		}
+	}
+	// A grammar match alone must not override independent transfer evidence.
+	if x, ok := w.projectAdmission(new(httpFieldMeta), 0, []byte("color%3Ared%2csize%3Asmall"), true, tagText); !ok || x.forms == 0 {
+		t.Fatal("missing transferred shape")
+	}
+	for _, n := range []int{33, 34, 35, 36} {
+		for _, sep := range []string{":", "%3A", "%3a"} {
+			if tagPrefix([]byte(strings.Repeat("w", n)+sep+"blue")) != (n < 35) {
+				t.Fatal("activation", n, sep)
+			}
 		}
 	}
 }

@@ -214,7 +214,7 @@ type httpFieldMeta struct {
 	benignUnsignedJWT, cleanBareResource           bool
 	navigationTarget, closedSearch                 bool
 	inputRole, pendingLayer                        uint8
-	wireForm, normCookieForm                       uint16
+	wireForm, normCookieForm, rawTags              uint16
 	rawRecord, normRecord                          uint8
 	noEncodedProof                                 bool // only for the complete, unmodified raw value
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings

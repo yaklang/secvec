@@ -94,6 +94,10 @@ func isStrictCleanPctISOTimestamp(raw []byte) bool {
 }
 
 func (views *fieldProjections) cleanColonSlash(raw, view []byte, hasNorm bool, fieldName string, rm, vm *[4]uint64) bool {
+	return views.displayField(raw, view, hasNorm, fieldName, rm, vm, nil)
+}
+
+func (views *fieldProjections) displayField(raw, view []byte, hasNorm bool, fieldName string, rm, vm *[4]uint64, x *admissionText) bool {
 	n := len(view)
 	if n < 3 || n > 2048 {
 		return false
@@ -113,38 +117,26 @@ func (views *fieldProjections) cleanColonSlash(raw, view []byte, hasNorm bool, f
 	if c0 == ' ' || cn == ' ' || c0 == '/' || c0 == ':' || c0 == '-' || c0 == '.' || (cn == '.' && !maskHas(vm, ' ')) {
 		return false
 	}
-	if (c0 == '0' && n >= 2 && (view[1]|32) == 'x') ||
-		(maskHas(vm, ' ') && ((c0|32) == 'e' || maskHas(vm, '-') || maskHas(vm, '/') ||
-			(n >= 6 && view[2] == ' ' && (sliceHasPrefixASCII(view, "mv ") || sliceHasPrefixASCII(view, "cp ") || sliceHasPrefixASCII(view, "dd "))))) {
+	if (c0 == '0' && (view[1]|32) == 'x') || (maskHas(vm, ' ') && ((c0|32) == 'e' || maskHas(vm, '-') || maskHas(vm, '/'))) ||
+		(view[1] == ':' && (view[2] == '/' || view[2] == '\\')) || n <= 9 && dosReservedDeviceProof(view).family != "" {
 		return false
 	}
-	if n >= 3 && view[1] == ':' && (view[2] == '/' || view[2] == '\\') {
-		return false
+	var classes ragel.Class
+	if x == nil {
+		r := displayText.Start(nil)
+		r.Feed(view, true, nil)
+		classes = r.Classes
+	} else {
+		classes = x.classes
 	}
-	var prev byte
-	for i := 0; i < n; i++ {
-		c := view[i]
-		if (c == '.' && prev == '.') || (c == '/' && prev == '/') || (c == '-' && prev == '-') {
-			return false
-		}
-		prev = c
-	}
-	if n <= 9 && dosReservedDeviceProof(view).family != "" {
-		return false
-	}
-	if hasMagicB64OrSerLead(view) || hasCaseSensitiveB64Magic(view) ||
-		sliceHasPrefixASCII(view, "http/") || sliceHasPrefixASCII(view, "data:") ||
-		sliceHasPrefixASCII(view, "phar:") || sliceHasPrefixASCII(view, "file:") ||
-		sliceHasPrefixASCII(view, "gopher:") || sliceHasPrefixASCII(view, "dict:") ||
-		sliceHasPrefixASCII(view, "ldap:") || sliceHasPrefixASCII(view, "javascript:") ||
-		sliceHasPrefixASCII(view, "vbscript:") {
+	if classes&(textRepeated|textBinary|textScheme) != 0 || n >= 4 && classes&textEnvelope != 0 || n >= 6 && classes&textCommand != 0 {
 		return false
 	}
 	if maskHas(vm, ':') && singleLineHeaderSpoofProof(view).family != "" {
 		return false
 	}
 	if maskHas(vm, '.') || maskHas(vm, '/') || maskHas(vm, ':') {
-		if maskHas(vm, '.') && maskLetter(vm, 'e') && maskLetter(vm, 'y') && maskLetter(vm, 'j') && hasToken(view, "eyj") {
+		if maskHas(vm, '.') && classes&textKeyPart != 0 {
 			return false
 		}
 		if uploadFilenameMasked(view, false, vm).family != "" || views.reference(hasNorm).fieldResourcePath(view, fieldName, vm).family != "" {
@@ -1178,43 +1170,6 @@ func isStrictCleanSingleB64FlatJSONCookiePreC99(raw []byte, rm *[4]uint64, eng *
 	return fieldRecordShape(dec, true, true)&recordObject != 0
 }
 
-func isStrictCleanFlatJSONCookiePreC99(raw []byte, rm *[4]uint64, w *HTTPRegionWorkspace, meta *httpFieldMeta, lane int) bool {
-	eng := w.engine
-	n := len(raw)
-	if n < 7 || n > 4096 || maskHas(rm, '\\') || (rm[2]|rm[3]) != 0 {
-		return false
-	}
-	const allowed0 = (uint64(0x3ff) << '0') | (1 << ' ') | (1 << '"') | (1 << ',') | (1 << '-') | (1 << '.') | (1 << ':') | (1 << '/') | (1 << '+') | (1 << '=') | (1 << '?') | (1 << '&')
-	const allowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64)) | (1 << ('[' - 64)) | (1 << (']' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) | (1 << ('|' - 64)) | (1 << ('~' - 64))
-	if !maskHas(rm, '%') {
-		if !((raw[0] == '{' && raw[n-1] == '}') || (raw[0] == '[' && raw[n-1] == ']')) || (rm[0]&^allowed0) != 0 || (rm[1]&^allowed1) != 0 {
-			return false
-		}
-		if hasPrototypeBytesFoldMasked(raw, rm) ||
-			hasToken(raw, "alg") || hasToken(raw, "jku") || hasToken(raw, "x5u") || hasToken(raw, "kid") || hasToken(raw, "oast") ||
-			(maskHas(rm, ' ') && eng != nil && !allIdentRunsPassEngine3Gram(raw, eng)) {
-			return false
-		}
-		return meta.recordForm(raw, false, true, recordObjectList)
-	}
-	if !(raw[0] == '{' || raw[0] == '[' || (n >= 6 && raw[0] == '%' && ((raw[1] == '7' && (raw[2]|32) == 'b') || (raw[1] == '5' && (raw[2]|32) == 'b')))) {
-		return false
-	}
-	dec, dm, ok := w.admitLayer(meta, lane, raw).layer(raw, nil, false, printableWirePlan)
-	if !ok || len(dec) < 2 || !((dec[0] == '{' && dec[len(dec)-1] == '}') || (dec[0] == '[' && dec[len(dec)-1] == ']')) {
-		return false
-	}
-	if (dm[0]&^allowed0) != 0 || (dm[1]&^allowed1) != 0 || (dm[2]|dm[3]) != 0 {
-		return false
-	}
-	if hasPrototypeBytesFoldMasked(dec, &dm) ||
-		hasToken(dec, "alg") || hasToken(dec, "jku") || hasToken(dec, "x5u") || hasToken(dec, "kid") || hasToken(dec, "oast") ||
-		(maskHas(&dm, ' ') && eng != nil && !allIdentRunsPassEngine3Gram(dec, eng)) {
-		return false
-	}
-	return fieldRecordShape(dec, true, true)&recordObjectList != 0
-}
-
 func isWeekdayPrefixASCII(s []byte) bool {
 	if len(s) < 16 || s[3] != ' ' {
 		return false
@@ -1472,97 +1427,6 @@ func isStrictCleanCloudflareOrAnalyticsCookiePreC99(raw []byte, rm *[4]uint64, d
 		}
 	}
 	return false
-}
-
-func hasColonOrPct3AInPrefix35(raw []byte) bool {
-	lim := len(raw)
-	if lim > 35 {
-		lim = 35
-	}
-	sawColon := false
-	for i := 0; i < lim; i++ {
-		c := raw[i]
-		if c == ':' {
-			sawColon = true
-			break
-		}
-		if c == '%' && i+2 < len(raw) && raw[i+1] == '3' && (raw[i+2]|32) == 'a' {
-			sawColon = true
-			break
-		}
-	}
-	return sawColon
-}
-
-func (w *HTTPRegionWorkspace) admitTags(m *httpFieldMeta, lane int, raw []byte, rm *[4]uint64, f httpParamRef) bool {
-	if maskHas(rm, '%') && (rm[2]|rm[3]) == 0 && !maskHas(rm, '\\') && !maskHas(rm, '+') {
-		w.admitLayer(m, lane, raw)
-	}
-	return w.fieldViews(m).cleanTagList(raw, rm, f, w.preSkipDecBuf[:2048], w.engine)
-}
-
-func (views *fieldProjections) cleanTagList(raw []byte, rm *[4]uint64, f httpParamRef, dst []byte, eng *payloadRulesEngine) bool {
-	n := len(raw)
-	if n < 12 || n > 2048 || (rm[2]|rm[3]) != 0 || maskHas(rm, '\\') || maskHas(rm, '+') {
-		return false
-	}
-	view := raw
-	vm := rm
-	hasPct := maskHas(rm, '%')
-	var dm [4]uint64
-	if hasPct {
-		var ok bool
-		if views != nil && len(raw) <= len(dst) {
-			view, dm, ok = views.layer(raw, nil, false, printableWirePlan)
-		} else {
-			view, dm, ok = decodeSingleLayerPercentPreC99(raw, dst)
-		}
-		if !ok || len(view) < 8 {
-			return false
-		}
-		vm = &dm
-	}
-	if !maskHas(vm, ':') || !maskHas(vm, ',') {
-		return false
-	}
-	const tagAllowed0 = (uint64(0x3ff) << '0') | (1 << ',') | (1 << '-') | (1 << '.') | (1 << ':') | (1 << '/')
-	const tagAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
-	if (vm[0]&^tagAllowed0) != 0 || (vm[1]&^tagAllowed1) != 0 {
-		return false
-	}
-	pairs := 0
-	rem := view
-	for len(rem) > 0 {
-		cm := findByte(rem, ',')
-		var seg []byte
-		if cm < 0 {
-			seg, rem = rem, nil
-		} else {
-			seg, rem = rem[:cm], rem[cm+1:]
-		}
-		col := findByte(seg, ':')
-		if col < 2 || col > 32 || col+1 >= len(seg) {
-			return false
-		}
-		k, val := seg[:col], seg[col+1:]
-		if !((k[0] >= 'a' && k[0] <= 'z') || (k[0] >= 'A' && k[0] <= 'Z')) {
-			return false
-		}
-		for _, kc := range k {
-			if !((kc >= 'a' && kc <= 'z') || (kc >= 'A' && kc <= 'Z') || (kc >= '0' && kc <= '9') || kc == '_' || kc == '-' || kc == '.') {
-				return false
-			}
-		}
-		if len(val) > 128 || val[0] == '/' || val[0] == '.' || val[0] == '-' || val[0] == ':' {
-			return false
-		}
-		pairs++
-	}
-	if pairs < 2 || hasPrototypeBytesFoldMasked(view, vm) || !views.fieldEncodedGuard(f.loc, raw, view, rm, vm) ||
-		(eng != nil && !allIdentRunsPassEngine3Gram(view, eng)) {
-		return false
-	}
-	return (*fieldProjections)(nil).cleanColonSlash(raw, view, hasPct, f.name, rm, vm)
 }
 
 func isCleanZeroEscapeGraphQLSelectionField(w *HTTPRegionWorkspace, f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) bool {
@@ -1924,7 +1788,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				return true
 			}
 			if (((c0 == '{' || c0 == '[') && !maskHas(&rm, '%')) || (n >= 6 && c0 == '%' && ((raw[1] == '7' && (raw[2]|32) == 'b') || (raw[1] == '5' && (raw[2]|32) == 'b')))) &&
-				isStrictCleanFlatJSONCookiePreC99(raw, &rm, w, fm, lane) {
+				w.cookieRecordField(fm, lane, raw, &rm) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimStructuredLike+1), 0.80, nil)
 				return true
 			}
@@ -2002,13 +1866,13 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	if extendedFast && withinDecode && !keyMayChange && !beanProtoName && (f.loc == LocQuery || f.loc == LocBody) &&
 		!isDirectiveFieldName(f.name) && !routingKey(unsafeStrBytes(f.name)) {
 		isNavTarget := isNavigationOrURLTarget(f.name)
-		if !isNavTarget && n >= 12 && n <= 512 && (identCharIdxLUT[raw[0]] != 0) && hasColonOrPct3AInPrefix35(raw) {
+		if !isNavTarget && n >= 12 && n <= 512 && (identCharIdxLUT[raw[0]] != 0) && tagPrefix(raw) {
 			if !haveMask {
 				rm = computeBytePresenceMask(raw)
 				haveMask = true
 			}
 			if (maskHas(&rm, ':') || maskHas(&rm, '%')) && (maskHas(&rm, ',') || maskHas(&rm, '%')) &&
-				w.admitTags(fm, lane, raw, &rm, f) {
+				w.tagField(fm, lane, raw, &rm, f) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true
 			}
@@ -2529,7 +2393,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		!isNavigationOrURLTarget(f.name) && !routingKey(unsafeStrBytes(f.name)) && !isDirectiveFieldName(f.name) &&
 		len(view) >= 12 && len(view) <= 512 && maskHas(vm, ':') && maskHas(vm, ',') &&
 		(!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(&st.NormByteMask, '%') && !st.QueryPlusDecoded && !maskHas(&st.RawByteMask, '+'))) &&
-		(*fieldProjections)(nil).cleanTagList(view, vm, f, nil, w.engine)
+		w.scannedTags(meta, view, vm, f, hasNorm)
 
 	if !isVerifiedCleanHeader && !isVerifiedCleanFastScalar && !isVerifiedCleanCookieStruct && !isCleanQueryBodyFlatJSON &&
 		!isCleanQueryBodyKVMeta &&
