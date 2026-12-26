@@ -1,7 +1,6 @@
 package secvec
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 	"sync"
@@ -1747,57 +1746,6 @@ func allocJSONSeenTable(small *[64]uint64) *[2048]uint64 {
 		tbl[slot] = tag
 	}
 	return tbl
-}
-
-func checkStaticGraphQLL2(view []byte) bool {
-	var vm [4]uint64
-	for _, c := range view {
-		if c >= 0x80 {
-			return false
-		}
-		vm[c>>6] |= uint64(1) << (c & 63)
-	}
-	return isStrictCleanGraphQLSelectionDocLocal(view, &vm)
-}
-
-func isStrictCleanGraphQLSelectionDocLocal(view []byte, vm *[4]uint64) bool {
-	n := len(view)
-	if n < 12 || n > 4096 {
-		return false
-	}
-	if !bytes.HasPrefix(view, []byte("query ")) && !bytes.HasPrefix(view, []byte("query{")) &&
-		!bytes.HasPrefix(view, []byte("query\n")) && !bytes.HasPrefix(view, []byte("fragment ")) {
-		return false
-	}
-	const gqlAllowed0 = (uint64(0x3ff) << '0') | (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << ',')
-	const gqlAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) |
-		(1 << ('_' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64))
-	if (vm[0]&^gqlAllowed0) != 0 || (vm[1]&^gqlAllowed1) != 0 || (vm[2]|vm[3]) != 0 {
-		return false
-	}
-	if bytes.Contains(view, []byte("__")) {
-		return false
-	}
-	depth, maxDepth, opens := 0, 0, 0
-	for i := 0; i < n; i++ {
-		switch view[i] {
-		case '{':
-			depth++
-			opens++
-			if depth > maxDepth {
-				maxDepth = depth
-			}
-			if depth > 8 || opens > 48 {
-				return false
-			}
-		case '}':
-			depth--
-			if depth < 0 {
-				return false
-			}
-		}
-	}
-	return depth == 0 && maxDepth >= 1
 }
 
 // ============================================================================

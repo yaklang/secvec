@@ -1443,11 +1443,13 @@ func isCleanZeroEscapeGraphQLSelectionField(w *HTTPRegionWorkspace, f httpParamR
 		return false
 	}
 	view := raw
+	tr := ragel.TrackRaw
 	vm := &st.RawByteMask
 	isJSONLayoutEsc := false
 	if st.HasDecoded && st.NormLen > 0 {
 		if (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.Backslashes == 0 && !maskHas(&st.NormByteMask, '%') && w.embed.sc != nil {
 			view = w.embed.sc.NormBytes()
+			tr = ragel.TrackDecoded
 			vm = &st.NormByteMask
 		} else if f.loc == LocBody && m.container == httpJSON && st.URLEncBytes == 0 && st.Backslashes > 0 {
 			isJSONLayoutEsc = true
@@ -1462,75 +1464,15 @@ func isCleanZeroEscapeGraphQLSelectionField(w *HTTPRegionWorkspace, f httpParamR
 	if (vm[2]|vm[3]) != 0 || !maskHas(vm, '{') || !maskHas(vm, '}') {
 		return false
 	}
-	// Trim leading whitespace and require a GraphQL selection/operation head.
-	i := 0
-	for i < len(view) && (view[i] == ' ' || view[i] == '\t' || view[i] == '\r' || view[i] == '\n') {
-		i++
-	}
-	if i >= len(view) {
-		return false
-	}
-	lead := view[i:]
-	if !(lead[0] == '{' || sliceHasPrefixASCII(lead, "query") || sliceHasPrefixASCII(lead, "mutation") ||
-		sliceHasPrefixASCII(lead, "subscription") || sliceHasPrefixASCII(lead, "fragment")) {
-		return false
-	}
-	// Allow only GraphQL selection-set tokens, plus empty "" (or \"\") string literals in JSON-escaped GraphQL.
-	const gqlAllowed0 = (uint64(0x3ff) << '0') | (1 << ' ') | (1 << '\t') | (1 << '\r') | (1 << '\n') |
-		(1 << '!') | (1 << '$') | (1 << '(') | (1 << ')') | (1 << ',') | (1 << '-') | (1 << '.') | (1 << ':')
-	const gqlAllowed1 = (uint64(1) << ('@' - 64)) | (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) |
-		(1 << ('[' - 64)) | (1 << (']' - 64)) | (1 << ('_' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64))
-	extra0 := uint64(0)
-	extra1 := uint64(0)
+	want := uint8(selectionPlain)
 	if isJSONLayoutEsc {
-		extra0 = 1 << '"'
-		extra1 = 1 << ('\\' - 64)
+		want = selectionLayout
 	}
-	if (vm[0]&^(gqlAllowed0|extra0)) != 0 || (vm[1]&^(gqlAllowed1|extra1)) != 0 {
-		return false
+	sc := w.embed.sc
+	if sc != nil && st != &sc.Stats {
+		sc = nil
 	}
-	// Single linear pass checking zero "--", zero "${", zero "{{", zero non-spread "..", and only safe JSON layout escapes (\"\" or \n/\r/\t).
-	for j := 0; j < len(view); j++ {
-		c := view[j]
-		switch c {
-		case '-':
-			if j+1 < len(view) && view[j+1] == '-' {
-				return false
-			}
-		case '$':
-			if j+1 >= len(view) || !((view[j+1] >= 'A' && view[j+1] <= 'Z') || (view[j+1] >= 'a' && view[j+1] <= 'z') || view[j+1] == '_') {
-				return false
-			}
-		case '{':
-			if j+1 < len(view) && view[j+1] == '{' {
-				return false
-			}
-		case '.':
-			// Only allow GraphQL "...FragmentSpread" (exactly three dots followed by identifier char).
-			if j+2 >= len(view) || view[j+1] != '.' || view[j+2] != '.' || (j+3 < len(view) && view[j+3] == '.') {
-				return false
-			}
-			j += 2
-		case '\\':
-			if !isJSONLayoutEsc || j+1 >= len(view) {
-				return false
-			}
-			nx := view[j+1]
-			if nx == 'n' || nx == 'r' || nx == 't' {
-				j++
-				continue
-			}
-			// Only allow empty string \"\" inside JSON-escaped GraphQL so non-empty strings still use full Workspace verification.
-			if nx == '"' && j+3 < len(view) && view[j+2] == '\\' && view[j+3] == '"' {
-				j += 3
-				continue
-			}
-			return false
-		case '"':
-			return false
-		}
-	}
-	return !hasPrototypeBytesFoldMasked(view, vm)
+	return w.fieldViews(m).selectionFacts(view, sc, tr)&want != 0
 }
 
 func isStrictCleanStandardHeaderPreC99(meta *httpFieldMeta, name string, raw []byte, rm *[4]uint64, haveMask *bool, window *ragel.SyntaxWindow) bool {

@@ -6,6 +6,7 @@ import "github.com/yaklang/minirehs/ragel"
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
 type fieldProjections struct {
+	selection  [2]uint8
 	octets     [2]octetTrack
 	peel       [2]ragel.LiteralView
 	peelReady  uint8
@@ -30,6 +31,7 @@ type fieldProjections struct {
 
 func (v *fieldProjections) reset() {
 	v.peelReady = 0
+	v.selection = [2]uint8{}
 	v.octets[0].reset()
 	v.octets[1].reset()
 	v.lane = [2]ragel.PercentProjection{}
