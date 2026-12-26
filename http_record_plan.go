@@ -154,8 +154,7 @@ func recordStringOK(view []byte, f *ragel.RecordString, spaces bool) bool {
 	if n > 128 {
 		return false
 	}
-	if !spaces && n >= 16 && n%4 != 1 && f.Tags&(httpB64Upper|httpB64Other) == httpB64Upper|httpB64Other &&
-		(f.Tags&httpB64Punct != 0 || n >= 24) && httpSegmentTriggersBase64Peek(v, f.Tags) {
+	if !spaces && ragel.Base64WordPreview(v, f.Tags) {
 		return false
 	}
 	return true

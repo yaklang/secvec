@@ -829,6 +829,14 @@ func compileHTTPWords(t *httpFastScalarTables) *ragel.WordPlan {
 		}
 		if c < '0' || c > '9' {
 			spec.Tags[c] |= wordNonDigit
+		} else {
+			spec.Tags[c] |= wordDigits
+		}
+		if id > 0 && id <= 26 {
+			spec.Tags[c] |= wordLetters
+		}
+		if c == '_' {
+			spec.Tags[c] |= wordUnderscore
 		}
 		if (id == 0 || id >= 37) && c != ' ' {
 			spec.Count[c>>6] |= 1 << uint(c&63)
@@ -862,9 +870,7 @@ func (x *httpWordFacts) projectHTTPWords(raw []byte, tables *httpFastScalarTable
 		if part.End == len(raw) && part.Tags&wordNonLower == 0 {
 			x.lowerTail = n
 		}
-		cls := part.Tags &^ (wordNonDigit | wordNonLower)
-		if n >= 16 && (n > 680 || n%4 != 1) && cls&(httpB64Upper|httpB64Other) == httpB64Upper|httpB64Other &&
-			(cls&httpB64Punct != 0 || n >= 24) && httpSegmentTriggersBase64Peek(seg, cls) {
+		if ragel.Base64WordPreview(seg, part.Tags) {
 			return
 		}
 		ifSep = ifSep || n == 2 && isStage0Blocked2CharWord(seg[0], seg[1])
