@@ -68,20 +68,35 @@ func (r *jsonFieldReducer) observe(c *ragel.JSONCursor, e ragel.JSONEvent) {
 			}
 			continue
 		}
-		if !r.controls || !jsonControlMark(t.Marks) {
-			continue
-		}
-		if t.Kind == ragel.JSONKey {
-			r.result.scalar = scalarProof{ClassJSONParser, "control_in_key"}
-			return
-		}
-		// Only a marked value needs its parent's role. Ordinary fields
-		// bypass both the dictionary lookup and the byte escape dialect.
-		if t.Name.Start != 0 && t.Name.End <= r.to && isScopedJSONControlMember(argumentMemberKnownEscape(c.Slice(t.Name.Start, t.Name.End), t.NameEscaped)) {
-			r.result.scalar = scalarProof{ClassJSONParser, "control_in_privileged_value"}
-			return
+		if r.controls && jsonControlMark(t.Marks) {
+			r.result.scalar = jsonMarkedMember(c.Slice(0, min(c.Offset(), r.to)), t, nil)
+			if r.result.scalar.family != "" {
+				return
+			}
 		}
 	}
+}
+
+// Only a marked value needs its owning key's role. An incomplete record
+// cannot reuse prefilter decisions and resolves the raw name directly.
+func jsonMarkedMember(raw []byte, t ragel.JSONMemberToken, x *quoteIndex) scalarProof {
+	if t.Kind == ragel.JSONKey {
+		return scalarProof{ClassJSONParser, "control_in_key"}
+	}
+	k := t.Name
+	if k.Start == 0 || k.End > len(raw) {
+		return scalarProof{}
+	}
+	var role memberRole
+	if x != nil {
+		role = x.member(raw[k.Start:k.End], k.Start, t.NameEscaped)
+	} else {
+		role = argumentMemberKnownEscape(raw[k.Start:k.End], t.NameEscaped)
+	}
+	if isScopedJSONControlMember(role) {
+		return scalarProof{ClassJSONParser, "control_in_privileged_value"}
+	}
+	return scalarProof{}
 }
 
 const (
@@ -127,6 +142,65 @@ type jsonFieldRequest struct {
 }
 
 func (req jsonFieldRequest) read(b []byte) jsonFieldObservation {
+	x := req.quotes
+	if x != nil && x.ready && !x.covers(b) {
+		req.quotes, x = nil, nil
+	}
+	if x != nil && !x.ready && req.pairs == nil && !req.close && !req.scalars && !req.layout {
+		x.scan(b, false, false, false, nil)
+		return jsonFieldObservation{}
+	}
+	if x != nil && x.ready && x.record.Complete() {
+		// An ordered single root has no extra token, trailing comma,
+		// comment or mismatched close. Rare scalar projections use
+		// the same event positions, without reopening a container.
+		var v jsonFieldObservation
+		v.layout.RootClosed = req.layout
+		controls := req.scalars && x.marks && (req.mask == nil || jsonMayHaveCtrl(req.mask))
+		if req.pairs != nil || controls || req.scalars && x.record.Tagged() {
+			v.scalar = req.projectRecord(b, controls)
+		}
+		return v
+	}
+	return req.readContainer(b)
+}
+
+// Independent consumers share the same committed positions. Neither a
+// scalar observation nor a duplicate terminates the other projection.
+func (req jsonFieldRequest) projectRecord(b []byte, controls bool) (proof scalarProof) {
+	x := req.quotes
+	c := x.record.Cursor()
+	scalars := controls || req.scalars && x.record.Tagged()
+	pairs := req.pairs
+	var view ragel.JSONMemberView
+	var t ragel.JSONRecordToken
+	var member ragel.JSONMemberToken
+	for (scalars || pairs != nil) && c.Next(&t) {
+		if pairs != nil {
+			var pair ragel.JSONRootPair
+			if pairs.root.Record(t, &pair) {
+				pairs.compare(pair, b)
+				if pairs.conflict {
+					pairs = nil
+				}
+			}
+		}
+		if !scalars || !view.Record(t, &member) {
+			continue
+		}
+		end := member.Content.End
+		if t.Tagged {
+			proof = scalarProof{ClassJSONParser, "nonstandard_number"}
+		} else if controls && member.Kind != ragel.JSONScalarValue && end < 512 && x.controls[end>>6]&(1<<uint(end&63)) != 0 {
+			proof = jsonMarkedMember(b, member, x)
+		}
+		scalars = proof.family == ""
+	}
+	return proof
+}
+
+// Keep the full cursor frame off the ordinary indexed path.
+func (req jsonFieldRequest) readContainer(b []byte) jsonFieldObservation {
 	quotes := req.quotes
 	i := 0
 	if req.close {
@@ -134,9 +208,12 @@ func (req jsonFieldRequest) read(b []byte) jsonFieldObservation {
 	}
 	controls := req.scalars && (req.mask == nil || jsonMayHaveCtrl(req.mask))
 	build := quotes != nil && !quotes.ready
-	indexed := quotes != nil && quotes.ready && quotes.n != 0 && !controls
+	if quotes != nil && quotes.ready && !quotes.marks {
+		controls = false
+	}
+	indexed := quotes != nil && quotes.ready && !controls
 	projection := 0
-	if controls {
+	if controls || build && len(b) <= 512 {
 		projection |= fieldTextMarks
 	}
 	if build {
@@ -145,20 +222,19 @@ func (req jsonFieldRequest) read(b []byte) jsonFieldObservation {
 	c := jsonFieldPlans[i][projection].Read(b, 0)
 	r := jsonFieldProjection(b, b, req.scalars, controls, req.layout)
 	if build {
-		quotes.n, quotes.ready, quotes.active = 0, true, false
+		quotes.reset(len(b))
 	}
 	var e ragel.JSONEvent
-	n := 0
-	for {
-		var ok bool
-		if indexed && n < quotes.n {
-			q := quotes.ends[n]
-			ok = c.NextWithQuote(&e, int(q&0x7fff), q>>15 != 0)
-		} else {
-			ok = c.Next(&e)
-		}
-		if !ok {
-			break
+	var bounds ragel.JSONRecordCursor
+	var end int
+	var escaped bool
+	if indexed {
+		bounds = quotes.record.Cursor()
+		end, escaped = bounds.NextQuote()
+	}
+	for c.NextWithQuote(&e, end, escaped) {
+		if build {
+			quotes.record.Observe(&c, e)
 		}
 		if req.layout || req.scalars {
 			r.observe(&c, e)
@@ -169,11 +245,16 @@ func (req jsonFieldRequest) read(b []byte) jsonFieldObservation {
 		if e.Kind != ragel.JSONKey && e.Kind != ragel.JSONStringValue {
 			continue
 		}
-		n++
+		if indexed {
+			end, escaped = bounds.NextQuote()
+		}
 		if build {
 			f := c.Text()
 			quotes.push(ragel.QuotedSpan{Start: f.Start, End: f.End, Next: c.Offset(), Escaped: f.Escaped, Closed: f.Closed, Tags: byte(f.Tags)}, b)
 		}
+	}
+	if build {
+		quotes.record.Finish()
 	}
 	return r.finish(c.CloseMismatch())
 }
@@ -220,9 +301,12 @@ type jsonTypedMembers struct {
 
 func (r *jsonTypedMembers) observe(c *ragel.JSONCursor, e ragel.JSONEvent, b []byte) {
 	var pair ragel.JSONRootPair
-	if !r.root.Observe(c, e, &pair) {
-		return
+	if r.root.Observe(c, e, &pair) {
+		r.compare(pair, b)
 	}
+}
+
+func (r *jsonTypedMembers) compare(pair ragel.JSONRootPair, b []byte) {
 	k := b[pair.Key.Start:pair.Key.End]
 	v := b[pair.Value.Start:pair.Value.End]
 	for _, a := range r.seen[:r.n] {
@@ -255,7 +339,8 @@ func hasDuplicateTypedJSONKey(b []byte) bool {
 		return false
 	}
 	var pairs jsonTypedMembers
-	c := jsonPairPlan.Read(b, 0)
+	var c ragel.JSONCursor
+	jsonPairPlan.ReadInto(b, 0, &c)
 	var e ragel.JSONEvent
 	for c.Next(&e) {
 		pairs.observe(&c, e, b)

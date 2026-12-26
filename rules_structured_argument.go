@@ -328,7 +328,25 @@ func argumentMember(b []byte) memberRole {
 	return argumentMemberKnownEscape(b, findByte(b, '\\') >= 0)
 }
 
+// Text evidence is local to the exact value span. Callers which do not
+// have lexical metadata retain the existing on-demand check.
+type argumentText uint8
+
+const (
+	textUnobserved argumentText = iota
+	textPlain
+	textEscaped
+)
+
+func (s argumentText) escaped(raw []byte) bool {
+	return s == textEscaped || s == textUnobserved && findByte(raw, '\\') >= 0
+}
+
 func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scalarProof {
+	return a.observeText(b, lo, hi, text, slot, textUnobserved)
+}
+
+func (a *argumentScope) observeText(b []byte, lo, hi int, text bool, slot int, spelling argumentText) scalarProof {
 	key := a.key
 	if a.kind == '[' {
 		if text && a.headerTupleIdx < 2 {
@@ -367,7 +385,7 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 			if key == actionMember && text && len(b[lo:hi]) > 8 && transportedSQL(b[lo+1:hi-1], true) {
 				return scalarProof{ClassJSONParser, "action_array_predicate"}
 			}
-		} else if key == argsMember && text && hi > lo+8 && cliExecOptionElement(b[lo+1:hi-1]) {
+		} else if key == argsMember && text && hi > lo+8 && cliExecOptionText(b[lo+1:hi-1], spelling) {
 			return scalarProof{ClassCMDi, "execution_option"}
 		}
 	} else if key > otherMember && key < trackedMembers {
@@ -432,6 +450,7 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 			}
 		}
 	}
+	var decoded []byte
 	if a.kind == '{' {
 		if text && quotedOperation(b[lo+1:hi-1]) {
 			return scalarProof{ClassCMDi, "interrupted_member"}
@@ -439,11 +458,12 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 		if text && len(b[lo+1:hi-1]) >= 8 {
 			rawInner := b[lo+1 : hi-1]
 			inner := rawInner
-			wasEscaped := findByte(rawInner, '\\') >= 0
+			wasEscaped := spelling.escaped(rawInner)
 			if wasEscaped && len(rawInner) <= 1024 {
 				var ubuf [1024]byte
 				n, _ := unescapeJSONIntoStackBufMasked(rawInner, ubuf[:])
 				inner = ubuf[:n]
+				decoded = inner
 			}
 			if np := nosqlScalarProof(inner); np.family != "" {
 				return np
@@ -506,8 +526,14 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 	}
 	switch key {
 	case cmdMember, commandMember, instructionMember:
-		if text && commandMemberValue(b[lo+1:hi-1], key == cmdMember || key == commandMember, a.owner == scriptsMember) {
-			return scalarProof{ClassCMDi, "command_member"}
+		if text {
+			v := b[lo+1 : hi-1]
+			if decoded != nil {
+				v, spelling = decoded, textPlain
+			}
+			if commandMemberText(v, key == cmdMember || key == commandMember, a.owner == scriptsMember, spelling) {
+				return scalarProof{ClassCMDi, "command_member"}
+			}
 		}
 	case privilegeMember:
 		a.privileged = a.owner == securityMember && string(b[lo:hi]) == "true"
@@ -764,11 +790,15 @@ func (a *argumentScope) close(parent *argumentScope, b []byte) scalarProof {
 }
 
 func commandMemberValue(v []byte, explicit, script bool) bool {
+	return commandMemberText(v, explicit, script, textUnobserved)
+}
+
+func commandMemberText(v []byte, explicit, script bool, spelling argumentText) bool {
 	if len(v) > 1024 {
 		return false
 	}
 	var buf [1024]byte
-	if findByte(v, '\\') >= 0 {
+	if spelling.escaped(v) {
 		n, _ := unescapeJSONIntoStackBufMasked(v, buf[:])
 		v = buf[:n]
 	}
@@ -777,11 +807,15 @@ func commandMemberValue(v []byte, explicit, script bool) bool {
 }
 
 func cliExecOptionElement(v []byte) bool {
+	return cliExecOptionText(v, textUnobserved)
+}
+
+func cliExecOptionText(v []byte, spelling argumentText) bool {
 	if len(v) < 8 || len(v) > 512 {
 		return false
 	}
 	var buf [512]byte
-	if findByte(v, '\\') >= 0 {
+	if spelling.escaped(v) {
 		n, _ := unescapeJSONIntoStackBufMasked(v, buf[:])
 		v = buf[:n]
 	}
@@ -851,17 +885,25 @@ func (r *memberReader) keyAt(depth int, v []byte, from int) {
 }
 
 func (r *memberReader) keyAtKnownEscape(depth int, v []byte, from int, hasEscape bool) {
+	r.keyWithRole(depth, v, from, hasEscape, argumentMemberKnownEscape(v, hasEscape))
+}
+
+func (r *memberReader) keyWithRole(depth int, v []byte, from int, hasEscape bool, role memberRole) {
 	a := &r.stack[depth]
-	a.key = argumentMemberKnownEscape(v, hasEscape)
+	a.key = role
 	r.search.key(depth, v, a.key)
 	a.keyEscaped = hasEscape
 	a.name = valueSpan{uint16(from), uint16(from + len(v))}
 }
 
 func (r *memberReader) valueAt(depth int, b []byte, lo, hi int, text bool, slot int) {
+	r.valueWithText(depth, b, lo, hi, text, slot, textUnobserved)
+}
+
+func (r *memberReader) valueWithText(depth int, b []byte, lo, hi int, text bool, slot int, spelling argumentText) {
 	a := &r.stack[depth]
 	r.search.value(depth, b[lo:hi], text)
-	p := a.observe(b, lo, hi, text, slot)
+	p := a.observeText(b, lo, hi, text, slot, spelling)
 	if p.family == "" && depth > 0 {
 		switch {
 		case a.kind == '{' && a.keyEscaped && isMongoDollarOperatorRole(a.key):
@@ -876,7 +918,7 @@ func (r *memberReader) valueAt(depth int, b []byte, lo, hi int, text bool, slot 
 		}
 	}
 	if p.family != "" && (r.proof.family == "" || r.slot == 0 && slot != 0 || p.family == ClassCMDi && r.proof.family != ClassCMDi) {
-		r.memberObservation = memberObservation{p, slot, a.keyEscaped || text && findByte(b[lo:hi], '\\') >= 0}
+		r.memberObservation = memberObservation{p, slot, a.keyEscaped || text && spelling.escaped(b[lo:hi])}
 	} else if r.proof.family != "" && r.slot == 0 && slot != 0 {
 		r.slot = slot
 	}
@@ -927,105 +969,59 @@ func readArgumentView(b []byte, match *recordMatch, facts *argumentFacts, quotes
 	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
 		return scalarProof{}, false
 	}
+	if quotes == nil || !quotes.covers(b) {
+		return readUnindexedArgument(b, match, facts)
+	}
+	if !quotes.record.Complete() || quotes.record.MaxDepth() >= len(memberReader{}.stack) {
+		return scalarProof{}, false
+	}
+	return readIndexedArgument(b, match, facts, quotes)
+}
+
+// Direct request excerpts have no prefilter. Build the index once and
+// consume even an inactive record, preserving provisional leaf ownership.
+func readUnindexedArgument(b []byte, match *recordMatch, facts *argumentFacts) (scalarProof, bool) {
+	var quotes quoteIndex
+	quotes.scan(b, false, false, false, nil)
+	return readArgumentView(b, match, facts, &quotes)
+}
+
+// The protocol producer has committed a complete bounded record. No
+// grammar state, delimiter search or primitive validation lives here.
+func readIndexedArgument(b []byte, match *recordMatch, facts *argumentFacts, quotes *quoteIndex) (scalarProof, bool) {
 	var r memberReader
 	var leaf recordMatch
-	var state ragel.JSONState
-	depth := 0
-	ordinary := facts != nil
-	quoteNumber := 0
-	for i := 0; i < len(b); {
-		c := b[i]
-		a := &r.stack[depth]
-		switch c {
-		case ' ', '\t', '\n', '\r':
-			i++
-		case '{', '[':
-			if depth+1 == len(r.stack) || !state.Value(c) {
-				return scalarProof{}, false
-			}
-			if depth >= 11 {
+	ordinary := facts != nil && quotes.record.MaxDepth() < 12 && !quotes.record.Tagged()
+	cursor := quotes.record.Cursor()
+	var t ragel.JSONRecordToken
+	for cursor.Next(&t) {
+		switch t.Kind {
+		case ragel.JSONOpen:
+			r.open(t.Depth, t.First)
+		case ragel.JSONClose:
+			r.closeAt(t.Depth, b)
+		case ragel.JSONComma:
+			r.stack[t.Depth].key = otherMember
+		case ragel.JSONKey, ragel.JSONStringValue:
+			v := b[t.Start+1 : t.End-1]
+			if ordinary && len(v) == 5 && (eqFoldASCII(v, "anyOf") || eqFoldASCII(v, "oneOf") || eqFoldASCII(v, "allOf")) {
 				ordinary = false
 			}
-			r.open(depth, c)
-			depth++
-			i++
-		case '}', ']':
-			if depth == 0 || c == '}' && a.kind != '{' || c == ']' && a.kind != '[' || !state.Close(c) {
-				return scalarProof{}, false
+			if t.Kind == ragel.JSONKey {
+				r.keyWithRole(t.Depth, v, t.Start+1, t.Escaped, quotes.member(v, t.Start+1, t.Escaped))
+				continue
 			}
-			r.closeAt(depth, b)
-			depth--
-			i++
-		case ',':
-			if !state.Comma(depth, a.kind == '[') {
-				return scalarProof{}, false
+			spelling := textPlain
+			if t.Escaped {
+				spelling = textEscaped
 			}
-			a.key = otherMember
-			i++
-		case ':':
-			if !state.Colon() {
-				return scalarProof{}, false
+			r.valueWithText(t.Depth, b, t.Start, t.End, true, 0, spelling)
+			if match != nil && r.proof.family == "" && leaf.family == "" {
+				leaf = recordJSONValue(v, t.Start+1)
 			}
-			i++
-		default:
-			start := i
-			if c == '"' {
-				var end int
-				var esc bool
-				if quotes != nil {
-					if quoteNumber >= quotes.n {
-						return scalarProof{}, false
-					}
-					q := quotes.ends[quoteNumber]
-					quoteNumber++
-					end = int(q & 0x7fff)
-					esc = q>>15 != 0
-					if end <= i+1 {
-						return scalarProof{}, false
-					}
-				} else {
-					cursor := quotedRecordPlan.Quotes(b[i:])
-					q, ok := cursor.Next(nil)
-					if !ok || !q.Closed {
-						return scalarProof{}, false
-					}
-					end = i + q.End + 1
-					esc = q.Escaped
-				}
-				v := b[i+1 : end-1]
-				if ordinary && len(v) == 5 && (eqFoldASCII(v, "anyOf") || eqFoldASCII(v, "oneOf") || eqFoldASCII(v, "allOf")) {
-					ordinary = false
-				}
-				i = end
-				if state.WantsKey() {
-					if !state.Key() {
-						return scalarProof{}, false
-					}
-					r.keyAtKnownEscape(depth, v, start+1, esc)
-					continue
-				}
-			} else {
-				for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && !trimWSLUT[b[i]] {
-					i++
-				}
-				if ordinary && isNonStandardJSONNumber(b[start:i]) {
-					ordinary = false
-				}
-				if i == start || !isValidJSONPrimitiveLiteral(b[start:i]) {
-					return scalarProof{}, false
-				}
-			}
-			if !state.Value('v') {
-				return scalarProof{}, false
-			}
-			r.valueAt(depth, b, start, i, c == '"', 0)
-			if match != nil && c == '"' && r.proof.family == "" && leaf.family == "" {
-				leaf = recordJSONValue(b[start+1:i-1], start+1)
-			}
+		case ragel.JSONScalarValue:
+			r.valueWithText(t.Depth, b, t.Start, t.End, false, 0, textPlain)
 		}
-	}
-	if depth != 0 || !state.AfterValue() {
-		return scalarProof{}, false
 	}
 	if facts != nil {
 		facts.ordinary = ordinary
