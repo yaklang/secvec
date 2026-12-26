@@ -2,39 +2,6 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-// Match the purpose of a target parameter, independently of key style.
-// Resource names (url, href, link) alone are not navigation directives.
-func routingKey(key []byte) bool {
-	var name [32]byte
-	if len(key) < 2 || len(key) > len(name) {
-		return false
-	}
-	for i, c := range key {
-		name[i] = asciiLowerLUT[c]
-	}
-	base := name[:len(key)]
-	suffix := false
-	if len(base) > 3 && (sliceHasSuffixASCII(base, "url") || sliceHasSuffixASCII(base, "uri")) {
-		base = base[:len(base)-3]
-		suffix = true
-	} else if len(base) > 2 && sliceHasSuffixASCII(base, "to") && string(base) != "goto" {
-		base = base[:len(base)-2]
-		suffix = true
-	}
-	if suffix && len(base) > 0 && (base[len(base)-1] == '-' || base[len(base)-1] == '_') {
-		base = base[:len(base)-1]
-	}
-	switch string(base) {
-	case "next", "redirect", "callback", "return", "continue", "goto", "dest", "destination", "forward", "back":
-		return true
-	case "target":
-		return !suffix
-	case "success", "failure", "cancel", "fallback":
-		return suffix
-	}
-	return false
-}
-
 func stripNavigationExt(path []byte) []byte {
 	for _, ext := range [...]string{".php", ".jsp", ".asp", ".aspx", ".do", ".action", ".cgi", ".html", ".htm"} {
 		if len(path) > len(ext) && sliceHasSuffixASCII(path, ext) {

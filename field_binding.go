@@ -35,7 +35,7 @@ var bindingKeys = func() *ragel.TextPlan {
 	add(keyJava, ragel.WordSuffix, false, ".@type", ".@class")
 	add(keyDollar, ragel.WordExact, false, "$type", "__type")
 	add(keyDollar, ragel.WordSuffix, false, ".$type", ".__type")
-	p, err := ragel.CompileTextPlan(ragel.TextSpec{Words: words})
+	p, err := ragel.CompileTextPlan(ragel.TextSpec{Words: words, Forms: nameForms})
 	if err != nil {
 		panic(err)
 	}
@@ -61,6 +61,10 @@ func bindingOf(key string) bindingRole {
 		return bindingReady
 	}
 	_, c := bindingKeys.WordClasses(key)
+	return bindingClass(n, c)
+}
+
+func bindingClass(n int, c ragel.Class) bindingRole {
 	v := bindingReady
 	if c&keyJava != 0 {
 		v |= bindingJava
@@ -83,7 +87,22 @@ func bindingOf(key string) bindingRole {
 
 func (m *httpFieldMeta) binding(name string) bindingRole {
 	if m.nameBinding == 0 {
-		m.nameBinding = bindingOf(name)
+		n := len(name)
+		if n < 5 || n < 9 && name[n-1] != 'e' && name[n-1] != 's' {
+			m.nameBinding = bindingReady
+			m.nameUses = keyUses(nameForms.Classify([]byte(name)))
+		} else {
+			_, classes, forms := bindingKeys.ClassifyString(name)
+			m.nameBinding = bindingClass(n, classes)
+			m.nameUses = keyUses(forms)
+		}
 	}
 	return m.nameBinding
+}
+
+func (m *httpFieldMeta) hasNameUse(name string, want keyUses) bool {
+	if m.nameBinding == 0 {
+		m.binding(name)
+	}
+	return m.nameUses&want != 0
 }

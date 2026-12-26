@@ -234,7 +234,7 @@ func (w *HTTPRegionWorkspace) cachedCanSkipZeroSignalIsland(index int, raw []byt
 func (w *HTTPRegionWorkspace) isPostDestVerifiedCleanPublicHTTPURL(index int, f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, v *PVec2x) bool {
 	if sc == nil || (f.loc != LocQuery && f.loc != LocBody) || meta.component != httpValueOnly ||
 		meta.filename || meta.fileContent || meta.literal || meta.invalidEscapes != 0 ||
-		meta.truncated || meta.broken || meta.conflict || meta.overflow || isDirectiveFieldName(f.name) {
+		meta.truncated || meta.broken || meta.conflict || meta.overflow || meta.hasNameUse(f.name, useDirective) {
 		return false
 	}
 	if maxParamSlotAttack(v) != 0 || v[DimPrimSSRFNetScheme] != 0 || v[Dim2xSubOpenRedirect] != 0 || v[Dim2xFormatProtoAnomaly] != 0 {
@@ -1206,7 +1206,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 			}
 		}
 		if !keyMayChange && ((n == 1 && raw[0] == '/') || (n == 3 && f.loc != LocHeader && raw[0] == '%' && raw[1] == '2' && (raw[2]|32) == 'f')) &&
-			(f.loc == LocCookie || ((f.loc == LocQuery || f.loc == LocBody) && !isDirectiveFieldName(f.name) && !routingKey(unsafeStrBytes(f.name)) && !isNavigationOrURLTarget(f.name))) {
+			(f.loc == LocCookie || ((f.loc == LocQuery || f.loc == LocBody) && !fm.hasNameUse(f.name, useDirective|useRoute|useTarget))) {
 			w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimURIPathLike+1), 0.9, nil)
 			return true
 		}
@@ -1363,8 +1363,8 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		}
 	}
 	if extendedFast && withinDecode && !keyMayChange && !beanProtoName && (f.loc == LocQuery || f.loc == LocBody) &&
-		!isDirectiveFieldName(f.name) && !routingKey(unsafeStrBytes(f.name)) {
-		isNavTarget := isNavigationOrURLTarget(f.name)
+		!fm.hasNameUse(f.name, useDirective|useRoute) {
+		isNavTarget := fm.hasNameUse(f.name, useTarget)
 		if !isNavTarget && n >= 12 && n <= 512 && (identCharIdxLUT[raw[0]] != 0) && tagPrefix(raw) {
 			if !haveMask {
 				rm = computeBytePresenceMask(raw)
@@ -1405,7 +1405,7 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 			return false
 		}
 	case LocQuery, LocBody:
-		if isDirectiveFieldName(f.name) || routingKey(unsafeStrBytes(f.name)) || isNavigationOrURLTarget(f.name) {
+		if w.views.fields[index].hasNameUse(f.name, useDirective|useRoute|useTarget) {
 			return false
 		}
 	case LocCookie:
@@ -1776,7 +1776,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		}
 	}
 	if meta.binding(f.name).affectsValue() ||
-		((f.loc == LocQuery || f.loc == LocBody) && isDirectiveFieldName(f.name)) {
+		((f.loc == LocQuery || f.loc == LocBody) && meta.hasNameUse(f.name, useDirective)) {
 		return 0, 0, false
 	}
 	hasNorm := st.HasDecoded && st.NormLen > 0
@@ -1893,7 +1893,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		isVerifiedCleanCookieStruct = true
 	}
 	isCleanQueryBodyKVMeta := (f.loc == LocQuery || f.loc == LocBody) &&
-		!isNavigationOrURLTarget(f.name) && !routingKey(unsafeStrBytes(f.name)) && !isDirectiveFieldName(f.name) &&
+		!meta.hasNameUse(f.name, useDirective|useRoute|useTarget) &&
 		len(view) >= 12 && len(view) <= 512 && maskHas(vm, ':') && maskHas(vm, ',') &&
 		(!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(&st.NormByteMask, '%') && !st.QueryPlusDecoded && !maskHas(&st.RawByteMask, '+'))) &&
 		w.scannedTags(meta, view, vm, f, hasNorm)
@@ -2465,7 +2465,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 		}
 		if (!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(vm, '%') && !st.QueryPlusDecoded && !maskHas(rm, '+'))) &&
 			!maskHas(rm, '\\') && !maskHas(vm, '\\') && !maskHas(rm, '"') &&
-			!(maskHas(vm, ':') && (routingKey(unsafeStrBytes(f.name)) || isNavigationOrURLTarget(f.name))) &&
+			!(maskHas(vm, ':') && meta.hasNameUse(f.name, useRoute|useTarget)) &&
 			w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, view, rm, vm) &&
 			w.fieldViews(meta).cleanColonSlash(raw, view, hasNorm, f.name, rm, vm) {
 			return true

@@ -2580,7 +2580,7 @@ func (w *HTTPRegionWorkspace) joinedAdmission(index int, raw []byte, tables *htt
 	}
 
 	isDestField := func() bool {
-		return isNavigationOrURLTarget(f.name) || routingKey([]byte(f.name)) || fetchKey(f.name) || passiveResourceKey(f.name)
+		return m.hasNameUse(f.name, useDestination)
 	}
 
 	isSafeSingleDotFloat := func() bool {
@@ -2739,7 +2739,7 @@ func (w *HTTPRegionWorkspace) delimitedScope(index int, raw []byte) (admit, allo
 
 	allowPct := !isJSONBody
 	if f.loc != LocCookie {
-		if isNavigationOrURLTarget(f.name) || routingKey([]byte(f.name)) || fetchKey(f.name) || passiveResourceKey(f.name) {
+		if m.hasNameUse(f.name, useDestination) {
 			return false, false
 		}
 	}

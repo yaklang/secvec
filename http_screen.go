@@ -156,7 +156,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		// A resource exception requires literal URL separators after
 		// transport decoding. Compatibility folding can manufacture "//".
 		literalAuthority := strings.HasPrefix(transportVal, "//")
-		if literalAuthority && !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !meta.navigationTarget && !httpValueIntersects(mask, unsafeURLBytes) &&
+		if literalAuthority && !s.template && s.bare && !s.redirect && !meta.hasNameUse(f.name, useTarget) && !meta.navigationTarget && !httpValueIntersects(mask, unsafeURLBytes) &&
 			!has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) &&
 			cleanProtocolRelativeURL(transportVal, false) {
 			s.cleanBare = true
@@ -188,7 +188,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		(f.loc == LocBody || f.loc == LocQuery) && exactInertLink(f, sc)):
 		s.resolution = HTTPResolvedInertLink
 		allowed = 1 << (DimPrimXSSEventProto - 24)
-	case has(Dim2xSubOpenRedirect) && has(DimValueDecodedURL) && !isNavigationTarget(f.name) && !httpValueIntersects(mask, unsafeURLBytes) &&
+	case has(Dim2xSubOpenRedirect) && has(DimValueDecodedURL) && !meta.hasNameUse(f.name, useNavigation) && !httpValueIntersects(mask, unsafeURLBytes) &&
 		(f.loc == LocCookie || f.loc == LocHeader && f.name == "referer" || has(DimValueDecodedPairs) && !has(DimValueNewOperators)):
 		s.resolution = HTTPResolvedMetadataURL
 		allowed = 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubOpenRedirect-24)
@@ -206,7 +206,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		s.resolution = 0
 	} else if s.resolution == HTTPResolvedInertLink && (f.loc == LocQuery || f.loc == LocBody && meta.container == httpForm) &&
 		meta.component == httpValueOnly && !meta.filename && !meta.overflow && !meta.identifier && !meta.literal &&
-		!meta.noTrack && !meta.residual && meta.invalidEscapes == 0 && !isNavigationTarget(f.name) &&
+		!meta.noTrack && !meta.residual && meta.invalidEscapes == 0 && !meta.hasNameUse(f.name, useNavigation) &&
 		st.HasDecoded && st.BytesTotal == len(f.value) && simpleHTTPText(st) && st.URLEncBytes == int(st.Freq['%'])*3 {
 		// A constant expression is only evidence for its own field. A
 		// second chain, even a partial one, rules out the isolated case.
@@ -270,38 +270,9 @@ func singleFamily(v []float32, allowed uint64) bool {
 
 // A navigation parameter can cause a redirect even when the same
 // link would be incidental metadata in a different field.
-func isNavigationTarget(name string) bool {
-	var key [24]byte
-	if len(name) > len(key) {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		key[i] = asciiLowerLUT[name[i]]
-	}
-	switch string(key[:len(name)]) {
-	case "next", "target", "redirect", "redirect_url", "redirect_uri", "callback", "return", "return_to", "return_url", "continue":
-		return true
-	}
-	return false
-}
+func isNavigationTarget(name string) bool { return hasNameUse(name, useNavigation) }
 
-func isNavigationOrURLTarget(name string) bool {
-	if isNavigationTarget(name) {
-		return true
-	}
-	var key [24]byte
-	if len(name) > len(key) {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		key[i] = asciiLowerLUT[name[i]]
-	}
-	switch string(key[:len(name)]) {
-	case "url", "uri", "goto", "dest", "destination", "out", "view", "forward", "forward_url", "to", "u", "href", "link":
-		return true
-	}
-	return false
-}
+func isNavigationOrURLTarget(name string) bool { return hasNameUse(name, useTarget) }
 
 func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
 	if len(s) < 8 || len(s) > 1024 || !strings.HasPrefix(s, "//") || strings.HasPrefix(s, "///") {

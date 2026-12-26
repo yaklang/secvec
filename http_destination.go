@@ -50,40 +50,7 @@ func fetchRequestPath(reqPath []byte) bool {
 // These fields describe resources or display text. A relative CDN link
 // alone does not establish a transfer. Independent routing and endpoint
 // checks are evaluated before this passive-resource fallback.
-func passiveResourceKey(name string) bool {
-	var buf [32]byte
-	if len(name) == 0 || len(name) > len(buf) {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		buf[i] = asciiLowerLUT[name[i]]
-	}
-	switch string(buf[:len(name)]) {
-	case "bcn", "beacon", "src", "href", "url", "uri", "u", "link", "ref", "referrer", "referer",
-		"origin", "domain", "host", "name", "targeturl", "target_url", "image", "image_url", "img",
-		"icon", "logo", "avatar", "asset", "resource", "script", "style", "stylesheet", "cdn",
-		"media", "video", "audio", "poster", "thumb", "thumbnail", "banner", "cover", "preview",
-		"caption", "description", "summary", "title", "alt", "xpath", "markdown", "code",
-		"regex", "pattern":
-		return true
-	}
-	return false
-}
-
-func nonFetchMetaKey(name string) bool {
-	var buf [24]byte
-	if len(name) == 0 || len(name) > len(buf) {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		buf[i] = asciiLowerLUT[name[i]]
-	}
-	switch string(buf[:len(name)]) {
-	case "scope", "rid", "page", "lang", "limit", "offset", "format", "mode", "type", "id", "token":
-		return true
-	}
-	return false
-}
+func passiveResourceKey(name string) bool { return hasNameUse(name, usePassive) }
 
 func staticOrScriptResourceTail(tail []byte) bool {
 	path, _, _ := takeOperand(tail, '?')
@@ -223,21 +190,21 @@ func (w *HTTPRegionWorkspace) captureDestinationStats(index int, f httpParamRef,
 	origin := w.frame.batch.wireIntegrity.firstHost
 	urlCarrier := f.loc == LocQuery || m.container == httpForm && !m.textPair
 	use := incidentalDestination
-	if routingKey([]byte(f.name)) {
+	if m.hasNameUse(f.name, useRoute) {
 		use = navigationDestination
-	} else if isNavigationOrURLTarget(f.name) {
+	} else if m.hasNameUse(f.name, useTarget) {
 		if dispatchRequestPath(reqPath) {
 			use = navigationDestination
 		} else {
 			use = fetchDestination
 		}
-	} else if fetchKey(f.name) {
+	} else if m.hasNameUse(f.name, useFetch) {
 		use = fetchDestination
-	} else if len(origin) > 0 && fetchRequestPath(reqPath) && (textBody || !nonFetchMetaKey(f.name)) {
+	} else if len(origin) > 0 && fetchRequestPath(reqPath) && (textBody || !m.hasNameUse(f.name, useMetadata)) {
 		use = fetchDestination
 	}
 	if use != navigationDestination && len(origin) > 0 && m.depth <= 1 && !m.historyURL &&
-		(f.loc == LocQuery || f.loc == LocBody) && (textBody || !passiveResourceKey(f.name)) &&
+		(f.loc == LocQuery || f.loc == LocBody) && (textBody || !m.hasNameUse(f.name, usePassive)) &&
 		w.fieldViews(m).protocolRelativeNavigationCandidate(raw, urlCarrier) {
 		// Version metadata on a static asset is not itself a redirect.
 		// Keep the original role for destinationProof so endpoint and
@@ -291,7 +258,7 @@ func (w *HTTPRegionWorkspace) captureDestinationStats(index int, f httpParamRef,
 			return
 		}
 	}
-	if p.family == "" && use == navigationDestination && routingKey([]byte(f.name)) &&
+	if p.family == "" && use == navigationDestination && m.hasNameUse(f.name, useRoute) &&
 		!eqFoldASCII([]byte(f.name), "redirect_uri") && !eqFoldASCII([]byte(f.name), "callback") &&
 		!eqFoldASCII([]byte(f.name), "target") && len(origin) > 0 {
 		onRootSole := string(reqPath) == "/" && (f.loc == LocQuery || f.loc == LocBody) &&
@@ -320,19 +287,4 @@ func (w *HTTPRegionWorkspace) recordDestination(index int, loc ParamLocation, p 
 		return
 	}
 	w.recordFieldProof(index, loc, p.behavior(), tr)
-}
-
-func fetchKey(name string) bool {
-	var buf [32]byte
-	if len(name) > len(buf) {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		buf[i] = asciiLowerLUT[name[i]]
-	}
-	switch string(buf[:len(name)]) {
-	case "endpoint", "target_url", "service_url", "proxy", "proxy_url", "webhook", "webhook_url", "fetch", "fetch_url", "source_url":
-		return true
-	}
-	return false
 }

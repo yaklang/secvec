@@ -25,22 +25,6 @@ const (
 	candIslandAny     = candIsland
 )
 
-func isDirectiveFieldName(name string) bool {
-	switch len(name) {
-	case 4:
-		return name == "text"
-	case 6:
-		return name == "prompt"
-	case 7:
-		return name == "content"
-	case 11:
-		return name == "user_prompt"
-	case 12:
-		return name == "user_message"
-	}
-	return false
-}
-
 func isStrictCleanStandardHeader(name string, raw []byte, rm *[4]uint64) bool {
 	if len(raw) == 0 || len(raw) > 256 || (rm[2]|rm[3]) != 0 || (rm[0]&0xffffffff) != 0 || (rm[1]>>63) != 0 {
 		return false
@@ -142,7 +126,7 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.
 	switch f.loc {
 	case LocQuery, LocBody:
 		if meta.component != httpValueOnly || (meta.container == httpJSON && maskHas(rm, '\\')) ||
-			(maskHas(vm, ':') && (routingKey(unsafeStrBytes(f.name)) || isNavigationOrURLTarget(f.name))) {
+			(maskHas(vm, ':') && meta.hasNameUse(f.name, useRoute|useTarget)) {
 			return false
 		}
 		if (vm[0]&nonCleanCookiePipeMask0) != 0 || (vm[1]&(nonCleanCookiePipeMask1|(1<<('|'-64))|(1<<('~'-64)))) != 0 ||

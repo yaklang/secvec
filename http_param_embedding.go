@@ -195,6 +195,7 @@ const (
 
 type httpFieldMeta struct {
 	nameBinding                                    bindingRole
+	nameUses                                       keyUses
 	cookieProjection                               byte
 	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool

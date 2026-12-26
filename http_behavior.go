@@ -870,7 +870,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				(f.loc == LocCookie && st.NestedLayers <= 2 && !maskHas(avm, '%'))
 			if isCleanSingleOr2LayerCookie && !maskHas(avm, '%') {
 				if (f.loc == LocQuery || f.loc == LocBody) && meta.component == httpValueOnly &&
-					!routingKey(unsafeStrBytes(f.name)) && !isNavigationOrURLTarget(f.name) {
+					!meta.hasNameUse(f.name, useRoute|useTarget) {
 					if len(av) >= 2 && ((av[0] == '{' && av[len(av)-1] == '}') || (av[0] == '[' && av[len(av)-1] == ']')) &&
 						(sc.EnsureBehaviorWitness(rawSlice)&(ragel.WitnessProtoToken|(ragel.WitnessProtoToken<<ragel.WitnessNormShift))) == 0 &&
 						meta.passesEncodedGuard(f.loc, rawSlice, av, rawMask, avm) &&
@@ -1020,7 +1020,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			return
 		} else if verifiedClean && (f.loc == LocQuery || f.loc == LocBody) &&
 			meta.component == httpValueOnly && !meta.filename && !meta.truncated && !meta.broken && !meta.conflict &&
-			!routingKey(unsafeStrBytes(f.name)) && !isNavigationOrURLTarget(f.name) &&
+			!meta.hasNameUse(f.name, useRoute|useTarget) &&
 			meta.invalidEscapes == 0 && st.BytesTotal == len(rawSlice) && st.NullBytes == 0 && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 			(meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			(!hasNorm || (st.SingleLayerURL && st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3) && !maskHas(&st.NormByteMask, '%') &&
