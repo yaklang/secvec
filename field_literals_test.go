@@ -136,3 +136,46 @@ func TestFilenameControlTrailingPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldedFactsStayWithinHTTPField(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		observed := 0
+		for _, lit := range fieldLiterals {
+			for _, text := range []string{"Dir%2F" + strings.ToUpper(lit.Text), "Dir%2FMix+Home", "plain"} {
+				raw := []byte(text)
+				if _, err = p.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, sc); err != nil {
+					t.Fatal(err)
+				}
+				var buf [512]byte
+				for _, plan := range []*ragel.PercentPlan{uriProofPlan, formProofPlan} {
+					decoded, ok := plan.Decode(buf[:0], raw, nil)
+					if !ok {
+						continue
+					}
+					bits, aligned := plan.FoldedLiteralFacts(sc, len(decoded))
+					if aligned {
+						if text == "plain" || strings.Contains(text, "+") && sc.Stats.QueryPlusDecoded != (plan == formProofPlan) {
+							t.Fatal("evidence reused for a different field or plus convention")
+						}
+						want, _ := fragmentLiterals.Matches(decoded)
+						if bits != want {
+							t.Fatalf("folded evidence %x, independent %x", bits, want)
+						}
+						if bits != 0 {
+							observed++
+						}
+					}
+				}
+			}
+		}
+		if observed == 0 {
+			t.Fatal("no passive literal evidence on aligned views")
+		}
+	}
+}

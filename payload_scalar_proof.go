@@ -525,7 +525,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 			if normChecked && proved == nil {
 				proved = sc.NormBytes()
 			}
-			if p := checkPercentDecodedViewCore(sc.NormBytes(), proved, &st.NormByteMask, st, form, decMorph, decHits, proto, singleURL); p.family != "" {
+			if p := checkPercentDecodedViewCore(sc.NormBytes(), proved, &st.NormByteMask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 		} else if views != nil {
@@ -533,7 +533,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 				if decMorph != nil && len(dec) != st.NormLen {
 					decMorph, decHits = nil, nil
 				}
-				if p := checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL); p.family != "" {
+				if p := checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
 					return p, ragel.TrackDecoded
 				}
 			}
@@ -544,11 +544,11 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 				if decMorph != nil && len(dec) != st.NormLen {
 					decMorph, decHits = nil, nil
 				}
-				if p := checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL); p.family != "" {
+				if p := checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
 					return p, ragel.TrackDecoded
 				}
 			}
-		} else if p := checkLargePercentDecodedViewCore(raw, proved, st, form, decMorph, decHits, proto, singleURL); p.family != "" {
+		} else if p := checkLargePercentDecodedViewCore(raw, proved, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
 	}
@@ -556,10 +556,10 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 }
 
 func checkLargePercentDecodedView(raw, proved []byte, st *ragel.StreamStats, form bool) scalarProof {
-	return checkLargePercentDecodedViewCore(raw, proved, st, form, nil, nil, nil, false)
+	return checkLargePercentDecodedViewCore(raw, proved, st, form, nil, nil, nil, false, nil)
 }
 
-func checkLargePercentDecodedViewCore(raw, proved []byte, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool) scalarProof {
+func checkLargePercentDecodedViewCore(raw, proved []byte, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool, sc *ragel.Scratch) scalarProof {
 	var ubuf [3 * maxProofBytes]byte
 	var mask [4]uint64
 	dec, ok := singlePercentDecodeKeepNulMask(raw, form, ubuf[:0], &mask)
@@ -569,14 +569,14 @@ func checkLargePercentDecodedViewCore(raw, proved []byte, st *ragel.StreamStats,
 	if morph != nil && len(dec) != st.NormLen {
 		morph, hits = nil, nil
 	}
-	return checkPercentDecodedViewCore(dec, proved, &mask, st, form, morph, hits, proto, singleURL)
+	return checkPercentDecodedViewCore(dec, proved, &mask, st, form, morph, hits, proto, singleURL, sc)
 }
 
 func checkPercentDecodedView(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool) scalarProof {
-	return checkPercentDecodedViewCore(dec, proved, mask, st, form, nil, nil, nil, false)
+	return checkPercentDecodedViewCore(dec, proved, mask, st, form, nil, nil, nil, false, nil)
 }
 
-func checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool) scalarProof {
+func checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool, sc *ragel.Scratch) scalarProof {
 	if maskHas(mask, '{') && maskHas(mask, '}') {
 		if role, _ := scalarTemplate(dec); role != "" {
 			return scalarProof{ClassSSTI, role}
@@ -585,7 +585,18 @@ func checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.
 	sameSlice := len(dec) == len(proved) && (len(dec) == 0 || &dec[0] == &proved[0] || string(dec) == string(proved))
 	if !sameSlice && scalarCue(dec, mask) {
 		caseFoldProved := singleURL && len(proved) == len(dec)
-		if p := proveScalarCore(dec, mask, morph, hits, proto, caseFoldProved); p.family != "" {
+		// Only full, aligned projections of this field may reuse folded
+		// literal evidence. Keep the original spelling for semantic checks.
+		var facts literalEvidence
+		if singleURL && sc != nil && st == &sc.Stats {
+			plan := uriProofPlan
+			if form {
+				plan = formProofPlan
+			}
+			bits, known := plan.FoldedLiteralFacts(sc, len(dec))
+			facts = literalEvidence{bits: bits, known: known, size: len(dec)}
+		}
+		if p := facts.proveScalarCore(dec, mask, morph, hits, proto, caseFoldProved); p.family != "" {
 			return p
 		}
 	}
@@ -827,11 +838,11 @@ func canObjectTemplateWithMorpheme(b []byte, m *[4]uint64, noSwallowed bool, hit
 // Reuse the track's presence mask. Decoded private views accumulate a
 // separate mask as they are written. None of these gates supplies evidence.
 func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
-	return proveScalarCore(b, m, nil, nil, nil, false)
+	return literalEvidence{}.proveScalarCore(b, m, nil, nil, nil, false)
 }
 
 func proveScalarWithMorpheme(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec) scalarProof {
-	return proveScalarCore(b, m, morph, hits, proto, false)
+	return literalEvidence{}.proveScalarCore(b, m, morph, hits, proto, false)
 }
 
 func canLinkedCommandMasked(b []byte, m *[4]uint64) bool {
@@ -931,14 +942,14 @@ func canServerScriptPreMask(raw []byte, m *[4]uint64) bool {
 	return tag || phpTag || razor || backtick || dynamic || call || shell
 }
 
-func proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, caseFoldProved bool) scalarProof {
+func (facts literalEvidence) proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, caseFoldProved bool) scalarProof {
 	var loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec)
 	if morph != nil && hits != nil && proto != nil {
 		loader = func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec) {
 			return morph, hits, proto
 		}
 	}
-	return literalEvidence{}.proveScalar(b, m, loader, caseFoldProved)
+	return facts.proveScalar(b, m, loader, caseFoldProved)
 }
 
 func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool) scalarProof {
