@@ -3,8 +3,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // Keep structural labels separate from the learned classifier rows.

@@ -3,8 +3,8 @@ package secvec
 import (
 	"math"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // A single JSON document may contain objects with identical keys in

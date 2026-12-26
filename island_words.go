@@ -3,7 +3,7 @@ package secvec
 import (
 	"math/bits"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 // The two activation paths share one whole-word classifier. The GraphQL

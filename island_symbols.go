@@ -1,8 +1,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // The projection is specific to the island grammar. The compiled decoder

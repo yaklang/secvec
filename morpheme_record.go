@@ -3,7 +3,7 @@ package secvec
 import (
 	"net/netip"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 // memberLabels is a positive proof of a closed tree of display labels.

@@ -11,8 +11,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec/internal/asciispan"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // HTTPGraphQLFlags records GraphQL protocol-level abuse and amplification patterns.

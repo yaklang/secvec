@@ -3,7 +3,7 @@ package secvec
 import (
 	"strconv"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 // messageDescriptor observes typed JSON events. The object describes

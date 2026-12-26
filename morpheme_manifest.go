@@ -1,6 +1,6 @@
 package secvec
 
-import "github.com/yaklang/secvec/morpheme"
+import "github.com/yaklang/minirehs/morpheme"
 
 // Only a text description can explain a model's CRLF vote. This proof
 // cannot authorize file contents, filenames on the wire, or a second

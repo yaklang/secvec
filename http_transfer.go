@@ -5,8 +5,8 @@ package secvec
 import (
 	"unicode/utf8"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // User text and byte-oriented tokens have different permitted outputs.

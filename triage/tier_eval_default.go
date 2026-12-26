@@ -3,8 +3,8 @@
 package triage
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 func (e *Engine) evaluateSingleTier(

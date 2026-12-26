@@ -1,6 +1,6 @@
 package secvec
 
-import "github.com/yaklang/secvec/morpheme"
+import "github.com/yaklang/minirehs/morpheme"
 
 // Offsets in the local settings projection, independent of PVec.
 const (

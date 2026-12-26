@@ -4,8 +4,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // Preserve the original dissection limit outside the screening API.

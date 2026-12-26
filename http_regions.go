@@ -11,9 +11,9 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // HTTPRegionConfig controls request-only field selection. Limits apply

@@ -1,6 +1,6 @@
 package secvec
 
-import "github.com/yaklang/secvec/morpheme"
+import "github.com/yaklang/minirehs/morpheme"
 
 // Classify the grammatical role of a verified argument group. These
 // roles are features only. Neither a vocabulary hit nor the control

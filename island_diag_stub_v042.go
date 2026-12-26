@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 // DiagnoseHTTPIslands requires the minirehs_regions build tag for full HTTP dissection;

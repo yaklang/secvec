@@ -5,8 +5,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // LampID enumerates the 24 unified declarative grammar-island ignition lamps

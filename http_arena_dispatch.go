@@ -5,8 +5,8 @@ package secvec
 import (
 	"math/bits"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 const (

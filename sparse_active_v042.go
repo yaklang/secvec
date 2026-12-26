@@ -10,8 +10,8 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 func unsafeStrBytes(s string) []byte {

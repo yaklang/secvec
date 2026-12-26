@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // islandDiagFieldEntry captures zero-intrusion diagnostic observations for one HTTP field

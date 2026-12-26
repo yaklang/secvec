@@ -1,6 +1,6 @@
 package secvec
 
-import "github.com/yaklang/secvec/morpheme"
+import "github.com/yaklang/minirehs/morpheme"
 
 func taggedShape(mask [4]uint64) bool {
 	const head = 1<<'!' | 1<<'/' | 1<<'(' | 1<<')' | 1<<'.'

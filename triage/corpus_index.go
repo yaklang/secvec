@@ -7,8 +7,8 @@ import (
 	"math"
 	"sort"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 type indexedCorpusEntry struct {

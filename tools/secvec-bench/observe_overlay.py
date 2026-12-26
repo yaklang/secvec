@@ -113,6 +113,8 @@ def setup_stages(sources, cgo):
 
 def overlay(folder, dep, mode, cgo):
     def path(name):
+        if name.startswith("morpheme/"):
+            return dep / (name + ".go")
         if name.startswith("mr/"):
             return dep / "ragel" / (name[3:] + ".go")
         return ROOT / (name + ".go")

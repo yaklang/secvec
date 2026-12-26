@@ -5,7 +5,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 func formatAtomRibbon(atoms []morpheme.Atom, raw []byte, maxAtoms int) string {
