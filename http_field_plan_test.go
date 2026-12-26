@@ -134,3 +134,38 @@ func TestCookieTokenTracks(t *testing.T) {
 		}
 	}
 }
+
+func TestWireCookieConditionalForms(t *testing.T) {
+	var w HTTPRegionWorkspace
+	w.engine = getRulesEngine()
+	for _, tc := range []struct {
+		wire           string
+		mapOK, partsOK bool
+	}{
+		{`{"s":2,"i":[]}`, true, false},
+		{"%7B%22n%22%3a002%2c%22x%22:%5b%5D%7d", true, false},
+		{"%7B%22n%22:%5B]%7d", false, false},
+		{"%7B%22x%22:%31%7D", false, false},
+		{"%7B%22n%22:2,%7d", false, false},
+		{"%7B%22n%22:12345678901234567%7d", false, false},
+		{"%7B%22CONstructor%22:1%7D", false, false},
+		{"1234%7C5678", false, true},
+		{"1234%7c%2F5678", false, false},
+		{"1234|5678%2f", false, true},
+		{"1234|5678.", false, false},
+		{"1234%7c5678%2f%2F", false, false},
+		{"1234||5678", false, false},
+	} {
+		raw := []byte(tc.wire)
+		var f httpFieldMeta
+		mask := computeBytePresenceMask(raw)
+		have := true
+		if got := f.acceptsNumericMap(raw, &mask, &have); got != tc.mapOK {
+			t.Errorf("numeric map %q got %t", raw, got)
+		}
+		var c httpFieldMeta
+		if got := isStrictCleanAlnumPipeCookiePreC99(&c, raw, &mask, &w); got != tc.partsOK {
+			t.Errorf("segment form %q got %t", raw, got)
+		}
+	}
+}

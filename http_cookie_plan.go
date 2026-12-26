@@ -46,7 +46,7 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 		spec.Objects = objectAssignments
 		spec.Forms = cookieForms
 		spec.MaxValueBytes = 2048
-		spec.MaxFormBytes = 256
+		spec.MaxFormBytes = spec.MaxValueBytes
 	}
 	schema := ragel.CookieSchema{Fields: spec}
 	if screen {
@@ -149,7 +149,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			pb.cookieProjections++
 			pb.current.cookieProjection = pb.cookieProjections
 			if v.FormsKnown {
-				pb.current.wireForm = formChecked | uint8(v.Forms)
+				pb.current.wireForm = formChecked | uint16(v.Forms)
 			}
 		}
 		pb.current.eventCandidate = item.AssignmentDepth == 1
@@ -180,18 +180,43 @@ func compileWireForms(exprs ...string) *ragel.ASCIIClassifier {
 }
 
 const (
-	formAnalytics uint8 = 1 << iota
+	formAnalytics uint16 = 1 << iota
 	formFBDot
 	formQuotedHex
 	formHexParts
 	formKeyHex
 	formPadded
 	formSensor
+	formNumericMap
 )
 
 // Zero, one or two terminal padding bytes per token. Separators are
 // grammatical boundaries, including the empty token at either end.
 const paddedPart = `[a-zA-Z0-9+/_-]*={0,2}`
+
+// Field punctuation can be percent spelled independently. An empty nested
+// value must use the same spelling for both delimiters. Keys and digits
+// stay on the original track. The map grammar does not consume whitespace.
+const (
+	mapQuote        = `(?:"|%22)`
+	mapIntegerEntry = mapQuote + `[A-Za-z0-9_-]{1,64}` + mapQuote + `(?::|%3[Aa])(?:[0-9]{1,16}|\{\}|\[\]|%7[Bb]%7[Dd]|%5[Bb]%5[Dd])`
+	numericMap      = `(?:\{|%7[Bb])` + mapIntegerEntry + `(?:(?:,|%2[Cc])` + mapIntegerEntry + `)*(?:\}|%7[Dd])`
+)
+
+// The slash is permitted only when escaped. Each item owns its
+// punctuation and word boundaries in the decoded view.
+var cookieParts = func() *ragel.SegmentPlan {
+	p, err := ragel.CompileSegmentPlan(ragel.SegmentSpec{
+		Alphabet:   "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-./",
+		Separators: "|", Escaped: "|/", EscapedOnly: "/",
+		NotFirst: "./", NotLast: ".", NoRepeat: "./",
+		MinItems: 2, MaxItems: 17, MaxWidth: 64, Literals: prototypeOnly,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 var cookieForms = compileWireForms(
 	`G[AS][12]\.[0-9]+(?:\.[0-9]+)*`,
@@ -201,11 +226,12 @@ var cookieForms = compileWireForms(
 	`[a-zA-Z0-9+/_-]{16,}(?i:\?key=|%3fkey%3d)[[:xdigit:]]{16,64}`,
 	paddedPart+`(?:~`+paddedPart+`)*`,
 	`[[:xdigit:]]{16,64}~`+paddedPart+`(?:[~|]`+paddedPart+`)*`,
+	numericMap,
 )
 
 // wireForm is local to one field in one message. A header and a cookie
 // cannot share a field. Never use this memo for a transformed track.
-const formChecked = 1 << 7
+const formChecked = 1 << 15
 
 // Response attributes never join the request index. The counters describe
 // spelling and structure only; no value or identifier leaves the cursor.

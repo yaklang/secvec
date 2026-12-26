@@ -127,103 +127,6 @@ func mayMatchEncodedScalarFast(raw []byte, rm *[4]uint64) bool {
 		(scalarTransfers.Hex(raw).Kind() != ragel.NoTransfer || len(raw) <= 344 && scalarTransfers.MayField(raw, rm))
 }
 
-func isStrictCleanIntMapJSONCookiePreC99(raw []byte) bool {
-	n := len(raw)
-	if n < 8 || n > 4096 {
-		return false
-	}
-	i := 0
-	if raw[0] == '{' {
-		i = 1
-	} else if n >= 6 && raw[0] == '%' && raw[1] == '7' && (raw[2]|32) == 'b' {
-		i = 3
-	} else {
-		return false
-	}
-	end := n
-	if raw[n-1] == '}' {
-		end = n - 1
-	} else if n >= 6 && raw[n-3] == '%' && raw[n-2] == '7' && (raw[n-1]|32) == 'd' {
-		end = n - 3
-	} else {
-		return false
-	}
-	if i == end {
-		return true
-	}
-	for {
-		// Expect opening quote '"' or '%22'
-		if i < end && raw[i] == '"' {
-			i++
-		} else if i+3 <= end && raw[i] == '%' && raw[i+1] == '2' && raw[i+2] == '2' {
-			i += 3
-		} else {
-			return false
-		}
-		kStart := i
-		for i < end {
-			c := raw[i]
-			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-				i++
-				continue
-			}
-			break
-		}
-		kLen := i - kStart
-		if kLen == 0 || kLen > 64 {
-			return false
-		}
-		key := raw[kStart:i]
-		if kLen >= 5 && hasPrototypeBytesFold(key) {
-			return false
-		}
-		// Expect closing quote '"' or '%22'
-		if i < end && raw[i] == '"' {
-			i++
-		} else if i+3 <= end && raw[i] == '%' && raw[i+1] == '2' && raw[i+2] == '2' {
-			i += 3
-		} else {
-			return false
-		}
-		// Expect ':' or '%3A'
-		if i < end && raw[i] == ':' {
-			i++
-		} else if i+3 <= end && raw[i] == '%' && raw[i+1] == '3' && (raw[i+2]|32) == 'a' {
-			i += 3
-		} else {
-			return false
-		}
-		// Expect integer digits or empty {} / []
-		if i < end && raw[i] >= '0' && raw[i] <= '9' {
-			vStart := i
-			for i < end && raw[i] >= '0' && raw[i] <= '9' {
-				i++
-			}
-			if i-vStart > 16 {
-				return false
-			}
-		} else if i+2 <= end && ((raw[i] == '{' && raw[i+1] == '}') || (raw[i] == '[' && raw[i+1] == ']')) {
-			i += 2
-		} else if i+6 <= end && raw[i] == '%' && raw[i+3] == '%' &&
-			((raw[i+1] == '7' && (raw[i+2]|32) == 'b' && raw[i+4] == '7' && (raw[i+5]|32) == 'd') ||
-				(raw[i+1] == '5' && (raw[i+2]|32) == 'b' && raw[i+4] == '5' && (raw[i+5]|32) == 'd')) {
-			i += 6
-		} else {
-			return false
-		}
-		if i == end {
-			return true
-		}
-		if i < end && raw[i] == ',' {
-			i++
-		} else if i+3 <= end && raw[i] == '%' && raw[i+1] == '2' && (raw[i+2]|32) == 'c' {
-			i += 3
-		} else {
-			return false
-		}
-	}
-}
-
 func isStrictCleanPctISOTimestamp(raw []byte) bool {
 	n := len(raw)
 	if n < 24 || n > 45 || raw[4] != '-' || raw[7] != '-' || (raw[10] != 'T' && raw[10] != 't') {
@@ -1258,14 +1161,18 @@ func passesFastStage0PureASCII3Gram(raw []byte, tables *httpFastScalarTables) bo
 	return ok
 }
 
+func cleanIdentifierSpan(view []byte, part ragel.WordSpan) bool {
+	run := view[part.Start:part.End]
+	return part.Hits == 0 && !(len(run) >= 8 && run[0] == 'P' && (run[1] == 'D' || run[1] == 'H')) && !hasMagicB64OrSerLead(run)
+}
+
 func allIdentRunsPassEngine3Gram(view []byte, eng *payloadRulesEngine) bool {
 	if eng == nil {
 		return false
 	}
 	it := eng.identifierWords.Words(view)
 	for part, more := it.Next(); more; part, more = it.Next() {
-		run := view[part.Start:part.End]
-		if part.Hits != 0 || len(run) >= 8 && run[0] == 'P' && (run[1] == 'D' || run[1] == 'H') || len(run) >= 4 && hasMagicB64OrSerLead(run) {
+		if !cleanIdentifierSpan(view, part) {
 			return false
 		}
 	}
@@ -1596,75 +1503,31 @@ func isStrictCleanAlnumPipeCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[4]
 	if n >= 3 && raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J' {
 		return false
 	}
-	segLen := 0
-	pipes := 0
-	prevDot, prevSlash := false, false
-	for i := 0; i < n; i++ {
-		c := raw[i]
-		if c == '|' {
-			if segLen == 0 || segLen > 64 || prevDot {
-				return false
-			}
-			segLen, prevDot, prevSlash = 0, false, false
-			pipes++
-			continue
-		}
-		if c == '%' {
-			if i+2 >= n {
-				return false
-			}
-			b1, b2 := raw[i+1], raw[i+2]|32
-			if b1 == '7' && b2 == 'c' {
-				if segLen == 0 || segLen > 64 || prevDot {
-					return false
-				}
-				segLen, prevDot, prevSlash = 0, false, false
-				pipes++
-				i += 2
-				continue
-			}
-			if b1 == '2' && b2 == 'f' {
-				if segLen == 0 || prevSlash {
-					return false
-				}
-				prevSlash, prevDot = true, false
-				segLen++
-				i += 2
-				continue
-			}
-			return false
-		}
-		if c == '.' {
-			if segLen == 0 || prevDot {
-				return false
-			}
-			prevDot, prevSlash = true, false
-			segLen++
-			continue
-		}
-		prevDot, prevSlash = false, false
-		segLen++
-	}
-	if pipes < 1 || pipes > 16 || segLen == 0 || segLen > 64 || prevDot {
+	if eng == nil {
 		return false
 	}
+	var projected []byte
 	view := raw
-	vm := rm
-	var dm [4]uint64
 	if maskHas(rm, '%') {
-		var ok bool
-		view, dm, ok = decodeSingleLayerPercentPreC99(raw, w.preSkipDecBuf[:512])
-		if !ok {
-			return false
-		}
-		vm = &dm
+		projected = w.preSkipDecBuf[:n]
+		view = projected
 	}
-	if !meta.passesEncodedGuard(LocCookie, raw, view, rm, vm) ||
-		hasPrototypeBytesFoldMasked(view, vm) ||
-		(maskHas(vm, '.') && hasTailExecExt(view)) {
+	cur := cookieParts.Start(eng.identifierWords)
+	reject := false
+	status := cur.Feed(raw, projected, true, func(part ragel.WordSpan) {
+		if !reject && !cleanIdentifierSpan(view, part) {
+			reject = true
+		}
+	})
+	if status != 0 || reject || cur.Bits[0]&(1<<factPrototype) != 0 {
 		return false
 	}
-	return allIdentRunsPassEngine3Gram(view, eng)
+	view = view[:cur.Bytes]
+	vm := rm
+	if projected != nil {
+		vm = &cur.Mask
+	}
+	return meta.passesEncodedGuard(LocCookie, raw, view, rm, vm) && (!maskHas(vm, '.') || !hasTailExecExt(view))
 }
 
 func isWeekdayPrefixASCII(s []byte) bool {
@@ -2342,7 +2205,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index int, raw []byte, all
 		}
 		fastCookieOK := false
 		if c0 == '{' || c0 == '%' {
-			fastCookieOK = isStrictCleanIntMapJSONCookiePreC99(raw)
+			fastCookieOK = fm.acceptsNumericMap(raw, &rm, &haveMask)
 		} else {
 			fastCookieOK = fm.acceptsCookieForm(raw, &rm, &haveMask)
 		}

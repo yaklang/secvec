@@ -213,7 +213,8 @@ type httpFieldMeta struct {
 	boundEvent, historyURL, benignSerialized       bool
 	benignUnsignedJWT, cleanBareResource           bool
 	navigationTarget, closedSearch                 bool
-	inputRole, wireForm, normCookieForm            uint8
+	inputRole                                      uint8
+	wireForm, normCookieForm                       uint16
 	rawRecord, normRecord                          uint8
 	noEncodedProof                                 bool // only for the complete, unmodified raw value
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings

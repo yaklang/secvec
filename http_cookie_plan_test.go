@@ -70,7 +70,7 @@ func TestCookieValueStamp(t *testing.T) {
 			if p := b.views.cookieMask[m.cookieProjection-1]; p[0] != mask[0] || p[1] != mask[1] {
 				t.Fatal("wrong raw mask")
 			}
-			if m.wireForm != 0 && m.wireForm != formChecked|uint8(classes) {
+			if m.wireForm != 0 && m.wireForm != formChecked|uint16(classes) {
 				t.Fatal("wrong role forms")
 			}
 		}

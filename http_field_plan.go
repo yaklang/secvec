@@ -39,13 +39,13 @@ func (m *httpFieldMeta) acceptsNegotiation(name string, raw []byte, rm *[4]uint6
 			(len(raw) <= 4 && dosReservedDeviceProof(raw).family != "")) {
 			forms = 0
 		}
-		m.wireForm = formChecked | uint8(forms)
+		m.wireForm = formChecked | uint16(forms)
 	}
 	return (name == "accept" && m.wireForm&1 != 0) ||
 		(name == "accept-language" && m.wireForm&2 != 0)
 }
 
-func (m *httpFieldMeta) cookieWireForm(raw []byte, rm *[4]uint64, haveMask *bool) uint8 {
+func (m *httpFieldMeta) cookieWireForm(raw []byte, rm *[4]uint64, haveMask *bool) uint16 {
 	if m.wireForm == 0 {
 		var forms uint64
 		if haveMask != nil && !*haveMask {
@@ -55,7 +55,7 @@ func (m *httpFieldMeta) cookieWireForm(raw []byte, rm *[4]uint64, haveMask *bool
 		} else {
 			forms = cookieForms.Classify(raw)
 		}
-		m.wireForm = formChecked | uint8(forms)
+		m.wireForm = formChecked | uint16(forms)
 	}
 	if m.wireForm&formKeyHex != 0 && (hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw)) {
 		m.wireForm &^= formKeyHex
@@ -88,7 +88,7 @@ func (m *httpFieldMeta) cookieToken(b []byte, mask *[4]uint64, decoded, allowSen
 		return false
 	}
 	c := b[0]
-	var need uint8
+	var need uint16
 	if !maskHas(mask, '|') && c != '/' && c != '-' && c != 'P' && c|32 != 'g' && c|32 != 'y' && c|32 != 'r' &&
 		(n < 263 || b[257] != 'u') {
 		if !maskHas(mask, '=') {
@@ -106,7 +106,18 @@ func (m *httpFieldMeta) cookieToken(b []byte, mask *[4]uint64, decoded, allowSen
 		return m.cookieWireForm(b, mask, nil)&need != 0
 	}
 	if m.normCookieForm == 0 {
-		m.normCookieForm = formChecked | uint8(cookieForms.Classify(b))
+		m.normCookieForm = formChecked | uint16(cookieForms.Classify(b))
 	}
 	return m.normCookieForm&need != 0
+}
+
+// A literal containing letters can only be in a key. Test the independent
+// prototype evidence across the wire value without treating the grammar's
+// own empty array delimiter as a key. No member or escape is reparsed.
+func (m *httpFieldMeta) acceptsNumericMap(raw []byte, rm *[4]uint64, haveMask *bool) bool {
+	if len(raw) < 8 || len(raw) > 4096 || m.cookieWireForm(raw, rm, haveMask)&formNumericMap == 0 {
+		return false
+	}
+	bits, _ := prototypeOnly.MatchesMasked(raw, rm)
+	return bits&(1<<factPrototype) == 0
 }
