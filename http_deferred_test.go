@@ -334,7 +334,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 				}
 				for _, loc := range []ParamLocation{LocQuery, LocCookie, LocHeader, LocPath, LocBody} {
 					meta := httpFieldMeta{component: httpValueOnly, container: httpJSON}
-					if b := fieldBehavior(sc, e, &want, tr, mask, data, loc, "part", &meta); b != 0 {
+					if b := (*HTTPRegionWorkspace)(nil).fieldBehavior(sc, e, &want, tr, mask, data, loc, "part", &meta); b != 0 {
 						t.Fatalf("missing %s behavior %d on track %d", loc, b, tr)
 					}
 				}

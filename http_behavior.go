@@ -126,7 +126,7 @@ func httpBehaviorTier(kind HTTPBehavior, basis HTTPBehaviorBasis) uint8 {
 	}
 }
 
-func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSlice []byte, f httpParamRef, meta *httpFieldMeta) bool {
+func (w *HTTPRegionWorkspace) isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSlice []byte, f httpParamRef, meta *httpFieldMeta) bool {
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	if f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader {
 		return false
@@ -157,7 +157,7 @@ func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSli
 		return false
 	}
 	if meta.container == httpJSON && sc.Stats.URLEncBytes == 0 {
-		return isVerifiedORMQueryView(rawSlice, true)
+		return w.fieldViews(meta).isVerifiedORMQueryView(rawSlice, true)
 	}
 	if sc.Stats.HasDecoded && (sc.Stats.HTMLEntCount == 0 || sc.Stats.URLEncBytes > 0) && !meta.truncated && sc.Stats.NormLen > 0 {
 		return isVerifiedORMQueryBytes(sc.NormBytes())
@@ -267,7 +267,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			sc.TrackReg(tr, w.engine.regs.attributeEnd) == 0 {
 			continue
 		}
-		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, f.name, meta)
+		kind := w.fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, f.name, meta)
 		if kind == 0 && mask[0]&(1<<':') != 0 && sc.TrackUnfencedHits(tr, w.engine.ids.xssPseudoProto) != 0 &&
 			(f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
 			meta.component == httpValueOnly && !meta.truncated && !meta.conflict && !meta.broken && !meta.overflow &&
@@ -308,7 +308,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		fields := w.argumentProjection(meta, w.frame.batch.rawSlices[index], f.value)
 		if kind, field, state := fields.argumentBehavior(sc, f, meta); kind != 0 {
 			if !(kind == HTTPBehaviorSQL && state != nil && state.at(0) == argSelect &&
-				isBenignStandaloneORMField(sc, w.engine, w.frame.batch.rawSlices[index], f, meta)) {
+				w.isBenignStandaloneORMField(sc, w.engine, w.frame.batch.rawSlices[index], f, meta)) {
 				basis := argumentBasis(state, field, kind, f.loc)
 				tier := httpBehaviorTier(kind, basis)
 				if tier > w.context.evidenceTier {
@@ -1292,7 +1292,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
 		}
 	}
-	if beh == 0 || beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
+	if beh == 0 || beh == HTTPBehaviorSQL && w.isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
 		return
 	}
 	if (meta.markdown || eqFoldASCII([]byte(f.name), "markdown")) &&
@@ -2233,7 +2233,7 @@ func isExtractedProtocolLeafField(name string) bool {
 		(len(name) > 6 && name[:6] == "proto@"))
 }
 
-func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, fieldName string, meta *httpFieldMeta) HTTPBehavior {
+func (w *HTTPRegionWorkspace) fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, fieldName string, meta *httpFieldMeta) HTTPBehavior {
 	n := len(data)
 	container := meta.container
 	extractedLeaf := loc == LocBody && isExtractedProtocolLeafField(fieldName)
@@ -2361,7 +2361,11 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 			(container != httpJSON || sc.Stats.URLEncBytes > 0) {
 			return isVerifiedORMQueryBytes(sc.NormBytes())
 		}
-		return isVerifiedORMQueryView(data, container == httpJSON)
+		var views *fieldProjections
+		if w != nil && tr == ragel.TrackRaw && container == httpJSON {
+			views = w.fieldViews(meta)
+		}
+		return views.isVerifiedORMQueryView(data, container == httpJSON)
 	}
 	if hit(id.sqlUnionCore) && (hit(id.sqlUnionFrom) || flag(f.hardSQLUnionNull) || flag(f.doubleDash) || quote && has(',')) {
 		if !isBenignStandaloneORM() && !isBenignSearchURLOrProseSQL(data) {

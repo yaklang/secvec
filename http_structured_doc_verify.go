@@ -13,7 +13,7 @@ import (
 // with zero DTD/DOCTYPE/ENTITY declarations, zero XInclude/XSD external schema
 // imports or schemaLocation attributes, zero XSLT instructions, zero active
 // HTML/XSS tags or event handlers, and zero slash-adjacent path traversal.
-func verifiedInertXMLDocument(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+func (views *fieldProjections) verifiedInertXMLDocument(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
 	st := &sc.Stats
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
@@ -96,11 +96,10 @@ func verifiedInertXMLDocument(raw []byte, f httpParamRef, m *httpFieldMeta, sc *
 		}
 	}
 
-	var jsonBuf [4096]byte
 	view := raw
-	if m.container == httpJSON && st.URLEncBytes == 0 && st.HTMLEntCount == 0 && bytes.IndexByte(raw, '\\') >= 0 {
+	if m.container == httpJSON && st.URLEncBytes == 0 && st.HTMLEntCount == 0 && maskHas(&st.RawByteMask, '\\') {
 		var ok bool
-		view, ok = unescapeJSONFieldView(raw, jsonBuf[:0])
+		view, ok = views.json(raw, nil, true)
 		if !ok || hasPercentHexEscape(view) {
 			return false
 		}
@@ -360,7 +359,7 @@ func validateXMLAttributes(attrs []byte) bool {
 // syntax literals (e.g. parser AST test expressions containing __proto__ keys
 // with zero execution/prototype-chain sinks) and clean relative-path JSON
 // project config files (such as tsconfig.json "extends": "../../../tsconfig.json").
-func verifiedInertCodeConfigSnippet(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+func (views *fieldProjections) verifiedInertCodeConfigSnippet(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
 	st := &sc.Stats
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
@@ -427,11 +426,10 @@ func verifiedInertCodeConfigSnippet(raw []byte, f httpParamRef, m *httpFieldMeta
 		}
 	}
 
-	var jsonBuf [4096]byte
 	view := raw
-	if m.container == httpJSON && st.URLEncBytes == 0 && st.HTMLEntCount == 0 && bytes.IndexByte(raw, '\\') >= 0 {
+	if m.container == httpJSON && st.URLEncBytes == 0 && st.HTMLEntCount == 0 && maskHas(&st.RawByteMask, '\\') {
 		var ok bool
-		view, ok = unescapeJSONFieldView(raw, jsonBuf[:0])
+		view, ok = views.json(raw, nil, true)
 		if !ok || hasPercentHexEscape(view) {
 			return false
 		}

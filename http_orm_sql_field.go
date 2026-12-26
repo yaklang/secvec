@@ -10,7 +10,7 @@ import (
 
 // Verify the original and decoded views before passing a single complete
 // statement to the shared token verifier. Preserve cross-family evidence.
-func verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+func (views *fieldProjections) verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
 	st := &sc.Stats
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
@@ -43,11 +43,10 @@ func verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Sc
 	// Cross-domain primitive isolation: allow SQL dims, plus CmdShellMeta/CMDiUnix ONLY for
 	// MySQL backtick-quoted identifiers, PathTraversal ONLY for sqlmock '\..' regex assertions,
 	// and Template/Markup dims ONLY for MyBatis #{param} / XML SQL mapper definitions.
-	var jsonBuf [4096]byte
 	view := raw
-	if m.container == httpJSON && st.URLEncBytes == 0 && bytes.IndexByte(raw, '\\') >= 0 {
+	if m.container == httpJSON && st.URLEncBytes == 0 && maskHas(&st.RawByteMask, '\\') {
 		var ok bool
-		view, ok = unescapeJSONFieldView(raw, jsonBuf[:0])
+		view, ok = views.json(raw, nil, true)
 		if !ok || hasPercentHexEscape(view) {
 			return false
 		}
@@ -144,10 +143,10 @@ func verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Sc
 	return isVerifiedORMQueryBytesOpts(view, allowRecord)
 }
 
-func isVerifiedORMQueryView(data []byte, isJSON bool) bool {
+func (views *fieldProjections) isVerifiedORMQueryView(data []byte, isJSON bool) bool {
 	if isJSON && bytes.IndexByte(data, '\\') >= 0 {
 		var jsonBuf [4096]byte
-		unesc, ok := unescapeJSONFieldView(data, jsonBuf[:0])
+		unesc, ok := views.json(data, jsonBuf[:0], true)
 		if ok {
 			return isVerifiedORMQueryBytesOpts(unesc, false)
 		}

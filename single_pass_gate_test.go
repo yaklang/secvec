@@ -339,12 +339,15 @@ func TestHTTPUnresolvedFieldsHaveOneExecution(t *testing.T) {
 func TestHTTPCommittedFieldTransport(t *testing.T) {
 	files := token.NewFileSet()
 	for path, names := range map[string][]string{
-		"morpheme_detection.go":    {"readView"},
-		"http_obfuscated_param.go": {"matchDirectCore", "matchMarkup", "matchKnownDatabaseSyntax", "matchShellOperands", "matchPeeledCore", "inspectParameterFacts"},
-		"http_screen.go":           {"context"},
-		"http_html_example.go":     {"verifiedHTMLExample"},
-		"http_structure.go":        {"verifiedCaption"},
-		"http_admission_text.go":   {"tagField", "cookieRecordField", "projectAdmission"},
+		"morpheme_detection.go":         {"readView"},
+		"http_obfuscated_param.go":      {"matchDirectCore", "matchMarkup", "matchKnownDatabaseSyntax", "matchShellOperands", "matchPeeledCore", "inspectParameterFacts"},
+		"http_screen.go":                {"context"},
+		"http_html_example.go":          {"verifiedHTMLExample"},
+		"http_structure.go":             {"verifiedCaption"},
+		"http_structured_doc_verify.go": {"verifiedInertXMLDocument", "verifiedInertCodeConfigSnippet"},
+		"http_template_verify.go":       {"verifiedDeclarativeTemplate"},
+		"http_orm_sql_field.go":         {"verifiedORMQuery", "isVerifiedORMQueryView"},
+		"http_admission_text.go":        {"tagField", "cookieRecordField", "projectAdmission"},
 	} {
 		f, err := parser.ParseFile(files, path, nil, 0)
 		if err != nil {

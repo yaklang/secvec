@@ -194,7 +194,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 			return HTTPResolvedReportQuery
 		}
 		if uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-			verifiedORMQuery(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+			w.fieldViews(m).verifiedORMQuery(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 			if dst != nil {
 				dst.verifiedORM = true
 			}
@@ -222,7 +222,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		if simple && displayField(e, sc, m.container == httpJSON) ||
 			quotedJSONDisplay(f, m, sc, e) || w.context.xml && escapedXMLDisplay(f, m, sc, e) {
 			if dst != nil && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-				verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+				w.fieldViews(m).verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 				dst.verifiedTemplate = true
 			}
 			return HTTPResolvedTemplate
@@ -232,7 +232,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		sc.HasFlag(e.flags.erbOpenTag) || sc.HasFlag(e.flags.tmplDelims) ||
 		(v[DimPrimPathTraversal] >= minHTTPValueRisk && hasPugExtensionCue(w.frame.batch.rawSlices, index, sc))) &&
 		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		w.fieldViews(m).verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 		if dst != nil {
 			dst.verifiedTemplate = true
 		}
@@ -240,7 +240,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	}
 	if (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk || v[DimPrimPathTraversal] >= minHTTPValueRisk) &&
 		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		verifiedInertXMLDocument(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		w.fieldViews(m).verifiedInertXMLDocument(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}
@@ -249,7 +249,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if (v[DimPrimDeserMagic] >= minHTTPValueRisk || v[Dim2xSubDeserJavaJSON] >= minHTTPValueRisk ||
 		v[Dim2xFormatProtoAnomaly] >= minHTTPValueRisk || v[DimPrimPathTraversal] >= minHTTPValueRisk) &&
 		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		verifiedInertCodeConfigSnippet(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		w.fieldViews(m).verifiedInertCodeConfigSnippet(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}

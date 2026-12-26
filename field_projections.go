@@ -20,6 +20,7 @@ type fieldProjections struct {
 	output             [2][3 * maxProofBytes]byte
 	meta               *httpFieldMeta
 	escaped            [3 * maxProofBytes]byte
+	extendedJSON       []byte
 	jsonSource         []byte
 	jsonUsed, jsonSize int
 	jsonTags           uint8
@@ -42,6 +43,7 @@ func (v *fieldProjections) release() {
 	v.reset()
 	v.lists = [2]assignmentProjection{}
 	clear(v.escaped[:v.jsonUsed])
+	clear(v.extendedJSON)
 	v.jsonUsed = 0
 	for i, n := range v.used {
 		clear(v.output[i][:n])
@@ -171,7 +173,7 @@ func (v *fieldProjections) encodedMasked(raw []byte, mask *[4]uint64) scalarProo
 // A negative size denotes an unmaterialized projection. A failed decode
 // is a committed result too, and must not restart on the next consumer.
 func (v *fieldProjections) bindJSON(raw []byte) {
-	if v != nil && v.jsonSource == nil && len(raw) > 0 && len(raw) <= len(v.escaped) {
+	if v != nil && v.jsonSource == nil && len(raw) > 0 && len(raw) <= 16384 {
 		v.jsonSource = raw
 		v.jsonSize = -1
 	}
@@ -191,12 +193,24 @@ func (v *fieldProjections) readJSON(raw, fallback []byte, benign bool) ([]byte, 
 	if v == nil || len(raw) == 0 || len(fallback) != 0 || len(v.jsonSource) != len(raw) || &v.jsonSource[0] != &raw[0] {
 		return decodeJSONField(raw, fallback, benign)
 	}
-	if v.jsonSize < 0 {
-		data, tags, ok := jsonFieldPlan.Decode(v.escaped[:0], raw, nil)
-		v.jsonSize, v.jsonTags, v.jsonOK = len(data), tags, ok
-		v.jsonUsed = max(v.jsonUsed, len(data))
+	out := v.escaped[:]
+	// A full document can exceed the inline scalar window. Use one
+	// bounded request-local allocation only when the owner needs it.
+	if len(raw) > len(out) {
+		if len(v.extendedJSON) < len(raw) {
+			clear(v.extendedJSON)
+			v.extendedJSON = make([]byte, 16384)
+		}
+		out = v.extendedJSON
 	}
-	return jsonFieldResult(v.escaped[:v.jsonSize:v.jsonSize], v.jsonTags, v.jsonOK, benign)
+	if v.jsonSize < 0 {
+		data, tags, ok := jsonFieldPlan.Decode(out[:0], raw, nil)
+		v.jsonSize, v.jsonTags, v.jsonOK = len(data), tags, ok
+		if len(raw) <= len(v.escaped) {
+			v.jsonUsed = max(v.jsonUsed, len(data))
+		}
+	}
+	return jsonFieldResult(out[:v.jsonSize:v.jsonSize], v.jsonTags, v.jsonOK, benign)
 }
 
 // Each spelling owns an independent list of assignment offsets. Neither

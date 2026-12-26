@@ -284,3 +284,30 @@ func TestJSONBorrowedInput(t *testing.T) {
 		t.Fatal("owner not recovered")
 	}
 }
+
+func TestProjectionDocumentBounds(t *testing.T) {
+	var v fieldProjections
+	for _, n := range []int{4095, 4096, len(v.escaped) - 1, len(v.escaped), len(v.escaped) + 1, 16383, 16384, 16385} {
+		for _, suffix := range []string{"end", "\\u002f", "\\u0061", "\\uD800", "\\"} {
+			v.reset()
+			b := append(bytes.Repeat([]byte("q"), n-len(suffix)), suffix...)
+			for _, benign := range []bool{false, true, false} {
+				got, ok := v.json(b, nil, benign)
+				want, valid := decodeJSONField(b, nil, benign)
+				if ok != valid || !bytes.Equal(got, want) {
+					t.Fatalf("projection %d / %t: ok=%t len=%d", n, benign, ok, len(got))
+				}
+			}
+			if n > 16384 && v.jsonSource != nil || len(v.extendedJSON) > 16384 {
+				t.Fatal("document escaped its cap")
+			}
+		}
+	}
+	if !bytes.Contains(v.extendedJSON, []byte("qqq")) {
+		t.Fatal("no extended projection")
+	}
+	v.release()
+	if !bytes.Equal(v.extendedJSON, make([]byte, len(v.extendedJSON))) || v.escaped != [3 * maxProofBytes]byte{} || v.jsonSource != nil {
+		t.Fatal("retained a released document")
+	}
+}

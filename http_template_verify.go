@@ -53,7 +53,7 @@ func hasUnicodePercentU(b []byte) bool {
 	return false
 }
 
-func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+func (views *fieldProjections) verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
 	st := &sc.Stats
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
@@ -166,15 +166,15 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 
 	var jsonBuf [16384]byte
 	view := raw
-	if m.container == httpJSON && len(raw) <= len(jsonBuf) && !hasNonLiteralPercentHexEscape(raw) && bytes.IndexByte(raw, '\\') >= 0 {
+	if m.container == httpJSON && len(raw) <= len(jsonBuf) && !hasNonLiteralPercentHexEscape(raw) && maskHas(&st.RawByteMask, '\\') {
 		var ok bool
-		view, ok = unescapeJSONFieldView(raw, jsonBuf[:0])
+		view, ok = views.json(raw, nil, true)
 		if !ok || hasNonLiteralPercentHexEscape(view) {
 			return false
 		}
 	} else if encodedMakoDef {
 		var ok bool
-		view, ok = singlePercentDecodeUTF8(raw, f.loc == LocQuery || m.container == httpForm, jsonBuf[:0])
+		view, ok = views.text(raw, st, sc, f.loc == LocQuery || m.container == httpForm, jsonBuf[:0])
 		if !ok || hasNonLiteralPercentHexEscape(view) {
 			return false
 		}
@@ -232,10 +232,6 @@ func hasPugExtensionCue(rawSlices [][]byte, index int, sc *ragel.Scratch) bool {
 		return true
 	}
 	return sc != nil && sc.Stats.HasDecoded && hasPugExtension(sc.NormBytes())
-}
-
-func unescapeJSONFieldView(raw []byte, dst []byte) ([]byte, bool) {
-	return decodeJSONField(raw, dst, true)
 }
 
 func hasUnsafeJSONUnicodeEscape(raw []byte) bool {

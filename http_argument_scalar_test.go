@@ -128,7 +128,7 @@ func TestScalarProofStorage(t *testing.T) {
 			t.Fatalf("missing evidence for %q", raw)
 		}
 	}
-	if _, ok := unescapeJSONFieldView(samples[1], nil); ok {
+	if _, ok := decodeJSONField(samples[1], nil, true); ok {
 		t.Fatal("ambiguous escaped name trusted by a benign proof")
 	}
 	if n := testing.AllocsPerRun(100, func() {
