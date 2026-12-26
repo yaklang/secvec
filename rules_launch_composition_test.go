@@ -52,3 +52,8 @@ func TestVariableSeparatorBinding(t *testing.T) {
 		}
 	}
 }
+
+func linkedCommand(b []byte) bool {
+	m := computeBytePresenceMask(b)
+	return linkedCommandMasked(b, &m)
+}

@@ -361,7 +361,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 		return scalarProof{ClassSQLi, "encoded_statement"}, ragel.TrackDecoded
 	}
 	if mayBeEncodedScalarMask(raw, &st.RawByteMask) && !nonTokenURLLayer(raw, st) {
-		if p := views.encoded(raw); p.family != "" {
+		if p := views.encodedMasked(raw, &st.RawByteMask); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
 	}
@@ -1001,7 +1001,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 	const preCmdSyntax0 = 1<<'>' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'(' | 1<<')' | 1<<'\'' | 1<<'"' | 1<<'$' | 1<<'\n' | 1<<' ' | 1<<'\t' | 1<<'#' | 1<<'%' | 1<<8 | 1<<'\f' | 1<<'\v'
 	if len(b) >= 3 && ((m[0]&preCmdSyntax0) != 0 || (m[1]&preCmdMask1) != 0 || (m[2]|m[3]) != 0 || b[0] <= ' ' || b[0] == '-' || ((b[0]|32) == 'v' && len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:"))) &&
 		((m[0]&preCmdMask0) != 0 || (m[1]&preCmdMask1) != 0 || (m[2]|m[3]) != 0 || b[0] <= ' ') {
-		if (canLinkedCommandMasked(b, m) && linkedCommand(b)) ||
+		if (canLinkedCommandMasked(b, m) && linkedCommandMasked(b, m)) ||
 			(len(b) >= 6 && len(b) <= 512 && ((b[0] == '\\' && maskHas(m, '{') && maskHas(m, '}')) || ((b[0]|32) == 's' && m[0]&(1<<'('|1<<')') == 1<<'('|1<<')') || ((b[0]|32) == 'h' && m[0]&(1<<'?'|1<<'='|1<<';'|1<<'#') == 1<<'?'|1<<'='|1<<';'|1<<'#')) && embeddedOperation(b)) ||
 			m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
 			maskHas(m, '(') && nativeExpression(trimScalar(b)) {
@@ -1157,6 +1157,12 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 		return tr, webSpec
 	}
 
+	// Share only facts computed on this exact view. Trimmed names and
+	// private decodes keep their own masks and literal matching.
+	records := unknownScalarFacts
+	if consumers := famMask & (pfHPP | pfUploadCfg | pfUploadFile); consumers&(consumers-1) != 0 && len(b) == len(orig) && maskHas(m, '%') {
+		records = classifyScalarLiterals(b, m)
+	}
 	for famMask != 0 {
 		bit := uint32(1) << bits.TrailingZeros32(famMask)
 		famMask &^= bit
@@ -1174,7 +1180,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 				return p
 			}
 		case pfUploadFile:
-			if p := uploadFilenameMasked(orig, false, m); p.family != "" {
+			if p := uploadFilenameTokens(orig, false, m, records); p.family != "" {
 				return p
 			}
 			if n >= 4 && n <= 512 && n != len(orig) {
@@ -1209,7 +1215,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 				}
 			}
 		case pfHPP:
-			if p := hppNamedScalarMasked(nil, b, m); p.family != "" {
+			if p := hppScalarTokens(nil, b, m, records); p.family != "" {
 				return p
 			}
 		case pfShortServer:
@@ -1224,7 +1230,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 			loadCleanMorph()
 			if !noSwallowed || m[0]&(1<<1|1<<3|1<<5) != 0 || (n >= 263 && b[257] == 'u') ||
 				morphHitsAny(hits, &proto.uploadCfgMask) || morphHitsAny(hits, &proto.uploadExtMask) {
-				if p := facts.uploadConfig(b, m); p.family != "" {
+				if p := facts.uploadConfigWithTokens(b, m, records); p.family != "" {
 					return p
 				}
 			}
@@ -1252,8 +1258,18 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 					m[0]&(1<<'('|1<<')'|1<<'.') != (1<<'('|1<<')'|1<<'.') {
 					morphTrack, webSpec = morphTrackOf(true)
 				}
-				if p := StructuredArgumentReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
-					return p
+				if !canSkipStructuredArgument(b, m, morph, morphTrack, webSpec) && !structuredArgumentCanSkipFast(b) {
+					var jf argumentFacts
+					var eligible *argumentFacts
+					if n <= 1024 && m[2]|m[3] == 0 && m[0]&((1<<32-1)|1<<'\''|1<<'$') == 0 && !maskHas(m, '\\') {
+						eligible = &jf
+					}
+					if p, _ := readArgumentView(b, nil, eligible); p.family != "" {
+						return p
+					}
+					if jf.ordinary {
+						continue
+					}
 				}
 			}
 			if n <= 1024 && (b[0] == '{' || b[0] == 0xef) {

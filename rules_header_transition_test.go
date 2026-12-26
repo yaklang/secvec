@@ -104,3 +104,28 @@ func TestEncodedBreakView(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodedLineFactsPerView(t *testing.T) {
+	for _, x := range []struct {
+		text string
+		want uint64
+	}{
+		{"a%1", 0},
+		{"a%c2%85", lineUnicode},
+		{"a%1b%e2%80%a8", lineEscape | lineUnicode},
+		{"a%1B", lineEscape},
+		{"a%1b%250A", lineEscape | linePercent},
+		{"a%1B\\r%0d", lineEscape | lineSlash | linePercent},
+		{"a\\n", lineSlash},
+	} {
+		b := []byte(strings.Repeat("A", 95) + x.text)
+		m := computeBytePresenceMask(b)
+		if encodedLineFacts(b, &m) != x.want || encodedLineFacts(b, nil) != x.want {
+			t.Errorf("unexpected line evidence for %q", x.text)
+		}
+	}
+}
+
+func hasEncodedNewlineToken(b []byte, m *[4]uint64) bool {
+	return encodedLineFacts(b, m)&lineBreaks != 0
+}

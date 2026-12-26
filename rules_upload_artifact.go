@@ -97,7 +97,7 @@ func isMediaBeforeExecExt(ext []byte) bool {
 
 // All encoded forms lead to the same filename fact. Keep the byte
 // ranges for direct UTF-8 separate from the ASCII transfer spellings.
-var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
+var encodedFilenamePatterns = []miniMaskACPat{
 	{0, "%e2%80%aa"}, {0, "%e2%80%ab"}, {0, "%e2%80%ac"},
 	{0, "%e2%80%ad"}, {0, "%e2%80%ae"}, {0, "%e2%81%a6"},
 	{0, "%e2%81%a7"}, {0, "%e2%81%a8"}, {0, "%e2%81%a9"},
@@ -105,7 +105,9 @@ var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
 	{0, `\u202d`}, {0, `\u202e`}, {0, `\u2066`},
 	{0, `\u2067`}, {0, `\u2068`}, {0, `\u2069`},
 	{0, "%f3%a0%80"}, {0, "%f3%a0%81"}, {0, `\udb40\udc`},
-})
+}
+
+var encodedFilenameControls = newMiniMaskAC(encodedFilenamePatterns)
 
 func hasBidiOrTagInFilename(b []byte, m *[4]uint64) bool {
 	if maskHas(m, '%') {
@@ -403,6 +405,10 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 // This mask describes the exact spelling, including trailing whitespace.
 // Long filenames can qualify independently of any extension.
 func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) scalarProof {
+	return uploadFilenameTokens(raw, fromMultipartFilename, m, unknownScalarFacts)
+}
+
+func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, facts scalarFacts) scalarProof {
 	if len(raw) < 4 || len(raw) > 512 || m[0]&(1<<'\n'|1<<'\r') != 0 {
 		return scalarProof{}
 	}
@@ -419,7 +425,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	noSpace := m[0]&(1<<' '|1<<'\t') == 0
 
 	// 1 & 2. Unicode Bidi override/isolate or Tag-block characters in a single filename token with '.'
-	if noSpace && dot && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
+	if noSpace && dot && (facts.has(sfEncodedControl) || maskHas(m, 0xe2) || maskHas(m, 0xf3)) && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
 		percent && maskHas(m, '8') && maskLetter(m, 'a') &&
 			(maskHas(m, '0') || maskHas(m, '1')) &&
 			(maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
@@ -1052,7 +1058,15 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	return literalEvidence{}.uploadConfig(raw, m)
 }
 
+func uploadConfigTokens(raw []byte, m *[4]uint64, records scalarFacts) scalarProof {
+	return literalEvidence{}.uploadConfigWithTokens(raw, m, records)
+}
+
 func (facts literalEvidence) uploadConfig(raw []byte, m *[4]uint64) scalarProof {
+	return facts.uploadConfigWithTokens(raw, m, unknownScalarFacts)
+}
+
+func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, records scalarFacts) scalarProof {
 	if len(raw) < 12 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
@@ -1190,7 +1204,7 @@ func (facts literalEvidence) uploadConfig(raw []byte, m *[4]uint64) scalarProof 
 	}
 
 	// 5. Nginx fastcgi_pass on image location
-	if uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
+	if records.has(sfFastCGI) && uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
 		facts.contains(raw, 1<<factFastCGI|1<<factLocation|1<<factImage) {
 		if !vetoed() {
 			return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
@@ -1482,7 +1496,10 @@ func binaryZIPStructuralProof(raw []byte) scalarProof {
 	if len(raw) < 30 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
-	var lfhStarts, lfhEnds [16]uint32
+	// Local headers are visited in increasing byte order. Only the end of
+	// the preceding span is needed to prove overlap. Count every header,
+	// even when an archive has more than 16 small entries.
+	var previousEnd uint64
 	lfhCount := 0
 	cdhCount := 0
 	hasEOCD := false
@@ -1505,21 +1522,16 @@ func binaryZIPStructuralProof(raw []byte) scalarProof {
 					return scalarProof{ClassFileUpload, "zip_slip_binary_entry"}
 				}
 			}
-			endOff := fnStart + fnLen + extraLen + compSize
-			for k := 0; k < lfhCount; k++ {
-				if uint32(i) < lfhEnds[k] && endOff > lfhStarts[k] {
-					return scalarProof{ClassFileUpload, "zip_overlapping_entries"}
-				}
+			if uint64(i) < previousEnd {
+				return scalarProof{ClassFileUpload, "zip_overlapping_entries"}
 			}
-			if lfhCount < len(lfhStarts) {
-				lfhStarts[lfhCount] = uint32(i)
-				lfhEnds[lfhCount] = endOff
-				lfhCount++
-			}
+			// ZIP size fields are uint32, and may exceed the observed prefix.
+			previousEnd = uint64(fnStart+fnLen+extraLen) + uint64(compSize)
+			lfhCount++
 		case b2 == 1 && b3 == 2 && i+46 <= len(raw):
 			cdhCount++
 			localOff := readLE32(raw[i+42 : i+46])
-			if localOff == 0xFFFFFFFF || int(localOff)+4 > len(raw) ||
+			if localOff > uint32(len(raw)-4) ||
 				raw[localOff] != 'P' || raw[localOff+1] != 'K' || raw[localOff+2] != 3 || raw[localOff+3] != 4 {
 				return scalarProof{ClassFileUpload, "zip_central_dir_mismatch"}
 			}
@@ -1531,7 +1543,7 @@ func binaryZIPStructuralProof(raw []byte) scalarProof {
 	}
 	if hasEOCD && (lfhCount > 0 || cdhCount > 0) {
 		if int(eocdEntries) != cdhCount || int(eocdEntries) != lfhCount ||
-			eocdCDOffset == 0xFFFFFFFF || int(eocdCDOffset) >= len(raw) {
+			eocdCDOffset >= uint32(len(raw)) {
 			return scalarProof{ClassFileUpload, "zip_central_dir_mismatch"}
 		}
 	}

@@ -634,19 +634,20 @@ func pathNormalizationProofMasked(b []byte, isWireRequestPath bool, m *[4]uint64
 			sliceHasSuffixASCII(pathPart, "%2e") || sliceHasSuffixASCII(pathPart, "%252e") {
 			return scalarProof{ClassPathTraversal, "encoded_dot_segment"}
 		}
-		// 4. Percent-encoded slash route-normalization bypass (/%2f<route> or /api/%2f<route>, <=2 encoded slashes,
-		//    followed by route identifier letter, excluding multi-segment encoded image CDN paths and /* SQL comments)
-		if (hasToken(pathPart, "/%2f") || hasToken(pathPart, "/%252f")) &&
-			findByte(pathPart, ':') < 0 && !hasToken(pathPart, "%3a") && findByte(pathPart, '$') < 0 && findByte(pathPart, '=') < 0 &&
-			!sliceHasSuffixASCII(pathPart, ".jpg") && !sliceHasSuffixASCII(pathPart, ".jpeg") &&
-			!sliceHasSuffixASCII(pathPart, ".png") && !sliceHasSuffixASCII(pathPart, ".gif") && !sliceHasSuffixASCII(pathPart, ".webp") {
+		// A quoted slash inside a resource name is not traversal. Require
+		// a routing boundary at a sensitive segment. Actual dot segments
+		// were checked above, independently of the destination.
+		if findByte(pathPart, ':') < 0 && !hasToken(pathPart, "%3a") && findByte(pathPart, '$') < 0 && findByte(pathPart, '=') < 0 {
 			encIdx, patLen := seekToken(pathPart, "/%2f"), 4
 			if encIdx < 0 {
 				encIdx, patLen = seekToken(pathPart, "/%252f"), 6
 			}
-			if encIdx >= 0 && encIdx+patLen < len(pathPart) && isASCIIAlphaByte(pathPart[encIdx+patLen]) &&
-				seekToken(pathPart[encIdx+patLen:], "%2f") < 0 && seekToken(pathPart[encIdx+patLen:], "%252f") < 0 {
-				return scalarProof{ClassPathTraversal, "encoded_slash_route_norm"}
+			if encIdx >= 0 && encIdx+patLen < len(pathPart) {
+				suffix := pathPart[encIdx+patLen:]
+				if isASCIIAlphaByte(suffix[0]) && sensitiveRouteSegments(suffix) &&
+					seekToken(suffix, "%2f") < 0 && seekToken(suffix, "%252f") < 0 {
+					return scalarProof{ClassPathTraversal, "encoded_slash_route_norm"}
+				}
 			}
 		}
 	}

@@ -190,7 +190,7 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 }
 
 func dissectMultipartWithBoundary(body, boundaryParam []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int, isAlt, requireName bool) (int, bool) {
-	var buf [516]byte
+	var buf [maxMultipartBoundaryBytes + 2]byte
 	var delim, rem []byte
 	var closed, ok bool
 	if len(boundaryParam) > 0 && len(boundaryParam) <= len(buf)-2 {

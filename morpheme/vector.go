@@ -154,17 +154,29 @@ func sat32(count uint32, half float64) float32 {
 // ProjectVector computes the 128-dimensional Semantic128 feature vector from a finished Workspace
 // in O(1) time (zero input rescan, zero heap allocations).
 func (w *Workspace) ProjectVector() Semantic128 {
-	return w.projectVector(false)
+	return w.projectVector(false, true)
 }
 
 // ProjectContentVector is the effective syntax projection. Use this
 // for comparing the same expression across declared input formats.
 // ProjectVector retains all original transport and evidence channels.
 func (w *Workspace) ProjectContentVector() Semantic128 {
-	return w.projectVector(true)
+	return w.projectVector(true, true)
 }
 
-func (w *Workspace) projectVector(contentOnly bool) Semantic128 {
+// ProjectCoreVector matches ProjectVector through coordinate 103. The
+// unused sketch coordinates [104:128] remain zero for island inference.
+func (w *Workspace) ProjectCoreVector() Semantic128 {
+	return w.projectVector(false, false)
+}
+
+// ProjectContentCoreVector is the same restriction of ProjectContentVector.
+// It preserves the content view's treatment of transport and evidence.
+func (w *Workspace) ProjectContentCoreVector() Semantic128 {
+	return w.projectVector(true, false)
+}
+
+func (w *Workspace) projectVector(contentOnly, withSketch bool) Semantic128 {
 	var v Semantic128
 	if !w.finished {
 		w.Finish()
@@ -393,6 +405,10 @@ func (w *Workspace) projectVector(contentOnly bool) Semantic128 {
 		for idx, p := range pairs {
 			v[80+idx] = clampUnit(float64(effLn.famTrans[p[0]][p[1]]) / trDenom * 3.0)
 		}
+	}
+
+	if !withSketch {
+		return v
 	}
 
 	// ---- [104..127] Layer 7C: Bounded Count-Sketch of Structural Composite & Atom-Kind Bigrams ----

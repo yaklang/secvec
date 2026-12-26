@@ -58,19 +58,23 @@ func (v *fieldProjections) text(raw []byte, st *ragel.StreamStats, sc *ragel.Scr
 // policy. Share only a finished negative analysis, never an eligibility
 // check. Decoded tracks and stripped subspans must use another proof.
 func (m *httpFieldMeta) encodedRaw(raw []byte) scalarProof {
+	return m.encodedRawMasked(raw, nil)
+}
+
+func (m *httpFieldMeta) encodedRawMasked(raw []byte, mask *[4]uint64) scalarProof {
 	if m != nil && m.noEncodedProof {
 		return scalarProof{}
 	}
-	p := encodedScalar(raw)
+	p := encodedScalarMasked(raw, mask)
 	if m != nil && p.family == "" {
 		m.noEncodedProof = true
 	}
 	return p
 }
 
-func (v *fieldProjections) encoded(raw []byte) scalarProof {
+func (v *fieldProjections) encodedMasked(raw []byte, mask *[4]uint64) scalarProof {
 	if v == nil {
-		return encodedScalar(raw)
+		return encodedScalarMasked(raw, mask)
 	}
-	return v.meta.encodedRaw(raw)
+	return v.meta.encodedRawMasked(raw, mask)
 }

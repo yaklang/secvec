@@ -229,7 +229,7 @@ const (
 	hppDoubleAmp
 )
 
-var hppPercentSpec = []miniMaskACPat{
+var hppPercentPatterns = []miniMaskACPat{
 	{hppOverlong, "%c0%af"}, {hppOverlong, "%e0%80%af"}, {hppOverlong, "%f0%80%80%af"},
 	{hppOverlong, "%c0%ae"}, {hppOverlong, "%u0027"}, {hppOverlong, "%u0022"},
 	{hppOverlong, "%u002f"}, {hppOverlong, "%u003c"}, {hppOverlong, "%u005c"},
@@ -237,11 +237,11 @@ var hppPercentSpec = []miniMaskACPat{
 }
 
 var (
-	hppPercentTokens = newMiniMaskAC(hppPercentSpec)
+	hppPercentTokens = newMiniMaskAC(hppPercentPatterns)
 	hppAllTokens     = newMiniMaskAC(append([]miniMaskACPat{
 		{hppAmp, "&"}, {hppSemi, ";"}, {hppComma, ","}, {hppEq, "="},
 		{hppBreak, "\n"}, {hppBreak, "\r"}, {hppBreak, "<"},
-	}, hppPercentSpec...))
+	}, hppPercentPatterns...))
 	hppLineBreak = newMiniMaskAC([]miniMaskACPat{{0, "%0a"}})
 )
 
@@ -1670,6 +1670,10 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 }
 
 func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
+	return hppScalarTokens(fieldName, val, m, unknownScalarFacts)
+}
+
+func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) scalarProof {
 	if m == nil ||
 		(maskLetter(m, 'j') && maskHas(m, '.') && maskLetter(m, 'e') && maskLetter(m, 'y')) ||
 		(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m)) {
@@ -1680,7 +1684,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 	percent := m == nil || maskHas(m, '%')
 	// Escaped lists contain %26 or %2526. An unescaped assignment
 	// can also carry a comma through a single URL decode.
-	if m == nil || percent && maskHas(m, '2') && maskHas(m, '6') ||
+	if m == nil || shared&(1<<hppEscAmp|1<<hppDoubleAmp) != 0 && percent && maskHas(m, '2') && maskHas(m, '6') ||
 		maskHas(m, '=') && (m[0]&(1<<'&'|1<<';'|1<<',') != 0 || percent && maskHas(m, '2') && maskLetter(m, 'c')) {
 		if m != nil && m[0]&(1<<'%'|1<<'\r'|1<<'\n') == 0 {
 			tv := trimScalar(val)
@@ -1729,7 +1733,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if percent && len(val) <= maxProofBytes && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasPercent0A(val) {
+	if percent && len(val) <= maxProofBytes && shared.has(sfLF) && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasPercent0A(val) {
 		cand := val
 		if eq := findByte(val[:min(len(val), 16)], '='); eq > 0 && findByte(val[:eq], '%') < 0 {
 			cand = val[eq+1:]
@@ -1776,7 +1780,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return scalarProof{ClassAuthTamper, "path_normalization_bypass"}
 		}
 	}
-	if (m == nil || maskHas(m, ';') && uploadDisposition.possible(m)) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
+	if shared.has(sfDisposition) && (m == nil || maskHas(m, ';') && uploadDisposition.possible(m)) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
 		if p := multipartDuplicateAuthorityProof(val); p.family != "" {
 			return p
 		}
@@ -2933,14 +2937,8 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 	if !hasReqLine && nXFHs > 0 {
 		return scalarProof{ClassHTTPSmuggling, "header_block_forwarded_host_poison"}
 	}
-	if hasReqLine && firstHost != nil {
-		if eqFoldASCII(ver, "http/1.0") {
-			return scalarProof{ClassHTTPSmuggling, "http10_with_host_differential"}
-		}
-		if eqFoldASCII(ver, "http/2") && !(eqFoldASCII(rawMethod, "get") && string(target) == "/") {
-			return scalarProof{ClassHTTPSmuggling, "http2_text_framing_differential"}
-		}
-	}
+	// A Host field and a request version alone do not establish
+	// conflicting framing. Validate transfer headers independently.
 	if hasReqLine && (sliceHasPrefixASCII(target, "http://") || sliceHasPrefixASCII(target, "https://")) {
 		cIdx := findByte(target, ':')
 		rest := target[cIdx+3:]
@@ -3299,6 +3297,9 @@ func seekUnquotedBoundaryParam(ctHdr []byte) ([]byte, bool) {
 	return nil, false
 }
 
+// Match the bounded delimiter accepted by the HTTP multipart reader.
+const maxMultipartBoundaryBytes = 514
+
 func hasRecordMultipartBoundaryAnomaly(ctHdr, body []byte) bool {
 	bRaw, hasBnd := seekUnquotedBoundaryParam(ctHdr)
 	if !hasBnd {
@@ -3328,8 +3329,25 @@ func hasRecordMultipartBoundaryAnomaly(ctHdr, body []byte) bool {
 		}
 		bnd = trimScalar(bVal[:end])
 	}
-	if len(bnd) == 0 || len(bnd) > 70 {
+	if len(bnd) == 0 || len(bnd) > maxMultipartBoundaryBytes {
 		return true
+	}
+	if len(bnd) > 70 {
+		// An unusually long delimiter is only a framing witness when
+		// the declaration and actual delimiter lines disagree. The HTTP
+		// reader still parses each part and reports incomplete coverage.
+		end := len(body)
+		if end >= 2 && string(body[end-2:]) == "\r\n" {
+			end -= 2
+		}
+		width := 2 + len(bnd)
+		if end < 2*width+6 {
+			return true
+		}
+		closeAt := end - 2 - width
+		return string(body[:2]) != "--" || string(body[2:width]) != string(bnd) ||
+			string(body[width:width+2]) != "\r\n" || string(body[closeAt-2:closeAt]) != "\r\n" ||
+			string(body[closeAt:end-2]) != string(body[:width]) || string(body[end-2:end]) != "--"
 	}
 	var markerBuf [80]byte
 	markerBuf[0], markerBuf[1] = '-', '-'

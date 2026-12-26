@@ -692,15 +692,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				if multiSlots || longQuery || hasSemi || hasComma || hasCRLF || (hasPct && (hasAmp || hasPctSep)) {
 					if !(!longQuery && !hasPct && !hasSemi && !hasCRLF && hppPlainDistinctAssignments(trimScalar(rawQuery), 0)) {
-						if hp, overlong := hppRecordProof(rawQuery, true); overlong {
-							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
-						} else if hp.family != "" {
-							if hp.family == ClassHTTPSmuggling {
-								pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
-							} else {
-								pBatch.wireIntegrity.recordFallback(wireAlertHPP, qStart)
-							}
-						}
+						pBatch.wireIntegrity.observeParameterRecord(rawQuery, qStart, LocQuery)
 					}
 				}
 			}
@@ -1376,14 +1368,6 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if badUpgrade {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
-				}
-			}
-			if fd.Host != "" {
-				tReqLine := trimScalar(reqLine)
-				if bytes.HasSuffix(tReqLine, []byte(" HTTP/1.0")) {
-					pBatch.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
-				} else if bytes.HasSuffix(tReqLine, []byte(" HTTP/2")) && !(fd.Method == "GET" && string(rawPath) == "/") {
-					pBatch.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
 				}
 			}
 			if fd.Method == "POST" && bytes.HasPrefix(rawPath, []byte("/api/")) && len(trimASCIISpaceBytes(body)) == 0 &&
@@ -3222,34 +3206,7 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 			before := len(pb.slots)
 			pb.emitHPPJoinedViews(LocBody, fStart)
 			cnt += len(pb.slots) - before
-			multiFormSlots := cnt > 1
-			longForm := len(form) >= 24
-			var formHasPct, formHasSemi, formHasComma, formHasCRLF bool
-			for _, c := range form {
-				switch c {
-				case '%':
-					formHasPct = true
-				case ';':
-					formHasSemi = true
-				case ',':
-					formHasComma = true
-				case '\n', '\r':
-					formHasCRLF = true
-				}
-			}
-			if multiFormSlots || longForm || formHasPct || formHasSemi || formHasComma {
-				if !(!longForm && !formHasPct && !formHasSemi && !formHasCRLF && hppPlainDistinctAssignments(trimScalar(form), 0)) {
-					if hp, overlong := hppRecordProof(form, true); overlong {
-						pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
-					} else if hp.family != "" {
-						if hp.family == ClassHTTPSmuggling {
-							pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
-						} else {
-							pb.wireIntegrity.recordFallback(wireAlertHPP, fStart)
-						}
-					}
-				}
-			}
+			pb.wireIntegrity.observeParameterRecord(form, fStart, LocBody)
 			if !formType && len(pb.slots) > fStart && pb.regions.members.proof.family == "" && len(body) <= maxProofBytes {
 				if p := serverScriptProof(body); p.family != "" {
 					pb.regions.members = memberObservation{proof: p, slot: fStart}

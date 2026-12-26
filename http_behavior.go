@@ -1863,7 +1863,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				return
 			}
 			if mayBeEncodedScalarMask(rawSlice, rawMask) {
-				beh, tr = meta.encodedRaw(rawSlice).behavior(), ragel.TrackDecoded
+				beh, tr = meta.encodedRawMasked(rawSlice, rawMask).behavior(), ragel.TrackDecoded
 			}
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
 				beh = encodedParameterWithViews(rawSlice, st, w.fieldViews(meta)).behavior()

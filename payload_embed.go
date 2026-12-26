@@ -1892,7 +1892,9 @@ func computeLocalEntropyJump(src []byte) float32 {
 			sum += entropyCLog2CLUT[f[b]]
 			f[b] = 0
 		}
-		h := log2Win - sum*invWin
+		// Match the streaming scanner's rounding before subtraction, even
+		// on targets that can fuse a multiply and subtract.
+		h := log2Win - float64(sum*invWin)
 		if h < 0 {
 			h = 0
 		}

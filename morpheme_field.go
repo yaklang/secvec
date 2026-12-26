@@ -422,7 +422,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		}
 	} else if (w.embed.sc == nil || !w.embed.sc.MorphemeReady()) && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
-		normView := w.fastNormSlice
+		var normView []byte
 		if w.embed.sc != nil {
 			normView = w.embed.sc.NormBytes()
 		}
@@ -1119,7 +1119,7 @@ func (trace *familyTrace) explainField(x *morpheme.Workspace, v *PVec2x) (out is
 			}
 		}
 	}
-	mv := x.ProjectVector()
+	mv := x.ProjectCoreVector()
 	call := containedCall(x)
 	features := projectIslands(x, &mv, call)
 	label, p := trace.inferIsland(&features, &islandWeights)

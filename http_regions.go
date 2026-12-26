@@ -128,8 +128,8 @@ type HTTPRegionWorkspace struct {
 	refocus, delaySpectrum        bool
 	delayKeys                     bool
 	deferRawSketch                bool
-	fastNormSlice                 []byte
-	fast                          *ragel.FastASCIIScratch
+	fastNorm                      [maxDelimitedScalarBytes]byte
+	fastKeys                      [(maxHTTPFastScalarBytes + 3) / 4]uint32
 	batchStart                    int // first field that may still be pending in a scanner lane
 	refocused                     int
 	groupPeak                     int
@@ -166,13 +166,6 @@ type HTTPRegionWorkspace struct {
 	out                           []HTTPRegion
 	peak                          [5]float32
 	preSkipDecBuf                 [4096]byte
-}
-
-func (w *HTTPRegionWorkspace) ensureFast() *ragel.FastASCIIScratch {
-	if w.fast == nil {
-		w.fast = new(ragel.FastASCIIScratch)
-	}
-	return w.fast
 }
 
 // SetLegacyJSONStrings reproduces the earlier screening projections in
@@ -791,6 +784,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 			decimal := false
 			cleanFast := false
 			var fastWin ragel.SyntaxWindow
+			fastNormBytes := 0
 			switch {
 			case len(raw) == 0:
 			case len(raw) <= 4 && projectDecimal(raw, &v):
@@ -857,7 +851,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 						if len(raw) <= maxPendingScalar {
 							projection.grams = keys[:]
 						} else {
-							projection.grams = w.ensureFast().PackedKeys[:(len(raw)+3)/4]
+							projection.grams = w.fastKeys[:(len(raw)+3)/4]
 							projection.packedKeyBytes = uint16(len(raw))
 						}
 					}
@@ -866,6 +860,34 @@ func (w *HTTPRegionWorkspace) scan() error {
 						fastWin = httpScalarSyntaxWindow(raw, v[DimSymbolDensity] != 0)
 					}
 					break
+				}
+				if b.slots[i].loc != LocHeader && len(raw) >= 5 && len(raw) <= maxDelimitedScalarBytes {
+					if normSlice, pctCnt, ok := w.tryFastCleanDelimitedTelemetryScalar(i, raw, w.fastNorm[:0]); ok {
+						cleanFast = true
+						viewLen := len(raw)
+						if pctCnt > 0 {
+							viewLen = len(normSlice)
+							fastNormBytes = viewLen
+							w.views.fields[i].layers = 1
+							w.views.fields[i].unstable = false // This path never decodes a slash.
+						}
+						if pending != nil {
+							pending.lazyRaw = nil
+						}
+						if w.delayKeys && viewLen >= 5 {
+							if pctCnt == 0 && viewLen <= maxPendingScalar {
+								projection.grams = keys[:]
+							} else {
+								projection.grams = w.fastKeys[:(viewLen+3)/4]
+								projection.packedKeyBytes = uint16(viewLen)
+							}
+						}
+						projectHTTPDelimitedTelemetryScalar(raw, normSlice, pctCnt, &v, pending)
+						if w.collectWindows {
+							fastWin = httpScalarSyntaxWindow(raw, true)
+						}
+						break
+					}
 				}
 				goto enqueueC99
 			default:
@@ -877,6 +899,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 				w.views.fields[i].fastScalar = true
 			}
 			w.observeWithMode(i, &v, nil, fastWin, pending, decimal, cleanFast)
+			if fastNormBytes > 0 && w.trace != nil {
+				w.trace[i].NormalizedBytes = fastNormBytes
+			}
 			w.audit.field(w, i, &v, nil)
 			clear(v[:Dim2xHasHTTPCtx])
 			continue
@@ -1449,13 +1474,13 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 }
 
 func (w *HTTPRegionWorkspace) observeWithMode(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, cleanNoEqPct bool) {
-	w.observeWithModeCore(index, v, st, window, pending, decimal, cleanNoEqPct, false)
+	w.observeWithModeCore(index, v, st, window, pending, decimal, cleanNoEqPct)
 	if w.execution != nil {
 		w.traceObserved(index, st)
 	}
 }
 
-func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, cleanNoEqPct, fastMorph bool) {
+func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, cleanNoEqPct bool) {
 	f := w.frame.batch.slots[index]
 	if w.context.screen && w.context.evidence.Kind == 0 && (f.loc == LocHeader || f.loc == LocCookie) &&
 		!w.context.securityReport.active && !w.context.telemetry.active {
@@ -1471,82 +1496,60 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 	}
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
 		meta := &w.views.fields[index]
-		if fastMorph {
-			if w.context.evidence.Kind == 0 {
-				w.captureFastASCIIBehavior(index, w.fastNormSlice, st, v)
+		fastAlertTail := w.context.evidence.Kind != 0 &&
+			!w.context.securityReport.active && !w.context.telemetry.active &&
+			!w.values.shadowing && w.budget.business == nil && w.budget.source == nil &&
+			w.families == nil && w.trace == nil && w.wireTrace == nil &&
+			w.values.lazyRatios && w.budget.fold.original == nil &&
+			w.islandDiag == nil && !w.forceAllLamps &&
+			w.structure == nil && w.semantic == nil && w.probe == nil &&
+			w.sampling.active == 0 && w.audit.contentMin() == 0
+		if fastAlertTail {
+			raw := w.frame.batch.rawSlices[index]
+			if !w.context.islandOverflow && w.context.evidence.Kind != HTTPBehaviorJSONParser &&
+				(f.loc == LocQuery || f.loc == LocBody) && !meta.literal && st.ValidUTF8 &&
+				len(raw) >= 16 && !fieldCannotOverflowStats(raw, f, meta, st, 0) {
+				w.observeIsland(index, f, meta, st, v, nil)
 			}
-			if f.loc == LocQuery || f.loc == LocBody {
-				if !canSkipZeroSignalIsland(w, index, w.frame.batch.rawSlices[index], f, meta, st, true, maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0) {
-					savedSc := w.embed.sc
-					w.embed.sc = nil
-					w.observeIsland(index, f, meta, st, v, nil)
-					w.embed.sc = savedSc
-				}
-			} else if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
+		} else {
+			zeroEff := w.embed.sc.ZeroDecisionEffects()
+			morphClean := (w.embed.witness.ready && w.embed.witness.morphologyOnly) ||
+				(maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0 && v[Dim2xFormatProtoAnomaly] == 0 &&
+					(zeroEff || w.cachedPostC99MorphCleanNoExecBool(index, w.embed.sc)))
+			candMask := w.computeCandidateBehaviorMask(index, f, meta, st, v, zeroEff, morphClean)
+			var observed *morpheme.Workspace
+			var explained int
+			if (f.loc == LocQuery || f.loc == LocBody) && !morphClean {
+				observed, explained = w.recordEvidence(index, f, meta, st, v)
+			}
+			if w.context.evidence.Kind == 0 && (candMask&candBehaviorAny) != 0 {
+				w.captureBehaviorMasked(index, w.embed.sc, v, explained == Dim2xFormatProtoAnomaly, candMask)
+			}
+			if explained != 0 {
+				// The scalar role discharged the sole primitive. A derived
+				// confirmation cannot survive after its parent disappears.
+				v[explained], v[Dim2xMultiPrimConfirm] = 0, 0
+			}
+			if (candMask&candIslandAny) != 0 && !(w.postCache.index == index && w.postCache.postDestCleanURL) {
+				w.observeIsland(index, f, meta, st, v, observed)
+			}
+			if meta.argument == ragel.SyntaxJSON {
+				meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
+			}
+			if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
 				(w.budget.pathField == index+1 || f.name == "_uri_path") {
-				path := w.fastNormSlice
+				path := w.embed.sc.NormBytes()
 				tail := path[max(0, len(path)-httpPrivateTailBytes):]
 				if httpPrivateTarget(string(tail), len(tail)) {
 					w.context.recordFieldSignal(index, f.loc)
 					w.context.flags |= HTTPExposureProbe
 				}
 			}
-		} else {
-			fastAlertTail := w.context.evidence.Kind != 0 &&
-				!w.context.securityReport.active && !w.context.telemetry.active &&
-				!w.values.shadowing && w.budget.business == nil && w.budget.source == nil &&
-				w.families == nil && w.trace == nil && w.wireTrace == nil &&
-				w.values.lazyRatios && w.budget.fold.original == nil &&
-				w.islandDiag == nil && !w.forceAllLamps &&
-				w.structure == nil && w.semantic == nil && w.probe == nil &&
-				w.sampling.active == 0 && w.audit.contentMin() == 0
-			if fastAlertTail {
-				raw := w.frame.batch.rawSlices[index]
-				if !w.context.islandOverflow && w.context.evidence.Kind != HTTPBehaviorJSONParser &&
-					(f.loc == LocQuery || f.loc == LocBody) && !meta.literal && st.ValidUTF8 &&
-					len(raw) >= 16 && !fieldCannotOverflowStats(raw, f, meta, st, 0) {
-					w.observeIsland(index, f, meta, st, v, nil)
+			if !morphClean && (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
+				if v[Dim2xSubOpenRedirect] >= minHTTPValueRisk && verifiedOriginMessage(f, meta, w.embed.sc, w.engine, v) {
+					v[Dim2xSubOpenRedirect], v[DimPrimSSRFNetScheme], v[Dim2xMultiPrimConfirm] = 0, 0, 0
 				}
-			} else {
-				zeroEff := w.embed.sc.ZeroDecisionEffects()
-				morphClean := (w.embed.witness.ready && w.embed.witness.morphologyOnly) ||
-					(maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0 && v[Dim2xFormatProtoAnomaly] == 0 &&
-						(zeroEff || w.cachedPostC99MorphCleanNoExecBool(index, w.embed.sc)))
-				candMask := w.computeCandidateBehaviorMask(index, f, meta, st, v, zeroEff, morphClean)
-				var observed *morpheme.Workspace
-				var explained int
-				if (f.loc == LocQuery || f.loc == LocBody) && !morphClean {
-					observed, explained = w.recordEvidence(index, f, meta, st, v)
-				}
-				if w.context.evidence.Kind == 0 && (candMask&candBehaviorAny) != 0 {
-					w.captureBehaviorMasked(index, w.embed.sc, v, explained == Dim2xFormatProtoAnomaly, candMask)
-				}
-				if explained != 0 {
-					// The scalar role discharged the sole primitive. A derived
-					// confirmation cannot survive after its parent disappears.
-					v[explained], v[Dim2xMultiPrimConfirm] = 0, 0
-				}
-				if (candMask&candIslandAny) != 0 && !(w.postCache.index == index && w.postCache.postDestCleanURL) {
-					w.observeIsland(index, f, meta, st, v, observed)
-				}
-				if meta.argument == ragel.SyntaxJSON {
-					meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
-				}
-				if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
-					(w.budget.pathField == index+1 || f.name == "_uri_path") {
-					path := w.embed.sc.NormBytes()
-					tail := path[max(0, len(path)-httpPrivateTailBytes):]
-					if httpPrivateTarget(string(tail), len(tail)) {
-						w.context.recordFieldSignal(index, f.loc)
-						w.context.flags |= HTTPExposureProbe
-					}
-				}
-				if !morphClean && (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
-					if v[Dim2xSubOpenRedirect] >= minHTTPValueRisk && verifiedOriginMessage(f, meta, w.embed.sc, w.engine, v) {
-						v[Dim2xSubOpenRedirect], v[DimPrimSSRFNetScheme], v[Dim2xMultiPrimConfirm] = 0, 0, 0
-					}
-					w.screenPrimitives(v, w.embed.sc)
-				}
+				w.screenPrimitives(v, w.embed.sc)
 			}
 		}
 	}
@@ -1555,7 +1558,7 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 	// A pure morphology projection sets no primitive coordinates. Screening
 	// only suppresses existing coordinates. All other scans use the final risk.
 	var risk float32
-	if st != nil && !fastMorph && !(w.embed.witness.ready && w.embed.witness.morphologyOnly) {
+	if st != nil && !(w.embed.witness.ready && w.embed.witness.morphologyOnly) {
 		risk = maxParamSlotAttack(v)
 	}
 	var score float32
@@ -1619,7 +1622,7 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 	}
 	if w.context.active {
 		if w.context.screen && risk < minHTTPValueRisk && score >= minHTTPValueRank &&
-			!(st != nil && neutralRankedFieldStats(f, &w.views.fields[index], st, fastMorph, w.embed.sc) ||
+			!(st != nil && neutralRankedField(f, &w.views.fields[index], st, w.embed.sc) ||
 				st == nil && cleanNoEqPct && neutralFastScalarField(f, &w.views.fields[index], w.frame.batch.rawSlices[index])) {
 			w.context.unresolvedConflict = true
 		}
@@ -2088,23 +2091,15 @@ const (
 )
 
 type httpFastScalarTables struct {
-	fastASCIIReject    [ragel.FlagWords]uint64
-	fastB64Reject      [ragel.FlagWords]uint64
-	fastWordReject     [ragel.FlagWords]uint64
-	fastKVWordReject   [ragel.FlagWords]uint64
-	fastJSONWordReject [ragel.FlagWords]uint64
-	fastURLWordReject  [ragel.FlagWords]uint64
-	blockedRegsMask    [ragel.MaxRegs / 64]uint64
-	blockedURLRegsMask [ragel.MaxRegs / 64]uint64
-	words              *ragel.WordPlan
-	baseReject         identRejectTable
-	dotReject          identRejectTable
-	cleanWords         [httpCleanWordSlots]string
-	cleanDotWords      [httpCleanWordSlots]string
-	constHeaders       [httpConstHeaderSlots]httpConstHeaderEntry
-	emptyObj           httpConstHeaderEntry
-	emptyArr           httpConstHeaderEntry
-	starVal            httpConstHeaderEntry
+	words         *ragel.WordPlan
+	baseReject    identRejectTable
+	dotReject     identRejectTable
+	cleanWords    [httpCleanWordSlots]string
+	cleanDotWords [httpCleanWordSlots]string
+	constHeaders  [httpConstHeaderSlots]httpConstHeaderEntry
+	emptyObj      httpConstHeaderEntry
+	emptyArr      httpConstHeaderEntry
+	starVal       httpConstHeaderEntry
 }
 
 var (
@@ -2184,75 +2179,6 @@ func (t *httpFastScalarTables) lookupConstHeader(name string, raw []byte) (*http
 func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 	httpFastScalarOnce.Do(func() {
 		t := &httpFastScalarData
-		t.fastASCIIReject = buildFastASCIIRejectFlags(e)
-		t.fastB64Reject = buildFastB64RejectFlags(e)
-		setReg := func(dst *[ragel.MaxRegs / 64]uint64, id ragel.RegID) {
-			if int(id) < ragel.MaxRegs {
-				dst[id>>6] |= uint64(1) << (id & 63)
-			}
-		}
-		for _, r := range [...]ragel.RegID{
-			e.regs.activeMarkup,
-			e.regs.attributeEnd,
-			e.regs.obfSSRFRisk,
-			e.regs.obfRedirRisk,
-			e.regs.bareOpenRedirScore,
-		} {
-			setReg(&t.blockedRegsMask, r)
-			setReg(&t.blockedURLRegsMask, r)
-		}
-		setReg(&t.blockedRegsMask, e.regs.uriAuthorityEnd)
-		t.fastWordReject = e.wordReject
-		if f := e.flags.httpExecutable; f>>6 < ragel.FlagWords {
-			t.fastWordReject[f>>6] |= uint64(1) << (f & 63)
-		}
-		for _, id := range [...]ragel.FlagID{
-			e.flags.classicalEncoded,
-			e.flags.classicalObject,
-			e.flags.classicalAuthority,
-			e.flags.classicalMarkup,
-			e.flags.classicalExpr,
-			e.flags.redirEndpointCue,
-		} {
-			if id != 0 && id>>6 < ragel.FlagWords {
-				t.fastWordReject[id>>6] &^= uint64(1) << (id & 63)
-			}
-		}
-		t.fastKVWordReject = t.fastWordReject
-		for _, id := range [...]ragel.FlagID{
-			e.flags.morphFormKV,
-			e.flags.morphSingleCleanKV,
-		} {
-			if id != 0 && id>>6 < ragel.FlagWords {
-				t.fastKVWordReject[id>>6] &^= uint64(1) << (id & 63)
-			}
-		}
-		t.fastJSONWordReject = t.fastASCIIReject
-		for _, id := range [...]ragel.FlagID{
-			e.flags.uriSchemeHTTP,
-			e.flags.cleanSingleSlashPath,
-			e.flags.publicDocConfigSlugURL,
-			e.flags.morphFormKV,
-			e.flags.morphSingleCleanKV,
-		} {
-			if id != 0 && id>>6 < ragel.FlagWords {
-				t.fastJSONWordReject[id>>6] |= uint64(1) << (id & 63)
-			}
-		}
-		t.fastURLWordReject = t.fastKVWordReject
-		for _, id := range [...]ragel.FlagID{
-			e.flags.uriSchemeStd6,
-			e.flags.uriSchemeHTTP,
-			e.flags.urlAuthCue,
-			e.flags.uriPathLead,
-			e.flags.cleanSingleSlashPath,
-			e.flags.urlSchemePrefix,
-			e.flags.cleanDangerRedirCandidate,
-		} {
-			if id != 0 && id>>6 < ragel.FlagWords {
-				t.fastURLWordReject[id>>6] &^= uint64(1) << (id & 63)
-			}
-		}
 		t.baseReject = e.identRejectPairs
 		clear3 := func(tbl *identRejectTable, s string) {
 			i0, i1, i2 := identCharIdxLUT[s[0]], identCharIdxLUT[s[1]], identCharIdxLUT[s[2]]
@@ -3305,164 +3231,59 @@ func fastHexNibble(b byte) int {
 	}
 }
 
-// tryFastCleanDelimitedTelemetryScalar certifies in 1 pass that raw (5..256B)
-// is a zero-risk telemetry scalar composed of clean [A-Za-z0-9_-] segments
-// separated by '.', '~' (cookie only), '|' (cookie only), ',', ':' (after '_'
-// or digits), or single-layer '%7C'/'%3A'/'%2C', writing its normalized view
-// into normDst without heap allocations.
-func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, raw, normDst []byte) ([]byte, int, float32, bool) {
+const maxDelimitedScalarBytes = 384
+
+// Recognize clean segments with a delimiter (comma, colon or cookie pipe)
+// in raw or percent-encoded form. Stop at the first disqualifying byte.
+// Only publish pending keys and field metadata after the proof succeeds.
+func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, raw, normDst []byte) ([]byte, int, bool) {
 	n := len(raw)
-	if n < 5 || n > 768 {
-		return nil, 0, 0, false
+	if n < 5 || n > maxDelimitedScalarBytes {
+		return nil, 0, false
 	}
 	f := &w.frame.batch.slots[index]
 	m := &w.views.fields[index]
 	isJSONBody := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !w.legacyJSONStrings
 	if f.loc != LocCookie && f.loc != LocQuery && !(f.loc == LocBody && m.container == httpForm) && !isJSONBody {
-		return nil, 0, 0, false
+		return nil, 0, false
 	}
 	c0, cn := raw[0], raw[n-1]
-	leadPctJSON := false
-	if !leadPctJSON && n > 384 {
-		return nil, 0, 0, false
+	if identCharIdxLUT[c0] == 0 || c0 == '-' || identCharIdxLUT[cn] == 0 {
+		return nil, 0, false
 	}
-	leadPctQuote := !leadPctJSON && f.loc == LocCookie && n >= 9 && n <= 192 &&
-		c0 == '%' && raw[1] == '2' && raw[2] == '2' &&
-		raw[n-3] == '%' && raw[n-2] == '2' && cn == '2' &&
-		identCharIdxLUT[raw[3]] != 0 && raw[3] != '-' && identCharIdxLUT[raw[n-4]] != 0
-	leadColon := !leadPctJSON && !leadPctQuote && f.loc == LocCookie && n >= 16 && c0 == ':' && identCharIdxLUT[raw[1]] != 0 && raw[1] != '-'
-	trailColon := !leadPctJSON && !leadPctQuote && f.loc == LocCookie && n >= 16 && cn == ':' && identCharIdxLUT[raw[n-2]] != 0
-	if !leadPctJSON && !leadPctQuote && ((!leadColon && (identCharIdxLUT[c0] == 0 || c0 == '-')) || (!trailColon && identCharIdxLUT[cn] == 0)) {
-		return nil, 0, 0, false
-	}
-	if n >= 8 && !leadPctJSON {
+	if n >= 8 {
 		for _, p := range [4]byte{raw[n>>2], raw[n>>1], raw[(3*n)>>2], raw[n-2]} {
-			if identCharIdxLUT[p] == 0 && p != '.' && p != '%' && p != ':' && p != ',' && p != '/' &&
-				(f.loc != LocCookie || (p != '|' && p != '~' && p != '=' && p != '&')) {
-				return nil, 0, 0, false
+			if identCharIdxLUT[p] == 0 && p != '.' && p != '%' && p != ':' && p != ',' &&
+				(f.loc != LocCookie || (p != '|' && p != '~')) {
+				return nil, 0, false
 			}
 		}
 	}
 	if m.identifier || m.component != httpValueOnly || m.filename || m.fileContent || m.literal || m.dotQuote ||
-		(m.argument != 0 && !((isJSONBody || leadPctJSON) && m.argument == ragel.SyntaxJSON)) ||
+		(m.argument != 0 && !(isJSONBody && m.argument == ragel.SyntaxJSON)) ||
 		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack ||
 		m.markdown || m.plainText || m.terminalCommand || m.invalidEscapes != 0 || n != len(f.value) ||
 		w.context.settings.observe(index) || classicalKeyMayChangeView(f.name) {
-		return nil, 0, 0, false
+		return nil, 0, false
 	}
 	// Exclude ISO timestamps (YYYY-MM-DDTHH:MM:SS) which trigger morphCleanTimestamp.
 	if n >= 19 && raw[4] == '-' && raw[7] == '-' && (raw[10]|0x20) == 't' {
-		return nil, 0, 0, false
+		return nil, 0, false
 	}
-	allowPipe := f.loc == LocCookie
-	allowTilde := f.loc == LocCookie
-	allowKV := f.loc == LocCookie
-	allowSingleSlash := f.loc == LocCookie || isJSONBody
+	cookie := f.loc == LocCookie
+
 	allowPct := !isJSONBody
 	if f.loc != LocCookie {
 		if isNavigationOrURLTarget(f.name) || routingKey([]byte(f.name)) || fetchKey(f.name) || passiveResourceKey(f.name) {
-			return nil, 0, 0, false
+			return nil, 0, false
 		}
 	}
 
 	tables := getHTTPFastScalarTables(w.engine)
-	if leadPctJSON {
-		norm := normDst[:0]
-		pctCount := 0
-		var prevChar byte
-		for i := 0; i < n; i++ {
-			c := raw[i]
-			if c == '%' {
-				if i+2 >= n {
-					return nil, 0, 0, false
-				}
-				h1, h2 := fastHexNibble(raw[i+1]), fastHexNibble(raw[i+2])
-				if h1 < 0 || h2 < 0 {
-					return nil, 0, 0, false
-				}
-				dec := byte(h1<<4 | h2)
-				if dec != '{' && dec != '}' && dec != '"' && dec != ':' && dec != ',' && dec != '[' && dec != ']' {
-					return nil, 0, 0, false
-				}
-				norm = append(norm, dec)
-				pctCount++
-				prevChar = raw[i+2]
-				i += 2
-				continue
-			}
-			if c == '{' || c == '}' || c == ':' || c == ',' || c == '[' || c == ']' {
-				norm = append(norm, c)
-				prevChar = c
-				continue
-			}
-			if (identCharIdxLUT[c] == 0 && c != '.') || (c == '.' && prevChar == '.') || (c == '-' && prevChar == '-') || (prevChar == '0' && (c|0x20) == 'x') {
-				return nil, 0, 0, false
-			}
-			norm = append(norm, asciiLowerLUT[c])
-			prevChar = c
-		}
-		if !isStrictCleanFlatJSONCookie(norm, false) {
-			return nil, 0, 0, false
-		}
-		if bytes.Contains(raw, []byte("eyJ")) || bytes.Contains(raw, []byte("rO0A")) || bytes.Contains(raw, []byte("gASV")) {
-			return nil, 0, 0, false
-		}
-		e := w.engine
-		fs := w.ensureFast()
-		skipSubs := (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams)
-		if !e.prog.VerifyNoChainTrackEffectsASCIIWithScratch(raw, uint8(ragel.TrackMaskRaw), false, &tables.fastWordReject, skipSubs, &tables.blockedRegsMask, fs) {
-			return nil, 0, 0, false
-		}
-		if !e.prog.VerifyNoChainTrackEffectsASCIIWithScratch(norm, uint8(ragel.TrackMaskDecoded), false, &tables.fastJSONWordReject, skipSubs, &tables.blockedRegsMask, fs) {
-			return nil, 0, 0, false
-		}
-		var decStruct float32
-		if hasFastFlag(&fs.RawFlags, e.flags.morphStructJSONRich) {
-			decStruct = 0.95
-		} else if hasFastFlag(&fs.RawFlags, e.flags.morphStructJSONBare) {
-			decStruct = 0.65
-		}
-		normAbsent := fastAbsentClassical(&fs.RawFlags, e, decStruct > 0)
-		rawMask := computeBytePresenceMask(raw)
-		if gm, ok := inspectGhostBitsMasked(raw, false, true, rawMask, len(raw)); ok || gm != (ghostBitsMatch{}) {
-			return nil, 0, 0, false
-		}
-		if cm, ok := inspectClassicalField(raw, rawMask, true, fastAbsentClassical(&[ragel.FlagWords]uint64{}, e, false)); ok || cm != (classicalInspectMatch{}) {
-			return nil, 0, 0, false
-		}
-		normMask := computeBytePresenceMask(norm)
-		if cm, ok := inspectClassicalField(norm, normMask, true, normAbsent); ok || cm != (classicalInspectMatch{}) {
-			return nil, 0, 0, false
-		}
-		return norm, pctCount, decStruct, true
-	}
 	norm := normDst[:0]
 	pctCount := 0
-	slashCount := 0
-	colonCount := 0
-	commaCount := 0
-	hasDoubleColon := false
-	eqCount := 0
-	ampCount := 0
-	hasDelim := leadColon || trailColon || leadPctQuote
-	anySegReject := leadColon || trailColon || leadPctQuote
-	startIdx := 0
-	endIdx := n
-	if leadPctQuote {
-		norm = append(norm, '"')
-		startIdx = 3
-		endIdx = n - 3
-		pctCount = 2
-	} else {
-		if leadColon {
-			norm = append(norm, ':')
-			startIdx = 1
-		}
-		if trailColon {
-			endIdx = n - 1
-		}
-	}
-	segStart := startIdx
+	hasDelim, colon, comma := false, false, false
+	segStart := 0
 	segLen := 0
 	segAllDigits := true
 	segHasUnderscore := false
@@ -3470,22 +3291,9 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 	var x, y uint8
 	var prevChar byte
 	prevSep := byte(0)
-	if leadColon {
-		prevSep = ':'
-		prevChar = ':'
-	}
-
 	checkSegment := func(seg []byte, sep byte) bool {
-		if segLen == 0 {
-			if sep == ':' && prevSep == ':' && segStart > startIdx+1 {
-				hasDoubleColon = true
-				anySegReject = true
-				return true
-			}
+		if segLen == 0 || sep == ':' && !segAllDigits && !segHasUnderscore {
 			return false
-		}
-		if sep == ':' && !segAllDigits && !segHasUnderscore {
-			anySegReject = true
 		}
 		if (sep == '|' || prevSep == '|') && segLen <= 10 && isShortCommandActionWord(seg) {
 			return false
@@ -3496,11 +3304,8 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 				eqFoldASCII(seg, "xhtml") || eqFoldASCII(seg, "shtml") || eqFoldASCII(seg, "phtml") {
 				return false
 			}
-			if !segAllDigits && segLen < 2 {
+			if !segAllDigits && segLen <= 2 {
 				return false
-			}
-			if !segAllDigits && segLen == 2 {
-				anySegReject = true
 			}
 		}
 		if segAllDigits {
@@ -3521,111 +3326,50 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 		return true
 	}
 
-	for i := startIdx; i < endIdx; i++ {
+	for i := 0; i < n; i++ {
 		c := raw[i]
+		sep := c
+		width := 1
 		if c == '%' {
-			if !allowPct || i+2 >= endIdx {
-				return nil, 0, 0, false
+			if !allowPct || i+2 >= n {
+				return nil, 0, false
 			}
-			h1, h2 := fastHexNibble(raw[i+1]), fastHexNibble(raw[i+2])
-			if h1 < 0 || h2 < 0 {
-				return nil, 0, 0, false
+			hi, lo := fastHexNibble(raw[i+1]), fastHexNibble(raw[i+2])
+			if hi < 0 || lo < 0 {
+				return nil, 0, false
 			}
-			dec := byte(h1<<4 | h2)
-			if dec != '|' && dec != ':' && dec != ',' && dec != '/' && dec != '=' && dec != '&' {
-				return nil, 0, 0, false
+			sep = byte(hi<<4 | lo)
+			if sep != '|' && sep != ':' && sep != ',' {
+				return nil, 0, false
 			}
-			if dec == '|' && !allowPipe {
-				return nil, 0, 0, false
-			}
-			if dec == '=' || dec == '&' {
-				if !allowKV {
-					return nil, 0, 0, false
-				}
-				if dec == '=' {
-					eqCount++
-				} else {
-					ampCount++
-				}
-				anySegReject = true
-			}
-			if dec == ':' {
-				colonCount++
-			} else if dec == ',' {
-				commaCount++
-			}
-			if dec == '/' {
-				if !allowSingleSlash || slashCount >= 1 {
-					return nil, 0, 0, false
-				}
-				slashCount++
-			}
-			if !checkSegment(raw[segStart:i], dec) {
-				return nil, 0, 0, false
-			}
-			norm = append(norm, dec)
+			width = 3
 			pctCount++
-			hasDelim = true
-			prevSep = dec
-			prevChar = raw[i+2]
-			i += 2
-			segStart, segLen = i+1, 0
-			segAllDigits, segHasUnderscore = true, false
-			segClasses, x, y = 0, 0, 0
-			continue
 		}
-		if c == '.' || c == '~' || c == '|' || c == ':' || c == ',' || c == '/' || c == '=' || c == '&' {
-			if c == '~' && !allowTilde {
-				return nil, 0, 0, false
+		switch sep {
+		case '.', '~', '|', ':', ',':
+			if (sep == '~' || sep == '|') && !cookie || !checkSegment(raw[segStart:i], sep) {
+				return nil, 0, false
 			}
-			if c == '|' && !allowPipe {
-				return nil, 0, 0, false
-			}
-			if c == '=' || c == '&' {
-				if !allowKV {
-					return nil, 0, 0, false
-				}
-				if c == '=' {
-					eqCount++
-				} else {
-					ampCount++
-				}
-				anySegReject = true
-			}
-			if c == ':' {
-				colonCount++
-			} else if c == ',' {
-				commaCount++
-			}
-			if c == '/' {
-				if !allowSingleSlash || slashCount >= 1 {
-					return nil, 0, 0, false
-				}
-				slashCount++
-			}
-			if c == '|' || c == ':' || c == ',' || c == '/' || c == '=' || c == '&' {
-				hasDelim = true
-			}
-			if !checkSegment(raw[segStart:i], c) {
-				return nil, 0, 0, false
-			}
-			norm = append(norm, c)
-			prevSep = c
-			prevChar = c
+			colon = colon || sep == ':'
+			comma = comma || sep == ','
+			hasDelim = hasDelim || sep == '|' || sep == ':' || sep == ','
+			norm = append(norm, sep)
+			i += width - 1
+			prevSep, prevChar = sep, raw[i]
 			segStart, segLen = i+1, 0
 			segAllDigits, segHasUnderscore = true, false
 			segClasses, x, y = 0, 0, 0
 			continue
 		}
 		if c == '-' && prevChar == '-' {
-			return nil, 0, 0, false
+			return nil, 0, false
 		}
 		if prevChar == '0' && (c|0x20) == 'x' {
-			return nil, 0, 0, false
+			return nil, 0, false
 		}
 		z := identCharIdxLUT[c]
 		if z == 0 {
-			return nil, 0, 0, false
+			return nil, 0, false
 		}
 		if c == '_' {
 			segHasUnderscore = true
@@ -3640,20 +3384,17 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 				if (p3 == '2' && p2 == '8' && p1 == '5' && c == '2') ||
 					(p3 == '2' && p2 == '1' && p1 == '3' && c == '0') ||
 					(p3 == '0' && p2 == '1' && p1 == '7' && c == '7') {
-					if segLen == 3 {
-						return nil, 0, 0, false
-					}
-					anySegReject = true
+					return nil, 0, false
 				}
 			} else if (p3|0x20) == 'a' && (p2|0x20) == 'c' && (p1|0x20) == 'e' && (c|0x20) == 'd' {
-				return nil, 0, 0, false
+				return nil, 0, false
 			}
 		}
 		if segLen >= 2 {
 			idx := uint16(x)*identStride + uint16(y)
 			bit := uint64(1) << (z & 63)
 			if (tables.baseReject[idx]|tables.dotReject[idx])&bit != 0 {
-				anySegReject = true
+				return nil, 0, false
 			}
 		}
 		norm = append(norm, asciiLowerLUT[c])
@@ -3661,28 +3402,13 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 		segLen++
 		prevChar = c
 	}
-	if !hasDelim || !checkSegment(raw[segStart:endIdx], 0) {
-		return nil, 0, 0, false
-	}
-	if f.loc != LocCookie && colonCount > 0 && commaCount == 0 && !hasDoubleColon {
-		return nil, 0, 0, false
-	}
-	if trailColon {
-		norm = append(norm, ':')
-	} else if leadPctQuote {
-		norm = append(norm, '"')
-	}
-	if len(norm) < 3 {
-		return nil, 0, 0, false
+	if !hasDelim || f.loc != LocCookie && colon && !comma || !checkSegment(raw[segStart:], 0) || len(norm) < 3 {
+		return nil, 0, false
 	}
 	if pctCount == 0 && n >= 12 && findBase64DeserCandidateIdx(raw) >= 0 {
-		return nil, 0, 0, false
+		return nil, 0, false
 	}
-	var structLike float32
-	if anySegReject || slashCount > 0 || eqCount > 0 || ampCount > 0 {
-		return nil, 0, 0, false
-	}
-	return norm, pctCount, structLike, true
+	return norm, pctCount, true
 }
 
 func isSecCHUAHeaderName(name string) bool {
@@ -3695,151 +3421,6 @@ func isSecCHUAHeaderName(name string) bool {
 	}
 }
 
-func (w *HTTPRegionWorkspace) tryFastCleanBrowserHeaderScalar(index int, raw []byte, allowUserAgent, allowRecurringHdr bool) (maxNest, bracketImb, quotesDouble int, isSafeHTTPURL bool, structLike float32, ok bool) {
-	f := &w.frame.batch.slots[index]
-	isAccept := f.name == "accept" || f.name == "accept-language"
-	isURLHdr := f.name == "referer" || f.name == "origin"
-	if len(raw) != len(f.value) || (f.name != "user-agent" && !isSecCHUAHeaderName(f.name) && !isAccept && !isURLHdr) {
-		return 0, 0, 0, false, 0, false
-	}
-	if len(raw) >= 8 && ((f.name == "user-agent" && !allowUserAgent) || (!allowRecurringHdr && recurringHeader(f.name))) {
-		return 0, 0, 0, false, 0, false
-	}
-	m := &w.views.fields[index]
-	if m.identifier || m.component != httpValueOnly || m.container != httpOpaque || m.terminalCommand ||
-		m.filename || m.fileContent || m.literal || m.dotQuote || m.argument != 0 ||
-		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.markdown || m.plainText ||
-		m.invalidEscapes != 0 || w.context.settings.observe(index) {
-		return 0, 0, 0, false, 0, false
-	}
-	rawMask := computeBytePresenceMask(raw)
-	if f.name == "user-agent" {
-		if !isStrictCleanBrowserMozillaUA(raw, &rawMask) {
-			return 0, 0, 0, false, 0, false
-		}
-		maxNest = 1
-	} else if isAccept {
-		if len(raw) < 4 || len(raw) > 384 || !m.acceptsNegotiation(f.name, raw, &rawMask, nil) {
-			return 0, 0, 0, false, 0, false
-		}
-	} else if isURLHdr {
-		if !isStrictCleanPublicHTTPURL(raw, &rawMask) || docCtxEOFCandidateASCII(raw, &rawMask) {
-			return 0, 0, 0, false, 0, false
-		}
-		if raw[len(raw)-1] == '#' {
-			return 0, 0, 0, false, 0, false
-		}
-		depth := 0
-		for _, c := range raw {
-			if c == '(' {
-				depth++
-				if depth > maxNest {
-					maxNest = depth
-				}
-			} else if c == ')' {
-				if depth > 0 {
-					depth--
-				} else {
-					bracketImb++
-				}
-			}
-		}
-		bracketImb += depth
-		e := w.engine
-		fs := w.ensureFast()
-		if e.prog.HasBase64PeekASCII(raw, fs) {
-			return 0, 0, 0, false, 0, false
-		}
-		tables := getHTTPFastScalarTables(e)
-		skipSubs := (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams)
-		if !e.prog.VerifyNoChainTrackEffectsASCIIWithScratch(
-			raw, uint8(ragel.TrackMaskRaw), true, &tables.fastURLWordReject, skipSubs, &tables.blockedURLRegsMask, fs,
-		) {
-			return 0, 0, 0, false, 0, false
-		}
-		if hasFastFlag(&fs.RawFlags, e.flags.morphFormKV) {
-			structLike = 0.92
-		} else if len(raw) >= 4 && len(raw) <= 96 && hasFastFlag(&fs.RawFlags, e.flags.morphSingleCleanKV) {
-			structLike = 0.88
-		}
-		if gm, hit := inspectGhostBitsMasked(raw, false, true, rawMask, len(raw)); hit || gm != (ghostBitsMatch{}) {
-			return 0, 0, 0, false, 0, false
-		}
-		rawAbsent := fastAbsentClassical(&fs.RawFlags, e, true)
-		if cm, hit := inspectClassicalField(raw, rawMask, true, rawAbsent); hit || cm != (classicalInspectMatch{}) {
-			return 0, 0, 0, false, 0, false
-		}
-		return maxNest, bracketImb, 0, true, structLike, true
-	} else {
-		if !isStrictCleanSecCHUA(raw, &rawMask) {
-			return 0, 0, 0, false, 0, false
-		}
-		depth := 0
-		for _, c := range raw {
-			switch c {
-			case '"':
-				quotesDouble++
-			case '(':
-				depth++
-				if depth > maxNest {
-					maxNest = depth
-				}
-			case ')':
-				if depth > 0 {
-					depth--
-				} else {
-					bracketImb++
-				}
-			}
-		}
-		bracketImb += depth
-	}
-	// Reject any >= 16B token that could activate Base64Peek.
-	runStart := -1
-	var runClasses byte
-	for i := 0; i <= len(raw); i++ {
-		var cls byte
-		if i < len(raw) {
-			cls = httpB64TokenClass[raw[i]]
-		}
-		if cls != 0 {
-			if runStart < 0 {
-				runStart = i
-				runClasses = 0
-			}
-			runClasses |= cls
-		} else if runStart >= 0 {
-			seg := raw[runStart:i]
-			if len(seg) >= 16 && (len(seg) > 680 || len(seg)%4 != 1) &&
-				runClasses&(httpB64Upper|httpB64Other) == (httpB64Upper|httpB64Other) &&
-				(runClasses&httpB64Punct != 0 || len(seg) >= 24) &&
-				httpSegmentTriggersBase64Peek(seg, runClasses) {
-				return 0, 0, 0, false, 0, false
-			}
-			runStart = -1
-		}
-	}
-	e := w.engine
-	fs := w.ensureFast()
-	tables := getHTTPFastScalarTables(e)
-	skipSubs := (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams)
-	if !e.prog.VerifyZeroRawEffectsASCIIWithScratch(raw, &tables.fastWordReject, skipSubs, fs) {
-		return 0, 0, 0, false, 0, false
-	}
-	if (len(raw) > configPendingSpace && possibleSpaceOverflow(raw)) ||
-		(len(raw) >= 24 && raw[3] == ' ' && raw[6] == ' ' && raw[9] == ':' && raw[12] == ':') {
-		return 0, 0, 0, false, 0, false
-	}
-	if gm, hit := inspectGhostBitsMasked(raw, false, true, rawMask, len(raw)); hit || gm != (ghostBitsMatch{}) {
-		return 0, 0, 0, false, 0, false
-	}
-	rawAbsent := fastAbsentClassical(&fs.RawFlags, e, true)
-	if cm, hit := inspectClassicalField(raw, rawMask, true, rawAbsent); hit || cm != (classicalInspectMatch{}) {
-		return 0, 0, 0, false, 0, false
-	}
-	return maxNest, bracketImb, quotesDouble, false, 0, true
-}
-
 // mayBeCleanEncodedScalar is an exact O(1) necessary filter for encodedScalar(raw)
 // when raw is guaranteed to contain no '=' and no '%' bytes.
 func mayBeCleanEncodedScalar(raw []byte) bool {
@@ -3848,8 +3429,7 @@ func mayBeCleanEncodedScalar(raw []byte) bool {
 		return false
 	}
 	c0 := raw[0]
-	first := unhex(c0)<<4 | unhex(raw[1])
-	if n&1 == 0 && (first == ';' || first == '&' || first == '|' || first == '$' || first == 0x60) {
+	if n&1 == 0 && (c0 == '2' || c0 == '3' || c0 == '6' || c0 == '7') {
 		return true
 	}
 	if n > 344 || n%4 == 1 || (c0 != 'C' && !(c0 >= 'I' && c0 <= 'Z' || c0 >= 'a' && c0 <= 'f')) {
@@ -3892,40 +3472,4 @@ func neutralFastScalarField(f httpParamRef, m *httpFieldMeta, raw []byte) bool {
 		}
 	}
 	return alphas > 0
-}
-
-func (w *HTTPRegionWorkspace) verifyZeroRawEffectsIdentOrDot(raw []byte, fieldName string, loc ParamLocation, hasDot, hasTilde bool) bool {
-	if len(raw) >= 12 && bytes.Contains(raw, []byte("eyJ")) {
-		return false
-	}
-	e := w.engine
-	fs := w.ensureFast()
-	tables := getHTTPFastScalarTables(e)
-	skipSubs := (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams)
-	if !e.prog.VerifyZeroRawEffectsASCIIWithScratch(raw, &tables.fastWordReject, skipSubs, fs) {
-		return false
-	}
-	rawMask := computeBytePresenceMask(raw)
-	if gm, ok := inspectGhostBitsMasked(raw, false, true, rawMask, len(raw)); ok || gm != (ghostBitsMatch{}) {
-		return false
-	}
-	rawAbsent := fastAbsentClassical(&fs.RawFlags, e, true)
-	if cm, ok := inspectClassicalField(raw, rawMask, true, rawAbsent); ok || cm != (classicalInspectMatch{}) {
-		return false
-	}
-	if mayBeCleanEncodedScalar(raw) && encodedScalar(raw).family != "" {
-		return false
-	}
-	if hasDot || hasTilde || len(raw) <= 4 {
-		if uploadFilenameMasked(raw, false, &rawMask).family != "" {
-			return false
-		}
-		if fieldResourcePathProofMasked(raw, fieldName, &rawMask).family != "" {
-			return false
-		}
-	}
-	if (loc == LocQuery || loc == LocBody) && morpheme.MayHaveTextTransferASCII(raw) {
-		return false
-	}
-	return true
 }

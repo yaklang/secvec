@@ -164,6 +164,21 @@ func (s *httpWireIntegrityState) onInsert(at int) {
 	}
 }
 
+// An encoding anomaly is a fallback signal. It cannot establish a wire
+// framing conflict or displace independent evidence inside a parsed field.
+// Apply the same precedence to query strings and URL-encoded bodies.
+func (s *httpWireIntegrityState) observeParameterRecord(raw []byte, start int, loc ParamLocation) {
+	hp, overlong := hppRecordProof(raw, true)
+	switch {
+	case overlong:
+		s.recordFallback(wireAlertSmuggling, start)
+	case hp.family == ClassHTTPSmuggling:
+		s.recordAlert(wireAlertSmuggling, start, loc)
+	case hp.family != "":
+		s.recordFallback(wireAlertHPP, start)
+	}
+}
+
 func (s *httpWireIntegrityState) recordFallback(kind httpWireAlertKind, slot int) {
 	if s.fallbackKind == wireAlertNone {
 		s.fallbackKind = kind
@@ -206,6 +221,8 @@ func inlineEncodedRequestLineHeader(target []byte) bool {
 	if len(target) < 16 || len(target) > 512 {
 		return false
 	}
+	// The two wire spellings share both delimiters and differ by
+	// one version digit. A percent at the suffix can also start a match.
 	const prefix = "%20http/1."
 	const width = len(prefix) + 1 + len("%20")
 	for off := 1; off+width < len(target); {

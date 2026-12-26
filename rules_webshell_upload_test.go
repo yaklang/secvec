@@ -3,8 +3,10 @@
 package secvec
 
 import (
+	"archive/zip"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -33,11 +35,13 @@ func TestWebShellAndFileUploadAllModes(t *testing.T) {
 		{"ruby_kernel_send", `Kernel.send(:system, params[:cmd])`, ClassCodeWebShell},
 		{"bidi_filename_spoof", "photo\u202egpj.php", ClassFileUpload},
 		{"tag_block_filename", "avatar\U000e0001.php.jpg", ClassFileUpload},
-		{"nul_byte_filename", "doc.php%00.jpg", ClassFileUpload},
+		{"nul_byte_filename", "shell.php%00.jpg", ClassFileUpload},
+		{"nul_byte_filename_neutral_stem", "doc.php%00.jpg", ClassFileUpload},
 		{"double_ext_phtml", "avatar.phtml.jpg", ClassFileUpload},
 		{"multi_ext_chain_tar_gz", "archive.phtml.tar.gz", ClassFileUpload},
 		{"multi_ext_htaccess_txt", "config.htaccess.txt", ClassFileUpload},
-		{"ntfs_ads_filename", "doc.php::$DATA", ClassFileUpload},
+		{"ntfs_ads_filename", "shell.php::$DATA", ClassFileUpload},
+		{"ntfs_ads_filename_neutral_stem", "doc.php::$DATA", ClassFileUpload},
 		{"trailing_dot_filename", "report.php.", ClassFileUpload},
 		{"htaccess_addtype_php", "AddType application/x-httpd-php .jpg", ClassFileUpload},
 		{"htaccess_options_includes", "Options +Includes", ClassFileUpload},
@@ -54,7 +58,8 @@ func TestWebShellAndFileUploadAllModes(t *testing.T) {
 		{"node_destructured_exec", `const { exec } = require('child_process'); exec(cmd);`, ClassCodeWebShell},
 		{"razor_request_block", `@{ var c = Request["c"]; }`, ClassCodeWebShell},
 		{"python_compile_exec", `eval(compile(src, "<string>", "exec"))`, ClassCodeWebShell},
-		{"embedded_multipart_record", "POST /upload HTTP/1.1\r\nHost: app.example\r\nContent-Type: multipart/form-data; boundary=b1\r\n\r\n--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"doc.php.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nGIF89a\r\n--b1--\r\n", ClassFileUpload},
+		{"embedded_multipart_record", "POST /upload HTTP/1.1\r\nHost: app.example\r\nContent-Type: multipart/form-data; boundary=b1\r\n\r\n--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"shell.php.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nGIF89a\r\n--b1--\r\n", ClassFileUpload},
+		{"embedded_multipart_record_neutral_stem", "POST /upload HTTP/1.1\r\nHost: app.example\r\nContent-Type: multipart/form-data; boundary=b1\r\n\r\n--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"doc.php.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nGIF89a\r\n--b1--\r\n", ClassFileUpload},
 	}
 
 	for _, tc := range positives {
@@ -230,5 +235,39 @@ func TestTrackLiteralRequiresEveryFoldedByte(t *testing.T) {
 	m := computeBytePresenceMask([]byte("["))
 	if tok.possible(&m) {
 		t.Error("folded punctuation")
+	}
+}
+
+func TestHTTPUploadHandlerPathIsNotAnUploadedFilename(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []string{"/upload/thumbnail/submit.php", "/account/upload/form.php", "/uploads/avatar/index.php"} {
+		body := "--sep\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nTravels\r\n--sep--\r\n"
+		req := []byte(fmt.Sprintf("POST %s HTTP/1.1\r\nHost: studio.test\r\nContent-Type: multipart/form-data; boundary=sep\r\nContent-Length: %d\r\n\r\n%s", endpoint, len(body), body))
+		if r, err := d.DetectInto(req, cfg, nil, w); err != nil || r.Alert {
+			t.Errorf("ordinary submission to %s: alert=%v behavior=%d err=%v", endpoint, r.Alert, r.Evidence.Kind, err)
+		}
+	}
+}
+
+func TestSmallArchiveManyLocalHeaders(t *testing.T) {
+	var data strings.Builder
+	z := zip.NewWriter(&data)
+	for i := 0; i < 18; i++ {
+		if _, err := z.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("%02d", i), Method: zip.Store}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data.Len() > maxProofBytes {
+		t.Fatalf("test fixture exceeds proof limit: %d", data.Len())
+	}
+	if p := binaryZIPStructuralProof([]byte(data.String())); p.family != "" {
+		t.Errorf("valid multi-entry archive classified as %s (%s)", p.family, p.chain)
 	}
 }

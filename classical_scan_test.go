@@ -78,6 +78,14 @@ func TestClassicalPlanParity(t *testing.T) {
 		[]byte{0x80, 4, '}', 0x94, '(', '.'}, []byte{4, 8, '{', 6, '0', '0'},
 		[]byte("a=alpha&b=" + strings.Repeat("abc", 8000)),
 	}
+	// The encoded stream version can be spaced between byte pairs.
+	// Exercise the bounded view at its last complete and first clipped
+	// offsets, alongside identifiers containing only the same alphabet.
+	for _, prefix := range []string{"AcEd0005", "AC ED 00 05", "ac\ted\t00\t05", "decaf500", "decaf0005"} {
+		for _, end := range []int{len(prefix), 127, 1024, 1025} {
+			inputs = append(inputs, []byte(strings.Repeat("-", end-len(prefix))+prefix))
+		}
+	}
 	for _, prefix := range b64FixedPrefixes {
 		inputs = append(inputs, append(bytes.Clone(prefix), bytes.Repeat([]byte{'A'}, 80)...))
 	}
@@ -256,6 +264,31 @@ func TestClassicalFieldQualifiedName(t *testing.T) {
 					t.Fatalf("qualified value %q changed under the field prefilter", v)
 				}
 			}
+		}
+	}
+}
+
+func TestEmbeddedSerializationTextBoundaries(t *testing.T) {
+	for _, s := range []string{
+		"收件地址，\nPost cards输入区。",
+		"Weekly report，\nPost code: Boston\n请输入详细地址。",
+		"填写收件人地址，\nPlease enter postal code and confirm: 输入地址。",
+		"Monthly catalogue\nCategory\nProduct\nbrochures.",
+		"Menu\ncoffee\ntea\norders on the next page.",
+	} {
+		if flags, chain, st := matchEmbeddedBinaryOrPickleState([]byte(s)); st == serialStateConfirmedThreat || flags&SerializedPythonPickle != 0 {
+			t.Errorf("ordinary text classified as serialized code: %q flags=%v chain=%q state=%v", s, flags, chain, st)
+		}
+	}
+}
+
+func TestMixedProtocolValueRetainsItsFormat(t *testing.T) {
+	// A benign datetime value uses a text GLOBAL and a binary argument.
+	value := []byte("cdatetime\ndate\nU\x04\x07\xe8\x0c\x18\x85R.")
+	for _, b := range [][]byte{value, append([]byte{0x80, 2}, value...)} {
+		flags, chain, st := matchUncompressedBinaryDeserState(b)
+		if flags != SerializedPythonPickle || chain != "" || st != serialStateVerifiedBenign {
+			t.Fatalf("value lost its serialization evidence: %v %q %v", flags, chain, st)
 		}
 	}
 }

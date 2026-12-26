@@ -196,7 +196,7 @@ func dispatchFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islan
 
 func (trace *familyTrace) dispatchDecision(w *morpheme.Workspace) (d islandDecision) {
 	if l := w.EffectiveArguments(); l != nil && applicationRole(l) != noDispatch {
-		v := w.ProjectContentVector()
+		v := w.ProjectContentCoreVector()
 		x := dispatchFeatures(w, &v)
 		if label, p := trace.inferProjected(&x, dispatchWeights[:]); label == ClassCMDi && p > .5 {
 			a := l.Words()

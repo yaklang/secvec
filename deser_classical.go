@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/klauspost/compress/flate"
 	"github.com/klauspost/compress/gzip"
@@ -240,14 +241,21 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 	// Only direct objects require the compiled prefixes. XML may join
 	// tokens across comments, Jackson allows whitespace after '[', and
 	// escape decoding may introduce an entirely new object or key.
-	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\') ||
-		((has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) && (has('d') || has('D')) && has('0') && has('5')) ||
-		(has('@') && has(':') && has('r') && has('O') && has('0'))
-	if canStructure && ((has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
+	// The letters in a hex-encoded stream prefix also occur in most
+	// identifiers and long tokens. For an unspaced view, the version
+	// suffix must be contiguous in the decoder's bounded input. Keep
+	// all independent object, escape, XML and Latin-1 witnesses.
+	hex := (has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) &&
+		(has('d') || has('D')) && has('0') && has('5')
+	if hex && mask[0]&(1<<' '|1<<'\t'|1<<'!'|1<<'"'|1<<'<'|1<<':') == 0 &&
+		!has('\\') && !has('{') && !has(0xc2) {
+		hex = n >= 8 && bytes.Contains(raw[4:min(n, 1024)], []byte("0005"))
+	}
+	stream := hex || has('@') && has(':') && has('r') && has('O') && has('0')
+	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\') || stream
+	if canStructure && (stream || (has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
 		(has('!') && (has('.') || has('/'))) ||
 		(has('\\') && (has('u') || has('U') || has('x') || has('X') || (has('n') && has('.')) || (has('"') && mayHaveQuoteEscapedStructure(mask)))) ||
-		((has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) && (has('d') || has('D')) && has('0') && has('5')) ||
-		(has('@') && has(':') && has('r') && has('O') && has('0')) ||
 		(has('"') && (has('@') || has('$') || (has('_') && has(':') && ((mask[1]&protoLower) == protoLower || (has('t') && has('y')))) || (has('[') && has('.') && has(',')) ||
 			(has(':') && (mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c'))) || (has('c') && has('p')))) ||
 		(has('.') && (has('"') || has(':') || has('{') || has('<')) && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters &&
@@ -1281,6 +1289,12 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 }
 
 func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangerous bool, complete bool) {
+	return classifyPickleStream(ops, isProto0, false)
+}
+
+// Only an unframed token found inside text needs the extra lexical
+// check. A complete stream may mix text GLOBAL with binary opcodes.
+func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous, complete bool) {
 	if isProto0 {
 		// Protocol 0 must have valid ASCII pickle framing and either a '.' STOP or REDUCE/INST sequence
 		hasStop := bytes.IndexByte(ops, '.') >= 0
@@ -1431,7 +1445,11 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 				return false, false, false
 			}
 			attr := bytes.TrimRight(afterMod[:nl2], "\r")
-			if !isIdentifierModuleBytes(mod) || !isIdentifierModuleBytes(attr) {
+			// Two adjacent lines in ordinary text can also look like a
+			// GLOBAL. Require a valid operand boundary before treating a
+			// letter from the next line as an invocation.
+			if !isIdentifierModuleBytes(mod) || !isIdentifierModuleBytes(attr) ||
+				embedded && isProto0 && i == 0 && op == 'c' && !pickleAfterGlobal(afterMod[nl2+1:]) {
 				if isProto0 && i == 0 {
 					return false, false, false
 				}
@@ -1507,6 +1525,25 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 		return true, true, false
 	}
 	return false, false, false
+}
+
+func pickleAfterGlobal(rest []byte) bool {
+	if len(rest) == 0 {
+		return false
+	}
+	switch rest[0] {
+	case 'p', 'g': // PUT / GET use decimal memo indices
+		return len(rest) > 1 && rest[1] >= '0' && rest[1] <= '9'
+	case 'q', 'h': // One-byte binary memo index.
+		return len(rest) >= 2
+	case 'r', 'j':
+		return len(rest) >= 5
+	case 'S':
+		return len(rest) > 1 && (rest[1] == '\'' || rest[1] == '"')
+	case '(', ')', 'V', 'I', 'L', 'F', 'N', 'c', 'R', 't', '0', '1', '2', '.', 'P':
+		return true
+	}
+	return false
 }
 
 func isIdentifierModuleBytes(b []byte) bool {
@@ -2424,6 +2461,29 @@ func matchTextualDeserializationEscapedState(sample []byte) (SerializedContentFl
 	return ser, "", st
 }
 
+// Embedded binary tokens have no outer frame to establish their offset.
+// A continuation byte inside a valid text rune cannot start an opcode.
+// Decode only the candidate's enclosing rune, even in a clipped view.
+func firstEmbeddedPickleString(view []byte) int {
+	for off := 0; off < len(view); {
+		n := bytes.IndexByte(view[off:], 0x8c)
+		if n < 0 {
+			break
+		}
+		i := off + n
+		start := i
+		for start > 0 && i-start < utf8.UTFMax-1 && !utf8.RuneStart(view[start]) {
+			start--
+		}
+		_, size := utf8.DecodeRune(view[start:])
+		if start == i || start+size <= i {
+			return i
+		}
+		off = start + size
+	}
+	return -1
+}
+
 func matchEmbeddedBinaryOrPickleState(view []byte) (SerializedContentFlags, string, serializationState) {
 	if len(view) < 6 {
 		return 0, "", serialStateNone
@@ -2453,7 +2513,7 @@ func matchEmbeddedBinaryOrPickleState(view []byte) (SerializedContentFlags, stri
 		}
 	}
 	// Embedded Pickle v4/v5 SHORT_BINUNICODE + STACK_GLOBAL stream (0x8c <len> <mod> 0x8c <len> <attr> 0x93 ... 'R' '.')
-	if idx := bytes.IndexByte(view, 0x8c); idx >= 0 && bytes.IndexByte(view[idx:], 0x93) > 0 {
+	if idx := firstEmbeddedPickleString(view); idx >= 0 && bytes.IndexByte(view[idx:], 0x93) > 0 {
 		if valid, dangerous, _ := classifyPickleBytecodeState(view[idx:], false); valid && dangerous {
 			return SerializedPythonPickle, "python_pickle_gadget_bytecode", serialStateConfirmedThreat
 		}
@@ -2477,7 +2537,7 @@ func matchEmbeddedBinaryOrPickleState(view []byte) (SerializedContentFlags, stri
 				tmp[0] = 'c'
 				sub = tmp[:m]
 			}
-			if valid, dangerous, _ := classifyPickleBytecodeState(sub, true); valid && dangerous {
+			if valid, dangerous, _ := classifyPickleStream(sub, true, true); valid && dangerous {
 				return SerializedPythonPickle, "python_pickle_v0_gadget", serialStateConfirmedThreat
 			}
 		}
@@ -2528,23 +2588,9 @@ func matchHexOrLatin1JavaStreamState(sample []byte, mask [4]uint64, hasMask bool
 		return 0, "", serialStateNone
 	}
 	limit := min(len(sample), 1024)
-	// Every valid hex Java stream header ("aced0005", "AC ED 00 05", etc.) has
-	// contiguous "05" at byte offset >= 7 (decodeHexJavaStreamPrefix only permits
-	// whitespace between 2-nibble hex byte pairs, never between '0' and '5').
-	has05 := false
-	for off := 7; off < limit; {
-		rel := bytes.IndexByte(sample[off:limit], '5')
-		if rel < 0 {
-			break
-		}
-		p := off + rel
-		if sample[p-1] == '0' {
-			has05 = true
-			break
-		}
-		off = p + 1
-	}
-	if !has05 {
+	// Only spaces and tabs between byte pairs are permitted. The
+	// final pair in the four-byte header is always contiguous.
+	if limit < 8 || !bytes.Contains(sample[6:limit], []byte("05")) {
 		return 0, "", serialStateNone
 	}
 	for i := 0; i+8 <= limit; i++ {
@@ -4693,15 +4739,8 @@ func eqFoldASCII[T string | []byte](b []byte, s T) bool {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		cb := b[i]
-		if cb >= 'A' && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
-		cs := s[i]
-		if cs >= 'A' && cs <= 'Z' {
-			cs += 'a' - 'A'
-		}
-		if cb != cs {
+		cb, cs := b[i], s[i]
+		if cb != cs && (cb^cs != 0x20 || cb|0x20 < 'a' || cb|0x20 > 'z') {
 			return false
 		}
 	}
