@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -671,5 +672,43 @@ func TestHTTPFastScalarSecurityBoundaries(t *testing.T) {
 		if r.Regions.Stats.BatchedFields < 2 {
 			t.Fatalf("expected %q to reach RegionScanner on both query and cookie, got BatchedFields=%d", p, r.Regions.Stats.BatchedFields)
 		}
+	}
+}
+
+// Different transport modes can share a program but not a field state.
+// A custom budget must not change the next standard execution, including
+// the retained evidence and the selected fields of the worker.
+func TestHTTPRegionProfileSwitch(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("GET /products?filter=green%20tea+leaves&lang=en&q=%5Bblue%5D HTTP/1.1\r\nHost: example.invalid\r\nCookie: color=green%20tea+leaves; choice=%5Bblue%5D\r\n\r\n")
+	for _, budget := range []int{0, 11, 0, 512, 0} {
+		for _, disable := range []bool{false, true, false} {
+			c := cfg
+			c.MaxDecodeBytes = budget
+			c.DisableWindows = disable
+			before := w.fieldPlans
+			got, err := d.DetectInto(raw, c, nil, w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if budget != 0 && w.fieldPlans != before {
+				t.Fatal("custom budget entered standard program")
+			}
+			ref := new(HTTPRegionWorkspace)
+			want, err := d.DetectInto(raw, c, nil, ref)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("profile leaked across requests (budget %d, windows %t, err %v)", budget, !disable, err)
+			}
+			if err = ref.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if w.fieldPlans == [4]*ragel.RegionPlan{} {
+		t.Fatal("no standard field profiles used")
 	}
 }

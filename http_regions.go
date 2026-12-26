@@ -140,6 +140,7 @@ type HTTPRegionWorkspace struct {
 	views                         httpParamViews
 	totals                        httpFieldTotals
 	scanner                       *ragel.RegionScanner
+	fieldPlans                    [4]*ragel.RegionPlan
 	visit                         ragel.RegionVisitor
 	engine                        *payloadRulesEngine
 	embed                         embedWorkspace
@@ -639,6 +640,33 @@ func (w *HTTPRegionWorkspace) decodeLimit() int {
 	return httpRegionDecodeLimit
 }
 
+// The four standard screen profiles differ only in their syntax window
+// and deferred key receiver. Never retain input, policy or message limits
+// in a profile. A custom budget or content observer binds its own options.
+func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
+	if !w.context.screen || opts.MaxDecodeBytes != defaultHTTPScreenDecodeBytes ||
+		opts.CompactLargeOffsets || opts.ContentMinBytes != 0 {
+		return w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit)
+	}
+	i := 0
+	if opts.EnableSyntaxWindow {
+		i |= 1
+	}
+	if w.deferRawSketch {
+		i |= 2
+	}
+	plan := w.fieldPlans[i]
+	if plan == nil {
+		var err error
+		plan, err = w.engine.prog.CompileRegionPlan(opts)
+		if err != nil {
+			return err
+		}
+		w.fieldPlans[i] = plan
+	}
+	return w.scanner.BeginPlan(0, plan, ragel.RegionLimits{}, w.visit)
+}
+
 func (w *HTTPRegionWorkspace) scan() error {
 	b := &w.frame.batch
 	e := w.engine
@@ -909,7 +937,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 					}
 					w.scanner.SetPerSlotSyntax(true)
 				}
-				if err = w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
+				if err = w.beginFields(opts); err != nil {
 					return err
 				}
 				if recurringHint {
@@ -972,7 +1000,8 @@ func (w *HTTPRegionWorkspace) scan() error {
 			// themselves carry serialized form data. Keep the raw view
 			// and record any inferred conversion on the decoded view.
 			loc := b.slots[i].loc
-			noMorph := loc == LocHeader || loc == LocCookie || loc == LocPath || fm.identifier
+			// All profiles request lazy morphology. Only transport and
+			// the independent syntax observer vary across these lanes.
 			if needSyntax {
 				w.scanner.SetNextNeedSyntax()
 			}
@@ -981,13 +1010,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 					fm.component == httpValueOnly && !fm.filename && !fm.literal && !fm.broken && !fm.conflict &&
 					!fm.overflow && !fm.truncated && !fm.noTrack && !fm.identifier && len(raw) == len(b.slots[i].value) {
 					_, err = w.scanner.PushJSONString(i, raw)
-				} else if noMorph {
-					_, err = w.scanner.PushLiteralPlusNoMorpheme(i, raw)
 				} else {
 					_, err = w.scanner.PushLiteralPlus(i, raw)
 				}
-			} else if noMorph {
-				_, err = w.scanner.PushNoMorpheme(i, raw)
 			} else {
 				_, err = w.scanner.Push(i, raw)
 			}
