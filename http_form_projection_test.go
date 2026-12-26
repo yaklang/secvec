@@ -14,7 +14,7 @@ func TestCompiledFormViewsAndSource(t *testing.T) {
 		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
 		b.init()
 		raw := []byte(request)
-		n := extractPairs(raw, nil, "", loc, b, 64, false)
+		n := extractPairs(raw, nil, "", loc, b, 64, false, &assignmentRecord{})
 		if n != len(want) || len(b.slots) != n || string(raw) != request {
 			t.Fatalf("loc %v fields %d/%d", loc, n, len(b.slots))
 		}

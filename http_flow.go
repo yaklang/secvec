@@ -630,7 +630,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		if len(rawQuery) > 0 {
 			qStart := len(pBatch.slots)
 			var record assignmentRecord
-			_ = extractAssignmentPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48, false, &record)
+			_ = extractPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48, false, &record)
 			if screen != nil {
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
 				if record.needsQueryProof(rawQuery, len(pBatch.slots)-qStart >= 2) {
@@ -2682,7 +2682,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 		fStart := len(pb.slots)
 		textQuery := !formType && len(form) == len(body) && len(body) > 0 && body[0] == '?' && &form[0] == &body[0] && plainTextDocument(contentType)
 		var record assignmentRecord
-		cnt := extractAssignmentPairs(form, reqBase, reqStr, LocBody, pb, limit, textQuery, &record)
+		cnt := extractPairs(form, reqBase, reqStr, LocBody, pb, limit, textQuery, &record)
 		if pb.regions != nil && pb.regions.screen {
 			// Preserve the original inferred form result. Only a single
 			// unchanged pair can also be the exact declared text record.

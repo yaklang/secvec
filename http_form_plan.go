@@ -47,11 +47,7 @@ const columnProjectionWord = 2 // select
 // Each collection owns one cursor and one ordering ledger. Projected
 // values never borrow quotes, separators or state from a neighbour.
 
-func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int, textQuery bool) int {
-	return extractAssignmentPairs(raw, reqBase, reqStr, loc, pb, limit, textQuery, nil)
-}
-
-func extractAssignmentPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int, textQuery bool, record *assignmentRecord) int {
+func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int, textQuery bool, record *assignmentRecord) int {
 	if loc == LocCookie {
 		cnt, _ := extractCookiePairs(raw, reqBase, reqStr, pb, limit)
 		return cnt
