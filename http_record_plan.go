@@ -75,7 +75,7 @@ const (
 	recRich
 )
 
-func compileFieldRecord(spaces, cookie bool) *ragel.RecordPlan {
+func compileFieldRecord(spaces bool) *ragel.RecordPlan {
 	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	const token = letters + "0123456789_-"
 	s := ragel.RecordSpec{
@@ -86,12 +86,9 @@ func compileFieldRecord(spaces, cookie bool) *ragel.RecordPlan {
 		MaxBytes: 4096, KeyLimit: 48, ObjectDepth: 5, ArrayObjectDepth: 3,
 		IntegerDigits: 16, ElementFraction: 8, MaxKeys: 64, MaxElements: 32, MaxObjectIndex: 16,
 	}
-	if cookie {
-		s.KeyInitial += "_"
-		s.KeyBytes += "."
-		s.KeyNames = cookieRecordKeys
-		s.KeyParts = []string{"proto", "constructor"}
-		s.RootInfix = ";"
+	cookie := ragel.RecordProfile{
+		KeyInitial: s.KeyInitial + "_", KeyBytes: s.KeyBytes + ".", RootInfix: ";",
+		KeyNames: cookieRecordKeys, KeyParts: []string{"proto", "constructor"},
 	}
 	s.Tags['.'] |= recDot
 	s.Tags['-'] |= recHyphen
@@ -113,17 +110,14 @@ func compileFieldRecord(spaces, cookie bool) *ragel.RecordPlan {
 			s.StringPrefixes = append(s.StringPrefixes, ragel.LiteralBit{Bit: bit, Text: word})
 		}
 	}
-	p, err := ragel.CompileRecordPlan(s)
+	p, err := ragel.CompileRecordProfiles(s, cookie)
 	if err != nil {
 		panic(err)
 	}
 	return p
 }
 
-var fieldRecordPlans = [4]*ragel.RecordPlan{
-	compileFieldRecord(false, false), compileFieldRecord(true, false),
-	compileFieldRecord(false, true), compileFieldRecord(true, true),
-}
+var fieldRecordPlans = [2]*ragel.RecordPlan{compileFieldRecord(false), compileFieldRecord(true)}
 
 const (
 	recordChecked byte = 1 << iota
@@ -169,38 +163,54 @@ func recordStringOK(view []byte, f *ragel.RecordString, spaces bool) bool {
 
 // A record can satisfy several consumers. Do not let a provisional
 // value or an incomplete parse certify a whole field.
-func fieldRecordShape(view []byte, spaces, cookie bool) byte {
+const checkedRecordRoles = recordChecked | recordChecked<<4
+
+// A complete record produces both independent roles. The low nibble is
+// the argument profile, the high nibble is the cookie profile. Only
+// committed structure may supply facts to either consumer.
+func fieldRecordRoles(view []byte, spaces bool) byte {
 	n := len(view)
 	if n < 2 || n > 4096 || !(view[0] == '{' && view[n-1] == '}' || view[0] == '[' && view[n-1] == ']') {
-		return recordChecked
+		return checkedRecordRoles
 	}
-	if !spaces && !cookie && view[0] == '{' && n > 1536 {
-		return recordChecked
-	}
-	mode := 0
+	plan := fieldRecordPlans[0]
 	if spaces {
-		mode++
+		plan = fieldRecordPlans[1]
 	}
-	if cookie {
-		mode += 2
-	}
-	r := fieldRecordPlans[mode].Read(view)
+	r := plan.Read(view)
 	var v ragel.RecordString
 	for r.Next(&v) {
 		if !recordStringOK(view, &v, spaces) {
-			return recordChecked
+			return checkedRecordRoles
 		}
 	}
-	if !r.Accepted() {
-		return recordChecked
+	profiles := r.AcceptedProfiles()
+	if profiles == 0 {
+		return checkedRecordRoles
 	}
-	if r.HasRootScalar() {
-		return recordChecked | recordAny
+	form := recordAny
+	if !r.HasRootScalar() {
+		form |= recordObjectList
+		if view[0] == '{' && n >= 7 {
+			form |= recordObject
+		}
 	}
-	if view[0] == '{' && n >= 7 {
-		return recordChecked | recordAny | recordObjectList | recordObject
+	roles := checkedRecordRoles
+	if profiles&1 != 0 && (spaces || view[0] != '{' || n <= 1536) {
+		roles |= form
 	}
-	return recordChecked | recordAny | recordObjectList
+	if profiles&2 != 0 {
+		roles |= form << 4
+	}
+	return roles
+}
+
+func fieldRecordShape(view []byte, spaces, cookie bool) byte {
+	roles := fieldRecordRoles(view, spaces)
+	if cookie {
+		return roles >> 4
+	}
+	return roles & 15
 }
 
 // Complete raw and normalized tracks are the only cache keys. Private
@@ -214,14 +224,11 @@ func (m *httpFieldMeta) recordForm(view []byte, decoded, cookie bool, required b
 	if decoded {
 		slot = &m.normRecord
 	}
-	shift := uint8(0)
+	if *slot == 0 {
+		*slot = fieldRecordRoles(view, true)
+	}
 	if cookie {
-		shift = 4
+		required <<= 4
 	}
-	form := (*slot >> shift) & 15
-	if form == 0 {
-		form = fieldRecordShape(view, true, cookie)
-		*slot |= form << shift
-	}
-	return form&required != 0
+	return *slot&required != 0
 }

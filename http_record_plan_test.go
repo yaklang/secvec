@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -51,5 +52,48 @@ func TestHTTPRecordRoleIsolation(t *testing.T) {
 		}
 	}); n != 0 {
 		t.Fatalf("record allocations=%v", n)
+	}
+}
+
+func TestHTTPRecordLabelRoles(t *testing.T) {
+	engine := getRulesEngine()
+	for _, tc := range []struct {
+		body  string
+		roles byte
+	}{
+		{"{\"state\":15}", labelArgument | labelCookie | labelAdmission | labelHeader},
+		{"{\"_v.1\":12}", labelCookie | labelAdmission | labelHeader},
+		{"{\"action\":1}", labelCookie | labelAdmission | labelHeader},
+		{"{\"command\":1}", 0},
+		{"{\"metric\":\"kid\"}", labelArgument | labelCookie},
+		{"{\"a\":1}", labelArgument | labelCookie},
+		{"{\"a\":1,\"A\":2}", 0},
+		{"{\"total\":[1]}", labelArgument},
+		{"{\"info\":1}junk", 0},
+	} {
+		src := base64.RawStdEncoding.EncodeToString([]byte(tc.body))
+		for _, ending := range []string{"", "==", "=%3d%3D"} {
+			var m httpFieldMeta
+			b := []byte(src + ending)
+			want := tc.roles
+			if len(b) < 12 {
+				want = 0
+			}
+			if got := m.labelRoles(b, engine); got != labelChecked|want {
+				t.Errorf("%s suffix %q profiles=%x want=%x", tc.body, ending, got, want|labelChecked)
+			}
+			if m.rawRecord != 0 || m.normRecord != 0 {
+				t.Fatal("derived label contaminated raw or normalized facts")
+			}
+			var shared httpFieldMeta
+			shared.shareValueFacts(&m)
+			if shared.labelRecord != m.labelRecord || shared.rawRecord != 0 || shared.normRecord != 0 {
+				t.Fatal("inconsistent shared label facts")
+			}
+		}
+	}
+	var partial httpFieldMeta
+	if partial.labelRoles([]byte("eyJmb28iOjF9%3D="), engine) != labelChecked {
+		t.Fatal("interior escaping accepted")
 	}
 }

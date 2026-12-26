@@ -1,15 +1,6 @@
 package secvec
 
-import (
-	"encoding/base64"
-
-	"github.com/yaklang/minirehs/ragel"
-)
-
-var (
-	strictRawStdB64 = base64.RawStdEncoding.Strict()
-	strictRawURLB64 = base64.RawURLEncoding.Strict()
-)
+import "github.com/yaklang/minirehs/ragel"
 
 // One transport declaration is shared by the admission hint, complete
 // projection and scalar classifiers. The alphabet excludes high bytes,

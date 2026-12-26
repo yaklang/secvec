@@ -1027,59 +1027,6 @@ func isStrictCleanSecCHUAAny(raw []byte, rm *[4]uint64) bool {
 	return isStrictCleanSecCHUA(raw, rm)
 }
 
-func isStrictCleanSingleB64FlatJSONCookiePreC99(raw []byte, rm *[4]uint64, eng *payloadRulesEngine) bool {
-	n := len(raw)
-	if n < 16 || n > 1536 || raw[0] != 'e' || raw[1] != 'y' || raw[2] != 'J' {
-		return false
-	}
-	trimmed := raw
-	for len(trimmed) >= 3 && trimmed[len(trimmed)-3] == '%' && trimmed[len(trimmed)-2] == '3' && (trimmed[len(trimmed)-1]|32) == 'd' {
-		trimmed = trimmed[:len(trimmed)-3]
-	}
-	for len(trimmed) > 0 && trimmed[len(trimmed)-1] == '=' {
-		trimmed = trimmed[:len(trimmed)-1]
-	}
-	if len(trimmed) < 12 {
-		return false
-	}
-	if maskHas(rm, '%') {
-		tm := computeBytePresenceMask(trimmed)
-		if !isPureBase64Mask(&tm) || maskHas(&tm, '.') {
-			return false
-		}
-	} else if !isPureBase64Mask(rm) || maskHas(rm, '.') {
-		return false
-	}
-	var decBuf [1152]byte
-	if strictRawStdB64.DecodedLen(len(trimmed)) > len(decBuf) {
-		return false
-	}
-	dn, err := strictRawStdB64.Decode(decBuf[:], trimmed)
-	if err != nil {
-		dn, err = strictRawURLB64.Decode(decBuf[:], trimmed)
-		if err != nil {
-			return false
-		}
-	}
-	dec := decBuf[:dn]
-	var dm [4]uint64
-	for i := 0; i < dn; i++ {
-		c := dec[i]
-		dm[c>>6] |= uint64(1) << (c & 63)
-	}
-	const allowed0 = (uint64(0x3ff) << '0') | (1 << ' ') | (1 << '"') | (1 << ',') | (1 << '-') | (1 << '.') | (1 << ':') | (1 << '/') | (1 << '+') | (1 << '=') | (1 << '?') | (1 << '&')
-	const allowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64)) | (1 << ('[' - 64)) | (1 << (']' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64))
-	if (dm[0]&^allowed0) != 0 || (dm[1]&^allowed1) != 0 || (dm[2]|dm[3]) != 0 {
-		return false
-	}
-	if hasPrototypeBytesFoldMasked(dec, &dm) ||
-		hasToken(dec, "alg") || hasToken(dec, "jku") || hasToken(dec, "x5u") || hasToken(dec, "kid") || hasToken(dec, "oast") ||
-		(maskHas(&dm, ' ') && eng != nil && !allIdentRunsPassEngine3Gram(dec, eng)) {
-		return false
-	}
-	return fieldRecordShape(dec, true, true)&recordObject != 0
-}
-
 func isWeekdayPrefixASCII(s []byte) bool {
 	if len(s) < 16 || s[3] != ' ' {
 		return false
@@ -1441,7 +1388,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		}
 		if (rm[2] | rm[3]) == 0 {
 			if n >= 16 && n <= 1536 && c0 == 'e' && raw[1] == 'y' && raw[2] == 'J' && !maskHas(&rm, '.') &&
-				isStrictCleanSingleB64FlatJSONCookiePreC99(raw, &rm, w.engine) {
+				fm.labelRoles(raw, w.engine)&labelAdmission != 0 {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimB64JWTLike+1), 0.85, nil)
 				return true
 			}
@@ -1829,6 +1776,7 @@ func (w *HTTPRegionWorkspace) trySkipSharedPostC99ZeroSignalRun(first int, copie
 func (m *httpFieldMeta) shareValueFacts(prev *httpFieldMeta) {
 	m.noEncodedProof = m.noEncodedProof || prev.noEncodedProof
 	m.rawRecord |= prev.rawRecord
+	m.labelRecord |= prev.labelRecord
 	m.normRecord |= prev.normRecord
 	m.normCookieForm |= prev.normCookieForm
 }
@@ -2545,19 +2493,8 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			if meta.benignSerialized || isStrictClean5PartJWECookie(raw, rm) {
 				return true
 			}
-			if len(raw) <= 1536 && isPureBase64Mask(rm) && !maskHas(rm, '.') {
-				trimmed := raw
-				for len(trimmed) > 0 && trimmed[len(trimmed)-1] == '=' {
-					trimmed = trimmed[:len(trimmed)-1]
-				}
-				var decBuf [1152]byte
-				if strictRawStdB64.DecodedLen(len(trimmed)) <= len(decBuf) {
-					if dn, err := strictRawStdB64.Decode(decBuf[:], trimmed); err == nil && !hasPrototypeBytesFold(decBuf[:dn]) && fieldRecordShape(decBuf[:dn], true, true)&recordObject != 0 {
-						return true
-					} else if dn, err := strictRawURLB64.Decode(decBuf[:], trimmed); err == nil && !hasPrototypeBytesFold(decBuf[:dn]) && fieldRecordShape(decBuf[:dn], true, true)&recordObject != 0 {
-						return true
-					}
-				}
+			if len(raw) <= 1536 && isPureBase64Mask(rm) && meta.labelRoles(raw, w.engine)&labelCookie != 0 {
+				return true
 			}
 		}
 		if len(view) >= 5 && !mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) {
@@ -2619,7 +2556,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			f.name != "authorization" && f.name != "proxy-authorization" && f.name != "host" && f.name != "cookie" &&
 			!reservedHTTPKey(unsafeStrBytes(f.name)) {
 			if len(raw) >= 16 && raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J' && !maskHas(rm, '.') &&
-				isStrictCleanSingleB64FlatJSONCookiePreC99(raw, rm, nil) {
+				meta.labelRoles(raw, w.engine)&labelHeader != 0 {
 				// Note: C99 raw/B64 tracks already verified zero keyword/chain effects on raw & B64.
 				return true
 			}

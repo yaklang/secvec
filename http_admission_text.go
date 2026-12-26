@@ -180,3 +180,64 @@ func tagPrefix(raw []byte) bool {
 	bits, _ := tagStart.LongestPrefix(raw)
 	return bits != 0
 }
+
+// The record is field-local. Only a complete strict Base64 label can
+// contribute. The cookie, argument and admission consumers deliberately
+// have different key, alphabet and transfer requirements.
+const (
+	labelChecked byte = 1 << iota
+	labelCookie
+	labelArgument
+	labelAdmission
+	labelHeader
+)
+
+var recordLabel = ragel.Base64Label{TrimPadding: true}
+
+func (m *httpFieldMeta) labelRoles(raw []byte, eng *payloadRulesEngine) byte {
+	if m.labelRecord != 0 {
+		return m.labelRecord
+	}
+	m.labelRecord = labelChecked
+	if len(raw) < 12 || len(raw) > 1536 {
+		return labelChecked
+	}
+	var dst [1152]byte
+	facts, n := recordLabel.DecodeFormLabel(raw, dst[:])
+	if facts.Status != 0 {
+		return labelChecked
+	}
+	view := dst[:facts.Written]
+	roles := fieldRecordRoles(view, true)
+	if roles&recordObject != 0 {
+		m.labelRecord |= labelArgument
+	}
+	if roles&(recordObject<<4) == 0 || maskHas(&facts.Mask, '[') || maskHas(&facts.Mask, ']') {
+		return m.labelRecord
+	}
+	var words *ragel.WordPlan
+	if eng != nil && maskHas(&facts.Mask, ' ') {
+		words = eng.identifierWords
+	}
+	r := cookieRecordText.Start(words)
+	reject := false
+	status := r.Feed(view, true, func(part ragel.WordSpan) {
+		if !reject && !cleanIdentifierSpan(view, part) {
+			reject = true
+		}
+	})
+	if status != 0 || r.Classes&textPrototype != 0 {
+		return m.labelRecord
+	}
+	m.labelRecord |= labelCookie
+	const allowed0 = (uint64(0x3ff) << '0') | (1 << ' ') | (1 << '"') | (1 << ',') | (1 << '-') | (1 << '.') | (1 << ':') | (1 << '/') | (1 << '+') | (1 << '=') | (1 << '?') | (1 << '&')
+	const allowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64))
+	mask := &facts.Mask
+	if n >= 12 && r.Classes&textRecordKey == 0 && mask[0]&^allowed0|mask[1]&^allowed1|mask[2]|mask[3] == 0 {
+		m.labelRecord |= labelHeader
+		if !reject {
+			m.labelRecord |= labelAdmission
+		}
+	}
+	return m.labelRecord
+}

@@ -899,19 +899,8 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					if meta.benignSerialized || isStrictClean5PartJWECookie(rawSlice, rawMask) {
 						return
 					}
-					if len(rawSlice) <= 512 && isPureBase64Mask(rawMask) {
-						trimmed := rawSlice
-						for len(trimmed) > 0 && trimmed[len(trimmed)-1] == '=' {
-							trimmed = trimmed[:len(trimmed)-1]
-						}
-						var decBuf [384]byte
-						if len(trimmed) <= 512 {
-							if dn, err := strictRawStdB64.Decode(decBuf[:], trimmed); err == nil && fieldRecordShape(decBuf[:dn], true, false)&recordObject != 0 {
-								return
-							} else if dn, err := strictRawURLB64.Decode(decBuf[:], trimmed); err == nil && fieldRecordShape(decBuf[:dn], true, false)&recordObject != 0 {
-								return
-							}
-						}
+					if len(rawSlice) <= 512 && isPureBase64Mask(rawMask) && meta.labelRoles(rawSlice, w.engine)&labelArgument != 0 {
+						return
 					}
 				}
 				if (isPureCleanCookiePipeMask(rawMask) || isStrictCleanGclCookie(rawSlice, rawMask)) && !mayBeEncodedScalarMask(rawSlice, rawMask) {
