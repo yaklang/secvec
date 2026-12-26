@@ -518,13 +518,18 @@ const identStride = 39
 
 type identRejectTable [identStride * identStride]uint64
 
-const wordHasLetter = 1
+const (
+	wordHasLetter = 1 << iota
+	wordNonAlpha
+)
 
 func compileIdentifierPlan(reject *identRejectTable) *ragel.WordPlan {
 	spec := ragel.WordSpec{Stride: identStride, Code: identCharIdxLUT, Trigrams: [][]uint64{reject[:]}}
 	for c, id := range spec.Code {
 		if id > 0 && id <= 26 {
 			spec.Tags[c] = wordHasLetter
+		} else {
+			spec.Tags[c] = wordNonAlpha
 		}
 	}
 	return mustWordPlan(spec)

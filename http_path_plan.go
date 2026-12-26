@@ -39,6 +39,7 @@ const (
 	pathKnownDir
 	pathKnownEnd
 	pathDynamic
+	pathDoubleSlash
 )
 
 func wholePathMask() *ragel.LiteralMask {
@@ -47,7 +48,7 @@ func wholePathMask() *ragel.LiteralMask {
 		{pathWireAnomaly, "%2e%2e%2f"}, {pathWireAnomaly, "%00"},
 		{pathWireAnomaly, "%e2%88%95"}, {pathWireAnomaly, "..%5c"},
 		{pathWireAnomaly, "/..;/"}, {pathWireAnomaly, "/.;/"},
-		{pathWirePercent, "%"}, {pathSeparator, ";"}, {pathSeparator, "%3b"},
+		{pathDoubleSlash, "//"}, {pathWirePercent, "%"}, {pathSeparator, ";"}, {pathSeparator, "%3b"},
 	}
 	for _, t := range hppPercentPatterns {
 		if t.bit == hppOverlong {
@@ -113,6 +114,16 @@ type httpPathProjection struct {
 	proxy          bool
 	facts          ragel.PathFacts
 	upload, normal scalarProof
+}
+
+var dotlessAlphabet = ragel.BuildByteSetMask("/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+
+// Once per path, independent of segment count. Require complete path
+// facts even if a consumer has only one segment on hand.
+func (s *httpWireIntegrityState) simplePath() bool {
+	p := &s.path.facts
+	return p.Bytes > 0 && p.Bytes == len(s.reqPath) && p.Bytes <= 512 && s.reqPath[0] == '/' &&
+		p.Seen&(1<<pathDoubleSlash) == 0 && p.Mask[2]|p.Mask[3]|p.Mask[0]&^dotlessAlphabet[0]|p.Mask[1]&^dotlessAlphabet[1] == 0
 }
 
 func (p *httpPathProjection) protocol(dst *httpProtocolFlags, f *httpPathFlagIDs) {

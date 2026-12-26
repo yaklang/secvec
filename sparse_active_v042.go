@@ -42,12 +42,12 @@ func hasNestedOrDensePercentEncoding(raw []byte) bool {
 		if raw[i] != '%' {
 			continue
 		}
-		if raw[i+1] == '2' && raw[i+2] == '5' && fastHexNibble(raw[i+3]) >= 0 && fastHexNibble(raw[i+4]) >= 0 {
+		if raw[i+1] == '2' && raw[i+2] == '5' && ragel.ASCIIHexValue(raw[i+3]) >= 0 && ragel.ASCIIHexValue(raw[i+4]) >= 0 {
 			return true
 		}
 		if (raw[i+1] == 'u' || raw[i+1] == 'U') && i+5 < n &&
-			fastHexNibble(raw[i+2]) >= 0 && fastHexNibble(raw[i+3]) >= 0 &&
-			fastHexNibble(raw[i+4]) >= 0 && fastHexNibble(raw[i+5]) >= 0 {
+			ragel.ASCIIHexValue(raw[i+2]) >= 0 && ragel.ASCIIHexValue(raw[i+3]) >= 0 &&
+			ragel.ASCIIHexValue(raw[i+4]) >= 0 && ragel.ASCIIHexValue(raw[i+5]) >= 0 {
 			return true
 		}
 	}
@@ -74,7 +74,7 @@ func isStrictCleanPctISOTimestamp(raw []byte) bool {
 			if i+2 >= n {
 				return false
 			}
-			hi, lo := fastHexNibble(raw[i+1]), fastHexNibble(raw[i+2])
+			hi, lo := ragel.ASCIIHexValue(raw[i+1]), ragel.ASCIIHexValue(raw[i+2])
 			if (hi | lo) < 0 {
 				return false
 			}
@@ -906,29 +906,6 @@ var (
 	printableCookiePlan = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, EscapedPlusAsSpace: true, Reject: printableWireReject})
 )
 
-func isCleanDotlessWireReqPath(reqPath []byte) bool {
-	n := len(reqPath)
-	if n < 1 || n > 512 || reqPath[0] != '/' {
-		return false
-	}
-	prevSlash := false
-	for i := 0; i < n; i++ {
-		c := reqPath[i]
-		if c == '/' {
-			if prevSlash {
-				return false
-			}
-			prevSlash = true
-			continue
-		}
-		prevSlash = false
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
-
 func fastClassicalKeyMayChangeView(name string) bool {
 	n := len(name)
 	if n < 5 {
@@ -1196,7 +1173,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	}
 	if f.loc == LocPath {
 		if noObserver && f.name != "_protocol" && f.name != "_uri_path" && !fastClassicalKeyMayChangeView(f.name) &&
-			isCleanDotlessWireReqPath(w.frame.batch.wireIntegrity.reqPath) {
+			w.frame.batch.wireIntegrity.simplePath() {
 			if !disableExtendedFastScalar && n <= maxPendingScalar && isStrictCleanUUIDOrHex(raw) && !hasACEDPrefix(raw) &&
 				!(n >= 8 && (mayBeCleanEncodedScalar(raw) || peelURLPathBase64(raw) != 0)) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimHashLike+1), 1, nil)
@@ -1219,17 +1196,8 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		return true
 	}
 	keyMayChange = fastClassicalKeyMayChangeView(f.name)
-	if n <= 23 && !keyMayChange && isStrictCleanAlphaIdent(raw, w.engine) {
-		pureAlpha := true
-		if !noObserver {
-			for _, c := range raw {
-				if c < 'A' || (c > 'Z' && c < 'a') || c > 'z' {
-					pureAlpha = false
-					break
-				}
-			}
-		}
-		if pureAlpha && !(n >= 8 && mayBeCleanEncodedScalar(raw)) &&
+	if n <= 23 && !keyMayChange && admitsIdentifier(raw, w.engine, !noObserver) {
+		if !(n >= 8 && mayBeCleanEncodedScalar(raw)) &&
 			!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) {
 			w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 1, nil)
 			return true
@@ -1805,7 +1773,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	}
 	if f.loc == LocPath {
 		if f.name == "_protocol" || f.name == "_uri_path" ||
-			!isCleanDotlessWireReqPath(w.frame.batch.wireIntegrity.reqPath) ||
+			!w.frame.batch.wireIntegrity.simplePath() ||
 			st.HasDecoded || st.URLEncBytes != 0 || st.Backslashes != 0 ||
 			st.HasAnyRawByte(&nonFieldWord) || bytes.IndexByte(raw, '.') >= 0 ||
 			(n >= 8 && (mayBeCleanEncodedScalar(raw) || peelURLPathBase64(raw) != 0)) {

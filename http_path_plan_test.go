@@ -75,3 +75,38 @@ func TestPathProjectionRoleReset(t *testing.T) {
 		}
 	}
 }
+
+func TestPathAdmissionFromCommittedFacts(t *testing.T) {
+	for _, tt := range []struct {
+		in string
+		ok bool
+	}{
+		{"/", true}, {"/a_z/42-Z/", true}, {"/a//z", false}, {"//", false}, {"", false}, {"a/", false},
+		{"/a.txt", false}, {"/文", false}, {"/a%20b", false},
+		{"/" + strings.Repeat("x", 511), true}, {"/" + strings.Repeat("x", 512), false},
+	} {
+		s := httpWireIntegrityState{reqPath: []byte(tt.in)}
+		var r ragel.PathReader
+		if err := r.Reset(pathFields, 0); err != nil {
+			t.Fatal(err)
+		}
+		var seg ragel.PathSegment
+		for i := 0; i < len(s.reqPath); i++ {
+			n, _, err := r.Next(s.reqPath[i:i+1], false, &seg)
+			if err != nil || n != 1 {
+				t.Fatal(i, err)
+			}
+			s.path.facts = r.Facts()
+			if i+1 < len(s.reqPath) && s.simplePath() {
+				t.Fatal("accepted partial path")
+			}
+		}
+		if _, _, err := r.Next(nil, true, &seg); err != nil {
+			t.Fatal(err)
+		}
+		s.path.facts = r.Facts()
+		if s.simplePath() != tt.ok {
+			t.Errorf("unexpected projection for %q", tt.in)
+		}
+	}
+}

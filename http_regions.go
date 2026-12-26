@@ -3066,19 +3066,6 @@ func (w *HTTPRegionWorkspace) isStrictCleanHTTPFastScalar(index int, raw []byte,
 	return cleanDotTilde, true
 }
 
-func fastHexNibble(b byte) int {
-	switch {
-	case b >= '0' && b <= '9':
-		return int(b - '0')
-	case b >= 'a' && b <= 'f':
-		return int(b-'a') + 10
-	case b >= 'A' && b <= 'F':
-		return int(b-'A') + 10
-	default:
-		return -1
-	}
-}
-
 const maxDelimitedScalarBytes = 384
 
 // Recognize clean segments with a delimiter (comma, colon or cookie pipe)
@@ -3182,7 +3169,7 @@ func (w *HTTPRegionWorkspace) tryFastCleanDelimitedTelemetryScalar(index int, ra
 			if !allowPct || i+2 >= n {
 				return nil, 0, false
 			}
-			hi, lo := fastHexNibble(raw[i+1]), fastHexNibble(raw[i+2])
+			hi, lo := ragel.ASCIIHexValue(raw[i+1]), ragel.ASCIIHexValue(raw[i+2])
 			if hi < 0 || lo < 0 {
 				return nil, 0, false
 			}

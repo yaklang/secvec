@@ -648,7 +648,7 @@ func isStrictCleanPublicHTTPURLSafeQueryPct(view []byte, m *[4]uint64) bool {
 		if i+2 >= len(q) {
 			return false
 		}
-		h1, h2 := fastHexNibble(q[i+1]), fastHexNibble(q[i+2])
+		h1, h2 := ragel.ASCIIHexValue(q[i+1]), ragel.ASCIIHexValue(q[i+2])
 		if h1 < 0 || h2 < 0 {
 			return false
 		}
@@ -693,7 +693,7 @@ func isStrictCleanPublicHTTPURLPostC99(view []byte, m *[4]uint64) bool {
 			if i+2 >= len(q) {
 				return false
 			}
-			h1, h2 := fastHexNibble(q[i+1]), fastHexNibble(q[i+2])
+			h1, h2 := ragel.ASCIIHexValue(q[i+1]), ragel.ASCIIHexValue(q[i+2])
 			if h1 < 0 || h2 < 0 {
 				return false
 			}

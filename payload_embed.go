@@ -315,46 +315,17 @@ func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
 	return dst
 }
 
-// Invalid bytes have bit 7 set. Bit zero records the presence
-// of a digit independently from case. Check each group before continuing.
-var hexClasses = func() (a [256]byte) {
-	for i := range a {
-		b := byte(i)
-		switch {
-		case b-'0' < 10:
-			a[i] = 1
-		case (b|32)-'a' >= 6:
-			a[i] = 128
-		}
-	}
-	return
-}()
+// An all-letter UUID is valid. The shorter digest forms require at
+// least one digit. Both constraints are resolved on the same transition.
+var digestForms = compileWireForms("[0-9a-fA-F]+", "[a-fA-F]+")
+var canonicalUUID = compileWireForms("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
-// Each UUID group and each supported digest is a multiple of four bytes.
-func hexClass(raw []byte) byte {
-	var v byte
-	for len(raw) >= 4 {
-		v |= hexClasses[raw[0]] | hexClasses[raw[1]] | hexClasses[raw[2]] | hexClasses[raw[3]]
-		if v >= 128 {
-			return v
-		}
-		raw = raw[4:]
-	}
-	if len(raw) != 0 {
-		return 128
-	}
-	return v
-}
-
-// A canonical UUID may consist entirely of letters. The 32, 40 and
-// 64 byte digest gates also require at least one decimal digit.
 func isStrictCleanUUIDOrHex(raw []byte) bool {
 	switch len(raw) {
 	case 36:
-		return raw[8] == '-' && raw[13] == '-' && raw[18] == '-' && raw[23] == '-' &&
-			hexClass(raw[:8])|hexClass(raw[9:13])|hexClass(raw[14:18])|hexClass(raw[19:23])|hexClass(raw[24:]) < 128
+		return raw[8] == '-' && raw[13] == '-' && raw[18] == '-' && raw[23] == '-' && canonicalUUID.Classify(raw) != 0
 	case 32, 40, 64:
-		return hexClass(raw) == 1
+		return digestForms.Classify(raw) == 1
 	}
 	return false
 }
@@ -390,7 +361,7 @@ func cleanNumberLiteral(raw []byte) bool {
 	return shape&integerForm != 0 || n <= 20 && shape&fractionForm != 0
 }
 
-func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
+func admitsIdentifier(raw []byte, eng *payloadRulesEngine, lettersOnly bool) bool {
 	n := len(raw)
 	if n == 0 || n > 23 || raw[0] == '-' {
 		return false
@@ -399,7 +370,11 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 		return false
 	}
 	tags, hits, word := eng.identifierWords.MatchWord(raw)
-	return word && hits == 0 && tags&wordHasLetter != 0
+	return word && hits == 0 && tags&wordHasLetter != 0 && (!lettersOnly || tags&wordNonAlpha == 0)
+}
+
+func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
+	return admitsIdentifier(raw, eng, false)
 }
 
 // evaluateSegmentVector runs the single-pass minirehs/ragel compiled program and byte morphology
