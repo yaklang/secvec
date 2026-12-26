@@ -308,12 +308,13 @@ func (v *fieldProjections) navigationText(b []byte, carrier, encoded bool, buf [
 // A later reducer may only borrow a layer that this exact field has
 // already produced. No prefetch or secondary decode is requested here.
 func (w *HTTPRegionWorkspace) committedForm(m *httpFieldMeta, raw []byte) ragel.FormSpelling {
-	if w.projections.meta == m && m != nil {
-		for i := range w.projections.lane {
-			if f := w.projections.lane[i].FormSpelling(raw); f.Valid() {
-				return f
-			}
-		}
+	if m == nil || w.projections.meta != m {
+		return ragel.FormSpelling{}
 	}
-	return ragel.FormSpelling{}
+	// Prefer the form lane. The container lane is equivalent only when
+	// the recorded plus spelling and original extent agree.
+	if f := w.projections.lane[1].FormSpelling(raw); f.Valid() {
+		return f
+	}
+	return w.projections.lane[0].FormSpelling(raw)
 }
