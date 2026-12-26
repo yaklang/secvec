@@ -42,13 +42,8 @@ const headerValueBytes = "<>'\"`${}()\\|%@"
 
 // Token and header character sets.
 var (
-	wordDelimiters            = headerDelimiters(" \t")
-	hostDelimiters            = headerDelimiters("'\"${}<>;/\\@")
-	headerValueDelimiters     = headerDelimiters(headerValueBytes)
-	headerStatementDelimiters = headerDelimiters("<>'\"`${}();|\\%@")
-	headerQuotedDelimiters    = headerDelimiters("<>'`${}()\\|%@")
-	authorityDelimiters       = headerDelimiters(" \t\r\n'\"<>`${};|\\@%?#")
-	headerParameterDelimiters = headerDelimiters("<>'\"`${}();|\\=%@")
+	wordDelimiters      = headerDelimiters(" \t")
+	authorityDelimiters = headerDelimiters(" \t\r\n'\"<>`${};|\\@%?#")
 )
 
 // After crossing the target, delimiters can also trigger statement

@@ -64,6 +64,14 @@ var requestParameterKeys = []string{
 	"sec-ch-ua-mobile", "sec-ch-ua-platform",
 }
 
+const (
+	markHost uint16 = 1 << iota
+	markValue
+	markStatement
+	markQuoted
+	markParameter
+)
+
 type headerSchema []ragel.HeaderKey
 
 func (s *headerSchema) add(role ragel.Role, class ragel.Class, names ...string) {
@@ -72,8 +80,8 @@ func (s *headerSchema) add(role ragel.Role, class ragel.Class, names ...string) 
 	}
 }
 
-func (s headerSchema) compile(prefix string) *ragel.HeaderPlan {
-	p, err := ragel.CompileHeaderPlan(ragel.HeaderSpec{Keys: s, HashPrefix: prefix})
+func (s headerSchema) compile(prefix string, marks ...ragel.HeaderMark) *ragel.HeaderPlan {
+	p, err := ragel.CompileHeaderPlan(ragel.HeaderSpec{Keys: s, HashPrefix: prefix, Marks: marks})
 	if err != nil {
 		panic(err)
 	}
@@ -138,7 +146,13 @@ var requestHeaderPlan = func() *ragel.HeaderPlan {
 	s.add(hdrTrust, ragel.Class(trustHeaderRouteOverride), "x-forwarded-uri", "x-forwarded-path", "x-invoke-path")
 	s.add(hdrTrust, ragel.Class(trustHeaderMethodOverride), "x-http-method-override", "x-http-method", "x-method-override",
 		"x-original-method", "x-forwarded-method")
-	return s.compile("H:")
+	return s.compile("H:",
+		ragel.HeaderMark{Mask: markHost, Roles: []ragel.Role{hdrHost}, Bytes: "'\"${}<>;/\\@"},
+		ragel.HeaderMark{Mask: markValue, Roles: []ragel.Role{hdrContentEncoding, hdrAcceptLanguage, hdrTransferEncoding, hdrTrust, hdrRoute}, Bytes: headerValueBytes},
+		ragel.HeaderMark{Mask: markStatement, Roles: []ragel.Role{hdrSignature}, Bytes: "<>'\"`${}();|\\%@"},
+		ragel.HeaderMark{Mask: markQuoted, Roles: []ragel.Role{hdrBrowser, hdrFetchMode}, Bytes: "<>'`${}()\\|%@"},
+		ragel.HeaderMark{Mask: markParameter, Roles: []ragel.Role{hdrParameter, hdrConnection, hdrTE, hdrAccept}, Bytes: "<>'\"`${}();|\\=%@"},
+	)
 }()
 
 var responseHeaderPlan = func() *ragel.HeaderPlan {
@@ -159,12 +173,19 @@ var responseHeaderPlan = func() *ragel.HeaderPlan {
 	return s.compile("RH:")
 }()
 
-func headerParameterValue(role ragel.Role, val []byte) bool {
-	switch role {
+func (b *httpParamBatch) projectedHeaderName(id uint16, lower []byte) string {
+	if id != 0 {
+		return requestHeaderPlan.Name(id)
+	}
+	return b.headerName(lower)
+}
+
+func headerParameterValue(f *ragel.HeaderLine, val []byte) bool {
+	switch f.Role {
 	case hdrAccept:
-		return headerParameterDelimiters.Contains(val) && !isAcceptNegotiation(val)
+		return f.ValueTags&markParameter != 0 && !isAcceptNegotiation(val)
 	case hdrParameter, hdrConnection, hdrTE:
-		return headerParameterDelimiters.Contains(val)
+		return f.ValueTags&markParameter != 0
 	}
 	return true
 }

@@ -74,6 +74,7 @@ def setup_stages(sources, cgo):
         ("http_assignment_plan", "proof", "form.wire_proof", "len(raw)"),
         ("rules_hpp_record", "comparePairs", "form.compare", "len(s)"),
         ("http_media_plan", "projectMedia", "media.project", "len(raw)"),
+        ("mr/header_plan", "Split", "header.frame", "0"),
         ("mr/json_string", "read", "json.string", "0"),
         ("mr/json_scalar", "Scalar", "json.scalar", "0"),
     ):
@@ -239,6 +240,14 @@ def setup_passes(sources):
         },
         "mr/form_plan": {"Read": 'svprobe.Visit("form.collection",raw,p)'},
         "mr/cookie_grammar": {"Read": 'svprobe.Visit("cookie.collection",raw,g)'},
+        # Like JSON strings, Split receives the rest of the block. Only
+        # committed physical lines are distinct visits. Count projected
+        # value bytes separately from the frame that owns them.
+        "mr/header_plan": {"Split": (
+            'defer func(){ if len(line)==0 {return}; svprobe.Visit("header.line",line,p); '
+            'if out.ID!=0 && out.Valid {svprobe.Add("header.declared",out.NameEnd-out.NameStart)}; '
+            'if out.ValueMask!=0 {svprobe.Add("header.marked",out.ValueEnd-out.ValueStart)} }()'
+        )},
         "mr/media_plan": {"ReadInto": 'svprobe.Visit("media.value",b,p)'},
         "mr/json_string": {"read": (
             'defer func(){ n:=f.End; if f.Closed {n++}; '

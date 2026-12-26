@@ -689,6 +689,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		sawBareLF := reqHasLF && reqTerm == 1
 		var cookieNames ragel.CookieNames
 		var kLowStack [48]byte
+		var field ragel.HeaderLine
 		var prevHdrRaw []byte
 		var (
 			authHdrCount, proxyAuthHdrCount, fwdAuthHdrCount, cookieHdrCount int
@@ -723,7 +724,6 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		for len(remLines) > 0 {
 			block := remLines
 			var ln, kLow []byte
-			var field ragel.HeaderLine
 			ln, remLines, kLow = requestHeaderPlan.Split(remLines, kLowStack[:], wireSketch, &field)
 			if len(ln) == 0 {
 				if !unfoldHdrs && len(block)-len(remLines) > 2 && hasMixedBareLFHeaders(rawReq, len(reqLine)) {
@@ -807,8 +807,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 
 			if validName && field.Role == hdrParameter && (!unfoldHdrs || !startsContinuation(remLines)) {
-				if len(vBytes) > 0 && headerParameterDelimiters.Contains(vBytes) {
-					addTypedHeader(pBatch.headerName(kLow), vBytes, true)
+				if len(vBytes) > 0 && field.ValueTags&markParameter != 0 {
+					addTypedHeader(requestHeaderPlan.Name(field.ID), vBytes, true)
 				}
 				continue
 			}
@@ -829,7 +829,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 						wafBypassHdr = 0.94
 					}
 				}
-				if hostDelimiters.Contains(vBytes) || (hostPoisoned && len(vBytes) > 0 && (screen == nil || (len(vBytes) <= decodeBytes && !screen.skipRegion(LocHeader, len(vBytes))))) {
+				if field.ValueTags&markHost != 0 || (hostPoisoned && len(vBytes) > 0 && (screen == nil || (len(vBytes) <= decodeBytes && !screen.skipRegion(LocHeader, len(vBytes))))) {
 					prev := len(pBatch.slots)
 					addHeaderParam("host", vBytes)
 					if hostPoisoned && len(pBatch.slots) > prev {
@@ -879,23 +879,23 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 						screen.regions.connectCoding.set(vBytes)
 					}
 				}
-				if len(vBytes) > 0 && headerParameterValue(field.Role, vBytes) {
-					addHeaderParam(pBatch.headerName(kLow), vBytes)
+				if len(vBytes) > 0 && headerParameterValue(&field, vBytes) {
+					addHeaderParam(requestHeaderPlan.Name(field.ID), vBytes)
 				}
 			case hdrContentEncoding:
 				if screen != nil && (reqContentEncoding != nil || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPContentCoding)
 				}
 				reqContentEncoding = vBytes
-				if headerValueDelimiters.Contains(vBytes) {
+				if field.ValueTags&markValue != 0 {
 					addHeaderParam("content-encoding", vBytes)
 				}
 			case hdrSignature:
 				if httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.90 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.90
 				}
-				if pBatch.regions != nil && pBatch.regions.screen && headerStatementDelimiters.Contains(vBytes) {
-					addHeaderParam(pBatch.headerName(kLow), vBytes)
+				if pBatch.regions != nil && pBatch.regions.screen && field.ValueTags&markStatement != 0 {
+					addHeaderParam(requestHeaderPlan.Name(field.ID), vBytes)
 				}
 			case hdrUserAgent:
 				markerConflict = markerConflict || uaBytes != nil
@@ -903,17 +903,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				addHeaderParam("user-agent", vBytes)
 			case hdrAcceptLanguage:
 				hasAcceptLang = true
-				addTypedHeader("accept-language", vBytes, headerValueDelimiters.Contains(vBytes))
+				addTypedHeader("accept-language", vBytes, field.ValueTags&markValue != 0)
 			case hdrFetchMode:
 				hasSecFetch = true
 				markerConflict = markerConflict || fetchMode != nil
 				fetchMode = vBytes
-				if headerQuotedDelimiters.Contains(vBytes) {
+				if field.ValueTags&markQuoted != 0 {
 					addHeaderParam("sec-fetch-mode", vBytes)
 				}
 			case hdrBrowser:
 				hasSecFetch = true
-				if headerQuotedDelimiters.Contains(vBytes) {
+				if field.ValueTags&markQuoted != 0 {
 					addHeaderParam("sec-ch-ua", vBytes)
 				}
 			case hdrAuth, hdrAPIKey, hdrToken:
@@ -1028,14 +1028,14 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				// Flag obfuscated TE.TE smuggling when Transfer-Encoding has OWS before colon,
 				// stacked/quoted/obfuscated chunked token (e.g., "gzip, chunked", "xchunked", "\"chunked\""),
 				// non-canonical padding, HTTP/1.0 TE, or multiple Transfer-Encoding headers.
-				teObfuscated := badTEName || badTERawWS || dupTE || (nonCanonicalTE && (teHasChunked || headerValueDelimiters.Contains(vBytes)))
+				teObfuscated := badTEName || badTERawWS || dupTE || (nonCanonicalTE && (teHasChunked || field.ValueTags&markValue != 0))
 				if teObfuscated {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 					if wafBypassHdr < 0.96 {
 						wafBypassHdr = 0.96
 					}
 				}
-				if headerValueDelimiters.Contains(vBytes) || (teObfuscated && len(vBytes) > 0 && (screen == nil || (len(vBytes) <= decodeBytes && !screen.skipRegion(LocHeader, len(vBytes))))) {
+				if field.ValueTags&markValue != 0 || (teObfuscated && len(vBytes) > 0 && (screen == nil || (len(vBytes) <= decodeBytes && !screen.skipRegion(LocHeader, len(vBytes))))) {
 					prev := len(pBatch.slots)
 					addHeaderParam("transfer-encoding", vBytes)
 					if len(pBatch.slots) > prev {
@@ -1161,8 +1161,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 					poisonedThis := pBatch.wireIntegrity.alertSlot == candSlot
 					legacyNeedsScan := field.Class&headerLegacyScan != 0 &&
-						(tKind != trustHeaderIPChain && tKind != trustHeaderSingleIP || headerValueDelimiters.Contains(vBytes))
-					if poisonedThis || sScore > 0 || legacyNeedsScan || headerValueDelimiters.Contains(vBytes) {
+						(tKind != trustHeaderIPChain && tKind != trustHeaderSingleIP || field.ValueTags&markValue != 0)
+					if poisonedThis || sScore > 0 || legacyNeedsScan || field.ValueTags&markValue != 0 {
 						addHeaderParam(hName, vBytes)
 						if poisonedThis && len(pBatch.slots) == candSlot {
 							pBatch.wireIntegrity.alertSlot = -1
@@ -1172,18 +1172,22 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				if screen != nil && field.Role == hdrResponseOnly && len(vBytes) > 0 {
 					prev := len(pBatch.slots)
-					addHeaderParam(pBatch.headerName(kLow), vBytes)
+					addHeaderParam(requestHeaderPlan.Name(field.ID), vBytes)
 					if len(pBatch.slots) > prev {
 						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocHeader)
 					}
 					continue
 				}
 				if screen != nil && screen.regions.framing.UnfoldHeaders && startsContinuation(remLines) {
+					// Only the continuation grammar needs the physical lower-case spelling.
+					if field.Valid && field.ID != 0 {
+						kLow = kLowStack[:copy(kLowStack[:], requestHeaderPlan.Name(field.ID))]
+					}
 					var foldLine []byte
 					foldLine, _ = nextHTTPLine(remLines)
 					if len(foldLine) > 0 && (foldLine[0] == ' ' || foldLine[0] == '\t') && criticalObsFoldLine(kLow, foldLine) {
 						prev := len(pBatch.slots)
-						addHeaderParam(pBatch.headerName(kLow), foldLine)
+						addHeaderParam(pBatch.projectedHeaderName(field.ID, kLow), foldLine)
 						if len(pBatch.slots) > prev {
 							pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocHeader)
@@ -1199,8 +1203,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					markerConflict = markerConflict || pingTarget != nil
 					pingTarget = vBytes
 				}
-				if len(vBytes) > 0 && headerParameterValue(field.Role, vBytes) {
-					addTypedHeader(pBatch.headerName(kLow), vBytes, true)
+				if len(vBytes) > 0 && headerParameterValue(&field, vBytes) {
+					addTypedHeader(pBatch.projectedHeaderName(field.ID, kLow), vBytes, true)
 				}
 			}
 		}
@@ -1688,12 +1692,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 
 		var kLowStack [48]byte
+		var field ragel.HeaderLine
 		isChunkedResp := false
 		var respContentEncoding []byte
 		var responseMedia httpMedia
 		for len(remLines) > 0 {
 			var ln []byte
-			var field ragel.HeaderLine
 			ln, remLines, _ = responseHeaderPlan.Split(remLines, kLowStack[:], true, &field)
 			if len(ln) == 0 {
 				body = remLines

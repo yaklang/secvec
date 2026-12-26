@@ -310,6 +310,12 @@ func TestCompiledHeaderRoles(t *testing.T) {
 		for _, prefix := range []string{strings.ToUpper(string(name)), " " + string(name) + "\t", string(name) + "\r"} {
 			block := []byte(prefix + ": \tblue\r\nNext: green\x00\n")
 			line, _, low := requestHeaderPlan.Split(block, scratch[:], true, &f)
+			if f.Valid && f.ID != 0 {
+				if low != nil {
+					t.Fatal("redundant name copy")
+				}
+				low = []byte(requestHeaderPlan.Name(f.ID))
+			}
 			if int(f.ID) != index+1 || f.Valid != (len(prefix) == len(name)) || f.HasNUL ||
 				!bytes.Equal(low, name) || string(f.Value(line)) != "blue" || f.Role == 0 {
 				t.Fatalf("field %q %+v", prefix, f)
@@ -320,7 +326,8 @@ func TestCompiledHeaderRoles(t *testing.T) {
 			}
 			for _, value := range []string{"plain", "text/plain,application/xml", "v;w", "a|b", "a=1", ""} {
 				v := []byte(value)
-				if got := headerParameterValue(f.Role, v); got != isNonTrivialHeaderBytes(name, v) {
+				requestHeaderPlan.Split([]byte(prefix+": "+value+"\r\n"), scratch[:], true, &f)
+				if got := headerParameterValue(&f, v); got != isNonTrivialHeaderBytes(name, v) {
 					t.Fatalf("admission %q / %q got %v", prefix, value, got)
 				}
 			}
@@ -337,5 +344,63 @@ func TestCompiledHeaderRoles(t *testing.T) {
 	responseHeaderPlan.Split(raw, scratch[:], false, &f)
 	if f.Role != hdrSetCookie || f.Class != 0 {
 		t.Fatal("response role", f)
+	}
+}
+
+// Reference projections operate only in tests.
+var (
+	hostDelimiters            = headerDelimiters("'\"${}<>;/\\@")
+	headerValueDelimiters     = headerDelimiters(headerValueBytes)
+	headerStatementDelimiters = headerDelimiters("<>'\"`${}();|\\%@")
+	headerQuotedDelimiters    = headerDelimiters("<>'`${}()\\|%@")
+	headerParameterDelimiters = headerDelimiters("<>'\"`${}();|\\=%@")
+)
+
+func TestHeaderWireOctets(t *testing.T) {
+	var scratch [48]byte
+	var f ragel.HeaderLine
+	for _, name := range requestHeaderKeys[1:] {
+		var wantMask uint16
+		switch string(name) {
+		case "host":
+			wantMask = markHost
+		case "accept", "connection", "te", "accept-encoding", "cache-control", "pragma", "upgrade-insecure-requests", "dnt", "priority", "sec-fetch-site", "sec-fetch-dest", "sec-fetch-user", "sec-ch-ua-mobile", "sec-ch-ua-platform":
+			wantMask = markParameter
+		case "x-signature", "x-hub-signature", "x-hub-signature-256", "x-stripe-signature", "x-webhook-token", "x-slack-signature":
+			wantMask = markStatement
+		case "sec-fetch-mode", "sec-ch-ua":
+			wantMask = markQuoted
+		case "accept-language", "content-encoding", "transfer-encoding", "x-envoy-original-path":
+			wantMask = markValue
+		default:
+			if k, _ := classifyTrustHeader(name); k != trustHeaderNone {
+				wantMask = markValue
+			}
+		}
+		base := append(append([]byte(nil), name...), []byte(": a.b\r\nZ: '\x00\n")...)
+		for i := 0; i < 256; i++ {
+			base[len(name)+3] = byte(i)
+			line, _, _ := requestHeaderPlan.Split(base, scratch[:], false, &f)
+			v := f.Value(line)
+			var tags uint16
+			if hostDelimiters.Contains(v) {
+				tags |= markHost
+			}
+			if headerStatementDelimiters.Contains(v) {
+				tags |= markStatement
+			}
+			if headerQuotedDelimiters.Contains(v) {
+				tags |= markQuoted
+			}
+			if headerValueDelimiters.Contains(v) {
+				tags |= markValue
+			}
+			if headerParameterDelimiters.Contains(v) {
+				tags |= markParameter
+			}
+			if f.ValueMask != wantMask || f.ValueTags != tags&wantMask || f.HasNUL != (i == 0) || headerParameterValue(&f, v) != isNonTrivialHeaderBytes(name, v) {
+				t.Fatalf("%q octet %d tags %x mask %x projection %+v", name, i, tags, f.ValueMask, f)
+			}
+		}
 	}
 }
