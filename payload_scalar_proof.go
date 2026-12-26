@@ -617,6 +617,9 @@ func checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.
 			}
 			bits, known := plan.FoldedLiteralFacts(sc, len(dec))
 			facts = literalEvidence{bits: bits, known: known, size: len(dec)}
+			if known {
+				facts.source, facts.track = sc, ragel.TrackDecoded
+			}
 		}
 		if facts.scalarCue(dec, mask) {
 			if p := facts.proveScalarCore(dec, mask, morph, hits, proto, caseFoldProved); p.family != "" {
@@ -1323,7 +1326,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 			if !maskHas(m, '\\') {
 				morphTrack, webSpec = morphTrackOf(false)
 			}
-			if p := NoSQLScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
+			if p := facts.noSQLScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
 				return p
 			}
 		case pfSQLDoc:

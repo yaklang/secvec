@@ -264,10 +264,18 @@ func (m matchedTerms) has(bit int) bool { return m&(1<<bit) != 0 }
 // A pass through the main automaton commits all bound families together.
 // A separate span or a private spelling has no stream evidence to borrow.
 func (f literalEvidence) terms(d termDictionary, b []byte) matchedTerms {
+	return f.maskedTerms(d, b, nil)
+}
+
+// Masks supplied by scalar consumers may also contain surrounding
+// whitespace. They can only rule out a term. The passive bank is exact
+// on the original spelling or an aligned ASCII-folded equivalent.
+func (f literalEvidence) maskedTerms(d termDictionary, b []byte, mask *[4]uint64) matchedTerms {
 	if f.source != nil && len(b) == f.size {
 		if bits, ok := f.source.ObservedMask(f.track, d.LiteralMask); ok {
 			return matchedTerms(bits[0])
 		}
 	}
-	return d.read(b)
+	lo, _ := d.MatchesMasked(b, mask)
+	return matchedTerms(lo)
 }

@@ -1504,7 +1504,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	registerPayloadFlagsAndSlots(b, m.spec)
 	registerReactiveMorpheme(b, m.spec)
 	b.ObserveLiterals(fieldLiterals...)
-	b.ObserveMask(markupTerms.LiteralMask)
+	b.ObserveMasks(markupTerms.LiteralMask, endpointTerms.LiteralMask, archiveTerms.LiteralMask)
 	registerRegionLiterals(b)
 }
 

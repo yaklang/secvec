@@ -523,11 +523,15 @@ func BrowserScalarReactive(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary,
 // NoSQLScalarReactive evaluates nosqlScalarMasked(b, m) gated by the
 // precompiled single-pass reactive morpheme summary when available.
 func NoSQLScalarReactive(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, tr ragel.TrackKind, spec *reactiveWebDataSpec) scalarProof {
+	return literalEvidence{}.noSQLScalarReactive(b, m, morph, tr, spec)
+}
+
+func (f literalEvidence) noSQLScalarReactive(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, tr ragel.TrackKind, spec *reactiveWebDataSpec) scalarProof {
 	m = validPresenceMask(b, m)
 	if canSkipNoSQLScalar(b, m, morph, tr, spec) {
 		return scalarProof{}
 	}
-	return nosqlScalarMasked(b, m)
+	return f.nosqlScalarMasked(b, m)
 }
 
 // ObjectTemplateScalarReactive evaluates objectTemplateScalarProofMasked(b, m)

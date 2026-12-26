@@ -280,3 +280,47 @@ func TestScalarWindowPositionsAndIndependentSpelling(t *testing.T) {
 		sc.Close()
 	}
 }
+
+// Compare each dictionary with an independent reader on the exact
+// spelling. The two trailing-space terms are absent after trimming, even
+// when present in the passive stream flags of the parent.
+func TestScalarTermGroupsStayLocal(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{
+			"Notes ... FrAgMeNt ", "product%20fragment%20", "Component %74ar%20", "SKU: TypEfLaG=1",
+			"%%23 ... blue LINKNAME=report", "color%20fragment%20...", "teapot", "plain . title",
+			"%20%20", "day №7", "FrAgM%45nt paper ...", "fresh session",
+		} {
+			raw := []byte(s)
+			if _, err := p.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
+				t.Fatal(err)
+			}
+			for i, b := range [][]byte{raw, sc.NormBytes()} {
+				if len(b) == 0 {
+					continue
+				}
+				facts := trackLiterals(sc, ragel.TrackKind(i), len(b))
+				for _, plan := range []termDictionary{archiveTerms, endpointTerms, markupTerms} {
+					if _, ok := sc.ObservedMask(ragel.TrackKind(i), plan.LiteralMask); !ok {
+						t.Fatal("unbound reader")
+					}
+					for _, span := range [][]byte{b, trimScalar(b)} {
+						mask := computeBytePresenceMask(span)
+						want := plan.read(span)
+						if got := facts.maskedTerms(plan, span, &mask); got != want {
+							t.Fatalf("%q track %d length %d: %x != %x", s, i, len(span), got, want)
+						}
+						if got := (literalEvidence{}).maskedTerms(plan, span, &mask); got != want {
+							t.Fatalf("independent span %q: %x != %x", s, got, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}

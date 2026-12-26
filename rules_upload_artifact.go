@@ -861,7 +861,7 @@ func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, re
 		maskLetter(m, 'p') && maskLetter(m, 'k') &&
 			(maskHas(m, 3) && maskHas(m, 4) || maskHas(m, '\\') && maskLetter(m, 'x') && maskHas(m, '3') && maskHas(m, '4')))
 	if (hasTarUstar || hasBinaryZIP || hasArchiveText) && !vetoed() {
-		if p := archiveStructuralProof(raw); p.family != "" {
+		if p := facts.archiveStructure(raw, m); p.family != "" {
 			return p
 		}
 	}
@@ -1063,7 +1063,27 @@ func webdavOrUploadOverrideProof(t []byte) scalarProof {
 	return scalarProof{}
 }
 
+const (
+	archiveLink = iota
+	archiveTar
+	archiveType
+	archiveMagic
+	archiveMarker
+)
+
+var archiveTerms = compileTermGroups([][]string{
+	archiveLink:   {"linkname="},
+	archiveTar:    {"tar ", "typeflag="},
+	archiveType:   {"symlink", "hardlink", "typeflag=1", "typeflag=2"},
+	archiveMagic:  {`pk\x03\x04`, "pk\x03\x04"},
+	archiveMarker: {"mz", "../", "%pdf-", "\x89png"},
+})
+
 func archiveStructuralProof(raw []byte) scalarProof {
+	return literalEvidence{}.archiveStructure(raw, nil)
+}
+
+func (facts literalEvidence) archiveStructure(raw []byte, mask *[4]uint64) scalarProof {
 	// Binary 512-byte POSIX ustar header with typeflag '1' (hardlink) or '2' (symlink)
 	if len(raw) >= 263 && raw[257] == 'u' && raw[258] == 's' && raw[259] == 't' && raw[260] == 'a' && raw[261] == 'r' {
 		tf := raw[156]
@@ -1077,20 +1097,12 @@ func archiveStructuralProof(raw []byte) scalarProof {
 	if len(raw) > 1024 {
 		return scalarProof{}
 	}
-	// Structured TAR/PAX key=value link manifest entry (e.g. linkname=/... with typeflag=1|2 or symlink/hardlink)
-	if hasToken(raw, "linkname=") &&
-		(hasToken(raw, "tar ") || hasToken(raw, "typeflag=")) &&
-		(hasToken(raw, "symlink") || hasToken(raw, "hardlink") || hasToken(raw, "typeflag=1") || hasToken(raw, "typeflag=2")) {
+	terms := facts.maskedTerms(archiveTerms, raw, mask)
+	if terms.has(archiveLink) && terms.has(archiveTar) && terms.has(archiveType) {
 		return scalarProof{ClassFileUpload, "tar_link_upload"}
 	}
-	// Binary or hex-escaped ZIP magic polyglots (ZIP+PE, ZIP+PDF, GIF+ZIP, PNG+ZIP, ZIP+traversal)
-	hasZipMagic := hasToken(raw, `pk\x03\x04`) || hasToken(raw, "pk\x03\x04")
-	if hasZipMagic {
-		if hasToken(raw, "mz") || hasToken(raw, "../") || hasToken(raw, "%pdf-") ||
-			sliceHasPrefixASCII(raw, "gif89a") || sliceHasPrefixASCII(raw, "gif87a") ||
-			hasToken(raw, "\x89png") {
-			return scalarProof{ClassFileUpload, "zip_polyglot_upload"}
-		}
+	if terms.has(archiveMagic) && (terms.has(archiveMarker) || sliceHasPrefixASCII(raw, "gif89a") || sliceHasPrefixASCII(raw, "gif87a")) {
+		return scalarProof{ClassFileUpload, "zip_polyglot_upload"}
 	}
 	return scalarProof{}
 }
