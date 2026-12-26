@@ -292,7 +292,7 @@ func TestScreenDecodedMarkupPair(t *testing.T) {
 				v.vector[d] = 1
 			}
 			field := httpParamRef{loc: tc.loc, value: tc.raw}
-			v.context(field, &tc.meta, sc, e, &PVec2x{})
+			v.context(field, &tc.meta, sc, e, &PVec2x{}, nil)
 			if v.markupPair != tc.want {
 				pos, _ := sc.TrackChainPositions(ragel.TrackDecoded)
 				t.Fatalf("%s %d bytes: pair=%v want %v, positions=%+v", tc.loc, len(tc.raw), v.markupPair, tc.want, pos)
@@ -301,7 +301,7 @@ func TestScreenDecodedMarkupPair(t *testing.T) {
 				continue
 			}
 			v.markupPair = false
-			v.context(field, &tc.meta, sc, e, &PVec2x{Dim2xSuppressSourceCode: 1})
+			v.context(field, &tc.meta, sc, e, &PVec2x{Dim2xSuppressSourceCode: 1}, nil)
 			if v.markupPair {
 				t.Fatal("code treated as a scalar")
 			}
@@ -309,7 +309,7 @@ func TestScreenDecodedMarkupPair(t *testing.T) {
 			if _, err := p.ScanStream([]byte(tc.raw), 0, opts, sc); err != nil {
 				t.Fatal(err)
 			}
-			v.context(field, &tc.meta, sc, e, &PVec2x{})
+			v.context(field, &tc.meta, sc, e, &PVec2x{}, nil)
 			if v.markupPair {
 				t.Fatal("missing positions treated as disjoint")
 			}
@@ -335,7 +335,7 @@ func TestScreenResolutionRequiresIsolatedCues(t *testing.T) {
 		for _, d := range dims {
 			v.vector[d] = 1
 		}
-		v.context(httpParamRef{loc: loc, name: name, value: raw}, &httpFieldMeta{}, sc, eng, &PVec2x{})
+		v.context(httpParamRef{loc: loc, name: name, value: raw}, &httpFieldMeta{}, sc, eng, &PVec2x{}, nil)
 		return v
 	}
 	const link = "p%3Dhttps%3A%2F%2Fdocs.example%2Fhelp%26lang%3Den"

@@ -566,6 +566,21 @@ func (w *HTTPRegionWorkspace) shareValueFacts(prev, next *httpFieldMeta) {
 	}
 }
 
+// Only the original wire track may contribute a complete transfer.
+func (w *HTTPRegionWorkspace) wireProjection(m *httpFieldMeta, st *ragel.StreamStats) *fieldProjections {
+	if m != nil && maskHas(&st.RawByteMask, '%') {
+		return w.fieldViews(m)
+	}
+	return nil
+}
+
+func (w *HTTPRegionWorkspace) argumentProjection(m *httpFieldMeta, raw []byte, value string) *fieldProjections {
+	if len(value) > 0 && len(value) == len(raw) && &unsafeStrBytes(value)[0] == &raw[0] {
+		return w.fieldViews(m)
+	}
+	return nil
+}
+
 func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
 	if m != w.projections.meta {
 		w.projections.reset()
@@ -1193,7 +1208,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	if featureplan.Eager || !w.projectScannedToken(raw, &v, pending, meta) {
 		sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 		summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
-		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
+		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending, w.wireProjection(meta, &sc.Stats))
 		if w.refocus && sc.Stats.BytesTotal < len(raw) {
 			w.refocused++
 		}
@@ -1355,7 +1370,7 @@ func (w *HTTPRegionWorkspace) inspectScalarTokenFast(index int, loc ParamLocatio
 		m := &w.views.fields[index]
 		if m.semanticValue() && !m.filename && !m.fileContent && !m.literal && m.invalidEscapes == 0 {
 			if !cleanNoEqPct || mayBeCleanEncodedScalar(raw) {
-				kind = m.encodedRaw(raw).behavior()
+				kind = w.fieldViews(m).encodedMasked(raw, nil).behavior()
 			}
 		}
 		if kind == 0 && (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly {
@@ -2338,7 +2353,7 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 				var summary segmentSummary
 				sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 				summarizePreScannedSegment(e, &tmpW.embed, raw, sp, 0, &summary)
-				fullProjection.projectScannedSegment(e, &tmpW.embed, raw, raw, sp, SensitivityBalanced, st.LexUnclosedQuote, st.LexBracketImb, false, false, &summary, &vRef, nil)
+				fullProjection.projectScannedSegment(e, &tmpW.embed, raw, raw, sp, SensitivityBalanced, st.LexUnclosedQuote, st.LexBracketImb, false, false, &summary, &vRef, nil, nil)
 				finalizeSingleSegmentGenre(&vRef, &summary, SensitivityBalanced)
 			}
 			if maxParamSlotAttack(&vRef) != 0 {
@@ -2415,7 +2430,7 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 				var summary segmentSummary
 				sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 				summarizePreScannedSegment(e, &tmpW.embed, raw, sp, 0, &summary)
-				fullProjection.projectScannedSegment(e, &tmpW.embed, raw, raw, sp, SensitivityBalanced, st.LexUnclosedQuote, st.LexBracketImb, false, false, &summary, &vRef, nil)
+				fullProjection.projectScannedSegment(e, &tmpW.embed, raw, raw, sp, SensitivityBalanced, st.LexUnclosedQuote, st.LexBracketImb, false, false, &summary, &vRef, nil, nil)
 				finalizeSingleSegmentGenre(&vRef, &summary, SensitivityBalanced)
 			}
 			if maxParamSlotAttack(&vRef) != 0 {

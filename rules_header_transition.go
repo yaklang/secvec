@@ -404,20 +404,20 @@ func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scala
 // jsonView is supplied only for a completed, case-preserving JSON
 // projection. A generic decoded track may contain other transforms.
 func encodedCRLFWithJSON(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte) scalarProof {
-	return checkLineViews(raw, dec, isJSONStr, rm, dm, jsonView, literalEvidence{}, literalEvidence{})
+	return (*fieldProjections)(nil).checkLineViews(raw, dec, isJSONStr, rm, dm, jsonView, literalEvidence{}, literalEvidence{})
 }
 
-func streamedLineProof(sc *ragel.Scratch, raw, dec []byte, isJSONStr bool) scalarProof {
+func (views *fieldProjections) streamedLineProof(sc *ragel.Scratch, raw, dec []byte, isJSONStr bool) scalarProof {
 	st := &sc.Stats
 	r := trackLiterals(sc, ragel.TrackRaw, len(raw))
 	var d literalEvidence
 	if len(dec) > 0 {
 		d = trackLiterals(sc, ragel.TrackDecoded, len(dec))
 	}
-	return checkLineViews(raw, dec, isJSONStr, &st.RawByteMask, &st.NormByteMask, nil, r, d)
+	return views.checkLineViews(raw, dec, isJSONStr, &st.RawByteMask, &st.NormByteMask, nil, r, d)
 }
 
-func checkLineViews(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte, r, d literalEvidence) scalarProof {
+func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte, r, d literalEvidence) scalarProof {
 	if len(raw) < 6 || len(raw) > 1536 {
 		return scalarProof{}
 	}
@@ -461,11 +461,11 @@ func checkLineViews(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView
 	if (isJSONStr || containsFoldSlice(raw, `\u000d`) || containsFoldSlice(raw, `\u000a`)) && findByte(raw, '\\') >= 0 {
 		if jsonView != nil {
 			view = jsonView
-		} else if v, ok := decodeJSONField(raw, buf1[:0], false); ok {
+		} else if v, ok := views.json(raw, buf1[:0], false); ok {
 			view = v
 		}
-	} else if findByte(raw, '%') >= 0 {
-		if v, ok := singlePercentDecodeUTF8(raw, !isJSONStr, buf1[:0]); ok {
+	} else if rm != nil && maskHas(rm, '%') || rm == nil && findByte(raw, '%') >= 0 {
+		if v, ok := views.text(raw, nil, nil, !isJSONStr, buf1[:0]); ok {
 			view = v
 		} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0 || decFacts&lineBreaks != 0) {
 			view = dec

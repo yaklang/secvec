@@ -305,10 +305,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		return
 	}
 	if meta.argument != 0 {
-		var fields *fieldProjections
-		if len(f.value) > 0 && len(f.value) == len(w.frame.batch.rawSlices[index]) && &unsafeStrBytes(f.value)[0] == &w.frame.batch.rawSlices[index][0] {
-			fields = w.fieldViews(meta)
-		}
+		fields := w.argumentProjection(meta, w.frame.batch.rawSlices[index], f.value)
 		if kind, field, state := fields.argumentBehavior(sc, f, meta); kind != 0 {
 			if !(kind == HTTPBehaviorSQL && state != nil && state.at(0) == argSelect &&
 				isBenignStandaloneORMField(sc, w.engine, w.frame.batch.rawSlices[index], f, meta)) {
@@ -359,7 +356,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			if st.BytesTotal == len(rawSlice) && !keyChangesView {
 				rawAbsent = absentClassical(sc, ragel.TrackRaw, w.engine)
 			}
-			cm, ok = trackLiterals(sc, ragel.TrackRaw, len(rawSlice)).classicalView(rawSlice, f.name, st.RawByteMask, st.BytesTotal, allowSSRF, rawAbsent)
+			cm, ok = trackLiterals(sc, ragel.TrackRaw, len(rawSlice)).classicalView(rawSlice, f.name, st.RawByteMask, st.BytesTotal, allowSSRF, rawAbsent, w.wireProjection(meta, st))
 		}
 		serFlags := ghostSer | cm.serialized
 		serState := mergeSerializationState(ghostSerState, cm.serialState)
@@ -395,7 +392,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 				if !meta.truncated && !keyChangesView {
 					decAbsent = absentClassical(sc, ragel.TrackDecoded, w.engine)
 				}
-				cmDec, okDec = trackLiterals(sc, ragel.TrackDecoded, len(sc.NormBytes())).classicalView(sc.NormBytes(), f.name, st.NormByteMask, st.NormLen, allowSSRF, decAbsent)
+				cmDec, okDec = trackLiterals(sc, ragel.TrackDecoded, len(sc.NormBytes())).classicalView(sc.NormBytes(), f.name, st.NormByteMask, st.NormLen, allowSSRF, decAbsent, nil)
 			}
 			if meta.truncated && (!okDec || !cmDec.isThreat || cmDec.behavior != clsBehXXE) {
 				cmDec, okDec = classicalInspectMatch{}, false
@@ -921,7 +918,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				}
 				if meta.cookieToken(rawSlice, rawMask, false, true) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
-						if p := meta.encodedRawMasked(rawSlice, rawMask); p.family != "" {
+						if p := w.fieldViews(meta).encodedMasked(rawSlice, rawMask); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 						}
 					}
@@ -939,7 +936,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				st.NormLen == len(rawSlice) && !(maskHas(rawMask, '+') && operandStarts(rawSlice, "+A")) {
 				if meta.cookieToken(rawSlice, rawMask, false, true) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
-						if p := meta.encodedRawMasked(rawSlice, rawMask); p.family != "" {
+						if p := w.fieldViews(meta).encodedMasked(rawSlice, rawMask); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 						}
 					}
@@ -1889,7 +1886,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				p, tr = w.fieldViews(m).largeJSONProof(raw, false, nil), ragel.TrackDecoded
 			}
 		} else if st.RawByteMask[0]&(1<<'%'|1<<'$'|1<<'\r'|1<<'\n') != 0 || st.HighBytes != 0 {
-			if cp := streamedLineProof(sc, raw, nil, true); cp.family != "" {
+			if cp := w.fieldViews(m).streamedLineProof(sc, raw, nil, true); cp.family != "" {
 				p, tr = cp, ragel.TrackDecoded
 			} else if maskHas(&st.RawByteMask, '%') && len(raw) <= maxProofBytes {
 				if hp := w.fieldViews(m).assignments(false).hppNamedScalarProof([]byte(f.name), raw); hp.family != "" {

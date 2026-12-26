@@ -299,10 +299,13 @@ func inspectMaskedClassicalKey(raw []byte, keyName string, mask [4]uint64, n int
 // absent carries proofs for a complete, already scanned view. Keep the
 // general path for different windows and for key-specific policies.
 func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
-	return literalEvidence{}.classicalView(raw, keyName, mask, n, allowSSRF, absent)
+	return literalEvidence{}.classicalView(raw, keyName, mask, n, allowSSRF, absent, nil)
 }
 
-func (facts literalEvidence) classicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
+func (facts literalEvidence) classicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan, wire *fieldProjections) (classicalInspectMatch, bool) {
+	if len(raw) != n {
+		wire = nil
+	}
 	if len(keyName) >= 9 && hasPrototypePollutionPath(keyName) {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
@@ -310,12 +313,12 @@ func (facts literalEvidence) classicalView(raw []byte, keyName string, mask [4]u
 		}, true
 	}
 	if isJavaKey, isDollarKey := isPolymorphicTypeKeyName(keyName); isJavaKey || isDollarKey {
-		return facts.classicalPlanFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true, nil)
+		return facts.classicalPlanFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true, wire)
 	}
 	if len(raw) != n {
 		return inspectDeserializationAndClassical(raw, keyName, allowSSRF)
 	}
-	return facts.classicalField(raw, mask, allowSSRF, absent)
+	return facts.projectClassical(raw, mask, allowSSRF, absent, wire)
 }
 
 func inspectClassicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {

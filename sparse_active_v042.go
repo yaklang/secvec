@@ -565,7 +565,7 @@ func (w *HTTPRegionWorkspace) projectObserverZeroSignalVec(index int, shape uint
 			var summary segmentSummary
 			sp := SegmentSpan{Start: 0, End: rawLen, Kind: SegKindPlain}
 			summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
-			fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, st.LexUnclosedQuote, st.LexBracketImb, false, false, &summary, bv, pending)
+			fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, st.LexUnclosedQuote, st.LexBracketImb, false, false, &summary, bv, pending, w.wireProjection(&w.views.fields[index], st))
 			finalizeSingleSegmentGenre(bv, &summary, SensitivityBalanced)
 		}
 		var win ragel.SyntaxWindow

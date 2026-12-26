@@ -20,7 +20,7 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"payload_field_decode.go",
 		"field_projections.go", "destination_plan.go",
 		"field_literals.go",
-		"http_field_plan.go", "http_cookie_plan.go", "http_form_plan.go",
+		"http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_form_plan.go",
 		"island_words.go",
 		"island_symbols.go",
 		"payload_primitives.go",
@@ -200,7 +200,7 @@ func TestRelativeReferenceGuard(t *testing.T) {
 // substring matcher here would undo the work sharing between consumers.
 func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, name := range []string{"field_literals.go", "http_field_plan.go", "http_cookie_plan.go", "http_form_plan.go", "field_projections.go", "destination_plan.go", "island_words.go"} {
+	for _, name := range []string{"field_literals.go", "http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_form_plan.go", "field_projections.go", "destination_plan.go", "island_words.go"} {
 		f, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -213,6 +213,11 @@ func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				switch v := n.(type) {
 				case *ast.ForStmt, *ast.RangeStmt:
+					if rng, ok := v.(*ast.RangeStmt); ok && name == "http_admission_text.go" && fn.Name.Name == "compileAdmissionText" {
+						if table, ok := rng.X.(*ast.Ident); ok && (table.Name == "values" || table.Name == "prototypeLiterals") {
+							break
+						}
+					}
 					if rng, ok := v.(*ast.RangeStmt); ok && name == "http_form_plan.go" && fn.Name.Name == "compileFormFields" {
 						if table, ok := rng.X.(*ast.Ident); ok && table.Name == "segmentByte" {
 							break
@@ -327,5 +332,52 @@ func TestHTTPUnresolvedFieldsHaveOneExecution(t *testing.T) {
 			}
 			return true
 		})
+	}
+}
+
+// Consumers of committed fields may not reconstruct the transport.
+func TestHTTPCommittedFieldTransport(t *testing.T) {
+	files := token.NewFileSet()
+	for path, names := range map[string][]string{
+		"http_screen.go":         {"context"},
+		"http_html_example.go":   {"verifiedHTMLExample"},
+		"http_structure.go":      {"verifiedCaption"},
+		"http_admission_text.go": {"tagField", "cookieRecordField", "projectAdmission"},
+	} {
+		f, err := parser.ParseFile(files, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			found := false
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Name.Name != name {
+					continue
+				}
+				found = true
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					var id string
+					switch c := call.Fun.(type) {
+					case *ast.Ident:
+						id = c.Name
+					case *ast.SelectorExpr:
+						id = c.Sel.Name
+					}
+					switch id {
+					case "Decode", "unhex", "singlePercentDecodeUTF8", "singlePercentDecodeKeepNul", "unescapeJSONFieldView", "decodeJSONField", "decodeSingleLayerPercentPreC99", "percentDecodePreserveCase":
+						t.Errorf("%s: %s must use the committed field spelling", files.Position(n.Pos()), id)
+					}
+					return true
+				})
+			}
+			if !found {
+				t.Errorf("missing tracked field consumer %s in %s", name, path)
+			}
+		}
 	}
 }

@@ -217,7 +217,7 @@ func TestStreamedHeaderAndUploadLiterals(t *testing.T) {
 				}
 			}
 			rm, dm := &sc.Stats.RawByteMask, &sc.Stats.NormByteMask
-			if g, w := streamedLineProof(sc, raw, dec, false), encodedCRLFTracks(raw, dec, false, rm, dm); g != w {
+			if g, w := (*fieldProjections)(nil).streamedLineProof(sc, raw, dec, false), encodedCRLFTracks(raw, dec, false, rm, dm); g != w {
 				t.Fatalf("line classification for %q got %+v want %+v", item.lit, g, w)
 			}
 		}

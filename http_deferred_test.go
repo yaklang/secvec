@@ -315,7 +315,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 		sp := SegmentSpan{End: len(raw), Kind: SegKindPlain}
 		summarizePreScannedSegment(e, ws, raw, sp, 0, &sum)
 		ws.witness = w.embed.witness
-		fullProjection.projectScannedSegment(e, ws, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, false, false, &sum, &want, nil)
+		fullProjection.projectScannedSegment(e, ws, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, false, false, &sum, &want, nil, nil)
 		finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
 		if ws.witness.morphologyOnly || maxParamSlotAttack(&want) != 0 {
 			t.Fatal("stale projection or nonzero risk")

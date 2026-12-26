@@ -151,7 +151,7 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.
 		}
 		if hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw) ||
 			mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) ||
-			(mayBeEncodedScalarMask(raw, rm) && meta.encodedRawMasked(raw, rm).family != "") ||
+			(mayBeEncodedScalarMask(raw, rm) && w.fieldViews(meta).encodedMasked(raw, rm).family != "") ||
 			(hasNorm && isPureBase64Mask(vm)) {
 			return false
 		}
@@ -198,12 +198,12 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.
 		if (rm[0]&hdrSyntax0) != 0 || (rm[1]&hdrSyntax1) != 0 {
 			return false
 		}
-		return !hasMagicB64OrSerLead(raw) && (!mayBeEncodedScalarMask(raw, rm) || meta.encodedRawMasked(raw, rm).family == "")
+		return !hasMagicB64OrSerLead(raw) && (!mayBeEncodedScalarMask(raw, rm) || w.fieldViews(meta).encodedMasked(raw, rm).family == "")
 	case LocCookie:
 		if meta.component != httpValueOnly {
 			return false
 		}
-		rawEncOK := !hasMagicB64OrSerLead(raw) && (!mayBeEncodedScalarMask(raw, rm) || meta.encodedRawMasked(raw, rm).family == "")
+		rawEncOK := !hasMagicB64OrSerLead(raw) && (!mayBeEncodedScalarMask(raw, rm) || w.fieldViews(meta).encodedMasked(raw, rm).family == "")
 		if !rawEncOK {
 			return false
 		}

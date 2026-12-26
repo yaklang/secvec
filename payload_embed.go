@@ -462,7 +462,7 @@ func (projection payloadProjection) evaluatePreScannedSegmentVector(
 	outSum *segmentSummary,
 ) PVec2x {
 	var v PVec2x
-	projection.projectScannedSegment(eng, ws, fullDoc, seg, sp, profile, docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum, &v, nil)
+	projection.projectScannedSegment(eng, ws, fullDoc, seg, sp, profile, docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum, &v, nil, nil)
 	return v
 }
 
@@ -485,7 +485,7 @@ func (projection payloadProjection) projectScannedSegment(
 	allowNeedleFocus bool,
 	reuseCleanSummary bool,
 	outSum *segmentSummary,
-	v2 *PVec2x, pending *pendingSpectrum,
+	v2 *PVec2x, pending *pendingSpectrum, wire *fieldProjections,
 ) (primitives bool) {
 	ws.witness.ready, ws.witness.morphologyOnly = false, false
 	outSum.serializedContent = 0
@@ -535,6 +535,9 @@ func (projection payloadProjection) projectScannedSegment(
 		}
 	}
 
+	if len(morphSrc) != len(seg) {
+		wire = nil
+	}
 	// Copy Ragel chain & bigram results onto local fixed arrays BEFORE any needle-focus scan
 	// (avoid zeroing 2.3 KiB of stack arrays on the ~95% of HTTP fields with zero chain hits).
 	useUnfenced := profile != SensitivityStrict && (authenticFencedDoc || profile == SensitivityCodeAndDocSafe)
@@ -738,7 +741,7 @@ func (projection payloadProjection) projectScannedSegment(
 			v2[Dim2xSuppressCleanStruct] = .95
 		}
 		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
-			if cm, ok := trackLiterals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, "", st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng)); !ok && cm.serialized == 0 {
+			if cm, ok := trackLiterals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, "", st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng), wire); !ok && cm.serialized == 0 {
 				ws.witness = segmentWitness{ready: true, decodedReady: true}
 			}
 		}
@@ -749,7 +752,7 @@ func (projection payloadProjection) projectScannedSegment(
 	// Project zero-prim v0.3.5 GhostBits, compressed/multi-format deserialization, and classical CWE
 	// state-machine witnesses into [0..127] without perturbing already-scored Ragel primitives.
 	if !outSum.inCodeFence && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 {
-		if eng.projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive, ws) {
+		if eng.projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive, ws, wire) {
 			primitives = true
 		}
 		ws.witness.ready = len(morphSrc) == len(seg) && st.BytesTotal == len(seg)

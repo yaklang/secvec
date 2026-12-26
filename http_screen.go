@@ -106,7 +106,7 @@ func rpcResourceName(s string) bool {
 
 // Use the lane's byte sets even when URL encoding hid punctuation. Never
 // infer a benign interpretation from a low model score alone.
-func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x) {
+func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x, wire *fieldProjections) {
 	st := &sc.Stats
 	v := &s.vector
 	if meta.truncated || meta.broken || meta.conflict || v[DimValueMixed] != 0 || st.Ctrls != 0 || st.NullBytes != 0 ||
@@ -143,14 +143,9 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	}
 	if (s.bare || s.redirect) && !s.canary && !s.obfuscated && !s.eventAttr &&
 		f.loc != LocPath && !meta.overflow && has(Dim2xSubOpenRedirect) && len(f.value) <= 1024 {
-		val := f.value
-		var decBuf [1024]byte
+		val, transportVal := f.value, f.value
 		if st.HasDecoded {
-			if dec, ok := percentDecodePreserveCase(f.value, decBuf[:0]); ok {
-				val = dec
-			} else {
-				val = string(sc.NormBytes())
-			}
+			val, transportVal = wire.screenURL(f.value, sc, f.loc == LocQuery || meta.container == httpForm || f.loc == LocCookie)
 		}
 		if cleanProtocolRelativeURL(val, true) && hasOnlyUppercaseURLMacros(val) &&
 			v[DimPrimTemplateExpr] < .50 && v[Dim2xSubSSTIEngine] < .50 {
@@ -160,12 +155,6 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		}
 		// A resource exception requires literal URL separators after
 		// transport decoding. Compatibility folding can manufacture "//".
-		transportVal := f.value
-		if st.HasDecoded && (f.loc == LocQuery || meta.container == httpForm || f.loc == LocCookie) {
-			if dec, ok := singlePercentDecodeUTF8([]byte(f.value), false, decBuf[:0]); ok {
-				transportVal = string(dec)
-			}
-		}
 		literalAuthority := strings.HasPrefix(transportVal, "//")
 		if literalAuthority && !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !meta.navigationTarget && !httpValueIntersects(mask, unsafeURLBytes) &&
 			!has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) &&
@@ -372,26 +361,39 @@ func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
 	return true
 }
 
-func percentDecodePreserveCase(s string, dst []byte) (string, bool) {
-	for round := 0; round < 2; round++ {
-		if !strings.Contains(s, "%") {
-			break
-		}
-		dst = dst[:0]
-		for i := 0; i < len(s); i++ {
-			if s[i] == '%' && i+2 < len(s) {
-				hi, lo := unhex(s[i+1]), unhex(s[i+2])
-				if hi >= 0 && lo >= 0 {
-					dst = append(dst, byte(hi<<4|lo))
-					i += 2
-					continue
-				}
+// Both checks consume the same case-preserving transfer, but the
+// authority proof accepts exactly one strict layer. A second, nested
+// spelling is a separate view and only applicable to the macro check.
+func (v *fieldProjections) screenURL(value string, sc *ragel.Scratch, authority bool) (macro, literal string) {
+	raw := unsafeStrBytes(value)
+	var scratch [1024]byte
+	var view []byte
+	var m [4]uint64
+	literal = value
+	if v != nil {
+		view, m, _ = v.layer(raw, sc, false, containerPlan)
+		if authority {
+			if b, _, ok := v.layer(raw, sc, false, uriTextPlan); ok {
+				literal = string(b)
 			}
-			dst = append(dst, s[i])
 		}
-		s = string(dst)
+	} else {
+		layer := containerPlan.Project(scratch[:0], raw, nil)
+		view, m, _, _ = layer.Read(containerPlan)
+		if authority {
+			if b, _, ok, known := layer.Read(uriTextPlan); known && ok {
+				literal = string(b)
+			}
+		}
 	}
-	return s, !strings.Contains(s, "%")
+	if maskHas(&m, '%') {
+		m = [4]uint64{}
+		view, _ = containerPlan.Decode(scratch[:0], view, &m)
+		if maskHas(&m, '%') {
+			return string(sc.NormBytes()), literal
+		}
+	}
+	return string(view), literal
 }
 
 func hasOnlyUppercaseURLMacros(s string) bool {

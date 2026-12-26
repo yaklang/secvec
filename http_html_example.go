@@ -2,14 +2,7 @@
 
 package secvec
 
-import (
-	"bytes"
-	"sync"
-
-	"github.com/yaklang/minirehs/ragel"
-)
-
-var htmlExampleBuffer = sync.Pool{New: func() any { return new([3 * maxHTMLExampleBytes]byte) }}
+import "github.com/yaklang/minirehs/ragel"
 
 // Some unkeyed fragments contain a literal '='. Only accept one
 // contiguous pair in its original frame, never a reconstructed string.
@@ -21,7 +14,7 @@ func completeFormPair(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.St
 
 // Reconstruct one complete application value. The normalized search
 // track can remove syntax and must never be used to prove a benign field.
-func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
+func (w *HTTPRegionWorkspace) verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
 	st := &sc.Stats
 	// Exclude unrelated markup before acquiring a transport buffer.
 	// A normalized prefix can only select the verifier, never prove the value.
@@ -43,19 +36,19 @@ func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel
 		st.HexUniEsc != 0 && (form || st.HexUniEsc != st.JSONASCIIEscapes) {
 		return false
 	}
-	if form && bytes.IndexAny(raw, "%+") < 0 || !form && bytes.IndexByte(raw, '\\') < 0 {
+	if form && st.RawByteMask[0]&(1<<'%'|1<<'+') == 0 || !form && !maskHas(&st.RawByteMask, '\\') {
 		if len(raw) > maxHTMLExampleBytes {
 			return false
 		}
 		return plainHTML(raw) != ""
 	}
-	buf := htmlExampleBuffer.Get().(*[3 * maxHTMLExampleBytes]byte)
+	views := w.fieldViews(m)
 	var view []byte
 	var ok bool
 	if form {
-		view, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
+		view, ok = views.text(raw, st, sc, true, nil)
 	} else {
-		view, ok = unescapeJSONFieldView(raw, buf[:0])
+		view, ok = views.json(raw, nil, true)
 	}
 
 	if ok && len(view) <= maxHTMLExampleBytes {
@@ -69,7 +62,5 @@ func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel
 			ok = kind != "" && (st.HexUniEsc == 0 || kind == "component")
 		}
 	}
-	clear(buf[:len(raw)])
-	htmlExampleBuffer.Put(buf)
 	return ok && len(view) <= maxHTMLExampleBytes
 }

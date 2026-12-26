@@ -300,7 +300,17 @@ def setup_passes(sources):
             "read": 'svprobe.Visit("form.independent",raw,nil)',
             "proof": 'svprobe.Add("form.wire_proof",len(raw))',
         },
-        "mr/percent_plan": {"decode": 'svprobe.Visit("percent_decode",src,p)'},
+        # Keep transfer spelling independent of strict rejection and
+        # validation policy. Distinct plus modes may need different views.
+        "mr/percent_plan": {"decode": (
+            'if p!=nil {svprobe.Visit("percent_decode",src,p); '
+            'svprobe.Visit("percent_spelling",src,[2]bool{p.options.PlusAsSpace,p.options.EscapedPlusAsSpace})}'
+        )},
+        "http_admission_text": {"projectAdmission": (
+            'svprobe.Visit("admission_text",raw,p); if encoded {'
+            'svprobe.Visit("percent_decode",raw,containerPlan); '
+            'svprobe.Visit("percent_spelling",raw,[2]bool{})}'
+        )},
         "mr/escape_plan": {"Decode": 'svprobe.Visit("escape_decode",src,p)'},
         "mr/literal_mask": {"Matches": 'svprobe.Visit("literal_plan",data,m)'},
         "mr/ascii_classifier": {

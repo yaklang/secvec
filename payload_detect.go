@@ -425,7 +425,7 @@ func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFl
 	summarizePreScannedSegment(e, ws, scanBuf, part, initial, &s.sum)
 	s.sum.mathFoldCount = ws.mathFoldCount
 	s.vector = PVec2x{}
-	primitives := fullProjection.projectScannedSegment(e, ws, scanDoc, scanBuf, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil)
+	primitives := fullProjection.projectScannedSegment(e, ws, scanDoc, scanBuf, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil, nil)
 	if ws.mathFoldCount > 0 {
 		if split := clamp01(float64(ws.mathFoldCount) / 3.0); split > s.vector[DimEvasionUnicodeSplit] {
 			s.vector[DimEvasionUnicodeSplit] = split

@@ -146,14 +146,6 @@ func (v *fieldProjections) text(raw []byte, st *ragel.StreamStats, sc *ragel.Scr
 // A complete raw token proof is independent of header, cookie and argument
 // policy. Share only a finished negative analysis, never an eligibility
 // check. Decoded tracks and stripped subspans must use another proof.
-func (m *httpFieldMeta) encodedRaw(raw []byte) scalarProof {
-	return m.encodedRawMasked(raw, nil)
-}
-
-func (m *httpFieldMeta) encodedRawMasked(raw []byte, mask *[4]uint64) scalarProof {
-	return m.encodedProjection(raw, mask, nil)
-}
-
 func (m *httpFieldMeta) encodedProjection(raw []byte, mask *[4]uint64, views *fieldProjections) scalarProof {
 	if m != nil && m.noEncodedProof {
 		return scalarProof{}

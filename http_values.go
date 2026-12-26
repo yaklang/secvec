@@ -292,7 +292,11 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 			if meta.argument == ragel.SyntaxSQL && dst.verified == 0 {
 				dst.computed = w.computedList(f, meta, sc, v) && w.uniqueReportKey(index)
 			}
-			dst.context(f, meta, sc, e, v)
+			var wire *fieldProjections
+			if (dst.bare || dst.redirect) && st.HasDecoded {
+				wire = w.argumentProjection(meta, w.frame.batch.rawSlices[index], f.value)
+			}
+			dst.context(f, meta, sc, e, v, wire)
 			dst.captureProvenance(w.frame.batch.rawSlices[index], f, meta, sc, e, v)
 			dst.evidenceTier = computeSlotEvidenceTier(dst, sc, e, st, v)
 		}

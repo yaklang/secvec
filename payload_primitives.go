@@ -671,7 +671,7 @@ func absentClassical(sc *ragel.Scratch, tr ragel.TrackKind, e *payloadRulesEngin
 // activated an attack primitive, preserving bit-exact legacy embeddings while closing blind spots.
 func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
 	v2 *PVec2x, act *primitiveFacts, outSum *segmentSummary,
-	morphSrc, normView []byte, decViewActive bool, ws *embedWorkspace,
+	morphSrc, normView []byte, decViewActive bool, ws *embedWorkspace, wire *fieldProjections,
 ) (activated bool) {
 	outSum.serializedContent = 0
 	outSum.benignSerialized = false
@@ -738,7 +738,7 @@ func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
 		}
 	}
 
-	cm, clsOK := trackLiterals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, "", m, st.BytesTotal, true, absentClassical(ws.sc, ragel.TrackRaw, eng))
+	cm, clsOK := trackLiterals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, "", m, st.BytesTotal, true, absentClassical(ws.sc, ragel.TrackRaw, eng), wire)
 	w.raw, w.rawOK = cm, clsOK
 	outSum.serializedContent |= cm.serialized
 	serState := mergeSerializationState(gm.serialState, cm.serialState)
@@ -752,7 +752,7 @@ func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
 	} else {
 		w.decodedReady = false
 		if !clsOK && decViewActive && len(normView) > 0 {
-			cmDec, okDec := trackLiterals(ws.sc, ragel.TrackDecoded, len(normView)).classicalView(normView, "", st.NormByteMask, st.NormLen, true, absentClassical(ws.sc, ragel.TrackDecoded, eng))
+			cmDec, okDec := trackLiterals(ws.sc, ragel.TrackDecoded, len(normView)).classicalView(normView, "", st.NormByteMask, st.NormLen, true, absentClassical(ws.sc, ragel.TrackDecoded, eng), nil)
 			w.decoded, w.decodedOK, w.decodedReady = cmDec, okDec, true
 			outSum.serializedContent |= cmDec.serialized
 			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {
