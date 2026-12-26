@@ -906,15 +906,6 @@ var (
 	printableCookiePlan = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, EscapedPlusAsSpace: true, Reject: printableWireReject})
 )
 
-func decodeSingleLayerPercentPreC99(raw, dst []byte) ([]byte, [4]uint64, bool) {
-	var dm [4]uint64
-	v, ok := printableWirePlan.Decode(dst[:0:len(dst)], raw, &dm)
-	if !ok {
-		return nil, dm, false
-	}
-	return v, dm, true
-}
-
 func isCleanDotlessWireReqPath(reqPath []byte) bool {
 	n := len(reqPath)
 	if n < 1 || n > 512 || reqPath[0] != '/' {
@@ -1038,57 +1029,6 @@ func isWeekdayPrefixASCII(s []byte) bool {
 	default:
 		return false
 	}
-}
-
-func decodeSingleLayerCookiePercentPlusPreC99(raw, dst []byte) ([]byte, [4]uint64, bool) {
-	var dm [4]uint64
-	v, ok := printableCookiePlan.Decode(dst[:0:len(dst)], raw, &dm)
-	if !ok {
-		return nil, dm, false
-	}
-	return v, dm, true
-}
-
-func isStrictCleanTelemetryKVCookiePreC99(meta *httpFieldMeta, raw []byte, rm *[4]uint64, name string, w *HTTPRegionWorkspace) bool {
-	eng := w.engine
-	n := len(raw)
-	if n < 12 || n > 4096 || (rm[2]|rm[3]) != 0 || maskHas(rm, '\\') || maskHas(rm, ';') || maskHas(rm, '<') || maskHas(rm, '>') || maskHas(rm, '\'') || maskHas(rm, '$') {
-		return false
-	}
-	// Fast gate: must be either "&" + "=" telemetry KV (OptanonConsent, RT="z=1&...") or "ID=...:T=...:RT=...:S=..." / "uid%3D...%3Av%3D..." KV.
-	hasPct := maskHas(rm, '%')
-	if !((maskHas(rm, '&') || (hasPct && hasToken(raw, "%26"))) && (maskHas(rm, '=') || (hasPct && hasToken(raw, "%3d")))) {
-		if n <= 256 && !maskHas(rm, ' ') &&
-			(sliceHasPrefixASCII(raw, "id=") || sliceHasPrefixASCII(raw, "uid=") ||
-				(hasPct && (sliceHasPrefixASCII(raw, "id%3d") || sliceHasPrefixASCII(raw, "uid%3d")))) {
-			view := raw
-			vm := rm
-			var cdm [4]uint64
-			if hasPct {
-				var ok bool
-				view, cdm, ok = decodeSingleLayerPercentPreC99(raw, w.preSkipDecBuf[:256])
-				if !ok {
-					return false
-				}
-				vm = &cdm
-			}
-			if maskHas(vm, ':') && maskHas(vm, '=') {
-				const gadsAllowed0 = (uint64(0x3ff) << '0') | (1 << '-') | (1 << '.') | (1 << ':') | (1 << '=')
-				const gadsAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
-				if (vm[0]&^gadsAllowed0) == 0 && (vm[1]&^gadsAllowed1) == 0 &&
-					!hasToken(view, "..") && !hasTailExecExt(view) && !hasPrototypeBytesFoldMasked(view, vm) &&
-					meta.passesEncodedGuard(LocCookie, raw, view, rm, vm) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	dec, dm, ok := decodeSingleLayerCookiePercentPlusPreC99(raw, w.preSkipDecBuf[:])
-	if !ok || len(dec) < 8 {
-		return false
-	}
-	return (*fieldProjections)(nil).isStrictCleanTelemetryCookie(meta, nil, raw, dec, len(dec) != len(raw) || maskHas(rm, '+'), name, rm, &dm, nil, nil, eng)
 }
 
 func isCleanZeroEscapeGraphQLSelectionField(w *HTTPRegionWorkspace, f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) bool {
@@ -1415,7 +1355,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true
 			}
-			if n >= 12 && isStrictCleanTelemetryKVCookiePreC99(fm, raw, &rm, f.name, w) {
+			if n >= 12 && w.telemetryField(fm, lane, raw, &rm, f.name) {
 				shape := uint8(DimAlphaIdentPurity + 1)
 				fit := float32(0.22)
 				if maskHas(&rm, '+') {

@@ -241,3 +241,72 @@ func (m *httpFieldMeta) labelRoles(raw []byte, eng *payloadRulesEngine) byte {
 	}
 	return m.labelRecord
 }
+
+// A colon-separated record requires a declared key at the literal start.
+// An ampersand-separated record instead uses the committed decoded alphabet.
+// Neither the encoded suffix nor the value can establish the key by itself.
+var telemetryDots = compileFieldLiterals([]ragel.LiteralBit{{Text: ".."}})
+var telemetryID = compileWireForms(`[uU]?[iI][dD](?:=|%3[dD])`)
+
+// Bind only complete wire fields. The permissive spelling remains available
+// to the main visitor even if this admission rule rejected the field.
+func (w *HTTPRegionWorkspace) admissionPercent(m *httpFieldMeta, lane int, raw []byte) *ragel.PercentProjection {
+	if m.pendingLayer != 0 {
+		if a := w.layers[m.pendingLayer-1]; a != nil && a.owner == m {
+			return &a.layer
+		}
+	}
+	a := w.reserveLayer(m, lane, len(raw))
+	a.layer = containerPlan.ProjectField(a.data[:0], raw, nil)
+	w.fieldViews(m).lane[0] = a.layer
+	return &a.layer
+}
+
+func (w *HTTPRegionWorkspace) telemetryField(meta *httpFieldMeta, lane int, raw []byte, rm *[4]uint64, name string) bool {
+	n := len(raw)
+	if n < 12 || n > 4096 || (rm[2]|rm[3]) != 0 || rm[0]&(1<<';'|1<<'<'|1<<'>'|1<<'\''|1<<'$') != 0 || maskHas(rm, '\\') {
+		return false
+	}
+	pct := maskHas(rm, '%')
+	if !maskHas(rm, '=') && !(pct && maskHas(rm, '3') && maskLetter(rm, 'd')) {
+		return false
+	}
+	maybeList := maskHas(rm, '&') || pct && maskHas(rm, '2') && maskHas(rm, '6')
+	maybeID := n <= 256 && !maskHas(rm, ' ') && (raw[0]|32 == 'i' || raw[0]|32 == 'u')
+	if !maybeList && !maybeID {
+		return false
+	}
+	view, vm := raw, *rm
+	if pct || maskHas(rm, '+') || meta.cookieProjection == 0 {
+		layer := w.admissionPercent(meta, lane, raw)
+		var ok bool
+		view, vm, ok, _ = layer.ReadInto(printableCookiePlan, w.preSkipDecBuf[:])
+		if !ok {
+			return false
+		}
+	} else {
+		exact := w.views.cookieMask[meta.cookieProjection-1]
+		vm[0], vm[1] = exact[0], exact[1]
+		if vm[0]&printableWireReject[0]|vm[1]&printableWireReject[1] != 0 {
+			return false
+		}
+	}
+	if !maskHas(&vm, '=') {
+		return false
+	}
+	if maskHas(&vm, '&') {
+		return len(view) >= 8 && (*fieldProjections)(nil).isStrictCleanTelemetryCookie(meta, nil, raw, view, len(view) != n || maskHas(rm, '+'), name, rm, &vm, nil, nil, w.engine)
+	}
+	if !maybeID || !maskHas(&vm, ':') {
+		return false
+	}
+	// This alphabet excludes both plus and space. Its membership is
+	// invariant under the telemetry list's plus normalization.
+	const digits = (uint64(0x3ff) << '0') | 1<<'-' | 1<<'.' | 1<<':' | 1<<'='
+	const letters = uint64(0x3ffffff)<<('A'-64) | uint64(0x3ffffff)<<('a'-64) | 1<<('_'-64)
+	if vm[0]&^digits|vm[1]&^letters != 0 {
+		return false
+	}
+	bits, _ := telemetryID.LongestPrefix(raw)
+	return bits != 0 && !telemetryDots.ContainsAny(view) && !hasTailExecExt(view) && !hasPrototypeBytesFoldMasked(view, &vm) && meta.passesEncodedGuard(LocCookie, raw, view, rm, &vm)
+}

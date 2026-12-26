@@ -97,3 +97,37 @@ func TestAdmissionLexicalFacts(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmissionTelemetryLayers(t *testing.T) {
+	w := new(HTTPRegionWorkspace)
+	w.engine = getRulesEngine()
+	defer w.Close()
+	for _, tc := range []struct {
+		src, plain string
+		pass       bool
+	}{
+		{"uid%3D123%3AT%3Dabc", "uid=123:T=abc", true},
+		{"id%3D123%3At%3Dabc%2B", "id=123:t=abc+", false},
+		{"lang=en%26mode%3Dfull", "lang=en&mode=full", true},
+		{"lang=en%2526mode%3dfull", "lang=en%26mode=full", false},
+		{"lang=en%26mode%3d%00", "lang=en&mode=\x00", false},
+		{"lang=en%26mode%3d%zz", "lang=en&mode=%zz", false},
+	} {
+		raw := []byte(tc.src)
+		rm := computeBytePresenceMask(raw)
+		for _, active := range []bool{true, false} {
+			m := new(httpFieldMeta)
+			if active {
+				w.projectAdmission(m, 0, raw, true, cookieRecordText)
+			}
+			if pass := w.telemetryField(m, 0, raw, &rm, "pref"); pass != tc.pass {
+				t.Errorf("%s pass=%v", tc.src, pass)
+			}
+			v := w.fieldViews(m)
+			data, _, ok, known := v.lane[0].Read(containerPlan)
+			if !known || !ok || string(data) != tc.plain || v.used[0] != 0 {
+				t.Errorf("%s lost wire projection %q", tc.src, data)
+			}
+		}
+	}
+}

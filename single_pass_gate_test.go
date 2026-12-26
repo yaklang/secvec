@@ -354,7 +354,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 		"http_structured_doc_verify.go": {"verifiedInertXMLDocument", "verifiedInertCodeConfigSnippet"},
 		"http_template_verify.go":       {"verifiedDeclarativeTemplate"},
 		"http_orm_sql_field.go":         {"verifiedORMQuery", "isVerifiedORMQueryView"},
-		"http_admission_text.go":        {"tagField", "cookieRecordField", "projectAdmission", "labelRoles"},
+		"http_admission_text.go":        {"tagField", "cookieRecordField", "projectAdmission", "labelRoles", "telemetryField"},
 	} {
 		f, err := parser.ParseFile(files, path, nil, 0)
 		if err != nil {
