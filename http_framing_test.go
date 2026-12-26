@@ -1,6 +1,9 @@
 package secvec
 
-import "testing"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"testing"
+)
 
 func TestAbsoluteHTTPQueryBoundary(t *testing.T) {
 	for _, tc := range []struct {
@@ -14,7 +17,10 @@ func TestAbsoluteHTTPQueryBoundary(t *testing.T) {
 		{"*", "*", ""},
 		{"store.example:443", "store.example:443", ""},
 	} {
-		path, query := splitPathQueryBytes([]byte(tc.target))
+		line := []byte("GET " + tc.target + " HTTP/1.1")
+		var v ragel.StartLine
+		httpStartPlan.Line(line, false, &v)
+		_, _, path, query, _ := requestFields(line, &v)
 		if string(path) != tc.path || string(query) != tc.query {
 			t.Errorf("target %q gave %q and %q", tc.target, path, query)
 		}
@@ -32,7 +38,11 @@ func TestHTTPAmbiguousTarget(t *testing.T) {
 		{"GET /hello", "/hello", true},
 		{"/hello", "/hello", true},
 	} {
-		_, target, ambiguous := parseRequestLineBytes([]byte(tc.line))
+		line := []byte(tc.line)
+		var v ragel.StartLine
+		httpStartPlan.Line(line, false, &v)
+		_, target, _, _, _ := requestFields(line, &v)
+		ambiguous := v.Ambiguous
 		if string(target) != tc.target || ambiguous != tc.ambiguous {
 			t.Errorf("line %q gave %q (ambiguous %v)", tc.line, target, ambiguous)
 		}

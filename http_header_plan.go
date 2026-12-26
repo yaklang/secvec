@@ -2,8 +2,6 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-var httpStartLines = requestColumns.Lines('\n', '\r')
-
 // Roles choose the consumer. Trust classification and the legacy
 // projection are independent properties of the same wire name.
 const (

@@ -2368,30 +2368,6 @@ func stripHostPortSlice(h []byte) []byte {
 	return h
 }
 
-var requestColumns = ragel.CompileColumnPlan(' ', '\t')
-
-func splitFirstRequestLine(line []byte) (rawMethod, target, ver []byte, hasTabOrDoubleSpace, ok bool) {
-	_, record := requestColumns.Split(line)
-	return splitRequestRecord(line, record)
-}
-
-func splitRequestRecord(line []byte, c ragel.Columns) (rawMethod, target, ver []byte, hasTabOrDoubleSpace, ok bool) {
-	if len(line) < 10 || c.HeadEnd < 3 || c.Start == c.End || c.Tail == len(line) || !isKnownRecordHTTPMethod(line[:c.HeadEnd]) {
-		return nil, nil, nil, false, false
-	}
-	ver = line[c.Tail:]
-	if len(ver) < 6 || !sliceHasPrefixASCII(ver, "http/") {
-		return nil, nil, nil, false, false
-	}
-	for _, ch := range ver[5:] {
-		if !jsonDigit(ch) && ch != '.' {
-			return nil, nil, nil, false, false
-		}
-	}
-	unusual := c.Start != c.HeadEnd+1 || c.Tail != c.End+1 || line[c.HeadEnd] != ' ' || line[c.End] != ' '
-	return line[:c.HeadEnd], line[c.Start:c.End], ver, unusual, true
-}
-
 func embeddedHTTPProtocolOrHeaderProof(b []byte) scalarProof {
 	return embeddedHTTPProtocolOrHeaderProofMode(b, true)
 }

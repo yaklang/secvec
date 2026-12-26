@@ -209,10 +209,10 @@ func (s *httpWireIntegrityState) recordEmbeddedSmuggle(slot int, loc ParamLocati
 	s.alertLoc = loc
 }
 
-func (s *httpWireIntegrityState) beginRequest(method string, rawReq, reqLine, target, rawPath []byte, checkBareLFUpfront bool) {
+func (s *httpWireIntegrityState) beginRequest(method string, rawReq, reqLine, auth, rawPath []byte, userinfo, checkBareLFUpfront bool) {
 	s.reqMethod = method
 	s.reqPath = rawPath
-	if auth, userinfo := extractAbsoluteURIAuthority(target); len(auth) > 0 {
+	if len(auth) > 0 {
 		s.reqAuthority = auth
 		if userinfo {
 			s.trust |= HTTPTrustHostAuthorityConflict
@@ -236,10 +236,6 @@ var inlineRequestHeaders = func() *miniMaskAC {
 	}
 	return newMiniMaskAC(patterns)
 }()
-
-func inlineEncodedRequestLineHeader(target []byte) bool {
-	return len(target) >= 16 && len(target) <= 512 && inlineRequestHeaders.matches(target[1:]) != 0
-}
 
 func isHTTP2PseudoHeaderOnHTTP1(ln []byte) bool {
 	for _, p := range [...]string{":method", ":path", ":authority", ":scheme", ":protocol", ":status", ":setting", ":rst-stream"} {
@@ -281,29 +277,18 @@ var pathWireTokens = func() *miniMaskAC {
 	return newMiniMaskAC(append(patterns, pathPrivilegeSpecs...))
 }()
 
-func inspectOuterRequestLineAndPath(reqLine, rawPath []byte, record ragel.Columns) httpWireAlertKind {
-	if bytes.HasPrefix(reqLine, []byte("PRI ")) && containsMIMEFoldASCII(reqLine[:min(len(reqLine), 40)], "HTTP/2.0") {
-		return wireAlertSmuggling
-	}
-	if rm, _, vr, wsAnom, ok := splitRequestRecord(reqLine, record); ok {
-		for _, c := range rm {
-			if c >= 'a' && c <= 'z' {
+func inspectOuterRequestLineAndPath(start *ragel.StartLine, rawPath []byte) httpWireAlertKind {
+	if start.RecordValid {
+		if start.RecordLower || start.Unusual || start.RecordVersion == "" {
+			return wireAlertSmuggling
+		}
+		switch start.RecordMethod {
+		case "PRI", "CONNECT", "TRACE", "TRACK", "DEBUG":
+			return wireAlertSmuggling
+		case "DELETE", "PUT", "PATCH":
+			if start.RecordVersion == "HTTP/1.0" {
 				return wireAlertSmuggling
 			}
-		}
-		if wsAnom {
-			return wireAlertSmuggling
-		}
-		if httpEqualFold(rm, "pri") || httpEqualFold(rm, "connect") ||
-			httpEqualFold(rm, "trace") || httpEqualFold(rm, "track") || httpEqualFold(rm, "debug") {
-			return wireAlertSmuggling
-		}
-		if !httpEqualFold(vr, "http/1.1") && !httpEqualFold(vr, "http/1.0") && !httpEqualFold(vr, "http/2") && !httpEqualFold(vr, "http/3") {
-			return wireAlertSmuggling
-		}
-		if httpEqualFold(vr, "http/1.0") &&
-			(httpEqualFold(rm, "delete") || httpEqualFold(rm, "put") || httpEqualFold(rm, "patch")) {
-			return wireAlertSmuggling
 		}
 	}
 	facts := pathWireTokens.matches(rawPath)
@@ -353,30 +338,6 @@ func hasMixedBareLFHeaders(raw []byte, afterReqLine int) bool {
 		}
 	}
 	return false
-}
-
-func extractAbsoluteURIAuthority(target []byte) (authority []byte, hasUserinfo bool) {
-	var rest []byte
-	switch {
-	case len(target) > 7 && httpHasPrefixFold(target, "http://"):
-		rest = target[7:]
-	case len(target) > 8 && httpHasPrefixFold(target, "https://"):
-		rest = target[8:]
-	default:
-		return nil, false
-	}
-	end := len(rest)
-	for i := 0; i < len(rest); i++ {
-		if rest[i] == '/' || rest[i] == '?' || rest[i] == '#' {
-			end = i
-			break
-		}
-	}
-	auth := rest[:end]
-	if at := bytes.LastIndexByte(auth, '@'); at >= 0 {
-		return auth[at+1:], true
-	}
-	return auth, false
 }
 
 type parsedTrustIP struct {

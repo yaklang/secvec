@@ -114,8 +114,9 @@ func TestHTTPResponseStatusField(t *testing.T) {
 		for _, end := range []string{"", "\r", "\r\n", "\n", "\r\r\n"} {
 			raw := []byte(status + end)
 			line, rest := nextHTTPLine(raw)
-			field, tail := httpStartLines.AfterFirst(raw)
-			if statusCodePrefix(field) != parseStatusCode(line) || !bytes.Equal(rest, tail) || (rest == nil) != (tail == nil) {
+			var e ragel.StartLine
+			_, tail := httpStartPlan.Split(raw, true, &e)
+			if e.Code != parseStatusCode(line) || !bytes.Equal(rest, tail) || (rest == nil) != (tail == nil) {
 				t.Fatalf("status mismatch length %d", len(raw))
 			}
 		}

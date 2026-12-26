@@ -559,8 +559,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	if len(rawReq) > 0 {
 		var body []byte
 
-		reqLine, remLines, outer, record := httpStartLines.Split(rawReq)
-		m, target, ambiguous := requestTarget(reqLine, outer)
+		var start ragel.StartLine
+		reqLine, remLines := httpStartPlan.Split(rawReq, false, &start)
+		m, target, rawPath, rawQuery, authority := requestFields(reqLine, &start)
+		ambiguous := start.Ambiguous
 		if ambiguous && sc.batch.regions != nil && sc.batch.regions.screen {
 			sc.batch.stats.mark(HTTPAmbiguousTarget)
 		}
@@ -570,14 +572,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			sketch.addPrefixStr("M:", m)
 		}
 
-		rawPath, rawQuery := splitPathQueryBytes(target)
 		rawPathBytes = rawPath
 		fd.RawPath = reqSliceString(rawReq, reqStr, rawPath)
 
 		pBatch := &sc.batch
 		pBatch.init()
 		unfoldHdrs := pBatch.regions != nil && pBatch.regions.screen && pBatch.regions.framing.UnfoldHeaders
-		pBatch.wireIntegrity.beginRequest(m, rawReq, reqLine, target, rawPath, unfoldHdrs)
+		pBatch.wireIntegrity.beginRequest(m, rawReq, reqLine, authority, rawPath, start.HasUserinfo, unfoldHdrs)
 		untrustedEdge := false
 		var screen *httpParamBatch
 		decodeBytes := maxDeobfuscatedHTTPBodyBytes
@@ -586,7 +587,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			decodeBytes = pBatch.regions.decodeBytes
 			untrustedEdge = pBatch.regions.framing.UntrustedClientIPHeaders
 			if r := pBatch.regions; r.checkEnvelope {
-				r.unsupportedLine = ambiguous || !supportedRequestLine(reqLine, target, rawReq, r.framing.WireMessage)
+				r.unsupportedLine = !start.Supported(r.framing.WireMessage)
 			}
 		}
 		sc.endpoint = append(sc.endpoint[:0], m...)
@@ -711,13 +712,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if len(pBatch.slots) > prev {
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocPath)
 				}
-			} else if inlineEncodedRequestLineHeader(target) {
+			} else if start.TargetHit {
 				prev := len(pBatch.slots)
 				pBatch.addBytes(LocPath, "_protocol", reqSliceString(rawReq, reqStr, target), target)
 				if len(pBatch.slots) > prev {
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocPath)
 				}
-			} else if wk := inspectOuterRequestLineAndPath(reqLine, rawPath, record); wk != wireAlertNone {
+			} else if wk := inspectOuterRequestLineAndPath(&start, rawPath); wk != wireAlertNone {
 				pBatch.wireIntegrity.recordAlert(wk, -1, LocPath)
 			}
 		}
@@ -1661,8 +1662,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		authChal := 0.0
 		exportHdr := 0.0
 
-		statusField, remLines := httpStartLines.AfterFirst(rawResp)
-		status := statusCodePrefix(statusField)
+		var start ragel.StartLine
+		_, remLines := httpStartPlan.Split(rawResp, true, &start)
+		status := start.Code
 		fd.StatusCode = status
 		sClass := status / 100
 		if sClass >= 0 && sClass <= 9 {
@@ -1885,66 +1887,6 @@ func splitHTTPHeadBody(raw []byte) (head, body []byte) {
 	return raw, nil
 }
 
-// The detector also accepts partial records from log importers. A shadow
-// decision needs a single, unambiguous HTTP/1.x envelope. Check only the
-// boundaries and a bounded method, while the parser owns the target.
-func supportedRequestLine(line, target, raw []byte, wire bool) bool {
-	n := len(line)
-	m := n - len(target) - len("  HTTP/1.1")
-	if m <= 0 || m > 32 || len(target) == 0 || line[m] != ' ' || !httpFieldName(line[:m]) {
-		return false
-	}
-	if v := string(line[n-9:]); v != " HTTP/1.0" && v != " HTTP/1.1" {
-		return false
-	}
-	return len(raw) > n && (!wire && raw[n] == '\n' || len(raw) > n+1 && raw[n] == '\r' && raw[n+1] == '\n')
-}
-
-func parseRequestLineBytes(line []byte) (method string, target []byte, ambiguous bool) {
-	outer, _ := requestColumns.Split(line)
-	return requestTarget(line, outer)
-}
-
-func requestTarget(line []byte, columns ragel.Columns) (method string, target []byte, ambiguous bool) {
-	sp1 := columns.HeadEnd
-	if sp1 == 0 || sp1 == len(line) {
-		return "GET", line, true
-	}
-	mBytes := line[:sp1]
-	switch {
-	case len(mBytes) == 3 && (mBytes[0]|0x20) == 'g' && (mBytes[1]|0x20) == 'e' && (mBytes[2]|0x20) == 't':
-		method = "GET"
-	case len(mBytes) == 4 && (mBytes[0]|0x20) == 'p' && (mBytes[1]|0x20) == 'o' && (mBytes[2]|0x20) == 's' && (mBytes[3]|0x20) == 't':
-		method = "POST"
-	case len(mBytes) == 3 && (mBytes[0]|0x20) == 'p' && (mBytes[1]|0x20) == 'u' && (mBytes[2]|0x20) == 't':
-		method = "PUT"
-	case len(mBytes) == 6 && httpHasPrefixFold(mBytes, "delete"):
-		method = "DELETE"
-	case len(mBytes) == 5 && httpHasPrefixFold(mBytes, "patch"):
-		method = "PATCH"
-	case len(mBytes) == 4 && httpHasPrefixFold(mBytes, "head"):
-		method = "HEAD"
-	case len(mBytes) == 7 && httpHasPrefixFold(mBytes, "options"):
-		method = "OPTIONS"
-	default:
-		method = strings.ToUpper(string(mBytes))
-	}
-	rest := line[columns.Start:]
-	if columns.End < len(line) {
-		sp2 := columns.End - columns.Start
-		// A proxy or log exporter may have decoded spaces in the target.
-		// Retain the entire value for inspection and flag uncertain framing.
-		if version := rest[sp2+1:]; len(version) > 8 || !bytes.HasPrefix(version, []byte("HTTP/")) {
-			if last := bytes.LastIndex(rest[sp2:], []byte(" HTTP/")); last > 0 {
-				return method, rest[:sp2+last], true
-			}
-			return method, rest, true
-		}
-		return method, rest[:sp2], sp2 == 0
-	}
-	return method, rest, true
-}
-
 func browserOriginHost(val []byte) ([]byte, bool) {
 	s := trimASCIISpaceBytes(val)
 	if len(s) == 0 || (len(s) == 4 && httpHasPrefixFold(s, "null")) {
@@ -1969,42 +1911,6 @@ func browserOriginHost(val []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return hostPort, true
-}
-
-func splitPathQueryBytes(target []byte) (pathPart, queryPart []byte) {
-	// Only strip scheme://authority for RFC 7230 absolute-form proxy requests (e.g. "GET http://host/path?q=1"),
-	// NEVER when target is origin-form ("/api/fetch?url=http://169.254.169.254/...") where "://" appears inside query!
-	if len(target) > 0 && target[0] != '/' {
-		if idx := bytes.Index(target, []byte("://")); idx > 0 {
-			qPos := bytes.IndexByte(target, '?')
-			slPos := bytes.IndexByte(target, '/')
-			if (qPos < 0 || idx < qPos) && (slPos < 0 || idx < slPos) {
-				validScheme := (target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')
-				for i := 1; validScheme && i < idx; i++ {
-					c := target[i]
-					validScheme = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-						(c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
-				}
-				if validScheme {
-					rest := target[idx+3:]
-					// An absolute target may omit its path. A slash in a
-					// query value must never move the authority boundary.
-					end := bytes.IndexAny(rest, "/?")
-					if end < 0 {
-						return target[idx+1 : idx+2], nil
-					}
-					if rest[end] == '?' {
-						return target[idx+1 : idx+2], rest[end+1:]
-					}
-					target = rest[end:]
-				}
-			}
-		}
-	}
-	if q := bytes.IndexByte(target, '?'); q >= 0 {
-		return target[:q], target[q+1:]
-	}
-	return target, nil
 }
 
 func encodeMethodRisk(m string) float32 {
@@ -3487,25 +3393,6 @@ func poolParamVectors2x(params []ParamSlot, hb *[40]float32) [88]float32 {
 		}
 	}
 	return agg
-}
-
-func parseStatusCode(statusLine []byte) int {
-	sp := bytes.IndexByte(statusLine, ' ')
-	if sp < 0 || sp+4 > len(statusLine) {
-		return 0
-	}
-	rest := statusLine[sp+1:]
-	for len(rest) > 0 && rest[0] == ' ' {
-		rest = rest[1:]
-	}
-	return statusCodePrefix(rest)
-}
-
-func statusCodePrefix(rest []byte) int {
-	if len(rest) < 3 || rest[0] < '0' || rest[0] > '9' || rest[1] < '0' || rest[1] > '9' || rest[2] < '0' || rest[2] > '9' {
-		return 0
-	}
-	return int(rest[0]-'0')*100 + int(rest[1]-'0')*10 + int(rest[2]-'0')
 }
 
 func (f *httpFlowScratch) analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *httpTokenSketch) {
