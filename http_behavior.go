@@ -964,7 +964,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				}
 				if meta.cookieToken(rawSlice, rawMask, false, true) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
-						if p := meta.encodedRaw(rawSlice); p.family != "" {
+						if p := meta.encodedRawMasked(rawSlice, rawMask); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 						}
 					}
@@ -982,7 +982,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				st.NormLen == len(rawSlice) && !(maskHas(rawMask, '+') && operandStarts(rawSlice, "+A")) {
 				if meta.cookieToken(rawSlice, rawMask, false, true) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
-						if p := meta.encodedRaw(rawSlice); p.family != "" {
+						if p := meta.encodedRawMasked(rawSlice, rawMask); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
 						}
 					}
@@ -1150,7 +1150,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				return
 			}
 			if mayBeEncodedScalarMask(rawSlice, rawMask) {
-				beh, tr = meta.encodedRawMasked(rawSlice, rawMask).behavior(), ragel.TrackDecoded
+				beh, tr = w.fieldViews(meta).encodedMasked(rawSlice, rawMask).behavior(), ragel.TrackDecoded
 			}
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
 				beh = encodedParameterWithViews(rawSlice, st, w.fieldViews(meta)).behavior()

@@ -241,41 +241,11 @@ func mayDecodePrintableUTF8B64Lead(tok []byte) bool {
 	return validUTF8PrefixBytes(dec[:dn])
 }
 
-// mayMatchEncodedScalarFast is a strict O(1) superset pre-filter for encodedScalar(raw),
-// returning false in ~3 ns whenever encodedScalar(raw) is guaranteed to return empty.
+// The hint and the complete decoder share the same compiled alphabet.
+// A hinted assignment still requires exact validation before projection.
 func mayMatchEncodedScalarFast(raw []byte, rm *[4]uint64) bool {
-	if !mayBeEncodedScalarMask(raw, rm) {
-		return false
-	}
-	n := len(raw)
-	if n&1 == 0 && (raw[0] == '2' || raw[0] == '3' || raw[0] == '6' || raw[0] == '7') {
-		first := unhex(raw[0])<<4 | unhex(raw[1])
-		if first == ';' || first == '&' || first == '|' || first == '$' || first == 0x60 {
-			return true
-		}
-	}
-	if n < 8 || n > 344 {
-		return false
-	}
-	b := raw
-	if maskHas(rm, '=') && isASCIIAlphaByte(b[0]) {
-		if eq := findByte(b, '='); eq >= 1 && eq <= 24 && eq+8 <= len(b) && b[eq+1] != '=' {
-			b = b[eq+1:]
-		}
-	}
-	if maskHas(rm, '%') {
-		return len(b) <= 258 && !maskHas(rm, '+')
-	}
-	if len(b) < 4 || len(b) > 344 || len(b)%4 == 1 {
-		return false
-	}
-	c0 := b[0]
-	if c0 != 'C' && !(c0 >= 'I' && c0 <= 'Z' || c0 >= 'a' && c0 <= 'f') {
-		return false
-	}
-	x, y := scalarBase64Digits[c0], scalarBase64Digits[b[1]]
-	z, w := scalarBase64Digits[b[2]], scalarBase64Digits[b[3]]
-	return x|y|z|w <= 63 && scalarPrintable(x<<2|y>>4) && scalarPrintable(y<<4|z>>2) && scalarPrintable(z<<6|w)
+	return mayBeEncodedScalarMask(raw, rm) &&
+		(scalarTransfers.Hex(raw).Kind() != ragel.NoTransfer || len(raw) <= 344 && scalarTransfers.MayField(raw, rm))
 }
 
 func mayHaveQueryBodyEncodedScalar(raw []byte) bool {
@@ -1637,7 +1607,7 @@ func (meta *httpFieldMeta) passesEncodedGuard(loc ParamLocation, raw, view []byt
 				(len(raw) >= 12 && findBase64DeserCandidateIdx(raw) >= 0)) {
 			return false
 		}
-		if mayMatchEncodedScalarFast(raw, rm) && meta.encodedRaw(raw).family != "" {
+		if mayBeEncodedScalarMask(raw, rm) && meta.encodedRawMasked(raw, rm).family != "" {
 			return false
 		}
 	}
@@ -1647,7 +1617,7 @@ func (meta *httpFieldMeta) passesEncodedGuard(loc ParamLocation, raw, view []byt
 				(len(view) >= 12 && findBase64DeserCandidateIdx(view) >= 0)) {
 			return false
 		}
-		if mayMatchEncodedScalarFast(view, vm) && encodedScalar(view).family != "" {
+		if mayBeEncodedScalarMask(view, vm) && encodedScalarMasked(view, vm).family != "" {
 			return false
 		}
 	}

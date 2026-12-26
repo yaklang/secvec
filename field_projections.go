@@ -126,10 +126,14 @@ func (m *httpFieldMeta) encodedRaw(raw []byte) scalarProof {
 }
 
 func (m *httpFieldMeta) encodedRawMasked(raw []byte, mask *[4]uint64) scalarProof {
+	return m.encodedProjection(raw, mask, nil)
+}
+
+func (m *httpFieldMeta) encodedProjection(raw []byte, mask *[4]uint64, views *fieldProjections) scalarProof {
 	if m != nil && m.noEncodedProof {
 		return scalarProof{}
 	}
-	p := encodedScalarMasked(raw, mask)
+	p := encodedProjection(raw, mask, views)
 	if m != nil && p.family == "" {
 		m.noEncodedProof = true
 	}
@@ -140,7 +144,7 @@ func (v *fieldProjections) encodedMasked(raw []byte, mask *[4]uint64) scalarProo
 	if v == nil {
 		return encodedScalarMasked(raw, mask)
 	}
-	return v.meta.encodedRawMasked(raw, mask)
+	return v.meta.encodedProjection(raw, mask, v)
 }
 
 // json shares only the complete outer JSON string of the current field.
