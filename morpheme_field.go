@@ -108,9 +108,18 @@ func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(raw []byte, mode morpheme.
 	}
 	if (mode == morpheme.ModeQuery || mode == morpheme.ModeForm) &&
 		(st.URLEncBytes > 0 || st.QueryPlusDecoded) &&
-		st.SingleLayerURL && st.HasDecoded && st.Backslashes == 0 && st.NullBytes == 0 &&
+		(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded)) &&
+		st.HasDecoded && st.Backslashes == 0 && st.NullBytes == 0 &&
 		st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3) && !maskHas(&st.NormByteMask, '%') &&
 		w.embed.sc != nil {
+		if norm := w.embed.sc.NormBytes(); len(norm) == st.NormLen && morpheme.DeclaredFieldCannotOverflowASCII(norm, morpheme.ModeHTTPField) {
+			return true
+		}
+	}
+	if mode == morpheme.ModeJSON && st.Backslashes > 0 && st.URLEncBytes == 0 &&
+		st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.NullBytes == 0 &&
+		st.HighBytes == 0 && st.NormHighBytes == 0 && st.HasDecoded &&
+		!maskHas(&st.NormByteMask, '\\') && w.embed.sc != nil {
 		if norm := w.embed.sc.NormBytes(); len(norm) == st.NormLen && morpheme.DeclaredFieldCannotOverflowASCII(norm, morpheme.ModeHTTPField) {
 			return true
 		}
@@ -126,21 +135,29 @@ func fieldCannotOverflowStats(raw []byte, f httpParamRef, m *httpFieldMeta, st *
 		return true
 	}
 	if st.HighBytes == 0 && st.URLEncBytes == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
+		const unaryOrDot0 = 1<<'+' | 1<<'-' | 1<<'!' | 1<<'.'
+		const notLetters1 = (uint64(1) << ('n' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('t' - 64))
+		const ctrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+		noEscForMode := (f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%'|1<<'+') == 0) &&
+			(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0)
 		if st.RawByteMask[0]&(1<<'('|1<<'<') == 0 && st.RawByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 {
 			if st.Symbols+st.Slashes < 8 {
 				return true
 			}
-			const unaryOrDot0 = 1<<'+' | 1<<'-' | 1<<'!' | 1<<'.'
-			const notLetters1 = (uint64(1) << ('n' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('t' - 64))
-			const ctrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
 			if st.RawByteMask[0]&(unaryOrDot0|ctrl0) == 0 && st.RawByteMask[1]&(1<<(127-64)) == 0 &&
-				(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%') == 0) &&
-				(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0) &&
+				noEscForMode &&
 				((st.RawByteMask[1]|(st.RawByteMask[1]>>32))&notLetters1) != notLetters1 &&
 				st.RawByteMask[0]&(1<<':'|1<<'&'|1<<'>') == 0 &&
 				st.RawByteMask[1]&(1<<('|'-64)|1<<('^'-64)) == 0 {
 				return true
 			}
+		} else if len(raw) <= 32768 && st.NullBytes == 0 && noEscForMode &&
+			st.RawMaxBracketNest <= 4 && st.RawBracketImb == 0 && !st.LexUnclosedQuote &&
+			st.QuotesSingle == 0 &&
+			st.RawByteMask[0]&(1<<'('|1<<'<'|1<<'+'|1<<'-'|1<<'!'|1<<'*'|1<<'&'|1<<'>'|1<<';'|ctrl0) == 0 &&
+			st.RawByteMask[1]&(1<<('|'-64)|1<<('^'-64)|1<<('~'-64)|1<<(127-64)) == 0 &&
+			((st.RawByteMask[1]|(st.RawByteMask[1]>>32))&notLetters1) != notLetters1 {
+			return true
 		}
 	}
 	if st.SingleLayerURL && st.NullBytes == 0 && st.NormHighBytes == 0 &&
@@ -546,7 +563,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			(mode == morpheme.ModeJSON && st.Backslashes == 0 ||
 				(mode == morpheme.ModeQuery || mode == morpheme.ModeForm) && !maskHas(&st.RawByteMask, '%') && !maskHas(&st.RawByteMask, '+') ||
 				mode == morpheme.ModeHTTPField)
-		if o.ws.DeclaredFieldOverflowsSingle(raw, mode, single) {
+		if o.ws.DeclaredFieldOverflowsSinglePrechecked(raw, mode, single) {
 			c.islandOverflow = true
 		}
 		return observedWS
@@ -606,9 +623,6 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				diagEntry.level = IslandLevelL2MicroScan
 			}
 			mode := fieldMode(f.loc, m.container)
-			if len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) || w.fieldCannotOverflowFast(raw, mode, st, wireBase) {
-				return observedWS
-			}
 			o := &w.embed.islands
 			if o.ws == nil {
 				o.ws = morpheme.NewWorkspace()
@@ -618,7 +632,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				(mode == morpheme.ModeJSON && st.Backslashes == 0 ||
 					(mode == morpheme.ModeQuery || mode == morpheme.ModeForm) && !maskHas(&st.RawByteMask, '%') && !maskHas(&st.RawByteMask, '+') ||
 					mode == morpheme.ModeHTTPField)
-			if o.ws.DeclaredFieldOverflowsSingle(raw, mode, single) {
+			if o.ws.DeclaredFieldOverflowsSinglePrechecked(raw, mode, single) {
 				c.islandOverflow = true
 			}
 			return observedWS

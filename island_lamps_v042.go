@@ -1099,6 +1099,7 @@ func IgniteL1PureASCIIFast(buf []byte) LampMask {
 	var eqKeyHashes [16]uint32
 	eqKeyCount := 0
 	minusCount := 0
+	filterMinusCount := 0
 	spaceRuns := 0
 	wordRuns := 0
 	sawDottedWord := false
@@ -1159,7 +1160,11 @@ func IgniteL1PureASCIIFast(buf []byte) LampMask {
 			}
 		case '-':
 			minusCount++
-			if prevLB == ' ' && wordRuns >= 1 {
+			nextIsAlnum := i+1 < n && ((buf[i+1] >= 'a' && buf[i+1] <= 'z') || (buf[i+1] >= 'A' && buf[i+1] <= 'Z') || (buf[i+1] >= '0' && buf[i+1] <= '9') || buf[i+1] == '_')
+			if !((prevIsWord || prevLB == '0') && nextIsAlnum) {
+				filterMinusCount++
+			}
+			if prevLB == ' ' && wordRuns >= 1 && (spaceRuns <= 2 || prevWordWasShell || sawSemi) {
 				nextNonSpace := i+1 < n && buf[i+1] != ' ' && buf[i+1] != '\t' && buf[i+1] != '\r' && buf[i+1] != '\n'
 				if prevWordWasShell || nextNonSpace {
 					lit |= uint32(LampBit(LampShellDispatch))
@@ -1170,7 +1175,7 @@ func IgniteL1PureASCIIFast(buf []byte) LampMask {
 				lit |= uint32(LampBit(LampShellDispatch))
 			}
 		case '/':
-			if prevLB == ' ' && wordRuns >= 1 {
+			if prevLB == ' ' && wordRuns >= 1 && ((firstTrimLB|0x20) == 'c' || prevWordWasShell || sawSemi || spaceRuns == 1) {
 				lit |= uint32(LampBit(LampShellDispatch))
 			}
 		case '"':
@@ -1329,14 +1334,18 @@ func IgniteL1PureASCIIFast(buf []byte) LampMask {
 		}
 	}
 
-	if ((firstTrimLB == '\'' || firstTrimLB == '"') && (lastTrimLB == '-' || lastTrimLB == '#' || sawSemi)) ||
-		(sawQuote && sawSemi && minusCount >= 1) {
+	if (firstTrimLB == '\'' || firstTrimLB == '"') && (lastTrimLB == '-' || lastTrimLB == '#' || sawSemi) {
 		lit |= uint32(LampBit(LampQuotedSeq) | LampBit(LampSQLPredicate))
+	} else if sawQuote && sawSemi && minusCount >= 1 {
+		lit |= uint32(LampBit(LampQuotedSeq))
+		if filterMinusCount >= 1 {
+			lit |= uint32(LampBit(LampSQLPredicate))
+		}
 	}
 	if sawDottedWord && spaceRuns >= 1 {
 		lit |= uint32(LampBit(LampShellDispatch))
 	}
-	if minusCount >= 2 && spaceRuns >= 2 && wordRuns >= 1 {
+	if filterMinusCount >= 2 && spaceRuns >= 2 && wordRuns >= 1 {
 		lit |= uint32(LampBit(LampSQLPredicate))
 	}
 	if firstTrimLB == '{' && lastTrimLB == '}' && sawJSONQuote && sawJSONColon && sawJSONComma {
@@ -1383,6 +1392,7 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 	var eqKeyHashes [16]uint32
 	eqKeyCount := 0
 	minusCount := 0
+	filterMinusCount := 0
 	spaceRuns := 0
 	wordRuns := 0
 	sawDottedWord := false
@@ -1531,12 +1541,17 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 			}
 		case '-':
 			minusCount++
-			if prevLB == ' ' && wordRuns >= 1 {
-				nextNonSpace := false
-				if i < n {
-					uk2, lb2, _, _, _ := decodeLogicalStep(raw, i, mode)
-					nextNonSpace = uk2 != utf8NaturalSpace && !(uk2 == utf8FoldedASCII && (lb2 == ' ' || lb2 == '\t' || lb2 == '\r' || lb2 == '\n'))
-				}
+			nextIsAlnum := false
+			nextNonSpace := false
+			if i < n {
+				uk2, lb2, _, _, _ := decodeLogicalStep(raw, i, mode)
+				nextNonSpace = uk2 != utf8NaturalSpace && !(uk2 == utf8FoldedASCII && (lb2 == ' ' || lb2 == '\t' || lb2 == '\r' || lb2 == '\n'))
+				nextIsAlnum = uk2 == utf8FoldedASCII && ((lb2 >= 'a' && lb2 <= 'z') || (lb2 >= 'A' && lb2 <= 'Z') || (lb2 >= '0' && lb2 <= '9') || lb2 == '_')
+			}
+			if !((prevIsWord || prevLB == '0') && nextIsAlnum) {
+				filterMinusCount++
+			}
+			if prevLB == ' ' && wordRuns >= 1 && (spaceRuns <= 2 || prevWordWasShell || sawSemi) {
 				if prevWordWasShell || nextNonSpace {
 					recordEmit(uint32(LampBit(LampShellDispatch)), tokStart, i, " -")
 				}
@@ -1546,7 +1561,7 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 				recordEmit(uint32(LampBit(LampShellDispatch)), tokStart, i, " #")
 			}
 		case '/':
-			if prevLB == ' ' && wordRuns >= 1 {
+			if prevLB == ' ' && wordRuns >= 1 && ((firstTrimLB|0x20) == 'c' || prevWordWasShell || sawSemi || spaceRuns == 1) {
 				recordEmit(uint32(LampBit(LampShellDispatch)), tokStart, i, " /")
 			}
 		case '"':
@@ -1763,14 +1778,19 @@ func IgniteL1MicroDFA(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLamp
 		}
 	}
 
-	if ((sawWideQuote || firstTrimLB == '\'' || firstTrimLB == '"') && (lastTrimLB == '-' || lastTrimLB == '#' || sawSemi || sawJSONColon)) ||
-		(sawQuote && sawSemi && minusCount >= 1) {
+	if (sawWideQuote || firstTrimLB == '\'' || firstTrimLB == '"') && (lastTrimLB == '-' || lastTrimLB == '#' || sawSemi || sawJSONColon) {
 		recordEmit(uint32(LampBit(LampQuotedSeq)|LampBit(LampSQLPredicate)), 0, n, "<quoted-sequence-operand>")
+	} else if sawQuote && sawSemi && minusCount >= 1 {
+		em := uint32(LampBit(LampQuotedSeq))
+		if filterMinusCount >= 1 {
+			em |= uint32(LampBit(LampSQLPredicate))
+		}
+		recordEmit(em, 0, n, "<quoted-sequence-operand>")
 	}
 	if sawDottedWord && spaceRuns >= 1 {
 		recordEmit(uint32(LampBit(LampShellDispatch)), 0, n, "<qualified-word-app>")
 	}
-	if minusCount >= 2 && spaceRuns >= 2 && wordRuns >= 1 {
+	if filterMinusCount >= 2 && spaceRuns >= 2 && wordRuns >= 1 {
 		recordEmit(uint32(LampBit(LampSQLPredicate)), 0, n, "<scalar-filter>")
 	}
 	if firstTrimLB == '{' && lastTrimLB == '}' && sawJSONQuote && sawJSONColon && sawJSONComma {

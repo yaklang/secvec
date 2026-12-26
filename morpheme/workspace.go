@@ -616,6 +616,12 @@ func (w *Workspace) DeclaredFieldOverflowsSingle(field []byte, mode InputMode, s
 	if declaredFieldCannotOverflowASCII(field, mode) {
 		return false
 	}
+	return w.DeclaredFieldOverflowsSinglePrechecked(field, mode, singleView)
+}
+
+// DeclaredFieldOverflowsSinglePrechecked is DeclaredFieldOverflowsSingle when
+// declaredFieldCannotOverflowASCII has already been evaluated by the caller.
+func (w *Workspace) DeclaredFieldOverflowsSinglePrechecked(field []byte, mode InputMode, singleView bool) bool {
 	cfg := DefaultConfig()
 	cfg.Mode, cfg.DeclaredOnly, cfg.Route, cfg.StopOnOverflow = mode, true, RouteShiftReduceB, true
 	if singleView && mode != ModePayload && len(field) <= int(cfg.Budget.MaxDecodeBytes) {

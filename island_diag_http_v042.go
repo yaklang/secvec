@@ -322,6 +322,10 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		return AllLampsMask
 	}
 	c := &w.context
+	if (m.markdown && !gate.sequence && !gate.deep) ||
+		(m.plainText && gate.fenced && !message && !binding && !service && !linePair && !counted && !layout) {
+		return 0
+	}
 	const ctrlNoWS = (uint64(1)<<32 - 1) &^ (1<<'\n' | 1<<'\r' | 1<<'\t' | 1)
 	m0 := st.RawByteMask[0] | st.NormByteMask[0]
 
@@ -430,10 +434,18 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	// Reuse C99 single-pass normalized ASCII stream directly when available,
 	// eliminating duplicate %XX / + / UTF-8 decoding in Go.
 	if wireBase == 0 && hitsOut == nil && st.HighBytes == 0 && st.NormHighBytes == 0 &&
-		st.Backslashes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
-		if st.URLEncBytes == 0 && !st.QueryPlusDecoded {
+		st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
+		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
 			lit = IgniteL1PureASCIIFast(raw)
-		} else if (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded && w.embed.sc != nil {
+		} else if st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
+			(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded)) && st.HasDecoded && w.embed.sc != nil {
+			if norm := w.embed.sc.NormBytes(); len(norm) == st.NormLen {
+				lit = IgniteL1PureASCIIFast(norm)
+			} else {
+				lit = IgniteL1MicroDFA(raw, mode, nil)
+			}
+		} else if f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
+			st.URLEncBytes == 0 && st.Backslashes > 0 && st.HasDecoded && !maskHas(&st.NormByteMask, '\\') && w.embed.sc != nil {
 			if norm := w.embed.sc.NormBytes(); len(norm) == st.NormLen {
 				lit = IgniteL1PureASCIIFast(norm)
 			} else {

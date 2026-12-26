@@ -3179,7 +3179,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 	if n < 16 {
 		return true
 	}
-	if n > 16384 {
+	if n > 32760 {
 		return false
 	}
 
@@ -3199,10 +3199,14 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			}
 		}
 	}
+	if !singleStream && n > 16384 {
+		return false
+	}
 
 	stackers := 0
 	openOrUnary := false
 	prevWasOperand := false
+	afterValOp := false
 	var precMask uint16
 	var wbuf [8]byte
 
@@ -3229,7 +3233,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			q := b
 			closedNext := -1
 			steps := 0
-			for k := nextI; k < n && steps < 47; {
+			for k := nextI; k < n && (afterValOp || steps < 47); {
 				ck, nextK, okK := nextDeclaredASCIIByte(field, k, mode)
 				if !okK {
 					return false
@@ -3238,12 +3242,13 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 					closedNext = nextK
 					break
 				}
-				if ck < ' ' || ck >= 0x7f || ck == '\\' {
+				if (ck < ' ' && ck != '\t' && ck != '\n' && ck != '\r') || ck >= 0x7f || ck == '\\' {
 					break
 				}
 				k = nextK
 				steps++
 			}
+			afterValOp = false
 			if closedNext >= 0 {
 				prevWasOperand = true
 				i = closedNext
@@ -3359,6 +3364,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			if !isOpWord {
 				prevWasOperand = true
 			}
+			afterValOp = false
 			i = j
 			continue
 		}
@@ -3382,6 +3388,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 						j = nextH
 					}
 					prevWasOperand = true
+					afterValOp = false
 					i = j
 					continue
 				}
@@ -3416,6 +3423,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 				}
 			}
 			prevWasOperand = true
+			afterValOp = false
 			i = j
 			continue
 		}
@@ -3443,6 +3451,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 				scopeStack[delimDepth] = packScope(stackers, openOrUnary, precMask)
 				delimDepth++
 				stackers, openOrUnary, precMask, prevWasOperand = 0, false, 0, false
+				afterValOp = true
 				i = nextI
 				continue
 			case ')', ']', '}':
@@ -3454,10 +3463,12 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 					scopeClean = false
 					prevWasOperand = false
 				}
+				afterValOp = false
 				i = nextI
 				continue
 			case ',':
 				stackers, openOrUnary, precMask, prevWasOperand = 0, false, 0, false
+				afterValOp = true
 				i = nextI
 				continue
 			case ';':
@@ -3466,6 +3477,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 				} else {
 					prevWasOperand = false
 				}
+				afterValOp = false
 				i = nextI
 				continue
 			}
@@ -3479,13 +3491,16 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			stackers++
 			openOrUnary = true
 			prevWasOperand = false
+			afterValOp = true
 		case '!':
 			stackers++
 			if prevWasOperand && singleStream && nextI < n && field[nextI] == '=' {
 				nextI++
 				precMask |= ovPrec40
+				afterValOp = true
 			} else {
 				openOrUnary = true
+				afterValOp = false
 			}
 			prevWasOperand = false
 		case '.':
@@ -3496,14 +3511,17 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 				openOrUnary = true
 			}
 			prevWasOperand = false
+			afterValOp = false
 		case '+', '-':
 			stackers++
+			afterValOp = false
 			if prevWasOperand && !(singleStream && b == '-' && nextI < n && field[nextI] == '-') {
 				if singleStream && b == '-' && nextI < n && field[nextI] == '>' {
 					nextI++
 					precMask |= ovPrec70
 				} else {
 					precMask |= ovPrec50
+					afterValOp = b == '+'
 				}
 			} else {
 				openOrUnary = true
@@ -3511,6 +3529,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			prevWasOperand = false
 		case '<':
 			stackers++
+			afterValOp = false
 			if prevWasOperand && singleStream && nextI < n && (field[nextI] == ' ' || field[nextI] == '=' || field[nextI] == '>' || field[nextI] == '<' || (field[nextI] >= '0' && field[nextI] <= '9')) {
 				if field[nextI] == '=' || field[nextI] == '>' {
 					nextI++
@@ -3532,9 +3551,12 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			}
 			precMask |= ovPrec60
 			prevWasOperand = false
+			afterValOp = false
 		case '=':
 			stackers++
+			isFatArrow := false
 			if singleStream && nextI < n && (field[nextI] == '=' || field[nextI] == '>') {
+				isFatArrow = field[nextI] == '>'
 				nextI++
 			}
 			if !prevWasOperand {
@@ -3542,6 +3564,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			}
 			precMask |= ovPrec40
 			prevWasOperand = false
+			afterValOp = !isFatArrow
 		case '>':
 			stackers++
 			if singleStream && nextI < n && (field[nextI] == '=' || field[nextI] == '>') {
@@ -3552,6 +3575,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			}
 			precMask |= ovPrec40 | ovPrec45
 			prevWasOperand = false
+			afterValOp = false
 		case '^':
 			stackers++
 			if !prevWasOperand {
@@ -3559,6 +3583,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			}
 			precMask |= ovPrec22
 			prevWasOperand = false
+			afterValOp = false
 		case '&':
 			stackers++
 			if singleStream && nextI < n && field[nextI] == '&' {
@@ -3569,9 +3594,12 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			}
 			precMask |= ovPrec5 | ovPrec25
 			prevWasOperand = false
+			afterValOp = false
 		case '|':
 			stackers++
+			isConcat := false
 			if singleStream && nextI < n && field[nextI] == '|' {
+				isConcat = true
 				nextI++
 			}
 			if !prevWasOperand {
@@ -3579,9 +3607,12 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			}
 			precMask |= ovPrec10 | ovPrec20 | ovPrec50
 			prevWasOperand = false
+			afterValOp = isConcat
 		case ':':
 			stackers++
+			isDoubleColon := false
 			if singleStream && nextI < n && (field[nextI] == ':' || field[nextI] == '=') {
+				isDoubleColon = field[nextI] == ':'
 				nextI++
 			}
 			if !prevWasOperand {
@@ -3589,8 +3620,10 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 			}
 			precMask |= ovPrec15 | ovPrec70
 			prevWasOperand = false
+			afterValOp = !isDoubleColon
 		default:
 			prevWasOperand = false
+			afterValOp = b == ','
 			i = nextI
 			continue
 		}
