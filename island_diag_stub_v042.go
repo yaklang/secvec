@@ -28,3 +28,17 @@ func classicalKeyMayChangeView(name string) bool {
 	java, dollar := isPolymorphicTypeKeyName(name)
 	return java || dollar || len(name) >= 9 && hasPrototypePollutionPath(name)
 }
+
+// DiagnoseHTTPIslandsWithFraming retains the payload fallback for default
+// inputs. An explicitly requested HTTP contract needs the HTTP detector.
+func DiagnoseHTTPIslandsWithFraming(rawHTTP []byte, expected string, framing HTTPFramingOptions) (IslandSingleDiagReport, error) {
+	if framing != (HTTPFramingOptions{}) {
+		return IslandSingleDiagReport{}, errors.New("secvec: HTTP diagnostic framing requires -tags minirehs_regions")
+	}
+	return DiagnoseHTTPIslands(rawHTTP, expected)
+}
+
+// ProfileHTTPIslandCorpusWithFraming also requires the HTTP detector.
+func ProfileHTTPIslandCorpusWithFraming(r io.Reader, format string, verifyOracle, compareLegacy bool, _ HTTPFramingOptions) (IslandCorpusProfileReport, error) {
+	return ProfileHTTPIslandCorpus(r, format, verifyOracle, compareLegacy)
+}
