@@ -1124,6 +1124,9 @@ func (w *HTTPRegionWorkspace) skipZeroSignalIdentifier(index, rawLen int) {
 	if w.trace != nil || w.wireTrace != nil {
 		w.traceField(index, .01, 0)
 	}
+	if w.execution != nil {
+		w.traceZero(index)
+	}
 	w.zeroSignalSkipped++
 	w.zeroSignalBytes += rawLen
 }
@@ -1260,6 +1263,9 @@ func (w *HTTPRegionWorkspace) skipZeroSignalValueStats(index, rawLen int, loc Pa
 		w.zeroSigSums[7] += ent
 	}
 	w.zeroSignalValues++
+	if w.execution != nil {
+		w.traceZero(index)
+	}
 	w.zeroSignalSkipped++
 	w.zeroSignalBytes += rawLen
 	needProbe := w.probe != nil && w.collectGlobal && !w.probe.isSparse(w.sparseActive)

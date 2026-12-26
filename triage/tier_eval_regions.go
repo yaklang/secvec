@@ -33,8 +33,8 @@ func (e *Engine) inspectHTTP(raw []byte) (BaselineVerdict, []secvec.MorphemeHTTP
 	}
 	r, sh, fields, err := eng.TraceHTTPInto(raw, nil)
 	return BaselineVerdict{
-		Alert: r.Alert, Review: r.Review || sh.Action == secvec.HTTPReview,
-		Incomplete: !r.Coverage.Complete || sh.Status&secvec.HTTPStatusIncomplete != 0,
-		Family:     r.Family, Risk: float32(r.RiskScore), Source: "native_http_" + r.Attribution, ModelIsAttack: sh.RequestHit,
+		Alert: r.Alert, Review: r.Review, ShadowAction: string(sh.Action),
+		Incomplete: !r.Coverage.Complete, ShadowIncomplete: sh.Status&secvec.HTTPStatusIncomplete != 0,
+		Family: r.Family, Risk: float32(r.RiskScore), Source: "native_http_" + r.Attribution, ModelIsAttack: sh.RequestHit,
 	}, fields, err
 }

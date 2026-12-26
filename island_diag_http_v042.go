@@ -35,9 +35,25 @@ type islandDiagFieldEntry struct {
 	stackStall     string
 }
 
+type islandDiagSlot struct {
+	loc    ParamLocation
+	name   string
+	length int
+}
+
+// Preserve the actual admitted fields. Re-dissecting with an empty budget
+// can renumber slots or invent fields the detector never processed.
+func (s *islandDiagSession) bindFields(slots []httpParamRef, values [][]byte) {
+	s.slots = make([]islandDiagSlot, len(slots))
+	for i, f := range slots {
+		s.slots[i] = islandDiagSlot{loc: f.loc, name: f.name, length: len(values[i])}
+	}
+}
+
 // islandDiagSession is attached to HTTPRegionWorkspace ONLY during DiagnoseHTTPIslands
 // or ProfileHTTPIslandCorpus calls. In production w.islandDiag is nil (0 overhead).
 type islandDiagSession struct {
+	slots         []islandDiagSlot
 	collectHits   bool
 	compareLegacy bool
 	fields        []islandDiagFieldEntry
@@ -643,26 +659,12 @@ func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagRepor
 	// Pass 1: Reactive L0–L4 with diagnostic capture
 	var wReactive HTTPRegionWorkspace
 	defer wReactive.Close()
+	wReactive.execution = []FieldExecution{}
 	sessR := &islandDiagSession{collectHits: true}
 	wReactive.islandDiag = sessR
 	resR, err := det.DetectInto(rawHTTP, cfg, nil, &wReactive)
 	if err != nil {
 		return IslandSingleDiagReport{}, err
-	}
-
-	// Capture slot metadata before wReactive is closed (perform lightweight dissect for names/locations)
-	var fd FlowDissection
-	var scratch httpFlowScratch
-	rawStr := string(rawHTTP)
-	var dummyBudget httpRegionBudget
-	var dummyViews httpParamViews
-	scratch.batch.regions = &dummyBudget
-	scratch.batch.views = &dummyViews
-	dissectHTTP(rawHTTP, nil, FlowMeta{}, rawStr, &fd, &scratch, nil, true)
-	slots := append([]httpParamRef(nil), scratch.batch.slots...)
-	rawSlices := make([][]byte, len(scratch.batch.rawSlices))
-	for i, s := range scratch.batch.rawSlices {
-		rawSlices[i] = bytes.Clone(s)
 	}
 
 	// Pass 2: ForceAllLampsLit Oracle
@@ -677,17 +679,16 @@ func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagRepor
 	}
 
 	var litUnion, yieldUnion, forcedYieldUnion LampMask
-	nFields := max(len(sessR.fields), len(slots))
+	nFields := max(len(sessR.fields), len(sessF.fields))
 	fieldReports := make([]IslandFieldDiag, 0, nFields)
 	for i := 0; i < nFields; i++ {
-		var loc, name string
-		var rawField []byte
-		if i < len(slots) {
-			loc = string(slots[i].loc)
-			name = slots[i].name
+		var field islandDiagSlot
+		if i < len(sessR.slots) {
+			field = sessR.slots[i]
 		}
-		if i < len(rawSlices) {
-			rawField = rawSlices[i]
+		var execution *FieldExecution
+		if i < len(wReactive.execution) {
+			execution = &wReactive.execution[i]
 		}
 		var er, ef islandDiagFieldEntry
 		if i < len(sessR.fields) {
@@ -702,11 +703,9 @@ func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagRepor
 		dark := ef.yieldMask &^ er.litMask
 
 		fr := IslandFieldDiag{
-			Index:          i,
-			Location:       loc,
-			Name:           name,
-			RawLen:         len(rawField),
-			ZeroSignalSkip: !er.observed && (loc == string(LocQuery) || loc == string(LocBody)),
+			Index:    i,
+			Location: string(field.loc), Name: field.name, RawLen: field.length, Execution: execution,
+			ZeroSignalSkip: execution != nil && execution.ZeroSignal,
 			Level:          er.level.String(),
 			LevelID:        er.level,
 			LitMask:        uint32(er.litMask),
@@ -742,8 +741,8 @@ func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagRepor
 	rFam := resR.Evidence.Kind.family()
 	fFam := resF.Evidence.Kind.family()
 	for i := range fieldReports {
-		if rFam == "" && fieldReports[i].YieldFamily != "" {
-			rFam = fieldReports[i].YieldFamily
+		if rFam == "" && i < len(sessR.fields) && sessR.fields[i].yieldFamily != "" {
+			rFam = sessR.fields[i].yieldFamily
 		}
 		if i < len(sessF.fields) && fFam == "" && sessF.fields[i].yieldFamily != "" {
 			fFam = sessF.fields[i].yieldFamily
@@ -761,7 +760,7 @@ func DiagnoseHTTPIslands(rawHTTP []byte, expected string) (IslandSingleDiagRepor
 		}
 	}
 
-	darkUnion := forcedYieldUnion &^ litUnion
+	darkUnion := forcedDifferences(sessR.fields, sessF.fields)
 	rep := IslandSingleDiagReport{
 		Surface:         "http",
 		Mode:            "http_detector",
@@ -909,14 +908,14 @@ func ProfileHTTPIslandCorpus(r io.Reader, format string, verifyOracle bool, comp
 		sessR.funnel.ZeroSignalSkipped += int64(wReactive.ZeroSignalSkippedFields())
 
 		observedQB := int64(0)
-		var reqLitUnion LampMask
+
 		for idx := range sessR.fields {
 			fe := &sessR.fields[idx]
 			if !fe.observed {
 				continue
 			}
 			observedQB++
-			reqLitUnion |= fe.litMask
+
 			switch fe.level {
 			case IslandLevelL0Silent:
 				sessR.funnel.L0SilentCount++
@@ -955,11 +954,7 @@ func ProfileHTTPIslandCorpus(r io.Reader, format string, verifyOracle bool, comp
 			if ferr != nil {
 				return IslandCorpusProfileReport{}, fmt.Errorf("request %d oracle: %w", reqIdx, ferr)
 			}
-			var forcedYieldUnion LampMask
-			for idx := range sessF.fields {
-				forcedYieldUnion |= sessF.fields[idx].yieldMask
-			}
-			dark := forcedYieldUnion &^ reqLitUnion
+			dark := forcedDifferences(sessR.fields, sessF.fields)
 			missedAttackAlert := resF.Alert && !resR.Alert
 			if resF.Alert != resR.Alert {
 				alertDrifts++

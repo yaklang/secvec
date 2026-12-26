@@ -251,6 +251,7 @@ type IslandDimScore struct {
 }
 
 type IslandFieldDiag struct {
+	Execution      *FieldExecution     `json:"execution,omitempty"`
 	Index          int                 `json:"index"`
 	Location       string              `json:"location"`
 	Name           string              `json:"name"`

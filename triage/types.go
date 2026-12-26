@@ -282,6 +282,9 @@ type ModelContributionSummary struct {
 
 // BaselineVerdict captures SecVec B0 baseline detector verdict.
 type BaselineVerdict struct {
+	ShadowAction     string `json:"shadow_action,omitempty"`
+	ShadowIncomplete bool   `json:"shadow_incomplete,omitempty"`
+
 	Alert          bool    `json:"alert"`
 	Review         bool    `json:"review"`
 	Incomplete     bool    `json:"incomplete"`
@@ -299,10 +302,11 @@ type BaselineVerdict struct {
 // FieldCoordinates identifies the single value used for an HTTP explanation.
 // WireSpan is absent for a proxy or a non-contiguous transformation.
 type FieldCoordinates struct {
-	Index      int     `json:"index"`
-	Location   string  `json:"location"`
-	WireSpan   *[2]int `json:"wire_span,omitempty"`
-	Attributed bool    `json:"attributed"`
+	Execution  *secvec.FieldExecution `json:"execution,omitempty"`
+	Index      int                    `json:"index"`
+	Location   string                 `json:"location"`
+	WireSpan   *[2]int                `json:"wire_span,omitempty"`
+	Attributed bool                   `json:"attributed"`
 }
 
 // MorphemeSummary summarizes all streaming morpheme kernel observations.
@@ -335,6 +339,8 @@ type MorphemeSummary struct {
 
 // TriageRecommendation states the deterministic root-cause diagnosis and remediation prescription.
 type TriageRecommendation struct {
+	CalibrationEvidence string `json:"calibration_evidence,omitempty"`
+
 	OutcomeType        string            `json:"outcome_type"` // PASS, FN, FP, REVIEW, EXPLORATORY
 	Step               TriageStep        `json:"step"`
 	Category           RootCauseCategory `json:"category"`

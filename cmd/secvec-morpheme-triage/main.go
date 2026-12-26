@@ -156,10 +156,11 @@ type BaselineVerdict struct {
 // Dump offsets are relative to this one field. Wire is supplied only
 // for an exact, contiguous interval in the request.
 type FieldCoordinates struct {
-	Index      int     `json:"index"`
-	Location   string  `json:"location"`
-	Wire       *[2]int `json:"wire_span,omitempty"`
-	Attributed bool    `json:"attributed"`
+	Execution  *secvec.FieldExecution `json:"execution,omitempty"`
+	Index      int                    `json:"index"`
+	Location   string                 `json:"location"`
+	Wire       *[2]int                `json:"wire_span,omitempty"`
+	Attributed bool                   `json:"attributed"`
 }
 
 type MorphemeSummary struct {
@@ -187,6 +188,8 @@ type MorphemeSummary struct {
 }
 
 type TriageRecommendation struct {
+	CalibrationEvidence string `json:"calibration_evidence,omitempty"`
+
 	OutcomeType string     `json:"outcome_type"` // PASS, FN, FP, EXPLORATORY
 	Step        TriageStep `json:"step"`
 	Summary     string     `json:"summary"`
@@ -285,7 +288,7 @@ func RunTriage(c CaseInput) TriageReport {
 	ms := buildMorphemeSummary(ws, vec, raw, name)
 	ms.OverflowFields = overflow
 	if selected != nil {
-		ms.Field = &FieldCoordinates{Index: selected.Index, Location: string(selected.Location), Attributed: selected.Attributed}
+		ms.Field = &FieldCoordinates{Execution: selected.Execution, Index: selected.Index, Location: string(selected.Location), Attributed: selected.Attributed}
 		if s := selected.Wire; s.End > s.Start {
 			ms.Field.Wire = &[2]int{s.Start, s.End}
 		}
@@ -302,8 +305,23 @@ func RunTriage(c CaseInput) TriageReport {
 		}
 		contrast = &cd
 	}
+	rec := classifyFourStepRecommendation(c, base, ws, vec, ms, contrast)
+	if rec.Step == Step3CalibrateOrTrainModel {
+		var path *secvec.FieldExecution
+		if ms.Field != nil {
+			path = ms.Field.Execution
+		}
+		status, action := triage.CalibrationAdvice(path, contrast != nil, contrast != nil && !contrast.Incomplete && contrast.SeparableInSemantic128)
+		rec.CalibrationEvidence = status
+		if status != "contrast_separable" {
+			rec.Summary = action
+			rec.NextActions = []string{action}
+		} else {
+			rec.NextActions = append([]string{action}, rec.NextActions...)
+		}
+	}
 	return TriageReport{ID: c.ID, Expected: strings.ToLower(strings.TrimSpace(c.Expected)), Baseline: base, Morpheme: ms, Contrast: contrast,
-		Recommendation: classifyFourStepRecommendation(c, base, ws, vec, ms, contrast)}
+		Recommendation: rec}
 }
 
 func analyzeContrast(aBytes, bBytes []byte, cfg morpheme.Config, aSem morpheme.Semantic128) ContrastDiagnosis {

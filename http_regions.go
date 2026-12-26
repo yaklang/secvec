@@ -93,6 +93,7 @@ func (r *HTTPRegionReport) VerifiedBusinessRead() bool {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	execution                     []FieldExecution // optional, diagnostic workers only
 	families, familyScratch       *familyTrace
 	semantic                      *httpSemanticState
 	business                      *httpBusinessCapture
@@ -399,6 +400,12 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	n := len(b.slots)
 	if w.islandDiag != nil {
 		w.islandDiag.beginRequest(n)
+		if w.islandDiag.collectHits {
+			w.islandDiag.bindFields(b.slots, b.rawSlices)
+		}
+	}
+	if w.execution != nil {
+		w.initExecution(n)
 	}
 	if w.structure != nil {
 		w.structure.begin(n, fd.ContentType)
@@ -803,6 +810,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 							fastWin = entry.window
 						}
 						if w.sparseActive {
+							if w.execution != nil {
+								w.traceZero(i)
+							}
 							w.zeroSignalSkipped++
 							w.zeroSignalBytes += len(raw)
 						}
@@ -820,6 +830,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 							fastWin = entry.window
 						}
 						if w.sparseActive {
+							if w.execution != nil {
+								w.traceZero(i)
+							}
 							w.zeroSignalSkipped++
 							w.zeroSignalBytes += len(raw)
 						}
@@ -1283,6 +1296,9 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 // Run once for each logical field, even when its scan is shared.
 func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 	meta := &w.views.fields[i]
+	if w.execution != nil {
+		w.traceLane(i, sc)
+	}
 	meta.capture(sc)
 	// A low-rank field may never own a slot. Preserve anomalous bytes
 	// from every lane before top-K selection can discard their evidence.
@@ -1424,6 +1440,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 
 func (w *HTTPRegionWorkspace) observeWithMode(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, cleanNoEqPct bool) {
 	w.observeWithModeCore(index, v, st, window, pending, decimal, cleanNoEqPct, false)
+	if w.execution != nil {
+		w.traceObserved(index, st)
+	}
 }
 
 func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, cleanNoEqPct, fastMorph bool) {
