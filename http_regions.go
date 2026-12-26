@@ -610,6 +610,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 			w.proofPlan = w.structurePlan
 		}
 		defer w.scanner.SetSyntaxPlan(nil)
+		defer w.scanner.SetPerSlotSyntax(false)
 	}
 	applySyntaxPlan := func() error {
 		if w.budget.fullTrackProof {
@@ -715,6 +716,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 			if err := applySyntaxPlan(); err != nil {
 				return err
 			}
+			w.scanner.SetPerSlotSyntax(true)
 		}
 		if err := w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
 			return err
@@ -1471,44 +1473,61 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 				}
 			}
 		} else {
-			zeroEff := w.embed.sc.ZeroTrackEffects()
-			morphClean := (w.embed.witness.ready && w.embed.witness.morphologyOnly) ||
-				(maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0 && v[Dim2xFormatProtoAnomaly] == 0 &&
-					(zeroEff || w.cachedPostC99MorphCleanNoExecBool(index, w.embed.sc)))
-			candMask := w.computeCandidateBehaviorMask(index, f, meta, st, v, zeroEff, morphClean)
-			var observed *morpheme.Workspace
-			var explained int
-			if (f.loc == LocQuery || f.loc == LocBody) && !morphClean {
-				observed, explained = w.recordEvidence(index, f, meta, st, v)
-			}
-			if w.context.evidence.Kind == 0 && (candMask&candBehaviorAny) != 0 {
-				w.captureBehaviorMasked(index, w.embed.sc, v, explained == Dim2xFormatProtoAnomaly, candMask)
-			}
-			if explained != 0 {
-				// The scalar role discharged the sole primitive. A derived
-				// confirmation cannot survive after its parent disappears.
-				v[explained], v[Dim2xMultiPrimConfirm] = 0, 0
-			}
-			if (candMask&candIslandAny) != 0 && !(w.postCache.index == index && w.postCache.postDestCleanURL) {
-				w.observeIsland(index, f, meta, st, v, observed)
-			}
-			if meta.argument == ragel.SyntaxJSON {
-				meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
-			}
-			if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
-				(w.budget.pathField == index+1 || f.name == "_uri_path") {
-				path := w.embed.sc.NormBytes()
-				tail := path[max(0, len(path)-httpPrivateTailBytes):]
-				if httpPrivateTarget(string(tail), len(tail)) {
-					w.context.recordFieldSignal(index, f.loc)
-					w.context.flags |= HTTPExposureProbe
+			fastAlertTail := w.context.evidence.Kind != 0 &&
+				!w.context.securityReport.active && !w.context.telemetry.active &&
+				!w.values.shadowing && w.budget.business == nil && w.budget.source == nil &&
+				w.families == nil && w.trace == nil && w.wireTrace == nil &&
+				w.values.lazyRatios && w.budget.fold.original == nil &&
+				w.islandDiag == nil && !w.forceAllLamps &&
+				w.structure == nil && w.semantic == nil && w.probe == nil &&
+				w.sampling.active == 0 && w.audit.contentMin() == 0
+			if fastAlertTail {
+				raw := w.frame.batch.rawSlices[index]
+				if !w.context.islandOverflow && w.context.evidence.Kind != HTTPBehaviorJSONParser &&
+					(f.loc == LocQuery || f.loc == LocBody) && !meta.literal && st.ValidUTF8 &&
+					len(raw) >= 16 && !fieldCannotOverflowStats(raw, f, meta, st, 0) {
+					w.observeIsland(index, f, meta, st, v, nil)
 				}
-			}
-			if !morphClean && (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
-				if v[Dim2xSubOpenRedirect] >= minHTTPValueRisk && verifiedOriginMessage(f, meta, w.embed.sc, w.engine, v) {
-					v[Dim2xSubOpenRedirect], v[DimPrimSSRFNetScheme], v[Dim2xMultiPrimConfirm] = 0, 0, 0
+			} else {
+				zeroEff := w.embed.sc.ZeroTrackEffects()
+				morphClean := (w.embed.witness.ready && w.embed.witness.morphologyOnly) ||
+					(maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0 && v[Dim2xFormatProtoAnomaly] == 0 &&
+						(zeroEff || w.cachedPostC99MorphCleanNoExecBool(index, w.embed.sc)))
+				candMask := w.computeCandidateBehaviorMask(index, f, meta, st, v, zeroEff, morphClean)
+				var observed *morpheme.Workspace
+				var explained int
+				if (f.loc == LocQuery || f.loc == LocBody) && !morphClean {
+					observed, explained = w.recordEvidence(index, f, meta, st, v)
 				}
-				w.screenPrimitives(v, w.embed.sc)
+				if w.context.evidence.Kind == 0 && (candMask&candBehaviorAny) != 0 {
+					w.captureBehaviorMasked(index, w.embed.sc, v, explained == Dim2xFormatProtoAnomaly, candMask)
+				}
+				if explained != 0 {
+					// The scalar role discharged the sole primitive. A derived
+					// confirmation cannot survive after its parent disappears.
+					v[explained], v[Dim2xMultiPrimConfirm] = 0, 0
+				}
+				if (candMask&candIslandAny) != 0 && !(w.postCache.index == index && w.postCache.postDestCleanURL) {
+					w.observeIsland(index, f, meta, st, v, observed)
+				}
+				if meta.argument == ragel.SyntaxJSON {
+					meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
+				}
+				if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
+					(w.budget.pathField == index+1 || f.name == "_uri_path") {
+					path := w.embed.sc.NormBytes()
+					tail := path[max(0, len(path)-httpPrivateTailBytes):]
+					if httpPrivateTarget(string(tail), len(tail)) {
+						w.context.recordFieldSignal(index, f.loc)
+						w.context.flags |= HTTPExposureProbe
+					}
+				}
+				if !morphClean && (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
+					if v[Dim2xSubOpenRedirect] >= minHTTPValueRisk && verifiedOriginMessage(f, meta, w.embed.sc, w.engine, v) {
+						v[Dim2xSubOpenRedirect], v[DimPrimSSRFNetScheme], v[Dim2xMultiPrimConfirm] = 0, 0, 0
+					}
+					w.screenPrimitives(v, w.embed.sc)
+				}
 			}
 		}
 	}
