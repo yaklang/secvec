@@ -54,6 +54,10 @@ var quotedRecordPlan = func() *ragel.QuotedPlan {
 	if err != nil {
 		panic(err)
 	}
+	p, err = p.WithWords(argumentVocabulary)
+	if err != nil {
+		panic(err)
+	}
 	return p
 }()
 
@@ -61,10 +65,12 @@ var quotedRecordPlan = func() *ragel.QuotedPlan {
 // key and all earlier negative dictionary results belong to that field.
 // The record stores structural facts and quote bounds, never input bytes.
 type quoteIndex struct {
-	record               ragel.JSONRecordIndex
-	controls             [512 / 64]uint64
-	first                int
-	role                 memberRole
+	record   ragel.JSONRecordIndex
+	controls [512 / 64]uint64
+	first    int
+	// Distinct committed words have at least two content bytes and
+	// two quotes. No two recognized starts can share a four-byte slot.
+	roles                [ragel.JSONRecordBytes/4 + 1]memberRole
 	ready, active, marks bool
 }
 
@@ -76,14 +82,21 @@ var argumentRecord = ragel.JSONRecordProjection{DecimalTag: jsonNumberDifferenti
 func (x *quoteIndex) reset(size int) {
 	_ = x.record.ResetProjection(0, size, &argumentRecord)
 	x.ready, x.active, x.marks = true, false, false
-	x.first, x.role = 0, otherMember
+	x.first = 0
+	clear(x.roles[:min(len(x.roles), size/4+1)])
 	x.controls = [512 / 64]uint64{}
 }
 
-func (x *quoteIndex) push(q ragel.QuotedSpan, b []byte) {
+func (x *quoteIndex) push(q ragel.QuotedSpan, word ragel.QuotedWord, key bool) {
 	if q.Closed && q.End < 512 && (q.Tags&quoteNonSpaceControl != 0 || q.Escaped && jsonControlMark(x.record.EscapedMarks())) {
 		x.controls[q.End>>6] |= 1 << uint(q.End&63)
 		x.marks = true
+	}
+	n := q.End - q.Start
+	var role memberRole
+	if q.Closed && word.ID != 0 && n >= 2 && n <= 128 && q.Start <= ragel.JSONRecordBytes {
+		role = argumentRole(word.ID, q.Escaped)
+		x.roles[q.Start/4] = role
 	}
 	if x.active {
 		return
@@ -91,13 +104,11 @@ func (x *quoteIndex) push(q ragel.QuotedSpan, b []byte) {
 	if q.Escaped || q.Tags&quoteRisk != 0 {
 		x.active = true
 	} else if q.Closed {
-		v := b[q.Start:q.End]
-		if q.Next < len(b) && b[q.Next] == ':' {
-			x.role = argumentMemberKnownEscape(v, false)
-			x.active = x.role != otherMember
-		} else if len(v) >= 8 {
-			x.active = q.Tags&quoteCall != 0 || len(v) >= 16 && q.Tags&quoteBlank != 0 ||
-				len(v) >= 14 && eqFoldASCII(trimScalar(v), "content-length")
+		if key {
+			x.active = role != otherMember
+		} else if n >= 8 {
+			x.active = q.Tags&quoteCall != 0 || n >= 16 && q.Tags&quoteBlank != 0 ||
+				n >= 14 && word.ID != 0 && argumentKeys[word.ID-1].key == "content-length"
 		}
 	}
 	if x.active {
@@ -105,16 +116,13 @@ func (x *quoteIndex) push(q ragel.QuotedSpan, b []byte) {
 	}
 }
 
-// Only a closed, ordered record can reuse these lexical key decisions.
-// An escape or a risk tag can activate before a key was looked up.
-func (x *quoteIndex) member(v []byte, from int, escaped bool) memberRole {
-	if !x.active || from < x.first {
+// The completed record owns the offsets. Never reclassify a key while
+// reading its value, including a second interpretation of the same view.
+func (x *quoteIndex) member(from, to int) memberRole {
+	if !x.active || from < x.first || to-from < 2 || to > ragel.JSONRecordBytes {
 		return otherMember
 	}
-	if from == x.first && x.role != otherMember {
-		return x.role
-	}
-	return argumentMemberKnownEscape(v, escaped)
+	return x.roles[from/4]
 }
 
 // The lexical cursor and the optional counts have identical input bounds.
@@ -138,7 +146,7 @@ func (x *quoteIndex) scan(b []byte, large, terms, schemaPossible bool, m *[4]uin
 			return scalarProof{ClassJSONParser, "oversized_key"}
 		}
 		if x != nil {
-			x.push(q, b)
+			x.push(q, c.Word(), q.Next < len(b) && b[q.Next] == ':')
 		}
 	}
 	if !large {

@@ -92,7 +92,7 @@ func jsonMarkedMember(raw []byte, t ragel.JSONMemberToken, x *quoteIndex) scalar
 	}
 	var role memberRole
 	if x != nil {
-		role = x.member(raw[k.Start:k.End], k.Start, t.NameEscaped)
+		role = x.member(k.Start, k.End)
 	} else {
 		role = argumentMemberKnownEscape(raw[k.Start:k.End], t.NameEscaped)
 	}
@@ -253,7 +253,7 @@ func (req jsonFieldRequest) readContainer(b []byte) jsonFieldObservation {
 		}
 		if build {
 			f := c.Text()
-			quotes.push(ragel.QuotedSpan{Start: f.Start, End: f.End, Next: c.Offset(), Escaped: f.Escaped, Closed: f.Closed, Tags: byte(f.Tags)}, b)
+			quotes.push(ragel.QuotedSpan{Start: f.Start, End: f.End, Next: c.Offset(), Escaped: f.Escaped, Closed: f.Closed, Tags: byte(f.Tags)}, c.QuotedWord(), c.Offset() < len(b) && b[c.Offset()] == ':')
 		}
 	}
 	if build {

@@ -114,221 +114,121 @@ type argumentScope struct {
 	hasTupleCL                                bool
 }
 
-type argMemberSlot struct {
-	w0, w1, w2 uint64
-	length     uint8
-	role       memberRole
+var argumentKeys = [...]struct {
+	key  string
+	role memberRole
+}{
+	{"role", accessRoleMember}, {"roles", accessRoleMember}, {"user_role", accessRoleMember}, {"account_role", accessRoleMember}, {"access_level", accessRoleMember},
+	{"admin", adminMember},
+	{"isadmin", isAdminMember}, {"is_admin", isAdminMember},
+	{"action", actionMember},
+	{"scope", scopeMember},
+	{"_method", methodOverrideMember}, {"http_method", methodOverrideMember}, {"x-http-method-override", methodOverrideMember},
+	{"user", userMember},
+	{"username", userNameMember},
+	{"cmd", cmdMember},
+	{"command", commandMember},
+	{"args", argsMember}, {"arguments", argsMember}, {"argv", argsMember},
+	{"alg", algMember},
+	{"payload", jwtPayloadMember}, {"claims", jwtPayloadMember},
+	{"permissions", permissionsMember}, {"permission", permissionsMember},
+	{"content-length", contentLengthMember}, {"content_length", contentLengthMember},
+	{"scripts", scriptsMember},
+	{"spec", specMember},
+	{"containers", containersMember}, {"initcontainers", containersMember},
+	{"securitycontext", securityMember},
+	{"privileged", privilegeMember},
+	{"allowprivilegeescalation", escalationMember},
+	{"capabilities", capabilitiesMember},
+	{"add", addMember},
+	{"volumes", volumesMember},
+	{"hostpath", hostPathMember},
+	{"path", pathMember},
+	{"jsonrpc", jsonrpcMember},
+	{"method", rpcMethodMember},
+	{"op", patchOpMember},
+	{"kid", kidMember},
+	{"url", fetchURLMember}, {"uri", fetchURLMember}, {"endpoint", fetchURLMember}, {"artifact_uri", fetchURLMember},
+	{"run", instructionMember}, {"exec", instructionMember}, {"script", instructionMember}, {"shell", instructionMember}, {"sh", instructionMember},
+	{"inline", instructionMember}, {"entrypoint", instructionMember}, {"pre_hook", instructionMember}, {"post_hook", instructionMember},
+	{"preinstall", instructionMember}, {"install", instructionMember}, {"postinstall", instructionMember},
+	{"execstart", instructionMember}, {"execstartpre", instructionMember}, {"execstartpost", instructionMember}, {"execstop", instructionMember},
+	{"_id", identityMember}, {"id", identityMember}, {"uid", identityMember}, {"user_id", identityMember}, {"userid", identityMember},
+	{"login", identityMember}, {"email", identityMember}, {"password", identityMember}, {"passwd", identityMember}, {"pwd", identityMember},
+	{"pass", identityMember}, {"secret", identityMember}, {"token", identityMember}, {"access_token", identityMember}, {"api_key", identityMember},
+	{"apikey", identityMember}, {"credential", identityMember}, {"tenant_id", identityMember}, {"account_id", identityMember}, {"auth", identityMember},
+	{"privileges", roleListMember}, {"groups", roleListMember},
+	{"$where", queryExecMember}, {"$eval", queryExecMember}, {"$accumulator", queryExecMember}, {"$function", queryExecMember}, {"$jsonschema", queryExecMember},
+	{"$unset", queryMutateMember}, {"$rename", queryMutateMember},
+	{"mapreduce", queryScriptOwnerMember},
+	{"map", queryScriptFnMember}, {"reduce", queryScriptFnMember}, {"init", queryScriptFnMember}, {"accumulate", queryScriptFnMember}, {"finalize", queryScriptFnMember}, {"body", queryScriptFnMember},
+	{"match_all", queryMatchAllMember},
+	{"wildcard", queryWildcardMember},
+	{"$size", querySizeMember},
+	{"$ne", queryCompareMember},
+	{"$regex", queryRegexMember},
+	{"$mod", queryModMember},
+	{"$or", queryLogicalMember}, {"$and", queryLogicalMember},
+	{"where", whereClauseMember},
+	{"$in", queryListMember},
+	{"$all", queryAllMember},
+	{"$nin", queryNinMember},
+	{"$not", queryNotMember},
+	{"$nor", queryNorMember},
+	{"$eq", queryEqualMember},
+	{"$gt", queryRangeLowMember}, {"$gte", queryRangeLowMember},
+	{"$lt", queryRangeHighMember}, {"$lte", queryRangeHighMember},
+	{"$push", queryWriteMember}, {"$addtoset", queryWriteMember}, {"$set", queryWriteMember},
+	{"$type", queryTypeMember},
+	{"$exists", queryExistsMember},
+	{"$elemmatch", queryElementMember},
+	{"__proto__", escapedProtoMember},
 }
 
-const argMemberTabMask = 511
-
-var (
-	argMemberLenMask [256]uint32
-	argMemberHashTab [argMemberTabMask + 1]argMemberSlot
-)
-
-func packFoldedKey24(s string) (w0, w1, w2 uint64, h uint32) {
-	h = 2166136261
-	for i := 0; i < len(s); i++ {
-		c := toLowerASCII(s[i])
-		h = (h ^ uint32(c)) * 16777619
-		switch {
-		case i < 8:
-			w0 |= uint64(c) << (uint(i) * 8)
-		case i < 16:
-			w1 |= uint64(c) << (uint(i-8) * 8)
-		default:
-			w2 |= uint64(c) << (uint(i-16) * 8)
-		}
+var argumentVocabulary = func() *ragel.TextVocabulary {
+	words := make([]string, len(argumentKeys))
+	for i, v := range argumentKeys {
+		words[i] = v.key
 	}
-	return w0, w1, w2, h
-}
+	p, err := ragel.CompileTextVocabulary(words, true, " \t\r\n\v\f", byteStringPlan)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
-func init() {
-	entries := [...]struct {
-		key  string
-		role memberRole
-	}{
-		{"role", accessRoleMember}, {"roles", accessRoleMember}, {"user_role", accessRoleMember}, {"account_role", accessRoleMember}, {"access_level", accessRoleMember},
-		{"admin", adminMember},
-		{"isadmin", isAdminMember}, {"is_admin", isAdminMember},
-		{"action", actionMember},
-		{"scope", scopeMember},
-		{"_method", methodOverrideMember}, {"http_method", methodOverrideMember}, {"x-http-method-override", methodOverrideMember},
-		{"user", userMember},
-		{"username", userNameMember},
-		{"cmd", cmdMember},
-		{"command", commandMember},
-		{"args", argsMember}, {"arguments", argsMember}, {"argv", argsMember},
-		{"alg", algMember},
-		{"payload", jwtPayloadMember}, {"claims", jwtPayloadMember},
-		{"permissions", permissionsMember}, {"permission", permissionsMember},
-		{"content-length", contentLengthMember}, {"content_length", contentLengthMember},
-		{"scripts", scriptsMember},
-		{"spec", specMember},
-		{"containers", containersMember}, {"initcontainers", containersMember},
-		{"securitycontext", securityMember},
-		{"privileged", privilegeMember},
-		{"allowprivilegeescalation", escalationMember},
-		{"capabilities", capabilitiesMember},
-		{"add", addMember},
-		{"volumes", volumesMember},
-		{"hostpath", hostPathMember},
-		{"path", pathMember},
-		{"jsonrpc", jsonrpcMember},
-		{"method", rpcMethodMember},
-		{"op", patchOpMember},
-		{"kid", kidMember},
-		{"url", fetchURLMember}, {"uri", fetchURLMember}, {"endpoint", fetchURLMember}, {"artifact_uri", fetchURLMember},
-		{"run", instructionMember}, {"exec", instructionMember}, {"script", instructionMember}, {"shell", instructionMember}, {"sh", instructionMember},
-		{"inline", instructionMember}, {"entrypoint", instructionMember}, {"pre_hook", instructionMember}, {"post_hook", instructionMember},
-		{"preinstall", instructionMember}, {"install", instructionMember}, {"postinstall", instructionMember},
-		{"execstart", instructionMember}, {"execstartpre", instructionMember}, {"execstartpost", instructionMember}, {"execstop", instructionMember},
-		{"_id", identityMember}, {"id", identityMember}, {"uid", identityMember}, {"user_id", identityMember}, {"userid", identityMember},
-		{"login", identityMember}, {"email", identityMember}, {"password", identityMember}, {"passwd", identityMember}, {"pwd", identityMember},
-		{"pass", identityMember}, {"secret", identityMember}, {"token", identityMember}, {"access_token", identityMember}, {"api_key", identityMember},
-		{"apikey", identityMember}, {"credential", identityMember}, {"tenant_id", identityMember}, {"account_id", identityMember}, {"auth", identityMember},
-		{"privileges", roleListMember}, {"groups", roleListMember},
-		{"$where", queryExecMember}, {"$eval", queryExecMember}, {"$accumulator", queryExecMember}, {"$function", queryExecMember}, {"$jsonschema", queryExecMember},
-		{"$unset", queryMutateMember}, {"$rename", queryMutateMember},
-		{"mapreduce", queryScriptOwnerMember},
-		{"map", queryScriptFnMember}, {"reduce", queryScriptFnMember}, {"init", queryScriptFnMember}, {"accumulate", queryScriptFnMember}, {"finalize", queryScriptFnMember}, {"body", queryScriptFnMember},
-		{"match_all", queryMatchAllMember},
-		{"wildcard", queryWildcardMember},
-		{"$size", querySizeMember},
-		{"$ne", queryCompareMember},
-		{"$regex", queryRegexMember},
-		{"$mod", queryModMember},
-		{"$or", queryLogicalMember}, {"$and", queryLogicalMember},
-		{"where", whereClauseMember},
-		{"$in", queryListMember},
-		{"$all", queryAllMember},
-		{"$nin", queryNinMember},
-		{"$not", queryNotMember},
-		{"$nor", queryNorMember},
-		{"$eq", queryEqualMember},
-		{"$gt", queryRangeLowMember}, {"$gte", queryRangeLowMember},
-		{"$lt", queryRangeHighMember}, {"$lte", queryRangeHighMember},
-		{"$push", queryWriteMember}, {"$addtoset", queryWriteMember}, {"$set", queryWriteMember},
-		{"$type", queryTypeMember},
-		{"$exists", queryExistsMember},
-		{"$elemmatch", queryElementMember},
+func argumentRole(id uint16, escaped bool) memberRole {
+	if id == 0 {
+		return otherMember
 	}
-	for _, e := range entries {
-		n := len(e.key)
-		c0 := toLowerASCII(e.key[0])
-		bit := uint32(1) << uint(n)
-		argMemberLenMask[c0] |= bit
-		if c0 >= 'a' && c0 <= 'z' {
-			argMemberLenMask[c0-'a'+'A'] |= bit
-		}
-		w0, w1, w2, h := packFoldedKey24(e.key)
-		slot := (h ^ (h >> 16)) & argMemberTabMask
-		for argMemberHashTab[slot].length != 0 {
-			slot = (slot + 1) & argMemberTabMask
-		}
-		argMemberHashTab[slot] = argMemberSlot{
-			w0:     w0,
-			w1:     w1,
-			w2:     w2,
-			length: uint8(n),
-			role:   e.role,
-		}
+	v := argumentKeys[id-1].role
+	if v == escapedProtoMember && !escaped {
+		return otherMember
 	}
+	return v
 }
 
 func argumentMemberCleanTrimmed(b []byte) memberRole {
-	n := len(b)
-	if n < 2 || n > 24 || argMemberLenMask[b[0]]&(uint32(1)<<uint(n)) == 0 {
-		return otherMember
-	}
-	var w0, w1, w2 uint64
-	h := uint32(2166136261)
-	if n <= 8 {
-		for i := 0; i < n; i++ {
-			c := asciiLowerLUT[b[i]]
-			h = (h ^ uint32(c)) * 16777619
-			w0 |= uint64(c) << (uint(i) * 8)
-		}
-	} else if n <= 16 {
-		for i := 0; i < 8; i++ {
-			c := asciiLowerLUT[b[i]]
-			h = (h ^ uint32(c)) * 16777619
-			w0 |= uint64(c) << (uint(i) * 8)
-		}
-		for i := 8; i < n; i++ {
-			c := asciiLowerLUT[b[i]]
-			h = (h ^ uint32(c)) * 16777619
-			w1 |= uint64(c) << (uint(i-8) * 8)
-		}
-	} else {
-		for i := 0; i < 8; i++ {
-			c := asciiLowerLUT[b[i]]
-			h = (h ^ uint32(c)) * 16777619
-			w0 |= uint64(c) << (uint(i) * 8)
-		}
-		for i := 8; i < 16; i++ {
-			c := asciiLowerLUT[b[i]]
-			h = (h ^ uint32(c)) * 16777619
-			w1 |= uint64(c) << (uint(i-8) * 8)
-		}
-		for i := 16; i < n; i++ {
-			c := asciiLowerLUT[b[i]]
-			h = (h ^ uint32(c)) * 16777619
-			w2 |= uint64(c) << (uint(i-16) * 8)
-		}
-	}
-	slot := (h ^ (h >> 16)) & argMemberTabMask
-	nl := uint8(n)
-	for {
-		e := &argMemberHashTab[slot]
-		if e.length == 0 {
-			return otherMember
-		}
-		if e.length == nl && e.w0 == w0 && e.w1 == w1 && e.w2 == w2 {
-			return e.role
-		}
-		slot = (slot + 1) & argMemberTabMask
-	}
+	return argumentRole(argumentVocabulary.Exact(b), false)
 }
 
 func argumentMemberKnownEscape(b []byte, hasEscape bool) memberRole {
 	if len(b) < 2 || len(b) > 128 {
 		return otherMember
 	}
-	if !hasEscape {
-		if trimWSLUT[b[0]] || trimWSLUT[b[len(b)-1]] {
-			b = trimScalar(b)
-		}
-		return argumentMemberCleanTrimmed(b)
+	w := argumentVocabulary.Lookup(b)
+	if !hasEscape && w.Escaped {
+		return otherMember
 	}
-	var decoded [128]byte
-	n, _ := unescapeJSONIntoStackBufMasked(b, decoded[:])
-	b = trimScalar(decoded[:n])
-	if len(b) == 9 && b[0] == '_' && eqFoldASCII(b, "__proto__") {
-		return escapedProtoMember
-	}
-	return argumentMemberCleanTrimmed(b)
+	return argumentRole(w.ID, hasEscape)
 }
 
 func argumentMember(b []byte) memberRole {
-	n := len(b)
-	if n < 2 || n > 128 {
+	if len(b) < 2 || len(b) > 128 {
 		return otherMember
 	}
-	if n <= 24 && !trimWSLUT[b[0]] && !trimWSLUT[b[n-1]] {
-		if argMemberLenMask[b[0]]&(uint32(1)<<uint(n)) == 0 {
-			if findByte(b, '\\') < 0 {
-				return otherMember
-			}
-			return argumentMemberKnownEscape(b, true)
-		}
-		if findByte(b, '\\') < 0 {
-			return argumentMemberCleanTrimmed(b)
-		}
-		return argumentMemberKnownEscape(b, true)
-	}
-	return argumentMemberKnownEscape(b, findByte(b, '\\') >= 0)
+	w := argumentVocabulary.Lookup(b)
+	return argumentRole(w.ID, w.Escaped)
 }
 
 // Text evidence is local to the exact value span. Callers which do not
@@ -996,7 +896,7 @@ func readIndexedArgument(b []byte, match *recordMatch, facts *argumentFacts, quo
 				ordinary = false
 			}
 			if t.Kind == ragel.JSONKey {
-				r.keyWithRole(t.Depth, v, t.Start+1, t.Escaped, quotes.member(v, t.Start+1, t.Escaped))
+				r.keyWithRole(t.Depth, v, t.Start+1, t.Escaped, quotes.member(t.Start+1, t.End-1))
 				continue
 			}
 			spelling := textPlain
