@@ -1179,7 +1179,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			}
 			if !m.markdown && !m.fileContent && len(raw) <= 3*maxProofBytes {
 				if (st.RawByteMask[0] & (1<<':' | 1<<'/')) != 0 {
-					if p := embeddedHTTPProtocolOrHeaderProof(raw); p.family != "" {
+					if p := recordProtocolView(raw, st.BytesTotal == len(raw) && !maskHas(&st.RawByteMask, '\n')); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
 				}

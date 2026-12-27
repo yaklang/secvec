@@ -252,6 +252,7 @@ func (v *fieldProjections) namedRecord(data []byte, sc *ragel.Scratch) assignmen
 	a := v.assignments(false)
 	if sc != nil && sc.Stats.BytesTotal == len(data) {
 		m := &sc.Stats.RawByteMask
+		a.noLF = !maskHas(m, '\n')
 		compact := maskHas(m, '.') && maskHas(m, 'J') && maskLetter(m, 'e') && maskLetter(m, 'y')
 		a.noToken = !compact && !(jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m))
 		if bits, known := sc.LiteralFacts(ragel.TrackRaw); known && bits&(1<<(factRecordBase+sfTokenLead)) == 0 {

@@ -247,6 +247,7 @@ type assignmentInput struct {
 	structure *assignmentProjection
 	link      *referenceField
 	noToken   bool
+	noLF      bool
 }
 
 func (v *fieldProjections) assignments(decoded bool) assignmentInput {
@@ -263,13 +264,25 @@ func (v *fieldProjections) assignments(decoded bool) assignmentInput {
 // '='. That prefix has exactly the same byte length in both views. A
 // transformed key and a private layer use their own bounded projection.
 func (a assignmentInput) formSuffix(field []byte, start int, dst []byte) []byte {
+	b, _ := a.formLine(field, start, dst)
+	return b
+}
+
+// Absence of LF on a full projected spelling also proves absence on
+// its suffix. A presence bit on the prefix alone proves nothing.
+func (a assignmentInput) formLine(field []byte, start int, dst []byte) ([]byte, bool) {
 	if a.wire != nil && len(field) <= len(a.wire.output[0]) && len(field)-start <= len(dst) {
-		b, _, ok := a.wire.layer(field, nil, true, formContainerPlan)
+		b, m, ok := a.wire.layer(field, nil, true, formContainerPlan)
 		if ok && len(b) >= start {
-			return b[start:]
+			return b[start:], !maskHas(&m, '\n')
 		}
 	}
-	return urlUnquoteLoose(field[start:], true, dst[:0])
+	if len(field)-start > cap(dst) {
+		return field[start:], false
+	}
+	var seen [4]uint64
+	b, ok := formContainerPlan.Decode(dst[:0], field[start:], &seen)
+	return b, ok && !maskHas(&seen, '\n')
 }
 
 // A reference records only the Minirehs projection for a single complete

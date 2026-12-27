@@ -98,3 +98,41 @@ func TestRequestCaptureStorage(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleRecordProjection(t *testing.T) {
+	for _, s := range []string{
+		"", "  \t\r", "Host: notes.example.test", "   GET /notes HTTP/1.1   ",
+		"Date: Monday\rNote: read later", "~~~ Host: calendar.example.test ~~~",
+		"application/json", "apr\u2028may", "June \x00 2026", strings.Repeat("b", 3*maxProofBytes+1),
+	} {
+		raw := []byte(s)
+		if p, q := singleRecordLine(raw), embeddedHTTPProtocolOrHeaderProof(raw); p != q {
+			t.Fatalf("line length %d got %+v want %+v", len(s), p, q)
+		}
+		var da, db scalarProof
+		x, y := requestRecordView(raw, &da, true), requestRecordDecision(raw, &db)
+		if x != y || da != db {
+			t.Fatalf("record length %d differed", len(raw))
+		}
+	}
+}
+
+func TestFormSuffixLineProjection(t *testing.T) {
+	var buf [96]byte
+	var v fieldProjections
+	for _, s := range []string{"q=may%0Ajune", "q=april+may", "q=oct%0d01", "q=one%250A", "q=\n", "q=two%", "q=abc%0a"} {
+		for _, shared := range []bool{true, false} {
+			raw := []byte(s)
+			v.reset()
+			a := assignmentInput{}
+			if shared {
+				v.fieldSource = raw
+				a = v.assignments(false)
+			}
+			spelling, noLF := a.formLine(raw, 2, buf[:])
+			if string(spelling) != string(urlUnquoteLoose(raw[2:], true, make([]byte, 0, len(raw)))) || noLF == strings.Contains(string(spelling), "\n") {
+				t.Fatalf("line projection on %q shared %t", s, shared)
+			}
+		}
+	}
+}

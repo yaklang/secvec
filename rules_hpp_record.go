@@ -1422,7 +1422,7 @@ func (a assignmentInput) hppScalarTokens(fieldName, val []byte, m *[4]uint64, sh
 		}
 	}
 	if m == nil || maskHas(m, '\n') {
-		if p := embeddedHTTPProtocolOrHeaderProof(val); p.family != "" {
+		if p := recordProtocolView(val, a.noLF); p.family != "" {
 			return p
 		}
 	} else if len(val) >= 12 && (maskHas(m, ':') || m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/') {
@@ -1438,8 +1438,8 @@ func (a assignmentInput) hppScalarTokens(fieldName, val []byte, m *[4]uint64, sh
 			cand = val[eq+1:]
 		}
 		var ubuf [maxProofBytes]byte
-		uval := a.formSuffix(val, len(val)-len(cand), ubuf[:])
-		if p := embeddedHTTPProtocolOrHeaderProof(uval); p.family != "" {
+		uval, noLF := a.formLine(val, len(val)-len(cand), ubuf[:])
+		if p := recordProtocolView(uval, noLF); p.family != "" {
 			return p
 		}
 	}
@@ -1449,7 +1449,8 @@ func (a assignmentInput) hppScalarTokens(fieldName, val []byte, m *[4]uint64, sh
 		if eq := findByte(val[:min(len(val), 24)], '='); eq > 0 && isHPPIdent(val[:eq]) &&
 			(m != nil || findByte(val, '&') < 0 && findByte(val, '\n') < 0) && findByte(val[eq+1:], '%') >= 0 {
 			var ubuf [maxProofBytes]byte
-			uval := trimScalar(a.formSuffix(val, eq+1, ubuf[:]))
+			value, noLF := a.formLine(val, eq+1, ubuf[:])
+			uval := trimScalar(value)
 			if len(uval) >= 8 && uval[0] == '{' {
 				var members jsonTypedMembers
 				if jp := jsonArgumentWithMembers(uval, &members); jp.family != "" {
@@ -1459,7 +1460,7 @@ func (a assignmentInput) hppScalarTokens(fieldName, val []byte, m *[4]uint64, sh
 					return scalarProof{ClassJSONParser, "duplicate_json_member"}
 				}
 			}
-			if ep := embeddedHTTPProtocolOrHeaderProof(uval); ep.family != "" {
+			if ep := recordProtocolView(uval, noLF); ep.family != "" {
 				return ep
 			}
 		}
@@ -2116,6 +2117,27 @@ func stripHostPortSlice(h []byte) []byte {
 		return h[:c]
 	}
 	return h
+}
+
+// A completed line without an LF cannot yield a start line, a
+// continuation or an embedded body in RecordHTTPPlan. Keep the same
+// positive-only fence veto as the captured first-line consumer.
+func singleRecordLine(b []byte) scalarProof {
+	if len(b) < 12 || len(b) > 3*maxProofBytes {
+		return scalarProof{}
+	}
+	bs := trimScalar(b)
+	if p := singleLineHeaderSpoofProof(bs); p.family != "" && !hasFenceMarkers(bs) {
+		return p
+	}
+	return scalarProof{}
+}
+
+func recordProtocolView(b []byte, noLF bool) scalarProof {
+	if noLF {
+		return singleRecordLine(b)
+	}
+	return embeddedHTTPProtocolOrHeaderProof(b)
 }
 
 func embeddedHTTPProtocolOrHeaderProof(b []byte) scalarProof {

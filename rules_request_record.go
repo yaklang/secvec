@@ -23,11 +23,18 @@ func requestRecordProof(raw []byte) recordMatch {
 	return requestRecordDecision(raw, &deferred)
 }
 
-func requestRecordDecision(raw []byte, deferred *scalarProof) (out recordMatch) {
+func requestRecordDecision(raw []byte, deferred *scalarProof) recordMatch {
+	return requestRecordView(raw, deferred, false)
+}
+
+// noLF belongs to this exact spelling. A recognized request prefix
+// still owns its capture. Without a prefix only the single-line branch
+// can run on a view proved to contain no line terminator.
+func requestRecordView(raw []byte, deferred *scalarProof, noLF bool) recordMatch {
 	*deferred = scalarProof{}
 	mode, method, active := requestRecordMode(raw)
 	if !active {
-		return requestRecordFallback(raw, nil, deferred)
+		return requestRecordFallback(raw, nil, deferred, noLF)
 	}
 	return inspectRequestRecord(raw, mode, method, deferred)
 }
@@ -113,11 +120,17 @@ func inspectRequestRecord(raw []byte, mode ragel.RequestRecordMode, method uint1
 			}
 		}
 	}
-	return requestRecordFallback(raw, &f, deferred)
+	return requestRecordFallback(raw, &f, deferred, false)
 }
 
-func requestRecordFallback(raw []byte, f *requestRecordFrame, deferred *scalarProof) (out recordMatch) {
-	if p := requestRecordProtocolProof(raw, f, deferred); p.family != "" {
+func requestRecordFallback(raw []byte, f *requestRecordFrame, deferred *scalarProof, noLF bool) (out recordMatch) {
+	var p scalarProof
+	if f == nil && noLF {
+		p = recordAlternatives(raw, nil, singleRecordLine(raw))
+	} else {
+		p = requestRecordProtocolProof(raw, f, deferred)
+	}
+	if p.family != "" {
 		return recordMatch{p, 0, len(raw), false}
 	}
 	if p := bodyExcerptJSONProof(raw, f); p.family != "" {
@@ -184,12 +197,14 @@ func recordPredicate(b []byte, changed bool) (scalarProof, bool) {
 }
 
 func requestRecordProtocolProof(raw []byte, f *requestRecordFrame, deferred *scalarProof) scalarProof {
-	var protocol scalarProof
 	if f == nil {
-		protocol = readEmbeddedHTTPProtocol(raw, deferred)
-	} else {
-		protocol = embeddedHTTPProtocolFromCapture(raw, raw[:f.capture.End], &f.capture, f.fields[:], f.members[:], deferred)
+		return recordAlternatives(raw, nil, readEmbeddedHTTPProtocol(raw, deferred))
 	}
+	protocol := embeddedHTTPProtocolFromCapture(raw, raw[:f.capture.End], &f.capture, f.fields[:], f.members[:], deferred)
+	return recordAlternatives(raw, f, protocol)
+}
+
+func recordAlternatives(raw []byte, f *requestRecordFrame, protocol scalarProof) scalarProof {
 	if protocol.family != "" {
 		return protocol
 	}

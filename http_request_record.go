@@ -25,18 +25,23 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 	tr := ragel.TrackRaw
 	var buf [3 * maxProofBytes]byte
 	var ok bool
+	noLF := len(raw) == st.BytesTotal && !maskHas(&st.RawByteMask, '\n')
 	switch {
 	case (f.loc == LocQuery || m.container == httpForm) && (st.URLEncBytes != 0 || st.QueryPlusDecoded):
-		b, ok = w.fieldViews(m).text(raw, st, sc, true, buf[:0])
+		var mask [4]uint64
+		b, mask, ok = w.fieldViews(m).percent(raw, st, sc, true, true)
 		if !ok && st.NullBytes != 0 && len(raw) <= len(buf) {
-			b, _, ok = w.fieldViews(m).percent(raw, st, sc, true, false)
+			b, mask, ok = w.fieldViews(m).percent(raw, st, sc, true, false)
 		}
 		if !ok {
 			return
 		}
+		noLF = !maskHas(&mask, '\n')
 		tr = ragel.TrackDecoded
 	case m.container == httpJSON && (st.Backslashes > 0 || maskHas(&st.RawByteMask, '\\')) && !w.legacyJSONStrings:
-		b, _, ok = w.fieldViews(m).jsonRecord(raw, buf[:0])
+		var tags uint8
+		b, tags, ok = w.fieldViews(m).jsonRecord(raw, buf[:0])
+		noLF = noLF && tags&jsonEscapedLF == 0
 		if !ok {
 			return
 		}
@@ -45,7 +50,7 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 	// The fallbacks retain priority over the protocol decision that
 	// was deferred to a complete morpheme envelope.
 	var deferred scalarProof
-	p := requestRecordDecision(b, &deferred)
+	p := requestRecordView(b, &deferred, noLF)
 	p = p.withDeferredProtocol(deferred, w.frame.batch.stats.Incomplete, len(b), tr)
 	if p.decoded {
 		tr = ragel.TrackDecoded
