@@ -35,6 +35,13 @@ const (
 	cookiePing
 	cookieTransfer
 	cookieDynamicHead
+	cookieNice
+	cookieBuffer
+	cookieLock
+	cookieMake
+	cookieScript
+	cookieParallel
+	cookieDetached
 	cookieJoinName
 	cookieJoinBalanced
 	cookieJoinInert
@@ -42,11 +49,19 @@ const (
 	cookieHostLetter
 	cookieHostIPv4
 	cookieReferenceComplete
+	cookieNiceBody
+	cookieBufferBody
+	cookieLockBody
+	cookieMakeBody
+	cookieScriptBody
+	cookieParallelBody
+	cookieDetachedBody
 )
 
 // The first separator in programWord is SP or HTAB. trimScalar applies
 // only to the remaining operands. shellOperation uses SP and HTAB throughout.
 const (
+	fragmentLaunchHead = `[A-Za-z_/][^\x00-\x20\x7f|&'"#\x60]*[ \t]`
 	fragmentTrim       = `[\x09-\x0d ]*`
 	fragmentGap        = `[ \t]` + fragmentTrim
 	fragmentBin        = `(?:(?:/usr)?/bin/)?`
@@ -70,7 +85,8 @@ const (
 	fragmentRedirect     = fragmentTrim + fragmentSimple + fragmentRedirectTail
 
 	// Only these classes survive arbitrary (including non-ASCII) suffixes.
-	cookiePrefixes = 1<<(cookieLaunch-cookieSimple) | 1<<(cookieWrapper-cookieSimple) | 1<<(cookiePing-cookieSimple) | 1<<(cookieTransfer-cookieSimple) | 1<<(cookieDynamicHead-cookieSimple)
+	cookiePrefixes = 1<<(cookieLaunch-cookieSimple) | 1<<(cookieWrapper-cookieSimple) | 1<<(cookiePing-cookieSimple) | 1<<(cookieTransfer-cookieSimple) | 1<<(cookieDynamicHead-cookieSimple) |
+		((1<<(cookieDetached-cookieNice+1))-1)<<(cookieNice-cookieSimple)
 )
 
 var cookieFragmentForms = compileWireForms(
@@ -83,13 +99,15 @@ var cookieFragmentForms = compileWireForms(
 	// been opened and downloadPipe needs a prior operand. Before the
 	// first gap, step rejects quotes (no assignment), '#' and backticks.
 	// The remaining operand is deliberately opaque to this prefix.
-	`[A-Za-z_/][^\x00-\x20\x7f|&'"#\x60]*[ \t]`,
+	fragmentLaunchHead,
 	fragmentJoinPrefix+fragmentJoinedWord+fragmentTrim,
 	fragmentBin+`(?:nice|stdbuf|flock|make|script|ssh|parallel|nohup)[ \t]`,
 	`(?i:ping)[ \t]`,
 	`\$?\{`+fragmentBin+`(?:curl|wget),`,
 	// Never exclude paths, versioned interpreters or native extensions.
 	`(?:/(?:usr/)?bin/|[A-Za-z]:[/\\]|(?:pypy|python|perl)[0-9][0-9.]*[ \t]|(?i:[a-z0-9]+\.exe)[ \t])`,
+	fragmentBin+`nice[ \t]`, fragmentBin+`stdbuf[ \t]`, fragmentBin+`flock[ \t]`, fragmentBin+`make[ \t]`,
+	fragmentBin+`script[ \t]`, fragmentBin+`parallel[ \t]`, fragmentBin+`nohup[ \t]`,
 )
 
 // A fragment can acquire a terminal role only after a real delimiter.
@@ -192,7 +210,7 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 		p, err = ragel.CompileCookieNamesWithFragmentDetail(schema, bindingKeys, ragel.CookieFragmentPlan{
 			Forms: cookieFragmentForms, First: cookieSimple, Prefixes: cookiePrefixes,
 			ContinueAfter: " \t\r\n\v\f'\"|>,",
-		}, cookieFragmentDetail, cookieDetailGuard)
+		}, cookieFragmentDetail(), cookieDetailGuard)
 		if err == nil {
 			p, err = p.WithFragmentPrefixFilter(cookieLaunchPrefixes())
 		}
@@ -200,7 +218,7 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 			p, err = p.WithFragmentPrefixLimit(ragel.CookiePrefixLimit{On: cookieRedirect, Separator: '>', Trim: " \t\r\n\v\f", MaxBytes: 128})
 		}
 		if err == nil {
-			p, err = p.WithFragmentSuffixes(cookieEndpoint, cookieReference)
+			p, err = p.WithFragmentSuffixes(cookieSuffixes()...)
 		}
 		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
@@ -338,6 +356,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 				})
 				pb.current.terminalCommand = decision == fielddecision.FragmentPresent
 				if decision == fielddecision.FragmentNeedsCompound {
+					span := item.FragmentSpan
 					plan := fielddecision.ResolveCookieOperands(fielddecision.CookieOperands{
 						Width: item.End - item.Start, Staged: item.Has(cookieStaged), Redirect: item.Has(cookieRedirect),
 						Launch:  fielddecision.CookieLaunchPossible(item.Has(cookieLaunch), item.PrefixExcluded, item.Has(cookieDynamicHead)),
@@ -348,12 +367,20 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 						LeftWithinLimit: item.PrefixWithinLimit,
 						Host:            item.Has(cookieHostComplete), HostLetter: item.Has(cookieHostLetter), IPv4: item.Has(cookieHostIPv4),
 						Reference: item.Has(cookieReferenceComplete),
+						Direct:    item.Has(cookieMakeBody),
+						Start:     span.Start, End: span.End,
+						Simple: span.Forms&operandSimple != 0, Staged: span.Forms&operandStage != 0, Launch: span.Forms&operandLaunch != 0,
 					})
-					// Keep the original relative order for unresolved productions.
-					// No prefix or incomplete operand is itself a positive result.
-					pb.current.terminalCommand = plan == fielddecision.OperandPresent ||
-						plan&fielddecision.CheckLaunch != 0 && completeLaunchBytes(pair) ||
-						plan&fielddecision.CheckWrapper != 0 && commandWrapper(pair)
+					// A launch can compare two arbitrary operand spellings.
+					// Keep the exact comparison on the one unresolved span.
+					pb.current.terminalCommand = plan == fielddecision.OperandPresent
+					if plan == fielddecision.CheckLaunch || plan == fielddecision.CheckWrapper {
+						operand := pair
+						if plan == fielddecision.CheckWrapper {
+							operand = pair[span.Start:span.End]
+						}
+						pb.current.terminalCommand = completeLaunchBytes(operand)
+					}
 				}
 				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
 				pb.current.cookieFragment = false

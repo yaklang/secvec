@@ -35,6 +35,8 @@ func cookieJoinForms(names string) []string {
 
 const cookieDetailGuard = 1 // Details require a complete spelling.
 
-var cookieFragmentDetail = ragel.CookieFragmentPlan{
-	Forms: compileWireForms(cookieJoinForms(cookieSingleNames)...), First: cookieJoinName,
+func cookieFragmentDetail() ragel.CookieFragmentPlan {
+	return ragel.CookieFragmentPlan{
+		Forms: compileWireForms(cookieJoinForms(cookieSingleNames)...), First: cookieJoinName,
+	}
 }

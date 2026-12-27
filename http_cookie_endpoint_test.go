@@ -16,7 +16,7 @@ func TestCookieOrdinaryEndpointDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err = g.WithFragmentSuffixes(cookieEndpoint, cookieReference)
+	g, err = g.WithFragmentSuffixes(cookieEndpoint(), cookieReference())
 	if err != nil {
 		t.Fatal(err)
 	}

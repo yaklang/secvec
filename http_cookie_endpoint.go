@@ -17,32 +17,36 @@ const (
 
 // Start the host counters with an alphanumeric byte. In particular,
 // a flag with a leading dash cannot supply letters or width to a name.
-var cookieEndpoint = ragel.CookieFragmentSuffix{
-	After: cookiePing,
-	Plan: ragel.CookieFragmentPlan{
-		First: cookieHostComplete, Prefixes: 1 << (cookieHostLetter - cookieHostComplete),
-		Forms: compileWireForms(
-			fragmentCount+fragmentHost+fragmentTrim,
-			fragmentCount+`(?:[A-Za-z0-9][A-Za-z0-9.-]*)?[A-Za-z]`,
-			fragmentCount+fragmentOctet+`(?:\.`+fragmentOctet+`){3}`+fragmentTrim,
-			fragmentCount+`[A-Za-z0-9][A-Za-z0-9.-]*`,
-		),
-	},
-	Count: 1 << 3, MaxBytes: 253,
+func cookieEndpoint() ragel.CookieFragmentSuffix {
+	return ragel.CookieFragmentSuffix{
+		After: cookiePing,
+		Plan: ragel.CookieFragmentPlan{
+			First: cookieHostComplete, Prefixes: 1 << (cookieHostLetter - cookieHostComplete),
+			Forms: compileWireForms(
+				fragmentCount+fragmentHost+fragmentTrim,
+				fragmentCount+`(?:[A-Za-z0-9][A-Za-z0-9.-]*)?[A-Za-z]`,
+				fragmentCount+fragmentOctet+`(?:\.`+fragmentOctet+`){3}`+fragmentTrim,
+				fragmentCount+`[A-Za-z0-9][A-Za-z0-9.-]*`,
+			),
+		},
+		Count: 1 << 3, MaxBytes: 253,
+	}
 }
 
-var cookieReference = ragel.CookieFragmentSuffix{
-	After: cookieTransfer,
-	Plan: ragel.CookieFragmentPlan{
-		First: cookieReferenceComplete,
-		Forms: compileWireForms(
-			fragmentReference+fragmentHost+`(?::[0-9]{1,5})?(?:[/?#]`+fragmentItem+`*)?\}`,
-			fragmentReference+`[A-Za-z0-9.-]+`,
-			fragmentItems,
-		),
-	},
-	Count: 1 << 1, Reset: 1 << 2, MaxBytes: 253,
-	// High bytes are legal only in opaque items and the opaque suffix.
-	// Tilde has exactly that membership, including inside malformed names.
-	Opaque: '~',
+func cookieReference() ragel.CookieFragmentSuffix {
+	return ragel.CookieFragmentSuffix{
+		After: cookieTransfer,
+		Plan: ragel.CookieFragmentPlan{
+			First: cookieReferenceComplete,
+			Forms: compileWireForms(
+				fragmentReference+fragmentHost+`(?::[0-9]{1,5})?(?:[/?#]`+fragmentItem+`*)?\}`,
+				fragmentReference+`[A-Za-z0-9.-]+`,
+				fragmentItems,
+			),
+		},
+		Count: 1 << 1, Reset: 1 << 2, MaxBytes: 253,
+		// High bytes are legal only in opaque items and the opaque suffix.
+		// Tilde has exactly that membership, including inside malformed names.
+		Opaque: '~',
+	}
 }
