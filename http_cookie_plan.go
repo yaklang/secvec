@@ -35,6 +35,9 @@ const (
 	cookiePing
 	cookieTransfer
 	cookieDynamicHead
+	cookieJoinName
+	cookieJoinBalanced
+	cookieJoinInert
 )
 
 // The first separator in programWord is SP or HTAB. trimScalar applies
@@ -182,10 +185,10 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 	var p *ragel.CookieGrammar
 	var err error
 	if screen {
-		p, err = ragel.CompileCookieNamesWithFragmentPlan(schema, bindingKeys, ragel.CookieFragmentPlan{
+		p, err = ragel.CompileCookieNamesWithFragmentDetail(schema, bindingKeys, ragel.CookieFragmentPlan{
 			Forms: cookieFragmentForms, First: cookieSimple, Prefixes: cookiePrefixes,
 			ContinueAfter: " \t\r\n\v\f'\"|>,",
-		})
+		}, cookieFragmentDetail, cookieDetailGuard)
 		if err == nil {
 			p, err = p.WithFragmentPrefixFilter(cookieLaunchPrefixes())
 		}
@@ -316,16 +319,16 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 				})
 				pb.current.terminalCommand = decision == fielddecision.FragmentPresent
 				if decision == fielddecision.FragmentNeedsCompound {
-					plan := fielddecision.PlanCookieOperands(fielddecision.CookieOperands{
+					plan := fielddecision.ResolveCookieOperands(fielddecision.CookieOperands{
 						Width: item.End - item.Start, Staged: item.Has(cookieStaged), Redirect: item.Has(cookieRedirect),
-						Launch: fielddecision.CookieLaunchPossible(item.Has(cookieLaunch), item.PrefixExcluded, item.Has(cookieDynamicHead)), Joined: item.Has(cookieJoined) || item.Has(cookiePrefixedJoin),
+						Launch:  fielddecision.CookieLaunchPossible(item.Has(cookieLaunch), item.PrefixExcluded, item.Has(cookieDynamicHead)),
+						Joined:  item.Has(cookieJoined) || item.Has(cookiePrefixedJoin),
 						Wrapper: item.Has(cookieWrapper), Ping: item.Has(cookiePing), Transfer: item.Has(cookieTransfer),
-					})
+					}, fielddecision.CookieOperandDetail{Named: item.Has(cookieJoinName), Balanced: item.Has(cookieJoinBalanced), Inert: item.Has(cookieJoinInert)})
 					// Keep the original relative order for unresolved productions.
 					// No prefix or incomplete operand is itself a positive result.
 					pb.current.terminalCommand = plan == fielddecision.OperandPresent ||
 						plan&fielddecision.CheckLaunch != 0 && completeLaunchBytes(pair) ||
-						plan&fielddecision.CheckJoin != 0 && splitProgram(pair) ||
 						plan&fielddecision.CheckRedirect != 0 && redirectedCommand(pair) ||
 						plan&fielddecision.CheckWrapper != 0 && commandWrapper(pair) ||
 						plan&fielddecision.CheckPing != 0 && pingProbeOperation(pair) ||
