@@ -200,6 +200,9 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 		if err == nil {
 			p, err = p.WithValueWindows(windows)
 		}
+		if err == nil {
+			p, err = p.WithValueDictionary(fieldplan.ProtocolBook().Dictionary(""))
+		}
 	} else {
 		p, err = ragel.CompileCookieSchema(schema)
 	}

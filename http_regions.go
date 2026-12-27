@@ -818,46 +818,23 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 				cleanFast = atom.kind != cleanNumber
 				commitTerminal(&atom, &v, pending)
 			case extendedFastScalar && len(raw) <= maxHTTPFastScalarBytes && len(raw) <= w.decodeLimit():
-				if (len(raw) == 2 && (raw[0] == '{' && raw[1] == '}' || raw[0] == '[' && raw[1] == ']')) ||
-					(len(raw) == 1 && raw[0] == '*') {
-					if entry, ok := w.lookupHTTPConstContainer(i, raw); ok {
-						if w.structure != nil {
-							w.views.fields[i].fastScalar = true
-						}
-						if w.collectWindows {
-							fastWin = entry.window
-						}
-						if w.sparseActive {
-							if w.execution != nil {
-								w.traceZero(i)
-							}
-							w.zeroSignalSkipped++
-							w.zeroSignalBytes += len(raw)
-						}
-						w.observe(i, &entry.prefix, nil, fastWin, nil, false)
-						w.audit.field(w, i, &entry.prefix, nil)
-						continue
+				if entry, ok := w.fieldProtocolEntry(i, len(raw), allowRecurringHdr); ok {
+					if w.structure != nil {
+						w.views.fields[i].fastScalar = true
 					}
-				}
-				if b.slots[i].loc == LocHeader {
-					if entry, ok := w.headerProtocolEntry(i, len(raw), allowRecurringHdr); ok {
-						if w.structure != nil {
-							w.views.fields[i].fastScalar = true
-						}
-						if w.collectWindows {
-							fastWin = entry.window
-						}
-						if w.sparseActive {
-							if w.execution != nil {
-								w.traceZero(i)
-							}
-							w.zeroSignalSkipped++
-							w.zeroSignalBytes += len(raw)
-						}
-						w.observe(i, &entry.prefix, nil, fastWin, nil, false)
-						w.audit.field(w, i, &entry.prefix, nil)
-						continue
+					if w.collectWindows {
+						fastWin = entry.window
 					}
+					if w.sparseActive {
+						if w.execution != nil {
+							w.traceZero(i)
+						}
+						w.zeroSignalSkipped++
+						w.zeroSignalBytes += len(raw)
+					}
+					w.observe(i, &entry.prefix, nil, fastWin, nil, false)
+					w.audit.field(w, i, &entry.prefix, nil)
+					continue
 				}
 				if fastKind := admission.kind; admission.strict {
 					cleanFast = true
@@ -1951,21 +1928,6 @@ func (eng *payloadRulesEngine) urlRegisterActive(sc *ragel.Scratch, tr ragel.Tra
 
 var httpB64TokenClass = ragel.Base64WordTags()
 
-func (w *HTTPRegionWorkspace) lookupHTTPConstContainer(index int, raw []byte) (*httpConstHeaderEntry, bool) {
-	f := &w.frame.batch.slots[index]
-	if f.loc != LocCookie || (len(raw) != 2 && len(raw) != 1) || len(raw) != len(f.value) {
-		return nil, false
-	}
-	m := &w.views.fields[index]
-	if m.identifier || m.component != httpValueOnly || m.quotedRecord || m.terminalCommand ||
-		m.filename || m.fileContent || m.literal || m.dotQuote || m.argument != 0 ||
-		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.markdown || m.plainText ||
-		m.invalidEscapes != 0 || w.context.settings.observe(index) || m.binding(f.name).affectsValue() {
-		return nil, false
-	}
-	return protocolEntry(fieldplan.ProtocolBook().Dictionary("").Lookup(raw))
-}
-
 func isStrictCleanISOTimestamp(raw []byte) bool {
 	n := len(raw)
 	if n < 20 || n > 35 {
@@ -2023,16 +1985,25 @@ func isStrictCleanISOTimestamp(raw []byte) bool {
 	return false
 }
 
-func (w *HTTPRegionWorkspace) headerProtocolEntry(index, width int, allowRecurringHdr bool) (*httpConstHeaderEntry, bool) {
+func (w *HTTPRegionWorkspace) fieldProtocolEntry(index, width int, allowRecurringHdr bool) (*httpConstHeaderEntry, bool) {
 	f := &w.frame.batch.slots[index]
 	m := &w.views.fields[index]
-	if m.protocolID == 0 || f.loc != LocHeader || width != len(f.value) {
+	if m.protocolID == 0 || width != len(f.value) {
 		return nil, false
 	}
-	if !allowRecurringHdr && width >= 8 && recurringHeader(f.name) {
+	switch f.loc {
+	case LocHeader:
+		if m.container != httpOpaque || !allowRecurringHdr && width >= 8 && recurringHeader(f.name) {
+			return nil, false
+		}
+	case LocCookie:
+		if m.quotedRecord || m.binding(f.name).affectsValue() {
+			return nil, false
+		}
+	default:
 		return nil, false
 	}
-	if m.identifier || m.component != httpValueOnly || m.container != httpOpaque || m.terminalCommand ||
+	if m.identifier || m.component != httpValueOnly || m.terminalCommand ||
 		m.filename || m.fileContent || m.literal || m.dotQuote || m.argument != 0 ||
 		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.markdown || m.plainText ||
 		m.invalidEscapes != 0 || w.context.settings.observe(index) {

@@ -134,7 +134,9 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			}
 			pb.current.nameUses = keyUses(item.NameForms)
 		}
+		pb.current.protocolID = item.ValueID
 		pb.addBytes(LocCookie, name, reqSliceString(reqBase, reqStr, value), embed)
+		pb.current.protocolID = 0
 		pb.current.cookieProjection = 0
 		pb.current.cookieObject = 0
 		pb.current.wireForm = 0

@@ -565,18 +565,8 @@ func (w *HTTPRegionWorkspace) projectObserverZeroSignalVec(index int, shape uint
 		commitTerminal(&atom, bv, pending)
 		return nil, ragel.SyntaxWindow{}, atom.decimal()
 	}
-	if extendedFast && (rawLen == 2 && (raw[0] == '{' && raw[1] == '}' || raw[0] == '[' && raw[1] == ']')) || (extendedFast && rawLen == 1 && raw[0] == '*') {
-		if entry, ok := w.lookupHTTPConstContainer(index, raw); ok {
-			*bv = entry.prefix
-			var win ragel.SyntaxWindow
-			if w.collectWindows {
-				win = entry.window
-			}
-			return nil, win, false
-		}
-	}
-	if extendedFast && w.frame.batch.slots[index].loc == LocHeader {
-		if entry, ok := w.headerProtocolEntry(index, len(raw), true); ok {
+	if extendedFast {
+		if entry, ok := w.fieldProtocolEntry(index, len(raw), true); ok {
 			*bv = entry.prefix
 			var win ragel.SyntaxWindow
 			if w.collectWindows {
@@ -1069,9 +1059,9 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		}
 	}
 	if extendedFast && withinDecode {
-		if (n == 2 && (raw[0] == '{' && raw[1] == '}' || raw[0] == '[' && raw[1] == ']')) || (n == 1 && raw[0] == '*') {
-			if _, ok := w.lookupHTTPConstContainer(index, raw); ok {
-				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimStructuredLike+1), 0.9, nil)
+		if f.loc == LocCookie {
+			if _, ok := w.fieldProtocolEntry(index, n, allowRecurringHdr); ok {
+				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimStructuredLike+1), .9, nil)
 				return true
 			}
 		}
@@ -1093,7 +1083,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 			w.context.page = true
 		}
 		if extendedFast {
-			if _, ok := w.headerProtocolEntry(index, len(raw), allowRecurringHdr); ok {
+			if _, ok := w.fieldProtocolEntry(index, len(raw), allowRecurringHdr); ok {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true
 			}
@@ -1666,7 +1656,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			}
 		}
 		if !isVerifiedCleanHeader && !hasNorm {
-			if _, ok := w.headerProtocolEntry(index, len(raw), true); ok {
+			if _, ok := w.fieldProtocolEntry(index, len(raw), true); ok {
 				isVerifiedCleanHeader = true
 			} else if !meta.binding(f.name).affectsValue() && n <= 512 {
 				haveRawMask := true
