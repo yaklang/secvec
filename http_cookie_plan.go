@@ -132,12 +132,13 @@ const (
 )
 
 // The identifier and Cookie compilers consume the same escaped dictionary.
-var prototypePattern = func() string {
-	words := make([]string, len(prototypeLiterals))
+var prototypeTerms, prototypePattern = func() ([]string, string) {
+	terms := make([]string, len(prototypeLiterals))
+	escaped := make([]string, len(terms))
 	for i, p := range prototypeLiterals {
-		words[i] = regexp.QuoteMeta(p.Text)
+		terms[i], escaped[i] = p.Text, regexp.QuoteMeta(p.Text)
 	}
-	return strings.Join(words, "|")
+	return terms, strings.Join(escaped, "|")
 }()
 
 // Both marker classes veto the same admission rule. The separate space
@@ -186,11 +187,7 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 			p, err = p.WithObjectForms(cookieObjectForms)
 		}
 		if err == nil {
-			terms := make([]string, len(prototypeLiterals))
-			for i, t := range prototypeLiterals {
-				terms[i] = t.Text
-			}
-			p, err = p.WithValueContains(uint64(formContainsKey), terms...)
+			p, err = p.WithValueContains(uint64(formContainsKey), prototypeTerms...)
 		}
 		if err == nil {
 			p, err = p.WithValueWindows(cookieWindows)
