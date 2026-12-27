@@ -316,6 +316,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.global = HTTPGlobalVector{}
 	}
 	w.views.fields = w.views.fields[:0]
+	w.views.references = w.views.references[:0]
 	w.totals = httpFieldTotals{}
 	w.peak = [5]float32{}
 	w.ranker = cfg.Ranker
@@ -588,6 +589,11 @@ func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
 	if m != w.projections.meta {
 		w.projections.reset()
 		w.projections.meta = m
+		if m != nil && m.headerRef != 0 {
+			if c := w.views.headerReference(m); c != nil {
+				w.projections.links[0] = referenceField{ready: true, facts: c.source}
+			}
+		}
 		if m != nil && m.pendingLayer != 0 {
 			if a := w.layers[m.pendingLayer-1]; a != nil && a.owner == m {
 				w.projections.lane[0] = a.layer
@@ -1187,6 +1193,10 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		}
 		w.observeRun(i, meta.copies, sc, &repeated.prefix, borrowed)
 		meta.copies = 0
+		return
+	}
+	if d.shape != 0 {
+		w.commitSparsePrefix(i, raw, sc, probe, d.shape, d.fit)
 		return
 	}
 	if d.step.Stage == fielddecision.FieldInspect {

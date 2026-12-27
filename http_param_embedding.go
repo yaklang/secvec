@@ -195,6 +195,7 @@ const (
 )
 
 type httpFieldMeta struct {
+	headerRef                                      uint32
 	rpcField                                       bool
 	protocolID                                     uint16 // committed original value, never a decoded or unfolded alias
 	nameBinding                                    bindingRole
@@ -248,6 +249,8 @@ func (a *httpFieldMeta) semanticValue() bool {
 }
 
 type httpParamViews struct {
+	columns    ragel.HeaderColumns
+	references []referenceColumn
 	cookieMask [48][2]uint64
 	index      httpGroupIndex
 	short      *httpShortGroups

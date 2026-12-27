@@ -21,14 +21,8 @@ const (
 )
 
 func (r *referenceField) publicHTTP(view []byte, m *[4]uint64, policy urlQueryPolicy) bool {
-	const bad0 = (uint64(1) << 32) - 1 | 1<<'"' | 1<<'\'' | 1<<'$' | 1<<'<' | 1<<'>'
-	const bad1 = 1<<('@'&63) | 1<<('['&63) | 1<<('\\'&63) | 1<<(']'&63) |
-		1<<(96&63) | 1<<('{'&63) | 1<<('|'&63) | 1<<('}'&63) | uint64(1)<<63
-	if len(view) < 11 || len(view) > 4096 || m[0]&bad0|m[1]&bad1|m[2]|m[3] != 0 {
-		return false
-	}
-	pct, space := maskHas(m, '%'), maskHas(m, ' ')
-	if pct && policy < urlQueryEscapes || space && policy < urlQuerySpaces || (pct || space) && len(view) < 14 {
+	pct, space, ok := publicAlphabet(len(view), m, policy)
+	if !ok {
 		return false
 	}
 	if r != nil {
@@ -40,7 +34,29 @@ func (r *referenceField) publicHTTP(view []byte, m *[4]uint64, policy urlQueryPo
 	return acceptsPublicReference(&f, view, pct, space)
 }
 
+func publicAlphabet(n int, m *[4]uint64, policy urlQueryPolicy) (bool, bool, bool) {
+	const bad0 = (uint64(1) << 32) - 1 | 1<<'"' | 1<<'\'' | 1<<'$' | 1<<'<' | 1<<'>'
+	const bad1 = 1<<('@'&63) | 1<<('['&63) | 1<<('\\'&63) | 1<<(']'&63) |
+		1<<(96&63) | 1<<('{'&63) | 1<<('|'&63) | 1<<('}'&63) | uint64(1)<<63
+	if n < 11 || n > 4096 || m[0]&bad0|m[1]&bad1|m[2]|m[3] != 0 {
+		return false, false, false
+	}
+	pct, space := maskHas(m, '%'), maskHas(m, ' ')
+	if pct && policy < urlQueryEscapes || space && policy < urlQuerySpaces || (pct || space) && n < 14 {
+		return false, false, false
+	}
+	return pct, space, true
+}
+
 func acceptsPublicReference(f *ragel.ReferenceFacts, view []byte, pct, space bool) bool {
+	end := len(view)
+	if pct || space {
+		end = f.End + f.Tail.Query
+	}
+	return end >= 11 && end <= len(view) && projectPublicReference(f, end, view[end-1], pct, space)
+}
+
+func projectPublicReference(f *ragel.ReferenceFacts, end int, last byte, pct, space bool) bool {
 	p := &f.Components
 	if !p.Active || f.Status != 0 || f.Direct != f.Start || f.At >= 0 || f.Limit != f.End ||
 		p.Terms[0] != 0 || p.Escapes != 0 || p.HeadPercent || p.HeadSpace {
@@ -59,14 +75,10 @@ func acceptsPublicReference(f *ragel.ReferenceFacts, view []byte, pct, space boo
 		h.Labels == 2 && h.Penultimate&domainMetadata != 0 && h.Final&domainGoog != 0 {
 		return false
 	}
-	end := len(view)
-	if pct || space {
-		if f.Tail.Query < 0 || space && f.Tail.Terms[0]&2 != 0 {
-			return false
-		}
-		end = f.End + f.Tail.Query
+	if (pct || space) && (f.Tail.Query < 0 || space && f.Tail.Terms[0]&2 != 0) {
+		return false
 	}
-	if end < 11 || view[end-1] == '?' || view[end-1] == '.' {
+	if end < 11 || last == '?' || last == '.' {
 		return false
 	}
 	// On a query-only extension, inspect the prefix before the first

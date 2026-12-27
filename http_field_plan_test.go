@@ -433,15 +433,20 @@ func TestWebRefererFieldIdentity(t *testing.T) {
 	}{
 		{"https://", 2}, {"https://site.example/", 2}, {"http://", 1}, {"HTTP://site.example/", 0}, {" https://abc", 0}, {"hTtps://", 0}, {"https:/", 0},
 	} {
-		var m httpFieldMeta
+		m := httpFieldMeta{headerRef: 1, wireForm: formChecked | webPrefix(unsafeStrBytes(v.s))}
 		raw := unsafeStrBytes(v.s)
-		if webPrefix(raw) != v.prefix || m.webReferer(raw, v.s) != (v.prefix != 0) {
+		if webPrefix(raw) != v.prefix || m.referencePage() != (v.prefix != 0) {
 			t.Errorf("wrong scheme for %q", v.s)
 		}
-		if m.webReferer([]byte("unrelated"), v.s) || !m.webReferer([]byte("https://"), v.s) {
+		other := httpFieldMeta{headerRef: 2, wireForm: formChecked | webPrefix([]byte("unrelated"))}
+		secure := httpFieldMeta{headerRef: 3, wireForm: formChecked | webPrefix([]byte("https://"))}
+		unbound, derived := secure, secure
+		unbound.headerRef = 0
+		derived.unfolded = true
+		if other.referencePage() || !secure.referencePage() || derived.referencePage() || unbound.referencePage() {
 			t.Errorf("mixed views for %q", v.s)
 		}
-		if m.webReferer(raw, v.s) != (v.prefix != 0) {
+		if m.referencePage() != (v.prefix != 0) {
 			t.Errorf("changed prefix for %q", v.s)
 		}
 	}

@@ -59,6 +59,8 @@ func (p *projectionTable) selectSource(o ragel.RegionOutput, m *httpFieldMeta, l
 
 type fieldProjectionDemand struct {
 	step   fielddecision.FieldStep
+	shape  uint8
+	fit    float32
 	shared *sharedProjection
 	header *headerProbe
 	memo   int
@@ -107,6 +109,12 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 		if d.step.Stage == fielddecision.FieldSettled {
 			w.skipZeroSignalIdentifier(i, out.Width())
 			return ragel.RegionResolved
+		}
+		if d.step.Stage == fielddecision.FieldInspect && m.headerRef != 0 && m.copies == 0 && w.admitReference(out, &d) {
+			if d.header == nil && w.structure == nil && w.semantic == nil && !w.needsSparseProjection(i) {
+				w.commitSparseOutput(out, d.shape, d.fit)
+				return ragel.RegionResolved
+			}
 		}
 	}
 	w.demand = d

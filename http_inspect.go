@@ -222,7 +222,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 		return
 	}
 	if c.screen {
-		if f.loc == LocHeader && f.name == "referer" && meta.webReferer(unsafeStrBytes(f.value), f.value) {
+		if f.loc == LocHeader && f.name == "referer" && meta.referencePage() {
 			c.page = true
 		}
 		if meta.risk >= minHTTPValueRisk {

@@ -995,7 +995,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	}
 	if f.loc == LocHeader && w.structure == nil && withinDecode && !isProxyTrustHeaderName(f.name) {
 		if f.name == "referer" && w.context.active && w.context.screen &&
-			fm.webReferer(raw, f.value) {
+			fm.referencePage() {
 			w.context.page = true
 		}
 		if extendedFast {
@@ -1477,9 +1477,8 @@ func (w *HTTPRegionWorkspace) inspectSparseLayout(index int, raw []byte, step fi
 				return 0, 0, false
 			}
 		case "referer", "origin":
-			if !hasNorm {
-				isVerifiedCleanHeader = w.fieldViews(meta).reference(false).publicHTTP(raw, &st.RawByteMask, urlLiteral)
-			} else {
+			// A direct reference has already been assessed in admitReference.
+			if hasNorm {
 				isVerifiedCleanHeader = st.RawByteMask[0]&(1<<'\n'|1<<'\r'|1<<0|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<'$') == 0 &&
 					st.RawByteMask[1]&(1<<('\\'&63)|1<<('|'&63)|1<<('{'&63)|1<<(0x60&63)) == 0 &&
 					!hasTailExecExt(raw) && !(maskHas(&st.RawByteMask, ';') && hasToken(raw, ";.")) &&
@@ -1651,7 +1650,7 @@ func (w *HTTPRegionWorkspace) inspectSparseLayout(index int, raw []byte, step fi
 	}
 
 	if w.context.active && w.context.screen && f.loc == LocHeader && f.name == "referer" &&
-		meta.webReferer(raw, f.value) {
+		meta.referencePage() {
 		w.context.page = true
 	}
 	shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)

@@ -428,8 +428,6 @@ func (v *fieldProjections) labelSyntax(b []byte, decoded, interior bool) labelSy
 
 // The scheme spelling here is case sensitive. A header projected as
 // a pair or a truncated span is independent of the exposed value.
-var pageSchemes = fieldplan.CompileWireForms("http://", "https://")
-
 const webTLS uint16 = 1 << 1
 
 func webPrefix(raw []byte) uint16 {
@@ -437,19 +435,10 @@ func webPrefix(raw []byte) uint16 {
 	return uint16(bits)
 }
 
-// Only identical complete Referer views share the prefix result. As with
-// negotiation forms, wireForm is bound to a single role and field.
-func (m *httpFieldMeta) webReferer(raw []byte, value string) bool {
-	if len(raw) < 7 {
-		return false
-	}
-	if len(raw) != len(value) || &raw[0] != &unsafeStrBytes(value)[0] {
-		return webPrefix(raw) != 0
-	}
-	if m.wireForm == 0 {
-		m.wireForm = formChecked | webPrefix(raw)
-	}
-	return m.wireForm&^formChecked != 0
+// Only a complete source record can publish a page binding. Unfolded
+// values have a separate identity from the physical header.
+func (m *httpFieldMeta) referencePage() bool {
+	return m.headerRef != 0 && !m.unfolded && m.wireForm&formChecked != 0 && m.wireForm&^formChecked != 0
 }
 
 // A later reducer may only borrow a layer that this exact field has

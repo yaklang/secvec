@@ -250,6 +250,11 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 	b.rawSlices = append(b.rawSlices, embedRaw)
 	if b.views != nil {
 		meta := b.current
+		if meta.headerRef != 0 && loc == LocHeader && name == "referer" {
+			if c := b.views.headerReference(&meta); c != nil && c.end-c.start == len(embedRaw) {
+				meta.wireForm = formChecked | c.scheme
+			}
+		}
 		meta.truncated = meta.truncated || loc == LocBody && meta.container != httpForm && meta.container != httpJSON && len(embedRaw) > len(valStr)
 		if b.regions != nil && b.regions.screen && !meta.identifier && meta.component == httpValueOnly && len(embedRaw) >= 3 {
 			meta.argument = argumentCandidate(loc, &meta, embedRaw)
@@ -646,6 +651,15 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		// and body. Resolve it early only on duplicates or at the quota edge.
 		hr := getRulesEngine().http()
 		var origin, originHost []byte
+		var originRef uint32
+		var cols *ragel.HeaderColumns
+		if pBatch.regions != nil && pBatch.views != nil {
+			cols = &pBatch.views.columns
+			cols.Reset(requestColumns)
+			if err := requestHead.UseColumns(cols); err != nil {
+				panic(err)
+			}
+		}
 		var referer []byte
 		var repeatedReferer bool
 		originIndex := 0
@@ -655,13 +669,16 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			if state.HasFlag(hr.httpWireFlags.hostSSRFOrOAST) {
 				if pBatch.regions != nil || hdrParamCount < 48 {
+					saved := pBatch.current.headerRef
+					pBatch.current.headerRef = originRef
 					pBatch.insert(originIndex, LocHeader, "origin", reqSliceString(rawReq, reqStr, origin), origin)
+					pBatch.current.headerRef = saved
 					hdrParamCount++
 				} else if pBatch.reserveOverflow(LocHeader, len("origin")+len(origin), origin) {
 					pBatch.addOverflow(LocHeader, "origin", reqSliceString(rawReq, reqStr, origin), origin)
 				}
 			}
-			origin, originHost = nil, nil
+			origin, originHost, originRef = nil, nil, 0
 		}
 		addHeaderParam := func(name string, valBytes []byte) {
 			if originHost != nil && hdrParamCount >= 47 {
@@ -1032,7 +1049,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			case httpplan.HeaderReferer:
 				repeatedReferer = repeatedReferer || referer != nil
 				referer = vBytes
+				pBatch.current.headerRef = pBatch.retainHeader(cols, field.Role, len(vBytes))
 				addHeaderParam("referer", vBytes)
+				pBatch.current.headerRef = 0
 			case httpplan.HeaderOrigin:
 				markerConflict = markerConflict || originSeen
 				originSeen = true
@@ -1041,9 +1060,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				host, ok := browserOriginHost(vBytes)
 				if !ok {
+					pBatch.current.headerRef = pBatch.retainHeader(cols, field.Role, len(vBytes))
 					addHeaderParam("origin", vBytes)
+					pBatch.current.headerRef = 0
 				} else if host != nil {
 					origin, originHost, originIndex = vBytes, host, len(pBatch.slots)
+					originRef = pBatch.retainHeader(cols, field.Role, len(vBytes))
 				}
 			default:
 				if screen != nil {
