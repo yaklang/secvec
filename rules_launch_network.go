@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/secvec/internal/fieldplan"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // A dynamic parameter must be the complete output of a known operation.
 // An environment placeholder in a template remains a literal here.
@@ -71,21 +74,9 @@ func processAddress(w []byte) bool {
 }
 
 func qualifiedName(w []byte) bool {
-	if len(w) < 3 || len(w) > 253 {
-		return false
-	}
-	h := destinationHost.Inspect(w)
-	return qualifiedHost(&h)
+	return ragel.InspectAddress(w)&ragel.AddressQualified != 0
 }
 
-func dnsRecordType(w []byte) bool {
-	return eqFoldASCII(w, "a") || eqFoldASCII(w, "aaaa") || eqFoldASCII(w, "txt") ||
-		eqFoldASCII(w, "mx") || eqFoldASCII(w, "cname") || eqFoldASCII(w, "ns") || eqFoldASCII(w, "ptr")
-}
-
-// Require an explicit probe label with a separate identifier and a
-// qualified suffix. These labels have meaning only in a resolver's target
-// slot. A bare URL, an arbitrary subdomain or a mention in a path is data.
 func probeName(host []byte) bool {
 	if len(host) < 9 || !qualifiedName(host) {
 		return false
@@ -107,24 +98,4 @@ func probeName(host []byte) bool {
 func transferProbe(host []byte) bool {
 	name, rest, _ := takeOperand(host, '/')
 	return len(rest) == 0 && probeName(name)
-}
-
-// Only the program's option dialect is retained in the reducer.
-func endpointTool(w []byte) string {
-	if operandStarts(w, "/usr/bin/") {
-		w = w[9:]
-	} else if operandStarts(w, "/bin/") {
-		w = w[5:]
-	}
-	switch string(w) {
-	case "curl":
-		return "curl"
-	case "ping", "ping6":
-		return "ping"
-	case "dig":
-		return "dig"
-	case "getent":
-		return "getent"
-	}
-	return ""
 }

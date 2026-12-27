@@ -5,7 +5,10 @@ const (
 	FilePattern       = `/[a-zA-Z0-9_/.-]*`
 	StagedFilePattern = `/(?:tmp|var/tmp|dev/shm)/[a-zA-Z0-9_/.-]*[a-zA-Z0-9_.-]`
 	SimpleOperation   = ProgramPrefix + SimpleUnqualified
-	SimpleUnqualified = `(?:id|whoami|hostname|pwd|groups|env|uname(?:[ \t]+-[a-zA-Z])?|printenv(?:[ \t]+[a-zA-Z][a-zA-Z0-9_]*)?|ls(?:[ \t]+-[a-zA-Z]+)?(?:[ \t]+` + FilePattern + `)?)`
+	plainNames        = `(?:id|whoami|hostname|pwd|groups|env|uname(?:[ \t]+-[a-zA-Z])?|printenv(?:[ \t]+[a-zA-Z][a-zA-Z0-9_]*)?)`
+	simpleListing     = `ls(?:[ \t]+-[a-zA-Z]+)?`
+	SimpleNoPath      = "(?:" + plainNames + "|" + simpleListing + ")"
+	SimpleUnqualified = "(?:" + plainNames + "|" + simpleListing + "(?:[ \t]+" + FilePattern + ")?)"
 )
 
 const (

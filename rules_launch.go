@@ -154,9 +154,6 @@ const (
 	launchStdin
 	launchOption
 	launchOperand
-	launchNetwork
-	launchCount
-	launchTarget
 	launchDelay
 	launchHost
 	launchPort
@@ -275,7 +272,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 			}
 		}
 	case '`':
-		return s.phase == launchTransfer || s.phase == launchNetwork || s.phase == launchTarget || s.phase == launchData
+		return s.phase == launchTransfer || s.phase == launchData
 	case '#', '\\':
 		return ch != '#' && (s.phase == launchArguments || s.phase == launchProgram && i >= 2 && b[1] == ':')
 	default:
@@ -397,7 +394,7 @@ func (s *launchState) word(b, w []byte) bool {
 	quoted := w[0] == '\'' || w[0] == '"'
 	if quoted {
 		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer &&
-			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchArguments && s.phase != launchSource && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile &&
+			s.phase != launchArguments && s.phase != launchSource && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile &&
 			s.phase != launchData && s.phase != launchDestination {
 			return false
 		}
@@ -484,6 +481,8 @@ func (s *launchState) word(b, w []byte) bool {
 			s.phase, s.role = launchPhrase, launchCommand
 			if head.Expression {
 				s.role = launchProcess
+			} else if head.Role == "network" {
+				s.role = launchAddress
 			}
 			return true
 		}
@@ -495,11 +494,8 @@ func (s *launchState) word(b, w []byte) bool {
 		s.program = head.Role
 		s.phase = launchOption
 		if s.program == "transfer" {
-			s.args.name = endpointTool(w)
+			s.args.name = head.Dialect
 			s.phase = launchTransfer
-		} else if s.program == "network" {
-			s.args.name = endpointTool(w)
-			s.phase = launchNetwork
 		}
 		return s.program != "" || s.beginNative(w, false)
 	case launchSignal:
@@ -532,32 +528,6 @@ func (s *launchState) word(b, w []byte) bool {
 	case launchDelay:
 		s.phase, s.role = launchDone, launchCommand
 		return delayValue(w)
-	case launchNetwork, launchTarget:
-		if s.phase == launchNetwork {
-			switch s.args.name {
-			case "getent":
-				s.phase = launchTarget
-				return string(w) == "hosts" || string(w) == "ahosts"
-			case "dig":
-				if string(w) == "+short" || dnsRecordType(w) {
-					s.phase = launchTarget
-					return true
-				}
-			}
-		}
-		if s.phase == launchNetwork && s.args.name == "ping" && len(w) >= 2 && w[0] == '-' && (w[1] == 'c' || w[1] == 'n') {
-			if len(w) > 2 {
-				s.phase = launchTarget
-				return len(w) <= 5 && fieldplan.TokenUnit(w[2:]).HasAny(fieldplan.UnitDecimal)
-			}
-			s.phase = launchCount
-			return true
-		}
-		s.phase, s.role = launchDone, launchAddress
-		return !literal && processAddress(w) || probeName(w)
-	case launchCount:
-		s.phase = launchTarget
-		return len(w) <= 3 && fieldplan.TokenUnit(w).HasAny(fieldplan.UnitDecimal)
 	case launchMethod:
 		s.phase = launchTransfer
 		return eqFoldASCII(w, "post") || eqFoldASCII(w, "put") || eqFoldASCII(w, "patch")

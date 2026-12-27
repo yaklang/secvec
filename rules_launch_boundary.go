@@ -3,6 +3,7 @@ package secvec
 import (
 	"net/netip"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
@@ -79,7 +80,7 @@ func networkSequence(b []byte) bool {
 	if i == 0 || i == len(rest) {
 		return false
 	}
-	if !networkOperand(endpointTool(name), trimScalar(rest[:i])) {
+	if !networkOperand(fieldplan.IdentifyProgram(name).Dialect, trimScalar(rest[:i])) {
 		return false
 	}
 	if rest[i] != ';' && i+1 < len(rest) && rest[i] == rest[i+1] {
@@ -106,19 +107,8 @@ func networkOperand(kind string, host []byte) bool {
 		}
 		host = target
 	}
-	if !qualifiedName(host) {
-		return false
-	}
-	letters := false
-	for _, c := range host {
-		letters = letters || isASCIIAlphaByte(c)
-	}
-	if !letters {
-		if addr, err := netip.ParseAddr(string(host)); err != nil || !addr.Is4() {
-			return false
-		}
-	}
-	return true
+	shape := ragel.InspectAddress(host)
+	return shape&ragel.AddressQualified != 0 && shape&(ragel.AddressLetters|ragel.AddressIPv4) != 0
 }
 
 // A quoted word containing only byte escapes is still just data unless

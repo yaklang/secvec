@@ -14,8 +14,9 @@ const ProgramPrefix = `(?:(?:/usr)?/bin/)?`
 const ProgramVersion = `(?:[0-9]{1,3}(?:\.[0-9]{1,3}){0,2})?`
 
 type programGroup struct {
-	Role, Names   string
-	Version, Fold bool
+	Dialect, Entry string
+	Role, Names    string
+	Version, Fold  bool
 }
 
 var programGroups = [...]programGroup{
@@ -27,8 +28,12 @@ var programGroups = [...]programGroup{
 	{Role: "node", Names: "node nodejs"},
 	{Role: "lua", Names: "lua luajit"},
 	{Role: "r", Names: "Rscript rscript"},
-	{Role: "transfer", Names: "curl wget"},
-	{Role: "network", Names: "dig nslookup host ping ping6 getent"},
+	{Role: "transfer", Names: "curl", Dialect: "curl"},
+	{Role: "transfer", Names: "wget"},
+	{Role: "network", Names: "dig", Dialect: "dig", Entry: "network-dig"},
+	{Role: "network", Names: "nslookup host", Entry: "network-destination"},
+	{Role: "network", Names: "ping ping6", Dialect: "ping", Entry: "network-ping"},
+	{Role: "network", Names: "getent", Dialect: "getent", Entry: "network-getent"},
 	{Role: "windows", Names: "cmd cmd.exe", Fold: true},
 }
 
@@ -50,10 +55,14 @@ func programPattern(g programGroup) string {
 // ProgramPattern expands the same declaration that governs word
 // classification. Only the compiler looks up a role by name.
 func ProgramPattern(role string) string {
+	var alternatives []string
 	for _, g := range programGroups {
 		if g.Role == role {
-			return programPattern(g)
+			alternatives = append(alternatives, programPattern(g))
 		}
+	}
+	if len(alternatives) > 0 {
+		return "(?:" + strings.Join(alternatives, "|") + ")"
 	}
 	panic("unknown lexical program role")
 }
@@ -61,6 +70,7 @@ func ProgramPattern(role string) string {
 // ProgramHead is a compiled continuation. A selected entry starts after
 // the current token, even when it was supplied by the prefix dispatcher.
 type ProgramHead struct {
+	Dialect              string
 	Role, Tool           string
 	Tail                 ragel.PhraseEntry
 	Expression, Selected bool
@@ -77,7 +87,14 @@ var programForms = func() programIndex {
 	for i, g := range programGroups {
 		rules = append(rules, programPattern(g))
 		entry, ok := operandPhrases.Entry("options-" + g.Role)
-		idx.heads[i] = ProgramHead{Role: g.Role, Tail: entry, Expression: ok, Selected: ok}
+		expression := ok
+		if g.Entry != "" {
+			entry, ok = operandPhrases.Entry(g.Entry)
+			if !ok {
+				panic("missing argument production")
+			}
+		}
+		idx.heads[i] = ProgramHead{Role: g.Role, Dialect: g.Dialect, Tail: entry, Expression: expression, Selected: ok}
 	}
 	for i, g := range toolGroups {
 		rules = append(rules, programPattern(g))

@@ -1407,7 +1407,7 @@ func verifyPHPIndexedCommandVector(b []byte) bool {
 	if explicitShellBody(vals[0]) {
 		return true
 	}
-	if tool := endpointTool(vals[0]); tool != "" && networkOperand(tool, vals[1]) {
+	if tool := fieldplan.IdentifyProgram(vals[0]).Dialect; tool != "" && networkOperand(tool, vals[1]) {
 		return true
 	}
 	return false

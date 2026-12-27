@@ -770,7 +770,7 @@ func foldedDiagnosticLaunch(b []byte) bool {
 		name = []byte("ping6")
 	}
 	rest = trimScalar(rest)
-	return endpointTool(name) == "ping" && len(rest) > 0 && rest[0] == '-' && networkOperand("ping", rest)
+	return fieldplan.IdentifyProgram(name).Dialect == "ping" && len(rest) > 0 && rest[0] == '-' && networkOperand("ping", rest)
 }
 
 func proveScalar(b []byte) scalarProof {
