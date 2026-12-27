@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 	"testing"
 )
 
@@ -30,5 +31,60 @@ func TestFieldReceiptWithoutSubmission(t *testing.T) {
 	w.registerField(1)
 	if b := &w.views.fields[1]; b.layers != 0 || b.truncated || b.invalidEscapes != 0 || b.agreement != 0 || w.execution[1].Morpheme {
 		t.Fatal("record crossed field boundary")
+	}
+}
+
+func TestMarkerLayoutFromOutput(t *testing.T) {
+	engine := getRulesEngine()
+	for _, p := range []*ragel.Program{engine.prog, engine.prog.PureGoView()} {
+		r, err := p.NewRegionScanner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tests := []struct {
+			wire      string
+			container uint8
+			want      bool
+		}{
+			{"abc\x00", httpOpaque, true}, {"a\x00bc", httpOpaque, false},
+			{"\x00\x00\x00!", httpRPC, true}, {"\x00\x00\x00=", httpRPC, false},
+			{"\x00\x00\x00!", httpOpaque, false}, {"abc\x00\x00", httpOpaque, false},
+			{"\x01", httpRPC, true}, {"\x01", httpOpaque, false},
+		}
+		called := 0
+		if err := r.Begin(0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, ragel.RegionLimits{}, func(int, []byte, *ragel.Scratch) { t.Fatal("layout requested raw input") }); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.ResolveFields(func(o ragel.RegionOutput) ragel.RegionDemand {
+			i := o.Index()
+			want := tests[i]
+			var r fieldReceipt
+			r.bind(o, false)
+			meta := httpFieldMeta{component: httpValueOnly, container: want.container, rpcField: want.container == httpRPC}
+			n := o.Width()
+			if got := r.layout.marker(i, 0, n, n, &meta); (got == i+1) != want.want {
+				t.Fatalf("column %d marker %d", i, got)
+			}
+			meta.truncated = true
+			if r.layout.marker(i, 0, n, n, &meta) != 0 {
+				t.Fatal("partial layout certified")
+			}
+			called++
+			return ragel.RegionResolved
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.SelectShortLayout(fieldplan.ShortLayout()); err != nil {
+			t.Fatal(err)
+		}
+		for i, q := range tests {
+			if _, err := r.Push(i, []byte(q.wire)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := r.Finish(); err != nil || called != len(tests) {
+			t.Fatal(called, err)
+		}
+		r.Close()
 	}
 }

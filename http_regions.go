@@ -11,6 +11,7 @@ import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // HTTPRegionConfig controls request-only field selection. Limits apply
@@ -661,6 +662,11 @@ func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
 	if err := w.scanner.ResolveFields(w.receive); err != nil {
 		return err
 	}
+	if w.context.screen {
+		if err := w.scanner.SelectShortLayout(fieldplan.ShortLayout()); err != nil {
+			return err
+		}
+	}
 	if w.commitPinned != nil && (w.headers != nil || reuseNeutralValues && w.neutral != nil) {
 		return w.scanner.SetCommit(w.commitPinned)
 	}
@@ -1171,7 +1177,6 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	slot, probe, repeated := d.memo, d.header, d.shared
 	meta := &w.views.fields[i]
 	w.embed.sc = sc
-	w.finishFieldSubscriptions(i, sc)
 	if reuseHTTPValues && d.hit {
 		w.embed.keepTypeEvidence = false
 		w.embed.witness.ready = false
@@ -1290,7 +1295,6 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 		}
 		if !captured || i != start {
 			w.registerField(i)
-			w.finishFieldSubscriptions(i, sc)
 		}
 		v := *prefix
 		var plan *pendingSpectrum

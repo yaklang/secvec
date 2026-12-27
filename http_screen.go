@@ -134,7 +134,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		has(DimValueNewQuotes) && has(DimValueNewOperators) && v.decoded() && s.verified == 0 && behaviorScalar(base) {
 		s.markupPair = decodedMarkupPair(sc, e, f, meta)
 	}
-	if f.loc == LocBody && meta.container == httpRPC && strings.HasPrefix(f.name, "grpc.") &&
+	if f.loc == LocBody && meta.container == httpRPC && meta.rpcField &&
 		has(Dim2xSubOpenRedirect) && has(DimPrimSSRFNetScheme) && !st.HasDecoded && !meta.overflow &&
 		!s.redirect && !s.obfuscated && !s.canary && !s.eventAttr && !s.template && !s.tracks.blockPass &&
 		singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) && rpcResourceName(f.value) {

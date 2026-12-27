@@ -195,6 +195,7 @@ const (
 )
 
 type httpFieldMeta struct {
+	rpcField                                       bool
 	protocolID                                     uint16 // committed original value, never a decoded or unfolded alias
 	nameBinding                                    bindingRole
 	nameUses                                       keyUses

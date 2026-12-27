@@ -17,6 +17,7 @@ const (
 	useFetch
 	useMetadata
 	useDirective
+	useReserved
 	useTarget      = useNavigation | useURL
 	useDestination = useRoute | useTarget | usePassive | useFetch
 )

@@ -1,6 +1,9 @@
 package fieldplan
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"strings"
+)
 
 // A prefix admits an optional local grammar. No prefix is a decision.
 // The HTTP framer has already accounted for '+' in query and form data.
@@ -60,7 +63,7 @@ var nameForms = func() *ragel.ASCIIClassifier {
 			"markdown|code|regex|pattern)",
 		"(?i:endpoint|target_url|service_url|proxy|proxy_url|webhook|webhook_url|fetch|fetch_url|source_url)",
 		"(?i:scope|rid|page|lang|limit|offset|format|mode|type|id|token)",
-		"text|prompt|content|user_prompt|user_message",
+		"text|prompt|content|user_prompt|user_message", strings.Join(commonReserved, "|"),
 	}, 512)
 	if err != nil {
 		panic(err)

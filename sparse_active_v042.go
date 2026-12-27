@@ -1328,7 +1328,7 @@ func (w *HTTPRegionWorkspace) trySkipSharedPostC99ZeroSignalRun(first int, copie
 	for j := first; j < first+total; j++ {
 		if j != first {
 			w.registerField(j)
-			w.finishFieldSubscriptions(j, sc)
+
 		}
 		var detail *sparseProjection
 		if w.needsSparseProjection(j) {

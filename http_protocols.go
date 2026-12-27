@@ -1715,7 +1715,9 @@ func (pb *httpParamBatch) scanProtoSubtree(b []byte, prefix []byte, treeDepth in
 					nameBuf = append(nameBuf, prefix...)
 					nameBuf = append(nameBuf, '.')
 					nameBuf = strconv.AppendUint(nameBuf, num, 10)
+					pb.current.rpcField = true
 					pb.addBytes(LocBody, pb.fieldString(nameBuf), pb.fieldString(sub), sub)
+					pb.current.rpcField = false
 				} else {
 					pb.sweepOmittedSentinel(sub)
 				}

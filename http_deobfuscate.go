@@ -557,7 +557,9 @@ func extractProtobufStrings2x(b []byte, depth int, pb *httpParamBatch, limit int
 			}
 			if isPrintableUTF8Payload(seg) {
 				name := "grpc." + strconv.Itoa(fieldNum)
+				pb.current.rpcField = true
 				pb.addBytes(LocBody, name, pb.fieldString(seg[:minInt(len(seg), 512)]), seg)
+				pb.current.rpcField = false
 				added++
 			} else if depth < 3 && len(seg) >= 3 {
 				added += extractProtobufStrings2x(seg, depth+1, pb, limit-added)
