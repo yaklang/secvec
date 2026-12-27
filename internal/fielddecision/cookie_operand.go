@@ -2,6 +2,7 @@ package fielddecision
 
 type CookieOperandDetail struct {
 	Named, Balanced, Inert bool
+	LeftWithinLimit        bool
 }
 
 // ResolveCookieOperands retains the width and whitespace prerequisites
@@ -14,6 +15,12 @@ func ResolveCookieOperands(f CookieOperands, d CookieOperandDetail) OperandPlan 
 			return OperandPresent
 		}
 		p &^= CheckJoin
+	}
+	if p&CheckRedirect != 0 {
+		if d.LeftWithinLimit {
+			return OperandPresent
+		}
+		p &^= CheckRedirect
 	}
 	return p
 }

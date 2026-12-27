@@ -193,6 +193,9 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 			p, err = p.WithFragmentPrefixFilter(cookieLaunchPrefixes())
 		}
 		if err == nil {
+			p, err = p.WithFragmentPrefixLimit(ragel.CookiePrefixLimit{On: cookieRedirect, Separator: '>', Trim: " \t\r\n\v\f", MaxBytes: 128})
+		}
+		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
 		}
 		if err == nil {
@@ -324,12 +327,14 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 						Launch:  fielddecision.CookieLaunchPossible(item.Has(cookieLaunch), item.PrefixExcluded, item.Has(cookieDynamicHead)),
 						Joined:  item.Has(cookieJoined) || item.Has(cookiePrefixedJoin),
 						Wrapper: item.Has(cookieWrapper), Ping: item.Has(cookiePing), Transfer: item.Has(cookieTransfer),
-					}, fielddecision.CookieOperandDetail{Named: item.Has(cookieJoinName), Balanced: item.Has(cookieJoinBalanced), Inert: item.Has(cookieJoinInert)})
+					}, fielddecision.CookieOperandDetail{
+						Named: item.Has(cookieJoinName), Balanced: item.Has(cookieJoinBalanced), Inert: item.Has(cookieJoinInert),
+						LeftWithinLimit: item.PrefixWithinLimit,
+					})
 					// Keep the original relative order for unresolved productions.
 					// No prefix or incomplete operand is itself a positive result.
 					pb.current.terminalCommand = plan == fielddecision.OperandPresent ||
 						plan&fielddecision.CheckLaunch != 0 && completeLaunchBytes(pair) ||
-						plan&fielddecision.CheckRedirect != 0 && redirectedCommand(pair) ||
 						plan&fielddecision.CheckWrapper != 0 && commandWrapper(pair) ||
 						plan&fielddecision.CheckPing != 0 && pingProbeOperation(pair) ||
 						plan&fielddecision.CheckTransfer != 0 && braceCommaTransfer(pair)
