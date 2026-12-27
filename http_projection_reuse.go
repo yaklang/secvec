@@ -104,6 +104,14 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 		w.bindSyntax(out)
 	}
 	w.registerField(i)
+	// A Cookie grammar already binds the name. Other parameter
+	// grammars publish the key role once before choosing consumers.
+	if w.context.screen && m.nameBinding == 0 && !m.identifier && m.component == httpValueOnly {
+		f := &w.frame.batch.slots[i]
+		if f.loc == LocBody || f.loc == LocQuery || f.loc == LocCookie {
+			m.binding(f.name)
+		}
+	}
 	if w.sparseActive && d.shared == nil && d.memo < 0 && i >= w.rankUntil {
 		d.step = w.admitRegion(out)
 		if d.step.Stage == fielddecision.FieldSettled {
@@ -114,15 +122,18 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 			loc := w.frame.batch.slots[i].loc
 			ok := m.headerRef != 0 && w.admitReference(out, &d) ||
 				(loc == LocQuery || loc == LocBody) && w.admitWord(out, &d)
-			if !ok {
+			if !ok && d.step.Stage == fielddecision.FieldInspect {
 				w.demand = d
 				return ragel.RegionPending
 			}
-			if d.header == nil && w.structure == nil && w.semantic == nil && !w.needsSparseProjection(i) {
+			if ok && d.header == nil && w.structure == nil && w.semantic == nil && !w.needsSparseProjection(i) {
 				w.commitSparseOutput(out, d.shape, d.fit)
 				return ragel.RegionResolved
 			}
 		}
+	}
+	if d.step.Stage != fielddecision.FieldInspect && !d.hit && m.copies == 0 && d.header == nil && d.memo < 0 && d.shared == nil && w.rankObserved(out) {
+		return ragel.RegionResolved
 	}
 	w.demand = d
 	return ragel.RegionPending

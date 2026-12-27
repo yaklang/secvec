@@ -37,10 +37,16 @@ func embeddedFileWord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *pa
 // Require every byte to be a letter or one punctuation mark on a complete
 // scalar. Preserve the original conflict bit for all other resolutions.
 func neutralRankedField(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, sc *ragel.Scratch) bool {
-	return st != nil && sc != nil && (sc.ZeroDecisionEffects() || sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{}) &&
-		m.risk == 0 && !m.noTrack && !m.overflow && !m.filename &&
-		(f.loc == LocQuery || f.loc == LocBody) && m.component == httpValueOnly &&
-		!st.HasDecoded && st.B64Len == 0 && st.BytesTotal == len(f.value) && st.Alphas > 0 &&
+	return sc != nil && neutralRankedShape(f.loc, len(f.value), m, st, m.risk) &&
+		(sc.ZeroDecisionEffects() || sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{})
+}
+
+// A shape alone does not discharge a conflict. Its originating view must
+// independently certify that it has no decision chain.
+func neutralRankedShape(loc ParamLocation, width int, m *httpFieldMeta, st *ragel.StreamStats, risk float32) bool {
+	return st != nil && risk == 0 && !m.noTrack && !m.overflow && !m.filename &&
+		(loc == LocQuery || loc == LocBody) && m.component == httpValueOnly &&
+		!st.HasDecoded && st.B64Len == 0 && st.BytesTotal == width && st.Alphas > 0 &&
 		st.Alphas+int(st.Freq['.']+st.Freq['_']+st.Freq['-']) == st.BytesTotal && st.BytesTotal-st.Alphas <= 1
 }
 

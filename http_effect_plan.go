@@ -15,6 +15,17 @@ func compileHTTPFieldEffects(e *payloadRulesEngine) *ragel.EffectPlan {
 	f, r := &e.flags, &e.regs
 	const views = ragel.TrackMaskRaw | ragel.TrackMaskDecoded
 	p, err := ragel.CompileEffectPlan(
+		ragel.EffectGroup{Output: morphologyBoolLit, Tracks: ragel.TrackMaskRaw, Flags: []ragel.FlagID{f.morphBoolLit}},
+		ragel.EffectGroup{Output: morphologyPureInt, Tracks: ragel.TrackMaskRaw, Flags: []ragel.FlagID{f.morphPureInt}},
+		ragel.EffectGroup{Output: morphologyPureFloat, Tracks: ragel.TrackMaskRaw, Flags: []ragel.FlagID{f.morphPureFloat}},
+		ragel.EffectGroup{Output: morphologyPureAlpha, Tracks: ragel.TrackMaskRaw, Flags: []ragel.FlagID{f.morphPureAlpha}},
+		ragel.EffectGroup{Output: morphologyCleanIdent, Tracks: ragel.TrackMaskRaw, Flags: []ragel.FlagID{f.morphCleanIdent}},
+		ragel.EffectGroup{Output: morphologyStandardUUID, Tracks: ragel.TrackMaskRaw, Flags: []ragel.FlagID{f.morphStandardUUID}},
+		ragel.EffectGroup{Output: morphologyPureHex, Tracks: ragel.TrackMaskRaw, Flags: []ragel.FlagID{f.morphPureHex}},
+		ragel.EffectGroup{Output: morphologyTrailingDotJWT, Tracks: ragel.TrackMaskRaw, Flags: []ragel.FlagID{f.morphTrailingDotJWT}},
+		ragel.EffectGroup{Output: morphologyJWTBody, Tracks: ragel.TrackMaskRaw, Flags: []ragel.FlagID{f.morphJWTBody}},
+		ragel.EffectGroup{Output: fielddecision.ProjectionFull, Tracks: views, SlotSet: e.wordSlots, ChainActivity: true},
+		ragel.EffectGroup{Output: fielddecision.ProjectionText, Tracks: views, FlagSet: e.textReject},
 		ragel.EffectGroup{Output: fielddecision.Shape, Tracks: views, FlagSet: e.wordReject},
 		ragel.EffectGroup{Output: fielddecision.Reject, Tracks: views, FlagSet: sparseTextRejectFlags(e)},
 		ragel.EffectGroup{Output: fielddecision.SlotOrChain, Tracks: views, SlotSet: sparseThreatSlotMask(&e.slots), ChainActivity: true},

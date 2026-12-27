@@ -26,7 +26,7 @@ func checkRetiredFieldSource(name string, src []byte) error {
 		switch v := d.(type) {
 		case *ast.FuncDecl:
 			switch v.Name.Name {
-			case "admitWord", "wordNeedsStructure", "wordNeedsTransfer", "admitReference", "commitSparseOutput", "projectPublicReference", "admitRegion", "admit", "fieldRole", "recordAnomalousField", "registerField", "traceActivity", "commitZeroSignalValue", "bindScalarProjection", "rankFieldPrefix", "commitPinnedProjection":
+			case "rankObserved", "projectWord", "commitProjected", "admitWord", "wordNeedsStructure", "wordNeedsTransfer", "admitReference", "commitSparseOutput", "projectPublicReference", "admitRegion", "admit", "fieldRole", "recordAnomalousField", "registerField", "traceActivity", "commitZeroSignalValue", "bindScalarProjection", "rankFieldPrefix", "commitPinnedProjection":
 				ast.Inspect(v, func(n ast.Node) bool {
 					id, ok := n.(*ast.Ident)
 					if ok {
@@ -55,7 +55,7 @@ func checkRetiredFieldSource(name string, src []byte) error {
 		}
 	}
 	base := filepath.Base(name)
-	if base == "http_field_receipt.go" || base == "http_layout_projection.go" || strings.HasPrefix(base, "structural") || strings.HasPrefix(base, "http_semantic_") || base == "payload_interpretation.go" {
+	if base == "projection_statistics.go" || base == "http_rank_observed.go" || base == "http_field_receipt.go" || base == "http_layout_projection.go" || strings.HasPrefix(base, "structural") || strings.HasPrefix(base, "http_semantic_") || base == "payload_interpretation.go" {
 		ast.Inspect(f, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok {
 				switch id.Name {

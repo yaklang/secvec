@@ -44,6 +44,9 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 		window = e.window
 	}
 	w.commitProjected(i, &v, nil, window, nil, false, false, 0)
+	if w.context.active && w.context.securityReport.active && !w.views.fields[i].identifier {
+		w.context.securityReport.field(w.frame.batch.slots[i], &w.views.fields[i], &v, nil, nil, nil)
+	}
 	if w.execution != nil {
 		w.traceObserved(i, nil)
 	}
@@ -52,7 +55,7 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 // The projection phase has already resolved risk. Never run screening
 // or token admission here. Rank before retaining vectors in original
 // field order, including cached projections and equal-value groups.
-func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, cleanNoEqPct bool, risk float32) {
+func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, neutral bool, risk float32) {
 	f := w.frame.batch.slots[index]
 	var score float32
 	if m := &w.views.fields[index]; m.identifier {
@@ -106,15 +109,10 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 		return
 	}
 	if w.context.active {
-		if w.context.screen && risk < minHTTPValueRisk && score >= minHTTPValueRank &&
-			!(st != nil && neutralRankedField(f, &w.views.fields[index], st, w.embed.sc) ||
-				st == nil && cleanNoEqPct && neutralFastScalarField(f, &w.views.fields[index], w.frame.batch.rawSlices[index])) {
+		if w.context.screen && risk < minHTTPValueRisk && score >= minHTTPValueRank && !neutral {
 			w.context.unresolvedConflict = true
 		}
 		w.context.fieldAt(index, f, &w.views.fields[index], v, score, st)
-		if w.context.securityReport.active {
-			w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
-		}
 	}
 	if w.probe != nil && w.collectGlobal {
 		if w.probe.useDense {

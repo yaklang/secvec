@@ -1,0 +1,84 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
+)
+
+func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
+	if featureplan.Eager {
+		t.Skip("this build explicitly requests all observers")
+	}
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		for _, delay := range []bool{false, true} {
+			w := HTTPRegionWorkspace{engine: e, effectPlan: compileHTTPFieldEffects(e), delaySpectrum: delay, deferRawSketch: delay, delayKeys: delay, collectGlobal: true, collectWindows: true}
+			var err error
+			w.scanner, err = p.NewRegionScanner()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.scanner.Close()
+			w.views.groups = make(map[httpGroup]httpGroupStats)
+			w.context.active, w.context.screen = true, true
+			w.values.active, w.values.filtering = true, true
+			w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
+			w.receive = w.receiveField
+			w.visit = func(i int, _ []byte, _ *ragel.Scratch) { t.Fatalf("field %d required the live visitor", i) }
+			input := []string{"violet", "bronze", "yellow", "indigo", "violet", "bronze", "indigo", "yellow", "violet", "bronze", "indigo", "yellow"}
+			if err = w.top.Reset(ragel.RegionSelection{MinK: len(input), MaxK: len(input)}); err != nil {
+				t.Fatal(err)
+			}
+			opt := ragel.StreamOptions{CollectMorphology: true, EnableSketch12: true, EnableInlineDecode: true, EnableSyntaxWindow: true}
+			if !delay {
+				opt.SkipSubMachines = 1 << e.subs.regionGrams
+			}
+			if err = w.beginFields(opt); err != nil {
+				t.Fatal(err)
+			}
+			for i, s := range input {
+				loc := []ParamLocation{LocCookie, LocBody, LocQuery}[i%3]
+				w.views.fields = append(w.views.fields, httpFieldMeta{nameBinding: bindingReady, component: httpValueOnly})
+				// Deliberately supply no rawSlices. The compatibility field contains
+				// a different spelling with the same width. No input is retained.
+				w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: loc, name: "palette", value: "......"})
+				if ok, err := w.scanner.Push(i, []byte(s)); err != nil || !ok {
+					t.Fatal(i, err)
+				}
+			}
+			if _, err = w.scanner.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			if w.keptValues != len(input) || w.zeroSignalSkipped != 0 || w.embed.sc != nil || w.context.evidence.Kind != 0 ||
+				w.activeCookieValues != 4 || len(w.prefixes) != len(input) || len(w.windows) != len(input) || len(w.values.slots) != len(input) {
+				t.Fatalf("unexpected placement: kept=%d late=%d", w.keptValues, len(w.late))
+			}
+			ref, err := p.NewScratch()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ref.Close()
+			opt.SkipSubMachines = 1 << e.subs.regionGrams
+			for i, s := range input {
+				if _, err = p.ScanStream([]byte(s), 0, opt, ref); err != nil {
+					t.Fatal(err)
+				}
+				var want PVec2x
+				e.projectByteStats(ref, len(s), len(s), 0, &want)
+				projectSpectrum(&want, &ref.Stats, len(s), nil, false, nil, nil)
+				got := w.prefixes[i]
+				if delay {
+					w.late[i].finish(&got)
+				}
+				if !reflect.DeepEqual(got[:], want[:88]) || w.windows[i] != ref.Stats.SyntaxWindow {
+					t.Fatalf("ranked projection %d mismatch delay=%v", i, delay)
+				}
+			}
+		}
+	}
+}

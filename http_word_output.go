@@ -100,6 +100,10 @@ func (w *HTTPRegionWorkspace) admitWord(out ragel.RegionOutput, d *fieldProjecti
 		return false
 	}
 	if w.ranker != nil && w.ranker.mayExceedZeroSignalBand0(st) {
+		// A complete parameter word of width >= 5 cannot be the
+		// one-byte, JSON, header, cookie or tag exception. Once the
+		// ranker requires the vector, sparse admission is closed.
+		d.step.Stage = fielddecision.FieldProject
 		return false
 	}
 	if !(w.context.securityReport.active || w.context.telemetry.active) &&

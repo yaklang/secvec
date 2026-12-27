@@ -1104,57 +1104,42 @@ func suppressCleanStructure(st *ragel.StreamStats, v2 *PVec2x) {
 	}
 }
 
-// projectByteStats writes the byte statistics shared by every scanned
-// field and segment. Its denominators use the selected morphology span
-// except for the length coordinate, which also accounts for its document.
-func (eng *payloadRulesEngine) projectByteStats(sc *ragel.Scratch, n, origLen, b64Len int, v2 *PVec2x) {
-	st := &sc.Stats
-	half := n / 2
-	digits, alphas, uppers, lowers, b64Chars := st.Digits, st.Alphas, st.Uppers, st.Lowers, st.B64Chars
-	symbols, distinctSyms := st.Symbols, st.DistinctSyms
-	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := st.CaseFlips, st.AlphaAdj, st.RepeatAdj, st.PeriodicAdj, st.TokenSwitches
-	fn := float64(n)
-	v2[DimNumericPurity] = computeNumericPurityTrack(sc, eng, n, digits, symbols, alphas)
-	v2[DimAlphaIdentPurity] = computeAlphaIdentPurityTrack(sc, eng, n, alphas, digits, symbols, st.Spaces)
-	v2[DimHashLike] = computeHashUUIDLikeTrack(sc, eng, digits, alphas)
-	v2[DimB64JWTLike] = computeB64JWTLikeTrack(sc, eng, n, b64Chars, uppers, lowers, digits, caseFlips, b64Len)
-	if v2[DimB64JWTLike] >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
-		v2[DimAlphaIdentPurity] = 0.28
+// Standalone segments use the same numerical projection as HTTP.
+func (eng *payloadRulesEngine) rawForm(sc *ragel.Scratch) uint64 {
+	var x uint64
+	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphBoolLit) {
+		x |= morphologyBoolLit
 	}
-	// Group 1B [8..15]
-	if origLen < len(scalarLenLog) {
-		v2[DimPayloadLenLog] = scalarLenLog[origLen]
-	} else {
-		v2[DimPayloadLenLog] = clampScalar01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
+	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphPureInt) {
+		x |= morphologyPureInt
 	}
-	v2[DimShannonEntropy] = clampScalar01(rawHistogramEntropy(sc, n) / 8.0)
-	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
-		v2[DimEntropyJump] = clampScalar01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
+	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphPureFloat) {
+		x |= morphologyPureFloat
 	}
-	denomSym := n
-	if denomSym > 20 {
-		denomSym = 20
+	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphPureAlpha) {
+		x |= morphologyPureAlpha
 	}
-	v2[DimSymbolRichness] = clampScalar01(float64(distinctSyms) / float64(denomSym))
-	v2[DimSymbolDensity] = clampScalar01(float64(symbols) / fn)
-	if alphaAdj > 0 {
-		v2[DimCaseFlipRate] = clampScalar01(float64(caseFlips) / float64(alphaAdj) * 1.6)
+	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphCleanIdent) {
+		x |= morphologyCleanIdent
 	}
-	if n > 2 {
-		runScore := max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
-		v2[DimRepeatRunRatio] = clampScalar01(runScore)
-		v2[DimTokenSwitchRate] = clampScalar01(float64(tokenSwitches) / float64(n-1) * 1.4)
+	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphStandardUUID) {
+		x |= morphologyStandardUUID
 	}
+	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphPureHex) {
+		x |= morphologyPureHex
+	}
+	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphTrailingDotJWT) {
+		x |= morphologyTrailingDotJWT
+	}
+	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphJWTBody) {
+		x |= morphologyJWTBody
+	}
+	return x
+}
 
-	if half >= 4 {
-		var l1 float64
-		tailN := float64(n - half)
-		headN := float64(half)
-		for r := 0; r < 6; r++ {
-			l1 += math.Abs(float64(st.HeadRoles[r])/headN - float64(st.TailRoles[r])/tailN)
-		}
-		v2[DimHeadTailDiverge] = clampScalar01(l1 * 0.5)
-	}
+func (eng *payloadRulesEngine) projectByteStats(sc *ragel.Scratch, n, origLen, b64Len int, v2 *PVec2x) {
+	x := byteStatistics{stats: &sc.Stats, form: eng.rawForm(sc), entropy: rawHistogramEntropy(sc, n)}
+	x.projectByteStats(n, origLen, b64Len, v2)
 }
 
 var nonScalarBytes = func() [4]uint64 {

@@ -669,7 +669,7 @@ func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
 	if err := w.scanner.ResolveFields(w.receive); err != nil {
 		return err
 	}
-	if w.sparseActive {
+	if w.sparseActive || !featureplan.Eager {
 		if err := w.scanner.SelectEdges(wordEdges); err != nil {
 			return err
 		}
@@ -1448,7 +1448,19 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 	if st != nil && !(w.embed.witness.ready && w.embed.witness.morphologyOnly) {
 		risk = maxParamSlotAttack(v)
 	}
-	w.commitProjected(index, v, st, window, pending, decimal, cleanNoEqPct, risk)
+	neutral := false
+	if w.context.active && w.context.screen && risk < minHTTPValueRisk && !w.views.fields[index].identifier {
+		m := &w.views.fields[index]
+		if st != nil {
+			neutral = neutralRankedShape(f.loc, len(f.value), m, st, risk) && w.embed.sc != nil && (w.embed.sc.ZeroDecisionEffects() || w.embed.sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{})
+		} else if cleanNoEqPct {
+			neutral = neutralFastScalarField(f, m, w.frame.batch.rawSlices[index])
+		}
+	}
+	w.commitProjected(index, v, st, window, pending, decimal, neutral, risk)
+	if w.context.active && w.context.securityReport.active && !w.views.fields[index].identifier {
+		w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
+	}
 }
 
 // Supplemental key slots are scored while their lane is live. They
@@ -1545,11 +1557,7 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	}
 	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
 	ws.cv.syncFromStats(st)
-	eng.projectByteStats(sc, n, n, 0, v2)
-	if v2[DimB64JWTLike] >= .85 && st.RawTrim.LastByte != '.' {
-		v2[Dim2xSuppressCleanStruct] = .95
-	}
-	projectSpectrum(v2, st, n, nil, false, nil, pending)
+	byteStatistics{stats: st, form: eng.rawForm(sc), entropy: rawHistogramEntropy(sc, n)}.projectWord(v2, pending)
 	return true
 }
 

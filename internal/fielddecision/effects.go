@@ -22,6 +22,8 @@ const (
 	ClassicalExpression
 	ClassicalObject
 	ClassicalMarkup
+	ProjectionFull
+	ProjectionText
 )
 
 type Effects struct {
