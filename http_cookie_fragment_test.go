@@ -180,3 +180,110 @@ func TestCookieFragmentRawBoundaries(t *testing.T) {
 		check(256+i, s)
 	}
 }
+
+// Exercise the shared argument expressions without supplying a program.
+// The reference splits the first word only on SP/HTAB and trims the rest
+// with the full scalar alphabet, including VT and FF.
+func TestCookieFragmentOperandShapes(t *testing.T) {
+	forms := compileWireForms(fragmentCopyArgs+fragmentTrim, fragmentChangeArgs+fragmentTrim, fragmentRedirectTail)
+	paths := []string{"/", "/books/a", "/tmp/", "/tmp/green", "/tmp/green/", "/tmp/a-b.C_2", "/var/tmp/blue", "/dev/shm/tea", "/tmp/茶", "/tmp/book:4", "note", ""}
+	gaps := []string{"", " ", "\t", "\r", "\v", "\f", " \v\t", "\t\r\n", "\v "}
+	for i, path := range paths {
+		for j, gap := range gaps {
+			for k, first := range append(paths, "-a", "-Abcde", "-abcdef", "-a2", "-") {
+				raw := []byte(gap + first + gap + path + "\f")
+				bits := forms.Classify(raw)
+				// The first byte must separate the head from the operand.
+				start := raw[0] == ' ' || raw[0] == '\t'
+				args := trimScalar(raw)
+				a, b := programWord(args)
+				copyOK := start && commandFile(a) && commandFile(b) && (stagedFile(a) || stagedFile(b))
+				singleOK := start && stagedFile(args)
+				if len(a) >= 2 && len(a) <= 6 && a[0] == '-' {
+					singleOK = start && stagedFile(b)
+					for _, c := range a[1:] {
+						singleOK = singleOK && isASCIIAlphaByte(c)
+					}
+				}
+				if (bits&1 != 0) != copyOK || (bits&2 != 0) != singleOK {
+					t.Fatalf("path %d gap %d first %d: operand mismatch", i, j, k)
+				}
+			}
+			suffix := []byte(gap + ">" + gap + path + "\v")
+			if (forms.Classify(suffix)&4 != 0) != stagedFile(trimScalar([]byte(path))) {
+				t.Fatalf("path %d gap %d: suffix mismatch", i, j)
+			}
+		}
+	}
+}
+
+func TestCookieFragmentContinuation(t *testing.T) {
+	// Direct classification is a test-only oracle for the handoff. The
+	// production cursor must commit the same whole and prefix classes.
+	for k, text := range []string{
+		"; Oak Meadow; Cedar\t树; Lake | River; 草地 Meadow; Oak'park'; Oak\t; =A; Oak Meadow=green",
+		"; Vale\t\r\nRain; North & South; A&B Coast; \"Meadow\"; | Blue'berry'; \vApril,May\f",
+		"; 文档; Cloud%20Day; /library/title; Smile\t\x00; /a/b\tWide;  \r\n; autumn; ",
+	} {
+		raw := []byte(text)
+		cursor := screenCookieFields.Read(raw)
+		var ev ragel.CookieEvent
+		for i := 0; cursor.Next(&ev, nil, false); i++ {
+			var mask uint64
+			if ev.Equal < 0 {
+				span := raw[ev.Start:ev.End]
+				mask = cookieFragmentForms.Classify(span)
+				bits, _ := cookieFragmentForms.PrefixClasses(span)
+				mask |= bits & cookiePrefixes
+				if ev.Has(cookieStaged) != stagedMutation(span) || len(span) <= 128 && ev.Has(cookieRedirect) != redirectedCommand(span) {
+					t.Fatalf("case %d event %d: complete fact differed", k, i)
+				}
+			}
+			if ev.FragmentFacts>>(cookieSimple-1) != mask {
+				t.Fatalf("case %d event %d: continuation differed", k, i)
+			}
+		}
+	}
+}
+
+func TestCookieFragmentPrefixRoles(t *testing.T) {
+	// Check that a suffix cannot erase a committed prefix or make a
+	// partial leading word exact. These phrases confer no terminal role.
+	raw := []byte("; nice afternoon; Nice afternoon; nice 早安; nicely done; PiNg 早安; pinging again; nice \t; nice meeting=June; Blue&Green notes")
+	var want = [...]ragel.FactID{cookieWrapper, 0, cookieWrapper, 0, cookiePing, 0, 0, 0, 0}
+	cur := screenCookieFields.Read(raw)
+	var ev ragel.CookieEvent
+	for i, role := range want {
+		if !cur.Next(&ev, nil, false) || ev.Has(cookieWrapper) != (role == cookieWrapper) || ev.Has(cookiePing) != (role == cookiePing) {
+			t.Fatalf("event %d: wrong first-word fact", i)
+		}
+		if i == len(want)-1 && ev.Has(cookieLaunch) {
+			t.Fatal("later space revived a rejected first token")
+		}
+		if orphanOperation(raw[ev.Start:ev.End]) {
+			t.Fatalf("event %d: unexpected terminal role", i)
+		}
+	}
+	if cur.Next(&ev, nil, false) {
+		t.Fatal("extra fragment")
+	}
+	allocs := testing.AllocsPerRun(32, func() {
+		batch := screenCookieFields.Read(raw)
+		for batch.Next(&ev, nil, false) {
+		}
+		r := screenCookieFields.Reader(nil)
+		for _, chunk := range [][]byte{raw[:9], raw[9:]} {
+			for {
+				used, ok := r.Next(chunk, false, false, &ev)
+				chunk = chunk[used:]
+				if !ok {
+					break
+				}
+			}
+		}
+		r.Next(nil, true, false, &ev)
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state Cookie projections allocated: %v", allocs)
+	}
+}

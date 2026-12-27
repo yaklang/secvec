@@ -42,3 +42,27 @@ func TestCookieFragmentFacts(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieOperandPlan(t *testing.T) {
+	for _, tc := range []struct {
+		f    CookieOperands
+		want OperandPlan
+	}{
+		{CookieOperands{Width: 2, Staged: true}, 0},
+		{CookieOperands{Width: 3, Joined: true, Launch: true}, 0},
+		{CookieOperands{Width: 4, Joined: true, Launch: true}, CheckJoin},
+		{CookieOperands{Width: 5, Launch: true}, 0},
+		{CookieOperands{Width: 6, Launch: true}, CheckLaunch},
+		{CookieOperands{Width: 64, Launch: true, Joined: true}, CheckJoin | CheckLaunch},
+		{CookieOperands{Width: 65, Launch: true, Joined: true}, CheckLaunch},
+		{CookieOperands{Width: 128, Redirect: true, Launch: true}, OperandPresent},
+		{CookieOperands{Width: 129, Redirect: true, Launch: true}, CheckRedirect | CheckLaunch},
+		{CookieOperands{Width: 512, Wrapper: true, Ping: true, Transfer: true}, CheckWrapper | CheckPing | CheckTransfer},
+		{CookieOperands{Width: 512, Staged: true, Launch: true}, OperandPresent},
+		{CookieOperands{Width: 513, Staged: true, Redirect: true, Wrapper: true}, 0},
+	} {
+		if got := PlanCookieOperands(tc.f); got != tc.want {
+			t.Fatalf("width %d: got plan %d, want %d", tc.f.Width, got, tc.want)
+		}
+	}
+}

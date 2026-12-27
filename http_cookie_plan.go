@@ -27,23 +27,59 @@ const (
 	cookieSimple
 	cookieDelay
 	cookieJoined
+	cookieStaged
+	cookieRedirect
+	cookieLaunch
+	cookiePrefixedJoin
+	cookieWrapper
+	cookiePing
+	cookieTransfer
 )
 
+// The first separator in programWord is SP or HTAB. trimScalar applies
+// only to the remaining operands. shellOperation uses SP and HTAB throughout.
 const (
+	fragmentTrim       = `[\x09-\x0d ]*`
+	fragmentGap        = `[ \t]` + fragmentTrim
+	fragmentBin        = `(?:(?:/usr)?/bin/)?`
+	fragmentFile       = `/[a-zA-Z0-9_/.-]*`
+	fragmentStageFile  = `/(?:tmp|var/tmp|dev/shm)/[a-zA-Z0-9_/.-]*[a-zA-Z0-9_.-]`
+	fragmentSimple     = fragmentBin + `(?:id|whoami|hostname|pwd|groups|env|uname(?:[ \t]+-[a-zA-Z])?|printenv(?:[ \t]+[a-zA-Z][a-zA-Z0-9_]*)?|ls(?:[ \t]+-[a-zA-Z]+)?(?:[ \t]+` + fragmentFile + `)?)`
 	fragmentLetterRun  = `[A-Za-z'"]`
 	fragmentQuotedPart = `(?:'[A-Za-z]*'|"[A-Za-z]*")`
+	fragmentJoinedWord = `(?:` + fragmentLetterRun + "+" + fragmentQuotedPart + fragmentLetterRun + "*|" + fragmentQuotedPart + fragmentLetterRun + "+)"
+
+	// One leading '|' and/or a leading eval word can trim the remainder.
+	// A semicolon already ended this Cookie fragment.
+	fragmentJoinPrefix = `(?:\|` + fragmentTrim + `(?:eval` + fragmentGap + `)?|eval` + fragmentGap + `)`
+
+	// A pair containing '=' cannot commit as an orphan. That excludes
+	// assignment operands; all remaining stagedMutation shapes are regular.
+	fragmentCopyArgs     = fragmentGap + `(?:` + fragmentStageFile + fragmentGap + fragmentFile + `|` + fragmentFile + fragmentGap + fragmentStageFile + `)`
+	fragmentChangeArgs   = fragmentGap + `(?:-[A-Za-z]{1,5}` + fragmentGap + `)?` + fragmentStageFile
+	fragmentStage        = fragmentBin + `(?:(?:mv|cp)` + fragmentCopyArgs + `|(?:touch|mkdir|rmdir|rm)` + fragmentChangeArgs + `)` + fragmentTrim
+	fragmentRedirectTail = fragmentTrim + `>` + fragmentTrim + fragmentStageFile + fragmentTrim
+	fragmentRedirect     = fragmentTrim + fragmentSimple + fragmentRedirectTail
+
+	// Only these classes survive arbitrary (including non-ASCII) suffixes.
+	cookiePrefixes = 1<<(cookieLaunch-cookieSimple) | 1<<(cookieWrapper-cookieSimple) | 1<<(cookiePing-cookieSimple) | 1<<(cookieTransfer-cookieSimple)
 )
 
-// The only separators in shellOperation are SP and HTAB. Keep the wider
-// trimScalar alphabet solely around delayOperation's decimal operand.
-// Neither raw grammar removes quotes, folds case or interprets escapes.
 var cookieFragmentForms = compileWireForms(
-	`(?:(?:/usr)?/bin/)?(?:id|whoami|hostname|pwd|groups|env|uname(?:[ \t]+-[a-zA-Z])?|printenv(?:[ \t]+[a-zA-Z][a-zA-Z0-9_]*)?|ls(?:[ \t]+-[a-zA-Z]+)?(?:[ \t]+/[a-zA-Z0-9_/.-]*)?)`,
-	`sleep[ \t][\x09-\x0d ]*[0-9]+[\x09-\x0d ]*`,
-	// Without a separator, splitProgram needs a closed quoted part
-	// plus at least one byte outside it. A single quoted word cannot
-	// satisfy its join condition. This output is necessary only.
-	fragmentLetterRun+"+"+fragmentQuotedPart+fragmentLetterRun+"*|"+fragmentQuotedPart+fragmentLetterRun+"+",
+	fragmentSimple,
+	`sleep`+fragmentGap+`[0-9]+`+fragmentTrim,
+	fragmentJoinedWord,
+	fragmentStage,
+	fragmentRedirect,
+	// A first '|' or '&' cannot finish launchProgram: no pipe has
+	// been opened and downloadPipe needs a prior operand. Before the
+	// first gap, step rejects quotes (no assignment), '#' and backticks.
+	// The remaining operand is deliberately opaque to this prefix.
+	`[A-Za-z_/][^\x00-\x20\x7f|&'"#\x60]*[ \t]`,
+	fragmentJoinPrefix+fragmentJoinedWord+fragmentTrim,
+	fragmentBin+`(?:nice|stdbuf|flock|make|script|ssh|parallel|nohup)[ \t]`,
+	`(?i:ping)[ \t]`,
+	`\$?\{`+fragmentBin+`(?:curl|wget),`,
 )
 
 // A fragment can acquire a terminal role only after a real delimiter.
@@ -142,7 +178,10 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 	var p *ragel.CookieGrammar
 	var err error
 	if screen {
-		p, err = ragel.CompileCookieNamesWithFragmentForms(schema, bindingKeys, cookieFragmentForms, cookieSimple)
+		p, err = ragel.CompileCookieNamesWithFragmentPlan(schema, bindingKeys, ragel.CookieFragmentPlan{
+			Forms: cookieFragmentForms, First: cookieSimple, Prefixes: cookiePrefixes,
+			ContinueAfter: " \t\r\n\v\f'\"|>,",
+		})
 		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
 		}
@@ -232,10 +271,23 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 					Delay: item.Has(cookieDelay), Joined: item.Has(cookieJoined),
 					CompoundCue: item.Has(cookieCompoundCue),
 				})
-				// Only unresolved compound operands still use their existing
-				// parser. The terminal and decimal forms are already final.
-				pb.current.terminalCommand = decision == fielddecision.FragmentPresent ||
-					decision == fielddecision.FragmentNeedsCompound && appliedOperation(pair)
+				pb.current.terminalCommand = decision == fielddecision.FragmentPresent
+				if decision == fielddecision.FragmentNeedsCompound {
+					plan := fielddecision.PlanCookieOperands(fielddecision.CookieOperands{
+						Width: item.End - item.Start, Staged: item.Has(cookieStaged), Redirect: item.Has(cookieRedirect),
+						Launch: item.Has(cookieLaunch), Joined: item.Has(cookieJoined) || item.Has(cookiePrefixedJoin),
+						Wrapper: item.Has(cookieWrapper), Ping: item.Has(cookiePing), Transfer: item.Has(cookieTransfer),
+					})
+					// Keep the original relative order for unresolved productions.
+					// No prefix or incomplete operand is itself a positive result.
+					pb.current.terminalCommand = plan == fielddecision.OperandPresent ||
+						plan&fielddecision.CheckLaunch != 0 && completeLaunchBytes(pair) ||
+						plan&fielddecision.CheckJoin != 0 && splitProgram(pair) ||
+						plan&fielddecision.CheckRedirect != 0 && redirectedCommand(pair) ||
+						plan&fielddecision.CheckWrapper != 0 && commandWrapper(pair) ||
+						plan&fielddecision.CheckPing != 0 && pingProbeOperation(pair) ||
+						plan&fielddecision.CheckTransfer != 0 && braceCommaTransfer(pair)
+				}
 				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
 				pb.current.cookieFragment = false
 				pb.current.terminalCommand = false
