@@ -40,7 +40,7 @@ func checkRetiredFieldSource(name string, src []byte) error {
 				if err != nil {
 					return err
 				}
-			case "webReferer", "trySkipPostC99ZeroSignal", "trySkipSharedPostC99ZeroSignalRun", "markerCandidate", "packedRPCPadding", "isolatedTerminator", "finishFieldSubscriptions", "traceLane", "captureLane", "projectScannedWord", "projectRawWord", "projectScannedToken", "projectTextMorphology", "urlRegisterActive", "projectScannedObserver", "projectSparseObserver", "skipZeroSignalValueStats", "launchReceiverIs", "inlineOperand", "processAPI", "beginTool", "endpointTool", "dnsRecordType", "shellOption", "shellHead", "acceptOption", "acceptOperation", "accessFile",
+			case "evalOpenRedirFromScratch", "isWellFormedMultipartPayloadBlock", "isCleanPublicDOCTYPE", "isUnsignedTrailingDotJWTTrack", "isJSXOrActionsDoubleBracesTrack", "isBenignRelativeDocOrCodePathTrack", "hasTrailingBareShellCmdTrack", "countHighUTF8Bytes", "webReferer", "trySkipPostC99ZeroSignal", "trySkipSharedPostC99ZeroSignalRun", "markerCandidate", "packedRPCPadding", "isolatedTerminator", "finishFieldSubscriptions", "traceLane", "captureLane", "projectScannedWord", "projectRawWord", "projectScannedToken", "projectTextMorphology", "urlRegisterActive", "projectScannedObserver", "projectSparseObserver", "skipZeroSignalValueStats", "launchReceiverIs", "inlineOperand", "processAPI", "beginTool", "endpointTool", "dnsRecordType", "shellOption", "shellHead", "acceptOption", "acceptOperation", "accessFile",
 				"streamConfiguration", "processDestination", "processAddress", "transferProbe", "zipTestCommand", "mailLogCommand", "remoteDocumentConversion",
 				"commandFile", "stagedFile", "nativePath", "nativeName", "variableName",
 				"decimalWord", "shellOperation", "shellSetting", "simpleKeyPath", "stagedNativeFile":
@@ -55,12 +55,23 @@ func checkRetiredFieldSource(name string, src []byte) error {
 		}
 	}
 	base := filepath.Base(name)
-	if base == "projection_statistics.go" || base == "http_rank_observed.go" || base == "http_rank_morphology.go" || base == "http_reference_projection.go" || base == "http_reference_column.go" || base == "http_field_receipt.go" || base == "http_layout_projection.go" || strings.HasPrefix(base, "structural") || strings.HasPrefix(base, "http_semantic_") || base == "payload_interpretation.go" {
+	if base == "projection_primitives.go" || base == "projection_statistics.go" || base == "http_rank_observed.go" || base == "http_rank_morphology.go" || base == "http_reference_projection.go" || base == "http_reference_column.go" || base == "http_field_receipt.go" || base == "http_layout_projection.go" || strings.HasPrefix(base, "structural") || strings.HasPrefix(base, "http_semantic_") || base == "payload_interpretation.go" {
 		ast.Inspect(f, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok {
 				switch id.Name {
 				case "Scratch", "rawSlices", "embed", "NormBytes", "B64Bytes", "TrackSyntax", "SuffixView", "ScanStream", "SetSyntax":
 					err = fmt.Errorf("structural consumer depends on %s", id.Name)
+				}
+			}
+			return err == nil
+		})
+	}
+	if base == "projection_primitives.go" {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				switch id.Name {
+				case "byte", "string", "uint8", "unsafe", "embedWorkspace", "payloadRulesEngine", "ReadAt", "ProjectLiterals", "ContainsAny", "CompileFoldedLiteral":
+					err = fmt.Errorf("primitive projection can read or recognize a spelling through %s", id.Name)
 				}
 			}
 			return err == nil
@@ -109,6 +120,11 @@ func TestRetiredFieldSource(t *testing.T) {
 	for _, sample := range []string{"func project(s *ragel.Scratch){}", "func project(){ _=w.embed.sc }", "func project(){ sc.TrackSyntax(0) }"} {
 		if checkRetiredFieldSource("structural_regression.go", []byte("package secvec\n"+sample)) == nil {
 			t.Fatal("unsealed grammar projection")
+		}
+	}
+	for _, sample := range []string{"func project(s []byte){}", "func project(in *embedWorkspace){}", "func project(e *payloadRulesEngine){}", "func project(s string){}"} {
+		if checkRetiredFieldSource("projection_primitives.go", []byte("package secvec\n"+sample)) == nil {
+			t.Errorf("primitive projection admitted %s", sample)
 		}
 	}
 	for _, sample := range []string{

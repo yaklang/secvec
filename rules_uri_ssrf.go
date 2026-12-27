@@ -622,10 +622,3 @@ func scoreHostNumbers(f ragel.IPv4Numbers) (ssrfRisk float32, obfPublicRedir flo
 	}
 	return 0, 0
 }
-
-func evalOpenRedirFromScratch(sc *ragel.Scratch, tr ragel.TrackKind, hasCanary bool, eng *payloadRulesEngine) float32 {
-	if hasCanary {
-		return float32(sc.TrackReg(tr, eng.regs.ctxOpenRedirWithCanaryScore)) * 0.01
-	}
-	return float32(sc.TrackReg(tr, eng.regs.ctxOpenRedirNoCanaryScore)) * 0.01
-}

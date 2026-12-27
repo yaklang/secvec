@@ -799,9 +799,9 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	}
 	if unfHit(id.pathDotDotMulti) {
 		relOK := sc.TrackUnfencedHits(ragel.TrackRaw, id.pathDotDotMulti) == 0 ||
-			isBenignRelativeDocOrCodePathTrack(sc, ragel.TrackRaw, fl, raw)
+			relativeDocument(sc.Actions(), &sc.Stats, ragel.TrackRaw, fl)
 		if hasDec && sc.TrackUnfencedHits(ragel.TrackDecoded, id.pathDotDotMulti) > 0 {
-			relOK = (decodedFenced || relOK) && isBenignRelativeDocOrCodePathTrack(sc, ragel.TrackDecoded, fl, sc.NormBytes())
+			relOK = (decodedFenced || relOK) && relativeDocument(sc.Actions(), &sc.Stats, ragel.TrackDecoded, fl)
 		}
 		if !relOK {
 			return

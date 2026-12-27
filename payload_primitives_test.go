@@ -36,13 +36,9 @@ func FuzzEmptyPrimitiveProjection(f *testing.F) {
 		decoded := st.HasDecoded && len(sc.NormBytes()) > 0
 		arithmetic := sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore)
 		tr := ragel.TrackRaw
-		var norm []byte
 		if decoded {
 			tr = ragel.TrackDecoded
-			norm = sc.NormBytes()
 			arithmetic = max(arithmetic, sc.TrackSlot(tr, e.slots.arithProbeScore))
-		} else if st.Uppers == 0 {
-			norm = b
 		}
 		magic := sc.HasFlag(e.flags.javaSerMagic)
 		arith := float32(arithmetic) / 100
@@ -50,11 +46,12 @@ func FuzzEmptyPrimitiveProjection(f *testing.F) {
 		var bigrams [ragel.MaxCategories][ragel.MaxCategories]uint16
 		for _, profile := range [...]SensitivityProfile{SensitivityBalanced, SensitivityCodeAndDocSafe, SensitivityStrict} {
 			v := fullProjection.evaluatePreScannedSegmentVector(e, ws, b, b, p, profile, st.LexUnclosedQuote, st.LexBracketImb, false, false, &sum)
-			if e.independentPrimitive(ws, &v, arith, magic, decoded) {
+			pi := e.primitiveInput(ws)
+			if pi.independentPrimitive(&v, arith, magic, decoded) {
 				continue
 			}
 			expected := v
-			act := e.projectPrimitives(&expected, ws, &sum, profile, &chains, &bigrams, b, norm, e.textForm(ws.sc, tr), tr, arith, magic, false, false)
+			act := pi.projectPrimitives(&expected, &sum, profile, &chains, &bigrams, e.textForm(ws.sc, tr), tr, arith, magic, false, false)
 			if act != (primitiveFacts{}) || v != expected {
 				t.Fatalf("missing signal on track %d, profile %d, bytes %d", tr, profile, len(b))
 			}
@@ -94,4 +91,36 @@ func TestActiveChainMaskTracks(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Independent byte reference for passive grammar equivalence.
+var multipartActiveHeadersTerms = compileTerms(
+	"set-cookie:", "location:", "http/1.1 ", "http/1.0 ", "access-control-allow-origin:",
+	"x-xss-protection:", "refresh:",
+)
+
+func isWellFormedMultipartPayloadBlock(b []byte) bool {
+	s := trimASCIISpaceBytes(b)
+	if len(s) < 32 || s[0] != '-' || s[1] != '-' {
+		return false
+	}
+	if !containsMIMEFoldASCII(s, "content-disposition:") || !containsMIMEFoldASCII(s, "form-data") {
+		return false
+	}
+	if multipartActiveHeadersTerms.ContainsAny(s) {
+		return false
+	}
+	return true
+}
+
+var doctypeEmbeddedTerms = compileTerms("<!entity", "xi:include", "file:", "gopher:", "php:", "expect:", "jar:", "netdoc:")
+
+func isCleanPublicDOCTYPE(b []byte) bool {
+	if !containsMIMEFoldASCII(b, "<!doctype") || !containsMIMEFoldASCII(b, `public "-//`) {
+		return false
+	}
+	if doctypeEmbeddedTerms.ContainsAny(b) {
+		return false
+	}
+	return true
 }

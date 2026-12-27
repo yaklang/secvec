@@ -86,6 +86,7 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
+	multipartSpan     ragel.FlagID
 	clockMember       ragel.FlagID
 	quantityLabel     ragel.FlagID
 	indexedRef        ragel.FlagID
@@ -1334,6 +1335,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	}
 	registerRecordFacts(b)
 	b.ObserveLiteralBounds(archiveLiterals)
+	registerProjectionDocuments(b, &m.spec.flags)
 }
 
 // mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged

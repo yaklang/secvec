@@ -673,9 +673,10 @@ func (projection payloadProjection) projectScannedSegment(
 	// morphology projections run in both cases.
 	ids := &eng.ids
 	var act primitiveFacts
-	if !zeroChains || eng.independentPrimitive(ws, v2, arithProbe, flagJavaSerMagic, decViewActive) {
+	pi := eng.primitiveInput(ws)
+	if !zeroChains || pi.independentPrimitive(v2, arithProbe, flagJavaSerMagic, decViewActive) {
 		primitives = true
-		act = eng.projectPrimitives(v2, ws, outSum, profile, chainScores, bg, morphSrc, normView, activeText, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
+		act = pi.projectPrimitives(v2, outSum, profile, chainScores, bg, activeText, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
 	} else if n <= 64 && len(seg) == len(fullDoc) && n == len(seg) && !hasDec && !hasB64 &&
 		!isCleanSrcCode && !isCleanMinJS && !authenticFencedDoc && outSum.docArticleSignal < .50 &&
 		!flagTmplDelims && ws.cv.evasionUnicodeHits == 0 && v2[DimNaturalTextLike] < .68 &&

@@ -585,7 +585,3 @@ func isCleanOuterJSONTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRu
 	trim := trackTrimStats(&sc.Stats, isDec)
 	return trim.TrimLen >= 4 && sc.TrackHasFlag(tr, eng.flags.morphOuterJSON)
 }
-
-func isUnsignedTrailingDotJWTTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine) bool {
-	return sc.TrackHasFlag(tr, eng.flags.morphTrailingDotJWT)
-}

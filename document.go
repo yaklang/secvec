@@ -1522,7 +1522,7 @@ func applyZeroHitFallbackSignals(
 					bareRedir = float32(sc.TrackReg(activeRedirTr, eng.regs.bareOpenRedirScore)) * 0.01
 				}
 				if flagRedirCue && !flagInternalSSRF && !flagXMLDoc {
-					ctxRedir = evalOpenRedirFromScratch(sc, activeRedirTr, flagOASTCanary, eng)
+					ctxRedir = redirectScore(sc.Actions(), activeRedirTr, flagOASTCanary, &eng.regs)
 				}
 				if rScore := maxF32(bareRedir, ctxRedir); rScore > out.unfencedAtkScore {
 					out.unfencedAtkScore = rScore
@@ -1551,7 +1551,7 @@ func applyZeroHitFallbackSignals(
 						out.needleRelTo = int32(len(seg))
 					}
 				}
-				if hasShellDelim && out.unfencedAtkScore < 0.92 && hasTrailingBareShellCmdTrack(sc, activeRedirTr, eng) {
+				if hasShellDelim && out.unfencedAtkScore < 0.92 && trailingCommand(sc.Actions(), &sc.Stats, activeRedirTr, &eng.flags) {
 					hasMDPunct := out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh ||
 						sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdBulletOrTableLine) || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdSOIPipeOrH1) ||
 						(sc.Stats.QuotesTick >= 2 && sc.Stats.Freq[' '] >= 3 && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.startsMarkupEsc))
@@ -1667,8 +1667,8 @@ func summarizeAttackChains(
 				jsxOrActionsChecked = true
 				jsxOrActionsVal = sc.TrackHasFlag(ragel.TrackRaw, eng.flags.styleDoubleBrace) ||
 					sc.TrackHasFlag(ragel.TrackRaw, eng.flags.actionsDoubleBrace) ||
-					isJSXOrActionsDoubleBracesTrack(sc, ragel.TrackRaw, &eng.flags) ||
-					(hasDec && isJSXOrActionsDoubleBracesTrack(sc, ragel.TrackDecoded, &eng.flags))
+					propertyBraces(sc.Actions(), ragel.TrackRaw, &eng.flags) ||
+					(hasDec && propertyBraces(sc.Actions(), ragel.TrackDecoded, &eng.flags))
 			}
 			if jsxOrActionsVal {
 				weight = 0.12
@@ -1680,7 +1680,7 @@ func summarizeAttackChains(
 		}
 
 		if (cid == eng.ids.pathDotDotSingle || cid == eng.ids.pathDotDotMulti) && isDocOrCodeCtx {
-			if isBenignRelativeDocOrCodePathTrack(sc, ragel.TrackRaw, &eng.flags, seg) {
+			if relativeDocument(sc.Actions(), &sc.Stats, ragel.TrackRaw, &eng.flags) {
 				weight = 0.15
 			}
 		} else if cid == eng.ids.webshellExecBare {
@@ -1715,7 +1715,7 @@ func summarizeAttackChains(
 				}
 			case eng.ids.pathSensitiveFile:
 				if inInlineCode ||
-					((sc.TrackUnfencedHits(ragel.TrackRaw, eng.ids.pathDotDotSingle) == 0 || isBenignRelativeDocOrCodePathTrack(sc, ragel.TrackRaw, &eng.flags, seg)) &&
+					((sc.TrackUnfencedHits(ragel.TrackRaw, eng.ids.pathDotDotSingle) == 0 || relativeDocument(sc.Actions(), &sc.Stats, ragel.TrackRaw, &eng.flags)) &&
 						(!hasDec || sc.TrackUnfencedHits(ragel.TrackDecoded, eng.ids.pathDotDotSingle) == 0) &&
 						(!flagHighRiskFile || isCJKProseFileMentionTrack(sc, &eng.flags, seg))) {
 					weight = 0.20
@@ -1777,8 +1777,8 @@ func summarizeAttackChains(
 					jsxOrActionsChecked = true
 					jsxOrActionsVal = sc.TrackHasFlag(ragel.TrackRaw, eng.flags.styleDoubleBrace) ||
 						sc.TrackHasFlag(ragel.TrackRaw, eng.flags.actionsDoubleBrace) ||
-						isJSXOrActionsDoubleBracesTrack(sc, ragel.TrackRaw, &eng.flags) ||
-						(hasDec && isJSXOrActionsDoubleBracesTrack(sc, ragel.TrackDecoded, &eng.flags))
+						propertyBraces(sc.Actions(), ragel.TrackRaw, &eng.flags) ||
+						(hasDec && propertyBraces(sc.Actions(), ragel.TrackDecoded, &eng.flags))
 				}
 				if inInlineCode || jsxOrActionsVal ||
 					isFuzztagDocPlaceholderTrack(sc, ragel.TrackRaw, eng) ||
@@ -1875,7 +1875,7 @@ func summarizeAttackChains(
 				bareRedir = float32(sc.TrackReg(activeRedirTr, eng.regs.bareOpenRedirScore)) * 0.01
 			}
 			if flagRedirCue && !flagInternalSSRF && !flagXMLDoc {
-				ctxRedir = evalOpenRedirFromScratch(sc, activeRedirTr, flagOASTCanary, eng)
+				ctxRedir = redirectScore(sc.Actions(), activeRedirTr, flagOASTCanary, &eng.regs)
 			}
 			if rScore := maxF32(bareRedir, ctxRedir); rScore > out.unfencedAtkScore {
 				out.unfencedAtkScore = rScore
@@ -1908,7 +1908,7 @@ func summarizeAttackChains(
 					}
 				}
 			}
-			if !isDocProsePara && hasShellDelim && out.unfencedAtkScore < 0.92 && hasTrailingBareShellCmdTrack(sc, activeRedirTr, eng) {
+			if !isDocProsePara && hasShellDelim && out.unfencedAtkScore < 0.92 && trailingCommand(sc.Actions(), &sc.Stats, activeRedirTr, &eng.flags) {
 				out.unfencedAtkScore = 0.92
 				if out.strictAtkScore < 0.92 {
 					out.strictAtkScore = 0.92
@@ -2420,46 +2420,6 @@ func isEnclosedInInlineBackticks(seg []byte, relFrom, relTo int32) bool {
 	return hasRight
 }
 
-func isJSXOrActionsDoubleBracesTrack(sc *ragel.Scratch, tr ragel.TrackKind, flags *payloadFlagIDs) bool {
-	return sc.TrackHasFlag(tr, flags.doubleBraceOpen) &&
-		!sc.TrackHasFlag(tr, flags.sstiDoubleBraceGadget) &&
-		!sc.TrackHasFlag(tr, flags.nonPropDoubleBrace)
-}
-
-// hasTrailingBareShellCmdTrack checks short command-injection suffixes at EOF using
-// pre-evaluated single-pass Ragel suffix/trim/track-state flags and byte masks.
-func hasTrailingBareShellCmdTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine) bool {
-	f := &eng.flags
-	if sc.TrackHasFlag(tr, f.trailingBareShellCmd) || sc.TrackHasFlag(tr, f.trailingBareShellSuf) {
-		return true
-	}
-	isDec := tr == ragel.TrackDecoded
-	bufLen := sc.Stats.BytesTotal
-	if isDec {
-		bufLen = sc.Stats.NormLen
-	}
-	trim := trackTrimStats(&sc.Stats, isDec)
-	if bufLen >= 3 && bufLen <= 32 && trim.TrimLen >= 2 && sc.TrackHasFlag(tr, f.trailingNewlineShellSuf) {
-		return true
-	}
-	if trim.TrimLen < 3 {
-		return false
-	}
-	if sc.TrackHasFlag(tr, f.exactBareIDCmd) {
-		return true
-	}
-	if sc.TrackHasFlag(tr, f.trailingAmpID) && !trackHasByte(sc, tr, '=') && !trackHasByte(sc, tr, '?') {
-		return true
-	}
-	if trim.TrimLen <= 36 && sc.TrackHasFlag(tr, f.trailingEscShellSuf) {
-		return true
-	}
-	if trim.TrimLen <= 38 && sc.TrackHasFlag(tr, f.winNetstatLit) {
-		return true
-	}
-	return false
-}
-
 func isOnMarkdownTableRow(seg []byte, relFrom int32) bool {
 	if relFrom < 0 || int(relFrom) >= len(seg) {
 		return false
@@ -2472,20 +2432,6 @@ func isOnMarkdownTableRow(seg []byte, relFrom int32) bool {
 		ls++
 	}
 	return ls < len(seg) && seg[ls] == '|'
-}
-
-// isBenignRelativeDocOrCodePathTrack identifies Markdown relative links [label](../README.md),
-// ellipsis routes (.../entries), inline doc code refs `../DESIGN.md`, quoted JS/AMD/CommonJS
-// module paths ("../../lib/codemirror", "/../lib/codemirror"), and YAML kustomize paths (- ../rbac)
-// when zero sensitive system/config LFI targets follow the ../ prefix (via precomputed Ragel flags).
-func isBenignRelativeDocOrCodePathTrack(sc *ragel.Scratch, tr ragel.TrackKind, flags *payloadFlagIDs, buf []byte) bool {
-	if !sc.TrackHasFlag(tr, flags.hasDotDotSlash) || sc.TrackHasFlag(tr, flags.relPathInvalid) {
-		return false
-	}
-	if sc.TrackHasFlag(tr, flags.relNeedsCJK24) && countHighUTF8Bytes(buf) < 24 {
-		return false
-	}
-	return true
 }
 
 // tightenNeedleBounds isolates the exact injected line or JSON string value around [relFrom, relTo)
@@ -2738,16 +2684,6 @@ func chainActivationScore(sc *ragel.Scratch, hasDec, hasB64 bool, cid ragel.Chai
 		}
 	}
 	return best
-}
-
-func countHighUTF8Bytes(b []byte) int {
-	cnt := 0
-	for _, c := range b {
-		if c >= 0x80 {
-			cnt++
-		}
-	}
-	return cnt
 }
 
 func maxF32(a, b float32) float32 {
