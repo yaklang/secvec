@@ -15,7 +15,21 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 	if q := w.headers.consume(i); q != nil {
 		e := q.entry
 		if w.sparseActive && e.zeroSignal {
-			w.skipZeroSignalValue(i, e.length, LocHeader, w.frame.batch.slots[i].name, e.shape, e.fit, false)
+			var source sparseProjection
+			var detail *sparseProjection
+			if w.needsSparseProjection(i) {
+				copy(source.value[:88], e.prefix[:])
+				source.window = e.window
+				detail = &source
+			}
+			if w.collectGlobal && w.collectWindows {
+				w.observeNeutralWindow(e.window)
+			}
+			w.commitZeroSignalValue(i, e.length, e.shape, e.fit, nil, detail)
+			if w.trace != nil {
+				w.trace[i].InferredPlus = e.plus
+				w.trace[i].NormalizedBytes = e.normalized
+			}
 			return
 		}
 		copy(v[:88], e.prefix[:])
@@ -67,18 +81,7 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 				w.global.observeSelected(v, f.loc, risk, score, window, w.values.globalPeaks)
 			}
 		}
-		if r := w.ranker; r != nil && len(r.trees) != 0 {
-			if pending == nil || pending.n == 0 {
-				score = r.rank(v[:88], score)
-			} else if p, ok := r.tryBandRank(v[:88], true); ok {
-				score = regionPriority(p, score)
-			} else {
-				if !r.canDeferSpectrum(v[:88]) {
-					pending.finish(v, st)
-				}
-				score = regionPriority(r.fullProbability(v[:88]), score)
-			}
-		}
+		score = rankFieldPrefix(w.ranker, v, score, st, pending)
 	}
 	if w.trace != nil || w.wireTrace != nil {
 		w.traceField(index, score, risk)
@@ -176,4 +179,22 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 	if index < w.sampling.active {
 		w.sampling.retain(w, index, v, st, slot, ok)
 	}
+}
+
+// Use the same ranking function for subscribed neutral prefixes and
+// screened fields. Only the caller's deferred keys may be consumed.
+func rankFieldPrefix(r *HTTPRegionRanker, v *PVec2x, score float32, st *ragel.StreamStats, pending *pendingSpectrum) float32 {
+	if r == nil || len(r.trees) == 0 {
+		return score
+	}
+	if pending == nil || pending.n == 0 {
+		return r.rank(v[:88], score)
+	}
+	if p, ok := r.tryBandRank(v[:88], true); ok {
+		return regionPriority(p, score)
+	}
+	if !r.canDeferSpectrum(v[:88]) {
+		pending.finish(v, st)
+	}
+	return regionPriority(r.fullProbability(v[:88]), score)
 }

@@ -65,13 +65,15 @@ func (w *HTTPRegionWorkspace) HeaderCacheStats() (lookups, hits, reusedBytes uin
 }
 
 type headerProjection struct {
-	key        [sha256.Size]byte
-	length     int
-	zeroSignal bool
-	shape      uint8
-	fit        float32
-	window     ragel.SyntaxWindow
-	prefix     [88]float32
+	key            [sha256.Size]byte
+	length         int
+	zeroSignal     bool
+	detailed, plus bool
+	normalized     int
+	shape          uint8
+	fit            float32
+	window         ragel.SyntaxWindow
+	prefix         [88]float32
 }
 
 type headerProbe struct {
@@ -162,6 +164,13 @@ func (c *headerProjectionCache) lookup(w *HTTPRegionWorkspace, i int, raw []byte
 	if entry.length != len(raw) || entry.key != q.key {
 		return false
 	}
+	// Do not replay a sparse ticket without every demanded fact.
+	// A detailed observer of stream statistics needs its own source.
+	if entry.zeroSignal && (!w.sparseActive || w.budget.business != nil || i < w.sampling.active ||
+		w.probe != nil || w.context.route != nil || w.context.builder != nil ||
+		!entry.detailed && w.needsSparseProjection(i)) {
+		return false
+	}
 	stats.hits++
 	stats.reusedBytes += uint64(len(raw))
 	return true
@@ -190,9 +199,15 @@ func (q *headerProbe) remember(w *HTTPRegionWorkspace, st *ragel.StreamStats, v 
 	copy(q.entry.prefix[:], v[:88])
 }
 
-func (q *headerProbe) rememberZeroSignal(w *HTTPRegionWorkspace, n int, shape uint8, fit float32) {
+func (q *headerProbe) rememberZeroSignal(w *HTTPRegionWorkspace, n int, shape uint8, fit float32, st *ragel.StreamStats, detail *sparseProjection) {
 	if w.context.evidence.Kind != 0 || n <= 0 {
 		return
 	}
-	q.entry.length, q.entry.key, q.entry.zeroSignal, q.entry.shape, q.entry.fit = n, q.key, true, shape, fit
+	e := q.entry
+	e.length, e.key, e.zeroSignal, e.shape, e.fit = n, q.key, true, shape, fit
+	e.plus, e.normalized, e.window = st.QueryPlusDecoded, st.NormLen, st.SyntaxWindow
+	e.detailed = detail != nil
+	if detail != nil {
+		copy(e.prefix[:], detail.value[:88])
+	}
 }

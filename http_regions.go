@@ -773,14 +773,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 	var prior []byte
 	var first, queued int
 	var compacted bool
-	extendedFastScalar := !disableExtendedFastScalar && w.context.screen &&
-		(!w.values.active || w.values.filtering) &&
-		w.semantic == nil &&
-		w.audit.contentMin() == 0 &&
-		!w.context.securityReport.active &&
-		!w.context.telemetry.active &&
-		w.context.builder == nil &&
-		w.context.route == nil
+	extendedFastScalar := w.extendedScalarEnabled()
 	allowRecurringHdr := cache == nil || cache.agentOnly
 	noObserver := w.structure == nil && w.context.builder == nil && w.context.route == nil
 	dl := w.decodeLimit()
@@ -1107,6 +1100,58 @@ func (w *HTTPRegionWorkspace) beginRun(first int, head *httpFieldMeta) {
 	}
 }
 
+func (w *HTTPRegionWorkspace) extendedScalarEnabled() bool {
+	return !disableExtendedFastScalar && w.context.screen &&
+		(!w.values.active || w.values.filtering) &&
+		w.semantic == nil &&
+		w.audit.contentMin() == 0 &&
+		!w.context.securityReport.active &&
+		!w.context.telemetry.active &&
+		w.context.builder == nil &&
+		w.context.route == nil
+}
+
+func (w *HTTPRegionWorkspace) commitSparsePrefix(i int, raw []byte, sc *ragel.Scratch, probe *headerProbe, shape uint8, fit float32) {
+	var result sparseProjection
+	var detail *sparseProjection
+	if w.needsSparseProjection(i) {
+		w.prepareSparsePrefix(i, raw, sc, &result)
+		detail = &result
+	}
+	w.commitZeroSignalValue(i, len(raw), shape, fit, &sc.Stats, detail)
+	if probe != nil {
+		probe.rememberZeroSignal(w, len(raw), shape, fit, &sc.Stats, detail)
+	}
+}
+
+func (w *HTTPRegionWorkspace) prepareSparsePrefix(i int, raw []byte, sc *ragel.Scratch, out *sparseProjection) {
+	var summary segmentSummary
+	w.projectLivePrefix(i, raw, sc, &out.value, nil, &summary, false)
+	if w.collectWindows {
+		out.window = sc.Stats.SyntaxWindow
+	}
+	if w.probe != nil {
+		out.relation = sc.ViewRelation()
+	}
+}
+
+// Temporary producer for scan results whose remaining feature extractors
+// still require a lane. Both ranking modes consume the same prefix.
+func (w *HTTPRegionWorkspace) projectLivePrefix(i int, raw []byte, sc *ragel.Scratch, v *PVec2x, pending *pendingSpectrum, summary *segmentSummary, detailed bool) {
+	meta := &w.views.fields[i]
+	focus := detailed && w.refocus
+	if detailed && featureplan.Eager || !w.projectScannedToken(raw, v, pending, meta) {
+		sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
+		summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, summary)
+		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, focus, false, summary, v, pending, w.wireProjection(meta, &sc.Stats))
+		if focus && sc.Stats.BytesTotal < len(raw) {
+			w.resetPostC99Cache(i) // a different interval now owns the lane
+			w.refocused++
+		}
+		finalizeSingleSegmentGenre(v, summary, SensitivityBalanced)
+	}
+}
+
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
@@ -1133,15 +1178,11 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 				if meta.identifier {
 					w.skipZeroSignalIdentifier(i, len(raw))
 				} else {
-					f := w.frame.batch.slots[i]
-					w.skipZeroSignalValueStats(i, len(raw), f.loc, f.name, shape, fit, &sc.Stats)
-				}
-				if probe != nil {
-					probe.rememberZeroSignal(w, len(raw), shape, fit)
+					w.commitSparsePrefix(i, raw, sc, probe, shape, fit)
 				}
 				return
 			}
-		} else if w.trySkipSharedPostC99ZeroSignalRun(i, meta.copies, sc) {
+		} else if w.trySkipSharedPostC99ZeroSignalRun(i, meta.copies, raw, sc) {
 			meta.copies = 0
 			return
 		}
@@ -1169,16 +1210,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			pending.packedKeyBytes = r.packedKeyBytes
 		}
 	}
-	if featureplan.Eager || !w.projectScannedToken(raw, &v, pending, meta) {
-		sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
-		summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
-		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending, w.wireProjection(meta, &sc.Stats))
-		if w.refocus && sc.Stats.BytesTotal < len(raw) {
-			w.resetPostC99Cache(i) // a different interval now owns the lane
-			w.refocused++
-		}
-		finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
-	}
+	w.projectLivePrefix(i, raw, sc, &v, pending, &summary, true)
 	// Finish a cache miss before ranking can drop or defer the prefix.
 	// Borrowed gram keys are valid only for the current scanner lane.
 	if probe != nil && projection.n != 0 {

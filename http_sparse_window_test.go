@@ -102,9 +102,9 @@ func TestSparseAdmittedValueWithoutRawSlot(t *testing.T) {
 	w.collectWindows = true
 	c := readScalarColumn([]byte("31415"))
 	a := scalarAdmission{kind: cleanNumber, strict: true, column: c}
-	var v PVec2x
-	_, _, isDec := w.projectSparseObserver(0, 5, DimNumericPurity+1, 1, nil, &a, &v, nil)
-	if !isDec || v[DimNumericPurity] != 1 {
+	var detail sparseProjection
+	w.bindScalarProjection(0, 5, DimNumericPurity+1, 1, true, c.terminal(), &a, &detail)
+	if !detail.decimal || detail.value[DimNumericPurity] != 1 {
 		t.Fatal("lost admitted source facts")
 	}
 }

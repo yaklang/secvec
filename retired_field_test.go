@@ -26,7 +26,21 @@ func checkRetiredFieldSource(name string, src []byte) error {
 		switch v := d.(type) {
 		case *ast.FuncDecl:
 			switch v.Name.Name {
-			case "launchReceiverIs", "inlineOperand", "processAPI", "beginTool", "endpointTool", "dnsRecordType", "shellOption", "shellHead", "acceptOption", "acceptOperation", "accessFile",
+			case "commitZeroSignalValue", "bindScalarProjection", "rankFieldPrefix", "commitPinnedProjection":
+				ast.Inspect(v, func(n ast.Node) bool {
+					id, ok := n.(*ast.Ident)
+					if ok {
+						switch id.Name {
+						case "rawSlices", "Scratch", "scalarCandidates", "projectLivePrefix", "projectScannedToken", "scanStream", "ScanStream", "NormBytes", "embed":
+							err = fmt.Errorf("input capability %s in committed projection %s", id.Name, v.Name.Name)
+						}
+					}
+					return err == nil
+				})
+				if err != nil {
+					return err
+				}
+			case "projectScannedObserver", "projectSparseObserver", "skipZeroSignalValueStats", "launchReceiverIs", "inlineOperand", "processAPI", "beginTool", "endpointTool", "dnsRecordType", "shellOption", "shellHead", "acceptOption", "acceptOperation", "accessFile",
 				"streamConfiguration", "processDestination", "processAddress", "transferProbe", "zipTestCommand", "mailLogCommand", "remoteDocumentConversion",
 				"commandFile", "stagedFile", "nativePath", "nativeName", "variableName",
 				"decimalWord", "shellOperation", "shellSetting", "simpleKeyPath", "stagedNativeFile":
@@ -81,6 +95,11 @@ func TestRetiredFieldSource(t *testing.T) {
 		t.Fatal("no fact production sources examined")
 	}
 	for _, sample := range []string{
+		"func projectScannedObserver() {}",
+		"func projectSparseObserver() {}",
+		"func commitZeroSignalValue() { _=w.frame.batch.rawSlices[i] }",
+		"func rankFieldPrefix(s *ragel.Scratch){}",
+		"func commitPinnedProjection(){ w.projectLivePrefix() }",
 		"type inlineCall struct{}",
 		"type callOperand = other",
 		"func (r *R) processAPI(){}",
