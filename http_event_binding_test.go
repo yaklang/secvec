@@ -6,6 +6,8 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 func TestScreenRepeatedEventBinding(t *testing.T) {
@@ -73,7 +75,7 @@ func FuzzRepeatedObjectBoundary(f *testing.F) {
 			first, _, _ := strings.Cut(text, string(sep))
 			n, plus, hint := repeatedObjectEnd([]byte(text), sep)
 			_, _, isolated := repeatedObjectEnd([]byte(first), sep)
-			if n != len(first) || plus != strings.Contains(first, "+") || hint != isolated || hint && (plus || n > maxArgumentBytes) {
+			if n != len(first) || plus != strings.Contains(first, "+") || hint != isolated || hint && (plus || n > fieldplan.MaxArgumentBytes) {
 				t.Fatalf("cross-field boundary for %q", first)
 			}
 		}

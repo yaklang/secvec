@@ -2,7 +2,10 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // disableExtendedFastScalar is toggled by differential tests against RegionScanner.
 var disableExtendedFastScalar bool
@@ -68,5 +71,5 @@ func acceptsPublicReference(f *ragel.ReferenceFacts, view []byte, pct, space boo
 	}
 	// On a query-only extension, inspect the prefix before the first
 	// question mark. For literal values keep the original slash scope.
-	return p.Slash < 0 || p.Slash >= end || !p.DotSegment && p.Extension&extExec == 0
+	return p.Slash < 0 || p.Slash >= end || !p.DotSegment && p.Extension&fieldplan.ExtExec == 0
 }

@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // Consume one option value in the current command. A quoted option
 // owns its spaces. An unterminated option cannot absorb the next word.
 func optionValue(b []byte) (value, rest []byte) {
@@ -59,7 +63,7 @@ func executionOption(b []byte) bool {
 	if optionOperation(op) {
 		return len(arg) == 0 || nativeName(arg)
 	}
-	return programClass(op) == "shell" && (completeLaunchBytes(b[len(checkpoint):]) ||
+	return fieldplan.ProgramClass(op) == "shell" && (completeLaunchBytes(b[len(checkpoint):]) ||
 		fileType(arg, ".sh") && (nativeName(arg) || commandFile(arg)))
 }
 
@@ -100,7 +104,7 @@ func commandWrapper(b []byte) bool {
 	}
 	key, value, assigned := takeOperand(prog, '=')
 	return assigned && (string(key) == "BASH_ENV" || string(key) == "ENV") && stagedFile(value) &&
-		programClass(arg) == "shell" && completeLaunchBytes(args)
+		fieldplan.ProgramClass(arg) == "shell" && completeLaunchBytes(args)
 }
 
 // A proxy option owns exactly one command. A full client invocation
@@ -136,7 +140,7 @@ func proxyOption(args []byte, client bool) bool {
 		port, rest := programWord(rest)
 		flag, receiver := programWord(rest)
 		return connectionHost(host) && connectionPort(port) && (string(flag) == "-e" || string(flag) == "--exec") &&
-			programClass(receiver) == "shell"
+			fieldplan.ProgramClass(receiver) == "shell"
 	}
 	return false
 }

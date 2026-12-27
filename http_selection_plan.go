@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 const (
 	selectionPlain = 1 << iota
@@ -18,7 +21,7 @@ const (
 	layoutEscape   = `\\[nrt]|\\"\\"`
 )
 
-var selectionForms = compileWireForms(
+var selectionForms = fieldplan.CompileWireForms(
 	selectionStart+`(?:`+selectionItem+`)*`,
 	selectionStart+`(?:`+selectionItem+`|`+layoutEscape+`)*`,
 	`(?:query[ {\n]|fragment )[a-zA-Z0-9_ \t\r\n,{}]*`,
@@ -39,7 +42,7 @@ func compileSelectionText(includePrototype bool) *ragel.TextPlan {
 	}
 	add(selectionPrivate, "__")
 	if includePrototype {
-		for _, l := range prototypeLiterals {
+		for _, l := range fieldplan.PrototypeLiterals() {
 			add(selectionBlocked, l.Text)
 		}
 	}
@@ -81,7 +84,7 @@ func (v *fieldProjections) selectionFacts(view []byte, sc *ragel.Scratch, tr rag
 		if f.known {
 			p = selectionProjected
 		}
-		*slot = selectionRead | selectionSyntax(p, view, f.known && f.bits&(1<<factPrototype) != 0)
+		*slot = selectionRead | selectionSyntax(p, view, f.known && f.bits&(1<<fieldplan.FactPrototype) != 0)
 	}
 	return *slot
 }

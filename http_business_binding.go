@@ -2,7 +2,10 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // Admit a small, unambiguous subset of named GraphQL selections.
 // This is an observation, not schema, permission or query validation.
@@ -68,7 +71,7 @@ func reduceNamedSelection(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
 		return
 	}
 	r[selectionState] = selectInvalid
-	name := t.ASCIIName() && t.End()-t.Start() <= 64 && t.End() <= maxArgumentBytes
+	name := t.ASCIIName() && t.End()-t.Start() <= 64 && t.End() <= fieldplan.MaxArgumentBytes
 	span := uint64(t.Start())<<16 | uint64(t.End())
 	switch state {
 	case selectKeyword:

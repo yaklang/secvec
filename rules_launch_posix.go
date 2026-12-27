@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 func stagedFile(w []byte) bool {
 	return commandFile(w) && (operandStarts(w, "/tmp/") || operandStarts(w, "/var/tmp/") ||
 		operandStarts(w, "/dev/shm/")) && w[len(w)-1] != '/'
@@ -291,7 +295,7 @@ func (s *launchState) inputTail(b []byte) bool {
 		}
 		return shellOperation(unquoteOperand(rest))
 	}
-	if programClass(prog) != "transfer" || s.phase != launchInput {
+	if fieldplan.ProgramClass(prog) != "transfer" || s.phase != launchInput {
 		return false
 	}
 	for len(rest) > 0 && rest[0] == '-' {

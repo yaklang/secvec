@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 func TestScreenComputation(t *testing.T) {
@@ -141,7 +142,7 @@ func FuzzReportComputation(f *testing.F) {
 	}
 	s.SetTokenReducer(reduceSQLArgument)
 	f.Fuzz(func(t *testing.T, text string, n uint16) {
-		if len(text) > maxArgumentBytes {
+		if len(text) > fieldplan.MaxArgumentBytes {
 			return
 		}
 		i := int(n) % (len(text) + 1)

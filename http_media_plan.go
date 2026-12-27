@@ -4,47 +4,50 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
+
+type httpMedia uint64
 
 func (m httpMedia) has(bits httpMedia) bool { return m&bits != 0 }
 func (m httpMedia) rpc() rpcFormat {
-	if !m.has(ctApplication) {
+	if !m.has(httpplan.CTApplication) {
 		return 0
 	}
-	if m.has(ctProto) {
+	if m.has(httpplan.CTProto) {
 		return rpcProto
 	}
-	if !m.has(ctStream) {
+	if !m.has(httpplan.CTStream) {
 		return 0
 	}
 	v := rpcFramed
-	if m.has(ctTextStream) {
+	if m.has(httpplan.CTTextStream) {
 		v |= rpcText
 	}
-	if m.has(ctConnect) {
+	if m.has(httpplan.CTConnect) {
 		v |= rpcConnect
 	}
 	switch {
-	case m.has(ctStreamProto):
+	case m.has(httpplan.CTStreamProto):
 		return v | rpcProto
-	case m.has(ctStreamJSON):
+	case m.has(httpplan.CTStreamJSON):
 		return v | rpcJSON
 	default:
 		return v | rpcUnknown
 	}
 }
 func (m httpMedia) json() (bool, jsonFormat) {
-	if m.has(ctLines) {
+	if m.has(httpplan.CTLines) {
 		return true, jsonLines
 	}
-	return m.has(ctJSON), jsonSingle
+	return m.has(httpplan.CTJSON), jsonSingle
 }
 
 // Used only when a caller already owns the media string without a
 // corresponding wire occurrence (e.g. an isolated response body).
 func declaredMedia(ct string) httpMedia {
 	var f ragel.MediaFacts
-	httpMediaPlan.ReadInto([]byte(ct), nil, &f)
+	httpplan.Media().ReadInto([]byte(ct), nil, &f)
 	return mediaClasses(&f, ct)
 }
 
@@ -54,43 +57,43 @@ func mediaClasses(f *ragel.MediaFacts, ct string) httpMedia {
 		// The legacy public API trims Unicode space on JSON and ASCII
 		// horizontal space on forms. Retain this distinction for imports.
 		media, _, _ := strings.Cut(ct, ";")
-		m &^= ctForm | ctJSON | ctPlainJSON | ctLines | ctMarkdown
+		m &^= httpplan.CTForm | httpplan.CTJSON | httpplan.CTPlainJSON | httpplan.CTLines | httpplan.CTMarkdown
 		if strings.TrimSpace(media) == "text/markdown" {
-			m |= ctMarkdown
+			m |= httpplan.CTMarkdown
 		}
-		if f.NonASCII && m.has(ctApplication) {
-			m &^= ctProto | ctStream | ctTextStream | ctConnect | ctStreamProto | ctStreamJSON
+		if f.NonASCII && m.has(httpplan.CTApplication) {
+			m &^= httpplan.CTProto | httpplan.CTStream | httpplan.CTTextStream | httpplan.CTConnect | httpplan.CTStreamProto | httpplan.CTStreamJSON
 			r := rpcMedia(ct)
 			if r == rpcProto {
-				m |= ctProto
+				m |= httpplan.CTProto
 			}
 			if r&rpcFramed != 0 {
-				m |= ctStream
+				m |= httpplan.CTStream
 				if r&rpcConnect != 0 {
-					m |= ctConnect
+					m |= httpplan.CTConnect
 				}
 				if r&rpcText != 0 {
-					m |= ctTextStream
+					m |= httpplan.CTTextStream
 				}
 				if r&rpcProto != 0 {
-					m |= ctStreamProto
+					m |= httpplan.CTStreamProto
 				}
 				if r&rpcJSON != 0 {
-					m |= ctStreamJSON
+					m |= httpplan.CTStreamJSON
 				}
 			}
 		}
 		if strings.Trim(media, " \t") == "application/x-www-form-urlencoded" {
-			m |= ctForm
+			m |= httpplan.CTForm
 		}
 		if yes, mode := jsonMedia(ct); yes {
 			if mode == jsonLines {
-				m |= ctLines
+				m |= httpplan.CTLines
 			} else {
-				m |= ctJSON
+				m |= httpplan.CTJSON
 			}
 			if plainJSONMedia(ct) {
-				m |= ctPlainJSON
+				m |= httpplan.CTPlainJSON
 			}
 		}
 	}
@@ -108,7 +111,7 @@ func (b *httpParamBatch) projectMedia(raw []byte) (string, httpMedia, bool) {
 	if len(raw) > len(low) {
 		low = nil
 	}
-	httpMediaPlan.ReadInto(raw, low, &control.Media)
+	httpplan.Media().ReadInto(raw, low, &control.Media)
 	if low == nil {
 		// Stand-alone values do not have a captured header prefix.
 		return b.finishLongMedia(raw, &control, false)
@@ -141,7 +144,7 @@ func (b *httpParamBatch) finishLongMedia(raw []byte, control *ragel.HTTPControl,
 		// a distinct legacy view, never another parse of the raw bytes.
 		ct = strings.ToLower(string(raw))
 		var mapped ragel.MediaFacts
-		httpMediaPlan.ReadInto([]byte(ct), nil, &mapped)
+		httpplan.Media().ReadInto([]byte(ct), nil, &mapped)
 		return ct, mediaClasses(&mapped, ct), mapped.Tags&1 != 0
 	}
 	if !f.Upper {
@@ -173,5 +176,5 @@ func (m httpMedia) isRPC(screen bool) bool {
 	if screen {
 		return m.rpc() != 0
 	}
-	return m.has(ctRawRPC)
+	return m.has(httpplan.CTRawRPC)
 }

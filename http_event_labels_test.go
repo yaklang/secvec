@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 const eventSettings = `{"widgets":["books","分类"],"mode":"onclick=blue","label":"colors"}`
@@ -137,10 +138,10 @@ func TestEncodedObjectBoundary(t *testing.T) {
 		{"%2%22onClick%3d1", true}, {"%2522onClick=1", false},
 		{"%22onA%22ONB=1", true}, {"%22onA2=1", false},
 		{"%28%22onB=+1", false}, {"%22onB=1%29", true},
-		{strings.Repeat("a", maxArgumentBytes-6) + "%22on=", true},
-		{strings.Repeat("a", maxArgumentBytes-5) + "%22on=", false},
-		{strings.Repeat("a", maxArgumentBytes) + "%2+", false},
-		{"%22onclick=blue" + strings.Repeat("x", maxArgumentBytes), false},
+		{strings.Repeat("a", fieldplan.MaxArgumentBytes-6) + "%22on=", true},
+		{strings.Repeat("a", fieldplan.MaxArgumentBytes-5) + "%22on=", false},
+		{strings.Repeat("a", fieldplan.MaxArgumentBytes) + "%2+", false},
+		{"%22onclick=blue" + strings.Repeat("x", fieldplan.MaxArgumentBytes), false},
 	} {
 		for _, sep := range []string{"&", ";"} {
 			wire := tc.wire + sep + "next=%22onclick=blue+"
@@ -194,7 +195,7 @@ func FuzzEncodedObjectBoundary(f *testing.F) {
 			first, _, _ := strings.Cut(text, sep)
 			n, plus, hint := encodedObjectEnd([]byte(text), sep[0])
 			_, _, isolated := encodedObjectEnd([]byte(first), sep[0])
-			if n != len(first) || plus != strings.Contains(first, "+") || hint != isolated || hint && (plus || len(first) > maxArgumentBytes) {
+			if n != len(first) || plus != strings.Contains(first, "+") || hint != isolated || hint && (plus || len(first) > fieldplan.MaxArgumentBytes) {
 				t.Fatalf("field boundary or candidate leaked across %s", sep)
 			}
 		}
@@ -212,7 +213,7 @@ func FuzzEventLabelRecord(f *testing.F) {
 	s.SetTokenReducer(reduceLabels)
 	assignment := regexp.MustCompile(`^[a-zA-Z0-9_]+=(?:[a-zA-Z]{1,10}|[0-9]{1,10})$`)
 	f.Fuzz(func(t *testing.T, text string, n uint16) {
-		if len(text) > maxArgumentBytes || !utf8.ValidString(text) {
+		if len(text) > fieldplan.MaxArgumentBytes || !utf8.ValidString(text) {
 			return
 		}
 		s.Reset()

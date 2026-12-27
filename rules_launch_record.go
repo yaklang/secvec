@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // An instruction slot in a configuration record can itself contain a
 // complete launcher. Do not treat arbitrary prose, labels or a second
 // property as part of the command. Every consumer owns its delimiters.
@@ -97,7 +101,7 @@ func instructionCommand(v []byte) bool {
 	}
 	prog, rest := programWord(v)
 	flag, arg := programWord(rest)
-	if programClass(prog) == "shell" && (string(flag) == "-c" || string(flag) == "-lc") {
+	if fieldplan.ProgramClass(prog) == "shell" && (string(flag) == "-c" || string(flag) == "-lc") {
 		body := unquoteOperand(arg)
 		return explicitShellBody(body) || namespaceLaunch(body)
 	}

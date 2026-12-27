@@ -4,6 +4,7 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A complete scalar proof is independent of the pooled vector. Both
@@ -112,7 +113,7 @@ const (
 	scalarIsProduct = scalarSlash | scalarScheme
 )
 
-var scalarHeads = compileWireForms(
+var scalarHeads = fieldplan.CompileWireForms(
 	"[a-zA-Z][a-zA-Z0-9_$]{0,15}/",
 	"[a-zA-Z][a-zA-Z0-9_$]{1,15}:/",
 	"(?i:phar://)",

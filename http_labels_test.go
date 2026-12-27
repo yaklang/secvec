@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 const (
@@ -93,7 +94,7 @@ func TestEncodedLabels(t *testing.T) {
 }
 
 func TestEncodedLabelGrammar(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxJSON, Field: ragel.FieldPercent, MaxBytes: maxArgumentBytes}, nil)
+	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxJSON, Field: ragel.FieldPercent, MaxBytes: fieldplan.MaxArgumentBytes}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,14 +143,14 @@ func FuzzEncodedLabels(f *testing.F) {
 	for _, q := range []string{testQuotedList, testLabelRecord, "", `[{"id":"a"}]`, `"[\"a\"]"`} {
 		f.Add([]byte(q), uint16(5))
 	}
-	s, _ := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxJSON, Field: ragel.FieldPercent, MaxBytes: maxArgumentBytes}, nil)
+	s, _ := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxJSON, Field: ragel.FieldPercent, MaxBytes: fieldplan.MaxArgumentBytes}, nil)
 	s.SetTokenReducer(reduceLabels)
 	f.Fuzz(func(t *testing.T, b []byte, cut uint16) {
-		if len(b) > maxArgumentBytes {
+		if len(b) > fieldplan.MaxArgumentBytes {
 			t.Skip()
 		}
 		wire := []byte(labelWire(string(b)))
-		if len(wire) > maxArgumentBytes {
+		if len(wire) > fieldplan.MaxArgumentBytes {
 			t.Skip()
 		}
 		j := int(cut) % (len(wire) + 1)

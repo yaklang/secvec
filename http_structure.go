@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A file stem and extension can both occur strictly inside a longer
@@ -16,7 +17,7 @@ func embeddedFileWord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *pa
 	s, b := &sc.Stats, f.value
 	if (f.loc != LocPath && !(f.loc == LocBody && m.container == httpJSON)) ||
 		m.component != httpValueOnly || m.identifier || m.literal || m.filename || m.noTrack || m.truncated ||
-		m.broken || m.conflict || m.overflow || s.BytesTotal != len(b) || len(b) < 8 || len(b) > maxArgumentBytes ||
+		m.broken || m.conflict || m.overflow || s.BytesTotal != len(b) || len(b) < 8 || len(b) > fieldplan.MaxArgumentBytes ||
 		b[0] != '/' || b[1] == '/' || s.HasDecoded || s.B64Len != 0 || s.HighBytes != 0 || s.Freq['.'] != 1 ||
 		s.Alphas+s.Digits+int(s.Freq['_']+s.Freq['-']+s.Freq['/'])+1 != len(b) ||
 		sc.TrackChainHits(ragel.TrackRaw, e.ids.pathSensitiveFile) != 1 {

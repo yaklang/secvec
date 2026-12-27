@@ -3,6 +3,8 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"strings"
+
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 func requestFields(line []byte, e *ragel.StartLine) (method string, target, path, query, authority []byte) {
@@ -27,7 +29,7 @@ func requestFields(line []byte, e *ragel.StartLine) (method string, target, path
 
 func splitFirstRequestLine(line []byte) (method, target, ver []byte, unusual, ok bool) {
 	var e ragel.StartLine
-	httpStartPlan.Line(line, false, &e)
+	httpplan.Start().Line(line, false, &e)
 	if !e.RecordValid {
 		return nil, nil, nil, false, false
 	}
@@ -37,6 +39,6 @@ func splitFirstRequestLine(line []byte) (method, target, ver []byte, unusual, ok
 
 func parseStatusCode(line []byte) int {
 	var e ragel.StartLine
-	httpStartPlan.Line(line, true, &e)
+	httpplan.Start().Line(line, true, &e)
 	return e.Code
 }

@@ -1,6 +1,10 @@
 package secvec
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/yaklang/secvec/internal/httpplan"
+)
 
 func TestTransferChunkPrefixContract(t *testing.T) {
 	for _, tc := range []struct {
@@ -50,13 +54,13 @@ func TestTransferChunkFrameProjection(t *testing.T) {
 
 func TestTrailerIdentityUsesCompleteNames(t *testing.T) {
 	allowed := 0
-	for id := uint16(1); requestHeaderPlan.Name(id) != ""; id++ {
-		name := requestHeaderPlan.Name(id)
+	for id := uint16(1); httpplan.RequestHeaderPlan().Name(id) != ""; id++ {
+		name := httpplan.RequestHeaderPlan().Name(id)
 		if !forbiddenTrailer(id) {
 			allowed++
 		}
 		key := []byte(name)
-		if info := requestHeaderPlan.Identify(key); info.ID != id || forbiddenTrailer(id) != isForbiddenChunkTrailerKey(key) {
+		if info := httpplan.RequestHeaderPlan().Identify(key); info.ID != id || forbiddenTrailer(id) != isForbiddenChunkTrailerKey(key) {
 			t.Errorf("inconsistent identity for %q", name)
 		}
 	}

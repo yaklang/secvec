@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 func TestResponseProjectionSchema(t *testing.T) {
@@ -106,7 +107,7 @@ func TestResponseProjectionLines(t *testing.T) {
 func TestResponseProjectionStorage(t *testing.T) {
 	f := new(httpFlowScratch)
 	defer func() { f.response.scratch.Close() }()
-	m := projectEntity(responseHTTPPlan, nil, declaredMedia(""))
+	m := projectEntity(httpplan.Response(), nil, declaredMedia(""))
 	for _, s := range []string{"{\"Month\":\"May\",\"Übersicht\":\"Notiz\"}", "  <head>calendar</head>", strings.Repeat("a,b,c\n", 84), strings.Repeat("x", 512) + "<body>"} {
 		body := []byte(s)
 		if n := testing.AllocsPerRun(5, func() {

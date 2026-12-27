@@ -7,6 +7,8 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // User text and byte-oriented tokens have different permitted outputs.
@@ -53,7 +55,7 @@ func mayHaveQueryBodyEncodedScalar(raw []byte) bool {
 		return true
 	}
 	h := ragel.Base64Lookahead(raw)
-	if n <= 344 && n%4 != 1 && scalarTransfers.Groups(&h, 2) || n >= 12 && n <= 2048 && httpTextPrefix(&h) {
+	if n <= 344 && n%4 != 1 && fieldplan.ScalarTransfers().Groups(&h, 2) || n >= 12 && n <= 2048 && httpTextPrefix(&h) {
 		return true
 	}
 	if hexTransferSize(n, raw[0]) && morpheme.MayHaveTextTransferASCII(raw) {
@@ -69,11 +71,11 @@ func mayBeHexTransferLead(n int, c byte) bool {
 // cleanTransferHint consumes exactly the same two loose quartets as
 // mayBeCleanEncodedScalar. No strict-token bit substitutes for this view.
 func (m *httpFieldMeta) cleanTransferHint(raw []byte) bool {
-	if m.cookieHead&cookieHeadKnown == 0 || m.truncated || m.component != httpValueOnly {
+	if m.cookieHead&cookieplan.HeadKnown == 0 || m.truncated || m.component != httpValueOnly {
 		return mayBeCleanEncodedScalar(raw)
 	}
 	n := len(raw)
-	return n >= 8 && n <= 384 && (n&1 == 0 && m.cookieHead&cookieHexDigit != 0 || n <= 344 && n%4 != 1 && m.cookieHead&cookieTransferPreview != 0)
+	return n >= 8 && n <= 384 && (n&1 == 0 && m.cookieHead&cookieplan.HexDigit != 0 || n <= 344 && n%4 != 1 && m.cookieHead&cookieplan.TransferPreview != 0)
 }
 
 // The caller has ruled out assignment markers and escapes.
@@ -89,7 +91,7 @@ func mayBeCleanEncodedScalar(raw []byte) bool {
 		return false
 	}
 	h := ragel.Base64Lookahead(raw[:8])
-	return scalarTransfers.Groups(&h, 2)
+	return fieldplan.ScalarTransfers().Groups(&h, 2)
 }
 
 func decodeHTTPBase64(dst, src []byte) int {

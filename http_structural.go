@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // HTTPStructureMode selects optional structural observation. Fast scalar
@@ -202,7 +203,7 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 	if w.budget.business != nil && reduce == nil && w.namedSelection(i) {
 		if o.Languages == 0 {
 			w.views.fields[i].privateSyntax = true
-			o = ragel.SyntaxOptions{Languages: ragel.SyntaxTokens, Field: argumentEncoding(w.frame.batch.slots[i].loc, &w.views.fields[i]), MaxBytes: maxArgumentBytes, MaxTokens: maxArgumentBytes}
+			o = ragel.SyntaxOptions{Languages: ragel.SyntaxTokens, Field: argumentEncoding(w.frame.batch.slots[i].loc, &w.views.fields[i]), MaxBytes: fieldplan.MaxArgumentBytes, MaxTokens: fieldplan.MaxArgumentBytes}
 		}
 		reduce = reduceNamedSelection
 	}
@@ -225,7 +226,7 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 		m.privateSyntax = true
 	}
 	if m.argument != 0 && !m.privateSyntax {
-		n := max(maxArgumentBytes, len(b))
+		n := max(fieldplan.MaxArgumentBytes, len(b))
 		localField := localEligible && !(f.loc == LocHeader || f.loc == LocCookie && m.argument != ragel.SyntaxJSON || m.boundEvent)
 		required = ragel.SyntaxOptions{Languages: m.argument, Field: argumentEncoding(f.loc, m), MaxBytes: n, MaxTokens: n, LocalField: localField}
 		m.privateSyntax = true

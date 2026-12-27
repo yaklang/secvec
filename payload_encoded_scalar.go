@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // Each layer must shrink the spelling. No decoded view is pooled with
 // another field, used as a negative signal, or retained for reporting.
@@ -22,7 +25,7 @@ func encodedProjection(raw []byte, m *[4]uint64, views *fieldProjections) scalar
 	if len(raw) > 344 {
 		return scalarProof{}
 	}
-	t := scalarTransfers.Field(raw, m)
+	t := fieldplan.ScalarTransfers().Field(raw, m)
 	if t.Kind() == ragel.NoTransfer {
 		return scalarProof{}
 	}
@@ -40,7 +43,7 @@ func scalarLayers(t ragel.TransferToken, views *fieldProjections) scalarProof {
 	for depth := 0; depth < 3 && len(b) >= 4; depth++ {
 		dst := buf[depth&1][:]
 		next, dm, is64, markup := scalarLayer(b, dst, &mask, depth, sawBase64, t, views)
-		if len(next) < 3 || len(next) > maxNumericView || len(next) >= len(b) || !scalarTransfers.Allows(&dm) {
+		if len(next) < 3 || len(next) > maxNumericView || len(next) >= len(b) || !fieldplan.ScalarTransfers().Allows(&dm) {
 			break
 		}
 		b, mask = next, dm
@@ -99,7 +102,7 @@ func scalarLayer(b, dst []byte, prior *[4]uint64, depth int, saw64 bool, t ragel
 		}
 	}
 	if depth != 0 {
-		t = scalarTransfers.Base64(b)
+		t = fieldplan.ScalarTransfers().Base64(b)
 	}
 	if t.Kind() == ragel.Base64Transfer {
 		f := t.Decode(dst)
@@ -113,7 +116,7 @@ func scalarLayer(b, dst []byte, prior *[4]uint64, depth int, saw64 bool, t ragel
 var scalarHexAlphabet = ragel.BuildByteSetMask("0123456789abcdefABCDEF")
 
 func printableBase64Token(b, dst []byte) int {
-	f := scalarTransfers.Base64(b).Decode(dst)
+	f := fieldplan.ScalarTransfers().Base64(b).Decode(dst)
 	if f.Status != 0 {
 		return 0
 	}

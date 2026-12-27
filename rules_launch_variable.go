@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // Bind a local literal to the name used in program position. This
 // records an attempted invocation, not the value of a host variable.
 // Do not expand inherited state, infer another shell, or join fields.
@@ -12,7 +16,7 @@ func nativeBinding(b []byte) bool {
 	}
 	op, rest := programWord(b)
 	delayed := false
-	if programClass(op) == "windows" {
+	if fieldplan.ProgramClass(op) == "windows" {
 		var flag []byte
 		flag, rest = programWord(rest)
 		if eqFoldASCII(flag, "/v:on") {

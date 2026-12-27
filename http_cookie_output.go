@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
@@ -14,7 +15,7 @@ type cookieContext struct {
 	argument                                 ragel.SyntaxLanguage
 	wireForm                                 uint16
 	cookieHead                               cookieLeadFacts
-	name                                     cookieNameFacts
+	name                                     cookieplan.NameFacts
 	identifier, pair                         bool
 	value, fault, attachment, noEncodedProof bool
 }
@@ -37,7 +38,7 @@ func (m *httpFieldMeta) cookieContext() cookieContext {
 // spellings have independent path grammars.
 func (m cookieContext) wordLeaf(n int, x [4]uint64, last byte) bool {
 	return m.value && !m.fault && !m.attachment && n >= 5 && (n < 200 || n > 512) &&
-		m.cookieHead&(cookieHeadKnown|cookieFileClass) == cookieHeadKnown && m.wireForm&formChecked != 0 &&
+		m.cookieHead&(cookieplan.HeadKnown|cookieplan.FileClass) == cookieplan.HeadKnown && m.wireForm&formChecked != 0 &&
 		last != '.' && (x[0]&nonFieldWord[0]|x[1]&nonFieldWord[1]|x[2]|x[3]) == 0
 }
 
@@ -46,15 +47,15 @@ func (m cookieContext) wordLeaf(n int, x [4]uint64, last byte) bool {
 func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int) (next fielddecision.CookieStep, fit float32) {
 	switch out.Role() {
 	case cookieValueRole:
-		if !m.value || m.cookieHead&cookieHeadKnown == 0 || m.wireForm&formChecked == 0 {
+		if !m.value || m.cookieHead&cookieplan.HeadKnown == 0 || m.wireForm&formChecked == 0 {
 			return
 		}
 	case cookieNameRole:
-		if !m.identifier || m.name&cookieNameBound == 0 {
+		if !m.identifier || m.name&cookieplan.NameBound == 0 {
 			return
 		}
 	case cookiePairRole:
-		if !m.pair || m.name&cookieNameBound == 0 {
+		if !m.pair || m.name&cookieplan.NameBound == 0 {
 			return
 		}
 	default:
@@ -97,11 +98,11 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 		return
 	}
 	markers := m.cookieHead
-	transfer, envelope, numeric := m.wireForm&formTransferPrefix != 0, markers&cookieEnvelope != 0, markers&cookieNumberLead != 0
+	transfer, envelope, numeric := m.wireForm&cookieplan.FormTransferPrefix != 0, markers&cookieplan.Envelope != 0, markers&cookieplan.NumberLead != 0
 	if !m.value {
 		// No prefix term crosses the name delimiter. A pair uses
 		// the spelling of its name but the width of the full pair.
-		transfer, envelope = m.name&cookieNameTransfer != 0, m.name&cookieNameEnvelope != 0
+		transfer, envelope = m.name&cookieplan.NameTransfer != 0, m.name&cookieplan.NameEnvelope != 0
 		numeric = env.LeadWS == 0 && env.FirstByte >= '0' && env.FirstByte <= '9'
 	}
 	requiresRole := m.argument != 0 && (m.identifier || m.argument != ragel.SyntaxJSON &&
@@ -117,7 +118,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 	}).Next()
 	next.SingleLayer = layer
 	if m.identifier {
-		if next.Stage == fielddecision.CookieInspect && m.name&cookieNameKey == 0 && t.Backslashes == 0 &&
+		if next.Stage == fielddecision.CookieInspect && m.name&cookieplan.NameKey == 0 && t.Backslashes == 0 &&
 			(!t.Decoded || layer && t.SingleURL && d.UTF8 && plainCookieIdentifier(&d.Mask) && cookieTrackKeyFree(out, ragel.TrackDecoded, &d)) {
 			next.Stage = fielddecision.CookieSettled
 			fit = 1
@@ -129,7 +130,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 		return
 	}
 	if m.pair {
-		if m.name&cookieNameKey == 0 && m.argument == 0 {
+		if m.name&cookieplan.NameKey == 0 && m.argument == 0 {
 			fit = cookiePairOutput(out, &next, fx, &t, &v, &d, &env)
 		}
 		return
@@ -144,16 +145,16 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 	needWord := word && n >= 6 && (env.FirstByte&15 == 8 || n >= 28 && env.LastByte == 'B' || maskHas(x, '.') &&
 		(fx.Raw&fielddecision.ClassicalMarkup != 0 || mayHaveRuntimeFactory(v.Mask, n)))
 	// Only the exact wire spelling has both the terminal and the head.
-	leaf := m.wordLeaf(n, *x, env.LastByte) && m.wireForm&formTransferPrefix == 0 &&
-		(n < 263 || m.wireForm&formExcludedPosition == 0)
+	leaf := m.wordLeaf(n, *x, env.LastByte) && m.wireForm&cookieplan.FormTransferPrefix == 0 &&
+		(n < 263 || m.wireForm&cookieplan.FormExcludedPosition == 0)
 	if leaf && maskHas(x, '-') && maskLetter(x, 'f') && maskLetter(x, 'i') {
 		bits, known := out.Literals(ragel.TrackRaw).Bits()
 		leaf = known && bits&(1<<(factExcerptBase+upExcerptName)) == 0
 	}
 	active := fielddecision.CookieSpelling{
 		Width: n, Forms: cookieFormFacts(m.wireForm), Complete: true, WordPending: needWord, Leaf: leaf,
-		Key:           m.wireForm&formContainsKey != 0 || maskHas(x, '[') || maskHas(x, ']'),
-		Encoded:       markers&cookieEscapeHead != 0 || n >= 8 && n <= 384 && x[0]&nonEncodedScalarMask0 == 0 && x[1]&nonEncodedScalarMask1 == 0 && !m.noEncodedProof && !markers.transferExcluded(n, x),
+		Key:           m.wireForm&cookieplan.FormContainsKey != 0 || maskHas(x, '[') || maskHas(x, ']'),
+		Encoded:       markers&cookieplan.EscapeHead != 0 || n >= 8 && n <= 384 && x[0]&nonEncodedScalarMask0 == 0 && x[1]&nonEncodedScalarMask1 == 0 && !m.noEncodedProof && !markers.transferExcluded(n, x),
 		Document:      x[0]&maskRegexRuleCand[0]|x[1]&maskRegexRuleCand[1] != 0 || n >= 24 && x[0]&maskCfgLogCand[0]|x[1]&maskCfgLogCand[1] != 0,
 		ValidAlphabet: x[0]&nonCleanCookieTildeB64Mask0|x[1]&(nonCleanCookieTildeB64Mask1&^(1<<('|'&63))) == 0,
 		PipeForm:      isPureCleanCookiePipeMask(x), Pipe: maskHas(x, '|'), Padding: maskHas(x, '='), Separator: maskHas(x, '~'),

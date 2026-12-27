@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // Whole-name forms have independent outputs. A name may have more
 // than one use. In particular a resource key need not initiate navigation.
@@ -18,10 +21,10 @@ const (
 	useDestination = useRoute | useTarget | usePassive | useFetch
 )
 
-func routingKey(key []byte) bool { return keyUses(nameForms.Classify(key))&useRoute != 0 }
+func routingKey(key []byte) bool { return keyUses(fieldplan.NameForms().Classify(key))&useRoute != 0 }
 
 func hasNameUse(key string, want keyUses) bool {
-	return keyUses(nameForms.Classify([]byte(key)))&want != 0
+	return keyUses(fieldplan.NameForms().Classify([]byte(key)))&want != 0
 }
 
 // The identifier grammar also serves standalone assignment records.

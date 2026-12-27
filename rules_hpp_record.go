@@ -5,6 +5,7 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 func hppAuthorityConflict(name, a, b []byte) bool {
@@ -2310,7 +2311,7 @@ func embeddedHTTPProtocolFromCapture(b, bs []byte, f *ragel.RecordHTTPCapture, f
 		}
 		switch lastKey {
 		case "host":
-			if badColonWS || len(vStr) == 0 || h.ValueTags&markHost != 0 {
+			if badColonWS || len(vStr) == 0 || h.ValueTags&httpplan.MarkHost != 0 {
 				return scalarProof{ClassHTTPSmuggling, "malformed_host_header"}
 			}
 			if firstHost == nil {

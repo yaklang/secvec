@@ -3,6 +3,8 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"testing"
+
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 func TestAbsoluteHTTPQueryBoundary(t *testing.T) {
@@ -19,7 +21,7 @@ func TestAbsoluteHTTPQueryBoundary(t *testing.T) {
 	} {
 		line := []byte("GET " + tc.target + " HTTP/1.1")
 		var v ragel.StartLine
-		httpStartPlan.Line(line, false, &v)
+		httpplan.Start().Line(line, false, &v)
 		_, _, path, query, _ := requestFields(line, &v)
 		if string(path) != tc.path || string(query) != tc.query {
 			t.Errorf("target %q gave %q and %q", tc.target, path, query)
@@ -40,7 +42,7 @@ func TestHTTPAmbiguousTarget(t *testing.T) {
 	} {
 		line := []byte(tc.line)
 		var v ragel.StartLine
-		httpStartPlan.Line(line, false, &v)
+		httpplan.Start().Line(line, false, &v)
 		_, target, _, _, _ := requestFields(line, &v)
 		ambiguous := v.Ambiguous
 		if string(target) != tc.target || ambiguous != tc.ambiguous {

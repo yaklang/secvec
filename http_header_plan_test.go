@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 func TestRequestHeaderPlan(t *testing.T) {
@@ -16,7 +17,7 @@ func TestRequestHeaderPlan(t *testing.T) {
 		for _, key := range []string{string(name), strings.ToUpper(string(name)), string(name) + " ", " " + string(name), "\t" + string(name), string(name) + "-extra", string(name) + "\x00"} {
 			line := []byte(key + ": sample: text")
 			colon, raw, low, valid := headerNameBytes(line, &buf)
-			id, n := requestHeaderPlan.Prefix(line)
+			id, n := httpplan.RequestHeaderPlan().Prefix(line)
 			if !valid || !bytes.Equal(low, name) {
 				if id != 0 || n != 0 {
 					t.Fatalf("inexact header %d classified", i)
@@ -28,9 +29,9 @@ func TestRequestHeaderPlan(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range requestParameterKeys {
+	for _, name := range httpplan.RequestParameterKeys() {
 		key := []byte(name)
-		if kind, _ := classifyTrustHeader(key); kind != trustHeaderNone {
+		if kind, _ := classifyTrustHeader(key); kind != httpplan.TrustHeaderNone {
 			t.Fatalf("parameter-only key %s has a trust role", name)
 		}
 		for i := 0; i < 256; i++ {
@@ -68,7 +69,7 @@ func TestResponseHeaderPlan(t *testing.T) {
 	var dst [48]byte
 	for i, entry := range responseHeaderKeys[1:] {
 		line := []byte(strings.ToUpper(string(entry.low)) + ": text")
-		id, n := responseHeaderPlan.Prefix(line)
+		id, n := httpplan.ResponseHeaderPlan().Prefix(line)
 		size, hash := responseHeaderTokens.Prefix(line, dst[:])
 		if int(id) != i+1 || size != n || n != len(entry.low)+1 || !bytes.Equal(entry.low, dst[:n-1]) || hash != entry.hash {
 			t.Fatalf("invalid projected response header %d", i)
@@ -115,7 +116,7 @@ func TestHTTPResponseStatusField(t *testing.T) {
 			raw := []byte(status + end)
 			line, rest := nextHTTPLine(raw)
 			var e ragel.StartLine
-			_, tail := httpStartPlan.Split(raw, true, &e)
+			_, tail := httpplan.Start().Split(raw, true, &e)
 			if e.Code != parseStatusCode(line) || !bytes.Equal(rest, tail) || (rest == nil) != (tail == nil) {
 				t.Fatalf("status mismatch length %d", len(raw))
 			}
@@ -144,8 +145,8 @@ func headerNameBytes(line []byte, dst *[48]byte) (int, []byte, []byte, bool) {
 var requestHeaderTokens = ragel.CompileFoldedTokenPlan(':', lowerHTTPToken, "H:")
 var requestHeaderKeys = func() [][]byte {
 	out := [][]byte{nil}
-	for i := uint16(1); requestHeaderPlan.Name(i) != ""; i++ {
-		out = append(out, []byte(requestHeaderPlan.Name(i)))
+	for i := uint16(1); httpplan.RequestHeaderPlan().Name(i) != ""; i++ {
+		out = append(out, []byte(httpplan.RequestHeaderPlan().Name(i)))
 	}
 	return out
 }()
@@ -178,98 +179,98 @@ var responseHeaderKeys = func() []responseHeaderKey {
 
 var responseHeaderTokens = ragel.CompileFoldedTokenPlan(':', lowerHTTPToken, "RH:")
 
-func classifyTrustHeader(kLow []byte) (trustHeaderKind, string) {
+func classifyTrustHeader(kLow []byte) (httpplan.TrustHeaderKind, string) {
 	if len(kLow) < 6 {
-		return trustHeaderNone, ""
+		return httpplan.TrustHeaderNone, ""
 	}
 	switch kLow[0] {
 	case 'x':
 		if kLow[1] != '-' {
-			return trustHeaderNone, ""
+			return httpplan.TrustHeaderNone, ""
 		}
 	case 'f', 't':
 	case 'c':
 		if kLow[1] != 'f' && kLow[1] != 'l' {
-			return trustHeaderNone, ""
+			return httpplan.TrustHeaderNone, ""
 		}
 	default:
-		return trustHeaderNone, ""
+		return httpplan.TrustHeaderNone, ""
 	}
 	switch string(kLow) {
 	case "x-forwarded-for":
-		return trustHeaderIPChain, "x-forwarded-for"
+		return httpplan.TrustHeaderIPChain, "x-forwarded-for"
 	case "x-forwarded":
-		return trustHeaderIPChain, "x-forwarded"
+		return httpplan.TrustHeaderIPChain, "x-forwarded"
 	case "forwarded-for":
-		return trustHeaderIPChain, "forwarded-for"
+		return httpplan.TrustHeaderIPChain, "forwarded-for"
 	case "x-real-ip":
-		return trustHeaderSingleIP, "x-real-ip"
+		return httpplan.TrustHeaderSingleIP, "x-real-ip"
 	case "true-client-ip":
-		return trustHeaderSingleIP, "true-client-ip"
+		return httpplan.TrustHeaderSingleIP, "true-client-ip"
 	case "cf-connecting-ip":
-		return trustHeaderSingleIP, "cf-connecting-ip"
+		return httpplan.TrustHeaderSingleIP, "cf-connecting-ip"
 	case "cf-connecting-ipv6":
-		return trustHeaderSingleIP, "cf-connecting-ipv6"
+		return httpplan.TrustHeaderSingleIP, "cf-connecting-ipv6"
 	case "fastly-client-ip":
-		return trustHeaderSingleIP, "fastly-client-ip"
+		return httpplan.TrustHeaderSingleIP, "fastly-client-ip"
 	case "x-client-ip":
-		return trustHeaderSingleIP, "x-client-ip"
+		return httpplan.TrustHeaderSingleIP, "x-client-ip"
 	case "x-cluster-client-ip":
-		return trustHeaderSingleIP, "x-cluster-client-ip"
+		return httpplan.TrustHeaderSingleIP, "x-cluster-client-ip"
 	case "x-appengine-user-ip":
-		return trustHeaderSingleIP, "x-appengine-user-ip"
+		return httpplan.TrustHeaderSingleIP, "x-appengine-user-ip"
 	case "x-azure-clientip":
-		return trustHeaderSingleIP, "x-azure-clientip"
+		return httpplan.TrustHeaderSingleIP, "x-azure-clientip"
 	case "x-azure-socketip":
-		return trustHeaderSingleIP, "x-azure-socketip"
+		return httpplan.TrustHeaderSingleIP, "x-azure-socketip"
 	case "x-envoy-external-address":
-		return trustHeaderSingleIP, "x-envoy-external-address"
+		return httpplan.TrustHeaderSingleIP, "x-envoy-external-address"
 	case "x-custom-ip-authorization":
-		return trustHeaderBypassIP, "x-custom-ip-authorization"
+		return httpplan.TrustHeaderBypassIP, "x-custom-ip-authorization"
 	case "x-originating-ip":
-		return trustHeaderBypassIP, "x-originating-ip"
+		return httpplan.TrustHeaderBypassIP, "x-originating-ip"
 	case "x-remote-ip":
-		return trustHeaderBypassIP, "x-remote-ip"
+		return httpplan.TrustHeaderBypassIP, "x-remote-ip"
 	case "x-remote-addr":
-		return trustHeaderBypassIP, "x-remote-addr"
+		return httpplan.TrustHeaderBypassIP, "x-remote-addr"
 	case "client-ip":
-		return trustHeaderBypassIP, "client-ip"
+		return httpplan.TrustHeaderBypassIP, "client-ip"
 	case "forwarded":
-		return trustHeaderForwarded7239, "forwarded"
+		return httpplan.TrustHeaderForwarded7239, "forwarded"
 	case "x-forwarded-host":
-		return trustHeaderForwardedHost, "x-forwarded-host"
+		return httpplan.TrustHeaderForwardedHost, "x-forwarded-host"
 	case "x-host":
-		return trustHeaderForwardedHost, "x-host"
+		return httpplan.TrustHeaderForwardedHost, "x-host"
 	case "x-original-host":
-		return trustHeaderForwardedHost, "x-original-host"
+		return httpplan.TrustHeaderForwardedHost, "x-original-host"
 	case "x-http-host-override":
-		return trustHeaderForwardedHost, "x-http-host-override"
+		return httpplan.TrustHeaderForwardedHost, "x-http-host-override"
 	case "x-forwarded-server":
-		return trustHeaderForwardedHost, "x-forwarded-server"
+		return httpplan.TrustHeaderForwardedHost, "x-forwarded-server"
 	case "x-original-url":
-		return trustHeaderRouteOverride, "x-original-url"
+		return httpplan.TrustHeaderRouteOverride, "x-original-url"
 	case "x-rewrite-url":
-		return trustHeaderRouteOverride, "x-rewrite-url"
+		return httpplan.TrustHeaderRouteOverride, "x-rewrite-url"
 	case "x-override-url":
-		return trustHeaderRouteOverride, "x-override-url"
+		return httpplan.TrustHeaderRouteOverride, "x-override-url"
 	case "x-forwarded-uri":
-		return trustHeaderRouteOverride, "x-forwarded-uri"
+		return httpplan.TrustHeaderRouteOverride, "x-forwarded-uri"
 	case "x-forwarded-path":
-		return trustHeaderRouteOverride, "x-forwarded-path"
+		return httpplan.TrustHeaderRouteOverride, "x-forwarded-path"
 	case "x-invoke-path":
-		return trustHeaderRouteOverride, "x-invoke-path"
+		return httpplan.TrustHeaderRouteOverride, "x-invoke-path"
 	case "x-http-method-override":
-		return trustHeaderMethodOverride, "x-http-method-override"
+		return httpplan.TrustHeaderMethodOverride, "x-http-method-override"
 	case "x-http-method":
-		return trustHeaderMethodOverride, "x-http-method"
+		return httpplan.TrustHeaderMethodOverride, "x-http-method"
 	case "x-method-override":
-		return trustHeaderMethodOverride, "x-method-override"
+		return httpplan.TrustHeaderMethodOverride, "x-method-override"
 	case "x-original-method":
-		return trustHeaderMethodOverride, "x-original-method"
+		return httpplan.TrustHeaderMethodOverride, "x-original-method"
 	case "x-forwarded-method":
-		return trustHeaderMethodOverride, "x-forwarded-method"
+		return httpplan.TrustHeaderMethodOverride, "x-forwarded-method"
 	default:
-		return trustHeaderNone, ""
+		return httpplan.TrustHeaderNone, ""
 	}
 }
 
@@ -305,29 +306,29 @@ func TestCompiledHeaderRoles(t *testing.T) {
 	for index, name := range requestHeaderKeys[1:] {
 		want, canonical := classifyTrustHeader(name)
 		legacy := isLegacyScannedTrustHeader(string(name))
-		if want != trustHeaderNone {
+		if want != httpplan.TrustHeaderNone {
 			trusted++
 		}
 		for _, prefix := range []string{strings.ToUpper(string(name)), " " + string(name) + "\t", string(name) + "\r"} {
 			block := []byte(prefix + ": \tblue\r\nNext: green\x00\n")
-			line, _, low := requestHeaderPlan.Split(block, scratch[:], true, &f)
+			line, _, low := httpplan.RequestHeaderPlan().Split(block, scratch[:], true, &f)
 			if f.Valid && f.ID != 0 {
 				if low != nil {
 					t.Fatal("redundant name copy")
 				}
-				low = []byte(requestHeaderPlan.Name(f.ID))
+				low = []byte(httpplan.RequestHeaderPlan().Name(f.ID))
 			}
 			if int(f.ID) != index+1 || f.Valid != (len(prefix) == len(name)) || f.HasNUL ||
 				!bytes.Equal(low, name) || string(f.Value(line)) != "blue" || f.Role == 0 {
 				t.Fatalf("field %q %+v", prefix, f)
 			}
-			if trustHeaderKind(f.Class&headerTrustKindMask) != want || (f.Class&headerLegacyScan != 0) != legacy ||
-				want != trustHeaderNone && requestHeaderPlan.Name(f.ID) != canonical {
+			if httpplan.TrustHeaderKind(f.Class&httpplan.HeaderTrustKindMask) != want || (f.Class&httpplan.HeaderLegacyScan != 0) != legacy ||
+				want != httpplan.TrustHeaderNone && httpplan.RequestHeaderPlan().Name(f.ID) != canonical {
 				t.Fatalf("field classes %q %+v", prefix, f)
 			}
 			for _, value := range []string{"plain", "text/plain,application/xml", "v;w", "a|b", "a=1", ""} {
 				v := []byte(value)
-				requestHeaderPlan.Split([]byte(prefix+": "+value+"\r\n"), scratch[:], true, &f)
+				httpplan.RequestHeaderPlan().Split([]byte(prefix+": "+value+"\r\n"), scratch[:], true, &f)
 				if got := headerParameterValue(&f, v); got != isNonTrivialHeaderBytes(name, v) {
 					t.Fatalf("admission %q / %q got %v", prefix, value, got)
 				}
@@ -338,12 +339,12 @@ func TestCompiledHeaderRoles(t *testing.T) {
 		t.Fatalf("expected all original proxy and route declarations, got %d", trusted)
 	}
 	raw := []byte("Set-Cookie: theme=dark; Path=/\r\n\r\n")
-	requestHeaderPlan.Split(raw, scratch[:], false, &f)
-	if f.Role != hdrResponseOnly {
+	httpplan.RequestHeaderPlan().Split(raw, scratch[:], false, &f)
+	if f.Role != httpplan.HeaderResponseOnly {
 		t.Fatal("request role", f)
 	}
-	responseHeaderPlan.Split(raw, scratch[:], false, &f)
-	if f.Role != hdrSetCookie || f.Class != 0 {
+	httpplan.ResponseHeaderPlan().Split(raw, scratch[:], false, &f)
+	if f.Role != httpplan.HeaderSetCookie || f.Class != 0 {
 		t.Fatal("response role", f)
 	}
 }
@@ -351,7 +352,7 @@ func TestCompiledHeaderRoles(t *testing.T) {
 // Reference projections operate only in tests.
 var (
 	hostDelimiters            = headerDelimiters("'\"${}<>;/\\@")
-	headerValueDelimiters     = headerDelimiters(headerValueBytes)
+	headerValueDelimiters     = headerDelimiters(httpplan.HeaderValueBytes)
 	headerStatementDelimiters = headerDelimiters("<>'\"`${}();|\\%@")
 	headerQuotedDelimiters    = headerDelimiters("<>'`${}()\\|%@")
 	headerParameterDelimiters = headerDelimiters("<>'\"`${}();|\\=%@")
@@ -364,40 +365,40 @@ func TestHeaderWireOctets(t *testing.T) {
 		var wantMask uint16
 		switch string(name) {
 		case "host":
-			wantMask = markHost
+			wantMask = httpplan.MarkHost
 		case "accept", "connection", "te", "accept-encoding", "cache-control", "pragma", "upgrade-insecure-requests", "dnt", "priority", "sec-fetch-site", "sec-fetch-dest", "sec-fetch-user", "sec-ch-ua-mobile", "sec-ch-ua-platform":
-			wantMask = markParameter
+			wantMask = httpplan.MarkParameter
 		case "x-signature", "x-hub-signature", "x-hub-signature-256", "x-stripe-signature", "x-webhook-token", "x-slack-signature":
-			wantMask = markStatement
+			wantMask = httpplan.MarkStatement
 		case "sec-fetch-mode", "sec-ch-ua":
-			wantMask = markQuoted
+			wantMask = httpplan.MarkQuoted
 		case "accept-language", "content-encoding", "transfer-encoding", "x-envoy-original-path":
-			wantMask = markValue
+			wantMask = httpplan.MarkValue
 		default:
-			if k, _ := classifyTrustHeader(name); k != trustHeaderNone {
-				wantMask = markValue
+			if k, _ := classifyTrustHeader(name); k != httpplan.TrustHeaderNone {
+				wantMask = httpplan.MarkValue
 			}
 		}
 		base := append(append([]byte(nil), name...), []byte(": a.b\r\nZ: '\x00\n")...)
 		for i := 0; i < 256; i++ {
 			base[len(name)+3] = byte(i)
-			line, _, _ := requestHeaderPlan.Split(base, scratch[:], false, &f)
+			line, _, _ := httpplan.RequestHeaderPlan().Split(base, scratch[:], false, &f)
 			v := f.Value(line)
 			var tags uint16
 			if hostDelimiters.Contains(v) {
-				tags |= markHost
+				tags |= httpplan.MarkHost
 			}
 			if headerStatementDelimiters.Contains(v) {
-				tags |= markStatement
+				tags |= httpplan.MarkStatement
 			}
 			if headerQuotedDelimiters.Contains(v) {
-				tags |= markQuoted
+				tags |= httpplan.MarkQuoted
 			}
 			if headerValueDelimiters.Contains(v) {
-				tags |= markValue
+				tags |= httpplan.MarkValue
 			}
 			if headerParameterDelimiters.Contains(v) {
-				tags |= markParameter
+				tags |= httpplan.MarkParameter
 			}
 			if f.ValueMask != wantMask || f.ValueTags != tags&wantMask || f.HasNUL != (i == 0) || headerParameterValue(&f, v) != isNonTrivialHeaderBytes(name, v) {
 				t.Fatalf("%q octet %d tags %x mask %x projection %+v", name, i, tags, f.ValueMask, f)

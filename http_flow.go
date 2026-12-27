@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 // Defer allocating the two large vectors per slot until field extraction
@@ -563,7 +564,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		var start ragel.StartLine
 		var requestHead ragel.HTTPHead
 		var pathPrefix ragel.PathPrefix
-		reqLine, remLines := requestHead.SplitStartPath(requestHTTPPlan, rawReq, &start, pathFields, &pathPrefix)
+		reqLine, remLines := requestHead.SplitStartPath(httpplan.Request(), rawReq, &start, pathFields, &pathPrefix)
 		m, target, rawPath, rawQuery, authority := requestFields(reqLine, &start)
 		ambiguous := start.Ambiguous
 		if ambiguous && sc.batch.regions != nil && sc.batch.regions.screen {
@@ -781,7 +782,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			if screen != nil && !validName {
 				pBatch.stats.mark(HTTPMalformedHeader)
-				if (field.Role == hdrContentType || field.Role == hdrAuth || field.Role == hdrCookie) && len(kBytes) != colon {
+				if (field.Role == httpplan.HeaderContentType || field.Role == httpplan.HeaderAuth || field.Role == httpplan.HeaderCookie) && len(kBytes) != colon {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 				} else if bytes.EqualFold(trimASCIISpaceBytes(kBytes), []byte("x(fwd)for")) &&
@@ -798,14 +799,14 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				sketch.recordHash(field.Hash)
 			}
 
-			if validName && field.Role == hdrParameter && (!unfoldHdrs || !startsContinuation(remLines)) {
-				if len(vBytes) > 0 && field.ValueTags&markParameter != 0 {
-					addTypedHeader(requestHeaderPlan.Name(field.ID), vBytes, true)
+			if validName && field.Role == httpplan.HeaderParameter && (!unfoldHdrs || !startsContinuation(remLines)) {
+				if len(vBytes) > 0 && field.ValueTags&httpplan.MarkParameter != 0 {
+					addTypedHeader(httpplan.RequestHeaderPlan().Name(field.ID), vBytes, true)
 				}
 				continue
 			}
 			switch field.Role {
-			case hdrHost:
+			case httpplan.HeaderHost:
 				badHostName := len(kBytes) != colon
 				if screen != nil && (fd.Host != "" || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPFramingConflict)
@@ -821,7 +822,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 						wafBypassHdr = 0.94
 					}
 				}
-				if field.ValueTags&markHost != 0 || (hostPoisoned && len(vBytes) > 0 && (screen == nil || (len(vBytes) <= decodeBytes && !screen.skipRegion(LocHeader, len(vBytes))))) {
+				if field.ValueTags&httpplan.MarkHost != 0 || (hostPoisoned && len(vBytes) > 0 && (screen == nil || (len(vBytes) <= decodeBytes && !screen.skipRegion(LocHeader, len(vBytes))))) {
 					prev := len(pBatch.slots)
 					addHeaderParam("host", vBytes)
 					if hostPoisoned && len(pBatch.slots) > prev {
@@ -829,10 +830,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 						pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, pBatch.wireIntegrity.hostSlot, LocHeader)
 					}
 				}
-			case hdrContentType:
+			case httpplan.HeaderContentType:
 				content, rawMedia, hasDelimiter := screen.consumeMedia(vBytes, &control)
-				prevMultipart := rawCTFlags.has(ctMultipart)
-				curMultipart := rawMedia.has(ctMultipart)
+				prevMultipart := rawCTFlags.has(httpplan.CTMultipart)
+				curMultipart := rawMedia.has(httpplan.CTMultipart)
 				if screen != nil && (fd.ContentType != "" || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPFramingConflict)
 					if rawCT != nil && len(vBytes) > 0 && !httpEqualFold(rawCT, string(vBytes)) {
@@ -847,12 +848,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				// treating its text as a charset or RPC media subtype.
 				// Also recognize comma-prefixed or duplicate Content-Type parser differentials
 				// (e.g., "application/x-www-form-urlencoded, multipart/form-data; boundary=...").
-				if screen != nil && (rawMedia.has(ctMultipartExact|ctMultipartParam) || prevMultipart && !curMultipart) {
+				if screen != nil && (rawMedia.has(httpplan.CTMultipartExact|httpplan.CTMultipartParam) || prevMultipart && !curMultipart) {
 					fd.ContentType, requestMedia = "multipart/form-data", normalizedMultipart
 				} else {
 					fd.ContentType, requestMedia = content, rawMedia
 				}
-				if curMultipart || prevMultipart || rawMedia.has(ctOctets) {
+				if curMultipart || prevMultipart || rawMedia.has(httpplan.CTOctets) {
 					isUpload = 0.95
 				}
 				if screen != nil {
@@ -863,53 +864,53 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.95
 				}
 				addTypedHeader("content-type", vBytes, hasDelimiter)
-			case hdrRPC, hdrConnect:
+			case httpplan.HeaderRPC, httpplan.HeaderConnect:
 				if screen != nil {
-					if field.Role == hdrRPC {
+					if field.Role == httpplan.HeaderRPC {
 						screen.regions.grpcCoding.set(vBytes)
 					} else {
 						screen.regions.connectCoding.set(vBytes)
 					}
 				}
 				if len(vBytes) > 0 && headerParameterValue(&field, vBytes) {
-					addHeaderParam(requestHeaderPlan.Name(field.ID), vBytes)
+					addHeaderParam(httpplan.RequestHeaderPlan().Name(field.ID), vBytes)
 				}
-			case hdrContentEncoding:
+			case httpplan.HeaderContentEncoding:
 				if screen != nil && (reqContentEncoding != nil || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPContentCoding)
 				}
 				reqContentEncoding = vBytes
-				if field.ValueTags&markValue != 0 {
+				if field.ValueTags&httpplan.MarkValue != 0 {
 					addHeaderParam("content-encoding", vBytes)
 				}
-			case hdrSignature:
+			case httpplan.HeaderSignature:
 				if httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.90 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.90
 				}
-				if pBatch.regions != nil && pBatch.regions.screen && field.ValueTags&markStatement != 0 {
-					addHeaderParam(requestHeaderPlan.Name(field.ID), vBytes)
+				if pBatch.regions != nil && pBatch.regions.screen && field.ValueTags&httpplan.MarkStatement != 0 {
+					addHeaderParam(httpplan.RequestHeaderPlan().Name(field.ID), vBytes)
 				}
-			case hdrUserAgent:
+			case httpplan.HeaderUserAgent:
 				markerConflict = markerConflict || uaBytes != nil
 				uaBytes = vBytes
 				addHeaderParam("user-agent", vBytes)
-			case hdrAcceptLanguage:
+			case httpplan.HeaderAcceptLanguage:
 				hasAcceptLang = true
-				addTypedHeader("accept-language", vBytes, field.ValueTags&markValue != 0)
-			case hdrFetchMode:
+				addTypedHeader("accept-language", vBytes, field.ValueTags&httpplan.MarkValue != 0)
+			case httpplan.HeaderFetchMode:
 				hasSecFetch = true
 				markerConflict = markerConflict || fetchMode != nil
 				fetchMode = vBytes
-				if field.ValueTags&markQuoted != 0 {
+				if field.ValueTags&httpplan.MarkQuoted != 0 {
 					addHeaderParam("sec-fetch-mode", vBytes)
 				}
-			case hdrBrowser:
+			case httpplan.HeaderBrowser:
 				hasSecFetch = true
-				if field.ValueTags&markQuoted != 0 {
+				if field.ValueTags&httpplan.MarkQuoted != 0 {
 					addHeaderParam("sec-ch-ua", vBytes)
 				}
-			case hdrAuth, hdrAPIKey, hdrToken:
-				if field.Role == hdrAuth {
+			case httpplan.HeaderAuth, httpplan.HeaderAPIKey, httpplan.HeaderToken:
+				if field.Role == httpplan.HeaderAuth {
 					authHdrCount++
 				}
 				httpBlock[Dim2xHTTPHasAuth-88] = 1.0
@@ -921,9 +922,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				prev := len(pBatch.slots)
 				if len(authVal) > 0 {
-					addTypedHeader(requestHeaderPlan.Name(field.ID), authVal, true)
+					addTypedHeader(httpplan.RequestHeaderPlan().Name(field.ID), authVal, true)
 				}
-				if screen != nil && (authHdrCount > 1 || (field.Role == hdrAPIKey && httpEqualFold(vBytes, "null"))) {
+				if screen != nil && (authHdrCount > 1 || (field.Role == httpplan.HeaderAPIKey && httpEqualFold(vBytes, "null"))) {
 					slot := -1
 					if len(pBatch.slots) > prev {
 						slot = len(pBatch.slots) - 1
@@ -931,7 +932,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict
 					pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, slot, LocHeader)
 				}
-			case hdrCookie:
+			case httpplan.HeaderCookie:
 				cookieHdrCount++
 				if httpBlock[Dim2xHTTPHasAuth-88] < 0.8 {
 					httpBlock[Dim2xHTTPHasAuth-88] = 0.8
@@ -944,7 +945,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict
 					pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocCookie)
 				}
-			case hdrContentLength:
+			case httpplan.HeaderContentLength:
 				if screen != nil && len(vBytes) == 0 {
 					pBatch.stats.mark(HTTPBodyLengthMismatch)
 				}
@@ -991,7 +992,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, pBatch.wireIntegrity.clSlot, LocHeader)
 					}
 				}
-			case hdrTransferEncoding:
+			case httpplan.HeaderTransferEncoding:
 				badTEName := len(kBytes) != colon
 				badTERawWS := control.ControlByte || control.DoubleSpace || control.TrailingSpace || bytes.HasSuffix(trimScalar(reqLine), []byte(" HTTP/1.0"))
 				dupTE := requestHead.Transfers > 1
@@ -1007,14 +1008,14 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				// Flag obfuscated TE.TE smuggling when Transfer-Encoding has OWS before colon,
 				// stacked/quoted/obfuscated chunked token (e.g., "gzip, chunked", "xchunked", "\"chunked\""),
 				// non-canonical padding, HTTP/1.0 TE, or multiple Transfer-Encoding headers.
-				teObfuscated := badTEName || badTERawWS || dupTE || (nonCanonicalTE && (teHasChunked || field.ValueTags&markValue != 0))
+				teObfuscated := badTEName || badTERawWS || dupTE || (nonCanonicalTE && (teHasChunked || field.ValueTags&httpplan.MarkValue != 0))
 				if teObfuscated {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 					if wafBypassHdr < 0.96 {
 						wafBypassHdr = 0.96
 					}
 				}
-				if field.ValueTags&markValue != 0 || (teObfuscated && len(vBytes) > 0 && (screen == nil || (len(vBytes) <= decodeBytes && !screen.skipRegion(LocHeader, len(vBytes))))) {
+				if field.ValueTags&httpplan.MarkValue != 0 || (teObfuscated && len(vBytes) > 0 && (screen == nil || (len(vBytes) <= decodeBytes && !screen.skipRegion(LocHeader, len(vBytes))))) {
 					prev := len(pBatch.slots)
 					addHeaderParam("transfer-encoding", vBytes)
 					if len(pBatch.slots) > prev {
@@ -1026,11 +1027,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				} else if teObfuscated && screen != nil {
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 				}
-			case hdrReferer:
+			case httpplan.HeaderReferer:
 				repeatedReferer = repeatedReferer || referer != nil
 				referer = vBytes
 				addHeaderParam("referer", vBytes)
-			case hdrOrigin:
+			case httpplan.HeaderOrigin:
 				markerConflict = markerConflict || originSeen
 				originSeen = true
 				if originHost != nil {
@@ -1045,18 +1046,18 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			default:
 				if screen != nil {
 					switch field.Role {
-					case hdrProxyAuth:
+					case httpplan.HeaderProxyAuth:
 						proxyAuthHdrCount++
-					case hdrForwardedAuth:
+					case httpplan.HeaderForwardedAuth:
 						fwdAuthHdrCount++
-					case hdrAccept:
+					case httpplan.HeaderAccept:
 						if nAcceptHdrs < len(acceptHdrs) {
 							acceptHdrs[nAcceptHdrs] = vBytes
 							nAcceptHdrs++
 						}
-					case hdrTE:
+					case httpplan.HeaderTE:
 						chunkedTE = control.Lo != 0
-					case hdrTrailer:
+					case httpplan.HeaderTrailer:
 						trRem := vBytes
 						for len(trRem) > 0 {
 							tk, trTail, trMore := takeOperand(trRem, ',')
@@ -1076,72 +1077,72 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 							}
 							trRem = trTail
 						}
-					case hdrConnection:
+					case httpplan.HeaderConnection:
 						connVal = vBytes
 						if !httpEqualFold(vBytes, "keep-alive") && !httpEqualFold(vBytes, "close") &&
 							(containsMIMEFoldASCII(vBytes, "x-admin") || containsMIMEFoldASCII(vBytes, "x-auth") || containsMIMEFoldASCII(vBytes, "x-forwarded")) {
 							pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict
 							pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
 						}
-					case hdrUpgrade:
+					case httpplan.HeaderUpgrade:
 						upgradeVal = vBytes
-					case hdrWebSocketKey:
+					case httpplan.HeaderWebSocketKey:
 						wsKeyVal, hasWSKeyHdr = vBytes, true
-					case hdrWebSocketVersion:
+					case httpplan.HeaderWebSocketVersion:
 						wsVerVal, hasWSVerHdr = vBytes, true
-					case hdrHTTP2Settings:
+					case httpplan.HeaderHTTP2Settings:
 						h2SettingsVal, hasH2SettingsHdr = vBytes, true
-					case hdrRoute:
+					case httpplan.HeaderRoute:
 						routeOverrideCount++
-					case hdrFramingAlias:
+					case httpplan.HeaderFramingAlias:
 						pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
-					case hdrAdmin:
+					case httpplan.HeaderAdmin:
 						if isBoolTrueVal(vBytes) {
 							pBatch.wireIntegrity.trust |= HTTPTrustRouteOverride
 							pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
 						}
-					case hdrPrincipal:
+					case httpplan.HeaderPrincipal:
 						if isHighRoleVal(vBytes) {
 							pBatch.wireIntegrity.trust |= HTTPTrustRouteOverride
 							pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
 						}
-					case hdrFrom:
+					case httpplan.HeaderFrom:
 						if httpHasPrefixFold(vBytes, "admin@") {
 							pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 						}
-					case hdrForwardedPrefix:
+					case httpplan.HeaderForwardedPrefix:
 						if bytes.Contains(vBytes, []byte("..")) || httpHasPrefixFold(vBytes, "/admin") || httpHasPrefixFold(vBytes, "/internal") {
 							pBatch.wireIntegrity.trust |= HTTPTrustRouteOverride
 							pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
 						}
-					case hdrRequestedWith:
+					case httpplan.HeaderRequestedWith:
 						if bytes.IndexByte(vBytes, ';') >= 0 {
 							pBatch.wireIntegrity.trust |= HTTPTrustSyntaxInjection
 							pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
 						}
-					case hdrIPAlias:
+					case httpplan.HeaderIPAlias:
 						if containsMIMEFoldASCII(vBytes, "127.0.0.1") || containsMIMEFoldASCII(vBytes, "localhost") {
 							pBatch.wireIntegrity.trust |= HTTPTrustLoopbackSpoof
 							pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
 						}
 					}
 				}
-				if tKind := trustHeaderKind(field.Class & headerTrustKindMask); tKind != trustHeaderNone {
-					if screen != nil && screen.regions.publishedBytes != 0 && tKind == trustHeaderMethodOverride {
+				if tKind := httpplan.TrustHeaderKind(field.Class & httpplan.HeaderTrustKindMask); tKind != httpplan.TrustHeaderNone {
+					if screen != nil && screen.regions.publishedBytes != 0 && tKind == httpplan.TrustHeaderMethodOverride {
 						screen.regions.publishedBytes = 0
 					}
-					hName := requestHeaderPlan.Name(field.ID)
+					hName := httpplan.RequestHeaderPlan().Name(field.ID)
 					candSlot := len(pBatch.slots)
 					sScore := pBatch.wireIntegrity.inspectTrustHeader(tKind, hName, vBytes, candSlot, untrustedEdge)
 					if sScore > wafBypassHdr {
 						wafBypassHdr = sScore
 					}
 					poisonedThis := pBatch.wireIntegrity.alertSlot == candSlot
-					legacyNeedsScan := field.Class&headerLegacyScan != 0 &&
-						(tKind != trustHeaderIPChain && tKind != trustHeaderSingleIP || field.ValueTags&markValue != 0)
-					if poisonedThis || sScore > 0 || legacyNeedsScan || field.ValueTags&markValue != 0 {
+					legacyNeedsScan := field.Class&httpplan.HeaderLegacyScan != 0 &&
+						(tKind != httpplan.TrustHeaderIPChain && tKind != httpplan.TrustHeaderSingleIP || field.ValueTags&httpplan.MarkValue != 0)
+					if poisonedThis || sScore > 0 || legacyNeedsScan || field.ValueTags&httpplan.MarkValue != 0 {
 						addHeaderParam(hName, vBytes)
 						if poisonedThis && len(pBatch.slots) == candSlot {
 							pBatch.wireIntegrity.alertSlot = -1
@@ -1149,9 +1150,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 					continue
 				}
-				if screen != nil && field.Role == hdrResponseOnly && len(vBytes) > 0 {
+				if screen != nil && field.Role == httpplan.HeaderResponseOnly && len(vBytes) > 0 {
 					prev := len(pBatch.slots)
-					addHeaderParam(requestHeaderPlan.Name(field.ID), vBytes)
+					addHeaderParam(httpplan.RequestHeaderPlan().Name(field.ID), vBytes)
 					if len(pBatch.slots) > prev {
 						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocHeader)
 					}
@@ -1160,7 +1161,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if screen != nil && screen.regions.framing.UnfoldHeaders && startsContinuation(remLines) {
 					// Only the continuation grammar needs the physical lower-case spelling.
 					if field.Valid && field.ID != 0 {
-						kLow = kLowStack[:copy(kLowStack[:], requestHeaderPlan.Name(field.ID))]
+						kLow = kLowStack[:copy(kLowStack[:], httpplan.RequestHeaderPlan().Name(field.ID))]
 					}
 					var foldLine []byte
 					foldLine, _ = nextHTTPLine(remLines)
@@ -1178,7 +1179,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 					pBatch.stats.mark(HTTPMalformedHeader)
 				}
-				if screen != nil && field.Role == hdrPing {
+				if screen != nil && field.Role == httpplan.HeaderPing {
 					markerConflict = markerConflict || pingTarget != nil
 					pingTarget = vBytes
 				}
@@ -1193,7 +1194,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		clCount, declaredSize := requestHead.Lengths, requestHead.Declared
 		hasCL, hasTE := clCount > 0, requestHead.Transfers > 0
 		isChunkedReq := requestHead.ContainsChunked
-		multipart := screen != nil && requestMedia.has(ctMultipart)
+		multipart := screen != nil && requestMedia.has(httpplan.CTMultipart)
 		if screen != nil && body == nil {
 			pBatch.stats.mark(HTTPMalformedHeader)
 		}
@@ -1265,8 +1266,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocQuery)
 			}
-			if len(body) > 0 && len(rawCT) >= 9 && (multipart || rawCTFlags.has(ctBoundary)) {
-				if (rawCTFlags.has(ctDashBoundary) && (bytes.HasSuffix(rawCT, []byte("boundary=--")) || bytes.HasSuffix(rawCT, []byte(`boundary="--"`)))) ||
+			if len(body) > 0 && len(rawCT) >= 9 && (multipart || rawCTFlags.has(httpplan.CTBoundary)) {
+				if (rawCTFlags.has(httpplan.CTDashBoundary) && (bytes.HasSuffix(rawCT, []byte("boundary=--")) || bytes.HasSuffix(rawCT, []byte(`boundary="--"`)))) ||
 					hasRecordMultipartBoundaryAnomaly(rawCT, body) {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
@@ -1281,7 +1282,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 			}
-			if requestMedia.has(ctText) && len(body) >= 24 &&
+			if requestMedia.has(httpplan.CTText) && len(body) >= 24 &&
 				(body[0] == ' ' || body[0] == '\t' || body[0] == '\r' || body[0] == '\n') &&
 				hasEmbeddedHTTPRequestLine(body) {
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
@@ -1423,7 +1424,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		// A multipart body has independent per-part encodings. Charset
 		// guessing over the envelope can corrupt delimiters and file bytes.
-		media := screen != nil && len(reqBody) > 0 && requestMedia.has(ctImage|ctBinary) && screen.screenMedia(reqBody)
+		media := screen != nil && len(reqBody) > 0 && requestMedia.has(httpplan.CTImage|httpplan.CTBinary) && screen.screenMedia(reqBody)
 		if !media && !multipart && !isBinaryRPC && (len(reqBody) >= 4 || screen != nil && len(reqBody) > 0) {
 			if screen != nil && screen.regions != nil && screen.regions.fold.enabled {
 				fold := &screen.regions.fold
@@ -1442,7 +1443,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 		}
 		if screen != nil && !reqBodyDecoded && !hasTE && len(reqContentEncoding) == 0 &&
-			(isBinaryRPC && screen.regions.framing.RestoreLatin1Binary || multipart && screen.regions.framing.ProtobufPart && rawCTFlags.has(ctMultipartExact)) {
+			(isBinaryRPC && screen.regions.framing.RestoreLatin1Binary || multipart && screen.regions.framing.ProtobufPart && rawCTFlags.has(httpplan.CTMultipartExact)) {
 			if dec := screen.recordProto(reqBody); dec != nil {
 				reqBody, reqBodyDecoded = dec, true
 				if source != nil {
@@ -1452,7 +1453,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		if screen != nil && screen.regions.framing.Base64JSON &&
 			screen.stats.Issues&(HTTPTransferCoding|HTTPChunkFraming|HTTPContentCoding|HTTPCharsetError|HTTPBodyDecodeLimit) == 0 {
-			if dec := screen.decodeJSONEnvelope(reqBody, requestMedia.has(ctPlainJSON)); dec != nil {
+			if dec := screen.decodeJSONEnvelope(reqBody, requestMedia.has(httpplan.CTPlainJSON)); dec != nil {
 				if reqBodyDecoded {
 					screen.stats.DecodedBytes += len(reqBody)
 				}
@@ -1479,7 +1480,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		// Keep the trimmed view for sniffing conflicting structured bodies.
 		bodyData := bodyTrim
 		if screen != nil && !media && len(bodyTrim) != len(reqBody) {
-			if requestMedia.has(ctForm) {
+			if requestMedia.has(httpplan.CTForm) {
 				bodyData = reqBody
 			}
 		}
@@ -1492,7 +1493,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			clCount == 1 && declaredSize == len(body) && !hasTE && len(reqContentEncoding) == 0 &&
 			!reqBodyDecoded && len(bodyTrim) == len(body) && !screen.regions.contentDecoded &&
 			(len(body) == 2 && rawCT == nil && pingTarget == nil ||
-				requestMedia.has(ctPing) && string(fetchMode) == "no-cors" &&
+				requestMedia.has(httpplan.CTPing) && string(fetchMode) == "no-cors" &&
 					(bytes.HasPrefix(pingTarget, []byte("https://")) || bytes.HasPrefix(pingTarget, []byte("http://"))) &&
 					httpEqualFold(body[:len(body)-1], fd.ContentType[len("text/"):])) {
 			screen.regions.markerBytes = uint8(len(body))
@@ -1505,7 +1506,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				len(uaBytes) > 0 && string(fetchMode) == "cors" && wafBypassHdr == 0 &&
 				clCount == 1 && declaredSize == len(body) && !hasTE && reqContentEncoding == nil &&
 				!reqBodyDecoded && !screen.regions.contentDecoded && !originSc.HasFlag(hr.httpWireFlags.hostSSRFOrOAST) &&
-				requestMedia.has(ctMultipartExact|ctJSONExact) &&
+				requestMedia.has(httpplan.CTMultipartExact|httpplan.CTJSONExact) &&
 				bytes.HasPrefix(origin, []byte("https://")) && len(referer) == len(origin)+1 &&
 				bytes.HasPrefix(referer, origin) && referer[len(origin)] == '/' {
 				screen.regions.timingHost = originHost
@@ -1551,7 +1552,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if pBatch.regions != nil {
 				bodyLimit = math.MaxInt
 			}
-			extractProjectedBody(bodyTrim, bodyData, reqBaseForBody, reqStrForBody, fd.ContentType, projectEntity(requestHTTPPlan, &requestHead, requestMedia), rawCT, pBatch, &sketch, bodyLimit)
+			extractProjectedBody(bodyTrim, bodyData, reqBaseForBody, reqStrForBody, fd.ContentType, projectEntity(httpplan.Request(), &requestHead, requestMedia), rawCT, pBatch, &sketch, bodyLimit)
 			scoreBodySemanticSignals2x(bodyData, bodySc, &httpBlock)
 		}
 		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
@@ -1563,7 +1564,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 			}
 			if fd.Method == "POST" && len(rawQuery) > 0 && pBatch.regions.indexReplacement == 0 &&
-				requestMedia.has(ctFormPrefix) {
+				requestMedia.has(httpplan.CTFormPrefix) {
 				if rep := findCrossLocationQueryFormConflict(pBatch); rep > 0 {
 					pBatch.regions.indexReplacement = rep
 				}
@@ -1648,7 +1649,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 		var start ragel.StartLine
 		var responseHead ragel.HTTPHead
-		_, remLines := responseHead.SplitStart(responseHTTPPlan, rawResp, &start)
+		_, remLines := responseHead.SplitStart(httpplan.Response(), rawResp, &start)
 		status := start.Code
 		fd.StatusCode = status
 		sClass := status / 100
@@ -1696,19 +1697,19 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			sketch.recordHash(field.Hash)
 			vBytes := field.Value(ln)
 			switch field.Role {
-			case hdrContentType:
+			case httpplan.HeaderContentType:
 				fd.RespContentType, responseMedia, _ = (*httpParamBatch)(nil).consumeMedia(vBytes, &control)
-			case hdrContentEncoding:
+			case httpplan.HeaderContentEncoding:
 				respContentEncoding = vBytes
-			case hdrSetCookie:
+			case httpplan.HeaderSetCookie:
 				sc.batch.stats.consumeSetCookie(control.SetCookie)
-			case hdrChallenge:
+			case httpplan.HeaderChallenge:
 				authChal = 0.85
-			case hdrLocation:
+			case httpplan.HeaderLocation:
 				if control.Lo != 0 {
 					authChal = 0.75
 				}
-			case hdrDisposition:
+			case httpplan.HeaderDisposition:
 				if control.Lo != 0 {
 					exportHdr = 0.92
 				}
@@ -1754,7 +1755,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		httpBlock[Dim2xHTTPRespAmpDump-88] = clamp01(math.Max(math.Max(respLog*0.75, amp*0.85), math.Max(lat*0.55, exportHdr)))
 
-		sc.analyzeProjectedResponse(respBody, projectEntity(responseHTTPPlan, &responseHead, responseMedia), &httpBlock, &sketch)
+		sc.analyzeProjectedResponse(respBody, projectEntity(httpplan.Response(), &responseHead, responseMedia), &httpBlock, &sketch)
 
 		// Joint Request-Response Attack Coupling [Dim2xHTTPCoupling = 117]
 		reqAtk := math.Max(float64(httpBlock[Dim2xHTTPMaxParamAtk-88]), float64(httpBlock[Dim2xHTTPDebugProbe-88]))
@@ -2274,7 +2275,7 @@ func scoreUserAgent2xBytes(sc *httpProtocolFlags, hasAcceptLang, hasSecFetch boo
 }
 
 func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
-	return extractProjectedBody(body, form, reqBase, reqStr, contentType, projectEntity(requestHTTPPlan, nil, declaredMedia(contentType)), rawCT, pb, sketch, limit)
+	return extractProjectedBody(body, form, reqBase, reqStr, contentType, projectEntity(httpplan.Request(), nil, declaredMedia(contentType)), rawCT, pb, sketch, limit)
 }
 
 func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string, media entityProjection, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
@@ -2288,13 +2289,13 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 		if mode := pb.regions.rpc; mode != 0 {
 			return pb.screenRPC(body, mode, sketch), 2
 		}
-	} else if media.active(entityRPC) {
+	} else if media.active(httpplan.EntityRPC) {
 		pb.current.container = httpRPC
 		if cnt, ok := dissectGRPCWebBody2x(body, contentType, pb, sketch, limit); ok {
 			return cnt, 2
 		}
 	}
-	isMultipart := media.active(entityMultipart)
+	isMultipart := media.active(httpplan.EntityMultipart)
 	if !isMultipart && len(body) > 16 && body[0] == '-' && body[1] == '-' {
 		isMultipart = pb.formHint
 	}
@@ -2310,7 +2311,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			return cnt, 2
 		}
 	}
-	if media.active(entityGraphQL) {
+	if media.active(httpplan.EntityGraphQL) {
 		pb.admitBulkBody(len(body), false)
 		pb.current.container = httpOpaque
 		pb.addBytes(LocBody, "_body", pb.fieldString(body), body)
@@ -2318,15 +2319,15 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 		return 1 + extra, 2
 	}
 	isJSON := body[0] == '{' || body[0] == '['
-	jsonType := media.active(entityJSON)
+	jsonType := media.active(httpplan.EntityJSON)
 	var records jsonFormat
 	if pb.regions != nil && pb.regions.screen {
-		jsonType = media.active(entityContainer)
-		if media.has(ctLines) {
+		jsonType = media.active(httpplan.EntityContainer)
+		if media.has(httpplan.CTLines) {
 			records = jsonLines
 		}
 		if isJSON && jsonType && records == jsonSingle {
-			records = pb.regions.framing.containerFormat(media.has(ctPlainJSON))
+			records = pb.regions.framing.containerFormat(media.has(httpplan.CTPlainJSON))
 		}
 		if isJSON && !jsonType {
 			isJSON = looksLikeJSONContainer(body)
@@ -2342,7 +2343,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			return 1, 1
 		}
 	}
-	formType := media.active(entityForm)
+	formType := media.active(httpplan.EntityForm)
 	pb.current.conflict = (isJSON && formType) || (jsonType && !isJSON && bytes.IndexByte(body, '=') >= 0)
 	if isJSON || jsonType {
 		pb.admitBulkBody(len(body), true)
@@ -2350,7 +2351,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			// Classify the actual document. An enabled extension need not
 			// have been used. Revoke RPC eligibility on the first extended
 			// token or additional root while scanning the body.
-			r.jsonRoot = jsonType && media.has(ctPlainJSON)
+			r.jsonRoot = jsonType && media.has(httpplan.CTPlainJSON)
 		}
 		return scanJSONLeaves2x(body, reqBase, reqStr, pb, sketch, limit, records)
 	}
@@ -2390,7 +2391,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 	// Only complete, explicitly typed bodies can be a single text
 	// field. Never assign this role to a sniffed or nested document.
 	whole := !pb.stats.Incomplete && (pb.regions != nil && pb.regions.screen || len(body) <= 512)
-	pb.current.markdown = whole && media.has(ctMarkdown)
+	pb.current.markdown = whole && media.has(httpplan.CTMarkdown)
 	pb.current.plainText = whole && plainTextDocument(contentType)
 	if pb.regions != nil && pb.regions.screen {
 		pb.admitBulkBody(len(body), false)
@@ -2415,8 +2416,8 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 	}
 	pb.current.markdown, pb.current.plainText = false, false
 	extraXML := 0
-	if (pb.regions != nil && pb.regions.screen || media.has(ctRawXML)) &&
-		(media.has(ctRawXML) || bytes.HasPrefix(body, []byte("<?xml")) || bytes.HasPrefix(body, []byte("<!DOCTYPE")) || bytes.HasPrefix(body, []byte("<soap"))) {
+	if (pb.regions != nil && pb.regions.screen || media.has(httpplan.CTRawXML)) &&
+		(media.has(httpplan.CTRawXML) || bytes.HasPrefix(body, []byte("<?xml")) || bytes.HasPrefix(body, []byte("<!DOCTYPE")) || bytes.HasPrefix(body, []byte("<soap"))) {
 		extraXML = pb.inspectXMLAndSOAPSupplementary(body, max(0, limit-1))
 	}
 	depth := bytes.Count(body[:minInt(len(body), 1024)], []byte("<")) / 2
@@ -3207,7 +3208,7 @@ func poolParamVectors2x(params []ParamSlot, hb *[40]float32) [88]float32 {
 }
 
 func (f *httpFlowScratch) analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *httpTokenSketch) {
-	f.analyzeProjectedResponse(body, projectEntity(responseHTTPPlan, nil, declaredMedia(respCT)), hb, sketch)
+	f.analyzeProjectedResponse(body, projectEntity(httpplan.Response(), nil, declaredMedia(respCT)), hb, sketch)
 }
 
 func (f *httpFlowScratch) analyzeProjectedResponse(body []byte, media entityProjection, hb *[40]float32, sketch *httpTokenSketch) {
@@ -3238,7 +3239,7 @@ func (f *httpFlowScratch) analyzeProjectedResponse(body []byte, media entityProj
 
 	// Bulk record dump / CSV / SQL dump signature
 	dumpScore := float64(hb[Dim2xHTTPRespAmpDump-88])
-	if media.active(entityDump) || sc.HasFlag(hr.insertInto) {
+	if media.active(httpplan.EntityDump) || sc.HasFlag(hr.insertInto) {
 		dumpScore = math.Max(dumpScore, 0.92)
 	}
 

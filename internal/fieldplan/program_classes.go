@@ -1,4 +1,4 @@
-package secvec
+package fieldplan
 
 import (
 	"math/bits"
@@ -10,8 +10,8 @@ import (
 // A program role names a lexical class. It carries no policy decision.
 // Prefixes and bounded versions are part of the same terminal, including
 // the exact-case rule for every prefix and the folded final name on Windows.
-const programPrefix = `(?:(?:/usr)?/bin/)?`
-const programVersion = `(?:[0-9]{1,3}(?:\.[0-9]{1,3}){0,2})?`
+const ProgramPrefix = `(?:(?:/usr)?/bin/)?`
+const ProgramVersion = `(?:[0-9]{1,3}(?:\.[0-9]{1,3}){0,2})?`
 
 type programGroup struct {
 	Role, Names   string
@@ -42,18 +42,20 @@ var programForms = func() *ragel.ASCIIClassifier {
 		if g.Fold {
 			group = "(?i:"
 		}
-		rules[i] = programPrefix + group + strings.ReplaceAll(name, " ", "|") + ")"
+		rules[i] = ProgramPrefix + group + strings.ReplaceAll(name, " ", "|") + ")"
 		if g.Version {
-			rules[i] += programVersion
+			rules[i] += ProgramVersion
 		}
 	}
-	return compileWireForms(rules[:]...)
+	return CompileWireForms(rules[:]...)
 }()
 
-func programClass(word []byte) string {
+func ProgramClass(word []byte) string {
 	mask := programForms.Classify(word)
 	if mask == 0 {
 		return ""
 	}
 	return programGroups[bits.TrailingZeros64(mask)].Role
 }
+
+func ProgramGroups() [len(programGroups)]programGroup { return programGroups }

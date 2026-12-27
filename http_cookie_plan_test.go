@@ -5,6 +5,10 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/secvec/internal/cookieplan"
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 func TestCookieFieldSeparation(t *testing.T) {
@@ -66,10 +70,10 @@ func TestCookieValueStamp(t *testing.T) {
 			if m.identifier || m.component != httpValueOnly {
 				t.Fatal("unrelated projection")
 			}
-			classes, mask := cookieForms.ClassifyWithMask(b.rawSlices[i])
-			classes |= cookieWindows.Classify(b.rawSlices[i])
-			if bits, _ := prototypeOnly.Matches(b.rawSlices[i]); bits&1 != 0 {
-				classes |= uint64(formContainsKey)
+			classes, mask := cookieplan.Forms().ClassifyWithMask(b.rawSlices[i])
+			classes |= cookieplan.Windows().Classify(b.rawSlices[i])
+			if bits, _ := fieldplan.PrototypeOnly().Matches(b.rawSlices[i]); bits&1 != 0 {
+				classes |= uint64(cookieplan.FormContainsKey)
 			}
 			if p := b.views.cookieMask[m.cookieProjection-1]; p[0] != mask[0] || p[1] != mask[1] {
 				t.Fatal("wrong raw mask")
@@ -126,13 +130,13 @@ func TestCookieGrammarRoleParity(t *testing.T) {
 	} {
 		for _, prefix := range []string{"", "; ", "a=v; ", " ; ; "} {
 			raw := []byte(prefix + s + ";tail=untouched")
-			cur := screenCookieFields.Read(raw)
+			cur := cookieplan.ScreenFields().Read(raw)
 			var ev ragel.CookieEvent
 			for cur.Next(&ev, nil, false) {
 				chunk := raw[ev.Start:ev.End]
 				expected := !ev.First && ev.Equal < 0 && orphanOperation(chunk)
-				actual := !ev.First && ev.Equal < 0 && fragmentOperation(chunk, ev.Has(cookieTerminal))
-				if actual != expected || (ev.First || ev.Equal >= 0) && ev.Has(cookieTerminal) {
+				actual := !ev.First && ev.Equal < 0 && fragmentOperation(chunk, ev.Has(cookieplan.Terminal))
+				if actual != expected || (ev.First || ev.Equal >= 0) && ev.Has(cookieplan.Terminal) {
 					t.Fatalf("bad declaration at [%d,%d) for %q", ev.Start, ev.End, raw)
 				}
 			}
@@ -143,7 +147,7 @@ func TestCookieGrammarRoleParity(t *testing.T) {
 func TestCookieGrammarOptionalValue(t *testing.T) {
 	for _, v := range []string{"", "v", "a+b", "a=b", "abc/def", "abc//def", "a..b", "hello world", "entry%20note", "中文", "data\x00", strings.Repeat("z", 128), strings.Repeat("z", 129)} {
 		raw := []byte("a=prior; b=" + v + "\t ; c=after")
-		cur := cookieFields.Read(raw)
+		cur := cookieplan.Fields().Read(raw)
 		var ev ragel.CookieEvent
 		if !cur.Next(&ev, nil, false) || ev.ExtraKnown {
 			t.Fatal("early activation")
@@ -152,7 +156,7 @@ func TestCookieGrammarOptionalValue(t *testing.T) {
 			t.Fatal("missing current pair")
 		}
 		got := ev.ExtraKnown && ev.ExtraForms == 1 && ev.End > ev.Equal+1
-		want := len(v) > 0 && len(v) <= 128 && overflowCookieValue.Classify([]byte(v)) == 1
+		want := len(v) > 0 && len(v) <= 128 && cookieplan.OverflowCookieValue().Classify([]byte(v)) == 1
 		if got != want {
 			t.Fatalf("wrong value class for %q", v)
 		}
@@ -166,11 +170,11 @@ func TestCookieGrammarPropertyAcrossChunks(t *testing.T) {
 	raw := []byte("theme=light; k=one%3Btwo; whoami; k=two; z=\"v\"; trailing")
 	for cut := 0; cut <= len(raw); cut++ {
 		var index ragel.CookieNames
-		batch := screenCookieFields.Read(raw)
+		batch := cookieplan.ScreenFields().Read(raw)
 		var store ragel.CookieNameStore
 		var scratch [128]byte
 		store.Reset(scratch[:])
-		reader := screenCookieFields.Reader(&store)
+		reader := cookieplan.ScreenFields().Reader(&store)
 		for i, chunk := range [][]byte{raw[:cut], raw[cut:]} {
 			for {
 				var got, want ragel.CookieEvent
@@ -192,21 +196,21 @@ func TestCookieGrammarPropertyAcrossChunks(t *testing.T) {
 
 func TestCookieGrammarOwnsPhysicalLine(t *testing.T) {
 	const req = "GET /hello HTTP/1.1\r\nCookie:  id=abc; abc=a b ; id=def  \t\r\nCookie: other=ok\r\nHost: example.test\r\n\r\n"
-	for _, g := range []*ragel.CookieGrammar{cookieFields, screenCookieFields} {
+	for _, g := range []*ragel.CookieGrammar{cookieplan.Fields(), cookieplan.ScreenFields()} {
 		var h ragel.HTTPHead
 		var start ragel.StartLine
 		var field ragel.HeaderLine
 		var ctl ragel.HTTPControl
 		var ids ragel.CookieNames
 		var key [48]byte
-		_, rest := h.SplitStart(requestHTTPPlan, []byte(req), &start)
+		_, rest := h.SplitStart(httpplan.Request(), []byte(req), &start)
 		cur := g.CookieHeaders()
 		pairs, dups, fields := 0, 0, 0
 		for len(rest) > 0 {
 			block := rest
 			var ln []byte
 			ln, rest, _ = h.OpenHeader(block, key[:], false, &field, &ctl, &cur)
-			if cur.InHeader() != (field.Role == hdrCookie) {
+			if cur.InHeader() != (field.Role == httpplan.HeaderCookie) {
 				t.Fatal("cookie role dispatched via an independent header scan")
 			}
 			if cur.InHeader() {
@@ -223,7 +227,7 @@ func TestCookieGrammarOwnsPhysicalLine(t *testing.T) {
 					t.Fatal("value trim")
 				}
 			}
-			if field.Role == hdrHost && string(field.Value(ln)) != "example.test" {
+			if field.Role == httpplan.HeaderHost && string(field.Value(ln)) != "example.test" {
 				t.Fatal("adjacent header")
 			}
 		}
@@ -253,7 +257,7 @@ func TestCookieNameRolesBeforeAdmission(t *testing.T) {
 				}
 				continue
 			}
-			want, uses := bindingOf(slot.name), keyUses(nameForms.Classify([]byte(slot.name)))
+			want, uses := bindingOf(slot.name), keyUses(fieldplan.NameForms().Classify([]byte(slot.name)))
 			if m.nameBinding != want || m.nameUses != uses {
 				t.Fatalf("%q index %d: got (%x,%x) want (%x,%x)", key, i, m.nameBinding, m.nameUses, want, uses)
 			}

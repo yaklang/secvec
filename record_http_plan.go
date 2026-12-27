@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
+)
 
 // The closed file grammar and the more permissive capture grammar bind
 // the same wire vocabulary. Acceptance and proof ordering stay here.
@@ -26,19 +29,19 @@ const (
 )
 
 func compileRecordHeaders(capture bool) *ragel.HeaderPlan {
-	var s headerSchema
-	s.add(recordForwarded, 0, "forwarded")
-	s.add(recordHost, recordCriticalFold, "host")
-	s.add(recordCL, recordCriticalFold, "content-length")
-	s.add(recordTE, recordCriticalFold, "transfer-encoding")
-	s.add(recordCT, recordCriticalFold, "content-type")
-	s.add(recordAccept, 0, "accept")
-	s.add(recordTrailer, 0, "trailer")
-	s.add(recordForwardedIP, 0, "x-forwarded-for", "x_forwarded_for", "x-custom-ip-authorization", "x-originating-ip")
-	s.add(recordHeader, recordAuthFold, "authorization", "proxy-authorization", "cookie")
-	s.add(recordHeader, recordCriticalFold, "x-api-key", "x-http-method-override", "x-method-override", "x-http-method",
+	var s httpplan.HeaderSchema
+	s.Add(recordForwarded, 0, "forwarded")
+	s.Add(recordHost, recordCriticalFold, "host")
+	s.Add(recordCL, recordCriticalFold, "content-length")
+	s.Add(recordTE, recordCriticalFold, "transfer-encoding")
+	s.Add(recordCT, recordCriticalFold, "content-type")
+	s.Add(recordAccept, 0, "accept")
+	s.Add(recordTrailer, 0, "trailer")
+	s.Add(recordForwardedIP, 0, "x-forwarded-for", "x_forwarded_for", "x-custom-ip-authorization", "x-originating-ip")
+	s.Add(recordHeader, recordAuthFold, "authorization", "proxy-authorization", "cookie")
+	s.Add(recordHeader, recordCriticalFold, "x-api-key", "x-http-method-override", "x-method-override", "x-http-method",
 		"x-original-url", "x-rewrite-url", "x-forwarded-host")
-	s.add(recordHeader, 0, "te", "x-forwarded-authorization", "x-authorization", "x-transfer-encoding", "transfer-encode",
+	s.Add(recordHeader, 0, "te", "x-forwarded-authorization", "x-authorization", "x-transfer-encoding", "transfer-encode",
 		"transfer_encoding", "content_length", "x-host", "x-http-host-override", "x-forwarded-server", "x-forwarded-prefix",
 		"x-forwarded-uri", "x-http-version", "x-user", "x-override-url", "x-envoy-original-path", "x-envoy-original-url",
 		"x-original-method", "connection", "upgrade", "sec-websocket-key", "sec-websocket-version", "http2-settings", "referer",
@@ -46,16 +49,16 @@ func compileRecordHeaders(capture bool) *ragel.HeaderPlan {
 	// Bind the excerpt vocabulary in the same dispatch table. The
 	// closed-file and trailer grammars keep their original key sets.
 	if capture {
-		s.add(requestDepth, 0, "depth")
-		s.add(requestDestination, 0, "destination", "x-target")
-		s.add(requestVia, 0, "via")
+		s.Add(requestDepth, 0, "depth")
+		s.Add(requestDestination, 0, "destination", "x-target")
+		s.Add(requestVia, 0, "via")
 	}
 	for i := range s {
 		if isForbiddenTrailerNameBytes([]byte(s[i].Name)) {
 			s[i].Class |= recordNoTrailer
 		}
 	}
-	return s.compile("", ragel.HeaderMark{Roles: []ragel.Role{recordHost}, Bytes: ",@", Mask: markHost})
+	return s.Compile("", ragel.HeaderMark{Roles: []ragel.Role{recordHost}, Bytes: ",@", Mask: httpplan.MarkHost})
 }
 
 var (
@@ -212,7 +215,7 @@ func compileRecordHTTP(strict bool) *ragel.RecordHTTPPlan {
 			{recordMultipartEssence, ragel.WordExact, "multipart/form-data"},
 		}
 	}
-	s := ragel.RecordHTTPSpec{Start: httpStartPlan, Headers: recordHeaders, StrictCRLF: strict,
+	s := ragel.RecordHTTPSpec{Start: httpplan.Start(), Headers: recordHeaders, StrictCRLF: strict,
 		Fields: []ragel.RecordHTTPField{
 			{Role: recordCL, DecimalLimit: 1 << 24},
 			{Role: recordTE, Media: recordTransfer},
@@ -220,9 +223,9 @@ func compileRecordHTTP(strict bool) *ragel.RecordHTTPPlan {
 		}}
 	if !strict {
 		s.Headers = captureHeaders
-		var ps headerSchema
-		ps.add(recordHeader, 0, "method", "path", "authority", "scheme", "protocol", "status", "setting", "rst-stream")
-		s.Pseudo = ps.compile("")
+		var ps httpplan.HeaderSchema
+		ps.Add(recordHeader, 0, "method", "path", "authority", "scheme", "protocol", "status", "setting", "rst-stream")
+		s.Pseudo = ps.Compile("")
 		m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
 			{Bit: recordFenceBit, Text: "\x60\x60\x60"}, {Bit: recordFenceBit, Text: "~~~"},
 			{Bit: requestMultipartBit, Text: "multipart/form-data"},

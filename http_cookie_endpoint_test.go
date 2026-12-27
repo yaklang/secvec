@@ -5,18 +5,20 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Use ordinary note/list delimiters. Only the suffix projections and
 // the pre-existing operand oracles are under comparison.
 func TestCookieOrdinaryEndpointDetail(t *testing.T) {
-	g, err := ragel.CompileCookieNamesWithFragmentPlan(ragel.CookieSchema{}, bindingKeys,
-		ragel.CookieFragmentPlan{Forms: compileWireForms("note ", "list,"), First: cookiePing, Prefixes: 3, ContinueAfter: "ol"})
+	g, err := ragel.CompileCookieNamesWithFragmentPlan(ragel.CookieSchema{}, fieldplan.BindingKeys(),
+		ragel.CookieFragmentPlan{Forms: fieldplan.CompileWireForms("note ", "list,"), First: cookieplan.Ping, Prefixes: 3, ContinueAfter: "ol"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err = g.WithFragmentSuffixes(cookieEndpoint(), cookieReference())
+	g, err = g.WithFragmentSuffixes(cookieplan.Endpoint(), cookieplan.Reference())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,8 +32,8 @@ func TestCookieOrdinaryEndpointDetail(t *testing.T) {
 		if !c.Next(&e, nil, false) {
 			t.Fatalf("case %d: no event", n)
 		}
-		f := fielddecision.CookieOperands{Width: e.End - e.Start, Ping: e.Has(cookiePing), Transfer: e.Has(cookieTransfer)}
-		d := fielddecision.CookieOperandDetail{Host: e.Has(cookieHostComplete), HostLetter: e.Has(cookieHostLetter), IPv4: e.Has(cookieHostIPv4), Reference: e.Has(cookieReferenceComplete)}
+		f := fielddecision.CookieOperands{Width: e.End - e.Start, Ping: e.Has(cookieplan.Ping), Transfer: e.Has(cookieplan.Transfer)}
+		d := fielddecision.CookieOperandDetail{Host: e.Has(cookieplan.HostComplete), HostLetter: e.Has(cookieplan.HostLetter), IPv4: e.Has(cookieplan.HostIPv4), Reference: e.Has(cookieplan.ReferenceComplete)}
 		p := fielddecision.ResolveCookieOperands(f, d)
 		if (p == fielddecision.OperandPresent) != want || p&(fielddecision.CheckPing|fielddecision.CheckTransfer) != 0 || f.Transfer != isList {
 			t.Fatalf("case %d: got %v want %v", n, p, want)

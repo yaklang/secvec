@@ -3,18 +3,19 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 var (
-	formNames        = compileFieldNames(commonNameWords, " \t/%=<>'\"\x60\x24{}();|\\")
+	formNames        = compileFieldNames(fieldplan.CommonNameWords(), " \t/%=<>'\"\x60\x24{}();|\\")
 	jsonNames        = compileFieldNames(nil, "<>'\"\x60\x24{}();|\\")
-	metadataNames    = compileFieldNames(commonNameWords, "")
+	metadataNames    = compileFieldNames(fieldplan.CommonNameWords(), "")
 	formFields       = compileFormFields(false)
 	screenFormFields = compileFormFields(true)
 )
 
 func compileFieldNames(words []string, special string) *ragel.NamePlan {
-	p, err := ragel.CompileNamePlan(ragel.NameSpec{Contains: words, Exact: commonReserved, Special: special})
+	p, err := ragel.CompileNamePlan(ragel.NameSpec{Contains: words, Exact: fieldplan.CommonReserved(), Special: special})
 	if err != nil {
 		panic(err)
 	}
@@ -27,7 +28,7 @@ func compileFormFields(screen bool) *ragel.FormPlan {
 		spec.ValueFlags[c] = uint16(f)
 	}
 	if screen {
-		spec.Objects = objectAssignments
+		spec.Objects = fieldplan.ObjectAssignments()
 		spec.MaxDepth = morpheme.MaxExprStackDepth
 		spec.MaxPartBytes = morpheme.MaxVerifySpanBytes
 	}

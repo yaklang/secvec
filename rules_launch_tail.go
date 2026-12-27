@@ -1,6 +1,10 @@
 package secvec
 
-import "net/netip"
+import (
+	"net/netip"
+
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // A status query alone is often a field name. Give it an execution role
 // only when a separator interrupts a scalar, or a whole substitution is
@@ -194,14 +198,14 @@ func separatedProgram(tail []byte) bool {
 	if separatedWord(tail) {
 		return true
 	}
-	if programClass(tail) == "shell" && string(tail) != "su" {
+	if fieldplan.ProgramClass(tail) == "shell" && string(tail) != "su" {
 		return true
 	}
 	i := 0
 	for i < len(tail) && tail[i] != ' ' && tail[i] != '\t' {
 		i++
 	}
-	if i == len(tail) || programClass(tail[:i]) != "transfer" {
+	if i == len(tail) || fieldplan.ProgramClass(tail[:i]) != "transfer" {
 		return false
 	}
 	dest := trimScalar(tail[i:])

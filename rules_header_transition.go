@@ -4,6 +4,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A scalar with a new header is not an HTTP framing error. Keep the
@@ -352,7 +353,7 @@ var lineDictionary = func() []ragel.LiteralBit {
 	}
 	return spec
 }()
-var lineOnly = compileFieldLiterals(lineDictionary)
+var lineOnly = fieldplan.CompileFieldLiterals(lineDictionary)
 
 const (
 	linePercent uint64 = 1 << iota

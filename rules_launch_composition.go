@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // Only accept one transition between two complete productions. In
 // particular a final word, a path or a naked status label is not a pipe.
 func linkedCommandMasked(b []byte, m *[4]uint64) bool {
@@ -69,7 +73,7 @@ func linkedCommandMasked(b []byte, m *[4]uint64) bool {
 	case string(programBase(filter)) == "base64":
 		return len(options) == 0 && shellOperation(src)
 	case eqFoldASCII(filter, "findstr") || eqFoldASCII(filter, "find"):
-		if programClass(op) != "windows" || !completeLaunchBytes(src) {
+		if fieldplan.ProgramClass(op) != "windows" || !completeLaunchBytes(src) {
 			return false
 		}
 		flag, key := programWord(options)
@@ -132,7 +136,7 @@ func transferredScript(args []byte) bool {
 		return false
 	}
 	tool, name := programWord(trimScalar(next))
-	if programClass(tool) != "shell" || string(programBase(tool)) == "su" || !nativeName(name) {
+	if fieldplan.ProgramClass(tool) != "shell" || string(programBase(tool)) == "su" || !nativeName(name) {
 		return false
 	}
 	url = trimScalar(url)
@@ -159,7 +163,7 @@ func nativeEscapedLaunch(op, args []byte) bool {
 		b[n] = op[i]
 		n++
 	}
-	if programClass(b[:n]) != "windows" {
+	if fieldplan.ProgramClass(b[:n]) != "windows" {
 		return false
 	}
 	b[n] = ' '

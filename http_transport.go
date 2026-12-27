@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 // decodeChunkedHTTPBody preserves the best-effort legacy prefix API.
@@ -19,7 +20,7 @@ func decodeChunkedHTTPBody(raw []byte, maxBytes int) ([]byte, int, bool) {
 var transferChunks = func() *ragel.ChunkPlan {
 	// This is an event limit, not a retained table. Keep the existing
 	// request field budget authoritative for ordinary traffic.
-	p, err := ragel.CompileChunkPlan(ragel.ChunkSpec{Trailers: requestHeaderPlan, MaxTrailers: 1 << 20})
+	p, err := ragel.CompileChunkPlan(ragel.ChunkSpec{Trailers: httpplan.RequestHeaderPlan(), MaxTrailers: 1 << 20})
 	if err != nil {
 		panic(err)
 	}
@@ -195,7 +196,7 @@ var forbiddenTrailerKeys = func() (set [257]bool) {
 		"x-role", "x-user", "x-http-method-override",
 		"x-forwarded-host",
 	} {
-		id := requestHeaderPlan.Identify([]byte(name)).ID
+		id := httpplan.RequestHeaderPlan().Identify([]byte(name)).ID
 		if id == 0 || set[id] {
 			panic("secvec: undeclared or duplicate trailer role " + name)
 		}
@@ -220,7 +221,7 @@ func (pb *httpParamBatch) chunkTrailer(raw []byte, h ragel.HeaderEvent) {
 		return
 	}
 	switch h.Role {
-	case hdrContentLength, hdrTransferEncoding, hdrHost, hdrContentType, hdrContentEncoding:
+	case httpplan.HeaderContentLength, httpplan.HeaderTransferEncoding, httpplan.HeaderHost, httpplan.HeaderContentType, httpplan.HeaderContentEncoding:
 		pb.stats.mark(HTTPFramingConflict)
 	}
 	key, value := raw[h.NameStart:h.NameEnd], raw[h.ValueStart:h.ValueEnd]

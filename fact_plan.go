@@ -4,8 +4,10 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 // The parser owns the symbols. A consumer may combine these independent
@@ -79,9 +81,9 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 		bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire})
 	}
 	return ragel.CompileFlow(ragel.FlowSchema{
-		Cookies:  ragel.FlowCookies{Grammar: screenCookieFields},
-		Request:  ragel.FlowHTTP{Plan: requestHTTPPlan, Form: entityForm, CaptureBody: true},
-		Response: ragel.FlowHTTP{Plan: responseHTTPPlan},
+		Cookies:  ragel.FlowCookies{Grammar: cookieplan.ScreenFields()},
+		Request:  ragel.FlowHTTP{Plan: httpplan.Request(), Form: httpplan.EntityForm, CaptureBody: true},
+		Response: ragel.FlowHTTP{Plan: httpplan.Response()},
 		Grammar: ragel.Schema{Grammar: ragel.Grammar{Triggers: []ragel.Trigger{
 			{When: ragel.InRole(flowForm), Enable: ragel.ProjectForm},
 			{When: ragel.AnyOf(ragel.InRole(flowValue), ragel.InRole(flowScalar)), Enable: ragel.ProjectPercent},

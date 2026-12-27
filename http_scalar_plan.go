@@ -2,7 +2,10 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // Both admission policies consume identical maximal identifier runs,
 // adjacent-pair evidence and folded literal facts. Only the delimited
@@ -17,15 +20,15 @@ const (
 	scalarEscList       = scalarWord + "(?:(?:[.~|:,]|%(?:7[cC]|3[aA]|2[cC]))" + scalarWord + ")*"
 )
 
-var scalarWireForms = compileWireForms(scalarList, scalarEscList)
+var scalarWireForms = fieldplan.CompileWireForms(scalarList, scalarEscList)
 
-var neutralScalarClass = compileWireForms("(?:[a-zA-Z]+(?:[._-][a-zA-Z]*)?|[._-][a-zA-Z]+)")
+var neutralScalarClass = fieldplan.CompileWireForms("(?:[a-zA-Z]+(?:[._-][a-zA-Z]*)?|[._-][a-zA-Z]+)")
 
 const scalarDest ragel.Class = 1
 
 var scalarWordPlan = func() *ragel.TextPlan {
 	s := ragel.TextSpec{
-		Forms:     compileWireForms(scalarJoining, "[vV][0-9]+(?:[.][0-9]+)+"),
+		Forms:     fieldplan.CompileWireForms(scalarJoining, "[vV][0-9]+(?:[.][0-9]+)+"),
 		WordStats: true,
 	}
 	for i, literal := range []string{"2852", "2130", "0177", "aced", "127.0.0.1"} {
@@ -246,8 +249,8 @@ func (w *HTTPRegionWorkspace) isStrictCleanHTTPFastScalar(index int, raw []byte,
 	return a.kind, a.strict
 }
 
-var shortActionForms = compileWireForms("(?i:id|sh|ls|nc|cp|mv|rm|dd|ps|zsh|php|env|pwd|dig|bash|pwsh|perl|ruby|curl|wget|ping|ncat|echo|uname|socat|python|whoami|getent|printf|netstat|hostname|ifconfig|ipconfig|nslookup|powershell)")
-var scalarTailForms = compileWireForms("(?i:yml|ini|cnf|cfg|xml|php|env|key|pem|sql|log|bak|old|swp|sav|com|net|org|fun|pro|tld|yaml|json|conf|save|toml|goog|live|site|local|tfvars|google|online|sqlite)", "(?i:class|cloud|xhtml|shtml|phtml)")
+var shortActionForms = fieldplan.CompileWireForms("(?i:id|sh|ls|nc|cp|mv|rm|dd|ps|zsh|php|env|pwd|dig|bash|pwsh|perl|ruby|curl|wget|ping|ncat|echo|uname|socat|python|whoami|getent|printf|netstat|hostname|ifconfig|ipconfig|nslookup|powershell)")
+var scalarTailForms = fieldplan.CompileWireForms("(?i:yml|ini|cnf|cfg|xml|php|env|key|pem|sql|log|bak|old|swp|sav|com|net|org|fun|pro|tld|yaml|json|conf|save|toml|goog|live|site|local|tfvars|google|online|sqlite)", "(?i:class|cloud|xhtml|shtml|phtml)")
 
 func isShortCommandActionWord(b []byte) bool {
 	return len(b) >= 2 && len(b) <= 10 && shortActionForms.Classify(b) != 0

@@ -5,6 +5,9 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 // Use the original fragment reducer only as a test oracle. Check offsets and
@@ -34,7 +37,7 @@ func TestCookieFragmentProjection(t *testing.T) {
 			if wire {
 				var h ragel.HTTPHead
 				var start ragel.StartLine
-				_, block := h.SplitStart(requestHTTPPlan, data, &start)
+				_, block := h.SplitStart(httpplan.Request(), data, &start)
 				cursor := batch.cookieGrammar().CookieHeaders()
 				var line ragel.HeaderLine
 				var control ragel.HTTPControl
@@ -53,7 +56,7 @@ func TestCookieFragmentProjection(t *testing.T) {
 			} else {
 				count, _ = extractCookiePairs(raw, data, whole, &batch, 24)
 			}
-			cursor := screenCookieFields.Read(raw)
+			cursor := cookieplan.ScreenFields().Read(raw)
 			var ev ragel.CookieEvent
 			i, fragments := 0, 0
 			for cursor.Next(&ev, nil, false) {
@@ -97,9 +100,9 @@ func TestCookieFragmentCompoundCues(t *testing.T) {
 		{"oak>/grove", true, false}, {"a|b", true, false}, {"A&B", true, false},
 		{"tea=Oak Grove", false, false}, {"=Oak Grove", false, false}, {"title=Mea'dow'", false, false},
 	} {
-		cursor := screenCookieFields.Read([]byte("; " + tc.text + "; Lake"))
+		cursor := cookieplan.ScreenFields().Read([]byte("; " + tc.text + "; Lake"))
 		var ev ragel.CookieEvent
-		if !cursor.Next(&ev, nil, false) || ev.Has(cookieCompoundCue) != tc.cue || ev.Has(cookieJoined) != tc.joined {
+		if !cursor.Next(&ev, nil, false) || ev.Has(cookieplan.CompoundCue) != tc.cue || ev.Has(cookieplan.Joined) != tc.joined {
 			t.Fatalf("case %d: compound cue mismatch", i)
 		}
 		if !cursor.Next(&ev, nil, false) || ev.FragmentFacts != 0 {
@@ -114,7 +117,7 @@ func TestCookieFragmentCompoundCues(t *testing.T) {
 func TestCookieFragmentRawBoundaries(t *testing.T) {
 	check := func(k int, text string) {
 		raw := []byte(text)
-		batch := screenCookieFields.Read(raw)
+		batch := cookieplan.ScreenFields().Read(raw)
 		var expected []ragel.CookieEvent
 		var ev ragel.CookieEvent
 		for batch.Next(&ev, nil, false) {
@@ -124,7 +127,7 @@ func TestCookieFragmentRawBoundaries(t *testing.T) {
 			compound := later && (strings.ContainsAny(s, " \t|&") ||
 				strings.Contains(s, ">") && strings.Contains(s, "/") ||
 				(strings.HasPrefix(s, "{") || strings.HasPrefix(s, "${")) && strings.Contains(s, ",") && strings.HasSuffix(s, "}"))
-			if ev.Has(cookieTerminal) != terminal || ev.Has(cookieCompoundCue) != compound {
+			if ev.Has(cookieplan.Terminal) != terminal || ev.Has(cookieplan.CompoundCue) != compound {
 				t.Fatalf("case %d event %d: role or boundary mismatch", k, len(expected))
 			}
 			if ev.Equal >= 0 && (ev.FragmentWords != 0 || ev.FragmentFacts != 0) {
@@ -132,18 +135,18 @@ func TestCookieFragmentRawBoundaries(t *testing.T) {
 			}
 			if ev.Equal < 0 {
 				span := raw[ev.Start:ev.End]
-				if len(span) <= 128 && ev.Has(cookieSimple) != shellOperation(span) ||
-					len(span) <= 12 && ev.Has(cookieDelay) != delayOperation(span) {
+				if len(span) <= 128 && ev.Has(cookieplan.Simple) != shellOperation(span) ||
+					len(span) <= 12 && ev.Has(cookieplan.Delay) != delayOperation(span) {
 					t.Fatalf("case %d: complete form mismatch", k)
 				}
-				if later && appliedOperation(span) && !compound && !ev.Has(cookieJoined) {
+				if later && appliedOperation(span) && !compound && !ev.Has(cookieplan.Joined) {
 					t.Fatalf("case %d: legacy operation lost all cues", k)
 				}
 			}
 			expected = append(expected, ev)
 		}
 		for cut := 0; cut <= len(raw); cut++ {
-			r := screenCookieFields.Reader(nil)
+			r := cookieplan.ScreenFields().Reader(nil)
 			index := 0
 			for j, chunk := range [][]byte{raw[:cut], raw[cut:]} {
 				for {
@@ -185,7 +188,7 @@ func TestCookieFragmentRawBoundaries(t *testing.T) {
 // The reference splits the first word only on SP/HTAB and trims the rest
 // with the full scalar alphabet, including VT and FF.
 func TestCookieFragmentOperandShapes(t *testing.T) {
-	forms := compileWireForms(fragmentCopyArgs+fragmentTrim, fragmentChangeArgs+fragmentTrim, fragmentRedirectTail)
+	forms := fieldplan.CompileWireForms(cookieplan.FragmentCopyArgs+cookieplan.FragmentTrim, cookieplan.FragmentChangeArgs+cookieplan.FragmentTrim, cookieplan.FragmentRedirectTail)
 	paths := []string{"/", "/books/a", "/tmp/", "/tmp/green", "/tmp/green/", "/tmp/a-b.C_2", "/var/tmp/blue", "/dev/shm/tea", "/tmp/茶", "/tmp/book:4", "note", ""}
 	gaps := []string{"", " ", "\t", "\r", "\v", "\f", " \v\t", "\t\r\n", "\v "}
 	for i, path := range paths {
@@ -226,20 +229,20 @@ func TestCookieFragmentContinuation(t *testing.T) {
 		"; 文档; Cloud%20Day; /library/title; Smile\t\x00; /a/b\tWide;  \r\n; autumn; ",
 	} {
 		raw := []byte(text)
-		cursor := screenCookieFields.Read(raw)
+		cursor := cookieplan.ScreenFields().Read(raw)
 		var ev ragel.CookieEvent
 		for i := 0; cursor.Next(&ev, nil, false); i++ {
 			var mask uint64
 			if ev.Equal < 0 {
 				span := raw[ev.Start:ev.End]
-				mask = cookieFragmentForms.Classify(span)
-				bits, _ := cookieFragmentForms.PrefixClasses(span)
-				mask |= bits & cookiePrefixes
-				if ev.Has(cookieStaged) != stagedMutation(span) || len(span) <= 128 && ev.Has(cookieRedirect) != redirectedCommand(span) {
+				mask = cookieplan.FragmentForms().Classify(span)
+				bits, _ := cookieplan.FragmentForms().PrefixClasses(span)
+				mask |= bits & cookieplan.Prefixes
+				if ev.Has(cookieplan.Staged) != stagedMutation(span) || len(span) <= 128 && ev.Has(cookieplan.Redirect) != redirectedCommand(span) {
 					t.Fatalf("case %d event %d: complete fact differed", k, i)
 				}
 			}
-			if ev.FragmentFacts>>(cookieSimple-1) != mask {
+			if ev.FragmentFacts>>(cookieplan.Simple-1) != mask {
 				t.Fatalf("case %d event %d: continuation differed", k, i)
 			}
 		}
@@ -250,14 +253,14 @@ func TestCookieFragmentPrefixRoles(t *testing.T) {
 	// Check that a suffix cannot erase a committed prefix or make a
 	// partial leading word exact. These phrases confer no terminal role.
 	raw := []byte("; nice afternoon; Nice afternoon; nice 早安; nicely done; PiNg 早安; pinging again; nice \t; nice meeting=June; Blue&Green notes")
-	var want = [...]ragel.FactID{cookieWrapper, 0, cookieWrapper, 0, cookiePing, 0, 0, 0, 0}
-	cur := screenCookieFields.Read(raw)
+	var want = [...]ragel.FactID{cookieplan.Wrapper, 0, cookieplan.Wrapper, 0, cookieplan.Ping, 0, 0, 0, 0}
+	cur := cookieplan.ScreenFields().Read(raw)
 	var ev ragel.CookieEvent
 	for i, role := range want {
-		if !cur.Next(&ev, nil, false) || ev.Has(cookieWrapper) != (role == cookieWrapper) || ev.Has(cookiePing) != (role == cookiePing) {
+		if !cur.Next(&ev, nil, false) || ev.Has(cookieplan.Wrapper) != (role == cookieplan.Wrapper) || ev.Has(cookieplan.Ping) != (role == cookieplan.Ping) {
 			t.Fatalf("event %d: wrong first-word fact", i)
 		}
-		if i == len(want)-1 && ev.Has(cookieLaunch) {
+		if i == len(want)-1 && ev.Has(cookieplan.Launch) {
 			t.Fatal("later space revived a rejected first token")
 		}
 		if orphanOperation(raw[ev.Start:ev.End]) {
@@ -268,10 +271,10 @@ func TestCookieFragmentPrefixRoles(t *testing.T) {
 		t.Fatal("extra fragment")
 	}
 	allocs := testing.AllocsPerRun(32, func() {
-		batch := screenCookieFields.Read(raw)
+		batch := cookieplan.ScreenFields().Read(raw)
 		for batch.Next(&ev, nil, false) {
 		}
-		r := screenCookieFields.Reader(nil)
+		r := cookieplan.ScreenFields().Reader(nil)
 		for _, chunk := range [][]byte{raw[:9], raw[9:]} {
 			for {
 				used, ok := r.Next(chunk, false, false, &ev)

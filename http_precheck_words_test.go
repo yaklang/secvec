@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 )
 
 func TestHTTPPreWordFacts(t *testing.T) {
@@ -144,7 +145,7 @@ func TestHTTPPreWordPrefixEvidence(t *testing.T) {
 			t.Fatal("word facts disagreed with the spelling oracle")
 		}
 		text := cookieWordsOnly.Start(p)
-		list := cookieParts.Start(p)
+		list := cookieplan.Parts().Start(p)
 		var a, z ragel.WordFacts
 		textStop, textStatus := text.FeedWordPrefixes(b, true, identifierLeadForms, func(v ragel.WordFacts) bool {
 			a = v

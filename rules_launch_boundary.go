@@ -1,6 +1,10 @@
 package secvec
 
-import "net/netip"
+import (
+	"net/netip"
+
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // A line separator inside text is common. Bind a control to a complete
 // address on one side and exactly one command on the other. A percent
@@ -65,7 +69,7 @@ func networkSequence(b []byte) bool {
 	case eqFoldASCII(name, "nslookup"):
 		name = []byte("nslookup")
 	}
-	if programClass(name) != "network" || len(rest) == 0 {
+	if fieldplan.ProgramClass(name) != "network" || len(rest) == 0 {
 		return false
 	}
 	i := 0

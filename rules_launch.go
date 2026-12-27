@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A prefix only wakes the reducer. Each track must finish the entire
@@ -462,7 +463,7 @@ func (s *launchState) word(b, w []byte) bool {
 		if !s.wrapped && s.beginTool(w) {
 			return true
 		}
-		s.program = programClass(w)
+		s.program = fieldplan.ProgramClass(w)
 		s.phase = launchOption
 		if s.program == "transfer" {
 			s.args.name = endpointTool(w)
@@ -611,7 +612,7 @@ func (s *launchState) word(b, w []byte) bool {
 			s.role, s.phase = launchPipeline, launchDone
 			return true
 		}
-		switch programClass(w) {
+		switch fieldplan.ProgramClass(w) {
 		case "shell", "python", "perl", "php", "ruby", "node", "lua":
 			if s.phase == launchFileReceiver {
 				s.phase = launchFile

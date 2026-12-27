@@ -1,9 +1,10 @@
-package secvec
+package cookieplan
 
 import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A dequoted sequence of letters cannot contain a path, flags or a
@@ -16,7 +17,7 @@ const cookieSingleNames = "id|whoami|hostname|pwd|groups|env|uname|printenv|ls"
 // balanced spellings with no effective join. Before the first letter any
 // number of empty pairs is inert. After that only a single final empty
 // pair or a single pair enclosing the entire word can be inert.
-func cookieJoinForms(names string) []string {
+func JoinForms(names string) []string {
 	const (
 		empty = `(?:''|"")`
 		marks = `['"]*`
@@ -27,16 +28,16 @@ func cookieJoinForms(names string) []string {
 		words[i] = strings.Join(strings.Split(w, ""), marks)
 	}
 	return []string{
-		begin + marks + "(?:" + strings.Join(words, "|") + ")" + marks + fragmentTrim,
-		begin + `(?:[A-Za-z]|` + fragmentQuotedPart + `)+` + fragmentTrim,
-		begin + empty + `*(?:[A-Za-z]+` + empty + `?|'[A-Za-z]+'|"[A-Za-z]+")` + fragmentTrim,
+		begin + marks + "(?:" + strings.Join(words, "|") + ")" + marks + FragmentTrim,
+		begin + `(?:[A-Za-z]|` + fragmentQuotedPart + `)+` + FragmentTrim,
+		begin + empty + `*(?:[A-Za-z]+` + empty + `?|'[A-Za-z]+'|"[A-Za-z]+")` + FragmentTrim,
 	}
 }
 
-const cookieDetailGuard = 1 // Details require a complete spelling.
+const DetailGuard = 1 // Details require a complete spelling.
 
 func cookieFragmentDetail() ragel.CookieFragmentPlan {
 	return ragel.CookieFragmentPlan{
-		Forms: compileWireForms(cookieJoinForms(cookieSingleNames)...), First: cookieJoinName,
+		Forms: fieldplan.CompileWireForms(JoinForms(cookieSingleNames)...), First: JoinName,
 	}
 }

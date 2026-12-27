@@ -9,13 +9,14 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 )
 
 // The reference grammar supplies the unchanged lazy admission path, with
 // no object facts from framing. No rule engine or external data is needed.
 func unprojectedCookie(t testing.TB) *ragel.CookieGrammar {
 	t.Helper()
-	g, err := ragel.CompileCookieSchema(cookieFieldSchema(true))
+	g, err := ragel.CompileCookieSchema(cookieplan.FieldSchema(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestCookieObjectAdmission(t *testing.T) {
 	} {
 		s := "theme=123; style=" + body
 		src := []byte(s)
-		x, y := runCookieAdmission(a, old, src, s), runCookieAdmission(b, screenCookieFields, src, s)
+		x, y := runCookieAdmission(a, old, src, s), runCookieAdmission(b, cookieplan.ScreenFields(), src, s)
 		if x != y || !reflect.DeepEqual(a.frame.batch.slots, b.frame.batch.slots) || !reflect.DeepEqual(a.frame.batch.stats, b.frame.batch.stats) ||
 			!reflect.DeepEqual(a.totals, b.totals) {
 			t.Fatalf("case %d changed framing or result %x/%x", i, x, y)
@@ -98,8 +99,8 @@ func TestCookieObjectAdmission(t *testing.T) {
 			// Only the projected grammar declares head outputs. Verify them
 			// against the standalone spelling before comparing shared state.
 			raw := b.frame.batch.rawSlices[j]
-			expected := cookieLeadFacts(cookieWindows.Classify(raw) >> 16)
-			if extension := cookieForms.Classify(raw); extension>>16 != 0 {
+			expected := cookieLeadFacts(cookieplan.Windows().Classify(raw) >> 16)
+			if extension := cookieplan.Forms().Classify(raw); extension>>16 != 0 {
 				expected |= cookieLeadFacts(extension >> 16)
 			}
 			if right.cookieHead != 0 && right.cookieHead != expected {
@@ -135,7 +136,7 @@ func TestCookieObjectWordDemand(t *testing.T) {
 	e.identifierWords = compileIdentifierPlan(&e.identRejectPairs)
 	for i, v := range []string{"sea", "sea%20green", "sea green", "%73ea%20green"} {
 		s := "style=%7B%22color%22%3A%22" + v + "%22%7D"
-		for _, g := range []*ragel.CookieGrammar{old, screenCookieFields} {
+		for _, g := range []*ragel.CookieGrammar{old, cookieplan.ScreenFields()} {
 			got := runCookieAdmission(w, g, []byte(s), s)
 			if (got != 0) != (i == 0) {
 				t.Fatalf("case %d word evidence", i)
@@ -150,7 +151,7 @@ func TestCookieObjectProjectionQuota(t *testing.T) {
 	v := "style=%7B%22color%22%3A%22green%22%7D; "
 	s := strings.Repeat(v, len(b.views.cookieMask)+1) + "theme=123456; other=%7B%22level%22%3A42%7D"
 	src := []byte(s)
-	x, y := runCookieAdmission(a, old, src, s), runCookieAdmission(b, screenCookieFields, src, s)
+	x, y := runCookieAdmission(a, old, src, s), runCookieAdmission(b, cookieplan.ScreenFields(), src, s)
 	if x != y || !reflect.DeepEqual(a.totals, b.totals) || !reflect.DeepEqual(a.frame.batch.stats, b.frame.batch.stats) {
 		t.Fatal("projection budget changed decisions")
 	}
@@ -161,7 +162,7 @@ func TestCookieObjectProjectionQuota(t *testing.T) {
 			t.Fatalf("aliased projection %d", j)
 		}
 	}
-	if runCookieAdmission(b, screenCookieFields, []byte("theme=123456"), "theme=123456") != 1 || b.views.fields[0].cookieObject != 0 {
+	if runCookieAdmission(b, cookieplan.ScreenFields(), []byte("theme=123456"), "theme=123456") != 1 || b.views.fields[0].cookieObject != 0 {
 		t.Fatal("reused field retained object facts")
 	}
 }
@@ -178,7 +179,7 @@ func BenchmarkCookieObjectAdmission(b *testing.B) {
 		for _, plan := range []struct {
 			name string
 			g    *ragel.CookieGrammar
-		}{{"Before", old}, {"After", screenCookieFields}} {
+		}{{"Before", old}, {"After", cookieplan.ScreenFields()}} {
 			b.Run(tc.name+"/"+plan.name, func(b *testing.B) {
 				src := []byte(tc.test)
 				w := cookieObjectWorkspace()

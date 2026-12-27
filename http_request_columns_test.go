@@ -4,6 +4,8 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 func TestRequestColumnViews(t *testing.T) {
@@ -26,7 +28,7 @@ func TestRequestColumnViews(t *testing.T) {
 	} {
 		line := []byte(tc.line)
 		var v ragel.StartLine
-		httpStartPlan.Line(line, false, &v)
+		httpplan.Start().Line(line, false, &v)
 		_, target, _, _, _ := requestFields(line, &v)
 		ambiguous := v.Ambiguous
 		_, record, _, unusual, ok := splitFirstRequestLine(line)
@@ -39,7 +41,7 @@ func TestRequestColumnViews(t *testing.T) {
 func TestWirePathLiteralViews(t *testing.T) {
 	line := []byte("GET / HTTP/1.1")
 	var v ragel.StartLine
-	httpStartPlan.Line(line, false, &v)
+	httpplan.Start().Line(line, false, &v)
 	for _, tc := range []struct {
 		path string
 		want httpWireAlertKind

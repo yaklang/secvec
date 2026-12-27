@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // The vocabulary, script ranges and evidence thresholds are policy.
 // Label boundaries, port syntax and ACE decoding belong to the host plan.
@@ -102,7 +105,7 @@ var destinationSyntax = func() *ragel.ReferencePlan {
 		Separators: "／＼∕⁄⧸",
 		Components: &ragel.ReferenceComponents{
 			Schemes: referenceWeb,
-			Terms: compileFieldLiterals([]ragel.LiteralBit{
+			Terms: fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
 				{Text: ".."}, {Text: ";."}, {Text: "models:/"}, {Text: "artifact_uri="},
 			}),
 			Extension: extensionForms,

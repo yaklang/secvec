@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // The caller has consumed an execution boundary. None of these
 // productions can borrow an argument from another field or line.
 func appliedOperation(b []byte) bool {
@@ -21,7 +25,7 @@ func braceCommaTransfer(b []byte) bool {
 		return false
 	}
 	prog, rest, ok := takeOperand(b, ',')
-	if !ok || programClass(prog) != "transfer" {
+	if !ok || fieldplan.ProgramClass(prog) != "transfer" {
 		return false
 	}
 	last := rest

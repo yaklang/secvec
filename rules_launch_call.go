@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // Reuse the matched-delimiter token stream for process APIs. The role
 // belongs to the complete call, not a method name in a string literal or
 // a list of unbound arguments. Nothing is evaluated.
@@ -54,7 +58,7 @@ func (p *browserCode) shellCall(prog, a, z int) bool {
 		return false
 	}
 	name, flag := p.text(prog), p.text(a)
-	switch programClass(name) {
+	switch fieldplan.ProgramClass(name) {
 	case "shell":
 		if string(flag) != "-c" {
 			return false

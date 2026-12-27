@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
+)
 
 const (
 	responseJSONClass ragel.Class = 1 << iota
@@ -34,10 +37,10 @@ var responseTextPlan = func() *ragel.ResponsePlan {
 }()
 
 func responseClasses(media entityProjection) ragel.Class {
-	if media.active(entityHTML) {
+	if media.active(httpplan.EntityHTML) {
 		return responseHTMLClass
 	}
-	if media.active(entityJSON) {
+	if media.active(httpplan.EntityJSON) {
 		return responseJSONClass
 	}
 	return 0

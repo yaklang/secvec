@@ -1,21 +1,24 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
+)
 
 var requestExcerptPlan = func() *ragel.RequestRecordPlan {
 	path, err := ragel.CompilePathSchema(ragel.PathSchema{Whole: recordTargetMask})
 	if err != nil {
 		panic(err)
 	}
-	var inline headerSchema
-	inline.add(recordHeader, 0, "host", "content-length", "transfer-encoding", "x-forwarded-for", "authorization")
+	var inline httpplan.HeaderSchema
+	inline.Add(recordHeader, 0, "host", "content-length", "transfer-encoding", "x-forwarded-for", "authorization")
 	fold, err := ragel.CompileLiteralMask([]ragel.LiteralBit{{Bit: 0, Text: "127.0.0.1"}, {Bit: 0, Text: "localhost"}})
 	if err != nil {
 		panic(err)
 	}
 	p, err := ragel.CompileRequestRecordPlan(ragel.RequestRecordSpec{
 		Records: capturedRecordPlan, Path: path,
-		Inline: inline.compile(""), Markers: []string{" http/1.1 ", " http/1.0 "}, MarkerOffset: 4, Continuation: fold,
+		Inline: inline.Compile(""), Markers: []string{" http/1.1 ", " http/1.0 "}, MarkerOffset: 4, Continuation: fold,
 	})
 	if err != nil {
 		panic(err)

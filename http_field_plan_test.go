@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 func TestNegotiationFieldRole(t *testing.T) {
@@ -132,7 +134,7 @@ func TestCookieTokenTracks(t *testing.T) {
 		}
 		view := []byte(id + "=x")
 		vm := computeBytePresenceMask(view)
-		forms, _ := screenCookieFields.ProjectSpelling(view)
+		forms, _ := cookieplan.ScreenFields().ProjectSpelling(view)
 		if decodedCookieToken(len(view), &vm, formChecked|uint16(forms)) || m.cookieWireToken(raw, &rm, true) != tc.sensor {
 			t.Fatalf("decoded form changed wire evidence for %q", tc.value)
 		}
@@ -167,7 +169,7 @@ func TestWireCookieConditionalForms(t *testing.T) {
 		if got := fielddecision.CookieAdmission(len(raw), cookieFormFacts(f.cookieWireForm(raw, &mask, &have))) == fielddecision.CookieMap; got != tc.mapOK {
 			t.Errorf("numeric map %q got %t", raw, got)
 		}
-		for _, forms := range []uint16{0, formChecked | uint16(cookieForms.Classify(raw))} {
+		for _, forms := range []uint16{0, formChecked | uint16(cookieplan.Forms().Classify(raw))} {
 			c := httpFieldMeta{wireForm: forms}
 			if got := w.cookieListField(&c, 0, raw, &mask); got != tc.partsOK {
 				t.Errorf("segment form %q/%x got %t", raw, forms, got)
@@ -260,7 +262,7 @@ func TestAdmissionWholeFieldProjection(t *testing.T) {
 			t.Errorf("address %q", b)
 		}
 	}
-	if f := extensionClasses([]byte("JsPx")); f&(extExec|extPrimary|extTail) != extExec|extPrimary|extTail {
+	if f := extensionClasses([]byte("JsPx")); f&(fieldplan.ExtExec|fieldplan.ExtPrimary|fieldplan.ExtTail) != fieldplan.ExtExec|fieldplan.ExtPrimary|fieldplan.ExtTail {
 		t.Fatalf("lost overlapping roles %x", f)
 	}
 	if hasTailExecExt([]byte("php")) || !hasTailExecExt([]byte("xPHP")) || hasTailPrimaryScriptExt([]byte("xPHP")) ||
@@ -370,7 +372,7 @@ func TestCookieListTransfer(t *testing.T) {
 	for i, text := range []string{"1234%7C5678", "9876%7c5432."} {
 		m := &fields[i]
 		raw := []byte(text)
-		m.wireForm = formChecked | uint16(cookieForms.Classify(raw))
+		m.wireForm = formChecked | uint16(cookieplan.Forms().Classify(raw))
 		mask := computeBytePresenceMask(raw)
 		if accepted := w.cookieListField(m, i, raw, &mask); accepted != (i == 0) {
 			t.Fatalf("unexpected list acceptance at %d", i)
@@ -458,14 +460,14 @@ func TestCookieProjectedKey(t *testing.T) {
 				}
 				v := b.rawSlices[i]
 				mask := computeBytePresenceMask(v)
-				bits, _ := prototypeOnly.MatchesMasked(v, &mask)
+				bits, _ := fieldplan.PrototypeOnly().MatchesMasked(v, &mask)
 				if m.cookieContainsKey(v, &mask, false) != (bits&1 != 0) || m.cookieContainsKey(v, &mask, true) != hasPrototypeBytesFoldMasked(v, &mask) {
 					t.Fatalf("key evidence %q %d", word, i)
 				}
 				if m.cookieProjection == 0 {
 					continue
 				}
-				if m.wireForm&formChecked != 0 && (m.wireForm&formContainsKey != 0) != (bits&1 != 0) {
+				if m.wireForm&formChecked != 0 && (m.wireForm&cookieplan.FormContainsKey != 0) != (bits&1 != 0) {
 					t.Fatal("wire fact mismatch")
 				}
 			}
@@ -481,7 +483,7 @@ func TestCookieRoleWindowIdentity(t *testing.T) {
 				b[257] = 'u'
 			}
 			raw := append([]byte("k="), b...)
-			cur := screenCookieFields.Read(raw)
+			cur := cookieplan.ScreenFields().Read(raw)
 			var e ragel.CookieEvent
 			if !cur.Next(&e, nil, false) {
 				t.Fatal("missing value")
@@ -492,18 +494,18 @@ func TestCookieRoleWindowIdentity(t *testing.T) {
 				}
 				continue
 			}
-			classes, _ := screenCookieFields.ProjectSpelling(b)
+			classes, _ := cookieplan.ScreenFields().ProjectSpelling(b)
 			if !e.Value.FormsKnown || e.Value.Forms != classes {
 				t.Fatalf("scope %d", length)
 			}
 			expected := hasMagicB64OrSerLead(b) || hasCaseSensitiveB64Magic(b)
 			flags := uint16(classes)
-			if (flags&formTransferPrefix != 0) != expected || (flags&formExcludedPosition != 0) != (length > 257) ||
-				(flags&formObjectHead != 0) != (b[0] == '%') {
+			if (flags&cookieplan.FormTransferPrefix != 0) != expected || (flags&cookieplan.FormExcludedPosition != 0) != (length > 257) ||
+				(flags&cookieplan.FormObjectHead != 0) != (b[0] == '%') {
 				t.Fatalf("window mismatch %s %d %x", start, length, flags)
 			}
 			veto := b[0] == '/' || b[0] == '-' || b[0] == 'P' || b[0]|32 == 'g' || b[0]|32 == 'y' || b[0]|32 == 'r'
-			if (flags&formExcludedHead != 0) != veto {
+			if (flags&cookieplan.FormExcludedHead != 0) != veto {
 				t.Fatalf("prefix mismatch %s", start)
 			}
 		}
@@ -531,7 +533,7 @@ func TestCookieWireFormsRemainIndependentOfAlphabetCapacity(t *testing.T) {
 				t.Fatal("committed beyond budget")
 			}
 		} else {
-			forms, mask := screenCookieFields.ProjectSpelling(v)
+			forms, mask := cookieplan.ScreenFields().ProjectSpelling(v)
 			if m.wireForm != formChecked|uint16(forms) {
 				t.Fatalf("value %d lost its form", checked)
 			}

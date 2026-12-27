@@ -1,57 +1,47 @@
-package secvec
+// Package cookieplan compiles the shared request Cookie grammar.
+// Classifiers are immutable. Dictionary accessors return caller-owned copies.
+package cookieplan
 
 import (
 	"regexp"
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-// Cookie and form values share the assignment grammar. The transport
-// chooses the field boundary and the meaning of '+'.
-var objectAssignments = func() *ragel.EncodedObjectPlan {
-	p, err := ragel.CompileEncodedObjectPlan(ragel.EncodedObjectSpec{
-		Prefix: "on", MinSingle: 24, MinRepeated: 40, Limit: maxArgumentBytes,
-		SingleVeto: "(", RepeatedVeto: "%+()<>\\;",
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
 const (
-	cookieTerminal ragel.FactID = iota + 1
-	cookieCompoundCue
-	cookieSimple
-	cookieDelay
-	cookieJoined
-	cookieStaged
-	cookieRedirect
-	cookieLaunch
-	cookiePrefixedJoin
-	cookieWrapper
-	cookiePing
-	cookieTransfer
-	cookieDynamicHead
-	cookieNice
-	cookieBuffer
-	cookieLock
-	cookieMake
-	cookieScript
-	cookieParallel
-	cookieDetached
-	cookieJoinName
-	cookieJoinBalanced
-	cookieJoinInert
-	cookieHostComplete
-	cookieHostLetter
-	cookieHostIPv4
-	cookieReferenceComplete
+	Terminal ragel.FactID = iota + 1
+	CompoundCue
+	Simple
+	Delay
+	Joined
+	Staged
+	Redirect
+	Launch
+	PrefixedJoin
+	Wrapper
+	Ping
+	Transfer
+	DynamicHead
+	Nice
+	Buffer
+	Lock
+	Make
+	Script
+	Parallel
+	Detached
+	JoinName
+	JoinBalanced
+	JoinInert
+	HostComplete
+	HostLetter
+	HostIPv4
+	ReferenceComplete
 	cookieNiceBody
 	cookieBufferBody
 	cookieLockBody
-	cookieMakeBody
+	MakeBody
 	cookieScriptBody
 	cookieParallelBody
 	cookieDetachedBody
@@ -61,9 +51,9 @@ const (
 // only to the remaining operands. shellOperation uses SP and HTAB throughout.
 const (
 	fragmentLaunchHead = `[A-Za-z_/][^\x00-\x20\x7f|&'"#\x60]*[ \t]`
-	fragmentTrim       = `[\x09-\x0d ]*`
-	fragmentGap        = `[ \t]` + fragmentTrim
-	fragmentBin        = programPrefix
+	FragmentTrim       = `[\x09-\x0d ]*`
+	fragmentGap        = `[ \t]` + FragmentTrim
+	fragmentBin        = fieldplan.ProgramPrefix
 	fragmentFile       = `/[a-zA-Z0-9_/.-]*`
 	fragmentStageFile  = `/(?:tmp|var/tmp|dev/shm)/[a-zA-Z0-9_/.-]*[a-zA-Z0-9_.-]`
 	fragmentSimple     = fragmentBin + `(?:id|whoami|hostname|pwd|groups|env|uname(?:[ \t]+-[a-zA-Z])?|printenv(?:[ \t]+[a-zA-Z][a-zA-Z0-9_]*)?|ls(?:[ \t]+-[a-zA-Z]+)?(?:[ \t]+` + fragmentFile + `)?)`
@@ -73,24 +63,24 @@ const (
 
 	// One leading '|' and/or a leading eval word can trim the remainder.
 	// A semicolon already ended this Cookie fragment.
-	fragmentJoinPrefix = `(?:\|` + fragmentTrim + `(?:eval` + fragmentGap + `)?|eval` + fragmentGap + `)`
+	fragmentJoinPrefix = `(?:\|` + FragmentTrim + `(?:eval` + fragmentGap + `)?|eval` + fragmentGap + `)`
 
 	// A pair containing '=' cannot commit as an orphan. That excludes
 	// assignment operands; all remaining stagedMutation shapes are regular.
-	fragmentCopyArgs     = fragmentGap + `(?:` + fragmentStageFile + fragmentGap + fragmentFile + `|` + fragmentFile + fragmentGap + fragmentStageFile + `)`
-	fragmentChangeArgs   = fragmentGap + `(?:-[A-Za-z]{1,5}` + fragmentGap + `)?` + fragmentStageFile
-	fragmentStage        = fragmentBin + `(?:(?:mv|cp)` + fragmentCopyArgs + `|(?:touch|mkdir|rmdir|rm)` + fragmentChangeArgs + `)` + fragmentTrim
-	fragmentRedirectTail = fragmentTrim + `>` + fragmentTrim + fragmentStageFile + fragmentTrim
-	fragmentRedirect     = fragmentTrim + fragmentSimple + fragmentRedirectTail
+	FragmentCopyArgs     = fragmentGap + `(?:` + fragmentStageFile + fragmentGap + fragmentFile + `|` + fragmentFile + fragmentGap + fragmentStageFile + `)`
+	FragmentChangeArgs   = fragmentGap + `(?:-[A-Za-z]{1,5}` + fragmentGap + `)?` + fragmentStageFile
+	fragmentStage        = fragmentBin + `(?:(?:mv|cp)` + FragmentCopyArgs + `|(?:touch|mkdir|rmdir|rm)` + FragmentChangeArgs + `)` + FragmentTrim
+	FragmentRedirectTail = FragmentTrim + `>` + FragmentTrim + fragmentStageFile + FragmentTrim
+	fragmentRedirect     = FragmentTrim + fragmentSimple + FragmentRedirectTail
 
 	// Only these classes survive arbitrary (including non-ASCII) suffixes.
-	cookiePrefixes = cookieLinkedPrefix | 1<<(cookieLaunch-cookieSimple) | 1<<(cookieWrapper-cookieSimple) | 1<<(cookiePing-cookieSimple) | 1<<(cookieTransfer-cookieSimple) | 1<<(cookieDynamicHead-cookieSimple) |
-		((1<<(cookieDetached-cookieNice+1))-1)<<(cookieNice-cookieSimple)
+	Prefixes = LinkedPrefix | 1<<(Launch-Simple) | 1<<(Wrapper-Simple) | 1<<(Ping-Simple) | 1<<(Transfer-Simple) | 1<<(DynamicHead-Simple) |
+		((1<<(Detached-Nice+1))-1)<<(Nice-Simple)
 )
 
-var cookieFragmentForms = compileCookiePrimary(
+var fragmentForms = compileCookiePrimary(
 	fragmentSimple,
-	`sleep`+fragmentGap+`[0-9]+`+fragmentTrim,
+	`sleep`+fragmentGap+`[0-9]+`+FragmentTrim,
 	fragmentJoinedWord,
 	fragmentStage,
 	fragmentRedirect,
@@ -99,7 +89,7 @@ var cookieFragmentForms = compileCookiePrimary(
 	// first gap, step rejects quotes (no assignment), '#' and backticks.
 	// The remaining operand is deliberately opaque to this prefix.
 	fragmentLaunchHead,
-	fragmentJoinPrefix+fragmentJoinedWord+fragmentTrim,
+	fragmentJoinPrefix+fragmentJoinedWord+FragmentTrim,
 	fragmentBin+`(?:nice|stdbuf|flock|make|script|ssh|parallel|nohup)[ \t]`,
 	`(?i:ping)[ \t]`,
 	`\$?\{`+fragmentBin+`(?:curl|wget),`,
@@ -140,8 +130,8 @@ func cookieFragmentSchema() ragel.Schema {
 			{ID: 12, Text: "}", Match: ragel.WordSuffix, Class: closeList},
 		},
 		Grammar: ragel.Grammar{Rules: []ragel.Production{
-			ragel.When(cookieTerminal, ragel.AllOf(ragel.InRole(ragel.CookieLaterFragment), ragel.HasClass(terminal))),
-			ragel.When(cookieCompoundCue, ragel.AllOf(ragel.InRole(ragel.CookieLaterFragment), ragel.AnyOf(
+			ragel.When(Terminal, ragel.AllOf(ragel.InRole(ragel.CookieLaterFragment), ragel.HasClass(terminal))),
+			ragel.When(CompoundCue, ragel.AllOf(ragel.InRole(ragel.CookieLaterFragment), ragel.AnyOf(
 				ragel.HasClass(compound),
 				ragel.AllOf(ragel.HasClass(redirect), ragel.HasClass(path)),
 				ragel.AllOf(ragel.HasClass(open), ragel.HasClass(comma), ragel.HasClass(closeList)),
@@ -150,38 +140,26 @@ func cookieFragmentSchema() ragel.Schema {
 	}
 }
 
-var recordKeyParts = []string{"alg", "jku", "x5u", "kid", "oast"}
-
-// The identifier and Cookie compilers consume the same escaped dictionary.
-var prototypeTerms, prototypePattern = func() ([]string, string) {
-	terms := make([]string, len(prototypeLiterals))
-	escaped := make([]string, len(terms))
-	for i, p := range prototypeLiterals {
-		terms[i], escaped[i] = p.Text, regexp.QuoteMeta(p.Text)
-	}
-	return terms, strings.Join(escaped, "|")
-}()
-
 // Both marker classes veto the same admission rule. The separate space
 // output is the sole trigger for identifier-word evidence in that rule.
 var cookieObjectForms = func() *ragel.ASCIIClassifier {
-	parts := []string{prototypePattern}
-	for _, part := range recordKeyParts {
+	parts := []string{fieldplan.PrototypePattern()}
+	for _, part := range fieldplan.RecordKeyParts() {
 		parts = append(parts, regexp.QuoteMeta(part))
 	}
-	return compileWireForms("(?si:.*(?:"+strings.Join(parts, "|")+").*)", "(?s:.* .*)")
+	return fieldplan.CompileWireForms("(?si:.*(?:"+strings.Join(parts, "|")+").*)", "(?s:.* .*)")
 }()
 
-func cookieFieldSchema(screen bool) ragel.CookieSchema {
+func FieldSchema(screen bool) ragel.CookieSchema {
 	spec := ragel.CookieSpec{
-		NameContains:  commonNameWords,
+		NameContains:  fieldplan.CommonNameWords(),
 		NameSpecial:   " \t/%<>'\"\x60\x24{}()|\\",
-		NameExact:     commonReserved,
+		NameExact:     fieldplan.CommonReserved(),
 		OrphanHeaders: []string{"host", "set-cookie", "location", "transfer-encoding", "content-length"},
 	}
 	if screen {
-		spec.Objects = objectAssignments
-		spec.Forms = cookieForms
+		spec.Objects = fieldplan.ObjectAssignments()
+		spec.Forms = forms
 		spec.MaxValueBytes = 2048
 		spec.MaxFormBytes = spec.MaxValueBytes
 	}
@@ -196,31 +174,31 @@ func cookieFieldSchema(screen bool) ragel.CookieSchema {
 }
 
 func compileCookieFields(screen bool) *ragel.CookieGrammar {
-	schema := cookieFieldSchema(screen)
+	schema := FieldSchema(screen)
 	var p *ragel.CookieGrammar
 	var err error
 	if screen {
 		p, err = ragel.CompileCookieNamesWithFragmentDetail(schema, cookieNameBindings, ragel.CookieFragmentPlan{
-			Forms: cookieFragmentForms, First: cookieSimple, Prefixes: cookiePrefixes,
+			Forms: fragmentForms, First: Simple, Prefixes: Prefixes,
 			ContinueAfter: " \t\r\n\v\f'\"|>,",
-		}, cookieFragmentDetail(), cookieDetailGuard)
+		}, cookieFragmentDetail(), DetailGuard)
 		if err == nil {
-			p, err = p.WithFragmentPrefixFilter(cookieLaunchPrefixes())
+			p, err = p.WithFragmentPrefixFilter(LaunchPrefixes())
 		}
 		if err == nil {
-			p, err = p.WithFragmentPrefixLimit(ragel.CookiePrefixLimit{On: cookieRedirect, Separator: '>', Trim: " \t\r\n\v\f", MaxBytes: 128})
+			p, err = p.WithFragmentPrefixLimit(ragel.CookiePrefixLimit{On: Redirect, Separator: '>', Trim: " \t\r\n\v\f", MaxBytes: 128})
 		}
 		if err == nil {
-			p, err = p.WithComparedFragmentSuffixes(cookieLinkedOperands(), cookieSuffixes()...)
+			p, err = p.WithComparedFragmentSuffixes(LinkedOperands(), Suffixes()...)
 		}
 		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
 		}
 		if err == nil {
-			p, err = p.WithValueContains(uint64(formContainsKey), prototypeTerms...)
+			p, err = p.WithValueContains(uint64(FormContainsKey), fieldplan.PrototypeTerms()...)
 		}
 		if err == nil {
-			p, err = p.WithValueWindows(cookieWindows)
+			p, err = p.WithValueWindows(windows)
 		}
 	} else {
 		p, err = ragel.CompileCookieSchema(schema)
@@ -231,50 +209,48 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 	return p
 }
 
-// Each word belongs to its original case policy. Windows cease on a
+// Each word belongs to its original case policy. windows cease on a
 // dead prefix and never inspect positions past the actual value.
-type cookieLeadFacts uint16
-
 const (
-	cookieHeadKnown cookieLeadFacts = 1 << iota
-	cookieEnvelope
-	cookieOpen
-	cookiePercentOpen
-	cookieTokenHead
-	cookieSerialization
-	cookieEscapeHead
-	cookieNumberLead
-	cookieHexOctet
-	cookieQuartet
-	cookieTransferPreview
-	cookieHexDigit
-	cookieFileClass
+	HeadKnown = 1 << iota
+	Envelope
+	Open
+	PercentOpen
+	TokenHead
+	Serialization
+	EscapeHead
+	NumberLead
+	HexOctet
+	Quartet
+	TransferPreview
+	HexDigit
+	FileClass
 )
 
-const cookieSerialPattern = `(?i:eyj|ro0a|gasv|aced|ac[ :\-]ed)`
-const cookieOtherPattern = `P[DHCGK]|BAh|UEs|TVq|Tzo|f0V|YTo|Czo|_wE`
+const SerialPattern = `(?i:eyj|ro0a|gasv|aced|ac[ :\-]ed)`
+const OtherPattern = `P[DHCGK]|BAh|UEs|TVq|Tzo|f0V|YTo|Czo|_wE`
 
-const cookiePaddingPattern = paddedPart + `(?:~` + paddedPart + `)*`
-const cookieSensorPattern = `[[:xdigit:]]{16,64}~` + paddedPart + `(?:[~|]` + paddedPart + `)*`
-const cookieExcludedPattern = `[/PgGyYrR-]`
-const cookieEscapePattern = `\+A|%2[Bb]`
+const PaddingPattern = paddedPart + `(?:~` + paddedPart + `)*`
+const SensorPattern = `[[:xdigit:]]{16,64}~` + paddedPart + `(?:[~|]` + paddedPart + `)*`
+const ExcludedPattern = `[/PgGyYrR-]`
+const EscapePattern = `\+A|%2[Bb]`
 
-var cookiePositionForm = compileWireForms(`u`)
+var positionForm = fieldplan.CompileWireForms(`u`)
 
-var cookieWindows = func() *ragel.FieldWindows {
-	head, err := compileWireForms(
-		cookieSerialPattern, cookieOtherPattern, cookieExcludedPattern, `[{%]`,
-		`(?s:.)`, `eyJ`, `[\{\[]`, `%[57][Bb]`, `[G_]`, cookieEscapePattern, `[0-9]`, `[2367]`,
+var windows = func() *ragel.FieldWindows {
+	head, err := fieldplan.CompileWireForms(
+		SerialPattern, OtherPattern, ExcludedPattern, `[{%]`,
+		`(?s:.)`, `eyJ`, `[\{\[]`, `%[57][Bb]`, `[G_]`, EscapePattern, `[0-9]`, `[2367]`,
 	).WithOutputs(
-		uint64(formTransferPrefix)|uint64(cookieSerialization)<<16, uint64(formTransferPrefix), uint64(formExcludedHead), uint64(formObjectHead),
-		uint64(cookieHeadKnown)<<16, uint64(cookieEnvelope)<<16, uint64(cookieOpen)<<16, uint64(cookiePercentOpen)<<16,
-		uint64(cookieTokenHead)<<16, uint64(cookieEscapeHead)<<16, uint64(cookieNumberLead)<<16, uint64(cookieHexDigit)<<16,
+		uint64(FormTransferPrefix)|uint64(Serialization)<<16, uint64(FormTransferPrefix), uint64(FormExcludedHead), uint64(FormObjectHead),
+		uint64(HeadKnown)<<16, uint64(Envelope)<<16, uint64(Open)<<16, uint64(PercentOpen)<<16,
+		uint64(TokenHead)<<16, uint64(EscapeHead)<<16, uint64(NumberLead)<<16, uint64(HexDigit)<<16,
 	)
 	if err != nil {
 		panic(err)
 	}
-	prefix, err := scalarTransfers.CompilePrefix(ragel.TransferPrefix{
-		Hex: uint64(cookieHexOctet) << 16, Base64: uint64(cookieQuartet) << 16, Preview: uint64(cookieTransferPreview) << 16,
+	prefix, err := fieldplan.ScalarTransfers().CompilePrefix(ragel.TransferPrefix{
+		Hex: uint64(HexOctet) << 16, Base64: uint64(Quartet) << 16, Preview: uint64(TransferPreview) << 16,
 	}, 1024)
 	if err != nil {
 		panic(err)
@@ -283,7 +259,7 @@ var cookieWindows = func() *ragel.FieldWindows {
 	if err != nil {
 		panic(err)
 	}
-	delayed := cookiePositionForm
+	delayed := positionForm
 	plan, err := ragel.CompileFieldWindows(
 		ragel.FieldWindow{Start: 0, Width: 8, Classifier: head},
 		ragel.FieldWindow{Start: 257, Width: 1, Classifier: delayed, Shift: 14},
@@ -294,7 +270,7 @@ var cookieWindows = func() *ragel.FieldWindows {
 	return plan
 }()
 
-var cookieFields, screenCookieFields = compileCookieFields(false), compileCookieFields(true)
+var fields, screenFields = compileCookieFields(false), compileCookieFields(true)
 
 var overflowCookieValue = func() *ragel.ASCIIClassifier {
 	p, err := ragel.CompileASCIIClassifier([]string{
@@ -311,22 +287,22 @@ var overflowCookieValue = func() *ragel.ASCIIClassifier {
 // and interior spellings have independent facts. The last bit marks a
 // complete projection. Keep the object and position slots in this order.
 const (
-	formAnalytics uint16 = 1 << iota
-	formFBDot
-	formQuotedHex
-	formHexParts
-	formKeyHex
-	formPadded
-	formSensor
-	formNumericMap
-	formLabelDollar
-	formDelimited
-	formContainsKey
-	formTransferPrefix
-	formExcludedHead
-	formObjectHead
-	formExcludedPosition
-	formComplete
+	FormAnalytics uint16 = 1 << iota
+	FormFBDot
+	FormQuotedHex
+	FormHexParts
+	FormKeyHex
+	FormPadded
+	FormSensor
+	FormNumericMap
+	FormLabelDollar
+	FormDelimited
+	FormContainsKey
+	FormTransferPrefix
+	FormExcludedHead
+	FormObjectHead
+	FormExcludedPosition
+	FormComplete
 )
 
 // Zero, one or two terminal padding bytes per token. Separators are
@@ -344,12 +320,12 @@ const (
 
 // The slash is permitted only when escaped. Each item owns its
 // punctuation and word boundaries in the decoded view.
-var cookieParts = func() *ragel.SegmentPlan {
+var parts = func() *ragel.SegmentPlan {
 	p, err := ragel.CompileSegmentPlan(ragel.SegmentSpec{
 		Alphabet:   "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-./",
 		Separators: "|", Escaped: "|/", EscapedOnly: "/",
 		NotFirst: "./", NotLast: ".", NoRepeat: "./",
-		MinItems: 2, MaxItems: 17, MaxWidth: 64, Literals: prototypeOnly,
+		MinItems: 2, MaxItems: 17, MaxWidth: 64, Literals: fieldplan.PrototypeOnly(),
 	})
 	if err != nil {
 		panic(err)
@@ -360,21 +336,21 @@ var cookieParts = func() *ragel.SegmentPlan {
 // Compile a necessary wire shape from the same declaration as the
 // decoded list. It can veto activation but never certify a value.
 var cookieListWire = func() string {
-	pat, ok := cookieParts.WirePattern()
+	pat, ok := parts.WirePattern()
 	if !ok {
 		panic("secvec: cookie list requires an ASCII wire grammar")
 	}
 	return pat
 }()
 
-var cookieSpellingForms = compileBoundedWireForms(544,
+var cookieSpellingForms = fieldplan.CompileBoundedWireForms(544,
 	`G[AS][12]\.[0-9]+(?:\.[0-9]+)*`,
 	`fb\.[0-9]{2,}(?:\.[0-9]+)*`,
 	`"[a-zA-Z0-9_-]{1,24}=[[:xdigit:]-]+"`,
 	`[[:xdigit:]-]{1,40}(?:\|[[:xdigit:]-]{1,40})+`,
 	`[a-zA-Z0-9+/_-]{16,}(?i:\?key=|%3fkey%3d)[[:xdigit:]]{16,64}`,
-	cookiePaddingPattern,
-	cookieSensorPattern,
+	PaddingPattern,
+	SensorPattern,
 	numericMap,
 	`[a-zA-Z0-9_-](?:[a-zA-Z0-9_-]|\$[a-z0-9])*`,
 	cookieListWire,
@@ -383,8 +359,8 @@ var cookieSpellingForms = compileBoundedWireForms(544,
 // The terminal label is part of the spelling, not a prefix. Its
 // accepting state is read at the committed value cut, before the next
 // separator. Other alphabets retain independent path semantics.
-var cookieForms = func() *ragel.ASCIIClassifier {
-	suffix, err := compileWireForms("[A-Za-z0-9_.-]*\\.(?:" + execExtensions + "|" + tailExtensions + ")").WithOutputs(uint64(cookieFileClass) << 16)
+var forms = func() *ragel.ASCIIClassifier {
+	suffix, err := fieldplan.CompileWireForms("[A-Za-z0-9_.-]*\\.(?:" + fieldplan.ExecExtensions + "|" + fieldplan.TailExtensions + ")").WithOutputs(uint64(FileClass) << 16)
 	if err != nil {
 		panic(err)
 	}
@@ -394,3 +370,19 @@ var cookieForms = func() *ragel.ASCIIClassifier {
 	}
 	return plan
 }()
+
+func Forms() *ragel.ASCIIClassifier { return forms }
+
+func FragmentForms() *ragel.ASCIIClassifier { return fragmentForms }
+
+func PositionForm() *ragel.ASCIIClassifier { return positionForm }
+
+func Windows() *ragel.FieldWindows { return windows }
+
+func Fields() *ragel.CookieGrammar { return fields }
+
+func ScreenFields() *ragel.CookieGrammar { return screenFields }
+
+func OverflowCookieValue() *ragel.ASCIIClassifier { return overflowCookieValue }
+
+func Parts() *ragel.SegmentPlan { return parts }

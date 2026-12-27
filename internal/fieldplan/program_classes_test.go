@@ -1,4 +1,4 @@
-package secvec
+package fieldplan
 
 import (
 	"strings"
@@ -12,7 +12,7 @@ func TestProgramSpelling(t *testing.T) {
 				w := prefix + word
 				verify := func(input string, want string) {
 					t.Helper()
-					if got := programClass([]byte(input)); got != want {
+					if got := ProgramClass([]byte(input)); got != want {
 						t.Fatalf("word %q got %q, want %q", input, got, want)
 					}
 				}
@@ -36,7 +36,7 @@ func TestProgramSpelling(t *testing.T) {
 	}
 	long := []byte(strings.Repeat("q", 100))
 	if n := testing.AllocsPerRun(100, func() {
-		if programClass(long) != "" {
+		if ProgramClass(long) != "" {
 			panic("unknown name matched")
 		}
 	}); n != 0 {

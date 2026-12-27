@@ -2,13 +2,16 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // The two alphabets and length bounds are part of the item grammar.
 // A final separator is optional, an empty interior item is not.
 const tagPair = `[a-zA-Z][a-zA-Z0-9_.-]{1,31}:[a-zA-Z0-9_][a-zA-Z0-9_./:-]{0,127}`
 
-var tagStart = compileWireForms(`(?s:.{0,34})(?:%3[aA]|:)`)
+var tagStart = fieldplan.CompileWireForms(`(?s:.{0,34})(?:%3[aA]|:)`)
 
 const (
 	textPrototype ragel.Class = 1 << iota
@@ -39,14 +42,14 @@ func compileAdmissionText(kind admissionGrammar, forms *ragel.ASCIIClassifier) *
 			s.Words = append(s.Words, ragel.Word{ID: ragel.WordID(len(s.Words) + 1), Text: v, Class: c, Match: mode, FoldASCII: fold})
 		}
 	}
-	for _, t := range prototypeLiterals {
+	for _, t := range fieldplan.PrototypeLiterals() {
 		add(textPrototype, ragel.WordContains, true, t.Text)
 	}
 	switch kind {
 	case admissionBrand:
 		add(textRepeated, ragel.WordContains, false, "..", "--")
 	case admissionRecord:
-		add(textRecordKey, ragel.WordContains, true, recordKeyParts...)
+		add(textRecordKey, ragel.WordContains, true, fieldplan.RecordKeyParts()...)
 	default:
 		add(textRepeated, ragel.WordContains, false, "..", "//", "--")
 		add(textKeyPart, ragel.WordContains, true, "eyj")
@@ -72,7 +75,7 @@ var (
 		return p
 	}()
 	displayText = compileAdmissionText(admissionLabel, nil)
-	tagText     = compileAdmissionText(admissionLabel, compileWireForms(tagPair+"(?:,"+tagPair+")+,?"))
+	tagText     = compileAdmissionText(admissionLabel, fieldplan.CompileWireForms(tagPair+"(?:,"+tagPair+")+,?"))
 )
 
 type admissionText struct {
@@ -279,8 +282,8 @@ func (m *httpFieldMeta) labelRoles(raw []byte, eng *payloadRulesEngine) byte {
 // A colon-separated record requires a declared key at the literal start.
 // An ampersand-separated record instead uses the committed decoded alphabet.
 // Neither the encoded suffix nor the value can establish the key by itself.
-var telemetryDots = compileFieldLiterals([]ragel.LiteralBit{{Text: ".."}})
-var telemetryID = compileWireForms(`[uU]?[iI][dD](?:=|%3[dD])`)
+var telemetryDots = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{{Text: ".."}})
+var telemetryID = fieldplan.CompileWireForms(`[uU]?[iI][dD](?:=|%3[dD])`)
 
 // Bind only complete wire fields. The permissive spelling remains available
 // to the main visitor even if this admission rule rejected the field.
@@ -350,7 +353,7 @@ func (w *HTTPRegionWorkspace) telemetryField(meta *httpFieldMeta, lane int, raw 
 // the form on the same spelling, including across chunk boundaries.
 const clientBrand = `[a-zA-Z0-9][a-zA-Z0-9_.: -]{0,46}[a-zA-Z0-9_.:-];[0-9](?:[0-9.]{0,30}[0-9])?`
 
-var clientBrandList = compileAdmissionText(admissionBrand, compileWireForms(clientBrand+`(?:\|`+clientBrand+`)*`))
+var clientBrandList = compileAdmissionText(admissionBrand, fieldplan.CompileWireForms(clientBrand+`(?:\|`+clientBrand+`)*`))
 
 func isStrictCleanClientHintBrandList(view []byte, mask *[4]uint64) bool {
 	if len(view) < 6 || len(view) > 512 || !maskHas(mask, ';') {

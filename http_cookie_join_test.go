@@ -5,16 +5,18 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Project a harmless substitute dictionary through the same grammar.
 // The oracle keeps only the counts and quote state of the original loop.
 func TestCookieJoinedOrdinary(t *testing.T) {
-	forms := cookieJoinForms("tea|te")
-	detail := ragel.CookieFragmentPlan{Forms: compileWireForms(forms...), First: cookieJoinName}
-	p, err := ragel.CompileCookieNamesWithFragmentDetail(cookieFieldSchema(true), bindingKeys,
-		ragel.CookieFragmentPlan{Forms: cookieFragmentForms, First: cookieSimple, Prefixes: cookiePrefixes, ContinueAfter: " \t\r\n\v\f'\"|>,"}, detail, cookieDetailGuard)
+	forms := cookieplan.JoinForms("tea|te")
+	detail := ragel.CookieFragmentPlan{Forms: fieldplan.CompileWireForms(forms...), First: cookieplan.JoinName}
+	p, err := ragel.CompileCookieNamesWithFragmentDetail(cookieplan.FieldSchema(true), fieldplan.BindingKeys(),
+		ragel.CookieFragmentPlan{Forms: cookieplan.FragmentForms(), First: cookieplan.Simple, Prefixes: cookieplan.Prefixes, ContinueAfter: " \t\r\n\v\f'\"|>,"}, detail, cookieplan.DetailGuard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,8 +63,8 @@ func TestCookieJoinedOrdinary(t *testing.T) {
 		if !c.Next(&e, nil, false) {
 			t.Fatal("missing fragment")
 		}
-		f := fielddecision.CookieOperands{Width: e.End - e.Start, Joined: e.Has(cookieJoined) || e.Has(cookiePrefixedJoin)}
-		d := fielddecision.CookieOperandDetail{Named: e.Has(cookieJoinName), Balanced: e.Has(cookieJoinBalanced), Inert: e.Has(cookieJoinInert)}
+		f := fielddecision.CookieOperands{Width: e.End - e.Start, Joined: e.Has(cookieplan.Joined) || e.Has(cookieplan.PrefixedJoin)}
+		d := fielddecision.CookieOperandDetail{Named: e.Has(cookieplan.JoinName), Balanced: e.Has(cookieplan.JoinBalanced), Inert: e.Has(cookieplan.JoinInert)}
 		v := fielddecision.ResolveCookieOperands(f, d)
 		n++
 		if v&fielddecision.CheckJoin != 0 || (v == fielddecision.OperandPresent) != oracle(s) {

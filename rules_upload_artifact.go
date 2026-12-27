@@ -4,9 +4,11 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"math/bits"
 	"strings"
+
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-var extensionForms = compileWireForms(execExtensions, alternateExtensions, primaryExtensions, tailExtensions, mediaExtensions, "(?i:phar)", "(?i:asp|aspx|ashx|asmx)", "(?i:exe|war|dll|bat|cmd|msi)", "(?i:htaccess|inc)", "(?i:jspx)", "(?i:jsp)")
+var extensionForms = fieldplan.CompileWireForms(fieldplan.ExecExtensions, fieldplan.AlternateExtensions, fieldplan.PrimaryExtensions, fieldplan.TailExtensions, fieldplan.MediaExtensions, "(?i:phar)", "(?i:asp|aspx|ashx|asmx)", "(?i:exe|war|dll|bat|cmd|msi)", "(?i:htaccess|inc)", "(?i:jspx)", "(?i:jsp)")
 
 func extensionClasses(ext []byte) uint64 {
 	if len(ext) < 2 || len(ext) > 5 {
@@ -14,9 +16,9 @@ func extensionClasses(ext []byte) uint64 {
 	}
 	return extensionForms.Classify(ext)
 }
-func isExecExt(ext []byte) bool          { return extensionClasses(ext)&extExec != 0 }
-func isPrimaryScriptExt(ext []byte) bool { return extensionClasses(ext)&extPrimary != 0 }
-func isSafeTailExt(ext []byte) bool      { return extensionClasses(ext)&extTail != 0 }
+func isExecExt(ext []byte) bool          { return extensionClasses(ext)&fieldplan.ExtExec != 0 }
+func isPrimaryScriptExt(ext []byte) bool { return extensionClasses(ext)&fieldplan.ExtPrimary != 0 }
+func isSafeTailExt(ext []byte) bool      { return extensionClasses(ext)&fieldplan.ExtTail != 0 }
 
 // Encoded and direct control spellings are emitted by the field program.
 var encodedFilenamePatterns = []miniMaskACPat{
@@ -214,16 +216,16 @@ const (
 
 var extensionTails = func() *ragel.LiteralMask {
 	var specs []ragel.LiteralBit
-	for _, word := range strings.Split(execSpellings, "|") {
+	for _, word := range strings.Split(fieldplan.ExecSpellings, "|") {
 		specs = append(specs, ragel.LiteralBit{Text: word, Bit: suffixExec}, ragel.LiteralBit{Text: "." + word, Bit: suffixDotted})
 	}
-	for _, word := range strings.Split(primarySpellings, "|") {
+	for _, word := range strings.Split(fieldplan.PrimarySpellings, "|") {
 		specs = append(specs, ragel.LiteralBit{Text: "." + word, Bit: suffixPrimary})
 	}
-	for _, word := range strings.Split(tailSpellings, "|") {
+	for _, word := range strings.Split(fieldplan.TailSpellings, "|") {
 		specs = append(specs, ragel.LiteralBit{Text: "." + word, Bit: suffixWidth + len(word)})
 	}
-	return compileFieldLiterals(specs)
+	return fieldplan.CompileFieldLiterals(specs)
 }()
 
 func hasTailPrimaryScriptExt(raw []byte) bool {

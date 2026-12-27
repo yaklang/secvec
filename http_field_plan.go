@@ -4,7 +4,9 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 const (
@@ -14,7 +16,7 @@ const (
 	quality    = `(?: *; *[qQ]=(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?))?`
 )
 
-var negotiationForms = compileWireForms(
+var negotiationForms = fieldplan.CompileWireForms(
 	mediaRange+quality+`(?: *, *`+mediaRange+quality+`)*`,
 	langRange+quality+`(?: *, *`+langRange+quality+`)*`,
 )
@@ -46,8 +48,8 @@ func (m *httpFieldMeta) acceptsNegotiation(name string, raw []byte, rm *[4]uint6
 // Classify a private or unprojected spelling with the same compiled
 // grammar. A committed value never returns to a wire reader.
 func (m *httpFieldMeta) cookieWireForm(raw []byte, rm *[4]uint64, haveMask *bool) uint16 {
-	if m.wireForm == 0 || (m.cookieHead&cookieHeadKnown == 0 && len(raw) > 0 && m.cookieProjection != 0) {
-		flags, mask := screenCookieFields.ProjectSpelling(raw)
+	if m.wireForm == 0 || (m.cookieHead&cookieplan.HeadKnown == 0 && len(raw) > 0 && m.cookieProjection != 0) {
+		flags, mask := cookieplan.ScreenFields().ProjectSpelling(raw)
 		m.commitCookieForms(flags)
 		if haveMask != nil && !*haveMask {
 			foldPreScanMask(&mask)
@@ -60,7 +62,7 @@ func (m *httpFieldMeta) cookieWireForm(raw []byte, rm *[4]uint64, haveMask *bool
 
 func (m *httpFieldMeta) acceptsKeyHex(raw []byte, rm *[4]uint64) bool {
 	return len(raw) >= 36 && len(raw) <= 384 &&
-		(maskHas(rm, '?') || maskHas(rm, '%')) && m.cookieWireForm(raw, rm, nil)&(formKeyHex|formTransferPrefix) == formKeyHex
+		(maskHas(rm, '?') || maskHas(rm, '%')) && m.cookieWireForm(raw, rm, nil)&(cookieplan.FormKeyHex|cookieplan.FormTransferPrefix) == cookieplan.FormKeyHex
 }
 
 // Intake for a raw spelling. A normalized track never enters this
@@ -94,10 +96,10 @@ func (m *httpFieldMeta) cookieContainsKey(b []byte, mask *[4]uint64, brackets bo
 		return true
 	}
 	if m != nil && m.wireForm&formChecked != 0 && !m.truncated && m.component == httpValueOnly {
-		return m.wireForm&formContainsKey != 0
+		return m.wireForm&cookieplan.FormContainsKey != 0
 	}
-	bits, _ := prototypeOnly.MatchesMasked(b, mask)
-	return bits&(1<<factPrototype) != 0
+	bits, _ := fieldplan.PrototypeOnly().MatchesMasked(b, mask)
+	return bits&(1<<fieldplan.FactPrototype) != 0
 }
 
 func (w *HTTPRegionWorkspace) cookieListField(meta *httpFieldMeta, lane int, raw []byte, rm *[4]uint64) bool {
@@ -117,7 +119,7 @@ func (w *HTTPRegionWorkspace) cookieListField(meta *httpFieldMeta, lane int, raw
 	if eng == nil {
 		return false
 	}
-	if meta.wireForm&formChecked != 0 && meta.wireForm&formDelimited == 0 {
+	if meta.wireForm&formChecked != 0 && meta.wireForm&cookieplan.FormDelimited == 0 {
 		return false
 	}
 	// The only allowed escapes are a separator and a slash. Neither
@@ -130,21 +132,21 @@ func (w *HTTPRegionWorkspace) cookieListField(meta *httpFieldMeta, lane int, raw
 	if maskHas(rm, '%') {
 		a := w.reserveLayer(meta, lane, n)
 		view = a.data[:n]
-		field := cookieParts.StartPercent(eng.identifierWords, containerPlan, view, nil)
+		field := cookieplan.Parts().StartPercent(eng.identifierWords, containerPlan, view, nil)
 		if err := field.ObserveLexicon(recordWords, &a.words); err != nil {
 			panic(err)
 		}
 		reject, status := field.FeedWordPrefixes(raw, true, identifierLeadForms, acceptIdentifierWord)
 		a.layer = field.Projection()
 		w.fieldViews(meta).lane[0] = a.layer
-		if status != 0 || reject || field.Parts.Bits[0]&(1<<factPrototype) != 0 {
+		if status != 0 || reject || field.Parts.Bits[0]&(1<<fieldplan.FactPrototype) != 0 {
 			return false
 		}
 		view, vm = view[:field.Parts.Bytes], &field.Parts.Mask
 	} else {
-		cur := cookieParts.Start(eng.identifierWords)
+		cur := cookieplan.Parts().Start(eng.identifierWords)
 		reject, status := cur.FeedWordPrefixes(raw, nil, true, identifierLeadForms, acceptIdentifierWord)
-		if status != 0 || reject || cur.Bits[0]&(1<<factPrototype) != 0 {
+		if status != 0 || reject || cur.Bits[0]&(1<<fieldplan.FactPrototype) != 0 {
 			return false
 		}
 	}
@@ -161,16 +163,16 @@ const (
 	labelScheme
 )
 
-var labelShape = compileWireForms(
+var labelShape = fieldplan.CompileWireForms(
 	`[a-zA-Z0-9_.]{24,}-[0-9]{10}-1\.[a-zA-Z0-9_.-]+`,
 	`[a-zA-Z0-9_.:|#$*-]*\.\.[a-zA-Z0-9_.:|#$*-]*`,
 	`[a-zA-Z0-9_.:|#$-]*--[a-zA-Z0-9_.:|#$-]*`,
 	`(?:[a-zA-Z0-9_:.-]|\$[A-Za-z_])+`,
 	`(?i:http|data:|phar:|file:)[a-zA-Z0-9_.:|#-]*`,
 )
-var labelVersion = compileWireForms(`FPID[0-9]\.[0-9]\.`)
-var labelToken = compileWireForms(`(?:[A-Za-z0-9+/_-]|%2[FfBb])+`)
-var labelTimestamp = compileWireForms(`=*(?:%3[Dd])*\.[0-9]{9,13}`)
+var labelVersion = fieldplan.CompileWireForms(`FPID[0-9]\.[0-9]\.`)
+var labelToken = fieldplan.CompileWireForms(`(?:[A-Za-z0-9+/_-]|%2[FfBb])+`)
+var labelTimestamp = fieldplan.CompileWireForms(`=*(?:%3[Dd])*\.[0-9]{9,13}`)
 var labelHead = ragel.Base64Frame{Outer: ragel.Base64Label{IgnoreCRLF: true}, Prefix: "gcp-", MinSize: 18}
 var labelLayer = ragel.Base64Label{TrimPadding: true, IgnoreCRLF: true}
 
@@ -281,11 +283,11 @@ const (
 	prototypeIdentifier
 )
 
-var identifierForms = compileWireForms(
+var identifierForms = fieldplan.CompileWireForms(
 	`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`,
 	`[A-Za-z0-9_-]+`,
 	`[A-Za-z0-9-]+`,
-	`[A-Za-z0-9_.-]*(?i:`+prototypePattern+`)[A-Za-z0-9_.-]*`,
+	`[A-Za-z0-9_.-]*(?i:`+fieldplan.PrototypePattern()+`)[A-Za-z0-9_.-]*`,
 )
 
 func isFastZeroSignalIdentifier(loc ParamLocation, raw []byte) bool {
@@ -303,9 +305,9 @@ func isFastZeroSignalIdentifier(loc ParamLocation, raw []byte) bool {
 // An address is eligible only for a complete mailbox and a permitted
 // terminal label. The second output suppresses all excluded suffixes
 // in the same traversal, even on names with multiple labels.
-var addressForms = compileWireForms(
+var addressForms = fieldplan.CompileWireForms(
 	`[A-Za-z0-9_](?:[a-zA-Z0-9+._-]*[a-zA-Z0-9_+-])?@[a-zA-Z0-9][a-zA-Z0-9-]*(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,12}`,
-	`[a-zA-Z0-9+._@-]*\.(?:`+execExtensions+`|(?i:local|localhost|internal))`,
+	`[a-zA-Z0-9+._@-]*\.(?:`+fieldplan.ExecExtensions+`|(?i:local|localhost|internal))`,
 )
 
 func isStrictCleanEmailAddr(view []byte, vm *[4]uint64) bool {
@@ -327,11 +329,11 @@ const (
 	hintText    = `[-A-Za-z0-9 +(),./:;=?_]`
 )
 
-var productForms = compileWireForms(
+var productForms = fieldplan.CompileWireForms(
 	`Mozilla/5\.0 `+commentForm+`(?:`+productText+`|`+commentForm+`)*`,
 	`.*(?:[;,][;,]|\.\.|//|--|(?i:compatible)).*`,
 )
-var hintForms = compileWireForms(
+var hintForms = fieldplan.CompileWireForms(
 	`"`+hintText+`*(?:"`+hintText+`*"`+hintText+`*)*"`,
 	`.*(?:/.*/|\.\.|--).*`,
 )
@@ -372,7 +374,7 @@ func (m *httpFieldMeta) clientHint(raw []byte, short bool) bool {
 func (m *httpFieldMeta) dollarCookie(raw []byte, mask *[4]uint64) bool {
 	// Plain labels are already a subset of the pipe alphabet.
 	// A complete pair also carries its key and assignment delimiter.
-	return m.component == httpValueOnly && len(raw) >= 6 && len(raw) <= 96 && maskHas(mask, '$') && m.cookieWireForm(raw, mask, nil)&formLabelDollar != 0
+	return m.component == httpValueOnly && len(raw) >= 6 && len(raw) <= 96 && maskHas(mask, '$') && m.cookieWireForm(raw, mask, nil)&cookieplan.FormLabelDollar != 0
 }
 
 // Delimiters have distinct roles. Only transport-decoded semicolons with
@@ -387,12 +389,12 @@ const (
 	labelProjected
 )
 
-var labelForms = compileWireForms(
+var labelForms = fieldplan.CompileWireForms(
 	`[^"]*`,
 	`(?:[^()]| \([A-Za-z ]*\))*`,
 	`(?s:;.*|.*;|.*(?:[^A-Za-z0-9];|;[^A-Za-z0-9]).*)`,
 )
-var labelSuffixes = compileWireForms(
+var labelSuffixes = fieldplan.CompileWireForms(
 	`(?:[^$]|\$[A-Za-z0-9_])*`,
 	`(?s:.*\$(?i:_get|_post|_request|_cookie|_server|_files|globals|argv|ifs|path).*)`,
 )
@@ -426,7 +428,7 @@ func (v *fieldProjections) labelSyntax(b []byte, decoded, interior bool) labelSy
 
 // The scheme spelling here is case sensitive. A header projected as
 // a pair or a truncated span is independent of the exposed value.
-var pageSchemes = compileWireForms("http://", "https://")
+var pageSchemes = fieldplan.CompileWireForms("http://", "https://")
 
 const webTLS uint16 = 1 << 1
 

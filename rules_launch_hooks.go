@@ -1,11 +1,15 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // A program option may itself own a complete command. Keep a quoted
 // value together. For a split value consume the option and its operand
 // before allowing the outer tool to resume with an archive filename.
 func shellOptionCommand(value []byte, tail [][]byte) bool {
 	p, body := programWord(value)
-	if programClass(p) != "shell" || string(programBase(p)) == "su" {
+	if fieldplan.ProgramClass(p) != "shell" || string(programBase(p)) == "su" {
 		return false
 	}
 	var flag, op []byte

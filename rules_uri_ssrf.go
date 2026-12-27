@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 type uriSSRFModule struct {
@@ -173,7 +174,7 @@ const (
 func compileHostProjection(names []miniMaskACPat) *ragel.AuthorityPlan {
 	s := ragel.AuthoritySpec{
 		Stops: "/?#\"')},;", BracketStops: "\"'<>",
-		Labels: compileBoundedWireForms(1024, "[1-9][0-9]{0,62}(?:\\.[a-z]{1,63})+\\.[a-z]{2,63}"),
+		Labels: fieldplan.CompileBoundedWireForms(1024, "[1-9][0-9]{0,62}(?:\\.[a-z]{1,63})+\\.[a-z]{2,63}"),
 	}
 	add := func(class ragel.Class, mode ragel.WordMatch, ts ...string) {
 		for _, t := range ts {

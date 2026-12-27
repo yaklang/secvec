@@ -20,7 +20,7 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"payload_field_decode.go",
 		"field_projections.go", "destination_plan.go",
 		"field_literals.go", "field_binding.go",
-		"http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_cookie_apply.go", "field_schema.go", "http_parameter_schema.go", "http_form_plan.go",
+		"http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_apply.go", "http_form_plan.go",
 		"island_words.go",
 		"island_symbols.go",
 		"payload_primitives.go",
@@ -33,9 +33,10 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"document.go",
 		"segmenter.go",
 		"canonical.go",
-		"compiled_rules.go", "http_header_values.go", "http_schema.go", "program_classes.go",
+		"compiled_rules.go", "http_header_values.go",
 		"vector_math.go", "fact_plan.go", "fact_input.go", "fact_terminal.go", "fact_project.go", "fact_cookie.go", "fact_session.go", "fact_prediction.go", "fact_scalar.go",
 	}
+	files = append(files, declarationSources(t)...)
 	ruleFiles, err := filepath.Glob("rules_*.go")
 	if err != nil {
 		t.Fatalf("glob rules_*.go failed: %v", err)
@@ -201,7 +202,7 @@ func TestRelativeReferenceGuard(t *testing.T) {
 // substring matcher here would undo the work sharing between consumers.
 func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, name := range []string{"field_literals.go", "scalar_record_plan.go", "http_scalar_plan.go", "http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_cookie_apply.go", "field_schema.go", "http_parameter_schema.go", "http_form_plan.go", "field_projections.go", "field_binding.go", "field_name_plan.go", "http_fast_ascii.go", "destination_plan.go", "island_words.go"} {
+	for _, name := range []string{"field_literals.go", "scalar_record_plan.go", "http_scalar_plan.go", "http_field_plan.go", "http_admission.go", "http_admission_text.go", "internal/cookieplan/http_cookie_plan.go", "http_cookie_apply.go", "internal/fieldplan/field_schema.go", "internal/fieldplan/http_parameter_schema.go", "http_form_plan.go", "field_projections.go", "field_binding.go", "field_name_plan.go", "http_fast_ascii.go", "destination_plan.go", "island_words.go"} {
 		f, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -215,7 +216,14 @@ func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 				switch v := n.(type) {
 				case *ast.ForStmt, *ast.RangeStmt:
 					if rng, ok := v.(*ast.RangeStmt); ok && name == "http_admission_text.go" && fn.Name.Name == "compileAdmissionText" {
-						if table, ok := rng.X.(*ast.Ident); ok && (table.Name == "values" || table.Name == "prototypeLiterals") {
+						if call, ok := rng.X.(*ast.CallExpr); ok && len(call.Args) == 0 {
+							if ref, ok := call.Fun.(*ast.SelectorExpr); ok && ref.Sel.Name == "PrototypeLiterals" {
+								if pkg, ok := ref.X.(*ast.Ident); ok && pkg.Name == "fieldplan" {
+									break
+								}
+							}
+						}
+						if table, ok := rng.X.(*ast.Ident); ok && table.Name == "values" {
 							break
 						}
 					}

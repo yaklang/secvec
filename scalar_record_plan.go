@@ -1,11 +1,14 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // Prefix selection and strict object validation have different contracts.
 // The prefix consumer keeps the first spelling of each exact key, including
 // non-string values, even when a later member is unfinished.
-var tokenHeaderFields = compileWireForms("alg", "kid", "jku", "x5u")
+var tokenHeaderFields = fieldplan.CompileWireForms("alg", "kid", "jku", "x5u")
 
 type tokenHeader struct {
 	data   []byte
@@ -65,12 +68,12 @@ var tokenSeries = func() *ragel.RunSeriesPlan {
 	return p
 }()
 
-var tokenRoleForms = compileWireForms(`(?i:authorization|proxy-authorization|x-auth-token|access_token|id_token|refresh_token|token|jwt|auth_token)`)
+var tokenRoleForms = fieldplan.CompileWireForms(`(?i:authorization|proxy-authorization|x-auth-token|access_token|id_token|refresh_token|token|jwt|auth_token)`)
 
-var tokenPrivilege = compileFieldLiterals([]ragel.LiteralBit{
+var tokenPrivilege = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
 	{Text: `"admin"`}, {Text: `"root"`}, {Text: `"superuser"`}, {Text: `"system"`}, {Text: `"role":"admin"`}, {Text: `"is_admin":true`},
 })
-var tokenKeyIndicators = compileFieldLiterals([]ragel.LiteralBit{
+var tokenKeyIndicators = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
 	{Text: "../"}, {Text: "..\\"}, {Text: "/dev/null"}, {Text: "/proc/"}, {Text: "/etc/"},
 	{Text: "' union "}, {Text: "\" union "}, {Text: "|"}, {Text: ";"},
 })

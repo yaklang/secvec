@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 const (
@@ -67,12 +68,12 @@ var partMediaPlan = func() *ragel.MediaPlan {
 }()
 
 var partHeaders = func() *ragel.HeaderPlan {
-	var s headerSchema
-	s.add(partDisposition, 0, "content-disposition")
-	s.add(partContentType, 0, "content-type")
-	s.add(partTransfer, 0, "content-transfer-encoding")
-	s.add(partMetadata, 0, "content-id", "content-length")
-	return s.compile("", ragel.HeaderMark{Roles: []ragel.Role{partContentType}, Bytes: "<>'\"\x60${}();|\\", Mask: markStatement})
+	var s httpplan.HeaderSchema
+	s.Add(partDisposition, 0, "content-disposition")
+	s.Add(partContentType, 0, "content-type")
+	s.Add(partTransfer, 0, "content-transfer-encoding")
+	s.Add(partMetadata, 0, "content-id", "content-length")
+	return s.Compile("", ragel.HeaderMark{Roles: []ragel.Role{partContentType}, Bytes: "<>'\"\x60${}();|\\", Mask: httpplan.MarkStatement})
 }()
 
 func compileMultipart(parts int) *ragel.MultipartPlan {
@@ -193,7 +194,7 @@ func (m *multipartProjection) header(e ragel.MultipartHeader) {
 				}
 			}
 		}
-		if e.ValueTags&markStatement != 0 {
+		if e.ValueTags&httpplan.MarkStatement != 0 {
 			if h.marked == nil {
 				h.marked = h.ct
 			} else if len(h.more) < m.limit-1 {

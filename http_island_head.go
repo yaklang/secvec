@@ -6,6 +6,8 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"regexp"
 	"strings"
+
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 const (
@@ -28,7 +30,7 @@ var islandPrefix = func() *ragel.ASCIIClassifier {
 		}
 		expr[i] = trivia + "(?i:" + strings.Join(escaped, "|") + ")"
 	}
-	return compileWireForms(expr[:]...)
+	return fieldplan.CompileWireForms(expr[:]...)
 }()
 
 var headContinue = ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")

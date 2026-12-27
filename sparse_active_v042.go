@@ -10,7 +10,9 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 func unsafeStrBytes(s string) []byte {
@@ -24,7 +26,7 @@ func unsafeStrBytes(s string) []byte {
 // A hinted assignment still requires exact validation before projection.
 func mayMatchEncodedScalarFast(raw []byte, rm *[4]uint64) bool {
 	return mayBeEncodedScalarMask(raw, rm) &&
-		(scalarTransfers.Hex(raw).Kind() != ragel.NoTransfer || len(raw) <= 344 && scalarTransfers.MayField(raw, rm))
+		(fieldplan.ScalarTransfers().Hex(raw).Kind() != ragel.NoTransfer || len(raw) <= 344 && fieldplan.ScalarTransfers().MayField(raw, rm))
 }
 
 func isStrictCleanPctISOTimestamp(raw []byte) bool {
@@ -1214,12 +1216,12 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 			haveMask = true
 		}
 		if (rm[2] | rm[3]) == 0 {
-			if n >= 16 && n <= 1536 && fm.cookieHead&cookieEnvelope != 0 && !maskHas(&rm, '.') &&
+			if n >= 16 && n <= 1536 && fm.cookieHead&cookieplan.Envelope != 0 && !maskHas(&rm, '.') &&
 				fm.labelRoles(raw, w.engine)&labelAdmission != 0 {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimB64JWTLike+1), 0.85, nil)
 				return true
 			}
-			if (fm.cookieHead&cookieOpen != 0 && !maskHas(&rm, '%') || n >= 6 && fm.cookieHead&cookiePercentOpen != 0) &&
+			if (fm.cookieHead&cookieplan.Open != 0 && !maskHas(&rm, '%') || n >= 6 && fm.cookieHead&cookieplan.PercentOpen != 0) &&
 				w.cookieRecordField(fm, lane, raw, &rm) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimStructuredLike+1), 0.80, nil)
 				return true
@@ -1229,9 +1231,9 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				return true
 			}
 			if n >= 6 && !maskHas(&rm, '%') &&
-				((!maskHas(&rm, '.') && (maskHas(&rm, '~') || fm.cookieHead&cookieTokenHead != 0) && fm.cookieWireToken(raw, &rm, true)) ||
+				((!maskHas(&rm, '.') && (maskHas(&rm, '~') || fm.cookieHead&cookieplan.TokenHead != 0) && fm.cookieWireToken(raw, &rm, true)) ||
 					(fm.dollarCookie(raw, &rm) && !hasTailExecExt(raw))) &&
-				fm.cookieHead&cookieSerialization == 0 &&
+				fm.cookieHead&cookieplan.Serialization == 0 &&
 				!mayInspectObfuscatedParam(raw, &rm, &rm, &f, fm, false) &&
 				fm.passesEncodedGuard(LocCookie, raw, raw, &rm, &rm) &&
 				!fm.cookieContainsKey(raw, &rm, true) {
@@ -1611,8 +1613,8 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		if st.Backslashes == 0 && f.loc != LocPath {
 			const protoChars1 = (uint64(1) << ('[' - 64)) | (uint64(1) << (']' - 64)) | (uint64(1) << ('_' - 64)) |
 				(uint64(1) << ('p' - 64)) | (uint64(1) << ('P' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('C' - 64))
-			rawKey := meta.cookieName&cookieNameKey != 0
-			if meta.cookieName&cookieNameBound == 0 && n >= 5 && (st.RawByteMask[1]&protoChars1) != 0 {
+			rawKey := meta.cookieName&cookieplan.NameKey != 0
+			if meta.cookieName&cookieplan.NameBound == 0 && n >= 5 && (st.RawByteMask[1]&protoChars1) != 0 {
 				rawKey = fieldPrototype(sc, false, raw, &st.RawByteMask)
 			}
 			if !st.HasDecoded && st.URLEncBytes == 0 && !rawKey {
@@ -1631,8 +1633,8 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	}
 	isCookiePair := meta.component == httpPair && f.loc == LocCookie && meta.argument == 0
 	if isCookiePair {
-		if meta.cookieName&cookieNameBound != 0 {
-			isCookiePair = meta.cookieName&cookieNameKey == 0
+		if meta.cookieName&cookieplan.NameBound != 0 {
+			isCookiePair = meta.cookieName&cookieplan.NameKey == 0
 		} else {
 			isCookiePair = !hasPrototypeBytesFold(unsafeStrBytes(f.name))
 		}

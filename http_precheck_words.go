@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 func mustHTTPWordReduction(s ragel.WordReductionSpec) *ragel.WordReduction {
@@ -32,7 +33,7 @@ func compileHTTPPreWords(exact *ragel.ExactWords) *ragel.WordReduction {
 	}
 	return mustHTTPWordReduction(ragel.WordReductionSpec{
 		Exact: exact, Whole: shortActionForms,
-		Prefix:  compileWireForms("(?i:" + strings.Join(pairs, "|") + ")"),
+		Prefix:  fieldplan.CompileWireForms("(?i:" + strings.Join(pairs, "|") + ")"),
 		Decimal: true, URLPreview: true,
 	})
 }
@@ -53,7 +54,7 @@ func (s *httpPreWords) observe(w ragel.WordFacts) bool {
 
 // The first prefix is case sensitive. The second uses the same ASCII
 // folding and optional separator as the existing identifier lead check.
-var identifierLeadForms = compileWireForms("P[DH]", "(?i:eyj|ro0a|gasv|ac[- :]?ed)")
+var identifierLeadForms = fieldplan.CompileWireForms("P[DH]", "(?i:eyj|ro0a|gasv|ac[- :]?ed)")
 var identifierPreWords = mustHTTPWordReduction(ragel.WordReductionSpec{Prefix: identifierLeadForms, OmitFieldStats: true})
 
 func acceptIdentifierWord(w ragel.WordFacts) bool {

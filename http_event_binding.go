@@ -2,7 +2,10 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // The compact grammar permits no gaps or escapes. Keep the offset of
 // each key and the byte lengths of that key and its scalar. The four
@@ -23,7 +26,7 @@ func reduceBoundEvent(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
 	count, n := r[labelCount], uint64(t.End()-t.Start())
 	switch phase {
 	case eventKeyName:
-		if count < 4 && t.Start() <= maxArgumentBytes && n <= 10 {
+		if count < 4 && t.Start() <= fieldplan.MaxArgumentBytes && n <= 10 {
 			r[eventOffsets] |= uint64(t.Start()) << (16 * count)
 			r[eventWidths] |= n << (16 * count)
 		}

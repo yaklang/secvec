@@ -5,6 +5,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Keep role-specific vocabulary in SecVec. The compiled plan owns key
@@ -122,7 +123,7 @@ func compileFieldRecord(spaces bool) *ragel.RecordPlan {
 	}
 	// The ordinary member alphabet is the URL word alphabet plus a dot.
 	// A dot terminates preview eligibility and starts terminal matching.
-	t := ragel.RecordTextSpec{Terminal: extensionTails, TerminalFrom: '.', Path: artifactPath, FollowedBy: extTail}
+	t := ragel.RecordTextSpec{Terminal: extensionTails, TerminalFrom: '.', Path: artifactPath, FollowedBy: fieldplan.ExtTail}
 	if !spaces {
 		t.MemberPreviewMax = 128
 	}
@@ -174,7 +175,7 @@ func recordStringChecks(f *ragel.RecordString, x *ragel.RecordTextFacts) fieldde
 		LeafDots:          x.LeafSeparators,
 		Simple:            uploadPathAlphabet(m),
 		Dot:               v.Dot,
-		Chained:           x.InnerClasses&(extExec|extInner) != 0,
+		Chained:           x.InnerClasses&(fieldplan.ExtExec|fieldplan.ExtInner) != 0,
 		EmptyLeaf:         x.LeafWidth == 0,
 		DotLeaf:           x.LeafStartsSeparator,
 		Root:              x.FirstTags&recSlash != 0,

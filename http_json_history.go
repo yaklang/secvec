@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A browser can report each completed HTTP operation twice: once in a
@@ -164,7 +165,7 @@ func (h *jsonHistory) member(depth int, key []byte, kind byte, v []byte, index i
 	} else if depth == 4 && h.inData {
 		switch string(key) {
 		case "url":
-			bit, valid = historyURL, kind == '"' && len(v) > 4 && len(v) <= maxArgumentBytes && v[0] == '/' && v[1] == '/'
+			bit, valid = historyURL, kind == '"' && len(v) > 4 && len(v) <= fieldplan.MaxArgumentBytes && v[0] == '/' && v[1] == '/'
 			h.index = index
 		case "method":
 			if h.list == historyCrumb {

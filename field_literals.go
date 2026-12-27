@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 const (
 	factClassLoader = iota + 1
@@ -31,7 +34,7 @@ const (
 
 // All spellings in this set start and end in a non-space byte.
 // Trimming outer whitespace does not invalidate their presence.
-var coreLiterals = append(prototypeLiterals[:len(prototypeLiterals):len(prototypeLiterals)], []ragel.LiteralBit{
+var coreLiterals = append(fieldplan.PrototypeLiterals(), []ragel.LiteralBit{
 	{Bit: factClassLoader, Text: "classloader"},
 	{Bit: factClassBinding, Text: "class.module.classloader."},
 	{Bit: factClassBinding, Text: "class.module.classloader["},
@@ -155,11 +158,11 @@ func (f *literalEvidence) objectHits(b []byte, m *[4]uint64) uint64 {
 }
 
 var (
-	fragmentLiterals = compileFieldLiterals(fieldLiterals)
-	seriesOnly       = compileFieldLiterals(objectSeries)
-	callOnly         = compileFieldLiterals(objectCall)
-	marshalOnly      = compileFieldLiterals(objectMarshal)
-	escapeOnly       = compileFieldLiterals(scalarEscapes)
+	fragmentLiterals = fieldplan.CompileFieldLiterals(fieldLiterals)
+	seriesOnly       = fieldplan.CompileFieldLiterals(objectSeries)
+	callOnly         = fieldplan.CompileFieldLiterals(objectCall)
+	marshalOnly      = fieldplan.CompileFieldLiterals(objectMarshal)
+	escapeOnly       = fieldplan.CompileFieldLiterals(scalarEscapes)
 )
 
 func fieldPrototype(sc *ragel.Scratch, decoded bool, b []byte, m *[4]uint64) bool {
@@ -176,12 +179,12 @@ func fieldPrototype(sc *ragel.Scratch, decoded bool, b []byte, m *[4]uint64) boo
 		}
 		if len(b) == n {
 			if facts, ok := sc.LiteralFacts(tr); ok {
-				return facts&(1<<factPrototype) != 0
+				return facts&(1<<fieldplan.FactPrototype) != 0
 			}
 		}
 	}
-	bits, _ := prototypeOnly.MatchesMasked(b, m)
-	return bits&(1<<factPrototype) != 0
+	bits, _ := fieldplan.PrototypeOnly().MatchesMasked(b, m)
+	return bits&(1<<fieldplan.FactPrototype) != 0
 }
 
 // A submitted alphabet can include bytes removed by outer trimming.

@@ -5,6 +5,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // These proofs concern the whole field, not a trimmed suffix, and do not
@@ -41,7 +42,7 @@ func cookieTrackKeyFree(out ragel.RegionOutput, track ragel.TrackKind, v *ragel.
 		return false
 	}
 	bits, ok := out.Literals(track).Bits()
-	return ok && bits&(1<<factPrototype) == 0
+	return ok && bits&(1<<fieldplan.FactPrototype) == 0
 }
 
 // The common lane already checked transforms, the raw alphabet and

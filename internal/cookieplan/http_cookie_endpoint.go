@@ -1,6 +1,9 @@
-package secvec
+package cookieplan
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // The boundary that fired the prefix has already been consumed. The
 // counter covers only the host, not the option, scheme, port or path.
@@ -9,7 +12,7 @@ const (
 	fragmentLabel     = `[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?`
 	fragmentHost      = fragmentLabel + `(?:\.` + fragmentLabel + `)+`
 	fragmentOctet     = `(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])`
-	fragmentCount     = fragmentTrim + `(?:-[cn](?:` + fragmentGap + `)?[0-9]{1,3}` + fragmentGap + `)?`
+	fragmentCount     = FragmentTrim + `(?:-[cn](?:` + fragmentGap + `)?[0-9]{1,3}` + fragmentGap + `)?`
 	fragmentItem      = `[^ \t|&;,]`
 	fragmentItems     = "(?:" + fragmentItem + "+,)*"
 	fragmentReference = fragmentItems + `(?i:https?:)?//`
@@ -17,15 +20,15 @@ const (
 
 // Start the host counters with an alphanumeric byte. In particular,
 // a flag with a leading dash cannot supply letters or width to a name.
-func cookieEndpoint() ragel.CookieFragmentSuffix {
+func Endpoint() ragel.CookieFragmentSuffix {
 	return ragel.CookieFragmentSuffix{
-		After: cookiePing,
+		After: Ping,
 		Plan: ragel.CookieFragmentPlan{
-			First: cookieHostComplete, Prefixes: 1 << (cookieHostLetter - cookieHostComplete),
-			Forms: compileWireForms(
-				fragmentCount+fragmentHost+fragmentTrim,
+			First: HostComplete, Prefixes: 1 << (HostLetter - HostComplete),
+			Forms: fieldplan.CompileWireForms(
+				fragmentCount+fragmentHost+FragmentTrim,
 				fragmentCount+`(?:[A-Za-z0-9][A-Za-z0-9.-]*)?[A-Za-z]`,
-				fragmentCount+fragmentOctet+`(?:\.`+fragmentOctet+`){3}`+fragmentTrim,
+				fragmentCount+fragmentOctet+`(?:\.`+fragmentOctet+`){3}`+FragmentTrim,
 				fragmentCount+`[A-Za-z0-9][A-Za-z0-9.-]*`,
 			),
 		},
@@ -33,12 +36,12 @@ func cookieEndpoint() ragel.CookieFragmentSuffix {
 	}
 }
 
-func cookieReference() ragel.CookieFragmentSuffix {
+func Reference() ragel.CookieFragmentSuffix {
 	return ragel.CookieFragmentSuffix{
-		After: cookieTransfer,
+		After: Transfer,
 		Plan: ragel.CookieFragmentPlan{
-			First: cookieReferenceComplete,
-			Forms: compileWireForms(
+			First: ReferenceComplete,
+			Forms: fieldplan.CompileWireForms(
 				fragmentReference+fragmentHost+`(?::[0-9]{1,5})?(?:[/?#]`+fragmentItem+`*)?\}`,
 				fragmentReference+`[A-Za-z0-9.-]+`,
 				fragmentItems,

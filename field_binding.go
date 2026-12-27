@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 type bindingRole uint8
 
@@ -20,26 +23,26 @@ func bindingOf(key string) bindingRole {
 	if n < 5 || n < 9 && key[n-1] != 'e' && key[n-1] != 's' {
 		return bindingReady
 	}
-	_, c := bindingKeys.WordClasses(key)
+	_, c := fieldplan.BindingKeys().WordClasses(key)
 	return bindingClass(n, c)
 }
 
 func bindingClass(n int, c ragel.Class) bindingRole {
 	v := bindingReady
-	if c&keyJava != 0 {
+	if c&fieldplan.KeyJava != 0 {
 		v |= bindingJava
 	}
-	if c&keyDollar != 0 {
+	if c&fieldplan.KeyDollar != 0 {
 		v |= bindingDollar
 	}
 	switch {
-	case n >= 14 && c&keyBracket != 0 || c&(keyClass|keyLeadingDot) == keyClass:
+	case n >= 14 && c&fieldplan.KeyBracket != 0 || c&(fieldplan.KeyClass|fieldplan.KeyLeadingDot) == fieldplan.KeyClass:
 		v |= bindingBean | bindingPrototype
-	case c&keyUnderscore != 0:
-		if n == 9 || c&keySeparator != 0 {
+	case c&fieldplan.KeyUnderscore != 0:
+		if n == 9 || c&fieldplan.KeySeparator != 0 {
 			v |= bindingPrototype
 		}
-	case n >= len("constructorprototype") && c&(keyCtor|keyProto) == keyCtor|keyProto:
+	case n >= len("constructorprototype") && c&(fieldplan.KeyCtor|fieldplan.KeyProto) == fieldplan.KeyCtor|fieldplan.KeyProto:
 		v |= bindingPrototype
 	}
 	return v
@@ -50,9 +53,9 @@ func (m *httpFieldMeta) binding(name string) bindingRole {
 		n := len(name)
 		if n < 5 || n < 9 && name[n-1] != 'e' && name[n-1] != 's' {
 			m.nameBinding = bindingReady
-			m.nameUses = keyUses(nameForms.Classify([]byte(name)))
+			m.nameUses = keyUses(fieldplan.NameForms().Classify([]byte(name)))
 		} else {
-			_, classes, forms := bindingKeys.ClassifyString(name)
+			_, classes, forms := fieldplan.BindingKeys().ClassifyString(name)
 			m.nameBinding = bindingClass(n, classes)
 			m.nameUses = keyUses(forms)
 		}

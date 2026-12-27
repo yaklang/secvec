@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // Retain the directory roles used by request paths. A scalar can also
 // carry a delimited leaf, without being a whole request target.
@@ -39,20 +42,20 @@ func chainedExtensionFamily(v *ragel.LabelFacts) string {
 	n := v.Count
 	match := -1
 	for i := n - 2; i >= 1; i-- {
-		if v.Parts[i+1]&extTail == 0 {
+		if v.Parts[i+1]&fieldplan.ExtTail == 0 {
 			break
 		}
-		if v.Parts[i]&(extExec|extInner) != 0 {
+		if v.Parts[i]&(fieldplan.ExtExec|fieldplan.ExtInner) != 0 {
 			match = i
 		}
 	}
 	if match >= 1 {
-		if match == n-2 && v.Parts[match]&extExtendedPage != 0 && v.Terminal&extPage != 0 {
+		if match == n-2 && v.Parts[match]&fieldplan.ExtExtendedPage != 0 && v.Terminal&fieldplan.ExtPage != 0 {
 			return ClassCodeWebShell
 		}
 		return ClassFileUpload
 	}
-	if v.Parts[n-2]&extMedia != 0 && v.Terminal&extExec != 0 {
+	if v.Parts[n-2]&fieldplan.ExtMedia != 0 && v.Terminal&fieldplan.ExtExec != 0 {
 		return ClassFileUpload
 	}
 	return ""
@@ -100,7 +103,7 @@ func filenamePath(raw []byte, multipart bool, m *[4]uint64) scalarProof {
 	dot := f.Last > f.Leaf+1
 	x := f.Terminal
 	if !scheme && len(raw) >= 200 {
-		if f.LongestRepeat >= 64 || f.SingleDirectories >= 25 || multipart && n >= 200 || dot && x&extExec != 0 {
+		if f.LongestRepeat >= 64 || f.SingleDirectories >= 25 || multipart && n >= 200 || dot && x&fieldplan.ExtExec != 0 {
 			return scalarProof{ClassFileUpload, "oversized_upload_filename"}
 		}
 	}
@@ -108,27 +111,27 @@ func filenamePath(raw []byte, multipart bool, m *[4]uint64) scalarProof {
 		return scalarProof{}
 	}
 	placed := f.Path.Exports&(1<<(pathUploadContext-1)) != 0
-	if scheme && (!dot || !multipart && (x&extPrimary == 0 || !placed) || !uploadPathAlphabet(&f.Path.Mask)) {
+	if scheme && (!dot || !multipart && (x&fieldplan.ExtPrimary == 0 || !placed) || !uploadPathAlphabet(&f.Path.Mask)) {
 		return scalarProof{}
 	}
 	system := multipart && len(raw) >= 6 && raw[0] == '/'
 	if path[f.Leaf] == '.' || !maskHas(m, '.') || !dot {
 		x = 0
 	}
-	if x&extExec != 0 || x&extTail != 0 && (f.Count >= 3 || system) {
+	if x&fieldplan.ExtExec != 0 || x&fieldplan.ExtTail != 0 && (f.Count >= 3 || system) {
 		if !scheme {
 			if family := chainedExtensionFamily(&f); family != "" {
 				return scalarProof{family, "double_extension_upload"}
 			}
-			if x&extExec != 0 && x&extAlternate != 0 {
-				if x&extArchive != 0 {
+			if x&fieldplan.ExtExec != 0 && x&fieldplan.ExtAlternate != 0 {
+				if x&fieldplan.ExtArchive != 0 {
 					return scalarProof{ClassCodeWebShell, "phar_extension_upload"}
 				}
 				return scalarProof{ClassFileUpload, "alt_script_extension"}
 			}
 		}
-		if x&extExec != 0 && x&extPrimary != 0 && placed {
-			if x&extASP != 0 {
+		if x&fieldplan.ExtExec != 0 && x&fieldplan.ExtPrimary != 0 && placed {
+			if x&fieldplan.ExtASP != 0 {
 				return scalarProof{ClassCodeWebShell, "uploaded_script_path"}
 			}
 			return scalarProof{ClassFileUpload, "uploaded_script_path"}
@@ -137,7 +140,7 @@ func filenamePath(raw []byte, multipart bool, m *[4]uint64) scalarProof {
 	if system && (sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
 		return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
 	}
-	if multipart && x&extExec != 0 && x&extPackage != 0 {
+	if multipart && x&fieldplan.ExtExec != 0 && x&fieldplan.ExtPackage != 0 {
 		return scalarProof{ClassFileUpload, "multipart_binary_executable"}
 	}
 	return scalarProof{}

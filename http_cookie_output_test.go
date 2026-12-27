@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Drive the real field router. The only subscriber with access to the
@@ -37,7 +39,7 @@ func TestCookieOutputDischargesBeforeVisitor(t *testing.T) {
 			w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
 			w.views.groups = make(map[httpGroup]httpGroupStats)
 			raw := []byte(spelling)
-			c := screenCookieFields.Read([]byte("shade=" + spelling))
+			c := cookieplan.ScreenFields().Read([]byte("shade=" + spelling))
 			var event ragel.CookieEvent
 			if !c.Next(&event, nil, false) || !event.Value.FormsKnown {
 				t.Fatal("missing value")
@@ -110,7 +112,7 @@ func TestCookieTransferWindowEquivalence(t *testing.T) {
 			copy(s, "sky=")
 		}
 		src := append([]byte("choice="), s...)
-		it := screenCookieFields.Read(src)
+		it := cookieplan.ScreenFields().Read(src)
 		var e ragel.CookieEvent
 		if !it.Next(&e, nil, false) || !e.Value.FormsKnown {
 			t.Fatalf("missing event %d", i)
@@ -118,24 +120,24 @@ func TestCookieTransferWindowEquivalence(t *testing.T) {
 		var m httpFieldMeta
 		m.commitCookieForms(e.Value.Forms)
 		c := m.cookieHead
-		if c&cookieHeadKnown == 0 {
+		if c&cookieplan.HeadKnown == 0 {
 			t.Fatalf("unbound field %d", i)
 		}
-		if (c&cookieEnvelope != 0) != (len(s) >= 3 && string(s[:3]) == "eyJ") ||
-			(c&cookieSerialization != 0 && len(s) >= 4) != hasMagicB64OrSerLead(s) ||
-			(c&cookieTokenHead != 0) != (s[0] == 'G' || s[0] == '_') {
+		if (c&cookieplan.Envelope != 0) != (len(s) >= 3 && string(s[:3]) == "eyJ") ||
+			(c&cookieplan.Serialization != 0 && len(s) >= 4) != hasMagicB64OrSerLead(s) ||
+			(c&cookieplan.TokenHead != 0) != (s[0] == 'G' || s[0] == '_') {
 			t.Fatalf("case or boundary %d", i)
 		}
 		if m.cleanTransferHint(s) != mayBeCleanEncodedScalar(s) {
 			t.Fatalf("preview %d", i)
 		}
-		if c&cookieTransferPreview != 0 {
+		if c&cookieplan.TransferPreview != 0 {
 			previewed++
 		}
 		var mask [4]uint64
 		mask[0], mask[1] = e.Value.Mask[0], e.Value.Mask[1]
-		field := scalarTransfers.Field(s, &mask)
-		hex := scalarTransfers.Hex(s)
+		field := fieldplan.ScalarTransfers().Field(s, &mask)
+		hex := fieldplan.ScalarTransfers().Hex(s)
 		if c.transferExcluded(len(s), &mask) {
 			absent++
 			if len(s) >= 8 && len(s) <= 384 && (hex.Kind() != ragel.NoTransfer || field.Kind() != ragel.NoTransfer) {
@@ -171,23 +173,23 @@ func TestCookieTerminalClassAndWireLeaf(t *testing.T) {
 			field = []byte(strings.Repeat("a", n-2) + ".1")
 		}
 		raw := append([]byte("shade="), field...)
-		cursor := screenCookieFields.Read(raw)
+		cursor := cookieplan.ScreenFields().Read(raw)
 		var e ragel.CookieEvent
 		if !cursor.Next(&e, nil, false) || !e.Value.FormsKnown {
 			t.Fatalf("unbound %d", i)
 		}
-		bits, mask := screenCookieFields.ProjectSpelling(field)
+		bits, mask := cookieplan.ScreenFields().ProjectSpelling(field)
 		if e.Value.Forms != bits {
 			t.Fatalf("spelling mismatch %d", i)
 		}
 		var m httpFieldMeta
 		m.commitCookieForms(bits)
 		hits, _ := extensionTails.Terminal(field)
-		if (m.cookieHead&cookieFileClass != 0) != (hits>>suffixDotted != 0) {
+		if (m.cookieHead&cookieplan.FileClass != 0) != (hits>>suffixDotted != 0) {
 			t.Fatalf("terminal mismatch at %d", i)
 		}
 		off := rng.Intn(len(raw) + 1)
-		reader := screenCookieFields.Reader(nil)
+		reader := cookieplan.ScreenFields().Reader(nil)
 		var joined ragel.CookieEvent
 		_, ok := reader.Next(raw[:off], false, false, &joined)
 		if !ok {
@@ -217,30 +219,30 @@ func TestCookieTerminalClassAndWireLeaf(t *testing.T) {
 func TestCookieNameFactScope(t *testing.T) {
 	for _, key := range []string{"", "p", "p.Upper", "PD", "PCH", "AC:ed11", "eyJ", "EYJ.Lower", "Class.A", "className", "new[", "a.b[c]", "c.ABC", "title\t", "user.name", "相片", "one\xff"} {
 		raw := []byte(key + "=sample; piece; tint=navy")
-		cur := screenCookieFields.Read(raw)
+		cur := cookieplan.ScreenFields().Read(raw)
 		var event ragel.CookieEvent
 		if !cur.Next(&event, nil, false) || event.Equal < 0 {
 			t.Fatal("no assignment")
 		}
-		m := cookieKeyFacts(&event)
-		if m&cookieNameBound != 0 {
-			if (m&cookieNameKey != 0) != hasPrototypeBytesFold([]byte(key)) {
+		m := cookieplan.KeyFacts(&event)
+		if m&cookieplan.NameBound != 0 {
+			if (m&cookieplan.NameKey != 0) != hasPrototypeBytesFold([]byte(key)) {
 				t.Fatalf("key %q", key)
 			}
 			pair := raw[event.Start:event.End]
-			if (m&cookieNameTransfer != 0) != (hasMagicB64OrSerLead(pair) || hasCaseSensitiveB64Magic(pair)) {
+			if (m&cookieplan.NameTransfer != 0) != (hasMagicB64OrSerLead(pair) || hasCaseSensitiveB64Magic(pair)) {
 				t.Fatalf("prefix of %q", key)
 			}
-			if (m&cookieNameEnvelope != 0) != strings.HasPrefix(key, "eyJ") {
+			if (m&cookieplan.NameEnvelope != 0) != strings.HasPrefix(key, "eyJ") {
 				t.Fatalf("case of %q", key)
 			}
 		} else if key != "" && !strings.ContainsAny(key, "相片\xff") {
 			t.Fatalf("missing ASCII name %q", key)
 		}
-		if !cur.Next(&event, nil, false) || cookieKeyFacts(&event) != 0 {
+		if !cur.Next(&event, nil, false) || cookieplan.KeyFacts(&event) != 0 {
 			t.Fatal("fragment inherited a name")
 		}
-		if !cur.Next(&event, nil, false) || cookieKeyFacts(&event) != cookieNameBound {
+		if !cur.Next(&event, nil, false) || cookieplan.KeyFacts(&event) != cookieplan.NameBound {
 			t.Fatal("name facts outlived their pair")
 		}
 	}
@@ -248,7 +250,7 @@ func TestCookieNameFactScope(t *testing.T) {
 
 func TestCookieNameOutputNeverVisitsOriginal(t *testing.T) {
 	builder := ragel.NewBuilder()
-	builder.ObserveLiterals(prototypeLiterals...)
+	builder.ObserveLiterals(fieldplan.PrototypeLiterals()...)
 	prog, err := builder.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -291,7 +293,7 @@ func TestCookieNameOutputNeverVisitsOriginal(t *testing.T) {
 			switch role {
 			case cookieNameRole:
 				visited++
-				if m.cookieName != cookieNameBound {
+				if m.cookieName != cookieplan.NameBound {
 					t.Fatal("lost identifier")
 				}
 				if visited == 2 {
@@ -299,7 +301,7 @@ func TestCookieNameOutputNeverVisitsOriginal(t *testing.T) {
 				}
 			case cookiePairRole:
 				pairs++
-				if m.cookieName&cookieNameKey == 0 {
+				if m.cookieName&cookieplan.NameKey == 0 {
 					t.Fatal("lost pair key")
 				}
 			default:
@@ -352,12 +354,12 @@ func TestCookiePairDischargeHonorsRolesAndLayout(t *testing.T) {
 		}
 		w.scanner.ReuseEqualRegions()
 		for i, s := range spellings {
-			m := httpFieldMeta{component: httpPair, nameBinding: bindingReady, cookieName: cookieNameBound}
+			m := httpFieldMeta{component: httpPair, nameBinding: bindingReady, cookieName: cookieplan.NameBound}
 			switch i {
 			case 2:
 				m.cookieName = 0
 			case 3:
-				m.cookieName |= cookieNameKey
+				m.cookieName |= cookieplan.NameKey
 			case 4:
 				m.truncated = true
 			case 5:

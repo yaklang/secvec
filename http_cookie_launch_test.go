@@ -9,13 +9,15 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Only inspect local declarations. If a finite first-token case is added
 // to the shared grammar the Cookie filter must not exclude it.
 func TestCookieLaunchPrefixCoverage(t *testing.T) {
-	spec := cookieLaunchPrefixes()
+	spec := cookieplan.LaunchPrefixes()
 	have := map[string]bool{}
 	for _, w := range spec.Exact {
 		have[w] = true
@@ -30,8 +32,8 @@ func TestCookieLaunchPrefixCoverage(t *testing.T) {
 			return
 		} // rejected by the original first-byte check
 		for _, gap := range []string{" ", "\t"} {
-			bits, _ := cookieFragmentForms.PrefixClasses([]byte(word + gap))
-			dynamic := bits&(1<<(cookieDynamicHead-cookieSimple)) != 0
+			bits, _ := cookieplan.FragmentForms().PrefixClasses([]byte(word + gap))
+			dynamic := bits&(1<<(cookieplan.DynamicHead-cookieplan.Simple)) != 0
 			if !dynamic && !folded[strings.ToLower(word)+gap] && (fold || !have[word+gap]) {
 				t.Errorf("uncovered first-word declaration %q (fold=%v)", word, fold)
 			}
@@ -39,10 +41,10 @@ func TestCookieLaunchPrefixCoverage(t *testing.T) {
 	}
 	// Use the same finite declaration as the compiled terminal, including
 	// roles previously hidden behind helpers outside this syntax tree.
-	for _, group := range programGroups {
+	for _, group := range fieldplan.ProgramGroups() {
 		for _, name := range strings.Fields(group.Names) {
 			check(name, group.Fold)
-			if role := programClass([]byte(name)); role != group.Role {
+			if role := fieldplan.ProgramClass([]byte(name)); role != group.Role {
 				t.Fatalf("class %q: got %q", name, role)
 			}
 		}
@@ -116,13 +118,13 @@ func TestCookieLaunchPrefixScope(t *testing.T) {
 		{"PiNg 早安", false}, {" /bin/Calendar July", true}, {"C:\\Books\\Read.exe April", true},
 		{"Calendar.ExE May", true}, {"python3 文档", true}, {"print 七月", false}, {"Lake Mountain=leaf", false},
 	} {
-		c := screenCookieFields.Read([]byte("; " + tc.text))
+		c := cookieplan.ScreenFields().Read([]byte("; " + tc.text))
 		var e ragel.CookieEvent
 		if !c.Next(&e, nil, false) {
 			t.Fatal("missing event")
 		}
-		got := fielddecision.CookieLaunchPossible(e.Has(cookieLaunch), e.PrefixExcluded, e.Has(cookieDynamicHead))
-		if i == 3 && !e.Has(cookiePing) {
+		got := fielddecision.CookieLaunchPossible(e.Has(cookieplan.Launch), e.PrefixExcluded, e.Has(cookieplan.DynamicHead))
+		if i == 3 && !e.Has(cookieplan.Ping) {
 			t.Fatal("case-insensitive role lost")
 		}
 		if got != tc.want {

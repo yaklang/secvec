@@ -6,6 +6,7 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A cue is a necessary substring of a verifier on the current decoded
@@ -307,7 +308,7 @@ var peelDictionary = func() *ragel.LiteralMask {
 			spec = append(spec, ragel.LiteralBit{Text: word, Bit: bit})
 		}
 	})
-	return compileFieldLiterals(spec)
+	return fieldplan.CompileFieldLiterals(spec)
 }()
 
 type peelFacts struct {
@@ -398,7 +399,7 @@ func (v *fieldProjections) parameterFacts(b []byte, track uint8) peelFacts {
 	return peelFacts{LiteralView: v.peel[track]}
 }
 
-var scalarEscapeLiterals = compileFieldLiterals([]ragel.LiteralBit{
+var scalarEscapeLiterals = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
 	{Bit: 0, Text: "\\u00"}, {Bit: 0, Text: "\\x"},
 })
 

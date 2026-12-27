@@ -5,6 +5,7 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 )
 
 // HTTPParamVector is the request-only field embedding. Dimensions 0..87
@@ -196,7 +197,7 @@ const (
 type httpFieldMeta struct {
 	nameBinding                                    bindingRole
 	nameUses                                       keyUses
-	cookieName                                     cookieNameFacts
+	cookieName                                     cookieplan.NameFacts
 	cookieProjection                               byte
 	cookieHead                                     cookieLeadFacts
 	island                                         fieldIsland

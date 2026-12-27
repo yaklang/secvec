@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 func TestEntityProjectionResolution(t *testing.T) {
@@ -14,10 +15,10 @@ func TestEntityProjectionResolution(t *testing.T) {
 		"application/graphql; profile=json", "text/html", "text/html;key=json", "multipart/form-data; boundary=Ab",
 		"application/protobuf", "application/octet-stream", "text/plain", "text/csv", "text/json", "invalid", "",
 	} {
-		for _, which := range []*ragel.HTTPPlan{requestHTTPPlan, responseHTTPPlan} {
+		for _, which := range []*ragel.HTTPPlan{httpplan.Request(), httpplan.Response()} {
 			for _, dup := range []bool{false, true} {
 				start := "POST / HTTP/1.1\r\n"
-				if which == responseHTTPPlan {
+				if which == httpplan.Response() {
 					start = "HTTP/1.1 200 OK\r\n"
 				}
 				if dup {
@@ -38,7 +39,7 @@ func TestEntityProjectionResolution(t *testing.T) {
 					if len(ln) == 0 {
 						break
 					}
-					if field.Role == hdrContentType {
+					if field.Role == httpplan.HeaderContentType {
 						name, media, _ = (*httpParamBatch)(nil).consumeMedia(field.Value(ln), &ctl)
 					}
 				}
@@ -47,17 +48,17 @@ func TestEntityProjectionResolution(t *testing.T) {
 					t.Fatalf("wire mismatch %q", ct)
 				}
 				if dup {
-					if _, ok := h.Body.Get(entityJSON); ok || h.Media.Status&ragel.Invalid == 0 {
+					if _, ok := h.Body.Get(httpplan.EntityJSON); ok || h.Media.Status&ragel.Invalid == 0 {
 						t.Fatalf("duplicate became unambiguous %q", ct)
 					}
 				}
-				if which == requestHTTPPlan {
-					if view.active(entityJSON) != media.has(ctRawJSON) || view.active(entityGraphQL) != (media.has(ctRawGraphQL) && !media.has(ctRawJSON)) ||
-						view.active(entityForm) != media.has(ctRawForm) || view.active(entityRPC) != media.has(ctRawRPC) ||
-						view.active(entityMultipart) != media.has(ctMultipartBody) || view.active(entityContainer) != media.has(ctJSON|ctLines) {
+				if which == httpplan.Request() {
+					if view.active(httpplan.EntityJSON) != media.has(httpplan.CTRawJSON) || view.active(httpplan.EntityGraphQL) != (media.has(httpplan.CTRawGraphQL) && !media.has(httpplan.CTRawJSON)) ||
+						view.active(httpplan.EntityForm) != media.has(httpplan.CTRawForm) || view.active(httpplan.EntityRPC) != media.has(httpplan.CTRawRPC) ||
+						view.active(httpplan.EntityMultipart) != media.has(httpplan.CTMultipartBody) || view.active(httpplan.EntityContainer) != media.has(httpplan.CTJSON|httpplan.CTLines) {
 						t.Fatalf("request %q %+v", ct, view)
 					}
-				} else if view.active(entityJSON) != (media.has(ctRawJSON) && !media.has(ctRawHTML)) || view.active(entityHTML) != media.has(ctRawHTML) || view.active(entityDump) != media.has(ctRawDump) {
+				} else if view.active(httpplan.EntityJSON) != (media.has(httpplan.CTRawJSON) && !media.has(httpplan.CTRawHTML)) || view.active(httpplan.EntityHTML) != media.has(httpplan.CTRawHTML) || view.active(httpplan.EntityDump) != media.has(httpplan.CTRawDump) {
 					t.Fatalf("response %q %+v", ct, view)
 				}
 			}

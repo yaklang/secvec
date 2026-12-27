@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 // Ordinary borrowed requests. Keep allocation, string conversion and plan
@@ -49,11 +50,11 @@ func BenchmarkHTTPStartPath(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				s := &samples[i%len(samples)]
 				if phase == "Split" {
-					head.SplitStart(requestHTTPPlan, s.wire, &start)
+					head.SplitStart(httpplan.Request(), s.wire, &start)
 					continue
 				}
 				if phase == "SharedSplit" {
-					head.SplitStartPath(requestHTTPPlan, s.wire, &start, pathFields, &prefix)
+					head.SplitStartPath(httpplan.Request(), s.wire, &start, pathFields, &prefix)
 					continue
 				}
 				pb.slots, pb.rawSlices = pb.slots[:0], pb.rawSlices[:0]
@@ -62,7 +63,7 @@ func BenchmarkHTTPStartPath(b *testing.B) {
 					normalizePathInto(s.path, s.wire, s.text, buf, &pb)
 					continue
 				}
-				line, _ := head.SplitStartPath(requestHTTPPlan, s.wire, &start, pathFields, &prefix)
+				line, _ := head.SplitStartPath(httpplan.Request(), s.wire, &start, pathFields, &prefix)
 				normalizePathPrefix(line[start.PathStart:start.PathEnd], s.wire, s.text, buf, &pb, &prefix)
 			}
 		})
@@ -121,8 +122,8 @@ func TestHTTPStartPathParity(t *testing.T) {
 		for _, s := range samples {
 			var a, b ragel.HTTPHead
 			var x, y ragel.StartLine
-			line, rest := a.SplitStartPath(requestHTTPPlan, s.wire, &x, pathFields, &prefix)
-			other, tail := b.SplitStart(requestHTTPPlan, s.wire, &y)
+			line, rest := a.SplitStartPath(httpplan.Request(), s.wire, &x, pathFields, &prefix)
+			other, tail := b.SplitStart(httpplan.Request(), s.wire, &y)
 			if x != y || !reflect.DeepEqual(a, b) || !bytes.Equal(line, other) || !bytes.Equal(rest, tail) || (rest == nil) != (tail == nil) {
 				t.Fatalf("%q: %+v %+v", s.text, x, y)
 			}

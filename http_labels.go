@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A quoted list can contain several escaped item boundaries that the
@@ -210,7 +211,7 @@ func verifiedLabels(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v *PVec
 	s := &sc.Stats
 	if m.argument != ragel.SyntaxJSON || m.noTrack || m.truncated || m.broken || m.conflict || m.overflow || m.identifier ||
 		m.filename || m.literal || m.component != httpValueOnly || isNavigationTarget(f.name) ||
-		s.BytesTotal != len(f.value) || s.BytesTotal > maxArgumentBytes || !s.HasDecoded || s.HighBytes != 0 || s.Ctrls != 0 ||
+		s.BytesTotal != len(f.value) || s.BytesTotal > fieldplan.MaxArgumentBytes || !s.HasDecoded || s.HighBytes != 0 || s.Ctrls != 0 ||
 		s.NullBytes != 0 || s.NormByteMask[0]&1 != 0 || s.NestedLayers > 2 || s.HTMLEntCount != 0 || s.B64Len != 0 ||
 		s.CommentHits != 0 || s.HasFences || s.Freq['\\'] != 0 ||
 		!singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) ||

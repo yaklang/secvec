@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
@@ -10,9 +11,9 @@ import (
 func cookieFragmentPlan(item *ragel.CookieEvent) fielddecision.OperandPlan {
 	decision := fielddecision.DecideCookieFragment(fielddecision.CookieFragment{
 		Start: item.Start, End: item.End, Equal: item.Equal, First: item.First,
-		Terminal: item.Has(cookieTerminal), Simple: item.Has(cookieSimple),
-		Delay: item.Has(cookieDelay), Joined: item.Has(cookieJoined),
-		CompoundCue: item.Has(cookieCompoundCue),
+		Terminal: item.Has(cookieplan.Terminal), Simple: item.Has(cookieplan.Simple),
+		Delay: item.Has(cookieplan.Delay), Joined: item.Has(cookieplan.Joined),
+		CompoundCue: item.Has(cookieplan.CompoundCue),
 	})
 	if decision == fielddecision.FragmentPresent {
 		return fielddecision.OperandPresent
@@ -20,21 +21,21 @@ func cookieFragmentPlan(item *ragel.CookieEvent) fielddecision.OperandPlan {
 	if decision == fielddecision.FragmentNeedsCompound {
 		span := item.FragmentSpan
 		plan := fielddecision.ResolveCookieOperands(fielddecision.CookieOperands{
-			Width: item.End - item.Start, Staged: item.Has(cookieStaged), Redirect: item.Has(cookieRedirect),
-			Launch:  fielddecision.CookieLaunchPossible(item.Has(cookieLaunch), item.PrefixExcluded, item.Has(cookieDynamicHead)),
-			Joined:  item.Has(cookieJoined) || item.Has(cookiePrefixedJoin),
-			Wrapper: item.Has(cookieWrapper), Ping: item.Has(cookiePing), Transfer: item.Has(cookieTransfer),
+			Width: item.End - item.Start, Staged: item.Has(cookieplan.Staged), Redirect: item.Has(cookieplan.Redirect),
+			Launch:  fielddecision.CookieLaunchPossible(item.Has(cookieplan.Launch), item.PrefixExcluded, item.Has(cookieplan.DynamicHead)),
+			Joined:  item.Has(cookieplan.Joined) || item.Has(cookieplan.PrefixedJoin),
+			Wrapper: item.Has(cookieplan.Wrapper), Ping: item.Has(cookieplan.Ping), Transfer: item.Has(cookieplan.Transfer),
 		}, fielddecision.CookieOperandDetail{
-			Named: item.Has(cookieJoinName), Balanced: item.Has(cookieJoinBalanced), Inert: item.Has(cookieJoinInert),
+			Named: item.Has(cookieplan.JoinName), Balanced: item.Has(cookieplan.JoinBalanced), Inert: item.Has(cookieplan.JoinInert),
 			LeftWithinLimit: item.PrefixWithinLimit,
-			Host:            item.Has(cookieHostComplete), HostLetter: item.Has(cookieHostLetter), IPv4: item.Has(cookieHostIPv4),
-			Reference: item.Has(cookieReferenceComplete),
-			Direct:    item.Has(cookieMakeBody),
+			Host:            item.Has(cookieplan.HostComplete), HostLetter: item.Has(cookieplan.HostLetter), IPv4: item.Has(cookieplan.HostIPv4),
+			Reference: item.Has(cookieplan.ReferenceComplete),
+			Direct:    item.Has(cookieplan.MakeBody),
 			Start:     span.Start, End: span.End,
-			Simple: span.Forms&operandSimple != 0, Staged: span.Forms&operandStage != 0, Launch: span.Forms&operandLaunch != 0,
+			Simple: span.Forms&cookieplan.OperandSimple != 0, Staged: span.Forms&cookieplan.OperandStage != 0, Launch: span.Forms&cookieplan.OperandLaunch != 0,
 		})
 		return fielddecision.ResolveCookieEquality(plan,
-			item.Has(cookieLinkUnknown), item.Has(cookieLinkEqual), item.Has(cookieLinkDifferent))
+			item.Has(cookieplan.LinkUnknown), item.Has(cookieplan.LinkEqual), item.Has(cookieplan.LinkDifferent))
 
 	}
 	return 0
@@ -81,19 +82,19 @@ func (c *cookieEvidence) commit(item ragel.CookieEvent, from fieldOrigin) {
 // the named properties consumed by the admission and shape decisions.
 func cookieFormFacts(bits uint16) fielddecision.CookieForms {
 	return fielddecision.CookieForms{
-		Analytics:        bits&formAnalytics != 0,
-		FBDot:            bits&formFBDot != 0,
-		QuotedHex:        bits&formQuotedHex != 0,
-		HexParts:         bits&formHexParts != 0,
-		KeyHex:           bits&formKeyHex != 0,
-		Padded:           bits&formPadded != 0,
-		Sensor:           bits&formSensor != 0,
-		NumericMap:       bits&formNumericMap != 0,
-		ContainsKey:      bits&formContainsKey != 0,
-		TransferPrefix:   bits&formTransferPrefix != 0,
-		ExcludedHead:     bits&formExcludedHead != 0,
-		ObjectHead:       bits&formObjectHead != 0,
-		ExcludedPosition: bits&formExcludedPosition != 0,
-		Complete:         bits&formComplete != 0,
+		Analytics:        bits&cookieplan.FormAnalytics != 0,
+		FBDot:            bits&cookieplan.FormFBDot != 0,
+		QuotedHex:        bits&cookieplan.FormQuotedHex != 0,
+		HexParts:         bits&cookieplan.FormHexParts != 0,
+		KeyHex:           bits&cookieplan.FormKeyHex != 0,
+		Padded:           bits&cookieplan.FormPadded != 0,
+		Sensor:           bits&cookieplan.FormSensor != 0,
+		NumericMap:       bits&cookieplan.FormNumericMap != 0,
+		ContainsKey:      bits&cookieplan.FormContainsKey != 0,
+		TransferPrefix:   bits&cookieplan.FormTransferPrefix != 0,
+		ExcludedHead:     bits&cookieplan.FormExcludedHead != 0,
+		ObjectHead:       bits&cookieplan.FormObjectHead != 0,
+		ExcludedPosition: bits&cookieplan.FormExcludedPosition != 0,
+		Complete:         bits&cookieplan.FormComplete != 0,
 	}
 }

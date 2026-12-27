@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // Recognize a literal command assembled in the program position. Never
 // expand an external variable, substitute an environment or evaluate code.
 // At most three definitions can contribute to a single executable name.
@@ -165,7 +169,7 @@ func transferReceiver(b []byte) bool {
 		return false
 	}
 	recv := trimScalar(b[i:])
-	if programClass(recv) != "shell" || string(programBase(recv)) == "su" {
+	if fieldplan.ProgramClass(recv) != "shell" || string(programBase(recv)) == "su" {
 		return false
 	}
 	p := trimScalar(b[:i-1])
@@ -202,7 +206,7 @@ func transferReceiver(b []byte) bool {
 		body := unquoteOperand(arg)
 		return shellOperation(body) || string(programBase(name)) == "printf" && len(body) < len(arg) && escapedProgramWord(body)
 	}
-	if programClass(name) != "transfer" {
+	if fieldplan.ProgramClass(name) != "transfer" {
 		return false
 	}
 	wget := string(programBase(name)) == "wget"

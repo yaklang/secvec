@@ -5,6 +5,7 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 var syntaxRoleLUT [256]uint8
@@ -286,8 +287,8 @@ func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
 
 // An all-letter UUID is valid. The shorter digest forms require at
 // least one digit. Both constraints are resolved on the same transition.
-var digestForms = compileWireForms("[0-9a-fA-F]+", "[a-fA-F]+")
-var canonicalUUID = compileWireForms("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+var digestForms = fieldplan.CompileWireForms("[0-9a-fA-F]+", "[a-fA-F]+")
+var canonicalUUID = fieldplan.CompileWireForms("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 var digestPresence = digestForms.CompilePresence(3)
 
@@ -307,7 +308,7 @@ func cleanDigest(raw []byte, exact *[2]uint64) bool {
 
 // Integer and fractional forms share their entire digit prefix. The
 // decimal-only consumers deliberately ignore the fractional output.
-var numberForms = compileWireForms(`[+-]?[0-9]+`, `-?[0-9]+\.[0-9]{1,8}`)
+var numberForms = fieldplan.CompileWireForms(`[+-]?[0-9]+`, `-?[0-9]+\.[0-9]{1,8}`)
 
 const (
 	integerForm uint64 = 1 << iota

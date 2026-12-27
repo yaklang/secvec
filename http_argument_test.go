@@ -8,12 +8,13 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Admission is bounded. It must not turn a popular business word into
 // an invitation to parse syntax on all of its occurrences.
 func TestArgumentAdmission(t *testing.T) {
-	for _, s := range []string{"catalog-one", "category-list", "directory", "systematic", "order=10", "android", "/settings", "123456789", "ordinary", "11.7.0", "selector-name", strings.Repeat(" ", maxArgumentBytes+1)} {
+	for _, s := range []string{"catalog-one", "category-list", "directory", "systematic", "order=10", "android", "/settings", "123456789", "ordinary", "11.7.0", "selector-name", strings.Repeat(" ", fieldplan.MaxArgumentBytes+1)} {
 		if argumentCandidate(LocQuery, &httpFieldMeta{}, []byte(s)) != 0 {
 			t.Errorf("unnecessary candidate length=%d", len(s))
 		}
@@ -64,7 +65,7 @@ func TestArgumentPrefixDispatch(t *testing.T) {
 }
 
 func TestLongPathProofBudget(t *testing.T) {
-	plain := strings.Repeat("a", maxArgumentBytes+1)
+	plain := strings.Repeat("a", fieldplan.MaxArgumentBytes+1)
 	for _, x := range []string{plain, ".abc" + plain, ".x" + plain, "%2e%20" + plain, "./" + strings.Repeat("a", maxPathArgumentBytes)} {
 		if argumentCandidate(LocQuery, &httpFieldMeta{}, []byte(x)) != 0 {
 			t.Fatal("unexpected extended budget")

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 )
 
 func TestCookieDecodedSubscribers(t *testing.T) {
@@ -43,14 +44,14 @@ func TestCookieDecodedSubscribers(t *testing.T) {
 			f, h := cookieDecodedFacts(sc.ProjectLiterals(ragel.TrackDecoded, n), n)
 			// Standalone projection is a test oracle only. A decoded
 			// view never goes back through the wire admission grammar.
-			want, mask := screenCookieFields.ProjectSpelling(view)
-			forms := uint16(formPadded | formSensor | formExcludedHead | formTransferPrefix)
+			want, mask := cookieplan.ScreenFields().ProjectSpelling(view)
+			forms := uint16(cookieplan.FormPadded | cookieplan.FormSensor | cookieplan.FormExcludedHead | cookieplan.FormTransferPrefix)
 			if n >= 263 {
-				forms |= formExcludedPosition
+				forms |= cookieplan.FormExcludedPosition
 			}
-			const lead = cookieSerialization | cookieEscapeHead | cookieHexOctet | cookieQuartet
-			if f != formChecked|uint16(want)&forms || h != cookieHeadKnown|cookieLeadFacts(want>>16)&lead {
-				t.Fatalf("case %d width %d forms %x/%x prefix %x/%x", i, n, f, formChecked|uint16(want)&forms, h, cookieHeadKnown|cookieLeadFacts(want>>16)&lead)
+			const lead = cookieplan.Serialization | cookieplan.EscapeHead | cookieplan.HexOctet | cookieplan.Quartet
+			if f != formChecked|uint16(want)&forms || h != cookieplan.HeadKnown|cookieLeadFacts(want>>16)&lead {
+				t.Fatalf("case %d width %d forms %x/%x prefix %x/%x", i, n, f, formChecked|uint16(want)&forms, h, cookieplan.HeadKnown|cookieLeadFacts(want>>16)&lead)
 			}
 			if f, h := cookieDecodedFacts(sc.ProjectLiterals(ragel.TrackRaw, len(raw)), len(raw)); f|uint16(h) != 0 {
 				t.Fatal("raw track borrowed decoded facts")

@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // The schedule contributes exactly five columns. A system schedule can
 // additionally name its user. The pipeline must consume the whole action.
 func scheduledTransfer(line []byte) bool {
@@ -19,7 +23,7 @@ func scheduledTransfer(line []byte) bool {
 		line = next
 	}
 	name, rest := programWord(line)
-	if nativeName(name) && programClass(name) == "" {
+	if nativeName(name) && fieldplan.ProgramClass(name) == "" {
 		line = rest
 	}
 	return transferReceiver(line)
@@ -38,7 +42,7 @@ func namespaceLaunch(b []byte) bool {
 	}
 	pid, tail := programWord(tail)
 	scope, receiver := programWord(tail)
-	return decimalWord(pid) && (string(scope) == "-a" || string(scope) == "--all") && programClass(receiver) == "shell"
+	return decimalWord(pid) && (string(scope) == "-a" || string(scope) == "--all") && fieldplan.ProgramClass(receiver) == "shell"
 }
 
 // Require the complete decoder pipeline. Never interpret decoded bytes
@@ -50,7 +54,7 @@ func decoderReceiver(b []byte) bool {
 	}
 	data = unquoteOperand(trimScalar(data))
 	decoder, dest, ok := takeOperand(rest, '|')
-	if !ok || len(data) < 12 || len(data)%4 == 1 || programClass(trimScalar(dest)) != "shell" {
+	if !ok || len(data) < 12 || len(data)%4 == 1 || fieldplan.ProgramClass(trimScalar(dest)) != "shell" {
 		return false
 	}
 	prog, option := programWord(trimScalar(decoder))
@@ -102,7 +106,7 @@ func documentDestination(line []byte) bool {
 func scriptedTransfer(v []byte) bool {
 	name, rest := programWord(v)
 	opt, script := programWord(rest)
-	if programClass(name) != "node" || string(opt) != "-e" && string(opt) != "--eval" {
+	if fieldplan.ProgramClass(name) != "node" || string(opt) != "-e" && string(opt) != "--eval" {
 		return false
 	}
 	p := browserCode{b: unquoteOperand(script)}

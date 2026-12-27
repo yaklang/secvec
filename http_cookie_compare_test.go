@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Supply only stationery terms to the production span composer. The
@@ -13,18 +15,18 @@ import (
 // executable expression. Compare the projected interval with its own
 // definition of quotation and case-sensitive raw spelling.
 func TestCookieLinkedBookLabels(t *testing.T) {
-	head, err := compileWireForms(`paper[ \t]`).WithOutputs(cookieLinkedPrefix | 1<<(cookieLaunch-cookieSimple))
+	head, err := fieldplan.CompileWireForms(`paper[ \t]`).WithOutputs(cookieplan.LinkedPrefix | 1<<(cookieplan.Launch-cookieplan.Simple))
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := ragel.CompileCookieNamesWithFragmentPlan(cookieFieldSchema(true), bindingKeys, ragel.CookieFragmentPlan{
-		Forms: head, First: cookieSimple, Prefixes: cookieLinkedPrefix | 1<<(cookieLaunch-cookieSimple), ContinueAfter: "p ",
+	g, err := ragel.CompileCookieNamesWithFragmentPlan(cookieplan.FieldSchema(true), fieldplan.BindingKeys(), ragel.CookieFragmentPlan{
+		Forms: head, First: cookieplan.Simple, Prefixes: cookieplan.LinkedPrefix | 1<<(cookieplan.Launch-cookieplan.Simple), ContinueAfter: "p ",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := cookieLinkedOperands()
-	spec.Forms = cookieLinkedForms("album", "note", "~", "owner")
+	spec := cookieplan.LinkedOperands()
+	spec.Forms = cookieplan.LinkedForms("album", "note", "~", "owner")
 	g, err = g.WithComparedFragmentSuffixes(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +67,7 @@ func TestCookieLinkedBookLabels(t *testing.T) {
 	c := g.Read(raw)
 	var e ragel.CookieEvent
 	for i, r := range records {
-		if !c.Next(&e, nil, false) || e.Has(cookieLinkUnknown) || e.Has(cookieLinkEqual) != r.equal || e.Has(cookieLinkDifferent) == r.equal || e.FragmentSpan != (ragel.CookieSpan{}) || string(raw[e.Start:e.End]) != r.text {
+		if !c.Next(&e, nil, false) || e.Has(cookieplan.LinkUnknown) || e.Has(cookieplan.LinkEqual) != r.equal || e.Has(cookieplan.LinkDifferent) == r.equal || e.FragmentSpan != (ragel.CookieSpan{}) || string(raw[e.Start:e.End]) != r.text {
 			t.Fatalf("relation %d", i)
 		}
 	}
@@ -89,7 +91,7 @@ func TestCookieLinkedBookLabels(t *testing.T) {
 	}
 	for i, v := range []string{"paper album note /Blue ~ owner /Blue.", "paper album note /Blue ~ owner '/Blue", "paper album note /Blue ~ owner /Blue x", "paper album note /Blue ~ owner /Blue=x", "paper album note /蓝 ~ owner /蓝", "paper album note /Blue ~ owner /Blue/"} {
 		cur := g.Read([]byte("; " + v))
-		if !cur.Next(&e, nil, false) || e.Has(cookieLinkEqual) || e.Has(cookieLinkUnknown) || e.Has(cookieLinkDifferent) != (i == 0) {
+		if !cur.Next(&e, nil, false) || e.Has(cookieplan.LinkEqual) || e.Has(cookieplan.LinkUnknown) || e.Has(cookieplan.LinkDifferent) != (i == 0) {
 			t.Fatalf("partial or assigned label %d", i)
 		}
 	}
@@ -115,8 +117,8 @@ func TestCookieLinkedEvidenceScope(t *testing.T) {
 			}
 		}
 	}
-	receiver := compileWireForms(cookieLinkedWords.receiver)
-	words := strings.Split(fragmentPOSIX, "|")
+	receiver := fieldplan.CompileWireForms(cookieplan.LinkedWords().Receiver)
+	words := strings.Split(cookieplan.FragmentPOSIX, "|")
 	words = append(words, "pypy", "python", "python3.11.2", "python000.2", "perl5", "perl.", "pypy1234", "python1..2", "python1.2.3.4", "Ruby", "paper")
 	for _, w := range words {
 		for _, path := range []string{"", "/bin/", "/usr/bin/"} {
@@ -129,9 +131,9 @@ func TestCookieLinkedEvidenceScope(t *testing.T) {
 			if (receiver.Classify(token) != 0) != expected {
 				t.Fatal("receiver vocabulary differs from the original word class")
 			}
-			c := screenCookieFields.Read([]byte("; " + label + " notes"))
+			c := cookieplan.ScreenFields().Read([]byte("; " + label + " notes"))
 			var e ragel.CookieEvent
-			if !c.Next(&e, nil, false) || e.Has(cookieLinkedHead) != wantHead || e.Has(cookieLinkUnknown) || e.Has(cookieLinkEqual) || e.Has(cookieLinkDifferent) {
+			if !c.Next(&e, nil, false) || e.Has(cookieplan.LinkedHead) != wantHead || e.Has(cookieplan.LinkUnknown) || e.Has(cookieplan.LinkEqual) || e.Has(cookieplan.LinkDifferent) {
 				t.Fatal("first word selected an unrelated role")
 			}
 		}
