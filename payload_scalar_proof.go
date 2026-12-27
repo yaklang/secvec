@@ -1186,7 +1186,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 	// Share only facts computed on this exact view. Trimmed names and
 	// private decodes keep their own masks and literal matching.
 	records := unknownScalarFacts
-	if consumers := famMask & (pfHPP | pfUploadCfg | pfUploadFile); consumers != 0 && len(b) == len(orig) {
+	if consumers := famMask & (pfHPP | pfUploadCfg | pfUploadFile); (consumers != 0 || famMask&pfResourcePath != 0) && len(b) == len(orig) {
 		records = facts.scalarRecords(len(b), m)
 		if records == unknownScalarFacts && consumers&(consumers-1) != 0 && maskHas(m, '%') {
 			records = classifyScalarLiterals(b, m)
@@ -1246,7 +1246,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 				if len(b) != len(orig) {
 					link = nil
 				}
-				if p := link.resourcePath(b, m); p.family != "" {
+				if p := link.resourcePathFacts(b, m, records); p.family != "" {
 					return p
 				}
 			}

@@ -1428,7 +1428,7 @@ func (a assignmentInput) hppScalarTokens(fieldName, val []byte, m *[4]uint64, sh
 	} else if len(val) >= 12 && (maskHas(m, ':') || m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/') {
 		// Without a line break, only the single-line grammar applies.
 		// A fence veto matters only if it has a positive to suppress.
-		if p := singleLineHeaderSpoofProof(trimScalar(val)); p.family != "" && !hasFenceMarkers(val) {
+		if p := shared.singleLineHeader(trimScalar(val)); p.family != "" && !hasFenceMarkers(val) {
 			return p
 		}
 	}
@@ -1751,6 +1751,10 @@ func mayBeSingleLineHeaderSpoofLead(bs []byte, m *[4]uint64) bool {
 }
 
 func singleLineHeaderSpoofProof(bs []byte) scalarProof {
+	return unknownScalarFacts.singleLineHeader(bs)
+}
+
+func (facts scalarFacts) singleLineHeader(bs []byte) scalarProof {
 	if len(bs) < 12 || len(bs) > maxProofBytes {
 		return scalarProof{}
 	}
@@ -1783,8 +1787,8 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 		leadOK = c1 == 'c'
 	}
 	if !leadOK {
-		if len(bs) >= 23 && findByte(bs, ',') >= 8 && findByte(bs, ':') >= 7 &&
-			(hasToken(bs, "upgrade: websocket, h2c") || hasToken(bs, "upgrade: h2c, websocket")) {
+		if len(bs) >= len(upgradeWSFirst) && facts.has(sfMultiUpgrade) && findByte(bs, ',') >= 8 &&
+			findByte(bs, ':') >= 7 && facts.multiUpgrade(bs) {
 			return scalarProof{ClassHTTPSmuggling, "single_line_multi_protocol_upgrade"}
 		}
 		return scalarProof{}
@@ -1929,8 +1933,7 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 		}
 	}
 	// 6. Single-line malformed or space-collapsed Upgrade: websocket / h2c
-	if len(bs) >= 23 && findByte(bs, ',') >= 8 &&
-		(hasToken(bs, "upgrade: websocket, h2c") || hasToken(bs, "upgrade: h2c, websocket")) {
+	if len(bs) >= len(upgradeWSFirst) && facts.has(sfMultiUpgrade) && findByte(bs, ',') >= 8 && facts.multiUpgrade(bs) {
 		return scalarProof{ClassHTTPSmuggling, "single_line_multi_protocol_upgrade"}
 	}
 	if sliceHasPrefixASCII(bs, "get /") && !hasToken(bs, " http/") && hasToken(bs, " sec-websocket-key:") {

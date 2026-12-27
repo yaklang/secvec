@@ -324,3 +324,52 @@ func TestScalarTermGroupsStayLocal(t *testing.T) {
 		}
 	}
 }
+
+// One binding produces facts for both readers. Neither an independent
+// subrange nor the next field can inherit a positive or a negative.
+func TestScalarRecordViewBoundaries(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{
+			"Title -- " + strings.ToUpper(upgradeH2First),
+			"title -- " + strings.Replace(upgradeWSFirst, ":", "%3A", 1),
+			"title -- " + upgradeH2First[:len(upgradeH2First)-1],
+			"  " + strings.ToUpper(registryModelKey) + "blue/model-1 ",
+			"data " + strings.Replace(registryArtifactKey, "=", "%3D", 1) + "file.txt",
+			"one two three", "  note -- " + upgradeWSFirst + "    ", "websocket, h2c",
+		} {
+			raw := []byte(text)
+			_, err = p.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, b := range [][]byte{raw, sc.NormBytes()} {
+				if len(b) < 2 {
+					continue
+				}
+				evidence := trackLiterals(sc, ragel.TrackKind(i), len(b))
+				for _, part := range [][]byte{b, b[1:], trimScalar(b)} {
+					m := computeBytePresenceMask(part)
+					facts := evidence.scalarRecords(len(part), &m)
+					val := strings.ToLower(string(part))
+					reg := strings.Contains(val, registryModelKey) || strings.Contains(val, registryArtifactKey)
+					multi := strings.Contains(val, upgradeWSFirst) || strings.Contains(val, upgradeH2First)
+					if facts.exact() != (len(part) == len(b)) || facts.exact() && facts.has(sfRegistry) != reg || facts.multiUpgrade(part) != multi {
+						t.Fatalf("bad alternatives on track %d, size %d/%d", i, len(part), len(b))
+					}
+					if got, want := facts.singleLineHeader(part), singleLineHeaderSpoofProof(part); got != want {
+						t.Fatalf("header mismatch on track %d, size %d/%d", i, len(part), len(b))
+					}
+					if got, want := (*referenceField)(nil).resourcePathFacts(part, &m, facts), resourcePathProofMasked(part, &m); got != want {
+						t.Fatalf("path mismatch on track %d, size %d/%d", i, len(part), len(b))
+					}
+				}
+			}
+		}
+		sc.Close()
+	}
+}

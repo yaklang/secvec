@@ -13,6 +13,8 @@ const (
 	sfEncodedControl
 	sfRawTag
 	sfTokenLead
+	sfMultiUpgrade
+	sfRegistry
 	sfCount
 )
 
@@ -24,12 +26,25 @@ func (f scalarFacts) has(bit int) bool { return f&(1<<bit) != 0 }
 // projection is evidence of presence.
 func (f scalarFacts) exact() bool { return f>>sfCount == 0 }
 
+// All spellings start and end in non-whitespace. Outer whitespace
+// cannot create a match or move it across the original field boundary.
+const (
+	upgradeWSFirst      = "upgrade: websocket, h2c"
+	upgradeH2First      = "upgrade: h2c, websocket"
+	registryModelKey    = "models:/"
+	registryArtifactKey = "artifact_uri="
+)
+
+var multiUpgradeTerms = compileTerms(upgradeWSFirst, upgradeH2First)
+
 var scalarRecordSpecs = func() []miniMaskACPat {
 	pats := []miniMaskACPat{
 		{sfFastCGI, uploadFastCGI.text}, {sfDisposition, uploadDisposition.text}, {sfLF, "%0a"},
 		// Every accepted compact or embedded form requires one of
 		// these spellings. A hit alone is not a token.
 		{sfTokenLead, "eyj"}, {sfTokenLead, "header={"},
+		{sfMultiUpgrade, upgradeWSFirst}, {sfMultiUpgrade, upgradeH2First},
+		{sfRegistry, registryModelKey}, {sfRegistry, registryArtifactKey},
 	}
 	pats = append(pats, hppPercentPatterns...)
 	return append(pats, encodedFilenamePatterns...)
@@ -80,4 +95,13 @@ func classifyScalarLiterals(b []byte, m *[4]uint64) scalarFacts {
 		return unknownScalarFacts
 	}
 	return scalarFacts(scalarRecords.matches(b))
+}
+
+// The two alternatives have the same meaning. A private substring
+// needs its own reader when its parent field has not been committed.
+func (f scalarFacts) multiUpgrade(b []byte) bool {
+	if f.exact() {
+		return f.has(sfMultiUpgrade)
+	}
+	return multiUpgradeTerms.ContainsAny(b)
 }

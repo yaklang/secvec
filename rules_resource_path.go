@@ -14,6 +14,10 @@ func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
 }
 
 func (link *referenceField) resourcePath(b []byte, m *[4]uint64) scalarProof {
+	return link.resourcePathFacts(b, m, unknownScalarFacts)
+}
+
+func (link *referenceField) resourcePathFacts(b []byte, m *[4]uint64, records scalarFacts) scalarProof {
 	if len(b) < 3 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
@@ -83,7 +87,7 @@ func (link *referenceField) resourcePath(b []byte, m *[4]uint64) scalarProof {
 				}
 			}
 		}
-		if m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a') {
+		if records.has(sfRegistry) && (m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a')) {
 			if p := mlflowRegistrySSRFProofMasked(b, m); p.family != "" {
 				return p
 			}
@@ -111,7 +115,7 @@ func (link *referenceField) resourcePath(b []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a') {
+	if records.has(sfRegistry) && (m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a')) {
 		if p := mlflowRegistrySSRFProofMasked(b, m); p.family != "" {
 			return p
 		}
@@ -909,8 +913,8 @@ func mlflowRegistrySSRFProof(b []byte) scalarProof {
 func mlflowRegistrySSRFProofMasked(b []byte, m *[4]uint64) scalarProof {
 	if m == nil || (maskHas(m, ':') && maskHas(m, '/') && maskLetter(m, 'm') && maskLetter(m, 'o') &&
 		maskLetter(m, 'd') && maskLetter(m, 'e') && maskLetter(m, 'l') && maskLetter(m, 's')) {
-		if idx := seekToken(b, "models:/"); idx >= 0 {
-			rest := b[idx+len("models:/"):]
+		if idx := seekToken(b, registryModelKey); idx >= 0 {
+			rest := b[idx+len(registryModelKey):]
 			if sliceHasPrefixASCII(rest, "http://") || sliceHasPrefixASCII(rest, "https://") || sliceHasPrefixASCII(rest, "ftp://") {
 				return scalarProof{ClassSSRF, "mlflow_models_uri_smuggling"}
 			}
@@ -921,8 +925,8 @@ func mlflowRegistrySSRFProofMasked(b []byte, m *[4]uint64) scalarProof {
 	}
 	if m == nil || (maskHas(m, '_') && maskHas(m, '=') && maskLetter(m, 'a') && maskLetter(m, 'r') &&
 		maskLetter(m, 't') && maskLetter(m, 'i') && maskLetter(m, 'f') && maskLetter(m, 'c') && maskLetter(m, 'u')) {
-		if idx := seekToken(b, "artifact_uri="); idx >= 0 {
-			val := b[idx+len("artifact_uri="):]
+		if idx := seekToken(b, registryArtifactKey); idx >= 0 {
+			val := b[idx+len(registryArtifactKey):]
 			end := len(val)
 			for i, c := range val {
 				if c <= ' ' || c == ';' || c == '"' || c == '\'' {
