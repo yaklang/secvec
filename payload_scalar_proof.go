@@ -667,10 +667,7 @@ func foldedScalarProof(raw []byte) scalarProof {
 	}
 	var view [maxNumericView]byte
 	var lex ragel.LexicalCursor
-	fold := scalarFoldPlan.Start(view[:], nil)
-	if err := fold.ObserveLexicon(recordWords, &lex); err != nil {
-		panic(err)
-	}
+	fold := scalarFoldPlan.StartLexical(view[:], nil, recordWords, &lex)
 	result := fold.Feed(raw, true)
 	if result.Status != 0 || !result.Changed || result.Bytes == 0 {
 		return scalarProof{}
