@@ -2518,6 +2518,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	added := 0
 	var maxKeyLen int
 	var multiRoot, schemaOrDiffCue bool
+	needQuotedScan := records != jsonSingle || extensions != 0
 	resolveLastKey := func(fallback string) string {
 		if len(lastKeyBytes) == 0 {
 			return fallback
@@ -2733,6 +2734,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 				report = false
 			} else if strict {
+				// A delegated prefix need not follow the outer quote grammar.
+				needQuotedScan = needQuotedScan || f.Start != start || shallowJSONEnds.Possible(strBytes)
 				if !prefix {
 					grammar.quotedRecord, grammar.linkedTypes, grammar.letterEscapes = false, 0, 0
 				}
@@ -3070,12 +3073,17 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		pb.regions.members.proof.family == "" {
 		pb.regions.members = members.memberObservation
 	}
-	cleanStrictSingleRoot := strict && summary.Complete && !incomplete && extensions == 0 && !multiRoot &&
-		plainKeys && maxDepth < 12 && maxKeyLen < 1024 && !schemaOrDiffCue
+	shallow := strict && summary.Complete && !incomplete && extensions == 0 && !multiRoot && maxDepth < 12 && maxKeyLen < 1024
+	cleanStrictSingleRoot := shallow && plainKeys && !schemaOrDiffCue
 	if !cleanStrictSingleRoot && (strict || records == jsonInText && pb.regions != nil && pb.regions.memberPart) &&
 		pb.stats.Issues&HTTPJSONDepthLimit == 0 && pb.regions.members.proof.family == "" &&
 		(outer.container != httpMultipart || pb.regions != nil && pb.regions.memberPart) {
-		jp := jsonLargeStructuralProof(b)
+		// The complete container already bounds the peak and first key.
+		// The independent differential still consumes its own observations.
+		var jp scalarProof
+		if !shallow || needQuotedScan {
+			jp = jsonLargeStructuralProof(b)
+		}
 		if jp.family == "" && strict {
 			jp = jsonContainerDifferential(b, cursor.CloseMismatch())
 		}

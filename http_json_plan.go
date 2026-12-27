@@ -5,6 +5,10 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
+// Below depth 12, every positive schemaTermsMatch needs one of these
+// four declarations. Use the same compiled raw dictionary on both paths.
+var shallowJSONEnds = quotedRecordPlan.JSONEnds(1<<termAny | 1<<termOne | 1<<termAll | 1<<termRef)
+
 // Single, line-delimited, mixed-text and adjacent roots have separate
 // framing contracts. Extensions are opt-in on explicitly declared bodies.
 // The dissection API retains its original loose scalar and depth limits.
