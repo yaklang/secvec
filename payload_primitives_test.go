@@ -51,7 +51,7 @@ func FuzzEmptyPrimitiveProjection(f *testing.F) {
 				continue
 			}
 			expected := v
-			act := pi.projectPrimitives(&expected, &sum, profile, &chains, &bigrams, e.textForm(ws.sc, tr), tr, arith, magic, false, false)
+			act := pi.projectPrimitives(&expected, &sum, profile, &chains, &bigrams, textForm(ws.sc.Actions(), tr, &e.flags), tr, arith, magic, false, false)
 			if act != (primitiveFacts{}) || v != expected {
 				t.Fatalf("missing signal on track %d, profile %d, bytes %d", tr, profile, len(b))
 			}

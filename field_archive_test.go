@@ -102,7 +102,7 @@ func TestArchiveLiteralProductionBinding(t *testing.T) {
 			if k == int(ragel.TrackDecoded) {
 				mask = s.Stats.NormByteMask
 			}
-			absent := absentClassical(s, ragel.TrackKind(k), e)
+			absent := classicalExclusions(s.Actions(), ragel.TrackKind(k), &e.flags)
 			if plan, _ := mayHaveClassicalMask(v, mask, len(v), false, absent); plan&checkBinary == 0 {
 				t.Fatalf("track %d did not exercise the archive path", k)
 			}

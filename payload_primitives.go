@@ -75,166 +75,19 @@ func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch)
 	return m[0]&(1<<'.') != 0 && (sc.TrackHasFlag(ragel.TrackRaw, eng.flags.classicalMarkup) || mayHaveRuntimeFactory(*m, n))
 }
 
-// Only these checks have a required literal on the input track. A
-// normalized view must use its own flags, even when lengths agree.
-func absentClassical(sc *ragel.Scratch, tr ragel.TrackKind, e *payloadRulesEngine) (absent classicalPlan) {
-	if !sc.TrackHasFlag(tr, e.flags.classicalEncoded) {
-		absent |= checkEncoded
+func collectSegmentWitness(w *segmentWitness, raw []byte, sc *ragel.Scratch, flags *payloadFlagIDs, wire *fieldProjections) {
+	st := &sc.Stats
+	a := sc.Actions()
+	w.ghost, w.ghostOK = inspectGhostBitsWithStats(raw, false, true, st)
+	w.raw, w.rawOK = wire.literals(sc, ragel.TrackRaw, len(raw)).classicalView(raw, 0, st.RawByteMask, st.BytesTotal, true, classicalExclusions(a, ragel.TrackRaw, flags), wire)
+	w.decodedReady = equivalentCaseFold(st, len(raw))
+	if w.decodedReady {
+		w.decoded, w.decodedOK = classicalInspectMatch{}, false
+	} else if !w.rawOK && st.HasDecoded && st.NormLen > 0 {
+		norm := sc.NormBytes()
+		w.decoded, w.decodedOK = wire.literals(sc, ragel.TrackDecoded, len(norm)).classicalView(norm, 0, st.NormByteMask, st.NormLen, true, classicalExclusions(a, ragel.TrackDecoded, flags), nil)
+		w.decodedReady = true
 	}
-	if !sc.TrackHasFlag(tr, e.flags.classicalAuthority) {
-		absent |= checkAuthority
-	}
-	if !sc.TrackHasFlag(tr, e.flags.classicalExpr) {
-		absent |= checkExpression
-	}
-	if !sc.TrackHasFlag(tr, e.flags.classicalObject) {
-		absent |= checkStructure
-	}
-	if !sc.TrackHasFlag(tr, e.flags.classicalMarkup) {
-		absent |= checkMarkupAuth
-	}
-	return absent
-}
-
-// projectGhostBitsAndClassicalVector projects zero-prim GhostBits narrowing witnesses and
-// compressed/differential classical CWE witnesses into PVec2x [0..127] when Ragel has not already
-// activated an attack primitive, preserving bit-exact legacy embeddings while closing blind spots.
-func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
-	v2 *PVec2x, act *primitiveFacts, outSum *segmentSummary,
-	morphSrc, normView []byte, decViewActive bool, ws *embedWorkspace, wire *fieldProjections,
-) (activated bool) {
-	outSum.serializedContent = 0
-	outSum.benignSerialized = false
-
-	raise := func(dim int, val float32) {
-		if v2[dim] < val {
-			v2[dim] = val
-		}
-	}
-
-	w := &ws.witness
-	st := &ws.sc.Stats
-	m := st.RawByteMask
-	gm, ghostOK := inspectGhostBitsWithStats(morphSrc, false, true, st)
-	w.ghost, w.ghostOK = gm, ghostOK
-	outSum.serializedContent |= gm.serialized
-	strong := ghostOK && hasStrongPrimitive(v2)
-	if ghostOK && !strong {
-		activated = true
-		raise(DimEvasionUnicodeSplit, 0.94)
-		raise(Dim2xEvasionPackerObfusc, 0.94)
-		raise(DimNestedEncodeDepth, 0.68)
-		act.packerScore = maxF32(act.packerScore, 0.94)
-		switch gm.family {
-		case ClassSQLi:
-			raise(DimPrimSQLDML, 0.90)
-			raise(Dim2xSubSQLiUnionStack, 0.88)
-			act.unionScore = maxF32(act.unionScore, 0.88)
-		case ClassXSS:
-			raise(DimPrimXSSTagDOM, 0.90)
-			raise(DimPrimXSSEventProto, 0.88)
-			raise(Dim2xSubXSSBreakout, 0.86)
-		case ClassCMDi:
-			raise(DimPrimCmdShellMeta, 0.92)
-			raise(DimPrimCmdBinOS, 0.88)
-			raise(Dim2xSubCMDiUnix, 0.88)
-		case ClassPathTraversal:
-			raise(DimPrimPathTraversal, 0.92)
-			raise(DimPrimSensitivePath, 0.86)
-		case ClassCodeWebShell:
-			raise(DimPrimWebShellCode, 0.92)
-			act.wsExecIn = maxF32(act.wsExecIn, 0.90)
-		case ClassDeserialization:
-			raise(DimPrimDeserMagic, 0.94)
-			raise(Dim2xSubDeserJavaJSON, 0.92)
-			act.dJava = maxF32(act.dJava, 0.92)
-		case ClassJNDI:
-			raise(DimPrimTemplateExpr, 0.94)
-			raise(Dim2xSubJNDILookup, 0.94)
-			act.jndiScore = maxF32(act.jndiScore, 0.94)
-		case ClassSSTI:
-			raise(DimPrimTemplateExpr, 0.92)
-			raise(Dim2xSubSSTIEngine, 0.92)
-		case ClassXXE:
-			raise(DimPrimXXEEntity, 0.92)
-		case ClassSSRF:
-			raise(DimPrimSSRFNetScheme, 0.90)
-			raise(Dim2xSubURLAuthorityRisk, 0.95)
-			act.obfSSRF = maxF32(act.obfSSRF, 0.95)
-		case ClassCRLF:
-			raise(Dim2xSubCRLFHeaderSplit, 0.92)
-			raise(DimWeirdWhitespace, 0.98)
-			act.crlfScore = maxF32(act.crlfScore, 0.92)
-		}
-	}
-
-	cm, clsOK := wire.literals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, 0, m, st.BytesTotal, true, absentClassical(ws.sc, ragel.TrackRaw, eng), wire)
-	w.raw, w.rawOK = cm, clsOK
-	outSum.serializedContent |= cm.serialized
-	serState := mergeSerializationState(gm.serialState, cm.serialState)
-	// When NormBytes differs from morphSrc solely by ASCII uppercase->lowercase folding
-	// (no '%', '\\', '&', '+', or length change), inspectMaskedClassical on normView cannot
-	// produce any new serialization or classical threat witness.
-	normPureCaseFold := st.BytesTotal == len(morphSrc) && st.NormLen == st.BytesTotal &&
-		!st.QueryPlusDecoded && m[0]&((1<<'%')|(1<<'&')|(1<<'+')) == 0 && m[1]&(1<<('\\'-64)) == 0
-	if normPureCaseFold {
-		w.decoded, w.decodedOK, w.decodedReady = classicalInspectMatch{}, false, true
-	} else {
-		w.decodedReady = false
-		if !clsOK && decViewActive && len(normView) > 0 {
-			cmDec, okDec := wire.literals(ws.sc, ragel.TrackDecoded, len(normView)).classicalView(normView, 0, st.NormByteMask, st.NormLen, true, absentClassical(ws.sc, ragel.TrackDecoded, eng), nil)
-			w.decoded, w.decodedOK, w.decodedReady = cmDec, okDec, true
-			outSum.serializedContent |= cmDec.serialized
-			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {
-				serState = mergeSerializationState(serState, cmDec.serialState)
-			}
-			if okDec {
-				cm, clsOK = cmDec, true
-			}
-		}
-	}
-
-	if !ghostOK && clsOK && cm.isThreat {
-		strong = hasStrongPrimitive(v2)
-	}
-	if clsOK && cm.isThreat && !strong {
-		activated = true
-		switch cm.family {
-		case ClassDeserialization:
-			raise(DimPrimDeserMagic, 0.95)
-			if cm.serialized&(SerializedPHPObject|SerializedPharArchive|SerializedPythonPickle|SerializedRubyMarshal) != 0 {
-				raise(Dim2xSubDeserPHPPy, 0.94)
-				act.dPHPPy = maxF32(act.dPHPPy, 0.94)
-			} else {
-				raise(Dim2xSubDeserJavaJSON, 0.94)
-				act.dJava = maxF32(act.dJava, 0.94)
-			}
-		case ClassSSRF:
-			raise(DimPrimSSRFNetScheme, 0.90)
-			raise(Dim2xSubURLAuthorityRisk, 0.95)
-			act.obfSSRF = maxF32(act.obfSSRF, 0.95)
-		case ClassSSTI:
-			raise(DimPrimTemplateExpr, 0.92)
-			raise(Dim2xSubSSTIEngine, 0.92)
-		case ClassXXE:
-			raise(DimPrimXXEEntity, 0.94)
-		case ClassCMDi:
-			raise(DimPrimCmdShellMeta, 0.92)
-			raise(DimPrimCmdBinOS, 0.88)
-			raise(Dim2xSubCMDiUnix, 0.88)
-		case ClassAuthTamper:
-			raise(Dim2xSubAuthJWTTamper, 0.94)
-			raise(DimB64JWTLike, 0.88)
-			act.jwtTamper = maxF32(act.jwtTamper, 0.94)
-		case ClassNoSQLiLDAPi:
-			raise(DimPrimNoSQLLDAP, 0.92)
-		}
-	} else if outSum.serializedContent != 0 && serState == serialStateVerifiedBenign && !ghostOK && !(clsOK && cm.isThreat) &&
-		st.URLEncBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
-		!(outSum.serializedContent == SerializedPHPObject && len(morphSrc) > 0 && morphSrc[0] == '{') {
-		outSum.benignSerialized = true
-	}
-	return activated
 }
 
 var javaTypeDiscriminatorsTerms = compileTerms(

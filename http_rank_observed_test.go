@@ -70,7 +70,7 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 					t.Fatal(err)
 				}
 				var want PVec2x
-				byteStatistics{stats: &ref.Stats, form: e.rawForm(ref), entropy: rawHistogramEntropy(ref, len(s))}.projectByteStats(len(s), len(s), 0, &want)
+				byteStatistics{stats: &ref.Stats, form: rawForm(ref.Actions(), &e.flags), entropy: rawHistogramEntropy(ref, len(s))}.projectByteStats(len(s), len(s), 0, &want)
 				projectSpectrum(&want, &ref.Stats, len(s), nil, false, nil, nil)
 				if i >= 12 {
 					ws := e.acquireWorkspace()
@@ -114,11 +114,11 @@ func TestRankedMorphologyEffects(t *testing.T) {
 				t.Fatal(err)
 			}
 			fx := fieldEffects(plan.Project(sc))
-			if !fx.Known || fx.HasDecoded != sc.Stats.HasDecoded || fx.Raw>>32 != (e.textForm(sc, ragel.TrackRaw)|e.rawForm(sc))>>32 {
+			if !fx.Known || fx.HasDecoded != sc.Stats.HasDecoded || fx.Raw>>32 != (textForm(sc.Actions(), ragel.TrackRaw, &e.flags)|rawForm(sc.Actions(), &e.flags))>>32 {
 				t.Fatalf("raw effect mismatch at %d", i)
 			}
 			const both = morphologySchemeStd6 - morphologyStructJSONRich
-			if fx.HasDecoded && fx.Decoded&both != e.textForm(sc, ragel.TrackDecoded)&both {
+			if fx.HasDecoded && fx.Decoded&both != textForm(sc.Actions(), ragel.TrackDecoded, &e.flags)&both {
 				t.Fatalf("derived effect mismatch at %d", i)
 			}
 			if !fx.HasDecoded && fx.Decoded != 0 {

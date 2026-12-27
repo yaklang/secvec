@@ -21,7 +21,7 @@ func TestB64LengthFromMorphology(t *testing.T) {
 				t.Fatal(err)
 			}
 			st := &sc.Stats
-			got := (byteStatistics{stats: &sc.Stats, form: e.rawForm(sc)}).computeB64JWTLike(len(text), st.B64Chars, st.Uppers, st.Lowers, st.Digits, st.CaseFlips, 0)
+			got := (byteStatistics{stats: &sc.Stats, form: rawForm(sc.Actions(), &e.flags)}).computeB64JWTLike(len(text), st.B64Chars, st.Uppers, st.Lowers, st.Digits, st.CaseFlips, 0)
 			if got != want {
 				t.Fatalf("len %d, prefix %.32q: got %g, want %g", len(text), text, got, want)
 			}

@@ -347,7 +347,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		if !reuse || (!allowSSRF && cm.family == ClassSSRF) {
 			var rawAbsent classicalPlan
 			if st.BytesTotal == len(rawSlice) && !keyChangesView {
-				rawAbsent = absentClassical(sc, ragel.TrackRaw, w.engine)
+				rawAbsent = classicalExclusions(sc.Actions(), ragel.TrackRaw, &w.engine.flags)
 			}
 			wire := w.wireProjection(meta, st)
 			cm, ok = wire.literals(sc, ragel.TrackRaw, len(rawSlice)).classicalView(rawSlice, key, st.RawByteMask, st.BytesTotal, allowSSRF, rawAbsent, wire)
@@ -384,7 +384,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			if !reuse || !cache.decodedReady || (!allowSSRF && cmDec.family == ClassSSRF) {
 				var decAbsent classicalPlan
 				if !meta.truncated && !keyChangesView {
-					decAbsent = absentClassical(sc, ragel.TrackDecoded, w.engine)
+					decAbsent = classicalExclusions(sc.Actions(), ragel.TrackDecoded, &w.engine.flags)
 				}
 				cmDec, okDec = w.wireProjection(meta, st).literals(sc, ragel.TrackDecoded, len(sc.NormBytes())).classicalView(sc.NormBytes(), key, st.NormByteMask, st.NormLen, allowSSRF, decAbsent, nil)
 			}

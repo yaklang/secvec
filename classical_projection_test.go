@@ -41,7 +41,7 @@ func TestClassicalWordProof(t *testing.T) {
 			}
 			if !need {
 				m := sc.Stats.RawByteMask
-				absent := absentClassical(sc, ragel.TrackRaw, e)
+				absent := classicalExclusions(sc.Actions(), ragel.TrackRaw, &e.flags)
 				plan, fixed := mayHaveClassicalMask(b, m, len(b), true, absent)
 				if plan != 0 || fixed != 0 || mayHaveRuntimeFactory(m, len(b)) {
 					t.Fatalf("skipped witness for %.32q: plan=%d fixed=%x", b, plan, fixed)
@@ -75,7 +75,7 @@ func TestClassicalPrefixProof(t *testing.T) {
 					}
 					v, m = sc.NormBytes(), sc.Stats.NormByteMask
 				}
-				absent := absentClassical(sc, tr, e)
+				absent := classicalExclusions(sc.Actions(), tr, &e.flags)
 				if shape, full := e.fieldEffects(sc, tr); !full && e.fieldAbsent(sc, tr, shape) != absent {
 					t.Fatalf("track %d changed the witness mask in %.48q", tr, v)
 				}
@@ -121,7 +121,7 @@ func TestClassicalPrefixProof(t *testing.T) {
 			check(strings.Repeat("a", 30) + fmt.Sprintf("%%%02X", anchor[0]) + anchor[1:] + " ref")
 			check(strings.Repeat("x", 127) + anchor + " example")
 			check("June.day <p title='x:y'> note (a = b) & (c = d) </p>")
-			if absentClassical(sc, ragel.TrackRaw, e)&checkMarkupAuth == 0 {
+			if classicalExclusions(sc.Actions(), ragel.TrackRaw, &e.flags)&checkMarkupAuth == 0 {
 				t.Fatal("reused lane kept a stale markup anchor")
 			}
 		}
@@ -218,7 +218,7 @@ func (eng *payloadRulesEngine) fieldAbsent(sc *ragel.Scratch, tr ragel.TrackKind
 		return checkEncoded | checkExpression | checkAuthority | checkStructure | checkMarkupAuth
 	}
 	if shape {
-		return absentClassical(sc, tr, eng)
+		return classicalExclusions(sc.Actions(), tr, &eng.flags)
 	}
 	const absent = checkEncoded | checkExpression | checkAuthority | checkStructure
 	if sc.TrackHasFlag(tr, eng.flags.classicalMarkup) {

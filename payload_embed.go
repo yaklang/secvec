@@ -553,9 +553,9 @@ func (projection payloadProjection) projectScannedSegment(
 	fn := float64(n)
 	validUTF8 := highBytes == 0 || st.ValidUTF8
 
-	rawText := eng.textForm(ws.sc, ragel.TrackRaw)
+	rawText := textForm(ws.sc.Actions(), ragel.TrackRaw, &eng.flags)
 	activeText := rawText
-	x := byteStatistics{stats: st, form: eng.rawForm(ws.sc) | rawText, entropy: rawHistogramEntropy(ws.sc, n)}
+	x := byteStatistics{stats: st, form: rawForm(ws.sc.Actions(), &eng.flags) | rawText, entropy: rawHistogramEntropy(ws.sc, n)}
 	x.projectByteStats(n, origLen, ws.cv.b64Len, v2)
 	v2[DimStructuredLike] = structuredLike(
 		st, false, rawText,
@@ -582,7 +582,7 @@ func (projection payloadProjection) projectScannedSegment(
 	decViewActive := st.HasDecoded && len(ws.sc.NormBytes()) > 0
 	if decViewActive {
 		normView = ws.sc.NormBytes()
-		activeText = eng.textForm(ws.sc, ragel.TrackDecoded)
+		activeText = textForm(ws.sc.Actions(), ragel.TrackDecoded, &eng.flags)
 		// Preserve structured/prose/URI morphology when input was URL-encoded in HTTP query/form transport!
 		if ws.cv.urlEncBytes >= 3 {
 			if ds := structuredLike(
@@ -666,7 +666,7 @@ func (projection payloadProjection) projectScannedSegment(
 			v2[Dim2xSuppressCleanStruct] = .95
 		}
 		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
-			if cm, ok := wire.literals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, 0, st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng), wire); !ok && cm.serialized == 0 {
+			if cm, ok := wire.literals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, 0, st.RawByteMask, n, true, classicalExclusions(ws.sc.Actions(), ragel.TrackRaw, &eng.flags), wire); !ok && cm.serialized == 0 {
 				ws.witness = segmentWitness{ready: true, decodedReady: true}
 			}
 		}
@@ -677,7 +677,8 @@ func (projection payloadProjection) projectScannedSegment(
 	// Project zero-prim v0.3.5 GhostBits, compressed/multi-format deserialization, and classical CWE
 	// state-machine witnesses into [0..127] without perturbing already-scored Ragel primitives.
 	if !outSum.inCodeFence && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 {
-		if eng.projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive, ws, wire) {
+		collectSegmentWitness(&ws.witness, morphSrc, ws.sc, flags, wire)
+		if ws.witness.apply(v2, &act, outSum, st) {
 			primitives = true
 		}
 		ws.witness.ready = len(morphSrc) == len(seg) && st.BytesTotal == len(seg)
@@ -962,81 +963,6 @@ func (projection payloadProjection) projectScannedSegment(
 	}
 	projectSpectrum(v2, st, n, bg, decViewActive, base64, pending)
 	return primitives
-}
-
-// Standalone segments can have a different focus than the HTTP result.
-// Read the completed DFA flags of the selected view, never its spelling.
-func (eng *payloadRulesEngine) textForm(sc *ragel.Scratch, tr ragel.TrackKind) uint64 {
-	var out uint64
-	if sc.TrackHasFlag(tr, eng.flags.morphApostropheProse) {
-		out |= morphologyApostropheProse
-	}
-	if sc.TrackHasFlag(tr, eng.flags.morphStructJSONRich) {
-		out |= morphologyStructJSONRich
-	}
-	if sc.TrackHasFlag(tr, eng.flags.morphStructJSONBare) {
-		out |= morphologyStructJSONBare
-	}
-	if sc.TrackHasFlag(tr, eng.flags.morphFormKV) {
-		out |= morphologyFormKV
-	}
-	if sc.TrackHasFlag(tr, eng.flags.morphSingleCleanKV) {
-		out |= morphologySingleCleanKV
-	}
-	if sc.TrackHasFlag(tr, eng.flags.morphCleanEmail) {
-		out |= morphologyCleanEmail
-	}
-	if sc.TrackHasFlag(tr, eng.flags.morphCleanTimestamp) {
-		out |= morphologyCleanTimestamp
-	}
-	if sc.TrackHasFlag(tr, eng.flags.uriSchemeHTTP) {
-		out |= morphologySchemeHTTP
-	}
-	if sc.TrackHasFlag(tr, eng.flags.cleanSingleSlashPath) {
-		out |= morphologyCleanPath
-	}
-	if sc.TrackHasFlag(tr, eng.flags.trimPfxDoubleSlash) {
-		out |= morphologyDoubleSlash
-	}
-	if sc.TrackHasFlag(tr, eng.flags.uriSchemeStd6) {
-		out |= morphologySchemeStd6
-	}
-	if sc.TrackHasFlag(tr, eng.flags.uriPathLead) {
-		out |= morphologyPathLead
-	}
-	return out
-}
-
-func (eng *payloadRulesEngine) rawForm(sc *ragel.Scratch) uint64 {
-	var x uint64
-	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphBoolLit) {
-		x |= morphologyBoolLit
-	}
-	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphPureInt) {
-		x |= morphologyPureInt
-	}
-	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphPureFloat) {
-		x |= morphologyPureFloat
-	}
-	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphPureAlpha) {
-		x |= morphologyPureAlpha
-	}
-	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphCleanIdent) {
-		x |= morphologyCleanIdent
-	}
-	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphStandardUUID) {
-		x |= morphologyStandardUUID
-	}
-	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphPureHex) {
-		x |= morphologyPureHex
-	}
-	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphTrailingDotJWT) {
-		x |= morphologyTrailingDotJWT
-	}
-	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphJWTBody) {
-		x |= morphologyJWTBody
-	}
-	return x
 }
 
 var nonScalarBytes = func() [4]uint64 {
