@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 func unsafeStrBytes(s string) []byte {
@@ -1272,15 +1273,10 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 			foldPreScanMask(&rm)
 			haveMask = true
 		}
-		fastCookieOK := false
-		if c0 == '{' || c0 == '%' {
-			fastCookieOK = fm.acceptsNumericMap(raw, &rm, &haveMask)
-		} else {
-			fastCookieOK = fm.acceptsCookieForm(raw, &rm, &haveMask)
-		}
-		if fastCookieOK {
+		shapeResult := fielddecision.CookieAdmission(n, fm.cookieWireForm(raw, &rm, &haveMask))
+		if shapeResult == fielddecision.CookieIdentifier || shapeResult == fielddecision.CookieMap {
 			shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
-			if c0 == '{' || c0 == '%' {
+			if shapeResult == fielddecision.CookieMap {
 				shape, fit = uint8(DimStructuredLike+1), 0.80
 			}
 			w.skipZeroSignalValueStats(index, n, f.loc, f.name, shape, fit, nil)
@@ -1311,7 +1307,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				!(n >= 4 && hasMagicB64OrSerLead(raw)) &&
 				!mayInspectObfuscatedParam(raw, &rm, &rm, &f, fm, false) &&
 				fm.passesEncodedGuard(LocCookie, raw, raw, &rm, &rm) &&
-				!fm.containsKey(raw, &rm, true) {
+				!fm.cookieContainsKey(raw, &rm, true) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true
 			}
@@ -1481,7 +1477,8 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 	}
 	if hasACEDPrefix(raw) || hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw) ||
 		!cookiePassesEncodedScalarGuardFast(f.loc, raw, raw, rm, rm) ||
-		w.views.fields[index].containsKey(raw, rm, true) {
+		(f.loc == LocCookie && w.views.fields[index].cookieContainsKey(raw, rm, true) ||
+			f.loc != LocCookie && hasPrototypeBytesFoldMasked(raw, rm)) {
 		return false
 	}
 	if maskHas(rm, '.') && mayHaveRuntimeFactory(*rm, n) {

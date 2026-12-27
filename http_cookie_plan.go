@@ -153,6 +153,9 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 			}
 			p, err = p.WithValueContains(uint64(formContainsKey), terms...)
 		}
+		if err == nil {
+			p, err = p.WithValueWindows(cookieWindows)
+		}
 	} else {
 		p, err = ragel.CompileCookieSchema(schema)
 	}
@@ -161,6 +164,25 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 	}
 	return p
 }
+
+// Each word belongs to its original case policy. Windows cease on a
+// dead prefix and never inspect positions past the actual value.
+var cookieWindows = func() *ragel.FieldWindows {
+	head := compileWireForms(
+		`(?i:eyj|ro0a|gasv|aced|ac[ :\-]ed)|P[DHCGK]|BAh|UEs|TVq|Tzo|f0V|YTo|Czo|_wE`,
+		`[/PgGyYrR-]`,
+		`[{%]`,
+	)
+	delayed := compileWireForms(`u`)
+	plan, err := ragel.CompileFieldWindows(
+		ragel.FieldWindow{Start: 0, Width: 5, Classifier: head, Shift: 11},
+		ragel.FieldWindow{Start: 257, Width: 1, Classifier: delayed, Shift: 14},
+	)
+	if err != nil {
+		panic(err)
+	}
+	return plan
+}()
 
 var cookieFields, screenCookieFields = compileCookieFields(false), compileCookieFields(true)
 
@@ -254,14 +276,17 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		if item.NameMatch {
 			pb.current.component = httpPair
 		}
-		if item.Value.Known && pb.views != nil && len(value) >= 5 && int(pb.cookieProjections) < len(pb.views.cookieMask) {
-			v := item.Value
-			pb.views.cookieMask[pb.cookieProjections] = v.Mask
-			pb.cookieProjections++
-			pb.current.cookieProjection = pb.cookieProjections
-			if v.FormsKnown {
+		if v := &item.Value; !item.NameMatch && v.Known && pb.views != nil {
+			if len(value) >= 5 && int(pb.cookieProjections) < len(pb.views.cookieMask) {
+				pb.views.cookieMask[pb.cookieProjections] = v.Mask
+				pb.cookieProjections++
+				pb.current.cookieProjection = pb.cookieProjections
+			}
+			// The alphabet slots are bounded. The flags are inline and keep
+			// their own validity even on fields beyond the last slot.
+			if screen && v.FormsKnown {
 				pb.current.wireForm = formChecked | uint16(v.Forms)
-				if screen && item.ExtraKnown {
+				if pb.current.cookieProjection != 0 && item.ExtraKnown {
 					pb.current.cookieObject = cookieObjectKnown | byte(item.ExtraForms)
 				}
 			}
@@ -294,17 +319,21 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 }
 
 const (
-	formAnalytics uint16 = 1 << iota
-	formFBDot
-	formQuotedHex
-	formHexParts
-	formKeyHex
-	formPadded
-	formSensor
-	formNumericMap
-	formLabelDollar
-	formDelimited
-	formContainsKey
+	formAnalytics        = fielddecision.CookieAnalytics
+	formFBDot            = fielddecision.CookieFBDot
+	formQuotedHex        = fielddecision.CookieQuotedHex
+	formHexParts         = fielddecision.CookieHexParts
+	formKeyHex           = fielddecision.CookieKeyHex
+	formPadded           = fielddecision.CookiePadded
+	formSensor           = fielddecision.CookieSensor
+	formNumericMap       = fielddecision.CookieNumericMap
+	formLabelDollar      = fielddecision.CookieLabelDollar
+	formDelimited        = fielddecision.CookieDelimited
+	formContainsKey      = fielddecision.CookieContainsKey
+	formTransferPrefix   = fielddecision.CookieTransferPrefix
+	formExcludedHead     = fielddecision.CookieExcludedHead
+	formExcludedPosition = fielddecision.CookieExcludedPosition
+	formObjectHead       = fielddecision.CookieObjectHead
 )
 
 // Zero, one or two terminal padding bytes per token. Separators are
@@ -360,7 +389,7 @@ var cookieForms = compileBoundedWireForms(544,
 
 // wireForm is local to one field in one message. A header and a cookie
 // cannot share a field. Never use this memo for a transformed track.
-const formChecked = 1 << 15
+const formChecked = fielddecision.CookieComplete
 
 // Response attributes never join the request index. The counters describe
 // spelling and structure only; no value or identifier leaves the cursor.

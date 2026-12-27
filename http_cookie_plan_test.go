@@ -67,6 +67,10 @@ func TestCookieValueStamp(t *testing.T) {
 				t.Fatal("unrelated projection")
 			}
 			classes, mask := cookieForms.ClassifyWithMask(b.rawSlices[i])
+			classes |= cookieWindows.Classify(b.rawSlices[i])
+			if bits, _ := prototypeOnly.Matches(b.rawSlices[i]); bits&1 != 0 {
+				classes |= uint64(formContainsKey)
+			}
 			if p := b.views.cookieMask[m.cookieProjection-1]; p[0] != mask[0] || p[1] != mask[1] {
 				t.Fatal("wrong raw mask")
 			}
@@ -252,35 +256,6 @@ func TestCookieNameRolesBeforeAdmission(t *testing.T) {
 			want, uses := bindingOf(slot.name), keyUses(nameForms.Classify([]byte(slot.name)))
 			if m.nameBinding != want || m.nameUses != uses {
 				t.Fatalf("%q index %d: got (%x,%x) want (%x,%x)", key, i, m.nameBinding, m.nameUses, want, uses)
-			}
-		}
-	}
-}
-
-func TestCookieProjectedKey(t *testing.T) {
-	for _, word := range []string{"class.", "classLoader", "Constructor", "prototype", "__proto__", "brackets[]", "almost-Prototyp", "catalogue"} {
-		for _, lead := range []string{"", "G", "%7B%22", "a ", "x~y1", "~A%25", "%25", "tag-"} {
-			b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
-			b.init()
-			raw := []byte("K=" + lead + strings.ToUpper(word) + "X; K=neutral; t=next----; K=section")
-			extractCookiePairs(raw, nil, "", b, 24)
-			b.flushIdentifiers()
-			for i, m := range b.views.fields {
-				if m.identifier || m.component != httpValueOnly {
-					continue
-				}
-				v := b.rawSlices[i]
-				mask := computeBytePresenceMask(v)
-				bits, _ := prototypeOnly.MatchesMasked(v, &mask)
-				if m.containsKey(v, &mask, false) != (bits&1 != 0) || m.containsKey(v, &mask, true) != hasPrototypeBytesFoldMasked(v, &mask) {
-					t.Fatalf("key evidence %q %d", word, i)
-				}
-				if m.cookieProjection == 0 {
-					continue
-				}
-				if m.wireForm&formChecked != 0 && (m.wireForm&formContainsKey != 0) != (bits&1 != 0) {
-					t.Fatal("wire fact mismatch")
-				}
 			}
 		}
 	}

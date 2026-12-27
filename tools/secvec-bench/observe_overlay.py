@@ -702,6 +702,15 @@ if !c.InHeader() {
  fromProbe:=c.cursor.pos
  defer func(){svprobe.Prefix("cookie.frame",c.cursor.data[fromProbe:],c.cursor.pos-fromProbe)}()
 }""")
+    # A secondary spelling is a physical reader. A declared value bound
+    # to its owner only checks the ready bit and consumes no bytes.
+    sources["mr/cookie_window_plan"] = inject(sources["mr/cookie_window_plan"], "ProjectSpelling",
+        'svprobe.Extent("cookie.spelling",data,g,len(data))')
+    sources["http_field_plan"] = inject(sources["http_field_plan"], "cookieWireForm",
+        'if m.wireForm==0 {svprobe.Add("cookie.wire.read",len(raw))} else {svprobe.Add("cookie.wire.reuse",len(raw))}')
+    at = "forms, _ := screenCookieFields.ProjectSpelling(b)"
+    sources["http_field_plan"] = patch(sources["http_field_plan"], at,
+        'svprobe.Add("cookie.normalized.read",len(b))'+chr(10)+at)
     # Every key/value branch reads through the committed delimiter. Account
     # here once, including both streaming and contiguous adapters.
     sources["mr/form_stream"] = inject(sources["mr/form_stream"], "read", """

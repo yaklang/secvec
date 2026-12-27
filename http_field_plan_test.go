@@ -5,6 +5,9 @@ package secvec
 import (
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 func TestNegotiationFieldRole(t *testing.T) {
@@ -62,13 +65,13 @@ func TestCookieWireForms(t *testing.T) {
 		var m httpFieldMeta
 		var rm [4]uint64
 		var have bool
-		if m.acceptsCookieForm(raw, &rm, &have) != c.valid {
+		if (fielddecision.CookieAdmission(len(raw), m.cookieWireForm(raw, &rm, &have)) == fielddecision.CookieIdentifier) != c.valid {
 			t.Errorf("wrong shape for %q", c.text)
 		}
 		if have && rm != computeBytePresenceMask(raw) {
 			t.Errorf("mask mismatch for %q", c.text)
 		}
-		if m.acceptsCookieForm(raw, &rm, nil) != c.valid {
+		if (fielddecision.CookieAdmission(len(raw), m.cookieWireForm(raw, &rm, nil)) == fielddecision.CookieIdentifier) != c.valid {
 			t.Fatal("inconsistent cached facts")
 		}
 	}
@@ -160,7 +163,7 @@ func TestWireCookieConditionalForms(t *testing.T) {
 		var f httpFieldMeta
 		mask := computeBytePresenceMask(raw)
 		have := true
-		if got := f.acceptsNumericMap(raw, &mask, &have); got != tc.mapOK {
+		if got := fielddecision.CookieAdmission(len(raw), f.cookieWireForm(raw, &mask, &have)) == fielddecision.CookieMap; got != tc.mapOK {
 			t.Errorf("numeric map %q got %t", raw, got)
 		}
 		for _, forms := range []uint16{0, formChecked | uint16(cookieForms.Classify(raw))} {
@@ -437,5 +440,107 @@ func TestWebRefererFieldIdentity(t *testing.T) {
 		if m.webReferer(raw, v.s) != (v.prefix != 0) {
 			t.Errorf("changed prefix for %q", v.s)
 		}
+	}
+}
+
+func TestCookieProjectedKey(t *testing.T) {
+	for _, word := range []string{"class.", "classLoader", "Constructor", "prototype", "__proto__", "brackets[]", "almost-Prototyp", "catalogue"} {
+		for _, lead := range []string{"", "G", "%7B%22", "a ", "x~y1", "~A%25", "%25", "tag-"} {
+			b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
+			b.init()
+			raw := []byte("K=" + lead + strings.ToUpper(word) + "X; K=neutral; t=next----; K=section")
+			extractCookiePairs(raw, nil, "", b, 24)
+			b.flushIdentifiers()
+			for i, m := range b.views.fields {
+				if m.identifier || m.component != httpValueOnly {
+					continue
+				}
+				v := b.rawSlices[i]
+				mask := computeBytePresenceMask(v)
+				bits, _ := prototypeOnly.MatchesMasked(v, &mask)
+				if m.cookieContainsKey(v, &mask, false) != (bits&1 != 0) || m.cookieContainsKey(v, &mask, true) != hasPrototypeBytesFoldMasked(v, &mask) {
+					t.Fatalf("key evidence %q %d", word, i)
+				}
+				if m.cookieProjection == 0 {
+					continue
+				}
+				if m.wireForm&formChecked != 0 && (m.wireForm&formContainsKey != 0) != (bits&1 != 0) {
+					t.Fatal("wire fact mismatch")
+				}
+			}
+		}
+	}
+}
+
+func TestCookieRoleWindowIdentity(t *testing.T) {
+	for _, start := range []string{"P", "PD", "BaH", "BAh", "_wE", "UEs", "TVq", "Tzo", "f0V", "YTo", "Czo", "YTO", "Ro0a", "ac:ed", "ac ed", "ac-ed", "eyJ", "-", "/", "g", "G", "y", "r", "p", "%7B%22"} {
+		for _, length := range []int{16, 257, 258, 262, 263, 2048, 2049} {
+			b := []byte(start + strings.Repeat("z", length-len(start)))
+			if len(b) > 257 {
+				b[257] = 'u'
+			}
+			raw := append([]byte("k="), b...)
+			cur := screenCookieFields.Read(raw)
+			var e ragel.CookieEvent
+			if !cur.Next(&e, nil, false) {
+				t.Fatal("missing value")
+			}
+			if length > 2048 {
+				if e.Value.FormsKnown {
+					t.Fatal("partial classification")
+				}
+				continue
+			}
+			classes, _ := screenCookieFields.ProjectSpelling(b)
+			if !e.Value.FormsKnown || e.Value.Forms != classes {
+				t.Fatalf("scope %d", length)
+			}
+			expected := hasMagicB64OrSerLead(b) || hasCaseSensitiveB64Magic(b)
+			flags := uint16(classes)
+			if (flags&formTransferPrefix != 0) != expected || (flags&formExcludedPosition != 0) != (length > 257) ||
+				(flags&formObjectHead != 0) != (b[0] == '%') {
+				t.Fatalf("window mismatch %s %d %x", start, length, flags)
+			}
+			veto := b[0] == '/' || b[0] == '-' || b[0] == 'P' || b[0]|32 == 'g' || b[0]|32 == 'y' || b[0]|32 == 'r'
+			if (flags&formExcludedHead != 0) != veto {
+				t.Fatalf("prefix mismatch %s", start)
+			}
+		}
+	}
+}
+
+func TestCookieWireFormsRemainIndependentOfAlphabetCapacity(t *testing.T) {
+	b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
+	b.init()
+	limit := len(b.views.cookieMask)
+	raw := []byte(strings.Repeat("x=ordinary; ", limit) + "x=classLoader; x=cat; x=example; x=" + strings.Repeat("x", 2049))
+	extractCookiePairs(raw, nil, "", b, limit+12)
+	b.flushIdentifiers()
+	checked := 0
+	for i, m := range b.views.fields {
+		if m.component != httpValueOnly || m.identifier {
+			continue
+		}
+		v := b.rawSlices[i]
+		if checked >= limit && m.cookieProjection != 0 {
+			t.Fatal("stale alphabet identity")
+		}
+		if len(v) > 2048 {
+			if m.wireForm != 0 {
+				t.Fatal("committed beyond budget")
+			}
+		} else {
+			forms, mask := screenCookieFields.ProjectSpelling(v)
+			if m.wireForm != formChecked|uint16(forms) {
+				t.Fatalf("value %d lost its form", checked)
+			}
+			if m.cookieContainsKey(v, &mask, false) != (checked == limit) {
+				t.Fatalf("key identity %d", checked)
+			}
+		}
+		checked++
+	}
+	if checked != limit+4 {
+		t.Fatalf("checked %d values", checked)
 	}
 }
