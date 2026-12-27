@@ -193,7 +193,7 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.
 		}
 		if !hasNorm {
 			if isPureCleanCookiePipeMask(rm) || meta.dollarCookie(raw, rm) ||
-				w.simpleCookie(index, sc, raw, rm, false) || meta.cookieToken(raw, rm, false, false) {
+				w.simpleCookie(index, sc, raw, rm, false) || meta.cookieWireToken(raw, rm, false) {
 				return true
 			}
 			return false

@@ -127,12 +127,13 @@ func TestCookieTokenTracks(t *testing.T) {
 		raw := []byte(tc.value)
 		rm := computeBytePresenceMask(raw)
 		var m httpFieldMeta
-		if m.cookieToken(raw, &rm, false, false) != tc.opaque || m.cookieToken(raw, &rm, false, true) != tc.sensor {
+		if m.cookieWireToken(raw, &rm, false) != tc.opaque || m.cookieWireToken(raw, &rm, true) != tc.sensor {
 			t.Fatalf("wrong token flags for %q", tc.value)
 		}
 		view := []byte(id + "=x")
 		vm := computeBytePresenceMask(view)
-		if m.cookieToken(view, &vm, true, true) || m.cookieToken(raw, &rm, false, true) != tc.sensor {
+		forms, _ := screenCookieFields.ProjectSpelling(view)
+		if decodedCookieToken(len(view), &vm, formChecked|uint16(forms)) || m.cookieWireToken(raw, &rm, true) != tc.sensor {
 			t.Fatalf("decoded form changed wire evidence for %q", tc.value)
 		}
 	}

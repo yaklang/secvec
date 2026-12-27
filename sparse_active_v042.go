@@ -1248,7 +1248,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				return true
 			}
 			if n >= 6 && !maskHas(&rm, '%') &&
-				((!maskHas(&rm, '.') && (maskHas(&rm, '~') || fm.cookieHead&cookieTokenHead != 0) && fm.cookieToken(raw, &rm, false, true)) ||
+				((!maskHas(&rm, '.') && (maskHas(&rm, '~') || fm.cookieHead&cookieTokenHead != 0) && fm.cookieWireToken(raw, &rm, true)) ||
 					(fm.dollarCookie(raw, &rm) && !hasTailExecExt(raw))) &&
 				fm.cookieHead&cookieSerialization == 0 &&
 				!mayInspectObfuscatedParam(raw, &rm, &rm, &f, fm, false) &&
@@ -1770,7 +1770,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			(isPureCleanCookiePipeMask(vm) && !fieldPrototype(sc, hasNorm, view, vm)) ||
 			(len(view) >= 5 &&
 				((len(view) >= 2 && ((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) && !maskHas(vm, '\\') && meta.recordForm(view, hasNorm, true, recordObjectList)) ||
-					meta.cookieToken(view, vm, hasNorm, true) ||
+					(hasNorm && decodedCookieToken(len(view), vm, meta.normCookieForm) || !hasNorm && meta.cookieWireToken(view, vm, true)) ||
 					(!maskHas(vm, '.') && len(view) >= 16 && len(view) <= 512 && isPureBase64Mask(vm) && !(len(view) >= 4 && (hasMagicB64OrSerLead(view) || hasCaseSensitiveB64Magic(view)))) ||
 					w.simpleCookie(index, sc, view, vm, hasNorm) ||
 					meta.acceptsKeyHex(raw, &st.RawByteMask) ||
@@ -2201,7 +2201,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 		}
 		if len(view) >= 5 && !mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) {
 			if !hasNorm {
-				if (isPureCleanCookiePipeMask(rm) || meta.dollarCookie(raw, rm) || meta.cookieToken(raw, rm, false, true)) &&
+				if (isPureCleanCookiePipeMask(rm) || meta.dollarCookie(raw, rm) || meta.cookieWireToken(raw, rm, true)) &&
 					w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, view, rm, vm) {
 					return true
 				}
@@ -2217,7 +2217,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			} else if st.Backslashes == 0 && w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, view, rm, vm) &&
 				isCleanSingleLayerCookieURL(len(raw), meta.layers, sc, st) {
 				if isPureCleanCookiePipeMask(vm) ||
-					meta.cookieToken(view, vm, hasNorm, true) ||
+					(hasNorm && decodedCookieToken(len(view), vm, meta.normCookieForm) || !hasNorm && meta.cookieWireToken(view, vm, true)) ||
 					(!maskHas(vm, '.') && isPureBase64Mask(vm) && !(len(view) >= 4 && hasMagicB64OrSerLead(view))) ||
 					w.simpleCookie(index, sc, view, vm, hasNorm) ||
 					(!isCookiePair && meta.recordForm(view, hasNorm, true, recordObject)) {

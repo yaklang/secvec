@@ -63,23 +63,25 @@ func (m *httpFieldMeta) acceptsKeyHex(raw []byte, rm *[4]uint64) bool {
 		(maskHas(rm, '?') || maskHas(rm, '%')) && m.cookieWireForm(raw, rm, nil)&(formKeyHex|formTransferPrefix) == formKeyHex
 }
 
-// The form and offset marks always refer to the chosen view. A short
-// interior field is not a cache key for an unrelated spelling.
-func (m *httpFieldMeta) cookieToken(b []byte, mask *[4]uint64, decoded, allowSensor bool) bool {
-	if len(b) < 16 || mask[0]&nonCleanCookieTildeB64Mask0|mask[1]&(nonCleanCookieTildeB64Mask1&^(1<<('|'&63)))|mask[2]|mask[3] != 0 {
+// Intake for a raw spelling. A normalized track never enters this
+// adapter, even if a transform happened to preserve its length.
+func (m *httpFieldMeta) cookieWireToken(raw []byte, mask *[4]uint64, allowSensor bool) bool {
+	if !cookieTokenAlphabet(len(raw), mask) {
 		return false
 	}
-	var flags uint16
-	if !decoded {
-		flags = m.cookieWireForm(b, mask, nil)
-	} else {
-		if m.normCookieForm == 0 {
-			forms, _ := screenCookieFields.ProjectSpelling(b)
-			m.normCookieForm = formChecked | uint16(forms)
-		}
-		flags = m.normCookieForm
-	}
-	return (fielddecision.CookieToken{Length: len(b), Forms: flags, ValidAlphabet: true, Pipe: maskHas(mask, '|'), Padding: maskHas(mask, '='), Separator: maskHas(mask, '~'), AllowSensor: allowSensor}).Accept()
+	return cookieTokenShape(len(raw), mask, m.cookieWireForm(raw, mask, nil), allowSensor)
+}
+
+func cookieTokenAlphabet(n int, mask *[4]uint64) bool {
+	return n >= 16 && mask[0]&nonCleanCookieTildeB64Mask0|mask[1]&(nonCleanCookieTildeB64Mask1&^(1<<('|'&63)))|mask[2]|mask[3] == 0
+}
+
+func cookieTokenShape(n int, mask *[4]uint64, flags uint16, allowSensor bool) bool {
+	return (fielddecision.CookieToken{Length: n, Forms: flags, ValidAlphabet: true, Pipe: maskHas(mask, '|'), Padding: maskHas(mask, '='), Separator: maskHas(mask, '~'), AllowSensor: allowSensor}).Accept()
+}
+
+func decodedCookieToken(n int, mask *[4]uint64, flags uint16) bool {
+	return cookieTokenAlphabet(n, mask) && cookieTokenShape(n, mask, flags, true)
 }
 
 // The grammar's output belongs to this exact, complete wire value.

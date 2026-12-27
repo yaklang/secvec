@@ -619,7 +619,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				if (isPureCleanCookiePipeMask(rawMask) || meta.dollarCookie(rawSlice, rawMask)) && !mayBeEncodedScalarMask(rawSlice, rawMask) {
 					return
 				}
-				if meta.cookieToken(rawSlice, rawMask, false, true) {
+				if meta.cookieWireToken(rawSlice, rawMask, true) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
 						if p := w.fieldViews(meta).encodedMasked(rawSlice, rawMask); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
@@ -635,7 +635,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 					return
 				}
 			} else if cookiePlusOnly(st, rawSlice) {
-				if meta.cookieToken(rawSlice, rawMask, false, true) {
+				if meta.cookieWireToken(rawSlice, rawMask, true) {
 					if mayBeEncodedScalarMask(rawSlice, rawMask) {
 						if p := w.fieldViews(meta).encodedMasked(rawSlice, rawMask); p.family != "" {
 							w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
@@ -651,7 +651,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			} else if len(normSlice) >= 5 && !mayBeEncodedScalarMask(rawSlice, rawMask) &&
 				isCleanCookiePostC99URL(sc, rawSlice, meta, st) {
 				if isPureCleanCookiePipeMask(&st.NormByteMask) ||
-					meta.cookieToken(normSlice, &st.NormByteMask, true, true) ||
+					decodedCookieToken(len(normSlice), &st.NormByteMask, meta.normCookieForm) ||
 					w.simpleCookie(index, sc, normSlice, &st.NormByteMask, true) ||
 					(meta.component == httpValueOnly && (meta.recordForm(normSlice, true, true, recordAny) ||
 						w.cookieTelemetry(index, sc, rawSlice, true))) {

@@ -345,6 +345,12 @@ func simpleEscapeSpelling(f ragel.LiteralProjection) bool {
 
 func registerRegionLiterals(b *ragel.Builder) {
 	b.ObserveMask(peelDictionary)
+	if err := b.ObserveClassifier(cookieDecodedClasses); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveWindows(cookieDecodedPosition); err != nil {
+		panic(err)
+	}
 	if err := b.ObserveFollowing(transportEscapes); err != nil {
 		panic(err)
 	}

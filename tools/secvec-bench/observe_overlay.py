@@ -726,9 +726,13 @@ if !c.InHeader() {
         'svprobe.Extent("cookie.spelling",data,g,len(data))')
     sources["http_field_plan"] = inject(sources["http_field_plan"], "cookieWireForm",
         'if m.wireForm==0 {svprobe.Add("cookie.wire.read",len(raw))} else {svprobe.Add("cookie.wire.reuse",len(raw))}')
-    at = "forms, _ := screenCookieFields.ProjectSpelling(b)"
-    sources["http_field_plan"] = patch(sources["http_field_plan"], at,
-        'svprobe.Add("cookie.normalized.read",len(b))'+chr(10)+at)
+    sources["http_field_plan"] = inject(sources["http_field_plan"], "decodedCookieToken",
+        'if cookieTokenAlphabet(n,mask) { if flags&formChecked!=0 {svprobe.Add("cookie.normalized.reuse",n)} else {svprobe.Add("cookie.normalized.unbound",n)} }')
+    # One selected byte per window transition, irrespective of the distance
+    # between positions. Report the actual interval, never the full prefix.
+    at = "x.consume(p, data[x.next])"
+    sources["mr/field_window_plan"] = patch(sources["mr/field_window_plan"], at,
+        'svprobe.Extent("fixed.position",data[x.next:x.next+1],p,1)'+chr(10)+at)
     # Every key/value branch reads through the committed delimiter. Account
     # here once, including both streaming and contiguous adapters.
     sources["mr/form_stream"] = inject(sources["mr/form_stream"], "read", """
