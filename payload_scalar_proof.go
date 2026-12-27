@@ -615,11 +615,9 @@ func checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.
 			if form {
 				plan = formProofPlan
 			}
-			bits, known := plan.FoldedLiteralFacts(sc, len(dec))
-			facts = literalEvidence{bits: bits, known: known, size: len(dec)}
-			if known {
-				facts.source, facts.track = sc, ragel.TrackDecoded
-			}
+			source := plan.FoldedProjection(sc, len(dec))
+			bits, known := source.Bits()
+			facts = literalEvidence{bits: bits, known: known, size: len(dec), source: source}
 		}
 		if facts.scalarCue(dec, mask) {
 			if p := facts.proveScalarCore(dec, mask, morph, hits, proto, caseFoldProved); p.family != "" {

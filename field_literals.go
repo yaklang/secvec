@@ -130,10 +130,9 @@ var fieldLiterals = func() []ragel.LiteralBit {
 // inherit a negative result from a different view or a partial scan.
 type literalEvidence struct {
 	octets *octetTrack
-	source *ragel.Scratch
+	source ragel.LiteralProjection
 	bits   uint64
 	size   int
-	track  ragel.TrackKind
 	known  bool
 }
 
@@ -141,14 +140,18 @@ func trackLiterals(sc *ragel.Scratch, tr ragel.TrackKind, n int) literalEvidence
 	if sc == nil || tr == ragel.TrackRaw && n != sc.Stats.BytesTotal || tr == ragel.TrackDecoded && n != sc.Stats.NormLen {
 		return literalEvidence{}
 	}
-	bits, ok := sc.LiteralFacts(tr)
-	return literalEvidence{bits: bits, known: ok, size: n, source: sc, track: tr}
+	projection := sc.ProjectLiterals(tr, n)
+	bits, ok := projection.Bits()
+	return literalEvidence{bits: bits, known: ok, size: n, source: projection}
 }
 
 // For a value that was never streamed, defer the whole projection until
 // the first rule actually needs it. Subsequent queries read the same word.
 func (f *literalEvidence) resolve(b []byte) uint64 {
 	if !f.known {
+		if len(b) != f.size {
+			f.source = ragel.LiteralProjection{}
+		}
 		f.bits, _ = fragmentLiterals.Matches(b)
 		f.known, f.size = true, len(b)
 	}
@@ -271,8 +274,8 @@ func (f literalEvidence) terms(d termDictionary, b []byte) matchedTerms {
 // whitespace. They can only rule out a term. The passive bank is exact
 // on the original spelling or an aligned ASCII-folded equivalent.
 func (f literalEvidence) maskedTerms(d termDictionary, b []byte, mask *[4]uint64) matchedTerms {
-	if f.source != nil && len(b) == f.size {
-		if bits, ok := f.source.ObservedMask(f.track, d.LiteralMask); ok {
+	if len(b) == f.size {
+		if bits, ok := f.source.Mask(d.LiteralMask); ok {
 			return matchedTerms(bits[0])
 		}
 	}
