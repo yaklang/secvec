@@ -87,6 +87,12 @@ func TestCookieObjectAdmission(t *testing.T) {
 			if right.cookieObject != 0 {
 				known++
 			}
+			// The reference grammar obtains its name roles lazily. Compare
+			// that independent projection with the committed Cookie facts.
+			if right.nameBinding == 0 {
+				t.Fatalf("case %d field %d missing name facts", i, j)
+			}
+			left.binding(a.frame.batch.slots[j].name)
 			left.cookieProjection, right.cookieProjection = 0, 0
 			left.cookieObject, right.cookieObject = 0, 0
 			if !reflect.DeepEqual(left, right) {

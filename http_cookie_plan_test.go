@@ -228,3 +228,31 @@ func TestCookieGrammarOwnsPhysicalLine(t *testing.T) {
 		}
 	}
 }
+
+// Check committed roles before the first value observer runs. A bare
+// fragment has no raw name, even next to an identically spelled pair.
+func TestCookieNameRolesBeforeAdmission(t *testing.T) {
+	for _, key := range []string{"next", "GOTO", "Success-To", "image", "content", "Content", "meta.@type", "meta.@Type", "ab[PROTOTYPE][", "__PROTO__", "__PROTO__x", "prototypeConstructor", "nex\xffT", "a.class.module.classLoader.field", "Target_UrL", "p.Upper"} {
+		raw := []byte(key + "=1; " + key + "; ok=two; " + key + "=3")
+		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
+		b.init()
+		extractCookiePairs(raw, raw, string(raw), b, 32)
+		b.flushIdentifiers()
+		if len(b.slots) < 4 {
+			t.Fatalf("missing fields for %q", key)
+		}
+		for i, slot := range b.slots {
+			m := &b.views.fields[i]
+			if i == 1 {
+				if m.nameBinding != 0 || m.nameUses != 0 {
+					t.Fatalf("fragment borrowed key evidence for %q", key)
+				}
+				continue
+			}
+			want, uses := bindingOf(slot.name), keyUses(nameForms.Classify([]byte(slot.name)))
+			if m.nameBinding != want || m.nameUses != uses {
+				t.Fatalf("%q index %d: got (%x,%x) want (%x,%x)", key, i, m.nameBinding, m.nameUses, want, uses)
+			}
+		}
+	}
+}

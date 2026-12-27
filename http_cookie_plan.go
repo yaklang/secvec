@@ -91,9 +91,16 @@ func cookieFieldSchema(screen bool) ragel.CookieSchema {
 }
 
 func compileCookieFields(screen bool) *ragel.CookieGrammar {
-	p, err := ragel.CompileCookieSchema(cookieFieldSchema(screen))
-	if err == nil && screen {
-		p, err = p.WithObjectForms(cookieObjectForms)
+	schema := cookieFieldSchema(screen)
+	var p *ragel.CookieGrammar
+	var err error
+	if screen {
+		p, err = ragel.CompileCookieNames(schema, bindingKeys)
+		if err == nil {
+			p, err = p.WithObjectForms(cookieObjectForms)
+		}
+	} else {
+		p, err = ragel.CompileCookieSchema(schema)
 	}
 	if err != nil {
 		panic(err)
@@ -197,6 +204,15 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.current.eventCandidate = item.AssignmentDepth == 1
 		pb.current.boundEvent = item.AssignmentDepth == 2
 		name := reqSliceString(reqBase, reqStr, k)
+		// The identifier and the value share the complete, case-sensitive
+		// wire name. Never project it onto a fragment or the following pair.
+		if item.NameKnown {
+			pb.current.nameBinding = bindingReady
+			if item.NameClasses != 0 {
+				pb.current.nameBinding = bindingClass(len(k), item.NameClasses)
+			}
+			pb.current.nameUses = keyUses(item.NameForms)
+		}
 		pb.addBytes(LocCookie, name, reqSliceString(reqBase, reqStr, value), embed)
 		pb.current.cookieProjection = 0
 		pb.current.cookieObject = 0
@@ -207,6 +223,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		if screen && !item.NameMatch && httpNameShape(item.NameShape).identifier(len(k)) {
 			pb.addIdentifier(LocCookie, name)
 		}
+		pb.current.nameBinding, pb.current.nameUses = 0, 0
 	}
 	return count, orphanHdrInject
 }
