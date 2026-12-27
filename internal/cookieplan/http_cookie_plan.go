@@ -48,7 +48,7 @@ const (
 )
 
 // The first separator in programWord is SP or HTAB. trimScalar applies
-// only to the remaining operands. shellOperation uses SP and HTAB throughout.
+// only to the remaining operands. The operation field uses SP and HTAB throughout.
 const (
 	fragmentLaunchHead = `[A-Za-z_/][^\x00-\x20\x7f|&'"#\x60]*[ \t]`
 	FragmentTrim       = `[\x09-\x0d ]*`

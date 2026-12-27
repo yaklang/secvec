@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // Attribute comparisons are not SQL predicates. Recognize a deliberately
 // small, closed subset of directory searches. A wildcard, an escaped
 // byte, a credential or a second expression defeats this interpretation.
@@ -337,7 +339,7 @@ func pairedDirectoryWildcard(b []byte) bool {
 
 func parameterCompoundWildcard(b []byte) bool {
 	key, rest, ok := takeOperand(b, '=')
-	if !ok || len(key) == 0 || len(key) > 32 || !nativeName(key) {
+	if !ok || len(key) == 0 || len(key) > 32 || !fieldplan.TokenUnit(key).HasAny(fieldplan.UnitNativeName) {
 		return false
 	}
 	rest = trimScalar(rest)

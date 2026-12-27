@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // Only an unassigned terminal can interrupt these structured headers.
 // A parameter value, even if it names a program, belongs to the header
 // grammar. Do not use this production for free text or product comments.
@@ -49,5 +51,5 @@ func orphanOperation(b []byte) bool {
 }
 
 func fragmentOperation(b []byte, terminal bool) bool {
-	return len(b) >= 3 && len(b) <= 512 && (appliedOperation(b) || delayOperation(b) || terminal && shellOperation(b))
+	return len(b) >= 3 && len(b) <= 512 && (appliedOperation(b) || delayOperation(b) || terminal && fieldplan.TokenUnit(b).HasAny(fieldplan.UnitOperation))
 }

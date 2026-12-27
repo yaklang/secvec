@@ -135,7 +135,7 @@ func TestCookieFragmentRawBoundaries(t *testing.T) {
 			}
 			if ev.Equal < 0 {
 				span := raw[ev.Start:ev.End]
-				if len(span) <= 128 && ev.Has(cookieplan.Simple) != shellOperation(span) ||
+				if len(span) <= 128 && ev.Has(cookieplan.Simple) != fieldplan.TokenUnit(span).HasAny(fieldplan.UnitOperation) ||
 					len(span) <= 12 && ev.Has(cookieplan.Delay) != delayOperation(span) {
 					t.Fatalf("case %d: complete form mismatch", k)
 				}
@@ -200,10 +200,10 @@ func TestCookieFragmentOperandShapes(t *testing.T) {
 				start := raw[0] == ' ' || raw[0] == '\t'
 				args := trimScalar(raw)
 				a, b := programWord(args)
-				copyOK := start && commandFile(a) && commandFile(b) && (stagedFile(a) || stagedFile(b))
-				singleOK := start && stagedFile(args)
+				copyOK := start && fieldplan.TokenUnit(a).HasAny(fieldplan.UnitFile) && fieldplan.TokenUnit(b).HasAny(fieldplan.UnitFile) && (fieldplan.TokenUnit(a).HasAny(fieldplan.UnitStage) || fieldplan.TokenUnit(b).HasAny(fieldplan.UnitStage))
+				singleOK := start && fieldplan.TokenUnit(args).HasAny(fieldplan.UnitStage)
 				if len(a) >= 2 && len(a) <= 6 && a[0] == '-' {
-					singleOK = start && stagedFile(b)
+					singleOK = start && fieldplan.TokenUnit(b).HasAny(fieldplan.UnitStage)
 					for _, c := range a[1:] {
 						singleOK = singleOK && isASCIIAlphaByte(c)
 					}
@@ -213,7 +213,7 @@ func TestCookieFragmentOperandShapes(t *testing.T) {
 				}
 			}
 			suffix := []byte(gap + ">" + gap + path + "\v")
-			if (forms.Classify(suffix)&4 != 0) != stagedFile(trimScalar([]byte(path))) {
+			if (forms.Classify(suffix)&4 != 0) != fieldplan.TokenUnit(trimScalar([]byte(path))).HasAny(fieldplan.UnitStage) {
 				t.Fatalf("path %d gap %d: suffix mismatch", i, j)
 			}
 		}

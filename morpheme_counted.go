@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Admit a possible length-prefixed object on one transport track.
@@ -35,7 +36,7 @@ func countedDecision(w *morpheme.Workspace, n int) islandDecision {
 				continue
 			}
 			buf, size := p.Value.Text.ScalarBytes()
-			if !(p.Value.Text.IsName() && shellOperation(buf[:size])) {
+			if !(p.Value.Text.IsName() && fieldplan.TokenUnit(buf[:size]).HasAny(fieldplan.UnitOperation)) {
 				allShellOps = false
 			}
 			continue
@@ -56,7 +57,7 @@ func countedDecision(w *morpheme.Workspace, n int) islandDecision {
 		name := p.Key.Text
 		buf, size := p.Value.Text.ScalarBytes()
 		if name.Is("cmd") || name.Is("command") || name.Is("exec") || name.Is("execute") || name.Is("shell") || name.Is("spawn") {
-			if p.Value.Text.IsName() && shellOperation(buf[:size]) {
+			if p.Value.Text.IsName() && fieldplan.TokenUnit(buf[:size]).HasAny(fieldplan.UnitOperation) {
 				found = true
 			}
 		} else if size >= 10 && buf[0] == '{' && buf[size-1] == '}' {

@@ -45,7 +45,7 @@ func boundProgram(b []byte) bool {
 			return false
 		}
 		key, val, ok := takeOperand(field, '=')
-		if !ok || !variableName(key) || !variableName(val) {
+		if !ok || !fieldplan.TokenUnit(key).HasAny(fieldplan.UnitVariable) || !fieldplan.TokenUnit(val).HasAny(fieldplan.UnitVariable) {
 			return false
 		}
 		for j := 0; j < n; j++ {
@@ -94,19 +94,7 @@ func boundProgram(b []byte) bool {
 		used |= 1 << j
 		length += copy(name[length:], defs[j].part)
 	}
-	return used == (1<<n)-1 && shellOperation(name[:length])
-}
-
-func variableName(w []byte) bool {
-	if len(w) == 0 || len(w) > 24 || !(isASCIIAlphaByte(w[0]) || w[0] == '_') {
-		return false
-	}
-	for _, c := range w[1:] {
-		if !sqlNameByte(c) {
-			return false
-		}
-	}
-	return true
+	return used == (1<<n)-1 && fieldplan.TokenUnit(name[:length]).HasAny(fieldplan.UnitOperation)
 }
 
 // Adjacent quoted and unquoted fragments belong to one shell word.
@@ -146,7 +134,7 @@ func splitProgram(b []byte) bool {
 			n++
 		}
 	}
-	return quote == 0 && joined && shellOperation(buf[:n])
+	return quote == 0 && joined && fieldplan.TokenUnit(buf[:n]).HasAny(fieldplan.UnitOperation)
 }
 
 // Validate a transfer-to-interpreter pipeline, including a transfer
@@ -204,7 +192,7 @@ func transferReceiver(b []byte) bool {
 	name, arg := programWord(p)
 	if string(programBase(name)) == "printf" || string(programBase(name)) == "echo" {
 		body := unquoteOperand(arg)
-		return shellOperation(body) || string(programBase(name)) == "printf" && len(body) < len(arg) && escapedProgramWord(body)
+		return fieldplan.TokenUnit(body).HasAny(fieldplan.UnitOperation) || string(programBase(name)) == "printf" && len(body) < len(arg) && escapedProgramWord(body)
 	}
 	if fieldplan.ProgramClass(name) != "transfer" {
 		return false

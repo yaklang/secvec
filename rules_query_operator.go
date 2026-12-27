@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 func identityTarget(role memberRole) bool {
 	switch role {
 	case userMember, userNameMember, identityMember, adminMember, isAdminMember, accessRoleMember, roleListMember:
@@ -49,7 +51,7 @@ func constantEqualityTautology(quoted []byte) bool {
 	if len(lhs) == 0 || string(lhs) != string(rhs) {
 		return false
 	}
-	return decimalWord(lhs) || eqFoldASCII(lhs, "true")
+	return fieldplan.TokenUnit(lhs).HasAny(fieldplan.UnitDecimal) || eqFoldASCII(lhs, "true")
 }
 
 // Use only direct parent edges or a typed wrapper. A sibling member,
@@ -60,7 +62,7 @@ func (r *memberReader) queryOperand(depth int, value []byte, text bool) bool {
 	owner, key := a.owner, a.key
 	if a.kind == '[' {
 		if owner == queryModMember {
-			return !text && decimalWord(value)
+			return !text && fieldplan.TokenUnit(value).HasAny(fieldplan.UnitDecimal)
 		}
 		if owner == queryListMember && depth == 2 && parent.kind == '{' && parent.owner == otherMember {
 			return privilegedMember(accessRoleMember, value)
@@ -126,7 +128,7 @@ func (r *memberReader) queryOperand(depth int, value []byte, text bool) bool {
 	case queryExistsMember:
 		return !text && (string(value) == "true" || string(value) == "false")
 	case queryTypeMember:
-		return text && len(value) > 2 || decimalWord(value)
+		return text && len(value) > 2 || fieldplan.TokenUnit(value).HasAny(fieldplan.UnitDecimal)
 	case queryListMember:
 		// A positive list of ordinary account names is a common filter.
 		return a.kind == '[' && privilegedMember(accessRoleMember, value)

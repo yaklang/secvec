@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // A structured argument is an entire scalar containing a record. Object
 // boundaries and array elements own their state. Keep only roles and byte
@@ -717,7 +720,7 @@ func innerUnescapedStringSQLProof(b []byte) scalarProof {
 
 func separatedStatus(value []byte) bool {
 	prefix, op, ok := takeOperand(value, ';')
-	return ok && (nativeName(trimScalar(prefix)) || decimalWord(trimScalar(prefix))) && shellOperation(trimScalar(op))
+	return ok && (fieldplan.TokenUnit(trimScalar(prefix)).HasAny(fieldplan.UnitNativeName | fieldplan.UnitDecimal)) && fieldplan.TokenUnit(trimScalar(op)).HasAny(fieldplan.UnitOperation)
 }
 
 // Propagate only through the matching parent edge. In particular two
@@ -803,7 +806,7 @@ func commandMemberText(v []byte, explicit, script bool, spelling argumentText) b
 		v = buf[:n]
 	}
 	v = trimScalar(v)
-	return explicit && (shellOperation(v) || separatedStatus(v)) || instructionCommand(v) || script && scriptedTransfer(v)
+	return explicit && (fieldplan.TokenUnit(v).HasAny(fieldplan.UnitOperation) || separatedStatus(v)) || instructionCommand(v) || script && scriptedTransfer(v)
 }
 
 func cliExecOptionText(v []byte, spelling argumentText) bool {

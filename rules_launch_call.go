@@ -27,7 +27,7 @@ func (p *browserCode) processLaunch() bool {
 			return false
 		}
 		if a+1 == z {
-			return qualified && shellOperation(p.text(a))
+			return qualified && fieldplan.TokenUnit(p.text(a)).HasAny(fieldplan.UnitOperation)
 		}
 		if p.kind(a+1) != ',' || p.kind(a+2) != '[' || int(p.t[a+2].Mate) != z-1 {
 			return false
@@ -36,7 +36,7 @@ func (p *browserCode) processLaunch() bool {
 	case qualified && p.word(0, "subprocess") && (p.word(i, "run") || p.word(i, "call") || p.word(i, "check_call") || p.word(i, "check_output") || p.word(i, "Popen")):
 		if p.kind(a) == '[' && int(p.t[a].Mate) == z-1 && p.kind(a+1) == jsString {
 			if a+2 == z-1 {
-				return shellOperation(p.text(a + 1))
+				return fieldplan.TokenUnit(p.text(a + 1)).HasAny(fieldplan.UnitOperation)
 			}
 			return p.kind(a+2) == ',' && p.shellCall(a+1, a+3, z-1)
 		}
@@ -78,13 +78,13 @@ func explicitShellBody(b []byte) bool {
 	if len(b) == 0 || len(b) > 256 {
 		return false
 	}
-	if shellOperation(b) || completeLaunchBytes(b) || transferReceiver(b) {
+	if fieldplan.TokenUnit(b).HasAny(fieldplan.UnitOperation) || completeLaunchBytes(b) || transferReceiver(b) {
 		return true
 	}
 	first, second, ok := takeOperand(b, ';')
-	if !ok || !shellOperation(trimScalar(second)) {
+	if !ok || !fieldplan.TokenUnit(trimScalar(second)).HasAny(fieldplan.UnitOperation) {
 		return false
 	}
 	name, arg := programWord(trimScalar(first))
-	return shellOperation(trimScalar(first)) || string(name) == "echo" && (len(arg) == 0 || nativeName(arg))
+	return fieldplan.TokenUnit(trimScalar(first)).HasAny(fieldplan.UnitOperation) || string(name) == "echo" && (len(arg) == 0 || fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitNativeName))
 }

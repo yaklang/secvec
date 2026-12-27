@@ -35,7 +35,7 @@ func attachedOperation(a []morpheme.ArgumentWord) bool {
 		return false
 	}
 	if len(a) == 4 {
-		return shellOperation(a[2].NameBytes())
+		return fieldplan.TokenUnit(a[2].NameBytes()).HasAny(fieldplan.UnitOperation)
 	}
 	if len(a) != 5 || a[3].Kind != morpheme.WordModifier || a[3].HasSuffix() || a[3].Op != morpheme.OpSub || a[3].EscapedGap {
 		return false
@@ -68,7 +68,7 @@ func controlledScalar(a []morpheme.ArgumentWord) bool {
 		// A single ampersand alone also joins ordinary keys. Require
 		// a matching terminal and a complete no-argument operation.
 		return a[3].Kind == morpheme.WordBoundary && a[3].Op == a[1].Op &&
-			shellOperation(a[2].NameBytes())
+			fieldplan.TokenUnit(a[2].NameBytes()).HasAny(fieldplan.UnitOperation)
 	}
 	return false
 }
@@ -165,7 +165,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 	case 0:
 		// A symbol followed by a delimiter and a second symbol
 		// is also an ordinary pair of field labels.
-		if (i == 0 || head.Kind == morpheme.WordNumber || head.Kind == morpheme.WordOctets) && shellOperation(cmd.NameBytes()) {
+		if (i == 0 || head.Kind == morpheme.WordNumber || head.Kind == morpheme.WordOctets) && fieldplan.TokenUnit(cmd.NameBytes()).HasAny(fieldplan.UnitOperation) {
 			return controlledInvocation
 		}
 	case 1:

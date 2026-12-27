@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // rules_object_template.go implements bounded, zero-allocation formal grammar
 // verifiers for multi-block server-side template ASTs, XML/SOAP/WSDL/OOXML
 // protocol framing & entity semantics, and property-binding / stream-wrapper /
@@ -106,7 +108,7 @@ func verifyStoredProcedureCommandCall(b []byte) string {
 		return ""
 	}
 	proc := trimScalar(b[5:openIdx])
-	if !nativeName(proc) {
+	if !fieldplan.TokenUnit(proc).HasAny(fieldplan.UnitNativeName) {
 		return ""
 	}
 	arg := trimScalar(b[openIdx+1 : len(b)-1])
@@ -202,7 +204,7 @@ func objectTemplateSSTIProof(b []byte) string {
 			return "ognl_context_eval"
 		}
 		if len(inner) >= 6 && inner[0] == '(' && inner[1] == '#' && inner[len(inner)-1] == ')' {
-			if lhs, rhs, eq := takeOperand(inner[2:len(inner)-1], '='); eq && nativeName(trimScalar(lhs)) && len(trimScalar(rhs)) > 0 {
+			if lhs, rhs, eq := takeOperand(inner[2:len(inner)-1], '='); eq && fieldplan.TokenUnit(trimScalar(lhs)).HasAny(fieldplan.UnitNativeName) && len(trimScalar(rhs)) > 0 {
 				return "ognl_context_var_assign"
 			}
 		}
@@ -295,7 +297,7 @@ func verifyFreeMarkerRangeLoop(b []byte) bool {
 		return false
 	}
 	rhs = rhs[1:]
-	if !decimalWord(trimScalar(lhs)) || !decimalWord(trimScalar(rhs)) {
+	if !fieldplan.TokenUnit(trimScalar(lhs)).HasAny(fieldplan.UnitDecimal) || !fieldplan.TokenUnit(trimScalar(rhs)).HasAny(fieldplan.UnitDecimal) {
 		return false
 	}
 	loopVar := trimScalar(b[asIdx+4 : gtIdx])
@@ -315,7 +317,7 @@ func verifyVelocityDirectiveOrReflection(b []byte) string {
 	// `#[[$ident]]#` Velocity unparsed literal escape probe
 	if len(b) >= 8 && sliceHasPrefixASCII(b, "#[[$") && sliceHasSuffixASCII(b, "]]#") {
 		inner := b[4 : len(b)-3]
-		if nativeName(inner) {
+		if fieldplan.TokenUnit(inner).HasAny(fieldplan.UnitNativeName) {
 			return "velocity_literal_probe"
 		}
 	}
@@ -325,7 +327,7 @@ func verifyVelocityDirectiveOrReflection(b []byte) string {
 		if openIdx > 0 {
 			rest := trimScalar(b[openIdx+1:])
 			if len(rest) > 4 && rest[0] == '$' {
-				if lhs, rhs, eq := takeOperand(rest, '='); eq && nativeName(trimScalar(lhs[1:])) {
+				if lhs, rhs, eq := takeOperand(rest, '='); eq && fieldplan.TokenUnit(trimScalar(lhs[1:])).HasAny(fieldplan.UnitNativeName) {
 					if otHas(rhs, "$class.") || otHas(rhs, ".forname(") ||
 						otHas(rhs, ".getruntime(") || otHas(rhs, ".exec(") || otHas(rhs, ".getclass(") {
 						return "velocity_set_eval"
@@ -348,7 +350,7 @@ func verifyVelocityDirectiveOrReflection(b []byte) string {
 	}
 	// OGNL `#<ident> = '<shellOp>'` context variable assignment
 	if b[0] == '#' && len(b) >= 8 && isASCIIAlphaByte(b[1]) {
-		if lhs, rhs, eq := takeOperand(b[1:], '='); eq && nativeName(trimScalar(lhs)) {
+		if lhs, rhs, eq := takeOperand(b[1:], '='); eq && fieldplan.TokenUnit(trimScalar(lhs)).HasAny(fieldplan.UnitNativeName) {
 			rhs = trimScalar(rhs)
 			if len(rhs) >= 4 && (rhs[0] == '\'' || rhs[0] == '"') && rhs[len(rhs)-1] == rhs[0] && explicitShellBody(rhs[1:len(rhs)-1]) {
 				return "ognl_context_command_assign"
@@ -362,7 +364,7 @@ func verifyVelocityDirectiveOrReflection(b []byte) string {
 		closeBr := findByte(b, ']')
 		if inIdx > 8 && openBr > inIdx && closeBr > openBr+1 && closeBr+1 < len(b) && b[closeBr+1] == ')' {
 			body := trimScalar(b[closeBr+2 : len(b)-4])
-			if len(body) >= 2 && body[0] == '$' && nativeName(body[1:]) {
+			if len(body) >= 2 && body[0] == '$' && fieldplan.TokenUnit(body[1:]).HasAny(fieldplan.UnitNativeName) {
 				return "velocity_foreach_probe"
 			}
 			if sliceHasPrefixASCII(body, "#set(") && otHas(body, ".class") {
@@ -411,7 +413,7 @@ func verifyGroovyStandaloneExec(b []byte) string {
 		if eqIdx > 4 && semiIdx > eqIdx+4 {
 			varName := trimScalar(b[4:eqIdx])
 			lit := trimScalar(b[eqIdx+1 : semiIdx])
-			if nativeName(varName) && len(lit) >= 4 && (lit[0] == '"' || lit[0] == '\'') && lit[len(lit)-1] == lit[0] && explicitShellBody(lit[1:len(lit)-1]) {
+			if fieldplan.TokenUnit(varName).HasAny(fieldplan.UnitNativeName) && len(lit) >= 4 && (lit[0] == '"' || lit[0] == '\'') && lit[len(lit)-1] == lit[0] && explicitShellBody(lit[1:len(lit)-1]) {
 				return "groovy_interpolated_execute"
 			}
 		}
@@ -700,7 +702,7 @@ func verifySOAPHeaderInjectionBlock(raw []byte) bool {
 					return true
 				}
 			case eqFoldASCII(key, "content-length"):
-				if decimalWord(val) && len(val) <= 6 {
+				if fieldplan.TokenUnit(val).HasAny(fieldplan.UnitDecimal) && len(val) <= 6 {
 					n := 0
 					for _, c := range val {
 						n = n*10 + int(c-'0')

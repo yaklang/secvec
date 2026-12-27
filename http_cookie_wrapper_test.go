@@ -45,7 +45,7 @@ func TestCookieStationerySpans(t *testing.T) {
 		switch role {
 		case cookieplan.Nice:
 			more, op := programWord(tail)
-			if string(arg) == "-n" && decimalWord(more) {
+			if string(arg) == "-n" && fieldplan.TokenUnit(more).HasAny(fieldplan.UnitDecimal) {
 				want = op
 			}
 		case cookieplan.Buffer:
@@ -53,14 +53,14 @@ func TestCookieStationerySpans(t *testing.T) {
 				want = tail
 			}
 		case cookieplan.Lock:
-			if commandFile(arg) {
+			if fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitFile) {
 				want = tail
 			}
 		case cookieplan.Make:
-			direct = (string(arg) == "-f" || string(arg) == "--file") && stagedFile(tail)
+			direct = (string(arg) == "-f" || string(arg) == "--file") && fieldplan.TokenUnit(tail).HasAny(fieldplan.UnitStage)
 		case cookieplan.Script:
 			op, out := optionValue(tail)
-			if (string(arg) == "-c" || string(arg) == "--command") && commandFile(out) {
+			if (string(arg) == "-c" || string(arg) == "--command") && fieldplan.TokenUnit(out).HasAny(fieldplan.UnitFile) {
 				want = op
 			}
 		case cookieplan.Parallel:

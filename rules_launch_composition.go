@@ -24,7 +24,7 @@ func linkedCommandMasked(b []byte, m *[4]uint64) bool {
 	case "set":
 		flag, positional := programWord(args)
 		cmd, slot, ok := takeOperand(positional, ';')
-		if !ok || string(flag) != "--" || !shellOperation(trimScalar(cmd)) {
+		if !ok || string(flag) != "--" || !fieldplan.TokenUnit(trimScalar(cmd)).HasAny(fieldplan.UnitOperation) {
 			return false
 		}
 		switch string(trimScalar(slot)) {
@@ -65,13 +65,13 @@ func linkedCommandMasked(b []byte, m *[4]uint64) bool {
 	src, dst = trimScalar(src), trimScalar(dst)
 	// An isolated field name is not a pipeline. Both sides must be
 	// complete operations in the same (possibly folded) view.
-	if shellOperation(src) && templateOperation(dst) != "" {
+	if fieldplan.TokenUnit(src).HasAny(fieldplan.UnitOperation) && templateOperation(dst) != "" {
 		return true
 	}
 	filter, options := programWord(dst)
 	switch {
 	case string(programBase(filter)) == "base64":
-		return len(options) == 0 && shellOperation(src)
+		return len(options) == 0 && fieldplan.TokenUnit(src).HasAny(fieldplan.UnitOperation)
 	case eqFoldASCII(filter, "findstr") || eqFoldASCII(filter, "find"):
 		if fieldplan.ProgramClass(op) != "windows" || !completeLaunchBytes(src) {
 			return false
@@ -80,7 +80,7 @@ func linkedCommandMasked(b []byte, m *[4]uint64) bool {
 		if eqFoldASCII(flag, "/i") || eqFoldASCII(flag, "/v") {
 			options = key
 		}
-		return nativeName(unquoteOperand(options))
+		return fieldplan.TokenUnit(unquoteOperand(options)).HasAny(fieldplan.UnitNativeName)
 	case string(programBase(filter)) == "tclsh" && len(options) == 0:
 		prog, arg := programWord(src)
 		if string(programBase(prog)) != "echo" {
@@ -136,7 +136,7 @@ func transferredScript(args []byte) bool {
 		return false
 	}
 	tool, name := programWord(trimScalar(next))
-	if fieldplan.ProgramClass(tool) != "shell" || string(programBase(tool)) == "su" || !nativeName(name) {
+	if fieldplan.ProgramClass(tool) != "shell" || string(programBase(tool)) == "su" || !fieldplan.TokenUnit(name).HasAny(fieldplan.UnitNativeName) {
 		return false
 	}
 	url = trimScalar(url)
@@ -214,5 +214,5 @@ func assignedVariableExec(b []byte) bool {
 	if len(val) > 0 && (val[0] == ';' || val[0] == '|' || val[0] == '&') {
 		val = trimScalar(val[1:])
 	}
-	return shellOperation(val) || completeLaunchBytes(val)
+	return fieldplan.TokenUnit(val).HasAny(fieldplan.UnitOperation) || completeLaunchBytes(val)
 }

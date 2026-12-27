@@ -79,7 +79,7 @@ func markedInvocation(s *ragel.MarkedRow, buf []byte, marks int) bool {
 	}
 
 	if name := fieldplan.NativeProgram(prog); name != "" {
-		if name == "script" && escape == '^' && marks >= 2 && len(args) == 2 && nativeName(args[1]) {
+		if name == "script" && escape == '^' && marks >= 2 && len(args) == 2 && fieldplan.TokenUnit(args[1]).HasAny(fieldplan.UnitNativeName) {
 			// A relative script name needs an explicit matching engine.
 			return eqFoldASCII(args[0], "//e:jscript") && fileType(args[1], ".js", ".jse") ||
 				eqFoldASCII(args[0], "//e:vbscript") && fileType(args[1], ".vbs", ".vbe")
@@ -117,13 +117,13 @@ func powerShellWord(word []byte, args [][]byte, marks int) bool {
 			eqFoldASCII(verb, "Invoke") && eqFoldASCII(noun, "Expression"))
 	}
 	if eqFoldASCII(verb, "Start") && eqFoldASCII(noun, "Process") {
-		return len(args) == 1 && (nativeName(args[0]) || nativePath(args[0]))
+		return len(args) == 1 && (fieldplan.TokenUnit(args[0]).HasAny(fieldplan.UnitNativeName | fieldplan.UnitNativePath))
 	}
 	if eqFoldASCII(args[0], "-Path") || eqFoldASCII(args[0], "-LiteralPath") {
 		args = args[1:]
 	}
-	if len(args) == 0 || !nativePath(args[0]) && !commandFile(args[0]) && !nativeName(args[0]) &&
-		!(operandStarts(args[0], "./") && nativeName(args[0][2:])) {
+	if len(args) == 0 || !fieldplan.TokenUnit(args[0]).HasAny(fieldplan.UnitNativePath|fieldplan.UnitFile|fieldplan.UnitNativeName) &&
+		!(operandStarts(args[0], "./") && fieldplan.TokenUnit(args[0][2:]).HasAny(fieldplan.UnitNativeName)) {
 		return false
 	}
 	switch {
@@ -132,7 +132,7 @@ func powerShellWord(word []byte, args [][]byte, marks int) bool {
 	case eqFoldASCII(verb, "Remove") && eqFoldASCII(noun, "Item"):
 		return len(args) == 1 || len(args) == 2 && eqFoldASCII(args[1], "-Force")
 	case (eqFoldASCII(verb, "Set") || eqFoldASCII(verb, "Add")) && eqFoldASCII(noun, "Content"):
-		return len(args) == 3 && eqFoldASCII(args[1], "-Value") && nativeName(args[2])
+		return len(args) == 3 && eqFoldASCII(args[1], "-Value") && fieldplan.TokenUnit(args[2]).HasAny(fieldplan.UnitNativeName)
 	}
 	return false
 }

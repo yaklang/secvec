@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // Only consider a capability within a closed interpolation. Reuse the
 // token index for strings, selectors and matched parentheses. Quoted
 // names by themselves cannot establish a member read or invocation.
@@ -94,7 +96,7 @@ func templateSpecialSyntax(expr []byte, doubleBrace bool) bool {
 		if (expr[0] == '"' || expr[0] == '\'') && findByte(expr, '.') < 0 {
 			return true
 		}
-		if expr[0] == '#' && len(expr) >= 2 && isASCIIAlphaByte(expr[1]) && nativeName(expr[1:]) {
+		if expr[0] == '#' && len(expr) >= 2 && isASCIIAlphaByte(expr[1]) && fieldplan.TokenUnit(expr[1:]).HasAny(fieldplan.UnitNativeName) {
 			return true
 		}
 	}

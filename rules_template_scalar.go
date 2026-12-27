@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // A constant operation alone carries no template semantics. Match only
 // corresponding delimiters on the same complete scalar. Never attach a
@@ -77,7 +80,7 @@ func productOperand(b []byte, min int, quoted bool) bool {
 	if quoted && len(b) >= 3 && (b[0] == '\'' || b[0] == '"') && b[len(b)-1] == b[0] {
 		b = b[1 : len(b)-1]
 	}
-	return len(b) >= min && len(b) <= 10 && decimalWord(b)
+	return len(b) >= min && len(b) <= 10 && fieldplan.TokenUnit(b).HasAny(fieldplan.UnitDecimal)
 }
 
 func templateProduct(b []byte, min int) bool {
@@ -196,7 +199,7 @@ func templateOperationKind(b []byte, converted bool) string {
 			if converted && (templateProduct(rhs, 1) || len(rhs) >= 5 && (rhs[0] == '"' || rhs[0] == '\'') && rhs[len(rhs)-1] == rhs[0] && templateProduct(rhs[1:len(rhs)-1], 1)) {
 				return "template_arithmetic"
 			}
-			if templateRuntimeKind(rhs, false, converted) || (nativeName(lhs) && len(rhs) >= 1) {
+			if templateRuntimeKind(rhs, false, converted) || (fieldplan.TokenUnit(lhs).HasAny(fieldplan.UnitNativeName) && len(rhs) >= 1) {
 				return "template_runtime"
 			}
 		}

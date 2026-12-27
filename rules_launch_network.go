@@ -1,16 +1,6 @@
 package secvec
 
-func decimalWord(w []byte) bool {
-	if len(w) == 0 {
-		return false
-	}
-	for _, c := range w {
-		if !jsonDigit(c) {
-			return false
-		}
-	}
-	return true
-}
+import "github.com/yaklang/secvec/internal/fieldplan"
 
 // A dynamic parameter must be the complete output of a known operation.
 // An environment placeholder in a template remains a literal here.
@@ -19,9 +9,9 @@ func processOutput(w []byte) bool {
 		return false
 	}
 	if w[0] == 0x60 && w[len(w)-1] == 0x60 {
-		return shellOperation(w[1 : len(w)-1])
+		return fieldplan.TokenUnit(w[1 : len(w)-1]).HasAny(fieldplan.UnitOperation)
 	}
-	return w[0] == '$' && w[1] == '(' && w[len(w)-1] == ')' && shellOperation(w[2:len(w)-1])
+	return w[0] == '$' && w[1] == '(' && w[len(w)-1] == ')' && fieldplan.TokenUnit(w[2:len(w)-1]).HasAny(fieldplan.UnitOperation)
 }
 
 func processDestination(w []byte) bool {
@@ -40,7 +30,7 @@ func processDestination(w []byte) bool {
 		return false
 	}
 	name, value, ok := takeOperand(query, '=')
-	return ok && nativeName(name) && processOutput(value)
+	return ok && fieldplan.TokenUnit(name).HasAny(fieldplan.UnitNativeName) && processOutput(value)
 }
 
 // Bind a local identity or a complete process substitution to the first
@@ -107,7 +97,7 @@ func probeName(host []byte) bool {
 	}
 	for _, kind := range [...]string{"oast", "dnslog", "oob", "interactsh"} {
 		if eqFoldASCII(marker, kind) && findByte(suffix, '.') > 0 ||
-			len(first) > len(kind) && sliceHasPrefixASCII(first, kind) && decimalWord(first[len(kind):]) {
+			len(first) > len(kind) && sliceHasPrefixASCII(first, kind) && fieldplan.TokenUnit(first[len(kind):]).HasAny(fieldplan.UnitDecimal) {
 			return true
 		}
 	}

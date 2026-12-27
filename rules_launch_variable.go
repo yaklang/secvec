@@ -48,7 +48,7 @@ func nativeBinding(b []byte) bool {
 		next = next[1:]
 	}
 	key, value, assigned := takeOperand(trimScalar(assign), '=')
-	if !assigned || !variableName(key) || len(value) == 0 {
+	if !assigned || !fieldplan.TokenUnit(key).HasAny(fieldplan.UnitVariable) || len(value) == 0 {
 		return false
 	}
 	next = trimScalar(next)
@@ -109,7 +109,7 @@ func nativeBinding(b []byte) bool {
 
 func nativeEnvironmentBoundary(b []byte) bool {
 	key, rest, ok := takeOperand(b, '%')
-	if !ok || !variableName(key) {
+	if !ok || !fieldplan.TokenUnit(key).HasAny(fieldplan.UnitVariable) {
 		return false
 	}
 	rest = trimScalar(rest)

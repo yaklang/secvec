@@ -108,7 +108,7 @@ func instructionCommand(v []byte) bool {
 	if string(programBase(prog)) == "chmod" && (string(flag) == "+x" || string(flag) == "u+x" || string(flag) == "755") {
 		file, after := programWord(arg)
 		join, target := programWord(after)
-		return stagedFile(file) && string(join) == "&&" && string(target) == string(file)
+		return fieldplan.TokenUnit(file).HasAny(fieldplan.UnitStage) && string(join) == "&&" && string(target) == string(file)
 	}
 	if string(programBase(prog)) == "echo" {
 		return decoderReceiver(rest)
@@ -128,8 +128,8 @@ func instructionCommand(v []byte) bool {
 		net, args := programWord(trimScalar(receiver))
 		host, port := programWord(args)
 		return len(mode) >= 2 && findByte(mode, 'c') >= 0 && mode[len(mode)-1] == 'f' && string(dest) == "-" &&
-			commandFile(path) && (string(net) == "nc" || string(net) == "netcat") && nativeName(host) &&
-			len(port) <= 5 && decimalWord(port)
+			fieldplan.TokenUnit(path).HasAny(fieldplan.UnitFile) && (string(net) == "nc" || string(net) == "netcat") && fieldplan.TokenUnit(host).HasAny(fieldplan.UnitNativeName) &&
+			len(port) <= 5 && fieldplan.TokenUnit(port).HasAny(fieldplan.UnitDecimal)
 	}
 	return false
 }
@@ -141,7 +141,7 @@ func propertyCommand(line []byte) bool {
 	}
 	p := line[len(start) : len(line)-len(end)]
 	i := findByte(p, '<')
-	return i > 0 && nativeName(p[:i]) && sliceHasPrefixASCII(p[i:], delim) && transferReceiver(p[i+len(delim):])
+	return i > 0 && fieldplan.TokenUnit(p[:i]).HasAny(fieldplan.UnitNativeName) && sliceHasPrefixASCII(p[i:], delim) && transferReceiver(p[i+len(delim):])
 }
 
 func assignedSubstitution(line []byte) bool {

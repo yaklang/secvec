@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // A hidden tracking pixel or an off-screen frame is not an interactive
 // overlay. Only accept explicit dimensions with a nontrivial extent.
 func frameExtent(v []byte) bool {
@@ -8,7 +10,7 @@ func frameExtent(v []byte) bool {
 	} else if hasSuffixFoldASCII(v, "%") {
 		v = v[:len(v)-1]
 	}
-	return len(v) >= 2 && len(v) <= 5 && v[0] != '0' && decimalWord(v)
+	return len(v) >= 2 && len(v) <= 5 && v[0] != '0' && fieldplan.TokenUnit(v).HasAny(fieldplan.UnitDecimal)
 }
 
 func transparentOpacity(v []byte) bool {
@@ -24,7 +26,7 @@ func transparentOpacity(v []byte) bool {
 	}
 	// CSS number in [0, 0.01]. Don't parse a prefix of a function,
 	// a negative number or a nondecimal spelling.
-	return decimalWord(frac) && frac[0] == '0' &&
+	return fieldplan.TokenUnit(frac).HasAny(fieldplan.UnitDecimal) && frac[0] == '0' &&
 		(len(frac) == 1 || frac[1] == '0' || frac[1] == '1' && (len(frac) == 2 || immediateDelay(frac[2:])))
 }
 

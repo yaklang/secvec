@@ -338,7 +338,7 @@ func (s *launchState) complete(b []byte) bool {
 		return s.args.match(b)
 	}
 	if s.phase == launchShellTail {
-		return shellOperation(b[s.output:])
+		return fieldplan.TokenUnit(b[s.output:]).HasAny(fieldplan.UnitOperation)
 	}
 	return s.phase == launchDone || s.phase == launchStdin
 }
@@ -374,6 +374,27 @@ func programBase(b []byte) []byte {
 	return b
 }
 
+func (s *launchState) acceptOption(u fieldplan.Unit) bool {
+	switch {
+	case u.HasAny(fieldplan.UnitValue):
+		s.phase = launchOptionValue
+	case u.HasAny(fieldplan.UnitBody):
+		s.phase = launchOperand
+	default:
+		return u.HasAny(fieldplan.UnitOption)
+	}
+	return true
+}
+
+// These commands may consume options and a path. Preserve the bounds
+// of their operand list. A quoted command cannot absorb more words.
+func (s *launchState) acceptOperation(u fieldplan.Unit, quoted bool) {
+	s.phase, s.role = launchDone, launchCommand
+	if !quoted && u.HasAny(fieldplan.UnitExtended) {
+		s.phase, s.output = launchShellTail, uint16(s.start)
+	}
+}
+
 func (s *launchState) word(b, w []byte) bool {
 	literal := w[0] == '\''
 	quoted := w[0] == '\'' || w[0] == '"'
@@ -390,10 +411,10 @@ func (s *launchState) word(b, w []byte) bool {
 		return !quoted && len(b)-int(s.output) <= 128
 	case launchSource:
 		s.phase, s.role = launchDone, launchCommand
-		return stagedFile(w)
+		return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitStage)
 	case launchRoot:
 		s.phase = launchProgram
-		return commandFile(w)
+		return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitFile)
 	case launchArguments:
 		off := s.start
 		if quoted {
@@ -436,12 +457,12 @@ func (s *launchState) word(b, w []byte) bool {
 				s.program = ""
 				return true
 			}
-			if shellOperation(w) {
-				s.shellHead(w, false)
+			if u := fieldplan.TokenUnit(w); u.HasAny(fieldplan.UnitOperation) {
+				s.acceptOperation(u, false)
 				return true
 			}
 		}
-		if len(w) > 3 && w[1] == ':' && hasSuffixFoldASCII(w, ".exe") && nativePath(w) {
+		if len(w) > 3 && w[1] == ':' && hasSuffixFoldASCII(w, ".exe") && fieldplan.TokenUnit(w).HasAny(fieldplan.UnitNativePath) {
 			for i := len(w) - 1; i >= 0; i-- {
 				if w[i] == '/' || w[i] == '\\' {
 					w = w[i+1:]
@@ -493,7 +514,7 @@ func (s *launchState) word(b, w []byte) bool {
 		return len(w) <= 5 && jsonDigit(w[0])
 	case launchOptionValue:
 		s.phase = launchOption
-		return shellSetting(w)
+		return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitSetting)
 	case launchHost:
 		s.phase = launchPort
 		return connectionHost(w)
@@ -519,7 +540,7 @@ func (s *launchState) word(b, w []byte) bool {
 		if s.phase == launchNetwork && s.args.name == "ping" && len(w) >= 2 && w[0] == '-' && (w[1] == 'c' || w[1] == 'n') {
 			if len(w) > 2 {
 				s.phase = launchTarget
-				return len(w) <= 5 && decimalWord(w[2:])
+				return len(w) <= 5 && fieldplan.TokenUnit(w[2:]).HasAny(fieldplan.UnitDecimal)
 			}
 			s.phase = launchCount
 			return true
@@ -528,7 +549,7 @@ func (s *launchState) word(b, w []byte) bool {
 		return !literal && processAddress(w) || probeName(w)
 	case launchCount:
 		s.phase = launchTarget
-		return len(w) <= 3 && decimalWord(w)
+		return len(w) <= 3 && fieldplan.TokenUnit(w).HasAny(fieldplan.UnitDecimal)
 	case launchMethod:
 		s.phase = launchTransfer
 		return eqFoldASCII(w, "post") || eqFoldASCII(w, "put") || eqFoldASCII(w, "patch")
@@ -588,7 +609,7 @@ func (s *launchState) word(b, w []byte) bool {
 		s.phase = launchSave
 		return true
 	case launchSave:
-		if len(w) < 2 || !commandFile(w) || w[len(w)-1] == '/' {
+		if len(w) < 2 || !fieldplan.TokenUnit(w).HasAny(fieldplan.UnitFile) || w[len(w)-1] == '/' {
 			return false
 		}
 		s.output = uint16(s.start)
@@ -602,7 +623,7 @@ func (s *launchState) word(b, w []byte) bool {
 		return s.outputEnd != 0 && string(b[s.output:s.outputEnd]) == string(w)
 	case launchCopy:
 		s.phase = launchCopyPipe
-		return stagedFile(w)
+		return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitStage)
 	case launchReceiver, launchFileReceiver:
 		if s.phase == launchReceiver && string(w) == "tee" {
 			s.phase = launchCopy
@@ -628,7 +649,7 @@ func (s *launchState) word(b, w []byte) bool {
 	case launchOption:
 		switch s.program {
 		case "shell":
-			return s.shellOption(w)
+			return s.acceptOption(fieldplan.TokenUnit(w))
 		case "windows":
 			if eqFoldASCII(w, "/d") || eqFoldASCII(w, "/s") || eqFoldASCII(w, "/q") {
 				return true
@@ -663,13 +684,14 @@ func (s *launchState) word(b, w []byte) bool {
 		s.phase, s.role = launchDone, launchCommand
 		switch s.program {
 		case "shell":
-			if !shellOperation(w) {
+			u := fieldplan.TokenUnit(w)
+			if !u.HasAny(fieldplan.UnitOperation) {
 				return false
 			}
-			s.shellHead(w, quoted)
+			s.acceptOperation(u, quoted)
 			return true
 		case "windows":
-			return s.beginNative(w, true) || shellOperation(w)
+			return s.beginNative(w, true) || fieldplan.TokenUnit(w).HasAny(fieldplan.UnitOperation)
 		default:
 			s.role = launchProcess
 			return s.script.found && s.script.depth == 0 && s.script.quote == 0

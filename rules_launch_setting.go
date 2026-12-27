@@ -45,12 +45,12 @@ func (s *launchState) beginSetting(w []byte) bool {
 	name := ""
 	switch {
 	case eqFoldASCII(k, "LD_PRELOAD"), eqFoldASCII(k, "DYLD_INSERT_LIBRARIES"):
-		if stagedFile(v) && fileType(v, ".so", ".dylib") {
+		if fieldplan.TokenUnit(v).HasAny(fieldplan.UnitStage) && fileType(v, ".so", ".dylib") {
 			name = "shared_library"
 		}
 	case eqFoldASCII(k, "PATH"), eqFoldASCII(k, "PYTHONPATH"), eqFoldASCII(k, "LD_LIBRARY_PATH"), eqFoldASCII(k, "DYLD_LIBRARY_PATH"):
 		dir, _, _ := takeOperand(v, ':')
-		if stagedFile(dir) || string(dir) == "/tmp" || string(dir) == "/var/tmp" {
+		if fieldplan.TokenUnit(dir).HasAny(fieldplan.UnitStage) || string(dir) == "/tmp" || string(dir) == "/var/tmp" {
 			if eqFoldASCII(k, "PYTHONPATH") {
 				name = "python_path"
 			} else {
@@ -62,26 +62,26 @@ func (s *launchState) beginSetting(w []byte) bool {
 		if !ok {
 			key, path = programWord(v)
 		}
-		if (string(key) == "--require" || string(key) == "--import" || string(key) == "-r") && stagedFile(path) && fileType(path, ".js", ".cjs", ".mjs") {
+		if (string(key) == "--require" || string(key) == "--import" || string(key) == "-r") && fieldplan.TokenUnit(path).HasAny(fieldplan.UnitStage) && fileType(path, ".js", ".cjs", ".mjs") {
 			name = "node_module"
 		}
 	case eqFoldASCII(k, "RUBYOPT"):
-		if operandStarts(v, "-r") && stagedFile(browserSpace(v[2:])) {
+		if operandStarts(v, "-r") && fieldplan.TokenUnit(browserSpace(v[2:])).HasAny(fieldplan.UnitStage) {
 			name = "ruby_module"
 		}
 	case eqFoldASCII(k, "JAVA_TOOL_OPTIONS"), eqFoldASCII(k, "JDK_JAVA_OPTIONS"), eqFoldASCII(k, "_JAVA_OPTIONS"):
 		opt, path, ok := takeOperand(v, ':')
-		if ok && string(opt) == "-javaagent" && stagedFile(path) && fileType(path, ".jar") {
+		if ok && string(opt) == "-javaagent" && fieldplan.TokenUnit(path).HasAny(fieldplan.UnitStage) && fileType(path, ".jar") {
 			name = "java_agent"
 		}
 	case eqFoldASCII(k, "BASH_ENV"):
-		if stagedFile(v) {
+		if fieldplan.TokenUnit(v).HasAny(fieldplan.UnitStage) {
 			name = "bash_startup"
 		}
 	case eqFoldASCII(k, "GIT_SSH_COMMAND"):
 		prog, args := programWord(v)
 		opt, op := programWord(args)
-		if fieldplan.ProgramClass(prog) == "shell" && string(opt) == "-c" && shellOperation(op) {
+		if fieldplan.ProgramClass(prog) == "shell" && string(opt) == "-c" && fieldplan.TokenUnit(op).HasAny(fieldplan.UnitOperation) {
 			name = "git_ssh"
 		}
 	}
@@ -102,24 +102,24 @@ func settingAction(name string, w [][]byte) bool {
 	prog := programBase(w[0])
 	switch name {
 	case "loader":
-		return len(w) == 1 && shellOperation(w[0])
+		return len(w) == 1 && fieldplan.TokenUnit(w[0]).HasAny(fieldplan.UnitOperation)
 	case "shared_library":
-		return len(w) == 1 && (shellOperation(w[0]) || len(prog) < len(w[0]) && nativeName(prog))
+		return len(w) == 1 && (fieldplan.TokenUnit(w[0]).HasAny(fieldplan.UnitOperation) || len(prog) < len(w[0]) && fieldplan.TokenUnit(prog).HasAny(fieldplan.UnitNativeName))
 	case "python_path":
 		return len(w) == 2 && fieldplan.ProgramClass(w[0]) == "python" && fileType(w[1], ".py")
 	case "node_module", "ruby_module":
-		if len(w) != 2 || !commandFile(w[1]) && !nativeName(w[1]) {
+		if len(w) != 2 || !fieldplan.TokenUnit(w[1]).HasAny(fieldplan.UnitFile|fieldplan.UnitNativeName) {
 			return false
 		}
 		return name == "node_module" && fieldplan.ProgramClass(w[0]) == "node" && fileType(w[1], ".js", ".cjs", ".mjs") ||
 			name == "ruby_module" && fieldplan.ProgramClass(w[0]) == "ruby" && fileType(w[1], ".rb")
 	case "java_agent":
-		return string(prog) == "java" && (len(w) == 2 && (string(w[1]) == "-version" || string(w[1]) == "--version" || nativeName(w[1])) ||
+		return string(prog) == "java" && (len(w) == 2 && (string(w[1]) == "-version" || string(w[1]) == "--version" || fieldplan.TokenUnit(w[1]).HasAny(fieldplan.UnitNativeName)) ||
 			len(w) == 3 && string(w[1]) == "-jar" && fileType(w[2], ".jar"))
 	case "bash_startup":
-		return string(prog) == "bash" && len(w) == 3 && string(w[1]) == "-c" && nativeName(w[2])
+		return string(prog) == "bash" && len(w) == 3 && string(w[1]) == "-c" && fieldplan.TokenUnit(w[2]).HasAny(fieldplan.UnitNativeName)
 	case "git_ssh":
-		return string(prog) == "git" && len(w) == 3 && (string(w[1]) == "fetch" || string(w[1]) == "pull" || string(w[1]) == "push") && nativeName(w[2])
+		return string(prog) == "git" && len(w) == 3 && (string(w[1]) == "fetch" || string(w[1]) == "pull" || string(w[1]) == "push") && fieldplan.TokenUnit(w[2]).HasAny(fieldplan.UnitNativeName)
 	}
 	return false
 }

@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 	"net/netip"
 )
 
@@ -42,7 +43,7 @@ func resolutionPair(host []byte) bool {
 			}
 		}
 		last = netip.Addr{}
-		if len(label) > 0 && len(label) <= 3 && decimalWord(label) {
+		if len(label) > 0 && len(label) <= 3 && fieldplan.TokenUnit(label).HasAny(fieldplan.UnitDecimal) {
 			v := 0
 			for _, c := range label {
 				v = v*10 + int(c-'0')

@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // resourcePathProof validates complete formal grammars for local/remote file
 // inclusion wrappers, sensitive OS/container/runtime paths, Windows device and
 // IIS 8.3 shortname paths, URI-path normalization differentials, single-line
@@ -323,7 +325,7 @@ func sensitiveRuntimePathProofClean(b []byte) scalarProof {
 	if sliceHasPrefixASCII(b, "/proc/") {
 		rest := b[len("/proc/"):]
 		pid, sub, ok := takeOperand(rest, '/')
-		if ok && len(pid) > 0 && (eqFoldASCII(pid, "self") || eqFoldASCII(pid, "thread-self") || decimalWord(pid)) {
+		if ok && len(pid) > 0 && (eqFoldASCII(pid, "self") || eqFoldASCII(pid, "thread-self") || fieldplan.TokenUnit(pid).HasAny(fieldplan.UnitDecimal)) {
 			if eqFoldASCII(sub, "environ") || eqFoldASCII(sub, "cmdline") || eqFoldASCII(sub, "maps") ||
 				eqFoldASCII(sub, "mem") || eqFoldASCII(sub, "mounts") || eqFoldASCII(sub, "sched") ||
 				sliceHasPrefixASCII(sub, "fd/") || sliceHasPrefixASCII(sub, "root/") || sliceHasPrefixASCII(sub, "cwd/") {

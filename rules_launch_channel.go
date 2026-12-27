@@ -23,7 +23,7 @@ func scheduledTransfer(line []byte) bool {
 		line = next
 	}
 	name, rest := programWord(line)
-	if nativeName(name) && fieldplan.ProgramClass(name) == "" {
+	if fieldplan.TokenUnit(name).HasAny(fieldplan.UnitNativeName) && fieldplan.ProgramClass(name) == "" {
 		line = rest
 	}
 	return transferReceiver(line)
@@ -42,7 +42,7 @@ func namespaceLaunch(b []byte) bool {
 	}
 	pid, tail := programWord(tail)
 	scope, receiver := programWord(tail)
-	return decimalWord(pid) && (string(scope) == "-a" || string(scope) == "--all") && fieldplan.ProgramClass(receiver) == "shell"
+	return fieldplan.TokenUnit(pid).HasAny(fieldplan.UnitDecimal) && (string(scope) == "-a" || string(scope) == "--all") && fieldplan.ProgramClass(receiver) == "shell"
 }
 
 // Require the complete decoder pipeline. Never interpret decoded bytes
@@ -87,7 +87,7 @@ func documentDestination(line []byte) bool {
 		target = link[1 : len(link)-1]
 	} else {
 		k, v, ok := takeOperand(line, '=')
-		if !ok || !nativeName(trimScalar(k)) {
+		if !ok || !fieldplan.TokenUnit(trimScalar(k)).HasAny(fieldplan.UnitNativeName) {
 			return false
 		}
 		target = unquoteOperand(trimScalar(v))

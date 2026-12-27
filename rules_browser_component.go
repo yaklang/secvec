@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 type componentCode struct {
 	b []byte
 	t []browserToken
@@ -203,7 +205,7 @@ func (p *componentCode) viewBinding() bool {
 				return false
 			}
 			name, member, dot := takeOperand(p.b[t.Start+1:t.End-1], '.')
-			if variableName(name) && (!dot || variableName(member)) {
+			if fieldplan.TokenUnit(name).HasAny(fieldplan.UnitVariable) && (!dot || fieldplan.TokenUnit(member).HasAny(fieldplan.UnitVariable)) {
 				slots[n] = string(name)
 				n++
 			}

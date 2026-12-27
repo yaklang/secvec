@@ -45,7 +45,7 @@ func directiveTransfer(line []byte) bool {
 		}
 	}
 	// A second complete directive keyword may precede the transfer.
-	if word, rest, split := takeOperand(v, ';'); split && nativeName(trimScalar(word)) {
+	if word, rest, split := takeOperand(v, ';'); split && fieldplan.TokenUnit(trimScalar(word)).HasAny(fieldplan.UnitNativeName) {
 		v = trimScalar(rest)
 	}
 	tool, _ := programWord(v)
@@ -69,7 +69,7 @@ func privilegedMutation(line []byte) bool {
 			return false
 		}
 		file, after := programWord(rest)
-		return commandFile(file) && fieldplan.ProgramClass(file) == "shell" && string(programBase(file)) != "su" &&
+		return fieldplan.TokenUnit(file).HasAny(fieldplan.UnitFile) && fieldplan.ProgramClass(file) == "shell" && string(programBase(file)) != "su" &&
 			(len(after) == 0 || len(after) > 3 && operandStarts(after, "&& ") && len(trimScalar(after[3:])) != 0)
 	case "rm":
 		flag, target := programWord(rest)

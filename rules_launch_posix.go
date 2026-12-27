@@ -4,11 +4,6 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-func stagedFile(w []byte) bool {
-	return commandFile(w) && (operandStarts(w, "/tmp/") || operandStarts(w, "/var/tmp/") ||
-		operandStarts(w, "/dev/shm/")) && w[len(w)-1] != '/'
-}
-
 func (s *launchState) beginTool(w []byte) bool {
 	if operandStarts(w, "/usr/bin/") {
 		w = w[9:]
@@ -122,7 +117,7 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 			} else {
 				switch string(opt) {
 				case "--exec-path":
-					return i+1 < n && stagedFile(arg) && nativeName(w[i+1])
+					return i+1 < n && fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitStage) && fieldplan.TokenUnit(w[i+1]).HasAny(fieldplan.UnitNativeName)
 				case "--config":
 					name, value, ok := takeOperand(arg, '=')
 					if !ok || !eqFoldASCII(name, "core.sshCommand") {
@@ -135,12 +130,12 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 				}
 			}
 			arg = unquoteOperand(arg)
-			if shellOperation(arg) || stagedFile(arg) || stagedMutation(arg) || shellOptionCommand(arg, w[i+1:]) {
+			if fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitOperation|fieldplan.UnitStage) || stagedMutation(arg) || shellOptionCommand(arg, w[i+1:]) {
 				return true
 			}
 		}
 	case "find":
-		if n == 3 && commandFile(w[0]) && (string(w[1]) == "-name" || string(w[1]) == "-iname") {
+		if n == 3 && fieldplan.TokenUnit(w[0]).HasAny(fieldplan.UnitFile) && (string(w[1]) == "-name" || string(w[1]) == "-iname") {
 			return accessFile(last)
 		}
 		if string(last) != "+" && string(last) != ";" {
@@ -150,7 +145,7 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 			if string(t) == "--" {
 				return false
 			}
-			if (string(t) == "-exec" || string(t) == "-execdir") && i+2 < n && shellOperation(w[i+1]) {
+			if (string(t) == "-exec" || string(t) == "-execdir") && i+2 < n && fieldplan.TokenUnit(w[i+1]).HasAny(fieldplan.UnitOperation) {
 				return i+3 == n || i+4 == n && string(w[i+2]) == "{}"
 			}
 		}
@@ -164,7 +159,7 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 			return false
 		}
 		body = trimScalar(withoutTerminator(trimScalar(body[1 : len(body)-1])))
-		return operandStarts(body, "system(") && len(body) > 8 && body[len(body)-1] == ')' && shellOperation(unquoteOperand(trimScalar(body[7:len(body)-1])))
+		return operandStarts(body, "system(") && len(body) > 8 && body[len(body)-1] == ')' && fieldplan.TokenUnit(unquoteOperand(trimScalar(body[7:len(body)-1]))).HasAny(fieldplan.UnitOperation)
 	case "sed":
 		if n < 2 || n > 3 || n == 3 && string(w[0]) != "-n" {
 			return false
@@ -173,7 +168,7 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 		for len(p) > 0 && jsonDigit(p[0]) {
 			p = p[1:]
 		}
-		return len(p) > 2 && p[0] == 'e' && trimWSLUT[p[1]] && shellOperation(trimScalar(p[2:]))
+		return len(p) > 2 && p[0] == 'e' && trimWSLUT[p[1]] && fieldplan.TokenUnit(trimScalar(p[2:])).HasAny(fieldplan.UnitOperation)
 	case "image":
 		if n < 2 {
 			return false
@@ -185,7 +180,7 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 		if !ok || len(key) == 0 {
 			return false
 		}
-		if path, cmd, ok := takeOperand(v, ';'); ok && stagedFile(path) && shellOperation(trimScalar(cmd)) {
+		if path, cmd, ok := takeOperand(v, ';'); ok && fieldplan.TokenUnit(path).HasAny(fieldplan.UnitStage) && fieldplan.TokenUnit(trimScalar(cmd)).HasAny(fieldplan.UnitOperation) {
 			return true
 		}
 		if _, op, ok := takeOperand(v, '|'); ok {
@@ -224,12 +219,12 @@ func unquoteOperand(w []byte) []byte {
 
 func redirectedCommand(w []byte) bool {
 	prog, file, ok := takeOperand(w, '>')
-	return ok && shellOperation(trimScalar(prog)) && stagedFile(trimScalar(file))
+	return ok && fieldplan.TokenUnit(trimScalar(prog)).HasAny(fieldplan.UnitOperation) && fieldplan.TokenUnit(trimScalar(file)).HasAny(fieldplan.UnitStage)
 }
 
 func tclCommand(w []byte) bool {
 	verb, rest, ok := takeOperand(w, ' ')
-	return ok && (string(verb) == "exec" || string(verb) == "spawn") && shellOperation(rest)
+	return ok && (string(verb) == "exec" || string(verb) == "spawn") && fieldplan.TokenUnit(rest).HasAny(fieldplan.UnitOperation)
 }
 
 func (s *launchState) acceptInput(b []byte) bool {
@@ -249,7 +244,7 @@ func (s *launchState) acceptInput(b []byte) bool {
 			}
 			prev := a.slots[a.n-1]
 			p := b[prev.lo:prev.hi]
-			return a.name == "tee" && stagedFile(p) || a.name == "ffmpeg" && string(p) == "-i"
+			return a.name == "tee" && fieldplan.TokenUnit(p).HasAny(fieldplan.UnitStage) || a.name == "ffmpeg" && string(p) == "-i"
 		}
 	}
 	return false
@@ -264,17 +259,17 @@ func (s *launchState) inputTail(b []byte) bool {
 		if s.args.name == "tcl" {
 			return tclCommand(arg)
 		}
-		return s.args.name != "cat" && shellOperation(arg)
+		return s.args.name != "cat" && fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitOperation)
 	}
 	if !operandStarts(b, "<(") {
 		return false
 	}
 	v, tail, ok := takeOperand(b[2:], ')')
-	if !ok || len(tail) != 0 && (s.args.name != "ffmpeg" || !nativeName(trimScalar(tail))) {
+	if !ok || len(tail) != 0 && (s.args.name != "ffmpeg" || !fieldplan.TokenUnit(trimScalar(tail)).HasAny(fieldplan.UnitNativeName)) {
 		return false
 	}
 	v = trimScalar(v)
-	if shellOperation(v) {
+	if fieldplan.TokenUnit(v).HasAny(fieldplan.UnitOperation) {
 		return true
 	}
 	prog, rest, ok := takeOperand(v, ' ')
@@ -286,14 +281,14 @@ func (s *launchState) inputTail(b []byte) bool {
 		if s.args.name == "cat" {
 			// This is a real process substitution, but its text is a
 			// data operand. Never interpret the output as another program.
-			return nativeName(unquoteOperand(rest))
+			return fieldplan.TokenUnit(unquoteOperand(rest)).HasAny(fieldplan.UnitNativeName)
 		}
 		if s.args.name == "ffmpeg" {
-			if role, cmd, ok := takeOperand(rest, ' '); ok && nativeName(role) {
+			if role, cmd, ok := takeOperand(rest, ' '); ok && fieldplan.TokenUnit(role).HasAny(fieldplan.UnitNativeName) {
 				rest = trimScalar(cmd)
 			}
 		}
-		return shellOperation(unquoteOperand(rest))
+		return fieldplan.TokenUnit(unquoteOperand(rest)).HasAny(fieldplan.UnitOperation)
 	}
 	if fieldplan.ProgramClass(prog) != "transfer" || s.phase != launchInput {
 		return false
@@ -314,7 +309,7 @@ func (s *launchState) inputTail(b []byte) bool {
 // Limit direct file reads to explicit system secrets, environment files
 // and staging areas. A filename in a listing is not a read operation.
 func accessFile(w []byte) bool {
-	if stagedFile(w) {
+	if fieldplan.TokenUnit(w).HasAny(fieldplan.UnitStage) {
 		return true
 	}
 	switch string(w) {
@@ -322,6 +317,6 @@ func accessFile(w []byte) bool {
 		"/etc/passwd", "/etc/shadow", "/etc/group", "/proc/self/environ", "/proc/1/environ", "/proc/self/cmdline":
 		return true
 	}
-	return commandFile(w) && (sliceHasSuffixASCII(w, "/.env") || sliceHasSuffixASCII(w, "/.ssh/id_rsa") ||
+	return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitFile) && (sliceHasSuffixASCII(w, "/.env") || sliceHasSuffixASCII(w, "/.ssh/id_rsa") ||
 		sliceHasSuffixASCII(w, "/.ssh/id_ed25519") || sliceHasSuffixASCII(w, "/.aws/credentials") || sliceHasSuffixASCII(w, "/.git/config"))
 }

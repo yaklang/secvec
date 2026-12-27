@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // A shell can build the word in program position from fragments. Keep
 // the role of the whole expression without expanding any environment
@@ -97,7 +100,7 @@ func sliceProgram(b []byte) bool {
 			return false
 		}
 		off, size, found := takeOperand(args, ':')
-		if !found || string(size) != "1" || len(off) == 0 || len(off) > 5 || !decimalWord(off) {
+		if !found || string(size) != "1" || len(off) == 0 || len(off) > 5 || !fieldplan.TokenUnit(off).HasAny(fieldplan.UnitDecimal) {
 			return false
 		}
 		n++

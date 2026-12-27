@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // Bind an interrupted scalar to the clause immediately following its
 // closing quote. No term may consume a comment or another input field.
 // A bare numeric comparison after an alphabetic prefix still requires
@@ -51,7 +53,7 @@ func interruptedClause(b []byte) (ok, transformed bool) {
 		return false, false
 	}
 	numeric := i > 0 && jsonDigit(head[0])
-	if numeric && (i > 20 || !decimalWord(head[:i])) {
+	if numeric && (i > 20 || !fieldplan.TokenUnit(head[:i]).HasAny(fieldplan.UnitDecimal)) {
 		return false, false
 	}
 	s := sqlScalarReader{p: head[qIdx+1:], allowColumn: stop}

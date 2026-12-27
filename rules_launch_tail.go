@@ -107,7 +107,7 @@ func interruptedOperationMasked(b []byte, m *[4]uint64) bool {
 	// separator as at the start of a field. A bare status noun still
 	// needs the stricter prefix and separator checks below.
 	invocation := appliedOperation(tail)
-	if !invocation && !shellOperation(tail) && !delayOperation(tail) && !nativeStatus(tail) {
+	if !invocation && !fieldplan.TokenUnit(tail).HasAny(fieldplan.UnitOperation) && !delayOperation(tail) && !nativeStatus(tail) {
 		return false
 	}
 	if len(prefix) == 0 {
@@ -122,18 +122,18 @@ func interruptedOperationMasked(b []byte, m *[4]uint64) bool {
 		}
 	}
 	if jsonDigit(prefix[0]) {
-		if len(prefix) <= 20 && decimalWord(prefix) {
+		if len(prefix) <= 20 && fieldplan.TokenUnit(prefix).HasAny(fieldplan.UnitDecimal) {
 			return true
 		}
 		a, err := netip.ParseAddr(string(prefix))
 		return err == nil && a.Is4()
 	}
-	if invocation && nativeName(prefix) {
+	if invocation && fieldplan.TokenUnit(prefix).HasAny(fieldplan.UnitNativeName) {
 		return true
 	}
-	if sep == ';' && nativeName(prefix) {
+	if sep == ';' && fieldplan.TokenUnit(prefix).HasAny(fieldplan.UnitNativeName) {
 		_, args := programWord(tail)
-		if len(args) > 0 && (args[0] == '-' || args[0] == '/') && shellOperation(tail) {
+		if len(args) > 0 && (args[0] == '-' || args[0] == '/') && fieldplan.TokenUnit(tail).HasAny(fieldplan.UnitOperation) {
 			return true
 		}
 	}
@@ -177,7 +177,7 @@ func arithmeticThenCommand(b []byte) bool {
 	switch tail[0] {
 	case '+', '-', '*', '/', '%':
 		op := trimScalar(rest[1:])
-		return shellOperation(op) || completeLaunchBytes(op)
+		return fieldplan.TokenUnit(op).HasAny(fieldplan.UnitOperation) || completeLaunchBytes(op)
 	}
 	return false
 }
@@ -214,5 +214,5 @@ func separatedProgram(tail []byte) bool {
 
 func delayOperation(b []byte) bool {
 	return len(b) >= 7 && string(b[:5]) == "sleep" && (b[5] == ' ' || b[5] == '\t') &&
-		len(b) <= 12 && decimalWord(trimScalar(b[6:]))
+		len(b) <= 12 && fieldplan.TokenUnit(trimScalar(b[6:])).HasAny(fieldplan.UnitDecimal)
 }

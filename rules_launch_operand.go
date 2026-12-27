@@ -1,6 +1,9 @@
 package secvec
 
-import "net/netip"
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"net/netip"
+)
 
 // A function name has a role only under the matching interpreter. Bind
 // the argument interval to this call's own closing parenthesis.
@@ -58,7 +61,7 @@ func (k callOperand) complete(b []byte) bool {
 }
 
 func delayValue(b []byte) bool {
-	return len(b) > 0 && len(b) <= 5 && b[0] != '0' && decimalWord(b)
+	return len(b) > 0 && len(b) <= 5 && b[0] != '0' && fieldplan.TokenUnit(b).HasAny(fieldplan.UnitDecimal)
 }
 
 func connectionPort(b []byte) bool {

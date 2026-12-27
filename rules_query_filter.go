@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // The JSON reader supplies key, open and value events in grammar order.
 // Certify one data property with bounded, typed operands only. Do not
 // interpret a second record, duplicate property or partial value as data.
@@ -107,7 +109,7 @@ func (s *searchShape) value(depth int, v []byte, text bool) {
 			}
 		}
 		s.n++
-	case depth == 3 && s.phase == searchNumber && !text && len(v) <= 16 && decimalWord(v):
+	case depth == 3 && s.phase == searchNumber && !text && len(v) <= 16 && fieldplan.TokenUnit(v).HasAny(fieldplan.UnitDecimal):
 		s.phase = searchDone
 	default:
 		s.phase = searchInvalid
