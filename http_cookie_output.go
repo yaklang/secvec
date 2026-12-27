@@ -69,8 +69,9 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 			RawWidth: n, ViewWidth: d.Width, Depth: t.Depth, PercentSigns: t.PercentSigns, URLBytes: t.URLBytes,
 			Active: t.Decoded, SingleURL: t.SingleURL, Plus: t.Plus, RawPlus: maskHas(&v.Mask, '+'), Residual: maskHas(&d.Mask, '%'), Backslash: t.Backslashes != 0,
 		}).Layer()
-		if !layer {
-			return
+		if !layer && t.URLBytes > 0 && (maskHas(&d.Mask, '%') || t.UnicodeEscapes != 0 || n-d.Width != 2*(t.URLBytes/3)) &&
+			!simpleEscapeSpelling(out.Literals(ragel.TrackRaw)) {
+			return fielddecision.CookieStep{Stage: fielddecision.CookieProject}, 0
 		}
 	}
 	env, known := out.Envelope(ragel.TrackRaw)
@@ -89,8 +90,8 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 			t.Entities != 0 || t.UnicodeEvents != 0 || (v.Mask[0]&0xffffffff) != 0 || (v.Mask[1]>>63) != 0,
 		BlockedPrefix: env.LastByte == '#' || n >= 4 && m.wireForm&formTransferPrefix != 0 && !(n >= 12 && markers&cookieEnvelope != 0),
 	}).Next()
-	if layer {
-		next.SingleLayer = true
+	if t.Decoded {
+		next.SingleLayer = layer
 		return
 	}
 	if next.Stage != fielddecision.CookieInspect || m.nameBinding == 0 || m.nameBinding.affectsValue() ||

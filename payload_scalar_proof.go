@@ -342,12 +342,16 @@ func mayBeEncodedScalarMask(raw []byte, m *[4]uint64) bool {
 // transport layer. The normalized spelling may differ in letter case, so
 // this permits only case-insensitive alphabet or delimiter exclusions.
 func plainURLLayer(raw []byte, st *ragel.StreamStats) bool {
-	if st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen > 0 &&
+	return plainURLWidth(len(raw), st)
+}
+
+func plainURLWidth(n int, st *ragel.StreamStats) bool {
+	if st.SingleLayerURL && st.BytesTotal == n && st.NormLen > 0 &&
 		!st.QueryPlusDecoded && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 		!maskHas(&st.RawByteMask, '+') && !maskHas(&st.NormByteMask, '%') {
 		return true
 	}
-	if !st.HasDecoded || st.URLEncBytes == 0 || st.BytesTotal != len(raw) || st.NormLen <= 0 ||
+	if !st.HasDecoded || st.URLEncBytes == 0 || st.BytesTotal != n || st.NormLen <= 0 ||
 		st.NestedLayers > 1 || st.QueryPlusDecoded || st.NullBytes != 0 ||
 		st.HexUniEsc != 0 || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HTMLEntCount != 0 ||
 		st.HighBytes != 0 || st.NormHighBytes != 0 || maskHas(&st.RawByteMask, '+') ||
@@ -355,7 +359,7 @@ func plainURLLayer(raw []byte, st *ragel.StreamStats) bool {
 		return false
 	}
 	escapes := int(st.Freq['%'])
-	return 3*escapes == st.URLEncBytes && len(raw)-st.NormLen == 2*escapes
+	return 3*escapes == st.URLEncBytes && n-st.NormLen == 2*escapes
 }
 
 func nonTokenURLLayer(raw []byte, st *ragel.StreamStats) bool {

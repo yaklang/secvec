@@ -1606,7 +1606,7 @@ func canSkipScalarTrackProofO1(raw []byte, sc *ragel.Scratch, hasNorm, isCookie 
 	if !hasNorm && st.URLEncBytes == 0 && !maskHas(&st.RawByteMask, '%') {
 		return !trackLiterals(sc, ragel.TrackRaw, len(raw)).scalarCue(raw, &st.RawByteMask)
 	}
-	if hasNorm && st.NormLen > 4 && (st.SingleLayerURL || (isCookie && isCleanSingleLayerCookieURL(raw, m, st))) && !maskHas(&st.NormByteMask, '%') {
+	if hasNorm && st.NormLen > 4 && (st.SingleLayerURL || (isCookie && isCleanSingleLayerCookieURL(len(raw), m.layers, sc, st))) && !maskHas(&st.NormByteMask, '%') {
 		norm := sc.NormBytes()
 		nfb := st.NormTrim.FirstByte | 0x20
 		if len(norm) == st.NormLen &&

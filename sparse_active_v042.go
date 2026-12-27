@@ -20,27 +20,6 @@ func unsafeStrBytes(s string) []byte {
 	return unsafe.Slice(unsafe.StringData(s), len(s))
 }
 
-func hasNestedOrDensePercentEncoding(raw []byte) bool {
-	n := len(raw)
-	if n < 5 {
-		return false
-	}
-	for i := 0; i+4 < n; i++ {
-		if raw[i] != '%' {
-			continue
-		}
-		if raw[i+1] == '2' && raw[i+2] == '5' && ragel.ASCIIHexValue(raw[i+3]) >= 0 && ragel.ASCIIHexValue(raw[i+4]) >= 0 {
-			return true
-		}
-		if (raw[i+1] == 'u' || raw[i+1] == 'U') && i+5 < n &&
-			ragel.ASCIIHexValue(raw[i+2]) >= 0 && ragel.ASCIIHexValue(raw[i+3]) >= 0 &&
-			ragel.ASCIIHexValue(raw[i+4]) >= 0 && ragel.ASCIIHexValue(raw[i+5]) >= 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // The hint and the complete decoder share the same compiled alphabet.
 // A hinted assignment still requires exact validation before projection.
 func mayMatchEncodedScalarFast(raw []byte, rm *[4]uint64) bool {
@@ -1631,7 +1610,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		isCleanSingleLayerPct := st.HasDecoded && !maskHas(&st.NormByteMask, '%') && st.HexUniEsc == 0 &&
 			st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3)
 		if st.RawTrim.LastByte == '#' || (n >= 4 && !isSafeEYJLead && (hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw))) ||
-			(st.URLEncBytes > 0 && !isCleanSingleLayerPct && hasNestedOrDensePercentEncoding(raw)) {
+			(st.URLEncBytes > 0 && !isCleanSingleLayerPct && !simpleEscapeSpelling(sc.ProjectLiterals(ragel.TrackRaw, n))) {
 			return 0, 0, false
 		}
 		var morphOK bool
@@ -1688,7 +1667,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		isCleanJSONEsc := f.loc == LocBody && meta.container == httpJSON && meta.quotedRecord &&
 			st.URLEncBytes == 0 && st.Backslashes > 0 && st.Backslashes == int(meta.layoutEscapes)
 		isCleanSingleURL := step.SingleLayer || ((st.SingleLayerURL && meta.layers <= 1 && st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3)) ||
-			(f.loc == LocCookie && isCleanSingleLayerCookieURL(raw, meta, st))) &&
+			(f.loc == LocCookie && isCleanSingleLayerCookieURL(len(raw), meta.layers, sc, st))) &&
 			st.Backslashes == 0 &&
 			(st.URLEncBytes >= 3 || st.QueryPlusDecoded) &&
 			!maskHas(&st.NormByteMask, '%')
@@ -1772,7 +1751,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	isVerifiedCleanFastScalar := len(view) == 1 && (view[0] == '/' || view[0] == '-')
 	isVerifiedCleanCookieStruct := false
 	if f.loc == LocCookie && !isCookiePair && len(view) >= 2 && len(view) <= 4096 &&
-		st.Backslashes == 0 && (!hasNorm || step.SingleLayer || isCleanSingleLayerCookieURL(raw, meta, st)) {
+		st.Backslashes == 0 && (!hasNorm || step.SingleLayer || isCleanSingleLayerCookieURL(len(raw), meta.layers, sc, st)) {
 		if (len(view) == 2 && view[0] == '{' && view[1] == '}') ||
 			(isPureCleanCookiePipeMask(vm) && !fieldPrototype(sc, hasNorm, view, vm)) ||
 			(len(view) >= 5 &&
@@ -1786,7 +1765,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 			isVerifiedCleanCookieStruct = true
 		}
 	} else if isCookiePair && len(view) >= 5 && len(view) <= 512 && st.Backslashes == 0 &&
-		(!hasNorm || isCleanSingleLayerCookieURL(raw, meta, st)) &&
+		(!hasNorm || isCleanSingleLayerCookieURL(len(raw), meta.layers, sc, st)) &&
 		!maskHas(&st.RawByteMask, '<') && !maskHas(&st.RawByteMask, '?') && !maskHas(&st.RawByteMask, '`') &&
 		!maskHas(vm, '<') && !maskHas(vm, '?') && !maskHas(vm, '`') &&
 		!fieldPrototype(sc, hasNorm, view, vm) {
@@ -1933,7 +1912,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 }
 
 func isCleanCookiePostC99URL(sc *ragel.Scratch, raw []byte, meta *httpFieldMeta, st *ragel.StreamStats) bool {
-	if isCleanSingleLayerCookieURL(raw, meta, st) {
+	if isCleanSingleLayerCookieURL(len(raw), meta.layers, sc, st) {
 		return true
 	}
 	return sc != nil && sc.ZeroDecisionEffects() && st.Backslashes == 0 && st.BytesTotal == len(raw) &&
@@ -1942,18 +1921,18 @@ func isCleanCookiePostC99URL(sc *ragel.Scratch, raw []byte, meta *httpFieldMeta,
 		!maskHas(&st.NormByteMask, '%')
 }
 
-func isCleanSingleLayerCookieURL(raw []byte, meta *httpFieldMeta, st *ragel.StreamStats) bool {
-	if st.Backslashes != 0 || maskHas(&st.NormByteMask, '%') || st.BytesTotal != len(raw) {
+func isCleanSingleLayerCookieURL(n int, layers uint8, sc *ragel.Scratch, st *ragel.StreamStats) bool {
+	if st.Backslashes != 0 || maskHas(&st.NormByteMask, '%') || st.BytesTotal != n {
 		return false
 	}
-	if (st.SingleLayerURL || plainURLLayer(raw, st)) && meta.layers <= 1 &&
+	if (st.SingleLayerURL || plainURLWidth(n, st)) && layers <= 1 &&
 		st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3) {
 		return true
 	}
 	pcts := int(st.Freq['%'])
-	return st.QueryPlusDecoded && st.NestedLayers <= 2 && meta.layers <= 2 &&
+	return st.QueryPlusDecoded && st.NestedLayers <= 2 && layers <= 2 &&
 		pcts > 0 && st.URLEncBytes == 3*pcts && st.BytesTotal-st.NormLen == 2*pcts &&
-		!hasNestedOrDensePercentEncoding(raw)
+		simpleEscapeSpelling(sc.ProjectLiterals(ragel.TrackRaw, n))
 }
 
 func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, view []byte, hasNorm bool, name string, rm, vm *[4]uint64, wire, projection *cookieViewFacts, eng *payloadRulesEngine) bool {
@@ -2180,7 +2159,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			return true
 		}
 	case LocCookie:
-		if isCookiePair && (!hasNorm || isCleanSingleLayerCookieURL(raw, meta, st)) &&
+		if isCookiePair && (!hasNorm || isCleanSingleLayerCookieURL(len(raw), meta.layers, sc, st)) &&
 			!maskHas(rm, '<') && !maskHas(rm, '?') && !maskHas(rm, '`') && !(maskHas(rm, '[') && maskHas(rm, '(')) &&
 			!maskHas(vm, '<') && !maskHas(vm, '?') && !maskHas(vm, '`') && !(maskHas(vm, '[') && maskHas(vm, '(')) {
 			return true
@@ -2222,7 +2201,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 					}
 				}
 			} else if st.Backslashes == 0 && w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, view, rm, vm) &&
-				isCleanSingleLayerCookieURL(raw, meta, st) {
+				isCleanSingleLayerCookieURL(len(raw), meta.layers, sc, st) {
 				if isPureCleanCookiePipeMask(vm) ||
 					meta.cookieToken(view, vm, hasNorm, true) ||
 					(!maskHas(vm, '.') && isPureBase64Mask(vm) && !(len(view) >= 4 && hasMagicB64OrSerLead(view))) ||
@@ -2231,7 +2210,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 					return true
 				}
 			}
-			if !isCookiePair && (!hasNorm || isCleanSingleLayerCookieURL(raw, meta, st)) &&
+			if !isCookiePair && (!hasNorm || isCleanSingleLayerCookieURL(len(raw), meta.layers, sc, st)) &&
 				w.cookieTelemetry(index, sc, raw, hasNorm) {
 				return true
 			}
