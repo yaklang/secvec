@@ -50,8 +50,11 @@ func TestDecodedGenreMatchesPrefix(t *testing.T) {
 					}
 				}
 				var got, want segmentSummary
-				evalDecodedGenre(e, sc, norm, &got)
-				evalTrackGenre(e, sc, ragel.TrackDecoded, norm, semi, delims, spaces, high, high == 0 || sc.Stats.NormValidUTF8, &want)
+				if counts := sc.Stats.NormPrefix; counts != [4]uint16{uint16(semi), uint16(delims), uint16(spaces), uint16(high)} {
+					t.Fatalf("prefix=%q size=%d got=%v want=%d,%d,%d,%d", prefix, size, counts, semi, delims, spaces, high)
+				}
+				e.genre(sc).decoded(&got)
+				e.genre(sc).track(ragel.TrackDecoded, len(norm), semi, delims, spaces, high, high == 0 || sc.Stats.NormValidUTF8, &want)
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("genre mismatch at %s length %d sample %q", prefix, size, sample)
 				}

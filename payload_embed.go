@@ -447,7 +447,7 @@ func (projection payloadProjection) projectScannedSegment(
 		profile != SensitivityStrict
 
 	flags := &eng.flags
-	outerJSON := isCleanOuterJSONTrack(ws.sc, ragel.TrackRaw, eng)
+	outerJSON := eng.genre(ws.sc).outerJSON(ragel.TrackRaw)
 	if len(fullDoc) != len(seg) {
 		outerJSON = ws.docOuterJSON
 	}
@@ -616,7 +616,7 @@ func (projection payloadProjection) projectScannedSegment(
 			); ds > v2[DimStructuredLike] {
 				v2[DimStructuredLike] = ds
 			}
-			if !outerJSON && isCleanOuterJSONTrack(ws.sc, ragel.TrackDecoded, eng) {
+			if !outerJSON && eng.genre(ws.sc).outerJSON(ragel.TrackDecoded) {
 				outerJSON = true
 				isCleanMinJS = false
 				isCleanSrcCode = false

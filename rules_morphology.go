@@ -580,8 +580,6 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 	b.DefineParallelDFA("morph_clean_email", true, email)
 }
 
-func isCleanOuterJSONTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine) bool {
-	isDec := tr == ragel.TrackDecoded
-	trim := trackTrimStats(&sc.Stats, isDec)
-	return trim.TrimLen >= 4 && sc.TrackHasFlag(tr, eng.flags.morphOuterJSON)
+func (e *payloadRulesEngine) genre(sc *ragel.Scratch) genreInput {
+	return genreInput{stats: &sc.Stats, actions: sc.Actions(), flags: &e.flags, slots: &e.slots}
 }

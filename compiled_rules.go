@@ -1440,6 +1440,13 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	s.semiCommaExtra = b.Slot("genre_semi_comma_extra")
 	s.arithProbeScore = b.Slot("ssti_arith_probe")
 
+	var high [128]byte
+	for i := range high {
+		high[i] = 128 + byte(i)
+	}
+	if err := b.ObserveDecodedPrefix(ragel.DecodedPrefix{Limit: 640, AlternateLimit: 1500, AlternateFirst: "/#<", Sets: [4]string{";", ";,{", " ", string(high[:])}}); err != nil {
+		panic(err)
+	}
 	rGenreCap := b.Reg("genre_cap")
 	b.DefineParallelDFA("genre_head_cap_dfa", true, func(d *ragel.ParallelDFABuilder) {
 		d.OnSet(d.Start(), "/#<", ragel.DeadDFAState, ragel.EffectSetReg(rGenreCap, 1500))

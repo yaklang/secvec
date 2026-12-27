@@ -624,36 +624,6 @@ func hasCompletedAttackChain(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.
 	return false
 }
 
-func hasAnyGenreSlotOrFence(sc *ragel.Scratch, e *payloadRulesEngine, hasDec bool) bool {
-	sl := &e.slots
-	check := func(tr ragel.TrackKind) bool {
-		return sc.TrackSlot(tr, sl.jsModuleHdr) > 0 || sc.TrackSlot(tr, sl.jsIdioms) > 0 ||
-			sc.TrackSlot(tr, sl.js0xRefs) > 0 || sc.TrackSlot(tr, sl.srcDecls) > 0 ||
-			sc.TrackSlot(tr, sl.srcKeywords) > 0 || sc.TrackSlot(tr, sl.mdMarkers) > 0 ||
-			sc.TrackSlot(tr, sl.htmlBlocks) > 0 || sc.TrackTotalFenceToggles(tr) >= 2
-	}
-	return check(ragel.TrackRaw) || hasDec && check(ragel.TrackDecoded)
-}
-
-func populateHTTPFieldGenre(e *payloadRulesEngine, sc *ragel.Scratch, raw []byte, out *segmentSummary) {
-	populateGenreSignalsFromScratch(e, sc, raw, out)
-	if sc.Stats.HasDecoded && sc.Stats.URLEncBytes < 3 {
-		norm := sc.NormBytes()
-		if len(norm) > 0 {
-			var decSum segmentSummary
-			evalDecodedGenre(e, sc, norm, &decSum)
-			out.outerJSON = out.outerJSON || isCleanOuterJSONTrack(sc, ragel.TrackDecoded, e)
-			out.minJSSignal = max(out.minJSSignal, decSum.minJSSignal)
-			out.sourceCodeSignal = max(out.sourceCodeSignal, decSum.sourceCodeSignal)
-			out.docArticleSignal = max(out.docArticleSignal, decSum.docArticleSignal)
-			out.proseSignal = max(out.proseSignal, decSum.proseSignal)
-			out.unfencedProseByte = max(out.unfencedProseByte, decSum.unfencedProseByte)
-		}
-	} else if sc.Stats.HasDecoded {
-		out.outerJSON = out.outerJSON || isCleanOuterJSONTrack(sc, ragel.TrackDecoded, e)
-	}
-}
-
 func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x) {
 	st := &sc.Stats
 	v := &s.vector
@@ -721,7 +691,7 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		hasDec && (st.NormLen < 64 || st.NestedLayers > 2 || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
 			sc.TrackHasFlag(ragel.TrackDecoded, e.flags.startsMarkupEsc)) ||
 		sc.TrackHasFlag(ragel.TrackRaw, e.flags.startsMarkupEsc) ||
-		!hasAnyGenreSlotOrFence(sc, e, hasDec) {
+		!e.genre(sc).active(hasDec) {
 		return
 	}
 	normLen := st.BytesTotal
@@ -734,7 +704,7 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	hasNewline := st.Freq['\n'] > 0 || hasDec && st.NormByteMask[0]&(1<<'\n') != 0 ||
 		(meta.container == httpJSON && st.Backslashes > 0 && containsMIMEFoldASCII(raw, `\n`))
 	var sum segmentSummary
-	populateHTTPFieldGenre(e, sc, raw, &sum)
+	e.genre(sc).populate(&sum, true)
 	isMinJS := !sum.outerJSON && (base[Dim2xSuppressMinifiedJS] >= .50 || sum.minJSSignal >= .52) &&
 		normLen >= 70 && !hasRawOrDecFlag(sc, hasDec, e.flags.minJSSQLBlock)
 	isSrcCode := hasNewline && !sum.outerJSON && (base[Dim2xSuppressSourceCode] >= .50 || sum.sourceCodeSignal >= .52) &&
