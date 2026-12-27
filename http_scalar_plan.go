@@ -61,6 +61,7 @@ type joinedScalar struct {
 }
 
 type scalarProjection struct {
+	column scalarColumn
 	joinedScalar
 	joined, listed bool
 	pct            int
@@ -69,15 +70,17 @@ type scalarProjection struct {
 // The spelling buffers belong to the worker. Only a list profile
 // requests a decoded view or origin storage. No field slices are retained.
 type scalarSpelling struct {
-	input, folded [maxDelimitedScalarBytes]byte
-	origin        [maxDelimitedScalarBytes]uint16
-	used          int
+	column ragel.ColumnReader
+	input  [maxDelimitedScalarBytes]byte
+	origin [maxDelimitedScalarBytes]uint16
+	used   int
 }
 
 func (s *scalarSpelling) reset() {
+	s.column = ragel.ColumnReader{}
 	if s.used > 0 {
 		clear(s.input[:s.used])
-		clear(s.folded[:s.used])
+
 		clear(s.origin[:s.used])
 		s.used = 0
 	}
@@ -97,9 +100,12 @@ func (s *scalarSpelling) project(raw []byte, t *httpFastScalarTables, list, cook
 		s.used = max(s.used, len(raw))
 		v = s.input[:len(raw)]
 		r = scalarWordPlan.StartPercent(t.words, containerPlan, v, s.origin[:len(raw)])
-		if r.ObserveSpelling(scalarWireForms, s.folded[:len(raw)]) != nil {
+		if r.ObserveSpelling(scalarWireForms, nil) != nil {
 			return scalarProjection{}
 		}
+	}
+	if err := r.ObserveColumn(fieldplan.WideColumn(), ragel.FlowContent, &s.column, len(raw)); err != nil {
+		return scalarProjection{}
 	}
 	status := r.Feed(raw, true, func(part ragel.WordSpan) {
 		if !x.joined && !x.listed {
@@ -192,8 +198,13 @@ func (s *scalarSpelling) project(raw []byte, t *httpFastScalarTables, list, cook
 			x.anyReject = x.anyReject || part.Hits&(wordBaseHit|wordPathHit) != 0
 		}
 	})
-	if status != 0 || !joinedWordsOK(&r) {
-		return scalarProjection{}
+	f, ready := r.Column()
+	if status != 0 || !ready {
+		return scalarProjection{column: scalarColumn{source: ragel.ColumnFacts{Distribution: ragel.Distribution{Width: len(raw)}}}}
+	}
+	x.column.source = f
+	if !f.Distribution.Complete || !joinedWordsOK(&r) {
+		return scalarProjection{column: x.column}
 	}
 	x.version = r.Forms&2 != 0
 	x.zeroOnly = r.Mask[0]&(uint64(0x3fe)<<'0') == 0
@@ -207,21 +218,25 @@ func (s *scalarSpelling) project(raw []byte, t *httpFastScalarTables, list, cook
 			(cookie || !pipe && !maskHas(m, '~') && (!colon || comma)) &&
 			(pipe || colon || comma) && r.Bytes >= 3 &&
 			(x.pct != 0 || len(raw) < 12 || findBase64DeserCandidateIdx(raw) < 0)
+		if x.listed && x.pct > 0 {
+			x.column.selected, x.listed = r.ViewSketch()
+			x.column.escapes = x.pct
+		}
 	}
 	return
 }
 
 type scalarAdmission struct {
-	kind    scalarKind
-	strict  bool
-	norm    []byte
-	escaped int
+	kind           scalarKind
+	strict, listed bool
+	column         scalarColumn
 }
 
 func (w *HTTPRegionWorkspace) httpScalarAdmission(index int, raw []byte, allowRecurringHdr, lists bool) (out scalarAdmission) {
 	kind, ok := w.joinedScalarScope(index, raw, allowRecurringHdr)
 	if ok && kind != joinedPending {
-		return scalarAdmission{kind: kind, strict: true}
+		c := readScalarColumn(raw)
+		return scalarAdmission{kind: kind, strict: c.complete(), column: c}
 	}
 	var list, allowPercent bool
 	if lists {
@@ -232,14 +247,24 @@ func (w *HTTPRegionWorkspace) httpScalarAdmission(index int, raw []byte, allowRe
 	}
 	t := getHTTPFastScalarTables(w.engine)
 	x := w.scalarSpelling.project(raw, t, list, w.frame.batch.slots[index].loc == LocCookie, allowPercent)
+	out.column = x.column
 	if ok && x.joined {
 		out.kind, out.strict = w.joinedAdmission(index, raw, t, &x.joinedScalar)
 	}
-	if x.listed {
-		out.escaped = x.pct
-		out.norm = w.scalarSpelling.folded[:len(raw)-2*x.pct]
-	}
+	out.listed = x.listed
 	return
+}
+
+// A field subscribed to the text reader has already produced all
+// terminal evidence, including a negative or incomplete result.
+func (w *HTTPRegionWorkspace) scalarCandidates(index int, raw []byte, extended, recurring, lists bool) (terminal, scalarAdmission) {
+	if extended && len(raw) > 0 && len(raw) <= maxHTTPFastScalarBytes {
+		out := w.httpScalarAdmission(index, raw, recurring, lists)
+		if out.column.source.Distribution.Width > 0 {
+			return out.column.terminal(), out
+		}
+	}
+	return readTerminal(raw), scalarAdmission{}
 }
 
 const joinedPending scalarKind = 255

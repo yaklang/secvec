@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 func TestPackedSpectrumAgainstSignedRows(t *testing.T) {
@@ -28,7 +29,7 @@ func TestPackedSpectrumAgainstSignedRows(t *testing.T) {
 			}
 			var dst [TransitionDimCount]float32
 			projectSyntaxSpectrum(&counts, total, nil, dst[:])
-			for i, mask := range hadamard36Masks {
+			for i, mask := range fieldplan.TransitionMasks() {
 				sum := 0
 				for j, n := range counts {
 					if mask&(1<<j) != 0 {

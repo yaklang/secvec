@@ -1,6 +1,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/ragel"
+
 	"bytes"
 	"encoding/hex"
 	"math"
@@ -50,6 +52,14 @@ func TestHexScalarGateAlphabet(t *testing.T) {
 }
 
 func TestLocalEntropyFirstSeenOrder(t *testing.T) {
+	spec := ragel.DistributionSpec{RollupSpec: ragel.RollupSpec{MaxWidth: 2049, Window: 24}, AdaptiveAfter: 512, Divisor: 32}
+	for j := range spec.Symbols {
+		spec.Symbols[j].Class = 1
+	}
+	dist, err := ragel.CompileDistribution(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	rng := rand.New(rand.NewSource(95))
 	for _, n := range []int{47, 48, 59, 60, 64, 72, 511, 512, 513, 2049} {
 		for i := 0; i < 256; i++ {
@@ -84,7 +94,7 @@ func TestLocalEntropyFirstSeenOrder(t *testing.T) {
 			if n >= 48 && high > low {
 				want = clamp01((high - low) / 5)
 			}
-			if got := computeLocalEntropyJump(b); math.Float32bits(got) != math.Float32bits(want) {
+			if got := clamp01(dist.Project(b).Spread / 5); math.Float32bits(got) != math.Float32bits(want) {
 				t.Fatalf("n=%d alphabet=%d got=%g want=%g", n, i+1, got, want)
 			}
 		}

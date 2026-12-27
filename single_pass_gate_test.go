@@ -34,7 +34,7 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"segmenter.go",
 		"canonical.go",
 		"compiled_rules.go", "http_header_values.go",
-		"vector_math.go", "fact_plan.go", "fact_input.go", "fact_terminal.go", "fact_project.go", "fact_cookie.go", "fact_session.go", "fact_prediction.go", "fact_scalar.go",
+		"vector_math.go", "fact_plan.go", "fact_input.go", "fact_terminal.go", "fact_project.go", "fact_cookie.go", "fact_session.go", "fact_prediction.go", "fact_scalar.go", "fact_column.go", "scalar_retention.go",
 	}
 	files = append(files, declarationSources(t)...)
 	ruleFiles, err := filepath.Glob("rules_*.go")

@@ -7,17 +7,6 @@ import (
 	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
-// 6 byte-level syntax role classes for the 6x6 Markov transition spectrum:
-// 0=Alpha, 1=Digit, 2=Quote, 3=Bracket, 4=Op/Punct, 5=Space/Ctrl
-const (
-	synAlpha   = 0
-	synDigit   = 1
-	synQuote   = 2
-	synBracket = 3
-	synOp      = 4
-	synSpace   = 5
-)
-
 func clamp01(x float64) float32 {
 	if x <= 0 {
 		return 0
@@ -28,9 +17,8 @@ func clamp01(x float64) float32 {
 	return float32(x)
 }
 
-// The strict scalar gates admit at most 64 bytes. That also bounds each
-// byte lane of their packed transition accumulators to 63.
-var scalarLenLog = func() (a [65]float32) {
+// All supported scalar widths use the same normalization.
+var scalarLenLog = func() (a [maxHTTPFastScalarBytes + 1]float32) {
 	for i := range a {
 		a[i] = clamp01(math.Log1p(float64(i)) / math.Log1p(4096.0))
 	}
@@ -46,14 +34,6 @@ const (
 	maxPendingScalar  = 64
 	maxPendingRaw     = 768
 )
-
-// projectSyntaxSpectrum projects the 6x6 byte-role Markov transitions together with the
-// 12x12 minirehs/ragel operator Bigram transition matrix into the 8 grey-box dimensions [40..47].
-// Uses exact zero-sum, pairwise-orthogonal rows from a 36x36 Paley Hadamard matrix and H16 rows.
-var hadamard36Masks = [TransitionDimCount]uint64{
-	0xd18b3462f, 0xa316a8c5f, 0x462d918bf, 0x8c5b2317d,
-	0x2e747462d, 0x5ce868c5b, 0xb9d0518b7, 0x73a0e316d,
-}
 
 // Each lane counts the positive transitions in one Hadamard row.
 // The observed sum can differ from the normalization denominator.
@@ -96,23 +76,6 @@ func normalizeGram(dst *[SketchDimCount]float32) {
 		}
 	}
 }
-
-// The existing gates allow at most 64 ASCII bytes. Summing eight
-// byte-sized counters in one word cannot carry into a neighboring lane.
-type scalarCounts uint64
-
-const (
-	scDigits = 8 * iota
-	scLower
-	scUpper
-	scHex
-	scVowels
-	scFlips
-	scAlphaPairs
-	scSwitches
-)
-
-func (s scalarCounts) get(shift uint) int { return int(byte(s >> shift)) }
 
 // Scalar features are finite ratios. On arm64 these bounds compile to
 // FMAXD and FMIND. Keep the division and both bounds in float64 so that

@@ -4,10 +4,10 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-// A slot survives until eviction or final ranking. It owns all keys.
+// Scalar slots retain only numeric projections. General tracks still
+// own any delayed keys until eviction or final ranking.
 // A later batch may overwrite every byte in the originating lane.
 type retainedSpectrum struct {
-	folded         bool
 	sketch         [SketchDimCount]int16
 	packed         uint64
 	keys           [128 - 2]uint32
@@ -19,7 +19,7 @@ type retainedSpectrum struct {
 }
 
 func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.StreamStats, p *pendingSpectrum) bool {
-	if p.merge || p.n > 256 || st == nil && !p.folded && p.grams == nil {
+	if p.merge || p.n > 256 || st == nil && (p.n < 2 || len(p.grams) != 0) {
 		return false
 	}
 	if slot >= len(w.late) {
@@ -29,20 +29,7 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 	if st == nil {
 		r.scalar = true
 		r.n, r.packed = uint16(p.n), p.packed
-		if p.folded {
-			r.folded = true
-			r.sketch = p.sketch
-			return true
-		}
-		if p.packedKeyBytes != 0 {
-			if len(p.grams) > len(r.keys) {
-				return false
-			}
-			r.packedKeyBytes = p.packedKeyBytes
-			r.keyCount = uint8(copy(r.keys[:], p.grams))
-		} else {
-			copy(r.keys[:], p.grams[:p.n-2])
-		}
+		r.sketch = p.sketch
 		return true
 	}
 	// Keep either the exact keys or the completed sketch of the
@@ -75,10 +62,7 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 
 func (r *retainedSpectrum) finish(v *[88]float32) {
 	if r.scalar {
-		p := pendingSpectrum{folded: r.folded, sketch: r.sketch, n: int(r.n), packed: r.packed, packedKeyBytes: r.packedKeyBytes, grams: r.keys[:]}
-		if r.packedKeyBytes != 0 {
-			p.grams = r.keys[:r.keyCount]
-		}
+		p := pendingSpectrum{sketch: r.sketch, n: int(r.n), packed: r.packed}
 		p.finishScalar(v[:])
 	} else {
 		if r.keyCount > 0 {

@@ -20,46 +20,10 @@ const (
 	flowWire
 )
 
-const (
-	formInteger uint64 = 1 << iota
-	formDigest
-	formLettersAF
-	formUUID
-	formBoolean
-	formDash
-	formCarrier
-	formUnsigned
-	formJSONLiteral
-	formSerialHeader
-)
-
 var compiledFieldPlan = sync.OnceValues(compileFieldPlan)
 
-var terminalBinding = sync.OnceValue(func() ragel.FlowBinding {
-	// One terminal DFA shares the digit prefix between all the numeric,
-	// digest and identifier projections. Class bits can overlap.
-	forms, err := ragel.CompileASCIIClassifier([]string{
-		"[+-]?[0-9]+", "[0-9a-fA-F]+", "[a-fA-F]+",
-		"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
-		"[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]", "-[A-Za-z0-9_-]*", "P[DH][A-Za-z0-9_-]*", "[0-9]+", "true|false|null", "[aA][cC][eE][dD][a-fA-F0-9-]*",
-	}, 256)
-	if err != nil {
-		panic(err)
-	}
-	return ragel.FlowBinding{Part: ragel.FlowContent, Role: flowScalar, Forms: forms, WholeWord: fieldplan.Identifiers(), Rollup: compileScalarRollup()}
-})
-
-// Compiling a single terminal never loads the HTTP grammars.
-var standaloneColumn = sync.OnceValue(func() *ragel.FlowPlan {
-	p, err := ragel.CompileFlow(ragel.FlowSchema{Bindings: []ragel.FlowBinding{terminalBinding()}})
-	if err != nil {
-		panic(err)
-	}
-	return p
-})
-
 func compileFieldPlan() (*ragel.FlowPlan, error) {
-	column := terminalBinding()
+	column := fieldplan.ScalarBinding()
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
 		column.Part, column.Role = part, role
@@ -100,8 +64,8 @@ func scalarClass(v ragel.ViewFacts, forms uint64, word ragel.FlowWord) (scalarKi
 	}
 	return fielddecision.Scalar(fielddecision.ScalarFacts{
 		Width:   v.Bytes,
-		Integer: forms&formInteger != 0, Hex: forms&formDigest != 0, LettersAF: forms&formLettersAF != 0, UUID: forms&formUUID != 0,
-		LeadingDash: forms&formDash != 0, Carrier: forms&formCarrier != 0,
+		Integer: forms&fieldplan.ScalarInteger != 0, Hex: forms&fieldplan.ScalarDigest != 0, LettersAF: forms&fieldplan.ScalarLettersAF != 0, UUID: forms&fieldplan.ScalarUUID != 0,
+		LeadingDash: forms&fieldplan.ScalarDash != 0, Carrier: forms&fieldplan.ScalarCarrier != 0,
 		WholeWord: word.Whole, HasLetter: word.Tags&fieldplan.HasLetter != 0, Rejected: word.Hits != 0,
 	})
 }

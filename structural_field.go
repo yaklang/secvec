@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // FieldVector projects morphology, byte transitions, a signed gram
@@ -162,7 +163,7 @@ func (v *FieldVector) projectProfile(p *ragel.FieldProfile, t *ragel.SyntaxSumma
 	v[1] = clamp01((fieldLog(p.Bytes) - sum/float64(n)) / 8)
 	v[2] = structureRatio(float32(distinct), float32(n))
 	v[3] = structureRatio(float32(unique), float32(min(n, 20)))
-	for j, c := range [...]int{letters, digits, blanks, controls, high, symbols, classes[synQuote], classes[synBracket], int(p.Frequency['/']), int(p.Frequency['\\']), int(p.Frequency['%']), int(p.Frequency['+'])} {
+	for j, c := range [...]int{letters, digits, blanks, controls, high, symbols, classes[fieldplan.SyntaxQuote], classes[fieldplan.SyntaxBracket], int(p.Frequency['/']), int(p.Frequency['\\']), int(p.Frequency['%']), int(p.Frequency['+'])} {
 		v[4+j] = structureRatio(float32(c), float32(n))
 	}
 	var trans [36]int

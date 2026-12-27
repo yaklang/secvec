@@ -2,82 +2,11 @@ package secvec
 
 import (
 	"math"
+	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
-
-const (
-	scalarHasDash uint8 = 1 << iota
-	scalarHasUnderscore
-)
-
-// compileScalarRollup declares the statistics for a single admitted
-// scalar view. Its alphabet is a union, never a proof of scalar syntax.
-// Use the weight constants directly: engine plans can be built before
-// package init functions populate any derived tables.
-func compileScalarRollup() *ragel.RollupPlan {
-	const (
-		lower = iota + 1
-		upper
-		digit
-		operator
-		underscore
-	)
-	s := ragel.RollupSpec{MaxWidth: 64, Window: 24, FoldedSketch: true}
-	for i := range s.Symbols {
-		b := byte(i)
-		a := &s.Symbols[i]
-		switch {
-		case b >= 'a' && b <= 'z':
-			a.Class, a.Counts = lower, 1<<(scLower/8)
-		case b >= 'A' && b <= 'Z':
-			a.Class, a.Counts = upper, 1<<(scUpper/8)
-		case b >= '0' && b <= '9':
-			a.Class, a.Counts, a.Split = digit, 1<<(scDigits/8), 1
-		case b == '-':
-			a.Class, a.Tags, a.Split = operator, scalarHasDash, 2
-		case b == '+' || b == '.' || b == '~' || b == ':':
-			a.Class = operator
-		case b == '_':
-			a.Class, a.Tags = underscore, scalarHasUnderscore
-		default:
-			continue
-		}
-		c := b | 32
-		if a.Class == digit || c >= 'a' && c <= 'f' {
-			a.Counts |= 1 << (scHex / 8)
-		}
-		if c == 'a' || c == 'e' {
-			a.Counts |= 1 << (scVowels / 8)
-		}
-	}
-	// The underscore contributes to symbol density but has the alpha
-	// transition role. Case pairs require two actual letters.
-	roles := [...]int{lower: synAlpha, upper: synAlpha, digit: synDigit, operator: synOp, underscore: synAlpha}
-	for from := 1; from < len(roles); from++ {
-		for to := 1; to < len(roles); to++ {
-			e := &s.Edges[from][to]
-			column := uint(roles[from]*6 + roles[to])
-			for k, mask := range hadamard36Masks {
-				e.Channels |= uint8(mask>>column&1) << k
-			}
-			if roles[from] != roles[to] {
-				e.Counts |= 1 << (scSwitches / 8)
-			}
-			if from <= upper && to <= upper {
-				e.Counts |= 1 << (scAlphaPairs / 8)
-				if from != to {
-					e.Counts |= 1 << (scFlips / 8)
-				}
-			}
-		}
-	}
-	p, err := ragel.CompileRollup(s)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
 
 // projectFactScalar uses only one committed view. The caller supplies
 // the accepted kind and the exact boolean spelling fact for that view.
@@ -102,7 +31,6 @@ func scalarVector(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v P
 	if !stats.Complete || n < 1 || n > 64 || kind != cleanNumber && kind != cleanIdent && kind != cleanHex {
 		return v, false
 	}
-	count := scalarCounts(stats.Counts)
 	if !delay || n < 3 {
 		finishFactSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), stats.Sketch, n)
 	}
@@ -112,33 +40,83 @@ func scalarVector(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v P
 			writePackedSpectrum(stats.Channels, n-1, n-1, v[TransitionDimStart:SketchDimStart])
 		}
 	}
+	var d ragel.Distribution
+	d.Width, d.Tags, d.Adjacent, d.Periodic, d.Spread = n, uint16(stats.Tags), uint16(stats.Adjacent), uint16(stats.Lag3), stats.Spread
+	for i := range d.Counts {
+		d.Counts[i] = uint16(byte(stats.Counts >> (8 * i)))
+	}
+	for i, c := range stats.Split {
+		d.Split[i] = ragel.DistributionSplit{Head: uint16(c.Head), Total: uint16(c.Total)}
+	}
+	scalarFeatures(&v, &d, kind, boolean, true, false, 0)
+	return v, true
+}
+
+const maxHTTPFastScalarBytes = fieldplan.MaxScalarWidth
+
+// Both producers use identical lane and feature definitions. A compact
+// terminal only distinguishes dash and underscore. A delimited column
+// supplies the declared symbol set and its original boundary marks.
+func scalarFeatures(v *PVec2x, d *ragel.Distribution, kind scalarKind, boolean, compact, listed bool, escapes int) {
+	n, count := d.Width, &d.Counts
 	if n > 2 {
-		v[DimRepeatRunRatio] = clampScalar01(math.Max(float64(stats.Adjacent)/float64(n-1), .75*float64(stats.Lag3)/float64(n-1)))
-		v[DimTokenSwitchRate] = clampScalar01(float64(count.get(scSwitches)) / float64(n-1) * 1.4)
+		v[DimRepeatRunRatio] = clampScalar01(math.Max(float64(d.Adjacent)/float64(n-1), .75*float64(d.Periodic)/float64(n-1)))
+		v[DimTokenSwitchRate] = clampScalar01(float64(count[fieldplan.LaneSwitches]) / float64(n-1) * 1.4)
 	}
 	v[DimPayloadLenLog] = scalarLenLog[n]
-	digits, lower, upper := count.get(scDigits), count.get(scLower), count.get(scUpper)
+	digits, lower, upper := int(count[fieldplan.LaneDigits]), int(count[fieldplan.LaneLower]), int(count[fieldplan.LaneUpper])
 	alpha := lower + upper
 	symbols := n - digits - alpha
 	if symbols > 0 {
-		distinct := 1
-		if stats.Tags&(scalarHasDash|scalarHasUnderscore) == scalarHasDash|scalarHasUnderscore {
-			distinct++
+		distinct := bits.OnesCount16(d.Tags)
+		if compact {
+			distinct = max(1, bits.OnesCount16(d.Tags&(fieldplan.HasDash|fieldplan.HasUnderscore)))
 		}
 		v[DimSymbolRichness] = clampScalar01(float64(distinct) / float64(min(20, n)))
 		v[DimSymbolDensity] = clampScalar01(float64(symbols) / float64(n))
 	}
-	if kind == cleanNumber {
+	if compact && kind == cleanNumber {
 		v[DimNumericPurity] = 1
-		return v, true
+		return
 	}
-	flips := count.get(scFlips)
-	if pairs := count.get(scAlphaPairs); pairs > 0 {
+	flips := int(count[fieldplan.LaneFlips])
+	if pairs := count[fieldplan.LaneAlphaPairs]; pairs > 0 {
 		v[DimCaseFlipRate] = clampScalar01(float64(flips) / float64(pairs) * 1.6)
 	}
-	v[DimHeadTailDiverge] = scalarDivergence(n, int(stats.Split[0].Head), int(stats.Split[1].Head), digits, int(stats.Split[1].Total))
-	if n >= 48 && (kind == cleanIdent || n == 64) {
-		v[DimEntropyJump] = clamp01(stats.Spread / 5)
+	if n >= 48 && (!compact || kind == cleanIdent || n == 64) {
+		v[DimEntropyJump] = clamp01(d.Spread / 5)
+	}
+	if kind != cleanNumber || d.Split[1].Total != 0 {
+		v[DimHeadTailDiverge] = scalarDivergence(n, int(d.Split[0].Head), int(d.Split[1].Head), digits, int(d.Split[1].Total))
+	}
+	if kind == cleanNumber {
+		v[DimNumericPurity] = 1
+		return
+	}
+	if kind == cleanDotTilde || kind == cleanTimestamp || listed {
+		if kind == cleanTimestamp {
+			v[Dim2xSuppressSafeURI] = .95
+		}
+		if escapes > 0 {
+			v[DimURLEncodeDensity] = clamp01(float64(3*escapes) / float64(n) * 1.5)
+			v[DimNestedEncodeDepth] = .45
+		}
+		singleDot := !listed && symbols == 1 && d.Tags&fieldplan.HasDot != 0
+		if singleDot && alpha == 0 && (d.FirstTags|d.LastTags)&fieldplan.HasDot == 0 {
+			v[DimNumericPurity] = .90
+		} else if digits == 0 || alpha > 0 || symbols > 1 {
+			v[DimNumericPurity] = clamp01(.25 * float64(digits) / float64(n))
+		} else {
+			v[DimNumericPurity] = clamp01(.42 * float64(digits) / float64(n))
+		}
+		if alpha > 0 {
+			if singleDot && n <= 4 {
+				v[DimAlphaIdentPurity] = .85
+			} else {
+				v[DimAlphaIdentPurity] = clamp01(.35 * float64(alpha) / float64(n))
+			}
+		}
+		return
 	}
 	mixed := upper > 0 && lower > 0
 	alternating := upper >= 4 && lower >= 8 && flips >= 6
@@ -157,8 +135,8 @@ func scalarVector(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v P
 		if mixed && (digits > 0 || alternating) {
 			v[DimB64JWTLike] = .90
 		}
-		v[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, alpha, count.get(scVowels), 0, symbols)
-		return v, true
+		v[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, alpha, int(count[fieldplan.LaneVowels]), 0, symbols)
+		return
 	}
 	if boolean && (n == 4 || n == 5) {
 		v[DimNumericPurity] = .8
@@ -173,8 +151,8 @@ func scalarVector(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v P
 	default:
 		v[DimAlphaIdentPurity] = .85
 	}
-	if n >= 16 && count.get(scHex) == n && digits > 0 && alpha > 0 {
-		if n%8 == 0 {
+	if n >= 16 && int(count[fieldplan.LaneHex]) == n && digits > 0 && alpha > 0 {
+		if n <= 64 && n%8 == 0 || n == 96 || n == 128 {
 			v[DimHashLike] = .98
 		} else if n%2 == 0 {
 			v[DimHashLike] = .80
@@ -190,5 +168,5 @@ func scalarVector(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v P
 			v[Dim2xSuppressCleanStruct] = .95
 		}
 	}
-	return v, true
+	return
 }

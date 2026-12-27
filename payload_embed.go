@@ -1179,11 +1179,8 @@ func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCate
 	projectViewSketch(v, st, normalized, base64, pending)
 }
 
-type rollingGramKeys [maxPendingScalar - 2]uint32
-
 type pendingSpectrum struct {
 	sketch                            [SketchDimCount]int16
-	folded                            bool
 	packed                            uint64
 	n                                 int
 	normalized, merge, normalizedKeys bool
@@ -1200,19 +1197,7 @@ func (p *pendingSpectrum) finishScalar(v []float32) {
 		return
 	}
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
-	if p.folded {
-		finishFactSketch(dst, p.sketch, n)
-	} else if p.packedKeyBytes != 0 {
-		projectRegionGrams(dst, p.grams, p.packedKeyBytes)
-	} else if p.grams != nil {
-		klen := n - 2
-		if len(p.grams) < klen {
-			klen = len(p.grams)
-		}
-		projectGramKeys(dst, p.grams[:klen])
-	} else {
-		normalizeGram(dst)
-	}
+	finishFactSketch(dst, p.sketch, n)
 }
 
 func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
@@ -1301,22 +1286,22 @@ var hadamard36ColMask [36]uint8
 var hadamard36Packed [36]uint64
 
 func init() {
+	masks := fieldplan.TransitionMasks()
 	for t := 0; t < 36; t++ {
 		var m uint8
 		bit := uint64(1) << uint(t)
 		for k := 0; k < TransitionDimCount; k++ {
-			if hadamard36Masks[k]&bit != 0 {
+			if masks[k]&bit != 0 {
 				m |= uint8(1) << uint(k)
 				hadamard36Packed[t] |= uint64(1) << uint(8*k)
 			}
 		}
 		hadamard36ColMask[t] = m
 	}
-	initScalarTables()
 }
 
 func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.MaxCategories][ragel.MaxCategories]uint16, dst []float32) {
-	// Every row of hadamard36Masks has exactly 18 +1s and 18 -1s (zero-sum), so the
+	// Every row of fieldplan.TransitionMasks() has exactly 18 +1s and 18 -1s (zero-sum), so the
 	// -1/36 centering constant cancels identically:
 	//   sum_t s_{k,t} * (trans[t]/T - 1/36) == (2*sum_{t:s=+1} trans[t] - sum_t trans[t]) / T.
 	// Each byte lane sums the positive columns of one row. For short
@@ -1547,17 +1532,17 @@ func init() {
 		b := byte(i)
 		switch {
 		case (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 0x80:
-			syntaxRoleLUT[i] = synAlpha
+			syntaxRoleLUT[i] = fieldplan.SyntaxAlpha
 		case b >= '0' && b <= '9':
-			syntaxRoleLUT[i] = synDigit
+			syntaxRoleLUT[i] = fieldplan.SyntaxDigit
 		case b == '\'' || b == '"' || b == '`':
-			syntaxRoleLUT[i] = synQuote
+			syntaxRoleLUT[i] = fieldplan.SyntaxQuote
 		case b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '<' || b == '>':
-			syntaxRoleLUT[i] = synBracket
+			syntaxRoleLUT[i] = fieldplan.SyntaxBracket
 		case b <= 0x20 || b == 0x7f:
-			syntaxRoleLUT[i] = synSpace
+			syntaxRoleLUT[i] = fieldplan.SyntaxSpace
 		default:
-			syntaxRoleLUT[i] = synOp
+			syntaxRoleLUT[i] = fieldplan.SyntaxOp
 		}
 	}
 	for i := 1; i < len(entropyLog2LUT); i++ {
@@ -1656,57 +1641,6 @@ func shannonEntropy(freq *[256]uint16, total int) float64 {
 		return 0
 	}
 	return h
-}
-
-func computeLocalEntropyJump(src []byte) float32 {
-	const win = 24
-	if len(src) < win*2 {
-		return 0
-	}
-	minH := 8.0
-	maxH := 0.0
-	step := 12
-	if len(src) > 512 {
-		step = len(src) / 32
-	}
-	log2Win := entropyLog2LUT[win]
-	invWin := 1.0 / float64(win)
-	var f [256]uint8
-	var touched [win]byte
-	for start := 0; start+win <= len(src); start += step {
-		nt := 0
-		// Before each append nt <= the current index. Counts fit in
-		// seven bits, so only zero wraps to a set high bit. Repeats
-		// overwrite the unused slot without changing first-seen order.
-		for _, b := range src[start : start+win] {
-			c := f[b]
-			touched[nt] = b
-			nt += int((c - 1) >> 7)
-			f[b] = c + 1
-		}
-		var sum float64
-		// The table contribution for a singleton is exactly zero.
-		for _, b := range touched[:nt] {
-			sum += entropyCLog2CLUT[f[b]]
-			f[b] = 0
-		}
-		// Match the streaming scanner's rounding before subtraction, even
-		// on targets that can fuse a multiply and subtract.
-		h := log2Win - float64(sum*invWin)
-		if h < 0 {
-			h = 0
-		}
-		if h < minH {
-			minH = h
-		}
-		if h > maxH {
-			maxH = h
-		}
-	}
-	if maxH <= minH {
-		return 0
-	}
-	return clamp01((maxH - minH) / 5.0)
 }
 
 // A hash bit selects the sign of a positive gram weight.

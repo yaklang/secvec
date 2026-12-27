@@ -128,48 +128,48 @@ type HTTPRegionWorkspace struct {
 	delayKeys                     bool
 	deferRawSketch                bool
 	scalarSpelling                scalarSpelling
-	fastKeys                      [(maxHTTPFastScalarBytes + 3) / 4]uint32
-	batchStart                    int // first field that may still be pending in a scanner lane
-	rankUntil                     int // exclusive end of a group that must enter ranking
-	refocused                     int
-	groupPeak                     int
-	short                         httpShortGroups
-	mediumGroups                  []httpGroupRow
-	largeGroups                   []httpGroupRow
-	budget                        httpRegionBudget
-	views                         httpParamViews
-	totals                        httpFieldTotals
-	effectPlan                    *ragel.EffectPlan
-	scanner                       *ragel.RegionScanner
-	fieldPlans                    [4]*ragel.RegionPlan
-	visit                         ragel.RegionVisitor
-	receive                       ragel.RegionResolver
-	cookieOutput                  cookieRecordOutput
-	engine                        *payloadRulesEngine
-	embed                         embedWorkspace
-	top                           ragel.RegionTopK
-	selection                     ragel.RegionSelection
-	keptValues                    int
-	worstValueScore               float32
-	sparseActive                  bool
-	zeroActiveRequest             bool
-	forceAllLamps                 bool
-	islandDiag                    *islandDiagSession
-	zeroSignalValues              int
-	zeroSignalSkipped             int
-	zeroSignalBytes               int
-	zeroSigPeaks                  [10]float32
-	zeroSigSums                   [8]float32
-	zeroSigWindow                 [8]float32
-	activeCookieValues            int
-	postCache                     postC99EvalCache
-	projections                   fieldProjections
-	layers                        [httpScanLanes]*admissionLayer
-	prefixes                      [][88]float32
-	late                          []retainedSpectrum
-	out                           []HTTPRegion
-	peak                          [5]float32
-	preSkipDecBuf                 [4096]byte
+
+	batchStart         int // first field that may still be pending in a scanner lane
+	rankUntil          int // exclusive end of a group that must enter ranking
+	refocused          int
+	groupPeak          int
+	short              httpShortGroups
+	mediumGroups       []httpGroupRow
+	largeGroups        []httpGroupRow
+	budget             httpRegionBudget
+	views              httpParamViews
+	totals             httpFieldTotals
+	effectPlan         *ragel.EffectPlan
+	scanner            *ragel.RegionScanner
+	fieldPlans         [4]*ragel.RegionPlan
+	visit              ragel.RegionVisitor
+	receive            ragel.RegionResolver
+	cookieOutput       cookieRecordOutput
+	engine             *payloadRulesEngine
+	embed              embedWorkspace
+	top                ragel.RegionTopK
+	selection          ragel.RegionSelection
+	keptValues         int
+	worstValueScore    float32
+	sparseActive       bool
+	zeroActiveRequest  bool
+	forceAllLamps      bool
+	islandDiag         *islandDiagSession
+	zeroSignalValues   int
+	zeroSignalSkipped  int
+	zeroSignalBytes    int
+	zeroSigPeaks       [10]float32
+	zeroSigSums        [8]float32
+	zeroSigWindow      [8]float32
+	activeCookieValues int
+	postCache          postC99EvalCache
+	projections        fieldProjections
+	layers             [httpScanLanes]*admissionLayer
+	prefixes           [][88]float32
+	late               []retainedSpectrum
+	out                []HTTPRegion
+	peak               [5]float32
+	preSkipDecBuf      [4096]byte
 }
 
 // SetLegacyJSONStrings reproduces the earlier screening projections in
@@ -763,7 +763,6 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 		(!w.budget.arguments && !w.budget.dotQuote || w.headers == nil && w.budget.business == nil))
 	var mirrorEnd int
 	started := false
-	var keys rollingGramKeys
 	// Scalar projection owns a payload prefix. A queued value goes to
 	// consume with a different vector and never uses this scratch.
 	var v PVec2x
@@ -812,7 +811,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			cleanFast := false
 			var fastWin ragel.SyntaxWindow
 			fastNormBytes := 0
-			atom := readTerminal(raw)
+			atom, admission := w.scalarCandidates(i, raw, extendedFastScalar && len(raw) <= w.decodeLimit(), allowRecurringHdr, true)
 			switch {
 			case len(raw) == 0:
 			case atom.admitted:
@@ -861,41 +860,22 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 						continue
 					}
 				}
-				admission := w.httpScalarAdmission(i, raw, allowRecurringHdr, true)
 				if fastKind := admission.kind; admission.strict {
 					cleanFast = true
-					if w.delayKeys && len(raw) >= 5 {
-						if len(raw) <= maxPendingScalar {
-							projection.grams = keys[:]
-						} else {
-							projection.grams = w.fastKeys[:(len(raw)+3)/4]
-							projection.packedKeyBytes = uint16(len(raw))
-						}
-					}
-					projectExtendedScalar(&atom, raw, fastKind, &v, pending)
+					admission.column.commit(fastKind, false, &v, pending)
 					if w.collectWindows {
 						fastWin = httpScalarSyntaxWindow(raw, v[DimSymbolDensity] != 0)
 					}
 					break
 				}
-				if normSlice, pctCnt := admission.norm, admission.escaped; normSlice != nil {
+				if admission.listed {
 					cleanFast = true
-					viewLen := len(raw)
-					if pctCnt > 0 {
-						viewLen = len(normSlice)
-						fastNormBytes = viewLen
+					if count := admission.column.escapes; count > 0 {
+						fastNormBytes = len(raw) - 2*count
 						w.views.fields[i].layers = 1
-						w.views.fields[i].unstable = false // This path never decodes a slash.
+						w.views.fields[i].unstable = false
 					}
-					if w.delayKeys && viewLen >= 5 {
-						if pctCnt == 0 && viewLen <= maxPendingScalar {
-							projection.grams = keys[:]
-						} else {
-							projection.grams = w.fastKeys[:(viewLen+3)/4]
-							projection.packedKeyBytes = uint16(viewLen)
-						}
-					}
-					projectHTTPDelimitedTelemetryScalar(raw, normSlice, pctCnt, &v, pending)
+					admission.column.commit(cleanDotTilde, true, &v, pending)
 					if w.collectWindows {
 						fastWin = httpScalarSyntaxWindow(raw, true)
 					}
@@ -2210,7 +2190,8 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 			if !tmpW.projectScannedWord(raw, &vRef, nil) || maxParamSlotAttack(&vRef) != 0 {
 				return
 			}
-			projectHTTPScalarCandidate(raw, cleanIdent, &vFast, nil)
+			column := readScalarColumn(raw)
+			column.commit(cleanIdent, false, &vFast, nil)
 			for d := 0; d < 88; d++ {
 				if math.Float32bits(vRef[d]) != math.Float32bits(vFast[d]) {
 					return
@@ -2258,7 +2239,8 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 			if !tmpW.projectScannedWord(raw, &vRef, nil) || maxParamSlotAttack(&vRef) != 0 {
 				continue
 			}
-			projectHTTPScalarCandidate(raw, cleanDotTilde, &vFast, nil)
+			column := readScalarColumn(raw)
+			column.commit(cleanDotTilde, false, &vFast, nil)
 			okBits := true
 			for d := 0; d < 88; d++ {
 				if math.Float32bits(vRef[d]) != math.Float32bits(vFast[d]) {

@@ -549,14 +549,6 @@ func (w *HTTPRegionWorkspace) projectObserverZeroSignalVec(index int, shape uint
 		return nil, ragel.SyntaxWindow{}, false
 	}
 	fm := &w.views.fields[index]
-	atom := readTerminal(raw)
-	if fm.literal {
-		atom.literal()
-	}
-	if atom.sparseAdmitted() {
-		commitTerminal(&atom, bv, pending)
-		return nil, ragel.SyntaxWindow{}, atom.decimal()
-	}
 	extendedFast := !disableExtendedFastScalar && w.context.screen &&
 		(!w.values.active || w.values.filtering) &&
 		w.semantic == nil &&
@@ -565,6 +557,14 @@ func (w *HTTPRegionWorkspace) projectObserverZeroSignalVec(index int, shape uint
 		!w.context.telemetry.active &&
 		w.context.builder == nil &&
 		w.context.route == nil
+	atom, admission := w.scalarCandidates(index, raw, extendedFast, true, false)
+	if fm.literal {
+		atom.literal()
+	}
+	if atom.sparseAdmitted() {
+		commitTerminal(&atom, bv, pending)
+		return nil, ragel.SyntaxWindow{}, atom.decimal()
+	}
 	if extendedFast && (rawLen == 2 && (raw[0] == '{' && raw[1] == '}' || raw[0] == '[' && raw[1] == ']')) || (extendedFast && rawLen == 1 && raw[0] == '*') {
 		if entry, ok := w.lookupHTTPConstContainer(index, raw); ok {
 			*bv = entry.prefix
@@ -586,8 +586,8 @@ func (w *HTTPRegionWorkspace) projectObserverZeroSignalVec(index int, shape uint
 		}
 	}
 	if extendedFast {
-		if fastKind, ok := w.isStrictCleanHTTPFastScalar(index, raw, true); ok {
-			projectExtendedScalar(&atom, raw, fastKind, bv, pending)
+		if admission.strict {
+			admission.column.commit(admission.kind, false, bv, pending)
 			var win ragel.SyntaxWindow
 			if w.collectWindows {
 				win = httpScalarSyntaxWindow(raw, bv[DimSymbolDensity] != 0)

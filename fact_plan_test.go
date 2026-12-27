@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 type flowScalarObservation struct {
@@ -18,7 +19,7 @@ func (x *flowScalarObservation) CommitField(o ragel.FlowOutput) {
 	forms, known := o.Forms(ragel.RawView)
 	word, ok := o.Word(ragel.RawView)
 	x.kind, x.ready = scalarClass(f.Raw, forms, word)
-	x.boolean = forms&formBoolean != 0
+	x.boolean = forms&fieldplan.ScalarBoolean != 0
 	x.ready = x.ready && known && ok
 }
 

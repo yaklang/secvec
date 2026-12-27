@@ -2,7 +2,10 @@
 
 package secvec
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestScalarFormsSharing(t *testing.T) {
 	tables := getHTTPFastScalarTables(getRulesEngine())
@@ -31,8 +34,18 @@ func TestScalarFormsSharing(t *testing.T) {
 		var s scalarSpelling
 		data := []byte(tc.raw)
 		x := s.project(data, tables, true, tc.cookie, tc.allowPercent)
-		if x.joined != tc.joined || x.listed != (tc.norm != "") || x.listed && (x.pct != tc.escapes || string(s.folded[:len(data)-2*x.pct]) != tc.norm) {
+		if x.joined != tc.joined || x.listed != (tc.norm != "") || x.listed && (x.pct != tc.escapes || strings.ToLower(string(s.input[:len(data)-2*x.pct])) != tc.norm) {
 			t.Errorf("%q: joined %v listed %v escaped %d", tc.raw, x.joined, x.listed, x.pct)
+		}
+		if x.listed {
+			view := readScalarColumn([]byte(tc.norm))
+			got := x.column.source.Distribution.Sketch
+			if x.pct > 0 {
+				got = x.column.selected
+			}
+			if got != view.source.Distribution.Sketch {
+				t.Errorf("view sketch at width %d", len(data))
+			}
 		}
 		if x.joined {
 			d := s.project(data, tables, false, false, false)

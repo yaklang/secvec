@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 func TestFieldProjection(t *testing.T) {
@@ -124,9 +125,9 @@ func TestFieldHistogramProjection(t *testing.T) {
 				symbols++
 			}
 			switch syntaxRole(b) {
-			case synQuote:
+			case fieldplan.SyntaxQuote:
 				counts[6] += n
-			case synBracket:
+			case fieldplan.SyntaxBracket:
 				counts[7] += n
 			}
 		}

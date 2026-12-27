@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // A terminal is a single committed spelling. Admission, projection and
 // delayed ranking operate on this value and never on the source bytes.
@@ -24,22 +27,22 @@ func (t *terminal) project(delay bool) PVec2x {
 	if !t.admitted {
 		return PVec2x{}
 	}
-	v, _ := scalarVector(t.stats, t.kind, t.forms&formBoolean != 0, delay)
+	v, _ := scalarVector(t.stats, t.kind, t.forms&fieldplan.ScalarBoolean != 0, delay)
 	return v
 }
 
 func (t *terminal) decimal() bool {
-	return t.admitted && t.kind == cleanNumber && t.forms&formUnsigned != 0
+	return t.admitted && t.kind == cleanNumber && t.forms&fieldplan.ScalarUnsigned != 0
 }
 
 // JSON literal admission is a property of the containing production.
 // It must not loosen identifier admission in other field roles.
 func (t *terminal) literal() {
-	if t.stats.Complete && t.forms&formJSONLiteral != 0 {
+	if t.stats.Complete && t.forms&fieldplan.ScalarJSONLiteral != 0 {
 		t.kind, t.admitted = cleanIdent, true
 	}
 }
 
 func (t *terminal) sparseAdmitted() bool {
-	return t.admitted && (t.kind != cleanHex || t.forms&formSerialHeader == 0)
+	return t.admitted && (t.kind != cleanHex || t.forms&fieldplan.ScalarSerialHeader == 0)
 }

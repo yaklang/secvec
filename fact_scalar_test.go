@@ -9,10 +9,11 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Exercise compilation before init populates the old runtime tables.
-var testScalarRollupPlan = compileScalarRollup()
+var testScalarRollupPlan = fieldplan.ScalarRollup()
 
 // Offline oracle only. The three scalar reducers take their structural
 // proof from the caller, so this also stresses every representable width
@@ -98,7 +99,7 @@ func TestFactScalarDifferential(t *testing.T) {
 }
 
 func TestFactScalarReadiness(t *testing.T) {
-	p := compileScalarRollup()
+	p := fieldplan.ScalarRollup()
 	var r ragel.RollupReader
 	reject := func(stats ragel.Rollup, kind scalarKind) {
 		t.Helper()
