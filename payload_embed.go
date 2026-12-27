@@ -211,22 +211,12 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 			store(i, PVec2x{})
 			continue
 		}
-		if len(raw) <= 64 {
-			if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
-				store(i, embedFastCleanNumeric(raw))
-				continue
-			}
-			if isStrictCleanUUIDOrHex(raw) {
-				store(i, embedFastCleanUUIDOrHex(raw))
-				continue
-			}
+		if t := readTerminal(raw); t.admitted {
+			store(i, t.project(false))
+			continue
 		}
 		if eng == nil {
 			eng = getRulesEngine()
-		}
-		if len(raw) <= 23 && isStrictCleanAlphaIdent(raw, eng) {
-			store(i, embedFastCleanAlphaIdent(raw))
-			continue
 		}
 		if len(raw) <= singleSegmentFastThreshold {
 			hasFences, unclosedQ, bImb, _ := fastInspectShortSegment(raw)
@@ -1191,6 +1181,8 @@ func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCate
 type rollingGramKeys [maxPendingScalar - 2]uint32
 
 type pendingSpectrum struct {
+	sketch                            [SketchDimCount]int16
+	folded                            bool
 	packed                            uint64
 	n                                 int
 	normalized, merge, normalizedKeys bool
@@ -1207,7 +1199,9 @@ func (p *pendingSpectrum) finishScalar(v []float32) {
 		return
 	}
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
-	if p.packedKeyBytes != 0 {
+	if p.folded {
+		finishFactSketch(dst, p.sketch, n)
+	} else if p.packedKeyBytes != 0 {
 		projectRegionGrams(dst, p.grams, p.packedKeyBytes)
 	} else if p.grams != nil {
 		klen := n - 2

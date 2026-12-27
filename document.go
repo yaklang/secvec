@@ -276,18 +276,10 @@ func (projection payloadProjection) embed(raw []byte, profile SensitivityProfile
 		return PVec2x{}
 	}
 	if len(raw) <= defaultTargetSegmentBytes {
-		if len(raw) <= 64 {
-			if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
-				return embedFastCleanNumeric(raw)
-			}
-			if isStrictCleanUUIDOrHex(raw) {
-				return embedFastCleanUUIDOrHex(raw)
-			}
+		if t := readTerminal(raw); t.admitted {
+			return t.project(false)
 		}
 		eng := getRulesEngine()
-		if len(raw) <= 23 && isStrictCleanAlphaIdent(raw, eng) {
-			return embedFastCleanAlphaIdent(raw)
-		}
 		ws := eng.acquireWorkspace()
 		spans, splitInfo := splitSegmentsInto(raw, defaultTargetSegmentBytes, ws.spans[:0])
 		if len(spans) == 1 {
@@ -527,38 +519,17 @@ func (projection payloadProjection) analyzeDocumentCore(raw []byte, profile Sens
 		topN = DefaultTopNFindings
 	}
 
-	// Ultra-fast zero-CGO shortcut for clean pure numeric scalars, standard UUID/hex hashes, & clean short identifiers
-	if len(raw) <= 64 {
-		if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
-			rep.SegmentCount = 1
-			rep.ScannedBytes = len(raw)
-			rep.DominantGenre = "structured"
-			rep.AggregatedVec = embedFastCleanNumeric(raw)
-			return rep
-		}
-		if isStrictCleanUUIDOrHex(raw) {
-			rep.SegmentCount = 1
-			rep.ScannedBytes = len(raw)
-			rep.DominantGenre = "structured"
-			rep.AggregatedVec = embedFastCleanUUIDOrHex(raw)
-			return rep
-		}
-	}
-
-	eng := getRulesEngine()
-	if len(raw) <= 23 && isStrictCleanAlphaIdent(raw, eng) {
-		v2 := embedFastCleanAlphaIdent(raw)
+	if t := readTerminal(raw); t.admitted {
 		rep.SegmentCount = 1
 		rep.ScannedBytes = len(raw)
-		if v2[Dim2xSuppressCleanStruct] >= 0.65 {
-			rep.DominantGenre = "structured"
-		} else {
+		rep.AggregatedVec = t.project(false)
+		rep.DominantGenre = "structured"
+		if t.kind == cleanIdent && rep.AggregatedVec[Dim2xSuppressCleanStruct] < .65 {
 			rep.DominantGenre = "prose"
 		}
-		rep.AggregatedVec = v2
 		return rep
 	}
-
+	eng := getRulesEngine()
 	ws := eng.acquireWorkspace()
 	defer eng.releaseWorkspace(ws)
 

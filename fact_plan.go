@@ -22,12 +22,11 @@ const (
 	formDigest
 	formLettersAF
 	formUUID
-)
-
-const (
-	flowBoolean ragel.Class = 1 << iota
-	flowDash
-	flowCarrier
+	formBoolean
+	formDash
+	formCarrier
+	formUnsigned
+	formJSONLiteral
 )
 
 var compiledFieldPlan = sync.OnceValues(compileFieldPlan)
@@ -38,19 +37,13 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 	forms, err := ragel.CompileASCIIClassifier([]string{
 		"[+-]?[0-9]+", "[0-9a-fA-F]+", "[a-fA-F]+",
 		"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
-	}, 128)
+		"[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]", "-[A-Za-z0-9_-]*", "P[DH][A-Za-z0-9_-]*", "[0-9]+", "true|false|null",
+	}, 256)
 	if err != nil {
 		return nil, err
 	}
 	words := fieldplan.Identifiers()
 	rollup := compileScalarRollup()
-	vocabulary := []ragel.Word{
-		{ID: 1, Text: "true", Match: ragel.WordExact, Class: flowBoolean, FoldASCII: true},
-		{ID: 2, Text: "false", Match: ragel.WordExact, Class: flowBoolean, FoldASCII: true},
-		{ID: 3, Text: "-", Match: ragel.WordPrefix, Class: flowDash},
-		{ID: 4, Text: "PD", Match: ragel.WordPrefix, Class: flowCarrier},
-		{ID: 5, Text: "PH", Match: ragel.WordPrefix, Class: flowCarrier},
-	}
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
 		bindings = append(bindings, ragel.FlowBinding{Part: part, Role: role, Forms: forms, WholeWord: words, Rollup: rollup})
@@ -73,7 +66,7 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 	return ragel.CompileFlow(ragel.FlowSchema{
 		Request:  ragel.FlowHTTP{Plan: requestHTTPPlan, Form: entityForm, CaptureBody: true},
 		Response: ragel.FlowHTTP{Plan: responseHTTPPlan},
-		Grammar: ragel.Schema{Words: vocabulary, Grammar: ragel.Grammar{Triggers: []ragel.Trigger{
+		Grammar: ragel.Schema{Grammar: ragel.Grammar{Triggers: []ragel.Trigger{
 			{When: ragel.InRole(flowForm), Enable: ragel.ProjectForm},
 			{When: ragel.AnyOf(ragel.InRole(flowValue), ragel.InRole(flowScalar)), Enable: ragel.ProjectPercent},
 		}}},
@@ -95,9 +88,18 @@ func scalarClass(v ragel.ViewFacts, forms uint64, word ragel.FlowWord) (scalarKi
 		return cleanHex, true
 	case (n == 32 || n == 40 || n == 64) && forms&(formDigest|formLettersAF) == formDigest:
 		return cleanHex, true
-	case n <= 23 && v.Classes&flowDash == 0 && (n < 8 || v.Classes&flowCarrier == 0) &&
+	case n <= 23 && forms&formDash == 0 && (n < 8 || forms&formCarrier == 0) &&
 		word.Whole && word.Tags&fieldplan.HasLetter != 0 && word.Hits == 0:
 		return cleanIdent, true
 	}
 	return 0, false
+}
+
+// mustFieldPlan is initialized once, independently of any model or scanner.
+func mustFieldPlan() *ragel.FlowPlan {
+	p, err := compiledFieldPlan()
+	if err != nil {
+		panic(err)
+	}
+	return p
 }

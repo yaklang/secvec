@@ -7,6 +7,8 @@ import "github.com/yaklang/minirehs/ragel"
 // A slot survives until eviction or final ranking. It owns all keys.
 // A later batch may overwrite every byte in the originating lane.
 type retainedSpectrum struct {
+	folded         bool
+	sketch         [SketchDimCount]int16
 	packed         uint64
 	keys           [128 - 2]uint32
 	keyCount       uint8
@@ -17,7 +19,7 @@ type retainedSpectrum struct {
 }
 
 func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.StreamStats, p *pendingSpectrum) bool {
-	if p.merge || p.n > 256 || st == nil && p.grams == nil {
+	if p.merge || p.n > 256 || st == nil && !p.folded && p.grams == nil {
 		return false
 	}
 	if slot >= len(w.late) {
@@ -27,6 +29,11 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 	if st == nil {
 		r.scalar = true
 		r.n, r.packed = uint16(p.n), p.packed
+		if p.folded {
+			r.folded = true
+			r.sketch = p.sketch
+			return true
+		}
 		if p.packedKeyBytes != 0 {
 			if len(p.grams) > len(r.keys) {
 				return false
@@ -68,7 +75,7 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 
 func (r *retainedSpectrum) finish(v *[88]float32) {
 	if r.scalar {
-		p := pendingSpectrum{n: int(r.n), packed: r.packed, packedKeyBytes: r.packedKeyBytes, grams: r.keys[:]}
+		p := pendingSpectrum{folded: r.folded, sketch: r.sketch, n: int(r.n), packed: r.packed, packedKeyBytes: r.packedKeyBytes, grams: r.keys[:]}
 		if r.packedKeyBytes != 0 {
 			p.grams = r.keys[:r.keyCount]
 		}

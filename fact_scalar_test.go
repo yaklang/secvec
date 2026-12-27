@@ -1,6 +1,9 @@
 package secvec
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -18,11 +21,15 @@ func TestFactScalarDifferential(t *testing.T) {
 	plan := testScalarRollupPlan
 	var reader ragel.RollupReader
 	total := 0
+	golden := sha256.New()
 	check := func(kind scalarKind, s string) {
 		t.Helper()
 		known := strings.EqualFold(s, "true") || strings.EqualFold(s, "false")
 		var want PVec2x
 		projectScalar([]byte(s), kind, &want)
+		if err := binary.Write(golden, binary.LittleEndian, want); err != nil {
+			t.Fatal(err)
+		}
 		reader.Reset(plan)
 		for i := 0; i < len(s); i++ {
 			reader.Put(s[i])
@@ -81,6 +88,11 @@ func TestFactScalarDifferential(t *testing.T) {
 			}
 			check(tc.k, string(b[:n]))
 		}
+	}
+	// Aggregate of the 4,107 independently generated scalar vectors from
+	// the retired projection, before replacing the production implementation.
+	if fmt.Sprintf("%x", golden.Sum(nil)) != "f3d3bf5aec89d317552113717381b1a06341f1945c116bc72605d1c323fb20f0" {
+		t.Fatal("scalar vectors differ from the original projection")
 	}
 	t.Logf("%d cases, %d dimensions compared bitwise", total, total*DimPVec2x)
 }

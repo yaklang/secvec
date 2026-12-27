@@ -1,0 +1,41 @@
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// A terminal is a single committed spelling. Admission, projection and
+// delayed ranking operate on this value and never on the source bytes.
+type terminal struct {
+	stats    ragel.Rollup
+	forms    uint64
+	kind     scalarKind
+	admitted bool
+}
+
+func classifyTerminal(f ragel.TerminalFacts) terminal {
+	t := terminal{stats: f.Rollup, forms: f.Forms}
+	if !f.Rollup.Complete {
+		return t
+	}
+	t.kind, t.admitted = scalarClass(ragel.ViewFacts{Bytes: f.Rollup.Width}, f.Forms, f.Word)
+	return t
+}
+
+func (t *terminal) project(delay bool) PVec2x {
+	if !t.admitted {
+		return PVec2x{}
+	}
+	v, _ := scalarVector(t.stats, t.kind, t.forms&formBoolean != 0, delay)
+	return v
+}
+
+func (t *terminal) decimal() bool {
+	return t.admitted && t.kind == cleanNumber && t.forms&formUnsigned != 0
+}
+
+// JSON literal admission is a property of the containing production.
+// It must not loosen identifier admission in other field roles.
+func (t *terminal) literal() {
+	if t.stats.Complete && t.forms&formJSONLiteral != 0 {
+		t.kind, t.admitted = cleanIdent, true
+	}
+}

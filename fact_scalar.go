@@ -83,21 +83,34 @@ func compileScalarRollup() *ragel.RollupPlan {
 // the accepted kind and the exact boolean spelling fact for that view.
 // A missing proof cannot be reconstructed from a histogram or sketch.
 func projectFactScalar(stats ragel.Rollup, kind scalarKind, boolean bool) (v PVec2x, ok bool) {
-	n := stats.Width
-	if !stats.Complete || n < 1 || n > 64 || kind != cleanNumber && kind != cleanIdent && kind != cleanHex {
-		return v, false
-	}
-	count := scalarCounts(stats.Counts)
-	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
-	for i, x := range stats.Sketch {
+	return scalarVector(stats, kind, boolean, false)
+}
+
+func finishFactSketch(dst *[SketchDimCount]float32, sketch [SketchDimCount]int16, n int) {
+	for i, x := range sketch {
 		dst[i] = float32(x) * .25
 	}
 	if n >= 3 {
 		normalizeGram(dst)
 	}
+}
+
+// Delayed projection retains only counts. Selection and ranking cannot
+// acquire access to the source spelling or restart a terminal.
+func scalarVector(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v PVec2x, ok bool) {
+	n := stats.Width
+	if !stats.Complete || n < 1 || n > 64 || kind != cleanNumber && kind != cleanIdent && kind != cleanHex {
+		return v, false
+	}
+	count := scalarCounts(stats.Counts)
+	if !delay || n < 3 {
+		finishFactSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), stats.Sketch, n)
+	}
 	if n > 1 {
 		v[DimShannonEntropy] = clampScalar01(stats.Entropy / 8)
-		writePackedSpectrum(stats.Channels, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+		if !delay {
+			writePackedSpectrum(stats.Channels, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+		}
 	}
 	if n > 2 {
 		v[DimRepeatRunRatio] = clampScalar01(math.Max(float64(stats.Adjacent)/float64(n-1), .75*float64(stats.Lag3)/float64(n-1)))
