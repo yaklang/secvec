@@ -1507,6 +1507,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	b.ObserveMasks(markupTerms.LiteralMask, endpointTerms.LiteralMask, archiveTerms.LiteralMask)
 	registerRegionLiterals(b)
 	registerRecordFacts(b)
+	b.ObserveLiteralBounds(archiveLiterals)
 }
 
 // mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged

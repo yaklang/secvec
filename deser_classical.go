@@ -550,7 +550,6 @@ func (facts literalEvidence) classicalPlanFixed(raw []byte, key bindingRole, all
 	if len(sample) > 32768 {
 		sample = sample[:32768]
 		views = nil
-		facts = literalEvidence{} // shorter than the analyzed track
 	}
 
 	var accSer SerializedContentFlags
@@ -596,7 +595,7 @@ func (facts literalEvidence) classicalPlanFixed(raw []byte, key bindingRole, all
 	}
 	// 1. Direct binary, compressed binary/text, & Phar polyglot deserialization check
 	if plan&checkBinary != 0 {
-		if ser, chain, st := matchBinaryOrArchiveDeserState(sample, raw); ser != 0 || st == serialStateConfirmedThreat {
+		if ser, chain, st := facts.matchBinaryOrArchiveDeserState(sample, raw); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
 			accState = mergeSerializationState(accState, st)
 			if st == serialStateConfirmedThreat {
@@ -606,6 +605,11 @@ func (facts literalEvidence) classicalPlanFixed(raw []byte, key bindingRole, all
 				}, true
 			}
 		}
+	}
+	// Only the archive consumer above queries the full track. No shorter
+	// sample may inherit the other consumers' whole-field observations.
+	if len(sample) != len(raw) {
+		facts = literalEvidence{}
 	}
 	// 2. Peel URL -> Base64/URL-Base64 -> Gzip/Zlib head (Shiro/ViewState/Spring/Celery/Rails)
 	if plan&checkEncoded != 0 {
@@ -699,8 +703,6 @@ func runtimeFactoryRef(s []byte) bool {
 	return false
 }
 
-var pharDoubleUnderscore = []byte("__")
-
 // The field projection and the archive verifier both require these
 // exact four bytes at the end. A marker by itself is not an archive.
 func hasPharFooterMarker(b []byte) bool {
@@ -711,29 +713,27 @@ func hasPharFooterMarker(b []byte) bool {
 // hasPharPolyglotArchive detects PHP Phar polyglot files (e.g. valid PNG/JPEG/GIF containing
 // __HALT_COMPILER() stub or a valid Phar GBMB binary footer manifest + serialized PHP object).
 func hasPharPolyglotArchive(full []byte) bool {
+	return literalEvidence{}.hasPharPolyglotArchive(full)
+}
+
+func (facts literalEvidence) hasPharPolyglotArchive(full []byte) bool {
 	if len(full) < 28 {
 		return false
 	}
+	markers := facts.archiveMarkers(full)
 	if len(full) >= 32 && hasPharFooterMarker(full) {
 		flags := binary.LittleEndian.Uint32(full[len(full)-8 : len(full)-4])
 		if flags >= 1 && flags <= 0x0010 {
-			tail := full[max(0, len(full)-8192):]
-			if bytes.Contains(tail, []byte("__HALT_COMPILER")) || hasAnyPHPSerializedObject(tail) {
+			tail := full[max(0, len(full)-archiveFooterSpan):]
+			if markers.footer || hasAnyPHPSerializedObject(tail) {
 				return true
 			}
 		}
 	}
-	head := full[:min(len(full), 16384)]
-	if containsMIMEFoldASCII(head, "__halt_compiler") && hasAnyPHPSerializedObject(full[:min(len(full), 32768)]) {
+	if markers.head && hasAnyPHPSerializedObject(full[:min(len(full), 32768)]) {
 		return true
 	}
-	if len(full) > 16384 {
-		tail := full[len(full)-16384:]
-		if containsMIMEFoldASCII(tail, "__halt_compiler") && hasAnyPHPSerializedObject(tail) {
-			return true
-		}
-	}
-	return false
+	return markers.tail && hasAnyPHPSerializedObject(full[len(full)-archiveEdgeSpan:])
 }
 
 func hasRFC1950ZlibHeader(b []byte) bool {
@@ -882,6 +882,10 @@ func matchBinaryOrArchiveDeser(sample, full []byte) (SerializedContentFlags, str
 }
 
 func matchBinaryOrArchiveDeserState(sample, full []byte) (SerializedContentFlags, string, serializationState) {
+	return literalEvidence{}.matchBinaryOrArchiveDeserState(sample, full)
+}
+
+func (facts literalEvidence) matchBinaryOrArchiveDeserState(sample, full []byte) (SerializedContentFlags, string, serializationState) {
 	var ser SerializedContentFlags
 	var st serializationState
 	if hasGzipHeader(sample) {
@@ -908,7 +912,7 @@ func matchBinaryOrArchiveDeserState(sample, full []byte) (SerializedContentFlags
 			return ser, chain, serialStateConfirmedThreat
 		}
 	}
-	if hasPharPolyglotArchive(full) {
+	if facts.hasPharPolyglotArchive(full) {
 		return ser | SerializedPharArchive | SerializedPHPObject, "php_phar_polyglot", serialStateConfirmedThreat
 	}
 	return ser, "", st

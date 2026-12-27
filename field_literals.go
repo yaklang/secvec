@@ -141,6 +141,17 @@ func trackLiterals(sc *ragel.Scratch, tr ragel.TrackKind, n int) literalEvidence
 	return literalEvidence{bits: bits, known: ok, size: n, source: projection}
 }
 
+// Only the complete spelling owns its positional facts. Independent
+// transforms and unbound readers share one pass over both margins.
+func (f literalEvidence) literalMargins(plan *ragel.LiteralBoundsPlan, full []byte, head, tail int) ragel.LiteralBounds {
+	if f.size == len(full) {
+		if m, ok := f.source.Bounds(plan); ok {
+			return m
+		}
+	}
+	return plan.ReadMargins(full, head, tail)
+}
+
 // For a value that was never streamed, defer the whole projection until
 // the first rule actually needs it. Subsequent queries read the same word.
 func (f *literalEvidence) resolve(b []byte) uint64 {
