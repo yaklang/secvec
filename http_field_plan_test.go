@@ -87,6 +87,7 @@ func TestHTTPWordFieldCompletion(t *testing.T) {
 	w.views.fields = make([]httpFieldMeta, 1)
 	w.views.groups = make(map[httpGroup]httpGroupStats)
 	f := httpParamRef{loc: LocQuery, name: "caption"}
+	w.frame.batch.slots = []httpParamRef{f}
 	for _, c := range []struct {
 		text    string
 		allowed bool

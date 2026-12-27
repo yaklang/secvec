@@ -2,7 +2,10 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
+)
 
 // The scanner alone establishes identity. These entries retain neither
 // raw keys nor scratch lanes. A private syntax plan has no shared source.
@@ -55,6 +58,7 @@ func (p *projectionTable) selectSource(o ragel.RegionOutput, m *httpFieldMeta, l
 }
 
 type fieldProjectionDemand struct {
+	step   fielddecision.FieldStep
 	shared *sharedProjection
 	header *headerProbe
 	memo   int
@@ -98,6 +102,13 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 		w.bindSyntax(out)
 	}
 	w.registerField(i)
+	if w.sparseActive && d.shared == nil && d.memo < 0 && i >= w.rankUntil {
+		d.step = w.admitRegion(out)
+		if d.step.Stage == fielddecision.FieldSettled {
+			w.skipZeroSignalIdentifier(i, out.Width())
+			return ragel.RegionResolved
+		}
+	}
 	w.demand = d
 	return ragel.RegionPending
 }

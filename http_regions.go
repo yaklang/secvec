@@ -11,6 +11,7 @@ import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
+	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
@@ -1188,17 +1189,13 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		meta.copies = 0
 		return
 	}
-	if w.sparseActive && repeated == nil && slot < 0 && i >= w.rankUntil {
+	if d.step.Stage == fielddecision.FieldInspect {
 		if meta.copies == 0 {
-			if shape, fit, ok := w.trySkipPostC99ZeroSignal(i, raw); ok {
-				if meta.identifier {
-					w.skipZeroSignalIdentifier(i, len(raw))
-				} else {
-					w.commitSparsePrefix(i, raw, sc, probe, shape, fit)
-				}
+			if shape, fit, ok := w.inspectSparseLayout(i, raw, d.step); ok {
+				w.commitSparsePrefix(i, raw, sc, probe, shape, fit)
 				return
 			}
-		} else if w.trySkipSharedPostC99ZeroSignalRun(i, meta.copies, raw, sc) {
+		} else if w.inspectSharedLayout(i, meta.copies, raw, sc, d.step) {
 			meta.copies = 0
 			return
 		}

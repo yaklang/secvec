@@ -82,7 +82,7 @@ func TestCookieOutputDischargesBeforeVisitor(t *testing.T) {
 			if _, err := w.scanner.Finish(); err != nil {
 				t.Fatal(err)
 			}
-			if visits != 4 || w.zeroSignalSkipped != 2 || w.batchStart != 6 || w.cookieOutput.ready || w.cookieOutput.step.Stage != fielddecision.CookieSettled {
+			if visits != 4 || w.zeroSignalSkipped != 2 || w.batchStart != 6 || w.cookieOutput.ready || w.cookieOutput.step.Stage != fielddecision.FieldSettled {
 				t.Fatalf("visits %d, skipped %d, batch %d, step %d", visits, w.zeroSignalSkipped, w.batchStart, w.cookieOutput.step.Stage)
 			}
 			if w.cookieOutput.wire.Start != 500 || w.cookieOutput.wire.End != 500+len(raw) {

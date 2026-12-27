@@ -98,7 +98,7 @@ func isProxyTrustHeaderName(name string) bool {
 }
 
 type postC99EvalCache struct {
-	cookie                                   fielddecision.CookieStep
+	cookie                                   fielddecision.FieldStep
 	effects                                  fielddecision.Effects
 	cookieFacts                              [2]cookieViewFacts
 	index                                    int
@@ -1293,14 +1293,14 @@ func sparseTextRejectFlags(e *payloadRulesEngine) [ragel.FlagWords]uint64 {
 	return m
 }
 
-func (w *HTTPRegionWorkspace) trySkipSharedPostC99ZeroSignalRun(first int, copies uint8, raw []byte, sc *ragel.Scratch) bool {
+func (w *HTTPRegionWorkspace) inspectSharedLayout(first int, copies uint8, raw []byte, sc *ragel.Scratch, step fielddecision.FieldStep) bool {
 	m := &w.views.fields[first]
 	total := int(copies) + 1 + int(m.extraCopies)
 	// Sharing a scanner lane proves byte and view identity, not that
 	// the names, roles or policy of the fields are interchangeable.
 	b := &w.frame.batch
 	n := len(raw)
-	shape, fit, ok := w.trySkipPostC99ZeroSignal(first, raw)
+	shape, fit, ok := w.inspectSparseLayout(first, raw, step)
 	if !ok {
 		return false
 	}
@@ -1314,7 +1314,7 @@ func (w *HTTPRegionWorkspace) trySkipSharedPostC99ZeroSignalRun(first int, copie
 		}
 		w.shareValueFacts(prev, next)
 		w.postCache.nextShared(j)
-		s, h, ok := w.trySkipPostC99ZeroSignal(j, raw)
+		s, h, ok := w.inspectSparseLayout(j, raw, step)
 		if !ok || s != shape || h != fit {
 			return false
 		}
@@ -1379,89 +1379,17 @@ func plainCookieIdentifier(mask *[4]uint64) bool {
 		(mask[1]&(1<<('{'&63)|1<<('}'&63)|1<<(0x60&63)|1<<('\\'&63))) == 0
 }
 
-// trySkipPostC99ZeroSignal checks the field after the native projection.
+// Only unresolved value layouts still require live projection here.
 // The caller owns background statistics and trace publication.
-func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (uint8, float32, bool) {
+func (w *HTTPRegionWorkspace) inspectSparseLayout(index int, raw []byte, step fielddecision.FieldStep) (uint8, float32, bool) {
 	meta := &w.views.fields[index]
 	f := w.frame.batch.slots[index]
 	n := len(raw)
 	sc := w.embed.sc
 	st := &sc.Stats
 	isAcceptStar := f.loc == LocHeader && f.name == "accept"
-	var step fielddecision.CookieStep
-	if f.loc == LocCookie && w.postCache.index == index {
-		step = w.postCache.cookie
-	}
-	if step.Stage == fielddecision.CookieProject {
-		return 0, 0, false
-	}
 	rawShape, decShape := step.RawShape, step.DecodedShape
-	if step.Stage != fielddecision.CookieInspect {
-		if w.forceAllLamps && (f.loc == LocQuery || f.loc == LocBody) {
-			return 0, 0, false
-		}
-		if meta.broken || meta.conflict || meta.truncated || meta.overflow || meta.noTrack ||
-			meta.dotQuote || meta.invalidEscapes != 0 || meta.terminalCommand || meta.literal {
-			return 0, 0, false
-		}
-		if meta.argument != 0 &&
-			!(meta.argument == ragel.SyntaxJSON && !meta.identifier && (f.loc == LocCookie || f.loc == LocQuery || (f.loc == LocBody && (meta.container == httpJSON || meta.container == httpForm)))) &&
-			!(meta.argument == ragel.SyntaxJavaScript && !meta.identifier && f.loc == LocCookie && n >= 6) &&
-			!(meta.argument == ragel.SyntaxSQL && !meta.identifier && f.loc == LocCookie && n >= 6 && raw[0] >= '0' && raw[0] <= '9') {
-			return 0, 0, false
-		}
-		if f.loc == LocHeader && isProxyTrustHeaderName(f.name) {
-			return 0, 0, false
-		}
-		cleanUTF8High := (st.HighBytes == 0 && st.NormHighBytes == 0) ||
-			(st.ValidUTF8 && (!st.HasDecoded || st.NormValidUTF8) && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 &&
-				!maskHas(&st.RawByteMask, 0xc2) && !maskHas(&st.RawByteMask, 0xe2) && !maskHas(&st.RawByteMask, 0xef) &&
-				!maskHas(&st.NormByteMask, 0xc2) && !maskHas(&st.NormByteMask, 0xe2) && !maskHas(&st.NormByteMask, 0xef))
-		if n == 0 || st.BytesTotal != n ||
-			st.NullBytes != 0 || !cleanUTF8High ||
-			st.Ctrls != 0 || !st.ValidUTF8 || st.HasFences || (st.CommentHits != 0 && !isAcceptStar) ||
-			st.HexUniEsc != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 ||
-			(st.RawByteMask[0]&0xffffffff) != 0 || maskHas(&st.RawByteMask, 0x7f) {
-			return 0, 0, false
-		}
-
-		isSafeEYJLead := (f.loc == LocCookie || (f.loc == LocHeader && f.name != "authorization" && f.name != "proxy-authorization")) &&
-			n >= 12 && raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J'
-		isCleanSingleLayerPct := st.HasDecoded && !maskHas(&st.NormByteMask, '%') && st.HexUniEsc == 0 &&
-			st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3)
-		if st.RawTrim.LastByte == '#' || (n >= 4 && !isSafeEYJLead && (hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw))) ||
-			(st.URLEncBytes > 0 && !isCleanSingleLayerPct && !simpleEscapeSpelling(sc.ProjectLiterals(ragel.TrackRaw, n))) {
-			return 0, 0, false
-		}
-		var morphOK bool
-		rawShape, decShape, morphOK = w.cachedPostC99MorphCleanNoExec(index, sc)
-		if !morphOK {
-			return 0, 0, false
-		}
-	}
 	hasCurlyOrBracket := ((st.RawByteMask[1] | st.NormByteMask[1]) & (1<<('{'-64) | 1<<('}'-64) | 1<<('['-64) | 1<<(']'-64))) != 0
-	if meta.identifier {
-		if st.Backslashes == 0 && f.loc != LocPath {
-			const protoChars1 = (uint64(1) << ('[' - 64)) | (uint64(1) << (']' - 64)) | (uint64(1) << ('_' - 64)) |
-				(uint64(1) << ('p' - 64)) | (uint64(1) << ('P' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('C' - 64))
-			rawKey := meta.cookieName&cookieplan.NameKey != 0
-			if meta.cookieName&cookieplan.NameBound == 0 && n >= 5 && (st.RawByteMask[1]&protoChars1) != 0 {
-				rawKey = fieldPrototype(sc, false, raw, &st.RawByteMask)
-			}
-			if !st.HasDecoded && st.URLEncBytes == 0 && !rawKey {
-
-				return uint8(DimAlphaIdentPurity + 1), 1, true
-			}
-			if f.loc == LocCookie && st.SingleLayerURL && st.NormLen > 0 && st.NormValidUTF8 &&
-				plainCookieIdentifier(&st.NormByteMask) &&
-				!rawKey &&
-				(st.NormLen < 5 || (st.NormByteMask[1]&protoChars1) == 0 || !fieldPrototype(sc, true, sc.NormBytes(), &st.NormByteMask)) {
-
-				return uint8(DimAlphaIdentPurity + 1), 1, true
-			}
-		}
-		return 0, 0, false
-	}
 	isCookiePair := meta.component == httpPair && f.loc == LocCookie && meta.argument == 0
 	if isCookiePair {
 		if meta.cookieName&cookieplan.NameBound != 0 {

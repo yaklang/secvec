@@ -346,6 +346,9 @@ func simpleEscapeSpelling(f ragel.LiteralProjection) bool {
 
 func registerRegionLiterals(b *ragel.Builder) {
 	b.ObserveMask(peelDictionary)
+	if err := b.ObserveAnchors(fieldplan.Leads()); err != nil {
+		panic(err)
+	}
 	if err := b.ObserveContext(fieldplan.WireEscape(), ragel.TrackMaskRaw); err != nil {
 		panic(err)
 	}

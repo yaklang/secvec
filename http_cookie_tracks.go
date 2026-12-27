@@ -48,7 +48,7 @@ func cookieTrackKeyFree(out ragel.RegionOutput, track ragel.TrackKind, v *ragel.
 // The common lane already checked transforms, the raw alphabet and
 // morphology. The remaining consumers require independent raw and decoded
 // evidence. A complete layer never certifies the contents of that layer.
-func cookiePairOutput(out ragel.RegionOutput, step *fielddecision.CookieStep, fx fielddecision.Effects,
+func cookiePairOutput(out ragel.RegionOutput, step *fielddecision.FieldStep, fx fielddecision.Effects,
 	t *ragel.TransformProfile, raw, decoded *ragel.ViewProfile, env *ragel.TrackTrimStats) float32 {
 	view, active, tr := raw, env, ragel.TrackRaw
 	var dEnv ragel.TrackTrimStats
@@ -80,15 +80,15 @@ func cookiePairOutput(out ragel.RegionOutput, step *fielddecision.CookieStep, fx
 
 // Preserve the shape and fit used by group comparison, rank and the
 // global vector. A trimmed delimiter is not an exact envelope.
-func cookieFinalShape(step *fielddecision.CookieStep, raw, view *ragel.ViewProfile, env *ragel.TrackTrimStats, decoded bool) float32 {
-	step.Stage = fielddecision.CookieSettled
+func cookieFinalShape(step *fielddecision.FieldStep, raw, view *ragel.ViewProfile, env *ragel.TrackTrimStats, decoded bool) float32 {
+	step.Stage = fielddecision.FieldSettled
 	if (step.RawShape || step.DecodedShape) && view.Width >= 2 && env.TrimLen == view.Width &&
 		(env.FirstByte == '{' && env.LastByte == '}' || env.FirstByte == '[' && env.LastByte == ']') {
-		step.Layout = fielddecision.CookieStructured
+		step.Layout = fielddecision.FieldStructured
 		return .80
 	}
 	if raw.Spaces > 0 || decoded && view.Spaces > 0 {
-		step.Layout = fielddecision.CookieNatural
+		step.Layout = fielddecision.FieldNatural
 		return .80
 	}
 	if !decoded && raw.Digits == 0 && raw.Symbols == 0 {
@@ -97,11 +97,11 @@ func cookieFinalShape(step *fielddecision.CookieStep, raw, view *ragel.ViewProfi
 	return .22
 }
 
-func cookieVectorShape(layout fielddecision.CookieLayout) uint8 {
+func cookieVectorShape(layout fielddecision.FieldLayout) uint8 {
 	switch layout {
-	case fielddecision.CookieNatural:
+	case fielddecision.FieldNatural:
 		return uint8(DimNaturalTextLike + 1)
-	case fielddecision.CookieStructured:
+	case fielddecision.FieldStructured:
 		return uint8(DimStructuredLike + 1)
 	default:
 		return uint8(DimAlphaIdentPurity + 1)

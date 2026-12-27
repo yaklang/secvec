@@ -12,7 +12,7 @@ import (
 // The role and wire span belong to the submitted field, never to an
 // equal value that happened to share this scan.
 type cookieRecordOutput struct {
-	step    fielddecision.CookieStep
+	step    fielddecision.FieldStep
 	plan    *ragel.EffectPlan
 	effects fielddecision.Effects
 	index   int

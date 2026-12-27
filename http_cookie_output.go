@@ -44,7 +44,7 @@ func (m cookieContext) wordLeaf(n int, x [4]uint64, last byte) bool {
 
 // cookieOutputStep binds only the immutable lane result and the field
 // role. Publication and the request counters are handled separately.
-func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int) (next fielddecision.CookieStep, fit float32) {
+func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int) (next fielddecision.FieldStep, fit float32) {
 	switch out.Role() {
 	case cookieValueRole:
 		if !m.value || m.cookieHead&cookieplan.HeadKnown == 0 || m.wireForm&formChecked == 0 {
@@ -89,7 +89,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 		}).Layer()
 		if !layer && t.URLBytes > 0 && (maskHas(&d.Mask, '%') || t.UnicodeEscapes != 0 || n-d.Width != 2*(t.URLBytes/3)) &&
 			!simpleEscapeSpelling(out.Literals(ragel.TrackRaw)) {
-			return fielddecision.CookieStep{Stage: fielddecision.CookieProject}, 0
+			return fielddecision.FieldStep{Stage: fielddecision.FieldProject}, 0
 		}
 
 	}
@@ -108,7 +108,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 	requiresRole := m.argument != 0 && (m.identifier || m.argument != ragel.SyntaxJSON &&
 		!(m.argument == ragel.SyntaxJavaScript && n >= 6) &&
 		!(m.argument == ragel.SyntaxSQL && n >= 6 && numeric))
-	next = (fielddecision.CookieLane{
+	next = (fielddecision.FieldLane{
 		Width: n, Effects: fx,
 		Fault:           m.fault || n > limit || t.PercentSigns > t.URLBytes/3,
 		UnsupportedRole: requiresRole,
@@ -118,14 +118,14 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 	}).Next()
 	next.SingleLayer = layer
 	if m.identifier {
-		if next.Stage == fielddecision.CookieInspect && m.name&cookieplan.NameKey == 0 && t.Backslashes == 0 &&
+		if next.Stage == fielddecision.FieldInspect && m.name&cookieplan.NameKey == 0 && t.Backslashes == 0 &&
 			(!t.Decoded || layer && t.SingleURL && d.UTF8 && plainCookieIdentifier(&d.Mask) && cookieTrackKeyFree(out, ragel.TrackDecoded, &d)) {
-			next.Stage = fielddecision.CookieSettled
+			next.Stage = fielddecision.FieldSettled
 			fit = 1
 		}
 		return
 	}
-	if next.Stage != fielddecision.CookieInspect || m.nameBinding == 0 || m.nameBinding.affectsValue() ||
+	if next.Stage != fielddecision.FieldInspect || m.nameBinding == 0 || m.nameBinding.affectsValue() ||
 		m.attachment || t.Backslashes != 0 || n < 5 || n > 4096 {
 		return
 	}
@@ -162,7 +162,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 	if !active.Settle(next, fx) {
 		return
 	}
-	next.Stage = fielddecision.CookieSettled
+	next.Stage = fielddecision.FieldSettled
 	fit = .22
 	if v.Digits == 0 && v.Symbols == 0 {
 		fit = 1
@@ -189,12 +189,12 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 		i >= w.sampling.active && w.trace == nil && w.wireTrace == nil && w.probe == nil {
 		var fit float32
 		r.step, fit = cookieOutputStep(out, r.effects, m.cookieContext(), w.decodeLimit())
-		if r.step.SingleLayer && r.step.Stage == fielddecision.CookieSettled {
+		if r.step.SingleLayer && r.step.Stage == fielddecision.FieldSettled {
 			if relation, ok := out.Relation(); ok {
 				m.capture(relation)
 			}
 		}
-		if r.step.Stage == fielddecision.CookieSettled {
+		if r.step.Stage == fielddecision.FieldSettled {
 			r.ready = false
 			w.batchStart = i + 1
 			w.resetPostC99Cache(i)
