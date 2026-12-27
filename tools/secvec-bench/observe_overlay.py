@@ -664,6 +664,15 @@ defer func(){svprobe.Extent("percent.consume",src,p,readProbe)}()""")
     source = patch(sources["field_record"], at, 'svprobe.Add("record.committed",len(b))\n' + at)
     at = "p = f.independentRecord(b, m)"
     source = patch(source, at, 'svprobe.Add("record.private",len(b))\n' + at)
+    at = "f.record = &v.records[1]"
+    assert source.count(at) == 2
+    source = source.replace(at, 'svprobe.Add("record.sameView",len(data))\n' + at, 1)
+    pos = source.rfind(at)
+    source = source[:pos] + 'svprobe.Add("record.sameFold",len(data))\n' + source[pos:]
+    at = "v.layerDone |= 1 << k"
+    source = patch(source, at, 'svprobe.Add("record.layerCommit",len(data))\n' + at)
+    at = "f.record = &v.layerRecords[k]"
+    source = patch(source, at, 'svprobe.Add("record.layerUse",len(data))\n' + at)
     sources["field_record"] = source
 
     track_readers(sources)

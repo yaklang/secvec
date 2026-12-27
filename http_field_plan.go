@@ -144,6 +144,9 @@ func (w *HTTPRegionWorkspace) cookieListField(meta *httpFieldMeta, lane int, raw
 		a := w.reserveLayer(meta, lane, n)
 		view = a.data[:n]
 		field := cookieParts.StartPercent(eng.identifierWords, containerPlan, view, nil)
+		if err := field.ObserveLexicon(recordWords, &a.words); err != nil {
+			panic(err)
+		}
 		status := field.Feed(raw, true, check)
 		a.layer = field.Projection()
 		w.fieldViews(meta).lane[0] = a.layer

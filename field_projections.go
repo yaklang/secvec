@@ -9,18 +9,21 @@ type labelSyntaxBits uint8
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
 type fieldProjections struct {
-	fieldSource []byte
-	tokens      tokenObservations
-	selection   [2]uint8
-	octets      [2]octetTrack
-	records     *[2]recordProjection
-	peel        [2]ragel.LiteralView
-	peelReady   uint8
-	lane        [2]ragel.PercentProjection
-	lists       [2]assignmentProjection
-	links       [3]referenceField
-	inner       [2]referenceField
-	labels      [4]labelSyntaxBits
+	fieldSource  []byte
+	tokens       tokenObservations
+	selection    [2]uint8
+	octets       [2]octetTrack
+	records      *[2]recordProjection
+	layerWords   [4]ragel.LexicalCursor
+	layerRecords [4]recordProjection
+	layerDone    uint8
+	peel         [2]ragel.LiteralView
+	peelReady    uint8
+	lane         [2]ragel.PercentProjection
+	lists        [2]assignmentProjection
+	links        [3]referenceField
+	inner        [2]referenceField
+	labels       [4]labelSyntaxBits
 
 	kept               [2]ragel.PercentProjection
 	expanded           [2][]byte
@@ -38,6 +41,7 @@ type fieldProjections struct {
 func (v *fieldProjections) reset() {
 	v.fieldSource = nil
 	v.records = nil
+	v.layerDone = 0
 	v.tokens = tokenObservations{}
 	v.peelReady = 0
 	v.selection = [2]uint8{}
@@ -92,7 +96,9 @@ func (v *fieldProjections) layer(raw []byte, sc *ragel.Scratch, form bool, accep
 			v.used[i] = max(v.used[i], len(raw))
 			// Only bind an immutable source owned by the HTTP workspace.
 			// Private views can point into temporary stack storage.
-			if src := v.fieldSource; len(src) > 0 && len(src) == len(raw) && &src[0] == &raw[0] {
+			if v.records != nil {
+				*slot = base.ProjectLexical(v.output[i][:0], raw, sc, recordWords, &v.layerWords[i])
+			} else if src := v.fieldSource; len(src) > 0 && len(src) == len(raw) && &src[0] == &raw[0] {
 				*slot = base.ProjectField(v.output[i][:0], src, sc)
 			} else {
 				*slot = base.Project(v.output[i][:0], raw, sc)
@@ -108,7 +114,11 @@ func (v *fieldProjections) layer(raw []byte, sc *ragel.Scratch, form bool, accep
 	if len(v.expanded[i]) < len(raw) {
 		v.expanded[i] = make([]byte, len(raw))
 	}
-	v.kept[i] = slot.ExpandNUL(v.expanded[i])
+	if v.records != nil {
+		v.kept[i] = slot.ExpandNULWithLexicon(v.expanded[i], recordWords, &v.layerWords[i+2])
+	} else {
+		v.kept[i] = slot.ExpandNUL(v.expanded[i])
+	}
 	b, m, ok, _ := v.kept[i].Read(accept)
 	return b, m, ok
 }

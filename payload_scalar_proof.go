@@ -473,6 +473,8 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 					// A different case-preserving spelling cannot borrow
 					// escape or transfer evidence from the folded track.
 					normFacts.record, normFacts.octets = nil, nil
+					normFacts.source = normFacts.source.FoldedOnly()
+					views.attachLayerRecord(&normFacts, sc, b, &st.NormByteMask, true)
 					// Strict decoding succeeded, so the spelling cannot
 					// contain a NUL that the private decoder would retain.
 					checkedPercent = true
@@ -550,7 +552,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 			if normChecked && proved == nil {
 				proved = sc.NormBytes()
 			}
-			if p := checkPercentDecodedViewCore(sc.NormBytes(), proved, &st.NormByteMask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
+			if p := views.checkPercentDecodedViewCore(sc.NormBytes(), proved, &st.NormByteMask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 		} else if views != nil {
@@ -558,7 +560,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 				if decMorph != nil && len(dec) != st.NormLen {
 					decMorph, decHits = nil, nil
 				}
-				if p := checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
+				if p := views.checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
 					return p, ragel.TrackDecoded
 				}
 			}
@@ -569,7 +571,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 				if decMorph != nil && len(dec) != st.NormLen {
 					decMorph, decHits = nil, nil
 				}
-				if p := checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
+				if p := views.checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
 					return p, ragel.TrackDecoded
 				}
 			}
@@ -594,14 +596,14 @@ func checkLargePercentDecodedViewCore(raw, proved []byte, st *ragel.StreamStats,
 	if morph != nil && len(dec) != st.NormLen {
 		morph, hits = nil, nil
 	}
-	return checkPercentDecodedViewCore(dec, proved, &mask, st, form, morph, hits, proto, singleURL, sc)
+	return (*fieldProjections)(nil).checkPercentDecodedViewCore(dec, proved, &mask, st, form, morph, hits, proto, singleURL, sc)
 }
 
 func checkPercentDecodedView(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool) scalarProof {
-	return checkPercentDecodedViewCore(dec, proved, mask, st, form, nil, nil, nil, false, nil)
+	return (*fieldProjections)(nil).checkPercentDecodedViewCore(dec, proved, mask, st, form, nil, nil, nil, false, nil)
 }
 
-func checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool, sc *ragel.Scratch) scalarProof {
+func (views *fieldProjections) checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool, sc *ragel.Scratch) scalarProof {
 	if maskHas(mask, '{') && maskHas(mask, '}') {
 		if role, _ := scalarTemplate(dec); role != "" {
 			return scalarProof{ClassSSTI, role}
@@ -623,6 +625,7 @@ func checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.
 			facts = literalEvidence{bits: bits, known: known, size: len(dec), source: source}
 		}
 		if facts.scalarCue(dec, mask) {
+			views.attachLayerRecord(&facts, sc, dec, mask, form)
 			if p := facts.proveScalarCore(dec, mask, morph, hits, proto, caseFoldProved); p.family != "" {
 				return p
 			}

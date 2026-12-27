@@ -102,3 +102,52 @@ func TestCookieRecordRole(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieRecordLayerOwnership(t *testing.T) {
+	const positive = "  Hessian%201.0%20java.util.HashMap%20"
+	const negative = "  Hessian%201.0%20java.util.HashTab%20"
+	var w HTTPRegionWorkspace
+	defer w.releaseInput()
+	var m [6]httpFieldMeta
+	for index, tc := range []struct {
+		src  string
+		want decision.RecordVerdict
+	}{
+		{positive, decision.HessianContainer}, {negative, decision.NoRecord},
+		{positive, decision.HessianContainer}, {negative, decision.NoRecord},
+		{"red%00%2Bblue", decision.NoRecord}, {"hello+apple%2Bblue", decision.NoRecord},
+	} {
+		b := []byte(tc.src)
+		switch index {
+		case 0, 1:
+			w.projectAdmission(&m[index], index, b, true, cookieRecordText)
+		case 2, 3:
+			w.admissionPercent(&m[index], index, b)
+		}
+		v := w.fieldViews(&m[index])
+		v.records = &w.cookieOutput.records
+		for _, form := range []bool{false, true, false} {
+			var f literalEvidence
+			text, mask, ok := v.percent(b, nil, nil, form, false)
+			if !ok {
+				t.Fatalf("missing spelling %d", index)
+			}
+			v.attachLayerRecord(&f, nil, text, &mask, form)
+			if f.record == nil || f.record.verdict != tc.want || f.record.width != len(trimScalar(text)) {
+				t.Fatalf("facts for %d %t %+v", index, form, f.record)
+			}
+			var again literalEvidence
+			v.attachLayerRecord(&again, nil, text, &mask, form)
+			if again.record != f.record {
+				t.Fatal("recomputed owner")
+			}
+			for _, wrong := range [][]byte{text[1:], append([]byte(nil), text...)} {
+				var foreign literalEvidence
+				v.attachLayerRecord(&foreign, nil, wrong, &mask, form)
+				if foreign.record != nil {
+					t.Fatal("foreign layer")
+				}
+			}
+		}
+	}
+}

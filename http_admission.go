@@ -13,6 +13,7 @@ import "github.com/yaklang/minirehs/ragel"
 type admissionLayer struct {
 	owner *httpFieldMeta
 	layer ragel.PercentProjection
+	words ragel.LexicalCursor
 	used  int
 	data  [4096]byte
 }

@@ -97,6 +97,11 @@ func (w *HTTPRegionWorkspace) projectAdmission(m *httpFieldMeta, lane int, raw [
 		a = w.reserveLayer(m, lane, len(raw))
 		x.view = a.data[:]
 		r = p.StartPercent(words, containerPlan, x.view, nil)
+		if p == cookieWordsOnly || p == cookieRecordText {
+			if err := r.ObserveLexicon(recordWords, &a.words); err != nil {
+				panic(err)
+			}
+		}
 	} else {
 		r = p.Start(words)
 	}
@@ -185,7 +190,7 @@ func (w *HTTPRegionWorkspace) cookieRecordField(m *httpFieldMeta, lane int, raw 
 			x, ok = w.projectAdmission(m, lane, raw, true, cookieWordsOnly)
 		} else {
 			a := w.reserveLayer(m, lane, len(raw))
-			a.layer = containerPlan.Project(a.data[:0], raw, nil)
+			a.layer = containerPlan.ProjectLexical(a.data[:0], raw, nil, recordWords, &a.words)
 			w.fieldViews(m).lane[0] = a.layer
 			x.view, x.mask, ok, _ = a.layer.Read(printableWirePlan)
 			if m.cookieObject&cookieObjectMarker != 0 {
@@ -294,7 +299,7 @@ func (w *HTTPRegionWorkspace) admissionPercent(m *httpFieldMeta, lane int, raw [
 		}
 	}
 	a := w.reserveLayer(m, lane, len(raw))
-	a.layer = containerPlan.ProjectField(a.data[:0], raw, nil)
+	a.layer = containerPlan.ProjectFieldLexical(a.data[:0], raw, nil, recordWords, &a.words)
 	w.fieldViews(m).lane[0] = a.layer
 	return &a.layer
 }
