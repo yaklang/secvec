@@ -565,18 +565,6 @@ var cookieForms = func() *ragel.ASCIIClassifier {
 // cannot share a field. Never use this memo for a transformed track.
 const formChecked = fielddecision.CookieComplete
 
-// Response attributes never join the request index. The counters describe
-// spelling and structure only; no value or identifier leaves the cursor.
-var responseCookieFields = func() *ragel.SetCookiePlan {
-	p, err := ragel.CompileSetCookiePlan(ragel.SetCookieSpec{
-		Attributes: []string{"Secure", "HttpOnly", "SameSite", "Path", "Domain", "Expires", "Max-Age", "Partitioned"},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
 func (stats *HTTPScanStats) consumeSetCookie(f ragel.SetCookieFacts) {
 	stats.SetCookieFields++
 	stats.SetCookieAttributes += f.Attributes

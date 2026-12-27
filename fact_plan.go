@@ -14,6 +14,7 @@ const (
 	flowName
 	flowValue
 	flowForm
+	flowWire
 )
 
 const (
@@ -42,6 +43,7 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 		return nil, err
 	}
 	words := fieldplan.Identifiers()
+	rollup := compileScalarRollup()
 	vocabulary := []ragel.Word{
 		{ID: 1, Text: "true", Match: ragel.WordExact, Class: flowBoolean, FoldASCII: true},
 		{ID: 2, Text: "false", Match: ragel.WordExact, Class: flowBoolean, FoldASCII: true},
@@ -51,7 +53,7 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 	}
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
-		bindings = append(bindings, ragel.FlowBinding{Part: part, Role: role, Forms: forms, WholeWord: words})
+		bindings = append(bindings, ragel.FlowBinding{Part: part, Role: role, Forms: forms, WholeWord: words, Rollup: rollup})
 	}
 	bind(ragel.FlowContent, flowScalar)
 	bind(ragel.FlowCookieName, flowName)
@@ -60,7 +62,17 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 	bind(ragel.FlowQueryValue, flowValue)
 	bind(ragel.FlowFormName, flowForm)
 	bind(ragel.FlowFormValue, flowForm)
+	bind(ragel.FlowSetCookieName, flowName)
+	bind(ragel.FlowSetCookieValue, flowValue)
+	bind(ragel.FlowAttributeName, flowName)
+	// Protocol fields keep their own spelling. They are never implicitly
+	// projected through a parameter decoder.
+	for _, part := range []ragel.FlowPart{ragel.FlowMethod, ragel.FlowTarget, ragel.FlowStatusCode, ragel.FlowProtocol, ragel.FlowReason, ragel.FlowHeaderName, ragel.FlowHeaderValue, ragel.FlowAttributeValue, ragel.FlowBody, ragel.FlowOpaque} {
+		bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire})
+	}
 	return ragel.CompileFlow(ragel.FlowSchema{
+		Request:  ragel.FlowHTTP{Plan: requestHTTPPlan, Form: entityForm, CaptureBody: true},
+		Response: ragel.FlowHTTP{Plan: responseHTTPPlan},
 		Grammar: ragel.Schema{Words: vocabulary, Grammar: ragel.Grammar{Triggers: []ragel.Trigger{
 			{When: ragel.InRole(flowForm), Enable: ragel.ProjectForm},
 			{When: ragel.AnyOf(ragel.InRole(flowValue), ragel.InRole(flowScalar)), Enable: ragel.ProjectPercent},

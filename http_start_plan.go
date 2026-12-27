@@ -5,17 +5,6 @@ import (
 	"strings"
 )
 
-var httpStartPlan = func() *ragel.StartPlan {
-	p, err := ragel.CompileStartPlan(ragel.StartSpec{
-		Methods: []string{"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "CONNECT", "TRACE", "TRACK", "PRI", "DEBUG"},
-		Target:  inlineRequestHeaders.LiteralMask, TargetSkip: 1, TargetLimit: 512,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
 func requestFields(line []byte, e *ragel.StartLine) (method string, target, path, query, authority []byte) {
 	method = e.Method
 	if method == "" {

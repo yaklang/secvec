@@ -38,8 +38,6 @@ func headerDelimiters(chars string) *asciispan.Table {
 	return asciispan.New(class)
 }
 
-const headerValueBytes = "<>'\"`${}()\\|%@"
-
 // Token and header character sets.
 var (
 	wordDelimiters      = headerDelimiters(" \t")

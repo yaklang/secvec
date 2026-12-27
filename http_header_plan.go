@@ -172,23 +172,6 @@ var responseHeaderPlan = func() *ragel.HeaderPlan {
 	return s.compile("RH:")
 }()
 
-func (b *httpParamBatch) projectedHeaderName(id uint16, lower []byte) string {
-	if id != 0 {
-		return requestHeaderPlan.Name(id)
-	}
-	return b.headerName(lower)
-}
-
-func headerParameterValue(f *ragel.HeaderLine, val []byte) bool {
-	switch f.Role {
-	case hdrAccept:
-		return f.ValueTags&markParameter != 0 && !isAcceptNegotiation(val)
-	case hdrParameter, hdrConnection, hdrTE:
-		return f.ValueTags&markParameter != 0
-	}
-	return true
-}
-
 func headerAlternatives(literals ...string) *ragel.LiteralMask {
 	terms := make([]ragel.LiteralBit, len(literals))
 	for i, text := range literals {

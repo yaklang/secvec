@@ -79,19 +79,6 @@ const (
 	ipScopeMetadata
 )
 
-type trustHeaderKind uint8
-
-const (
-	trustHeaderNone trustHeaderKind = iota
-	trustHeaderIPChain
-	trustHeaderSingleIP
-	trustHeaderBypassIP
-	trustHeaderForwarded7239
-	trustHeaderForwardedHost
-	trustHeaderRouteOverride
-	trustHeaderMethodOverride
-)
-
 type httpWireAlertKind uint8
 
 const (
@@ -216,18 +203,6 @@ func (s *httpWireIntegrityState) beginRequest(method string, auth, rawPath []byt
 	}
 
 }
-
-var inlineRequestHeaders = func() *miniMaskAC {
-	var patterns []miniMaskACPat
-	for _, version := range []string{"%20http/1.0%20", "%20http/1.1%20"} {
-		for _, key := range []string{"host", "content-length", "transfer-encoding", "x-forwarded-for", "authorization"} {
-			for _, sep := range []string{":", "%3a"} {
-				patterns = append(patterns, miniMaskACPat{0, version + key + sep})
-			}
-		}
-	}
-	return newMiniMaskAC(patterns)
-}()
 
 func isHTTP2PseudoHeaderOnHTTP1(ln []byte) bool {
 	for _, p := range [...]string{":method", ":path", ":authority", ":scheme", ":protocol", ":status", ":setting", ":rst-stream"} {
