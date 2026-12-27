@@ -91,3 +91,20 @@ func TestNeutralHeaderCannotChangeActivePayload(t *testing.T) {
 		}
 	}
 }
+
+func TestSparseAdmittedValueWithoutRawSlot(t *testing.T) {
+	// Exercise the production transition with no raw storage available.
+	// An accidental reentry into scalarCandidates would index a nil slot.
+	var w HTTPRegionWorkspace
+	w.frame.batch.slots = make([]httpParamRef, 1)
+	w.views.fields = make([]httpFieldMeta, 1)
+	w.context.screen = true
+	w.collectWindows = true
+	c := readScalarColumn([]byte("31415"))
+	a := scalarAdmission{kind: cleanNumber, strict: true, column: c}
+	var v PVec2x
+	_, _, isDec := w.projectSparseObserver(0, 5, DimNumericPurity+1, 1, nil, &a, &v, nil)
+	if !isDec || v[DimNumericPurity] != 1 {
+		t.Fatal("lost admitted source facts")
+	}
+}

@@ -113,8 +113,8 @@ func ScalarRollup() *ragel.RollupPlan {
 
 const MaxScalarWidth = 2047
 
-func scalarDistribution() *ragel.DistributionPlan {
-	s := ragel.DistributionSpec{RollupSpec: scalarSpec(true), AdaptiveAfter: 512, Divisor: 32}
+func scalarDistribution(syntax bool) *ragel.DistributionPlan {
+	s := ragel.DistributionSpec{Syntax: syntax, RollupSpec: scalarSpec(true), AdaptiveAfter: 512, Divisor: 32}
 	s.MaxWidth = MaxScalarWidth
 	for i, b := range [...]byte{'-', '_', '.', '~', '+', ':', '|', ',', '%', '/', '=', '&'} {
 		tag := uint16(1) << i
@@ -171,7 +171,7 @@ func Standalone() *ragel.FlowPlan      { return standaloneColumn() }
 var wideColumn = sync.OnceValue(func() *ragel.FlowPlan {
 	b := terminalBinding()
 	b.Rollup = nil
-	b.Distribution = scalarDistribution()
+	b.Distribution = scalarDistribution(false)
 	p, err := ragel.CompileFlow(ragel.FlowSchema{Bindings: []ragel.FlowBinding{b}})
 	if err != nil {
 		panic(err)

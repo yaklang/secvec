@@ -839,7 +839,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 					cleanFast = true
 					admission.column.commit(fastKind, false, &v, pending)
 					if w.collectWindows {
-						fastWin = httpScalarSyntaxWindow(raw, v[DimSymbolDensity] != 0)
+						fastWin = admission.column.window(v[DimSymbolDensity] != 0)
 					}
 					break
 				}
@@ -852,7 +852,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 					}
 					admission.column.commit(cleanDotTilde, true, &v, pending)
 					if w.collectWindows {
-						fastWin = httpScalarSyntaxWindow(raw, true)
+						fastWin = admission.column.window(true)
 					}
 					break
 				}
@@ -1927,63 +1927,6 @@ func (eng *payloadRulesEngine) urlRegisterActive(sc *ragel.Scratch, tr ragel.Tra
 
 var httpB64TokenClass = ragel.Base64WordTags()
 
-func isStrictCleanISOTimestamp(raw []byte) bool {
-	n := len(raw)
-	if n < 20 || n > 35 {
-		return false
-	}
-	for i := 0; i < 19; i++ {
-		c := raw[i]
-		switch i {
-		case 4, 7:
-			if c != '-' {
-				return false
-			}
-		case 10:
-			if c != 'T' && c != 't' {
-				return false
-			}
-		case 13, 16:
-			if c != ':' {
-				return false
-			}
-		default:
-			if c < '0' || c > '9' {
-				return false
-			}
-		}
-	}
-	pos := 19
-	if pos < n && raw[pos] == '.' {
-		pos++
-		fracStart := pos
-		for pos < n && raw[pos] >= '0' && raw[pos] <= '9' {
-			pos++
-		}
-		if pos == fracStart || pos-fracStart > 9 {
-			return false
-		}
-	}
-	if pos >= n {
-		return false
-	}
-	if raw[pos] == 'Z' || raw[pos] == 'z' {
-		return pos+1 == n
-	}
-	if raw[pos] == '-' {
-		rem := raw[pos+1:]
-		if len(rem) == 5 {
-			return rem[0] >= '0' && rem[0] <= '9' && rem[1] >= '0' && rem[1] <= '9' &&
-				rem[2] == ':' && rem[3] >= '0' && rem[3] <= '9' && rem[4] >= '0' && rem[4] <= '9'
-		}
-		if len(rem) == 4 {
-			return rem[0] >= '0' && rem[0] <= '9' && rem[1] >= '0' && rem[1] <= '9' &&
-				rem[2] >= '0' && rem[2] <= '9' && rem[3] >= '0' && rem[3] <= '9'
-		}
-	}
-	return false
-}
-
 func (w *HTTPRegionWorkspace) fieldProtocolEntry(index, width int, allowRecurringHdr bool) (*httpConstHeaderEntry, bool) {
 	f := &w.frame.batch.slots[index]
 	m := &w.views.fields[index]
@@ -2041,118 +1984,12 @@ func hasCaseSensitiveB64Magic(seg []byte) bool {
 	return false
 }
 
-func httpScalarSyntaxWindow(raw []byte, hasSymbols bool) ragel.SyntaxWindow {
-	if !hasSymbols {
-		return ragel.SyntaxWindow{End: min(64, len(raw))}
-	}
-	return httpFieldWindow(raw, nil)
-}
-
 func httpFieldWindow(raw []byte, mask *[4]uint64) ragel.SyntaxWindow {
 	win, _ := ragel.ObserveSyntax(raw, nil, mask)
 	if mask != nil {
 		foldPreScanMask(mask)
 	}
 	return win
-}
-
-func (w *HTTPRegionWorkspace) joinedScalarScope(index int, raw []byte, allowRecurringHdr bool) (scalarKind, bool) {
-	n := len(raw)
-	if n == 0 || n > maxHTTPFastScalarBytes {
-		return 0, false
-	}
-	b := &w.frame.batch
-	f := &b.slots[index]
-	if f.loc == LocHeader {
-		if f.name == "user-agent" || f.name == "referer" {
-			return 0, false
-		}
-		if !allowRecurringHdr && n >= 8 && recurringHeader(f.name) {
-			return 0, false
-		}
-	}
-	c0, cn := raw[0], raw[n-1]
-	if identCharIdxLUT[c0] == 0 || identCharIdxLUT[cn] == 0 || (c0 == '-' && n > 1) {
-		return 0, false
-	}
-	m := &w.views.fields[index]
-	isValuelessCookie := !m.identifier && f.loc == LocCookie && m.component == httpNameOnly
-	if (!m.identifier && m.component != httpValueOnly && !isValuelessCookie) || (m.identifier && m.component != httpNameOnly) ||
-		m.filename || m.fileContent || m.literal || m.dotQuote ||
-		(m.argument != 0 && !(m.argument == ragel.SyntaxJSON && !m.identifier && m.container == httpJSON)) ||
-		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.markdown ||
-		m.plainText || m.terminalCommand || m.invalidEscapes != 0 ||
-		((!m.identifier && !isValuelessCookie && n != len(f.value)) || ((m.identifier || isValuelessCookie) && n != len(f.name))) ||
-		w.context.settings.observe(index) {
-		return 0, false
-	}
-	if m.identifier {
-		if m.binding(f.name)&bindingPrototype != 0 {
-			return 0, false
-		}
-	} else if m.binding(f.name).affectsValue() {
-		return 0, false
-	}
-	if n == 1 && c0 == '-' {
-		return cleanDotTilde, true
-	}
-	if !m.identifier && n >= 20 && n <= 35 && c0 >= '1' && c0 <= '2' && raw[4] == '-' && isStrictCleanISOTimestamp(raw) {
-		return cleanTimestamp, true
-	}
-	if n >= 8 {
-		if c0 == 'P' && (raw[1] == 'D' || raw[1] == 'H' || raw[1] == 'C' || raw[1] == 'G' || raw[1] == 'K') {
-			return 0, false
-		}
-		if (c0&0x0f) == 8 && hasRFC1950ZlibHeader(raw) {
-			return 0, false
-		}
-		if n >= 28 && cn == 'B' && hasPharFooterMarker(raw) {
-			return 0, false
-		}
-	}
-	return joinedPending, true
-}
-
-const maxDelimitedScalarBytes = 384
-
-// Recognize clean segments with a delimiter (comma, colon or cookie pipe)
-// in raw or percent-encoded form. Use the same compiled word facts in both forms.
-// Only publish pending keys and field metadata after the proof succeeds.
-func (w *HTTPRegionWorkspace) delimitedScope(index int, raw []byte) (admit, allowPercent bool) {
-	n := len(raw)
-	if n < 5 || n > maxDelimitedScalarBytes {
-		return false, false
-	}
-	f := &w.frame.batch.slots[index]
-	m := &w.views.fields[index]
-	isJSONBody := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !w.legacyJSONStrings
-	if f.loc != LocCookie && f.loc != LocQuery && !(f.loc == LocBody && m.container == httpForm) && !isJSONBody {
-		return false, false
-	}
-	c0, cn := raw[0], raw[n-1]
-	if identCharIdxLUT[c0] == 0 || c0 == '-' || identCharIdxLUT[cn] == 0 {
-		return false, false
-	}
-	if m.identifier || m.component != httpValueOnly || m.filename || m.fileContent || m.literal || m.dotQuote ||
-		(m.argument != 0 && !(isJSONBody && m.argument == ragel.SyntaxJSON)) ||
-		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack ||
-		m.markdown || m.plainText || m.terminalCommand || m.invalidEscapes != 0 || n != len(f.value) ||
-		w.context.settings.observe(index) || m.binding(f.name).affectsValue() {
-		return false, false
-	}
-	// Exclude ISO timestamps (YYYY-MM-DDTHH:MM:SS) which trigger morphCleanTimestamp.
-	if n >= 19 && raw[4] == '-' && raw[7] == '-' && (raw[10]|0x20) == 't' {
-		return false, false
-	}
-
-	allowPct := !isJSONBody
-	if f.loc != LocCookie {
-		if m.hasNameUse(f.name, useDestination) {
-			return false, false
-		}
-	}
-
-	return true, allowPct
 }
 
 func isSecCHUAHeaderName(name string) bool {

@@ -2,18 +2,16 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-// All one-layer transports use a compiled Minirehs byte action table.
-// URI, form, cookie, and permissive container views have different
-// contracts for plus, invalid triplets, controls and escaped NULs.
 var (
-	percentControls = [4]uint64{0xffffffff &^ (1<<'\t' | 1<<'\r' | 1<<'\n'), 1 << 63}
-	uriTextPlan     = ragel.CompilePercentPlan(ragel.PercentOptions{RequireUTF8: true, Reject: percentControls})
-	formTextPlan    = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, RequireUTF8: true, Reject: percentControls})
-	uriProofPlan    = ragel.CompilePercentPlan(ragel.PercentOptions{PreserveEscapedNUL: true, Reject: percentControls})
-	formProofPlan   = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, PreserveEscapedNUL: true, Reject: percentControls})
-	containerPlan   = ragel.CompilePercentPlan(ragel.PercentOptions{AllowMalformed: true})
+	percentControls = fieldplan.PercentDecoders().Controls
+	uriTextPlan     = fieldplan.PercentDecoders().URIText
+	formTextPlan    = fieldplan.PercentDecoders().FormText
+	uriProofPlan    = fieldplan.PercentDecoders().URIProof
+	formProofPlan   = fieldplan.PercentDecoders().FormProof
+	containerPlan   = fieldplan.PercentDecoders().Container
 )
 
 // The current field must own sc. A raw subspan or a second transport
@@ -29,10 +27,6 @@ func fieldPercentText(sc *ragel.Scratch, raw []byte, form bool, dst []byte) ([]b
 		}
 	}
 	return singlePercentDecodeUTF8(raw, form, dst)
-}
-
-func maskHas(m *[4]uint64, c byte) bool {
-	return m[c>>6]&(uint64(1)<<(c&63)) != 0
 }
 
 // Case-preserving views may contain either ASCII case. The mask is a

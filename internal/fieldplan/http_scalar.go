@@ -9,19 +9,42 @@ import (
 // adjacent-pair evidence and folded literal facts. Only the delimited
 // profile permits escaped separators. An escape is never part of a word.
 const (
+	scalarStart   = "[A-Za-z0-9_][A-Za-z0-9_-]*"
 	scalarWord    = "[A-Za-z0-9_-]+"
-	scalarJoining = scalarWord + "(?:[.~]" + scalarWord + ")*"
-	scalarList    = scalarWord + "(?:[.~|:,]" + scalarWord + ")*"
-	scalarEscList = scalarWord + "(?:(?:[.~|:,]|%(?:7[cC]|3[aA]|2[cC]))" + scalarWord + ")*"
+	scalarJoining = scalarStart + "(?:[.~]" + scalarWord + ")*"
+	scalarList    = scalarStart + "(?:[.~|:,]" + scalarWord + ")*"
+	scalarEscList = scalarStart + "(?:(?:[.~|:,]|%(?:7[cC]|3[aA]|2[cC]))" + scalarWord + ")*"
 )
 
-var scalarWireForms = CompileWireForms(scalarList, scalarEscList)
+// The time-shaped list exclusion is evaluated on the source, before
+// a percent transform changes separator widths.
+var scalarWireForms = CompileWireForms(scalarList, scalarEscList, ".{4}-.{2}-.{2}[Tt].*")
+
+const (
+	PlainList uint64 = 1 << iota
+	EscapedList
+	ListDate
+)
+const (
+	JoinedForm uint64 = 1 << iota
+	VersionForm
+	DashForm
+	TimeForm
+	CarrierForm
+	ArchiveForm
+)
+
+// Restricted to scalarJoining: only these CMF/FLG pairs in its ASCII
+// alphabet satisfy RFC 1950. Stored blocks require complementary LEN
+// bytes, impossible in ASCII. Keep only fixed and dynamic blocks.
+const scalarCompressed = "(?:hC|HK|XG|8O)[bcdejklmrstuzBCDEJKLMRSTUZ2345-]"
 
 const ScalarDestination ragel.Class = 1
 
 var scalarWordPlan = func() *ragel.TextPlan {
 	s := ragel.TextSpec{
-		Forms:     CompileWireForms(scalarJoining, "[vV][0-9]+(?:[.][0-9]+)+"),
+		Forms: CompileBoundedWireForms(1024, scalarJoining, "[vV][0-9]+(?:[.][0-9]+)+", "-", "[12]"+timeBody,
+			"(?:P[DHCGK]|"+scalarCompressed+").*", ".*GBMB"),
 		WordStats: true,
 	}
 	for i, literal := range []string{"2852", "2130", "0177", "aced", "127.0.0.1"} {
@@ -67,11 +90,11 @@ const (
 )
 
 type HTTPScalarPlan struct {
-	Text   *ragel.TextPlan
-	Wire   *ragel.ASCIIClassifier
-	Words  *ragel.WordReduction
-	Column *ragel.FlowPlan
-	Index  *ragel.WordPlan
+	Text            *ragel.TextPlan
+	Wire            *ragel.ASCIIClassifier
+	Words           *ragel.WordReduction
+	Column, Windows *ragel.FlowPlan
+	Index           *ragel.WordPlan
 }
 
 func HTTPScalars() HTTPScalarPlan { return httpScalars() }
@@ -90,11 +113,16 @@ var httpScalars = sync.OnceValue(func() HTTPScalarPlan {
 	s.Separators['|'] = PipeGap
 	b := terminalBinding()
 	b.Rollup = nil
-	b.Distribution = scalarDistribution()
+	b.Distribution = scalarDistribution(false)
 	b.Exact = t.Qualified
 	column, err := ragel.CompileFlow(ragel.FlowSchema{Bindings: []ragel.FlowBinding{b}})
 	if err != nil {
 		panic(err)
 	}
-	return HTTPScalarPlan{Text: scalarWordPlan, Wire: scalarWireForms, Words: mustHTTPWordReduction(s), Column: column, Index: t.Index}
+	b.Distribution = scalarDistribution(true)
+	windows, err := ragel.CompileFlow(ragel.FlowSchema{Bindings: []ragel.FlowBinding{b}})
+	if err != nil {
+		panic(err)
+	}
+	return HTTPScalarPlan{Windows: windows, Text: scalarWordPlan, Wire: scalarWireForms, Words: mustHTTPWordReduction(s), Column: column, Index: t.Index}
 })

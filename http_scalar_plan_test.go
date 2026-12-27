@@ -44,11 +44,11 @@ func TestScalarFormsSharing(t *testing.T) {
 			// materialized oracle checks the exact bytes and source spans.
 			buf := make([]byte, len(data))
 			source := make([]uint16, len(data))
-			ref := tables.Text.StartPercent(tables.Index, containerPlan, buf, source)
+			ref := tables.Text.StartPercent(tables.Index, fieldplan.PercentDecoders().Container, buf, source)
 			if ref.Feed(data, true, nil) != 0 || strings.ToLower(string(buf[:ref.Bytes])) != tc.norm {
 				t.Fatal("reference spelling")
 			}
-			stream := tables.Text.StartPercentStream(tables.Index, containerPlan)
+			stream := tables.Text.StartPercentStream(tables.Index, fieldplan.PercentDecoders().Container)
 			if stream.ObserveWords(tables.Words) != nil {
 				t.Fatal("reduction")
 			}
@@ -94,4 +94,13 @@ func TestScalarFormsSharing(t *testing.T) {
 	if s != (scalarSpelling{}) {
 		t.Fatal("spelling retained after release")
 	}
+}
+
+// Independent, offline window oracle for the production column.
+func httpScalarSyntaxWindow(raw []byte, hasSymbols bool) ragel.SyntaxWindow {
+	if !hasSymbols {
+		return ragel.SyntaxWindow{End: min(64, len(raw))}
+	}
+	w, _ := ragel.ObserveSyntax(raw, nil, nil)
+	return w
 }

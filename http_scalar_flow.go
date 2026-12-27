@@ -8,6 +8,8 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
+const maxDelimitedScalarBytes = 384
+
 // The reader supplies immutable word facts. Neither the reducer nor the
 // policy can access spelling buffers or restart a matcher at a word.
 func scalarPart(a ragel.TextWord) fielddecision.Part {
@@ -34,6 +36,7 @@ type scalarParts struct{ state fielddecision.ScalarParts }
 func (s *scalarParts) accept(word ragel.TextWord) { s.state = s.state.Add(scalarPart(word)) }
 
 type scalarProjection struct {
+	dash, time     bool
 	column         scalarColumn
 	parts          fielddecision.ScalarParts
 	summary        fielddecision.PartSummary
@@ -51,7 +54,7 @@ func (s *scalarSpelling) project(raw []byte, t fieldplan.HTTPScalarPlan, list, c
 		if len(raw) > maxDelimitedScalarBytes {
 			return scalarProjection{}
 		}
-		r = t.Text.StartPercentStream(t.Index, containerPlan)
+		r = t.Text.StartPercentStream(t.Index, fieldplan.PercentDecoders().Container)
 		if r.ObserveSpelling(t.Wire, nil) != nil {
 			return scalarProjection{}
 		}
@@ -68,11 +71,14 @@ func (s *scalarSpelling) project(raw []byte, t fieldplan.HTTPScalarPlan, list, c
 	}
 	x.column.source = f
 	x.parts = parts.state
+	x.dash = r.Forms&fieldplan.DashForm != 0 && r.RawBytes == 1
+	x.time = r.Forms&fieldplan.TimeForm != 0 && r.RawBytes == r.Bytes
+	carrier := r.RawBytes >= 8 && r.Forms&fieldplan.CarrierForm != 0 || r.RawBytes >= 28 && r.Forms&fieldplan.ArchiveForm != 0
 	x.summary = fielddecision.PartSummary{
 		Complete: f.Distribution.Complete, PairsOK: r.Pairs&(fieldplan.PairAlways|fieldplan.PairRepeated) == 0, WordsOK: r.Words&15 == 0,
-		Joined: r.Forms&1 != 0, NotLoopback: r.Words&16 == 0, Plain: r.Bytes == r.RawBytes,
-		Version: r.Forms&2 != 0, ZeroOnly: r.Mask[0]&(uint64(0x3fe)<<'0') == 0, Reserved: r.Classes&fieldplan.ScalarDestination != 0,
-		Qualified: f.Exact != 0, WireList: r.WireForms&2 != 0, PlainList: r.WireForms&1 != 0, PermitEscapes: allowPercent, Cookie: cookie,
+		Joined: r.Forms&fieldplan.JoinedForm != 0 && !carrier, NotLoopback: r.Words&16 == 0, Plain: r.Bytes == r.RawBytes,
+		Version: r.Forms&fieldplan.VersionForm != 0, ZeroOnly: r.Mask[0]&(uint64(0x3fe)<<'0') == 0, Reserved: r.Classes&fieldplan.ScalarDestination != 0,
+		Qualified: f.Exact != 0, WireList: r.WireForms&fieldplan.EscapedList != 0 && (r.RawBytes < 19 || r.WireForms&fieldplan.ListDate == 0), PlainList: r.WireForms&fieldplan.PlainList != 0, PermitEscapes: allowPercent, Cookie: cookie,
 		Pipe: maskHas(&r.Mask, '|'), Tilde: maskHas(&r.Mask, '~'), Colon: maskHas(&r.Mask, ':'), Comma: maskHas(&r.Mask, ','), ViewWidth: r.Bytes,
 	}
 	x.joined, x.listed = x.parts.Candidates(x.summary)

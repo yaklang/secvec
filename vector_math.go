@@ -111,3 +111,18 @@ const (
 	cleanDotTilde  = fielddecision.ScalarDotted
 	cleanTimestamp = fielddecision.ScalarTime
 )
+
+func zeroSignalLenAndEnt(rawLen int) (lenLog, ent float32) {
+	if rawLen <= 0 {
+		return 0, 0
+	}
+	if rawLen < len(scalarLenLog) {
+		lenLog = scalarLenLog[rawLen]
+	} else {
+		lenLog = float32(clamp01(math.Log1p(float64(rawLen)) / math.Log1p(4096)))
+	}
+	if rawLen > 1 {
+		ent = min(float32(0.50), 0.42*lenLog)
+	}
+	return lenLog, ent
+}

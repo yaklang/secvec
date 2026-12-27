@@ -20,6 +20,13 @@ func (c *scalarColumn) terminal() terminal {
 	return classifyTerminal(c.source.Terminal())
 }
 
+func (c *scalarColumn) window(symbols bool) ragel.SyntaxWindow {
+	if !symbols {
+		return ragel.SyntaxWindow{End: min(64, c.source.Distribution.Width)}
+	}
+	return c.source.Distribution.Syntax
+}
+
 func (c *scalarColumn) complete() bool {
 	return c.source.Distribution.Complete
 }
