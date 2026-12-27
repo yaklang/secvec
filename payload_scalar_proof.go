@@ -470,6 +470,9 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 				var original [3 * maxExpression]byte
 				if v, ok := views.text(raw, st, sc, true, original[:0]); ok && eqFoldASCII(v, b) {
 					b = v
+					// A different case-preserving spelling cannot borrow
+					// escape or transfer evidence from the folded track.
+					normFacts.record, normFacts.octets = nil, nil
 					// Strict decoding succeeded, so the spelling cannot
 					// contain a NUL that the private decoder would retain.
 					checkedPercent = true

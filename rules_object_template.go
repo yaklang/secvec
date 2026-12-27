@@ -1183,7 +1183,7 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 		(c0 == 'y' && len(b) >= 24 && (b[1]|32) == 'w') ||
 		(len(b) >= 28 && hessianMaskPossible(m)) ||
 		hits&(1<<deserBitNestedJSON) != 0 {
-		if chain := facts.escapedRecord(b, m); chain != "" {
+		if chain := facts.recordLabel(b, m); chain != "" {
 			return chain
 		}
 	}
@@ -1474,91 +1474,6 @@ func binaryNulDeserProof(raw []byte) scalarProof {
 		return scalarProof{ClassDeserialization, "python_pickle_frame_descriptor"}
 	}
 	return scalarProof{}
-}
-
-func verifyEscapedPickleOrNestedDeser(b []byte) string {
-	return verifyEscapedPickleOrNestedDeserMasked(b, nil)
-}
-
-func verifyEscapedPickleOrNestedDeserMasked(b []byte, m *[4]uint64) string {
-	return literalEvidence{}.escapedRecord(b, m)
-}
-
-func (facts literalEvidence) escapedRecord(b []byte, m *[4]uint64) string {
-	var low1 uint64 = ^uint64(0)
-	if m != nil {
-		low1 = m[1] | ((m[1] & 0x07fffffe) << 32)
-	}
-	// 1. Literal-escaped Pickle v0/v4/v5 streams (`cposix\nsystem\n(S'id'\ntR.`, `Cposix\nsystem\n...b.`, `\x8c\x02os\x8c\x06system\x93...`)
-	if (m == nil || (maskHas(m, '\\') && maskHas(m, '.') &&
-		((low1&systemLettersMask) == systemLettersMask || (low1&popenLettersMask) == popenLettersMask ||
-			(low1&evalLettersMask) == evalLettersMask || (low1&subprocLettersMask) == subprocLettersMask ||
-			(low1&builtinLettersMask) == builtinLettersMask))) &&
-		findByte(b, '\\') >= 0 && findByte(b, '.') > 0 {
-		var u1 [512]byte
-		view, _ := facts.octets.read(b, u1[:], false)
-		// If double-escaped (`\\n` -> `\n`), unescape one bounded literal layer
-		if findByte(view, '\\') >= 0 {
-			var u2 [512]byte
-			if next, _ := facts.octets.read(view, u2[:], true); len(next) > 0 {
-				view = next
-			}
-		}
-		if findByte(view, '\n') > 0 && (otHas(view, "cos\nsystem\n") || otHas(view, "cposix\nsystem\n") ||
-			otHas(view, "csubprocess\n") || otHas(view, "c__builtin__\n") || otHas(view, "cbuiltins\n")) &&
-			(otHas(view, "r.") || otHas(view, "b.")) {
-			return "python_pickle_escaped_v0_gadget"
-		}
-		if findByte(view, 0x8c) >= 0 && findByte(view, 0x93) > 0 && (otHas(view, "system") || otHas(view, "eval") || otHas(view, "popen")) {
-			return "python_pickle_escaped_v4_gadget"
-		}
-		if len(view) >= 12 && view[0] == 0x80 && view[1] >= 1 && view[1] <= 5 && otHas(view, "os.system") {
-			return "python_pickle_escaped_frame_gadget"
-		}
-	}
-	// 2. Binary/UTF-8 Pickle v4 header `\x80\x04\x95` (`0x80 0x04 0x95` or `0xc2 0x80 0x04 0xc2 0x95`) with pickle reduce
-	if ((b[0] == 0x80 && b[1] == 0x04 && b[2] == 0x95) || (len(b) > 5 && b[0] == 0xc2 && b[1] == 0x80 && b[2] == 0x04 && b[3] == 0xc2 && b[4] == 0x95)) &&
-		otHas(b, "pickle") && otHas(b, "reduce") {
-		return "python_pickle_frame_descriptor"
-	}
-	// 3. Caucho Hessian 1.0 stream header (`caucho Hessian 1.0` + `PriorityQueue`/`HashMap`)
-	if hessianMaskPossible(m) && facts.contains(b, 1<<factHessian|1<<factMap) {
-		return "java_hessian_1_gadget"
-	}
-	// 4. Nested JSON string or leading token wrapping Base64 Pickle (`gASV...`) or PHP `stdClass` carrying shell `cmd`
-	if sliceHasPrefixASCII(b, "gasv") {
-		end := 0
-		for end < len(b) && (isBase64AlphaNum(b[end]) || b[end] == '+' || b[end] == '/' || b[end] == '=') {
-			end++
-		}
-		if end >= 16 {
-			if _, _, threat := peelCleanBase64Deser(b[:end]); threat {
-				return "python_pickle_base64_gadget"
-			}
-		}
-	}
-	if b[0] == '{' && b[len(b)-1] == '}' {
-		if (low1 & gasvLettersMask) == gasvLettersMask {
-			if idx := otIndexAt(b, "\"gasv"); idx > 0 {
-				rest := b[idx+1:]
-				if q := findByte(rest, '"'); q >= 16 {
-					if _, _, threat := peelCleanBase64Deser(rest[:q]); threat {
-						return "nested_json_pickle_stream"
-					}
-				}
-			}
-		}
-		if (low1 & stdclassLettersMask) == stdclassLettersMask {
-			if otHas(b, "o:8:\\\"stdclass\\\"") && (otHas(b, "\\\"cmd\\\"") || otHas(b, "\\\\\\\"cmd\\\\\\\"")) && otHas(b, "id") {
-				return "nested_json_php_object_cmd"
-			}
-		}
-	}
-	// 5. Base64-encoded ASCII hex Java stream (`YWNlZDAwMDU...` -> `aced0005737200...`)
-	if sliceHasPrefixASCII(b, "ywnlzdawwdu") && len(b) >= 24 {
-		return "base64_hex_java_serialization_stream"
-	}
-	return ""
 }
 
 func (facts literalEvidence) classBinding(b []byte) bool {

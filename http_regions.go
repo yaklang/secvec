@@ -142,6 +142,8 @@ type HTTPRegionWorkspace struct {
 	scanner                       *ragel.RegionScanner
 	fieldPlans                    [4]*ragel.RegionPlan
 	visit                         ragel.RegionVisitor
+	receive                       ragel.RegionReceiver
+	cookieOutput                  cookieRecordOutput
 	engine                        *payloadRulesEngine
 	embed                         embedWorkspace
 	top                           ragel.RegionTopK
@@ -290,6 +292,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 		w.scanner = scanner
 		w.visit = w.consume
+		w.receive = w.cookieOutput.receive
 		if w.structure != nil {
 			if err := w.scanner.SetTokenPlan(w.structurePlan); err != nil {
 				return HTTPRegionReport{}, err
@@ -421,7 +424,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	// ones. Use the admitted byte count from framing, not a second walk.
 	w.delayKeys = w.delaySpectrum && (n >= 16 || w.budget.used > n*128) && cfg.Selection.MinK < n/2 &&
 		(cfg.Selection.ExpandAt > 0 || cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < n)
-	if err := w.scan(); err != nil {
+	if err := w.scan(rawReq); err != nil {
 		clear(w.late)
 		return HTTPRegionReport{}, err
 	}
@@ -569,7 +572,7 @@ func (w *HTTPRegionWorkspace) shareValueFacts(prev, next *httpFieldMeta) {
 
 // Only the original wire track may contribute a complete transfer.
 func (w *HTTPRegionWorkspace) wireProjection(m *httpFieldMeta, st *ragel.StreamStats) *fieldProjections {
-	if m != nil && (maskHas(&st.RawByteMask, '%') || maskHas(&st.RawByteMask, '\\') || maskHas(&st.NormByteMask, '\\')) {
+	if m != nil && (m == w.projections.meta && w.projections.records != nil || maskHas(&st.RawByteMask, '%') || maskHas(&st.RawByteMask, '\\') || maskHas(&st.NormByteMask, '\\')) {
 		return w.fieldViews(m)
 	}
 	return nil
@@ -644,6 +647,14 @@ func (w *HTTPRegionWorkspace) decodeLimit() int {
 // and deferred key receiver. Never retain input, policy or message limits
 // in a profile. A custom budget or content observer binds its own options.
 func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
+	w.cookieOutput = cookieRecordOutput{}
+	if err := w.bindFieldPlan(opts); err != nil {
+		return err
+	}
+	return w.scanner.SelectOutputs(w.receive)
+}
+
+func (w *HTTPRegionWorkspace) bindFieldPlan(opts ragel.StreamOptions) error {
 	if !w.context.screen || opts.MaxDecodeBytes != defaultHTTPScreenDecodeBytes ||
 		opts.CompactLargeOffsets || opts.ContentMinBytes != 0 {
 		return w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit)
@@ -667,7 +678,7 @@ func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
 	return w.scanner.BeginPlan(0, plan, ragel.RegionLimits{}, w.visit)
 }
 
-func (w *HTTPRegionWorkspace) scan() error {
+func (w *HTTPRegionWorkspace) scan(message []byte) error {
 	b := &w.frame.batch
 	e := w.engine
 	hasSyntaxPlan := (w.budget.dotQuote || w.budget.arguments) && w.structure == nil
@@ -1000,6 +1011,18 @@ func (w *HTTPRegionWorkspace) scan() error {
 			// themselves carry serialized form data. Keep the raw view
 			// and record any inferred conversion on the decoded view.
 			loc := b.slots[i].loc
+			if loc == LocCookie && len(raw) != 0 {
+				span := locateField(message, raw, &b.slots[i], fm)
+				start := -1
+				if span.End > span.Start {
+					start = span.Start
+				}
+				// Unmigrated vector and behavior consumers still subscribe
+				// to this lane. The record predicate is already discharged.
+				if err := w.scanner.OutputNext(ragel.RegionIdentity{Role: cookieOutputRole(fm), RawStart: start}, false); err != nil {
+					return err
+				}
+			}
 			// All profiles request lazy morphology. Only transport and
 			// the independent syntax observer vary across these lanes.
 			if needSyntax {
@@ -1145,6 +1168,12 @@ func (w *HTTPRegionWorkspace) beginRun(first int, head *httpFieldMeta) {
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
+	if output := &w.cookieOutput; output.ready {
+		output.ready = false
+		if output.index == i && output.role == cookieOutputRole(&w.views.fields[i]) {
+			w.fieldViews(&w.views.fields[i]).records = &output.records
+		}
+	}
 	w.resetPostC99Cache(i)
 	w.batchStart = i + 1
 	if head := &w.views.fields[i]; head.copies != 0 {

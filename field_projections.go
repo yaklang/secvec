@@ -13,6 +13,7 @@ type fieldProjections struct {
 	tokens      tokenObservations
 	selection   [2]uint8
 	octets      [2]octetTrack
+	records     *[2]recordProjection
 	peel        [2]ragel.LiteralView
 	peelReady   uint8
 	lane        [2]ragel.PercentProjection
@@ -36,6 +37,7 @@ type fieldProjections struct {
 
 func (v *fieldProjections) reset() {
 	v.fieldSource = nil
+	v.records = nil
 	v.tokens = tokenObservations{}
 	v.peelReady = 0
 	v.selection = [2]uint8{}

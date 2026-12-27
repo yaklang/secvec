@@ -642,10 +642,29 @@ defer func(){svprobe.Extent("percent.consume",src,p,readProbe)}()""")
     sources["mr/percent_plan"] = code
 
     code = sources["mr/escape_plan"]
-    sig = "func (p *EscapePlan) decode(dst, src []byte, seen *[4]uint64) ([]byte, uint8, bool, int) {"
+    sig = "func (p *EscapePlan) decode(dst, src []byte, seen *[4]uint64, reduce *octetReduction, base int) ([]byte, uint8, bool, int) {"
     code = patch(code, sig, sig.split(") (")[0]+''') (outProbe []byte,tagsProbe uint8,okProbe bool,endProbe int) {
  defer func(){svprobe.Extent("escape.consume",src,p,endProbe)}()''')
     sources["mr/escape_plan"] = code
+    # Region outputs run before the compatibility visitor. Attribute the
+    # derived reader to its logical field instead of the wire parser.
+    output = sources["mr/region_output"]
+    at = "if b.active || s.visit == nil {"
+    output = patch(output, at, at + """
+  outerProbe:=svprobe.Tracks(index,data,sc.NormBytes(),sc.B64Bytes())
+  roleProbe:="cookie"
+  switch b.field.Role {case 17:roleProbe="key";case 18:roleProbe="pair"}
+  svprobe.Role(roleProbe,"output")
+  svprobe.Add("output."+roleProbe,len(data))""")
+    at = "if b.exclusive || s.visit == nil {"
+    sources["mr/region_output"] = patch(output, at, "outerProbe.Leave()\n"+at)
+    sources["mr/lexical_output"] = inject(sources["mr/lexical_output"], "ReadWithMask",
+        'svprobe.Extent("lexical.independent",src,p,len(src))')
+    at = "p = *f.record"
+    source = patch(sources["field_record"], at, 'svprobe.Add("record.committed",len(b))\n' + at)
+    at = "p = f.independentRecord(b, m)"
+    source = patch(source, at, 'svprobe.Add("record.private",len(b))\n' + at)
+    sources["field_record"] = source
 
     track_readers(sources)
     sources["mr/literal_index"] = track_folded_search(sources["mr/literal_index"])

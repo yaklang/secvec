@@ -25,8 +25,6 @@ const (
 	factClassBinding
 	factRMI
 	factRMISink
-	factHessian
-	factMap
 	factFile
 	factDisposition
 	factPath
@@ -67,9 +65,6 @@ var coreLiterals = append(prototypeLiterals[:len(prototypeLiterals):len(prototyp
 	{Bit: factRMI, Text: "unicastref"},
 	{Bit: factRMISink, Text: "dgcimpl_stub"},
 	{Bit: factRMISink, Text: "remoteobjectinvocationhandler"},
-	{Bit: factHessian, Text: "hessian 1.0"},
-	{Bit: factMap, Text: "java.util.priorityqueue"},
-	{Bit: factMap, Text: "java.util.hashmap"},
 	{Bit: factFile, Text: "file"},
 	{Bit: factDisposition, Text: "disp"},
 	{Bit: factPath, Text: ":path"},
@@ -130,6 +125,7 @@ var fieldLiterals = func() []ragel.LiteralBit {
 // inherit a negative result from a different view or a partial scan.
 type literalEvidence struct {
 	octets *octetTrack
+	record *recordProjection
 	source ragel.LiteralProjection
 	bits   uint64
 	size   int

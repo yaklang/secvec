@@ -201,6 +201,7 @@ type httpFieldMeta struct {
 	identifier, filename, formPlus, escapedLetters bool
 	dotQuote, privateSyntax, unfolded, pagePart    bool
 	fileContent, fastScalar, terminalCommand       bool
+	cookieFragment                                 bool
 	argument                                       ragel.SyntaxLanguage
 	component, envelope                            uint8
 	layoutEscapes                                  uint16

@@ -149,8 +149,10 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			}
 			pb.stats.CookieFragments++
 			if screen {
+				pb.current.cookieFragment = true
 				pb.current.terminalCommand = !item.First && item.Equal < 0 && fragmentOperation(pair, item.Has(cookieTerminal))
 				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
+				pb.current.cookieFragment = false
 				pb.current.terminalCommand = false
 				count++
 			}

@@ -19,9 +19,6 @@ var errNoDecisions = errors.New("no fielddecision production sources")
 
 func TestFieldDecisionContract(t *testing.T) {
 	err := checkDecisions(os.DirFS("."))
-	if errors.Is(err, errNoDecisions) {
-		t.Skip(err) // The checker can be exercised before the first consumer lands.
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
