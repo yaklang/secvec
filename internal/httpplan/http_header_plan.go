@@ -1,6 +1,9 @@
 package httpplan
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // Roles choose the consumer. Trust classification and the legacy
 // projection are independent properties of the same wire name.
@@ -203,6 +206,16 @@ func compileHTTPDirection(headers *ragel.HeaderPlan, response bool, terms map[ra
 	})
 	if err != nil {
 		panic(err)
+	}
+	if !response {
+		names, err := fieldplan.ProtocolBook().BindHeaders(headers)
+		if err != nil {
+			panic(err)
+		}
+		p, err = p.WithValues(names)
+		if err != nil {
+			panic(err)
+		}
 	}
 	return p
 }

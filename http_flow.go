@@ -677,11 +677,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 		// Retain just the completed role on its originating field. The
 		// scanner can admit short values without a syntax callback.
-		addTypedHeader := func(name string, value []byte, admit bool) {
+		addTypedHeader := func(name string, value []byte, admit bool, protocolID uint16) {
 			proof := screen != nil && headerOperation(name, value)
 			if admit || proof {
 				pBatch.current.terminalCommand = proof
+				pBatch.current.protocolID = protocolID
 				addHeaderParam(name, value)
+				pBatch.current.protocolID = 0
 				pBatch.current.terminalCommand = false
 			}
 		}
@@ -801,7 +803,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 			if validName && field.Role == httpplan.HeaderParameter && (!unfoldHdrs || !startsContinuation(remLines)) {
 				if len(vBytes) > 0 && field.ValueTags&httpplan.MarkParameter != 0 {
-					addTypedHeader(httpplan.RequestHeaderPlan().Name(field.ID), vBytes, true)
+					addTypedHeader(httpplan.RequestHeaderPlan().Name(field.ID), vBytes, true, control.ExactID)
 				}
 				continue
 			}
@@ -863,7 +865,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if requestMedia.isRPC(screen != nil) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.95
 				}
-				addTypedHeader("content-type", vBytes, hasDelimiter)
+				addTypedHeader("content-type", vBytes, hasDelimiter, control.ExactID)
 			case httpplan.HeaderRPC, httpplan.HeaderConnect:
 				if screen != nil {
 					if field.Role == httpplan.HeaderRPC {
@@ -896,7 +898,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				addHeaderParam("user-agent", vBytes)
 			case httpplan.HeaderAcceptLanguage:
 				hasAcceptLang = true
-				addTypedHeader("accept-language", vBytes, field.ValueTags&httpplan.MarkValue != 0)
+				addTypedHeader("accept-language", vBytes, field.ValueTags&httpplan.MarkValue != 0, control.ExactID)
 			case httpplan.HeaderFetchMode:
 				hasSecFetch = true
 				markerConflict = markerConflict || fetchMode != nil
@@ -922,7 +924,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				prev := len(pBatch.slots)
 				if len(authVal) > 0 {
-					addTypedHeader(httpplan.RequestHeaderPlan().Name(field.ID), authVal, true)
+					addTypedHeader(httpplan.RequestHeaderPlan().Name(field.ID), authVal, true, 0)
 				}
 				if screen != nil && (authHdrCount > 1 || (field.Role == httpplan.HeaderAPIKey && httpEqualFold(vBytes, "null"))) {
 					slot := -1
@@ -1184,7 +1186,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pingTarget = vBytes
 				}
 				if len(vBytes) > 0 && headerParameterValue(&field, vBytes) {
-					addTypedHeader(pBatch.projectedHeaderName(field.ID, kLow), vBytes, true)
+					addTypedHeader(pBatch.projectedHeaderName(field.ID, kLow), vBytes, true, control.ExactID)
 				}
 			}
 		}

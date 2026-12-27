@@ -840,7 +840,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 					}
 				}
 				if b.slots[i].loc == LocHeader {
-					if entry, ok := w.lookupHTTPConstHeader(i, raw, allowRecurringHdr); ok {
+					if entry, ok := w.headerProtocolEntry(i, len(raw), allowRecurringHdr); ok {
 						if w.structure != nil {
 							w.views.fields[i].fastScalar = true
 						}
@@ -2023,28 +2023,22 @@ func isStrictCleanISOTimestamp(raw []byte) bool {
 	return false
 }
 
-func (w *HTTPRegionWorkspace) lookupHTTPConstHeader(index int, raw []byte, allowRecurringHdr bool) (*httpConstHeaderEntry, bool) {
+func (w *HTTPRegionWorkspace) headerProtocolEntry(index, width int, allowRecurringHdr bool) (*httpConstHeaderEntry, bool) {
 	f := &w.frame.batch.slots[index]
-	if len(raw) != len(f.value) {
-		return nil, false
-	}
-	switch f.name {
-	case "sec-ch-ua-platform", "sec-ch-ua-mobile", "priority", "cache-control",
-		"accept-encoding", "accept", "accept-language", "content-type":
-	default:
-		return nil, false
-	}
-	if !allowRecurringHdr && len(raw) >= 8 && recurringHeader(f.name) {
-		return nil, false
-	}
 	m := &w.views.fields[index]
+	if m.protocolID == 0 || f.loc != LocHeader || width != len(f.value) {
+		return nil, false
+	}
+	if !allowRecurringHdr && width >= 8 && recurringHeader(f.name) {
+		return nil, false
+	}
 	if m.identifier || m.component != httpValueOnly || m.container != httpOpaque || m.terminalCommand ||
 		m.filename || m.fileContent || m.literal || m.dotQuote || m.argument != 0 ||
 		m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.markdown || m.plainText ||
 		m.invalidEscapes != 0 || w.context.settings.observe(index) {
 		return nil, false
 	}
-	return protocolEntry(fieldplan.ProtocolBook().Dictionary(f.name).Lookup(raw))
+	return protocolEntry(int(m.protocolID))
 }
 
 func hasACEDPrefix(b []byte) bool {
