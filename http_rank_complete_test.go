@@ -16,12 +16,25 @@ func TestFullRankWithoutSource(t *testing.T) {
 	if featureplan.Eager {
 		t.Skip("requires the demand-driven plan")
 	}
+	for _, screen := range []bool{false, true} {
+		testFullRankWithoutSource(t, screen)
+	}
+}
+
+func testFullRankWithoutSource(t *testing.T, screen bool) {
+	t.Helper()
 	e := getRulesEngine()
 	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
 		for _, delay := range []bool{false, true} {
 			for _, loc := range []ParamLocation{LocCookie, LocBody} {
 				input := []string{"shade#", "indigo#", "spring%23"}
 				w := HTTPRegionWorkspace{engine: e, effectPlan: compileHTTPFieldEffects(e), delaySpectrum: delay, deferRawSketch: delay, delayKeys: delay, collectGlobal: true, collectWindows: true}
+				if screen {
+					input[2] = "spring#"
+					w.context.screen = true
+					w.context.active = true
+					w.values.active, w.values.filtering, w.values.lazyRatios = true, true, true
+				}
 				var err error
 				w.scanner, err = p.NewRegionScanner()
 				if err != nil {
@@ -30,7 +43,9 @@ func TestFullRankWithoutSource(t *testing.T) {
 				defer w.scanner.Close()
 				w.views.groups = make(map[httpGroup]httpGroupStats)
 				w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
-				w.visit = func(i int, _ []byte, _ *ragel.Scratch) { t.Fatalf("unexpected raw visit %d, loc %v", i, loc) }
+				w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
+					t.Fatalf("unexpected raw visit %d, loc %v screen %v fx %+v", i, loc, screen, w.postCache.effects)
+				}
 				if err = w.top.Reset(ragel.RegionSelection{MinK: len(input), MaxK: len(input)}); err != nil {
 					t.Fatal(err)
 				}
@@ -70,7 +85,7 @@ func TestFullRankWithoutSource(t *testing.T) {
 					t.Fatal(err)
 				}
 				for i, v := range input {
-					w.views.fields = append(w.views.fields, httpFieldMeta{nameBinding: bindingReady, component: httpValueOnly})
+					w.views.fields = append(w.views.fields, httpFieldMeta{literal: screen && loc == LocBody, nameBinding: bindingReady, component: httpValueOnly})
 					w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: loc, name: "palette", value: strings.Repeat(".", len(v))})
 					if ok, err := w.scanner.Push(i, []byte(v)); !ok || err != nil {
 						t.Fatal(i, err)

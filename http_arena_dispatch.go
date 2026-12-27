@@ -215,58 +215,17 @@ func canSkipZeroSignalIsland(w *HTTPRegionWorkspace, index int, raw []byte, f ht
 	if meta.textPair || meta.fileContent || c.xml || meta.residual || meta.invalidEscapes != 0 {
 		return false
 	}
-	if st.NullBytes != 0 || st.HighBytes != 0 || st.NormHighBytes != 0 ||
-		st.Backslashes != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0 ||
-		st.EvasionUnicodeHits != 0 || st.CommentHits != 0 || st.HasFences ||
-		st.RawMaxBracketNest >= morpheme.MaxExprStackDepth || st.BytesTotal != len(raw) {
+
+	q := islandRequests(meta, st, len(raw))
+	if q&islandRequired != 0 {
 		return false
 	}
-	singleURL := st.HasDecoded || st.URLEncBytes != 0
-	if singleURL {
-		if !st.SingleLayerURL || !st.NormValidUTF8 || meta.layers > 1 ||
-			st.BytesTotal-st.NormLen != 2*(st.URLEncBytes/3) ||
-			maskHas(&st.NormByteMask, '%') ||
-			(st.NormByteMask[2]|st.NormByteMask[3]) != 0 {
-			return false
-		}
-	}
-	const forbidden0Base = 1<<';' | 1<<'>' | 1<<'<' | 1<<'=' | 1<<'\'' | 1<<'"' | 1<<'(' | 1<<')' |
-		1<<'$' | 1<<'#' | 1<<'&' | 1<<'*' | 1<<'?' | 1<<'\r' | 1<<'\n' |
-		((uint64(1)<<32 - 1) &^ (1 << '\t'))
-	const forbidden1 = 1<<('\\'-64) | 1<<('|'-64) | 1<<('`'-64) | 1<<('{'-64) | 1<<('}'-64) |
-		1<<('['-64) | 1<<(']'-64)
-	m0 := st.RawByteMask[0] | st.NormByteMask[0]
-	m1 := st.RawByteMask[1] | st.NormByteMask[1]
-	forbidden0 := uint64(forbidden0Base)
-	if !singleURL {
-		forbidden0 |= 1 << '%'
-	}
-	if (m0&forbidden0) != 0 || (m1&forbidden1) != 0 || (st.RawByteMask[2]|st.RawByteMask[3]) != 0 {
+	if q&islandTransfer != 0 && morpheme.MayHaveTextTransferASCII(raw) {
 		return false
 	}
-	if transferShape(st) {
-		if singleURL || !st.ValidUTF8 || st.HighBytes != 0 || st.Backslashes != 0 ||
-			st.RawByteMask[0]&(1<<'%'|1<<'+') != 0 ||
-			morpheme.MayHaveTextTransferASCII(raw) {
-			return false
-		}
-	}
-	if (m0&(1<<'.')) != 0 && (mappingTrack(st.RawTrim, st.RawByteMask, false) || (singleURL && mappingTrack(st.NormTrim, st.NormByteMask, false))) {
-		return false
-	}
-	totalSpaces := st.Spaces + st.NormSpaces
-	if totalSpaces > 0 && ((st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9') ||
-		(singleURL && st.NormTrim.FirstByte >= '0' && st.NormTrim.FirstByte <= '9')) {
-		return false
-	}
-	if totalSpaces > 0 && (m0&(1<<'/')) != 0 {
-		if singleURL || (cmdSlashTrack(st.RawTrim, st.RawByteMask) && w.islandHead(index, st, raw, false)&headCmd != 0) {
-			return false
-		}
-	}
-	if (m0&(1<<'.')) != 0 && (totalSpaces > 0 || (m0&(1<<'+'|1<<'\t')) != 0) &&
-		(m0&(1<<',')) == 0 {
-		if singleURL || (qualifiedTrack(st.RawTrim, m0) && w.islandHead(index, st, raw, false)&headQualified != 0) {
+	if q&(islandCommand|islandQualified) != 0 {
+		h := w.islandHead(index, st, raw, false)
+		if q&islandCommand != 0 && h&headCmd != 0 || q&islandQualified != 0 && h&headQualified != 0 {
 			return false
 		}
 	}

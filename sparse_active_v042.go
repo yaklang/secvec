@@ -1678,17 +1678,7 @@ func isCleanCookiePostC99URL(sc *ragel.Scratch, raw []byte, meta *httpFieldMeta,
 }
 
 func isCleanSingleLayerCookieURL(n int, layers uint8, sc *ragel.Scratch, st *ragel.StreamStats) bool {
-	if st.Backslashes != 0 || maskHas(&st.NormByteMask, '%') || st.BytesTotal != n {
-		return false
-	}
-	if (st.SingleLayerURL || plainURLWidth(n, st)) && layers <= 1 &&
-		st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3) {
-		return true
-	}
-	pcts := int(st.Freq['%'])
-	return st.QueryPlusDecoded && st.NestedLayers <= 2 && layers <= 2 &&
-		pcts > 0 && st.URLEncBytes == 3*pcts && st.BytesTotal-st.NormLen == 2*pcts &&
-		simpleEscapeSpelling(sc.ProjectLiterals(ragel.TrackRaw, n))
+	return singleLayerCookie(n, int(layers), st, sc.ProjectLiterals(ragel.TrackRaw, n))
 }
 
 func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta, sc *ragel.Scratch, raw, view []byte, hasNorm bool, name string, rm, vm *[4]uint64, wire, projection *cookieViewFacts, eng *payloadRulesEngine) bool {
@@ -1853,15 +1843,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 	}
 	isCookiePair := meta.component == httpPair && f.loc == LocCookie && meta.argument == 0
 	isAcceptStar := f.loc == LocHeader && f.name == "accept"
-	cleanUTF8 := (st.HighBytes == 0 && st.NormHighBytes == 0) ||
-		(st.ValidUTF8 && (!st.HasDecoded || st.NormValidUTF8) && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 &&
-			!maskHas(&st.RawByteMask, 0xc2) && !maskHas(&st.RawByteMask, 0xe2) && !maskHas(&st.RawByteMask, 0xef) &&
-			!maskHas(&st.NormByteMask, 0xc2) && !maskHas(&st.NormByteMask, 0xe2) && !maskHas(&st.NormByteMask, 0xef))
-	if (meta.component != httpValueOnly && !isCookiePair) || meta.filename || meta.fileContent ||
-		meta.truncated || meta.broken || meta.conflict || meta.invalidEscapes != 0 ||
-		len(raw) == 0 || st.BytesTotal != len(raw) ||
-		st.NullBytes != 0 || !cleanUTF8 ||
-		(st.CommentHits != 0 && !isAcceptStar) || st.HexUniEsc != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 {
+	if !spellingPrerequisites(meta, st, len(raw), isCookiePair, isAcceptStar) {
 		return false
 	}
 	rm := &st.RawByteMask
@@ -1875,10 +1857,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 	}
 
 	// 1. Exact O(1) StreamStats bitmask mirror of captureObfuscation (http_behavior.go:1138-1194).
-	const syntax0 = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'>' | 1<<'(' | 1<<'=' | 1<<':' | 1<<'+' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*' | 1<<'%' | 1<<'$' | 1<<'\'' | 1<<'"' | 1<<8 | 1<<'\f' | 1<<'\v'
-	const syntax1 = 1<<('|'&63) | 1<<(0x60&63) | 1<<('{'&63) | 1<<('['&63) | 1<<('@'&63)
-	if !isCookiePair && (f.loc != LocHeader || f.name != "user-agent") && len(raw) <= 4096 && (rm[0]|vm[0])&syntax0 == 0 && (rm[1]|vm[1])&syntax1 == 0 &&
-		!maskHas(rm, '\\') && !maskHas(vm, '\\') &&
+	if !isCookiePair && (f.loc != LocHeader || f.name != "user-agent") && unstructuredSpelling(len(raw), rm, vm) &&
 		w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, view, rm, vm) &&
 		!(st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm)) &&
 		!(len(raw) >= 6 && len(raw) <= 64 && (raw[0] == '/' || sliceHasPrefixASCII(raw, "http/"))) {

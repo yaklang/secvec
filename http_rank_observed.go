@@ -109,7 +109,7 @@ func (w *HTTPRegionWorkspace) requiredRank(loc ParamLocation, m *httpFieldMeta, 
 	return w.ranker.mayExceedZeroSignalBand0(st)
 }
 
-func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, fx fielddecision.Effects, choice projectionChoice) bool {
+func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, fx fielddecision.Effects, choice projectionChoice, plan rankPlan, risk float32) bool {
 	if w.needsBroadScreening() || m.truncated || m.broken || m.overflow || m.noTrack || m.conflict || m.invalidEscapes != 0 || m.terminalCommand {
 		return false
 	}
@@ -124,7 +124,8 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 			m.literal || !st.ValidUTF8 || st.BytesTotal < 16
 	}
 	if choice == 0 {
-		return false
+		screen := rankScreen{loc: loc, watchIsland: w.context.xml || w.context.settings.observe(out.Index()), fx: fx, plan: plan}
+		return screen.ready(out, st, m, &w.rankOutput.value, risk)
 	}
 	// A zero-width interior satisfies only the exact two-byte
 	// obfuscation witness. All independent checks must be inactive.
@@ -218,7 +219,7 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		risk = maxParamSlotAttack(&r.value)
 	}
 	d.projected = true
-	if m.copies != 0 || d.shared != nil || d.header != nil || d.memo >= 0 || w.values.active && risk >= minHTTPValueRisk || !w.finishedRole(out, loc, m, st, fx, choice) {
+	if m.copies != 0 || d.shared != nil || d.header != nil || d.memo >= 0 || w.values.active && risk >= minHTTPValueRisk || !w.finishedRole(out, loc, m, st, fx, choice, plan, risk) {
 		return false
 	}
 	neutral := w.context.active && w.context.screen && !m.identifier && risk < minHTTPValueRisk && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, risk) && (fx.Zero || out.ChainFree(ragel.TrackRaw))

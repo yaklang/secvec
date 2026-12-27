@@ -335,7 +335,10 @@ func hasRawOnlyPercentProofCue(raw []byte, rm, nm *[4]uint64) bool {
 }
 
 func mayBeEncodedScalarMask(raw []byte, m *[4]uint64) bool {
-	return len(raw) >= 8 && len(raw) <= 384 &&
+	return encodedScalarShape(len(raw), m)
+}
+func encodedScalarShape(n int, m *[4]uint64) bool {
+	return n >= 8 && n <= 384 &&
 		(m[2]|m[3]) == 0 && (m[0]&nonEncodedScalarMask0) == 0 && (m[1]&nonEncodedScalarMask1) == 0
 }
 
