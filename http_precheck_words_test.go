@@ -90,6 +90,14 @@ func TestHTTPPreWordDeclarations(t *testing.T) {
 	}
 }
 
+// This test-only oracle has direct access to the completed synthetic
+// spelling. It does not use the compiled prefix declaration.
+func referenceIdentifierWord(view []byte, part ragel.WordSpan) bool {
+	run := view[part.Start:part.End]
+	return part.Hits == 0 && !hasMagicB64OrSerLead(run) &&
+		!(len(run) >= 8 && run[0] == 'P' && (run[1] == 'D' || run[1] == 'H'))
+}
+
 func TestHTTPPreWordIdentifier(t *testing.T) {
 	var engine payloadRulesEngine
 	if allIdentRunsPassEngine3Gram(nil, nil) || !allIdentRunsPassEngine3Gram(nil, &engine) {
@@ -100,9 +108,8 @@ func TestHTTPPreWordIdentifier(t *testing.T) {
 		for n := 1; n <= len(name); n++ {
 			b := []byte("May " + name[:n] + " garden")
 			part := ragel.WordSpan{Start: 4, End: 4 + n}
-			run := b[part.Start:part.End]
-			want := !hasMagicB64OrSerLead(run) && !(n >= 8 && run[0] == 'P' && (run[1] == 'D' || run[1] == 'H'))
-			if cleanIdentifierSpan(b, part) != want || allIdentRunsPassEngine3Gram(b, &engine) != want {
+			want := referenceIdentifierWord(b, part)
+			if allIdentRunsPassEngine3Gram(b, &engine) != want {
 				t.Fatalf("identifier %d at length %d changed", i, n)
 			}
 		}
@@ -126,20 +133,143 @@ func TestHTTPPreWordAllocations(t *testing.T) {
 }
 
 // Tags, trigram hits and offsets alone cannot distinguish these two
-// spellings. A text or segment reader must also project the prefix class
-// before its legacy span-only adapter can retire.
+// spellings. All three producers must supply the same prefix class.
 func TestHTTPPreWordPrefixEvidence(t *testing.T) {
 	p := compileIdentifierPlan(&identRejectTable{})
 	var f [2]ragel.WordFacts
 	for i, b := range [][]byte{[]byte("PHGarden"), []byte("phGarden")} {
 		reader := identifierPreWords.Start(p)
 		if reader.Feed(b, true, func(x ragel.WordFacts) bool { f[i] = x; return true }) != 0 ||
-			cleanIdentifierSpan(b, f[i].WordSpan) != acceptIdentifierWord(f[i]) {
-			t.Fatal("prefix adapter disagreed with streamed facts")
+			referenceIdentifierWord(b, f[i].WordSpan) != acceptIdentifierWord(f[i]) {
+			t.Fatal("word facts disagreed with the spelling oracle")
+		}
+		text := cookieWordsOnly.Start(p)
+		list := cookieParts.Start(p)
+		var a, z ragel.WordFacts
+		textStop, textStatus := text.FeedWordPrefixes(b, true, identifierLeadForms, func(v ragel.WordFacts) bool {
+			a = v
+			return true
+		})
+		listStop, listStatus := list.FeedWordPrefixes(append(b, '|', 'a'), nil, true, identifierLeadForms, func(v ragel.WordFacts) bool {
+			if v.Start == 0 {
+				z = v
+			}
+			return true
+		})
+		if textStop || listStop || textStatus != 0 || listStatus != 0 {
+			t.Fatal("invalid test projection")
+		}
+		first := f[i]
+		first.Final = false // the list's first word ends at a separator
+		if a != f[i] || z != first {
+			t.Fatal("word producers disagreed on identical spelling")
 		}
 	}
 	if f[0].WordSpan != f[1].WordSpan || f[0].Prefix == f[1].Prefix ||
 		acceptIdentifierWord(f[0]) || !acceptIdentifierWord(f[1]) {
 		t.Fatal("lost case-sensitive prefix evidence")
+	}
+}
+
+func TestHTTPPreWordAdmissionViews(t *testing.T) {
+	var engine payloadRulesEngine
+	engine.identifierWords = compileIdentifierPlan(&engine.identRejectPairs)
+	w := &HTTPRegionWorkspace{engine: &engine}
+	defer w.Close()
+
+	// The same spelling has a different word boundary on the wire and
+	// in the case-preserving projection. Only the chosen view can reject.
+	for i, c := range []struct {
+		raw, view       string
+		encoded, reject bool
+	}{
+		{"oak %50HGarden elm", "oak %50HGarden elm", false, false},
+		{"oak %50HGarden elm", "oak PHGarden elm", true, true},
+		{"oak %70HGarden elm", "oak pHGarden elm", true, false},
+		{"oak%20PHGard%65n", "oak PHGarden", true, true},
+		{"oak%20PHGard%65", "oak PHGarde", true, false},
+		{"phGarden", "phGarden", false, false},
+		{"PHGarden", "PHGarden", false, true},
+	} {
+		for _, p := range []*ragel.TextPlan{cookieWordsOnly, cookieRecordText, displayText, tagText} {
+			var m httpFieldMeta
+			x, ok := w.projectAdmission(&m, 0, []byte(c.raw), c.encoded, p)
+			if !ok || x.wordRejected != c.reject || string(x.view) != c.view || x.mask != ragel.BuildByteSetMask(c.view) {
+				t.Fatalf("wrong admission projection in case %d", i)
+			}
+			if c.encoded && (p == cookieWordsOnly || p == cookieRecordText) {
+				v := &w.fieldViews(&m).lane[0]
+				if !v.CoversLexicon(recordWords, x.view) {
+					t.Fatal("word rejection truncated the independent lexical layer")
+				}
+			}
+		}
+	}
+
+	for i, c := range []struct {
+		raw, view string
+		accept    bool
+	}{
+		{"oak|PHGarden", "oak|PHGarden", false},
+		{"oak|phGarden", "oak|phGarden", true},
+		{"PHGarden%7Celm", "PHGarden|elm", false},
+		{"phGarden%7Celm", "phGarden|elm", true},
+		{"oak%2fPHGarden|elm", "oak/PHGarden|elm", false},
+		{"oak%2fphGarden|elm", "oak/phGarden|elm", true},
+	} {
+		raw := []byte(c.raw)
+		mask := ragel.BuildByteSetMask(c.raw)
+		var m httpFieldMeta
+		if w.cookieListField(&m, 1, raw, &mask) != c.accept {
+			t.Fatalf("changed list decision in case %d", i)
+		}
+		if c.view != c.raw {
+			v := &w.fieldViews(&m).lane[0]
+			view, _, ok, known := v.Read(printableCookiePlan)
+			if !ok || !known || string(view) != c.view || !v.CoversLexicon(recordWords, view) {
+				t.Fatalf("lost list view in case %d", i)
+			}
+		}
+	}
+}
+
+func TestHTTPPreWordDecodedLabel(t *testing.T) {
+	var engine payloadRulesEngine
+	engine.identifierWords = compileIdentifierPlan(&engine.identRejectPairs)
+	for i, c := range []struct {
+		value string
+		admit bool
+	}{
+		{"oak PHGarden", false}, {"oak phGarden", true}, {"oak PHGarde", true},
+		// No space means this label does not request the identifier plan.
+		{"PHGarden", true},
+	} {
+		v := []byte("{\"lake\":\"" + c.value + "\"}")
+		raw := []byte(base64.StdEncoding.EncodeToString(v))
+		var m httpFieldMeta
+		got := m.labelRoles(raw, &engine)
+		if got&labelHeader == 0 || (got&labelAdmission != 0) != c.admit {
+			t.Fatalf("wrong label role in case %d", i)
+		}
+	}
+}
+
+func TestHTTPPreWordSubscribedAllocations(t *testing.T) {
+	var engine payloadRulesEngine
+	engine.identifierWords = compileIdentifierPlan(&engine.identRejectPairs)
+	w := &HTTPRegionWorkspace{engine: &engine}
+	defer w.Close()
+	val := []byte("oak%20%50HGarden%20elm")
+	list := []byte("PHGarden%7Celm")
+	mask := ragel.BuildByteSetMask(string(list))
+	label := []byte(base64.StdEncoding.EncodeToString([]byte("{\"lake\":\"oak PHGarden\"}")))
+	var m, n, l httpFieldMeta
+	var ok bool
+	if a := testing.AllocsPerRun(20, func() {
+		m, n, l = httpFieldMeta{}, httpFieldMeta{}, httpFieldMeta{}
+		x, valid := w.projectAdmission(&m, 0, val, true, cookieWordsOnly)
+		ok = valid && x.wordRejected && !w.cookieListField(&n, 1, list, &mask) && l.labelRoles(label, &engine)&labelAdmission == 0
+	}); a != 0 || !ok {
+		t.Fatalf("unexpected subscribed result or allocations (%g)", a)
 	}
 }

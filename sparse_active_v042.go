@@ -863,16 +863,6 @@ func (x *httpWordFacts) projectHTTPWords(raw []byte, tables *httpFastScalarTable
 	x.mask, x.symbols, x.pairs = it.Mask, it.Count, it.Pairs
 }
 
-// The TextReader and SegmentReader adapters still expose only a WordSpan.
-// Preserve their prefix check until the owning plans provide prefix facts.
-func cleanIdentifierSpan(view []byte, part ragel.WordSpan) bool {
-	w := ragel.WordFacts{WordSpan: part}
-	if part.Hits == 0 && part.End-part.Start >= 4 {
-		w.Prefix, _ = identifierLeadForms.PrefixClasses(view[part.Start : part.Start+min(5, part.End-part.Start)])
-	}
-	return acceptIdentifierWord(w)
-}
-
 func allIdentRunsPassEngine3Gram(view []byte, eng *payloadRulesEngine) bool {
 	if eng == nil {
 		return false

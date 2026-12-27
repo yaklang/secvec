@@ -83,8 +83,8 @@ type admissionText struct {
 	wordRejected bool
 }
 
-// The word observer only reads the completed span. A failed item or word
-// must not truncate the transport layer needed by the later region visitor.
+// Prefix classes and trigrams refer to the same emitted word. A failed
+// word must not truncate the transport needed by the later region visitor.
 func (w *HTTPRegionWorkspace) projectAdmission(m *httpFieldMeta, lane int, raw []byte, encoded bool, p *ragel.TextPlan) (admissionText, bool) {
 	var words *ragel.WordPlan
 	if w.engine != nil {
@@ -105,11 +105,8 @@ func (w *HTTPRegionWorkspace) projectAdmission(m *httpFieldMeta, lane int, raw [
 	} else {
 		r = p.Start(words)
 	}
-	status := r.Feed(raw, true, func(part ragel.WordSpan) {
-		if !x.wordRejected && !cleanIdentifierSpan(x.view, part) {
-			x.wordRejected = true
-		}
-	})
+	var status ragel.GrammarStatus
+	x.wordRejected, status = r.FeedWordPrefixes(raw, true, identifierLeadForms, acceptIdentifierWord)
 	x.classes, x.forms, x.mask = r.Classes, r.Forms, r.Mask
 	if encoded {
 		a.layer = r.Projection()
@@ -262,12 +259,7 @@ func (m *httpFieldMeta) labelRoles(raw []byte, eng *payloadRulesEngine) byte {
 		words = eng.identifierWords
 	}
 	r := cookieRecordText.Start(words)
-	reject := false
-	status := r.Feed(view, true, func(part ragel.WordSpan) {
-		if !reject && !cleanIdentifierSpan(view, part) {
-			reject = true
-		}
-	})
+	reject, status := r.FeedWordPrefixes(view, true, identifierLeadForms, acceptIdentifierWord)
 	if status != 0 || r.Classes&textPrototype != 0 {
 		return m.labelRecord
 	}

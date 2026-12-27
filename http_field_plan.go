@@ -125,12 +125,6 @@ func (w *HTTPRegionWorkspace) cookieListField(meta *httpFieldMeta, lane int, raw
 		return false
 	}
 	view, vm := raw, rm
-	reject := false
-	check := func(part ragel.WordSpan) {
-		if !reject && !cleanIdentifierSpan(view, part) {
-			reject = true
-		}
-	}
 	if maskHas(rm, '%') {
 		a := w.reserveLayer(meta, lane, n)
 		view = a.data[:n]
@@ -138,7 +132,7 @@ func (w *HTTPRegionWorkspace) cookieListField(meta *httpFieldMeta, lane int, raw
 		if err := field.ObserveLexicon(recordWords, &a.words); err != nil {
 			panic(err)
 		}
-		status := field.Feed(raw, true, check)
+		reject, status := field.FeedWordPrefixes(raw, true, identifierLeadForms, acceptIdentifierWord)
 		a.layer = field.Projection()
 		w.fieldViews(meta).lane[0] = a.layer
 		if status != 0 || reject || field.Parts.Bits[0]&(1<<factPrototype) != 0 {
@@ -147,7 +141,8 @@ func (w *HTTPRegionWorkspace) cookieListField(meta *httpFieldMeta, lane int, raw
 		view, vm = view[:field.Parts.Bytes], &field.Parts.Mask
 	} else {
 		cur := cookieParts.Start(eng.identifierWords)
-		if cur.Feed(raw, nil, true, check) != 0 || reject || cur.Bits[0]&(1<<factPrototype) != 0 {
+		reject, status := cur.FeedWordPrefixes(raw, nil, true, identifierLeadForms, acceptIdentifierWord)
+		if status != 0 || reject || cur.Bits[0]&(1<<factPrototype) != 0 {
 			return false
 		}
 	}
