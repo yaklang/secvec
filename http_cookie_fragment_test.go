@@ -107,3 +107,76 @@ func TestCookieFragmentCompoundCues(t *testing.T) {
 		}
 	}
 }
+
+// Compare the actual screen grammar with an independent raw-span oracle.
+// A separator hidden inside a pending key must be forgotten on assignment.
+// The same mark followed by an ordinary byte is internal to a fragment.
+func TestCookieFragmentRawBoundaries(t *testing.T) {
+	check := func(k int, text string) {
+		raw := []byte(text)
+		batch := screenCookieFields.Read(raw)
+		var expected []ragel.CookieEvent
+		var ev ragel.CookieEvent
+		for batch.Next(&ev, nil, false) {
+			s := text[ev.Start:ev.End]
+			later := !ev.First && ev.Equal < 0
+			terminal := later && (strings.ContainsAny(s, " \t") || s == "whoami" || s == "printenv")
+			compound := later && (strings.ContainsAny(s, " \t|&") ||
+				strings.Contains(s, ">") && strings.Contains(s, "/") ||
+				(strings.HasPrefix(s, "{") || strings.HasPrefix(s, "${")) && strings.Contains(s, ",") && strings.HasSuffix(s, "}"))
+			if ev.Has(cookieTerminal) != terminal || ev.Has(cookieCompoundCue) != compound {
+				t.Fatalf("case %d event %d: role or boundary mismatch", k, len(expected))
+			}
+			if ev.Equal >= 0 && (ev.FragmentWords != 0 || ev.FragmentFacts != 0) {
+				t.Fatalf("case %d event %d: pending fragment survived '='", k, len(expected))
+			}
+			if ev.Equal < 0 {
+				span := raw[ev.Start:ev.End]
+				if len(span) <= 128 && ev.Has(cookieSimple) != shellOperation(span) ||
+					len(span) <= 12 && ev.Has(cookieDelay) != delayOperation(span) {
+					t.Fatalf("case %d: complete form mismatch", k)
+				}
+				if later && appliedOperation(span) && !compound && !ev.Has(cookieJoined) {
+					t.Fatalf("case %d: legacy operation lost all cues", k)
+				}
+			}
+			expected = append(expected, ev)
+		}
+		for cut := 0; cut <= len(raw); cut++ {
+			r := screenCookieFields.Reader(nil)
+			index := 0
+			for j, chunk := range [][]byte{raw[:cut], raw[cut:]} {
+				for {
+					used, ok := r.Next(chunk, j == 1, false, &ev)
+					chunk = chunk[used:]
+					if !ok {
+						if len(chunk) != 0 {
+							t.Fatalf("case %d cut %d: unread suffix", k, cut)
+						}
+						break
+					}
+					if index >= len(expected) || expected[index] != ev {
+						t.Fatalf("case %d cut %d event %d: streaming mismatch", k, cut, index)
+					}
+					index++
+				}
+			}
+			if index != len(expected) {
+				t.Fatalf("case %d cut %d: missing fragment", k, cut)
+			}
+		}
+	}
+	for i := 0; i < 256; i++ {
+		octet := string([]byte{byte(i)})
+		check(i, "A;Meadow"+octet+"Lake; A"+octet+"B=May; "+octet+"Hill"+octet+" \t;")
+	}
+	for i, s := range []string{
+		"  ;  ; {早,晚} \r\n; ${red,blue}  \t; {one,two}more; tail",
+		"Grass; 'a''b'; ab''; a''b; \"Blue 'bird'\"; north'west'; ;",
+		" ;Map> Chart; Map\v>/Library\f; a\tb;Lake>>/Beach;name=;=trail",
+		"A; ||Hill ; Lake&Brook; \t One\r\nTwo \t; A%20B;Sun+Day; ",
+		"A; {\x00,} \t; S=Tea; a'bc'" + strings.Repeat("e", 60) + "; A\fB; ",
+	} {
+		check(256+i, s)
+	}
+}
