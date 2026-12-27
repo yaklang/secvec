@@ -132,6 +132,10 @@ func TestDocumentGatesOnScanTracks(t *testing.T) {
 				if decoded {
 					track = ragel.TrackDecoded
 				}
+				if trackRegexDocument(sc, st, decoded, data) != possibleRegexDocument(st, decoded, data) ||
+					trackLogDocument(sc, st, decoded, data, true) != possibleLogDocument(st, decoded, data) {
+					t.Fatalf("document anchors differ from independent window on track %d", track)
+				}
 				if got, want := sc.TrackReg(track, e.regs.regexRuleScore), rx.evalBytes(data); got != want {
 					t.Fatalf("regex EOF score %d, want %d, decoded=%v", got, want, decoded)
 				}
@@ -242,4 +246,12 @@ func TestDocumentSpaceOverflowAlignment(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Standalone lexer tests deliberately supply no stream projection.
+func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	return trackRegexDocument(nil, st, decoded, data)
+}
+func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	return trackLogDocument(nil, st, decoded, data, true)
 }

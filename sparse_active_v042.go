@@ -1865,7 +1865,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	}
 
 	if !isVerifiedCleanHeader && !isCleanQueryBodyKVMeta {
-		if !isCleanFlatJSON && (fieldDocumentCandidate(st, false, raw) || (hasNorm && fieldDocumentCandidate(st, true, norm))) {
+		if !isCleanFlatJSON && (fieldDocumentCandidate(sc, false, raw) || (hasNorm && fieldDocumentCandidate(sc, true, norm))) {
 			return 0, 0, false
 		}
 		if !hasNorm || w.fieldMayNeedGhost(st, norm) {

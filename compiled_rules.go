@@ -1506,6 +1506,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	b.ObserveLiterals(fieldLiterals...)
 	b.ObserveMasks(markupTerms.LiteralMask, endpointTerms.LiteralMask, archiveTerms.LiteralMask)
 	registerRegionLiterals(b)
+	if err := b.ObserveAnchors(documentAnchors); err != nil {
+		panic(err)
+	}
 	registerRecordFacts(b)
 	b.ObserveLiteralBounds(archiveLiterals)
 }

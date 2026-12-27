@@ -9,10 +9,23 @@ import (
 
 // These proofs concern the whole field, not a trimmed suffix, and do not
 // grant access to the track. Returning false retains the subscriber.
-func cookieDocumentPending(v *ragel.ViewProfile, trim *ragel.TrackTrimStats) bool {
+func cookieDocumentPending(out ragel.RegionOutput, tr ragel.TrackKind, v *ragel.ViewProfile, trim *ragel.TrackTrimStats) bool {
 	m := &v.Mask
-	return v.Width >= 4 && documentChars(m, &maskRegexRuleCand) && regexDemand(v.Width, trim, m, m) != 0 ||
-		v.Width >= 24 && documentChars(m, &maskCfgLogCand) && logDemand(v.Width, v.Spaces, trim, m, true) != 0
+	var need documentDemand
+	if v.Width >= 4 && documentChars(m, &maskRegexRuleCand) {
+		need = regexDemand(v.Width, trim, m, m)
+	}
+	if v.Width >= 24 && documentChars(m, &maskCfgLogCand) {
+		need |= logDemand(v.Width, v.Spaces, trim, m, true)
+	}
+	if need&^docAnchored != 0 {
+		return true
+	}
+	if need == 0 {
+		return false
+	}
+	ok, known := need.anchored(out.Literals(tr))
+	return !known || ok
 }
 
 func plainCookiePair(m *[4]uint64) bool {
@@ -39,7 +52,7 @@ func cookiePairOutput(out ragel.RegionOutput, step *fielddecision.CookieStep, fx
 	view, active, tr := raw, env, ragel.TrackRaw
 	var dEnv ragel.TrackTrimStats
 	if !maskHas(&raw.Mask, '=') || !plainCookiePair(&raw.Mask) ||
-		fx.Classical(false, step.RawShape) != 0 || cookieDocumentPending(raw, env) {
+		fx.Classical(false, step.RawShape) != 0 || cookieDocumentPending(out, ragel.TrackRaw, raw, env) {
 		return 0
 	}
 	if t.Decoded {
@@ -49,7 +62,7 @@ func cookiePairOutput(out ragel.RegionOutput, step *fielddecision.CookieStep, fx
 		}
 		var ok bool
 		dEnv, ok = out.Envelope(ragel.TrackDecoded)
-		if !ok || dEnv.LastByte == '#' || cookieDocumentPending(decoded, &dEnv) {
+		if !ok || dEnv.LastByte == '#' || cookieDocumentPending(out, ragel.TrackDecoded, decoded, &dEnv) {
 			return 0
 		}
 		view, active, tr = decoded, &dEnv, ragel.TrackDecoded

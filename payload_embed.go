@@ -745,10 +745,10 @@ func (projection payloadProjection) projectScannedSegment(
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && possibleRegexDocument(st, false, morphSrc) {
+		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && trackRegexDocument(ws.sc, st, false, morphSrc) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
 		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && possibleRegexDocument(st, true, normView) {
+		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && trackRegexDocument(ws.sc, st, true, normView) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
 		}
 		if regexRuleScore >= 0.80 {
@@ -1528,7 +1528,7 @@ var (
 	slashSyntax = ragel.BuildByteSetMask("^[$*+?{|")
 )
 
-func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+func trackRegexDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte) bool {
 	trim, mask := &st.RawTrim, &st.RawByteMask
 	if decoded {
 		trim, mask = &st.NormTrim, &st.NormByteMask
@@ -1541,23 +1541,7 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 	if need == 0 || need == docLex {
 		return need == docLex
 	}
-	head := data[trim.FirstNonWS:]
-	if need&docDelimited != 0 && len(head) > 1 && head[1] == '/' ||
-		need&docRule != 0 && sliceHasPrefixASCII(head, "rule ") ||
-		need&docAction != 0 && (sliceHasPrefixASCII(head, "secrule ") || sliceHasPrefixASCII(head, "secaction ")) ||
-		need&docBlock != 0 && (sliceHasPrefixASCII(head, "alert ") || sliceHasPrefixASCII(head, "drop ") ||
-			sliceHasPrefixASCII(head, "pass ") || sliceHasPrefixASCII(head, "reject ")) {
-		return true
-	}
-	if need&docKey != 0 {
-		first := asciiLowerLUT[trim.FirstByte]
-		for _, key := range yamlRuleKeyPrefixes {
-			if first == key[0] && sliceHasPrefixASCII(head, key) {
-				return true
-			}
-		}
-	}
-	return false
+	return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
 }
 
 // A run of 65 whitespace bytes contains a complete four-byte probe
@@ -1578,19 +1562,15 @@ func possibleSpaceOverflow(data []byte) bool {
 	return false
 }
 
-func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
-	return possibleLogView(st, decoded, data, true)
-}
-
 func possibleTrackLog(sc *ragel.Scratch, decoded bool, data []byte, escapedWS ragel.FlagID) bool {
 	tr := ragel.TrackRaw
 	if decoded {
 		tr = ragel.TrackDecoded
 	}
-	return possibleLogView(&sc.Stats, decoded, data, sc.TrackHasFlag(tr, escapedWS))
+	return trackLogDocument(sc, &sc.Stats, decoded, data, sc.TrackHasFlag(tr, escapedWS))
 }
 
-func possibleLogView(st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
+func trackLogDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
 	trim, mask, spaces := &st.RawTrim, &st.RawByteMask, st.Spaces
 	if decoded {
 		trim, mask, spaces = &st.NormTrim, &st.NormByteMask, st.NormSpaces
@@ -1606,10 +1586,8 @@ func possibleLogView(st *ragel.StreamStats, decoded bool, data []byte, escapedSp
 	switch need &^ docGap {
 	case docDate:
 		return line[4] == '-' && line[7] == '-' && line[13] == ':' && line[16] == ':'
-	case docTime:
-		return sliceHasPrefixASCII(line, "ts=20") || sliceHasPrefixASCII(line, "time=")
-	case docLevel:
-		return sliceHasPrefixASCII(line, "level=")
+	case docTime, docLevel:
+		return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
 	default:
 		return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
 	}

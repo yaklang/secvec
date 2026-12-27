@@ -1825,9 +1825,10 @@ func printableFieldTrack(mask *[4]uint64) bool {
 	return mask[2]|mask[3]|(mask[0]&0xffffffff)|(mask[1]>>63) == 0
 }
 
-func fieldDocumentCandidate(st *ragel.StreamStats, dec bool, data []byte) bool {
-	return len(data) >= 4 && st.HasAnyActiveByte(dec, &maskRegexRuleCand) && possibleRegexDocument(st, dec, data) ||
-		len(data) >= 24 && st.HasAnyActiveByte(dec, &maskCfgLogCand) && possibleLogDocument(st, dec, data)
+func fieldDocumentCandidate(sc *ragel.Scratch, dec bool, data []byte) bool {
+	st := &sc.Stats
+	return len(data) >= 4 && st.HasAnyActiveByte(dec, &maskRegexRuleCand) && trackRegexDocument(sc, st, dec, data) ||
+		len(data) >= 24 && st.HasAnyActiveByte(dec, &maskCfgLogCand) && trackLogDocument(sc, st, dec, data, true)
 }
 
 // On two ASCII tracks without other transformations, each
@@ -1939,7 +1940,7 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 		}
 	}
 	// Raw byte witnesses and document parsers do not require a chain.
-	if fieldDocumentCandidate(st, false, raw) || dec && fieldDocumentCandidate(st, true, norm) {
+	if fieldDocumentCandidate(sc, false, raw) || dec && fieldDocumentCandidate(sc, true, norm) {
 		return false
 	}
 	if !dec || w.fieldMayNeedGhost(st, norm) {
