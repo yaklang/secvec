@@ -240,6 +240,14 @@ const (
 	cookieFileClass
 )
 
+// transferExcluded is valid only on the exact, complete wire spelling.
+// Assignment bodies may start at a different offset. A percent transfer
+// has its own decoder and cannot be ruled out by the raw quartet.
+func (f cookieLeadFacts) transferExcluded(n int, m *[4]uint64) bool {
+	return f&cookieHeadKnown != 0 && m != nil && m[0]&(1<<'='|1<<'%') == 0 &&
+		(n < 8 || n > 384 || ((n&1 != 0 || f&cookieHexOctet == 0) && (n > 344 || n%4 == 1 || f&cookieQuartet == 0)))
+}
+
 func (m *httpFieldMeta) commitCookieForms(flags uint64) {
 	m.wireForm = formChecked | uint16(flags)
 	m.cookieHead = cookieLeadFacts(flags >> 16)
