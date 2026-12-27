@@ -37,12 +37,21 @@ func TestCookieLaunchPrefixCoverage(t *testing.T) {
 			}
 		}
 	}
+	// Use the same finite declaration as the compiled terminal, including
+	// roles previously hidden behind helpers outside this syntax tree.
+	for _, group := range programGroups {
+		for _, name := range strings.Fields(group.Names) {
+			check(name, group.Fold)
+			if role := programClass([]byte(name)); role != group.Role {
+				t.Fatalf("class %q: got %q", name, role)
+			}
+		}
+	}
 	for _, fn := range []struct {
 		source, name string
 		fold         bool
 	}{
 		{"rules_launch.go", "word", false},
-		{"rules_launch.go", "launchExecutable", false},
 		{"rules_launch_posix.go", "beginTool", false},
 		{"rules_launch_native.go", "nativeProgram", true},
 	} {
@@ -87,15 +96,7 @@ func TestCookieLaunchPrefixCoverage(t *testing.T) {
 					for _, e := range x.List {
 						literal(e, fn.fold)
 					}
-				case *ast.CallExpr:
-					if id, ok := x.Fun.(*ast.Ident); ok && fn.name == "launchExecutable" && len(x.Args) == 2 {
-						if id.Name == "versionedProgram" {
-							literal(x.Args[1], false)
-						}
-						if id.Name == "eqFoldASCII" {
-							literal(x.Args[1], true)
-						}
-					}
+
 				}
 				return true
 			})

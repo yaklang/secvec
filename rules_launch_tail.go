@@ -194,14 +194,14 @@ func separatedProgram(tail []byte) bool {
 	if separatedWord(tail) {
 		return true
 	}
-	if launchExecutable(tail) == "shell" && string(tail) != "su" {
+	if programClass(tail) == "shell" && string(tail) != "su" {
 		return true
 	}
 	i := 0
 	for i < len(tail) && tail[i] != ' ' && tail[i] != '\t' {
 		i++
 	}
-	if i == len(tail) || launchExecutable(tail[:i]) != "transfer" {
+	if i == len(tail) || programClass(tail[:i]) != "transfer" {
 		return false
 	}
 	dest := trimScalar(tail[i:])

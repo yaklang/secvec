@@ -69,7 +69,7 @@ func linkedCommandMasked(b []byte, m *[4]uint64) bool {
 	case string(programBase(filter)) == "base64":
 		return len(options) == 0 && shellOperation(src)
 	case eqFoldASCII(filter, "findstr") || eqFoldASCII(filter, "find"):
-		if launchExecutable(op) != "windows" || !completeLaunchBytes(src) {
+		if programClass(op) != "windows" || !completeLaunchBytes(src) {
 			return false
 		}
 		flag, key := programWord(options)
@@ -132,7 +132,7 @@ func transferredScript(args []byte) bool {
 		return false
 	}
 	tool, name := programWord(trimScalar(next))
-	if launchExecutable(tool) != "shell" || string(programBase(tool)) == "su" || !nativeName(name) {
+	if programClass(tool) != "shell" || string(programBase(tool)) == "su" || !nativeName(name) {
 		return false
 	}
 	url = trimScalar(url)
@@ -159,7 +159,7 @@ func nativeEscapedLaunch(op, args []byte) bool {
 		b[n] = op[i]
 		n++
 	}
-	if launchExecutable(b[:n]) != "windows" {
+	if programClass(b[:n]) != "windows" {
 		return false
 	}
 	b[n] = ' '

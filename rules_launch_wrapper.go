@@ -59,7 +59,7 @@ func executionOption(b []byte) bool {
 	if optionOperation(op) {
 		return len(arg) == 0 || nativeName(arg)
 	}
-	return launchExecutable(op) == "shell" && (completeLaunchBytes(b[len(checkpoint):]) ||
+	return programClass(op) == "shell" && (completeLaunchBytes(b[len(checkpoint):]) ||
 		fileType(arg, ".sh") && (nativeName(arg) || commandFile(arg)))
 }
 
@@ -100,7 +100,7 @@ func commandWrapper(b []byte) bool {
 	}
 	key, value, assigned := takeOperand(prog, '=')
 	return assigned && (string(key) == "BASH_ENV" || string(key) == "ENV") && stagedFile(value) &&
-		launchExecutable(arg) == "shell" && completeLaunchBytes(args)
+		programClass(arg) == "shell" && completeLaunchBytes(args)
 }
 
 // A proxy option owns exactly one command. A full client invocation
@@ -136,7 +136,7 @@ func proxyOption(args []byte, client bool) bool {
 		port, rest := programWord(rest)
 		flag, receiver := programWord(rest)
 		return connectionHost(host) && connectionPort(port) && (string(flag) == "-e" || string(flag) == "--exec") &&
-			launchExecutable(receiver) == "shell"
+			programClass(receiver) == "shell"
 	}
 	return false
 }

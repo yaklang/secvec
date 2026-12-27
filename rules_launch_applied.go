@@ -21,7 +21,7 @@ func braceCommaTransfer(b []byte) bool {
 		return false
 	}
 	prog, rest, ok := takeOperand(b, ',')
-	if !ok || launchExecutable(prog) != "transfer" {
+	if !ok || programClass(prog) != "transfer" {
 		return false
 	}
 	last := rest

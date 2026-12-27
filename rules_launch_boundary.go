@@ -65,7 +65,7 @@ func networkSequence(b []byte) bool {
 	case eqFoldASCII(name, "nslookup"):
 		name = []byte("nslookup")
 	}
-	if launchExecutable(name) != "network" || len(rest) == 0 {
+	if programClass(name) != "network" || len(rest) == 0 {
 		return false
 	}
 	i := 0

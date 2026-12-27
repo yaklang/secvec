@@ -64,7 +64,7 @@ const (
 	fragmentLaunchHead = `[A-Za-z_/][^\x00-\x20\x7f|&'"#\x60]*[ \t]`
 	fragmentTrim       = `[\x09-\x0d ]*`
 	fragmentGap        = `[ \t]` + fragmentTrim
-	fragmentBin        = `(?:(?:/usr)?/bin/)?`
+	fragmentBin        = programPrefix
 	fragmentFile       = `/[a-zA-Z0-9_/.-]*`
 	fragmentStageFile  = `/(?:tmp|var/tmp|dev/shm)/[a-zA-Z0-9_/.-]*[a-zA-Z0-9_.-]`
 	fragmentSimple     = fragmentBin + `(?:id|whoami|hostname|pwd|groups|env|uname(?:[ \t]+-[a-zA-Z])?|printenv(?:[ \t]+[a-zA-Z][a-zA-Z0-9_]*)?|ls(?:[ \t]+-[a-zA-Z]+)?(?:[ \t]+` + fragmentFile + `)?)`

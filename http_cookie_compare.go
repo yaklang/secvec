@@ -22,15 +22,14 @@ const (
 var cookieLinkedWords = func() struct{ head, receiver string } {
 	var heads, receivers []string
 	for _, name := range strings.Split(fragmentPOSIX, "|") {
-		switch programClass(name) {
+		switch programClass([]byte(name)) {
 		case "transfer":
 			heads = append(heads, regexp.QuoteMeta(name))
 		case "shell", "php", "ruby", "node", "lua":
 			receivers = append(receivers, regexp.QuoteMeta(name))
 		}
 	}
-	// versionedProgram accepts at most three nonempty decimal groups.
-	receivers = append(receivers, `(?:pypy|python|perl)(?:[0-9]{1,3}(?:\.[0-9]{1,3}){0,2})?`)
+	receivers = append(receivers, `(?:pypy|python|perl)`+programVersion)
 	return struct{ head, receiver string }{fragmentBin + "(?:" + strings.Join(heads, "|") + ")", fragmentBin + "(?:" + strings.Join(receivers, "|") + ")"}
 }()
 

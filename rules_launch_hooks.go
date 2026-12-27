@@ -5,7 +5,7 @@ package secvec
 // before allowing the outer tool to resume with an archive filename.
 func shellOptionCommand(value []byte, tail [][]byte) bool {
 	p, body := programWord(value)
-	if launchExecutable(p) != "shell" || string(programBase(p)) == "su" {
+	if programClass(p) != "shell" || string(programBase(p)) == "su" {
 		return false
 	}
 	var flag, op []byte

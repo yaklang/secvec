@@ -78,7 +78,7 @@ func (s *launchState) beginSetting(w []byte) bool {
 	case eqFoldASCII(k, "GIT_SSH_COMMAND"):
 		prog, args := programWord(v)
 		opt, op := programWord(args)
-		if launchExecutable(prog) == "shell" && string(opt) == "-c" && shellOperation(op) {
+		if programClass(prog) == "shell" && string(opt) == "-c" && shellOperation(op) {
 			name = "git_ssh"
 		}
 	}
@@ -103,13 +103,13 @@ func settingAction(name string, w [][]byte) bool {
 	case "shared_library":
 		return len(w) == 1 && (shellOperation(w[0]) || len(prog) < len(w[0]) && nativeName(prog))
 	case "python_path":
-		return len(w) == 2 && launchExecutable(w[0]) == "python" && fileType(w[1], ".py")
+		return len(w) == 2 && programClass(w[0]) == "python" && fileType(w[1], ".py")
 	case "node_module", "ruby_module":
 		if len(w) != 2 || !commandFile(w[1]) && !nativeName(w[1]) {
 			return false
 		}
-		return name == "node_module" && launchExecutable(w[0]) == "node" && fileType(w[1], ".js", ".cjs", ".mjs") ||
-			name == "ruby_module" && launchExecutable(w[0]) == "ruby" && fileType(w[1], ".rb")
+		return name == "node_module" && programClass(w[0]) == "node" && fileType(w[1], ".js", ".cjs", ".mjs") ||
+			name == "ruby_module" && programClass(w[0]) == "ruby" && fileType(w[1], ".rb")
 	case "java_agent":
 		return string(prog) == "java" && (len(w) == 2 && (string(w[1]) == "-version" || string(w[1]) == "--version" || nativeName(w[1])) ||
 			len(w) == 3 && string(w[1]) == "-jar" && fileType(w[2], ".jar"))

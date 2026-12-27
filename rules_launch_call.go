@@ -54,7 +54,7 @@ func (p *browserCode) shellCall(prog, a, z int) bool {
 		return false
 	}
 	name, flag := p.text(prog), p.text(a)
-	switch launchExecutable(name) {
+	switch programClass(name) {
 	case "shell":
 		if string(flag) != "-c" {
 			return false

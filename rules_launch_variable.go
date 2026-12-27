@@ -12,7 +12,7 @@ func nativeBinding(b []byte) bool {
 	}
 	op, rest := programWord(b)
 	delayed := false
-	if launchExecutable(op) == "windows" {
+	if programClass(op) == "windows" {
 		var flag []byte
 		flag, rest = programWord(rest)
 		if eqFoldASCII(flag, "/v:on") {

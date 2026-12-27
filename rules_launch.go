@@ -373,23 +373,6 @@ func programBase(b []byte) []byte {
 	return b
 }
 
-func launchExecutable(b []byte) string {
-	b = programBase(b)
-	if c := programClass(string(b)); c != "" {
-		return c
-	}
-	if versionedProgram(b, "pypy") || versionedProgram(b, "python") {
-		return "python"
-	}
-	if versionedProgram(b, "perl") {
-		return "perl"
-	}
-	if eqFoldASCII(b, "cmd") || eqFoldASCII(b, "cmd.exe") {
-		return "windows"
-	}
-	return ""
-}
-
 func (s *launchState) word(b, w []byte) bool {
 	literal := w[0] == '\''
 	quoted := w[0] == '\'' || w[0] == '"'
@@ -479,7 +462,7 @@ func (s *launchState) word(b, w []byte) bool {
 		if !s.wrapped && s.beginTool(w) {
 			return true
 		}
-		s.program = launchExecutable(w)
+		s.program = programClass(w)
 		s.phase = launchOption
 		if s.program == "transfer" {
 			s.args.name = endpointTool(w)
@@ -628,7 +611,7 @@ func (s *launchState) word(b, w []byte) bool {
 			s.role, s.phase = launchPipeline, launchDone
 			return true
 		}
-		switch launchExecutable(w) {
+		switch programClass(w) {
 		case "shell", "python", "perl", "php", "ruby", "node", "lua":
 			if s.phase == launchFileReceiver {
 				s.phase = launchFile

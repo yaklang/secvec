@@ -165,7 +165,7 @@ func transferReceiver(b []byte) bool {
 		return false
 	}
 	recv := trimScalar(b[i:])
-	if launchExecutable(recv) != "shell" || string(programBase(recv)) == "su" {
+	if programClass(recv) != "shell" || string(programBase(recv)) == "su" {
 		return false
 	}
 	p := trimScalar(b[:i-1])
@@ -202,7 +202,7 @@ func transferReceiver(b []byte) bool {
 		body := unquoteOperand(arg)
 		return shellOperation(body) || string(programBase(name)) == "printf" && len(body) < len(arg) && escapedProgramWord(body)
 	}
-	if launchExecutable(name) != "transfer" {
+	if programClass(name) != "transfer" {
 		return false
 	}
 	wget := string(programBase(name)) == "wget"

@@ -1,31 +1,5 @@
 package secvec
 
-// Versioned interpreter names must end at a component boundary. Reject
-// arbitrary suffixes and empty components. Only the family name is
-// retained for the subsequent option and receiver checks.
-func versionedProgram(w []byte, name string) bool {
-	if len(w) < len(name) || string(w[:len(name)]) != name {
-		return false
-	}
-	v := w[len(name):]
-	if len(v) == 0 {
-		return true
-	}
-	dots, digits := 0, 0
-	for _, c := range v {
-		switch {
-		case jsonDigit(c) && digits < 3:
-			digits++
-		case c == '.' && digits > 0 && dots < 2:
-			dots++
-			digits = 0
-		default:
-			return false
-		}
-	}
-	return digits != 0
-}
-
 func (s *launchState) shellOption(w []byte) bool {
 	switch string(w) {
 	case "--login", "--norc", "--noprofile", "--restricted", "--posix":

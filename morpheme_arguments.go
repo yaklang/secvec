@@ -122,7 +122,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 	// with an unfinished statement cannot supply this role.
 	if n == 3 && !l.Interrupted && head.Kind == morpheme.WordSymbol &&
 		a[1].Kind == morpheme.WordModifier && a[1].Op == morpheme.OpSub && !a[1].HasSuffix() &&
-		a[2].Kind == morpheme.WordQuoted && launchExecutable(head.NameBytes()) == "php" && a[1].Is("r") &&
+		a[2].Kind == morpheme.WordQuoted && programClass(head.NameBytes()) == "php" && a[1].Is("r") &&
 		l.Final.Punct(l.Final.Len()-1) == ';' {
 		if count, join := l.Final.PrefixedCalls(); count > 0 &&
 			(l.Final.WordIs(0, "echo") || l.Final.WordIs(0, "print") && join != ',') {

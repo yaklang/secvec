@@ -97,7 +97,7 @@ func instructionCommand(v []byte) bool {
 	}
 	prog, rest := programWord(v)
 	flag, arg := programWord(rest)
-	if launchExecutable(prog) == "shell" && (string(flag) == "-c" || string(flag) == "-lc") {
+	if programClass(prog) == "shell" && (string(flag) == "-c" || string(flag) == "-lc") {
 		body := unquoteOperand(arg)
 		return explicitShellBody(body) || namespaceLaunch(body)
 	}

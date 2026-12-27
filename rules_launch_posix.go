@@ -291,7 +291,7 @@ func (s *launchState) inputTail(b []byte) bool {
 		}
 		return shellOperation(unquoteOperand(rest))
 	}
-	if launchExecutable(prog) != "transfer" || s.phase != launchInput {
+	if programClass(prog) != "transfer" || s.phase != launchInput {
 		return false
 	}
 	for len(rest) > 0 && rest[0] == '-' {
