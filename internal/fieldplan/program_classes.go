@@ -34,18 +34,34 @@ var programGroups = [...]programGroup{
 
 // Program names consist of ASCII letters and optional dots. Only the
 // declaration is expanded. No runtime spelling enters this compiler.
+func programPattern(g programGroup) string {
+	name := strings.ReplaceAll(g.Names, ".", "\\.")
+	group := "(?:"
+	if g.Fold {
+		group = "(?i:"
+	}
+	pat := ProgramPrefix + group + strings.ReplaceAll(name, " ", "|") + ")"
+	if g.Version {
+		pat += ProgramVersion
+	}
+	return pat
+}
+
+// ProgramPattern expands the same declaration that governs word
+// classification. Only the compiler looks up a role by name.
+func ProgramPattern(role string) string {
+	for _, g := range programGroups {
+		if g.Role == role {
+			return programPattern(g)
+		}
+	}
+	panic("unknown lexical program role")
+}
+
 var programForms = func() *ragel.ASCIIClassifier {
 	var rules [len(programGroups)]string
 	for i, g := range programGroups {
-		name := strings.ReplaceAll(g.Names, ".", `\.`)
-		group := "(?:"
-		if g.Fold {
-			group = "(?i:"
-		}
-		rules[i] = ProgramPrefix + group + strings.ReplaceAll(name, " ", "|") + ")"
-		if g.Version {
-			rules[i] += ProgramVersion
-		}
+		rules[i] = programPattern(g)
 	}
 	return CompileWireForms(rules[:]...)
 }()

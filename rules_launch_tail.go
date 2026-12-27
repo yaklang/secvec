@@ -185,7 +185,7 @@ func arithmeticThenCommand(b []byte) bool {
 // Bare native names also occur in forms. Only use them with the
 // interruption and prefix checks above, never as a standalone alert.
 func nativeStatus(tail []byte) bool {
-	switch nativeProgram(tail) {
+	switch fieldplan.NativeProgram(tail) {
 	case "dir", "ipconfig", "systeminfo", "tasklist", "whoami", "hostname":
 		return true
 	}

@@ -49,13 +49,30 @@ func TestCookieLaunchPrefixCoverage(t *testing.T) {
 			}
 		}
 	}
+	// This vocabulary no longer lives in a switch. Check the actual
+	// role registry, not a second hand-maintained subset.
+	nativeCount := 0
+	for _, g := range fieldplan.NativeGroups() {
+		for _, name := range strings.Split(g.Names, "|") {
+			nativeCount++
+			check(name, true)
+			check(name+".exe", true)
+			for _, v := range []string{name, strings.ToUpper(name), name + ".ExE"} {
+				if role := fieldplan.NativeProgram([]byte(v)); role != g.Role {
+					t.Errorf("native alias %q assigned %q", v, role)
+				}
+			}
+		}
+	}
+	if nativeCount < 37 {
+		t.Fatalf("native coverage dropped to %d aliases", nativeCount)
+	}
 	for _, fn := range []struct {
 		source, name string
 		fold         bool
 	}{
 		{"rules_launch.go", "word", false},
 		{"rules_launch_posix.go", "beginTool", false},
-		{"rules_launch_native.go", "nativeProgram", true},
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), fn.source, nil, parser.SkipObjectResolution)
 		if err != nil {

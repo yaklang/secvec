@@ -54,9 +54,9 @@ const (
 	FragmentTrim       = `[\x09-\x0d ]*`
 	fragmentGap        = `[ \t]` + FragmentTrim
 	fragmentBin        = fieldplan.ProgramPrefix
-	fragmentFile       = `/[a-zA-Z0-9_/.-]*`
-	fragmentStageFile  = `/(?:tmp|var/tmp|dev/shm)/[a-zA-Z0-9_/.-]*[a-zA-Z0-9_.-]`
-	fragmentSimple     = fragmentBin + `(?:id|whoami|hostname|pwd|groups|env|uname(?:[ \t]+-[a-zA-Z])?|printenv(?:[ \t]+[a-zA-Z][a-zA-Z0-9_]*)?|ls(?:[ \t]+-[a-zA-Z]+)?(?:[ \t]+` + fragmentFile + `)?)`
+	fragmentFile       = fieldplan.FilePattern
+	fragmentStageFile  = fieldplan.StagedFilePattern
+	fragmentSimple     = fieldplan.SimpleOperation
 	fragmentLetterRun  = `[A-Za-z'"]`
 	fragmentQuotedPart = `(?:'[A-Za-z]*'|"[A-Za-z]*")`
 	fragmentJoinedWord = `(?:` + fragmentLetterRun + "+" + fragmentQuotedPart + fragmentLetterRun + "*|" + fragmentQuotedPart + fragmentLetterRun + "+)"
@@ -190,6 +190,9 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 		}
 		if err == nil {
 			p, err = p.WithStreamingFragmentComparison(LinkedOperands(), Suffixes()...)
+		}
+		if err == nil {
+			p, err = p.WithFragmentPhrases(fieldplan.OperandPhrases())
 		}
 		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)

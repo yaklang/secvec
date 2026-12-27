@@ -1,0 +1,52 @@
+package fieldplan
+
+import "github.com/yaklang/minirehs/ragel"
+
+const (
+	PhraseOperand uint64 = 1 << iota
+)
+const (
+	PhraseComplete uint64 = 1 << iota
+	PhraseResolved
+)
+
+func quotedWhole(body string) string {
+	return "(?:'" + body + "'|\"" + body + "\")"
+}
+
+func operandStates() []ragel.PhraseState {
+	const pad = "[ \t]*"
+	// Only an unqualified head can continue with additional unquoted
+	// operands. Quoted expressions have a separate 128-byte inner limit.
+	return []ragel.PhraseState{
+		{Name: "entry", Rules: []ragel.PhraseRule{
+			{Pattern: "eval", Next: "operand", Entered: PhraseOperand},
+			{Pattern: ProgramPattern("shell"), Next: "options"},
+		}},
+		{Name: "options", SkipSeparators: true, Rules: []ragel.PhraseRule{
+			{Pattern: OptionSwitch, Next: "options"},
+			{Pattern: OptionValue, Next: "setting"},
+			{Pattern: OptionBody, Next: "operand", Entered: PhraseOperand},
+		}},
+		{Name: "setting", SkipSeparators: true, Rules: []ragel.PhraseRule{
+			{Pattern: OptionSetting, Next: "options"},
+		}},
+		{Name: "operand", SkipSeparators: true, Rules: []ragel.PhraseRule{
+			{Pattern: SimpleHead, Max: 128, Output: PhraseComplete},
+			{Pattern: SimpleUnqualified, Max: 128, Output: PhraseComplete},
+			{Pattern: quotedWhole(pad + SimpleOperation + pad), Max: 130, Output: PhraseComplete},
+		}},
+	}
+}
+
+func compileOperandPhrases() *ragel.PhrasePlan {
+	p, err := ragel.CompilePhrase(ragel.PhraseSpec{MaxBytes: 512, Separators: " \t", States: withNativeStates(operandStates())})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+var operandPhrases = compileOperandPhrases()
+
+func OperandPhrases() *ragel.PhrasePlan { return operandPhrases }

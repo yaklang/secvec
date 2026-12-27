@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // The exclusion applies to a complete, bounded program spelling.
@@ -11,7 +12,8 @@ import (
 // grammars. Their absence from the finite vocabulary says nothing.
 const fragmentLeading = `source|eval|chroot|busybox|env|timeout|sudo|doas|nohup|exec|command|setsid|builtin|xargs|setpriv`
 const FragmentPOSIX = `nc|ncat|netcat|tar|zip|sendmail|git|find|cat|ps|ls|tee|ffmpeg|sed|awk|gawk|convert|magick|soffice|libreoffice|gs|expect|tclsh|sh|ash|bash|dash|ksh|zsh|mksh|csh|tcsh|fish|su|php|ruby|node|nodejs|lua|luajit|Rscript|rscript|curl|wget|dig|nslookup|host|ping|ping6|getent`
-const fragmentNative = `cmd|whoami|ipconfig|systeminfo|hostname|tasklist|quser|qwinsta|qprocess|query|schtasks|net|net1|netstat|sc|reg|dir|type|wmic|msiexec|mshta|hh|rundll32|certutil|bitsadmin|msbuild|pcalua|cdb|mavinject|odbcconf|xwizard|installutil|regsvr32|curl|cscript|wscript|powershell|pwsh`
+
+var fragmentNative = "cmd|" + fieldplan.NativeNames()
 
 func LaunchPrefixes() ragel.CookiePrefixFilter {
 	words := func(s string) []string {

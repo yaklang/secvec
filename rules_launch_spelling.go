@@ -78,7 +78,7 @@ func markedInvocation(s *ragel.MarkedRow, buf []byte, marks int) bool {
 		prog, args = args[1], args[2:]
 	}
 
-	if name := nativeProgram(prog); name != "" {
+	if name := fieldplan.NativeProgram(prog); name != "" {
 		if name == "script" && escape == '^' && marks >= 2 && len(args) == 2 && nativeName(args[1]) {
 			// A relative script name needs an explicit matching engine.
 			return eqFoldASCII(args[0], "//e:jscript") && fileType(args[1], ".js", ".jse") ||

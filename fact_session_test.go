@@ -151,3 +151,38 @@ func TestFactCookieContextIsLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestFactCookiePhraseIntervals(t *testing.T) {
+	var out projectionRecorder
+	var session fieldSession
+	for i, tc := range []struct {
+		field   string
+		present bool
+	}{
+		{"ipconfig /all", true},
+		{"IpConFiG.ExE	/aLL", true},
+		{"ipconfig /label", false},
+		{"ipconfig /all extra", false},
+		{"script -c 'ipconfig /all' /paper", true},
+		{"script -c 'ipconfig /label' /paper", false},
+		{"ipconfig /all=notes", false},
+	} {
+		data := []byte("label=Lake; " + tc.field + "   ; name=June")
+		for split := 0; split <= len(data); split++ {
+			if err := session.start(ragel.FlowCookie, 13, &out); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := session.feed(data[:split], false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := session.feed(data[split:], true); err != nil {
+				t.Fatal(err)
+			}
+			state := session.consumer.cookies
+			if state.observed != tc.present || state.unresolved != 0 {
+				t.Fatalf("case %d split %d matched %v pending %d", i, split, state.observed, state.unresolved)
+			}
+			out.rows = out.rows[:0]
+		}
+	}
+}

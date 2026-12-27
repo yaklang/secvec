@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // Preserve token offsets, never a pointer to a previous field. On a
 // native launcher, backslashes are path separators, not shell escapes.
 // Validate the operation and the arity together at the end of the track.
@@ -11,88 +13,8 @@ type launchArgs struct {
 	posix   bool
 }
 
-func nativeProgram(w []byte) string {
-	if hasSuffixFoldASCII(w, ".exe") {
-		w = w[:len(w)-4]
-	}
-	if len(w) < 2 || len(w) > 16 {
-		return ""
-	}
-	var buf [16]byte
-	for i, c := range w {
-		buf[i] = asciiLowerLUT[c]
-	}
-	switch string(buf[:len(w)]) {
-	case "whoami":
-		return "whoami"
-	case "ipconfig":
-		return "ipconfig"
-	case "systeminfo":
-		return "systeminfo"
-	case "hostname":
-		return "hostname"
-	case "tasklist":
-		return "tasklist"
-	case "quser", "qwinsta", "qprocess":
-		return "sessionStatus"
-	case "query":
-		return "query"
-	case "schtasks":
-		return "schtasks"
-	case "net", "net1":
-		return "net"
-	case "netstat":
-		return "netstat"
-	case "sc":
-		return "sc"
-	case "reg":
-		return "reg"
-	case "dir":
-		return "dir"
-	case "type":
-		return "type"
-	case "wmic":
-		return "wmic"
-	case "msiexec":
-		return "msiexec"
-	case "mshta":
-		return "mshta"
-	case "hh":
-		return "hh"
-	case "rundll32":
-		return "rundll32"
-	case "certutil":
-		return "certutil"
-	case "bitsadmin":
-		return "bitsadmin"
-	case "msbuild":
-		return "msbuild"
-	case "pcalua":
-		return "pcalua"
-	case "cdb":
-		return "cdb"
-	case "mavinject":
-		return "mavinject"
-	case "odbcconf":
-		return "odbcconf"
-	case "xwizard":
-		return "xwizard"
-	case "installutil":
-		return "installutil"
-	case "regsvr32":
-		return "regsvr32"
-	case "curl":
-		return "curl"
-	case "cscript", "wscript":
-		return "script"
-	case "powershell", "pwsh":
-		return "powershell"
-	}
-	return ""
-}
-
 func (s *launchState) beginNative(w []byte, wrapped bool) bool {
-	name := nativeProgram(w)
+	name := fieldplan.NativeProgram(w)
 	if name == "" {
 		return false
 	}

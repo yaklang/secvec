@@ -4,6 +4,7 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A committed fragment can prove a complete production, exclude it or
@@ -34,8 +35,13 @@ func cookieFragmentPlan(item *ragel.CookieEvent) fielddecision.OperandPlan {
 			Start:     span.Start, End: span.End,
 			Simple: span.Forms&cookieplan.OperandSimple != 0, Staged: span.Forms&cookieplan.OperandStage != 0, Launch: span.Forms&cookieplan.OperandLaunch != 0,
 		})
-		return fielddecision.ResolveCookieEquality(plan,
+		plan = fielddecision.ResolveCookieEquality(plan,
 			item.Has(cookieplan.LinkUnknown), item.Has(cookieplan.LinkEqual), item.Has(cookieplan.LinkDifferent))
+		proof := item.FragmentPhrase
+		if plan == fielddecision.CheckWrapper {
+			proof = item.SpanPhrase
+		}
+		return fielddecision.ResolvePhrase(plan, proof.Status == 0 && (proof.Entered&fieldplan.PhraseOperand != 0 || proof.Output&fieldplan.PhraseResolved != 0), proof.Output&fieldplan.PhraseComplete != 0)
 
 	}
 	return 0

@@ -99,7 +99,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 		if n == 3 && nativeStatus(a[2].NameBytes()) {
 			return directInvocation
 		}
-		if n == 8 && nativeProgram(a[2].NameBytes()) == "schtasks" && nativeModifier(&a[3], "create") {
+		if n == 8 && fieldplan.NativeProgram(a[2].NameBytes()) == "schtasks" && nativeModifier(&a[3], "create") {
 			var name, receiver bool
 			for i := 4; i < n; i += 2 {
 				switch {
