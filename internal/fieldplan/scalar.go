@@ -3,7 +3,7 @@ package fieldplan
 import (
 	"sync"
 
- "github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // 6 byte-level syntax role classes for the 6x6 Markov transition spectrum:
@@ -99,24 +99,7 @@ func scalarSpec(extended bool) ragel.RollupSpec {
 	// The underscore contributes to symbol density but has the alpha
 	// transition role. Case pairs require two actual letters.
 	roles := [...]int{lower: SyntaxAlpha, upper: SyntaxAlpha, digit: SyntaxDigit, operator: SyntaxOp, underscore: SyntaxAlpha}
-	for from := 1; from < len(roles); from++ {
-		for to := 1; to < len(roles); to++ {
-			e := &s.Edges[from][to]
-			column := uint(roles[from]*6 + roles[to])
-			for k, mask := range TransitionMasks() {
-				e.Channels |= uint8(mask>>column&1) << k
-			}
-			if roles[from] != roles[to] {
-				e.Counts |= 1 << LaneSwitches
-			}
-			if from <= upper && to <= upper {
-				e.Counts |= 1 << LaneAlphaPairs
-				if from != to {
-					e.Counts |= 1 << LaneFlips
-				}
-			}
-		}
-	}
+	declareEdges(&s, roles[:])
 	return s
 }
 
@@ -197,3 +180,48 @@ var wideColumn = sync.OnceValue(func() *ragel.FlowPlan {
 })
 
 func WideColumn() *ragel.FlowPlan { return wideColumn() }
+
+// SyntaxRoles is shared by column and segment projections. Return a
+// value to keep the compiled plans detached from caller changes.
+func SyntaxRoles() (roles [256]uint8) {
+	for i := 0; i < 256; i++ {
+		b := byte(i)
+		switch {
+		case (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 0x80:
+			roles[i] = SyntaxAlpha
+		case b >= '0' && b <= '9':
+			roles[i] = SyntaxDigit
+		case b == '\'' || b == '"' || b == '`':
+			roles[i] = SyntaxQuote
+		case b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '<' || b == '>':
+			roles[i] = SyntaxBracket
+		case b <= 0x20 || b == 0x7f:
+			roles[i] = SyntaxSpace
+		default:
+			roles[i] = SyntaxOp
+		}
+	}
+	return
+}
+
+// The first two wire classes distinguish lower and upper case letters.
+func declareEdges(s *ragel.RollupSpec, roles []int) {
+	for from := 1; from < len(roles); from++ {
+		for to := 1; to < len(roles); to++ {
+			e := &s.Edges[from][to]
+			column := uint(roles[from]*6 + roles[to])
+			for k, mask := range TransitionMasks() {
+				e.Channels |= uint8(mask>>column&1) << k
+			}
+			if roles[from] != roles[to] {
+				e.Counts |= 1 << LaneSwitches
+			}
+			if from <= 2 && to <= 2 {
+				e.Counts |= 1 << LaneAlphaPairs
+				if from != to {
+					e.Counts |= 1 << LaneFlips
+				}
+			}
+		}
+	}
+}

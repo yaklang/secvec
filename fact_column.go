@@ -33,6 +33,20 @@ func (c *scalarColumn) project(v *PVec2x, kind scalarKind, listed bool, delay bo
 		return
 	}
 	compact := !listed && n <= maxPendingScalar && kind != cleanDotTilde && kind != cleanTimestamp
+	packed = projectColumnSpectrum(v, d, delay)
+	sketch = d.Sketch
+	if listed && c.escapes != 0 {
+		sketch = c.selected
+	}
+	if n < 3 || !delay {
+		finishFactSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), sketch, n)
+	}
+	scalarFeatures(v, d, kind, c.source.Forms&fieldplan.ScalarBoolean != 0, compact, listed, c.escapes)
+	return
+}
+
+func projectColumnSpectrum(v *PVec2x, d *ragel.Distribution, delay bool) (packed uint64) {
+	n := d.Width
 	if n > 1 {
 		v[DimShannonEntropy] = clampScalar01(d.Entropy / 8)
 		if n <= 256 {
@@ -50,13 +64,6 @@ func (c *scalarColumn) project(v *PVec2x, kind scalarKind, listed bool, delay bo
 			}
 		}
 	}
-	sketch = d.Sketch
-	if listed && c.escapes != 0 {
-		sketch = c.selected
-	}
-	if n < 3 || !delay {
-		finishFactSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), sketch, n)
-	}
-	scalarFeatures(v, d, kind, c.source.Forms&fieldplan.ScalarBoolean != 0, compact, listed, c.escapes)
+
 	return
 }

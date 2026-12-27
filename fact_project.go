@@ -50,6 +50,18 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 		}
 		p.cookies.commit(event, from)
 	}
+	// Only the declared field role and original spelling can supply a
+	// protocol constant. A decoded lookalike is a different observation.
+	if f.Status == 0 && (id.Part == ragel.FlowCookieValue || id.Part == ragel.FlowHeaderValue) {
+		if token, ok := o.Exact(ragel.RawView); ok && token != 0 {
+			if e, found := protocolEntry(int(token)); found {
+				c.views++
+				c.projected++
+				p.dst.acceptField(projectedField{origin: from, vector: e.prefix})
+				return
+			}
+		}
+	}
 	// Protocol metadata is handled separately by the envelope consumer.
 	// Never use a parameter spelling to classify protocol fields.
 	if f.Role == flowWire || f.Role == 0 {

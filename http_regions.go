@@ -7,7 +7,6 @@ import (
 	"errors"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"math"
-	"sync"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/morpheme"
@@ -1952,187 +1951,6 @@ func (eng *payloadRulesEngine) urlRegisterActive(sc *ragel.Scratch, tr ragel.Tra
 
 var httpB64TokenClass = ragel.Base64WordTags()
 
-type httpConstHeaderEntry struct {
-	prefix PVec2x
-	window ragel.SyntaxWindow
-	valid  bool
-}
-
-type verifiedHeaders struct {
-	words  *ragel.ExactWords
-	values []httpConstHeaderEntry
-}
-
-type httpConstantTable struct {
-	constHeaders map[string]verifiedHeaders
-	emptyObj     httpConstHeaderEntry
-	emptyArr     httpConstHeaderEntry
-	starVal      httpConstHeaderEntry
-}
-
-var (
-	httpConstantOnce sync.Once
-	httpConstantData httpConstantTable
-)
-
-func compileExactWords(words []string) *ragel.ExactWords {
-	p, err := ragel.CompileExactWords(words)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
-func (t *httpConstantTable) lookupConstHeader(name string, raw []byte) (*httpConstHeaderEntry, bool) {
-	h := t.constHeaders[name]
-	if id := h.words.Lookup(raw); id != 0 {
-		return &h.values[id-1], true
-	}
-	return nil, false
-}
-
-func httpConstants(e *payloadRulesEngine) *httpConstantTable {
-	httpConstantOnce.Do(func() {
-		t := &httpConstantData
-		sc, err := e.prog.NewScratch()
-		if err != nil {
-			return
-		}
-		defer sc.Close()
-		opts := ragel.StreamOptions{
-			CollectChainPositions: true,
-			EnableSyntaxWindow:    true,
-			EnableInlineDecode:    true,
-			MaxDecodeBytes:        defaultHTTPScreenDecodeBytes,
-			EnableBase64Peek:      true,
-			CollectMorphology:     true,
-			RoleLUT:               &syntaxRoleLUT,
-			EnableWindowEntropy:   true,
-			EnableSketch12:        true,
-			EnableMorpheme:        true,
-			SkipLegacyMaterialize: true,
-			SkipSubMachines:       (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams),
-		}
-		var tmpW HTTPRegionWorkspace
-		tmpW.engine = e
-		tmpW.embed.sc = sc
-
-		initEmptyContainer := func(lit string, dst *httpConstHeaderEntry) {
-			raw := []byte(lit)
-			if _, err := e.prog.ScanStream(raw, 0, opts, sc); err != nil {
-				return
-			}
-			st := &sc.Stats
-			if st.HasDecoded || st.NormLen != 0 || st.QueryPlusDecoded || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 || st.BytesTotal != len(raw) {
-				return
-			}
-			var vRef PVec2x
-			if featureplan.Eager || !tmpW.projectScannedToken(raw, &vRef, nil, nil) {
-				var summary segmentSummary
-				sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
-				summarizePreScannedSegment(e, &tmpW.embed, raw, sp, 0, &summary)
-				fullProjection.projectScannedSegment(e, &tmpW.embed, raw, raw, sp, SensitivityBalanced, st.LexUnclosedQuote, st.LexBracketImb, false, false, &summary, &vRef, nil, nil)
-				finalizeSingleSegmentGenre(&vRef, &summary, SensitivityBalanced)
-			}
-			if maxParamSlotAttack(&vRef) != 0 {
-				return
-			}
-			dst.window, dst.valid = st.SyntaxWindow, true
-			copy(dst.prefix[:], vRef[:88])
-		}
-		initEmptyContainer("{}", &t.emptyObj)
-		initEmptyContainer("[]", &t.emptyArr)
-		initEmptyContainer("*", &t.starVal)
-
-		constHdrSeeds := [...]struct{ name, val string }{
-			{"sec-ch-ua-platform", `"Windows"`},
-			{"sec-ch-ua-platform", `"macOS"`},
-			{"sec-ch-ua-platform", `"Linux"`},
-			{"sec-ch-ua-platform", `"Android"`},
-			{"sec-ch-ua-platform", `"iOS"`},
-			{"sec-ch-ua-platform", `"Chrome OS"`},
-			{"sec-ch-ua-platform", `"Chromium OS"`},
-			{"sec-ch-ua-platform", `"Unknown"`},
-			{"sec-ch-ua-platform", `""`},
-			{"sec-ch-ua-mobile", "?0"},
-			{"sec-ch-ua-mobile", "?1"},
-			{"priority", "u=0"}, {"priority", "u=1"}, {"priority", "u=2"}, {"priority", "u=3"},
-			{"priority", "u=4"}, {"priority", "u=5"}, {"priority", "u=6"}, {"priority", "u=7"},
-			{"priority", "u=0, i"}, {"priority", "u=1, i"}, {"priority", "u=2, i"}, {"priority", "u=3, i"},
-			{"priority", "u=4, i"}, {"priority", "u=5, i"}, {"priority", "u=6, i"}, {"priority", "u=7, i"},
-			{"priority", "i"},
-			{"cache-control", "max-age=0"},
-			{"cache-control", "no-cache"},
-			{"cache-control", "no-store"},
-			{"cache-control", "no-cache, no-store, must-revalidate"},
-			{"cache-control", "no-cache, no-store"},
-			{"accept-encoding", "gzip, deflate, br"},
-			{"accept-encoding", "gzip, deflate, br, zstd"},
-			{"accept-encoding", "gzip, deflate"},
-			{"accept-encoding", "gzip"},
-			{"accept", "*/*"},
-			{"accept", "application/json"},
-			{"accept", "application/json, text/plain, */*"},
-			{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
-			{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"},
-			{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"},
-			{"accept-language", "en-US,en;q=0.9"},
-			{"accept-language", "en-US,en;q=0.5"},
-			{"accept-language", "en-GB,en;q=0.9"},
-			{"accept-language", "zh-CN,zh;q=0.9"},
-			{"content-type", "application/json"},
-			{"content-type", "application/json; charset=utf-8"},
-			{"content-type", "application/json;charset=UTF-8"},
-			{"content-type", "application/x-www-form-urlencoded"},
-			{"content-type", "application/x-www-form-urlencoded; charset=UTF-8"},
-			{"content-type", "text/plain;charset=UTF-8"},
-			{"content-type", "text/plain; charset=utf-8"},
-		}
-		t.constHeaders = make(map[string]verifiedHeaders)
-		byName := make(map[string][]string)
-		for _, h := range constHdrSeeds {
-			raw := []byte(h.val)
-			if len(raw) == 0 {
-				continue
-			}
-			if len(raw) >= 8 && encodedScalar(raw).family != "" {
-				continue
-			}
-			if _, err := e.prog.ScanStream(raw, 0, opts, sc); err != nil {
-				continue
-			}
-			st := &sc.Stats
-			if st.HasDecoded || st.NormLen != 0 || st.QueryPlusDecoded || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 || st.Freq['%'] != 0 || st.BytesTotal != len(raw) {
-				continue
-			}
-			var vRef PVec2x
-			if featureplan.Eager || !tmpW.projectScannedToken(raw, &vRef, nil, nil) {
-				var summary segmentSummary
-				sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
-				summarizePreScannedSegment(e, &tmpW.embed, raw, sp, 0, &summary)
-				fullProjection.projectScannedSegment(e, &tmpW.embed, raw, raw, sp, SensitivityBalanced, st.LexUnclosedQuote, st.LexBracketImb, false, false, &summary, &vRef, nil, nil)
-				finalizeSingleSegmentGenre(&vRef, &summary, SensitivityBalanced)
-			}
-			if maxParamSlotAttack(&vRef) != 0 {
-				continue
-			}
-			var entry httpConstHeaderEntry
-			entry.window, entry.valid = st.SyntaxWindow, true
-			copy(entry.prefix[:], vRef[:88])
-			byName[h.name] = append(byName[h.name], h.val)
-			header := t.constHeaders[h.name]
-			header.values = append(header.values, entry)
-			t.constHeaders[h.name] = header
-		}
-		for name, values := range byName {
-			header := t.constHeaders[name]
-			header.words = compileExactWords(values)
-			t.constHeaders[name] = header
-		}
-	})
-	return &httpConstantData
-}
-
 func (w *HTTPRegionWorkspace) lookupHTTPConstContainer(index int, raw []byte) (*httpConstHeaderEntry, bool) {
 	f := &w.frame.batch.slots[index]
 	if f.loc != LocCookie || (len(raw) != 2 && len(raw) != 1) || len(raw) != len(f.value) {
@@ -2145,17 +1963,7 @@ func (w *HTTPRegionWorkspace) lookupHTTPConstContainer(index int, raw []byte) (*
 		m.invalidEscapes != 0 || w.context.settings.observe(index) || m.binding(f.name).affectsValue() {
 		return nil, false
 	}
-	t := httpConstants(w.engine)
-	if len(raw) == 1 && raw[0] == '*' && t.starVal.valid {
-		return &t.starVal, true
-	}
-	if len(raw) == 2 && raw[0] == '{' && raw[1] == '}' && t.emptyObj.valid {
-		return &t.emptyObj, true
-	}
-	if len(raw) == 2 && raw[0] == '[' && raw[1] == ']' && t.emptyArr.valid {
-		return &t.emptyArr, true
-	}
-	return nil, false
+	return protocolEntry(fieldplan.ProtocolBook().Dictionary("").Lookup(raw))
 }
 
 func isStrictCleanISOTimestamp(raw []byte) bool {
@@ -2236,7 +2044,7 @@ func (w *HTTPRegionWorkspace) lookupHTTPConstHeader(index int, raw []byte, allow
 		m.invalidEscapes != 0 || w.context.settings.observe(index) {
 		return nil, false
 	}
-	return httpConstants(w.engine).lookupConstHeader(f.name, raw)
+	return protocolEntry(fieldplan.ProtocolBook().Dictionary(f.name).Lookup(raw))
 }
 
 func hasACEDPrefix(b []byte) bool {

@@ -8,7 +8,7 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-var syntaxRoleLUT [256]uint8
+var syntaxRoleLUT = fieldplan.SyntaxRoles()
 
 func syntaxRole(b byte) int {
 	return int(syntaxRoleLUT[b])
@@ -1528,23 +1528,6 @@ var (
 )
 
 func init() {
-	for i := 0; i < 256; i++ {
-		b := byte(i)
-		switch {
-		case (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 0x80:
-			syntaxRoleLUT[i] = fieldplan.SyntaxAlpha
-		case b >= '0' && b <= '9':
-			syntaxRoleLUT[i] = fieldplan.SyntaxDigit
-		case b == '\'' || b == '"' || b == '`':
-			syntaxRoleLUT[i] = fieldplan.SyntaxQuote
-		case b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '<' || b == '>':
-			syntaxRoleLUT[i] = fieldplan.SyntaxBracket
-		case b <= 0x20 || b == 0x7f:
-			syntaxRoleLUT[i] = fieldplan.SyntaxSpace
-		default:
-			syntaxRoleLUT[i] = fieldplan.SyntaxOp
-		}
-	}
 	for i := 1; i < len(entropyLog2LUT); i++ {
 		l := math.Log2(float64(i))
 		entropyLog2LUT[i] = l

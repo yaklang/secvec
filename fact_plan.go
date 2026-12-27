@@ -23,6 +23,11 @@ const (
 var compiledFieldPlan = sync.OnceValues(compileFieldPlan)
 
 func compileFieldPlan() (*ragel.FlowPlan, error) {
+	columns := fieldplan.ProtocolBook()
+	headers, err := columns.BindHeaders(httpplan.RequestHeaderPlan())
+	if err != nil {
+		return nil, err
+	}
 	column := fieldplan.ScalarBinding()
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
@@ -31,7 +36,9 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 	}
 	bind(ragel.FlowContent, flowScalar)
 	bind(ragel.FlowCookieName, flowName)
+	column.Exact = columns.Dictionary("")
 	bind(ragel.FlowCookieValue, flowValue)
+	column.Exact = nil
 	bind(ragel.FlowQueryName, flowName)
 	bind(ragel.FlowQueryValue, flowValue)
 	bind(ragel.FlowFormName, flowForm)
@@ -46,7 +53,7 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 	}
 	return ragel.CompileFlow(ragel.FlowSchema{
 		Cookies:  ragel.FlowCookies{Grammar: cookieplan.ScreenFields()},
-		Request:  ragel.FlowHTTP{Plan: httpplan.Request(), Form: httpplan.EntityForm, CaptureBody: true},
+		Request:  ragel.FlowHTTP{Plan: httpplan.Request(), Values: headers, Form: httpplan.EntityForm, CaptureBody: true},
 		Response: ragel.FlowHTTP{Plan: httpplan.Response()},
 		Grammar: ragel.Schema{Grammar: ragel.Grammar{Triggers: []ragel.Trigger{
 			{When: ragel.InRole(flowForm), Enable: ragel.ProjectForm},
