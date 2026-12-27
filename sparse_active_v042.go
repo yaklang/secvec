@@ -675,7 +675,6 @@ func (w *HTTPRegionWorkspace) skipZeroSignalValueStats(index, rawLen int, loc Pa
 		var projection pendingSpectrum
 		var pending *pendingSpectrum
 		if st == nil && rawLen > 0 {
-			projection.lazyRaw = w.frame.batch.rawSlices[index]
 			pending = &projection
 		}
 		st, win, isDec = w.projectObserverZeroSignalVec(index, shape, fit, st, &bv, pending)

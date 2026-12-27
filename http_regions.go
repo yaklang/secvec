@@ -805,12 +805,9 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 		{
 			var projection pendingSpectrum
 			var pending *pendingSpectrum
-			canLazyScalar := w.delaySpectrum && !w.delayKeys
 			if w.delaySpectrum {
 				pending = &projection
-				if canLazyScalar {
-					projection.lazyRaw = raw
-				} else if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingDecimal {
+				if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingDecimal {
 					projection.grams = keys[:]
 				}
 			}
@@ -828,7 +825,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 				decimal = raw[0] >= '0' && raw[0] <= '9'
 				projectScalarCandidate(raw, cleanNumber, &v, pending)
 			case len(raw) <= maxPendingScalar && isStrictCleanUUIDOrHex(raw):
-				if w.delayKeys && projection.lazyRaw == nil {
+				if w.delayKeys {
 					projection.grams = keys[:]
 				}
 				cleanFast = true
@@ -881,7 +878,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 				admission := w.httpScalarAdmission(i, raw, allowRecurringHdr, true)
 				if fastKind := admission.kind; admission.strict {
 					cleanFast = true
-					if w.delayKeys && projection.lazyRaw == nil && len(raw) >= 5 {
+					if w.delayKeys && len(raw) >= 5 {
 						if len(raw) <= maxPendingScalar {
 							projection.grams = keys[:]
 						} else {
@@ -903,9 +900,6 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 						fastNormBytes = viewLen
 						w.views.fields[i].layers = 1
 						w.views.fields[i].unstable = false // This path never decodes a slash.
-					}
-					if pending != nil {
-						pending.lazyRaw = nil
 					}
 					if w.delayKeys && viewLen >= 5 {
 						if pctCnt == 0 && viewLen <= maxPendingScalar {
