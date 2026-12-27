@@ -151,7 +151,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 		leaf = known && bits&(1<<(factExcerptBase+upExcerptName)) == 0
 	}
 	active := fielddecision.CookieSpelling{
-		Width: n, Forms: m.wireForm, Complete: true, WordPending: needWord, Leaf: leaf,
+		Width: n, Forms: cookieFormFacts(m.wireForm), Complete: true, WordPending: needWord, Leaf: leaf,
 		Key:           m.wireForm&formContainsKey != 0 || maskHas(x, '[') || maskHas(x, ']'),
 		Encoded:       markers&cookieEscapeHead != 0 || n >= 8 && n <= 384 && x[0]&nonEncodedScalarMask0 == 0 && x[1]&nonEncodedScalarMask1 == 0 && !m.noEncodedProof && !markers.transferExcluded(n, x),
 		Document:      x[0]&maskRegexRuleCand[0]|x[1]&maskRegexRuleCand[1] != 0 || n >= 24 && x[0]&maskCfgLogCand[0]|x[1]&maskCfgLogCand[1] != 0,

@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 // Cookie and form values share the assignment grammar. The transport
@@ -308,22 +307,26 @@ var overflowCookieValue = func() *ragel.ASCIIClassifier {
 	return p
 }()
 
+// The low word is the grammar's stable output layout. Wire, normalized
+// and interior spellings have independent facts. The last bit marks a
+// complete projection. Keep the object and position slots in this order.
 const (
-	formAnalytics        = fielddecision.CookieAnalytics
-	formFBDot            = fielddecision.CookieFBDot
-	formQuotedHex        = fielddecision.CookieQuotedHex
-	formHexParts         = fielddecision.CookieHexParts
-	formKeyHex           = fielddecision.CookieKeyHex
-	formPadded           = fielddecision.CookiePadded
-	formSensor           = fielddecision.CookieSensor
-	formNumericMap       = fielddecision.CookieNumericMap
-	formLabelDollar      = fielddecision.CookieLabelDollar
-	formDelimited        = fielddecision.CookieDelimited
-	formContainsKey      = fielddecision.CookieContainsKey
-	formTransferPrefix   = fielddecision.CookieTransferPrefix
-	formExcludedHead     = fielddecision.CookieExcludedHead
-	formExcludedPosition = fielddecision.CookieExcludedPosition
-	formObjectHead       = fielddecision.CookieObjectHead
+	formAnalytics uint16 = 1 << iota
+	formFBDot
+	formQuotedHex
+	formHexParts
+	formKeyHex
+	formPadded
+	formSensor
+	formNumericMap
+	formLabelDollar
+	formDelimited
+	formContainsKey
+	formTransferPrefix
+	formExcludedHead
+	formObjectHead
+	formExcludedPosition
+	formComplete
 )
 
 // Zero, one or two terminal padding bytes per token. Separators are

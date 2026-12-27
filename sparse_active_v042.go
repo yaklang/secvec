@@ -1200,7 +1200,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 			foldPreScanMask(&rm)
 			haveMask = true
 		}
-		shapeResult := fielddecision.CookieAdmission(n, fm.cookieWireForm(raw, &rm, &haveMask))
+		shapeResult := fielddecision.CookieAdmission(n, cookieFormFacts(fm.cookieWireForm(raw, &rm, &haveMask)))
 		if shapeResult == fielddecision.CookieIdentifier || shapeResult == fielddecision.CookieMap {
 			shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
 			if shapeResult == fielddecision.CookieMap {

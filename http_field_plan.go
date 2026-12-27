@@ -77,7 +77,7 @@ func cookieTokenAlphabet(n int, mask *[4]uint64) bool {
 }
 
 func cookieTokenShape(n int, mask *[4]uint64, flags uint16, allowSensor bool) bool {
-	return (fielddecision.CookieToken{Length: n, Forms: flags, ValidAlphabet: true, Pipe: maskHas(mask, '|'), Padding: maskHas(mask, '='), Separator: maskHas(mask, '~'), AllowSensor: allowSensor}).Accept()
+	return (fielddecision.CookieToken{Length: n, Forms: cookieFormFacts(flags), ValidAlphabet: true, Pipe: maskHas(mask, '|'), Padding: maskHas(mask, '='), Separator: maskHas(mask, '~'), AllowSensor: allowSensor}).Accept()
 }
 
 func decodedCookieToken(n int, mask *[4]uint64, flags uint16) bool {

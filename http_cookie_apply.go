@@ -151,7 +151,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 
 // wireForm is local to one field in one message. A header and a cookie
 // cannot share a field. Never use this memo for a transformed track.
-const formChecked = fielddecision.CookieComplete
+const formChecked = formComplete
 
 func (stats *HTTPScanStats) consumeSetCookie(f ragel.SetCookieFacts) {
 	stats.SetCookieFields++

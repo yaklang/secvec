@@ -76,3 +76,24 @@ func (c *cookieEvidence) commit(item ragel.CookieEvent, from fieldOrigin) {
 		c.unresolved++
 	}
 }
+
+// cookieFormFacts is the only mapping from the grammar output word to
+// the named properties consumed by the admission and shape decisions.
+func cookieFormFacts(bits uint16) fielddecision.CookieForms {
+	return fielddecision.CookieForms{
+		Analytics:        bits&formAnalytics != 0,
+		FBDot:            bits&formFBDot != 0,
+		QuotedHex:        bits&formQuotedHex != 0,
+		HexParts:         bits&formHexParts != 0,
+		KeyHex:           bits&formKeyHex != 0,
+		Padded:           bits&formPadded != 0,
+		Sensor:           bits&formSensor != 0,
+		NumericMap:       bits&formNumericMap != 0,
+		ContainsKey:      bits&formContainsKey != 0,
+		TransferPrefix:   bits&formTransferPrefix != 0,
+		ExcludedHead:     bits&formExcludedHead != 0,
+		ObjectHead:       bits&formObjectHead != 0,
+		ExcludedPosition: bits&formExcludedPosition != 0,
+		Complete:         bits&formComplete != 0,
+	}
+}

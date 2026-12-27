@@ -65,13 +65,13 @@ func TestCookieWireForms(t *testing.T) {
 		var m httpFieldMeta
 		var rm [4]uint64
 		var have bool
-		if (fielddecision.CookieAdmission(len(raw), m.cookieWireForm(raw, &rm, &have)) == fielddecision.CookieIdentifier) != c.valid {
+		if (fielddecision.CookieAdmission(len(raw), cookieFormFacts(m.cookieWireForm(raw, &rm, &have))) == fielddecision.CookieIdentifier) != c.valid {
 			t.Errorf("wrong shape for %q", c.text)
 		}
 		if have && rm != computeBytePresenceMask(raw) {
 			t.Errorf("mask mismatch for %q", c.text)
 		}
-		if (fielddecision.CookieAdmission(len(raw), m.cookieWireForm(raw, &rm, nil)) == fielddecision.CookieIdentifier) != c.valid {
+		if (fielddecision.CookieAdmission(len(raw), cookieFormFacts(m.cookieWireForm(raw, &rm, nil))) == fielddecision.CookieIdentifier) != c.valid {
 			t.Fatal("inconsistent cached facts")
 		}
 	}
@@ -164,7 +164,7 @@ func TestWireCookieConditionalForms(t *testing.T) {
 		var f httpFieldMeta
 		mask := computeBytePresenceMask(raw)
 		have := true
-		if got := fielddecision.CookieAdmission(len(raw), f.cookieWireForm(raw, &mask, &have)) == fielddecision.CookieMap; got != tc.mapOK {
+		if got := fielddecision.CookieAdmission(len(raw), cookieFormFacts(f.cookieWireForm(raw, &mask, &have))) == fielddecision.CookieMap; got != tc.mapOK {
 			t.Errorf("numeric map %q got %t", raw, got)
 		}
 		for _, forms := range []uint16{0, formChecked | uint16(cookieForms.Classify(raw))} {

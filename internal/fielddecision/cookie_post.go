@@ -55,7 +55,7 @@ func (f CookieLane) Next() CookieStep {
 // CookieSpelling contains evidence shared by the sparse shape, scalar
 // guard and behavioral consumers. Unknown fields stay active.
 type CookieSpelling struct {
-	Forms                                               uint16
+	Forms                                               CookieForms
 	Width                                               int
 	ValidAlphabet, PipeForm, Pipe, Padding, Separator   bool
 	Complete, Key, Encoded, Document, WordPending, Leaf bool
