@@ -260,3 +260,66 @@ func (x *HTTPValueVector) delta(s *ragel.StreamStats, acts ragel.ActionFacts) {
 	x[DimValueLostCategories] = float32(lostCategories)
 	x[DimValueNewCategories] = float32(gained)
 }
+
+// scalarRelations projects local evidence before any wider context.
+// Event attributes exclude all remaining resource and passive roles.
+func (vp *valueProjection) scalarRelations(s *httpValueSlot, st *ragel.StreamStats, base *PVec2x, loc ParamLocation, width int, meta *httpFieldMeta, coords ragel.DecodedCoordinates) bool {
+	v := &s.vector
+	if meta.truncated || meta.broken || meta.conflict || v[DimValueMixed] != 0 || st.Ctrls != 0 || st.NullBytes != 0 ||
+		!st.ValidUTF8 || st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
+		return false
+	}
+	mask := st.RawByteMask
+	if st.HasDecoded {
+		mask = st.NormByteMask
+	}
+	has := func(d int) bool { return v[d] >= minHTTPValueRisk }
+	// Require a newly exposed quote and evidence within this exact
+	// scalar. A mutation must start at a quote boundary. A comparison
+	// needs the tautology and function chains plus a literal equality.
+	if (loc == LocQuery || meta.container == httpForm) && st.BytesTotal <= 64 &&
+		has(DimValueNewQuotes) && !has(DimValueDecodedURL) && !has(DimValueDecodedEnvelope) && !has(DimValueDecodedPairs) {
+		if st.BytesTotal <= 48 && st.NormLen <= 32 && has(DimPrimSQLFunc) && has(DimPrimTautology) &&
+			has(Dim2xSubSQLiTimeError) && mask[0]&(1<<'=') != 0 {
+			s.sqlEvidence = true
+		} else if has(DimPrimSQLDML) && vp.acts.Flag(ragel.TrackDecoded, vp.plan.flags.quotedMutation) {
+			s.sqlEvidence = true
+		}
+	}
+	if has(Dim2xSubXSSBreakout) && has(DimPrimXSSTagDOM) && has(DimPrimXSSEventProto) &&
+		has(DimValueNewQuotes) && has(DimValueNewOperators) && v.decoded() && s.verified == 0 && behaviorScalar(base) {
+		s.markupPair = vp.markupPair(st, coords, loc, width, meta)
+	}
+
+	return !s.eventAttr
+}
+
+// A single fragment may activate several dimensions, or complete several
+// chains at one offset. Require a second markup cue and spatial separation
+// in both coordinate systems while the field still owns the decode map.
+func (vp *valueProjection) markupPair(st *ragel.StreamStats, coords ragel.DecodedCoordinates, loc ParamLocation, width int, m *httpFieldMeta) bool {
+	if (loc != LocQuery && !(loc == LocBody && (m.container == httpJSON || m.container == httpForm))) ||
+		m.component != httpValueOnly || m.identifier || m.filename || m.noTrack || m.overflow ||
+		m.residual || m.invalidEscapes != 0 {
+		return false
+	}
+	const tr = ragel.TrackDecoded
+	if st.BytesTotal != width || st.NormLen <= 0 || st.NormLen > 2048 || st.HasFences ||
+		st.B64Len != 0 || vp.acts.FenceTransitions(tr) != 0 {
+		return false
+	}
+	n := vp.acts.Chain(tr, vp.plan.ids.xssBreakoutTag).Unfenced
+	if n == 0 || n == 1 && vp.acts.Chain(tr, vp.plan.ids.xssEventAttr).Unfenced == 0 && vp.acts.Chain(tr, vp.plan.ids.xssPseudoProto).Unfenced == 0 {
+		return false
+	}
+	before, ok := vp.acts.ChainPositions(ragel.TrackRaw)
+	after, valid := vp.acts.ChainPositions(tr)
+	if !ok || before.Incomplete || before.Count != 0 || !valid || after.Incomplete ||
+		after.Disjoint < 2 || after.FirstTo > after.LastFrom || int(after.LastTo) > st.NormLen {
+		return false
+	}
+	// A decoder can emit several bytes for one wire interval.
+	lo, hi := coords.Original(int(after.FirstFrom), int(after.FirstTo))
+	a, z := coords.Original(int(after.LastFrom), int(after.LastTo))
+	return lo >= 0 && lo < hi && hi <= a && a < z && z <= st.BytesTotal
+}

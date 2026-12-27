@@ -108,8 +108,8 @@ func rpcResourceName(s string) bool {
 func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x, wire *fieldProjections) {
 	st := &sc.Stats
 	v := &s.vector
-	if meta.truncated || meta.broken || meta.conflict || v[DimValueMixed] != 0 || st.Ctrls != 0 || st.NullBytes != 0 ||
-		!st.ValidUTF8 || st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
+	vp := valueProjection{acts: sc.Actions(), plan: e.valuePlan()}
+	if !vp.scalarRelations(s, st, base, f.loc, len(f.value), meta, sc.Coordinates()) {
 		return
 	}
 	mask := st.RawByteMask
@@ -117,22 +117,6 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		mask = st.NormByteMask
 	}
 	has := func(d int) bool { return v[d] >= minHTTPValueRisk }
-	// Require a newly exposed quote and evidence within this exact
-	// scalar. A mutation must start at a quote boundary. A comparison
-	// needs the tautology and function chains plus a literal equality.
-	if (f.loc == LocQuery || meta.container == httpForm) && st.BytesTotal <= 64 &&
-		has(DimValueNewQuotes) && !has(DimValueDecodedURL) && !has(DimValueDecodedEnvelope) && !has(DimValueDecodedPairs) {
-		if st.BytesTotal <= 48 && st.NormLen <= 32 && has(DimPrimSQLFunc) && has(DimPrimTautology) &&
-			has(Dim2xSubSQLiTimeError) && mask[0]&(1<<'=') != 0 {
-			s.sqlEvidence = true
-		} else if has(DimPrimSQLDML) && sc.TrackHasFlag(ragel.TrackDecoded, e.flags.quotedMutation) {
-			s.sqlEvidence = true
-		}
-	}
-	if has(Dim2xSubXSSBreakout) && has(DimPrimXSSTagDOM) && has(DimPrimXSSEventProto) &&
-		has(DimValueNewQuotes) && has(DimValueNewOperators) && v.decoded() && s.verified == 0 && behaviorScalar(base) {
-		s.markupPair = decodedMarkupPair(sc, e, f, meta)
-	}
 	if f.loc == LocBody && meta.container == httpRPC && meta.rpcField &&
 		has(Dim2xSubOpenRedirect) && has(DimPrimSSRFNetScheme) && !st.HasDecoded && !meta.overflow &&
 		!s.redirect && !s.obfuscated && !s.canary && !s.eventAttr && !s.template && !s.tracks.blockPass &&
@@ -163,7 +147,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 			return
 		}
 	}
-	if s.canary || s.bare || s.redirect || s.obfuscated || s.eventAttr || s.template {
+	if s.canary || s.bare || s.redirect || s.obfuscated || s.template {
 		return
 	}
 	// Independent hints can still be aliases of one lexical fragment.
@@ -215,37 +199,6 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		s.isolatedLink = sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} &&
 			sc.TrackActiveChainWords(ragel.TrackDecoded) == only && sc.TrackChainHits(ragel.TrackDecoded, id) == 1
 	}
-}
-
-// A single fragment may activate several dimensions, or complete several
-// chains at one offset. Require a second markup cue and spatial separation
-// in both coordinate systems while the field still owns the decode map.
-func decodedMarkupPair(sc *ragel.Scratch, e *payloadRulesEngine, f httpParamRef, m *httpFieldMeta) bool {
-	if (f.loc != LocQuery && !(f.loc == LocBody && (m.container == httpJSON || m.container == httpForm))) ||
-		m.component != httpValueOnly || m.identifier || m.filename || m.noTrack || m.overflow ||
-		m.residual || m.invalidEscapes != 0 {
-		return false
-	}
-	st := &sc.Stats
-	const tr = ragel.TrackDecoded
-	if st.BytesTotal != len(f.value) || st.NormLen <= 0 || st.NormLen > 2048 || st.HasFences ||
-		st.B64Len != 0 || sc.TrackTotalFenceToggles(tr) != 0 {
-		return false
-	}
-	n := sc.TrackUnfencedHits(tr, e.ids.xssBreakoutTag)
-	if n == 0 || n == 1 && sc.TrackUnfencedHits(tr, e.ids.xssEventAttr) == 0 && sc.TrackUnfencedHits(tr, e.ids.xssPseudoProto) == 0 {
-		return false
-	}
-	before, ok := sc.TrackChainPositions(ragel.TrackRaw)
-	after, valid := sc.TrackChainPositions(tr)
-	if !ok || before.Incomplete || before.Count != 0 || !valid || after.Incomplete ||
-		after.Disjoint < 2 || after.FirstTo > after.LastFrom || int(after.LastTo) > st.NormLen {
-		return false
-	}
-	// A decoder can emit several bytes for one wire interval.
-	lo, hi := sc.NormRawRange(int(after.FirstFrom), int(after.FirstTo))
-	a, z := sc.NormRawRange(int(after.LastFrom), int(after.LastTo))
-	return lo >= 0 && lo < hi && hi <= a && a < z && z <= st.BytesTotal
 }
 
 const (
