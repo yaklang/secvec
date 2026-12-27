@@ -54,6 +54,18 @@ func checkRetiredFieldSource(name string, src []byte) error {
 			}
 		}
 	}
+	base := filepath.Base(name)
+	if strings.HasPrefix(base, "structural") || strings.HasPrefix(base, "http_semantic_") || base == "payload_interpretation.go" {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				switch id.Name {
+				case "Scratch", "rawSlices", "embed", "NormBytes", "B64Bytes", "TrackSyntax", "SuffixView", "ScanStream", "SetSyntax":
+					err = fmt.Errorf("structural consumer depends on %s", id.Name)
+				}
+			}
+			return err == nil
+		})
+	}
 	if strings.HasPrefix(filepath.Base(name), "fact_") {
 		ast.Inspect(f, func(n ast.Node) bool {
 			id, ok := n.(*ast.Ident)
@@ -93,6 +105,11 @@ func TestRetiredFieldSource(t *testing.T) {
 	}
 	if seen == 0 {
 		t.Fatal("no fact production sources examined")
+	}
+	for _, sample := range []string{"func project(s *ragel.Scratch){}", "func project(){ _=w.embed.sc }", "func project(){ sc.TrackSyntax(0) }"} {
+		if checkRetiredFieldSource("structural_regression.go", []byte("package secvec\n"+sample)) == nil {
+			t.Fatal("unsealed grammar projection")
+		}
 	}
 	for _, sample := range []string{
 		"func captureLane() {}",

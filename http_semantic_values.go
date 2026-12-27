@@ -184,18 +184,14 @@ func (o *httpObservedValues) keep(w *HTTPRegionWorkspace, slot, index int, score
 		parts = &dst.parts
 	}
 	var v payloadReadings
-	sc := w.embed.sc
 	switch a.component {
 	case httpPair:
-		raw, offset, ok := sc.SuffixView(ragel.FieldIdentity)
-		if !ok {
+		r := &w.semantic.suffix
+		if !r.Present(ragel.FieldIdentity) {
 			return
 		}
-		k.offset, k.declared = int(offset), ragel.FieldPercent
-		v[0] = raw
-		for i := 1; i < len(v); i++ {
-			v[i], _, _ = sc.SuffixView(ragel.FieldEncoding(i))
-		}
+		k.offset, k.declared = int(r.Offset()), ragel.FieldPercent
+		w.structure.buffers.inputs().load(&v, r)
 	case httpValueOnly:
 		if slot >= 0 && (!o.options.KeepRawCookies || f.loc != LocCookie) {
 			return
@@ -205,9 +201,7 @@ func (o *httpObservedValues) keep(w *HTTPRegionWorkspace, slot, index int, score
 			return
 		}
 		k.declared = declared
-		for i := range v {
-			v[i], _ = sc.FieldView(ragel.FieldEncoding(i))
-		}
+		w.structure.buffers.inputs().load(&v, &w.semantic.readings)
 	default:
 		return
 	}

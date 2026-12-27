@@ -108,7 +108,7 @@ type ResourceEvidence struct {
 	RawTag, RawName, RawValue, RawProperty, RawCall [2]uint32
 }
 
-func (e *ResourceEvidence) mapSource(sc *ragel.Scratch, f *ragel.FieldSyntax, view StructureTrack) {
+func (e *ResourceEvidence) mapSource(facts *ragel.SyntaxFacts, f *ragel.FieldSyntax, view StructureTrack) {
 	x := &e.Span
 	var raw [5][2]uint32
 	parts := [5][2]uint32{{x.TagFrom, x.TagTo}, {x.NameFrom, x.NameTo}, {x.From, x.To}, {x.PropertyFrom, x.PropertyTo}}
@@ -119,7 +119,7 @@ func (e *ResourceEvidence) mapSource(sc *ragel.Scratch, f *ragel.FieldSyntax, vi
 		if span[0] == span[1] {
 			continue
 		}
-		a, b := syntaxSource(sc, f, view, span[0], span[1])
+		a, b := syntaxSource(facts, f, view, span[0], span[1])
 		if a >= b {
 			return
 		}
@@ -128,12 +128,12 @@ func (e *ResourceEvidence) mapSource(sc *ragel.Scratch, f *ragel.FieldSyntax, vi
 	e.RawTag, e.RawName, e.RawValue, e.RawProperty, e.RawCall = raw[0], raw[1], raw[2], raw[3], raw[4]
 }
 
-func (p *StructureProjection) projectResources(sc *ragel.Scratch, f *ragel.FieldSyntax, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.ResourceRelationSet) {
-	field := sc.FieldResourceRelations()
+func (p *StructureProjection) projectResources(facts *ragel.SyntaxFacts, f *ragel.FieldSyntax, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.ResourceRelationSet) {
+	field := facts.Field.Resources.Copy()
 	p.Resources.observe(StructureRaw, tracks[StructureRaw], raw)
 	p.Resources.observe(StructureField, tracks[StructureField], field)
-	p.Resources.observe(StructureNormalized, tracks[StructureNormalized], sc.ResourceRelations(ragel.TrackDecoded))
-	p.Resources.observe(StructureBase64, tracks[StructureBase64], sc.ResourceRelations(ragel.TrackBase64))
+	p.Resources.observe(StructureNormalized, tracks[StructureNormalized], facts.Decoded.Resources.Copy())
+	p.Resources.observe(StructureBase64, tracks[StructureBase64], facts.Base64.Resources.Copy())
 	v := &p.ResourceLinks
 	v.View = p.FieldView()
 	r := raw
@@ -149,6 +149,6 @@ func (p *StructureProjection) projectResources(sc *ragel.Scratch, f *ragel.Field
 	for i := range v.Evidence[:v.Retained] {
 		e := &v.Evidence[i]
 		e.Span = r.Spans[i]
-		e.mapSource(sc, f, v.View)
+		e.mapSource(facts, f, v.View)
 	}
 }

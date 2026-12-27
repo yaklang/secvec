@@ -415,6 +415,7 @@ type payloadRulesEngine struct {
 func (e *payloadRulesEngine) http() *httpRules { return e.httpOnce() }
 
 type embedWorkspace struct {
+	projection   *structureBuffers
 	islands      islandObserver
 	sc           *ragel.Scratch
 	cv           canonicalView

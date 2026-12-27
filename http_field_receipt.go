@@ -36,6 +36,27 @@ func (h *fieldReceipt) anomalous() bool {
 
 // Record the relation and exact scope before the first possible early
 // return or rank decision. No raw value or decoder is needed here.
+func (w *HTTPRegionWorkspace) bindSyntax(o ragel.RegionOutput) {
+	if s := w.semantic; s != nil {
+		o.ReadSyntax(&s.facts)
+		s.readings = ragel.Interpretations{}
+		s.suffix = ragel.Interpretations{}
+		m := &w.views.fields[o.Index()]
+		if !m.privateSyntax {
+			if m.semanticValue() {
+				o.ReadInterpretations(&s.readings, false)
+			}
+			if s.values != nil && m.component == httpPair {
+				o.ReadInterpretations(&s.suffix, true)
+			}
+		}
+	} else if h := w.structure; h != nil {
+		if o.ReadSyntax(&h.facts) && h.options.VisitInterpretation != nil {
+			o.ReadInterpretations(&h.readings, false)
+		}
+	}
+}
+
 func (w *HTTPRegionWorkspace) registerField(i int) {
 	r := &w.receipt
 	if w.execution != nil {
@@ -54,17 +75,16 @@ func (w *HTTPRegionWorkspace) registerField(i int) {
 		m.truncated = true
 		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
 	}
+	if w.structure != nil && w.semantic == nil {
+		w.observeStructure(i)
+	}
 }
 
-// Only unresolved exceptional spellings and explicit structural observers
-// still need a live lane here. Keep them separate from ordinary publication.
+// Only exceptional spellings still require the specialized layout proofs.
 func (w *HTTPRegionWorkspace) finishFieldSubscriptions(i int, sc *ragel.Scratch) {
 	if w.context.screen && w.receipt.anomalous() &&
 		(!w.values.blockPass || !w.values.hardAnomaly || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
 		w.recordAnomalousField(i, sc)
-	}
-	if w.structure != nil && w.semantic == nil {
-		w.observeStructure(i, sc)
 	}
 }
 

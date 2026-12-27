@@ -81,11 +81,11 @@ func footprintBlock(v []float32, p *ragel.SyntaxFootprint) {
 	}
 }
 
-func (v *FootprintVector) project(sc *ragel.Scratch) {
-	raw := sc.TrackFootprint(ragel.TrackRaw)
+func (v *FootprintVector) project(facts *ragel.SyntaxFacts) {
+	raw := facts.Raw.Footprint.Copy()
 	footprintBlock(v[:32], raw)
 	for i, t := range [...]*ragel.SyntaxFootprint{
-		sc.FieldFootprint(), sc.TrackFootprint(ragel.TrackDecoded), sc.TrackFootprint(ragel.TrackBase64),
+		facts.Field.Footprint.Copy(), facts.Decoded.Footprint.Copy(), facts.Base64.Footprint.Copy(),
 	} {
 		if t == nil {
 			continue
@@ -94,9 +94,9 @@ func (v *FootprintVector) project(sc *ragel.Scratch) {
 		var a ragel.SyntaxAlignment
 		var ok bool
 		if i == 0 {
-			a, ok = sc.FieldAlignment()
+			a, ok = facts.FieldAlignment()
 		} else {
-			a, ok = sc.TrackAlignment([2]ragel.TrackKind{ragel.TrackDecoded, ragel.TrackBase64}[i-1])
+			a, ok = facts.TrackAlignment([2]ragel.TrackKind{ragel.TrackDecoded, ragel.TrackBase64}[i-1])
 		}
 		if ok {
 			alignFootprint(v[128+i*16:144+i*16], raw, t, &a)

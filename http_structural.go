@@ -82,6 +82,9 @@ type HTTPInnerStats struct {
 }
 
 type httpStructures struct {
+	buffers              structureBuffers
+	facts                ragel.SyntaxFacts
+	readings             ragel.Interpretations
 	options              HTTPStructureOptions
 	stats                HTTPStructureStats
 	global               StructuralVector
@@ -405,9 +408,9 @@ func structureCandidate(f *httpParamRef, m *httpFieldMeta, b []byte) bool {
 	return false
 }
 
-func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
+func (w *HTTPRegionWorkspace) observeStructure(i int) {
 	h := w.structure
-	if w.views.fields[i].privateSyntax || sc.TrackSyntax(ragel.TrackRaw) == nil {
+	if w.views.fields[i].privateSyntax || !h.facts.Raw.Summary.Present() {
 		return
 	}
 	h.index = i
@@ -416,7 +419,7 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 	}
 	p := h.current
 	f, m := &w.frame.batch.slots[i], &w.views.fields[i]
-	projectTracks(sc, p, f.loc == LocCookie && m.argument == 0 && h.options.CookiePercent)
+	h.buffers.input.projectTracks(&h.facts, p, f.loc == LocCookie && m.argument == 0 && h.options.CookiePercent)
 	if !h.options.Track.HTMLAttributes {
 		// Mandatory attribute bindings are private to the detector.
 		p.HTMLAttributes = HTMLAttributeProjection{}
@@ -457,14 +460,14 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 	if p.MapLimited {
 		a.MapLimits++
 	}
-	if field := sc.FieldSyntax(); field != nil && field.Summary == sc.TrackSyntax(ragel.TrackRaw) {
+	if h.facts.Shared {
 		a.SharedFields++
 	}
 	if f := h.options.Visit; f != nil {
 		f(i, *p)
 	}
 	if f := h.options.VisitInterpretation; f != nil {
-		visitInterpretations(sc, p.FieldEncoding, p.FieldIsHypothesis(), func(v Interpretation, _ *ragel.FieldGrams) { f(i, v) })
+		visitInterpretations(h.buffers.viewStorage(), &h.readings, p.FieldEncoding, p.FieldIsHypothesis(), func(v Interpretation, _ *ragel.FieldGrams) { f(i, v) })
 	}
 }
 

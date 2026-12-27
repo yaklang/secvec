@@ -597,6 +597,15 @@ func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
 
 func (w *HTTPRegionWorkspace) releaseInput() {
 	w.receipt = fieldReceipt{}
+	if h := w.structure; h != nil {
+		h.facts = ragel.SyntaxFacts{}
+		h.readings = ragel.Interpretations{}
+		if s := w.semantic; s != nil {
+			s.facts = ragel.SyntaxFacts{}
+			s.readings = ragel.Interpretations{}
+			s.suffix = ragel.Interpretations{}
+		}
+	}
 	w.projections.release()
 	w.scalarSpelling.reset()
 	for _, a := range w.layers {

@@ -240,11 +240,13 @@ func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMul
 }
 
 type httpSemanticState struct {
-	values     *httpObservedValues
-	slots      []*httpSemanticSlot
-	names      []semanticSyntax
-	projection httpSemanticProjection
-	plan       interpretationPlan
+	facts            ragel.SyntaxFacts
+	readings, suffix ragel.Interpretations
+	values           *httpObservedValues
+	slots            []*httpSemanticSlot
+	names            []semanticSyntax
+	projection       httpSemanticProjection
+	plan             interpretationPlan
 }
 
 type httpSemanticSlot struct {
@@ -278,7 +280,7 @@ func semanticFieldSyntax(w *HTTPRegionWorkspace, index int, scanned bool) (seman
 		return semanticSyntax{}, 0
 	}
 	cookie := w.frame.batch.slots[index].loc == LocCookie
-	tracks, field, primary := structureSummaries(w.embed.sc, cookie && a.argument == 0)
+	tracks, field, primary := w.structure.buffers.input.selectTracks(&w.semantic.facts, cookie && a.argument == 0)
 	t := tracks[primary]
 	if t == nil {
 		return semanticSyntax{}, 0
@@ -336,9 +338,7 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 		return
 	}
 	var v payloadReadings
-	for i := range v {
-		v[i], _ = w.embed.sc.FieldView(ragel.FieldEncoding(i))
-	}
+	w.structure.buffers.inputs().load(&v, &s.readings)
 	state := v.inspect()
 	dst.shared = 0
 	dst.candidates, dst.terminal = state.alternatives()

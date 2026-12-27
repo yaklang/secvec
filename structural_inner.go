@@ -94,10 +94,10 @@ func (p *StructureProjection) foldInner(t *ragel.InnerSummary) bool {
 	return true
 }
 
-func (p *StructureProjection) projectInner(sc *ragel.Scratch, field *ragel.FieldSyntax, raw *ragel.InnerSummary) {
+func (p *StructureProjection) projectInner(facts *ragel.SyntaxFacts, field *ragel.FieldSyntax, raw *ragel.InnerSummary) {
 	views := [structureTracks]*ragel.InnerSummary{
-		StructureRaw: raw, StructureField: sc.FieldInnerSyntax(),
-		StructureNormalized: sc.InnerSyntax(ragel.TrackDecoded), StructureBase64: sc.InnerSyntax(ragel.TrackBase64),
+		StructureRaw: raw, StructureField: facts.Field.Inner.Copy(),
+		StructureNormalized: facts.Decoded.Inner.Copy(), StructureBase64: facts.Base64.Inner.Copy(),
 	}
 	out := &p.Inner
 	out.RawXMLAttributes = raw.Attributes
@@ -149,7 +149,7 @@ func (p *StructureProjection) projectInner(sc *ragel.Scratch, field *ragel.Field
 	for j, span := range t.Evidence[:t.Retained] {
 		e := &out.Evidence[j]
 		e.Span = span
-		e.RawFrom, e.RawTo = syntaxSource(sc, field, out.Primary, span.From, span.To)
+		e.RawFrom, e.RawTo = syntaxSource(facts, field, out.Primary, span.From, span.To)
 	}
 	v := &out.Vector
 	for i := 0; i < 7; i++ {

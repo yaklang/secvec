@@ -176,9 +176,13 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	var doc payloadDocument
 	for s.next() {
 		if structure != nil && structure.whole != nil {
-			structure.whole.observe(s.ws.sc, &s.vector)
+			var columns ragel.Interpretations
+			s.ws.sc.ReadInterpretations(&columns, false)
+			structure.whole.observe(&columns, &s.vector, s.ws.structureBuffers().inputs())
 		} else if structure != nil && structure.interpretations != nil {
-			visitInterpretations(s.ws.sc, structure.options.Field, false, func(v Interpretation, grams *ragel.FieldGrams) {
+			var columns ragel.Interpretations
+			s.ws.sc.ReadInterpretations(&columns, false)
+			visitInterpretations(s.ws.structureBuffers().viewStorage(), &columns, structure.options.Field, false, func(v Interpretation, grams *ragel.FieldGrams) {
 				structure.interpretations(PayloadInterpretation{
 					Offset: s.offset - len(s.bytes), Length: len(s.bytes),
 					Lexical: s.vector, Interpretation: v,
@@ -186,7 +190,9 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			})
 		} else if structure != nil {
 			v := PayloadStructure{Offset: s.offset - len(s.bytes), Length: len(s.bytes), Lexical: s.vector}
-			projectStructure(s.ws.sc, &v.Structure)
+			var facts ragel.SyntaxFacts
+			s.ws.sc.ReadSyntax(&facts)
+			s.ws.structureBuffers().input.projectTracks(&facts, &v.Structure, false)
 			if structure.rank != nil {
 				structure.rank.observe(doc.segments, &v)
 			} else {

@@ -126,10 +126,10 @@ func sequenceBlock(v []float32, t *ragel.SyntaxSummary, q *ragel.SyntaxSequence)
 	}
 }
 
-func (p *StructureProjection) projectSequence(sc *ragel.Scratch, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.SyntaxSequence) {
+func (p *StructureProjection) projectSequence(facts *ragel.SyntaxFacts, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.SyntaxSequence) {
 	v := &p.Sequence
 	sequenceBlock(v[:32], tracks[StructureRaw], raw)
-	field, norm := sc.FieldSequence(), sc.TrackSequence(ragel.TrackDecoded)
+	field, norm := facts.Field.Sequence.Copy(), facts.Decoded.Sequence.Copy()
 	primary := raw
 	switch p.Primary {
 	case StructureField:
@@ -137,7 +137,7 @@ func (p *StructureProjection) projectSequence(sc *ragel.Scratch, tracks *[struct
 	case StructureNormalized:
 		primary = norm
 	case StructureBase64:
-		primary = sc.TrackSequence(ragel.TrackBase64)
+		primary = facts.Base64.Sequence.Copy()
 	}
 	if primary == raw {
 		copy(v[32:64], v[:32])
@@ -154,16 +154,17 @@ func (p *StructureProjection) projectSequence(sc *ragel.Scratch, tracks *[struct
 	}
 	// Freq is a saturating uint16 histogram. Restrict the contrast
 	// to a complete raw lane with exact counts for this field.
-	st := &sc.Stats
-	if n := st.BytesTotal; n > 0 && n <= math.MaxUint16 && uint64(n) == tracks[StructureRaw].Bytes && uint32(n) == tracks[StructureRaw].Processed {
+	var freq [256]uint16
+	var mask [4]uint64
+	if n := facts.Histogram(&freq, &mask); n > 0 && n <= math.MaxUint16 && uint64(n) == tracks[StructureRaw].Bytes && uint32(n) == tracks[StructureRaw].Processed {
 		var seen int
-		for w, m := range st.RawByteMask {
+		for w, m := range mask {
 			for ; m != 0; m &= m - 1 {
-				seen += int(st.Freq[w*64+bits.TrailingZeros64(m)])
+				seen += int(freq[w*64+bits.TrailingZeros64(m)])
 			}
 		}
 		if seen == n {
-			h := shannonEntropyMasked(&st.Freq, &st.RawByteMask, n) / 8
+			h := shannonEntropyMasked(&freq, &mask, n) / 8
 			v[80], v[81] = float32(h), 1
 			if tracks[StructureRaw].Tokens > 0 {
 				v[82] = float32(math.Abs(h - float64(v[16])))

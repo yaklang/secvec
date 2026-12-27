@@ -74,9 +74,9 @@ func markupBlock(v []float32, t *ragel.SyntaxSummary, r *ragel.MarkupRelationSet
 	v[35] = structureCount(t.Markup.Depth)
 }
 
-func (m *MarkupVector) project(sc *ragel.Scratch, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.MarkupRelationSet) {
+func (m *MarkupVector) project(facts *ragel.SyntaxFacts, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.MarkupRelationSet) {
 	m.observe(StructureRaw, tracks[StructureRaw], raw)
-	m.observe(StructureField, tracks[StructureField], sc.FieldMarkupRelations())
-	m.observe(StructureNormalized, tracks[StructureNormalized], sc.MarkupRelations(ragel.TrackDecoded))
-	m.observe(StructureBase64, tracks[StructureBase64], sc.MarkupRelations(ragel.TrackBase64))
+	m.observe(StructureField, tracks[StructureField], facts.Field.Markup.Copy())
+	m.observe(StructureNormalized, tracks[StructureNormalized], facts.Decoded.Markup.Copy())
+	m.observe(StructureBase64, tracks[StructureBase64], facts.Base64.Markup.Copy())
 }

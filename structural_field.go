@@ -55,10 +55,10 @@ func FieldFeatureNames() (names [len(FieldVector{})]string) {
 	return
 }
 
-func (v *FieldVector) project(sc *ragel.Scratch, p *ragel.FieldProfile, raw *ragel.SyntaxSummary, field *ragel.FieldSyntax) {
-	t, q := raw, sc.TrackSequence(ragel.TrackRaw)
+func (v *FieldVector) project(facts *ragel.SyntaxFacts, p *ragel.FieldProfile, raw *ragel.SyntaxSummary, field *ragel.FieldSyntax) {
+	t, q := raw, facts.Raw.Sequence.Copy()
 	if field != nil {
-		t, q = field.Summary, sc.FieldSequence()
+		t, q = field.Summary, facts.Field.Sequence.Copy()
 	}
 	v.projectProfile(p, t, q)
 }

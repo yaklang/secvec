@@ -99,9 +99,10 @@ func scriptBlock(v []float32, t *ragel.SyntaxSummary, r *ragel.JavaScriptRelatio
 	scriptView(v[ScriptViewWidth:], t, alt.Status, alt.Relations)
 }
 
-func (m *ScriptVector) project(sc *ragel.Scratch, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.JavaScriptRelationSet) {
-	m.observe(StructureRaw, tracks[StructureRaw], raw, sc.StandaloneJavaScript(ragel.TrackRaw))
-	m.observe(StructureField, tracks[StructureField], sc.FieldJavaScriptRelations(), sc.FieldStandaloneJavaScript())
-	m.observe(StructureNormalized, tracks[StructureNormalized], sc.JavaScriptRelations(ragel.TrackDecoded), sc.StandaloneJavaScript(ragel.TrackDecoded))
-	m.observe(StructureBase64, tracks[StructureBase64], sc.JavaScriptRelations(ragel.TrackBase64), sc.StandaloneJavaScript(ragel.TrackBase64))
+func (m *ScriptVector) project(facts *ragel.SyntaxFacts, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.JavaScriptRelationSet) {
+	var branch ragel.JavaScriptRelationSet
+	m.observe(StructureRaw, tracks[StructureRaw], raw, facts.Raw.Standalone(&branch))
+	m.observe(StructureField, tracks[StructureField], facts.Field.Script.Copy(), facts.Field.Standalone(&branch))
+	m.observe(StructureNormalized, tracks[StructureNormalized], facts.Decoded.Script.Copy(), facts.Decoded.Standalone(&branch))
+	m.observe(StructureBase64, tracks[StructureBase64], facts.Base64.Script.Copy(), facts.Base64.Standalone(&branch))
 }

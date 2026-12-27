@@ -160,19 +160,35 @@ type wholePayloadRank struct {
 	missingGrams bool
 }
 
-func (w *wholePayloadRank) observe(sc *ragel.Scratch, wire *PVec2x) {
-	w.wire = *wire
-	var views payloadReadings
+// Keep the decoder alias graph when copying independent summaries.
+// Equal contents are insufficient to share an interpretation.
+type interpretationInputs [len(payloadReadings{})]ragel.InterpretationStorage
+
+func (in *interpretationInputs) load(views *payloadReadings, src *ragel.Interpretations) {
 	for i := range views {
-		v, ok := sc.FieldView(ragel.FieldEncoding(i))
-		if !ok {
-			continue
-		}
-		if w.semantic != nil && i != 0 && v.Grams == nil {
-			w.missingGrams = true
-			return
+		mode := ragel.FieldEncoding(i)
+		v, _ := src.Read(mode, &in[i])
+		if i != 0 && src.SharesRaw(mode) {
+			v.Summary = views[0].Summary
+			if v.Mapping != nil && v.Mapping.Summary != nil {
+				v.Mapping.Summary = v.Summary
+			}
 		}
 		views[i] = v
+	}
+}
+
+func (w *wholePayloadRank) observe(src *ragel.Interpretations, wire *PVec2x, in *interpretationInputs) {
+	w.wire = *wire
+	var views payloadReadings
+	in.load(&views, src)
+	if w.semantic != nil {
+		for i := 1; i < len(views); i++ {
+			if src.Present(ragel.FieldEncoding(i)) && views[i].Grams == nil {
+				w.missingGrams = true
+				return
+			}
+		}
 	}
 	if t := views[0].Summary; t != nil {
 		w.syntax = DetectionSyntax{Track: StructureRaw, Languages: t.Languages, Alternatives: t.Alternatives, Status: t.Status, Bytes: t.Bytes, Processed: t.Processed}
