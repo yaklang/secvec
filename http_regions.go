@@ -1229,14 +1229,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		pending = &projection
 	}
 	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
-		r := sc.TrackSubState(ragel.TrackRaw, w.engine.subs.regionGrams).(*regionSketchKeys)
-		if len(r.keys) > 0 {
-			// The same lane can be visited again. Keep its statistics
-			// read-only and materialize into the field vector instead.
-			pending.grams = r.keys
-			pending.normalizedKeys = r.normalized
-			pending.packedKeyBytes = r.packedKeyBytes
-		}
+		pending.deferred = sc.DeferredSketch()
 	}
 	w.projectLivePrefix(i, raw, sc, &v, pending, &summary, true)
 	// Finish a cache miss before ranking can drop or defer the prefix.

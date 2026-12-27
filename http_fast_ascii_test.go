@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"fmt"
+	"github.com/yaklang/minirehs/ragel"
 	"math"
 	"strings"
 	"testing"
@@ -150,12 +151,13 @@ func TestDelayedHTTPScalarProjectionParity(t *testing.T) {
 			for _, withKeys := range []bool{false, true} {
 				var p pendingSpectrum
 				if withKeys {
+					b := ragel.NewSketchBuffer12(maxPendingRaw)
 					if pct == 0 && n <= maxPendingScalar {
-						p.grams = make([]uint32, maxPendingScalar-2)
+						b.DeferRegionRawSketch12(n)
 					} else {
-						p.grams = make([]uint32, (n+3)/4)
-						p.packedKeyBytes = uint16(n)
+						b.DeferRegionCompactSketch12(ragel.TrackRaw, n)
 					}
+					p.deferred = b.View()
 				}
 				if got := project(&p); got != ref {
 					for d := range got {

@@ -1,7 +1,5 @@
 package secvec
 
-type rollingGramKeys [maxPendingScalar - 2]uint32
-
 func embedFastCleanNumeric(raw []byte) (v PVec2x) {
 	projectScalar(raw, cleanNumber, &v)
 	return
@@ -39,7 +37,7 @@ func projectDecimal(raw []byte, v *PVec2x) bool {
 	return true
 }
 func collectDecimalKeys(raw []byte, v *PVec2x, p *pendingSpectrum) bool {
-	if len(raw) < 5 || len(raw) > maxPendingDecimal || p == nil || p.grams == nil {
+	if len(raw) < 5 || len(raw) > maxPendingDecimal || p == nil {
 		return false
 	}
 	t := readTerminal(raw)

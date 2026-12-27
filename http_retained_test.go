@@ -17,11 +17,13 @@ import (
 func TestRetainedScalarGramKeys(t *testing.T) {
 	rng := rand.New(rand.NewSource(146))
 	var w HTTPRegionWorkspace
-	var keys rollingGramKeys
+	buf := ragel.NewSketchBuffer12(maxPendingRaw)
 	for n := 5; n <= maxPendingScalar; n++ {
+		buf.Reset()
+		keys := buf.DeferRegionRawSketch12(n)
 		if n > maxPendingDecimal {
 			var v PVec2x
-			p := pendingSpectrum{grams: keys[:]}
+			p := pendingSpectrum{deferred: buf.View()}
 			if collectDecimalKeys([]byte(strings.Repeat("1", n)), &v, &p) || v != (PVec2x{}) || p.n != 0 {
 				t.Fatalf("extended decimal gate at %d bytes", n)
 			}
@@ -58,7 +60,7 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 			}
 			var want, got PVec2x
 			projectScalar(b, kind, &want)
-			p := pendingSpectrum{grams: keys[:]}
+			p := pendingSpectrum{deferred: buf.View()}
 			if kind == cleanNumber && b[0] != '-' {
 				if !collectDecimalKeys(b, &got, &p) {
 					t.Fatalf("rejected %q", b)
@@ -90,7 +92,7 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 				save := b[i]
 				b[i] = 'x'
 				var untouched PVec2x
-				p = pendingSpectrum{grams: keys[:]}
+				p = pendingSpectrum{deferred: buf.View()}
 				if collectDecimalKeys(b, &untouched, &p) || untouched != (PVec2x{}) || p.n != 0 {
 					t.Fatalf("accepted invalid byte at %d", i)
 				}
@@ -110,13 +112,13 @@ func TestRetainedStreamGramKeys(t *testing.T) {
 	}
 	defer sc.Close()
 	var w HTTPRegionWorkspace
-	var receiver regionSketchKeys
+	receiver := ragel.NewSketchBuffer12(maxPendingRaw)
 	rng := rand.New(rand.NewSource(1023))
 	for n := 4; n <= maxPendingRaw+1; n++ {
 		receiver.Reset()
 		keys := receiver.DeferRegionRawSketch12(n)
 		if n < 5 || n > maxPendingRaw {
-			if keys != nil || len(receiver.keys) != 0 {
+			if keys != nil || receiver.View().Width() != 0 {
 				t.Fatal("accepted out-of-range transfer")
 			}
 			continue
@@ -138,7 +140,7 @@ func TestRetainedStreamGramKeys(t *testing.T) {
 					keys[i-2] = key
 				}
 			}
-			p := pendingSpectrum{n: n, grams: receiver.keys}
+			p := pendingSpectrum{n: n, deferred: receiver.View()}
 			var v PVec2x
 			var st ragel.StreamStats
 			st.Trans[1] = n - 1
@@ -262,7 +264,7 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 // ranking, slot reuse and a simultaneous base64 sketch keep the same view.
 func TestRetainedNormalizedGramKeys(t *testing.T) {
 	var w HTTPRegionWorkspace
-	var r regionSketchKeys
+	r := ragel.NewSketchBuffer12(maxPendingRaw)
 	rng := rand.New(rand.NewSource(7823))
 	for _, n := range []int{3, 4, 31, 63, 125, 126, 127, 128, 129, 254, 255, 256, 257, maxPendingRaw - 2} {
 		buf := make([]byte, n)
@@ -270,11 +272,11 @@ func TestRetainedNormalizedGramKeys(t *testing.T) {
 		for _, merge := range []bool{false, true} {
 			r.Reset()
 			raw := r.DeferRegionRawSketch12(n + 2)
-			if r.normalized || r.DeferRegionNormSketch12(2) != nil || r.DeferRegionNormSketch12(n+3) != nil {
+			if r.View().Decoded() || r.DeferRegionNormSketch12(2) != nil || r.DeferRegionNormSketch12(n+3) != nil {
 				t.Fatal("invalid transfer or stale receiver")
 			}
 			keys := r.DeferRegionNormSketch12(n)
-			if len(keys) != n-2 || &raw[0] != &keys[0] || !r.normalized {
+			if len(keys) != n-2 || &raw[0] != &keys[0] || !r.View().Decoded() {
 				t.Fatalf("transfer of %d bytes", n)
 			}
 			var k uint32
@@ -288,7 +290,7 @@ func TestRetainedNormalizedGramKeys(t *testing.T) {
 			st.Trans[1] = n + 1
 			st.B64Sketch12[3], st.B64Sketch12[6] = 0.1, -0.5
 			var got, want PVec2x
-			p := pendingSpectrum{n: n + 2, normalized: true, normalizedKeys: true, grams: keys, merge: merge}
+			p := pendingSpectrum{n: n + 2, normalized: true, deferred: r.View(), merge: merge}
 			saved := w.saveSpectrum(0, &got, &st, &p)
 			if saved != (!merge && n+2 <= 256) {
 				t.Fatalf("unexpected retention at %d, merge %v", n, merge)
@@ -322,12 +324,12 @@ func TestPackedRegionGramProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sc.Close()
-	var r regionSketchKeys
+	r := ragel.NewSketchBuffer12(maxPendingRaw)
 	rng := rand.New(rand.NewSource(1729))
 	for _, n := range []int{257, 258, 259, 260, 767, 768, 769, 770, 771, 772, 1023, 1024, 1025, maxPackedRegion - 3, maxPackedRegion - 2, maxPackedRegion - 1, maxPackedRegion} {
 		r.Reset()
 		words := r.DeferRegionPackedSketch12(n)
-		if r.normalized || len(words) != (n+3)/4 {
+		if r.View().Decoded() || len(words) != (n+3)/4 {
 			t.Fatalf("size %d invalid state", n)
 		}
 		raw := make([]byte, n)
@@ -340,7 +342,7 @@ func TestPackedRegionGramProjection(t *testing.T) {
 			k = k<<8 | uint32(asciiLowerLUT[b])
 			words[i/4] = k
 		}
-		p := pendingSpectrum{n: n, packedKeyBytes: r.packedKeyBytes, grams: words}
+		p := pendingSpectrum{n: n, deferred: r.View()}
 		var got PVec2x
 		p.finish(&got, &sc.Stats)
 		for j, want := range sc.Stats.RawSketch12 {
@@ -351,12 +353,12 @@ func TestPackedRegionGramProjection(t *testing.T) {
 		if r.DeferRegionNormSketch12(n+1) != nil {
 			t.Fatal("invalid replacement")
 		}
-		if v := r.DeferRegionNormSketch12(71); len(v) != 69 || !r.normalized || r.packedKeyBytes != 0 || &words[0] != &v[0] {
+		if v := r.DeferRegionNormSketch12(71); len(v) != 69 || !r.View().Decoded() || r.View().Packed() || &words[0] != &v[0] {
 			t.Fatalf("size %d stale key mode", n)
 		}
 	}
 	r.Reset()
-	if r.DeferRegionPackedSketch12(maxPackedRegion+1) != nil || r.packedKeyBytes != 0 || len(r.keys) != 0 || r.normalized {
+	if r.DeferRegionPackedSketch12(maxPackedRegion+1) != nil || r.View().Packed() || r.View().Width() != 0 || r.View().Decoded() {
 		t.Fatal("out-of-range transfer")
 	}
 }
@@ -365,7 +367,7 @@ func TestPackedRegionGramProjection(t *testing.T) {
 // last word. The transition denominator still counts raw input bytes.
 func TestRetainedCompactGramViews(t *testing.T) {
 	var w HTTPRegionWorkspace
-	var r regionSketchKeys
+	r := ragel.NewSketchBuffer12(maxPendingRaw)
 	rng := rand.New(rand.NewSource(1197))
 	for n := 5; n <= 256; n++ {
 		src := make([]byte, n)
@@ -388,7 +390,7 @@ func TestRetainedCompactGramViews(t *testing.T) {
 			if normalized {
 				keys = r.DeferRegionCompactSketch12(ragel.TrackDecoded, n)
 			}
-			if len(keys) != (n+3)/4 || &keys[0] != &raw[0] || r.normalized != normalized || int(r.packedKeyBytes) != n {
+			if len(keys) != (n+3)/4 || &keys[0] != &raw[0] || r.View().Decoded() != normalized || !r.View().Packed() || r.View().Width() != n {
 				t.Fatalf("incorrect ownership n=%d normalized=%t", n, normalized)
 			}
 			var k uint32
@@ -409,7 +411,7 @@ func TestRetainedCompactGramViews(t *testing.T) {
 				var got, want PVec2x
 				ref := pendingSpectrum{n: rawN, normalized: normalized, merge: merge}
 				p := ref
-				p.normalizedKeys, p.packedKeyBytes, p.grams = r.normalized, r.packedKeyBytes, keys
+				p.deferred = r.View()
 				saved := w.saveSpectrum(0, &got, &st, &p)
 				if saved != (!merge && rawN <= 256) {
 					t.Fatal("unexpected retention")

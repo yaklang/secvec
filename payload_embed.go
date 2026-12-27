@@ -1197,53 +1197,13 @@ func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
 	projectViewSketch(v, st, p.normalized, base64, p)
 }
 
-// Match the streaming additions in order, including the final trigram.
-// All callers have at least three bytes and own a complete key prefix.
-func projectGramKeys(dst *[SketchDimCount]float32, keys []uint32) {
-	clear(dst[:])
-	sketchGram3(uint64(keys[0]), dst)
-	for _, key := range keys[1:] {
-		sketchGram4(uint64(key), dst)
-		sketchGram3(uint64(key&0xffffff), dst)
-	}
-	normalizeGram(dst)
-}
-
-// Packed keys contain the complete four-gram at each group boundary.
-// Recover intermediate keys from adjacent words, preserving the exact
-// sequence of float32 updates. Only the last group may be partial.
-func projectRegionGrams(dst *[SketchDimCount]float32, keys []uint32, n uint16) {
-	if n == 0 {
-		projectGramKeys(dst, keys)
-		return
-	}
-	clear(dst[:])
-	prev := keys[0]
-	sketchGram3(uint64(prev>>8), dst)
-	sketchGram4(uint64(prev), dst)
-	sketchGram3(uint64(prev&0xffffff), dst)
-	left := int(n) - 4
-	for _, key := range keys[1:] {
-		count := min(4, left)
-		word := uint64(prev)<<32 | uint64(key<<uint((4-count)*8))
-		for j := 1; j <= count; j++ {
-			gram := uint32(word >> uint((4-j)*8))
-			sketchGram4(uint64(gram), dst)
-			sketchGram3(uint64(gram&0xffffff), dst)
-		}
-		prev = key
-		left -= count
-	}
-	normalizeGram(dst)
-}
-
 func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum) {
-	if pending != nil && pending.normalizedKeys == decViewActive && len(pending.grams) != 0 {
-		projectRegionGrams((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams, pending.packedKeyBytes)
-	} else if decViewActive {
-		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.NormSketch12[:])
-	} else {
-		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.RawSketch12[:])
+	if pending == nil || !pending.deferred.Write((*[SketchDimCount]float32)(v2[SketchDimStart:]), decViewActive) {
+		view := &st.RawSketch12
+		if decViewActive {
+			view = &st.NormSketch12
+		}
+		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], view[:])
 	}
 	if b64Sk != nil {
 		var normSq float64

@@ -25,12 +25,11 @@ func (c *scalarColumn) commit(kind scalarKind, listed bool, v *PVec2x, p *pendin
 }
 
 type pendingSpectrum struct {
-	sketch                            [SketchDimCount]int16
-	packed                            uint64
-	n                                 int
-	normalized, merge, normalizedKeys bool
-	packedKeyBytes                    uint16
-	grams                             []uint32
+	sketch            [SketchDimCount]int16
+	packed            uint64
+	n                 int
+	normalized, merge bool
+	deferred          deferredSketch
 }
 
 func (p *pendingSpectrum) finishScalar(v []float32) {
