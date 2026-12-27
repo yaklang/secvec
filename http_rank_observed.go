@@ -94,7 +94,7 @@ func (w *HTTPRegionWorkspace) requiredRank(loc ParamLocation, m *httpFieldMeta, 
 	}
 	switch loc {
 	case LocCookie:
-		if n >= 5 || isPureCleanCookiePipeMask(x) || n == 2 && maskHas(x, '{') && maskHas(x, '}') {
+		if n >= 5 || isPureCleanCookiePipeMask(x) || n == 2 && fieldEnvelope(st, st.HasDecoded) == envelopeObject {
 			return false
 		}
 	case LocBody, LocQuery:
@@ -121,8 +121,28 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 		return loc != LocQuery && loc != LocBody || w.context.islandOverflow || w.context.evidence.Kind == HTTPBehaviorJSONParser ||
 			m.literal || !st.ValidUTF8 || st.BytesTotal < 16
 	}
+	// A zero-width interior satisfies only the exact two-byte
+	// obfuscation witness. All independent checks must be inactive.
+	if m.component != httpValueOnly || m.nameBinding == 0 || m.nameBinding.affectsValue() ||
+		m.argument != 0 || m.filename || m.fileContent || !fx.Zero &&
+		((fx.Raw|fx.Decoded)&fielddecision.Markup != 0 || !behaviorExec(fx.Execution(true)).quiet(st.HasDecoded)) {
+		return false
+	}
+	if loc == LocCookie && st.BytesTotal < 16 && !m.literal {
+		if st.HasDecoded {
+			if st.SingleLayerURL && st.URLEncBytes > 0 && st.NormLen == 2 && fieldEnvelope(st, true) != 0 {
+				return true
+			}
+		} else if st.BytesTotal == 2 && fieldEnvelope(st, false) != 0 {
+			return true
+		}
+	}
 	if choice&projectWordOnly == 0 {
 		return false
+	}
+	island := (loc == LocQuery || loc == LocBody) && !m.literal && (m.textPair || w.context.xml || m.residual || w.context.settings.observe(out.Index()))
+	if (loc == LocBody || loc == LocQuery || loc == LocCookie) && st.BytesTotal <= 2 && !maskHas(&st.RawByteMask, '.') && !island {
+		return true
 	}
 	x, ok := out.Edges(wordEdges)
 	if !ok {
@@ -133,9 +153,8 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 		return false
 	}
 	r := rankedRole{loc: loc, screen: true}
-	r.blocked = m.nameBinding == 0 || m.nameBinding.affectsValue() || m.nameUses&useDirective != 0 || m.component != httpValueOnly ||
-		m.argument != 0 || m.filename || m.fileContent || m.terminalCommand || m.literal
-	r.island = (loc == LocQuery || loc == LocBody) && (m.textPair || w.context.xml || m.residual || w.context.settings.observe(out.Index()))
+	r.blocked = m.nameUses&useDirective != 0 || m.literal && st.BytesTotal >= 8
+	r.island = island
 	return r.word(st, x, leads, fx)
 }
 

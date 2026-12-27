@@ -1452,11 +1452,12 @@ func (w *HTTPRegionWorkspace) inspectSparseLayout(index int, raw []byte, step fi
 		view = norm
 		vm = &st.NormByteMask
 	}
+	envelope := fieldEnvelope(st, hasNorm)
 	isCleanQueryBodyFlatJSON := false
 	if hasCurlyOrBracket && !meta.identifier && f.loc != LocHeader && f.loc != LocCookie {
 		hasCurly := ((st.RawByteMask[1] | st.NormByteMask[1]) & (1<<('{'-64) | 1<<('}'-64))) != 0
 		if len(view) >= 2 && len(view) <= 4096 &&
-			((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) &&
+			envelope != 0 &&
 			st.Backslashes == 0 && st.B64Len == 0 && !maskHas(&st.RawByteMask, '\\') && !maskHas(vm, '\\') &&
 			(!hasNorm || (st.SingleLayerURL && !maskHas(vm, '%'))) &&
 			!fieldPrototype(sc, hasNorm, view, vm) && meta.recordForm(view, hasNorm, false, recordObjectList) {
@@ -1507,10 +1508,10 @@ func (w *HTTPRegionWorkspace) inspectSparseLayout(index int, raw []byte, step fi
 	isVerifiedCleanCookieStruct := false
 	if f.loc == LocCookie && !isCookiePair && len(view) >= 2 && len(view) <= 4096 &&
 		st.Backslashes == 0 && (!hasNorm || step.SingleLayer || isCleanSingleLayerCookieURL(len(raw), meta.layers, sc, st)) {
-		if (len(view) == 2 && view[0] == '{' && view[1] == '}') ||
+		if (len(view) == 2 && envelope == envelopeObject) ||
 			(isPureCleanCookiePipeMask(vm) && !fieldPrototype(sc, hasNorm, view, vm)) ||
 			(len(view) >= 5 &&
-				((len(view) >= 2 && ((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) && !maskHas(vm, '\\') && meta.recordForm(view, hasNorm, true, recordObjectList)) ||
+				((len(view) >= 2 && envelope != 0 && !maskHas(vm, '\\') && meta.recordForm(view, hasNorm, true, recordObjectList)) ||
 					(hasNorm && decodedCookieToken(len(view), vm, meta.normCookieForm) || !hasNorm && meta.cookieWireToken(view, vm, true)) ||
 					(!maskHas(vm, '.') && len(view) >= 16 && len(view) <= 512 && isPureBase64Mask(vm) && !(len(view) >= 4 && (hasMagicB64OrSerLead(view) || hasCaseSensitiveB64Magic(view)))) ||
 					w.simpleCookie(index, sc, view, vm, hasNorm) ||
@@ -1594,7 +1595,7 @@ func (w *HTTPRegionWorkspace) inspectSparseLayout(index int, raw []byte, step fi
 	}
 
 	isCleanFlatJSON := isCleanQueryBodyFlatJSON ||
-		(isVerifiedCleanCookieStruct && len(view) >= 2 && (view[0] == '{' || view[0] == '['))
+		(isVerifiedCleanCookieStruct && len(view) >= 2 && trackTrimStats(st, hasNorm).LeadWS == 0 && (trackTrimStats(st, hasNorm).FirstByte == '{' || trackTrimStats(st, hasNorm).FirstByte == '['))
 
 	// Strict O(1) bitmask island silence check (never run L1 DFA twice).
 	if !isCleanQueryBodyKVMeta && !isCleanQueryBodyFlatJSON && (f.loc == LocQuery || f.loc == LocBody) && !w.cachedCanSkipZeroSignalIsland(index, raw, f, meta, st, true, true) {
@@ -1655,7 +1656,7 @@ func (w *HTTPRegionWorkspace) inspectSparseLayout(index int, raw []byte, step fi
 	}
 	shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
 	if (rawShape || decShape) && len(view) >= 2 &&
-		((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) {
+		envelope != 0 {
 		shape, fit = uint8(DimStructuredLike+1), 0.80
 	} else if st.Spaces > 0 || (hasNorm && st.NormSpaces > 0) {
 		shape, fit = uint8(DimNaturalTextLike+1), 0.80
@@ -1919,7 +1920,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			!maskHas(vm, '<') && !maskHas(vm, '?') && !maskHas(vm, '`') && !(maskHas(vm, '[') && maskHas(vm, '(')) {
 			return true
 		}
-		if len(view) == 2 && ((view[0] == '[' && view[1] == ']') || (view[0] == '{' && view[1] == '}')) && !isCookiePair {
+		if len(view) == 2 && !isCookiePair && fieldEnvelope(st, hasNorm) != 0 {
 			return true
 		}
 		if len(view) >= 2 && len(view) < 5 && !isCookiePair && isPureCleanCookiePipeMask(vm) &&
@@ -2058,7 +2059,7 @@ func (w *HTTPRegionWorkspace) canSkipPostC99Obfuscation(index int, sc *ragel.Scr
 			return true
 		}
 		if (!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(vm, '%'))) &&
-			len(view) >= 2 && ((view[0] == '{' && view[len(view)-1] == '}') || (view[0] == '[' && view[len(view)-1] == ']')) &&
+			len(view) >= 2 && fieldEnvelope(st, hasNorm) != 0 &&
 			!maskHas(rm, '\\') && !maskHas(vm, '\\') && st.B64Len == 0 &&
 			w.fieldViews(meta).fieldEncodedGuard(f.loc, raw, view, rm, vm) &&
 			!fieldPrototype(sc, hasNorm, view, vm) &&

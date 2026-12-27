@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -30,7 +31,7 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 			w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
 			w.receive = w.receiveField
 			w.visit = func(i int, _ []byte, _ *ragel.Scratch) { t.Fatalf("field %d required the live visitor", i) }
-			input := []string{"violet", "bronze", "yellow", "indigo", "violet", "bronze", "indigo", "yellow", "violet", "bronze", "indigo", "yellow"}
+			input := []string{"violet", "bronze", "yellow", "indigo", "violet", "bronze", "indigo", "yellow", "violet", "bronze", "indigo", "yellow", "%5B%5D", "7", "zz", "{}", "Q", "cc"}
 			if err = w.top.Reset(ragel.RegionSelection{MinK: len(input), MaxK: len(input)}); err != nil {
 				t.Fatal(err)
 			}
@@ -46,7 +47,7 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 				w.views.fields = append(w.views.fields, httpFieldMeta{nameBinding: bindingReady, component: httpValueOnly})
 				// Deliberately supply no rawSlices. The compatibility field contains
 				// a different spelling with the same width. No input is retained.
-				w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: loc, name: "palette", value: "......"})
+				w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: loc, name: "palette", value: strings.Repeat(".", len(s))})
 				if ok, err := w.scanner.Push(i, []byte(s)); err != nil || !ok {
 					t.Fatal(i, err)
 				}
@@ -55,7 +56,7 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			if w.keptValues != len(input) || w.zeroSignalSkipped != 0 || w.embed.sc != nil || w.context.evidence.Kind != 0 ||
-				w.activeCookieValues != 4 || len(w.prefixes) != len(input) || len(w.windows) != len(input) || len(w.values.slots) != len(input) {
+				w.activeCookieValues != 6 || len(w.prefixes) != len(input) || len(w.windows) != len(input) || len(w.values.slots) != len(input) {
 				t.Fatalf("unexpected placement: kept=%d late=%d", w.keptValues, len(w.late))
 			}
 			ref, err := p.NewScratch()
@@ -71,6 +72,20 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 				var want PVec2x
 				byteStatistics{stats: &ref.Stats, form: e.rawForm(ref), entropy: rawHistogramEntropy(ref, len(s))}.projectByteStats(len(s), len(s), 0, &want)
 				projectSpectrum(&want, &ref.Stats, len(s), nil, false, nil, nil)
+				if i >= 12 {
+					ws := e.acquireWorkspace()
+					owned := ws.sc
+					ws.sc = ref
+					var sum segmentSummary
+					sp := SegmentSpan{End: len(s), Kind: SegKindPlain}
+					raw := []byte(s)
+					summarizePreScannedSegment(e, ws, raw, sp, 0, &sum)
+					want = PVec2x{}
+					fullProjection.projectScannedSegment(e, ws, raw, raw, sp, SensitivityBalanced, ref.Stats.LexUnclosedQuote, ref.Stats.LexBracketImb, false, false, &sum, &want, nil, nil)
+					finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
+					ws.sc = owned
+					e.releaseWorkspace(ws)
+				}
 				got := w.prefixes[i]
 				if delay {
 					w.late[i].finish(&got)

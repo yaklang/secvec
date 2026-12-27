@@ -139,3 +139,30 @@ func resolveMorphology(st *ragel.StreamStats, fx fielddecision.Effects, width, l
 	}
 	return c
 }
+
+// The delimiters describe an envelope only. Contents and typed policy
+// remain separate obligations even with two matching boundaries.
+const (
+	envelopeArray uint64 = 1 << iota
+	envelopeObject
+)
+
+var valueDelimiters = func() *ragel.EnvelopePlan {
+	p, err := ragel.CompileEnvelopes(
+		ragel.DelimiterPair{Left: '[', Right: ']', Output: envelopeArray},
+		ragel.DelimiterPair{Left: '{', Right: '}', Output: envelopeObject})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+func fieldEnvelope(st *ragel.StreamStats, decoded bool) uint64 {
+	if decoded {
+		if !st.HasDecoded {
+			return 0
+		}
+		return valueDelimiters.At(&st.NormTrim, st.NormLen)
+	}
+	return valueDelimiters.At(&st.RawTrim, st.BytesTotal)
+}
