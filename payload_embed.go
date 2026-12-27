@@ -1533,59 +1533,28 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 	if decoded {
 		trim, mask = &st.NormTrim, &st.NormByteMask
 	}
-	// A bare regex needs an escape, a (? group, both anchors, or a
-	// character class and a quantifier. A slash delimited expression
-	// can also score with a single operator or anchor.
-	const group = 1<<'(' | 1<<'?'
-	if mask[1]&(1<<('\\'-64)) != 0 || mask[0]&group == group ||
-		trim.FirstByte == '^' && trim.LastByte == '$' ||
-		mask[1]&(1<<('['-64)) != 0 && st.HasAnyActiveByte(decoded, &classSyntax) {
-		return true
+	active := mask
+	if decoded && !st.HasDecoded {
+		active = &st.RawByteMask
 	}
-	i := trim.FirstNonWS
-	if uint(i) >= uint(len(data)) {
-		return true
+	need := regexDemand(len(data), trim, mask, active)
+	if need == 0 || need == docLex {
+		return need == docLex
 	}
-	head := data[i:]
-	first := asciiLowerLUT[trim.FirstByte]
-	switch first {
-	case '/':
-		return st.HasAnyActiveByte(decoded, &slashSyntax)
-	case 'm':
-		if len(head) > 1 && head[1] == '/' {
-			return st.HasAnyActiveByte(decoded, &slashSyntax)
-		}
-	case 'r':
-		if trim.LastByte == '}' && sliceHasPrefixASCII(head, "rule ") {
-			return true
-		}
-	case 's':
-		if sliceHasPrefixASCII(head, "secrule ") || sliceHasPrefixASCII(head, "secaction ") {
-			return true
-		}
-	}
-	const block = 1<<'(' | 1<<';'
-	if trim.LastByte == ')' && mask[0]&block == block &&
-		(sliceHasPrefixASCII(head, "alert ") || sliceHasPrefixASCII(head, "drop ") ||
+	head := data[trim.FirstNonWS:]
+	if need&docDelimited != 0 && len(head) > 1 && head[1] == '/' ||
+		need&docRule != 0 && sliceHasPrefixASCII(head, "rule ") ||
+		need&docAction != 0 && (sliceHasPrefixASCII(head, "secrule ") || sliceHasPrefixASCII(head, "secaction ")) ||
+		need&docBlock != 0 && (sliceHasPrefixASCII(head, "alert ") || sliceHasPrefixASCII(head, "drop ") ||
 			sliceHasPrefixASCII(head, "pass ") || sliceHasPrefixASCII(head, "reject ")) {
 		return true
 	}
-	// The remaining case is a YAML rule containing a standalone
-	// expression. With no escapes, the first significant line has to
-	// start with a known key, a comment or a list item. Use the same
-	// key table as the lexer. A colon and a slash in a URL do not
-	// require walking the entire field through that lexer.
-	const caret = 1 << ('^' - 64)
-	if mask[0]&(1<<':') == 0 || mask[0]&(1<<'/') == 0 &&
-		(mask[1]&caret == 0 || mask[0]&(1<<'$') == 0) {
-		return false
-	}
-	if first == '#' || first == '-' {
-		return true
-	}
-	for _, key := range yamlRuleKeyPrefixes {
-		if first == key[0] && sliceHasPrefixASCII(head, key) {
-			return true
+	if need&docKey != 0 {
+		first := asciiLowerLUT[trim.FirstByte]
+		for _, key := range yamlRuleKeyPrefixes {
+			if first == key[0] && sliceHasPrefixASCII(head, key) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1626,59 +1595,24 @@ func possibleLogView(st *ragel.StreamStats, decoded bool, data []byte, escapedSp
 	if decoded {
 		trim, mask, spaces = &st.NormTrim, &st.NormByteMask, st.NormSpaces
 	}
-	// Trimming cannot discard non-space bytes. A document over the
-	// raw limit also exceeds the shorter JSON-unescape limit.
-	if len(data)-spaces > configLogByteLimit || trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
+	need := logDemand(len(data), spaces, trim, mask, escapedSpace)
+	if need == docLex || need&docGap != 0 && possibleSpaceOverflow(data) {
+		return true
+	}
+	if need&^docGap == 0 {
 		return false
-	}
-	if mask[0]&(1<<'\n') != 0 || spaces > configPendingSpace && possibleSpaceOverflow(data) {
-		return true
-	}
-	// Only these escapes can add whitespace to the JSON view. Keep
-	// the lexer on a possible escape (including an escaped backslash
-	// before n, r or t), or when no track observations are available.
-	escaped := mask[1]&(1<<('\\'-64)) != 0 && len(data) <= configJSONByteLimit
-	if escaped && escapedSpace {
-		return true
-	}
-	// A single structured log needs a space, an opening bracket
-	// or a level/key assignment. JSON escapes cannot create these.
-	if mask[0]&(1<<' '|1<<'=') == 0 && mask[1]&(1<<('['-64)) == 0 {
-		return false
-	}
-	// Only isStructuredLogLineBounded can score a single line. Inspect
-	// fixed prefix positions and the already collected presence mask.
-	if uint(trim.FirstNonWS) >= uint(len(data)) {
-		return true
 	}
 	line := data[trim.FirstNonWS:]
-	if len(line) < 24 {
-		return false
-	}
-	if mask[1]&(1<<('['-64)) != 0 {
-		const access = 1<<' ' | 1<<'-' | 1<<'/' | 1<<'"'
-		if trim.FirstByte == '[' || mask[0]&access == access {
-			return true
-		}
-	}
-	if escaped {
-		// Escape removal may shift positions, but cannot introduce a
-		// date, month or logfmt initial. Keep every possible first byte.
-		switch asciiLowerLUT[trim.FirstByte] {
-		case '1', '2', 't', 'l', 'j', 'f', 'm', 'a', 's', 'o', 'n', 'd':
-			return true
-		}
-		return false
-	}
-	switch asciiLowerLUT[trim.FirstByte] {
-	case '1', '2':
+	switch need &^ docGap {
+	case docDate:
 		return line[4] == '-' && line[7] == '-' && line[13] == ':' && line[16] == ':'
-	case 't':
+	case docTime:
 		return sliceHasPrefixASCII(line, "ts=20") || sliceHasPrefixASCII(line, "time=")
-	case 'l':
+	case docLevel:
 		return sliceHasPrefixASCII(line, "level=")
+	default:
+		return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
 	}
-	return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
 }
 
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression
