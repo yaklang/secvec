@@ -72,15 +72,6 @@ func templateBodyKind(b []byte, converted bool) (body []byte, kind templateFrame
 	return
 }
 
-func templateBody(b []byte) (body []byte, ok bool) {
-	var k templateFrameKind
-	body, k, ok = templateBodyKind(b, false)
-	if ok && (k == tmplFrameStmtTag || k == tmplFrameAngleAssign) {
-		return nil, false
-	}
-	return body, ok
-}
-
 func productOperand(b []byte, min int, quoted bool) bool {
 	b = trimScalar(b)
 	if quoted && len(b) >= 3 && (b[0] == '\'' || b[0] == '"') && b[len(b)-1] == b[0] {

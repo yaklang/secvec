@@ -20,13 +20,6 @@ type jsonMemberBindings struct {
 	replacement              int // one-based field ordinal
 }
 
-func (s *jsonMemberBindings) decodeName(raw []byte, pb *httpParamBatch) ([]byte, bool) {
-	var spelling morpheme.ShortSpelling
-	name, meta := decodeEscapedSlice(raw, pb, 256, &spelling)
-	s.mixedLen = copy(s.mixed[:], spelling.Mixed())
-	return name, meta
-}
-
 func (s *jsonMemberBindings) projectedKey(q *jsonKeyProjection) {
 	s.mixedLen = 0
 	f := q.facts

@@ -806,10 +806,6 @@ func commandMemberText(v []byte, explicit, script bool, spelling argumentText) b
 	return explicit && (shellOperation(v) || separatedStatus(v)) || instructionCommand(v) || script && scriptedTransfer(v)
 }
 
-func cliExecOptionElement(v []byte) bool {
-	return cliExecOptionText(v, textUnobserved)
-}
-
 func cliExecOptionText(v []byte, spelling argumentText) bool {
 	if len(v) < 8 || len(v) > 512 {
 		return false
@@ -879,11 +875,6 @@ func (r *memberReader) open(depth int, c byte) {
 	}
 }
 
-func (r *memberReader) keyAt(depth int, v []byte, from int) {
-	hasEscape := findByte(v, '\\') >= 0
-	r.keyAtKnownEscape(depth, v, from, hasEscape)
-}
-
 func (r *memberReader) keyAtKnownEscape(depth int, v []byte, from int, hasEscape bool) {
 	r.keyWithRole(depth, v, from, hasEscape, argumentMemberKnownEscape(v, hasEscape))
 }
@@ -951,12 +942,6 @@ func analyzeArgument(b []byte) (scalarProof, bool) {
 		return scalarProof{}, false
 	}
 	return readArgumentView(b, nil, nil, &quotes)
-}
-
-// A request excerpt can attribute a finding to the precise bytes of
-// a nested scalar. Keep the match provisional until the envelope closes.
-func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
-	return readArgumentView(b, match, nil, nil)
 }
 
 // With no escapes or control bytes, a complete read already verifies

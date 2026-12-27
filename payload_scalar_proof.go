@@ -586,10 +586,6 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 	return scalarProof{}, ragel.TrackRaw
 }
 
-func checkLargePercentDecodedView(raw, proved []byte, st *ragel.StreamStats, form bool) scalarProof {
-	return checkLargePercentDecodedViewCore(raw, proved, st, form, nil, nil, nil, false, nil)
-}
-
 func checkLargePercentDecodedViewCore(raw, proved []byte, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool, sc *ragel.Scratch) scalarProof {
 	var ubuf [3 * maxProofBytes]byte
 	var mask [4]uint64
@@ -601,10 +597,6 @@ func checkLargePercentDecodedViewCore(raw, proved []byte, st *ragel.StreamStats,
 		morph, hits = nil, nil
 	}
 	return (*fieldProjections)(nil).checkPercentDecodedViewCore(dec, proved, &mask, st, form, morph, hits, proto, singleURL, sc)
-}
-
-func checkPercentDecodedView(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool) scalarProof {
-	return (*fieldProjections)(nil).checkPercentDecodedViewCore(dec, proved, mask, st, form, nil, nil, nil, false, nil)
 }
 
 func (views *fieldProjections) checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool, sc *ragel.Scratch) scalarProof {
@@ -861,10 +853,6 @@ func (facts literalEvidence) canObjectTemplatePreMask(b []byte, m *[4]uint64) bo
 // separate mask as they are written. None of these gates supplies evidence.
 func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	return literalEvidence{}.proveScalarCore(b, m, nil, nil, nil, false)
-}
-
-func proveScalarWithMorpheme(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec) scalarProof {
-	return literalEvidence{}.proveScalarCore(b, m, morph, hits, proto, false)
 }
 
 func canLinkedCommandMasked(b []byte, m *[4]uint64) bool {

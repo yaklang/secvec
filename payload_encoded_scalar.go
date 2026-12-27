@@ -138,10 +138,6 @@ func printableBase64Token(b, dst []byte) int {
 	return f.Written
 }
 
-func decodedScalarOperation(b []byte) scalarProof {
-	return decodedScalarOperationMasked(b, nil)
-}
-
 func decodedScalarOperationMasked(b []byte, m *[4]uint64) scalarProof {
 	if len(b) < 3 {
 		return scalarProof{}

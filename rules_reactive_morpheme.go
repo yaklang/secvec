@@ -45,19 +45,3 @@ func reactiveAddPhraseRule(b *ragel.Builder, name string, phrase string) ragel.M
 	steps := b.ParseMorphemePhrase(phrase)
 	return b.AddMorphemeRule(name, steps...)
 }
-
-func reactiveTrackHasRule(sc *ragel.Scratch, tr ragel.TrackKind, id ragel.MorphemeRuleID) bool {
-	if tr == ragel.TrackDecoded {
-		return sc.Morpheme.HasNormRule(id)
-	}
-	return sc.Morpheme.HasRawRule(id)
-}
-
-func reactiveTrackHasAny(sc *ragel.Scratch, tr ragel.TrackKind, mask *[4]uint64) bool {
-	if tr == ragel.TrackDecoded {
-		h := &sc.Morpheme.NormHits
-		return ((h[0] & mask[0]) | (h[1] & mask[1]) | (h[2] & mask[2]) | (h[3] & mask[3])) != 0
-	}
-	h := &sc.Morpheme.RawHits
-	return ((h[0] & mask[0]) | (h[1] & mask[1]) | (h[2] & mask[2]) | (h[3] & mask[3])) != 0
-}

@@ -24,14 +24,6 @@ func jsonLargeStructuralProofCore(b []byte, m *[4]uint64, schemaPossible bool) s
 	return (*quoteIndex)(nil).scan(b, true, true, schemaPossible, m)
 }
 
-func largeEncodedJSONStructuralProof(raw []byte, isURL bool) scalarProof {
-	return largeEncodedJSONStructuralProofWithScratch(raw, isURL, nil)
-}
-
-func largeEncodedJSONStructuralProofWithScratch(raw []byte, isURL bool, sc *ragel.Scratch) scalarProof {
-	return (*fieldProjections)(nil).largeJSONProof(raw, isURL, sc)
-}
-
 func (views *fieldProjections) largeJSONProof(raw []byte, isURL bool, sc *ragel.Scratch) scalarProof {
 	if len(raw) <= 64 || len(raw) > 24576 {
 		return scalarProof{}
@@ -257,10 +249,6 @@ func isScopedJSONControlMember(role memberRole) bool {
 		return true
 	}
 	return false
-}
-
-func isNonStandardJSONNumber(tok []byte) bool {
-	return jsonNumberDifferential(ragel.InspectJSONNumberForm(tok))
 }
 
 // The original exponent window applies only to digit-leading atoms.

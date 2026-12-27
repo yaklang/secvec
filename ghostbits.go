@@ -49,14 +49,6 @@ func mayHaveGhostBits(m [4]uint64) bool {
 		m[1]&(1<<('\\'-64)) != 0 && m[1]&unicodeMarker != 0
 }
 
-// hasGhostBitsCandidate performs an O(N) zero-allocation precheck: returns true only if raw
-// contains UTF-8 lead bytes for code points >= U+0100 (>= 0xC4), percent-encoded UTF-8 >= U+0100 (%C4..%F4 or %25C4..%25F4),
-// IIS/JSON/Java \uXXXX / %uXXXX / %25uXXXX escapes where XXXX >= 0x0100, or HTML numeric entities &#...; >= 256.
-// Pure normal ASCII and Latin-1 UTF-8 (0xC2..0xC3, U+0080..U+00FF) exit in one pass with 0 allocations.
-func hasGhostBitsCandidate(raw []byte) bool {
-	return hasGhostBitsCandidateMasked(raw, [4]uint64{}, false)
-}
-
 func hasGhostBitsCandidateMasked(raw []byte, m [4]uint64, hasMask bool) bool {
 	if hasMask {
 		if !mayHaveGhostBits(m) {

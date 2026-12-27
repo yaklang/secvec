@@ -578,15 +578,6 @@ func seekNulToken(b []byte, m *[4]uint64) (int, int) {
 	return -1, 0
 }
 
-func isDotAlnumSlice(b []byte) bool {
-	for _, c := range b {
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' {
-			return false
-		}
-	}
-	return len(b) > 0
-}
-
 func isStreamSuffixBytes(b []byte) bool {
 	for _, c := range b {
 		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' && c != '_' && c != '-' && c != '$' {
@@ -1242,10 +1233,6 @@ func multipartBoundaryConflict(b []byte, tokens uint64) bool {
 		}
 	}
 	return false
-}
-
-func inspectEmbeddedPartSnippet(raw []byte) scalarProof {
-	return inspectPartTokens(raw, uploadPartExcerptSet.matches(raw))
 }
 
 func inspectPartTokens(raw []byte, tokens uint64) scalarProof {

@@ -73,17 +73,6 @@ func trackTrimStats(st *ragel.StreamStats, isDec bool) *ragel.TrackTrimStats {
 	return &st.RawTrim
 }
 
-func trackCharCounts(st *ragel.StreamStats, isDec bool) (alphas, digits, vowels, blanks, spaces, newlines, slashes, highBytes, symbols int, validUTF8 bool) {
-	if isDec {
-		return st.NormAlphas, st.NormDigits, st.NormVowels, st.NormBlanks, st.NormSpaces, st.NormNewlines, st.NormSlashes, st.NormHighBytes, st.NormSymbols, st.NormValidUTF8
-	}
-	blanks = st.Spaces - st.WeirdSpaces
-	if blanks < 0 {
-		blanks = 0
-	}
-	return st.Alphas, st.Digits, st.Vowels, blanks, st.Spaces, int(st.Freq['\n']), st.Slashes, st.HighBytes, st.Symbols, st.HighBytes == 0 || st.ValidUTF8
-}
-
 // A literal on a completed track can be rejected from its alphabet
 // before a positional check. Only fold ASCII letters. In particular,
 // case folding must not merge punctuation with bytes 32 positions away.

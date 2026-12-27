@@ -406,12 +406,6 @@ func authorityConflict(name, a, b []byte) bool {
 	return hppAuthorityConflict(name, a, b)
 }
 
-// This classifies conflicting values only. It does not extend the set
-// of override methods accepted by the wire integrity policy.
-func overrideVerb(v []byte) bool {
-	return isStandardHTTPMethodOverride(v) || httpEqualFold(v, "CONNECT") || httpEqualFold(v, "TRACE")
-}
-
 // The effect of a closed symbolic call depends on its interpreter.
 // Its argument is not a truth value.
 func (trace *familyTrace) conditionalDecision(w *morpheme.Workspace) (d islandDecision) {

@@ -17,18 +17,6 @@ func reactiveOrMasks(dst *[4]uint64, src *[4]uint64) {
 	dst[3] |= src[3]
 }
 
-// reactiveMorphHasRule reports whether precompiled reactive rule id matched
-// on the requested track of morph.
-func reactiveMorphHasRule(morph *ragel.MorphemeSummary, tr ragel.TrackKind, id ragel.MorphemeRuleID) bool {
-	if morph == nil {
-		return false
-	}
-	if tr == ragel.TrackDecoded {
-		return morph.HasNormRule(id)
-	}
-	return morph.HasRawRule(id)
-}
-
 // reactiveMorphHasAny reports whether any precompiled reactive rule in mask
 // matched on the requested track of morph.
 func reactiveMorphHasAny(morph *ragel.MorphemeSummary, tr ragel.TrackKind, mask *[4]uint64) bool {

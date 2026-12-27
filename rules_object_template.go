@@ -49,17 +49,6 @@ func isModSecOrRuleExcerptMasked(b []byte, m *[4]uint64) bool {
 	return otHas(b, "secrule ") && (otHas(b, "@rx ") || otHas(b, "@pm ") || otHas(b, "id:9"))
 }
 
-func isModSecOrRuleExcerpt(b []byte) bool {
-	return isModSecOrRuleExcerptMasked(b, nil)
-}
-
-func isDefensiveAllowlistProse(b []byte) bool {
-	return otHas(b, "allowlist") ||
-		otHas(b, "rejected before readobject") ||
-		otHas(b, "weights_only=true") ||
-		otHas(b, "safe json mode")
-}
-
 // objectTemplateScalarProof evaluates complete bounded scalar payloads across
 // multi-block SSTI, XML/SOAP/WSDL/OOXML XXE, and Deserialization grammars.
 func objectTemplateScalarProof(b []byte) scalarProof {
@@ -1127,14 +1116,6 @@ func phpSerializeHandlerMaskPossible(m *[4]uint64) bool {
 		return true
 	}
 	return maskHas(m, '|') && maskHas(m, ':') && maskHas(m, '.') && maskHas(m, '_')
-}
-
-func objectTemplateDeserProof(b []byte) string {
-	return objectTemplateDeserProofMasked(b, nil)
-}
-
-func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
-	return literalEvidence{}.objectDeser(b, m)
 }
 
 func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {

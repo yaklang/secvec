@@ -319,16 +319,6 @@ func (s httpNameShape) identifier(n int) bool {
 	return int(byte(s))+int(byte(s>>8))+int(byte(s>>16))+int(byte(s>>24)) == n
 }
 
-// For short JSON keys, collect the identifier shape during the syntax
-// check. Keep the original sensitive-key behavior even on long keys.
-func screenJSONKey(k []byte) (suspicious, identifier bool) {
-	facts := jsonNames.Inspect(k)
-	if facts.Contains || facts.Exact {
-		return true, false
-	}
-	return false, httpNameShape(facts.Shape).identifier(len(k))
-}
-
 type httpIdentifier struct {
 	loc  ParamLocation
 	name string

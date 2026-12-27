@@ -44,11 +44,6 @@ func httpASCIIPrefix(h *ragel.Base64Head) bool {
 	return n >= 8 && n%4 != 1 && httpASCIITransfer.Groups(h, min(n/4, 3))
 }
 
-func mayDecodePrintableBase64(raw []byte) bool {
-	h := ragel.Base64Lookahead(raw)
-	return httpASCIIPrefix(&h)
-}
-
 func mayHaveQueryBodyEncodedScalar(raw []byte) bool {
 	n := len(raw)
 	if n < 8 || n > max(2048, morpheme.MaxTransferToken) {

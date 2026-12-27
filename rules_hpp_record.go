@@ -2694,15 +2694,6 @@ func isStandardMorphemeEnvelopeMethod(m string) bool {
 	return false
 }
 
-func hasRawTEAnomaly(vRaw []byte) bool {
-	for _, c := range vRaw {
-		if c < 0x20 {
-			return true
-		}
-	}
-	return sliceHasPrefixASCII(vRaw, "  ") || (len(vRaw) > 0 && vRaw[len(vRaw)-1] == ' ')
-}
-
 func isContradictoryAcceptPair(accepts [][]byte) bool {
 	hasHTML, hasJSON := false, false
 	for _, a := range accepts {

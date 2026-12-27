@@ -341,8 +341,6 @@ var encodedPrefixes = func() (pairs [][2]byte) {
 	return pairs
 }()
 
-type prefixMask2 struct{ m0, m1 uint64 }
-
 const (
 	dynPrefixShift              = len(b64FixedPrefixes)
 	allFixedPrefixBits   uint32 = (1 << dynPrefixShift) - 1
@@ -364,15 +362,6 @@ func possiblePercentDirectDeser(mask [4]uint64, foldedAlpha uint64) bool {
 		return true
 	}
 	return false
-}
-
-func possibleEncodedPrefix(mask [4]uint64) bool {
-	return possibleEncodedPrefixPlan(mask) != 0
-}
-
-func possibleEncodedPrefixPlan(mask [4]uint64) classicalPlan {
-	plan, _ := possibleEncodedPrefixMask(mask)
-	return plan
 }
 
 func possibleEncodedPrefixMask(mask [4]uint64) (classicalPlan, uint32) {
@@ -858,13 +847,6 @@ func inspectCompressedDeser(sample []byte, isGzip bool) (SerializedContentFlags,
 	return ser, "", st
 }
 
-// The pooled decompressor copies into its own fixed buffer, so the
-// decode scratch stays on the stack with zero heap allocations.
-func matchDecodedBinaryDeser(decoded []byte) (SerializedContentFlags, string, bool) {
-	ser, chain, st := matchDecodedBinaryDeserState(decoded)
-	return ser, chain, st == serialStateConfirmedThreat
-}
-
 func matchDecodedBinaryDeserState(decoded []byte) (SerializedContentFlags, string, serializationState) {
 	if len(decoded) >= 8 && (hasGzipHeader(decoded) || hasRFC1950ZlibHeader(decoded)) {
 		return matchBinaryOrArchiveDeserState(decoded, decoded)
@@ -874,11 +856,6 @@ func matchDecodedBinaryDeserState(decoded []byte) (SerializedContentFlags, strin
 		return ser | SerializedPharArchive | SerializedPHPObject, "php_phar_polyglot", serialStateConfirmedThreat
 	}
 	return ser, chain, st
-}
-
-func matchBinaryOrArchiveDeser(sample, full []byte) (SerializedContentFlags, string, bool) {
-	ser, chain, st := matchBinaryOrArchiveDeserState(sample, full)
-	return ser, chain, st == serialStateConfirmedThreat
 }
 
 func matchBinaryOrArchiveDeserState(sample, full []byte) (SerializedContentFlags, string, serializationState) {
@@ -1245,14 +1222,6 @@ func hasDangerousDotNetGadget(b []byte) bool {
 	return clrGadgetsTerms.ContainsAny(b)
 }
 
-// classifyPickleBytecode validates Python Pickle Protocol 0..5 opcode syntax and separates
-// benign data/value pickles (pure dicts/lists/primitives, datetime, decimal, uuid, collections)
-// from dangerous callable-invocation pickles (os, posix, subprocess, builtins, operator, urllib, etc.).
-func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bool) {
-	valid, dangerous, _ = classifyPickleBytecodeState(ops, isProto0)
-	return valid, dangerous
-}
-
 func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangerous bool, complete bool) {
 	return classifyPickleStream(ops, isProto0, false)
 }
@@ -1590,11 +1559,6 @@ func hasOnlySafeStackGlobalBefore(prefix []byte) bool {
 	return false
 }
 
-func classifyRubyMarshalStream(b []byte) (valid bool, dangerous bool) {
-	valid, dangerous, _ = classifyRubyMarshalStreamState(b)
-	return valid, dangerous
-}
-
 var (
 	rubyLoadClassesTerms = compileTerms(
 		"gem::installer", "gem::specfetcher", "gem::requirement", "gem::package",
@@ -1685,17 +1649,6 @@ func peelEncodedCompressedDeser(sample []byte) (SerializedContentFlags, string, 
 	return peelEncodedCompressedDeserPlanFixed(sample, checkEncoded, allEncodedPrefixBits)
 }
 
-func peelEncodedCompressedDeserPlan(sample []byte, plan classicalPlan) (SerializedContentFlags, string, bool) {
-	var fb uint32
-	if plan&checkBase64Fixed != 0 {
-		fb |= allFixedPrefixBits
-	}
-	if plan&checkBase64Dynamic != 0 {
-		fb |= allDynPrefixBits
-	}
-	return peelEncodedCompressedDeserPlanFixed(sample, plan, fb)
-}
-
 func peelEncodedCompressedDeserPlanFixed(sample []byte, plan classicalPlan, fixedBits uint32) (SerializedContentFlags, string, bool) {
 	ser, chain, st := peelEncodedCompressedDeserPlanFixedState(sample, plan, fixedBits)
 	return ser, chain, st == serialStateConfirmedThreat
@@ -1772,11 +1725,6 @@ func hasActionablePercentDirect(s []byte) bool {
 }
 
 var urlDecodePool = sync.Pool{New: func() any { return new([5464]byte) }}
-
-func peelURLDecodedDeser(s []byte) (SerializedContentFlags, string, bool) {
-	ser, chain, st := (*fieldProjections)(nil).percentDeserialization(s)
-	return ser, chain, st == serialStateConfirmedThreat
-}
 
 func (views *fieldProjections) percentDeserialization(s []byte) (SerializedContentFlags, string, serializationState) {
 	var smallBuf [256]byte
@@ -2315,10 +2263,6 @@ func isBase64AlphaNum(c byte) bool {
 	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
 }
 
-func matchTextualDeserialization(sample []byte) (SerializedContentFlags, string, bool) {
-	return matchTextualDeserializationMasked(sample, [4]uint64{}, false)
-}
-
 // An eligible quote and a hex/unicode lead request the same complete
 // unescaped view. Stop on the first witness. Consume escape pairs even
 // when they don't qualify so an escaped backslash can't start a lead.
@@ -2353,11 +2297,6 @@ func needsTextUnescape(sample []byte, quotes bool) bool {
 		rem = rem[idx+2:]
 	}
 	return false
-}
-
-func matchTextualDeserializationMasked(sample []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, bool) {
-	ser, chain, st := matchTextualDeserializationMaskedState(sample, mask, hasMask)
-	return ser, chain, st == serialStateConfirmedThreat
 }
 
 func matchTextualDeserializationMaskedState(sample []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
@@ -3089,11 +3028,6 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 	return false
 }
 
-func classifyDollarTypeField(b []byte) (SerializedContentFlags, bool) {
-	ser, st := classifyDollarTypeFieldState(b)
-	return ser, st == serialStateConfirmedThreat
-}
-
 func classifyDollarTypeFieldState(b []byte) (SerializedContentFlags, serializationState) {
 	idx := bytes.Index(b, []byte(`"$type"`))
 	keyLen := 7
@@ -3130,11 +3064,6 @@ func classifyDollarTypeFieldState(b []byte) (SerializedContentFlags, serializati
 		return SerializedJavaJSONPoly, classifyJavaClassBenignTrust(typeSpec)
 	}
 	return 0, serialStateNone
-}
-
-func classifyJavaJSONTypeDiscriminator(b []byte) (SerializedContentFlags, string, bool) {
-	ser, chain, st := classifyJavaJSONTypeDiscriminatorState(b)
-	return ser, chain, st == serialStateConfirmedThreat
 }
 
 func classifyJavaJSONTypeDiscriminatorState(b []byte) (SerializedContentFlags, string, serializationState) {
@@ -3857,20 +3786,6 @@ func foldEscapedExpressionIntoStack(b []byte) (string, bool) {
 		return "escaped_expression_gadget", true
 	}
 	return "", false
-}
-
-// matchFoundationalClassicalGaps covers deterministic classical CWE gaps:
-// 1. W3C XInclude XXE (<xi:include href="file:///..." / "http://internal...");
-// 2. Server-Side Includes (<!--#exec cmd=... / <!--#include virtual=...) & ESI (<esi:include src=...);
-// 3. XSLT server-side code execution (<xsl:stylesheet / <xsl:transform + Runtime / ProcessBuilder / java:);
-// 4. JWT header tampering (alg:none / jku / x5u / path-traversal kid);
-// 5. LDAP filter breakouts (*)(uid=*, *)(&(...), )(|(password=*).
-func matchFoundationalClassicalGaps(sample []byte, allowSSRF bool) (classicalInspectMatch, bool) {
-	return matchFoundationalClassicalGapsMasked(sample, allowSSRF, [4]uint64{}, false)
-}
-
-func matchFoundationalClassicalGapsMasked(sample []byte, allowSSRF bool, mask [4]uint64, hasMask bool) (classicalInspectMatch, bool) {
-	return literalEvidence{}.classicalMarkup(sample, allowSSRF, mask, hasMask)
 }
 
 const (

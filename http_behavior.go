@@ -993,10 +993,6 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	w.recordFieldProof(index, f.loc, beh, tr)
 }
 
-func fieldResourcePathProof(b []byte, fieldName string) scalarProof {
-	return fieldResourcePathProofMasked(b, fieldName, nil)
-}
-
 func mayInspectObfuscatedParam(rawSlice []byte, rawMask, viewMask *[4]uint64, f *httpParamRef, meta *httpFieldMeta, immediate bool) bool {
 	if f.loc == LocCookie {
 		return immediate && !meta.truncated && len(rawSlice) > 0
@@ -1035,15 +1031,6 @@ func (r *referenceField) fieldResourcePath(b []byte, fieldName string, m *[4]uin
 		return scalarProof{}
 	}
 	return p
-}
-
-func hasLocalExplanation(fields []httpFieldMeta) bool {
-	for i := range fields {
-		if a := fields[i].island; a.end > a.start && a.label != 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func (w *HTTPRegionWorkspace) recordFieldProof(index int, loc ParamLocation, beh HTTPBehavior, tr ragel.TrackKind) {
@@ -1674,12 +1661,6 @@ func commandView(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
 
 func pairedBrowserFragment(b []byte) bool {
 	return len(b) >= 8 && len(b) <= maxProofBytes && (b[0] == '<' || b[0] == '?') && browserScalar(b) != ""
-}
-
-// Transport normalization can fold the case of a Base64 alphabet.
-// Recover its original spelling only for one full query/form field.
-func encodedParameterProof(raw []byte, st *ragel.StreamStats) scalarProof {
-	return encodedParameterWithViews(raw, st, nil)
 }
 
 func encodedParameterWithViews(raw []byte, st *ragel.StreamStats, views *fieldProjections) scalarProof {

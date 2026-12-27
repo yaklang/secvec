@@ -1832,27 +1832,6 @@ func hasDynamicScriptExt(rawPath []byte) bool {
 		httpHasSuffixFold(rawPath, ".asp") || httpHasSuffixFold(rawPath, ".aspx") || httpHasSuffixFold(rawPath, ".ashx")
 }
 
-func internIPHeaderName(kLow []byte) string {
-	switch string(kLow) {
-	case "x-forwarded-for":
-		return "x-forwarded-for"
-	case "x-real-ip":
-		return "x-real-ip"
-	case "x-client-ip":
-		return "x-client-ip"
-	case "x-custom-ip-authorization":
-		return "x-custom-ip-authorization"
-	case "true-client-ip":
-		return "true-client-ip"
-	default:
-		return string(kLow)
-	}
-}
-
-func internLowerContentType(vBytes []byte) string {
-	return (*httpParamBatch)(nil).lowerContentType(vBytes)
-}
-
 func (b *httpParamBatch) lowerContentType(vBytes []byte) string {
 	ct, _, _ := b.projectMedia(vBytes)
 	return ct
@@ -2113,12 +2092,6 @@ func normalizePathPrefix(rawPath, reqBase []byte, reqStr string, tplBuf []byte, 
 	return tplBuf, depth, dynCount
 }
 
-var httpBase64Index = func() [256]uint8 {
-	t := stdB64DecLUT
-	t['-'], t['_'] = 62, 63
-	return t
-}()
-
 func isAllDigits(s string) bool {
 	if len(s) == 0 {
 		return false
@@ -2247,11 +2220,6 @@ func parsePositiveIntFast(s string) (int, bool) {
 		n = n*10 + int(s[i]-'0')
 	}
 	return n, true
-}
-
-func isSuspiciousParamKeyBytes(k []byte) bool {
-	result := jsonNames.Inspect(k)
-	return result.Contains || result.Exact
 }
 
 func hasSuspiciousOverflowBytes(b []byte) bool {

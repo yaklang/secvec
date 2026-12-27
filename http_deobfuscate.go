@@ -281,10 +281,6 @@ func isUTF7Base64Byte(c byte) bool {
 	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'
 }
 
-func decodeUTF7Bounded(b []byte, maxBytes int, implicit bool) ([]byte, bool, HTTPScanIssue) {
-	return decodeUTF7BoundedInto(b, maxBytes, implicit, make([]byte, 0, min(len(b), maxBytes)))
-}
-
 func decodeUTF7BoundedInto(b []byte, maxBytes int, implicit bool, out []byte) ([]byte, bool, HTTPScanIssue) {
 	limit := min(len(b), maxBytes*2)
 	out = out[:0]

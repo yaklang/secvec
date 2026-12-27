@@ -1425,12 +1425,6 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 	}
 }
 
-// Scalars and identifiers bypass ordinary field behavior inspection.
-// They still own any decoded token evidence at their original index.
-func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
-	w.inspectScalarTokenFast(index, loc, false)
-}
-
 func (w *HTTPRegionWorkspace) inspectScalarTokenFast(index int, loc ParamLocation, cleanNoEqPct bool) {
 	if w.context.securityReport.active || w.context.telemetry.active {
 		return
@@ -1474,10 +1468,6 @@ func (w *HTTPRegionWorkspace) inspectScalarTokenFast(index int, loc ParamLocatio
 			w.context.evidenceTier = tier
 		}
 	}
-}
-
-func (w *HTTPRegionWorkspace) observeScalar(index int, v *PVec2x, pending *pendingSpectrum, decimal, cleanNoEqPct bool) {
-	w.observeWithMode(index, v, nil, ragel.SyntaxWindow{}, pending, decimal, cleanNoEqPct)
 }
 
 func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal bool) {

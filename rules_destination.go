@@ -97,25 +97,6 @@ func internalUserSegment(b []byte, f *ragel.ReferenceFacts) bool {
 	return false
 }
 
-func hasHexIPv4Authority(auth []byte) bool {
-	host, _, _ := takeOperand(auth, ':')
-	if sliceHasPrefixASCII(host, "0x") && len(host) >= 4 {
-		return true
-	}
-	rem := host
-	for len(rem) > 0 {
-		seg, tail, more := takeOperand(rem, '.')
-		if sliceHasPrefixASCII(seg, "0x") && len(seg) >= 3 {
-			return true
-		}
-		if !more {
-			break
-		}
-		rem = tail
-	}
-	return false
-}
-
 func internalEndpoint(b []byte, use destinationUse) bool {
 	f := destinationSyntax.Read(b)
 	return projectedEndpoint(b, use, &f)

@@ -11,9 +11,6 @@ func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *h
 	return w.captureQuerySyntaxView(index, f, m, &sc.Stats, sc)
 }
 
-func (w *HTTPRegionWorkspace) captureQuerySyntaxStats(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
-	return w.captureQuerySyntaxView(index, f, m, st, nil)
-}
 func (w *HTTPRegionWorkspace) captureQuerySyntaxView(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, sc *ragel.Scratch) bool {
 	const syntax = 1<<'(' | 1<<')' | 1<<'='
 	mask0 := st.RawByteMask[0] | st.NormByteMask[0]

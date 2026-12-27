@@ -188,13 +188,6 @@ func dosReservedDeviceProof(b []byte) scalarProof {
 	return scalarProof{}
 }
 
-func resourceWrapperProof(b []byte) scalarProof {
-	if len(b) < 7 || !isCleanResourceToken(b) {
-		return scalarProof{}
-	}
-	return resourceWrapperProofClean(b)
-}
-
 func resourceWrapperProofClean(b []byte) scalarProof {
 	switch b[0] | 32 {
 	case 'p':
@@ -904,10 +897,6 @@ func proxyTrustHeaderScalarProof(b []byte) scalarProof {
 		}
 	}
 	return scalarProof{}
-}
-
-func mlflowRegistrySSRFProof(b []byte) scalarProof {
-	return mlflowRegistrySSRFProofMasked(b, nil)
 }
 
 func mlflowRegistrySSRFProofMasked(b []byte, m *[4]uint64) scalarProof {
