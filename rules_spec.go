@@ -59,13 +59,6 @@ type payloadDFAIDs struct {
 	arithParen ragel.DFAID
 }
 
-func trackHasByte(sc *ragel.Scratch, tr ragel.TrackKind, b byte) bool {
-	if tr == ragel.TrackDecoded {
-		return (sc.Stats.NormByteMask[b>>6] & (uint64(1) << (b & 63))) != 0
-	}
-	return (sc.Stats.RawByteMask[b>>6] & (uint64(1) << (b & 63))) != 0
-}
-
 func trackTrimStats(st *ragel.StreamStats, isDec bool) *ragel.TrackTrimStats {
 	if isDec {
 		return &st.NormTrim

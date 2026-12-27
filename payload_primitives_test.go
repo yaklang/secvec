@@ -83,7 +83,8 @@ func TestActiveChainMaskTracks(t *testing.T) {
 		}
 		for _, dec := range []bool{false, true} {
 			for _, b64 := range []bool{false, true} {
-				active := activeChainMask(ws.sc, dec, b64)&mask != 0
+				a := ws.sc.Actions()
+				active := activeChainMask(&a, dec, b64)&mask != 0
 				want := tt.track == ragel.TrackRaw || dec && tt.track == ragel.TrackDecoded || b64 && tt.track == ragel.TrackBase64
 				if active != want {
 					t.Errorf("track=%d dec=%v b64=%v active=%v want=%v", tt.track, dec, b64, active, want)

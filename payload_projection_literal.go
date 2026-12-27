@@ -60,7 +60,8 @@ func (s *payloadStream) escapedProjection(model *Model) bool {
 	full := st.JSONASCIIEscapes >= 6 && st.JSONASCIIEscapes == st.NormLen &&
 		st.BytesTotal == 6*st.NormLen && sc.TrackChainHits(ragel.TrackRaw, e.ids.packerObfusc) > 0
 	if full {
-		if s.vector[Dim2xEvasionPackerObfusc] != 1 || hasHardExploitInCode(e, sc, 0, s.sum.span, true, false, 0) {
+		in := e.chainInput(st, sc.Actions())
+		if s.vector[Dim2xEvasionPackerObfusc] != 1 || in.hardEvidence(0, s.sum.span, true, false, 0) {
 			return false
 		}
 	} else if s.sum.hardExploit || s.vector[Dim2xEvasionPackerObfusc] != .92 {

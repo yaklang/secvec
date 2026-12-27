@@ -492,9 +492,10 @@ func (projection payloadProjection) projectScannedSegment(
 	hasB64 := ws.cv.b64Len > 0
 	zeroChains := reuseCleanSummary || outSum.zeroChainHits
 	if !zeroChains {
+		actions := ws.sc.Actions()
 		numC := eng.prog.NumChains()
 		clear(ws.chainScores[:min(numC, maxEmbedChains)])
-		activeMask := activeChainMask(ws.sc, hasDec, hasB64)
+		activeMask := activeChainMask(&actions, hasDec, hasB64)
 		if numC < maxEmbedChains {
 			activeMask &= (uint64(1) << numC) - 1
 		}
@@ -504,36 +505,11 @@ func (projection payloadProjection) projectScannedSegment(
 			if c >= numC || c >= maxEmbedChains {
 				break
 			}
-			ws.chainScores[c] = chainActivationScore(ws.sc, hasDec, hasB64, ragel.ChainID(c), useUnfenced)
+			ws.chainScores[c] = chainActivationScore(&actions, hasDec, hasB64, ragel.ChainID(c), useUnfenced)
 		}
 		chainScores = &ws.chainScores
-		rawBG := ws.sc.TrackBigram(ragel.TrackRaw)
-		if !hasDec {
-			if rawBG != nil {
-				bg = rawBG
-			}
-		} else {
-			decBG := ws.sc.TrackBigram(ragel.TrackDecoded)
-			if decBG == nil {
-				if rawBG != nil {
-					bg = rawBG
-				}
-			} else {
-				for r := 0; r < NumOperatorCats; r++ {
-					for col := 0; col < NumOperatorCats; col++ {
-						var v uint16
-						if rawBG != nil {
-							v = rawBG[r][col]
-						}
-						if decBG[r][col] > v {
-							v = decBG[r][col]
-						}
-						ws.mergedBigram[r][col] = v
-					}
-				}
-				bg = &ws.mergedBigram
-			}
-		}
+		actions.CategoryPairs(&ws.mergedBigram, hasDec)
+		bg = &ws.mergedBigram
 	}
 
 	getChain := func(id ragel.ChainID) float32 {

@@ -557,7 +557,7 @@ func (projection payloadProjection) analyzeSegments(eng *payloadRulesEngine, ws 
 		rep.AggregatedVec = v2
 		rep.MinifiedJSCoherence = v2[Dim2xSuppressMinifiedJS]
 		rep.SourceCodeCoherence = v2[Dim2xSuppressSourceCode]
-		unfOps := maxScratchCatSum(ws.sc)
+		unfOps := operatorHits(ws.sc.Actions())
 		if !sum.inCodeFence && unfOps > 0 {
 			opsPerKB := float64(unfOps) * 1024.0 / float64(maxInt(len(raw), 64))
 			rep.OperatorDensity = clamp01(opsPerKB / 24.0)
@@ -1249,91 +1249,6 @@ func classifySingleGenre(v2 *PVec2x, effAtk float32) string {
 	}
 }
 
-func trackCatSum(sc *ragel.Scratch, tk ragel.TrackKind) int {
-	hits := sc.TrackCatHits(tk)
-	if hits == nil {
-		return 0
-	}
-	sum := 0
-	for i := 0; i < NumOperatorCats; i++ {
-		sum += int(hits[i])
-	}
-	return sum
-}
-
-func maxScratchCatSum(sc *ragel.Scratch) int {
-	best := trackCatSum(sc, ragel.TrackRaw)
-	if sc.Stats.HasDecoded {
-		if d := trackCatSum(sc, ragel.TrackDecoded); d > best {
-			best = d
-		}
-	}
-	return best
-}
-
-// activeChainMask is a union of possible witnesses, including partially
-// matched chains. Scoring and evidence still use each track independently.
-func activeChainMask(sc *ragel.Scratch, hasDec, hasB64 bool) uint64 {
-	m := sc.TrackActiveChainMask(ragel.TrackRaw)
-	if hasDec {
-		m |= sc.TrackActiveChainMask(ragel.TrackDecoded)
-	}
-	if hasB64 {
-		m |= sc.TrackActiveChainMask(ragel.TrackBase64)
-	}
-	return m
-}
-
-func trackHasChainActivity(sc *ragel.Scratch, tr ragel.TrackKind, numChains int) bool {
-	if numChains <= ragel.DirtyChainWords*64 {
-		words := sc.TrackActiveChainWords(tr)
-		for w, m := range words {
-			for m != 0 {
-				cid := ragel.ChainID(w*64 + bits.TrailingZeros64(m))
-				m &= m - 1
-				if int(cid) < numChains && (sc.TrackChainHits(tr, cid) > 0 || sc.TrackChainDepth(tr, cid) > 0) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	for c := 0; c < numChains; c++ {
-		cid := ragel.ChainID(c)
-		if sc.TrackChainHits(tr, cid) > 0 || sc.TrackChainDepth(tr, cid) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func hasAnyChainActivity(sc *ragel.Scratch, numChains int, hasDec, hasB64 bool) bool {
-	if sc.ZeroDecisionEffects() {
-		return false
-	}
-	if numChains <= 64 {
-		m := activeChainMask(sc, hasDec, hasB64)
-		return m != 0
-	}
-	if trackHasChainActivity(sc, ragel.TrackRaw, numChains) {
-		return true
-	}
-	if hasDec && trackHasChainActivity(sc, ragel.TrackDecoded, numChains) {
-		return true
-	}
-	if hasB64 && trackHasChainActivity(sc, ragel.TrackBase64, numChains) {
-		return true
-	}
-	return false
-}
-
-func hasUnfencedRawOrDecFlag(sc *ragel.Scratch, hasDec bool, f ragel.FlagID) bool {
-	if sc.TrackHasUnfencedFlag(ragel.TrackRaw, f) {
-		return true
-	}
-	return hasDec && sc.TrackHasUnfencedFlag(ragel.TrackDecoded, f)
-}
-
 func isHighDensityEscapeSlice(seg []byte) bool {
 	if len(seg) < 512 {
 		return false
@@ -1383,36 +1298,21 @@ func summarizePreScannedSegment(
 	initCtx ragel.ContextFlag,
 	out *segmentSummary,
 ) int {
-	*out = segmentSummary{
-		span:            sp,
-		docOuterJSON:    ws != nil && ws.docOuterJSON,
-		dominantChainID: -1,
-		needleRelFrom:   -1,
-		needleRelTo:     -1,
-	}
 	if len(seg) == 0 {
+		*out = segmentSummary{span: sp, docOuterJSON: ws != nil && ws.docOuterJSON, dominantChainID: -1, needleRelFrom: -1, needleRelTo: -1}
 		return 0
 	}
 	ws.cv.syncFromStats(&ws.sc.Stats)
-	out.trimLen = ws.sc.Stats.RawTrim.TrimLen
-
-	hasDec := ws.cv.hasDecoded
-	hasB64 := ws.cv.b64Len > 0
-	hasHigh := ws.sc.Stats.HighBytes > 0
-	out.hasEnc = hasDec || hasB64
-
-	eng.genre(ws.sc).populate(out, false)
-	opHits := maxScratchCatSum(ws.sc)
-
-	javaMagic := ws.sc.HasFlag(eng.flags.javaSerMagic)
-	if !hasAnyChainActivity(ws.sc, eng.prog.NumChains(), hasDec, hasB64) && !javaMagic {
-		out.zeroChainHits = true
-		applyZeroHitFallbackSignals(eng, ws, seg, sp, initCtx, hasDec, hasHigh, false, out)
-		return opHits
+	in := eng.chainInput(&ws.sc.Stats, ws.sc.Actions())
+	ops, q := in.prepareSummary(len(seg), sp, initCtx, ws.docOuterJSON, out)
+	if !out.zeroChainHits {
+		var extra documentAnswers
+		if !q.empty() {
+			extra = documentContext(eng, ws.sc, seg, q)
+		}
+		in.finishSummary(len(seg), initCtx, ws.sc.Coordinates(), extra, out)
 	}
-
-	summarizeAttackChains(eng, ws, seg, sp, initCtx, hasDec, hasB64, hasHigh, javaMagic, out)
-	return opHits
+	return ops
 }
 
 // evalStreamedSegment evaluates one L1-cache-resident segment in a single Ragel ScanStream pass.
@@ -1488,580 +1388,35 @@ func summaryStreamOptions(eng *payloadRulesEngine, n int) ragel.StreamOptions {
 	}
 }
 
-func applyZeroHitFallbackSignals(
-	eng *payloadRulesEngine,
-	ws *embedWorkspace,
-	seg []byte,
-	sp SegmentSpan,
-	initCtx ragel.ContextFlag,
-	hasDec, hasHigh, javaMagic bool,
-	out *segmentSummary,
-) {
-	sc := ws.sc
-	unfenced := (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence
-	if unfenced {
-		flagURLCue := hasRawOrDecFlag(sc, hasDec, eng.flags.urlAuthCue)
-		flagRedirCue := hasRawOrDecFlag(sc, hasDec, eng.flags.openRedirHint)
-		flagInternalSSRF := hasRawOrDecFlag(sc, hasDec, eng.flags.internalSSRFHost)
-		flagHighRiskSSRF := hasRawOrDecFlag(sc, hasDec, eng.flags.highRiskSSRF)
-		flagOASTCanary := hasRawOrDecFlag(sc, hasDec, eng.flags.oastCanaryHost)
-		flagXMLDoc := hasRawOrDecFlag(sc, hasDec, eng.flags.xmlEntityOrDoc)
-		hasShellDelim := hasDec || sc.Stats.Freq[';']+sc.Stats.Freq['|']+sc.Stats.Freq['&']+sc.Stats.Freq['\\']+sc.Stats.Freq['\n'] > 0
-		if flagURLCue || flagRedirCue || hasShellDelim {
-			activeRedirTr := ragel.TrackRaw
-			if hasDec {
-				activeRedirTr = ragel.TrackDecoded
-			}
-			var obfSSRF float32
-			if flagURLCue {
-				obfSSRF = float32(sc.TrackReg(activeRedirTr, eng.regs.obfSSRFRisk)) * 0.01
-			}
-			if len(seg) <= 512 {
-				var bareRedir, ctxRedir float32
-				if flagURLCue {
-					bareRedir = float32(sc.TrackReg(activeRedirTr, eng.regs.bareOpenRedirScore)) * 0.01
-				}
-				if flagRedirCue && !flagInternalSSRF && !flagXMLDoc {
-					ctxRedir = redirectScore(sc.Actions(), activeRedirTr, flagOASTCanary, &eng.regs)
-				}
-				if rScore := maxF32(bareRedir, ctxRedir); rScore > out.unfencedAtkScore {
-					out.unfencedAtkScore = rScore
-					if rScore > out.strictAtkScore {
-						out.strictAtkScore = rScore
-					}
-					out.maxChainDepth = 1.0
-					out.dominantChainID = int(eng.ids.openRedirect)
-					out.needleRelFrom = 0
-					out.needleRelTo = int32(len(seg))
-				}
-				if obfSSRF > 0 {
-					adjSSRF := obfSSRF
-					if adjSSRF < 0.90 && !trackHasByte(sc, activeRedirTr, '?') && !out.outerJSON &&
-						(out.unfencedProseByte >= 24 || out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh) && !flagHighRiskSSRF {
-						adjSSRF *= 0.20
-					}
-					if adjSSRF > out.unfencedAtkScore {
-						out.unfencedAtkScore = adjSSRF
-						if adjSSRF > out.strictAtkScore {
-							out.strictAtkScore = adjSSRF
-						}
-						out.maxChainDepth = 1.0
-						out.dominantChainID = int(eng.ids.ssrfInternal)
-						out.needleRelFrom = 0
-						out.needleRelTo = int32(len(seg))
-					}
-				}
-				if hasShellDelim && out.unfencedAtkScore < 0.92 && trailingCommand(sc.Actions(), &sc.Stats, activeRedirTr, &eng.flags) {
-					hasMDPunct := out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh ||
-						sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdBulletOrTableLine) || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdSOIPipeOrH1) ||
-						(sc.Stats.QuotesTick >= 2 && sc.Stats.Freq[' '] >= 3 && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.startsMarkupEsc))
-					isDocProsePara := !out.outerJSON && (out.unfencedProseByte >= 24 || hasMDPunct)
-					if !isDocProsePara {
-						out.unfencedAtkScore = 0.92
-						if out.strictAtkScore < 0.92 {
-							out.strictAtkScore = 0.92
-						}
-						out.maxChainDepth = 1.0
-						out.dominantChainID = int(eng.ids.cmdShellExec)
-						out.needleRelFrom = int32(maxInt(0, len(seg)-12))
-						out.needleRelTo = int32(len(seg))
-					}
-				}
-			}
-			if obfSSRF >= 0.88 || (hasDec && flagURLCue && float32(sc.TrackReg(ragel.TrackRaw, eng.regs.obfSSRFRisk))*0.01 >= 0.88) {
-				out.hardExploit = true
-			}
-		}
-	}
-	if javaMagic {
-		if out.strictAtkScore < 0.94 {
-			out.strictAtkScore = 0.94
-		}
-		if unfenced && out.unfencedAtkScore < 0.94 {
-			out.unfencedAtkScore = 0.94
-			out.dominantChainID = int(eng.ids.deserJavaJSON)
-			idx := int(sc.TrackReg(ragel.TrackRaw, eng.regs.javaSerMagicOffset)) - 1
-			if idx < 0 {
-				idx = 0
-			}
-			out.needleRelFrom = int32(idx)
-			out.needleRelTo = int32(minInt(len(seg), idx+32))
-		}
-		if out.maxChainDepth < 1.0 {
-			out.maxChainDepth = 1.0
-		}
-	}
+func (e *payloadRulesEngine) chainInput(st *ragel.StreamStats, actions ragel.ActionFacts) chainInput {
+	return chainInput{genreInput{st, actions, &e.flags, &e.slots}, &e.ids, &e.regs, e.prog.NumChains()}
 }
 
-func summarizeAttackChains(
-	eng *payloadRulesEngine,
-	ws *embedWorkspace,
-	seg []byte,
-	sp SegmentSpan,
-	initCtx ragel.ContextFlag,
-	hasDec, hasB64, hasHigh, javaMagic bool,
-	out *segmentSummary,
-) {
-	sc := ws.sc
-
-	hasMDPunct := out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh ||
-		sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdBulletOrTableLine) || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdSOIPipeOrH1) ||
-		(sc.Stats.QuotesTick >= 2 && sc.Stats.Freq[' '] >= 3 && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.startsMarkupEsc))
-	isDocProsePara := !sp.StartsFence && (initCtx&ragel.CtxCodeFenceMask) == 0 && !out.outerJSON &&
-		(out.unfencedProseByte >= 24 || hasMDPunct)
-	isDocOrCodeCtx := isDocProsePara || (!sp.StartsFence && !out.outerJSON &&
-		(out.minJSSignal >= 0.25 || out.sourceCodeSignal >= 0.25 || sc.Stats.Freq['\n'] >= 2))
-	numAtkChains := int(eng.ids.numAttackChains)
-	var bestRawUnf float32
-	var bestUnfDepth float32
-
-	hasDotSleepOnly := sc.TrackHasFlag(ragel.TrackRaw, eng.flags.dotSleep) && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.sqlSleepCall)
-	var jsxOrActionsChecked, jsxOrActionsVal bool
-
-	flagHighRiskSSRF := hasRawOrDecFlag(sc, hasDec, eng.flags.highRiskSSRF)
-	flagNonFileDangerScheme := hasRawOrDecFlag(sc, hasDec, eng.flags.nonFileDangerScheme)
-	flagHighRiskFile := hasRawOrDecFlag(sc, hasDec, eng.flags.highRiskFile)
-
-	activeMask := activeChainMask(sc, hasDec, hasB64)
-	if numAtkChains < 64 {
-		activeMask &= (uint64(1) << numAtkChains) - 1
+// These positional checks are the remaining document-only spelling
+// dependencies. They are never entered for an empty set of questions.
+func documentContext(eng *payloadRulesEngine, sc *ragel.Scratch, seg []byte, q documentQuestions) (a documentAnswers) {
+	if q.entity {
+		lo, _ := sc.TrackUnfencedSpan(ragel.TrackRaw, eng.ids.cmdShellExec)
+		a.entity = isPrecededByHTMLEntitySemicolon(seg, lo)
 	}
-
-	for activeMask != 0 {
-		c := bits.TrailingZeros64(activeMask)
-		activeMask &= activeMask - 1
-		if c >= numAtkChains {
-			break
-		}
-		cid := ragel.ChainID(c)
-		rawStrictBase := chainActivationScore(sc, hasDec, hasB64, cid, false)
-		if rawStrictBase == 0 {
-			continue
-		}
-		rawUnfBase := chainActivationScore(sc, hasDec, hasB64, cid, true)
-		weight := float32(1.0)
-		rawUnfHits := sc.TrackUnfencedHits(ragel.TrackRaw, cid)
-		rawSF, rawST := sc.TrackUnfencedSpan(ragel.TrackRaw, cid)
-
-		// Universal structural guards (apply across all segments before genre weighting):
-		// 1. HTML entity semicolon guard: "&#34;chown&#34;" must never match ";chown&" in cmd_shell_exec
-		if cid == eng.ids.cmdShellExec && rawUnfHits > 0 &&
-			isPrecededByHTMLEntitySemicolon(seg, rawSF) {
-			weight = 0.05
-		}
-		// 2. Non-script HTML tag (<img ... />, <video ... />) that closed '>' before prose mentions fetch()/location,
-		//    or normal nested HTML container <a href="..."><img src="..." /></a> without <script/on*=/javascript:
-		if cid == eng.ids.xssDangerTagSink && rawUnfHits > 0 {
-			if hasBenignClosedTagBeforeSink(sc, &eng.subs, seg, rawSF, rawST) {
-				weight = 0.12
-			}
-		}
-		if cid == eng.ids.xssBreakoutTag && rawUnfHits > 0 {
-			if hasBenignHTMLContainerBeforeTag(sc, &eng.subs, seg, rawSF, rawST) {
-				weight = 0.12
-			}
-		}
-		// 3. React/MDX JSX prop={{ ... }} or GitHub Actions ${{ ... }} without SSTI gadgets
-		if cid == eng.ids.sstiExprGadget {
-			if !jsxOrActionsChecked {
-				jsxOrActionsChecked = true
-				jsxOrActionsVal = sc.TrackHasFlag(ragel.TrackRaw, eng.flags.styleDoubleBrace) ||
-					sc.TrackHasFlag(ragel.TrackRaw, eng.flags.actionsDoubleBrace) ||
-					propertyBraces(sc.Actions(), ragel.TrackRaw, &eng.flags) ||
-					(hasDec && propertyBraces(sc.Actions(), ragel.TrackDecoded, &eng.flags))
-			}
-			if jsxOrActionsVal {
-				weight = 0.12
-			}
-		}
-		// 4. Go/Java/Python method calls like time.Sleep(...) or Thread.sleep(...) are not SQL SLEEP()
-		if (cid == eng.ids.sqlTimeDirect || cid == eng.ids.sqlTimeBlind) && hasDotSleepOnly {
-			weight = 0.05
-		}
-
-		if (cid == eng.ids.pathDotDotSingle || cid == eng.ids.pathDotDotMulti) && isDocOrCodeCtx {
-			if relativeDocument(sc.Actions(), &sc.Stats, ragel.TrackRaw, &eng.flags) {
-				weight = 0.15
-			}
-		} else if cid == eng.ids.webshellExecBare {
-			weight = 0.58
-			if isDocProsePara {
-				weight = 0.22
-			}
-		} else if cid == eng.ids.sqlSelectFrom {
-			if rawUnfHits == 0 && (!hasDec || sc.TrackUnfencedHits(ragel.TrackDecoded, cid) == 0) {
-				weight = 0.45
-			} else if isDocProsePara && ((sc.Stats.QuotesSingle == 0 && sc.Stats.QuotesDouble == 0 && sc.Stats.Freq[';'] == 0) || isChainInInlineDocCode(seg, sc, &eng.subs, cid, hasDec)) {
-				weight = 0.22
-			}
-		} else if isDocProsePara && weight > 0.25 {
-			inInlineCode := isChainInInlineDocCode(seg, sc, &eng.subs, cid, hasDec)
-			switch cid {
-			case eng.ids.ssrfInternal, eng.ids.ssrfDangerScheme:
-				mdLocalFileLink := cid == eng.ids.ssrfDangerScheme &&
-					sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdFileLink) &&
-					sc.TrackUnfencedHits(ragel.TrackRaw, eng.ids.pathSensitiveFile) == 0 &&
-					sc.TrackUnfencedHits(ragel.TrackRaw, eng.ids.pathDotDotSingle) == 0 &&
-					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.xmlEntityOrDoc) &&
-					!flagNonFileDangerScheme
-				bareNoHost := !inInlineCode && !mdLocalFileLink && cid == eng.ids.ssrfDangerScheme &&
-					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.dangerSchemeWithHost)
-				if inInlineCode || mdLocalFileLink || (cid == eng.ids.ssrfInternal && !flagHighRiskSSRF) || bareNoHost {
-					weight = 0.20
-				}
-			case eng.ids.pathDotDotSingle, eng.ids.pathDotDotMulti:
-				if inInlineCode {
-					weight = 0.18
-				}
-			case eng.ids.pathSensitiveFile:
-				if inInlineCode ||
-					((sc.TrackUnfencedHits(ragel.TrackRaw, eng.ids.pathDotDotSingle) == 0 || relativeDocument(sc.Actions(), &sc.Stats, ragel.TrackRaw, &eng.flags)) &&
-						(!hasDec || sc.TrackUnfencedHits(ragel.TrackDecoded, eng.ids.pathDotDotSingle) == 0) &&
-						(!flagHighRiskFile || isCJKProseFileMentionTrack(sc, &eng.flags, seg))) {
-					weight = 0.20
-				}
-			case eng.ids.nosqlOp:
-				if inInlineCode || !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.nosqlActivePunct) {
-					weight = 0.20
-				}
-			case eng.ids.cmdUnixDirect:
-				isContainerCLI := (inInlineCode || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.containerCLICmd)) &&
-					sc.Stats.Freq[';'] == 0 && sc.Stats.Freq['|'] == 0 && sc.Stats.Freq['&'] == 0
-				if inInlineCode || isContainerCLI || !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.hardUnixShellTok) {
-					weight = 0.20
-				}
-			case eng.ids.cmdShellExec, eng.ids.cmdSubshell, eng.ids.cmdWinPS:
-				if inInlineCode {
-					weight = 0.18
-				}
-			case eng.ids.xssBreakoutTag, eng.ids.xssEventAttr, eng.ids.xssDangerTagSink, eng.ids.xssDOMSink, eng.ids.xssPseudoProto, eng.ids.xssScriptOpen, eng.ids.xssDirectCall:
-				if inInlineCode {
-					weight = 0.18
-				}
-			case eng.ids.openRedirect:
-				if inInlineCode || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.httpTripleSlash) {
-					weight = 0.18
-				}
-			case eng.ids.jndiLookup:
-				if inInlineCode || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.htmlEscJNDILit) {
-					weight = 0.20
-				}
-			case eng.ids.sqlTimeDirect, eng.ids.sqlTimeBlind, eng.ids.sqlErrorSys:
-				if inInlineCode {
-					weight = 0.20
-				} else if cid == eng.ids.sqlTimeDirect && sc.Stats.QuotesSingle == 0 && sc.Stats.QuotesDouble == 0 && sc.Stats.Freq[';'] == 0 &&
-					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.sqlBoolOrSelectSpace) {
-					if !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.numericSleepCall) || isCJKProseSleepMentionTrack(sc, &eng.flags) {
-						weight = 0.20
-					}
-				}
-			case eng.ids.sstiReflect:
-				if inInlineCode || (!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.tmplDelims) && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.erbOpenTag)) {
-					weight = 0.20
-				}
-			case eng.ids.sqlStackedDML:
-				if inInlineCode || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.sqlSemiUpdateTick) ||
-					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.sqlDDLOrWaitfor) {
-					weight = 0.20
-				}
-			case eng.ids.sqlMutateTarget:
-				if inInlineCode || sc.Stats.Freq['='] == 0 || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.proseToSet) {
-					weight = 0.20
-				}
-			case eng.ids.sqlQuoteTaut, eng.ids.sqlBareTaut, eng.ids.xxePHPFilter:
-				if inInlineCode {
-					weight = 0.18
-				}
-			case eng.ids.sstiExprGadget:
-				if !jsxOrActionsChecked {
-					jsxOrActionsChecked = true
-					jsxOrActionsVal = sc.TrackHasFlag(ragel.TrackRaw, eng.flags.styleDoubleBrace) ||
-						sc.TrackHasFlag(ragel.TrackRaw, eng.flags.actionsDoubleBrace) ||
-						propertyBraces(sc.Actions(), ragel.TrackRaw, &eng.flags) ||
-						(hasDec && propertyBraces(sc.Actions(), ragel.TrackDecoded, &eng.flags))
-				}
-				if inInlineCode || jsxOrActionsVal ||
-					isFuzztagDocPlaceholderTrack(sc, ragel.TrackRaw, eng) ||
-					(hasDec && isFuzztagDocPlaceholderTrack(sc, ragel.TrackDecoded, eng)) {
-					weight = 0.15
-				}
-			case eng.ids.deserJavaJSON, eng.ids.deserPHPPy:
-				if inInlineCode || (cid == eng.ids.deserJavaJSON && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.hardJavaSorted) &&
-					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.hardFastjsonType) &&
-					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.escapedFastjsonType)) {
-					weight = 0.20
-				}
-			case eng.ids.crlfSplit, eng.ids.authJWTTamper, eng.ids.protoFormat, eng.ids.promptDirect, eng.ids.promptVerbNoun, eng.ids.promptNounVerb:
-				if inInlineCode || (cid == eng.ids.promptDirect && len(seg) >= 320 &&
-					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.promptImperativeTok)) {
-					weight = 0.18
-				}
-			}
-		}
-
-		// Multi-step high-certainty exploit chains get a slight tie-breaker bonus (+0.05) so bestOutlierIdx
-		// always selects the true embedded exploit needle over any incidental 1-step prose match!
-		switch cid {
-		case eng.ids.sqlUnionCore, eng.ids.sqlTimeBlind, eng.ids.xssDangerTagSink, eng.ids.xssScriptOpen, eng.ids.xssBreakoutTag,
-			eng.ids.cmdShellExec, eng.ids.pathDotDotMulti, eng.ids.jndiLookup, eng.ids.xxeEntitySys,
-			eng.ids.webshellPHP, eng.ids.webshellExecIn:
-			if weight >= 0.95 {
-				weight = 1.05
-			}
-		}
-
-		rawStrict := rawStrictBase * weight
-		rawUnf := rawUnfBase * weight
-		sStrict := clamp01(float64(rawStrict))
-		sUnf := clamp01(float64(rawUnf))
-
-		dRaw := sc.TrackChainDepth(ragel.TrackRaw, cid)
-		if hasDec {
-			if dDec := sc.TrackChainDepth(ragel.TrackDecoded, cid); dDec > dRaw {
-				dRaw = dDec
-			}
-		}
-		if dRaw > out.maxChainDepth {
-			out.maxChainDepth = dRaw
-		}
-		if sStrict > out.strictAtkScore {
-			out.strictAtkScore = sStrict
-		}
-		if sc.TrackFencedHits(ragel.TrackRaw, cid) > 0 && sStrict > out.fencedAtkScore {
-			out.fencedAtkScore = sStrict
-		}
-		if rawUnf > bestRawUnf || (rawUnf > 0 && rawUnf == bestRawUnf && dRaw > bestUnfDepth) {
-			bestRawUnf = rawUnf
-			bestUnfDepth = dRaw
-			out.unfencedAtkScore = sUnf
-			out.dominantChainID = c
-			decUnfHits := uint16(0)
-			var decSF, decST int32
-			if hasDec {
-				decUnfHits = sc.TrackUnfencedHits(ragel.TrackDecoded, cid)
-				decSF, decST = sc.TrackUnfencedSpan(ragel.TrackDecoded, cid)
-			}
-			if rawUnfHits > 0 && rawSF >= 0 {
-				out.needleRelFrom = rawSF
-				out.needleRelTo = rawST
-				out.needleFromDecoded = false
-			} else if decUnfHits > 0 && decSF >= 0 {
-				rFrom, rTo := sc.NormRawRange(int(decSF), int(decST))
-				out.needleRelFrom = int32(rFrom)
-				out.needleRelTo = int32(rTo)
-				out.needleFromDecoded = true
-			} else if rawSF >= 0 {
-				out.needleRelFrom = rawSF
-				out.needleRelTo = rawST
-				out.needleFromDecoded = false
-			}
+	if q.tag {
+		lo, hi := sc.TrackUnfencedSpan(ragel.TrackRaw, eng.ids.xssDangerTagSink)
+		a.tag = hasBenignClosedTagBeforeSink(sc, &eng.subs, seg, lo, hi)
+	}
+	if q.container {
+		lo, hi := sc.TrackUnfencedSpan(ragel.TrackRaw, eng.ids.xssBreakoutTag)
+		a.container = hasBenignHTMLContainerBeforeTag(sc, &eng.subs, seg, lo, hi)
+	}
+	for mask := q.inline; mask != 0; mask &= mask - 1 {
+		id := ragel.ChainID(bits.TrailingZeros64(mask))
+		if isChainInInlineDocCode(seg, sc, &eng.subs, id, sc.Stats.HasDecoded) {
+			a.inline |= 1 << id
 		}
 	}
-
-	if len(seg) <= 512 && (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence {
-		flagURLCue := hasRawOrDecFlag(sc, hasDec, eng.flags.urlAuthCue)
-		flagRedirCue := hasRawOrDecFlag(sc, hasDec, eng.flags.openRedirHint)
-		flagInternalSSRF := hasRawOrDecFlag(sc, hasDec, eng.flags.internalSSRFHost)
-		flagOASTCanary := hasRawOrDecFlag(sc, hasDec, eng.flags.oastCanaryHost)
-		flagXMLDoc := hasRawOrDecFlag(sc, hasDec, eng.flags.xmlEntityOrDoc)
-		hasShellDelim := hasDec || sc.Stats.Freq[';']+sc.Stats.Freq['|']+sc.Stats.Freq['&']+sc.Stats.Freq['\\']+sc.Stats.Freq['\n'] > 0
-		if flagURLCue || flagRedirCue || hasShellDelim {
-			activeRedirTr := ragel.TrackRaw
-			if hasDec {
-				activeRedirTr = ragel.TrackDecoded
-			}
-			var bareRedir, ctxRedir float32
-			if flagURLCue {
-				bareRedir = float32(sc.TrackReg(activeRedirTr, eng.regs.bareOpenRedirScore)) * 0.01
-			}
-			if flagRedirCue && !flagInternalSSRF && !flagXMLDoc {
-				ctxRedir = redirectScore(sc.Actions(), activeRedirTr, flagOASTCanary, &eng.regs)
-			}
-			if rScore := maxF32(bareRedir, ctxRedir); rScore > out.unfencedAtkScore {
-				out.unfencedAtkScore = rScore
-				if rScore > out.strictAtkScore {
-					out.strictAtkScore = rScore
-				}
-				if out.maxChainDepth < 1.0 {
-					out.maxChainDepth = 1.0
-				}
-				out.dominantChainID = int(eng.ids.openRedirect)
-				out.needleRelFrom = 0
-				out.needleRelTo = int32(len(seg))
-			}
-			if flagURLCue {
-				if obfSSRF := float32(sc.TrackReg(activeRedirTr, eng.regs.obfSSRFRisk)) * 0.01; obfSSRF > 0 {
-					if isDocProsePara && obfSSRF < 0.90 && !trackHasByte(sc, activeRedirTr, '?') && !flagHighRiskSSRF {
-						obfSSRF *= 0.20
-					}
-					if obfSSRF > out.unfencedAtkScore {
-						out.unfencedAtkScore = obfSSRF
-						if obfSSRF > out.strictAtkScore {
-							out.strictAtkScore = obfSSRF
-						}
-						if out.maxChainDepth < 1.0 {
-							out.maxChainDepth = 1.0
-						}
-						out.dominantChainID = int(eng.ids.ssrfInternal)
-						out.needleRelFrom = 0
-						out.needleRelTo = int32(len(seg))
-					}
-				}
-			}
-			if !isDocProsePara && hasShellDelim && out.unfencedAtkScore < 0.92 && trailingCommand(sc.Actions(), &sc.Stats, activeRedirTr, &eng.flags) {
-				out.unfencedAtkScore = 0.92
-				if out.strictAtkScore < 0.92 {
-					out.strictAtkScore = 0.92
-				}
-				if out.maxChainDepth < 1.0 {
-					out.maxChainDepth = 1.0
-				}
-				out.dominantChainID = int(eng.ids.cmdShellExec)
-				out.needleRelFrom = int32(maxInt(0, len(seg)-12))
-				out.needleRelTo = int32(len(seg))
-			}
-		}
+	if q.recon {
+		a.recon = isChainInInlineDocCode(seg, sc, &eng.subs, eng.ids.reconScanner, sc.Stats.HasDecoded)
 	}
-
-	if javaMagic {
-		if out.strictAtkScore < 0.94 {
-			out.strictAtkScore = 0.94
-		}
-		if (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence && out.unfencedAtkScore < 0.94 {
-			out.unfencedAtkScore = 0.94
-			out.dominantChainID = int(eng.ids.deserJavaJSON)
-			idx := int(sc.TrackReg(ragel.TrackRaw, eng.regs.javaSerMagicOffset)) - 1
-			if idx < 0 {
-				idx = 0
-			}
-			out.needleRelFrom = int32(idx)
-			out.needleRelTo = int32(minInt(len(seg), idx+32))
-		}
-		if out.maxChainDepth < 1.0 {
-			out.maxChainDepth = 1.0
-		}
-	}
-
-	// Vulnerability assessment probes (canary markers, unrendered scanner macros, truncated probe templates)
-	// yield unconditionally when any real exploit chain matched, and never activate in fenced/code/article contexts.
-	if out.unfencedAtkScore < 0.70 && (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence &&
-		(!isDocProsePara || ws.docOuterJSON) && out.docArticleSignal < 0.40 && out.sourceCodeSignal < 0.40 && out.minJSSignal < 0.40 &&
-		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.vulnAssessProbe) &&
-		!isChainInInlineDocCode(seg, sc, &eng.subs, eng.ids.reconScanner, hasDec) {
-		out.unfencedAtkScore = 0.88
-		if out.strictAtkScore < 0.88 {
-			out.strictAtkScore = 0.88
-		}
-		if out.maxChainDepth < 1.0 {
-			out.maxChainDepth = 1.0
-		}
-		out.dominantChainID = int(eng.ids.reconScanner)
-		rawSF, rawST := sc.TrackUnfencedSpan(ragel.TrackRaw, eng.ids.reconScanner)
-		if rawSF >= 0 && rawST > rawSF {
-			out.needleRelFrom, out.needleRelTo, out.needleFromDecoded = rawSF, rawST, false
-		} else if hasDec {
-			if decSF, decST := sc.TrackUnfencedSpan(ragel.TrackDecoded, eng.ids.reconScanner); decSF >= 0 && decST > decSF {
-				rf, rt := sc.NormRawRange(int(decSF), int(decST))
-				out.needleRelFrom, out.needleRelTo, out.needleFromDecoded = int32(rf), int32(rt), true
-			}
-		}
-		if out.needleRelFrom < 0 {
-			out.needleRelFrom, out.needleRelTo = 0, int32(len(seg))
-		}
-	}
-
-	// Keep packerSignal strictly tied to explicit packerObfusc rules (JSFuck / p,a,c,k / [char] / dense shellcode)
-	// so JS regex char-ranges like /[\x00-\x1f]/ never suppress MinifiedJSCoherence!
-	out.packerSignal = chainActivationScore(sc, hasDec, hasB64, eng.ids.packerObfusc, false)
-	out.protoFmtSignal = chainActivationScore(sc, hasDec, hasB64, eng.ids.protoFormat, false)
-	out.webshellInSignal = chainActivationScore(sc, hasDec, hasB64, eng.ids.webshellExecIn, false)
-	out.hardExploit = hasHardExploitInCode(eng, sc, initCtx, sp, hasDec, hasB64, out.packerSignal)
-}
-
-func hasHardExploitInCode(
-	eng *payloadRulesEngine,
-	sc *ragel.Scratch,
-	initCtx ragel.ContextFlag,
-	sp SegmentSpan,
-	hasDec, hasB64 bool,
-	packerSignal float32,
-) bool {
-	if (initCtx&ragel.CtxCodeFenceMask) != 0 || sp.StartsFence {
-		return false
-	}
-	if packerSignal >= 0.65 {
-		return true
-	}
-	if hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.urlAuthCue) {
-		if float32(sc.TrackReg(ragel.TrackRaw, eng.regs.obfSSRFRisk))*0.01 >= 0.88 ||
-			(hasDec && float32(sc.TrackReg(ragel.TrackDecoded, eng.regs.obfSSRFRisk))*0.01 >= 0.88) {
-			return true
-		}
-	}
-	// Test membership before consulting the depth and completion counters.
-	// Any track can supply the score, including a partial unfenced match.
-	active := activeChainMask(sc, hasDec, hasB64)
-	score := func(cid ragel.ChainID) float32 {
-		if cid < 64 && active&(uint64(1)<<cid) == 0 {
-			return 0
-		}
-		return chainActivationScore(sc, hasDec, hasB64, cid, true)
-	}
-	if score(eng.ids.jndiLookup) >= 0.65 ||
-		(score(eng.ids.sstiExprGadget) >= 0.75 && score(eng.ids.sstiReflect) >= 0.70) ||
-		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSSTIStandalone) ||
-		score(eng.ids.webshellPHP) >= 0.65 ||
-		score(eng.ids.webshellExecIn) >= 0.65 ||
-		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSQLStandalone) ||
-		(hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.tsqlDeclareVar) &&
-			hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.tsqlTypeVar) &&
-			hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.tsqlAssignVar)) {
-		return true
-	}
-	if score(eng.ids.xxeEntitySys) >= 0.65 && hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardXXE) {
-		return true
-	}
-	if score(eng.ids.deserPHPPy) >= 0.70 && hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardDeserPHPPy) {
-		return true
-	}
-	if score(eng.ids.cmdWinPS) >= 0.65 && hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardCmdWin) {
-		return true
-	}
-	if (score(eng.ids.cmdShellExec) >= 0.70 || score(eng.ids.cmdUnixDirect) >= 0.70) &&
-		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardCmdUnix) {
-		return true
-	}
-	if score(eng.ids.sqlUnionCore) >= 0.70 || score(eng.ids.sqlTimeBlind) >= 0.70 || score(eng.ids.sqlStackedDML) >= 0.70 {
-		if score(eng.ids.sqlUnionCore) >= 0.85 && hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSQLUnionNull) {
-			return true
-		}
-		if hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSQLCore) &&
-			(sc.Stats.QuotesSingle > 0 || sc.Stats.QuotesDouble > 0 || (hasDec && sc.Stats.HasAnyActiveByte(true, &maskQuotesSingleDouble))) &&
-			(hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSQLConfirm) || score(eng.ids.sqlUnionCore) >= 0.85) {
-			return true
-		}
-	}
-	if (score(eng.ids.xssScriptOpen) >= 0.75 || score(eng.ids.xssBreakoutTag) >= 0.75 || score(eng.ids.xssDangerTagSink) >= 0.75) &&
-		(hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardXSS) ||
-			(hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.ieXMLDataIslandOpen) &&
-				hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.ieXMLDataIslandSrc) &&
-				hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.ieXMLDataIslandID))) {
-		return true
-	}
-	if score(eng.ids.deserJavaJSON) >= 0.75 {
-		isJSONLDSchema := sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.jsonLDContext) &&
-			sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.jsonLDSchemaOrg)
-		if hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardJavaSorted) || sc.HasUnfencedFlag(eng.flags.javaSerMagic) ||
-			(!isJSONLDSchema && sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.hardFastjsonType) && sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.hardFastjsonPkg)) {
-			return true
-		}
-	}
-	if hasB64 && (sc.TrackUnfencedHits(ragel.TrackBase64, eng.ids.cmdShellExec) > 0 ||
-		sc.TrackUnfencedHits(ragel.TrackBase64, eng.ids.xssScriptOpen) > 0 ||
-		sc.TrackUnfencedHits(ragel.TrackBase64, eng.ids.sqlUnionCore) > 0) {
-		return true
-	}
-	return false
+	return
 }
 
 func isChainInInlineDocCode(seg []byte, sc *ragel.Scratch, subs *payloadSubIDs, cid ragel.ChainID, hasDec bool) bool {
@@ -2351,27 +1706,6 @@ func hasBenignClosedTagBeforeSink(sc *ragel.Scratch, subs *payloadSubIDs, seg []
 	return true
 }
 
-func isFuzztagDocPlaceholderTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine) bool {
-	return sc.TrackHasFlag(tr, eng.flags.doubleBraceOpen) &&
-		sc.TrackSlot(tr, eng.slots.arithProbeScore) == 0 &&
-		!sc.TrackHasFlag(tr, eng.flags.unclosedDoubleBrace) &&
-		!sc.TrackHasFlag(tr, eng.flags.fuzztagBadInside)
-}
-
-func isCJKProseFileMentionTrack(sc *ragel.Scratch, flags *payloadFlagIDs, seg []byte) bool {
-	if sc.Stats.HasAnyRawByte(&maskShellDelims5) ||
-		sc.TrackHasFlag(ragel.TrackRaw, flags.hasDotDotSlash) ||
-		sc.TrackHasFlag(ragel.TrackRaw, flags.encDotOrFileScheme) {
-		return false
-	}
-	return sc.TrackHasFlag(ragel.TrackRaw, flags.cjkSensFileHit) ||
-		(sc.TrackHasFlag(ragel.TrackRaw, flags.sensFileAnyHit) && sc.Stats.HighBytes >= 24)
-}
-
-func isCJKProseSleepMentionTrack(sc *ragel.Scratch, flags *payloadFlagIDs) bool {
-	return sc.Stats.Freq['='] == 0 && sc.TrackHasFlag(ragel.TrackRaw, flags.cjkSleepHit)
-}
-
 func isEnclosedInInlineBackticks(seg []byte, relFrom, relTo int32) bool {
 	if relFrom < 0 || int(relTo) > len(seg) || relTo <= relFrom {
 		return false
@@ -2509,40 +1843,6 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 		hi++
 	}
 	return lo, hi
-}
-
-func trackChainScore(sc *ragel.Scratch, tk ragel.TrackKind, cid ragel.ChainID, unf bool) float32 {
-	var hits uint16
-	var depth float32
-	if unf {
-		hits = sc.TrackUnfencedHits(tk, cid)
-		depth = sc.TrackUnfencedDepth(tk, cid)
-	} else {
-		hits = sc.TrackChainHits(tk, cid)
-		depth = sc.TrackChainDepth(tk, cid)
-	}
-	if hits > 0 {
-		return clamp01(0.80 + 0.12*float64(hits))
-	}
-	if depth > 0 {
-		return depth * 0.56
-	}
-	return 0
-}
-
-func chainActivationScore(sc *ragel.Scratch, hasDec, hasB64 bool, cid ragel.ChainID, unfencedOnly bool) float32 {
-	best := trackChainScore(sc, ragel.TrackRaw, cid, unfencedOnly)
-	if hasDec {
-		if s := trackChainScore(sc, ragel.TrackDecoded, cid, unfencedOnly); s > best {
-			best = s
-		}
-	}
-	if hasB64 {
-		if s := trackChainScore(sc, ragel.TrackBase64, cid, unfencedOnly); s > best {
-			best = s
-		}
-	}
-	return best
 }
 
 func maxF32(a, b float32) float32 {

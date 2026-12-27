@@ -716,9 +716,10 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	if !isMinJS && !isSrcCode && !isTechDoc {
 		return
 	}
-	packer := chainActivationScore(sc, hasDec, hasB64, e.ids.packerObfusc, false)
-	wsIn := chainActivationScore(sc, hasDec, hasB64, e.ids.webshellExecIn, true)
-	if packer >= .45 || wsIn >= .55 || hasHardExploitInCode(e, sc, 0, SegmentSpan{End: len(raw)}, hasDec, hasB64, packer) {
+	in := e.chainInput(st, sc.Actions())
+	packer := chainActivationScore(&in.actions, hasDec, hasB64, e.ids.packerObfusc, false)
+	wsIn := chainActivationScore(&in.actions, hasDec, hasB64, e.ids.webshellExecIn, true)
+	if packer >= .45 || wsIn >= .55 || in.hardEvidence(0, SegmentSpan{End: len(raw)}, hasDec, hasB64, packer) {
 		return
 	}
 	// When an HTTP query/form/cookie/JSON field escaped newlines and Markdown
@@ -735,7 +736,7 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		if decodedFenced {
 			return sc.TrackHasUnfencedFlag(ragel.TrackDecoded, fid)
 		}
-		return hasUnfencedRawOrDecFlag(sc, hasDec, fid)
+		return in.actions.VisibleUnfenced(hasDec, fid)
 	}
 	id, fl := &e.ids, &e.flags
 	jsIdioms := sc.TrackSlot(ragel.TrackRaw, e.slots.jsIdioms) + sc.TrackSlot(ragel.TrackDecoded, e.slots.jsIdioms)

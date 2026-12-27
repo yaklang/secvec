@@ -207,7 +207,8 @@ func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKin
 	if n <= 64 {
 		return shape, bits.OnesCount64(chains) != 0
 	}
-	return shape, hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
+	a := sc.Actions()
+	return shape, hasAnyChainActivity(&a, n, tr == ragel.TrackDecoded, false)
 }
 
 // When fieldEffects found neither a shape nor a full projection, the
