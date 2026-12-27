@@ -20,8 +20,12 @@ func operandStates() []ragel.PhraseState {
 	// operands. Quoted expressions have a separate 128-byte inner limit.
 	return []ragel.PhraseState{
 		{Name: "entry", Rules: []ragel.PhraseRule{
+			{Pattern: ProgramPrefix + "(?:nc|ncat|netcat)", Next: "address", Entered: PhraseOperand},
 			{Pattern: "eval", Exclude: phraseWrapped, Next: "operand", Entered: PhraseOperand},
 			{Pattern: ProgramPattern("shell"), Next: "options"},
+		}},
+		{Name: "address", SkipSeparators: true, Tail: &ragel.PhraseTail{
+			Endpoint: &ragel.EndpointSpec{Hosts: AddressSet(), Form: ragel.EndpointWords}, Output: PhraseComplete,
 		}},
 		{Name: "options", SkipSeparators: true, Rules: []ragel.PhraseRule{
 			{Pattern: OptionSwitch, Next: "options"},

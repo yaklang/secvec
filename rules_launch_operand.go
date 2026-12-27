@@ -1,8 +1,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
-	"net/netip"
 )
 
 // A function name has a role only under the matching interpreter. Bind
@@ -70,12 +70,6 @@ func connectionPort(b []byte) bool {
 }
 
 func connectionHost(host []byte) bool {
-	if len(host) == 0 || len(host) > 253 {
-		return false
-	}
-	if qualifiedName(host) && isASCIIAlphaByte(host[len(host)-1]) {
-		return true
-	}
-	addr, err := netip.ParseAddr(string(host))
-	return err == nil && addr.Zone() == "" && !addr.IsUnspecified()
+	f := ragel.InspectAddress(host)
+	return fieldplan.AddressSet().Matches(f)
 }
