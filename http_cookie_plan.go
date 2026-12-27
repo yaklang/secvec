@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 // Cookie and form values share the assignment grammar. The transport
@@ -20,22 +21,68 @@ var objectAssignments = func() *ragel.EncodedObjectPlan {
 	return p
 }()
 
-const cookieTerminal ragel.FactID = 1
+const (
+	cookieTerminal ragel.FactID = iota + 1
+	cookieCompoundCue
+	cookieSimple
+	cookieDelay
+	cookieJoined
+)
+
+const (
+	fragmentLetterRun  = `[A-Za-z'"]`
+	fragmentQuotedPart = `(?:'[A-Za-z]*'|"[A-Za-z]*")`
+)
+
+// The only separators in shellOperation are SP and HTAB. Keep the wider
+// trimScalar alphabet solely around delayOperation's decimal operand.
+// Neither raw grammar removes quotes, folds case or interprets escapes.
+var cookieFragmentForms = compileWireForms(
+	`(?:(?:/usr)?/bin/)?(?:id|whoami|hostname|pwd|groups|env|uname(?:[ \t]+-[a-zA-Z])?|printenv(?:[ \t]+[a-zA-Z][a-zA-Z0-9_]*)?|ls(?:[ \t]+-[a-zA-Z]+)?(?:[ \t]+/[a-zA-Z0-9_/.-]*)?)`,
+	`sleep[ \t][\x09-\x0d ]*[0-9]+[\x09-\x0d ]*`,
+	// Without a separator, splitProgram needs a closed quoted part
+	// plus at least one byte outside it. A single quoted word cannot
+	// satisfy its join condition. This output is necessary only.
+	fragmentLetterRun+"+"+fragmentQuotedPart+fragmentLetterRun+"*|"+fragmentQuotedPart+fragmentLetterRun+"+",
+)
 
 // A fragment can acquire a terminal role only after a real delimiter.
 // The grammar excludes key/value pairs, including a value containing
 // these same bytes. The result is only a prerequisite for shell syntax.
 func cookieFragmentSchema() ragel.Schema {
-	const terminal ragel.Class = 1
+	const (
+		terminal ragel.Class = 1 << iota
+		compound
+		redirect
+		path
+		comma
+		open
+		closeList
+	)
 	return ragel.Schema{
 		Words: []ragel.Word{
-			{ID: 1, Text: " ", Match: ragel.WordContains, Class: terminal},
-			{ID: 2, Text: "\t", Match: ragel.WordContains, Class: terminal},
+			{ID: 1, Text: " ", Match: ragel.WordContains, Class: terminal | compound},
+			{ID: 2, Text: "\t", Match: ragel.WordContains, Class: terminal | compound},
 			{ID: 3, Text: "whoami", Match: ragel.WordExact, Class: terminal},
 			{ID: 4, Text: "printenv", Match: ragel.WordExact, Class: terminal},
+			// A bare word cannot complete an unwrapped launch at EOF.
+			// '=' and ';' are framing. Preserve the remaining separators.
+			{ID: 5, Text: "|", Match: ragel.WordContains, Class: compound},
+			{ID: 6, Text: "&", Match: ragel.WordContains, Class: compound},
+			{ID: 7, Text: ">", Match: ragel.WordContains, Class: redirect},
+			{ID: 8, Text: "/", Match: ragel.WordContains, Class: path},
+			{ID: 9, Text: ",", Match: ragel.WordContains, Class: comma},
+			{ID: 10, Text: "{", Match: ragel.WordPrefix, Class: open},
+			{ID: 11, Text: "${", Match: ragel.WordPrefix, Class: open},
+			{ID: 12, Text: "}", Match: ragel.WordSuffix, Class: closeList},
 		},
 		Grammar: ragel.Grammar{Rules: []ragel.Production{
 			ragel.When(cookieTerminal, ragel.AllOf(ragel.InRole(ragel.CookieLaterFragment), ragel.HasClass(terminal))),
+			ragel.When(cookieCompoundCue, ragel.AllOf(ragel.InRole(ragel.CookieLaterFragment), ragel.AnyOf(
+				ragel.HasClass(compound),
+				ragel.AllOf(ragel.HasClass(redirect), ragel.HasClass(path)),
+				ragel.AllOf(ragel.HasClass(open), ragel.HasClass(comma), ragel.HasClass(closeList)),
+			))),
 		}},
 	}
 }
@@ -95,7 +142,7 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 	var p *ragel.CookieGrammar
 	var err error
 	if screen {
-		p, err = ragel.CompileCookieNames(schema, bindingKeys)
+		p, err = ragel.CompileCookieNamesWithFragmentForms(schema, bindingKeys, cookieFragmentForms, cookieSimple)
 		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
 		}
@@ -150,7 +197,16 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			pb.stats.CookieFragments++
 			if screen {
 				pb.current.cookieFragment = true
-				pb.current.terminalCommand = !item.First && item.Equal < 0 && fragmentOperation(pair, item.Has(cookieTerminal))
+				decision := fielddecision.DecideCookieFragment(fielddecision.CookieFragment{
+					Start: item.Start, End: item.End, Equal: item.Equal, First: item.First,
+					Terminal: item.Has(cookieTerminal), Simple: item.Has(cookieSimple),
+					Delay: item.Has(cookieDelay), Joined: item.Has(cookieJoined),
+					CompoundCue: item.Has(cookieCompoundCue),
+				})
+				// Only unresolved compound operands still use their existing
+				// parser. The terminal and decimal forms are already final.
+				pb.current.terminalCommand = decision == fielddecision.FragmentPresent ||
+					decision == fielddecision.FragmentNeedsCompound && appliedOperation(pair)
 				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
 				pb.current.cookieFragment = false
 				pb.current.terminalCommand = false
