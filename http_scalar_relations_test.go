@@ -95,7 +95,7 @@ func TestHTTPRelationSpanGuards(t *testing.T) {
 				v = strings.ReplaceAll(url.QueryEscape(v), "+", "%20")
 			}
 			scan(v)
-			if got := boundPathTarget(sc, e, tr, len(tc.path)); got != tc.want {
+			if got := (trackRelations{sc.Actions(), tr, len(tc.path)}).boundPath(&e.ids); got != tc.want {
 				t.Errorf("target %q track=%v got=%t", v, tr, got)
 			}
 		}
@@ -131,7 +131,7 @@ func TestHTTPRelationSpanGuards(t *testing.T) {
 				v = strings.ReplaceAll(url.QueryEscape(v), "+", "%20")
 			}
 			scan(v)
-			if got := attributeCall(sc, e, tr); got != tc.want {
+			if got := (trackRelations{sc.Actions(), tr, len(tc.attribute)}).attributeCall(&e.regs, &e.ids, sc.Stats.BytesTotal, sc.Coordinates()); got != tc.want {
 				t.Errorf("attribute %q track=%v got=%t", v, tr, got)
 			}
 		}

@@ -112,25 +112,6 @@ func behaviorScalar(v *PVec2x) bool {
 	return v[Dim2xSuppressSourceCode] == 0 && v[Dim2xSuppressArticleHTML] == 0 && v[Dim2xSuppressMinifiedJS] == 0
 }
 
-// A compact markup fragment can have the same statistics as minified
-// source. Only corroborate it with a call spanning the exact operation
-// boundary. Attribute registers are raw offsets even on the decoded track.
-func attributeCall(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind) bool {
-	a, z := activeAttribute(sc, e, tr)
-	if z == 0 {
-		return false
-	}
-	call, ok := unfencedSpan(sc, tr, e.ids.xssDirectCall)
-	if !ok {
-		return false
-	}
-	i, j := call.from, call.to
-	if tr == ragel.TrackDecoded {
-		i, j = sc.NormRawRange(i, j)
-	}
-	return a < i && i < z && z <= j
-}
-
 // Link an obfuscation witness to one enclosing script element. The
 // opener and closer also feed several correlated lexical dimensions.
 func packedScript(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, data []byte) bool {
@@ -155,13 +136,5 @@ func activeAttribute(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKin
 	if sc == nil {
 		return 0, 0
 	}
-	end = int(sc.TrackReg(tr, e.regs.attributeEnd))
-	if end == 0 {
-		return 0, 0
-	}
-	start = int(sc.TrackReg(tr, e.regs.attributeStart))
-	if start < 0 || start >= end || end > sc.Stats.BytesTotal || sc.TrackTotalFenceToggles(tr) != 0 {
-		return 0, 0
-	}
-	return start, end
+	return (trackRelations{a: sc.Actions(), tr: tr}).attribute(&e.regs, sc.Stats.BytesTotal)
 }

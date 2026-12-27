@@ -1879,120 +1879,44 @@ func isExtractedProtocolLeafField(name string) bool {
 }
 
 func (w *HTTPRegionWorkspace) fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, fieldName string, meta *httpFieldMeta) HTTPBehavior {
-	n := len(data)
+
+	in := behaviorTrack{flags: &e.flags, regs: &e.regs, ids: &e.ids, stats: &sc.Stats, coords: sc.Coordinates(),
+		lane: trackRelations{sc.Actions(), tr, len(data)}, mask: mask, loc: loc,
+		extracted: loc == LocBody && isExtractedProtocolLeafField(fieldName), requestPath: loc == LocPath && fieldName == "_uri_path",
+		angle: len(data) > 0 && data[0] == '<'}
+	var answers relationAnswers
+	for {
+		kind, q := in.decide(meta, v, answers)
+		if q == 0 {
+			return kind
+		}
+		var yes bool
+		switch q {
+		case questionElement:
+			yes = scriptElementEnd(sc, e, data) != 0
+		case questionComment:
+			yes = commentSQLPath.Match(data)
+		case questionPacked:
+			yes = packedScript(sc, e, tr, data)
+		case questionComparison:
+			yes = comparisonBoundary(sc, tr, e.ids.sqlQuoteTaut, data) || comparisonBoundary(sc, tr, e.ids.sqlBareTaut, data)
+		case questionSQL:
+			yes = w.confirmSQLRelation(sc, e, tr, data, loc, fieldName, meta)
+		default:
+			panic("invalid relation question")
+		}
+		answers.done |= q
+		if yes {
+			answers.positive |= q
+		}
+	}
+}
+
+func (w *HTTPRegionWorkspace) confirmSQLRelation(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, data []byte, loc ParamLocation, fieldName string, meta *httpFieldMeta) bool {
 	container := meta.container
-	extractedLeaf := loc == LocBody && isExtractedProtocolLeafField(fieldName)
 	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
 	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
-	has := func(b byte) bool { return mask[b>>6]&(1<<(b&63)) != 0 }
 	f, id := &e.flags, &e.ids
-	scalar := loc != LocBody || container == httpJSON || container == httpForm || container == httpMultipart ||
-		extractedLeaf || (container == httpRPC && mask[0]&0xffffffff == 0)
-	if scalar && flag(f.maskedSystemPath) {
-		return HTTPBehaviorSystemPath
-	}
-	if has('.') && flag(f.callbackEndpoint) && (loc != LocBody || n <= 2048) {
-		return HTTPBehaviorCallback
-	}
-	if scalar && tr == ragel.TrackRaw && n > 0 && data[0] == '<' && !meta.truncated && !meta.broken && !meta.overflow &&
-		!meta.filename && !meta.conflict && v[DimPrimXSSTagDOM] >= .8 && behaviorScalar(v) && scriptElementEnd(sc, e, data) != 0 {
-		return HTTPBehaviorActiveMarkup
-	}
-	if loc == LocPath && fieldName == "_uri_path" && tr == ragel.TrackRaw && has('*') && n <= maxNumericView &&
-		!meta.truncated && !meta.overflow && !meta.broken && commentSQLPath.Match(data) {
-		return HTTPBehaviorSQL
-	}
-	if loc == LocPath && has('+') && flag(f.pathProjection) {
-		return HTTPBehaviorSQL
-	}
-	// A completed statement is not a partial lexical signal. Its
-	// prefix and suffix have already been bounded on the same track.
-	if scalar && (flag(f.sqlFragment) || flag(f.encodedPredicate) && (flag(f.numericPredicate) || flag(f.numericOrdinals))) && (n > 2048 || loc == LocHeader || container == httpMultipart) &&
-		loc != LocPath && meta.component == httpValueOnly && !meta.filename && !meta.fileContent &&
-		!meta.truncated && !meta.conflict && !meta.broken && !meta.overflow && meta.invalidEscapes == 0 &&
-		sc.TrackTotalFenceToggles(tr) == 0 && behaviorScalar(v) && !flag(f.leadingComment) {
-		return HTTPBehaviorSQL
-	}
-	// Weak lexical signals are common in embedded documents. Restrict
-	// syntax combinations to bounded scalar regions.
-	if n > 2048 || !scalar {
-		return 0
-	}
-	// These relations need a whole argument. Never infer its start and end
-	// from different fields or from different decoding tracks.
-	if (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON || extractedLeaf) &&
-		meta.component == httpValueOnly && !meta.truncated && !meta.broken && !meta.overflow && !meta.filename &&
-		sc.TrackTotalFenceToggles(tr) == 0 {
-		if (flag(f.boundComparison) || !meta.conflict && (flag(f.numericPredicate) || flag(f.numericOrdinals) || flag(f.scalarSubquery) || flag(f.sqlFragment)) ||
-			flag(f.pathProjection) && has('+')) && behaviorScalar(v) && !flag(f.leadingComment) {
-			return HTTPBehaviorSQL
-		}
-		if flag(f.boundListing) {
-			return HTTPBehaviorCommand
-		}
-		if has('<') && (has('[') && packedScript(sc, e, tr, data) ||
-			n <= 256 && has('>') && hit(id.xssDirectCall) && attributeCall(sc, e, tr)) {
-			return HTTPBehaviorActiveMarkup
-		}
-		if flag(f.highRiskFile) && boundPathTarget(sc, e, tr, n) {
-			return HTTPBehaviorSystemPath
-		}
-	}
-	if loc == LocPath && (flag(f.pathDelay) || flag(f.pathPredicate)) && !has('/') &&
-		sc.TrackTotalFenceToggles(tr) == 0 && behaviorScalar(v) {
-		if flag(f.pathDelay) {
-			return HTTPBehaviorCommand
-		}
-		if !flag(f.standaloneSQL) && !flag(f.leadingComment) && !hit(id.sqlSelectFrom) && !has('\n') && !has('\r') {
-			return HTTPBehaviorSQL
-		}
-	}
-	if has('=') && has(':') && (has('(') || has('.')) && behaviorScalar(v) {
-		if _, end := activeAttribute(sc, e, tr); end != 0 {
-			return HTTPBehaviorActiveMarkup
-		}
-	}
-	quote := has('\'') || has('"')
-	if flag(f.computedOutput) && v[Dim2xSuppressSourceCode] == 0 &&
-		v[Dim2xSuppressMinifiedJS] == 0 && v[Dim2xSuppressArticleHTML] == 0 {
-		return HTTPBehaviorCommand
-	}
-	if (has('|') || has('&') || has(';')) && hit(id.cmdShellExec) {
-		// Resolve repeated pipelines with both quote styles on this track.
-		// A lone separator or a command-shaped metadata key is insufficient.
-		repeated := sc.TrackUnfencedHits(tr, id.cmdShellExec) >= 2
-		// A plus inferred as whitespace in a path needs the stronger
-		// segment proof above. Preserve explicitly encoded command gaps.
-		explicit := tr == ragel.TrackDecoded && loc == LocPath && !sc.Stats.QueryPlusDecoded
-		if has('`') && hit(id.cmdSubshell) ||
-			repeated && flag(f.pipeCommand) && has('|') && has('\'') && has('"') ||
-			extractedLeaf && repeated && hit(id.cmdUnixDirect) && (flag(f.highRiskFile) || has('"') || has('\'')) ||
-			flag(f.shellDelay) && (repeated || explicit) ||
-			loc == LocHeader && has('{') && has('}') && has('(') && has(')') && hit(id.cmdUnixDirect) {
-			return HTTPBehaviorCommand
-		}
-	}
-	// Punctuation-only evidence needs a textual scalar. In compressed
-	// binary data these unrelated symbols often co-occur by chance.
-	if n <= 512 && !has(0) && (container != httpMultipart || mask[0]&0xffffffff == 0) && has('`') && has('\'') && has('"') && has('$') && (has('%') || has('\\')) && has('{') && !has('}') && flag(f.unclosedDoubleBrace) {
-		return HTTPBehaviorTemplateProbe
-	}
-	if has('<') && has('>') && quote && flag(f.xxeActive) && flag(f.urlAuthCue) && (has('!') || has(':')) {
-		return HTTPBehaviorExternalEntity
-	}
-	// An interrupted scalar followed by a complete predicate and a
-	// comment is independently useful even if the numeric constants
-	// do not occur in the legacy tautology dictionary.
-	if quote && flag(f.quotedComparison) && !flag(f.standaloneSQL) && !flag(f.leadingComment) &&
-		!hit(id.sqlSelectFrom) && !has('\n') && !has('\r') && sc.TrackTotalFenceToggles(tr) == 0 &&
-		v[Dim2xSuppressSourceCode] == 0 && v[Dim2xSuppressArticleHTML] == 0 && v[Dim2xSuppressMinifiedJS] == 0 {
-		return HTTPBehaviorSQL
-	}
-	// Document and source-code suppressors run during the same payload
-	// pass. Do not restore a lexical SQL match they have discounted.
-	if max(v[DimPrimSQLDML], v[DimPrimSQLFunc], v[DimPrimTautology]) < minHTTPValueRisk {
-		return 0
-	}
 	customHeader := loc == LocHeader && !reservedHTTPKey([]byte(fieldName))
 	isBenignStandaloneORM := func() bool {
 		hasStandalone := flag(f.standaloneSQL) || (sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.standaloneSQL)) ||
@@ -2012,44 +1936,8 @@ func (w *HTTPRegionWorkspace) fieldBehavior(sc *ragel.Scratch, e *payloadRulesEn
 		}
 		return views.isVerifiedORMQueryView(data, container == httpJSON)
 	}
-	if hit(id.sqlUnionCore) && (hit(id.sqlUnionFrom) || flag(f.hardSQLUnionNull) || flag(f.doubleDash) || quote && has(',')) {
-		if !isBenignStandaloneORM() && !isBenignSearchURLOrProseSQL(data) {
-			return HTTPBehaviorSQL
-		}
-	}
-	// A comment and a logical keyword can occur together in a pasted
-	// migration, template or HTML comment. Only use this fallback for a
-	// single-line comparison without statement or markup delimiters.
-	compact := has(' ') && !has('\n') && !has('\r') && !has(';') && !has('<') && !has('>') && sc.TrackTotalFenceToggles(tr) == 0
-	if quote && has('=') && (comparisonBoundary(sc, tr, id.sqlQuoteTaut, data) || comparisonBoundary(sc, tr, id.sqlBareTaut, data) ||
-		compact && !flag(f.leadingComment) && flag(f.sqlCommentDash) && flag(f.sqlBoolOrSelectSpace)) {
-		return HTTPBehaviorSQL
-	}
-	if (flag(f.hardSQLCore) || flag(f.hardSQLUnionNull)) &&
-		(hit(id.sqlErrorSys) || hit(id.sqlTimeBlind) || hit(id.sqlSelectFrom)) &&
-		(has(',') || has('=') || flag(f.doubleDash)) {
-		if !isBenignStandaloneORM() && !isBenignSearchURLOrProseSQL(data) {
-			return HTTPBehaviorSQL
-		}
-	}
-	return 0
-}
 
-// Require the path chain to reach the sensitive target at the very end
-// of this argument. A traversal on an unrelated path cannot corroborate it.
-func boundPathTarget(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, n int) bool {
-	file, ok := unfencedSpan(sc, tr, e.ids.pathSensitiveFile)
-	if !ok || file.to != n {
-		return false
-	}
-	span, ok := unfencedSpan(sc, tr, e.ids.pathDotDotMulti)
-	if !ok || span.from >= file.from || span.to != file.to {
-		return false
-	}
-	hop, ok := unfencedSpan(sc, tr, e.ids.pathDotDotSingle)
-	// The last separator can be part of either token or both. Do not
-	// inherit the wider chain gap here, even for a one-byte space.
-	return ok && hop.from == span.from && (hop.to == file.from || hop.to == file.from+1)
+	return !isBenignStandaloneORM() && !isBenignSearchURLOrProseSQL(data)
 }
 
 // The compatibility dictionary includes three-byte equalities. A match

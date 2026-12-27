@@ -264,15 +264,11 @@ type payloadSpan struct {
 }
 
 func unfencedSpan(sc *ragel.Scratch, tr ragel.TrackKind, id ragel.ChainID) (payloadSpan, bool) {
-	if sc.TrackUnfencedHits(tr, id) == 0 {
-		return payloadSpan{}, false
-	}
-	a, b := sc.TrackUnfencedSpan(tr, id)
 	n := sc.Stats.BytesTotal
 	if tr == ragel.TrackDecoded {
 		n = sc.Stats.NormLen
 	}
-	return payloadSpan{id, int(a), int(b)}, a >= 0 && b > a && int(b) <= n
+	return (trackRelations{sc.Actions(), tr, n}).span(id)
 }
 
 func (a payloadSpan) joins(b payloadSpan, gap int) bool {
