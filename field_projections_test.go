@@ -312,3 +312,47 @@ func TestProjectionDocumentBounds(t *testing.T) {
 		t.Fatal("retained a released document")
 	}
 }
+
+func TestJSONRecordProjection(t *testing.T) {
+	var v fieldProjections
+	var temp [64]byte
+	for _, tt := range []struct {
+		raw, spelling        string
+		strict, benign, line bool
+	}{
+		{"x\\u0000y", "x%00y", false, false, false},
+		{"\\uD83D\\uDE04", "\U0001f604", false, false, false},
+		{"\\ud800!", "\xed\xa0\x80!", false, false, false},
+		{"x\\u0061", "xa", true, false, false},
+		{"x\\u000a", "x\n", true, false, true},
+		{"x\\n", "x\n", true, true, true},
+		{"x\\\\n", "x\\n", true, true, false},
+		{"\\u002e", ".", true, true, false},
+		{"\\u00", "", false, false, false},
+	} {
+		for _, recordFirst := range []bool{false, true} {
+			v.reset()
+			src := []byte(tt.raw)
+			if !recordFirst {
+				v.json(src, temp[:0], true)
+			}
+			rec, tags, ok := v.jsonRecord(src, temp[:0])
+			if (tt.spelling != "") != ok || ok && string(rec) != tt.spelling || (tags&jsonEscapedLF != 0) != tt.line {
+				t.Errorf("%q got %x tags %d complete %t", tt.raw, rec, tags, ok)
+			}
+			for _, strict := range []bool{true, false, true} {
+				want := tt.benign
+				if strict {
+					want = tt.strict
+				}
+				b, pass := v.json(src, temp[:0], !strict)
+				if pass != want || pass && (string(b) != tt.spelling || &b[0] != &rec[0]) || !pass && b != nil {
+					t.Fatalf("profile order %t strict %t on %q got %x %t", recordFirst, strict, tt.raw, b, pass)
+				}
+			}
+			if v.jsonSize < 0 || v.jsonSize != len(rec) {
+				t.Fatal("missing committed result")
+			}
+		}
+	}
+}

@@ -1332,11 +1332,8 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			if m.container == httpJSON && !w.legacyJSONStrings && len(raw) <= 2*maxProofBytes {
 				if maskHas(&st.RawByteMask, '\\') {
 					var buf [2 * maxProofBytes]byte
-					b, ok := w.fieldViews(m).json(raw, buf[:0], false)
-					strictJSON := ok
-					if !ok {
-						b, ok = decodeJSONKeepUploadEscapes(raw, buf[:0])
-					}
+					b, tags, ok := w.fieldViews(m).jsonRecord(raw, buf[:0])
+					strictJSON := tags&jsonInvalidUnit == 0
 					if ok {
 						bMask := computeBytePresenceMask(b)
 						if p := serverScriptProofMasked(b, &bMask); p.family != "" {
@@ -1443,7 +1440,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 					return HTTPBehaviorQueryOperator, ragel.TrackDecoded
 				}
 				var jbuf [2 * maxProofBytes]byte
-				if dec, ok := decodeJSONKeepUploadEscapes(raw, jbuf[:0]); ok {
+				if dec, _, ok := w.fieldViews(m).jsonRecord(raw, jbuf[:0]); ok {
 					if p := binaryNulDeserProof(dec); p.family != "" {
 						return p.behavior(), ragel.TrackDecoded
 					}

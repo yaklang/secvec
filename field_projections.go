@@ -194,8 +194,21 @@ func (v *fieldProjections) json(raw, fallback []byte, benign bool) ([]byte, bool
 // views therefore stay local even when the owning field is projected.
 // Independent consumers apply their own policy to the same tags.
 func (v *fieldProjections) readJSON(raw, fallback []byte, benign bool) ([]byte, bool) {
+	data, tags, ok := v.jsonSpelling(raw, fallback)
+	return jsonFieldResult(data, tags, ok, benign)
+}
+
+// jsonRecord uses the upload-compatible spelling. Strict consumers
+// must check jsonInvalidUnit as well. A malformed escape is conclusive
+// for both policies. Bind only a complete transport-owned field.
+func (v *fieldProjections) jsonRecord(raw, dst []byte) ([]byte, uint8, bool) {
+	v.bindJSON(raw)
+	return v.jsonSpelling(raw, dst[:0])
+}
+
+func (v *fieldProjections) jsonSpelling(raw, fallback []byte) ([]byte, uint8, bool) {
 	if v == nil || len(raw) == 0 || len(fallback) != 0 || len(v.jsonSource) != len(raw) || &v.jsonSource[0] != &raw[0] {
-		return decodeJSONField(raw, fallback, benign)
+		return decodeJSONSpelling(raw, fallback)
 	}
 	out := v.escaped[:]
 	// A full document can exceed the inline scalar window. Use one
@@ -214,7 +227,7 @@ func (v *fieldProjections) readJSON(raw, fallback []byte, benign bool) ([]byte, 
 			v.jsonUsed = max(v.jsonUsed, len(data))
 		}
 	}
-	return jsonFieldResult(out[:v.jsonSize:v.jsonSize], v.jsonTags, v.jsonOK, benign)
+	return out[:v.jsonSize:v.jsonSize], v.jsonTags, v.jsonOK
 }
 
 // Each spelling owns an independent list of assignment offsets. Neither

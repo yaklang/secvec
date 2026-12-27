@@ -80,12 +80,16 @@ func isSafeJSONUnicodeCodepoint(cp uint16) bool {
 const (
 	jsonNoExemption = 1 << iota
 	jsonInvalidUnit
+	jsonEscapedLF
 )
 
 // These are policy tags on escape events, not on literal unescaped bytes.
 // A structural proof can use line and formatting code points. The stricter
 // data-only interpretation rejects them and escaped identifier characters.
 func jsonUnitTags(cp uint16) uint8 {
+	if cp == '\n' {
+		return jsonNoExemption | jsonEscapedLF
+	}
 	if isSafeJSONUnicodeCodepoint(cp) {
 		return 0
 	}
@@ -101,9 +105,17 @@ func compileFieldEscapes(o ragel.EscapeOptions) *ragel.EscapePlan {
 	o.Codes = []ragel.EscapeCode{
 		{Code: '"', Value: '"'}, {Code: '\\', Value: '\\'}, {Code: '/', Value: '/'},
 		{Code: 'b', Value: '\b', Tags: jsonNoExemption}, {Code: 'f', Value: '\f', Tags: jsonNoExemption},
-		{Code: 'n', Value: '\n'}, {Code: 'r', Value: '\r'}, {Code: 't', Value: '\t'},
+		{Code: 'n', Value: '\n', Tags: jsonEscapedLF}, {Code: 'r', Value: '\r'}, {Code: 't', Value: '\t'},
 	}
-	p, err := ragel.CompileEscapePlan(o)
+	var p *ragel.EscapePlan
+	var err error
+	if o.ByteOnly {
+		p, err = ragel.CompileEscapePlan(o)
+	} else {
+		// Both consumers use one emitted view. The strict projection rejects
+		// every surrogate and escaped zero by tag before exposing the bytes.
+		p, err = ragel.CompileUTF16Escapes(o, ragel.UTF16Emission{EscapedNUL: "%00", PreserveUnpaired: true})
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -124,9 +136,14 @@ func jsonFieldResult(data []byte, tags uint8, ok, benign bool) ([]byte, bool) {
 }
 
 func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
+	b, tags, ok := decodeJSONSpelling(raw, dst)
+	return jsonFieldResult(b, tags, ok, benign)
+}
+
+func decodeJSONSpelling(raw, dst []byte) ([]byte, uint8, bool) {
 	if cap(dst)-len(dst) < len(raw) {
 		if len(raw) > 16384 {
-			return nil, false
+			return nil, 0, false
 		}
 		if cap(dst) < len(raw) {
 			dst = make([]byte, 0, len(raw))
@@ -136,6 +153,5 @@ func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
 			dst = buf
 		}
 	}
-	b, tags, ok := jsonFieldPlan.Decode(dst, raw, nil)
-	return jsonFieldResult(b, tags, ok, benign)
+	return jsonFieldPlan.Decode(dst, raw, nil)
 }
