@@ -15,57 +15,141 @@ type rankPlan struct {
 	count       int
 }
 
-// Enforce the same gates used by the auxiliary projectors. An undecided
-// question must be resolved before this input can be ranked.
-func (p rankPlan) auxiliary(st *ragel.StreamStats, a ragel.ActionFacts) bool {
-	if needsNarrowing(st) ||
-		possibleRankClassical(st.BytesTotal, &st.RawTrim, &st.RawByteMask, classicalExclusions(a, ragel.TrackRaw, p.flags)) ||
-		possibleRankDocument(st.BytesTotal, st.Spaces, &st.RawTrim, &st.RawByteMask) {
-		return true
-	}
-	if !st.HasDecoded || st.NormLen == 0 {
-		return false
-	}
-	return possibleRankClassical(st.NormLen, &st.NormTrim, &st.NormByteMask, classicalExclusions(a, ragel.TrackDecoded, p.flags)) ||
-		st.URLEncBytes >= 3 && possibleRankDocument(st.NormLen, st.NormSpaces, &st.NormTrim, &st.NormByteMask)
+// A request is a continuation in a single, ordered projection. Only
+// numerical state and operator columns survive a request for evidence.
+type rankPhase uint16
+
+const (
+	rankComplete rankPhase = iota
+	rankContext
+	rankFocus
+	rankClosedWitness
+	rankWitness
+	rankDocument
+)
+
+type rankDraft struct {
+	phase   rankPhase
+	context documentQuestions
+	frame   vectorFrame
 }
 
-func (p rankPlan) project(r *rankedProjection, out ragel.RegionOutput, st *ragel.StreamStats, columns *operatorColumns, keepTypes bool, late *pendingSpectrum) bool {
-	a := out.Actions()
-	if !a.Available(ragel.TrackRaw) || st.HasDecoded && !a.Available(ragel.TrackDecoded) || st.B64Len > 0 && !a.Available(ragel.TrackBase64) || p.auxiliary(st, a) {
-		return false
-	}
-	n := st.BytesTotal
-	sp := SegmentSpan{End: n, Kind: SegKindPlain}
-	in := chainInput{genreInput{st, a, p.flags, p.slots}, p.ids, p.regs, p.count}
-	sum := &r.summary
-	_, needs := in.prepareSummary(n, sp, 0, false, sum)
-	if !needs.empty() {
-		return false
-	}
-	if !sum.zeroChainHits {
-		in.finishSummary(n, 0, out.Coordinates(), documentAnswers{}, sum)
-	}
-	r.view.syncFromStats(st)
+// Rebind the current view at each phase. A phase cannot retain a lane,
+// a pointer to the caller's statistics copy, or an input spelling.
+type rankInput struct {
+	stats  *ragel.StreamStats
+	acts   ragel.ActionFacts
+	terms  ragel.LiteralProjection
+	coords ragel.DecodedCoordinates
+	keep   bool
+}
+
+func (p rankPlan) chain(in *rankInput) chainInput {
+	return chainInput{genreInput{in.stats, in.acts, p.flags, p.slots}, p.ids, p.regs, p.count}
+}
+func (p rankPlan) primitives(in *rankInput, r *rankedProjection) primitiveInput {
+	return primitiveInput{stats: in.stats, cv: &r.view, flags: p.flags, regs: p.regs, ids: p.ids, independent: p.independent,
+		keepTypeEvidence: in.keep, actions: in.acts, rawTerms: in.terms}
+}
+
+func (p rankPlan) open(r *rankedProjection, in *rankInput, n int, outer bool) {
 	r.value = PVec2x{}
 	r.witness = segmentWitness{}
-	q := vectorFrame{projection: fullProjection, profile: SensitivityBalanced, whole: n, segment: n, width: n, unclosed: st.LexUnclosedQuote, imbalance: st.LexBracketImb}
-	q.prepare(&in, &r.view, sp, sum, false, false, columns)
-	pi := primitiveInput{stats: st, cv: &r.view, flags: p.flags, regs: p.regs, ids: p.ids, independent: p.independent, keepTypeEvidence: keepTypes, actions: a, rawTerms: out.Literals(ragel.TrackRaw)}
-	if q.coordinates(&pi, p.slots, rankedEntropy(out, st), sum, &r.value, late) {
-		r.witness.ready, r.witness.decodedReady = true, true
-	} else {
-		if q.wantsWitness(sum) {
-			r.witness.ready = true
-			r.witness.decodedReady = equivalentCaseFold(st, n) || q.decoded
+	r.view.syncFromStats(in.stats)
+	c := p.chain(in)
+	_, r.draft.context = c.prepareSummary(n, SegmentSpan{End: n, Kind: SegKindPlain}, 0, outer, &r.summary)
+	r.draft.phase = rankContext
+}
+
+// Complete the chain vote before choosing any separately bounded
+// subspan. The field-wide view stays attached to the original interval.
+func (p rankPlan) bind(r *rankedProjection, in *rankInput, cols *operatorColumns, answer documentAnswers) {
+	c := p.chain(in)
+	sum := &r.summary
+	n := sum.span.End
+	if !sum.zeroChainHits {
+		c.finishSummary(n, 0, in.coords, answer, sum)
+	}
+	q := &r.draft.frame
+	*q = vectorFrame{projection: fullProjection, profile: SensitivityBalanced, whole: n, segment: n, width: n, unclosed: in.stats.LexUnclosedQuote, imbalance: in.stats.LexBracketImb}
+	q.prepare(&c, &r.view, sum.span, sum, sum.docOuterJSON, false, cols)
+	r.draft.phase = rankFocus
+}
+
+func (p rankPlan) emit(r *rankedProjection, in *rankInput, h float64, late *pendingSpectrum) {
+	q, sum, st := &r.draft.frame, &r.summary, in.stats
+	pi := p.primitives(in, r)
+	if q.coordinates(&pi, p.slots, h, sum, &r.value, late) {
+		if !mayHaveGhostBits(st.RawByteMask) && st.BytesTotal == q.width {
+			if !in.acts.Available(ragel.TrackRaw) || possibleRankClassical(st.BytesTotal, &st.RawTrim, &st.RawByteMask, classicalExclusions(in.acts, ragel.TrackRaw, p.flags)) {
+				r.draft.phase = rankClosedWitness
+				return
+			}
+			r.witness.ready, r.witness.decodedReady = true, true
 		}
-		var doc documentScores
-		if q.wantsDocument(sum) && q.act.cleanSystemd && q.mayUseConfig(p.ids, &r.value) {
+		r.seal()
+		return
+	}
+	if q.wantsWitness(sum) {
+		if p.needsWitness(in) || q.width != st.BytesTotal {
+			r.draft.phase = rankWitness
+			return
+		}
+		r.witness.ready = q.width == q.segment
+		r.witness.decodedReady = equivalentCaseFold(st, q.width) || st.HasDecoded && st.NormLen > 0
+	}
+	p.afterWitness(r, in, late)
+}
+
+func (p rankPlan) needsWitness(in *rankInput) bool {
+	st, a := in.stats, in.acts
+	if !a.Available(ragel.TrackRaw) || needsNarrowing(st) ||
+		possibleRankClassical(st.BytesTotal, &st.RawTrim, &st.RawByteMask, classicalExclusions(a, ragel.TrackRaw, p.flags)) {
+		return true
+	}
+	if !st.HasDecoded || st.NormLen == 0 || equivalentCaseFold(st, st.BytesTotal) {
+		return false
+	}
+	return !a.Available(ragel.TrackDecoded) || possibleRankClassical(st.NormLen, &st.NormTrim, &st.NormByteMask, classicalExclusions(a, ragel.TrackDecoded, p.flags))
+}
+
+func (p rankPlan) afterWitness(r *rankedProjection, in *rankInput, late *pendingSpectrum) {
+	q, st := &r.draft.frame, in.stats
+	var doc documentScores
+	if q.wantsDocument(&r.summary) {
+		if st.BytesTotal != q.width || st.Freq[0] == 0 && possibleRankDocument(st.BytesTotal, st.Spaces, &st.RawTrim, &st.RawByteMask) ||
+			q.decoded && r.view.urlEncBytes >= 3 && possibleRankDocument(st.NormLen, st.NormSpaces, &st.NormTrim, &st.NormByteMask) {
+			r.draft.phase = rankDocument
+			return
+		}
+		if q.act.cleanSystemd && q.mayUseConfig(p.ids, &r.value) {
 			doc.log = .94
 		}
-		q.finish(&pi, p.slots, doc, sum, &r.value, late)
 	}
-	finalizeSingleSegmentGenre(&r.value, sum, SensitivityBalanced)
+	p.close(r, in, doc, late)
+}
+func (p rankPlan) close(r *rankedProjection, in *rankInput, doc documentScores, late *pendingSpectrum) {
+	pi := p.primitives(in, r)
+	r.draft.frame.finish(&pi, p.slots, doc, &r.summary, &r.value, late)
+	r.seal()
+}
+
+func (r *rankedProjection) seal() {
+	finalizeSingleSegmentGenre(&r.value, &r.summary, SensitivityBalanced)
+	r.draft.phase = rankComplete
+}
+
+func (p rankPlan) project(r *rankedProjection, out ragel.RegionOutput, st *ragel.StreamStats, columns *operatorColumns, keepTypes bool, late *pendingSpectrum) (started bool) {
+	a := out.Actions()
+	if out.Width() != st.BytesTotal || st.BytesTotal == 0 || !a.Available(ragel.TrackRaw) || st.HasDecoded && !a.Available(ragel.TrackDecoded) || st.B64Len > 0 && !a.Available(ragel.TrackBase64) {
+		return false
+	}
+	in := rankInput{st, a, out.Literals(ragel.TrackRaw), out.Coordinates(), keepTypes}
+	p.open(r, &in, st.BytesTotal, false)
+	if r.draft.context.empty() {
+		p.bind(r, &in, columns, documentAnswers{})
+		p.emit(r, &in, rankedEntropy(out, st), late)
+	}
 	return true
 }
 

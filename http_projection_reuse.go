@@ -58,15 +58,15 @@ func (p *projectionTable) selectSource(o ragel.RegionOutput, m *httpFieldMeta, l
 }
 
 type fieldProjectionDemand struct {
-	step                fielddecision.FieldStep
-	shape               uint8
-	fit                 float32
-	shared              *sharedProjection
-	header              *headerProbe
-	memo                int
-	hit                 bool
-	selected, projected bool
-	choice              projectionChoice
+	step                         fielddecision.FieldStep
+	shape                        uint8
+	fit                          float32
+	shared                       *sharedProjection
+	header                       *headerProbe
+	memo                         int
+	hit                          bool
+	selected, started, projected bool
+	choice                       projectionChoice
 }
 
 // receiveField is the ordered, fact-only entry for every non-cached

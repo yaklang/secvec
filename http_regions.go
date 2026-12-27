@@ -1154,8 +1154,9 @@ func (w *HTTPRegionWorkspace) commitSparsePrefix(i int, raw []byte, sc *ragel.Sc
 }
 
 func (w *HTTPRegionWorkspace) prepareSparsePrefix(i int, raw []byte, sc *ragel.Scratch, out *sparseProjection) {
-	var summary segmentSummary
-	w.projectLivePrefix(i, raw, sc, &out.value, nil, &summary, nil)
+	w.outstandingRank(i, raw, sc, nil, nil)
+	out.value = w.rankOutput.value
+	w.embed.witness, w.embed.cv = w.rankOutput.witness, w.rankOutput.view
 	if w.collectWindows {
 		out.window = sc.Stats.SyntaxWindow
 	}
@@ -1164,39 +1165,6 @@ func (w *HTTPRegionWorkspace) prepareSparsePrefix(i int, raw []byte, sc *ragel.S
 	}
 }
 
-// Temporary producer for scan results whose remaining feature extractors
-// still require a lane. Both ranking modes consume the same prefix.
-func (w *HTTPRegionWorkspace) projectLivePrefix(i int, raw []byte, sc *ragel.Scratch, v *PVec2x, pending *pendingSpectrum, summary *segmentSummary, demand *fieldProjectionDemand) {
-	detailed := demand != nil
-	meta := &w.views.fields[i]
-	focus := detailed && w.refocus
-	if !(detailed && featureplan.Eager) && !w.refocus && w.audit.contentMin() == 0 {
-		fx := w.fieldEffects(i, sc)
-		var choice projectionChoice
-		if demand != nil && demand.selected {
-			choice = demand.choice
-		} else {
-			choice = resolveMorphology(&sc.Stats, fx, len(raw), w.decodeLimit())
-		}
-		if choice != 0 && (choice.complete() || w.corroborateMorphology(i, raw, choice, fx)) {
-			w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
-			x := byteStatistics{stats: &sc.Stats, form: fx.Raw, entropy: rawHistogramEntropy(sc, len(raw))}
-			choice.project(x, fx.Decoded, &w.embed.cv, v, pending)
-			return
-		}
-	}
-	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
-	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, summary)
-	fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, focus, false, summary, v, pending, w.wireProjection(meta, &sc.Stats))
-	if focus && sc.Stats.BytesTotal < len(raw) {
-		w.resetPostC99Cache(i) // a different interval now owns the lane
-		w.refocused++
-	}
-	finalizeSingleSegmentGenre(v, summary, SensitivityBalanced)
-}
-
-// consume runs before the lane is reused. The temporary payload prefix is
-// projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	d := w.demand
 	w.demand = fieldProjectionDemand{}
@@ -1252,15 +1220,16 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		}
 		w.embed.cv = rank.view
 	} else {
-		*v = PVec2x{}
-		*projection = pendingSpectrum{}
-		if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
-			pending.deferred = sc.DeferredSketch()
+		if !d.started {
+			*projection = pendingSpectrum{}
+			if pending != nil && w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
+				pending.deferred = sc.DeferredSketch()
+			}
 		}
-		w.projectLivePrefix(i, raw, sc, v, pending, &summary, &d)
+		w.outstandingRank(i, raw, sc, pending, &d)
+		w.embed.witness, w.embed.cv = rank.witness, rank.view
+		summary = rank.summary
 	}
-	// Finish a cache miss before ranking can drop or defer the prefix.
-	// Borrowed gram keys are valid only for the current scanner lane.
 	if probe != nil && projection.n != 0 {
 		projection.finish(v, &sc.Stats)
 	}

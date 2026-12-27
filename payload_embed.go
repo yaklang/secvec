@@ -440,45 +440,12 @@ func (projection payloadProjection) projectScannedSegment(
 	q := vectorFrame{projection: projection, profile: profile, whole: len(fullDoc), segment: len(seg), unclosed: docUnclosedQuote, imbalance: docBracketImb}
 	in := eng.chainInput(&ws.sc.Stats, ws.sc.Actions())
 	q.prepare(&in, &ws.cv, sp, outSum, ws.docOuterJSON, reuseCleanSummary, &ws.operators)
-	// Preserve a whole active element ahead of any generic text window.
-	// Detection and non-refocusing HTTP scans keep their original lane.
 	morphSrc := seg
 	if allowNeedleFocus && q.allowsFocus() {
-		if seg[0] == '<' && !outSum.inCodeFence && len(seg) == len(fullDoc) {
-			if end := scriptElementEnd(ws.sc, eng, seg); end != 0 {
-				morphSrc = seg[:end]
-			}
+		morphSrc = ws.focusSegment(eng, seg, outSum, len(seg) == len(fullDoc))
+		if len(morphSrc) != len(seg) {
+			wire = nil
 		}
-		if len(morphSrc) == len(seg) && outSum.unfencedAtkScore >= 0.72 && outSum.needleRelFrom >= 0 && outSum.needleRelTo > outSum.needleRelFrom &&
-			(len(seg) > 360 || (len(seg) > 96 && hasLongIdenticalByteRun(seg, 48))) {
-			fLo, fHi := tightenNeedleBounds(seg, int(outSum.needleRelFrom), int(outSum.needleRelTo))
-			if fHi-fLo >= 8 {
-				morphSrc = seg[fLo:fHi]
-			}
-		}
-	}
-
-	if len(morphSrc) != len(seg) {
-		wire = nil
-	}
-	if len(morphSrc) < len(seg) {
-		// Re-run ScanStream strictly on the localized needle slice without altering ws.cv
-		needleSkip := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
-		if len(morphSrc) > 512 {
-			needleSkip |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
-		}
-		_, _ = eng.prog.ScanStream(morphSrc, 0, ragel.StreamOptions{
-			EnableInlineDecode:    ws.cv.hasDecoded,
-			MaxDecodeBytes:        8192,
-			EnableBase64Peek:      ws.cv.b64Len > 0,
-			CollectMorphology:     true,
-			RoleLUT:               &syntaxRoleLUT,
-			EnableWindowEntropy:   true,
-			EnableSketch12:        true,
-			EnableMorpheme:        true,
-			SkipSubMachines:       needleSkip,
-			SkipLegacyMaterialize: true,
-		}, ws.sc)
 	}
 
 	st := &ws.sc.Stats
@@ -502,6 +469,44 @@ func (projection payloadProjection) projectScannedSegment(
 		doc = ws.collectDocumentEvidence(&q, &eng.flags, &eng.ids, morphSrc, v2)
 	}
 	return q.finish(&pi, &eng.slots, doc, outSum, v2, pending)
+}
+
+func (ws *embedWorkspace) focusSegment(eng *payloadRulesEngine, seg []byte, outSum *segmentSummary, whole bool) []byte {
+	morphSrc := seg
+
+	if seg[0] == '<' && !outSum.inCodeFence && whole {
+		if end := scriptElementEnd(ws.sc, eng, seg); end != 0 {
+			morphSrc = seg[:end]
+		}
+	}
+	if len(morphSrc) == len(seg) && outSum.unfencedAtkScore >= 0.72 && outSum.needleRelFrom >= 0 && outSum.needleRelTo > outSum.needleRelFrom &&
+		(len(seg) > 360 || (len(seg) > 96 && hasLongIdenticalByteRun(seg, 48))) {
+		fLo, fHi := tightenNeedleBounds(seg, int(outSum.needleRelFrom), int(outSum.needleRelTo))
+		if fHi-fLo >= 8 {
+			morphSrc = seg[fLo:fHi]
+		}
+	}
+	if len(morphSrc) < len(seg) {
+		// Re-run ScanStream strictly on the localized needle slice without altering ws.cv
+		needleSkip := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
+		if len(morphSrc) > 512 {
+			needleSkip |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+		}
+		_, _ = eng.prog.ScanStream(morphSrc, 0, ragel.StreamOptions{
+			EnableInlineDecode:    ws.cv.hasDecoded,
+			MaxDecodeBytes:        8192,
+			EnableBase64Peek:      ws.cv.b64Len > 0,
+			CollectMorphology:     true,
+			RoleLUT:               &syntaxRoleLUT,
+			EnableWindowEntropy:   true,
+			EnableSketch12:        true,
+			EnableMorpheme:        true,
+			SkipSubMachines:       needleSkip,
+			SkipLegacyMaterialize: true,
+		}, ws.sc)
+	}
+
+	return morphSrc
 }
 
 func (ws *embedWorkspace) collectDocumentEvidence(q *vectorFrame, flags *payloadFlagIDs, ids *payloadChainIDs, morphSrc []byte, v2 *PVec2x) documentScores {

@@ -25,6 +25,7 @@ type rankedProjection struct {
 	spectrum pendingSpectrum
 	view     canonicalView
 	summary  segmentSummary
+	draft    rankDraft
 	witness  segmentWitness
 }
 
@@ -124,6 +125,9 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 			m.literal || !st.ValidUTF8 || st.BytesTotal < 16
 	}
 	if choice == 0 {
+		if !st.HasFences && (!w.rankOutput.witness.ready || st.HasDecoded && !w.rankOutput.witness.decodedReady) {
+			return false
+		}
 		screen := rankScreen{loc: loc, watchIsland: w.context.xml || w.context.settings.observe(out.Index()), fx: fx, plan: plan}
 		return screen.ready(out, st, m, &w.rankOutput.value, risk)
 	}
@@ -214,6 +218,10 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 	} else {
 		keep := m.quotedRecord && !w.legacyJSONStrings && !m.accountedTypes(st, out.Actions(), plan.ids.deserJavaJSON)
 		if !plan.project(r, out, st, cols, keep, pending) {
+			return false
+		}
+		if r.draft.phase != rankComplete {
+			d.started = true
 			return false
 		}
 		risk = maxParamSlotAttack(&r.value)

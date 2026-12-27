@@ -22,6 +22,20 @@ func checkRetiredFieldSource(name string, src []byte) error {
 	if f.Name.Name != "secvec" {
 		return nil
 	}
+	if strings.HasPrefix(filepath.Base(name), "http_") {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				switch id.Name {
+				case "summarizePreScannedSegment", "projectScannedSegment":
+					err = fmt.Errorf("HTTP lanes cannot invoke a document projection via %s", id.Name)
+				}
+			}
+			return err == nil
+		})
+		if err != nil {
+			return err
+		}
+	}
 	for _, d := range f.Decls {
 		switch v := d.(type) {
 		case *ast.FuncDecl:
@@ -40,7 +54,7 @@ func checkRetiredFieldSource(name string, src []byte) error {
 				if err != nil {
 					return err
 				}
-			case "evalOpenRedirFromScratch", "isWellFormedMultipartPayloadBlock", "isCleanPublicDOCTYPE", "isUnsignedTrailingDotJWTTrack", "isJSXOrActionsDoubleBracesTrack", "isBenignRelativeDocOrCodePathTrack", "hasTrailingBareShellCmdTrack", "countHighUTF8Bytes", "webReferer", "trySkipPostC99ZeroSignal", "trySkipSharedPostC99ZeroSignalRun", "markerCandidate", "packedRPCPadding", "isolatedTerminator", "finishFieldSubscriptions", "traceLane", "captureLane", "projectScannedWord", "projectRawWord", "projectScannedToken", "projectTextMorphology", "urlRegisterActive", "projectScannedObserver", "projectSparseObserver", "skipZeroSignalValueStats", "launchReceiverIs", "inlineOperand", "processAPI", "beginTool", "endpointTool", "dnsRecordType", "shellOption", "shellHead", "acceptOption", "acceptOperation", "accessFile",
+			case "projectLivePrefix", "evalOpenRedirFromScratch", "isWellFormedMultipartPayloadBlock", "isCleanPublicDOCTYPE", "isUnsignedTrailingDotJWTTrack", "isJSXOrActionsDoubleBracesTrack", "isBenignRelativeDocOrCodePathTrack", "hasTrailingBareShellCmdTrack", "countHighUTF8Bytes", "webReferer", "trySkipPostC99ZeroSignal", "trySkipSharedPostC99ZeroSignalRun", "markerCandidate", "packedRPCPadding", "isolatedTerminator", "finishFieldSubscriptions", "traceLane", "captureLane", "projectScannedWord", "projectRawWord", "projectScannedToken", "projectTextMorphology", "urlRegisterActive", "projectScannedObserver", "projectSparseObserver", "skipZeroSignalValueStats", "launchReceiverIs", "inlineOperand", "processAPI", "beginTool", "endpointTool", "dnsRecordType", "shellOption", "shellHead", "acceptOption", "acceptOperation", "accessFile",
 				"streamConfiguration", "processDestination", "processAddress", "transferProbe", "zipTestCommand", "mailLogCommand", "remoteDocumentConversion",
 				"commandFile", "stagedFile", "nativePath", "nativeName", "variableName",
 				"decimalWord", "shellOperation", "shellSetting", "simpleKeyPath", "stagedNativeFile":
@@ -116,6 +130,11 @@ func TestRetiredFieldSource(t *testing.T) {
 	}
 	if seen == 0 {
 		t.Fatal("no fact production sources examined")
+	}
+	for _, s := range []string{"func projectLivePrefix(){}", "func f(){_ = summarizePreScannedSegment}", "func f(){p.projectScannedSegment()}"} {
+		if checkRetiredFieldSource("http_rank_regression.go", []byte("package secvec\n"+s)) == nil {
+			t.Errorf("HTTP projection admitted %s", s)
+		}
 	}
 	for _, sample := range []string{"func project(s *ragel.Scratch){}", "func project(){ _=w.embed.sc }", "func project(){ sc.TrackSyntax(0) }"} {
 		if checkRetiredFieldSource("structural_regression.go", []byte("package secvec\n"+sample)) == nil {
