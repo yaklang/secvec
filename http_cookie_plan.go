@@ -34,6 +34,7 @@ const (
 	cookieWrapper
 	cookiePing
 	cookieTransfer
+	cookieDynamicHead
 )
 
 // The first separator in programWord is SP or HTAB. trimScalar applies
@@ -62,7 +63,7 @@ const (
 	fragmentRedirect     = fragmentTrim + fragmentSimple + fragmentRedirectTail
 
 	// Only these classes survive arbitrary (including non-ASCII) suffixes.
-	cookiePrefixes = 1<<(cookieLaunch-cookieSimple) | 1<<(cookieWrapper-cookieSimple) | 1<<(cookiePing-cookieSimple) | 1<<(cookieTransfer-cookieSimple)
+	cookiePrefixes = 1<<(cookieLaunch-cookieSimple) | 1<<(cookieWrapper-cookieSimple) | 1<<(cookiePing-cookieSimple) | 1<<(cookieTransfer-cookieSimple) | 1<<(cookieDynamicHead-cookieSimple)
 )
 
 var cookieFragmentForms = compileWireForms(
@@ -80,6 +81,8 @@ var cookieFragmentForms = compileWireForms(
 	fragmentBin+`(?:nice|stdbuf|flock|make|script|ssh|parallel|nohup)[ \t]`,
 	`(?i:ping)[ \t]`,
 	`\$?\{`+fragmentBin+`(?:curl|wget),`,
+	// Never exclude paths, versioned interpreters or native extensions.
+	`(?:/(?:usr/)?bin/|[A-Za-z]:[/\\]|(?:pypy|python|perl)[0-9][0-9.]*[ \t]|(?i:[a-z0-9]+\.exe)[ \t])`,
 )
 
 // A fragment can acquire a terminal role only after a real delimiter.
@@ -183,6 +186,9 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 			Forms: cookieFragmentForms, First: cookieSimple, Prefixes: cookiePrefixes,
 			ContinueAfter: " \t\r\n\v\f'\"|>,",
 		})
+		if err == nil {
+			p, err = p.WithFragmentPrefixFilter(cookieLaunchPrefixes())
+		}
 		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
 		}
@@ -312,7 +318,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 				if decision == fielddecision.FragmentNeedsCompound {
 					plan := fielddecision.PlanCookieOperands(fielddecision.CookieOperands{
 						Width: item.End - item.Start, Staged: item.Has(cookieStaged), Redirect: item.Has(cookieRedirect),
-						Launch: item.Has(cookieLaunch), Joined: item.Has(cookieJoined) || item.Has(cookiePrefixedJoin),
+						Launch: fielddecision.CookieLaunchPossible(item.Has(cookieLaunch), item.PrefixExcluded, item.Has(cookieDynamicHead)), Joined: item.Has(cookieJoined) || item.Has(cookiePrefixedJoin),
 						Wrapper: item.Has(cookieWrapper), Ping: item.Has(cookiePing), Transfer: item.Has(cookieTransfer),
 					})
 					// Keep the original relative order for unresolved productions.
