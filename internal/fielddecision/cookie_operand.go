@@ -1,8 +1,9 @@
 package fielddecision
 
 type CookieOperandDetail struct {
-	Named, Balanced, Inert bool
-	LeftWithinLimit        bool
+	Named, Balanced, Inert            bool
+	LeftWithinLimit                   bool
+	Host, HostLetter, IPv4, Reference bool
 }
 
 // ResolveCookieOperands retains the width and whitespace prerequisites
@@ -22,5 +23,8 @@ func ResolveCookieOperands(f CookieOperands, d CookieOperandDetail) OperandPlan 
 		}
 		p &^= CheckRedirect
 	}
-	return p
+	if p&CheckPing != 0 && d.Host && (d.HostLetter || d.IPv4) || p&CheckTransfer != 0 && d.Reference {
+		return OperandPresent
+	}
+	return p &^ (CheckPing | CheckTransfer)
 }

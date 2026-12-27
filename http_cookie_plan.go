@@ -38,6 +38,10 @@ const (
 	cookieJoinName
 	cookieJoinBalanced
 	cookieJoinInert
+	cookieHostComplete
+	cookieHostLetter
+	cookieHostIPv4
+	cookieReferenceComplete
 )
 
 // The first separator in programWord is SP or HTAB. trimScalar applies
@@ -196,6 +200,9 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 			p, err = p.WithFragmentPrefixLimit(ragel.CookiePrefixLimit{On: cookieRedirect, Separator: '>', Trim: " \t\r\n\v\f", MaxBytes: 128})
 		}
 		if err == nil {
+			p, err = p.WithFragmentSuffixes(cookieEndpoint, cookieReference)
+		}
+		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
 		}
 		if err == nil {
@@ -331,14 +338,14 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 					}, fielddecision.CookieOperandDetail{
 						Named: item.Has(cookieJoinName), Balanced: item.Has(cookieJoinBalanced), Inert: item.Has(cookieJoinInert),
 						LeftWithinLimit: item.PrefixWithinLimit,
+						Host:            item.Has(cookieHostComplete), HostLetter: item.Has(cookieHostLetter), IPv4: item.Has(cookieHostIPv4),
+						Reference: item.Has(cookieReferenceComplete),
 					})
 					// Keep the original relative order for unresolved productions.
 					// No prefix or incomplete operand is itself a positive result.
 					pb.current.terminalCommand = plan == fielddecision.OperandPresent ||
 						plan&fielddecision.CheckLaunch != 0 && completeLaunchBytes(pair) ||
-						plan&fielddecision.CheckWrapper != 0 && commandWrapper(pair) ||
-						plan&fielddecision.CheckPing != 0 && pingProbeOperation(pair) ||
-						plan&fielddecision.CheckTransfer != 0 && braceCommaTransfer(pair)
+						plan&fielddecision.CheckWrapper != 0 && commandWrapper(pair)
 				}
 				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
 				pb.current.cookieFragment = false
