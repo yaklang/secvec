@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"fmt"
+	"math/bits"
 	"reflect"
 	"strings"
 	"testing"
@@ -23,16 +24,13 @@ func TestRepeatedValueAdmission(t *testing.T) {
 		{"tea%20leaves", false, true, false},
 		{strings.Repeat("x", 65), false, false, false},
 	} {
-		var w HTTPRegionWorkspace
-		var plan httpRepeatPlan
-		var opts ragel.StreamOptions
-		for i := 0; i < 2; i++ {
-			w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: LocBody, value: test.value})
-			w.frame.batch.rawSlices = append(w.frame.batch.rawSlices, []byte(test.value))
-			w.views.fields = append(w.views.fields, httpFieldMeta{container: httpJSON, component: httpValueOnly, quotedRecord: test.quoted, broken: test.broken})
-			if plan.admit(&w, i, []byte(test.value), &opts) != (i == 1 && test.want) {
-				t.Fatalf("admission mismatch at %d for %+v", i, test)
-			}
+		m := httpFieldMeta{container: httpJSON, component: httpValueOnly, quotedRecord: test.quoted, broken: test.broken}
+		v := ragel.ViewProfile{Width: len(test.value)}
+		for _, c := range []byte(test.value) {
+			v.Mask[c>>6] |= 1 << (c & 63)
+		}
+		if canShareProjection(&m, LocBody, len(test.value), 512, v) != test.want {
+			t.Fatalf("admission mismatch at width %d", v.Width)
 		}
 	}
 }
@@ -106,18 +104,20 @@ func TestRepeatedHTTPValuesAcrossBatches(t *testing.T) {
 				if e != nil || e2 != nil || !reflect.DeepEqual(x, y) {
 					t.Fatalf("projection %s case=%d limit=%d: %v %v", kind, n, limit, e, e2)
 				}
-				if !featureplan.Eager && n == 0 && (w.repeats == nil || w.repeats.slots[1].sc == nil) {
-					t.Fatal("test failed to exercise both scratches")
+				if !featureplan.Eager && n == 0 && (w.sharedPrefixes == nil || w.sharedPrefixes.reused < 2 || bits.OnesCount16(w.sharedPrefixes.slotMask) < 2) {
+					t.Fatalf("test did not reuse both source slots: %s limit=%d", kind, limit)
 				}
-				if w.repeats != nil {
-					for j := range w.repeats.slots {
-						s := &w.repeats.slots[j]
-						if !reflect.DeepEqual(*s, httpRepeatedValue{sc: s.sc}) {
-							t.Fatal("value escaped its request")
+				if w.sharedPrefixes != nil {
+					if w.sharedPrefixes.active {
+						t.Fatal("projection table escaped message")
+					}
+					for i := range w.sharedPrefixes.slots {
+						if !reflect.DeepEqual(w.sharedPrefixes.slots[i], sharedProjection{}) {
+							t.Fatal("retained a field")
 						}
 					}
 				}
-				if independent.repeats != nil {
+				if independent.sharedPrefixes != nil {
 					t.Fatal("probe reused a field")
 				}
 			}

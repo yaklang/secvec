@@ -98,7 +98,8 @@ type HTTPRegionWorkspace struct {
 	content                       httpContentSlots
 	sampling                      edgeSampling
 	headers                       *headerProjectionCache
-	repeats                       *httpRepeatCache
+	sharedPrefixes                *projectionTable
+	demand                        fieldProjectionDemand
 	neutral                       *valueMemo
 	byteBudget                    HTTPByteBudget
 	bulkSlots                     chan struct{}
@@ -231,13 +232,6 @@ func (w *HTTPRegionWorkspace) Close() error {
 	if sc := w.frame.batch.wire.scratch; sc != nil {
 		err = errors.Join(err, sc.Close())
 	}
-	if reuseHTTPValues && w.repeats != nil {
-		for i := range w.repeats.slots {
-			if sc := w.repeats.slots[i].sc; sc != nil {
-				err = errors.Join(err, sc.Close())
-			}
-		}
-	}
 	*w = HTTPRegionWorkspace{}
 	return err
 }
@@ -293,7 +287,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 		w.scanner = scanner
 		w.visit = w.consume
-		w.receive = w.resolveCookie
+		w.receive = w.receiveField
 		w.commitPinned = w.commitPinnedProjection
 		if w.structure != nil {
 			if err := w.scanner.SetTokenPlan(w.structurePlan); err != nil {
@@ -653,7 +647,7 @@ func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
 	if err := w.bindFieldPlan(opts); err != nil {
 		return err
 	}
-	if err := w.scanner.ResolveOutputs(w.receive); err != nil {
+	if err := w.scanner.ResolveFields(w.receive); err != nil {
 		return err
 	}
 	if w.commitPinned != nil && (w.headers != nil || reuseNeutralValues && w.neutral != nil) {
@@ -730,7 +724,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 		w.audit.contentMin() == 0 && w.content.mode == ContentOff && w.sampling.active == 0
 	readOnly := canGroup && w.probe == nil
 	reuse := readOnly && !w.budget.arguments && !w.budget.dotQuote
-	// Only one value cache is active. The two-scratch variant takes
+	// Only one value cache is active. Scanner-owned sharing takes
 	// precedence when built with both tags. A profile or a specialized
 	// report may inspect decoder state even for zero-risk values.
 	var memo *valueMemo
@@ -743,16 +737,20 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 		memo = w.neutral
 		defer memo.reset()
 	}
-	var repeats httpRepeatPlan
-	probeValues := reuseHTTPValues && reuse && len(b.rawSlices) >= 48
-	if probeValues {
-		defer w.clearHTTPRepeats()
+	useProjections := reuseHTTPValues && reuse && len(b.rawSlices) >= 48
+	if useProjections {
+		if w.sharedPrefixes == nil {
+			w.sharedPrefixes = new(projectionTable)
+		}
+		w.sharedPrefixes.active = true
+		w.sharedPrefixes.reused, w.sharedPrefixes.slotMask = 0, 0
+		defer w.sharedPrefixes.end()
 	}
 	// The frame owns the bytes through Finish. Share only the completed
 	// payload scan. Every field still goes through consume with its own
 	// name, position, context, ranking and evidence. Older scanners and
 	// observers that can alter a lane keep independent scans.
-	var recurringHint bool
+	recurringHint := useProjections
 	if readOnly && !reuseNeutralValues && !reuseHTTPValues && w.headers == nil {
 		// Admission can remove most of the first fields. The scanner
 		// sees only real lanes and checks both mode and full identity
@@ -944,10 +942,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 					}
 				}
 			}
-			if probeValues && repeats.admit(w, i, raw, &opts) {
-				// The callback owns the original position in this batch.
-				raw = nil
-			} else if cache != nil && cache.lookup(w, i, raw) {
+			if cache != nil && cache.lookup(w, i, raw) {
 				pinned = true
 				// Keep the original batch position. Fast scalars finish
 				// immediately, so observing this field early could change
@@ -1007,9 +1002,6 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 		b.stats.BatchedFields += st.Scanned
 		b.stats.PayloadBatches += st.Batches
 		err = finishErr
-	}
-	if reuseHTTPValues && w.repeats != nil && w.repeats.err != nil {
-		return w.repeats.err
 	}
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
@@ -1118,50 +1110,23 @@ func (w *HTTPRegionWorkspace) beginRun(first int, head *httpFieldMeta) {
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
-	w.resetPostC99Cache(i)
-	if output := &w.cookieOutput; output.ready {
-		output.ready = false
-		if output.index == i && output.role == cookieOutputRole(&w.views.fields[i]) {
-			w.postCache.effects = output.effects
-			w.postCache.cookie = output.step
-			w.fieldViews(&w.views.fields[i]).records = &output.records
-		}
-	}
-	w.batchStart = i + 1
-	if head := &w.views.fields[i]; head.copies != 0 {
-		w.beginRun(i, head)
-	}
-	var repeated *httpRepeatedValue
-	if reuseHTTPValues && w.views.fields[i].repeatSlot != 0 {
-		raw = w.frame.batch.rawSlices[i]
-		var hit bool
-		repeated, hit = w.repeats.get(w, i, raw)
-		if repeated == nil {
-			return
-		}
-		sc = repeated.sc
-		if hit {
-			w.captureLane(i, len(raw), sc)
-			w.embed.sc, w.embed.keepTypeEvidence = sc, false
-			w.embed.witness.ready = false
-			meta := &w.views.fields[i]
-			var pending *pendingSpectrum
-			if w.delaySpectrum {
-				pending = &repeated.spectrum
-			}
-			w.observeRun(i, meta.copies, sc, &repeated.prefix, pending)
-			meta.copies = 0
-			return
-		}
-	}
-	slot := -1
-	if reuseNeutralValues {
-		slot, _ = w.neutral.consume(i)
-	}
-	probe := w.headers.consume(i)
+	d := w.demand
+	w.demand = fieldProjectionDemand{}
+	slot, probe, repeated := d.memo, d.header, d.shared
 	meta := &w.views.fields[i]
 	w.embed.sc = sc
 	w.captureLane(i, len(raw), sc)
+	if reuseHTTPValues && d.hit {
+		w.embed.keepTypeEvidence = false
+		w.embed.witness.ready = false
+		var borrowed *pendingSpectrum
+		if w.delaySpectrum {
+			borrowed = &repeated.spectrum
+		}
+		w.observeRun(i, meta.copies, sc, &repeated.prefix, borrowed)
+		meta.copies = 0
+		return
+	}
 	if w.sparseActive && repeated == nil && slot < 0 && i >= w.rankUntil {
 		if meta.copies == 0 {
 			if shape, fit, ok := w.trySkipPostC99ZeroSignal(i, raw); ok {
@@ -1339,7 +1304,7 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 			w.shareValueFacts(prev, next)
 		}
 		if !captured || i != start {
-			w.captureLane(i, len(w.frame.batch.rawSlices[i]), sc)
+			w.captureLane(i, sc.Stats.BytesTotal, sc)
 		}
 		v := *prefix
 		var plan *pendingSpectrum

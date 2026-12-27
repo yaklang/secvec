@@ -1,0 +1,98 @@
+//go:build minirehs_regions
+
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// The scanner alone establishes identity. These entries retain neither
+// raw keys nor scratch lanes. A private syntax plan has no shared source.
+// Each assignment keeps its own role, decoded offsets, context and rank.
+type sharedProjection struct {
+	source   ragel.RegionSource
+	prefix   PVec2x
+	spectrum pendingSpectrum
+}
+
+type projectionTable struct {
+	slots    [httpScanLanes]sharedProjection
+	reused   int
+	slotMask uint16
+	active   bool
+}
+
+func (p *projectionTable) end() {
+	clear(p.slots[:])
+	p.active = false
+}
+
+func canShareProjection(m *httpFieldMeta, loc ParamLocation, valueWidth, limit int, v ragel.ViewProfile) bool {
+	return v.Width >= 8 && v.Width <= 64 && v.Width <= limit && valueWidth == v.Width && !maskHas(&v.Mask, '+') &&
+		m.semanticValue() && !m.quotedRecord && m.argument == 0 && !m.filename &&
+		(loc == LocQuery || loc == LocBody && (m.container == httpJSON || m.container == httpForm))
+}
+
+func (p *projectionTable) selectSource(o ragel.RegionOutput, m *httpFieldMeta, loc ParamLocation, n, limit int) (*sharedProjection, bool) {
+	if p == nil || !p.active {
+		return nil, false
+	}
+	source := o.Source()
+	slot := source.Slot()
+	if slot == 0 {
+		return nil, false
+	}
+	v, ok := o.Profile(ragel.TrackRaw)
+	if !ok || !canShareProjection(m, loc, n, limit, v) {
+		return nil, false
+	}
+	e := &p.slots[slot-1]
+	if e.source != source {
+		e.source = source
+		return e, false
+	}
+	p.reused++
+	p.slotMask |= 1 << uint(slot-1)
+	return e, true
+}
+
+type fieldProjectionDemand struct {
+	shared *sharedProjection
+	header *headerProbe
+	memo   int
+	hit    bool
+}
+
+// receiveField is the ordered, fact-only entry for every non-cached
+// field. An unresolved projection still needs the live lane. No consumer
+// can ask the scanner to start the input again.
+func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionDemand {
+	i := out.Index()
+	m := &w.views.fields[i]
+	w.resetPostC99Cache(i)
+	w.batchStart = i + 1
+	if out.Role() != 0 {
+		if w.resolveCookie(out) == ragel.RegionResolved {
+			return ragel.RegionResolved
+		}
+		if r := &w.cookieOutput; r.ready {
+			r.ready = false
+			if r.index == i && r.role == cookieOutputRole(m) {
+				w.postCache.effects = r.effects
+				w.postCache.cookie = r.step
+				w.fieldViews(m).records = &r.records
+			}
+		}
+	}
+	if m.copies != 0 {
+		w.beginRun(i, m)
+	}
+	d := fieldProjectionDemand{memo: -1, header: w.headers.consume(i)}
+	if reuseNeutralValues {
+		d.memo, _ = w.neutral.consume(i)
+	}
+	if reuseHTTPValues && w.sharedPrefixes != nil {
+		f := &w.frame.batch.slots[i]
+		d.shared, d.hit = w.sharedPrefixes.selectSource(out, m, f.loc, len(f.value), w.decodeLimit())
+	}
+	w.demand = d
+	return ragel.RegionPending
+}
