@@ -1452,7 +1452,7 @@ func (w *HTTPRegionWorkspace) inspectScalarTokenFast(index int, loc ParamLocatio
 	case LocQuery, LocBody, LocHeader, LocCookie:
 		m := &w.views.fields[index]
 		if m.semanticValue() && !m.filename && !m.fileContent && !m.literal && m.invalidEscapes == 0 {
-			if !cleanNoEqPct || mayBeCleanEncodedScalar(raw) {
+			if !cleanNoEqPct || m.cleanTransferHint(raw) {
 				kind = w.fieldViews(m).encodedMasked(raw, nil).behavior()
 			}
 		}

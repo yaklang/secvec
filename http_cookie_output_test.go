@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"math/rand"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -83,5 +84,66 @@ func TestCookieOutputDischargesBeforeVisitor(t *testing.T) {
 		if w.cookieOutput.wire.Start != 500 || w.cookieOutput.wire.End != 500+len(raw) {
 			t.Fatal("shared identity lost")
 		}
+	}
+}
+
+func TestCookieTransferWindowEquivalence(t *testing.T) {
+	const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvxyz0123456789-_/+"
+	r := rand.New(rand.NewSource(40))
+	lengths := []int{2, 4, 7, 8, 9, 12, 15, 16, 56, 60, 120, 256, 257, 343, 344, 345, 378, 384, 385}
+	var previewed, absent, strict int
+	for i := 0; i < 22000; i++ {
+		s := make([]byte, lengths[i%len(lengths)])
+		for j := range s {
+			s[j] = letters[r.Intn(len(letters))]
+		}
+		if i%11 == 0 {
+			s[len(s)-1] = '='
+		}
+		if i%19 == 0 {
+			s[0] = '%'
+		}
+		if i%23 == 0 && len(s) > 11 {
+			copy(s, "sky=")
+		}
+		src := append([]byte("choice="), s...)
+		it := screenCookieFields.Read(src)
+		var e ragel.CookieEvent
+		if !it.Next(&e, nil, false) || !e.Value.FormsKnown {
+			t.Fatalf("missing event %d", i)
+		}
+		var m httpFieldMeta
+		m.commitCookieForms(e.Value.Forms)
+		c := m.cookieHead
+		if c&cookieHeadKnown == 0 {
+			t.Fatalf("unbound field %d", i)
+		}
+		if (c&cookieEnvelope != 0) != (len(s) >= 3 && string(s[:3]) == "eyJ") ||
+			(c&cookieSerialization != 0 && len(s) >= 4) != hasMagicB64OrSerLead(s) ||
+			(c&cookieTokenHead != 0) != (s[0] == 'G' || s[0] == '_') {
+			t.Fatalf("case or boundary %d", i)
+		}
+		if m.cleanTransferHint(s) != mayBeCleanEncodedScalar(s) {
+			t.Fatalf("preview %d", i)
+		}
+		if c&cookieTransferPreview != 0 {
+			previewed++
+		}
+		var mask [4]uint64
+		mask[0], mask[1] = e.Value.Mask[0], e.Value.Mask[1]
+		field := scalarTransfers.Field(s, &mask)
+		hex := scalarTransfers.Hex(s)
+		if c.transferExcluded(len(s), &mask) {
+			absent++
+			if len(s) >= 8 && len(s) <= 384 && (hex.Kind() != ragel.NoTransfer || field.Kind() != ragel.NoTransfer) {
+				t.Fatalf("incorrect transfer exclusion %d", i)
+			}
+		}
+		if field.Kind() == ragel.Base64Transfer {
+			strict++
+		}
+	}
+	if absent == 0 || previewed == 0 || strict == 0 {
+		t.Fatal("missing transfer branches")
 	}
 }

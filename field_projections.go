@@ -168,7 +168,7 @@ func (v *fieldProjections) text(raw []byte, st *ragel.StreamStats, sc *ragel.Scr
 // policy. Share only a finished negative analysis, never an eligibility
 // check. Decoded tracks and stripped subspans must use another proof.
 func (m *httpFieldMeta) encodedProjection(raw []byte, mask *[4]uint64, views *fieldProjections) scalarProof {
-	if m != nil && m.noEncodedProof {
+	if m != nil && (m.noEncodedProof || (!m.truncated && m.component == httpValueOnly && m.cookieHead.transferExcluded(len(raw), mask))) {
 		return scalarProof{}
 	}
 	p := encodedProjection(raw, mask, views)

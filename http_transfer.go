@@ -71,6 +71,24 @@ func mayBeHexTransferLead(n int, c byte) bool {
 	return n >= 8 && n <= 384 && n&1 == 0 && (c == '2' || c == '3' || c == '6' || c == '7')
 }
 
+// cleanTransferHint consumes exactly the same two loose quartets as
+// mayBeCleanEncodedScalar. No strict-token bit substitutes for this view.
+func (m *httpFieldMeta) cleanTransferHint(raw []byte) bool {
+	if m.cookieHead&cookieHeadKnown == 0 || m.truncated || m.component != httpValueOnly {
+		return mayBeCleanEncodedScalar(raw)
+	}
+	n := len(raw)
+	return n >= 8 && n <= 384 && (n&1 == 0 && m.cookieHead&cookieHexDigit != 0 || n <= 344 && n%4 != 1 && m.cookieHead&cookieTransferPreview != 0)
+}
+
+// transferExcluded is valid only on the exact, complete wire spelling.
+// Assignment bodies may start at a different offset. A percent transfer
+// has its own decoder and cannot be ruled out by the raw quartet.
+func (f cookieLeadFacts) transferExcluded(n int, m *[4]uint64) bool {
+	return f&cookieHeadKnown != 0 && m != nil && m[0]&(1<<'='|1<<'%') == 0 &&
+		(n < 8 || n > 384 || ((n&1 != 0 || f&cookieHexOctet == 0) && (n > 344 || n%4 == 1 || f&cookieQuartet == 0)))
+}
+
 // The caller has ruled out assignment markers and escapes.
 func mayBeCleanEncodedScalar(raw []byte) bool {
 	n := len(raw)

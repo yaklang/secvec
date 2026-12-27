@@ -206,7 +206,7 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 
 // Each word belongs to its original case policy. Windows cease on a
 // dead prefix and never inspect positions past the actual value.
-type cookieLeadFacts uint8
+type cookieLeadFacts uint16
 
 const (
 	cookieHeadKnown cookieLeadFacts = 1 << iota
@@ -217,6 +217,10 @@ const (
 	cookieSerialization
 	cookieEscapeHead
 	cookieNumberLead
+	cookieHexOctet
+	cookieQuartet
+	cookieTransferPreview
+	cookieHexDigit
 )
 
 func (m *httpFieldMeta) commitCookieForms(flags uint64) {
@@ -229,18 +233,28 @@ var cookieWindows = func() *ragel.FieldWindows {
 	const other = `P[DHCGK]|BAh|UEs|TVq|Tzo|f0V|YTo|Czo|_wE`
 	head, err := compileWireForms(
 		serial, other, `[/PgGyYrR-]`, `[{%]`,
-		`(?s:.)`, `eyJ`, `[\{\[]`, `%[57][Bb]`, `[G_]`, `\+A|%2[Bb]`, `[0-9]`,
+		`(?s:.)`, `eyJ`, `[\{\[]`, `%[57][Bb]`, `[G_]`, `\+A|%2[Bb]`, `[0-9]`, `[2367]`,
 	).WithOutputs(
 		uint64(formTransferPrefix)|uint64(cookieSerialization)<<16, uint64(formTransferPrefix), uint64(formExcludedHead), uint64(formObjectHead),
 		uint64(cookieHeadKnown)<<16, uint64(cookieEnvelope)<<16, uint64(cookieOpen)<<16, uint64(cookiePercentOpen)<<16,
-		uint64(cookieTokenHead)<<16, uint64(cookieEscapeHead)<<16, uint64(cookieNumberLead)<<16,
+		uint64(cookieTokenHead)<<16, uint64(cookieEscapeHead)<<16, uint64(cookieNumberLead)<<16, uint64(cookieHexDigit)<<16,
 	)
+	if err != nil {
+		panic(err)
+	}
+	prefix, err := scalarTransfers.CompilePrefix(ragel.TransferPrefix{
+		Hex: uint64(cookieHexOctet) << 16, Base64: uint64(cookieQuartet) << 16, Preview: uint64(cookieTransferPreview) << 16,
+	}, 1024)
+	if err != nil {
+		panic(err)
+	}
+	head, err = ragel.JoinASCIIClassifiers(head, prefix, 1024)
 	if err != nil {
 		panic(err)
 	}
 	delayed := compileWireForms(`u`)
 	plan, err := ragel.CompileFieldWindows(
-		ragel.FieldWindow{Start: 0, Width: 5, Classifier: head},
+		ragel.FieldWindow{Start: 0, Width: 8, Classifier: head},
 		ragel.FieldWindow{Start: 257, Width: 1, Classifier: delayed, Shift: 14},
 	)
 	if err != nil {

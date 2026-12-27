@@ -57,7 +57,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m *httpF
 	active := fielddecision.CookieSpelling{
 		Width: n, Forms: m.wireForm, Complete: true, WordPending: needWord,
 		Key:           m.wireForm&formContainsKey != 0 || maskHas(x, '[') || maskHas(x, ']'),
-		Encoded:       markers&cookieEscapeHead != 0 || n >= 8 && n <= 384 && x[0]&nonEncodedScalarMask0 == 0 && x[1]&nonEncodedScalarMask1 == 0 && !m.noEncodedProof,
+		Encoded:       markers&cookieEscapeHead != 0 || n >= 8 && n <= 384 && x[0]&nonEncodedScalarMask0 == 0 && x[1]&nonEncodedScalarMask1 == 0 && !m.noEncodedProof && !markers.transferExcluded(n, x),
 		Document:      x[0]&maskRegexRuleCand[0]|x[1]&maskRegexRuleCand[1] != 0 || n >= 24 && x[0]&maskCfgLogCand[0]|x[1]&maskCfgLogCand[1] != 0,
 		ValidAlphabet: x[0]&nonCleanCookieTildeB64Mask0|x[1]&(nonCleanCookieTildeB64Mask1&^(1<<('|'&63))) == 0,
 		PipeForm:      isPureCleanCookiePipeMask(x), Pipe: maskHas(x, '|'), Padding: maskHas(x, '='), Separator: maskHas(x, '~'),

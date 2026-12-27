@@ -1171,14 +1171,14 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	if !beanProtoName && noObserver &&
 		(n <= maxPendingScalar || (extendedFast && withinDecode && f.loc == LocCookie && n <= 4096)) &&
 		cleanDigest(raw, exact) && !hasACEDPrefix(raw) &&
-		!(n >= 8 && mayBeCleanEncodedScalar(raw)) &&
+		!(n >= 8 && fm.cleanTransferHint(raw)) &&
 		!((f.loc == LocQuery || f.loc == LocBody) && hexTransferSize(n, raw[0]) && morpheme.MayHaveTextTransferASCII(raw)) {
 		w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimHashLike+1), 1, nil)
 		return true
 	}
 	keyMayChange = fm.binding(f.name).affectsValue()
 	if n <= 23 && !keyMayChange && admitsIdentifier(raw, w.engine, !noObserver) {
-		if !(n >= 8 && mayBeCleanEncodedScalar(raw)) &&
+		if !(n >= 8 && fm.cleanTransferHint(raw)) &&
 			!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) {
 			w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 1, nil)
 			return true
