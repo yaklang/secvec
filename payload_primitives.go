@@ -59,7 +59,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	v2 *PVec2x, ws *embedWorkspace, outSum *segmentSummary,
 	profile SensitivityProfile, chainScores *[64]float32,
 	bg *[ragel.MaxCategories][ragel.MaxCategories]uint16,
-	morphSrc, normView []byte, activeTr ragel.TrackKind, arithProbe float32,
+	morphSrc, normView []byte, activeText uint64, activeTr ragel.TrackKind, arithProbe float32,
 	flagJavaSerMagic, isCleanMinJS, isCleanSrcCode bool,
 ) primitiveFacts {
 	st, flags, ids := &ws.sc.Stats, &eng.flags, &eng.ids
@@ -93,7 +93,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 		st.Freq['('] == 0 && st.Freq[')'] == 0 && st.Freq[';'] == 0 && st.Freq['*'] == 0 && st.Freq[','] == 0 &&
 		(st.Freq['@'] > 0 || st.Freq[':'] > 0)) {
 		cleanURIOrMail = !st.HasAnyActiveByte(!rawOnly, &maskCleanURIInvalid) && !flagDoubleDash &&
-			(isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng) || ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP))
+			(cleanEmailOrTimestamp(st, !rawOnly, activeText) || activeText&morphologySchemeHTTP != 0)
 	}
 
 	// Bigram 2nd-order operator transition bonuses

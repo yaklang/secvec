@@ -586,64 +586,6 @@ func isCleanOuterJSONTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRu
 	return trim.TrimLen >= 4 && sc.TrackHasFlag(tr, eng.flags.morphOuterJSON)
 }
 
-func isCleanEmailOrTimestampTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine) bool {
-	isDec := tr == ragel.TrackDecoded
-	trim := trackTrimStats(&sc.Stats, isDec)
-	if trim.TrimLen >= 6 && trim.TrimLen <= 96 && sc.TrackHasFlag(tr, eng.flags.morphCleanEmail) {
-		return true
-	}
-	return trim.TrimLen >= 19 && trim.TrimLen <= 35 && sc.TrackHasFlag(tr, eng.flags.morphCleanTimestamp)
-}
-
 func isUnsignedTrailingDotJWTTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine) bool {
 	return sc.TrackHasFlag(tr, eng.flags.morphTrailingDotJWT)
-}
-
-func computeStructuredLikeTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine, hasXMLClose, hasHTMLDoc bool) float32 {
-	isDec := tr == ragel.TrackDecoded
-	trim := trackTrimStats(&sc.Stats, isDec)
-	if trim.TrimLen < 2 {
-		return 0
-	}
-	f := &eng.flags
-	if sc.TrackHasFlag(tr, f.morphStructJSONRich) {
-		return 0.95
-	}
-	if sc.TrackHasFlag(tr, f.morphStructJSONBare) {
-		return 0.65
-	}
-	if trim.FirstByte == '<' && trim.LastByte == '>' && hasXMLClose {
-		if hasHTMLDoc {
-			return 0
-		}
-		return 0.85
-	}
-	if sc.TrackHasFlag(tr, f.morphFormKV) {
-		return 0.92
-	}
-	if trim.TrimLen >= 4 && trim.TrimLen <= 96 && sc.TrackHasFlag(tr, f.morphSingleCleanKV) {
-		return 0.88
-	}
-	return 0
-}
-
-func computeURIPathLikeTrack(sc *ragel.Scratch, eng *payloadRulesEngine, slashes, backslashes, spaces, highBytes int) float32 {
-	if sc.Stats.RawTrim.TrimLen < 2 {
-		return 0
-	}
-	st := &sc.Stats
-	f := &eng.flags
-	if sc.TrackHasFlag(ragel.TrackRaw, f.uriSchemeStd6) && spaces == 0 {
-		return 0.96
-	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.uriPathLead) && spaces == 0 && !st.HasAnyActiveByte(false, &maskAngleBrackets) {
-		return 0.88
-	}
-	if slashes >= 2 && spaces == 0 && !st.HasAnyActiveByte(false, &maskURISlashInvalid) && highBytes < 18 {
-		return 0.72
-	}
-	if backslashes >= 2 && spaces == 0 && !st.HasAnyActiveByte(false, &maskNewlines) && highBytes < 18 {
-		return 0.68
-	}
-	return 0
 }

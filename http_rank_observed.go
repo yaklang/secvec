@@ -104,3 +104,48 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput) bool {
 	w.commitProjected(i, &v, st, st.SyntaxWindow, pending, false, neutral, 0)
 	return true
 }
+
+// projectText consumes an already accepted pair of tracks. Keep raw and
+// normalized forms separate even if both views have the same length.
+func (x byteStatistics) projectText(rawShape, decShape bool, decodedForm uint64, cv *canonicalView, v2 *PVec2x, pending *pendingSpectrum) {
+	st := x.stats
+	n, dec := st.BytesTotal, st.HasDecoded
+	x.projectByteStats(n, n, st.B64Len, v2)
+	// With no independent genre slots, prose can only come from
+	// morphology. The normalized view may change that interpretation.
+	x.projectEncodingAndDelimiters(cv, n, n, st.LexUnclosedQuote, st.LexBracketImb, v2)
+	if rawShape {
+		v2[DimStructuredLike] = structuredLike(st, false, x.form, false, false)
+	}
+	if decShape {
+		v2[DimStructuredLike] = maxF32(v2[DimStructuredLike], structuredLike(st, true, decodedForm, false, false))
+	}
+	if rawShape || st.Slashes >= 2 {
+		v2[DimURIPathLike] = uriPathLike(st, x.form, st.Slashes, 0, st.Spaces, 0)
+	}
+	if st.Spaces != 0 {
+		v2[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, st.Alphas, st.Vowels, st.Spaces, st.Symbols)
+	}
+	if dec {
+		projectNormalizedText(st, v2)
+	}
+	if v2[DimQuoteImbalance] < .48 {
+		suppressPlainText(st, dec, st.URLEncBytes >= 3, false, v2)
+	}
+	if (rawShape || decShape) && v2[DimQuoteImbalance] < .45 {
+		active := x.form
+		if dec {
+			active = decodedForm
+		}
+		suppressSafeURI(st, dec, active, v2)
+	}
+	suppressCleanStructure(st, v2)
+	var b64 *[SketchDimCount]float32
+	if st.B64Len >= 6 {
+		b64 = &st.B64Sketch12
+	}
+	projectSpectrum(v2, st, n, nil, dec, b64, pending)
+	if dec && st.NormHighBytes != 0 {
+		finishDecodedLetterProse(st, v2)
+	}
+}

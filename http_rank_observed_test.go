@@ -69,7 +69,7 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 					t.Fatal(err)
 				}
 				var want PVec2x
-				e.projectByteStats(ref, len(s), len(s), 0, &want)
+				byteStatistics{stats: &ref.Stats, form: e.rawForm(ref), entropy: rawHistogramEntropy(ref, len(s))}.projectByteStats(len(s), len(s), 0, &want)
 				projectSpectrum(&want, &ref.Stats, len(s), nil, false, nil, nil)
 				got := w.prefixes[i]
 				if delay {
@@ -78,6 +78,36 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 				if !reflect.DeepEqual(got[:], want[:88]) || w.windows[i] != ref.Stats.SyntaxWindow {
 					t.Fatalf("ranked projection %d mismatch delay=%v", i, delay)
 				}
+			}
+		}
+	}
+}
+
+func TestRankedMorphologyEffects(t *testing.T) {
+	e := getRulesEngine()
+	plan := compileHTTPFieldEffects(e)
+	samples := []string{"Alice's pencil is blue", "contact@example.org", "/store/catalog/blue", "//store/catalog/blue", "https://example.org/catalog", "ftp://example.org/files", "2030-12-24T01:20:53Z", "{\"name\":\"blue\"}", "[1,2]", "a=b", "a=b&c=d", "file", "blue%20item", "%2Fstore%2Fcatalog", "contact%40example.org", "k%3Dv%26b%3D2", "%7B%22name%22%3A%22blue%22%7D", "end"}
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}
+		for i, s := range samples {
+			if _, err = p.ScanStream([]byte(s), 0, opts, sc); err != nil {
+				t.Fatal(err)
+			}
+			fx := fieldEffects(plan.Project(sc))
+			if !fx.Known || fx.HasDecoded != sc.Stats.HasDecoded || fx.Raw>>32 != (e.textForm(sc, ragel.TrackRaw)|e.rawForm(sc))>>32 {
+				t.Fatalf("raw effect mismatch at %d", i)
+			}
+			const both = morphologySchemeStd6 - morphologyStructJSONRich
+			if fx.HasDecoded && fx.Decoded&both != e.textForm(sc, ragel.TrackDecoded)&both {
+				t.Fatalf("derived effect mismatch at %d", i)
+			}
+			if !fx.HasDecoded && fx.Decoded != 0 {
+				t.Fatalf("stale derived form at %d", i)
 			}
 		}
 	}

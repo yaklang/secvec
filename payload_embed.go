@@ -577,13 +577,16 @@ func (projection payloadProjection) projectScannedSegment(
 	fn := float64(n)
 	validUTF8 := highBytes == 0 || st.ValidUTF8
 
-	eng.projectByteStats(ws.sc, n, origLen, ws.cv.b64Len, v2)
-	v2[DimStructuredLike] = computeStructuredLikeTrack(
-		ws.sc, ragel.TrackRaw, eng,
+	rawText := eng.textForm(ws.sc, ragel.TrackRaw)
+	activeText := rawText
+	x := byteStatistics{stats: st, form: eng.rawForm(ws.sc) | rawText, entropy: rawHistogramEntropy(ws.sc, n)}
+	x.projectByteStats(n, origLen, ws.cv.b64Len, v2)
+	v2[DimStructuredLike] = structuredLike(
+		st, false, rawText,
 		ws.sc.TrackHasFlag(ragel.TrackRaw, flags.xmlCloseTag),
 		ws.sc.TrackHasFlag(ragel.TrackRaw, flags.htmlDocMarkup),
 	)
-	v2[DimURIPathLike] = computeURIPathLikeTrack(ws.sc, eng, slashes, backslashes, spaces, highBytes)
+	v2[DimURIPathLike] = uriPathLike(st, rawText, slashes, backslashes, spaces, highBytes)
 	v2[DimNaturalTextLike] = computeNaturalTextLike(n, validUTF8, highBytes, alphas, vowels, spaces, symbols)
 	rawBin := float64(ctrls) / fn
 	if !validUTF8 && highBytes > 0 {
@@ -597,16 +600,17 @@ func (projection payloadProjection) projectScannedSegment(
 		unclosedQ = quotesSingle%2 == 1 || quotesDouble%2 == 1 || quotesTick%2 == 1
 		realBImb = bracketImbalance
 	}
-	eng.projectEncodingAndDelimiters(ws.sc, &ws.cv, len(seg), n, unclosedQ, realBImb, v2)
+	x.projectEncodingAndDelimiters(&ws.cv, len(seg), n, unclosedQ, realBImb, v2)
 
 	var normView []byte
 	decViewActive := st.HasDecoded && len(ws.sc.NormBytes()) > 0
 	if decViewActive {
 		normView = ws.sc.NormBytes()
+		activeText = eng.textForm(ws.sc, ragel.TrackDecoded)
 		// Preserve structured/prose/URI morphology when input was URL-encoded in HTTP query/form transport!
 		if ws.cv.urlEncBytes >= 3 {
-			if ds := computeStructuredLikeTrack(
-				ws.sc, ragel.TrackDecoded, eng,
+			if ds := structuredLike(
+				st, true, activeText,
 				ws.sc.TrackHasFlag(ragel.TrackDecoded, flags.xmlCloseTag),
 				ws.sc.TrackHasFlag(ragel.TrackDecoded, flags.htmlDocMarkup),
 			); ds > v2[DimStructuredLike] {
@@ -617,7 +621,7 @@ func (projection payloadProjection) projectScannedSegment(
 				isCleanMinJS = false
 				isCleanSrcCode = false
 			}
-			projectNormalizedText(ws.sc, v2)
+			projectNormalizedText(st, v2)
 		}
 	} else if uppers == 0 {
 		normView = morphSrc
@@ -671,13 +675,13 @@ func (projection payloadProjection) projectScannedSegment(
 	var act primitiveFacts
 	if !zeroChains || eng.independentPrimitive(ws, v2, arithProbe, flagJavaSerMagic, decViewActive) {
 		primitives = true
-		act = eng.projectPrimitives(v2, ws, outSum, profile, chainScores, bg, morphSrc, normView, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
+		act = eng.projectPrimitives(v2, ws, outSum, profile, chainScores, bg, morphSrc, normView, activeText, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
 	} else if n <= 64 && len(seg) == len(fullDoc) && n == len(seg) && !hasDec && !hasB64 &&
 		!isCleanSrcCode && !isCleanMinJS && !authenticFencedDoc && outSum.docArticleSignal < .50 &&
 		!flagTmplDelims && ws.cv.evasionUnicodeHits == 0 && v2[DimNaturalTextLike] < .68 &&
 		v2[DimURIPathLike] < .85 && v2[DimStructuredLike] < .85 && !st.HasAnyRawByte(&nonScalarBytes) &&
-		!ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP) &&
-		(st.Freq['-'] < 2 || !isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng)) {
+		activeText&morphologySchemeHTTP == 0 &&
+		(st.Freq['-'] < 2 || !cleanEmailOrTimestamp(st, decViewActive, activeText)) {
 		// Keep the scan's actual purity, divergence, hash and comment
 		// signals. This alphabet has no regex/config lead or whitespace,
 		// and the independent primitives and document gates are closed.
@@ -924,7 +928,7 @@ func (projection payloadProjection) projectScannedSegment(
 		if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
 			v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
 			act.obfSSRF == 0 && !flagTmplDelims {
-			suppressSafeURI(ws.sc, eng, activeTr, v2)
+			suppressSafeURI(st, decViewActive, activeText, v2)
 		}
 	}
 	// 81: suppress_clean_struct
@@ -983,128 +987,49 @@ func (projection payloadProjection) projectScannedSegment(
 	return primitives
 }
 
-// Encoding density refers to the original segment. Quotes and nesting
-// refer to the morphology window, which can be a smaller focused span.
-func (eng *payloadRulesEngine) projectEncodingAndDelimiters(
-	sc *ragel.Scratch, cv *canonicalView, segmentBytes, focusBytes int,
-	unclosedQuote bool, bracketImbalance int, v2 *PVec2x,
-) {
-	st := &sc.Stats
-	quotesSingle, quotesDouble, quotesTick := st.QuotesSingle, st.QuotesDouble, st.QuotesTick
-	// Group 1C [16..23]
-	v2[DimURLEncodeDensity] = clamp01(float64(cv.urlEncBytes) / math.Max(float64(segmentBytes), 1.0) * 1.5)
-	nestScore := float64(cv.nestedLayers) * 0.45
-	if cv.hexUniEsc > 0 {
-		nestScore += 0.30
+// Standalone segments can have a different focus than the HTTP result.
+// Read the completed DFA flags of the selected view, never its spelling.
+func (eng *payloadRulesEngine) textForm(sc *ragel.Scratch, tr ragel.TrackKind) uint64 {
+	var out uint64
+	if sc.TrackHasFlag(tr, eng.flags.morphApostropheProse) {
+		out |= morphologyApostropheProse
 	}
-	if cv.htmlEntCount > 0 {
-		nestScore += 0.25
+	if sc.TrackHasFlag(tr, eng.flags.morphStructJSONRich) {
+		out |= morphologyStructJSONRich
 	}
-	if cv.b64Len >= 8 && v2[DimB64JWTLike] < 0.85 {
-		nestScore += 0.25
+	if sc.TrackHasFlag(tr, eng.flags.morphStructJSONBare) {
+		out |= morphologyStructJSONBare
 	}
-	v2[DimNestedEncodeDepth] = clamp01(nestScore)
-
-	totalQuotes := quotesSingle + quotesDouble + quotesTick
-	quoteScore := float64(totalQuotes) / math.Max(float64(focusBytes), 8.0) * 2.4
-	if unclosedQuote {
-		if !(quotesSingle == 1 && quotesDouble == 0 && quotesTick == 0 && st.Spaces >= 2 && sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphApostropheProse)) {
-			quoteScore += 0.58
-		}
-	} else if quoteScore > 0.42 {
-		quoteScore = 0.42
+	if sc.TrackHasFlag(tr, eng.flags.morphFormKV) {
+		out |= morphologyFormKV
 	}
-	v2[DimQuoteImbalance] = clamp01(quoteScore)
-	v2[DimBracketNesting] = clamp01(float64(minInt(st.RawMaxBracketNest, 4))*0.14 + float64(bracketImbalance)*0.28)
+	if sc.TrackHasFlag(tr, eng.flags.morphSingleCleanKV) {
+		out |= morphologySingleCleanKV
+	}
+	if sc.TrackHasFlag(tr, eng.flags.morphCleanEmail) {
+		out |= morphologyCleanEmail
+	}
+	if sc.TrackHasFlag(tr, eng.flags.morphCleanTimestamp) {
+		out |= morphologyCleanTimestamp
+	}
+	if sc.TrackHasFlag(tr, eng.flags.uriSchemeHTTP) {
+		out |= morphologySchemeHTTP
+	}
+	if sc.TrackHasFlag(tr, eng.flags.cleanSingleSlashPath) {
+		out |= morphologyCleanPath
+	}
+	if sc.TrackHasFlag(tr, eng.flags.trimPfxDoubleSlash) {
+		out |= morphologyDoubleSlash
+	}
+	if sc.TrackHasFlag(tr, eng.flags.uriSchemeStd6) {
+		out |= morphologySchemeStd6
+	}
+	if sc.TrackHasFlag(tr, eng.flags.uriPathLead) {
+		out |= morphologyPathLead
+	}
+	return out
 }
 
-func projectNormalizedText(sc *ragel.Scratch, v2 *PVec2x) {
-	st := &sc.Stats
-	if v2[DimStructuredLike] < 0.50 && trackHasByte(sc, ragel.TrackDecoded, ' ') && v2[DimNaturalTextLike] < 0.72 && !st.HasAnyActiveByte(true, &maskDecNatInvalid) {
-		nHigh := st.NormHighBytes
-		if nt := computeNaturalTextLike(st.NormLen, nHigh == 0 || st.NormValidUTF8, nHigh, st.NormAlphas, st.NormVowels, st.NormSpaces, st.NormSymbols); nt > v2[DimNaturalTextLike] {
-			v2[DimNaturalTextLike] = nt
-		}
-	}
-}
-
-func spacedProse(spaces int, decoded bool, st *ragel.StreamStats, score float32) bool {
-	return (spaces >= 4 || decoded && st.NormBlanks >= 4) && score >= 0.33
-}
-
-func raisePlainTextSuppression(v2 *PVec2x) {
-	if v2[Dim2xSuppressProse] < 0.94 {
-		v2[Dim2xSuppressProse] = 0.94
-	}
-}
-
-// URL-encoded prose can also reduce the encoding coordinates. Preserve
-// the distinction between the active track and a plain text signal.
-func suppressPlainText(st *ragel.StreamStats, decoded, allowEncodedProse, proseSignal bool, v2 *PVec2x) {
-	decCleanProse := allowEncodedProse &&
-		v2[DimNaturalTextLike] >= 0.72 && !st.HasAnyActiveByte(decoded, &maskDecCleanProseInvalid)
-	if proseSignal ||
-		(v2[DimNaturalTextLike] >= 0.68 && v2[DimSymbolDensity] < 0.14) || decCleanProse {
-		raisePlainTextSuppression(v2)
-		if decCleanProse {
-			v2[DimNestedEncodeDepth] = 0
-			v2[DimURLEncodeDensity] *= 0.25
-		}
-	}
-}
-
-// Use the active track for URI punctuation, paths and identifiers. The
-// raw URI score can still contribute when normalization was active.
-func suppressSafeURI(sc *ragel.Scratch, eng *payloadRulesEngine, activeTr ragel.TrackKind, v2 *PVec2x) {
-	st, flags := &sc.Stats, &eng.flags
-	rawOnly := activeTr == ragel.TrackRaw
-	slashes := st.Slashes
-	var safeURIPunctOK bool
-	if rawOnly {
-		safeURIPunctOK = st.QuotesSingle == 0 && st.QuotesTick == 0 && st.Freq['<']+st.Freq['>']+st.Freq['|'] == 0
-	} else {
-		safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
-	}
-
-	if !safeURIPunctOK {
-		return
-	}
-	trimSt := trackTrimStats(st, !rawOnly)
-	var noSpaces bool
-	var slashCnt int
-	var checkEmailOrTS bool
-	if rawOnly {
-		noSpaces = st.Freq[' '] == 0 || trimSt.TrimSpaces == 0
-		slashCnt = slashes
-		checkEmailOrTS = st.Freq['@'] > 0 || st.Freq[':'] > 0 || st.Freq['-'] >= 2 || slashes >= 2
-	} else {
-		noSpaces = st.NormBlanks == 0 || trimSt.TrimSpaces == 0
-		slashCnt = st.NormSlashes
-		checkEmailOrTS = true
-	}
-	normIsHTTP := noSpaces && sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP)
-	normIsCleanPath := trimSt.TrimLen >= 4 && sc.TrackHasFlag(activeTr, flags.cleanSingleSlashPath) &&
-		slashCnt >= 2 && noSpaces && v2[DimPrimSensitivePath] == 0
-	if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !sc.TrackHasFlag(activeTr, flags.trimPfxDoubleSlash) {
-		v2[Dim2xSuppressSafeURI] = 0.92
-	} else if checkEmailOrTS && isCleanEmailOrTimestampTrack(sc, activeTr, eng) {
-		v2[Dim2xSuppressSafeURI] = 0.95
-	}
-}
-
-func suppressCleanStructure(st *ragel.StreamStats, v2 *PVec2x) {
-	if v2[DimB64JWTLike] >= 0.85 && st.RawTrim.LastByte != '.' {
-		v2[Dim2xSuppressCleanStruct] = 0.95
-	} else if v2[DimStructuredLike] >= 0.85 && v2[DimQuoteImbalance] < 0.50 {
-		v2[Dim2xSuppressCleanStruct] = 0.90
-		if v2[DimURLEncodeDensity] < 0.65 {
-			v2[DimNestedEncodeDepth] = 0
-			v2[DimURLEncodeDensity] *= 0.25
-		}
-	}
-}
-
-// Standalone segments use the same numerical projection as HTTP.
 func (eng *payloadRulesEngine) rawForm(sc *ragel.Scratch) uint64 {
 	var x uint64
 	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphBoolLit) {
@@ -1135,11 +1060,6 @@ func (eng *payloadRulesEngine) rawForm(sc *ragel.Scratch) uint64 {
 		x |= morphologyJWTBody
 	}
 	return x
-}
-
-func (eng *payloadRulesEngine) projectByteStats(sc *ragel.Scratch, n, origLen, b64Len int, v2 *PVec2x) {
-	x := byteStatistics{stats: &sc.Stats, form: eng.rawForm(sc), entropy: rawHistogramEntropy(sc, n)}
-	x.projectByteStats(n, origLen, b64Len, v2)
 }
 
 var nonScalarBytes = func() [4]uint64 {
