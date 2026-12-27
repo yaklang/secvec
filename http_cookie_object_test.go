@@ -97,7 +97,12 @@ func TestCookieObjectAdmission(t *testing.T) {
 			left.cookieObject, right.cookieObject = 0, 0
 			// Only the projected grammar declares head outputs. Verify them
 			// against the standalone spelling before comparing shared state.
-			if right.cookieHead != 0 && right.cookieHead != cookieLeadFacts(cookieWindows.Classify(b.frame.batch.rawSlices[j])>>16) {
+			raw := b.frame.batch.rawSlices[j]
+			expected := cookieLeadFacts(cookieWindows.Classify(raw) >> 16)
+			if extension := cookieForms.Classify(raw); extension>>16 != 0 {
+				expected |= cookieLeadFacts(extension >> 16)
+			}
+			if right.cookieHead != 0 && right.cookieHead != expected {
 				t.Fatalf("head projection %d/%d", i, j)
 			}
 			left.cookieHead, right.cookieHead = 0, 0

@@ -230,6 +230,7 @@ const (
 	cookieQuartet
 	cookieTransferPreview
 	cookieHexDigit
+	cookieFileClass
 )
 
 func (m *httpFieldMeta) commitCookieForms(flags uint64) {
@@ -478,7 +479,7 @@ var cookieListWire = func() string {
 	return pat
 }()
 
-var cookieForms = compileBoundedWireForms(544,
+var cookieSpellingForms = compileBoundedWireForms(544,
 	`G[AS][12]\.[0-9]+(?:\.[0-9]+)*`,
 	`fb\.[0-9]{2,}(?:\.[0-9]+)*`,
 	`"[a-zA-Z0-9_-]{1,24}=[[:xdigit:]-]+"`,
@@ -490,6 +491,21 @@ var cookieForms = compileBoundedWireForms(544,
 	`[a-zA-Z0-9_-](?:[a-zA-Z0-9_-]|\$[a-z0-9])*`,
 	cookieListWire,
 )
+
+// The terminal label is part of the spelling, not a prefix. Its
+// accepting state is read at the committed value cut, before the next
+// separator. Other alphabets retain independent path semantics.
+var cookieForms = func() *ragel.ASCIIClassifier {
+	suffix, err := compileWireForms("[A-Za-z0-9_.-]*\\.(?:" + execExtensions + "|" + tailExtensions + ")").WithOutputs(uint64(cookieFileClass) << 16)
+	if err != nil {
+		panic(err)
+	}
+	plan, err := ragel.JoinASCIIClassifiers(cookieSpellingForms, suffix, 1024)
+	if err != nil {
+		panic(err)
+	}
+	return plan
+}()
 
 // wireForm is local to one field in one message. A header and a cookie
 // cannot share a field. Never use this memo for a transformed track.

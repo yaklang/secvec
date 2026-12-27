@@ -127,7 +127,12 @@ func (w *HTTPRegionWorkspace) cookieLane(index int, sc *ragel.Scratch, view []by
 	if len(original) != len(view) || &original[0] != &view[0] {
 		return nil
 	}
-	return &w.postCache.cookieFacts[tr]
+	f := &w.postCache.cookieFacts[tr]
+	if !decoded && !f.fileKnown && w.frame.batch.slots[index].loc == LocCookie &&
+		w.views.fields[index].cookieContext().wordLeaf(len(raw), sc.Stats.RawByteMask, sc.Stats.RawTrim.LastByte) {
+		f.fileKnown, f.pathKnown = true, true
+	}
+	return f
 }
 
 func (l *cookieViewFacts) keys(b []byte) assignmentShape {

@@ -46,10 +46,10 @@ func (f CookieLane) Next() CookieStep {
 // CookieSpelling contains evidence shared by the sparse shape, scalar
 // guard and behavioral consumers. Unknown fields stay active.
 type CookieSpelling struct {
-	Forms                                             uint16
-	Width                                             int
-	ValidAlphabet, PipeForm, Pipe, Padding, Separator bool
-	Complete, Key, Encoded, Document, WordPending     bool
+	Forms                                               uint16
+	Width                                               int
+	ValidAlphabet, PipeForm, Pipe, Padding, Separator   bool
+	Complete, Key, Encoded, Document, WordPending, Leaf bool
 }
 
 func (f CookieSpelling) Settle(step CookieStep, e Effects) bool {
@@ -57,7 +57,7 @@ func (f CookieSpelling) Settle(step CookieStep, e Effects) bool {
 		f.Width < 5 || f.Width > 4096 || e.Classical(false, step.RawShape) != 0 {
 		return false
 	}
-	if f.PipeForm {
+	if f.PipeForm || f.Leaf {
 		return true
 	}
 	return (CookieToken{

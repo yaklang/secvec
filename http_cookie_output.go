@@ -7,11 +7,42 @@ import (
 	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
+// cookieContext is an independent value, not the mutable batch metadata.
+// Only role, spelling and integrity evidence can reach the output decision.
+type cookieContext struct {
+	nameBinding                              bindingRole
+	argument                                 ragel.SyntaxLanguage
+	wireForm                                 uint16
+	cookieHead                               cookieLeadFacts
+	value, fault, attachment, noEncodedProof bool
+}
+
+func (m *httpFieldMeta) cookieContext() cookieContext {
+	return cookieContext{
+		nameBinding: m.nameBinding, argument: m.argument, wireForm: m.wireForm, cookieHead: m.cookieHead,
+		value: m.component == httpValueOnly && !m.identifier && !m.cookieFragment,
+		fault: m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.dotQuote ||
+			m.invalidEscapes != 0 || m.terminalCommand || m.literal,
+		attachment: m.filename || m.fileContent, noEncodedProof: m.noEncodedProof,
+	}
+}
+
+// cookieWordLeaf is shared with the full lane. Below 200 bytes the
+// filename grammar requires an eligible terminal class. At 200..512
+// it has a separate repetition rule. Long fields outside that grammar
+// retain the other consumers. Punctuation, controls and non-ASCII
+// spellings have independent path grammars.
+func (m cookieContext) wordLeaf(n int, x [4]uint64, last byte) bool {
+	return m.value && !m.fault && !m.attachment && n >= 5 && (n < 200 || n > 512) &&
+		m.cookieHead&(cookieHeadKnown|cookieFileClass) == cookieHeadKnown && m.wireForm&formChecked != 0 &&
+		last != '.' && (x[0]&nonFieldWord[0]|x[1]&nonFieldWord[1]|x[2]|x[3]) == 0
+}
+
 // cookieOutputStep binds only the immutable lane result and the field
 // role. Publication and the request counters are handled separately.
-func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m *httpFieldMeta, limit int) (next fielddecision.CookieStep, fit float32) {
+func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int) (next fielddecision.CookieStep, fit float32) {
 	if out.Role() != cookieValueRole || m.cookieHead&cookieHeadKnown == 0 || m.wireForm&formChecked == 0 ||
-		m.component != httpValueOnly || m.identifier || m.cookieFragment {
+		!m.value {
 		return
 	}
 	n := out.Width()
@@ -38,24 +69,31 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m *httpF
 		!(m.argument == ragel.SyntaxSQL && n >= 6 && markers&cookieNumberLead != 0)
 	next = (fielddecision.CookieLane{
 		Width: n, Effects: fx,
-		Fault: m.broken || m.conflict || m.truncated || n > limit || m.overflow || m.noTrack || m.dotQuote ||
-			m.invalidEscapes != 0 || m.terminalCommand || m.literal || t.PercentSigns != 0,
+		Fault:           m.fault || n > limit || t.PercentSigns != 0,
 		UnsupportedRole: requiresRole,
 		InvalidText: t.Null != 0 || t.Control != 0 || !v.UTF8 || t.Fences || t.Comments != 0 || t.UnicodeEscapes != 0 ||
 			t.Entities != 0 || t.UnicodeEvents != 0 || (v.Mask[0]&0xffffffff) != 0 || (v.Mask[1]>>63) != 0,
 		BlockedPrefix: env.LastByte == '#' || n >= 4 && m.wireForm&formTransferPrefix != 0 && !(n >= 12 && markers&cookieEnvelope != 0),
 	}).Next()
 	if next.Stage != fielddecision.CookieInspect || m.nameBinding == 0 || m.nameBinding.affectsValue() ||
-		m.filename || m.fileContent || t.Backslashes != 0 || n < 5 || n > 4096 {
+		m.attachment || t.Backslashes != 0 || n < 5 || n > 4096 {
 		return
 	}
 	x := &v.Mask
 	// The word-only branch additionally requires a binary prefix/footer
 	// proof. Preserve that demand whenever the envelope permits either.
 	word := !next.RawShape && x[0]&nonFieldWord[0]|x[1]&nonFieldWord[1] == 0
-	needWord := word && n >= 6 && (env.FirstByte&15 == 8 || n >= 28 && env.LastByte == 'B' || maskHas(x, '.'))
+	needWord := word && n >= 6 && (env.FirstByte&15 == 8 || n >= 28 && env.LastByte == 'B' || maskHas(x, '.') &&
+		(fx.Raw&fielddecision.ClassicalMarkup != 0 || mayHaveRuntimeFactory(v.Mask, n)))
+	// Only the exact wire spelling has both the terminal and the head.
+	leaf := m.wordLeaf(n, *x, env.LastByte) && m.wireForm&formTransferPrefix == 0 &&
+		(n < 263 || m.wireForm&formExcludedPosition == 0)
+	if leaf && maskHas(x, '-') && maskLetter(x, 'f') && maskLetter(x, 'i') {
+		bits, known := out.Literals(ragel.TrackRaw).Bits()
+		leaf = known && bits&(1<<(factExcerptBase+upExcerptName)) == 0
+	}
 	active := fielddecision.CookieSpelling{
-		Width: n, Forms: m.wireForm, Complete: true, WordPending: needWord,
+		Width: n, Forms: m.wireForm, Complete: true, WordPending: needWord, Leaf: leaf,
 		Key:           m.wireForm&formContainsKey != 0 || maskHas(x, '[') || maskHas(x, ']'),
 		Encoded:       markers&cookieEscapeHead != 0 || n >= 8 && n <= 384 && x[0]&nonEncodedScalarMask0 == 0 && x[1]&nonEncodedScalarMask1 == 0 && !m.noEncodedProof && !markers.transferExcluded(n, x),
 		Document:      x[0]&maskRegexRuleCand[0]|x[1]&maskRegexRuleCand[1] != 0 || n >= 24 && x[0]&maskCfgLogCand[0]|x[1]&maskCfgLogCand[1] != 0,
@@ -85,7 +123,7 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 		w.execution == nil && w.budget.business == nil && w.context.builder == nil && w.context.route == nil &&
 		i >= w.sampling.active && w.trace == nil && w.wireTrace == nil && w.probe == nil {
 		var fit float32
-		r.step, fit = cookieOutputStep(out, r.effects, m, w.decodeLimit())
+		r.step, fit = cookieOutputStep(out, r.effects, m.cookieContext(), w.decodeLimit())
 		if r.step.Stage == fielddecision.CookieSettled {
 			r.ready = false
 			w.batchStart = i + 1
