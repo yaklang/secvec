@@ -21,7 +21,8 @@ func TestHTTPWordDecisionBounds(t *testing.T) {
 		{HTTPWord{Length: 40, Preview: true}, false},
 	} {
 		var d HTTPWords
-		if d.Add(tc.w) != tc.proceed || tc.w.LowerTail && d.LowerTail != tc.w.Length {
+		d, proceed := d.Add(tc.w)
+		if proceed != tc.proceed || tc.w.LowerTail && d.LowerTail != tc.w.Length {
 			t.Fatalf("word boundary %d changed", i)
 		}
 	}
@@ -41,7 +42,9 @@ func TestHTTPWordDecisionDelays(t *testing.T) {
 		{HTTPWord{Length: 8, PathHit: true}, false, true, false},
 	} {
 		var d HTTPWords
-		if !d.Add(c.w) || !d.Add(HTTPWord{Length: 5}) || !d.Accept(false, false, false, false) ||
+		d, first := d.Add(c.w)
+		d, next := d.Add(HTTPWord{Length: 5})
+		if !first || !next || !d.Accept(false, false, false, false) ||
 			d.Accept(true, false, false, false) == c.dot || d.Accept(false, true, false, false) == c.path ||
 			d.Accept(false, false, true, false) == c.sep || d.Accept(false, false, false, true) {
 			t.Fatalf("deferred condition %d changed", i)

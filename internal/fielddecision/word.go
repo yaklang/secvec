@@ -18,18 +18,18 @@ type HTTPWords struct {
 	ifDot, ifPath, ifSep bool
 }
 
-func (s *HTTPWords) Add(w HTTPWord) bool {
+func (s HTTPWords) Add(w HTTPWord) (HTTPWords, bool) {
 	n := w.Length
 	if w.LowerTail {
 		s.LowerTail = n
 	}
 	if w.Preview || n >= 3 && n <= 10 && w.Action || w.BaseHit && (n < 3 || n > 48 || !w.Exact) {
-		return false
+		return s, false
 	}
 	s.ifDot = s.ifDot || w.Number && (n > 1 && w.LeadingZero || n <= 3 && w.Reserved)
 	s.ifSep = s.ifSep || n == 2 && w.Pair
 	s.ifPath = s.ifPath || w.PathHit
-	return true
+	return s, true
 }
 
 func (s HTTPWords) Accept(dot, path, separator, blockedPair bool) bool {

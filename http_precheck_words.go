@@ -40,13 +40,15 @@ func compileHTTPPreWords(exact *ragel.ExactWords) *ragel.WordReduction {
 type httpPreWords struct{ fielddecision.HTTPWords }
 
 func (s *httpPreWords) observe(w ragel.WordFacts) bool {
-	return s.Add(fielddecision.HTTPWord{
+	var ok bool
+	s.HTTPWords, ok = s.Add(fielddecision.HTTPWord{
 		Length: w.End - w.Start, LowerTail: w.Final && w.Tags&wordNonLower == 0,
 		Number: w.Tags&wordNonDigit == 0, LeadingZero: w.LeadingZero,
 		Reserved: w.SmallDecimal && isReservedIPFirstOctet(int(w.Decimal)),
 		Preview:  w.Preview, Pair: w.Prefix != 0, Action: w.Whole != 0,
 		BaseHit: w.Hits&wordBaseHit != 0, PathHit: w.Hits&wordPathHit != 0, Exact: w.Exact != 0,
 	})
+	return ok
 }
 
 // The first prefix is case sensitive. The second uses the same ASCII
