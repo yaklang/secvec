@@ -74,9 +74,11 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 	if v.High != 0 || !t.Decoded && t.URLBytes != 0 {
 		return
 	}
-	var layer, clearIdentifier bool
+	var layer bool
+	var d ragel.ViewProfile
 	if t.Decoded {
-		d, committed := out.Profile(ragel.TrackDecoded)
+		var committed bool
+		d, committed = out.Profile(ragel.TrackDecoded)
 		if !committed || d.High != 0 {
 			return
 		}
@@ -88,11 +90,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 			!simpleEscapeSpelling(out.Literals(ragel.TrackRaw)) {
 			return fielddecision.CookieStep{Stage: fielddecision.CookieProject}, 0
 		}
-		if m.identifier && layer && t.SingleURL && d.UTF8 && plainCookieIdentifier(&d.Mask) {
-			bits, known := out.Literals(ragel.TrackDecoded).Bits()
-			clearIdentifier = d.Width < 5 || known && bits&(1<<factPrototype) == 0 &&
-				!maskHas(&d.Mask, '[') && !maskHas(&d.Mask, ']')
-		}
+
 	}
 	env, known := out.Envelope(ragel.TrackRaw)
 	if !known {
@@ -120,17 +118,23 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 	next.SingleLayer = layer
 	if m.identifier {
 		if next.Stage == fielddecision.CookieInspect && m.name&cookieNameKey == 0 && t.Backslashes == 0 &&
-			(!t.Decoded || clearIdentifier) {
+			(!t.Decoded || layer && t.SingleURL && d.UTF8 && plainCookieIdentifier(&d.Mask) && cookieTrackKeyFree(out, ragel.TrackDecoded, &d)) {
 			next.Stage = fielddecision.CookieSettled
 			fit = 1
 		}
 		return
 	}
-	if t.Decoded || !m.value {
-		return
-	}
 	if next.Stage != fielddecision.CookieInspect || m.nameBinding == 0 || m.nameBinding.affectsValue() ||
 		m.attachment || t.Backslashes != 0 || n < 5 || n > 4096 {
+		return
+	}
+	if m.pair {
+		if m.name&cookieNameKey == 0 && m.argument == 0 {
+			fit = cookiePairOutput(out, &next, fx, &t, &v, &d, &env)
+		}
+		return
+	}
+	if t.Decoded || !m.value {
 		return
 	}
 	x := &v.Mask
@@ -191,7 +195,7 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 			if m.identifier {
 				w.skipZeroSignalIdentifier(i, out.Width())
 			} else {
-				w.skipZeroSignalValueStats(i, out.Width(), LocCookie, w.frame.batch.slots[i].name, uint8(DimAlphaIdentPurity+1), fit, nil)
+				w.skipZeroSignalValueStats(i, out.Width(), LocCookie, w.frame.batch.slots[i].name, cookieVectorShape(r.step.Layout), fit, nil)
 			}
 			return ragel.RegionResolved
 		}

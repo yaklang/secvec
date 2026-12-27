@@ -23,7 +23,16 @@ type CookieLane struct {
 	NeedsPercentProof                                  bool
 }
 
+type CookieLayout uint8
+
+const (
+	CookieAlpha CookieLayout = iota
+	CookieNatural
+	CookieStructured
+)
+
 type CookieStep struct {
+	Layout                              CookieLayout
 	Stage                               CookieStage
 	RawShape, DecodedShape              bool
 	MorphChecked, Captured, SingleLayer bool

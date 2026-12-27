@@ -323,3 +323,66 @@ func TestCookieNameOutputNeverVisitsOriginal(t *testing.T) {
 		}
 	}
 }
+
+func TestCookiePairDischargeHonorsRolesAndLayout(t *testing.T) {
+	e := getRulesEngine()
+	ep := compileHTTPFieldEffects(e)
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		w := &HTTPRegionWorkspace{engine: e, sparseActive: true, effectPlan: ep}
+		var err error
+		w.scanner, err = p.NewRegionScanner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.scanner.Close()
+		w.receive = w.resolveCookie
+		w.context.screen = true
+		w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
+		w.views.groups = make(map[httpGroup]httpGroupStats)
+		spellings := []string{"theme=green", "theme=soft%20mint", "theme=green", "theme=soft%20mint", "theme=green", "theme=green", "theme=soft#", "theme=book%23"}
+		seen := [8]bool{}
+		w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
+			if i < 2 {
+				t.Fatalf("settled pair reached raw callback %d", i)
+			}
+			seen[i] = true
+		}
+		if err = w.beginFields(ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, EnableMorpheme: true, LazyMorpheme: true}); err != nil {
+			t.Fatal(err)
+		}
+		w.scanner.ReuseEqualRegions()
+		for i, s := range spellings {
+			m := httpFieldMeta{component: httpPair, nameBinding: bindingReady, cookieName: cookieNameBound}
+			switch i {
+			case 2:
+				m.cookieName = 0
+			case 3:
+				m.cookieName |= cookieNameKey
+			case 4:
+				m.truncated = true
+			case 5:
+				m.nameBinding |= bindingType
+			}
+			w.views.fields = append(w.views.fields, m)
+			w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: LocCookie, name: "theme"})
+			if err = w.scanner.OutputNext(ragel.RegionIdentity{Role: cookiePairRole, RawStart: i * 32}, false); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := w.scanner.Push(i, []byte(s)); err != nil || !ok {
+				t.Fatal(i, err)
+			}
+		}
+		if _, err = w.scanner.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		for i := range seen {
+			if seen[i] != (i >= 2) {
+				t.Fatalf("role or completeness lost at %d", i)
+			}
+		}
+		a, b := w.views.fields[0], w.views.fields[1]
+		if a.shape != DimAlphaIdentPurity+1 || a.fit != .22 || b.shape != DimNaturalTextLike+1 || b.fit != .8 || b.layers != 1 || w.zeroSignalSkipped != 2 {
+			t.Fatalf("shape %d %d fit %g %g depth %d", a.shape, b.shape, a.fit, b.fit, b.layers)
+		}
+	}
+}
