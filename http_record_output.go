@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 // The receiver cannot access the parent workspace, the request or a
@@ -11,6 +12,8 @@ import (
 // The role and wire span belong to the submitted field, never to an
 // equal value that happened to share this scan.
 type cookieRecordOutput struct {
+	plan    *ragel.EffectPlan
+	effects fielddecision.Effects
 	index   int
 	role    ragel.Role
 	wire    HTTPFieldSpan
@@ -19,7 +22,7 @@ type cookieRecordOutput struct {
 }
 
 func (r *cookieRecordOutput) receive(out ragel.RegionOutput) {
-	*r = cookieRecordOutput{index: out.Index(), role: out.Role(), ready: true}
+	*r = cookieRecordOutput{plan: r.plan, effects: fieldEffects(out.Effects(r.plan)), index: out.Index(), role: out.Role(), ready: true}
 	if span, known := out.Range(ragel.TrackRaw, 0, out.Width()); known {
 		r.wire = HTTPFieldSpan{Start: span.RawStart, End: span.RawEnd}
 	}

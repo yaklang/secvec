@@ -6,7 +6,6 @@ import (
 	"math"
 	"math/bits"
 	"strings"
-	"sync"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/morpheme"
@@ -19,18 +18,6 @@ func unsafeStrBytes(s string) []byte {
 		return nil
 	}
 	return unsafe.Slice(unsafe.StringData(s), len(s))
-}
-
-var (
-	sparsePostRejectOnce sync.Once
-	sparsePostRejectData [ragel.FlagWords]uint64
-)
-
-func getSparsePostRejectFlags(e *payloadRulesEngine) *[ragel.FlagWords]uint64 {
-	sparsePostRejectOnce.Do(func() {
-		sparsePostRejectData = sparseTextRejectFlags(e)
-	})
-	return &sparsePostRejectData
 }
 
 func hasNestedOrDensePercentEncoding(raw []byte) bool {
@@ -163,6 +150,7 @@ func isProxyTrustHeaderName(name string) bool {
 }
 
 type postC99EvalCache struct {
+	effects                                  fielddecision.Effects
 	cookieFacts                              [2]cookieViewFacts
 	index                                    int
 	head                                     [2]uint8
@@ -187,7 +175,7 @@ func (w *HTTPRegionWorkspace) cachedPostC99MorphCleanNoExec(index int, sc *ragel
 	if w.postCache.index == index && w.postCache.morphChecked {
 		return w.postCache.rawShape, w.postCache.decShape, w.postCache.morphOK
 	}
-	rawShape, decShape, ok = w.isPostC99MorphCleanNoExec(sc)
+	rawShape, decShape, ok = w.fieldEffects(index, sc).Sparse(false)
 	if w.postCache.index != index {
 		w.resetPostC99Cache(index)
 	}
@@ -1506,22 +1494,6 @@ func sparseThreatSlotMask(f *payloadSlotIDs) (out [ragel.MaxSlots / 64]uint64) {
 	return
 }
 
-func sparseFieldEffects(eng *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
-	if sc.ZeroDecisionEffects() {
-		return false, false
-	}
-	threatSlots := sparseThreatSlotMask(&eng.slots)
-	shape, hasSlot, chains := sc.TrackEffects(tr, &eng.wordReject, &threatSlots)
-	if hasSlot {
-		return false, true
-	}
-	n := eng.prog.NumChains()
-	if n <= 64 {
-		return shape, chains != 0
-	}
-	return shape, hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
-}
-
 func sparseTextRejectFlags(e *payloadRulesEngine) [ragel.FlagWords]uint64 {
 	m := e.primitiveFlags
 	for i := range m {
@@ -1546,66 +1518,6 @@ func sparseTextRejectFlags(e *payloadRulesEngine) [ragel.FlagWords]uint64 {
 		m[f.urlAuthCue>>6] &^= 1 << (f.urlAuthCue & 63)
 	}
 	return m
-}
-
-// isPostC99MorphCleanNoExec certifies in O(1) that the single-pass C99 scan fired zero
-// attack chains, zero primitive/textReject flags, zero threat slots, zero URL authority registers,
-// zero Base64 chains/serialization magic, and zero executable/template/header-transition flags.
-func (w *HTTPRegionWorkspace) isPostC99MorphCleanNoExec(sc *ragel.Scratch) (rawShape, decShape, ok bool) {
-	return w.isPostC99MorphCleanCore(sc, false)
-}
-
-func (w *HTTPRegionWorkspace) isPostC99MorphCleanAllowURL(sc *ragel.Scratch) bool {
-	_, _, ok := w.isPostC99MorphCleanCore(sc, true)
-	return ok
-}
-
-func (w *HTTPRegionWorkspace) isPostC99MorphCleanCore(sc *ragel.Scratch, allowURLReg bool) (rawShape, decShape, ok bool) {
-	e := w.engine
-	st := &sc.Stats
-	if st.B64Len > 0 {
-		if sc.TrackActiveChainMask(ragel.TrackBase64) != 0 || sc.TrackHasFlag(ragel.TrackBase64, e.flags.javaSerMagic) {
-			return false, false, false
-		}
-	}
-	if sc.ZeroDecisionEffects() {
-		return false, false, true
-	}
-	reject := getSparsePostRejectFlags(e)
-	var full bool
-	rawShape, full = sparseFieldEffects(e, sc, ragel.TrackRaw)
-	if full || (rawShape && sc.TrackHasAnyFlag(ragel.TrackRaw, reject)) {
-		return false, false, false
-	}
-	activeTr := ragel.TrackRaw
-	if st.HasDecoded {
-		decShape, full = sparseFieldEffects(e, sc, ragel.TrackDecoded)
-		if full || (decShape && sc.TrackHasAnyFlag(ragel.TrackDecoded, reject)) {
-			return false, false, false
-		}
-		activeTr = ragel.TrackDecoded
-	}
-	if !allowURLReg && (rawShape || decShape) {
-		if e.urlRegisterActive(sc, ragel.TrackRaw) || (st.HasDecoded && e.urlRegisterActive(sc, ragel.TrackDecoded)) {
-			return false, false, false
-		}
-	}
-	if sc.TrackHasFlag(activeTr, e.flags.httpExecutable) ||
-		sc.HasFlag(e.flags.headerTransition) ||
-		sc.HasFlag(e.flags.templateRuntime) ||
-		sc.HasFlag(e.flags.sliceProgram) ||
-		sc.HasFlag(e.flags.nativeWord) ||
-		sc.HasFlag(e.flags.nativeBinding) ||
-		sc.TrackReg(ragel.TrackRaw, e.regs.scalarLaunch) != 0 ||
-		(st.HasDecoded && sc.TrackReg(ragel.TrackDecoded, e.regs.scalarLaunch) != 0) {
-		return false, false, false
-	}
-	if sc.TrackReg(ragel.TrackRaw, e.regs.activeMarkup) != 0 ||
-		sc.TrackReg(ragel.TrackRaw, e.regs.attributeEnd) != 0 ||
-		(st.HasDecoded && sc.TrackReg(ragel.TrackDecoded, e.regs.attributeEnd) != 0) {
-		return false, false, false
-	}
-	return rawShape, decShape, true
 }
 
 func (w *HTTPRegionWorkspace) trySkipSharedPostC99ZeroSignalRun(first int, copies uint8, sc *ragel.Scratch) bool {
@@ -1671,7 +1583,7 @@ func (c *postC99EvalCache) nextShared(index int) {
 		return
 	}
 	prev := c.cookieFacts
-	*c = postC99EvalCache{index: index, morphChecked: c.morphChecked, morphOK: c.morphOK, rawShape: c.rawShape, decShape: c.decShape}
+	*c = postC99EvalCache{index: index, effects: c.effects, morphChecked: c.morphChecked, morphOK: c.morphOK, rawShape: c.rawShape, decShape: c.decShape}
 	for tr := range prev {
 		x := prev[tr]
 		c.cookieFacts[tr] = cookieViewFacts{assignments: x.assignments, fileKnown: x.fileKnown, fileEvidence: x.fileEvidence}

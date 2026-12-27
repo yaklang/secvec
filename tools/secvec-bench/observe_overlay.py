@@ -653,7 +653,7 @@ defer func(){svprobe.Extent("percent.consume",src,p,readProbe)}()""")
     output = patch(output, at, at + """
   outerProbe:=svprobe.Tracks(index,data,sc.NormBytes(),sc.B64Bytes())
   roleProbe:="cookie"
-  switch b.field.Role {case 17:roleProbe="key";case 18:roleProbe="pair"}
+  switch b.field.Role {case 17:roleProbe="key";case 18:roleProbe="pair";case 19:roleProbe="orphan"}
   svprobe.Role(roleProbe,"output")
   svprobe.Add("output."+roleProbe,len(data))""")
     at = "if b.exclusive || s.visit == nil {"
@@ -694,6 +694,10 @@ def track_readers(sources):
             ("mr/http_start", "r.Next(b, true, out)", "b")):
         sources[file] = patch(sources[file], "_, _, _ = " + expression,
                               f'usedProbe,_,_:={expression}\nsvprobe.Prefix("message.start",{source},usedProbe)')
+    sources["mr/word_reduction"] = inject(sources["mr/word_reduction"], "Feed",
+        'beforeProbe:=s.Read;defer func(){svprobe.Extent("word.reduce",chunk,s.reduction,s.Read-beforeProbe)}()')
+    sources["mr/effect_plan"] = inject(sources["mr/effect_plan"], "Project",
+        'if p!=nil&&sc!=nil{svprobe.Add("effects.group",sc.Stats.BytesTotal)}')
     # The wire Cookie cursor shares a physical line with header.split.
     # Only CloseCookie owns its range. Detached cursors read independently.
     at = "func (c *CookieBatch) Next(out *CookieEvent, names *CookieNames, extra bool) bool {"

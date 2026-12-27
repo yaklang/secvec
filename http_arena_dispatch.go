@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 const (
@@ -284,15 +285,15 @@ type behaviorExec uint16
 // shortcut, and either vetoes the full program shortcut. HasFlag includes
 // Base64, even when neither scalar consumer can use a decoded view.
 const (
-	execZeroEffects behaviorExec = 1 << iota
-	execChecked
-	execHeader
-	execNative
-	execProgram
-	execRawHTTP
-	execDecodedHTTP
-	execRawOperation
-	execDecodedOperation
+	execZeroEffects      = behaviorExec(fielddecision.ExecZero)
+	execChecked          = behaviorExec(fielddecision.ExecChecked)
+	execHeader           = behaviorExec(fielddecision.ExecHeader)
+	execNative           = behaviorExec(fielddecision.ExecNative)
+	execProgram          = behaviorExec(fielddecision.ExecProgram)
+	execRawHTTP          = behaviorExec(fielddecision.ExecRawHTTP)
+	execDecodedHTTP      = behaviorExec(fielddecision.ExecDecodedHTTP)
+	execRawOperation     = behaviorExec(fielddecision.ExecRawOperation)
+	execDecodedOperation = behaviorExec(fielddecision.ExecDecodedOperation)
 
 	execGlobal = execHeader | execNative | execProgram
 	execHTTP   = execRawHTTP | execDecodedHTTP
@@ -300,45 +301,8 @@ const (
 	execBoth   = execRaw | execDecodedHTTP | execDecodedOperation
 )
 
-// Read each signal at most once. An operation on the raw track vetoes
-// both launch checks; only the selected track supplies HTTP execution
-// in captureObfuscation. A zero value means demand was deferred.
 func (w *HTTPRegionWorkspace) readBehaviorExec(index int, sc *ragel.Scratch, needOperations bool) behaviorExec {
-	x := execChecked
-	e := w.engine
-	f := &e.flags
-	decoded := sc.Stats.HasDecoded
-	// Only isPostC99MorphCleanCore(false) certifies the five global flags,
-	// both launch registers and HTTP on the active track. A morphology
-	// witness alone does not. The cache is reset on every field visit.
-	proven := w.postCache.index == index && w.postCache.morphChecked && w.postCache.morphOK && sc == w.embed.sc
-	if (decoded || !proven) && sc.TrackHasFlag(ragel.TrackRaw, f.httpExecutable) {
-		x |= execRawHTTP
-	}
-	if !proven {
-		if decoded && sc.TrackHasFlag(ragel.TrackDecoded, f.httpExecutable) {
-			x |= execDecodedHTTP
-		}
-		if sc.HasFlag(f.headerTransition) {
-			return x | execHeader
-		}
-		if sc.HasFlag(f.nativeWord) || sc.HasFlag(f.nativeBinding) {
-			return x | execNative
-		}
-		if sc.HasFlag(f.templateRuntime) || sc.HasFlag(f.sliceProgram) {
-			return x | execProgram
-		}
-	}
-	if !needOperations || (x&execRawHTTP != 0 && (!decoded || x&execDecodedHTTP != 0)) {
-		return x
-	}
-	if (!proven && sc.TrackReg(ragel.TrackRaw, e.regs.scalarLaunch) != 0) || sc.TrackHasFlag(ragel.TrackRaw, f.interruptedClause) {
-		return x | execRawOperation
-	}
-	if decoded && ((!proven && sc.TrackReg(ragel.TrackDecoded, e.regs.scalarLaunch) != 0) || sc.TrackHasFlag(ragel.TrackDecoded, f.interruptedClause)) {
-		x |= execDecodedOperation
-	}
-	return x
+	return behaviorExec(w.fieldEffects(index, sc).Execution(needOperations))
 }
 
 func (x behaviorExec) quiet(hasNorm bool) bool {

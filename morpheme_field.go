@@ -547,7 +547,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			(c.evidence.Kind == 0 && (litMask&^jsonClosedStringSafeLamps) == 0 &&
 				!message && allowEscJSON && !pattern && !compact && !mapping && !binding && !service && !linePair &&
 				!memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation && !application && !transfer &&
-				w.embed.sc != nil && (w.embed.sc.ZeroDecisionEffects() || w.isPostC99MorphCleanAllowURL(w.embed.sc)))
+				w.embed.sc != nil && (w.embed.sc.ZeroDecisionEffects() || w.allowURLFieldEffects(index, w.embed.sc)))
 		if canL2JSON && len(raw) <= 262144 {
 			var jsonView []byte
 			jsonLayoutEsc := false

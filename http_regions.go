@@ -139,6 +139,7 @@ type HTTPRegionWorkspace struct {
 	budget                        httpRegionBudget
 	views                         httpParamViews
 	totals                        httpFieldTotals
+	effectPlan                    *ragel.EffectPlan
 	scanner                       *ragel.RegionScanner
 	fieldPlans                    [4]*ragel.RegionPlan
 	visit                         ragel.RegionVisitor
@@ -286,6 +287,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	if w.scanner == nil {
 		w.engine = getRulesEngine()
+		w.effectPlan = defaultHTTPFieldEffects()
 		scanner, err := w.engine.prog.NewRegionScanner()
 		if err != nil {
 			return HTTPRegionReport{}, err
@@ -647,7 +649,7 @@ func (w *HTTPRegionWorkspace) decodeLimit() int {
 // and deferred key receiver. Never retain input, policy or message limits
 // in a profile. A custom budget or content observer binds its own options.
 func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
-	w.cookieOutput = cookieRecordOutput{}
+	w.cookieOutput = cookieRecordOutput{plan: w.effectPlan}
 	if err := w.bindFieldPlan(opts); err != nil {
 		return err
 	}
@@ -1168,13 +1170,14 @@ func (w *HTTPRegionWorkspace) beginRun(first int, head *httpFieldMeta) {
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
+	w.resetPostC99Cache(i)
 	if output := &w.cookieOutput; output.ready {
 		output.ready = false
 		if output.index == i && output.role == cookieOutputRole(&w.views.fields[i]) {
+			w.postCache.effects = output.effects
 			w.fieldViews(&w.views.fields[i]).records = &output.records
 		}
 	}
-	w.resetPostC99Cache(i)
 	w.batchStart = i + 1
 	if head := &w.views.fields[i]; head.copies != 0 {
 		w.beginRun(i, head)
@@ -1279,6 +1282,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
 		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending, w.wireProjection(meta, &sc.Stats))
 		if w.refocus && sc.Stats.BytesTotal < len(raw) {
+			w.resetPostC99Cache(i) // a different interval now owns the lane
 			w.refocused++
 		}
 		finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
@@ -1396,7 +1400,9 @@ func (w *HTTPRegionWorkspace) observeRun(first int, copies uint8, sc *ragel.Scra
 
 func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, sc *ragel.Scratch, prefix *PVec2x, pending *pendingSpectrum) {
 	for i := start; i < end; i++ {
+		effects := w.postCache.effects
 		w.resetPostC99Cache(i)
+		w.postCache.effects = effects
 		// The lane and spelling are equal by construction. Rebind only
 		// value facts. Role, labels and policy belong to this occurrence.
 		if (!captured || i != start) && i > 0 {
