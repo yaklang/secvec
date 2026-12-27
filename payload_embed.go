@@ -7,31 +7,10 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
-// 6 byte-level syntax role classes for the 6x6 Markov transition spectrum:
-// 0=Alpha, 1=Digit, 2=Quote, 3=Bracket, 4=Op/Punct, 5=Space/Ctrl
-const (
-	synAlpha   = 0
-	synDigit   = 1
-	synQuote   = 2
-	synBracket = 3
-	synOp      = 4
-	synSpace   = 5
-)
-
 var syntaxRoleLUT [256]uint8
 
 func syntaxRole(b byte) int {
 	return int(syntaxRoleLUT[b])
-}
-
-func clamp01(x float64) float32 {
-	if x <= 0 {
-		return 0
-	}
-	if x >= 1 {
-		return 1
-	}
-	return float32(x)
 }
 
 func isWordByte(b byte) bool {
@@ -335,15 +314,6 @@ func cleanDigest(raw []byte, exact *[2]uint64) bool {
 	}
 	return false
 }
-
-// The strict scalar gates admit at most 64 bytes. That also bounds each
-// byte lane of their packed transition accumulators to 63.
-var scalarLenLog = func() (a [65]float32) {
-	for i := range a {
-		a[i] = clamp01(math.Log1p(float64(i)) / math.Log1p(4096.0))
-	}
-	return
-}()
 
 // Integer and fractional forms share their entire digit prefix. The
 // decimal-only consumers deliberately ignore the fractional output.
@@ -1218,16 +1188,6 @@ func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCate
 	projectViewSketch(v, st, normalized, base64, pending)
 }
 
-// Decimal scalars stop at 24 bytes. The longest accepted hex digest
-// needs 62 rolling keys. The first key is a trigram and each
-// subsequent key also contains the three-byte suffix. Neither the
-// ranker nor the winners need to read the input a second time.
-const (
-	maxPendingDecimal = 24
-	maxPendingScalar  = 64
-	maxPendingRaw     = 768
-)
-
 type rollingGramKeys [maxPendingScalar - 2]uint32
 
 type pendingSpectrum struct {
@@ -1360,14 +1320,6 @@ func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b6
 	}
 }
 
-// projectSyntaxSpectrum projects the 6x6 byte-role Markov transitions together with the
-// 12x12 minirehs/ragel operator Bigram transition matrix into the 8 grey-box dimensions [40..47].
-// Uses exact zero-sum, pairwise-orthogonal rows from a 36x36 Paley Hadamard matrix and H16 rows.
-var hadamard36Masks = [TransitionDimCount]uint64{
-	0xd18b3462f, 0xa316a8c5f, 0x462d918bf, 0x8c5b2317d,
-	0x2e747462d, 0x5ce868c5b, 0xb9d0518b7, 0x73a0e316d,
-}
-
 var hadamard36ColMask [36]uint8
 var hadamard36Packed [36]uint64
 
@@ -1384,17 +1336,6 @@ func init() {
 		hadamard36ColMask[t] = m
 	}
 	initScalarTables()
-}
-
-// Each lane counts the positive transitions in one Hadamard row.
-// The observed sum can differ from the normalization denominator.
-func writePackedSpectrum(packed uint64, sum, total int, dst []float32) {
-	scale := 1.5 / float64(maxInt(total, 1))
-	for k := range TransitionDimCount {
-		v := float64(2*int(byte(packed))-sum) * scale
-		dst[k] = float32(min(1.0, max(-1.0, v)))
-		packed >>= 8
-	}
 }
 
 func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.MaxCategories][ragel.MaxCategories]uint16, dst []float32) {
@@ -1619,24 +1560,6 @@ func IsBenignConfigOrLogBlock(s string) bool {
 	return ok
 }
 
-func computeNaturalTextLike(origLen int, validUTF8 bool, highBytes, alphas, vowels, spaces, symbols int) float32 {
-	if !validUTF8 || origLen < 6 {
-		return 0
-	}
-	fn := float64(origLen)
-	symRatio := float64(symbols) / fn
-	if highBytes >= 6 && symRatio < 0.15 {
-		return clamp01(0.65 + 0.35*(float64(highBytes)/fn))
-	}
-	if spaces >= 1 && float64(alphas)/fn >= 0.50 && symRatio < 0.15 {
-		vRatio := float64(vowels) / math.Max(float64(alphas), 1.0)
-		if vRatio >= 0.22 && vRatio <= 0.58 {
-			return clamp01(0.60 + math.Min(0.40, float64(spaces)/fn*2.0))
-		}
-	}
-	return 0
-}
-
 var (
 	entropyLog2LUT   [4097]float64
 	entropyCLog2CLUT [4097]float64
@@ -1826,19 +1749,6 @@ func sketchGram4(g uint64, dst *[SketchDimCount]float32) {
 	h := (g ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
 	h ^= h >> 29
 	dst[int(h%SketchDimCount)] += signedGram(.75, h>>6)
-}
-
-func normalizeGram(dst *[SketchDimCount]float32) {
-	var sq float64
-	for _, x := range dst {
-		sq += float64(x * x)
-	}
-	if sq > 1e-12 {
-		inv := float32(1.0 / math.Sqrt(sq))
-		for i := range dst {
-			dst[i] *= inv
-		}
-	}
 }
 
 func shortGram(gram uint32, n int, dst *[SketchDimCount]float32) {

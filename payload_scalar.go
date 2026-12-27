@@ -3,25 +3,7 @@ package secvec
 import (
 	"math"
 	"math/bits"
-	"runtime"
 )
-
-// The existing gates allow at most 64 ASCII bytes. Summing eight
-// byte-sized counters in one word cannot carry into a neighboring lane.
-type scalarCounts uint64
-
-const (
-	scDigits = 8 * iota
-	scLower
-	scUpper
-	scHex
-	scVowels
-	scFlips
-	scAlphaPairs
-	scSwitches
-)
-
-func (s scalarCounts) get(shift uint) int { return int(byte(s >> shift)) }
 
 type scalarSymbol struct {
 	counts scalarCounts
@@ -144,41 +126,6 @@ func initScalarTables() {
 		}
 	}
 }
-
-// Scalar features are finite ratios. On arm64 these bounds compile to
-// FMAXD and FMIND. Keep the division and both bounds in float64 so that
-// feature rounding still happens exactly once, at the final conversion.
-func clampScalar01(x float64) float32 {
-	if runtime.GOARCH == "arm64" {
-		return float32(min(1., max(0., x)))
-	}
-	return clamp01(x)
-}
-
-func scalarDivergence(length, headDigits, headOps, digits, ops int) float32 {
-	h := length / 2
-	if h < 4 {
-		return 0
-	}
-	t := length - h
-	tailDigits, tailOps := digits-headDigits, ops-headOps
-	// Use the original role order and denominators. Only alpha,
-	// digit and operator roles are possible on the scalar path.
-	l1 := math.Abs(float64(h-headDigits-headOps)/float64(h) - float64(t-tailDigits-tailOps)/float64(t))
-	l1 += math.Abs(float64(headDigits)/float64(h) - float64(tailDigits)/float64(t))
-	l1 += math.Abs(float64(headOps)/float64(h) - float64(tailOps)/float64(t))
-	return clampScalar01(l1 * .5)
-}
-
-type scalarKind uint8
-
-const (
-	cleanHex scalarKind = iota
-	cleanIdent
-	cleanNumber
-	cleanDotTilde
-	cleanTimestamp
-)
 
 // projectScalar receives only prevalidated scalars and a zero destination.
 // Count, project and hash in the same traversal. Initial zero history
