@@ -27,7 +27,7 @@ func TestCookieLinkedBookLabels(t *testing.T) {
 	}
 	spec := cookieplan.LinkedOperands()
 	spec.Forms = cookieplan.LinkedForms("album", "note", "~", "owner")
-	g, err = g.WithComparedFragmentSuffixes(spec)
+	g, err = g.WithStreamingFragmentComparison(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +64,26 @@ func TestCookieLinkedBookLabels(t *testing.T) {
 	}
 	text := data.String()
 	raw := []byte(text)
+	stream := g.Reader(nil)
+	seen := 0
+	for j := 0; j < len(raw); j++ {
+		one := [1]byte{raw[j]}
+		var ev ragel.CookieEvent
+		used, ok := stream.Next(one[:], j == len(raw)-1, false, &ev)
+		one[0] = 0
+		if used != 1 {
+			t.Fatal("stream cursor")
+		}
+		if ok {
+			if seen >= len(records) || ev.Has(cookieplan.LinkUnknown) || ev.Has(cookieplan.LinkEqual) != records[seen].equal || ev.Has(cookieplan.LinkDifferent) == records[seen].equal {
+				t.Fatalf("stream proof %d", seen)
+			}
+			seen++
+		}
+	}
+	if seen != len(records) {
+		t.Fatal("stream events", seen)
+	}
 	c := g.Read(raw)
 	var e ragel.CookieEvent
 	for i, r := range records {

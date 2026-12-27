@@ -189,7 +189,7 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 			p, err = p.WithFragmentPrefixLimit(ragel.CookiePrefixLimit{On: Redirect, Separator: '>', Trim: " \t\r\n\v\f", MaxBytes: 128})
 		}
 		if err == nil {
-			p, err = p.WithComparedFragmentSuffixes(LinkedOperands(), Suffixes()...)
+			p, err = p.WithStreamingFragmentComparison(LinkedOperands(), Suffixes()...)
 		}
 		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
