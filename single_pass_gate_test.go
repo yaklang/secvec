@@ -20,7 +20,7 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"payload_field_decode.go",
 		"field_projections.go", "destination_plan.go",
 		"field_literals.go", "field_binding.go",
-		"http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_form_plan.go",
+		"http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_cookie_apply.go", "field_schema.go", "http_parameter_schema.go", "http_form_plan.go",
 		"island_words.go",
 		"island_symbols.go",
 		"payload_primitives.go",
@@ -33,7 +33,8 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		"document.go",
 		"segmenter.go",
 		"canonical.go",
-		"compiled_rules.go",
+		"compiled_rules.go", "http_header_values.go", "http_schema.go", "program_classes.go",
+		"vector_math.go", "fact_plan.go", "fact_input.go", "fact_terminal.go", "fact_project.go", "fact_cookie.go", "fact_session.go", "fact_prediction.go", "fact_scalar.go",
 	}
 	ruleFiles, err := filepath.Glob("rules_*.go")
 	if err != nil {
@@ -200,7 +201,7 @@ func TestRelativeReferenceGuard(t *testing.T) {
 // substring matcher here would undo the work sharing between consumers.
 func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, name := range []string{"field_literals.go", "scalar_record_plan.go", "http_scalar_plan.go", "http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_form_plan.go", "field_projections.go", "field_binding.go", "field_name_plan.go", "http_fast_ascii.go", "destination_plan.go", "island_words.go"} {
+	for _, name := range []string{"field_literals.go", "scalar_record_plan.go", "http_scalar_plan.go", "http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_plan.go", "http_cookie_apply.go", "field_schema.go", "http_parameter_schema.go", "http_form_plan.go", "field_projections.go", "field_binding.go", "field_name_plan.go", "http_fast_ascii.go", "destination_plan.go", "island_words.go"} {
 		f, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -223,7 +224,7 @@ func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 							break
 						} // compile-time byte classes
 					}
-					pairCursor := name == "http_cookie_plan.go" && fn.Name.Name == "consumeCookiePairs" || name == "http_form_plan.go" && fn.Name.Name == "extractPairs"
+					pairCursor := name == "http_cookie_apply.go" && fn.Name.Name == "consumeCookiePairs" || name == "http_form_plan.go" && fn.Name.Name == "extractPairs"
 					if loop, ok := v.(*ast.ForStmt); ok && pairCursor {
 						if call, ok := loop.Cond.(*ast.CallExpr); ok {
 							if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Next" {

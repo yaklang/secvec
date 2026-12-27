@@ -53,40 +53,15 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			pb.stats.CookieFragments++
 			if screen {
 				pb.current.cookieFragment = true
-				decision := fielddecision.DecideCookieFragment(fielddecision.CookieFragment{
-					Start: item.Start, End: item.End, Equal: item.Equal, First: item.First,
-					Terminal: item.Has(cookieTerminal), Simple: item.Has(cookieSimple),
-					Delay: item.Has(cookieDelay), Joined: item.Has(cookieJoined),
-					CompoundCue: item.Has(cookieCompoundCue),
-				})
-				pb.current.terminalCommand = decision == fielddecision.FragmentPresent
-				if decision == fielddecision.FragmentNeedsCompound {
-					span := item.FragmentSpan
-					plan := fielddecision.ResolveCookieOperands(fielddecision.CookieOperands{
-						Width: item.End - item.Start, Staged: item.Has(cookieStaged), Redirect: item.Has(cookieRedirect),
-						Launch:  fielddecision.CookieLaunchPossible(item.Has(cookieLaunch), item.PrefixExcluded, item.Has(cookieDynamicHead)),
-						Joined:  item.Has(cookieJoined) || item.Has(cookiePrefixedJoin),
-						Wrapper: item.Has(cookieWrapper), Ping: item.Has(cookiePing), Transfer: item.Has(cookieTransfer),
-					}, fielddecision.CookieOperandDetail{
-						Named: item.Has(cookieJoinName), Balanced: item.Has(cookieJoinBalanced), Inert: item.Has(cookieJoinInert),
-						LeftWithinLimit: item.PrefixWithinLimit,
-						Host:            item.Has(cookieHostComplete), HostLetter: item.Has(cookieHostLetter), IPv4: item.Has(cookieHostIPv4),
-						Reference: item.Has(cookieReferenceComplete),
-						Direct:    item.Has(cookieMakeBody),
-						Start:     span.Start, End: span.End,
-						Simple: span.Forms&operandSimple != 0, Staged: span.Forms&operandStage != 0, Launch: span.Forms&operandLaunch != 0,
-					})
-					plan = fielddecision.ResolveCookieEquality(plan,
-						item.Has(cookieLinkUnknown), item.Has(cookieLinkEqual), item.Has(cookieLinkDifferent))
-					// Other productions and wrapper spans retain their original reducer.
-					pb.current.terminalCommand = plan == fielddecision.OperandPresent
-					if plan == fielddecision.CheckLaunch || plan == fielddecision.CheckWrapper {
-						operand := pair
-						if plan == fielddecision.CheckWrapper {
-							operand = pair[span.Start:span.End]
-						}
-						pb.current.terminalCommand = completeLaunchBytes(operand)
+				plan := cookieFragmentPlan(&item)
+				pb.current.terminalCommand = plan == fielddecision.OperandPresent
+				if plan == fielddecision.CheckLaunch || plan == fielddecision.CheckWrapper {
+					operand := pair
+					if plan == fielddecision.CheckWrapper {
+						span := item.FragmentSpan
+						operand = pair[span.Start:span.End]
 					}
+					pb.current.terminalCommand = completeLaunchBytes(operand)
 				}
 				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
 				pb.current.cookieFragment = false

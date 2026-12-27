@@ -30,6 +30,7 @@ func (p projectionCoverage) incomplete() bool {
 }
 
 type fieldProjection struct {
+	cookies  cookieEvidence
 	dst      fieldOutput
 	coverage projectionCoverage
 }
@@ -40,13 +41,21 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	c.fields++
 	c.status |= f.Status
 	id := o.Identity()
+	from := fieldOrigin{id: id, start: f.RawStart, end: f.RawEnd}
+	if id.Part == ragel.FlowCookieValue || id.Part == ragel.FlowCookieName && id.Bare {
+		event, ok := o.Cookie()
+		if !ok {
+			c.unavailable++
+			return
+		}
+		p.cookies.commit(event, from)
+	}
 	// Protocol metadata is handled separately by the envelope consumer.
 	// Never use a parameter spelling to classify protocol fields.
 	if f.Role == flowWire || f.Role == 0 {
 		c.unavailable++
 		return
 	}
-	from := fieldOrigin{id: id, start: f.RawStart, end: f.RawEnd}
 	if f.Status != 0 {
 		c.unavailable++
 		return

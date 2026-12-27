@@ -121,3 +121,32 @@ func TestFactSessionUnsupportedAndPartial(t *testing.T) {
 		t.Fatal("missing projection destination")
 	}
 }
+
+func TestFactCookieContextIsLocal(t *testing.T) {
+	var dst projectionRecorder
+	var f fieldSession
+	for _, tc := range []struct {
+		kind                         ragel.FlowKind
+		data                         string
+		names, duplicates, fragments int
+	}{
+		{ragel.FlowCookie, "n=5; n=8; N=5; single; =absent", 3, 1, 2},
+		{ragel.FlowRequest, "GET / HTTP/1.1\r\nCookie: n=3\r\nCookie: n=4; N=9\r\n\r\n", 3, 1, 0},
+		{ragel.FlowResponse, "HTTP/1.1 204 OK\r\nSet-Cookie: n=5\r\n\r\n", 0, 0, 0},
+		{ragel.FlowCookie, "n=7", 1, 0, 0},
+	} {
+		if err := f.start(tc.kind, 29, &dst); err != nil {
+			t.Fatal(err)
+		}
+		src := []byte(tc.data)
+		for i := range src {
+			if _, err := f.feed(src[i:i+1], i+1 == len(src)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m := f.consumer.cookies
+		if m.names != tc.names || m.duplicates != tc.duplicates || m.fragments != tc.fragments || m.observed || m.unresolved != 0 {
+			t.Fatal(tc.kind, m)
+		}
+	}
+}
