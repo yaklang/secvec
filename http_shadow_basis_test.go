@@ -143,3 +143,7 @@ func TestHTTPShadowPrefersBoundTrack(t *testing.T) {
 		}
 	}
 }
+
+func argumentBasis(a *argumentState, field *ragel.FieldSyntax, kind HTTPBehavior, loc ParamLocation) HTTPBehaviorBasis {
+	return argumentSupport(a, field != nil, kind, loc)
+}

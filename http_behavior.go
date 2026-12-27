@@ -299,24 +299,9 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		return
 	}
 	if meta.argument != 0 {
-		fields := w.argumentProjection(meta, w.frame.batch.rawSlices[index], f.value)
-		if kind, field, state := fields.argumentBehavior(sc, f, meta); kind != 0 {
-			if !(kind == HTTPBehaviorSQL && state != nil && state.at(0) == argSelect &&
-				w.isBenignStandaloneORMField(sc, w.engine, w.frame.batch.rawSlices[index], f, meta)) {
-				basis := argumentBasis(state, field, kind, f.loc)
-				tier := httpBehaviorTier(kind, basis)
-				if tier > w.context.evidenceTier {
-					w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: ragel.TrackRaw, Index: index, Location: f.loc}
-					w.context.evidenceTier = tier
-					if w.values.shadowing {
-						w.values.basis = basis
-					}
-				}
-				if field != nil && w.budget.source != nil {
-					o := &w.budget.source.Fields[index]
-					o.ArgumentEncoding, o.ArgumentChanges = field.Encoding, field.Changes
-				}
-			}
+		d := w.resolveArgument(index, f, meta, sc)
+		if d.kind != 0 && (!d.selectQuery || !w.isBenignStandaloneORMField(sc, w.engine, w.frame.batch.rawSlices[index], f, meta)) {
+			w.publishArgument(index, f.loc, d)
 		}
 	}
 	if st.BytesTotal >= 16 && (f.loc == LocQuery || f.loc == LocBody) && meta.component == httpValueOnly && !meta.filename && !meta.identifier {

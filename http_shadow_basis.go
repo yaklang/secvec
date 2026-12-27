@@ -123,14 +123,14 @@ func scalarCall(t ragel.TrackTrimStats, lead, call payloadSpan, data []byte) boo
 	return end > call.to && end < len(data) && data[end] == ')'
 }
 
-// argumentBehavior has already verified the entire token sequence, its
+// The declared argument reducer has already verified the entire token sequence, its
 // byte extent and the field's decode map. Reject interpretations requiring
 // cookie percent-decoding without an application contract. Standalone
 // statements and directory listings remain detection-only.
 // Consume the exact accepted reducer. An identity mapping can have no
 // changes and still have run a field-specific plan rather than a raw one.
-func argumentBasis(a *argumentState, field *ragel.FieldSyntax, kind HTTPBehavior, loc ParamLocation) HTTPBehaviorBasis {
-	if a == nil || field != nil && loc == LocCookie {
+func argumentSupport(a *argumentState, mapped bool, kind HTTPBehavior, loc ParamLocation) HTTPBehaviorBasis {
+	if a == nil || mapped && loc == LocCookie {
 		return HTTPBasisUnknown
 	}
 	switch kind {

@@ -484,82 +484,70 @@ func (a *argumentState) behavior(v *ragel.SyntaxSummary, lang ragel.SyntaxLangua
 	return 0
 }
 
-// Project a completed field view into its raw argument. The audit's
-// track is raw because it owns those coordinates. A generic normalized
-// track cannot supply missing tokens or repair invalid field escapes.
-func (views *fieldProjections) argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTPBehavior, *ragel.FieldSyntax, *argumentState) {
-	if m.argument == 0 || m.argument == ragel.SyntaxJSON || m.identifier || m.component != httpValueOnly || m.filename || m.truncated || m.broken || m.conflict || m.overflow || m.noTrack || sc.Stats.BytesTotal != len(f.value) || sc.Stats.HasFences {
-		return 0, nil, nil
+// A Cookie can contain a literal percent. Its physical and decoded
+// readings have independent coverage, even if the latter is invalid.
+func (w *HTTPRegionWorkspace) resolveArgument(i int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) argumentDecision {
+	role, ok := argumentContract(f.loc, len(f.value), m, &sc.Stats)
+	if !ok {
+		return argumentDecision{}
 	}
+	a := sc.Actions()
 	if f.loc == LocCookie {
-		// A percent sign can be literal. Test this reading independently
-		// even if the alternative has a broken escape or a full map.
-		if kind, a := views.argumentVote(sc, f.value, m.argument, sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw), nil); kind != 0 {
-			return kind, nil, a
+		d := role.decide(a, true)
+		if d.need != 0 {
+			d = w.answerArgument(i, f, m, sc, d, true)
+		}
+		if d.kind != 0 {
+			return d
 		}
 	}
-	summary, reg := argumentTrack(sc, f, m)
-	field := sc.FieldSyntax()
-	if field != nil && field.Summary != summary {
-		field = nil
+	d := role.decide(a, false)
+	if d.need != 0 {
+		d = w.answerArgument(i, f, m, sc, d, false)
 	}
-	if f.loc == LocPath || f.loc == LocHeader {
-		// Transfer only the two fully bound numeric predicates. Do
-		// not promote generic query fragments in a path or header.
-		a := completedArgument(summary, reg)
-		if a != nil && m.argument == ragel.SyntaxSQL && !m.unfolded && !m.residual && m.invalidEscapes == 0 &&
-			a[argFacts]&argControl == 0 && (a.constructedComparison(summary) || a.xmlProjectionBound(summary, field, f.value)) {
-			if field != nil && field.Changes == 0 {
-				field = nil
-			}
-			return HTTPBehaviorSQL, field, nil
-		}
-		return 0, nil, nil
-	}
-	kind, a := views.argumentVote(sc, f.value, m.argument, summary, reg, field)
-	if kind == 0 || field != nil && field.Changes == 0 {
-		field = nil
-	}
-	return kind, field, a
+	return d
 }
 
-func (views *fieldProjections) argumentVote(sc *ragel.Scratch, raw string, lang ragel.SyntaxLanguage, s *ragel.SyntaxSummary, reg *ragel.TokenRegisters, field *ragel.FieldSyntax) (HTTPBehavior, *argumentState) {
-	a := completedArgument(s, reg)
-	if a != nil && lang == argumentLookup {
-		if a.elementLookup(s, field, raw) {
-			return HTTPBehaviorActiveMarkup, nil
-		}
-		return 0, nil
-	}
-	if a != nil {
-		if kind := a.behavior(s, lang); kind != 0 {
-			return kind, a
-		}
-		if lang == argumentWeb && a.wrappedCallBound(s) {
-			return HTTPBehaviorActiveMarkup, nil
-		}
-		if lang == ragel.SyntaxSQL && a.xmlProjectionBound(s, field, raw) {
-			return HTTPBehaviorSQL, nil
+// Only outstanding, position-sensitive bindings reach this path.
+// Never recompute the reducer's vote or re-interpret its tokens.
+func (w *HTTPRegionWorkspace) answerArgument(i int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, d argumentDecision, wire bool) argumentDecision {
+	var field *ragel.FieldSyntax
+	var s *ragel.SyntaxSummary
+	var reg *ragel.TokenRegisters
+	if wire {
+		s, reg = sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw)
+	} else {
+		s, reg = argumentTrack(sc, f, m)
+		field = sc.FieldSyntax()
+		if field != nil && field.Summary != s {
+			field = nil
 		}
 	}
-	if lang == argumentWeb && s != nil && reg != nil && !s.Status.Incomplete() && uint64(s.Processed) == s.Bytes && uint64(s.Tokens) == reg[argCount] &&
-		(*argumentState)(reg).boundServerCall(raw, field) {
-		return HTTPBehaviorServerScript, nil
+	if s == nil || reg == nil {
+		return argumentDecision{}
 	}
-	if a != nil && lang == argumentWeb && (s.CSS.Functions != 0 || s.Markup.Attributes == 1 || s.Markup.Attributes >= 2 && pluginArgument(raw)) {
+	a, raw, need := (*argumentState)(reg), f.value, d.need
+	d.need = 0
+	switch {
+	case need&askLookup != 0 && a.elementLookup(s, field, raw):
+		d.kind = HTTPBehaviorActiveMarkup
+	case need&askXMLCall != 0 && a.xmlProjectionBound(s, field, raw):
+		d.kind = HTTPBehaviorSQL
+	case need&askServerCall != 0 && a.boundServerCall(raw, field):
+		d.kind = HTTPBehaviorServerScript
+	case need&askResource != 0 && (s.CSS.Functions != 0 || s.Markup.Attributes == 1 || s.Markup.Attributes >= 2 && pluginArgument(raw)):
 		var resources *ragel.ResourceRelationSet
 		if field == nil {
 			resources = sc.ResourceRelations(ragel.TrackRaw)
 		} else {
 			resources = sc.FieldResourceRelations()
 		}
+		views := w.argumentProjection(m, w.frame.batch.rawSlices[i], raw)
 		if externalStyleBinding(s, resources, field, raw) || views.embeddedAccess(sc, s, resources, field, raw) || views.legacyMediaWrite(raw, s, field, resources) {
-			// A legacy resource or indirect lookup is detection-only.
-			// Neither is a direct invocation for shadow enforcement.
-			return HTTPBehaviorActiveMarkup, nil
+			d.kind = HTTPBehaviorActiveMarkup
 		}
 	}
-	return 0, a
+	return d
 }
 
 func fieldArgument(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *argumentState) {
