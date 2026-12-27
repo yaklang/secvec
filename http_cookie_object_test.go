@@ -180,3 +180,45 @@ func BenchmarkCookieObjectAdmission(b *testing.B) {
 		}
 	}
 }
+
+func TestCookieValuePresenceAdmission(t *testing.T) {
+	// Force exactly the same framing, first with complete wire masks and
+	// then with all projection slots exhausted.
+	a, b := cookieObjectWorkspace(), cookieObjectWorkspace()
+	for _, value := range []string{
+		"123456789", "-19820", "1-9820", "123+01", "12.40", "00000",
+		strings.Repeat("dA", 16), strings.Repeat("Ba9F", 8), strings.Repeat("9G", 20),
+		strings.Repeat("14bc", 16), "2af35cea-b940-4069-9dd2-8873ab56a5ea",
+		"00%E4%BA%8C", "123四56", "0123456  ", strings.Repeat("9", 2049),
+	} {
+		src := "color=blue; entry=" + value + ";lang=en"
+		read := func(w *HTTPRegionWorkspace, quota bool) uint64 {
+			w.budget = httpRegionBudget{screen: true}
+			w.totals = httpFieldTotals{}
+			clear(w.views.groups)
+			w.views.fields = w.views.fields[:0]
+			p := &w.frame.batch
+			p.slots = p.slots[:0]
+			p.init()
+			if quota {
+				p.cookieProjections = uint8(len(p.views.cookieMask))
+			}
+			v := []byte(src)
+			extractCookiePairs(v, v, src, p, 24)
+			var accepted uint64
+			for i, raw := range p.rawSlices {
+				if w.trySkipPreC99ZeroSignal(i, 0, raw, false, true, true, 4096) {
+					accepted |= 1 << uint(i)
+				}
+			}
+			return accepted
+		}
+		x, y := read(a, false), read(b, true)
+		if x != y || !reflect.DeepEqual(a.totals, b.totals) {
+			t.Fatalf("wire classification changed at size %d", len(value))
+		}
+		if b.views.fields[1].cookieProjection != 0 || (len(value) == 32 && a.views.fields[1].cookieProjection == 0) {
+			t.Fatal("missing projection contrast")
+		}
+	}
+}

@@ -1098,6 +1098,8 @@ func isStrictCleanStandardHeaderPreC99(meta *httpFieldMeta, name string, raw []b
 	}
 }
 
+var wireInteger = numberForms.CompilePresence(integerForm)
+
 // trySkipPreC99ZeroSignal performs zero-allocation pre-C99 skips on certified clean
 // literals, identifiers, headers, cookies, URLs, and fast scalars before projection. Unresolved
 // fields go directly to the complete region plan, never a speculative scan.
@@ -1111,6 +1113,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	n := len(raw)
 	withinDecode := dl <= 0 || n <= dl
 	var rm [4]uint64
+	var exact *[2]uint64
 	var haveMask, beanProtoName, keyMayChange, canRunStage0 bool
 	var wordFacts httpWordFacts
 
@@ -1158,10 +1161,15 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		w.skipZeroSignalValueStats(index, 0, f.loc, f.name, 0, 0, nil)
 		return true
 	}
+	// Only the complete wire value owns this case-sensitive set. Pairs,
+	// identifiers, truncated fields and derived spellings cannot borrow it.
+	if fm.cookieProjection != 0 && f.loc == LocCookie && n == len(f.value) {
+		exact = &w.views.cookieMask[fm.cookieProjection-1]
+	}
 	beanProtoName = (f.loc == LocQuery || f.loc == LocBody) && len(f.name) >= 14 && fm.binding(f.name)&bindingBean != 0
 	if !beanProtoName && n <= maxPendingDecimal &&
 		(raw[0]-'0' <= 9 || (raw[0] == '-' && f.loc != LocPath && noObserver)) &&
-		isStrictCleanNumericScalar(raw) {
+		wireInteger.Classify(raw, exact) != 0 {
 		w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimNumericPurity+1), 1, nil)
 		return true
 	}
@@ -1183,7 +1191,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	}
 	if !beanProtoName && noObserver &&
 		(n <= maxPendingScalar || (extendedFast && withinDecode && f.loc == LocCookie && n <= 4096)) &&
-		isStrictCleanUUIDOrHex(raw) && !hasACEDPrefix(raw) &&
+		cleanDigest(raw, exact) && !hasACEDPrefix(raw) &&
 		!(n >= 8 && mayBeCleanEncodedScalar(raw)) &&
 		!((f.loc == LocQuery || f.loc == LocBody) && hexTransferSize(n, raw[0]) && morpheme.MayHaveTextTransferASCII(raw)) {
 		w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimHashLike+1), 1, nil)
@@ -1259,9 +1267,8 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 	}
 	if extendedFast && withinDecode && f.loc == LocCookie && n >= 5 && n <= 2048 && !keyMayChange {
 		c0 := raw[0]
-		if fm.cookieProjection != 0 {
-			mm := w.views.cookieMask[fm.cookieProjection-1]
-			rm[0], rm[1] = mm[0], mm[1]
+		if exact != nil {
+			rm[0], rm[1] = exact[0], exact[1]
 			foldPreScanMask(&rm)
 			haveMask = true
 		}

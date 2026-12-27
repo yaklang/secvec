@@ -320,12 +320,18 @@ func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
 var digestForms = compileWireForms("[0-9a-fA-F]+", "[a-fA-F]+")
 var canonicalUUID = compileWireForms("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
+var digestPresence = digestForms.CompilePresence(3)
+
 func isStrictCleanUUIDOrHex(raw []byte) bool {
+	return cleanDigest(raw, nil)
+}
+
+func cleanDigest(raw []byte, exact *[2]uint64) bool {
 	switch len(raw) {
 	case 36:
 		return raw[8] == '-' && raw[13] == '-' && raw[18] == '-' && raw[23] == '-' && canonicalUUID.Classify(raw) != 0
 	case 32, 40, 64:
-		return digestForms.Classify(raw) == 1
+		return digestPresence.Classify(raw, exact) == 1
 	}
 	return false
 }
