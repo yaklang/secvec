@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
@@ -130,10 +131,10 @@ func decodedLaunchPossible(c *ragel.ActionCtx, program []byte) bool {
 }
 
 const (
-	launchPipeline int32 = iota + 1
-	launchCommand
-	launchProcess
-	launchAddress
+	launchPipeline = fielddecision.PipelineArgument
+	launchCommand  = fielddecision.CommandArgument
+	launchProcess  = fielddecision.ExpressionArgument
+	launchAddress  = fielddecision.AddressArgument
 )
 
 type launchPhase uint8

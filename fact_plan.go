@@ -27,6 +27,11 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
 		column.Part, column.Role = part, role
+		column.Phrase = nil
+		switch part {
+		case ragel.FlowContent, ragel.FlowCookieValue, ragel.FlowQueryValue, ragel.FlowFormValue:
+			column.Phrase = fieldplan.OperandPhrases()
+		}
 		bindings = append(bindings, column)
 	}
 	bind(ragel.FlowContent, flowScalar)

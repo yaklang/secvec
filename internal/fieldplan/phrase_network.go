@@ -18,9 +18,9 @@ const (
 
 func networkRule(name string, options ...ragel.PhraseRule) ragel.PhraseState {
 	rules := append(options,
-		ragel.PhraseRule{Pattern: markedHost, Min: 9, Output: PhraseComplete, Windows: 1},
-		ragel.PhraseRule{Pattern: dynamicLabel + addressSuffix, Output: PhraseComplete, Windows: 2 | 4, Quoting: ragel.WordBare | ragel.WordDoubleQuoted},
-		ragel.PhraseRule{Pattern: networkScheme + dynamicLabel + addressSuffix, Output: PhraseComplete, Windows: 2 | 8, Quoting: ragel.WordBare | ragel.WordDoubleQuoted},
+		ragel.PhraseRule{Pattern: markedHost, Min: 9, Output: PhraseComplete | PhraseAddress, Windows: 1},
+		ragel.PhraseRule{Pattern: dynamicLabel + addressSuffix, Output: PhraseComplete | PhraseAddress, Windows: 2 | 4, Quoting: ragel.WordBare | ragel.WordDoubleQuoted},
+		ragel.PhraseRule{Pattern: networkScheme + dynamicLabel + addressSuffix, Output: PhraseComplete | PhraseAddress, Windows: 2 | 8, Quoting: ragel.WordBare | ragel.WordDoubleQuoted},
 	)
 	return ragel.PhraseState{Name: name, SkipSeparators: true, Words: &ragel.PhraseWords{Quotes: "'\"", Reject: "#\\|;&"}, Rules: rules,
 		Windows: []ragel.PhraseWindow{

@@ -30,6 +30,7 @@ func (p projectionCoverage) incomplete() bool {
 }
 
 type fieldProjection struct {
+	argument argumentEvidence
 	cookies  cookieEvidence
 	dst      fieldOutput
 	coverage projectionCoverage
@@ -49,6 +50,10 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 			return
 		}
 		p.cookies.commit(event, from)
+	}
+	switch id.Part {
+	case ragel.FlowContent, ragel.FlowCookieValue, ragel.FlowQueryValue, ragel.FlowFormValue:
+		p.commitArgument(o, &f, from)
 	}
 	// Only the declared field role and original spelling can supply a
 	// protocol constant. A decoded lookalike is a different observation.

@@ -8,6 +8,9 @@ const (
 const (
 	PhraseComplete uint64 = 1 << iota
 	PhraseResolved
+	PhraseExpression
+	PhraseAddress
+	PhrasePipeline
 )
 
 func quotedWhole(body string) string {
@@ -25,7 +28,7 @@ func operandStates() []ragel.PhraseState {
 			{Pattern: ProgramPattern("shell"), Next: "options"},
 		}},
 		{Name: "address", SkipSeparators: true, Tail: &ragel.PhraseTail{
-			Endpoint: &ragel.EndpointSpec{Hosts: AddressSet(), Form: ragel.EndpointWords}, Output: PhraseComplete,
+			Endpoint: &ragel.EndpointSpec{Hosts: AddressSet(), Form: ragel.EndpointWords}, Output: PhraseComplete | PhraseAddress,
 		}},
 		{Name: "options", SkipSeparators: true, Rules: []ragel.PhraseRule{
 			{Pattern: OptionSwitch, Next: "options"},

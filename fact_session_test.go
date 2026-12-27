@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"reflect"
 	"strings"
@@ -183,6 +184,46 @@ func TestFactCookiePhraseIntervals(t *testing.T) {
 				t.Fatalf("case %d split %d matched %v pending %d", i, split, state.observed, state.unresolved)
 			}
 			out.rows = out.rows[:0]
+		}
+	}
+}
+
+func TestFactArgumentBinding(t *testing.T) {
+	var s fieldSession
+	var sink projectionRecorder
+	for i, tc := range []struct {
+		kind                 ragel.FlowKind
+		before, value, after string
+		want                 int32
+		view                 ragel.GrammarView
+	}{
+		{ragel.FlowPayload, "", "ps aux", "", fielddecision.CommandArgument, ragel.RawView},
+		{ragel.FlowForm, "page=", "ps+aux", "&d=5", fielddecision.CommandArgument, ragel.FormView},
+		{ragel.FlowCookie, "u=3; k=", "ps%20aux", "; n=4", fielddecision.CommandArgument, ragel.PercentView},
+		{ragel.FlowQuery, "book=", "ps%20aux", "&note=ok", fielddecision.CommandArgument, ragel.PercentView},
+		{ragel.FlowCookie, "x=", "ps+aux", "", 0, 0},
+		{ragel.FlowCookie, "ps aux=", "label", "", 0, 0},
+		{ragel.FlowCookie, "x=ps; a=", "aux", "", 0, 0},
+		{ragel.FlowRequest, "GET / HTTP/1.1\r\nX-Label: ", "ps aux", "\r\n\r\n", 0, 0},
+		{ragel.FlowRequest, "GET / HTTP/1.1\r\nCookie: tag=", "ps%20aux", "\r\n\r\n", fielddecision.CommandArgument, ragel.PercentView},
+	} {
+		data := []byte(tc.before + tc.value + tc.after)
+		for j := 0; j <= len(data); j++ {
+			sink.rows = sink.rows[:0]
+			if err := s.start(tc.kind, 53, &sink); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.feed(data[:j], false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.feed(data[j:], true); err != nil {
+				t.Fatal(err)
+			}
+			v := s.consumer.argument
+			lo := 53 + len(tc.before)
+			if v.role != tc.want || v.role != 0 && (v.origin.view != tc.view || v.origin.start != lo || v.origin.end != lo+len(tc.value)) {
+				t.Fatalf("case %d split %d got %+v", i, j, v)
+			}
 		}
 	}
 }

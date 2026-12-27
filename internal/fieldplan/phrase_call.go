@@ -63,7 +63,7 @@ func withCallStates(states []ragel.PhraseState) []ragel.PhraseState {
 		if d.repeat != "" {
 			node.Rules = append(node.Rules, ragel.PhraseRule{Pattern: d.repeat, Next: options})
 		}
-		states = append(states, node, ragel.PhraseState{Name: body, SkipSeparators: true, Tail: &ragel.PhraseTail{Calls: d.grammar, Output: PhraseComplete}})
+		states = append(states, node, ragel.PhraseState{Name: body, SkipSeparators: true, Tail: &ragel.PhraseTail{Calls: d.grammar, Output: PhraseComplete | PhraseExpression}})
 	}
 	return states
 }
