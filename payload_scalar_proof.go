@@ -453,7 +453,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 		(st.NormByteMask[0]&0xffffffff) == 0 &&
 		!hasRawOnlyPercentProofCue(raw, &st.RawByteMask, &st.NormByteMask)
 	if rawFacts := views.literals(sc, ragel.TrackRaw, len(raw)); !skipRedundantRawProve && rawFacts.scalarCue(raw, &st.RawByteMask) {
-		if p := rawFacts.proveScalar(raw, &st.RawByteMask, rawLoader, false, views.assignments(false)); p.family != "" {
+		if p := rawFacts.proveScalar(raw, &st.RawByteMask, rawLoader, false, views.assignments(false), nil); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
@@ -463,6 +463,9 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 		}
 	}
 	var proved []byte
+	// The witness is scoped to one field and one transformation. Never
+	// reuse an unverified offset map, a partial scan or a private layer.
+	var normalizedRecord *quoteIndex
 	checkedPercent := false
 	normChecked := false
 	if st.HasDecoded && st.NormLen > 0 && (len(raw) != st.NormLen || st.QueryPlusDecoded || st.CommentHits != 0 || st.HighBytes != 0) {
@@ -499,7 +502,12 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 					return &sc.Morpheme, &sc.Morpheme.NormHits, proto
 				}
 			}
-			if p := normFacts.proveScalar(b, &st.NormByteMask, normLoader, false, views.assignments(true)); p.family != "" {
+			if singleURL && !checkedPercent && !exactSingleURL && len(b) >= 8 && len(b) <= maxProofBytes &&
+				(b[0] == '{' || b[0] == '[') && maskHas(&st.NormByteMask, '"') {
+				var q quoteIndex
+				normalizedRecord = &q
+			}
+			if p := normFacts.proveScalar(b, &st.NormByteMask, normLoader, false, views.assignments(true), normalizedRecord); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 			proved = b
@@ -557,7 +565,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 			if normChecked && proved == nil {
 				proved = sc.NormBytes()
 			}
-			if p := views.checkPercentDecodedViewCore(sc.NormBytes(), proved, &st.NormByteMask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
+			if p := views.checkPercentDecodedViewCore(sc.NormBytes(), proved, &st.NormByteMask, st, form, decMorph, decHits, proto, singleURL, sc, normalizedRecord); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 		} else if views != nil {
@@ -565,7 +573,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 				if decMorph != nil && len(dec) != st.NormLen {
 					decMorph, decHits = nil, nil
 				}
-				if p := views.checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
+				if p := views.checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc, normalizedRecord); p.family != "" {
 					return p, ragel.TrackDecoded
 				}
 			}
@@ -576,7 +584,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 				if decMorph != nil && len(dec) != st.NormLen {
 					decMorph, decHits = nil, nil
 				}
-				if p := views.checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc); p.family != "" {
+				if p := views.checkPercentDecodedViewCore(dec, proved, &mask, st, form, decMorph, decHits, proto, singleURL, sc, normalizedRecord); p.family != "" {
 					return p, ragel.TrackDecoded
 				}
 			}
@@ -597,10 +605,10 @@ func checkLargePercentDecodedViewCore(raw, proved []byte, st *ragel.StreamStats,
 	if morph != nil && len(dec) != st.NormLen {
 		morph, hits = nil, nil
 	}
-	return (*fieldProjections)(nil).checkPercentDecodedViewCore(dec, proved, &mask, st, form, morph, hits, proto, singleURL, sc)
+	return (*fieldProjections)(nil).checkPercentDecodedViewCore(dec, proved, &mask, st, form, morph, hits, proto, singleURL, sc, nil)
 }
 
-func (views *fieldProjections) checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool, sc *ragel.Scratch) scalarProof {
+func (views *fieldProjections) checkPercentDecodedViewCore(dec, proved []byte, mask *[4]uint64, st *ragel.StreamStats, form bool, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, singleURL bool, sc *ragel.Scratch, normalized *quoteIndex) scalarProof {
 	if maskHas(mask, '{') && maskHas(mask, '}') {
 		if role, _ := scalarTemplate(dec); role != "" {
 			return scalarProof{ClassSSTI, role}
@@ -612,10 +620,14 @@ func (views *fieldProjections) checkPercentDecodedViewCore(dec, proved []byte, m
 		// Only full, aligned projections of this field may reuse folded
 		// literal evidence. Keep the original spelling for semantic checks.
 		var facts literalEvidence
+		var shared *quoteIndex
 		if singleURL && sc != nil && st == &sc.Stats {
 			plan := uriProofPlan
 			if form {
 				plan = formProofPlan
+			}
+			if caseFoldProved && normalized != nil && normalized.ready && plan.AlignedRecord(sc, len(dec), &normalized.record) {
+				shared = normalized
 			}
 			source := plan.FoldedProjection(sc, len(dec))
 			bits, known := source.Bits()
@@ -623,7 +635,7 @@ func (views *fieldProjections) checkPercentDecodedViewCore(dec, proved []byte, m
 		}
 		if facts.scalarCue(dec, mask) {
 			views.attachLayerRecord(&facts, sc, dec, mask, form)
-			if p := facts.proveScalarCore(dec, mask, morph, hits, proto, caseFoldProved); p.family != "" {
+			if p := facts.proveScalarCore(dec, mask, morph, hits, proto, caseFoldProved, shared); p.family != "" {
 				return p
 			}
 		}
@@ -853,7 +865,7 @@ func (facts literalEvidence) canObjectTemplatePreMask(b []byte, m *[4]uint64) bo
 // Reuse the track's presence mask. Decoded private views accumulate a
 // separate mask as they are written. None of these gates supplies evidence.
 func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
-	return literalEvidence{}.proveScalarCore(b, m, nil, nil, nil, false)
+	return literalEvidence{}.proveScalarCore(b, m, nil, nil, nil, false, nil)
 }
 
 func canLinkedCommandMasked(b []byte, m *[4]uint64) bool {
@@ -953,17 +965,17 @@ func canServerScriptPreMask(raw []byte, m *[4]uint64) bool {
 	return tag || phpTag || razor || backtick || dynamic || call || shell
 }
 
-func (facts literalEvidence) proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, caseFoldProved bool) scalarProof {
+func (facts literalEvidence) proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, caseFoldProved bool, shared *quoteIndex) scalarProof {
 	var loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec)
 	if morph != nil && hits != nil && proto != nil {
 		loader = func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec) {
 			return morph, hits, proto
 		}
 	}
-	return facts.proveScalar(b, m, loader, caseFoldProved, assignmentInput{})
+	return facts.proveScalar(b, m, loader, caseFoldProved, assignmentInput{}, shared)
 }
 
-func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool, list assignmentInput) scalarProof {
+func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool, list assignmentInput, shared *quoteIndex) scalarProof {
 	var morph *ragel.MorphemeSummary
 	var hits *[4]uint64
 	var proto *reactiveProtocolIOSpec
@@ -1193,8 +1205,11 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 	}
 	var quotes *quoteIndex
 	if famMask&pfStructuredJSON != 0 && n >= 8 && n <= maxProofBytes {
-		var index quoteIndex
-		quotes = &index
+		quotes = shared
+		if quotes == nil || len(b) != len(orig) {
+			var index quoteIndex
+			quotes = &index
+		}
 	}
 	for famMask != 0 {
 		bit := uint32(1) << bits.TrailingZeros32(famMask)

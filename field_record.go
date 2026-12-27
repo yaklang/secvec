@@ -241,5 +241,5 @@ func proveFoldedLayer(fold *ragel.FoldReader, b []byte) scalarProof {
 	}
 	mask[1] = mask[1]&^0x07fffffe | (mask[1]&0x07fffffe)<<32
 	r := projectRecord(layer.Lexical, layer.Start, layer.End-layer.Start, layer.Octets, int(layer.Layers))
-	return (literalEvidence{record: &r, size: len(b)}).proveScalarCore(b, &mask, nil, nil, nil, false)
+	return (literalEvidence{record: &r, size: len(b)}).proveScalarCore(b, &mask, nil, nil, nil, false, nil)
 }
