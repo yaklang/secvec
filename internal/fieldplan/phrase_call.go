@@ -55,15 +55,6 @@ var dialects = [...]callDialect{
 	)},
 }
 
-func CallGrammar(role string) *ragel.CallPlan {
-	for i := range dialects {
-		if dialects[i].role == role {
-			return dialects[i].grammar
-		}
-	}
-	return nil
-}
-
 func withCallStates(states []ragel.PhraseState) []ragel.PhraseState {
 	for _, d := range dialects {
 		options, body := "options-"+d.role, "expr-"+d.role

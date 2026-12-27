@@ -58,20 +58,44 @@ func ProgramPattern(role string) string {
 	panic("unknown lexical program role")
 }
 
-var programForms = func() *ragel.ASCIIClassifier {
-	var rules [len(programGroups)]string
+// ProgramHead is a compiled continuation. A selected entry starts after
+// the current token, even when it was supplied by the prefix dispatcher.
+type ProgramHead struct {
+	Role, Tool           string
+	Tail                 ragel.PhraseEntry
+	Expression, Selected bool
+}
+
+type programIndex struct {
+	forms *ragel.ASCIIClassifier
+	heads [len(programGroups) + len(toolGroups)]ProgramHead
+}
+
+var programForms = func() programIndex {
+	var idx programIndex
+	var rules []string
 	for i, g := range programGroups {
-		rules[i] = programPattern(g)
+		rules = append(rules, programPattern(g))
+		entry, ok := operandPhrases.Entry("options-" + g.Role)
+		idx.heads[i] = ProgramHead{Role: g.Role, Tail: entry, Expression: ok, Selected: ok}
 	}
-	return CompileWireForms(rules[:]...)
+	for i, g := range toolGroups {
+		rules = append(rules, programPattern(g))
+		entry, ok := operandPhrases.Entry("tool-" + g.Role)
+		idx.heads[len(programGroups)+i] = ProgramHead{Tool: g.Role, Tail: entry, Selected: ok}
+	}
+	idx.forms = CompileBoundedWireForms(1024, rules...)
+	return idx
 }()
 
-func ProgramClass(word []byte) string {
-	mask := programForms.Classify(word)
+func IdentifyProgram(word []byte) ProgramHead {
+	mask := programForms.forms.Classify(word)
 	if mask == 0 {
-		return ""
+		return ProgramHead{}
 	}
-	return programGroups[bits.TrailingZeros64(mask)].Role
+	return programForms.heads[bits.TrailingZeros64(mask)]
 }
+
+func ProgramClass(word []byte) string { return IdentifyProgram(word).Role }
 
 func ProgramGroups() [len(programGroups)]programGroup { return programGroups }

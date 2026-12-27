@@ -4,58 +4,6 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-func (s *launchState) beginTool(w []byte) bool {
-	if operandStarts(w, "/usr/bin/") {
-		w = w[9:]
-	} else if operandStarts(w, "/bin/") {
-		w = w[5:]
-	}
-	var name string
-	switch string(w) {
-	case "tar":
-		name = "tar"
-	case "zip":
-		name = "zip"
-	case "sendmail":
-		name = "sendmail"
-	case "git":
-		name = "git"
-	case "find":
-		name = "find"
-	case "cat":
-		name = "cat"
-	case "ps", "ls":
-		if w[0] == 'p' {
-			name = "ps"
-		} else {
-			name = "ls"
-		}
-	case "tee":
-		name = "tee"
-	case "ffmpeg":
-		name = "ffmpeg"
-	case "sed":
-		name = "sed"
-	case "awk", "gawk":
-		name = "awk"
-	case "convert", "magick":
-		name = "image"
-	case "soffice", "libreoffice":
-		name = "office"
-	case "gs":
-		name = "gs"
-	case "expect":
-		name = "expect"
-	case "tclsh":
-		name = "tcl"
-	default:
-		return false
-	}
-	s.args.name, s.args.posix = name, true
-	s.phase, s.role = launchArguments, launchCommand
-	return true
-}
-
 func (a *launchArgs) posixAction(w [][]byte) bool {
 	if len(w) == 0 {
 		return false
@@ -67,23 +15,10 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 		return streamConfiguration(w)
 	case "office":
 		return remoteDocumentConversion(w)
-	case "ps":
-		return n == 1 && (string(last) == "aux" || string(last) == "-ef" || string(last) == "-aux" || string(last) == "-elf")
-	case "ls":
-		if n != 2 || string(w[0]) != "-al" && string(w[0]) != "-la" && string(w[0]) != "-alh" && string(w[0]) != "-lah" {
-			return false
-		}
-		switch string(last) {
-		case "/", "~", "/tmp", "/root", "/etc", "/var/tmp", "/dev/shm", "~/.ssh":
-			return true
-		}
-		return false
 	case "cat":
 		return n == 1 && accessFile(last)
 	case "loader", "shared_library", "python_path", "node_module", "ruby_module", "java_agent", "bash_startup", "git_ssh":
 		return settingAction(a.name, w)
-	case "expect":
-		return n == 2 && string(w[0]) == "-c" && tclCommand(last)
 	case "zip":
 		return zipTestCommand(w)
 	case "sendmail":

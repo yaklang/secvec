@@ -49,6 +49,22 @@ func TestCookieLaunchPrefixCoverage(t *testing.T) {
 			}
 		}
 	}
+	tools := 0
+	for _, group := range fieldplan.ToolGroups() {
+		for _, name := range strings.Fields(group.Names) {
+			check(name, false)
+			for _, prefix := range []string{"", "/bin/", "/usr/bin/"} {
+				head := fieldplan.IdentifyProgram([]byte(prefix + name))
+				if head.Tool != group.Role || head.Role != "" {
+					t.Fatal("tool entry", name)
+				}
+			}
+			tools++
+		}
+	}
+	if tools != 20 {
+		t.Fatal("tool vocabulary changed", tools)
+	}
 	// This vocabulary no longer lives in a switch. Check the actual
 	// role registry, not a second hand-maintained subset.
 	nativeCount := 0
@@ -72,7 +88,6 @@ func TestCookieLaunchPrefixCoverage(t *testing.T) {
 		fold         bool
 	}{
 		{"rules_launch.go", "word", false},
-		{"rules_launch_posix.go", "beginTool", false},
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), fn.source, nil, parser.SkipObjectResolution)
 		if err != nil {

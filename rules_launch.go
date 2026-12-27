@@ -165,6 +165,7 @@ const (
 	launchFileReceiver
 	launchFile
 	launchArguments
+	launchPhrase
 	launchShellTail
 	launchInput
 	launchRoot
@@ -184,8 +185,7 @@ type launchState struct {
 	closed                bool
 	output, outputEnd     uint16
 	settingAt, settingEnd uint16
-	call                  ragel.CallReader
-	separator             byte
+	phrase                ragel.PhraseReader
 	args                  launchArgs
 }
 
@@ -216,22 +216,9 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		s.phase, s.role = launchInput, launchCommand
 		return true
 	}
-	// The expression has exclusive ownership of the suffix. Its call
-	// interval is committed at the matched delimiter, never read back
-	// from the source on close or at the end of the track.
-	if s.phase == launchOperand && s.program != "shell" && s.program != "windows" {
-		if !s.call.Active() {
-			if ch == ' ' || ch == '\t' {
-				s.start, s.separator = i+1, ch
-				return true
-			}
-			plan := fieldplan.CallGrammar(s.program)
-			if plan == nil {
-				return false
-			}
-			s.call = plan.Start(s.separator)
-		}
-		return s.call.Put(ch)
+	// A compiled argument production has exclusive ownership through EOF.
+	if s.phase == launchPhrase {
+		return s.phrase.Put(ch)
 	}
 	if s.quote != 0 {
 		if ch == s.quote {
@@ -269,7 +256,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		if i > s.start && !s.word(b, b[s.start:i]) {
 			return false
 		}
-		s.start, s.closed, s.separator = i+1, false, ch
+		s.start, s.closed = i+1, false
 		if ch == '|' {
 			if s.phase == launchArguments && s.args.downloadPipe(b) {
 				s.phase = launchPipe
@@ -337,10 +324,9 @@ func (s *launchState) complete(b []byte) bool {
 	if s.phase == launchInput {
 		return s.inputTail(b[s.start:])
 	}
-	if s.call.Active() {
-		expression := s.call.Facts()
-		s.phase, s.role = launchDone, launchProcess
-		return expression.Status == 0 && expression.Matched
+	if s.phase == launchPhrase {
+		result := s.phrase.Facts()
+		return result.Status == 0 && result.Output&fieldplan.PhraseComplete != 0
 	}
 	if !s.word(b, b[s.start:]) {
 		return false
@@ -492,10 +478,21 @@ func (s *launchState) word(b, w []byte) bool {
 		if (!s.wrapped || s.program == "env") && s.beginSetting(w) {
 			return true
 		}
-		if !s.wrapped && s.beginTool(w) {
+		head := fieldplan.IdentifyProgram(w)
+		if head.Selected && (head.Tool == "" || !s.wrapped) {
+			s.phrase = head.Tail.Start()
+			s.phase, s.role = launchPhrase, launchCommand
+			if head.Expression {
+				s.role = launchProcess
+			}
 			return true
 		}
-		s.program = fieldplan.ProgramClass(w)
+		if !s.wrapped && head.Tool != "" {
+			s.args.name, s.args.posix = head.Tool, true
+			s.phase, s.role = launchArguments, launchCommand
+			return true
+		}
+		s.program = head.Role
 		s.phase = launchOption
 		if s.program == "transfer" {
 			s.args.name = endpointTool(w)
@@ -668,26 +665,8 @@ func (s *launchState) word(b, w []byte) bool {
 			if !eqFoldASCII(w, "/c") && !eqFoldASCII(w, "/k") && !eqFoldASCII(w, "/r") {
 				return false
 			}
-		case "python":
-			switch string(w) {
-			case "-E", "-O", "-OO", "-B", "-I", "-S", "-s", "-u":
-				return true
-			}
-			if string(w) != "-c" {
-				return false
-			}
-		case "php":
-			if string(w) != "-r" {
-				return false
-			}
-		case "node":
-			if string(w) != "-e" && string(w) != "--eval" {
-				return false
-			}
 		default:
-			if string(w) != "-e" {
-				return false
-			}
+			return false
 		}
 		s.phase = launchOperand
 		return true
