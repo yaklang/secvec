@@ -26,7 +26,7 @@ func checkRetiredFieldSource(name string, src []byte) error {
 		switch v := d.(type) {
 		case *ast.FuncDecl:
 			switch v.Name.Name {
-			case "admitReference", "commitSparseOutput", "projectPublicReference", "admitRegion", "admit", "fieldRole", "recordAnomalousField", "registerField", "traceActivity", "commitZeroSignalValue", "bindScalarProjection", "rankFieldPrefix", "commitPinnedProjection":
+			case "admitWord", "wordNeedsStructure", "wordNeedsTransfer", "admitReference", "commitSparseOutput", "projectPublicReference", "admitRegion", "admit", "fieldRole", "recordAnomalousField", "registerField", "traceActivity", "commitZeroSignalValue", "bindScalarProjection", "rankFieldPrefix", "commitPinnedProjection":
 				ast.Inspect(v, func(n ast.Node) bool {
 					id, ok := n.(*ast.Ident)
 					if ok {

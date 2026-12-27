@@ -110,7 +110,14 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 			w.skipZeroSignalIdentifier(i, out.Width())
 			return ragel.RegionResolved
 		}
-		if d.step.Stage == fielddecision.FieldInspect && m.headerRef != 0 && m.copies == 0 && w.admitReference(out, &d) {
+		if d.step.Stage == fielddecision.FieldInspect && m.copies == 0 {
+			loc := w.frame.batch.slots[i].loc
+			ok := m.headerRef != 0 && w.admitReference(out, &d) ||
+				(loc == LocQuery || loc == LocBody) && w.admitWord(out, &d)
+			if !ok {
+				w.demand = d
+				return ragel.RegionPending
+			}
 			if d.header == nil && w.structure == nil && w.semantic == nil && !w.needsSparseProjection(i) {
 				w.commitSparseOutput(out, d.shape, d.fit)
 				return ragel.RegionResolved

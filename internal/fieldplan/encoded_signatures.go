@@ -44,7 +44,7 @@ func EncodedRanges() [6]EncodedRange {
 // Section recognition is specific to the HTTP word alphabet. Separators
 // outside a word already terminate all lookbehind. There is no need to
 // retain text or to run independent prefix lookups on word slices.
-func encodedSections() *ragel.WordSections {
+func encodedStarts() *ragel.ASCIIClassifier {
 	var fixed, dynamic []string
 	for _, v := range EncodedPrefixes() {
 		fixed = append(fixed, regexp.QuoteMeta(string(v)))
@@ -52,8 +52,16 @@ func encodedSections() *ragel.WordSections {
 	for _, v := range EncodedRanges() {
 		dynamic = append(dynamic, string([]byte{v.First, v.Second, '[', v.Lo, '-', v.Hi, ']'}))
 	}
+	return CompileWireForms(strings.Join(fixed, "|"), strings.Join(dynamic, "|"))
+}
+
+var leadingEncoding = encodedStarts()
+
+func EncodedStarts() *ragel.ASCIIClassifier { return leadingEncoding }
+
+func encodedSections() *ragel.WordSections {
 	p, err := ragel.CompileWordSections(ragel.WordSectionSpec{
-		Forms:      CompileWireForms(strings.Join(fixed, "|"), strings.Join(dynamic, "|")),
+		Forms:      EncodedStarts(),
 		Separators: "_-", Guarded: 2, Window: 24,
 		Context: [3]string{"ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789"},
 	})

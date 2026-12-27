@@ -669,6 +669,11 @@ func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
 	if err := w.scanner.ResolveFields(w.receive); err != nil {
 		return err
 	}
+	if w.sparseActive {
+		if err := w.scanner.SelectEdges(wordEdges); err != nil {
+			return err
+		}
+	}
 	if w.context.screen {
 		if err := w.scanner.SelectShortLayout(fieldplan.ShortLayout()); err != nil {
 			return err

@@ -103,3 +103,61 @@ func TestFieldLeadsAreLocalToTrack(t *testing.T) {
 		}
 	}
 }
+
+func TestWordProjectionIntactBoundaries(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		w := &HTTPRegionWorkspace{engine: e, effectPlan: compileHTTPFieldEffects(e), sparseActive: true}
+		var err error
+		w.scanner, err = p.NewRegionScanner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.scanner.Close()
+		w.views.groups = make(map[httpGroup]httpGroupStats)
+		w.context.screen = true
+		w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
+		w.receive = w.receiveField
+		cases := []struct {
+			value                           string
+			loc                             ParamLocation
+			damaged, subscription, resolved bool
+		}{
+			{"daily.021", LocBody, false, false, true},
+			{"daily.021", LocQuery, true, false, false},
+			{"daily.021", LocQuery, false, false, true},
+			{"green.14", LocBody, false, true, false},
+			{"green.14", LocBody, false, false, true},
+		}
+		seen := make([]bool, len(cases))
+		w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
+			if cases[i].resolved {
+				t.Fatalf("unexpected visit at %d", i)
+			}
+			seen[i] = true
+		}
+		if err := w.beginFields(ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}); err != nil {
+			t.Fatal(err)
+		}
+		w.scanner.ReuseEqualRegions()
+		for i, c := range cases {
+			m := httpFieldMeta{nameBinding: bindingReady, truncated: c.damaged}
+			if c.subscription {
+				m.nameBinding |= bindingType
+			}
+			w.views.fields = append(w.views.fields, m)
+			w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: c.loc, name: "display", value: c.value})
+			if _, err := w.scanner.Push(i, []byte(c.value)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := w.scanner.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range cases {
+			if seen[i] == c.resolved {
+				t.Fatal("wrong disposition", i)
+			}
+		}
+	}
+}
