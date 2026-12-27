@@ -85,11 +85,11 @@ const (
 	fragmentRedirect     = fragmentTrim + fragmentSimple + fragmentRedirectTail
 
 	// Only these classes survive arbitrary (including non-ASCII) suffixes.
-	cookiePrefixes = 1<<(cookieLaunch-cookieSimple) | 1<<(cookieWrapper-cookieSimple) | 1<<(cookiePing-cookieSimple) | 1<<(cookieTransfer-cookieSimple) | 1<<(cookieDynamicHead-cookieSimple) |
+	cookiePrefixes = cookieLinkedPrefix | 1<<(cookieLaunch-cookieSimple) | 1<<(cookieWrapper-cookieSimple) | 1<<(cookiePing-cookieSimple) | 1<<(cookieTransfer-cookieSimple) | 1<<(cookieDynamicHead-cookieSimple) |
 		((1<<(cookieDetached-cookieNice+1))-1)<<(cookieNice-cookieSimple)
 )
 
-var cookieFragmentForms = compileWireForms(
+var cookieFragmentForms = compileCookiePrimary(
 	fragmentSimple,
 	`sleep`+fragmentGap+`[0-9]+`+fragmentTrim,
 	fragmentJoinedWord,
@@ -218,7 +218,7 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 			p, err = p.WithFragmentPrefixLimit(ragel.CookiePrefixLimit{On: cookieRedirect, Separator: '>', Trim: " \t\r\n\v\f", MaxBytes: 128})
 		}
 		if err == nil {
-			p, err = p.WithFragmentSuffixes(cookieSuffixes()...)
+			p, err = p.WithComparedFragmentSuffixes(cookieLinkedOperands(), cookieSuffixes()...)
 		}
 		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
@@ -379,8 +379,9 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 						Start:     span.Start, End: span.End,
 						Simple: span.Forms&operandSimple != 0, Staged: span.Forms&operandStage != 0, Launch: span.Forms&operandLaunch != 0,
 					})
-					// A launch can compare two arbitrary operand spellings.
-					// Keep the exact comparison on the one unresolved span.
+					plan = fielddecision.ResolveCookieEquality(plan,
+						item.Has(cookieLinkUnknown), item.Has(cookieLinkEqual), item.Has(cookieLinkDifferent))
+					// Other productions and wrapper spans retain their original reducer.
 					pb.current.terminalCommand = plan == fielddecision.OperandPresent
 					if plan == fielddecision.CheckLaunch || plan == fielddecision.CheckWrapper {
 						operand := pair
