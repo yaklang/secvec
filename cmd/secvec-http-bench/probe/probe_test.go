@@ -51,3 +51,78 @@ func TestRepeatedVisitIdentity(t *testing.T) {
 		t.Fatal("request retained")
 	}
 }
+
+func TestDerivedViewIdentity(t *testing.T) {
+	wire := []byte("ab%2Bcab%2Bc")
+	raw := wire[:6]
+	n := []byte("ab+c")
+	b64 := []byte("ab+c")
+	buf := []byte("ab+c")
+	BeginPasses()
+	q := Request(wire)
+	h := Tracks(0, raw, n, b64)
+	Bind(Percent, "strict", raw, buf)
+	for _, b := range [][]byte{n, b64, buf} {
+		Extent("name", b, 1, 2)
+		Extent("name", b, 1, 2)
+		Extent("name", b, 1, 4)
+	}
+	Bind(Percent, "permissive", raw, buf)
+	Extent("name", buf, 1, 2)
+	Bind(Form, "strict", raw, buf)
+	Extent("name", buf, 1, 2)
+	Bind(JSON, "text", raw, buf)
+	Extent("name", buf, 1, 2)
+	h.Leave()
+	// The lane and index are recycled at a different input position.
+	h = Tracks(0, wire[6:], n, b64)
+	Bind(Percent, "strict", wire[6:], buf)
+	Extent("name", buf, 1, 2)
+	Bind(Form, "strict", wire[6:8], buf)
+	Extent("name", buf, 1, 2)
+	h.Leave()
+	Extent("name", buf, 1, 2)
+	q.Done()
+	if a := visits["name"]; a.Calls != 15 || a.Repeats != 4 || a.Unidentified != 1 || a.RepeatedSearchedBytes != 8 ||
+		visits["name.form"].Repeats != 0 || visits["name.json"].Repeats != 0 ||
+		visits["name.norm"].Repeats != 1 || visits["name.b64"].Repeats != 1 || visits["name.percent"].Repeats != 2 {
+		t.Fatalf("unexpected view attribution: %+v", a)
+	}
+	EndPasses()
+}
+
+func TestRawLedgerAtEveryCut(t *testing.T) {
+	for initial := 0; initial <= 8; initial++ {
+		for middle := initial; middle <= 8; middle++ {
+			Begin()
+			c := RawLane(8, initial)
+			c.Native(initial, initial)
+			c.Go(initial, middle)
+			c.Native(middle, 8)
+			c.Finish()
+			r := End().(Report).Counts
+			if r["raw.native_committed"].Bytes != int64(8-middle+initial) || r["raw.go_committed"].Bytes != int64(middle-initial) {
+				t.Fatalf("incorrect prefix accounting %d/%d", initial, middle)
+			}
+		}
+	}
+}
+
+func TestRawLedgerRejectsRescan(t *testing.T) {
+	for i, exec := range []func(*Cursor){
+		func(c *Cursor) { c.Go(0, 2) }, func(c *Cursor) { c.Native(4, 5) },
+		func(c *Cursor) { c.Finish() }, func(c *Cursor) { c.Native(3, 6) },
+	} {
+		func() {
+			Begin()
+			defer End()
+			defer func() {
+				if recover() == nil {
+					t.Errorf("invalid cursor accepted %d", i)
+				}
+			}()
+			c := RawLane(5, 3)
+			exec(&c)
+		}()
+	}
+}

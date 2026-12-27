@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 from observe import summary, INVARIANTS, METRICS
 from observe_overlay import inject, validate_passes, validate_stages, summarize_stages
@@ -52,6 +53,27 @@ class TestObserve(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scratch identity"):
             validate_passes({"Visits": visits})
 
+    def test_observe_bound_dictionaries(self):
+        from observe_overlay import dictionary_visits
+        root = Path(__file__).resolve().parents[2]
+        text = dictionary_visits((root / "field_literals.go").read_text(encoding="utf8"))
+        for family in ("markup", "endpoint", "archive"):
+            self.assertIn(f'"literal.{family}."', text)
+        for key in ("request", "projected", "independent"):
+            self.assertEqual(text.count(f'svprobe.Add(probeName+"{key}"'), 1)
+
+    def test_raw_frontier(self):
+        sizes = {"input": 40, "initial_native_committed": 16, "native_from_zero": 2,
+                 "native_continuation": 14, "native_committed": 32, "go_committed": 8}
+        counts = {"raw." + k: {"Bytes": v} for k, v in sizes.items()}
+        obs = {"Visits": {}, "Scan": {"Counts": counts}}
+        validate_passes(obs)
+        for name in counts:
+            counts[name]["Bytes"] += 1
+            with self.assertRaisesRegex(ValueError, "commits"):
+                validate_passes(obs)
+            counts[name]["Bytes"] -= 1
+
     def test_cookie_projection_accounting(self):
         counts = {"cookie.telemetry.request": dict(Calls=5, Bytes=40),
                   "cookie.telemetry.run": dict(Calls=2, Bytes=12),
@@ -66,7 +88,7 @@ class TestObserve(unittest.TestCase):
             counts["cookie.telemetry.reuse"][key] -= 1
 
     def test_literal_projection_accounting(self):
-        for family in ("markup", "parameter"):
+        for family in ("markup", "endpoint", "archive", "parameter", "other"):
             prefix = f"literal.{family}."
             counts = {prefix + "request": dict(Calls=5, Bytes=41),
                       prefix + "projected": dict(Calls=3, Bytes=33),

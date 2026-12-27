@@ -174,7 +174,7 @@ def validate_stages(obs):
 def validate_passes(obs):
     # The wire, field, normalized and scratch views must partition each
     # operation. A scratch slice has no identity for a repeated visit.
-    views = (".wire", ".raw", ".norm", ".unresolved")
+    views = (".wire", ".raw", ".norm", ".b64", ".percent", ".form", ".json", ".unresolved")
     # Every post-scan request either computes the proof or reuses the
     # field-local answer. Pre-scan observations have no committed lane.
     counts = obs.get("Scan", {}).get("Counts", {})
@@ -183,12 +183,20 @@ def validate_passes(obs):
             return counts.get("cookie.telemetry." + label, {}).get(key, 0)
         if count("request") != count("run") + count("reuse"):
             raise ValueError("cookie proof counts do not reconcile for " + key)
-    for family in ("markup", "parameter"):
+    for family in ("markup", "endpoint", "archive", "parameter", "other"):
         for key in ("Calls", "Bytes"):
             def bank(label):
                 return counts.get("literal." + family + "." + label, {}).get(key, 0)
             if bank("request") != bank("projected") + bank("independent"):
                 raise ValueError(f"{family} literal counts do not reconcile for {key}")
+    if "raw.input" in counts:
+        def amount(label):
+            return counts.get("raw." + label, {}).get("Bytes", 0)
+        if amount("input") != amount("native_committed") + amount("go_committed"):
+            raise ValueError("raw input commits do not reconcile")
+        if amount("native_committed") != (amount("initial_native_committed")
+                                          + amount("native_continuation") + amount("native_from_zero")):
+            raise ValueError("raw native commits do not reconcile")
     visits = obs["Visits"]
     for name, total in visits.items():
         if name.endswith(views):
@@ -205,6 +213,7 @@ def validate_passes(obs):
             raise ValueError("invalid scratch identity for " + name)
         if (total["Repeats"] > total["Calls"] - total["Unidentified"] or
                 total["RepeatedBytes"] > total["SubmittedBytes"] or
+                total["RepeatedSearchedBytes"] > total["SearchedBytes"] or
                 total["SearchedBytes"] > total["SubmittedBytes"]):
             raise ValueError("impossible visit counts for " + name)
 
@@ -262,14 +271,14 @@ def setup_passes(sources):
     hooks = {
         "http_review": {"detectInto": "defer svprobe.Request(raw).Done()"},
         "sparse_active_v042": {
-            "trySkipPreC99ZeroSignal": "defer svprobe.Field(index,raw,nil).Leave()",
+            "trySkipPreC99ZeroSignal": "defer svprobe.Field(index,raw,nil).Leave(); svprobe.Role(w.probeRole(index),`pre`)",
             "cookieTelemetry": 'svprobe.Add("cookie.telemetry.request",len(raw))',
             "isStrictCleanTelemetryCookie": (
                 'if sc == nil {svprobe.Add("cookie.telemetry.pre",len(raw))} '
                 'else {svprobe.Add("cookie.telemetry.run",len(raw))}'
             ),
         },
-        "http_regions": {"consume": "defer svprobe.Field(i,raw,sc.NormBytes()).Leave()"},
+        "http_regions": {"consume": "defer svprobe.Tracks(i,raw,sc.NormBytes(),sc.B64Bytes()).Leave(); svprobe.Role(w.probeRole(i),`field`)"},
         "document": {"computeBytePresenceMask": 'svprobe.Visit("byte_mask",b,nil)'},
         "mr/literal_index": {"Index": 'svprobe.Visit("seek",b,p.text)'},
         "payload_scalar_proof": {
@@ -393,12 +402,7 @@ defer func(){
             sources[name] = inject(sources[name], func, statement)
     # Count actual readers separately from lane binding. A field can
     # match a dictionary and never enter the corresponding verifier.
-    literal = inject(sources["field_literals"], "terms",
-                     'svprobe.Add("literal.markup.request",len(b))')
-    for at, mode in (("return matchedTerms(bits[0])", "projected"),
-                     ("return d.read(b)", "independent")):
-        literal = patch(literal, at, f'svprobe.Add("literal.markup.{mode}",len(b));' + at)
-    sources["field_literals"] = literal
+    sources["field_literals"] = dictionary_visits(sources["field_literals"])
     cues = inject(sources["http_peel_cues"], "parameterFacts", """
 svprobe.Add("literal.parameter.request",len(b))
 if v!=nil && v.peelReady&(1<<track)!=0 {
@@ -444,6 +448,7 @@ if v!=nil && v.peelReady&(1<<track)!=0 {
     at = "allB64Fenced := bt.finish("
     s = patch(s, at, 'svprobe.Add("base64.finalize",0)\n' + at)
     sources["mr/stream_exec"] = s
+    track_field_work(sources)
     # Limit the byte counters to direct calls in SecVec's detector package.
     # Compiled recognizers, helper loops and native code have separate rows.
     pattern = re.compile(r"\bbytes\.((?:Last)?IndexByte)\(")
@@ -468,6 +473,143 @@ if v!=nil && v.peelReady&(1<<track)!=0 {
         if not re.search(r"\bbytes\.", re.sub(r"//.*", "", replacement)):
             replacement = re.sub(r'^(\s*(?:import )?)"bytes"', r'\1_ "bytes"', replacement, flags=re.M)
         sources[file.stem] = replacement
+
+
+def dictionary_visits(source):
+    literal = inject(source, "maskedTerms", """
+probeName:="literal.other."
+switch d.LiteralMask {
+case markupTerms.LiteralMask: probeName="literal.markup."
+case endpointTerms.LiteralMask: probeName="literal.endpoint."
+case archiveTerms.LiteralMask: probeName="literal.archive."
+}
+svprobe.Add(probeName+"request",len(b))""")
+    for at, mode in (("return matchedTerms(bits[0])", "projected"),
+                     ("lo, _ := d.MatchesMasked(b, mask)", "independent")):
+        literal = patch(literal, at, f'svprobe.Add(probeName+"{mode}",len(b));' + at)
+    return literal
+
+
+def track_field_work(sources):
+    """Check physical cursor continuity and attribute logical work to its input view."""
+    sources["http_regions"] += """
+func (w *HTTPRegionWorkspace) probeRole(i int) string {
+ if i<0 || i>=len(w.frame.batch.slots) {return "other"}
+ m:=&w.views.fields[i]
+ if m.identifier {return "key"}
+ if m.component==httpPair {return "pair"}
+ switch w.frame.batch.slots[i].loc {
+ case LocCookie:return "cookie"
+ case LocQuery:return "query"
+ case LocHeader:return "header"
+ case LocBody:
+  switch m.container {
+  case httpJSON:return "json"
+  case httpForm:return "form"
+  case httpMultipart:return "multipart"
+  }
+  return "body"
+ case LocPath:return "path"
+ }
+ return "other"
+}
+"""
+    for file, name, phase in (("http_behavior", "completeArgument", "argument"),
+                              ("http_arena_dispatch", "captureBehaviorMasked", "behavior"),
+                              ("sparse_active_v042", "trySkipPostC99ZeroSignal", "post"),
+                              ("morpheme_field", "observeIslandCore", "island")):
+        sources[file] = inject(sources[file], name, f'defer svprobe.Enter("{phase}").Leave()')
+    code = sources["mr/stream_exec"]
+    code = patch(code, "svprobe.RawStart(lv.n,startI)",
+                 "cursorProbe:=svprobe.RawLane(lv.n,startI); defer cursorProbe.Finish()")
+    code = patch(code, "svprobe.NativeAdvance(i,newI,n)", "cursorProbe.Native(i,newI)")
+    prefix = "advanced := p.plainPrefix("
+    code = patch(code, prefix, "beginProbe:=i\n" + prefix)
+    code = patch(code, "i = advanced", "cursorProbe.Go(beginProbe,advanced)\n i = advanced")
+    boundary = "b := data[i]\n\t\t\tlv.rawTrimAcc.step(i, b)\n\t\t\tif observers {"
+    code = patch(code, boundary, "cursorProbe.Go(i,i+1)\n" + boundary)
+    # A request to materialize is distinct from the actual dual-track
+    # summary construction. No byte extent is claimed for an early exit.
+    code = inject(code, "EnsureMorpheme", """if sc!=nil && p!=nil && sc.MorphemeReady() {
+ svprobe.Add("summary.reused",min(len(raw),sc.Stats.BytesTotal))
+}""")
+    start = code.index('svprobe.Add("morph.materialize",')
+    pos = code.index("if p.hasC99Fast()", start, code.index("\n}", start))
+    code = code[:pos] + '''svprobe.Visit("summary.build",raw,p)
+svprobe.Visit("summary.build",sc.NormBytes(),p)
+''' + code[pos:]
+    sources["mr/stream_exec"] = code
+
+    # Register only views owned by this field's projection, never the
+    # scratch provided to a standalone decoder. Failed decodes are not views.
+    code = sources["field_projections"]
+    entry = "slot := &v.lane[i]"
+    code = patch(code, entry, entry + "\nbuiltProbe:=false")
+    entry = "v.used[i] = max(v.used[i], len(raw))"
+    code = patch(code, entry, "builtProbe=true\n" + entry)
+    for entry in ("if b, m, ok, known := slot.Read(accept); known {",
+                  "if b, m, ok, known := v.kept[i].Read(accept); known {",
+                  "b, m, ok, _ := v.kept[i].Read(accept)"):
+        code = patch(code, entry, entry + """
+ if ok {
+  kind:=svprobe.Percent
+  if form {kind=svprobe.Form}
+  svprobe.Bind(kind,accept,raw,b)
+  if builtProbe {svprobe.Add("spell.projected",len(b))} else {svprobe.Add("spell.reused",len(b))}
+ }""")
+    entry = "v.kept[i] = slot.ExpandNUL(v.expanded[i])"
+    code = patch(code, entry, "builtProbe=true\n" + entry)
+    entry = "return out[:v.jsonSize:v.jsonSize], v.jsonTags, v.jsonOK"
+    code = patch(code, entry, """
+ if v.jsonOK {svprobe.Bind(svprobe.JSON,jsonFieldPlan,raw,out[:v.jsonSize])}
+ """ + entry)
+    sources["field_projections"] = code
+
+    code = sources["mr/percent_plan"]
+    entry = "v.data, v.mask, v.ok, v.valid = b, sc.Stats.NormByteMask, true, true"
+    code = patch(code, entry, 'svprobe.Add("percent.borrow",len(b))\n' + entry)
+    # A failing percent trigger is inspected. The two following symbols
+    # are charged only when they form part of a complete escape.
+    code = inject(code, "decode", """readProbe:=0
+defer func(){svprobe.Extent("percent.consume",src,p,readProbe)}()""")
+    entry = "x := p.literal[src[i]]"
+    code = patch(code, entry, "readProbe=i+1\n" + entry)
+    entry = "x = p.escaped[code]"
+    code = patch(code, entry, "readProbe=i+3\n"+entry)
+    sources["mr/percent_plan"] = code
+
+    code = sources["mr/escape_plan"]
+    sig = "func (p *EscapePlan) decode(dst, src []byte, seen *[4]uint64) ([]byte, uint8, bool, int) {"
+    code = patch(code, sig, sig.split(") (")[0]+''') (outProbe []byte,tagsProbe uint8,okProbe bool,endProbe int) {
+ defer func(){svprobe.Extent("escape.consume",src,p,endProbe)}()''')
+    sources["mr/escape_plan"] = code
+
+    # Prefix lookups can stop early. The measured extent is the minimum
+    # logical prefix through the first match, never all bytes submitted.
+    code = sources["mr/literal_index"]
+    sig = "func (p FoldedLiteral) Index(b []byte) int {"
+    code = patch(code, sig, sig.replace(" int {", " (posProbe int) {") + """
+ defer func(){
+   if len(p.text)==0 || len(p.text)>len(b){return}
+   n:=len(b); if posProbe>=0 {n=posProbe+len(p.text)}
+   svprobe.Extent("literal.prefix",b,p.text,n)
+ }()""")
+    code = inject(code, "CompileFoldedLiteral", 'svprobe.Add("literal.compiled",len(text))')
+    sources["mr/literal_index"] = code
+
+    code = sources["mr/literal_mask"]
+    at = "if p := m.packed; p != nil {"
+    code = patch(code, at, '''if view,ok:=any(data).([]byte);ok {
+ svprobe.Extent("literal.dfa",view,m,len(view))
+}
+''' + at)
+    sources["mr/literal_mask"] = code
+
+    code = sources["morpheme/workspace"]
+    at = "svprobe.Add(phase,n)"
+    code = patch(code, at, at + """
+ svprobe.Extent("local.reduce",chunk,struct{Config Config;Phase string;Start int}{w.cfg,phase,int(startPos)},n)""")
+    sources["morpheme/workspace"] = code
 
 
 def summarize_stages(rows):
