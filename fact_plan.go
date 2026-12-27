@@ -27,6 +27,7 @@ const (
 	formCarrier
 	formUnsigned
 	formJSONLiteral
+	formSerialHeader
 )
 
 var compiledFieldPlan = sync.OnceValues(compileFieldPlan)
@@ -37,7 +38,7 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 	forms, err := ragel.CompileASCIIClassifier([]string{
 		"[+-]?[0-9]+", "[0-9a-fA-F]+", "[a-fA-F]+",
 		"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
-		"[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]", "-[A-Za-z0-9_-]*", "P[DH][A-Za-z0-9_-]*", "[0-9]+", "true|false|null",
+		"[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]", "-[A-Za-z0-9_-]*", "P[DH][A-Za-z0-9_-]*", "[0-9]+", "true|false|null", "[aA][cC][eE][dD][a-fA-F0-9-]*",
 	}, 256)
 	if err != nil {
 		return nil, err

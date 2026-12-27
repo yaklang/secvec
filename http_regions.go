@@ -807,32 +807,18 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			var pending *pendingSpectrum
 			if w.delaySpectrum {
 				pending = &projection
-				if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingDecimal {
-					projection.grams = keys[:]
-				}
 			}
 			decimal := false
 			cleanFast := false
 			var fastWin ragel.SyntaxWindow
 			fastNormBytes := 0
+			atom := readTerminal(raw)
 			switch {
 			case len(raw) == 0:
-			case len(raw) <= 4 && projectDecimal(raw, &v):
-				decimal = true
-			case projection.grams != nil && raw[0]-'0' <= 9 && collectDecimalKeys(raw, &v, pending):
-				decimal = true
-			case len(raw) <= maxPendingDecimal && isStrictCleanNumericScalar(raw):
-				decimal = raw[0] >= '0' && raw[0] <= '9'
-				projectScalarCandidate(raw, cleanNumber, &v, pending)
-			case len(raw) <= maxPendingScalar && isStrictCleanUUIDOrHex(raw):
-				if w.delayKeys {
-					projection.grams = keys[:]
-				}
-				cleanFast = true
-				projectScalarCandidate(raw, cleanHex, &v, pending)
-			case len(raw) <= 23 && isStrictCleanAlphaIdent(raw, e):
-				cleanFast = true
-				projectScalarCandidate(raw, cleanIdent, &v, pending)
+			case atom.admitted:
+				decimal = atom.decimal()
+				cleanFast = atom.kind != cleanNumber
+				commitTerminal(&atom, &v, pending)
 			case extendedFastScalar && len(raw) <= maxHTTPFastScalarBytes && len(raw) <= w.decodeLimit():
 				if (len(raw) == 2 && (raw[0] == '{' && raw[1] == '}' || raw[0] == '[' && raw[1] == ']')) ||
 					(len(raw) == 1 && raw[0] == '*') {
@@ -886,7 +872,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 							projection.packedKeyBytes = uint16(len(raw))
 						}
 					}
-					projectHTTPScalarCandidate(raw, fastKind, &v, pending)
+					projectExtendedScalar(&atom, raw, fastKind, &v, pending)
 					if w.collectWindows {
 						fastWin = httpScalarSyntaxWindow(raw, v[DimSymbolDensity] != 0)
 					}

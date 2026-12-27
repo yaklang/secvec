@@ -96,16 +96,6 @@ func commitTerminal(t *terminal, v *PVec2x, p *pendingSpectrum) {
 	}
 }
 
-func projectScalar(raw []byte, kind scalarKind, v *PVec2x) {
-	projectScalarCandidate(raw, kind, v, nil)
-}
-
-func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, p *pendingSpectrum) {
-	t := readTerminal(raw)
-	t.kind, t.admitted = kind, t.stats.Complete
-	commitTerminal(&t, v, p)
-}
-
 const maxHTTPFastScalarBytes = 2047
 
 var httpScalarLenLog = func() (a [maxHTTPFastScalarBytes + 1]float32) {
@@ -123,9 +113,15 @@ var httpScalarLenLog = func() (a [maxHTTPFastScalarBytes + 1]float32) {
 // width 1..2047 bytes (including dotted/tilde cookie scalars) bit-identically
 // to projectScannedWord without uint8 lane overflow.
 func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pendingSpectrum) {
+	atom := readTerminal(raw)
+	projectExtendedScalar(&atom, raw, kind, v, pending)
+}
+
+func projectExtendedScalar(t *terminal, raw []byte, kind scalarKind, v *PVec2x, pending *pendingSpectrum) {
 	n := len(raw)
-	if n <= maxPendingScalar && kind != cleanDotTilde && kind != cleanTimestamp {
-		projectScalarCandidate(raw, kind, v, pending)
+	if n <= maxPendingScalar && kind != cleanDotTilde && kind != cleanTimestamp && t.stats.Complete {
+		t.kind, t.admitted = kind, true
+		commitTerminal(t, v, pending)
 		return
 	}
 	var freq [128]uint16

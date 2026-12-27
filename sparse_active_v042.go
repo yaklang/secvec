@@ -547,31 +547,13 @@ func (w *HTTPRegionWorkspace) projectObserverZeroSignalVec(index int, shape uint
 		return nil, ragel.SyntaxWindow{}, false
 	}
 	fm := &w.views.fields[index]
+	atom := readTerminal(raw)
 	if fm.literal {
-		if (rawLen == 4 && (string(raw) == "true" || string(raw) == "null")) || (rawLen == 5 && string(raw) == "false") {
-			projectScalarCandidate(raw, cleanIdent, bv, pending)
-			return nil, ragel.SyntaxWindow{}, false
-		}
-		if rawLen <= maxPendingDecimal && isStrictCleanNumericScalar(raw) {
-			if rawLen <= 4 && projectDecimal(raw, bv) {
-				return nil, ragel.SyntaxWindow{}, true
-			}
-			projectScalarCandidate(raw, cleanNumber, bv, pending)
-			return nil, ragel.SyntaxWindow{}, raw[0] >= '0' && raw[0] <= '9'
-		}
+		atom.literal()
 	}
-	switch {
-	case rawLen <= 4 && projectDecimal(raw, bv):
-		return nil, ragel.SyntaxWindow{}, true
-	case rawLen <= maxPendingDecimal && isStrictCleanNumericScalar(raw):
-		projectScalarCandidate(raw, cleanNumber, bv, pending)
-		return nil, ragel.SyntaxWindow{}, raw[0] >= '0' && raw[0] <= '9'
-	case rawLen <= maxPendingScalar && isStrictCleanUUIDOrHex(raw) && !hasACEDPrefix(raw):
-		projectScalarCandidate(raw, cleanHex, bv, pending)
-		return nil, ragel.SyntaxWindow{}, false
-	case rawLen <= 23 && isStrictCleanAlphaIdent(raw, w.engine):
-		projectScalarCandidate(raw, cleanIdent, bv, pending)
-		return nil, ragel.SyntaxWindow{}, false
+	if atom.sparseAdmitted() {
+		commitTerminal(&atom, bv, pending)
+		return nil, ragel.SyntaxWindow{}, atom.decimal()
 	}
 	extendedFast := !disableExtendedFastScalar && w.context.screen &&
 		(!w.values.active || w.values.filtering) &&
@@ -603,7 +585,7 @@ func (w *HTTPRegionWorkspace) projectObserverZeroSignalVec(index int, shape uint
 	}
 	if extendedFast {
 		if fastKind, ok := w.isStrictCleanHTTPFastScalar(index, raw, true); ok {
-			projectHTTPScalarCandidate(raw, fastKind, bv, pending)
+			projectExtendedScalar(&atom, raw, fastKind, bv, pending)
 			var win ragel.SyntaxWindow
 			if w.collectWindows {
 				win = httpScalarSyntaxWindow(raw, bv[DimSymbolDensity] != 0)
