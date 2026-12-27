@@ -206,15 +206,41 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 
 // Each word belongs to its original case policy. Windows cease on a
 // dead prefix and never inspect positions past the actual value.
+type cookieLeadFacts uint8
+
+const (
+	cookieHeadKnown cookieLeadFacts = 1 << iota
+	cookieEnvelope
+	cookieOpen
+	cookiePercentOpen
+	cookieTokenHead
+	cookieSerialization
+	cookieEscapeHead
+	cookieNumberLead
+)
+
+func (m *httpFieldMeta) commitCookieForms(flags uint64) {
+	m.wireForm = formChecked | uint16(flags)
+	m.cookieHead = cookieLeadFacts(flags >> 16)
+}
+
 var cookieWindows = func() *ragel.FieldWindows {
-	head := compileWireForms(
-		`(?i:eyj|ro0a|gasv|aced|ac[ :\-]ed)|P[DHCGK]|BAh|UEs|TVq|Tzo|f0V|YTo|Czo|_wE`,
-		`[/PgGyYrR-]`,
-		`[{%]`,
+	const serial = `(?i:eyj|ro0a|gasv|aced|ac[ :\-]ed)`
+	const other = `P[DHCGK]|BAh|UEs|TVq|Tzo|f0V|YTo|Czo|_wE`
+	head, err := compileWireForms(
+		serial, other, `[/PgGyYrR-]`, `[{%]`,
+		`(?s:.)`, `eyJ`, `[\{\[]`, `%[57][Bb]`, `[G_]`, `\+A|%2[Bb]`, `[0-9]`,
+	).WithOutputs(
+		uint64(formTransferPrefix)|uint64(cookieSerialization)<<16, uint64(formTransferPrefix), uint64(formExcludedHead), uint64(formObjectHead),
+		uint64(cookieHeadKnown)<<16, uint64(cookieEnvelope)<<16, uint64(cookieOpen)<<16, uint64(cookiePercentOpen)<<16,
+		uint64(cookieTokenHead)<<16, uint64(cookieEscapeHead)<<16, uint64(cookieNumberLead)<<16,
 	)
+	if err != nil {
+		panic(err)
+	}
 	delayed := compileWireForms(`u`)
 	plan, err := ragel.CompileFieldWindows(
-		ragel.FieldWindow{Start: 0, Width: 5, Classifier: head, Shift: 11},
+		ragel.FieldWindow{Start: 0, Width: 5, Classifier: head},
 		ragel.FieldWindow{Start: 257, Width: 1, Classifier: delayed, Shift: 14},
 	)
 	if err != nil {
@@ -337,7 +363,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			// The alphabet slots are bounded. The flags are inline and keep
 			// their own validity even on fields beyond the last slot.
 			if screen && v.FormsKnown {
-				pb.current.wireForm = formChecked | uint16(v.Forms)
+				pb.current.commitCookieForms(v.Forms)
 				if pb.current.cookieProjection != 0 && item.ExtraKnown {
 					pb.current.cookieObject = cookieObjectKnown | byte(item.ExtraForms)
 				}
@@ -359,6 +385,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.current.cookieProjection = 0
 		pb.current.cookieObject = 0
 		pb.current.wireForm = 0
+		pb.current.cookieHead = 0
 		pb.current.eventCandidate = false
 		pb.current.boundEvent = false
 		pb.current.component = httpValueOnly

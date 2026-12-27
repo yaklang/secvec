@@ -17,6 +17,11 @@ const (
 	Markup
 	Interrupted
 	Secondary
+	ClassicalEncoded
+	ClassicalAuthority
+	ClassicalExpression
+	ClassicalObject
+	ClassicalMarkup
 )
 
 type Effects struct {
@@ -102,4 +107,24 @@ func (v Effects) Execution(operations bool) uint16 {
 		return out | ExecDecodedOperation
 	}
 	return out
+}
+
+// Classical returns only active groups for this spelling. A word without
+// structural signals can still carry document or markup observations.
+func (v Effects) Classical(decoded, shape bool) uint64 {
+	const groups = ClassicalEncoded | ClassicalAuthority | ClassicalExpression | ClassicalObject | ClassicalMarkup
+	if !v.Known || decoded && !v.HasDecoded {
+		return groups
+	}
+	if v.Zero {
+		return 0
+	}
+	x := v.Raw
+	if decoded {
+		x = v.Decoded
+	}
+	if !shape {
+		return x & ClassicalMarkup
+	}
+	return x & groups
 }

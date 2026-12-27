@@ -656,8 +656,8 @@ defer func(){svprobe.Extent("percent.consume",src,p,readProbe)}()""")
   switch b.field.Role {case 17:roleProbe="key";case 18:roleProbe="pair";case 19:roleProbe="orphan"}
   svprobe.Role(roleProbe,"output")
   svprobe.Add("output."+roleProbe,len(data))""")
-    at = "if b.exclusive || s.visit == nil {"
-    sources["mr/region_output"] = patch(output, at, "outerProbe.Leave()\n"+at)
+    at = "if resolved || b.exclusive || s.visit == nil {"
+    sources["mr/region_output"] = patch(output, at, 'if resolved {svprobe.Add("output.resolved."+roleProbe,len(data))}\nouterProbe.Leave()\n'+at)
     sources["mr/lexical_output"] = inject(sources["mr/lexical_output"], "ReadWithMask",
         'svprobe.Extent("lexical.independent",src,p,len(src))')
     at = "p = *f.record"
@@ -698,6 +698,14 @@ def track_readers(sources):
         'beforeProbe:=s.Read;defer func(){svprobe.Extent("word.reduce",chunk,s.reduction,s.Read-beforeProbe)}()')
     sources["mr/effect_plan"] = inject(sources["mr/effect_plan"], "Project",
         'if p!=nil&&sc!=nil{svprobe.Add("effects.group",sc.Stats.BytesTotal)}')
+    at = "r.step, fit = cookieOutputStep(out, r.effects, m, w.decodeLimit())"
+    sources["http_cookie_output"] = patch(sources["http_cookie_output"], at, at+'''
+ switch r.step.Stage {
+ case fielddecision.CookieUnbound:svprobe.Add("route.unbound",out.Width())
+ case fielddecision.CookieProject:svprobe.Add("route.project",out.Width())
+ case fielddecision.CookieInspect:svprobe.Add("route.inspect",out.Width())
+ case fielddecision.CookieSettled:svprobe.Add("route.settled",out.Width())
+ }''')
     # The wire Cookie cursor shares a physical line with header.split.
     # Only CloseCookie owns its range. Detached cursors read independently.
     at = "func (c *CookieBatch) Next(out *CookieEvent, names *CookieNames, extra bool) bool {"

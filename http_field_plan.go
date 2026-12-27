@@ -46,9 +46,9 @@ func (m *httpFieldMeta) acceptsNegotiation(name string, raw []byte, rm *[4]uint6
 // Classify a private or unprojected spelling with the same compiled
 // grammar. A committed value never returns to a wire reader.
 func (m *httpFieldMeta) cookieWireForm(raw []byte, rm *[4]uint64, haveMask *bool) uint16 {
-	if m.wireForm == 0 {
+	if m.wireForm == 0 || (m.cookieHead&cookieHeadKnown == 0 && len(raw) > 0 && m.cookieProjection != 0) {
 		flags, mask := screenCookieFields.ProjectSpelling(raw)
-		m.wireForm = formChecked | uint16(flags)
+		m.commitCookieForms(flags)
 		if haveMask != nil && !*haveMask {
 			foldPreScanMask(&mask)
 			*rm = mask

@@ -143,7 +143,7 @@ type HTTPRegionWorkspace struct {
 	scanner                       *ragel.RegionScanner
 	fieldPlans                    [4]*ragel.RegionPlan
 	visit                         ragel.RegionVisitor
-	receive                       ragel.RegionReceiver
+	receive                       ragel.RegionResolver
 	cookieOutput                  cookieRecordOutput
 	engine                        *payloadRulesEngine
 	embed                         embedWorkspace
@@ -294,7 +294,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 		w.scanner = scanner
 		w.visit = w.consume
-		w.receive = w.cookieOutput.receive
+		w.receive = w.resolveCookie
 		if w.structure != nil {
 			if err := w.scanner.SetTokenPlan(w.structurePlan); err != nil {
 				return HTTPRegionReport{}, err
@@ -653,7 +653,7 @@ func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
 	if err := w.bindFieldPlan(opts); err != nil {
 		return err
 	}
-	return w.scanner.SelectOutputs(w.receive)
+	return w.scanner.ResolveOutputs(w.receive)
 }
 
 func (w *HTTPRegionWorkspace) bindFieldPlan(opts ragel.StreamOptions) error {
@@ -1175,6 +1175,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		output.ready = false
 		if output.index == i && output.role == cookieOutputRole(&w.views.fields[i]) {
 			w.postCache.effects = output.effects
+			w.postCache.cookie = output.step
 			w.fieldViews(&w.views.fields[i]).records = &output.records
 		}
 	}

@@ -12,6 +12,7 @@ import (
 // The role and wire span belong to the submitted field, never to an
 // equal value that happened to share this scan.
 type cookieRecordOutput struct {
+	step    fielddecision.CookieStep
 	plan    *ragel.EffectPlan
 	effects fielddecision.Effects
 	index   int
@@ -22,10 +23,17 @@ type cookieRecordOutput struct {
 }
 
 func (r *cookieRecordOutput) receive(out ragel.RegionOutput) {
+	r.begin(out)
+	r.projectRecords(out)
+}
+
+func (r *cookieRecordOutput) begin(out ragel.RegionOutput) {
 	*r = cookieRecordOutput{plan: r.plan, effects: fieldEffects(out.Effects(r.plan)), index: out.Index(), role: out.Role(), ready: true}
 	if span, known := out.Range(ragel.TrackRaw, 0, out.Width()); known {
 		r.wire = HTTPFieldSpan{Start: span.RawStart, End: span.RawEnd}
 	}
+}
+func (r *cookieRecordOutput) projectRecords(out ragel.RegionOutput) {
 	r.records[0] = committedRecord(out, ragel.TrackRaw)
 	if out.Length(ragel.TrackDecoded) != 0 {
 		r.records[1] = committedRecord(out, ragel.TrackDecoded)

@@ -197,6 +197,7 @@ type httpFieldMeta struct {
 	nameBinding                                    bindingRole
 	nameUses                                       keyUses
 	cookieProjection                               byte
+	cookieHead                                     cookieLeadFacts
 	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool
 	dotQuote, privateSyntax, unfolded, pagePart    bool

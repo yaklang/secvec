@@ -28,6 +28,11 @@ func compileHTTPFieldEffects(e *payloadRulesEngine) *ragel.EffectPlan {
 		ragel.EffectGroup{Output: fielddecision.Markup, Tracks: views, Regs: []ragel.RegID{r.attributeEnd}},
 		ragel.EffectGroup{Output: fielddecision.Interrupted, Tracks: views, Flags: []ragel.FlagID{f.interruptedClause}},
 		ragel.EffectGroup{Output: fielddecision.Secondary, Tracks: ragel.TrackMaskBase64, Flags: []ragel.FlagID{f.javaSerMagic}, ChainWord: true},
+		ragel.EffectGroup{Output: fielddecision.ClassicalEncoded, Tracks: views, Flags: []ragel.FlagID{f.classicalEncoded}},
+		ragel.EffectGroup{Output: fielddecision.ClassicalAuthority, Tracks: views, Flags: []ragel.FlagID{f.classicalAuthority}},
+		ragel.EffectGroup{Output: fielddecision.ClassicalExpression, Tracks: views, Flags: []ragel.FlagID{f.classicalExpr}},
+		ragel.EffectGroup{Output: fielddecision.ClassicalObject, Tracks: views, Flags: []ragel.FlagID{f.classicalObject}},
+		ragel.EffectGroup{Output: fielddecision.ClassicalMarkup, Tracks: views, Flags: []ragel.FlagID{f.classicalMarkup}},
 	)
 	if err != nil {
 		panic(err)
@@ -61,4 +66,24 @@ func (w *HTTPRegionWorkspace) fieldEffects(index int, sc *ragel.Scratch) fieldde
 func (w *HTTPRegionWorkspace) allowURLFieldEffects(index int, sc *ragel.Scratch) bool {
 	_, _, ok := w.fieldEffects(index, sc).Sparse(true)
 	return ok
+}
+
+func absentEffects(v fielddecision.Effects, decoded, shape bool) (absent classicalPlan) {
+	m := v.Classical(decoded, shape)
+	if m&fielddecision.ClassicalEncoded == 0 {
+		absent |= checkEncoded
+	}
+	if m&fielddecision.ClassicalAuthority == 0 {
+		absent |= checkAuthority
+	}
+	if m&fielddecision.ClassicalExpression == 0 {
+		absent |= checkExpression
+	}
+	if m&fielddecision.ClassicalObject == 0 {
+		absent |= checkStructure
+	}
+	if m&fielddecision.ClassicalMarkup == 0 {
+		absent |= checkMarkupAuth
+	}
+	return absent
 }

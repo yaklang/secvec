@@ -150,6 +150,7 @@ func isProxyTrustHeaderName(name string) bool {
 }
 
 type postC99EvalCache struct {
+	cookie                                   fielddecision.CookieStep
 	effects                                  fielddecision.Effects
 	cookieFacts                              [2]cookieViewFacts
 	index                                    int
@@ -1244,7 +1245,6 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		}
 	}
 	if extendedFast && withinDecode && f.loc == LocCookie && n >= 5 && n <= 2048 && !keyMayChange {
-		c0 := raw[0]
 		if exact != nil {
 			rm[0], rm[1] = exact[0], exact[1]
 			foldPreScanMask(&rm)
@@ -1264,12 +1264,12 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 			haveMask = true
 		}
 		if (rm[2] | rm[3]) == 0 {
-			if n >= 16 && n <= 1536 && c0 == 'e' && raw[1] == 'y' && raw[2] == 'J' && !maskHas(&rm, '.') &&
+			if n >= 16 && n <= 1536 && fm.cookieHead&cookieEnvelope != 0 && !maskHas(&rm, '.') &&
 				fm.labelRoles(raw, w.engine)&labelAdmission != 0 {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimB64JWTLike+1), 0.85, nil)
 				return true
 			}
-			if (((c0 == '{' || c0 == '[') && !maskHas(&rm, '%')) || (n >= 6 && c0 == '%' && ((raw[1] == '7' && (raw[2]|32) == 'b') || (raw[1] == '5' && (raw[2]|32) == 'b')))) &&
+			if (fm.cookieHead&cookieOpen != 0 && !maskHas(&rm, '%') || n >= 6 && fm.cookieHead&cookiePercentOpen != 0) &&
 				w.cookieRecordField(fm, lane, raw, &rm) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimStructuredLike+1), 0.80, nil)
 				return true
@@ -1279,9 +1279,9 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				return true
 			}
 			if n >= 6 && !maskHas(&rm, '%') &&
-				((!maskHas(&rm, '.') && (maskHas(&rm, '~') || c0 == 'G' || c0 == '_') && fm.cookieToken(raw, &rm, false, true)) ||
+				((!maskHas(&rm, '.') && (maskHas(&rm, '~') || fm.cookieHead&cookieTokenHead != 0) && fm.cookieToken(raw, &rm, false, true)) ||
 					(fm.dollarCookie(raw, &rm) && !hasTailExecExt(raw))) &&
-				!(n >= 4 && hasMagicB64OrSerLead(raw)) &&
+				fm.cookieHead&cookieSerialization == 0 &&
 				!mayInspectObfuscatedParam(raw, &rm, &rm, &f, fm, false) &&
 				fm.passesEncodedGuard(LocCookie, raw, raw, &rm, &rm) &&
 				!fm.cookieContainsKey(raw, &rm, true) {
@@ -1596,50 +1596,61 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	meta := &w.views.fields[index]
 	f := w.frame.batch.slots[index]
 	n := len(raw)
-	if w.forceAllLamps && (f.loc == LocQuery || f.loc == LocBody) {
-		return 0, 0, false
-	}
-	if meta.broken || meta.conflict || meta.truncated || meta.overflow || meta.noTrack ||
-		meta.dotQuote || meta.invalidEscapes != 0 || meta.terminalCommand || meta.literal {
-		return 0, 0, false
-	}
-	if meta.argument != 0 &&
-		!(meta.argument == ragel.SyntaxJSON && !meta.identifier && (f.loc == LocCookie || f.loc == LocQuery || (f.loc == LocBody && (meta.container == httpJSON || meta.container == httpForm)))) &&
-		!(meta.argument == ragel.SyntaxJavaScript && !meta.identifier && f.loc == LocCookie && n >= 6) &&
-		!(meta.argument == ragel.SyntaxSQL && !meta.identifier && f.loc == LocCookie && n >= 6 && raw[0] >= '0' && raw[0] <= '9') {
-		return 0, 0, false
-	}
 	sc := w.embed.sc
 	st := &sc.Stats
-	if f.loc == LocHeader && isProxyTrustHeaderName(f.name) {
-		return 0, 0, false
-	}
 	isAcceptStar := f.loc == LocHeader && f.name == "accept"
-	cleanUTF8High := (st.HighBytes == 0 && st.NormHighBytes == 0) ||
-		(st.ValidUTF8 && (!st.HasDecoded || st.NormValidUTF8) && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 &&
-			!maskHas(&st.RawByteMask, 0xc2) && !maskHas(&st.RawByteMask, 0xe2) && !maskHas(&st.RawByteMask, 0xef) &&
-			!maskHas(&st.NormByteMask, 0xc2) && !maskHas(&st.NormByteMask, 0xe2) && !maskHas(&st.NormByteMask, 0xef))
-	if n == 0 || st.BytesTotal != n ||
-		st.NullBytes != 0 || !cleanUTF8High ||
-		st.Ctrls != 0 || !st.ValidUTF8 || st.HasFences || (st.CommentHits != 0 && !isAcceptStar) ||
-		st.HexUniEsc != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 ||
-		(st.RawByteMask[0]&0xffffffff) != 0 || maskHas(&st.RawByteMask, 0x7f) {
+	var step fielddecision.CookieStep
+	if f.loc == LocCookie && w.postCache.index == index {
+		step = w.postCache.cookie
+	}
+	if step.Stage == fielddecision.CookieProject {
 		return 0, 0, false
 	}
+	rawShape, decShape := step.RawShape, step.DecodedShape
+	if step.Stage != fielddecision.CookieInspect {
+		if w.forceAllLamps && (f.loc == LocQuery || f.loc == LocBody) {
+			return 0, 0, false
+		}
+		if meta.broken || meta.conflict || meta.truncated || meta.overflow || meta.noTrack ||
+			meta.dotQuote || meta.invalidEscapes != 0 || meta.terminalCommand || meta.literal {
+			return 0, 0, false
+		}
+		if meta.argument != 0 &&
+			!(meta.argument == ragel.SyntaxJSON && !meta.identifier && (f.loc == LocCookie || f.loc == LocQuery || (f.loc == LocBody && (meta.container == httpJSON || meta.container == httpForm)))) &&
+			!(meta.argument == ragel.SyntaxJavaScript && !meta.identifier && f.loc == LocCookie && n >= 6) &&
+			!(meta.argument == ragel.SyntaxSQL && !meta.identifier && f.loc == LocCookie && n >= 6 && raw[0] >= '0' && raw[0] <= '9') {
+			return 0, 0, false
+		}
+		if f.loc == LocHeader && isProxyTrustHeaderName(f.name) {
+			return 0, 0, false
+		}
+		cleanUTF8High := (st.HighBytes == 0 && st.NormHighBytes == 0) ||
+			(st.ValidUTF8 && (!st.HasDecoded || st.NormValidUTF8) && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 &&
+				!maskHas(&st.RawByteMask, 0xc2) && !maskHas(&st.RawByteMask, 0xe2) && !maskHas(&st.RawByteMask, 0xef) &&
+				!maskHas(&st.NormByteMask, 0xc2) && !maskHas(&st.NormByteMask, 0xe2) && !maskHas(&st.NormByteMask, 0xef))
+		if n == 0 || st.BytesTotal != n ||
+			st.NullBytes != 0 || !cleanUTF8High ||
+			st.Ctrls != 0 || !st.ValidUTF8 || st.HasFences || (st.CommentHits != 0 && !isAcceptStar) ||
+			st.HexUniEsc != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 ||
+			(st.RawByteMask[0]&0xffffffff) != 0 || maskHas(&st.RawByteMask, 0x7f) {
+			return 0, 0, false
+		}
 
-	isSafeEYJLead := (f.loc == LocCookie || (f.loc == LocHeader && f.name != "authorization" && f.name != "proxy-authorization")) &&
-		n >= 12 && raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J'
-	isCleanSingleLayerPct := st.HasDecoded && !maskHas(&st.NormByteMask, '%') && st.HexUniEsc == 0 &&
-		st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3)
-	if st.RawTrim.LastByte == '#' || (n >= 4 && !isSafeEYJLead && (hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw))) ||
-		(st.URLEncBytes > 0 && !isCleanSingleLayerPct && hasNestedOrDensePercentEncoding(raw)) {
-		return 0, 0, false
+		isSafeEYJLead := (f.loc == LocCookie || (f.loc == LocHeader && f.name != "authorization" && f.name != "proxy-authorization")) &&
+			n >= 12 && raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J'
+		isCleanSingleLayerPct := st.HasDecoded && !maskHas(&st.NormByteMask, '%') && st.HexUniEsc == 0 &&
+			st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3)
+		if st.RawTrim.LastByte == '#' || (n >= 4 && !isSafeEYJLead && (hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw))) ||
+			(st.URLEncBytes > 0 && !isCleanSingleLayerPct && hasNestedOrDensePercentEncoding(raw)) {
+			return 0, 0, false
+		}
+		var morphOK bool
+		rawShape, decShape, morphOK = w.cachedPostC99MorphCleanNoExec(index, sc)
+		if !morphOK {
+			return 0, 0, false
+		}
 	}
 	hasCurlyOrBracket := ((st.RawByteMask[1] | st.NormByteMask[1]) & (1<<('{'-64) | 1<<('}'-64) | 1<<('['-64) | 1<<(']'-64))) != 0
-	rawShape, decShape, morphOK := w.cachedPostC99MorphCleanNoExec(index, sc)
-	if !morphOK {
-		return 0, 0, false
-	}
 	if meta.identifier {
 		if st.Backslashes == 0 && f.loc != LocPath {
 			const protoChars1 = (uint64(1) << ('[' - 64)) | (uint64(1) << (']' - 64)) | (uint64(1) << ('_' - 64)) |
@@ -1892,7 +1903,8 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 				(!hasNorm && st.Backslashes == 0 && (f.loc == LocQuery || f.loc == LocBody || f.loc == LocCookie) && maskHas(vm, '@') && isStrictCleanEmailAddr(view, vm)) {
 				reqClassical &^= checkAuthority
 			}
-			rawAbs := w.engine.fieldAbsent(sc, ragel.TrackRaw, rawShape) | ^reqClassical
+			fx := w.fieldEffects(index, sc)
+			rawAbs := absentEffects(fx, false, rawShape) | ^reqClassical
 			if (rawAbs & allClassicalChecks) != allClassicalChecks {
 				var wire *fieldProjections
 				if maskHas(&st.RawByteMask, '%') && len(raw) == st.BytesTotal {
@@ -1903,7 +1915,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 				}
 			}
 			if hasNorm {
-				decAbs := w.engine.fieldAbsent(sc, ragel.TrackDecoded, decShape) | ^reqClassical
+				decAbs := absentEffects(fx, true, decShape) | ^reqClassical
 				if (decAbs & allClassicalChecks) != allClassicalChecks {
 					if cm, hit := trackLiterals(sc, ragel.TrackDecoded, len(norm)).classicalField(norm, st.NormByteMask, true, decAbs); hit || cm != (classicalInspectMatch{}) {
 						return 0, 0, false

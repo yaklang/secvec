@@ -95,6 +95,12 @@ func TestCookieObjectAdmission(t *testing.T) {
 			left.binding(a.frame.batch.slots[j].name)
 			left.cookieProjection, right.cookieProjection = 0, 0
 			left.cookieObject, right.cookieObject = 0, 0
+			// Only the projected grammar declares head outputs. Verify them
+			// against the standalone spelling before comparing shared state.
+			if right.cookieHead != 0 && right.cookieHead != cookieLeadFacts(cookieWindows.Classify(b.frame.batch.rawSlices[j])>>16) {
+				t.Fatalf("head projection %d/%d", i, j)
+			}
+			left.cookieHead, right.cookieHead = 0, 0
 			if !reflect.DeepEqual(left, right) {
 				t.Fatalf("case %d field %d changed metadata", i, j)
 			}
