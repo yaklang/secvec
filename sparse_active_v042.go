@@ -729,74 +729,6 @@ func hasPrototypeBytesFoldMasked(raw []byte, rm *[4]uint64) bool {
 	return fieldPrototype(nil, false, raw, rm)
 }
 
-func isStage0Blocked2CharWord(b0, b1 byte) bool {
-	switch (uint16(b0|0x20) << 8) | uint16(b1|0x20) {
-	case 'i'<<8 | 'd', 'l'<<8 | 's', 's'<<8 | 'h', 'n'<<8 | 'c',
-		'c'<<8 | 'p', 'm'<<8 | 'v', 'd'<<8 | 'd', 'r'<<8 | 'm',
-		'p'<<8 | 's', 'v'<<8 | 'i', 'l'<<8 | 'n', 'd'<<8 | 'u',
-		'd'<<8 | 'f', 'i'<<8 | 'p', 's'<<8 | 's', 'a'<<8 | 'r',
-		'n'<<8 | 'm', 'l'<<8 | 'd', 'a'<<8 | 's', 'c'<<8 | 'c',
-		'g'<<8 | 'o', 'p'<<8 | 'y', 'r'<<8 | 'b', 'p'<<8 | 'l',
-		'j'<<8 | 's', 'o'<<8 | 'r', 'i'<<8 | 'n', 'i'<<8 | 's',
-		'o'<<8 | 'n', 'i'<<8 | 'f', 'd'<<8 | 'o', 'w'<<8 | 's',
-		's'<<8 | '3', 'g'<<8 | 's', 'd'<<8 | 'b':
-		return true
-	default:
-		return false
-	}
-}
-
-const (
-	wordBaseHit = 1 << iota
-	wordPathHit
-)
-
-const (
-	pairAlways = 1 << iota
-	pairRepeated
-	pairDots
-	wordNonDigit = 1 << 3
-	wordNonLower = 1 << 4
-)
-
-// Declare projections on the same token boundaries. Only the consumer
-// decides whether path and separator-specific evidence is relevant.
-func compileHTTPWords(t *httpFastScalarTables) *ragel.WordPlan {
-	spec := ragel.WordSpec{
-		Stride: identStride, Code: identCharIdxLUT, Tags: httpB64TokenClass,
-		Trigrams: [][]uint64{t.baseReject[:], t.dotReject[:]},
-		Pairs: []ragel.BytePair{
-			{First: '/', Second: '/', Bits: pairAlways},
-			{First: ':', Second: '/', Bits: pairAlways},
-			{First: ':', Second: ':', Bits: pairAlways},
-			{First: '0', Second: 'X', Bits: pairAlways},
-			{First: '0', Second: 'x', Bits: pairAlways},
-			{First: '.', Second: '.', Bits: pairRepeated | pairDots},
-			{First: '-', Second: '-', Bits: pairRepeated},
-		},
-	}
-	for c, id := range spec.Code {
-		if c < 'a' || c > 'z' {
-			spec.Tags[c] |= wordNonLower
-		}
-		if c < '0' || c > '9' {
-			spec.Tags[c] |= wordNonDigit
-		} else {
-			spec.Tags[c] |= wordDigits
-		}
-		if id > 0 && id <= 26 {
-			spec.Tags[c] |= wordLetters
-		}
-		if c == '_' {
-			spec.Tags[c] |= wordUnderscore
-		}
-		if (id == 0 || id >= 37) && c != ' ' {
-			spec.Count[c>>6] |= 1 << uint(c&63)
-		}
-	}
-	return mustWordPlan(spec)
-}
-
 // Span-level decisions can depend on separators later in the same
 // field. Defer these conditions until EOF instead of peeking ahead.
 // Results apply only to the current spelling. A word rejection is
@@ -809,10 +741,10 @@ type httpWordFacts struct {
 	ready, ok bool
 }
 
-func (x *httpWordFacts) projectHTTPWords(raw []byte, tables *httpFastScalarTables) {
+func (x *httpWordFacts) projectHTTPWords(raw []byte, tables fieldplan.HTTPWordPlan) {
 	*x = httpWordFacts{ready: true}
 	var d httpPreWords
-	it := tables.preWords.Start(tables.words)
+	it := tables.Reduce.Start(tables.Index)
 	status := it.Feed(raw, true, d.observe)
 	x.lowerTail = d.LowerTail
 	if status != 0 {
@@ -821,7 +753,7 @@ func (x *httpWordFacts) projectHTTPWords(raw []byte, tables *httpFastScalarTable
 	dot := maskHas(&it.Mask, '.')
 	path := dot || maskHas(&it.Mask, '/') || maskHas(&it.Mask, ':')
 	sep := path || maskHas(&it.Mask, ' ') || maskHas(&it.Mask, '|') || maskHas(&it.Mask, ',')
-	x.ok = d.Accept(dot, path, sep, it.Pairs&pairAlways != 0)
+	x.ok = d.Accept(dot, path, sep, it.Pairs&fieldplan.PairAlways != 0)
 	x.mask, x.symbols, x.pairs = it.Mask, it.Count, it.Pairs
 }
 
@@ -1262,10 +1194,10 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 		identCharIdxLUT[raw[0]] != 0 && identCharIdxLUT[raw[n-1]] != 0 {
 		if canRunStage0 {
 			if n <= 48 {
-				t := getHTTPFastScalarTables(w.engine)
-				if id := t.cleanWords.Lookup(raw); id != 0 &&
+				t := fieldplan.HTTPWords()
+				if id := t.Simple.Lookup(raw); id != 0 &&
 					!((f.loc == LocQuery || f.loc == LocBody) && n >= 8 && mayHaveQueryBodyEncodedScalar(raw)) {
-					w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), t.fit[id-1], nil)
+					w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), httpWordFit(t, id), nil)
 					return true
 				}
 			}
@@ -1360,10 +1292,10 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 		return false
 	}
 	if !words.ready {
-		words.projectHTTPWords(raw, getHTTPFastScalarTables(w.engine))
+		words.projectHTTPWords(raw, fieldplan.HTTPWords())
 	}
 	exact, syms := words.mask, words.symbols
-	if !words.ok || words.pairs&pairRepeated != 0 || (cn == '.' && !maskHas(&exact, ' ')) || exact[2]|exact[3] != 0 || exact[0]&rejectCommon0 != 0 || exact[1]&rejectCommon1 != 0 {
+	if !words.ok || words.pairs&fieldplan.PairRepeated != 0 || (cn == '.' && !maskHas(&exact, ' ')) || exact[2]|exact[3] != 0 || exact[0]&rejectCommon0 != 0 || exact[1]&rejectCommon1 != 0 {
 		return false
 	}
 	if !haveMask {

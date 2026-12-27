@@ -11,13 +11,10 @@ import (
 // adjacent-pair evidence and folded literal facts. Only the delimited
 // profile permits escaped separators. An escape is never part of a word.
 const (
-	wordLetters    byte = 1 << 5
-	wordDigits     byte = 1 << 6
-	wordUnderscore byte = 1 << 7
-	scalarWord          = "[A-Za-z0-9_-]+"
-	scalarJoining       = scalarWord + "(?:[.~]" + scalarWord + ")*"
-	scalarList          = scalarWord + "(?:[.~|:,]" + scalarWord + ")*"
-	scalarEscList       = scalarWord + "(?:(?:[.~|:,]|%(?:7[cC]|3[aA]|2[cC]))" + scalarWord + ")*"
+	scalarWord    = "[A-Za-z0-9_-]+"
+	scalarJoining = scalarWord + "(?:[.~]" + scalarWord + ")*"
+	scalarList    = scalarWord + "(?:[.~|:,]" + scalarWord + ")*"
+	scalarEscList = scalarWord + "(?:(?:[.~|:,]|%(?:7[cC]|3[aA]|2[cC]))" + scalarWord + ")*"
 )
 
 var scalarWireForms = fieldplan.CompileWireForms(scalarList, scalarEscList)
@@ -48,7 +45,7 @@ var scalarWordPlan = func() *ragel.TextPlan {
 // Dotted and delimited profiles differ on the loopback spelling. Both
 // reject the four single-run literals and the same invalid adjacent pairs.
 func joinedWordsOK(r *ragel.TextReader) bool {
-	return r.Pairs&(pairAlways|pairRepeated) == 0 && r.Words&15 == 0
+	return r.Pairs&(fieldplan.PairAlways|fieldplan.PairRepeated) == 0 && r.Words&15 == 0
 }
 
 type joinedScalar struct {
@@ -86,20 +83,20 @@ func (s *scalarSpelling) reset() {
 	}
 }
 
-func (s *scalarSpelling) project(raw []byte, t *httpFastScalarTables, list, cookie, allowPercent bool) (x scalarProjection) {
+func (s *scalarSpelling) project(raw []byte, t fieldplan.HTTPWordPlan, list, cookie, allowPercent bool) (x scalarProjection) {
 	x.allNumeric = true
 	x.firstDot, x.lastDot = -1, -1
 	hundreds := 0
 	x.joined, x.listed = true, list
 	v := raw
-	r := scalarWordPlan.Start(t.words)
+	r := scalarWordPlan.Start(t.Index)
 	if list {
 		if len(raw) > maxDelimitedScalarBytes {
 			return scalarProjection{}
 		}
 		s.used = max(s.used, len(raw))
 		v = s.input[:len(raw)]
-		r = scalarWordPlan.StartPercent(t.words, containerPlan, v, s.origin[:len(raw)])
+		r = scalarWordPlan.StartPercent(t.Index, containerPlan, v, s.origin[:len(raw)])
 		if r.ObserveSpelling(scalarWireForms, nil) != nil {
 			return scalarProjection{}
 		}
@@ -130,9 +127,9 @@ func (s *scalarSpelling) project(raw []byte, t *httpFastScalarTables, list, cook
 			after = v[part.End]
 		}
 		n := len(seg)
-		digits := part.Tags&wordNonDigit == 0
+		digits := part.Tags&fieldplan.WordNonDigit == 0
 		if x.listed && (part.Hits != 0 ||
-			after == ':' && !digits && part.Tags&wordUnderscore == 0 ||
+			after == ':' && !digits && part.Tags&fieldplan.WordUnderscore == 0 ||
 			(after == '|' || before == '|') && n <= 10 && isShortCommandActionWord(seg) ||
 			before == '.' && (isExecExt(seg) || blockedScalarTail(seg, false) || !digits && n <= 2)) {
 			x.listed = false
@@ -152,7 +149,7 @@ func (s *scalarSpelling) project(raw []byte, t *httpFastScalarTables, list, cook
 				x.dotCount++
 				x.lastDot = part.Start - 1
 				x.tailDigits = digits
-				x.tailMixed = part.Tags&(wordDigits|ragel.Base64WordPunctuation) != 0
+				x.tailMixed = part.Tags&(fieldplan.WordDigits|ragel.Base64WordPunctuation) != 0
 			case '~':
 				x.hasTilde = true
 				x.tailDigits = false
@@ -162,8 +159,8 @@ func (s *scalarSpelling) project(raw []byte, t *httpFastScalarTables, list, cook
 				x.joined = false
 			}
 		}
-		x.letters = x.letters || part.Tags&wordLetters != 0
-		x.hasDigit = x.hasDigit || part.Tags&wordDigits != 0
+		x.letters = x.letters || part.Tags&fieldplan.WordLetters != 0
+		x.hasDigit = x.hasDigit || part.Tags&fieldplan.WordDigits != 0
 		x.maxLen = max(x.maxLen, n)
 		x.lastHits = part.Hits
 		if digits {
@@ -195,7 +192,7 @@ func (s *scalarSpelling) project(raw []byte, t *httpFastScalarTables, list, cook
 				x.joined, x.listed = false, false
 				return
 			}
-			x.anyReject = x.anyReject || part.Hits&(wordBaseHit|wordPathHit) != 0
+			x.anyReject = x.anyReject || part.Hits&(fieldplan.WordBaseHit|fieldplan.WordPathHit) != 0
 		}
 	})
 	f, ready := r.Column()
@@ -245,7 +242,7 @@ func (w *HTTPRegionWorkspace) httpScalarAdmission(index int, raw []byte, allowRe
 	if !ok && !list {
 		return
 	}
-	t := getHTTPFastScalarTables(w.engine)
+	t := fieldplan.HTTPWords()
 	x := w.scalarSpelling.project(raw, t, list, w.frame.batch.slots[index].loc == LocCookie, allowPercent)
 	out.column = x.column
 	if ok && x.joined {
@@ -274,11 +271,10 @@ func (w *HTTPRegionWorkspace) isStrictCleanHTTPFastScalar(index int, raw []byte,
 	return a.kind, a.strict
 }
 
-var shortActionForms = fieldplan.CompileWireForms("(?i:id|sh|ls|nc|cp|mv|rm|dd|ps|zsh|php|env|pwd|dig|bash|pwsh|perl|ruby|curl|wget|ping|ncat|echo|uname|socat|python|whoami|getent|printf|netstat|hostname|ifconfig|ipconfig|nslookup|powershell)")
 var scalarTailForms = fieldplan.CompileWireForms("(?i:yml|ini|cnf|cfg|xml|php|env|key|pem|sql|log|bak|old|swp|sav|com|net|org|fun|pro|tld|yaml|json|conf|save|toml|goog|live|site|local|tfvars|google|online|sqlite)", "(?i:class|cloud|xhtml|shtml|phtml)")
 
 func isShortCommandActionWord(b []byte) bool {
-	return len(b) >= 2 && len(b) <= 10 && shortActionForms.Classify(b) != 0
+	return len(b) >= 2 && len(b) <= 10 && fieldplan.ActionForms().Classify(b) != 0
 }
 
 func blockedScalarTail(tail []byte, identifier bool) bool {

@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"encoding/base64"
+	"github.com/yaklang/secvec/internal/fieldplan"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -12,8 +13,7 @@ import (
 
 func TestHTTPPreWordFacts(t *testing.T) {
 	// Isolate deferred separators from the engine's independent trigrams.
-	tables := &httpFastScalarTables{preWords: compileHTTPPreWords(nil)}
-	tables.words = compileHTTPWords(tables)
+	tables := fieldplan.CompileHTTPWords(&fieldplan.Trigrams{}, &fieldplan.Trigrams{}, nil, nil)
 	for i, tc := range []struct {
 		text string
 		ok   bool
@@ -27,7 +27,7 @@ func TestHTTPPreWordFacts(t *testing.T) {
 		b := []byte(tc.text)
 		var facts httpWordFacts
 		facts.projectHTTPWords(b, tables)
-		it := tables.words.Words(b)
+		it := tables.Index.Words(b)
 		for _, ok := it.Next(); ok; _, ok = it.Next() {
 		}
 		if !facts.ready || facts.ok != tc.ok || facts.lowerTail != tc.tail ||
@@ -38,16 +38,14 @@ func TestHTTPPreWordFacts(t *testing.T) {
 }
 
 func TestHTTPPreWordTerminalAndDictionary(t *testing.T) {
-	var tables httpFastScalarTables
+	var base fieldplan.Trigrams
 	// Use one neutral trigram to check case-sensitive dictionary admission
 	// and a stop with no field-wide facts committed.
 	o, a, k := identCharIdxLUT['o'], identCharIdxLUT['a'], identCharIdxLUT['k']
-	tables.baseReject[int(o)*identStride+int(a)] = 1 << k
-	tables.words = compileHTTPWords(&tables)
-	tables.cleanWords = compileExactWords([]string{"Oak"})
-	tables.preWords = compileHTTPPreWords(tables.cleanWords)
+	base[int(o)*identStride+int(a)] = 1 << k
+	tables := fieldplan.CompileHTTPWords(&base, &fieldplan.Trigrams{}, []string{"Oak"}, nil)
 	var facts httpWordFacts
-	facts.projectHTTPWords([]byte("Oak"), &tables)
+	facts.projectHTTPWords([]byte("Oak"), tables)
 	if !facts.ok || facts.mask == [4]uint64{} {
 		t.Fatal("lost admitted exact word")
 	}
@@ -55,36 +53,36 @@ func TestHTTPPreWordTerminalAndDictionary(t *testing.T) {
 		[]byte("oak"), []byte("oak maple"),
 		[]byte(base64.RawURLEncoding.EncodeToString([]byte("Breeze from the meadow today"))),
 	} {
-		facts.projectHTTPWords(b, &tables)
+		facts.projectHTTPWords(b, tables)
 		if !facts.ready || facts.ok || facts.mask != [4]uint64{} || facts.symbols != 0 || facts.pairs != 0 ||
 			i == 0 && facts.lowerTail != 3 || i == 1 && facts.lowerTail != 0 {
 			t.Fatalf("terminal word %d leaked field facts or changed EOF", i)
 		}
 	}
-	tables.preWords = compileHTTPPreWords(nil)
-	facts.projectHTTPWords([]byte("Oak"), &tables)
+	tables = fieldplan.CompileHTTPWords(&base, &fieldplan.Trigrams{}, nil, nil)
+	facts.projectHTTPWords([]byte("Oak"), tables)
 	if facts.ok {
 		t.Fatal("missing dictionary admitted a trigram")
 	}
-	facts.projectHTTPWords([]byte("elm"), &tables)
+	facts.projectHTTPWords([]byte("elm"), tables)
 	if !facts.ok {
 		t.Fatal("missing dictionary rejected an unrelated word")
 	}
 }
 
 func TestHTTPPreWordDeclarations(t *testing.T) {
-	p := getHTTPFastScalarTables(getRulesEngine())
+	p := fieldplan.HTTPWords()
 	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
 	for i := range alpha {
 		for j := range alpha {
 			b := []byte{alpha[i], alpha[j]}
-			s := p.preWords.Start(p.words)
+			s := p.Reduce.Start(p.Index)
 			var f ragel.WordFacts
 			if s.Feed(b, true, func(w ragel.WordFacts) bool { f = w; return true }) != 0 ||
 				!f.Final || f.Start != 0 || f.End != 2 ||
 				(f.Prefix != 0) != isStage0Blocked2CharWord(b[0], b[1]) ||
 				(f.Whole != 0) != isShortCommandActionWord(b) ||
-				int(f.Exact) != p.cleanWords.Lookup(b) {
+				int(f.Exact) != p.Simple.Lookup(b) {
 				t.Fatalf("declaration mismatch on pair %d/%d", i, j)
 			}
 		}
@@ -119,7 +117,7 @@ func TestHTTPPreWordIdentifier(t *testing.T) {
 
 func TestHTTPPreWordAllocations(t *testing.T) {
 	e := getRulesEngine()
-	tables := getHTTPFastScalarTables(e)
+	tables := fieldplan.HTTPWords()
 	b := []byte("oak..elm 42 blue")
 	var facts, before httpWordFacts
 	before.projectHTTPWords(b, tables)
@@ -272,5 +270,23 @@ func TestHTTPPreWordSubscribedAllocations(t *testing.T) {
 		ok = valid && x.wordRejected && !w.cookieListField(&n, 1, list, &mask) && l.labelRoles(label, &engine)&labelAdmission == 0
 	}); a != 0 || !ok {
 		t.Fatalf("unexpected subscribed result or allocations (%g)", a)
+	}
+}
+
+// Independent reference for the complete two-character alphabet.
+func isStage0Blocked2CharWord(b0, b1 byte) bool {
+	switch (uint16(b0|0x20) << 8) | uint16(b1|0x20) {
+	case 'i'<<8 | 'd', 'l'<<8 | 's', 's'<<8 | 'h', 'n'<<8 | 'c',
+		'c'<<8 | 'p', 'm'<<8 | 'v', 'd'<<8 | 'd', 'r'<<8 | 'm',
+		'p'<<8 | 's', 'v'<<8 | 'i', 'l'<<8 | 'n', 'd'<<8 | 'u',
+		'd'<<8 | 'f', 'i'<<8 | 'p', 's'<<8 | 's', 'a'<<8 | 'r',
+		'n'<<8 | 'm', 'l'<<8 | 'd', 'a'<<8 | 's', 'c'<<8 | 'c',
+		'g'<<8 | 'o', 'p'<<8 | 'y', 'r'<<8 | 'b', 'p'<<8 | 'l',
+		'j'<<8 | 's', 'o'<<8 | 'r', 'i'<<8 | 'n', 'i'<<8 | 's',
+		'o'<<8 | 'n', 'i'<<8 | 'f', 'd'<<8 | 'o', 'w'<<8 | 's',
+		's'<<8 | '3', 'g'<<8 | 's', 'd'<<8 | 'b':
+		return true
+	default:
+		return false
 	}
 }

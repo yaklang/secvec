@@ -3,12 +3,13 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/internal/fieldplan"
 	"strings"
 	"testing"
 )
 
 func TestScalarFormsSharing(t *testing.T) {
-	tables := getHTTPFastScalarTables(getRulesEngine())
+	tables := fieldplan.HTTPWords()
 	for _, tc := range []struct {
 		raw, norm                    string
 		cookie, allowPercent, joined bool

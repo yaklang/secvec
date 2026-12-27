@@ -190,9 +190,9 @@ func (words *httpWordFacts) cookieLabel(raw []byte, rm *[4]uint64, w *HTTPRegion
 	const domAllowed1 = uint64(0x3ffffff) << ('a' - 64)
 	if n <= 64 && maskHas(rm, '.') && rm[0]&^domAllowed0 == 0 && rm[1]&^domAllowed1 == 0 &&
 		raw[n-1] != '.' && raw[n-1] != '-' && eng != nil {
-		words.projectHTTPWords(raw, getHTTPFastScalarTables(eng))
+		words.projectHTTPWords(raw, fieldplan.HTTPWords())
 		t := words.lowerTail
-		if words.ok && words.pairs&pairDots == 0 && t >= 2 && t <= 8 && n-t > 1 && raw[n-t-1] == '.' &&
+		if words.ok && words.pairs&fieldplan.PairDots == 0 && t >= 2 && t <= 8 && n-t > 1 && raw[n-t-1] == '.' &&
 			!isExecExt(raw[n-t:]) && !meta.cookieContainsKey(raw, rm, true) {
 			return true
 		}

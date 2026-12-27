@@ -521,14 +521,6 @@ var identCharIdxLUT = fieldplan.Alphabet()
 
 type identRejectTable = fieldplan.Trigrams
 
-func mustWordPlan(spec ragel.WordSpec) *ragel.WordPlan {
-	p, err := ragel.CompileWordPlan(spec)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
 func reAtom(b *ragel.Builder, expr string) ragel.Expr {
 	return b.Re(expr, minirehs.FlagCaseless)
 }
