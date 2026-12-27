@@ -222,7 +222,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 		return
 	}
 	if c.screen {
-		if f.loc == LocHeader && f.name == "referer" && (strings.HasPrefix(f.value, "https://") || strings.HasPrefix(f.value, "http://")) {
+		if f.loc == LocHeader && f.name == "referer" && meta.webReferer(unsafeStrBytes(f.value), f.value) {
 			c.page = true
 		}
 		if meta.risk >= minHTTPValueRisk {
@@ -445,7 +445,7 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 			bit = reportProxy | reportNoProxy
 		}
 	case "url":
-		if len(f.value) > 8 && strings.HasPrefix(f.value, "https://") {
+		if len(f.value) > 8 && webPrefix(unsafeStrBytes(f.value)) == webTLS {
 			bit = reportURL
 		}
 	case "request_age_ms":

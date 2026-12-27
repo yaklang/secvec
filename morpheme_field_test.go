@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 func TestMorphemeHTTPDeclaredSingleView(t *testing.T) {
@@ -25,9 +25,9 @@ func TestMorphemeHTTPDeclaredSingleView(t *testing.T) {
 		"%26" + strings.Repeat("a", limit-2),
 	} {
 		for _, hypothesis := range []bool{false, true} {
-			view := islandView{hypothesis: hypothesis}
+			view := morpheme.FieldRequest{Hypothesis: hypothesis}
 			a := normal.readView([]byte(s), morpheme.ModeJSON, view)
-			view.singleView = true
+			view.SingleView = true
 			b := single.readView([]byte(s), morpheme.ModeJSON, view)
 			if a.Status != b.Status || a.DerivedChanged() != b.DerivedChanged() ||
 				!slices.Equal(a.EffectiveAtomsForCheck(), b.EffectiveAtomsForCheck()) ||
@@ -47,20 +47,20 @@ func TestMorphemeHTTPPrivateViewsInLiteralJSON(t *testing.T) {
 	var o islandObserver
 	for _, single := range []bool{false, true} {
 		const head, tail = "/notes?theme=", "day%2Dlight"
-		x := o.readView([]byte(head+tail), morpheme.ModeJSON, islandView{singleView: single, operand: true})
+		x := o.readView([]byte(head+tail), morpheme.ModeJSON, morpheme.FieldRequest{SingleView: single, Operand: true})
 		b, ok := x.CompleteEscapedBinding()
 		if !ok || string(b.Value.Bytes) != "day-light" || int(b.Value.RawStart) != len(head) || int(b.Value.RawEnd) != len(head+tail) {
 			t.Errorf("lost inner binding or source range, single=%t", single)
 		}
 		const line = "alpha%0D%0Abeta:%20gamma%0d%0a"
-		x = o.readView([]byte(line), morpheme.ModeJSON, islandView{singleView: single, pair: true})
+		x = o.readView([]byte(line), morpheme.ModeJSON, morpheme.FieldRequest{SingleView: single, Pair: true})
 		p := x.CompleteEscapedLinePair()
 		if p == nil || p.Outer || !p.Terminated || p.BreakStart != 5 || p.BreakEnd != 11 || int(p.RawEnd) != len(line) {
 			t.Errorf("lost inner pair or source range, single=%t", single)
 		}
 		// Reusing the workspace for a literal field must not promote
 		// the same punctuation into an unrequested decoded view.
-		x = o.readView([]byte(line), morpheme.ModeJSON, islandView{singleView: single})
+		x = o.readView([]byte(line), morpheme.ModeJSON, morpheme.FieldRequest{SingleView: single})
 		if x.CompleteEscapedLinePair() != nil || x.DerivedChanged() {
 			t.Errorf("private view escaped its field, single=%t", single)
 		}

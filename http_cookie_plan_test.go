@@ -67,10 +67,14 @@ func TestCookieValueStamp(t *testing.T) {
 				t.Fatal("unrelated projection")
 			}
 			classes, mask := cookieForms.ClassifyWithMask(b.rawSlices[i])
+			classes |= cookieWindows.Classify(b.rawSlices[i])
+			if bits, _ := prototypeOnly.Matches(b.rawSlices[i]); bits&1 != 0 {
+				classes |= uint64(formContainsKey)
+			}
 			if p := b.views.cookieMask[m.cookieProjection-1]; p[0] != mask[0] || p[1] != mask[1] {
 				t.Fatal("wrong raw mask")
 			}
-			if m.wireForm != 0 && m.wireForm != formChecked|uint8(classes) {
+			if m.wireForm != 0 && m.wireForm != formChecked|uint16(classes) {
 				t.Fatal("wrong role forms")
 			}
 		}
@@ -109,5 +113,150 @@ func TestResponseCookieAttributesStayIsolated(t *testing.T) {
 	DissectHTTPInto(req, nil, ws)
 	if got := ws.ScanStats(); got.SetCookieFields|got.SetCookieAttributes|got.SetCookieAnomalies|got.SetCookieDuplicateAttributes != 0 {
 		t.Fatal("stale response")
+	}
+}
+
+// TestCookieGrammarRoleParity compares the compiled role with the legacy
+// terminal predicate on complete, unassigned fragments. A name, a value
+// and the first unkeyed fragment have different meanings.
+func TestCookieGrammarRoleParity(t *testing.T) {
+	for _, s := range []string{
+		"whoami", "WhoAmI", "printenv", "id", "preview", "foo bar", "foo\tbar", "whoami=note", "name=whoami",
+		"    whoami    ", "a%3Bwhoami", "literal%20word", "plain\t", "=value", "ID", "a\x00b", strings.Repeat("long text ", 60),
+	} {
+		for _, prefix := range []string{"", "; ", "a=v; ", " ; ; "} {
+			raw := []byte(prefix + s + ";tail=untouched")
+			cur := screenCookieFields.Read(raw)
+			var ev ragel.CookieEvent
+			for cur.Next(&ev, nil, false) {
+				chunk := raw[ev.Start:ev.End]
+				expected := !ev.First && ev.Equal < 0 && orphanOperation(chunk)
+				actual := !ev.First && ev.Equal < 0 && fragmentOperation(chunk, ev.Has(cookieTerminal))
+				if actual != expected || (ev.First || ev.Equal >= 0) && ev.Has(cookieTerminal) {
+					t.Fatalf("bad declaration at [%d,%d) for %q", ev.Start, ev.End, raw)
+				}
+			}
+		}
+	}
+}
+
+func TestCookieGrammarOptionalValue(t *testing.T) {
+	for _, v := range []string{"", "v", "a+b", "a=b", "abc/def", "abc//def", "a..b", "hello world", "entry%20note", "中文", "data\x00", strings.Repeat("z", 128), strings.Repeat("z", 129)} {
+		raw := []byte("a=prior; b=" + v + "\t ; c=after")
+		cur := cookieFields.Read(raw)
+		var ev ragel.CookieEvent
+		if !cur.Next(&ev, nil, false) || ev.ExtraKnown {
+			t.Fatal("early activation")
+		}
+		if !cur.Next(&ev, nil, true) {
+			t.Fatal("missing current pair")
+		}
+		got := ev.ExtraKnown && ev.ExtraForms == 1 && ev.End > ev.Equal+1
+		want := len(v) > 0 && len(v) <= 128 && overflowCookieValue.Classify([]byte(v)) == 1
+		if got != want {
+			t.Fatalf("wrong value class for %q", v)
+		}
+		if !cur.Next(&ev, nil, false) || ev.ExtraKnown || ev.ExtraForms != 0 {
+			t.Fatal("classifier leaked into next pair")
+		}
+	}
+}
+
+func TestCookieGrammarPropertyAcrossChunks(t *testing.T) {
+	raw := []byte("theme=light; k=one%3Btwo; whoami; k=two; z=\"v\"; trailing")
+	for cut := 0; cut <= len(raw); cut++ {
+		var index ragel.CookieNames
+		batch := screenCookieFields.Read(raw)
+		var store ragel.CookieNameStore
+		var scratch [128]byte
+		store.Reset(scratch[:])
+		reader := screenCookieFields.Reader(&store)
+		for i, chunk := range [][]byte{raw[:cut], raw[cut:]} {
+			for {
+				var got, want ragel.CookieEvent
+				n, ok := reader.Next(chunk, i == 1, false, &got)
+				chunk = chunk[n:]
+				if !ok {
+					break
+				}
+				if !batch.Next(&want, &index, false) || got != want {
+					t.Fatalf("at cut %d got %+v want %+v", cut, got, want)
+				}
+			}
+		}
+		if batch.Next(new(ragel.CookieEvent), &index, false) {
+			t.Fatal("missing terminal event")
+		}
+	}
+}
+
+func TestCookieGrammarOwnsPhysicalLine(t *testing.T) {
+	const req = "GET /hello HTTP/1.1\r\nCookie:  id=abc; abc=a b ; id=def  \t\r\nCookie: other=ok\r\nHost: example.test\r\n\r\n"
+	for _, g := range []*ragel.CookieGrammar{cookieFields, screenCookieFields} {
+		var h ragel.HTTPHead
+		var start ragel.StartLine
+		var field ragel.HeaderLine
+		var ctl ragel.HTTPControl
+		var ids ragel.CookieNames
+		var key [48]byte
+		_, rest := h.SplitStart(requestHTTPPlan, []byte(req), &start)
+		cur := g.CookieHeaders()
+		pairs, dups, fields := 0, 0, 0
+		for len(rest) > 0 {
+			block := rest
+			var ln []byte
+			ln, rest, _ = h.OpenHeader(block, key[:], false, &field, &ctl, &cur)
+			if cur.InHeader() != (field.Role == hdrCookie) {
+				t.Fatal("cookie role dispatched via an independent header scan")
+			}
+			if cur.InHeader() {
+				fields++
+				var event ragel.CookieEvent
+				for cur.Next(&event, &ids, false) {
+					if event.Duplicate {
+						dups++
+					}
+					pairs++
+				}
+				ln, rest = h.CloseCookie(block, &field, &cur)
+				if fields == 1 && string(field.Value(ln)) != "id=abc; abc=a b ; id=def" {
+					t.Fatal("value trim")
+				}
+			}
+			if field.Role == hdrHost && string(field.Value(ln)) != "example.test" {
+				t.Fatal("adjacent header")
+			}
+		}
+		if pairs != 4 || fields != 2 || dups != 1 {
+			t.Fatalf("%d %d %d", pairs, fields, dups)
+		}
+	}
+}
+
+// Check committed roles before the first value observer runs. A bare
+// fragment has no raw name, even next to an identically spelled pair.
+func TestCookieNameRolesBeforeAdmission(t *testing.T) {
+	for _, key := range []string{"next", "GOTO", "Success-To", "image", "content", "Content", "meta.@type", "meta.@Type", "ab[PROTOTYPE][", "__PROTO__", "__PROTO__x", "prototypeConstructor", "nex\xffT", "a.class.module.classLoader.field", "Target_UrL", "p.Upper"} {
+		raw := []byte(key + "=1; " + key + "; ok=two; " + key + "=3")
+		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
+		b.init()
+		extractCookiePairs(raw, raw, string(raw), b, 32)
+		b.flushIdentifiers()
+		if len(b.slots) < 4 {
+			t.Fatalf("missing fields for %q", key)
+		}
+		for i, slot := range b.slots {
+			m := &b.views.fields[i]
+			if i == 1 {
+				if m.nameBinding != 0 || m.nameUses != 0 {
+					t.Fatalf("fragment borrowed key evidence for %q", key)
+				}
+				continue
+			}
+			want, uses := bindingOf(slot.name), keyUses(nameForms.Classify([]byte(slot.name)))
+			if m.nameBinding != want || m.nameUses != uses {
+				t.Fatalf("%q index %d: got (%x,%x) want (%x,%x)", key, i, m.nameBinding, m.nameUses, want, uses)
+			}
+		}
 	}
 }

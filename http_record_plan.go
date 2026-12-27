@@ -2,7 +2,10 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
+)
 
 // Keep role-specific vocabulary in SecVec. The compiled plan owns key
 // boundaries, scope, number formats, nesting and string projections.
@@ -67,6 +70,7 @@ const (
 	recPrefixTransfer = iota
 	recPrefixProtocol
 	recPrefixHTTP
+	recPrefixRootGroup
 )
 const (
 	recDot byte = 1 << (iota + 3)
@@ -75,7 +79,7 @@ const (
 	recRich
 )
 
-func compileFieldRecord(spaces, cookie bool) *ragel.RecordPlan {
+func compileFieldRecord(spaces bool) *ragel.RecordPlan {
 	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	const token = letters + "0123456789_-"
 	s := ragel.RecordSpec{
@@ -86,12 +90,9 @@ func compileFieldRecord(spaces, cookie bool) *ragel.RecordPlan {
 		MaxBytes: 4096, KeyLimit: 48, ObjectDepth: 5, ArrayObjectDepth: 3,
 		IntegerDigits: 16, ElementFraction: 8, MaxKeys: 64, MaxElements: 32, MaxObjectIndex: 16,
 	}
-	if cookie {
-		s.KeyInitial += "_"
-		s.KeyBytes += "."
-		s.KeyNames = cookieRecordKeys
-		s.KeyParts = []string{"proto", "constructor"}
-		s.RootInfix = ";"
+	cookie := ragel.RecordProfile{
+		KeyInitial: s.KeyInitial + "_", KeyBytes: s.KeyBytes + ".", RootInfix: ";",
+		KeyNames: cookieRecordKeys, KeyParts: []string{"proto", "constructor"},
 	}
 	s.Tags['.'] |= recDot
 	s.Tags['-'] |= recHyphen
@@ -108,22 +109,31 @@ func compileFieldRecord(spaces, cookie bool) *ragel.RecordPlan {
 		recPrefixTransfer: {"eyj", "ro0a", "gasv", "aced"},
 		recPrefixProtocol: {"http/", "data:", "phar:", "file:", "gopher:", "dict:", "ldap:", "javascript:", "vbscript:", "jar:"},
 		recPrefixHTTP:     {"https://", "http://"},
+		// First directory groups consumed by sensitiveRuntimePathProofClean.
+		recPrefixRootGroup: {"/t", "/v", "/r", "/p"},
 	} {
 		for _, word := range words {
 			s.StringPrefixes = append(s.StringPrefixes, ragel.LiteralBit{Bit: bit, Text: word})
 		}
 	}
-	p, err := ragel.CompileRecordPlan(s)
+	p, err := ragel.CompileRecordProfiles(s, cookie)
+	if err != nil {
+		panic(err)
+	}
+	// The ordinary member alphabet is the URL word alphabet plus a dot.
+	// A dot terminates preview eligibility and starts terminal matching.
+	t := ragel.RecordTextSpec{Terminal: extensionTails, TerminalFrom: '.', Path: artifactPath, FollowedBy: extTail}
+	if !spaces {
+		t.MemberPreviewMax = 128
+	}
+	p, err = p.WithText(t)
 	if err != nil {
 		panic(err)
 	}
 	return p
 }
 
-var fieldRecordPlans = [4]*ragel.RecordPlan{
-	compileFieldRecord(false, false), compileFieldRecord(true, false),
-	compileFieldRecord(false, true), compileFieldRecord(true, true),
-}
+var fieldRecordPlans = [2]*ragel.RecordPlan{compileFieldRecord(false), compileFieldRecord(true)}
 
 const (
 	recordChecked byte = 1 << iota
@@ -132,75 +142,116 @@ const (
 	recordAny
 )
 
-func recordStringOK(view []byte, f *ragel.RecordString, spaces bool) bool {
+func recordStringChecks(f *ragel.RecordString, x *ragel.RecordTextFacts) fielddecision.RecordCheck {
+	// Bare terminal terms have no dot, so any such hit in a dotted value
+	// is strictly after byte zero, even for a dot in the first position.
+	v := fielddecision.RecordText{
+		Length:         f.End - f.Start,
+		Element:        f.Element,
+		Rich:           f.Tags&recRich != 0,
+		Transfer:       f.Prefixes&(1<<recPrefixTransfer) != 0,
+		Protocol:       f.Prefixes&(1<<recPrefixProtocol) != 0,
+		HTTP:           f.Prefixes&(1<<recPrefixHTTP) != 0,
+		Dot:            f.Tags&recDot != 0,
+		LeadingDot:     x.FirstTags&recDot != 0,
+		TrailingDot:    x.LastTags&recDot != 0,
+		RepeatedDot:    f.Repeated&recDot != 0,
+		Terminal:       x.Terminal[0]&(1<<suffixExec) != 0,
+		RepeatedHyphen: f.Repeated&recHyphen != 0,
+		Slash:          f.Tags&recSlash != 0,
+		RepeatedSlash:  f.Repeated&recSlash != 0,
+		FurtherSlash:   f.RepeatedAgain&recSlash != 0,
+		Preview:        x.Preview,
+	}
+	if check := v.Check(); check != fielddecision.RecordPath {
+		return check
+	}
+	m := &f.Mask
+	path := fielddecision.RecordPathFacts{
+		Length:            v.Length,
+		SingleDirectories: x.SingleDirectories,
+		LongestRepeat:     x.LongestRepeat,
+		LeafDots:          x.LeafSeparators,
+		Simple:            uploadPathAlphabet(m),
+		Dot:               v.Dot,
+		Chained:           x.InnerClasses&(extExec|extInner) != 0,
+		EmptyLeaf:         x.LeafWidth == 0,
+		DotLeaf:           x.LeafStartsSeparator,
+		Root:              x.FirstTags&recSlash != 0,
+		Several:           x.Separators >= 2,
+		RootGroup:         f.Prefixes&(1<<recPrefixRootGroup) != 0,
+		Tilde:             maskHas(m, '~'),
+		Matrix:            maskHas(m, ';'),
+		Query:             maskHas(m, '?'),
+		Space:             maskHas(m, ' '),
+		Colon:             maskHas(m, ':'),
+		Assignment:        maskHas(m, '='),
+		Pipe:              maskHas(m, '|'),
+	}
+	return path.Check()
+}
+
+// Only compound forms whose meaning still depends on ordered subspans
+// reach a byte consumer. No complete or provisional role is cached here.
+func verifyRecordPath(view []byte, f *ragel.RecordString, check fielddecision.RecordCheck) bool {
 	v := view[f.Start:f.End]
-	n := len(v)
-	if n >= 4 && f.Prefixes&(1<<recPrefixTransfer) != 0 {
+	mask := f.Mask
+	foldPreScanMask(&mask)
+	if check&fielddecision.RecordFilename != 0 && uploadFilenameMasked(v, false, &mask).family != "" {
 		return false
 	}
-	if f.Tags&recDot != 0 && (f.Repeated&recDot != 0 || !f.Element && v[0] == '.' || v[n-1] == '.' || hasTailExecExt(v)) {
-		return false
-	}
-	if f.Element || f.Tags&recRich != 0 {
-		if n > 512 || n >= 4 && f.Prefixes&(1<<recPrefixProtocol) != 0 || f.Repeated&recHyphen != 0 || f.RepeatedAgain&recSlash != 0 {
-			return false
-		}
-		if f.Tags&recSlash != 0 && n > 1 && f.Prefixes&(1<<recPrefixHTTP) == 0 {
-			if f.Repeated&recSlash != 0 {
-				return false
-			}
-			mask := f.Mask
-			foldPreScanMask(&mask)
-			if uploadFilenameMasked(v, false, &mask).family != "" || fieldResourcePathProofMasked(v, "", &mask).family != "" {
-				return false
-			}
-		}
-		return true
-	}
-	if n > 128 {
-		return false
-	}
-	if !spaces && n >= 16 && n%4 != 1 && f.Tags&(httpB64Upper|httpB64Other) == httpB64Upper|httpB64Other &&
-		(f.Tags&httpB64Punct != 0 || n >= 24) && httpSegmentTriggersBase64Peek(v, f.Tags) {
-		return false
-	}
-	return true
+	return check&fielddecision.RecordResource == 0 || fieldResourcePathProofMasked(v, "", &mask).family == ""
 }
 
 // A record can satisfy several consumers. Do not let a provisional
 // value or an incomplete parse certify a whole field.
-func fieldRecordShape(view []byte, spaces, cookie bool) byte {
+const checkedRecordRoles = recordChecked | recordChecked<<4
+
+// A complete record produces both independent roles. The low nibble is
+// the argument profile, the high nibble is the cookie profile. Only
+// committed structure may supply facts to either consumer.
+func fieldRecordRoles(view []byte, spaces bool) byte {
 	n := len(view)
-	if n < 2 || n > 4096 || !(view[0] == '{' && view[n-1] == '}' || view[0] == '[' && view[n-1] == ']') {
-		return recordChecked
-	}
-	if !spaces && !cookie && view[0] == '{' && n > 1536 {
-		return recordChecked
-	}
-	mode := 0
+	plan := fieldRecordPlans[0]
 	if spaces {
-		mode++
+		plan = fieldRecordPlans[1]
 	}
-	if cookie {
-		mode += 2
-	}
-	r := fieldRecordPlans[mode].Read(view)
+	r := plan.Read(view)
 	var v ragel.RecordString
-	for r.Next(&v) {
-		if !recordStringOK(view, &v, spaces) {
-			return recordChecked
+	var x ragel.RecordTextFacts
+	for r.NextText(&v, &x) {
+		check := recordStringChecks(&v, &x)
+		if check == fielddecision.RecordDecline || check != fielddecision.RecordOK && !verifyRecordPath(view, &v, check) {
+			return checkedRecordRoles
 		}
 	}
-	if !r.Accepted() {
-		return recordChecked
+	profiles := r.AcceptedProfiles()
+	if profiles == 0 {
+		return checkedRecordRoles
 	}
-	if r.HasRootScalar() {
-		return recordChecked | recordAny
+	form := recordAny
+	if !r.HasRootScalar() {
+		form |= recordObjectList
+		if !r.RootArray() && n >= 7 {
+			form |= recordObject
+		}
 	}
-	if view[0] == '{' && n >= 7 {
-		return recordChecked | recordAny | recordObjectList | recordObject
+	roles := checkedRecordRoles
+	if profiles&1 != 0 && (spaces || r.RootArray() || n <= 1536) {
+		roles |= form
 	}
-	return recordChecked | recordAny | recordObjectList
+	if profiles&2 != 0 {
+		roles |= form << 4
+	}
+	return roles
+}
+
+func fieldRecordShape(view []byte, spaces, cookie bool) byte {
+	roles := fieldRecordRoles(view, spaces)
+	if cookie {
+		return roles >> 4
+	}
+	return roles & 15
 }
 
 // Complete raw and normalized tracks are the only cache keys. Private
@@ -214,14 +265,11 @@ func (m *httpFieldMeta) recordForm(view []byte, decoded, cookie bool, required b
 	if decoded {
 		slot = &m.normRecord
 	}
-	shift := uint8(0)
+	if *slot == 0 {
+		*slot = fieldRecordRoles(view, true)
+	}
 	if cookie {
-		shift = 4
+		required <<= 4
 	}
-	form := (*slot >> shift) & 15
-	if form == 0 {
-		form = fieldRecordShape(view, true, cookie)
-		*slot |= form << shift
-	}
-	return form&required != 0
+	return *slot&required != 0
 }

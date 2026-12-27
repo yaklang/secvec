@@ -518,13 +518,18 @@ const identStride = 39
 
 type identRejectTable [identStride * identStride]uint64
 
-const wordHasLetter = 1
+const (
+	wordHasLetter = 1 << iota
+	wordNonAlpha
+)
 
 func compileIdentifierPlan(reject *identRejectTable) *ragel.WordPlan {
 	spec := ragel.WordSpec{Stride: identStride, Code: identCharIdxLUT, Trigrams: [][]uint64{reject[:]}}
 	for c, id := range spec.Code {
 		if id > 0 && id <= 26 {
 			spec.Tags[c] = wordHasLetter
+		} else {
+			spec.Tags[c] = wordNonAlpha
 		}
 	}
 	return mustWordPlan(spec)
@@ -1499,6 +1504,13 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	registerPayloadFlagsAndSlots(b, m.spec)
 	registerReactiveMorpheme(b, m.spec)
 	b.ObserveLiterals(fieldLiterals...)
+	b.ObserveMasks(markupTerms.LiteralMask, endpointTerms.LiteralMask, archiveTerms.LiteralMask)
+	registerRegionLiterals(b)
+	if err := b.ObserveAnchors(documentAnchors); err != nil {
+		panic(err)
+	}
+	registerRecordFacts(b)
+	b.ObserveLiteralBounds(archiveLiterals)
 }
 
 // mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged

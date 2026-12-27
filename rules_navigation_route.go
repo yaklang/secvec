@@ -1,37 +1,6 @@
 package secvec
 
-// Match the purpose of a target parameter, independently of key style.
-// Resource names (url, href, link) alone are not navigation directives.
-func routingKey(key []byte) bool {
-	var name [32]byte
-	if len(key) < 2 || len(key) > len(name) {
-		return false
-	}
-	for i, c := range key {
-		name[i] = asciiLowerLUT[c]
-	}
-	base := name[:len(key)]
-	suffix := false
-	if len(base) > 3 && (sliceHasSuffixASCII(base, "url") || sliceHasSuffixASCII(base, "uri")) {
-		base = base[:len(base)-3]
-		suffix = true
-	} else if len(base) > 2 && sliceHasSuffixASCII(base, "to") && string(base) != "goto" {
-		base = base[:len(base)-2]
-		suffix = true
-	}
-	if suffix && len(base) > 0 && (base[len(base)-1] == '-' || base[len(base)-1] == '_') {
-		base = base[:len(base)-1]
-	}
-	switch string(base) {
-	case "next", "redirect", "callback", "return", "continue", "goto", "dest", "destination", "forward", "back":
-		return true
-	case "target":
-		return !suffix
-	case "success", "failure", "cancel", "fallback":
-		return suffix
-	}
-	return false
-}
+import "github.com/yaklang/minirehs/ragel"
 
 func stripNavigationExt(path []byte) []byte {
 	for _, ext := range [...]string{".php", ".jsp", ".asp", ".aspx", ".do", ".action", ".cgi", ".html", ".htm"} {
@@ -55,12 +24,15 @@ func delegatedNavigation(origin, tail []byte, application bool) string {
 	return delegatedNavigationView(origin, tail, application, false)
 }
 
-func delegatedServiceOnly(tail []byte) bool {
-	_, query, ok := takeOperand(tail, '?')
-	if !ok || len(query) < 6 {
+func delegatedServiceOnly(tail []byte, t *ragel.ReferenceTail) bool {
+	if t.Query < 0 || len(tail)-t.Query <= 6 {
 		return false
 	}
-	query, _, _ = takeOperand(query, '#')
+	end := len(tail)
+	if t.QueryFragment >= 0 {
+		end = t.QueryFragment
+	}
+	query := tail[t.Query+1 : end]
 	var buf [maxProofBytes]byte
 	for len(query) > 0 {
 		pair, next, _ := takeOperand(query, '&')
@@ -88,19 +60,25 @@ func delegatedServiceOnly(tail []byte) bool {
 }
 
 func delegatedNavigationView(origin, tail []byte, application, outerRelative bool) string {
-	path, query, ok := takeOperand(tail, '?')
-	if !ok || len(query) < 6 || findByte(path, '#') >= 0 {
+	t := destinationSyntax.ReadTail(tail)
+	return delegatedRoute(origin, tail, application, outerRelative, &t)
+}
+
+func delegatedRoute(origin, tail []byte, application, outerRelative bool, t *ragel.ReferenceTail) string {
+	if t.Query < 0 || len(tail)-t.Query <= 6 || t.Fragment >= 0 && t.Fragment < t.Query {
 		return ""
 	}
-	if !hasToken(query, "#intent;") {
-		query, _, _ = takeOperand(query, '#')
+	end := len(tail)
+	if t.QueryFragment >= 0 && t.Terms[0]&1 == 0 {
+		end = t.QueryFragment
 	}
-	if len(path) > 0 && path[len(path)-1] == '/' {
-		path = path[:len(path)-1]
+	query := tail[t.Query+1 : end]
+	last, cut := t.LastSlash, t.Query
+	if last >= 0 && last == cut-1 {
+		last = t.PrevSlash
+		cut--
 	}
-	if i := findLastByte(path, '/'); i >= 0 {
-		path = path[i+1:]
-	}
+	path := tail[last+1 : cut]
 	path = stripNavigationExt(path)
 	dispatch := application || dispatchPathSegment(path) || eqFoldASCII(path, "proxy") || eqFoldASCII(path, "r") ||
 		eqFoldASCII(path, "redir") || eqFoldASCII(path, "redirect-to") || eqFoldASCII(path, "301") ||
@@ -108,11 +86,12 @@ func delegatedNavigationView(origin, tail []byte, application, outerRelative boo
 	fetchSeg := dispatch || eqFoldASCII(path, "fetch") || eqFoldASCII(path, "img") || eqFoldASCII(path, "preview")
 	shortBackslashRoute := !dispatch && len(path) >= 1 && len(path) <= 4
 	login := eqFoldASCII(path, "login") || eqFoldASCII(path, "signin") || eqFoldASCII(path, "logout")
-	collection := !dispatch && !fetchSeg && findByte(query, '&') >= 0
+	collection := false
 	external := false
 	var buf [maxProofBytes]byte
 	for len(query) > 0 {
-		pair, next, _ := takeOperand(query, '&')
+		pair, next, separated := takeOperand(query, '&')
+		collection = collection || separated && !fetchSeg
 		query = next
 		key, value, _ := takeOperand(pair, '=')
 		if len(value) == 0 {
@@ -142,11 +121,13 @@ func delegatedNavigationView(origin, tail []byte, application, outerRelative boo
 		if cr := findFirstAny3(value, '\r', '\n', 0); cr >= 8 {
 			value = value[:cr]
 		}
-		if internalEndpoint(value, fetchDestination) {
+		sub := destinationSyntax.Read(value)
+		if projectedEndpoint(value, fetchDestination, &sub) {
 			return "delegated_service"
 		}
+		r, valid := projectNavigation(value, &sub, navigationDestination, false)
 		if fetchSeg {
-			if rHop, okHop := readNavigation(value, navigationDestination); okHop && !rHop.relative && findByte(rHop.tail, '?') >= 0 && delegatedServiceOnly(rHop.tail) {
+			if valid && !r.relative && sub.Tail.Query >= 0 && delegatedServiceOnly(r.tail, &sub.Tail) {
 				return "delegated_service"
 			}
 		}
@@ -205,7 +186,6 @@ func delegatedNavigationView(origin, tail []byte, application, outerRelative boo
 				continue
 			}
 		}
-		r, valid := readNavigation(value, navigationDestination)
 		if !valid || len(origin) > 0 && sameNavigationDomain(origin, r.host) && !outerRelative {
 			continue
 		}

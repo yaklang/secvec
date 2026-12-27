@@ -3,8 +3,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // A pair of statement delimiters can account for a literal percent
@@ -29,7 +29,7 @@ func (w *HTTPRegionWorkspace) observeLiteralInterpolation(index int, f httpParam
 		return false
 	}
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), morpheme.FieldRequest{})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true

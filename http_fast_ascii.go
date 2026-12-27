@@ -2,113 +2,71 @@
 
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
 // disableExtendedFastScalar is toggled by differential tests against RegionScanner.
 var disableExtendedFastScalar bool
 
-// verifyCleanFastPublicHTTPURL verifies that an http:// or https:// URL
-// whose single authority separator was captured at authEnd leaves
-// uriAuthTrackState (obfSSRFRisk, obfRedirRisk) and uriRedirTrackState
-// (bareOpenRedirScore) identically zero. Any non-standard authority, IP/numeric
-// host, userinfo '@', bracket, backslash, space, or internal/rebinding domain
-// returns false so RegionScanner runs full sub-machine evaluation.
-func verifyCleanFastPublicHTTPURL(raw []byte, authEnd int, rawMask *[4]uint64) bool {
-	if len(raw) < 6 || len(raw) > 4096 {
+// The policies share the same field and raw spelling. Admission remains
+// conditional on the caller's independent field, decoder and risk checks.
+type urlQueryPolicy uint8
+
+const (
+	urlLiteral urlQueryPolicy = iota
+	urlQueryEscapes
+	urlQuerySpaces
+)
+
+func (r *referenceField) publicHTTP(view []byte, m *[4]uint64, policy urlQueryPolicy) bool {
+	const bad0 = (uint64(1) << 32) - 1 | 1<<'"' | 1<<'\'' | 1<<'$' | 1<<'<' | 1<<'>'
+	const bad1 = 1<<('@'&63) | 1<<('['&63) | 1<<('\\'&63) | 1<<(']'&63) |
+		1<<(96&63) | 1<<('{'&63) | 1<<('|'&63) | 1<<('}'&63) | uint64(1)<<63
+	if len(view) < 11 || len(view) > 4096 || m[0]&bad0|m[1]&bad1|m[2]|m[3] != 0 {
 		return false
 	}
-	if rawMask[0]&(1<<' '|1<<'\''|1<<'"'|1<<'<'|1<<'>') != 0 ||
-		rawMask[1]&(1<<('@'&63)|1<<('['&63)|1<<('\\'&63)|1<<(']'&63)) != 0 {
+	pct, space := maskHas(m, '%'), maskHas(m, ' ')
+	if pct && policy < urlQueryEscapes || space && policy < urlQuerySpaces || (pct || space) && len(view) < 14 {
 		return false
 	}
-	s := raw
-	if eq := findByte(s[:minInt(len(s), 17)], '='); eq > 0 && eq <= 16 {
-		keyOK := true
-		for i := 0; i < eq; i++ {
-			c := s[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-				keyOK = false
-				break
-			}
-		}
-		if keyOK {
-			s = s[eq+1:]
-			if authEnd > 0 {
-				authEnd -= eq + 1
-			}
-		}
+	if r != nil {
+		return acceptsPublicReference(r.read(view), view, pct, space)
 	}
-	if authEnd == 0 {
-		// uriAuthTrackState is inactive; evalBareOpenRedir returns 0 immediately
-		// whenever trimmed s does not begin with '/' or 'h'/'H'.
-		return len(s) > 0 && s[0] != '/' && (s[0]|0x20) != 'h'
-	}
-	if len(s) < 11 {
+	// Nested cookie assignments are separate fields, not the parent's
+	// raw or normalized view.
+	f := destinationSyntax.Read(view)
+	return acceptsPublicReference(&f, view, pct, space)
+}
+
+func acceptsPublicReference(f *ragel.ReferenceFacts, view []byte, pct, space bool) bool {
+	p := &f.Components
+	if !p.Active || f.Status != 0 || f.Direct != f.Start || f.At >= 0 || f.Limit != f.End ||
+		p.Terms[0] != 0 || p.Escapes != 0 || p.HeadPercent || p.HeadSpace {
 		return false
 	}
-	if !((authEnd == 8 && sliceHasPrefixASCII(s, "https://")) ||
-		(authEnd == 7 && sliceHasPrefixASCII(s, "http://"))) {
+	h := &f.Host
+	// This policy constrains the port's spelling. Numeric range and
+	// per-label length checks belong to the independent destination role.
+	if h.NameEnd < 4 || h.NameEnd > 128 || !h.LDHName || h.Rooted || h.Labels < 2 ||
+		!h.AlphaFinal || h.NameEnd-h.Last < 2 || h.Colon >= 0 && !h.PortDigits {
 		return false
 	}
-	rest := s[authEnd:]
-	if len(rest) < 4 || rest[0] == '/' {
+	if h.Final&domainPrivate != 0 ||
+		h.Labels >= 3 && (h.Penultimate&domainServiceIO != 0 && h.Final&domainIO != 0 ||
+			h.Penultimate&domainServiceME != 0 && h.Final&domainME != 0) ||
+		h.Labels == 2 && h.Penultimate&domainMetadata != 0 && h.Final&domainGoog != 0 {
 		return false
 	}
-	authLen := len(rest)
-	for i, c := range rest {
-		if c == '/' || c == '?' || c == '#' {
-			authLen = i
-			break
-		}
-		if c == ')' || c == '}' || c == ',' || c == ';' {
+	end := len(view)
+	if pct || space {
+		if f.Tail.Query < 0 || space && f.Tail.Terms[0]&2 != 0 {
 			return false
 		}
+		end = f.End + f.Tail.Query
 	}
-	host := rest[:authLen]
-	if colon := findLastByte(host, ':'); colon >= 0 {
-		port := host[colon+1:]
-		if len(port) == 0 || len(port) > 5 {
-			return false
-		}
-		for _, pb := range port {
-			if pb < '0' || pb > '9' {
-				return false
-			}
-		}
-		host = host[:colon]
-	}
-	if len(host) < 4 || len(host) > 128 || host[0] == '.' || host[0] == '-' ||
-		host[len(host)-1] == '.' || host[len(host)-1] == '-' {
+	if end < 11 || view[end-1] == '?' || view[end-1] == '.' {
 		return false
 	}
-	lastDot := -1
-	prevDot := false
-	for i, c := range host {
-		if c == '.' {
-			if prevDot {
-				return false
-			}
-			prevDot = true
-			lastDot = i
-			continue
-		}
-		prevDot = false
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
-			return false
-		}
-	}
-	if lastDot <= 0 || lastDot+2 >= len(host) {
-		return false
-	}
-	for _, c := range host[lastDot+1:] {
-		if !isASCIIAlphaByte(c) {
-			return false
-		}
-	}
-	if sliceHasSuffixASCII(host, ".nip.io") || sliceHasSuffixASCII(host, ".sslip.io") ||
-		sliceHasSuffixASCII(host, ".xip.io") || sliceHasSuffixASCII(host, ".localtest.me") ||
-		sliceHasSuffixASCII(host, ".lvh.me") || sliceHasSuffixASCII(host, ".vcap.me") ||
-		sliceHasSuffixASCII(host, ".localhost") || sliceHasSuffixASCII(host, ".local") ||
-		sliceHasSuffixASCII(host, ".internal") || sliceEqualASCII(host, "metadata.goog") {
-		return false
-	}
-	return true
+	// On a query-only extension, inspect the prefix before the first
+	// question mark. For literal values keep the original slash scope.
+	return p.Slash < 0 || p.Slash >= end || !p.DotSegment && p.Extension&extExec == 0
 }

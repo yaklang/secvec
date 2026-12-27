@@ -11,7 +11,7 @@ func (s *launchState) originalLaunch(c *ragel.ActionCtx) bool {
 		return false
 	}
 	var buf [3 * 512]byte
-	b, ok := singlePercentDecodeUTF8(raw, c.Stats().QueryPlusDecoded, buf[:0])
+	b, ok := fieldPercentText(c.Scratch(), raw, c.Stats().QueryPlusDecoded, buf[:0])
 	return ok && len(b) == len(c.TrackBytes()) && s.validSource(b) && completeLaunchBytes(b)
 }
 

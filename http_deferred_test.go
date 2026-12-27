@@ -289,7 +289,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 	}
 	project := w.projectScannedWord
 	if text {
-		project = w.projectScannedToken
+		project = func(raw []byte, v *PVec2x, p *pendingSpectrum) bool { return w.projectScannedToken(raw, v, p, nil) }
 	}
 	check := func(raw []byte) bool {
 		t.Helper()
@@ -315,7 +315,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 		sp := SegmentSpan{End: len(raw), Kind: SegKindPlain}
 		summarizePreScannedSegment(e, ws, raw, sp, 0, &sum)
 		ws.witness = w.embed.witness
-		fullProjection.projectScannedSegment(e, ws, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, false, false, &sum, &want, nil)
+		fullProjection.projectScannedSegment(e, ws, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, false, false, &sum, &want, nil, nil)
 		finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
 		if ws.witness.morphologyOnly || maxParamSlotAttack(&want) != 0 {
 			t.Fatal("stale projection or nonzero risk")
@@ -334,7 +334,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 				}
 				for _, loc := range []ParamLocation{LocQuery, LocCookie, LocHeader, LocPath, LocBody} {
 					meta := httpFieldMeta{component: httpValueOnly, container: httpJSON}
-					if b := fieldBehavior(sc, e, &want, tr, mask, data, loc, "part", &meta); b != 0 {
+					if b := (*HTTPRegionWorkspace)(nil).fieldBehavior(sc, e, &want, tr, mask, data, loc, "part", &meta); b != 0 {
 						t.Fatalf("missing %s behavior %d on track %d", loc, b, tr)
 					}
 				}
@@ -531,7 +531,7 @@ func TestFieldPercentEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			var v PVec2x
-			fast := w.projectTextMorphology(raw, &v, nil) && !w.fieldMayNeedGhost(&sc.Stats, sc.NormBytes())
+			fast := w.projectTextMorphology(raw, &v, nil, nil) && !w.fieldMayNeedGhost(&sc.Stats, sc.NormBytes())
 			if fast != (tc.clean && lim == len(raw)) {
 				t.Errorf("%q at %d got shortcut %v", raw, lim, fast)
 			}

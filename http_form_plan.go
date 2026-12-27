@@ -1,8 +1,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // The same compiled name grammar is used for URL query and form fields.
@@ -47,7 +47,7 @@ const columnProjectionWord = 2 // select
 // Each collection owns one cursor and one ordering ledger. Projected
 // values never borrow quotes, separators or state from a neighbour.
 
-func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int, textQuery bool) int {
+func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int, textQuery bool, record *assignmentRecord) int {
 	if loc == LocCookie {
 		cnt, _ := extractCookiePairs(raw, reqBase, reqStr, pb, limit)
 		return cnt
@@ -57,6 +57,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 	plan := formFields
 	if pb.regions != nil && pb.regions.screen {
 		plan = screenFormFields
+		if record != nil {
+			plan = screenAssignmentFields
+		}
 	}
 	cur := plan.Read(raw)
 	var field ragel.FormPair
@@ -67,7 +70,10 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 	}
 	count := 0
 	for cur.Next(&field, path) {
-		first := field.Start == 0
+		if record != nil && plan == screenAssignmentFields {
+			record.observeWire(&field, &cur, len(raw))
+		}
+		details := cur.Details()
 		pair := raw[field.Start:field.End]
 		eq := field.Equal - field.Start
 		hasValue, plus := field.Equal >= 0, field.Plus
@@ -94,7 +100,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		if hasValue {
 			k, value = pair[:eq], pair[eq+1:]
 			if eq >= 22 && len(pair)%4 == 0 &&
-				(len(value) == 0 || (len(value) == 1 && value[0] == '=')) && field.RawBase64Alphabet {
+				details.PaddingOnly && field.RawBase64Alphabet {
 				hasValue, k, value, embed = false, nil, pair, pair
 				// The whole spelling is the operand, not just the suffix
 				// after '='. A value-only proof cannot cover this view.
@@ -106,9 +112,12 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				// column lists. Keep both regions and do not mix the name into
 				// the value. Compound or escaped keys retain the joint view.
 				projection = field.Name.Contains && len(value) > 0 && pb.regions != nil && pb.regions.screen &&
-					eq == 6 && formNames.First(field.Name, columnProjectionWord)
+					formNames.WholeFirst(field.Name, columnProjectionWord, eq)
 				if projection || !field.Name.Contains && !field.Name.Exact {
 					embed = value
+					// Only raw pluses inside the chosen view require a
+					// materialized form value. Framing used the whole pair.
+					plus = details.ValuePlus
 				}
 			}
 		}
@@ -156,7 +165,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				binding := name
 				// Only a query in a whole declared text body owns an
 				// introducer. Preserve the framed name for all other uses.
-				if first && textQuery && len(binding) > 0 && binding[0] == '?' {
+				if field.Start == 0 && textQuery && details.Introduced {
 					binding = binding[1:]
 				}
 				track = indexes.record(&keyIndex, field.Name, binding, pb, ordinal, bindingFlags, rooted)
@@ -178,4 +187,36 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		pb.regions.indexReplacement = indexes.selectedReplacement()
 	}
 	return count
+}
+
+// The field budget has already been applied to these slots. There can
+// be no more distinct bindings than admitted slots. Keep query and form
+// spelling separate from normalized or joined argument views.
+func findCrossLocationQueryFormConflict(pb *httpParamBatch) int {
+	if pb.formBindings == nil {
+		pb.formBindings = new(ragel.FieldBindings)
+	}
+	queries := pb.formBindings
+	queries.Reset(len(pb.slots))
+	defer queries.Reset(0)
+	at, status := queries.FirstDifference(len(pb.slots), func(i int) (string, string, ragel.BindingRole) {
+		field := &pb.slots[i]
+		key := field.name
+		if len(field.value) == 0 || len(key) == 0 || len(key) > maxPairIdentifier || key[0] == '_' {
+			return "", "", ragel.SkipBinding
+		}
+		switch field.loc {
+		case LocQuery:
+			return key, field.value, ragel.PublishBinding
+		case LocBody:
+			if pairKeyForms.Classify([]byte(key)) == pairIdentifier {
+				return key, field.value, ragel.CompareBinding
+			}
+		}
+		return "", "", ragel.SkipBinding
+	})
+	if status != 0 {
+		pb.stats.mark(HTTPFieldLimit)
+	}
+	return at + 1
 }

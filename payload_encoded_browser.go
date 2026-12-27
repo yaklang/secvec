@@ -82,6 +82,9 @@ func hasShiftedUTF7Lead(raw []byte, form bool) bool {
 // +ADs-, +ADw-, etc.) into a fixed stack buffer with zero heap allocations
 // and requires a complete SQL interruption or predicate grammar witness.
 func shiftedSQLDocument(raw []byte, form bool) bool {
+	return (*fieldProjections)(nil).shiftedSQLDocument(raw, form)
+}
+func (views *fieldProjections) shiftedSQLDocument(raw []byte, form bool) bool {
 	if len(raw) < 12 || len(raw) > 3*maxNumericView || !hasShiftedUTF7Lead(raw, form) {
 		return false
 	}
@@ -90,7 +93,7 @@ func shiftedSQLDocument(raw []byte, form bool) bool {
 	if form && findByte(raw, '%') >= 0 {
 		// Decode %XX first without collapsing '+' so +ADw- / +ACc- UTF-7 shifts remain intact.
 		var ok bool
-		b, ok = singlePercentDecodeUTF8(raw, false, buf[:0])
+		b, ok = views.text(raw, nil, nil, false, buf[:0])
 		if !ok {
 			return false
 		}
@@ -223,6 +226,9 @@ func foldedEntityCall(b []byte) bool {
 // complete transport encodings, and never URL-decode a sibling header,
 // arbitrary JSON string or a fragment of a larger field.
 func encodedBrowserDocument(raw []byte, percent bool) bool {
+	return (*fieldProjections)(nil).encodedBrowserDocument(raw, percent)
+}
+func (views *fieldProjections) encodedBrowserDocument(raw []byte, percent bool) bool {
 	const prefix = "data:text/html;base64,"
 	if len(raw) < 10 || len(raw) > maxProofBytes {
 		return false
@@ -232,11 +238,15 @@ func encodedBrowserDocument(raw []byte, percent bool) bool {
 		(raw[0] == '%' && len(raw) >= 3 && (raw[1] == '2' || raw[1] == '3' || raw[1] == '4' || raw[1] == '6' || raw[1] == '0'))) {
 		var buf [maxProofBytes]byte
 		for i := 0; i < 4; i++ {
-			n, mask, ok := decodePercentIntoMasked(b, buf[:])
-			if !ok || n >= len(b) || mask[0]&1 != 0 {
+			layer := views
+			if i != 0 {
+				layer = nil
+			}
+			dec, mask, ok := layer.container(b, false, buf[:])
+			if !ok || len(dec) >= len(b) || mask[0]&1 != 0 {
 				return false
 			}
-			b = buf[:n]
+			b = dec
 			if mask[0]&(1<<'%') == 0 {
 				break
 			}
@@ -346,5 +356,5 @@ func browserActionCall(b []byte) bool {
 		z--
 	}
 	return (p.word(i, "alert") || p.word(i, "confirm") || p.word(i, "prompt") || p.word(i, "eval") || p.word(i, "msgbox") || p.word(i, "execute")) &&
-		p.kind(i+1) == '(' && int(p.t[i+1].match) == z-1 && i+2 < z-1
+		p.kind(i+1) == '(' && int(p.t[i+1].Mate) == z-1 && i+2 < z-1
 }

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 func TestMorphemeCoreExcludesSketch(t *testing.T) {
@@ -931,7 +931,7 @@ func TestEscapedRequestOperand(t *testing.T) {
 			if mode == morpheme.ModeJSON {
 				s = strings.ReplaceAll(s, "\r\n", "\\r\\n")
 			}
-			w := o.readView([]byte(s), mode, islandView{operand: true})
+			w := o.readView([]byte(s), mode, morpheme.FieldRequest{Operand: true})
 			v, ok := requestOperand(w)
 			if !ok || int(v.RawStart) != start || int(v.RawEnd) != end {
 				t.Errorf("mode %d operand %q has range [%d,%d), expected [%d,%d)", mode, value, v.RawStart, v.RawEnd, start, end)
@@ -953,7 +953,7 @@ func TestEscapedRequestOperand(t *testing.T) {
 		strings.Replace(s, "?mode=", "/mode=", 1),
 		strings.Replace(s, "?mode=", "?one=ok&mode=", 1),
 	} {
-		w := o.readView([]byte(input), morpheme.ModePayload, islandView{operand: true})
+		w := o.readView([]byte(input), morpheme.ModePayload, morpheme.FieldRequest{Operand: true})
 		if v, ok := requestOperand(w); ok {
 			t.Errorf("detached assignment at %d for %q", v.RawStart, input)
 		}

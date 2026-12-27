@@ -378,7 +378,7 @@ func TestQueryProjectionFollowsExactField(t *testing.T) {
 			for _, form := range []string{"a=%7b%22onpanel=word", "b=%257b%2522label%253dword", strings.Repeat("Ab0x", 6) + "AZ=="} {
 				b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
 				b.init()
-				extractPairs([]byte(form+tail), nil, "", loc, b, 24, false)
+				extractPairs([]byte(form+tail), nil, "", loc, b, 24, false, &assignmentRecord{})
 				m := b.views.fields[0]
 				if m.eventCandidate || m.boundEvent || m.observed != 0 {
 					t.Fatalf("partial evidence on %s %+v", form, m)

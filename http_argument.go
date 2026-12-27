@@ -487,14 +487,14 @@ func (a *argumentState) behavior(v *ragel.SyntaxSummary, lang ragel.SyntaxLangua
 // Project a completed field view into its raw argument. The audit's
 // track is raw because it owns those coordinates. A generic normalized
 // track cannot supply missing tokens or repair invalid field escapes.
-func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTPBehavior, *ragel.FieldSyntax, *argumentState) {
+func (views *fieldProjections) argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTPBehavior, *ragel.FieldSyntax, *argumentState) {
 	if m.argument == 0 || m.argument == ragel.SyntaxJSON || m.identifier || m.component != httpValueOnly || m.filename || m.truncated || m.broken || m.conflict || m.overflow || m.noTrack || sc.Stats.BytesTotal != len(f.value) || sc.Stats.HasFences {
 		return 0, nil, nil
 	}
 	if f.loc == LocCookie {
 		// A percent sign can be literal. Test this reading independently
 		// even if the alternative has a broken escape or a full map.
-		if kind, a := argumentVote(sc, f.value, m.argument, sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw), nil); kind != 0 {
+		if kind, a := views.argumentVote(sc, f.value, m.argument, sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw), nil); kind != 0 {
 			return kind, nil, a
 		}
 	}
@@ -516,14 +516,14 @@ func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTP
 		}
 		return 0, nil, nil
 	}
-	kind, a := argumentVote(sc, f.value, m.argument, summary, reg, field)
+	kind, a := views.argumentVote(sc, f.value, m.argument, summary, reg, field)
 	if kind == 0 || field != nil && field.Changes == 0 {
 		field = nil
 	}
 	return kind, field, a
 }
 
-func argumentVote(sc *ragel.Scratch, raw string, lang ragel.SyntaxLanguage, s *ragel.SyntaxSummary, reg *ragel.TokenRegisters, field *ragel.FieldSyntax) (HTTPBehavior, *argumentState) {
+func (views *fieldProjections) argumentVote(sc *ragel.Scratch, raw string, lang ragel.SyntaxLanguage, s *ragel.SyntaxSummary, reg *ragel.TokenRegisters, field *ragel.FieldSyntax) (HTTPBehavior, *argumentState) {
 	a := completedArgument(s, reg)
 	if a != nil && lang == argumentLookup {
 		if a.elementLookup(s, field, raw) {
@@ -553,7 +553,7 @@ func argumentVote(sc *ragel.Scratch, raw string, lang ragel.SyntaxLanguage, s *r
 		} else {
 			resources = sc.FieldResourceRelations()
 		}
-		if externalStyleBinding(s, resources, field, raw) || embeddedAccess(sc, s, resources, field, raw) || legacyMediaWrite(raw, s, field, resources) {
+		if externalStyleBinding(s, resources, field, raw) || views.embeddedAccess(sc, s, resources, field, raw) || views.legacyMediaWrite(raw, s, field, resources) {
 			// A legacy resource or indirect lookup is detection-only.
 			// Neither is a direct invocation for shadow enforcement.
 			return HTTPBehaviorActiveMarkup, nil

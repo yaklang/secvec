@@ -3,8 +3,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // A single outer decoding can restore slashes and whitespace and thus
@@ -69,7 +69,7 @@ func (w *HTTPRegionWorkspace) observeFileMapping(index int, f httpParamRef, m *h
 		!isFullFieldScan(raw, f, m, st) || st.HasFences || !mappingShape(st) {
 		return
 	}
-	x := w.embed.islands.readView(raw, morpheme.ModeHTTPField, islandView{columns: true, layout: true})
+	x := w.embed.islands.readView(raw, morpheme.ModeHTTPField, morpheme.FieldRequest{Columns: true, Layout: true})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return
@@ -99,7 +99,7 @@ func (w *HTTPRegionWorkspace) observeMappingLiteral(index int, f httpParamRef, m
 		return false
 	}
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{columns: true})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), morpheme.FieldRequest{Columns: true})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true

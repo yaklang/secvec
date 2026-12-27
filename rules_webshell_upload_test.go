@@ -271,3 +271,38 @@ func TestSmallArchiveManyLocalHeaders(t *testing.T) {
 		t.Errorf("valid multi-entry archive classified as %s (%s)", p.family, p.chain)
 	}
 }
+
+// Independent alphabet oracle for the compiled path projection.
+func isURLPathTokenBytes(b []byte) bool {
+	for _, c := range b {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' && c != '_' && c != '-' && c != '/' && c != '%' && c != '~' {
+			return false
+		}
+	}
+	return len(b) > 0
+}
+
+func TestProjectedLeafScopes(t *testing.T) {
+	for _, tc := range []struct {
+		text      string
+		directory bool
+		repeat    int
+	}{
+		{"reference/images/image_001.png", false, 2},
+		{"Files/a//Tmp/report.csv", true, 1},
+		{"tmp/files/item.tar.gz", false, 1},
+		{"files.png/tmp/notes.txt", false, 1},
+		{"//uploads/", true, 0},
+		{"notes/" + strings.Repeat("Ff", 32) + ".log", false, 64},
+	} {
+		v := artifactPath.Read([]byte(tc.text))
+		if got := v.Path.Exports&(1<<(pathUploadContext-1)) != 0; got != tc.directory || v.LongestRepeat != tc.repeat {
+			t.Errorf("%q got directory=%v repeat=%d", tc.text, got, v.LongestRepeat)
+		}
+	}
+	for _, s := range []string{"image_001.png", "a/b/notes.txt", "archive.part01.tar.gz", strings.Repeat("name.", 20) + "zip", "//home/user/docs/2026-12-26.log"} {
+		if p := uploadFilenameProof([]byte(s), false); p.family != "" {
+			t.Errorf("unrelated file %q: %v", s, p)
+		}
+	}
+}

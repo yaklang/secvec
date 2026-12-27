@@ -1,7 +1,7 @@
 package secvec
 
 import (
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 // MorphemeSidecarVersion tags the experimental sidecar feature & ablation contract.

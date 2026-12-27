@@ -70,11 +70,7 @@ func TestHTTPObfuscatedMarkupScope(t *testing.T) {
 		{`<script>prompt('confirm')</script>`, true},
 	} {
 		b := []byte(tc.value)
-		var m [4]uint64
-		for _, c := range b {
-			m[c>>6] |= 1 << (c & 63)
-		}
-		for i, got := range [...]HTTPBehavior{matchObfuscatedJSMarkupMasked(b, &m), matchObfuscatedJSMarkup(b), matchPeeledHighCertaintyExploit(b)} {
+		for i, got := range [...]HTTPBehavior{inspectParameterView(b, viewMarkup|viewMasked), inspectParameterView(b, viewMarkup), matchPeeledHighCertaintyExploit(b)} {
 			if (got == HTTPBehaviorActiveMarkup) != tc.active {
 				t.Errorf("view %d: %q behavior=%d", i, tc.value, got)
 			}
@@ -91,7 +87,7 @@ func TestHTTPObfuscatedTokenScope(t *testing.T) {
 		if h := matchPeeledHighCertaintyExploit([]byte(b)); h != 0 {
 			t.Errorf("%q behavior=%d", b, h)
 		}
-		if h := matchDirectParameterExploit([]byte(b)); h != 0 {
+		if h := inspectParameterView([]byte(b), viewDirect); h != 0 {
 			t.Errorf("%q direct=%d", b, h)
 		}
 	}
@@ -101,13 +97,15 @@ func TestHTTPObfuscatedPathCandidate(t *testing.T) {
 	for _, s := range []string{"alpha report", "topic中文 label", "Read / write example."} {
 		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawURLEncoding} {
 			token := enc.EncodeToString([]byte(s))
-			if !isCandidateBase64PathSeg([]byte(token)) {
+			v := pathFields.Segment([]byte(token))
+			if !pathBase64Candidate(&v) {
 				t.Errorf("text segment %q missed", token)
 			}
 		}
 	}
 	for _, s := range []string{"userProfileEntry", base64.StdEncoding.EncodeToString([]byte("abc\xff\x00abcde")), "alphaProfile===="} {
-		if isCandidateBase64PathSeg([]byte(s)) {
+		v := pathFields.Segment([]byte(s))
+		if pathBase64Candidate(&v) {
 			t.Errorf("binary or malformed route %q admitted", s)
 		}
 	}
@@ -185,10 +183,12 @@ func TestHTTPObfuscatedCueParity(t *testing.T) {
 			for _, n := range []int{0, 1, 3, 8, 127} {
 				b := []byte(strings.Repeat(" ", n) + view)
 				cues := peekPeelCues(b)
-				for _, match := range []func([]byte, peelCue) HTTPBehavior{
+				for _, match := range []func([]byte, peelFacts) HTTPBehavior{
 					matchPeeledCore, matchDirectWithCues, matchMarkupCore,
 				} {
-					if got, want := match(b, cues), match(b, ^peelCue(0)); got != want {
+					all := cues
+					all.Bits[0] |= (1 << cueBitCount) - 1
+					if got, want := match(b, cues), match(b, all); got != want {
 						t.Fatalf("%q at offset %d gave %d, want %d", view, n, got, want)
 					}
 				}
@@ -270,7 +270,7 @@ func TestHTTPObfuscatedDatabaseBinding(t *testing.T) {
 		{`*)(|(user=*)(uid=x))`, true},
 	} {
 		b := []byte(tc.value)
-		for i, h := range [...]HTTPBehavior{matchDirectParameterExploit(b), matchDirectParameterExploitMasked(b, allBytesMaskForTest(b)), matchPeeledHighCertaintyExploit(b)} {
+		for i, h := range [...]HTTPBehavior{inspectParameterView(b, viewDirect), inspectParameterView(b, viewDirect|viewMasked), matchPeeledHighCertaintyExploit(b)} {
 			if (h == HTTPBehaviorSQL) != tc.active {
 				t.Errorf("view %d: %q got %v", i, b, h)
 			}
@@ -382,7 +382,7 @@ func TestHTTPObfuscatedSharedFolds(t *testing.T) {
 			if strings.ContainsAny(s, "+\\") || strings.Contains(s, ".source") {
 				var folded [2048]byte
 				n := foldJSObfuscation(b, folded[:])
-				if matchFoldedJSGlobalBracket(b) != hasJSGlobalBracketSink(folded[:n]) {
+				if matchFoldedJSGlobalBracket(b, cues) != hasJSGlobalBracketSink(folded[:n]) {
 					t.Fatalf("bracket fold %q with %d padding bytes", s, pad)
 				}
 			}
@@ -426,5 +426,157 @@ func TestHTTPObfuscatedEntityWindowPriority(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Run each evidence policy separately for the precedence oracle.
+func matchDirectWithCues(b []byte, f peelFacts) HTTPBehavior {
+	return matchDirectCore(b, f, directStandalone)
+}
+
+// The oracle is deliberately independent of the compiled table. Check
+// punctuation and the complete output set, including shared suffixes.
+func TestHTTPPeelDictionary(t *testing.T) {
+	var spec []ragel.LiteralBit
+	visitPeelDictionary(func(bit int, words ...string) {
+		for _, w := range words {
+			spec = append(spec, ragel.LiteralBit{Text: w, Bit: bit})
+		}
+	})
+	for _, word := range spec {
+		s := "[@" + strings.ToUpper(word.Text) + "|]" + string([]byte{0, 'a', 0xff})
+		var byteset [4]uint64
+		for i := range []byte(s) {
+			c := s[i]
+			byteset[c>>6] |= 1 << (c & 63)
+		}
+		var want [2]uint64
+		fold := strings.ToLower(s[:len(s)-1]) + "\xff"
+		for _, key := range spec {
+			if strings.Contains(fold, key.Text) {
+				want[key.Bit>>6] |= 1 << (key.Bit & 63)
+			}
+		}
+		b := []byte(s)
+		for i := 0; i <= len(b); i++ {
+			var v ragel.LiteralView
+			peelDictionary.Observe(&v, b[:i])
+			peelDictionary.Observe(&v, b[i:])
+			if v.Mask != byteset || v.Bits != want {
+				t.Fatalf("bit %d split %d got %x, want %x", word.Bit, i, v.Bits, want)
+			}
+		}
+	}
+}
+
+func TestHTTPPeelSeparatePolicies(t *testing.T) {
+	// A completed direct check cannot suppress an independent core decision.
+	verify := func(b []byte) {
+		f := peekPeelCues(b)
+		for checks := viewChecks(1); checks < viewMasked*2; checks++ {
+			var want HTTPBehavior
+			masked := checks&viewMasked != 0
+			if checks&viewMarkup != 0 {
+				want = inspectMarkup(b, f, masked)
+			}
+			if want == 0 && checks&viewDirect != 0 {
+				scope := directStandalone
+				if masked {
+					scope = directMasked
+				}
+				want = matchDirectCore(b, f, scope)
+			}
+			if want == 0 && checks&viewPeeled != 0 {
+				want = matchPeeledWithCues(b, f)
+			}
+			if got := inspectParameterFacts(b, f, checks); got != want {
+				t.Fatalf("scope %d length %d: %d != %d", checks, len(b), got, want)
+			}
+		}
+		if inspectPeelAndMarkup(b, f) == 0 && matchDirectCore(b, f, directAfterPeel) != matchDirectCore(b, f, directStandalone) {
+			t.Fatalf("tail result changed for length %d", len(b))
+		}
+	}
+	visitPeelDictionary(func(_ int, words ...string) {
+		for _, word := range words {
+			verify([]byte(word))
+			verify([]byte("label=[" + strings.ToUpper(word) + "] + note(&amp;)"))
+		}
+	})
+	for _, n := range []int{3, 512, 1535, 1536, 1537, 2047, 2048, 2049} {
+		verify([]byte("name=ABC" + strings.Repeat(" ", n) + "&lt;b&gt;note\x00"))
+	}
+}
+func TestHTTPPeelProjectionOwnership(t *testing.T) {
+	var v fieldProjections
+	a := v.parameterFacts([]byte("photo+2026"), 0)
+	a.completed = viewMarkup
+	b := v.parameterFacts([]byte("photo 2026"), 1)
+	c := v.parameterFacts([]byte("photo+2026"), 0)
+	if !a.char('+') || b.char('+') || c.completed != 0 || c.Mask != a.Mask {
+		t.Fatal("view or policy state crossed tracks")
+	}
+	v.reset()
+	d := v.parameterFacts([]byte("photo 2026"), 0)
+	if d.char('+') || d.Mask != b.Mask {
+		t.Fatal("field reset retained literal facts")
+	}
+}
+
+func TestHTTPFieldDictionaryTrackIsolation(t *testing.T) {
+	e := getRulesEngine()
+	ws := e.acquireWorkspace()
+	defer e.releaseWorkspace(ws)
+	opts := ragel.StreamOptions{
+		EnableInlineDecode: true, MaxDecodeBytes: 2048, EnableBase64Peek: true,
+		CollectMorphology: true, SkipLegacyMaterialize: true,
+		SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog,
+	}
+	var v fieldProjections
+	check := func(s string) {
+		v.reset()
+		raw := []byte(s)
+		if _, err := e.prog.ScanStream(raw, 0, opts, ws.sc); err != nil {
+			t.Fatal(err)
+		}
+		for tr, b := range [][]byte{raw, ws.sc.NormBytes()} {
+			kind := ragel.TrackKind(tr)
+			if tr == 1 && !ws.sc.Stats.HasDecoded {
+				if _, ok := ws.sc.ObservedMask(kind, peelDictionary); ok {
+					t.Fatal("unavailable track retained facts")
+				}
+				continue
+			}
+			v.projectParameterTrack(ws.sc, kind, len(raw)+1)
+			if v.peelReady&(1<<tr) != 0 {
+				t.Fatal("truncated lane subscribed")
+			}
+			v.projectParameterTrack(ws.sc, kind, len(raw))
+			if v.peelReady&(1<<tr) == 0 {
+				t.Fatalf("complete track %d lost binding", tr)
+			}
+			want := peekPeelCues(b)
+			if v.peel[tr].Bits != want.Bits || v.peel[tr].Mask != want.Mask {
+				t.Fatalf("track %d dictionary delta %x/%x, alphabet equal %v", tr, v.peel[tr].Bits[0]^want.Bits[0], v.peel[tr].Bits[1]^want.Bits[1], v.peel[tr].Mask == want.Mask)
+			}
+			if x, ok := ws.sc.ObservedMask(kind, markupTerms.LiteralMask); !ok || matchedTerms(x[0]) != markupTerms.read(b) {
+				t.Fatalf("track %d markup delta", tr)
+			}
+			if n := len(b) / 2; n > 0 && trackLiterals(ws.sc, kind, len(b)).terms(markupTerms, b[:n]) != markupTerms.read(b[:n]) {
+				t.Fatal("partial span used the full term set")
+			}
+		}
+	}
+	visitPeelDictionary(func(_ int, words ...string) {
+		for _, w := range words {
+			word := strings.ToUpper(w)
+			mid := len(word) / 2
+			check("L:" + word + "-R")
+			check("L:" + word[:mid] + fmt.Sprintf("%%%02X", word[mid]) + word[mid+1:] + "-R")
+			check("catalogue")
+		}
+	})
+	for _, s := range []string{"<article><a HrEf=sample>", "image%20src=a", "<%78sl:stylesheet>", "新品", "\x00", "title"} {
+		check(s)
 	}
 }

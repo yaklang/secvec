@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 // Ordinary server-side page processing is a legitimate configuration.
@@ -35,7 +35,7 @@ func TestMorphemeMapping(t *testing.T) {
 		"~~~\n" + pageMapping + "\n~~~", "# " + pageMapping, pageMapping + "\n" + pageMapping,
 		pageMapping + "\nAction other /pages", pageMapping + "\r", pageMapping + "\x00",
 	} {
-		x := o.readView([]byte(s), morpheme.ModePayload, islandView{columns: true})
+		x := o.readView([]byte(s), morpheme.ModePayload, morpheme.FieldRequest{Columns: true})
 		if d := mappedExtension(x); d.recover || d.family != "" {
 			t.Errorf("incomplete or passive configuration accepted: %q", s)
 		}
@@ -56,7 +56,7 @@ func TestMorphemeConditionalConfiguration(t *testing.T) {
 	}
 	var o islandObserver
 	parse := func(s string) islandDecision {
-		z := o.readView([]byte(s), morpheme.ModePayload, islandView{columns: true})
+		z := o.readView([]byte(s), morpheme.ModePayload, morpheme.FieldRequest{Columns: true})
 		return mappedExtension(z)
 	}
 	for _, start := range []string{"", "# sample\nRewriteEngine On\n", "  "} {
@@ -102,7 +102,7 @@ const localStartup = "auto_prepend_file=/opt/demo/calendar.inc"
 func TestMorphemeFileDirectiveScope(t *testing.T) {
 	var o islandObserver
 	parse := func(s string) islandDecision {
-		x := o.readView([]byte(s), morpheme.ModePayload, islandView{columns: true, layout: true})
+		x := o.readView([]byte(s), morpheme.ModePayload, morpheme.FieldRequest{Columns: true, Layout: true})
 		return mappedExtension(x)
 	}
 	model, err := DefaultPayloadModel()

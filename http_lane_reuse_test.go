@@ -123,20 +123,30 @@ func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 }
 
 func TestHTTPRecurringValues(t *testing.T) {
-	fields := make([][]byte, 3*httpScanLanes+1)
-	fields[0], fields[1] = []byte("blue"), []byte("blue")
-	// Equal first, middle, last and length. A collision alone and
-	// an occurrence beyond the preview should not enable sharing.
-	fields[4], fields[len(fields)-1] = []byte("brue"), []byte("blue")
-	if adjacent, recurring := regionReuseHints(fields); !adjacent || recurring {
-		t.Fatal("only the adjacent pair repeats in the preview")
-	}
-	fields[4] = []byte("blue")
-	if adjacent, recurring := regionReuseHints(fields); !adjacent || !recurring {
-		t.Fatal("expected both kinds of repeats")
-	}
-	if adjacent, recurring := regionReuseHints(fields[:8]); adjacent || recurring {
-		t.Fatal("unexpected admission for a short frame")
+	check := laneParityCheck(t)
+	// The first, middle and last byte and length of these spellings
+	// coincide. Exercise the actual selected fields across the former
+	// preview boundary with both adjacent and recurring values.
+	for _, n := range []int{8, 15, 16, 24, 25, 48, 96} {
+		for _, collision := range []string{"blue", "brue"} {
+			var b strings.Builder
+			b.WriteString("GET /labels?")
+			for i := 0; i < n; i++ {
+				if i != 0 {
+					b.WriteByte('&')
+				}
+				label := fmt.Sprintf("item%02d", i)
+				switch i {
+				case 0, 1, 23, 25, 31, 40, 47, 89:
+					label = "blue"
+				case 4, 24, 27, 33, 45, 88:
+					label = collision
+				}
+				fmt.Fprintf(&b, "field%d=group%%20%s%%20display", i, label)
+			}
+			b.WriteString(" HTTP/1.1\r\nHost: example.invalid\r\n\r\n")
+			check([]byte(b.String()), n, collision)
+		}
 	}
 }
 
@@ -431,5 +441,160 @@ func BenchmarkHTTPCookieLanes(b *testing.B) {
 				regionBenchmarkHit = r.Alert
 			}
 		})
+	}
+}
+
+func TestCookieTelemetryFieldLifetime(t *testing.T) {
+	for _, program := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
+		sc, err := program.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		w := new(HTTPRegionWorkspace)
+		w.embed.sc = sc
+		b := &w.frame.batch
+		b.slots = []httpParamRef{{loc: LocCookie, name: "theme"}, {loc: LocCookie, name: "color"}}
+		b.rawSlices = make([][]byte, 2)
+		w.views.fields = make([]httpFieldMeta, 2)
+		raw := []byte("blue%2Esky")
+		b.rawSlices[0] = raw
+		b.rawSlices[1] = raw
+		scan := func() {
+			t.Helper()
+			w.resetPostC99Cache(0)
+			w.views.fields[0] = httpFieldMeta{component: httpValueOnly}
+			if _, err := program.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, sc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		scan()
+		if !maskHas(&sc.Stats.RawByteMask, '%') || !maskHas(&sc.Stats.NormByteMask, '.') || !sc.Stats.HasDecoded || string(sc.NormBytes()) != "blue.sky" {
+			t.Fatal("expected a complete derived view")
+		}
+		for _, decoded := range []bool{false, true, true, false} {
+			if got := w.cookieTelemetry(0, sc, raw, decoded); got != decoded {
+				t.Fatalf("decoded %t returned %t", decoded, got)
+			}
+		}
+		if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryOther || w.postCache.telemetry[ragel.TrackDecoded] != cookieTelemetryMatch {
+			t.Fatal("the two lanes must keep separate outcomes")
+		}
+		// An independent spelling can have exactly the same width and mask.
+		// Only the original slot owns the cached proof.
+		copy(raw, "blue.~text")
+		scan()
+		other := []byte("blue~text.")
+		if len(other) != len(raw) || computeBytePresenceMask(other) != sc.Stats.RawByteMask {
+			t.Fatal("fixture layout")
+		}
+		if !w.cookieTelemetry(0, sc, raw, false) || w.cookieTelemetry(0, sc, other, false) || !w.cookieTelemetry(0, sc, raw, false) {
+			t.Fatal("foreign same-size view read or replaced a field result")
+		}
+		// Reusing the slot and the input storage still starts a new field.
+		copy(raw, "blue_sky_a")
+		scan()
+		if w.postCache.telemetry != [2]uint8{} || !w.cookieTelemetry(0, sc, raw, false) {
+			t.Fatal("stale field state")
+		}
+		if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryMatch || w.postCache.telemetry[ragel.TrackDecoded] != 0 {
+			t.Fatal("raw proof supplied a decoded fact")
+		}
+
+		w.resetPostC99Cache(0)
+		w.cookieTelemetry(1, sc, raw, false)
+		w.cookieTelemetry(0, sc, append([]byte(nil), raw...), false)
+		w.cookieTelemetry(0, sc, raw[:len(raw)-1], false)
+		w.views.fields[0].truncated = true
+		w.cookieTelemetry(0, sc, raw, false)
+		w.views.fields[0].truncated = false
+		w.embed.sc = nil
+		w.cookieTelemetry(0, sc, raw, false)
+		if w.postCache.telemetry != [2]uint8{} {
+			t.Fatal("cached a different field, partial span, copy or foreign scratch")
+		}
+	}
+}
+
+func TestSharedPostScanPolicyIsolation(t *testing.T) {
+	cache := postC99EvalCache{index: 2, destinationChecked: true, destinationRequested: true, obfChecked: true, obfClean: true, morphChecked: true, rawShape: true, telemetry: [2]uint8{1, 2}}
+	cache.cookieFacts[0] = cookieViewFacts{assignments: assignmentSimple, fileKnown: true, pathKnown: true, pathEvidence: true}
+	cache.nextShared(3)
+	if !cache.morphChecked || !cache.rawShape || !cache.cookieFacts[0].fileKnown || cache.cookieFacts[0].assignments != assignmentSimple || cache.cookieFacts[0].pathKnown || cache.obfChecked || cache.destinationChecked || cache.destinationRequested || cache.telemetry != [2]uint8{} {
+		t.Fatal("cross-field policy leak or dropped content facts")
+	}
+	cache.nextShared(5)
+	if cache != (postC99EvalCache{index: 5}) {
+		t.Fatal("facts persisted outside the shared run")
+	}
+}
+
+func TestSharedPostScanMixedNames(t *testing.T) {
+	check := laneParityCheck(t)
+	names := []string{"blue", "green", "lang", "edition", "page", "key", "location", "resource", "target"}
+	for _, s := range []string{"summer", "item=small", "hello%20world", "day%3Dmonday", "%7B%22page%22%3A1%7D", "/assets/images/sky.png", "[1,2,3]", "Q2hhcHRlcjE="} {
+		for _, n := range []int{3, 19, 41} {
+			q, c := make([]string, n), make([]string, n)
+			for i := range q {
+				q[i] = names[i%len(names)] + fmt.Sprint(i) + "=" + s
+				c[i] = q[i]
+			}
+			q[n-1] = "target=" + s
+			check([]byte("GET /?"+strings.Join(q, "&")+" HTTP/1.1\r\nHost: example.invalid\r\n\r\n"), n, s)
+			check([]byte("GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: "+strings.Join(c, "; ")+"\r\n\r\n"), n, s)
+		}
+	}
+}
+
+func TestSharedDestinationKeepsPeerRanks(t *testing.T) {
+	if featureplan.Eager || reuseNeutralValues || reuseHTTPValues {
+		t.Skip("requires sparse lane admission")
+	}
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shared, probe HTTPRegionWorkspace
+	defer shared.Close()
+	defer probe.Close()
+	if err = probe.SetSelectionProbe(&HTTPSelectionProbe{
+		Selection: ragel.RegionSelection{MaxK: 8}, Visit: func(HTTPSelectionSample) {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{2, 4, 9, 35} {
+		for _, role := range []string{"target", "out", "label"} {
+			fields := make([]string, n)
+			for j := range fields {
+				fields[j] = fmt.Sprintf("note%d=daily%%20report", j)
+			}
+			fields[n-1] = role + "=daily%20report"
+			form := strings.Join(fields, "&")
+			for _, msg := range []string{
+				"GET /?" + form + " HTTP/1.1\r\nHost: example.invalid\r\n\r\n",
+				fmt.Sprintf("POST / HTTP/1.1\r\nHost: example.invalid\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", len(form), form),
+			} {
+				v := []byte(msg)
+				a, q, err := d.ShadowInto(v, cfg, nil, &shared, HTTPShadowOptions{Input: HTTPInputComplete})
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, q2, err := d.ShadowInto(v, cfg, nil, &probe, HTTPShadowOptions{Input: HTTPInputComplete})
+				if err != nil || !reflect.DeepEqual(a, b) || !reflect.DeepEqual(q, q2) {
+					t.Fatalf("independent selection changed a result for %d fields ending in %s: %v", n, role, err)
+				}
+				want := 2
+				if role == "label" {
+					want = 0
+				}
+				if len(a.Regions.Fields) != want {
+					t.Fatalf("%d fields ending in %s retained %d, want %d", n, role, len(a.Regions.Fields), want)
+				}
+			}
+		}
 	}
 }

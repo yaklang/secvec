@@ -53,7 +53,9 @@ func hasUnicodePercentU(b []byte) bool {
 	return false
 }
 
-func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+var templateEncodedOpenTerms = compileTerms("%3c%25def", "%3c%25call")
+
+func (views *fieldProjections) verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
 	st := &sc.Stats
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
@@ -76,7 +78,7 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 	}
 	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
 	encodedMakoDef := percentCarrier && st.HasDecoded && !st.NormValidUTF8 && st.NestedLayers == 2 &&
-		containsAnyFold(raw, "%3c%25def", "%3c%25call")
+		templateEncodedOpenTerms.ContainsAny(raw)
 	if st.HasDecoded {
 		onlyMakoDefPct := (!percentCarrier && !hasNonLiteralPercentHexEscape(raw)) || encodedMakoDef
 		if st.NormLen <= 0 || (!st.NormValidUTF8 && !onlyMakoDefPct) || st.NestedLayers > 2 ||
@@ -166,15 +168,15 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 
 	var jsonBuf [16384]byte
 	view := raw
-	if m.container == httpJSON && len(raw) <= len(jsonBuf) && !hasNonLiteralPercentHexEscape(raw) && bytes.IndexByte(raw, '\\') >= 0 {
+	if m.container == httpJSON && len(raw) <= len(jsonBuf) && !hasNonLiteralPercentHexEscape(raw) && maskHas(&st.RawByteMask, '\\') {
 		var ok bool
-		view, ok = unescapeJSONFieldView(raw, jsonBuf[:0])
+		view, ok = views.json(raw, nil, true)
 		if !ok || hasNonLiteralPercentHexEscape(view) {
 			return false
 		}
 	} else if encodedMakoDef {
 		var ok bool
-		view, ok = singlePercentDecodeUTF8(raw, f.loc == LocQuery || m.container == httpForm, jsonBuf[:0])
+		view, ok = views.text(raw, st, sc, f.loc == LocQuery || m.container == httpForm, jsonBuf[:0])
 		if !ok || hasNonLiteralPercentHexEscape(view) {
 			return false
 		}
@@ -232,10 +234,6 @@ func hasPugExtensionCue(rawSlices [][]byte, index int, sc *ragel.Scratch) bool {
 		return true
 	}
 	return sc != nil && sc.Stats.HasDecoded && hasPugExtension(sc.NormBytes())
-}
-
-func unescapeJSONFieldView(raw []byte, dst []byte) ([]byte, bool) {
-	return decodeJSONField(raw, dst, true)
 }
 
 func hasUnsafeJSONUnicodeEscape(raw []byte) bool {
@@ -402,15 +400,21 @@ func hasTemplateLiteralComparisonTautology(expr []byte) bool {
 	return false
 }
 
+var (
+	templateDirectivesTerms = compileTerms(
+		"<#assign", "<#import", "<#global", "?new(", "?api", "{php}", "{$smarty", "<%@", "<%!", "${",
+		"#{", "@{", "%x(", "<!entity",
+	)
+	templateSetTerms        = compileTerms("set ")
+	templateFinalizersTerms = compileTerms("endwith", "endfilter")
+)
+
 func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEntities bool) bool {
 	n := len(view)
 	if n < 4 || n > 16384 {
 		return false
 	}
-	if containsAnyFold(view,
-		"<#assign", "<#import", "<#global", "?new(", "?api",
-		"{php}", "{$smarty", "<%@", "<%!",
-		"${", "#{", "@{", "%x(", "<!entity") {
+	if templateDirectivesTerms.ContainsAny(view) {
 		return false
 	}
 	for i := 0; i+2 < n; i++ {
@@ -590,12 +594,12 @@ func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEnt
 	if curlyTags > 0 && curlyExprs == 0 && ejsTags == 0 && outsideAlphaRuns == 0 {
 		// Single standalone directive tag (`{% csrf_token %}`, `{% load x %}`, `{% extends "x" %}`)
 		// or prose-free filter wrapper (`{% filter upper %}x{% endfilter %}`), excluding contextual `{% set var = ... %}` bindings.
-		if (curlyTags == 1 && !containsAnyFold(view, "set ")) || (curlyTags == 2 && outsideAlphaRuns == 0) {
+		if (curlyTags == 1 && !templateSetTerms.ContainsAny(view)) || (curlyTags == 2 && outsideAlphaRuns == 0) {
 			return false
 		}
 	}
 	if curlyTags == 2 && curlyExprs == 1 && outsideAlphaRuns == 0 &&
-		(containsAnyFold(view, "endwith", "endfilter")) {
+		(templateFinalizersTerms.ContainsAny(view)) {
 		return false
 	}
 	if !hasBlocks {
@@ -756,21 +760,21 @@ func hasChainedBracketStringLookup(body []byte) bool {
 	return false
 }
 
+var templateAccessorsTerms = compileTerms(
+	"_self.env", "_context", "_charset", "self.module", "self.template", "self.context",
+	"self.attr", "request.application", "request.user", "config.items", "config.iteritems",
+	"_memberaccess", "allowstaticmethodaccess", "getclass", "getdeclared", "class.forname",
+	".class.", "classloader", "forname", "runtime", "processbuilder", "subprocess", "os.popen",
+	"os.system", ".popen(", "passthru", "shell_exec", "call_user_func", "registerundefined",
+	"|system", "|passthru", "|shell_exec", "|popen", "|map(", "|filter(", "|reduce(", "|sort(",
+	"|attr(", "exec(", "system(", "eval(", "cycler", "lipsum", "joiner", "(lookup ",
+)
+
 func hasTemplateExploitToken(body []byte) bool {
 	if bytes.Contains(body, []byte("__")) || hasTemplateCharCodeEscape(body) || hasChainedBracketStringLookup(body) {
 		return true
 	}
-	if containsAnyFold(body,
-		"_self.env", "_context", "_charset",
-		"self.module", "self.template", "self.context", "self.attr",
-		"request.application", "request.user", "config.items", "config.iteritems",
-		"_memberaccess", "allowstaticmethodaccess",
-		"getclass", "getdeclared", "class.forname", ".class.", "classloader", "forname",
-		"runtime", "processbuilder", "subprocess", "os.popen", "os.system",
-		".popen(", "passthru", "shell_exec", "call_user_func", "registerundefined",
-		"|system", "|passthru", "|shell_exec", "|popen",
-		"|map(", "|filter(", "|reduce(", "|sort(", "|attr(",
-		"exec(", "system(", "eval(", "cycler", "lipsum", "joiner", "(lookup ") {
+	if templateAccessorsTerms.ContainsAny(body) {
 		return true
 	}
 	for i := 0; i < len(body); i++ {
@@ -810,6 +814,8 @@ func trimTemplateTagModifiers(b []byte) ([]byte, bool) {
 	return trimASCIISpaceBytes(b), hadMod
 }
 
+var templatePathsTerms = compileTerms("/etc/", "/proc/", "/var/", "/root/", ".env", "passwd", "shadow", "win.ini", "web.config")
+
 func isSafeSingleRelativePartialArg(body []byte, allowIncludeCall bool) bool {
 	if !bytes.Contains(body, []byte("..")) {
 		return true
@@ -818,7 +824,7 @@ func isSafeSingleRelativePartialArg(body []byte, allowIncludeCall bool) bool {
 		return false
 	}
 	if bytes.Count(body, []byte("..")) > 1 || bytes.Contains(body, []byte(`\`)) ||
-		containsAnyFold(body, "/etc/", "/proc/", "/var/", "/root/", ".env", "passwd", "shadow", "win.ini", "web.config") {
+		templatePathsTerms.ContainsAny(body) {
 		return false
 	}
 	idx := bytes.Index(body, []byte(".."))
@@ -847,6 +853,8 @@ func isSafeSingleRelativePartialArg(body []byte, allowIncludeCall bool) bool {
 	}
 	return false
 }
+
+var templateIncludeTerms = compileTerms("include(")
 
 func validateCurlyExprTag(body []byte, stack *[24]templateBlockKind, depth *int, checkPartialPaths bool) (hasIdent, emptyTrim, isBlock, isBareCall, isDispHelper, ok bool) {
 	t, hadMod := trimTemplateTagModifiers(body)
@@ -924,7 +932,7 @@ func validateCurlyExprTag(body []byte, stack *[24]templateBlockKind, depth *int,
 		}
 	}
 	if checkPartialPaths && hasSlashAdjacentDotDot(t) {
-		if !containsAnyFold(t, "include(") || !isSafeSingleRelativePartialArg(t, true) {
+		if !templateIncludeTerms.ContainsAny(t) || !isSafeSingleRelativePartialArg(t, true) {
 			return false, false, false, false, false, false
 		}
 	}
@@ -1211,6 +1219,12 @@ func validateCurlyStmtTag(body []byte, stack *[24]templateBlockKind, depth *int,
 	return true
 }
 
+var ejsStatementsTerms = compileTerms(
+	"new function", "require(", "require ", "import(", "import ", "process.", "child_process",
+	"mainmodule", "global.", "buffer.", "constructor", "prototype", "open4", "popen", "spawn",
+	"exec", "system", "shell", "kernel", "io.", "file.", "dir.", "$(", "if true", "endif",
+)
+
 func validateEJSTagBody(body []byte, checkPartialPaths bool) bool {
 	t := trimASCIISpaceBytes(body)
 	if len(t) == 0 {
@@ -1229,7 +1243,7 @@ func validateEJSTagBody(body []byte, checkPartialPaths bool) bool {
 		return false
 	}
 	if checkPartialPaths && hasSlashAdjacentDotDot(t) {
-		if !containsAnyFold(t, "include(") || !isSafeSingleRelativePartialArg(t, true) {
+		if !templateIncludeTerms.ContainsAny(t) || !isSafeSingleRelativePartialArg(t, true) {
 			return false
 		}
 	}
@@ -1267,16 +1281,13 @@ func validateEJSTagBody(body []byte, checkPartialPaths bool) bool {
 		}
 	}
 	if bytes.Contains(t, []byte("Function(")) ||
-		containsAnyFold(t,
-			"new function", "require(", "require ", "import(", "import ",
-			"process.", "child_process", "mainmodule", "global.", "buffer.",
-			"constructor", "prototype", "open4", "popen", "spawn",
-			"exec", "system", "shell", "kernel", "io.", "file.", "dir.", "$(",
-			"if true", "endif") {
+		ejsStatementsTerms.ContainsAny(t) {
 		return false
 	}
 	return true
 }
+
+var pugPathsTerms = compileTerms("/etc/", "/proc/", "/var/", "/root/", ".env", "passwd", "shadow", "win.ini", "web.config")
 
 func isSafePugRelTemplatePath(p []byte) bool {
 	if len(p) < 5 || len(p) > 256 || p[0] == '/' || p[0] == '\\' {
@@ -1286,7 +1297,7 @@ func isSafePugRelTemplatePath(p []byte) bool {
 		return false
 	}
 	if bytes.Count(p, []byte("..")) > 2 ||
-		containsAnyFold(p, "/etc/", "/proc/", "/var/", "/root/", ".env", "passwd", "shadow", "win.ini", "web.config") {
+		pugPathsTerms.ContainsAny(p) {
 		return false
 	}
 	for i := 0; i < len(p); i++ {
@@ -1343,6 +1354,14 @@ func isSafePugRelativeScriptAttr(attr []byte) bool {
 	return true
 }
 
+var (
+	pugExpressionsTerms = compileTerms(
+		"javascript:", "vbscript:", "data:", "http:", "https:", "eval(", "exec(", "require(",
+		"process.", "__",
+	)
+	pugAttributesTerms = compileTerms("on", "srcdoc", "href=")
+)
+
 func checkDeclarativePugTemplate(view []byte) bool {
 	b := trimASCIISpaceBytes(view)
 	if len(b) < 12 || len(b) > 4096 || !hasPugExtension(b) {
@@ -1351,7 +1370,7 @@ func checkDeclarativePugTemplate(view []byte) bool {
 	if bytes.IndexByte(b, '<') >= 0 || bytes.IndexByte(b, '>') >= 0 ||
 		bytes.IndexByte(b, '`') >= 0 || bytes.IndexByte(b, ';') >= 0 || bytes.IndexByte(b, '\\') >= 0 ||
 		bytes.Contains(b, []byte("!{")) || bytes.Contains(b, []byte("//")) ||
-		containsAnyFold(b, "javascript:", "vbscript:", "data:", "http:", "https:", "eval(", "exec(", "require(", "process.", "__") {
+		pugExpressionsTerms.ContainsAny(b) {
 		return false
 	}
 	hasDirective := false
@@ -1415,7 +1434,7 @@ func checkDeclarativePugTemplate(view []byte) bool {
 			if !isSafePugRelativeScriptAttr(attrBody) {
 				return false
 			}
-		} else if bytes.Contains(attrBody, []byte("#{")) || containsAnyFold(attrBody, "on", "srcdoc", "href=") {
+		} else if bytes.Contains(attrBody, []byte("#{")) || pugAttributesTerms.ContainsAny(attrBody) {
 			return false
 		}
 		lineIdx++
@@ -1423,16 +1442,22 @@ func checkDeclarativePugTemplate(view []byte) bool {
 	return hasDirective
 }
 
+var (
+	makoDeclarationTerms = compileTerms("<%def ", "<%block ", "<%page ")
+	makoEffectsTerms     = compileTerms(
+		"import ", "__", "os.", "sys.", "subprocess", "popen", "system(", "eval(", "exec(", "open(",
+		"getattr", "setattr", "globals", "builtins", "module", "runtime", "processbuilder", "jndi:",
+		"<script", "javascript:", "vbscript:", "onerror", "onload", "onclick", "<!entity",
+	)
+)
+
 func checkDeclarativeMakoTemplate(view []byte, checkPartialPaths bool) bool {
 	n := len(view)
-	if n < 16 || n > 8192 || (!containsAnyFold(view, "<%def ", "<%block ", "<%page ") || !bytes.Contains(view, []byte("${"))) {
+	if n < 16 || n > 8192 || (!makoDeclarationTerms.ContainsAny(view) || !bytes.Contains(view, []byte("${"))) {
 		return false
 	}
 	if (checkPartialPaths && hasSlashAdjacentDotDot(view)) ||
-		containsAnyFold(view,
-			"import ", "__", "os.", "sys.", "subprocess", "popen", "system(", "eval(", "exec(",
-			"open(", "getattr", "setattr", "globals", "builtins", "module", "runtime",
-			"processbuilder", "jndi:", "<script", "javascript:", "vbscript:", "onerror", "onload", "onclick", "<!entity") {
+		makoEffectsTerms.ContainsAny(view) {
 		return false
 	}
 	makoBlocks := 0
@@ -1675,6 +1700,11 @@ func checkMultiExprTemplateMathSheet(view []byte) bool {
 	return exprTags >= 5 && outsideAlpha >= 5 && hasFloat
 }
 
+var loopReservedNamesTerms = compileTerms(
+	"self", "config", "request", "cycler", "lipsum", "joiner", "globals", "builtins", "class",
+	"runtime",
+)
+
 func isSafeLoopIdentToken(b []byte, allowDots bool) bool {
 	if len(b) == 0 || len(b) > 64 || (!isASCIIAlphaByte(b[0]) && b[0] != '_') || bytes.Contains(b, []byte("__")) {
 		return false
@@ -1689,7 +1719,7 @@ func isSafeLoopIdentToken(b []byte, allowDots bool) bool {
 		}
 		return false
 	}
-	return !containsAnyFold(b, "self", "config", "request", "cycler", "lipsum", "joiner", "globals", "builtins", "class", "runtime")
+	return !loopReservedNamesTerms.ContainsAny(b)
 }
 
 func checkPureLoopControlHeaderOrFooter(view []byte) bool {
@@ -1742,11 +1772,13 @@ func checkPureLoopControlHeaderOrFooter(view []byte) bool {
 	return tags >= 1 && tags <= 4
 }
 
+var tutorialDirectivesTerms = compileTerms("${", "#{", "@{", "%x(", "<!entity")
+
 func checkMultiBlockTemplateTutorialExcerpt(view []byte, checkPartialPaths bool) bool {
 	n := len(view)
 	if n < 180 || n > 4096 || bytes.Count(view, []byte("\n")) < 5 ||
 		bytes.IndexAny(view, "<>") >= 0 || hasDigitOnlyOutsideText(view) ||
-		containsAnyFold(view, "${", "#{", "@{", "%x(", "<!entity") {
+		tutorialDirectivesTerms.ContainsAny(view) {
 		return false
 	}
 	var stack [24]templateBlockKind

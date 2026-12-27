@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // islandDiagFieldEntry captures zero-intrusion diagnostic observations for one HTTP field
@@ -316,6 +316,54 @@ func computeLegacyGateLampMask(
 	return m
 }
 
+// igniteIslandView selects exactly one activation view. Only a scratch
+// belonging to the original field can lend source mappings or run indexes.
+func (w *HTTPRegionWorkspace) igniteIslandView(raw []byte, mode morpheme.InputMode, hits *[]IslandLampHit, words *morpheme.IdentifierField, wireBase int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, hypothesis bool) LampMask {
+	o, sc := &w.embed.islands, w.embed.sc
+	same := wireBase == 0 && sc != nil && st == &sc.Stats && st.BytesTotal == len(raw)
+	if wireBase == 0 && hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
+		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
+			if words == nil {
+				return IgniteL1PureASCIIFast(raw)
+			}
+			var runs ragel.RunIndex
+			if same {
+				runs = sc.TrackRuns(ragel.TrackRaw)
+			}
+			*words = o.beginWords(raw, runs)
+			words.RequestJSONKeys(islandJSONKeys, false)
+			return igniteL1ASCII(raw, words)
+		}
+		form := st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
+			(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded))
+		record := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
+			st.URLEncBytes == 0 && st.Backslashes > 0 && !maskHas(&st.NormByteMask, '\\')
+		if (form || record) && st.HasDecoded && sc != nil {
+			if norm := sc.NormBytes(); len(norm) == st.NormLen {
+				if words != nil && same {
+					if projected, ok := islandIdentifiers.BeginNormalized(raw, sc, o.wordBuffer(), o.lexemeWork); ok {
+						*words = projected
+						words.RequestJSONKeys(islandJSONKeys, false)
+						return igniteL1ASCII(norm, words)
+					}
+				}
+				return IgniteL1PureASCIIFast(norm)
+			}
+		}
+	}
+	if words == nil {
+		return IgniteL1MicroDFA(raw, mode, hits)
+	}
+	*words = o.beginWords(raw, ragel.RunIndex{})
+	if wireBase == 0 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 &&
+		(st.URLEncBytes == 0 && !st.QueryPlusDecoded || f.loc == LocBody && m.container == httpJSON && !hypothesis) {
+		quoted := f.loc == LocBody && m.container == httpJSON && !hypothesis &&
+			st.URLEncBytes == 0 && st.Backslashes > 0 && len(raw) >= 4 && raw[0] != '{' && raw[0] != '['
+		words.RequestJSONKeys(islandJSONKeys, quoted)
+	}
+	return igniteL1Symbols(raw, mode, hits, words)
+}
+
 // igniteFieldLampsL1 executes the L1 dynamic 1..X logical-byte Micro-DFA and
 // intersects (`&`) the ignited lamps with the field's exact protocol/container
 // admission mask (`allowedMask`), eliminating single-byte union backdoors while
@@ -333,14 +381,15 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	escaped, compact, mapping, binding, interpolation, application,
 	networkFile, relative, markup, tagged, relay, pattern, hypothesis bool,
 	hitsOut *[]IslandLampHit,
-) LampMask {
+	words *morpheme.IdentifierField,
+) (LampMask, bool) {
 	if w.forceAllLamps {
-		return AllLampsMask
+		return AllLampsMask, false
 	}
 	c := &w.context
 	if (m.markdown && !gate.sequence && !gate.deep) ||
 		(m.plainText && gate.fenced && !message && !binding && !service && !linePair && !counted && !layout) {
-		return 0
+		return 0, false
 	}
 	const ctrlNoWS = (uint64(1)<<32 - 1) &^ (1<<'\n' | 1<<'\r' | 1<<'\t' | 1)
 	m0 := st.RawByteMask[0] | st.NormByteMask[0]
@@ -436,43 +485,17 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		allowedMask |= LampBit(LampBracketOverflow)
 	}
 	if allowedMask == 0 {
-		return 0
+		return 0, false
 	}
 
 	mode := fieldMode(f.loc, m.container)
 	if allowedMask == LampBit(LampBracketOverflow) && hitsOut == nil {
-		if len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) || w.fieldCannotOverflowFast(raw, mode, st, wireBase) {
-			return 0
+		if len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) || w.fieldCannotOverflowFast(raw, mode, st, wireBase, words) {
+			return 0, false
 		}
-		return LampBit(LampBracketOverflow)
+		return LampBit(LampBracketOverflow), false
 	}
-	var lit LampMask
-	// Reuse C99 single-pass normalized ASCII stream directly when available,
-	// eliminating duplicate %XX / + / UTF-8 decoding in Go.
-	if wireBase == 0 && hitsOut == nil && st.HighBytes == 0 && st.NormHighBytes == 0 &&
-		st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
-		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
-			lit = IgniteL1PureASCIIFast(raw)
-		} else if st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
-			(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded)) && st.HasDecoded && w.embed.sc != nil {
-			if norm := w.embed.sc.NormBytes(); len(norm) == st.NormLen {
-				lit = IgniteL1PureASCIIFast(norm)
-			} else {
-				lit = IgniteL1MicroDFA(raw, mode, nil)
-			}
-		} else if f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
-			st.URLEncBytes == 0 && st.Backslashes > 0 && st.HasDecoded && !maskHas(&st.NormByteMask, '\\') && w.embed.sc != nil {
-			if norm := w.embed.sc.NormBytes(); len(norm) == st.NormLen {
-				lit = IgniteL1PureASCIIFast(norm)
-			} else {
-				lit = IgniteL1MicroDFA(raw, mode, nil)
-			}
-		} else {
-			lit = IgniteL1MicroDFA(raw, mode, nil)
-		}
-	} else {
-		lit = IgniteL1MicroDFA(raw, mode, hitsOut)
-	}
+	lit := w.igniteIslandView(raw, mode, hitsOut, words, wireBase, f, m, st, hypothesis)
 
 	// Single quote + comparison/operator safety net for quote-escaped SQLi without keywords.
 	if m0&(1<<'\'') != 0 && m0&(1<<'='|1<<'<'|1<<'>'|1<<';'|1<<')'|1<<'-'|1<<'*') != 0 {
@@ -542,9 +565,14 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	if activeAttrPossible {
 		lit |= LampBit(LampHTMLMarkup)
 	}
-	// Exact stack/budget overflow check (replaces coarse gate.deep NormSymbols>=16 dry-fires).
-	if gate.deep && !lit.Has(LampBracketOverflow) {
-		if len(raw) >= 16 && !fieldCannotOverflowStats(raw, f, m, st, wireBase) && !w.fieldCannotOverflowFast(raw, mode, st, wireBase) {
+	// A selected predicate already schedules the stack reducer, and adding
+	// the depth hint cannot change its grammar set. Markdown filtering and
+	// diagnostics still need the exact activation mask. An early JSON exit
+	// must discharge the deferred limit check before bypassing reduction.
+	deferLimit := gate.deep && !lit.Has(LampBracketOverflow) && !m.markdown &&
+		w.islandDiag == nil && hitsOut == nil && (lit & allowedMask).HasAny(PredicateLampsMask)
+	if gate.deep && !deferLimit && !lit.Has(LampBracketOverflow) {
+		if len(raw) >= 16 && !fieldCannotOverflowStats(raw, f, m, st, wireBase) && !w.fieldCannotOverflowFast(raw, mode, st, wireBase, words) {
 			lit |= LampBit(LampBracketOverflow)
 		}
 	}
@@ -566,7 +594,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		}
 		*hitsOut = kept
 	}
-	return lit
+	return lit, deferLimit
 }
 
 func decisionToYieldLamp(d islandDecision, lit LampMask) LampMask {

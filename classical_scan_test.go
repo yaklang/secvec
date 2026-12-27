@@ -292,3 +292,44 @@ func TestMixedProtocolValueRetainsItsFormat(t *testing.T) {
 		}
 	}
 }
+
+// Independent scalar oracle for the compiled position query.
+func containsScalarFold(buf []byte, sub string) bool {
+	m := len(sub)
+	if m == 0 {
+		return false
+	}
+	c0 := sub[0]
+	for i := 0; i <= len(buf)-m; i++ {
+		if toLowerASCII(buf[i]) != c0 {
+			continue
+		}
+		ok := true
+		for j := 1; j < m; j++ {
+			if toLowerASCII(buf[i+j]) != sub[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+// Deliberately independent of the multi-term compiler.
+func containsAnyFold(b []byte, terms ...string) bool {
+	for _, s := range terms {
+		if containsScalarFold(b, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPrototypePollutionPath(name string) bool { return bindingOf(name)&bindingPrototype != 0 }
+func isPolymorphicTypeKeyName(name string) (bool, bool) {
+	k := bindingOf(name)
+	return k&bindingJava != 0, k&bindingDollar != 0
+}

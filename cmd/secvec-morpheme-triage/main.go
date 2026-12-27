@@ -24,8 +24,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec"
-	"github.com/yaklang/secvec/morpheme"
 	"github.com/yaklang/secvec/triage"
 )
 

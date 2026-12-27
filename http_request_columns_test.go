@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/ragel"
 	"strings"
 	"testing"
 )
@@ -24,9 +25,11 @@ func TestRequestColumnViews(t *testing.T) {
 		{"", "", "", true, false},
 	} {
 		line := []byte(tc.line)
-		outer, inner := requestColumns.Split(line)
-		_, target, ambiguous := requestTarget(line, outer)
-		_, record, _, unusual, ok := splitRequestRecord(line, inner)
+		var v ragel.StartLine
+		httpStartPlan.Line(line, false, &v)
+		_, target, _, _, _ := requestFields(line, &v)
+		ambiguous := v.Ambiguous
+		_, record, _, unusual, ok := splitFirstRequestLine(line)
 		if string(target) != tc.target || string(record) != tc.record || ok != (tc.record != "") || ambiguous != tc.ambiguous || unusual != tc.unusual {
 			t.Errorf("%q got target %q (ambiguous=%t) record %q (ok=%t unusual=%t)", tc.line, target, ambiguous, record, ok, unusual)
 		}
@@ -35,7 +38,8 @@ func TestRequestColumnViews(t *testing.T) {
 
 func TestWirePathLiteralViews(t *testing.T) {
 	line := []byte("GET / HTTP/1.1")
-	_, record := requestColumns.Split(line)
+	var v ragel.StartLine
+	httpStartPlan.Line(line, false, &v)
 	for _, tc := range []struct {
 		path string
 		want httpWireAlertKind
@@ -51,7 +55,10 @@ func TestWirePathLiteralViews(t *testing.T) {
 		{strings.Repeat("x", 1025-len("%3badmin=1")) + "%3badmin=1", wireAlertNone},
 		{strings.Repeat("x", 1025) + ";admin=1", wireAlertHPP},
 	} {
-		if got := inspectOuterRequestLineAndPath(line, []byte(tc.path), record); got != tc.want {
+		var b httpParamBatch
+		raw := []byte(tc.path)
+		normalizePathInto(raw, raw, tc.path, nil, &b)
+		if got := inspectOuterRequestLineAndPath(&v, raw, b.wireIntegrity.path.facts.Seen); got != tc.want {
 			t.Errorf("length %d got kind %d want %d", len(tc.path), got, tc.want)
 		}
 	}

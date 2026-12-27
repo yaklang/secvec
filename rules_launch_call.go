@@ -13,7 +13,7 @@ func (p *browserCode) processLaunch() bool {
 	if qualified {
 		i = 2
 	}
-	if p.kind(i+1) != '(' || int(p.t[i+1].match) != n-1 {
+	if p.kind(i+1) != '(' || int(p.t[i+1].Mate) != n-1 {
 		return false
 	}
 	a, z := i+2, n-1
@@ -25,12 +25,12 @@ func (p *browserCode) processLaunch() bool {
 		if a+1 == z {
 			return qualified && shellOperation(p.text(a))
 		}
-		if p.kind(a+1) != ',' || p.kind(a+2) != '[' || int(p.t[a+2].match) != z-1 {
+		if p.kind(a+1) != ',' || p.kind(a+2) != '[' || int(p.t[a+2].Mate) != z-1 {
 			return false
 		}
 		return p.shellCall(a, a+3, z-1)
 	case qualified && p.word(0, "subprocess") && (p.word(i, "run") || p.word(i, "call") || p.word(i, "check_call") || p.word(i, "check_output") || p.word(i, "Popen")):
-		if p.kind(a) == '[' && int(p.t[a].match) == z-1 && p.kind(a+1) == jsString {
+		if p.kind(a) == '[' && int(p.t[a].Mate) == z-1 && p.kind(a+1) == jsString {
 			if a+2 == z-1 {
 				return shellOperation(p.text(a + 1))
 			}

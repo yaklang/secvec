@@ -1,14 +1,11 @@
 package secvec
 
 import (
-	"encoding/binary"
-	"math/bits"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // Preserve the original dissection limit outside the screening API.
@@ -30,7 +27,7 @@ type jsonGrammar struct {
 	letterEscapes                     int
 	dotQuote, keyEscape, keySurrogate bool
 	realNumber                        bool
-	decimal                           jsonDecimal
+	decimal                           ragel.JSONScalar
 	escapedScalar                     escapedMemberValue
 }
 
@@ -227,240 +224,112 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 	return g.readStringPlan(b, i, entry, policy, false)
 }
 
-// Consume whole ASCII words up to a quote, escape, control or high byte.
-// Borrow can mark additional lanes after a hit. Little-endian order keeps
-// the first hit exact. Leave the short tail to the normal grammar.
-func jsonASCIIEnd(b []byte, i int) int {
-	const ones = 0x0101010101010101
-	for end := len(b) - 8; i <= end; {
-		word := binary.LittleEndian.Uint64(b[i : i+8])
-		stop := word | (word - 0x20*ones) | ((word ^ ('"' * ones)) - ones) | ((word ^ ('\\' * ones)) - ones)
-		if mask := stop & (0x80 * ones); mask != 0 {
-			return i + bits.TrailingZeros64(mask)/8
-		}
-		i += 8
+// String framing, spelling and raw flags share the same Minirehs
+// transitions. The two declarations differ only in the name projection.
+func compileJSONText(names *ragel.NamePlan) *ragel.JSONStringPlan {
+	spec := ragel.JSONStringSpec{
+		Names:              names,
+		BeforeEscapedQuote: "..",
+		MatchUnit:          func(v uint16) bool { return byte(v) >= 0x80 && unicode.IsLetter(rune(v)) },
 	}
-	return i
+	if names != nil {
+		spec.Spelling = &ragel.JSONSpellingSpec{ChangedOnly: true,
+			Exact: []string{"@type", "$type", "__proto__"},
+			Map: func(u uint16) ragel.JSONMapping {
+				b, c := morpheme.ComparisonSymbol(rune(u))
+				var alternate byte
+				if u < 128 || u >= 256 && isCastPrintableASCII(byte(u)) {
+					alternate = byte(u)
+				}
+				return ragel.JSONMapping{Byte: b, Tags: byte(c), Alternate: alternate}
+			},
+		}
+	}
+	for i, f := range segmentByte {
+		spec.RawTags[i] = uint16(f)
+	}
+	p, err := ragel.CompileJSONStrings(spec)
+	if err != nil {
+		panic(err)
+	}
+	return p
 }
 
+var (
+	jsonText       = compileJSONText(nil)
+	jsonMemberText = compileJSONText(jsonNames)
+)
+
+// Keep the projected content local until a colon commits the member
+// role. Only a retained decoded key needs storage in the message arena.
+type jsonKeyProjection struct {
+	projected bool
+	facts     ragel.JSONString
+	spelling  ragel.JSONSpelling
+	data      [256]byte
+}
+
+func jsonASCIIEnd(b []byte, i int) int { return i + ragel.JSONASCIIEnd(b[i:]) }
+
 func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, policy, boundariesOnly bool) ([]byte, int) {
+	return g.readProjectedString(b, i, entry, policy, boundariesOnly, nil)
+}
+
+func (g *jsonGrammar) readProjectedString(b []byte, i int, entry *httpFieldMeta, policy, boundariesOnly bool, key *jsonKeyProjection) ([]byte, int) {
 	start := i + 1
-	g.letterEscapes = 0
-	g.dotQuote, g.keyEscape, g.keySurrogate = false, false, false
-	g.layoutEscapes = 0
-	g.quotedRecord, g.linkedTypes = false, 0
-	i = start
-	if entry != nil && policy {
-		i, entry.policyList = policyListPrefix(b, start)
-	} else if entry != nil {
-		i, entry.querySeparator, entry.versionEscapes = reportURLPrefix(b, start)
-	} else if start < len(b) && (b[start] == '{' || b[start] == '[') {
-		i, g.linkedTypes = g.readQuotedRecord(b, start)
-		if i != start {
-			g.letterEscapes = -1
+	i = g.stringPrefix(b, start, entry, policy)
+	var local ragel.JSONString
+	f := &local
+	var dst []byte
+	if key != nil && i == start && g.state.WantsKey() {
+		f = &key.facts
+		jsonMemberText.ReadInto(b[i:], key.data[:], f, &key.spelling)
+		key.projected = f.Closed && f.Status&ragel.Invalid == 0 && (!f.Escaped || f.Status&ragel.Overflow == 0)
+	} else {
+		if i == start && !g.state.WantsKey() {
+			dst = g.escapedScalar.data[:]
+		}
+		if boundariesOnly {
+			jsonText.BoundariesInto(b[i:], dst, f)
+		} else {
+			jsonText.ReadInto(b[i:], dst, f, nil)
 		}
 	}
-	runStart := i
-	g.escapedScalar.n = 0
-	if i != start || g.state.WantsKey() {
+	if f.Bytes <= len(dst) {
+		dst = dst[:f.Bytes]
+	}
+	g.projectString(*f, i == start, boundariesOnly, dst)
+	if g.state.WantsKey() {
 		g.escapedScalar.n = -1
 	}
-	// Prefix parsers and escapes can consume bytes outside this loop.
-	// Use the full candidate set unless the entire string was observed.
-	g.observed = 0
-	if boundariesOnly && len(b)-i >= 8 {
-		i = jsonASCIIEnd(b, i)
-		if i < len(b) && b[i] == '"' {
-			return b[start:i], i + 1
-		}
+	g.bad = g.bad || f.Status&ragel.Invalid != 0
+	end := i + f.End
+	if !f.Closed {
+		return b[start:end], end
 	}
-	var observed segmentFlags
-	if i == start {
-		observed = segmentInspected
-	}
-	for i < len(b) {
-		if len(b)-i >= 48 && b[i] >= 32 && b[i] < 128 && b[i] != '"' && b[i] != '\\' {
-			n, seen := jsonSpan.Scan(b[i:])
-			observed |= segmentFlags(seen)
-			i += n
-			if i == len(b) {
-				break
-			}
-		}
-		c := b[i]
-		if c == '"' {
-			if g.keyEscape && g.escapedScalar.n >= 0 {
-				g.escapedScalar.literal(b[runStart:i])
-			}
-			g.observed = observed
-			return b[start:i], i + 1
-		}
-		observed |= segmentByte[c]
-		switch {
-		case c == '\\':
-			if g.escapedScalar.n >= 0 {
-				g.escapedScalar.literal(b[runStart:i])
-			}
-			g.keyEscape = true
-			observed &^= segmentInspected
-			i++
-			if i == len(b) {
-				break
-			}
-			// An escaped closing quote immediately after two dots
-			// resembles a path separator on the raw track. Request an
-			// independent field interpretation only for these strings.
-			if b[i] == '"' && i-start >= 3 && b[i-2] == '.' && b[i-3] == '.' {
-				g.dotQuote = true
-			}
-			switch b[i] {
-			case 'n', 'r', 't':
-				// Count actual JSON layout escapes, not a literal
-				// backslash followed by a letter. Undercounting after
-				// saturation cannot explain all backslashes.
-				if g.layoutEscapes < 65535 {
-					g.layoutEscapes++
-				}
-				fallthrough
-			case '"', '\\', '/', 'b', 'f':
-				g.letterEscapes = -1
-				g.escapedScalar.n = -1
-				i++
-			case 'u':
-				i++
-				var value rune
-				for j := 0; j < 4; j++ {
-					if i == len(b) {
-						g.bad = true
-						break
-					}
-					d := unhex(b[i])
-					if d < 0 {
-						g.bad = true
-						break
-					}
-					value = value<<4 | rune(d)
-					i++
-				}
-				if g.escapedScalar.n >= 0 {
-					g.escapedScalar.unit(value)
-				}
-				runStart = i
-				if value >= 0xd800 && value <= 0xdfff {
-					g.keySurrogate = true
-				}
-				// A single-byte low projection of a Unicode letter can
-				// look like invalid UTF-8. Never mark ASCII escapes,
-				// surrogate halves or low bytes that introduce syntax.
-				if g.letterEscapes >= 0 && byte(value) >= 0x80 && unicode.IsLetter(value) {
-					g.letterEscapes++
-				} else {
-					g.letterEscapes = -1
-				}
-			default:
-				g.bad = true
-				i++
-			}
-		case c >= utf8.RuneSelf:
-			_, n := utf8.DecodeRune(b[i:])
-			if n == 1 {
-				g.bad = true
-			}
-			i += n
-		default:
-			if c < ' ' {
-				g.bad = true
-			}
-			i++
-		}
-	}
-	g.bad = true
-	return b[start:], len(b)
+	return b[start:end], end + 1
 }
 
 func jsonDigit(c byte) bool { return '0' <= c && c <= '9' }
 
-// Leave an unrecognized token untouched. The enclosing grammar owns
-// recovery: a backslash in a quoted record can start an outer escape.
-func jsonLiteralEnd(b []byte, i int) int {
-	switch {
-	case len(b)-i >= 4 && (string(b[i:i+4]) == "null" || string(b[i:i+4]) == "true"):
-		return i + 4
-	case len(b)-i >= 5 && string(b[i:i+5]) == "false":
-		return i + 5
+// One compiled projection serves wire fields and embedded records. An
+// exhausted decimal cannot prove an exact relation. Its complete source
+// spelling and valid JSON structure remain available to the caller.
+var jsonScalars = func() *ragel.JSONScalarPlan {
+	p, err := ragel.CompileJSONScalars(ragel.JSONScalarSpec{FractionDigits: morpheme.MaxFractionDigits, Exponent: morpheme.MaxDecimalExponent})
+	if err != nil {
+		panic(err)
 	}
-	return i
-}
+	return p
+}()
 
-// readScalar consumes exactly one number or literal. A misplaced digit
-// or trailing token is diagnosed by the next grammar transition.
 func (g *jsonGrammar) readScalar(b []byte, i int) int {
 	g.value('v')
-	g.realNumber = false
-	if b[i] == 't' || b[i] == 'f' || b[i] == 'n' {
-		if end := jsonLiteralEnd(b, i); end != i {
-			return end
-		}
-		g.bad = true
-		return jsonFragmentEnd(b, i)
-	}
-	g.decimal = jsonDecimal{negative: b[i] == '-'}
-	if g.decimal.negative {
-		i++
-	}
-	if i == len(b) || !jsonDigit(b[i]) {
-		g.bad = true
-		return i
-	}
-	if b[i] == '0' {
-		i++
-	} else {
-		for i < len(b) && jsonDigit(b[i]) {
-			g.decimal.digit(b[i])
-			i++
-		}
-	}
-	if i < len(b) && b[i] == '.' {
-		g.realNumber = true
-		i++
-		if i == len(b) || !jsonDigit(b[i]) {
-			g.bad = true
-		}
-		for i < len(b) && jsonDigit(b[i]) {
-			g.decimal.digit(b[i])
-			if g.decimal.power > -morpheme.MaxFractionDigits {
-				g.decimal.power--
-			} else {
-				g.decimal.exhausted = true
-			}
-			i++
-		}
-	}
-	if i < len(b) && (b[i] == 'e' || b[i] == 'E') {
-		g.realNumber = true
-		i++
-		negative := i < len(b) && b[i] == '-'
-		if i < len(b) && (b[i] == '+' || negative) {
-			i++
-		}
-		if i == len(b) || !jsonDigit(b[i]) {
-			g.bad = true
-		}
-		var exp int16
-		for i < len(b) && jsonDigit(b[i]) {
-			if exp > morpheme.MaxDecimalExponent/10 {
-				g.decimal.exhausted = true
-			} else {
-				exp = exp*10 + int16(b[i]-'0')
-			}
-			i++
-		}
-		if negative {
-			exp = -exp
-		}
-		g.decimal.power += exp
-	}
-	return i
+	token := jsonScalars.Scalar(b[i:])
+	g.bad = g.bad || token.Status&ragel.Invalid != 0
+	g.realNumber = token.Real
+	g.decimal = token
+	return i + token.End
 }
 
 // For an undeclared body a leading '[' is also common in log prefixes,
@@ -509,8 +378,8 @@ const (
 	jsonBareKeys     jsonFormat = 1 << 5
 )
 
-func (f HTTPFramingOptions) containerFormat(media string) jsonFormat {
-	if !(f.JSONContainers || f.JSONSingleQuotes || f.JSONBareKeys) || !plainJSONMedia(media) {
+func (f HTTPFramingOptions) containerFormat(plain bool) jsonFormat {
+	if !(f.JSONContainers || f.JSONSingleQuotes || f.JSONBareKeys) || !plain {
 		return jsonSingle
 	}
 	var mode jsonFormat
@@ -524,46 +393,6 @@ func (f HTTPFramingOptions) containerFormat(media string) jsonFormat {
 		mode |= jsonBareKeys
 	}
 	return mode
-}
-
-func jsonKeyStart(c byte) bool { return isASCIIAlphaByte(c) || c == '_' || c == '$' }
-
-// A literal is borrowed directly from the entity. The same key/value
-// machine still checks commas, colons, nested scopes and EOF. No rewriting
-// of the enclosing document or second validation pass is necessary.
-func (g *jsonGrammar) readExtendedToken(b []byte, i int, s *HTTPScanStats) ([]byte, int) {
-	*g = jsonGrammar{state: g.state, bad: g.bad}
-	if b[i] != '\'' {
-		s.JSONBareKeys++
-		start := i
-		i++
-		for i < len(b) && (jsonKeyStart(b[i]) || jsonDigit(b[i])) {
-			i++
-		}
-		return b[start:i], i
-	}
-	s.JSONSingleQuoted++
-	start := i + 1
-	for i = start; i < len(b); {
-		c := b[i]
-		switch {
-		case c == '\'':
-			return b[start:i], i + 1
-		case c == '\\' || c < 0x20:
-			// No escape dialect is implied. Preserve the bytes and gap.
-			g.bad = true
-		case c >= utf8.RuneSelf:
-			r, n := utf8.DecodeRune(b[i:])
-			if n == 1 || r == '\u2028' || r == '\u2029' {
-				g.bad = true
-			}
-			i += n
-			continue
-		}
-		i++
-	}
-	g.bad = true
-	return b[start:], len(b)
 }
 
 func jsonMedia(media string) (bool, jsonFormat) {
@@ -590,7 +419,11 @@ func plainJSONMedia(media string) bool {
 // checks tail bits but skips CR/LF. The exact decoded length for this
 // many quanta rules out those skipped bytes and keeps offsets invertible.
 func (pb *httpParamBatch) decodeBase64JSON(raw []byte, media string) []byte {
-	if len(raw) < 4 || len(raw)%4 != 0 || raw[0] != 'e' && raw[0] != 'W' || !plainJSONMedia(media) {
+	return pb.decodeJSONEnvelope(raw, plainJSONMedia(media))
+}
+
+func (pb *httpParamBatch) decodeJSONEnvelope(raw []byte, plain bool) []byte {
+	if len(raw) < 4 || len(raw)%4 != 0 || raw[0] != 'e' && raw[0] != 'W' || !plain {
 		return nil
 	}
 	n := len(raw) / 4 * 3
@@ -610,16 +443,6 @@ func (pb *httpParamBatch) decodeBase64JSON(raw []byte, media string) []byte {
 	}
 	pb.stats.Base64JSONBytes = len(raw)
 	return dst
-}
-
-func jsonFragmentEnd(b []byte, start int) int {
-	for i := start + 1; i < len(b); i++ {
-		switch b[i] {
-		case '"', '[', ']', '{', '}', ',':
-			return i
-		}
-	}
-	return len(b)
 }
 
 // A schema declaration is local to an object and its children. A declaration in a
@@ -751,134 +574,120 @@ func (b *httpParamBatch) localTypeLabel(index int, m *httpFieldMeta) bool {
 	return simpleJSONType(field.value)
 }
 
-// readQuotedRecord reuses the field grammar while consuming the containing
-// string. An opening member selects the decoder even if later syntax is
-// incomplete. Only a complete record can establish scoped type labels.
-// Unsupported escapes or excessive depth return the first unconsumed
-// outer byte to readString without skipping or restarting the field.
-func (outer *jsonGrammar) readQuotedRecord(b []byte, start int) (int, uint8) {
-	i := start
-	if b[i] == '[' {
-		i++
+var quotedJSONBody = func() *ragel.JSONContainerPlan {
+	p, err := ragel.CompileJSONContainer(ragel.JSONContainerSpec{
+		Records: ragel.JSONQuotedRecord, Scalars: jsonScalars,
+		Limits: ragel.GrammarLimits{Depth: inlineJSONDepth, Events: 64 << 20},
+	})
+	if err != nil {
+		panic(err)
 	}
-	if len(b)-i < 3 || string(b[i:i+3]) != `{\"` {
+	return p
+}()
+
+func quotedRecordStart(b []byte) bool {
+	if len(b) != 0 && b[0] == '[' {
+		b = b[1:]
+	}
+	return len(b) >= 3 && string(b[:3]) == `{\"`
+}
+
+// A nested record owns only a validated prefix of the outer string.
+// The shared reader supplies raw token coordinates, order and depth.
+// Keep only scoped application labels here. A failure returns the
+// first unclaimed byte to the outer decoder, never the field start.
+func (outer *jsonGrammar) readQuotedRecord(b []byte, start int) (int, uint8) {
+	if !quotedRecordStart(b[start:]) {
 		return start, 0
 	}
-	var g jsonGrammar
-	type scope struct {
-		open, keys, pending byte
-	}
-	var stack [inlineJSONDepth]scope
+	var reader ragel.JSONContainerReader
+	_ = reader.Reset(quotedJSONBody, start)
+	var event ragel.JSONEvent
+	var scopes [inlineJSONDepth]struct{ keys, pending byte }
 	var n, unresolved, key byte
-	depth := 0
-	i = start
-	for i < len(b) && !g.bad {
-		c := b[i]
-		switch c {
-		case ' ':
-			i++
-		case ':':
-			g.colon()
-			if !g.bad {
-				outer.quotedRecord = true
+	i := start
+	for {
+		used, ok, _ := reader.Next(b[i:], true, &event)
+		i += used
+		if !ok {
+			return i, 0
+		}
+		if event.Kind == ragel.JSONFragment {
+			return event.Start, 0
+		}
+		if event.Status&ragel.Invalid != 0 {
+			if event.Kind == ragel.JSONKey || event.Kind == ragel.JSONStringValue {
+				if text := reader.Text(); !text.Closed || text.Status&ragel.Invalid != 0 {
+					return reader.QuotedPrefixEnd(), 0
+				}
 			}
-			i++
-		case ',':
-			g.comma(depth, stack[depth-1].open == '[')
-			i++
-		case '{', '[':
-			if depth == len(stack) || key != 0 {
-				return i, 0
+			switch event.Kind {
+			case ragel.JSONClose:
+				// A matching delimiter is consumed even when the
+				// preceding member was incomplete.
+				if key != 0 || event.Depth == 0 || event.Array != (event.First == ']') {
+					return event.Start, 0
+				}
+			case ragel.JSONScalarValue:
+				if reader.Scalar().Kind != ragel.JSONNumber {
+					return event.Start, 0
+				}
 			}
-			g.value(c)
-			stack[depth] = scope{open: c, pending: unresolved}
-			depth++
-			i++
-		case '}', ']':
-			s := stack[depth-1]
-			if c == '}' && s.open != '{' || c == ']' && s.open != '[' || key != 0 {
-				return i, 0
+			return i, 0
+		}
+		switch event.Kind {
+		case ragel.JSONColon:
+			outer.quotedRecord = true
+		case ragel.JSONOpen:
+			if event.Depth >= len(scopes) || key != 0 {
+				return event.Start, 0
 			}
-			g.close(c)
-			// A context can occur after a label. Resolve only labels
-			// introduced in this object or its descendants, never siblings.
-			if s.keys&jsonContextKey != 0 {
-				unresolved = s.pending
+			scope := &scopes[event.Depth]
+			scope.keys, scope.pending = 0, unresolved
+		case ragel.JSONClose:
+			if key != 0 || event.Depth == 0 {
+				return event.Start, 0
 			}
-			i++
-			depth--
-			if depth == 0 {
-				if g.bad || i == len(b) || b[i] != '"' || unresolved != 0 {
+			scope := scopes[event.Depth-1]
+			if scope.keys&jsonContextKey != 0 {
+				unresolved = scope.pending
+			}
+			if event.Depth == 1 {
+				if i == len(b) || b[i] != '"' || unresolved != 0 {
 					return i, 0
 				}
 				return i, n
 			}
-		case '\\':
-			if i+1 == len(b) || b[i+1] != '"' {
+		case ragel.JSONKey:
+			text := reader.Text()
+			key = jsonMetadataKey(b[text.Start:text.End])
+			scope := &scopes[event.Depth-1]
+			if scope.keys&key != 0 {
 				return i, 0
 			}
-			i += 2
-			beg := i
-			for i < len(b) && b[i] != '\\' && b[i] != '"' {
-				if b[i] < ' ' {
+			scope.keys |= key
+		case ragel.JSONStringValue:
+			text := reader.Text()
+			token := b[text.Start:text.End]
+			switch key {
+			case jsonContextKey:
+				if !simpleJSONContext(token) {
 					return i, 0
 				}
-				if b[i] >= utf8.RuneSelf {
-					_, width := utf8.DecodeRune(b[i:])
-					if width == 1 {
-						return i, 0
-					}
-					i += width
-				} else {
-					i++
-				}
-			}
-			if i+1 >= len(b) || b[i] != '\\' || b[i+1] != '"' {
-				return i, 0
-			}
-			token := b[beg:i]
-			i += 2
-			if g.state.WantsKey() {
-				g.key()
-				key = jsonMetadataKey(token)
-				s := &stack[depth-1]
-				if s.keys&key != 0 {
+			case jsonTypeKey:
+				if n == 255 || !simpleJSONType(string(token)) {
 					return i, 0
 				}
-				s.keys |= key
-			} else {
-				g.value('v')
-				switch key {
-				case jsonContextKey:
-					if !simpleJSONContext(token) {
-						return i, 0
-					}
-				case jsonTypeKey:
-					if n == 255 || len(token) > 63 || !simpleJSONType(string(token)) {
-						return i, 0
-					}
-					n++
-					unresolved++
-				}
-				key = 0
+				n++
+				unresolved++
 			}
-		default:
+			key = 0
+		case ragel.JSONScalarValue:
 			if key != 0 {
-				return i, 0
+				return event.Start, 0
 			}
-			if c == '-' || jsonDigit(c) {
-				i = g.readScalar(b, i)
-				continue
-			}
-			end := jsonLiteralEnd(b, i)
-			if end == i {
-				return i, 0
-			}
-			i = end
-			g.value('v')
 		}
 	}
-	return i, 0
 }
 
 func simpleJSONType(name string) bool {

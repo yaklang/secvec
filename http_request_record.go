@@ -25,32 +25,33 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 	tr := ragel.TrackRaw
 	var buf [3 * maxProofBytes]byte
 	var ok bool
+	noLF := len(raw) == st.BytesTotal && !maskHas(&st.RawByteMask, '\n')
 	switch {
 	case (f.loc == LocQuery || m.container == httpForm) && (st.URLEncBytes != 0 || st.QueryPlusDecoded):
-		b, ok = w.fieldViews(m).text(raw, st, sc, true, buf[:0])
+		var mask [4]uint64
+		b, mask, ok = w.fieldViews(m).percent(raw, st, sc, true, true)
 		if !ok && st.NullBytes != 0 && len(raw) <= len(buf) {
-			b, _, ok = w.fieldViews(m).percent(raw, st, sc, true, false)
+			b, mask, ok = w.fieldViews(m).percent(raw, st, sc, true, false)
 		}
 		if !ok {
 			return
 		}
+		noLF = !maskHas(&mask, '\n')
 		tr = ragel.TrackDecoded
 	case m.container == httpJSON && (st.Backslashes > 0 || maskHas(&st.RawByteMask, '\\')) && !w.legacyJSONStrings:
-		b, ok = w.fieldViews(m).json(raw, buf[:0], false)
-		if !ok {
-			b, ok = decodeJSONKeepUploadEscapes(raw, buf[:0])
-		}
+		var tags uint8
+		b, tags, ok = w.fieldViews(m).jsonRecord(raw, buf[:0])
+		noLF = noLF && tags&jsonEscapedLF == 0
 		if !ok {
 			return
 		}
 		tr = ragel.TrackDecoded
 	}
-	p := requestRecordProof(b)
-	if p.family == "" && w.frame.batch.stats.Incomplete {
-		if sp := embeddedHTTPProtocolOrHeaderProofMode(b, false); sp.family != "" {
-			p = recordMatch{sp, 0, len(b), tr == ragel.TrackDecoded}
-		}
-	}
+	// The fallbacks retain priority over the protocol decision that
+	// was deferred to a complete morpheme envelope.
+	var deferred scalarProof
+	p := requestRecordView(b, &deferred, noLF)
+	p = p.withDeferredProtocol(deferred, w.frame.batch.stats.Incomplete, len(b), tr)
 	if p.decoded {
 		tr = ragel.TrackDecoded
 	}
@@ -59,69 +60,9 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 	}
 }
 
-func decodeJSONKeepUploadEscapes(raw, dst []byte) ([]byte, bool) {
-	if cap(dst) < len(raw) {
-		if len(raw) > 3*maxProofBytes {
-			return nil, false
-		}
-		dst = make([]byte, 0, len(raw))
+func (p recordMatch) withDeferredProtocol(deferred scalarProof, incomplete bool, size int, tr ragel.TrackKind) recordMatch {
+	if p.family == "" && incomplete && deferred.family != "" {
+		return recordMatch{deferred, 0, size, tr == ragel.TrackDecoded}
 	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] != '\\' {
-			dst = append(dst, raw[i])
-			continue
-		}
-		if i+1 >= len(raw) {
-			return nil, false
-		}
-		i++
-		switch raw[i] {
-		case '"', '\\', '/':
-			dst = append(dst, raw[i])
-		case 'b':
-			dst = append(dst, '\b')
-		case 'f':
-			dst = append(dst, '\f')
-		case 'n':
-			dst = append(dst, '\n')
-		case 'r':
-			dst = append(dst, '\r')
-		case 't':
-			dst = append(dst, '\t')
-		case 'u':
-			if i+4 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) || !isHexChar(raw[i+3]) || !isHexChar(raw[i+4]) {
-				return nil, false
-			}
-			hi := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			lo := (decodeHexNibble(raw[i+3]) << 4) | decodeHexNibble(raw[i+4])
-			cp := (uint16(hi) << 8) | uint16(lo)
-			i += 4
-			if cp == 0 {
-				dst = append(dst, '%', '0', '0')
-				continue
-			}
-			if cp >= 0xd800 && cp <= 0xdbff && i+6 < len(raw) && raw[i+1] == '\\' && raw[i+2] == 'u' &&
-				isHexChar(raw[i+3]) && isHexChar(raw[i+4]) && isHexChar(raw[i+5]) && isHexChar(raw[i+6]) {
-				hi2 := (decodeHexNibble(raw[i+3]) << 4) | decodeHexNibble(raw[i+4])
-				lo2 := (decodeHexNibble(raw[i+5]) << 4) | decodeHexNibble(raw[i+6])
-				cp2 := (uint16(hi2) << 8) | uint16(lo2)
-				if cp2 >= 0xdc00 && cp2 <= 0xdfff {
-					r := 0x10000 + ((rune(cp)-0xd800)<<10 | (rune(cp2) - 0xdc00))
-					dst = append(dst, byte(0xf0|(r>>18)), byte(0x80|((r>>12)&0x3f)), byte(0x80|((r>>6)&0x3f)), byte(0x80|(r&0x3f)))
-					i += 6
-					continue
-				}
-			}
-			if cp < 0x80 {
-				dst = append(dst, byte(cp))
-			} else if cp < 0x800 {
-				dst = append(dst, byte(0xc0|(cp>>6)), byte(0x80|(cp&0x3f)))
-			} else {
-				dst = append(dst, byte(0xe0|(cp>>12)), byte(0x80|((cp>>6)&0x3f)), byte(0x80|(cp&0x3f)))
-			}
-		default:
-			return nil, false
-		}
-	}
-	return dst, true
+	return p
 }

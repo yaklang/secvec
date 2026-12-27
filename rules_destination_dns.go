@@ -1,6 +1,9 @@
 package secvec
 
-import "net/netip"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"net/netip"
+)
 
 // A DNS label can describe an address without being the authority
 // itself. Require two distinct encoded candidates or a resolution marker
@@ -164,12 +167,19 @@ func internalResolutionPath(path []byte) bool {
 // An internal service namespace is meaningful with its control-plane
 // port or management route, not where a label merely contains a keyword.
 func serviceAuthority(auth, path []byte) bool {
-	host, port, explicit := takeOperand(auth, ':')
-	if explicit && !connectionPort(port) {
+	h := destinationHost.Inspect(auth)
+	return projectedService(auth, path, &h)
+}
+
+func projectedService(auth, path []byte, h *ragel.HostFacts) bool {
+	explicit := h.Colon >= 0
+	if !h.Qualified || h.Rooted || explicit && (!h.DecimalPort || h.PaddedPort) {
 		return false
 	}
-	if !qualifiedName(host) {
-		return false
+	host := auth[:h.NameEnd]
+	var port []byte
+	if explicit {
+		port = auth[h.Colon+1:]
 	}
 	if isSSRFRebindingOrInternalServiceHost(auth) || resolutionPair(host) || leadingHexLoopbackRebind(host) {
 		return true

@@ -13,10 +13,10 @@ func jsFunctionLiteral(quoted []byte) bool {
 }
 
 func nosqlScalarProof(b []byte) scalarProof {
-	return nosqlScalarMasked(b, nil)
+	return literalEvidence{}.nosqlScalarMasked(b, nil)
 }
 
-func nosqlScalarMasked(b []byte, m *[4]uint64) scalarProof {
+func (facts literalEvidence) nosqlScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	b = trimScalar(b)
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
@@ -31,14 +31,19 @@ func nosqlScalarMasked(b []byte, m *[4]uint64) scalarProof {
 		(c0 == 't' && m[0]&(1<<'.'|1<<'(') == (1<<'.'|1<<'('))) && mongoWhereBreakout(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "mongo_js_breakout"}
 	}
-	if (b[0] == '_' || (m == nil || (maskHas(m, '$') && m[0]&(1<<'\''|1<<'"') != 0))) && nosqlEndpointOrEmbeddedOp(b) {
-		return scalarProof{ClassNoSQLiLDAPi, "nosql_operator_filter"}
-	}
-	if len(b) >= 24 &&
+	wantEndpoint := b[0] == '_' || (m == nil || (maskHas(m, '$') && m[0]&(1<<'\''|1<<'"') != 0))
+	wantFragment := len(b) >= 24 &&
 		(m == nil || (m[0]&(1<<' '|1<<'.') == (1<<' '|1<<'.') &&
 			m[1]&(1<<('{'&63)|1<<('}'&63)) == (1<<('{'&63)|1<<('}'&63)) &&
-			maskLetter(m, 'f') && maskLetter(m, 'g') && maskLetter(m, 'm'))) &&
-		graphqlCyclicFragments(b) {
+			maskLetter(m, 'f') && maskLetter(m, 'g') && maskLetter(m, 'm')))
+	if !wantEndpoint && !wantFragment {
+		return scalarProof{}
+	}
+	terms := facts.maskedTerms(endpointTerms, b, m)
+	if wantEndpoint && nosqlEndpointOrEmbeddedOp(b, terms) {
+		return scalarProof{ClassNoSQLiLDAPi, "nosql_operator_filter"}
+	}
+	if wantFragment && terms.has(fragmentName) && terms.has(fragmentSpread) && graphqlCyclicFragments(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "graphql_fragment_cycle"}
 	}
 	return scalarProof{}
@@ -256,27 +261,36 @@ func mongoWhereBreakout(b []byte) bool {
 	return false
 }
 
-func nosqlEndpointOrEmbeddedOp(b []byte) bool {
+// Both consumers share the same complete spelling. The structural
+// conditions and their precedence are independent of the term set.
+const (
+	endpointOpen = iota
+	endpointOperator
+	endpointArgument
+	fragmentName
+	fragmentSpread
+)
+
+var endpointTerms = compileTermGroups([][]string{
+	endpointOpen:     {"{'$"},
+	endpointOperator: {"'$regex'", "'$ne'", "'$gt'", "'$where'"},
+	endpointArgument: {`"$ne"`, `\"$ne\"`, `"$gt"`, `\"$gt\"`, `"$regex"`, `\"$regex\"`, `"$where"`, `\"$where\"`},
+	fragmentName:     {"fragment "},
+	fragmentSpread:   {"..."},
+})
+
+func nosqlEndpointOrEmbeddedOp(b []byte, terms matchedTerms) bool {
 	if string(b) == "_search?q=*:*" ||
 		sliceHasPrefixASCII(b, "_users/_all_docs?include_docs=true") ||
 		sliceHasPrefixASCII(b, "_all_docs?include_docs=true&limit=") {
 		return true
 	}
-	// Single-quoted Mongo query operator in query/form pair: {'$regex':'^a'}&sort=$where
-	if containsFoldSlice(b, "{'$") && (containsFoldSlice(b, "'$regex'") || containsFoldSlice(b, "'$ne'") || containsFoldSlice(b, "'$gt'") || containsFoldSlice(b, "'$where'")) {
+	if terms.has(endpointOpen) && terms.has(endpointOperator) {
 		return true
 	}
-	// GraphQL query embedding MongoDB operators in arguments:
-	// e.g. query { login(username:{"$ne":null}) { token } } or users(where:"{\"$gt\":\"\"}")
-	if (b[0] == '{' || sliceHasPrefixASCII(b, "query ") || sliceHasPrefixASCII(b, "query{") || sliceHasPrefixASCII(b, "mutation ")) &&
-		findByte(b, '(') > 0 && findByte(b, ')') > 0 {
-		for _, op := range [...]string{`"$ne"`, `\"$ne\"`, `"$gt"`, `\"$gt\"`, `"$regex"`, `\"$regex\"`, `"$where"`, `\"$where\"`} {
-			if containsFoldSlice(b, op) {
-				return true
-			}
-		}
-	}
-	return false
+	return terms.has(endpointArgument) &&
+		(b[0] == '{' || sliceHasPrefixASCII(b, "query ") || sliceHasPrefixASCII(b, "query{") || sliceHasPrefixASCII(b, "mutation ")) &&
+		findByte(b, '(') > 0 && findByte(b, ')') > 0
 }
 
 func nextGraphQLToken(b []byte) (tok, rest []byte) {
@@ -325,9 +339,6 @@ func nextGraphQLToken(b []byte) (tok, rest []byte) {
 // graphqlCyclicFragments checks GraphQL §5.5.2.2 fragment spread acyclicity
 // using a bounded 8-node adjacency bitmask without heap allocation.
 func graphqlCyclicFragments(b []byte) bool {
-	if len(b) < 24 || !containsFoldSlice(b, "fragment ") || !containsFoldSlice(b, "...") {
-		return false
-	}
 	type spreadEdge struct {
 		from   uint8
 		target []byte

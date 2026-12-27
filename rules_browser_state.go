@@ -3,8 +3,8 @@ package secvec
 // Typed values for synthesized responses and persisted state. An
 // ordinary JSON payload or a reference to a session key is not enough.
 func (p *browserCode) privilegedState(i, end int) bool {
-	if !p.property(i, "JSON", "stringify") || p.kind(i+3) != '(' || int(p.t[i+3].match) != end-1 ||
-		p.kind(i+4) != '{' || int(p.t[i+4].match) != end-2 {
+	if !p.property(i, "JSON", "stringify") || p.kind(i+3) != '(' || int(p.t[i+3].Mate) != end-1 ||
+		p.kind(i+4) != '{' || int(p.t[i+4].Mate) != end-2 {
 		return false
 	}
 	privileged := false
@@ -40,10 +40,10 @@ func (p *browserCode) storedResponse() bool {
 	}
 	arg, i, z := p.then(6)
 	if arg < 0 || !p.sameName(arg, i) || p.kind(i+1) != '.' || !p.word(i+2, "put") ||
-		p.kind(i+3) != '(' || int(p.t[i+3].match) != z-1 || !p.localPath(i+4) || p.kind(i+5) != ',' {
+		p.kind(i+3) != '(' || int(p.t[i+3].Mate) != z-1 || !p.localPath(i+4) || p.kind(i+5) != ',' {
 		return false
 	}
-	return p.word(i+6, "new") && p.word(i+7, "Response") && p.kind(i+8) == '(' && int(p.t[i+8].match) == z-2 && p.privilegedState(i+9, z-2)
+	return p.word(i+6, "new") && p.word(i+7, "Response") && p.kind(i+8) == '(' && int(p.t[i+8].Mate) == z-2 && p.privilegedState(i+9, z-2)
 }
 
 func (p *browserCode) localPath(i int) bool {
@@ -71,7 +71,7 @@ func (p *browserCode) routeOverride() bool {
 	if p.kind(arg) != jsIdent || p.kind(i+1) != jsArrow || p.kind(i+2) != '{' || !p.word(i+3, "if") || p.kind(i+4) != '(' {
 		return false
 	}
-	block := int(p.t[i+2].match)
+	block := int(p.t[i+2].Mate)
 	k := i + 5
 	if !p.sameName(arg, k) || p.kind(k+1) != '.' || !p.property(k+2, "request", "url") || p.kind(k+5) != '.' ||
 		!(p.word(k+6, "includes") || p.word(k+6, "endsWith")) || p.kind(k+7) != '(' || !p.localPath(k+8) || p.kind(k+9) != ')' || p.kind(k+10) != ')' {
@@ -82,7 +82,7 @@ func (p *browserCode) routeOverride() bool {
 		return false
 	}
 	k += 11
-	if p.kind(k) == '{' && int(p.t[k].match) == block-1 {
+	if p.kind(k) == '{' && int(p.t[k].Mate) == block-1 {
 		k++
 		block--
 	}
@@ -122,7 +122,7 @@ func (p *browserCode) storageEffect() string {
 	if !p.property(0, "localStorage", "setItem") && !p.property(0, "sessionStorage", "setItem") || p.kind(3) != '(' {
 		return ""
 	}
-	z := int(p.t[3].match)
+	z := int(p.t[3].Mate)
 	keyEnd := p.end(4)
 	if p.kind(keyEnd) != ',' {
 		return ""
@@ -148,7 +148,7 @@ func (p *browserCode) storageEffect() string {
 	}
 	k := c + 1
 	if !p.sameName(0, k) || p.kind(k+1) != '.' || !p.word(k+2, "getItem") || p.kind(k+3) != '(' ||
-		p.kind(k+4) != jsString || string(p.text(k+4)) != string(p.text(4)) || p.kind(k+5) != ')' || int(p.t[i+3].match) != k+6 {
+		p.kind(k+4) != jsString || string(p.text(k+4)) != string(p.text(4)) || p.kind(k+5) != ')' || int(p.t[i+3].Mate) != k+6 {
 		return ""
 	}
 	return "browser_history_destination"

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // BatchOptions controls batch diagnosis, clustering granularity, and report verbosity.

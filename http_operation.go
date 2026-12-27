@@ -42,6 +42,12 @@ func headerOperation(name string, value []byte) bool {
 // The framer retained a separator followed by a complete, unkeyed
 // fragment. A short flag or a standalone identifier is inconclusive.
 func orphanOperation(b []byte) bool {
-	return len(b) >= 3 && len(b) <= 512 && (appliedOperation(b) || delayOperation(b) ||
-		shellOperation(b) && (findByte(b, ' ') > 0 || findByte(b, '\t') > 0 || string(b) == "whoami" || string(b) == "printenv"))
+	if len(b) < 3 || len(b) > 512 {
+		return false
+	}
+	return fragmentOperation(b, findByte(b, ' ') > 0 || findByte(b, '\t') > 0 || string(b) == "whoami" || string(b) == "printenv")
+}
+
+func fragmentOperation(b []byte, terminal bool) bool {
+	return len(b) >= 3 && len(b) <= 512 && (appliedOperation(b) || delayOperation(b) || terminal && shellOperation(b))
 }

@@ -1,6 +1,6 @@
 package secvec
 
-import "github.com/yaklang/secvec/morpheme"
+import "github.com/yaklang/minirehs/morpheme"
 
 // A channel name alone describes neither the caller's authority nor
 // a forwarded argument. Require a complete invocation under the native

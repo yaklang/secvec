@@ -5,7 +5,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 // MorphemeRepKind selects which feature representation from Section 10.7 is evaluated

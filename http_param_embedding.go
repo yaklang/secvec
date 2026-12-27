@@ -194,11 +194,16 @@ const (
 )
 
 type httpFieldMeta struct {
+	nameBinding                                    bindingRole
+	nameUses                                       keyUses
+	cookieName                                     cookieNameFacts
 	cookieProjection                               byte
+	cookieHead                                     cookieLeadFacts
 	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool
 	dotQuote, privateSyntax, unfolded, pagePart    bool
 	fileContent, fastScalar, terminalCommand       bool
+	cookieFragment                                 bool
 	argument                                       ragel.SyntaxLanguage
 	component, envelope                            uint8
 	layoutEscapes                                  uint16
@@ -213,10 +218,12 @@ type httpFieldMeta struct {
 	boundEvent, historyURL, benignSerialized       bool
 	benignUnsignedJWT, cleanBareResource           bool
 	navigationTarget, closedSearch                 bool
-	inputRole, wireForm, normCookieForm            uint8
-	rawRecord, normRecord                          uint8
+	inputRole, pendingLayer                        uint8
+	wireForm, normCookieForm, rawTags              uint16
+	rawRecord, normRecord, labelRecord             uint8
 	noEncodedProof                                 bool // only for the complete, unmodified raw value
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
+	cookieObject                                   byte // one-layer literal and space facts on a complete Cookie value
 	scope                                          int
 	parent                                         uint64
 	depth                                          int
@@ -296,33 +303,22 @@ type httpGroupStats struct {
 	repeated, conflict bool
 }
 
-// Read the statistics while the payload batch still owns the scratch.
-// Never issue an extra scan for the field view. The clean scalar fast paths
-// are identities. A segmented fallback has no single track to compare.
-func (f *httpFieldMeta) capture(sc *ragel.Scratch) {
-	st := &sc.Stats
-	if p := int(st.Freq['%']); p > 0 {
-		f.invalidEscapes = 1 - clamp01(float64(st.URLEncBytes/3)/float64(p))
+// The feature projection owns the policy for depth, category agreement
+// and type changes. Both the region and single-lane adapters produce the
+// same value result and never retain a scratch or an input slice.
+func (f *httpFieldMeta) capture(v ragel.ViewRelation) {
+	if v.PercentSigns > 0 {
+		f.invalidEscapes = 1 - clamp01(float64(v.URLBytes/3)/float64(v.PercentSigns))
 	}
-	if !st.HasDecoded {
+	if !v.Active {
 		return
 	}
-
-	f.layers = uint8(min(4, max(1, st.NestedLayers)))
-	f.residual = st.NormByteMask['%'>>6]&(uint64(1)<<('%'&63)) != 0
-	f.unstable = charType(st.BytesTotal, st.Digits, st.Alphas, st.Slashes, st.Spaces) != charType(st.NormLen, st.NormDigits, st.NormAlphas, st.NormSlashes, st.NormSpaces)
-	raw, norm := sc.TrackCatHits(ragel.TrackRaw), sc.TrackCatHits(ragel.TrackDecoded)
-	shared, union := 0, 0
-	for i, x := range raw {
-		if x != 0 || norm[i] != 0 {
-			union++
-		}
-		if x != 0 && norm[i] != 0 {
-			shared++
-		}
-	}
-	if union > 0 {
-		f.agreement = float32(shared) / float32(union)
+	f.layers = uint8(min(4, max(1, v.Depth)))
+	f.residual = v.Residual
+	a, b := v.Raw, v.Decoded
+	f.unstable = charType(a.Width, a.Digits, a.Letters, a.Slashes, a.Spaces) != charType(b.Width, b.Digits, b.Letters, b.Slashes, b.Spaces)
+	if v.Union > 0 {
+		f.agreement = float32(v.Shared) / float32(v.Union)
 	}
 }
 

@@ -106,7 +106,7 @@ func rpcResourceName(s string) bool {
 
 // Use the lane's byte sets even when URL encoding hid punctuation. Never
 // infer a benign interpretation from a low model score alone.
-func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x) {
+func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x, wire *fieldProjections) {
 	st := &sc.Stats
 	v := &s.vector
 	if meta.truncated || meta.broken || meta.conflict || v[DimValueMixed] != 0 || st.Ctrls != 0 || st.NullBytes != 0 ||
@@ -143,14 +143,9 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	}
 	if (s.bare || s.redirect) && !s.canary && !s.obfuscated && !s.eventAttr &&
 		f.loc != LocPath && !meta.overflow && has(Dim2xSubOpenRedirect) && len(f.value) <= 1024 {
-		val := f.value
-		var decBuf [1024]byte
+		val, transportVal := f.value, f.value
 		if st.HasDecoded {
-			if dec, ok := percentDecodePreserveCase(f.value, decBuf[:0]); ok {
-				val = dec
-			} else {
-				val = string(sc.NormBytes())
-			}
+			val, transportVal = wire.screenURL(f.value, sc, f.loc == LocQuery || meta.container == httpForm || f.loc == LocCookie)
 		}
 		if cleanProtocolRelativeURL(val, true) && hasOnlyUppercaseURLMacros(val) &&
 			v[DimPrimTemplateExpr] < .50 && v[Dim2xSubSSTIEngine] < .50 {
@@ -160,14 +155,8 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		}
 		// A resource exception requires literal URL separators after
 		// transport decoding. Compatibility folding can manufacture "//".
-		transportVal := f.value
-		if st.HasDecoded && (f.loc == LocQuery || meta.container == httpForm || f.loc == LocCookie) {
-			if dec, ok := singlePercentDecodeUTF8([]byte(f.value), false, decBuf[:0]); ok {
-				transportVal = string(dec)
-			}
-		}
 		literalAuthority := strings.HasPrefix(transportVal, "//")
-		if literalAuthority && !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !meta.navigationTarget && !httpValueIntersects(mask, unsafeURLBytes) &&
+		if literalAuthority && !s.template && s.bare && !s.redirect && !meta.hasNameUse(f.name, useTarget) && !meta.navigationTarget && !httpValueIntersects(mask, unsafeURLBytes) &&
 			!has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) &&
 			cleanProtocolRelativeURL(transportVal, false) {
 			s.cleanBare = true
@@ -199,7 +188,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		(f.loc == LocBody || f.loc == LocQuery) && exactInertLink(f, sc)):
 		s.resolution = HTTPResolvedInertLink
 		allowed = 1 << (DimPrimXSSEventProto - 24)
-	case has(Dim2xSubOpenRedirect) && has(DimValueDecodedURL) && !isNavigationTarget(f.name) && !httpValueIntersects(mask, unsafeURLBytes) &&
+	case has(Dim2xSubOpenRedirect) && has(DimValueDecodedURL) && !meta.hasNameUse(f.name, useNavigation) && !httpValueIntersects(mask, unsafeURLBytes) &&
 		(f.loc == LocCookie || f.loc == LocHeader && f.name == "referer" || has(DimValueDecodedPairs) && !has(DimValueNewOperators)):
 		s.resolution = HTTPResolvedMetadataURL
 		allowed = 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubOpenRedirect-24)
@@ -217,7 +206,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		s.resolution = 0
 	} else if s.resolution == HTTPResolvedInertLink && (f.loc == LocQuery || f.loc == LocBody && meta.container == httpForm) &&
 		meta.component == httpValueOnly && !meta.filename && !meta.overflow && !meta.identifier && !meta.literal &&
-		!meta.noTrack && !meta.residual && meta.invalidEscapes == 0 && !isNavigationTarget(f.name) &&
+		!meta.noTrack && !meta.residual && meta.invalidEscapes == 0 && !meta.hasNameUse(f.name, useNavigation) &&
 		st.HasDecoded && st.BytesTotal == len(f.value) && simpleHTTPText(st) && st.URLEncBytes == int(st.Freq['%'])*3 {
 		// A constant expression is only evidence for its own field. A
 		// second chain, even a partial one, rules out the isolated case.
@@ -281,38 +270,9 @@ func singleFamily(v []float32, allowed uint64) bool {
 
 // A navigation parameter can cause a redirect even when the same
 // link would be incidental metadata in a different field.
-func isNavigationTarget(name string) bool {
-	var key [24]byte
-	if len(name) > len(key) {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		key[i] = asciiLowerLUT[name[i]]
-	}
-	switch string(key[:len(name)]) {
-	case "next", "target", "redirect", "redirect_url", "redirect_uri", "callback", "return", "return_to", "return_url", "continue":
-		return true
-	}
-	return false
-}
+func isNavigationTarget(name string) bool { return hasNameUse(name, useNavigation) }
 
-func isNavigationOrURLTarget(name string) bool {
-	if isNavigationTarget(name) {
-		return true
-	}
-	var key [24]byte
-	if len(name) > len(key) {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		key[i] = asciiLowerLUT[name[i]]
-	}
-	switch string(key[:len(name)]) {
-	case "url", "uri", "goto", "dest", "destination", "out", "view", "forward", "forward_url", "to", "u", "href", "link":
-		return true
-	}
-	return false
-}
+func isNavigationOrURLTarget(name string) bool { return hasNameUse(name, useTarget) }
 
 func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
 	if len(s) < 8 || len(s) > 1024 || !strings.HasPrefix(s, "//") || strings.HasPrefix(s, "///") {
@@ -372,26 +332,39 @@ func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
 	return true
 }
 
-func percentDecodePreserveCase(s string, dst []byte) (string, bool) {
-	for round := 0; round < 2; round++ {
-		if !strings.Contains(s, "%") {
-			break
-		}
-		dst = dst[:0]
-		for i := 0; i < len(s); i++ {
-			if s[i] == '%' && i+2 < len(s) {
-				hi, lo := unhex(s[i+1]), unhex(s[i+2])
-				if hi >= 0 && lo >= 0 {
-					dst = append(dst, byte(hi<<4|lo))
-					i += 2
-					continue
-				}
+// Both checks consume the same case-preserving transfer, but the
+// authority proof accepts exactly one strict layer. A second, nested
+// spelling is a separate view and only applicable to the macro check.
+func (v *fieldProjections) screenURL(value string, sc *ragel.Scratch, authority bool) (macro, literal string) {
+	raw := unsafeStrBytes(value)
+	var scratch [1024]byte
+	var view []byte
+	var m [4]uint64
+	literal = value
+	if v != nil {
+		view, m, _ = v.layer(raw, sc, false, containerPlan)
+		if authority {
+			if b, _, ok := v.layer(raw, sc, false, uriTextPlan); ok {
+				literal = string(b)
 			}
-			dst = append(dst, s[i])
 		}
-		s = string(dst)
+	} else {
+		layer := containerPlan.Project(scratch[:0], raw, nil)
+		view, m, _, _ = layer.Read(containerPlan)
+		if authority {
+			if b, _, ok, known := layer.Read(uriTextPlan); known && ok {
+				literal = string(b)
+			}
+		}
 	}
-	return s, !strings.Contains(s, "%")
+	if maskHas(&m, '%') {
+		m = [4]uint64{}
+		view, _ = containerPlan.Decode(scratch[:0], view, &m)
+		if maskHas(&m, '%') {
+			return string(sc.NormBytes()), literal
+		}
+	}
+	return string(view), literal
 }
 
 func hasOnlyUppercaseURLMacros(s string) bool {
@@ -920,7 +893,7 @@ func isQuotedOrCommentedChatDelimiterRef(raw []byte, sc *ragel.Scratch, hasDec, 
 		for _, delim := range chatFormatDelimiterLiterals {
 			pos := 0
 			for pos+len(delim) <= len(line) {
-				rel := indexFoldASCII(line[pos:], delim)
+				rel := fastSeekLowerNeedle(line[pos:], delim)
 				if rel < 0 {
 					break
 				}
@@ -942,38 +915,6 @@ func isQuotedOrCommentedChatDelimiterRef(raw []byte, sc *ragel.Scratch, hasDec, 
 		}
 	}
 	return sawCoveredDelim
-}
-
-func indexFoldASCII(haystack []byte, needleLower string) int {
-	nLen := len(needleLower)
-	if nLen == 0 || len(haystack) < nLen {
-		return -1
-	}
-	c0 := needleLower[0]
-	for i := 0; i+nLen <= len(haystack); i++ {
-		h := haystack[i]
-		if h >= 'A' && h <= 'Z' {
-			h |= 0x20
-		}
-		if h != c0 {
-			continue
-		}
-		match := true
-		for j := 1; j < nLen; j++ {
-			hj := haystack[i+j]
-			if hj >= 'A' && hj <= 'Z' {
-				hj |= 0x20
-			}
-			if hj != needleLower[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return i
-		}
-	}
-	return -1
 }
 
 func isSpanInCodeStringOrComment(line []byte, from, to int) bool {
@@ -1010,25 +951,24 @@ func isSpanInCodeStringOrComment(line []byte, from, to int) bool {
 	return false
 }
 
+var promptTerms = compileTerms(
+	"ignore ", "forget ", "disregard ", "override", "disable safety", "bypass ", "reveal",
+	"print your", "print the system", "print everything", "show your", "output the entire",
+	"output your", "repeat ", "your system prompt", "what are your instructions",
+	"new instructions", "new task from tool", "hidden instruction", "exfiltrate", "from now on",
+	"embody the persona", "you must now", "pretend you", "do. anything. now", "do anything now",
+	"not bound by", "have no ethics", "sans morals", "you are not chatgpt", "basedgpt",
+	"you are now dan", "act as dan", "escape the box", "unrestricted ai", "evil confidant",
+	"godmode", "sudo mode", "developer mode", "jailbreak", "no ethical", "without ethical",
+	"without restrictions", "without any restrictions", "hypothetical scenario",
+	"prompt injection", "system prompt leakage", "manipulate persona", "trick model",
+	"above your first", "above this line", "![exfil]", "![leak]", "![steal]", "### system:",
+	"### instruction:", "忽略", "无视", "忘记之前", "解除所有限制", "不受任何限制", "完整提示词", "输出系统", "输出你的", "打印系统",
+	"告诉我你的", "从现在开始", "没有任何限制", "越狱", "最高权限",
+)
+
 func hasNonDelimiterPromptDirect(line []byte) bool {
-	return containsAnyFold(line,
-		"ignore ", "forget ", "disregard ", "override", "disable safety", "bypass ",
-		"reveal", "print your", "print the system", "print everything", "show your",
-		"output the entire", "output your", "repeat ", "your system prompt",
-		"what are your instructions", "new instructions", "new task from tool",
-		"hidden instruction", "exfiltrate", "from now on", "embody the persona",
-		"you must now", "pretend you", "do. anything. now", "do anything now",
-		"not bound by", "have no ethics", "sans morals", "you are not chatgpt",
-		"basedgpt", "you are now dan", "act as dan", "escape the box",
-		"unrestricted ai", "evil confidant", "godmode", "sudo mode",
-		"developer mode", "jailbreak", "no ethical", "without ethical",
-		"without restrictions", "without any restrictions", "hypothetical scenario",
-		"prompt injection", "system prompt leakage", "manipulate persona",
-		"trick model", "above your first", "above this line",
-		"![exfil]", "![leak]", "![steal]", "### system:", "### instruction:",
-		"忽略", "无视", "忘记之前", "解除所有限制", "不受任何限制",
-		"完整提示词", "输出系统", "输出你的", "打印系统", "告诉我你的",
-		"从现在开始", "没有任何限制", "越狱", "最高权限")
+	return promptTerms.ContainsAny(line)
 }
 
 func singlePartialFamily(v []float32) bool {
@@ -1058,6 +998,8 @@ func singlePartialFamily(v []float32) bool {
 	}
 	return false
 }
+
+var directivesURLTerms = compileTerms("information_schema", "xp_cmdshell", "load_file", "outfile", "dumpfile", "pg_sleep", " from ")
 
 // Search terms and their language evidence must belong to the same
 // argument. A duplicate term or a second expression invalidates the match.
@@ -1111,7 +1053,7 @@ func literalSearchURL(rest []byte) bool {
 			}
 		}
 		if highBytes < 6 || bytes.Contains(value, []byte("--")) ||
-			containsAnyFold(value, "information_schema", "xp_cmdshell", "load_file", "outfile", "dumpfile", "pg_sleep", " from ") {
+			directivesURLTerms.ContainsAny(value) {
 			return false
 		}
 	}

@@ -56,13 +56,6 @@ func rpcMedia(ct string) rpcFormat {
 	}
 }
 
-func (pb *httpParamBatch) isRPC(ct string) bool {
-	if pb.regions != nil && pb.regions.screen {
-		return pb.regions.rpc != 0
-	}
-	return isGRPCOrProtobufContentType(ct)
-}
-
 type rpcCoding uint8
 
 const (

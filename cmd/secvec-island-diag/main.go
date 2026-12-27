@@ -21,8 +21,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 func parseInputMode(s string) morpheme.InputMode {

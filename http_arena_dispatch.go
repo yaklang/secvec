@@ -5,8 +5,9 @@ package secvec
 import (
 	"math/bits"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 const (
@@ -24,22 +25,6 @@ const (
 	candBehaviorAny   = candScreenPreMask | candDirective | candObfuscation | candFullInspect
 	candIslandAny     = candIsland
 )
-
-func isDirectiveFieldName(name string) bool {
-	switch len(name) {
-	case 4:
-		return name == "text"
-	case 6:
-		return name == "prompt"
-	case 7:
-		return name == "content"
-	case 11:
-		return name == "user_prompt"
-	case 12:
-		return name == "user_message"
-	}
-	return false
-}
 
 func isStrictCleanStandardHeader(name string, raw []byte, rm *[4]uint64) bool {
 	if len(raw) == 0 || len(raw) > 256 || (rm[2]|rm[3]) != 0 || (rm[0]&0xffffffff) != 0 || (rm[1]>>63) != 0 {
@@ -99,7 +84,7 @@ func isStrictCleanStandardHeader(name string, raw []byte, rm *[4]uint64) bool {
 	return false
 }
 
-func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats, zeroEff bool) bool {
+func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscation(index int, sc *ragel.Scratch, raw []byte, f httpParamRef, meta *httpFieldMeta, st *ragel.StreamStats, zeroEff bool) bool {
 	if !zeroEff || len(raw) < 1 || len(raw) > 4096 {
 		return false
 	}
@@ -142,7 +127,7 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 	switch f.loc {
 	case LocQuery, LocBody:
 		if meta.component != httpValueOnly || (meta.container == httpJSON && maskHas(rm, '\\')) ||
-			(maskHas(vm, ':') && (routingKey(unsafeStrBytes(f.name)) || isNavigationOrURLTarget(f.name))) {
+			(maskHas(vm, ':') && meta.hasNameUse(f.name, useRoute|useTarget)) {
 			return false
 		}
 		if (vm[0]&nonCleanCookiePipeMask0) != 0 || (vm[1]&(nonCleanCookiePipeMask1|(1<<('|'-64))|(1<<('~'-64)))) != 0 ||
@@ -151,7 +136,7 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 		}
 		if hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw) ||
 			mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) ||
-			(mayMatchEncodedScalarFast(raw, rm) && meta.encodedRaw(raw).family != "") ||
+			(mayBeEncodedScalarMask(raw, rm) && w.fieldViews(meta).encodedMasked(raw, rm).family != "") ||
 			(hasNorm && isPureBase64Mask(vm)) {
 			return false
 		}
@@ -162,8 +147,7 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 			return false
 		}
 		if (vm[0]|rm[0])&(1<<'.'|1<<':'|1<<'/'|1<<';') != 0 {
-			if hasNorm || st.URLEncBytes != 0 || len(raw) <= 4 || (rm[0]&(1<<':'|1<<';')) != 0 ||
-				mayInspectObfuscatedParam(raw, rm, vm, &f, meta, false) {
+			if hasNorm || st.URLEncBytes != 0 || len(raw) <= 4 || (rm[0]&(1<<':'|1<<';')) != 0 {
 				return false
 			}
 			if uploadFilenameMasked(raw, false, rm).family != "" {
@@ -179,15 +163,15 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 			return false
 		}
 		if f.name == "user-agent" {
-			return isStrictCleanBrowserMozillaUA(raw, rm)
+			return meta.userAgent(raw)
 		}
-		if isSecCHUAHeaderName(f.name) && isStrictCleanSecCHUA(raw, rm) {
+		if isSecCHUAHeaderName(f.name) && meta.clientHint(raw, false) {
 			return true
 		}
 		if (f.name == "accept" || f.name == "accept-language") && meta.acceptsNegotiation(f.name, raw, rm, nil) {
 			return true
 		}
-		if (f.name == "referer" || f.name == "origin") && isStrictCleanPublicHTTPURL(raw, rm) {
+		if (f.name == "referer" || f.name == "origin") && w.fieldViews(meta).reference(false).publicHTTP(raw, rm, urlLiteral) {
 			return true
 		}
 		if isStrictCleanStandardHeader(f.name, raw, rm) {
@@ -198,18 +182,18 @@ func canSkipZeroSignalObfuscation(raw []byte, f httpParamRef, meta *httpFieldMet
 		if (rm[0]&hdrSyntax0) != 0 || (rm[1]&hdrSyntax1) != 0 {
 			return false
 		}
-		return !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || meta.encodedRaw(raw).family == "")
+		return !hasMagicB64OrSerLead(raw) && (!mayBeEncodedScalarMask(raw, rm) || w.fieldViews(meta).encodedMasked(raw, rm).family == "")
 	case LocCookie:
 		if meta.component != httpValueOnly {
 			return false
 		}
-		rawEncOK := !hasMagicB64OrSerLead(raw) && (!mayMatchEncodedScalarFast(raw, rm) || meta.encodedRaw(raw).family == "")
+		rawEncOK := !hasMagicB64OrSerLead(raw) && (!mayBeEncodedScalarMask(raw, rm) || w.fieldViews(meta).encodedMasked(raw, rm).family == "")
 		if !rawEncOK {
 			return false
 		}
 		if !hasNorm {
-			if isPureCleanCookiePipeMask(rm) || isStrictCleanGclCookie(raw, rm) ||
-				isStrictCleanCookieKVList(raw, rm, f.name) || meta.cookieToken(raw, rm, false, false) {
+			if isPureCleanCookiePipeMask(rm) || meta.dollarCookie(raw, rm) ||
+				w.simpleCookie(index, sc, raw, rm, false) || meta.cookieWireToken(raw, rm, false) {
 				return true
 			}
 			return false
@@ -289,6 +273,71 @@ func canSkipZeroSignalIsland(w *HTTPRegionWorkspace, index int, raw []byte, f ht
 	return true
 }
 
+// The low bits select consumers. The high half carries only read-only
+// machine facts for this visit, never the result of checking a spelling.
+// In particular a Cookie '+' override applies only to the skip proof.
+const behaviorExecShift = 16
+
+type behaviorExec uint16
+
+// Compile the overlapping rejection predicates into masks. The global
+// groups are nested: a header transition also vetoes the native-only
+// shortcut, and either vetoes the full program shortcut. HasFlag includes
+// Base64, even when neither scalar consumer can use a decoded view.
+const (
+	execZeroEffects      = behaviorExec(fielddecision.ExecZero)
+	execChecked          = behaviorExec(fielddecision.ExecChecked)
+	execHeader           = behaviorExec(fielddecision.ExecHeader)
+	execNative           = behaviorExec(fielddecision.ExecNative)
+	execProgram          = behaviorExec(fielddecision.ExecProgram)
+	execRawHTTP          = behaviorExec(fielddecision.ExecRawHTTP)
+	execDecodedHTTP      = behaviorExec(fielddecision.ExecDecodedHTTP)
+	execRawOperation     = behaviorExec(fielddecision.ExecRawOperation)
+	execDecodedOperation = behaviorExec(fielddecision.ExecDecodedOperation)
+
+	execGlobal = execHeader | execNative | execProgram
+	execHTTP   = execRawHTTP | execDecodedHTTP
+	execRaw    = execGlobal | execRawHTTP | execRawOperation
+	execBoth   = execRaw | execDecodedHTTP | execDecodedOperation
+)
+
+func (w *HTTPRegionWorkspace) readBehaviorExec(index int, sc *ragel.Scratch, needOperations bool) behaviorExec {
+	return behaviorExec(w.fieldEffects(index, sc).Execution(needOperations))
+}
+
+func (x behaviorExec) quiet(hasNorm bool) bool {
+	if hasNorm {
+		return x != 0 && x&execBoth == 0
+	}
+	return x != 0 && x&execRaw == 0
+}
+
+func (x behaviorExec) selected(hasNorm bool) behaviorExec {
+	if hasNorm {
+		return x &^ execRawHTTP
+	}
+	return x &^ (execDecodedHTTP | execDecodedOperation)
+}
+
+func cookiePlusOnly(st *ragel.StreamStats, raw []byte) bool {
+	return st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
+		st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 &&
+		st.NormLen == len(raw) && !(maskHas(&st.RawByteMask, '+') && operandStarts(raw, "+A"))
+}
+
+func (w *HTTPRegionWorkspace) skipBehaviorObfuscation(index int, sc *ragel.Scratch, raw []byte, f httpParamRef, meta *httpFieldMeta, hasNorm bool) bool {
+	st := &sc.Stats
+	var norm []byte
+	if hasNorm {
+		if f.loc == LocCookie && cookiePlusOnly(st, raw) {
+			hasNorm = false
+		} else {
+			norm = sc.NormBytes()
+		}
+	}
+	return w.cachedCanSkipPostC99Obfuscation(index, sc, raw, norm, hasNorm, f, meta, st)
+}
+
 func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 	index int,
 	f httpParamRef,
@@ -301,18 +350,6 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 	sc := w.embed.sc
 	raw := w.frame.batch.rawSlices[index]
 	var mask uint32
-
-	noExecFlags := zeroEff || (!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.httpExecutable) &&
-		(!st.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.httpExecutable)) &&
-		!sc.HasFlag(w.engine.flags.headerTransition) &&
-		!sc.HasFlag(w.engine.flags.templateRuntime) &&
-		!sc.HasFlag(w.engine.flags.sliceProgram) &&
-		!sc.HasFlag(w.engine.flags.nativeWord) &&
-		!sc.HasFlag(w.engine.flags.nativeBinding) &&
-		sc.TrackReg(ragel.TrackRaw, w.engine.regs.scalarLaunch) == 0 &&
-		(!st.HasDecoded || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.scalarLaunch) == 0) &&
-		!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.interruptedClause) &&
-		(!st.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.interruptedClause)))
 
 	screenOnly := w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active
 	if screenOnly {
@@ -332,7 +369,11 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 				if mask0&(1<<'='|1<<':'|1<<'*') != 0 || st.HighBytes != 0 {
 					mask |= candQuerySyntax
 				}
-				if mayCaptureDestination(f, meta, raw, st) {
+				requested := w.postCache.destinationRequested
+				if w.postCache.index != index || !w.postCache.destinationChecked {
+					requested = mayCaptureDestination(f, meta, raw, st)
+				}
+				if requested {
 					mask |= candDestination
 				}
 			}
@@ -343,7 +384,7 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 	fullInspect := !witnessMorphOnly || meta.argument != 0 || meta.filename ||
 		(!zeroEff && (sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) != 0 ||
 			(st.HasDecoded && sc.TrackReg(ragel.TrackDecoded, w.engine.regs.attributeEnd) != 0))) ||
-		classicalKeyMayChangeView(f.name)
+		meta.binding(f.name).affectsValue()
 	if fullInspect {
 		mask |= candFullInspect
 	} else {
@@ -353,25 +394,30 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 				((f.name == "content" || f.name == "text") && meta.inputRole == userInput && w.context.jsonBody && !w.budget.ambiguousPrompt)) {
 			mask |= candDirective
 		}
-		if screenOnly && !st.HasFences {
-			hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
-			if f.loc == LocCookie && st.URLEncBytes == 0 && st.QueryPlusDecoded && st.Backslashes == 0 &&
-				st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 &&
-				st.NormLen == len(raw) && !(maskHas(&st.RawByteMask, '+') && operandStarts(raw, "+A")) {
-				hasNorm = false
-			}
-			var norm []byte
-			if hasNorm && sc != nil {
-				norm = sc.NormBytes()
-			}
-			if !(noExecFlags && w.cachedCanSkipPostC99Obfuscation(index, sc, raw, norm, hasNorm, f, meta, st)) {
-				mask |= candObfuscation
-			}
-		}
 	}
 
-	if (f.loc == LocQuery || f.loc == LocBody) && !w.cachedCanSkipZeroSignalIsland(index, raw, f, meta, st, noExecFlags, morphClean) {
+	// Island exclusion cannot depend on execution flags when morphology
+	// already requires inspection. Defer the full-inspection demand until
+	// the earlier evidence, argument and serialization checks have run.
+	obfuscation := !fullInspect && screenOnly && !st.HasFences
+	island := f.loc == LocQuery || f.loc == LocBody
+	var exec behaviorExec
+	if zeroEff {
+		exec = execZeroEffects
+	} else if obfuscation || island && morphClean {
+		exec = w.readBehaviorExec(index, sc, true)
+	}
+	// Admission considers every decoded track, even an empty or capped
+	// one. Only the spelling proof below needs a complete nonempty view.
+	noExecFlags := exec.quiet(st.HasDecoded)
+	if obfuscation && (!noExecFlags || !w.skipBehaviorObfuscation(index, sc, raw, f, meta, st.HasDecoded && st.NormLen > 0 && !meta.truncated)) {
+		mask |= candObfuscation
+	}
+	if island && !w.cachedCanSkipZeroSignalIsland(index, raw, f, meta, st, noExecFlags, morphClean) {
 		mask |= candIsland
+	}
+	if mask&(candFullInspect|candObfuscation) != 0 {
+		mask |= uint32(exec) << behaviorExecShift
 	}
 	return mask
 }
@@ -410,13 +456,13 @@ func (w *HTTPRegionWorkspace) captureBehaviorMasked(index int, sc *ragel.Scratch
 		return
 	}
 	if (candMask & candFullInspect) != 0 {
-		w.inspectFieldBehavior(index, sc, v, labels)
+		w.inspectFieldBehavior(index, sc, v, labels, behaviorExec(candMask>>behaviorExecShift))
 		return
 	}
 	if (candMask & candDirective) != 0 {
 		w.captureDirective(index, w.frame.batch.slots[index], &w.views.fields[index], sc)
 	}
 	if (candMask & candObfuscation) != 0 {
-		w.captureObfuscation(index, sc, v, true)
+		w.captureObfuscation(index, sc, v, true, behaviorExec(candMask>>behaviorExecShift))
 	}
 }

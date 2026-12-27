@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 // DiagnoseHTTPIslands requires the minirehs_regions build tag for full HTTP dissection;
@@ -22,11 +22,6 @@ func ProfileHTTPIslandCorpus(_ io.Reader, _ string, _ bool, _ bool) (IslandCorpu
 
 func hasACEDPrefix(b []byte) bool {
 	return len(b) >= 4 && (b[0]|0x20) == 'a' && (b[1]|0x20) == 'c' && (b[2]|0x20) == 'e' && (b[3]|0x20) == 'd'
-}
-
-func classicalKeyMayChangeView(name string) bool {
-	java, dollar := isPolymorphicTypeKeyName(name)
-	return java || dollar || len(name) >= 9 && hasPrototypePollutionPath(name)
 }
 
 // DiagnoseHTTPIslandsWithFraming retains the payload fallback for default

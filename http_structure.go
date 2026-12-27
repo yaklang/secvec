@@ -165,7 +165,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		return HTTPResolvedMetadata
 	}
 	if (sc.Stats.HighBytes >= 6 || sc.Stats.NormHighBytes >= 6) && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		verifiedCaption(w.frame.batch.rawSlices[index], f, m, sc) {
+		w.verifiedCaption(w.frame.batch.rawSlices[index], f, m, sc) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}
@@ -173,7 +173,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	}
 	if uint(index) < uint(len(w.frame.batch.rawSlices)) && (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk) &&
 		!reservedHTTPKey([]byte(f.name)) && !linkRole([]byte(f.name)) && !isNavigationTarget(f.name) {
-		if verifiedHTMLExample(w.frame.batch.rawSlices[index], f, m, sc) {
+		if w.verifiedHTMLExample(w.frame.batch.rawSlices[index], f, m, sc) {
 			if dst != nil {
 				dst.verifiedStructuredDoc = true
 			}
@@ -194,7 +194,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 			return HTTPResolvedReportQuery
 		}
 		if uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-			verifiedORMQuery(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+			w.fieldViews(m).verifiedORMQuery(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 			if dst != nil {
 				dst.verifiedORM = true
 			}
@@ -222,7 +222,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		if simple && displayField(e, sc, m.container == httpJSON) ||
 			quotedJSONDisplay(f, m, sc, e) || w.context.xml && escapedXMLDisplay(f, m, sc, e) {
 			if dst != nil && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-				verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+				w.fieldViews(m).verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 				dst.verifiedTemplate = true
 			}
 			return HTTPResolvedTemplate
@@ -232,7 +232,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		sc.HasFlag(e.flags.erbOpenTag) || sc.HasFlag(e.flags.tmplDelims) ||
 		(v[DimPrimPathTraversal] >= minHTTPValueRisk && hasPugExtensionCue(w.frame.batch.rawSlices, index, sc))) &&
 		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		w.fieldViews(m).verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 		if dst != nil {
 			dst.verifiedTemplate = true
 		}
@@ -240,7 +240,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	}
 	if (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk || v[DimPrimPathTraversal] >= minHTTPValueRisk) &&
 		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		verifiedInertXMLDocument(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		w.fieldViews(m).verifiedInertXMLDocument(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}
@@ -249,7 +249,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if (v[DimPrimDeserMagic] >= minHTTPValueRisk || v[Dim2xSubDeserJavaJSON] >= minHTTPValueRisk ||
 		v[Dim2xFormatProtoAnomaly] >= minHTTPValueRisk || v[DimPrimPathTraversal] >= minHTTPValueRisk) &&
 		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		verifiedInertCodeConfigSnippet(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		w.fieldViews(m).verifiedInertCodeConfigSnippet(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}
@@ -598,7 +598,7 @@ func packedRPCPadding(raw []byte, sc *ragel.Scratch) bool {
 // Use the original field and its actual transport. A generic decoded
 // lane may also strip comments, delimiters or nested escapes. Those
 // transformations cannot establish that a field was just a caption.
-func verifiedCaption(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
+func (w *HTTPRegionWorkspace) verifiedCaption(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
 	st := &sc.Stats
 	form := f.loc == LocQuery || f.loc == LocBody && m.container == httpForm
 	if !form && !(f.loc == LocBody && m.container == httpJSON) ||
@@ -611,13 +611,11 @@ func verifiedCaption(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scr
 	if !form || st.URLEncBytes == 0 && !st.QueryPlusDecoded {
 		return classifyCaption(raw) != TextUnclassified
 	}
-	var buf [3 * maxNumericView]byte
-	view, ok := singlePercentDecodeUTF8(raw, true, buf[:0])
+	view, ok := w.fieldViews(m).text(raw, st, sc, true, nil)
 	if !ok || len(view) > maxNumericView {
 		return false
 	}
-	// regexp may retain its input during matching. Keep the transport
-	// buffer on the stack and reuse the short alternative-view storage.
+	// Keep the shared projection out of the regexp matcher pool.
 	scratch := numericViewPool.Get().(*[maxNumericView]byte)
 	n := copy(scratch[:], view)
 	identified := classifyCaption(scratch[:n]) != TextUnclassified

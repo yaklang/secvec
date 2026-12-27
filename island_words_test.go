@@ -27,7 +27,7 @@ func TestIslandLexemeClasses(t *testing.T) {
 		}
 		mask, h := islandWords.Result(s)
 		end, m, h2 := islandWords.Prefix([]byte(tc.token + ".jpg"))
-		class, event := islandWordClass(mask)
+		class, event := islandActivation.WordClass(mask)
 		if m != mask || h != h2 || end != len(tc.token) || class != tc.class || event != tc.event {
 			t.Errorf("%s: class %d event %t length %d", tc.token, class, event, end)
 		}

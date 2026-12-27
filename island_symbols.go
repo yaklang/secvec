@@ -1,19 +1,19 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // The projection is specific to the island grammar. The compiled decoder
 // owns transport, UTF-8 handling, lookahead and raw offsets.
 const (
-	utf8FoldedASCII byte = iota
-	utf8NaturalWord
-	utf8NaturalSpace
-	utf8ElideJoiner
-	utf8ConfusableID
-	utf8InvalidOrCtrl
+	utf8FoldedASCII   = ragel.ActivationASCII
+	utf8NaturalWord   = ragel.ActivationNatural
+	utf8NaturalSpace  = ragel.ActivationSpace
+	utf8ElideJoiner   = ragel.ActivationElide
+	utf8ConfusableID  = ragel.ActivationAlternate
+	utf8InvalidOrCtrl = ragel.ActivationInvalid
 )
 
 const wideTag byte = 1

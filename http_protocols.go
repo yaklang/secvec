@@ -11,8 +11,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec/internal/asciispan"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // HTTPGraphQLFlags records GraphQL protocol-level abuse and amplification patterns.
@@ -37,16 +37,6 @@ const (
 )
 
 const maxAntiPaddingSentinelBytes = 4 << 20 // 4 MiB bounded tail sentinel sweep budget
-
-// isMIMEPartHeaderStart recognizes valid opening headers of a multipart part
-// even when Content-Type or Content-ID precedes Content-Disposition (multipart/related, batch RPC, etc.).
-func isMIMEPartHeaderStart(tail []byte) bool {
-	return httpHasPrefixFold(tail, "content-disposition:") ||
-		httpHasPrefixFold(tail, "content-type:") ||
-		httpHasPrefixFold(tail, "content-transfer-encoding:") ||
-		httpHasPrefixFold(tail, "content-id:") ||
-		httpHasPrefixFold(tail, "content-length:")
-}
 
 // isRecognizablePlaintextContainer checks whether a body claiming compressed Content-Encoding
 // is actually an already-inflated UTF-8 JSON, Form, XML, or Multipart payload with no NUL bytes.
@@ -1086,10 +1076,13 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 	return added
 }
 
+var sensitiveResolversTerms = compileTerms(
+	"login", "signin", "sign_in", "authenticate", "verifyotp", "verify_otp", "verifycode",
+	"checkpassword", "resetpassword", "redeem",
+)
+
 func isSensitiveGraphQLResolver(ident []byte) bool {
-	return containsAnyFold(ident,
-		"login", "signin", "sign_in", "authenticate", "verifyotp", "verify_otp",
-		"verifycode", "checkpassword", "resetpassword", "redeem")
+	return sensitiveResolversTerms.ContainsAny(ident)
 }
 
 // isValidProtoSubmessage checks whether a length-delimited Protobuf payload is a
@@ -1357,6 +1350,28 @@ func sentinelBlock(b []byte) uint8 {
 		sentinelPair(b[4:])<<4 | sentinelPair(b[5:])<<5 | sentinelPair(b[6:])<<6 | sentinelPair(b[7:])<<7
 }
 
+var (
+	sentinelEntityTerms     = compileTerms(" system ", " public ", "<!entity %")
+	sentinelMacroTerms      = compileTerms("runtime", "processbuilder", "jndi:", "ifs")
+	sentinelCommandTerms    = compileTerms("whoami", "curl ", "wget ", "/bin/", "cat ", "|rev", "| rev", "base64")
+	sentinelTemplateTerms   = compileTerms("__class__", "__globals__", "__builtins__", "cycler", "lipsum", "freemarker", "getruntime")
+	sentinelProjectionTerms = compileTerms(
+		" union select ", " union all select ", " or 1=1", " and 1=1", "sleep(", "waitfor ",
+		"benchmark(", "extractvalue(",
+	)
+	sentinelJoinTerms      = compileTerms(" union ", " select ")
+	sentinelFileTerms      = compileTerms("/etc/passwd", "/bin/sh", "/bin/bash", "whoami", "cmd.exe", "powershell", "xp_cmdshell")
+	sentinelEventTerms     = compileTerms("alert(", "eval(", "document.", "fetch(", "prompt(", "confirm(")
+	sentinelQuotedSQLTerms = compileTerms("%27%20union", "%27+union", "%2e%2e%2f%2e%2e%2f")
+	sentinelURITerms       = compileTerms(
+		"alert(", "alert%28", "document.cookie", "document.domain", "eval(", "eval%28", "fetch(",
+		"prompt(", "confirm(", "onerror=",
+	)
+	sentinelEncodedTerms      = compileTerms("%3c", "%3b", "%27", "%24", "%7c")
+	sentinelDecodedQueryTerms = compileTerms(" union select ", " union all select ", " or 1=1", " and 1=1", "sleep(", "waitfor ")
+	sentinelDecodedArgsTerms  = compileTerms("whoami", "curl ", "wget ", "/bin/", "cat ", "|rev", "| rev", "base64")
+)
+
 // hasSentinelAttackAnchor checks local syntax around candidate markers.
 // An opaque binary field is retained on any candidate. Promoting an
 // omitted value to an attack requires a local, actionable combination.
@@ -1413,7 +1428,7 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				return true
 			}
 			if httpHasPrefixFold(rem, "<!entity") || httpHasPrefixFold(rem, "<!doctype") {
-				if !confirm || containsAnyFold(rem[:min(len(rem), 256)], " system ", " public ", "<!entity %") {
+				if !confirm || sentinelEntityTerms.ContainsAny(rem[:min(len(rem), 256)]) {
 					return true
 				}
 			}
@@ -1429,8 +1444,8 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 			}
 			rem := raw[i:]
 			if bytes.HasPrefix(rem, []byte("${jndi:")) ||
-				(raw[i+1] == '{' && containsAnyFold(rem[:min(len(rem), 96)], "runtime", "processbuilder", "jndi:", "ifs")) ||
-				(raw[i+1] == '(' && containsAnyFold(rem[:min(len(rem), 96)], "whoami", "curl ", "wget ", "/bin/", "cat ", "|rev", "| rev", "base64")) {
+				(raw[i+1] == '{' && sentinelMacroTerms.ContainsAny(rem[:min(len(rem), 96)])) ||
+				(raw[i+1] == '(' && sentinelCommandTerms.ContainsAny(rem[:min(len(rem), 96)])) {
 				return true
 			}
 		case '{':
@@ -1439,7 +1454,7 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				if bytes.IndexByte(win, '_') >= 0 || bytes.IndexByte(win, 'c') >= 0 || bytes.IndexByte(win, 'l') >= 0 ||
 					bytes.IndexByte(win, 'f') >= 0 || bytes.IndexByte(win, 'g') >= 0 || bytes.IndexByte(win, 'C') >= 0 ||
 					bytes.IndexByte(win, 'L') >= 0 || bytes.IndexByte(win, 'F') >= 0 || bytes.IndexByte(win, 'G') >= 0 {
-					if containsAnyFold(win, "__class__", "__globals__", "__builtins__", "cycler", "lipsum", "freemarker", "getruntime") {
+					if sentinelTemplateTerms.ContainsAny(win) {
 						return true
 					}
 				}
@@ -1478,8 +1493,8 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 			if !hasSpaceKw && !hasParenKw {
 				continue
 			}
-			if containsAnyFold(win, " union select ", " union all select ", " or 1=1", " and 1=1", "sleep(", "waitfor ", "benchmark(", "extractvalue(") ||
-				(!confirm && containsAnyFold(win, " union ", " select ")) {
+			if sentinelProjectionTerms.ContainsAny(win) ||
+				(!confirm && sentinelJoinTerms.ContainsAny(win)) {
 				return true
 			}
 		case ';', '|', '`':
@@ -1500,7 +1515,7 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				(wm1&mPwsh) != mPwsh && (wm1&mXpCmd) != mXpCmd {
 				continue
 			}
-			if containsAnyFold(win, "/etc/passwd", "/bin/sh", "/bin/bash", "whoami", "cmd.exe", "powershell", "xp_cmdshell") {
+			if sentinelFileTerms.ContainsAny(win) {
 				return true
 			}
 		case 'u', 'U':
@@ -1512,7 +1527,7 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 			}
 		case 'j', 'J':
 			if (raw[i+1]|0x20) == 'a' && (raw[i+2]|0x20) == 'v' {
-				if httpHasPrefixFold(raw[i:], "javascript:") && (!confirm || containsAnyFold(raw[i:min(len(raw), i+96)], "alert(", "eval(", "document.", "fetch(", "prompt(", "confirm(")) {
+				if httpHasPrefixFold(raw[i:], "javascript:") && (!confirm || sentinelEventTerms.ContainsAny(raw[i:min(len(raw), i+96)])) {
 					return true
 				}
 			}
@@ -1554,23 +1569,23 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 		case '%':
 			if raw[i+1] == '2' || raw[i+1] == '3' || raw[i+1] == '0' || raw[i+1] == '7' {
 				rem := raw[i:min(len(raw), i+64)]
-				if containsAnyFold(rem, "%27%20union", "%27+union", "%2e%2e%2f%2e%2e%2f") {
+				if sentinelQuotedSQLTerms.ContainsAny(rem) {
 					return true
 				}
 				if containsMIMEFoldASCII(rem, "%3cscript") {
-					if !confirm || containsAnyFold(raw[i:min(len(raw), i+256)], "alert(", "alert%28", "document.cookie", "document.domain", "eval(", "eval%28", "fetch(", "prompt(", "confirm(", "onerror=") {
+					if !confirm || sentinelURITerms.ContainsAny(raw[i:min(len(raw), i+256)]) {
 						return true
 					}
 				}
-				if containsAnyFold(rem[:min(len(rem), 6)], "%3c", "%3b", "%27", "%24", "%7c") {
+				if sentinelEncodedTerms.ContainsAny(rem[:min(len(rem), 6)]) {
 					var decWin [256]byte
 					win := raw[i:min(len(raw), i+384)]
 					dn := urlDecodeSentinelWindow(win, decWin[:])
 					if dn >= 8 {
 						dec := decWin[:dn]
 						if activeTailTag(dec) ||
-							(bytes.IndexByte(dec, '\'') >= 0 && containsAnyFold(dec, " union select ", " union all select ", " or 1=1", " and 1=1", "sleep(", "waitfor ")) ||
-							(bytes.Contains(dec, []byte("$(")) && containsAnyFold(dec, "whoami", "curl ", "wget ", "/bin/", "cat ", "|rev", "| rev", "base64")) {
+							(bytes.IndexByte(dec, '\'') >= 0 && sentinelDecodedQueryTerms.ContainsAny(dec)) ||
+							(bytes.Contains(dec, []byte("$(")) && sentinelDecodedArgsTerms.ContainsAny(dec)) {
 							return true
 						}
 					}
@@ -1610,17 +1625,33 @@ func urlDecodeSentinelWindow(src, dst []byte) int {
 	return n
 }
 
+const (
+	eventTagTailAttribute = iota
+	eventTagTailBody
+)
+
+var eventTagTerms = compileTermGroups([][]string{
+	eventTagTailAttribute: {"onerror=", "onload=", "onfocus=", "javascript:", "srcdoc="},
+	eventTagTailBody: {
+		"alert(", "document.", "eval(", "fetch(", "prompt(", "confirm(", "location=", "window.",
+		"srcdoc=",
+	},
+})
+
+var tailCodeCallsTerms = compileTerms("alert(", "document.cookie", "eval(", "fetch(", "prompt(", "confirm(")
+
 // A tag, a standalone event name, or JS text later in a full
 // document is not an executable attribute on the tag being inspected.
 func activeTailTag(win []byte) bool {
 	tag, body, closed := bytes.Cut(win, []byte(">"))
-	if containsAnyFold(tag, "onerror=", "onload=", "onfocus=", "javascript:", "srcdoc=") &&
-		containsAnyFold(tag, "alert(", "document.", "eval(", "fetch(", "prompt(", "confirm(", "location=", "window.", "srcdoc=") {
+	events := eventTagTerms.read(tag)
+	if events.has(eventTagTailAttribute) &&
+		events.has(eventTagTailBody) {
 		return true
 	}
 	if closed && httpHasPrefixFold(tag, "<script") {
 		code, _, _ := bytes.Cut(body, []byte("<"))
-		return containsAnyFold(code, "alert(", "document.cookie", "eval(", "fetch(", "prompt(", "confirm(")
+		return tailCodeCallsTerms.ContainsAny(code)
 	}
 	return false
 }
@@ -1634,15 +1665,6 @@ func tailSerializedThreat(raw []byte, stats *HTTPScanStats) bool {
 	stats.SentinelDecodes++
 	_, _, threat := peelCleanBase64Deser(raw[:min(len(raw), 5464)])
 	return threat
-}
-
-func containsAnyFold(haystack []byte, needles ...string) bool {
-	for _, needle := range needles {
-		if containsMIMEFoldASCII(haystack, needle) {
-			return true
-		}
-	}
-	return false
 }
 
 // nestedProtoWalker walks nested Protobuf submessages emitting dotted field paths (grpc.1.2).

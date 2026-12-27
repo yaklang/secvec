@@ -1,73 +1,44 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // Per worker. This observer consumes the original value once. It never
 // calls DetectPayload, invokes a second Ragel scan or materializes a
 // normalized string. A worker that handles only plain scalars pays no
 // workspace allocation.
-type islandObserver struct{ ws *morpheme.Workspace }
+type islandObserver struct {
+	ws         *morpheme.Workspace
+	spans      *ragel.LexemeBuffer
+	lexemeWork *ragel.LexemeWork // optional local work ledger
+}
+
+func (o *islandObserver) wordBuffer() *ragel.LexemeBuffer {
+	if o.spans == nil {
+		o.spans = new(ragel.LexemeBuffer)
+	}
+	return o.spans
+}
+
+func (o *islandObserver) beginWords(raw []byte, runs ragel.RunIndex) morpheme.IdentifierField {
+	return islandIdentifiers.BeginField(raw, 0, runs, o.wordBuffer(), o.lexemeWork)
+}
 
 func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Workspace {
 	return o.readField(raw, mode, false)
 }
 func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer bool) *morpheme.Workspace {
-	return o.readView(raw, mode, islandView{transfer: transfer})
+	return o.readView(raw, mode, morpheme.FieldRequest{Transfer: transfer})
 }
 
-type islandView struct {
-	transfer, hypothesis, operand, compact, columns, layout, pair bool
-	singleView, preForkDerived, stopAfterRetained                 bool
-	activeGrammars                                                uint32
-}
-
-func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
+func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view morpheme.FieldRequest) *morpheme.Workspace {
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()
 	}
-	w := o.ws
-	cfg := morpheme.DefaultConfig()
-	cfg.Mode = mode
-	cfg.ActiveGrammars = view.activeGrammars
-	cfg.HypothesisDecode = view.hypothesis
-	cfg.DeclaredOnly = mode != morpheme.ModePayload
-	cfg.StopOnOverflow = true
-	cfg.StopAfterRetained = view.stopAfterRetained
-	// A literal JSON string may still have an independently escaped
-	// operand or line pair. Those observers need the decoder even when
-	// the outer JSON layer leaves every byte unchanged.
-	privateView := view.operand || view.pair || view.compact || view.transfer || view.hypothesis
-	if view.singleView && mode != morpheme.ModePayload && !privateView && len(raw) <= int(cfg.Budget.MaxDecodeBytes) {
-		cfg.EnableDerivedView = false
-	} else if view.preForkDerived && mode != morpheme.ModePayload && !privateView && len(raw) < int(cfg.Budget.MaxAtoms) {
-		cfg.PreForkDerived = true
-	}
-	w.Reset(cfg)
-	if view.layout && !view.hypothesis {
-		w.ObserveLayout()
-	}
-	if view.columns && !view.hypothesis {
-		w.ObserveColumns()
-	}
-	if view.transfer && !view.hypothesis {
-		w.ObserveTextTransfer()
-	}
-	if view.compact && !view.hypothesis {
-		w.ObserveEscapedFormValue()
-	} else if view.operand && !view.hypothesis {
-		w.ObserveEscapedOperand()
-	} else if view.pair && !view.hypothesis {
-		w.ObserveEscapedLinePair()
-	}
-	w.FeedChunk(raw)
-	if cfg.DeclaredOnly {
-		w.InsertTransportBoundary()
-	}
-	w.Finish()
-	return w
+	o.ws.ReduceField(raw, mode, view)
+	return o.ws
 }
 
 // Admission uses only facts from the existing scan. Segment flags OR
@@ -595,7 +566,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	if !counted && !interpolation && !memberWrite && !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (markup || relay || mapping || tagged) || memberWrite && propertyShape(&s.ws.sc.Stats), pair: structure && linePair})
+	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, morpheme.FieldRequest{Transfer: transfer, Operand: structure && (gate.escaped || binding), Columns: structure && mapping, Layout: structure && (markup || relay || mapping || tagged) || memberWrite && propertyShape(&s.ws.sc.Stats), Pair: structure && linePair})
 	if w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return

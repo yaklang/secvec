@@ -22,9 +22,9 @@ func (w *HTTPRegionWorkspace) captureLocationProofStats(index int, f httpParamRe
 	raw := w.frame.batch.rawSlices[index]
 	if f.loc == LocPath && !m.truncated && !m.overflow && !m.broken {
 		if reqPath := w.frame.batch.wireIntegrity.reqPath; len(reqPath) >= 4 && len(reqPath) <= 576 {
-			if p := pathNormalizationProof(reqPath, true); p.family != "" {
+			if p := w.frame.batch.wireIntegrity.path.normal; p.family != "" {
 				tr := ragel.TrackRaw
-				if st.URLEncBytes != 0 || findByte(reqPath, '%') >= 0 {
+				if st.URLEncBytes != 0 || w.frame.batch.wireIntegrity.path.facts.Seen&(1<<pathWirePercent) != 0 {
 					tr = ragel.TrackDecoded
 				}
 				w.recordFieldProof(index, f.loc, p.behavior(), tr)
@@ -125,12 +125,12 @@ func (w *HTTPRegionWorkspace) observeUploadContext(fd *FlowDissection, b *httpPa
 		return
 	}
 	if (fd.Method == "GET" || fd.Method == "HEAD" || fd.Method == "POST") && len(fd.RawPath) >= 10 && w.budget.pathField > 0 {
-		rawPath := unsafe.Slice(unsafe.StringData(fd.RawPath), len(fd.RawPath))
+
 		// A form handler under an upload directory is a destination. On
 		// submission the script extension alone says nothing about what
 		// the client sent. Preserve filename, content and stronger path
 		// evidence, including double extensions.
-		if p := uploadRequestPathProof(rawPath); p.family != "" && !(fd.Method == "POST" && p.chain == "uploaded_script_path") {
+		if p := b.wireIntegrity.path.upload; p.family != "" && !(fd.Method == "POST" && p.chain == "uploaded_script_path") {
 			slot := w.budget.pathField - 1
 			if uint(slot) < uint(len(b.slots)) && b.slots[slot].loc == LocPath {
 				w.recordFieldProof(slot, LocPath, p.behavior(), ragel.TrackRaw)

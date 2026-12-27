@@ -39,16 +39,16 @@ func isWordByte(b byte) bool {
 }
 
 var (
-	maskFormKVInvalid        = ragel.BuildByteSetMask(" \n\r\t<>'\"")
-	maskSingleKVInvalid      = ragel.BuildByteSetMask(" \n\r\t<>'\"`;|$(){}/\\")
-	maskAngleBrackets        = ragel.BuildByteSetMask("<>")
-	maskURISlashInvalid      = ragel.BuildByteSetMask("<>{}\n\r")
-	maskNewlines             = ragel.BuildByteSetMask("\n\r")
-	maskNginxBlockInvalid    = ragel.BuildByteSetMask("'\"`$|&")
-	maskSpaceDirInvalid      = ragel.BuildByteSetMask(";|&><$`'\"(){}=?")
-	maskSuriHeadInvalid      = ragel.BuildByteSetMask(";|`&\r\n")
-	maskYaraHeadInvalid      = ragel.BuildByteSetMask(";|`$'\"<>")
-	maskURISlugInvalid       = ragel.BuildByteSetMask(" \t\r\n<>'\"")
+	maskFormKVInvalid     = ragel.BuildByteSetMask(" \n\r\t<>'\"")
+	maskSingleKVInvalid   = ragel.BuildByteSetMask(" \n\r\t<>'\"`;|$(){}/\\")
+	maskAngleBrackets     = ragel.BuildByteSetMask("<>")
+	maskURISlashInvalid   = ragel.BuildByteSetMask("<>{}\n\r")
+	maskNewlines          = ragel.BuildByteSetMask("\n\r")
+	maskNginxBlockInvalid = ragel.BuildByteSetMask("'\"`$|&")
+	maskSpaceDirInvalid   = ragel.BuildByteSetMask(";|&><$`'\"(){}=?")
+	maskSuriHeadInvalid   = ragel.BuildByteSetMask(";|`&\r\n")
+	maskYaraHeadInvalid   = ragel.BuildByteSetMask(";|`$'\"<>")
+
 	maskApostropheInvalid    = ragel.BuildByteSetMask("=;|`$<>")
 	maskEmailTSInvalid       = ragel.BuildByteSetMask("'\"<>()[]{};|\\")
 	maskDecNatInvalid        = ragel.BuildByteSetMask("<>{}[]|;$`'")
@@ -206,7 +206,7 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 		for k := 0; k < cnt; k++ {
 			ws := bws.ws[k]
 			if httpBatch != nil && httpBatch.views != nil {
-				httpBatch.views.fields[chunkItems[k].idx].capture(ws.sc)
+				httpBatch.views.fields[chunkItems[k].idx].capture(ws.sc.ViewRelation())
 			}
 			raw := chunkData[k]
 			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
@@ -315,46 +315,23 @@ func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
 	return dst
 }
 
-// Invalid bytes have bit 7 set. Bit zero records the presence
-// of a digit independently from case. Check each group before continuing.
-var hexClasses = func() (a [256]byte) {
-	for i := range a {
-		b := byte(i)
-		switch {
-		case b-'0' < 10:
-			a[i] = 1
-		case (b|32)-'a' >= 6:
-			a[i] = 128
-		}
-	}
-	return
-}()
+// An all-letter UUID is valid. The shorter digest forms require at
+// least one digit. Both constraints are resolved on the same transition.
+var digestForms = compileWireForms("[0-9a-fA-F]+", "[a-fA-F]+")
+var canonicalUUID = compileWireForms("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
-// Each UUID group and each supported digest is a multiple of four bytes.
-func hexClass(raw []byte) byte {
-	var v byte
-	for len(raw) >= 4 {
-		v |= hexClasses[raw[0]] | hexClasses[raw[1]] | hexClasses[raw[2]] | hexClasses[raw[3]]
-		if v >= 128 {
-			return v
-		}
-		raw = raw[4:]
-	}
-	if len(raw) != 0 {
-		return 128
-	}
-	return v
+var digestPresence = digestForms.CompilePresence(3)
+
+func isStrictCleanUUIDOrHex(raw []byte) bool {
+	return cleanDigest(raw, nil)
 }
 
-// A canonical UUID may consist entirely of letters. The 32, 40 and
-// 64 byte digest gates also require at least one decimal digit.
-func isStrictCleanUUIDOrHex(raw []byte) bool {
+func cleanDigest(raw []byte, exact *[2]uint64) bool {
 	switch len(raw) {
 	case 36:
-		return raw[8] == '-' && raw[13] == '-' && raw[18] == '-' && raw[23] == '-' &&
-			hexClass(raw[:8])|hexClass(raw[9:13])|hexClass(raw[14:18])|hexClass(raw[19:23])|hexClass(raw[24:]) < 128
+		return raw[8] == '-' && raw[13] == '-' && raw[18] == '-' && raw[23] == '-' && canonicalUUID.Classify(raw) != 0
 	case 32, 40, 64:
-		return hexClass(raw) == 1
+		return digestPresence.Classify(raw, exact) == 1
 	}
 	return false
 }
@@ -368,27 +345,29 @@ var scalarLenLog = func() (a [65]float32) {
 	return
 }()
 
-// isStrictCleanNumericScalar identifies pure decimal integers so fast-path scalars bypass CGO completely.
+// Integer and fractional forms share their entire digit prefix. The
+// decimal-only consumers deliberately ignore the fractional output.
+var numberForms = compileWireForms(`[+-]?[0-9]+`, `-?[0-9]+\.[0-9]{1,8}`)
+
+const (
+	integerForm uint64 = 1 << iota
+	fractionForm
+)
+
 func isStrictCleanNumericScalar(raw []byte) bool {
-	if len(raw) == 0 || len(raw) > 24 {
-		return false
-	}
-	start := 0
-	if raw[0] == '-' || raw[0] == '+' {
-		if len(raw) == 1 {
-			return false
-		}
-		start = 1
-	}
-	for i := start; i < len(raw); i++ {
-		if raw[i] < '0' || raw[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return len(raw) > 0 && len(raw) <= maxPendingDecimal && numberForms.Classify(raw)&integerForm != 0
 }
 
-func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
+func cleanNumberLiteral(raw []byte) bool {
+	n := len(raw)
+	if n == 0 || n > maxPendingDecimal {
+		return false
+	}
+	shape := numberForms.Classify(raw)
+	return shape&integerForm != 0 || n <= 20 && shape&fractionForm != 0
+}
+
+func admitsIdentifier(raw []byte, eng *payloadRulesEngine, lettersOnly bool) bool {
 	n := len(raw)
 	if n == 0 || n > 23 || raw[0] == '-' {
 		return false
@@ -397,7 +376,11 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 		return false
 	}
 	tags, hits, word := eng.identifierWords.MatchWord(raw)
-	return word && hits == 0 && tags&wordHasLetter != 0
+	return word && hits == 0 && tags&wordHasLetter != 0 && (!lettersOnly || tags&wordNonAlpha == 0)
+}
+
+func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
+	return admitsIdentifier(raw, eng, false)
 }
 
 // evaluateSegmentVector runs the single-pass minirehs/ragel compiled program and byte morphology
@@ -462,7 +445,7 @@ func (projection payloadProjection) evaluatePreScannedSegmentVector(
 	outSum *segmentSummary,
 ) PVec2x {
 	var v PVec2x
-	projection.projectScannedSegment(eng, ws, fullDoc, seg, sp, profile, docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum, &v, nil)
+	projection.projectScannedSegment(eng, ws, fullDoc, seg, sp, profile, docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum, &v, nil, nil)
 	return v
 }
 
@@ -485,7 +468,7 @@ func (projection payloadProjection) projectScannedSegment(
 	allowNeedleFocus bool,
 	reuseCleanSummary bool,
 	outSum *segmentSummary,
-	v2 *PVec2x, pending *pendingSpectrum,
+	v2 *PVec2x, pending *pendingSpectrum, wire *fieldProjections,
 ) (primitives bool) {
 	ws.witness.ready, ws.witness.morphologyOnly = false, false
 	outSum.serializedContent = 0
@@ -535,6 +518,9 @@ func (projection payloadProjection) projectScannedSegment(
 		}
 	}
 
+	if len(morphSrc) != len(seg) {
+		wire = nil
+	}
 	// Copy Ragel chain & bigram results onto local fixed arrays BEFORE any needle-focus scan
 	// (avoid zeroing 2.3 KiB of stack arrays on the ~95% of HTTP fields with zero chain hits).
 	useUnfenced := profile != SensitivityStrict && (authenticFencedDoc || profile == SensitivityCodeAndDocSafe)
@@ -738,7 +724,7 @@ func (projection payloadProjection) projectScannedSegment(
 			v2[Dim2xSuppressCleanStruct] = .95
 		}
 		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
-			if cm, ok := trackLiterals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, "", st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng)); !ok && cm.serialized == 0 {
+			if cm, ok := wire.literals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, 0, st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng), wire); !ok && cm.serialized == 0 {
 				ws.witness = segmentWitness{ready: true, decodedReady: true}
 			}
 		}
@@ -749,7 +735,7 @@ func (projection payloadProjection) projectScannedSegment(
 	// Project zero-prim v0.3.5 GhostBits, compressed/multi-format deserialization, and classical CWE
 	// state-machine witnesses into [0..127] without perturbing already-scored Ragel primitives.
 	if !outSum.inCodeFence && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 {
-		if eng.projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive, ws) {
+		if eng.projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive, ws, wire) {
 			primitives = true
 		}
 		ws.witness.ready = len(morphSrc) == len(seg) && st.BytesTotal == len(seg)
@@ -759,10 +745,10 @@ func (projection payloadProjection) projectScannedSegment(
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && possibleRegexDocument(st, false, morphSrc) {
+		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && trackRegexDocument(ws.sc, st, false, morphSrc) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
 		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && possibleRegexDocument(st, true, normView) {
+		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && trackRegexDocument(ws.sc, st, true, normView) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
 		}
 		if regexRuleScore >= 0.80 {
@@ -1542,67 +1528,20 @@ var (
 	slashSyntax = ragel.BuildByteSetMask("^[$*+?{|")
 )
 
-func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+func trackRegexDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte) bool {
 	trim, mask := &st.RawTrim, &st.RawByteMask
 	if decoded {
 		trim, mask = &st.NormTrim, &st.NormByteMask
 	}
-	// A bare regex needs an escape, a (? group, both anchors, or a
-	// character class and a quantifier. A slash delimited expression
-	// can also score with a single operator or anchor.
-	const group = 1<<'(' | 1<<'?'
-	if mask[1]&(1<<('\\'-64)) != 0 || mask[0]&group == group ||
-		trim.FirstByte == '^' && trim.LastByte == '$' ||
-		mask[1]&(1<<('['-64)) != 0 && st.HasAnyActiveByte(decoded, &classSyntax) {
-		return true
+	active := mask
+	if decoded && !st.HasDecoded {
+		active = &st.RawByteMask
 	}
-	i := trim.FirstNonWS
-	if uint(i) >= uint(len(data)) {
-		return true
+	need := regexDemand(len(data), trim, mask, active)
+	if need == 0 || need == docLex {
+		return need == docLex
 	}
-	head := data[i:]
-	first := asciiLowerLUT[trim.FirstByte]
-	switch first {
-	case '/':
-		return st.HasAnyActiveByte(decoded, &slashSyntax)
-	case 'm':
-		if len(head) > 1 && head[1] == '/' {
-			return st.HasAnyActiveByte(decoded, &slashSyntax)
-		}
-	case 'r':
-		if trim.LastByte == '}' && sliceHasPrefixASCII(head, "rule ") {
-			return true
-		}
-	case 's':
-		if sliceHasPrefixASCII(head, "secrule ") || sliceHasPrefixASCII(head, "secaction ") {
-			return true
-		}
-	}
-	const block = 1<<'(' | 1<<';'
-	if trim.LastByte == ')' && mask[0]&block == block &&
-		(sliceHasPrefixASCII(head, "alert ") || sliceHasPrefixASCII(head, "drop ") ||
-			sliceHasPrefixASCII(head, "pass ") || sliceHasPrefixASCII(head, "reject ")) {
-		return true
-	}
-	// The remaining case is a YAML rule containing a standalone
-	// expression. With no escapes, the first significant line has to
-	// start with a known key, a comment or a list item. Use the same
-	// key table as the lexer. A colon and a slash in a URL do not
-	// require walking the entire field through that lexer.
-	const caret = 1 << ('^' - 64)
-	if mask[0]&(1<<':') == 0 || mask[0]&(1<<'/') == 0 &&
-		(mask[1]&caret == 0 || mask[0]&(1<<'$') == 0) {
-		return false
-	}
-	if first == '#' || first == '-' {
-		return true
-	}
-	for _, key := range yamlRuleKeyPrefixes {
-		if first == key[0] && sliceHasPrefixASCII(head, key) {
-			return true
-		}
-	}
-	return false
+	return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
 }
 
 // A run of 65 whitespace bytes contains a complete four-byte probe
@@ -1623,76 +1562,35 @@ func possibleSpaceOverflow(data []byte) bool {
 	return false
 }
 
-func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
-	return possibleLogView(st, decoded, data, true)
-}
-
 func possibleTrackLog(sc *ragel.Scratch, decoded bool, data []byte, escapedWS ragel.FlagID) bool {
 	tr := ragel.TrackRaw
 	if decoded {
 		tr = ragel.TrackDecoded
 	}
-	return possibleLogView(&sc.Stats, decoded, data, sc.TrackHasFlag(tr, escapedWS))
+	return trackLogDocument(sc, &sc.Stats, decoded, data, sc.TrackHasFlag(tr, escapedWS))
 }
 
-func possibleLogView(st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
+func trackLogDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
 	trim, mask, spaces := &st.RawTrim, &st.RawByteMask, st.Spaces
 	if decoded {
 		trim, mask, spaces = &st.NormTrim, &st.NormByteMask, st.NormSpaces
 	}
-	// Trimming cannot discard non-space bytes. A document over the
-	// raw limit also exceeds the shorter JSON-unescape limit.
-	if len(data)-spaces > configLogByteLimit || trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
+	need := logDemand(len(data), spaces, trim, mask, escapedSpace)
+	if need == docLex || need&docGap != 0 && possibleSpaceOverflow(data) {
+		return true
+	}
+	if need&^docGap == 0 {
 		return false
-	}
-	if mask[0]&(1<<'\n') != 0 || spaces > configPendingSpace && possibleSpaceOverflow(data) {
-		return true
-	}
-	// Only these escapes can add whitespace to the JSON view. Keep
-	// the lexer on a possible escape (including an escaped backslash
-	// before n, r or t), or when no track observations are available.
-	escaped := mask[1]&(1<<('\\'-64)) != 0 && len(data) <= configJSONByteLimit
-	if escaped && escapedSpace {
-		return true
-	}
-	// A single structured log needs a space, an opening bracket
-	// or a level/key assignment. JSON escapes cannot create these.
-	if mask[0]&(1<<' '|1<<'=') == 0 && mask[1]&(1<<('['-64)) == 0 {
-		return false
-	}
-	// Only isStructuredLogLineBounded can score a single line. Inspect
-	// fixed prefix positions and the already collected presence mask.
-	if uint(trim.FirstNonWS) >= uint(len(data)) {
-		return true
 	}
 	line := data[trim.FirstNonWS:]
-	if len(line) < 24 {
-		return false
-	}
-	if mask[1]&(1<<('['-64)) != 0 {
-		const access = 1<<' ' | 1<<'-' | 1<<'/' | 1<<'"'
-		if trim.FirstByte == '[' || mask[0]&access == access {
-			return true
-		}
-	}
-	if escaped {
-		// Escape removal may shift positions, but cannot introduce a
-		// date, month or logfmt initial. Keep every possible first byte.
-		switch asciiLowerLUT[trim.FirstByte] {
-		case '1', '2', 't', 'l', 'j', 'f', 'm', 'a', 's', 'o', 'n', 'd':
-			return true
-		}
-		return false
-	}
-	switch asciiLowerLUT[trim.FirstByte] {
-	case '1', '2':
+	switch need &^ docGap {
+	case docDate:
 		return line[4] == '-' && line[7] == '-' && line[13] == ':' && line[16] == ':'
-	case 't':
-		return sliceHasPrefixASCII(line, "ts=20") || sliceHasPrefixASCII(line, "time=")
-	case 'l':
-		return sliceHasPrefixASCII(line, "level=")
+	case docTime, docLevel:
+		return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
+	default:
+		return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
 	}
-	return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
 }
 
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression

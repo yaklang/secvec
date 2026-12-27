@@ -99,7 +99,7 @@ func TestClassicalPrefixProof(t *testing.T) {
 				}
 				if absent&checkStructure != 0 {
 					flags, chain, state := matchTextualDeserializationMaskedState(v, m, true)
-					if f, c, st := matchTextualTrack(v, m, true, false); f != flags || c != chain || st != state {
+					if f, c, st := (*octetTrack)(nil).matchTextualTrack(v, m, true, false); f != flags || c != chain || st != state {
 						t.Fatalf("track %d changed structure in %.48q: got %d/%q/%d, want %d/%q/%d", tr, v, f, c, st, flags, chain, state)
 					}
 					if bytes.IndexAny(v, `<[\`) < 0 && (flags != 0 || state == serialStateConfirmedThreat) {

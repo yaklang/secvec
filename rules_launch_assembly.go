@@ -26,18 +26,27 @@ func (d *docContextTrackState) commandAssembly(c *ragel.ActionCtx) {
 	// Case, punctuation and quoting have meaning to the shell. Reuse
 	// the raw spelling, replaying only a complete transport escape.
 	var buf [3 * 512]byte
+	mask := c.Stats().RawByteMask
 	if c.Track() == ragel.TrackDecoded {
 		raw := c.RawInput()
 		if len(raw) == 0 || len(raw) > len(buf) || c.Stats().URLEncBytes == 0 || c.Stats().NestedLayers > 1 {
 			return
 		}
-		decoded, ok := singlePercentDecodeUTF8(raw, c.Stats().QueryPlusDecoded, buf[:0])
+		plan := uriTextPlan
+		if c.Stats().QueryPlusDecoded {
+			plan = formTextPlan
+		}
+		view := plan.Project(buf[:0], raw, c.Scratch())
+		decoded, seen, ok, _ := view.Read(plan)
+		mask = seen
 		if !ok || len(decoded) > 512 {
 			return
 		}
 		b = decoded
 	}
-	switch assembledProgram(trimScalar(b)) {
+	// Only the mask of this spelling can exclude a marked word.
+	marks := mask[1]&(1<<(0x60&63)|1<<('^'&63)) != 0
+	switch assemblyFromFacts(trimScalar(b), marks) {
 	case "environment_word_assembly":
 		c.SetFlag(d.spec.flags.sliceProgram)
 	case "escaped_native_word":
@@ -47,11 +56,13 @@ func (d *docContextTrackState) commandAssembly(c *ragel.ActionCtx) {
 	}
 }
 
-func assembledProgram(b []byte) string {
+func assembledProgram(b []byte) string { return assemblyFromFacts(b, true) }
+
+func assemblyFromFacts(b []byte, marks bool) string {
 	if sliceProgram(b) {
 		return "environment_word_assembly"
 	}
-	if escapedNativeProgram(b) {
+	if marks && escapedNativeProgram(b) {
 		return "escaped_native_word"
 	}
 	if nativeBinding(b) {

@@ -205,14 +205,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.canary = dst.canary || sc.TrackHasFlag(tr, e.flags.oastCanaryHost)
 			}
 			rawSlice := w.frame.batch.rawSlices[index]
-			checkSlash := rawSlice
 			var sBuf [512]byte
-			if (f.loc == LocQuery || meta.container == httpForm) && len(rawSlice) <= len(sBuf) && findByte(rawSlice, '%') >= 0 {
-				if dec, ok := singlePercentDecodeUTF8(rawSlice, false, sBuf[:0]); ok {
-					checkSlash = dec
-				}
-			}
-			if rNav, ok := readNavigation(checkSlash, navigationDestination); ok && rNav.relative && rNav.slashes >= 3 {
+			checkSlash, ref := w.fieldViews(meta).navigationText(rawSlice, f.loc == LocQuery || meta.container == httpForm, maskHas(&st.RawByteMask, '%'), sBuf[:])
+			if rNav, ok := ref.navigate(checkSlash, navigationDestination); ok && rNav.relative && rNav.slashes >= 3 {
 				dst.tripleSlash = true
 			}
 		}
@@ -221,8 +216,8 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				x.decoded() && sc.TrackChainHits(ragel.TrackDecoded, e.ids.xssEventAttr) > 0
 			if !st.HasFences {
 				rawSlice := w.frame.batch.rawSlices[index]
-				hasIframe := indexFoldBytes(rawSlice, "<iframe") >= 0 ||
-					(x.decoded() && indexFoldBytes(sc.NormBytes(), "<iframe") >= 0)
+				hasIframe := fastSeekLowerNeedle(rawSlice, "<iframe") >= 0 ||
+					(x.decoded() && fastSeekLowerNeedle(sc.NormBytes(), "<iframe") >= 0)
 				for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 					if tr == ragel.TrackDecoded && !x.decoded() {
 						break
@@ -297,7 +292,11 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 			if meta.argument == ragel.SyntaxSQL && dst.verified == 0 {
 				dst.computed = w.computedList(f, meta, sc, v) && w.uniqueReportKey(index)
 			}
-			dst.context(f, meta, sc, e, v)
+			var wire *fieldProjections
+			if (dst.bare || dst.redirect) && st.HasDecoded {
+				wire = w.argumentProjection(meta, w.frame.batch.rawSlices[index], f.value)
+			}
+			dst.context(f, meta, sc, e, v, wire)
 			dst.captureProvenance(w.frame.batch.rawSlices[index], f, meta, sc, e, v)
 			dst.evidenceTier = computeSlotEvidenceTier(dst, sc, e, st, v)
 		}

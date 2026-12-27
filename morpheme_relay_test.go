@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 // Inert message data. A complete channel is a context clue, never
@@ -18,7 +18,7 @@ func TestMorphemeRelayEvidence(t *testing.T) {
 	}
 	var o islandObserver
 	parse := func(s string) islandDecision {
-		return scriptRelay(o.readView([]byte(s), morpheme.ModePayload, islandView{layout: true}))
+		return scriptRelay(o.readView([]byte(s), morpheme.ModePayload, morpheme.FieldRequest{Layout: true}))
 	}
 	for _, value := range []string{relayNote, "ipcRenderer.invoke(\"command\", {script: 'green lake'})"} {
 		s := " " + value + "; "

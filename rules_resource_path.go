@@ -10,6 +10,14 @@ func resourcePathProof(b []byte) scalarProof {
 }
 
 func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
+	return (*referenceField)(nil).resourcePath(b, m)
+}
+
+func (link *referenceField) resourcePath(b []byte, m *[4]uint64) scalarProof {
+	return link.resourcePathFacts(b, m, unknownScalarFacts)
+}
+
+func (link *referenceField) resourcePathFacts(b []byte, m *[4]uint64, records scalarFacts) scalarProof {
 	if len(b) < 3 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
@@ -53,7 +61,7 @@ func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
 			}
 		}
 		if len(b) >= 9 && (b[0] == '/' && b[1] == '/' || (c0 == 'h' || c0 == 'f') && (m == nil || maskHas(m, ':'))) && isClean() {
-			if p := remoteFileInclusionProofClean(b, false); p.family != "" {
+			if p := link.remoteFile(b, false); p.family != "" {
 				return p
 			}
 		}
@@ -79,7 +87,7 @@ func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
 				}
 			}
 		}
-		if m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a') {
+		if records.has(sfRegistry) && (m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a')) {
 			if p := mlflowRegistrySSRFProofMasked(b, m); p.family != "" {
 				return p
 			}
@@ -107,7 +115,7 @@ func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a') {
+	if records.has(sfRegistry) && (m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a')) {
 		if p := mlflowRegistrySSRFProofMasked(b, m); p.family != "" {
 			return p
 		}
@@ -440,71 +448,52 @@ func hasMixedCaseScriptExt(ext []byte) bool {
 	return hasLower && hasUpper
 }
 
-func remoteFileInclusionProof(b []byte, explicitFileParam bool) scalarProof {
-	if len(b) < 9 || !isCleanResourceToken(b) {
+func (r *referenceField) remoteFile(b []byte, explicitFileParam bool) scalarProof {
+	if explicitFileParam && (len(b) < 9 || !isCleanResourceToken(b)) {
 		return scalarProof{}
 	}
-	return remoteFileInclusionProofClean(b, explicitFileParam)
-}
-
-func remoteFileInclusionProofClean(b []byte, explicitFileParam bool) scalarProof {
-	// Protocol-relative remote server script include: //<host>/<path>.(php|inc|jsp|asp|aspx)
-	if operandStarts(b, "//") && !operandStarts(b, "///") {
-		rest := b[2:]
-		slash := findByte(rest, '/')
-		if slash >= 4 && navigationHost(rest[:slash]) {
-			pathPart, _, _ := takeOperand(rest[slash:], '?')
-			pathPart, _, _ = takeOperand(pathPart, '#')
-			if dot := findLastByte(pathPart, '.'); dot > 0 {
-				ext := pathPart[dot+1:]
-				if eqFoldASCII(ext, "php") || eqFoldASCII(ext, "phtml") || eqFoldASCII(ext, "inc") ||
-					eqFoldASCII(ext, "jsp") || eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "aspx") {
-					return scalarProof{ClassPathTraversal, "protocol_relative_rfi"}
-				}
-			}
+	if r == nil {
+		r = &referenceField{}
+	}
+	f := r.read(b)
+	if f.Status != 0 || f.Direct < 0 || f.Start != f.Direct || f.End != f.Limit || f.At >= 0 || f.End-f.Start < 4 || f.End >= len(b) || b[f.End] != '/' ||
+		(f.Relative && f.Direct != 2) || !acceptsNavigationHost(b[f.Start:f.End], &f.Host, false) {
+		return scalarProof{}
+	}
+	tail := b[f.End:]
+	if f.Scheme&referenceTransfer != 0 && f.Colon == 3 && len(tail) > 1 {
+		return scalarProof{ClassPathTraversal, "ftp_remote_file_include"}
+	}
+	if !f.Relative && f.Scheme&referenceWeb == 0 {
+		return scalarProof{}
+	}
+	t := &f.Tail
+	cut := len(tail)
+	hasQ, hasFrag := t.Query >= 0, t.Fragment >= 0
+	var queryPart []byte
+	if hasQ {
+		cut = t.Query
+		queryPart = tail[cut+1:]
+	}
+	if hasFrag {
+		cut = min(cut, t.Fragment)
+	}
+	var ext []byte
+	if t.PathDot > 0 {
+		ext = tail[t.PathDot+1 : cut]
+	}
+	if f.Relative {
+		if remoteScriptExtension(ext) {
+			return scalarProof{ClassPathTraversal, "protocol_relative_rfi"}
 		}
 		return scalarProof{}
 	}
-	// FTP remote file inclusion
-	if sliceHasPrefixASCII(b, "ftp://") {
-		rest := b[len("ftp://"):]
-		slash := findByte(rest, '/')
-		if slash >= 4 && navigationHost(rest[:slash]) && len(rest[slash:]) > 1 {
-			return scalarProof{ClassPathTraversal, "ftp_remote_file_include"}
-		}
-		return scalarProof{}
-	}
-	isHTTP := sliceHasPrefixASCII(b, "http://")
-	isHTTPS := !isHTTP && sliceHasPrefixASCII(b, "https://")
-	if !isHTTP && !isHTTPS {
-		return scalarProof{}
-	}
-	rest := b[7:]
-	if isHTTPS {
-		rest = b[8:]
-	}
-	slash := findByte(rest, '/')
-	if slash < 4 || !navigationHost(rest[:slash]) {
-		return scalarProof{}
-	}
-	tail := rest[slash:]
-	// 1. Trailing-question-mark PHP RFI extension truncation idiom: http(s)://host/file.txt?
-	if sliceHasSuffixASCII(tail, ".txt?") && findByte(tail[:len(tail)-1], '?') < 0 {
+	isHTTP := f.Colon == 4
+	if t.Query == len(tail)-1 && sliceHasSuffixASCII(tail, ".txt?") {
 		return scalarProof{ClassPathTraversal, "rfi_query_truncation"}
 	}
-	// 2. Dot-segment inside remote URL path: http(s)://host/./shell.txt
 	if sliceHasPrefixASCII(tail, "/./") && len(tail) > 4 {
 		return scalarProof{ClassPathTraversal, "rfi_dot_segment_path"}
-	}
-	pathPart, queryPart, hasQ := takeOperand(tail, '?')
-	pathPart, _, hasFrag := takeOperand(pathPart, '#')
-	if hasQ && findByte(queryPart, '#') >= 0 {
-		hasFrag = true
-	}
-	dot := findLastByte(pathPart, '.')
-	var ext []byte
-	if dot > 0 {
-		ext = pathPart[dot+1:]
 	}
 	// 3. Mixed-case executable extension (.PhP) or remote .php?cmd=... shell URL
 	if len(ext) > 0 {
@@ -517,13 +506,16 @@ func remoteFileInclusionProofClean(b []byte, explicitFileParam bool) scalarProof
 	}
 	// 4. Explicit file= inclusion parameter receiving remote script, cleartext HTTP, or fragment-truncated text URL
 	if explicitFileParam {
-		isRemoteScript := len(ext) > 0 && (eqFoldASCII(ext, "php") || eqFoldASCII(ext, "phtml") ||
-			eqFoldASCII(ext, "inc") || eqFoldASCII(ext, "jsp") || eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "aspx"))
-		if isRemoteScript || isHTTP || (eqFoldASCII(ext, "txt") && hasQ && hasFrag) {
+		if remoteScriptExtension(ext) || isHTTP || (eqFoldASCII(ext, "txt") && hasQ && hasFrag) {
 			return scalarProof{ClassPathTraversal, "file_param_remote_include"}
 		}
 	}
 	return scalarProof{}
+}
+
+func remoteScriptExtension(ext []byte) bool {
+	return len(ext) > 0 && (eqFoldASCII(ext, "php") || eqFoldASCII(ext, "phtml") ||
+		eqFoldASCII(ext, "inc") || eqFoldASCII(ext, "jsp") || eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "aspx"))
 }
 
 func hasPercentEncodedScriptExt(path []byte) bool {
@@ -572,10 +564,14 @@ func pathNormalizationProofMasked(b []byte, isWireRequestPath bool, m *[4]uint64
 	}
 	// Control byte or backslash-dot traversal on wire URI path (e.g. /\..\x07dmin)
 	if isWireRequestPath {
-		for _, c := range b {
-			if c < 0x20 && c != '\t' {
-				return scalarProof{ClassPathTraversal, "wire_path_control_byte"}
+		if m == nil {
+			for _, c := range b {
+				if c < 0x20 && c != '\t' {
+					return scalarProof{ClassPathTraversal, "wire_path_control_byte"}
+				}
 			}
+		} else if m[0]&(0xffffffff&^(1<<'\t')) != 0 {
+			return scalarProof{ClassPathTraversal, "wire_path_control_byte"}
 		}
 		if operandStarts(b, `/\..`) || operandStarts(b, "/./") || operandStarts(b, "/.//") {
 			return scalarProof{ClassPathTraversal, "wire_dot_segment_normalization"}
@@ -917,8 +913,8 @@ func mlflowRegistrySSRFProof(b []byte) scalarProof {
 func mlflowRegistrySSRFProofMasked(b []byte, m *[4]uint64) scalarProof {
 	if m == nil || (maskHas(m, ':') && maskHas(m, '/') && maskLetter(m, 'm') && maskLetter(m, 'o') &&
 		maskLetter(m, 'd') && maskLetter(m, 'e') && maskLetter(m, 'l') && maskLetter(m, 's')) {
-		if idx := seekToken(b, "models:/"); idx >= 0 {
-			rest := b[idx+len("models:/"):]
+		if idx := seekToken(b, registryModelKey); idx >= 0 {
+			rest := b[idx+len(registryModelKey):]
 			if sliceHasPrefixASCII(rest, "http://") || sliceHasPrefixASCII(rest, "https://") || sliceHasPrefixASCII(rest, "ftp://") {
 				return scalarProof{ClassSSRF, "mlflow_models_uri_smuggling"}
 			}
@@ -929,8 +925,8 @@ func mlflowRegistrySSRFProofMasked(b []byte, m *[4]uint64) scalarProof {
 	}
 	if m == nil || (maskHas(m, '_') && maskHas(m, '=') && maskLetter(m, 'a') && maskLetter(m, 'r') &&
 		maskLetter(m, 't') && maskLetter(m, 'i') && maskLetter(m, 'f') && maskLetter(m, 'c') && maskLetter(m, 'u')) {
-		if idx := seekToken(b, "artifact_uri="); idx >= 0 {
-			val := b[idx+len("artifact_uri="):]
+		if idx := seekToken(b, registryArtifactKey); idx >= 0 {
+			val := b[idx+len(registryArtifactKey):]
 			end := len(val)
 			for i, c := range val {
 				if c <= ' ' || c == ';' || c == '"' || c == '\'' {

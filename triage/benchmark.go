@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // CategoryEvalMetrics summarizes precision, recall, and F1 for one RootCauseCategory.

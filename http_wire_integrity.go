@@ -113,6 +113,7 @@ type httpWireIntegrityState struct {
 	fallbackSlot int
 	reqAuthority []byte
 	reqPath      []byte
+	path         httpPathProjection
 	reqMethod    string
 	firstHost    []byte
 	pendingXFHs  [4][]byte
@@ -169,8 +170,8 @@ func (s *httpWireIntegrityState) onInsert(at int) {
 // An encoding anomaly is a fallback signal. It cannot establish a wire
 // framing conflict or displace independent evidence inside a parsed field.
 // Apply the same precedence to query strings and URL-encoded bodies.
-func (s *httpWireIntegrityState) observeParameterRecord(raw []byte, start int, loc ParamLocation) {
-	hp, overlong := hppRecordProof(raw, true)
+func (s *httpWireIntegrityState) observeProjectedParameters(raw []byte, start int, loc ParamLocation, r *assignmentRecord) {
+	hp, overlong := r.proof(raw)
 	switch {
 	case overlong:
 		s.recordFallback(wireAlertSmuggling, start)
@@ -203,20 +204,17 @@ func (s *httpWireIntegrityState) recordEmbeddedSmuggle(slot int, loc ParamLocati
 	s.alertLoc = loc
 }
 
-func (s *httpWireIntegrityState) beginRequest(method string, rawReq, reqLine, target, rawPath []byte, checkBareLFUpfront bool) {
+func (s *httpWireIntegrityState) beginRequest(method string, auth, rawPath []byte, userinfo bool) {
 	s.reqMethod = method
 	s.reqPath = rawPath
-	if auth, userinfo := extractAbsoluteURIAuthority(target); len(auth) > 0 {
+	if len(auth) > 0 {
 		s.reqAuthority = auth
 		if userinfo {
 			s.trust |= HTTPTrustHostAuthorityConflict
 			s.recordAlert(wireAlertTrustHeader, -1, LocPath)
 		}
 	}
-	// When UnfoldHeaders is off, dissectHTTP tracks mixed bare-LF inline during nextHTTPLine.
-	if checkBareLFUpfront && hasMixedBareLFHeaders(rawReq, len(reqLine)) {
-		s.smuggling |= HTTPSmuggleBareLF
-	}
+
 }
 
 var inlineRequestHeaders = func() *miniMaskAC {
@@ -230,10 +228,6 @@ var inlineRequestHeaders = func() *miniMaskAC {
 	}
 	return newMiniMaskAC(patterns)
 }()
-
-func inlineEncodedRequestLineHeader(target []byte) bool {
-	return len(target) >= 16 && len(target) <= 512 && inlineRequestHeaders.matches(target[1:]) != 0
-}
 
 func isHTTP2PseudoHeaderOnHTTP1(ln []byte) bool {
 	for _, p := range [...]string{":method", ":path", ":authority", ":scheme", ":protocol", ":status", ":setting", ":rst-stream"} {
@@ -259,48 +253,22 @@ var pathPrivilegeSpecs = []miniMaskACPat{
 	{pathPrivilege, ";is_admin=true"}, {pathPrivilege, ";role=admin"},
 }
 var pathPrivilegeTokens = newMiniMaskAC(pathPrivilegeSpecs)
-var pathWireTokens = func() *miniMaskAC {
-	patterns := []miniMaskACPat{
-		{pathWireAnomaly, "%ef%bc%8f"}, {pathWireAnomaly, "/..%2f"},
-		{pathWireAnomaly, "%2e%2e%2f"}, {pathWireAnomaly, "%00"},
-		{pathWireAnomaly, "%e2%88%95"}, {pathWireAnomaly, "..%5c"},
-		{pathWireAnomaly, "/..;/"}, {pathWireAnomaly, "/.;/"},
-		{pathWirePercent, "%"}, {pathSeparator, ";"}, {pathSeparator, "%3b"},
-	}
-	for _, t := range hppPercentPatterns {
-		if t.bit == hppOverlong {
-			patterns = append(patterns, miniMaskACPat{pathWireAnomaly, t.lit})
-		}
-	}
-	return newMiniMaskAC(append(patterns, pathPrivilegeSpecs...))
-}()
 
-func inspectOuterRequestLineAndPath(reqLine, rawPath []byte, record ragel.Columns) httpWireAlertKind {
-	if bytes.HasPrefix(reqLine, []byte("PRI ")) && containsMIMEFoldASCII(reqLine[:min(len(reqLine), 40)], "HTTP/2.0") {
-		return wireAlertSmuggling
-	}
-	if rm, _, vr, wsAnom, ok := splitRequestRecord(reqLine, record); ok {
-		for _, c := range rm {
-			if c >= 'a' && c <= 'z' {
+func inspectOuterRequestLineAndPath(start *ragel.StartLine, rawPath []byte, facts uint64) httpWireAlertKind {
+	if start.RecordValid {
+		if start.RecordLower || start.Unusual || start.RecordVersion == "" {
+			return wireAlertSmuggling
+		}
+		switch start.RecordMethod {
+		case "PRI", "CONNECT", "TRACE", "TRACK", "DEBUG":
+			return wireAlertSmuggling
+		case "DELETE", "PUT", "PATCH":
+			if start.RecordVersion == "HTTP/1.0" {
 				return wireAlertSmuggling
 			}
 		}
-		if wsAnom {
-			return wireAlertSmuggling
-		}
-		if httpEqualFold(rm, "pri") || httpEqualFold(rm, "connect") ||
-			httpEqualFold(rm, "trace") || httpEqualFold(rm, "track") || httpEqualFold(rm, "debug") {
-			return wireAlertSmuggling
-		}
-		if !httpEqualFold(vr, "http/1.1") && !httpEqualFold(vr, "http/1.0") && !httpEqualFold(vr, "http/2") && !httpEqualFold(vr, "http/3") {
-			return wireAlertSmuggling
-		}
-		if httpEqualFold(vr, "http/1.0") &&
-			(httpEqualFold(rm, "delete") || httpEqualFold(rm, "put") || httpEqualFold(rm, "patch")) {
-			return wireAlertSmuggling
-		}
 	}
-	facts := pathWireTokens.matches(rawPath)
+
 	if facts&(1<<pathWireAnomaly) != 0 {
 		return wireAlertSmuggling
 	}
@@ -316,156 +284,6 @@ func inspectOuterRequestLineAndPath(reqLine, rawPath []byte, record ragel.Column
 		}
 	}
 	return wireAlertNone
-}
-
-func hasMixedBareLFHeaders(raw []byte, afterReqLine int) bool {
-	sawCRLF := afterReqLine >= 2 && afterReqLine <= len(raw) && raw[afterReqLine-1] == '\r'
-	sawBareLF := false
-	limit := min(len(raw), 16384)
-	for i := afterReqLine; i < limit; i++ {
-		next := bytes.IndexByte(raw[i:limit], '\n')
-		if next < 0 {
-			break
-		}
-		i += next
-		isCRLF := i > 0 && raw[i-1] == '\r'
-		// Check for end-of-headers blank line
-		lineStart := i
-		if isCRLF {
-			lineStart--
-		}
-		if lineStart == 0 || raw[lineStart-1] == '\n' {
-			break
-		}
-		if isCRLF {
-			sawCRLF = true
-		} else {
-			sawBareLF = true
-		}
-		if sawCRLF && sawBareLF {
-			return true
-		}
-	}
-	return false
-}
-
-func extractAbsoluteURIAuthority(target []byte) (authority []byte, hasUserinfo bool) {
-	var rest []byte
-	switch {
-	case len(target) > 7 && httpHasPrefixFold(target, "http://"):
-		rest = target[7:]
-	case len(target) > 8 && httpHasPrefixFold(target, "https://"):
-		rest = target[8:]
-	default:
-		return nil, false
-	}
-	end := len(rest)
-	for i := 0; i < len(rest); i++ {
-		if rest[i] == '/' || rest[i] == '?' || rest[i] == '#' {
-			end = i
-			break
-		}
-	}
-	auth := rest[:end]
-	if at := bytes.LastIndexByte(auth, '@'); at >= 0 {
-		return auth[at+1:], true
-	}
-	return auth, false
-}
-
-func classifyTrustHeader(kLow []byte) (trustHeaderKind, string) {
-	if len(kLow) < 6 {
-		return trustHeaderNone, ""
-	}
-	switch kLow[0] {
-	case 'x':
-		if kLow[1] != '-' {
-			return trustHeaderNone, ""
-		}
-	case 'f', 't':
-	case 'c':
-		if kLow[1] != 'f' && kLow[1] != 'l' {
-			return trustHeaderNone, ""
-		}
-	default:
-		return trustHeaderNone, ""
-	}
-	switch string(kLow) {
-	case "x-forwarded-for":
-		return trustHeaderIPChain, "x-forwarded-for"
-	case "x-forwarded":
-		return trustHeaderIPChain, "x-forwarded"
-	case "forwarded-for":
-		return trustHeaderIPChain, "forwarded-for"
-	case "x-real-ip":
-		return trustHeaderSingleIP, "x-real-ip"
-	case "true-client-ip":
-		return trustHeaderSingleIP, "true-client-ip"
-	case "cf-connecting-ip":
-		return trustHeaderSingleIP, "cf-connecting-ip"
-	case "cf-connecting-ipv6":
-		return trustHeaderSingleIP, "cf-connecting-ipv6"
-	case "fastly-client-ip":
-		return trustHeaderSingleIP, "fastly-client-ip"
-	case "x-client-ip":
-		return trustHeaderSingleIP, "x-client-ip"
-	case "x-cluster-client-ip":
-		return trustHeaderSingleIP, "x-cluster-client-ip"
-	case "x-appengine-user-ip":
-		return trustHeaderSingleIP, "x-appengine-user-ip"
-	case "x-azure-clientip":
-		return trustHeaderSingleIP, "x-azure-clientip"
-	case "x-azure-socketip":
-		return trustHeaderSingleIP, "x-azure-socketip"
-	case "x-envoy-external-address":
-		return trustHeaderSingleIP, "x-envoy-external-address"
-	case "x-custom-ip-authorization":
-		return trustHeaderBypassIP, "x-custom-ip-authorization"
-	case "x-originating-ip":
-		return trustHeaderBypassIP, "x-originating-ip"
-	case "x-remote-ip":
-		return trustHeaderBypassIP, "x-remote-ip"
-	case "x-remote-addr":
-		return trustHeaderBypassIP, "x-remote-addr"
-	case "client-ip":
-		return trustHeaderBypassIP, "client-ip"
-	case "forwarded":
-		return trustHeaderForwarded7239, "forwarded"
-	case "x-forwarded-host":
-		return trustHeaderForwardedHost, "x-forwarded-host"
-	case "x-host":
-		return trustHeaderForwardedHost, "x-host"
-	case "x-original-host":
-		return trustHeaderForwardedHost, "x-original-host"
-	case "x-http-host-override":
-		return trustHeaderForwardedHost, "x-http-host-override"
-	case "x-forwarded-server":
-		return trustHeaderForwardedHost, "x-forwarded-server"
-	case "x-original-url":
-		return trustHeaderRouteOverride, "x-original-url"
-	case "x-rewrite-url":
-		return trustHeaderRouteOverride, "x-rewrite-url"
-	case "x-override-url":
-		return trustHeaderRouteOverride, "x-override-url"
-	case "x-forwarded-uri":
-		return trustHeaderRouteOverride, "x-forwarded-uri"
-	case "x-forwarded-path":
-		return trustHeaderRouteOverride, "x-forwarded-path"
-	case "x-invoke-path":
-		return trustHeaderRouteOverride, "x-invoke-path"
-	case "x-http-method-override":
-		return trustHeaderMethodOverride, "x-http-method-override"
-	case "x-http-method":
-		return trustHeaderMethodOverride, "x-http-method"
-	case "x-method-override":
-		return trustHeaderMethodOverride, "x-method-override"
-	case "x-original-method":
-		return trustHeaderMethodOverride, "x-original-method"
-	case "x-forwarded-method":
-		return trustHeaderMethodOverride, "x-forwarded-method"
-	default:
-		return trustHeaderNone, ""
-	}
 }
 
 type parsedTrustIP struct {
@@ -709,135 +527,12 @@ func validDecimalPort(p []byte, obf *bool) bool {
 }
 
 func parseFlexibleIPv4(host []byte) (netip.Addr, bool, bool) {
-	var parts [4]uint64
-	numParts := 0
-	obf := false
-	rem := host
-	for {
-		if numParts >= 4 {
-			return netip.Addr{}, false, false
-		}
-		var seg []byte
-		if dot := bytes.IndexByte(rem, '.'); dot >= 0 {
-			seg = rem[:dot]
-			rem = rem[dot+1:]
-			if len(seg) == 0 {
-				return netip.Addr{}, false, false
-			}
-			val, segObf, ok := parseIPv4NumberPart(seg)
-			if !ok {
-				return netip.Addr{}, false, false
-			}
-			parts[numParts] = val
-			obf = obf || segObf
-			numParts++
-		} else {
-			if len(rem) == 0 {
-				return netip.Addr{}, false, false
-			}
-			val, segObf, ok := parseIPv4NumberPart(rem)
-			if !ok {
-				return netip.Addr{}, false, false
-			}
-			parts[numParts] = val
-			obf = obf || segObf
-			numParts++
-			break
-		}
+	f := ragel.ParseIPv4Numbers(host)
+	ip, ok := f.Packed()
+	if !ok || f.Longest > 16 {
+		return netip.Addr{}, false, false
 	}
-
-	var ip32 uint32
-	switch numParts {
-	case 1:
-		if parts[0] > 0xffffffff {
-			return netip.Addr{}, false, false
-		}
-		ip32 = uint32(parts[0])
-		obf = true
-	case 2:
-		if parts[0] > 0xff || parts[1] > 0xffffff {
-			return netip.Addr{}, false, false
-		}
-		ip32 = uint32(parts[0]<<24 | parts[1])
-		obf = true
-	case 3:
-		if parts[0] > 0xff || parts[1] > 0xff || parts[2] > 0xffff {
-			return netip.Addr{}, false, false
-		}
-		ip32 = uint32(parts[0]<<24 | parts[1]<<16 | parts[2])
-		obf = true
-	case 4:
-		if parts[0] > 0xff || parts[1] > 0xff || parts[2] > 0xff || parts[3] > 0xff {
-			return netip.Addr{}, false, false
-		}
-		ip32 = uint32(parts[0]<<24 | parts[1]<<16 | parts[2]<<8 | parts[3])
-	}
-	addr := netip.AddrFrom4([4]byte{byte(ip32 >> 24), byte(ip32 >> 16), byte(ip32 >> 8), byte(ip32)})
-	return addr, obf, true
-}
-
-func parseIPv4NumberPart(seg []byte) (uint64, bool, bool) {
-	if len(seg) == 0 || len(seg) > 16 {
-		return 0, false, false
-	}
-	// Hexadecimal 0x... / 0X...
-	if len(seg) > 2 && seg[0] == '0' && (seg[1] == 'x' || seg[1] == 'X') {
-		var v uint64
-		for i := 2; i < len(seg); i++ {
-			c := seg[i]
-			var d uint64
-			switch {
-			case c >= '0' && c <= '9':
-				d = uint64(c - '0')
-			case c >= 'a' && c <= 'f':
-				d = uint64(c-'a') + 10
-			case c >= 'A' && c <= 'F':
-				d = uint64(c-'A') + 10
-			default:
-				return 0, false, false
-			}
-			v = (v << 4) | d
-			if v > 0xffffffff {
-				return 0, false, false
-			}
-		}
-		return v, true, true
-	}
-	// Leading zero -> octal (if all digits 0..7) or zero-padded decimal (parser differential!)
-	if len(seg) > 1 && seg[0] == '0' {
-		allOct := true
-		for i := 1; i < len(seg); i++ {
-			if seg[i] < '0' || seg[i] > '9' {
-				return 0, false, false
-			}
-			if seg[i] > '7' {
-				allOct = false
-			}
-		}
-		base := uint64(10)
-		if allOct {
-			base = 8
-		}
-		var v uint64
-		for i := 1; i < len(seg); i++ {
-			v = v*base + uint64(seg[i]-'0')
-			if v > 0xffffffff {
-				return 0, false, false
-			}
-		}
-		return v, true, true
-	}
-	var v uint64
-	for i := 0; i < len(seg); i++ {
-		if seg[i] < '0' || seg[i] > '9' {
-			return 0, false, false
-		}
-		v = v*10 + uint64(seg[i]-'0')
-		if v > 0xffffffff {
-			return 0, false, false
-		}
-	}
-	return v, false, true
+	return netip.AddrFrom4([4]byte{byte(ip >> 24), byte(ip >> 16), byte(ip >> 8), byte(ip)}), f.Count != 4 || f.LeadingZero || f.Hex, true
 }
 
 func tryPercentDecodeIPStack(src []byte) ([]byte, bool) {
@@ -1479,31 +1174,5 @@ func hasHTTPRequestLineAtStart(line []byte) bool {
 }
 
 func isForbiddenChunkTrailerKey(key []byte) bool {
-	switch {
-	case httpEqualFold(key, "content-length"),
-		httpEqualFold(key, "transfer-encoding"),
-		httpEqualFold(key, "host"),
-		httpEqualFold(key, "content-type"),
-		httpEqualFold(key, "content-encoding"),
-		httpEqualFold(key, "authorization"),
-		httpEqualFold(key, "proxy-authorization"),
-		httpEqualFold(key, "cookie"),
-		httpEqualFold(key, "te"),
-		httpEqualFold(key, "trailer"),
-		httpEqualFold(key, "x-forwarded-for"),
-		httpEqualFold(key, "x-real-ip"),
-		httpEqualFold(key, "forwarded"),
-		httpEqualFold(key, "x-original-url"),
-		httpEqualFold(key, "x-rewrite-url"),
-		httpEqualFold(key, "x-override-url"),
-		httpEqualFold(key, "set-cookie"),
-		httpEqualFold(key, "x-admin"),
-		httpEqualFold(key, "x-role"),
-		httpEqualFold(key, "x-user"),
-		httpEqualFold(key, "x-http-method-override"),
-		httpEqualFold(key, "x-forwarded-host"):
-		return true
-	default:
-		return false
-	}
+	return forbiddenTrailer(requestHeaderPlan.Identify(key).ID)
 }

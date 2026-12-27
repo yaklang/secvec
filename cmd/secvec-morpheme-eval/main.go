@@ -32,9 +32,9 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec"
 	"github.com/yaklang/secvec/internal/offline"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 type evalRecord struct {
