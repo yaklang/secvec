@@ -196,6 +196,7 @@ const (
 type httpFieldMeta struct {
 	nameBinding                                    bindingRole
 	nameUses                                       keyUses
+	cookieName                                     cookieNameFacts
 	cookieProjection                               byte
 	cookieHead                                     cookieLeadFacts
 	island                                         fieldIsland

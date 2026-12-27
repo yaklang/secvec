@@ -1559,6 +1559,12 @@ func (c *postC99EvalCache) nextShared(index int) {
 	}
 }
 
+func plainCookieIdentifier(mask *[4]uint64) bool {
+	return printableFieldTrack(mask) &&
+		(mask[0]&(1<<' '|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<';'|1<<'$'|1<<'('|1<<')')) == 0 &&
+		(mask[1]&(1<<('{'&63)|1<<('}'&63)|1<<(0x60&63)|1<<('\\'&63))) == 0
+}
+
 // trySkipPostC99ZeroSignal checks the field after the native projection.
 // The caller owns background statistics and trace publication.
 func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (uint8, float32, bool) {
@@ -1624,24 +1630,32 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		if st.Backslashes == 0 && f.loc != LocPath {
 			const protoChars1 = (uint64(1) << ('[' - 64)) | (uint64(1) << (']' - 64)) | (uint64(1) << ('_' - 64)) |
 				(uint64(1) << ('p' - 64)) | (uint64(1) << ('P' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('C' - 64))
-			rawMayProto := n >= 5 && (st.RawByteMask[1]&protoChars1) != 0
-			if !st.HasDecoded && st.URLEncBytes == 0 && (!rawMayProto || !hasPrototypeBytesFold(raw)) {
+			rawKey := meta.cookieName&cookieNameKey != 0
+			if meta.cookieName&cookieNameBound == 0 && n >= 5 && (st.RawByteMask[1]&protoChars1) != 0 {
+				rawKey = fieldPrototype(sc, false, raw, &st.RawByteMask)
+			}
+			if !st.HasDecoded && st.URLEncBytes == 0 && !rawKey {
 
 				return uint8(DimAlphaIdentPurity + 1), 1, true
 			}
 			if f.loc == LocCookie && st.SingleLayerURL && st.NormLen > 0 && st.NormValidUTF8 &&
-				printableFieldTrack(&st.NormByteMask) &&
-				(st.NormByteMask[0]&(1<<' '|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<';'|1<<'$'|1<<'('|1<<')')) == 0 &&
-				(st.NormByteMask[1]&(1<<('{'&63)|1<<('}'&63)|1<<(0x60&63)|1<<('\\'&63))) == 0 &&
-				(!rawMayProto || !hasPrototypeBytesFold(raw)) &&
-				(st.NormLen < 5 || (st.NormByteMask[1]&protoChars1) == 0 || !hasPrototypeBytesFold(sc.NormBytes())) {
+				plainCookieIdentifier(&st.NormByteMask) &&
+				!rawKey &&
+				(st.NormLen < 5 || (st.NormByteMask[1]&protoChars1) == 0 || !fieldPrototype(sc, true, sc.NormBytes(), &st.NormByteMask)) {
 
 				return uint8(DimAlphaIdentPurity + 1), 1, true
 			}
 		}
 		return 0, 0, false
 	}
-	isCookiePair := meta.component == httpPair && f.loc == LocCookie && meta.argument == 0 && !hasPrototypeBytesFold(unsafeStrBytes(f.name))
+	isCookiePair := meta.component == httpPair && f.loc == LocCookie && meta.argument == 0
+	if isCookiePair {
+		if meta.cookieName&cookieNameBound != 0 {
+			isCookiePair = meta.cookieName&cookieNameKey == 0
+		} else {
+			isCookiePair = !hasPrototypeBytesFold(unsafeStrBytes(f.name))
+		}
+	}
 	if (meta.component != httpValueOnly && !isCookiePair) || meta.filename || meta.fileContent {
 		return 0, 0, false
 	}

@@ -207,7 +207,7 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 	var p *ragel.CookieGrammar
 	var err error
 	if screen {
-		p, err = ragel.CompileCookieNamesWithFragmentDetail(schema, bindingKeys, ragel.CookieFragmentPlan{
+		p, err = ragel.CompileCookieNamesWithFragmentDetail(schema, cookieNameBindings, ragel.CookieFragmentPlan{
 			Forms: cookieFragmentForms, First: cookieSimple, Prefixes: cookiePrefixes,
 			ContinueAfter: " \t\r\n\v\f'\"|>,",
 		}, cookieFragmentDetail(), cookieDetailGuard)
@@ -271,11 +271,12 @@ func (m *httpFieldMeta) commitCookieForms(flags uint64) {
 	m.cookieHead = cookieLeadFacts(flags >> 16)
 }
 
+const cookieSerialPattern = `(?i:eyj|ro0a|gasv|aced|ac[ :\-]ed)`
+const cookieOtherPattern = `P[DHCGK]|BAh|UEs|TVq|Tzo|f0V|YTo|Czo|_wE`
+
 var cookieWindows = func() *ragel.FieldWindows {
-	const serial = `(?i:eyj|ro0a|gasv|aced|ac[ :\-]ed)`
-	const other = `P[DHCGK]|BAh|UEs|TVq|Tzo|f0V|YTo|Czo|_wE`
 	head, err := compileWireForms(
-		serial, other, `[/PgGyYrR-]`, `[{%]`,
+		cookieSerialPattern, cookieOtherPattern, `[/PgGyYrR-]`, `[{%]`,
 		`(?s:.)`, `eyJ`, `[\{\[]`, `%[57][Bb]`, `[G_]`, `\+A|%2[Bb]`, `[0-9]`, `[2367]`,
 	).WithOutputs(
 		uint64(formTransferPrefix)|uint64(cookieSerialization)<<16, uint64(formTransferPrefix), uint64(formExcludedHead), uint64(formObjectHead),
@@ -421,6 +422,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		}
 		if item.NameMatch {
 			pb.current.component = httpPair
+			pb.current.cookieName = cookieKeyFacts(&item)
 		}
 		if v := &item.Value; !item.NameMatch && v.Known && pb.views != nil {
 			if len(value) >= 5 && int(pb.cookieProjections) < len(pb.views.cookieMask) {
@@ -458,8 +460,10 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.current.boundEvent = false
 		pb.current.component = httpValueOnly
 		if screen && !item.NameMatch && httpNameShape(item.NameShape).identifier(len(k)) {
+			pb.current.cookieName = cookieKeyFacts(&item)
 			pb.addIdentifier(LocCookie, name)
 		}
+		pb.current.cookieName = 0
 		pb.current.nameBinding, pb.current.nameUses = 0, 0
 	}
 	return count, orphanHdrInject

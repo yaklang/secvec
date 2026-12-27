@@ -14,12 +14,15 @@ type cookieContext struct {
 	argument                                 ragel.SyntaxLanguage
 	wireForm                                 uint16
 	cookieHead                               cookieLeadFacts
+	name                                     cookieNameFacts
+	identifier, pair                         bool
 	value, fault, attachment, noEncodedProof bool
 }
 
 func (m *httpFieldMeta) cookieContext() cookieContext {
 	return cookieContext{
 		nameBinding: m.nameBinding, argument: m.argument, wireForm: m.wireForm, cookieHead: m.cookieHead,
+		name: m.cookieName, identifier: m.identifier, pair: m.component == httpPair,
 		value: m.component == httpValueOnly && !m.identifier && !m.cookieFragment,
 		fault: m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.dotQuote ||
 			m.invalidEscapes != 0 || m.terminalCommand || m.literal,
@@ -41,8 +44,20 @@ func (m cookieContext) wordLeaf(n int, x [4]uint64, last byte) bool {
 // cookieOutputStep binds only the immutable lane result and the field
 // role. Publication and the request counters are handled separately.
 func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int) (next fielddecision.CookieStep, fit float32) {
-	if out.Role() != cookieValueRole || m.cookieHead&cookieHeadKnown == 0 || m.wireForm&formChecked == 0 ||
-		!m.value {
+	switch out.Role() {
+	case cookieValueRole:
+		if !m.value || m.cookieHead&cookieHeadKnown == 0 || m.wireForm&formChecked == 0 {
+			return
+		}
+	case cookieNameRole:
+		if !m.identifier || m.name&cookieNameBound == 0 {
+			return
+		}
+	case cookiePairRole:
+		if !m.pair || m.name&cookieNameBound == 0 {
+			return
+		}
+	default:
 		return
 	}
 	n := out.Width()
@@ -59,7 +74,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 	if v.High != 0 || !t.Decoded && t.URLBytes != 0 {
 		return
 	}
-	var layer bool
+	var layer, clearIdentifier bool
 	if t.Decoded {
 		d, committed := out.Profile(ragel.TrackDecoded)
 		if !committed || d.High != 0 {
@@ -73,25 +88,45 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 			!simpleEscapeSpelling(out.Literals(ragel.TrackRaw)) {
 			return fielddecision.CookieStep{Stage: fielddecision.CookieProject}, 0
 		}
+		if m.identifier && layer && t.SingleURL && d.UTF8 && plainCookieIdentifier(&d.Mask) {
+			bits, known := out.Literals(ragel.TrackDecoded).Bits()
+			clearIdentifier = d.Width < 5 || known && bits&(1<<factPrototype) == 0 &&
+				!maskHas(&d.Mask, '[') && !maskHas(&d.Mask, ']')
+		}
 	}
 	env, known := out.Envelope(ragel.TrackRaw)
 	if !known {
 		return
 	}
 	markers := m.cookieHead
-	requiresRole := m.argument != 0 && m.argument != ragel.SyntaxJSON &&
+	transfer, envelope, numeric := m.wireForm&formTransferPrefix != 0, markers&cookieEnvelope != 0, markers&cookieNumberLead != 0
+	if !m.value {
+		// No prefix term crosses the name delimiter. A pair uses
+		// the spelling of its name but the width of the full pair.
+		transfer, envelope = m.name&cookieNameTransfer != 0, m.name&cookieNameEnvelope != 0
+		numeric = env.LeadWS == 0 && env.FirstByte >= '0' && env.FirstByte <= '9'
+	}
+	requiresRole := m.argument != 0 && (m.identifier || m.argument != ragel.SyntaxJSON &&
 		!(m.argument == ragel.SyntaxJavaScript && n >= 6) &&
-		!(m.argument == ragel.SyntaxSQL && n >= 6 && markers&cookieNumberLead != 0)
+		!(m.argument == ragel.SyntaxSQL && n >= 6 && numeric))
 	next = (fielddecision.CookieLane{
 		Width: n, Effects: fx,
 		Fault:           m.fault || n > limit || t.PercentSigns > t.URLBytes/3,
 		UnsupportedRole: requiresRole,
 		InvalidText: t.Null != 0 || t.Control != 0 || !v.UTF8 || t.Fences || t.Comments != 0 || t.UnicodeEscapes != 0 ||
 			t.Entities != 0 || t.UnicodeEvents != 0 || (v.Mask[0]&0xffffffff) != 0 || (v.Mask[1]>>63) != 0,
-		BlockedPrefix: env.LastByte == '#' || n >= 4 && m.wireForm&formTransferPrefix != 0 && !(n >= 12 && markers&cookieEnvelope != 0),
+		BlockedPrefix: env.LastByte == '#' || n >= 4 && transfer && !(n >= 12 && envelope),
 	}).Next()
-	if t.Decoded {
-		next.SingleLayer = layer
+	next.SingleLayer = layer
+	if m.identifier {
+		if next.Stage == fielddecision.CookieInspect && m.name&cookieNameKey == 0 && t.Backslashes == 0 &&
+			(!t.Decoded || clearIdentifier) {
+			next.Stage = fielddecision.CookieSettled
+			fit = 1
+		}
+		return
+	}
+	if t.Decoded || !m.value {
 		return
 	}
 	if next.Stage != fielddecision.CookieInspect || m.nameBinding == 0 || m.nameBinding.affectsValue() ||
@@ -153,7 +188,11 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 			r.ready = false
 			w.batchStart = i + 1
 			w.resetPostC99Cache(i)
-			w.skipZeroSignalValueStats(i, out.Width(), LocCookie, w.frame.batch.slots[i].name, uint8(DimAlphaIdentPurity+1), fit, nil)
+			if m.identifier {
+				w.skipZeroSignalIdentifier(i, out.Width())
+			} else {
+				w.skipZeroSignalValueStats(i, out.Width(), LocCookie, w.frame.batch.slots[i].name, uint8(DimAlphaIdentPurity+1), fit, nil)
+			}
 			return ragel.RegionResolved
 		}
 	}

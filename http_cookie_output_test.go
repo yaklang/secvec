@@ -213,3 +213,113 @@ func TestCookieTerminalClassAndWireLeaf(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieNameFactScope(t *testing.T) {
+	for _, key := range []string{"", "p", "p.Upper", "PD", "PCH", "AC:ed11", "eyJ", "EYJ.Lower", "Class.A", "className", "new[", "a.b[c]", "c.ABC", "title\t", "user.name", "相片", "one\xff"} {
+		raw := []byte(key + "=sample; piece; tint=navy")
+		cur := screenCookieFields.Read(raw)
+		var event ragel.CookieEvent
+		if !cur.Next(&event, nil, false) || event.Equal < 0 {
+			t.Fatal("no assignment")
+		}
+		m := cookieKeyFacts(&event)
+		if m&cookieNameBound != 0 {
+			if (m&cookieNameKey != 0) != hasPrototypeBytesFold([]byte(key)) {
+				t.Fatalf("key %q", key)
+			}
+			pair := raw[event.Start:event.End]
+			if (m&cookieNameTransfer != 0) != (hasMagicB64OrSerLead(pair) || hasCaseSensitiveB64Magic(pair)) {
+				t.Fatalf("prefix of %q", key)
+			}
+			if (m&cookieNameEnvelope != 0) != strings.HasPrefix(key, "eyJ") {
+				t.Fatalf("case of %q", key)
+			}
+		} else if key != "" && !strings.ContainsAny(key, "相片\xff") {
+			t.Fatalf("missing ASCII name %q", key)
+		}
+		if !cur.Next(&event, nil, false) || cookieKeyFacts(&event) != 0 {
+			t.Fatal("fragment inherited a name")
+		}
+		if !cur.Next(&event, nil, false) || cookieKeyFacts(&event) != cookieNameBound {
+			t.Fatal("name facts outlived their pair")
+		}
+	}
+}
+
+func TestCookieNameOutputNeverVisitsOriginal(t *testing.T) {
+	builder := ragel.NewBuilder()
+	builder.ObserveLiterals(prototypeLiterals...)
+	prog, err := builder.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prog.Close()
+	e := getRulesEngine()
+	facts := compileHTTPFieldEffects(e)
+	for _, p := range []*ragel.Program{prog, prog.PureGoView()} {
+		w := &HTTPRegionWorkspace{engine: e, sparseActive: true, effectPlan: facts}
+		w.scanner, err = p.NewRegionScanner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.scanner.Close()
+		w.receive = w.resolveCookie
+		w.context.screen = true
+		w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
+		b := &w.frame.batch
+		b.regions = &httpRegionBudget{screen: true}
+		b.views = &w.views
+		b.init()
+		raw := []byte("p.Upper=tea; tint=blue; constructor=1; p.Upper=ink")
+		extractCookiePairs(raw, raw, string(raw), b, 32)
+		b.flushIdentifiers()
+		var pending int
+		w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
+			if w.views.fields[i].identifier && !w.views.fields[i].broken {
+				t.Fatalf("raw identifier callback at %d", i)
+			}
+			pending++
+		}
+		if err = w.beginFields(ragel.StreamOptions{CollectMorphology: true}); err != nil {
+			t.Fatal(err)
+		}
+		w.scanner.ReuseEqualRegions()
+		var visited, pairs int
+		for i := range w.views.fields {
+			m := &w.views.fields[i]
+			role := cookieOutputRole(m)
+			switch role {
+			case cookieNameRole:
+				visited++
+				if m.cookieName != cookieNameBound {
+					t.Fatal("lost identifier")
+				}
+				if visited == 2 {
+					m.broken = true
+				}
+			case cookiePairRole:
+				pairs++
+				if m.cookieName&cookieNameKey == 0 {
+					t.Fatal("lost pair key")
+				}
+			default:
+				if m.cookieName != 0 {
+					t.Fatal("value borrowed key")
+				}
+				continue
+			}
+			if err = w.scanner.OutputNext(ragel.RegionIdentity{Role: role, RawStart: 100 * i}, false); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := w.scanner.Push(i, b.rawSlices[i]); err != nil || !ok {
+				t.Fatal(i, err)
+			}
+		}
+		if _, err = w.scanner.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		if visited != 2 || pairs != 1 || pending != 2 || w.totals.identifiers != 1 || w.totals.identifierBytes != 7 || w.zeroSignalSkipped != 1 {
+			t.Fatalf("names %d, pairs %d, pending %d, settled names %d, width %d, skipped %d", visited, pairs, pending, w.totals.identifiers, w.totals.identifierBytes, w.zeroSignalSkipped)
+		}
+	}
+}
