@@ -146,6 +146,13 @@ func compileCookieFields(screen bool) *ragel.CookieGrammar {
 		if err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
 		}
+		if err == nil {
+			terms := make([]string, len(prototypeLiterals))
+			for i, t := range prototypeLiterals {
+				terms[i] = t.Text
+			}
+			p, err = p.WithValueContains(uint64(formContainsKey), terms...)
+		}
 	} else {
 		p, err = ragel.CompileCookieSchema(schema)
 	}
@@ -297,6 +304,7 @@ const (
 	formNumericMap
 	formLabelDollar
 	formDelimited
+	formContainsKey
 )
 
 // Zero, one or two terminal padding bytes per token. Separators are

@@ -256,3 +256,32 @@ func TestCookieNameRolesBeforeAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieProjectedKey(t *testing.T) {
+	for _, word := range []string{"class.", "classLoader", "Constructor", "prototype", "__proto__", "brackets[]", "almost-Prototyp", "catalogue"} {
+		for _, lead := range []string{"", "G", "%7B%22", "a ", "x~y1", "~A%25", "%25", "tag-"} {
+			b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
+			b.init()
+			raw := []byte("K=" + lead + strings.ToUpper(word) + "X; K=neutral; t=next----; K=section")
+			extractCookiePairs(raw, nil, "", b, 24)
+			b.flushIdentifiers()
+			for i, m := range b.views.fields {
+				if m.identifier || m.component != httpValueOnly {
+					continue
+				}
+				v := b.rawSlices[i]
+				mask := computeBytePresenceMask(v)
+				bits, _ := prototypeOnly.MatchesMasked(v, &mask)
+				if m.containsKey(v, &mask, false) != (bits&1 != 0) || m.containsKey(v, &mask, true) != hasPrototypeBytesFoldMasked(v, &mask) {
+					t.Fatalf("key evidence %q %d", word, i)
+				}
+				if m.cookieProjection == 0 {
+					continue
+				}
+				if m.wireForm&formChecked != 0 && (m.wireForm&formContainsKey != 0) != (bits&1 != 0) {
+					t.Fatal("wire fact mismatch")
+				}
+			}
+		}
+	}
+}

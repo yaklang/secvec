@@ -103,8 +103,23 @@ func (m *httpFieldMeta) acceptsNumericMap(raw []byte, rm *[4]uint64, haveMask *b
 	if len(raw) < 8 || len(raw) > 4096 || m.cookieWireForm(raw, rm, haveMask)&formNumericMap == 0 {
 		return false
 	}
-	bits, _ := prototypeOnly.MatchesMasked(raw, rm)
-	return bits&(1<<factPrototype) == 0
+	return !m.containsKey(raw, rm, false)
+}
+
+// The grammar's output belongs to this exact, complete wire value.
+// A transformed field, pair, name or truncated value has another owner.
+func (m *httpFieldMeta) containsKey(b []byte, mask *[4]uint64, brackets bool) bool {
+	if len(b) < 5 {
+		return false
+	}
+	if brackets && (maskHas(mask, '[') || maskHas(mask, ']')) {
+		return true
+	}
+	if m != nil && m.cookieProjection != 0 && m.wireForm&formChecked != 0 && !m.truncated && m.component == httpValueOnly {
+		return m.wireForm&formContainsKey != 0
+	}
+	bits, _ := prototypeOnly.MatchesMasked(b, mask)
+	return bits&(1<<factPrototype) != 0
 }
 
 func (w *HTTPRegionWorkspace) cookieListField(meta *httpFieldMeta, lane int, raw []byte, rm *[4]uint64) bool {
@@ -203,7 +218,7 @@ func (words *httpWordFacts) cookieLabel(raw []byte, rm *[4]uint64, w *HTTPRegion
 		words.projectHTTPWords(raw, getHTTPFastScalarTables(eng))
 		t := words.lowerTail
 		if words.ok && words.pairs&pairDots == 0 && t >= 2 && t <= 8 && n-t > 1 && raw[n-t-1] == '.' &&
-			!isExecExt(raw[n-t:]) && !hasPrototypeBytesFoldMasked(raw, rm) {
+			!isExecExt(raw[n-t:]) && !meta.containsKey(raw, rm, true) {
 			return true
 		}
 	}
@@ -217,7 +232,7 @@ func (words *httpWordFacts) cookieLabel(raw []byte, rm *[4]uint64, w *HTTPRegion
 	}
 	if n >= 80 && n <= 768 && maskHas(rm, '-') && maskHas(rm, '.') && !maskHas(rm, '%') &&
 		!(raw[0] == 'e' && raw[1] == 'y' && raw[2] == 'J') && rm[0]&^domAllowed0 == 0 && rm[1]&^(domAllowed1|(1<<('_'-64))|0x07fffffe) == 0 &&
-		labelShape.Classify(raw)&(labelSigned|labelDoubleDot) == labelSigned && !hasPrototypeBytesFoldMasked(raw, rm) {
+		labelShape.Classify(raw)&(labelSigned|labelDoubleDot) == labelSigned && !meta.containsKey(raw, rm, true) {
 		return true
 	}
 	if n >= 8 && n <= 1024 && maskHas(rm, '*') && maskHas(rm, '.') {
@@ -231,7 +246,7 @@ func (words *httpWordFacts) cookieLabel(raw []byte, rm *[4]uint64, w *HTTPRegion
 		const utagAllowed0 = (uint64(0x3ff) << '0') | (1 << '$') | (1 << '-') | (1 << '.') | (1 << ':')
 		const utagAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
 		if (rm[0]&^utagAllowed0) == 0 && (rm[1]&^utagAllowed1) == 0 && raw[0] != '.' && raw[0] != ':' && raw[n-1] != '.' &&
-			labelShape.Classify(raw)&(labelDoubleDot|labelDoubleDash|labelVariables) == labelVariables && !hasPrototypeBytesFoldMasked(raw, rm) {
+			labelShape.Classify(raw)&(labelDoubleDot|labelDoubleDash|labelVariables) == labelVariables && !meta.containsKey(raw, rm, true) {
 			return true
 		}
 	}
@@ -239,7 +254,7 @@ func (words *httpWordFacts) cookieLabel(raw []byte, rm *[4]uint64, w *HTTPRegion
 		const hashAllowed0 = (uint64(0x3ff) << '0') | (1 << '#') | (1 << '-') | (1 << '.') | (1 << ':')
 		const hashAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64)) | (1 << ('|' - 64))
 		if (rm[0]&^hashAllowed0) == 0 && (rm[1]&^hashAllowed1) == 0 && labelShape.Classify(raw)&(labelDoubleDot|labelDoubleDash|labelScheme) == 0 &&
-			!hasPrototypeBytesFoldMasked(raw, rm) {
+			!meta.containsKey(raw, rm, true) {
 			return true
 		}
 	}

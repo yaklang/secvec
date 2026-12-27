@@ -1311,7 +1311,7 @@ func (w *HTTPRegionWorkspace) trySkipPreC99ZeroSignal(index, lane int, raw []byt
 				!(n >= 4 && hasMagicB64OrSerLead(raw)) &&
 				!mayInspectObfuscatedParam(raw, &rm, &rm, &f, fm, false) &&
 				fm.passesEncodedGuard(LocCookie, raw, raw, &rm, &rm) &&
-				!hasPrototypeBytesFoldMasked(raw, &rm) {
+				!fm.containsKey(raw, &rm, true) {
 				w.skipZeroSignalValueStats(index, n, f.loc, f.name, uint8(DimAlphaIdentPurity+1), 0.22, nil)
 				return true
 			}
@@ -1481,7 +1481,7 @@ func (w *HTTPRegionWorkspace) tryVerifyPreC99PureASCIIZeroSignal(
 	}
 	if hasACEDPrefix(raw) || hasMagicB64OrSerLead(raw) || hasCaseSensitiveB64Magic(raw) ||
 		!cookiePassesEncodedScalarGuardFast(f.loc, raw, raw, rm, rm) ||
-		hasPrototypeBytesFoldMasked(raw, rm) {
+		w.views.fields[index].containsKey(raw, rm, true) {
 		return false
 	}
 	if maskHas(rm, '.') && mayHaveRuntimeFactory(*rm, n) {
