@@ -32,10 +32,10 @@ const (
 )
 
 type CookieStep struct {
-	Layout                              CookieLayout
-	Stage                               CookieStage
-	RawShape, DecodedShape              bool
-	MorphChecked, Captured, SingleLayer bool
+	Layout                    CookieLayout
+	Stage                     CookieStage
+	RawShape, DecodedShape    bool
+	MorphChecked, SingleLayer bool
 }
 
 func (f CookieLane) Next() CookieStep {

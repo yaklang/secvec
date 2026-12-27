@@ -100,6 +100,7 @@ type HTTPRegionWorkspace struct {
 	headers                       *headerProjectionCache
 	sharedPrefixes                *projectionTable
 	demand                        fieldProjectionDemand
+	receipt                       fieldReceipt
 	neutral                       *valueMemo
 	byteBudget                    HTTPByteBudget
 	bulkSlots                     chan struct{}
@@ -595,6 +596,7 @@ func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
 }
 
 func (w *HTTPRegionWorkspace) releaseInput() {
+	w.receipt = fieldReceipt{}
 	w.projections.release()
 	w.scalarSpelling.reset()
 	for _, a := range w.layers {
@@ -1048,7 +1050,7 @@ func (w *HTTPRegionWorkspace) sameValueMode(head, i int) bool {
 	}
 	// Two cookie values both use the automatic plus decoder. A name or
 	// a joint name=value view must not share the value's interpretation.
-	// A shared lane still goes through captureLane and observe per field.
+	// A shared lane still publishes a receipt and vector per field.
 	if loc == LocCookie {
 		return !h.broken && !m.broken && !h.truncated && !m.truncated &&
 			!h.conflict && !m.conflict && !h.overflow && !m.overflow &&
@@ -1160,7 +1162,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	slot, probe, repeated := d.memo, d.header, d.shared
 	meta := &w.views.fields[i]
 	w.embed.sc = sc
-	w.captureLane(i, len(raw), sc)
+	w.finishFieldSubscriptions(i, sc)
 	if reuseHTTPValues && d.hit {
 		w.embed.keepTypeEvidence = false
 		w.embed.witness.ready = false
@@ -1245,64 +1247,6 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	}
 }
 
-// Run once for each logical field, even when its scan is shared.
-func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
-	meta := &w.views.fields[i]
-	if w.execution != nil {
-		w.traceLane(i, sc)
-	}
-	if (sc.Stats.HasDecoded || sc.Stats.Freq['%'] != 0) && (w.postCache.index != i || !w.postCache.cookie.Captured) {
-		meta.capture(sc.ViewRelation())
-	}
-	// A JSON scalar with a literal percent can reach both the generic and
-	// named record consumers, even without a complete percent escape.
-	if w.context.screen && n == sc.Stats.BytesTotal &&
-		(sc.Stats.URLEncBytes > 0 && (w.frame.batch.slots[i].loc == LocQuery || meta.container == httpForm) ||
-			meta.container == httpJSON && maskHas(&sc.Stats.RawByteMask, '%')) {
-		w.fieldViews(meta).fieldSource = w.frame.batch.rawSlices[i]
-	}
-	// A low-rank field may never own a slot. Preserve anomalous bytes
-	// from every lane before top-K selection can discard their evidence.
-	if w.context.screen && (!w.values.blockPass || !w.values.hardAnomaly || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
-		st := &sc.Stats
-		f := w.frame.batch.slots[i]
-		var allowedDecodeWS uint64
-		if f.loc == LocBody || f.loc == LocQuery || f.loc == LocCookie || (f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))) {
-			allowedDecodeWS = (1 << '\t') | (1 << '\n') | (1 << '\r')
-		}
-		strictPct := f.loc == LocQuery || (f.loc == LocBody && meta.container == httpForm)
-		onlyMakoDefPct := st.HasDecoded && !st.NormValidUTF8 && !strictPct && st.ValidUTF8 && uint(i) < uint(len(w.frame.batch.rawSlices)) &&
-			!hasNonLiteralPercentHexEscape(w.frame.batch.rawSlices[i])
-		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
-			st.HasDecoded && ((!st.NormValidUTF8 && !onlyMakoDefPct) || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeWS != 0 || st.NormByteMask[1]>>63 != 0) {
-			w.values.hardAnomaly = true
-		}
-		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
-			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
-			w.values.markerIndex = w.markerCandidate(i, sc)
-			if w.context.settings.body == i+1 && !w.values.blockPass {
-				w.context.settings.layoutOnly = true
-			} else {
-				w.context.settings.layoutOnly = false
-			}
-			if !w.values.blockPass && !st.NormValidUTF8 && (meta.escapedLetters || meta.argument == ragel.SyntaxJSON) {
-				w.values.letterIndex = i + 1
-			} else {
-				w.values.letterIndex = 0
-			}
-			w.values.blockPass = true
-		}
-	}
-	if n > w.decodeLimit() {
-		// The raw track still saw every byte. Decoded tracks are partial.
-		meta.truncated = true
-		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
-	}
-	if w.structure != nil && w.semantic == nil {
-		w.observeStructure(i, sc)
-	}
-}
-
 // The pre-screening vector depends only on the value and decoder.
 // Keep all field-specific evidence, screening, ranking, budgets and
 // floating-point updates in the original order, in the same callback.
@@ -1336,7 +1280,8 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 			w.shareValueFacts(prev, next)
 		}
 		if !captured || i != start {
-			w.captureLane(i, sc.Stats.BytesTotal, sc)
+			w.registerField(i)
+			w.finishFieldSubscriptions(i, sc)
 		}
 		v := *prefix
 		var plan *pendingSpectrum

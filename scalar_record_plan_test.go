@@ -1,6 +1,9 @@
 package secvec
 
-import "testing"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"testing"
+)
 
 func TestTokenPrefixKeysAndBudgets(t *testing.T) {
 	data := []byte(`{"nested":{"alg":"other"},"alg":"t\u0065xt","kid":42,"kid":"later","Jku":"outer","x5u":"open`)
@@ -24,7 +27,7 @@ func TestTokenPrefixKeysAndBudgets(t *testing.T) {
 func TestTokenPrefixProjectionScope(t *testing.T) {
 	data := []byte("record.seven.ending")
 	var v fieldProjections
-	v.fieldSource = data
+	v.origin = ragel.IdentifyField(data)
 	got := v.tokenObservations(data)
 	if !got.ready || got.first != 6 || got.second != 12 || got.general != 0 || got.role != 0 || got != v.tokens {
 		t.Fatalf("wire observations %+v", got)
@@ -38,7 +41,7 @@ func TestTokenPrefixProjectionScope(t *testing.T) {
 		t.Fatalf("subspan %+v", part)
 	}
 	v.reset()
-	if v.tokens.ready || v.fieldSource != nil {
+	if v.tokens.ready || v.origin != (ragel.FieldOrigin{}) {
 		t.Fatal("field observations survived reset")
 	}
 }

@@ -9,7 +9,7 @@ type labelSyntaxBits uint8
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
 type fieldProjections struct {
-	fieldSource  []byte
+	origin       ragel.FieldOrigin
 	tokens       tokenObservations
 	selection    [2]uint8
 	octets       [2]octetTrack
@@ -39,7 +39,7 @@ type fieldProjections struct {
 }
 
 func (v *fieldProjections) reset() {
-	v.fieldSource = nil
+	v.origin = ragel.FieldOrigin{}
 	v.records = nil
 	v.layerDone = 0
 	v.tokens = tokenObservations{}
@@ -98,10 +98,8 @@ func (v *fieldProjections) layer(raw []byte, sc *ragel.Scratch, form bool, accep
 			// Private views can point into temporary stack storage.
 			if v.records != nil {
 				*slot = base.ProjectLexical(v.output[i][:0], raw, sc, recordWords, &v.layerWords[i])
-			} else if src := v.fieldSource; len(src) > 0 && len(src) == len(raw) && &src[0] == &raw[0] {
-				*slot = base.ProjectField(v.output[i][:0], src, sc)
 			} else {
-				*slot = base.Project(v.output[i][:0], raw, sc)
+				*slot = base.ProjectBound(v.output[i][:0], raw, sc, v.origin)
 			}
 		}
 	}

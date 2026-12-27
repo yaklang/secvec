@@ -189,10 +189,9 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 		i >= w.sampling.active && w.trace == nil && w.wireTrace == nil && w.probe == nil {
 		var fit float32
 		r.step, fit = cookieOutputStep(out, r.effects, m.cookieContext(), w.decodeLimit())
-		if r.step.SingleLayer {
+		if r.step.SingleLayer && r.step.Stage == fielddecision.CookieSettled {
 			if relation, ok := out.Relation(); ok {
 				m.capture(relation)
-				r.step.Captured = true
 			}
 		}
 		if r.step.Stage == fielddecision.CookieSettled {

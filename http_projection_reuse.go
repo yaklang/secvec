@@ -93,6 +93,8 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 		f := &w.frame.batch.slots[i]
 		d.shared, d.hit = w.sharedPrefixes.selectSource(out, m, f.loc, len(f.value), w.decodeLimit())
 	}
+	w.receipt.bind(out, w.execution != nil)
+	w.registerField(i)
 	w.demand = d
 	return ragel.RegionPending
 }

@@ -225,7 +225,7 @@ func readTokenObservations(b []byte) (out tokenObservations) {
 }
 
 func (v *fieldProjections) tokenObservations(b []byte) tokenObservations {
-	if v == nil || len(b) == 0 || len(v.fieldSource) != len(b) || &v.fieldSource[0] != &b[0] {
+	if v == nil || !v.origin.Owns(b) {
 		return readTokenObservations(b)
 	}
 	if !v.tokens.ready {

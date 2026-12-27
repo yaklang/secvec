@@ -126,7 +126,7 @@ func TestFormSuffixLineProjection(t *testing.T) {
 			v.reset()
 			a := assignmentInput{}
 			if shared {
-				v.fieldSource = raw
+				v.origin = ragel.IdentifyField(raw)
 				a = v.assignments(false)
 			}
 			spelling, noLF := a.formLine(raw, 2, buf[:])
