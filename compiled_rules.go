@@ -431,8 +431,7 @@ type embedWorkspace struct {
 
 	keepTypeEvidence bool
 	witness          segmentWitness
-	chainScores      [64]float32
-	mergedBigram     [ragel.MaxCategories][ragel.MaxCategories]uint16
+	operators        operatorColumns
 	mathFoldBuf      []byte
 	mathFoldOff      []int32
 	mathFoldCount    int

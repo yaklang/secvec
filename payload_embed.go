@@ -437,34 +437,13 @@ func (projection payloadProjection) projectScannedSegment(
 	if len(seg) == 0 {
 		return false
 	}
-	outSum.inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
-		(outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore < 0.45)
-
-	// Determine whether fenced examples inside this segment are suppressed by authentic article prose
-	lexClean := !docUnclosedQuote && docBracketImb <= 2
-	authenticFencedDoc := outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore < 0.45 && !outSum.hardExploit &&
-		((outSum.unfencedProseByte >= 450 && outSum.docArticleSignal >= 0.45) || (profile == SensitivityCodeAndDocSafe && outSum.unfencedProseByte >= 64)) &&
-		profile != SensitivityStrict
-
-	flags := &eng.flags
-	outerJSON := eng.genre(ws.sc).outerJSON(ragel.TrackRaw)
-	if len(fullDoc) != len(seg) {
-		outerJSON = ws.docOuterJSON
-	}
-	decEscOrEncAttack := ws.cv.hasDecoded && (ws.sc.TrackHasFlag(ragel.TrackDecoded, flags.startsMarkupEsc) ||
-		(ws.cv.urlEncBytes >= 9 && float64(ws.cv.urlEncBytes)/math.Max(float64(len(seg)), 1.0) >= 0.12))
-	codeBalanceOK := lexClean || len(seg) >= 384 || (len(seg) >= 160 && docBracketImb <= 6)
-	rawStartsMarkup := ws.sc.TrackHasFlag(ragel.TrackRaw, flags.startsMarkupEsc)
-	isCleanMinJS := !outerJSON && !decEscOrEncAttack && codeBalanceOK && !outSum.hardExploit && outSum.packerSignal < 0.45 && outSum.webshellInSignal < 0.55 &&
-		outSum.minJSSignal >= 0.48 && len(seg) >= 70 && !rawStartsMarkup &&
-		!ws.sc.TrackHasFlag(ragel.TrackRaw, flags.minJSSQLBlock)
-	isCleanSrcCode := !outerJSON && !decEscOrEncAttack && codeBalanceOK && !outSum.hardExploit && outSum.packerSignal < 0.45 && outSum.webshellInSignal < 0.55 &&
-		outSum.sourceCodeSignal >= 0.48 && len(seg) >= 48 && !rawStartsMarkup
-
+	q := vectorFrame{projection: projection, profile: profile, whole: len(fullDoc), segment: len(seg), unclosed: docUnclosedQuote, imbalance: docBracketImb}
+	in := eng.chainInput(&ws.sc.Stats, ws.sc.Actions())
+	q.prepare(&in, &ws.cv, sp, outSum, ws.docOuterJSON, reuseCleanSummary, &ws.operators)
 	// Preserve a whole active element ahead of any generic text window.
 	// Detection and non-refocusing HTTP scans keep their original lane.
 	morphSrc := seg
-	if allowNeedleFocus && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc {
+	if allowNeedleFocus && q.allowsFocus() {
 		if seg[0] == '<' && !outSum.inCodeFence && len(seg) == len(fullDoc) {
 			if end := scriptElementEnd(ws.sc, eng, seg); end != 0 {
 				morphSrc = seg[:end]
@@ -482,42 +461,6 @@ func (projection payloadProjection) projectScannedSegment(
 	if len(morphSrc) != len(seg) {
 		wire = nil
 	}
-	// Copy Ragel chain & bigram results onto local fixed arrays BEFORE any needle-focus scan
-	// (avoid zeroing 2.3 KiB of stack arrays on the ~95% of HTTP fields with zero chain hits).
-	useUnfenced := profile != SensitivityStrict && (authenticFencedDoc || profile == SensitivityCodeAndDocSafe)
-	chainScores := &zeroEmbedChainScores
-	bg := &zeroEmbedBigram
-
-	hasDec := ws.cv.hasDecoded
-	hasB64 := ws.cv.b64Len > 0
-	zeroChains := reuseCleanSummary || outSum.zeroChainHits
-	if !zeroChains {
-		actions := ws.sc.Actions()
-		numC := eng.prog.NumChains()
-		clear(ws.chainScores[:min(numC, maxEmbedChains)])
-		activeMask := activeChainMask(&actions, hasDec, hasB64)
-		if numC < maxEmbedChains {
-			activeMask &= (uint64(1) << numC) - 1
-		}
-		for activeMask != 0 {
-			c := bits.TrailingZeros64(activeMask)
-			activeMask &= activeMask - 1
-			if c >= numC || c >= maxEmbedChains {
-				break
-			}
-			ws.chainScores[c] = chainActivationScore(&actions, hasDec, hasB64, ragel.ChainID(c), useUnfenced)
-		}
-		chainScores = &ws.chainScores
-		actions.CategoryPairs(&ws.mergedBigram, hasDec)
-		bg = &ws.mergedBigram
-	}
-
-	getChain := func(id ragel.ChainID) float32 {
-		return chainScores[id]
-	}
-
-	preFocusJavaSerMagic := ws.sc.HasFlag(eng.flags.javaSerMagic)
-	preFocusB64Sketch := ws.sc.Stats.B64Sketch12
 	if len(morphSrc) < len(seg) {
 		// Re-run ScanStream strictly on the localized needle slice without altering ws.cv
 		needleSkip := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
@@ -525,9 +468,9 @@ func (projection payloadProjection) projectScannedSegment(
 			needleSkip |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
 		}
 		_, _ = eng.prog.ScanStream(morphSrc, 0, ragel.StreamOptions{
-			EnableInlineDecode:    hasDec,
+			EnableInlineDecode:    ws.cv.hasDecoded,
 			MaxDecodeBytes:        8192,
-			EnableBase64Peek:      hasB64,
+			EnableBase64Peek:      ws.cv.b64Len > 0,
 			CollectMorphology:     true,
 			RoleLUT:               &syntaxRoleLUT,
 			EnableWindowEntropy:   true,
@@ -538,431 +481,58 @@ func (projection payloadProjection) projectScannedSegment(
 		}, ws.sc)
 	}
 
-	// ==================== Read Online Byte Morphology & Statistical Pass [0..23] ====================
 	st := &ws.sc.Stats
-	n := len(morphSrc)
-	origLen := len(fullDoc)
-	if len(morphSrc) < len(seg) {
-		origLen = len(morphSrc)
-	}
-
-	spaces, weirdSpaces, ctrls, highBytes, symbols := st.Spaces, st.WeirdSpaces, st.Ctrls, st.HighBytes, st.Symbols
-	slashes, backslashes, quotesSingle, quotesDouble, quotesTick := st.Slashes, st.Backslashes, st.QuotesSingle, st.QuotesDouble, st.QuotesTick
-	vowels, alphas, uppers := st.Vowels, st.Alphas, st.Uppers
-	bracketImbalance := st.RawBracketImb
-	fn := float64(n)
-	validUTF8 := highBytes == 0 || st.ValidUTF8
-
-	rawText := textForm(ws.sc.Actions(), ragel.TrackRaw, &eng.flags)
-	activeText := rawText
-	x := byteStatistics{stats: st, form: rawForm(ws.sc.Actions(), &eng.flags) | rawText, entropy: rawHistogramEntropy(ws.sc, n)}
-	x.projectByteStats(n, origLen, ws.cv.b64Len, v2)
-	v2[DimStructuredLike] = structuredLike(
-		st, false, rawText,
-		ws.sc.TrackHasFlag(ragel.TrackRaw, flags.xmlCloseTag),
-		ws.sc.TrackHasFlag(ragel.TrackRaw, flags.htmlDocMarkup),
-	)
-	v2[DimURIPathLike] = uriPathLike(st, rawText, slashes, backslashes, spaces, highBytes)
-	v2[DimNaturalTextLike] = computeNaturalTextLike(n, validUTF8, highBytes, alphas, vowels, spaces, symbols)
-	rawBin := float64(ctrls) / fn
-	if !validUTF8 && highBytes > 0 {
-		rawBin += float64(highBytes) / fn
-	}
-	v2[DimBinaryCtrlRatio] = clamp01(rawBin * 2.5)
-
-	unclosedQ := docUnclosedQuote
-	realBImb := docBracketImb
-	if len(morphSrc) < len(fullDoc) {
-		unclosedQ = quotesSingle%2 == 1 || quotesDouble%2 == 1 || quotesTick%2 == 1
-		realBImb = bracketImbalance
-	}
-	x.projectEncodingAndDelimiters(&ws.cv, len(seg), n, unclosedQ, realBImb, v2)
-
-	var normView []byte
-	decViewActive := st.HasDecoded && len(ws.sc.NormBytes()) > 0
-	if decViewActive {
-		normView = ws.sc.NormBytes()
-		activeText = textForm(ws.sc.Actions(), ragel.TrackDecoded, &eng.flags)
-		// Preserve structured/prose/URI morphology when input was URL-encoded in HTTP query/form transport!
-		if ws.cv.urlEncBytes >= 3 {
-			if ds := structuredLike(
-				st, true, activeText,
-				ws.sc.TrackHasFlag(ragel.TrackDecoded, flags.xmlCloseTag),
-				ws.sc.TrackHasFlag(ragel.TrackDecoded, flags.htmlDocMarkup),
-			); ds > v2[DimStructuredLike] {
-				v2[DimStructuredLike] = ds
-			}
-			if !outerJSON && eng.genre(ws.sc).outerJSON(ragel.TrackDecoded) {
-				outerJSON = true
-				isCleanMinJS = false
-				isCleanSrcCode = false
-			}
-			projectNormalizedText(st, v2)
-		}
-	} else if uppers == 0 {
-		normView = morphSrc
-	}
-	rawOnly := !decViewActive
-	activeTr := ragel.TrackRaw
-	if !rawOnly {
-		activeTr = ragel.TrackDecoded
-	}
-
-	// Snapshot Raw / Decoded Ragel Flags and Slots for morphSrc / normView
-	flagSQLCommentDash := hasRawOrDecFlag(ws.sc, decViewActive, flags.sqlCommentDash)
-	flagDoubleDash := hasRawOrDecFlag(ws.sc, decViewActive, flags.doubleDash)
-	flagHighRiskSSRF := hasRawOrDecFlag(ws.sc, decViewActive, flags.highRiskSSRF)
-	flagJavaSerMagic := preFocusJavaSerMagic || ws.sc.HasFlag(flags.javaSerMagic)
-	flagTmplDelims := hasRawOrDecFlag(ws.sc, decViewActive, flags.tmplDelims)
-	flagHardJavaSorted := hasRawOrDecFlag(ws.sc, decViewActive, flags.hardJavaSorted)
-
-	arithSlot := ws.sc.TrackSlot(ragel.TrackRaw, eng.slots.arithProbeScore)
-	if decViewActive {
-		if ds := ws.sc.TrackSlot(ragel.TrackDecoded, eng.slots.arithProbeScore); ds > arithSlot {
-			arithSlot = ds
-		}
-	}
-	arithProbe := float32(arithSlot) / 100.0
-
-	commScore := float64(ws.cv.commentHits)*0.40 + float64(ws.cv.nullBytes)*0.70
-	commTr := ragel.TrackRaw
-	if !rawOnly {
-		commTr = ragel.TrackDecoded
-	}
-	if flagSQLCommentDash || (flagDoubleDash && ws.sc.TrackHasFlag(commTr, flags.trimSufDoubleDash)) ||
-		((!rawOnly || st.Freq['#'] > 0) && trackTrimStats(st, !rawOnly).LastByte == '#') {
-		if !ws.sc.TrackHasFlag(commTr, flags.trimPfxHash) && v2[DimURIPathLike] < 0.85 {
-			commScore += 0.55
-		}
-	}
-	if (isCleanMinJS || isCleanSrcCode) && ws.cv.nullBytes == 0 {
-		commScore *= 0.18
-	}
-	v2[DimCommentNullSignal] = clamp01(commScore)
-	if spaces+ws.cv.commentHits > 0 {
-		v2[DimWeirdWhitespace] = clamp01(float64(weirdSpaces+ws.cv.commentHits) / float64(spaces+ws.cv.commentHits))
-	}
-	v2[DimEscapeDensity] = clamp01(float64(backslashes+ws.cv.hexUniEsc) / math.Max(fn, 6.0) * 4.0)
-	// Without chain activity the operator scores and the merged bigram
-	// matrix above are zero. Stand-alone flags, literal syntax, packing
-	// and binary density can still change the vector. Document and
-	// morphology projections run in both cases.
-	ids := &eng.ids
-	var act primitiveFacts
 	pi := eng.primitiveInput(ws)
-	if !zeroChains || pi.independentPrimitive(v2, arithProbe, flagJavaSerMagic, decViewActive) {
-		primitives = true
-		act = pi.projectPrimitives(v2, outSum, profile, chainScores, bg, activeText, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
-	} else if n <= 64 && len(seg) == len(fullDoc) && n == len(seg) && !hasDec && !hasB64 &&
-		!isCleanSrcCode && !isCleanMinJS && !authenticFencedDoc && outSum.docArticleSignal < .50 &&
-		!flagTmplDelims && ws.cv.evasionUnicodeHits == 0 && v2[DimNaturalTextLike] < .68 &&
-		v2[DimURIPathLike] < .85 && v2[DimStructuredLike] < .85 && !st.HasAnyRawByte(&nonScalarBytes) &&
-		activeText&morphologySchemeHTTP == 0 &&
-		(st.Freq['-'] < 2 || !cleanEmailOrTimestamp(st, decViewActive, activeText)) {
-		// Keep the scan's actual purity, divergence, hash and comment
-		// signals. This alphabet has no regex/config lead or whitespace,
-		// and the independent primitives and document gates are closed.
-		if v2[DimB64JWTLike] >= .85 {
-			v2[Dim2xSuppressCleanStruct] = .95
-		}
+	q.width = len(morphSrc)
+	if q.coordinates(&pi, &eng.slots, rawHistogramEntropy(ws.sc, q.width), outSum, v2, pending) {
+		n := q.width
 		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
 			if cm, ok := wire.literals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, 0, st.RawByteMask, n, true, classicalExclusions(ws.sc.Actions(), ragel.TrackRaw, &eng.flags), wire); !ok && cm.serialized == 0 {
 				ws.witness = segmentWitness{ready: true, decodedReady: true}
 			}
 		}
-		projectSpectrum(v2, st, n, nil, false, nil, pending)
 		return false
 	}
-
-	// Project zero-prim v0.3.5 GhostBits, compressed/multi-format deserialization, and classical CWE
-	// state-machine witnesses into [0..127] without perturbing already-scored Ragel primitives.
-	if !outSum.inCodeFence && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 {
-		collectSegmentWitness(&ws.witness, morphSrc, ws.sc, flags, wire)
-		if ws.witness.apply(v2, &act, outSum, st) {
-			primitives = true
-		}
-		ws.witness.ready = len(morphSrc) == len(seg) && st.BytesTotal == len(seg)
+	if q.wantsWitness(outSum) {
+		collectSegmentWitness(&ws.witness, morphSrc, ws.sc, &eng.flags, wire)
+		q.consumeWitness(&ws.witness, v2, outSum, st)
 	}
+	var doc documentScores
+	if q.wantsDocument(outSum) {
+		doc = ws.collectDocumentEvidence(&q, &eng.flags, &eng.ids, morphSrc, v2)
+	}
+	return q.finish(&pi, &eng.slots, doc, outSum, v2, pending)
+}
 
-	// Read regular expression, configuration and log scores.
+func (ws *embedWorkspace) collectDocumentEvidence(q *vectorFrame, flags *payloadFlagIDs, ids *payloadChainIDs, morphSrc []byte, v2 *PVec2x) documentScores {
+	st := &ws.sc.Stats
+	n := len(morphSrc)
+	decViewActive := q.decoded
+	var normView []byte
+	if decViewActive {
+		normView = ws.sc.NormBytes()
+	}
 	var regexRuleScore, cfgLogScore float32
-	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
-	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && trackRegexDocument(ws.sc, st, false, morphSrc) {
-			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
-		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && trackRegexDocument(ws.sc, st, true, normView) {
-			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
-		}
-		if regexRuleScore >= 0.80 {
-			for d := 24; d <= 39; d++ {
-				v2[d] *= 0.08
+	if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && trackRegexDocument(ws.sc, st, false, morphSrc) {
+		regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
+	}
+	if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && trackRegexDocument(ws.sc, st, true, normView) {
+		regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
+	}
+	if regexRuleScore < .8 && q.mayUseConfig(ids, v2) {
+		if q.act.cleanSystemd {
+			cfgLogScore = .94
+		} else {
+			if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && possibleTrackLog(ws.sc, false, morphSrc, flags.logEscapedSpace) {
+				cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 			}
-			for d := 64; d <= 75; d++ {
-				v2[d] *= 0.08
-			}
-			for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-				v2[d] *= 0.08
-			}
-			v2[DimStructuredLike] = 0.52
-			if v2[DimEscapeDensity] < 0.80 {
-				v2[DimEscapeDensity] = 0.80
-			}
-			if v2[DimSymbolRichness] < 0.58 {
-				v2[DimSymbolRichness] = 0.58
-			}
-			if v2[DimSymbolDensity] < 0.26 {
-				v2[DimSymbolDensity] = 0.26
-			}
-			v2[DimBracketNesting] = 0.34
-			if v2[DimQuoteImbalance] > 0.22 {
-				v2[DimQuoteImbalance] = 0.22
-			}
-			v2[DimCommentNullSignal] *= 0.15
-			v2[DimWeirdWhitespace] *= 0.25
-			v2[DimURIPathLike] *= 0.15
-			v2[DimNaturalTextLike] *= 0.18
-			v2[DimAlphaIdentPurity] *= 0.20
-			v2[DimNumericPurity] *= 0.20
-			v2[DimNestedEncodeDepth] = 0
-			if v2[DimURLEncodeDensity] < 0.70 {
-				v2[DimURLEncodeDensity] *= 0.20
-			}
-			v2[Dim2xSuppressCleanStruct] = 0.98
-		} else if !isRobotsDoc {
-			hasHighConfExploitChain := flagHighRiskSSRF || (primitives && (act.unionScore >= 0.72 || act.stackDML >= 0.72 || v2[DimPrimTautology] >= 0.75 ||
-				v2[DimPrimSQLFunc] >= 0.75 || v2[DimPrimPathTraversal] >= 0.65 || v2[DimPrimXSSEventProto] >= 0.72 ||
-				getChain(ids.xssScriptOpen) >= 0.72 || getChain(ids.xssDangerTagSink) >= 0.75 || v2[DimPrimCmdShellMeta] >= 0.72 ||
-				act.jndiScore >= 0.72 || v2[DimPrimTemplateExpr] >= 0.75 || v2[DimPrimXXEEntity] >= 0.75 || act.dJava >= 0.75 || act.dPHPPy >= 0.75 ||
-				act.wsExecIn >= 0.72 || getChain(ids.webshellPHP) >= 0.72 || act.packerScore >= 0.75 || v2[Dim2xFormatProtoAnomaly] >= 0.75 ||
-				act.jwtTamper >= 0.75 || v2[DimPrimNoSQLLDAP] >= 0.75 || v2[DimPrimPromptInj] >= 0.75 ||
-				getChain(ids.ssrfDangerScheme) >= 0.75 || act.redirScore >= 0.75))
-			if !hasHighConfExploitChain {
-				if act.cleanSystemd {
-					cfgLogScore = 0.94
-				} else {
-					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && possibleTrackLog(ws.sc, false, morphSrc, flags.logEscapedSpace) {
-						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
-					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && possibleTrackLog(ws.sc, true, normView, flags.logEscapedSpace) {
-						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
-					}
-				}
-			}
-			if cfgLogScore >= 0.80 {
-				for d := 24; d <= 39; d++ {
-					v2[d] *= 0.10
-				}
-				for d := 64; d <= 75; d++ {
-					v2[d] *= 0.10
-				}
-				for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-					v2[d] *= 0.10
-				}
-				v2[DimStructuredLike] = 0.68
-				if v2[DimWeirdWhitespace] < 0.34 {
-					v2[DimWeirdWhitespace] = 0.34
-				} else if v2[DimWeirdWhitespace] > 0.44 {
-					v2[DimWeirdWhitespace] = 0.44
-				}
-				if v2[DimEscapeDensity] > 0.18 {
-					v2[DimEscapeDensity] = 0.18
-				}
-				if v2[DimNaturalTextLike] < 0.38 {
-					v2[DimNaturalTextLike] = 0.38
-				} else if v2[DimNaturalTextLike] > 0.50 {
-					v2[DimNaturalTextLike] = 0.50
-				}
-				if v2[DimQuoteImbalance] > 0.20 {
-					v2[DimQuoteImbalance] = 0.20
-				}
-				v2[DimCommentNullSignal] *= 0.15
-				v2[DimURIPathLike] *= 0.20
-				v2[DimAlphaIdentPurity] *= 0.20
-				v2[DimNumericPurity] *= 0.20
-				v2[DimNestedEncodeDepth] = 0
-				if v2[DimURLEncodeDensity] < 0.70 {
-					v2[DimURLEncodeDensity] *= 0.20
-				}
-				v2[Dim2xSuppressProse] = 0.64
-				v2[Dim2xSuppressCleanStruct] = 0.74
+			if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && possibleTrackLog(ws.sc, true, normView, flags.logEscapedSpace) {
+				cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 			}
 		}
 	}
 
-	// ==================== Group 1E [60..63]: Traffic Context, System Config & Unicode Evasion ====================
-	var maxCorePrim, maxExploitPrim float32
-	if primitives {
-		// Only the two endpoints of the first group are absent from
-		// the core score. The later groups are identical.
-		for _, span := range [...][2]int{{25, 39}, {64, 76}, {Dim2xSubOpenRedirect, Dim2xSubURLAuthorityRisk + 1}} {
-			for d := span[0]; d < span[1]; d++ {
-				if v2[d] > maxCorePrim {
-					maxCorePrim = v2[d]
-				}
-			}
-		}
-		maxExploitPrim = maxCorePrim
-		if v2[24] > maxExploitPrim {
-			maxExploitPrim = v2[24]
-		}
-		if v2[39] > maxExploitPrim {
-			maxExploitPrim = v2[39]
-		}
-	}
-
-	reconScore := getChain(ids.reconScanner)
-	if reconScore > 0 {
-		competingPrim := maxExploitPrim
-		if ws.sc.HasFlag(flags.vulnAssessProbe) &&
-			!ws.sc.HasFlag(flags.sstiDoubleBraceGadget) && !ws.sc.HasFlag(flags.hardSSTIStandalone) &&
-			getChain(ids.sstiReflect) < 0.70 && ws.sc.TrackSlot(activeTr, eng.slots.arithProbeScore) == 0 {
-			competingPrim = 0
-			for _, span := range [...][2]int{{24, 40}, {64, 76}, {Dim2xSubOpenRedirect, Dim2xSubURLAuthorityRisk + 1}} {
-				for d := span[0]; d < span[1]; d++ {
-					if d == DimPrimTemplateExpr || d == Dim2xSubSSTIEngine {
-						continue
-					}
-					if v2[d] > competingPrim {
-						competingPrim = v2[d]
-					}
-				}
-			}
-		}
-		if outSum.inCodeFence || regexRuleScore >= 0.80 || cfgLogScore >= 0.80 ||
-			act.cleanSystemd || (act.openAPIRef && competingPrim < 0.35) ||
-			isCleanMinJS || isCleanSrcCode || outSum.docArticleSignal >= 0.45 || outSum.proseSignal >= 0.65 {
-			reconScore *= 0.08
-		} else if competingPrim >= 0.70 || v2[DimPrimSSRFNetScheme] >= 0.70 {
-			reconScore *= 0.15
-		}
-	}
-	v2[DimReconScannerSignal] = reconScore
-
-	crawlerRaw := maxF32(getChain(ids.crawlerAgent), getChain(ids.crawlerRobots))
-	if crawlerRaw > 0 {
-		if maxExploitPrim >= 0.45 || reconScore >= 0.65 || regexRuleScore >= 0.80 {
-			crawlerRaw = 0
-		}
-	}
-	v2[DimCrawlerBotSignal] = crawlerRaw
-	if crawlerRaw >= 0.70 && act.crlfScore < 0.70 {
-		v2[DimWeirdWhitespace] *= 0.15
-	}
-
-	if act.cleanSystemd {
-		v2[DimBenignConfigSysSignal] = 0.94
-	} else if cfgLogScore >= 0.80 {
-		v2[DimBenignConfigSysSignal] = 0.90
-	} else if act.openAPIRef && maxExploitPrim < 0.35 {
-		v2[DimBenignConfigSysSignal] = 0.88
-	}
-
-	if ws.cv.evasionUnicodeHits > 0 {
-		v2[DimEvasionUnicodeSplit] = clamp01(float64(ws.cv.evasionUnicodeHits) / 3.0)
-	}
-
-	// ==================== Benign Genre Suppressors [76..81] ====================
-	if reconScore > maxCorePrim {
-		maxCorePrim = reconScore
-	}
-
-	// 77: suppress_minified_js
-	if isCleanMinJS && act.wsExecIn < 0.70 && !flagHardJavaSorted && v2[DimPrimPathTraversal] == 0 && v2[DimPrimSSRFNetScheme] < 0.5 && act.jndiScore == 0 && !(getChain(ids.sstiExprGadget) >= 0.75 && getChain(ids.sstiReflect) >= 0.70) {
-		v2[Dim2xSuppressMinifiedJS] = clamp01(0.72 + float64(outSum.minJSSignal)*0.28)
-		v2[DimNaturalTextLike] *= 0.25
-	}
-	// 78: suppress_source_code
-	if isCleanSrcCode && act.wsExecIn < 0.70 && !flagHardJavaSorted && v2[DimPrimPromptInj] < 0.45 && v2[DimPrimPathTraversal] < 0.35 && act.jndiScore == 0 && !(getChain(ids.sstiExprGadget) >= 0.75 && getChain(ids.sstiReflect) >= 0.70) {
-		v2[Dim2xSuppressSourceCode] = clamp01(0.72 + float64(outSum.sourceCodeSignal)*0.28)
-		v2[DimNaturalTextLike] *= 0.25
-	}
-	// 79: suppress_article_html
-	if validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && v2[DimPrimPromptInj] < 0.28 && v2[Dim2xEvasionPackerObfusc] < 0.30 {
-		if authenticFencedDoc {
-			dampBenignDocumentPrimitives(v2)
-			v2[Dim2xSuppressArticleHTML] = 0.95
-			v2[Dim2xSuppressProse] = 0.88
-		} else if outSum.docArticleSignal >= 0.50 && v2[DimPrimXSSEventProto] == 0 && v2[DimPrimXXEEntity] == 0 &&
-			getChain(ids.xssDangerTagSink) < 0.70 && getChain(ids.xssScriptOpen) == 0 &&
-			act.wsExecIn < 0.70 && getChain(ids.webshellPHP) < 0.70 && act.dJava < 0.75 && act.dPHPPy < 0.75 &&
-			(v2[DimNaturalTextLike] >= 0.30 || st.Freq['\n'] >= 2 || (!rawOnly && st.NormNewlines >= 2) || outSum.docArticleSignal >= 0.72) {
-			v2[Dim2xSuppressArticleHTML] = clamp01(0.76 + float64(outSum.docArticleSignal)*0.22)
-		}
-	}
-	// 76: suppress_prose
-	if !act.explicitSQL && validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
-		v2[DimCommentNullSignal] < 0.25 && v2[Dim2xEvasionPackerObfusc] < 0.30 && v2[Dim2xFormatProtoAnomaly] < 0.30 {
-		suppressPlainText(st, !rawOnly, ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0,
-			spacedProse(spaces, !rawOnly, st, outSum.proseSignal), v2)
-	}
-	// URI suppression can change the prefix only via the high-score
-	// identity-purity adjustment below. It never selects a damping
-	// genre, and the attack and prose damping thresholds are disjoint.
-	maxAtk := maxF32(maxExploitPrim, reconScore)
-	needPurity := maxAtk >= 0.70 && v2[DimAlphaIdentPurity] != 0
-	if projection == fullProjection || needPurity {
-		// 80: suppress_safe_uri
-		if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
-			v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
-			act.obfSSRF == 0 && !flagTmplDelims {
-			suppressSafeURI(st, decViewActive, activeText, v2)
-		}
-	}
-	// 81: suppress_clean_struct
-	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && !flagTmplDelims && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && act.dJava == 0 && act.dPHPPy == 0 &&
-		v2[Dim2xEvasionPackerObfusc] == 0 && v2[Dim2xFormatProtoAnomaly] == 0 && act.jwtTamper == 0 && v2[Dim2xSuppressArticleHTML] < 0.60 {
-		suppressCleanStructure(st, v2)
-	}
-
-	// 82: multi_prim_confirm & 83: short_probe_risk
-	if (projection == fullProjection && maxAtk >= .35) || needPurity {
-		var maxSupp float32
-		for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
-			if v2[d] > maxSupp {
-				maxSupp = v2[d]
-			}
-		}
-		if v2[DimCrawlerBotSignal] > maxSupp {
-			maxSupp = v2[DimCrawlerBotSignal]
-		}
-		if v2[DimBenignConfigSysSignal] > maxSupp {
-			maxSupp = v2[DimBenignConfigSysSignal]
-		}
-		if maxSupp < .35 {
-			if projection == fullProjection {
-				breakout := math.Max(
-					math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
-					math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
-				)
-
-				v2[Dim2xMultiPrimConfirm] = clamp01(math.Sqrt(float64(maxAtk)*math.Max(breakout, 0.45)) * (1.0 - float64(maxSupp)))
-				if (v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70) && v2[Dim2xMultiPrimConfirm] < 0.76 {
-					v2[Dim2xMultiPrimConfirm] = 0.76
-				}
-			}
-			if maxAtk >= 0.70 {
-				v2[DimAlphaIdentPurity] *= 0.15
-			}
-		}
-		if projection == fullProjection && len(morphSrc) <= 20 && maxAtk >= 0.65 && maxSupp < 0.30 {
-			v2[Dim2xShortProbeRisk] = 0.90
-		}
-	}
-	// ==================== Grey-Box Spectrum [40..47] & Opaque Sketch [48..59] ====================
-	if zeroChains {
-		bg = nil
-	}
-	var base64 *[SketchDimCount]float32
-	if ws.cv.b64Len >= 6 {
-		base64 = &preFocusB64Sketch
-	}
-	// The scanner state may now describe only a localized subspan.
-	if len(morphSrc) != len(seg) {
-		pending = nil
-	}
-	projectSpectrum(v2, st, n, bg, decViewActive, base64, pending)
-	return primitives
+	return documentScores{regexRuleScore, cfgLogScore}
 }
 
 var nonScalarBytes = func() [4]uint64 {
