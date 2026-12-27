@@ -18,7 +18,7 @@ type rankPlan struct {
 // Enforce the same gates used by the auxiliary projectors. An undecided
 // question must be resolved before this input can be ranked.
 func (p rankPlan) auxiliary(st *ragel.StreamStats, a ragel.ActionFacts) bool {
-	if mayHaveGhostBits(st.RawByteMask) ||
+	if needsNarrowing(st) ||
 		possibleRankClassical(st.BytesTotal, &st.RawTrim, &st.RawByteMask, classicalExclusions(a, ragel.TrackRaw, p.flags)) ||
 		possibleRankDocument(st.BytesTotal, st.Spaces, &st.RawTrim, &st.RawByteMask) {
 		return true

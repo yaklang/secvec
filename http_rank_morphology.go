@@ -131,7 +131,7 @@ func resolveMorphology(st *ragel.StreamStats, fx fielddecision.Effects, width, l
 	if possibleRankDocument(width, st.Spaces, &st.RawTrim, &st.RawByteMask) {
 		c |= needRawDocument
 	}
-	if mayHaveGhostBits(st.RawByteMask) && !knownPercentLayer(st, limit) {
+	if needsNarrowing(st) && !knownPercentLayer(st, limit) {
 		c |= needNarrowing
 	}
 	if possibleRankClassical(width, &st.RawTrim, &st.RawByteMask, absentEffects(fx, false, raw)) {

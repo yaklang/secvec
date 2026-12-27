@@ -309,39 +309,48 @@ const (
 		(uint64(1) << ('{' - 64)) | (uint64(1) << ('|' - 64)) | (uint64(1) << ('}' - 64)) | (uint64(1) << ('~' - 64))
 )
 
-func inspectGhostBitsWithStats(raw []byte, isFilename, allowHeaderCRLF bool, st *ragel.StreamStats) (ghostBitsMatch, bool) {
-	if len(raw) < 4 || len(raw) > 65536 {
-		return ghostBitsMatch{}, false
+// needsNarrowing is a proof about a complete wire spelling. It must
+// not be used for a private view or a truncated observation.
+func needsNarrowing(st *ragel.StreamStats) bool {
+	if st.BytesTotal < 4 || st.BytesTotal > 65536 {
+		return false
 	}
+	m := st.RawByteMask
+	if !mayHaveGhostBits(m) {
+		return false
+	}
+	// Fast exit for pure-% URL-encoded or JSON \"/\/-escaped ASCII strings already fully normalized by minirehs
+	// (allows '&' parameter separators when '#' is absent so '&#' numeric entities cannot exist, and allows
+	// \" or \/ in raw when NormByteMask has no remaining '\\' and HexUniEsc == 0).
+	if st.HasDecoded && st.BytesTotal <= 8192 && m[3]&^uint64(0xf) == 0 &&
+		st.NormByteMask[1]&(uint64(1)<<('\\'-64)) == 0 &&
+		m[0]&(uint64(1)<<'&'|uint64(1)<<'#') != (uint64(1)<<'&'|uint64(1)<<'#') &&
+		st.NormByteMask[3]&^uint64(0xf) == 0 && st.NormByteMask[0]&(uint64(1)<<'%') == 0 &&
+		st.NestedLayers == 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 {
+		return false
+	}
+	// A single complete layer also proves an ordinary percent view
+	// when every '%' accounted for exactly one triplet and each
+	// triplet became exactly one byte. No %u, nested %, high lead,
+	// backslash escape or numeric HTML entity can remain a candidate.
+	if st.HasDecoded && st.NestedLayers == 1 && st.BytesTotal <= 8192 &&
+		st.URLEncBytes > 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 &&
+		(m[2]|m[3]|st.NormByteMask[2]|st.NormByteMask[3]) == 0 &&
+		m[1]&(1<<('\\'-64)) == 0 && m[0]&(1<<'&'|1<<'#') != (1<<'&'|1<<'#') &&
+		st.NormByteMask[0]&(1<<'%') == 0 {
+		if n := int(st.Freq['%']); st.URLEncBytes == 3*n && st.BytesTotal-st.NormLen == 2*n {
+			return false
+		}
+	}
+	return true
+}
+
+func inspectGhostBitsWithStats(raw []byte, isFilename, allowHeaderCRLF bool, st *ragel.StreamStats) (ghostBitsMatch, bool) {
 	if st != nil && st.BytesTotal == len(raw) {
-		m := st.RawByteMask
-		if !mayHaveGhostBits(m) {
+		if !needsNarrowing(st) {
 			return ghostBitsMatch{}, false
 		}
-		// Fast exit for pure-% URL-encoded or JSON \"/\/-escaped ASCII strings already fully normalized by minirehs
-		// (allows '&' parameter separators when '#' is absent so '&#' numeric entities cannot exist, and allows
-		// \" or \/ in raw when NormByteMask has no remaining '\\' and HexUniEsc == 0).
-		if st.HasDecoded && len(raw) <= 8192 && m[3]&^uint64(0xf) == 0 &&
-			st.NormByteMask[1]&(uint64(1)<<('\\'-64)) == 0 &&
-			m[0]&(uint64(1)<<'&'|uint64(1)<<'#') != (uint64(1)<<'&'|uint64(1)<<'#') &&
-			st.NormByteMask[3]&^uint64(0xf) == 0 && st.NormByteMask[0]&(uint64(1)<<'%') == 0 &&
-			st.NestedLayers == 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 {
-			return ghostBitsMatch{}, false
-		}
-		// A single complete layer also proves an ordinary percent view
-		// when every '%' accounted for exactly one triplet and each
-		// triplet became exactly one byte. No %u, nested %, high lead,
-		// backslash escape or numeric HTML entity can remain a candidate.
-		if st.HasDecoded && st.NestedLayers == 1 && len(raw) <= 8192 &&
-			st.URLEncBytes > 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 &&
-			(m[2]|m[3]|st.NormByteMask[2]|st.NormByteMask[3]) == 0 &&
-			m[1]&(1<<('\\'-64)) == 0 && m[0]&(1<<'&'|1<<'#') != (1<<'&'|1<<'#') &&
-			st.NormByteMask[0]&(1<<'%') == 0 {
-			if n := int(st.Freq['%']); st.URLEncBytes == 3*n && len(raw)-st.NormLen == 2*n {
-				return ghostBitsMatch{}, false
-			}
-		}
-		return inspectGhostBitsMasked(raw, isFilename, allowHeaderCRLF, m, st.BytesTotal)
+		return inspectGhostBitsMasked(raw, isFilename, allowHeaderCRLF, st.RawByteMask, st.BytesTotal)
 	}
 	return inspectGhostBitsMasked(raw, isFilename, allowHeaderCRLF, [4]uint64{}, -1)
 }
