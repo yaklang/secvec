@@ -206,7 +206,7 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 		for k := 0; k < cnt; k++ {
 			ws := bws.ws[k]
 			if httpBatch != nil && httpBatch.views != nil {
-				httpBatch.views.fields[chunkItems[k].idx].capture(ws.sc)
+				httpBatch.views.fields[chunkItems[k].idx].capture(ws.sc.ViewRelation())
 			}
 			raw := chunkData[k]
 			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}

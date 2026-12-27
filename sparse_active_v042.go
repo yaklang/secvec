@@ -739,7 +739,7 @@ func (w *HTTPRegionWorkspace) skipZeroSignalValueStats(index, rawLen int, loc Pa
 			}
 			probeMeta := w.views.fields[index]
 			if st != nil {
-				probeMeta.capture(w.embed.sc)
+				probeMeta.capture(w.embed.sc.ViewRelation())
 			}
 			probeMeta.shape, probeMeta.fit = fieldShape(&bv)
 			w.probe.offer(index, score, 0, rawLen, &probeMeta, &bv, win)
@@ -1687,7 +1687,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 		}
 		isCleanJSONEsc := f.loc == LocBody && meta.container == httpJSON && meta.quotedRecord &&
 			st.URLEncBytes == 0 && st.Backslashes > 0 && st.Backslashes == int(meta.layoutEscapes)
-		isCleanSingleURL := ((st.SingleLayerURL && meta.layers <= 1 && st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3)) ||
+		isCleanSingleURL := step.SingleLayer || ((st.SingleLayerURL && meta.layers <= 1 && st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3)) ||
 			(f.loc == LocCookie && isCleanSingleLayerCookieURL(raw, meta, st))) &&
 			st.Backslashes == 0 &&
 			(st.URLEncBytes >= 3 || st.QueryPlusDecoded) &&
@@ -1772,7 +1772,7 @@ func (w *HTTPRegionWorkspace) trySkipPostC99ZeroSignal(index int, raw []byte) (u
 	isVerifiedCleanFastScalar := len(view) == 1 && (view[0] == '/' || view[0] == '-')
 	isVerifiedCleanCookieStruct := false
 	if f.loc == LocCookie && !isCookiePair && len(view) >= 2 && len(view) <= 4096 &&
-		st.Backslashes == 0 && (!hasNorm || isCleanSingleLayerCookieURL(raw, meta, st)) {
+		st.Backslashes == 0 && (!hasNorm || step.SingleLayer || isCleanSingleLayerCookieURL(raw, meta, st)) {
 		if (len(view) == 2 && view[0] == '{' && view[1] == '}') ||
 			(isPureCleanCookiePipeMask(vm) && !fieldPrototype(sc, hasNorm, view, vm)) ||
 			(len(view) >= 5 &&

@@ -1328,7 +1328,9 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 	if w.execution != nil {
 		w.traceLane(i, sc)
 	}
-	meta.capture(sc)
+	if (sc.Stats.HasDecoded || sc.Stats.Freq['%'] != 0) && (w.postCache.index != i || !w.postCache.cookie.Captured) {
+		meta.capture(sc.ViewRelation())
+	}
 	// A JSON scalar with a literal percent can reach both the generic and
 	// named record consumers, even without a complete percent escape.
 	if w.context.screen && n == sc.Stats.BytesTotal &&

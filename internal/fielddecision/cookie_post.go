@@ -24,9 +24,9 @@ type CookieLane struct {
 }
 
 type CookieStep struct {
-	Stage                  CookieStage
-	RawShape, DecodedShape bool
-	MorphChecked           bool
+	Stage                               CookieStage
+	RawShape, DecodedShape              bool
+	MorphChecked, Captured, SingleLayer bool
 }
 
 func (f CookieLane) Next() CookieStep {
@@ -64,4 +64,20 @@ func (f CookieSpelling) Settle(step CookieStep, e Effects) bool {
 		Length: f.Width, Forms: f.Forms, ValidAlphabet: f.ValidAlphabet,
 		Pipe: f.Pipe, Padding: f.Padding, Separator: f.Separator, AllowSensor: true,
 	}).Accept()
+}
+
+// CookieTransform describes transport evidence only. In particular a
+// replacement of a query plus does not prove a percent-encoded view.
+type CookieTransform struct {
+	RawWidth, ViewWidth, PercentSigns, URLBytes, Depth    int
+	Active, SingleURL, Plus, RawPlus, Residual, Backslash bool
+}
+
+// Layer proves the exact, ordinary one-layer case. A false result does
+// not exclude a second spelling or settle a more permissive grammar.
+func (v CookieTransform) Layer() bool {
+	return v.Active && v.ViewWidth > 0 && v.Depth <= 1 &&
+		!v.Residual && !v.Backslash && v.URLBytes >= 3 &&
+		v.RawWidth-v.ViewWidth == 2*(v.URLBytes/3) &&
+		(v.SingleURL || !v.Plus && !v.RawPlus && v.URLBytes == 3*v.PercentSigns)
 }

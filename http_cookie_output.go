@@ -54,10 +54,24 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 	if !ok {
 		return
 	}
-	// Keep high-byte and incomplete cases pending until all requested
-	// transforms have committed. No inference from a zeroed track.
-	if t.Decoded || v.High != 0 || t.URLBytes != 0 {
+	// A decoded view can satisfy the transport obligation while still
+	// requiring a distinct lexical projection and decision.
+	if v.High != 0 || !t.Decoded && t.URLBytes != 0 {
 		return
+	}
+	var layer bool
+	if t.Decoded {
+		d, committed := out.Profile(ragel.TrackDecoded)
+		if !committed || d.High != 0 {
+			return
+		}
+		layer = (fielddecision.CookieTransform{
+			RawWidth: n, ViewWidth: d.Width, Depth: t.Depth, PercentSigns: t.PercentSigns, URLBytes: t.URLBytes,
+			Active: t.Decoded, SingleURL: t.SingleURL, Plus: t.Plus, RawPlus: maskHas(&v.Mask, '+'), Residual: maskHas(&d.Mask, '%'), Backslash: t.Backslashes != 0,
+		}).Layer()
+		if !layer {
+			return
+		}
 	}
 	env, known := out.Envelope(ragel.TrackRaw)
 	if !known {
@@ -69,12 +83,16 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 		!(m.argument == ragel.SyntaxSQL && n >= 6 && markers&cookieNumberLead != 0)
 	next = (fielddecision.CookieLane{
 		Width: n, Effects: fx,
-		Fault:           m.fault || n > limit || t.PercentSigns != 0,
+		Fault:           m.fault || n > limit || t.PercentSigns > t.URLBytes/3,
 		UnsupportedRole: requiresRole,
 		InvalidText: t.Null != 0 || t.Control != 0 || !v.UTF8 || t.Fences || t.Comments != 0 || t.UnicodeEscapes != 0 ||
 			t.Entities != 0 || t.UnicodeEvents != 0 || (v.Mask[0]&0xffffffff) != 0 || (v.Mask[1]>>63) != 0,
 		BlockedPrefix: env.LastByte == '#' || n >= 4 && m.wireForm&formTransferPrefix != 0 && !(n >= 12 && markers&cookieEnvelope != 0),
 	}).Next()
+	if layer {
+		next.SingleLayer = true
+		return
+	}
 	if next.Stage != fielddecision.CookieInspect || m.nameBinding == 0 || m.nameBinding.affectsValue() ||
 		m.attachment || t.Backslashes != 0 || n < 5 || n > 4096 {
 		return
@@ -124,6 +142,12 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 		i >= w.sampling.active && w.trace == nil && w.wireTrace == nil && w.probe == nil {
 		var fit float32
 		r.step, fit = cookieOutputStep(out, r.effects, m.cookieContext(), w.decodeLimit())
+		if r.step.SingleLayer {
+			if relation, ok := out.Relation(); ok {
+				m.capture(relation)
+				r.step.Captured = true
+			}
+		}
 		if r.step.Stage == fielddecision.CookieSettled {
 			r.ready = false
 			w.batchStart = i + 1
