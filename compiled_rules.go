@@ -1519,7 +1519,20 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 //
 // Performance Invariant (enforced at compile time):
 //   - prog.Info().NumAlwaysOn == 0 (all patterns require >=2B literal prefix triggers)
-func mustCompileRulesEngine() *payloadRulesEngine {
+//
+// compiledVocabulary contains declarations and immutable artifacts only.
+// Binding it to an input cursor is a separate operation. Compiling once
+// also isolates the declaration collector from concurrent worker setup.
+type compiledVocabulary struct {
+	program *ragel.Program
+	spec    *embedRulesSpec
+	reject  identRejectTable
+	words   *ragel.WordPlan
+}
+
+var fieldVocabulary = sync.OnceValue(compileVocabulary)
+
+func compileVocabulary() *compiledVocabulary {
 	spec := &embedRulesSpec{}
 	gc := newGatePatternCollector()
 
@@ -1551,6 +1564,12 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		panic(fmt.Sprintf("secvec: Teddy-M3 SIMD invariant violated: expected 0 always-on patterns, got %d (ids=%v)", info.NumAlwaysOn, badIDs))
 	}
 
+	return &compiledVocabulary{program: prog, spec: spec, reject: gc.identRejectPairs, words: compileIdentifierPlan(&gc.identRejectPairs)}
+}
+
+func mustCompileRulesEngine() *payloadRulesEngine {
+	v := fieldVocabulary()
+	prog, spec := v.program, v.spec
 	return &payloadRulesEngine{
 		wordReject:        prog.DecisionFlags(wordRejectFlags(&spec.flags)),
 		wordSlots:         wordSlotMask(&spec.slots),
@@ -1558,8 +1577,8 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		primitiveFlags:    primitiveFlagMask(&spec.flags),
 		corroboratedFlags: corroboratedFlagMask(&spec.flags),
 		prog:              prog,
-		identRejectPairs:  gc.identRejectPairs,
-		identifierWords:   compileIdentifierPlan(&gc.identRejectPairs),
+		identRejectPairs:  v.reject,
+		identifierWords:   v.words,
 		ids:               spec.ids,
 		flags:             spec.flags,
 		slots:             spec.slots,
