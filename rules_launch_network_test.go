@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 func TestLaunchNetworkRoles(t *testing.T) {
@@ -156,4 +157,15 @@ func TestPlainURLLayerExclusions(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Project the same compiled target role used by a complete field.
+func processDestination(b []byte) bool {
+	entry, ok := fieldplan.OperandPhrases().Entry("transfer-client")
+	if !ok {
+		return false
+	}
+	r := entry.Start()
+	f := r.Feed(b, true)
+	return f.Status == 0 && f.Output&fieldplan.PhraseTarget != 0
 }

@@ -143,24 +143,11 @@ const (
 	launchProgram launchPhase = iota
 	launchDuration
 	launchSignal
-	launchTransfer
-	launchMethod
-	launchData
-	launchDestination
-	launchPipe
-	launchReceiver
-	launchCopy
-	launchCopyPipe
-	launchStdin
 	launchOption
 	launchOperand
 	launchDelay
 	launchHost
 	launchPort
-	launchSave
-	launchAnd
-	launchFileReceiver
-	launchFile
 	launchArguments
 	launchPhrase
 	launchShellTail
@@ -179,7 +166,7 @@ type launchState struct {
 	quote                 byte
 	wrapped               bool
 	closed                bool
-	output, outputEnd     uint16
+	output                uint16
 	settingAt, settingEnd uint16
 	phrase                ragel.PhraseReader
 	args                  launchArgs
@@ -221,11 +208,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 			s.quote, s.closed = 0, true
 			return true
 		}
-		return s.phase != launchTransfer || ch != ' ' && ch != '\t' && ch != '|'
-	}
-	if s.phase == launchAnd {
-		s.phase, s.start = launchFileReceiver, i+1
-		return ch == '&'
+		return true
 	}
 	if s.closed && !launchSeparator(ch) {
 		return false
@@ -253,25 +236,14 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 			return false
 		}
 		s.start, s.closed = i+1, false
-		if ch == '|' {
-			if s.phase == launchArguments && s.args.downloadPipe(b) {
-				s.phase = launchPipe
-			}
-			if s.phase != launchPipe && s.phase != launchCopyPipe {
-				return false
-			}
-			s.phase = launchReceiver
-		} else if ch == ';' || ch == '&' {
-			if s.phase != launchPipe || s.outputEnd == 0 {
-				return false
-			}
-			s.phase = launchFileReceiver
-			if ch == '&' {
-				s.phase = launchAnd
-			}
+		if ch == '|' && s.phase == launchArguments && s.args.downloadPipe(b) {
+			s.phase, s.role = launchPhrase, launchPipeline
+			s.phrase = fieldplan.ReceiverEntry().Start()
+			return true
 		}
+		return ch == ' ' || ch == '\t'
 	case '`':
-		return s.phase == launchTransfer || s.phase == launchData
+		return false
 	case '#', '\\':
 		return ch != '#' && (s.phase == launchArguments || s.phase == launchProgram && i >= 2 && b[1] == ':')
 	default:
@@ -280,17 +252,14 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		switch s.phase {
 		case launchDuration:
 			return jsonDigit(ch) || i == s.start && ch == '-' || i == s.start+1 && ch == 's' && b[i-1] == '-'
-		case launchTransfer:
-			if b[s.start] == '-' {
-				return isASCIIAlphaByte(ch) || ch == '-'
-			}
 		}
 	}
 	return true
 }
 
 func (s *launchState) OnEOF(c *ragel.ActionCtx) {
-	if s.phase == launchArguments && c.Track() == ragel.TrackDecoded && (s.args.name == "zip" || s.args.name == "sendmail" || s.args.name == "curl_config") {
+	if c.Track() == ragel.TrackDecoded && (s.phase == launchArguments && (s.args.name == "zip" || s.args.name == "sendmail") ||
+		s.phrase.Active() && s.phrase.Facts().Entered&fieldplan.PhraseOriginalCase != 0) {
 		// Case selects the operation, so a search spelling is insufficient.
 		if s.originalLaunch(c) {
 			c.SetReg(s.result, s.role)
@@ -321,7 +290,12 @@ func (s *launchState) complete(b []byte) bool {
 	}
 	if s.phase == launchPhrase {
 		result := s.phrase.Facts()
-		return result.Status == 0 && result.Output&fieldplan.PhraseComplete != 0
+		if result.Status != 0 || result.Output&fieldplan.PhraseComplete == 0 {
+			return false
+		}
+		role, status := committedArgument(result.Output)
+		s.role = role
+		return status == 0
 	}
 	if !s.word(b, b[s.start:]) {
 		return false
@@ -332,7 +306,7 @@ func (s *launchState) complete(b []byte) bool {
 	if s.phase == launchShellTail {
 		return fieldplan.TokenUnit(b[s.output:]).HasAny(fieldplan.UnitOperation)
 	}
-	return s.phase == launchDone || s.phase == launchStdin
+	return s.phase == launchDone
 }
 
 func (s *launchState) validSource(raw []byte) bool {
@@ -367,12 +341,9 @@ func programBase(b []byte) []byte {
 }
 
 func (s *launchState) word(b, w []byte) bool {
-	literal := w[0] == '\''
 	quoted := w[0] == '\'' || w[0] == '"'
 	if quoted {
-		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer &&
-			s.phase != launchArguments && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile &&
-			s.phase != launchData && s.phase != launchDestination {
+		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchArguments && s.phase != launchRoot {
 			return false
 		}
 		w = w[1 : len(w)-1]
@@ -472,10 +443,6 @@ func (s *launchState) word(b, w []byte) bool {
 		}
 		s.program = head.Role
 		s.phase = launchOption
-		if s.program == "transfer" {
-			s.args.name = head.Dialect
-			s.phase = launchTransfer
-		}
 		return s.program != "" || s.beginNative(w, false)
 	case launchSignal:
 		if len(w) > 8 {
@@ -504,102 +471,6 @@ func (s *launchState) word(b, w []byte) bool {
 	case launchDelay:
 		s.phase, s.role = launchDone, launchCommand
 		return delayValue(w)
-	case launchMethod:
-		s.phase = launchTransfer
-		return eqFoldASCII(w, "post") || eqFoldASCII(w, "put") || eqFoldASCII(w, "patch")
-	case launchData:
-		s.phase = launchDestination
-		return !literal && processOutput(w)
-	case launchDestination:
-		s.phase, s.role = launchDone, launchAddress
-		return (sliceHasPrefixASCII(w, "http://") || sliceHasPrefixASCII(w, "https://")) && browserAuthority(w)
-	case launchTransfer:
-		// Keep option offsets until the first non-option. A configuration
-		// stream has different operand roles from a pipeline or URL.
-		if s.args.name == "curl" && !quoted {
-			if string(w) == "/dev/stdin" || string(w) == "/dev/fd/0" || string(w) == "-" {
-				s.args.name, s.args.posix = "curl_config", true
-				s.phase, s.role = launchArguments, launchCommand
-				return s.args.add(w, s.start)
-			}
-			if w[0] == '-' {
-				s.args.add(w, s.start)
-			}
-		}
-		if w[0] == '-' {
-			if s.args.name == "curl" {
-				switch string(w) {
-				case "-X", "--request":
-					s.phase = launchMethod
-				case "-d", "--data", "--data-raw", "--data-binary":
-					s.phase = launchData
-				}
-			}
-			return !quoted
-		}
-		var host []byte
-		switch {
-		case sliceHasPrefixASCII(w, "http://"):
-			host = w[7:]
-		case sliceHasPrefixASCII(w, "https://"):
-			host = w[8:]
-		}
-		if !literal && (processAddress(w) || len(host) > 0 && processDestination(w)) {
-			s.phase, s.role = launchDone, launchAddress
-			return true
-		}
-		// At EOF the transfer itself can be complete. Otherwise keep
-		// consuming its pipeline and require a matching receiver.
-		if len(host) > 0 && (s.start+len(w) == len(b) || quoted && s.start+len(w)+2 == len(b)) && transferProbe(host) {
-			s.phase, s.role = launchDone, launchAddress
-			return true
-		}
-		s.phase = launchPipe
-		return len(host) > 0 && (isASCIIAlphaByte(host[0]) || jsonDigit(host[0]))
-	case launchPipe:
-		if s.outputEnd != 0 || quoted || string(w) != "-o" && string(w) != "-O" && string(w) != "--output" && string(w) != "--output-document" {
-			return false
-		}
-		s.phase = launchSave
-		return true
-	case launchSave:
-		if len(w) < 2 || !fieldplan.TokenUnit(w).HasAny(fieldplan.UnitFile) || w[len(w)-1] == '/' {
-			return false
-		}
-		s.output = uint16(s.start)
-		if quoted {
-			s.output++
-		}
-		s.outputEnd, s.phase = s.output+uint16(len(w)), launchPipe
-		return true
-	case launchFile:
-		s.phase = launchDone
-		return s.outputEnd != 0 && string(b[s.output:s.outputEnd]) == string(w)
-	case launchCopy:
-		s.phase = launchCopyPipe
-		return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitStage)
-	case launchReceiver, launchFileReceiver:
-		if s.phase == launchReceiver && string(w) == "tee" {
-			s.phase = launchCopy
-			return true
-		}
-		if s.phase == launchReceiver && (eqFoldASCII(w, "cmd.exe") || eqFoldASCII(w, "powershell.exe") || eqFoldASCII(w, "pwsh.exe")) {
-			s.role, s.phase = launchPipeline, launchDone
-			return true
-		}
-		switch fieldplan.ProgramClass(w) {
-		case "shell", "python", "perl", "php", "ruby", "node", "lua":
-			if s.phase == launchFileReceiver {
-				s.phase = launchFile
-			} else {
-				s.phase = launchStdin
-			}
-			s.role = launchPipeline
-			return true
-		}
-	case launchStdin:
-		s.phase = launchDone
-		return string(w) == "-" || string(w) == "-s"
 	case launchOption:
 		switch s.program {
 		case "windows":

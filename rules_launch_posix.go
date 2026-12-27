@@ -11,8 +11,6 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 	n := len(w)
 	last := w[n-1]
 	switch a.name {
-	case "curl_config":
-		return streamConfiguration(w)
 	case "office":
 		return remoteDocumentConversion(w)
 	case "loader", "shared_library", "python_path", "node_module", "ruby_module", "java_agent", "bash_startup", "git_ssh":

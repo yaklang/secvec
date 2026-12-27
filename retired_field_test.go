@@ -27,6 +27,7 @@ func checkRetiredFieldSource(name string, src []byte) error {
 		case *ast.FuncDecl:
 			switch v.Name.Name {
 			case "launchReceiverIs", "inlineOperand", "processAPI", "beginTool", "endpointTool", "dnsRecordType", "shellOption", "shellHead", "acceptOption", "acceptOperation", "accessFile",
+				"streamConfiguration", "processDestination", "processAddress", "transferProbe",
 				"commandFile", "stagedFile", "nativePath", "nativeName", "variableName",
 				"decimalWord", "shellOperation", "shellSetting", "simpleKeyPath", "stagedNativeFile":
 				return fmt.Errorf("retired field operation %s", v.Name.Name)

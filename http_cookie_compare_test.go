@@ -10,10 +10,8 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-// Supply only stationery terms to the production span composer. The
-// legacy word reducer sees the two independent book labels, never an
-// executable expression. Compare the projected interval with its own
-// definition of quotation and case-sensitive raw spelling.
+// The generated labels determine the expected answer independently.
+// Check the compiled reference, the stream and the batch against it.
 func TestCookieLinkedBookLabels(t *testing.T) {
 	head, err := fieldplan.CompileWireForms(`paper[ \t]`).WithOutputs(cookieplan.LinkedPrefix | 1<<(cookieplan.Launch-cookieplan.Simple))
 	if err != nil {
@@ -36,6 +34,14 @@ func TestCookieLinkedBookLabels(t *testing.T) {
 		equal bool
 	}
 	var records []record
+	word := &ragel.PhraseWords{Quotes: "'\""}
+	binding, err := ragel.CompilePhrase(ragel.PhraseSpec{MaxBytes: 512, Separators: " \t", States: []ragel.PhraseState{
+		{Name: "title", Words: word, Reference: ragel.RememberWord, Rules: []ragel.PhraseRule{{Pattern: fieldplan.FilePattern, Next: "author"}}},
+		{Name: "author", Words: word, Reference: ragel.RequireSameWord, Rules: []ragel.PhraseRule{{Pattern: fieldplan.FilePattern, Output: 1}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, pad := range []string{"", " ", "\t\t"} {
 		for _, a := range []string{"", "'", `"`} {
 			for _, b := range []string{"", "'", `"`} {
@@ -45,13 +51,14 @@ func TestCookieLinkedBookLabels(t *testing.T) {
 					before := "paper " + pad + "album\tnote " + pad
 					after := before + left + pad + "~" + pad + "owner\t"
 					text := after + right
-					raw := []byte(text)
-					v := launchState{phase: launchSave, start: len(before)}
-					if !v.word(raw, raw[len(before):len(before)+len(left)]) {
-						t.Fatal("rejected book label")
+					equals := name == "/Blue"
+					v := binding.Start()
+					v.Feed([]byte(left+" "), false)
+					got := v.Feed([]byte(right), true)
+					if got.Status != 0 || (got.Output == 1) != equals {
+						t.Fatalf("book label %d", len(records))
 					}
-					v.phase, v.start = launchFile, len(after)
-					records = append(records, record{text, v.word(raw, raw[len(after):])})
+					records = append(records, record{text, equals})
 				}
 			}
 		}
@@ -144,10 +151,18 @@ func TestCookieLinkedEvidenceScope(t *testing.T) {
 		for _, path := range []string{"", "/bin/", "/usr/bin/"} {
 			label := path + w
 			token := []byte(label)
-			first := launchState{phase: launchProgram}
-			wantHead := first.word(token, token) && first.phase == launchTransfer
-			next := launchState{phase: launchFileReceiver}
-			expected := next.word(token, token) && next.phase == launchFile
+			role := fieldplan.ProgramClass(token)
+			wantHead := role == "transfer"
+			expected := false
+			switch role {
+			case "shell", "python", "perl", "php", "ruby", "node", "lua":
+				expected = true
+			}
+			v := fieldplan.ReceiverEntry().Start()
+			proof := v.Feed(token, true)
+			if proof.Status != 0 || (proof.Output&fieldplan.PhrasePipeline != 0) != expected {
+				t.Fatal("receiver continuation differs from the independent role list")
+			}
 			if (receiver.Classify(token) != 0) != expected {
 				t.Fatal("receiver vocabulary differs from the original word class")
 			}

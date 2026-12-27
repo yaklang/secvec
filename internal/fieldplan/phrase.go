@@ -11,6 +11,7 @@ const (
 	PhraseExpression
 	PhraseAddress
 	PhrasePipeline
+	PhraseTarget
 )
 
 func quotedWhole(body string) string {
@@ -56,6 +57,7 @@ func compileOperandPhrases() *ragel.PhrasePlan {
 	states := withInputs(withCallStates(operandStates()))
 	states = withToolStates(states)
 	states = withNetworkStates(states)
+	states = withTransferStates(states)
 	states = withNativeStates(states)
 	p, err := ragel.CompilePhrase(ragel.PhraseSpec{MaxBytes: 512, Reject: string(reject), Separators: " \t", States: withPhraseScopes(states)})
 	if err != nil {

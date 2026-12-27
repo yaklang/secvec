@@ -22,7 +22,11 @@ func phraseRole(o ragel.FlowOutput, v ragel.ViewFacts) (int32, ragel.GrammarStat
 	if !ok || f.Status != 0 || f.Output&fieldplan.PhraseComplete == 0 {
 		return 0, f.Status
 	}
-	switch f.Output & (fieldplan.PhrasePipeline | fieldplan.PhraseExpression | fieldplan.PhraseAddress) {
+	return committedArgument(f.Output)
+}
+
+func committedArgument(output uint64) (int32, ragel.GrammarStatus) {
+	switch output & (fieldplan.PhrasePipeline | fieldplan.PhraseExpression | fieldplan.PhraseAddress) {
 	case fieldplan.PhrasePipeline:
 		return fielddecision.PipelineArgument, 0
 	case fieldplan.PhraseExpression:
