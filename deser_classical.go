@@ -11,6 +11,7 @@ import (
 
 	"github.com/klauspost/compress/flate"
 	"github.com/klauspost/compress/gzip"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // SerializedContentFlags identifies format-verified serialized object or archive
@@ -314,11 +315,7 @@ func (facts literalEvidence) projectClassical(raw []byte, mask [4]uint64, allowS
 	return facts.classicalPlanFixed(raw, 0, allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0, views)
 }
 
-// Order matches the six dynamic bits following the fixed prefix bits.
-var b64DynamicPrefixes = [...]struct{ first, second, lo, hi byte }{
-	{'g', 'A', 'E', 'X'}, {'B', 'A', 'g', 'j'}, {'e', 'A', 'E', 'H'},
-	{'e', 'F', '4', '7'}, {'e', 'J', 'w', 'z'}, {'e', 'N', 'o', 'r'},
-}
+var b64DynamicPrefixes = fieldplan.EncodedRanges()
 
 // Prefix pairs are derived from the same table as the byte matcher.
 var encodedPrefixes = func() (pairs [][2]byte) {
@@ -336,7 +333,7 @@ var encodedPrefixes = func() (pairs [][2]byte) {
 		}
 	}
 	for _, p := range b64DynamicPrefixes {
-		pairs = append(pairs, [2]byte{p.first, p.second})
+		pairs = append(pairs, [2]byte{p.First, p.Second})
 	}
 	return pairs
 }()
@@ -2101,27 +2098,7 @@ func hasBase64JavaGadgetMarker(decoded []byte) bool {
 	return javaBase64FactoriesTerms.ContainsAny(decoded)
 }
 
-var b64FixedPrefixes = [...][]byte{
-	[]byte("H4sI"),    // Gzip 0x1f 0x8b 0x08 (all FLG/MTIME/XFL variants)
-	[]byte("rO0AB"),   // Java 0xac 0xed 0x00 0x05
-	[]byte("clO0AB"),  // Prefixed Java stream
-	[]byte("AAEAAAD"), // .NET BinaryFormatter
-	[]byte("/wEP"),    // .NET ViewState LosFormatter
-	[]byte("/wEW"),    // .NET ViewState variant
-	[]byte("Y29z"),    // Pickle v0 "cos"
-	[]byte("Y3Bv"),    // Pickle v0 "cposix"
-	[]byte("Y3N1"),    // Pickle v0 "csubprocess"
-	[]byte("Y2J1"),    // Pickle v0 "cbuiltins"
-	[]byte("Y19f"),    // Pickle v0 "c__builtin__"
-	[]byte("Y29w"),    // Pickle v0 "coperator"
-	[]byte("Y3Vy"),    // Pickle v0 "curllib"
-	[]byte("KGRw"),    // Pickle v0 "(dp"
-	[]byte("KGxw"),    // Pickle v0 "(lp"
-	[]byte("KGlv"),    // Pickle v0 "(io..."
-	[]byte("HByb3Rv"), // CRS 944300 raw classdesc fragment ("...\x1cprototypeclonefactory")
-	[]byte("aW52b2tlcnRyYW5zZm9ybWVy"),
-	[]byte("Y19v"), // Pickle v0 "c_o..." ("c_operator", "c_os")
-}
+var b64FixedPrefixes = fieldplan.EncodedPrefixes()
 
 type b64FixedEntry struct {
 	prefix []byte
@@ -2207,7 +2184,7 @@ func findBase64DeserCandidateIdxWithFixed(s []byte, startOff, limit int, allowDy
 			if dynBits != 0 && i <= 4096 {
 				c2 := s[i+2]
 				for j, p := range b64DynamicPrefixes {
-					if dynBits&(1<<j) != 0 && c0 == p.first && c1 == p.second && c2 >= p.lo && c2 <= p.hi && !isMidBase64Stream(s, i) {
+					if dynBits&(1<<j) != 0 && c0 == p.First && c1 == p.Second && c2 >= p.Lo && c2 <= p.Hi && !isMidBase64Stream(s, i) {
 						return i
 					}
 				}

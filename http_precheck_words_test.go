@@ -81,7 +81,7 @@ func TestHTTPPreWordDeclarations(t *testing.T) {
 			if s.Feed(b, true, func(w ragel.WordFacts) bool { f = w; return true }) != 0 ||
 				!f.Final || f.Start != 0 || f.End != 2 ||
 				(f.Prefix != 0) != isStage0Blocked2CharWord(b[0], b[1]) ||
-				(f.Whole != 0) != isShortCommandActionWord(b) ||
+				(f.Whole != 0) != (len(b) >= 2 && len(b) <= 10 && fieldplan.ActionForms().Classify(b) != 0) ||
 				int(f.Exact) != p.Simple.Lookup(b) {
 				t.Fatalf("declaration mismatch on pair %d/%d", i, j)
 			}

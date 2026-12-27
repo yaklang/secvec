@@ -287,8 +287,8 @@ func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
 
 // An all-letter UUID is valid. The shorter digest forms require at
 // least one digit. Both constraints are resolved on the same transition.
-var digestForms = fieldplan.CompileWireForms("[0-9a-fA-F]+", "[a-fA-F]+")
-var canonicalUUID = fieldplan.CompileWireForms("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+var digestForms = fieldplan.CompileWireForms(fieldplan.HexWordPattern, fieldplan.LetterWordPattern)
+var canonicalUUID = fieldplan.CompileWireForms(fieldplan.UUIDPattern)
 
 var digestPresence = digestForms.CompilePresence(3)
 

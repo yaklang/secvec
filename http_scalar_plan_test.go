@@ -3,13 +3,14 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"strings"
 	"testing"
 )
 
 func TestScalarFormsSharing(t *testing.T) {
-	tables := fieldplan.HTTPWords()
+	tables := fieldplan.HTTPScalars()
 	for _, tc := range []struct {
 		raw, norm                    string
 		cookie, allowPercent, joined bool
@@ -35,10 +36,33 @@ func TestScalarFormsSharing(t *testing.T) {
 		var s scalarSpelling
 		data := []byte(tc.raw)
 		x := s.project(data, tables, true, tc.cookie, tc.allowPercent)
-		if x.joined != tc.joined || x.listed != (tc.norm != "") || x.listed && (x.pct != tc.escapes || strings.ToLower(string(s.input[:len(data)-2*x.pct])) != tc.norm) {
+		if x.joined != tc.joined || x.listed != (tc.norm != "") || x.listed && (x.pct != tc.escapes || x.summary.ViewWidth != len(tc.norm)) {
 			t.Errorf("%q: joined %v listed %v escaped %d", tc.raw, x.joined, x.listed, x.pct)
 		}
 		if x.listed {
+			// The production stream retains no spelling. The independent
+			// materialized oracle checks the exact bytes and source spans.
+			buf := make([]byte, len(data))
+			source := make([]uint16, len(data))
+			ref := tables.Text.StartPercent(tables.Index, containerPlan, buf, source)
+			if ref.Feed(data, true, nil) != 0 || strings.ToLower(string(buf[:ref.Bytes])) != tc.norm {
+				t.Fatal("reference spelling")
+			}
+			stream := tables.Text.StartPercentStream(tables.Index, containerPlan)
+			if stream.ObserveWords(tables.Words) != nil {
+				t.Fatal("reduction")
+			}
+			count := 0
+			st := stream.FeedReduced(data, true, func(w ragel.TextWord) {
+				count++
+				span, ok := ref.Span(w.Start, w.End)
+				if !ok || w.RawStart != span.RawStart || w.RawEnd != span.RawEnd || string(data[w.RawStart:w.RawEnd]) != string(buf[w.Start:w.End]) {
+					t.Error("source interval")
+				}
+			})
+			if st != 0 || count == 0 || ref.Bytes != stream.Bytes || ref.Mask != stream.Mask {
+				t.Fatal("projection")
+			}
 			view := readScalarColumn([]byte(tc.norm))
 			got := x.column.source.Distribution.Sketch
 			if x.pct > 0 {
@@ -50,7 +74,7 @@ func TestScalarFormsSharing(t *testing.T) {
 		}
 		if x.joined {
 			d := s.project(data, tables, false, false, false)
-			if !d.joined || d.joinedScalar != x.joinedScalar {
+			if !d.joined || d.parts != x.parts || d.summary.Qualified != x.summary.Qualified || d.summary.Version != x.summary.Version {
 				t.Errorf("changed primary facts for %q", tc.raw)
 			}
 		}

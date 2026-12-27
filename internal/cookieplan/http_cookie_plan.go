@@ -231,7 +231,7 @@ const (
 )
 
 const SerialPattern = `(?i:eyj|ro0a|gasv|aced|ac[ :\-]ed)`
-const OtherPattern = `P[DHCGK]|BAh|UEs|TVq|Tzo|f0V|YTo|Czo|_wE`
+const OtherPattern = fieldplan.TransferPattern
 
 const PaddingPattern = paddedPart + `(?:~` + paddedPart + `)*`
 const SensorPattern = `[[:xdigit:]]{16,64}~` + paddedPart + `(?:[~|]` + paddedPart + `)*`

@@ -1402,8 +1402,8 @@ func classicalEncodingPrefixes(b *ragel.Builder) ragel.Expr {
 		words = append(words, b.Lit(string(lit)))
 	}
 	for _, p := range b64DynamicPrefixes {
-		for c := p.lo; c <= p.hi; c++ {
-			words = append(words, b.Lit(string([]byte{p.first, p.second, c})))
+		for c := p.Lo; c <= p.Hi; c++ {
+			words = append(words, b.Lit(string([]byte{p.First, p.Second, c})))
 		}
 	}
 	for n := 0; n < 256; n++ {

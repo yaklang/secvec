@@ -23,7 +23,7 @@ func (s *httpPreWords) observe(w ragel.WordFacts) bool {
 	s.HTTPWords, ok = s.Add(fielddecision.HTTPWord{
 		Length: w.End - w.Start, LowerTail: w.Final && w.Tags&fieldplan.WordNonLower == 0,
 		Number: w.Tags&fieldplan.WordNonDigit == 0, LeadingZero: w.LeadingZero,
-		Reserved: w.SmallDecimal && isReservedIPFirstOctet(int(w.Decimal)),
+		Reserved: w.SmallDecimal && fielddecision.ReservedOctet(int(w.Decimal)),
 		Preview:  w.Preview, Pair: w.Prefix != 0, Action: w.Whole != 0,
 		BaseHit: w.Hits&fieldplan.WordBaseHit != 0, PathHit: w.Hits&fieldplan.WordPathHit != 0, Exact: w.Exact != 0,
 	})

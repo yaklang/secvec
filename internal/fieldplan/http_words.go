@@ -35,7 +35,9 @@ const (
 	WordUnderscore byte = 1 << 7
 )
 
-var shortActionForms = CompileWireForms("(?i:id|sh|ls|nc|cp|mv|rm|dd|ps|zsh|php|env|pwd|dig|bash|pwsh|perl|ruby|curl|wget|ping|ncat|echo|uname|socat|python|whoami|getent|printf|netstat|hostname|ifconfig|ipconfig|nslookup|powershell)")
+const shortActions = "(?i:id|sh|ls|nc|cp|mv|rm|dd|ps|zsh|php|env|pwd|dig|bash|pwsh|perl|ruby|curl|wget|ping|ncat|echo|uname|socat|python|whoami|getent|printf|netstat|hostname|ifconfig|ipconfig|nslookup|powershell)"
+
+var shortActionForms = CompileWireForms(shortActions)
 
 func ActionForms() *ragel.ASCIIClassifier { return shortActionForms }
 
