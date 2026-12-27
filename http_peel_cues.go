@@ -352,7 +352,10 @@ func registerRegionLiterals(b *ragel.Builder) {
 	if err := b.ObserveContext(fieldplan.WireEscape(), ragel.TrackMaskRaw); err != nil {
 		panic(err)
 	}
-	if err := b.ObserveClassifier(cookieDecodedClasses); err != nil {
+	if err := b.ObserveClassifier(destinationPrefix); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveClassifier(fieldDecodedClasses); err != nil {
 		panic(err)
 	}
 	if err := b.ObserveWindows(cookieDecodedPosition); err != nil {

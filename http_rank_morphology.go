@@ -63,8 +63,8 @@ func knownPercentLayer(st *ragel.StreamStats, limit int, a ragel.ActionFacts) bo
 	if st.NormByteMask[0]&(1<<'%') == 0 || st.NormLen < 3 {
 		return true
 	}
-	bits, ok := a.Classes(ragel.TrackDecoded, decodedInterior)
-	return ok && bits == 0
+	bits, ok := a.Classes(ragel.TrackDecoded, fieldDecodedClasses)
+	return ok && bits&decInteriorPercent == 0
 }
 
 // Report every possible demand, including document grammars that need
