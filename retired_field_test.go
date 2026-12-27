@@ -1,0 +1,94 @@
+package secvec
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Check production variants, even ones omitted by local build tags.
+// This is a tombstone list for deleted declarations. The separate
+// fact-only build and decision contract police ownership of new code.
+func checkRetiredFieldSource(name string, src []byte) error {
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+	if err != nil {
+		return err
+	}
+	if f.Name.Name != "secvec" {
+		return nil
+	}
+	for _, d := range f.Decls {
+		switch v := d.(type) {
+		case *ast.FuncDecl:
+			switch v.Name.Name {
+			case "launchReceiverIs", "inlineOperand", "processAPI", "shellOption", "shellHead",
+				"commandFile", "stagedFile", "nativePath", "nativeName", "variableName",
+				"decimalWord", "shellOperation", "shellSetting", "simpleKeyPath", "stagedNativeFile":
+				return fmt.Errorf("retired field operation %s", v.Name.Name)
+			}
+		case *ast.GenDecl:
+			for _, sp := range v.Specs {
+				if t, ok := sp.(*ast.TypeSpec); ok && (t.Name.Name == "inlineCall" || t.Name.Name == "callOperand") {
+					return fmt.Errorf("retired field state %s", t.Name.Name)
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(filepath.Base(name), "fact_") {
+		ast.Inspect(f, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			switch id.Name {
+			case "launchState", "completeLaunchBytes", "TokenUnit", "TokenPath", "CallGrammar", "NativeProgram", "ProgramClass", "HTTPRegionWorkspace":
+				err = fmt.Errorf("fact consumer obtained a spelling or detector dependency %s", id.Name)
+			}
+			return err == nil
+		})
+	}
+	return err
+}
+
+func TestRetiredFieldSource(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = checkRetiredFieldSource(name, src); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if strings.HasPrefix(name, "fact_") {
+			seen++
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no fact production sources examined")
+	}
+	for _, sample := range []string{
+		"type inlineCall struct{}",
+		"type callOperand = other",
+		"func (r *R) processAPI(){}",
+		"var f = fieldplan.TokenUnit",
+		"func f(){r := launchState{}; _=r}",
+		"func (x *HTTPRegionWorkspace) f(){}",
+	} {
+		if checkRetiredFieldSource("fact_bad.go", []byte("//go:build ignore\n\npackage secvec\n"+sample)) == nil {
+			t.Fatal("missed forbidden dependency", sample)
+		}
+	}
+}

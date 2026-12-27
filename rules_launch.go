@@ -184,7 +184,8 @@ type launchState struct {
 	closed                bool
 	output, outputEnd     uint16
 	settingAt, settingEnd uint16
-	script                inlineCall
+	call                  ragel.CallReader
+	separator             byte
 	args                  launchArgs
 }
 
@@ -215,24 +216,29 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		s.phase, s.role = launchInput, launchCommand
 		return true
 	}
-	// Do not let an inner call terminate the quoted script or let a
-	// closed argument absorb text from the next token.
-	script := s.phase == launchOperand && s.program != "shell" && s.program != "windows"
+	// The expression has exclusive ownership of the suffix. Its call
+	// interval is committed at the matched delimiter, never read back
+	// from the source on close or at the end of the track.
+	if s.phase == launchOperand && s.program != "shell" && s.program != "windows" {
+		if !s.call.Active() {
+			if ch == ' ' || ch == '\t' {
+				s.start, s.separator = i+1, ch
+				return true
+			}
+			plan := fieldplan.CallGrammar(s.program)
+			if plan == nil {
+				return false
+			}
+			s.call = plan.Start(s.separator)
+		}
+		return s.call.Put(ch)
+	}
 	if s.quote != 0 {
-		if ch == s.quote && (!script || s.script.depth == 0 && s.script.quote == 0) {
+		if ch == s.quote {
 			s.quote, s.closed = 0, true
 			return true
 		}
-		if script {
-			return s.script.step(s.program, b, i, ch)
-		}
 		return s.phase != launchTransfer || ch != ' ' && ch != '\t' && ch != '|'
-	}
-	if script && !s.closed {
-		firstQuote := i == s.start && (ch == '\'' || ch == '"')
-		if !firstQuote && (s.script.quote != 0 || !launchSeparator(ch)) {
-			return s.script.step(s.program, b, i, ch)
-		}
 	}
 	if s.phase == launchAnd {
 		s.phase, s.start = launchFileReceiver, i+1
@@ -263,7 +269,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		if i > s.start && !s.word(b, b[s.start:i]) {
 			return false
 		}
-		s.start, s.closed = i+1, false
+		s.start, s.closed, s.separator = i+1, false, ch
 		if ch == '|' {
 			if s.phase == launchArguments && s.args.downloadPipe(b) {
 				s.phase = launchPipe
@@ -330,6 +336,11 @@ func (s *launchState) complete(b []byte) bool {
 	}
 	if s.phase == launchInput {
 		return s.inputTail(b[s.start:])
+	}
+	if s.call.Active() {
+		expression := s.call.Facts()
+		s.phase, s.role = launchDone, launchProcess
+		return expression.Status == 0 && expression.Matched
 	}
 	if !s.word(b, b[s.start:]) {
 		return false
@@ -692,111 +703,8 @@ func (s *launchState) word(b, w []byte) bool {
 			return true
 		case "windows":
 			return s.beginNative(w, true) || fieldplan.TokenUnit(w).HasAny(fieldplan.UnitOperation)
-		default:
-			s.role = launchProcess
-			return s.script.found && s.script.depth == 0 && s.script.quote == 0
 		}
 
-	}
-	return false
-}
-
-// Bind a receiver or import to an identifier boundary, so a longer
-// unrelated namespace cannot acquire a process API by suffix.
-func launchReceiverIs(prefix []byte, name string) bool {
-	i := len(prefix) - len(name)
-	return i >= 0 && string(prefix[i:]) == name && (i == 0 || !sqlNameByte(prefix[i-1]) && prefix[i-1] != '.')
-}
-
-// A call must bind to a process API of this interpreter. Skip quoted
-// strings, including literal examples passed to output functions.
-type inlineCall struct {
-	quote                        byte
-	start, depth, call           int
-	kind                         callOperand
-	open                         int
-	found, operand, childProcess bool
-	pipeCall, pipeOperand        bool
-}
-
-func (p *inlineCall) step(program string, b []byte, i int, c byte) bool {
-	if p.quote != 0 {
-		if c == p.quote {
-			if p.pipeCall && p.depth == p.call && i > p.start && (b[p.start] == '|' || b[i-1] == '|') && i-p.start > 1 {
-				p.pipeOperand = true
-			}
-			if program == "node" && (string(b[p.start:i]) == "child_process" || string(b[p.start:i]) == "node:child_process") &&
-				(launchReceiverIs(b[:p.start-1], "require(") || launchReceiverIs(b[:p.start-1], "process.mainModule.require(")) {
-				p.childProcess = true
-			}
-			p.quote, p.start = 0, 0
-		}
-		return true
-	}
-	if p.call != 0 && c != ')' && c != ' ' && c != '\t' {
-		p.operand = true
-	}
-	if sqlNameByte(c) {
-		if p.start == 0 {
-			p.start = i
-		}
-		return true
-	}
-	switch c {
-	case '\'', '"':
-		p.quote, p.start = c, i+1
-		return true
-	case '#', '/', '\\', '`':
-		return false
-	case '(':
-		p.depth++
-		if p.start != 0 && p.call == 0 {
-			name, prefix := b[p.start:i], b[:p.start]
-			p.kind = inlineOperand(program, prefix, name)
-			if p.kind != callOrdinary || p.processAPI(program, prefix, name) {
-				p.open, p.call, p.operand = i+1, p.depth, false
-				p.pipeCall, p.pipeOperand = program == "perl" && string(name) == "open", false
-			}
-		}
-	case ')':
-		if p.depth == 0 {
-			return false
-		}
-		if p.depth == p.call {
-			p.found = p.found || p.operand && (!p.pipeCall || p.pipeOperand) && p.kind.complete(b[p.open:i])
-			p.call = 0
-		}
-		p.depth--
-	}
-	p.start = 0
-	return true
-}
-
-func (p *inlineCall) processAPI(program string, prefix, name []byte) bool {
-	switch program {
-	case "python":
-		switch string(name) {
-		case "system", "popen":
-			return launchReceiverIs(prefix, "os.")
-		case "exec", "eval":
-			return len(prefix) > 0 && (prefix[len(prefix)-1] == '\'' || prefix[len(prefix)-1] == '"' || prefix[len(prefix)-1] == ';' || prefix[len(prefix)-1] == ' ')
-		case "Popen", "call", "check_output", "check_call", "run":
-			return launchReceiverIs(prefix, "subprocess.")
-		}
-	case "node":
-		return p.childProcess && (string(name) == "exec" || string(name) == "execSync" || string(name) == "spawn" || string(name) == "spawnSync")
-	case "r":
-		return string(name) == "system" || string(name) == "system2"
-	case "lua":
-		return string(name) == "execute" && launchReceiverIs(prefix, "os.")
-	case "php", "perl", "ruby":
-		if program == "php" && string(name) == "eval" && len(prefix) > 0 && prefix[len(prefix)-1] != '.' {
-			return true
-		}
-		if program == "perl" && (string(name) == "qx" || string(name) == "open") {
-			return len(prefix) > 0 && prefix[len(prefix)-1] != '.'
-		}
-		return string(name) == "exec" || string(name) == "system" || program == "php" && (string(name) == "shell_exec" || string(name) == "passthru")
 	}
 	return false
 }

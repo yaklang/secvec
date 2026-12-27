@@ -44,7 +44,7 @@ func operandStates() []ragel.PhraseState {
 }
 
 func compileOperandPhrases() *ragel.PhrasePlan {
-	p, err := ragel.CompilePhrase(ragel.PhraseSpec{MaxBytes: 512, Separators: " \t", States: withPhraseScopes(withNativeStates(operandStates()))})
+	p, err := ragel.CompilePhrase(ragel.PhraseSpec{MaxBytes: 512, Separators: " \t", States: withPhraseScopes(withNativeStates(withCallStates(operandStates())))})
 	if err != nil {
 		panic(err)
 	}
