@@ -8,7 +8,7 @@ func readTerminal(data []byte) terminal {
 	if n := len(data); n == 0 || n > maxPendingScalar {
 		return terminal{}
 	}
-	facts, ok := mustFieldPlan().ProjectTerminal(ragel.FlowContent, data)
+	facts, ok := standaloneColumn().ProjectTerminal(ragel.FlowContent, data)
 	if !ok {
 		return terminal{}
 	}

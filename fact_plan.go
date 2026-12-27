@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
@@ -32,7 +33,7 @@ const (
 
 var compiledFieldPlan = sync.OnceValues(compileFieldPlan)
 
-func compileFieldPlan() (*ragel.FlowPlan, error) {
+var terminalBinding = sync.OnceValue(func() ragel.FlowBinding {
 	// One terminal DFA shares the digit prefix between all the numeric,
 	// digest and identifier projections. Class bits can overlap.
 	forms, err := ragel.CompileASCIIClassifier([]string{
@@ -41,13 +42,26 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 		"[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]", "-[A-Za-z0-9_-]*", "P[DH][A-Za-z0-9_-]*", "[0-9]+", "true|false|null", "[aA][cC][eE][dD][a-fA-F0-9-]*",
 	}, 256)
 	if err != nil {
-		return nil, err
+		panic(err)
 	}
-	words := fieldplan.Identifiers()
-	rollup := compileScalarRollup()
+	return ragel.FlowBinding{Part: ragel.FlowContent, Role: flowScalar, Forms: forms, WholeWord: fieldplan.Identifiers(), Rollup: compileScalarRollup()}
+})
+
+// Compiling a single terminal never loads the HTTP grammars.
+var standaloneColumn = sync.OnceValue(func() *ragel.FlowPlan {
+	p, err := ragel.CompileFlow(ragel.FlowSchema{Bindings: []ragel.FlowBinding{terminalBinding()}})
+	if err != nil {
+		panic(err)
+	}
+	return p
+})
+
+func compileFieldPlan() (*ragel.FlowPlan, error) {
+	column := terminalBinding()
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
-		bindings = append(bindings, ragel.FlowBinding{Part: part, Role: role, Forms: forms, WholeWord: words, Rollup: rollup})
+		column.Part, column.Role = part, role
+		bindings = append(bindings, column)
 	}
 	bind(ragel.FlowContent, flowScalar)
 	bind(ragel.FlowCookieName, flowName)
@@ -79,22 +93,15 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 // scalarClass is deliberately independent of the transport. A value may
 // match a terminal form on its decoded view without matching on the wire.
 func scalarClass(v ragel.ViewFacts, forms uint64, word ragel.FlowWord) (scalarKind, bool) {
-	n := v.Bytes
-	if n == 0 || v.Status != 0 {
+	if v.Status != 0 {
 		return 0, false
 	}
-	switch {
-	case n <= maxPendingDecimal && forms&formInteger != 0:
-		return cleanNumber, true
-	case n == 36 && forms&formUUID != 0:
-		return cleanHex, true
-	case (n == 32 || n == 40 || n == 64) && forms&(formDigest|formLettersAF) == formDigest:
-		return cleanHex, true
-	case n <= 23 && forms&formDash == 0 && (n < 8 || forms&formCarrier == 0) &&
-		word.Whole && word.Tags&fieldplan.HasLetter != 0 && word.Hits == 0:
-		return cleanIdent, true
-	}
-	return 0, false
+	return fielddecision.Scalar(fielddecision.ScalarFacts{
+		Width:   v.Bytes,
+		Integer: forms&formInteger != 0, Hex: forms&formDigest != 0, LettersAF: forms&formLettersAF != 0, UUID: forms&formUUID != 0,
+		LeadingDash: forms&formDash != 0, Carrier: forms&formCarrier != 0,
+		WholeWord: word.Whole, HasLetter: word.Tags&fieldplan.HasLetter != 0, Rejected: word.Hits != 0,
+	})
 }
 
 // mustFieldPlan is initialized once, independently of any model or scanner.

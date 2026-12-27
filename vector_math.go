@@ -3,6 +3,8 @@ package secvec
 import (
 	"math"
 	"runtime"
+
+	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 // 6 byte-level syntax role classes for the 6x6 Markov transition spectrum:
@@ -40,7 +42,7 @@ var scalarLenLog = func() (a [65]float32) {
 // subsequent key also contains the three-byte suffix. Neither the
 // ranker nor the winners need to read the input a second time.
 const (
-	maxPendingDecimal = 24
+	maxPendingDecimal = fielddecision.DecimalLimit
 	maxPendingScalar  = 64
 	maxPendingRaw     = 768
 )
@@ -137,12 +139,12 @@ func scalarDivergence(length, headDigits, headOps, digits, ops int) float32 {
 	return clampScalar01(l1 * .5)
 }
 
-type scalarKind uint8
+type scalarKind = fielddecision.ScalarKind
 
 const (
-	cleanHex scalarKind = iota
-	cleanIdent
-	cleanNumber
-	cleanDotTilde
-	cleanTimestamp
+	cleanHex       = fielddecision.ScalarHex
+	cleanIdent     = fielddecision.ScalarIdentifier
+	cleanNumber    = fielddecision.ScalarNumber
+	cleanDotTilde  = fielddecision.ScalarDotted
+	cleanTimestamp = fielddecision.ScalarTime
 )
