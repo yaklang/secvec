@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"testing"
 )
@@ -36,9 +37,12 @@ func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 			{"palette", LocBody, false, true},
 			{"shade#", LocQuery, false, false},
 		}
+		// Two non-sparse names now require a full vector and no spelling.
+		ranked := func(i int) bool { return !featureplan.Eager && (i == 4 || i == 5) }
+		w.identifiers.reset(ragel.RegionSelection{MinK: len(rows), MaxK: len(rows)})
 		seen := make([]int, len(rows))
 		w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
-			if rows[i].resolved {
+			if rows[i].resolved || ranked(i) {
 				t.Fatalf("identifier %d required raw access", i)
 			}
 			seen[i]++
@@ -62,11 +66,27 @@ func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 				if w.views.fields[i].shape != DimAlphaIdentPurity+1 || w.views.fields[i].fit != 1 {
 					t.Errorf("missing rank projection %d", i)
 				}
+			} else if ranked(i) {
+				if seen[i] != 0 || w.views.fields[i].fit <= 0 {
+					t.Fatalf("missing fact-only identifier %d", i)
+				}
 			} else if seen[i] != 1 {
 				t.Errorf("unresolved field %d visited %d times", i, seen[i])
 			}
 		}
-		if w.totals.identifiers != 3 || w.zeroSignalSkipped != 3 {
+		want := 3
+		if !featureplan.Eager {
+			want += 2
+			if len(w.identifiers.fields) != 2 {
+				t.Fatal("full identifiers not ranked")
+			}
+			for i, sel := range w.identifiers.fields {
+				if sel.prefix[DimPayloadLenLog] == 0 || sel.prefix[DimShannonEntropy] == 0 || (sel.prefix[DimURLEncodeDensity] > 0) != (i == 1) {
+					t.Errorf("unexpected retained identifier %d", i)
+				}
+			}
+		}
+		if w.totals.identifiers != want || w.zeroSignalSkipped != 3 {
 			t.Fatal(w.totals.identifiers, w.zeroSignalSkipped)
 		}
 	}

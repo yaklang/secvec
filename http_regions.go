@@ -102,6 +102,7 @@ type HTTPRegionWorkspace struct {
 	headers                       *headerProjectionCache
 	sharedPrefixes                *projectionTable
 	demand                        fieldProjectionDemand
+	rankOutput                    rankedProjection
 	receipt                       fieldReceipt
 	neutral                       *valueMemo
 	byteBudget                    HTTPByteBudget
@@ -604,6 +605,7 @@ func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
 }
 
 func (w *HTTPRegionWorkspace) releaseInput() {
+	w.rankOutput.spectrum = pendingSpectrum{}
 	w.receipt = fieldReceipt{}
 	if h := w.structure; h != nil {
 		h.facts = ragel.SyntaxFacts{}
@@ -1155,7 +1157,7 @@ func (w *HTTPRegionWorkspace) commitSparsePrefix(i int, raw []byte, sc *ragel.Sc
 
 func (w *HTTPRegionWorkspace) prepareSparsePrefix(i int, raw []byte, sc *ragel.Scratch, out *sparseProjection) {
 	var summary segmentSummary
-	w.projectLivePrefix(i, raw, sc, &out.value, nil, &summary, false)
+	w.projectLivePrefix(i, raw, sc, &out.value, nil, &summary, nil)
 	if w.collectWindows {
 		out.window = sc.Stats.SyntaxWindow
 	}
@@ -1166,12 +1168,18 @@ func (w *HTTPRegionWorkspace) prepareSparsePrefix(i int, raw []byte, sc *ragel.S
 
 // Temporary producer for scan results whose remaining feature extractors
 // still require a lane. Both ranking modes consume the same prefix.
-func (w *HTTPRegionWorkspace) projectLivePrefix(i int, raw []byte, sc *ragel.Scratch, v *PVec2x, pending *pendingSpectrum, summary *segmentSummary, detailed bool) {
+func (w *HTTPRegionWorkspace) projectLivePrefix(i int, raw []byte, sc *ragel.Scratch, v *PVec2x, pending *pendingSpectrum, summary *segmentSummary, demand *fieldProjectionDemand) {
+	detailed := demand != nil
 	meta := &w.views.fields[i]
 	focus := detailed && w.refocus
 	if !(detailed && featureplan.Eager) && !w.refocus && w.audit.contentMin() == 0 {
 		fx := w.fieldEffects(i, sc)
-		choice := resolveMorphology(&sc.Stats, fx, len(raw), w.decodeLimit())
+		var choice projectionChoice
+		if demand != nil && demand.selected {
+			choice = demand.choice
+		} else {
+			choice = resolveMorphology(&sc.Stats, fx, len(raw), w.decodeLimit())
+		}
 		if choice != 0 && (choice.complete() || w.corroborateMorphology(i, raw, choice, fx)) {
 			w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
 			x := byteStatistics{stats: &sc.Stats, form: fx.Raw, entropy: rawHistogramEntropy(sc, len(raw))}
@@ -1230,47 +1238,55 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		// requested a profile for the entire original region.
 		w.content.beforeRefocus = describeViews(w.engine, sc, w.decodeLimit(), w.content.mode)
 	}
-	var v PVec2x
-	var projection pendingSpectrum
+	rank := &w.rankOutput
+	v := &rank.value
+	projection := &rank.spectrum
 	var pending *pendingSpectrum
 	if w.delaySpectrum && (probe == nil || w.deferRawSketch) {
-		pending = &projection
+		pending = projection
 	}
-	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
-		pending.deferred = sc.DeferredSketch()
+	if d.projected {
+		w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+		w.embed.cv = rank.view
+	} else {
+		*v = PVec2x{}
+		*projection = pendingSpectrum{}
+		if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
+			pending.deferred = sc.DeferredSketch()
+		}
+		w.projectLivePrefix(i, raw, sc, v, pending, &summary, &d)
 	}
-	w.projectLivePrefix(i, raw, sc, &v, pending, &summary, true)
 	// Finish a cache miss before ranking can drop or defer the prefix.
 	// Borrowed gram keys are valid only for the current scanner lane.
 	if probe != nil && projection.n != 0 {
-		projection.finish(&v, &sc.Stats)
+		projection.finish(v, &sc.Stats)
 	}
 	if reuseHTTPValues && repeated != nil {
 		// Save the input to screening. Every field still has its own
 		// metadata, context, peers, rank, evidence and admission.
-		repeated.prefix, repeated.spectrum = v, projection
+		repeated.prefix, repeated.spectrum = *v, *projection
 	}
 	if meta.copies != 0 {
 		// Adjacent copies can share a projection of the chosen view.
 		if pending != nil && pending.n != 0 {
-			pending.finish(&v, &sc.Stats)
+			pending.finish(v, &sc.Stats)
 		}
-		w.observeRun(i, meta.copies, sc, &v, pending)
+		w.observeRun(i, meta.copies, sc, v, pending)
 		meta.copies = 0
 		return
 	}
 	// Check before and after screening. Some contextual exceptions
 	// remove an otherwise active coordinate.
-	if reuseNeutralValues && slot >= 0 && maxParamSlotAttack(&v) != 0 {
+	if reuseNeutralValues && slot >= 0 && maxParamSlotAttack(v) != 0 {
 		slot = -1
 	}
-	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow, pending, false)
-	w.audit.field(w, i, &v, &summary)
+	w.observe(i, v, &sc.Stats, sc.Stats.SyntaxWindow, pending, false)
+	w.audit.field(w, i, v, &summary)
 	if reuseNeutralValues && slot >= 0 {
-		w.neutral.remember(w, i, slot, &sc.Stats, &v, pending)
+		w.neutral.remember(w, i, slot, &sc.Stats, v, pending)
 	}
 	if probe != nil {
-		probe.remember(w, &sc.Stats, &v)
+		probe.remember(w, &sc.Stats, v)
 	}
 }
 

@@ -17,11 +17,23 @@ type rankedRole struct {
 	screen, identifier, island, blocked bool
 }
 
+// rankedProjection contains only the pre-screen vector and numerical
+// telemetry. The sketch borrows the currently selected lane until the
+// recipient either finishes it or pins it in the bounded top-K.
+type rankedProjection struct {
+	value    PVec2x
+	spectrum pendingSpectrum
+	view     canonicalView
+}
+
+// prepare has no access to field contents, routing or policy state.
+func (r *rankedProjection) prepare(c projectionChoice, st *ragel.StreamStats, fx fielddecision.Effects, entropy float64, late *pendingSpectrum) {
+	r.value = PVec2x{}
+	c.project(byteStatistics{stats: st, form: fx.Raw, entropy: entropy}, fx.Decoded, &r.view, &r.value, late)
+}
+
 func (r rankedRole) word(st *ragel.StreamStats, x ragel.EdgeResult, leads uint64, fx fielddecision.Effects) bool {
-	if !fx.Known || (!fx.Zero && fx.Raw&(fielddecision.Shape|fielddecision.ProjectionFull) != 0) ||
-		st == nil || st.HasDecoded || st.B64Len != 0 || st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 ||
-		st.HexUniEsc != 0 || st.NullBytes != 0 || st.NestedLayers != 0 || st.URLEncBytes != 0 || st.HasAnyRawByte(&nonFieldWord) ||
-		st.BytesTotal < 5 || st.BytesTotal > 4096 || wordNeedsStructure(st, x, fx) || leads&fieldplan.LeadObjectStream != 0 {
+	if st.BytesTotal < 5 || st.BytesTotal > 4096 || wordNeedsStructure(st, x, fx) || leads&fieldplan.LeadObjectStream != 0 {
 		return false
 	}
 	if !r.screen || r.identifier && r.loc != LocPath {
@@ -49,59 +61,142 @@ func (x byteStatistics) projectWord(v *PVec2x, pending *pendingSpectrum) {
 	projectSpectrum(v, x.stats, n, nil, false, nil, pending)
 }
 
-// rankObserved accepts the result of a completed view. No prefix is
-// published until all competing observers have been discharged.
-func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput) bool {
-	if featureplan.Eager || w.refocus || w.audit.contentMin() != 0 {
-		return false
-	}
-	x, ok := out.Edges(wordEdges)
-	if !ok || out.Length(ragel.TrackDecoded) != 0 || out.Length(ragel.TrackBase64) != 0 {
-		return false
-	}
+// needsBroadScreening distinguishes observers that need additional
+// evidence from those that consume a completed prefix. It never
+// suppresses an observer because of the value of its model score.
+func (w *HTTPRegionWorkspace) needsBroadScreening() bool {
 	if w.context.securityReport.active || w.context.telemetry.active || w.context.builder != nil || w.context.route != nil ||
 		w.values.shadowing || w.budget.business != nil || w.budget.source != nil || w.families != nil || w.trace != nil || w.wireTrace != nil ||
 		w.budget.fold.original != nil || w.islandDiag != nil || w.forceAllLamps || w.structure != nil || w.semantic != nil || w.probe != nil ||
 		w.sampling.active != 0 || w.execution != nil || w.content.mode != ContentOff || w.values.active && !w.values.filtering {
+		return true
+	}
+	return false
+}
+
+// If the ranker requires full coordinates, the field cannot settle as
+// sparse. Prove exclusion of every role-specific sparse exception first.
+// For a decoded field the active width, not the wire width, controls the
+// one-byte, structured and metadata exceptions.
+func (w *HTTPRegionWorkspace) requiredRank(loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	if w.ranker == nil || m.component != httpValueOnly || m.identifier || m.filename || m.fileContent {
+		return false
+	}
+	n, x := st.BytesTotal, &st.RawByteMask
+	if st.HasDecoded {
+		if st.NormLen == 0 || st.URLEncBytes == 0 && st.QueryPlusDecoded {
+			return false
+		}
+		n, x = st.NormLen, &st.NormByteMask
+	}
+	if n <= 1 {
+		return false
+	}
+	switch loc {
+	case LocCookie:
+		if n >= 5 || isPureCleanCookiePipeMask(x) || n == 2 && maskHas(x, '{') && maskHas(x, '}') {
+			return false
+		}
+	case LocBody, LocQuery:
+		if n >= 12 && n <= 512 && maskHas(x, ':') && maskHas(x, ',') || n <= 4096 && (maskHas(x, '{') || maskHas(x, '[')) {
+			return false
+		}
+	default:
+		return false
+	}
+	return w.ranker.mayExceedZeroSignalBand0(st)
+}
+
+func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, fx fielddecision.Effects, choice projectionChoice) bool {
+	if w.needsBroadScreening() || m.truncated || m.broken || m.overflow || m.noTrack || m.conflict || m.invalidEscapes != 0 || m.terminalCommand {
+		return false
+	}
+	if !w.context.screen || m.identifier && loc != LocPath {
+		return true
+	}
+	if m.identifier {
+		return false
+	}
+	if w.context.evidence.Kind != 0 && w.values.lazyRatios {
+		return loc != LocQuery && loc != LocBody || w.context.islandOverflow || w.context.evidence.Kind == HTTPBehaviorJSONParser ||
+			m.literal || !st.ValidUTF8 || st.BytesTotal < 16
+	}
+	if choice&projectWordOnly == 0 {
+		return false
+	}
+	x, ok := out.Edges(wordEdges)
+	if !ok {
 		return false
 	}
 	leads, ok := out.Literals(ragel.TrackRaw).Anchors(fieldplan.Leads())
 	if !ok {
 		return false
 	}
-	i := out.Index()
-	m := &w.views.fields[i]
-	if m.truncated || m.broken || m.overflow || m.noTrack || m.conflict || m.invalidEscapes != 0 {
-		return false
-	}
-	loc := w.frame.batch.slots[i].loc
-	r := rankedRole{loc: loc, screen: w.context.screen, identifier: m.identifier}
+	r := rankedRole{loc: loc, screen: true}
 	r.blocked = m.nameBinding == 0 || m.nameBinding.affectsValue() || m.nameUses&useDirective != 0 || m.component != httpValueOnly ||
 		m.argument != 0 || m.filename || m.fileContent || m.terminalCommand || m.literal
-	r.island = (loc == LocQuery || loc == LocBody) && (m.textPair || w.context.xml || m.residual || w.context.settings.observe(i))
+	r.island = (loc == LocQuery || loc == LocBody) && (m.textPair || w.context.xml || m.residual || w.context.settings.observe(out.Index()))
+	return r.word(st, x, leads, fx)
+}
+
+// A field's vector can be complete while contextual evidence is still
+// pending. Produce the vector once at the typed output boundary. Keep
+// the two acknowledgements distinct until ranking and evidence agree.
+func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProjectionDemand) bool {
+	if featureplan.Eager || w.refocus || w.audit.contentMin() != 0 || d.hit || d.shape != 0 {
+		return false
+	}
+	i := out.Index()
+	m := &w.views.fields[i]
+	loc := w.frame.batch.slots[i].loc
+	inspect := d.step.Stage == fielddecision.FieldInspect
+	if inspect && (m.copies != 0 || loc != LocQuery && loc != LocBody && loc != LocCookie || loc == LocCookie && (out.Length(ragel.TrackDecoded) == 0 || out.Length(ragel.TrackDecoded) >= 5)) {
+		return false
+	}
 	fx := w.postCache.effects
 	if !fx.Known {
 		fx = fieldEffects(out.Effects(w.effectPlan))
 		w.postCache.effects = fx
 	}
-	var stats ragel.StreamStats
-	st := out.Statistics().Read(&stats)
-	if !r.word(st, x, leads, fx) || st.BytesTotal != out.Width() {
+	if _, _, ok := fx.Ranked(fx.HasDecoded); !ok {
 		return false
 	}
-	var v PVec2x
-	var delayed pendingSpectrum
+	var snapshot ragel.StreamStats
+	st := out.Statistics().Read(&snapshot)
+	if st == nil {
+		return false
+	}
+	if inspect {
+		if !w.requiredRank(loc, m, st) {
+			return false
+		}
+		d.step.Stage = fielddecision.FieldProject
+	}
+	choice := resolveMorphology(st, fx, out.Width(), w.decodeLimit())
+	d.selected, d.choice = true, choice
+	if !choice.complete() {
+		return false
+	}
+	h, ok := out.Entropy()
+	if !ok {
+		h = shannonEntropyMasked(&st.Freq, &st.RawByteMask, st.BytesTotal)
+	}
+	r := &w.rankOutput
+	r.spectrum = pendingSpectrum{}
 	var pending *pendingSpectrum
-	if w.delaySpectrum {
-		pending = &delayed
-		if w.deferRawSketch {
+	if w.delaySpectrum && (d.header == nil || w.deferRawSketch) {
+		pending = &r.spectrum
+		if w.deferRawSketch && st.BytesTotal >= 5 && st.BytesTotal <= maxPackedRegion {
 			pending.deferred = out.DeferredSketch()
 		}
 	}
-	q := byteStatistics{stats: st, form: fx.Raw, entropy: shannonEntropyMasked(&st.Freq, &st.RawByteMask, st.BytesTotal)}
-	q.projectWord(&v, pending)
-	neutral := neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, 0) && (fx.Zero || out.ChainFree(ragel.TrackRaw))
-	w.commitProjected(i, &v, st, st.SyntaxWindow, pending, false, neutral, 0)
+	r.prepare(choice, st, fx, h, pending)
+	d.projected = true
+	if m.copies != 0 || d.shared != nil || d.header != nil || d.memo >= 0 || !w.finishedRole(out, loc, m, st, fx, choice) {
+		return false
+	}
+	neutral := w.context.active && w.context.screen && !m.identifier && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, 0) && (fx.Zero || out.ChainFree(ragel.TrackRaw))
+	w.commitProjected(i, &r.value, st, st.SyntaxWindow, pending, false, neutral, 0)
 	return true
 }
 

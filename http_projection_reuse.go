@@ -58,13 +58,15 @@ func (p *projectionTable) selectSource(o ragel.RegionOutput, m *httpFieldMeta, l
 }
 
 type fieldProjectionDemand struct {
-	step   fielddecision.FieldStep
-	shape  uint8
-	fit    float32
-	shared *sharedProjection
-	header *headerProbe
-	memo   int
-	hit    bool
+	step                fielddecision.FieldStep
+	shape               uint8
+	fit                 float32
+	shared              *sharedProjection
+	header              *headerProbe
+	memo                int
+	hit                 bool
+	selected, projected bool
+	choice              projectionChoice
 }
 
 // receiveField is the ordered, fact-only entry for every non-cached
@@ -122,17 +124,13 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 			loc := w.frame.batch.slots[i].loc
 			ok := m.headerRef != 0 && w.admitReference(out, &d) ||
 				(loc == LocQuery || loc == LocBody) && w.admitWord(out, &d)
-			if !ok && d.step.Stage == fielddecision.FieldInspect {
-				w.demand = d
-				return ragel.RegionPending
-			}
 			if ok && d.header == nil && w.structure == nil && w.semantic == nil && !w.needsSparseProjection(i) {
 				w.commitSparseOutput(out, d.shape, d.fit)
 				return ragel.RegionResolved
 			}
 		}
 	}
-	if d.step.Stage != fielddecision.FieldInspect && !d.hit && m.copies == 0 && d.header == nil && d.memo < 0 && d.shared == nil && w.rankObserved(out) {
+	if w.rankObserved(out, &d) {
 		return ragel.RegionResolved
 	}
 	w.demand = d
