@@ -677,6 +677,12 @@ defer func(){svprobe.Extent("percent.consume",src,p,readProbe)}()""")
 
     track_readers(sources)
     sources["mr/literal_index"] = track_folded_search(sources["mr/literal_index"])
+    # Bounds used by a complete track do not traverse its backing bytes.
+    # Only actual, possibly disjoint windows of private views are charged.
+    sources["mr/literal_bounds"] = inject(sources["mr/literal_bounds"], "read",
+        'svprobe.Extent("literal.margins",src,p,len(src))')
+    sources["field_literals"] = patch(sources["field_literals"],"if m, ok := f.source.Bounds(plan); ok {",
+        'if m, ok := f.source.Bounds(plan); ok {'+'\nsvprobe.Add("literal.margins.reuse",len(full))')
 
     code = sources["morpheme/workspace"]
     at = "svprobe.Add(phase,n)"
