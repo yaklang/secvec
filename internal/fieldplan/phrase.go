@@ -20,7 +20,7 @@ func operandStates() []ragel.PhraseState {
 	// operands. Quoted expressions have a separate 128-byte inner limit.
 	return []ragel.PhraseState{
 		{Name: "entry", Rules: []ragel.PhraseRule{
-			{Pattern: "eval", Next: "operand", Entered: PhraseOperand},
+			{Pattern: "eval", Exclude: phraseWrapped, Next: "operand", Entered: PhraseOperand},
 			{Pattern: ProgramPattern("shell"), Next: "options"},
 		}},
 		{Name: "options", SkipSeparators: true, Rules: []ragel.PhraseRule{
@@ -40,7 +40,7 @@ func operandStates() []ragel.PhraseState {
 }
 
 func compileOperandPhrases() *ragel.PhrasePlan {
-	p, err := ragel.CompilePhrase(ragel.PhraseSpec{MaxBytes: 512, Separators: " \t", States: withNativeStates(operandStates())})
+	p, err := ragel.CompilePhrase(ragel.PhraseSpec{MaxBytes: 512, Separators: " \t", States: withPhraseScopes(withNativeStates(operandStates()))})
 	if err != nil {
 		panic(err)
 	}
