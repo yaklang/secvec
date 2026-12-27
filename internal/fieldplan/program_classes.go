@@ -20,7 +20,7 @@ type programGroup struct {
 }
 
 var programGroups = [...]programGroup{
-	{Role: "shell", Names: "sh ash bash dash ksh zsh mksh csh tcsh fish su"},
+	{Role: "shell", Entry: "options", Names: "sh ash bash dash ksh zsh mksh csh tcsh fish su"},
 	{Role: "python", Names: "python pypy", Version: true},
 	{Role: "perl", Names: "perl", Version: true},
 	{Role: "php", Names: "php"},

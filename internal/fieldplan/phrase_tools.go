@@ -35,6 +35,10 @@ func withToolStates(states []ragel.PhraseState) []ragel.PhraseState {
 	for _, g := range toolGroups {
 		key := "tool-" + g.Role
 		switch g.Role {
+		case "cat":
+			states = append(states, ragel.PhraseState{Name: key, SkipSeparators: true, Rules: []ragel.PhraseRule{
+				lead("<", "input-file"), {Pattern: quotedOrBare(accessFiles), Output: PhraseComplete},
+			}})
 		case "ps":
 			states = append(states, toolRow(key, ragel.PhraseRule{Pattern: "aux|-ef|-aux|-elf", Output: PhraseComplete}))
 		case "ls":

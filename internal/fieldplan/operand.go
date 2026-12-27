@@ -37,6 +37,7 @@ const (
 	UnitNativePath
 	UnitVariable
 	UnitExtended
+	UnitAccess
 	UnitNativeStage
 	UnitKey
 )
@@ -51,7 +52,7 @@ const (
 
 var unitLexical = CompileBoundedWireForms(1024,
 	FilePattern, StagedFilePattern, SimplePadded, OptionSetting, OptionSwitch,
-	OptionValue, OptionBody, DecimalPattern, NativeNamePattern, nativeSpacedPath, VariablePattern, "ls|uname|printenv",
+	OptionValue, OptionBody, DecimalPattern, NativeNamePattern, nativeSpacedPath, VariablePattern, "ls|uname|printenv", accessFiles,
 )
 var unitOpaque = CompileWireForms(NativeStagePattern, KeyPattern)
 

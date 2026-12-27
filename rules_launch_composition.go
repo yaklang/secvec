@@ -125,7 +125,7 @@ func assembledFile(w []byte) bool {
 			return false
 		}
 	}
-	return quote == 0 && (accessFile(out[:n]) || string(out[:n]) == "/etc/hosts")
+	return quote == 0 && (fieldplan.TokenUnit(out[:n]).HasAny(fieldplan.UnitAccess) || string(out[:n]) == "/etc/hosts")
 }
 
 // With no explicit output option the local name comes from the last

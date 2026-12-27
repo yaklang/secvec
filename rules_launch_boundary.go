@@ -201,5 +201,5 @@ func redirectedRead(b []byte) bool {
 		return false
 	}
 	name, arg := programWord(trimScalar(tail))
-	return string(programBase(name)) == "cat" && accessFile(arg)
+	return string(programBase(name)) == "cat" && fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitAccess)
 }

@@ -143,7 +143,6 @@ const (
 	launchProgram launchPhase = iota
 	launchDuration
 	launchSignal
-	launchOptionValue
 	launchTransfer
 	launchMethod
 	launchData
@@ -167,7 +166,6 @@ const (
 	launchShellTail
 	launchInput
 	launchRoot
-	launchSource
 	launchDone
 	launchRejected
 )
@@ -286,7 +284,6 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 			if b[s.start] == '-' {
 				return isASCIIAlphaByte(ch) || ch == '-'
 			}
-
 		}
 	}
 	return true
@@ -369,33 +366,12 @@ func programBase(b []byte) []byte {
 	return b
 }
 
-func (s *launchState) acceptOption(u fieldplan.Unit) bool {
-	switch {
-	case u.HasAny(fieldplan.UnitValue):
-		s.phase = launchOptionValue
-	case u.HasAny(fieldplan.UnitBody):
-		s.phase = launchOperand
-	default:
-		return u.HasAny(fieldplan.UnitOption)
-	}
-	return true
-}
-
-// These commands may consume options and a path. Preserve the bounds
-// of their operand list. A quoted command cannot absorb more words.
-func (s *launchState) acceptOperation(u fieldplan.Unit, quoted bool) {
-	s.phase, s.role = launchDone, launchCommand
-	if !quoted && u.HasAny(fieldplan.UnitExtended) {
-		s.phase, s.output = launchShellTail, uint16(s.start)
-	}
-}
-
 func (s *launchState) word(b, w []byte) bool {
 	literal := w[0] == '\''
 	quoted := w[0] == '\'' || w[0] == '"'
 	if quoted {
 		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer &&
-			s.phase != launchArguments && s.phase != launchSource && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile &&
+			s.phase != launchArguments && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile &&
 			s.phase != launchData && s.phase != launchDestination {
 			return false
 		}
@@ -404,9 +380,6 @@ func (s *launchState) word(b, w []byte) bool {
 	switch s.phase {
 	case launchShellTail:
 		return !quoted && len(b)-int(s.output) <= 128
-	case launchSource:
-		s.phase, s.role = launchDone, launchCommand
-		return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitStage)
 	case launchRoot:
 		s.phase = launchProgram
 		return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitFile)
@@ -420,10 +393,12 @@ func (s *launchState) word(b, w []byte) bool {
 		if !s.wrapped {
 			switch string(w) {
 			case "source", ".":
-				s.phase = launchSource
+				s.phase, s.role = launchPhrase, launchCommand
+				s.phrase = fieldplan.SourceEntry().Start()
 				return true
 			case "eval":
-				s.phase, s.program = launchOperand, "shell"
+				s.phase, s.role = launchPhrase, launchCommand
+				s.phrase = fieldplan.ExpressionEntry().Start()
 				return true
 			case "chroot":
 				s.phase, s.wrapped = launchRoot, true
@@ -453,7 +428,10 @@ func (s *launchState) word(b, w []byte) bool {
 				return true
 			}
 			if u := fieldplan.TokenUnit(w); u.HasAny(fieldplan.UnitOperation) {
-				s.acceptOperation(u, false)
+				s.phase, s.role = launchDone, launchCommand
+				if u.HasAny(fieldplan.UnitExtended) {
+					s.phase, s.output = launchShellTail, uint16(s.start)
+				}
 				return true
 			}
 		}
@@ -517,9 +495,6 @@ func (s *launchState) word(b, w []byte) bool {
 		}
 		s.phase = launchProgram
 		return len(w) <= 5 && jsonDigit(w[0])
-	case launchOptionValue:
-		s.phase = launchOption
-		return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitSetting)
 	case launchHost:
 		s.phase = launchPort
 		return connectionHost(w)
@@ -627,8 +602,6 @@ func (s *launchState) word(b, w []byte) bool {
 		return string(w) == "-" || string(w) == "-s"
 	case launchOption:
 		switch s.program {
-		case "shell":
-			return s.acceptOption(fieldplan.TokenUnit(w))
 		case "windows":
 			if eqFoldASCII(w, "/d") || eqFoldASCII(w, "/s") || eqFoldASCII(w, "/q") {
 				return true
@@ -644,13 +617,6 @@ func (s *launchState) word(b, w []byte) bool {
 	case launchOperand:
 		s.phase, s.role = launchDone, launchCommand
 		switch s.program {
-		case "shell":
-			u := fieldplan.TokenUnit(w)
-			if !u.HasAny(fieldplan.UnitOperation) {
-				return false
-			}
-			s.acceptOperation(u, quoted)
-			return true
 		case "windows":
 			return s.beginNative(w, true) || fieldplan.TokenUnit(w).HasAny(fieldplan.UnitOperation)
 		}

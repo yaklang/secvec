@@ -25,7 +25,7 @@ func operandStates() []ragel.PhraseState {
 		{Name: "entry", Rules: []ragel.PhraseRule{
 			{Pattern: ProgramPrefix + "(?:nc|ncat|netcat)", Next: "address", Entered: PhraseOperand},
 			{Pattern: "eval", Exclude: phraseWrapped, Next: "operand", Entered: PhraseOperand},
-			{Pattern: ProgramPattern("shell"), Next: "options"},
+			{Pattern: ProgramPattern("shell"), Next: "options", Entered: PhraseOperand},
 		}},
 		{Name: "address", SkipSeparators: true, Tail: &ragel.PhraseTail{
 			Endpoint: &ragel.EndpointSpec{Hosts: AddressSet(), Form: ragel.EndpointWords}, Output: PhraseComplete | PhraseAddress,
@@ -47,7 +47,17 @@ func operandStates() []ragel.PhraseState {
 }
 
 func compileOperandPhrases() *ragel.PhrasePlan {
-	p, err := ragel.CompilePhrase(ragel.PhraseSpec{MaxBytes: 512, Separators: " \t", States: withPhraseScopes(withNativeStates(withNetworkStates(withToolStates(withCallStates(operandStates())))))})
+	var reject []byte
+	for n := 0; n < 256; n++ {
+		if n < 32 && n != 9 || n >= 127 {
+			reject = append(reject, byte(n))
+		}
+	}
+	states := withInputs(withCallStates(operandStates()))
+	states = withToolStates(states)
+	states = withNetworkStates(states)
+	states = withNativeStates(states)
+	p, err := ragel.CompilePhrase(ragel.PhraseSpec{MaxBytes: 512, Reject: string(reject), Separators: " \t", States: withPhraseScopes(states)})
 	if err != nil {
 		panic(err)
 	}

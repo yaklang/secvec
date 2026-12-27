@@ -15,8 +15,6 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 		return streamConfiguration(w)
 	case "office":
 		return remoteDocumentConversion(w)
-	case "cat":
-		return n == 1 && accessFile(last)
 	case "loader", "shared_library", "python_path", "node_module", "ruby_module", "java_agent", "bash_startup", "git_ssh":
 		return settingAction(a.name, w)
 	case "zip":
@@ -71,7 +69,7 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 		}
 	case "find":
 		if n == 3 && fieldplan.TokenUnit(w[0]).HasAny(fieldplan.UnitFile) && (string(w[1]) == "-name" || string(w[1]) == "-iname") {
-			return accessFile(last)
+			return fieldplan.TokenUnit(last).HasAny(fieldplan.UnitAccess)
 		}
 		if string(last) != "+" && string(last) != ";" {
 			return false
@@ -164,14 +162,10 @@ func tclCommand(w []byte) bool {
 
 func (s *launchState) acceptInput(b []byte) bool {
 	switch s.phase {
-	case launchSource:
-		return true
-	case launchOption:
-		return s.program == "shell"
 	case launchArguments:
 		a := &s.args
 		switch a.name {
-		case "cat", "tcl":
+		case "tcl":
 			return a.n == 0
 		case "tee", "ffmpeg":
 			if a.n == 0 {
@@ -194,7 +188,7 @@ func (s *launchState) inputTail(b []byte) bool {
 		if s.args.name == "tcl" {
 			return tclCommand(arg)
 		}
-		return s.args.name != "cat" && fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitOperation)
+		return fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitOperation)
 	}
 	if !operandStarts(b, "<(") {
 		return false
@@ -213,11 +207,6 @@ func (s *launchState) inputTail(b []byte) bool {
 	}
 	rest = trimScalar(rest)
 	if string(prog) == "echo" || string(prog) == "printf" {
-		if s.args.name == "cat" {
-			// This is a real process substitution, but its text is a
-			// data operand. Never interpret the output as another program.
-			return fieldplan.TokenUnit(unquoteOperand(rest)).HasAny(fieldplan.UnitNativeName)
-		}
 		if s.args.name == "ffmpeg" {
 			if role, cmd, ok := takeOperand(rest, ' '); ok && fieldplan.TokenUnit(role).HasAny(fieldplan.UnitNativeName) {
 				rest = trimScalar(cmd)
@@ -235,23 +224,5 @@ func (s *launchState) inputTail(b []byte) bool {
 		}
 		rest = trimScalar(rest)
 	}
-	if s.args.name == "cat" {
-		return unbrokenTransfer(rest) && remoteFile(rest, ".sh", ".bash", ".py", ".pl", ".rb", ".ps1")
-	}
 	return unbrokenTransfer(rest) && (sliceHasPrefixASCII(rest, "https://") || sliceHasPrefixASCII(rest, "http://"))
-}
-
-// Limit direct file reads to explicit system secrets, environment files
-// and staging areas. A filename in a listing is not a read operation.
-func accessFile(w []byte) bool {
-	if fieldplan.TokenUnit(w).HasAny(fieldplan.UnitStage) {
-		return true
-	}
-	switch string(w) {
-	case ".env", ".netrc", ".npmrc", ".git-credentials", ".bash_history", ".zsh_history",
-		"/etc/passwd", "/etc/shadow", "/etc/group", "/proc/self/environ", "/proc/1/environ", "/proc/self/cmdline":
-		return true
-	}
-	return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitFile) && (sliceHasSuffixASCII(w, "/.env") || sliceHasSuffixASCII(w, "/.ssh/id_rsa") ||
-		sliceHasSuffixASCII(w, "/.ssh/id_ed25519") || sliceHasSuffixASCII(w, "/.aws/credentials") || sliceHasSuffixASCII(w, "/.git/config"))
 }
