@@ -1,0 +1,94 @@
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// A prefix admits an optional local grammar. No prefix is a decision.
+// The HTTP framer has already accounted for '+' in query and form data.
+const maxArgumentBytes = 1024
+
+// A field name has one spelling, independent of how many views of the
+// value are inspected. The last component uses case-sensitive spellings.
+// Marker classes and lexical witnesses are separate facts.
+const (
+	keyBracket ragel.Class = 1 << iota
+	keyClass
+	keyUnderscore
+	keyCtor
+	keyProto
+	keySeparator
+	keyLeadingDot
+	keyJava
+	keyDollar
+)
+
+var bindingKeys = func() *ragel.TextPlan {
+	var words []ragel.Word
+	add := func(class ragel.Class, mode ragel.WordMatch, fold bool, terms ...string) {
+		for _, s := range terms {
+			words = append(words, ragel.Word{ID: ragel.WordID(len(words) + 1), Text: s, Match: mode, FoldASCII: fold, Class: class})
+		}
+	}
+	add(keyBracket, ragel.WordContains, true, "[prototype][")
+	add(keyClass, ragel.WordContains, true, "class.module.classloader.")
+	add(keyUnderscore, ragel.WordContains, true, "__proto__")
+	add(keyCtor, ragel.WordContains, true, "constructor")
+	add(keyProto, ragel.WordContains, true, "prototype")
+	add(keySeparator, ragel.WordContains, false, "[", "]", ".", ":", "\"", "'", "%")
+	add(keyLeadingDot, ragel.WordPrefix, false, ".")
+	add(keyJava, ragel.WordExact, false, "@type", "@class")
+	add(keyJava, ragel.WordSuffix, false, ".@type", ".@class")
+	add(keyDollar, ragel.WordExact, false, "$type", "__type")
+	add(keyDollar, ragel.WordSuffix, false, ".$type", ".__type")
+	p, err := ragel.CompileTextPlan(ragel.TextSpec{Words: words, Forms: nameForms})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+// Compile all variants once. A routing suffix is optional only on the
+// first group. Bare target and decorated success are distinct cases.
+var nameForms = func() *ragel.ASCIIClassifier {
+	const suffix = "[-_]?(?:url|uri|to)"
+	forms, err := ragel.CompileASCIIClassifier([]string{
+		"(?i:(?:next|redirect|callback|return|continue|goto|dest|destination|forward|back)(?:" + suffix + ")?|target|(?:success|failure|cancel|fallback)" + suffix + ")",
+		"(?i:next|target|redirect|redirect_url|redirect_uri|callback|return|return_to|return_url|continue)",
+		"(?i:url|uri|goto|dest|destination|out|view|forward|forward_url|to|u|href|link)",
+		"(?i:bcn|beacon|src|href|url|uri|u|link|ref|referrer|referer|origin|domain|host|name|targeturl|" +
+			"target_url|image|image_url|img|icon|logo|avatar|asset|resource|script|style|stylesheet|cdn|media|" +
+			"video|audio|poster|thumb|thumbnail|banner|cover|preview|caption|description|summary|title|alt|xpath|" +
+			"markdown|code|regex|pattern)",
+		"(?i:endpoint|target_url|service_url|proxy|proxy_url|webhook|webhook_url|fetch|fetch_url|source_url)",
+		"(?i:scope|rid|page|lang|limit|offset|format|mode|type|id|token)",
+		"text|prompt|content|user_prompt|user_message",
+	}, 512)
+	if err != nil {
+		panic(err)
+	}
+	return forms
+}()
+
+// The same compiled name grammar is used for URL query and form fields.
+// Membership of a name or a shape never certifies its value.
+var (
+	commonNameWords = []string{"..", "union", "select"}
+	commonReserved  = []string{"__proto__", "__type", "constructor", "prototype", "@type"}
+)
+
+// One transport declaration is shared by the admission hint, complete
+// projection and scalar classifiers. The alphabet excludes high bytes,
+// C0 other than horizontal tab, and DEL. Only the policy owns the set of
+// leading octets that can introduce an operation.
+var scalarTransfers = func() *ragel.TransferPlan {
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	p, err := ragel.CompileTransferPlan(ragel.TransferSpec{
+		KeyFirst: letters, KeyRest: letters + "_0123456789",
+		MaxName: 24, MinAssigned: 7, MaxPercent: 258, MaxBase64: 344,
+		HexLead: ";&|$\x60",
+		Reject:  [4]uint64{0xffffffff &^ (1 << '\t'), 1 << 63, ^uint64(0), ^uint64(0)},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()

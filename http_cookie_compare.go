@@ -17,12 +17,12 @@ const (
 	cookieLinkedPrefix = 1 << (cookieLinkedHead - cookieSimple)
 )
 
-// Classify only dictionary constants at construction. Request bytes
-// never go through launchExecutable to select this grammar.
+// Classify only dictionary constants at construction. The same classes
+// bind the program names in the standalone grammar.
 var cookieLinkedWords = func() struct{ head, receiver string } {
 	var heads, receivers []string
 	for _, name := range strings.Split(fragmentPOSIX, "|") {
-		switch launchExecutable([]byte(name)) {
+		switch programClass(name) {
 		case "transfer":
 			heads = append(heads, regexp.QuoteMeta(name))
 		case "shell", "php", "ruby", "node", "lua":

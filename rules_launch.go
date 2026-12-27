@@ -375,27 +375,8 @@ func programBase(b []byte) []byte {
 
 func launchExecutable(b []byte) string {
 	b = programBase(b)
-	switch string(b) {
-	case "sh", "ash", "bash", "dash", "ksh", "zsh", "mksh", "csh", "tcsh", "fish", "su":
-		return "shell"
-	case "python", "python2", "python3":
-		return "python"
-	case "perl", "perl5":
-		return "perl"
-	case "php":
-		return "php"
-	case "ruby":
-		return "ruby"
-	case "node", "nodejs":
-		return "node"
-	case "lua", "luajit":
-		return "lua"
-	case "Rscript", "rscript":
-		return "r"
-	case "curl", "wget":
-		return "transfer"
-	case "dig", "nslookup", "host", "ping", "ping6", "getent":
-		return "network"
+	if c := programClass(string(b)); c != "" {
+		return c
 	}
 	if versionedProgram(b, "pypy") || versionedProgram(b, "python") {
 		return "python"

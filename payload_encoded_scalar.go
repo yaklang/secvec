@@ -2,24 +2,6 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-// One transport declaration is shared by the admission hint, complete
-// projection and scalar classifiers. The alphabet excludes high bytes,
-// C0 other than horizontal tab, and DEL. Only the policy owns the set of
-// leading octets that can introduce an operation.
-var scalarTransfers = func() *ragel.TransferPlan {
-	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	p, err := ragel.CompileTransferPlan(ragel.TransferSpec{
-		KeyFirst: letters, KeyRest: letters + "_0123456789",
-		MaxName: 24, MinAssigned: 7, MaxPercent: 258, MaxBase64: 344,
-		HexLead: ";&|$\x60",
-		Reject:  [4]uint64{0xffffffff &^ (1 << '\t'), 1 << 63, ^uint64(0), ^uint64(0)},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
 // Each layer must shrink the spelling. No decoded view is pooled with
 // another field, used as a negative signal, or retained for reporting.
 func encodedScalar(raw []byte) scalarProof {

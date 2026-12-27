@@ -5,11 +5,7 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
-// The same compiled name grammar is used for URL query and form fields.
-// Membership of a name or a shape never certifies its value.
 var (
-	commonNameWords  = []string{"..", "union", "select"}
-	commonReserved   = []string{"__proto__", "__type", "constructor", "prototype", "@type"}
 	formNames        = compileFieldNames(commonNameWords, " \t/%=<>'\"\x60\x24{}();|\\")
 	jsonNames        = compileFieldNames(nil, "<>'\"\x60\x24{}();|\\")
 	metadataNames    = compileFieldNames(commonNameWords, "")

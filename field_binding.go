@@ -2,46 +2,6 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-// A field name has one spelling, independent of how many views of the
-// value are inspected. The last component uses case-sensitive spellings.
-// Marker classes and lexical witnesses are separate facts.
-const (
-	keyBracket ragel.Class = 1 << iota
-	keyClass
-	keyUnderscore
-	keyCtor
-	keyProto
-	keySeparator
-	keyLeadingDot
-	keyJava
-	keyDollar
-)
-
-var bindingKeys = func() *ragel.TextPlan {
-	var words []ragel.Word
-	add := func(class ragel.Class, mode ragel.WordMatch, fold bool, terms ...string) {
-		for _, s := range terms {
-			words = append(words, ragel.Word{ID: ragel.WordID(len(words) + 1), Text: s, Match: mode, FoldASCII: fold, Class: class})
-		}
-	}
-	add(keyBracket, ragel.WordContains, true, "[prototype][")
-	add(keyClass, ragel.WordContains, true, "class.module.classloader.")
-	add(keyUnderscore, ragel.WordContains, true, "__proto__")
-	add(keyCtor, ragel.WordContains, true, "constructor")
-	add(keyProto, ragel.WordContains, true, "prototype")
-	add(keySeparator, ragel.WordContains, false, "[", "]", ".", ":", "\"", "'", "%")
-	add(keyLeadingDot, ragel.WordPrefix, false, ".")
-	add(keyJava, ragel.WordExact, false, "@type", "@class")
-	add(keyJava, ragel.WordSuffix, false, ".@type", ".@class")
-	add(keyDollar, ragel.WordExact, false, "$type", "__type")
-	add(keyDollar, ragel.WordSuffix, false, ".$type", ".__type")
-	p, err := ragel.CompileTextPlan(ragel.TextSpec{Words: words, Forms: nameForms})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
 type bindingRole uint8
 
 const (

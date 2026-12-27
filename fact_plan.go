@@ -65,6 +65,7 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 		bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire})
 	}
 	return ragel.CompileFlow(ragel.FlowSchema{
+		Cookies:  ragel.FlowCookies{Grammar: screenCookieFields},
 		Request:  ragel.FlowHTTP{Plan: requestHTTPPlan, Form: entityForm, CaptureBody: true},
 		Response: ragel.FlowHTTP{Plan: responseHTTPPlan},
 		Grammar: ragel.Schema{Grammar: ragel.Grammar{Triggers: []ragel.Trigger{

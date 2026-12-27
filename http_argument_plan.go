@@ -6,9 +6,6 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
-// A prefix admits an optional local grammar. No prefix is a decision.
-// The HTTP framer has already accounted for '+' in query and form data.
-const maxArgumentBytes = 1024
 const maxPathArgumentBytes = 4096
 
 // The raw value retains a form '+' for evidence even though the token
