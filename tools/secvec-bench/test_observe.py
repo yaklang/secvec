@@ -53,6 +53,51 @@ class TestObserve(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scratch identity"):
             validate_passes({"Visits": visits})
 
+    def test_interval_accounting(self):
+        def coverage(size, union, pieces, same=0, cross=0, multi=0):
+            return dict(Groups=int(bool(size)), Intervals=pieces, LogicalBytes=size, UnionBytes=union,
+                        SameOperatorExtraBytes=same, CrossOperatorExtraBytes=cross,
+                        MultiOperatorBytes=multi, Intensity=size / union if union else None)
+
+        # Protocol [0,5), field [2,6) twice and [4,8) via a second operator.
+        field = coverage(12, 6, 3, 4, 2, 2)
+        role = dict(field)
+        wire = dict(Messages=1, InputBytes=10, Protocol=coverage(5, 5, 1),
+                    Field=dict(field), Combined=coverage(17, 8, 4, 4, 5, 4),
+                    IntersectionBytes=3, DetachedRawBytes=0)
+        observed = {"line.prefix": dict(Calls=1, Bytes=5), "scan.prefix": dict(Calls=2, Bytes=8),
+                    "tail.suffix": dict(Calls=1, Bytes=4)}
+        commit = dict(Calls=1, Bytes=6)
+        overlap = dict(Fields=field, ByRoleView={"query.raw": role}, Wire=wire, Measured=observed,
+                       Excluded={"raw.native.committed": commit, "read.unknown_extent": dict(Calls=2, Bytes=20)})
+        obs = dict(Visits={}, Scan={"Counts": {"raw.native_committed": {"Bytes": 6}}}, Overlap=overlap)
+        validate_passes(obs)
+        for row, key in ((field, "CrossOperatorExtraBytes"), (role, "Intervals"),
+                         (wire, "IntersectionBytes"), (wire, "DetachedRawBytes"),
+                         (wire["Combined"], "Intensity"), (observed["scan.prefix"], "Bytes"),
+                         (commit, "Bytes")):
+            with self.subTest(key=key):
+                row[key] += 1
+                with self.assertRaises(ValueError):
+                    validate_passes(obs)
+                row[key] -= 1
+        observed["raw.native.committed"] = commit
+        with self.assertRaisesRegex(ValueError, "invalid measured"):
+            validate_passes(obs)
+
+    def test_unknown_walk_is_not_zero_intensity(self):
+        empty = dict(Groups=0, Intervals=0, LogicalBytes=0, UnionBytes=0, SameOperatorExtraBytes=0,
+                     CrossOperatorExtraBytes=0, MultiOperatorBytes=0, Intensity=None)
+        wire = dict(Messages=1, InputBytes=8, Protocol=empty, Field=empty, Combined=empty,
+                    IntersectionBytes=0, DetachedRawBytes=0)
+        overlap = dict(Fields=dict(empty), Wire=wire, ByRoleView={}, Measured={},
+                       Excluded={"seek.unidentified": dict(Calls=1, Bytes=4)})
+        obs = dict(Visits={}, Overlap=overlap)
+        validate_passes(obs)
+        overlap["Fields"]["Intensity"] = 0
+        with self.assertRaisesRegex(ValueError, "intensity"):
+            validate_passes(obs)
+
     def test_observe_bound_dictionaries(self):
         from observe_overlay import dictionary_visits
         root = Path(__file__).resolve().parents[2]

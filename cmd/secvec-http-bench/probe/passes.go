@@ -41,17 +41,18 @@ type derivation struct {
 }
 
 type context struct {
-	role, phase          string
-	wire, raw, norm, b64 []byte
-	field, wireStart     int
-	derived              []derivation
+	role, phase                string
+	wire, raw, norm, b64       []byte
+	field, wireStart, detached int
+	live                       bool
+	derived                    []derivation
 }
 
 type query struct {
-	op                                 string
-	field, wireStart, width, off, size int
-	view                               viewID
-	selector, policy                   any
+	origin
+	op        string
+	off, size int
+	selector  any
 }
 
 var (
@@ -64,6 +65,7 @@ var (
 
 func BeginPasses() {
 	Begin()
+	walks = newLedger()
 	seen = make(map[query]struct{})
 	visits = make(map[string]*Visits)
 	sites = make(map[string]*Visits)
@@ -71,13 +73,15 @@ func BeginPasses() {
 }
 
 func EndPasses() any {
-	if ctx.wire != nil {
+	if ctx.live {
 		panic("probe: leaked request")
 	}
 	result := struct {
+		Overlap              OverlapReport
 		Visits, Sites, Roles map[string]*Visits
 		Scan                 any
-	}{visits, sites, roles, End()}
+	}{walks.OverlapReport, visits, sites, roles, End()}
+	walks = nil
 	seen, visits, sites, roles = nil, nil, nil, nil
 	return result
 }
@@ -86,16 +90,20 @@ type request struct{}
 
 func Request(wire []byte) request {
 	if active {
-		if ctx.wire != nil {
+		if ctx.live {
 			panic("probe: overlapping requests")
 		}
-		ctx = context{wire: wire, field: -1}
+		ctx = context{wire: wire, field: -1, live: true}
 	}
 	return request{}
 }
 
 func (request) Done() {
 	if active {
+		if !ctx.live || ctx.field >= 0 {
+			panic("probe: unbalanced request")
+		}
+		walks.finish(len(ctx.wire))
 		ctx = context{}
 		clear(seen)
 	}
@@ -108,12 +116,17 @@ func Tracks(i int, raw, norm, b64 []byte) context {
 		return context{}
 	}
 	prev := ctx
-	ctx = context{wire: prev.wire, raw: raw, norm: norm, b64: b64, field: i, wireStart: offset(raw, prev.wire)}
+	ctx = context{live: prev.live, wire: prev.wire, raw: raw, norm: norm, b64: b64, field: i, wireStart: offset(raw, prev.wire)}
+	if ctx.wireStart < 0 {
+		// A recycled slot and length do not prove the same detached source.
+		walks.sequence++
+		ctx.detached = walks.sequence
+	}
 	return prev
 }
 
-// Role and Phase are compile-time labels supplied by the overlay. Neither
-// participates in identity. Identical work in two stages is still repeated.
+// Role is part of the field identity. Phase describes the consumer, so
+// identical work across stages on the same source is still repeated.
 func Role(role, phase string) {
 	if active {
 		ctx.role, ctx.phase = role, phase
@@ -227,7 +240,7 @@ func visit(op, site string, b []byte, selector any, extent int) {
 	if view != 0 {
 		// Use the exact selector, never a digest or a folded surrogate.
 		// Unknown scratch views cannot establish repetition.
-		k := query{op, ctx.field, ctx.wireStart, len(ctx.raw), at, len(b), view, selector, policy}
+		k := query{identity(view, policy), op, at, len(b), selector}
 		_, repeat = seen[k]
 		if !repeat {
 			seen[k] = struct{}{}
@@ -257,6 +270,7 @@ func IndexByte(site string, b []byte, c byte) int {
 		n = i + 1
 	}
 	visit("index_byte", site, b, c, n)
+	Prefix("index_byte", b, n)
 	return i
 }
 
@@ -267,5 +281,6 @@ func LastIndexByte(site string, b []byte, c byte) int {
 		n -= i
 	}
 	visit("last_index_byte", site, b, c, n)
+	Suffix("last_index_byte", b, n)
 	return i
 }

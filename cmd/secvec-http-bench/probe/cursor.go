@@ -49,6 +49,8 @@ func (c *Cursor) Finish() {
 	}
 	Add("raw.go_committed", c.pos-c.native)
 	Add("raw.native_committed", c.native)
+	Committed("raw.go", c.pos-c.native)
+	Committed("raw.native", c.native)
 	c.live = false
 }
 
@@ -56,6 +58,18 @@ func (c *Cursor) Finish() {
 // consumed. Different clipping limits stay distinct. A zero-width call
 // may be a valid no-progress event and is not a repeated span.
 func Extent(op string, b []byte, selector any, n int) {
+	visitExtent(op, b, selector, n, n)
+	Prefix(op, b, n)
+}
+
+// CommittedExtent preserves the cursor/selector history without assuming
+// that a reducer read every byte represented by its shared tokens.
+func CommittedExtent(op string, b []byte, selector any, n int) {
+	visitExtent(op, b, selector, n, 0)
+	Committed(op, n)
+}
+
+func visitExtent(op string, b []byte, selector any, n, searched int) {
 	if !active {
 		return
 	}
@@ -69,5 +83,5 @@ func Extent(op string, b []byte, selector any, n int) {
 	visit(op, "", b, struct {
 		Selection any
 		End       int
-	}{selector, n}, n)
+	}{selector, n}, searched)
 }

@@ -171,13 +171,64 @@ def validate_stages(obs):
         raise ValueError("native continuation exceeds remaining bytes")
 
 
+def validate_overlap(report):
+    """Reconcile independent walks without summing alternate projections."""
+    fields, by_role, wire = report["Fields"], report["ByRoleView"], report["Wire"]
+    stages = [wire[name] for name in ("Protocol", "Field", "Combined")]
+    keys = ("Groups", "Intervals", "LogicalBytes", "UnionBytes",
+            "SameOperatorExtraBytes", "CrossOperatorExtraBytes", "MultiOperatorBytes")
+    for c in [fields, *by_role.values(), *stages]:
+        length, union = c["LogicalBytes"], c["UnionBytes"]
+        if (any(c[k] < 0 for k in keys) or
+                length != union + c["SameOperatorExtraBytes"] + c["CrossOperatorExtraBytes"] or
+                c["MultiOperatorBytes"] > min(union, c["CrossOperatorExtraBytes"]) or
+                bool(c["MultiOperatorBytes"]) != bool(c["CrossOperatorExtraBytes"]) or
+                not c["Groups"] <= min(c["Intervals"], union) or c["Intervals"] > length or
+                bool(length) != bool(union) or bool(length) != bool(c["Groups"])):
+            raise ValueError("invalid walk coverage")
+        if c["Intensity"] != (length / union if union else None):
+            raise ValueError("invalid walk intensity")
+    for key in keys:
+        if fields[key] != sum(c[key] for c in by_role.values()):
+            raise ValueError("role/view partition does not reconcile for " + key)
+
+    protocol, field, both = stages
+    intersection = wire["IntersectionBytes"]
+    if (not 0 <= intersection <= min(protocol["UnionBytes"], field["UnionBytes"]) or
+            both["UnionBytes"] + intersection != protocol["UnionBytes"] + field["UnionBytes"] or
+            both["UnionBytes"] > wire["InputBytes"] or
+            not max(protocol["Groups"], field["Groups"]) <= both["Groups"] <= wire["Messages"] or
+            any(both[k] != protocol[k]+field[k] for k in ("LogicalBytes", "Intervals"))):
+        raise ValueError("wire overlap does not reconcile")
+    raw = sum(c["LogicalBytes"] for k, c in by_role.items() if k.endswith(".raw"))
+    if wire["DetachedRawBytes"] < 0 or raw != field["LogicalBytes"] + wire["DetachedRawBytes"]:
+        raise ValueError("raw field attribution does not reconcile")
+    for table in ("Measured", "Excluded"):
+        for key, row in report[table].items():
+            if row["Calls"] <= 0 or row["Bytes"] < 0:
+                raise ValueError("invalid walk counts for " + key)
+            if table == "Measured" and (row["Calls"] > row["Bytes"] or
+                                        not key.endswith((".prefix", ".suffix", ".sparse"))):
+                raise ValueError("invalid measured walk for " + key)
+    measured = sum(row["Bytes"] for row in report["Measured"].values())
+    if measured != fields["LogicalBytes"] + protocol["LogicalBytes"]:
+        raise ValueError("walk totals do not reconcile")
+
+
 def validate_passes(obs):
     # The wire, field, normalized and scratch views must partition each
     # operation. A scratch slice has no identity for a repeated visit.
     views = (".wire", ".raw", ".norm", ".b64", ".percent", ".form", ".json", ".unresolved")
+    counts = obs.get("Scan", {}).get("Counts", {})
+    if "Overlap" in obs:  # Older saved reports did not have the interval ledger.
+        validate_overlap(obs["Overlap"])
+        excluded = obs["Overlap"]["Excluded"]
+        for name in ("raw.go", "raw.native"):
+            if (counts.get(name + "_committed", {}).get("Bytes", 0) !=
+                    excluded.get(name + ".committed", {}).get("Bytes", 0)):
+                raise ValueError("walk commits do not reconcile for " + name)
     # Every post-scan request either computes the proof or reuses the
     # field-local answer. Pre-scan observations have no committed lane.
-    counts = obs.get("Scan", {}).get("Counts", {})
     for key in ("Calls", "Bytes"):
         def count(label):
             return counts.get("cookie.telemetry." + label, {}).get(key, 0)
@@ -246,6 +297,8 @@ def diagnose(out, source, base, args, build, run, verify, command, save):
                 validate_stages(row["Observation"])
                 rows.append(row["Observation"])
             else:
+                if "Overlap" not in row["Observation"]:
+                    raise ValueError("missing interval ledger")
                 validate_passes(row["Observation"])
         if rows:
             save(out / "stages.json", summarize_stages(rows))
@@ -270,6 +323,7 @@ def setup_passes(sources):
     ledger += '}()'
     hooks = {
         "http_review": {"detectInto": "defer svprobe.Request(raw).Done()"},
+        "http_flow": {"dissectHTTP": 'defer svprobe.Enter("protocol").Leave()'},
         "sparse_active_v042": {
             "trySkipPreC99ZeroSignal": "defer svprobe.Field(index,raw,nil).Leave(); svprobe.Role(w.probeRole(index),`pre`)",
             "cookieTelemetry": 'svprobe.Add("cookie.telemetry.request",len(raw))',
@@ -279,8 +333,7 @@ def setup_passes(sources):
             ),
         },
         "http_regions": {"consume": "defer svprobe.Tracks(i,raw,sc.NormBytes(),sc.B64Bytes()).Leave(); svprobe.Role(w.probeRole(i),`field`)"},
-        "document": {"computeBytePresenceMask": 'svprobe.Visit("byte_mask",b,nil)'},
-        "mr/literal_index": {"Index": 'svprobe.Visit("seek",b,p.text)'},
+        "document": {"computeBytePresenceMask": 'svprobe.Extent("byte_mask",b,nil,len(b))'},
         "payload_scalar_proof": {
             "scalarTrackWithViews": 'svprobe.Visit("scalar_proof",raw,form)',
             "checkPercentDecodedViewCore": 'svprobe.Visit("decoded_proof",dec,form)',
@@ -323,19 +376,23 @@ defer func(){
                 'svprobe.Add("local.keys.shared",len(view))} else {'
                 'svprobe.Visit("json_keys",view,jsonLayoutEsc); svprobe.Add("local.keys.standalone",len(view))}'
             ),
-            "igniteL1ASCII": 'svprobe.Visit("activation_ascii",buf,nil)',
-            "igniteL1Symbols": 'svprobe.Visit("activation_dfa",raw,mode)',
+            "igniteL1ASCII": 'svprobe.Visit("activation_ascii",buf,nil);svprobe.Unknown("activation_ascii",len(buf))',
+            "igniteL1Symbols": 'svprobe.Visit("activation_dfa",raw,mode);svprobe.Unknown("activation_dfa",len(raw))',
         },
         "mr/stream_exec": {
             "finishRawAndDecodeStage": 'svprobe.RawStart(lv.n,startI)',
-            "finishDecodedAndB64Stage": 'if sc.Stats.HasDecoded{svprobe.Add("norm.track",sc.Stats.NormLen)}',
+            "finishDecodedAndB64Stage": (
+                'if sc.Stats.HasDecoded {svprobe.Add("norm.track",sc.Stats.NormLen); '
+                'svprobe.Committed("norm.track",sc.Stats.NormLen)}'
+            ),
         },
         "mr/reference": {"Read": 'svprobe.Visit("uri.reference",b,p)',
                          "ReadTail": 'svprobe.Visit("uri.tail",b,p)'},
         "mr/host_plan": {"Inspect": 'svprobe.Visit("uri.host",b,p)'},
         "mr/form_plan": {"Read": 'svprobe.Visit("form.collection",raw,p)'},
         "mr/cookie_line": {"CloseCookie": (
-            'defer func(){ if len(line)==0{return}; svprobe.Visit("header.line",line,h.plan.headers); '
+            'defer func(){ if len(line)==0{return}; svprobe.Prefix("header.frame",data,len(data)-len(rest)); '
+            'svprobe.Visit("header.line",line,h.plan.headers); '
             'if out.ID!=0 && out.Valid {svprobe.Add("header.declared",out.NameEnd-out.NameStart)}; '
             'b:=out.Value(line); svprobe.Visit("cookie.collection",b,cookies.grammar); '
             'svprobe.Add("cookie.header",len(b)) }()'
@@ -345,7 +402,8 @@ defer func(){
         # committed physical lines are distinct visits. Count projected
         # value bytes separately from the frame that owns them.
         "mr/header_plan": {"split": (
-            'defer func(){ if len(line)==0 {return}; svprobe.Visit("header.line",line,p); '
+            'defer func(){ if line!=nil {svprobe.Prefix("header.frame",data,len(data)-len(rest))}; '
+            'if len(line)==0 {return}; svprobe.Visit("header.line",line,p); '
             'if out.ID!=0 && out.Valid {svprobe.Add("header.declared",out.NameEnd-out.NameStart)}; '
             'if out.ValueMask!=0 {svprobe.Add("header.marked",out.ValueEnd-out.ValueStart)} }()'
         )},
@@ -355,7 +413,10 @@ defer func(){
         )},
         "mr/json_container": {
             "Read": 'svprobe.Visit("json.container",data,p)',
-            "next": ('initialPos:=r.pos; defer func(){svprobe.Add("json.advance",r.pos-initialPos)}()'),
+            "next": (
+                'initialPos:=r.pos; defer func(){svprobe.Add("json.advance",r.pos-initialPos); '
+                'svprobe.Committed("json.advance",r.pos-initialPos)}()'
+            ),
         },
         "mr/json_container_string": {"startString": 'svprobe.Add("json.starts",0)'},
         "mr/media_plan": {"ReadInto": 'svprobe.Visit("media.value",b,p)'},
@@ -537,6 +598,8 @@ func (w *HTTPRegionWorkspace) probeRole(i int) string {
     pos = code.index("if p.hasC99Fast()", start, code.index("\n}", start))
     code = code[:pos] + '''svprobe.Visit("summary.build",raw,p)
 svprobe.Visit("summary.build",sc.NormBytes(),p)
+svprobe.Unknown("summary.raw",len(raw))
+svprobe.Unknown("summary.norm",len(sc.NormBytes()))
 ''' + code[pos:]
     sources["mr/stream_exec"] = code
 
@@ -584,32 +647,129 @@ defer func(){svprobe.Extent("percent.consume",src,p,readProbe)}()""")
  defer func(){svprobe.Extent("escape.consume",src,p,endProbe)}()''')
     sources["mr/escape_plan"] = code
 
-    # Prefix lookups can stop early. The measured extent is the minimum
-    # logical prefix through the first match, never all bytes submitted.
-    code = sources["mr/literal_index"]
-    sig = "func (p FoldedLiteral) Index(b []byte) int {"
-    code = patch(code, sig, sig.replace(" int {", " (posProbe int) {") + """
- defer func(){
-   if len(p.text)==0 || len(p.text)>len(b){return}
-   n:=len(b); if posProbe>=0 {n=posProbe+len(p.text)}
-   svprobe.Extent("literal.prefix",b,p.text,n)
- }()""")
-    code = inject(code, "CompileFoldedLiteral", 'svprobe.Add("literal.compiled",len(text))')
-    sources["mr/literal_index"] = code
-
-    code = sources["mr/literal_mask"]
-    at = "if p := m.packed; p != nil {"
-    code = patch(code, at, '''if view,ok:=any(data).([]byte);ok {
- svprobe.Extent("literal.dfa",view,m,len(view))
-}
-''' + at)
-    sources["mr/literal_mask"] = code
+    track_readers(sources)
+    sources["mr/literal_index"] = track_folded_search(sources["mr/literal_index"])
 
     code = sources["morpheme/workspace"]
     at = "svprobe.Add(phase,n)"
     code = patch(code, at, at + """
- svprobe.Extent("local.reduce",chunk,struct{Config Config;Phase string;Start int}{w.cfg,phase,int(startPos)},n)""")
+ svprobe.CommittedExtent("local.reduce",chunk,struct{Config Config;Phase string;Start int}{w.cfg,phase,int(startPos)},n)""")
     sources["morpheme/workspace"] = code
+
+
+def track_readers(sources):
+    """Meter only the loop that owns a walk, not projections or wrapper calls."""
+    # SplitStartPath can fall through to StartReader.Next. The two borrowed
+    # entry points below are mutually exclusive; neither charges Next again.
+    for file, expression, source in (
+            ("mr/start_path", "r.NextPath(data, true, out, path)", "data"),
+            ("mr/http_start", "r.Next(b, true, out)", "b")):
+        sources[file] = patch(sources[file], "_, _, _ = " + expression,
+                              f'usedProbe,_,_:={expression}\nsvprobe.Prefix("message.start",{source},usedProbe)')
+    # The wire Cookie cursor shares a physical line with header.split.
+    # Only CloseCookie owns its range. Detached cursors read independently.
+    at = "func (c *CookieBatch) Next(out *CookieEvent, names *CookieNames, extra bool) bool {"
+    sources["mr/cookie_grammar"] = patch(sources["mr/cookie_grammar"], at, at+"""
+if !c.InHeader() {
+ fromProbe:=c.cursor.pos
+ defer func(){svprobe.Prefix("cookie.frame",c.cursor.data[fromProbe:],c.cursor.pos-fromProbe)}()
+}""")
+    # Every key/value branch reads through the committed delimiter. Account
+    # here once, including both streaming and contiguous adapters.
+    sources["mr/form_stream"] = inject(sources["mr/form_stream"], "read", """
+fromProbe:=c.pos
+defer func(){svprobe.Prefix("form.frame",raw,c.pos-fromProbe)}()""")
+
+    # TextReader.Feed validates its state first, then walks the whole
+    # chunk. Its mask, grammar, words and optional percent layer are fused.
+    at = "s.RawBytes += len(chunk)"
+    sources["mr/text_plan"] = patch(sources["mr/text_plan"], at,
+                                     at+'\nsvprobe.Prefix("text.feed",chunk,len(chunk))')
+
+    # The root-only IndexByte and the one-byte transition share a cursor.
+    # A miss inspects the tail; a too-short tail is not inspected.
+    code = sources["mr/literal_mask"]
+    at = "if m.single >= 0 {"
+    code = patch(code, at, at + """
+ inputProbe,missProbe:=data,false
+ defer func(){
+  n:=len(inputProbe)-len(data)
+  if missProbe {n=len(inputProbe)}
+  svprobe.Prefix("literal.dfa",inputProbe,n)
+ }()""")
+    code = patch(code, "if i < 0 {", "if i < 0 {missProbe=true")
+    at = "if p := m.packed; p != nil {"
+    code = patch(code, at, '''if view,ok:=any(data).([]byte);ok {
+ svprobe.Extent("literal.dfa",view,m,len(view))
+} else {svprobe.Unidentified("literal.string",len(data))}
+''' + at)
+    code = inject(code, "Observe", 'svprobe.Prefix("literal.observe",chunk,len(chunk))')
+    at = "if len(data) > m.maxLen {"
+    sources["mr/literal_mask"] = patch(
+        code, at, 'svprobe.Suffix("literal.terminal",data,min(len(data),m.maxLen))\n'+at)
+
+    # Classify consumes a scalar prefix and optionally whole four-byte
+    # groups, including the group that reaches a dead state. Keep this a
+    # single walk. The other entry points either stop on a dead byte or
+    # produce an additional fact in the same complete traversal.
+    code = sources["mr/ascii_classifier"]
+    at = "for _, c := range data[:start] {"
+    code = patch(code, at, "for iProbe, c := range data[:start] {")
+    at = "if state == 0 {\n\t\t\treturn 0"
+    code = patch(code, at, 'if state == 0 {\nsvprobe.Prefix("ascii.classify",data,iProbe+1)\nreturn 0')
+    at = "state = m.blocks.advance(state, data[start:])\n\t}"
+    code = patch(code, at, """state = m.blocks.advance(state, data[start:], data)
+ } else {svprobe.Prefix("ascii.classify",data,start)}""")
+    blocks = sources["mr/ascii_classifier_plan"]
+    blocks = patch(blocks, "advance(state uint16, data []byte) uint16 {",
+                   "advance(state uint16, data, inputProbe []byte) uint16 {")
+    at = "row := state * q.stride"
+    sources["mr/ascii_classifier_plan"] = patch(blocks, at, at+"""
+ defer func(){
+  n:=len(inputProbe)-len(data)
+  if row==0 {n+=4}
+  svprobe.Prefix("ascii.classify",inputProbe,n)
+ }()""")
+    code = inject(code, "ClassifyWithMask", 'svprobe.Prefix("ascii.mask",data,len(data))')
+    at = "a, z := uint16(1), uint16(1)"
+    code = patch(code, at, 'svprobe.Prefix("ascii.opaque",data,len(data))\n'+at)
+    at = "bits = m.output[state]"
+    code = patch(code, at, at+"""
+ readProbe:=len(data)
+ defer func(){svprobe.Prefix("ascii.longest",data,readProbe)}()""")
+    at = "if state == 0 {\n\t\t\tbreak"
+    sources["mr/ascii_classifier"] = patch(code, at, "if state == 0 {\nreadProbe=i+1\nbreak")
+
+
+def track_folded_search(code):
+    # The match end is not a read frontier. Anchor misses skip both ends;
+    # the first/last vector loads can have a gap or extend beyond a hit.
+    code = inject(code, "CompileFoldedLiteral", 'svprobe.Add("literal.compiled",len(text))')
+    # Preserve the existing seek selector, including calls too short for
+    # a candidate. Do not also charge a hypothetical literal.prefix.
+    code = inject(code, "Index", """
+ var searchProbe svprobe.Search
+ defer searchProbe.Finish("seek",b,p.text)""")
+    at = "next := bytes.IndexByte(b[pos+k:end+k], p.text[k])"
+    code = patch(code, at, at+"""
+ stopProbe:=end+k
+ if next>=0 {stopProbe=pos+k+next+1}
+ searchProbe.Range(pos+k,stopProbe)""")
+    at = "d := (a ^ first) | (z ^ last)"
+    code = patch(code, at, """searchProbe.Range(pos,pos+8)
+ searchProbe.Range(pos+n-1,pos+n+7)
+ """+at)
+    for pos, expected in (("pos", 2), ("i", 1)):
+        at = f"p.matches(b[{pos} : {pos}+n])"
+        if code.count(at) != expected:
+            raise ValueError("unexpected folded literal comparison")
+        code = code.replace(at, at[:-1]+f", &searchProbe, {pos})")
+    code = patch(code, "func (p FoldedLiteral) matches(b []byte) bool {",
+                 "func (p FoldedLiteral) matches(b []byte, walk *svprobe.Search, at int) bool {")
+    for subscript in ("0", "len(b)-1", "i"):
+        code = patch(code, f"asciiLowerLUT[b[{subscript}]]",
+                     f"asciiLowerLUT[b[walk.Index(at,{subscript})]]")
+    return code
 
 
 def summarize_stages(rows):
