@@ -164,7 +164,7 @@ type launchState struct {
 	program               string
 	role                  int32
 	quote                 byte
-	wrapped               bool
+	wrapped, preserveCase bool
 	closed                bool
 	output                uint16
 	settingAt, settingEnd uint16
@@ -201,7 +201,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	}
 	// A compiled argument production has exclusive ownership through EOF.
 	if s.phase == launchPhrase {
-		return s.phrase.Put(ch)
+		return s.phrase.Put(ch) || s.preserveCase
 	}
 	if s.quote != 0 {
 		if ch == s.quote {
@@ -212,13 +212,6 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	}
 	if s.closed && !launchSeparator(ch) {
 		return false
-	}
-	// A final find action terminator belongs to that argument. Do
-	// not reuse it to continue scanning an unrelated command.
-	if ch == ';' && s.phase == launchArguments && s.args.name == "find" && i+1 == len(b) &&
-		(i == s.start || i == s.start+1 && b[s.start] == '\\') {
-		s.start = i
-		return true
 	}
 	switch ch {
 	case '\'', '"':
@@ -258,7 +251,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 }
 
 func (s *launchState) OnEOF(c *ragel.ActionCtx) {
-	if c.Track() == ragel.TrackDecoded && (s.phase == launchArguments && (s.args.name == "zip" || s.args.name == "sendmail") ||
+	if c.Track() == ragel.TrackDecoded && (s.preserveCase ||
 		s.phrase.Active() && s.phrase.Facts().Entered&fieldplan.PhraseOriginalCase != 0) {
 		// Case selects the operation, so a search spelling is insufficient.
 		if s.originalLaunch(c) {
@@ -428,6 +421,7 @@ func (s *launchState) word(b, w []byte) bool {
 		head := fieldplan.IdentifyProgram(w)
 		if head.Selected && (head.Tool == "" || !s.wrapped) {
 			s.phrase = head.Tail.Start()
+			s.preserveCase = head.Tool == "zip" || head.Tool == "sendmail"
 			s.phase, s.role = launchPhrase, launchCommand
 			if head.Expression {
 				s.role = launchProcess

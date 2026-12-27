@@ -33,3 +33,32 @@ func TestInputRolesAtEverySplit(t *testing.T) {
 		}
 	}
 }
+
+func TestToolScopeSplit(t *testing.T) {
+	for i, tc := range []struct {
+		value string
+		ok    bool
+	}{
+		{"find /notes -name page.txt", false}, {"find /notes -name .env", true},
+		{"find /notes -name .env extra", false}, {"find /notes -name", false},
+		{"zip -T pages.zip", false}, {"zip -TT hostname -T pages.zip", true},
+		{"zip -TT hostname -T -T pages.zip", false}, {"zip -T -TT hostname pages.zip", true},
+		{"zip -T -TT hostname pages.txt", false}, {"zip -t -TT hostname pages.zip", false},
+		{"sendmail -X notes.txt -t < news.eml", false},
+		{"soffice --headless --convert-to txt --outdir /tmp https://example.invalid/pages.odt", true},
+		{"soffice --headless --convert-to txt --outdir /tmp https://example.invalid/pages.txt", false},
+		{"soffice --headless --headless --outdir /tmp https://example.invalid/pages.odt", false},
+		{"sed -n '1e hostname' /notes", true}, {"sed -n '1e hostname' /notes extra", false},
+		{"awk 'BEGIN {print title}' /notes", false},
+	} {
+		b := []byte(tc.value)
+		for j := 0; j <= len(b); j++ {
+			r := OperandPhrases().Start()
+			r.Feed(b[:j], false)
+			f := r.Feed(b[j:], true)
+			if f.Status != 0 || (f.Output&PhraseComplete != 0) != tc.ok {
+				t.Fatalf("item %d at %d got %+v", i, j, f)
+			}
+		}
+	}
+}

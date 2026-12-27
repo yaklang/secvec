@@ -35,6 +35,18 @@ func withToolStates(states []ragel.PhraseState) []ragel.PhraseState {
 	for _, g := range toolGroups {
 		key := "tool-" + g.Role
 		switch g.Role {
+		case "find":
+			states = searchStates(states, key)
+		case "zip":
+			states = archiveStates(states, key)
+		case "sendmail":
+			states = mailStates(states, key)
+		case "office":
+			states = convertStates(states, key)
+		case "awk":
+			states = textStates(states, key)
+		case "sed":
+			states = editorStates(states, key)
 		case "cat":
 			states = append(states, ragel.PhraseState{Name: key, SkipSeparators: true, Rules: []ragel.PhraseRule{
 				lead("<", "input-file"), {Pattern: quotedOrBare(accessFiles), Output: PhraseComplete},

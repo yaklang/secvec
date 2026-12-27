@@ -11,14 +11,8 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 	n := len(w)
 	last := w[n-1]
 	switch a.name {
-	case "office":
-		return remoteDocumentConversion(w)
 	case "loader", "shared_library", "python_path", "node_module", "ruby_module", "java_agent", "bash_startup", "git_ssh":
 		return settingAction(a.name, w)
-	case "zip":
-		return zipTestCommand(w)
-	case "sendmail":
-		return mailLogCommand(w)
 	case "tar", "git":
 		for i, v := range w {
 			if string(v) == "--" {
@@ -65,41 +59,6 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 				return true
 			}
 		}
-	case "find":
-		if n == 3 && fieldplan.TokenUnit(w[0]).HasAny(fieldplan.UnitFile) && (string(w[1]) == "-name" || string(w[1]) == "-iname") {
-			return fieldplan.TokenUnit(last).HasAny(fieldplan.UnitAccess)
-		}
-		if string(last) != "+" && string(last) != ";" {
-			return false
-		}
-		for i, t := range w[:n-1] {
-			if string(t) == "--" {
-				return false
-			}
-			if (string(t) == "-exec" || string(t) == "-execdir") && i+2 < n && fieldplan.TokenUnit(w[i+1]).HasAny(fieldplan.UnitOperation) {
-				return i+3 == n || i+4 == n && string(w[i+2]) == "{}"
-			}
-		}
-	case "awk":
-		body := w[0]
-		if !operandStarts(body, "BEGIN") {
-			return false
-		}
-		body = trimScalar(body[5:])
-		if len(body) < 3 || body[0] != '{' || body[len(body)-1] != '}' {
-			return false
-		}
-		body = trimScalar(withoutTerminator(trimScalar(body[1 : len(body)-1])))
-		return operandStarts(body, "system(") && len(body) > 8 && body[len(body)-1] == ')' && fieldplan.TokenUnit(unquoteOperand(trimScalar(body[7:len(body)-1]))).HasAny(fieldplan.UnitOperation)
-	case "sed":
-		if n < 2 || n > 3 || n == 3 && string(w[0]) != "-n" {
-			return false
-		}
-		p := w[n-2]
-		for len(p) > 0 && jsonDigit(p[0]) {
-			p = p[1:]
-		}
-		return len(p) > 2 && p[0] == 'e' && trimWSLUT[p[1]] && fieldplan.TokenUnit(trimScalar(p[2:])).HasAny(fieldplan.UnitOperation)
 	case "image":
 		if n < 2 {
 			return false
