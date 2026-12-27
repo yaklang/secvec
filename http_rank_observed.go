@@ -198,7 +198,7 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		}
 		d.step.Stage = fielddecision.FieldProject
 	}
-	choice := resolveMorphology(st, fx, out.Width(), w.decodeLimit())
+	choice := resolveMorphology(st, fx, out.Width(), w.decodeLimit(), out.Actions())
 	d.selected, d.choice = true, choice
 	if choice != 0 && !choice.complete() {
 		return false

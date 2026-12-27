@@ -23,7 +23,7 @@ func (w *HTTPRegionWorkspace) outstandingRank(i int, raw []byte, sc *ragel.Scrat
 			if d != nil && d.selected {
 				choice = d.choice
 			} else {
-				choice = resolveMorphology(in.stats, fx, n, w.decodeLimit())
+				choice = resolveMorphology(in.stats, fx, n, w.decodeLimit(), in.acts)
 			}
 			if choice != 0 && (choice.complete() || w.corroborateMorphology(i, raw, choice, fx)) {
 				r.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}

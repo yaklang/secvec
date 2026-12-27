@@ -51,11 +51,20 @@ func letterField(st *ragel.StreamStats, limit int) bool {
 		st.URLEncBytes == 3*escapes && n-st.NormLen == 2*escapes && m[0]&(1<<'%') == 0 && st.NormLen <= genreWidth(&st.NormTrim)
 }
 
-func knownPercentLayer(st *ragel.StreamStats, limit int) bool {
+// A second encoding would leave an interior percent or change
+// the byte count. Only the final two positions can be harmless here.
+// Missing track observations are always inconclusive.
+func knownPercentLayer(st *ragel.StreamStats, limit int, a ragel.ActionFacts) bool {
 	const entities = 1<<'&' | 1<<'#'
-	return st.HasDecoded && st.NormHighBytes == 0 && st.NestedLayers == 1 && st.BytesTotal <= limit &&
-		st.RawByteMask[0]&entities != entities && st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3) &&
-		(st.NormByteMask[0]&(1<<'%') == 0 || st.NormLen < 3)
+	if !st.HasDecoded || st.NormHighBytes != 0 || st.NestedLayers != 1 || st.BytesTotal > limit ||
+		st.RawByteMask[0]&entities == entities || st.BytesTotal-st.NormLen != 2*(st.URLEncBytes/3) {
+		return false
+	}
+	if st.NormByteMask[0]&(1<<'%') == 0 || st.NormLen < 3 {
+		return true
+	}
+	bits, ok := a.Classes(ragel.TrackDecoded, decodedInterior)
+	return ok && bits == 0
 }
 
 // Report every possible demand, including document grammars that need
@@ -75,7 +84,7 @@ func possibleRankClassical(n int, trim *ragel.TrackTrimStats, m *[4]uint64, abse
 
 // resolveMorphology selects the same projection for eager and deferred
 // consumers. Limits, forms and completion bits belong to one field.
-func resolveMorphology(st *ragel.StreamStats, fx fielddecision.Effects, width, limit int) projectionChoice {
+func resolveMorphology(st *ragel.StreamStats, fx fielddecision.Effects, width, limit int, a ragel.ActionFacts) projectionChoice {
 	if width == 0 || st.BytesTotal != width || st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 ||
 		st.HexUniEsc != 0 || st.NullBytes != 0 {
 		return 0
@@ -121,7 +130,7 @@ func resolveMorphology(st *ragel.StreamStats, fx fielddecision.Effects, width, l
 	if possibleRankDocument(width, st.Spaces, &st.RawTrim, &st.RawByteMask) {
 		c |= needRawDocument
 	}
-	if needsNarrowing(st) && !knownPercentLayer(st, limit) {
+	if needsNarrowing(st) && !knownPercentLayer(st, limit, a) {
 		c |= needNarrowing
 	}
 	if possibleRankClassical(width, &st.RawTrim, &st.RawByteMask, absentEffects(fx, false, raw)) {

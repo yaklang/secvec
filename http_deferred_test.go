@@ -528,7 +528,7 @@ func TestFieldPercentEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			var v PVec2x
-			fast := testMorphology(&w, raw, &v, nil, false) && !w.fieldMayNeedGhost(&sc.Stats, sc.NormBytes())
+			fast := testMorphology(&w, raw, &v, nil, false) && knownPercentLayer(&sc.Stats, w.decodeLimit(), sc.Actions())
 			if fast != (tc.clean && lim == len(raw)) {
 				t.Errorf("%q at %d got shortcut %v", raw, lim, fast)
 			}
@@ -586,7 +586,7 @@ func testMorphology(w *HTTPRegionWorkspace, b []byte, v *PVec2x, p *pendingSpect
 	}
 	sc := w.embed.sc
 	fx := w.fieldEffects(-1, sc)
-	c := resolveMorphology(&sc.Stats, fx, len(b), w.decodeLimit())
+	c := resolveMorphology(&sc.Stats, fx, len(b), w.decodeLimit(), sc.Actions())
 	if c == 0 || wordOnly && c&projectWordOnly == 0 || !c.complete() && !w.corroborateMorphology(-1, b, c, fx) {
 		return false
 	}

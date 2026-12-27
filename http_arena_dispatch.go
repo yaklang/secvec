@@ -330,7 +330,7 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMask(
 				}
 				requested := w.postCache.destinationRequested
 				if w.postCache.index != index || !w.postCache.destinationChecked {
-					requested = mayCaptureDestination(f, meta, raw, st)
+					requested = mayCaptureDestination(meta, len(raw), st, sc.Actions())
 				}
 				if requested {
 					mask |= candDestination

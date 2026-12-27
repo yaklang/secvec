@@ -182,8 +182,8 @@ func hasSemiDashSQLTail(b []byte, m *[4]uint64, fullMask bool) bool {
 	return false
 }
 
-func mayCaptureDestination(f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) bool {
-	if len(raw) < 6 || len(raw) > 3*maxProofBytes || m.literal || m.filename || m.fileContent ||
+func mayCaptureDestination(m *httpFieldMeta, width int, st *ragel.StreamStats, a ragel.ActionFacts) bool {
+	if width < 6 || width > 3*maxProofBytes || m.literal || m.filename || m.fileContent ||
 		m.truncated || m.conflict || m.broken || m.overflow || m.noTrack ||
 		m.component == httpNameOnly && !m.textPair {
 		return false
@@ -192,22 +192,24 @@ func mayCaptureDestination(f httpParamRef, m *httpFieldMeta, raw []byte, st *rag
 		st.NormByteMask[1]&(1<<('\\'-64)) == 0 && st.Backslashes == 0 && st.HighBytes == 0 {
 		return false
 	}
-	if st.BytesTotal == len(raw) && st.URLEncBytes == 0 && st.Backslashes == 0 && st.HighBytes == 0 &&
+	if st.BytesTotal == width && st.URLEncBytes == 0 && st.Backslashes == 0 && st.HighBytes == 0 &&
 		st.NormHighBytes == 0 && st.NullBytes == 0 &&
 		st.RawByteMask[0]&(1<<'%') == 0 && (st.RawByteMask[1]|st.NormByteMask[1])&(1<<('\\'-64)) == 0 {
 		fb := st.RawTrim.FirstByte
 		if fb == '/' {
-			return raw[0] != '/' || raw[1] == '/' || raw[1] <= ' ' ||
+			bits, ok := a.Classes(ragel.TrackRaw, destinationPrefix)
+			return st.RawTrim.LeadWS != 0 || !ok || bits&prefixOpenSlash != 0 ||
 				st.RawByteMask[0]&(1<<'?'|1<<':') != 0 ||
-				len(f.name) == 4 && (f.name[0]|0x20) == 'f'
+				m.nameBinding == 0 || m.nameBinding&bindingFileLead != 0
 		}
 		if !isASCIIAlphaByte(fb) || st.RawByteMask[0]&(1<<':') == 0 {
 			return false
 		}
-		if st.RawTrim.LeadWS == 0 && len(raw) > 33 && findByte(raw[:33], ':') < 0 {
-			return false
+		if st.RawTrim.LeadWS == 0 && width > 33 {
+			bits, ok := a.Classes(ragel.TrackRaw, destinationPrefix)
+			return !ok || bits&prefixColon != 0
 		}
-	} else if st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen > 0 && st.Backslashes == 0 &&
+	} else if st.SingleLayerURL && st.BytesTotal == width && st.NormLen > 0 && st.Backslashes == 0 &&
 		st.HighBytes == 0 && st.NormHighBytes == 0 && st.NullBytes == 0 &&
 		!maskHas(&st.NormByteMask, '%') && (st.RawByteMask[1]|st.NormByteMask[1])&(1<<('\\'-64)) == 0 {
 		nfb := st.NormTrim.FirstByte

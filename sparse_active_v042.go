@@ -1583,7 +1583,7 @@ func (w *HTTPRegionWorkspace) inspectSparseLayout(index int, raw []byte, step fi
 			}
 			// Hand the requested role to this slot's consumer only.
 			// Another field can have the same bytes and a different name.
-			requested := mayCaptureDestination(f, meta, raw, st)
+			requested := mayCaptureDestination(meta, len(raw), st, sc.Actions())
 			if w.postCache.index == index {
 				w.postCache.destinationChecked = true
 				w.postCache.destinationRequested = requested
@@ -1610,7 +1610,7 @@ func (w *HTTPRegionWorkspace) inspectSparseLayout(index int, raw []byte, step fi
 		if !isCleanFlatJSON && (fieldDocumentCandidate(sc, false, raw) || (hasNorm && fieldDocumentCandidate(sc, true, norm))) {
 			return 0, 0, false
 		}
-		if !hasNorm || w.fieldMayNeedGhost(st, norm) {
+		if !hasNorm || !knownPercentLayer(st, w.decodeLimit(), sc.Actions()) {
 			if gm, hit := inspectGhostBitsWithStats(raw, false, true, st); hit || gm != (ghostBitsMatch{}) {
 				return 0, 0, false
 			}

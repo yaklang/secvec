@@ -1527,19 +1527,6 @@ func fieldDocumentCandidate(sc *ragel.Scratch, dec bool, data []byte) bool {
 // On two ASCII tracks without other transformations, each
 // ordinary %HH accounts for exactly two bytes of contraction. A raw
 // encoded high byte would remain high or cause another transformation.
-// A double escape would leave an interior '%' or change a later layer.
-// The last two bytes alone cannot hold a complete encoded byte.
-// Call only after checking the shape of both tracks.
-func (w *HTTPRegionWorkspace) fieldMayNeedGhost(st *ragel.StreamStats, norm []byte) bool {
-	const entities = 1<<'&' | 1<<'#'
-	if st.NormHighBytes != 0 || st.NestedLayers != 1 || st.BytesTotal > w.decodeLimit() ||
-		st.RawByteMask[0]&entities == entities || st.NormLen != len(norm) ||
-		st.BytesTotal-len(norm) != 2*(st.URLEncBytes/3) {
-		return true
-	}
-	return st.NormByteMask[0]&(1<<'%') != 0 && len(norm) >= 3 && bytes.IndexByte(norm[:len(norm)-2], '%') >= 0
-}
-
 func finishDecodedLetterProse(st *ragel.StreamStats, v2 *PVec2x) {
 	// fieldEffects excluded word, code and markup slots on both tracks.
 	score, prose := proseSignals(0, st.NormBlanks, st.NormHighBytes)
@@ -1566,7 +1553,7 @@ func (w *HTTPRegionWorkspace) corroborateMorphology(i int, raw []byte, choice pr
 		return !ok && cm == (classicalInspectMatch{})
 	}
 	var norm []byte
-	if choice&(needDerivedDocument|needDerivedClassical|needNarrowing) != 0 && st.HasDecoded {
+	if choice&(needDerivedDocument|needDerivedClassical) != 0 && st.HasDecoded {
 		norm = sc.NormBytes()
 		if len(norm) != st.NormLen {
 			return false
@@ -1576,7 +1563,7 @@ func (w *HTTPRegionWorkspace) corroborateMorphology(i int, raw []byte, choice pr
 		choice&needDerivedDocument != 0 && fieldDocumentCandidate(sc, true, norm) {
 		return false
 	}
-	if choice&needNarrowing != 0 && (!st.HasDecoded || w.fieldMayNeedGhost(st, norm)) {
+	if choice&needNarrowing != 0 {
 		if gm, ok := inspectGhostBitsWithStats(raw, false, true, st); ok || gm != (ghostBitsMatch{}) {
 			return false
 		}

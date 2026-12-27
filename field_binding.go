@@ -13,6 +13,7 @@ const (
 	bindingPrototype
 	bindingJava
 	bindingDollar
+	bindingFileLead
 	bindingType = bindingJava | bindingDollar
 )
 
@@ -20,7 +21,7 @@ func (k bindingRole) affectsValue() bool { return k&(bindingType|bindingPrototyp
 
 func bindingOf(key string) bindingRole {
 	n := len(key)
-	if n < 5 || n < 9 && key[n-1] != 'e' && key[n-1] != 's' {
+	if n != 4 && (n < 5 || n < 9 && key[n-1] != 'e' && key[n-1] != 's') {
 		return bindingReady
 	}
 	_, c := fieldplan.BindingKeys().WordClasses(key)
@@ -29,6 +30,9 @@ func bindingOf(key string) bindingRole {
 
 func bindingClass(n int, c ragel.Class) bindingRole {
 	v := bindingReady
+	if n == 4 && c&fieldplan.KeyFileLead != 0 {
+		v |= bindingFileLead
+	}
 	if c&fieldplan.KeyJava != 0 {
 		v |= bindingJava
 	}
@@ -51,7 +55,7 @@ func bindingClass(n int, c ragel.Class) bindingRole {
 func (m *httpFieldMeta) binding(name string) bindingRole {
 	if m.nameBinding == 0 {
 		n := len(name)
-		if n < 5 || n < 9 && name[n-1] != 'e' && name[n-1] != 's' {
+		if n != 4 && (n < 5 || n < 9 && name[n-1] != 'e' && name[n-1] != 's') {
 			m.nameBinding = bindingReady
 			m.nameUses = keyUses(fieldplan.NameForms().Classify([]byte(name)))
 		} else {

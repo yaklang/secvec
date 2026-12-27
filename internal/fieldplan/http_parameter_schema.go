@@ -22,6 +22,7 @@ const (
 	KeyLeadingDot
 	KeyJava
 	KeyDollar
+	KeyFileLead
 )
 
 var bindingKeys = func() *ragel.TextPlan {
@@ -38,6 +39,7 @@ var bindingKeys = func() *ragel.TextPlan {
 	add(KeyProto, ragel.WordContains, true, "prototype")
 	add(KeySeparator, ragel.WordContains, false, "[", "]", ".", ":", "\"", "'", "%")
 	add(KeyLeadingDot, ragel.WordPrefix, false, ".")
+	add(KeyFileLead, ragel.WordPrefix, true, "f")
 	add(KeyJava, ragel.WordExact, false, "@type", "@class")
 	add(KeyJava, ragel.WordSuffix, false, ".@type", ".@class")
 	add(KeyDollar, ragel.WordExact, false, "$type", "__type")
