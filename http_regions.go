@@ -2004,6 +2004,7 @@ type verifiedHeaders struct {
 }
 
 type httpFastScalarTables struct {
+	preWords                  *ragel.WordReduction
 	words                     *ragel.WordPlan
 	baseReject, dotReject     identRejectTable
 	cleanWords, cleanDotWords *ragel.ExactWords
@@ -2091,6 +2092,7 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 		// against e.prog.ScanStream so every admitted entry is proven 0.0 ULP exact.
 		sc, err := e.prog.NewScratch()
 		if err != nil {
+			t.preWords = compileHTTPPreWords(nil)
 			return
 		}
 		defer sc.Close()
@@ -2242,6 +2244,7 @@ func getHTTPFastScalarTables(e *payloadRulesEngine) *httpFastScalarTables {
 		}
 
 		t.cleanWords = compileExactWords(admitted)
+		t.preWords = compileHTTPPreWords(t.cleanWords)
 		var dotted []string
 		dotWordSeeds := [...]string{
 			"ASP.NET_SessionId", "__rtbh.lid", "__rtbh.uid", "_ce.clock_data", "_ce.clock_event",

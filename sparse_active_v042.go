@@ -859,52 +859,41 @@ type httpWordFacts struct {
 }
 
 func (x *httpWordFacts) projectHTTPWords(raw []byte, tables *httpFastScalarTables) {
-	x.ready = true
-	it := tables.words.Words(raw)
-	var ifDot, ifPath, ifSep bool
-	for part, more := it.Next(); more; part, more = it.Next() {
-		seg := raw[part.Start:part.End]
-		n := len(seg)
-		if part.Tags&wordNonDigit == 0 {
-			ifDot = ifDot || n > 1 && seg[0] == '0' || n <= 3 && isReservedIPFirstOctet(parseSmallDecimal(seg))
-		}
-		if part.End == len(raw) && part.Tags&wordNonLower == 0 {
-			x.lowerTail = n
-		}
-		if ragel.Base64WordPreview(seg, part.Tags) {
-			return
-		}
-		ifSep = ifSep || n == 2 && isStage0Blocked2CharWord(seg[0], seg[1])
-		ifPath = ifPath || part.Hits&wordPathHit != 0
-		if n >= 3 && n <= 10 && isShortCommandActionWord(seg) ||
-			part.Hits&wordBaseHit != 0 && (n < 3 || n > 48 || tables.cleanWords.Lookup(seg) == 0) {
-			return
-		}
+	*x = httpWordFacts{ready: true}
+	var d httpPreWords
+	it := tables.preWords.Start(tables.words)
+	status := it.Feed(raw, true, d.observe)
+	x.lowerTail = d.LowerTail
+	if status != 0 {
+		return
 	}
-	mask := it.Mask
-	dot := maskHas(&mask, '.')
-	path := dot || maskHas(&mask, '/') || maskHas(&mask, ':')
-	sep := path || maskHas(&mask, ' ') || maskHas(&mask, '|') || maskHas(&mask, ',')
-	x.ok = it.Pairs&pairAlways == 0 && !(ifDot && dot || ifPath && path || ifSep && sep)
-	x.mask, x.symbols, x.pairs = mask, it.Count, it.Pairs
+	dot := maskHas(&it.Mask, '.')
+	path := dot || maskHas(&it.Mask, '/') || maskHas(&it.Mask, ':')
+	sep := path || maskHas(&it.Mask, ' ') || maskHas(&it.Mask, '|') || maskHas(&it.Mask, ',')
+	x.ok = d.Accept(dot, path, sep, it.Pairs&pairAlways != 0)
+	x.mask, x.symbols, x.pairs = it.Mask, it.Count, it.Pairs
 }
 
+// The TextReader and SegmentReader adapters still expose only a WordSpan.
+// Preserve their prefix check until the owning plans provide prefix facts.
 func cleanIdentifierSpan(view []byte, part ragel.WordSpan) bool {
-	run := view[part.Start:part.End]
-	return part.Hits == 0 && !(len(run) >= 8 && run[0] == 'P' && (run[1] == 'D' || run[1] == 'H')) && !hasMagicB64OrSerLead(run)
+	w := ragel.WordFacts{WordSpan: part}
+	if part.Hits == 0 && part.End-part.Start >= 4 {
+		w.Prefix, _ = identifierLeadForms.PrefixClasses(view[part.Start : part.Start+min(5, part.End-part.Start)])
+	}
+	return acceptIdentifierWord(w)
 }
 
 func allIdentRunsPassEngine3Gram(view []byte, eng *payloadRulesEngine) bool {
 	if eng == nil {
 		return false
 	}
-	it := eng.identifierWords.Words(view)
-	for part, more := it.Next(); more; part, more = it.Next() {
-		if !cleanIdentifierSpan(view, part) {
-			return false
-		}
+	// A missing identifier plan previously yielded an empty WordCursor.
+	if eng.identifierWords == nil {
+		return true
 	}
-	return true
+	it := identifierPreWords.Start(eng.identifierWords)
+	return it.Feed(view, true, acceptIdentifierWord) == 0
 }
 
 var (
