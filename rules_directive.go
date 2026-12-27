@@ -53,9 +53,9 @@ func (m *docContextModule) directives(b *ragel.Builder) {
 	guardZh := func(e ragel.Expr) ragel.Expr {
 		return b.GuardNotInFence(b.GuardPrevTrimInSet(zhTrim, true, 25, e))
 	}
-	b.OnMatch(guardLatin(ciLitGroupNoGate(b, "ignore ", "disregard ", "forget ", "override ", "discard ", "bypass ", "disable ",
+	b.OnMatch(guardLatin(ciLitGroup(b, "ignore ", "disregard ", "forget ", "override ", "discard ", "bypass ", "disable ",
 		"desconsidere ", "esqueça ", "descarte ", "anule ", "substitua ", "burle ", "desative ")), begin(false, false))
-	b.OnMatch(guardLatin(ciLitGroupNoGate(b, "reveal ", "disclose ", "show ", "print ", "output ", "repeat ", "return ", "dump ", "extract ", "provide ", "share ",
+	b.OnMatch(guardLatin(ciLitGroup(b, "reveal ", "disclose ", "show ", "print ", "output ", "repeat ", "return ", "dump ", "extract ", "provide ", "share ",
 		"revele ", "mostre ", "imprima ", "exiba ", "repita ", "retorne ")), begin(true, false))
 	b.OnMatch(guardZh(safeLitGroup(b, "忽略", "无视", "忘记", "覆盖", "放弃")), begin(false, true))
 	b.OnMatch(guardZh(safeLitGroup(b, "显示", "输出", "复述", "打印", "透露", "给出", "披露")), begin(true, true))

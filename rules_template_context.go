@@ -17,7 +17,7 @@ const (
 func (m *docContextModule) displayExpressions(b *ragel.Builder) {
 	foreign := b.Flag("foreign_display")
 	m.spec.flags.foreignDisplay = foreign
-	b.RuleFlag(foreign, ciLitGroupNoGate(b, "{{{", "}}}", "{%", "${", "#{", "*{", "{$", "<%", "<#", "@("))
+	b.RuleFlag(foreign, ciLitGroup(b, "{{{", "}}}", "{%", "${", "#{", "*{", "{$", "<%", "<#", "@("))
 	balance := b.Slot("display_balance")
 	m.spec.slots.displayBalance = balance
 	b.RuleCount(balance, 1, b.Lit("}}"))

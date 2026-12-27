@@ -68,7 +68,7 @@ func immediatePeelLiterals() []string {
 
 func registerHTTPPeelCues(b *ragel.Builder, f *payloadFlagIDs) {
 	f.httpExecutable = b.Flag("http_executable")
-	b.RuleFlag(f.httpExecutable, ciLitGroupNoGate(b, immediatePeelLiterals()...))
+	b.RuleFlag(f.httpExecutable, ciLitGroup(b, immediatePeelLiterals()...))
 }
 
 // Low bits gate conditional checks. The remaining bits record the full

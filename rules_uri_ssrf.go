@@ -131,7 +131,7 @@ func (m *uriSSRFModule) Register(b *ragel.Builder) {
 	schemeHostCharMask := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._[")
 	b.RuleFlag(f.dangerSchemeWithHost, b.GuardNextInSet(
 		schemeHostCharMask,
-		ciLitGroupNoGate(b, "gopher://", "dict://", "phar://", "expect://", "tftp://", "file:///"),
+		ciLitGroup(b, "gopher://", "dict://", "phar://", "expect://", "tftp://", "file:///"),
 	))
 
 	wordByteMask := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
@@ -155,7 +155,7 @@ func (m *uriSSRFModule) Register(b *ragel.Builder) {
 	}
 	for _, expr := range []ragel.Expr{
 		b.GuardPrevInSet(wordByteMask, b.Lit("://")),
-		ciLitGroupNoGate(b, "http:\\", "http:/\\", "https:\\", "https:/\\"),
+		ciLitGroup(b, "http:\\", "http:/\\", "https:\\", "https:/\\"),
 		b.GuardPrevBoundary(openAuthPrevMask, b.Lit("//")),
 	} {
 		b.CaptureEndOrCall(first, expr, observe)

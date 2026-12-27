@@ -357,7 +357,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	sleepNextArgMask := ragel.BuildByteSetMask("0123456789 /")
 	b.RuleFlag(f.numericSleepCall, b.GuardNextInSet(
 		sleepNextArgMask,
-		ciLitGroupNoGate(b, "sleep(", "pg_sleep(", "benchmark("),
+		ciLitGroup(b, "sleep(", "pg_sleep(", "benchmark("),
 	))
 
 	b.TrimSuffixFlag(true, f.trailingBareShellSuf,

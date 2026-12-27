@@ -294,7 +294,7 @@ func (m *docContextModule) quotedComparison(b *ragel.Builder) {
 	if err != nil {
 		panic(err)
 	}
-	lead := safeLitGroupOpt(b, false, "' or ", "\" or ", "' and ", "\" and ", "' xor ", "\" xor ",
+	lead := safeLitGroup(b, "' or ", "\" or ", "' and ", "\" and ", "' xor ", "\" xor ",
 		"') or ", "\") or ", "') and ", "\") and ")
 	ruleRestartDFA(b, id, b.GuardNotInFence(b.GuardPrevNot('\\', lead)))
 }

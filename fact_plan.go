@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // The parser owns the symbols. A consumer may combine these independent
@@ -40,7 +41,7 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	words := fieldVocabulary().words
+	words := fieldplan.Identifiers()
 	vocabulary := []ragel.Word{
 		{ID: 1, Text: "true", Match: ragel.WordExact, Class: flowBoolean, FoldASCII: true},
 		{ID: 2, Text: "false", Match: ragel.WordExact, Class: flowBoolean, FoldASCII: true},
@@ -83,7 +84,7 @@ func scalarClass(v ragel.ViewFacts, forms uint64, word ragel.FlowWord) (scalarKi
 	case (n == 32 || n == 40 || n == 64) && forms&(formDigest|formLettersAF) == formDigest:
 		return cleanHex, true
 	case n <= 23 && v.Classes&flowDash == 0 && (n < 8 || v.Classes&flowCarrier == 0) &&
-		word.Whole && word.Tags&wordHasLetter != 0 && word.Hits == 0:
+		word.Whole && word.Tags&fieldplan.HasLetter != 0 && word.Hits == 0:
 		return cleanIdent, true
 	}
 	return 0, false
