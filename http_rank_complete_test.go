@@ -17,11 +17,17 @@ func TestFullRankWithoutSource(t *testing.T) {
 		t.Skip("requires the demand-driven plan")
 	}
 	for _, screen := range []bool{false, true} {
-		testFullRankWithoutSource(t, screen)
+		testFullRankWithoutSource(t, screen, false)
 	}
 }
 
-func testFullRankWithoutSource(t *testing.T, screen bool) {
+func TestFullRankBodyTailWithoutSource(t *testing.T) {
+	if featureplan.Eager {
+		t.Skip("requires the demand-driven plan")
+	}
+	testFullRankWithoutSource(t, true, true)
+}
+func testFullRankWithoutSource(t *testing.T, screen, tail bool) {
 	t.Helper()
 	e := getRulesEngine()
 	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
@@ -32,6 +38,10 @@ func testFullRankWithoutSource(t *testing.T, screen bool) {
 				w.values.active = true
 				if screen {
 					input[2] = "spring#"
+					if tail {
+						input[1] = "indigoshadeindigoshade#"
+						w.context.evidence = HTTPBehaviorEvidence{Kind: HTTPBehaviorActiveMarkup, Index: 8, Location: LocHeader}
+					}
 					w.context.screen = true
 					w.context.active = true
 					w.values.active, w.values.filtering, w.values.lazyRatios = true, true, true
@@ -97,7 +107,7 @@ func testFullRankWithoutSource(t *testing.T, screen bool) {
 					t.Fatal(err)
 				}
 				for i, v := range input {
-					w.views.fields = append(w.views.fields, httpFieldMeta{literal: screen && loc == LocBody, nameBinding: bindingReady, component: httpValueOnly})
+					w.views.fields = append(w.views.fields, httpFieldMeta{literal: screen && !tail && loc == LocBody, nameBinding: bindingReady, component: httpValueOnly})
 					w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: loc, name: "palette", value: strings.Repeat(".", len(v))})
 					if ok, err := w.scanner.Push(i, []byte(v)); !ok || err != nil {
 						t.Fatal(i, err)
@@ -105,6 +115,9 @@ func testFullRankWithoutSource(t *testing.T, screen bool) {
 				}
 				if _, err = w.scanner.Finish(); err != nil {
 					t.Fatal(err)
+				}
+				if tail && (w.context.evidence.Index != 8 || w.context.islandOverflow) {
+					t.Fatal("changed prior evidence or overflow")
 				}
 				ranks := w.top.Finish()
 				if count != len(input) || len(ranks) != count || w.zeroSignalSkipped != 0 || len(w.frame.batch.rawSlices) != 0 {

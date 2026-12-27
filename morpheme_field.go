@@ -113,8 +113,8 @@ func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(raw []byte, mode morpheme.
 	return morpheme.ProveFieldLimits(raw, mode, completeFieldStats(st, wireBase), w.embed.sc, words, false)
 }
 
-func fieldCannotOverflowStats(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, wireBase int) bool {
-	return morpheme.StatsProveLimits(len(raw), fieldMode(f.loc, m.container), completeFieldStats(st, wireBase))
+func fieldCannotOverflowStats(n int, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, wireBase int) bool {
+	return morpheme.StatsProveLimits(n, fieldMode(loc, m.container), completeFieldStats(st, wireBase))
 }
 
 func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
@@ -151,7 +151,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		m0All := st.RawByteMask[0] | st.NormByteMask[0]
 		m1All := st.RawByteMask[1] | st.NormByteMask[1]
 		mayInterp := (m0All&interpLead0) != 0 && ((m1All&interpOpen1) != 0 || (m0All&(1<<'<') != 0 && m0All&(1<<'%') != 0))
-		if !mayInterp && (len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, 0)) {
+		if !mayInterp && (len(raw) < 16 || fieldCannotOverflowStats(len(raw), f.loc, m, st, 0)) {
 			return nil
 		}
 	}
@@ -431,7 +431,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		if (m.markdown && !gate.sequence && !gate.deep) ||
 			(m.plainText && (gate.fenced || !gate.predicate() && !gate.message && !gate.binding && !service && !linePair)) ||
 			(preLayoutOnly && !counted) ||
-			len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) {
+			len(raw) < 16 || fieldCannotOverflowStats(len(raw), f.loc, m, st, wireBase) {
 			if diagEntry != nil {
 				diagEntry.level = IslandLevelL0Silent
 			}
@@ -564,7 +564,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			if len(jsonView) > 0 {
 				noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(jsonView, jsonLayoutEsc, words)
 				if noDup && (shallowOK || !deferredLimit && !litMask.Has(LampBracketOverflow) ||
-					len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) ||
+					len(raw) < 16 || fieldCannotOverflowStats(len(raw), f.loc, m, st, wireBase) ||
 					w.fieldCannotOverflowFast(raw, fieldMode(f.loc, m.container), st, wireBase, words)) {
 					if diagEntry != nil {
 						diagEntry.level = IslandLevelL2MicroScan

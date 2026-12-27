@@ -42,6 +42,40 @@ func (m cookieContext) wordLeaf(n int, x [4]uint64, last byte) bool {
 		last != '.' && (x[0]&nonFieldWord[0]|x[1]&nonFieldWord[1]|x[2]|x[3]) == 0
 }
 
+// A dot alone does not request a filename reader. The transport
+// grammar has already classified the terminal suffix and the complete
+// field has no separators, escaped bytes or path components. In the
+// long-leaf range, a folded frequency below 64 is also a strict upper
+// bound on the longest run. Unknown histograms cannot prove this.
+func (m cookieContext) excludesFilename(st *ragel.StreamStats) bool {
+	n, x := st.BytesTotal, &st.RawByteMask
+	if n > 512 {
+		return true
+	}
+	if n < 200 {
+		return m.wordLeaf(n, *x, st.RawTrim.LastByte)
+	}
+	if !m.value || m.fault || m.attachment || m.cookieHead&(cookieplan.HeadKnown|cookieplan.FileClass) != cookieplan.HeadKnown ||
+		m.wireForm&formChecked == 0 || st.RawTrim.LastByte == '.' || st.HasAnyRawByte(&nonFieldWord) {
+		return false
+	}
+	seen := 0
+	for c := 'a'; c <= 'z'; c++ {
+		count := int(st.Freq[c]) + int(st.Freq[c-32])
+		if count >= 64 {
+			return false
+		}
+		seen += count
+	}
+	for c := '0'; c <= '9'; c++ {
+		if st.Freq[c] >= 64 {
+			return false
+		}
+		seen += int(st.Freq[c])
+	}
+	return seen+int(st.Freq['_'])+int(st.Freq['-'])+int(st.Freq['.']) == n
+}
+
 // cookieOutputStep binds only the immutable lane result and the field
 // role. Publication and the request counters are handled separately.
 func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int) (next fielddecision.FieldStep, fit float32) {

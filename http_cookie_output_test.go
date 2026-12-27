@@ -388,3 +388,44 @@ func TestCookiePairDischargeHonorsRolesAndLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestRankedFilenameExclusion(t *testing.T) {
+	hit, wait := 0, 0
+	for _, n := range []int{5, 199, 200, 201, 511, 512, 513} {
+		for _, tail := range []string{".txt", ".", "-v2", ".7", ".jpg", ".php", ".html", ".01"} {
+			if len(tail) >= n {
+				continue
+			}
+			for _, base := range []string{"aA", "0123456789abcdefghijklmnoPQRSTUv"} {
+				wire := []byte(strings.Repeat(base, n)[:n-len(tail)] + tail)
+				flags, _ := cookieplan.ScreenFields().ProjectSpelling(wire)
+				m := httpFieldMeta{component: httpValueOnly}
+				m.commitCookieForms(flags)
+				var st ragel.StreamStats
+				st.BytesTotal = n
+				st.RawTrim.LastByte = wire[n-1]
+				for _, c := range wire {
+					st.Freq[c]++
+					st.RawByteMask[c>>6] |= 1 << (c & 63)
+				}
+				if !m.cookieContext().excludesFilename(&st) {
+					wait++
+					continue
+				}
+				hit++
+				if uploadFilenameMasked(wire, false, &st.RawByteMask).family != "" {
+					t.Fatalf("lost file proof len %d", n)
+				}
+				if n >= 200 && n <= 512 {
+					clear(st.Freq[:])
+					if m.cookieContext().excludesFilename(&st) {
+						t.Fatal("unknown histogram")
+					}
+				}
+			}
+		}
+	}
+	if hit == 0 || wait == 0 {
+		t.Fatal("missing decision branch")
+	}
+}

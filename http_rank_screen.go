@@ -151,9 +151,11 @@ func plainRoleSpelling(loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStat
 	}
 	if unstructuredSpelling(n, rm, vm) &&
 		!(st.URLEncBytes != 0 && (loc == LocQuery || m.container == httpForm)) &&
-		(rm[0]|vm[0])&(1<<'.'|1<<'/') == 0 && (rm[1]|vm[1])&(1<<('~'&63)) == 0 &&
+		(rm[0]|vm[0])&(1<<'/') == 0 && (rm[1]|vm[1])&(1<<('~'&63)) == 0 &&
 		(n < 3 || n > 4) {
-		return true
+		if (rm[0]|vm[0])&(1<<'.') == 0 || loc == LocCookie && !derived && st.URLEncBytes == 0 && n > 4 && m.cookieContext().excludesFilename(st) {
+			return true
+		}
 	}
 	if loc != LocCookie || width < 2 {
 		return false
@@ -169,10 +171,10 @@ func plainRoleSpelling(loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStat
 }
 
 type rankScreen struct {
-	loc         ParamLocation
-	watchIsland bool
-	fx          fielddecision.Effects
-	plan        rankPlan
+	loc                  ParamLocation
+	watchIsland, explain bool
+	fx                   fielddecision.Effects
+	plan                 rankPlan
 }
 
 func (s rankScreen) ready(out ragel.RegionOutput, st *ragel.StreamStats, m *httpFieldMeta, v *PVec2x, risk float32) bool {
@@ -192,18 +194,18 @@ func (s rankScreen) ready(out ragel.RegionOutput, st *ragel.StreamStats, m *http
 	// Preserve the independent role observers. A risk coordinate does
 	// not control the activation of the syntax or argument reducers.
 	if s.loc != LocCookie {
-		_, _, sparse := s.fx.Sparse(false)
-		if risk != 0 || v[DimPrimSSRFNetScheme] != 0 || v[Dim2xFormatProtoAnomaly] != 0 || !sparse ||
+		if risk != 0 || v[DimPrimSSRFNetScheme] != 0 || v[Dim2xFormatProtoAnomaly] != 0 || v[DimPrimSensitivePath] != 0 || v[Dim2xSubCRLFHeaderSplit] != 0 ||
 			n >= 16 && m.nameUses&useDirective != 0 {
 			return false
 		}
-		if !m.literal && st.ValidUTF8 && (s.watchIsland || m.textPair || m.residual ||
+		silent := !m.textPair && !m.residual && isL0PhysicallySilent(st, v, s.watchIsland, s.explain)
+		if !m.literal && st.ValidUTF8 && !silent && (s.watchIsland || m.textPair || m.residual ||
 			!behaviorExec(s.fx.Execution(true)).quiet(st.HasDecoded) || islandRequests(m, st, out.Width()) != 0) {
 			return false
 		}
 		if !st.HasFences {
 			mask0 := st.RawByteMask[0] | st.NormByteMask[0]
-			if mask0&(1<<'='|1<<':'|1<<'*'|1<<'\n'|1<<'/') != 0 ||
+			if mask0&(1<<'='|1<<':'|1<<'*'|1<<'\n') != 0 || mayCaptureDestination(m, out.Width(), st, a) ||
 				st.RawByteMask[0]&(1<<'%') != 0 || st.HighBytes != 0 || st.Backslashes != 0 ||
 				(st.NormByteMask[1]|st.RawByteMask[1])&(1<<('\\'&63)) != 0 {
 				return false

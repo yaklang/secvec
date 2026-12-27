@@ -1388,10 +1388,7 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 			w.structure == nil && w.semantic == nil && w.probe == nil &&
 			w.sampling.active == 0 && w.audit.contentMin() == 0
 		if fastAlertTail {
-			raw := w.frame.batch.rawSlices[index]
-			if !w.context.islandOverflow && w.context.evidence.Kind != HTTPBehaviorJSONParser &&
-				(f.loc == LocQuery || f.loc == LocBody) && !meta.literal && st.ValidUTF8 &&
-				len(raw) >= 16 && !fieldCannotOverflowStats(raw, f, meta, st, 0) {
+			if w.needsTailLimit(len(w.frame.batch.rawSlices[index]), f.loc, meta, st) {
 				w.observeIsland(index, f, meta, st, v, nil)
 			}
 		} else {

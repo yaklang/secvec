@@ -110,6 +110,13 @@ func (w *HTTPRegionWorkspace) requiredRank(loc ParamLocation, m *httpFieldMeta, 
 	return w.ranker.mayExceedZeroSignalBand0(st)
 }
 
+// After a committed alert the remaining observer owns only resource
+// status. A negative bound is inconclusive, never evidence of overflow.
+func (w *HTTPRegionWorkspace) needsTailLimit(n int, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	return !w.context.islandOverflow && w.context.evidence.Kind != HTTPBehaviorJSONParser &&
+		(loc == LocQuery || loc == LocBody) && !m.literal && st.ValidUTF8 && n >= 16 && !fieldCannotOverflowStats(n, loc, m, st, 0)
+}
+
 func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, fx fielddecision.Effects, choice projectionChoice, plan rankPlan, risk float32) bool {
 	if w.needsBroadScreening() || m.truncated || m.broken || m.overflow || m.noTrack || m.conflict || m.invalidEscapes != 0 || m.terminalCommand {
 		return false
@@ -121,14 +128,13 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 		return false
 	}
 	if w.context.evidence.Kind != 0 && w.values.lazyRatios {
-		return loc != LocQuery && loc != LocBody || w.context.islandOverflow || w.context.evidence.Kind == HTTPBehaviorJSONParser ||
-			m.literal || !st.ValidUTF8 || st.BytesTotal < 16
+		return !w.needsTailLimit(out.Width(), loc, m, st)
 	}
 	if choice == 0 {
 		if !st.HasFences && (!w.rankOutput.witness.ready || st.HasDecoded && !w.rankOutput.witness.decodedReady) {
 			return false
 		}
-		screen := rankScreen{loc: loc, watchIsland: w.context.xml || w.context.settings.observe(out.Index()), fx: fx, plan: plan}
+		screen := rankScreen{loc: loc, explain: !w.values.lazyRatios || w.budget.indexReplacement != 0 || w.budget.memberReplacement != 0 || w.budget.descriptorWitness != 0, watchIsland: w.context.xml || w.context.settings.observe(out.Index()), fx: fx, plan: plan}
 		return screen.ready(out, st, m, &w.rankOutput.value, risk)
 	}
 	// A zero-width interior satisfies only the exact two-byte
