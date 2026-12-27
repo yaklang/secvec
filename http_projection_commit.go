@@ -1,0 +1,179 @@
+//go:build minirehs_regions
+
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// A hit occupies its original logical position. No raw lane, spellings,
+// borrowed scratch or previous message are supplied by the scanner.
+// Only the neutral prefix is shared. Ranking and peers are request local.
+func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
+	w.batchStart = i + 1
+	w.resetPostC99Cache(i)
+	var v PVec2x
+	var window ragel.SyntaxWindow
+	if q := w.headers.consume(i); q != nil {
+		e := q.entry
+		if w.sparseActive && e.zeroSignal {
+			w.skipZeroSignalValue(i, e.length, LocHeader, w.frame.batch.slots[i].name, e.shape, e.fit, false)
+			return
+		}
+		copy(v[:88], e.prefix[:])
+		window = e.window
+	} else {
+		slot, hit := w.neutral.consume(i)
+		if !hit {
+			panic("secvec: missing pinned field projection")
+		}
+		e := w.neutral.prefix(slot)
+		copy(v[:88], e.prefix[:])
+		window = e.window
+	}
+	w.commitProjected(i, &v, nil, window, nil, false, false, 0)
+	if w.execution != nil {
+		w.traceObserved(i, nil)
+	}
+}
+
+// The projection phase has already resolved risk. Never run screening
+// or token admission here. Rank before retaining vectors in original
+// field order, including cached projections and equal-value groups.
+func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, cleanNoEqPct bool, risk float32) {
+	f := w.frame.batch.slots[index]
+	var score float32
+	if m := &w.views.fields[index]; m.identifier {
+		// Do not count a name as another value, a duplicate parameter
+		// or an independent vote from the value model. A dotted label
+		// alone cannot be a callback. A bare identifier is weaker than
+		// the normal expansion threshold.
+		w.totals.identifiers++
+		w.totals.identifierBytes += len(f.value)
+		m.shape, m.fit = fieldShape(v)
+		m.risk = risk
+		score = .01 + .02*risk
+	} else {
+		w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
+		if w.budget.business != nil {
+			w.business.field(w, index, v, st)
+		}
+		score = httpRegionScore(v, risk)
+		if w.collectGlobal {
+			if f.loc == LocCookie {
+				w.activeCookieValues++
+			}
+			if decimal {
+				w.global.observeDecimal(v)
+			} else {
+				w.global.observeSelected(v, f.loc, risk, score, window, w.values.globalPeaks)
+			}
+		}
+		if r := w.ranker; r != nil && len(r.trees) != 0 {
+			if pending == nil || pending.n == 0 {
+				score = r.rank(v[:88], score)
+			} else if p, ok := r.tryBandRank(v[:88], true); ok {
+				score = regionPriority(p, score)
+			} else {
+				if !r.canDeferSpectrum(v[:88]) {
+					pending.finish(v, st)
+				}
+				score = regionPriority(r.fullProbability(v[:88]), score)
+			}
+		}
+	}
+	if w.trace != nil || w.wireTrace != nil {
+		w.traceField(index, score, risk)
+		if st != nil && w.trace != nil {
+			w.trace[index].InferredPlus = st.QueryPlusDecoded
+			w.trace[index].NormalizedBytes = st.NormLen
+		}
+	}
+	loc := locationIndex(f.loc)
+	w.peak[loc] = max(w.peak[loc], score)
+	if w.views.fields[index].identifier {
+		if slot := w.identifiers.offer(index, score, v, window, st, pending); slot >= 0 {
+			if w.content.mode != ContentOff {
+				w.retainContent(slot, index, v, st)
+			}
+			if w.semantic != nil {
+				w.semantic.captureName(w, slot, index, st != nil)
+			} else if w.structure != nil {
+				w.structure.retain(slot, index, true)
+			}
+		}
+		return
+	}
+	if w.context.active {
+		if w.context.screen && risk < minHTTPValueRisk && score >= minHTTPValueRank &&
+			!(st != nil && neutralRankedField(f, &w.views.fields[index], st, w.embed.sc) ||
+				st == nil && cleanNoEqPct && neutralFastScalarField(f, &w.views.fields[index], w.frame.batch.rawSlices[index])) {
+			w.context.unresolvedConflict = true
+		}
+		w.context.fieldAt(index, f, &w.views.fields[index], v, score, st)
+		if w.context.securityReport.active {
+			w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
+		}
+	}
+	if w.probe != nil && w.collectGlobal {
+		if w.probe.useDense {
+			if decimal {
+				w.probe.denseGlobal.observeDecimal(v)
+			} else {
+				w.probe.denseGlobal.observeSelected(v, f.loc, risk, httpRegionScore(v, risk), window, nil)
+			}
+		}
+		w.probe.offer(index, score, risk, len(f.value), &w.views.fields[index], v, window)
+	}
+	slot, ok := w.top.Offer(index, score)
+	if ok {
+		w.keptValues++
+		if score < w.worstValueScore {
+			w.worstValueScore = score
+		}
+	}
+	if w.semantic != nil && w.semantic.values != nil {
+		if ok {
+			w.semantic.values.replace(w.semantic, slot)
+		} else if st != nil {
+			w.semantic.values.keep(w, -1, index, score)
+		}
+	}
+	if ok {
+		if slot < len(w.late) && w.late[slot].n != 0 {
+			w.late[slot] = retainedSpectrum{}
+		}
+		if pending != nil && pending.n != 0 {
+			if !w.delayKeys || w.values.active && (!w.values.filtering || risk >= minHTTPValueRisk) ||
+				!w.saveSpectrum(slot, v, st, pending) {
+				pending.finish(v, st)
+			}
+		}
+		if w.semantic != nil {
+			w.semantic.capture(w, slot, index, st != nil)
+			if st != nil && w.semantic.values != nil {
+				w.semantic.values.keep(w, slot, index, score)
+			}
+		} else if w.structure != nil {
+			w.structure.retain(slot, index, false)
+		}
+		if w.content.mode != ContentOff {
+			w.retainContent(slot, index, v, st)
+		}
+		if slot == len(w.prefixes) {
+			w.prefixes = append(w.prefixes, [88]float32{})
+		}
+		copy(w.prefixes[slot][:], v[:88])
+		if w.values.active {
+			w.values.capture(slot, index, w, v, risk, st)
+		}
+		if w.collectWindows {
+			if slot == len(w.windows) {
+				w.windows = append(w.windows, window)
+			} else {
+				w.windows[slot] = window
+			}
+		}
+	}
+	if index < w.sampling.active {
+		w.sampling.retain(w, index, v, st, slot, ok)
+	}
+}

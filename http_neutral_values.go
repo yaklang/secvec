@@ -93,7 +93,7 @@ func (c *valueMemo) lookup(w *HTTPRegionWorkspace, i int, raw []byte) (reserve, 
 	if f.loc != LocQuery && f.loc != LocCookie && (f.loc != LocBody || m.container != httpForm && m.container != httpJSON) {
 		return
 	}
-	if len(f.value) != len(raw) || m.identifier || m.filename || m.quotedRecord || m.argument != 0 || m.component != httpValueOnly ||
+	if m.terminalCommand || ((f.loc == LocQuery || f.loc == LocBody) && len(f.name) >= 14 && m.nameBinding&bindingBean != 0) || len(f.value) != len(raw) || m.identifier || m.filename || m.quotedRecord || m.argument != 0 || m.component != httpValueOnly ||
 		m.truncated || m.conflict || m.broken || m.overflow || m.noTrack || m.literal {
 		return
 	}

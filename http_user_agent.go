@@ -122,7 +122,7 @@ func (c *headerProjectionCache) lookup(w *HTTPRegionWorkspace, i int, raw []byte
 		return false
 	}
 	m := &w.views.fields[i]
-	if m.component != httpValueOnly || m.container != httpOpaque || m.broken || m.truncated || m.overflow || m.conflict || m.identifier {
+	if m.terminalCommand || m.component != httpValueOnly || m.container != httpOpaque || m.broken || m.truncated || m.overflow || m.conflict || m.identifier {
 		return false
 	}
 	agent := f.name == "user-agent"

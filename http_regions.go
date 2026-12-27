@@ -142,6 +142,7 @@ type HTTPRegionWorkspace struct {
 	fieldPlans         [4]*ragel.RegionPlan
 	visit              ragel.RegionVisitor
 	receive            ragel.RegionResolver
+	commitPinned       ragel.RegionCommit
 	cookieOutput       cookieRecordOutput
 	engine             *payloadRulesEngine
 	embed              embedWorkspace
@@ -293,6 +294,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.scanner = scanner
 		w.visit = w.consume
 		w.receive = w.resolveCookie
+		w.commitPinned = w.commitPinnedProjection
 		if w.structure != nil {
 			if err := w.scanner.SetTokenPlan(w.structurePlan); err != nil {
 				return HTTPRegionReport{}, err
@@ -651,7 +653,13 @@ func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
 	if err := w.bindFieldPlan(opts); err != nil {
 		return err
 	}
-	return w.scanner.ResolveOutputs(w.receive)
+	if err := w.scanner.ResolveOutputs(w.receive); err != nil {
+		return err
+	}
+	if w.commitPinned != nil && (w.headers != nil || reuseNeutralValues && w.neutral != nil) {
+		return w.scanner.SetCommit(w.commitPinned)
+	}
+	return nil
 }
 
 func (w *HTTPRegionWorkspace) bindFieldPlan(opts ragel.StreamOptions) error {
@@ -924,12 +932,14 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			} else {
 				first, prior = i, raw
 			}
+			pinned := false
 			if reuseNeutralValues && memo != nil {
 				if reserve, hit := memo.lookup(w, i, raw); reserve {
 					// A pin requires its own callback. Exclude this lane
 					// from adjacent runs, including on an admission scan.
 					prior = nil
 					if hit {
+						pinned = true
 						raw = nil
 					}
 				}
@@ -938,6 +948,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 				// The callback owns the original position in this batch.
 				raw = nil
 			} else if cache != nil && cache.lookup(w, i, raw) {
+				pinned = true
 				// Keep the original batch position. Fast scalars finish
 				// immediately, so observing this field early could change
 				// floating-point sums, peer statistics and heap eviction.
@@ -965,7 +976,9 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			if needSyntax {
 				w.scanner.SetNextNeedSyntax()
 			}
-			if w.context.screen && loc != LocPath && loc != LocCookie {
+			if pinned {
+				_, err = w.scanner.PushCommitted(i)
+			} else if w.context.screen && loc != LocPath && loc != LocCookie {
 				if fm.quotedRecord && !w.legacyJSONStrings && loc == LocBody && fm.container == httpJSON &&
 					fm.component == httpValueOnly && !fm.filename && !fm.literal && !fm.broken && !fm.conflict &&
 					!fm.overflow && !fm.truncated && !fm.noTrack && !fm.identifier && len(raw) == len(b.slots[i].value) {
@@ -1143,31 +1156,9 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	}
 	slot := -1
 	if reuseNeutralValues {
-		var hit bool
-		if slot, hit = w.neutral.consume(i); hit {
-			entry := w.neutral.prefix(slot)
-			var v PVec2x
-			copy(v[:88], entry.prefix[:])
-			w.observe(i, &v, nil, entry.window, nil, false)
-			return
-		}
+		slot, _ = w.neutral.consume(i)
 	}
 	probe := w.headers.consume(i)
-	if len(raw) == 0 {
-		// Empty scalars never reach the scanner. This slot represents
-		// a known neutral header. Recompute all peer features,
-		// ranking, pooling and decision logic for the current request.
-		entry := probe.entry
-		if w.sparseActive && entry.zeroSignal {
-			f := w.frame.batch.slots[i]
-			w.skipZeroSignalValue(i, entry.length, f.loc, f.name, entry.shape, entry.fit, false)
-			return
-		}
-		var v PVec2x
-		copy(v[:88], entry.prefix[:])
-		w.observe(i, &v, nil, entry.window, nil, false)
-		return
-	}
 	meta := &w.views.fields[i]
 	w.embed.sc = sc
 	w.captureLane(i, len(raw), sc)
@@ -1497,142 +1488,7 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 	if st != nil && !(w.embed.witness.ready && w.embed.witness.morphologyOnly) {
 		risk = maxParamSlotAttack(v)
 	}
-	var score float32
-	if m := &w.views.fields[index]; m.identifier {
-		// Do not count a name as another value, a duplicate parameter
-		// or an independent vote from the value model. A dotted label
-		// alone cannot be a callback. A bare identifier is weaker than
-		// the normal expansion threshold.
-		w.totals.identifiers++
-		w.totals.identifierBytes += len(f.value)
-		m.shape, m.fit = fieldShape(v)
-		m.risk = risk
-		score = .01 + .02*risk
-	} else {
-		w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
-		if w.budget.business != nil {
-			w.business.field(w, index, v, st)
-		}
-		score = httpRegionScore(v, risk)
-		if w.collectGlobal {
-			if f.loc == LocCookie {
-				w.activeCookieValues++
-			}
-			if decimal {
-				w.global.observeDecimal(v)
-			} else {
-				w.global.observeSelected(v, f.loc, risk, score, window, w.values.globalPeaks)
-			}
-		}
-		if r := w.ranker; r != nil && len(r.trees) != 0 {
-			if pending == nil || pending.n == 0 {
-				score = r.rank(v[:88], score)
-			} else if p, ok := r.tryBandRank(v[:88], true); ok {
-				score = regionPriority(p, score)
-			} else {
-				if !r.canDeferSpectrum(v[:88]) {
-					pending.finish(v, st)
-				}
-				score = regionPriority(r.fullProbability(v[:88]), score)
-			}
-		}
-	}
-	if w.trace != nil || w.wireTrace != nil {
-		w.traceField(index, score, risk)
-		if st != nil && w.trace != nil {
-			w.trace[index].InferredPlus = st.QueryPlusDecoded
-			w.trace[index].NormalizedBytes = st.NormLen
-		}
-	}
-	loc := locationIndex(f.loc)
-	w.peak[loc] = max(w.peak[loc], score)
-	if w.views.fields[index].identifier {
-		if slot := w.identifiers.offer(index, score, v, window, st, pending); slot >= 0 {
-			if w.content.mode != ContentOff {
-				w.retainContent(slot, index, v, st)
-			}
-			if w.semantic != nil {
-				w.semantic.captureName(w, slot, index, st != nil)
-			} else if w.structure != nil {
-				w.structure.retain(slot, index, true)
-			}
-		}
-		return
-	}
-	if w.context.active {
-		if w.context.screen && risk < minHTTPValueRisk && score >= minHTTPValueRank &&
-			!(st != nil && neutralRankedField(f, &w.views.fields[index], st, w.embed.sc) ||
-				st == nil && cleanNoEqPct && neutralFastScalarField(f, &w.views.fields[index], w.frame.batch.rawSlices[index])) {
-			w.context.unresolvedConflict = true
-		}
-		w.context.fieldAt(index, f, &w.views.fields[index], v, score, st)
-		if w.context.securityReport.active {
-			w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
-		}
-	}
-	if w.probe != nil && w.collectGlobal {
-		if w.probe.useDense {
-			if decimal {
-				w.probe.denseGlobal.observeDecimal(v)
-			} else {
-				w.probe.denseGlobal.observeSelected(v, f.loc, risk, httpRegionScore(v, risk), window, nil)
-			}
-		}
-		w.probe.offer(index, score, risk, len(f.value), &w.views.fields[index], v, window)
-	}
-	slot, ok := w.top.Offer(index, score)
-	if ok {
-		w.keptValues++
-		if score < w.worstValueScore {
-			w.worstValueScore = score
-		}
-	}
-	if w.semantic != nil && w.semantic.values != nil {
-		if ok {
-			w.semantic.values.replace(w.semantic, slot)
-		} else if st != nil {
-			w.semantic.values.keep(w, -1, index, score)
-		}
-	}
-	if ok {
-		if slot < len(w.late) && w.late[slot].n != 0 {
-			w.late[slot] = retainedSpectrum{}
-		}
-		if pending != nil && pending.n != 0 {
-			if !w.delayKeys || w.values.active && (!w.values.filtering || risk >= minHTTPValueRisk) ||
-				!w.saveSpectrum(slot, v, st, pending) {
-				pending.finish(v, st)
-			}
-		}
-		if w.semantic != nil {
-			w.semantic.capture(w, slot, index, st != nil)
-			if st != nil && w.semantic.values != nil {
-				w.semantic.values.keep(w, slot, index, score)
-			}
-		} else if w.structure != nil {
-			w.structure.retain(slot, index, false)
-		}
-		if w.content.mode != ContentOff {
-			w.retainContent(slot, index, v, st)
-		}
-		if slot == len(w.prefixes) {
-			w.prefixes = append(w.prefixes, [88]float32{})
-		}
-		copy(w.prefixes[slot][:], v[:88])
-		if w.values.active {
-			w.values.capture(slot, index, w, v, risk, st)
-		}
-		if w.collectWindows {
-			if slot == len(w.windows) {
-				w.windows = append(w.windows, window)
-			} else {
-				w.windows[slot] = window
-			}
-		}
-	}
-	if index < w.sampling.active {
-		w.sampling.retain(w, index, v, st, slot, ok)
-	}
+	w.commitProjected(index, v, st, window, pending, decimal, cleanNoEqPct, risk)
 }
 
 // Supplemental key slots are scored while their lane is live. They

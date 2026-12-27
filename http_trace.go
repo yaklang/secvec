@@ -120,6 +120,7 @@ func (w *HTTPRegionWorkspace) endTrace(r *HTTPDetection, err error) []HTTPFieldT
 func (w *HTTPRegionWorkspace) initTrace(n int) {
 	if w.wireTrace != nil {
 		t := w.wireTrace
+		t.folded = nil
 		if s := t.body.HTTPSourceMap; s != nil {
 			if cap(s.Fields) < n {
 				s.Fields = make([]HTTPFieldOffsets, n)
@@ -134,13 +135,47 @@ func (w *HTTPRegionWorkspace) initTrace(n int) {
 			clear(t.spans)
 		}
 	}
-	if w.trace == nil {
-		return // byte coordinates only
+	if w.trace != nil {
+		if cap(w.trace) < n {
+			w.trace = make([]HTTPFieldTrace, n)
+		} else {
+			w.trace = w.trace[:n]
+		}
 	}
-	if cap(w.trace) < n {
-		w.trace = make([]HTTPFieldTrace, n)
-	} else {
-		w.trace = w.trace[:n]
+	// Resolve source identities once while the batch still owns the field.
+	// A shared or cached prefix may be committed without any backing bytes.
+	for i, data := range w.frame.batch.rawSlices[:n] {
+		if w.trace != nil {
+			w.trace[i] = HTTPFieldTrace{Bytes: len(data)}
+		}
+		if t := w.wireTrace; t != nil {
+			f, m := &w.frame.batch.slots[i], &w.views.fields[i]
+			wire := locateField(t.raw, data, f, m)
+			if f.loc == LocBody && wire.End <= wire.Start && w.budget.fold.entity != nil {
+				fold := &w.budget.fold
+				field := locateField(fold.entity, data, f, m)
+				if field.End > field.Start {
+					if t.folded == nil {
+						t.folded = make(map[int]HTTPFieldSpan)
+					}
+					t.folded[i] = field
+					if w.trace != nil {
+						if w.foldedTrace == nil {
+							w.foldedTrace = make(map[int]HTTPFieldSpan)
+						}
+						w.foldedTrace[i] = fold.wireWindow(field.Start, field.End, len(t.raw))
+					}
+				}
+			}
+			if sm := t.body.HTTPSourceMap; sm != nil {
+				sm.Fields[i].Wire = wire
+				if f.loc == LocBody {
+					sm.Fields[i].Entity = locateField(t.body.entity, data, f, m)
+				}
+			} else {
+				t.spans[i] = wire
+			}
+		}
 	}
 }
 
@@ -161,34 +196,13 @@ func (f *httpFoldTrace) wireWindow(start, end, limit int) HTTPFieldSpan {
 func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 	b := &w.frame.batch
 	f, m := &b.slots[i], &w.views.fields[i]
-	if t := w.wireTrace; t != nil {
-		raw := b.rawSlices[i]
-		wire := locateField(t.raw, raw, f, m)
-		if f.loc == LocBody && wire.End <= wire.Start && w.budget.fold.entity != nil &&
-			(m.island.label != 0 || w.trace != nil) {
-			fold := &w.budget.fold
-			field := locateField(fold.entity, raw, f, m)
-			if w.trace != nil {
-				if w.foldedTrace == nil {
-					w.foldedTrace = make(map[int]HTTPFieldSpan)
-				}
-				w.foldedTrace[i] = fold.wireWindow(field.Start, field.End, len(t.raw))
+	if t := w.wireTrace; t != nil && t.folded != nil {
+		a := &m.island
+		if field, ok := t.folded[i]; ok && a.label != 0 && !a.wire && int(a.end) <= field.End-field.Start {
+			span := w.budget.fold.wireWindow(field.Start+int(a.start), field.Start+int(a.end), len(t.raw))
+			if span.End > span.Start && uint64(span.End) <= uint64(^uint32(0)) {
+				a.start, a.end, a.decoded, a.wire = uint32(span.Start), uint32(span.End), true, true
 			}
-			a := &m.island
-			if a.label != 0 && !a.wire && field.End > field.Start && int(a.end) <= field.End-field.Start {
-				span := fold.wireWindow(field.Start+int(a.start), field.Start+int(a.end), len(t.raw))
-				if span.End > span.Start && uint64(span.End) <= uint64(^uint32(0)) {
-					a.start, a.end, a.decoded, a.wire = uint32(span.Start), uint32(span.End), true, true
-				}
-			}
-		}
-		if s := t.body.HTTPSourceMap; s != nil {
-			s.Fields[i].Wire = wire
-			if f.loc == LocBody {
-				s.Fields[i].Entity = locateField(t.body.entity, raw, f, m)
-			}
-		} else {
-			t.spans[i] = wire
 		}
 	}
 	if w.trace == nil {
@@ -197,7 +211,7 @@ func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 	w.trace[i] = HTTPFieldTrace{
 		Component: [...]string{"value", "name", "pair"}[m.component],
 		Name:      f.name, Location: f.loc, Container: traceContainer(f.loc, m.container),
-		Bytes: len(b.rawSlices[i]), RankScore: score, Risk: risk, Layers: m.layers,
+		Bytes: w.trace[i].Bytes, RankScore: score, Risk: risk, Layers: m.layers,
 		Broken: m.broken, Truncated: m.truncated,
 		FormPlus: m.formPlus, Unfolded: m.unfolded,
 		PositionRole: w.positionRole(f.loc, m),
@@ -220,6 +234,7 @@ func (w *HTTPRegionWorkspace) positionRole(loc ParamLocation, m *httpFieldMeta) 
 }
 
 type httpWireTrace struct {
+	folded        map[int]HTTPFieldSpan
 	raw           []byte
 	spans         []HTTPFieldSpan
 	directive     directiveSpan
