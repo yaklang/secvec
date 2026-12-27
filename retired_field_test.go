@@ -69,7 +69,7 @@ func checkRetiredFieldSource(name string, src []byte) error {
 		}
 	}
 	base := filepath.Base(name)
-	if base == "projection_demands.go" || base == "http_rank_screen.go" || base == "projection_relations.go" || base == "http_rank_relations.go" || base == "http_rank_complete.go" || base == "projection_vector.go" || base == "projection_witness.go" || base == "projection_chains.go" || base == "projection_genre.go" || base == "projection_primitives.go" || base == "projection_statistics.go" || base == "http_rank_observed.go" || base == "http_rank_morphology.go" || base == "http_reference_projection.go" || base == "http_reference_column.go" || base == "http_field_receipt.go" || base == "http_layout_projection.go" || strings.HasPrefix(base, "structural") || strings.HasPrefix(base, "http_semantic_") || base == "payload_interpretation.go" {
+	if base == "http_value_projection.go" || base == "projection_demands.go" || base == "http_rank_screen.go" || base == "projection_relations.go" || base == "http_rank_relations.go" || base == "http_rank_complete.go" || base == "projection_vector.go" || base == "projection_witness.go" || base == "projection_chains.go" || base == "projection_genre.go" || base == "projection_primitives.go" || base == "projection_statistics.go" || base == "http_rank_observed.go" || base == "http_rank_morphology.go" || base == "http_reference_projection.go" || base == "http_reference_column.go" || base == "http_field_receipt.go" || base == "http_layout_projection.go" || strings.HasPrefix(base, "structural") || strings.HasPrefix(base, "http_semantic_") || base == "payload_interpretation.go" {
 		ast.Inspect(f, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok {
 				switch id.Name {
@@ -80,7 +80,7 @@ func checkRetiredFieldSource(name string, src []byte) error {
 			return err == nil
 		})
 	}
-	if base == "projection_demands.go" || base == "http_rank_screen.go" || base == "projection_relations.go" || base == "http_rank_relations.go" || base == "http_rank_complete.go" || base == "projection_vector.go" || base == "projection_witness.go" || base == "projection_chains.go" || base == "projection_genre.go" || base == "projection_primitives.go" {
+	if base == "http_value_projection.go" || base == "projection_demands.go" || base == "http_rank_screen.go" || base == "projection_relations.go" || base == "http_rank_relations.go" || base == "http_rank_complete.go" || base == "projection_vector.go" || base == "projection_witness.go" || base == "projection_chains.go" || base == "projection_genre.go" || base == "projection_primitives.go" {
 		ast.Inspect(f, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok {
 				switch id.Name {

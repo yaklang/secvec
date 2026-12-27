@@ -287,7 +287,7 @@ func TestScreenDecodedMarkupPair(t *testing.T) {
 				t.Fatal(err)
 			}
 			var v httpValueSlot
-			v.vector.delta(&sc.Stats, sc)
+			v.vector.delta(&sc.Stats, sc.Actions())
 			for _, d := range []int{DimPrimXSSTagDOM, DimPrimXSSEventProto, Dim2xSubXSSBreakout} {
 				v.vector[d] = 1
 			}

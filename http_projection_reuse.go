@@ -131,7 +131,7 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 		}
 	}
 	e := w.engine
-	plan := rankPlan{&e.flags, &e.slots, &e.regs, &e.ids, &e.primitiveFlags, e.prog.NumChains()}
+	plan := e.valuePlan()
 	if w.rankObserved(out, &d, plan, &w.embed.operators) {
 		return ragel.RegionResolved
 	}

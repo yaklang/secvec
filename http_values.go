@@ -152,7 +152,11 @@ type httpValueSlot struct {
 	tripleSlash                                             bool
 }
 
-func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *PVec2x, risk float32, st *ragel.StreamStats) {
+func (e *payloadRulesEngine) valuePlan() rankPlan {
+	return rankPlan{&e.flags, &e.slots, &e.regs, &e.ids, &e.primitiveFlags, e.prog.NumChains()}
+}
+
+func (s *httpValueScratch) reserve(slot int, risk float32) int {
 	if slot == len(s.slots) {
 		s.slots = append(s.slots, httpValueSlot{})
 	}
@@ -160,50 +164,30 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 	// reused for a low-risk field may retain old bytes, so check risk before
 	// every read. The diagnostic path always emits all K vectors.
 	if s.filtering && risk < minHTTPValueRisk {
-		return
+		return -1
 	}
+	return slot
+}
+
+func (s *httpValueScratch) observeRetained(slot, index int, w *HTTPRegionWorkspace, v *PVec2x, st *ragel.StreamStats) {
 	dst := &s.slots[slot]
-	*dst = httpValueSlot{}
-	x := &dst.vector
-	copy(x[:88], v[:88])
-	f := w.frame.batch.slots[index]
-	meta := &w.views.fields[index]
-	x[DimValuePath+locationIndex(f.loc)] = 1
-	x[DimValueForm] = httpBit(meta.container == httpForm)
-	x[DimValueJSON] = httpBit(meta.container == httpJSON)
-	// In the exceptional mixed-key case the prefix is evidence about the
-	// pair. Never describe that evidence as a clean cookie value.
-	if len(w.frame.batch.rawSlices[index]) != len(f.value) {
-		x[DimValueMixed] = 1
-	} else if st == nil {
-		// Fast paths recognize only empty, numeric, identifier or UUID/hex scalars.
-		x[DimValueDigits] = httpBit(v[DimNumericPurity] == 1)
-		x[DimValueLetters] = httpBit(v[DimAlphaIdentPurity] == 1)
-		x[DimValueURLSafe] = httpBit(len(f.value) > 0)
-	} else if st.BytesTotal > 0 {
-		var counts *httpValueCounts
-		if s.lazyRatios {
-			counts = &dst.counts
-		}
-		x.structure(st, counts)
-		if st.HasDecoded && st.NormLen > 0 && !meta.truncated {
-			x.delta(st, w.embed.sc)
-		}
+	f, meta := w.frame.batch.slots[index], &w.views.fields[index]
+	e, sc := w.engine, w.embed.sc
+	vp := valueProjection{}
+	if st != nil {
+		vp.plan = e.valuePlan()
+		vp.acts = sc.Actions()
 	}
+	vp.vector(dst, v, st, f.loc, meta, len(f.value), len(w.frame.batch.rawSlices[index]) != len(f.value), s.lazyRatios)
 	if s.filtering && st != nil {
-		// Retain the origin of ambiguous lexical signals while the lane
-		// is live. The original embedding pools several sources together.
-		sc, e := w.embed.sc, w.engine
+		x := &dst.vector
+		framed := false
+		if !st.HasFences && (v[DimPrimXSSEventProto] > 0 || v[DimPrimXSSTagDOM] > 0) {
+			framed = frameTerm(sc.ProjectLiterals(ragel.TrackRaw, st.BytesTotal)) ||
+				x.decoded() && frameTerm(sc.ProjectLiterals(ragel.TrackDecoded, st.NormLen))
+		}
+		vp.related(dst, v, st, framed)
 		if v[Dim2xSubOpenRedirect] > 0 {
-			for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-				if tr == ragel.TrackDecoded && !x.decoded() {
-					break
-				}
-				dst.bare = dst.bare || sc.TrackReg(tr, e.regs.bareOpenRedirScore) > 0
-				dst.obfuscated = dst.obfuscated || sc.TrackReg(tr, e.regs.obfRedirRisk) > 0
-				dst.redirect = dst.redirect || sc.TrackChainHits(tr, e.ids.openRedirect) > 0
-				dst.canary = dst.canary || sc.TrackHasFlag(tr, e.flags.oastCanaryHost)
-			}
 			rawSlice := w.frame.batch.rawSlices[index]
 			var sBuf [512]byte
 			checkSlash, ref := w.fieldViews(meta).navigationText(rawSlice, f.loc == LocQuery || meta.container == httpForm, maskHas(&st.RawByteMask, '%'), sBuf[:])
@@ -211,52 +195,8 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.tripleSlash = true
 			}
 		}
-		if v[DimPrimXSSEventProto] > 0 || v[DimPrimXSSTagDOM] > 0 {
-			dst.eventAttr = sc.TrackChainHits(ragel.TrackRaw, e.ids.xssEventAttr) > 0 ||
-				x.decoded() && sc.TrackChainHits(ragel.TrackDecoded, e.ids.xssEventAttr) > 0
-			if !st.HasFences {
-				rawSlice := w.frame.batch.rawSlices[index]
-				hasIframe := fastSeekLowerNeedle(rawSlice, "<iframe") >= 0 ||
-					(x.decoded() && fastSeekLowerNeedle(sc.NormBytes(), "<iframe") >= 0)
-				for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-					if tr == ragel.TrackDecoded && !x.decoded() {
-						break
-					}
-					if sc.TrackHasFlag(tr, e.flags.hardXSS) ||
-						sc.TrackUnfencedHits(tr, e.ids.xssScriptOpen) > 0 ||
-						(v[DimPrimXSSTagDOM] > 0 && sc.TrackUnfencedHits(tr, e.ids.xssPseudoProto) > 0) ||
-						(hasIframe && sc.TrackUnfencedHits(tr, e.ids.xssEventAttr) > 0) {
-						dst.activeTagSink = true
-					}
-				}
-			}
-		}
-		if v[DimPrimTemplateExpr] > 0 || v[Dim2xSubSSTIEngine] > 0 {
-			dst.template = sc.TrackChainHits(ragel.TrackRaw, e.ids.sstiExprGadget) > 0 ||
-				sc.TrackChainHits(ragel.TrackRaw, e.ids.sstiReflect) > 0 ||
-				x.decoded() && (sc.TrackChainHits(ragel.TrackDecoded, e.ids.sstiExprGadget) > 0 ||
-					sc.TrackChainHits(ragel.TrackDecoded, e.ids.sstiReflect) > 0)
-			if !st.HasFences && (sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore) >= 90 ||
-				(x.decoded() && sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) >= 90)) {
-				dst.arithProbe = true
-			}
-		}
-		if !st.HasFences && (v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0 || v[Dim2xSubCMDiUnix] > 0) {
-			for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-				if tr == ragel.TrackDecoded && !x.decoded() {
-					break
-				}
-				if sc.TrackUnfencedHits(tr, e.ids.cmdSubshell) > 0 ||
-					sc.TrackHasFlag(tr, e.flags.hardCmdUnix) {
-					dst.hardSubshell = true
-					dst.subshellCmd = true
-				} else if sc.TrackHasFlag(tr, e.flags.shellDelay) {
-					dst.subshellCmd = true
-				}
-			}
-		}
 		if s.reviewing {
-			dst.captureReviewTracks(sc, e)
+			vp.review(dst)
 			if s.edge && (v[Dim2xEvasionPackerObfusc] >= minHTTPValueRisk || v[DimPrimXSSEventProto] >= minHTTPValueRisk) {
 				// Retain the optional counters while this lane is still live.
 				// Other slots are never read by the edge gate.
@@ -297,8 +237,8 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				wire = w.argumentProjection(meta, w.frame.batch.rawSlices[index], f.value)
 			}
 			dst.context(f, meta, sc, e, v, wire)
-			dst.captureProvenance(w.frame.batch.rawSlices[index], f, meta, sc, e, v)
-			dst.evidenceTier = computeSlotEvidenceTier(dst, sc, e, st, v)
+			dst.captureProvenance(&vp, w.frame.batch.rawSlices[index], f, meta, sc, e, v)
+			dst.evidenceTier = uint8(vp.tier(dst, st, v))
 		}
 	}
 }
@@ -316,67 +256,6 @@ func (s *httpValueSlot) isVerifiedBenignSyntax(r *HTTPRegion) bool {
 		r.Vector[DimHTTPParamComplete] != 0 &&
 		r.Vector[DimHTTPParamIncomplete] == 0 &&
 		r.Vector[DimHTTPParamContainerConflict] == 0
-}
-
-func computeSlotEvidenceTier(dst *httpValueSlot, sc *ragel.Scratch, e *payloadRulesEngine, st *ragel.StreamStats, v *PVec2x) uint8 {
-	if dst == nil || sc == nil || e == nil || st == nil || st.HasFences ||
-		dst.verifiedTemplate || dst.verifiedORM || dst.verifiedStructuredDoc || dst.proseOrSearchSuppressed ||
-		(dst.codeOrDocSuppressed && dst.verifiedCodeDoc) {
-		return 0
-	}
-	id, fl := &e.ids, &e.flags
-	var tier uint8
-	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && !dst.vector.decoded() {
-			break
-		}
-		if sc.TrackSlot(tr, e.slots.arithProbeScore) >= 90 ||
-			sc.TrackHasFlag(tr, fl.sstiDoubleBraceGadget) ||
-			sc.TrackHasFlag(tr, fl.hardSSTIStandalone) ||
-			sc.TrackUnfencedHits(tr, id.sstiReflect) > 0 ||
-			(sc.TrackUnfencedHits(tr, id.sstiExprGadget) > 0 && !sc.TrackHasFlag(tr, fl.templateOperand)) ||
-			sc.TrackHasFlag(tr, fl.hardSQLUnionNull) ||
-			sc.TrackHasFlag(tr, fl.sqlSleepCall) ||
-			sc.TrackHasFlag(tr, fl.quotedMutation) ||
-			sc.TrackUnfencedHits(tr, id.sqlTimeBlind) > 0 ||
-			sc.TrackUnfencedHits(tr, id.sqlTimeDirect) > 0 ||
-			sc.TrackUnfencedHits(tr, id.sqlErrorSys) > 0 ||
-			sc.TrackUnfencedHits(tr, id.sqlQuoteTaut) > 0 ||
-			sc.TrackUnfencedHits(tr, id.sqlBareTaut) > 0 ||
-			(sc.TrackUnfencedHits(tr, id.sqlUnionCore) > 0 && (!sc.TrackHasFlag(tr, fl.standaloneSQL) || sc.TrackHasFlag(tr, fl.doubleDash))) ||
-			(sc.TrackHasFlag(tr, fl.hardSQLCore) && (!sc.TrackHasFlag(tr, fl.standaloneSQL) || sc.TrackHasFlag(tr, fl.doubleDash))) ||
-			sc.TrackHasFlag(tr, fl.hardXSS) ||
-			sc.TrackHasFlag(tr, fl.inlineTagOnEvent) ||
-			sc.TrackHasFlag(tr, fl.xmlNsScriptSink) ||
-			sc.TrackUnfencedHits(tr, id.xssScriptOpen) > 0 ||
-			sc.TrackUnfencedHits(tr, id.xssPseudoProto) > 0 ||
-			(sc.TrackUnfencedHits(tr, id.xssEventAttr) > 0 && (sc.TrackUnfencedHits(tr, id.xssDangerTagSink) > 0 || sc.TrackUnfencedHits(tr, id.xssDirectCall) > 0)) ||
-			dst.launch ||
-			sc.TrackHasFlag(tr, fl.hardCmdUnix) ||
-			sc.TrackHasFlag(tr, fl.hardCmdWin) ||
-			sc.TrackUnfencedHits(tr, id.cmdShellExec) > 0 ||
-			sc.TrackUnfencedHits(tr, id.cmdSubshell) > 0 ||
-			sc.TrackUnfencedHits(tr, id.cmdWinPS) > 0 ||
-			sc.TrackUnfencedHits(tr, id.webshellExecIn) > 0 ||
-			sc.TrackUnfencedHits(tr, id.webshellPHP) > 0 ||
-			sc.TrackHasFlag(tr, fl.xxeActive) ||
-			sc.TrackHasFlag(tr, fl.hardXXE) ||
-			sc.TrackUnfencedHits(tr, id.xxePHPFilter) > 0 ||
-			sc.TrackUnfencedHits(tr, id.jndiLookup) > 0 ||
-			sc.TrackHasFlag(tr, fl.oastCanaryHost) ||
-			sc.TrackHasFlag(tr, fl.highRiskSSRF) ||
-			sc.TrackHasFlag(tr, fl.hardDeserPHPPy) ||
-			sc.TrackHasFlag(tr, fl.hardJavaSorted) ||
-			(sc.TrackHasFlag(tr, fl.hardFastjsonType) && sc.TrackHasFlag(tr, fl.hardFastjsonPkg)) ||
-			(sc.TrackUnfencedHits(tr, id.pathSensitiveFile) > 0 && (sc.TrackUnfencedHits(tr, id.pathDotDotMulti) > 0 || sc.TrackHasFlag(tr, fl.highRiskFile))) {
-			return 4
-		}
-		if hasCompletedAttackChain(sc, e, tr) &&
-			v[Dim2xSuppressSourceCode] < .5 && v[Dim2xSuppressProse] < .5 && v[Dim2xSuppressArticleHTML] < .5 {
-			tier = 3
-		}
-	}
-	return tier
 }
 
 func (x *HTTPValueVector) decoded() bool { return x[DimValueDecoded] != 0 }
@@ -433,51 +312,4 @@ var httpValueCharGroups = [...][4]uint64{
 
 func httpValueIntersects(m [4]uint64, b [4]uint64) bool {
 	return m[0]&b[0]|m[1]&b[1]|m[2]&b[2]|m[3]&b[3] != 0
-}
-
-func (x *HTTPValueVector) delta(s *ragel.StreamStats, sc *ragel.Scratch) {
-	a, b := 1/float32(s.BytesTotal), 1/float32(s.NormLen)
-	x[DimValueDecoded] = 1
-	x[DimValueCompression] = 1 - float32(s.NormLen)*a
-	x[DimValueDigitDelta] = float32(s.NormDigits)*b - float32(s.Digits)*a
-	x[DimValueLetterDelta] = float32(s.NormAlphas)*b - float32(s.Alphas)*a
-	x[DimValueSpaceDelta] = float32(s.NormSpaces)*b - float32(s.Spaces)*a
-	x[DimValueSlashDelta] = float32(s.NormSlashes)*b - float32(s.Slashes)*a
-	x[DimValueHighDelta] = float32(s.NormHighBytes)*b - float32(s.HighBytes)*a
-	x[DimValueSymbolDelta] = float32(s.NormSymbols)*b - float32(s.Symbols)*a
-	var added, lost [4]uint64
-	m := s.NormByteMask
-	for i, raw := range s.RawByteMask {
-		added[i] = m[i] &^ raw
-		lost[i] = raw &^ m[i]
-	}
-	x[DimValueAddedBytes] = float32(httpValueByteCount(added)) / 256
-	x[DimValueLostBytes] = float32(httpValueByteCount(lost)) / 256
-	for i, g := range httpValueCharGroups {
-		x[DimValueNewSeparators+i] = httpBit(httpValueIntersects(added, g))
-	}
-	x[DimValueResidual] = httpBit(m[0]&(1<<'%') != 0)
-	x[DimValueInvalidUTF8] = httpBit(!s.NormValidUTF8)
-	x[DimValueUTF8Changed] = httpBit(s.NormValidUTF8 != s.ValidUTF8)
-	x[DimValueNUL] = httpBit(s.NullBytes > 0 || m[0]&1 != 0)
-	x[DimValueUnicode] = float32(min(8, s.EvasionUnicodeHits)) / 8
-	x[DimValueHTMLEntities] = float32(min(8, s.HTMLEntCount)) / 8
-	x[DimValueHexEscapes] = float32(min(8, s.HexUniEsc)) / 8
-	x[DimValueLayers] = float32(min(4, s.NestedLayers)) / 4
-	x[DimValueBase64Decoded] = httpBit(s.B64Len > 0)
-	x[DimValueDecodedGroups] = httpBit(httpValueIntersects(m, httpValueCharGroups[0]))
-	x[DimValueDecodedPairs] = httpBit(m[0]&(1<<'=') != 0 && m[0]&(1<<'&') != 0)
-	x[DimValueDecodedURL] = httpBit(m[0]&(1<<':') != 0 && s.NormSlashes >= 2)
-	x[DimValueDecodedEnvelope] = httpValueEnvelope(s.NormTrim)
-	raw, dec := sc.TrackCatHits(ragel.TrackRaw), sc.TrackCatHits(ragel.TrackDecoded)
-	for i, v := range raw {
-		switch {
-		case v != 0 && dec[i] != 0:
-			x[DimValueCommonCategories]++
-		case v != 0:
-			x[DimValueLostCategories]++
-		case dec[i] != 0:
-			x[DimValueNewCategories]++
-		}
-	}
 }

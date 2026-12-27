@@ -71,7 +71,7 @@ func (w *HTTPRegionWorkspace) needsBroadScreening() bool {
 	if w.context.securityReport.active || w.context.telemetry.active || w.context.builder != nil || w.context.route != nil ||
 		w.values.shadowing || w.budget.business != nil || w.budget.source != nil || w.families != nil || w.trace != nil || w.wireTrace != nil ||
 		w.budget.fold.original != nil || w.islandDiag != nil || w.forceAllLamps || w.structure != nil || w.semantic != nil || w.probe != nil ||
-		w.sampling.active != 0 || w.execution != nil || w.content.mode != ContentOff || w.values.active && !w.values.filtering {
+		w.sampling.active != 0 || w.execution != nil || w.content.mode != ContentOff {
 		return true
 	}
 	return false
@@ -227,11 +227,15 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		risk = maxParamSlotAttack(&r.value)
 	}
 	d.projected = true
-	if m.copies != 0 || d.shared != nil || d.header != nil || d.memo >= 0 || w.values.active && risk >= minHTTPValueRisk || !w.finishedRole(out, loc, m, st, fx, choice, plan, risk) {
+	if m.copies != 0 || d.shared != nil || d.header != nil || d.memo >= 0 || w.values.active && w.values.filtering && risk >= minHTTPValueRisk || !w.finishedRole(out, loc, m, st, fx, choice, plan, risk) {
 		return false
 	}
 	neutral := w.context.active && w.context.screen && !m.identifier && risk < minHTTPValueRisk && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, risk) && (fx.Zero || out.ChainFree(ragel.TrackRaw))
-	w.commitProjected(i, &r.value, st, st.SyntaxWindow, pending, false, neutral, risk)
+	if slot := w.commitProjected(i, &r.value, st, st.SyntaxWindow, pending, false, neutral, risk); slot >= 0 {
+		vp := valueProjection{acts: out.Actions(), plan: plan}
+		n := len(w.frame.batch.slots[i].value)
+		vp.vector(&w.values.slots[slot], &r.value, st, loc, m, n, out.Width() != n, w.values.lazyRatios)
+	}
 	return true
 }
 

@@ -43,7 +43,11 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 		copy(v[:88], e.prefix[:])
 		window = e.window
 	}
-	w.commitProjected(i, &v, nil, window, nil, false, false, 0)
+	if slot := w.commitProjected(i, &v, nil, window, nil, false, false, 0); slot >= 0 {
+		f := w.frame.batch.slots[i]
+		vp := valueProjection{}
+		vp.vector(&w.values.slots[slot], &v, nil, f.loc, &w.views.fields[i], len(f.value), false, w.values.lazyRatios)
+	}
 	if w.context.active && w.context.securityReport.active && !w.views.fields[i].identifier {
 		w.context.securityReport.field(w.frame.batch.slots[i], &w.views.fields[i], &v, nil, nil, nil)
 	}
@@ -55,7 +59,8 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 // The projection phase has already resolved risk. Never run screening
 // or token admission here. Rank before retaining vectors in original
 // field order, including cached projections and equal-value groups.
-func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, neutral bool, risk float32) {
+func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, neutral bool, risk float32) int {
+	retained := -1
 	f := w.frame.batch.slots[index]
 	var score float32
 	if m := &w.views.fields[index]; m.identifier {
@@ -106,7 +111,7 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 				w.structure.retain(slot, index, true)
 			}
 		}
-		return
+		return -1
 	}
 	if w.context.active {
 		if w.context.screen && risk < minHTTPValueRisk && score >= minHTTPValueRank && !neutral {
@@ -164,7 +169,7 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 		}
 		copy(w.prefixes[slot][:], v[:88])
 		if w.values.active {
-			w.values.capture(slot, index, w, v, risk, st)
+			retained = w.values.reserve(slot, risk)
 		}
 		if w.collectWindows {
 			if slot == len(w.windows) {
@@ -177,6 +182,7 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 	if index < w.sampling.active {
 		w.sampling.retain(w, index, v, st, slot, ok)
 	}
+	return retained
 }
 
 // Use the same ranking function for subscribed neutral prefixes and

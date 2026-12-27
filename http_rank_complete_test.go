@@ -29,6 +29,7 @@ func testFullRankWithoutSource(t *testing.T, screen bool) {
 			for _, loc := range []ParamLocation{LocCookie, LocBody} {
 				input := []string{"shade#", "indigo#", "spring%23"}
 				w := HTTPRegionWorkspace{engine: e, effectPlan: compileHTTPFieldEffects(e), delaySpectrum: delay, deferRawSketch: delay, delayKeys: delay, collectGlobal: true, collectWindows: true}
+				w.values.active = true
 				if screen {
 					input[2] = "spring#"
 					w.context.screen = true
@@ -57,6 +58,7 @@ func testFullRankWithoutSource(t *testing.T, screen bool) {
 				defer e.releaseWorkspace(ref)
 				var want [3]PVec2x
 				var sums [3]segmentSummary
+				var values [3]HTTPValueVector
 				for i, v := range input {
 					b := []byte(v)
 					if _, err := e.prog.ScanStream(b, 0, opt, ref.sc); err != nil {
@@ -66,6 +68,16 @@ func testFullRankWithoutSource(t *testing.T, screen bool) {
 					summarizePreScannedSegment(e, ref, b, sp, 0, &sums[i])
 					fullProjection.projectScannedSegment(e, ref, b, b, sp, SensitivityBalanced, ref.sc.Stats.LexUnclosedQuote, ref.sc.Stats.LexBracketImb, false, false, &sums[i], &want[i], nil, nil)
 					finalizeSingleSegmentGenre(&want[i], &sums[i], SensitivityBalanced)
+					if !screen {
+						v := &values[i]
+						copy(v[:88], want[i][:88])
+						v[DimValuePath+locationIndex(loc)] = 1
+						st := &ref.sc.Stats
+						v.structure(st, nil)
+						if st.HasDecoded && st.NormLen > 0 {
+							v.delta(st, ref.sc.Actions())
+						}
+					}
 				}
 				count := 0
 				w.receive = func(o ragel.RegionOutput) ragel.RegionDemand {
@@ -104,6 +116,9 @@ func testFullRankWithoutSource(t *testing.T, screen bool) {
 						w.late[sel.Slot].finish(&v)
 					}
 					expected := &want[sel.Index]
+					if !screen && w.values.slots[sel.Slot].vector != values[sel.Index] {
+						t.Fatalf("independent value coordinates %d", sel.Index)
+					}
 					if sel.Score != httpRegionScore(expected, maxParamSlotAttack(expected)) || v != [88]float32(expected[:88]) {
 						t.Fatalf("retained field %d score or prefix", sel.Index)
 					}

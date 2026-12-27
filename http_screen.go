@@ -4,7 +4,6 @@ package secvec
 
 import (
 	"bytes"
-	"math/bits"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -607,24 +606,7 @@ func reportQueryField(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *pa
 	return false
 }
 
-func hasCompletedAttackChain(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind) bool {
-	limit := int(e.ids.numAttackChains)
-	words := sc.TrackActiveChainWords(tr)
-	for wi := 0; wi < len(words) && wi*64 < limit; wi++ {
-		for m := words[wi]; m != 0; m &= m - 1 {
-			cid := wi*64 + bits.TrailingZeros64(m)
-			if cid >= limit {
-				break
-			}
-			if sc.TrackChainHits(tr, ragel.ChainID(cid)) > 0 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x) {
+func (s *httpValueSlot) captureProvenance(vp *valueProjection, raw []byte, f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x) {
 	st := &sc.Stats
 	v := &s.vector
 	if f.loc == LocPath || meta.component != httpValueOnly || v[DimValueMixed] != 0 ||
@@ -639,7 +621,7 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	hasB64 := st.B64Len > 0
 	// An instruction can be a well-formed sentence. Prose and search
 	// context only explain lexical collisions, never a prompt directive.
-	if v[DimPrimPromptInj] == 0 && !s.template && !s.eventAttr && (!hasB64 || !hasCompletedAttackChain(sc, e, ragel.TrackBase64)) {
+	if v[DimPrimPromptInj] == 0 && !s.template && !s.eventAttr && (!hasB64 || !vp.complete(ragel.TrackBase64)) {
 		view := raw
 		if hasDec && st.NormLen > 0 {
 			view = sc.NormBytes()
@@ -671,9 +653,9 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		!s.template && !s.eventAttr &&
 		v[Dim2xSubURLAuthorityRisk] < .70 && crlfOK &&
 		v[Dim2xSubAuthJWTTamper] < .70 && v[Dim2xEvasionPackerObfusc] < .70 &&
-		!hasCompletedAttackChain(sc, e, ragel.TrackRaw) &&
-		(!hasDec || !hasCompletedAttackChain(sc, e, ragel.TrackDecoded)) &&
-		(!hasB64 || !hasCompletedAttackChain(sc, e, ragel.TrackBase64)) &&
+		!vp.complete(ragel.TrackRaw) &&
+		(!hasDec || !vp.complete(ragel.TrackDecoded)) &&
+		(!hasB64 || !vp.complete(ragel.TrackBase64)) &&
 		!sc.TrackHasAnyFlag(ragel.TrackRaw, &corrMask) &&
 		(!hasDec || !sc.TrackHasAnyFlag(ragel.TrackDecoded, &corrMask)) &&
 		sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore) == 0 &&
@@ -687,7 +669,7 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
 	if meta.filename || meta.identifier || st.BytesTotal < 64 || st.EvasionUnicodeHits != 0 ||
 		meta.container != httpJSON && meta.invalidEscapes > .05 ||
-		hasB64 && hasCompletedAttackChain(sc, e, ragel.TrackBase64) ||
+		hasB64 && vp.complete(ragel.TrackBase64) ||
 		hasDec && (st.NormLen < 64 || st.NestedLayers > 2 || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
 			sc.TrackHasFlag(ragel.TrackDecoded, e.flags.startsMarkupEsc)) ||
 		sc.TrackHasFlag(ragel.TrackRaw, e.flags.startsMarkupEsc) ||

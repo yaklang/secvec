@@ -1453,7 +1453,9 @@ func (w *HTTPRegionWorkspace) observeWithModeCore(index int, v *PVec2x, st *rage
 			neutral = neutralFastScalarField(f, m, w.frame.batch.rawSlices[index])
 		}
 	}
-	w.commitProjected(index, v, st, window, pending, decimal, neutral, risk)
+	if slot := w.commitProjected(index, v, st, window, pending, decimal, neutral, risk); slot >= 0 {
+		w.values.observeRetained(slot, index, w, v, st)
+	}
 	if w.context.active && w.context.securityReport.active && !w.views.fields[index].identifier {
 		w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
 	}

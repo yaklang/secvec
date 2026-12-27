@@ -12,7 +12,7 @@ import (
 // focus mode still has a distinct subspan and its own coordinate origin.
 func (w *HTTPRegionWorkspace) outstandingRank(i int, raw []byte, sc *ragel.Scratch, late *pendingSpectrum, d *fieldProjectionDemand) {
 	e, r := w.engine, &w.rankOutput
-	plan := rankPlan{&e.flags, &e.slots, &e.regs, &e.ids, &e.primitiveFlags, e.prog.NumChains()}
+	plan := e.valuePlan()
 	resumed := d != nil && d.started
 	n := len(raw)
 	in := rankInput{&sc.Stats, sc.Actions(), sc.ProjectLiterals(ragel.TrackRaw, sc.Stats.BytesTotal), sc.ProjectLiterals(ragel.TrackDecoded, sc.Stats.NormLen), sc.Coordinates(), w.embed.keepTypeEvidence}
