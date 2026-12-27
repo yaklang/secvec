@@ -1,0 +1,99 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
+)
+
+// Both sides below use the same vector definition. Only the standalone
+// reference may see the source. The receiver has no live visitor.
+func TestFullRankWithoutSource(t *testing.T) {
+	if featureplan.Eager {
+		t.Skip("requires the demand-driven plan")
+	}
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		for _, delay := range []bool{false, true} {
+			for _, loc := range []ParamLocation{LocCookie, LocBody} {
+				input := []string{"shade#", "indigo#", "spring%23"}
+				w := HTTPRegionWorkspace{engine: e, effectPlan: compileHTTPFieldEffects(e), delaySpectrum: delay, deferRawSketch: delay, delayKeys: delay, collectGlobal: true, collectWindows: true}
+				var err error
+				w.scanner, err = p.NewRegionScanner()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.scanner.Close()
+				w.views.groups = make(map[httpGroup]httpGroupStats)
+				w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
+				w.visit = func(i int, _ []byte, _ *ragel.Scratch) { t.Fatalf("unexpected raw visit %d, loc %v", i, loc) }
+				if err = w.top.Reset(ragel.RegionSelection{MinK: len(input), MaxK: len(input)}); err != nil {
+					t.Fatal(err)
+				}
+				opt := ragel.StreamOptions{CollectMorphology: true, EnableSketch12: true, EnableInlineDecode: true, EnableSyntaxWindow: true}
+				if !delay {
+					opt.SkipSubMachines = 1 << e.subs.regionGrams
+				}
+				ref := e.acquireWorkspace()
+				defer e.releaseWorkspace(ref)
+				var want [3]PVec2x
+				var sums [3]segmentSummary
+				for i, v := range input {
+					b := []byte(v)
+					if _, err := e.prog.ScanStream(b, 0, opt, ref.sc); err != nil {
+						t.Fatal(err)
+					}
+					sp := SegmentSpan{End: len(b), Kind: SegKindPlain}
+					summarizePreScannedSegment(e, ref, b, sp, 0, &sums[i])
+					fullProjection.projectScannedSegment(e, ref, b, b, sp, SensitivityBalanced, ref.sc.Stats.LexUnclosedQuote, ref.sc.Stats.LexBracketImb, false, false, &sums[i], &want[i], nil, nil)
+					finalizeSingleSegmentGenre(&want[i], &sums[i], SensitivityBalanced)
+				}
+				count := 0
+				w.receive = func(o ragel.RegionOutput) ragel.RegionDemand {
+					i := o.Index()
+					w.rankOutput.summary.span.End = -1
+					got := w.receiveField(o)
+					if got != ragel.RegionResolved || w.rankOutput.summary != sums[i] || w.embed.sc != nil {
+						t.Fatalf("field %d did not settle from full facts, demand %v summary=%v", i, got, w.rankOutput.summary)
+					}
+					if !delay && w.rankOutput.value != want[i] {
+						t.Fatalf("full vector %d", i)
+					}
+					count++
+					return got
+				}
+				if err = w.beginFields(opt); err != nil {
+					t.Fatal(err)
+				}
+				for i, v := range input {
+					w.views.fields = append(w.views.fields, httpFieldMeta{nameBinding: bindingReady, component: httpValueOnly})
+					w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: loc, name: "palette", value: strings.Repeat(".", len(v))})
+					if ok, err := w.scanner.Push(i, []byte(v)); !ok || err != nil {
+						t.Fatal(i, err)
+					}
+				}
+				if _, err = w.scanner.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				ranks := w.top.Finish()
+				if count != len(input) || len(ranks) != count || w.zeroSignalSkipped != 0 || len(w.frame.batch.rawSlices) != 0 {
+					t.Fatal("incomplete ranking")
+				}
+				for _, sel := range ranks {
+					v := w.prefixes[sel.Slot]
+					if delay && sel.Slot < len(w.late) {
+						w.late[sel.Slot].finish(&v)
+					}
+					expected := &want[sel.Index]
+					if sel.Score != httpRegionScore(expected, maxParamSlotAttack(expected)) || v != [88]float32(expected[:88]) {
+						t.Fatalf("retained field %d score or prefix", sel.Index)
+					}
+				}
+			}
+		}
+	}
+}

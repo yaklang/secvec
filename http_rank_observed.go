@@ -24,6 +24,8 @@ type rankedProjection struct {
 	value    PVec2x
 	spectrum pendingSpectrum
 	view     canonicalView
+	summary  segmentSummary
+	witness  segmentWitness
 }
 
 // prepare has no access to field contents, routing or policy state.
@@ -121,6 +123,9 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 		return loc != LocQuery && loc != LocBody || w.context.islandOverflow || w.context.evidence.Kind == HTTPBehaviorJSONParser ||
 			m.literal || !st.ValidUTF8 || st.BytesTotal < 16
 	}
+	if choice == 0 {
+		return false
+	}
 	// A zero-width interior satisfies only the exact two-byte
 	// obfuscation witness. All independent checks must be inactive.
 	if m.component != httpValueOnly || m.nameBinding == 0 || m.nameBinding.affectsValue() ||
@@ -161,7 +166,7 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 // A field's vector can be complete while contextual evidence is still
 // pending. Produce the vector once at the typed output boundary. Keep
 // the two acknowledgements distinct until ranking and evidence agree.
-func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProjectionDemand) bool {
+func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProjectionDemand, plan rankPlan, cols *operatorColumns) bool {
 	if featureplan.Eager || w.refocus || w.audit.contentMin() != 0 || d.hit || d.shape != 0 {
 		return false
 	}
@@ -177,9 +182,6 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		fx = fieldEffects(out.Effects(w.effectPlan))
 		w.postCache.effects = fx
 	}
-	if _, _, ok := fx.Ranked(fx.HasDecoded); !ok {
-		return false
-	}
 	var snapshot ragel.StreamStats
 	st := out.Statistics().Read(&snapshot)
 	if st == nil {
@@ -193,12 +195,8 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 	}
 	choice := resolveMorphology(st, fx, out.Width(), w.decodeLimit())
 	d.selected, d.choice = true, choice
-	if !choice.complete() {
+	if choice != 0 && !choice.complete() {
 		return false
-	}
-	h, ok := out.Entropy()
-	if !ok {
-		h = shannonEntropyMasked(&st.Freq, &st.RawByteMask, st.BytesTotal)
 	}
 	r := &w.rankOutput
 	r.spectrum = pendingSpectrum{}
@@ -209,13 +207,22 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 			pending.deferred = out.DeferredSketch()
 		}
 	}
-	r.prepare(choice, st, fx, h, pending)
+	var risk float32
+	if choice != 0 {
+		r.prepare(choice, st, fx, rankedEntropy(out, st), pending)
+	} else {
+		keep := m.quotedRecord && !w.legacyJSONStrings && !m.accountedTypes(st, out.Actions(), plan.ids.deserJavaJSON)
+		if !plan.project(r, out, st, cols, keep, pending) {
+			return false
+		}
+		risk = maxParamSlotAttack(&r.value)
+	}
 	d.projected = true
-	if m.copies != 0 || d.shared != nil || d.header != nil || d.memo >= 0 || !w.finishedRole(out, loc, m, st, fx, choice) {
+	if m.copies != 0 || d.shared != nil || d.header != nil || d.memo >= 0 || w.values.active && risk >= minHTTPValueRisk || !w.finishedRole(out, loc, m, st, fx, choice) {
 		return false
 	}
-	neutral := w.context.active && w.context.screen && !m.identifier && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, 0) && (fx.Zero || out.ChainFree(ragel.TrackRaw))
-	w.commitProjected(i, &r.value, st, st.SyntaxWindow, pending, false, neutral, 0)
+	neutral := w.context.active && w.context.screen && !m.identifier && risk < minHTTPValueRisk && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, risk) && (fx.Zero || out.ChainFree(ragel.TrackRaw))
+	w.commitProjected(i, &r.value, st, st.SyntaxWindow, pending, false, neutral, risk)
 	return true
 }
 

@@ -1034,16 +1034,14 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 
 // Only apply the lexical linked-data adjustment if every raw and
 // decoded hit names a scoped type label in the enclosing string.
-func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine) bool {
+func (m *httpFieldMeta) accountedTypes(s *ragel.StreamStats, a ragel.ActionFacts, id ragel.ChainID) bool {
 	n := uint16(m.linkedTypes)
 	if n == 0 || m.truncated || m.broken || m.conflict || m.residual || m.invalidEscapes != 0 {
 		return false
 	}
-	id := e.ids.deserJavaJSON
-	s := &sc.Stats
 	return s.HasDecoded && cleanHTTPTextTracks(s) && s.URLEncBytes == 0 &&
 		s.Backslashes == s.QuotesDouble && s.BytesTotal-s.NormLen == s.Backslashes &&
-		sc.TrackChainHits(ragel.TrackRaw, id) == n && sc.TrackChainHits(ragel.TrackDecoded, id) == n
+		a.Chain(ragel.TrackRaw, id).Hits == n && a.Chain(ragel.TrackDecoded, id).Hits == n
 }
 
 // Count logical lanes, including shared occurrences. Fast scalar
@@ -1231,7 +1229,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			return
 		}
 	}
-	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
+	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(&sc.Stats, sc.Actions(), w.engine.ids.deserJavaJSON)
 	var summary segmentSummary
 	if w.refocus && w.content.mode != ContentOff {
 		// Legacy Refocus can overwrite the lane with a window. Observers
@@ -1246,7 +1244,12 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		pending = projection
 	}
 	if d.projected {
-		w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+		if d.choice == 0 {
+			w.embed.witness = rank.witness
+			summary = rank.summary
+		} else {
+			w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+		}
 		w.embed.cv = rank.view
 	} else {
 		*v = PVec2x{}

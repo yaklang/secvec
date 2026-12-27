@@ -37,8 +37,8 @@ func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 			{"palette", LocBody, false, true},
 			{"shade#", LocQuery, false, false},
 		}
-		// Two non-sparse names now require a full vector and no spelling.
-		ranked := func(i int) bool { return !featureplan.Eager && (i == 4 || i == 5) }
+		// The last name requires the general projection, including its trailing punctuation.
+		ranked := func(i int) bool { return !featureplan.Eager && (i == 4 || i == 5 || i == 7) }
 		w.identifiers.reset(ragel.RegionSelection{MinK: len(rows), MaxK: len(rows)})
 		seen := make([]int, len(rows))
 		w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
@@ -76,11 +76,16 @@ func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 		}
 		want := 3
 		if !featureplan.Eager {
-			want += 2
-			if len(w.identifiers.fields) != 2 {
+			want += 3
+			if len(w.identifiers.fields) != 3 {
 				t.Fatal("full identifiers not ranked")
 			}
 			for i, sel := range w.identifiers.fields {
+				if i == 2 {
+					if sel.prefix[DimCommentNullSignal] == 0 || w.rankOutput.summary.span.End != len(rows[7].data) {
+						t.Fatal("general identifier evidence lost")
+					}
+				}
 				if sel.prefix[DimPayloadLenLog] == 0 || sel.prefix[DimShannonEntropy] == 0 || (sel.prefix[DimURLEncodeDensity] > 0) != (i == 1) {
 					t.Errorf("unexpected retained identifier %d", i)
 				}
