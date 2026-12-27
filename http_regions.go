@@ -1516,10 +1516,6 @@ var nonFieldWord = func() [4]uint64 {
 	return m
 }()
 
-func printableFieldTrack(mask *[4]uint64) bool {
-	return mask[2]|mask[3]|(mask[0]&0xffffffff)|(mask[1]>>63) == 0
-}
-
 func fieldDocumentCandidate(sc *ragel.Scratch, dec bool, data []byte) bool {
 	st := &sc.Stats
 	return len(data) >= 4 && st.HasAnyActiveByte(dec, &maskRegexRuleCand) && trackRegexDocument(sc, st, dec, data) ||

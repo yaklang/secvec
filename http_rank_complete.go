@@ -31,17 +31,18 @@ const (
 type rankDraft struct {
 	phase   rankPhase
 	context documentQuestions
+	need    projectionChoice
 	frame   vectorFrame
 }
 
 // Rebind the current view at each phase. A phase cannot retain a lane,
 // a pointer to the caller's statistics copy, or an input spelling.
 type rankInput struct {
-	stats  *ragel.StreamStats
-	acts   ragel.ActionFacts
-	terms  ragel.LiteralProjection
-	coords ragel.DecodedCoordinates
-	keep   bool
+	stats             *ragel.StreamStats
+	acts              ragel.ActionFacts
+	terms, normalized ragel.LiteralProjection
+	coords            ragel.DecodedCoordinates
+	keep              bool
 }
 
 func (p rankPlan) chain(in *rankInput) chainInput {
@@ -81,7 +82,7 @@ func (p rankPlan) emit(r *rankedProjection, in *rankInput, h float64, late *pend
 	pi := p.primitives(in, r)
 	if q.coordinates(&pi, p.slots, h, sum, &r.value, late) {
 		if !mayHaveGhostBits(st.RawByteMask) && st.BytesTotal == q.width {
-			if !in.acts.Available(ragel.TrackRaw) || possibleRankClassical(st.BytesTotal, &st.RawTrim, &st.RawByteMask, classicalExclusions(in.acts, ragel.TrackRaw, p.flags)) {
+			if !in.acts.Available(ragel.TrackRaw) || observedTerms(in.terms).classical(st.BytesTotal, &st.RawTrim, &st.RawByteMask, classicalExclusions(in.acts, ragel.TrackRaw, p.flags)) {
 				r.draft.phase = rankClosedWitness
 				return
 			}
@@ -91,7 +92,8 @@ func (p rankPlan) emit(r *rankedProjection, in *rankInput, h float64, late *pend
 		return
 	}
 	if q.wantsWitness(sum) {
-		if p.needsWitness(in) || q.width != st.BytesTotal {
+		r.draft.need = p.requestWitness(in, q.width)
+		if r.draft.need != 0 {
 			r.draft.phase = rankWitness
 			return
 		}
@@ -101,16 +103,23 @@ func (p rankPlan) emit(r *rankedProjection, in *rankInput, h float64, late *pend
 	p.afterWitness(r, in, late)
 }
 
-func (p rankPlan) needsWitness(in *rankInput) bool {
+func (p rankPlan) requestWitness(in *rankInput, width int) (need projectionChoice) {
 	st, a := in.stats, in.acts
-	if !a.Available(ragel.TrackRaw) || needsNarrowing(st) ||
-		possibleRankClassical(st.BytesTotal, &st.RawTrim, &st.RawByteMask, classicalExclusions(a, ragel.TrackRaw, p.flags)) {
-		return true
+	if st.BytesTotal != width {
+		return needNarrowing | needRawClassical | needDerivedClassical
 	}
-	if !st.HasDecoded || st.NormLen == 0 || equivalentCaseFold(st, st.BytesTotal) {
-		return false
+	raw := observedTerms(in.terms)
+	if raw.narrowing(st) {
+		need |= needNarrowing
 	}
-	return !a.Available(ragel.TrackDecoded) || possibleRankClassical(st.NormLen, &st.NormTrim, &st.NormByteMask, classicalExclusions(a, ragel.TrackDecoded, p.flags))
+	if !a.Available(ragel.TrackRaw) || raw.classical(width, &st.RawTrim, &st.RawByteMask, classicalExclusions(a, ragel.TrackRaw, p.flags)) {
+		need |= needRawClassical
+	}
+	if st.HasDecoded && st.NormLen != 0 && !equivalentCaseFold(st, width) &&
+		(!a.Available(ragel.TrackDecoded) || observedTerms(in.normalized).classical(st.NormLen, &st.NormTrim, &st.NormByteMask, classicalExclusions(a, ragel.TrackDecoded, p.flags))) {
+		need |= needDerivedClassical
+	}
+	return
 }
 
 func (p rankPlan) afterWitness(r *rankedProjection, in *rankInput, late *pendingSpectrum) {
@@ -144,7 +153,7 @@ func (p rankPlan) project(r *rankedProjection, out ragel.RegionOutput, st *ragel
 	if out.Width() != st.BytesTotal || st.BytesTotal == 0 || !a.Available(ragel.TrackRaw) || st.HasDecoded && !a.Available(ragel.TrackDecoded) || st.B64Len > 0 && !a.Available(ragel.TrackBase64) {
 		return false
 	}
-	in := rankInput{st, a, out.Literals(ragel.TrackRaw), out.Coordinates(), keepTypes}
+	in := rankInput{st, a, out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Coordinates(), keepTypes}
 	p.open(r, &in, st.BytesTotal, false)
 	if r.draft.context.empty() {
 		p.bind(r, &in, columns, documentAnswers{})

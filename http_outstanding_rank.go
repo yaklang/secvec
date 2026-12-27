@@ -15,7 +15,7 @@ func (w *HTTPRegionWorkspace) outstandingRank(i int, raw []byte, sc *ragel.Scrat
 	plan := rankPlan{&e.flags, &e.slots, &e.regs, &e.ids, &e.primitiveFlags, e.prog.NumChains()}
 	resumed := d != nil && d.started
 	n := len(raw)
-	in := rankInput{&sc.Stats, sc.Actions(), sc.ProjectLiterals(ragel.TrackRaw, sc.Stats.BytesTotal), sc.Coordinates(), w.embed.keepTypeEvidence}
+	in := rankInput{&sc.Stats, sc.Actions(), sc.ProjectLiterals(ragel.TrackRaw, sc.Stats.BytesTotal), sc.ProjectLiterals(ragel.TrackDecoded, sc.Stats.NormLen), sc.Coordinates(), w.embed.keepTypeEvidence}
 	if !resumed {
 		if !(d != nil && featureplan.Eager) && !w.refocus && w.audit.contentMin() == 0 {
 			fx := w.fieldEffects(i, sc)
@@ -56,7 +56,7 @@ func (w *HTTPRegionWorkspace) outstandingRank(i int, raw []byte, sc *ragel.Scrat
 				w.resetPostC99Cache(i)
 				w.refocused++
 				q.width = len(src)
-				in = rankInput{&sc.Stats, sc.Actions(), sc.ProjectLiterals(ragel.TrackRaw, sc.Stats.BytesTotal), sc.Coordinates(), w.embed.keepTypeEvidence}
+				in = rankInput{&sc.Stats, sc.Actions(), sc.ProjectLiterals(ragel.TrackRaw, sc.Stats.BytesTotal), sc.ProjectLiterals(ragel.TrackDecoded, sc.Stats.NormLen), sc.Coordinates(), w.embed.keepTypeEvidence}
 			}
 		}
 		plan.emit(r, &in, rawHistogramEntropy(sc, q.width), late)
@@ -73,7 +73,7 @@ func (w *HTTPRegionWorkspace) outstandingRank(i int, raw []byte, sc *ragel.Scrat
 			r.seal()
 			return
 		}
-		collectSegmentWitness(&r.witness, src, sc, &e.flags, wire)
+		collectSelectedWitness(&r.witness, src, sc, &e.flags, wire, draft.need&needNarrowing != 0, draft.need&needRawClassical != 0, draft.need&needDerivedClassical != 0)
 		q.consumeWitness(&r.witness, &r.value, &r.summary, in.stats)
 		plan.afterWitness(r, &in, late)
 	}

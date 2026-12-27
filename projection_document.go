@@ -9,6 +9,12 @@ const (
 	projectionDoctype
 	projectionPublic
 	projectionEmbedded
+	projectionEscapeLead
+	projectionHexVersion
+	projectionClassAuth
+	projectionRuntime
+	projectionFooter
+	projectionFrame
 )
 
 var projectionDocumentTerms = compileTermGroups([][]string{
@@ -16,6 +22,12 @@ var projectionDocumentTerms = compileTermGroups([][]string{
 	{"set-cookie:", "location:", "http/1.1 ", "http/1.0 ", "access-control-allow-origin:", "x-xss-protection:", "refresh:"},
 	{"<!doctype"}, {`public "-//`},
 	{"<!entity", "xi:include", "file:", "gopher:", "php:", "expect:", "jar:", "netdoc:"},
+	{"\\u", "%u", "%25u", "%c", "%d", "%e", "%f", "%25c", "%25d", "%25e", "%25f", "&#"},
+	{"0005"},
+	{"eyJ", "*)(", ")(|(", ")(&("},
+	{"runtime.", "org.apache.commons.collections"},
+	{"GBMB"},
+	{"<iframe"},
 })
 
 // The MIME wire grammar trims exactly SP, HTAB, CR and LF. A candidate

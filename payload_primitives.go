@@ -76,16 +76,27 @@ func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch)
 }
 
 func collectSegmentWitness(w *segmentWitness, raw []byte, sc *ragel.Scratch, flags *payloadFlagIDs, wire *fieldProjections) {
+	collectSelectedWitness(w, raw, sc, flags, wire, true, true, true)
+}
+
+// Each requested answer belongs only to its own lane. The caller can
+// discharge the three obligations independently with complete term facts.
+func collectSelectedWitness(w *segmentWitness, raw []byte, sc *ragel.Scratch, flags *payloadFlagIDs, wire *fieldProjections, ghost, original, derived bool) {
+	*w = segmentWitness{}
 	st := &sc.Stats
 	a := sc.Actions()
-	w.ghost, w.ghostOK = inspectGhostBitsWithStats(raw, false, true, st)
-	w.raw, w.rawOK = wire.literals(sc, ragel.TrackRaw, len(raw)).classicalView(raw, 0, st.RawByteMask, st.BytesTotal, true, classicalExclusions(a, ragel.TrackRaw, flags), wire)
+	if ghost {
+		w.ghost, w.ghostOK = inspectGhostBitsWithStats(raw, false, true, st)
+	}
+	if original {
+		w.raw, w.rawOK = wire.literals(sc, ragel.TrackRaw, len(raw)).classicalView(raw, 0, st.RawByteMask, st.BytesTotal, true, classicalExclusions(a, ragel.TrackRaw, flags), wire)
+	}
 	w.decodedReady = equivalentCaseFold(st, len(raw))
-	if w.decodedReady {
-		w.decoded, w.decodedOK = classicalInspectMatch{}, false
-	} else if !w.rawOK && st.HasDecoded && st.NormLen > 0 {
-		norm := sc.NormBytes()
-		w.decoded, w.decodedOK = wire.literals(sc, ragel.TrackDecoded, len(norm)).classicalView(norm, 0, st.NormByteMask, st.NormLen, true, classicalExclusions(a, ragel.TrackDecoded, flags), nil)
+	if !w.decodedReady && !w.rawOK && st.HasDecoded && st.NormLen > 0 {
+		if derived {
+			norm := sc.NormBytes()
+			w.decoded, w.decodedOK = wire.literals(sc, ragel.TrackDecoded, len(norm)).classicalView(norm, 0, st.NormByteMask, st.NormLen, true, classicalExclusions(a, ragel.TrackDecoded, flags), nil)
+		}
 		w.decodedReady = true
 	}
 }

@@ -70,17 +70,7 @@ func intersectsRank(x, y *[4]uint64) bool { return x[0]&y[0]|x[1]&y[1]|x[2]&y[2]
 // Unavailable prefix bytes and uncertain footer positions retain their
 // own obligation. No negative inference from a missing anchor.
 func possibleRankClassical(n int, trim *ragel.TrackTrimStats, m *[4]uint64, absent classicalPlan) bool {
-	if n < 6 {
-		return false
-	}
-	lo := trim.FirstByte
-	if !printableFieldTrack(m) || trim.LeadWS == 0 && lo&15 == 8 && lo >= 0x28 && lo <= 0x78 ||
-		n >= 28 && (maskHas(m, 'G') && maskHas(m, 'B') && maskHas(m, 'M') ||
-			maskHas(m, '_') && (n > 32768 || maskHas(m, ':') && maskHas(m, '"') && m[0]&(0x3ff<<'0') != 0)) {
-		return true
-	}
-	text, _ := classicalFacts(*m, n, true, absent, streamMarkerPossible(*m))
-	return text != 0 || mayHaveRuntimeFactory(*m, n)
+	return (witnessTerms{}).classical(n, trim, m, absent)
 }
 
 // resolveMorphology selects the same projection for eager and deferred
