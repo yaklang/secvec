@@ -230,3 +230,16 @@ func (v *fieldProjections) attachLayerRecord(f *literalEvidence, sc *ragel.Scrat
 		return
 	}
 }
+
+// A successful fold has already observed the substituted spelling,
+// including its alphabet. The scalar consumers share that exact view.
+func proveFoldedLayer(fold *ragel.FoldReader, b []byte) scalarProof {
+	var scratch [2 * recordWindow]byte
+	layer, mask, ok := fold.ProjectLayer(recordWords, recordSelection, scratch[:])
+	if !ok {
+		panic("secvec: missing complete fold projection")
+	}
+	mask[1] = mask[1]&^0x07fffffe | (mask[1]&0x07fffffe)<<32
+	r := projectRecord(layer.Lexical, layer.Start, layer.End-layer.Start, layer.Octets, int(layer.Layers))
+	return (literalEvidence{record: &r, size: len(b)}).proveScalarCore(b, &mask, nil, nil, nil, false)
+}

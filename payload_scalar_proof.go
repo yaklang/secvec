@@ -666,11 +666,16 @@ func foldedScalarProof(raw []byte) scalarProof {
 		return scalarProof{}
 	}
 	var view [maxNumericView]byte
-	n := foldScalarSyntax(raw, &view, false)
-	if n == 0 {
+	var lex ragel.LexicalCursor
+	fold := scalarFoldPlan.Start(view[:], nil)
+	if err := fold.ObserveLexicon(recordWords, &lex); err != nil {
+		panic(err)
+	}
+	result := fold.Feed(raw, true)
+	if result.Status != 0 || !result.Changed || result.Bytes == 0 {
 		return scalarProof{}
 	}
-	b := view[:n]
+	b := view[:result.Bytes]
 	if completeLaunchBytes(b) || !foldedDiagnosticLaunch(raw) && foldedDiagnosticLaunch(b) {
 		return scalarProof{ClassCMDi, "folded_launch"}
 	}
@@ -693,7 +698,7 @@ func foldedScalarProof(raw []byte) scalarProof {
 			return scalarProof{ClassXSS, "external_script"}
 		}
 	}
-	if p := proveScalar(b); p.family != "" {
+	if p := proveFoldedLayer(&fold, b); p.family != "" {
 		return p
 	}
 	if p := foldedPromptSSRFProof(raw, b); p.family != "" {
