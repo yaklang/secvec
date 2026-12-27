@@ -2,7 +2,6 @@ package secvec
 
 import (
 	"math"
-	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -595,7 +594,7 @@ func hasStrongPrimitive(v2 *PVec2x) bool {
 	return false
 }
 
-// Only after nonFieldWord and fieldEffects have both passed. Of the
+// Only after nonFieldWord and the effects test have both passed. Of the
 // binary checks in mayHaveClassicalMask, a deflate header, an archive
 // suffix and the long compiler marker can still be spelled with these
 // bytes. Both the token header and a qualified factory require a dot.
@@ -609,40 +608,6 @@ func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch)
 	}
 	m := &sc.Stats.RawByteMask
 	return m[0]&(1<<'.') != 0 && (sc.TrackHasFlag(ragel.TrackRaw, eng.flags.classicalMarkup) || mayHaveRuntimeFactory(*m, n))
-}
-
-// The word mask distinguishes simple tokens from fields that need
-// the text checks. A grammar score or a chain always needs the full
-// projection, independent of the flag result.
-func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
-	if sc.ZeroDecisionEffects() {
-		return false, false
-	}
-	n := eng.prog.NumChains()
-	shape, hasSlot, chains := sc.TrackEffects(tr, &eng.wordReject, &eng.wordSlots)
-	if hasSlot {
-		return false, true
-	}
-	if n <= 64 {
-		return shape, bits.OnesCount64(chains) != 0
-	}
-	return shape, hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
-}
-
-// When fieldEffects found neither a shape nor a full projection, the
-// only classical flag allowed by wordRejectFlags is classicalMarkup.
-func (eng *payloadRulesEngine) fieldAbsent(sc *ragel.Scratch, tr ragel.TrackKind, shape bool) classicalPlan {
-	if sc.ZeroDecisionEffects() {
-		return checkEncoded | checkExpression | checkAuthority | checkStructure | checkMarkupAuth
-	}
-	if shape {
-		return absentClassical(sc, tr, eng)
-	}
-	const absent = checkEncoded | checkExpression | checkAuthority | checkStructure
-	if sc.TrackHasFlag(tr, eng.flags.classicalMarkup) {
-		return absent
-	}
-	return absent | checkMarkupAuth
 }
 
 // Only these checks have a required literal on the input track. A

@@ -1169,16 +1169,24 @@ func (w *HTTPRegionWorkspace) prepareSparsePrefix(i int, raw []byte, sc *ragel.S
 func (w *HTTPRegionWorkspace) projectLivePrefix(i int, raw []byte, sc *ragel.Scratch, v *PVec2x, pending *pendingSpectrum, summary *segmentSummary, detailed bool) {
 	meta := &w.views.fields[i]
 	focus := detailed && w.refocus
-	if detailed && featureplan.Eager || !w.projectScannedToken(raw, v, pending, meta) {
-		sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
-		summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, summary)
-		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, focus, false, summary, v, pending, w.wireProjection(meta, &sc.Stats))
-		if focus && sc.Stats.BytesTotal < len(raw) {
-			w.resetPostC99Cache(i) // a different interval now owns the lane
-			w.refocused++
+	if !(detailed && featureplan.Eager) && !w.refocus && w.audit.contentMin() == 0 {
+		fx := w.fieldEffects(i, sc)
+		choice := resolveMorphology(&sc.Stats, fx, len(raw), w.decodeLimit())
+		if choice != 0 && (choice.complete() || w.corroborateMorphology(i, raw, choice, fx)) {
+			w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+			x := byteStatistics{stats: &sc.Stats, form: fx.Raw, entropy: rawHistogramEntropy(sc, len(raw))}
+			choice.project(x, fx.Decoded, &w.embed.cv, v, pending)
+			return
 		}
-		finalizeSingleSegmentGenre(v, summary, SensitivityBalanced)
 	}
+	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
+	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, summary)
+	fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, focus, false, summary, v, pending, w.wireProjection(meta, &sc.Stats))
+	if focus && sc.Stats.BytesTotal < len(raw) {
+		w.resetPostC99Cache(i) // a different interval now owns the lane
+		w.refocused++
+	}
+	finalizeSingleSegmentGenre(v, summary, SensitivityBalanced)
 }
 
 // consume runs before the lane is reused. The temporary payload prefix is
@@ -1520,56 +1528,6 @@ var nonFieldWord = func() [4]uint64 {
 	return m
 }()
 
-// Preserve scan order and HTTP observations for every candidate.
-// Refocus and audits also consume the segment summary.
-func (w *HTTPRegionWorkspace) projectScannedWord(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
-	st := &w.embed.sc.Stats
-	return !st.HasDecoded && st.B64Len == 0 && !w.refocus && w.audit.contentMin() == 0 &&
-		w.projectRawWord(raw, v2, pending)
-}
-
-// Dotted names can activate rules. Require the completed raw track,
-// including EOF effects, to confirm the only signals are morphological.
-func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
-	ws, eng := &w.embed, w.engine
-	sc := ws.sc
-	st := &sc.Stats
-	n := len(raw)
-	if n == 0 || st.BytesTotal != n || st.HasAnyRawByte(&nonFieldWord) ||
-		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 ||
-		st.NullBytes != 0 || st.NestedLayers != 0 || st.URLEncBytes != 0 {
-		return false
-	}
-	zeroEff := sc.ZeroDecisionEffects()
-	if !zeroEff {
-		if shape, full := eng.fieldEffects(sc, ragel.TrackRaw); shape || full {
-			return false
-		}
-	}
-	if eng.wordNeedsClassical(raw, sc) || (n >= 8 && (raw[0]|0x20) == 'a' && (raw[1]|0x20) == 'c' && (raw[2]|0x20) == 'e' && (raw[3]|0x20) == 'd') {
-		absent := classicalPlan(checkEncoded | checkExpression | checkAuthority | checkStructure | checkMarkupAuth)
-		if !zeroEff {
-			absent = absentClassical(sc, ragel.TrackRaw, eng)
-		}
-		if cm, ok := trackLiterals(sc, ragel.TrackRaw, len(raw)).classicalField(raw, st.RawByteMask, true, absent); ok || cm != (classicalInspectMatch{}) {
-			return false
-		}
-	}
-	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
-	ws.cv.syncFromStats(st)
-	byteStatistics{stats: st, form: eng.rawForm(sc), entropy: rawHistogramEntropy(sc, n)}.projectWord(v2, pending)
-	return true
-}
-
-// Work from the final scan state, including EOF, before ranking. A plain
-// word needs fewer checks than a field with punctuation or escapes.
-func (w *HTTPRegionWorkspace) projectScannedToken(raw []byte, v2 *PVec2x, pending *pendingSpectrum, owner *httpFieldMeta) bool {
-	if w.projectScannedWord(raw, v2, pending) {
-		return true
-	}
-	return w.projectTextMorphology(raw, v2, pending, owner)
-}
-
 func printableFieldTrack(mask *[4]uint64) bool {
 	return mask[2]|mask[3]|(mask[0]&0xffffffff)|(mask[1]>>63) == 0
 }
@@ -1585,7 +1543,7 @@ func fieldDocumentCandidate(sc *ragel.Scratch, dec bool, data []byte) bool {
 // encoded high byte would remain high or cause another transformation.
 // A double escape would leave an interior '%' or change a later layer.
 // The last two bytes alone cannot hold a complete encoded byte.
-// Call only after checking both tracks in projectTextMorphology.
+// Call only after checking the shape of both tracks.
 func (w *HTTPRegionWorkspace) fieldMayNeedGhost(st *ragel.StreamStats, norm []byte) bool {
 	const entities = 1<<'&' | 1<<'#'
 	if st.NormHighBytes != 0 || st.NestedLayers != 1 || st.BytesTotal > w.decodeLimit() ||
@@ -1594,21 +1552,6 @@ func (w *HTTPRegionWorkspace) fieldMayNeedGhost(st *ragel.StreamStats, norm []by
 		return true
 	}
 	return st.NormByteMask[0]&(1<<'%') != 0 && len(norm) >= 3 && bytes.IndexByte(norm[:len(norm)-2], '%') >= 0
-}
-
-func (w *HTTPRegionWorkspace) completeLetterField(st *ragel.StreamStats, norm []byte) bool {
-	n, m := st.BytesTotal, &st.NormByteMask
-	// Only accept a complete percent layer whose non-ASCII bytes
-	// all belong to letters. Keep the full path for capped genre
-	// counts and the raw narrowing check for every Unicode field.
-	escapes := int(st.Freq['%'])
-	if m[0]&1 != 0 || !st.NormValidUTF8 || st.NormHighBytes == 0 || st.NormHighBytes != st.NormLetterBytes ||
-		st.NestedLayers != 1 || st.BidiMarkHits != 0 || n > w.decodeLimit() ||
-		st.URLEncBytes != 3*escapes || n-len(norm) != 2*escapes || m[0]&(1<<'%') != 0 ||
-		len(norm) != st.NormLen || len(norm) > genreCapLimit(norm) {
-		return false
-	}
-	return true
 }
 
 func finishDecodedLetterProse(st *ragel.StreamStats, v2 *PVec2x) {
@@ -1624,99 +1567,53 @@ func finishDecodedLetterProse(st *ragel.StreamStats, v2 *PVec2x) {
 	}
 }
 
-// A chain, an unclassified flag or a grammar slot on either track
-// requires full projection. Printable raw ASCII excludes binary signals.
-// Keep the leading and trailing syntax tests independent of the flags.
-func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pending *pendingSpectrum, owner *httpFieldMeta) bool {
-	ws, eng := &w.embed, w.engine
-	sc := ws.sc
+// Only unresolved witnesses still depend on a spelling. Never interpret
+// a request for a positional witness as a conclusive negative result.
+func (w *HTTPRegionWorkspace) corroborateMorphology(i int, raw []byte, choice projectionChoice, fx fielddecision.Effects) bool {
+	sc := w.embed.sc
 	st := &sc.Stats
-	n := len(raw)
-	dec := st.HasDecoded
-	if n == 0 || st.BytesTotal != n || w.refocus || w.audit.contentMin() != 0 ||
-		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 || st.NullBytes != 0 || st.HTMLEntCount != 0 ||
-		!printableFieldTrack(&st.RawByteMask) || st.Backslashes != 0 || st.RawTrim.LastByte == '#' {
-		return false
-	}
-	// The Base64 view participates in the chain summary and the independent
-	// serialization marker. Genre, URI and byte witnesses use only the raw
-	// and normalized tracks. Keep the Base64 length and its sketch even
-	// when it adds no primitive. An oversized chain mask falls back too.
-	if st.B64Len > 0 && (sc.TrackActiveChainMask(ragel.TrackBase64) != 0 || sc.TrackHasFlag(ragel.TrackBase64, eng.flags.javaSerMagic)) {
-		return false
-	}
-	zeroEff := sc.ZeroDecisionEffects()
-	var rawShape, full bool
-	if !zeroEff {
-		rawShape, full = eng.fieldEffects(sc, ragel.TrackRaw)
-		if full || rawShape && sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.textReject) {
-			return false
+	if choice&projectWordOnly != 0 {
+		if !w.engine.wordNeedsClassical(raw, sc) && !(len(raw) >= 8 && hasACEDPrefix(raw)) {
+			return true
 		}
+		cm, ok := trackLiterals(sc, ragel.TrackRaw, len(raw)).classicalField(raw, st.RawByteMask, true, absentEffects(fx, false, false))
+		return !ok && cm == (classicalInspectMatch{})
 	}
-	var decShape bool
 	var norm []byte
-	if dec {
-		// Binary density and unusual whitespace depend on the raw
-		// spelling. Decoded ASCII controls still participate in the
-		// normalized grammar, document checks and byte witnesses.
-		m := &st.NormByteMask
-		if (st.URLEncBytes < 3 && !st.QueryPlusDecoded) || st.NormLen == 0 || st.NormTrim.LastByte == '#' {
-			return false
-		}
-		if m[2]|m[3]|(m[0]&1) != 0 && !w.completeLetterField(st, sc.NormBytes()) {
-			return false
-		}
-		if !zeroEff {
-			decShape, full = eng.fieldEffects(sc, ragel.TrackDecoded)
-			if full || decShape && sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.textReject) {
-				return false
-			}
-		}
+	if choice&(needDerivedDocument|needDerivedClassical|needNarrowing) != 0 && st.HasDecoded {
 		norm = sc.NormBytes()
-	}
-	// A URL cue may carry a score without a chain or a primitive flag.
-	if rawShape || decShape {
-		if eng.urlRegisterActive(sc, ragel.TrackRaw) || dec && eng.urlRegisterActive(sc, ragel.TrackDecoded) {
+		if len(norm) != st.NormLen {
 			return false
 		}
 	}
-	// Raw byte witnesses and document parsers do not require a chain.
-	if fieldDocumentCandidate(sc, false, raw) || dec && fieldDocumentCandidate(sc, true, norm) {
+	if choice&needRawDocument != 0 && fieldDocumentCandidate(sc, false, raw) ||
+		choice&needDerivedDocument != 0 && fieldDocumentCandidate(sc, true, norm) {
 		return false
 	}
-	if !dec || w.fieldMayNeedGhost(st, norm) {
+	if choice&needNarrowing != 0 && (!st.HasDecoded || w.fieldMayNeedGhost(st, norm)) {
 		if gm, ok := inspectGhostBitsWithStats(raw, false, true, st); ok || gm != (ghostBitsMatch{}) {
 			return false
 		}
 	}
 	var wire *fieldProjections
-	if owner != nil && !owner.truncated {
-		wire = w.wireProjection(owner, st)
+	if i >= 0 && choice&(needRawClassical|needDerivedClassical) != 0 {
+		if m := &w.views.fields[i]; !m.truncated {
+			wire = w.wireProjection(m, st)
+		}
 	}
-	if cm, ok := wire.literals(sc, ragel.TrackRaw, len(raw)).projectClassical(raw, st.RawByteMask, true, eng.fieldAbsent(sc, ragel.TrackRaw, rawShape), wire); ok || cm != (classicalInspectMatch{}) {
-		return false
-	}
-	if dec {
-		if cm, ok := wire.literals(sc, ragel.TrackDecoded, len(norm)).classicalField(norm, st.NormByteMask, true, eng.fieldAbsent(sc, ragel.TrackDecoded, decShape)); ok || cm != (classicalInspectMatch{}) {
+	if choice&needRawClassical != 0 {
+		absent := absentEffects(fx, false, choice&rawMorphShape != 0)
+		if cm, ok := wire.literals(sc, ragel.TrackRaw, len(raw)).projectClassical(raw, st.RawByteMask, true, absent, wire); ok || cm != (classicalInspectMatch{}) {
 			return false
 		}
 	}
-	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
-	ws.cv.syncFromStats(st)
-	var fx fielddecision.Effects
-	if owner != nil {
-		fx = w.fieldEffects(w.postCache.index, sc)
-	} else {
-		fx = w.fieldEffects(-1, sc)
+	if choice&needDerivedClassical != 0 {
+		absent := absentEffects(fx, true, choice&derivedMorphShape != 0)
+		if cm, ok := wire.literals(sc, ragel.TrackDecoded, len(norm)).classicalField(norm, st.NormByteMask, true, absent); ok || cm != (classicalInspectMatch{}) {
+			return false
+		}
 	}
-	x := byteStatistics{stats: st, form: fx.Raw, entropy: rawHistogramEntropy(sc, n)}
-	x.projectText(rawShape, decShape, fx.Decoded, &ws.cv, v2, pending)
 	return true
-}
-
-func (eng *payloadRulesEngine) urlRegisterActive(sc *ragel.Scratch, tr ragel.TrackKind) bool {
-	r := &eng.regs
-	return sc.TrackReg(tr, r.obfSSRFRisk)|sc.TrackReg(tr, r.obfRedirRisk)|sc.TrackReg(tr, r.bareOpenRedirScore) != 0
 }
 
 var httpB64TokenClass = ragel.Base64WordTags()

@@ -130,3 +130,25 @@ func (v Effects) Classical(decoded, shape bool) uint64 {
 	}
 	return x & groups
 }
+
+// Ranked verifies that both visible tracks can be described entirely
+// by morphology, subject to independent positional evidence. It does
+// not discharge the role-specific consumers of a completed vector.
+func (v Effects) Ranked(decoded bool) (rawShape, decodedShape, ok bool) {
+	if !v.Known || decoded != v.HasDecoded || v.Base64&Secondary != 0 {
+		return false, false, false
+	}
+	if v.Zero {
+		return false, false, true
+	}
+	r, d := v.Raw, v.Decoded
+	if !decoded {
+		d = 0
+	}
+	const collision = Shape | ProjectionText
+	if (r|d)&ProjectionFull != 0 || r&collision == collision || d&collision == collision ||
+		(r|d)&Shape != 0 && (r|d)&URL != 0 {
+		return false, false, false
+	}
+	return r&Shape != 0, d&Shape != 0, true
+}

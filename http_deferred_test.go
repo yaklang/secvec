@@ -287,10 +287,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 		EnableSketch12: true, SkipLegacyMaterialize: true, CollectChainPositions: true,
 		SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog | 1<<e.subs.regionGrams,
 	}
-	project := w.projectScannedWord
-	if text {
-		project = func(raw []byte, v *PVec2x, p *pendingSpectrum) bool { return w.projectScannedToken(raw, v, p, nil) }
-	}
+	project := func(raw []byte, v *PVec2x, p *pendingSpectrum) bool { return testMorphology(&w, raw, v, p, !text) }
 	check := func(raw []byte) bool {
 		t.Helper()
 		sc := ws.sc
@@ -531,7 +528,7 @@ func TestFieldPercentEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			var v PVec2x
-			fast := w.projectTextMorphology(raw, &v, nil, nil) && !w.fieldMayNeedGhost(&sc.Stats, sc.NormBytes())
+			fast := testMorphology(&w, raw, &v, nil, false) && !w.fieldMayNeedGhost(&sc.Stats, sc.NormBytes())
 			if fast != (tc.clean && lim == len(raw)) {
 				t.Errorf("%q at %d got shortcut %v", raw, lim, fast)
 			}
@@ -579,4 +576,21 @@ func TestHTTPFieldRankReuse(t *testing.T) {
 			t.Fatalf("ranked %d query values, want 4", seen)
 		}
 	}
+}
+
+// Drive the production fact selection independently of the request cursor.
+// These tests deliberately reuse a single lane without field identities.
+func testMorphology(w *HTTPRegionWorkspace, b []byte, v *PVec2x, p *pendingSpectrum, wordOnly bool) bool {
+	if w.refocus || w.audit.contentMin() != 0 {
+		return false
+	}
+	sc := w.embed.sc
+	fx := w.fieldEffects(-1, sc)
+	c := resolveMorphology(&sc.Stats, fx, len(b), w.decodeLimit())
+	if c == 0 || wordOnly && c&projectWordOnly == 0 || !c.complete() && !w.corroborateMorphology(-1, b, c, fx) {
+		return false
+	}
+	w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+	c.project(byteStatistics{stats: &sc.Stats, form: fx.Raw, entropy: rawHistogramEntropy(sc, len(b))}, fx.Decoded, &w.embed.cv, v, p)
+	return true
 }

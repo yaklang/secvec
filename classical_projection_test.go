@@ -3,6 +3,7 @@ package secvec
 import (
 	"bytes"
 	"fmt"
+	"math/bits"
 	"strings"
 	"testing"
 
@@ -188,4 +189,39 @@ func TestClassicalPrefixProof(t *testing.T) {
 			check(v)
 		}
 	}
+}
+
+// Offline reference for checking the compiled effect masks independently.
+// The word mask distinguishes simple tokens from fields that need
+// the text checks. A grammar score or a chain always needs the full
+// projection, independent of the flag result.
+func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
+	if sc.ZeroDecisionEffects() {
+		return false, false
+	}
+	n := eng.prog.NumChains()
+	shape, hasSlot, chains := sc.TrackEffects(tr, &eng.wordReject, &eng.wordSlots)
+	if hasSlot {
+		return false, true
+	}
+	if n <= 64 {
+		return shape, bits.OnesCount64(chains) != 0
+	}
+	return shape, hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
+}
+
+// When fieldEffects found neither a shape nor a full projection, the
+// only classical flag allowed by wordRejectFlags is classicalMarkup.
+func (eng *payloadRulesEngine) fieldAbsent(sc *ragel.Scratch, tr ragel.TrackKind, shape bool) classicalPlan {
+	if sc.ZeroDecisionEffects() {
+		return checkEncoded | checkExpression | checkAuthority | checkStructure | checkMarkupAuth
+	}
+	if shape {
+		return absentClassical(sc, tr, eng)
+	}
+	const absent = checkEncoded | checkExpression | checkAuthority | checkStructure
+	if sc.TrackHasFlag(tr, eng.flags.classicalMarkup) {
+		return absent
+	}
+	return absent | checkMarkupAuth
 }

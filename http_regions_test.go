@@ -590,8 +590,8 @@ func TestHTTPScalarCandidateBitExact(t *testing.T) {
 			t.Fatalf("ScanStream(%q): %v", tc.raw, err)
 		}
 		var want PVec2x
-		if !w.projectScannedToken(raw, &want, nil, nil) {
-			t.Fatalf("projectScannedToken rejected %q (kind=%d)", tc.raw, tc.kind)
+		if !testMorphology(&w, raw, &want, nil, false) {
+			t.Fatalf("morphology projection rejected %q (kind=%d)", tc.raw, tc.kind)
 		}
 		var gotEager, gotDeferred PVec2x
 		projectHTTPScalarCandidate(raw, tc.kind, &gotEager, nil)

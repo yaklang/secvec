@@ -367,7 +367,7 @@ func textRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 		// context score still requires openRedirHint, which stays in
 		// the rejection mask. Authority scores are checked separately.
 		f.redirEndpointCue,
-		// Prefix observations select a verifier. projectTextMorphology
+		// Prefix observations select a verifier. resolveMorphology
 		// still rejects every raw or decoded match, including nonthreat
 		// serialization and token metadata, before it reuses the result.
 		f.classicalEncoded, f.classicalObject,

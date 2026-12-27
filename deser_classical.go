@@ -188,7 +188,6 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 	has := func(c byte) bool { return mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
 	var plan classicalPlan
-	var fixedBits uint32
 	const digitBits = uint64(0x3ff) << '0'
 	b0, b1 := raw[0], raw[1]
 	if (b0 == 0xac && b1 == 0xed) || (b0 == 0x80 && b1 >= 1 && b1 <= 5) ||
@@ -202,6 +201,34 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 			(has('_') && (n > 32768 || (has(':') && has('"') && mask[0]&digitBits != 0)) && (foldedAlpha&haltCompilerLettersMask) == haltCompilerLettersMask))) {
 		plan |= checkBinary
 	}
+	// The version check is necessary only on an unspaced view.
+	hex := streamMarkerPossible(mask)
+	if hex && simpleMarkerWindow(mask) {
+		hex = n >= 8 && bytes.Contains(raw[4:min(n, 1024)], []byte("0005"))
+	}
+	text, fixedBits := classicalFacts(mask, n, allowSSRF, absent, hex)
+	return plan | text, fixedBits
+}
+
+// Shared by field observations and standalone documents. A missing
+// positional confirmation leaves the whole lexical candidate active.
+func streamMarkerPossible(mask [4]uint64) bool {
+	has := func(c byte) bool { return maskHas(&mask, c) }
+	return (has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) &&
+		(has('d') || has('D')) && has('0') && has('5')
+}
+
+func simpleMarkerWindow(mask [4]uint64) bool {
+	return mask[0]&(1<<' '|1<<'\t'|1<<'!'|1<<'"'|1<<'<'|1<<':') == 0 &&
+		!maskHas(&mask, '\\') && !maskHas(&mask, '{') && !maskHas(&mask, 0xc2)
+}
+
+func classicalFacts(mask [4]uint64, n int, allowSSRF bool, absent classicalPlan, hex bool) (classicalPlan, uint32) {
+	has := func(c byte) bool { return maskHas(&mask, c) }
+	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
+	const digitBits = uint64(0x3ff) << '0'
+	var plan classicalPlan
+	var fixedBits uint32
 	if n >= 12 && absent&checkEncoded == 0 {
 		var b64Plan classicalPlan
 		if mask[1]&0x7fffffe != 0 {
@@ -215,16 +242,6 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 	// Only direct objects require the compiled prefixes. XML may join
 	// tokens across comments, Jackson allows whitespace after '[', and
 	// escape decoding may introduce an entirely new object or key.
-	// The letters in a hex-encoded stream prefix also occur in most
-	// identifiers and long tokens. For an unspaced view, the version
-	// suffix must be contiguous in the decoder's bounded input. Keep
-	// all independent object, escape, XML and Latin-1 witnesses.
-	hex := (has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) &&
-		(has('d') || has('D')) && has('0') && has('5')
-	if hex && mask[0]&(1<<' '|1<<'\t'|1<<'!'|1<<'"'|1<<'<'|1<<':') == 0 &&
-		!has('\\') && !has('{') && !has(0xc2) {
-		hex = n >= 8 && bytes.Contains(raw[4:min(n, 1024)], []byte("0005"))
-	}
 	stream := hex || has('@') && has(':') && has('r') && has('O') && has('0')
 	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\') || stream
 	if canStructure && (stream || (has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
