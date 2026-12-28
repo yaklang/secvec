@@ -93,6 +93,14 @@ func svecHasStaticAssetExt(ep []byte, lex *StateExtractLexicon) bool {
 }
 
 func svecActionMutability(c *svecCollector, ep []byte, stats *HTTPScanStats) float32 {
+	var entry *svecRouteCacheEntry
+	if c != nil {
+		entry = c.routeCacheFor(ep)
+	}
+	return svecActionMutabilityEntry(c, ep, stats, entry)
+}
+
+func svecActionMutabilityEntry(c *svecCollector, ep []byte, stats *HTTPScanStats, entry *svecRouteCacheEntry) float32 {
 	class := c.methodClass
 	if c.overLen > 0 {
 		class = c.overCls
@@ -109,7 +117,13 @@ func svecActionMutability(c *svecCollector, ep []byte, stats *HTTPScanStats) flo
 	case 5: // custom
 		return 1.0
 	case 2: // POST
-		if c.hasRPC || (stats != nil && stats.GraphQLFlags != 0) || c.lex.IsPostReadEndpoint(ep) {
+		postRead := false
+		if entry != nil {
+			postRead = entry.flags&svecRouteFlagPostRead != 0
+		} else {
+			postRead = c.lex.IsPostReadEndpoint(ep)
+		}
+		if c.hasRPC || (stats != nil && stats.GraphQLFlags != 0) || postRead {
 			return .45
 		}
 		if c.hasBody || c.containerMax >= .40 {
@@ -134,10 +148,30 @@ func svecActionMutability(c *svecCollector, ep []byte, stats *HTTPScanStats) flo
 }
 
 func svecResourceGranularity(c *svecCollector, ep []byte, block *[40]float32) float32 {
-	if svecHasStaticAssetExt(ep, c.lex) || svecBlockPeak(block, Dim2xHTTPIsStaticExt) >= .5 {
+	var entry *svecRouteCacheEntry
+	if c != nil {
+		entry = c.routeCacheFor(ep)
+	}
+	return svecResourceGranularityEntry(c, ep, block, entry)
+}
+
+func svecResourceGranularityEntry(c *svecCollector, ep []byte, block *[40]float32, entry *svecRouteCacheEntry) float32 {
+	staticExt := false
+	if entry != nil {
+		staticExt = entry.flags&svecRouteFlagStaticExt != 0
+	} else {
+		staticExt = svecHasStaticAssetExt(ep, c.lex)
+	}
+	if staticExt || svecBlockPeak(block, Dim2xHTTPIsStaticExt) >= .5 {
 		return 0
 	}
-	if c.lex.IsBulkExportEndpoint(ep) {
+	bulkExport := false
+	if entry != nil {
+		bulkExport = entry.flags&svecRouteFlagBulkExport != 0
+	} else {
+		bulkExport = c.lex.IsBulkExportEndpoint(ep)
+	}
+	if bulkExport {
 		return 1.0
 	}
 	if c.pathLeafKind == svecPathInt || c.pathLeafKind == svecPathUUID || c.pathLeafKind == svecPathHex || c.pathLeafKind == svecPathSuspect {
@@ -149,7 +183,13 @@ func svecResourceGranularity(c *svecCollector, ep []byte, block *[40]float32) fl
 	if c.pathDynUUID || c.pathDynHex {
 		return .85
 	}
-	if c.lex.IsCollectionListEndpoint(ep) || len(c.fields) > 0 {
+	collectionList := false
+	if entry != nil {
+		collectionList = entry.flags&svecRouteFlagCollectionList != 0
+	} else {
+		collectionList = c.lex.IsCollectionListEndpoint(ep)
+	}
+	if collectionList || len(c.fields) > 0 {
 		return .35
 	}
 	if len(ep) == 0 {
@@ -406,7 +446,7 @@ func svecSourceNetKeyFromMeta(meta ObserveMeta) uint64 {
 // isolating all ambient header and cookie encodings from clean traffic unless
 // that ambient slot itself was elected as the suspicious focus.
 func svecValueSlotsEncMask(w *HTTPRegionWorkspace, c *svecCollector, focusSlotIdx int) StateEncodingMask {
-	if w == nil {
+	if w == nil || len(w.values.slots) == 0 {
 		return 0
 	}
 	var enc StateEncodingMask
@@ -505,8 +545,9 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 	if w != nil {
 		blockPtr = &w.budget.block
 	}
-	v[DimSVecActionMutability] = svecActionMutability(c, ep, stats)
-	v[DimSVecResourceGranularity] = svecResourceGranularity(c, ep, blockPtr)
+	routeEntry := c.routeCacheFor(ep)
+	v[DimSVecActionMutability] = svecActionMutabilityEntry(c, ep, stats, routeEntry)
+	v[DimSVecResourceGranularity] = svecResourceGranularityEntry(c, ep, blockPtr, routeEntry)
 	if c.pathDynInt || c.primaryParamInt {
 		v[DimSVecDynSlotNumeric] = 1.0
 	}
@@ -522,8 +563,8 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 	v[DimSVecContainerComplexity] = svecContainerComplexityFromStats(c, stats, declaredCT)
 	paramCount := c.endpointParamCount
 	v[DimSVecParamCountLog] = svecClamp01(math.Log1p(float64(paramCount)) / math.Log1p(64))
-	v[DimSVecBizAuthSensitive] = svecBizAuthSensitive(c.lex, ep, c.bizAuthField, c.authPresence)
-	v[DimSVecBizContentIO] = svecBizContentIO(c.lex, ep, c.containerMax, c.bizContentField, stats)
+	v[DimSVecBizAuthSensitive] = svecBizAuthSensitiveEntry(c.lex, ep, routeEntry, c.bizAuthField, c.authPresence)
+	v[DimSVecBizContentIO] = svecBizContentIOEntry(c.lex, ep, routeEntry, c.containerMax, c.bizContentField, stats)
 	if w != nil {
 		b := &w.budget.block
 		if svecBlockPeak(b, Dim2xHTTPIsStaticExt) >= .5 {
@@ -569,11 +610,16 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 		focusIsJSON := focus.container == httpJSON
 		if retainedFocus != nil {
 			fv := PVec2x(retainedFocus.Vector)
-			focusEnc, layers := svecEncodingScanContainer(focus.raw, focusIsJSON)
+			hasPct, hasEscOrAmp := svecScanEscapeHints(focus.raw)
+			var focusEnc StateEncodingMask
+			var layers int
+			if len(focus.raw) >= 16 || hasPct || hasEscOrAmp {
+				focusEnc, layers = svecEncodingScanContainer(focus.raw, focusIsJSON)
+			}
 			if w != nil && index >= 0 && index < len(w.views.fields) && int(w.views.fields[index].layers) > layers {
 				layers = int(w.views.fields[index].layers)
 			}
-			svecProjectFocusFromPVec2xContainer(&v, &fv, focus.raw, focusEnc, layers, ghost, focusIsJSON)
+			svecProjectFocusFromPVec2xContainerKnownPct(&v, &fv, focus.raw, focusEnc, layers, ghost, focusIsJSON, hasPct)
 			enc |= focusEnc
 		} else {
 			m := svecComputeMorphContainer(focus.raw, focusIsJSON)
@@ -602,7 +648,7 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 		v[DimSVecFramingHPPAnom] = framing
 		v[DimSVecFocusLocRole] = svecClamp01f(svecLocRoleByIndex(focus.locIndex))
 		focusFieldID = focus.fieldID
-		focusValHash = svecKeyedHash32(c.salt, svecDomainFocusVal, focus.raw)
+		focusValHash = c.focusValHashFor(focus.raw)
 	} else {
 		v[DimSVecFocusScalarPurity] = 1.0
 		if ghost {
@@ -710,7 +756,7 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 		RecordID:      meta.RecordID,
 		TimestampNs:   meta.TimestampNs,
 		SessionHash:   c.sessionHash,
-		SourceNetKey:  svecSourceNetKey(meta.TenantSalt, addr),
+		SourceNetKey:  c.sourceNetKey(meta.TenantSalt, addr),
 		ExactRouteKey: routeKey,
 		FieldAndValID: uint64(focusFieldID)<<stateEnvFieldIDShift | uint64(focusValHash),
 		PrimaryIntID:  primaryInt,
@@ -758,12 +804,17 @@ func svecDeriveHTTPOutcome(w *HTTPRegionWorkspace, input HTTPInputState, alert, 
 // ObserveResultInto runs DetectResultInto once and returns the identical
 // DetectionResult together with its 128-byte StateObservation.
 func (d *HTTPDetector) ObserveResultInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, input HTTPInputState, meta ObserveMeta) (DetectionResult, StateObservation, error) {
-	if w == nil {
+	ownWorkspace := w == nil
+	if ownWorkspace {
 		localW := new(HTTPRegionWorkspace)
 		defer localW.Close()
 		w = localW
 	}
-	w.svec.begin(meta)
+	if ownWorkspace {
+		w.svec.begin(meta)
+	} else {
+		w.svec.beginWithCache(meta, &w.svecCache)
+	}
 	w.svecOn = true
 	defer func() {
 		w.svec.releaseRaw()
@@ -786,7 +837,11 @@ func (d *HTTPDetector) ShadowStateInto(raw []byte, cfg HTTPMultiConfig, profile 
 		defer localW.Close()
 		w = localW
 	}
-	w.svec.begin(meta)
+	if ownWorkspace {
+		w.svec.begin(meta)
+	} else {
+		w.svec.beginWithCache(meta, &w.svecCache)
+	}
 	w.svecOn = true
 	defer func() {
 		w.svec.releaseRaw()

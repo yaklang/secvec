@@ -3,7 +3,10 @@
 
 package secvec
 
-import "unsafe"
+import (
+	"sync/atomic"
+	"unsafe"
+)
 
 func lexFoldByte(c byte) byte {
 	if c >= 'A' && c <= 'Z' {
@@ -176,6 +179,67 @@ func stringBytesView(s string) []byte {
 	return unsafe.Slice(unsafe.StringData(s), len(s))
 }
 
+// svecProjSlot compresses an 8-bucket signed projection target into one byte:
+// bits 0..2 hold the bucket and bit 7 selects subtraction.
+type svecProjSlot uint8
+
+func svecProjSlotFromHash(h uint64) svecProjSlot {
+	h = svecMix64(h)
+	p := svecProjSlot(h & 7)
+	if h>>63 != 0 {
+		p |= 0x80
+	}
+	return p
+}
+
+func makeSVecProjSlot(domain uint64, lowerToken []byte) svecProjSlot {
+	h := svecSketchSeed ^ domain ^ uint64(len(lowerToken))*0x9e3779b97f4a7c15
+	h = svecHashLowerUpdate(h, lowerToken)
+	return svecProjSlotFromHash(h)
+}
+
+func makeSVecProjSlotString(domain uint64, token string) svecProjSlot {
+	h := svecSketchSeed ^ domain ^ uint64(len(token))*0x9e3779b97f4a7c15
+	h = svecHashLowerStringUpdate(h, token)
+	return svecProjSlotFromHash(h)
+}
+
+func applySVecProjSlot(block *[8]float32, p svecProjSlot, weight float32) {
+	if block == nil || weight == 0 {
+		return
+	}
+	if p&0x80 != 0 {
+		block[p&7] -= weight
+	} else {
+		block[p&7] += weight
+	}
+}
+
+func asciiBytesHasPrefixFold(b []byte, lowerPrefix string) bool {
+	if len(b) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		if lexFoldByte(b[i]) != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiBytesHasSuffixFold(b []byte, lowerSuffix string) bool {
+	if len(b) < len(lowerSuffix) {
+		return false
+	}
+	off := len(b) - len(lowerSuffix)
+	for i := 0; i < len(lowerSuffix); i++ {
+		if lexFoldByte(b[off+i]) != lowerSuffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // asciiContainsFold searches haystack for needle using ASCII case-folding with
 // no allocation. needle may be mixed case; both sides fold through asciiLowerLUT.
 func asciiContainsFold(haystack []byte, needle string) bool {
@@ -238,12 +302,12 @@ func (a *asciiAffixSet) ContainsFold(b []byte) bool {
 		return true
 	}
 	for _, p := range a.prefixes {
-		if httpHasPrefixFold(b, p) {
+		if asciiBytesHasPrefixFold(b, p) {
 			return true
 		}
 	}
 	for _, s := range a.suffixes {
-		if httpHasSuffixFold(b, s) {
+		if asciiBytesHasSuffixFold(b, s) {
 			return true
 		}
 	}
@@ -267,12 +331,12 @@ func (a *asciiAffixSet) ContainsFoldString(s string) bool {
 	}
 	b := stringBytesView(s)
 	for _, p := range a.prefixes {
-		if httpHasPrefixFold(b, p) {
+		if asciiBytesHasPrefixFold(b, p) {
 			return true
 		}
 	}
 	for _, suf := range a.suffixes {
-		if httpHasSuffixFold(b, suf) {
+		if asciiBytesHasSuffixFold(b, suf) {
 			return true
 		}
 	}
@@ -418,6 +482,54 @@ const (
 
 // ==================== Compiled lexicon ====================
 
+const (
+	svecHeaderRoleOrdinary uint8 = iota
+	svecHeaderRoleUA
+	svecHeaderRoleAccept
+	svecHeaderRoleAcceptLang
+	svecHeaderRoleSecFetch
+	svecHeaderRoleSecCH
+	svecHeaderRoleHost
+	svecHeaderRoleAuth
+	svecHeaderRoleCookie
+)
+
+type svecCompiledHeaderKey struct {
+	isProxy          bool
+	isInfraTrace     bool
+	isMethodOverride bool
+	isAuthHeader     bool
+	role             uint8
+	hdrProj          svecProjSlot
+	biPrevProj       svecProjSlot
+	biCurProj        svecProjSlot
+}
+
+func svecHeaderRoleOf(kLow []byte) uint8 {
+	switch {
+	case asciiEqualFoldLowerBytes(kLow, "user-agent"):
+		return svecHeaderRoleUA
+	case asciiEqualFoldLowerBytes(kLow, "accept"):
+		return svecHeaderRoleAccept
+	case asciiEqualFoldLowerBytes(kLow, "accept-language"):
+		return svecHeaderRoleAcceptLang
+	case asciiBytesHasPrefixFold(kLow, "sec-fetch-"):
+		return svecHeaderRoleSecFetch
+	case asciiEqualFoldLowerBytes(kLow, "sec-ch-ua") || asciiBytesHasPrefixFold(kLow, "sec-ch-ua-"):
+		return svecHeaderRoleSecCH
+	case asciiEqualFoldLowerBytes(kLow, "host") || asciiEqualFoldLowerBytes(kLow, ":authority"):
+		return svecHeaderRoleHost
+	case asciiEqualFoldLowerBytes(kLow, "authorization"):
+		return svecHeaderRoleAuth
+	case asciiEqualFoldLowerBytes(kLow, "cookie"):
+		return svecHeaderRoleCookie
+	default:
+		return svecHeaderRoleOrdinary
+	}
+}
+
+var svecLexiconIDSeq atomic.Uint64
+
 // StateLexiconOptions extends the immutable default extraction lexicon.
 type StateLexiconOptions struct {
 	ExtraAuthHeaders        []string
@@ -459,6 +571,9 @@ type StateExtractLexicon struct {
 	CLISDKSigTokens          []string
 	AIAgentUATokens          []string
 	MinCredentialBytes       int
+
+	id              uint64
+	compiledHeaders []svecCompiledHeaderKey
 
 	authPathStrong    asciiTokenSet
 	authPathAdmin     asciiTokenSet
@@ -557,6 +672,21 @@ func NewStateExtractLexicon(opts StateLexiconOptions) *StateExtractLexicon {
 		headlessUA:               buildASCIITokenSet(headlessUATokens),
 		crawlerUA:                buildASCIITokenSet(crawlerUATokens),
 		entityIDExtras:           extraEntity,
+	}
+	lex.id = svecLexiconIDSeq.Add(1)
+	lex.compiledHeaders = make([]svecCompiledHeaderKey, len(requestHeaderKeys))
+	for id := 1; id < len(requestHeaderKeys); id++ {
+		k := requestHeaderKeys[id]
+		var meta svecCompiledHeaderKey
+		meta.isProxy = lex.IsProxyHeader(k)
+		meta.isInfraTrace = lex.IsInfraTraceHeader(k)
+		meta.isMethodOverride = lex.IsMethodOverrideHeader(k)
+		meta.isAuthHeader = lex.IsAuthHeader(k)
+		meta.role = svecHeaderRoleOf(k)
+		meta.hdrProj = makeSVecProjSlot(svecDomainClientHeader, k)
+		meta.biPrevProj = makeSVecProjSlot(svecDomainClientBigram, k[:min(len(k), 48)])
+		meta.biCurProj = makeSVecProjSlot(svecDomainClientBigram^0x94d049bb133111eb, k)
+		lex.compiledHeaders[id] = meta
 	}
 	return lex
 }

@@ -638,7 +638,7 @@ func svecHashUpdate(h uint64, b []byte) uint64 {
 
 func svecHashLowerUpdate(h uint64, b []byte) uint64 {
 	for i := 0; i < len(b); i++ {
-		h = (h ^ uint64(asciiLowerLUT[b[i]])) * 0x100000001b3
+		h = (h ^ uint64(lexFoldByte(b[i]))) * 0x100000001b3
 	}
 	return h
 }
@@ -652,7 +652,7 @@ func svecHashStringUpdate(h uint64, s string) uint64 {
 
 func svecHashLowerStringUpdate(h uint64, s string) uint64 {
 	for i := 0; i < len(s); i++ {
-		h = (h ^ uint64(asciiLowerLUT[s[i]])) * 0x100000001b3
+		h = (h ^ uint64(lexFoldByte(s[i]))) * 0x100000001b3
 	}
 	return h
 }
@@ -753,10 +753,13 @@ func svecKeyedSeed(salt [32]byte, domain uint64) uint64 {
 	return svecMix64(h)
 }
 
-func svecKeyedHash64(salt [32]byte, domain uint64, data []byte) uint64 {
-	h := svecKeyedSeed(salt, domain)
-	h = svecHashUpdate(h, data)
+func svecKeyedHashWithSeed(seed uint64, data []byte) uint64 {
+	h := svecHashUpdate(seed, data)
 	return svecMix64(h)
+}
+
+func svecKeyedHash64(salt [32]byte, domain uint64, data []byte) uint64 {
+	return svecKeyedHashWithSeed(svecKeyedSeed(salt, domain), data)
 }
 
 func svecKeyedHash32(salt [32]byte, domain uint64, data []byte) uint32 {

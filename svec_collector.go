@@ -4,6 +4,7 @@
 package secvec
 
 import (
+	"bytes"
 	"math"
 	"net/netip"
 	"unsafe"
@@ -35,21 +36,136 @@ type svecFieldSummary struct {
 	raw        []byte
 }
 
-// svecCollector is an inline value-type side-car on the HTTP workspace and
-// the shared payload observation builder. It has no per-request heap state
-// when warmed and is only touched when state collection is enabled.
-type svecCollector struct {
+// ==================== Zero-pointer worker cache ====================
+
+const (
+	svecRouteFlagStaticExt uint8 = 1 << iota
+	svecRouteFlagPostRead
+	svecRouteFlagBulkExport
+	svecRouteFlagCollectionList
+)
+
+const (
+	svecParamFlagAmbient uint8 = 1 << iota
+	svecParamFlagCredential
+	svecParamFlagAuthField
+	svecParamFlagContentField
+)
+
+type svecRouteCacheEntry struct {
+	ep              [80]byte
+	epHash          uint64
+	epLen           uint8
+	flags           uint8
+	authPathPeak    float32
+	contentPathPeak float32
+}
+
+type svecParamNameCacheEntry struct {
+	name          [32]byte
+	hash          uint64
+	nameLen       uint8
+	locIndex      uint8
+	primaryIDPrio uint8
+	flags         uint8
+	fieldID       uint32
+	prmProj       [5]svecProjSlot
+}
+
+type svecUACacheEntry struct {
+	hash    uint64
+	uaLen   uint8
+	browser bool
+	coreID  uint8
+	auto    float32
+	raw     [160]byte
+}
+
+type svecSaltSeeds struct {
+	initialized  bool
+	salt         [32]byte
+	seedIP       uint64
+	seedSubnet   uint64
+	seedSession  uint64
+	seedFocusVal uint64
+}
+
+// svecWorkerCache contains persistent per-worker caches. It intentionally
+// holds zero Go pointers so it can live inside reusable worker storage without
+// retaining request strings, slices, maps or netip.Addr values.
+type svecWorkerCache struct {
+	lexID uint64
+
+	route [64]svecRouteCacheEntry
+	param [32]svecParamNameCacheEntry
+	ua    [4]svecUACacheEntry
+
+	seeds svecSaltSeeds
+
+	hasLastAddr bool
+	lastAddrIs4 bool
+	lastAddr16  [16]byte
+	lastNetKey  uint64
+}
+
+var svecUACoreProj [12]svecProjSlot
+var svecContainerProj [5]svecProjSlot
+
+func init() {
+	cores := [...]string{
+		"headless", "edge", "chrome", "firefox", "safari", "mozilla",
+		"scanner", "aiagent", "sdk", "bot", "other",
+	}
+	for i, core := range cores {
+		svecUACoreProj[i+1] = makeSVecProjSlotString(svecDomainClientUA, core)
+	}
+	svecContainerProj[httpForm] = makeSVecProjSlotString(svecDomainEndpointPrm, "{c:form}")
+	svecContainerProj[httpJSON] = makeSVecProjSlotString(svecDomainEndpointPrm, "{c:json}")
+	svecContainerProj[httpRPC] = makeSVecProjSlotString(svecDomainEndpointPrm, "{c:rpc}")
+	svecContainerProj[httpMultipart] = makeSVecProjSlotString(svecDomainEndpointPrm, "{c:multipart}")
+}
+
+func svecUACoreID(core string) uint8 {
+	switch core {
+	case "headless":
+		return 1
+	case "edge":
+		return 2
+	case "chrome":
+		return 3
+	case "firefox":
+		return 4
+	case "safari":
+		return 5
+	case "mozilla":
+		return 6
+	case "scanner":
+		return 7
+	case "aiagent":
+		return 8
+	case "sdk":
+		return 9
+	case "bot":
+		return 10
+	case "other":
+		return 11
+	default:
+		return 0
+	}
+}
+
+// svecRequestState holds all per-request collector fields that are reset at
+// the start of every observation. Buffers and field storage live on the
+// enclosing collector so they are reused without per-request clearing.
+type svecRequestState struct {
 	salt [32]byte
 	lex  *StateExtractLexicon
-	// Active flag is deliberately kept in the workspace; collector itself is
-	// inert unless its owner links it through httpRegionBudget.svec.
-	fields []svecFieldSummary
 
 	s1 [8]float32
 	s2 [8]float32
 
-	prevHdr  [48]byte
-	prevHdrN uint8
+	prevBiProj svecProjSlot
+	hasPrevHdr bool
 
 	hdrCount    int
 	cookieCount int
@@ -70,9 +186,7 @@ type svecCollector struct {
 	proxyClientAddr     netip.Addr
 	proxyClientAddrPrio uint8
 
-	hostBuf [128]byte
 	hostLen uint8
-	overBuf [16]byte
 	overLen uint8
 	overCls uint8
 
@@ -107,15 +221,31 @@ type svecCollector struct {
 	endpointParamCount int
 }
 
+// svecCollector is an inline value-type side-car on the HTTP workspace and
+// the shared payload observation builder. It has no per-request heap state
+// when warmed and is only touched when state collection is enabled.
+type svecCollector struct {
+	// Active flag is deliberately kept in the workspace; collector itself is
+	// inert unless its owner links it through httpRegionBudget.svec.
+	fields []svecFieldSummary
+	cache  *svecWorkerCache
+
+	hostBuf [128]byte
+	overBuf [16]byte
+
+	svecRequestState
+}
+
 func (c *svecCollector) begin(meta ObserveMeta) {
+	c.beginWithCache(meta, nil)
+}
+
+func (c *svecCollector) beginWithCache(meta ObserveMeta, cache *svecWorkerCache) {
 	if c == nil {
 		return
 	}
 	fields := c.fields
-	if cap(fields) > 0 {
-		clear(fields[:cap(fields)])
-	}
-	*c = svecCollector{}
+	c.svecRequestState = svecRequestState{}
 	c.salt = meta.TenantSalt
 	c.lex = meta.Lexicon
 	if c.lex == nil {
@@ -123,9 +253,50 @@ func (c *svecCollector) begin(meta ObserveMeta) {
 	}
 	c.trustProxyHeaders = meta.TrustProxyHeaders
 	c.fields = fields[:0]
+	c.cache = cache
+	if cache != nil {
+		if cache.lexID != c.lex.id {
+			*cache = svecWorkerCache{lexID: c.lex.id}
+		}
+		c.ensureSaltSeeds(c.salt)
+	}
 	if len(meta.SessionKey) > 0 {
 		c.captureTrustedSession(meta.SessionKey, 6, 1.0)
 	}
+}
+
+func (c *svecCollector) ensureSaltSeeds(salt [32]byte) *svecSaltSeeds {
+	if c == nil || c.cache == nil {
+		return nil
+	}
+	seeds := &c.cache.seeds
+	if !seeds.initialized || seeds.salt != salt {
+		*seeds = svecSaltSeeds{
+			initialized:  true,
+			salt:         salt,
+			seedIP:       svecKeyedSeed(salt, svecDomainIP),
+			seedSubnet:   svecKeyedSeed(salt, svecDomainSubnet),
+			seedSession:  svecKeyedSeed(salt, svecDomainSession),
+			seedFocusVal: svecKeyedSeed(salt, svecDomainFocusVal),
+		}
+		c.cache.hasLastAddr = false
+	}
+	return seeds
+}
+
+func (c *svecCollector) sessionHashFor(cred []byte) uint64 {
+	if seeds := c.ensureSaltSeeds(c.salt); seeds != nil {
+		return svecKeyedHashWithSeed(seeds.seedSession, cred)
+	}
+	return svecKeyedHash64(c.salt, svecDomainSession, cred)
+}
+
+func (c *svecCollector) focusValHashFor(data []byte) uint32 {
+	if seeds := c.ensureSaltSeeds(c.salt); seeds != nil {
+		h := svecKeyedHashWithSeed(seeds.seedFocusVal, data)
+		return uint32(h ^ (h >> 32))
+	}
+	return svecKeyedHash32(c.salt, svecDomainFocusVal, data)
 }
 
 // releaseRaw drops all input-buffer references retained for focus election.
@@ -136,6 +307,7 @@ func (c *svecCollector) releaseRaw() {
 	for i := range c.fields {
 		c.fields[i].raw = nil
 	}
+	c.fields = c.fields[:0]
 }
 
 func svecClassifyMethod(m string) uint8 {
@@ -352,70 +524,46 @@ func (c *svecCollector) capturePrimaryIntID(v int64, prio uint8, fromPath, fromP
 }
 
 func (c *svecCollector) addHeader(kLow, value []byte) {
-	if c == nil {
-		return
-	}
-	if c.lex == nil {
-		c.lex = DefaultStateExtractLexicon()
-	}
-	// Proxy headers are always inspected for hop anomaly and trusted-client
-	// extraction before CDN/gateway trace stripping.
-	if c.lex.IsProxyHeader(kLow) {
-		c.proxyHeaders++
-		hops := 1
-		for _, b := range value {
-			if b == ',' {
-				hops++
-			}
-		}
-		c.xffHops += hops
-		if c.trustProxyHeaders {
-			c.observeProxyClientAddr(kLow, value)
-		}
-	}
-	// CDN / service-mesh / gateway trace headers never shape the portable
-	// client-stack subspace or its adjacent-header bigrams.
-	if c.lex.IsInfraTraceHeader(kLow) {
-		return
-	}
-	c.hdrCount++
-	svecProjectLowerToken(c.s1[:], svecDomainClientHeader, kLow, .8)
-	if c.prevHdrN > 0 {
-		svecProjectBigram(c.s1[:], svecDomainClientBigram, c.prevHdr[:c.prevHdrN], kLow, 1.2)
-	}
-	n := copy(c.prevHdr[:], kLow)
-	c.prevHdrN = uint8(n)
+	c.addHeaderKey(0, kLow, value)
+}
 
-	switch {
-	case svecBytesEqualFoldASCII(kLow, "user-agent"):
-		c.hasUA = true
-		browser, auto, core := c.lex.UAScore(value)
-		c.uaBrowser = browser
-		if auto > c.uaAutomation {
-			c.uaAutomation = auto
+func (c *svecCollector) applyProxyHeader(kLow, value []byte) {
+	c.proxyHeaders++
+	hops := 1
+	for _, b := range value {
+		if b == ',' {
+			hops++
 		}
-		if core != "" {
-			svecProjectStringToken(c.s1[:], svecDomainClientUA, core, 1.0)
-		}
-	case svecBytesEqualFoldASCII(kLow, "accept"):
+	}
+	c.xffHops += hops
+	if c.trustProxyHeaders {
+		c.observeProxyClientAddr(kLow, value)
+	}
+}
+
+func (c *svecCollector) dispatchHeaderRole(role uint8, isMethodOverride, isAuthHeader bool, value []byte) {
+	switch role {
+	case svecHeaderRoleUA:
+		c.captureUA(value)
+	case svecHeaderRoleAccept:
 		c.hasAccept = true
-	case svecBytesEqualFoldASCII(kLow, "accept-language"):
+	case svecHeaderRoleAcceptLang:
 		c.hasAcceptLang = true
-	case httpHasPrefixFold(kLow, "sec-fetch-"):
+	case svecHeaderRoleSecFetch:
 		c.hasSecFetch = true
-	case svecBytesEqualFoldASCII(kLow, "sec-ch-ua") || httpHasPrefixFold(kLow, "sec-ch-ua-"):
+	case svecHeaderRoleSecCH:
 		c.hasSecCH = true
-	case svecBytesEqualFoldASCII(kLow, "host") || svecBytesEqualFoldASCII(kLow, ":authority"):
+	case svecHeaderRoleHost:
 		c.captureHost(value)
-	case svecBytesEqualFoldASCII(kLow, "authorization"):
+	case svecHeaderRoleAuth:
 		c.captureAuthorizationHeader(value)
-	case svecBytesEqualFoldASCII(kLow, "cookie"):
+	case svecHeaderRoleCookie:
 		c.captureCookieHeader(value)
 	default:
-		if c.lex.IsMethodOverrideHeader(kLow) {
+		if isMethodOverride {
 			c.captureMethodOverride(value)
 		}
-		if c.lex.IsAuthHeader(kLow) {
+		if isAuthHeader {
 			if len(value) == 0 {
 				c.authPresence = max(c.authPresence, float32(.35))
 			} else {
@@ -425,6 +573,93 @@ func (c *svecCollector) addHeader(kLow, value []byte) {
 	}
 }
 
+func (c *svecCollector) addHeaderKey(keyID uint16, kLow, value []byte) {
+	if c == nil {
+		return
+	}
+	if c.lex == nil {
+		c.lex = DefaultStateExtractLexicon()
+	}
+	if keyID > 0 && int(keyID) < len(c.lex.compiledHeaders) {
+		meta := &c.lex.compiledHeaders[keyID]
+		if meta.isProxy {
+			c.applyProxyHeader(kLow, value)
+		}
+		if meta.isInfraTrace {
+			return
+		}
+		c.hdrCount++
+		applySVecProjSlot(&c.s1, meta.hdrProj, .8)
+		if c.hasPrevHdr {
+			applySVecProjSlot(&c.s1, c.prevBiProj, 1.2)
+			applySVecProjSlot(&c.s1, meta.biCurProj, 1.2)
+		}
+		c.prevBiProj = meta.biPrevProj
+		c.hasPrevHdr = true
+		c.dispatchHeaderRole(meta.role, meta.isMethodOverride, meta.isAuthHeader, value)
+		return
+	}
+	// Proxy headers are always inspected for hop anomaly and trusted-client
+	// extraction before CDN/gateway trace stripping.
+	if c.lex.IsProxyHeader(kLow) {
+		c.applyProxyHeader(kLow, value)
+	}
+	// CDN / service-mesh / gateway trace headers never shape the portable
+	// client-stack subspace or its adjacent-header bigrams.
+	if c.lex.IsInfraTraceHeader(kLow) {
+		return
+	}
+	c.hdrCount++
+	hdrProj := makeSVecProjSlot(svecDomainClientHeader, kLow)
+	biCurProj := makeSVecProjSlot(svecDomainClientBigram^0x94d049bb133111eb, kLow)
+	biPrevProj := makeSVecProjSlot(svecDomainClientBigram, kLow[:min(len(kLow), 48)])
+	applySVecProjSlot(&c.s1, hdrProj, .8)
+	if c.hasPrevHdr {
+		applySVecProjSlot(&c.s1, c.prevBiProj, 1.2)
+		applySVecProjSlot(&c.s1, biCurProj, 1.2)
+	}
+	c.prevBiProj = biPrevProj
+	c.hasPrevHdr = len(kLow) > 0
+	role := svecHeaderRoleOf(kLow)
+	isMethodOverride := role == svecHeaderRoleOrdinary && c.lex.IsMethodOverrideHeader(kLow)
+	isAuthHeader := role == svecHeaderRoleOrdinary && c.lex.IsAuthHeader(kLow)
+	c.dispatchHeaderRole(role, isMethodOverride, isAuthHeader, value)
+}
+
+func (c *svecCollector) uaScoreCached(value []byte) (bool, float32, uint8) {
+	if c.cache != nil && len(value) > 0 && len(value) <= 160 {
+		h := svecHashUpdate(svecSketchSeed, value)
+		slot := &c.cache.ua[h&3]
+		if slot.hash == h && int(slot.uaLen) == len(value) && bytes.Equal(slot.raw[:len(value)], value) {
+			return slot.browser, slot.auto, slot.coreID
+		}
+		browser, auto, core := c.lex.UAScore(value)
+		coreID := svecUACoreID(core)
+		*slot = svecUACacheEntry{
+			hash:    h,
+			uaLen:   uint8(len(value)),
+			browser: browser,
+			coreID:  coreID,
+			auto:    auto,
+		}
+		copy(slot.raw[:], value)
+		return browser, auto, coreID
+	}
+	browser, auto, core := c.lex.UAScore(value)
+	return browser, auto, svecUACoreID(core)
+}
+
+func (c *svecCollector) captureUA(value []byte) {
+	c.hasUA = true
+	browser, auto, coreID := c.uaScoreCached(value)
+	c.uaBrowser = browser
+	if auto > c.uaAutomation {
+		c.uaAutomation = auto
+	}
+	if coreID != 0 {
+		applySVecProjSlot(&c.s1, svecUACoreProj[coreID], 1.0)
+	}
+}
 func (c *svecCollector) captureCredentialCandidate(cred []byte, prio uint8, presence float32) {
 	if len(cred) == 0 {
 		if presence > .35 {
@@ -480,10 +715,16 @@ func (c *svecCollector) captureSessionCredential(cred []byte, prio uint8, presen
 	if c == nil || len(cred) == 0 {
 		return
 	}
+	c.captureSessionCredentialWithQuality(cred, prio, presence, svecTokenQuality(cred))
+}
+
+func (c *svecCollector) captureSessionCredentialWithQuality(cred []byte, prio uint8, presence, quality float32) {
+	if c == nil || len(cred) == 0 {
+		return
+	}
 	if presence > c.authPresence {
 		c.authPresence = presence
 	}
-	quality := svecTokenQuality(cred)
 	if c.hasSession {
 		if prio < c.sessionPrio {
 			return
@@ -494,7 +735,7 @@ func (c *svecCollector) captureSessionCredential(cred []byte, prio uint8, presen
 	}
 	c.sessionPrio = prio
 	c.sessionQuality = quality
-	c.sessionHash = svecKeyedHash64(c.salt, svecDomainSession, cred)
+	c.sessionHash = c.sessionHashFor(cred)
 	c.hasSession = true
 }
 
@@ -507,7 +748,7 @@ func (c *svecCollector) captureTrustedSession(cred []byte, prio uint8, presence 
 	}
 	c.sessionPrio = prio
 	c.sessionQuality = svecTokenQuality(cred)
-	c.sessionHash = svecKeyedHash64(c.salt, svecDomainSession, cred)
+	c.sessionHash = c.sessionHashFor(cred)
 	c.hasSession = true
 }
 
@@ -551,14 +792,18 @@ func (c *svecCollector) captureCookieHeader(value []byte) {
 			continue
 		}
 		if c.lex.IsSessionCookie(name) {
-			if !c.lex.IsGarbageCredential(val) && len(val) >= 10 && svecTokenQuality(val) >= .45 {
-				c.captureSessionCredential(val, 2, .60)
+			if !c.lex.IsGarbageCredential(val) && len(val) >= 10 {
+				if q, ok := svecTokenQualityMin(val, .45); ok {
+					c.captureSessionCredentialWithQuality(val, 2, .60, q)
+				}
 			}
 			continue
 		}
 		// Unknown custom cookie names require a long high-quality token.
-		if !c.lex.IsGarbageCredential(val) && len(val) >= 16 && svecTokenQuality(val) >= .68 {
-			c.captureSessionCredential(val, 1, .60)
+		if !c.lex.IsGarbageCredential(val) && len(val) >= 16 {
+			if q, ok := svecTokenQualityMin(val, .68); ok {
+				c.captureSessionCredentialWithQuality(val, 1, .60, q)
+			}
 		}
 	}
 	if any && c.hasSession {
@@ -699,6 +944,45 @@ func (c *svecCollector) effectiveClientAddr(meta ObserveMeta) netip.Addr {
 	return meta.ClientAddr
 }
 
+func (c *svecCollector) sourceNetKey(salt [32]byte, addr netip.Addr) uint64 {
+	if c == nil || c.cache == nil {
+		return svecSourceNetKey(salt, addr)
+	}
+	seeds := c.ensureSaltSeeds(salt)
+	if seeds == nil {
+		return svecSourceNetKey(salt, addr)
+	}
+	if !addr.IsValid() {
+		return 0
+	}
+	unmapped := addr.Unmap()
+	is4 := unmapped.Is4()
+	a16 := unmapped.As16()
+	if c.cache.hasLastAddr && c.cache.lastAddrIs4 == is4 && c.cache.lastAddr16 == a16 {
+		return c.cache.lastNetKey
+	}
+	var key uint64
+	if is4 {
+		a := unmapped.As4()
+		var pref [4]byte
+		pref[0], pref[1], pref[2] = a[0], a[1], a[2]
+		hi := svecKeyedHashWithSeed(seeds.seedIP, a[:])
+		lo := svecKeyedHashWithSeed(seeds.seedSubnet, pref[:])
+		key = uint64(uint32(hi^(hi>>32)))<<stateEnvIPHashShift | uint64(uint32(lo^(lo>>32)))
+	} else {
+		var pref [16]byte
+		copy(pref[:6], a16[:6])
+		hi := svecKeyedHashWithSeed(seeds.seedIP, a16[:])
+		lo := svecKeyedHashWithSeed(seeds.seedSubnet, pref[:])
+		key = uint64(uint32(hi^(hi>>32)))<<stateEnvIPHashShift | uint64(uint32(lo^(lo>>32)))
+	}
+	c.cache.hasLastAddr = true
+	c.cache.lastAddrIs4 = is4
+	c.cache.lastAddr16 = a16
+	c.cache.lastNetKey = key
+	return key
+}
+
 func svecContainerScore(loc ParamLocation, container uint8, depth int) float32 {
 	if loc == LocQuery {
 		return .25
@@ -784,6 +1068,171 @@ func svecFastPurityHint(raw []byte) float32 {
 	return 0
 }
 
+func svecRouteHasStaticAssetExt(ep []byte, lex *StateExtractLexicon) bool {
+	if len(ep) == 0 {
+		return false
+	}
+	last := len(ep)
+	for i := len(ep) - 1; i >= 0; i-- {
+		if ep[i] == '/' {
+			last = i
+			break
+		}
+	}
+	return lex.HasStaticAssetExt(ep[last:])
+}
+
+func svecAuthPathPeak(lex *StateExtractLexicon, ep []byte) float32 {
+	if lex == nil {
+		lex = DefaultStateExtractLexicon()
+	}
+	var peak float32
+	for _, kw := range lex.AuthPathTokens {
+		if !svecEndpointContains(ep, kw) {
+			continue
+		}
+		w := float32(.55)
+		switch {
+		case lex.authPathStrong.ContainsFoldString(kw):
+			w = .85
+		case lex.authPathAdmin.ContainsFoldString(kw):
+			w = .78
+		case lex.authPathMedium.ContainsFoldString(kw):
+			w = .70
+		}
+		if w > peak {
+			peak = w
+		}
+	}
+	return peak
+}
+
+func svecContentPathPeak(lex *StateExtractLexicon, ep []byte) float32 {
+	if lex == nil {
+		lex = DefaultStateExtractLexicon()
+	}
+	var peak float32
+	for _, kw := range lex.ContentPathTokens {
+		if !svecEndpointContains(ep, kw) {
+			continue
+		}
+		w := float32(.65)
+		switch {
+		case lex.contentPathStrong.ContainsFoldString(kw):
+			w = .80
+		case lex.contentPathMedium.ContainsFoldString(kw):
+			w = .75
+		}
+		if w > peak {
+			peak = w
+		}
+	}
+	return peak
+}
+
+func (c *svecCollector) routeCacheFor(ep []byte) *svecRouteCacheEntry {
+	if c == nil || c.cache == nil || len(ep) > 80 {
+		return nil
+	}
+	var epHash uint64
+	if c.routeFinished {
+		epHash = c.epRouteHash
+	} else {
+		epHash = svecRouteEndpointHash(ep)
+	}
+	slot := &c.cache.route[epHash&63]
+	n := len(ep)
+	if slot.epHash == epHash && int(slot.epLen) == n && bytes.Equal(slot.ep[:n], ep) {
+		return slot
+	}
+	*slot = svecRouteCacheEntry{epHash: epHash, epLen: uint8(n)}
+	copy(slot.ep[:n], ep)
+	lex := c.lex
+	if lex == nil {
+		lex = DefaultStateExtractLexicon()
+	}
+	var flags uint8
+	if svecRouteHasStaticAssetExt(ep, lex) {
+		flags |= svecRouteFlagStaticExt
+	}
+	if lex.IsPostReadEndpoint(ep) {
+		flags |= svecRouteFlagPostRead
+	}
+	if lex.IsBulkExportEndpoint(ep) {
+		flags |= svecRouteFlagBulkExport
+	}
+	if lex.IsCollectionListEndpoint(ep) {
+		flags |= svecRouteFlagCollectionList
+	}
+	slot.flags = flags
+	slot.authPathPeak = svecAuthPathPeak(lex, ep)
+	slot.contentPathPeak = svecContentPathPeak(lex, ep)
+	return slot
+}
+
+func makeSVecParamProjSlot(locIdx, container uint8, name string) svecProjSlot {
+	h := svecSketchSeed ^ svecDomainEndpointPrm ^ uint64(len(name)+2)*0x9e3779b97f4a7c15
+	h = (h ^ uint64(locIdx)) * 0x100000001b3
+	h = (h ^ uint64(container)) * 0x100000001b3
+	h = svecHashLowerStringUpdate(h, name)
+	return svecProjSlotFromHash(h)
+}
+
+func svecParamCacheHash(locIdx uint8, name string) uint64 {
+	h := svecSketchSeed ^ svecDomainField ^ uint64(locIdx)*0x9e3779b97f4a7c15
+	return svecHashStringUpdate(h, name)
+}
+
+func (c *svecCollector) paramCacheEntry(locIdx uint8, loc ParamLocation, name string) *svecParamNameCacheEntry {
+	if c == nil || c.cache == nil || len(name) > 32 {
+		return nil
+	}
+	lex := c.lex
+	if lex == nil {
+		lex = DefaultStateExtractLexicon()
+	}
+	h := svecParamCacheHash(locIdx, name)
+	slot := &c.cache.param[h&31]
+	if slot.locIndex == locIdx && int(slot.nameLen) == len(name) && string(slot.name[:len(name)]) == name {
+		return slot
+	}
+	*slot = svecParamNameCacheEntry{
+		hash:     h,
+		nameLen:  uint8(len(name)),
+		locIndex: locIdx,
+	}
+	for i := 0; i < len(name); i++ {
+		slot.name[i] = name[i]
+	}
+	slot.primaryIDPrio = lex.ClassifyPrimaryIDKey(name)
+	var flags uint8
+	ambient := loc == LocCookie || loc == LocHeader && lex.IsBoilerplateHeader(name)
+	if ambient {
+		flags |= svecParamFlagAmbient
+	}
+	credential := false
+	if loc == LocCookie {
+		credential = lex.IsSessionCookie(stringBytesView(name)) || lex.IsAuthField(name)
+	} else if loc == LocHeader && ambient {
+		credential = lex.IsAuthField(name) || svecLowerStringEqual(name, "cookie")
+	}
+	if credential {
+		flags |= svecParamFlagCredential
+	}
+	if lex.IsAuthField(name) {
+		flags |= svecParamFlagAuthField
+	}
+	if lex.IsContentField(name) {
+		flags |= svecParamFlagContentField
+	}
+	slot.flags = flags
+	slot.fieldID = svecPublicFieldID(loc, name)
+	for ci := range slot.prmProj {
+		slot.prmProj[ci] = makeSVecParamProjSlot(locIdx, uint8(ci), name)
+	}
+	return slot
+}
+
 func svecLocRoleByIndex(idx uint8) float32 {
 	switch idx {
 	case 0:
@@ -808,42 +1257,59 @@ func (c *svecCollector) addParam(index int, loc ParamLocation, name string, raw 
 	if c.lex == nil {
 		c.lex = DefaultStateExtractLexicon()
 	}
+	locIdx := svecLocIndex(loc)
 	dataPlane := loc == LocPath || loc == LocQuery || loc == LocBody
+	entry := c.paramCacheEntry(locIdx, loc, name)
 	if dataPlane && !hppJoined {
 		c.endpointParamCount++
-		svecProjectParam(c.s2[:], svecDomainEndpointPrm, svecLocIndex(loc), container, name, .65)
-		switch container {
-		case httpForm:
-			svecProjectStringToken(c.s2[:], svecDomainEndpointPrm, "{c:form}", .35)
-		case httpJSON:
-			svecProjectStringToken(c.s2[:], svecDomainEndpointPrm, "{c:json}", .35)
-		case httpRPC:
-			svecProjectStringToken(c.s2[:], svecDomainEndpointPrm, "{c:rpc}", .35)
-		case httpMultipart:
-			svecProjectStringToken(c.s2[:], svecDomainEndpointPrm, "{c:multipart}", .35)
+		var proj svecProjSlot
+		if entry != nil && int(container) < len(entry.prmProj) {
+			proj = entry.prmProj[container]
+		} else {
+			proj = makeSVecParamProjSlot(locIdx, container, name)
+		}
+		applySVecProjSlot(&c.s2, proj, .65)
+		if container >= httpForm && container <= httpMultipart {
+			applySVecProjSlot(&c.s2, svecContainerProj[container], .35)
 		}
 	}
 	if hppJoined {
 		c.hasHPPJoined = true
 	}
-	ambient := loc == LocCookie || (loc == LocHeader && c.lex.IsBoilerplateHeader(name))
-	credential := false
-	if loc == LocCookie {
-		credential = c.lex.IsSessionCookie(stringBytesView(name)) || c.lex.IsAuthField(name)
-	} else if loc == LocHeader && ambient {
-		credential = c.lex.IsAuthField(name) || svecLowerStringEqual(name, "cookie")
+	var ambient, credential bool
+	var primaryPrio uint8
+	var fieldID uint32
+	var authField, contentField bool
+	if entry != nil {
+		ambient = entry.flags&svecParamFlagAmbient != 0
+		credential = entry.flags&svecParamFlagCredential != 0
+		primaryPrio = entry.primaryIDPrio
+		fieldID = entry.fieldID
+		authField = entry.flags&svecParamFlagAuthField != 0
+		contentField = entry.flags&svecParamFlagContentField != 0
+	} else {
+		ambient = loc == LocCookie || (loc == LocHeader && c.lex.IsBoilerplateHeader(name))
+		if loc == LocCookie {
+			credential = c.lex.IsSessionCookie(stringBytesView(name)) || c.lex.IsAuthField(name)
+		} else if loc == LocHeader && ambient {
+			credential = c.lex.IsAuthField(name) || svecLowerStringEqual(name, "cookie")
+		}
+		primaryPrio = c.lex.ClassifyPrimaryIDKey(name)
+		fieldID = svecPublicFieldID(loc, name)
+		authField = c.lex.IsAuthField(name)
+		contentField = c.lex.IsContentField(name)
 	}
 	f := svecFieldSummary{
 		index:      index,
 		slotIdx:    index,
-		locIndex:   svecLocIndex(loc),
+		locIndex:   locIdx,
 		container:  container,
 		depth:      depth,
 		eligible:   true,
 		ambient:    ambient,
 		credential: credential,
 		purityHint: svecFastPurityHint(raw),
-		fieldID:    svecPublicFieldID(loc, name),
+		fieldID:    fieldID,
 		raw:        raw,
 	}
 	if index == len(c.fields) {
@@ -867,9 +1333,9 @@ func (c *svecCollector) addParam(index int, loc ParamLocation, name string, raw 
 		}
 	}
 	if dataPlane && !hppJoined && (loc == LocQuery || loc == LocBody) {
-		if prio := c.lex.ClassifyPrimaryIDKey(name); prio != 0 {
+		if primaryPrio != 0 {
 			if v, ok := svecParseInt64Digits(raw); ok {
-				c.capturePrimaryIntID(v, prio, false, true, false)
+				c.capturePrimaryIntID(v, primaryPrio, false, true, false)
 			}
 		}
 	}
@@ -877,10 +1343,10 @@ func (c *svecCollector) addParam(index int, loc ParamLocation, name string, raw 
 		if !hppJoined && (svecUUIDLike(raw) || len(raw) >= 16 && len(raw) <= 64 && svecIsHexBytes(raw)) {
 			c.paramOpaque = true
 		}
-		if !c.bizAuthField && c.lex.IsAuthField(name) {
+		if !c.bizAuthField && authField {
 			c.bizAuthField = true
 		}
-		if !c.bizContentField && c.lex.IsContentField(name) {
+		if !c.bizContentField && contentField {
 			c.bizContentField = true
 		}
 	}
@@ -934,6 +1400,10 @@ func svecEndpointContains(ep []byte, kw string) bool {
 }
 
 func svecBizAuthSensitive(lex *StateExtractLexicon, ep []byte, fieldFlag bool, authPresence float32) float32 {
+	return svecBizAuthSensitiveEntry(lex, ep, nil, fieldFlag, authPresence)
+}
+
+func svecBizAuthSensitiveEntry(lex *StateExtractLexicon, ep []byte, entry *svecRouteCacheEntry, fieldFlag bool, authPresence float32) float32 {
 	if lex == nil {
 		lex = DefaultStateExtractLexicon()
 	}
@@ -941,26 +1411,23 @@ func svecBizAuthSensitive(lex *StateExtractLexicon, ep []byte, fieldFlag bool, a
 	if fieldFlag {
 		score = max(score, float32(.82))
 	}
-	for _, kw := range lex.AuthPathTokens {
-		if svecEndpointContains(ep, kw) {
-			w := float32(.55)
-			switch {
-			case lex.authPathStrong.ContainsFoldString(kw):
-				w = .85
-			case lex.authPathAdmin.ContainsFoldString(kw):
-				w = .78
-			case lex.authPathMedium.ContainsFoldString(kw):
-				w = .70
-			}
-			if w > score {
-				score = w
-			}
-		}
+	peak := float32(0)
+	if entry != nil {
+		peak = entry.authPathPeak
+	} else {
+		peak = svecAuthPathPeak(lex, ep)
+	}
+	if peak > score {
+		score = peak
 	}
 	return svecClamp01f(score)
 }
 
 func svecBizContentIO(lex *StateExtractLexicon, ep []byte, containerMax float32, fieldFlag bool, stats *HTTPScanStats) float32 {
+	return svecBizContentIOEntry(lex, ep, nil, containerMax, fieldFlag, stats)
+}
+
+func svecBizContentIOEntry(lex *StateExtractLexicon, ep []byte, entry *svecRouteCacheEntry, containerMax float32, fieldFlag bool, stats *HTTPScanStats) float32 {
 	if lex == nil {
 		lex = DefaultStateExtractLexicon()
 	}
@@ -968,19 +1435,14 @@ func svecBizContentIO(lex *StateExtractLexicon, ep []byte, containerMax float32,
 	if fieldFlag {
 		score = max(score, float32(.68))
 	}
-	for _, kw := range lex.ContentPathTokens {
-		if svecEndpointContains(ep, kw) {
-			w := float32(.65)
-			switch {
-			case lex.contentPathStrong.ContainsFoldString(kw):
-				w = .80
-			case lex.contentPathMedium.ContainsFoldString(kw):
-				w = .75
-			}
-			if w > score {
-				score = w
-			}
-		}
+	peak := float32(0)
+	if entry != nil {
+		peak = entry.contentPathPeak
+	} else {
+		peak = svecContentPathPeak(lex, ep)
+	}
+	if peak > score {
+		score = peak
 	}
 	if stats != nil {
 		if stats.ProtocolBytes > 0 {

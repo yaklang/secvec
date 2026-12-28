@@ -93,6 +93,7 @@ type HTTPRegionWorkspace struct {
 	execution                     []FieldExecution // optional, diagnostic workers only
 	families, familyScratch       *familyTrace
 	svec                          svecCollector
+	svecCache                     svecWorkerCache
 	svecOn                        bool
 	semantic                      *httpSemanticState
 	business                      *httpBusinessCapture
