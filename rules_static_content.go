@@ -33,6 +33,9 @@ func literalSuffix(b *ragel.Builder, name, prefix, expr string) ragel.FlagID {
 func (m *docContextModule) staticContent(b *ragel.Builder) {
 	f := &m.spec.flags
 	f.escapedWord = b.Flag("escaped_word")
+	escID := b.RegisterTrackState("escaped_word", false, func() ragel.TrackState {
+		return &escapedWordState{flag: f.escapedWord}
+	})
 	// Require non-Latin-1 codepoints (> U+00FF) directly in the SOI trie so
 	// ASCII \u00XX evasion spellings never yield out of C99 Batch8.
 	const nonZeroHex = "123456789ABCDEFabcdef"
@@ -43,9 +46,27 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 		escPrefixes[len(nonZeroHex)+i] = `\u0` + h
 	}
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
-		if matchEscapedWord(c.TrackBytes()) {
-			c.SetFlag(f.escapedWord)
+		n := c.TrackLen()
+		if n < 6 || n%6 != 0 {
+			return
 		}
+		mb := c.MatchedBytes()
+		if len(mb) < 3 || len(mb) > 4 {
+			return
+		}
+		var val rune
+		for j := 2; j < len(mb); j++ {
+			d := unhex(mb[j])
+			if d < 0 {
+				return
+			}
+			val = val<<4 | rune(d)
+		}
+		c.EnterSubMachine(escID)
+		s := c.TrackState(escID).(*escapedWordState)
+		s.pos = uint8(len(mb))
+		s.val = val
+		s.bad = false
 	}, escPrefixes[:]...)
 	f.clockMember = literalSuffix(b, "clock_member", `"`,
 		`[a-zA-Z][a-zA-Z_0-9]{0,62}":[ \t]*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})",?[ \t\n\r\v\f]*`)
@@ -60,16 +81,17 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 	f.exportedProps = literalSuffix(b, "exported_props", "<script>", ws+`(?:`+prop+ws+`)+</script>`+ws)
 
 	// Quantity labels also accept units written in non-ASCII scripts.
-	// TrackRaw buffers are complete, so evaluate directly without waking a sub-machine.
 	f.quantityLabel = b.Flag("quantity_label")
+	qtyID := b.RegisterTrackState("quantity_label", false, func() ragel.TrackState {
+		return &quantityLabel{flag: f.quantityLabel}
+	})
 	var names [26]string
 	for i := range names {
 		names[i] = string([]byte{'{', 'a' + byte(i)})
 	}
 	b.OnPrefixTrack(ragel.PrefixTrimSOI, ragel.TrackMaskRaw, true, func(c *ragel.ActionCtx) {
-		buf := c.TrackBytes()
-		if len(buf) <= 256 && matchQuantityLabel(buf[c.MatchEnd():]) {
-			c.SetFlag(f.quantityLabel)
+		if c.TrackLen() <= 256 {
+			c.EnterSubMachine(qtyID)
 		}
 	}, names[:]...)
 }
@@ -77,10 +99,29 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 // A localizable quantity label, such as "{count} / {total} files".
 // Both placeholders must be simple names. The unit is a single word.
 type quantityLabel struct {
+	flag      ragel.FlagID
 	state, n  int
 	want      string
 	runeBytes [utf8.UTFMax]byte
 	width     int
+}
+
+func (x *quantityLabel) Reset() {
+	*x = quantityLabel{flag: x.flag, state: quantityFirst, n: 1}
+}
+
+func (x *quantityLabel) Step(_ *ragel.ActionCtx, b byte) bool {
+	if !x.consume(b) {
+		x.state = -1
+		return false
+	}
+	return true
+}
+
+func (x *quantityLabel) OnEOF(c *ragel.ActionCtx) {
+	if x.width == 0 && (x.state == quantityText || x.state == quantityTail) {
+		c.SetFlag(x.flag)
+	}
 }
 
 const (
@@ -151,29 +192,55 @@ func (x *quantityLabel) consume(b byte) bool {
 	return true
 }
 
-// The generic decoder preserves non-Latin-1 JSON escapes. Repeated
-// backslashes can then look like a redirect. Validate the whole spelling
-// from a leading \u through EOF, without changing the decoded stream.
-func matchEscapedWord(buf []byte) bool {
-	n := len(buf)
-	if n < 6 || n%6 != 0 {
+type escapedWordState struct {
+	flag ragel.FlagID
+	pos  uint8
+	val  rune
+	bad  bool
+}
+
+func (s *escapedWordState) Reset() { *s = escapedWordState{flag: s.flag} }
+
+func (s *escapedWordState) Step(_ *ragel.ActionCtx, b byte) bool {
+	if s.bad {
 		return false
 	}
-	for i := 0; i < n; i += 6 {
-		if buf[i] != '\\' || buf[i+1] != 'u' {
+	switch s.pos {
+	case 0:
+		if b != '\\' {
+			s.bad = true
 			return false
 		}
-		var r rune
-		for j := 2; j < 6; j++ {
-			d := unhex(buf[i+j])
-			if d < 0 {
+		s.pos = 1
+	case 1:
+		if b != 'u' {
+			s.bad = true
+			return false
+		}
+		s.pos = 2
+		s.val = 0
+	default:
+		d := unhex(b)
+		if d < 0 {
+			s.bad = true
+			return false
+		}
+		s.val = s.val<<4 | rune(d)
+		s.pos++
+		if s.pos == 6 {
+			if s.val <= 255 || !unicode.IsLetter(s.val) {
+				s.bad = true
 				return false
 			}
-			r = r<<4 | rune(d)
-		}
-		if r <= 255 || !unicode.IsLetter(r) {
-			return false
+			s.pos = 0
+			s.val = 0
 		}
 	}
 	return true
+}
+
+func (s *escapedWordState) OnEOF(c *ragel.ActionCtx) {
+	if !s.bad && s.pos == 0 {
+		c.SetFlag(s.flag)
+	}
 }

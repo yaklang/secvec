@@ -295,6 +295,10 @@ type payloadFlagIDs struct {
 	trailingAmpID           ragel.FlagID
 	exactBareIDCmd          ragel.FlagID
 	trailingBareShellCmd    ragel.FlagID
+	shortShellTailCand      ragel.FlagID
+	joinedKeyword           ragel.FlagID
+	sqlQuotedNameSOI        ragel.FlagID
+	escapedComparison       ragel.FlagID
 	docBenignClosedTag      ragel.FlagID
 	docBenignHTMLContainer  ragel.FlagID
 }
@@ -1506,8 +1510,14 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"uses: ", "entrypoint ", "metadata:", "margin:", "apiversion:", "display:",
 	)))
 	addGenreSlot(s.srcDecls, b.GuardExactLineStart(ciLitGroup(b, "jobs:", "kind: ", "workdir ")))
+	genreCapLimit := func(ctx *ragel.ActionCtx) int {
+		if ctx.TrackLen() > 640 && ctx.Reg(rGenreCap) == 1500 {
+			return 1500
+		}
+		return 640
+	}
 	b.OnMatch(b.GuardExactLineStart(b.LitI("from ")), func(ctx *ragel.ActionCtx) {
-		if ctx.MatchStart() >= genreCapLimit(ctx.TrackBytes()) {
+		if ctx.MatchStart() >= genreCapLimit(ctx) {
 			return
 		}
 		la := ctx.Lookahead(67)
@@ -1524,7 +1534,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"readonly ", "runs-on:", "class ", "typedef ", "type ", "def ",
 	)))
 	b.OnMatch(b.GuardLineStart(b.LitI("self.")), func(ctx *ragel.ActionCtx) {
-		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && !sliceHasPrefixASCII(ctx.Lookahead(12), "webpackchunk") {
+		if ctx.MatchStart() < genreCapLimit(ctx) && !sliceHasPrefixASCII(ctx.Lookahead(12), "webpackchunk") {
 			ctx.AddSlot(s.srcKeywords, 1)
 		}
 	})
@@ -2047,13 +2057,6 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 
 	b.RuleFlag(f.cjkSleepHit, b.GuardPrevInSet(highPrevMask, b.LitI("sleep(")))
 	registerHTTPPeelCues(b, f)
-}
-
-func genreCapLimit(tb []byte) int {
-	if len(tb) > 640 && (tb[0] == '/' || tb[0] == '#' || tb[0] == '<') {
-		return 1500
-	}
-	return 640
 }
 
 var (

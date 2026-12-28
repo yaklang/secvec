@@ -1564,7 +1564,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		// slots, or alter the legacy endpoint template and depth.
 		if pathSc != nil && (pathSc.HasFlag(hr.pathFlags.sensitive) || pathProjection.facts.WindowByte == '~' ||
 			screen != nil && len(rawPath) >= 7 && rawPath[0] == '/' && rawPath[1] == '/' && pathProjection.normal.family != "" ||
-			screen != nil && len(rawPath) <= maxNumericView && pathSc.HasFlag(hr.pathFlags.commentGap) && commentSQLPath.Match(rawPath)) {
+			screen != nil && len(rawPath) <= maxNumericView && pathSc.HasFlag(hr.pathFlags.commentGap) && secVecSQLExprPlan.EvalCommentPathBytes(rawPath)) {
 			// Keep the original path/query/header order after deferred path scoring.
 			pBatch.insert(pathSlots, LocPath, "_uri_path", fd.RawPath, rawPath)
 		}

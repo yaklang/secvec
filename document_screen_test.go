@@ -231,7 +231,7 @@ func TestStructuredLogLineWindows(t *testing.T) {
 		{"Jan  1 10:20:30 " + pad + ": ok", true},
 	} {
 		checkScreenDocument(t, []byte(tc.line))
-		if got := isStructuredLogLineBounded([]byte(tc.line)); got != tc.want {
+		if got := secVecConfigLogSchema.EvalBytes([]byte(tc.line)).Score > 0; got != tc.want {
 			t.Errorf("match %t for %q", got, tc.line)
 		}
 	}

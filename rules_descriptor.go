@@ -13,22 +13,31 @@ import "github.com/yaklang/minirehs/ragel"
 func (m *docContextModule) descriptorLiterals(b *ragel.Builder) {
 	f := b.Flag("descriptor_literal")
 	m.spec.flags.descriptorLiteral = f
+	id := b.RegisterTrackState("descriptor_literal", false, func() ragel.TrackState {
+		return &descriptorLiteral{flag: f}
+	})
 	// First decoded length byte must be in [2..63], so \\ (92) and \x40..\xff
 	// can never match and stay completely inside C99 Batch8.
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
-		v := c.TrackBytes()
-		if len(v) < 12 || len(v) > 512 || v[len(v)-2] != '\\' || v[len(v)-1] != 'n' {
+		n := c.TrackLen()
+		if n < 12 || n > 512 {
 			return
 		}
-		s := descriptorLiteral{escape: 1}
-		for i := 1; i < len(v); i++ {
-			if s.phase == descriptorDone || !s.unescape(v[i]) {
+		mb := c.MatchedBytes()
+		if len(mb) < 2 {
+			return
+		}
+		probe := descriptorLiteral{flag: f, escape: 1}
+		for i := 1; i < len(mb); i++ {
+			if probe.phase == descriptorDone || !probe.unescape(mb[i]) {
 				return
 			}
+			probe.last2[0] = probe.last2[1]
+			probe.last2[1] = mb[i]
 		}
-		if s.phase == descriptorDone && s.escape == 0 {
-			c.SetFlag(f)
-		}
+		c.EnterSubMachine(id)
+		s := c.TrackState(id).(*descriptorLiteral)
+		*s = probe
 	}, `\x0`, `\x1`, `\x2`, `\x3`, `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"`)
 }
 
@@ -39,7 +48,26 @@ type descriptorLiteral struct {
 	number                             uint32
 	initialCap, capitalize, dot        bool
 	optional, second, oneof, enumStyle bool
+	last2                              [2]byte
 	name                               [63]byte
+}
+
+func (s *descriptorLiteral) Reset() { *s = descriptorLiteral{flag: s.flag} }
+
+func (s *descriptorLiteral) Step(_ *ragel.ActionCtx, b byte) bool {
+	if s.phase == descriptorDone || s.phase == descriptorInvalid || !s.unescape(b) {
+		s.phase = descriptorInvalid
+		return false
+	}
+	s.last2[0] = s.last2[1]
+	s.last2[1] = b
+	return true
+}
+
+func (s *descriptorLiteral) OnEOF(c *ragel.ActionCtx) {
+	if s.phase == descriptorDone && s.escape == 0 && s.last2[0] == '\\' && s.last2[1] == 'n' {
+		c.SetFlag(s.flag)
+	}
 }
 
 const (

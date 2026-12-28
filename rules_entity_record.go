@@ -16,7 +16,7 @@ func (m *docContextModule) entityRecords(b *ragel.Builder) {
 		return &entityRecordState{flag: f}
 	})
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
-		if len(c.TrackBytes()) <= maxEntityRecord {
+		if c.TrackLen() <= maxEntityRecord {
 			c.EnterSubMachine(id)
 		}
 	}, "{&quot;")

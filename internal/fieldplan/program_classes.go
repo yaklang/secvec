@@ -116,3 +116,14 @@ func IdentifyProgram(word []byte) ProgramHead {
 func ProgramClass(word []byte) string { return IdentifyProgram(word).Role }
 
 func ProgramGroups() [len(programGroups)]programGroup { return programGroups }
+
+// ProgramClassifierForRole returns the compiled program classifier and bitmask for role.
+func ProgramClassifierForRole(role string) (*ragel.ASCIIClassifier, uint64) {
+	var mask uint64
+	for i, g := range programGroups {
+		if g.Role == role {
+			mask |= uint64(1) << uint(i)
+		}
+	}
+	return programForms.forms, mask
+}

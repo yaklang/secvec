@@ -48,20 +48,6 @@ func (m *docContextModule) displayExpressions(b *ragel.Builder) {
 			c.SetFlag(poison)
 			return
 		}
-		rem := c.TrackBytes()[c.MatchEnd():]
-		d := displayExpression{result: result, sized: icon, poison: poison, previous: previous}
-		for i := 0; i < len(rem); i++ {
-			if !d.Step(c, rem[i]) {
-				if c.Reg(result) < 0 {
-					c.SetFlag(poison)
-				}
-				return
-			}
-		}
-		if c.Track() != ragel.TrackDecoded {
-			c.SetFlag(poison)
-			return
-		}
 		c.EnterSubMachine(id)
 		c.TrackState(id).(*displayExpression).previous = previous
 	})
@@ -101,9 +87,23 @@ func (d *displayExpression) Reset() {
 	d.phase, d.n, d.keyLen, d.previous, d.separator, d.escaped = displayStart, 0, 0, 0, false, false
 	d.icon, d.size = false, 0
 }
-func (d *displayExpression) OnEOF(*ragel.ActionCtx) {}
+func (d *displayExpression) OnEOF(c *ragel.ActionCtx) {
+	if c.Reg(d.result) < 0 {
+		c.SetFlag(d.poison)
+	}
+}
 
 func (d *displayExpression) Step(c *ragel.ActionCtx, b byte) bool {
+	if d.stepByte(c, b) {
+		return true
+	}
+	if c.Reg(d.result) < 0 {
+		c.SetFlag(d.poison)
+	}
+	return false
+}
+
+func (d *displayExpression) stepByte(c *ragel.ActionCtx, b byte) bool {
 	space := b == ' ' || b == '\t'
 	switch d.phase {
 	case displayStart:

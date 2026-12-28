@@ -45,6 +45,8 @@ type payloadRegIDs struct {
 	directiveStart              ragel.RegID
 	directiveEnd                ragel.RegID
 	docObsFacts                 ragel.RegID
+	shortShellEnd               ragel.RegID
+	shortShellKind              ragel.RegID
 }
 
 type payloadSubIDs struct {
@@ -54,6 +56,8 @@ type payloadSubIDs struct {
 	configLog      ragel.SubMachineID
 	shortShellTail ragel.SubMachineID
 	docCtx         ragel.SubMachineID
+	docWindow      ragel.SubMachineID
+	clickVerify    ragel.SubMachineID
 	regionGrams    ragel.SubMachineID
 }
 

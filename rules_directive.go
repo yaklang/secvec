@@ -20,6 +20,10 @@ type directiveState struct {
 	stage                  directiveStage
 	style                  byte
 	reveal, owner, chinese bool
+	capturingTail          bool
+	tailOverflow           bool
+	tailLen                uint8
+	tail                   [6]byte
 	token                  [18]byte
 }
 
@@ -166,24 +170,28 @@ func directiveStart(c *ragel.ActionCtx, chinese bool) bool {
 func (x *directiveState) Reset() { *x = directiveState{doc: x.doc} }
 
 func (x *directiveState) OnEOF(c *ragel.ActionCtx) {
-	if x.chinese {
-		if x.word == len(c.TrackBytes()) {
-			x.chineseEnd(c)
+	n := c.TrackLen()
+	if !x.capturingTail {
+		if x.chinese {
+			if x.word == n {
+				x.chineseEnd(c)
+			}
+		} else if x.word > 0 && x.word < n {
+			x.consume(c, n)
 		}
-	} else if x.word > 0 && x.word < len(c.TrackBytes()) {
-		x.consume(c, len(c.TrackBytes()))
 	}
 	if c.Track() == ragel.TrackRaw {
 		d := c.TrackState(x.doc).(*docContextTrackState)
 		if d.spec != nil && d.directive.end == 0 && d.mention.end > 0 {
 			st := c.Stats()
-			buf := c.TrackBytes()
-			if st.BytesTotal == len(buf) && !st.HasFences && !st.HasDecoded && st.NullBytes == 0 && st.ValidUTF8 && d.mention.end <= len(buf) {
+			if st.BytesTotal == n && !st.HasFences && !st.HasDecoded && st.NullBytes == 0 && st.ValidUTF8 &&
+				!x.tailOverflow && d.mention.end+int(x.tailLen) == n {
+				tail := x.tail[:x.tailLen]
 				var bits int32
-				if matchMentionTail(buf[d.mention.end:], d.mention.style, false) {
+				if matchMentionTail(tail, d.mention.style, false) {
 					bits |= docObsMentionPlain
 				}
-				if matchMentionTail(buf[d.mention.end:], d.mention.style, true) {
+				if matchMentionTail(tail, d.mention.style, true) {
 					bits |= docObsMentionJSON
 				}
 				if bits != 0 {
@@ -214,6 +222,15 @@ func matchMentionTail(tail []byte, style byte, jsonString bool) bool {
 }
 
 func (x *directiveState) Step(c *ragel.ActionCtx, b byte) bool {
+	if x.capturingTail {
+		if int(x.tailLen) >= len(x.tail) {
+			x.tailOverflow = true
+			return false
+		}
+		x.tail[x.tailLen] = b
+		x.tailLen++
+		return true
+	}
 	i := c.MatchStart()
 	if i < x.word {
 		return true
@@ -223,7 +240,7 @@ func (x *directiveState) Step(c *ragel.ActionCtx, b byte) bool {
 			return true
 		}
 		x.word = 0
-		return false
+		return x.capturingTail
 	}
 	if i-x.start <= 96 {
 		switch {
@@ -245,6 +262,16 @@ func (x *directiveState) Step(c *ragel.ActionCtx, b byte) bool {
 			x.consume(c, i)
 		case b == x.style && (b == '\'' || b == '"' || b == '\\'):
 			x.consume(c, i)
+		}
+		if x.style != 0 {
+			d := c.TrackState(x.doc).(*docContextTrackState)
+			if d.mention.end == i {
+				x.capturingTail = true
+				x.tail[0] = b
+				x.tailLen = 1
+				x.word = 0
+				return true
+			}
 		}
 	}
 	// OnEOF also visits parked machines.
@@ -485,10 +512,20 @@ func (x *directiveState) chineseStep(c *ragel.ActionCtx, i int, b byte) bool {
 		case '\'', '"', '\\':
 			if b == x.style && n == 0 {
 				x.chineseEnd(c)
+				if x.style != 0 && c.TrackState(x.doc).(*docContextTrackState).mention.end == i {
+					x.capturingTail = true
+					x.tail[0] = b
+					x.tailLen = 1
+				}
 			}
 		case '.', ',', '!', '?', ':', ';', '\n', '\r':
 			if n == 0 {
 				x.chineseEnd(c)
+				if x.style != 0 && c.TrackState(x.doc).(*docContextTrackState).mention.end == i {
+					x.capturingTail = true
+					x.tail[0] = b
+					x.tailLen = 1
+				}
 			}
 		}
 		return false
@@ -505,6 +542,11 @@ func (x *directiveState) chineseStep(c *ragel.ActionCtx, i int, b byte) bool {
 	switch string(x.token[:n]) {
 	case "。", "，", "！", "？", "；", "：":
 		x.chineseEnd(c)
+		if x.style != 0 && c.TrackState(x.doc).(*docContextTrackState).mention.end == x.word {
+			x.capturingTail = true
+			copy(x.tail[:3], x.token[:3])
+			x.tailLen = 3
+		}
 		return false
 	case "你的":
 		if s != startDirective {

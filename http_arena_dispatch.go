@@ -5,7 +5,6 @@ package secvec
 import (
 	"math/bits"
 
-	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
 )
@@ -262,7 +261,7 @@ func canSkipZeroSignalIslandOutput(w *HTTPRegionWorkspace, index int, out ragel.
 	if q&islandRequired != 0 {
 		return false
 	}
-	if q&islandTransfer != 0 && morpheme.MayHaveRegionTextTransfer(out, false) {
+	if q&islandTransfer != 0 && w.embed.islands.regionScope.HasTextTransferASCII(out) {
 		return false
 	}
 	if q&(islandCommand|islandQualified) != 0 {

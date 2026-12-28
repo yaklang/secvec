@@ -1,5 +1,7 @@
 package fieldplan
 
+import "github.com/yaklang/minirehs/ragel"
+
 // Shared lexical shapes. A complete form alone carries no action.
 const (
 	FilePattern       = `/[a-zA-Z0-9_/.-]*`
@@ -80,3 +82,8 @@ func boundedUnit(u Unit, n int) Unit {
 
 func (u Unit) HasAny(mask Unit) bool { return u&mask != 0 }
 func (u Unit) HasAll(mask Unit) bool { return u&mask == mask }
+
+// UnitClassifiers returns the compiled lexical and opaque token unit classifiers.
+func UnitClassifiers() (lexical, opaque *ragel.ASCIIClassifier) {
+	return unitLexical, unitOpaque
+}

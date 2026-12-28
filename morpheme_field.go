@@ -111,7 +111,7 @@ func completeFieldStats(st *ragel.StreamStats, wireBase int) *ragel.StreamStats 
 
 func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(out ragel.RegionOutput, foldedRaw []byte, mode morpheme.InputMode, wireBase int, words *morpheme.IdentifierField) bool {
 	if wireBase == 0 {
-		return morpheme.ProveRegionLimits(out, mode, true, words, false)
+		return w.embed.islands.regionScope.ProveLimits(out, mode, true, words, false)
 	}
 	return morpheme.ProveFieldLimits(foldedRaw, mode, nil, nil, words, false)
 }
@@ -339,7 +339,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	urlValue := f.loc == LocQuery || m.container == httpForm
 	if gate.transfer && st.BytesTotal == width && st.HighBytes == 0 && st.Backslashes == 0 {
 		if st.URLEncBytes == 0 && !st.HasDecoded && st.RawByteMask[0]&(1<<'+'|1<<'/'|1<<'='|1<<'%') == 0 {
-			gate.transfer = morpheme.MayHaveRegionTextTransfer(out, false)
+			gate.transfer = w.embed.islands.regionScope.HasTextTransferASCII(out)
 		} else if urlValue && st.SingleLayerURL && st.HasDecoded &&
 			st.NormHighBytes == 0 && width <= 3*morpheme.MaxTransferToken {
 			if b, ok := w.fieldViews(m).textRegion(out, true); ok && len(b) == st.NormLen {
@@ -446,7 +446,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		// diagnostic activation mask when it has an external consumer.
 		var limitOK bool
 		if wireBase == 0 {
-			limitOK = morpheme.ProveRegionLimits(out, mode, true, nil, diagEntry == nil)
+			limitOK = w.embed.islands.regionScope.ProveLimits(out, mode, true, nil, diagEntry == nil)
 		} else {
 			limitOK = morpheme.ProveFieldLimits(foldedRaw, mode, nil, nil, nil, diagEntry == nil)
 		}
@@ -468,7 +468,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			o.ws = morpheme.NewWorkspace()
 		}
 		if wireBase == 0 {
-			if morpheme.DeclaredRegionOverflows(o.ws, out, mode, true, nil, w.committedFormOutput(m, out)) {
+			if o.regionScope.DeclaredOverflows(o.ws, out, mode, true, nil, w.committedFormOutput(m, out)) {
 				c.islandOverflow = true
 			}
 		} else {
@@ -544,7 +544,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			if o.ws == nil {
 				o.ws = morpheme.NewWorkspace()
 			}
-			if morpheme.DeclaredRegionOverflows(o.ws, out, mode, true, words, w.committedFormOutput(m, out)) {
+			if o.regionScope.DeclaredOverflows(o.ws, out, mode, true, words, w.committedFormOutput(m, out)) {
 				c.islandOverflow = true
 			}
 			return observedWS

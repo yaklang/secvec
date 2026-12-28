@@ -68,7 +68,7 @@ func TestSQLSyntaxFoldBounds(t *testing.T) {
 	}
 	for _, n := range []string{"3", "19", "208", "7204"} {
 		x := "13 ORDER BY " + n + " DESC"
-		if !interruptedSQL.Match([]byte(x+" --")) || interruptedSQL.Match([]byte(x+" -- more")) {
+		if !secVecSQLExprPlan.MatchInterruptedSQL([]byte(x+" --")) || secVecSQLExprPlan.MatchInterruptedSQL([]byte(x+" -- more")) {
 			t.Errorf("invalid ordinal boundary %s", n)
 		}
 	}

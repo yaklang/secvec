@@ -22,6 +22,7 @@ type graphQuery struct {
 	phase, depth, n             int
 	start, size                 int
 	used, escape, selectionOnly bool
+	name                        [64]byte
 }
 
 // Positive tokens below 128 represent required punctuation.
@@ -60,11 +61,14 @@ func (q *graphQuery) consume(c *ragel.ActionCtx, b byte) bool {
 		if q.n >= 64 || q.n == 1 && b == '_' && c.PrevByte() == '_' {
 			return false
 		}
-		if q.phase == graphReference && (q.n >= q.size || q.start+q.n >= len(c.TrackBytes()) || c.TrackBytes()[q.start+q.n] != b) {
+		if q.phase == graphReference && (q.n >= q.size || q.name[q.n] != b) {
 			return false
 		}
-		if q.n == 0 && q.phase == graphVariable {
-			q.start = c.MatchStart()
+		if q.phase == graphVariable {
+			if q.n == 0 {
+				q.start = c.MatchStart()
+			}
+			q.name[q.n] = b
 		}
 		q.n++
 		return true

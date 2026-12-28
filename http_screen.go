@@ -303,7 +303,7 @@ func screenURLOutput(value string, out ragel.RegionOutput, sameRawValue bool, do
 	literal = value
 	var layer ragel.PercentProjection
 	if sameRawValue && out.Width() > 0 && out.Width() <= len(scratch) {
-		layer = containerPlan.ProjectRegion(scratch[:0], out)
+		layer = out.EvalPercent(containerPlan, scratch[:0])
 	} else {
 		layer = containerPlan.Project(scratch[:0], unsafeStrBytes(value), nil)
 	}

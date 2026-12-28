@@ -736,7 +736,9 @@ func (w *HTTPRegionWorkspace) dispatchRegionOutput(out ragel.RegionOutput) {
 		w.commitFastScalarOutput(out, cls)
 		return
 	}
+	w.embed.islands.regionScope.Enter(out)
 	w.receiveFn(out)
+	w.embed.islands.regionScope.Leave()
 }
 
 func (w *HTTPRegionWorkspace) commitFastScalarOutput(out ragel.RegionOutput, cls ragel.ScalarClass) {
@@ -1226,6 +1228,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 				if err = w.beginFields(opts); err != nil {
 					return err
 				}
+				w.embed.islands.regionScope.Begin(len(b.slots))
 				w.scanner.EnableArena()
 				if arenaReuse {
 					w.scanner.ReuseUnobservedRegions()
@@ -1300,6 +1303,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			if pinned {
 				_, err = w.scanner.PushCommitted(i)
 			} else if w.context.screen && loc != LocPath && loc != LocCookie {
+				w.embed.islands.regionScope.Bind(i, raw)
 				if fm.quotedRecord && !w.legacyJSONStrings && loc == LocBody && fm.container == httpJSON &&
 					fm.component == httpValueOnly && !fm.filename && !fm.literal && !fm.broken && !fm.conflict &&
 					!fm.overflow && !fm.truncated && !fm.noTrack && !fm.identifier && len(raw) == len(b.slots[i].value) {
@@ -1308,6 +1312,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 					_, err = w.scanner.PushLiteralPlus(i, raw)
 				}
 			} else {
+				w.embed.islands.regionScope.Bind(i, raw)
 				_, err = w.scanner.Push(i, raw)
 			}
 			if err != nil {
@@ -1321,6 +1326,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 	var err error
 	if started {
 		st, finishErr := w.scanner.Finish()
+		w.embed.islands.regionScope.Clear()
 		nonFastScanned := st.Scanned - st.FastScalars
 		totalNonFast := preBatchedFields + nonFastScanned
 		b.stats.BatchedFields += totalNonFast

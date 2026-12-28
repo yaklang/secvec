@@ -3,8 +3,6 @@
 package secvec
 
 import (
-	"bytes"
-
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -153,15 +151,4 @@ func verifiedORMQuery(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.
 		return false
 	}
 	return true
-}
-
-func (views *fieldProjections) isVerifiedORMQueryView(data []byte, isJSON bool) bool {
-	if isJSON && bytes.IndexByte(data, '\\') >= 0 {
-		var jsonBuf [4096]byte
-		unesc, ok := views.json(data, jsonBuf[:0], true)
-		if ok {
-			return isVerifiedORMQueryBytesOpts(unesc, false)
-		}
-	}
-	return isVerifiedORMQueryBytesOpts(data, false)
 }

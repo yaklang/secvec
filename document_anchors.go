@@ -52,3 +52,12 @@ func (need documentDemand) atOrigin(sc *ragel.Scratch, decoded bool, data []byte
 	}
 	return documentDemand(independentDocumentHead.Read(data[start:]))&need != 0
 }
+
+func (need documentDemand) atOriginCtx(ctx *ragel.ActionCtx, start int) bool {
+	if sc := ctx.Scratch(); sc != nil {
+		if ok, known := need.anchored(sc.ProjectLiterals(ctx.Track(), ctx.TrackLen())); known {
+			return ok
+		}
+	}
+	return documentDemand(independentDocumentHead.ReadTrackFrom(ctx, start))&need != 0
+}

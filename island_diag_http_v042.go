@@ -337,12 +337,12 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 	if useRegion && hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
 		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
 			if words == nil {
-				if mask, ok := morpheme.ActivateRegion(islandIdentifiers, out, false, nil, false, islandActivation, nil, nil); ok {
+				if mask, ok := islandIdentifiers.ActivateOutput(out, false, nil, false, islandActivation, nil, nil); ok {
 					return LampMask(mask)
 				}
 				return AllLampsMask
 			}
-			if projected, ok := morpheme.BeginRegionActivation(islandIdentifiers, out, false, o.wordBuffer(), o.lexemeWork); ok {
+			if projected, ok := islandIdentifiers.BeginOutput(out, false, o.wordBuffer(), o.lexemeWork); ok {
 				*words = projected
 				words.RequestJSONKeys(islandJSONKeys, false)
 				mask, ok := words.Activate(islandActivation, nil, nil)
@@ -359,7 +359,7 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 			st.URLEncBytes == 0 && st.Backslashes > 0 && !maskHas(&st.NormByteMask, '\\')
 		if (form || record) && st.HasDecoded && st.NormLen > 0 && out.Length(ragel.TrackDecoded) == st.NormLen {
 			if words != nil {
-				if projected, ok := morpheme.BeginRegionActivation(islandIdentifiers, out, true, o.wordBuffer(), o.lexemeWork); ok {
+				if projected, ok := islandIdentifiers.BeginOutput(out, true, o.wordBuffer(), o.lexemeWork); ok {
 					*words = projected
 					words.RequestJSONKeys(islandJSONKeys, false)
 					mask, ok := words.Activate(islandActivation, nil, nil)
@@ -368,7 +368,7 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 					}
 					return LampMask(mask)
 				}
-			} else if mask, ok := morpheme.ActivateRegion(islandIdentifiers, out, true, nil, false, islandActivation, nil, nil); ok {
+			} else if mask, ok := islandIdentifiers.ActivateOutput(out, true, nil, false, islandActivation, nil, nil); ok {
 				return LampMask(mask)
 			}
 		}
@@ -406,10 +406,10 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 	var mask uint32
 	var ok bool
 	if words == nil {
-		mask, ok = morpheme.ActivateRegion(islandIdentifiers, out, false, jsonKeys, quoted, islandActivation, islandSymbolPlan(mode), sink)
+		mask, ok = islandIdentifiers.ActivateOutput(out, false, jsonKeys, quoted, islandActivation, islandSymbolPlan(mode), sink)
 	} else {
 		var projected morpheme.IdentifierField
-		projected, ok = morpheme.BeginRegionActivation(islandIdentifiers, out, false, o.wordBuffer(), o.lexemeWork)
+		projected, ok = islandIdentifiers.BeginOutput(out, false, o.wordBuffer(), o.lexemeWork)
 		if ok {
 			*words = projected
 			if jsonKeys != nil {

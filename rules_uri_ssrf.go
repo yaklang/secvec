@@ -149,18 +149,17 @@ func (m *uriSSRFModule) Register(b *ragel.Builder) {
 
 	// The register stores one separator per track. Multiple separators
 	// need the preceding span closed in action order.
-	observe := func(ctx *ragel.ActionCtx) {
-		u := ctx.TrackState(subs.uriAuth).(*uriAuthTrackState)
-		u.pending(ctx)
-		u.begin(ctx, ctx.MatchEnd())
+	observe := func(seed bool) func(*ragel.ActionCtx) {
+		return func(ctx *ragel.ActionCtx) {
+			u := ctx.TrackState(subs.uriAuth).(*uriAuthTrackState)
+			u.pending(ctx)
+			u.begin(ctx, ctx.MatchEnd(), seed)
+		}
 	}
-	for _, expr := range []ragel.Expr{
-		b.GuardPrevInSet(wordByteMask, b.Lit("://")),
-		ciLitGroup(b, "http:\\", "http:/\\", "https:\\", "https:/\\"),
-		b.GuardPrevBoundary(openAuthPrevMask, b.Lit("//")),
-	} {
-		b.CaptureEndOrCall(first, expr, observe)
-	}
+	// "://" and "//" never end with '\\', so pending() always has seed=false.
+	b.CaptureEndOrCall(first, b.GuardPrevInSet(wordByteMask, b.Lit("://")), observe(false))
+	b.CaptureEndOrCall(first, b.GuardPrevBoundary(openAuthPrevMask, b.Lit("//")), observe(false))
+	b.OnMatch(ciLitGroup(b, "http:\\", "http:/\\", "https:\\", "https:/\\"), observe(true))
 }
 
 const (
@@ -219,10 +218,10 @@ func (u *uriAuthTrackState) Step(*ragel.ActionCtx, byte) bool { return false }
 
 func (u *uriAuthTrackState) pending(ctx *ragel.ActionCtx) {
 	if end := ctx.Reg(u.first); !u.active && end > 0 {
-		u.begin(ctx, int(end))
+		u.begin(ctx, int(end), false)
 	}
 }
-func (u *uriAuthTrackState) begin(ctx *ragel.ActionCtx, end int) {
+func (u *uriAuthTrackState) begin(ctx *ragel.ActionCtx, end int, seed bool) {
 	live := u.active && u.consume(ctx, end-1)
 	u.Reset()
 	u.active = true
@@ -230,14 +229,13 @@ func (u *uriAuthTrackState) begin(ctx *ragel.ActionCtx, end int) {
 	if live {
 		u.start--
 	}
-	u.seed = ctx.TrackBytes()[end-1] == '\\'
+	u.seed = seed
 }
 
 func (u *uriAuthTrackState) consume(ctx *ragel.ActionCtx, end int) bool {
 	u.active = false
 	storage := &u.spelling
-	b := ctx.TrackBytes()[u.start:max(u.start, end)]
-	f := authoritySyntax.Read(b, storage[:], u.seed)
+	f := authoritySyntax.ReadTrackSpan(ctx, u.start, max(u.start, end), storage[:], u.seed)
 	if f.Abandoned {
 		return false
 	}
@@ -263,7 +261,7 @@ func (u *uriAuthTrackState) consume(ctx *ragel.ActionCtx, end int) bool {
 func (u *uriAuthTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	u.pending(ctx)
 	if u.active {
-		u.consume(ctx, len(ctx.TrackBytes()))
+		u.consume(ctx, ctx.TrackLen())
 	}
 }
 
@@ -347,7 +345,12 @@ func (u *uriRedirTrackState) read(tb []byte) bool {
 func (u *uriRedirTrackState) project(tb []byte, index *ragel.FieldPositions) bool {
 	r := redirectTerms.StartIndexed(u.buf[:], index)
 	r.Feed(tb, true)
-	x := r.Facts()
+	return u.commitFacts(r.Facts())
+}
+func (u *uriRedirTrackState) projectTrack(ctx *ragel.ActionCtx, from, to int, index *ragel.FieldPositions) bool {
+	return u.commitFacts(redirectTerms.EvalTrackRange(ctx, from, to, u.buf[:], index))
+}
+func (u *uriRedirTrackState) commitFacts(x ragel.CompactFieldFacts) bool {
 	if x.Status != 0 || x.End < 6 {
 		return false
 	}
@@ -366,8 +369,8 @@ func (u *uriRedirTrackState) project(tb []byte, index *ragel.FieldPositions) boo
 
 // Only completed track envelopes can exclude a spelling before
 // activating the localized grammar. Missing facts request all projections.
-func redirectInput(ctx *ragel.ActionCtx, capacity int) ([]byte, uint64) {
-	b := ctx.TrackBytes()
+func redirectInput(ctx *ragel.ActionCtx, capacity int) (int, int, uint64) {
+	from, to := 0, ctx.TrackLen()
 	t, mask, known := ctx.TrackEnvelope()
 	low := ^uint64(0)
 	if mask != nil && mask[0] != 0 {
@@ -375,29 +378,29 @@ func redirectInput(ctx *ragel.ActionCtx, capacity int) ([]byte, uint64) {
 	}
 	if known {
 		if t.TrimSpaces > 2 || t.TrimNewlines > 0 {
-			return nil, low
+			return 0, 0, low
 		}
-		b = b[t.FirstNonWS : t.LastNonWS+1]
+		from, to = t.FirstNonWS, t.LastNonWS+1
 		// No three blanks can be interior. Runs long enough to collapse
 		// must therefore include a tab, vertical tab or form feed.
-		if len(b) > capacity && low&(1<<'\t'|1<<'\v'|1<<'\f') == 0 {
-			return nil, low
+		if to-from > capacity && low&(1<<'\t'|1<<'\v'|1<<'\f') == 0 {
+			return 0, 0, low
 		}
 		if low&(1<<'?'|1<<'=') == 0 && t.FirstByte != '/' && t.FirstByte|32 != 'h' {
-			return nil, low
+			return 0, 0, low
 		}
 	}
-	return b, low
+	return from, to, low
 }
 
 // A simple HTTP prefix has already been accepted by the prefix machine
 // and its authority was closed by the preceding track observer. The same
 // committed spelling can satisfy the short reference rules. A pending or
 // different view never provides negative evidence for a key or suffix.
-func (u *uriRedirTrackState) useLeadingAuthority(ctx *ragel.ActionCtx, b []byte, low uint64) bool {
+func (u *uriRedirTrackState) useLeadingAuthority(ctx *ragel.ActionCtx, spanLen int, low uint64) bool {
 	f := &u.spec.flags
 	const ws = 1<<' ' | 1<<'\t' | 1<<'\r' | 1<<'\n' | 1<<'\v' | 1<<'\f'
-	if len(b) != len(ctx.TrackBytes()) || len(b) > len(u.buf) || low&ws != 0 ||
+	if spanLen != ctx.TrackLen() || spanLen > len(u.buf) || low&ws != 0 ||
 		!ctx.Flag(f.uriSchemeHTTP) || ctx.Flag(f.openRedirHint) || ctx.Flag(f.redirQueryProto) {
 		return false
 	}
@@ -421,7 +424,7 @@ func (u *uriRedirTrackState) useLeadingAuthority(ctx *ragel.ActionCtx, b []byte,
 		if ctx.Flag(f.docConfigSlug) && !ctx.Flag(f.docSlugCritTarget) {
 			ctx.SetFlag(f.publicDocConfigSlugURL)
 		}
-		if a.qualified && len(b) >= 12 && len(b) <= 384 {
+		if a.qualified && spanLen >= 12 && spanLen <= 384 {
 			ctx.SetFlag(f.cleanDangerRedirCandidate)
 		}
 	}
@@ -433,13 +436,14 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	if !ctx.Flag(f.urlAuthCue) && !ctx.Flag(f.openRedirHint) {
 		return
 	}
-	tb, low := redirectInput(ctx, len(u.buf))
+	from, to, low := redirectInput(ctx, len(u.buf))
+	spanLen := to - from
 	const trim = 1<<' ' | 1<<'\t' | 1<<'\n' | 1<<'\v' | 1<<'\f' | 1<<'\r'
-	if u.useLeadingAuthority(ctx, tb, low) {
+	if u.useLeadingAuthority(ctx, spanLen, low) {
 		return
 	}
 	var index ragel.FieldPositions
-	if len(tb) < 6 || len(tb) > len(u.buf) && low&trim == 0 || !u.project(tb, &index) {
+	if spanLen < 6 || spanLen > len(u.buf) && low&trim == 0 || !u.projectTrack(ctx, from, to, &index) {
 		return
 	}
 	s := u.buf[:u.n]

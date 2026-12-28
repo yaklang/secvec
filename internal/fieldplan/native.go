@@ -86,3 +86,16 @@ func NativeNames() string {
 }
 
 func NativeGroups() [len(nativeGroups)]NativeGroup { return nativeGroups }
+
+// NativeClassifier returns the compiled native program name classifier.
+func NativeClassifier() *ragel.ASCIIClassifier { return nativeLexical }
+
+// NativeRoleID returns the bit index in NativeClassifier for role, or -1.
+func NativeRoleID(role string) int {
+	for i, g := range nativeGroups {
+		if g.Role == role {
+			return i
+		}
+	}
+	return -1
+}

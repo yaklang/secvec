@@ -78,7 +78,7 @@ func interruptAt(raw []byte, i int, padded bool) (proof scalarProof, start, end 
 				continue
 			}
 			head := trimScalar(b[:j])
-			if len(head) < 6 || !interruptedSQL.Match(b[:j+2]) {
+			if len(head) < 6 || !secVecSQLExprPlan.MatchInterruptedSQL(b[:j+2]) {
 				return
 			}
 			if head[len(head)-1] != b[0] {

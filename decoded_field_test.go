@@ -34,7 +34,11 @@ func TestDecodedGenreMatchesPrefix(t *testing.T) {
 					t.Fatalf("no decoded track for %s", prefix)
 				}
 				var semi, delims, spaces, high int
-				for _, c := range norm[:min(len(norm), genreCapLimit(norm))] {
+				capLimit := 640
+				if len(norm) > 640 && (norm[0] == '/' || norm[0] == '#' || norm[0] == '<') {
+					capLimit = 1500
+				}
+				for _, c := range norm[:min(len(norm), capLimit)] {
 					switch c {
 					case ';':
 						semi++

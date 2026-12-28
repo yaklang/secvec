@@ -52,10 +52,13 @@ func (m *docContextModule) scalarPredicates(b *ragel.Builder) {
 			if c.InCodeFence() {
 				return
 			}
-			v := c.TrackBytes()
-			if i == 2 && !jsonDigit(v[0]) && v[0] != '\'' && v[0] != '"' ||
-				i == 3 && !(jsonDigit(v[0]) && jsonDigit(v[1])) {
-				return
+			if i >= 2 {
+				lb := c.Lookbehind(i)
+				if len(lb) != i ||
+					i == 2 && !jsonDigit(lb[0]) && lb[0] != '\'' && lb[0] != '"' ||
+					i == 3 && !(jsonDigit(lb[0]) && jsonDigit(lb[1])) {
+					return
+				}
 			}
 			c.RestartDFA(id)
 		})
@@ -80,8 +83,10 @@ func (m *docContextModule) scalarPredicates(b *ragel.Builder) {
 	positions := compile("bound_ordinals", `(?i:`+gap+`by`+gap+ordinalList+ws+`(?:--|#)[+ \t]*)`, 128)
 	b.OnMatch(b.GuardNotInFence(b.GuardOffsetBelow(9, b.AnyLitI("' order", "' group", "\" order", "\" group"))), func(c *ragel.ActionCtx) {
 		i := c.MatchStart()
-		if i > 0 && i <= 8 && isAllDigits(string(c.TrackBytes()[:i])) {
-			c.RestartDFA(positions)
+		if i > 0 && i <= 8 {
+			if lb := c.Lookbehind(i); len(lb) == i && allASCIIDigits(lb) {
+				c.RestartDFA(positions)
+			}
 		}
 	})
 
@@ -91,8 +96,10 @@ func (m *docContextModule) scalarPredicates(b *ragel.Builder) {
 	parenthesized := compile("bound_grouped", ws+grouped+ws+op+ws+grouped+comment, 64)
 	b.OnMatch(b.GuardNotInFence(b.GuardOffsetBelow(10, b.AnyLitI(")and", ")or", ")xor"))), func(c *ragel.ActionCtx) {
 		i := c.MatchStart()
-		if i > 1 && i <= 9 && c.TrackBytes()[0] == '(' && isAllDigits(string(c.TrackBytes()[1:i])) {
-			c.RestartDFA(parenthesized)
+		if i > 1 && i <= 9 {
+			if lb := c.Lookbehind(i); len(lb) == i && lb[0] == '(' && allASCIIDigits(lb[1:]) {
+				c.RestartDFA(parenthesized)
+			}
 		}
 	})
 }
@@ -120,17 +127,32 @@ func (m *docContextModule) scalarListings(b *ragel.Builder) {
 			if i < 1 || i > 3 {
 				return
 			}
-			v := c.TrackBytes()
-			if v[i-1] == ' ' || v[i-1] == '\t' {
+			lb := c.Lookbehind(i)
+			if len(lb) != i {
+				return
+			}
+			if lb[i-1] == ' ' || lb[i-1] == '\t' {
 				i--
 			}
-			op := v[0]
+			op := lb[0]
 			if i == 1 && (op == '|' || op == ';' || op == '&') ||
-				i == 2 && (op == '|' || op == '&') && v[1] == op {
+				i == 2 && (op == '|' || op == '&') && lb[1] == op {
 				c.RestartDFA(id)
 			}
 		})
 	}
 	listing("dir", "directory_arguments", windows)
 	listing("ls", "listing_arguments", unix)
+}
+
+func allASCIIDigits(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }

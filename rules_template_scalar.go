@@ -5,74 +5,135 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-// A constant operation alone carries no template semantics. Match only
-// corresponding delimiters on the same complete scalar. Never attach a
-// suffix to a display placeholder, or borrow an opener from a document.
-type templateFrameKind uint8
+var secVecTemplateExprPlan = compileSecVecTemplateExprPlan()
 
-const (
-	tmplFrameExpr templateFrameKind = iota
-	tmplFrameDoubleBrace
-	tmplFrameStmtTag
-	tmplFrameAngleAssign
-)
+func compileSecVecTemplateExprPlan() *ragel.TemplateExprPlan {
+	unitLex, _ := fieldplan.UnitClassifiers()
+	shellCls, shellMask := fieldplan.ProgramClassifierForRole("shell")
+	winCls, winMask := fieldplan.ProgramClassifierForRole("windows")
 
-func templateBodyKind(b []byte, converted bool) (body []byte, kind templateFrameKind, ok bool) {
-	if len(b) < 5 {
-		return
-	}
-	// Thymeleaf expression preprocessing wrapper: __${...}__ / __*{...}__ / __@{...}__
-	if len(b) >= 9 && b[0] == '_' && b[1] == '_' && b[len(b)-2] == '_' && b[len(b)-1] == '_' {
-		inner := trimScalar(b[2 : len(b)-2])
-		if len(inner) >= 5 && (inner[0] == '$' || inner[0] == '*' || inner[0] == '@') && inner[1] == '{' && inner[len(inner)-1] == '}' {
-			return trimScalar(inner[2 : len(inner)-1]), tmplFrameExpr, true
-		}
-	}
-	n := len(b)
-	switch string(b[:2]) {
-	case "{{":
-		if string(b[n-2:]) == "}}" {
-			return trimScalar(b[2 : n-2]), tmplFrameDoubleBrace, true
-		}
-	case "${", "#{", "%{", "*{", "@{":
-		if b[n-1] == '}' {
-			return trimScalar(b[2 : n-1]), tmplFrameExpr, true
-		}
-	case "D{":
-		if converted && b[n-1] == '}' {
-			return trimScalar(b[2 : n-1]), tmplFrameExpr, true
-		}
-	case "{%":
-		if converted && n >= 10 && sliceHasPrefixASCII(b, "{%25") && sliceHasSuffixASCII(b, "%25}") {
-			inner := trimScalar(b[4 : n-4])
-			if otIndexAt(inner, "%25}") < 0 {
-				return inner, tmplFrameStmtTag, true
-			}
-			return
-		}
-		if string(b[n-2:]) == "%}" {
-			inner := trimScalar(b[2 : n-2])
-			if otIndexAt(inner, "%}") < 0 {
-				return inner, tmplFrameStmtTag, true
-			}
-		}
-	case "@(":
-		if b[n-1] == ')' {
-			return trimScalar(b[2 : n-1]), tmplFrameExpr, true
-		}
-	case "<%":
-		if string(b[n-2:]) == "%>" {
-			if b[2] == '=' || b[2] == '-' {
-				return trimScalar(b[3 : n-2]), tmplFrameExpr, true
-			}
-			return trimScalar(b[2 : n-2]), tmplFrameStmtTag, true
-		}
-	case "<#":
-		if b[n-1] == '>' && sliceHasPrefixASCII(b, "<#assign") && n > 9 && trimWSLUT[b[8]] && findByte(b[2:n-1], '>') < 0 {
-			return trimScalar(b[8 : n-1]), tmplFrameAngleAssign, true
-		}
-	}
-	return
+	return ragel.CompileTemplateExprPlan(ragel.TemplateExprSpec{
+		MaxBytes:            maxNumericView,
+		FoldPlan:            scalarFoldPlan,
+		ScriptPlan:          scriptLocal,
+		UnitClassifier:      unitLex,
+		UnitNativeNameBit:   uint64(fieldplan.UnitNativeName),
+		UnitOpBit:           uint64(fieldplan.UnitOperation),
+		UnitFileBit:         uint64(fieldplan.UnitFile),
+		EchoWord:            "echo",
+		ShellPipeCmds:       []string{"sh", "bash", "dash", "ash", "zsh", "ksh", "/bin/sh", "/bin/bash"},
+		ShellReaderCmds:     []string{"cat", "head", "tail", "nl", "more", "less"},
+		ShellTransferCmds:   []string{"curl", "wget"},
+		AngleAssignKw:       "assign",
+		PrintWrapFunc:       "print",
+		DoubleBraceRoots:    []string{"config", "settings", "request", "self", "session"},
+		ExprOnlyRoots:       []string{"session"},
+		StmtSoloWords:       []string{"debug", "csrf_token"},
+		StmtConvertedSolo:   []string{"config", "settings", "self"},
+		StmtImportKw:        "import",
+		StmtFromKw:          "from",
+		StmtTagKw:           "templatetag",
+		StmtTagArgs:         []string{"openblock", "openvariable", "closeblock", "closevariable"},
+		StmtLoadKw:          "load",
+		StmtStringVerbs:     []string{"now", "extends"},
+		StmtIncludeKw:       "include",
+		StmtIncludePrefixes: []string{"/etc/", "/proc/", "file://"},
+		DBPrefixes:          []string{"#blockHelperMissing", "lookup this ", "log "},
+		DBExact:             []string{"log"},
+		DBLookupTriggerPref: []string{"lookup ", "#with "},
+		DBLookupWord:        "lookup",
+		DBLookupTargets:     []string{`"constructor"`, `'constructor'`, `"__proto__"`, `'__proto__'`},
+		DBCallPrefix:        "call .",
+		DBPrintfPrefix:      "printf ",
+		HashTokens:          []string{"MethodAccessor", "_memberAccess", "#request.getSession"},
+		BuiltinExact:        []string{"eval", "interpret"},
+		BuiltinPrefixes:     []string{"new(", "eval(", "interpret("},
+		SpaceShellPrefix:    "run ",
+		PropPairs: []ragel.TemplatePropPair{
+			{Obj: "pageContext", Prop: "request", ExcludeMember: []string{"contextPath", "locale", "requestURI", "scheme", "serverName"}},
+			{Obj: "_self", Prop: "env"},
+			{Obj: "pageContext", Prop: "servletContext"},
+			{Obj: "pageContext", Prop: "session"},
+			{Obj: "request", Prop: "environ", ExactLen3: true},
+			{Obj: "request", Prop: "application", ExactLen3: true},
+			{Obj: "request", Prop: "args", ExactLen3: true},
+			{Obj: "request", Prop: "cookies", ExactLen3: true},
+			{Obj: "request", Prop: "user", ExactLen3: true},
+			{Obj: "process", Prop: "env", ExactLen3: true},
+			{Obj: "os", Prop: "environ", ExactLen3: true},
+			{Obj: "self", Prop: "class", ExactLen3: true},
+		},
+		RootOrMemberWords:     []string{"applicationScope"},
+		DotProp2Words:         []string{"data_model", "globals", "main"},
+		ParamRootWord:         "param",
+		AnyIdentMembers:       []string{"__class__", "__globals__", "__builtins__"},
+		ConfigRoots:           []string{"config", "settings"},
+		ConfigNoArgMethods:    []string{"items", "keys", "values"},
+		ConfigGetMethod:       "get",
+		SensitiveKeyWords:     []string{"secret", "password", "credentials", "token"},
+		SensitiveKeyPairLeft:  "private",
+		SensitiveKeyPairRight: "key",
+		DynCtorWord:           "constructor",
+		ReturnKw:              "return",
+		ProcessWord:           "process",
+		EnvWord:               "env",
+		ProcessSpec: ragel.TemplateProcessSpec{
+			SpawnReceivers: []string{"child_process", "process"},
+			SpawnFuncs:     []string{"spawn", "spawnSync", "execFile", "execFileSync"},
+			SubprocObj:     "subprocess",
+			SubprocFuncs:   []string{"run", "call", "check_call", "check_output", "Popen"},
+			ShellArgKey:    "shell",
+			ShellArgVal:    "true",
+			DirectPairs: [][2]string{
+				{"os", "system"}, {"os", "popen"}, {"os", "execute"},
+				{"child_process", "exec"}, {"child_process", "execSync"},
+			},
+			ShellProgCls:  shellCls,
+			ShellProgMask: shellMask,
+			WinProgCls:    winCls,
+			WinProgMask:   winMask,
+			ShellFlag:     "-c",
+			WinFlag:       "/c",
+		},
+		LauncherSpec: ragel.TemplateLauncherSpec{
+			BareFuncs:        []string{"exec", "system", "popen"},
+			ModuleName:       "os",
+			ModuleLoader:     "__import__",
+			ModuleMethods:    []string{"system", "popen", "execute"},
+			DirectPairs:      [][2]string{{"io", "popen"}, {"kernel", "system"}},
+			ExecMethods:      []string{"exec", "execSync"},
+			ExecModule:       "child_process",
+			ExecLoader:       "require",
+			RuntimeClass:     "Runtime",
+			RuntimeGetter:    "getRuntime",
+			RuntimeExec:      "exec",
+			ForNameFunc:      "forName",
+			RuntimeFullName:  "java.lang.Runtime",
+			TypeWrapperFunc:  "T",
+			RuntimePkg1:      "java",
+			RuntimePkg2:      "lang",
+			StringExecMethod: "execute",
+		},
+		NewKw: "new",
+		ReflectPkgs: []ragel.TemplateReflectPkg{
+			{Pkg1: "java", Pkg2: "net"},
+			{Pkg1: "java", Pkg2: "io"},
+			{Pkg1: "java", Pkg2: "nio"},
+			{Pkg1: "java", Pkg2: "lang", Classes: []string{"ProcessBuilder", "Runtime", "String"}},
+			{Pkg1: "javax", Pkg2: "script"},
+			{Pkg1: "javax", Pkg2: "naming"},
+		},
+		ToStringMethod:     "toString",
+		DotCallMethods:     []string{"getRealPath", "getSession", "getServletContext"},
+		ClassInspectObj:    "class",
+		ClassInspectMethod: "inspect",
+		BeansGetObj:        "beans",
+		BeansGetMethod:     "get",
+	})
+}
+
+func templateProduct(b []byte, min int) bool {
+	return secVecTemplateExprPlan.EvalProductBytes(b, min)
 }
 
 func productOperand(b []byte, min int, quoted bool) bool {
@@ -83,37 +144,13 @@ func productOperand(b []byte, min int, quoted bool) bool {
 	return len(b) >= min && len(b) <= 10 && fieldplan.TokenUnit(b).HasAny(fieldplan.UnitDecimal)
 }
 
-func templateProduct(b []byte, min int) bool {
-	b = trimScalar(b)
-	// Unwrap single outer grouping `(a*b)` or nested `${a*b}` or `print(a*b)`
-	if len(b) >= 5 && b[0] == '(' && b[len(b)-1] == ')' {
-		b = trimScalar(b[1 : len(b)-1])
-	} else if len(b) >= 6 && (b[0] == '$' || b[0] == '#') && b[1] == '{' && b[len(b)-1] == '}' {
-		b = trimScalar(b[2 : len(b)-1])
-	} else if len(b) >= 9 && sliceHasPrefixASCII(b, "print(") && b[len(b)-1] == ')' {
-		b = trimScalar(b[6 : len(b)-1])
-	}
-	left, right, found := takeOperand(b, '*')
-	return found && (productOperand(left, min, false) && productOperand(right, min, min == 1) ||
-		min == 1 && productOperand(left, min, true) && productOperand(right, min, false))
-}
-
-func hasFoldableTemplateByte(b []byte) bool {
-	for _, c := range b {
-		if c >= 0x80 || c == '\r' {
-			return true
-		}
-	}
-	return false
-}
-
 func templateScalarCandidate(ctx *ragel.ActionCtx) bool {
 	tr := ctx.Track()
 	if tr == ragel.TrackBase64 {
 		return false
 	}
-	b := ctx.TrackBytes()
-	if len(b) < 5 || len(b) > maxNumericView {
+	rawLen := ctx.TrackLen()
+	if rawLen < 5 || rawLen > maxNumericView {
 		return false
 	}
 	st := ctx.Stats()
@@ -121,121 +158,62 @@ func templateScalarCandidate(ctx *ragel.ActionCtx) bool {
 	if tr == ragel.TrackDecoded {
 		m = &st.NormByteMask
 	}
-	b = trimScalar(b)
-	n := len(b)
-	if n < 5 {
+	b0, b1, bn2, last, n, ok := ctx.TrimEdgeBytes()
+	if !ok || n < 5 {
 		return false
 	}
 	if (m[2]|m[3]) != 0 || m[0]&(1<<'\r') != 0 {
-		switch b[0] {
+		switch b0 {
 		case '{', '$', '#', '%', '*', '@', '<', '_':
 			return true
 		}
-		return b[0] >= 0x80
+		return b0 >= 0x80
 	}
-	last := b[n-1]
-	switch b[0] {
+	switch b0 {
 	case '{':
-		return (b[1] == '{' || b[1] == '%') && last == '}'
+		return (b1 == '{' || b1 == '%') && last == '}'
 	case '$', '#', '%', '*':
-		return b[1] == '{' && last == '}'
+		return b1 == '{' && last == '}'
 	case '@':
-		return b[1] == '{' && last == '}' || b[1] == '(' && last == ')'
+		return b1 == '{' && last == '}' || b1 == '(' && last == ')'
 	case '<':
-		return (b[1] == '%' || b[1] == '#') && last == '>'
+		return (b1 == '%' || b1 == '#') && last == '>'
 	case '_':
-		return n >= 9 && b[1] == '_' && b[n-2] == '_' && last == '_'
+		return n >= 9 && b1 == '_' && bn2 == '_' && last == '_'
 	}
 	return false
 }
 
-// Only a private, whole expression may use compatibility punctuation.
-// A successful projection is positive evidence, never a data exception.
+func mapTemplateExprKind(k ragel.TemplateExprKind) string {
+	switch k {
+	case ragel.TemplateExprArithmetic:
+		return "template_arithmetic"
+	case ragel.TemplateExprRuntime:
+		return "template_runtime"
+	default:
+		return ""
+	}
+}
+
 func scalarTemplate(b []byte) (string, bool) {
-	if len(b) > maxNumericView {
-		return "", false
-	}
-	b = trimScalar(b)
-	if len(b) < 5 {
-		return "", false
-	}
-	if b[0] < 0x80 {
-		switch b[0] {
-		case '{', '$', '#', '%', '*', '@', '<', '_', 'D':
-		default:
-			return "", false
-		}
-	}
-	if role := templateOperationKind(b, false); role != "" {
-		return role, false
-	}
-	if !hasFoldableTemplateByte(b) {
-		return "", false
-	}
-	var tmp [maxNumericView]byte
-	n := foldScalarSyntax(b, &tmp, false)
-	if n == 0 {
-		return "", false
-	}
-	return templateOperationKind(trimScalar(tmp[:n]), true), true
+	k, converted := secVecTemplateExprPlan.EvalBytes(b)
+	return mapTemplateExprKind(k), converted
 }
 
 func templateOperation(b []byte) string {
-	return templateOperationKind(b, false)
-}
-
-func templateOperationKind(b []byte, converted bool) string {
-	// Thymeleaf __${...}__ preprocessor framing is itself active server-side template preprocessing
-	isPreproc := len(b) >= 9 && b[0] == '_' && b[1] == '_' && b[len(b)-2] == '_' && b[len(b)-1] == '_'
-	expr, kind, ok := templateBodyKind(b, converted)
-	if !ok {
-		return ""
-	}
-	if kind == tmplFrameAngleAssign {
-		// Standalone `<#assign var = expr>` with zero trailing output/template text
-		if lhs, rhs, eq := takeOperand(expr, '='); eq {
-			lhs = trimScalar(lhs)
-			rhs = trimScalar(rhs)
-			if converted && (templateProduct(rhs, 1) || len(rhs) >= 5 && (rhs[0] == '"' || rhs[0] == '\'') && rhs[len(rhs)-1] == rhs[0] && templateProduct(rhs[1:len(rhs)-1], 1)) {
-				return "template_arithmetic"
-			}
-			if templateRuntimeKind(rhs, false, converted) || (fieldplan.TokenUnit(lhs).HasAny(fieldplan.UnitNativeName) && len(rhs) >= 1) {
-				return "template_runtime"
-			}
-		}
-		return ""
-	}
-	if templateProduct(expr, 1) {
-		return "template_arithmetic"
-	}
-	if isPreproc && len(expr) >= 1 {
-		p := browserCode{b: expr}
-		if p.lex() && p.n >= 1 {
-			return "template_runtime"
-		}
-	}
-	if kind == tmplFrameStmtTag {
-		if templateStatementTag(expr, converted) {
-			return "template_runtime"
-		}
-		return ""
-	}
-	if templateRuntimeKind(expr, kind == tmplFrameDoubleBrace, converted) {
-		return "template_runtime"
-	}
-	return ""
+	return mapTemplateExprKind(secVecTemplateExprPlan.EvalOperationBytes(b))
 }
 
 func (d *docContextTrackState) templateScalar(ctx *ragel.ActionCtx) {
 	if !templateScalarCandidate(ctx) {
 		return
 	}
-	role, converted := scalarTemplate(ctx.TrackBytes())
-	switch role {
-	case "template_arithmetic":
+	k, converted := secVecTemplateExprPlan.EvalTrack(ctx)
+	switch k {
+	case ragel.TemplateExprArithmetic:
 		ctx.SetFlag(d.spec.flags.templateProduct)
 		ctx.SetSlotMax(d.spec.slots.arithProbeScore, 90)
-	case "template_runtime":
+	case ragel.TemplateExprRuntime:
 		ctx.SetFlag(d.spec.flags.templateRuntime)
 	default:
 		return

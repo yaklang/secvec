@@ -352,9 +352,9 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 		"rules_uri_ssrf.go":             {"authorityScores", "scoreHostNumbers", "scoreObfuscatedNumericHost", "redirectInput", "useLeadingAuthority", "project", "consume", "OnEOF"},
 		"http_wire_integrity.go":        {"parseFlexibleIPv4"},
 		"http_field_plan.go":            {"cookieListField", "cookieLabel", "isStrictCleanEmailAddr", "isFastZeroSignalIdentifier", "referencePage", "webPrefix"},
-		"rules_launch_assembly.go":      {"commandAssembly", "assemblyFromFacts"},
+		"rules_launch_assembly.go":      {"commandAssembly"},
 		"rules_launch_setting.go":       {"originalLaunch"},
-		"rules_launch_spelling.go":      {"escapedNativeProgram", "markedInvocation"},
+		"rules_launch_spelling.go":      {"escapedNativeProgram"},
 		"field_path_labels.go":          {"filenamePath", "hasUploadDirSegment"},
 		"rules_upload_artifact.go":      {"extensionClasses", "hasTailExecExt", "hasTailPrimaryScriptExt", "tailSafeExtDot"},
 		"payload_embed.go":              {"cleanNumberLiteral", "isStrictCleanNumericScalar"},
@@ -369,7 +369,7 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 		"http_structure.go":             {"verifiedCaption"},
 		"http_structured_doc_verify.go": {"verifiedInertXMLDocument", "verifiedInertCodeConfigSnippet"},
 		"http_template_verify.go":       {"verifiedDeclarativeTemplate"},
-		"http_orm_sql_field.go":         {"verifiedORMQuery", "isVerifiedORMQueryView"},
+		"http_orm_sql_field.go":         {"verifiedORMQuery"},
 		"http_admission_text.go":        {"tagField", "cookieRecordField", "projectAdmission", "labelRoles", "telemetryField", "isStrictCleanClientHintBrandList"},
 	} {
 		f, err := parser.ParseFile(files, path, nil, 0)
@@ -509,7 +509,7 @@ func TestScriptConsumerUsesOneProjection(t *testing.T) {
 	files := token.NewFileSet()
 	paths := map[string]map[string]string{
 		"rules_browser_script.go":    {"read": "Feed", "browserExpression": "read", "browserScriptCandidate": "", "browserFieldCandidate": ""},
-		"rules_browser_component.go": {"componentHTML": "Feed"},
+		"rules_browser_component.go": {"componentHTML": "EvalComponentBytes"},
 	}
 	for path, entries := range paths {
 		f, err := parser.ParseFile(files, path, nil, 0)

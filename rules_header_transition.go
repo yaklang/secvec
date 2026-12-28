@@ -1,17 +1,34 @@
 package secvec
 
 import (
-	"unicode/utf8"
-
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
+
+var secVecHeaderLinePlan = ragel.CompileHeaderLinePlan(ragel.HeaderLineSpec{
+	MinBytes:     5,
+	MaxBytes:     512,
+	AllowXPrefix: true,
+	KnownHeaders: []string{
+		"set-cookie", "location", "refresh", "content-type", "content-length", "content-disposition",
+		"transfer-encoding", "cache-control", "access-control-allow-origin", "content-security-policy",
+		"host", "authorization", "proxy-authorization", "connection", "cookie", "server",
+		"bcc", "cc", "to", "subject", "from", "referer", "user-agent", "accept-language",
+		"injected-log", "injected", "header",
+	},
+	RepeatedAllowedHeaders:  []string{"forwarded", "set-cookie", "location", "refresh", "transfer-encoding", "content-length"},
+	RepeatedAllowedPrefixes: []string{"x-forwarded-", "x-real-", "x-remote-"},
+	MailHeaders:             []string{"to", "cc", "bcc", "from", "subject"},
+	MailMultiHeaders:        []string{"bcc", "cc"},
+	MailAddrHeader:          "to",
+	AuthHeaders:             []string{"authorization", "proxy-authorization"},
+})
 
 // A scalar with a new header is not an HTTP framing error. Keep the
 // prefix, line break, header name and its non-empty value together on a
 // single track. Never promote a break or a header-shaped substring alone.
 func headerTransitionCandidate(c *ragel.ActionCtx) bool {
-	if c.Track() == ragel.TrackBase64 || len(c.TrackBytes()) < 5 || len(c.TrackBytes()) > 512 {
+	if n := c.TrackLen(); c.Track() == ragel.TrackBase64 || n < 5 || n > 512 {
 		return false
 	}
 	m := &c.Stats().RawByteMask
@@ -22,300 +39,20 @@ func headerTransitionCandidate(c *ragel.ActionCtx) bool {
 		(m[0]&(1<<'\n'|1<<'\r'|1<<'\v'|1<<'\f') != 0 || m[3]&(1<<(0xc2&63)|1<<(0xe2&63)) != 0)
 }
 
-func headerTransitionName(name []byte) bool {
-	return headerTransitionNameMode(name, false)
-}
-
 func headerTransitionNameMode(name []byte, allowShortX bool) bool {
-	if allowShortX && len(name) == 1 && (name[0] == 'X' || name[0] == 'x') {
-		return true
-	}
-	if len(name) < 2 || len(name) > 48 || !isASCIIAlphaByte(name[0]) {
-		return false
-	}
-	if len(name) >= 3 && name[0]|32 == 'x' && name[1] == '-' {
-		dash := true
-		for _, c := range name[2:] {
-			if !isASCIIAlphaByte(c) && !jsonDigit(c) && (c != '-' || dash) {
-				return false
-			}
-			dash = c == '-'
-		}
-		return !dash
-	}
-	for _, word := range [...]string{
-		"set-cookie", "location", "refresh", "content-type", "content-length", "content-disposition",
-		"transfer-encoding", "cache-control", "access-control-allow-origin", "content-security-policy",
-		"host", "authorization", "proxy-authorization", "connection", "cookie", "server",
-		"bcc", "cc", "to", "subject", "from", "referer", "user-agent", "accept-language",
-		"injected-log", "injected", "header",
-	} {
-		if eqFoldASCII(name, word) {
-			return true
-		}
-	}
-	return false
+	return secVecHeaderLinePlan.IsKnownName(name, allowShortX)
 }
 
 func hasURLPrefix(b []byte) bool {
-	if sliceHasPrefixASCII(b, "http://") || sliceHasPrefixASCII(b, "https://") {
-		return true
-	}
-	limit := len(b)
-	if limit > 32 {
-		limit = 32
-	}
-	if eq := findByte(b[:limit], '='); eq >= 0 {
-		rest := b[eq+1:]
-		return sliceHasPrefixASCII(rest, "http://") || sliceHasPrefixASCII(rest, "https://")
-	}
-	return false
+	return secVecHeaderLinePlan.HasURLPrefix(b)
 }
 
 func validHeaderValueLine(val []byte) bool {
-	for len(val) > 0 && (val[len(val)-1] == '\n' || val[len(val)-1] == '\r') {
-		val = val[:len(val)-1]
-	}
-	for len(val) != 0 && (val[0] == ' ' || val[0] == '\t') {
-		val = val[1:]
-	}
-	if len(val) == 0 || !utf8.Valid(val) {
-		return false
-	}
-	for _, c := range val {
-		if c < 32 && c != '\t' || c == 127 {
-			return false
-		}
-	}
-	return true
-}
-
-func quotedFilenameHeaderBreak(b []byte) bool {
-	for i := 0; i+10 < len(b) && i < 96; i++ {
-		if (b[i]|32) == 'f' && sliceHasPrefixASCII(b[i:], `filename="`) {
-			q := i + 10
-			for j := q; j < len(b) && j < 192; j++ {
-				if b[j] == '"' {
-					return false
-				}
-				if (b[j] == '\r' || b[j] == '\n') && j > q {
-					nxt := j + 1
-					if b[j] == '\r' && nxt < len(b) && b[nxt] == '\n' {
-						nxt++
-					}
-					tail := b[nxt:]
-					if len(tail) > 0 && tail[len(tail)-1] == '"' {
-						tail = tail[:len(tail)-1]
-					}
-					if len(tail) == 0 {
-						return false
-					}
-					for len(tail) > 0 {
-						ln, rem, _ := takeOperand(tail, '\n')
-						tail = rem
-						name, val, ok := takeOperand(ln, ':')
-						if !ok || !headerTransitionName(name) || !validHeaderValueLine(val) {
-							return false
-						}
-					}
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return secVecHeaderLinePlan.ValidValueLine(val)
 }
 
 func headerTransition(b []byte) bool {
-	if len(b) < 5 || len(b) > 512 {
-		return false
-	}
-	if quotedFilenameHeaderBreak(b) {
-		return true
-	}
-	rest, unusual, brkIdx, authFold, ok := afterHeaderBreakExt(b)
-	if !ok {
-		return false
-	}
-	if authFold {
-		return true
-	}
-	for unusual && (operandStarts(rest, "\u0085") || operandStarts(rest, "\u2028") || operandStarts(rest, "\u2029")) {
-		if operandStarts(rest, "\u0085") {
-			rest = rest[2:]
-		} else {
-			rest = rest[3:]
-		}
-	}
-	rs := rest
-	for len(rs) > 0 && (rs[0] == '\r' || rs[0] == '\n') {
-		rs = rs[1:]
-	}
-	if (operandStarts(rs, "HTTP/1.1 ") || operandStarts(rs, "HTTP/1.0 ")) && len(rs) >= 12 && rs[9] >= '1' && rs[9] <= '5' {
-		return true
-	}
-	return validInjectedHeaderLines(rest, unusual && brkIdx > 0)
-}
-
-func validInjectedHeaderLines(rem []byte, allowShortX bool) bool {
-	hdrs := 0
-	var firstName []byte
-	for len(rem) > 0 {
-		var ln []byte
-		nl := -1
-		for i := 0; i < len(rem); i++ {
-			if rem[i] == '\r' || rem[i] == '\n' {
-				nl = i
-				break
-			}
-		}
-		if nl >= 0 {
-			ln = rem[:nl]
-			nxt := nl + 1
-			if rem[nl] == '\r' && nxt < len(rem) && rem[nxt] == '\n' {
-				nxt++
-			}
-			rem = rem[nxt:]
-		} else {
-			ln, rem = rem, nil
-		}
-		if len(ln) == 0 && len(rem) == 0 && hdrs > 0 {
-			break
-		}
-		name, val, ok := takeOperand(ln, ':')
-		if !ok || !headerTransitionNameMode(name, allowShortX) || !validHeaderValueLine(val) {
-			return false
-		}
-		tName := skipHorizontalWS(name)
-		if hdrs == 0 {
-			firstName = tName
-		} else if eqFoldASCII(tName, string(firstName)) && !isInjectedTrustOrResponseHeader(tName) {
-			return false
-		}
-		hdrs++
-		if hdrs > 3 {
-			return false
-		}
-	}
-	return hdrs >= 1
-}
-
-func isInjectedTrustOrResponseHeader(name []byte) bool {
-	name = skipHorizontalWS(name)
-	if sliceHasPrefixASCII(name, "x-forwarded-") || sliceHasPrefixASCII(name, "x-real-") || sliceHasPrefixASCII(name, "x-remote-") {
-		return headerTransitionName(name)
-	}
-	for _, w := range [...]string{"forwarded", "set-cookie", "location", "refresh", "transfer-encoding", "content-length"} {
-		if eqFoldASCII(name, w) {
-			return true
-		}
-	}
-	return false
-}
-
-func isMailTransitionHeader(name []byte) bool {
-	name = skipHorizontalWS(name)
-	for _, w := range [...]string{"to", "cc", "bcc", "from", "subject"} {
-		if eqFoldASCII(name, w) {
-			return true
-		}
-	}
-	return false
-}
-
-func afterHeaderBreakExt(b []byte) (rest []byte, unusual bool, brkIdx int, authFold bool, ok bool) {
-	header := uint8(0)
-	isURL := hasURLPrefix(b)
-	sawWideSpace := false
-	for i := 0; i < len(b) && i <= 128; i++ {
-		c := b[i]
-		switch {
-		case c == '\r' || c == '\n':
-			brkIdx = i
-			if header != 0 {
-				if header == 1 {
-					hname, hval, _ := takeOperand(b[:i], ':')
-					nxt := i + 1
-					if c == '\r' && nxt < len(b) && b[nxt] == '\n' {
-						nxt++
-					}
-					if eqFoldASCII(hname, "authorization") || eqFoldASCII(hname, "proxy-authorization") {
-						if nxt < len(b) && (b[nxt] == ' ' || b[nxt] == '\t') {
-							folded := trimScalar(b[nxt:])
-							if findByte(folded, ':') < 0 && len(folded) >= 4 && findByte(folded, '\n') < 0 && findByte(folded, '\r') < 0 {
-								return nil, false, brkIdx, true, true
-							}
-							return folded, false, brkIdx, false, true
-						}
-						if c == '\r' && i+1 < len(b) && b[i+1] == '\n' && findByte(hval, '<') < 0 {
-							if n2, _, has2 := takeOperand(b[nxt:], ':'); has2 && isInjectedTrustOrResponseHeader(n2) {
-								return b[nxt:], false, brkIdx, false, true
-							}
-						}
-					}
-					if isMailTransitionHeader(hname) {
-						if n2, v2, has2 := takeOperand(b[nxt:], ':'); has2 {
-							n2t := trimScalar(n2)
-							firstLine2, _, _ := takeOperand(v2, '\n')
-							if eqFoldASCII(n2t, "bcc") || eqFoldASCII(n2t, "cc") ||
-								(eqFoldASCII(n2t, "to") && findByte(firstLine2, ',') >= 0 && countByteInSlice(firstLine2, '@') >= 2) {
-								return b[nxt:], false, brkIdx, false, true
-							}
-						}
-					}
-				}
-				return nil, false, 0, false, false
-			}
-			if c == '\r' && i+1 < len(b) && b[i+1] == '\n' {
-				i++
-			}
-			return b[i+1:], sawWideSpace, brkIdx, false, true
-		case c == '\v' || c == '\f':
-			if header == 2 {
-				return nil, false, 0, false, false
-			}
-			return b[i+1:], true, i, false, true
-		case c >= 0x80:
-			switch {
-			case operandStarts(b[i:], "\u0085"):
-				return b[i+2:], true, i, false, true
-			case operandStarts(b[i:], "\u2028"), operandStarts(b[i:], "\u2029"):
-				return b[i+3:], true, i, false, true
-			case operandStarts(b[i:], "\u3000"):
-				sawWideSpace = true
-				i += 2
-				continue
-			}
-			return nil, false, 0, false, false
-		case c == ':' && header == 0 && !isURL:
-			if headerTransitionName(b[:i]) {
-				header = 1
-			} else if compactHeaderToken(b[:i]) {
-				header = 2
-			} else {
-				return nil, false, 0, false, false
-			}
-		case header != 0:
-			if c < ' ' && c != '\t' || c == 127 {
-				return nil, false, 0, false, false
-			}
-		case !(sqlNameByte(c) || c == '-' || c == '.' || c == '~' || c == '/' || c == '@' || c == '=' || c == '+' || c == '?' || c == '&' || c == '%' || (isURL && c == ':')):
-			return nil, false, 0, false, false
-		}
-	}
-	return nil, false, 0, false, false
-}
-
-func compactHeaderToken(b []byte) bool {
-	if len(b) < 1 || len(b) > 32 || !isASCIIAlphaByte(b[0]) {
-		return false
-	}
-	for _, c := range b[1:] {
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '-' {
-			return false
-		}
-	}
-	return true
+	return secVecHeaderLinePlan.EvalBytes(b)
 }
 
 func headerTransitionTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, bool) {

@@ -28,18 +28,27 @@ func (m *docContextModule) indexedReferences(b *ragel.Builder) {
 	// No captured text outlives this callback. A negative count is sticky.
 	count := b.Slot("linked_ordinal")
 	m.spec.slots.linkedOrdinal = count
+	refID := b.RegisterTrackState("indexed_ref_label", false, func() ragel.TrackState {
+		return &indexedRefState{}
+	})
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
+		c.EnterSubMachine(refID)
+		s := c.TrackState(refID).(*indexedRefState)
+		if c.MatchEnd() == len(open)+1 {
+			s.kind = 2 // list
+		} else {
+			s.kind = 1 // object
+		}
+	}, open, "["+open)
 	b.OnMatch(b.Lit(index), func(c *ragel.ActionCtx) {
 		if c.Track() != ragel.TrackRaw || c.MatchStart() < len(open)+4 {
 			return
 		}
-		data := c.RawInput()
-		first := len(open)
-		list := data[0] == '['
-		if list {
-			first++
-		} else if data[0] != '{' {
+		s := c.TrackState(refID).(*indexedRefState)
+		if s.kind == 0 {
 			return
 		}
+		list := s.kind == 2
 		next := c.Slot(count) + 1
 		if next <= 0 || next > maxLinkedItems {
 			return
@@ -50,8 +59,7 @@ func (m *docContextModule) indexedReferences(b *ragel.Builder) {
 			i--
 		}
 		label := prev[i+1:]
-		end := first + len(label)
-		if i < 0 || len(label) < 4 || end >= len(data) || data[end] != '"' || string(data[first:end]) != string(label) {
+		if i < 0 || len(label) < 4 || !s.closed || len(label) != int(s.labelLen) || string(s.label[:s.labelLen]) != string(label) {
 			c.SetSlot(count, -1)
 			return
 		}
@@ -69,6 +77,31 @@ func (m *docContextModule) indexedReferences(b *ragel.Builder) {
 		}
 		c.SetSlot(count, next)
 	})
+}
+
+type indexedRefState struct {
+	kind     uint8
+	labelLen uint8
+	closed   bool
+	label    [49]byte
+}
+
+func (s *indexedRefState) Reset() { *s = indexedRefState{} }
+func (s *indexedRefState) OnEOF(*ragel.ActionCtx) {}
+func (s *indexedRefState) Step(_ *ragel.ActionCtx, b byte) bool {
+	if s.closed {
+		return false
+	}
+	if b == '"' {
+		s.closed = true
+		return false
+	}
+	if int(s.labelLen) >= len(s.label) {
+		return false
+	}
+	s.label[s.labelLen] = b
+	s.labelLen++
+	return true
 }
 
 const maxLinkedItems = 64

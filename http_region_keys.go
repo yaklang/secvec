@@ -26,11 +26,11 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 	entered &^= 1 << s.subs.regionGrams
 	tr := ctx.Track()
 	st := ctx.Stats()
-	if !numericViewCandidate(ctx) && !numericTextCandidate(ctx) && !sqlFragmentCandidate(ctx) && !templateScalarCandidate(ctx) && !headerTransitionCandidate(ctx) && !assemblyCandidate(ctx) {
+	if !numericViewCandidate(ctx) && !numericTextCandidate(ctx) && !sqlFragmentCandidate(ctx, s.flags.sqlQuotedNameSOI) && !templateScalarCandidate(ctx) && !headerTransitionCandidate(ctx) && !assemblyCandidate(ctx) {
 		entered &^= (1 << s.subs.docCtx) &^ accessed
 	}
 	// Gate EOF-only regexDef and configLog observers strictly in O(1)
-	// before Minirehs invokes Go OnEOF or touches ctx.TrackBytes().
+	// before Minirehs invokes Go OnEOF.
 	if tr != ragel.TrackRaw && tr != ragel.TrackDecoded {
 		entered &^= (1 << s.subs.regexDef) | (1 << s.subs.configLog)
 	} else {
@@ -74,17 +74,8 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 	if !ctx.Flag(s.flags.urlAuthCue) && !ctx.Flag(s.flags.openRedirHint) {
 		entered &^= 1 << s.subs.uriRedir
 	}
-	// The short shell suffix always contains a literal backslash.
-	// An empty mask word may mean morphology was unavailable.
-	if tr == ragel.TrackRaw {
-		if word := st.RawByteMask[1]; word != 0 && word&(1<<('\\'-64)) == 0 {
-			entered &^= 1 << s.subs.shortShellTail
-		}
-	} else if tr == ragel.TrackDecoded {
-		if word := st.NormByteMask[1]; word != 0 && word&(1<<('\\'-64)) == 0 {
-			entered &^= 1 << s.subs.shortShellTail
-		}
-	} else {
+	// Short shell tail only runs when the pure-C99 escaped-newline suffix DFA accepted.
+	if !ctx.HasFlag(s.flags.shortShellTailCand) {
 		entered &^= 1 << s.subs.shortShellTail
 	}
 	return entered

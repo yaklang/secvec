@@ -88,17 +88,7 @@ func (r *httpRules) registerOrigin(b *ragel.Builder) {
 // Keep the predicate byte-only so a flag-only scan and the general
 // ActionCtx dispatcher see the same input and match boundaries.
 func httpRuleFlagIf(b *ragel.Builder, id ragel.FlagID, e ragel.Expr, test func([]byte, int, int) bool) {
-	if gate, ok := any(b).(interface {
-		RuleFlagIf(ragel.FlagID, ragel.Expr, func([]byte, int, int) bool)
-	}); ok {
-		gate.RuleFlagIf(id, e, test)
-		return
-	}
-	b.OnMatch(e, func(c *ragel.ActionCtx) {
-		if test(c.TrackBytes(), c.MatchStart(), c.MatchEnd()) {
-			c.SetFlag(id)
-		}
-	})
+	b.RuleFlagIf(id, e, test)
 }
 
 func (r *httpRules) registerContent(b *ragel.Builder) {

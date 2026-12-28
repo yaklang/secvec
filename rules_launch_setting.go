@@ -9,13 +9,162 @@ import (
 // must belong to one launch. Folding key or option case can change its
 // meaning. Replay at most the real percent layer, never the search view.
 func (s *launchState) originalLaunch(c *ragel.ActionCtx) bool {
-	raw := c.RawInput()
-	if c.Track() != ragel.TrackDecoded || len(raw) > 3*512 || c.Stats().URLEncBytes == 0 || c.Stats().NestedLayers > 1 {
+	if c.Track() != ragel.TrackDecoded || c.RawLen() > 3*512 || c.Stats().URLEncBytes == 0 || c.Stats().NestedLayers > 1 {
 		return false
 	}
-	var buf [3 * 512]byte
-	b, ok := fieldPercentText(c.Scratch(), raw, c.Stats().QueryPlusDecoded, buf[:0])
-	return ok && len(b) == len(c.TrackBytes()) && s.validSource(b) && completeLaunchBytes(b)
+	plan := uriTextPlan
+	if c.Stats().QueryPlusDecoded {
+		plan = formTextPlan
+	}
+	spec := s.settingCaseSpec()
+	return plan.EvalTrackCase(c, spec)
+}
+
+func stageDirPrefixLen(b []byte) int {
+	switch {
+	case operandStarts(b, "/tmp/"):
+		return 5
+	case operandStarts(b, "/var/tmp/"):
+		return 9
+	case operandStarts(b, "/dev/shm/"):
+		return 9
+	}
+	return 0
+}
+
+func (s *launchState) settingCaseSpec() ragel.PercentTrackCaseSpec {
+	spec := ragel.PercentTrackCaseSpec{
+		MaxRawBytes:    3 * 512,
+		MaxTrackBytes:  512,
+		UpperStart:     int(s.settingAt),
+		UpperEnd:       int(s.settingEnd),
+		UpperStopByte:  '=',
+		UpperMinLen:    2,
+		UpperMaxLen:    24,
+		UpperExtraByte: '_',
+	}
+	addSpan := func(lo, hi int) {
+		if lo < hi && spec.AllowMixedCount < len(spec.AllowMixedSpans) {
+			spec.AllowMixedSpans[spec.AllowMixedCount] = ragel.PercentTrackSpan{Start: uint16(lo), End: uint16(hi)}
+			spec.AllowMixedCount++
+		}
+	}
+	b := s.buf[:s.n]
+	if int(s.settingEnd) <= len(b) && s.settingAt < s.settingEnd {
+		w := b[s.settingAt:s.settingEnd]
+		if eq := findByte(w, '='); eq >= 0 {
+			valLo := int(s.settingAt) + eq + 1
+			valHi := int(s.settingEnd)
+			if valHi-valLo >= 2 && (b[valLo] == '\'' || b[valLo] == '"') && b[valHi-1] == b[valLo] {
+				valLo++
+				valHi--
+			}
+			v := b[valLo:valHi]
+			switch s.args.name {
+			case "shared_library", "bash_startup":
+				if pl := stageDirPrefixLen(v); pl > 0 {
+					addSpan(valLo+pl, valHi)
+				}
+			case "loader", "python_path":
+				if pl := stageDirPrefixLen(v); pl > 0 {
+					addSpan(valLo+pl, valHi)
+				} else if col := findByte(v, ':'); col >= 0 {
+					addSpan(valLo+col+1, valHi)
+				}
+			case "node_module":
+				if eq2 := findByte(v, '='); eq2 >= 0 {
+					pLo := valLo + eq2 + 1
+					if pl := stageDirPrefixLen(b[pLo:valHi]); pl > 0 {
+						addSpan(pLo+pl, valHi)
+					}
+				} else if sp := findByte(v, ' '); sp >= 0 {
+					pLo := valLo + sp
+					for pLo < valHi && (b[pLo] == ' ' || b[pLo] == '\t') {
+						pLo++
+					}
+					if pl := stageDirPrefixLen(b[pLo:valHi]); pl > 0 {
+						addSpan(pLo+pl, valHi)
+					}
+				}
+			case "ruby_module":
+				pLo := valLo + 2
+				for pLo < valHi && trimWSLUT[b[pLo]] {
+					pLo++
+				}
+				if pl := stageDirPrefixLen(b[pLo:valHi]); pl > 0 {
+					addSpan(pLo+pl, valHi)
+				}
+			case "java_agent":
+				if col := findByte(v, ':'); col >= 0 {
+					pLo := valLo + col + 1
+					if pl := stageDirPrefixLen(b[pLo:valHi]); pl > 0 {
+						addSpan(pLo+pl, valHi)
+					}
+				}
+			case "git_ssh":
+				// Allow mixed case inside trailing operand args (e.g. uname -X / printenv VAR)
+				if idx := findByte(v, ' '); idx >= 0 {
+					p := valLo + idx
+					for p < valHi && trimWSLUT[b[p]] {
+						p++
+					}
+					if p+2 < valHi && b[p] == '-' && b[p+1] == 'c' {
+						p += 2
+						for p < valHi && trimWSLUT[b[p]] {
+							p++
+						}
+						if sp := findByte(b[p:valHi], ' '); sp >= 0 {
+							addSpan(p+sp+1, valHi)
+						}
+					}
+				}
+			}
+		}
+	}
+	n := s.args.n
+	switch s.args.name {
+	case "shared_library":
+		if n == 1 {
+			lo, hi := int(s.args.slots[0].lo), int(s.args.slots[0].hi)
+			if hi <= len(b) {
+				w0 := b[lo:hi]
+				if len(w0) >= 9 && string(w0[:9]) == "/usr/bin/" {
+					addSpan(lo+9, hi)
+				} else if len(w0) >= 5 && string(w0[:5]) == "/bin/" {
+					addSpan(lo+5, hi)
+				} else if sp := findByte(w0, ' '); sp >= 0 {
+					addSpan(lo+sp+1, hi)
+				}
+			}
+		}
+	case "loader":
+		if n == 1 {
+			lo, hi := int(s.args.slots[0].lo), int(s.args.slots[0].hi)
+			if hi <= len(b) {
+				if sp := findByte(b[lo:hi], ' '); sp >= 0 {
+					addSpan(lo+sp+1, hi)
+				}
+			}
+		}
+	case "python_path", "node_module", "ruby_module":
+		if n == 2 {
+			addSpan(int(s.args.slots[1].lo), int(s.args.slots[1].hi))
+		}
+	case "java_agent":
+		if n == 2 {
+			lo, hi := int(s.args.slots[1].lo), int(s.args.slots[1].hi)
+			if hi <= len(b) && string(b[lo:hi]) != "-version" && string(b[lo:hi]) != "--version" {
+				addSpan(lo, hi)
+			}
+		} else if n == 3 {
+			addSpan(int(s.args.slots[2].lo), int(s.args.slots[2].hi))
+		}
+	case "bash_startup", "git_ssh":
+		if n == 3 {
+			addSpan(int(s.args.slots[2].lo), int(s.args.slots[2].hi))
+		}
+	}
+	return spec
 }
 
 func originalSetting(b []byte) bool {

@@ -31,21 +31,16 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"java_tool_options=", "jdk_java_options=", "_java_options=", "bash_env=", "git_ssh_command=",
 	}
 	runUnbounded := func(c *ragel.ActionCtx) {
-		buf := c.TrackBytes()
-		if len(buf) > 512 {
+		if c.TrackLen() > 512 {
 			return
 		}
-		probe := launchState{result: result}
-		for i := c.MatchEnd(); i < len(buf); i++ {
-			if !probe.step(buf, i, buf[i]) {
-				return
-			}
-		}
-		if c.Track() != ragel.TrackDecoded {
-			probe.OnEOF(c)
+		mb := c.MatchedBytes()
+		if len(mb) != c.MatchEnd() || len(mb) > 512 {
 			return
 		}
 		c.EnterSubMachine(id)
+		s := c.TrackState(id).(*launchState)
+		s.n = copy(s.buf[:], mb)
 	}
 	b.OnPrefix(ragel.PrefixSOI, false, runUnbounded, unboundedPOSIX...)
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, runUnbounded, rawEnv...)
@@ -78,35 +73,22 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		boundedCaseless = append(boundedCaseless, name+" ", name+"\t", name+".exe ", name+".exe\t")
 	}
 	runBounded := func(c *ragel.ActionCtx) {
-		buf, z := c.TrackBytes(), c.MatchEnd()
-		if z < 2 || z > len(buf) || len(buf) > 512 {
+		mb, z := c.MatchedBytes(), c.MatchEnd()
+		if z < 2 || len(mb) != z || c.TrackLen() > 512 {
 			return
 		}
-		if c.Track() == ragel.TrackDecoded && !decodedLaunchPossible(c, buf[:z-1]) {
+		if c.Track() == ragel.TrackDecoded && !decodedLaunchPossible(c, mb[:z-1]) {
 			return
 		}
 		probe := launchState{result: result}
-		if !probe.word(buf, buf[:z-1]) {
+		probe.n = copy(probe.buf[:], mb)
+		if !probe.word(probe.buf[:z], probe.buf[:z-1]) {
 			return
 		}
 		probe.start = z
-		for i := z; i < len(buf); i++ {
-			if !probe.step(buf, i, buf[i]) {
-				return
-			}
-		}
-		if c.Track() != ragel.TrackDecoded {
-			probe.OnEOF(c)
-			return
-		}
 		c.EnterSubMachine(id)
 		s := c.TrackState(id).(*launchState)
-		if !s.word(buf, buf[:z-1]) {
-			s.phase = launchRejected
-			c.ParkSubMachine(id)
-			return
-		}
-		s.start = z
+		*s = probe
 	}
 	b.OnPrefix(ragel.PrefixSOI, false, runBounded, boundedPOSIX...)
 	b.OnPrefix(ragel.PrefixSOI, true, runBounded, boundedCaseless...)
@@ -120,12 +102,13 @@ func decodedLaunchPossible(c *ragel.ActionCtx, program []byte) bool {
 	switch string(program) {
 	case "ls", "tar", "find", "expect":
 		st := c.Stats()
-		n := len(c.TrackBytes())
-		if !st.HasDecoded || st.NormLen != n || st.BytesTotal != len(c.RawInput()) || maskHas(&st.NormByteMask, '-') {
+		n := c.TrackLen()
+		rawLen := c.RawLen()
+		if !st.HasDecoded || st.NormLen != n || st.BytesTotal != rawLen || maskHas(&st.NormByteMask, '-') {
 			return true
 		}
 		_, end := c.Scratch().NormRawRange(n-1, n)
-		return end != len(c.RawInput())
+		return end != rawLen
 	}
 	return true
 }
@@ -159,7 +142,7 @@ const (
 
 type launchState struct {
 	result                ragel.RegID
-	start                 int
+	start, n              int
 	phase                 launchPhase
 	program               string
 	role                  int32
@@ -170,6 +153,7 @@ type launchState struct {
 	settingAt, settingEnd uint16
 	phrase                ragel.PhraseReader
 	args                  launchArgs
+	buf                   [512]byte
 }
 
 func (s *launchState) Reset() { *s = launchState{result: s.result} }
@@ -179,7 +163,14 @@ func launchSeparator(ch byte) bool {
 }
 
 func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
-	if s.step(c.TrackBytes(), c.MatchStart(), ch) {
+	i := c.MatchStart()
+	if i >= len(s.buf) {
+		s.phase = launchRejected
+		return false
+	}
+	s.buf[i] = ch
+	s.n = i + 1
+	if s.step(s.buf[:s.n], i, ch) {
 		return true
 	}
 	// A parked track still receives OnEOF. Do not interpret the
@@ -259,12 +250,12 @@ func (s *launchState) OnEOF(c *ragel.ActionCtx) {
 		}
 		return
 	}
-	if s.phase == launchRejected || !s.complete(c.TrackBytes()) {
+	if s.phase == launchRejected || s.n != c.TrackLen() || !s.complete(s.buf[:s.n]) {
 		return
 	}
 	if s.settingEnd != 0 {
 		if c.Track() == ragel.TrackRaw {
-			if !s.validSource(c.RawInput()) {
+			if !s.validSource(s.buf[:s.n]) {
 				return
 			}
 		} else if !s.originalLaunch(c) {

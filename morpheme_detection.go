@@ -10,9 +10,10 @@ import (
 // normalized string. A worker that handles only plain scalars pays no
 // workspace allocation.
 type islandObserver struct {
-	ws         *morpheme.Workspace
-	spans      *ragel.LexemeBuffer
-	lexemeWork *ragel.LexemeWork // optional local work ledger
+	ws          *morpheme.Workspace
+	spans       *ragel.LexemeBuffer
+	lexemeWork  *ragel.LexemeWork // optional local work ledger
+	regionScope morpheme.RegionScope
 }
 
 func (o *islandObserver) wordBuffer() *ragel.LexemeBuffer {
@@ -45,7 +46,7 @@ func (o *islandObserver) reduceRegion(out ragel.RegionOutput, mode morpheme.Inpu
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()
 	}
-	morpheme.ReduceRegion(o.ws, out, mode, view)
+	o.regionScope.Reduce(o.ws, out, mode, view)
 	return o.ws
 }
 

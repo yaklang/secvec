@@ -26,27 +26,9 @@ func (m *docContextModule) reportQueries(b *ragel.Builder) {
 		return &reportQueryState{result: result}
 	})
 	b.OnPrefix(ragel.PrefixTrimSOI, true, func(c *ragel.ActionCtx) {
-		buf := c.TrackBytes()
-		if len(buf) > 512 {
-			return
+		if c.TrackLen() <= 512 {
+			c.EnterSubMachine(id)
 		}
-		var q reportQueryState
-		q.Reset()
-		for i := c.MatchEnd(); i < len(buf); i++ {
-			if !q.stepByte(buf[i]) {
-				return
-			}
-		}
-		if c.Track() != ragel.TrackDecoded {
-			if q.n > 0 {
-				q.token()
-			}
-			if q.complete() || q.phase == reportEnd {
-				c.SetReg(result, q.kind)
-			}
-			return
-		}
-		c.EnterSubMachine(id)
 	}, "select ")
 }
 
