@@ -203,21 +203,22 @@ type rawProtocolScanner interface {
 }
 
 type requestScan struct {
-	program *ragel.Program
-	scratch *ragel.RegionScanner
-	visit   ragel.RegionVisitor
-	flags   [4][ragel.FlagWords]uint64
-	fast    rawProtocolScanner
-	parts   [4][]byte
+	program  *ragel.Program
+	scratch  *ragel.RegionScanner
+	receiver ragel.RegionReceiver
+	flags    [4][ragel.FlagWords]uint64
+	fast     rawProtocolScanner
+	parts    [4][]byte
 }
 
-func (s *requestScan) consume(i int, _ []byte, sc *ragel.Scratch) {
-	dst := &s.flags[i]
+func (s *requestScan) receive(out ragel.RegionOutput) {
+	dst := &s.flags[out.Index()]
+	acts := out.Actions()
 	n := s.program.NumFlags()
 	for base := 0; base < n; base += 64 {
 		var word uint64
 		for j := base; j < min(n, base+64); j++ {
-			if sc.HasFlag(ragel.FlagID(j)) {
+			if acts.AnyFlag(ragel.FlagID(j)) {
 				word |= 1 << uint(j&63)
 			}
 		}
@@ -235,11 +236,12 @@ func (s *requestScan) bind(p *ragel.Program) {
 			s.scratch.Close()
 		}
 		fast, _ := any(scanner).(rawProtocolScanner)
-		*s = requestScan{program: p, scratch: scanner, visit: s.consume, fast: fast}
+		*s = requestScan{program: p, scratch: scanner, fast: fast}
+		s.receiver = s.receive
 	}
 }
 func (s *requestScan) begin() {
-	if err := s.scratch.Begin(0, ragel.StreamOptions{SkipLegacyMaterialize: true}, ragel.RegionLimits{}, s.visit); err != nil {
+	if err := s.scratch.BeginOptionsOutputs(0, ragel.StreamOptions{SkipLegacyMaterialize: true}, ragel.RegionLimits{}, s.receiver); err != nil {
 		panic(err)
 	}
 }

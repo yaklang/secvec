@@ -21,13 +21,6 @@ var negotiationForms = fieldplan.CompileWireForms(
 	langRange+quality+`(?: *, *`+langRange+quality+`)*`,
 )
 
-// Pre-scan masks follow computeBytePresenceMask. The stream itself
-// preserves case. Project the exact mask without revisiting the bytes.
-func foldPreScanMask(m *[4]uint64) {
-	const upper uint64 = 0x3ffffff << ('A' - 64)
-	m[1] = m[1]&^upper | (m[1]&upper)<<32
-}
-
 func (m *httpFieldMeta) acceptsNegotiation(name string, raw []byte, rm *[4]uint64, haveMask *bool) bool {
 	if len(raw) < 3 || len(raw) > 384 {
 		return false
@@ -65,6 +58,12 @@ func (m *httpFieldMeta) acceptsKeyHex(raw []byte, rm *[4]uint64) bool {
 		(maskHas(rm, '?') || maskHas(rm, '%')) && m.cookieWireForm(raw, rm, nil)&(cookieplan.FormKeyHex|cookieplan.FormTransferPrefix) == cookieplan.FormKeyHex
 }
 
+func (m *httpFieldMeta) acceptsKeyHexMeta(width int, rm *[4]uint64) bool {
+	return width >= 36 && width <= 384 &&
+		(maskHas(rm, '?') || maskHas(rm, '%')) &&
+		m.wireForm&(cookieplan.FormKeyHex|cookieplan.FormTransferPrefix) == cookieplan.FormKeyHex
+}
+
 // Intake for a raw spelling. A normalized track never enters this
 // adapter, even if a transform happened to preserve its length.
 func (m *httpFieldMeta) cookieWireToken(raw []byte, mask *[4]uint64, allowSensor bool) bool {
@@ -72,6 +71,13 @@ func (m *httpFieldMeta) cookieWireToken(raw []byte, mask *[4]uint64, allowSensor
 		return false
 	}
 	return cookieTokenShape(len(raw), mask, m.cookieWireForm(raw, mask, nil), allowSensor)
+}
+
+func (m *httpFieldMeta) cookieWireTokenMeta(width int, mask *[4]uint64, allowSensor bool) bool {
+	if !cookieTokenAlphabet(width, mask) {
+		return false
+	}
+	return cookieTokenShape(width, mask, m.wireForm, allowSensor)
 }
 
 func cookieTokenAlphabet(n int, mask *[4]uint64) bool {
@@ -377,6 +383,11 @@ func (m *httpFieldMeta) dollarCookie(raw []byte, mask *[4]uint64) bool {
 	return m.component == httpValueOnly && len(raw) >= 6 && len(raw) <= 96 && maskHas(mask, '$') && m.cookieWireForm(raw, mask, nil)&cookieplan.FormLabelDollar != 0
 }
 
+func (m *httpFieldMeta) dollarCookieMeta(width int, mask *[4]uint64) bool {
+	return m.component == httpValueOnly && width >= 6 && width <= 96 && maskHas(mask, '$') &&
+		m.wireForm&cookieplan.FormLabelDollar != 0
+}
+
 // Delimiters have distinct roles. Only transport-decoded semicolons with
 // alphanumeric neighbours may separate labels. A parenthesized label is
 // flat and follows a space. Dollar suffixes have their own alphabet.
@@ -441,16 +452,12 @@ func (m *httpFieldMeta) referencePage() bool {
 	return m.headerRef != 0 && !m.unfolded && m.wireForm&formChecked != 0 && m.wireForm&^formChecked != 0
 }
 
-// A later reducer may only borrow a layer that this exact field has
-// already produced. No prefetch or secondary decode is requested here.
-func (w *HTTPRegionWorkspace) committedForm(m *httpFieldMeta, raw []byte) ragel.FormSpelling {
+func (w *HTTPRegionWorkspace) committedFormOutput(m *httpFieldMeta, out ragel.RegionOutput) ragel.FormSpelling {
 	if m == nil || w.projections.meta != m {
 		return ragel.FormSpelling{}
 	}
-	// Prefer the form lane. The container lane is equivalent only when
-	// the recorded plus spelling and original extent agree.
-	if f := w.projections.lane[1].FormSpelling(raw); f.Valid() {
+	if f := w.projections.lane[1].FormSpellingOutput(out); f.Valid() {
 		return f
 	}
-	return w.projections.lane[0].FormSpelling(raw)
+	return w.projections.lane[0].FormSpellingOutput(out)
 }

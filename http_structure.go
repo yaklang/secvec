@@ -13,17 +13,17 @@ import (
 // identifier in an asset path. Require both boundaries to be absent
 // around the same dotted match. Real extensions, backups, directory
 // matches, encoded paths and mixed content keep their original vote.
-func embeddedFileWord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine) bool {
-	s, b := &sc.Stats, f.value
+func embeddedFileWord(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine) bool {
+	b := f.value
 	if (f.loc != LocPath && !(f.loc == LocBody && m.container == httpJSON)) ||
 		m.component != httpValueOnly || m.identifier || m.literal || m.filename || m.noTrack || m.truncated ||
-		m.broken || m.conflict || m.overflow || s.BytesTotal != len(b) || len(b) < 8 || len(b) > fieldplan.MaxArgumentBytes ||
-		b[0] != '/' || b[1] == '/' || s.HasDecoded || s.B64Len != 0 || s.HighBytes != 0 || s.Freq['.'] != 1 ||
-		s.Alphas+s.Digits+int(s.Freq['_']+s.Freq['-']+s.Freq['/'])+1 != len(b) ||
-		sc.TrackChainHits(ragel.TrackRaw, e.ids.pathSensitiveFile) != 1 {
+		m.broken || m.conflict || m.overflow || st.BytesTotal != len(b) || len(b) < 8 || len(b) > fieldplan.MaxArgumentBytes ||
+		b[0] != '/' || b[1] == '/' || st.HasDecoded || st.B64Len != 0 || st.HighBytes != 0 || st.Freq['.'] != 1 ||
+		st.Alphas+st.Digits+int(st.Freq['_']+st.Freq['-']+st.Freq['/'])+1 != len(b) ||
+		acts.Chain(ragel.TrackRaw, e.ids.pathSensitiveFile).Hits != 1 {
 		return false
 	}
-	h, ok := unfencedSpan(sc, ragel.TrackRaw, e.ids.pathSensitiveFile)
+	h, ok := (trackRelations{acts, ragel.TrackRaw, len(b)}).span(e.ids.pathSensitiveFile)
 	if !ok || h.from < 2 || h.to+3 > len(b) || h.to-h.from > 32 || !isASCIIAlphaByte(b[h.from]) ||
 		!isASCIIAlphaByte(b[h.to-1]) || b[h.from-1] != '_' && !isASCIIAlphaByte(b[h.from-1]) ||
 		!isASCIIAlphaByte(b[h.to]) || !isASCIIAlphaByte(b[h.to+1]) || !isASCIIAlphaByte(b[h.to+2]) {
@@ -39,6 +39,11 @@ func embeddedFileWord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *pa
 func neutralRankedField(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, sc *ragel.Scratch) bool {
 	return sc != nil && neutralRankedShape(f.loc, len(f.value), m, st, m.risk) &&
 		(sc.ZeroDecisionEffects() || sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{})
+}
+
+func neutralRankedFieldOutput(loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, zeroEffects bool) bool {
+	return neutralRankedShape(loc, m.valueWidth, m, st, m.risk) &&
+		(zeroEffects || acts.ChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{})
 }
 
 // A shape alone does not discharge a conflict. Its originating view must
@@ -132,7 +137,7 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 	return why
 }
 
-func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *ragel.Scratch, v *PVec2x, dst *httpValueSlot) HTTPResolution {
+func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, v *PVec2x, dst *httpValueSlot) HTTPResolution {
 	f := w.frame.batch.slots[index]
 	e := w.engine
 	if m.truncated || m.broken || m.conflict || m.overflow || m.identifier {
@@ -144,31 +149,31 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		}
 		return HTTPResolvedMetadata
 	}
-	if v[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		(verifiedLineRecord(w.frame.batch.rawSlices[index], f, m, sc) ||
-			verifiedHTTPMessageRecord(w.frame.batch.rawSlices[index], f, m, sc, e, v)) {
+	if v[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk &&
+		(verifiedLineRecord(out, st, acts, f, m, e) ||
+			verifiedHTTPMessageRecord(out, st, acts, f, m, e, v)) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}
 		return HTTPResolvedMetadata
 	}
-	if (sc.Stats.HighBytes >= 6 || sc.Stats.NormHighBytes >= 6) && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		w.verifiedCaption(w.frame.batch.rawSlices[index], f, m, sc) {
+	if (st.HighBytes >= 6 || st.NormHighBytes >= 6) &&
+		verifiedCaption(out, st, acts, f, m, e) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}
 		return HTTPResolvedMetadata
 	}
-	if uint(index) < uint(len(w.frame.batch.rawSlices)) && (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk) &&
+	if (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk) &&
 		!reservedHTTPKey([]byte(f.name)) && !linkRole([]byte(f.name)) && !isNavigationTarget(f.name) {
-		if w.verifiedHTMLExample(w.frame.batch.rawSlices[index], f, m, sc) {
+		if w.verifiedHTMLExample(out, st, acts, f, m) {
 			if dst != nil {
 				dst.verifiedStructuredDoc = true
 			}
 			return HTTPResolvedMetadata
 		}
 	}
-	if m.dotQuote && verifiedMetricQuery(f, m, sc, v) {
+	if m.dotQuote && verifiedMetricQuery(f, m, st, acts, v) {
 		return HTTPResolvedReportQuery
 	}
 	if m.encodedLabels && f.loc == LocCookie {
@@ -178,57 +183,52 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		v[DimPrimTautology] >= minHTTPValueRisk || v[Dim2xSubSQLiTimeError] >= minHTTPValueRisk ||
 		v[Dim2xSubSQLiUnionStack] >= minHTTPValueRisk {
 		if v[DimPrimSQLDML] >= minHTTPValueRisk &&
-			(reportQueryField(f, m, sc, e, v) || w.context.readPath != "" && w.publishedRead(f, m, sc, v)) {
+			(reportQueryFieldOutput(out, f, m, st, acts, e, v) || w.context.readPath != "" && w.publishedReadOutput(f, m, out, st, acts, v)) {
 			return HTTPResolvedReportQuery
 		}
-		if uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-			w.fieldViews(m).verifiedORMQuery(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		if verifiedORMQuery(out, st, acts, f, m, e, v) {
 			if dst != nil {
 				dst.verifiedORM = true
 			}
 			return HTTPResolvedReportQuery
 		}
 	}
-	st := &sc.Stats
 	if f.loc == LocCookie && f.name == "s_sq" && v[DimPrimXSSEventProto] >= minHTTPValueRisk &&
-		clickEnvelope(f, m, sc, e) && verifiedClick(sc, e, v) {
+		clickEnvelope(f, m, st, acts, e) && verifiedClick(acts, e, v) {
 		return HTTPResolvedInertLink
 	}
-	if m.escapedLetters && escapedLetterText(f, m, sc, e, v) {
+	if m.escapedLetters && escapedLetterText(f, m, st, acts, e, v) {
 		return HTTPResolvedMetadata
 	}
-	if v[Dim2xEvasionPackerObfusc] == .92 && st.HTMLEntCount >= 6 && entityRecord(f, m, sc, e, v) {
+	if v[Dim2xEvasionPackerObfusc] == .92 && st.HTMLEntCount >= 6 && entityRecord(f, m, st, acts, e, v) {
 		return HTTPResolvedMetadata
 	}
 	const templateHints = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
 	simple := simpleHTTPText(st)
 	if v[DimPrimTemplateExpr] >= minHTTPValueRisk && singleFamily(v[:], templateHints) {
-		if sc.HasFlag(e.flags.sizedIcon) && (m.component != httpValueOnly || m.filename || f.loc == LocPath ||
+		if acts.AnyFlag(e.flags.sizedIcon) && (m.component != httpValueOnly || m.filename || f.loc == LocPath ||
 			f.loc == LocHeader || len(f.value) != st.BytesTotal || isNavigationTarget(f.name)) {
 			return 0
 		}
-		if simple && displayField(e, sc, m.container == httpJSON) ||
-			quotedJSONDisplay(f, m, sc, e) || w.context.xml && escapedXMLDisplay(f, m, sc, e) {
-			if dst != nil && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-				w.fieldViews(m).verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		if simple && displayFieldOutput(e, out, st, acts, m.container == httpJSON) ||
+			quotedJSONDisplay(f, m, out, st, acts, e) || w.context.xml && escapedXMLDisplay(f, m, out, st, acts, e) {
+			if dst != nil && verifiedDeclarativeTemplate(out, st, acts, f, m, e, v) {
 				dst.verifiedTemplate = true
 			}
 			return HTTPResolvedTemplate
 		}
 	}
 	if (v[DimPrimTemplateExpr] >= minHTTPValueRisk || v[Dim2xSubSSTIEngine] >= minHTTPValueRisk ||
-		sc.HasFlag(e.flags.erbOpenTag) || sc.HasFlag(e.flags.tmplDelims) ||
-		(v[DimPrimPathTraversal] >= minHTTPValueRisk && hasPugExtensionCue(w.frame.batch.rawSlices, index, sc))) &&
-		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		w.fieldViews(m).verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		acts.AnyFlag(e.flags.erbOpenTag) || acts.AnyFlag(e.flags.tmplDelims) ||
+		(v[DimPrimPathTraversal] >= minHTTPValueRisk && hasPugExtensionCue(out, st.HasDecoded))) &&
+		verifiedDeclarativeTemplate(out, st, acts, f, m, e, v) {
 		if dst != nil {
 			dst.verifiedTemplate = true
 		}
 		return HTTPResolvedTemplate
 	}
 	if (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk || v[DimPrimPathTraversal] >= minHTTPValueRisk) &&
-		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		w.fieldViews(m).verifiedInertXMLDocument(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		verifiedInertXMLDocument(out, st, acts, f, m, e, v) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}
@@ -236,8 +236,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	}
 	if (v[DimPrimDeserMagic] >= minHTTPValueRisk || v[Dim2xSubDeserJavaJSON] >= minHTTPValueRisk ||
 		v[Dim2xFormatProtoAnomaly] >= minHTTPValueRisk || v[DimPrimPathTraversal] >= minHTTPValueRisk) &&
-		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		w.fieldViews(m).verifiedInertCodeConfigSnippet(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		verifiedInertCodeConfigSnippet(out, st, acts, f, m, e, v) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}
@@ -247,7 +246,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		return 0
 	}
 	if (v[DimPrimWebShellCode] >= minHTTPValueRisk || v[DimPrimSQLDML] >= minHTTPValueRisk) &&
-		verifiedCatalogText(f, m, sc, e, v) {
+		verifiedCatalogText(out, f, m, st, acts, e, v) {
 		return HTTPResolvedTitle
 	}
 	const (
@@ -261,7 +260,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if m.component != httpValueOnly || m.filename || st.BytesTotal != len(f.value) {
 		return 0
 	}
-	if v[DimPrimSensitivePath] >= minHTTPValueRisk && singleFamily(v[:], 1<<(DimPrimSensitivePath-24)) && embeddedFileWord(f, m, sc, e) {
+	if v[DimPrimSensitivePath] >= minHTTPValueRisk && singleFamily(v[:], 1<<(DimPrimSensitivePath-24)) && embeddedFileWord(f, m, st, acts, e) {
 		return HTTPResolvedMetadata
 	}
 	// Only a typed variable declaration in the top-level document of
@@ -269,10 +268,10 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	// and sibling fields retain their own independent evidence.
 	const graphHint = 1 << (DimPrimNoSQLLDAP - 24)
 	if v[DimPrimNoSQLLDAP] >= minHTTPValueRisk && m.container == httpJSON && m.depth == 1 && f.name == "query" &&
-		!st.HasDecoded && singleFamily(v[:], graphHint) && sc.TrackChainHits(ragel.TrackRaw, e.ids.nosqlOp) == 1 &&
-		sc.TrackChainHits(ragel.TrackRaw, e.ids.nosqlSSJS) == 0 {
-		start, end := sc.TrackUnfencedSpan(ragel.TrackRaw, e.ids.nosqlOp)
-		if start > 0 && start+1 == sc.TrackReg(ragel.TrackRaw, e.regs.graphVariable) &&
+		!st.HasDecoded && singleFamily(v[:], graphHint) && acts.Chain(ragel.TrackRaw, e.ids.nosqlOp).Hits == 1 &&
+		acts.Chain(ragel.TrackRaw, e.ids.nosqlSSJS).Hits == 0 {
+		start, end := acts.UnfencedSpan(ragel.TrackRaw, e.ids.nosqlOp)
+		if start > 0 && start+1 == acts.Register(ragel.TrackRaw, e.regs.graphVariable) &&
 			end > start+2 && int(end) <= len(f.value) && f.value[start] == '$' && f.value[end-1] == ':' {
 			return HTTPResolvedMetadata
 		}
@@ -281,12 +280,12 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if st.HasDecoded {
 		tr = ragel.TrackDecoded
 	}
-	if v[Dim2xSubDeserPHPPy] >= minHTTPValueRisk && f.loc != LocPath && sc.TrackHasFlag(tr, e.flags.scalarArray) && singleFamily(v[:], arrayHints) {
+	if v[Dim2xSubDeserPHPPy] >= minHTTPValueRisk && f.loc != LocPath && acts.Flag(tr, e.flags.scalarArray) && singleFamily(v[:], arrayHints) {
 		return HTTPResolvedPreference
 	}
 	if v[DimPrimXSSEventProto] >= minHTTPValueRisk && m.container == httpJSON && !st.HasDecoded &&
 		st.BytesTotal <= 64 && st.Freq[':'] == 1 && st.HighBytes == 0 && st.Symbols == 1+int(st.Freq['.'])+int(st.Freq['_']) && st.Spaces == 0 &&
-		httpVersionKey(f.name) && sc.TrackHasFlag(tr, e.flags.versionTag) && singleFamily(v[:], eventHints) {
+		httpVersionKey(f.name) && acts.Flag(tr, e.flags.versionTag) && singleFamily(v[:], eventHints) {
 		return HTTPResolvedMetadata
 	}
 	return 0
@@ -296,73 +295,68 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 // and a field filter can contain OR followed by a group. Require the
 // grammar on the same track and account for every partial chain as well
 // as completed matches. The caller separately checks all sibling fields.
-func verifiedCatalogText(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	st, id := &sc.Stats, &e.ids
+func verifiedCatalogText(out ragel.RegionOutput, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
+	id := &e.ids
 	if f.loc != LocBody || m.component != httpValueOnly || m.filename || m.literal || m.noTrack ||
 		st.BytesTotal != len(f.value) || st.BytesTotal > 1024 || m.residual || m.invalidEscapes != 0 || isNavigationTarget(f.name) {
 		return false
 	}
 	const raw, dec = ragel.TrackRaw, ragel.TrackDecoded
-	if m.container == httpJSON && !st.HasDecoded && sc.TrackHasFlag(raw, e.flags.facetFilter) {
+	if m.container == httpJSON && !st.HasDecoded && acts.Flag(raw, e.flags.facetFilter) {
 		const hints = timeHints | 1<<(DimPrimSQLDML-24) | 1<<(DimPrimTautology-24)
 		possible := uint64(1)<<id.sqlTimeBlind | uint64(1)<<id.sqlQuoteTaut
-		return singleFamily(v[:], hints) && !sc.HasFlag(e.flags.hardSQLCore) &&
-			sc.TrackActiveChainMask(raw)&^possible == 0 && sc.TrackChainHits(raw, id.sqlTimeBlind) == 0 &&
-			sc.TrackChainHits(raw, id.sqlQuoteTaut) == 0
+		return singleFamily(v[:], hints) && !acts.AnyFlag(e.flags.hardSQLCore) &&
+			acts.ActiveChains(raw)&^possible == 0 && acts.Chain(raw, id.sqlTimeBlind).Hits == 0 &&
+			acts.Chain(raw, id.sqlQuoteTaut).Hits == 0
 	}
-	if m.container != httpForm || !st.HasDecoded || !sc.TrackHasFlag(dec, e.flags.numberedTitles) ||
-		!singleFamily(v[:], 1<<(DimPrimWebShellCode-24)) || sc.TrackActiveChainMask(raw) != 0 {
+	if m.container != httpForm || !st.HasDecoded || !acts.Flag(dec, e.flags.numberedTitles) ||
+		!singleFamily(v[:], 1<<(DimPrimWebShellCode-24)) || acts.ActiveChains(raw) != 0 {
 		return false
 	}
 	bare := id.webshellExecBare
 	possible := uint64(1)<<bare | uint64(1)<<id.webshellExecIn
-	start, end := sc.TrackUnfencedSpan(dec, bare)
-	return sc.TrackActiveChainMask(dec)&^possible == 0 && sc.TrackChainHits(dec, id.webshellExecIn) == 0 &&
-		sc.TrackChainHits(dec, bare) == 1 && start >= 0 && int(end) <= st.NormLen && end-start == 8 &&
-		string(sc.NormBytes()[start:end]) == "system ("
+	return acts.ActiveChains(dec)&^possible == 0 && acts.Chain(dec, id.webshellExecIn).Hits == 0 &&
+		acts.Chain(dec, bare).Hits == 1 && outLexBits(out, dec)&(1<<lexSysParen) != 0
 }
 
-func clickEnvelope(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine) bool {
-	st := &sc.Stats
+func clickEnvelope(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine) bool {
 	return m.component == httpValueOnly && !m.filename && !m.noTrack && st.BytesTotal == len(f.value) && st.BytesTotal <= clickLimit &&
-		sc.TrackHasFlag(ragel.TrackRaw, e.flags.inertLinkRecord) && st.HasDecoded && st.ValidUTF8 && st.NormValidUTF8 &&
+		acts.Flag(ragel.TrackRaw, e.flags.inertLinkRecord) && st.HasDecoded && st.ValidUTF8 && st.NormValidUTF8 &&
 		st.B64Len == 0 && st.NestedLayers == 3 && !m.residual && m.invalidEscapes == 0 && !st.QueryPlusDecoded && st.NullBytes == 0 &&
-		st.Ctrls == 0 && st.CommentHits == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 && !sc.HasFlag(e.flags.hardXSS)
+		st.Ctrls == 0 && st.CommentHits == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 && !acts.AnyFlag(e.flags.hardXSS)
 }
 
-func verifiedClick(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+func verifiedClick(acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
 	const dec = ragel.TrackDecoded
 	if !singleFamily(v[:], 1<<(DimPrimXSSEventProto-24)) {
 		return false
 	}
 	proto := e.ids.xssPseudoProto
-	return sc.TrackActiveChainMask(ragel.TrackRaw) == 0 && sc.TrackActiveChainMask(dec) == uint64(1)<<proto &&
-		sc.TrackUnfencedHits(dec, proto) == 1 && sc.TrackChainHits(dec, proto) == 1
+	p := acts.Chain(dec, proto)
+	return acts.ActiveChains(ragel.TrackRaw) == 0 && acts.ActiveChains(dec) == uint64(1)<<proto &&
+		p.Unfenced == 1 && p.Hits == 1
 }
 
 // A title can begin with a SQL verb or contain a conjunction. This
 // weaker interpretation applies only to an otherwise unconfirmed
 // request. Never use it for the early, confirmed-click exception.
-func clickCaption(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+func clickCaption(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
 	const raw, dec = ragel.TrackRaw, ragel.TrackDecoded
 	const hints = timeHints | 1<<(DimPrimXSSEventProto-24) | 1<<(DimPrimSQLDML-24)
 	if f.loc != LocCookie || f.name != "s_sq" || m.truncated || m.broken || m.conflict || m.overflow || m.identifier ||
-		v[DimPrimXSSEventProto] < minHTTPValueRisk || !sc.TrackHasFlag(raw, e.flags.captionRecord) ||
-		!clickEnvelope(f, m, sc, e) || !singleFamily(v[:], hints) || sc.HasFlag(e.flags.hardSQLCore) ||
-		sc.HasFlag(e.flags.hardSQLConfirm) || sc.HasFlag(e.flags.doubleDash) || sc.TrackActiveChainWords(raw) != [ragel.DirtyChainWords]uint64{} {
+		v[DimPrimXSSEventProto] < minHTTPValueRisk || !acts.Flag(raw, e.flags.captionRecord) ||
+		!clickEnvelope(f, m, st, acts, e) || !singleFamily(v[:], hints) || acts.AnyFlag(e.flags.hardSQLCore) ||
+		acts.AnyFlag(e.flags.hardSQLConfirm) || acts.AnyFlag(e.flags.doubleDash) || acts.ChainWords(raw) != [ragel.DirtyChainWords]uint64{} {
 		return false
 	}
-	p := sc.TrackSubState(raw, e.subs.docCtx).(*docContextTrackState).click
-	a, z, i := int(p.page), int(p.link), int(p.pid)
-	end := i + z - a
-	if a == 0 || a >= z || z >= i || end > len(f.value) || z-a > 256 || f.value[a:z] != f.value[i:end] ||
-		!httpHasPrefixFold([]byte(f.value[end:]), "%2526") {
+	if acts.Register(raw, e.regs.docObsFacts)&docObsClickMatched == 0 {
 		return false
 	}
-	words := sc.TrackActiveChainWords(dec)
+	words := acts.ChainWords(dec)
 	id := e.ids.xssPseudoProto
-	if sc.TrackChainHits(dec, id) != 1 || sc.TrackUnfencedHits(dec, id) != 1 ||
-		sc.TrackChainDepth(dec, e.ids.sqlSelectFrom) > 1.0/3 || sc.TrackChainHits(dec, e.ids.sqlTimeBlind) != 0 {
+	p := acts.Chain(dec, id)
+	if p.Hits != 1 || p.Unfenced != 1 ||
+		acts.Chain(dec, e.ids.sqlSelectFrom).Depth > 1.0/3 || acts.Chain(dec, e.ids.sqlTimeBlind).Hits != 0 {
 		return false
 	}
 	for _, k := range [...]ragel.ChainID{id, e.ids.sqlSelectFrom, e.ids.sqlTimeBlind} {
@@ -375,8 +369,7 @@ func clickCaption(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloa
 // double quote. Account separately for layout escapes recorded by the
 // parser. Only quotes may collapse on the normalized lane. The caller
 // requires all other risk-bearing fields to have independent proofs.
-func quotedJSONDisplay(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine) bool {
-	st := &sc.Stats
+func quotedJSONDisplay(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine) bool {
 	if f.loc != LocBody || m.container != httpJSON || m.literal || m.filename ||
 		st.BytesTotal != len(f.value) || !st.HasDecoded || !cleanHTTPTextTracks(st) ||
 		st.NestedLayers != 1 || st.URLEncBytes != 0 || st.Backslashes < 2 {
@@ -395,14 +388,13 @@ func quotedJSONDisplay(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *p
 		return false
 	}
 	return quotes+int(m.layoutEscapes) == st.Backslashes && st.BytesTotal-st.NormLen == quotes &&
-		sameDisplayTracks(sc, e, displayJSON)
+		sameDisplayTracks(out, st, acts, e, displayJSON)
 }
 
 // Treat an XML media type as a hint only. Require the same complete
 // display expressions before and after expanding just escaped brackets.
 // This proof makes no assertion about the validity of the XML envelope.
-func escapedXMLDisplay(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine) bool {
-	st := &sc.Stats
+func escapedXMLDisplay(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine) bool {
 	n := st.HTMLEntCount
 	if f.loc != LocBody || f.name != "_body" || m.container != httpOpaque || m.component != httpValueOnly ||
 		m.filename || !st.HasDecoded || st.BytesTotal != len(f.value) || st.BytesTotal > 4096 ||
@@ -412,20 +404,20 @@ func escapedXMLDisplay(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *p
 		st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0 ||
 		st.RawTrim.FirstByte != '<' || st.RawTrim.LastByte != '>' || st.Freq['!'] != 0 ||
 		n < 2 || n != int(st.Freq['&']) || st.BytesTotal-st.NormLen != 3*n ||
-		int(sc.TrackSlot(ragel.TrackRaw, e.slots.displayAngles)) != n {
+		int(acts.Slot(ragel.TrackRaw, e.slots.displayAngles)) != n {
 		return false
 	}
-	return sameDisplayTracks(sc, e, displayLiteral)
+	return sameDisplayTracks(out, st, acts, e, displayLiteral)
 }
 
-func sameDisplayTracks(sc *ragel.Scratch, e *payloadRulesEngine, spelling int32) bool {
+func sameDisplayTracks(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, spelling int32) bool {
 	const raw, decoded = ragel.TrackRaw, ragel.TrackDecoded
-	return sc.TrackReg(raw, e.regs.displayExpression) == spelling &&
-		sc.TrackReg(decoded, e.regs.displayExpression) == displayLiteral &&
-		sc.TrackChainHits(raw, e.ids.sstiExprGadget) == sc.TrackChainHits(decoded, e.ids.sstiExprGadget) &&
-		verifiedDisplay(e, sc, raw) && verifiedDisplay(e, sc, decoded) &&
-		sc.TrackHasFlag(raw, e.flags.sizedIcon) == sc.TrackHasFlag(decoded, e.flags.sizedIcon) &&
-		corroborateIcon(e, sc, decoded)
+	return acts.Register(raw, e.regs.displayExpression) == spelling &&
+		acts.Register(decoded, e.regs.displayExpression) == displayLiteral &&
+		acts.Chain(raw, e.ids.sstiExprGadget).Hits == acts.Chain(decoded, e.ids.sstiExprGadget).Hits &&
+		verifiedDisplayOutput(e, acts, raw) && verifiedDisplayOutput(e, acts, decoded) &&
+		acts.Flag(raw, e.flags.sizedIcon) == acts.Flag(decoded, e.flags.sizedIcon) &&
+		corroborateIconOutput(e, out, st, acts, decoded)
 }
 
 var escapedTextSyntax = ragel.BuildByteSetMask("/%:=\"'<>\x60$|{}[];#&@")
@@ -433,17 +425,16 @@ var escapedTextSyntax = ragel.BuildByteSetMask("/%:=\"'<>\x60$|{}[];#&@")
 // Only the entity-count heuristic is explained. The raw parser accounts for
 // every quote. Require exactly its contraction on the normalized track,
 // and no partial or complete attack chain on either track.
-func entityRecord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+func entityRecord(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
 	const raw, dec = ragel.TrackRaw, ragel.TrackDecoded
-	st := &sc.Stats
 	if f.loc != LocBody || m.component != httpValueOnly || m.container != httpJSON || m.literal ||
 		m.filename || m.noTrack || m.residual || m.invalidEscapes != 0 || st.BytesTotal != len(f.value) ||
-		st.BytesTotal > maxEntityRecord || !sc.TrackHasFlag(raw, e.flags.entityRecord) || !st.HasDecoded ||
+		st.BytesTotal > maxEntityRecord || !acts.Flag(raw, e.flags.entityRecord) || !st.HasDecoded ||
 		st.NestedLayers != 1 || !st.ValidUTF8 || !st.NormValidUTF8 || st.B64Len != 0 ||
 		st.QueryPlusDecoded || st.URLEncBytes != 0 || st.HexUniEsc != 0 || st.CommentHits != 0 ||
 		st.EvasionUnicodeHits != 0 || st.NullBytes != 0 || st.Ctrls != 0 || st.HTMLEntCount != int(st.Freq['&']) ||
 		st.BytesTotal-st.NormLen != 5*st.HTMLEntCount || st.NormTrim.FirstByte != '{' || st.NormTrim.LastByte != '}' ||
-		!singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) || sc.TrackActiveChainMask(raw)|sc.TrackActiveChainMask(dec) != 0 {
+		!singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) || acts.ActiveChains(raw)|acts.ActiveChains(dec) != 0 {
 		return false
 	}
 	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
@@ -453,8 +444,7 @@ func entityRecord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloa
 // Resolve the escape-count heuristic only. Actual packer chains, mixed
 // escapes, control bytes and independent cues remain protected. The JSON
 // parser already checked every escape while walking the string.
-func escapedLetterText(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	st := &sc.Stats
+func escapedLetterText(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
 	if m.container != httpJSON || m.component != httpValueOnly || m.filename || st.BytesTotal != len(f.value) ||
 		st.BytesTotal > 4096 || st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 || !st.HasDecoded ||
 		st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0 || st.HexUniEsc < 5 ||
@@ -466,7 +456,7 @@ func escapedLetterText(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *p
 	}
 	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
 	return role == HTTPRoleText && !isNavigationTarget(f.name) &&
-		sc.TrackChainHits(ragel.TrackRaw, e.ids.packerObfusc) == 0 && sc.TrackChainHits(ragel.TrackDecoded, e.ids.packerObfusc) == 0
+		acts.Chain(ragel.TrackRaw, e.ids.packerObfusc).Hits == 0 && acts.Chain(ragel.TrackDecoded, e.ids.packerObfusc).Hits == 0
 }
 
 func httpVersionKey(k string) bool {
@@ -483,23 +473,29 @@ func httpVersionKey(k string) bool {
 // be accounted for by a quoted label boundary. The field grammar admits
 // no slash, escape or nested expression inside a matcher. Preserve all
 // other families, repeated-parameter ambiguity and independent cues.
-func verifiedMetricQuery(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v *PVec2x) bool {
+func verifiedMetricQuery(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, v *PVec2x) bool {
 	const path = 1 << (DimPrimPathTraversal - 24)
 	if f.loc != LocBody || m.container != httpJSON || m.component != httpValueOnly ||
 		m.literal || m.filename || m.noTrack || m.invalidEscapes != 0 || m.unstable || m.residual ||
 		v[DimPrimPathTraversal] < minHTTPValueRisk || !singleFamily(v[:], path) {
 		return false
 	}
-	field := sc.FieldSyntax()
-	if !nativeFieldMapped(field, ragel.FieldJSONString) {
+	obs := acts.FieldReduction()
+	var sum ragel.SyntaxSummary
+	if obs.Summary.Read(&sum) == nil {
 		return false
 	}
-	st, g := &sc.Stats, &field.Summary.PromQL
+	cov := obs.Coverage()
+	mapped, ok := obs.MappedBytes()
+	if !ok || cov.Encoding != ragel.FieldJSONString || cov.ErrorAt != -1 || cov.Limited || cov.Runs > ragel.MaxSyntaxEdits {
+		return false
+	}
+	g := &sum.PromQL
 	return g.Status == ragel.SyntaxComplete && g.Depth <= 16 && g.Patterns > 0 && (g.Range || g.Grouped) &&
 		st.BytesTotal == len(f.value) && st.BytesTotal <= 1024 && st.Ctrls == 0 && st.HighBytes == 0 &&
 		st.NullBytes == 0 && st.Freq['/'] == 0 && st.B64Len == 0 && st.URLEncBytes == 0 &&
-		st.Backslashes == 2*int(g.Matchers) && st.Backslashes == int(field.Changes) &&
-		int(field.Mapped)+st.Backslashes == st.BytesTotal && uint64(field.Mapped) == field.Summary.Bytes
+		st.Backslashes == 2*int(g.Matchers) && st.Backslashes == int(cov.Changes) &&
+		int(mapped)+st.Backslashes == st.BytesTotal && uint64(mapped) == sum.Bytes
 }
 
 // Negative means the only anomalous bytes so far fit packed RPC data.
@@ -509,28 +505,20 @@ const packedRPCPrefix = -1
 // Use the original field and its actual transport. A generic decoded
 // lane may also strip comments, delimiters or nested escapes. Those
 // transformations cannot establish that a field was just a caption.
-func (w *HTTPRegionWorkspace) verifiedCaption(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
-	st := &sc.Stats
+func verifiedCaption(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, e *payloadRulesEngine) bool {
+	rawWidth := out.Width()
 	form := f.loc == LocQuery || f.loc == LocBody && m.container == httpForm
 	if !form && !(f.loc == LocBody && m.container == httpJSON) ||
-		len(raw) > 3*maxNumericView || m.component != httpValueOnly || m.filename || m.noTrack ||
-		m.invalidEscapes != 0 || !isFullFieldScan(raw, f, m, st) || !st.ValidUTF8 || st.NullBytes != 0 ||
+		rawWidth > 3*maxNumericView || m.component != httpValueOnly || m.filename || m.noTrack ||
+		m.invalidEscapes != 0 || !isFullFieldScanMeta(rawWidth, f, m, st) || !st.ValidUTF8 || st.NullBytes != 0 ||
 		st.B64Len != 0 || st.BidiMarkHits != 0 || st.HexUniEsc != 0 || st.HasFences ||
 		reservedHTTPKey([]byte(f.name)) || linkRole([]byte(f.name)) || isNavigationTarget(f.name) {
 		return false
 	}
-	if !form || st.URLEncBytes == 0 && !st.QueryPlusDecoded {
-		return classifyCaption(raw) != TextUnclassified
+	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxNumericView}
+	if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) {
+		vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxNumericView}
 	}
-	view, ok := w.fieldViews(m).text(raw, st, sc, true, nil)
-	if !ok || len(view) > maxNumericView {
-		return false
-	}
-	// Keep the shared projection out of the regexp matcher pool.
-	scratch := numericViewPool.Get().(*[maxNumericView]byte)
-	n := copy(scratch[:], view)
-	identified := classifyCaption(scratch[:n]) != TextUnclassified
-	clear(scratch[:n])
-	numericViewPool.Put(scratch)
-	return identified
+	cls, ok := out.ClassifyFoldedScript(vs, httpCaptionClassifier, maxNumericView)
+	return ok && cls != 0
 }

@@ -31,21 +31,28 @@ func (d *docContextTrackState) commandAssembly(c *ragel.ActionCtx) {
 	var buf [3 * 512]byte
 	mask := c.Stats().RawByteMask
 	if c.Track() == ragel.TrackDecoded {
-		raw := c.RawInput()
-		if len(raw) == 0 || len(raw) > len(buf) || c.Stats().URLEncBytes == 0 || c.Stats().NestedLayers > 1 {
-			return
+		if c.Stats().URLEncBytes == 0 {
+			if c.Stats().HexUniEsc == 0 || c.Stats().NestedLayers > 1 {
+				return
+			}
+			mask = c.Stats().NormByteMask
+		} else {
+			raw := c.RawInput()
+			if len(raw) == 0 || len(raw) > len(buf) || c.Stats().NestedLayers > 1 {
+				return
+			}
+			plan := uriTextPlan
+			if c.Stats().QueryPlusDecoded {
+				plan = formTextPlan
+			}
+			view := plan.Project(buf[:0], raw, c.Scratch())
+			decoded, seen, ok, _ := view.Read(plan)
+			mask = seen
+			if !ok || len(decoded) > 512 {
+				return
+			}
+			b = decoded
 		}
-		plan := uriTextPlan
-		if c.Stats().QueryPlusDecoded {
-			plan = formTextPlan
-		}
-		view := plan.Project(buf[:0], raw, c.Scratch())
-		decoded, seen, ok, _ := view.Read(plan)
-		mask = seen
-		if !ok || len(decoded) > 512 {
-			return
-		}
-		b = decoded
 	}
 	// Only the mask of this spelling can exclude a marked word.
 	marks := mask[1]&(1<<(0x60&63)|1<<('^'&63)) != 0
@@ -136,6 +143,24 @@ func assemblyTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, strin
 			return tr, "native_program_binding"
 		}
 		if sc.TrackHasFlag(tr, f.sliceProgram) {
+			return tr, "environment_word_assembly"
+		}
+	}
+	return 0, ""
+}
+
+func assemblyTrackFacts(acts ragel.ActionFacts, st *ragel.StreamStats, f *payloadFlagIDs) (ragel.TrackKind, string) {
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !st.HasDecoded {
+			break
+		}
+		if acts.Flag(tr, f.nativeWord) {
+			return tr, "escaped_native_word"
+		}
+		if acts.Flag(tr, f.nativeBinding) {
+			return tr, "native_program_binding"
+		}
+		if acts.Flag(tr, f.sliceProgram) {
 			return tr, "environment_word_assembly"
 		}
 	}

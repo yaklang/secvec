@@ -40,12 +40,12 @@ func (w *HTTPRegionWorkspace) traceZero(i int) {
 	}
 }
 
-func (w *HTTPRegionWorkspace) traceObserved(i int, st *ragel.StreamStats) {
+func (w *HTTPRegionWorkspace) traceObservedOutput(i int, out ragel.RegionOutput, st *ragel.StreamStats) {
 	if uint(i) >= uint(len(w.execution)) {
 		return
 	}
-	if sc := w.embed.sc; sc != nil && st == &sc.Stats {
-		w.traceActivity(i, sc.RegionActivity())
+	if st != nil {
+		w.traceActivity(i, out.Activity())
 	} else if w.execution[i].Route == "" {
 		w.execution[i].Route = "scalar"
 	}

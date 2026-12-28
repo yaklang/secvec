@@ -39,7 +39,7 @@ func (p *policyEvidence) complete() bool {
 	return p.seen&required == required
 }
 
-func (p *policyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, st *ragel.StreamStats, sc *ragel.Scratch, e *payloadRulesEngine) {
+func (p *policyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine) {
 	if f.loc != LocBody {
 		// A collector can carry a single decimal stream ID on the
 		// endpoint. No parameters with a second interpretation.
@@ -116,8 +116,8 @@ func (p *policyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, st *
 			// No decoded view, completed chain or hard SQL evidence.
 			if m.policyList && st != nil && !st.HasDecoded && st.B64Len == 0 && simpleHTTPText(st) &&
 				m.risk < .5 && singleFamily(v[:], timeHints) &&
-				!sc.HasFlag(e.flags.hardSQLCore) && !sc.HasFlag(e.flags.hardSQLConfirm) && !sc.HasFlag(e.flags.doubleDash) &&
-				!completedPolicyChain(sc, e) {
+				!acts.AnyFlag(e.flags.hardSQLCore) && !acts.AnyFlag(e.flags.hardSQLConfirm) && !acts.AnyFlag(e.flags.doubleDash) &&
+				!completedPolicyChain(acts, e) {
 				bit = policyText
 			}
 		case "blocked-uri":
@@ -132,9 +132,9 @@ func (p *policyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, st *
 	p.seen |= bit
 }
 
-func completedPolicyChain(sc *ragel.Scratch, e *payloadRulesEngine) bool {
+func completedPolicyChain(acts ragel.ActionFacts, e *payloadRulesEngine) bool {
 	for i := 0; i < e.prog.NumChains(); i++ {
-		if sc.TrackChainHits(ragel.TrackRaw, ragel.ChainID(i)) != 0 {
+		if acts.Chain(ragel.TrackRaw, ragel.ChainID(i)).Hits != 0 {
 			return true
 		}
 	}

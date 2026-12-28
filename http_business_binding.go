@@ -196,8 +196,7 @@ func selectionScalar(kind string, scalar byte, value string) bool {
 // Require a bijection between declarations and direct JSON members.
 // All references must resolve, and every declaration must be used.
 // Order may differ in the declaration, use sites and variables object.
-func (b *httpBusinessCapture) boundVariables(w *HTTPRegionWorkspace, i int, r *ragel.TokenRegisters) bool {
-	f, m := w.frame.batch.slots[i], &w.views.fields[i]
+func (b *httpBusinessCapture) boundVariablesFacts(w *HTTPRegionWorkspace, i int, f *httpParamRef, m *httpFieldMeta, obs ragel.ReductionFacts, r *ragel.TokenRegisters) bool {
 	n := int(r[selectionCount])
 	if n == 0 {
 		return r[selectionUses] == 0
@@ -218,18 +217,20 @@ func (b *httpBusinessCapture) boundVariables(w *HTTPRegionWorkspace, i int, r *r
 	if set == nil || int(set.members) != n || set.object == 0 || set.first > len(w.views.fields)-n {
 		return false
 	}
-	fs := w.embed.sc.FieldSyntax()
 	word := func(span uint32) string {
-		if a, z, ok := selectionRange(fs, span, len(f.value)); ok {
-			return f.value[a:z]
+		from, to := span>>16, span&65535
+		a, z, ok := obs.RawRange(from, to)
+		if !ok || z <= a || z-a != to-from || int(z) > len(f.value) {
+			return ""
 		}
-		return ""
+		return f.value[a:z]
 	}
-	var names [maxSelectionVars]string
 	var matched, used uint8
+	var names [maxSelectionVars]string
 	for j := 0; j < n; j++ {
-		decl := r[selectionDeclarations+j]
-		name, kind := word(uint32(decl)), word(uint32(decl>>32))
+		d := r[selectionDeclarations+j]
+		name := word(uint32(d))
+		kind := word(uint32(d >> 32))
 		if name == "" || kind == "" {
 			return false
 		}
@@ -269,9 +270,7 @@ func (b *httpBusinessCapture) boundVariables(w *HTTPRegionWorkspace, i int, r *r
 	return used == matched
 }
 
-// Only slot indices and offsets survive until the partner arrives. A
-// scalar may finish before an earlier field in a batched scanner.
-func (b *httpBusinessCapture) operation(s *businessScope, w *HTTPRegionWorkspace, i, k int, st *ragel.StreamStats) {
+func (b *httpBusinessCapture) operationOutput(s *businessScope, w *HTTPRegionWorkspace, i, k int, st *ragel.StreamStats, acts ragel.ActionFacts) {
 	if b.conflict {
 		return
 	}
@@ -281,14 +280,31 @@ func (b *httpBusinessCapture) operation(s *businessScope, w *HTTPRegionWorkspace
 		if st == nil || st.BytesTotal != end || !w.namedSelection(i) {
 			return
 		}
-		sc := w.embed.sc
-		summary, r := argumentTrack(sc, f, m)
-		if summary == nil || r == nil || st.HasFences || summary.Status.Incomplete() || uint64(summary.Processed) != summary.Bytes ||
-			r[selectionState] != selectDone || !b.boundVariables(w, i, r) {
+		enc := argumentEncoding(f.loc, m)
+		var obs ragel.ReductionFacts
+		if enc == ragel.FieldIdentity {
+			obs = acts.Reduction(ragel.TrackRaw)
+		} else {
+			obs = acts.FieldReduction()
+			cov := obs.Coverage()
+			if !cov.Mapped || cov.Encoding != enc || cov.Limited || cov.Runs > ragel.MaxSyntaxEdits ||
+				cov.ErrorAt != -1 || cov.From != 0 || int(cov.To) != end {
+				return
+			}
+		}
+		var summary ragel.SyntaxSummary
+		var r ragel.TokenRegisters
+		if obs.Summary.Read(&summary) == nil || obs.Registers.Read(&r) == nil {
 			return
 		}
-		a, z, ok := selectionRange(sc.FieldSyntax(), uint32(r[selectionOperation]), end)
-		if !ok {
+		if st.HasFences || summary.Status.Incomplete() || uint64(summary.Processed) != summary.Bytes ||
+			r[selectionState] != selectDone || !b.boundVariablesFacts(w, i, &f, m, obs, &r) {
+			return
+		}
+		span := uint32(r[selectionOperation])
+		from, to := span>>16, span&65535
+		a, z, ok := obs.RawRange(from, to)
+		if !ok || z <= a || z-a != to-from || int(z) > end {
 			return
 		}
 		start, end = int(a), int(z)

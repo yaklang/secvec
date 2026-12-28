@@ -9,6 +9,7 @@ const (
 	LeadTransfer
 	LeadEnvelope
 	LeadObjectStream
+	LeadZlib
 )
 
 // Leads shares the start-of-track automaton with the expression plan.
@@ -25,6 +26,13 @@ var leads = func() *ragel.AnchorPlan {
 	add(1, false, "PD", "PH", "PC", "PG", "PK", "BAh", "UEs", "TVq", "Tzo", "f0V", "YTo", "Czo", "_wE")
 	add(2, false, "eyJ")
 	add(3, true, "aced")
+	for cmf := uint16(0x28); cmf <= 0x78; cmf += 0x10 {
+		for flg := uint16(0); flg < 256; flg++ {
+			if flg&0x20 == 0 && ((cmf<<8)|flg)%31 == 0 {
+				add(4, false, string([]byte{byte(cmf), byte(flg)}))
+			}
+		}
+	}
 	p, err := ragel.CompileAnchors(ragel.TrackMaskRaw|ragel.TrackMaskDecoded, terms...)
 	if err != nil {
 		panic(err)

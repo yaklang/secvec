@@ -27,8 +27,8 @@ type sqlToken struct {
 	wlen           uint8
 }
 
-func (t *sqlToken) wordStr() string {
-	return string(t.word[:t.wlen])
+func (t *sqlToken) wordBytes() []byte {
+	return t.word[:t.wlen]
 }
 
 func (t *sqlToken) isConst() bool {
@@ -68,8 +68,8 @@ func findTopLevelSemicolon(b []byte) int {
 	return -1
 }
 
-func isForbiddenORMKeyword(w string) bool {
-	switch w {
+func isForbiddenORMKeyword(b []byte) bool {
+	switch string(b) {
 	case "sleep", "pg_sleep", "benchmark", "waitfor", "delay",
 		"extractvalue", "updatexml", "xmlagg", "xmlrow", "xmltype", "gtid_subset", "st_latfromgeohash",
 		"xp_cmdshell", "xp_dirtree", "sp_oacreate", "sp_executesql", "sp_password", "exec", "execute",
@@ -493,7 +493,19 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 	hasOr, orderByNumber, awaitOrderByTarget := false, false, false
 	stringLits := 0
 
-	var firstVerb string
+	type sqlVerb uint8
+	const (
+		verbNone sqlVerb = iota
+		verbSelect
+		verbWith
+		verbInsert
+		verbUpdate
+		verbDelete
+		verbJoin
+		verbInner
+		verbLeft
+	)
+	firstVerb := verbNone
 	var prev1, prev2 sqlToken
 	awaitUnionSelect := false
 	awaitUnionProj := false
@@ -506,13 +518,13 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 	}
 	emit := func(tok sqlToken) bool {
 		if read != readInvalid {
-			if read == readSelect && tok.wordStr() == "insert" && record == bareStatement {
+			if read == readSelect && string(tok.word[:tok.wlen]) == "insert" && record == bareStatement {
 				appendLog.step = logInto
 				read = readInvalid
-			} else if read == readProjection && tok.kind == sqlTokStar && prev1.wordStr() == "select" {
+			} else if read == readProjection && tok.kind == sqlTokStar && string(prev1.word[:prev1.wlen]) == "select" {
 				read, wild = readFrom, true
 			} else {
-				if read == readFiltered && (tok.wordStr() == "and" || tok.wordStr() == "limit") {
+				if read == readFiltered && (string(tok.word[:tok.wlen]) == "and" || string(tok.word[:tok.wlen]) == "limit") {
 					narrowed = true
 				}
 				read = read.step(tok, record == queryLog)
@@ -520,24 +532,38 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 		} else if appendLog.step != 0 {
 			appendLog.consume(tok)
 		}
-		if firstVerb == "" {
+		if firstVerb == verbNone {
 			if tok.kind != sqlTokWord {
 				return false
 			}
-			firstVerb = tok.wordStr()
-			switch firstVerb {
-			case "select", "with", "insert", "update", "delete", "join", "inner", "left":
+			switch string(tok.word[:tok.wlen]) {
+			case "select":
+				firstVerb = verbSelect
+			case "with":
+				firstVerb = verbWith
+			case "insert":
+				firstVerb = verbInsert
+			case "update":
+				firstVerb = verbUpdate
+			case "delete":
+				firstVerb = verbDelete
+			case "join":
+				firstVerb = verbJoin
+			case "inner":
+				firstVerb = verbInner
+			case "left":
+				firstVerb = verbLeft
 			default:
 				return false
 			}
 		}
 
 		if tok.kind == sqlTokWord {
-			w := tok.wordStr()
-			if isForbiddenORMKeyword(w) {
+			wb := tok.word[:tok.wlen]
+			if isForbiddenORMKeyword(wb) {
 				return false
 			}
-			switch w {
+			switch string(wb) {
 			case "select":
 				hasSelect = true
 				if parenDepth > 0 {
@@ -560,7 +586,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 				}
 			case "by":
 				if prev1.kind == sqlTokWord {
-					switch prev1.wordStr() {
+					switch string(prev1.word[:prev1.wlen]) {
 					case "group":
 						hasGroupBy = true
 					case "order":
@@ -606,7 +632,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 			case "like":
 				tok.kind = sqlTokCompOp
 			case "true", "false":
-				if prev1.kind == sqlTokWord && prev1.wordStr() == "or" {
+				if prev1.kind == sqlTokWord && string(prev1.word[:prev1.wlen]) == "or" {
 					return false
 				}
 			}
@@ -623,7 +649,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 		}
 		if awaitUnionSelect {
 			// Only 'ALL' or '(' may appear between UNION and SELECT.
-			if !(tok.kind == sqlTokWord && tok.wordStr() == "all") && tok.kind != sqlTokLParen {
+			if !(tok.kind == sqlTokWord && string(tok.word[:tok.wlen]) == "all") && tok.kind != sqlTokLParen {
 				return false
 			}
 			prev2, prev1 = prev1, tok
@@ -636,7 +662,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 			}
 			// Reject numeric/NULL/string-literal column probes after UNION [ALL] SELECT (e.g. UNION SELECT 1, NULL, 'a').
 			if tok.kind == sqlTokNumber || tok.kind == sqlTokStringLit ||
-				(tok.kind == sqlTokWord && tok.wordStr() == "null") {
+				(tok.kind == sqlTokWord && string(tok.word[:tok.wlen]) == "null") {
 				return false
 			}
 			awaitUnionProj = false
@@ -810,7 +836,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 			i = j + 1
 			continue
 		case '"', '`', '[':
-			if ch == '[' && prev1.kind == sqlTokWord && prev1.wordStr() == "array" {
+			if ch == '[' && prev1.kind == sqlTokWord && string(prev1.word[:prev1.wlen]) == "array" {
 				bracketDepth++
 				if !emit(sqlToken{kind: sqlTokLParen}) {
 					return false
@@ -998,7 +1024,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 				}
 				j++
 			}
-			if prev1.kind == sqlTokWord && prev1.wordStr() == "or" {
+			if prev1.kind == sqlTokWord && string(prev1.word[:prev1.wlen]) == "or" {
 				// Reject 'OR 1' unless followed by comparison to placeholder (e.g., OR 1 = ?)
 				k := j
 				for k < n && (b[k] == ' ' || b[k] == '\t') {
@@ -1049,7 +1075,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 	}
 	// Reject dangling comparison or logical operators at EOF (e.g. "WHERE user =" or "WHERE a = 1 AND")
 	if prev1.kind == sqlTokCompOp ||
-		(prev1.kind == sqlTokWord && (prev1.wordStr() == "where" || prev1.wordStr() == "from" || prev1.wordStr() == "and" || prev1.wordStr() == "or" || prev1.wordStr() == "set")) {
+		(prev1.kind == sqlTokWord && (string(prev1.word[:prev1.wlen]) == "where" || string(prev1.word[:prev1.wlen]) == "from" || string(prev1.word[:prev1.wlen]) == "and" || string(prev1.word[:prev1.wlen]) == "or" || string(prev1.word[:prev1.wlen]) == "set")) {
 		return false
 	}
 	if hasUnion && isSensitiveUnionIdent(b) {
@@ -1058,23 +1084,23 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 
 	// Verify clause coherence for the leading statement verb
 	switch firstVerb {
-	case "select", "with":
+	case verbSelect, verbWith:
 		if !hasSelect || (!hasFrom && !hasWhere) {
 			return false
 		}
-	case "insert":
+	case verbInsert:
 		if !hasInsert || !hasInto {
 			return false
 		}
-	case "update":
+	case verbUpdate:
 		if !hasUpdate || !hasSet {
 			return false
 		}
-	case "delete":
+	case verbDelete:
 		if !hasDelete || !hasFrom || !hasWhere {
 			return false
 		}
-	case "join", "inner", "left":
+	case verbJoin, verbInner, verbLeft:
 		if !hasJoin || !hasOn {
 			return false
 		}
@@ -1095,7 +1121,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 		(sqlMockEscapes >= 1 && (quotedIdents >= 1 || sqlMockEscapes >= 2)) ||
 		(hasJoin && (hasOn || hasUsing) && qualDots >= 1) ||
 		(hasValues && (hasAs || quotedIdents >= 1) && hasSelect && hasFrom) ||
-		(allowLiteralRecord && !hasAs && firstVerb == "select" && hasFrom && !hadTrailingSemi && !hasUnion && !hasHaving && !hasOr &&
+		(allowLiteralRecord && !hasAs && firstVerb == verbSelect && hasFrom && !hadTrailingSemi && !hasUnion && !hasHaving && !hasOr &&
 			subquerySelects == 0 && stringLits == 0 && (hasWhere || (hasOrderBy && !orderByNumber)))
 	filtered := read.complete() && (!wild || narrowed || record == queryPlan) && sqlMockEscapes == 0 && quotedIdents == 0 && !hasOr && !hasUnion && subquerySelects == 0
 	if record != bareStatement {

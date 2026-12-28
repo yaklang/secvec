@@ -207,42 +207,47 @@ func acceptLabelKey(r *ragel.TokenRegisters, t ragel.SyntaxToken, first uint64) 
 	return true
 }
 
-func verifiedLabels(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v *PVec2x) bool {
-	s := &sc.Stats
+func verifiedLabelsOutput(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, v *PVec2x) bool {
+	acts := out.Actions()
 	if m.argument != ragel.SyntaxJSON || m.noTrack || m.truncated || m.broken || m.conflict || m.overflow || m.identifier ||
 		m.filename || m.literal || m.component != httpValueOnly || isNavigationTarget(f.name) ||
-		s.BytesTotal != len(f.value) || s.BytesTotal > fieldplan.MaxArgumentBytes || !s.HasDecoded || s.HighBytes != 0 || s.Ctrls != 0 ||
-		s.NullBytes != 0 || s.NormByteMask[0]&1 != 0 || s.NestedLayers > 2 || s.HTMLEntCount != 0 || s.B64Len != 0 ||
-		s.CommentHits != 0 || s.HasFences || s.Freq['\\'] != 0 ||
+		out.Width() != len(f.value) || st.BytesTotal != len(f.value) || st.BytesTotal > fieldplan.MaxArgumentBytes || !st.HasDecoded || st.HighBytes != 0 || st.Ctrls != 0 ||
+		st.NullBytes != 0 || st.NormByteMask[0]&1 != 0 || st.NestedLayers > 2 || st.HTMLEntCount != 0 || st.B64Len != 0 ||
+		st.CommentHits != 0 || st.HasFences || st.Freq['\\'] != 0 ||
 		!singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) ||
-		sc.TrackActiveChainWords(ragel.TrackRaw) != [ragel.DirtyChainWords]uint64{} ||
-		sc.TrackActiveChainWords(ragel.TrackDecoded) != [ragel.DirtyChainWords]uint64{} {
+		acts.ChainWords(ragel.TrackRaw) != [ragel.DirtyChainWords]uint64{} ||
+		acts.ChainWords(ragel.TrackDecoded) != [ragel.DirtyChainWords]uint64{} {
 		return false
 	}
-	field, r := sc.FieldSyntax(), sc.FieldReduction()
-	if !nativeFieldMapped(field, ragel.FieldPercent) || r == nil {
+	obs := acts.FieldReduction()
+	if !obs.Mapped(ragel.FieldPercent) {
 		return false
 	}
-	p := field.Summary
-	if p.Bytes != r[labelEnd] || uint64(p.Processed) != p.Bytes || p.Tabs != 0 || p.Newlines != 0 || int(field.Changes) != int(s.Freq['%']) ||
-		int(p.Processed)+int(field.Changes)*2 != s.BytesTotal {
+	var p ragel.SyntaxSummary
+	var r ragel.TokenRegisters
+	if obs.Summary.Read(&p) == nil || obs.Registers.Read(&r) == nil {
 		return false
 	}
-	if a, b, ok := field.RawRange(0, p.Processed); !ok || a != 0 || int(b) != s.BytesTotal {
+	changes, ok := obs.EditChanges()
+	if !ok || p.Bytes != r[labelEnd] || uint64(p.Processed) != p.Bytes || p.Tabs != 0 || p.Newlines != 0 || int(changes) != int(st.Freq['%']) ||
+		int(p.Processed)+int(changes)*2 != st.BytesTotal {
+		return false
+	}
+	if a, b, ok := obs.RawRange(0, p.Processed); !ok || a != 0 || int(b) != st.BytesTotal {
 		return false
 	}
 	switch r[labelPhase] {
 	case listDone:
 		return (f.loc == LocQuery || f.loc == LocBody && m.container == httpForm) && r[labelCount] >= 3 &&
-			s.EvasionUnicodeHits >= 2 && s.HexUniEsc == s.EvasionUnicodeHits && s.NormValidUTF8 &&
-			s.NormByteMask[0]&0xffffffff == 0 && s.NormByteMask[1]>>63 == 0 &&
+			st.EvasionUnicodeHits >= 2 && st.HexUniEsc == st.EvasionUnicodeHits && st.NormValidUTF8 &&
+			st.NormByteMask[0]&0xffffffff == 0 && st.NormByteMask[1]>>63 == 0 &&
 			(v[Dim2xEvasionPackerObfusc] == 0 || v[Dim2xEvasionPackerObfusc] == .92)
 	case recordDone:
 		g := &p.JSON
 		return f.loc == LocCookie && r[labelCount] >= 2 && r[labelSpaces] != 0 && r[labelEscapes] >= 5 &&
 			g.Status == ragel.SyntaxComplete && g.Recoveries == 0 && g.Arrays == 1 && g.Objects == 1 &&
 			uint64(g.Pairs) == r[labelCount] && uint64(g.UnicodeEscapes) == r[labelEscapes] && g.Escapes == g.UnicodeEscapes &&
-			s.HexUniEsc >= 5 && s.EvasionUnicodeHits == 0 && v[Dim2xEvasionPackerObfusc] == .92
+			st.HexUniEsc >= 5 && st.EvasionUnicodeHits == 0 && v[Dim2xEvasionPackerObfusc] == .92
 	}
 	return false
 }

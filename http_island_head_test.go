@@ -10,13 +10,12 @@ import (
 
 func TestIslandHeadProjection(t *testing.T) {
 	for _, p := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
-		sc, err := p.NewScratch()
+		rs, err := p.NewRegionScanner()
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer sc.Close()
-		w := new(HTTPRegionWorkspace)
-		w.embed.sc = sc
+		defer rs.Close()
+		w := &HTTPRegionWorkspace{engine: getRulesEngine()}
 		for _, tc := range []struct {
 			raw  string
 			want uint8
@@ -27,24 +26,37 @@ func TestIslandHeadProjection(t *testing.T) {
 			{"ping60", 0}, {"cmd_id", 0}, {"prefix dig", 0},
 			{"/* unfinished echo", 0}, {"null", 0},
 		} {
-			w.resetPostC99Cache(7)
-			raw := []byte(tc.raw)
-			if _, err = p.ScanStream(raw, 0, ragel.StreamOptions{}, sc); err != nil {
+			if err = rs.BeginOptionsOutputs(0, ragel.StreamOptions{}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+				w.resetPostC99Cache(7)
+				for n := 0; n < 2; n++ {
+					if g := w.islandHeadOutput(7, ragel.TrackRaw, out); g != tc.want {
+						t.Fatalf("class of %q: got %d want %d", tc.raw, g, tc.want)
+					}
+				}
+			}); err != nil {
 				t.Fatal(err)
 			}
-			for n := 0; n < 2; n++ {
-				if g := w.islandHead(7, &sc.Stats, raw, false); g != tc.want {
-					t.Fatalf("class of %q: got %d want %d", tc.raw, g, tc.want)
-				}
+			if _, err = rs.Push(7, []byte(tc.raw)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = rs.Finish(); err != nil {
+				t.Fatal(err)
 			}
 		}
 		raw := []byte("%48ost%20")
-		w.resetPostC99Cache(7)
-		if _, err = p.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
+		if err = rs.BeginOptionsOutputs(0, ragel.StreamOptions{EnableInlineDecode: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+			w.resetPostC99Cache(7)
+			if w.islandHeadOutput(7, ragel.TrackRaw, out) != 0 || w.islandHeadOutput(7, ragel.TrackDecoded, out) != headQualified {
+				t.Fatal("raw and decoded prefixes must remain independent")
+			}
+		}); err != nil {
 			t.Fatal(err)
 		}
-		if w.islandHead(7, &sc.Stats, raw, false) != 0 || w.islandHead(7, &sc.Stats, sc.NormBytes(), true) != headQualified {
-			t.Fatal("raw and decoded prefixes must remain independent")
+		if _, err = rs.Push(7, raw); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = rs.Finish(); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

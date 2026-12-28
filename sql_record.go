@@ -80,7 +80,7 @@ const (
 func (a *logAppend) consume(t sqlToken) {
 	switch a.step {
 	case logInto:
-		if t.wordStr() == "into" {
+		if string(t.word[:t.wlen]) == "into" {
 			a.step = logTarget
 			return
 		}
@@ -103,7 +103,7 @@ func (a *logAppend) consume(t sqlToken) {
 			return
 		}
 	case logColumn:
-		switch t.wordStr() {
+		switch string(t.word[:t.wlen]) {
 		case "message", "event", "event_type", "actor", "action", "target", "level", "severity", "source", "detail", "description", "category", "status":
 			a.columns++
 			a.step = logAfterColumn
@@ -119,7 +119,7 @@ func (a *logAppend) consume(t sqlToken) {
 			return
 		}
 	case logValues:
-		if t.wordStr() == "values" {
+		if string(t.word[:t.wlen]) == "values" {
 			a.step = logOpenValues
 			return
 		}

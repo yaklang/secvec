@@ -235,7 +235,7 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 			if m.identifier {
 				w.skipZeroSignalIdentifier(i, out.Width())
 			} else {
-				w.commitZeroSignalValue(i, out.Width(), cookieVectorShape(r.step.Layout), fit, nil, nil)
+				w.commitZeroSignalValue(i, out.Width(), cookieVectorShape(r.step.Layout), fit, &out, nil, nil)
 			}
 			return ragel.RegionResolved
 		}

@@ -60,12 +60,16 @@ func codeConstructor(t ragel.SyntaxToken) bool {
 // constructor nested under at least two completed calls on the right.
 // The only expression operator inside an argument list is concatenation.
 func (a *argumentState) bindConstructedOperand(t ragel.SyntaxToken, c byte, gap bool) {
+	a.bindConstructedOperandLex(t, c, gap, nil, false, false)
+}
+
+func (a *argumentState) bindConstructedOperandLex(t ragel.SyntaxToken, c byte, gap bool, raw []byte, unedited, hasRaw bool) {
 	bits := a[argFacts] >> sqlConstructShift
 	phase, count, depth := byte(bits), byte(bits>>8), byte(bits>>16)
 	next := byte(0)
 	switch phase {
 	default:
-		next, count, depth = a.xmlStep(t, c, gap, phase, count, depth)
+		next, count, depth = a.xmlStepLex(t, c, gap, phase, count, depth, unedited, hasRaw)
 	case 0:
 		if gap && a.numericBoundary() {
 			next = codeName
@@ -74,7 +78,7 @@ func (a *argumentState) bindConstructedOperand(t ragel.SyntaxToken, c byte, gap 
 		if codeConstructor(t) && (depth == 0 || depth >= 2) {
 			next = codeOpen
 		} else if depth == 0 && count == 0 && gap {
-			next, count = a.xmlOwner(t)
+			next, count = a.xmlOwnerLex(t, raw, unedited, hasRaw)
 		}
 	case codeOpen:
 		if c == '(' {

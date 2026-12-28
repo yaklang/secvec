@@ -61,15 +61,15 @@ func (w *HTTPRegionWorkspace) uploadPair(index int, f httpParamRef, m *httpField
 
 // Attachments never enter general parameter recovery. The multipart
 // parser has already paired the disposition and body of this part.
-func (w *HTTPRegionWorkspace) observeFileMapping(index int, f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) {
+func (w *HTTPRegionWorkspace) observeFileMapping(index int, f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats) {
 	c := &w.context
 	if f.loc != LocBody || m.container != httpMultipart || !m.semanticValue() || m.filename ||
 		m.layers != 0 || m.markdown || m.plainText ||
 		c.evidence.Kind != 0 || w.budget.fold.original != nil || w.frame.batch.stats.Incomplete ||
-		!isFullFieldScan(raw, f, m, st) || st.HasFences || !mappingShape(st) {
+		!isFullFieldScanMeta(out.Width(), f, m, st) || st.HasFences || !mappingShape(st) {
 		return
 	}
-	x := w.embed.islands.readView(raw, morpheme.ModeHTTPField, morpheme.FieldRequest{Columns: true, Layout: true})
+	x := w.embed.islands.reduceRegion(out, morpheme.ModeHTTPField, morpheme.FieldRequest{Columns: true, Layout: true})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return
@@ -84,10 +84,10 @@ func (w *HTTPRegionWorkspace) observeFileMapping(index int, f httpParamRef, m *h
 // A format sigil in a configuration file can look like another
 // transport escape. Only the typed record, in a complete named upload,
 // can own it. Never relax decoding for another consumer of the field.
-func (w *HTTPRegionWorkspace) observeMappingLiteral(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, raw []byte, x *morpheme.Workspace) bool {
+func (w *HTTPRegionWorkspace) observeMappingLiteral(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, out ragel.RegionOutput, x *morpheme.Workspace) bool {
 	c := &w.context
 	if c.evidence.Kind != 0 || c.settings.body != index+1 || w.budget.fold.original != nil || st.HasFences ||
-		!mappingInput(f, m, st) || !wholeScalarField(raw, f, m, st) {
+		!mappingInput(f, m, st) || !wholeScalarFieldMeta(out.Width(), f, m, st) {
 		return false
 	}
 	json := m.container == httpJSON
@@ -99,7 +99,7 @@ func (w *HTTPRegionWorkspace) observeMappingLiteral(index int, f httpParamRef, m
 		return false
 	}
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), morpheme.FieldRequest{Columns: true})
+		x = w.embed.islands.reduceRegion(out, fieldMode(f.loc, m.container), morpheme.FieldRequest{Columns: true})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true

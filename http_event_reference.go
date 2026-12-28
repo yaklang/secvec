@@ -156,3 +156,34 @@ func recordedURL(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta, v *PVec2x)
 	}
 	return false
 }
+
+func recordedURLOutput(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, v *PVec2x) bool {
+	if f.loc != LocBody || m.container != httpJSON || m.broken || m.truncated || m.overflow || m.conflict || m.invalidEscapes != 0 || m.identifier || m.residual || m.noTrack ||
+		out.Width() != len(f.value) || st.BytesTotal != len(f.value) || st.HasDecoded || st.HasFences || !simpleHTTPText(st) || st.HighBytes != 0 ||
+		!singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) {
+		return false
+	}
+	enc := argumentEncoding(f.loc, m)
+	var obs ragel.ReductionFacts
+	if enc == ragel.FieldIdentity {
+		obs = acts.Reduction(ragel.TrackRaw)
+	} else {
+		obs = acts.FieldReduction()
+		cov := obs.Coverage()
+		if !cov.Mapped || cov.Encoding != enc || cov.Limited || cov.Runs > ragel.MaxSyntaxEdits ||
+			cov.ErrorAt != -1 || cov.From != 0 || int(cov.To) != len(f.value) {
+			return false
+		}
+	}
+	var s ragel.SyntaxSummary
+	var r ragel.TokenRegisters
+	if obs.Summary.Read(&s) == nil || obs.Registers.Read(&r) == nil ||
+		s.Status.Incomplete() || s.Bytes != uint64(len(f.value)) || uint64(s.Processed) != s.Bytes || r[argEnd] != s.Bytes || r[argCount] != uint64(s.Tokens) {
+		return false
+	}
+	switch r[argFacts] >> historyShift {
+	case eventSegment, eventPathEnd, eventQueryEnd, eventFragmentEnd, historyQuerySlash:
+		return true
+	}
+	return false
+}

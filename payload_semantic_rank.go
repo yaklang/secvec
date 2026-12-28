@@ -174,11 +174,26 @@ func (m *Model) payloadSemanticResult(raw []byte, ranker *PayloadSemanticRankMod
 		out.summarize()
 		return out, q, errors.New("secvec: semantic ranking requires a 128d payload model and a semantic ranker")
 	}
-	data := wholePayloadRank{semantic: ranker}
+	var data *wholePayloadRank
+	var obs *payloadStructureObserver
+	if ws != nil {
+		if ws.semanticRank == nil {
+			ws.semanticRank = new(wholePayloadRank)
+		}
+		data = ws.semanticRank
+		*data = wholePayloadRank{semantic: ranker}
+		obs = &ws.semanticObs
+	} else {
+		data = new(wholePayloadRank)
+		data.semantic = ranker
+		obs = new(payloadStructureObserver)
+	}
 	o := rankInterpretationOptions(ranker.grid)
 	ranker.plan.observers(&o)
 	o.FieldGrams = true
-	r, err := m.detectPayloadUsing(raw, ContentOff, nil, nil, &payloadStructureObserver{options: o, whole: &data}, ws)
+	*obs = payloadStructureObserver{options: o, whole: data}
+	r, err := m.detectPayloadUsing(raw, ContentOff, nil, nil, obs, ws)
+	*obs = payloadStructureObserver{}
 	if data.missingGrams && err == nil {
 		err = errors.New("secvec: missing field gram observation")
 	}

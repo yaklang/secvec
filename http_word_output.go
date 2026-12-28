@@ -94,8 +94,7 @@ func (w *HTTPRegionWorkspace) admitWord(out ragel.RegionOutput, d *fieldProjecti
 	if !ok || out.Length(ragel.TrackDecoded) != 0 || out.Length(ragel.TrackBase64) != 0 {
 		return false
 	}
-	var stats ragel.StreamStats
-	st := out.Statistics().Read(&stats)
+	st := out.BorrowStats()
 	if st == nil || st.HasDecoded || st.URLEncBytes != 0 || st.Backslashes != 0 || st.BytesTotal < 5 || st.BytesTotal > 4096 {
 		return false
 	}

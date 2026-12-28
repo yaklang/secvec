@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Both sides below use the same vector definition. Only the standalone
@@ -54,9 +55,6 @@ func testFullRankWithoutSource(t *testing.T, screen, tail bool) {
 				defer w.scanner.Close()
 				w.views.groups = make(map[httpGroup]httpGroupStats)
 				w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
-				w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
-					t.Fatalf("unexpected raw visit %d, loc %v screen %v fx %+v", i, loc, screen, w.postCache.effects)
-				}
 				if err = w.top.Reset(ragel.RegionSelection{MinK: len(input), MaxK: len(input)}); err != nil {
 					t.Fatal(err)
 				}
@@ -90,21 +88,29 @@ func testFullRankWithoutSource(t *testing.T, screen, tail bool) {
 					}
 				}
 				count := 0
-				w.receive = func(o ragel.RegionOutput) ragel.RegionDemand {
+				if err = w.scanner.BeginOptionsOutputs(0, opt, ragel.RegionLimits{}, func(o ragel.RegionOutput) {
 					i := o.Index()
 					w.rankOutput.summary.span.End = -1
-					got := w.receiveField(o)
-					if got != ragel.RegionResolved || w.rankOutput.summary != sums[i] || w.embed.sc != nil {
-						t.Fatalf("field %d did not settle from full facts, demand %v summary=%v", i, got, w.rankOutput.summary)
+					w.receiveField(o)
+					if w.rankOutput.summary != sums[i] || w.embed.sc != nil {
+						t.Fatalf("field %d did not settle from full facts, summary=%v", i, w.rankOutput.summary)
 					}
 					if !delay && w.rankOutput.value != want[i] {
 						t.Fatalf("full vector %d", i)
 					}
 					count++
-					return got
-				}
-				if err = w.beginFields(opt); err != nil {
+				}); err != nil {
 					t.Fatal(err)
+				}
+				if w.sparseActive || !featureplan.Eager {
+					if err = w.scanner.SelectEdges(wordEdges); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if w.context.screen {
+					if err = w.scanner.SelectShortLayout(fieldplan.ShortLayout()); err != nil {
+						t.Fatal(err)
+					}
 				}
 				for i, v := range input {
 					w.views.fields = append(w.views.fields, httpFieldMeta{literal: screen && !tail && loc == LocBody, nameBinding: bindingReady, component: httpValueOnly})

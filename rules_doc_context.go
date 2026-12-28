@@ -1,9 +1,48 @@
 package secvec
 
 import (
+	"math/bits"
+
 	"github.com/yaklang/minirehs"
 	"github.com/yaklang/minirehs/ragel"
 )
+
+const (
+	docObsMentionPlain int32 = 1 << iota
+	docObsMentionJSON
+	docObsClickMatched
+	docObsReportKey1
+	docObsReportKey2
+	docObsReportKey3
+	docObsReportKey4
+	docObsReportKey5
+	docObsJSONEscLF
+	docObsStartsFence
+	docObsInlineCmd
+	docObsInlineSubshell
+	docObsInlineDeser
+	docObsInlineSQLStack
+	docObsInlineSSRF
+	docObsTripleSlashRaw
+	docObsTripleSlashURL
+	docObsNormMacroURL
+	docObsORMMyBatisRaw
+	docObsORMMyBatisJSON
+	docObsDecFenceInlineCmd
+	docObsDecFenceInlineSubshell
+	docObsDecFenceInlineDeser
+	docObsDecFenceInlineSQLStack
+	docObsDecFenceInlineSSRF
+	docObsHTMLExamplePfx
+	docObsORMJSONBacktick
+	docObsORMJSONBslashDotDot
+	docObsORMJSONSemiDash
+	docObsORMJSONNoInsert
+	docObsORMRawAllowRec
+	docObsDocCandidate = -1 << 31
+)
+
+const docObsReportKeyShift = 3
 
 type docContextModule struct {
 	spec *embedRulesSpec
@@ -32,6 +71,12 @@ const (
 )
 
 const (
+	docCellPHPSubClass       ragel.Class = 1 << 11
+	docCellShellDelims5Class ragel.Class = 1 << 12
+	docCellSSTIExprClass     ragel.Class = 1 << 13
+)
+
+const (
 	relWinBitSens = 0
 	relWinBitExt  = 1
 	relWinBit3Dot = 2
@@ -39,6 +84,7 @@ const (
 
 var (
 	docSpanAC          *miniMaskAC
+	docCellTextPlan    *ragel.TextPlan
 	docXMLScriptSinkAC *miniMaskAC
 	docFuzztagAC       *miniMaskAC
 	docRelWinAC        *miniMaskAC
@@ -65,6 +111,53 @@ func init() {
 	addSpan(mpBitHTMLChildSink, "<script", "javascript:", "vbscript:", "srcdoc=", "alert(", "confirm(", "prompt(")
 	addSpan(mpBitHTMLOpenTagSink, "javascript:", "srcdoc=", "data:text/html")
 	docSpanAC = newMiniMaskAC(spanPats)
+
+	docCellTextPlan = func() *ragel.TextPlan {
+		type cellEntry struct {
+			text  string
+			fold  bool
+			class ragel.Class
+		}
+		var list []cellEntry
+		idx := make(map[string]int)
+		add := func(lit string, fold bool, cls ragel.Class) {
+			if i, ok := idx[lit]; ok {
+				list[i].class |= cls
+				return
+			}
+			idx[lit] = len(list)
+			list = append(list, cellEntry{text: lit, fold: fold, class: cls})
+		}
+		for _, p := range spanPats {
+			if p.bit <= int(mpBitDoubleBrace) {
+				add(p.lit, true, ragel.Class(1)<<uint(p.bit))
+			}
+		}
+		for _, s := range []string{"$", "("} {
+			add(s, false, docCellPHPSubClass)
+		}
+		for _, s := range []string{";", "|", "&", "`", "$"} {
+			add(s, false, docCellShellDelims5Class)
+		}
+		for _, s := range []string{"*", "_"} {
+			add(s, false, docCellSSTIExprClass)
+		}
+		words := make([]ragel.Word, len(list))
+		for i, e := range list {
+			words[i] = ragel.Word{
+				ID:        ragel.WordID(i + 1),
+				Text:      e.text,
+				Match:     ragel.WordContains,
+				Class:     e.class,
+				FoldASCII: e.fold,
+			}
+		}
+		p, err := ragel.CompileTextPlan(ragel.TextSpec{Words: words})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
 
 	docXMLScriptSinkAC = newMiniMaskAC([]miniMaskACPat{
 		{0, "alert("},
@@ -170,6 +263,19 @@ func (d *docContextTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
 func (d *docContextTrackState) EOFOnly() bool { return true }
 
 func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
+	if ctx.Track() == ragel.TrackRaw && ctx.Stats().Freq['>'] != 0 {
+		lo1, hi1, ok1 := ctx.UnfencedSpan(d.spec.ids.xssDangerTagSink)
+		lo2, hi2, ok2 := ctx.UnfencedSpan(d.spec.ids.xssBreakoutTag)
+		if ok1 || ok2 {
+			seg := ctx.TrackBytes()
+			if ok1 && hasBenignClosedTagSpan(seg, lo1, hi1) {
+				ctx.SetFlag(d.spec.flags.docBenignClosedTag)
+			}
+			if ok2 && hasBenignHTMLContainerSpan(seg, lo2, hi2) {
+				ctx.SetFlag(d.spec.flags.docBenignHTMLContainer)
+			}
+		}
+	}
 	if d.hasSelectGroup && scalarSubquery(ctx.TrackBytes()) {
 		ctx.SetFlag(d.spec.flags.scalarSubquery)
 	}
@@ -185,6 +291,15 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 		ctx.Track() == ragel.TrackDecoded && ctx.Stats().HexUniEsc != 0 && escapedComparison.Match(ctx.TrackBytes())) {
 		ctx.SetFlag(d.spec.flags.numericPredicate)
 		ctx.SetFlag(d.spec.flags.encodedPredicate)
+	}
+	if ctx.Track() == ragel.TrackRaw && d.click.page != 0 && ctx.HasFlag(d.spec.flags.captionRecord) {
+		buf := ctx.TrackBytes()
+		a, z, i := int(d.click.page), int(d.click.link), int(d.click.pid)
+		end := i + z - a
+		if a > 0 && a < z && z < i && end <= len(buf) && z-a <= 256 &&
+			string(buf[a:z]) == string(buf[i:end]) && httpHasPrefixFold(buf[end:], "%2526") {
+			ctx.SetReg(d.spec.regs.docObsFacts, ctx.Reg(d.spec.regs.docObsFacts)|docObsClickMatched)
+		}
 	}
 	if d.xmlScriptWinCnt == 0 && !d.hasDoubleBrace && d.relSensWinCnt == 0 && d.relCJKWinCnt == 0 {
 		return
@@ -337,10 +452,18 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	f.trailingAmpID = b.Flag("trailing_amp_id")
 	f.exactBareIDCmd = b.Flag("exact_bare_id_cmd")
 	f.trailingBareShellCmd = b.Flag("trailing_bare_shell_cmd")
+	f.docBenignClosedTag = b.Flag("doc_benign_closed_tag")
+	f.docBenignHTMLContainer = b.Flag("doc_benign_html_container")
+
+	b.ExcludeEnclosureSchemes("javascript:", "vbscript:", "data:")
+	b.ObserveEnclosureCells(docCellTextPlan)
 
 	subs.docCtx = b.RegisterTrackState("doc_context_state", true, func() ragel.TrackState {
 		return &docContextTrackState{spec: m.spec}
 	})
+	m.spec.regs.directiveStart = b.ObservationReg("directive_start")
+	m.spec.regs.directiveEnd = b.ObservationReg("directive_end")
+	m.spec.regs.docObsFacts = b.ObservationReg("doc_obs_facts")
 	m.inlineReferences(b)
 	m.documentCitations(b)
 	m.annotatedLiterals(b)
@@ -698,4 +821,146 @@ func (s *shortShellTailTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	if sliceHasSuffixASCII(t, "&id") && findByte(t, '=') < 0 && findByte(t, '?') < 0 {
 		ctx.SetFlag(f.trailingBareShellCmd)
 	}
+}
+
+func hasBenignClosedTagSpan(seg []byte, relFrom, relTo int32) bool {
+	s, e := int(relFrom), int(relTo)
+	if s < 0 || e > len(seg) || e-s < 12 || seg[s] != '<' {
+		return false
+	}
+	span := seg[s:e]
+	if sliceHasPrefixASCII(span, "<script") || sliceHasPrefixASCII(span, "<svg") || sliceHasPrefixASCII(span, "<math") {
+		return false
+	}
+	gt := findByte(span, '>')
+	if gt <= 0 || gt >= len(span)-4 {
+		return false
+	}
+	openTag := span[:gt+1]
+	if findByte(openTag, '=') >= 0 {
+		for i := 1; i+4 < len(openTag); i++ {
+			if (openTag[i-1] <= ' ' || openTag[i-1] == '/' || openTag[i-1] == '"' || openTag[i-1] == '\'') &&
+				asciiLowerLUT[openTag[i]] == 'o' && asciiLowerLUT[openTag[i+1]] == 'n' {
+				eq := findByte(openTag[i+2:], '=')
+				if eq >= 2 && eq <= 24 {
+					return false
+				}
+			}
+		}
+	}
+	return (evalDocSpanMask(seg[s:s+gt+1]) & (1 << mpBitHTMLOpenTagSink)) == 0
+}
+
+func hasBenignHTMLContainerSpan(seg []byte, relFrom, relTo int32) bool {
+	s, e := int(relFrom), int(relTo)
+	if s < 3 || e > len(seg) || e-s < 6 {
+		return false
+	}
+	if !(seg[s] == '"' || seg[s] == '\'') || seg[s+1] != '>' {
+		return false
+	}
+	openLt := -1
+	for k := s - 1; k >= 0 && k >= s-240; k-- {
+		if seg[k] == '>' {
+			break
+		}
+		if seg[k] == '<' {
+			openLt = k
+			break
+		}
+	}
+	if openLt < 0 {
+		return false
+	}
+	tailEnd := minInt(len(seg), e+160)
+	if (evalDocSpanMask(seg[s+2:tailEnd]) & (1 << mpBitHTMLChildSink)) != 0 {
+		return false
+	}
+	child := seg[s+2 : tailEnd]
+	for i := 1; i+4 < len(child); i++ {
+		if child[i] == '>' {
+			break
+		}
+		if (child[i-1] <= ' ' || child[i-1] == '/' || child[i-1] == '"' || child[i-1] == '\'') &&
+			asciiLowerLUT[child[i]] == 'o' && asciiLowerLUT[child[i+1]] == 'n' {
+			eq := findByte(child[i+2:], '=')
+			if eq >= 2 && eq <= 24 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isChainEnclosedDocCode(acts ragel.ActionFacts, cid ragel.ChainID, hasDec bool) bool {
+	if acts.Chain(ragel.TrackRaw, cid).Unfenced > 0 {
+		_, encl := acts.ChainEnclosure(ragel.TrackRaw, cid)
+		if isInlineEnclosureClean(encl, acts.ChainCellClasses(ragel.TrackRaw, cid)) {
+			return true
+		}
+	}
+	if hasDec && acts.Chain(ragel.TrackDecoded, cid).Unfenced > 0 {
+		encl := acts.ChainRawEnclosure(ragel.TrackDecoded, cid)
+		if isInlineEnclosureClean(encl, acts.ChainRawCellClasses(ragel.TrackDecoded, cid)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isInlineEnclosureClean(encl uint16, cc uint64) bool {
+	enclosed := (encl&(ragel.EnclOpenBacktick|ragel.EnclCloseBacktick) == (ragel.EnclOpenBacktick|ragel.EnclCloseBacktick)) ||
+		(encl&ragel.EnclPipeRow != 0) ||
+		((encl&(ragel.EnclOpenBracket|ragel.EnclCloseLink) == (ragel.EnclOpenBracket|ragel.EnclCloseLink)) && (encl&ragel.EnclLinkUnsafe) == 0)
+	if !enclosed {
+		return false
+	}
+	return !hasSmuggledInlineCell(encl, cc)
+}
+
+func hasSmuggledInlineCell(encl uint16, cc uint64) bool {
+	if encl&ragel.EnclCellProse != 0 {
+		return false
+	}
+	if encl&ragel.EnclCellOver32 != 0 {
+		return true
+	}
+	if encl&ragel.EnclCellUnder6 != 0 {
+		return false
+	}
+	has := func(bit uint8) bool { return (cc & (uint64(1) << bit)) != 0 }
+	hasQuote := (encl & ragel.EnclCellQuote) != 0
+	hasPHPSub := (cc & uint64(docCellPHPSubClass)) != 0
+	hasShellDelims5 := (cc & uint64(docCellShellDelims5Class)) != 0
+	hasSSTIExpr := (cc & uint64(docCellSSTIExprClass)) != 0
+	return (has(mpBitScriptTag) && has(mpBitXSSSink)) ||
+		(has(mpBitJNDI) && has(mpBitColonSlashSlash)) ||
+		(has(mpBitPHPOpen) && hasPHPSub) ||
+		(has(mpBitUnion) && has(mpBitSelect)) ||
+		((hasQuote || has(mpBitDoubleDash)) && has(mpBitSQLTautOrSleep)) ||
+		(hasShellDelims5 && has(mpBitUnixCmd)) ||
+		(has(mpBitDoubleBrace) && hasSSTIExpr)
+}
+
+func resolveDocumentAnswers(acts ragel.ActionFacts, flags *payloadFlagIDs, ids *payloadChainIDs, q documentQuestions, hasDec bool) (a documentAnswers) {
+	if q.entity {
+		_, last := acts.ChainEnclosure(ragel.TrackRaw, ids.cmdShellExec)
+		a.entity = last&ragel.EnclEntitySemi != 0
+	}
+	if q.tag {
+		a.tag = acts.Flag(ragel.TrackRaw, flags.docBenignClosedTag)
+	}
+	if q.container {
+		a.container = acts.Flag(ragel.TrackRaw, flags.docBenignHTMLContainer)
+	}
+	for mask := q.inline; mask != 0; mask &= mask - 1 {
+		id := ragel.ChainID(bits.TrailingZeros64(mask))
+		if isChainEnclosedDocCode(acts, id, hasDec) {
+			a.inline |= 1 << id
+		}
+	}
+	if q.recon {
+		a.recon = isChainEnclosedDocCode(acts, ids.reconScanner, hasDec)
+	}
+	return a
 }

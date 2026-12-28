@@ -76,7 +76,7 @@ func settingSlots(b *httpParamBatch) settingPair {
 	return p
 }
 func (p *settingPair) observe(index int) bool { return p.name == index+1 || p.body == index+1 }
-func (w *HTTPRegionWorkspace) captureSetting(index int, r morpheme.FieldLayout, v *PVec2x) {
+func (w *HTTPRegionWorkspace) captureSetting(index int, st *ragel.StreamStats, acts ragel.ActionFacts, r morpheme.FieldLayout, v *PVec2x) {
 	p := &w.context.settings
 	if r.Len() == 0 {
 		return
@@ -104,11 +104,10 @@ func (w *HTTPRegionWorkspace) captureSetting(index int, r morpheme.FieldLayout, 
 	// each Unicode unit. An actual chain is independent evidence.
 	if w.views.fields[index].container == httpJSON && v[Dim2xEvasionPackerObfusc] == .92 &&
 		loneRecordSignal(v, Dim2xEvasionPackerObfusc) {
-		sc, id := w.embed.sc, w.engine.ids.packerObfusc
-		st := &sc.Stats
+		id := w.engine.ids.packerObfusc
 		if st.HexUniEsc >= 5 && st.HexUniEsc == r.EscapedAngles() && st.B64Len == 0 && st.URLEncBytes == 0 &&
-			st.HTMLEntCount == 0 && st.CommentHits == 0 && sc.TrackChainHits(ragel.TrackRaw, id) == 0 &&
-			sc.TrackChainHits(ragel.TrackDecoded, id) == 0 && passiveElements(r) {
+			st.HTMLEntCount == 0 && st.CommentHits == 0 && acts.Chain(ragel.TrackRaw, id).Hits == 0 &&
+			acts.Chain(ragel.TrackDecoded, id).Hits == 0 && passiveElements(r) {
 			p.escapedAngles = true
 			p.parsed = elementSettings
 		}

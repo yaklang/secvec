@@ -147,6 +147,7 @@ type httpValueSlot struct {
 	verifiedTemplate, verifiedORM, verifiedStructuredDoc    bool
 	activeTagSink, subshellCmd, hardSubshell, arithProbe    bool
 	evidenceTier                                            uint8
+	businessVeto                                            uint8
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 	tripleSlash                                             bool
@@ -169,29 +170,37 @@ func (s *httpValueScratch) reserve(slot int, risk float32) int {
 	return slot
 }
 
-func (s *httpValueScratch) observeRetained(slot, index int, w *HTTPRegionWorkspace, v *PVec2x, st *ragel.StreamStats) {
+func (s *httpValueScratch) observeRetainedOutput(slot, index int, w *HTTPRegionWorkspace, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats) {
 	dst := &s.slots[slot]
 	f, meta := w.frame.batch.slots[index], &w.views.fields[index]
-	e, sc := w.engine, w.embed.sc
+	e := w.engine
 	vp := valueProjection{}
+	var acts ragel.ActionFacts
 	if st != nil {
+		acts = out.Actions()
 		vp.plan = e.valuePlan()
-		vp.acts = sc.Actions()
+		vp.acts = acts
+		if m, ok := out.Literals(ragel.TrackRaw).Mask(businessVetoTerms.LiteralMask); ok {
+			meta.businessVeto = uint8(m[0] & 0x7)
+		} else {
+			meta.businessVeto = 0
+		}
 	}
-	vp.vector(dst, v, st, f.loc, meta, len(f.value), len(w.frame.batch.rawSlices[index]) != len(f.value), s.lazyRatios)
+	dst.businessVeto = meta.businessVeto
+	vp.vector(dst, v, st, f.loc, meta, len(f.value), meta.rawWidth != len(f.value), s.lazyRatios)
 	if s.filtering && st != nil {
 		x := &dst.vector
 		framed := false
 		if !st.HasFences && (v[DimPrimXSSEventProto] > 0 || v[DimPrimXSSTagDOM] > 0) {
-			framed = frameTerm(sc.ProjectLiterals(ragel.TrackRaw, st.BytesTotal)) ||
-				x.decoded() && frameTerm(sc.ProjectLiterals(ragel.TrackDecoded, st.NormLen))
+			framed = frameTerm(out.Literals(ragel.TrackRaw)) ||
+				x.decoded() && frameTerm(out.Literals(ragel.TrackDecoded))
 		}
 		vp.related(dst, v, st, framed)
 		if v[Dim2xSubOpenRedirect] > 0 {
-			rawSlice := w.frame.batch.rawSlices[index]
-			var sBuf [512]byte
-			checkSlash, ref := w.fieldViews(meta).navigationText(rawSlice, f.loc == LocQuery || meta.container == httpForm, maskHas(&st.RawByteMask, '%'), sBuf[:])
-			if rNav, ok := ref.navigate(checkSlash, navigationDestination); ok && rNav.relative && rNav.slashes >= 3 {
+			anc := outAnchorBits(acts, ragel.TrackRaw)
+			if anc&ancSlashSlashSlash != 0 {
+				dst.tripleSlash = true
+			} else if (f.loc == LocQuery || meta.container == httpForm) && anc&ancPct2F2F2F != 0 {
 				dst.tripleSlash = true
 			}
 		}
@@ -203,41 +212,40 @@ func (s *httpValueScratch) observeRetained(slot, index int, w *HTTPRegionWorkspa
 				for len(s.edgeContent) <= slot {
 					s.edgeContent = append(s.edgeContent, ContentProfile{})
 				}
-				s.edgeContent[slot] = describeContent(e, sc, w.decodeLimit(), ContentCompact)
+				s.edgeContent[slot] = describeContentOutput(e, out, st, w.decodeLimit(), ContentCompact)
 			}
 		}
 		if w.context.screen {
 			if v[Dim2xSubCMDiUnix] >= minHTTPValueRisk && x[DimValueMixed] == 0 {
-				dst.launch = completeLaunch(sc, f, meta)
+				dst.launch = completeLaunchOutput(acts, st, f.loc, len(f.value), meta)
 			}
 			if v[DimPrimCmdShellMeta] >= minHTTPValueRisk && !meta.broken && !meta.conflict &&
 				!meta.overflow && !meta.identifier && !meta.filename && !meta.truncated && !meta.noTrack &&
 				meta.invalidEscapes == 0 && !meta.residual && !meta.literal && meta.component == httpValueOnly &&
 				(f.loc == LocBody || f.loc == LocQuery) && !isNavigationTarget(f.name) && x[DimValueMixed] == 0 {
-				dst.placement = locateOperand(e, sc, w.frame.batch.rawSlices[index], payloadSignals(v).active)
+				active := payloadSignals(v).active
+				if active == operandHints || active == operandHints|timerHints {
+					dst.placement = locateOperandOutput(e, out, st, acts, active)
+				}
 			}
-			dst.verified = w.verifyStructure(index, meta, sc, v, dst)
-			if w.budget.timingSeen && w.budget.timingHost != nil && v[Dim2xEvasionPackerObfusc] == .92 {
-				dst.timing = timingCookie(f, meta, sc, w.engine, v, w.budget.timingHost)
+			dst.verified = w.verifyStructure(index, meta, out, st, acts, v, dst)
+			if w.budget.timingSeen && w.timingHostHash != 0 && v[Dim2xEvasionPackerObfusc] == .92 {
+				dst.timing = timingCookie(f, meta, out, st, acts, w.engine, v, w.timingHostHash)
 			}
 			if meta.historyURL && dst.bare && !dst.obfuscated && !dst.redirect {
-				dst.history = recordedURL(sc, f, meta, v)
+				dst.history = recordedURLOutput(out, st, acts, f, meta, v)
 			}
 			if dst.verified == 0 && f.loc == LocCookie && v[DimPrimSQLFunc] >= minHTTPValueRisk {
-				dst.clickCaption = clickCaption(f, meta, sc, e, v)
+				dst.clickCaption = clickCaption(f, meta, st, acts, e, v)
 			}
 			if dst.eventAttr && meta.argument == ragel.SyntaxJSON {
-				dst.eventLabel = w.eventLabels(index, sc, v)
+				dst.eventLabel = w.eventLabelOutput(index, out, st, acts, f, meta, v)
 			}
 			if meta.argument == ragel.SyntaxSQL && dst.verified == 0 {
-				dst.computed = w.computedList(f, meta, sc, v) && w.uniqueReportKey(index)
+				dst.computed = w.computedListOutput(f, meta, out, st, acts, v) && w.uniqueReportKey(index)
 			}
-			var wire *fieldProjections
-			if (dst.bare || dst.redirect) && st.HasDecoded {
-				wire = w.argumentProjection(meta, w.frame.batch.rawSlices[index], f.value)
-			}
-			dst.context(f, meta, sc, e, v, wire)
-			dst.captureProvenance(&vp, w.frame.batch.rawSlices[index], f, meta, sc, e, v)
+			dst.context(f, meta, out, st, acts, e, v)
+			dst.captureProvenance(&vp, out, st, acts, f, meta, e, v)
 			dst.evidenceTier = uint8(vp.tier(dst, st, v))
 		}
 	}

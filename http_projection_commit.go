@@ -25,7 +25,7 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 			if w.collectGlobal && w.collectWindows {
 				w.observeNeutralWindow(e.window)
 			}
-			w.commitZeroSignalValue(i, e.length, e.shape, e.fit, nil, detail)
+			w.commitZeroSignalValue(i, e.length, e.shape, e.fit, nil, nil, detail)
 			if w.trace != nil {
 				w.trace[i].InferredPlus = e.plus
 				w.trace[i].NormalizedBytes = e.normalized
@@ -43,23 +43,20 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 		copy(v[:88], e.prefix[:])
 		window = e.window
 	}
-	if slot := w.commitProjected(i, &v, nil, window, nil, false, false, 0); slot >= 0 {
+	if slot := w.commitProjectedOutput(i, &v, ragel.RegionOutput{}, nil, window, nil, false, false, 0); slot >= 0 {
 		f := w.frame.batch.slots[i]
 		vp := valueProjection{}
 		vp.vector(&w.values.slots[slot], &v, nil, f.loc, &w.views.fields[i], len(f.value), false, w.values.lazyRatios)
 	}
 	if w.context.active && w.context.securityReport.active && !w.views.fields[i].identifier {
-		w.context.securityReport.field(w.frame.batch.slots[i], &w.views.fields[i], &v, nil, nil, nil)
+		w.context.securityReport.field(w.frame.batch.slots[i], &w.views.fields[i], &v, nil, ragel.ActionFacts{}, nil)
 	}
 	if w.execution != nil {
-		w.traceObserved(i, nil)
+		w.traceObservedOutput(i, ragel.RegionOutput{}, nil)
 	}
 }
 
-// The projection phase has already resolved risk. Never run screening
-// or token admission here. Rank before retaining vectors in original
-// field order, including cached projections and equal-value groups.
-func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, neutral bool, risk float32) int {
+func (w *HTTPRegionWorkspace) commitProjectedOutput(index int, v *PVec2x, out ragel.RegionOutput, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, neutral bool, risk float32) int {
 	retained := -1
 	f := w.frame.batch.slots[index]
 	var score float32
@@ -76,7 +73,11 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 	} else {
 		w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
 		if w.budget.business != nil {
-			w.business.field(w, index, v, st)
+			var acts ragel.ActionFacts
+			if st != nil {
+				acts = out.Actions()
+			}
+			w.business.fieldOutput(w, index, v, st, acts)
 		}
 		score = httpRegionScore(v, risk)
 		if w.collectGlobal {
@@ -103,7 +104,7 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 	if w.views.fields[index].identifier {
 		if slot := w.identifiers.offer(index, score, v, window, st, pending); slot >= 0 {
 			if w.content.mode != ContentOff {
-				w.retainContent(slot, index, v, st)
+				w.retainContentOutput(slot, index, out, v, st)
 			}
 			if w.semantic != nil {
 				w.semantic.captureName(w, slot, index, st != nil)
@@ -162,7 +163,7 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 			w.structure.retain(slot, index, false)
 		}
 		if w.content.mode != ContentOff {
-			w.retainContent(slot, index, v, st)
+			w.retainContentOutput(slot, index, out, v, st)
 		}
 		if slot == len(w.prefixes) {
 			w.prefixes = append(w.prefixes, [88]float32{})
@@ -180,7 +181,7 @@ func (w *HTTPRegionWorkspace) commitProjected(index int, v *PVec2x, st *ragel.St
 		}
 	}
 	if index < w.sampling.active {
-		w.sampling.retain(w, index, v, st, slot, ok)
+		w.sampling.retainOutput(w, index, out, v, st, slot, ok)
 	}
 	return retained
 }

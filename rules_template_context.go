@@ -321,3 +321,50 @@ func verifiedDisplay(e *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKin
 		sc.TrackChainHits(tr, id.xssDangerTagSink) == 0 && sc.TrackChainHits(tr, id.xssScriptOpen) == 0 &&
 		sc.TrackChainHits(tr, id.xssDirectCall) == 0 && sc.TrackChainHits(tr, id.xssPseudoProto) == 0
 }
+
+func displayFieldOutput(e *payloadRulesEngine, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, jsonString bool) bool {
+	tr := ragel.TrackRaw
+	if st.HasDecoded {
+		if acts.Register(tr, e.regs.displayExpression) < 0 || acts.Flag(tr, e.flags.foreignDisplay) {
+			return false
+		}
+		tr = ragel.TrackDecoded
+	}
+	if !jsonString && acts.Register(tr, e.regs.displayExpression) != displayLiteral {
+		return false
+	}
+	return verifiedDisplayOutput(e, acts, tr) && corroborateIconOutput(e, out, st, acts, tr)
+}
+
+func corroborateIconOutput(e *payloadRulesEngine, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, tr ragel.TrackKind) bool {
+	if !acts.Flag(tr, e.flags.sizedIcon) {
+		return true
+	}
+	if st.BytesTotal > 4096 || st.HasFences || acts.Chain(tr, e.ids.xssEventAttr).Hits != 0 {
+		return false
+	}
+	if tr == ragel.TrackDecoded {
+		if !st.HasDecoded || st.NormLen == 0 {
+			return false
+		}
+		v := projectNormalizedWithFacts(e, st, acts)
+		p, err := v.Scores()
+		return err == nil && p[ContentTemplate] >= .9
+	}
+	v := projectContentOutput(e, out, st, summaryDecodeBytes)
+	p, err := v.ScoresAt(ContentV2)
+	return err == nil && p[ContentTemplate] >= .9
+}
+
+func verifiedDisplayOutput(e *payloadRulesEngine, acts ragel.ActionFacts, tr ragel.TrackKind) bool {
+	f, id := &e.flags, &e.ids
+	if acts.Register(tr, e.regs.displayExpression) < displayLiteral || acts.Flag(tr, f.foreignDisplay) ||
+		acts.Chain(tr, id.sstiExprGadget).Unfenced == 0 || acts.Chain(tr, id.sstiReflect).Hits != 0 ||
+		acts.Flag(tr, f.sstiDoubleBraceGadget) || acts.Flag(tr, f.unclosedDoubleBrace) || acts.Flag(tr, f.tmplAngleDelims) ||
+		acts.Slot(tr, e.slots.displayBalance) != 0 || acts.Slot(tr, e.slots.arithProbeScore) != 0 {
+		return false
+	}
+	return !acts.Flag(tr, f.hardXSS) && !acts.Flag(tr, f.xxeActive) &&
+		acts.Chain(tr, id.xssDangerTagSink).Hits == 0 && acts.Chain(tr, id.xssScriptOpen).Hits == 0 &&
+		acts.Chain(tr, id.xssDirectCall).Hits == 0 && acts.Chain(tr, id.xssPseudoProto).Hits == 0
+}

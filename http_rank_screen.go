@@ -171,24 +171,30 @@ func plainRoleSpelling(loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStat
 }
 
 type rankScreen struct {
-	loc                  ParamLocation
-	watchIsland, explain bool
-	fx                   fielddecision.Effects
-	plan                 rankPlan
+	loc                                 ParamLocation
+	watchIsland, explain, morphOnly     bool
+	directivePrompt                     bool
+	fx                                  fielddecision.Effects
+	plan                                rankPlan
 }
 
 func (s rankScreen) ready(out ragel.RegionOutput, st *ragel.StreamStats, m *httpFieldMeta, v *PVec2x, risk float32) bool {
-	if m.component != httpValueOnly || m.nameBinding == 0 || m.nameBinding.affectsValue() || m.filename || m.fileContent ||
+	if s.directivePrompt || m.component != httpValueOnly || m.nameBinding == 0 || m.nameBinding.affectsValue() || m.filename || m.fileContent ||
 		(s.loc != LocCookie && s.loc != LocQuery && s.loc != LocBody) || m.argument != 0 {
 		return false
 	}
 	a := out.Actions()
+	if !s.fx.Zero && (a.Register(ragel.TrackRaw, s.plan.regs.attributeEnd) != 0 ||
+		st.HasDecoded && a.Register(ragel.TrackDecoded, s.plan.regs.attributeEnd) != 0) {
+		return false
+	}
 	n := st.BytesTotal
 	if st.HasDecoded && st.NormLen == 0 {
 		return false
 	}
 	if n >= 16 && st.NullBytes == 0 && (a.Register(ragel.TrackRaw, s.plan.regs.activeMarkup) != 0 ||
-		(s.loc == LocQuery || m.container == httpForm) && st.URLEncBytes != 0 || m.container == httpJSON && st.Backslashes != 0) {
+		(s.loc == LocQuery || m.container == httpForm) && st.URLEncBytes != 0 || m.container == httpJSON && st.Backslashes != 0 ||
+		s.morphOnly && s.loc == LocCookie && (st.URLEncBytes != 0 || st.Backslashes != 0)) {
 		return false
 	}
 	// Preserve the independent role observers. A risk coordinate does
@@ -199,7 +205,7 @@ func (s rankScreen) ready(out ragel.RegionOutput, st *ragel.StreamStats, m *http
 			return false
 		}
 		silent := !m.textPair && !m.residual && isL0PhysicallySilent(st, v, s.watchIsland, s.explain)
-		if !m.literal && st.ValidUTF8 && !silent && (s.watchIsland || m.textPair || m.residual ||
+		if !m.literal && st.ValidUTF8 && !silent && (s.morphOnly && !s.fx.Zero || s.watchIsland || m.textPair || m.residual ||
 			!behaviorExec(s.fx.Execution(true)).quiet(st.HasDecoded) || islandRequests(m, st, out.Width()) != 0) {
 			return false
 		}

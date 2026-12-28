@@ -41,6 +41,14 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view morp
 	return o.ws
 }
 
+func (o *islandObserver) reduceRegion(out ragel.RegionOutput, mode morpheme.InputMode, view morpheme.FieldRequest) *morpheme.Workspace {
+	if o.ws == nil {
+		o.ws = morpheme.NewWorkspace()
+	}
+	morpheme.ReduceRegion(o.ws, out, mode, view)
+	return o.ws
+}
+
 // Admission uses only facts from the existing scan. Segment flags OR
 // together, never operation or field evidence. This permits predicates
 // that straddle a physical document cut.
@@ -439,6 +447,34 @@ func (trace *familyTrace) activeIsland(w *morpheme.Workspace, sc *ragel.Scratch,
 		// The automaton ends at the opening parenthesis. Its legacy
 		// call chain only covers selected argument spellings. Here the
 		// typed expression must consume the complete literal instead.
+		if z <= a {
+			continue
+		}
+		for _, b := range w.EffectiveLiteralBindings() {
+			if a != int(b.RawStart) || z <= int(b.ValueStart) || z >= int(b.RawEnd) || !executableAttribute(&b) {
+				continue
+			}
+			if label, p := trace.predictRelation(w); label == ClassXSS && p > .5 {
+				return islandDecision{start: b.RawStart, end: b.RawEnd, decoded: b.View != morpheme.ViewRaw || tr == ragel.TrackDecoded, recover: true, family: label, strength: p}
+			}
+			return
+		}
+	}
+	return
+}
+
+func (trace *familyTrace) activeIslandOutput(w *morpheme.Workspace, out ragel.RegionOutput, st *ragel.StreamStats, e *payloadRulesEngine) (d islandDecision) {
+	if seen, _ := w.DocumentFences(); seen {
+		return d
+	}
+	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return
+	}
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !st.HasDecoded {
+			break
+		}
+		a, z := activeAttributeOutput(out, e, tr)
 		if z <= a {
 			continue
 		}

@@ -65,6 +65,41 @@ func completeLaunch(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) bool {
 	return (*argumentState)(reg).launch()
 }
 
+func completeLaunchOutput(acts ragel.ActionFacts, st *ragel.StreamStats, loc ParamLocation, valueLen int, m *httpFieldMeta) bool {
+	if m.argument != ragel.SyntaxTokens || valueLen > 128 || st.BytesTotal != valueLen || st.HasFences ||
+		m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.truncated || m.noTrack ||
+		m.invalidEscapes != 0 || m.residual || m.literal || m.component != httpValueOnly ||
+		!(loc == LocQuery || loc == LocBody && (m.container == httpForm || m.container == httpJSON)) {
+		return false
+	}
+	enc := argumentEncoding(loc, m)
+	var obs ragel.ReductionFacts
+	if enc == ragel.FieldIdentity {
+		obs = acts.Reduction(ragel.TrackRaw)
+	} else {
+		obs = acts.FieldReduction()
+		cov := obs.Coverage()
+		if !cov.Mapped || cov.Encoding != enc || cov.Limited || cov.Runs > ragel.MaxSyntaxEdits ||
+			cov.ErrorAt != -1 || cov.From != 0 || int(cov.To) != valueLen {
+			return false
+		}
+		var tmp ragel.SyntaxSummary
+		if obs.Summary.Read(&tmp) == nil {
+			return false
+		}
+		if loc == LocCookie && (cov.Changes == 0 || int(cov.Changes) != int(st.Freq['%']) || int(tmp.Processed)+2*int(cov.Changes) != valueLen) {
+			return false
+		}
+	}
+	var summary ragel.SyntaxSummary
+	var reg ragel.TokenRegisters
+	if obs.Summary.Read(&summary) == nil || obs.Registers.Read(&reg) == nil ||
+		summary.Bytes != uint64(summary.Processed) || uint64(summary.Tokens) != reg[argCount] {
+		return false
+	}
+	return (*argumentState)(&reg).launch()
+}
+
 // The interpreter, command option, quoting pair and operation must
 // belong to one argument. Ignore arbitrary variable names and prose.
 func (a *argumentState) commandString(i int) bool {

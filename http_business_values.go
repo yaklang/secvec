@@ -40,10 +40,7 @@ func (x businessValues) project(v *businessVector) {
 	}
 }
 
-// Use the framer's scalar kind and existing morphology tracks. Numeric
-// identifiers and textual identifiers are interchangeable. For time,
-// measurement and quantity roles distinguish numeric from free text.
-func (w *HTTPRegionWorkspace) businessValue(k int, m *httpFieldMeta, v *PVec2x, st *ragel.StreamStats) int {
+func (w *HTTPRegionWorkspace) businessValueFacts(k int, m *httpFieldMeta, v *PVec2x, st *ragel.StreamStats, acts ragel.ActionFacts) int {
 	if m.businessScalar == 't' || m.businessScalar == 'f' {
 		return businessBoolean
 	}
@@ -53,8 +50,8 @@ func (w *HTTPRegionWorkspace) businessValue(k int, m *httpFieldMeta, v *PVec2x, 
 			return businessQuantity
 		}
 		if st != nil {
-			sc, flags := w.embed.sc, &w.engine.flags
-			if k == eventTimeKey && sc.HasFlag(flags.morphCleanTimestamp) || st.HasDecoded && (sc.TrackHasFlag(ragel.TrackDecoded, flags.morphPureInt) || sc.TrackHasFlag(ragel.TrackDecoded, flags.morphPureFloat)) {
+			flags := &w.engine.flags
+			if k == eventTimeKey && acts.AnyFlag(flags.morphCleanTimestamp) || st.HasDecoded && (acts.Flag(ragel.TrackDecoded, flags.morphPureInt) || acts.Flag(ragel.TrackDecoded, flags.morphPureFloat)) {
 				return businessQuantity
 			}
 		}

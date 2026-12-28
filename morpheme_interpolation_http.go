@@ -10,10 +10,11 @@ import (
 // A pair of statement delimiters can account for a literal percent
 // sign. Only the typed declaration can own the marks. Do not admit
 // the field into any general recovery or change the decoding mode.
-func (w *HTTPRegionWorkspace) observeLiteralInterpolation(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, raw []byte, x *morpheme.Workspace) bool {
+func (w *HTTPRegionWorkspace) observeLiteralInterpolation(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, out ragel.RegionOutput, x *morpheme.Workspace) bool {
 	c := &w.context
+	width := out.Width()
 	if c.evidence.Kind != 0 || w.budget.fold.original != nil || m.markdown || m.plainText ||
-		!declaredRecord(f, m, st) || !wholeScalarField(raw, f, m, st) || !interpolationShape(st) {
+		!declaredRecord(f, m, st) || !wholeScalarFieldMeta(width, f, m, st) || !interpolationShape(st) {
 		return false
 	}
 	if m.container == httpJSON {
@@ -29,13 +30,13 @@ func (w *HTTPRegionWorkspace) observeLiteralInterpolation(index int, f httpParam
 		return false
 	}
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), morpheme.FieldRequest{})
+		x = w.embed.islands.reduceRegion(out, fieldMode(f.loc, m.container), morpheme.FieldRequest{})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return true
 	}
-	if d := w.families.interpolationDecision(x); d.recover && d.percentLiteral && int(d.end) == len(raw) {
+	if d := w.families.interpolationDecision(x); d.recover && d.percentLiteral && int(d.end) == width {
 		w.families.accept(index, f.loc, d)
 		w.keepRelation(index, f.loc, d)
 	}

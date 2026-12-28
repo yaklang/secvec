@@ -59,47 +59,54 @@ type ContentProfile struct {
 	Scalar, Mixed bool
 }
 
-func describeContent(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode ContentMode) (p ContentProfile) {
+func describeContent(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode ContentMode) ContentProfile {
+	return describeContentWithFacts(e, &sc.Stats, sc.Actions(), projectContent(e, sc, limit), mode)
+}
+
+func describeContentOutput(e *payloadRulesEngine, out ragel.RegionOutput, st *ragel.StreamStats, limit int, mode ContentMode) ContentProfile {
+	return describeContentWithFacts(e, st, out.Actions(), projectContentOutput(e, out, st, limit), mode)
+}
+
+func describeContentWithFacts(e *payloadRulesEngine, st *ragel.StreamStats, acts ragel.ActionFacts, vec ContentVector, mode ContentMode) (p ContentProfile) {
 	p.Mode = mode
-	p.Bytes = sc.Stats.BytesTotal
-	p.Vector = projectContent(e, sc, limit)
+	p.Bytes = st.BytesTotal
+	p.Vector = vec
 	f := &e.flags
 	for j, id := range [...]ragel.FlagID{
 		f.morphPureInt, f.morphCleanIdent, f.morphPureHex, f.morphStandardUUID, f.morphCleanEmail, f.morphCleanTimestamp,
 		f.cleanSingleSlashPath, f.uriSchemeHTTP, f.morphOuterJSON, f.morphJWTBody, f.morphTrailingDotJWT,
 	} {
-		if sc.TrackHasFlag(ragel.TrackRaw, id) {
+		if acts.Flag(ragel.TrackRaw, id) {
 			p.Shape |= 1 << j
 		}
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.morphPureFloat) {
+	if acts.Flag(ragel.TrackRaw, f.morphPureFloat) {
 		p.Shape |= ShapeNumber
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.morphFormKV) {
+	if acts.Flag(ragel.TrackRaw, f.morphFormKV) {
 		p.Shape |= ShapeForm
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.clockMember) {
+	if acts.Flag(ragel.TrackRaw, f.clockMember) {
 		p.Shape |= ShapeTimestampMember
 	}
-	if sc.Stats.ValidUTF8 && sc.TrackHasFlag(ragel.TrackRaw, f.quantityLabel) {
+	if st.ValidUTF8 && acts.Flag(ragel.TrackRaw, f.quantityLabel) {
 		p.Shape |= ShapeQuantityLabel
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.exportedProps) {
+	if acts.Flag(ragel.TrackRaw, f.exportedProps) {
 		p.Shape |= ShapeExportedProperties
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.numberedTitles) {
+	if acts.Flag(ragel.TrackRaw, f.numberedTitles) {
 		p.Shape |= ShapeNumberedTitles
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.facetFilter) {
+	if acts.Flag(ragel.TrackRaw, f.facetFilter) {
 		p.Shape |= ShapeFacetFilter
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.entityRecord) {
+	if acts.Flag(ragel.TrackRaw, f.entityRecord) {
 		p.Shape |= ShapeEntityRecord
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.descriptorLiteral) {
+	if acts.Flag(ragel.TrackRaw, f.descriptorLiteral) {
 		p.Shape |= ShapeDescriptorLiteral
 	}
-	st := &sc.Stats
 	if st.BytesTotal >= 16 && st.B64Chars == st.BytesTotal && st.Alphas > 0 && (st.Digits > 0 || st.Freq['='] != 0) {
 		p.Shape |= ShapeBase64
 	}

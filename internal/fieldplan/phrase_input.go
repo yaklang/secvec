@@ -81,18 +81,45 @@ func withInputs(states []ragel.PhraseState) []ragel.PhraseState {
 			states[i].Rules = append(states[i].Rules, lead("<", "input"))
 		}
 	}
+	ffmpegTail := inputPad + "[)](?:" + inputPad + "|" + phraseGap + NativeNamePattern + inputPad + ")"
+	ffmpegBareNoSpace := ProgramPrefix + "(?:id|whoami|hostname|pwd|groups|env|uname|printenv|ls)"
+	ffmpegRoleOp := NativeNamePattern + " (?:" + ffmpegBareNoSpace + "|" + quotedWhole(SimplePadded) + ")"
+	ffmpegDeliv := ragel.PhraseState{Name: "ffmpeg-delivery", SkipSeparators: true, Rules: []ragel.PhraseRule{
+		lead("-[^ )]* ", "ffmpeg-delivery"),
+		{Pattern: networkScheme + "[^ \t|;&)]*" + ffmpegTail, Output: PhraseComplete},
+	}}
 	return append(states,
 		ragel.PhraseState{Name: "source", SkipSeparators: true, Rules: []ragel.PhraseRule{
 			lead("<", "input"), {Pattern: quotedOrBare(StagedFilePattern), Output: PhraseComplete},
 		}},
 		ragel.PhraseState{Name: "input", Rules: []ragel.PhraseRule{lead("<<", "here"), lead("[(]", "output")}},
 		ragel.PhraseState{Name: "input-file", Rules: []ragel.PhraseRule{lead("[(]", "read")}},
+		ragel.PhraseState{Name: "ffmpeg-input", Rules: []ragel.PhraseRule{lead("<<", "here"), lead("[(]", "ffmpeg-output")}},
+		ragel.PhraseState{Name: "tcl-input", Rules: []ragel.PhraseRule{lead("<<", "tcl-here"), lead("[(]", "output")}},
 		operationText("here", "", ""),
 		operationText("output-text", ")", "[)]"+inputPad),
+		ragel.PhraseState{Name: "tcl-here", SkipSeparators: true, Rules: []ragel.PhraseRule{
+			{Pattern: "(?:exec|spawn) " + SimpleOperation + inputPad, Output: PhraseComplete},
+			{Pattern: quotedWhole("(?:exec|spawn) " + SimplePadded) + inputPad, Max: 135, Output: PhraseComplete},
+		}},
+		ragel.PhraseState{Name: "ffmpeg-output", SkipSeparators: true, Windows: []ragel.PhraseWindow{{Trim: true, Before: ")", Min: 1, Max: 128}}, Rules: []ragel.PhraseRule{
+			lead("(?:echo|printf) ", "ffmpeg-output-text"),
+			lead(ProgramPattern("transfer")+" ", "ffmpeg-delivery"),
+			{Pattern: SimpleOperation + ffmpegTail, Windows: 1, Output: PhraseComplete},
+		}},
+		ragel.PhraseState{Name: "ffmpeg-output-text", SkipSeparators: true, Windows: []ragel.PhraseWindow{
+			{Trim: true, Before: ")", Min: 1, Max: 128},
+			{Trim: true, Before: ")", Min: 3, Max: 130},
+		}, Rules: []ragel.PhraseRule{
+			{Pattern: ffmpegBareNoSpace + ffmpegTail, Windows: 1, Output: PhraseComplete},
+			{Pattern: quotedWhole(SimplePadded) + ffmpegTail, Windows: 2, Output: PhraseComplete},
+			{Pattern: ffmpegRoleOp + ffmpegTail, Output: PhraseComplete},
+		}},
 		ragel.PhraseState{Name: "read-text", SkipSeparators: true, Rules: []ragel.PhraseRule{
 			{Pattern: quotedOrBare(NativeNamePattern) + inputPad + "[)]" + inputPad, Output: PhraseComplete},
 		}},
 		localOutput("output", inputPad, false), localOutput("read", inputPad, true),
+		ffmpegDeliv,
 		delivery("delivery", false), delivery("delivery-file", true),
 	)
 }

@@ -249,6 +249,36 @@ func TestScreenLocalEvidence(t *testing.T) {
 	}
 }
 
+func scanRegionContext(t *testing.T, p *ragel.Program, e *payloadRulesEngine, opts ragel.StreamOptions, field httpParamRef, meta *httpFieldMeta, base *PVec2x, slot *httpValueSlot, initDelta bool) ragel.ChainPositions {
+	t.Helper()
+	rs, err := p.NewRegionScanner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rs.Close()
+	var pos ragel.ChainPositions
+	if err := rs.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+		st := out.BorrowStats()
+		acts := out.Actions()
+		if initDelta && st != nil {
+			slot.vector.delta(st, acts)
+		}
+		if st != nil {
+			slot.context(field, meta, out, st, acts, e, base)
+		}
+		pos, _ = acts.ChainPositions(ragel.TrackDecoded)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := rs.Push(0, []byte(field.value)); !ok || err != nil {
+		t.Fatalf("push %v: ok=%v err=%v", field.value, ok, err)
+	}
+	if _, err := rs.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	return pos
+}
+
 func TestScreenDecodedMarkupPair(t *testing.T) {
 	// Exercise the span and track guards with inert form controls.
 	// Supply the pooled features separately so the test does not depend
@@ -258,11 +288,6 @@ func TestScreenDecodedMarkupPair(t *testing.T) {
 	pair := one + strings.Repeat("x", 72) + one
 	e := getRulesEngine()
 	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
-		sc, err := p.NewScratch()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sc.Close()
 		for _, tc := range []struct {
 			raw  string
 			loc  ParamLocation
@@ -283,33 +308,25 @@ func TestScreenDecodedMarkupPair(t *testing.T) {
 		} {
 			opts := summaryStreamOptions(e, len(tc.raw))
 			opts.CollectChainPositions = true
-			if _, err := p.ScanStream([]byte(tc.raw), 0, opts, sc); err != nil {
-				t.Fatal(err)
-			}
 			var v httpValueSlot
-			v.vector.delta(&sc.Stats, sc.Actions())
 			for _, d := range []int{DimPrimXSSTagDOM, DimPrimXSSEventProto, Dim2xSubXSSBreakout} {
 				v.vector[d] = 1
 			}
 			field := httpParamRef{loc: tc.loc, value: tc.raw}
-			v.context(field, &tc.meta, sc, e, &PVec2x{}, nil)
+			pos := scanRegionContext(t, p, e, opts, field, &tc.meta, &PVec2x{}, &v, true)
 			if v.markupPair != tc.want {
-				pos, _ := sc.TrackChainPositions(ragel.TrackDecoded)
 				t.Fatalf("%s %d bytes: pair=%v want %v, positions=%+v", tc.loc, len(tc.raw), v.markupPair, tc.want, pos)
 			}
 			if !tc.want {
 				continue
 			}
 			v.markupPair = false
-			v.context(field, &tc.meta, sc, e, &PVec2x{Dim2xSuppressSourceCode: 1}, nil)
+			scanRegionContext(t, p, e, opts, field, &tc.meta, &PVec2x{Dim2xSuppressSourceCode: 1}, &v, false)
 			if v.markupPair {
 				t.Fatal("code treated as a scalar")
 			}
 			opts.CollectChainPositions = false
-			if _, err := p.ScanStream([]byte(tc.raw), 0, opts, sc); err != nil {
-				t.Fatal(err)
-			}
-			v.context(field, &tc.meta, sc, e, &PVec2x{}, nil)
+			scanRegionContext(t, p, e, opts, field, &tc.meta, &PVec2x{}, &v, false)
 			if v.markupPair {
 				t.Fatal("missing positions treated as disjoint")
 			}
@@ -321,21 +338,13 @@ func TestScreenResolutionRequiresIsolatedCues(t *testing.T) {
 	// Use the normal lane capture path with controlled primitives to
 	// isolate context policy from changes in the fitted tree thresholds.
 	eng := getRulesEngine()
-	sc, err := eng.prog.NewScratch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sc.Close()
 	capture := func(loc ParamLocation, name, raw string, dims ...int) httpValueSlot {
 		t.Helper()
-		if _, err := eng.prog.ScanStream([]byte(raw), 0, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, sc); err != nil {
-			t.Fatal(err)
-		}
 		var v httpValueSlot
 		for _, d := range dims {
 			v.vector[d] = 1
 		}
-		v.context(httpParamRef{loc: loc, name: name, value: raw}, &httpFieldMeta{}, sc, eng, &PVec2x{}, nil)
+		scanRegionContext(t, eng.prog, eng, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, httpParamRef{loc: loc, name: name, value: raw}, &httpFieldMeta{}, &PVec2x{}, &v, false)
 		return v
 	}
 	const link = "p%3Dhttps%3A%2F%2Fdocs.example%2Fhelp%26lang%3Den"

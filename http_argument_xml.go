@@ -40,22 +40,39 @@ const (
 const (
 	xmlUpdate byte = 1 << iota
 	xmlExtra
+	xmlLexChecked
+	xmlOwnerLexOK
+	xmlHexBad
 )
 
 // The compact token dictionary supports at most ten letters. Validate
 // the longer owner against the original byte interval at projection.
 func (a *argumentState) xmlOwner(t ragel.SyntaxToken) (byte, byte) {
+	return a.xmlOwnerLex(t, nil, false, false)
+}
+
+func (a *argumentState) xmlOwnerLex(t ragel.SyntaxToken, raw []byte, unedited, hasRaw bool) (byte, byte) {
 	var flags byte
 	if t.EqualFold("updatexml") {
 		flags = xmlUpdate
 	} else if !t.ASCIIName() || t.End()-t.Start() != uint32(len("extractvalue")) {
 		return 0, 0
 	}
+	if hasRaw {
+		flags |= xmlLexChecked
+		if unedited && (t.EqualFold("updatexml") || len(raw) == len("extractvalue") && httpEqualFold(raw, "extractvalue")) {
+			flags |= xmlOwnerLexOK
+		}
+	}
 	a[argStyleCall] = uint64(t.Start())<<32 | uint64(t.End())
 	return xmlOpen, flags
 }
 
 func (a *argumentState) xmlStep(t ragel.SyntaxToken, c byte, gap bool, phase, flags, depth byte) (byte, byte, byte) {
+	return a.xmlStepLex(t, c, gap, phase, flags, depth, false, false)
+}
+
+func (a *argumentState) xmlStepLex(t ragel.SyntaxToken, c byte, gap bool, phase, flags, depth byte, unedited, hasRaw bool) (byte, byte, byte) {
 	next := byte(0)
 	pos := uint64(t.Start())<<32 | uint64(t.End())
 	switch phase {
@@ -89,6 +106,9 @@ func (a *argumentState) xmlStep(t ragel.SyntaxToken, c byte, gap bool, phase, fl
 			} else {
 				flags |= xmlExtra
 				a[argCallee] = pos
+			}
+			if hasRaw && !(unedited && t.EvenHexLiteral()) {
+				flags |= xmlHexBad
 			}
 			next = xmlLeftEnd
 		}
@@ -148,6 +168,9 @@ func (a *argumentState) xmlStep(t ragel.SyntaxToken, c byte, gap bool, phase, fl
 	case xmlRight:
 		if t.ASCIIIdentifier() && !t.ASCIIName() && !t.Number() {
 			a[argSecondCall] = pos
+			if hasRaw && !(unedited && t.EvenHexLiteral()) {
+				flags |= xmlHexBad
+			}
 			next = xmlJoinEnd
 		}
 	case xmlJoinEnd:
@@ -180,6 +203,14 @@ func (a *argumentState) xmlStep(t ragel.SyntaxToken, c byte, gap bool, phase, fl
 	return next, flags, depth
 }
 
+func (a *argumentState) mayBindXMLProjection(s *ragel.SyntaxSummary) bool {
+	phase := byte(a[argFacts] >> sqlConstructShift)
+	return (phase == xmlBound || phase == xmlTerminal) &&
+		a[argFacts]&argControl == 0 && s.Processed <= 512 &&
+		!s.Status.Incomplete() && !s.SQL.Status.Incomplete() &&
+		uint32(a[argStyleCall]) > uint32(a[argStyleCall]>>32)
+}
+
 func (a *argumentState) xmlProjectionBound(s *ragel.SyntaxSummary, f *ragel.FieldSyntax, raw string) bool {
 	phase := byte(a[argFacts] >> sqlConstructShift)
 	if phase != xmlBound && phase != xmlTerminal || a[argFacts]&argControl != 0 || s.Processed > 512 || s.Status.Incomplete() || s.SQL.Status.Incomplete() {
@@ -205,4 +236,12 @@ func (a *argumentState) xmlProjectionBound(s *ragel.SyntaxSummary, f *ragel.Fiel
 		}
 	}
 	return true
+}
+
+func (a *argumentState) xmlProjectionBoundFacts(s *ragel.SyntaxSummary) bool {
+	if !a.mayBindXMLProjection(s) {
+		return false
+	}
+	flags := byte(a[argFacts] >> (sqlConstructShift + 8))
+	return flags&(xmlLexChecked|xmlOwnerLexOK|xmlHexBad) == xmlLexChecked|xmlOwnerLexOK
 }

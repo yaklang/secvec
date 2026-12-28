@@ -12,19 +12,19 @@ var ormEncodedBreaksTerms = compileTerms("%0d", "%0a")
 
 // Verify the original and decoded views before passing a single complete
 // statement to the shared token verifier. Preserve cross-family evidence.
-func (views *fieldProjections) verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	st := &sc.Stats
+func verifiedORMQuery(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, e *payloadRulesEngine, v *PVec2x) bool {
+	rawWidth := out.Width()
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
-		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || st.RawDecodeFlags&ragel.DecodeFlagPercentU != 0))
 	if (f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader) || m.component != httpValueOnly ||
 		m.truncated || m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.noTrack ||
-		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && hasPercentHexEscape(raw)) ||
+		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && st.RawDecodeFlags&ragel.DecodeFlagPercentHex != 0) ||
 		isNavigationTarget(f.name) {
 		return false
 	}
-	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || hasUnsafeJSONUnicodeEscape(raw))
-	if !isFullFieldScan(raw, f, m, st) || st.BytesTotal < 12 || st.BytesTotal > 16384 ||
+	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || st.RawDecodeFlags&ragel.DecodeFlagUnsafeUnicodeEsc != 0)
+	if !isFullFieldScanMeta(rawWidth, f, m, st) || st.BytesTotal < 12 || st.BytesTotal > 16384 ||
 		!st.ValidUTF8 || st.NullBytes != 0 || st.B64Len != 0 ||
 		st.EvasionUnicodeHits != 0 || st.BidiMarkHits != 0 || hexEscBad {
 		return false
@@ -37,41 +37,61 @@ func (views *fieldProjections) verifiedORMQuery(raw []byte, f httpParamRef, m *h
 		}
 		if st.NormLen <= 0 || !st.NormValidUTF8 || st.NestedLayers > maxLayers ||
 			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
-			(percentCarrier && hasSelectivePercentAlnum(raw)) || hasPercentHexEscape(sc.NormBytes()) {
+			(percentCarrier && hasSelectivePctAlnumStats(st)) || st.NormDecodeFlags&ragel.DecodeFlagPercentHex != 0 {
 			return false
 		}
 	}
 
-	// Cross-domain primitive isolation: allow SQL dims, plus CmdShellMeta/CMDiUnix ONLY for
-	// MySQL backtick-quoted identifiers, PathTraversal ONLY for sqlmock '\..' regex assertions,
-	// and Template/Markup dims ONLY for MyBatis #{param} / XML SQL mapper definitions.
-	view := raw
-	if m.container == httpJSON && st.URLEncBytes == 0 && maskHas(&st.RawByteMask, '\\') {
-		var ok bool
-		view, ok = views.json(raw, nil, true)
-		if !ok || hasPercentHexEscape(view) {
-			return false
-		}
-	} else if st.HasDecoded && (st.HTMLEntCount == 0 || st.URLEncBytes > 0) {
-		view = sc.NormBytes()
+	jsonView := m.container == httpJSON && st.URLEncBytes == 0 && maskHas(&st.RawByteMask, '\\')
+	decView := !jsonView && st.HasDecoded && (st.HTMLEntCount == 0 || st.URLEncBytes > 0)
+	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 16384}
+	trLex := ragel.TrackRaw
+	if jsonView {
+		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, JSONStrict: true, MaxBytes: 16384}
+	} else if decView {
+		vs = ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}
+		trLex = ragel.TrackDecoded
 	}
+	sf, ok := out.EvalSQLStmtTokens(vs, httpSQLDocPlan)
+	if !ok || !sf.ValidSingleStmt || sf.HasSemicolon || sf.HasComment || sf.HasConstComp || sf.DisallowedHit {
+		return false
+	}
+	lex := outLexBits(out, trLex)
+	hasMyBatis := lex&(1<<lexMyBatisDirect) != 0 || (lex&(1<<lexMyBatisIf) != 0 && lex&(1<<lexMyBatisAt) != 0)
+	if jsonView && !hasMyBatis {
+		if mBits, mOK := out.MatchViewMask(vs, fieldLexMask); mOK {
+			hasMyBatis = mBits[0]&(1<<lexMyBatisDirect) != 0 || (mBits[0]&(1<<lexMyBatisIf) != 0 && mBits[0]&(1<<lexMyBatisAt) != 0)
+		}
+	}
+	filteredRead := !sf.HasAs && sf.HasFrom && !sf.HasOr && !sf.HasUnion && sf.SubquerySelects == 0 && sf.QuotedIdents == 0 &&
+		(sf.HasWhere || sf.HasOrderBy) && (!sf.HasWildcard || sf.HasWhere)
+	hasORMWitness := sf.HasPlaceholder || sf.HasConstantPing || hasMyBatis || filteredRead ||
+		sf.QuotedIdents >= 2 ||
+		(sf.QuotedIdents >= 1 && sf.QualDots >= 1) ||
+		(sf.SubquerySelects >= 1 && sf.QualDots >= 2) ||
+		(sf.HasGroupBy && sf.HasOrderBy && sf.HasAs) ||
+		(sf.QualDots >= 4 && sf.HasAs && sf.HasWhere && sf.HasOrderBy) ||
+		(sf.EscapedPunct >= 1 && (sf.QuotedIdents >= 1 || sf.EscapedPunct >= 2)) ||
+		(sf.HasJoin && sf.HasJoinCond && sf.QualDots >= 1) ||
+		(sf.HasValues && (sf.HasAs || sf.QuotedIdents >= 1))
+	if !hasORMWitness {
+		return false
+	}
+	hasBacktick := maskHas(&st.RawByteMask, '`') || (decView && maskHas(&st.NormByteMask, '`'))
+	hasBslashDotDot := lex&(1<<lexBslashDotDot) != 0
 
-	isPing := isConstantHSQLDBPingSQL(view)
-	hasMyBatis := isPing || bytes.Contains(view, []byte("#{")) || bytes.Contains(view, []byte("<include")) ||
-		fastSeekLowerNeedle(view, "<selectkey") >= 0 ||
-		(bytes.Contains(view, []byte("#if(")) && bytes.Contains(view, []byte("@{")))
 	allowedORMFamilyMask := uint64(1<<(DimPrimSQLDML-24) | 1<<(DimPrimSQLFunc-24) |
 		1<<(DimPrimTautology-24) | 1<<(Dim2xSubSQLiTimeError-24) | 1<<(Dim2xSubSQLiUnionStack-24) |
 		1<<(DimPrimCmdShellMeta-24) | 1<<(Dim2xSubCMDiUnix-24) | 1<<(DimPrimPathTraversal-24))
 	if m.container == httpJSON && st.HexUniEsc > 0 && !hexEscBad {
 		allowedORMFamilyMask |= 1 << (Dim2xEvasionPackerObfusc - 24)
 	}
-	if hasMyBatis {
+	if hasMyBatis || sf.HasConstantPing {
 		allowedORMFamilyMask |= 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24) |
 			1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24)
 		if st.HTMLEntCount > 0 {
 			allowedORMFamilyMask |= 1 << (Dim2xEvasionPackerObfusc - 24)
-			if bytes.IndexByte(raw, '\r') < 0 && bytes.IndexByte(raw, '\n') < 0 && !ormEncodedBreaksTerms.ContainsAny(raw) {
+			if st.RawByteMask[0]&(1<<'\r'|1<<'\n') == 0 && outLexBits(out, ragel.TrackRaw)&(1<<lexPctCRLF) == 0 {
 				allowedORMFamilyMask |= 1 << (Dim2xSubCRLFHeaderSplit - 24)
 			}
 		}
@@ -85,64 +105,54 @@ func (views *fieldProjections) verifiedORMQuery(raw []byte, f httpParamRef, m *h
 		if tr == ragel.TrackDecoded && !st.HasDecoded {
 			break
 		}
-		if sc.TrackSlot(tr, e.slots.arithProbeScore) != 0 ||
-			sc.TrackHasFlag(tr, fl.hardSQLUnionNull) ||
-			sc.TrackHasFlag(tr, fl.doubleDash) ||
-			sc.TrackHasFlag(tr, fl.sqlSleepCall) ||
-			sc.TrackHasFlag(tr, fl.hardXSS) ||
-			sc.TrackHasFlag(tr, fl.inlineTagOnEvent) ||
-			sc.TrackHasFlag(tr, fl.xmlNsScriptSink) ||
-			sc.TrackHasFlag(tr, fl.sstiDoubleBraceGadget) ||
-			sc.TrackHasFlag(tr, fl.hardSSTIStandalone) ||
-			sc.TrackHasFlag(tr, fl.xxeActive) ||
-			sc.TrackHasFlag(tr, fl.hardXXE) ||
-			sc.TrackHasFlag(tr, fl.hardCmdUnix) ||
-			sc.TrackHasFlag(tr, fl.hardCmdWin) ||
-			sc.TrackHasFlag(tr, fl.sensFileAnyHit) ||
-			sc.TrackHasFlag(tr, fl.highRiskFile) ||
-			sc.TrackHasFlag(tr, fl.maskedSystemPath) ||
-			sc.TrackHasFlag(tr, fl.oastCanaryHost) {
+		if acts.Slot(tr, e.slots.arithProbeScore) != 0 ||
+			acts.Flag(tr, fl.hardSQLUnionNull) ||
+			acts.Flag(tr, fl.doubleDash) ||
+			acts.Flag(tr, fl.sqlSleepCall) ||
+			acts.Flag(tr, fl.hardXSS) ||
+			acts.Flag(tr, fl.inlineTagOnEvent) ||
+			acts.Flag(tr, fl.xmlNsScriptSink) ||
+			acts.Flag(tr, fl.sstiDoubleBraceGadget) ||
+			acts.Flag(tr, fl.hardSSTIStandalone) ||
+			acts.Flag(tr, fl.xxeActive) ||
+			acts.Flag(tr, fl.hardXXE) ||
+			acts.Flag(tr, fl.hardCmdUnix) ||
+			acts.Flag(tr, fl.hardCmdWin) ||
+			acts.Flag(tr, fl.sensFileAnyHit) ||
+			acts.Flag(tr, fl.highRiskFile) ||
+			acts.Flag(tr, fl.maskedSystemPath) ||
+			acts.Flag(tr, fl.oastCanaryHost) {
 			return false
 		}
-		if sc.TrackChainHits(tr, id.sqlTimeBlind) != 0 ||
-			sc.TrackChainHits(tr, id.sqlTimeDirect) != 0 ||
-			sc.TrackChainHits(tr, id.sqlQuoteTaut) != 0 ||
-			sc.TrackChainHits(tr, id.xssScriptOpen) != 0 ||
-			sc.TrackChainHits(tr, id.xssEventAttr) != 0 ||
-			sc.TrackChainHits(tr, id.xssDangerTagSink) != 0 ||
-			sc.TrackChainHits(tr, id.xssDOMSink) != 0 ||
-			sc.TrackChainHits(tr, id.xssDirectCall) != 0 ||
-			sc.TrackChainHits(tr, id.xssPseudoProto) != 0 ||
-			sc.TrackChainHits(tr, id.jndiLookup) != 0 ||
-			sc.TrackChainHits(tr, id.xxeEntitySys) != 0 ||
-			sc.TrackChainHits(tr, id.xxePHPFilter) != 0 ||
-			sc.TrackChainHits(tr, id.webshellExecIn) != 0 ||
-			sc.TrackChainHits(tr, id.webshellExecBare) != 0 ||
-			sc.TrackChainHits(tr, id.cmdShellExec) != 0 ||
-			sc.TrackChainHits(tr, id.cmdWinPS) != 0 ||
-			sc.TrackChainHits(tr, id.pathDotDotMulti) != 0 ||
-			sc.TrackChainHits(tr, id.pathSensitiveFile) != 0 {
+		if acts.Chain(tr, id.sqlTimeBlind).Hits != 0 ||
+			acts.Chain(tr, id.sqlTimeDirect).Hits != 0 ||
+			acts.Chain(tr, id.sqlQuoteTaut).Hits != 0 ||
+			acts.Chain(tr, id.xssScriptOpen).Hits != 0 ||
+			acts.Chain(tr, id.xssEventAttr).Hits != 0 ||
+			acts.Chain(tr, id.xssDangerTagSink).Hits != 0 ||
+			acts.Chain(tr, id.xssDOMSink).Hits != 0 ||
+			acts.Chain(tr, id.xssDirectCall).Hits != 0 ||
+			acts.Chain(tr, id.xssPseudoProto).Hits != 0 ||
+			acts.Chain(tr, id.jndiLookup).Hits != 0 ||
+			acts.Chain(tr, id.xxeEntitySys).Hits != 0 ||
+			acts.Chain(tr, id.xxePHPFilter).Hits != 0 ||
+			acts.Chain(tr, id.webshellExecIn).Hits != 0 ||
+			acts.Chain(tr, id.webshellExecBare).Hits != 0 ||
+			acts.Chain(tr, id.cmdShellExec).Hits != 0 ||
+			acts.Chain(tr, id.cmdWinPS).Hits != 0 ||
+			acts.Chain(tr, id.pathDotDotMulti).Hits != 0 ||
+			acts.Chain(tr, id.pathSensitiveFile).Hits != 0 {
 			return false
 		}
 	}
 
-	if (v[DimPrimCmdShellMeta] >= minHTTPValueRisk || v[Dim2xSubCMDiUnix] >= minHTTPValueRisk) &&
-		!bytes.Contains(view, []byte("`")) {
+	if (v[DimPrimCmdShellMeta] >= minHTTPValueRisk || v[Dim2xSubCMDiUnix] >= minHTTPValueRisk) && !hasBacktick {
 		return false
 	}
-	if v[DimPrimPathTraversal] >= minHTTPValueRisk && !bytes.Contains(view, []byte(`\..`)) {
+	if v[DimPrimPathTraversal] >= minHTTPValueRisk && !hasBslashDotDot {
 		return false
 	}
-	if bytes.Contains(view, []byte("; --")) || bytes.Contains(view, []byte(";--")) {
-		return false
-	}
-	// Canonicalization may have consumed a comment between tokens.
-	// Require the existing explicit ORM witness on that track.
-	allowRecord := st.CommentHits == 0
-	if allowRecord && f.loc != LocQuery && f.loc != LocBody && hasPrefixFoldBytes(trimASCIISpaceBytes(view), "insert") {
-		allowRecord = false
-	}
-	return isVerifiedORMQueryBytesOpts(view, allowRecord)
+	return true
 }
 
 func (views *fieldProjections) isVerifiedORMQueryView(data []byte, isJSON bool) bool {

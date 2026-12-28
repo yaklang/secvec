@@ -295,6 +295,8 @@ type payloadFlagIDs struct {
 	trailingAmpID           ragel.FlagID
 	exactBareIDCmd          ragel.FlagID
 	trailingBareShellCmd    ragel.FlagID
+	docBenignClosedTag      ragel.FlagID
+	docBenignHTMLContainer  ragel.FlagID
 }
 
 type payloadSlotIDs struct {
@@ -435,6 +437,8 @@ type embedWorkspace struct {
 	mathFoldBuf      []byte
 	mathFoldOff      []int32
 	mathFoldCount    int
+	semanticRank     *wholePayloadRank
+	semanticObs      payloadStructureObserver
 }
 
 const embedBatchChunk = 8

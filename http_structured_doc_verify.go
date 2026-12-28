@@ -13,19 +13,19 @@ import (
 // with zero DTD/DOCTYPE/ENTITY declarations, zero XInclude/XSD external schema
 // imports or schemaLocation attributes, zero XSLT instructions, zero active
 // HTML/XSS tags or event handlers, and zero slash-adjacent path traversal.
-func (views *fieldProjections) verifiedInertXMLDocument(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	st := &sc.Stats
+func verifiedInertXMLDocument(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, e *payloadRulesEngine, v *PVec2x) bool {
+	rawWidth := out.Width()
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
-		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || st.RawDecodeFlags&ragel.DecodeFlagPercentU != 0))
 	if (f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader) || m.component != httpValueOnly ||
 		m.truncated || m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.noTrack ||
-		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && hasPercentHexEscape(raw)) ||
+		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && st.RawDecodeFlags&ragel.DecodeFlagPercentHex != 0) ||
 		isNavigationTarget(f.name) {
 		return false
 	}
-	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || hasUnsafeJSONUnicodeEscape(raw))
-	if !isFullFieldScan(raw, f, m, st) || st.BytesTotal < 16 || st.BytesTotal > 16384 ||
+	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || st.RawDecodeFlags&ragel.DecodeFlagUnsafeUnicodeEsc != 0)
+	if !isFullFieldScanMeta(rawWidth, f, m, st) || st.BytesTotal < 16 || st.BytesTotal > 16384 ||
 		!st.ValidUTF8 || st.NullBytes != 0 || st.B64Len != 0 ||
 		st.EvasionUnicodeHits != 0 || st.BidiMarkHits != 0 || hexEscBad {
 		return false
@@ -34,7 +34,7 @@ func (views *fieldProjections) verifiedInertXMLDocument(raw []byte, f httpParamR
 	if st.HasDecoded {
 		if st.NormLen <= 0 || !st.NormValidUTF8 || st.NestedLayers > 1 ||
 			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
-			(percentCarrier && hasSelectivePercentAlnum(raw)) || hasPercentHexEscape(sc.NormBytes()) {
+			(percentCarrier && hasSelectivePctAlnumStats(st)) || st.NormDecodeFlags&ragel.DecodeFlagPercentHex != 0 {
 			return false
 		}
 	}
@@ -51,65 +51,64 @@ func (views *fieldProjections) verifiedInertXMLDocument(raw []byte, f httpParamR
 		if tr == ragel.TrackDecoded && !st.HasDecoded {
 			break
 		}
-		if sc.TrackSlot(tr, e.slots.arithProbeScore) != 0 ||
-			sc.TrackHasFlag(tr, fl.xxeActive) ||
-			sc.TrackHasFlag(tr, fl.hardXXE) ||
-			sc.TrackHasFlag(tr, fl.hardXSS) ||
-			sc.TrackHasFlag(tr, fl.inlineTagOnEvent) ||
-			sc.TrackHasFlag(tr, fl.xmlNsScriptSink) ||
-			sc.TrackHasFlag(tr, fl.vbsOrDataHTML) ||
-			sc.TrackHasFlag(tr, fl.oastCanaryHost) ||
-			sc.TrackHasFlag(tr, fl.sstiDoubleBraceGadget) ||
-			sc.TrackHasFlag(tr, fl.hardSSTIStandalone) ||
-			sc.TrackHasFlag(tr, fl.hardSQLCore) ||
-			sc.TrackHasFlag(tr, fl.commandAction) ||
-			sc.TrackHasFlag(tr, fl.hardCmdUnix) ||
-			sc.TrackHasFlag(tr, fl.hardCmdWin) ||
-			sc.TrackHasFlag(tr, fl.sensFileAnyHit) ||
-			sc.TrackHasFlag(tr, fl.highRiskFile) ||
-			sc.TrackHasFlag(tr, fl.maskedSystemPath) {
+		if acts.Slot(tr, e.slots.arithProbeScore) != 0 ||
+			acts.Flag(tr, fl.xxeActive) ||
+			acts.Flag(tr, fl.hardXXE) ||
+			acts.Flag(tr, fl.hardXSS) ||
+			acts.Flag(tr, fl.inlineTagOnEvent) ||
+			acts.Flag(tr, fl.xmlNsScriptSink) ||
+			acts.Flag(tr, fl.vbsOrDataHTML) ||
+			acts.Flag(tr, fl.oastCanaryHost) ||
+			acts.Flag(tr, fl.sstiDoubleBraceGadget) ||
+			acts.Flag(tr, fl.hardSSTIStandalone) ||
+			acts.Flag(tr, fl.hardSQLCore) ||
+			acts.Flag(tr, fl.commandAction) ||
+			acts.Flag(tr, fl.hardCmdUnix) ||
+			acts.Flag(tr, fl.hardCmdWin) ||
+			acts.Flag(tr, fl.sensFileAnyHit) ||
+			acts.Flag(tr, fl.highRiskFile) ||
+			acts.Flag(tr, fl.maskedSystemPath) {
 			return false
 		}
-		if sc.TrackChainHits(tr, id.xxePHPFilter) != 0 ||
-			sc.TrackChainHits(tr, id.xssScriptOpen) != 0 ||
-			sc.TrackChainHits(tr, id.xssEventAttr) != 0 ||
-			sc.TrackChainHits(tr, id.xssDangerTagSink) != 0 ||
-			sc.TrackChainHits(tr, id.xssDOMSink) != 0 ||
-			sc.TrackChainHits(tr, id.xssDirectCall) != 0 ||
-			sc.TrackChainHits(tr, id.xssPseudoProto) != 0 ||
-			sc.TrackChainHits(tr, id.jndiLookup) != 0 ||
-			sc.TrackChainHits(tr, id.pathSensitiveFile) != 0 ||
-			sc.TrackChainHits(tr, id.cmdShellExec) != 0 ||
-			sc.TrackChainHits(tr, id.cmdSubshell) != 0 ||
-			sc.TrackChainHits(tr, id.cmdWinPS) != 0 ||
-			sc.TrackChainHits(tr, id.webshellExecIn) != 0 ||
-			sc.TrackChainHits(tr, id.webshellExecBare) != 0 ||
-			sc.TrackChainHits(tr, id.webshellPHP) != 0 ||
-			sc.TrackChainHits(tr, id.sqlSelectFrom) != 0 ||
-			sc.TrackChainHits(tr, id.sqlUnionCore) != 0 ||
-			sc.TrackChainHits(tr, id.sqlQuoteTaut) != 0 ||
-			sc.TrackChainHits(tr, id.sqlBareTaut) != 0 ||
-			sc.TrackChainHits(tr, id.sqlTimeBlind) != 0 ||
-			sc.TrackChainHits(tr, id.sqlTimeDirect) != 0 ||
-			sc.TrackChainHits(tr, id.sqlErrorSys) != 0 {
+		if acts.Chain(tr, id.xxePHPFilter).Hits != 0 ||
+			acts.Chain(tr, id.xssScriptOpen).Hits != 0 ||
+			acts.Chain(tr, id.xssEventAttr).Hits != 0 ||
+			acts.Chain(tr, id.xssDangerTagSink).Hits != 0 ||
+			acts.Chain(tr, id.xssDOMSink).Hits != 0 ||
+			acts.Chain(tr, id.xssDirectCall).Hits != 0 ||
+			acts.Chain(tr, id.xssPseudoProto).Hits != 0 ||
+			acts.Chain(tr, id.jndiLookup).Hits != 0 ||
+			acts.Chain(tr, id.pathSensitiveFile).Hits != 0 ||
+			acts.Chain(tr, id.cmdShellExec).Hits != 0 ||
+			acts.Chain(tr, id.cmdSubshell).Hits != 0 ||
+			acts.Chain(tr, id.cmdWinPS).Hits != 0 ||
+			acts.Chain(tr, id.webshellExecIn).Hits != 0 ||
+			acts.Chain(tr, id.webshellExecBare).Hits != 0 ||
+			acts.Chain(tr, id.webshellPHP).Hits != 0 ||
+			acts.Chain(tr, id.sqlSelectFrom).Hits != 0 ||
+			acts.Chain(tr, id.sqlUnionCore).Hits != 0 ||
+			acts.Chain(tr, id.sqlQuoteTaut).Hits != 0 ||
+			acts.Chain(tr, id.sqlBareTaut).Hits != 0 ||
+			acts.Chain(tr, id.sqlTimeBlind).Hits != 0 ||
+			acts.Chain(tr, id.sqlTimeDirect).Hits != 0 ||
+			acts.Chain(tr, id.sqlErrorSys).Hits != 0 {
 			return false
 		}
 	}
 
-	view := raw
-	if m.container == httpJSON && st.URLEncBytes == 0 && st.HTMLEntCount == 0 && maskHas(&st.RawByteMask, '\\') {
-		var ok bool
-		view, ok = views.json(raw, nil, true)
-		if !ok || hasPercentHexEscape(view) {
+	if st.HasDecoded && st.HTMLEntCount > 0 {
+		if mfDec, ok := out.EvalTagMarkupDoc(ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}, httpMarkupDocPlan); ok && (mfDec.HasDisallowedDoc || mfDec.HasEventAttr || mfDec.HasUnsafeAttrVal || mfDec.HasFlaggedTag) {
 			return false
 		}
+	}
+	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 16384}
+	if m.container == httpJSON && st.URLEncBytes == 0 && st.HTMLEntCount == 0 && maskHas(&st.RawByteMask, '\\') {
+		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, JSONStrict: true, MaxBytes: 16384}
 	} else if st.HasDecoded && st.HTMLEntCount == 0 {
-		view = sc.NormBytes()
+		vs = ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}
 	}
-	if st.HasDecoded && st.HTMLEntCount > 0 && hasActiveXMLOrHTMLConstruct(sc.NormBytes()) {
-		return false
-	}
-	return checkInertXMLDocumentAST(view)
+	mf, ok := out.EvalTagMarkupDoc(vs, httpMarkupDocPlan)
+	return ok && mf.BalancedXML
 }
 
 var activeMarkupTerms = compileTerms(
@@ -362,19 +361,19 @@ func validateXMLAttributes(attrs []byte) bool {
 // syntax literals (e.g. parser AST test expressions containing __proto__ keys
 // with zero execution/prototype-chain sinks) and clean relative-path JSON
 // project config files (such as tsconfig.json "extends": "../../../tsconfig.json").
-func (views *fieldProjections) verifiedInertCodeConfigSnippet(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	st := &sc.Stats
+func verifiedInertCodeConfigSnippet(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, e *payloadRulesEngine, v *PVec2x) bool {
+	rawWidth := out.Width()
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
-		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || st.RawDecodeFlags&ragel.DecodeFlagPercentU != 0))
 	if (f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader) || m.component != httpValueOnly ||
 		m.truncated || m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.noTrack ||
-		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && hasPercentHexEscape(raw)) ||
+		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && st.RawDecodeFlags&ragel.DecodeFlagPercentHex != 0) ||
 		isNavigationTarget(f.name) {
 		return false
 	}
-	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || hasUnsafeJSONUnicodeEscape(raw))
-	if !isFullFieldScan(raw, f, m, st) || st.BytesTotal < 24 || st.BytesTotal > 8192 ||
+	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || st.RawDecodeFlags&ragel.DecodeFlagUnsafeUnicodeEsc != 0)
+	if !isFullFieldScanMeta(rawWidth, f, m, st) || st.BytesTotal < 24 || st.BytesTotal > 8192 ||
 		!st.ValidUTF8 || st.NullBytes != 0 || st.B64Len != 0 ||
 		st.EvasionUnicodeHits != 0 || st.BidiMarkHits != 0 || hexEscBad {
 		return false
@@ -383,7 +382,7 @@ func (views *fieldProjections) verifiedInertCodeConfigSnippet(raw []byte, f http
 	if st.HasDecoded {
 		if st.NormLen <= 0 || !st.NormValidUTF8 || st.NestedLayers > 1 ||
 			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
-			(percentCarrier && hasSelectivePercentAlnum(raw)) || hasPercentHexEscape(sc.NormBytes()) {
+			(percentCarrier && hasSelectivePctAlnumStats(st)) || st.NormDecodeFlags&ragel.DecodeFlagPercentHex != 0 {
 			return false
 		}
 	}
@@ -393,62 +392,73 @@ func (views *fieldProjections) verifiedInertCodeConfigSnippet(raw []byte, f http
 		if tr == ragel.TrackDecoded && !st.HasDecoded {
 			break
 		}
-		if sc.TrackSlot(tr, e.slots.arithProbeScore) != 0 ||
-			sc.TrackHasFlag(tr, fl.hardJavaSorted) ||
-			sc.TrackHasFlag(tr, fl.hardFastjsonType) ||
-			sc.TrackHasFlag(tr, fl.hardFastjsonPkg) ||
-			sc.TrackHasFlag(tr, fl.hardDeserPHPPy) ||
-			sc.TrackHasFlag(tr, fl.hardXSS) ||
-			sc.TrackHasFlag(tr, fl.xxeActive) ||
-			sc.TrackHasFlag(tr, fl.hardXXE) ||
-			sc.TrackHasFlag(tr, fl.hardSQLCore) ||
-			sc.TrackHasFlag(tr, fl.hardCmdUnix) ||
-			sc.TrackHasFlag(tr, fl.hardCmdWin) ||
-			sc.TrackHasFlag(tr, fl.commandAction) ||
-			sc.TrackHasFlag(tr, fl.sensFileAnyHit) ||
-			sc.TrackHasFlag(tr, fl.highRiskFile) ||
-			sc.TrackHasFlag(tr, fl.maskedSystemPath) ||
-			sc.TrackHasFlag(tr, fl.oastCanaryHost) {
+		if acts.Slot(tr, e.slots.arithProbeScore) != 0 ||
+			acts.Flag(tr, fl.hardJavaSorted) ||
+			acts.Flag(tr, fl.hardFastjsonType) ||
+			acts.Flag(tr, fl.hardFastjsonPkg) ||
+			acts.Flag(tr, fl.hardDeserPHPPy) ||
+			acts.Flag(tr, fl.hardXSS) ||
+			acts.Flag(tr, fl.xxeActive) ||
+			acts.Flag(tr, fl.hardXXE) ||
+			acts.Flag(tr, fl.hardSQLCore) ||
+			acts.Flag(tr, fl.hardCmdUnix) ||
+			acts.Flag(tr, fl.hardCmdWin) ||
+			acts.Flag(tr, fl.commandAction) ||
+			acts.Flag(tr, fl.sensFileAnyHit) ||
+			acts.Flag(tr, fl.highRiskFile) ||
+			acts.Flag(tr, fl.maskedSystemPath) ||
+			acts.Flag(tr, fl.oastCanaryHost) {
 			return false
 		}
-		if sc.TrackChainHits(tr, id.xssScriptOpen) != 0 ||
-			sc.TrackChainHits(tr, id.xssEventAttr) != 0 ||
-			sc.TrackChainHits(tr, id.xssDangerTagSink) != 0 ||
-			sc.TrackChainHits(tr, id.xssDOMSink) != 0 ||
-			sc.TrackChainHits(tr, id.xssDirectCall) != 0 ||
-			sc.TrackChainHits(tr, id.xssPseudoProto) != 0 ||
-			sc.TrackChainHits(tr, id.jndiLookup) != 0 ||
-			sc.TrackChainHits(tr, id.pathSensitiveFile) != 0 ||
-			sc.TrackChainHits(tr, id.cmdShellExec) != 0 ||
-			sc.TrackChainHits(tr, id.cmdSubshell) != 0 ||
-			sc.TrackChainHits(tr, id.cmdWinPS) != 0 ||
-			sc.TrackChainHits(tr, id.webshellExecIn) != 0 ||
-			sc.TrackChainHits(tr, id.webshellExecBare) != 0 ||
-			sc.TrackChainHits(tr, id.webshellPHP) != 0 {
+		if acts.Chain(tr, id.xssScriptOpen).Hits != 0 ||
+			acts.Chain(tr, id.xssEventAttr).Hits != 0 ||
+			acts.Chain(tr, id.xssDangerTagSink).Hits != 0 ||
+			acts.Chain(tr, id.xssDOMSink).Hits != 0 ||
+			acts.Chain(tr, id.xssDirectCall).Hits != 0 ||
+			acts.Chain(tr, id.xssPseudoProto).Hits != 0 ||
+			acts.Chain(tr, id.jndiLookup).Hits != 0 ||
+			acts.Chain(tr, id.pathSensitiveFile).Hits != 0 ||
+			acts.Chain(tr, id.cmdShellExec).Hits != 0 ||
+			acts.Chain(tr, id.cmdSubshell).Hits != 0 ||
+			acts.Chain(tr, id.cmdWinPS).Hits != 0 ||
+			acts.Chain(tr, id.webshellExecIn).Hits != 0 ||
+			acts.Chain(tr, id.webshellExecBare).Hits != 0 ||
+			acts.Chain(tr, id.webshellPHP).Hits != 0 {
 			return false
 		}
 	}
 
-	view := raw
+	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 8192}
 	if m.container == httpJSON && st.URLEncBytes == 0 && st.HTMLEntCount == 0 && maskHas(&st.RawByteMask, '\\') {
-		var ok bool
-		view, ok = views.json(raw, nil, true)
-		if !ok || hasPercentHexEscape(view) {
-			return false
-		}
+		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, JSONStrict: true, MaxBytes: 8192}
 	} else if st.HasDecoded {
-		view = sc.NormBytes()
+		vs = ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 8192}
+	}
+	lf, ok := out.EvalLineDoc(vs, expressionEffectsTerms)
+	hasJS := false
+	if ok && lf.PlainCodeJSExpr && rawWidth <= 512 {
+		if req, okR := out.MatchViewMask(vs, jsExprRequiredMask); okR && req[0] != 0 {
+			hasJS = true
+		}
+	}
+	lfCfg, okCfg := out.EvalLineDoc(vs, projectPathsTerms)
+	hasCfg := false
+	if okCfg && lfCfg.BalancedJSONObj && !lfCfg.HasForbidden && rawWidth >= 32 && rawWidth <= 4096 &&
+		(vs.Kind == ragel.ViewJSON || !maskHas(&st.RawByteMask, '\\')) {
+		if req, okR := out.MatchViewMask(vs, jsonCfgRequiredMask); okR && req[0]&0x7 == 0x7 && req[0]&0x8 != 0 {
+			hasCfg = true
+		}
 	}
 
 	const jsExprMask = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserJavaJSON-24) |
 		1<<(Dim2xFormatProtoAnomaly-24) |
 		1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24)
-	if singleFamily(v[:], jsExprMask) && checkInertParenthesizedJSExpr(view) {
+	if singleFamily(v[:], jsExprMask) && hasJS {
 		return true
 	}
 
 	const pathOnlyMask = 1 << (DimPrimPathTraversal - 24)
-	if singleFamily(v[:], pathOnlyMask) && checkInertJSONProjectConfig(view) {
+	if singleFamily(v[:], pathOnlyMask) && hasCfg {
 		return true
 	}
 	return false
@@ -510,6 +520,34 @@ var expressionEffectsTerms = compileTerms(
 	"window", "globalthis", "alert", "prompt", "confirm", "assign", "setprototypeof", "reflect",
 	"http:", "https:", "javascript:",
 )
+
+var jsExprRequiredMask = func() *ragel.LiteralMask {
+	m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
+		{Bit: 0, Text: "=>"},
+		{Bit: 0, Text: "get __proto__("},
+		{Bit: 0, Text: "set __proto__("},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return m
+}()
+
+var jsonCfgRequiredMask = func() *ragel.LiteralMask {
+	m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
+		{Bit: 0, Text: `"extends"`},
+		{Bit: 1, Text: "tsconfig"},
+		{Bit: 2, Text: ".json"},
+		{Bit: 3, Text: `"include"`},
+		{Bit: 3, Text: `"exclude"`},
+		{Bit: 3, Text: `"compileroptions"`},
+		{Bit: 3, Text: `"references"`},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return m
+}()
 
 func checkInertParenthesizedJSExpr(view []byte) bool {
 	b := trimASCIISpaceBytes(view)

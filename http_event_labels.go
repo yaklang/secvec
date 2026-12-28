@@ -169,6 +169,56 @@ func (w *HTTPRegionWorkspace) eventLabels(index int, sc *ragel.Scratch, v *PVec2
 	return q.Status == ragel.SyntaxComplete && q.Recoveries == 0 && q.Escapes == 0 && q.Objects == 1 && uint64(q.Pairs) == r[labelCount] && w.uniqueReportKey(index)
 }
 
+func (w *HTTPRegionWorkspace) eventLabelOutput(index int, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, v *PVec2x) bool {
+	id := w.engine.ids.xssEventAttr
+	if m.argument != ragel.SyntaxJSON || m.broken || m.conflict || m.truncated || m.residual || m.invalidEscapes != 0 ||
+		m.component != httpValueOnly || m.identifier || m.filename || m.literal || m.noTrack || m.overflow || isNavigationTarget(f.name) ||
+		!st.HasDecoded || st.HasFences || st.BidiMarkHits != 0 || st.BytesTotal != len(f.value) || st.Freq['+'] != 0 ||
+		!singleFamily(v[:], 1<<(DimPrimXSSEventProto-24)) {
+		return false
+	}
+	const tr = ragel.TrackDecoded
+	var only [ragel.DirtyChainWords]uint64
+	only[id>>6] = 1 << (id & 63)
+	if acts.ChainWords(ragel.TrackRaw) != [ragel.DirtyChainWords]uint64{} ||
+		acts.ChainWords(tr) != only || acts.Chain(tr, id).Hits != 1 {
+		return false
+	}
+	p, ok := (trackRelations{acts, tr, st.NormLen}).span(id)
+	if !ok {
+		return false
+	}
+	var s ragel.SyntaxSummary
+	var argReg argumentState
+	obs, ok := argumentTrackOutput(out, f.loc, m, st, false, acts, &s, &argReg)
+	if !ok {
+		return false
+	}
+	if m.boundEvent {
+		return boundEventLabelOutput(out, st, acts, f, p, &s) && w.uniqueReportKey(index)
+	}
+	if !simpleHTTPText(st) || st.URLEncBytes != int(st.Freq['%'])*3 {
+		return false
+	}
+	r := (*ragel.TokenRegisters)(&argReg)
+	changes, ok := obs.EditChanges()
+	if !ok || r[labelPhase] != eventDone || r[eventMatch] != uint64(p.from)<<32|uint64(p.to) ||
+		r[labelCount] < 2 || r[labelEnd] != s.Bytes || int(s.Processed) != st.NormLen || s.Bytes != uint64(s.Processed) ||
+		s.Status.Incomplete() || s.Tabs != 0 || s.Newlines != 0 || int(changes) != int(st.Freq['%']) {
+		return false
+	}
+	a, b, okRange := obs.RawRange(uint32(p.from), uint32(p.to))
+	lo, hi, okNorm := out.NormRawRange(p.from, p.to)
+	if !okRange || !okNorm || lo < 0 || lo >= hi || int(a) != lo || int(b) != hi {
+		return false
+	}
+	if r[eventList]>>1 != 0 && !matchingEventOutput(out, st, f, r, p) {
+		return false
+	}
+	q := &s.JSON
+	return q.Status == ragel.SyntaxComplete && q.Recoveries == 0 && q.Escapes == 0 && q.Objects == 1 && uint64(q.Pairs) == r[labelCount] && w.uniqueReportKey(index)
+}
+
 // Confirm only a low-confidence request with no independent local vote.
 // The value vector and the model cuts remain unchanged.
 func (f *HTTPFilter) checkEventLabel(s *httpValueSlot, field *HTTPRegion, out *HTTPFilterResult) bool {

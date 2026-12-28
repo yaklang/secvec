@@ -193,8 +193,7 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		fx = fieldEffects(out.Effects(w.effectPlan))
 		w.postCache.effects = fx
 	}
-	var snapshot ragel.StreamStats
-	st := out.Statistics().Read(&snapshot)
+	st := out.BorrowStats()
 	if st == nil {
 		return false
 	}
@@ -204,10 +203,20 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		}
 		d.step.Stage = fielddecision.FieldProject
 	}
-	choice := resolveMorphology(st, fx, out.Width(), w.decodeLimit(), out.Actions())
+	acts := out.Actions()
+	choice := resolveMorphology(st, fx, out.Width(), w.decodeLimit(), acts)
 	d.selected, d.choice = true, choice
 	if choice != 0 && !choice.complete() {
-		return false
+		settled, avail := corroborateMorphologyOutput(out, acts, out.Narrowing(), &w.engine.flags, &w.engine.regs,
+			choice&projectWordOnly != 0, choice&needRawDocument != 0, choice&needDerivedDocument != 0,
+			choice&needNarrowing != 0, choice&needRawClassical != 0, choice&needDerivedClassical != 0)
+		if !avail {
+			return false
+		}
+		if !settled {
+			choice = 0
+			d.choice = 0
+		}
 	}
 	r := &w.rankOutput
 	r.spectrum = pendingSpectrum{}
@@ -220,6 +229,7 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 	}
 	var risk float32
 	if choice != 0 {
+		r.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
 		r.prepare(choice, st, fx, rankedEntropy(out, st), pending)
 	} else {
 		keep := m.quotedRecord && !w.legacyJSONStrings && !m.accountedTypes(st, out.Actions(), plan.ids.deserJavaJSON)
@@ -233,14 +243,26 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		risk = maxParamSlotAttack(&r.value)
 	}
 	d.projected = true
-	if m.copies != 0 || d.shared != nil || d.header != nil || d.memo >= 0 || w.values.active && w.values.filtering && risk >= minHTTPValueRisk || !w.finishedRole(out, loc, m, st, fx, choice, plan, risk) {
+	if m.copies != 0 || w.values.active && w.values.filtering && risk >= minHTTPValueRisk || !w.finishedRole(out, loc, m, st, fx, choice, plan, risk) {
 		return false
 	}
+	if d.header != nil {
+		if pending != nil && pending.n != 0 {
+			pending.finish(&r.value, st)
+		}
+		d.header.remember(w, st, &r.value)
+	}
+	if reuseHTTPValues && d.shared != nil {
+		d.shared.prefix, d.shared.spectrum = r.value, r.spectrum
+	}
 	neutral := w.context.active && w.context.screen && !m.identifier && risk < minHTTPValueRisk && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, risk) && (fx.Zero || out.ChainFree(ragel.TrackRaw))
-	if slot := w.commitProjected(i, &r.value, st, st.SyntaxWindow, pending, false, neutral, risk); slot >= 0 {
+	if slot := w.commitProjectedOutput(i, &r.value, out, st, st.SyntaxWindow, pending, false, neutral, risk); slot >= 0 {
 		vp := valueProjection{acts: out.Actions(), plan: plan}
 		n := len(w.frame.batch.slots[i].value)
 		vp.vector(&w.values.slots[slot], &r.value, st, loc, m, n, out.Width() != n, w.values.lazyRatios)
+	}
+	if reuseNeutralValues && d.memo >= 0 && maxParamSlotAttack(&r.value) == 0 {
+		w.neutral.rememberOutput(w, i, d.memo, acts, fx.Zero, st, &r.value, pending)
 	}
 	return true
 }

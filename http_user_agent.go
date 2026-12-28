@@ -68,6 +68,7 @@ type headerProjection struct {
 	key            [sha256.Size]byte
 	length         int
 	zeroSignal     bool
+	sparseMode     bool
 	detailed, plus bool
 	normalized     int
 	shape          uint8
@@ -171,6 +172,9 @@ func (c *headerProjectionCache) lookup(w *HTTPRegionWorkspace, i int, raw []byte
 		!entry.detailed && w.needsSparseProjection(i)) {
 		return false
 	}
+	if !entry.zeroSignal && !entry.sparseMode && w.sparseActive && (!agent || raw[0] == 'M') {
+		return false
+	}
 	stats.hits++
 	stats.reusedBytes += uint64(len(raw))
 	return true
@@ -195,7 +199,7 @@ func (q *headerProbe) remember(w *HTTPRegionWorkspace, st *ragel.StreamStats, v 
 	if w.context.evidence.Kind != 0 || st.HasDecoded || st.NormLen != 0 || st.QueryPlusDecoded || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 || st.Freq['%'] != 0 || maxParamSlotAttack(v) != 0 {
 		return
 	}
-	q.entry.length, q.entry.key, q.entry.zeroSignal, q.entry.window = st.BytesTotal, q.key, false, st.SyntaxWindow
+	q.entry.length, q.entry.key, q.entry.zeroSignal, q.entry.sparseMode, q.entry.window = st.BytesTotal, q.key, false, w.sparseActive, st.SyntaxWindow
 	copy(q.entry.prefix[:], v[:88])
 }
 
@@ -204,7 +208,7 @@ func (q *headerProbe) rememberZeroSignal(w *HTTPRegionWorkspace, n int, shape ui
 		return
 	}
 	e := q.entry
-	e.length, e.key, e.zeroSignal, e.shape, e.fit = n, q.key, true, shape, fit
+	e.length, e.key, e.zeroSignal, e.sparseMode, e.shape, e.fit = n, q.key, true, true, shape, fit
 	e.plus, e.normalized, e.window = st.QueryPlusDecoded, st.NormLen, st.SyntaxWindow
 	e.detailed = detail != nil
 	if detail != nil {

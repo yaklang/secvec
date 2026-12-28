@@ -111,30 +111,6 @@ type cookieViewFacts struct {
 	pathKnown, pathEvidence bool
 }
 
-func (w *HTTPRegionWorkspace) cookieLane(index int, sc *ragel.Scratch, view []byte, decoded bool) *cookieViewFacts {
-	if w.postCache.index != index || sc == nil || sc != w.embed.sc || len(view) == 0 ||
-		uint(index) >= uint(len(w.frame.batch.rawSlices)) || w.views.fields[index].truncated {
-		return nil
-	}
-	raw := w.frame.batch.rawSlices[index]
-	if len(raw) != sc.Stats.BytesTotal {
-		return nil
-	}
-	tr, original := ragel.TrackRaw, raw
-	if decoded {
-		tr, original = ragel.TrackDecoded, sc.NormBytes()
-	}
-	if len(original) != len(view) || &original[0] != &view[0] {
-		return nil
-	}
-	f := &w.postCache.cookieFacts[tr]
-	if !decoded && !f.fileKnown && w.frame.batch.slots[index].loc == LocCookie &&
-		w.views.fields[index].cookieContext().wordLeaf(len(raw), sc.Stats.RawByteMask, sc.Stats.RawTrim.LastByte) {
-		f.fileKnown, f.pathKnown = true, true
-	}
-	return f
-}
-
 func (l *cookieViewFacts) keys(b []byte) assignmentShape {
 	return l.projectKeys(b, nil)
 }
@@ -147,16 +123,6 @@ func (l *cookieViewFacts) projectKeys(b []byte, out *assignmentProjection) assig
 		l.assignments = inspectCookieAssignments(b, false, nil, out)
 	}
 	return l.assignments
-}
-
-// Promote the same list offsets to the scalar consumer only after
-// confirming this is the entire tracked spelling.
-func (w *HTTPRegionWorkspace) cookieKeys(index int, sc *ragel.Scratch, view []byte, decoded bool) assignmentShape {
-	lane := w.cookieLane(index, sc, view, decoded)
-	if lane == nil || lane.assignments != 0 {
-		return lane.keys(view)
-	}
-	return lane.projectKeys(view, w.fieldViews(&w.views.fields[index]).assignments(decoded).structure)
 }
 
 func (l *cookieViewFacts) filename(b []byte, m *[4]uint64) bool {
@@ -211,11 +177,17 @@ func (l *cookieViewFacts) simple(view []byte, m *[4]uint64, sc *ragel.Scratch, d
 	return l.keys(view)&assignmentSimple != 0
 }
 
-func (w *HTTPRegionWorkspace) simpleCookie(index int, sc *ragel.Scratch, view []byte, m *[4]uint64, decoded bool) bool {
-	if m[0]&(1<<'=') == 0 {
+func simpleCookieOutput(out ragel.RegionOutput, tr ragel.TrackKind, width int, m *[4]uint64) bool {
+	if width < 5 || width > 1024 || (m[0]&nonCleanCookieKVMask0)|(m[1]&nonCleanCookieKVMask1)|m[2]|m[3] != 0 || m[0]&(1<<'=') == 0 {
 		return false
 	}
-	return w.cookieLane(index, sc, view, decoded).simple(view, m, sc, decoded)
+	if m[0]&(1<<'.') != 0 && (maskLetter(m, 'e') && maskLetter(m, 'y') && maskLetter(m, 'j') || outHasUploadFilename(out, tr, m)) {
+		return false
+	}
+	if maskHas(m, '-') && outLexBits(out, tr)&(1<<lexCookieNameTok) != 0 {
+		return false
+	}
+	return outCookieAssignments(out, tr, false, false).Simple
 }
 
 // The telemetry grammar has no quoted-pair escapes. Interior quotes

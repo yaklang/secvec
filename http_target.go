@@ -2,7 +2,10 @@
 
 package secvec
 
-import "strings"
+import (
+	"strings"
+	"unsafe"
+)
 
 // Inspect the end of the final path component. The preceding directory
 // is significant for repository and container metadata. Long basenames
@@ -22,7 +25,7 @@ func httpPrivateTarget(path string, leaf int) bool {
 	for i := 0; i < len(tail); i++ {
 		lower[i] = asciiLowerLUT[tail[i]]
 	}
-	s := string(lower[:len(tail)])
+	s := unsafe.String(unsafe.SliceData(lower[:len(tail)]), len(tail))
 	start := max(0, len(s)-leaf)
 	// A decoded separator can introduce another component in this lane.
 	if i := strings.LastIndexAny(s[start:], "/\\"); i >= 0 {

@@ -345,8 +345,61 @@ func (b *httpBusinessCapture) bind(k, place int, m *httpFieldMeta) *businessScop
 	return nil
 }
 
-func (b *httpBusinessCapture) field(w *HTTPRegionWorkspace, index int, v *PVec2x, st *ragel.StreamStats) {
-	f, m, sc := w.frame.batch.slots[index], &w.views.fields[index], w.embed.sc
+func (b *httpBusinessCapture) fieldOutput(w *HTTPRegionWorkspace, index int, v *PVec2x, st *ragel.StreamStats, acts ragel.ActionFacts) {
+	f, m := w.frame.batch.slots[index], &w.views.fields[index]
+	if !b.fieldCoreOutput(w, index, v, st, acts) {
+		return
+	}
+	enc := argumentEncoding(f.loc, m)
+	var obs ragel.ReductionFacts
+	if enc == ragel.FieldIdentity {
+		obs = acts.Reduction(ragel.TrackRaw)
+	} else {
+		obs = acts.FieldReduction()
+		mapping := obs.Coverage()
+		if !mapping.Mapped || mapping.Encoding != enc || mapping.Limited || mapping.Runs > ragel.MaxSyntaxEdits ||
+			mapping.ErrorAt != -1 || mapping.From != 0 || int(mapping.To) != len(f.value) {
+			return
+		}
+		var tmp ragel.SyntaxSummary
+		if obs.Summary.Read(&tmp) == nil {
+			return
+		}
+		if f.loc == LocCookie && (mapping.Changes == 0 || int(mapping.Changes) != int(st.Freq['%']) ||
+			int(tmp.Processed)+2*int(mapping.Changes) != len(f.value)) {
+			return
+		}
+	}
+	var summary ragel.SyntaxSummary
+	var registers ragel.TokenRegisters
+	if obs.Summary.Read(&summary) == nil || obs.Registers.Read(&registers) == nil {
+		return
+	}
+	b.applyArgumentSyntax(m, &summary, completedArgument(&summary, &registers))
+}
+
+func (b *httpBusinessCapture) applyArgumentSyntax(m *httpFieldMeta, s *ragel.SyntaxSummary, a *argumentState) {
+	if a == nil || s.Status.Incomplete() {
+		return
+	}
+	if m.argument == ragel.SyntaxSQL {
+		q := &s.SQL
+		if a.at(0) == argSelect && q.Status == ragel.SyntaxComplete && q.Recoveries == 0 && q.Statements == 1 && q.LinkedClauses > 0 && q.Bindings.Sources > 0 && q.Bindings.Mutations == 0 {
+			b.signals |= HTTPBusinessSQLRead
+			if q.Flow.SourcedComputations > 0 {
+				b.signals |= HTTPBusinessSQLCompute
+			}
+		}
+	} else if s.Markup.Elements > 0 && s.Markup.Recoveries == 0 && !s.Markup.Status.Incomplete() {
+		b.signals |= HTTPBusinessMarkup
+		if s.Markup.Scripts+s.Markup.ScriptAttrs > 0 {
+			b.signals |= HTTPBusinessEmbeddedCode
+		}
+	}
+}
+
+func (b *httpBusinessCapture) fieldCoreOutput(w *HTTPRegionWorkspace, index int, v *PVec2x, st *ragel.StreamStats, acts ragel.ActionFacts) bool {
+	f, m := w.frame.batch.slots[index], &w.views.fields[index]
 	b.fields++
 	if m.truncated || m.broken || m.overflow || m.noTrack || m.document == math.MaxUint32 {
 		b.gaps |= HTTPBusinessFieldGap
@@ -370,7 +423,7 @@ func (b *httpBusinessCapture) field(w *HTTPRegionWorkspace, index int, v *PVec2x
 		}
 	}
 	if f.loc == LocPath || f.loc == LocHeader || m.component == httpNameOnly {
-		return
+		return false
 	}
 	b.data++
 	b.hasData = b.hasData || len(f.value) != 0
@@ -415,7 +468,7 @@ func (b *httpBusinessCapture) field(w *HTTPRegionWorkspace, index int, v *PVec2x
 			s := b.bind(k, locationIndex(f.loc), m)
 			if s != nil {
 				s.shapes[k] |= shape
-				s.values[w.businessValue(k, m, v, st)] |= 1 << k
+				s.values[w.businessValueFacts(k, m, v, st, acts)] |= 1 << k
 				if chat && m.businessScalar == 0 {
 					switch {
 					case m.inputRole == partsRole:
@@ -430,34 +483,15 @@ func (b *httpBusinessCapture) field(w *HTTPRegionWorkspace, index int, v *PVec2x
 					}
 				}
 				if k >= 14 {
-					b.operation(s, w, index, k, st)
+					b.operationOutput(s, w, index, k, st, acts)
 				}
 			}
 		}
 	}
-	// Consume only the mandatory SQL and markup grammars. Optional observation
-	// modes and their larger token budgets must not add relationships.
 	if st == nil || (m.argument != ragel.SyntaxSQL && m.argument != argumentWeb) || st.BytesTotal != len(f.value) {
-		return
+		return false
 	}
-	s, a := fieldArgument(sc, f, m)
-	if a == nil || s.Status.Incomplete() {
-		return
-	}
-	if m.argument == ragel.SyntaxSQL {
-		q := &s.SQL
-		if a.at(0) == argSelect && q.Status == ragel.SyntaxComplete && q.Recoveries == 0 && q.Statements == 1 && q.LinkedClauses > 0 && q.Bindings.Sources > 0 && q.Bindings.Mutations == 0 {
-			b.signals |= HTTPBusinessSQLRead
-			if q.Flow.SourcedComputations > 0 {
-				b.signals |= HTTPBusinessSQLCompute
-			}
-		}
-	} else if s.Markup.Elements > 0 && s.Markup.Recoveries == 0 && !s.Markup.Status.Incomplete() {
-		b.signals |= HTTPBusinessMarkup
-		if s.Markup.Scripts+s.Markup.ScriptAttrs > 0 {
-			b.signals |= HTTPBusinessEmbeddedCode
-		}
-	}
+	return true
 }
 
 func (b *httpBusinessCapture) finish(w *HTTPRegionWorkspace, err error, input HTTPInputState, status HTTPStatus) HTTPBusinessObservation {

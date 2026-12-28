@@ -38,7 +38,7 @@ func (m *httpFieldMeta) keepIsland(d islandDecision) {
 // Identify a sole primitive explained by a closed record. Never change
 // address signals in requests, where the route may dereference them.
 // Return the workspace even on a negative proof so that attribution never needs a second read.
-func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x) (*morpheme.Workspace, int) {
+func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, v *PVec2x) (*morpheme.Workspace, int) {
 	c := &w.context
 	// A single declared URL decoding can restore all line breaks,
 	// spaces and slashes of a document. No speculative view can explain it.
@@ -50,11 +50,11 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 		f.loc == LocBody && w.budget.fold.original != nil {
 		return nil, 0
 	}
-	raw := w.frame.batch.rawSlices[index]
-	if !wholeHTTPArgument(raw, f, m, st) {
+	width := out.Width()
+	if !wholeHTTPArgumentMeta(width, f, m, st) {
 		return nil, 0
 	}
-	x := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), morpheme.FieldRequest{Columns: mappingInput(f, m, st), Operand: bindingShape(st), Layout: c.settings.observe(index) || mappingInput(f, m, st)})
+	x := w.embed.islands.reduceRegion(out, fieldMode(f.loc, m.container), morpheme.FieldRequest{Columns: mappingInput(f, m, st), Operand: bindingShape(st), Layout: c.settings.observe(index) || mappingInput(f, m, st)})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return x, 0
@@ -67,7 +67,7 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 		if settingsVote(x, DimPrimSensitivePath) {
 			return x, DimPrimSensitivePath
 		}
-	} else if labelRecordVote(x) && !countedDecision(x, len(raw)).recover {
+	} else if labelRecordVote(x) && !countedDecision(x, width).recover {
 		return x, Dim2xFormatProtoAnomaly
 	}
 	return x, 0
@@ -109,30 +109,34 @@ func completeFieldStats(st *ragel.StreamStats, wireBase int) *ragel.StreamStats 
 	return st
 }
 
-func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(raw []byte, mode morpheme.InputMode, st *ragel.StreamStats, wireBase int, words *morpheme.IdentifierField) bool {
-	return morpheme.ProveFieldLimits(raw, mode, completeFieldStats(st, wireBase), w.embed.sc, words, false)
+func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(out ragel.RegionOutput, foldedRaw []byte, mode morpheme.InputMode, wireBase int, words *morpheme.IdentifierField) bool {
+	if wireBase == 0 {
+		return morpheme.ProveRegionLimits(out, mode, true, words, false)
+	}
+	return morpheme.ProveFieldLimits(foldedRaw, mode, nil, nil, words, false)
 }
 
 func fieldCannotOverflowStats(n int, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, wireBase int) bool {
 	return morpheme.StatsProveLimits(n, fieldMode(loc, m.container), completeFieldStats(st, wireBase))
 }
 
-func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
+func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
 	c := &w.context
 	if (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
 		m.literal || !st.ValidUTF8 {
 		return
 	}
 	if w.islandDiag != nil {
-		w.observeIslandWithDiag(index, f, m, st, v, x)
+		w.observeIslandWithDiag(index, f, m, out, st, v, x)
 		return
 	}
-	w.observeIslandCore(index, f, m, st, v, x, nil)
+	w.observeIslandCore(index, f, m, out, st, v, x, nil)
 }
 
-func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace, diagEntry *islandDiagFieldEntry) *morpheme.Workspace {
+func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace, diagEntry *islandDiagFieldEntry) *morpheme.Workspace {
 	c := &w.context
-	raw := w.frame.batch.rawSlices[index]
+	width := out.Width()
+	acts := out.Actions()
 	diag := w.islandDiag
 	observedWS := x
 	needExplain := !w.values.lazyRatios || w.families != nil || w.trace != nil || w.wireTrace != nil ||
@@ -151,7 +155,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		m0All := st.RawByteMask[0] | st.NormByteMask[0]
 		m1All := st.RawByteMask[1] | st.NormByteMask[1]
 		mayInterp := (m0All&interpLead0) != 0 && ((m1All&interpOpen1) != 0 || (m0All&(1<<'<') != 0 && m0All&(1<<'%') != 0))
-		if !mayInterp && (len(raw) < 16 || fieldCannotOverflowStats(len(raw), f.loc, m, st, 0)) {
+		if !mayInterp && (width < 16 || fieldCannotOverflowStats(width, f.loc, m, st, 0)) {
 			return nil
 		}
 	}
@@ -159,7 +163,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	// L0 Physical Silence Layer: O(1) byte-mask guard before any structural shape evaluation.
 	if !w.forceAllLamps && x == nil && !m.textPair && !m.fileContent && !m.residual && m.invalidEscapes == 0 &&
 		(isL0PhysicallySilent(st, v, c.settings.observe(index), needExplain) ||
-			isL0CleanUTF8NaturalLanguage(raw, f, m, st, v, w.budget.fold.original == nil && !c.settings.observe(index), needExplain)) {
+			isL0CleanUTF8NaturalLanguageOutput(out, width, f, m, acts, &w.engine.regs, st, v, w.budget.fold.original == nil && !c.settings.observe(index), needExplain)) {
 		if diagEntry != nil {
 			diagEntry.level = IslandLevelL0Silent
 		}
@@ -167,22 +171,22 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	}
 	if !w.forceAllLamps && x == nil && c.evidence.Kind == 0 && !needExplain && !c.settings.observe(index) &&
 		w.budget.fold.original == nil && !m.residual && m.invalidEscapes == 0 &&
-		maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0 && w.embed.sc != nil &&
+		maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0 &&
 		maskHas(&st.RawByteMask, '{') &&
-		w.embed.sc.TrackActiveChainMask(ragel.TrackRaw) == 0 &&
-		(!st.HasDecoded || w.embed.sc.TrackActiveChainMask(ragel.TrackDecoded) == 0) &&
-		!w.embed.sc.TrackHasAnyFlag(ragel.TrackRaw, &w.engine.primitiveFlags) &&
-		(!st.HasDecoded || !w.embed.sc.TrackHasAnyFlag(ragel.TrackDecoded, &w.engine.primitiveFlags)) &&
-		isCleanZeroEscapeGraphQLSelectionField(w, f, m, raw, st) {
+		acts.ChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} &&
+		(!st.HasDecoded || acts.ChainWords(ragel.TrackDecoded) == [ragel.DirtyChainWords]uint64{}) &&
+		!acts.Intersects(ragel.TrackRaw, &w.engine.primitiveFlags) &&
+		(!st.HasDecoded || !acts.Intersects(ragel.TrackDecoded, &w.engine.primitiveFlags)) &&
+		isCleanZeroEscapeGraphQLSelectionFieldOutput(w, f, m, out, st, acts) {
 		if diagEntry != nil {
 			diagEntry.level = IslandLevelL0Silent
 		}
 		return observedWS
 	}
-	counted := len(raw) <= 3*maxProofBytes && (countedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && countedShape(st.NormTrim, st.NormByteMask)) &&
+	counted := width <= 3*maxProofBytes && (countedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && countedShape(st.NormTrim, st.NormByteMask)) &&
 		c.evidence.Kind == 0 && w.budget.fold.original == nil && !m.markdown && !m.plainText && !m.residual && !m.textPair && m.copies == 0 &&
 		st.NullBytes == 0 && !st.HasFences && declaredRecord(f, m, st) && (f.loc == LocQuery || m.container == httpJSON || m.container == httpForm) &&
-		wholeHTTPArgument(raw, f, m, st)
+		wholeHTTPArgumentMeta(width, f, m, st)
 	if m.benignSerialized && !counted {
 		if diagEntry != nil {
 			diagEntry.level = IslandLevelL0Silent
@@ -190,11 +194,11 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		return observedWS
 	}
 	const pairPunctuation = 1<<':' | 1<<'-'
-	jsonRecord := f.loc == LocBody && m.container == httpJSON && m.layoutEscapes >= 2 && st.RawByteMask[0]&pairPunctuation == pairPunctuation && len(raw) <= 3*morpheme.MaxTransferToken
+	jsonRecord := f.loc == LocBody && m.container == httpJSON && m.layoutEscapes >= 2 && st.RawByteMask[0]&pairPunctuation == pairPunctuation && width <= 3*morpheme.MaxTransferToken
 	if st.NullBytes != 0 {
 		// L4 Cold Production: LampEscapedLinePair (single-NUL JSON escaped line pair)
 		if !jsonRecord || x != nil || st.NullBytes != 1 || st.RawByteMask[0]&1 != 0 || m.residual || m.layers > 2 ||
-			c.evidence.Kind != 0 || w.budget.fold.original != nil || !wholeHTTPArgument(raw, f, m, st) {
+			c.evidence.Kind != 0 || w.budget.fold.original != nil || !wholeHTTPArgumentMeta(width, f, m, st) {
 			if diagEntry != nil {
 				diagEntry.level = IslandLevelL1Filtered
 			}
@@ -207,7 +211,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				diagEntry.legacyLitMask = LampBit(LampEscapedLinePair)
 			}
 		}
-		value := w.embed.islands.readView(raw, morpheme.ModeJSON, morpheme.FieldRequest{Pair: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampEscapedLinePair), false)})
+		value := w.embed.islands.reduceRegion(out, morpheme.ModeJSON, morpheme.FieldRequest{Pair: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampEscapedLinePair), false)})
 		observedWS = value
 		if value.Status.HasOverflow() {
 			c.islandOverflow = true
@@ -233,7 +237,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			}
 			return observedWS
 		}
-		if isCleanZeroEscapeGraphQLSelectionField(w, f, m, raw, st) {
+		if isCleanZeroEscapeGraphQLSelectionFieldOutput(w, f, m, out, st, acts) {
 			if diagEntry != nil {
 				diagEntry.level = IslandLevelL1Filtered
 			}
@@ -245,7 +249,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			diagEntry.level = IslandLevelL3Workspace
 			diagEntry.litMask = LampBit(LampServiceURL)
 		}
-		w.observeTextReference(index, f, m, raw, st)
+		w.observeTextReference(index, f, m, out, st)
 		return observedWS
 	}
 	if m.fileContent {
@@ -253,15 +257,15 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			diagEntry.level = IslandLevelL3Workspace
 			diagEntry.litMask = LampBit(LampCountedMap)
 		}
-		w.observeFileMapping(index, f, m, raw, st)
+		w.observeFileMapping(index, f, m, out, st)
 		return observedWS
 	}
 	// The opaque XML document has no parameter grammar. Do not admit
 	// this container to any other parameter-only production.
 	if c.xml && f.loc == LocBody && m.container == httpOpaque && f.name == "_body" && !m.plainText && !m.markdown {
 		if x == nil && c.evidence.Kind == 0 && w.budget.fold.original == nil && m.semanticValue() &&
-			!m.unstable && !m.residual && m.invalidEscapes == 0 && !st.HasDecoded && len(raw) <= morpheme.MaxLayoutBytes &&
-			isFullFieldScan(raw, f, m, st) && qualifiedMarkupShape(st) {
+			!m.unstable && !m.residual && m.invalidEscapes == 0 && !st.HasDecoded && width <= morpheme.MaxLayoutBytes &&
+			isFullFieldScanMeta(width, f, m, st) && qualifiedMarkupShape(st) {
 			if diagEntry != nil {
 				diagEntry.level = IslandLevelL4ColdPath
 				diagEntry.litMask = LampBit(LampStylesheetXML)
@@ -269,7 +273,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 					diagEntry.legacyLitMask = LampBit(LampStylesheetXML)
 				}
 			}
-			value := w.embed.islands.readView(raw, morpheme.ModeHTTPField, morpheme.FieldRequest{Layout: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampStylesheetXML), false)})
+			value := w.embed.islands.reduceRegion(out, morpheme.ModeHTTPField, morpheme.FieldRequest{Layout: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampStylesheetXML), false)})
 			observedWS = value
 			if value.Status.HasOverflow() {
 				c.islandOverflow = true
@@ -290,17 +294,17 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				diagEntry.legacyLitMask = LampBit(LampLiteralPctCall)
 			}
 		}
-		if w.observeMappingLiteral(index, f, m, st, raw, x) ||
-			w.observeLiteralInterpolation(index, f, m, st, raw, x) {
+		if w.observeMappingLiteral(index, f, m, st, out, x) ||
+			w.observeLiteralInterpolation(index, f, m, st, out, x) {
 			return observedWS
 		}
 		// The placeholder itself must account for the percent character.
 		// Never let this alternative relax the general decoding policy.
 		if x == nil && c.evidence.Kind == 0 && w.budget.fold.original == nil && !m.markdown && !m.plainText &&
-			!st.HasFences && wholeScalarField(raw, f, m, st) && declaredRecord(f, m, st) &&
+			!st.HasFences && wholeScalarFieldMeta(width, f, m, st) && declaredRecord(f, m, st) &&
 			(m.container == httpJSON || (m.container == httpForm || f.loc == LocQuery) && m.invalidEscapes == 0) &&
 			propertyShape(st) && !literalPercentCandidate(f, m, st) {
-			value := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), morpheme.FieldRequest{Layout: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampLiteralPctCall)|LampBit(LampMemberWrite), false)})
+			value := w.embed.islands.reduceRegion(out, fieldMode(f.loc, m.container), morpheme.FieldRequest{Layout: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampLiteralPctCall)|LampBit(LampMemberWrite), false)})
 			observedWS = value
 			if value.Status.HasOverflow() {
 				c.islandOverflow = true
@@ -311,16 +315,16 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			}
 			return observedWS
 		}
-		if c.evidence.Kind != 0 || w.budget.fold.original != nil || !literalPercentCandidate(f, m, st) || !wholeScalarField(raw, f, m, st) {
+		if c.evidence.Kind != 0 || w.budget.fold.original != nil || !literalPercentCandidate(f, m, st) || !wholeScalarFieldMeta(width, f, m, st) {
 			if diagEntry != nil {
 				diagEntry.level = IslandLevelL1Filtered
 				diagEntry.litMask = 0
 			}
 			return observedWS
 		}
-	} else if !wholeHTTPArgument(raw, f, m, st) &&
+	} else if !wholeHTTPArgumentMeta(width, f, m, st) &&
 		!((m.markdown || m.plainText) && f.loc == LocBody && f.name == "_body" && morphemeParameter(f.loc, m) &&
-			!m.unstable && isFullFieldScan(raw, f, m, st)) {
+			!m.unstable && isFullFieldScanMeta(width, f, m, st)) {
 		if diagEntry != nil {
 			diagEntry.level = IslandLevelL0Silent
 		}
@@ -333,27 +337,27 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	// transport layer. A changed character class alone is not a second layer.
 	exactTransfer := false
 	urlValue := f.loc == LocQuery || m.container == httpForm
-	if gate.transfer && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.Backslashes == 0 {
+	if gate.transfer && st.BytesTotal == width && st.HighBytes == 0 && st.Backslashes == 0 {
 		if st.URLEncBytes == 0 && !st.HasDecoded && st.RawByteMask[0]&(1<<'+'|1<<'/'|1<<'='|1<<'%') == 0 {
-			gate.transfer = morpheme.MayHaveTextTransferASCII(raw)
+			gate.transfer = morpheme.MayHaveRegionTextTransfer(out, false)
 		} else if urlValue && st.SingleLayerURL && st.HasDecoded &&
-			st.NormHighBytes == 0 && w.embed.sc != nil && len(raw) <= 3*morpheme.MaxTransferToken {
-			if b, ok := w.fieldViews(m).text(raw, st, w.embed.sc, true, nil); ok && len(b) == st.NormLen {
+			st.NormHighBytes == 0 && width <= 3*morpheme.MaxTransferToken {
+			if b, ok := w.fieldViews(m).textRegion(out, true); ok && len(b) == st.NormLen {
 				gate.transfer = morpheme.MayHaveTextTransferASCII(b)
 				exactTransfer = gate.transfer && m.layers == 1 && !m.conflict && !m.residual && !m.broken &&
 					!m.truncated && m.invalidEscapes == 0 && st.URLEncBytes >= 3 && !st.QueryPlusDecoded
 			}
 		}
 	}
-	if (gate.qualified || gate.dispatch) && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+	if (gate.qualified || gate.dispatch) && st.BytesTotal == width && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
-		w.refineIslandHead(index, raw, f, m, st, &gate)
+		w.refineIslandHead(index, out, f, m, st, &gate)
 	}
 	serviceFirst := st.RawTrim.FirstByte | 0x20
 	normServiceFirst := st.NormTrim.FirstByte | 0x20
 	service := v[DimPrimSSRFNetScheme] > 0 && !pattern && !m.markdown && c.evidence.Kind == 0 && !c.readHit &&
 		(serviceFirst == 'd' || serviceFirst == 'g' || (st.HasDecoded && (normServiceFirst == 'd' || normServiceFirst == 'g'))) &&
-		!m.fileContent && !m.filename && m.copies == 0 && len(raw) <= maxProofBytes &&
+		!m.fileContent && !m.filename && m.copies == 0 && width <= maxProofBytes &&
 		w.budget.fold.original == nil && declaredRecord(f, m, st) && !st.HasFences && st.HighBytes == 0
 	memberWrite := gate.memberWrite && !m.markdown && !m.plainText && !m.conflict && !pattern && m.layers <= 2 && c.evidence.Kind == 0 &&
 		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
@@ -375,16 +379,16 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		gate.projection = gate.projection || nonLayout && st.RawByteMask[0]&(1<<'*'|1<<',') != 0 || st.QuotesSingle > 0 && st.Freq[','] != 0
 	}
 	// Width folding happens before field selection. Bind its inverse to
-	// this exact value (never search by contents). The sidecar must see
-	// the same pre-fold spelling here as in the diagnostic field trace.
+	// the pre-computed preFolded span (no rawSlices read post-Push*).
 	wireBase := 0
-	if fold := &w.budget.fold; f.loc == LocBody && fold.original != nil {
-		field := locateField(fold.entity, raw, &f, m)
-		span := fold.wireWindow(field.Start, field.End, fold.base+len(fold.original))
-		if span.End-span.Start > len(raw) && uint64(span.End) <= uint64(^uint32(0)) {
-			wireBase = span.Start
-			raw = fold.original[span.Start-fold.base : span.End-fold.base]
-		}
+	var foldedRaw []byte
+	if fold := &w.budget.fold; f.loc == LocBody && fold.original != nil && m.preFoldedEnd > m.preFoldedStart {
+		wireBase = int(m.preFoldedStart)
+		foldedRaw = fold.original[wireBase-fold.base : int(m.preFoldedEnd)-fold.base]
+	}
+	effLen := width
+	if foldedRaw != nil {
+		effLen = len(foldedRaw)
 	}
 	transfer := gate.transfer && !m.plainText && wireBase == 0 && (!m.unstable || exactTransfer) && !m.markdown
 	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 2 && wireBase == 0
@@ -394,7 +398,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	escaped := gate.escaped && !m.markdown && !m.plainText && !m.conflict && wireBase == 0
 	compact := x == nil && !pattern && !escaped && !transfer && wireBase == 0 && !m.conflict &&
 		c.evidence.Kind == 0 && m.layers == 2 && (f.loc == LocQuery || m.container == httpForm) &&
-		st.RawTrim.FirstByte == '%' && st.RawTrim.LastByte == '-' && len(raw) <= 3*morpheme.MaxTransferToken
+		st.RawTrim.FirstByte == '%' && st.RawTrim.LastByte == '-' && effLen <= 3*morpheme.MaxTransferToken
 	mapping := gate.mapping && !pattern && wireBase == 0 && c.evidence.Kind == 0 && mappingInput(f, m, st)
 	binding := gate.binding && !pattern && !compact && !m.markdown && !m.conflict && m.layers <= 2 && wireBase == 0 && c.evidence.Kind == 0
 	// A single form decoding and width normalization may register
@@ -408,8 +412,8 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
 	markup := gate.markup && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) &&
 		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
-	tagged := gate.tagged && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
-	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
+	tagged := gate.tagged && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && effLen <= 3*morpheme.MaxLayoutBytes
+	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && effLen <= 3*morpheme.MaxLayoutBytes
 	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
 	// The outer JSON decoder did not touch this value. Select a
 	// single percent hypothesis only for an already-observed scalar
@@ -431,7 +435,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		if (m.markdown && !gate.sequence && !gate.deep) ||
 			(m.plainText && (gate.fenced || !gate.predicate() && !gate.message && !gate.binding && !service && !linePair)) ||
 			(preLayoutOnly && !counted) ||
-			len(raw) < 16 || fieldCannotOverflowStats(len(raw), f.loc, m, st, wireBase) {
+			effLen < 16 || fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) {
 			if diagEntry != nil {
 				diagEntry.level = IslandLevelL0Silent
 			}
@@ -440,7 +444,13 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		mode := fieldMode(f.loc, m.container)
 		// Only the limit result survives this branch. Keep the original
 		// diagnostic activation mask when it has an external consumer.
-		if morpheme.ProveFieldLimits(raw, mode, completeFieldStats(st, wireBase), w.embed.sc, nil, diagEntry == nil) {
+		var limitOK bool
+		if wireBase == 0 {
+			limitOK = morpheme.ProveRegionLimits(out, mode, true, nil, diagEntry == nil)
+		} else {
+			limitOK = morpheme.ProveFieldLimits(foldedRaw, mode, nil, nil, nil, diagEntry == nil)
+		}
+		if limitOK {
 			if diagEntry != nil {
 				diagEntry.level = IslandLevelL2MicroScan
 			}
@@ -457,9 +467,15 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		if o.ws == nil {
 			o.ws = morpheme.NewWorkspace()
 		}
-		single, _ := morpheme.SelectFieldViews(mode, len(raw), completeFieldStats(st, wireBase), false, false)
-		if o.ws.DeclaredFieldOverflowsWithForm(raw, mode, single, nil, w.committedForm(m, raw)) {
-			c.islandOverflow = true
+		if wireBase == 0 {
+			if morpheme.DeclaredRegionOverflows(o.ws, out, mode, true, nil, w.committedFormOutput(m, out)) {
+				c.islandOverflow = true
+			}
+		} else {
+			single, _ := morpheme.SelectFieldViews(mode, effLen, nil, false, false)
+			if o.ws.DeclaredFieldOverflowsWithForm(foldedRaw, mode, single, nil, ragel.FormSpelling{}) {
+				c.islandOverflow = true
+			}
 		}
 		return observedWS
 	}
@@ -485,7 +501,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		words = &projection
 	}
 	litMask, deferredLimit := w.igniteFieldLampsL1(
-		raw, f, m, st, v, &gate, wireBase, needExplain,
+		out, foldedRaw, f, m, st, v, &gate, wireBase, needExplain,
 		counted, layout, service, memberWrite, linePair, transfer, members, message,
 		escaped, compact, mapping, binding, interpolation, application,
 		networkFile, relative, markup, tagged, relay, pattern, hypothesis,
@@ -528,8 +544,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			if o.ws == nil {
 				o.ws = morpheme.NewWorkspace()
 			}
-			single, _ := morpheme.SelectFieldViews(mode, len(raw), st, false, false)
-			if o.ws.DeclaredFieldOverflowsWithForm(raw, mode, single, words, w.committedForm(m, raw)) {
+			if morpheme.DeclaredRegionOverflows(o.ws, out, mode, true, words, w.committedFormOutput(m, out)) {
 				c.islandOverflow = true
 			}
 			return observedWS
@@ -547,25 +562,24 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			(c.evidence.Kind == 0 && (litMask&^jsonClosedStringSafeLamps) == 0 &&
 				!message && allowEscJSON && !pattern && !compact && !mapping && !binding && !service && !linePair &&
 				!memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation && !application && !transfer &&
-				w.embed.sc != nil && (w.embed.sc.ZeroDecisionEffects() || w.allowURLFieldEffects(index, w.embed.sc)))
-		if canL2JSON && len(raw) <= 262144 {
-			var jsonView []byte
-			jsonLayoutEsc := false
-			if st.BytesTotal == len(raw) && cleanJSONUTF8 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 {
+				(out.ZeroDecisionEffects() || w.allowURLFieldEffectsOutput(index, out)))
+		if canL2JSON && effLen <= 262144 {
+			var canCheck, useNorm, jsonLayoutEsc bool
+			if st.BytesTotal == effLen && cleanJSONUTF8 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 {
 				if (st.URLEncBytes == 0 && !st.QueryPlusDecoded || (f.loc == LocBody && m.container == httpJSON && !hypothesis)) && st.Backslashes == 0 {
-					jsonView = raw
-				} else if (f.loc == LocQuery || m.container == httpForm) && m.layers <= 3 && st.HasDecoded && w.embed.sc != nil {
-					jsonView = w.embed.sc.NormBytes()
+					canCheck = true
+				} else if (f.loc == LocQuery || m.container == httpForm) && m.layers <= 3 && st.HasDecoded && out.Length(ragel.TrackDecoded) == st.NormLen && st.NormLen > 0 {
+					canCheck, useNorm = true, true
 				} else if f.loc == LocBody && m.container == httpJSON && !hypothesis && st.URLEncBytes == 0 && st.Backslashes > 0 {
-					jsonView = raw
-					jsonLayoutEsc = len(raw) >= 4 && raw[0] != '{' && raw[0] != '['
+					canCheck = true
+					jsonLayoutEsc = effLen >= 4 && !(st.RawTrim.LeadWS == 0 && (st.RawTrim.FirstByte == '{' || st.RawTrim.FirstByte == '['))
 				}
 			}
-			if len(jsonView) > 0 {
-				noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(jsonView, jsonLayoutEsc, words)
+			if canCheck {
+				noDup, shallowOK := checkJSONDuplicateKeysAndDepthRegionL2(out, useNorm, jsonLayoutEsc, words)
 				if noDup && (shallowOK || !deferredLimit && !litMask.Has(LampBracketOverflow) ||
-					len(raw) < 16 || fieldCannotOverflowStats(len(raw), f.loc, m, st, wireBase) ||
-					w.fieldCannotOverflowFast(raw, fieldMode(f.loc, m.container), st, wireBase, words)) {
+					effLen < 16 || fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) ||
+					w.fieldCannotOverflowFast(out, nil, fieldMode(f.loc, m.container), wireBase, words)) {
 					if diagEntry != nil {
 						diagEntry.level = IslandLevelL2MicroScan
 					}
@@ -588,7 +602,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 
 	if x == nil {
 		mode := fieldMode(f.loc, m.container)
-		single, preFork := morpheme.SelectFieldViews(mode, len(raw), completeFieldStats(st, wireBase), hypothesis, needLangObs)
+		single, preFork := morpheme.SelectFieldViews(mode, effLen, completeFieldStats(st, wireBase), hypothesis, needLangObs)
 		membersOnly := onlyStructure && members && !message && !escaped && !pattern && !compact && !mapping && !binding &&
 			!service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation &&
 			!application && !layout && !counted && !needExplain && !w.forceAllLamps
@@ -596,13 +610,19 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		if diag == nil && !needExplain && !w.forceAllLamps && w.structure == nil && w.semantic == nil {
 			effective = completeFieldStats(st, wireBase)
 		}
-		x = w.embed.islands.readView(raw, mode, morpheme.FieldRequest{
+		req := morpheme.FieldRequest{
 			EffectiveTrack: effective,
 			Transfer:       transfer, Hypothesis: hypothesis, Operand: escaped || binding, Compact: compact,
 			Columns: mapping, Layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st),
 			Pair: linePair, SingleView: single, PreForkDerived: preFork, StopAfterRetained: membersOnly,
-			ActiveGrammars: activeG, Words: words, Form: w.committedForm(m, raw),
-		})
+			ActiveGrammars: activeG, Words: words,
+		}
+		if wireBase == 0 {
+			req.Form = w.committedFormOutput(m, out)
+			x = w.embed.islands.reduceRegion(out, mode, req)
+		} else {
+			x = w.embed.islands.readView(foldedRaw, mode, req)
+		}
 		observedWS = x
 		if membersOnly && !x.Status.HasOverflow() && x.EffectiveTotalAtoms() > morpheme.MaxRetainedAtoms {
 			return observedWS
@@ -618,7 +638,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		return observedWS
 	}
 	if counted {
-		if proof := countedDecision(x, len(raw)); proof.recover {
+		if proof := countedDecision(x, effLen); proof.recover {
 			w.keepRelation(index, f.loc, proof)
 			return observedWS
 		}
@@ -627,7 +647,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		}
 	}
 	if layout && !hypothesis {
-		w.captureSetting(index, x.CompleteLayout(), v)
+		w.captureSetting(index, st, acts, x.CompleteLayout(), v)
 	}
 	if layoutOnly {
 		return observedWS
@@ -688,7 +708,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			return observedWS
 		}
 		for _, g := range x.EffectiveIslands() {
-			if g.Head.RawStart != 0 || int(g.Head.RawEnd) != len(raw) || g.View == morpheme.ViewRaw ||
+			if g.Head.RawStart != 0 || int(g.Head.RawEnd) != effLen || g.View == morpheme.ViewRaw ||
 				!boundClause(&g) && !boundNumeric(&g) {
 				continue
 			}
@@ -759,7 +779,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		if relative && !a.recover {
 			a = relativeDecision(x, 0)
 		}
-		if a.recover && int(a.end) <= len(raw) {
+		if a.recover && int(a.end) <= effLen {
 			if wireBase != 0 {
 				a.start, a.end = a.start+uint32(wireBase), a.end+uint32(wireBase)
 				a.wire, a.decoded = true, true
@@ -789,7 +809,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		return observedWS
 	}
 	if !onlyStructure && !m.plainText && !d.recover && wireBase == 0 {
-		d = w.families.activeIsland(x, w.embed.sc, w.engine)
+		d = w.families.activeIslandOutput(x, out, st, w.engine)
 	}
 	if !d.recover && members && !seen && !hypothesis {
 		d = recordConflict(x)
@@ -806,7 +826,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		} else {
 			a = w.families.applicationDecision(x)
 		}
-		if a.recover && int(a.end) <= len(raw) {
+		if a.recover && int(a.end) <= effLen {
 			if wireBase != 0 {
 				a.start, a.end = a.start+uint32(wireBase), a.end+uint32(wireBase)
 				a.wire, a.decoded = true, true
@@ -878,13 +898,13 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		return observedWS
 	}
 	if d.family == "" && transfer && (!m.unstable || x.DeclaredTransportOnly()) {
-		d = w.families.transferDecision(x, uint32(len(raw)))
+		d = w.families.transferDecision(x, uint32(effLen))
 		if x.Status.HasOverflow() {
 			c.islandOverflow = true
 			return observedWS
 		}
 	}
-	if d.family == "" || d.end <= d.start || int(d.end) > len(raw) {
+	if d.family == "" || d.end <= d.start || int(d.end) > effLen {
 		return observedWS
 	}
 	if wireBase > 0 {
@@ -1242,14 +1262,14 @@ func (w *HTTPRegionWorkspace) observeBindingConflict(b *httpParamBatch) {
 // The form inference retained the whole original text record as a
 // joint pair. Inspect that one record in its declared plain spelling.
 // No key, partial value or unrelated sibling can establish a route.
-func (w *HTTPRegionWorkspace) observeTextReference(index int, f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) {
+func (w *HTTPRegionWorkspace) observeTextReference(index int, f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats) {
 	c := &w.context
 	if f.loc != LocBody || m.container != httpForm || m.component != httpPair || m.broken || m.overflow || m.truncated ||
 		m.conflict || m.noTrack || m.invalidEscapes != 0 || m.formPlus || m.layers > 1 || c.evidence.Kind != 0 ||
-		w.budget.fold.original != nil || w.frame.batch.stats.Incomplete || st.BytesTotal != len(raw) || !bindingShape(st) {
+		w.budget.fold.original != nil || w.frame.batch.stats.Incomplete || st.BytesTotal != out.Width() || !bindingShape(st) {
 		return
 	}
-	x := w.embed.islands.readView(raw, morpheme.ModeHTTPField, morpheme.FieldRequest{Operand: true})
+	x := w.embed.islands.reduceRegion(out, morpheme.ModeHTTPField, morpheme.FieldRequest{Operand: true})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return

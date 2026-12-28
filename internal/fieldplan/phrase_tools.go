@@ -47,6 +47,20 @@ func withToolStates(states []ragel.PhraseState) []ragel.PhraseState {
 			states = textStates(states, key)
 		case "sed":
 			states = editorStates(states, key)
+		case "tar":
+			states = tarStates(states, key)
+		case "git":
+			states = gitStates(states, key)
+		case "tee":
+			states = teeStates(states, key)
+		case "ffmpeg":
+			states = ffmpegStates(states, key)
+		case "image":
+			states = imageStates(states, key)
+		case "gs":
+			states = gsStates(states, key)
+		case "tcl":
+			states = tclStates(states, key)
 		case "cat":
 			states = append(states, ragel.PhraseState{Name: key, SkipSeparators: true, Rules: []ragel.PhraseRule{
 				lead("<", "input-file"), {Pattern: quotedOrBare(accessFiles), Output: PhraseComplete},

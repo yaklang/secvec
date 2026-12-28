@@ -86,7 +86,11 @@ func collectSelectedWitness(w *segmentWitness, raw []byte, sc *ragel.Scratch, fl
 	st := &sc.Stats
 	a := sc.Actions()
 	if ghost {
-		w.ghost, w.ghostOK = inspectGhostBitsWithStats(raw, false, true, st)
+		if st.Narrowing.Count == 0 || st.Narrowing.HasText {
+			w.ghost, w.ghostOK = evaluateGhostNarrowing(st.Narrowing, false, true)
+		} else {
+			w.ghost, w.ghostOK = inspectGhostBitsWithStats(raw, false, true, st)
+		}
 	}
 	if original {
 		w.raw, w.rawOK = wire.literals(sc, ragel.TrackRaw, len(raw)).classicalView(raw, 0, st.RawByteMask, st.BytesTotal, true, classicalExclusions(a, ragel.TrackRaw, flags), wire)

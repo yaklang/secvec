@@ -139,6 +139,73 @@ func (w *HTTPRegionWorkspace) computedList(f httpParamRef, m *httpFieldMeta, sc 
 	return true
 }
 
+func (w *HTTPRegionWorkspace) computedListOutput(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, v *PVec2x) bool {
+	if m.argument != ragel.SyntaxSQL || m.component != httpValueOnly || m.identifier || m.filename || m.broken || m.truncated || m.conflict || m.noTrack || m.overflow || m.residual || m.invalidEscapes != 0 || v[Dim2xMultiPrimConfirm] == 0 {
+		return false
+	}
+	e := w.engine
+	const hints = timeHints | 1<<(DimPrimSQLDML-24) | 1<<(DimPrimTautology-24)
+	if out.Width() != len(f.value) || st.BytesTotal != len(f.value) || st.HasFences || !simpleHTTPText(st) || !singleFamily(v[:], hints) ||
+		!acts.AnyFlag(e.flags.standaloneSQL) || acts.AnyFlag(e.flags.hardSQLCore) || acts.AnyFlag(e.flags.hardSQLConfirm) || acts.AnyFlag(e.flags.doubleDash) {
+		return false
+	}
+	enc := argumentEncoding(f.loc, m)
+	var obs ragel.ReductionFacts
+	if enc == ragel.FieldIdentity {
+		obs = acts.Reduction(ragel.TrackRaw)
+	} else {
+		obs = acts.FieldReduction()
+		cov := obs.Coverage()
+		if !cov.Mapped || cov.Encoding != enc || cov.Limited || cov.Runs > ragel.MaxSyntaxEdits ||
+			cov.ErrorAt != -1 || cov.From != 0 || int(cov.To) != len(f.value) {
+			return false
+		}
+		var tmp ragel.SyntaxSummary
+		if obs.Summary.Read(&tmp) == nil {
+			return false
+		}
+		if f.loc == LocCookie && (cov.Changes == 0 || int(cov.Changes) != int(st.Freq['%']) || int(tmp.Processed)+2*int(cov.Changes) != len(f.value)) {
+			return false
+		}
+	}
+	var summary ragel.SyntaxSummary
+	var reg ragel.TokenRegisters
+	if obs.Summary.Read(&summary) == nil || obs.Registers.Read(&reg) == nil {
+		return false
+	}
+	a := (*argumentState)(&reg)
+	if a.at(0) != argSelect || !a.gap(1) || a[argFacts]&argControl != 0 ||
+		summary.Status.Incomplete() || summary.Tabs != 0 || a[argEnd] != summary.Bytes || st.HasDecoded && int(summary.Processed) != st.NormLen {
+		return false
+	}
+	state := byte(a[argFacts] >> computationShift)
+	if state != computeEnd && state != computeTerminated {
+		return false
+	}
+	q := &summary.SQL
+	if q.Status != ragel.SyntaxComplete || q.Statements != 1 || q.LinkedClauses != 1 || q.Bindings.Sources != 1 ||
+		q.Depth != 1 || q.Calls == 0 || q.Flow.SourcedComputations != q.Calls || q.Calls != q.Groups ||
+		q.Comments != 0 || q.Operators != 0 || q.Recoveries != 0 || q.Bindings.ContextCalls != 0 || q.Bindings.SystemVariables != 0 {
+		return false
+	}
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !st.HasDecoded {
+			break
+		}
+		words := acts.ChainWords(tr)
+		for _, id := range [...]ragel.ChainID{e.ids.sqlSelectFrom, e.ids.sqlTimeBlind} {
+			if acts.Chain(tr, id).Hits != 0 {
+				return false
+			}
+			words[id/64] &^= 1 << (id % 64)
+		}
+		if words != [ragel.DirtyChainWords]uint64{} {
+			return false
+		}
+	}
+	return true
+}
+
 // Keep the normal grouping semantics (exact spelling and parent) for
 // the model. A contextual pass also needs an unambiguous carrier key.
 // Inspect only short, already framed names, including those outside K.

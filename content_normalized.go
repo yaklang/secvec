@@ -63,9 +63,21 @@ func describeViews(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode Con
 	return p
 }
 
+func describeViewsOutput(e *payloadRulesEngine, out ragel.RegionOutput, st *ragel.StreamStats, limit int, mode ContentMode) ContentViews {
+	p := ContentViews{Raw: describeContentOutput(e, out, st, limit, mode)}
+	p.captureNormalizedWithFacts(e, out.Actions(), st, limit)
+	return p
+}
+
 // No histogram, byte slice or decoder state is retained.
 func (p *ContentViews) captureNormalized(e *payloadRulesEngine, sc *ragel.Scratch, limit int) {
-	s := &sc.Stats
+	p.captureNormalizedWithFacts(e, sc.Actions(), &sc.Stats, limit)
+}
+
+func (p *ContentViews) captureNormalizedWithFacts(e *payloadRulesEngine, acts ragel.ActionFacts, s *ragel.StreamStats, limit int) {
+	if s == nil {
+		return
+	}
 	p.Incomplete = s.BytesTotal > limit
 	if !s.HasDecoded || p.Incomplete {
 		return
@@ -75,7 +87,7 @@ func (p *ContentViews) captureNormalized(e *payloadRulesEngine, sc *ragel.Scratc
 		return
 	}
 	p.NormalizedBytes = s.NormLen
-	p.Normalized = projectNormalized(e, sc)
+	p.Normalized = projectNormalizedWithFacts(e, s, acts)
 }
 
 var normalizedPresence = func() (m [11][2]uint64) {
@@ -97,8 +109,11 @@ var normalizedSymbols = func() (m [2]uint64) {
 	return
 }()
 
-func projectNormalized(e *payloadRulesEngine, sc *ragel.Scratch) (v NormalizedContentVector) {
-	s := &sc.Stats
+func projectNormalized(e *payloadRulesEngine, sc *ragel.Scratch) NormalizedContentVector {
+	return projectNormalizedWithFacts(e, &sc.Stats, sc.Actions())
+}
+
+func projectNormalizedWithFacts(e *payloadRulesEngine, s *ragel.StreamStats, acts ragel.ActionFacts) (v NormalizedContentVector) {
 	n := s.NormLen
 	inv := 1 / float32(n)
 	v[0] = float32(contentLog(n+1) / 32)
@@ -107,7 +122,7 @@ func projectNormalized(e *payloadRulesEngine, sc *ragel.Scratch) (v NormalizedCo
 	v[3] = float32(s.NormDigits) * inv
 	v[4] = float32(s.NormSpaces) * inv
 	v[5] = float32(s.NormNewlines) * inv
-	contentLexical((*[16]float32)(v[6:22]), e, sc, ragel.TrackDecoded)
+	contentLexical((*[16]float32)(v[6:22]), e, acts, ragel.TrackDecoded)
 	v[22] = float32(s.NormSymbols) * inv
 	v[23] = float32(s.NormSlashes) * inv
 	v[24] = float32(s.NormHighBytes) * inv

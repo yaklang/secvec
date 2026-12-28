@@ -2,10 +2,13 @@
 
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
 // Only training builds can collect all N vectors. The compiler removes
 // the empty hook in serving builds.
 type httpFeatureAudit struct{}
 
 func (httpFeatureAudit) contentMin() int { return 0 }
 
-func (httpFeatureAudit) field(*HTTPRegionWorkspace, int, *PVec2x, *segmentSummary) {}
+func (httpFeatureAudit) fieldOutput(*HTTPRegionWorkspace, int, ragel.RegionOutput, *PVec2x, *ragel.StreamStats, *segmentSummary) {
+}

@@ -56,16 +56,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			pb.stats.CookieFragments++
 			if screen {
 				pb.current.cookieFragment = true
-				plan := cookieFragmentPlan(&item)
-				pb.current.terminalCommand = plan == fielddecision.OperandPresent
-				if plan == fielddecision.CheckLaunch || plan == fielddecision.CheckWrapper {
-					operand := pair
-					if plan == fielddecision.CheckWrapper {
-						span := item.FragmentSpan
-						operand = pair[span.Start:span.End]
-					}
-					pb.current.terminalCommand = completeLaunchBytes(operand)
-				}
+				pb.current.terminalCommand = cookieFragmentPlan(&item) == fielddecision.OperandPresent
 				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
 				pb.current.cookieFragment = false
 				pb.current.terminalCommand = false

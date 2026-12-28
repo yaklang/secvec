@@ -238,6 +238,11 @@ func (b *httpParamBatch) skipRegion(loc ParamLocation, size int) bool {
 	return false
 }
 
+var (
+	originReqHeaderID = httpplan.RequestHeaderPlan().Identify([]byte("origin")).ID
+	teReqHeaderID     = httpplan.RequestHeaderPlan().Identify([]byte("transfer-encoding")).ID
+)
+
 func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedRaw []byte) {
 	if b.regions != nil {
 		if b.skipRegion(loc, len(embedRaw)) {
@@ -250,6 +255,10 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 	b.rawSlices = append(b.rawSlices, embedRaw)
 	if b.views != nil {
 		meta := b.current
+		meta.rawWidth = len(embedRaw)
+		meta.valueWidth = len(valStr)
+		meta.sameRawValue = len(valStr) > 0 && len(valStr) == len(embedRaw) && unsafe.StringData(valStr) == unsafe.SliceData(embedRaw)
+		meta.prePairEq = meta.component == httpPair && len(embedRaw) == len(name)+1+len(valStr) && len(name) > 0 && len(valStr) > 0 && embedRaw[len(name)] == '='
 		if meta.headerRef != 0 && loc == LocHeader && name == "referer" {
 			if c := b.views.headerReference(&meta); c != nil && c.end-c.start == len(embedRaw) {
 				meta.wireForm = formChecked | c.scheme
@@ -494,9 +503,10 @@ type FlowWorkspace struct {
 }
 
 type httpFlowScratch struct {
-	request  requestScan
-	response httpScanScratch
-	embed    embedBatchWorkspace
+	request    requestScan
+	response   httpScanScratch
+	embed      embedBatchWorkspace
+	preScanDec [1536]byte
 
 	batch    httpParamBatch
 	endpoint []byte
@@ -663,16 +673,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		var referer []byte
 		var repeatedReferer bool
 		originIndex := 0
+		var curReqHeaderID uint16
 		finishOrigin := func(state *httpProtocolFlags) {
 			if state == nil {
 				_, _, _, state = sc.request.scan(nil, nil, nil, originHost, &pBatch.stats)
 			}
 			if state.HasFlag(hr.httpWireFlags.hostSSRFOrOAST) {
 				if pBatch.regions != nil || hdrParamCount < 48 {
-					saved := pBatch.current.headerRef
-					pBatch.current.headerRef = originRef
+					saved, savedID := pBatch.current.headerRef, pBatch.current.reqHeaderID
+					pBatch.current.headerRef, pBatch.current.reqHeaderID = originRef, originReqHeaderID
 					pBatch.insert(originIndex, LocHeader, "origin", reqSliceString(rawReq, reqStr, origin), origin)
-					pBatch.current.headerRef = saved
+					pBatch.current.headerRef, pBatch.current.reqHeaderID = saved, savedID
 					hdrParamCount++
 				} else if pBatch.reserveOverflow(LocHeader, len("origin")+len(origin), origin) {
 					pBatch.addOverflow(LocHeader, "origin", reqSliceString(rawReq, reqStr, origin), origin)
@@ -685,7 +696,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				finishOrigin(nil)
 			}
 			if pBatch.regions != nil || hdrParamCount < 48 {
+				savedID := pBatch.current.reqHeaderID
+				pBatch.current.reqHeaderID = curReqHeaderID
 				pBatch.addBytes(LocHeader, name, reqSliceString(rawReq, reqStr, valBytes), valBytes)
+				pBatch.current.reqHeaderID = savedID
 				hdrParamCount++
 			} else if pBatch.reserveOverflow(LocHeader, len(name)+len(valBytes), valBytes) {
 				pBatch.addOverflow(LocHeader, name, reqSliceString(rawReq, reqStr, valBytes), valBytes)
@@ -742,6 +756,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 		}
 		for len(remLines) > 0 {
+			curReqHeaderID = 0
 			block := remLines
 			var ln, kLow []byte
 			ln, remLines, kLow = requestHead.OpenHeader(remLines, kLowStack[:], wireSketch, &field, &control, &cookies)
@@ -794,6 +809,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				continue
 			}
 			prevHdrRaw = kBytes
+			if validName {
+				curReqHeaderID = field.ID
+			}
 			hdrCount++
 			if screen != nil && nSeenHdrNames < len(seenHdrNames) {
 				seenHdrNames[nSeenHdrNames] = kBytes
@@ -1212,6 +1230,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			}
 		}
+		curReqHeaderID = 0
 		if requestHead.CRLF && requestHead.BareLF {
 			pBatch.wireIntegrity.smuggling |= HTTPSmuggleBareLF
 		}
@@ -1226,7 +1245,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			slot := pBatch.wireIntegrity.teSlot
 			if slot < 0 && len(rawTE) > 0 {
 				prev := len(pBatch.slots)
+				curReqHeaderID = teReqHeaderID
 				addHeaderParam("transfer-encoding", rawTE)
+				curReqHeaderID = 0
 				if len(pBatch.slots) > prev {
 					slot = len(pBatch.slots) - 1
 					pBatch.wireIntegrity.teSlot = slot

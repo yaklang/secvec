@@ -34,7 +34,6 @@ func TestCookieOutputDischargesBeforeVisitor(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer w.scanner.Close()
-			w.receive = w.resolveCookie
 			w.context.screen = true
 			w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
 			w.views.groups = make(map[httpGroup]httpGroupStats)
@@ -61,15 +60,21 @@ func TestCookieOutputDischargesBeforeVisitor(t *testing.T) {
 				w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: LocCookie, name: "shade"})
 			}
 			visits := 0
-			w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
+			w.cookieOutput = cookieRecordOutput{plan: w.effectPlan}
+			if err = w.scanner.BeginOptionsOutputs(0, ragel.StreamOptions{CollectMorphology: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+				if w.resolveCookie(out) == ragel.RegionResolved {
+					return
+				}
+				i := out.Index()
 				if i == 0 || i == 5 {
 					t.Fatalf("committed value reached raw visitor for length %d", len(raw))
 				}
 				visits++
-			}
-			if err = w.beginFields(ragel.StreamOptions{CollectMorphology: true}); err != nil {
+			}); err != nil {
 				t.Fatal(err)
 			}
+			_ = w.scanner.SelectEdges(wordEdges)
+			_ = w.scanner.SelectShortLayout(fieldplan.ShortLayout())
 			w.scanner.ReuseEqualRegions()
 			for i := range w.views.fields {
 				if err = w.scanner.OutputNext(ragel.RegionIdentity{Role: cookieOutputRole(&w.views.fields[i]), RawStart: 100 * i}, false); err != nil {
@@ -265,7 +270,6 @@ func TestCookieNameOutputNeverVisitsOriginal(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer w.scanner.Close()
-		w.receive = w.resolveCookie
 		w.context.screen = true
 		w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
 		b := &w.frame.batch
@@ -276,15 +280,21 @@ func TestCookieNameOutputNeverVisitsOriginal(t *testing.T) {
 		extractCookiePairs(raw, raw, string(raw), b, 32)
 		b.flushIdentifiers()
 		var pending int
-		w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
+		w.cookieOutput = cookieRecordOutput{plan: w.effectPlan}
+		if err = w.scanner.BeginOptionsOutputs(0, ragel.StreamOptions{CollectMorphology: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+			if w.resolveCookie(out) == ragel.RegionResolved {
+				return
+			}
+			i := out.Index()
 			if w.views.fields[i].identifier && !w.views.fields[i].broken {
 				t.Fatalf("raw identifier callback at %d", i)
 			}
 			pending++
-		}
-		if err = w.beginFields(ragel.StreamOptions{CollectMorphology: true}); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
+		_ = w.scanner.SelectEdges(wordEdges)
+		_ = w.scanner.SelectShortLayout(fieldplan.ShortLayout())
 		w.scanner.ReuseEqualRegions()
 		var visited, pairs int
 		for i := range w.views.fields {
@@ -337,21 +347,26 @@ func TestCookiePairDischargeHonorsRolesAndLayout(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer w.scanner.Close()
-		w.receive = w.resolveCookie
 		w.context.screen = true
 		w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
 		w.views.groups = make(map[httpGroup]httpGroupStats)
 		spellings := []string{"theme=green", "theme=soft%20mint", "theme=green", "theme=soft%20mint", "theme=green", "theme=green", "theme=soft#", "theme=book%23"}
 		seen := [8]bool{}
-		w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
+		w.cookieOutput = cookieRecordOutput{plan: w.effectPlan}
+		if err = w.scanner.BeginOptionsOutputs(0, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, EnableMorpheme: true, LazyMorpheme: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+			if w.resolveCookie(out) == ragel.RegionResolved {
+				return
+			}
+			i := out.Index()
 			if i < 2 {
 				t.Fatalf("settled pair reached raw callback %d", i)
 			}
 			seen[i] = true
-		}
-		if err = w.beginFields(ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, EnableMorpheme: true, LazyMorpheme: true}); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
+		_ = w.scanner.SelectEdges(wordEdges)
+		_ = w.scanner.SelectShortLayout(fieldplan.ShortLayout())
 		w.scanner.ReuseEqualRegions()
 		for i, s := range spellings {
 			m := httpFieldMeta{component: httpPair, nameBinding: bindingReady, cookieName: cookieplan.NameBound}

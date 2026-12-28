@@ -486,64 +486,86 @@ func (a *argumentState) behavior(v *ragel.SyntaxSummary, lang ragel.SyntaxLangua
 
 // A Cookie can contain a literal percent. Its physical and decoded
 // readings have independent coverage, even if the latter is invalid.
-func (w *HTTPRegionWorkspace) resolveArgument(i int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) argumentDecision {
-	role, ok := argumentContract(f.loc, len(f.value), m, &sc.Stats)
+func (w *HTTPRegionWorkspace) resolveArgumentOutput(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts) argumentDecision {
+	role, ok := argumentContract(f.loc, out.Width(), m, st)
 	if !ok {
 		return argumentDecision{}
 	}
-	a := sc.Actions()
 	if f.loc == LocCookie {
-		d := role.decide(a, true)
+		d := role.decide(acts, true)
 		if d.need != 0 {
-			d = w.answerArgument(i, f, m, sc, d, true)
+			d = w.answerArgumentOutput(out, f.loc, m, st, acts, d, true)
 		}
 		if d.kind != 0 {
 			return d
 		}
 	}
-	d := role.decide(a, false)
+	d := role.decide(acts, false)
 	if d.need != 0 {
-		d = w.answerArgument(i, f, m, sc, d, false)
+		d = w.answerArgumentOutput(out, f.loc, m, st, acts, d, false)
 	}
 	return d
 }
 
-// Only outstanding, position-sensitive bindings reach this path.
-// Never recompute the reducer's vote or re-interpret its tokens.
-func (w *HTTPRegionWorkspace) answerArgument(i int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, d argumentDecision, wire bool) argumentDecision {
-	var field *ragel.FieldSyntax
-	var s *ragel.SyntaxSummary
-	var reg *ragel.TokenRegisters
-	if wire {
-		s, reg = sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw)
-	} else {
-		s, reg = argumentTrack(sc, f, m)
-		field = sc.FieldSyntax()
-		if field != nil && field.Summary != s {
-			field = nil
-		}
+func pluginArgumentOutput(obs ragel.ReductionFacts, outWidth int) bool {
+	if outWidth < 32 {
+		return false
 	}
-	if s == nil || reg == nil {
+	var attrBuf ragel.HTMLAttributeSet
+	attrs := obs.HTMLAttributes().Read(&attrBuf)
+	return rawPluginPrefix(obs, attrs, true, true)
+}
+
+func argumentTrackOutput(out ragel.RegionOutput, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, wire bool, a ragel.ActionFacts, summary *ragel.SyntaxSummary, arg *argumentState) (ragel.ReductionFacts, bool) {
+	var obs ragel.ReductionFacts
+	if wire {
+		obs = a.Reduction(ragel.TrackRaw)
+	} else if enc := argumentEncoding(loc, m); enc != ragel.FieldIdentity {
+		obs = a.FieldReduction()
+		cov := obs.Coverage()
+		if !cov.Mapped || cov.Encoding != enc || cov.ErrorAt != -1 || cov.Limited || cov.Runs > ragel.MaxSyntaxEdits {
+			return ragel.ReductionFacts{}, false
+		}
+		if obs.Summary.Read(summary) == nil || obs.Registers.Read((*ragel.TokenRegisters)(arg)) == nil {
+			return ragel.ReductionFacts{}, false
+		}
+		if loc == LocCookie && (st == nil || cov.Changes == 0 || int(cov.Changes) != int(st.Freq['%']) ||
+			int(summary.Processed)+2*int(cov.Changes) != out.Width()) {
+			return ragel.ReductionFacts{}, false
+		}
+		x, y, ok := obs.RawRange(0, summary.Processed)
+		if !ok || x != 0 || int(y) != out.Width() {
+			return ragel.ReductionFacts{}, false
+		}
+		return obs, true
+	} else {
+		obs = a.Reduction(ragel.TrackRaw)
+	}
+	if obs.Summary.Read(summary) == nil || obs.Registers.Read((*ragel.TokenRegisters)(arg)) == nil {
+		return ragel.ReductionFacts{}, false
+	}
+	return obs, true
+}
+
+func (w *HTTPRegionWorkspace) answerArgumentOutput(out ragel.RegionOutput, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, a ragel.ActionFacts, d argumentDecision, wire bool) argumentDecision {
+	var summary ragel.SyntaxSummary
+	var arg argumentState
+	obs, ok := argumentTrackOutput(out, loc, m, st, wire, a, &summary, &arg)
+	if !ok {
 		return argumentDecision{}
 	}
-	a, raw, need := (*argumentState)(reg), f.value, d.need
+	s := &summary
+	need := d.need
 	d.need = 0
 	switch {
-	case need&askLookup != 0 && a.elementLookup(s, field, raw):
+	case need&askLookup != 0 && arg.elementLookupFacts(s):
 		d.kind = HTTPBehaviorActiveMarkup
-	case need&askXMLCall != 0 && a.xmlProjectionBound(s, field, raw):
+	case need&askXMLCall != 0 && arg.xmlProjectionBoundFacts(s):
 		d.kind = HTTPBehaviorSQL
-	case need&askServerCall != 0 && a.boundServerCall(raw, field):
+	case need&askServerCall != 0 && arg.boundServerCallFacts():
 		d.kind = HTTPBehaviorServerScript
-	case need&askResource != 0 && (s.CSS.Functions != 0 || s.Markup.Attributes == 1 || s.Markup.Attributes >= 2 && pluginArgument(raw)):
-		var resources *ragel.ResourceRelationSet
-		if field == nil {
-			resources = sc.ResourceRelations(ragel.TrackRaw)
-		} else {
-			resources = sc.FieldResourceRelations()
-		}
-		views := w.argumentProjection(m, w.frame.batch.rawSlices[i], raw)
-		if externalStyleBinding(s, resources, field, raw) || views.embeddedAccess(sc, s, resources, field, raw) || views.legacyMediaWrite(raw, s, field, resources) {
+	case need&askResource != 0 && (s.CSS.Functions != 0 || s.Markup.Attributes == 1 || s.Markup.Attributes >= 2 && pluginArgumentOutput(obs, out.Width())):
+		if externalStyleBindingFacts(obs, s) || embeddedAccessFacts(obs, s, out.Width()) || legacyMediaWriteFacts(obs, s) {
 			d.kind = HTTPBehaviorActiveMarkup
 		}
 	}

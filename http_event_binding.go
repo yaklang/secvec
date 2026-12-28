@@ -117,3 +117,72 @@ func matchingEvent(sc *ragel.Scratch, f httpParamRef, r *ragel.TokenRegisters, p
 	}
 	return value != "" && value == repeated
 }
+
+func boundEventLabelOutput(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, p payloadSpan, first *ragel.SyntaxSummary) bool {
+	count := int(st.Freq['%'])
+	if first == nil || count == 0 || int(first.Processed)+2*count != len(f.value) || st.NormLen+4*count != len(f.value) ||
+		st.Ctrls != 0 || st.NullBytes != 0 || st.HighBytes != 0 || st.B64Len != 0 || st.QueryPlusDecoded ||
+		st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HTMLEntCount != 0 || st.HexUniEsc != 0 ||
+		!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0 {
+		return false
+	}
+	obs := acts.Reduction(ragel.TrackDecoded)
+	var s ragel.SyntaxSummary
+	var r ragel.TokenRegisters
+	if obs.Summary.Read(&s) == nil || obs.Registers.Read(&r) == nil {
+		return false
+	}
+	if r[labelPhase] != eventDone || r[eventMatch] != uint64(p.from)<<32|uint64(p.to) ||
+		r[labelCount] < 2 || r[labelCount] > 4 || r[labelEnd] != s.Bytes || int(s.Processed) != st.NormLen ||
+		s.Bytes != uint64(s.Processed) || s.Status.Incomplete() || s.Tabs != 0 || s.Newlines != 0 {
+		return false
+	}
+	q := &s.JSON
+	if q.Status != ragel.SyntaxComplete || q.Recoveries != 0 || q.Escapes != 0 || q.Objects != 1 || uint64(q.Pairs) != r[labelCount] {
+		return false
+	}
+	return matchingEventOutput(out, st, f, &r, p)
+}
+
+func matchingEventOutput(out ragel.RegionOutput, st *ragel.StreamStats, f httpParamRef, r *ragel.TokenRegisters, p payloadSpan) bool {
+	if r[labelCount] > 4 {
+		return false
+	}
+	rawSpan := func(a, b int) string {
+		if a < 0 || b <= a || b > st.NormLen || b-a > 10 {
+			return ""
+		}
+		lo, hi, ok := out.NormRawRange(a, b)
+		if !ok || hi-lo != b-a || lo < 0 || hi > len(f.value) {
+			return ""
+		}
+		return f.value[lo:hi]
+	}
+	key := rawSpan(p.from, p.to-1)
+	if len(key) < 3 {
+		return false
+	}
+	var value, repeated string
+	for i := uint64(0); i < r[labelCount]; i++ {
+		start := int(uint16(r[eventOffsets] >> (16 * i)))
+		widths := r[eventWidths] >> (16 * i)
+		end, n := start+int(uint8(widths)), int(uint8(widths>>8))
+		a := end + 3
+		field := rawSpan(start, end)
+		if link := r[eventList] >> 1; link != 0 {
+			role, _ := httpFieldRole(field, LocQuery, 0, 0)
+			if field == "" || isNavigationTarget(field) || role == HTTPRoleCredential || role == HTTPRoleToken || r[labelCount] < 3 {
+				return false
+			}
+			if i+1 == link {
+				continue
+			}
+		}
+		if a == p.from {
+			repeated = rawSpan(p.to, p.to+n)
+		} else if field == key {
+			value = rawSpan(a, a+n)
+		}
+	}
+	return value != "" && value == repeated
+}

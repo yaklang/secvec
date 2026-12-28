@@ -2,13 +2,7 @@
 
 package secvec
 
-import (
-	"github.com/yaklang/minirehs/ragel"
-	"regexp"
-	"strings"
-
-	"github.com/yaklang/secvec/internal/fieldplan"
-)
+import "github.com/yaklang/minirehs/ragel"
 
 const (
 	headQualified uint8 = 1 << iota
@@ -16,24 +10,6 @@ const (
 	headDisplay
 	headChecked
 )
-
-// Compile leading trivia and all three identifier classes together. Only
-// a word observed on this track needs its leading position verified. The
-// negative case is already settled by the main stream's literal machine.
-var islandPrefix = func() *ragel.ASCIIClassifier {
-	const trivia = "(?:[\\x00-\\x20\\x7f]|~~~|\x60\x60\x60|/\\*(?:[^*]|\\*+[^*/])*\\*+/|--[^\\r\\n]*[\\r\\n])*"
-	var expr [len(islandHeadClasses)]string
-	for i, words := range islandHeadClasses {
-		escaped := make([]string, len(words))
-		for j, word := range words {
-			escaped[j] = regexp.QuoteMeta(word)
-		}
-		expr[i] = trivia + "(?i:" + strings.Join(escaped, "|") + ")"
-	}
-	return fieldplan.CompileWireForms(expr[:]...)
-}()
-
-var headContinue = ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 
 func islandHeadClass(b []byte) uint8 {
 	bits, end := islandPrefix.LongestPrefix(b)
@@ -43,42 +19,39 @@ func islandHeadClass(b []byte) uint8 {
 	return uint8(bits)
 }
 
-func (w *HTTPRegionWorkspace) islandHead(index int, st *ragel.StreamStats, b []byte, decoded bool) uint8 {
-	tr := ragel.TrackRaw
-	if decoded {
-		tr = ragel.TrackDecoded
-	}
-	sc := w.embed.sc
-	if sc == nil || st != &sc.Stats || w.postCache.index != index {
-		return islandHeadClass(b)
+func (w *HTTPRegionWorkspace) islandHeadOutput(index int, tr ragel.TrackKind, out ragel.RegionOutput) uint8 {
+	if w.postCache.index != index {
+		bits, known := out.Literals(tr).Bits()
+		if known && (bits>>factHeadBase)&(1<<len(islandHeadClasses)-1) == 0 {
+			return 0
+		}
+		acts := out.Actions()
+		cls, _ := acts.Classes(tr, islandTrackClassifier)
+		return uint8(cls) & 0x7
 	}
 	h := &w.postCache.head[tr]
 	if *h == 0 {
-		facts := trackLiterals(sc, tr, len(b))
-		if !facts.known {
-			return islandHeadClass(b)
-		}
 		*h = headChecked
-		if (facts.bits>>factHeadBase)&(1<<len(islandHeadClasses)-1) != 0 {
-			*h |= islandHeadClass(b)
+		bits, known := out.Literals(tr).Bits()
+		if !known || (bits>>factHeadBase)&(1<<len(islandHeadClasses)-1) != 0 {
+			acts := out.Actions()
+			cls, _ := acts.Classes(tr, islandTrackClassifier)
+			*h |= uint8(cls) & 0x7
 		}
 	}
 	return *h &^ headChecked
 }
 
-// Use the full rule outputs when available. A lazy stream needs only a
-// leading class projection, with distinct raw and URL track evidence.
-func (w *HTTPRegionWorkspace) refineIslandHead(index int, raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, g *islandGate) {
-	sc := w.embed.sc
-	ready := sc != nil && sc.MorphemeReady()
-	if ready && (w.engine == nil || sc.Morpheme.Status == 0) {
+func (w *HTTPRegionWorkspace) refineIslandHead(index int, out ragel.RegionOutput, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, g *islandGate) {
+	ms, ready := out.MorphemeIfReady()
+	if ready && (w.engine == nil || ms.Status == 0) {
 		return
 	}
 	plain := st.URLEncBytes == 0 && !st.HasDecoded &&
 		(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%'|1<<'+') == 0) &&
 		(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0)
-	url := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded
-	if !plain && (!url || sc == nil || !ready && len(sc.NormBytes()) == 0) {
+	url := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded && out.Length(ragel.TrackDecoded) > 0
+	if !plain && !url {
 		return
 	}
 	mask0 := st.RawByteMask[0] | st.NormByteMask[0]
@@ -95,14 +68,16 @@ func (w *HTTPRegionWorkspace) refineIslandHead(index int, raw []byte, f httpPara
 	if ready {
 		rg := &w.engine.reactive.gate
 		for i, id := range [...]ragel.MorphemeRuleID{rg.qualifiedHead, rg.dispatchCmdHead, rg.dispatchDisplayHead} {
-			if plain && sc.Morpheme.HasRawRule(id) || url && sc.Morpheme.HasRule(id) {
+			if plain && ms.HasRawRule(id) || url && ms.HasRule(id) {
 				heads |= 1 << i
 			}
 		}
 	} else {
-		heads = w.islandHead(index, st, raw, false)
+		if plain {
+			heads = w.islandHeadOutput(index, ragel.TrackRaw, out)
+		}
 		if url {
-			heads |= w.islandHead(index, st, sc.NormBytes(), true)
+			heads |= w.islandHeadOutput(index, ragel.TrackDecoded, out)
 		}
 	}
 	g.qualified = g.qualified && heads&headQualified != 0

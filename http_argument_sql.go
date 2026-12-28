@@ -22,7 +22,14 @@ const (
 )
 
 func reduceSQLArgument(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
-	a := (*argumentState)(reg)
+	(*argumentState)(reg).reduceSQL(t, nil, false, false)
+}
+
+func reduceSQLArgumentLexical(reg *ragel.TokenRegisters, t ragel.SyntaxToken, raw []byte, unedited bool) {
+	(*argumentState)(reg).reduceSQL(t, raw, unedited, true)
+}
+
+func (a *argumentState) reduceSQL(t ragel.SyntaxToken, raw []byte, unedited, hasRaw bool) {
 	c := argumentClass(t)
 	n := a[argCount]
 	gap := uint64(t.Start()) > a[argEnd]
@@ -41,7 +48,7 @@ func reduceSQLArgument(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
 		a[argFacts] = a[argFacts]&((1<<48)-1) | uint64(state)<<48 | uint64(part)<<56
 	}
 	if a[argFacts]&sqlConstructMask != 0 || c == argBool && n < 16 && byte(a[argHead]) == argNumber {
-		a.bindConstructedOperand(t, c, gap)
+		a.bindConstructedOperandLex(t, c, gap, raw, unedited, hasRaw)
 	}
 	a.accept(t, c)
 }

@@ -30,41 +30,41 @@ func TestFieldSpellingProjection(t *testing.T) {
 	for _, tc := range fieldSpellingExamples() {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := []byte(tc.text)
-			w, f, m := prepareIslandField(t, tc, raw)
-			st := &w.embed.sc.Stats
-			var work ragel.LexemeWork
-			w.embed.islands.lexemeWork = &work
-			var words morpheme.IdentifierField
-			want := w.igniteIslandView(raw, tc.mode, nil, nil, 0, f, &m, st, false)
-			got := w.igniteIslandView(raw, tc.mode, nil, &words, 0, f, &m, st, false)
-			if got != want {
-				t.Fatalf("activation %x, want %x", got, want)
-			}
-			var reference islandObserver
-			for _, lang := range []bool{false, true} {
-				one, early := morpheme.SelectFieldViews(tc.mode, len(raw), st, false, lang)
-				view := morpheme.FieldRequest{SingleView: one, PreForkDerived: early, ActiveGrammars: LampsToActiveGrammars(got, lang)}
-				if !lang {
-					view.EffectiveTrack = st
+			withIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(w *HTTPRegionWorkspace, f httpParamRef, m httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats) {
+				var work ragel.LexemeWork
+				w.embed.islands.lexemeWork = &work
+				var words morpheme.IdentifierField
+				want := w.igniteIslandView(out, raw, tc.mode, nil, nil, 0, f, &m, st, false)
+				got := w.igniteIslandView(out, raw, tc.mode, nil, &words, 0, f, &m, st, false)
+				if got != want {
+					t.Fatalf("activation %x, want %x", got, want)
 				}
-				a := reference.readView(raw, tc.mode, view)
-				view.Words = &words
-				b := w.embed.islands.readView(raw, tc.mode, view)
-				if a.Status != b.Status || a.Ledger != b.Ledger ||
-					!slices.Equal(a.PrimaryAtoms(), b.PrimaryAtoms()) || !slices.Equal(a.DerivedAtoms(), b.DerivedAtoms()) ||
-					!slices.Equal(a.PrimaryBoundaries(), b.PrimaryBoundaries()) || !slices.Equal(a.DerivedBoundaries(), b.DerivedBoundaries()) ||
-					!slices.Equal(a.PrimaryComposites(), b.PrimaryComposites()) || !slices.Equal(a.DerivedComposites(), b.DerivedComposites()) ||
-					!slices.Equal(a.EffectiveIslands(), b.EffectiveIslands()) || !slices.Equal(a.EffectiveRelations(), b.EffectiveRelations()) ||
-					!slices.Equal(a.EffectiveStatementCalls(), b.EffectiveStatementCalls()) || !slices.Equal(a.EffectiveLiteralBindings(), b.EffectiveLiteralBindings()) ||
-					a.EffectiveFragments() != b.EffectiveFragments() || a.EffectiveLanguages() != b.EffectiveLanguages() ||
-					a.ProjectVector() != b.ProjectVector() || a.ProjectContentVector() != b.ProjectContentVector() ||
-					a.ProjectCoreVector() != b.ProjectCoreVector() || a.ProjectContentCoreVector() != b.ProjectContentCoreVector() {
-					t.Fatalf("reduction changed with language observers %v", lang)
+				var reference islandObserver
+				for _, lang := range []bool{false, true} {
+					one, early := morpheme.SelectFieldViews(tc.mode, len(raw), st, false, lang)
+					view := morpheme.FieldRequest{SingleView: one, PreForkDerived: early, ActiveGrammars: LampsToActiveGrammars(got, lang)}
+					if !lang {
+						view.EffectiveTrack = st
+					}
+					a := reference.readView(raw, tc.mode, view)
+					view.Words = &words
+					b := w.embed.islands.readView(raw, tc.mode, view)
+					if a.Status != b.Status || a.Ledger != b.Ledger ||
+						!slices.Equal(a.PrimaryAtoms(), b.PrimaryAtoms()) || !slices.Equal(a.DerivedAtoms(), b.DerivedAtoms()) ||
+						!slices.Equal(a.PrimaryBoundaries(), b.PrimaryBoundaries()) || !slices.Equal(a.DerivedBoundaries(), b.DerivedBoundaries()) ||
+						!slices.Equal(a.PrimaryComposites(), b.PrimaryComposites()) || !slices.Equal(a.DerivedComposites(), b.DerivedComposites()) ||
+						!slices.Equal(a.EffectiveIslands(), b.EffectiveIslands()) || !slices.Equal(a.EffectiveRelations(), b.EffectiveRelations()) ||
+						!slices.Equal(a.EffectiveStatementCalls(), b.EffectiveStatementCalls()) || !slices.Equal(a.EffectiveLiteralBindings(), b.EffectiveLiteralBindings()) ||
+						a.EffectiveFragments() != b.EffectiveFragments() || a.EffectiveLanguages() != b.EffectiveLanguages() ||
+						a.ProjectVector() != b.ProjectVector() || a.ProjectContentVector() != b.ProjectContentVector() ||
+						a.ProjectCoreVector() != b.ProjectCoreVector() || a.ProjectContentCoreVector() != b.ProjectContentCoreVector() {
+						t.Fatalf("reduction changed with language observers %v", lang)
+					}
 				}
-			}
-			if tc.name == "identifiers" && work.UsedWords == 0 {
-				t.Fatal("no projected word reached the reducer")
-			}
+				if tc.name == "identifiers" && work.UsedWords == 0 {
+					t.Fatal("no projected word reached the reducer")
+				}
+			})
 		})
 	}
 }
@@ -75,23 +75,23 @@ func BenchmarkFieldSpellingProjection(b *testing.B) {
 	for _, tc := range fieldSpellingExamples() {
 		b.Run(tc.name, func(b *testing.B) {
 			raw := []byte(tc.text)
-			w, f, m := prepareIslandField(b, tc, raw)
-			st := &w.embed.sc.Stats
-			var words morpheme.IdentifierField
-			one, early := morpheme.SelectFieldViews(tc.mode, len(raw), st, false, true)
-			view := morpheme.FieldRequest{SingleView: one, PreForkDerived: early, EffectiveTrack: st, Words: &words}
-			run := func() {
-				mask := w.igniteIslandView(raw, tc.mode, nil, &words, 0, f, &m, st, false)
-				view.ActiveGrammars = LampsToActiveGrammars(mask, true)
-				w.embed.islands.readView(raw, tc.mode, view)
-			}
-			run()
-			b.ReportAllocs()
-			b.SetBytes(int64(len(raw)))
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			withIslandTracks(b, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(w *HTTPRegionWorkspace, f httpParamRef, m httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats) {
+				var words morpheme.IdentifierField
+				one, early := morpheme.SelectFieldViews(tc.mode, len(raw), st, false, true)
+				view := morpheme.FieldRequest{SingleView: one, PreForkDerived: early, EffectiveTrack: st, Words: &words}
+				run := func() {
+					mask := w.igniteIslandView(out, raw, tc.mode, nil, &words, 0, f, &m, st, false)
+					view.ActiveGrammars = LampsToActiveGrammars(mask, true)
+					w.embed.islands.readView(raw, tc.mode, view)
+				}
 				run()
-			}
+				b.ReportAllocs()
+				b.SetBytes(int64(len(raw)))
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					run()
+				}
+			})
 		})
 	}
 }

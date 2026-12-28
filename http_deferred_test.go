@@ -318,23 +318,44 @@ func checkFieldProjection(t *testing.T, text bool) {
 			t.Fatal("stale projection or nonzero risk")
 		}
 		if text {
-			for _, tr := range []ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-				data, mask := raw, &sc.Stats.RawByteMask
-				if tr == ragel.TrackDecoded {
-					if !sc.Stats.HasDecoded {
+			rs, err := e.prog.NewRegionScanner()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rs.Close()
+			if err := rs.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+				var snap ragel.StreamStats
+				st := out.Statistics().Read(&snap)
+				acts := out.Actions()
+				for _, tr := range []ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+					trWidth, firstByte, mask := out.Width(), byte(0), &st.RawByteMask
+					if trWidth > 0 {
+						firstByte = st.RawTrim.FirstByte
+					}
+					if tr == ragel.TrackDecoded {
+						if !st.HasDecoded {
+							continue
+						}
+						trWidth, firstByte, mask = st.NormLen, st.NormTrim.FirstByte, &st.NormByteMask
+					}
+					if acts.Register(tr, e.regs.attributeEnd) != 0 {
 						continue
 					}
-					data, mask = sc.NormBytes(), &sc.Stats.NormByteMask
-				}
-				if sc.TrackReg(tr, e.regs.attributeEnd) != 0 {
-					continue
-				}
-				for _, loc := range []ParamLocation{LocQuery, LocCookie, LocHeader, LocPath, LocBody} {
-					meta := httpFieldMeta{component: httpValueOnly, container: httpJSON}
-					if b := (*HTTPRegionWorkspace)(nil).fieldBehavior(sc, e, &want, tr, mask, data, loc, "part", &meta); b != 0 {
-						t.Fatalf("missing %s behavior %d on track %d", loc, b, tr)
+					for _, loc := range []ParamLocation{LocQuery, LocCookie, LocHeader, LocPath, LocBody} {
+						meta := httpFieldMeta{component: httpValueOnly, container: httpJSON}
+						if b := (*HTTPRegionWorkspace)(nil).fieldBehaviorOutput(out, st, acts, e, &want, tr, mask, trWidth, firstByte, loc, "part", &meta); b != 0 {
+							t.Fatalf("missing %s behavior %d on track %d", loc, b, tr)
+						}
 					}
 				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rs.Push(0, raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rs.Finish(); err != nil {
+				t.Fatal(err)
 			}
 		}
 		for j, x := range want {
@@ -584,13 +605,63 @@ func testMorphology(w *HTTPRegionWorkspace, b []byte, v *PVec2x, p *pendingSpect
 	if w.refocus || w.audit.contentMin() != 0 {
 		return false
 	}
-	sc := w.embed.sc
-	fx := w.fieldEffects(-1, sc)
-	c := resolveMorphology(&sc.Stats, fx, len(b), w.decodeLimit(), sc.Actions())
-	if c == 0 || wordOnly && c&projectWordOnly == 0 || !c.complete() && !w.corroborateMorphology(-1, b, c, fx) {
+	e := w.engine
+	if w.effectPlan == nil {
+		w.effectPlan = compileHTTPFieldEffects(e)
+	}
+	rs, err := e.prog.NewRegionScanner()
+	if err != nil {
 		return false
 	}
-	w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
-	c.project(byteStatistics{stats: &sc.Stats, form: fx.Raw, entropy: rawHistogramEntropy(sc, len(b))}, fx.Decoded, &w.embed.cv, v, p)
-	return true
+	defer rs.Close()
+	eng := w.engine
+	if eng == nil {
+		eng = getRulesEngine()
+	}
+	opts := ragel.StreamOptions{
+		CollectMorphology:     true,
+		EnableInlineDecode:    true,
+		MaxDecodeBytes:        w.decodeLimit(),
+		EnableBase64Peek:      true,
+		RoleLUT:               &syntaxRoleLUT,
+		EnableWindowEntropy:   true,
+		EnableSketch12:        true,
+		EnableMorpheme:        true,
+		SkipLegacyMaterialize: true,
+		CollectChainPositions: true,
+		SkipSubMachines:       1<<eng.subs.regexDef | 1<<eng.subs.configLog | 1<<eng.subs.regionGrams,
+		NarrowingText:         ghostNarrowText,
+		NarrowingMask:         ghostNarrowMask,
+	}
+	var settled bool
+	if err := rs.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+		var snap ragel.StreamStats
+		st := out.Statistics().Read(&snap)
+		acts := out.Actions()
+		fx := w.fieldEffectsOutput(-1, out)
+		c := resolveMorphology(st, fx, out.Width(), w.decodeLimit(), acts)
+		if c == 0 || wordOnly && c&projectWordOnly == 0 {
+			return
+		}
+		if !c.complete() {
+			s, avail := corroborateMorphologyOutput(out, acts, out.Narrowing(), &e.flags, &e.regs,
+				c&projectWordOnly != 0, c&needRawDocument != 0, c&needDerivedDocument != 0,
+				c&needNarrowing != 0, c&needRawClassical != 0, c&needDerivedClassical != 0)
+			if !(s && avail) {
+				return
+			}
+		}
+		w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+		c.project(byteStatistics{stats: st, form: fx.Raw, entropy: rankedEntropy(out, st)}, fx.Decoded, &w.embed.cv, v, p)
+		settled = true
+	}); err != nil {
+		return false
+	}
+	if _, err := rs.Push(0, b); err != nil {
+		return false
+	}
+	if _, err := rs.Finish(); err != nil {
+		return false
+	}
+	return settled
 }

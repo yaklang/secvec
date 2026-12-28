@@ -5,6 +5,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
+	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"testing"
 )
@@ -21,7 +22,6 @@ func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 		defer w.scanner.Close()
 		w.context.screen = true
 		w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
-		w.receive = w.receiveField
 		rows := []struct {
 			data     string
 			loc      ParamLocation
@@ -41,15 +41,29 @@ func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 		ranked := func(i int) bool { return !featureplan.Eager && (i == 4 || i == 5 || i == 7) }
 		w.identifiers.reset(ragel.RegionSelection{MinK: len(rows), MaxK: len(rows)})
 		seen := make([]int, len(rows))
-		w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
+		plan := w.engine.valuePlan()
+		if err = w.scanner.BeginOptionsOutputs(0, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+			i := out.Index()
+			w.resetPostC99Cache(i)
+			w.registerField(i)
+			var d fieldProjectionDemand
+			d.step = w.admitRegion(out)
+			if d.step.Stage == fielddecision.FieldSettled {
+				w.skipZeroSignalIdentifier(i, out.Width())
+				return
+			}
+			if w.rankObserved(out, &d, plan, &w.embed.operators) {
+				return
+			}
 			if rows[i].resolved || ranked(i) {
-				t.Fatalf("identifier %d required raw access", i)
+				t.Fatalf("identifier %d required raw fallback", i)
 			}
 			seen[i]++
-		}
-		if err = w.beginFields(ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
+		_ = w.scanner.SelectEdges(wordEdges)
+		_ = w.scanner.SelectShortLayout(fieldplan.ShortLayout())
 		w.scanner.ReuseEqualRegions()
 		for i, r := range rows {
 			w.views.fields = append(w.views.fields, httpFieldMeta{identifier: true, broken: r.damaged})
@@ -142,7 +156,6 @@ func TestWordProjectionIntactBoundaries(t *testing.T) {
 		w.views.groups = make(map[httpGroup]httpGroupStats)
 		w.context.screen = true
 		w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
-		w.receive = w.receiveField
 		cases := []struct {
 			value                           string
 			loc                             ParamLocation
@@ -155,15 +168,25 @@ func TestWordProjectionIntactBoundaries(t *testing.T) {
 			{"green.14", LocBody, false, false, true},
 		}
 		seen := make([]bool, len(cases))
-		w.visit = func(i int, _ []byte, _ *ragel.Scratch) {
+		if err := w.scanner.BeginOptionsOutputs(0, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+			i := out.Index()
+			w.resetPostC99Cache(i)
+			w.registerField(i)
+			var d fieldProjectionDemand
+			d.step = w.admitRegion(out)
+			if d.step.Stage == fielddecision.FieldInspect && w.admitWord(out, &d) {
+				w.commitSparseOutput(out, d.shape, d.fit)
+				return
+			}
 			if cases[i].resolved {
-				t.Fatalf("unexpected visit at %d", i)
+				t.Fatalf("unexpected fallback at %d", i)
 			}
 			seen[i] = true
-		}
-		if err := w.beginFields(ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
+		_ = w.scanner.SelectEdges(wordEdges)
+		_ = w.scanner.SelectShortLayout(fieldplan.ShortLayout())
 		w.scanner.ReuseEqualRegions()
 		for i, c := range cases {
 			m := httpFieldMeta{nameBinding: bindingReady, truncated: c.damaged}

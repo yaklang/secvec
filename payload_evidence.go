@@ -65,7 +65,11 @@ func (s *payloadStream) ghostBitsWitness(r *PayloadDetection) bool {
 	gm, ok := w.ghost, w.ghostOK
 	if !w.ready {
 		st := &s.ws.sc.Stats
-		gm, ok = inspectGhostBitsWithStats(s.bytes, false, true, st)
+		if st.Narrowing.Count == 0 || st.Narrowing.HasText {
+			gm, ok = evaluateGhostNarrowing(st.Narrowing, false, true)
+		} else {
+			gm, ok = inspectGhostBitsWithStats(s.bytes, false, true, st)
+		}
 	}
 	r.SerializedContent |= gm.serialized
 	if !ok || gm.end <= gm.start || gm.end > len(s.bytes) {

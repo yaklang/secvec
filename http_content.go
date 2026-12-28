@@ -68,7 +68,7 @@ func (w *HTTPRegionWorkspace) regionContent(position int) (*ContentViews, bool) 
 	return &slots[ranks[position].Slot], true
 }
 
-func (w *HTTPRegionWorkspace) retainContent(slot, index int, v *PVec2x, st *ragel.StreamStats) {
+func (w *HTTPRegionWorkspace) retainContentOutput(slot, index int, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats) {
 	slots := &w.content.values
 	meta := &w.views.fields[index]
 	if meta.identifier {
@@ -83,9 +83,9 @@ func (w *HTTPRegionWorkspace) retainContent(slot, index int, v *PVec2x, st *rage
 		*p = w.content.beforeRefocus
 		p.Raw.Mixed = meta.component == httpPair
 	} else {
-		w.describeField(&p.Raw, index, v, st)
+		w.describeFieldOutput(&p.Raw, index, out, v, st)
 		if st != nil {
-			p.captureNormalized(w.engine, w.embed.sc, w.decodeLimit())
+			p.captureNormalizedWithFacts(w.engine, out.Actions(), st, w.decodeLimit())
 		}
 	}
 	if meta.truncated || meta.overflow || meta.broken || meta.conflict {
@@ -93,13 +93,16 @@ func (w *HTTPRegionWorkspace) retainContent(slot, index int, v *PVec2x, st *rage
 	}
 }
 
-func (w *HTTPRegionWorkspace) describeField(p *ContentProfile, index int, v *PVec2x, st *ragel.StreamStats) {
+func (w *HTTPRegionWorkspace) describeFieldOutput(p *ContentProfile, index int, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats) {
 	if st != nil && w.refocus {
 		*p = w.content.beforeRefocus.Raw
 	} else if st != nil {
-		*p = describeContent(w.engine, w.embed.sc, w.decodeLimit(), w.content.mode)
+		*p = describeContentOutput(w.engine, out, st, w.decodeLimit(), w.content.mode)
 	} else {
-		n := len(w.frame.batch.rawSlices[index])
+		n := w.views.fields[index].valueWidth
+		if n == 0 {
+			n = out.Width()
+		}
 		*p = ContentProfile{Mode: w.content.mode, Scalar: true, Bytes: n}
 		switch {
 		case n == 0:

@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
@@ -11,15 +12,16 @@ import (
 // raw keys nor scratch lanes. A private syntax plan has no shared source.
 // Each assignment keeps its own role, decoded offsets, context and rank.
 type sharedProjection struct {
-	source   ragel.RegionSource
-	prefix   PVec2x
-	spectrum pendingSpectrum
+	source       ragel.RegionSource
+	prefix       PVec2x
+	spectrum     pendingSpectrum
+	businessVeto uint8
 }
 
 type projectionTable struct {
-	slots    [httpScanLanes]sharedProjection
+	slots    [ragel.MaxArenaRegions]sharedProjection
 	reused   int
-	slotMask uint16
+	slotMask uint64
 	active   bool
 }
 
@@ -40,7 +42,7 @@ func (p *projectionTable) selectSource(o ragel.RegionOutput, m *httpFieldMeta, l
 	}
 	source := o.Source()
 	slot := source.Slot()
-	if slot == 0 {
+	if slot <= 0 || slot > len(p.slots) {
 		return nil, false
 	}
 	v, ok := o.Profile(ragel.TrackRaw)
@@ -69,17 +71,75 @@ type fieldProjectionDemand struct {
 	choice                       projectionChoice
 }
 
-// receiveField is the ordered, fact-only entry for every non-cached
-// field. An unresolved projection still needs the live lane. No consumer
-// can ask the scanner to start the input again.
-func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionDemand {
+func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, st *ragel.StreamStats, keep bool, late *pendingSpectrum, allowRefocus bool) (ragel.RegionOutput, *ragel.StreamStats) {
+	e, r := w.engine, &w.rankOutput
+	plan := e.valuePlan()
+	n := out.Width()
+	acts := out.Actions()
+	in := rankInput{out, st, acts, out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Coordinates(), out.Narrowing(), keep}
+	if !allowRefocus && !w.refocus && w.audit.contentMin() == 0 && !featureplan.Eager {
+		fx := w.fieldEffectsOutput(i, out)
+		choice := resolveMorphology(st, fx, n, w.decodeLimit(), acts)
+		settled := choice != 0
+		if settled && !choice.complete() {
+			var avail bool
+			settled, avail = corroborateMorphologyOutput(out, acts, in.narrowing, plan.flags, plan.regs,
+				choice&projectWordOnly != 0, choice&needRawDocument != 0, choice&needDerivedDocument != 0,
+				choice&needNarrowing != 0, choice&needRawClassical != 0, choice&needDerivedClassical != 0)
+			settled = settled && avail
+		}
+		if settled {
+			r.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+			r.summary = segmentSummary{}
+			r.prepare(choice, st, fx, rankedEntropy(out, st), late)
+			return out, st
+		}
+	}
+	plan.open(r, &in, n, false)
+	if n == 0 {
+		r.seal()
+		return out, st
+	}
+	var ans documentAnswers
+	if !r.draft.context.empty() {
+		ans = resolveDocumentAnswers(in.acts, plan.flags, plan.ids, r.draft.context, st.HasDecoded)
+	}
+	plan.bind(r, &in, &w.embed.operators, ans)
+	if allowRefocus && r.draft.frame.allowsFocus() {
+		if subOut, ok := out.RefocusedOutput(); ok {
+			if subSt := subOut.BorrowStats(); subSt != nil {
+				w.resetPostC99Cache(i)
+				w.refocused++
+				out, st = subOut, subSt
+				r.draft.frame.width = subOut.Width()
+				in = rankInput{out, st, out.Actions(), out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Coordinates(), out.Narrowing(), keep}
+			}
+		}
+	}
+	plan.emit(r, &in, rankedEntropy(out, st), late)
+	if r.draft.phase == rankClosedWitness {
+		r.seal()
+	} else if r.draft.phase == rankWitness {
+		r.draft.frame.consumeWitness(&r.witness, &r.value, &r.summary, st)
+		plan.afterWitness(r, &in, late)
+	}
+	if r.draft.phase == rankDocument {
+		doc := resolveRankDocumentScores(in.acts, plan.regs, r.draft.frame.decoded, st.Freq[0] == 0, r.draft.frame.width, st.NormLen, r.view.urlEncBytes, r.draft.frame.mayUseConfig(plan.ids, &r.value), r.draft.frame.act.cleanSystemd)
+		plan.close(r, &in, doc, late)
+	}
+	return out, st
+}
+
+// receiveField is the ordered, synchronous fact-only receiver for every
+// non-cached field delivered by RegionScanner.BeginOutputs / BeginOptionsOutputs.
+func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 	i := out.Index()
 	m := &w.views.fields[i]
 	w.resetPostC99Cache(i)
 	w.batchStart = i + 1
 	if out.Role() != 0 {
 		if w.resolveCookie(out) == ragel.RegionResolved {
-			return ragel.RegionResolved
+			return
 		}
 		if r := &w.cookieOutput; r.ready {
 			r.ready = false
@@ -108,17 +168,33 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 	w.registerField(i)
 	// A Cookie grammar already binds the name. Other parameter
 	// grammars publish the key role once before choosing consumers.
-	if w.context.screen && m.nameBinding == 0 && !m.identifier && m.component == httpValueOnly {
+	if w.context.screen && !m.identifier {
 		f := &w.frame.batch.slots[i]
-		if f.loc == LocBody || f.loc == LocQuery || f.loc == LocCookie {
+		if f.loc == LocHeader && f.name == "referer" && w.context.active && !isProxyTrustHeaderName(f.name) && m.referencePage() {
+			w.context.page = true
+		}
+		if m.nameBinding == 0 && m.component == httpValueOnly && (f.loc == LocBody || f.loc == LocQuery || f.loc == LocCookie) {
 			m.binding(f.name)
 		}
+	}
+	if reuseHTTPValues && d.hit {
+		w.embed.keepTypeEvidence = false
+		w.embed.witness.ready = false
+		m.businessVeto = d.shared.businessVeto
+		var borrowed *pendingSpectrum
+		if w.delaySpectrum {
+			borrowed = &d.shared.spectrum
+		}
+		st := out.BorrowStats()
+		w.observeRunOutput(i, m.copies, out, st, &d.shared.prefix, borrowed)
+		m.copies = 0
+		return
 	}
 	if w.sparseActive && d.shared == nil && d.memo < 0 && i >= w.rankUntil {
 		d.step = w.admitRegion(out)
 		if d.step.Stage == fielddecision.FieldSettled {
 			w.skipZeroSignalIdentifier(i, out.Width())
-			return ragel.RegionResolved
+			return
 		}
 		if d.step.Stage == fielddecision.FieldInspect && m.copies == 0 {
 			loc := w.frame.batch.slots[i].loc
@@ -126,15 +202,92 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) ragel.RegionD
 				(loc == LocQuery || loc == LocBody) && w.admitWord(out, &d)
 			if ok && d.header == nil && w.structure == nil && w.semantic == nil && !w.needsSparseProjection(i) {
 				w.commitSparseOutput(out, d.shape, d.fit)
-				return ragel.RegionResolved
+				return
 			}
 		}
 	}
 	e := w.engine
 	plan := e.valuePlan()
 	if w.rankObserved(out, &d, plan, &w.embed.operators) {
-		return ragel.RegionResolved
+		return
 	}
-	w.demand = d
-	return ragel.RegionPending
+	st := out.BorrowStats()
+	if d.shape != 0 {
+		w.commitSparsePrefixOutput(i, out, st, d.header, d.shape, d.fit)
+		return
+	}
+	acts := out.Actions()
+	w.populatePostScanRoleMeta(i, out)
+	if d.step.Stage == fielddecision.FieldInspect {
+		if m.copies == 0 {
+			if shape, fit, ok := w.admitSparseLayoutOutput(i, out, st, acts, d.step); ok {
+				w.commitSparsePrefixOutput(i, out, st, d.header, shape, fit)
+				return
+			}
+		} else if w.admitSharedLayoutOutput(i, m.copies, out, st, acts, d.step) {
+			m.copies = 0
+			return
+		}
+	}
+	w.embed.keepTypeEvidence = m.quotedRecord && !w.legacyJSONStrings && !m.accountedTypes(st, acts, e.ids.deserJavaJSON)
+	if w.refocus && w.content.mode != ContentOff {
+		w.content.beforeRefocus = describeViewsOutput(e, out, st, w.decodeLimit(), w.content.mode)
+	}
+	rank := &w.rankOutput
+	v := &rank.value
+	projection := &rank.spectrum
+	var pending *pendingSpectrum
+	if w.delaySpectrum && (d.header == nil || w.deferRawSketch) {
+		pending = projection
+	}
+	var summary segmentSummary
+	if d.projected {
+		if d.choice == 0 {
+			w.embed.witness = rank.witness
+			summary = rank.summary
+		} else {
+			w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+		}
+		w.embed.cv = rank.view
+	} else {
+		*projection = pendingSpectrum{}
+		if pending != nil && w.deferRawSketch && out.Width() >= 5 && out.Width() <= maxPackedRegion {
+			pending.deferred = out.DeferredSketch()
+		}
+		out, st = w.projectRegionRank(i, out, st, w.embed.keepTypeEvidence, pending, w.refocus)
+		acts = out.Actions()
+		w.embed.witness, w.embed.cv = rank.witness, rank.view
+		summary = rank.summary
+	}
+	if reuseHTTPValues && d.shared != nil {
+		d.shared.prefix, d.shared.spectrum = *v, *projection
+		if vm, ok := out.Literals(ragel.TrackRaw).Mask(businessVetoTerms.LiteralMask); ok {
+			d.shared.businessVeto = uint8(vm[0] & 0x7)
+		} else {
+			d.shared.businessVeto = 0
+		}
+		m.businessVeto = d.shared.businessVeto
+	}
+	if m.copies != 0 {
+		if pending != nil && pending.n != 0 {
+			pending.finish(v, st)
+		}
+		w.observeRunOutput(i, m.copies, out, st, v, pending)
+		m.copies = 0
+		return
+	}
+	if reuseNeutralValues && d.memo >= 0 && maxParamSlotAttack(v) != 0 {
+		d.memo = -1
+	}
+	w.observeOutput(i, out, v, st, st.SyntaxWindow, pending, false, false)
+	w.audit.fieldOutput(w, i, out, v, st, &summary)
+	if reuseNeutralValues && d.memo >= 0 {
+		w.neutral.rememberOutput(w, i, d.memo, acts, out.ZeroDecisionEffects(), st, v, pending)
+	}
+	if d.header != nil {
+		if projection.n != 0 {
+			projection.finish(v, st)
+		}
+		d.header.remember(w, st, v)
+	}
 }

@@ -6,79 +6,62 @@ import "github.com/yaklang/minirehs/ragel"
 
 // A data interpretation is limited to a complete, ordinary application
 // field. A header, filename or actual file body cannot claim this role.
-func verifiedLineRecord(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
-	st := &sc.Stats
-	if len(raw) > 3*maxProofBytes || len(raw) < 6 || (f.loc != LocBody && f.loc != LocQuery) || m.literal ||
-		!wholeHTTPArgument(raw, f, m, st) || st.HasFences || st.BidiMarkHits != 0 || st.NullBytes != 0 || !st.ValidUTF8 ||
-		reservedHTTPKey([]byte(f.name)) || linkRole([]byte(f.name)) || routingKey([]byte(f.name)) || identityTarget(argumentMember([]byte(f.name))) {
+func verifiedLineRecord(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, e *payloadRulesEngine) bool {
+	rawWidth := out.Width()
+	if rawWidth > 3*maxProofBytes || rawWidth < 6 || (f.loc != LocBody && f.loc != LocQuery) || m.literal ||
+		!wholeHTTPArgumentMeta(rawWidth, f, m, st) || st.HasFences || st.BidiMarkHits != 0 || st.NullBytes != 0 || !st.ValidUTF8 ||
+		reservedHTTPKey(unsafeStrBytes(f.name)) || linkRole(unsafeStrBytes(f.name)) || routingKey(unsafeStrBytes(f.name)) || identityTarget(argumentMember(unsafeStrBytes(f.name))) {
 		return false
 	}
-	b := raw
-	if f.loc == LocQuery || m.container == httpForm {
-		var dst [3 * maxProofBytes]byte
-		var ok bool
-		b, ok = singlePercentDecodeUTF8(raw, true, dst[:0])
-		if !ok {
-			return false
+	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
+	switch {
+	case f.loc == LocQuery || m.container == httpForm:
+		if st.RawByteMask[0]&(1<<'%'|1<<'+') != 0 || st.URLEncBytes > 0 || st.QueryPlusDecoded {
+			vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxProofBytes}
 		}
-	} else if m.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\')) {
-		var dst [3 * maxProofBytes]byte
-		var ok bool
-		b, ok = decodeJSONField(raw, dst[:0], true)
-		if !ok {
-			return false
-		}
+	case m.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\')):
+		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, JSONStrict: true, MaxBytes: 3 * maxProofBytes}
 	}
-	return len(b) <= maxProofBytes && (plainFileRecord(b) || plainCSV(b))
+	lf, ok := out.EvalLineDoc(vs, httpScalarProofMask)
+	return ok && !lf.HasForbidden && (lf.PlainCSV || lf.PlainKVRecord || (lf.PlainHeaderBody && lf.HeaderLineCount <= 2))
 }
 
-func verifiedHTTPMessageRecord(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	st := &sc.Stats
+func verifiedHTTPMessageRecord(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, e *payloadRulesEngine, v *PVec2x) bool {
+	rawWidth := out.Width()
 	plainBody := f.loc == LocBody && m.container == httpOpaque && m.plainText && m.semanticValue() &&
-		!m.filename && !m.fileContent && m.invalidEscapes == 0 && isFullFieldScan(raw, f, m, st)
-	if len(raw) > 3*maxProofBytes || len(raw) < 24 || (f.loc != LocBody && f.loc != LocQuery) || m.literal ||
-		(!plainBody && !wholeHTTPArgument(raw, f, m, st)) || st.HasFences || st.BidiMarkHits != 0 || st.NullBytes != 0 || !st.ValidUTF8 ||
-		reservedHTTPKey([]byte(f.name)) || linkRole([]byte(f.name)) || routingKey([]byte(f.name)) || identityTarget(argumentMember([]byte(f.name))) {
+		!m.filename && !m.fileContent && m.invalidEscapes == 0 && isFullFieldScanMeta(rawWidth, f, m, st)
+	if rawWidth > 3*maxProofBytes || rawWidth < 24 || (f.loc != LocBody && f.loc != LocQuery) || m.literal ||
+		(!plainBody && !wholeHTTPArgumentMeta(rawWidth, f, m, st)) || st.HasFences || st.BidiMarkHits != 0 || st.NullBytes != 0 || !st.ValidUTF8 ||
+		reservedHTTPKey(unsafeStrBytes(f.name)) || linkRole(unsafeStrBytes(f.name)) || routingKey(unsafeStrBytes(f.name)) || identityTarget(argumentMember(unsafeStrBytes(f.name))) {
 		return false
 	}
-	b := raw
-	if f.loc == LocQuery || m.container == httpForm {
-		var dst [3 * maxProofBytes]byte
-		var ok bool
-		b, ok = singlePercentDecodeUTF8(raw, true, dst[:0])
-		if !ok {
+	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 1024}
+	switch {
+	case f.loc == LocQuery || m.container == httpForm:
+		if st.RawByteMask[0]&(1<<'%'|1<<'+') != 0 || st.URLEncBytes > 0 || st.QueryPlusDecoded {
+			vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxProofBytes}
+		}
+	case m.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\')):
+		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, JSONStrict: true, MaxBytes: 3 * maxProofBytes}
+	default:
+		if plainBody && (st.URLEncBytes != 0 || st.QueryPlusDecoded) {
 			return false
 		}
-	} else if m.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\')) {
-		var dst [3 * maxProofBytes]byte
-		var ok bool
-		b, ok = decodeJSONField(raw, dst[:0], true)
-		if !ok {
-			return false
-		}
-	} else if plainBody && (st.URLEncBytes != 0 || st.QueryPlusDecoded) {
-		return false
 	}
-	if len(b) > 1024 {
-		return false
-	}
-	kind := plainHTTPMessageKind(b)
-	if kind == "" {
+	lf, ok := out.EvalLineDoc(vs, httpScalarProofMask)
+	if !ok || lf.PlainHTTPKind == 0 {
 		return false
 	}
 	allowed := uint64(1 << (Dim2xSubCRLFHeaderSplit - 24))
-	switch kind {
-	case "redirect":
+	switch lf.PlainHTTPKind {
+	case 2: // "redirect"
 		allowed |= 1<<(Dim2xSubOpenRedirect-24) | 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubURLAuthorityRisk-24)
-	case "html_response":
+	case 3: // "html_response"
 		allowed |= 1 << (DimPrimXSSTagDOM - 24)
 	}
-	if !singleFamily(v[:], allowed) || v[DimReconScannerSignal] >= minHTTPValueRisk ||
-		sc.TrackUnfencedHits(ragel.TrackRaw, e.ids.reconScanner) != 0 ||
-		sc.TrackUnfencedHits(ragel.TrackDecoded, e.ids.reconScanner) != 0 ||
-		sc.TrackUnfencedHits(ragel.TrackRaw, e.ids.pathSensitiveFile) != 0 ||
-		sc.TrackUnfencedHits(ragel.TrackDecoded, e.ids.pathSensitiveFile) != 0 {
-		return false
-	}
-	return requestRecordProof(b).family == ""
+	return singleFamily(v[:], allowed) && v[DimReconScannerSignal] < minHTTPValueRisk &&
+		acts.Chain(ragel.TrackRaw, e.ids.reconScanner).Unfenced == 0 &&
+		acts.Chain(ragel.TrackDecoded, e.ids.reconScanner).Unfenced == 0 &&
+		acts.Chain(ragel.TrackRaw, e.ids.pathSensitiveFile).Unfenced == 0 &&
+		acts.Chain(ragel.TrackDecoded, e.ids.pathSensitiveFile).Unfenced == 0
 }

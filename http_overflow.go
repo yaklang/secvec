@@ -1,5 +1,7 @@
 package secvec
 
+import "unsafe"
+
 // Per location, limit both the input to the payload engine and the number
 // of retained results. Keep spare capacity for later structured fields.
 // No separator can make arbitrary HTTP field concatenation unambiguous.
@@ -56,6 +58,10 @@ func (b *httpParamBatch) reserveOverflow(loc ParamLocation, size int, raw []byte
 func (b *httpParamBatch) addOverflow(loc ParamLocation, name, value string, raw []byte) {
 	meta := b.current
 	meta.overflow = true
+	meta.rawWidth = len(raw)
+	meta.valueWidth = len(value)
+	meta.sameRawValue = len(value) > 0 && len(value) == len(raw) && unsafe.StringData(value) == unsafe.SliceData(raw)
+	meta.prePairEq = meta.component == httpPair && len(raw) == len(name)+1+len(value) && len(name) > 0 && len(value) > 0 && raw[len(name)] == '='
 	b.overflow = append(b.overflow, overflowField{loc, name, value, raw, meta})
 }
 

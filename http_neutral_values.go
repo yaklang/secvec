@@ -142,7 +142,11 @@ func (c *valueMemo) consume(i int) (int, bool) {
 	return slot, c.entries[slot].ready
 }
 
-func (c *valueMemo) remember(w *HTTPRegionWorkspace, i, slot int, st *ragel.StreamStats, v *PVec2x, p *pendingSpectrum) {
+func (c *valueMemo) rememberOutput(w *HTTPRegionWorkspace, i, slot int, acts ragel.ActionFacts, zeroEffects bool, st *ragel.StreamStats, v *PVec2x, p *pendingSpectrum) {
+	c.rememberCore(w, i, slot, st, v, p, neutralRankedFieldOutput(w.frame.batch.slots[i].loc, &w.views.fields[i], st, acts, zeroEffects))
+}
+
+func (c *valueMemo) rememberCore(w *HTTPRegionWorkspace, i, slot int, st *ragel.StreamStats, v *PVec2x, p *pendingSpectrum, ranked bool) {
 	// A preceding behavior suppresses later evidence. In that case a
 	// clean projection alone does not prove that the value is neutral.
 	// Exclude decoded, anomalous, name-sensitive and context-sensitive
@@ -153,7 +157,7 @@ func (c *valueMemo) remember(w *HTTPRegionWorkspace, i, slot int, st *ragel.Stre
 		st.Spaces != 0 || st.WeirdSpaces != 0 || maxParamSlotAttack(v) != 0 {
 		return
 	}
-	if neutralRankedField(w.frame.batch.slots[i], &w.views.fields[i], st, w.embed.sc) {
+	if ranked {
 		return
 	}
 	if p != nil && p.n > 0 {

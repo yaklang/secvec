@@ -10,6 +10,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/cookieplan"
+	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 // The reference grammar supplies the unchanged lazy admission path, with
@@ -34,6 +35,68 @@ func cookieObjectWorkspace() *HTTPRegionWorkspace {
 	return w
 }
 
+func testAdmitFramedCookieField(w *HTTPRegionWorkspace, index int, raw []byte) bool {
+	fm := &w.views.fields[index]
+	if fm.broken || fm.conflict || fm.truncated || fm.overflow || fm.noTrack {
+		return false
+	}
+	f := w.frame.batch.slots[index]
+	n := len(raw)
+	if fm.identifier {
+		if n == 0 || isFastZeroSignalIdentifier(f.loc, raw) {
+			w.skipZeroSignalIdentifier(index, n)
+			return true
+		}
+		return false
+	}
+	if n == 0 || n > 4096 {
+		return n == 0
+	}
+	var exact *[2]uint64
+	if fm.cookieProjection != 0 && f.loc == LocCookie && n == len(f.value) {
+		exact = &w.views.cookieMask[fm.cookieProjection-1]
+	}
+	if n <= maxPendingDecimal && (raw[0]-'0' <= 9 || raw[0] == '-') && numberForms.CompilePresence(integerForm).Classify(raw, exact) != 0 {
+		w.commitZeroSignalValue(index, n, uint8(DimNumericPurity+1), 1, nil, nil, nil)
+		return true
+	}
+	if cleanDigest(raw, exact) && !hasACEDPrefix(raw) && !(n >= 8 && fm.cleanTransferHint(raw)) {
+		w.commitZeroSignalValue(index, n, uint8(DimHashLike+1), 1, nil, nil, nil)
+		return true
+	}
+	if n <= 23 && !fm.binding(f.name).affectsValue() && admitsIdentifier(raw, w.engine, false) && !(n >= 8 && fm.cleanTransferHint(raw)) {
+		w.commitZeroSignalValue(index, n, uint8(DimAlphaIdentPurity+1), 1, nil, nil, nil)
+		return true
+	}
+	if n >= 5 && n <= 2048 && !fm.binding(f.name).affectsValue() {
+		var rm [4]uint64
+		var haveMask bool
+		if exact != nil {
+			rm[0], rm[1] = exact[0], exact[1]
+			foldPreScanMask(&rm)
+			haveMask = true
+		}
+		shapeResult := fielddecision.CookieAdmission(n, cookieFormFacts(fm.cookieWireForm(raw, &rm, &haveMask)))
+		if shapeResult == fielddecision.CookieIdentifier || shapeResult == fielddecision.CookieMap {
+			shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
+			if shapeResult == fielddecision.CookieMap {
+				shape, fit = uint8(DimStructuredLike+1), 0.80
+			}
+			w.commitZeroSignalValue(index, n, shape, fit, nil, nil, nil)
+			return true
+		}
+		if !haveMask {
+			rm = computeBytePresenceMask(raw)
+		}
+		if (rm[2]|rm[3]) == 0 && (fm.cookieHead&cookieplan.Open != 0 && !maskHas(&rm, '%') || n >= 6 && fm.cookieHead&cookieplan.PercentOpen != 0) &&
+			w.cookieRecordField(fm, 0, raw, &rm) {
+			w.commitZeroSignalValue(index, n, uint8(DimStructuredLike+1), 0.80, nil, nil, nil)
+			return true
+		}
+	}
+	return false
+}
+
 func runCookieAdmission(w *HTTPRegionWorkspace, g *ragel.CookieGrammar, src []byte, s string) uint64 {
 	w.budget = httpRegionBudget{screen: true}
 	w.totals = httpFieldTotals{}
@@ -51,7 +114,7 @@ func runCookieAdmission(w *HTTPRegionWorkspace, g *ragel.CookieGrammar, src []by
 	b.flushIdentifiers()
 	var admitted uint64
 	for i, raw := range b.rawSlices {
-		if w.trySkipPreC99ZeroSignal(i, 0, raw, false, true, true, 4096) {
+		if testAdmitFramedCookieField(w, i, raw) {
 			admitted |= 1 << uint(i)
 		}
 	}
@@ -225,7 +288,7 @@ func TestCookieValuePresenceAdmission(t *testing.T) {
 			extractCookiePairs(v, v, src, p, 24)
 			var accepted uint64
 			for i, raw := range p.rawSlices {
-				if w.trySkipPreC99ZeroSignal(i, 0, raw, false, true, true, 4096) {
+				if testAdmitFramedCookieField(w, i, raw) {
 					accepted |= 1 << uint(i)
 				}
 			}

@@ -181,6 +181,8 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 			EnableMorpheme:        true,
 			SkipSubMachines:       skipSubs,
 			SkipLegacyMaterialize: true,
+			NarrowingText:         ghostNarrowText,
+			NarrowingMask:         ghostNarrowMask,
 		}
 		_ = eng.prog.ScanStreamBatch(chunkData, 0, opts, bws.scPtrs[:cnt])
 		for k := 0; k < cnt; k++ {
@@ -381,6 +383,8 @@ func (projection payloadProjection) evaluateSegmentVector(
 			EnableSketch12:        true,
 			SkipSubMachines:       skipAll,
 			SkipLegacyMaterialize: true,
+			NarrowingText:         ghostNarrowText,
+			NarrowingMask:         ghostNarrowMask,
 		}, ws.sc)
 		ws.cv.reset()
 	} else {
@@ -503,6 +507,8 @@ func (ws *embedWorkspace) focusSegment(eng *payloadRulesEngine, seg []byte, outS
 			EnableMorpheme:        true,
 			SkipSubMachines:       needleSkip,
 			SkipLegacyMaterialize: true,
+			NarrowingText:         ghostNarrowText,
+			NarrowingMask:         ghostNarrowMask,
 		}, ws.sc)
 	}
 
@@ -769,6 +775,10 @@ func trackRegexDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, 
 	return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
 }
 
+func possibleSpaceOverflowStats(n, maxWSRun int) bool {
+	return n > configLogByteLimit+configPendingSpace || maxWSRun > configPendingSpace
+}
+
 // A run of 65 whitespace bytes contains a complete four-byte probe
 // starting at a multiple of 62, even when the run begins just after a
 // probe. A hit only enables the full lexer, which resolves the actual gap.
@@ -796,12 +806,22 @@ func possibleTrackLog(sc *ragel.Scratch, decoded bool, data []byte, escapedWS ra
 }
 
 func trackLogDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
-	trim, mask, spaces := &st.RawTrim, &st.RawByteMask, st.Spaces
+	trim, mask, spaces, maxWS := &st.RawTrim, &st.RawByteMask, st.Spaces, st.RawMaxWSRun
+	hasStats := st.BytesTotal > 0
 	if decoded {
-		trim, mask, spaces = &st.NormTrim, &st.NormByteMask, st.NormSpaces
+		trim, mask, spaces, maxWS = &st.NormTrim, &st.NormByteMask, st.NormSpaces, st.NormMaxWSRun
+		hasStats = st.HasDecoded && st.NormLen > 0
 	}
 	need := logDemand(len(data), spaces, trim, mask, escapedSpace)
-	if need == docLex || need&docGap != 0 && possibleSpaceOverflow(data) {
+	gapHit := false
+	if need&docGap != 0 {
+		if hasStats {
+			gapHit = possibleSpaceOverflowStats(len(data), maxWS)
+		} else {
+			gapHit = possibleSpaceOverflow(data)
+		}
+	}
+	if need == docLex || gapHit {
 		return true
 	}
 	if need&^docGap == 0 {

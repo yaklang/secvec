@@ -198,6 +198,8 @@ type httpFieldMeta struct {
 	headerRef                                      uint32
 	rpcField                                       bool
 	protocolID                                     uint16 // committed original value, never a decoded or unfolded alias
+	reqHeaderID                                    uint16 // static RequestHeaderPlan ID when emitted by HTTP framing
+	staticHeaderSlot                               uint8  // lazy-cached static header table slot (1-based; 255 = unknown custom)
 	nameBinding                                    bindingRole
 	nameUses                                       keyUses
 	cookieName                                     cookieplan.NameFacts
@@ -229,6 +231,22 @@ type httpFieldMeta struct {
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
 	cookieObject                                   byte // one-layer literal and space facts on a complete Cookie value
 	scope                                          int
+	rawWidth                                       int
+	valueWidth                                     int
+	sameRawValue                                   bool
+	prePairEq                                      bool
+	preFilenameBeh                                 uint8
+	preFilenameTr                                  uint8
+	preFilenameCleanBeh                            uint8
+	preCleanHdr                                    uint8
+	preHPPNamedBeh                                 uint8
+	preHPPNamedTr                                  uint8
+	prePathPeelBeh                                 uint8
+	businessVeto                                   uint8
+	preFoldedSQL                                   bool
+	preFoldedStart                                 uint32
+	preFoldedEnd                                   uint32
+	preCleanFlags                                  uint32
 	parent                                         uint64
 	depth                                          int
 	container                                      uint8
@@ -243,9 +261,68 @@ type httpFieldMeta struct {
 // Keep the scan plan and capture in sync. Only intact value fields can
 // enter the semantic model. Native syntax evidence still applies to every
 // retained field, including identifiers and combined name=value spans.
+const (
+	preCleanStdHdr uint32 = 1 << iota
+	preCleanETag
+	preCleanClientHintShort
+	preCleanHeaderUserAgent
+	preCleanHeaderAccept
+	preCleanHeaderAcceptLang
+	preCleanHeaderClientHint
+	preCleanCookieWireToken
+	preCleanCookieDollar
+	preCleanCookieEyJCookie
+	preCleanCookieEyJArg
+	preCleanCookieEyJHeader
+	preCleanJavaLogMention
+	preCleanPathInterrupted
+	preCleanProtoKey
+	preCleanFilenameLaunch
+	preCleanFilenamePercent
+	preCleanFilenameChecked
+	preCleanSlashOrHTTP
+	preCleanCookieEyJPrefix
+	preCleanPathEncodedCand
+	preCleanQueryBodyEncCand
+	preCleanScannedTags
+	preCleanHdrActionablePct
+)
+
 func (a *httpFieldMeta) semanticValue() bool {
 	return a.component == httpValueOnly && !a.identifier && !a.broken && !a.conflict &&
 		!a.overflow && !a.truncated && !a.unfolded && !a.noTrack
+}
+
+func isFullFieldScanMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	if st == nil || rawWidth <= 0 || st.BytesTotal != rawWidth {
+		return false
+	}
+	if m != nil && m.container == httpJSON {
+		return len(f.value) > 0 && len(f.value) <= rawWidth
+	}
+	return rawWidth == len(f.value)
+}
+
+func wholeScalarFieldMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	if !m.semanticValue() || m.filename || m.fileContent || !isFullFieldScanMeta(rawWidth, f, m, st) {
+		return false
+	}
+	switch f.loc {
+	case LocQuery, LocCookie, LocHeader:
+		return true
+	case LocBody:
+		return m.container == httpForm || m.container == httpJSON || m.container == httpMultipart
+	}
+	return false
+}
+
+func wholeHTTPArgumentMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	return m.invalidEscapes == 0 && wholeScalarFieldMeta(rawWidth, f, m, st)
+}
+
+func completeFormPairMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	return m.component == httpPair && !m.unfolded && (f.loc == LocQuery || f.loc == LocBody && m.container == httpForm) &&
+		rawWidth > 0 && st.BytesTotal == rawWidth && rawWidth == len(f.name)+1+len(f.value) && m.prePairEq
 }
 
 type httpParamViews struct {

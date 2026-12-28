@@ -325,6 +325,13 @@ func headerTransitionTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKin
 	return ragel.TrackDecoded, sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.headerTransition)
 }
 
+func headerTransitionTrackFacts(acts ragel.ActionFacts, st *ragel.StreamStats, f *payloadFlagIDs) (ragel.TrackKind, bool) {
+	if acts.Flag(ragel.TrackRaw, f.headerTransition) {
+		return ragel.TrackRaw, true
+	}
+	return ragel.TrackDecoded, st.HasDecoded && acts.Flag(ragel.TrackDecoded, f.headerTransition)
+}
+
 func countByteInSlice(b []byte, target byte) int {
 	n := 0
 	for _, c := range b {

@@ -344,8 +344,37 @@ func simpleEscapeSpelling(f ragel.LiteralProjection) bool {
 	return ok && bits == 0
 }
 
+var headContinue = ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+var islandPrefix = func() *ragel.ASCIIClassifier {
+	const trivia = "(?:[\\x00-\\x20\\x7f]|~~~|\x60\x60\x60|/\\*(?:[^*]|\\*+[^*/])*\\*+/|--[^\\r\\n]*[\\r\\n])*"
+	var expr [len(islandHeadClasses)]string
+	for i, words := range islandHeadClasses {
+		var buf []byte
+		buf = append(buf, trivia+"(?i:"...)
+		for j, word := range words {
+			if j > 0 {
+				buf = append(buf, '|')
+			}
+			buf = append(buf, word...)
+		}
+		buf = append(buf, ')')
+		expr[i] = string(buf)
+	}
+	return fieldplan.CompileWireForms(expr[:]...)
+}()
+
+var islandTrackClassifier = func() *ragel.TrackClassifier {
+	tc, err := ragel.CompileWordPrefixClassifier(islandPrefix, ragel.TrackMaskRaw|ragel.TrackMaskDecoded, headContinue)
+	if err != nil {
+		panic(err)
+	}
+	return tc
+}()
+
 func registerRegionLiterals(b *ragel.Builder) {
 	b.ObserveMask(peelDictionary)
+	b.ObserveMasks(fieldLexMask, businessVetoTerms.LiteralMask, scannerUserAgents.LiteralMask)
 	if err := b.ObserveAnchors(fieldplan.Leads()); err != nil {
 		panic(err)
 	}
@@ -356,6 +385,12 @@ func registerRegionLiterals(b *ragel.Builder) {
 		panic(err)
 	}
 	if err := b.ObserveClassifier(fieldDecodedClasses); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveClassifier(islandTrackClassifier); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveClassifier(fieldAnchorClassifier); err != nil {
 		panic(err)
 	}
 	if err := b.ObserveWindows(cookieDecodedPosition); err != nil {

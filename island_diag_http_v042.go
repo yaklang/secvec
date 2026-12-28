@@ -45,15 +45,25 @@ type islandDiagSlot struct {
 // can renumber slots or invent fields the detector never processed.
 func (s *islandDiagSession) bindFields(slots []httpParamRef, values [][]byte) {
 	s.slots = make([]islandDiagSlot, len(slots))
+	s.values = make([][]byte, len(values))
 	for i, f := range slots {
 		s.slots[i] = islandDiagSlot{loc: f.loc, name: f.name, length: len(values[i])}
+		s.values[i] = values[i]
 	}
+}
+
+func (s *islandDiagSession) rawAt(index int) []byte {
+	if s == nil || uint(index) >= uint(len(s.values)) {
+		return nil
+	}
+	return s.values[index]
 }
 
 // islandDiagSession is attached to HTTPRegionWorkspace ONLY during DiagnoseHTTPIslands
 // or ProfileHTTPIslandCorpus calls. In production w.islandDiag is nil (0 overhead).
 type islandDiagSession struct {
 	slots         []islandDiagSlot
+	values        [][]byte
 	collectHits   bool
 	compareLegacy bool
 	fields        []islandDiagFieldEntry
@@ -126,9 +136,9 @@ func isL0PhysicallySilent(st *ragel.StreamStats, v *PVec2x, observeSettings, nee
 // isL0CleanUTF8NaturalLanguage short-circuits non-evasion UTF-8 multilingual natural-language
 // fields (HighBytes > 0 or NormHighBytes > 0) before morpheme.Workspace falls back to slow
 // rune-by-rune feedLaneRune decoding, provided C99 byte masks prove zero code-injection delimiters.
-func isL0CleanUTF8NaturalLanguage(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, canShortCircuit, needExplain bool) bool {
+func isL0CleanUTF8NaturalLanguageOutput(out ragel.RegionOutput, width int, f httpParamRef, m *httpFieldMeta, acts ragel.ActionFacts, regs *payloadRegIDs, st *ragel.StreamStats, v *PVec2x, canShortCircuit, needExplain bool) bool {
 	if !canShortCircuit || (st.HighBytes == 0 && st.NormHighBytes == 0) ||
-		st.BytesTotal != len(raw) || len(raw) > 262144 || m.layers > 1 ||
+		st.BytesTotal != width || width > 262144 || m.layers > 1 ||
 		st.NullBytes != 0 || !st.ValidUTF8 || (st.HasDecoded && !st.NormValidUTF8) ||
 		st.CommentHits != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0 ||
 		st.EvasionUnicodeHits != 0 || st.LatinFoldHits != 0 || st.HasFences {
@@ -158,12 +168,14 @@ func isL0CleanUTF8NaturalLanguage(raw []byte, f httpParamRef, m *httpFieldMeta, 
 			return false
 		}
 	}
-	if (m0&(1<<'.')) != 0 && (hasToken(raw, "..") || mappingTrack(st.RawTrim, st.RawByteMask, false) ||
+	lexRaw := outLexBits(out, ragel.TrackRaw)
+	if (m0&(1<<'.')) != 0 && (lexRaw&(1<<lexDotDot) != 0 ||
+		mappingTrack(st.RawTrim, st.RawByteMask, false) ||
 		(st.HasDecoded && mappingTrack(st.NormTrim, st.NormByteMask, false)) ||
 		qualifiedTrack(st.RawTrim, m0) || (st.HasDecoded && qualifiedTrack(st.NormTrim, m0))) {
 		return false
 	}
-	if (m0&(1<<'-')) != 0 && hasToken(raw, "--") {
+	if (m0&(1<<'-')) != 0 && lexRaw&(1<<lexDoubleDash) != 0 {
 		return false
 	}
 	if countedShape(st.RawTrim, st.RawByteMask) || (st.HasDecoded && countedShape(st.NormTrim, st.NormByteMask)) || transferShape(st) {
@@ -173,7 +185,7 @@ func isL0CleanUTF8NaturalLanguage(raw []byte, f httpParamRef, m *httpFieldMeta, 
 }
 
 //go:noinline
-func (w *HTTPRegionWorkspace) observeIslandWithDiag(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
+func (w *HTTPRegionWorkspace) observeIslandWithDiag(index int, f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
 	diag := w.islandDiag
 	c := &w.context
 	prevRelIdx := -1
@@ -182,7 +194,7 @@ func (w *HTTPRegionWorkspace) observeIslandWithDiag(index int, f httpParamRef, m
 	}
 	entry := islandDiagFieldEntry{observed: true}
 	t0 := time.Now()
-	observedWS := w.observeIslandCore(index, f, m, st, v, x, &entry)
+	observedWS := w.observeIslandCore(index, f, m, out, st, v, x, &entry)
 	entry.elapsedNs = time.Since(t0).Nanoseconds()
 	if m.island.label != 0 || m.island.end > m.island.start {
 		fam := m.island.family()
@@ -199,8 +211,9 @@ func (w *HTTPRegionWorkspace) observeIslandWithDiag(index int, f httpParamRef, m
 		entry.recover = rd.recover
 	}
 	if w.forceAllLamps && observedWS != nil {
-		raw := w.frame.batch.rawSlices[index]
-		entry.atoms = summarizeWorkspaceAtoms(observedWS, raw)
+		if raw := diag.rawAt(index); len(raw) > 0 {
+			entry.atoms = summarizeWorkspaceAtoms(observedWS, raw)
+		}
 		entry.stackStall = summarizeWorkspaceStall(observedWS)
 	}
 	diag.recordField(index, entry)
@@ -316,52 +329,119 @@ func computeLegacyGateLampMask(
 	return m
 }
 
-// igniteIslandView selects exactly one activation view. Only a scratch
-// belonging to the original field can lend source mappings or run indexes.
-func (w *HTTPRegionWorkspace) igniteIslandView(raw []byte, mode morpheme.InputMode, hits *[]IslandLampHit, words *morpheme.IdentifierField, wireBase int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, hypothesis bool) LampMask {
-	o, sc := &w.embed.islands, w.embed.sc
-	same := wireBase == 0 && sc != nil && st == &sc.Stats && st.BytesTotal == len(raw)
-	if wireBase == 0 && hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
+// igniteIslandView selects exactly one activation view. Only an intact
+// RegionOutput belonging to the original field supplies normalized or raw views.
+func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw []byte, mode morpheme.InputMode, hits *[]IslandLampHit, words *morpheme.IdentifierField, wireBase int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, hypothesis bool) LampMask {
+	o := &w.embed.islands
+	useRegion := wireBase == 0
+	if useRegion && hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
 		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
 			if words == nil {
-				return IgniteL1PureASCIIFast(raw)
+				if mask, ok := morpheme.ActivateRegion(islandIdentifiers, out, false, nil, false, islandActivation, nil, nil); ok {
+					return LampMask(mask)
+				}
+				return AllLampsMask
 			}
-			var runs ragel.RunIndex
-			if same {
-				runs = sc.TrackRuns(ragel.TrackRaw)
+			if projected, ok := morpheme.BeginRegionActivation(islandIdentifiers, out, false, o.wordBuffer(), o.lexemeWork); ok {
+				*words = projected
+				words.RequestJSONKeys(islandJSONKeys, false)
+				mask, ok := words.Activate(islandActivation, nil, nil)
+				if !ok {
+					return AllLampsMask
+				}
+				return LampMask(mask)
 			}
-			*words = o.beginWords(raw, runs)
-			words.RequestJSONKeys(islandJSONKeys, false)
-			return igniteL1ASCII(raw, words)
+			return AllLampsMask
 		}
 		form := st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
 			(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded))
 		record := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
 			st.URLEncBytes == 0 && st.Backslashes > 0 && !maskHas(&st.NormByteMask, '\\')
-		if (form || record) && st.HasDecoded && sc != nil {
-			if norm := sc.NormBytes(); len(norm) == st.NormLen {
-				if words != nil && same {
-					if projected, ok := islandIdentifiers.BeginNormalized(raw, sc, o.wordBuffer(), o.lexemeWork); ok {
-						*words = projected
-						words.RequestJSONKeys(islandJSONKeys, false)
-						return igniteL1ASCII(norm, words)
+		if (form || record) && st.HasDecoded && st.NormLen > 0 && out.Length(ragel.TrackDecoded) == st.NormLen {
+			if words != nil {
+				if projected, ok := morpheme.BeginRegionActivation(islandIdentifiers, out, true, o.wordBuffer(), o.lexemeWork); ok {
+					*words = projected
+					words.RequestJSONKeys(islandJSONKeys, false)
+					mask, ok := words.Activate(islandActivation, nil, nil)
+					if !ok {
+						return AllLampsMask
 					}
+					return LampMask(mask)
 				}
-				return IgniteL1PureASCIIFast(norm)
+			} else if mask, ok := morpheme.ActivateRegion(islandIdentifiers, out, true, nil, false, islandActivation, nil, nil); ok {
+				return LampMask(mask)
 			}
 		}
 	}
-	if words == nil {
-		return IgniteL1MicroDFA(raw, mode, hits)
+	if !useRegion {
+		if hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
+			st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
+			if words == nil {
+				return IgniteL1PureASCIIFast(foldedRaw)
+			}
+			*words = o.beginWords(foldedRaw, ragel.RunIndex{})
+			words.RequestJSONKeys(islandJSONKeys, false)
+			return igniteL1ASCII(foldedRaw, words)
+		}
+		if words == nil {
+			return IgniteL1MicroDFA(foldedRaw, mode, hits)
+		}
+		*words = o.beginWords(foldedRaw, ragel.RunIndex{})
+		return igniteL1Symbols(foldedRaw, mode, hits, words)
 	}
-	*words = o.beginWords(raw, ragel.RunIndex{})
-	if wireBase == 0 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 &&
+	var events []ragel.ActivationHit
+	var sink *[]ragel.ActivationHit
+	if hits != nil {
+		sink = &events
+	}
+	var jsonKeys *ragel.JSONKeyPlan
+	quoted := false
+	if st.HexUniEsc == 0 && st.HTMLEntCount == 0 &&
 		(st.URLEncBytes == 0 && !st.QueryPlusDecoded || f.loc == LocBody && m.container == httpJSON && !hypothesis) {
-		quoted := f.loc == LocBody && m.container == httpJSON && !hypothesis &&
-			st.URLEncBytes == 0 && st.Backslashes > 0 && len(raw) >= 4 && raw[0] != '{' && raw[0] != '['
-		words.RequestJSONKeys(islandJSONKeys, quoted)
+		jsonKeys = islandJSONKeys
+		quoted = f.loc == LocBody && m.container == httpJSON && !hypothesis &&
+			st.URLEncBytes == 0 && st.Backslashes > 0 && out.Width() >= 4 &&
+			!(st.RawTrim.LeadWS == 0 && (st.RawTrim.FirstByte == '{' || st.RawTrim.FirstByte == '['))
 	}
-	return igniteL1Symbols(raw, mode, hits, words)
+	var mask uint32
+	var ok bool
+	if words == nil {
+		mask, ok = morpheme.ActivateRegion(islandIdentifiers, out, false, jsonKeys, quoted, islandActivation, islandSymbolPlan(mode), sink)
+	} else {
+		var projected morpheme.IdentifierField
+		projected, ok = morpheme.BeginRegionActivation(islandIdentifiers, out, false, o.wordBuffer(), o.lexemeWork)
+		if ok {
+			*words = projected
+			if jsonKeys != nil {
+				words.RequestJSONKeys(jsonKeys, quoted)
+			}
+			mask, ok = words.Activate(islandActivation, islandSymbolPlan(mode), sink)
+		}
+	}
+	if !ok {
+		return AllLampsMask
+	}
+	if hits != nil {
+		var diagRaw []byte
+		if w.islandDiag != nil {
+			diagRaw = w.islandDiag.rawAt(out.Index())
+		}
+		for _, event := range events {
+			excerpt := event.Logical
+			if len(diagRaw) >= event.Start && event.Start >= 0 {
+				excerpt = string(diagRaw[event.Start:min(len(diagRaw), max(event.End, event.Start+16))])
+			}
+			for id := LampID(0); id < NumIslandLamps; id++ {
+				if event.Bits&(1<<id) != 0 {
+					*hits = append(*hits, IslandLampHit{
+						Lamp: id.String(), LampID: id, WireSpan: [2]int{event.Start, event.End},
+						RawExcerpt: excerpt, LogicalExcerpt: event.Logical,
+					})
+				}
+			}
+		}
+	}
+	return LampMask(mask)
 }
 
 // igniteFieldLampsL1 executes the L1 dynamic 1..X logical-byte Micro-DFA and
@@ -369,7 +449,8 @@ func (w *HTTPRegionWorkspace) igniteIslandView(raw []byte, mode morpheme.InputMo
 // admission mask (`allowedMask`), eliminating single-byte union backdoors while
 // preserving 100% recall against ForceAllLampsLit.
 func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
-	raw []byte,
+	out ragel.RegionOutput,
+	foldedRaw []byte,
 	f httpParamRef,
 	m *httpFieldMeta,
 	st *ragel.StreamStats,
@@ -394,14 +475,11 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	const ctrlNoWS = (uint64(1)<<32 - 1) &^ (1<<'\n' | 1<<'\r' | 1<<'\t' | 1)
 	m0 := st.RawByteMask[0] | st.NormByteMask[0]
 
-	activeAttrPossible := !m.markdown && !m.plainText && wireBase == 0
+	activeAttrPossible := !m.markdown && !m.plainText && wireBase == 0 && w.engine != nil
 	if activeAttrPossible {
-		if sc := w.embed.sc; sc != nil && w.engine != nil {
-			activeAttrPossible = sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) != 0 ||
-				(st.HasDecoded && sc.TrackReg(ragel.TrackDecoded, w.engine.regs.attributeEnd) != 0)
-		} else {
-			activeAttrPossible = false
-		}
+		acts := out.Actions()
+		activeAttrPossible = acts.Register(ragel.TrackRaw, w.engine.regs.attributeEnd) != 0 ||
+			(st.HasDecoded && acts.Register(ragel.TrackDecoded, w.engine.regs.attributeEnd) != 0)
 	}
 
 	// Build strict per-field protocol & container capability mask (`allowedMask`).
@@ -488,14 +566,18 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		return 0, false
 	}
 
+	effLen := out.Width()
+	if foldedRaw != nil {
+		effLen = len(foldedRaw)
+	}
 	mode := fieldMode(f.loc, m.container)
 	if allowedMask == LampBit(LampBracketOverflow) && hitsOut == nil {
-		if len(raw) < 16 || fieldCannotOverflowStats(len(raw), f.loc, m, st, wireBase) || w.fieldCannotOverflowFast(raw, mode, st, wireBase, words) {
+		if effLen < 16 || fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) || w.fieldCannotOverflowFast(out, foldedRaw, mode, wireBase, words) {
 			return 0, false
 		}
 		return LampBit(LampBracketOverflow), false
 	}
-	lit := w.igniteIslandView(raw, mode, hitsOut, words, wireBase, f, m, st, hypothesis)
+	lit := w.igniteIslandView(out, foldedRaw, mode, hitsOut, words, wireBase, f, m, st, hypothesis)
 
 	// Single quote + comparison/operator safety net for quote-escaped SQLi without keywords.
 	if m0&(1<<'\'') != 0 && m0&(1<<'='|1<<'<'|1<<'>'|1<<';'|1<<')'|1<<'-'|1<<'*') != 0 {
@@ -572,7 +654,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	deferLimit := gate.deep && !lit.Has(LampBracketOverflow) && !m.markdown &&
 		w.islandDiag == nil && hitsOut == nil && (lit & allowedMask).HasAny(PredicateLampsMask)
 	if gate.deep && !deferLimit && !lit.Has(LampBracketOverflow) {
-		if len(raw) >= 16 && !fieldCannotOverflowStats(len(raw), f.loc, m, st, wireBase) && !w.fieldCannotOverflowFast(raw, mode, st, wireBase, words) {
+		if effLen >= 16 && !fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) && !w.fieldCannotOverflowFast(out, foldedRaw, mode, wireBase, words) {
 			lit |= LampBit(LampBracketOverflow)
 		}
 	}

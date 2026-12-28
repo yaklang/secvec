@@ -77,7 +77,9 @@ func (r argumentGrammarRole) decide(a ragel.ActionFacts, wire bool) (d argumentD
 	}
 	if state != nil {
 		if r.language == argumentLookup {
-			d.need = askLookup
+			if state.mayBindElementLookup(&summary) {
+				d.need = askLookup
+			}
 			return
 		}
 		if d.kind = state.behavior(&summary, r.language); d.kind != 0 {
@@ -89,12 +91,13 @@ func (r argumentGrammarRole) decide(a ragel.ActionFacts, wire bool) (d argumentD
 			d.kind = HTTPBehaviorActiveMarkup
 			return
 		}
-		if r.language == ragel.SyntaxSQL {
+		if r.language == ragel.SyntaxSQL && state.mayBindXMLProjection(&summary) {
 			d.need = askXMLCall
 		}
 	}
 	if r.language == argumentWeb {
-		if !summary.Status.Incomplete() && uint64(summary.Processed) == summary.Bytes && uint64(summary.Tokens) == registers[argCount] {
+		if !summary.Status.Incomplete() && uint64(summary.Processed) == summary.Bytes && uint64(summary.Tokens) == registers[argCount] &&
+			(*argumentState)(&registers).mayBindServerCall() {
 			d.need |= askServerCall
 		}
 		if state != nil && (summary.CSS.Functions != 0 || summary.Markup.Attributes != 0) {

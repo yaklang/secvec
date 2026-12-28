@@ -41,7 +41,7 @@ func cookieFragmentPlan(item *ragel.CookieEvent) fielddecision.OperandPlan {
 		if plan == fielddecision.CheckWrapper {
 			proof = item.SpanPhrase
 		}
-		return fielddecision.ResolvePhrase(plan, proof.Status == 0 && (proof.Entered&fieldplan.PhraseOperand != 0 || proof.Output&fieldplan.PhraseResolved != 0), proof.Output&fieldplan.PhraseComplete != 0)
+		return fielddecision.ResolvePhrase(plan, proof.Status == 0, proof.Output&fieldplan.PhraseComplete != 0)
 
 	}
 	return 0

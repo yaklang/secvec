@@ -69,25 +69,23 @@ func fieldEffects(v ragel.EffectOutput) fielddecision.Effects {
 	return fielddecision.Effects{Raw: v.Raw, Decoded: v.Decoded, Base64: v.Base64, Known: v.Valid&ragel.TrackMaskRaw != 0, HasDecoded: v.Valid&ragel.TrackMaskDecoded != 0, Zero: v.ZeroDecision}
 }
 
-// The compatibility scan may still serve other roles. Both modes use the
-// same compiled plan. Only the current lane can resolve receipt by index.
-func (w *HTTPRegionWorkspace) fieldEffects(index int, sc *ragel.Scratch) fielddecision.Effects {
-	current := sc == w.embed.sc && w.postCache.index == index
+func (w *HTTPRegionWorkspace) fieldEffectsOutput(index int, out ragel.RegionOutput) fielddecision.Effects {
+	current := index >= 0 && w.postCache.index == index
 	if current && w.postCache.effects.Known {
 		return w.postCache.effects
 	}
 	if w.effectPlan == nil {
 		w.effectPlan = compileHTTPFieldEffects(w.engine)
 	}
-	x := fieldEffects(w.effectPlan.Project(sc))
+	x := fieldEffects(out.Effects(w.effectPlan))
 	if current {
 		w.postCache.effects = x
 	}
 	return x
 }
 
-func (w *HTTPRegionWorkspace) allowURLFieldEffects(index int, sc *ragel.Scratch) bool {
-	_, _, ok := w.fieldEffects(index, sc).Sparse(true)
+func (w *HTTPRegionWorkspace) allowURLFieldEffectsOutput(index int, out ragel.RegionOutput) bool {
+	_, _, ok := w.fieldEffectsOutput(index, out).Sparse(true)
 	return ok
 }
 

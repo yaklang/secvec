@@ -829,6 +829,14 @@ func checkJSONDuplicateKeysAndDepthL2(view []byte, jsonLayoutEsc bool, words *mo
 	return true, facts.Depth <= 6
 }
 
+func checkJSONDuplicateKeysAndDepthRegionL2(out ragel.RegionOutput, useNormalized, jsonLayoutEsc bool, words *morpheme.IdentifierField) (bool, bool) {
+	facts, ok := morpheme.ProjectRegionJSONKeys(words, islandJSONKeys, out, 0, -1, useNormalized, jsonLayoutEsc)
+	if !ok || facts.Status != 0 || facts.Repeated || facts.Initial != 0 || facts.Strings&1 != 0 || facts.Keys&2 != 0 {
+		return false, false
+	}
+	return true, facts.Depth <= 6
+}
+
 // ============================================================================
 // L3 Fine-Grained Physical AST Subtree Mapping (LampMask -> ActiveGrammars)
 // ============================================================================

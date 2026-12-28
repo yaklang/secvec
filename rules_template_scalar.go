@@ -266,3 +266,25 @@ func templateOperationTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKi
 	}
 	return 0, ""
 }
+
+func templateOperationTrackFacts(acts ragel.ActionFacts, st *ragel.StreamStats, f *payloadFlagIDs) (ragel.TrackKind, string) {
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !st.HasDecoded {
+			break
+		}
+		role := ""
+		switch {
+		case acts.Flag(tr, f.templateProduct):
+			role = "template_arithmetic"
+		case acts.Flag(tr, f.templateRuntime):
+			role = "template_runtime"
+		default:
+			continue
+		}
+		if acts.Flag(tr, f.templateFolded) {
+			return ragel.TrackDecoded, role
+		}
+		return tr, role
+	}
+	return 0, ""
+}

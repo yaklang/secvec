@@ -10,16 +10,7 @@ import (
 
 // A path is not form data. A filename is not a document body. Each
 // has its own grammar and must be seen in full before assigning a role.
-func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) {
-	var norm []byte
-	if sc.Stats.HasDecoded {
-		norm = sc.NormBytes()
-	}
-	w.captureLocationProofStats(index, f, m, &sc.Stats, norm)
-}
-
-func (w *HTTPRegionWorkspace) captureLocationProofStats(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, norm []byte) {
-	raw := w.frame.batch.rawSlices[index]
+func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts) {
 	if f.loc == LocPath && !m.truncated && !m.overflow && !m.broken {
 		if reqPath := w.frame.batch.wireIntegrity.reqPath; len(reqPath) >= 4 && len(reqPath) <= 576 {
 			if p := w.frame.batch.wireIntegrity.path.normal; p.family != "" {
@@ -35,71 +26,37 @@ func (w *HTTPRegionWorkspace) captureLocationProofStats(index int, f httpParamRe
 			return
 		}
 	}
-	if !m.semanticValue() || m.fileContent || (m.invalidEscapes != 0 && !(m.filename && m.container == httpMultipart && st.URLEncBytes == 0)) || !isFullFieldScan(raw, f, m, st) {
+	width := out.Width()
+	if !m.semanticValue() || m.fileContent || (m.invalidEscapes != 0 && !(m.filename && m.container == httpMultipart && st.URLEncBytes == 0)) || !isFullFieldScanMeta(width, f, m, st) {
 		return
 	}
 	if m.filename {
 		if f.loc == LocBody && m.container == httpMultipart {
-			if st.NullBytes == 0 && filenameLaunch(raw) {
+			if st.NullBytes == 0 && m.preCleanFlags&preCleanFilenameLaunch != 0 {
 				w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackRaw)
 				return
 			}
-			if p := uploadFilenameProof(raw, true); p.family != "" {
+			if m.preFilenameBeh != 0 {
 				tr := ragel.TrackRaw
-				if st.URLEncBytes != 0 {
+				if st.URLEncBytes != 0 || m.preCleanFlags&preCleanFilenamePercent != 0 {
 					tr = ragel.TrackDecoded
 				}
-				w.recordFieldProof(index, f.loc, p.behavior(), tr)
+				w.recordFieldProof(index, f.loc, HTTPBehavior(m.preFilenameBeh), tr)
 				return
 			}
-			if st.URLEncBytes != 0 && len(raw) <= 512 {
-				var decBuf [512]byte
-				if dec, ok := singlePercentDecodeKeepNul(raw, false, decBuf[:0]); ok {
-					if p := uploadFilenameProof(dec, true); p.family != "" {
-						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
-						return
-					}
-				}
-			}
 			if st.NullBytes == 0 && !st.HasFences {
-				if p := serverScriptProof(raw); p.family != "" {
-					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
+				if m.preFilenameCleanBeh != 0 {
+					w.recordFieldProof(index, f.loc, HTTPBehavior(m.preFilenameCleanBeh), ragel.TrackRaw)
 					return
 				}
-				if p := uploadConfigProof(raw); p.family != "" {
-					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
-					return
-				}
-				if len(raw) >= 5 && raw[0] != '.' {
-					fn := raw
-					if q1 := findByte(fn, '\''); q1 >= 0 {
-						if q2 := findByte(fn[q1+1:], '\''); q2 >= 0 {
-							fn = fn[q1+1+q2+1:]
-						}
-					}
-					if dot := findLastByte(fn, '.'); dot > 0 && isSafePathStem(fn[:dot]) {
-						ext := fn[dot+1:]
-						switch {
-						case eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "asmx") || eqFoldASCII(ext, "asax"):
-							w.recordFieldProof(index, f.loc, HTTPBehaviorServerScript, ragel.TrackRaw)
-							return
-						case eqFoldASCII(ext, "php") || eqFoldASCII(ext, "jsp") || eqFoldASCII(ext, "jspx") ||
-							eqFoldASCII(ext, "jspf") || eqFoldASCII(ext, "cgi") || eqFoldASCII(ext, "pl") ||
-							eqFoldASCII(ext, "sh") || eqFoldASCII(ext, "vsi") || eqFoldASCII(ext, "cfm") ||
-							eqFoldASCII(ext, "cfc") || eqFoldASCII(ext, "war"):
-							w.recordFieldProof(index, f.loc, HTTPBehaviorFileUpload, ragel.TrackRaw)
-							return
-						}
-					}
-				}
-				if st.HasDecoded && st.NormLen > 0 && len(norm) > 0 {
-					nb := norm
-					if p := serverScriptProof(nb); p.family != "" {
-						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
+				if st.HasDecoded && st.NormLen > 0 && acts.Available(ragel.TrackDecoded) {
+					lexDec := outLexBits(out, ragel.TrackDecoded)
+					if lexDec&(1<<lexServerScript) != 0 {
+						w.recordFieldProof(index, f.loc, HTTPBehaviorServerScript, ragel.TrackDecoded)
 						return
 					}
-					if p := uploadConfigProof(nb); p.family != "" {
-						w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackDecoded)
+					if lexDec&(1<<lexUploadConfig) != 0 {
+						w.recordFieldProof(index, f.loc, HTTPBehaviorFileUpload, ragel.TrackDecoded)
 						return
 					}
 				}
@@ -107,21 +64,43 @@ func (w *HTTPRegionWorkspace) captureLocationProofStats(index int, f httpParamRe
 		}
 		return
 	}
-	if st.NullBytes != 0 || f.loc != LocPath || f.name == "_uri_path" || len(raw) > 576 {
+	if st.NullBytes != 0 || f.loc != LocPath || f.name == "_uri_path" || width > 576 {
 		return
 	}
-	if interruptedOperation(raw) {
+	if m.preCleanFlags&preCleanPathInterrupted != 0 {
 		w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackRaw)
 		return
 	}
-	if st.HasDecoded && st.URLEncBytes > 0 && st.NestedLayers <= 1 && !st.QueryPlusDecoded &&
-		st.NormLen > 0 && len(norm) > 0 && interruptedOperation(norm) {
-		w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackDecoded)
+	pathTailSpec := ragel.SplitTailSpec{
+		MaxBytes:       576,
+		MinPrefixLen:   1,
+		WordClassifier: httpCmdOpWords,
+		Percent:        viewPctLitUTF8,
+		DecodeForm:     st.URLEncBytes > 0,
+	}
+	if sf, ok := out.EvalSplitTail(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 576}, &pathTailSpec); ok &&
+		sf.HasShellSep && !sf.HasLeadingNewline && !sf.HasNUL && sf.TailWordExact && sf.TailWordBits != 0 {
+		tr := ragel.TrackRaw
+		if st.URLEncBytes > 0 {
+			tr = ragel.TrackDecoded
+		}
+		w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, tr)
+		return
+	}
+	if st.HasDecoded && st.URLEncBytes > 0 && st.NestedLayers <= 1 && !st.QueryPlusDecoded && st.NormLen > 0 &&
+		acts.Available(ragel.TrackDecoded) {
+		if sf, ok := out.EvalScalarView(ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 576}, ragel.ScalarViewSpec{
+			MaxBytes: 576,
+			Literals: httpScalarProofMask,
+		}); ok && sf.LiteralHitsLo&(1<<scBitCMD) != 0 {
+			w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackDecoded)
+		}
 	}
 }
 
-func (w *HTTPRegionWorkspace) observeUploadContext(fd *FlowDissection, b *httpParamBatch) {
-	if !w.context.screen || w.context.evidence.Kind != 0 || w.context.telemetry.active || w.context.securityReport.active {
+func (w *HTTPRegionWorkspace) prepareUploadContext(fd *FlowDissection, b *httpParamBatch) {
+	w.preUploadSlot, w.preUploadBeh, w.preUploadReady = 0, 0, false
+	if !w.context.screen {
 		return
 	}
 	if (fd.Method == "GET" || fd.Method == "HEAD" || fd.Method == "POST") && len(fd.RawPath) >= 10 && w.budget.pathField > 0 {
@@ -133,7 +112,7 @@ func (w *HTTPRegionWorkspace) observeUploadContext(fd *FlowDissection, b *httpPa
 		if p := b.wireIntegrity.path.upload; p.family != "" && !(fd.Method == "POST" && p.chain == "uploaded_script_path") {
 			slot := w.budget.pathField - 1
 			if uint(slot) < uint(len(b.slots)) && b.slots[slot].loc == LocPath {
-				w.recordFieldProof(slot, LocPath, p.behavior(), ragel.TrackRaw)
+				w.preUploadSlot, w.preUploadBeh, w.preUploadReady = slot, p.behavior(), true
 				return
 			}
 		}
@@ -198,7 +177,7 @@ func (w *HTTPRegionWorkspace) observeUploadContext(fd *FlowDissection, b *httpPa
 				if eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") || eqFoldASCII(ext, "asmx") {
 					beh = HTTPBehaviorServerScript
 				}
-				w.recordFieldProof(fnSlot, targetLoc, beh, ragel.TrackRaw)
+				w.preUploadSlot, w.preUploadBeh, w.preUploadReady = fnSlot, beh, true
 				return
 			}
 			if sliceHasPrefixASCII(ct, "application/octet-stream") {
@@ -207,14 +186,24 @@ func (w *HTTPRegionWorkspace) observeUploadContext(fd *FlowDissection, b *httpPa
 					allowOctet = hasToken(bodyDec, "<%@ page")
 				}
 				if allowOctet {
-					w.recordFieldProof(fnSlot, targetLoc, HTTPBehaviorFileUpload, ragel.TrackRaw)
+					w.preUploadSlot, w.preUploadBeh, w.preUploadReady = fnSlot, HTTPBehaviorFileUpload, true
 					return
 				}
 			}
 		} else if isSafeTailExt(ext) && !isExecExt(ext) && isExecMIMEToken(ct) {
-			w.recordFieldProof(ctSlot, targetLoc, HTTPBehaviorFileUpload, ragel.TrackRaw)
+			w.preUploadSlot, w.preUploadBeh, w.preUploadReady = ctSlot, HTTPBehaviorFileUpload, true
 			return
 		}
+	}
+}
+
+func (w *HTTPRegionWorkspace) commitUploadContext(b *httpParamBatch) {
+	if !w.preUploadReady || !w.context.screen || w.context.evidence.Kind != 0 ||
+		w.context.telemetry.active || w.context.securityReport.active {
+		return
+	}
+	if uint(w.preUploadSlot) < uint(len(b.slots)) {
+		w.recordFieldProof(w.preUploadSlot, b.slots[w.preUploadSlot].loc, w.preUploadBeh, ragel.TrackRaw)
 	}
 }
 

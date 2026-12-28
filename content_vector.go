@@ -97,11 +97,30 @@ func contentBit(b bool) float32 {
 // projectContent only reads counters and first-pass recognizers while
 // the lane is live. In particular it never reads raw, NormBytes or a
 // classifier verdict. Invalid UTF-8 has no inferred script proportions.
-func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (v ContentVector) {
-	c := sc.ContentStats()
-	s := &sc.Stats
-	f := sc.ContentHistogram(ragel.TrackRaw)
-	if f == nil {
+func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) ContentVector {
+	return projectContentWithFacts(e, &sc.Stats, sc.ContentStats(), sc.ContentHistogram(ragel.TrackRaw), sc.ContentHistogram(ragel.TrackDecoded), sc.Actions(), decodeLimit)
+}
+
+func projectContentOutput(e *payloadRulesEngine, out ragel.RegionOutput, s *ragel.StreamStats, decodeLimit int) ContentVector {
+	var cs *ragel.ContentStats
+	var csVal ragel.ContentStats
+	if stats, ok := out.ContentStats(); ok {
+		csVal = stats
+		cs = &csVal
+	}
+	var rawBuf, decBuf [256]uint32
+	var rawHist, decHist *[256]uint32
+	if out.ContentHistogram(ragel.TrackRaw, &rawBuf) {
+		rawHist = &rawBuf
+	}
+	if out.ContentHistogram(ragel.TrackDecoded, &decBuf) {
+		decHist = &decBuf
+	}
+	return projectContentWithFacts(e, s, cs, rawHist, decHist, out.Actions(), decodeLimit)
+}
+
+func projectContentWithFacts(e *payloadRulesEngine, s *ragel.StreamStats, c *ragel.ContentStats, f, nf *[256]uint32, acts ragel.ActionFacts, decodeLimit int) (v ContentVector) {
+	if f == nil || s == nil {
 		return
 	}
 	// On the compact path recover the scalar count from the UTF-8
@@ -213,7 +232,7 @@ func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (
 	v[47] = float32(f['<']+f['>']) * inv
 
 	// Raw lexical counters are collected before the genre suppressors.
-	contentLexical((*[16]float32)(v[48:64]), e, sc, ragel.TrackRaw)
+	contentLexical((*[16]float32)(v[48:64]), e, acts, ragel.TrackRaw)
 	for i, cnt := range c.WordLengths {
 		v[64+i] = float32(cnt) * words
 	}
@@ -237,7 +256,7 @@ func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (
 	v[89] = contentBit(n > decodeLimit)
 	v[90] = float32(s.URLEncBytes) * inv
 	v[91] = float32(s.HTMLEntCount+s.HexUniEsc) * inv
-	if nf := sc.ContentHistogram(ragel.TrackDecoded); nf != nil && n <= decodeLimit {
+	if nf != nil && n <= decodeLimit {
 		d, _ := histogramEntropy(nf, s.NormByteMask, s.NormLen)
 		v[92] = float32(d / 8)
 		v[93] = float32((d - h) / 8)
@@ -247,13 +266,13 @@ func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (
 	return
 }
 
-func contentLexical(v *[16]float32, e *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKind) {
+func contentLexical(v *[16]float32, e *payloadRulesEngine, acts ragel.ActionFacts, tr ragel.TrackKind) {
 	sl, g := &e.slots, &e.flags
 	for i, id := range [...]ragel.SlotID{sl.jsModuleHdr, sl.jsIdioms, sl.js0xRefs, sl.srcDecls, sl.srcKeywords, sl.mdMarkers, sl.htmlBlocks, sl.proseWords} {
-		x := float32(max(0, sc.TrackSlot(tr, id)))
+		x := float32(max(0, acts.Slot(tr, id)))
 		v[i] = x / (2 + x)
 	}
 	for i, id := range [...]ragel.FlagID{g.standaloneSQL, g.leadingCode, g.leadingComment, g.leadingMarkup, g.morphOuterJSON, g.xmlCloseTag, g.uriSchemeHTTP, g.morphCleanEmail} {
-		v[8+i] = contentBit(sc.TrackHasFlag(tr, id))
+		v[8+i] = contentBit(acts.Flag(tr, id))
 	}
 }

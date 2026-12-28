@@ -1160,12 +1160,28 @@ func (projection payloadProjection) analyzeSegments(eng *payloadRulesEngine, ws 
 	return rep
 }
 
+// Pre-scan masks follow computeBytePresenceMask. The stream itself
+// preserves case. Project the exact mask without revisiting the bytes.
+func foldPreScanMask(m *[4]uint64) {
+	const upper uint64 = 0x3ffffff << ('A' - 64)
+	m[1] = m[1]&^upper | (m[1]&upper)<<32
+}
+
 func computeBytePresenceMask(b []byte) [4]uint64 {
 	var m [4]uint64
-	for i := 0; i < len(b); i++ {
-		c := asciiLowerLUT[b[i]]
+	i, n := 0, len(b)
+	for ; i+4 <= n; i += 4 {
+		c0, c1, c2, c3 := b[i], b[i+1], b[i+2], b[i+3]
+		m[c0>>6] |= uint64(1) << (c0 & 63)
+		m[c1>>6] |= uint64(1) << (c1 & 63)
+		m[c2>>6] |= uint64(1) << (c2 & 63)
+		m[c3>>6] |= uint64(1) << (c3 & 63)
+	}
+	for ; i < n; i++ {
+		c := b[i]
 		m[c>>6] |= uint64(1) << (c & 63)
 	}
+	foldPreScanMask(&m)
 	return m
 }
 
@@ -1343,6 +1359,8 @@ func evalStreamedSegment(
 		CollectMorphology:     true,
 		SkipSubMachines:       skipSubs,
 		SkipLegacyMaterialize: true,
+		NarrowingText:         ghostNarrowText,
+		NarrowingMask:         ghostNarrowMask,
 	}
 	endCtx, segOpHits = scanSegmentWithOpts(eng, ws, seg, sp, initCtx, opts, out)
 
@@ -1385,6 +1403,8 @@ func summaryStreamOptions(eng *payloadRulesEngine, n int) ragel.StreamOptions {
 		EnableMorpheme:        true,
 		SkipSubMachines:       skipSubs,
 		SkipLegacyMaterialize: true,
+		NarrowingText:         ghostNarrowText,
+		NarrowingMask:         ghostNarrowMask,
 	}
 }
 

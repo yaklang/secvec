@@ -31,7 +31,7 @@ type edgeSampleSlot struct {
 	content ContentProfile
 }
 
-func (s *edgeSampling) retain(w *HTTPRegionWorkspace, index int, v *PVec2x, st *ragel.StreamStats, slot int, kept bool) {
+func (s *edgeSampling) retainOutput(w *HTTPRegionWorkspace, index int, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats, slot int, kept bool) {
 	m := &w.views.fields[index]
 	if m.component != httpValueOnly || m.broken || m.conflict || m.truncated || m.overflow {
 		return
@@ -42,7 +42,7 @@ func (s *edgeSampling) retain(w *HTTPRegionWorkspace, index int, v *PVec2x, st *
 	if kept {
 		dst.content = w.content.values[slot].Raw
 	} else {
-		w.describeField(&dst.content, index, v, st)
+		w.describeFieldOutput(&dst.content, index, out, v, st)
 	}
 }
 

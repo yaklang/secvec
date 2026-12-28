@@ -59,5 +59,5 @@ func (w *HTTPRegionWorkspace) commitSparseOutput(out ragel.RegionOutput, shape u
 			w.observeNeutralWindow(win)
 		}
 	}
-	w.commitZeroSignalValue(i, out.Width(), shape, fit, nil, nil)
+	w.commitZeroSignalValue(i, out.Width(), shape, fit, &out, nil, nil)
 }

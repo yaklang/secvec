@@ -19,9 +19,9 @@ func (m *regexDefensiveModule) Name() string { return "regex_defensive" }
 func (m *regexDefensiveModule) Register(b *ragel.Builder) {
 	r := &m.spec.regs
 	subs := &m.spec.subs
-	r.regexRuleScore = b.Reg("regex_rule_score")
+	r.regexRuleScore = b.ObservationReg("regex_rule_score")
 	subs.regexDef = b.RegisterTrackState("regex_def_lex", true, func() ragel.TrackState {
-		return regexDefEOF(r.regexRuleScore)
+		return regexDefEOF{spec: m.spec, reg: r.regexRuleScore}
 	})
 }
 
@@ -140,15 +140,44 @@ func isRegexFlagByte(b byte) bool {
 
 // This observer has no per-byte state. Keep its large lexer buffers
 // local to EOF so disabled tracks and dormant lanes need no storage.
-type regexDefEOF ragel.RegID
+type regexDefEOF struct {
+	spec *embedRulesSpec
+	reg  ragel.RegID
+}
 
 func (regexDefEOF) Reset()                           {}
 func (regexDefEOF) Step(*ragel.ActionCtx, byte) bool { return false }
 func (regexDefEOF) EOFOnly() bool                    { return true }
+func (regexDefEOF) ReuseUnchangedRegionReset() bool  { return true }
 func (id regexDefEOF) OnEOF(ctx *ragel.ActionCtx) {
+	tr := ctx.Track()
+	if tr == ragel.TrackRaw || tr == ragel.TrackDecoded {
+		st := ctx.Stats()
+		dec := tr == ragel.TrackDecoded
+		n := st.BytesTotal
+		if dec {
+			if !st.HasDecoded || st.NormLen == 0 {
+				return
+			}
+			n = st.NormLen
+		}
+		if n < 4 || st.NullBytes != 0 || !st.HasAnyActiveByte(dec, &maskRegexRuleCand) {
+			return
+		}
+		data := ctx.TrackBytes()
+		if len(data) < 4 || !trackRegexDocument(ctx.Scratch(), st, dec, data) {
+			return
+		}
+		ctx.SetReg(id.spec.regs.docObsFacts, ctx.Reg(id.spec.regs.docObsFacts)|docObsDocCandidate)
+	}
+	evalRegexDefEOF(ctx, id.reg)
+}
+
+//go:noinline
+func evalRegexDefEOF(ctx *ragel.ActionCtx, reg ragel.RegID) {
 	var evaluator regexDefTrackState
 	if score := evaluator.evalBytes(ctx.TrackBytes()); score > 0 {
-		ctx.SetRegMax(ragel.RegID(id), score)
+		ctx.SetRegMax(reg, score)
 	}
 }
 

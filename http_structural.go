@@ -119,7 +119,7 @@ func (w *HTTPRegionWorkspace) SetStructureOptions(o HTTPStructureOptions) error 
 		return err
 	}
 	if w.scanner != nil {
-		if err := w.scanner.SetTokenPlan(w.structurePlan); err != nil {
+		if err := w.scanner.SetLexicalPlan(w.structurePlan); err != nil {
 			return err
 		}
 	}
@@ -201,19 +201,38 @@ func (h *httpStructures) begin(n int, ct string) {
 	h.xml = media == "text/xml" || media == "application/xml" || strings.HasSuffix(media, "+xml")
 }
 
-func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.TokenReducer) {
+func reduceNamedSelectionLexical(reg *ragel.TokenRegisters, t ragel.SyntaxToken, _ []byte, _ bool) {
+	reduceNamedSelection(reg, t)
+}
+func reduceArgumentLexical(reg *ragel.TokenRegisters, t ragel.SyntaxToken, _ []byte, _ bool) {
+	reduceArgument(reg, t)
+}
+func reduceHistoryURLLexical(reg *ragel.TokenRegisters, t ragel.SyntaxToken, _ []byte, _ bool) {
+	reduceHistoryURL(reg, t)
+}
+func reduceLabelsLexical(reg *ragel.TokenRegisters, t ragel.SyntaxToken, _ []byte, _ bool) {
+	reduceLabels(reg, t)
+}
+func reduceBoundEventLexical(reg *ragel.TokenRegisters, t ragel.SyntaxToken, _ []byte, _ bool) {
+	reduceBoundEvent(reg, t)
+}
+func reduceScriptFragmentLexical(reg *ragel.TokenRegisters, t ragel.SyntaxToken, _ []byte, _ bool) {
+	reduceScriptFragment(reg, t)
+}
+
+func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.LexicalReducer) {
 	o, reduce := w.fieldPlan(i)
 	if w.budget.business != nil && reduce == nil && w.namedSelection(i) {
 		if o.Languages == 0 {
 			w.views.fields[i].privateSyntax = true
 			o = ragel.SyntaxOptions{Languages: ragel.SyntaxTokens, Field: argumentEncoding(w.frame.batch.slots[i].loc, &w.views.fields[i]), MaxBytes: fieldplan.MaxArgumentBytes, MaxTokens: fieldplan.MaxArgumentBytes}
 		}
-		reduce = reduceNamedSelection
+		reduce = reduceNamedSelectionLexical
 	}
 	return o, reduce
 }
 
-func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.TokenReducer) {
+func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.LexicalReducer) {
 	h := w.structure
 	f := &w.frame.batch.slots[i]
 	b := w.frame.batch.rawSlices[i]
@@ -222,7 +241,7 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 	// lane. If the observer's budget or language mask is incompatible,
 	// collect only the private proof. Observation never changes a vote.
 	var required ragel.SyntaxOptions
-	var reduce ragel.TokenReducer
+	var reduce ragel.LexicalReducer
 	localEligible := h == nil && w.budget.business == nil
 	if m.dotQuote && f.loc == LocBody && m.container == httpJSON && m.component == httpValueOnly && !m.broken && !m.conflict && !m.identifier && !m.literal && len(b) <= 1024 {
 		required = ragel.SyntaxOptions{Languages: ragel.SyntaxPromQL, Field: ragel.FieldJSONString, MaxBytes: 1024, LocalField: localEligible}
@@ -233,27 +252,28 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 		localField := localEligible && !(f.loc == LocHeader || f.loc == LocCookie && m.argument != ragel.SyntaxJSON || m.boundEvent)
 		required = ragel.SyntaxOptions{Languages: m.argument, Field: argumentEncoding(f.loc, m), MaxBytes: n, MaxTokens: n, LocalField: localField}
 		m.privateSyntax = true
-		reduce = reduceArgument
+		reduce = reduceArgumentLexical
 		if m.historyURL && m.argument == ragel.SyntaxTokens {
-			reduce = reduceHistoryURL
+			reduce = reduceHistoryURLLexical
 		} else if m.argument == argumentWeb {
-			reduce = reduceWebArgument
+			reduce = reduceWebArgumentLexical
 			required.ResourceRelations = true
-			required.HTMLAttributes = pluginArgument(f.value)
+			required.HTMLAttributes = pluginArgument(f.value) || imgMediaArgument(f.value)
+			required.Vocabulary = argumentSyntaxVocab
 		} else if m.argument == argumentLookup {
-			reduce = reduceElementLookup
+			reduce = reduceElementLookupLexical
 		} else if m.argument == ragel.SyntaxJSON {
-			reduce = reduceLabels
+			reduce = reduceLabelsLexical
 			if m.boundEvent || m.eventCandidate {
-				reduce = reduceBoundEvent
+				reduce = reduceBoundEventLexical
 			}
 		} else if m.argument == ragel.SyntaxSQL {
-			reduce = reduceSQLArgument
+			reduce = reduceSQLArgumentLexical
 		} else if m.argument == ragel.SyntaxJavaScript {
 			// Give markup precedence over standalone text in every mode.
 			// Extra HTML observation must not change which calls bind.
 			required.Languages = argumentWeb
-			reduce = reduceScriptFragment
+			reduce = reduceScriptFragmentLexical
 		}
 	}
 	if h == nil {
@@ -328,6 +348,10 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 	o.SQLRelations = o.SQLRelations && o.Languages&ragel.SyntaxSQL != 0
 	o.HTMLAttributes = required.HTMLAttributes || o.HTMLAttributes && o.Languages&ragel.SyntaxHTML != 0
 	o.ResourceRelations = required.ResourceRelations || o.ResourceRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxCSS) != 0
+	o.Vocabulary = required.Vocabulary
+	if o.Vocabulary == nil && (o.HTMLAttributes || o.ResourceRelations) {
+		o.Vocabulary = argumentSyntaxVocab
+	}
 	o.MarkupRelations = o.MarkupRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxXML) != 0
 	o.JavaScriptRelations = o.JavaScriptRelations && o.Languages&ragel.SyntaxJavaScript != 0
 	if !m.broken && !m.conflict && !m.identifier && m.component == httpValueOnly {

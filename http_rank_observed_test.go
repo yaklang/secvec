@@ -29,8 +29,6 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 			w.context.active, w.context.screen = true, true
 			w.values.active, w.values.filtering = true, true
 			w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
-			w.receive = w.receiveField
-			w.visit = func(i int, _ []byte, _ *ragel.Scratch) { t.Fatalf("field %d required the live visitor", i) }
 			input := []string{"violet", "bronze", "yellow", "indigo", "violet", "bronze", "indigo", "yellow", "violet", "bronze", "indigo", "yellow", "%5B%5D", "7", "zz", "{}", "Q", "cc"}
 			if err = w.top.Reset(ragel.RegionSelection{MinK: len(input), MaxK: len(input)}); err != nil {
 				t.Fatal(err)

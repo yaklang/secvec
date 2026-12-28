@@ -55,6 +55,46 @@ func (s *payloadStream) refinePrompt(r *PayloadDetection) {
 	}
 }
 
+func completeMentionOutput(out ragel.RegionOutput, st *ragel.StreamStats, e *payloadRulesEngine, jsonString bool) bool {
+	if st.BytesTotal != out.Width() || st.HasFences || st.HasDecoded || st.NullBytes != 0 || !st.ValidUTF8 {
+		return false
+	}
+	acts := out.Actions()
+	facts := acts.Register(ragel.TrackRaw, e.regs.docObsFacts)
+	if jsonString {
+		return facts&docObsMentionJSON != 0
+	}
+	return facts&docObsMentionPlain != 0
+}
+
+func scopedDirectiveOutput(out ragel.RegionOutput, st *ragel.StreamStats, e *payloadRulesEngine, n int) (directiveSpan, ragel.TrackKind) {
+	if st.BytesTotal == n && n >= 16 && !st.HasFences && st.ValidUTF8 && st.NullBytes == 0 {
+		acts := out.Actions()
+		for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+			if tr == ragel.TrackDecoded && (!st.HasDecoded || !st.NormValidUTF8 || st.NormByteMask[0]&1 != 0) {
+				break
+			}
+			end := int(acts.Register(tr, e.regs.directiveEnd))
+			if end == 0 {
+				continue
+			}
+			startPlusOne := int(acts.Register(tr, e.regs.directiveStart))
+			if startPlusOne <= 0 {
+				continue
+			}
+			start := startPlusOne - 1
+			if tr == ragel.TrackRaw {
+				if start >= 0 && end > start && end <= n {
+					return directiveSpan{start, end}, tr
+				}
+			} else if lo, hi, ok := out.NormRawRange(start, end); ok && lo >= 0 && hi > lo && hi <= n {
+				return directiveSpan{lo, hi}, tr
+			}
+		}
+	}
+	return directiveSpan{}, 0
+}
+
 func scopedDirective(sc *ragel.Scratch, e *payloadRulesEngine, n int) (directiveSpan, ragel.TrackKind) {
 	st := &sc.Stats
 	if st.BytesTotal == n && n >= 16 && !st.HasFences && st.ValidUTF8 && st.NullBytes == 0 {

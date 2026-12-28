@@ -4,47 +4,43 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-// An HTML code block can make the whole field appear fenced. Keep the
-// independent tag proof outside it, with no inherited blocking basis.
-// Replay only the field's transport syntax: decoding HTML entities here
-// would turn examples into live tags before their context is known.
-func (w *HTTPRegionWorkspace) captureMarkupRegion(index int, sc *ragel.Scratch) {
-	st := &sc.Stats
+// A script block inside a plain parameter or escaped form value keeps
+// its decoded origin only while the outer spelling stayed intact.
+func (w *HTTPRegionWorkspace) captureMarkupRegion(index int, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts) {
 	if st.BytesTotal < 16 || st.BytesTotal > 3*maxMarkupRegion || st.NullBytes != 0 {
 		return
 	}
-	rawActive := sc.TrackReg(ragel.TrackRaw, w.engine.regs.activeMarkup) != 0
+	rawActive := acts.Register(ragel.TrackRaw, w.engine.regs.activeMarkup) != 0
 	if !rawActive && st.URLEncBytes == 0 && st.Backslashes == 0 {
 		return
 	}
-	f, m, raw := w.frame.batch.slots[index], &w.views.fields[index], w.frame.batch.rawSlices[index]
+	f, m := w.frame.batch.slots[index], &w.views.fields[index]
+	width := out.Width()
 	opaque := f.loc == LocBody && m.container == httpOpaque && m.semanticValue() &&
-		!m.fileContent && !m.filename && isFullFieldScan(raw, f, m, st)
-	if m.literal || m.invalidEscapes != 0 || m.broken || m.conflict || m.truncated || m.overflow || m.component == httpPair || !opaque && !wholeScalarField(raw, f, m, st) {
+		!m.fileContent && !m.filename && isFullFieldScanMeta(width, f, m, st)
+	if m.literal || m.invalidEscapes != 0 || m.broken || m.conflict || m.truncated || m.overflow || m.component == httpPair || !opaque && !wholeScalarFieldMeta(width, f, m, st) {
 		return
 	}
 	tr := ragel.TrackRaw
 	if !rawActive {
-		if len(raw) > 3*maxProofBytes {
+		if width > 3*maxProofBytes {
 			return
 		}
-		isURL := (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes > 0 && (browserRegionPrefix(raw) || sliceHasPrefixASCII(raw, "%3c"))
-		isJSON := !isURL && m.container == httpJSON && !w.legacyJSONStrings && st.Backslashes > 0 && (browserRegionPrefix(raw) || sliceHasPrefixASCII(raw, "\\u003c"))
+		hasLT := (st.RawByteMask[0]|st.NormByteMask[0])&(1<<'<') != 0 || maskHas(&st.RawByteMask, '%') || maskHas(&st.RawByteMask, '\\')
+		if !hasLT {
+			return
+		}
+		isURL := (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes > 0
+		isJSON := !isURL && m.container == httpJSON && !w.legacyJSONStrings && st.Backslashes > 0
 		if !isURL && !isJSON {
 			return
 		}
-		var buf [3 * maxProofBytes]byte
-		var b []byte
-		var ok bool
+		vs := ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 3 * maxProofBytes}
 		if isURL {
-			b, ok = w.fieldViews(m).text(raw, st, sc, true, buf[:0])
-		} else {
-			b, ok = w.fieldViews(m).json(raw, buf[:0], false)
+			vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxProofBytes}
 		}
-		if !ok {
-			return
-		}
-		if _, end := activeMarkupRegion(b); end == 0 {
+		mf, ok := out.EvalTagMarkupDoc(vs, httpMarkupDocPlan)
+		if !ok || mf.ActiveRegionStart < 0 {
 			return
 		}
 		tr = ragel.TrackDecoded

@@ -42,6 +42,9 @@ type payloadRegIDs struct {
 	ctxOpenRedirWithCanaryScore ragel.RegID
 	regexRuleScore              ragel.RegID
 	cfgLogScore                 ragel.RegID
+	directiveStart              ragel.RegID
+	directiveEnd                ragel.RegID
+	docObsFacts                 ragel.RegID
 }
 
 type payloadSubIDs struct {

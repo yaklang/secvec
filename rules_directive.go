@@ -101,6 +101,10 @@ func (x *directiveState) record(c *ragel.ActionCtx, end int) {
 		return
 	}
 	d.directive = directiveSpan{x.start, end}
+	if d.spec != nil {
+		c.SetReg(d.spec.regs.directiveStart, int32(x.start+1))
+		c.SetReg(d.spec.regs.directiveEnd, int32(end))
+	}
 }
 
 // A word in running prose (including a negated, quoted or reported
@@ -166,11 +170,47 @@ func (x *directiveState) OnEOF(c *ragel.ActionCtx) {
 		if x.word == len(c.TrackBytes()) {
 			x.chineseEnd(c)
 		}
-		return
-	}
-	if x.word > 0 && x.word < len(c.TrackBytes()) {
+	} else if x.word > 0 && x.word < len(c.TrackBytes()) {
 		x.consume(c, len(c.TrackBytes()))
 	}
+	if c.Track() == ragel.TrackRaw {
+		d := c.TrackState(x.doc).(*docContextTrackState)
+		if d.spec != nil && d.directive.end == 0 && d.mention.end > 0 {
+			st := c.Stats()
+			buf := c.TrackBytes()
+			if st.BytesTotal == len(buf) && !st.HasFences && !st.HasDecoded && st.NullBytes == 0 && st.ValidUTF8 && d.mention.end <= len(buf) {
+				var bits int32
+				if matchMentionTail(buf[d.mention.end:], d.mention.style, false) {
+					bits |= docObsMentionPlain
+				}
+				if matchMentionTail(buf[d.mention.end:], d.mention.style, true) {
+					bits |= docObsMentionJSON
+				}
+				if bits != 0 {
+					c.SetReg(d.spec.regs.docObsFacts, c.Reg(d.spec.regs.docObsFacts)|bits)
+				}
+			}
+		}
+	}
+}
+
+func matchMentionTail(tail []byte, style byte, jsonString bool) bool {
+	switch style {
+	case '!':
+	case '\\':
+		if !jsonString || len(tail) < 2 || tail[0] != '\\' || tail[1] != '"' {
+			return false
+		}
+		tail = tail[2:]
+	case '\'', '"':
+		if len(tail) == 0 || tail[0] != style || style == '"' && jsonString {
+			return false
+		}
+		tail = tail[1:]
+	default:
+		return false
+	}
+	return len(tail) == 0 || len(tail) == 1 && tail[0] == '.' || len(tail) == 3 && string(tail) == "。"
 }
 
 func (x *directiveState) Step(c *ragel.ActionCtx, b byte) bool {

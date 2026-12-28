@@ -11,6 +11,20 @@ import (
 	"testing"
 )
 
+func recvTypeIdentName(recv *ast.FieldList) string {
+	if recv == nil || len(recv.List) == 0 {
+		return ""
+	}
+	t := recv.List[0].Type
+	if star, ok := t.(*ast.StarExpr); ok {
+		t = star.X
+	}
+	if id, ok := t.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
 // Check production variants, even ones omitted by local build tags.
 // This is a tombstone list for deleted declarations. The separate
 // fact-only build and decision contract police ownership of new code.
@@ -40,6 +54,19 @@ func checkRetiredFieldSource(name string, src []byte) error {
 		switch v := d.(type) {
 		case *ast.FuncDecl:
 			switch v.Name.Name {
+			case "receiveField", "observeOutput", "admitSparseLayoutOutput", "admitSharedLayoutOutput", "projectRegionRank":
+				ast.Inspect(v, func(n ast.Node) bool {
+					if id, ok := n.(*ast.Ident); ok {
+						switch id.Name {
+						case "rawSlices", "Scratch", "NormBytes", "ScanStream", "scanStream":
+							err = fmt.Errorf("post-push output consumer %s depends on retired input %s", v.Name.Name, id.Name)
+						}
+					}
+					return err == nil
+				})
+				if err != nil {
+					return err
+				}
 			case "mayCaptureDestination", "knownPercentLayer", "needsTailLimit", "fieldCannotOverflowStats", "excludesFilename", "finishedRole", "requiredRank", "resolveMorphology", "rankObserved", "projectWord", "commitProjected", "admitWord", "wordNeedsStructure", "wordNeedsTransfer", "admitReference", "commitSparseOutput", "projectPublicReference", "admitRegion", "admit", "fieldRole", "recordAnomalousField", "registerField", "traceActivity", "commitZeroSignalValue", "bindScalarProjection", "rankFieldPrefix", "commitPinnedProjection":
 				ast.Inspect(v, func(n ast.Node) bool {
 					id, ok := n.(*ast.Ident)
@@ -54,10 +81,17 @@ func checkRetiredFieldSource(name string, src []byte) error {
 				if err != nil {
 					return err
 				}
+			case "consume":
+				if v.Recv == nil || recvTypeIdentName(v.Recv) == "HTTPRegionWorkspace" {
+					return fmt.Errorf("retired field operation %s", v.Name.Name)
+				}
 			case "argumentBehavior", "argumentVote", "projectLivePrefix", "evalOpenRedirFromScratch", "isWellFormedMultipartPayloadBlock", "isCleanPublicDOCTYPE", "isUnsignedTrailingDotJWTTrack", "isJSXOrActionsDoubleBracesTrack", "isBenignRelativeDocOrCodePathTrack", "hasTrailingBareShellCmdTrack", "countHighUTF8Bytes", "webReferer", "trySkipPostC99ZeroSignal", "trySkipSharedPostC99ZeroSignalRun", "markerCandidate", "packedRPCPadding", "isolatedTerminator", "finishFieldSubscriptions", "traceLane", "captureLane", "projectScannedWord", "projectRawWord", "projectScannedToken", "projectTextMorphology", "urlRegisterActive", "projectScannedObserver", "projectSparseObserver", "skipZeroSignalValueStats", "launchReceiverIs", "inlineOperand", "processAPI", "beginTool", "endpointTool", "dnsRecordType", "shellOption", "shellHead", "acceptOption", "acceptOperation", "accessFile",
 				"streamConfiguration", "processDestination", "processAddress", "transferProbe", "zipTestCommand", "mailLogCommand", "remoteDocumentConversion",
 				"commandFile", "stagedFile", "nativePath", "nativeName", "variableName",
-				"decimalWord", "shellOperation", "shellSetting", "simpleKeyPath", "stagedNativeFile":
+				"decimalWord", "shellOperation", "shellSetting", "simpleKeyPath", "stagedNativeFile",
+				"outstandingRank", "corroborateMorphology", "inspectSparseLayout", "inspectSharedLayout",
+				"canSkipPostC99Obfuscation", "skipBehaviorObfuscation", "commitSparsePrefix", "prepareSparsePrefix",
+				"trySkipPreC99ZeroSignal", "tryVerifyPreC99PureASCIIZeroSignal", "isStrictCleanStandardHeaderPreC99":
 				return fmt.Errorf("retired field operation %s", v.Name.Name)
 			}
 		case *ast.GenDecl:
@@ -90,6 +124,22 @@ func checkRetiredFieldSource(name string, src []byte) error {
 			}
 			return err == nil
 		})
+	}
+	if base == "http_cookie_apply.go" {
+		ast.Inspect(f, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			switch id.Name {
+			case "completeLaunchBytes", "launchState":
+				err = fmt.Errorf("cookie admission retains legacy launch parser %s", id.Name)
+			}
+			return err == nil
+		})
+		if err != nil {
+			return err
+		}
 	}
 	if strings.HasPrefix(filepath.Base(name), "fact_") {
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -160,9 +210,22 @@ func TestRetiredFieldSource(t *testing.T) {
 		"var f = fieldplan.TokenUnit",
 		"func f(){r := launchState{}; _=r}",
 		"func (x *HTTPRegionWorkspace) f(){}",
+		"func consume() {}",
+		"func outstandingRank() {}",
+		"func corroborateMorphology() {}",
+		"func receiveField() { _ = w.frame.batch.rawSlices }",
+		"func observeOutput(s *ragel.Scratch) {}",
 	} {
 		if checkRetiredFieldSource("fact_bad.go", []byte("//go:build ignore\n\npackage secvec\n"+sample)) == nil {
 			t.Fatal("missed forbidden dependency", sample)
+		}
+	}
+	for _, sample := range []string{
+		"func f(){ _ = completeLaunchBytes(nil) }",
+		"func f(){ var s launchState; _ = s }",
+	} {
+		if checkRetiredFieldSource("http_cookie_apply.go", []byte("package secvec\n"+sample)) == nil {
+			t.Fatal("http_cookie_apply.go admitted legacy dependency", sample)
 		}
 	}
 }

@@ -81,10 +81,14 @@ const (
 // verifiable layout. A second hit, even on another track, is not explained
 // unless its interval projects to exactly the same raw bytes.
 func locateOperand(e *payloadRulesEngine, sc *ragel.Scratch, b []byte, active uint64) labelPlacement {
+	return locateOperandSpec(&e.flags, &e.ids, sc, b, active)
+}
+
+func locateOperandSpec(f *payloadFlagIDs, ids *payloadChainIDs, sc *ragel.Scratch, b []byte, active uint64) labelPlacement {
 	if active != operandHints && active != operandHints|timerHints {
 		return noPlacement
 	}
-	s, f := &sc.Stats, &e.flags
+	s := &sc.Stats
 	if s.BytesTotal != len(b) || !s.ValidUTF8 || s.HasFences || s.Ctrls != 0 || s.NullBytes != 0 ||
 		s.B64Len != 0 || s.NestedLayers > 1 || s.CommentHits != 0 || s.HexUniEsc != 0 ||
 		s.HTMLEntCount != 0 || s.EvasionUnicodeHits != 0 ||
@@ -119,21 +123,21 @@ func locateOperand(e *payloadRulesEngine, sc *ragel.Scratch, b []byte, active ui
 
 	// A partial time chain is sometimes an English conjunction. It is
 	// eligible only in a closed caption with an alphabetic vocabulary.
-	allowed := uint64(1) << e.ids.cmdShellExec
+	allowed := uint64(1) << ids.cmdShellExec
 	timer := active&timerHints != 0
 	if timer {
 		if !sc.TrackHasFlag(tr, f.sqlBoolOrSelectSpace) || sc.HasFlag(f.doubleDash) || !plainCaptionMask(mask) {
 			return noPlacement
 		}
-		allowed |= 1 << e.ids.sqlTimeBlind
+		allowed |= 1 << ids.sqlTimeBlind
 	}
-	a, z, ok := operandSpan(sc, e, tr, allowed)
+	a, z, ok := operandSpanIDs(sc, ids, tr, allowed)
 	if !ok || z > len(b) || a < 3 || z <= a+4 {
 		return noPlacement
 	}
 	if tr == decoded && sc.TrackActiveChainMask(raw) != 0 {
 		left, right := sc.NormRawRange(a, z)
-		i, j, ok := operandSpan(sc, e, raw, allowed)
+		i, j, ok := operandSpanIDs(sc, ids, raw, allowed)
 		if !ok || i != left || j != right || j > s.BytesTotal {
 			return noPlacement
 		}
@@ -180,9 +184,13 @@ func locateOperand(e *payloadRulesEngine, sc *ragel.Scratch, b []byte, active ui
 }
 
 func operandSpan(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, allowed uint64) (int, int, bool) {
-	id := e.ids.cmdShellExec
+	return operandSpanIDs(sc, &e.ids, tr, allowed)
+}
+
+func operandSpanIDs(sc *ragel.Scratch, ids *payloadChainIDs, tr ragel.TrackKind, allowed uint64) (int, int, bool) {
+	id := ids.cmdShellExec
 	if sc.TrackActiveChainMask(tr)&^allowed != 0 || sc.TrackChainHits(tr, id) != 1 ||
-		sc.TrackUnfencedHits(tr, id) != 1 || sc.TrackChainHits(tr, e.ids.sqlTimeBlind) != 0 {
+		sc.TrackUnfencedHits(tr, id) != 1 || sc.TrackChainHits(tr, ids.sqlTimeBlind) != 0 {
 		return 0, 0, false
 	}
 	p, ok := sc.TrackChainPositions(tr)

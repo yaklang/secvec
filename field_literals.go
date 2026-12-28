@@ -187,6 +187,16 @@ func fieldPrototype(sc *ragel.Scratch, decoded bool, b []byte, m *[4]uint64) boo
 	return bits&(1<<fieldplan.FactPrototype) != 0
 }
 
+func fieldPrototypeOutput(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64) bool {
+	if maskHas(m, '[') || maskHas(m, ']') {
+		return true
+	}
+	if bits, ok := out.Literals(tr).Bits(); ok {
+		return bits&(1<<fieldplan.FactPrototype) != 0
+	}
+	return false
+}
+
 // A submitted alphabet can include bytes removed by outer trimming.
 // Bind the exact window to the checked slice when positions matter.
 func (f literalEvidence) objectBoundary(b []byte, series, calls bool) bool {

@@ -4,59 +4,68 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-// A well-formed search can only explain risk in its own filter slot.
-// Require the whole value and the declared transport representation.
-// Compatibility folding may strengthen evidence but cannot clear it.
-func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
-	return w.captureQuerySyntaxView(index, f, m, &sc.Stats, sc)
-}
-
-func (w *HTTPRegionWorkspace) captureQuerySyntaxView(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, sc *ragel.Scratch) bool {
-	const syntax = 1<<'(' | 1<<')' | 1<<'='
-	mask0 := st.RawByteMask[0] | st.NormByteMask[0]
-	object := mask0&(1<<'$'|1<<':') == 1<<'$'|1<<':'
-	ldapEsc := st.Backslashes != 0 && mask0&(1<<'*'|1<<'=') != 0 || mask0&((1<<')')|(1<<'*')|(1<<'=')) == (1<<')')|(1<<'*')|(1<<'=')
-	if !object && !ldapEsc && mask0&syntax != syntax && st.HighBytes == 0 {
+// Directory queries and structured filter objects require a closed,
+// intact parameter spelling before disabling downstream prose exceptions.
+func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts) bool {
+	rawWidth := out.Width()
+	if rawWidth < 4 || rawWidth > 3072 || m.literal || !wholeHTTPArgumentMeta(rawWidth, f, m, st) || st.NullBytes != 0 || st.NestedLayers > 1 || st.BidiMarkHits != 0 {
 		return false
 	}
-	raw := w.frame.batch.rawSlices[index]
-	if len(raw) < 4 || len(raw) > 3072 || m.literal || !wholeHTTPArgument(raw, f, m, st) || st.NullBytes != 0 || st.NestedLayers > 1 || st.BidiMarkHits != 0 {
+	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3072}
+	tr := ragel.TrackRaw
+	switch {
+	case (st.URLEncBytes != 0 || st.QueryPlusDecoded || maskHas(&st.RawByteMask, '+')) && (f.loc == LocQuery || m.container == httpForm):
+		vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3072}
+		tr = ragel.TrackDecoded
+	case m.container == httpJSON && st.Backslashes != 0 && !w.legacyJSONStrings:
+		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 3072}
+		tr = ragel.TrackDecoded
+	}
+	checkFold := st.HighBytes > 0 || st.NormHighBytes > 0 || tr == ragel.TrackDecoded
+	df, ok := out.EvalFilterExpr(vs, scalarFoldPlan, checkFold, httpDirFilterSpec)
+	if !ok && vs.Kind == ragel.ViewJSON {
+		tr = ragel.TrackRaw
+		df, ok = out.EvalFilterExpr(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3072}, scalarFoldPlan, checkFold, httpDirFilterSpec)
+	}
+	if !ok {
 		return false
 	}
-	b, tr := raw, ragel.TrackRaw
-	var buf [3072]byte
-	if (st.URLEncBytes != 0 || st.QueryPlusDecoded) && (f.loc == LocQuery || m.container == httpForm) {
-		view, ok := w.fieldViews(m).text(raw, st, sc, true, buf[:0])
-		if !ok {
-			return false
-		}
-		b, tr = view, ragel.TrackDecoded
-	} else if m.container == httpJSON && st.Backslashes != 0 && !w.legacyJSONStrings {
-		if view, ok := w.fieldViews(m).json(raw, buf[:0], false); ok {
-			b, tr = view, ragel.TrackDecoded
+	hasNormHigh := false
+	if tr == ragel.TrackRaw && st.NormHighBytes > 0 && st.HasDecoded && acts.Available(ragel.TrackDecoded) {
+		if dfDec, okDec := out.EvalFilterExpr(ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 3072}, scalarFoldPlan, true, httpDirFilterSpec); okDec {
+			hasNormHigh = dfDec.HasUnbalancedParen || dfDec.HasFoldedParen
 		}
 	}
-	b = trimScalar(b)
-	if object && len(b) > 0 && b[0] == '{' && !identityTarget(argumentMember([]byte(f.name))) {
-		_, m.closedSearch = analyzeArgument(b)
-		return m.closedSearch
-	}
-	if directoryTransition(b) {
+	if df.HasScalarMaskHit {
 		w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, tr)
 		return true
 	}
-	if st.HighBytes > 0 || st.NormHighBytes > 0 || tr == ragel.TrackDecoded {
-		var folded [maxNumericView]byte
-		if n := foldScalarSyntax(b, &folded, false); n != 0 {
-			fb := trimScalar(folded[:n])
-			if directoryTransition(fb) || directoryFoldedWildcard(fb) {
-				w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, ragel.TrackDecoded)
-				return true
-			}
+	mask0 := st.RawByteMask[0] | st.NormByteMask[0]
+	first := st.RawTrim.FirstByte
+	if tr == ragel.TrackDecoded && st.NormLen > 0 {
+		first = st.NormTrim.FirstByte
+	}
+	object := (mask0&(1<<'$'|1<<':') == 1<<'$'|1<<':' && first == '{') || df.ClosedJSONObject
+	if object && !identityTarget(argumentMember(unsafeStrBytes(f.name))) {
+		if df.HasFlaggedJSONOp || df.HasScopedParentOp {
+			w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, tr)
+			return true
+		}
+		if df.ClosedSafeJSONObject {
+			m.closedSearch = true
+			return true
 		}
 	}
-	if eqFoldASCII([]byte(f.name), "filter") || eqFoldASCII([]byte(f.name), "ldapFilter") || eqFoldASCII([]byte(f.name), "ldap_filter") {
-		m.closedSearch = closedDirectorySearch(b)
+	if df.HasUnbalancedParen {
+		w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, tr)
+		return true
+	}
+	if checkFold && (df.HasFoldedParen || hasNormHigh) {
+		w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, ragel.TrackDecoded)
+		return true
+	}
+	if eqFoldASCII(unsafeStrBytes(f.name), "filter") || eqFoldASCII(unsafeStrBytes(f.name), "ldapFilter") || eqFoldASCII(unsafeStrBytes(f.name), "ldap_filter") {
+		m.closedSearch = df.ClosedRFC4515
 	}
 	return m.closedSearch
 }

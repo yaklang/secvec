@@ -2,7 +2,11 @@
 
 package secvec
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // HTTPFeatureObservation is an ephemeral numeric training view. Field
 // indexes the original admitted region, or -1 for the whole request.
@@ -50,7 +54,18 @@ func (a *httpFeatureAudit) contentMin() int {
 	return 0
 }
 
-func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *segmentSummary) {
+func auditNormalized(row HTTPFeatureObservation, e *payloadRulesEngine, w *embedWorkspace, limit int, emit func(HTTPFeatureObservation) error) error {
+	st := &w.sc.Stats
+	if !st.HasDecoded || st.NormLen == 0 || st.BytesTotal > limit {
+		return nil
+	}
+	v := projectNormalized(e, w.sc)
+	row.Stage, row.Bytes, row.Vector = "normalized", st.NormLen, v[:]
+	row.Flags |= AuditDecoded
+	return emit(row)
+}
+
+func (a *httpFeatureAudit) fieldOutput(w *HTTPRegionWorkspace, i int, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats, m *segmentSummary) {
 	if a.emit == nil || a.err != nil {
 		return
 	}
@@ -58,7 +73,11 @@ func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *se
 	if a.sizes == nil {
 		a.sizes = make([]int, len(w.frame.batch.slots))
 	}
-	a.sizes[i] = len(w.frame.batch.rawSlices[i])
+	width := out.Width()
+	if width == 0 {
+		width = f.valueWidth
+	}
+	a.sizes[i] = width
 	var flags uint32
 	if f.component != httpValueOnly {
 		flags |= AuditNonValue
@@ -73,11 +92,10 @@ func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *se
 		flags |= AuditTruncated
 	}
 	var x [payloadContextDim]float32
-	if m == nil {
+	if m == nil || st == nil {
 		flags |= AuditFast
 		copy(x[:88], v[:88])
 	} else {
-		st := &w.embed.sc.Stats
 		if st.HasDecoded {
 			flags |= AuditDecoded
 		}
@@ -90,32 +108,33 @@ func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *se
 		x = contextInputs(v, st, m)
 	}
 	row := HTTPFeatureObservation{
-		Stage: "field", Field: i, Bytes: len(w.frame.batch.rawSlices[i]),
+		Stage: "field", Field: i, Bytes: width,
 		Location: uint8(locationIndex(w.frame.batch.slots[i].loc) + 1), Container: f.container, Flags: flags, Vector: x[:],
 	}
 	a.err = a.emit(row)
-	if a.positions && a.err == nil && m != nil && flags&(AuditTruncated|AuditBroken) == 0 && !f.overflow {
-		a.err = emitChainLayout(row, w.embed.sc, w.frame.batch.rawSlices[i], w.decodeLimit(), a.emit)
-	}
-	if a.err == nil && m != nil {
-		vec := projectContent(w.engine, w.embed.sc, w.decodeLimit())
-		row.Stage, row.Vector = "content", vec[:]
-		a.err = a.emit(row)
-		if a.normalized && a.err == nil && !f.truncated && !f.overflow && !f.broken && !f.conflict {
-			a.err = auditNormalized(row, w.engine, &w.embed, w.decodeLimit(), a.emit)
+	if a.err == nil && m != nil && st != nil {
+		var rawFreq, decFreq [256]uint32
+		if out.ContentHistogram(ragel.TrackRaw, &rawFreq) {
+			var decPtr *[256]uint32
+			if st.HasDecoded && out.ContentHistogram(ragel.TrackDecoded, &decFreq) {
+				decPtr = &decFreq
+			}
+			var cPtr *ragel.ContentStats
+			if c, ok := out.ContentStats(); ok {
+				cPtr = &c
+			}
+			vec := projectContentWithFacts(w.engine, st, cPtr, &rawFreq, decPtr, out.Actions(), w.decodeLimit())
+			row.Stage, row.Vector = "content", vec[:]
+			a.err = a.emit(row)
+			if a.normalized && a.err == nil && !f.truncated && !f.overflow && !f.broken && !f.conflict &&
+				st.HasDecoded && st.NormLen > 0 && st.BytesTotal <= w.decodeLimit() {
+				nv := projectNormalizedWithFacts(w.engine, st, out.Actions())
+				row.Stage, row.Bytes, row.Vector = "normalized", st.NormLen, nv[:]
+				row.Flags |= AuditDecoded
+				a.err = a.emit(row)
+			}
 		}
 	}
-}
-
-func auditNormalized(row HTTPFeatureObservation, e *payloadRulesEngine, w *embedWorkspace, limit int, emit func(HTTPFeatureObservation) error) error {
-	st := &w.sc.Stats
-	if !st.HasDecoded || st.NormLen == 0 || st.BytesTotal > limit {
-		return nil
-	}
-	v := projectNormalized(e, w.sc)
-	row.Stage, row.Bytes, row.Vector = "normalized", st.NormLen, v[:]
-	row.Flags |= AuditDecoded
-	return emit(row)
 }
 
 // WalkHTTPFeatures runs the production screening and review stages once.

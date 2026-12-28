@@ -24,14 +24,13 @@ const (
 
 // Consume existing events while the lane is live. Never search another
 // track for a boundary missing from this one.
-func behaviorBasis(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, kind HTTPBehavior, loc ParamLocation, data []byte) HTTPBehaviorBasis {
-	if sc.Stats.HasFences || sc.TrackTotalFenceToggles(tr) != 0 ||
-		tr == ragel.TrackDecoded && (sc.Stats.QueryPlusDecoded || loc == LocCookie) {
+func behaviorBasis(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.StreamStats, e *payloadRulesEngine, tr ragel.TrackKind, kind HTTPBehavior, loc ParamLocation) HTTPBehaviorBasis {
+	if st.HasFences || acts.FenceTransitions(tr) != 0 ||
+		tr == ragel.TrackDecoded && (st.QueryPlusDecoded || loc == LocCookie) {
 		return HTTPBasisUnknown
 	}
 	f := &e.flags
-	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
-	if flag(f.leadingComment) || flag(f.leadingCode) {
+	if acts.Flag(tr, f.leadingComment) || acts.Flag(tr, f.leadingCode) {
 		return HTTPBasisUnknown
 	}
 	switch kind {
@@ -39,19 +38,24 @@ func behaviorBasis(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind,
 		// A linked query or UNION within a full statement is insufficient.
 		// Require a bounded predicate or a terminal projection on the
 		// same track. A keyword at the start can make it a whole query.
-		if flag(f.standaloneSQL) || flag(f.leadingMarkup) {
+		if acts.Flag(tr, f.standaloneSQL) || acts.Flag(tr, f.leadingMarkup) {
 			return HTTPBasisUnknown
 		}
-		if flag(f.boundComparison) || flag(f.quotedComparison) || flag(f.pathProjection) {
+		if acts.Flag(tr, f.boundComparison) || acts.Flag(tr, f.quotedComparison) || acts.Flag(tr, f.pathProjection) {
 			return HTTPBasisPredicate
 		}
-		if linkedDelay(sc, e, tr, data) {
+		if acts.Chain(tr, e.ids.sqlTimeBlind).Unfenced > 0 && acts.Chain(tr, e.ids.sqlTimeDirect).Unfenced > 0 &&
+			out.EvalSpanRelation(tr, ragel.SpanRelationQuery{
+				Kind:   ragel.SpanRelLinkedCall,
+				ChainA: e.ids.sqlTimeBlind,
+				ChainB: e.ids.sqlTimeDirect,
+			}).Matched {
 			return HTTPBasisLinkedCall
 		}
 	case HTTPBehaviorCommand:
-		hits := sc.TrackUnfencedHits(tr, e.ids.cmdShellExec)
-		if hits >= 2 && (flag(f.pipeCommand) || flag(f.shellDelay)) ||
-			hits != 0 && sc.TrackUnfencedHits(tr, e.ids.cmdSubshell) != 0 {
+		hits := acts.Chain(tr, e.ids.cmdShellExec).Unfenced
+		if hits >= 2 && (acts.Flag(tr, f.pipeCommand) || acts.Flag(tr, f.shellDelay)) ||
+			hits != 0 && acts.Chain(tr, e.ids.cmdSubshell).Unfenced != 0 {
 			return HTTPBasisPipeline
 		}
 	case HTTPBehaviorActiveMarkup:
@@ -62,26 +66,6 @@ func behaviorBasis(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind,
 		return HTTPBasisEntityReference
 	}
 	return HTTPBasisUnknown
-}
-
-// A function name can be part of application code. Require an interrupted
-// scalar, a preceding connector and a completed single numeric operand.
-// The direct call must end at the very same offset as the linked chain.
-// Only the bytes adjacent to the recorded intervals are inspected.
-func linkedDelay(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, data []byte) bool {
-	lead, ok := unfencedSpan(sc, tr, e.ids.sqlTimeBlind)
-	if !ok {
-		return false
-	}
-	call, ok := unfencedSpan(sc, tr, e.ids.sqlTimeDirect)
-	if !ok || lead.to != call.to || lead.from >= call.from {
-		return false
-	}
-	t := sc.Stats.RawTrim
-	if tr == ragel.TrackDecoded {
-		t = sc.Stats.NormTrim
-	}
-	return scalarCall(t, lead, call, data)
 }
 
 func scalarCall(t ragel.TrackTrimStats, lead, call payloadSpan, data []byte) bool {

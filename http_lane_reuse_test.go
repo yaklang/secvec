@@ -340,25 +340,26 @@ func TestCookieLaneCompaction(t *testing.T) {
 	if _, err := d.DetectInto(raw, cfg, nil, &w); err != nil {
 		t.Fatal(err)
 	}
-	visit := w.visit
-	var cookieScans int
+	var cookieDeliveries int
 	var planned bool
-	w.visit = func(i int, b []byte, sc *ragel.Scratch) {
-		if i < 0 || len(b) == 0 {
+	receive := w.receiveFn
+	w.receiveFn = func(out ragel.RegionOutput) {
+		i := out.Index()
+		if i < 0 || out.Width() == 0 {
 			t.Fatal("empty placeholder reached the scanner")
 		}
 		if w.frame.batch.slots[i].loc == LocCookie {
-			cookieScans++
+			cookieDeliveries++
 		}
 		planned = planned || w.views.fields[i].privateSyntax
-		visit(i, b, sc)
+		receive(out)
 	}
 	// Both a long value and a short value that needs scanning use the
 	// same logical batch boundary. Scalar fields still run immediately.
 	short := []byte("GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: " +
 		"a=x.y; b=x.y; c=x.y; d=x.z; e=x.z; f=x.z; g=x.a; h=%2B; page=4; i=%2B\r\n\r\n")
 	for _, req := range [][]byte{raw, short} {
-		cookieScans = 0
+		cookieDeliveries = 0
 		got, err := d.DetectInto(req, cfg, nil, &w)
 		if err != nil {
 			t.Fatal(err)
@@ -366,8 +367,8 @@ func TestCookieLaneCompaction(t *testing.T) {
 		// The eighth value commits the partial physical batch. The scalar
 		// consumes no lane and the ninth value starts the next logical batch.
 		stats := got.Regions.Stats
-		if cookieScans != 5 || stats.BatchedFields != 9 || stats.PayloadBatches != 2 {
-			t.Fatalf("cookie scans=%d, logical fields=%d batches=%d", cookieScans, stats.BatchedFields, stats.PayloadBatches)
+		if cookieDeliveries != 5 || stats.BatchedFields != 9 || stats.PayloadBatches != 2 {
+			t.Fatalf("cookie deliveries=%d logical fields=%d batches=%d", cookieDeliveries, stats.BatchedFields, stats.PayloadBatches)
 		}
 	}
 	if !reuseNeutralValues && !reuseHTTPValues {
@@ -378,10 +379,10 @@ func TestCookieLaneCompaction(t *testing.T) {
 			fmt.Fprintf(&req, "; k%d=blue%%20item", i)
 		}
 		req.WriteString("\r\n\r\n")
-		cookieScans, planned = 0, false
+		cookieDeliveries, planned = 0, false
 		got, err := d.DetectInto([]byte(req.String()), cfg, nil, &w)
-		if err != nil || !planned || cookieScans != 1 || got.Regions.Stats.BatchedFields != 33 {
-			t.Fatalf("grammar=%t cookie scans=%d fields=%d err=%v", planned, cookieScans, got.Regions.Stats.BatchedFields, err)
+		if err != nil || !planned || cookieDeliveries != 1 || got.Regions.Stats.BatchedFields != 33 {
+			t.Fatalf("grammar=%t cookie deliveries=%d batches=%d fields=%d err=%v", planned, cookieDeliveries, got.Regions.Stats.PayloadBatches, got.Regions.Stats.BatchedFields, err)
 		}
 	}
 }
@@ -446,73 +447,66 @@ func BenchmarkHTTPCookieLanes(b *testing.B) {
 
 func TestCookieTelemetryFieldLifetime(t *testing.T) {
 	for _, program := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
-		sc, err := program.NewScratch()
+		rs, err := program.NewRegionScanner()
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer sc.Close()
+		defer rs.Close()
 		w := new(HTTPRegionWorkspace)
-		w.embed.sc = sc
+		w.engine = getRulesEngine()
 		b := &w.frame.batch
 		b.slots = []httpParamRef{{loc: LocCookie, name: "theme"}, {loc: LocCookie, name: "color"}}
-		b.rawSlices = make([][]byte, 2)
 		w.views.fields = make([]httpFieldMeta, 2)
-		raw := []byte("blue%2Esky")
-		b.rawSlices[0] = raw
-		b.rawSlices[1] = raw
-		scan := func() {
+		runTel := func(raw []byte, fn func(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts)) {
 			t.Helper()
 			w.resetPostC99Cache(0)
 			w.views.fields[0] = httpFieldMeta{component: httpValueOnly}
-			if _, err := program.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, sc); err != nil {
+			if err := rs.BeginOptionsOutputs(0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+				var snap ragel.StreamStats
+				st := out.Statistics().Read(&snap)
+				fn(out, st, out.Actions())
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rs.Push(0, raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rs.Finish(); err != nil {
 				t.Fatal(err)
 			}
 		}
-		scan()
-		if !maskHas(&sc.Stats.RawByteMask, '%') || !maskHas(&sc.Stats.NormByteMask, '.') || !sc.Stats.HasDecoded || string(sc.NormBytes()) != "blue.sky" {
-			t.Fatal("expected a complete derived view")
-		}
-		for _, decoded := range []bool{false, true, true, false} {
-			if got := w.cookieTelemetry(0, sc, raw, decoded); got != decoded {
-				t.Fatalf("decoded %t returned %t", decoded, got)
+		raw := []byte("blue%2Esky")
+		runTel(raw, func(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts) {
+			if !maskHas(&st.RawByteMask, '%') || !maskHas(&st.NormByteMask, '.') || !st.HasDecoded || st.NormLen != len("blue.sky") {
+				t.Fatal("expected a complete derived view")
 			}
-		}
-		if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryOther || w.postCache.telemetry[ragel.TrackDecoded] != cookieTelemetryMatch {
-			t.Fatal("the two lanes must keep separate outcomes")
-		}
-		// An independent spelling can have exactly the same width and mask.
-		// Only the original slot owns the cached proof.
-		copy(raw, "blue.~text")
-		scan()
-		other := []byte("blue~text.")
-		if len(other) != len(raw) || computeBytePresenceMask(other) != sc.Stats.RawByteMask {
-			t.Fatal("fixture layout")
-		}
-		if !w.cookieTelemetry(0, sc, raw, false) || w.cookieTelemetry(0, sc, other, false) || !w.cookieTelemetry(0, sc, raw, false) {
-			t.Fatal("foreign same-size view read or replaced a field result")
-		}
-		// Reusing the slot and the input storage still starts a new field.
-		copy(raw, "blue_sky_a")
-		scan()
-		if w.postCache.telemetry != [2]uint8{} || !w.cookieTelemetry(0, sc, raw, false) {
-			t.Fatal("stale field state")
-		}
-		if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryMatch || w.postCache.telemetry[ragel.TrackDecoded] != 0 {
-			t.Fatal("raw proof supplied a decoded fact")
-		}
-
-		w.resetPostC99Cache(0)
-		w.cookieTelemetry(1, sc, raw, false)
-		w.cookieTelemetry(0, sc, append([]byte(nil), raw...), false)
-		w.cookieTelemetry(0, sc, raw[:len(raw)-1], false)
-		w.views.fields[0].truncated = true
-		w.cookieTelemetry(0, sc, raw, false)
-		w.views.fields[0].truncated = false
-		w.embed.sc = nil
-		w.cookieTelemetry(0, sc, raw, false)
-		if w.postCache.telemetry != [2]uint8{} {
-			t.Fatal("cached a different field, partial span, copy or foreign scratch")
-		}
+			for _, decoded := range []bool{false, true, true, false} {
+				if got := w.cookieTelemetryOutput(0, out, st, acts, &w.views.fields[0], "theme", decoded); got != decoded {
+					t.Fatalf("decoded %t returned %t", decoded, got)
+				}
+			}
+			if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryOther || w.postCache.telemetry[ragel.TrackDecoded] != cookieTelemetryMatch {
+				t.Fatal("the two lanes must keep separate outcomes")
+			}
+			// An independent slot or truncated field must not populate slot 0 telemetry cache.
+			w.resetPostC99Cache(0)
+			w.cookieTelemetryOutput(1, out, st, acts, &w.views.fields[0], "theme", false)
+			w.views.fields[0].truncated = true
+			w.cookieTelemetryOutput(0, out, st, acts, &w.views.fields[0], "theme", false)
+			w.views.fields[0].truncated = false
+			if w.postCache.telemetry != [2]uint8{} {
+				t.Fatal("cached a different field or truncated span")
+			}
+		})
+		// Reusing the slot starts a new field.
+		runTel([]byte("blue_sky_a"), func(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts) {
+			if w.postCache.telemetry != [2]uint8{} || !w.cookieTelemetryOutput(0, out, st, acts, &w.views.fields[0], "theme", false) {
+				t.Fatal("stale field state")
+			}
+			if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryMatch || w.postCache.telemetry[ragel.TrackDecoded] != 0 {
+				t.Fatal("raw proof supplied a decoded fact")
+			}
+		})
 	}
 }
 

@@ -82,25 +82,22 @@ func readName(s string) bool {
 
 // The anchored prefix consumes the operation. The entire remaining token
 // must be a configured name of at most 63 bytes. Normalization folds case.
-// Use the retained offsets and require a literal, unescaped table token.
-func (w *HTTPRegionWorkspace) publishedRead(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v *PVec2x) bool {
+func (w *HTTPRegionWorkspace) publishedReadOutput(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, v *PVec2x) bool {
 	const cues = timeHints | 1<<(DimPrimSQLDML-24)
-	c, st, e := &w.context, &sc.Stats, w.engine
+	c, e := &w.context, w.engine
 	if f.loc != LocQuery || m.component != httpValueOnly || m.filename || m.formPlus || m.layers > 1 ||
-		len(f.name)+1+len(f.value) != w.budget.publishedBytes || len(f.value) != st.BytesTotal ||
+		len(f.name)+1+len(f.value) != w.budget.publishedBytes || out.Width() != len(f.value) || len(f.value) != st.BytesTotal ||
 		len(f.name) > 63 || len(c.readPath) > 512 || len(f.value) > 3*(len(readTablePrefix)+63) ||
-		!simpleHTTPText(st) || !singleFamily(v[:], cues) || sc.HasFlag(e.flags.hardSQLCore) || sc.HasFlag(e.flags.hardSQLConfirm) {
+		!simpleHTTPText(st) || !singleFamily(v[:], cues) || acts.AnyFlag(e.flags.hardSQLCore) || acts.AnyFlag(e.flags.hardSQLConfirm) {
 		return false
 	}
-	// Raw spaces in an HTTP request target cannot prove this production.
-	// sqlSelectFrom also requires a third step (filter, comment or
-	// quote). A published table read can only have the lexical cue.
 	const tr = ragel.TrackDecoded
-	if !st.HasDecoded || !sc.TrackHasFlag(tr, e.flags.readTablePrefix) || sc.TrackChainHits(tr, e.ids.sqlSelectFrom) != 0 ||
+	if !st.HasDecoded || !acts.Flag(tr, e.flags.readTablePrefix) || acts.Chain(tr, e.ids.sqlSelectFrom).Hits != 0 ||
 		st.NormLen <= len(readTablePrefix) || st.NormLen > len(readTablePrefix)+63 {
 		return false
 	}
-	lo, hi := sc.NormRawRange(len(readTablePrefix), st.NormLen)
+	coords := out.Coordinates()
+	lo, hi := coords.Original(len(readTablePrefix), st.NormLen)
 	if hi != len(f.value) || lo < len(readTablePrefix) || hi-lo != st.NormLen-len(readTablePrefix) {
 		return false
 	}

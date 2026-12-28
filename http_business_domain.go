@@ -489,7 +489,7 @@ var businessVetoTerms = compileTermGroups([][]string{
 
 // isCoherentBusinessDomainField checks whether an elevated field on a RichMarkup or CodeQueryDSL
 // route stays strictly within its learned business dialect with zero cross-domain exploit primitives.
-func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, raw []byte, v *PVec2x, slot *httpValueSlot) bool {
+func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, v *PVec2x, slot *httpValueSlot) bool {
 	// Never suppress deserialization, JNDI, SSRF internal/metadata, XXE, command execution, path traversal, or WebShells!
 	if v[DimPrimDeserMagic] >= 0.35 || v[DimPrimXXEEntity] >= 0.35 ||
 		v[DimPrimCmdShellMeta] >= 0.45 || v[DimPrimCmdBinOS] >= 0.45 ||
@@ -500,14 +500,17 @@ func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, raw []byte, 
 	if slot != nil && (slot.tracks.command || slot.tracks.subshell || slot.tracks.binary || slot.tracks.expression) {
 		return false
 	}
-	veto := businessVetoTerms.read(raw)
-	if veto.has(vetoDomainSensitive) {
+	var veto uint8
+	if slot != nil {
+		veto = slot.businessVeto
+	}
+	if veto&(1<<vetoDomainSensitive) != 0 {
 		return false
 	}
 
 	if expectedDomains&HTTPDomainRichMarkup != 0 {
 		// Permitted: benign HTML/Markdown formatting; Vetoed: active script/event-handler XSS or SQLi!
-		if veto.has(vetoDomainMarkup) {
+		if veto&(1<<vetoDomainMarkup) != 0 {
 			return false
 		}
 		if v[DimPrimSQLDML] >= 0.65 && v[DimPrimTautology] >= 0.45 {
@@ -519,7 +522,7 @@ func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, raw []byte, 
 	if expectedDomains&HTTPDomainCodeQueryDSL != 0 {
 		// Permitted: legitimate analytical SQL / GraphQL / code snippets;
 		// Vetoed: XSS script injection, UNION/tautology/time-blind SQLi breakouts, or stacked DDL/DML!
-		if veto.has(vetoDomainDSL) {
+		if veto&(1<<vetoDomainDSL) != 0 {
 			return false
 		}
 		if v[DimPrimTautology] >= 0.60 || v[Dim2xSubSQLiUnionStack] >= 0.65 || v[Dim2xSubSQLiTimeError] >= 0.70 {
@@ -536,7 +539,7 @@ func (w *HTTPRegionWorkspace) isLearnedDomainCoherent(c *httpContextState, reg *
 		c.route.samples < c.profile.minSamples || reg == nil || slot == nil || reg.Identifier {
 		return false
 	}
-	if uint(reg.Index) >= uint(len(w.frame.batch.rawSlices)) || uint(reg.Index) >= uint(len(w.views.fields)) {
+	if uint(reg.Index) >= uint(len(w.views.fields)) {
 		return false
 	}
 	meta := &w.views.fields[reg.Index]
@@ -555,7 +558,7 @@ func (w *HTTPRegionWorkspace) isLearnedDomainCoherent(c *httpContextState, reg *
 	}
 	var pv PVec2x
 	copy(pv[:], slot.vector[:len(pv)])
-	return isCoherentBusinessDomainField(expected.domains, w.frame.batch.rawSlices[reg.Index], &pv, slot)
+	return isCoherentBusinessDomainField(expected.domains, &pv, slot)
 }
 
 // HTTPExchangeOutcome classifies the closed-loop request + response interaction outcome.

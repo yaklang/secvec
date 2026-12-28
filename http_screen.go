@@ -105,11 +105,10 @@ func rpcResourceName(s string) bool {
 
 // Use the lane's byte sets even when URL encoding hid punctuation. Never
 // infer a benign interpretation from a low model score alone.
-func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x, wire *fieldProjections) {
-	st := &sc.Stats
+func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, base *PVec2x) {
 	v := &s.vector
-	vp := valueProjection{acts: sc.Actions(), plan: e.valuePlan()}
-	if !vp.scalarRelations(s, st, base, f.loc, len(f.value), meta, sc.Coordinates()) {
+	vp := valueProjection{acts: acts, plan: e.valuePlan()}
+	if !vp.scalarRelations(s, st, base, f.loc, len(f.value), meta, out.Coordinates()) {
 		return
 	}
 	mask := st.RawByteMask
@@ -127,11 +126,20 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	if (s.bare || s.redirect) && !s.canary && !s.obfuscated && !s.eventAttr &&
 		f.loc != LocPath && !meta.overflow && has(Dim2xSubOpenRedirect) && len(f.value) <= 1024 {
 		val, transportVal := f.value, f.value
+		var macroOK bool
 		if st.HasDecoded {
-			val, transportVal = wire.screenURL(f.value, sc, f.loc == LocQuery || meta.container == httpForm || f.loc == LocCookie)
+			docObsDec := acts.Register(ragel.TrackDecoded, e.regs.docObsFacts)
+			var normMacroOK, fallbackNorm bool
+			val, transportVal, normMacroOK, fallbackNorm = screenURLOutput(f.value, out, meta.sameRawValue, docObsDec, f.loc == LocQuery || meta.container == httpForm || f.loc == LocCookie)
+			if fallbackNorm {
+				macroOK = normMacroOK
+			} else {
+				macroOK = cleanProtocolRelativeURL(val, true) && hasOnlyUppercaseURLMacros(val)
+			}
+		} else {
+			macroOK = cleanProtocolRelativeURL(val, true) && hasOnlyUppercaseURLMacros(val)
 		}
-		if cleanProtocolRelativeURL(val, true) && hasOnlyUppercaseURLMacros(val) &&
-			v[DimPrimTemplateExpr] < .50 && v[Dim2xSubSSTIEngine] < .50 {
+		if macroOK && v[DimPrimTemplateExpr] < .50 && v[Dim2xSubSSTIEngine] < .50 {
 			s.macroURL = true
 			s.resolution = HTTPResolvedMetadataURL
 			return
@@ -167,8 +175,8 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	// second primitive on this value can veto an alert.
 	var allowed uint64
 	switch {
-	case has(DimPrimXSSEventProto) && (f.loc == LocCookie && has(DimValueDecodedPairs) && inertLink(f.value, sc, e.ids.xssPseudoProto) ||
-		(f.loc == LocBody || f.loc == LocQuery) && exactInertLink(f, sc)):
+	case has(DimPrimXSSEventProto) && (f.loc == LocCookie && has(DimValueDecodedPairs) && inertLink(out, acts, st, e) ||
+		(f.loc == LocBody || f.loc == LocQuery) && exactInertLink(f, out, st, acts, e)):
 		s.resolution = HTTPResolvedInertLink
 		allowed = 1 << (DimPrimXSSEventProto - 24)
 	case has(Dim2xSubOpenRedirect) && has(DimValueDecodedURL) && !meta.hasNameUse(f.name, useNavigation) && !httpValueIntersects(mask, unsafeURLBytes) &&
@@ -196,8 +204,8 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		id := e.ids.xssPseudoProto
 		var only [ragel.DirtyChainWords]uint64
 		only[id>>6] = 1 << (id & 63)
-		s.isolatedLink = sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} &&
-			sc.TrackActiveChainWords(ragel.TrackDecoded) == only && sc.TrackChainHits(ragel.TrackDecoded, id) == 1
+		s.isolatedLink = acts.ChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} &&
+			acts.ChainWords(ragel.TrackDecoded) == only && acts.Chain(ragel.TrackDecoded, id).Hits == 1
 	}
 }
 
@@ -287,36 +295,37 @@ func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
 // Both checks consume the same case-preserving transfer, but the
 // authority proof accepts exactly one strict layer. A second, nested
 // spelling is a separate view and only applicable to the macro check.
-func (v *fieldProjections) screenURL(value string, sc *ragel.Scratch, authority bool) (macro, literal string) {
-	raw := unsafeStrBytes(value)
+func screenURLOutput(value string, out ragel.RegionOutput, sameRawValue bool, docObsDec int32, authority bool) (macro, literal string, normMacroOK, fallbackNorm bool) {
 	var scratch [1024]byte
+	var expanded [1024]byte
 	var view []byte
 	var m [4]uint64
 	literal = value
-	if v != nil {
-		view, m, _ = v.layer(raw, sc, false, containerPlan)
-		if authority {
-			if b, _, ok := v.layer(raw, sc, false, uriTextPlan); ok {
-				literal = string(b)
-			}
-		}
+	var layer ragel.PercentProjection
+	if sameRawValue && out.Width() > 0 && out.Width() <= len(scratch) {
+		layer = containerPlan.ProjectRegion(scratch[:0], out)
 	} else {
-		layer := containerPlan.Project(scratch[:0], raw, nil)
-		view, m, _, _ = layer.Read(containerPlan)
-		if authority {
-			if b, _, ok, known := layer.Read(uriTextPlan); known && ok {
-				literal = string(b)
-			}
+		layer = containerPlan.Project(scratch[:0], unsafeStrBytes(value), nil)
+	}
+	view, m, _, _ = layer.Read(containerPlan)
+	if authority {
+		b, _, ok, known := layer.Read(uriTextPlan)
+		if !known {
+			ext := layer.ExpandNUL(expanded[:0])
+			b, _, ok, _ = ext.Read(uriTextPlan)
+		}
+		if ok {
+			literal = string(b)
 		}
 	}
 	if maskHas(&m, '%') {
 		m = [4]uint64{}
 		view, _ = containerPlan.Decode(scratch[:0], view, &m)
 		if maskHas(&m, '%') {
-			return string(sc.NormBytes()), literal
+			return "", literal, docObsDec&docObsNormMacroURL != 0, true
 		}
 	}
-	return string(view), literal
+	return string(view), literal, false, false
 }
 
 func hasOnlyUppercaseURLMacros(s string) bool {
@@ -344,55 +353,32 @@ func hasOnlyUppercaseURLMacros(s string) bool {
 
 // Only whole, constant expressions qualify. There is no prefix exception
 // for a protocol name, an event attribute or extra script content.
-func exactInertLink(f httpParamRef, sc *ragel.Scratch) bool {
-	if len(f.value) > 96 || sc.Stats.B64Len != 0 {
+func exactInertLink(f httpParamRef, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine) bool {
+	if len(f.value) > 96 || st.B64Len != 0 {
 		return false
 	}
-	constant := func(s string) bool {
-		switch s {
-		case "javascript:;", "javascript:void(0)", "javascript:void(0);", "javascript: void(0)", "javascript: void(0);",
-			"javascript:void('0')", "javascript:void('0');", "javascript: void('0')", "javascript: void('0');":
-			return true
-		}
-		return false
+	if st.HasDecoded {
+		return outAnchorBits(acts, ragel.TrackDecoded)&ancExactInertLink != 0
 	}
-	if sc.Stats.HasDecoded {
-		b := sc.NormBytes()
-		return len(b) <= 24 && constant(string(b))
-	}
-	return constant(f.value)
+	return len(f.value) <= 24 && outAnchorBits(acts, ragel.TrackRaw)&ancExactInertLink != 0
 }
 
-// Use the match offsets, not a substring search. Accept a single
-// non-executable link in a decoded metadata pair only. A second protocol
-// occurrence, even on a different track, remains unresolved.
-func inertLink(raw string, sc *ragel.Scratch, proto ragel.ChainID) bool {
-	if sc.TrackChainHits(ragel.TrackRaw, proto) != 0 || sc.TrackChainHits(ragel.TrackDecoded, proto) != 1 || sc.Stats.B64Len != 0 {
-		return false
-	}
-	a, z := sc.TrackUnfencedSpan(ragel.TrackDecoded, proto)
-	b := sc.NormBytes()
-	if a < 1 || z <= a || int(z) > len(b) || b[a-1] != '=' || string(b[a:z]) != "javascript:" {
-		return false
-	}
-	tail := b[z:]
-	// In a quoted cookie, only the original closing delimiter can end
-	// the final pair. A quote synthesized by decoding is not a boundary.
-	if len(tail) > 0 && tail[len(tail)-1] == '"' && len(raw) >= 2 &&
-		raw[0] == '"' && raw[len(raw)-1] == '"' && b[0] == '"' &&
-		sc.Stats.Freq['"'] == 2 && simpleHTTPText(&sc.Stats) &&
-		!httpValueIntersects(sc.Stats.NormByteMask, unsafeLinkBytes) &&
-		(string(tail) == `void(0)"` || string(tail) == `void(0);"`) {
-		start, end := sc.NormRawRange(len(b)-1, len(b))
-		return start == len(raw)-1 && end == len(raw)
-	}
-	if len(tail) >= 7 && string(tail[:7]) == "void(0)" {
-		tail = tail[7:]
-	}
-	if len(tail) > 0 && tail[0] == ';' {
-		tail = tail[1:]
-	}
-	return len(tail) == 0 || tail[0] == '&'
+// Use RegionOutput bounded span geometry for decoded metadata link validation.
+func inertLink(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.StreamStats, e *payloadRulesEngine) bool {
+	return acts.Chain(ragel.TrackRaw, e.ids.xssPseudoProto).Hits == 0 &&
+		acts.Chain(ragel.TrackDecoded, e.ids.xssPseudoProto).Hits == 1 &&
+		st.B64Len == 0 &&
+		out.EvalSpanRelation(ragel.TrackDecoded, ragel.SpanRelationQuery{
+			Kind:           ragel.SpanRelDelimitedExact,
+			ChainA:         e.ids.xssPseudoProto,
+			LeadByte:       '=',
+			SepByte:        '&',
+			OptTailByte:    ';',
+			AllowQuoteWrap: true,
+			ExpectedSpan:   "javascript:",
+			OptionalSuffix: "void(0)",
+			RejectRawMask:  httpInertCookieRejectMask,
+		}).Matched
 }
 
 // reportLiteral supplements the advisory checks. Check bounded literal
@@ -478,22 +464,22 @@ func (s *httpValueSlot) ambiguous() bool {
 // probe can be just an English conjunction. Do not count that one step
 // as two independent SQL primitives when screening a request. Check every
 // populated track before removing either coordinate.
-func (w *HTTPRegionWorkspace) screenPrimitives(v *PVec2x, sc *ragel.Scratch) {
+func (w *HTTPRegionWorkspace) screenPrimitives(v *PVec2x, st *ragel.StreamStats, acts ragel.ActionFacts) {
 	if score := v[DimPrimSQLFunc]; score <= 0 || score >= .8 || score != v[Dim2xSubSQLiTimeError] ||
-		!sc.HasFlag(w.engine.flags.sqlBoolOrSelectSpace) || sc.Stats.B64Len != 0 || !sc.Stats.ValidUTF8 || sc.Stats.NullBytes != 0 {
+		!acts.AnyFlag(w.engine.flags.sqlBoolOrSelectSpace) || st.B64Len != 0 || !st.ValidUTF8 || st.NullBytes != 0 {
 		return
 	}
 	f := &w.engine.flags
-	if sc.HasFlag(f.hardSQLCore) || sc.HasFlag(f.hardSQLConfirm) || sc.HasFlag(f.doubleDash) || !singleFamily(v[:], timeHints) {
+	if acts.AnyFlag(f.hardSQLCore) || acts.AnyFlag(f.hardSQLConfirm) || acts.AnyFlag(f.doubleDash) || !singleFamily(v[:], timeHints) {
 		return
 	}
 	id := &w.engine.ids
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && !sc.Stats.HasDecoded {
+		if tr == ragel.TrackDecoded && !st.HasDecoded {
 			continue
 		}
-		if sc.TrackChainHits(tr, id.sqlTimeBlind) > 0 || sc.TrackChainHits(tr, id.sqlTimeDirect) > 0 ||
-			sc.TrackChainHits(tr, id.sqlErrorSys) > 0 || sc.TrackChainHits(tr, id.sqlOrderBy) > 0 {
+		if acts.Chain(tr, id.sqlTimeBlind).Hits > 0 || acts.Chain(tr, id.sqlTimeDirect).Hits > 0 ||
+			acts.Chain(tr, id.sqlErrorSys).Hits > 0 || acts.Chain(tr, id.sqlOrderBy).Hits > 0 {
 			return
 		}
 	}
@@ -518,9 +504,8 @@ func cleanHTTPTextTracks(st *ragel.StreamStats) bool {
 
 // Require the grammar to consume the same complete track that fired
 // SELECT/FROM. Never apply a name's interpretation to its value.
-func reportQueryField(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+func reportQueryFieldOutput(out ragel.RegionOutput, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
 	const cues = timeHints | 1<<(DimPrimSQLDML-24) | 1<<(DimPrimTautology-24)
-	st := &sc.Stats
 	if m.truncated || m.broken || m.conflict || m.overflow || m.identifier ||
 		!simpleHTTPText(st) || !singleFamily(v[:], cues) {
 		return false
@@ -531,12 +516,10 @@ func reportQueryField(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *pa
 		tr = ragel.TrackDecoded
 		n = st.NormLen
 	}
-	// WHERE, ORDER BY and LIMIT can each advance the last step.
-	// Their count is not a statement count.
-	if sc.TrackChainHits(tr, e.ids.sqlSelectFrom) == 0 || sc.HasFlag(e.flags.hardSQLCore) || sc.HasFlag(e.flags.doubleDash) {
+	if acts.Chain(tr, e.ids.sqlSelectFrom).Hits == 0 || acts.AnyFlag(e.flags.hardSQLCore) || acts.AnyFlag(e.flags.doubleDash) {
 		return false
 	}
-	switch sc.TrackReg(tr, e.regs.reportQuery) {
+	switch acts.Register(tr, e.regs.reportQuery) {
 	case reportScalar:
 		return !m.filename && m.component == httpValueOnly && st.BytesTotal == len(f.value)
 	case reportFilename:
@@ -550,21 +533,21 @@ func reportQueryField(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *pa
 			return false
 		}
 		if tr == ragel.TrackDecoded {
-			b := sc.NormBytes()
-			a, z := sc.NormRawRange(start, start+1)
-			return a == len(f.name) && z == a+1 && b[start] == '=' && string(b[start+1:]) == f.value
+			return out.EvalSpanRelation(ragel.TrackDecoded, ragel.SpanRelationQuery{
+				Kind:   ragel.SpanRelReportKeyTail,
+				KeyLen: len(f.value),
+			}).Matched
 		}
 		return start == len(f.name)
 	}
 	return false
 }
 
-func (s *httpValueSlot) captureProvenance(vp *valueProjection, raw []byte, f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x) {
-	st := &sc.Stats
+func (s *httpValueSlot) captureProvenance(vp *valueProjection, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, meta *httpFieldMeta, e *payloadRulesEngine, base *PVec2x) {
 	v := &s.vector
 	if f.loc == LocPath || meta.component != httpValueOnly || v[DimValueMixed] != 0 ||
 		meta.truncated || meta.broken || meta.conflict || meta.overflow ||
-		!isFullFieldScan(raw, f, meta, st) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
+		!isFullFieldScanMeta(out.Width(), f, meta, st) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
 		st.HasDecoded && (st.NormLen <= 0 || !st.NormValidUTF8) ||
 		reservedHTTPKey([]byte(f.name)) || isNavigationTarget(f.name) ||
 		s.launch || s.canary || s.obfuscated || s.sqlEvidence || s.markupPair {
@@ -572,14 +555,19 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, raw []byte, f htt
 	}
 	hasDec := st.HasDecoded
 	hasB64 := st.B64Len > 0
+	docObsRaw := uint32(acts.Register(ragel.TrackRaw, e.regs.docObsFacts))
+	var docObsDec uint32
+	if hasDec {
+		docObsDec = uint32(acts.Register(ragel.TrackDecoded, e.regs.docObsFacts))
+	}
 	// An instruction can be a well-formed sentence. Prose and search
 	// context only explain lexical collisions, never a prompt directive.
 	if v[DimPrimPromptInj] == 0 && !s.template && !s.eventAttr && (!hasB64 || !vp.complete(ragel.TrackBase64)) {
-		view := raw
+		proseTr := ragel.TrackRaw
 		if hasDec && st.NormLen > 0 {
-			view = sc.NormBytes()
+			proseTr = ragel.TrackDecoded
 		}
-		if isBenignSearchURLOrProseSQL(view) {
+		if outPlainSearchOrProseSQL(out, proseTr) {
 			s.proseOrSearchSuppressed = true
 			if s.resolution == 0 {
 				s.resolution = HTTPResolvedMetadata
@@ -589,7 +577,7 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, raw []byte, f htt
 	if s.redirect {
 		return
 	}
-	isCleanJSONBody := f.loc == LocBody && meta.container == httpJSON && st.Ctrls == 0 && !hasNonLiteralPercentHexEscape(raw)
+	isCleanJSONBody := f.loc == LocBody && meta.container == httpJSON && st.Ctrls == 0 && st.RawDecodeFlags&ragel.DecodeFlagPercentNon25 == 0
 	crlfOK := v[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk || (isCleanJSONBody && v[Dim2xSubCRLFHeaderSplit] < .70)
 	corrMask := e.corroboratedFlags
 	if isCleanJSONBody {
@@ -600,19 +588,19 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, raw []byte, f htt
 	}
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && meta.container == httpForm) ||
-		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || st.RawDecodeFlags&ragel.DecodeFlagPercentU != 0))
 	if (!percentCarrier || meta.invalidEscapes == 0) &&
-		(!meta.residual || (hasDec && st.NestedLayers <= 1 && !hasPercentHexEscape(sc.NormBytes())) || (!hasDec && !hasPercentHexEscape(raw))) &&
+		(!meta.residual || (hasDec && st.NestedLayers <= 1 && st.NormDecodeFlags&ragel.DecodeFlagPercentHex == 0) || (!hasDec && st.RawDecodeFlags&ragel.DecodeFlagPercentHex == 0)) &&
 		!s.template && !s.eventAttr &&
 		v[Dim2xSubURLAuthorityRisk] < .70 && crlfOK &&
 		v[Dim2xSubAuthJWTTamper] < .70 && v[Dim2xEvasionPackerObfusc] < .70 &&
 		!vp.complete(ragel.TrackRaw) &&
 		(!hasDec || !vp.complete(ragel.TrackDecoded)) &&
 		(!hasB64 || !vp.complete(ragel.TrackBase64)) &&
-		!sc.TrackHasAnyFlag(ragel.TrackRaw, &corrMask) &&
-		(!hasDec || !sc.TrackHasAnyFlag(ragel.TrackDecoded, &corrMask)) &&
-		sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore) == 0 &&
-		(!hasDec || sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) == 0) {
+		!acts.Intersects(ragel.TrackRaw, &corrMask) &&
+		(!hasDec || !acts.Intersects(ragel.TrackDecoded, &corrMask)) &&
+		acts.Slot(ragel.TrackRaw, e.slots.arithProbeScore) == 0 &&
+		(!hasDec || acts.Slot(ragel.TrackDecoded, e.slots.arithProbeScore) == 0) {
 		s.uncorroborated = true
 	}
 
@@ -620,13 +608,14 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, raw []byte, f htt
 	// genre suppression across HTTP wire percent-encoding and JSON literal
 	// '%' signs when no unfenced hard exploit chain or control byte exists.
 	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
+	genreIn := genreInput{stats: st, actions: acts, flags: &e.flags, slots: &e.slots}
 	if meta.filename || meta.identifier || st.BytesTotal < 64 || st.EvasionUnicodeHits != 0 ||
 		meta.container != httpJSON && meta.invalidEscapes > .05 ||
 		hasB64 && vp.complete(ragel.TrackBase64) ||
 		hasDec && (st.NormLen < 64 || st.NestedLayers > 2 || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
-			sc.TrackHasFlag(ragel.TrackDecoded, e.flags.startsMarkupEsc)) ||
-		sc.TrackHasFlag(ragel.TrackRaw, e.flags.startsMarkupEsc) ||
-		!e.genre(sc).active(hasDec) {
+			acts.Flag(ragel.TrackDecoded, e.flags.startsMarkupEsc)) ||
+		acts.Flag(ragel.TrackRaw, e.flags.startsMarkupEsc) ||
+		!genreIn.active(hasDec) {
 		return
 	}
 	normLen := st.BytesTotal
@@ -637,11 +626,11 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, raw []byte, f htt
 		normLen = st.NormLen
 	}
 	hasNewline := st.Freq['\n'] > 0 || hasDec && st.NormByteMask[0]&(1<<'\n') != 0 ||
-		(meta.container == httpJSON && st.Backslashes > 0 && containsMIMEFoldASCII(raw, `\n`))
+		(meta.container == httpJSON && st.Backslashes > 0 && docObsRaw&uint32(docObsJSONEscLF) != 0)
 	var sum segmentSummary
-	e.genre(sc).populate(&sum, true)
+	genreIn.populate(&sum, true)
 	isMinJS := !sum.outerJSON && (base[Dim2xSuppressMinifiedJS] >= .50 || sum.minJSSignal >= .52) &&
-		normLen >= 70 && !hasRawOrDecFlag(sc, hasDec, e.flags.minJSSQLBlock)
+		normLen >= 70 && !acts.VisibleFlag(hasDec, e.flags.minJSSQLBlock)
 	isSrcCode := hasNewline && !sum.outerJSON && (base[Dim2xSuppressSourceCode] >= .50 || sum.sourceCodeSignal >= .52) &&
 		normLen >= 64
 	isTechDoc := hasNewline && !sum.outerJSON &&
@@ -651,36 +640,44 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, raw []byte, f htt
 	if !isMinJS && !isSrcCode && !isTechDoc {
 		return
 	}
-	in := e.chainInput(st, sc.Actions())
+	in := e.chainInput(st, acts)
 	packer := chainActivationScore(&in.actions, hasDec, hasB64, e.ids.packerObfusc, false)
 	wsIn := chainActivationScore(&in.actions, hasDec, hasB64, e.ids.webshellExecIn, true)
-	if packer >= .45 || wsIn >= .55 || in.hardEvidence(0, SegmentSpan{End: len(raw)}, hasDec, hasB64, packer) {
+	if packer >= .45 || wsIn >= .55 || in.hardEvidence(0, SegmentSpan{End: out.Width()}, hasDec, hasB64, packer) {
 		return
 	}
 	// When an HTTP query/form/cookie/JSON field escaped newlines and Markdown
 	// code fences, evaluate unfenced hits on TrackDecoded where fences exist.
 	decodedFenced := (f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
-		hasDec && sc.TrackTotalFenceToggles(ragel.TrackRaw) == 0 && sc.TrackTotalFenceToggles(ragel.TrackDecoded) >= 2
+		hasDec && acts.FenceTransitions(ragel.TrackRaw) == 0 && acts.FenceTransitions(ragel.TrackDecoded) >= 2
 	unfHit := func(cid ragel.ChainID) bool {
 		if decodedFenced {
-			return sc.TrackUnfencedHits(ragel.TrackDecoded, cid) > 0
+			return acts.Chain(ragel.TrackDecoded, cid).Unfenced > 0
 		}
-		return sc.TrackUnfencedHits(ragel.TrackRaw, cid) > 0 || hasDec && sc.TrackUnfencedHits(ragel.TrackDecoded, cid) > 0
+		return acts.Chain(ragel.TrackRaw, cid).Unfenced > 0 || hasDec && acts.Chain(ragel.TrackDecoded, cid).Unfenced > 0
 	}
 	unfFlag := func(fid ragel.FlagID) bool {
 		if decodedFenced {
-			return sc.TrackHasUnfencedFlag(ragel.TrackDecoded, fid)
+			return acts.Unfenced(ragel.TrackDecoded, fid)
 		}
 		return in.actions.VisibleUnfenced(hasDec, fid)
 	}
 	id, fl := &e.ids, &e.flags
-	jsIdioms := sc.TrackSlot(ragel.TrackRaw, e.slots.jsIdioms) + sc.TrackSlot(ragel.TrackDecoded, e.slots.jsIdioms)
-	srcDecls := sc.TrackSlot(ragel.TrackRaw, e.slots.srcDecls) + sc.TrackSlot(ragel.TrackDecoded, e.slots.srcDecls) +
-		sc.TrackSlot(ragel.TrackRaw, e.slots.jsModuleHdr) + sc.TrackSlot(ragel.TrackDecoded, e.slots.jsModuleHdr)
-	rawTrim := trimASCIISpaceBytes(raw)
-	startsWithFence := (len(rawTrim) >= 3 && rawTrim[0] == '`') || (hasDec && st.NormTrim.FirstByte == '`')
-	hasAnyPromptChain := sc.TrackChainHits(ragel.TrackRaw, id.promptDirect)+sc.TrackChainHits(ragel.TrackRaw, id.promptVerbNoun)+sc.TrackChainHits(ragel.TrackRaw, id.promptNounVerb) > 0 ||
-		(hasDec && sc.TrackChainHits(ragel.TrackDecoded, id.promptDirect)+sc.TrackChainHits(ragel.TrackDecoded, id.promptVerbNoun)+sc.TrackChainHits(ragel.TrackDecoded, id.promptNounVerb) > 0)
+	jsIdioms := acts.Slot(ragel.TrackRaw, e.slots.jsIdioms) + acts.Slot(ragel.TrackDecoded, e.slots.jsIdioms)
+	srcDecls := acts.Slot(ragel.TrackRaw, e.slots.srcDecls) + acts.Slot(ragel.TrackDecoded, e.slots.srcDecls) +
+		acts.Slot(ragel.TrackRaw, e.slots.jsModuleHdr) + acts.Slot(ragel.TrackDecoded, e.slots.jsModuleHdr)
+	startsWithFence := docObsRaw&uint32(docObsStartsFence) != 0 || (hasDec && st.NormTrim.FirstByte == '`')
+	hasAnyPromptChain := acts.Chain(ragel.TrackRaw, id.promptDirect).Hits+acts.Chain(ragel.TrackRaw, id.promptVerbNoun).Hits+acts.Chain(ragel.TrackRaw, id.promptNounVerb).Hits > 0 ||
+		(hasDec && acts.Chain(ragel.TrackDecoded, id.promptDirect).Hits+acts.Chain(ragel.TrackDecoded, id.promptVerbNoun).Hits+acts.Chain(ragel.TrackDecoded, id.promptNounVerb).Hits > 0)
+	chatRefOK := false
+	isCodeCtx := (isSrcCode || isMinJS) && (jsIdioms >= 2 || srcDecls >= 1)
+	if unfHit(id.promptDirect) && (isTechDoc || isCodeCtx) {
+		chatTr := ragel.TrackRaw
+		if hasDec && st.NormLen > 0 {
+			chatTr = ragel.TrackDecoded
+		}
+		chatRefOK = out.EvalLineEnclosure(chatTr, httpChatEnclosurePlan, isTechDoc, isCodeCtx)
+	}
 	if unfHit(id.sqlUnionCore) || unfHit(id.sqlQuoteTaut) || unfHit(id.sqlBareTaut) ||
 		unfHit(id.sqlTimeBlind) || (unfFlag(fl.sqlSleepCall) && !unfFlag(fl.dotSleep)) ||
 		unfHit(id.sqlErrorSys) && (!isSrcCode || unfFlag(fl.hardSQLCore) || unfFlag(fl.doubleDash)) ||
@@ -692,36 +689,49 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, raw []byte, f htt
 		unfHit(id.crlfSplit) || unfHit(id.authJWTTamper) ||
 		unfHit(id.promptVerbNoun) || unfHit(id.promptNounVerb) ||
 		(startsWithFence && hasAnyPromptChain) ||
-		(unfHit(id.promptDirect) && !isQuotedOrCommentedChatDelimiterRef(raw, sc, hasDec, isTechDoc, (isSrcCode || isMinJS) && (jsIdioms >= 2 || srcDecls >= 1))) ||
+		(unfHit(id.promptDirect) && !chatRefOK) ||
 		unfFlag(fl.xmlNsScriptSink) || unfFlag(fl.inlineTagOnEvent) || unfFlag(fl.hardXSS) ||
 		unfFlag(fl.hardCmdUnix) || unfFlag(fl.hardCmdWin) || unfFlag(fl.quotedMutation) ||
 		unfFlag(fl.oastCanaryHost) || unfFlag(fl.sstiDoubleBraceGadget) ||
-		sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore) > 0 ||
-		hasDec && sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) > 0 ||
+		acts.Slot(ragel.TrackRaw, e.slots.arithProbeScore) > 0 ||
+		hasDec && acts.Slot(ragel.TrackDecoded, e.slots.arithProbeScore) > 0 ||
 		unfHit(id.pathSensitiveFile) && unfFlag(fl.highRiskFile) ||
 		unfHit(id.ssrfDangerScheme) && unfFlag(fl.nonFileDangerScheme) ||
 		(!isTechDoc && unfHit(id.ssrfInternal) && unfFlag(fl.highRiskSSRF)) {
 		return
 	}
 	if unfHit(id.pathDotDotMulti) {
-		relOK := sc.TrackUnfencedHits(ragel.TrackRaw, id.pathDotDotMulti) == 0 ||
-			relativeDocument(sc.Actions(), &sc.Stats, ragel.TrackRaw, fl)
-		if hasDec && sc.TrackUnfencedHits(ragel.TrackDecoded, id.pathDotDotMulti) > 0 {
-			relOK = (decodedFenced || relOK) && relativeDocument(sc.Actions(), &sc.Stats, ragel.TrackDecoded, fl)
+		relOK := acts.Chain(ragel.TrackRaw, id.pathDotDotMulti).Unfenced == 0 ||
+			relativeDocument(acts, st, ragel.TrackRaw, fl)
+		if hasDec && acts.Chain(ragel.TrackDecoded, id.pathDotDotMulti).Unfenced > 0 {
+			relOK = (decodedFenced || relOK) && relativeDocument(acts, st, ragel.TrackDecoded, fl)
 		}
 		if !relOK {
 			return
 		}
 	}
 	if isTechDoc && !isMinJS && !isSrcCode {
-		for _, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML, id.ssrfInternal} {
-			if unfHit(cid) && !isHTTPDocChainInInlineCode(raw, sc, &e.subs, cid, hasDec, decodedFenced) {
-				if cid == id.sqlStackedDML && !unfFlag(fl.sqlDDLOrWaitfor) ||
-					cid == id.ssrfInternal && !unfFlag(fl.highRiskSSRF) ||
-					cid == id.deserJavaJSON && !unfFlag(fl.hardJavaSorted) && !unfFlag(fl.hardFastjsonType) && !unfFlag(fl.escapedFastjsonType) {
-					continue
+		inlineBits := [...]uint32{uint32(docObsInlineCmd), uint32(docObsInlineSubshell), uint32(docObsInlineDeser), uint32(docObsInlineSQLStack), uint32(docObsInlineSSRF)}
+		decBits := [...]uint32{uint32(docObsDecFenceInlineCmd), uint32(docObsDecFenceInlineSubshell), uint32(docObsDecFenceInlineDeser), uint32(docObsDecFenceInlineSQLStack), uint32(docObsDecFenceInlineSSRF)}
+		for j, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML, id.ssrfInternal} {
+			if unfHit(cid) {
+				var inCode bool
+				switch {
+				case !hasDec:
+					inCode = docObsRaw&inlineBits[j] != 0
+				case decodedFenced:
+					inCode = docObsDec&decBits[j] != 0
+				default:
+					inCode = docObsDec&inlineBits[j] != 0
 				}
-				return
+				if !inCode {
+					if cid == id.sqlStackedDML && !unfFlag(fl.sqlDDLOrWaitfor) ||
+						cid == id.ssrfInternal && !unfFlag(fl.highRiskSSRF) ||
+						cid == id.deserJavaJSON && !unfFlag(fl.hardJavaSorted) && !unfFlag(fl.hardFastjsonType) && !unfFlag(fl.escapedFastjsonType) {
+						continue
+					}
+					return
+				}
 			}
 		}
 	}

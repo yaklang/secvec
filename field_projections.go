@@ -162,6 +162,39 @@ func (v *fieldProjections) text(raw []byte, st *ragel.StreamStats, sc *ragel.Scr
 	return b, ok
 }
 
+func (v *fieldProjections) textRegion(out ragel.RegionOutput, form bool) ([]byte, bool) {
+	n := out.Width()
+	if v == nil || n > len(v.output[0]) {
+		return nil, false
+	}
+	i, base, accept := 0, containerPlan, uriTextPlan
+	if form {
+		i, base, accept = 1, formContainerPlan, formTextPlan
+	}
+	slot := &v.lane[i]
+	if _, _, _, known := slot.Read(base); !known {
+		if _, _, _, shared := v.lane[1-i].Read(base); shared {
+			slot = &v.lane[1-i]
+			i = 1 - i
+		} else {
+			v.used[i] = max(v.used[i], n)
+			*slot = base.ProjectRegion(v.output[i][:0], out)
+		}
+	}
+	if b, _, ok, known := slot.Read(accept); known {
+		return b, ok
+	}
+	if b, _, ok, known := v.kept[i].Read(accept); known {
+		return b, ok
+	}
+	if len(v.expanded[i]) < n {
+		v.expanded[i] = make([]byte, n)
+	}
+	v.kept[i] = slot.ExpandNUL(v.expanded[i])
+	b, _, ok, _ := v.kept[i].Read(accept)
+	return b, ok
+}
+
 // A complete raw token proof is independent of header, cookie and argument
 // policy. Share only a finished negative analysis, never an eligibility
 // check. Decoded tracks and stripped subspans must use another proof.

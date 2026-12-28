@@ -709,3 +709,72 @@ func TestHTTPRegionProfileSwitch(t *testing.T) {
 		t.Fatal("no standard field profiles used")
 	}
 }
+
+func TestHTTPPostPushZeroRawSlices(t *testing.T) {
+	wsType := reflect.TypeOf(HTTPRegionWorkspace{})
+	for _, retired := range []string{"visit", "receive", "demand"} {
+		if _, ok := wsType.FieldByName(retired); ok {
+			t.Fatalf("HTTPRegionWorkspace retained legacy callback field %q", retired)
+		}
+	}
+
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+
+	reqWithBody := func(head, body string) []byte {
+		return []byte(fmt.Sprintf("%sContent-Length: %d\r\n\r\n%s", head, len(body), body))
+	}
+
+	cases := []struct {
+		name      string
+		raw       []byte
+		wantAlert bool
+	}{
+		{
+			name: "benign_json_and_cookies",
+			raw: reqWithBody(
+				"POST /api/items?page=2&sort=name HTTP/1.1\r\nHost: shop.example.invalid\r\nCookie: sid=abc123def456; pref=compact\r\nUser-Agent: Mozilla/5.0\r\nContent-Type: application/json\r\n",
+				`{"query":"books","filter":"category = \"fiction\""}`,
+			),
+			wantAlert: false,
+		},
+		{
+			name: "form_encoded_sqli",
+			raw: reqWithBody(
+				"POST /api/search?lang=en HTTP/1.1\r\nHost: shop.example.invalid\r\nCookie: locale=en_US\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+				`q=1%27%20UNION%20SELECT%201%2Cversion%28%29--`,
+			),
+			wantAlert: true,
+		},
+		{
+			name: "json_escaped_xss",
+			raw: reqWithBody(
+				"POST /api/profile HTTP/1.1\r\nHost: shop.example.invalid\r\nContent-Type: application/json\r\n",
+				`{"bio":"\u003cscript\u003ealert(1)\u003c/script\u003e"}`,
+			),
+			wantAlert: true,
+		},
+	}
+
+	for _, tc := range cases {
+		r, err := d.DetectInto(tc.raw, cfg, nil, &w)
+		if err != nil {
+			t.Fatalf("%s: DetectInto error: %v", tc.name, err)
+		}
+		if r.Alert != tc.wantAlert {
+			t.Fatalf("%s: alert=%v, want %v (attr=%+v)", tc.name, r.Alert, tc.wantAlert, r.Attribution)
+		}
+		if r.Regions.Stats.InputFields == 0 || r.Regions.Stats.BatchedFields == 0 {
+			t.Fatalf("%s: expected non-zero region stats, got %+v", tc.name, r.Regions.Stats)
+		}
+	}
+}
+

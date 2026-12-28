@@ -38,10 +38,12 @@ type rankDraft struct {
 // Rebind the current view at each phase. A phase cannot retain a lane,
 // a pointer to the caller's statistics copy, or an input spelling.
 type rankInput struct {
+	out               ragel.RegionOutput
 	stats             *ragel.StreamStats
 	acts              ragel.ActionFacts
 	terms, normalized ragel.LiteralProjection
 	coords            ragel.DecodedCoordinates
+	narrowing         ragel.NarrowingFacts
 	keep              bool
 }
 
@@ -83,6 +85,10 @@ func (p rankPlan) emit(r *rankedProjection, in *rankInput, h float64, late *pend
 	if q.coordinates(&pi, p.slots, h, sum, &r.value, late) {
 		if !mayHaveGhostBits(st.RawByteMask) && st.BytesTotal == q.width {
 			if !in.acts.Available(ragel.TrackRaw) || observedTerms(in.terms).classical(st.BytesTotal, &st.RawTrim, &st.RawByteMask, classicalExclusions(in.acts, ragel.TrackRaw, p.flags)) {
+				if resolveClosedWitnessOutput(in.out, in.acts, p.flags, &r.witness) {
+					r.seal()
+					return
+				}
 				r.draft.phase = rankClosedWitness
 				return
 			}
@@ -94,6 +100,13 @@ func (p rankPlan) emit(r *rankedProjection, in *rankInput, h float64, late *pend
 	if q.wantsWitness(sum) {
 		r.draft.need = p.requestWitness(in, q.width)
 		if r.draft.need != 0 {
+			if resolveRankWitnessOutput(in.out, in.acts, in.narrowing, p.flags, &r.witness,
+				st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(st, q.width),
+				r.draft.need&needNarrowing != 0, r.draft.need&needRawClassical != 0, r.draft.need&needDerivedClassical != 0) {
+				q.consumeWitness(&r.witness, &r.value, &r.summary, st)
+				p.afterWitness(r, in, late)
+				return
+			}
 			r.draft.phase = rankWitness
 			return
 		}
@@ -128,10 +141,12 @@ func (p rankPlan) afterWitness(r *rankedProjection, in *rankInput, late *pending
 	if q.wantsDocument(&r.summary) {
 		if st.BytesTotal != q.width || st.Freq[0] == 0 && possibleRankDocument(st.BytesTotal, st.Spaces, &st.RawTrim, &st.RawByteMask) ||
 			q.decoded && r.view.urlEncBytes >= 3 && possibleRankDocument(st.NormLen, st.NormSpaces, &st.NormTrim, &st.NormByteMask) {
-			r.draft.phase = rankDocument
-			return
-		}
-		if q.act.cleanSystemd && q.mayUseConfig(p.ids, &r.value) {
+			if st.BytesTotal != q.width {
+				r.draft.phase = rankDocument
+				return
+			}
+			doc = resolveRankDocumentScores(in.acts, p.regs, q.decoded, st.Freq[0] == 0, q.width, st.NormLen, r.view.urlEncBytes, q.mayUseConfig(p.ids, &r.value), q.act.cleanSystemd)
+		} else if q.act.cleanSystemd && q.mayUseConfig(p.ids, &r.value) {
 			doc.log = .94
 		}
 	}
@@ -153,12 +168,14 @@ func (p rankPlan) project(r *rankedProjection, out ragel.RegionOutput, st *ragel
 	if out.Width() != st.BytesTotal || st.BytesTotal == 0 || !a.Available(ragel.TrackRaw) || st.HasDecoded && !a.Available(ragel.TrackDecoded) || st.B64Len > 0 && !a.Available(ragel.TrackBase64) {
 		return false
 	}
-	in := rankInput{st, a, out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Coordinates(), keepTypes}
+	in := rankInput{out, st, a, out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Coordinates(), out.Narrowing(), keepTypes}
 	p.open(r, &in, st.BytesTotal, false)
-	if r.draft.context.empty() {
-		p.bind(r, &in, columns, documentAnswers{})
-		p.emit(r, &in, rankedEntropy(out, st), late)
+	var ans documentAnswers
+	if !r.draft.context.empty() {
+		ans = resolveDocumentAnswers(in.acts, p.flags, p.ids, r.draft.context, st.HasDecoded)
 	}
+	p.bind(r, &in, columns, ans)
+	p.emit(r, &in, rankedEntropy(out, st), late)
 	return true
 }
 

@@ -648,6 +648,16 @@ const (
 	segmentInspected
 	segmentLongPlainStop
 	segmentLongQuoteStop
+	segmentStage0Unsafe
+)
+
+const (
+	stage0QueryReject0 = uint64(0xffffffff) | (1 << '"') | (1 << '#') | (1 << '$') | (1 << '%') |
+		(1 << '&') | (1 << '\'') | (1 << '(') | (1 << ')') | (1 << '*') | (1 << '/') |
+		(1 << ';') | (1 << '<') | (1 << '=') | (1 << '>') | (1 << '?')
+	stage0QueryReject1 = (1 << ('@' - 64)) | (1 << ('[' - 64)) | (1 << ('\\' - 64)) | (1 << (']' - 64)) |
+		(1 << ('^' - 64)) | (1 << ('`' - 64)) | (1 << ('{' - 64)) | (1 << ('|' - 64)) |
+		(1 << ('}' - 64)) | (1 << ('~' - 64)) | (uint64(1) << 63)
 )
 
 var segmentByte = func() (table [256]segmentFlags) {
@@ -696,6 +706,9 @@ var segmentByte = func() (table [256]segmentFlags) {
 			if c != '_' && c != '.' && c != '-' && c != '~' {
 				f |= segmentOtherComponent
 			}
+		}
+		if c >= 128 || (c < 64 && stage0QueryReject0&(uint64(1)<<c) != 0) || (c >= 64 && stage0QueryReject1&(uint64(1)<<(c-64)) != 0) {
+			f |= segmentStage0Unsafe
 		}
 		table[i] = f
 	}

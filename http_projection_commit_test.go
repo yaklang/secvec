@@ -5,8 +5,6 @@ package secvec
 import (
 	"reflect"
 	"testing"
-
-	"github.com/yaklang/minirehs/ragel"
 )
 
 func TestCommittedHeaderSkipsInput(t *testing.T) {
@@ -24,14 +22,8 @@ func TestCommittedHeaderSkipsInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	global := w.global
-	visit, commit := w.visit, w.commitPinned
-	defer func() { w.visit = visit; w.commitPinned = commit }()
-	w.visit = func(i int, raw []byte, sc *ragel.Scratch) {
-		if len(raw) == 0 || w.frame.batch.slots[i].name == "user-agent" {
-			t.Fatal("cache hit entered raw scanner")
-		}
-		visit(i, raw, sc)
-	}
+	commit := w.commitPinned
+	defer func() { w.commitPinned = commit }()
 	n := 0
 	w.commitPinned = func(i int) {
 		n++
