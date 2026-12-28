@@ -26,14 +26,18 @@ func (w *HTTPRegionWorkspace) captureMarkupRegion(index int, out ragel.RegionOut
 		if width > 3*maxProofBytes {
 			return
 		}
-		hasLT := (st.RawByteMask[0]|st.NormByteMask[0])&(1<<'<') != 0 || maskHas(&st.RawByteMask, '%') || maskHas(&st.RawByteMask, '\\')
-		if !hasLT {
-			return
-		}
 		isURL := (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes > 0
 		isJSON := !isURL && m.container == httpJSON && !w.legacyJSONStrings && st.Backslashes > 0
 		if !isURL && !isJSON {
 			return
+		}
+		if (st.RawByteMask[0]|st.NormByteMask[0])&(1<<'<') == 0 {
+			if isURL && st.NestedLayers <= 1 && outLexBits(out, ragel.TrackRaw)&(1<<lexPct25) == 0 {
+				return
+			}
+			if isJSON && st.HexUniEsc == 0 && !maskLetter(&st.RawByteMask, 'u') && !maskLetter(&st.RawByteMask, 'x') {
+				return
+			}
 		}
 		vs := ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 3 * maxProofBytes}
 		if isURL {

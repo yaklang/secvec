@@ -339,7 +339,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, out ragel.RegionOu
 		cm, ok := cache.raw, cache.rawOK
 		var rawReinf bool
 		if !reuse || (!allowSSRF && cm.family == ClassSSRF) || (ok && cm.jwtObservation() != 0) {
-			cm, ok, rawReinf, _ = evalClassicalOutput(out, acts, ragel.TrackRaw, &w.engine.flags, key, allowSSRF)
+			cm, ok, rawReinf, _ = w.cachedEvalClassicalOutput(index, out, acts, ragel.TrackRaw, &w.engine.flags, key, allowSSRF)
 		}
 		serFlags := ghostSer | cm.serialized
 		serState := mergeSerializationState(ghostSerState, cm.serialState)
@@ -372,7 +372,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, out ragel.RegionOu
 			cmDec, okDec := cache.decoded, cache.decodedOK
 			var decReinf bool
 			if !reuse || !cache.decodedReady || (!allowSSRF && cmDec.family == ClassSSRF) || (okDec && cmDec.jwtObservation() != 0) {
-				cmDec, okDec, decReinf, _ = evalClassicalOutput(out, acts, ragel.TrackDecoded, &w.engine.flags, key, allowSSRF)
+				cmDec, okDec, decReinf, _ = w.cachedEvalClassicalOutput(index, out, acts, ragel.TrackDecoded, &w.engine.flags, key, allowSSRF)
 			}
 			if meta.truncated && (!okDec || !cmDec.isThreat || cmDec.behavior != clsBehXXE) {
 				cmDec, okDec = classicalInspectMatch{}, false
@@ -446,6 +446,17 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, out ragel.RegionOu
 		}
 	}
 }
+
+var httpWireViewStateMask = func() *ragel.LiteralMask {
+	m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
+		{Bit: 0, Text: "/wep"},
+		{Bit: 0, Text: "/wey"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return m
+}()
 
 var nonCleanCookiePipeMask0, nonCleanCookiePipeMask1 = func() (uint64, uint64) {
 	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
@@ -545,7 +556,7 @@ func scalarStructureCandidateOutput(out ragel.RegionOutput, hasNorm bool) bool {
 	return hasNorm && outLexBits(out, ragel.TrackDecoded)&(1<<lexObjTmplDanger|1<<lexScalarTmplDanger) != 0
 }
 
-func (w *HTTPRegionWorkspace) inspectObfuscatedParamOutput(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, hasNorm bool, rawMask, viewMask *[4]uint64, f *httpParamRef, meta *httpFieldMeta, v *PVec2x, immediate bool) HTTPBehavior {
+func (w *HTTPRegionWorkspace) inspectObfuscatedParamOutput(index int, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, hasNorm bool, rawMask, viewMask *[4]uint64, f *httpParamRef, meta *httpFieldMeta, v *PVec2x, immediate bool) HTTPBehavior {
 	if meta.filename ||
 		v[Dim2xSuppressSourceCode] >= .50 || v[Dim2xSuppressMinifiedJS] >= .50 || v[Dim2xSuppressArticleHTML] >= .50 {
 		return 0
@@ -566,12 +577,12 @@ func (w *HTTPRegionWorkspace) inspectObfuscatedParamOutput(out ragel.RegionOutpu
 				return HTTPBehaviorSystemPath
 			}
 			if meta.preCleanFlags&preCleanHeaderUserAgent == 0 {
-				if b, _ := evalColdScalarProof(out, tr, false, false, false, viewMask, st.NullBytes != 0); b != 0 {
+				if b, _ := w.cachedColdScalarProof(index, out, tr, false, false, false, viewMask, st.NullBytes != 0); b != 0 {
 					return b
 				}
 			}
 		} else if maskHas(viewMask, '<') && meta.preCleanFlags&(preCleanStdHdr|preCleanHeaderAccept|preCleanHeaderAcceptLang|preCleanHeaderClientHint) == 0 {
-			if b, _ := evalColdScalarProof(out, tr, false, false, false, viewMask, st.NullBytes != 0); b == HTTPBehaviorActiveMarkup {
+			if b, _ := w.cachedColdScalarProof(index, out, tr, false, false, false, viewMask, st.NullBytes != 0); b == HTTPBehaviorActiveMarkup {
 				return b
 			}
 		}
@@ -586,21 +597,21 @@ func (w *HTTPRegionWorkspace) inspectObfuscatedParamOutput(out ragel.RegionOutpu
 	if f.loc == LocPath {
 		if maskHas(rawMask, '/') || isPureBase64Mask(rawMask) || maskHas(rawMask, '%') ||
 			(maskHas(viewMask, '\r') && maskHas(viewMask, '\n') && maskHas(viewMask, ':')) {
-			if b, _ := evalColdScalarProof(out, tr, false, false, true, viewMask, st.NullBytes != 0); b != 0 {
+			if b, _ := w.cachedColdScalarProof(index, out, tr, false, false, true, viewMask, st.NullBytes != 0); b != 0 {
 				return b
 			}
 		}
 		return 0
 	}
 	if f.loc == LocBody && meta.component == httpNameOnly {
-		b, _ := evalColdScalarProof(out, tr, meta.container == httpForm, meta.container == httpJSON, false, viewMask, st.NullBytes != 0)
+		b, _ := w.cachedColdScalarProof(index, out, tr, meta.container == httpForm, meta.container == httpJSON, false, viewMask, st.NullBytes != 0)
 		return b
 	}
 	if immediate && (f.loc == LocQuery || f.loc == LocBody || f.loc == LocCookie) {
 		if (f.loc == LocCookie && (viewMask[0]&jsMarkupMask0 != 0 || viewMask[1]&jsMarkupMask1 != 0)) ||
 			(f.loc != LocCookie && (viewMask[0]&(jsMarkupMask0|directMask0) != 0 || viewMask[1]&(jsMarkupMask1|directMask1) != 0)) {
 			isForm := f.loc == LocQuery || meta.container == httpForm
-			if b, _ := evalColdScalarProof(out, tr, isForm, meta.container == httpJSON, false, viewMask, st.NullBytes != 0); b != 0 {
+			if b, _ := w.cachedColdScalarProof(index, out, tr, isForm, meta.container == httpJSON, false, viewMask, st.NullBytes != 0); b != 0 {
 				return b
 			}
 		}
@@ -612,7 +623,7 @@ func (w *HTTPRegionWorkspace) inspectObfuscatedParamOutput(out ragel.RegionOutpu
 		if hasSlash || hasQuote || hasPct || isPureBase64Mask(rawMask) || isPureBase64Mask(viewMask) ||
 			viewMask[0]&peeledTriggerMask0 != 0 || viewMask[1]&peeledTriggerMask1 != 0 {
 			isForm := f.loc == LocQuery || meta.container == httpForm
-			if b, _ := evalColdScalarProof(out, tr, isForm, meta.container == httpJSON, false, viewMask, st.NullBytes != 0); b != 0 {
+			if b, _ := w.cachedColdScalarProof(index, out, tr, isForm, meta.container == httpJSON, false, viewMask, st.NullBytes != 0); b != 0 {
 				return b
 			}
 		}
@@ -673,7 +684,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 				if f.name == "accept-language" && meta.preCleanFlags&preCleanHeaderAcceptLang != 0 {
 					return
 				}
-				if (f.name == "referer" || f.name == "origin") && outIsPublicHTTP(out, ragel.TrackRaw, st, acts, false, false) {
+				if (f.name == "referer" || f.name == "origin") && w.isPublicHTTPOutput(index, out, ragel.TrackRaw, st, acts, false, false) {
 					return
 				}
 			} else if (f.name == "referer" || f.name == "origin") &&
@@ -681,7 +692,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 				rawMask[1]&(1<<('\\'&63)|1<<('|'&63)|1<<('{'&63)|1<<(0x60&63)) == 0 &&
 				outTailEdgeBits(out, ragel.TrackRaw)&tailEdgeExec == 0 &&
 				lexRaw&(1<<lexSemiDot) == 0 &&
-				outIsPublicHTTP(out, ragel.TrackDecoded, st, acts, true, false) {
+				w.isPublicHTTPOutput(index, out, ragel.TrackDecoded, st, acts, true, false) {
 				return
 			}
 		} else if f.loc == LocCookie && width >= 5 {
@@ -748,7 +759,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 			(f.loc == LocCookie && maskHas(viewMask, '<')) ||
 			maskHas(viewMask, '[') && maskHas(viewMask, '(') || active&execHTTP != 0
 		if mayInspectObfuscatedParamOutput(width, rawMask, viewMask, f, meta, immediate) {
-			beh = w.inspectObfuscatedParamOutput(out, st, acts, hasNorm, rawMask, viewMask, f, meta, v, immediate)
+			beh = w.inspectObfuscatedParamOutput(index, out, st, acts, hasNorm, rawMask, viewMask, f, meta, v, immediate)
 		}
 	}
 	if beh == 0 {
@@ -867,7 +878,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 				return
 			}
 			if encodedScalarShape(width, rawMask) && !meta.noEncodedProof && !(f.loc == LocCookie && meta.cookieHead.transferExcluded(width, rawMask)) {
-				beh, tr = evalColdScalarProof(out, ragel.TrackRaw, f.loc == LocQuery || meta.container == httpForm, meta.container == httpJSON, f.loc == LocPath, rawMask, false)
+				beh, tr = w.cachedColdScalarProof(index, out, ragel.TrackRaw, f.loc == LocQuery || meta.container == httpForm, meta.container == httpJSON, f.loc == LocPath, rawMask, false)
 			}
 			if beh == 0 && meta.preHPPNamedBeh != 0 && width >= 6 && width <= 64 {
 				beh, tr = HTTPBehavior(meta.preHPPNamedBeh), ragel.TrackRaw
@@ -881,7 +892,9 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 					(rawMask[2]|rawMask[3]|viewMask[2]|viewMask[3]) == 0
 				if meta.filename && outHasUploadFilename(out, ragel.TrackRaw, rawMask) {
 					beh, tr = HTTPBehaviorFileUpload, ragel.TrackRaw
-				} else if maskHas(rawMask, '.') && (st.Freq['.'] >= 2 || st.RawTrim.LastByte == '.') {
+				} else if maskHas(rawMask, '.') && (st.Freq['.'] >= 2 || st.RawTrim.LastByte == '.') &&
+					(meta.filename || st.RawTrim.LastByte == '.' || st.RawTrim.TrailWS != 0 ||
+						outTailEdgeBits(out, ragel.TrackRaw)&(tailEdgeExec|tailEdgeUploadTail) != 0) {
 					if ff, ok := out.EvalPathName(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 512}, httpPathNameSpec); ok && isUploadFilenameAttack(ff, meta.filename) {
 						beh, tr = HTTPBehaviorFileUpload, ragel.TrackRaw
 					}
@@ -980,7 +993,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 				}
 				if !hasNorm && st.RawTrim.LeadWS == 0 && (st.RawTrim.FirstByte|32) == 'h' && maskHas(rawMask, '/') &&
 					outTailEdgeBits(out, ragel.TrackRaw)&tailEdgeExec == 0 && lexRaw&(1<<lexSemiDot) == 0 &&
-					outIsPublicHTTP(out, ragel.TrackRaw, st, acts, true, false) &&
+					w.isPublicHTTPOutput(index, out, ragel.TrackRaw, st, acts, true, false) &&
 					!outHasResourcePath(out, ragel.TrackRaw, rawMask, pasKey) {
 					return
 				}
@@ -994,7 +1007,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 					outTailEdgeBits(out, ragel.TrackRaw)&tailEdgeExec == 0 &&
 					outTailEdgeBits(out, ragel.TrackDecoded)&tailEdgeExec == 0 &&
 					lexView&(1<<lexSemiDot) == 0 &&
-					outIsPublicHTTP(out, ragel.TrackDecoded, st, acts, true, false) &&
+					w.isPublicHTTPOutput(index, out, ragel.TrackDecoded, st, acts, true, false) &&
 					!outHasResourcePath(out, ragel.TrackDecoded, &st.NormByteMask, pasKey) {
 					return
 				}
@@ -1003,7 +1016,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 				active&execHeader == 0 && lexRaw&(1<<lexUploadConfig) == 0 && lexView&(1<<lexUploadConfig) == 0 &&
 				outHasScalarProduct(out, ragel.TrackRaw, true) {
 				if !hasNorm {
-					if st.RawTrim.LeadWS == 0 && (st.RawTrim.FirstByte|32) == 'h' && outIsPublicHTTP(out, ragel.TrackRaw, st, acts, false, false) {
+					if st.RawTrim.LeadWS == 0 && (st.RawTrim.FirstByte|32) == 'h' && w.isPublicHTTPOutput(index, out, ragel.TrackRaw, st, acts, false, false) {
 						return
 					}
 					if meta.filename && outHasUploadFilename(out, ragel.TrackRaw, rawMask) {
@@ -1228,13 +1241,18 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			return HTTPBehaviorFileUpload, ragel.TrackRaw
 		}
 		rawVS := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
-		if df, ok := out.EvalDeclBlock(rawVS, httpConfigDirectiveSpec); ok && df.MatchedPairBits != 0 {
-			if excl, okE := out.MatchViewMask(rawVS, httpRuleDocExcludeMask); !okE || (excl[0]|excl[1]) == 0 {
-				return HTTPBehaviorFileUpload, ragel.TrackRaw
+		cgRaw, cgOK := outColdGateBits(out, ragel.TrackRaw)
+		if !cgOK || cgRaw&(1<<cgBitConfigDir) != 0 {
+			if df, ok := out.EvalDeclBlock(rawVS, httpConfigDirectiveSpec); ok && df.MatchedPairBits != 0 {
+				if excl, okE := out.MatchViewMask(rawVS, httpRuleDocExcludeMask); !okE || (excl[0]|excl[1]) == 0 {
+					return HTTPBehaviorFileUpload, ragel.TrackRaw
+				}
 			}
 		}
-		if b := outEvalWebConfigOrUploadExcerpt(out, rawVS); b != 0 {
-			return b, ragel.TrackRaw
+		if !cgOK || cgRaw&(1<<cgBitWebConfig|1<<cgBitUploadExcerpt) != 0 {
+			if b := outEvalWebConfigOrUploadExcerpt(out, rawVS, &st.RawByteMask); b != 0 {
+				return b, ragel.TrackRaw
+			}
 		}
 		if m.container == httpOpaque {
 			if m.plainText && !m.markdown && outHasResourcePath(out, ragel.TrackRaw, &st.RawByteMask, true) {
@@ -1266,15 +1284,20 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 		m.semanticValue() && !m.filename && !m.literal && !m.benignSerialized &&
 		st.NullBytes != 0 && !st.HasFences && isFullFieldScanMeta(width, f, m, st) {
 		rawVS := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
-		if af, ok := out.EvalArchiveContainer(rawVS, httpArchiveContainerSpec); ok {
-			if (af.IsTarUstar && (af.TarTypeFlag == '1' || af.TarTypeFlag == '2') && af.TarLinkNonEmpty) ||
-				af.ZipOverlap || af.ZipCDHMismatch || af.ZipHasDotDotEntry ||
-				(af.MaskBits[0] != 0 && (af.MaskBits[1] != 0 || af.MaskBits[2] != 0)) {
-				return HTTPBehaviorFileUpload, ragel.TrackRaw
+		cgRaw, cgOK := outColdGateBits(out, ragel.TrackRaw)
+		if !cgOK || cgRaw&(1<<cgBitArchive) != 0 {
+			if af, ok := out.EvalArchiveContainer(rawVS, httpArchiveContainerSpec); ok {
+				if (af.IsTarUstar && (af.TarTypeFlag == '1' || af.TarTypeFlag == '2') && af.TarLinkNonEmpty) ||
+					af.ZipOverlap || af.ZipCDHMismatch || af.ZipHasDotDotEntry ||
+					(af.MaskBits[0] != 0 && (af.MaskBits[1] != 0 || af.MaskBits[2] != 0)) {
+					return HTTPBehaviorFileUpload, ragel.TrackRaw
+				}
 			}
 		}
-		if b := outEvalWebConfigOrUploadExcerpt(out, rawVS); b != 0 {
-			return b, ragel.TrackRaw
+		if !cgOK || cgRaw&(1<<cgBitWebConfig|1<<cgBitUploadExcerpt) != 0 {
+			if b := outEvalWebConfigOrUploadExcerpt(out, rawVS, &st.RawByteMask); b != 0 {
+				return b, ragel.TrackRaw
+			}
 		}
 	}
 	if width < 3 || width > maxProofBytes || !wholeScalarFieldMeta(width, f, m, st) {
@@ -1327,7 +1350,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			}
 			if isJSON && !w.legacyJSONStrings && width <= 2*maxProofBytes && maskHas(&st.RawByteMask, '\\') {
 				jvs := ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 2 * maxProofBytes}
-				if b := outEvalWebConfigOrUploadExcerpt(out, jvs); b != 0 {
+				if b := outEvalWebConfigOrUploadExcerpt(out, jvs, nil); b != 0 {
 					return b, ragel.TrackDecoded
 				}
 				if b, tr := evalStructuredColdProofView(out, jvs, ragel.TrackDecoded, &st.RawByteMask, f, m, st, false, true, true); b != 0 {
@@ -1412,7 +1435,11 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			st.HighBytes == 0 && st.NormHighBytes == 0 &&
 			(st.NormByteMask[0]&(1<<'\r'|1<<'\n'|1<<0x1b|1<<8|1<<'\f'|1<<'\v'|1<<'<'|1<<'>'|1<<'\''|1<<'"')) == 0 &&
 			(st.NormByteMask[1]&(1<<(0x60&63)|1<<('{'-64)|1<<('}'-64)|1<<('\\'-64))) == 0 &&
-			isCookie && isZeroOrMorphClean &&
+			isZeroOrMorphClean &&
+			(isCookie || ((f.loc == LocQuery || f.loc == LocBody) && st.SingleLayerURL && !isJSON && !maskHas(&st.RawByteMask, '\\') &&
+				!(maskHas(&st.NormByteMask, '&') && maskHas(&st.NormByteMask, ' ')) &&
+				!isPureBase64Mask(&st.NormByteMask) && !isPureBase64Mask(&st.RawByteMask) &&
+				!scalarCueMask(st.NormLen, st.NormTrim, &st.NormByteMask, 0))) &&
 			outTailEdgeBits(out, ragel.TrackRaw)&tailEdgeExec == 0 &&
 			outTailEdgeBits(out, ragel.TrackDecoded)&tailEdgeExec == 0 &&
 			outLexBits(out, ragel.TrackDecoded)&(1<<lexSemiDot|1<<lexUploadConfig|1<<lexServerScript|1<<lexCmdRecordDanger|1<<lexHeaderSpoof) == 0 &&
@@ -1425,7 +1452,13 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 	// for all non-clean carriers (including non-clean headers such as User-Agent).
 	beh, tr := evalStructuredColdProof(out, activeTr, f, m, st, isForm, isJSON)
 	if beh == 0 && hasNorm && activeTr != ragel.TrackRaw {
-		beh, tr = evalStructuredColdProof(out, ragel.TrackRaw, f, m, st, isForm, isJSON)
+		const rawStructExtra0 = (1 << '\b') | (1 << '\v') | (1 << '\f') | (1 << '\n') | (1 << '\r') | (1 << '<') | (1 << '(') | (1 << '=') | (1 << ':') | (1 << '.') | (1 << '\'') | (1 << '"') | (1 << ' ') | (1 << '\t')
+		const rawStructExtra1 = (1 << ('{' - 64)) | (1 << ('[' - 64)) | (1 << ('\\' - 64)) | (1 << ('`' - 64))
+		rm, nm := &st.RawByteMask, &st.NormByteMask
+		if (rm[0]&^nm[0])&rawStructExtra0 != 0 || (rm[1]&^nm[1])&rawStructExtra1 != 0 || (rm[2]&^nm[2]) != 0 || (rm[3]&^nm[3]) != 0 ||
+			(isJSON && maskHas(rm, '\\')) || m.filename || (maskHas(rm, '%') && (maskHas(rm, '.') || st.NormHighBytes > 0)) {
+			beh, tr = evalStructuredColdProof(out, ragel.TrackRaw, f, m, st, isForm, isJSON)
+		}
 	}
 	mayScalarProof := isPath || st.URLEncBytes > 0 || st.QueryPlusDecoded || (isForm && maskHas(&st.RawByteMask, '+')) || maskHas(&st.RawByteMask, '%') ||
 		st.Backslashes > 0 || st.HighBytes > 0 || (hasNorm && st.NormHighBytes > 0) ||
@@ -1435,11 +1468,11 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 		lexRaw&(1<<lexUploadConfig|1<<lexServerScript|1<<lexObjTmplDanger|1<<lexCmdRecordDanger|1<<lexHeaderSpoof|1<<lexQueryOp) != 0 ||
 		(hasNorm && outLexBits(out, ragel.TrackDecoded)&(1<<lexUploadConfig|1<<lexServerScript|1<<lexObjTmplDanger|1<<lexCmdRecordDanger|1<<lexHeaderSpoof|1<<lexQueryOp) != 0)
 	if beh == 0 && mayScalarProof {
-		beh, tr = evalColdScalarProof(out, activeTr, isForm, isJSON, isPath, activeMask, false)
+		beh, tr = w.cachedColdScalarProof(index, out, activeTr, isForm, isJSON, isPath, activeMask, false)
 	}
 	if beh == 0 && mayScalarProof && hasNorm && activeTr != ragel.TrackRaw &&
 		(st.URLEncBytes > 0 || st.Backslashes > 0 || st.HighBytes > 0 || maskHas(&st.RawByteMask, '%')) {
-		beh, tr = evalColdScalarProof(out, ragel.TrackRaw, isForm, isJSON, isPath, &st.RawByteMask, false)
+		beh, tr = w.cachedColdScalarProof(index, out, ragel.TrackRaw, isForm, isJSON, isPath, &st.RawByteMask, false)
 	}
 	if beh == 0 && isForm && st.URLEncBytes > 0 && lexRaw&(1<<lexPct25) != 0 && width <= 128 {
 		sp := ragel.SplitTailSpec{

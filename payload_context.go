@@ -32,7 +32,8 @@ func (m *docContextModule) contextPrefixes(b *ragel.Builder) {
 	id := b.RegisterTrackState("qualified_label", false, func() ragel.TrackState {
 		return &qualifiedLabel{flag: f.qualifiedLabel}
 	})
-	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) }, "[%")
+	m.spec.subs.qualifiedLabel = id
+	b.OnPrefixTrackGuarded(ragel.PrefixSOI, ragel.TrackMaskAll, false, ragel.PrefixGuard{SkipSub: id, HasSkipSub: true}, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) }, "[%")
 	f.standaloneSQL = b.Flag("leading_sql_statement")
 	f.leadingMarkup = b.Flag("leading_markup")
 	f.leadingComment = b.Flag("leading_comment")

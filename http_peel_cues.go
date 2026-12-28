@@ -374,7 +374,7 @@ var islandTrackClassifier = func() *ragel.TrackClassifier {
 
 func registerRegionLiterals(b *ragel.Builder) {
 	b.ObserveMask(peelDictionary)
-	b.ObserveMasks(fieldLexMask, businessVetoTerms.LiteralMask, scannerUserAgents.LiteralMask)
+	b.ObserveMasks(fieldLexMask, fieldColdGateMask, httpScalarProofMask, businessVetoTerms.LiteralMask, scannerUserAgents.LiteralMask)
 	if err := b.ObserveAnchors(fieldplan.Leads()); err != nil {
 		panic(err)
 	}

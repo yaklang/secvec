@@ -15,10 +15,8 @@ func (m *docContextModule) entityRecords(b *ragel.Builder) {
 	id := b.RegisterTrackState("entity_record", false, func() ragel.TrackState {
 		return &entityRecordState{flag: f}
 	})
-	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
-		if c.TrackLen() <= maxEntityRecord {
-			c.EnterSubMachine(id)
-		}
+	b.OnPrefixTrackGuarded(ragel.PrefixSOI, ragel.TrackMaskRaw, false, ragel.PrefixGuard{MaxLen: maxEntityRecord}, func(c *ragel.ActionCtx) {
+		c.EnterSubMachine(id)
 	}, "{&quot;")
 }
 

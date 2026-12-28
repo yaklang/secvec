@@ -71,52 +71,64 @@ type fieldProjectionDemand struct {
 	choice                       projectionChoice
 }
 
-func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, st *ragel.StreamStats, keep bool, late *pendingSpectrum, allowRefocus bool) (ragel.RegionOutput, *ragel.StreamStats) {
+func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, st *ragel.StreamStats, keep bool, late *pendingSpectrum, allowRefocus, resumeDraft bool) (ragel.RegionOutput, *ragel.StreamStats) {
 	e, r := w.engine, &w.rankOutput
 	plan := e.valuePlan()
 	n := out.Width()
 	acts := out.Actions()
-	in := rankInput{out, st, acts, out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Coordinates(), out.Narrowing(), keep}
-	if !allowRefocus && !w.refocus && w.audit.contentMin() == 0 && !featureplan.Eager {
-		fx := w.fieldEffectsOutput(i, out)
-		choice := resolveMorphology(st, fx, n, w.decodeLimit(), acts)
-		settled := choice != 0
-		if settled && !choice.complete() {
-			var avail bool
-			settled, avail = corroborateMorphologyOutput(out, acts, in.narrowing, plan.flags, plan.regs,
-				choice&projectWordOnly != 0, choice&needRawDocument != 0, choice&needDerivedDocument != 0,
-				choice&needNarrowing != 0, choice&needRawClassical != 0, choice&needDerivedClassical != 0)
-			settled = settled && avail
-		}
-		if settled {
-			r.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
-			r.summary = segmentSummary{}
-			r.prepare(choice, st, fx, rankedEntropy(out, st), late)
-			return out, st
-		}
-	}
-	plan.open(r, &in, n, false)
-	if n == 0 {
-		r.seal()
-		return out, st
-	}
-	var ans documentAnswers
-	if !r.draft.context.empty() {
-		ans = resolveDocumentAnswers(in.acts, plan.flags, plan.ids, r.draft.context, st.HasDecoded)
-	}
-	plan.bind(r, &in, &w.embed.operators, ans)
-	if allowRefocus && r.draft.frame.allowsFocus() {
-		if subOut, ok := out.RefocusedOutput(); ok {
-			if subSt := subOut.BorrowStats(); subSt != nil {
-				w.resetPostC99Cache(i)
-				w.refocused++
-				out, st = subOut, subSt
-				r.draft.frame.width = subOut.Width()
-				in = rankInput{out, st, out.Actions(), out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Coordinates(), out.Narrowing(), keep}
+	in := rankInput{w: w, index: i, out: out, stats: st, acts: acts, terms: out.Literals(ragel.TrackRaw), normalized: out.Literals(ragel.TrackDecoded), coords: out.Coordinates(), keep: keep}
+	if !(resumeDraft && !allowRefocus) {
+		if !allowRefocus && !w.refocus && w.audit.contentMin() == 0 && !featureplan.Eager {
+			fx := w.fieldEffectsOutput(i, out)
+			choice := resolveMorphology(st, fx, n, w.decodeLimit(), acts)
+			settled := choice != 0
+			if settled && !choice.complete() {
+				var narr ragel.NarrowingFacts
+				if choice&needNarrowing != 0 {
+					narr = out.Narrowing()
+				}
+				var avail bool
+				settled, avail = w.corroborateMorphologyOutput(i, out, acts, narr, plan.flags, plan.regs, plan.subs,
+					choice&projectWordOnly != 0, choice&needRawDocument != 0, choice&needDerivedDocument != 0,
+					choice&needNarrowing != 0, choice&needRawClassical != 0, choice&needDerivedClassical != 0)
+				settled = settled && avail
+			}
+			if settled {
+				out.EnsureSpectrum()
+				r.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+				r.summary = segmentSummary{}
+				r.prepare(choice, st, fx, rankedEntropy(out, st), late)
+				return out, st
 			}
 		}
+		out.EnsureSpectrum()
+		plan.open(r, &in, n, false)
+		if n == 0 {
+			r.seal()
+			return out, st
+		}
+		var ans documentAnswers
+		if !r.draft.context.empty() {
+			ans = resolveDocumentAnswers(in.acts, plan.flags, plan.ids, r.draft.context, st.HasDecoded)
+		}
+		plan.bind(r, &in, &w.embed.operators, ans)
+		if allowRefocus && r.draft.frame.allowsFocus() {
+			if subOut, ok := out.RefocusedOutput(); ok {
+				if subSt := subOut.BorrowStats(); subSt != nil {
+					subOut.EnsureSpectrum()
+					if late != nil {
+						late.deferred = subOut.DeferredSketch()
+					}
+					w.resetPostC99Cache(i)
+					w.refocused++
+					out, st = subOut, subSt
+					r.draft.frame.width = subOut.Width()
+					in = rankInput{w: w, index: i, out: out, stats: st, acts: out.Actions(), terms: out.Literals(ragel.TrackRaw), normalized: out.Literals(ragel.TrackDecoded), coords: out.Coordinates(), keep: keep}
+				}
+			}
+		}
+		plan.emit(r, &in, rankedEntropy(out, st), late)
 	}
-	plan.emit(r, &in, rankedEntropy(out, st), late)
 	if r.draft.phase == rankClosedWitness {
 		r.seal()
 	} else if r.draft.phase == rankWitness {
@@ -124,7 +136,7 @@ func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, s
 		plan.afterWitness(r, &in, late)
 	}
 	if r.draft.phase == rankDocument {
-		doc := resolveRankDocumentScores(in.acts, plan.regs, r.draft.frame.decoded, st.Freq[0] == 0, r.draft.frame.width, st.NormLen, r.view.urlEncBytes, r.draft.frame.mayUseConfig(plan.ids, &r.value), r.draft.frame.act.cleanSystemd)
+		doc := resolveRankDocumentScores(in.out, in.acts, plan.regs, plan.subs, r.draft.frame.decoded, st.Freq[0] == 0, r.draft.frame.width, st.NormLen, r.view.urlEncBytes, r.draft.frame.mayUseConfig(plan.ids, &r.value), r.draft.frame.act.cleanSystemd)
 		plan.close(r, &in, doc, late)
 	}
 	return out, st
@@ -208,17 +220,12 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 	}
 	e := w.engine
 	plan := e.valuePlan()
-	if w.rankObserved(out, &d, plan, &w.embed.operators) {
-		return
-	}
 	st := out.BorrowStats()
-	if d.shape != 0 {
-		w.commitSparsePrefixOutput(i, out, st, d.header, d.shape, d.fit)
-		return
-	}
 	acts := out.Actions()
-	w.populatePostScanRoleMeta(i, out)
-	if d.step.Stage == fielddecision.FieldInspect {
+	populatedMeta := false
+	if d.step.Stage == fielddecision.FieldInspect && d.shape == 0 && !d.hit {
+		w.populatePostScanRoleMeta(i, out)
+		populatedMeta = true
 		if m.copies == 0 {
 			if shape, fit, ok := w.admitSparseLayoutOutput(i, out, st, acts, d.step); ok {
 				w.commitSparsePrefixOutput(i, out, st, d.header, shape, fit)
@@ -229,6 +236,16 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 			return
 		}
 	}
+	if w.rankObserved(out, &d, plan, &w.embed.operators) {
+		return
+	}
+	if d.shape != 0 {
+		w.commitSparsePrefixOutput(i, out, st, d.header, d.shape, d.fit)
+		return
+	}
+	if !populatedMeta {
+		w.populatePostScanRoleMeta(i, out)
+	}
 	w.embed.keepTypeEvidence = m.quotedRecord && !w.legacyJSONStrings && !m.accountedTypes(st, acts, e.ids.deserJavaJSON)
 	if w.refocus && w.content.mode != ContentOff {
 		w.content.beforeRefocus = describeViewsOutput(e, out, st, w.decodeLimit(), w.content.mode)
@@ -237,7 +254,7 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 	v := &rank.value
 	projection := &rank.spectrum
 	var pending *pendingSpectrum
-	if w.delaySpectrum && (d.header == nil || w.deferRawSketch) {
+	if w.delaySpectrum {
 		pending = projection
 	}
 	var summary segmentSummary
@@ -250,11 +267,13 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 		}
 		w.embed.cv = rank.view
 	} else {
-		*projection = pendingSpectrum{}
-		if pending != nil && w.deferRawSketch && out.Width() >= 5 && out.Width() <= maxPackedRegion {
-			pending.deferred = out.DeferredSketch()
+		if !d.started {
+			*projection = pendingSpectrum{}
+			if pending != nil {
+				pending.deferred = out.DeferredSketch()
+			}
 		}
-		out, st = w.projectRegionRank(i, out, st, w.embed.keepTypeEvidence, pending, w.refocus)
+		out, st = w.projectRegionRank(i, out, st, w.embed.keepTypeEvidence, pending, w.refocus, d.started)
 		acts = out.Actions()
 		w.embed.witness, w.embed.cv = rank.witness, rank.view
 		summary = rank.summary

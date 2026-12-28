@@ -6,6 +6,8 @@ import "github.com/yaklang/minirehs/ragel"
 
 func registerRegionSketch(*ragel.Builder, *embedRulesSpec) {}
 
+func registerRegionEOFGuards(*ragel.Builder, *embedRulesSpec) {}
+
 func registerHTTPPeelCues(*ragel.Builder, *payloadFlagIDs) {}
 
 func registerRegionLiterals(*ragel.Builder) {}

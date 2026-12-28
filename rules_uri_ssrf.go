@@ -138,17 +138,24 @@ func (m *uriSSRFModule) Register(b *ragel.Builder) {
 	wordByteMask := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 	openAuthPrevMask := ragel.BuildByteSetMask("=\"' \t<(")
 
+	const uriAuthCaptureSlots = 16
 	first := b.Reg("uri_authority_end")
+	for i := 1; i < uriAuthCaptureSlots; i++ {
+		b.Reg("uri_authority_end_slot")
+	}
+	count := b.Reg("uri_authority_count")
 	m.spec.regs.uriAuthorityEnd = first
+	m.spec.regs.uriAuthorityCount = count
 	subs.uriAuth = b.RegisterTrackState("uri_auth_lex", true, func() ragel.TrackState {
-		return &uriAuthTrackState{spec: m.spec, first: first}
+		return &uriAuthTrackState{spec: m.spec, first: first, count: count}
 	})
 	subs.uriRedir = b.RegisterTrackState("uri_redir_lex", true, func() ragel.TrackState {
 		return &uriRedirTrackState{spec: m.spec}
 	})
 
-	// The register stores one separator per track. Multiple separators
-	// need the preceding span closed in action order.
+	// Capture up to uriAuthCaptureSlots separator offsets natively in C99
+	// registers without yielding to Go. Overflowing tracks and backslash seeds
+	// drain the captured window in exact action order before continuing.
 	observe := func(seed bool) func(*ragel.ActionCtx) {
 		return func(ctx *ragel.ActionCtx) {
 			u := ctx.TrackState(subs.uriAuth).(*uriAuthTrackState)
@@ -157,8 +164,8 @@ func (m *uriSSRFModule) Register(b *ragel.Builder) {
 		}
 	}
 	// "://" and "//" never end with '\\', so pending() always has seed=false.
-	b.CaptureEndOrCall(first, b.GuardPrevInSet(wordByteMask, b.Lit("://")), observe(false))
-	b.CaptureEndOrCall(first, b.GuardPrevBoundary(openAuthPrevMask, b.Lit("//")), observe(false))
+	b.CaptureEndsOrCall(first, count, uriAuthCaptureSlots, b.GuardPrevInSet(wordByteMask, b.Lit("://")), observe(false))
+	b.CaptureEndsOrCall(first, count, uriAuthCaptureSlots, b.GuardPrevBoundary(openAuthPrevMask, b.Lit("//")), observe(false))
 	b.OnMatch(ciLitGroup(b, "http:\\", "http:/\\", "https:\\", "https:/\\"), observe(true))
 }
 
@@ -200,7 +207,9 @@ type uriAuthTrackState struct {
 	// Only the bounded host spelling is retained on the track. No input is borrowed.
 	spelling     [256]byte
 	first        ragel.RegID
+	count        ragel.RegID
 	spec         *embedRulesSpec
+	drained      int
 	start        int
 	active, seed bool
 	direct       bool
@@ -208,6 +217,7 @@ type uriAuthTrackState struct {
 }
 
 func (u *uriAuthTrackState) Reset() {
+	u.drained = 0
 	u.start = 0
 	u.active, u.seed = false, false
 	u.direct, u.qualified = false, false
@@ -217,15 +227,20 @@ func (u *uriAuthTrackState) EOFOnly() bool                    { return true }
 func (u *uriAuthTrackState) Step(*ragel.ActionCtx, byte) bool { return false }
 
 func (u *uriAuthTrackState) pending(ctx *ragel.ActionCtx) {
-	if end := ctx.Reg(u.first); !u.active && end > 0 {
-		u.begin(ctx, int(end), false)
+	cnt := int(ctx.Reg(u.count))
+	for u.drained < cnt {
+		end := int(ctx.Reg(u.first + ragel.RegID(u.drained)))
+		u.drained++
+		if end > 0 {
+			u.begin(ctx, end, false)
+		}
 	}
 }
 func (u *uriAuthTrackState) begin(ctx *ragel.ActionCtx, end int, seed bool) {
 	live := u.active && u.consume(ctx, end-1)
-	u.Reset()
-	u.active = true
 	u.start = end
+	u.active = true
+	u.direct, u.qualified = false, false
 	if live {
 		u.start--
 	}

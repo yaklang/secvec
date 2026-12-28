@@ -644,7 +644,7 @@ func testMorphology(w *HTTPRegionWorkspace, b []byte, v *PVec2x, p *pendingSpect
 			return
 		}
 		if !c.complete() {
-			s, avail := corroborateMorphologyOutput(out, acts, out.Narrowing(), &e.flags, &e.regs,
+			s, avail := corroborateMorphologyOutput(out, acts, out.Narrowing(), &e.flags, &e.regs, &e.subs,
 				c&projectWordOnly != 0, c&needRawDocument != 0, c&needDerivedDocument != 0,
 				c&needNarrowing != 0, c&needRawClassical != 0, c&needDerivedClassical != 0)
 			if !(s && avail) {

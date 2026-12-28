@@ -10,6 +10,7 @@ type rankPlan struct {
 	flags       *payloadFlagIDs
 	slots       *payloadSlotIDs
 	regs        *payloadRegIDs
+	subs        *payloadSubIDs
 	ids         *payloadChainIDs
 	independent *[ragel.FlagWords]uint64
 	count       int
@@ -38,6 +39,8 @@ type rankDraft struct {
 // Rebind the current view at each phase. A phase cannot retain a lane,
 // a pointer to the caller's statistics copy, or an input spelling.
 type rankInput struct {
+	w                 *HTTPRegionWorkspace
+	index             int
 	out               ragel.RegionOutput
 	stats             *ragel.StreamStats
 	acts              ragel.ActionFacts
@@ -85,7 +88,7 @@ func (p rankPlan) emit(r *rankedProjection, in *rankInput, h float64, late *pend
 	if q.coordinates(&pi, p.slots, h, sum, &r.value, late) {
 		if !mayHaveGhostBits(st.RawByteMask) && st.BytesTotal == q.width {
 			if !in.acts.Available(ragel.TrackRaw) || observedTerms(in.terms).classical(st.BytesTotal, &st.RawTrim, &st.RawByteMask, classicalExclusions(in.acts, ragel.TrackRaw, p.flags)) {
-				if resolveClosedWitnessOutput(in.out, in.acts, p.flags, &r.witness) {
+				if resolveClosedWitnessOutput(in.w, in.index, in.out, in.acts, p.flags, &r.witness) {
 					r.seal()
 					return
 				}
@@ -100,7 +103,11 @@ func (p rankPlan) emit(r *rankedProjection, in *rankInput, h float64, late *pend
 	if q.wantsWitness(sum) {
 		r.draft.need = p.requestWitness(in, q.width)
 		if r.draft.need != 0 {
-			if resolveRankWitnessOutput(in.out, in.acts, in.narrowing, p.flags, &r.witness,
+			var narr ragel.NarrowingFacts
+			if r.draft.need&needNarrowing != 0 {
+				narr = in.out.Narrowing()
+			}
+			if resolveRankWitnessOutput(in.w, in.index, in.out, in.acts, narr, p.flags, &r.witness,
 				st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(st, q.width),
 				r.draft.need&needNarrowing != 0, r.draft.need&needRawClassical != 0, r.draft.need&needDerivedClassical != 0) {
 				q.consumeWitness(&r.witness, &r.value, &r.summary, st)
@@ -145,7 +152,7 @@ func (p rankPlan) afterWitness(r *rankedProjection, in *rankInput, late *pending
 				r.draft.phase = rankDocument
 				return
 			}
-			doc = resolveRankDocumentScores(in.acts, p.regs, q.decoded, st.Freq[0] == 0, q.width, st.NormLen, r.view.urlEncBytes, q.mayUseConfig(p.ids, &r.value), q.act.cleanSystemd)
+			doc = resolveRankDocumentScores(in.out, in.acts, p.regs, p.subs, q.decoded, st.Freq[0] == 0, q.width, st.NormLen, r.view.urlEncBytes, q.mayUseConfig(p.ids, &r.value), q.act.cleanSystemd)
 		} else if q.act.cleanSystemd && q.mayUseConfig(p.ids, &r.value) {
 			doc.log = .94
 		}
@@ -163,12 +170,12 @@ func (r *rankedProjection) seal() {
 	r.draft.phase = rankComplete
 }
 
-func (p rankPlan) project(r *rankedProjection, out ragel.RegionOutput, st *ragel.StreamStats, columns *operatorColumns, keepTypes bool, late *pendingSpectrum) (started bool) {
+func (p rankPlan) project(w *HTTPRegionWorkspace, index int, r *rankedProjection, out ragel.RegionOutput, st *ragel.StreamStats, columns *operatorColumns, keepTypes bool, late *pendingSpectrum) (started bool) {
 	a := out.Actions()
 	if out.Width() != st.BytesTotal || st.BytesTotal == 0 || !a.Available(ragel.TrackRaw) || st.HasDecoded && !a.Available(ragel.TrackDecoded) || st.B64Len > 0 && !a.Available(ragel.TrackBase64) {
 		return false
 	}
-	in := rankInput{out, st, a, out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Coordinates(), out.Narrowing(), keepTypes}
+	in := rankInput{w: w, index: index, out: out, stats: st, acts: a, terms: out.Literals(ragel.TrackRaw), normalized: out.Literals(ragel.TrackDecoded), coords: out.Coordinates(), keep: keepTypes}
 	p.open(r, &in, st.BytesTotal, false)
 	var ans documentAnswers
 	if !r.draft.context.empty() {

@@ -44,7 +44,7 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 	}
 	r.n, r.packed, r.sum = uint16(p.n), packed, uint8(sum)
 	// Large reductions must finish before the lane is recycled.
-	if !p.deferred.Matches(p.normalized) || !p.deferred.Keep(&r.kept) {
+	if !p.deferred.KeepView(&r.kept, p.normalized) {
 		projectViewSketch(v, st, p.normalized, nil, p)
 	}
 	return true

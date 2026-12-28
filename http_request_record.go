@@ -68,11 +68,27 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 	tr := ragel.TrackRaw
 	switch {
 	case (f.loc == LocQuery || m.container == httpForm) && (st.URLEncBytes != 0 || st.QueryPlusDecoded):
+		if st.HasDecoded && st.NestedLayers <= 1 && !maskHas(&st.NormByteMask, '%') {
+			cgRaw, okR := outColdGateBits(out, ragel.TrackRaw)
+			cgDec, okD := outColdGateBits(out, ragel.TrackDecoded)
+			if okR && okD && (cgRaw|cgDec)&(1<<cgBitReqRecord) == 0 {
+				return
+			}
+		}
 		vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxProofBytes}
 		tr = ragel.TrackDecoded
 	case m.container == httpJSON && (st.Backslashes > 0 || maskHas(&st.RawByteMask, '\\')) && !w.legacyJSONStrings:
+		if !maskHas(&st.RawByteMask, '\n') && !maskHas(&st.RawByteMask, '\r') &&
+			!maskHas(&st.NormByteMask, '\n') && !maskHas(&st.NormByteMask, '\r') &&
+			!maskHas(&st.RawByteMask, ':') && outLexBits(out, ragel.TrackRaw)&(1<<lexEscLF) == 0 {
+			return
+		}
 		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 3 * maxProofBytes}
 		tr = ragel.TrackDecoded
+	default:
+		if cgRaw, okR := outColdGateBits(out, ragel.TrackRaw); okR && cgRaw&(1<<cgBitReqRecord) == 0 {
+			return
+		}
 	}
 	rf, ok := out.EvalRequestRecordView(vs, ragel.RequestLine, httpReqRecordEvalSpec)
 	if !ok && vs.Kind == ragel.ViewPercent {

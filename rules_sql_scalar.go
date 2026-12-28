@@ -28,7 +28,7 @@ func sqlFragmentCandidate(c *ragel.ActionCtx, quotedNameSOI ragel.FlagID) bool {
 		return n <= 8192 && m[0]&quote != 0 && m[0]&stop != 0 && m[0]&(1<<'=') != 0 && isASCIIAlphaByte(p0)
 	}
 	if m[2]|m[3] == 0 && (c.Track() != ragel.TrackDecoded || c.Stats().EvasionUnicodeHits == 0) {
-		if c.HasFlag(quotedNameSOI) &&
+		if (!valid || p0 == '\'' || p0 == '"') && c.ClassifyTrackPrefix(sqlQuotedNameSOIPlan, 2) != 0 &&
 			(c.Track() != ragel.TrackDecoded || c.Stats().CommentHits == 0 || c.Stats().URLEncBytes == 0) {
 			return false
 		}

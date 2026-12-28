@@ -154,7 +154,7 @@ type httpValueSlot struct {
 }
 
 func (e *payloadRulesEngine) valuePlan() rankPlan {
-	return rankPlan{&e.flags, &e.slots, &e.regs, &e.ids, &e.primitiveFlags, e.prog.NumChains()}
+	return rankPlan{&e.flags, &e.slots, &e.regs, &e.subs, &e.ids, &e.primitiveFlags, e.prog.NumChains()}
 }
 
 func (s *httpValueScratch) reserve(slot int, risk float32) int {

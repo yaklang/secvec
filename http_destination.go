@@ -374,7 +374,13 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 		}
 		rv, ok := out.EvalReferenceView(vs, destinationSyntax, opts)
 		if !ok {
+			if w.postCache.index == index && (vs.Kind == ragel.ViewRaw || vs.Kind == ragel.ViewDecoded) && viewTr <= ragel.TrackDecoded {
+				w.postCache.pubHTTP[viewTr] = 1
+			}
 			return
+		}
+		if w.postCache.index == index && (vs.Kind == ragel.ViewRaw || vs.Kind == ragel.ViewDecoded) && viewTr <= ragel.TrackDecoded {
+			w.postCache.pubHTTP[viewTr] = pubHTTPStateFromRef(rv)
 		}
 		if !haveRV && rv.HostHash != 0 {
 			rvBest, haveRV = rv, true
@@ -395,13 +401,18 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 		}
 	} else {
 		tryView(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxProofBytes}, ragel.TrackRaw)
+		checkedDecoded := false
 		if beh == 0 && st.HasDecoded && !m.truncated && st.NormLen > 0 {
 			tryView(ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 3 * maxProofBytes}, ragel.TrackDecoded)
+			checkedDecoded = true
 		}
 		if beh == 0 && (st.URLEncBytes > 0 || maskHas(&st.RawByteMask, '%')) && width <= 3*maxNumericView {
-			tryView(ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctLitUTF8, MaxBytes: 3 * maxNumericView}, ragel.TrackDecoded)
-			if beh == 0 && urlCarrier {
-				tryView(ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxNumericView}, ragel.TrackDecoded)
+			sameSingleASCII := checkedDecoded && st.SingleLayerURL && st.HighBytes == 0 && st.NormHighBytes == 0 && !maskHas(&st.NormByteMask, '%') && !maskHas(&st.RawByteMask, '+')
+			if !sameSingleASCII {
+				tryView(ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctLitUTF8, MaxBytes: 3 * maxNumericView}, ragel.TrackDecoded)
+				if beh == 0 && urlCarrier && maskHas(&st.RawByteMask, '+') {
+					tryView(ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxNumericView}, ragel.TrackDecoded)
+				}
 			}
 		}
 	}

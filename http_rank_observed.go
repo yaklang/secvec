@@ -81,7 +81,7 @@ func (w *HTTPRegionWorkspace) needsBroadScreening() bool {
 // sparse. Prove exclusion of every role-specific sparse exception first.
 // For a decoded field the active width, not the wire width, controls the
 // one-byte, structured and metadata exceptions.
-func (w *HTTPRegionWorkspace) requiredRank(loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats) bool {
+func (w *HTTPRegionWorkspace) requiredRank(out ragel.RegionOutput, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats) bool {
 	if w.ranker == nil || m.component != httpValueOnly || m.identifier || m.filename || m.fileContent {
 		return false
 	}
@@ -107,7 +107,7 @@ func (w *HTTPRegionWorkspace) requiredRank(loc ParamLocation, m *httpFieldMeta, 
 	default:
 		return false
 	}
-	return w.ranker.mayExceedZeroSignalBand0(st)
+	return w.ranker.mayExceedZeroSignalBand0(out, st)
 }
 
 // After a committed alert the remaining observer owns only resource
@@ -198,7 +198,7 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		return false
 	}
 	if inspect {
-		if !w.requiredRank(loc, m, st) {
+		if !w.requiredRank(out, loc, m, st) {
 			return false
 		}
 		d.step.Stage = fielddecision.FieldProject
@@ -207,7 +207,11 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 	choice := resolveMorphology(st, fx, out.Width(), w.decodeLimit(), acts)
 	d.selected, d.choice = true, choice
 	if choice != 0 && !choice.complete() {
-		settled, avail := corroborateMorphologyOutput(out, acts, out.Narrowing(), &w.engine.flags, &w.engine.regs,
+		var narr ragel.NarrowingFacts
+		if choice&needNarrowing != 0 {
+			narr = out.Narrowing()
+		}
+		settled, avail := w.corroborateMorphologyOutput(i, out, acts, narr, &w.engine.flags, &w.engine.regs, &w.engine.subs,
 			choice&projectWordOnly != 0, choice&needRawDocument != 0, choice&needDerivedDocument != 0,
 			choice&needNarrowing != 0, choice&needRawClassical != 0, choice&needDerivedClassical != 0)
 		if !avail {
@@ -221,19 +225,18 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 	r := &w.rankOutput
 	r.spectrum = pendingSpectrum{}
 	var pending *pendingSpectrum
-	if w.delaySpectrum && (d.header == nil || w.deferRawSketch) {
+	if w.delaySpectrum {
 		pending = &r.spectrum
-		if w.deferRawSketch && st.BytesTotal >= 5 && st.BytesTotal <= maxPackedRegion {
-			pending.deferred = out.DeferredSketch()
-		}
+		pending.deferred = out.DeferredSketch()
 	}
+	out.EnsureSpectrum()
 	var risk float32
 	if choice != 0 {
 		r.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
 		r.prepare(choice, st, fx, rankedEntropy(out, st), pending)
 	} else {
 		keep := m.quotedRecord && !w.legacyJSONStrings && !m.accountedTypes(st, out.Actions(), plan.ids.deserJavaJSON)
-		if !plan.project(r, out, st, cols, keep, pending) {
+		if !plan.project(w, i, r, out, st, cols, keep, pending) {
 			return false
 		}
 		if r.draft.phase != rankComplete {

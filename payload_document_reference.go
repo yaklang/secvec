@@ -66,15 +66,15 @@ func (m *docContextModule) documentCitations(b *ragel.Builder) {
 		d.at[d.n] = uint16(i)
 		d.n++
 	}
-	b.OnMatch(b.Lit("$(which "), record)
-	b.OnMatch(b.LitI("case when "), record)
-	b.OnMatch(b.LitI("select"), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardNotInFence(b.Lit("$(which "))), record)
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardNotInFence(b.LitI("case when "))), record)
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardNotInFence(b.GuardChainUnfencedHit(m.spec.ids.sqlSelectFrom, b.LitI("select")))), func(c *ragel.ActionCtx) {
 		if c.Track() == ragel.TrackRaw && !c.InCodeFence() {
 			d := c.TrackState(doc).(*docContextTrackState)
 			d.citations.query.observe(c.Scratch(), d.spec.ids.sqlSelectFrom, c.MatchStart())
 		}
 	})
-	b.OnMatch(b.Lit("}}}\""), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardNotInFence(b.Lit("}}}\""))), func(c *ragel.ActionCtx) {
 		if c.Track() != ragel.TrackRaw || c.InCodeFence() || !formatArgument(c.Lookbehind(40)) {
 			return
 		}

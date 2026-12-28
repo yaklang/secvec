@@ -100,9 +100,7 @@ func (r *httpRules) registerContent(b *ragel.Builder) {
 	f.bodyFormDisp = b.Flag("hw_body_form_disp")
 	b.RuleFlag(f.bodyFormDisp, b.LitI("content-disposition: form-data"))
 	f.bodyDispHdr = b.Flag("hw_body_disp_hdr")
-	httpRuleFlagIf(b, f.bodyDispHdr, b.LitI("content-disposition:"), func(_ []byte, _, end int) bool {
-		return end <= 512
-	})
+	b.RuleFlag(f.bodyDispHdr, b.GuardOffsetBelow(int32(512-len("content-disposition:")+1), b.LitI("content-disposition:")))
 	f.bodyFilename = b.Flag("hw_body_filename")
 	b.RuleFlag(f.bodyFilename, b.LitI("filename="))
 	f.bodyRPCQuery = b.Flag("hw_body_rpc_query")
@@ -148,7 +146,7 @@ func (r *httpRules) registerPath(b *ragel.Builder) {
 		debugProbe:   b.Flag("path_debug_probe"),
 		debugMetrics: b.Flag("path_debug_metrics"),
 	}
-	httpRuleFlagIf(b, flags.staticExt, ciLitGroup(b, pathStaticWords...), func(data []byte, _, end int) bool { return end == len(data) })
+	b.RuleFlag(flags.staticExt, b.GuardAtEnd(ciLitGroup(b, pathStaticWords...)))
 	b.RuleFlag(flags.authLogin, ciLitGroup(b, pathAuthWords...))
 	b.RuleFlag(flags.bulkExport, ciLitGroup(b, pathBulkWords...))
 	b.RuleFlag(flags.upload, ciLitGroup(b, pathUploadWords...))
@@ -165,19 +163,19 @@ func (r *httpRules) registerPath(b *ragel.Builder) {
 func (r *httpRules) registerSensitivePath(b *ragel.Builder) {
 	id := b.Flag("path_sensitive")
 	r.pathFlags.sensitive = id
-	httpRuleFlagIf(b, id, b.Lit("/."), func(data []byte, _, end int) bool {
-		if end > 256 {
-			return false
-		}
+	notWMask := [4]uint64{^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0)}
+	notWMask['w'>>6] &^= uint64(1) << ('w' & 63)
+	notWMask['W'>>6] &^= uint64(1) << ('W' & 63)
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardMaxEnd(256, b.GuardNextBoundary(notWMask, b.Lit("/.")))))
+	httpRuleFlagIf(b, id, b.GuardFlagClear(id, b.GuardMaxEnd(256, b.GuardNextInSet(ragel.BuildByteSetMask("wW"), b.Lit("/.")))), func(data []byte, _, end int) bool {
 		const known = "well-known"
 		tail := data[end:min(len(data), 256)]
 		return !httpHasPrefixFold(tail, known) ||
 			(len(tail) > len(known) && tail[len(known)] != '/')
 	})
-	atEnd := func(data []byte, _, end int) bool { return end == min(len(data), 256) }
-	httpRuleFlagIf(b, id, ciLitGroup(b, pathSensitiveSuffixWords...), atEnd)
-	httpRuleFlagIf(b, id, ciLitGroup(b, pathSensitiveCompositeWords...), atEnd)
-	httpRuleFlagIf(b, id, ciLitGroup(b, pathSensitiveContainsWords...), func(_ []byte, _, end int) bool { return end <= 256 })
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardAtEndOrOffset(256, ciLitGroup(b, pathSensitiveSuffixWords...))))
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardAtEndOrOffset(256, ciLitGroup(b, pathSensitiveCompositeWords...))))
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardMaxEnd(256, ciLitGroup(b, pathSensitiveContainsWords...))))
 }
 
 func (r *httpRules) registerUA(b *ragel.Builder) {

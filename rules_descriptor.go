@@ -16,9 +16,10 @@ func (m *docContextModule) descriptorLiterals(b *ragel.Builder) {
 	id := b.RegisterTrackState("descriptor_literal", false, func() ragel.TrackState {
 		return &descriptorLiteral{flag: f}
 	})
+	m.spec.subs.descriptorLiteral = id
 	// First decoded length byte must be in [2..63], so \\ (92) and \x40..\xff
 	// can never match and stay completely inside C99 Batch8.
-	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
+	b.OnPrefixTrackGuarded(ragel.PrefixSOI, ragel.TrackMaskRaw, false, ragel.PrefixGuard{SkipSub: id, HasSkipSub: true, MaxLen: 512}, func(c *ragel.ActionCtx) {
 		n := c.TrackLen()
 		if n < 12 || n > 512 {
 			return

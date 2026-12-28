@@ -86,9 +86,7 @@ var (
 	docSpanAC          *miniMaskAC
 	docCellTextPlan    *ragel.TextPlan
 	docXMLScriptSinkAC *miniMaskAC
-	docFuzztagAC       *miniMaskAC
 	docRelWinAC        *miniMaskAC
-	docFuzzBraceInitSt uint16
 	docRelDotDotInitSt uint16
 	docTagSpanEvalSpec *ragel.TagSpanEvalSpec
 )
@@ -193,18 +191,6 @@ func init() {
 		{0, "confirm("},
 	})
 
-	var fuzzPats []miniMaskACPat
-	for _, s := range []string{
-		"__", "(\"", "('",
-		"config", "self", "request", "lipsum", "cycler", "joiner", "namespace",
-		"popen", "runtime", "processbuilder", "constructor", "|attr", "freemarker",
-		"exec(", "system(", "java.", "os.", "settings", "application",
-		"hex_decode", "base64_decode", "passthru", "shell_exec",
-	} {
-		fuzzPats = append(fuzzPats, miniMaskACPat{0, s})
-	}
-	docFuzztagAC = newMiniMaskAC(fuzzPats)
-
 	var relPats []miniMaskACPat
 	for _, s := range []string{
 		"etc/", "proc/", "var/", "root/", "win.ini", "boot.ini", "system32",
@@ -224,8 +210,6 @@ func init() {
 	}
 	relPats = append(relPats, miniMaskACPat{relWinBit3Dot, "../../.."})
 	docRelWinAC = newMiniMaskAC(relPats)
-	docFuzzBraceInitSt, _, _ = docFuzztagAC.step(0, '{')
-	docFuzzBraceInitSt, _, _ = docFuzztagAC.step(docFuzzBraceInitSt, '{')
 	docRelDotDotInitSt, _, _ = docRelWinAC.step(0, '.')
 	docRelDotDotInitSt, _, _ = docRelWinAC.step(docRelDotDotInitSt, '.')
 	docRelDotDotInitSt, _, _ = docRelWinAC.step(docRelDotDotInitSt, '/')
@@ -242,9 +226,9 @@ func evalDocSpanMask(sub []byte) uint16 {
 	return uint16(mask)
 }
 
-type relSensWin struct {
+type relCJKSlot struct {
 	start int
-	end   int
+	mask  uint64
 }
 
 type docContextTrackState struct {
@@ -256,6 +240,7 @@ type docContextTrackState struct {
 	spec      *embedRulesSpec
 
 	hasSelectGroup bool
+	clickVerified  bool
 
 	// ../ relative path chain tracking (O(1) 2-byte snapshot at chain start)
 	lastDotDotEnd    int
@@ -263,6 +248,9 @@ type docContextTrackState struct {
 	chainPrev1       byte
 	chainPrev2       byte
 	chainHas2        bool
+	relInvalidAt     int
+	relCJK           [8]relCJKSlot
+	relCJKCnt        int
 }
 
 func (d *docContextTrackState) Reset() {
@@ -272,142 +260,14 @@ func (d *docContextTrackState) Reset() {
 	d.directive = directiveSpan{}
 	d.mention = directiveMention{}
 	d.hasSelectGroup = false
+	d.clickVerified = false
 	d.lastDotDotEnd = -1
 	d.dotDotChainStart = 0
 	d.chainPrev1 = 0
 	d.chainPrev2 = 0
 	d.chainHas2 = false
-}
-
-type docWindowSlot struct {
-	start  int
-	end    int
-	st     uint16
-	hitAt  int
-	mask   uint64
-	active bool
-}
-
-type docWindowStepper struct {
-	spec        *embedRulesSpec
-	xmlSlots    [4]docWindowSlot
-	xmlCnt      int
-	braceActive bool
-	inBrace     bool
-	prevByte    byte
-	braceSt     uint16
-	relSens     [8]docWindowSlot
-	relSensCnt  int
-	relCJK      [8]docWindowSlot
-	relCJKCnt   int
-}
-
-func (w *docWindowStepper) Reset() { *w = docWindowStepper{spec: w.spec} }
-
-func enterDocWindow(ctx *ragel.ActionCtx, id ragel.SubMachineID, enteredFlag ragel.FlagID) *docWindowStepper {
-	if !ctx.HasFlag(enteredFlag) {
-		ctx.SetFlag(enteredFlag)
-		ctx.EnterSubMachine(id)
-	}
-	return ctx.TrackState(id).(*docWindowStepper)
-}
-
-func (w *docWindowStepper) Step(ctx *ragel.ActionCtx, b byte) bool {
-	pos := ctx.MatchStart()
-	f := &w.spec.flags
-	if w.xmlCnt > 0 && !ctx.HasFlag(f.xmlNsScriptSink) {
-		for i := 0; i < w.xmlCnt; i++ {
-			sl := &w.xmlSlots[i]
-			if !sl.active || pos < sl.start {
-				continue
-			}
-			if pos >= sl.end {
-				sl.active = false
-				continue
-			}
-			var o0 uint64
-			sl.st, o0, _ = docXMLScriptSinkAC.step(sl.st, b)
-			if o0 != 0 {
-				ctx.SetFlag(f.xmlNsScriptSink)
-				w.xmlCnt = 0
-				break
-			}
-		}
-	}
-	if w.braceActive {
-		if w.prevByte == '{' && b == '{' {
-			w.inBrace = true
-		} else if w.prevByte == '}' && b == '}' {
-			w.inBrace = false
-		}
-		w.prevByte = b
-		var o0 uint64
-		w.braceSt, o0, _ = docFuzztagAC.step(w.braceSt, b)
-		if o0 != 0 && w.inBrace {
-			ctx.SetFlag(f.fuzztagBadInside)
-		}
-	}
-	for i := 0; i < w.relSensCnt; i++ {
-		sl := &w.relSens[i]
-		if !sl.active || pos < sl.start {
-			continue
-		}
-		if pos >= sl.end {
-			sl.active = false
-			continue
-		}
-		var o0 uint64
-		sl.st, o0, _ = docRelWinAC.step(sl.st, b)
-		if o0&(1<<relWinBitSens) != 0 {
-			sl.hitAt = pos + 1
-			sl.active = false
-		}
-	}
-	for i := 0; i < w.relCJKCnt; i++ {
-		sl := &w.relCJK[i]
-		if !sl.active || pos < sl.start {
-			continue
-		}
-		if pos >= sl.end {
-			sl.active = false
-			continue
-		}
-		var o0 uint64
-		sl.st, o0, _ = docRelWinAC.step(sl.st, b)
-		sl.mask |= o0
-	}
-	return true
-}
-
-func (w *docWindowStepper) OnEOF(ctx *ragel.ActionCtx) {
-	f := &w.spec.flags
-	if w.braceActive && w.inBrace {
-		ctx.SetFlag(f.unclosedDoubleBrace)
-	}
-	invalidAt := ctx.TrackLen() + 1
-	if !ctx.HasFlag(f.relPathInvalid) {
-		for i := 0; i < w.relSensCnt; i++ {
-			if hit := w.relSens[i].hitAt; hit > 0 {
-				ctx.SetFlag(f.relPathInvalid)
-				if hit < invalidAt {
-					invalidAt = hit
-				}
-			}
-		}
-	}
-	for i := 0; i < w.relCJKCnt; i++ {
-		sl := &w.relCJK[i]
-		if sl.start >= invalidAt {
-			continue
-		}
-		if sl.mask&(1<<relWinBitExt) == 0 {
-			if sl.mask&(1<<relWinBit3Dot) != 0 {
-				ctx.SetFlag(f.relPathInvalid)
-			} else {
-				ctx.SetFlag(f.relNeedsCJK24)
-			}
-		}
-	}
+	d.relInvalidAt = 0
+	d.relCJKCnt = 0
 }
 
 func (d *docContextTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
@@ -417,6 +277,31 @@ func (d *docContextTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
 func (d *docContextTrackState) EOFOnly() bool { return true }
 
 func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
+	if ctx.Track() == ragel.TrackRaw && d.clickVerified && ctx.HasFlag(d.spec.flags.captionRecord) {
+		ctx.SetReg(d.spec.regs.docObsFacts, ctx.Reg(d.spec.regs.docObsFacts)|docObsClickMatched)
+	}
+	if d.relInvalidAt > 0 && !ctx.HasFlag(d.spec.flags.relPathInvalid) {
+		ctx.SetFlag(d.spec.flags.relPathInvalid)
+	}
+	if d.relCJKCnt > 0 {
+		invalidAt := ctx.TrackLen() + 1
+		if d.relInvalidAt > 0 {
+			invalidAt = d.relInvalidAt
+		}
+		for i := 0; i < d.relCJKCnt; i++ {
+			sl := &d.relCJK[i]
+			if sl.start >= invalidAt {
+				continue
+			}
+			if sl.mask&(1<<relWinBitExt) == 0 {
+				if sl.mask&(1<<relWinBit3Dot) != 0 {
+					ctx.SetFlag(d.spec.flags.relPathInvalid)
+				} else {
+					ctx.SetFlag(d.spec.flags.relNeedsCJK24)
+				}
+			}
+		}
+	}
 	if ctx.Track() == ragel.TrackRaw && ctx.Stats().Freq['>'] != 0 {
 		lo1, hi1, ok1 := ctx.UnfencedSpan(d.spec.ids.xssDangerTagSink)
 		lo2, hi2, ok2 := ctx.UnfencedSpan(d.spec.ids.xssBreakoutTag)
@@ -442,7 +327,7 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	}
 	d.sqlFragment(ctx)
 	if numericViewCandidate(ctx) && (secVecSQLExprPlan.EvalFoldedNumericTrack(ctx) ||
-		ctx.Track() == ragel.TrackDecoded && ctx.Stats().HexUniEsc != 0 && ctx.HasFlag(d.spec.flags.escapedComparison)) {
+		ctx.Track() == ragel.TrackDecoded && ctx.Stats().HexUniEsc != 0 && ctx.ClassifyTrack(sqlEscapedCmpPlan) != 0) {
 		ctx.SetFlag(d.spec.flags.numericPredicate)
 		ctx.SetFlag(d.spec.flags.encodedPredicate)
 	}
@@ -498,10 +383,6 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	subs.docCtx = b.RegisterTrackState("doc_context_state", true, func() ragel.TrackState {
 		return &docContextTrackState{spec: m.spec}
 	})
-	subs.docWindow = b.RegisterTrackState("doc_window_stepper", false, func() ragel.TrackState {
-		return &docWindowStepper{spec: m.spec}
-	})
-	docWindowEntered := b.Flag("doc_window_entered")
 	m.spec.regs.directiveStart = b.ObservationReg("directive_start")
 	m.spec.regs.directiveEnd = b.ObservationReg("directive_end")
 	m.spec.regs.docObsFacts = b.ObservationReg("doc_obs_facts")
@@ -609,7 +490,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 			if c == '<' {
 				if k+1 < len(lb) && isASCIIAlphaByte(lb[k+1]) {
 					tagStart := ctx.MatchStart() - (len(lb) - k)
-					la := ctx.Lookahead(20)
+					la := ctx.Lookahead(160)
 					j := 0
 					for j < len(la) && ctx.MatchEnd()+j < tagStart+20 {
 						ch := la[j]
@@ -619,15 +500,18 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 							break
 						}
 					}
-					wStart := ctx.MatchEnd() + j
-					wEnd := wStart + 140
-					ws := enterDocWindow(ctx, subs.docWindow, docWindowEntered)
-					sl := docWindowSlot{start: wStart, end: wEnd, active: true}
-					if ws.xmlCnt < len(ws.xmlSlots) {
-						ws.xmlSlots[ws.xmlCnt] = sl
-						ws.xmlCnt++
-					} else {
-						ws.xmlSlots[len(ws.xmlSlots)-1] = sl
+					winEnd := j + 140
+					if winEnd > len(la) {
+						winEnd = len(la)
+					}
+					var st uint16
+					for idx := j; idx < winEnd; idx++ {
+						var o0 uint64
+						st, o0, _ = docXMLScriptSinkAC.step(st, la[idx])
+						if o0 != 0 {
+							ctx.SetFlag(f.xmlNsScriptSink)
+							return
+						}
 					}
 				}
 				return
@@ -639,26 +523,28 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		}
 	})
 
-	// 4. Causal {{ ... }} & fuzztag checks. Pure C99 sets doubleBraceOpen and
-	// nonPropDoubleBrace on every match; only the first "{{" per track yields.
-	firstBraceSeen := b.Flag("doc_first_brace_seen")
+	// 4. Causal {{ ... }} & fuzztag checks — 100% pure C99 DFAs (zero Go yields).
 	b.RuleFlag(f.doubleBraceOpen, b.Lit("{{"))
 	b.RuleFlag(f.nonPropDoubleBrace, b.GuardPrevNot('=', b.GuardPrevNot('$', b.Lit("{{"))))
-	b.OnMatch(b.GuardFlagClear(firstBraceSeen, b.Lit("{{")), func(ctx *ragel.ActionCtx) {
-		ctx.SetFlag(firstBraceSeen)
-		ws := enterDocWindow(ctx, subs.docWindow, docWindowEntered)
-		if !ws.braceActive {
-			ws.braceActive = true
-			ws.inBrace = true
-			ws.prevByte = '{'
-			ws.braceSt = docFuzzBraceInitSt
-		}
+	unclosedBraceDFA := b.DefineParallelDFA("doc_unclosed_brace_dfa", false, func(d *ragel.ParallelDFABuilder) {
+		sIn := d.Start()
+		sOneClose := d.NewState("one_close")
+		d.OnAny(sIn, sIn)
+		d.OnByte(sIn, '}', sOneClose)
+		d.OnAny(sOneClose, sIn)
+		d.OnByte(sOneClose, '}', ragel.DeadDFAState)
+		d.OnEOFState(sIn, ragel.EffectSetFlag(f.unclosedDoubleBrace))
+		d.OnEOFState(sOneClose, ragel.EffectSetFlag(f.unclosedDoubleBrace))
 	})
+	b.RuleRestartDFA(unclosedBraceDFA, b.Lit("{{"))
+	const fuzztagInsideExpr = `(?i:(?:[^}]|\}[^}])*(?:__|\("|\('|config|self|request|lipsum|cycler|joiner|namespace|popen|runtime|processbuilder|constructor|\|attr|freemarker|exec\(|system\(|java\.|os\.|settings|application|hex_decode|base64_decode|passthru|shell_exec))`
+	fuzztagDFA, err := b.DefineASCIIDFA("doc_fuzztag_inside", false, fuzztagInsideExpr, 1024, ragel.EffectSetFlag(f.fuzztagBadInside))
+	if err != nil {
+		panic(err)
+	}
+	b.RuleRestartDFA(fuzztagDFA, b.GuardFlagClear(f.fuzztagBadInside, b.Lit("{{")))
 
-	// 5. Causal ../ benign relative path vs sensitive target / CJK24 windows (stepped online via docWindowStepper)
-	// Record every occurrence, including an unfenced occurrence after a
-	// fenced one. Pure C99 marks SOI and disallowed preceding bytes invalid
-	// without yielding; only candidate relative-path windows yield to Go.
+	// 5. Causal ../ benign relative path vs sensitive target / CJK24 windows (bounded 53B lookahead)
 	b.RuleFlag(f.hasDotDotSlash, b.Lit("../"))
 	b.RuleFlag(f.relPathInvalid, b.GuardPrevBoundary(cbRelInvalidPrevMask, b.Lit("../")))
 	b.OnMatch(b.GuardFlagClear(f.relPathInvalid, b.GuardPrevInSet(cbRelValidOrChainPrevMask, b.Lit("../"))), func(ctx *ragel.ActionCtx) {
@@ -686,13 +572,20 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 			ctx.SetFlag(f.relPathInvalid)
 			return
 		}
-		ws := enterDocWindow(ctx, subs.docWindow, docWindowEntered)
-		sensSlot := docWindowSlot{start: mf, end: mf + 56, st: docRelDotDotInitSt, active: true}
-		if ws.relSensCnt < len(ws.relSens) {
-			ws.relSens[ws.relSensCnt] = sensSlot
-			ws.relSensCnt++
-		} else {
-			ws.relSens[len(ws.relSens)-1] = sensSlot
+		la := ctx.Lookahead(53)
+		st := docRelDotDotInitSt
+		var winMask uint64
+		hitAt := 0
+		for k := 0; k < len(la); k++ {
+			var o0 uint64
+			st, o0, _ = docRelWinAC.step(st, la[k])
+			winMask |= o0
+			if hitAt == 0 && o0&(1<<relWinBitSens) != 0 {
+				hitAt = mt + k + 1
+			}
+		}
+		if hitAt > 0 && (dc.relInvalidAt == 0 || hitAt < dc.relInvalidAt) {
+			dc.relInvalidAt = hitAt
 		}
 
 		// Bounded O(1) 2-byte lookbehind snapshot relative to lead
@@ -705,9 +598,9 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 			return
 		}
 		if prev == ' ' || prev == ':' || prev >= 0x80 {
-			if ws.relCJKCnt < len(ws.relCJK) {
-				ws.relCJK[ws.relCJKCnt] = docWindowSlot{start: mf, end: mf + 56, st: docRelDotDotInitSt, active: true}
-				ws.relCJKCnt++
+			if dc.relCJKCnt < len(dc.relCJK) {
+				dc.relCJK[dc.relCJKCnt] = relCJKSlot{start: mf, mask: winMask}
+				dc.relCJKCnt++
 			}
 			return
 		}
@@ -772,6 +665,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 			}
 		}
 	})
+	registerRegionEOFGuards(b, m.spec)
 }
 
 // ==================== Early-Parking Short Escaped-Newline Trailing Shell Cmd Tracker ====================
@@ -813,10 +707,11 @@ func (m *docContextModule) registerShortShellTailDFA(b *ragel.Builder) {
 			ctx.RestartDFA(tailDFA)
 		}
 	}
+	bsMask := ragel.BuildByteSetMask("\\")
 	b.OnPrefix(ragel.PrefixTrimSOI, true, record(shortShellKindA), `\nid`)
 	b.OnPrefix(ragel.PrefixTrimSOI, true, record(shortShellKindC), `id|`, `id;`)
-	b.OnMatch(ciLitGroup(b, `\nid|`, `\nid;`, `|nid`, `\nwhoami`), record(shortShellKindA))
-	b.OnMatch(ciLitGroup(b,
+	b.OnMatch(b.GuardNextInSet(bsMask, ciLitGroup(b, `\nid|`, `\nid;`, `|nid`, `\nwhoami`)), record(shortShellKindA))
+	b.OnMatch(b.GuardNextInSet(bsMask, ciLitGroup(b,
 		";id", "|id", "; id", "| id",
 		"&&id", "||id", "&& id", "|| id", "& id",
 		";ls", "|ls", "; ls", "| ls",
@@ -824,8 +719,8 @@ func (m *docContextModule) registerShortShellTailDFA(b *ragel.Builder) {
 		";rev", "|rev", "; rev", "| rev",
 		";env", "|env", "; env", "| env",
 		";whoami", "|whoami", ";uname", "|uname",
-	), record(shortShellKindB))
-	b.OnMatch(b.LitI("&id"), record(shortShellKindD))
+	)), record(shortShellKindB))
+	b.OnMatch(b.GuardNextInSet(bsMask, b.LitI("&id")), record(shortShellKindD))
 }
 
 type shortShellTailTrackState struct {
@@ -934,4 +829,9 @@ func resolveDocumentAnswers(acts ragel.ActionFacts, flags *payloadFlagIDs, ids *
 		a.recon = isChainEnclosedDocCode(acts, ids.reconScanner, hasDec)
 	}
 	return a
+}
+
+func lazySubReg(out ragel.RegionOutput, acts ragel.ActionFacts, tr ragel.TrackKind, sub ragel.SubMachineID, reg ragel.RegID) int32 {
+	out.EnsureSubEOF(tr, sub)
+	return acts.Register(tr, reg)
 }

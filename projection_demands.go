@@ -45,9 +45,18 @@ func (t witnessTerms) classical(n int, trim *ragel.TrackTrimStats, m *[4]uint64,
 	if n < 6 {
 		return false
 	}
-	lo := trim.FirstByte
-	if !printableFieldTrack(m) || trim.LeadWS == 0 && lo&15 == 8 && lo >= 0x28 && lo <= 0x78 {
+	const binCtrl0 = uint64(0xffffffff) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+	if m[0]&binCtrl0 != 0 || m[1]>>63 != 0 {
 		return true
+	}
+	if maskHas(m, '\n') && (trim.FirstByte == 'c' || trim.FirstByte == '(' || trim.FirstByte == 'i') {
+		return true
+	}
+	if m[2]|m[3] != 0 {
+		fb := trim.FirstByte
+		if fb == 0 || fb == 0xac || fb == 0x80 || fb == 0xff || (fb&0x0f == 8 && fb >= 0x08 && fb <= 0x78) {
+			return true
+		}
 	}
 	if n >= 28 {
 		if trim.TrailWS == 0 && trim.LastByte == 'B' && maskHas(m, 'G') && maskHas(m, 'M') && t.possible(projectionFooter) {

@@ -12,7 +12,9 @@ func (m *docContextModule) graphQueries(b *ragel.Builder) {
 	id := b.RegisterTrackState("graph_query", false, func() ragel.TrackState {
 		return &graphQuery{pos: pos}
 	})
-	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) }, "query ", "query\t")
+	b.OnPrefixTrackGuarded(ragel.PrefixSOI, ragel.TrackMaskAll, false, ragel.PrefixGuard{MaxLen: 2048}, func(c *ragel.ActionCtx) {
+		c.EnterSubMachine(id)
+	}, "query ", "query\t")
 }
 
 const graphSelectionOnly int32 = -1

@@ -212,7 +212,7 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscationOutput(index int, out 
 		if f.name == "accept-language" && meta.preCleanFlags&preCleanHeaderAcceptLang != 0 {
 			return true
 		}
-		if (f.name == "referer" || f.name == "origin") && outIsPublicHTTP(out, ragel.TrackRaw, st, acts, false, false) {
+		if (f.name == "referer" || f.name == "origin") && w.isPublicHTTPOutput(index, out, ragel.TrackRaw, st, acts, false, false) {
 			return true
 		}
 		if isStrictCleanStandardHeaderMeta(meta.preCleanFlags) {
@@ -333,7 +333,17 @@ func (w *HTTPRegionWorkspace) computeCandidateBehaviorMaskOutput(
 					(mask0&(1<<'\n') != 0 || meta.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\'))) {
 					mask |= candRequestRecord
 				}
-				if mask0&(1<<'='|1<<':'|1<<'*') != 0 || st.HighBytes != 0 || st.NormHighBytes != 0 {
+				mask1 := st.RawByteMask[1] | st.NormByteMask[1]
+				cgRaw, cgRawOK := outColdGateBits(out, ragel.TrackRaw)
+				var cgDec uint64
+				if st.HasDecoded {
+					cgDec, _ = outColdGateBits(out, ragel.TrackDecoded)
+				}
+				if mask0&(1<<'('|1<<')') != 0 ||
+					(mask0&(1<<'$'|1<<':') == 1<<'$'|1<<':' && mask1&(1<<('{'-64)) != 0) ||
+					maskHas(&st.RawByteMask, 0xef) || maskHas(&st.NormByteMask, 0xef) ||
+					(meta.container == httpJSON && maskHas(&st.RawByteMask, '\\')) ||
+					!cgRawOK || (cgRaw|cgDec)&(1<<cgBitFilterScalar) != 0 {
 					mask |= candQuerySyntax
 				}
 				requested := w.postCache.destinationRequested

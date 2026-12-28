@@ -583,8 +583,14 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	if m0&(1<<'\'') != 0 && m0&(1<<'='|1<<'<'|1<<'>'|1<<';'|1<<')'|1<<'-'|1<<'*') != 0 {
 		lit |= LampBit(LampSQLPredicate)
 	}
+	const riskyUTF8Lead3 = uint64(1)<<(0xc2-192) | uint64(1)<<(0xc5-192) |
+		uint64(1)<<(0xce-192) | uint64(1)<<(0xcf-192) | uint64(1)<<(0xd0-192) | uint64(1)<<(0xd1-192) |
+		uint64(1)<<(0xe2-192) | uint64(1)<<(0xe3-192) | uint64(1)<<(0xef-192) | uint64(1)<<(0xf3-192)
+	cleanHighUTF8 := st.ValidUTF8 && (!st.HasDecoded || st.NormValidUTF8) &&
+		st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 &&
+		(st.RawByteMask[3]|st.NormByteMask[3])&riskyUTF8Lead3 == 0
 	hasEvasionOrNonASCII := st.CommentHits != 0 || st.EvasionUnicodeHits != 0 ||
-		st.HighBytes != 0 || st.NormHighBytes != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0
+		((st.HighBytes != 0 || st.NormHighBytes != 0) && !cleanHighUTF8) || st.HexUniEsc != 0 || st.HTMLEntCount != 0
 	if st.CommentHits != 0 || st.EvasionUnicodeHits != 0 {
 		if gate.comparison || gate.numeric || gate.clause || gate.filter {
 			lit |= LampBit(LampSQLPredicate)

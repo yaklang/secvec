@@ -85,14 +85,13 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 	qtyID := b.RegisterTrackState("quantity_label", false, func() ragel.TrackState {
 		return &quantityLabel{flag: f.quantityLabel}
 	})
+	m.spec.subs.quantityLabel = qtyID
 	var names [26]string
 	for i := range names {
 		names[i] = string([]byte{'{', 'a' + byte(i)})
 	}
-	b.OnPrefixTrack(ragel.PrefixTrimSOI, ragel.TrackMaskRaw, true, func(c *ragel.ActionCtx) {
-		if c.TrackLen() <= 256 {
-			c.EnterSubMachine(qtyID)
-		}
+	b.OnPrefixTrackGuarded(ragel.PrefixTrimSOI, ragel.TrackMaskRaw, true, ragel.PrefixGuard{SkipSub: qtyID, HasSkipSub: true, MaxLen: 256}, func(c *ragel.ActionCtx) {
+		c.EnterSubMachine(qtyID)
 	}, names[:]...)
 }
 

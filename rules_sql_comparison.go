@@ -53,17 +53,25 @@ func (m *docContextModule) numericSQL(b *ragel.Builder) {
 
 	lowerMask := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyz")
 	b.RuleFlag(f.joinedKeyword, b.GuardTrack(ragel.TrackMaskRaw, b.GuardPrevInSet(lowerMask, ragel.Alt(b.Lit("AND"), b.Lit("OR ")))))
-	sqlNameMask := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
-	b.DefineParallelDFA("sql_quoted_name_soi", true, func(d *ragel.ParallelDFABuilder) {
-		q := d.NewState("q")
-		d.OnSet(d.Start(), "'\"", q)
-		d.OnMask(q, sqlNameMask, ragel.DeadDFAState, ragel.EffectSetFlag(f.sqlQuotedNameSOI))
-	})
-	escExpr := `(?i:[0-9]+(?:and|or|xor)` + sqlGap + `[0-9]+` + sqlSpace + `(?:=|<>|!=|[<>]=?)` + sqlSpace + `[0-9]+` + sqlEnd + `)`
-	if _, err := b.DefineASCIIDFA("escaped_cmp", true, escExpr, 192, ragel.EffectSetFlag(f.escapedComparison)); err != nil {
-		panic("escaped_cmp: " + err.Error())
-	}
 }
+
+var (
+	sqlQuotedNameSOIPlan = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{`['"][A-Za-z0-9_]`}, 16)
+		if err != nil {
+			panic("sql_quoted_name_soi: " + err.Error())
+		}
+		return c
+	}()
+	sqlEscapedCmpPlan = func() *ragel.ASCIIClassifier {
+		escExpr := `(?i:[0-9]+(?:and|or|xor)` + sqlGap + `[0-9]+` + sqlSpace + `(?:=|<>|!=|[<>]=?)` + sqlSpace + `[0-9]+` + sqlEnd + `)`
+		c, err := ragel.CompileASCIIClassifier([]string{escExpr}, 192)
+		if err != nil {
+			panic("escaped_cmp: " + err.Error())
+		}
+		return c
+	}()
+)
 
 // Only a complete scalar may account for a numeric operation. Gate the
 // recognizers on the scanner's per-track histogram. Most fields, including

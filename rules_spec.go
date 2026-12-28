@@ -26,6 +26,7 @@ type embedRulesSpec struct {
 
 type payloadRegIDs struct {
 	uriAuthorityEnd             ragel.RegID
+	uriAuthorityCount           ragel.RegID
 	classHeader, streamHeader   bindingRegisters
 	attributeStart              ragel.RegID
 	attributeEnd                ragel.RegID
@@ -50,15 +51,16 @@ type payloadRegIDs struct {
 }
 
 type payloadSubIDs struct {
-	uriAuth        ragel.SubMachineID
-	uriRedir       ragel.SubMachineID
-	regexDef       ragel.SubMachineID
-	configLog      ragel.SubMachineID
-	shortShellTail ragel.SubMachineID
-	docCtx         ragel.SubMachineID
-	docWindow      ragel.SubMachineID
-	clickVerify    ragel.SubMachineID
-	regionGrams    ragel.SubMachineID
+	uriAuth           ragel.SubMachineID
+	uriRedir          ragel.SubMachineID
+	regexDef          ragel.SubMachineID
+	configLog         ragel.SubMachineID
+	shortShellTail    ragel.SubMachineID
+	docCtx            ragel.SubMachineID
+	regionGrams       ragel.SubMachineID
+	descriptorLiteral ragel.SubMachineID
+	qualifiedLabel    ragel.SubMachineID
+	quantityLabel     ragel.SubMachineID
 }
 
 type payloadDFAIDs struct {

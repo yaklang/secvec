@@ -49,10 +49,6 @@ func (m *docContextModule) linkRecords(b *ragel.Builder) {
 	if err != nil {
 		panic(err)
 	}
-	sub := &m.spec.subs
-	sub.clickVerify = b.RegisterTrackState("click_verify", false, func() ragel.TrackState {
-		return &clickVerifyState{spec: m.spec}
-	})
 	caption := b.Flag("caption_record")
 	m.spec.flags.captionRecord = caption
 	labels, err := b.DefineASCIIDFA("caption_record", false, plain, 512, ragel.EffectSetFlag(caption))
@@ -72,121 +68,82 @@ func (m *docContextModule) linkRecords(b *ragel.Builder) {
 		}
 		c.EnterDFA(id)
 		c.EnterDFA(labels)
-		c.EnterSubMachine(sub.clickVerify)
-		s := c.TrackState(sub.clickVerify).(*clickVerifyState)
-		s.pageStart = c.MatchEnd()
-		s.phase = clickCapture
-	})
-	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardOffsetBelow(clickLimit+1, b.LitI(amp+"link"+eq))), func(c *ragel.ActionCtx) {
-		if c.MatchEnd() <= clickLimit {
-			s := c.TrackState(sub.clickVerify).(*clickVerifyState)
-			if s.phase == clickCapture && s.pageStart > 0 {
-				tokLen := c.MatchStart() - s.pageStart
-				if tokLen > 0 && tokLen <= 256 && tokLen <= s.pageLen {
-					s.pageLen = tokLen
-					s.phase = clickWaitPID
-				} else {
-					s.phase = clickDone
-				}
-			}
-		}
-	})
-	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardOffsetBelow(clickLimit+1, b.LitI(amp+"pid"+eq))), func(c *ragel.ActionCtx) {
-		if c.MatchEnd() <= clickLimit {
-			s := c.TrackState(sub.clickVerify).(*clickVerifyState)
-			if s.phase == clickWaitPID {
-				s.phase = clickCompare
-				s.pidEnd = c.MatchEnd()
-				s.cmpPos = 0
-			}
+		if matchClickPagePID(c.Lookahead(clickLimit+264), c.MatchEnd()) {
+			dc := c.TrackState(m.spec.subs.docCtx).(*docContextTrackState)
+			dc.clickVerified = true
 		}
 	})
 }
 
-type clickPhase uint8
-
-const (
-	clickIdle clickPhase = iota
-	clickCapture
-	clickWaitPID
-	clickCompare
-	clickTail
-	clickDone
-)
-
-type clickVerifyState struct {
-	spec      *embedRulesSpec
-	phase     clickPhase
-	pageStart int
-	pageLen   int
-	pidEnd    int
-	cmpPos    int
-	tailPos   int
-	matched   bool
-	pageBuf   [272]byte // 256B page token + 13B "%2526link%253d" before link match fires
+func indexFoldASCIILit(b []byte, lit string) int {
+	m := len(lit)
+	if m == 0 || len(b) < m {
+		return -1
+	}
+	lim := len(b) - m
+	c0 := lit[0]
+	for i := 0; i <= lim; i++ {
+		if asciiLowerLUT[b[i]] != c0 {
+			continue
+		}
+		j := 1
+		for j < m && asciiLowerLUT[b[i+j]] == lit[j] {
+			j++
+		}
+		if j == m {
+			return i
+		}
+	}
+	return -1
 }
 
-func (s *clickVerifyState) Reset() { *s = clickVerifyState{spec: s.spec} }
-
-func (s *clickVerifyState) Step(c *ragel.ActionCtx, b byte) bool {
-	if c.MatchStart() >= clickLimit+264 {
-		s.phase = clickDone
+// matchClickPagePID verifies in one bounded lookahead (<= clickLimit+264 bytes)
+// that the exact page token before "%2526link%253d" equals the pid token after
+// "%2526pid%253d" and is immediately followed by "%2526".
+func matchClickPagePID(la []byte, pageStart int) bool {
+	const (
+		linkMark = "%2526link%253d"
+		pidMark  = "%2526pid%253d"
+		ampMark  = "%2526"
+	)
+	linkCap := len(la)
+	if lim := clickLimit - pageStart; lim < linkCap {
+		linkCap = lim
+	}
+	if linkCap < len(linkMark)+1 {
 		return false
 	}
-	switch s.phase {
-	case clickCapture:
-		pos := c.MatchStart() - s.pageStart
-		if pos < 0 {
-			return true
-		}
-		if pos < len(s.pageBuf) {
-			s.pageBuf[pos] = b
-			s.pageLen = pos + 1
-		} else {
-			s.phase = clickDone
-			return false
-		}
-		return true
-	case clickWaitPID:
-		return c.MatchStart() < clickLimit
-	case clickCompare:
-		if c.MatchStart() < s.pidEnd {
-			return true
-		}
-		if s.cmpPos < s.pageLen {
-			if b != s.pageBuf[s.cmpPos] {
-				s.phase = clickDone
-				return false
-			}
-			s.cmpPos++
-			if s.cmpPos == s.pageLen {
-				s.phase = clickTail
-				s.tailPos = 0
-			}
-			return true
-		}
-		s.phase = clickDone
-		return false
-	case clickTail:
-		const want = "%2526"
-		if asciiLowerLUT[b] != want[s.tailPos] {
-			s.phase = clickDone
-			return false
-		}
-		s.tailPos++
-		if s.tailPos == len(want) {
-			s.matched = true
-			s.phase = clickDone
-			return false
-		}
-		return true
-	default:
+	searchLen := 256 + len(linkMark)
+	if searchLen > linkCap {
+		searchLen = linkCap
+	}
+	linkAt := indexFoldASCIILit(la[:searchLen], linkMark)
+	if linkAt <= 0 || linkAt > 256 {
 		return false
 	}
-}
-
-func (s *clickVerifyState) OnEOF(c *ragel.ActionCtx) {
-	if c.Track() == ragel.TrackRaw && s.matched && c.HasFlag(s.spec.flags.captionRecord) {
-		c.SetReg(s.spec.regs.docObsFacts, c.Reg(s.spec.regs.docObsFacts)|docObsClickMatched)
+	page := la[:linkAt]
+	restStart := linkAt + len(linkMark)
+	if restStart >= linkCap {
+		return false
 	}
+	pidRel := indexFoldASCIILit(la[restStart:linkCap], pidMark)
+	if pidRel < 0 {
+		return false
+	}
+	pidValAt := restStart + pidRel + len(pidMark)
+	if pidValAt+len(page)+len(ampMark) > len(la) {
+		return false
+	}
+	for i := 0; i < len(page); i++ {
+		if la[pidValAt+i] != page[i] {
+			return false
+		}
+	}
+	tail := la[pidValAt+len(page):]
+	for i := 0; i < len(ampMark); i++ {
+		if asciiLowerLUT[tail[i]] != ampMark[i] {
+			return false
+		}
+	}
+	return true
 }

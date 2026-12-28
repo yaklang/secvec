@@ -705,7 +705,7 @@ func TestHTTPRegionProfileSwitch(t *testing.T) {
 			}
 		}
 	}
-	if w.fieldPlans == [4]*ragel.RegionPlan{} {
+	if w.fieldPlans == [8]*ragel.RegionPlan{} {
 		t.Fatal("no standard field profiles used")
 	}
 }
