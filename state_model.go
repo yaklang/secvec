@@ -3,7 +3,10 @@
 
 package secvec
 
-import "errors"
+import (
+	"crypto/sha256"
+	"errors"
+)
 
 // ==================== Stateful Secondary Analysis Model (104d) ====================
 
@@ -143,6 +146,7 @@ type StateClusterModel struct {
 	cutBenign float64
 	cutReview float64
 	cutBlock  float64
+	sha256    [32]byte
 }
 
 // DecodeStateClusterModel parses and verifies the outer SVHCLU01 frame and its
@@ -158,7 +162,7 @@ func DecodeStateClusterModel(data []byte) (*StateClusterModel, error) {
 	if main == nil {
 		return nil, errors.New(invalid)
 	}
-	model := &StateClusterModel{main: compileRankForest(main)}
+	model := &StateClusterModel{main: compileRankForest(main), sha256: sha256.Sum256(data)}
 	model.cutBenign = main.weak
 	model.cutReview = main.decision
 	model.cutBlock = main.high
@@ -173,6 +177,15 @@ func DecodeStateClusterModel(data []byte) (*StateClusterModel, error) {
 		return nil, errors.New(invalid)
 	}
 	return model, nil
+}
+
+// SHA256 returns the digest of the serialized model frame this instance was
+// decoded from, or the zero digest for a nil model.
+func (m *StateClusterModel) SHA256() [32]byte {
+	if m == nil {
+		return [32]byte{}
+	}
+	return m.sha256
 }
 
 // Cuts returns the Stage-1 benign resolution, review and block thresholds.

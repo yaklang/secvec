@@ -345,6 +345,12 @@ func TestStateExtractLexiconZeroAllocAndCustomExtend(t *testing.T) {
 	if lex.ClassifyPrimaryIDKey("tenantId") != 1 || lex.ClassifyPrimaryIDKey("pageSize") != 0 || lex.ClassifyPrimaryIDKey("status") != 0 {
 		t.Fatal("container/non-entity ID classification failed")
 	}
+	if lex.ClassifyPrimaryIDKey("timeUnixNano") != 0 || lex.ClassifyPrimaryIDKey("startTimeUnixNano") != 0 || lex.ClassifyPrimaryIDKey("errno") != 0 {
+		t.Fatal("OTLP/scalar non-entity keys must not classify as entity IDs")
+	}
+	if lex.ClassifyPrimaryIDKey("order_no") != 2 || lex.ClassifyPrimaryIDKey("article_id") != 2 {
+		t.Fatal("entity ID keys must still classify as entity IDs")
+	}
 }
 
 func TestSQ8SVecHybridPrecisionAndSoftLSHParity(t *testing.T) {

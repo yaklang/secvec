@@ -780,7 +780,8 @@ func (d *HTTPDetector) ObserveResultInto(raw []byte, cfg HTTPMultiConfig, profil
 // ShadowStateInto preserves ShadowInto's verdict and shadow decision while
 // returning the same first-pass StateObservation.
 func (d *HTTPDetector) ShadowStateInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, opts HTTPShadowOptions, meta ObserveMeta) (HTTPDetection, HTTPShadowDecision, StateObservation, error) {
-	if w == nil {
+	ownWorkspace := w == nil
+	if ownWorkspace {
 		localW := new(HTTPRegionWorkspace)
 		defer localW.Close()
 		w = localW
@@ -794,6 +795,9 @@ func (d *HTTPDetector) ShadowStateInto(raw []byte, cfg HTTPMultiConfig, profile 
 	}()
 	var score float64
 	r, advice, err := d.shadowIntoWithScore(raw, cfg, profile, w, opts, &score)
+	if ownWorkspace && len(r.Regions.Fields) > 0 {
+		r.Regions.Fields = append([]HTTPRegion(nil), r.Regions.Fields...)
+	}
 	issues := r.Regions.CoverageIssues()
 	out := svecDeriveHTTPOutcome(w, opts.Input, r.Alert, r.Review,
 		opts.Input == HTTPInputComplete && !r.Incomplete && issues == 0,

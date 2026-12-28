@@ -4,6 +4,7 @@
 package secvec
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"sync"
 )
@@ -22,4 +23,20 @@ var defaultStateClusterModel = sync.OnceValues(func() (*StateClusterModel, error
 // assets/state_cluster.svhf model exactly once.
 func DefaultStateClusterModel() (*StateClusterModel, error) {
 	return defaultStateClusterModel()
+}
+
+var embeddedStateClusterModelHash = sync.OnceValue(func() [32]byte {
+	return sha256.Sum256(embeddedStateClusterModel)
+})
+
+// EmbeddedStateClusterModelHash returns the SHA-256 digest of the embedded
+// state cluster model blob.
+func EmbeddedStateClusterModelHash() [32]byte {
+	return embeddedStateClusterModelHash()
+}
+
+// EmbeddedStateClusterModelSize returns the byte length of the embedded state
+// cluster model blob.
+func EmbeddedStateClusterModelSize() int {
+	return len(embeddedStateClusterModel)
 }

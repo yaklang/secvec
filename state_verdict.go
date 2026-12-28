@@ -98,6 +98,24 @@ func shouldWakeStateModel(slot *clusterSlot, view ClusterViewKind, maxPeak float
 	return false
 }
 
+func trackSlotWakeOnly(view ClusterViewKind, slot *clusterSlot, mayResolveBenign bool) bool {
+	if slot == nil || slot.count < 2 {
+		return false
+	}
+	maxPeak := slotMaxCuePeak(slot)
+	digest := stateSlotFlagsDigest(slot, mayResolveBenign)
+	if !shouldWakeStateModel(slot, view, maxPeak, digest, mayResolveBenign) {
+		return false
+	}
+	c := &slot.modelCache
+	if c.evalCount != ^uint32(0) {
+		c.evalCount++
+	}
+	c.cachedPeakQ = quantizeUnitByte(maxPeak)
+	c.cachedFlags = digest
+	return true
+}
+
 func stateSignalThreatFamily(sig StateAnomalyFlags) StateThreatFamily {
 	switch {
 	case sig&StateSignalBlindProbe != 0:
@@ -162,12 +180,22 @@ func (sc *StateClusterer) evaluateSlotModel(view ClusterViewKind, slot *clusterS
 	return pred, true
 }
 
-func applyStateModelPrediction(assess *StateLiveAssessment, view ClusterViewKind, slot *clusterSlot, pred StateModelPrediction) {
+func applyStateModelPrediction(assess *StateLiveAssessment, view ClusterViewKind, slot *clusterSlot, pred StateModelPrediction, sp *StateSignalPolicy) {
 	if assess == nil || slot == nil {
 		return
 	}
 	switch pred.Action {
 	case StateActionEscalateBlock, StateActionEscalateReview:
+		if slot.alertCount == 0 && sp != nil && sp.SubThresholdMinObs > defaultSubThresholdMinObs && slot.count < sp.SubThresholdMinObs {
+			sig := pred.Signals &^ StateSignalBlindProbe
+			if pred.TopFamily == StateThreatBlindProbe && sig == 0 {
+				return
+			}
+			pred.Signals = sig
+			if pred.TopFamily == StateThreatBlindProbe {
+				pred.TopFamily = stateSignalThreatFamily(sig)
+			}
+		}
 		sig := pred.Signals
 		fam := pred.TopFamily
 		if fam == StateThreatNone {

@@ -622,7 +622,10 @@ func TestStateClusterModelMonotonicPerturbation10k(t *testing.T) {
 }
 
 func TestStateClusterModelPythonFloat64Parity(t *testing.T) {
-	const goldenPath = "/tmp/secvec-cluster-data/golden_val.bin"
+	goldenPath := "/tmp/secvec-cluster-data/golden_val.bin"
+	if env := os.Getenv("SECVEC_STATE_GOLDEN"); env != "" {
+		goldenPath = env
+	}
 	const rowBytes = 440
 	if _, err := os.Stat(goldenPath); err != nil {
 		if os.IsNotExist(err) {
@@ -637,9 +640,21 @@ func TestStateClusterModelPythonFloat64Parity(t *testing.T) {
 	if len(data) == 0 || len(data)%rowBytes != 0 {
 		t.Fatalf("golden file length %d not a non-zero multiple of %d", len(data), rowBytes)
 	}
-	model, err := DefaultStateClusterModel()
-	if err != nil {
-		t.Fatalf("DefaultStateClusterModel: %v", err)
+	var model *StateClusterModel
+	if modelPath := os.Getenv("SECVEC_STATE_MODEL"); modelPath != "" {
+		raw, err := os.ReadFile(modelPath)
+		if err != nil {
+			t.Fatalf("read model %s: %v", modelPath, err)
+		}
+		model, err = DecodeStateClusterModel(raw)
+		if err != nil {
+			t.Fatalf("decode model %s: %v", modelPath, err)
+		}
+	} else {
+		model, err = DefaultStateClusterModel()
+		if err != nil {
+			t.Fatalf("DefaultStateClusterModel: %v", err)
+		}
 	}
 	for row := 0; row*rowBytes < len(data); row++ {
 		rec := data[row*rowBytes : (row+1)*rowBytes]
@@ -668,5 +683,29 @@ func TestStateClusterModelPythonFloat64Parity(t *testing.T) {
 				t.Fatalf("golden row %d family_margin=%0.12f want %0.12f", row, pred.FamilyMargin, wantFamilyMargin)
 			}
 		}
+	}
+}
+
+func TestStateModelSHA256Pinning(t *testing.T) {
+	embedded := EmbeddedStateClusterModelHash()
+	if embedded == ([32]byte{}) {
+		t.Fatal("EmbeddedStateClusterModelHash returned zero digest")
+	}
+	if got, want := embedded, sha256.Sum256(embeddedStateClusterModel); got != want {
+		t.Fatalf("EmbeddedStateClusterModelHash=%x want %x", got, want)
+	}
+	if got := EmbeddedStateClusterModelSize(); got != len(embeddedStateClusterModel) {
+		t.Fatalf("EmbeddedStateClusterModelSize=%d want %d", got, len(embeddedStateClusterModel))
+	}
+	model, err := DefaultStateClusterModel()
+	if err != nil {
+		t.Fatalf("DefaultStateClusterModel: %v", err)
+	}
+	if got := model.SHA256(); got != embedded {
+		t.Fatalf("DefaultStateClusterModel().SHA256()=%x want %x", got, embedded)
+	}
+	var nilModel *StateClusterModel
+	if got := nilModel.SHA256(); got != ([32]byte{}) {
+		t.Fatalf("nil model SHA256=%x want zero", got)
 	}
 }

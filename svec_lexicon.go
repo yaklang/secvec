@@ -344,8 +344,8 @@ var (
 		"anonymous", "guest", "bearer", "basic", "[object object]", "\"\"", "''",
 	}
 	entityIDSuffixNames        = []string{"id", "uid", "uuid", "no", "num", "seq"}
-	nonEntityScalarPrefixNames = []string{"page"}
-	nonEntityScalarSuffixNames = []string{"size", "limit", "offset", "count", "type", "status", "sort", "time", "date"}
+	nonEntityScalarPrefixNames = []string{"page", "time", "timestamp", "duration", "elapsed", "latency"}
+	nonEntityScalarSuffixNames = []string{"size", "limit", "offset", "count", "type", "status", "sort", "time", "date", "nano", "nanos", "micro", "micros", "milli", "millis", "unix", "epoch", "errno", "yesno"}
 	containerScopeIDKeyNames   = []string{
 		"tenantid", "orgid", "organizationid", "appid", "applicationid", "projectid",
 		"workspaceid", "siteid", "channelid", "clientid",
