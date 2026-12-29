@@ -50,6 +50,8 @@ func traceContainer(loc ParamLocation, kind uint8) string {
 		return "json"
 	case httpMultipart:
 		return "multipart"
+	case httpEmbeddedParts:
+		return "text"
 	case httpRPC:
 		return "rpc"
 	default:

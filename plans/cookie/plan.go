@@ -164,7 +164,7 @@ func FieldSchema(screen bool) ragel.ListSchema {
 		spec.MaxValueBytes = 2048
 		spec.MaxFormBytes = spec.MaxValueBytes
 	}
-	schema := ragel.ListSchema{Fields: spec}
+	schema := ragel.ListSchema{Fields: spec, TrimRecordPadding: true}
 	if screen {
 		schema.Fragment = cookieFragmentSchema()
 	} else {

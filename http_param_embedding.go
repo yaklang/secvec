@@ -102,6 +102,7 @@ const (
 	httpJSON
 	httpRPC
 	httpMultipart
+	httpEmbeddedParts
 )
 
 // A bounded stack tracks the structural parent without storing JSON paths
@@ -649,7 +650,13 @@ func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef
 		}
 		sketch.recordHash(0x100 + uint64(loc))
 		sketch.recordHash(0x200 + uint64(role))
-		sketch.recordHash(0x300 + uint64(m.container))
+		// The trained sketch describes the framing, not the authority of
+		// the enclosing media type. Embedded records use the same delimiters.
+		container := m.container
+		if container == httpEmbeddedParts {
+			container = httpMultipart
+		}
+		sketch.recordHash(0x300 + uint64(container))
 		sketch.finish(out[DimHTTPParamSketchStart:])
 	}
 	n := max(1, len(w.fields)-t.identifiers)

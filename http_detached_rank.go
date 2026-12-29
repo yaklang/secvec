@@ -120,7 +120,7 @@ func (w *HTTPRegionWorkspace) acceptProjection(i int, c *projector.Field) {
 }
 
 // Equal settled data may require independent ranking in the presence of
-// a destination. Only projection metadata participates in this decision.
+// a destination or directive. An ordinary phrase can be a ranked operand.
 func (w *HTTPRegionWorkspace) textPeerRanks(i int, c *projector.Field) bool {
 	b := &w.frame.batch
 	if loc := b.slots[i].loc; loc != LocQuery && loc != LocBody {
@@ -138,7 +138,7 @@ func (w *HTTPRegionWorkspace) textPeerRanks(i int, c *projector.Field) bool {
 			break
 		}
 		name := b.slots[end].name
-		rank = rank || m.hasNameUse(name, useRoute|useTarget) || len(name) >= 14 && m.nameBinding&bindingBean != 0
+		rank = rank || m.hasNameUse(name, useRoute|useTarget|useDirective) || len(name) >= 14 && m.nameBinding&bindingBean != 0
 		end++
 	}
 	if rank {

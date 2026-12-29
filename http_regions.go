@@ -559,8 +559,14 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			w.probe.finish(w, route, count)
 		}
 	}
+	// Reusing a nonempty selection's storage must not change the next
+	// empty report's representation. Keep its capacity on the workspace.
+	selectedFields := w.out
+	if len(selectedFields) == 0 {
+		selectedFields = nil
+	}
 	return HTTPRegionReport{
-		Fields: w.out, Stats: b.stats, Refocused: w.refocused,
+		Fields: selectedFields, Stats: b.stats, Refocused: w.refocused,
 		Deselected: discarded, MaxDeselected: highest, LocationMax: w.peak,
 		SelectionCapped: discarded > 0 && highest >= cfg.Selection.ExpandAt,
 	}, nil

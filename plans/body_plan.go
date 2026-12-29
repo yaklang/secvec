@@ -2,13 +2,35 @@ package plans
 
 import "github.com/yaklang/minirehs/ragel"
 
-// MultipartProjection keeps structural evidence distinct from declared
-// field roles. A model trained on the wire structure can observe a framed
-// example inside text. A field-role consumer must honor explicit text.
+// PartLayout separates framing evidence from authority to bind file roles.
+// A framed record quoted in explicit plain text still has a structure, but
+// cannot turn the containing message into an upload.
+type PartLayout uint8
+
+const (
+	NoParts PartLayout = iota
+	EnvelopeParts
+	EmbeddedParts
+)
+
+func (v BodyFacts) PartLayout(marker bool, width int) PartLayout {
+	if multi, ok := v.Get(EntityMultipart); ok && multi {
+		return EnvelopeParts
+	}
+	if !marker || width <= 16 {
+		return NoParts
+	}
+	if plain, ok := v.Get(EntityPlainText); ok && plain {
+		return EmbeddedParts
+	}
+	return EnvelopeParts
+}
+
+// MultipartProjection reports whether a consumer needs part boundaries.
+// Role-only callers do not bind fields from an embedded text example.
 func (v BodyFacts) MultipartProjection(marker bool, width int, model bool) bool {
-	multi, mk := v.Get(EntityMultipart)
-	plain, pk := v.Get(EntityPlainText)
-	return multi && mk || marker && width > 16 && (model || !(plain && pk))
+	kind := v.PartLayout(marker, width)
+	return kind == EnvelopeParts || kind == EmbeddedParts && model
 }
 
 // media spellings and entity activation are distinct. request and

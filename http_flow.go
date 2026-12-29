@@ -2448,12 +2448,15 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			return cnt, 2
 		}
 	}
-	isMultipart := media.selected.MultipartProjection(pb.formHint, len(body), pb.regions == nil)
-	if isMultipart {
+	parts := media.selected.PartLayout(pb.formHint, len(body))
+	if parts != plans.NoParts {
 		pb.admitBulkBody(len(body), false)
 		pb.current.container = httpMultipart
+		if parts == plans.EmbeddedParts {
+			pb.current.container = httpEmbeddedParts
+		}
 		if cnt, ok := dissectMultipartBody2x(body, rawCT, pb, sketch, limit); ok {
-			if pb.regions != nil && pb.regions.screen && containsMIMEFoldASCII(body, "content-disposition: form-data;") {
+			if parts == plans.EnvelopeParts && pb.regions != nil && pb.regions.screen && containsMIMEFoldASCII(body, "content-disposition: form-data;") {
 				if mp := multipartDuplicateAuthorityProof(body); mp.family != "" {
 					pb.wireIntegrity.recordFallback(wireAlertHPP, -1)
 				}
