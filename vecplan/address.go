@@ -6,6 +6,8 @@ const (
 	ServiceName = 1 << iota
 	LocalName
 	ServiceAddress
+	ServiceShortSuffix
+	ServiceLongSuffix
 )
 
 const schemes = 1<<conSchemeShort | 1<<conSchemeFour | 1<<conSchemeFive | 1<<conSchemeSix
@@ -18,12 +20,16 @@ func addressSpan() *ragel.LanguageSpan {
 		"(?i:kubernetes[.]default[.]svc(?:[.][^:]*)?|metadata[.]google[.]internal|instance-data|(?:[^:]*[.])?(?:localtest[.]me|lvh[.]me|vcap[.]me))" + port,
 		"(?i:(?:[^:]*[.])?localhost[.]?|localhost[.]localdomain[.]?)" + port,
 		"(?i:metadata|\\[?fd00:ec2::254\\]?)" + port,
+		"(?i:[^:]+[.](?:nip|xip)[.]io)" + port,
+		"(?i:[^:]+[.]sslip[.]io)" + port,
 	}, 512)
 	if err != nil {
 		panic(err)
 	}
 	q := &ragel.SpanValues{
-		Views: 1<<spellingSource | 1<<spellingPercent, Classes: d, Max: 5, Prefix: 1024,
+		PackedAddress: true, PercentLayers: 48, PercentLimit: 96, Padding: ragel.BuildByteSetMask(" \t\r\n"), NumberLabels: ServiceShortSuffix | ServiceLongSuffix,
+		LabelBreaks: [4]uint64{1<<'.' | 1<<'-'},
+		Views:       1<<spellingSource | 1<<spellingPercent, Classes: d, Max: 5, Prefix: 1024,
 		Widths: [64]uint8{conSchemeShort: 6, conSchemeFour: 7, conSchemeFive: 8, conSchemeSix: 9},
 		RuneClasses: []ragel.HostRuneRange{
 			{Lo: 0xff10, Hi: 0xff19, Bit: 0}, {Lo: 0x3002, Hi: 0x3002, Bit: 1},

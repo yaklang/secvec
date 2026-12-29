@@ -22,9 +22,7 @@ func FuzzEmptyPrimitiveProjection(f *testing.F) {
 			return
 		}
 		opts := summaryStreamOptions(e, len(b))
-		if _, err := e.prog.ScanStream(b, 0, opts, ws.sc); err != nil {
-			t.Fatal(err)
-		}
+		column := scanTestColumn(t, e.prog, b, opts, ws.sc)
 		var sum segmentSummary
 		p := SegmentSpan{End: len(b)}
 		ws.cv.syncFromStats(&ws.sc.Stats)
@@ -47,7 +45,7 @@ func FuzzEmptyPrimitiveProjection(f *testing.F) {
 		var bigrams [ragel.MaxCategories][ragel.MaxCategories]uint16
 		for _, profile := range [...]SensitivityProfile{SensitivityBalanced, SensitivityCodeAndDocSafe, SensitivityStrict} {
 			var v PVec2x
-			projectScannedSegment(e, ws, len(b), b, p, profile, st.LexUnclosedQuote, st.LexBracketImb, &sum, &v)
+			sum, v = projectTestColumn(t, ws, column, p, profile)
 			pi := e.primitiveInput(ws)
 			if pi.independentPrimitive(&v, arith, magic, decoded) {
 				continue

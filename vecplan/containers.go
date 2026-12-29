@@ -18,7 +18,7 @@ const (
 	conSerial
 	conExternal
 	conClass
-	_ // former unscoped address term group
+	conTagLead
 	conCompiler
 	conScheme
 	conPercentScheme
@@ -45,7 +45,7 @@ const (
 	conJavaAction
 	conJavaBinding
 	conOpenExpression
-	conSpelledByte
+	_
 	conExpressionTerm
 	conDoc
 	conCatalog
@@ -63,10 +63,38 @@ const (
 	conTypeAttribute
 	conScripting
 	conContainerField
-	conEscapedConcat
+	_
 	conAllowedPair
 	conCustom
 	conBuiltin
+	conPercentMarker
+	conAmpMarker
+)
+
+// The second word refines the independent tags from the first.
+// No additional text matcher is needed for these role distinctions.
+const (
+	detailFast = 64 + iota
+	detailClass
+	detailPython
+	detailPHP
+	detailProxy
+	detailHandler
+	detailBean
+	detailDescriptor
+	detailRestricted
+	detailExpansion
+	detailRubyBinding
+	detailInvocation
+	detailClose
+	_ // reserved
+	detailPHPKey
+	detailPHPValue
+	detailXMLExec
+	detailNativeLibrary
+	detailWrappedStack
+	detailLongName
+	detailModule
 )
 
 var containerMask = func() *ragel.LiteralMask {
@@ -76,6 +104,31 @@ var containerMask = func() *ragel.LiteralMask {
 			spec = append(spec, ragel.LiteralBit{Bit: id, Text: s})
 		}
 	}
+	add(detailNativeLibrary, JavaStreamNames()...)
+	for i := byte(1); i <= 5; i++ {
+		add(detailWrappedStack, "\xc2\x80"+string([]byte{i}))
+	}
+	add(detailLongName, "os.system", "posix.system", "subprocess.popen", "builtins.eval", "builtins.exec", "__builtin__.eval")
+	add(detailModule, "os", "posix", "nt", "subprocess", "builtins", "__builtin__", "importlib", "commands", "pty", "marshal", "codecs")
+	add(detailFast, "\"@type\"")
+	add(detailClass, "\"@class\"")
+	add(detailPython, "!!python/object", "!!python/name", "!!python/module", "!<tag:yaml.org,2002:python/object", "!<tag:yaml.org,2002:python/name", "!<tag:yaml.org,2002:python/module")
+	add(detailPHP, "!!php/object", "!<tag:yaml.org,2002:php/object")
+	add(detailProxy, "<dynamic-proxy", "<sorted-set", "<event-handler")
+	add(detailHandler, "<handler", "<interface>", "processbuilder", "eventhandler")
+	add(detailXMLExec, "processbuilder", "runtime", "exec", "socket", "urlclassloader", "fileoutputstream", "jndi")
+	add(detailPHPKey, "\"cmd\"", "\"command\"", "\"exec\"", "\"shell\"")
+	add(detailPHPValue, "\"id\"", "\"whoami\"", "\"uname\"", "\"ls\"")
+	add(detailBean, "<bean")
+	add(detailDescriptor, "<java", "<object")
+	add(detailRestricted, "java.util.PriorityQueue", "java.lang.Class", "java.lang.Thread", "java.lang.System", "sun.", "jdk.", "javax.management.", "javax.naming.", "javax.script.", "javax.xml.transform.", "java.rmi.", "java.security.", "java.lang.reflect.", "java.lang.invoke.", "org.apache.shiro.crypto.", "org.apache.shiro.auth", "org.springframework.aop.", "org.springframework.beans.", "org.springframework.context.", "org.springframework.expression.", "weblogic.", "jboss.", "bsh.", "ognl.", "freemarker.", "org.apache.velocity.")
+	add(detailRubyBinding, "gem::", "erb", "deprecatedinstancevariableproxy", "activesupport::", "net::writeadapter", "net::bufferedio", "webrick", "drb::", "open3", "kernel", "tempfile", "rack::")
+	add(detailInvocation, "apply:", "new:", "os.", "posix.", "subprocess.", "builtins.", "eval", "exec", "os.system", "subprocess", "popen")
+	add(detailClose, "</")
+	add(detailExpansion, "&#x25;", "&#37;")
+	add(conTagLead, "<")
+	add(conPercentMarker, "%")
+	add(conAmpMarker, "&")
 	add(conPHP, "o:", "c:")
 	add(conCustom, "c:")
 	add(conBuiltin, "&amp;", "&lt;", "&gt;", "&apos;", "&quot;")
@@ -92,7 +145,6 @@ var containerMask = func() *ragel.LiteralMask {
 	add(conJavaAction, "<object", "<new", "xmldecoder")
 	add(conJavaBinding, "class=", "<void")
 	add(conOpenExpression, "{{", "{%", "#{", "%{", "$"+"{")
-	add(conSpelledByte, "\\x", "\\u00", "\\0", "\\1", "\\2", "\\3", "\\4", "\\5", "\\6", "\\7")
 	add(conExpressionTerm, ExpressionTerms()...)
 	add(conXML, "<bean", "<dynamic-proxy", "<event-handler", "<sorted-set")
 	add(conComment, "<!--")
@@ -104,13 +156,12 @@ var containerMask = func() *ragel.LiteralMask {
 	add(conSerial, "ro0ab")
 	add(conExternal, "@deserialize:")
 	add(conClass, "class")
-	add(conTypeAttribute, "class=", "type=")
+	add(conTypeAttribute, " class", "\tclass", "\nclass", "\rclass")
 	add(conScripting, "python/object", "python/name", "python/module")
 	add(conFramework, CLRStreamNames()...)
 	add(conAssembly, "\"$type\"", "\"__type\"")
 	add(conXStream, "<dynamic-proxy", "<event-handler")
 	add(conContainerField, "<bean")
-	add(conEscapedConcat, "\\_", "\\#", "\\x", "\\u00")
 	add(conCompiler, "__halt_compiler")
 	add(conScheme, "://")
 	add(conPercentScheme, "%3a%2f%2f")
@@ -139,7 +190,7 @@ var containerMask = func() *ragel.LiteralMask {
 	add(conBind, "*)(", ")(|(", ")(&(")
 	add(conBindColumn, "uid=", "cn=", "mail=", "objectclass=", "userpassword", "samaccountname", "memberof=", "=*)")
 	add(conEncodedOpener, "%7b%7b", "%7b%25", "%23%7b", "%24%7b", "%25%7b")
-	add(conExpressionChange, "\\_", "\\#", "\\x", "\\u00", "\\0", "\\1", "\\2", "\\3", "\\4", "\\5", "\\6", "\\7", "'~", "\"~", "'+", "\"+", "' ~", "\" ~", "' +", "\" +")
+	add(conExpressionChange, "\\", "'~", "\"~", "'+", "\"+", "' ~", "\" ~", "' +", "\" +")
 	add(conHeadToken, "eyj")
 	m, err := ragel.CompileLiteralMask(spec)
 	if err != nil {
@@ -195,28 +246,10 @@ func (f ContainerFacts) Text(a ragel.FlowActions, tr ragel.TrackKind, m *[4]uint
 
 func (f ContainerFacts) EncodedForm() bool { return f.signature }
 func (f ContainerFacts) Expression(a ragel.FlowActions, tr ragel.TrackKind) bool {
-	raw, joined := spellingSource, spellingJoined
-	if !f.has(conOpenExpression) {
-		if !f.has(conEncodedOpener) {
-			return false
-		}
-		raw, joined = spellingForm, spellingJoinedForm
-	}
-	m, ok := a.Language(tr, raw)
-	if !ok {
-		return true
-	}
-	if m.Terms[0]&(1<<conOpenExpression) == 0 || m.Terms[0]&(1<<conExpressionChange) == 0 {
-		return false
-	}
-	if m.Terms[0]&(1<<conSpelledByte) != 0 {
-		return true
-	}
-	// Quote concatenation and protected underscores can remove only
-	// separators. None of those separators belongs to a required word.
-	g, ok := a.Language(tr, joined)
-	return !ok || g.Terms[0]&(1<<conExpressionTerm) != 0
+	hit, known := f.ExpressionRecord(a, tr)
+	return hit || !known
 }
+
 func (f ContainerFacts) MarkupIdentity() bool {
 	return f.has(conHeadToken) && f.token || f.has(conBind) && f.has(conBindColumn)
 }

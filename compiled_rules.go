@@ -421,11 +421,12 @@ type payloadRulesEngine struct {
 func (e *payloadRulesEngine) http() *httpRules { return e.httpOnce() }
 
 type embedWorkspace struct {
-	projection   *structureBuffers
-	islands      islandObserver
-	sc           *ragel.Scratch
-	cv           canonicalView
-	docOuterJSON bool
+	segmentColumn *ragel.ColumnSubscription
+	projection    *structureBuffers
+	islands       islandObserver
+	sc            *ragel.Scratch
+	cv            canonicalView
+	docOuterJSON  bool
 
 	spans     [64]ragel.Partition
 	longSpans []ragel.Partition

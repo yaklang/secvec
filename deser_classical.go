@@ -337,11 +337,10 @@ func (m classicalInspectMatch) jwtObservation() JWTObservations {
 // Gate expensive recognizers using the scanner's exact byte sets. The
 // mask is a negative filter only. It cannot establish a threat.
 const (
-	invokerCommonLetters = (uint64(1) << ('i' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('t' - 64)) |
-		(uint64(1) << ('r' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('f' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('e' - 64))
-	invokerVKM = (uint64(1) << ('v' - 64)) | (uint64(1) << ('k' - 64)) | (uint64(1) << ('m' - 64))
-	instUCYS   = (uint64(1) << ('u' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('y' - 64)) | (uint64(1) << ('s' - 64))
-	protoLower = (uint64(1) << ('p' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('t' - 64))
+	invokerCommonLetters = vecplan.InvokerCommonLetters
+	invokerVKM           = (uint64(1) << ('v' - 64)) | (uint64(1) << ('k' - 64)) | (uint64(1) << ('m' - 64))
+	instUCYS             = (uint64(1) << ('u' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('y' - 64)) | (uint64(1) << ('s' - 64))
+	protoLower           = (uint64(1) << ('p' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('t' - 64))
 )
 
 type classicalPlan uint8
@@ -433,7 +432,7 @@ func classicalFacts(mask [4]uint64, n int, allowSSRF bool, absent classicalPlan,
 	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\') || stream
 	if canStructure && (stream || (has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
 		(has('!') && (has('.') || has('/'))) ||
-		(has('\\') && (has('u') || has('U') || has('x') || has('X') || (has('n') && has('.')) || (has('"') && mayHaveQuoteEscapedStructure(mask)))) ||
+		(has('\\') && (has('u') || has('U') || has('x') || has('X') || (has('n') && has('.')) || (has('"') && vecplan.QuoteEscapeRelevant(mask)))) ||
 		(has('"') && (has('@') || has('$') || (has('_') && has(':') && ((mask[1]&protoLower) == protoLower || (has('t') && has('y')))) || (has('[') && has('.') && has(',')) ||
 			(has(':') && (mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c'))) || (has('c') && has('p')))) ||
 		(has('.') && (has('"') || has(':') || has('{') || has('<')) && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters &&
@@ -2282,7 +2281,7 @@ func (o *octetTrack) matchTextualTrack(sample []byte, mask [4]uint64, hasMask, d
 	}
 	const escFollow = (uint64(1) << ('u' - 64)) | (uint64(1) << ('U' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('X' - 64)) | (uint64(1) << ('n' - 64))
 	if !hasMask || mask['\\'>>6]&(uint64(1)<<('\\'&63)) != 0 {
-		quotes := !hasMask || mask[0]&(uint64(1)<<'"') != 0 && mayHaveQuoteEscapedStructure(mask)
+		quotes := !hasMask || mask[0]&(uint64(1)<<'"') != 0 && vecplan.QuoteEscapeRelevant(mask)
 		if (quotes || mask[1]&escFollow != 0) && needsTextUnescape(sample, quotes) {
 			if s2, chain, st2 := o.matchTextualDeserializationEscapedState(sample); s2 != 0 || st2 == serialStateConfirmedThreat {
 				ser |= s2
@@ -2301,22 +2300,6 @@ func (o *octetTrack) matchTextualTrack(sample []byte, mask [4]uint64, hasMask, d
 		st = mergeSerializationState(st, stHex)
 	}
 	return ser, "", st
-}
-
-func mayHaveQuoteEscapedStructure(mask [4]uint64) bool {
-	// Unescaping \" \\ \/ \n \r \t (without \u or \x) cannot introduce new letters, digits, or @ $ _ : [ < ! .
-	has := func(c byte) bool { return mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
-	const digitBits = uint64(0x3ff) << '0'
-	const ctorProtoLowerMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64)) |
-		(uint64(1) << ('s' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('u' - 64)) |
-		(uint64(1) << ('p' - 64)) | (uint64(1) << ('y' - 64)) | (uint64(1) << ('e' - 64))
-	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
-	return has('@') || has('$') || has('<') || has('!') ||
-		(has('[') && has('.') && has(',')) ||
-		(has('_') && has(':')) ||
-		((mask[1] & ctorProtoLowerMask) == ctorProtoLowerMask) ||
-		(has(':') && mask[0]&digitBits != 0 && (has('O') || has('o') || has('C') || has('c'))) ||
-		(has('.') && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters)
 }
 
 func (o *octetTrack) matchTextualDeserializationEscapedState(sample []byte) (SerializedContentFlags, string, serializationState) {

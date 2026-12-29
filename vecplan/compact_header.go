@@ -51,10 +51,13 @@ func compactHeader() *ragel.RadixSeries {
 	const field = "(?:" + simple + "|" + alg + ")"
 	const reference = `"(?i:jku|x5u)"` + sep + https
 	const closed = "[{]" + ws + "(?:" + field + comma + ")*" + reference + "(?:" + comma + field + ")*" + ws + "[}]" + ws
+	const first = "(?s:.*)[{,]" + ws
+	const keyValue = first + "\"(?i:kid)\"" + sep + "\"[^\"]*(?i:[.][.]/|/dev/null|/proc/|/etc/|' union |[|;])[^\"]*\"" + ws + "[,}]"
+	const plainRef = first + "\"(?i:jku|x5u)\"" + sep + "\"(?i:http)://[^\"]*\"" + ws + "[,}]"
 	form, err := ragel.CompileASCIIClassifier([]string{
 		"(?s:.*)[{,][ \\t\\n\\r]*\"[aA][lL][gG]\"[ \\t\\r\\n]*:[ \\t\\n\\r]*\"[ \\t]*[nN][oO][nN][eE][ \\t]*\"[ \\t\\r\\n]*[,}]",
 		"(?s:.*)[{,][ \\t\\n\\r]*\"[aA][lL][gG]\"[ \\t\\r\\n]*:[ \\t\\n\\r]*\"[ \\t]*(?i:eddsa|[hrep]s(?:256|384|512))[ \\t]*\"[ \\t\\r\\n]*[,}]",
-		closed,
+		closed, keyValue, plainRef,
 	}, 1024)
 	if err != nil {
 		panic(err)

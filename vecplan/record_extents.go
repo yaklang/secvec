@@ -10,6 +10,7 @@ func countedClass() *ragel.LengthWord {
 		panic(err)
 	}
 	return &ragel.LengthWord{
+		Body:    &ragel.LengthSequence{Begin: ":{", Item: "s:", Open: ":\"", Close: "\";", Digits: 6, End: '}', SkipOther: true, ShareOpaqueEnd: true},
 		Labels:  values,
 		Trigger: 1 << conPHP, Width: 2, Digits: 5, Min: 2, Max: 256, Plus: true,
 		Boundary: ragel.BuildByteSetMask(alnum),

@@ -69,13 +69,9 @@ func testFullRankWithoutSource(t *testing.T, screen, tail bool) {
 				var values [3]HTTPValueVector
 				for i, v := range input {
 					b := []byte(v)
-					if _, err := e.prog.ScanStream(b, 0, opt, ref.sc); err != nil {
-						t.Fatal(err)
-					}
+					column := scanTestColumn(t, e.prog, b, opt, ref.sc)
 					sp := SegmentSpan{End: len(b), Kind: SegKindPlain}
-					ref.cv.syncFromStats(&ref.sc.Stats)
-					sums[i], _ = e.chainInput(&ref.sc.Stats, ref.sc.Actions()).summarize(sp, 0, ref.docOuterJSON, ref.sc.Coordinates())
-					projectScannedSegment(e, ref, len(b), b, sp, SensitivityBalanced, ref.sc.Stats.LexUnclosedQuote, ref.sc.Stats.LexBracketImb, &sums[i], &want[i])
+					sums[i], want[i] = projectTestColumn(t, ref, column, sp, SensitivityBalanced)
 					finalizeSingleSegmentGenre(&want[i], &sums[i], SensitivityBalanced)
 					if !screen {
 						v := &values[i]

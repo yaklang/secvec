@@ -19,13 +19,17 @@ type payloadActions struct {
 	chains      int
 }
 
+var segmentLanguages = sync.OnceValue(func() *ragel.LanguagePlan {
+	return vecplan.ContainerLanguages(byteStringPlan, containerPlan, formContainerPlan)
+})
+
 var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 	program, ids := declaredPayload()
 	a, err := ragel.CompileFlowActions(program, ragel.FlowActionSpec{
 		Views:      vecplan.DocumentOutputs(),
 		Selection:  vecplan.DocumentSelection(),
 		Through:    vecplan.ShortActions(ids.subs.uriRedir, ids.subs.shortShellTail),
-		Languages:  vecplan.ContainerLanguages(byteStringPlan, containerPlan, formContainerPlan),
+		Languages:  segmentLanguages(),
 		Partitions: vecplan.DocumentSections(), Intervals: vecplan.DocumentIntervals(),
 		Window:   vecplan.LocalWindow(ids.regs.scriptEnd),
 		MaxBytes: 65536, Lookahead: 384, Runs: vecplan.WindowRuns(),

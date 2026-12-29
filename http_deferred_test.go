@@ -230,9 +230,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 	check := func(raw []byte) bool {
 		t.Helper()
 		sc := ws.sc
-		if err := e.prog.ScanStreamBatch([][]byte{raw}, 0, opts, []*ragel.Scratch{sc}); err != nil {
-			t.Fatal(err)
-		}
+		column := scanTestColumn(t, e.prog, raw, opts, sc)
 		var eager, late, want PVec2x
 		var p pendingSpectrum
 		w.embed.witness = segmentWitness{rawOK: true, ghostOK: true}
@@ -249,10 +247,8 @@ func checkFieldProjection(t *testing.T, text bool) {
 
 		var sum segmentSummary
 		sp := SegmentSpan{End: len(raw), Kind: SegKindPlain}
-		ws.cv.syncFromStats(&ws.sc.Stats)
-		sum, _ = e.chainInput(&ws.sc.Stats, ws.sc.Actions()).summarize(sp, 0, ws.docOuterJSON, ws.sc.Coordinates())
 		ws.witness = w.embed.witness
-		projectScannedSegment(e, ws, len(raw), raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, &sum, &want)
+		sum, want = projectTestColumn(t, ws, column, sp, SensitivityBalanced)
 		finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
 		if ws.witness.morphologyOnly || maxParamSlotAttack(&want) != 0 {
 			t.Fatal("stale projection or nonzero risk")

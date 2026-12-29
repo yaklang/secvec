@@ -32,6 +32,7 @@ const (
 	formDoubleBinary
 	formFramedCall
 	formStoppedCall
+	formCountedEscaped
 )
 const (
 	headLines = 1 << 24
@@ -70,19 +71,25 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 	// must reach a subsequent invocation before a stop can commit.
 	const frame = "[(]?(?:c" + arg + arg + operand + "[Rob]|i" + arg + arg + ")" + operand
 	const name = "[A-Za-z_$0-9\\[]+[./][A-Za-z_$0-9]+[./]"
-	var omit [4]uint64
-	for _, c := range []byte(" '+~\"\\") {
-		omit[c>>6] |= 1 << (c & 63)
+	escape, err := ragel.CompileEscapePlan(ragel.EscapeOptions{Codes: []ragel.EscapeCode{{Code: '_', Value: '_'}, {Code: '#', Value: '#'}}, Hex8: "xX", Hex16: "uU", ByteOnly: true, KeepUnknown: true})
+	if err != nil {
+		panic(err)
 	}
+	joined := ragel.TermFold{Quotes: "'\"", Operators: "+~", Escape: escape, Leaders: 4, OctalDigits: 3, OctalMin: 32, OctalMax: 126, OutputLimit: 2048}
+	inForm := joined
+	inForm.InputLimit = 2048
 	scope := ragel.LanguageScope{Begin: [4]uint64{1 << '<'}}
 	scope.End[0] = 1<<33 - 1 | 1<<'>' | 1<<'/'
 	records := encodedRecords()
 	s := ragel.LanguageSpec{
 		WordStart: formWordCall, AtStart: formFramedCall | formStoppedCall,
-		Counted: countedClass(),
+		Counted:    countedClass(),
+		Binding:    &ragel.ContinuationReference{Accept: typeElement, Terminal: '>', Self: '/', Quotes: ragel.BuildByteSetMask("'\""), Following: [2]uint64{0, 1 << (detailClose - 64)}, MaxWidth: 4096, MaxOpen: 16},
+		FirstAfter: entityExternal | entityParameter | entityEmbedded | entityTwoRefs | entityIndirect,
 		Orders: []ragel.FormOrder{
-			{First: formWordCall, Last: formCallEnd, Coincident: true, FirstThrough: 512},
+			{First: formWordCall, Last: formCallEnd, Reset: ragel.BuildByteSetMask("c"), Coincident: true, FirstThrough: 512},
 		},
+		Inline: &ragel.InlineOperands{Lexicon: records.Decode, Views: 1<<spellingSource | 1<<spellingSingle | 1<<spellingDouble, Limit: 1024, Start: ragel.BuildByteSetMask("\x8c")},
 		Octets: octetSeries(records.Decode), After: recordContinuations(), Records: records, Scope: &scope, Radix: compactHeader(), Span: addressSpan(), Prefix: transportPrefixes(), Terms: containerMask, MaxStates: 1024, Forms: []string{
 			"[oOcC]:[+]?[0-9]{1,5}:\"",
 			tupleLanguage,
@@ -97,6 +104,7 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 			"[\\x01-\\x10]\\x00\\x00\\x00GBMB",
 			`\\\\[xX](?:00|[0-9a-fA-F]{2}\\\\[xX][0-9a-fA-F]{2})`,
 			frame, frame + "[.]",
+			"[{;]S:",
 		}, Views: []ragel.LanguageView{
 			{Escape: octets},
 			{Parent: spellingSingle, Escape: octets},
@@ -104,9 +112,9 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 			{Parent: spellingSingle, DropOpen: "<!--", DropClose: "-->"},
 			{Parent: spellingDouble, DropOpen: "<!--", DropClose: "-->"},
 			{Percent: percent},
-			{Omit: omit},
+			{Fold: &joined},
 			{Percent: form},
-			{Parent: spellingForm, Omit: omit},
+			{Parent: spellingForm, Fold: &inForm},
 		}}
 	// Store only class intersections for adjacent header bytes. A
 	// matching first octet in the middle of a record is insufficient.

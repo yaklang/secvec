@@ -23,6 +23,10 @@ func payloadDependencies(fset *token.FileSet, files []*ast.File) error {
 			switch x := d.(type) {
 			case *ast.FuncDecl:
 				name := x.Name.Name
+				switch name {
+				case "collectSelectedWitness", "collectSegmentWitness", "projectScannedSegment":
+					return fmt.Errorf("%s: retired raw witness or projection %s", fset.Position(x.Pos()), name)
+				}
 				if x.Recv != nil {
 					typ := x.Recv.List[0].Type
 					if ptr, ok := typ.(*ast.StarExpr); ok {
@@ -42,7 +46,7 @@ func payloadDependencies(fset *token.FileSet, files []*ast.File) error {
 						}
 						name = id.Name + "." + name
 						pending = append(pending, name)
-					case "payloadColumn", "payloadActions", "vectorFrame", "documentProjection", "parameterResult", "parameterColumn", "parameterColumns", "assignmentPool":
+					case "detectionColumn", "segmentWitness", "payloadColumn", "payloadActions", "vectorFrame", "documentProjection", "parameterResult", "parameterColumn", "parameterColumns", "assignmentPool":
 						name = id.Name + "." + name
 						pending = append(pending, name)
 					default:
@@ -98,7 +102,7 @@ func payloadDependencies(fset *token.FileSet, files []*ast.File) error {
 				}
 			}
 			switch id.Name {
-			case "getRulesEngine", "embedWorkspace", "payloadRulesEngine", "payloadProjection",
+			case "inspectMaskedClassical", "inspectGhostBitsWithStats", "classicalView", "NormBytes", "getRulesEngine", "embedWorkspace", "payloadRulesEngine", "payloadProjection",
 				"ScanStream", "ScanStreamBatch", "ScanStreamRegions", "RescanViews", "projectScannedSegment",
 				"evaluatePreScannedSegmentVector", "evaluateSegmentVector", "summarizePreScannedSegment",
 				"readTerminal", "splitSegmentsInto", "focusSegment", "analyzeDocumentCore", "evalStreamedSegment", "isHighDensityEscapeSlice", "AnalyzeDocument", "sampleLargeDocument", "tightenParagraphOrRecordBounds", "tightenNeedleBounds",
@@ -138,6 +142,19 @@ func TestPayloadColumnsUseCommittedFacts(t *testing.T) {
 	}
 	if err := payloadDependencies(fset, files); err != nil {
 		t.Fatal(err)
+	}
+	for _, body := range []string{
+		"func projectScannedSegment(){}", "func collectSegmentWitness(){}", "func collectSelectedWitness(){}",
+		"func (w *segmentWitness) resolve(){x()};func x(){inspectMaskedClassical()}",
+		"func (c *detectionColumn) capture(){ x.NormBytes() }",
+	} {
+		f, e := parser.ParseFile(fset, "column.go", "package secvec;"+body, parser.SkipObjectResolution)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if payloadDependencies(fset, []*ast.File{f}) == nil {
+			t.Fatalf("uncommitted payload source admitted: %s", body)
+		}
 	}
 	injectedReport, err := parser.ParseFile(fset, "report.go", "package secvec\nfunc AnalyzeDocument(){foo()}\nfunc foo(){readTerminal()}", parser.SkipObjectResolution)
 	if err != nil {

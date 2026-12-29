@@ -75,36 +75,6 @@ func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch)
 	return m[0]&(1<<'.') != 0 && (sc.TrackHasFlag(ragel.TrackRaw, eng.flags.classicalMarkup) || mayHaveRuntimeFactory(*m, n))
 }
 
-func collectSegmentWitness(w *segmentWitness, raw []byte, sc *ragel.Scratch, flags *payloadFlagIDs, wire *fieldProjections) {
-	collectSelectedWitness(w, raw, sc, flags, wire, true, true, true)
-}
-
-// Each requested answer belongs only to its own lane. The caller can
-// discharge the three obligations independently with complete term facts.
-func collectSelectedWitness(w *segmentWitness, raw []byte, sc *ragel.Scratch, flags *payloadFlagIDs, wire *fieldProjections, ghost, original, derived bool) {
-	*w = segmentWitness{}
-	st := &sc.Stats
-	a := sc.Actions()
-	if ghost {
-		if st.Narrowing.Count == 0 || st.Narrowing.HasText {
-			w.ghost, w.ghostOK = evaluateGhostNarrowing(st.Narrowing, false, true)
-		} else {
-			w.ghost, w.ghostOK = inspectGhostBitsWithStats(raw, false, true, st)
-		}
-	}
-	if original {
-		w.raw, w.rawOK = wire.literals(sc, ragel.TrackRaw, len(raw)).classicalView(raw, 0, st.RawByteMask, st.BytesTotal, true, classicalExclusions(a, ragel.TrackRaw, flags), wire)
-	}
-	w.decodedReady = equivalentCaseFold(st, len(raw))
-	if !w.decodedReady && !w.rawOK && st.HasDecoded && st.NormLen > 0 {
-		if derived {
-			norm := sc.NormBytes()
-			w.decoded, w.decodedOK = wire.literals(sc, ragel.TrackDecoded, len(norm)).classicalView(norm, 0, st.NormByteMask, st.NormLen, true, classicalExclusions(a, ragel.TrackDecoded, flags), nil)
-		}
-		w.decodedReady = true
-	}
-}
-
 var javaTypeDiscriminatorsTerms = compileTerms(
 	"@type", "@class", "$type", "ro0ab", "h4si", "$$bcel$$", "aced0005", "cafebabe",
 	"hexasciiserializedmap", "<java", "<dynamic-proxy", "<event-handler", "<sorted-set",

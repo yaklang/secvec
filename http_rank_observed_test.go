@@ -64,9 +64,7 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 			defer ref.Close()
 			opt.SkipSubMachines = 1 << e.subs.regionGrams
 			for i, s := range input {
-				if _, err = p.ScanStream([]byte(s), 0, opt, ref); err != nil {
-					t.Fatal(err)
-				}
+				column := scanTestColumn(t, p, []byte(s), opt, ref)
 				var want PVec2x
 				byteStatistics{stats: &ref.Stats, form: rawForm(ref.Actions(), &e.flags), entropy: rawHistogramEntropy(ref, len(s))}.projectByteStats(len(s), len(s), 0, &want)
 				projectSpectrum(&want, &ref.Stats, len(s), nil, false, nil, nil)
@@ -76,12 +74,7 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 					ws.sc = ref
 					var sum segmentSummary
 					sp := SegmentSpan{End: len(s), Kind: SegKindPlain}
-					raw := []byte(s)
-					ws.cv.syncFromStats(&ws.sc.Stats)
-					in := e.chainInput(&ws.sc.Stats, ws.sc.Actions())
-					sum, _ = in.summarize(sp, 0, ws.docOuterJSON, ws.sc.Coordinates())
-					want = PVec2x{}
-					projectScannedSegment(e, ws, len(raw), raw, sp, SensitivityBalanced, ref.Stats.LexUnclosedQuote, ref.Stats.LexBracketImb, &sum, &want)
+					sum, want = projectTestColumn(t, ws, column, sp, SensitivityBalanced)
 					finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
 					ws.sc = owned
 					e.releaseWorkspace(ws)

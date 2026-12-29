@@ -93,12 +93,12 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 		return true
 	}
 	if c.Binary() {
-		x, bound := vecplan.DirectRecord(a, tr, false)
-		if !bound {
+		x, ready := vecplan.DirectEvidence(a, tr, false)
+		if !ready {
 			return true
 		}
-		if x != vecplan.NoRecord {
-			return w.record(tr, x)
+		if w.record(tr, x) {
+			return false
 		}
 	}
 	if n >= 28 && (c.Compiler() || trim.TrailWS == 0 && trim.LastByte == 'B' && t.possible(projectionFooter)) {
@@ -107,31 +107,12 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 			return true
 		}
 		if record {
-			return w.record(tr, vecplan.ArchiveRecord)
+			w.record(tr, vecplan.RecordEvidence{Formats: vecplan.ArchiveObject | vecplan.CountedObject, Rule: "php_phar_polyglot", Condition: vecplan.ActiveRecord})
+			return false
 		}
 	}
 	hex := streamMarkerPossible(*m) && (!simpleMarkerWindow(*m) || n >= 8 && t.possible(projectionHexVersion))
 	plan, _ := classicalFacts(*m, n, true, absent, hex)
-	if plan&checkStructure != 0 {
-		if x, ready := c.OctetRecord(a, tr, trim); ready {
-			if x != vecplan.NoRecord {
-				return w.record(tr, x)
-			}
-			plan &^= checkStructure
-		}
-	}
-	if plan&checkStructure != 0 {
-		if c.Text(a, tr, m, absent&checkStructure == 0, mayHaveQuoteEscapedStructure(*m)) {
-			kind, ready := c.TextRecord(a, tr, absent&checkStructure == 0)
-			if !ready {
-				return true
-			}
-			if kind != vecplan.NoRecord {
-				return w.record(tr, kind)
-			}
-		}
-		plan &^= checkStructure
-	}
 	if plan&checkPercentEncoded != 0 && !c.PercentEncoded(a, tr) {
 		plan &^= checkPercentEncoded
 	}
@@ -139,23 +120,36 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 		plan &^= checkBase64Encoded
 	}
 	if plan&checkEncoded != 0 {
-		record, known := vecplan.EncodedRecord(a, tr, plan&checkPercentEncoded != 0)
-		if known {
+		x, ready := vecplan.EncodedEvidence(a, tr, plan&checkPercentEncoded != 0)
+		if ready {
 			plan &^= checkEncoded
-			if record != vecplan.NoRecord {
-				return w.record(tr, record)
+			if w.record(tr, x) {
+				return false
 			}
 		}
 	}
+	if plan&checkStructure != 0 {
+		if x, ready := c.OctetEvidence(a, tr, trim); ready {
+			if w.record(tr, x) {
+				return false
+			}
+		}
+		x, ready := c.TextEvidence(a, tr, absent&checkStructure == 0)
+		if !ready {
+			return true
+		}
+		if w.record(tr, x) {
+			return false
+		}
+		plan &^= checkStructure
+	}
 	if plan&checkExpression != 0 {
-		if c.Expression(a, tr) {
-			positive, known := c.ExpressionRecord(a, tr)
-			if !known {
-				return true
-			}
-			if positive {
-				return w.commitClass(tr, classicalInspectMatch{family: ClassSSTI, isThreat: true})
-			}
+		positive, known := c.ExpressionRecord(a, tr)
+		if !known {
+			return true
+		}
+		if positive {
+			return w.commitClass(tr, classicalInspectMatch{family: ClassSSTI, chain: "escaped_expression_gadget", isThreat: true})
 		}
 		plan &^= checkExpression
 	}
@@ -175,8 +169,8 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 		match, ready := t.address(c, a, tr)
 		if ready {
 			plan &^= checkAuthority
-			if match {
-				return w.commitClass(tr, classicalInspectMatch{family: ClassSSRF, isThreat: true})
+			if match != "" {
+				return w.commitClass(tr, classicalInspectMatch{family: ClassSSRF, chain: match, isThreat: true})
 			}
 		}
 	}
@@ -186,7 +180,7 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 			return true
 		}
 		if classes != 0 {
-			return w.commitClass(tr, classicalInspectMatch{family: ClassDeserialization, serialState: serialStateConfirmedThreat, isThreat: true})
+			return w.commitClass(tr, classicalInspectMatch{family: ClassDeserialization, chain: "runtime_factory_reference", serialState: serialStateConfirmedThreat, isThreat: true})
 		}
 	}
 	return plan != 0
@@ -234,25 +228,25 @@ func (t witnessTerms) markupEvidence(n int, m *[4]uint64, c vecplan.ContainerFac
 		if maskHas(m, ':') {
 			switch {
 			case maskHas(m, '=') && have(markupXinclude) && have(markupHref) && have(markupRefScheme):
-				return classicalInspectMatch{family: ClassXXE, isThreat: true}, true
+				return classicalInspectMatch{family: ClassXXE, chain: "xxe_xinclude_href", isThreat: true}, true
 			case maskHas(m, '=') && have(markupEsi) && have(markupSrc):
-				return classicalInspectMatch{family: ClassSSRF, isThreat: true}, true
+				return classicalInspectMatch{family: ClassSSRF, chain: "esi_include_ssrf", isThreat: true}, true
 			case have(markupXslStyle) || have(markupXslTransform):
 				if have(markupXslExtension) {
-					return classicalInspectMatch{family: ClassSSTI, isThreat: true}, true
+					return classicalInspectMatch{family: ClassSSTI, chain: "xslt_extension_exec", isThreat: true}, true
 				}
 				if have(markupXslDocument) {
-					return classicalInspectMatch{family: ClassXXE, isThreat: true}, true
+					return classicalInspectMatch{family: ClassXXE, chain: "xxe_xslt_document", isThreat: true}, true
 				}
 			}
 		}
 		if maskHas(m, '!') {
 			if maskHas(m, '-') && maskHas(m, '#') && maskHas(m, '=') && (have(markupSsiExec) && have(markupSsiCommand) || have(markupSsiInclude) && have(markupSsiLocation) && have(markupSsiResource)) {
-				return classicalInspectMatch{family: ClassCMDi, isThreat: true}, true
+				return classicalInspectMatch{family: ClassCMDi, chain: "ssi_directive_injection", isThreat: true}, true
 			}
 			if have(markupDoctype) || have(markupEntity) {
 				if evidence.Remote {
-					return classicalInspectMatch{family: ClassXXE, isThreat: true}, true
+					return declarationWitness(evidence.Reference), true
 				}
 				if evidence.NeedsEntity {
 					return classicalInspectMatch{}, false
@@ -261,15 +255,21 @@ func (t witnessTerms) markupEvidence(n int, m *[4]uint64, c vecplan.ContainerFac
 		}
 	}
 	if maskHas(m, 'e') && maskHas(m, 'y') && maskHas(m, 'J') && maskHas(m, '.') {
+		if evidence.KeyDirective {
+			return classicalInspectMatch{family: ClassAuthTamper, chain: "jwt_kid_header_injection", isThreat: true}, true
+		}
+		if evidence.RemoteKey {
+			return classicalInspectMatch{family: ClassAuthTamper, chain: "jwt_remote_key_url_injection", isThreat: true}, true
+		}
 		if evidence.Unsigned {
-			return classicalInspectMatch{family: ClassAuthTamper, isThreat: true}, true
+			return classicalInspectMatch{family: ClassAuthTamper, chain: "jwt_alg_none_bypass", isThreat: true}, true
 		}
 		if evidence.NeedsHeader {
 			return classicalInspectMatch{}, false
 		}
 	}
 	if evidence.Directory && maskHas(m, '=') {
-		return classicalInspectMatch{family: ClassNoSQLiLDAPi, isThreat: true}, true
+		return classicalInspectMatch{family: ClassNoSQLiLDAPi, chain: "ldap_filter_breakout", isThreat: true}, true
 	}
 	if n <= 1024 && maskHas(m, 'c') && maskHas(m, 'l') && maskHas(m, 's') && maskHas(m, '.') {
 		bits, known := t.source.Bits()
@@ -277,8 +277,27 @@ func (t witnessTerms) markupEvidence(n int, m *[4]uint64, c vecplan.ContainerFac
 			return classicalInspectMatch{}, false
 		}
 		if bits&(1<<factClassLoader) != 0 && (bits&(1<<factClassBinding) != 0 || evidence.ClassPath) {
-			return classicalInspectMatch{family: ClassDeserialization, isThreat: true}, true
+			return classicalInspectMatch{family: ClassDeserialization, chain: "spring4shell_classloader_binding", isThreat: true}, true
 		}
 	}
 	return classicalInspectMatch{}, true
+}
+
+func declarationWitness(ref vecplan.DeclarationReference) classicalInspectMatch {
+	m := classicalInspectMatch{family: ClassXXE, isThreat: true}
+	switch ref {
+	case vecplan.ExternalEntity:
+		m.chain = "xxe_external_entity"
+	case vecplan.ExternalParameter:
+		m.chain = "xxe_parameter_entity_dtd"
+	case vecplan.IndirectParameter:
+		m.chain = "xxe_parameter_entity_expansion"
+	case vecplan.RepeatedEntity:
+		m.chain = "xxe_entity_expansion"
+	case vecplan.ExternalSubset:
+		m.chain = "xxe_remote_dtd"
+	default:
+		return classicalInspectMatch{}
+	}
+	return m
 }

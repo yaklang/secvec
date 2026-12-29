@@ -27,6 +27,12 @@ const (
 	binaryMap
 	binaryLayout
 	binaryVersioned
+	binaryProxy
+	binaryOpaque
+	aggregateRuby
+	referenceRuby
+	symbolRuby
+	namedRuby
 )
 const (
 	lexJava = iota
@@ -42,6 +48,11 @@ const (
 	lexNamespace
 	lexRPC
 	lexRPCType
+	lexRPCBinding
+	lexLoadLibrary
+	lexInvokeWord
+	lexInlineName
+	lexReferenceCode
 )
 const (
 	shapeGlobal = 1 << iota
@@ -69,6 +80,12 @@ func encodedRecords() *ragel.RadixRecords {
 	add(lexNamespace, "com.", "org.", "java.", "javax.", "jakarta.", "sun.")
 	add(lexRPC, "hessian")
 	add(lexRPCType, "gadget")
+	add(lexRPCBinding, TypeNames()...)
+	add(lexRPCBinding, EndpointNames()...)
+	add(lexLoadLibrary, "os", "posix", "nt", "subprocess", "builtins", "__builtin__", "importlib", "commands", "pty", "marshal", "codecs")
+	add(lexInvokeWord, "system", "popen", "eval", "exec", "subprocess")
+	add(lexInlineName, "os.system", "posix.system", "subprocess.popen", "builtins.eval")
+	add(lexReferenceCode, "\x82", "\x83", "\x84")
 	add(lexReduce, "R", "\x81", "\x92")
 	add(lexClass, "gem::")
 	add(lexReference, "os\nsystem", "posix\nsystem", "subprocess", "builtins", "__builtin__")
@@ -89,7 +106,9 @@ func encodedRecords() *ragel.RadixRecords {
 	if err != nil {
 		panic(err)
 	}
-	code, err := ragel.CompileBinaryLexicon(ragel.BinarySpec{Layout: objectLayout(), Operands: stackOperands(), Terms: terms, Forms: forms, Prefixes: [][]string{
+	code, err := ragel.CompileBinaryLexicon(ragel.BinarySpec{Layout: objectLayout(), Alternatives: []ragel.BinaryFrame{
+		{Prefix: symbolRuby, Nodes: []ragel.FrameNode{{Op: ragel.FrameBlob, Width: 1, Bias: 5, Min: 1, Max: 122}}},
+	}, Operands: stackOperands(), Terms: terms, Forms: forms, Prefixes: [][]string{
 		{"\xac", "\xed", "\x00", "\x05", "pqrstuvwxyz{|}~"},
 		{"\x00", "\x01", "\x00", "\x00", "\x00", "\xff", "\xff", "\xff", "\xff", "\x01"},
 		{"\xff", "\x01", "\x0f\x16"},
@@ -101,11 +120,22 @@ func encodedRecords() *ragel.RadixRecords {
 		{"M", "t", "\x00"},
 		{"\xac", "\xed", "\x00", "\x05"},
 		{"H", "\x02", "\x00"},
+		{"\xac", "\xed", "\x00", "\x05", "suv~", "}"},
+		{"\xac", "\xed", "\x00", "\x05", "qrwxyz{|}"},
+		{"\x04", "\x08", "mM{[I"},
+		{"\x04", "\x08", "ouUCe", ";"},
+		{"\x04", "\x08", "ouUCe", ":"},
+		{"\x04", "\x08", "ouUCe", ":", "", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
 	}})
 	if err != nil {
 		panic(err)
 	}
-	d := &ragel.RadixRecords{AliasFrom: ' ', AliasTo: '+', StopPair: '-', Direct: 0x3fffff, MaxDirect: 16384, Views: 1<<spellingSource | 1<<spellingPercent | 1<<spellingSingle | 1<<spellingDouble, Records: 3, MaxEncoded: 5462, MaxExpanded: 8192, Gzip: true, Zlib: true, Decode: code}
+	end, err := ragel.CompileASCIIClassifier([]string{"=*[.][.][.]", "=*[\\x00- ]*[a-zA-Z0-9]"}, 24)
+	if err != nil {
+		panic(err)
+	}
+	boundary := &ragel.RecordBoundary{Before: ragel.BuildByteSetMask("<>("), After: ragel.BuildByteSetMask("<>)"), Tail: end}
+	d := &ragel.RadixRecords{Boundary: boundary, AliasFrom: ' ', AliasTo: '+', StopPair: '-', Direct: 0x3fffff, MaxDirect: 16384, Views: 1<<spellingSource | 1<<spellingPercent | 1<<spellingSingle | 1<<spellingDouble, Records: 3, MaxEncoded: 5462, MaxExpanded: 8192, Gzip: true, Zlib: true, Decode: code}
 	d.Widths = [64]uint8{24, 0, 0, 7, 6, 5, 4, 3}
 	for _, c := range []byte(" \r\n\t") {
 		d.Ignore[c>>6] |= 1 << (c & 63)
@@ -113,95 +143,16 @@ func encodedRecords() *ragel.RadixRecords {
 	return d
 }
 
-func classifyBinary(f ragel.BinaryFacts, outer bool) RecordKind {
-	if f.Bytes < 6 {
-		return NoRecord
-	}
-	m := f.Terms[0]
-	has := func(bit int) bool { return m&(1<<bit) != 0 }
-	if f.Prefix&(binaryClass|binaryMap|binaryVersioned) != 0 && (has(lexNamespace) && (has(lexJava) || has(lexMap)) || has(lexRPC) && has(lexRPCType)) {
-		return JavaRecord
-	}
-	if f.Prefix&binaryJava != 0 && (has(lexJava) || has(lexURL) && has(lexMap)) {
-		return JavaRecord
-	}
-	if f.Prefix&binaryPython != 0 {
-		if f.Forms&shapeGlobal != 0 && f.Forms&shapeAllowed == 0 || f.Operands.Other || !f.Operands.Matched && f.Operands.BeforeEnd[0]&(1<<lexReference) != 0 {
-			return PythonRecord
-		}
-	}
-	if f.Prefix&textPython != 0 && f.Forms&shapeGlobal != 0 && f.Forms&shapeAllowed == 0 && has(lexReduce) {
-		return PythonRecord
-	}
-	if f.Prefix&binaryRuby != 0 && (has(lexRuby) || f.Prefix&moduleRuby != 0 && f.Forms&shapeModule != 0 && f.Bytes <= 130 || f.Forms&shapeObject != 0 && (!has(lexClass) || has(lexRubyField))) {
-		return RubyRecord
-	}
-	if f.Prefix&binaryCLR != 0 && f.Bytes >= 18 || f.Prefix&binaryState != 0 && has(lexCLR) {
-		return CLRRecord
-	}
-	if !outer && f.Forms&(shapeHexCode|shapeHexClass) != 0 {
-		return JavaRecord
-	}
-	if outer && has(lexFactory) {
-		return JavaRecord
-	}
-	return NoRecord
-}
-
-// EncodedRecord inspects only completed observations on the requested
-// spelling. No counts or terms can be borrowed across two records.
+// EncodedRecord retains the original coarse projection for callers that
+// consume only the presence of a confirmed structural indication.
 func EncodedRecord(a ragel.FlowActions, tr ragel.TrackKind, percent bool) (RecordKind, bool) {
-	view := spellingSource
-	if percent {
-		view = spellingPercent
-	}
-	r, count, ok := a.RecordEvidence(tr, view, 0)
-	if !ok {
-		return NoRecord, false
-	}
-	for i := 0; i < count; i++ {
-		if i != 0 {
-			r, _, ok = a.RecordEvidence(tr, view, i)
-			if !ok {
-				return NoRecord, false
-			}
-		}
-		if k, ready := classifyRecord(r); !ready || k != NoRecord {
-			return k, ready
-		}
-		if other, active := a.AlternateRecord(tr, view, i); active {
-			if k, ready := classifyRecord(other); !ready || k != NoRecord {
-				return k, ready
-			}
-		}
-	}
-	return NoRecord, true
+	x, ok := EncodedEvidence(a, tr, percent)
+	return x.kind(), ok
 }
 
-func classifyRecord(r ragel.RadixRecord) (RecordKind, bool) {
-	if r.Symbols < 10 {
-		return NoRecord, true
-	}
-	if x := classifyBinary(r.Decoded, true); x != NoRecord {
-		return x, true
-	}
-	if x := classifyBinary(r.Expanded, false); x != NoRecord {
-		return x, true
-	}
-	// This model scores a declared prefix, even for a partially
-	// inflated record. An exhausted execution budget, unlike reaching
-	// the end of the prefix, cannot prove a negative.
-	if r.Status&ragel.Overflow != 0 {
-		return NoRecord, false
-	}
-	return NoRecord, true
-}
-
-// The same reference must supply both identifiers. No token lookup on
-// arbitrary serialized string contents can establish a reference.
 func stackOperands() *ragel.OperandSpec {
 	return &ragel.OperandSpec{
-		Prefix: binaryPython, Alphabet: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.",
+		Prefix: binaryPython, CaptureUnbound: true, Alphabet: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.",
 		Pairs: [][2]string{
 			{"datetime", "datetime"}, {"datetime", "date"}, {"datetime", "time"}, {"datetime", "timedelta"}, {"datetime", "timezone"},
 			{"decimal", "Decimal"}, {"uuid", "UUID"}, {"collections", "OrderedDict"}, {"collections", "deque"}, {"collections", "Counter"},
@@ -230,25 +181,8 @@ func stackOperands() *ragel.OperandSpec {
 }
 
 func DirectRecord(a ragel.FlowActions, tr ragel.TrackKind, percent bool) (RecordKind, bool) {
-	view := spellingSource
-	if percent {
-		view = spellingPercent
-	}
-	return classifyDirect(a, tr, view)
-}
-
-func classifyDirect(a ragel.FlowActions, tr ragel.TrackKind, view int) (RecordKind, bool) {
-	r, present, known := a.DirectRecord(tr, view)
-	if !known || !present {
-		return NoRecord, known
-	}
-	if x := classifyBinary(r.Expanded, false); x != NoRecord {
-		return x, true
-	}
-	if x := classifyBinary(r.Decoded, false); x != NoRecord {
-		return x, true
-	}
-	return NoRecord, r.Status&ragel.Overflow == 0
+	x, ok := DirectEvidence(a, tr, percent)
+	return x.kind(), ok
 }
 
 func octetSeries(lex *ragel.BinaryLexicon) *ragel.OctetSeries {
@@ -260,25 +194,6 @@ func octetSeries(lex *ragel.BinaryLexicon) *ragel.OctetSeries {
 }
 
 func (c ContainerFacts) OctetRecord(a ragel.FlowActions, tr ragel.TrackKind, trim *ragel.TrackTrimStats) (RecordKind, bool) {
-	if c.has(conLatinHeader) {
-		return JavaRecord, true
-	}
-	if !c.hex {
-		return NoRecord, false
-	}
-	row, known := a.Octets(tr, spellingSource)
-	if !known {
-		return NoRecord, false
-	}
-	f := row.Decoded
-	if f.Bytes == 4 {
-		n := row.End - row.Start
-		if row.Tail != 0 || trim.TrimLen == n || trim.TrimLen <= n+2 && trim.FirstByte == '"' && trim.LastByte == '"' {
-			return JavaRecord, true
-		}
-	}
-	if f.Prefix&binaryJava != 0 && (row.Gaps || classifyBinary(f, false) == JavaRecord || !completeObject(f)) {
-		return JavaRecord, true
-	}
-	return NoRecord, true
+	x, ok := c.OctetEvidence(a, tr, trim)
+	return x.kind(), ok
 }

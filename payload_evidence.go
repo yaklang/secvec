@@ -47,7 +47,7 @@ func (s *payloadStream) locateNumericSQL(r *PayloadDetection) {
 // with that of a competing family.
 func (s *payloadStream) resolveWitness(r *PayloadDetection) {
 	if s.boundScalar(r) || s.linkWitness(r) || s.argumentWitness(r) || s.attributeWitness(r) ||
-		s.ghostBitsWitness(r) || s.deserAndClassicalWitness(r) || r.Alert {
+		s.ws.witness.ghostBitsWitness(&s.sum, r) || s.ws.witness.deserAndClassicalWitness(&s.sum, r) || r.Alert {
 		return
 	}
 	if s.launchWitness(r) || s.scalarWitness(r) || s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) || s.callbackWitness(r) {
@@ -56,23 +56,15 @@ func (s *payloadStream) resolveWitness(r *PayloadDetection) {
 	s.directiveWitness(r)
 }
 
-func (s *payloadStream) ghostBitsWitness(r *PayloadDetection) bool {
-	if r.Prediction.AllowlistVetoed || s.sum.inCodeFence || s.sum.minJSSignal >= .45 ||
-		s.sum.sourceCodeSignal >= .45 || s.sum.docArticleSignal >= .45 {
+func (w *segmentWitness) ghostBitsWitness(sum *segmentSummary, r *PayloadDetection) bool {
+	if r.Prediction.AllowlistVetoed || sum.inCodeFence || sum.minJSSignal >= .45 ||
+		sum.sourceCodeSignal >= .45 || sum.docArticleSignal >= .45 {
 		return false
 	}
-	w := &s.ws.witness
+
 	gm, ok := w.ghost, w.ghostOK
-	if !w.ready {
-		st := &s.ws.sc.Stats
-		if st.Narrowing.Count == 0 || st.Narrowing.HasText {
-			gm, ok = evaluateGhostNarrowing(st.Narrowing, false, true)
-		} else {
-			gm, ok = inspectGhostBitsWithStats(s.bytes, false, true, st)
-		}
-	}
 	r.SerializedContent |= gm.serialized
-	if !ok || gm.end <= gm.start || gm.end > len(s.bytes) {
+	if !ok || gm.end <= gm.start || gm.end > sum.span.End-sum.span.Start {
 		return false
 	}
 	r.Alert, r.Review = true, false
@@ -80,33 +72,24 @@ func (s *payloadStream) ghostBitsWitness(r *PayloadDetection) bool {
 	r.Evidence = PayloadMatch{
 		Index:         r.Evidence.Index,
 		DominantChain: gm.chain,
-		ByteStart:     s.sum.span.Start + gm.start,
-		ByteEnd:       s.sum.span.Start + gm.end,
+		ByteStart:     sum.span.Start + gm.start,
+		ByteEnd:       sum.span.Start + gm.end,
 		Localized:     true,
 		Decoded:       true,
 	}
 	return true
 }
 
-func (s *payloadStream) deserAndClassicalWitness(r *PayloadDetection) bool {
-	if r.Prediction.AllowlistVetoed || s.sum.inCodeFence || s.sum.minJSSignal >= .45 ||
-		s.sum.sourceCodeSignal >= .45 || s.sum.docArticleSignal >= .45 {
+func (w *segmentWitness) deserAndClassicalWitness(sum *segmentSummary, r *PayloadDetection) bool {
+	if r.Prediction.AllowlistVetoed || sum.inCodeFence || sum.minJSSignal >= .45 ||
+		sum.sourceCodeSignal >= .45 || sum.docArticleSignal >= .45 {
 		return false
 	}
-	w := &s.ws.witness
-	st := &s.ws.sc.Stats
+
 	cm, ok := w.raw, w.rawOK
-	if !w.ready {
-		cm, ok = inspectMaskedClassical(s.bytes, st.RawByteMask, st.BytesTotal, true)
-	}
 	r.SerializedContent |= cm.serialized
-	normPureCaseFold := st.BytesTotal == len(s.bytes) && st.NormLen == st.BytesTotal &&
-		!st.QueryPlusDecoded && st.RawByteMask[0]&((1<<'%')|(1<<'&')|(1<<'+')) == 0 && st.RawByteMask[1]&(1<<('\\'-64)) == 0
-	if !ok && st.HasDecoded && st.NormLen > 0 && !normPureCaseFold {
+	if !ok {
 		cmDec, okDec := w.decoded, w.decodedOK
-		if !w.ready || !w.decodedReady {
-			cmDec, okDec = inspectMaskedClassical(s.ws.sc.NormBytes(), st.NormByteMask, st.NormLen, true)
-		}
 		r.SerializedContent |= cmDec.serialized
 		if okDec {
 			cm, ok = cmDec, true
@@ -120,8 +103,8 @@ func (s *payloadStream) deserAndClassicalWitness(r *PayloadDetection) bool {
 	r.Evidence = PayloadMatch{
 		Index:         r.Evidence.Index,
 		DominantChain: cm.chain,
-		ByteStart:     s.sum.span.Start,
-		ByteEnd:       s.sum.span.End,
+		ByteStart:     sum.span.Start,
+		ByteEnd:       sum.span.End,
 		Localized:     true,
 		Decoded:       true,
 	}

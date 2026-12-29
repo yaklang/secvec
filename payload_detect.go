@@ -278,6 +278,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 // Training and inference use the very same dissection, context and
 // morphology. Each call to next invalidates the previous observation.
 type payloadStream struct {
+	actions         ragel.FlowActions
 	engine          *payloadRulesEngine
 	ws              *embedWorkspace
 	pooled          bool
@@ -335,10 +336,13 @@ func (s *payloadStream) next() bool {
 	if ok {
 		s.projectSegment(part, initial)
 	}
-	return ok
+	return ok && s.err == nil
 }
 
 func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFlag, ok bool) {
+	if s.err != nil {
+		return part, 0, false
+	}
 	if len(s.spans) == 0 {
 		if s.offset != len(s.raw) {
 			s.err = errors.New("secvec: partial payload")
@@ -392,7 +396,11 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 			scanTarget = folded
 		}
 	}
-	next, err := e.prog.ScanStream(scanTarget, s.ctx, opts, ws.sc)
+	if ws.segmentColumn == nil {
+		ws.segmentColumn = new(ragel.ColumnSubscription)
+	}
+	next, actions, err := ws.segmentColumn.Scan(e.prog, segmentLanguages(), scanTarget, s.ctx, opts, ws.sc)
+	s.actions = actions
 	if err != nil {
 		s.err = err
 		return part, 0, false
@@ -422,20 +430,25 @@ func (s *payloadStream) lexicalBytes() []byte {
 }
 
 func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFlag) {
-	e, ws, b := s.engine, s.ws, s.bytes
-	scanBuf, whole := b, len(s.raw)
-	if ws.mathFoldCount > 0 {
-		scanBuf = ws.mathFoldBuf
-		if len(b) == len(s.raw) {
-			whole = len(scanBuf)
-		}
+	ws := s.ws
+	whole := len(s.raw)
+	single := part.End-part.Start == whole
+	if ws.mathFoldCount > 0 && single {
+		whole = s.actions.Statistics().BytesTotal
 	}
-	ws.cv.syncFromStats(&ws.sc.Stats)
-	in := e.chainInput(&ws.sc.Stats, ws.sc.Actions())
-	s.sum, _ = in.summarize(part, initial, ws.docOuterJSON, ws.sc.Coordinates())
-	s.sum.mathFoldCount = ws.mathFoldCount
-	s.vector = PVec2x{}
-	primitives := projectScannedSegment(e, ws, whole, scanBuf, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, &s.sum, &s.vector)
+	p, err := standaloneActions()
+	if err != nil {
+		s.err = err
+		return
+	}
+	var c detectionColumn
+	primitives := c.project(p, s.actions, segmentPolicy{sp: part, whole: whole, profile: SensitivityBalanced, unclosed: s.info.unclosedQ, imbalance: s.info.bracketImb, outer: ws.docOuterJSON}, initial, ws.mathFoldCount, ws.keepTypeEvidence)
+	if c.missing != 0 {
+		s.err = errors.New("secvec: uncommitted evidence")
+		return
+	}
+	ws.witness, ws.operators, ws.cv = c.witness, c.operators, c.canonical
+	s.sum, s.vector = c.summary, c.vector
 	if ws.mathFoldCount > 0 {
 		if split := clamp01(float64(ws.mathFoldCount) / 3.0); split > s.vector[DimEvasionUnicodeSplit] {
 			s.vector[DimEvasionUnicodeSplit] = split
@@ -448,7 +461,7 @@ func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFl
 		}
 	}
 	s.pre = payloadCues{}
-	if primitives && len(b) == len(s.raw) {
+	if primitives && single {
 		s.pre = payloadSignals(&s.vector)
 	}
 	s.islandGate.clause = s.islandGate.clause || s.islandGate.numeric && (s.vector[DimPrimSQLDML] > 0 || s.vector[Dim2xSubSQLiUnionStack] > 0)

@@ -45,43 +45,41 @@ func (m *Model) canReuseDocumentPredictions() bool {
 	return !featureplan.Eager && (m.lexical == nil || builtin)
 }
 
-// The document flags, full length and model are constant for this call.
-// Projection and classification depend on the exact segment bytes, its
-// fence context and kind. Only the span is absolute. The needle offsets
-// in the summary are relative, so segmentDecision can rebase them.
+// Only the prediction can be shared. The summary, evidence and
+// current logical offsets must always belong to this interval.
 type segmentPrediction struct {
+	span    SegmentSpan
 	initial ragel.ContextFlag
-	sum     segmentSummary
 	vector  PVec2x
 	verdict Prediction
 }
-
 type segmentPredictions struct {
 	entries [8]segmentPrediction
 	next    int
 }
 
 func (c *segmentPredictions) predict(m *Model, s *payloadStream, part SegmentSpan, initial ragel.ContextFlag) Prediction {
+	s.projectSegment(part, initial)
+	if s.err != nil {
+		return Prediction{}
+	}
 	// Bound equality checks even on documents with many common prefixes.
 	short := len(s.bytes) <= 96
 	if short {
 		for i := range c.entries {
 			e := &c.entries[i]
-			prev := e.sum.span
+			prev := e.span
 			if prev.End-prev.Start == len(s.bytes) && e.initial == initial &&
-				prev.Kind == part.Kind && prev.StartsFence == part.StartsFence &&
+				prev.Kind == part.Kind && prev.StartsFence == part.StartsFence && e.vector == s.vector &&
 				bytes.Equal(s.raw[prev.Start:prev.End], s.bytes) {
-				s.sum, s.vector = e.sum, e.vector
-				s.sum.span = part
 				return e.verdict
 			}
 		}
 	}
-	s.projectSegment(part, initial)
 	p := m.predictWithPayload(s.vector[:], s.lexicalBytes(), false, true)
 	if short {
 		e := &c.entries[c.next]
-		e.initial, e.sum, e.vector, e.verdict = initial, s.sum, s.vector, p
+		e.initial, e.span, e.vector, e.verdict = initial, part, s.vector, p
 		c.next = (c.next + 1) % len(c.entries)
 	}
 	return p
@@ -98,6 +96,9 @@ func (m *Model) detectDocument(s *payloadStream) (PayloadDetection, error) {
 			break
 		}
 		p := cache.predict(m, s, part, initial)
+		if s.err != nil {
+			break
+		}
 		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)
 		doc.observe(s, &result)
 	}

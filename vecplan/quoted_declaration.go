@@ -11,6 +11,21 @@ const (
 	entityLocal
 	entityIntroducer
 )
+const entityParamHead = 1 << 17
+const entityIndirect = 1 << 18
+const entityInvocation = 1 << 19
+const entityToken = 1 << 20
+const entityLong = 1 << 21
+
+func longQuotedValue() *ragel.ASCIIClassifier {
+	const key = "[^>\"'%\x00- ]+[\x00- ]+"
+	const name = "(?:[\x00- ]+%?[\x00- ]*|%[\x00- ]*)" + key
+	accept, err := ragel.CompileASCIIClassifier([]string{name + "\\\\?(?:\"[^\"]{128,}\"|'[^']{128,}')"}, 384)
+	if err != nil {
+		panic(err)
+	}
+	return accept
+}
 
 // Bind destinations to the declaration that owns the quoted value. Terms
 // in the surrounding document have no bearing on an ordinary local label.
@@ -51,19 +66,17 @@ func entityContinuations() (ragel.AfterTerm, ragel.AfterTerm) {
 	if err != nil {
 		panic(err)
 	}
-	return ragel.AfterTerm{Trigger: 1 << conEntity, Offset: 8, Limit: 4096, NonASCII: 127, Form: form}, ragel.AfterTerm{Trigger: 1 << conEntity, Offset: 10, Limit: 4096, EndClass: 1 << conBuiltin, Terminal: ' ', NonASCII: 127, Form: literal}
+	return ragel.AfterTerm{NonOverlapping: true, Trigger: 1 << conEntity, Offset: 8, Limit: 4096, NonASCII: 127, Form: form}, ragel.AfterTerm{NonOverlapping: true, Trigger: 1 << conEntity, Offset: 10, Limit: 4096, EndClass: 1 << conBuiltin, Terminal: ' ', NonASCII: 127, Form: literal}
 }
 
 func entityReference(f ragel.LanguageFacts) bool {
 	return f.After&(entityExternal|entityParameter|entityEmbedded|entityTwoRefs) != 0 ||
-		f.After&entityOneRef != 0 && f.Repeated&(1<<conEntity) != 0
+		f.After&entityOneRef != 0 && f.Repeated&(1<<conEntity) != 0 ||
+		f.After&entityLong != 0 && f.RepeatedAfter&entityToken != 0
 }
 
+// An unclosed declaration is invalid on a complete spelling. Only
+// exhaustion of the declared lookahead can leave unresolved evidence.
 func pendingEntity(f ragel.LanguageFacts) bool {
-	if f.After&entityIntroducer == 0 || entityReference(f) {
-		return false
-	}
-	// A literal with no indirection or declaration syntax cannot reference
-	// an external document. Preserve ambiguity for uncommitted references.
-	return f.After&entityLocal == 0 && (f.Terms[0]&(1<<conDTDExternal) != 0 || f.Has(';') && (f.Has('%') || f.Has('&') && f.Has('#')))
+	return f.Bytes > 4096 && f.Terms[0]&(1<<conEntity|1<<conDoc) != 0 && !entityReference(f)
 }

@@ -176,51 +176,6 @@ var (
 	zeroEmbedBigram      [ragel.MaxCategories][ragel.MaxCategories]uint16
 )
 
-// The streaming detector still has a segment-specific evidence consumer.
-// It can only project the committed interval. Window selection belongs to
-// the column plan and cannot be requested at this boundary.
-func projectScannedSegment(
-	eng *payloadRulesEngine,
-	ws *embedWorkspace,
-	whole int,
-	seg []byte,
-	sp SegmentSpan,
-	profile SensitivityProfile,
-	docUnclosedQuote bool,
-	docBracketImb int,
-	outSum *segmentSummary,
-	v2 *PVec2x,
-) (primitives bool) {
-	ws.witness.ready, ws.witness.morphologyOnly = false, false
-	outSum.serializedContent = 0
-	outSum.benignSerialized = false
-	if len(seg) == 0 {
-		return false
-	}
-	q := vectorFrame{frameInputs: frameInputs{profile: profile, whole: whole, segment: len(seg), unclosed: docUnclosedQuote, imbalance: docBracketImb}}
-	in := eng.chainInput(&ws.sc.Stats, ws.sc.Actions())
-	q.scores, q.pairs = q.prepare(&in, &ws.cv, sp, outSum, ws.docOuterJSON, false, &ws.operators)
-	var wire *fieldProjections
-	st := &ws.sc.Stats
-	pi := eng.primitiveInput(ws)
-	q.width = len(seg)
-	if q.coordinates(&pi, &eng.slots, rawHistogramEntropy(ws.sc, q.width), outSum, v2, nil) {
-		n := q.width
-		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
-			if cm, ok := wire.literals(ws.sc, ragel.TrackRaw, len(seg)).classicalView(seg, 0, st.RawByteMask, n, true, classicalExclusions(ws.sc.Actions(), ragel.TrackRaw, &eng.flags), wire); !ok && cm.serialized == 0 {
-				ws.witness = segmentWitness{ready: true, decodedReady: true}
-			}
-		}
-		return false
-	}
-	if q.wantsWitness(outSum) {
-		collectSegmentWitness(&ws.witness, seg, ws.sc, &eng.flags, wire)
-		q.consumeWitness(&ws.witness, v2, outSum, st)
-	}
-	doc := q.documentScores(&pi, outSum, v2)
-	return q.finish(&pi, &eng.slots, doc, outSum, v2, nil)
-}
-
 var nonScalarBytes = func() [4]uint64 {
 	m := ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-")
 	for i := range m {
