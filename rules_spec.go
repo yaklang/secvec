@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 var trimWSLUT = [256]bool{
 	' ':  true,
@@ -25,6 +28,7 @@ type embedRulesSpec struct {
 }
 
 type payloadRegIDs struct {
+	links                       vecplan.LinkObservations
 	uriAuthorityEnd             ragel.RegID
 	uriAuthorityCount           ragel.RegID
 	classHeader, streamHeader   bindingRegisters

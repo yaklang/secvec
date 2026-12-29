@@ -197,7 +197,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, out ragel.R
 	// second primitive on this value can veto an alert.
 	var allowed uint64
 	switch {
-	case has(DimPrimXSSEventProto) && (f.loc == LocCookie && has(DimValueDecodedPairs) && inertLink(out, acts, st, e) ||
+	case has(DimPrimXSSEventProto) && (f.loc == LocCookie && has(DimValueDecodedPairs) && e.regs.links.Inert(acts, st, e.ids.xssPseudoProto, out.Literals(ragel.TrackRaw), out.Facts().Coordinates()) ||
 		(f.loc == LocBody || f.loc == LocQuery) && exactInertLink(f, out, st, acts, e)):
 		s.resolution = HTTPResolvedInertLink
 		allowed = 1 << (DimPrimXSSEventProto - 24)
@@ -384,24 +384,6 @@ func exactInertLink(f httpParamRef, out ragel.RegionOutput, st *ragel.StreamStat
 		return outAnchorBits(acts, ragel.TrackDecoded)&ancExactInertLink != 0
 	}
 	return len(f.value) <= 24 && outAnchorBits(acts, ragel.TrackRaw)&ancExactInertLink != 0
-}
-
-// Use RegionOutput bounded span geometry for decoded metadata link validation.
-func inertLink(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.StreamStats, e *payloadRulesEngine) bool {
-	return acts.Chain(ragel.TrackRaw, e.ids.xssPseudoProto).Hits == 0 &&
-		acts.Chain(ragel.TrackDecoded, e.ids.xssPseudoProto).Hits == 1 &&
-		st.B64Len == 0 &&
-		(ragel.SpanRelationQuery{
-			Kind:           ragel.SpanRelDelimitedExact,
-			ChainA:         e.ids.xssPseudoProto,
-			LeadByte:       '=',
-			SepByte:        '&',
-			OptTailByte:    ';',
-			AllowQuoteWrap: true,
-			ExpectedSpan:   "javascript:",
-			OptionalSuffix: "void(0)",
-			RejectRawMask:  httpInertCookieRejectMask,
-		}).EvalOn(out, ragel.TrackDecoded).Matched
 }
 
 // reportLiteral supplements the advisory checks. Check bounded literal

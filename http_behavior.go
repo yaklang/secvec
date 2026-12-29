@@ -273,10 +273,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, out ragel.RegionOu
 			(f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
 			meta.component == httpValueOnly && !meta.truncated && !meta.conflict && !meta.broken && !meta.overflow &&
 			!meta.filename && !st.HasFences && linkRole(unsafeStrBytes(f.name)) &&
-			(ragel.SpanRelationQuery{
-				Kind:   ragel.SpanRelLinkCallEnd,
-				ChainA: w.engine.ids.xssPseudoProto,
-			}).EvalOn(out, tr).Matched {
+			w.engine.regs.links.Group(acts, tr, w.engine.ids.xssPseudoProto) {
 			kind = HTTPBehaviorActiveMarkup
 		}
 		if observed != 0 && kind != observed {

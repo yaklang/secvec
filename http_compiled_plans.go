@@ -1022,16 +1022,6 @@ var httpChatEnclosurePlan = ragel.CompileLineEnclosurePlan(ragel.LineEnclosureSp
 	CommentStart: "//",
 })
 
-var httpInertCookieRejectMask = func() *ragel.LiteralMask {
-	m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: 0, Text: "%253b"}, {Bit: 0, Text: "%22"}, {Bit: 0, Text: "%00"},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
-
 func outPlainSearchOrProseSQL(out ragel.RegionOutput, tr ragel.TrackKind) bool {
 	return httpProseURLPlan.EvalOn(out, tr)
 }

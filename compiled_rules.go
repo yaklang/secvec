@@ -768,8 +768,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		safeLitGroup(b,
 			"=alert(", "=confirm(", "=prompt(",
 			"dataformatas=html", "dataformatas=\"html", "dataformatas='html")))
-	opXSSProto := b.Cat(CatEventProto, safeLitGroup(b,
-		"javascript:", "vbscript:", "data:text/html"))
+	linkHeads := safeLitGroup(b, "javascript:", "vbscript:", "data:text/html")
+	opXSSProto := b.Cat(CatEventProto, linkHeads)
 	opXSSDirectCall := b.Cat(CatEventProto, ragel.Alt(
 		reAtom(b, `(?:alert|confirm|prompt)\x60[a-z0-9$\x60'"\\/(]`),
 		safeLitGroup(b,
@@ -1292,6 +1292,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	}
 	registerProjectionDocuments(b, &m.spec.flags)
 	vecplan.DeclareComparisonEdges(b, ids.sqlQuoteTaut, ids.sqlBareTaut)
+	m.spec.regs.links = vecplan.DeclareLinks(b, linkHeads)
 
 }
 
