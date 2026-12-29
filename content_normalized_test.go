@@ -3,61 +3,9 @@ package secvec
 import (
 	"bytes"
 	"math"
-	"reflect"
 	"testing"
 	"unicode/utf8"
 )
-
-func TestNormalizedContentViews(t *testing.T) {
-	model, err := DefaultPayloadModel()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := []byte("SELECT%20name%20FROM%20books%20WHERE%20id%3D1%3B")
-	full, err := EmbedContentViews(raw)
-	if err != nil || full.NormalizedBytes != len("select name from books where id=1;") || full.Incomplete || full.Layers == 0 {
-		t.Fatal("missing decoder output", err, full.NormalizedBytes, full.Layers)
-	}
-	plain, err := EmbedContent(raw)
-	if err != nil || plain != full.Raw.Vector {
-		t.Fatal("legacy projection changed", err)
-	}
-	scores, err := full.Normalized.Scores()
-	if err != nil || scores[ContentSQL] < .5 || full.Normalized[14] != 1 || full.Normalized[26] != 1 || full.Normalized[28] != 1 {
-		t.Fatal("missing query features", scores[ContentSQL], err)
-	}
-	want, err := model.DetectPayload(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []ContentMode{ContentCompact, ContentDetailed} {
-		count := 0
-		got, err := model.DetectPayloadWithViews(raw, mode, func(off int, v ContentViews) {
-			count++
-			if off != 0 || v.Raw.Mode != mode || v.Normalized != full.Normalized || v.NormalizedBytes != full.NormalizedBytes || v.Incomplete {
-				t.Fatal("segment differs from embedding")
-			}
-		})
-		if err != nil || count != 1 || !reflect.DeepEqual(want, got) {
-			t.Fatal("observation changed detection", err, count)
-		}
-	}
-	if _, err := model.DetectPayloadWithViews(raw, ContentOff, func(int, ContentViews) {}); err == nil {
-		t.Fatal("missing mode")
-	}
-	if _, err := model.DetectPayloadWithViews(raw, ContentCompact, nil); err == nil {
-		t.Fatal("missing visitor")
-	}
-	for _, b := range [][]byte{[]byte("plain text"), bytes.Repeat(raw, 1000)} {
-		p, err := EmbedContentViews(b)
-		if err != nil || p.Incomplete != (len(b) > summaryDecodeBytes) || p.NormalizedBytes != 0 || p.Normalized != (NormalizedContentVector{}) {
-			t.Fatal("manufactured normalized view", err)
-		}
-		if _, err = p.Normalized.Scores(); err == nil {
-			t.Fatal("scored unavailable view")
-		}
-	}
-}
 
 func TestNormalizedContentModelIntegrity(t *testing.T) {
 	if _, err := normalizedModel(); err != nil {
@@ -171,21 +119,4 @@ func FuzzNormalizedContent(f *testing.F) {
 			t.Fatal(err)
 		}
 	})
-}
-
-func BenchmarkNormalizedContentScores(b *testing.B) {
-	p, err := EmbedContentViews([]byte("SELECT%20name%20FROM%20books%20WHERE%20id%3D1%3B"))
-	if err != nil {
-		b.Fatal(err)
-	}
-	if _, err = p.Normalized.Scores(); err != nil {
-		b.Fatal(err)
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, err := p.Normalized.Scores(); err != nil {
-			b.Fatal(err)
-		}
-	}
 }

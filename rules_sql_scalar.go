@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 func sqlFragmentCandidate(c *ragel.ActionCtx, quotedNameSOI ragel.FlagID) bool {
 	n := c.TrackLen()
@@ -65,32 +68,14 @@ func sqlFragmentCandidate(c *ragel.ActionCtx, quotedNameSOI ragel.FlagID) bool {
 	return p0 >= 0x80 || p0 == '\'' || p0 == '"' || p0 == '\\' || p0 == '(' || jsonDigit(p0)
 }
 
-var alteredSyntaxWords = [...]string{"select", "union", "from", "where", "and", "or", "xor", "order", "by", "group", "limit", "offset", "set", "delete", "drop", "table", "database", "insert", "into", "values", "sleep", "waitfor", "case", "when", "then", "else", "end"}
+var scalarFoldPlan = vecplan.PlainFold()
 
 func foldSQLSyntax(p []byte, buf *[maxNumericView]byte) int {
 	return foldScalarSyntax(p, buf, true)
 }
 
 func foldScalarSyntax(p []byte, buf *[maxNumericView]byte, sql bool) int {
-	return projectScalarSyntax(p, buf, sql, nil)
-}
-
-func projectScalarSyntax(p []byte, buf *[maxNumericView]byte, sql bool, projection *ragel.FoldProjection) int {
-	if len(p) > len(buf) {
-		return 0
-	}
-	plan := scalarFoldPlan
-	if sql {
-		plan = sqlFoldPlan
-	}
-	r := plan.Apply(buf[:], p, projection)
-	if r.Status != 0 || !r.Changed {
-		return 0
-	}
-	if sql && !r.ChangedBreak && r.ChangedWords == 0 && r.Tags&syntaxQuoteGap == 0 {
-		return 0
-	}
-	return r.Bytes
+	return vecplan.FoldSyntax(p, buf, sql, nil)
 }
 
 func (d *docContextTrackState) sqlFragment(c *ragel.ActionCtx) {

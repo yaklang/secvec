@@ -4,7 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 // An intact protocol column proves only the declared syntax. Effects,
@@ -24,7 +24,7 @@ func (w *HTTPRegionWorkspace) admitReference(out ragel.RegionOutput, d *fieldPro
 		return false
 	}
 	c := w.views.headerReference(m)
-	if c == nil || c.role != httpplan.HeaderReferer && c.role != httpplan.HeaderOrigin {
+	if c == nil || c.role != plans.HeaderReferer && c.role != plans.HeaderOrigin {
 		return false
 	}
 	t, ok := out.Facts().Transforms()
@@ -35,7 +35,7 @@ func (w *HTTPRegionWorkspace) admitReference(out ragel.RegionOutput, d *fieldPro
 	if !ok || !c.literal(v) {
 		return false
 	}
-	if c.role == httpplan.HeaderReferer && c.scheme != 0 && w.context.active && w.context.screen {
+	if c.role == plans.HeaderReferer && c.scheme != 0 && w.context.active && w.context.screen {
 		w.context.page = true
 	}
 	d.shape, d.fit = wordLayout(&v)

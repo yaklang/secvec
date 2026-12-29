@@ -1,0 +1,60 @@
+// Package vecplan declares text features. It does not interpret protocol
+// framing or assign a verdict to a word, tag or structural match.
+package vecplan
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
+// AnyText is the shared, immutable lexical plan for an unconstrained field.
+// Framing plans select a spelling with View at compile time.
+func AnyText() *ragel.GrammarPlan { return textViews[ragel.RawView] }
+
+func View(v ragel.GrammarView) *ragel.GrammarPlan { return textViews[v] }
+
+var textColumn = fieldplan.TextBinding()
+
+// TextBinding shares the recognizers and accumulator of AnyText with
+// protocol consumers. The caller may specialize the part and the role.
+func TextBinding() ragel.FlowBinding { return textColumn }
+
+var textViews = func() (views [4]*ragel.GrammarPlan) {
+	p, err := Compile(ragel.GrammarLimits{})
+	if err != nil {
+		panic(err)
+	}
+	for v := range views {
+		views[v], err = p.WithView(ragel.GrammarView(v))
+		if err != nil {
+			panic(err)
+		}
+	}
+	return
+}()
+
+func Compile(limits ragel.GrammarLimits) (*ragel.GrammarPlan, error) {
+	words, err := keywords()
+	if err != nil {
+		return nil, err
+	}
+	terminal := TextBinding()
+	return ragel.CompileSchema(ragel.Schema{
+		Terminal: &ragel.TerminalSpec{Forms: terminal.Forms, Word: terminal.WholeWord, Rollup: terminal.Rollup},
+		Words:    words, Islands: structures(), Surface: surface(), Expression: expressions(), Limits: limits,
+		Grammar: ragel.Grammar{Triggers: []ragel.Trigger{
+			{When: ragel.Always(), Enable: ragel.ProjectIslands},
+		}},
+	})
+}
+
+// Payload commits one independent field. Protocol consumers bind AnyText
+// directly to their framing cursor and never call Payload on a sub-slice.
+func Payload(raw []byte) ragel.FieldFacts {
+	var stream ragel.GrammarStream
+	stream.Reset(AnyText(), nil)
+	_ = stream.Begin(1, 0)
+	_ = stream.Feed(raw)
+	f, _ := stream.End()
+	return f
+}

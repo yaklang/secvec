@@ -233,9 +233,9 @@ func recordAlternatives(raw []byte, f *requestRecordFrame, protocol scalarProof)
 	if f.foldStart >= end {
 		return scalarProof{}
 	}
-	var prev ragel.HeaderIdentity
+	var prev ragel.PropertyIdentity
 	if f.foldStart > 0 {
-		prev = headers[f.foldStart-1].HeaderIdentity
+		prev = headers[f.foldStart-1].PropertyIdentity
 	}
 	for i := f.foldStart; i < end; i++ {
 		h := &headers[i]
@@ -248,12 +248,12 @@ func recordAlternatives(raw []byte, f *requestRecordFrame, protocol scalarProof)
 			}
 			continue
 		}
-		prev = h.HeaderIdentity
+		prev = h.PropertyIdentity
 	}
 	return scalarProof{}
 }
 
-func criticalRequestFold(prev ragel.HeaderIdentity, h *ragel.RecordHTTPLine) bool {
+func criticalRequestFold(prev ragel.PropertyIdentity, h *ragel.RecordHTTPLine) bool {
 	if !h.FoldContent {
 		return false
 	}

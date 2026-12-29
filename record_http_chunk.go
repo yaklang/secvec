@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+)
 
 const (
 	recordZeroEnd = iota
@@ -9,7 +12,7 @@ const (
 )
 
 var recordChunks = func() *ragel.RecordChunkPlan {
-	p, err := ragel.CompileChunkPlan(ragel.ChunkSpec{Trailers: recordHeaders, MaxTrailers: 48})
+	p, err := ragel.CompileChunkPlan(ragel.ChunkSpec{Syntax: plans.ChunkSyntax(), Trailers: recordHeaders, MaxTrailers: 48})
 	if err != nil {
 		panic(err)
 	}

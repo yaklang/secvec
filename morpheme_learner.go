@@ -637,6 +637,18 @@ func (m *MorphemeSidecarModel) ExplainVector(x []float32, topK int) (
 	return pred, attackPush, benignPull
 }
 
+// Coordinate resolves a model input back to its original named vector
+// and offset. Missing representations and out-of-range offsets are not
+// coordinates. The lookup does not require inference or a source field.
+func (m *MorphemeSidecarModel) Coordinate(offset int) (space string, index int, name string, ok bool) {
+	if m == nil || m.Rep > RepFusedCore || offset < 0 || offset >= m.Rep.Dim() {
+		return "", -1, "", false
+	}
+	names := morpheme.FeatureNames128()
+	space, index, name = m.coordMeta(offset, &names)
+	return space, index, name, true
+}
+
 func (m *MorphemeSidecarModel) coordMeta(d int, mNames *[morpheme.DimSemantic128]string) (space string, localDim int, name string) {
 	switch m.Rep {
 	case RepFusedPVec2x256, RepFusedCore:

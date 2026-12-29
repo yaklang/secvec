@@ -4,39 +4,21 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // A numeric argument followed by a complete SQL operation. An isolated
 // literal pair can be a formula. Neither the truth value nor the spelling
 // of the integers establishes that it belongs to a predicate.
 const (
-	sqlHorizontal = `[ \t\v\f]`
-	sqlGap        = `(?:` + sqlHorizontal + `|/\*[^*/!+\r\n]*\*/)+`
-	sqlSpace      = sqlHorizontal + `*`
-	sqlEnd        = sqlSpace + `(?:(?:--|#)` + sqlSpace + `-?` + sqlSpace + `)?`
-	maxNumericView = 256
+	sqlHorizontal  = `[ \t\v\f]`
+	sqlGap         = `(?:` + sqlHorizontal + `|/\*[^*/!+\r\n]*\*/)+`
+	sqlSpace       = sqlHorizontal + `*`
+	sqlEnd         = sqlSpace + `(?:(?:--|#)` + sqlSpace + `-?` + sqlSpace + `)?`
+	maxNumericView = vecplan.MaxNumericView
 )
 
-var secVecSQLExprPlan = ragel.CompileSQLExprPlan(ragel.SQLExprSpec{
-	MaxBytes:           maxNumericView,
-	MaxLongPrefixBytes: 8192,
-	FoldPlan:           sqlFoldPlan,
-	FoldRequireTag:     syntaxQuoteGap,
-	PercentPlan:        containerPlan,
-	PropertyFuncs:      []string{"version", "database", "user", "schema"},
-	CodeFuncs:          []string{"ascii", "ord", "length", "hex", "md5", "sha1"},
-	DelayFuncs:         []string{"sleep", "pg_sleep", "benchmark"},
-	StatementVerbs: []string{
-		"select", "exec", "execute", "begin", "copy", "create", "call",
-		"declare", "drop", "set", "update", "insert", "delete", "attach",
-	},
-	AlternateBoolTokens: []string{"naq", "be", "kbe"},
-	CaptionExcludeWords: []string{
-		"select", "union", "where", "having", "limit", "from", "into",
-		"insert", "update", "delete", "drop", "is", "null", "true",
-		"false", "like", "between", "not",
-	},
-})
+var secVecSQLExprPlan = vecplan.SQLExpressions()
 
 func (m *docContextModule) numericSQL(b *ragel.Builder) {
 	f := &m.spec.flags

@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 func TestNegotiationFieldRole(t *testing.T) {
@@ -481,7 +481,7 @@ func TestCookieRoleWindowIdentity(t *testing.T) {
 			}
 			raw := append([]byte("k="), b...)
 			cur := cookieplan.ScreenFields().Read(raw)
-			var e ragel.CookieEvent
+			var e ragel.ListEvent
 			if !cur.Next(&e, nil, false) {
 				t.Fatal("missing value")
 			}

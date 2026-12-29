@@ -1,10 +1,13 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+)
 
 type entityProjection struct {
 	httpMedia
-	selected ragel.HTTPBodyFacts
+	selected plans.BodyFacts
 }
 
 func (v entityProjection) active(id ragel.FactID) bool {
@@ -12,8 +15,8 @@ func (v entityProjection) active(id ragel.FactID) bool {
 	return known && yes
 }
 
-func projectEntity(plan *ragel.HTTPPlan, head *ragel.HTTPHead, m httpMedia) entityProjection {
-	if head != nil && head.Framing != ragel.HTTPUndecided && head.Media.Status == 0 && head.Media.Classes == ragel.Class(m) {
+func projectEntity(plan *plans.Direction, head *plans.Head, m httpMedia) entityProjection {
+	if head != nil && head.Framing != plans.Undecided && head.Media.Status == 0 && head.Media.Classes == ragel.Class(m) {
 		return entityProjection{m, head.Body}
 	}
 	// Legacy captures can supply a separate or normalized view. It can

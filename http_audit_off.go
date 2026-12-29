@@ -12,3 +12,6 @@ func (httpFeatureAudit) contentMin() int { return 0 }
 
 func (httpFeatureAudit) fieldOutput(*HTTPRegionWorkspace, int, ragel.RegionOutput, *PVec2x, *ragel.StreamStats, *segmentSummary) {
 }
+
+func (httpFeatureAudit) sparseField(*HTTPRegionWorkspace, int, int, uint8, float32, float32, float32) {
+}

@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
 
 // fileRecordFrame consumes exactly one metadata line and one MIME line.
@@ -227,7 +228,8 @@ func plainHTTPMessageKind(b []byte) string {
 		return ""
 	}
 	body := b[f.BodyStart:]
-	e := &f.First
+	var e plans.StartLine
+	e.Project(&f.First, !isReq)
 	readOnlyMethod := false
 	statusCode := 0
 	if isReq {
@@ -578,7 +580,7 @@ func plainRecordType(b []byte, h *ragel.RecordHTTPLine, isReq bool) (string, []b
 		return "html", nil
 	case c&recordFormData != 0:
 		a := h.Parameter
-		if a.Role == mimeBoundary && !a.Quoted && a.ValueStart == h.ValueStart+len(recordBoundaryPrefix) && a.ValueEnd == h.ValueEnd {
+		if a.Role == plans.MIMEBoundary && !a.Quoted && a.ValueStart == h.ValueStart+len(recordBoundaryPrefix) && a.ValueEnd == h.ValueEnd {
 			bnd := b[a.ValueStart:a.ValueEnd]
 			if plainASCIITokenRange(bnd, 3, 40, false) {
 				return "multipart", bnd
@@ -637,7 +639,7 @@ func plainHTTPSLocation(val []byte) bool {
 
 func decodePlainChunkedBody(b, dst []byte) ([]byte, bool) {
 	var r ragel.ChunkReader
-	if r.Reset(transferChunks, 0, 1024-len(dst)) != nil {
+	if r.Reset(plans.RequestChunks(), 0, 1024-len(dst)) != nil {
 		return nil, false
 	}
 	var e ragel.ChunkEvent

@@ -5,6 +5,7 @@ import (
 
 	"github.com/yaklang/minirehs"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 const (
@@ -349,7 +350,8 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.pathOperation(b)
 	m.scalarPredicates(b)
 	m.scalarListings(b)
-	m.activeMarkup(b)
+	attributes := vecplan.DeclareActiveAttributes(b)
+	m.spec.regs.attributeStart, m.spec.regs.attributeEnd = attributes.Start, attributes.End
 	m.scriptElement(b)
 	m.binaryBindings(b)
 	m.staticContent(b)
@@ -777,9 +779,9 @@ func isChainEnclosedDocCode(acts ragel.ActionFacts, cid ragel.ChainID, hasDec bo
 }
 
 func isInlineEnclosureClean(encl uint16, cc uint64) bool {
-	enclosed := (encl&(ragel.EnclOpenBacktick|ragel.EnclCloseBacktick) == (ragel.EnclOpenBacktick|ragel.EnclCloseBacktick)) ||
+	enclosed := (encl&(ragel.EnclOpenBacktick|ragel.EnclCloseBacktick) == (ragel.EnclOpenBacktick | ragel.EnclCloseBacktick)) ||
 		(encl&ragel.EnclPipeRow != 0) ||
-		((encl&(ragel.EnclOpenBracket|ragel.EnclCloseLink) == (ragel.EnclOpenBracket|ragel.EnclCloseLink)) && (encl&ragel.EnclLinkUnsafe) == 0)
+		((encl&(ragel.EnclOpenBracket|ragel.EnclCloseLink) == (ragel.EnclOpenBracket | ragel.EnclCloseLink)) && (encl&ragel.EnclLinkUnsafe) == 0)
 	if !enclosed {
 		return false
 	}

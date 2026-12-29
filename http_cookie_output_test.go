@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // Drive the real field router. The only subscriber with access to the
@@ -39,7 +39,7 @@ func TestCookieOutputDischargesBeforeVisitor(t *testing.T) {
 			w.views.groups = make(map[httpGroup]httpGroupStats)
 			raw := []byte(spelling)
 			c := cookieplan.ScreenFields().Read([]byte("shade=" + spelling))
-			var event ragel.CookieEvent
+			var event ragel.ListEvent
 			if !c.Next(&event, nil, false) || !event.Value.FormsKnown {
 				t.Fatal("missing value")
 			}
@@ -124,7 +124,7 @@ func TestCookieTransferWindowEquivalence(t *testing.T) {
 		}
 		src := append([]byte("choice="), s...)
 		it := cookieplan.ScreenFields().Read(src)
-		var e ragel.CookieEvent
+		var e ragel.ListEvent
 		if !it.Next(&e, nil, false) || !e.Value.FormsKnown {
 			t.Fatalf("missing event %d", i)
 		}
@@ -185,7 +185,7 @@ func TestCookieTerminalClassAndWireLeaf(t *testing.T) {
 		}
 		raw := append([]byte("shade="), field...)
 		cursor := cookieplan.ScreenFields().Read(raw)
-		var e ragel.CookieEvent
+		var e ragel.ListEvent
 		if !cursor.Next(&e, nil, false) || !e.Value.FormsKnown {
 			t.Fatalf("unbound %d", i)
 		}
@@ -201,7 +201,7 @@ func TestCookieTerminalClassAndWireLeaf(t *testing.T) {
 		}
 		off := rng.Intn(len(raw) + 1)
 		reader := cookieplan.ScreenFields().Reader(nil)
-		var joined ragel.CookieEvent
+		var joined ragel.ListEvent
 		_, ok := reader.Next(raw[:off], false, false, &joined)
 		if !ok {
 			_, ok = reader.Next(raw[off:], true, false, &joined)
@@ -231,7 +231,7 @@ func TestCookieNameFactScope(t *testing.T) {
 	for _, key := range []string{"", "p", "p.Upper", "PD", "PCH", "AC:ed11", "eyJ", "EYJ.Lower", "Class.A", "className", "new[", "a.b[c]", "c.ABC", "title\t", "user.name", "相片", "one\xff"} {
 		raw := []byte(key + "=sample; piece; tint=navy")
 		cur := cookieplan.ScreenFields().Read(raw)
-		var event ragel.CookieEvent
+		var event ragel.ListEvent
 		if !cur.Next(&event, nil, false) || event.Equal < 0 {
 			t.Fatal("no assignment")
 		}

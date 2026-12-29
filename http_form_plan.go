@@ -4,26 +4,17 @@ import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 var (
-	formNames        = compileFieldNames(fieldplan.CommonNameWords(), " \t/%=<>'\"\x60\x24{}();|\\")
-	jsonNames        = compileFieldNames(nil, "<>'\"\x60\x24{}();|\\")
-	metadataNames    = compileFieldNames(fieldplan.CommonNameWords(), "")
 	formFields       = compileFormFields(false)
 	screenFormFields = compileFormFields(true)
 )
 
-func compileFieldNames(words []string, special string) *ragel.NamePlan {
-	p, err := ragel.CompileNamePlan(ragel.NameSpec{Contains: words, Exact: fieldplan.CommonReserved(), Special: special})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
 func compileFormFields(screen bool) *ragel.FormPlan {
-	spec := ragel.FormSpec{Names: formNames, Root: '/'}
+	spec := ragel.FormSpec{Names: vecplan.FormNames(), Root: '/'}
 	for c, f := range segmentByte {
 		spec.ValueFlags[c] = uint16(f)
 	}
@@ -59,10 +50,20 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		}
 	}
 	var cur ragel.FormCursor
-	if len(raw) >= 256 {
-		cur.UseBatchBuf(&pb.formBatchBuf)
-	}
 	plan.ReadInto(raw, &cur)
+	components := plans.FormData()
+	if loc == LocQuery {
+		components = plans.Query()
+	}
+	base, mapped := requestOffset(reqBase, raw)
+	if ragel.WorkEnabled && !mapped && pb.regions != nil && pb.regions.work != nil {
+		pb.regions.work.add("unmapped-container", loc, len(raw))
+	}
+	projection := &pb.formProjection
+	if err := cur.Project(components, base, projection, nil); err != nil {
+		pb.stats.mark(HTTPFieldDecodeLimit)
+		return 0
+	}
 	var field ragel.FormPair
 	var keyIndex ragel.FormIndex
 	var path *ragel.FormIndex
@@ -71,6 +72,10 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 	}
 	count := 0
 	for cur.Next(&field, path) {
+		key, val := projection.Fields()
+		pb.stats.ParameterText.Add(key)
+		pb.stats.ParameterText.Add(val)
+
 		if record != nil && plan == screenAssignmentFields {
 			record.observeWire(&field, &cur, len(raw))
 		}
@@ -109,12 +114,13 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				track = false
 				path = nil
 			} else {
-				// An exact projection keyword is a name in APIs that accept
-				// column lists. Keep both regions and do not mix the name into
-				// the value. Compound or escaped keys retain the joint view.
+				// Public parameter vectors describe the value that was returned.
+				// A region detector can additionally request a joint spelling
+				// for a compound binding. That evidence owns an explicit
+				// pair role and cannot be projected into a value slot.
 				projection = field.Name.Contains && len(value) > 0 && pb.regions != nil && pb.regions.screen &&
-					formNames.WholeFirst(field.Name, columnProjectionWord, eq)
-				if projection || !field.Name.Contains && !field.Name.Exact {
+					vecplan.FormNames().WholeFirst(field.Name, columnProjectionWord, eq)
+				if pb.regions == nil && !details.KeyPlus || projection || !field.Name.Contains && !field.Name.Exact {
 					embed = value
 					// Only raw pluses inside the chosen view require a
 					// materialized form value. Framing used the whole pair.
@@ -162,6 +168,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 			ordinal := len(pb.slots)
 			pb.addBytes(loc, name, v, embed)
+			if hasValue && len(value) == len(embed) {
+				pb.saveField(ordinal, base+field.Equal+1, val)
+			}
 			if track {
 				binding := name
 				// Only a query in a whole declared text body owns an
@@ -187,6 +196,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 	if track {
 		pb.regions.indexReplacement = indexes.selectedReplacement()
 	}
+	pb.stats.ParameterText.Charge(projection.Stats())
 	return count
 }
 
@@ -224,13 +234,21 @@ func findCrossLocationQueryFormConflict(pb *httpParamBatch) int {
 
 // reqSliceString returns a zero-alloc substring of baseStr when sub is backed by base
 // (enabled only when len(base) <= 4096 so large bodies are never pinned in memory).
+// A transformed entity without a wire alias owns a local coordinate space.
+func requestOffset(base, sub []byte) (int, bool) {
+	off := cap(base) - cap(sub)
+	if off >= 0 && len(sub) > 0 && off <= len(base)-len(sub) && &base[off] == &sub[0] {
+		return off, true
+	}
+	return 0, false
+}
+
 func reqSliceString(base []byte, baseStr string, sub []byte) string {
 	if len(sub) == 0 {
 		return ""
 	}
 	if len(baseStr) == len(base) {
-		off := cap(base) - cap(sub)
-		if off >= 0 && off+len(sub) <= len(base) && &base[off] == &sub[0] {
+		if off, ok := requestOffset(base, sub); ok {
 			return baseStr[off : off+len(sub)]
 		}
 	}

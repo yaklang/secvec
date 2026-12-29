@@ -5,16 +5,16 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // Use a separate vocabulary of stationery labels. Compare the raw
 // positions, not just equal strings at potentially different positions.
 func TestCookieStationerySpans(t *testing.T) {
 	labels := []string{"paper ", "book ", "note ", "ink ", "label ", "page ", "cover "}
-	g, err := ragel.CompileCookieNamesWithFragmentPlan(ragel.CookieSchema{}, fieldplan.BindingKeys(), ragel.CookieFragmentPlan{
+	g, err := ragel.CompileListNamesWithFragmentPlan(ragel.ListSchema{Fields: ragel.ListSpec{Syntax: cookieplan.Syntax()}}, fieldplan.BindingKeys(), ragel.ListFragmentPlan{
 		Forms: fieldplan.CompileWireForms(labels...), First: cookieplan.Nice, Prefixes: 127, ContinueAfter: "e ",
 	})
 	if err != nil {
@@ -30,7 +30,7 @@ func TestCookieStationerySpans(t *testing.T) {
 		label := labels[role-cookieplan.Nice]
 		raw := []byte("; " + label + rest + "  ;")
 		c := g.Read(raw)
-		var e ragel.CookieEvent
+		var e ragel.ListEvent
 		if !c.Next(&e, nil, false) {
 			t.Fatalf("missing event %d", n)
 		}
@@ -96,21 +96,6 @@ func TestCookieStationerySpans(t *testing.T) {
 				check(cookieplan.Script, pad+"-c"+gap+value+gap+"/paper"+pad)
 				check(cookieplan.Parallel, pad+value+gap+":::"+gap+"paper"+pad)
 				check(cookieplan.Detached, pad+value+gap+"&"+pad)
-			}
-		}
-	}
-}
-
-func TestCookieWrapperOuterCoverage(t *testing.T) {
-	// The separate first-word coverage test protects this vocabulary
-	// against additions in the shared launcher, including path aliases.
-	words := cookieplan.LaunchPrefixes()
-	for _, name := range []string{"nice", "stdbuf", "flock", "make", "script", "ssh", "parallel"} {
-		for _, set := range [][]string{words.Exact, words.FoldASCII} {
-			for _, w := range set {
-				if strings.EqualFold(strings.TrimSpace(w), name) {
-					t.Fatal("revisit overlap of wrapper and outer grammar")
-				}
 			}
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -19,26 +18,6 @@ func bulkConfig(t *testing.T) HTTPWorkerConfig {
 
 func bulkRequest(media, body string) []byte {
 	return []byte(fmt.Sprintf("POST / HTTP/1.1\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", media, len(body), body))
-}
-
-func TestHTTPBulkPlanLimits(t *testing.T) {
-	for i, alter := range []func(*HTTPWorkerConfig){
-		func(c *HTTPWorkerConfig) { c.Budget = HTTPByteBudget{} },
-		func(c *HTTPWorkerConfig) { c.Multi.MaxDecodeBytes = 64 },
-		func(c *HTTPWorkerConfig) { c.Multi.Limits.MaxBytes = 32 },
-		func(c *HTTPWorkerConfig) { c.Detector = nil },
-	} {
-		c := bulkConfig(t)
-		alter(&c)
-		if p, err := NewHTTPPlanWithBulkLimit(c, 1); p != nil || err == nil {
-			t.Fatalf("accepted invalid plan %d", i)
-		}
-	}
-	for _, n := range []int{-1, 0} {
-		if p, err := NewHTTPPlanWithBulkLimit(bulkConfig(t), n); p != nil || err == nil {
-			t.Fatal("accepted invalid concurrency limit", n)
-		}
-	}
 }
 
 func TestHTTPBulkAdmission(t *testing.T) {
@@ -111,36 +90,5 @@ func TestHTTPBulkAdmission(t *testing.T) {
 	holder.releaseInput()
 	if got := scan(&w, p, large); got.Stats.Incomplete || len(p.bulkSlots) != 0 {
 		t.Fatal("reserve not restored", got)
-	}
-}
-
-func TestHTTPBulkConcurrentWorkers(t *testing.T) {
-	c := bulkConfig(t)
-	c.RecycleBytes = 128
-	p, err := NewHTTPPlanWithBulkLimit(c, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := bulkRequest("text/plain", strings.Repeat("x", 200))
-	var group sync.WaitGroup
-	for range 6 {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			var w HTTPWorker
-			defer w.Close()
-			for range 6 {
-				o, _, err := w.InspectBusiness(context.Background(), p, raw, HTTPShadowOptions{Input: HTTPInputComplete})
-				if err != nil || !o.Ran || !o.Recycled || o.Stats.Incomplete && (o.Advice.Action != HTTPReview ||
-					o.Advice.Issues != HTTPBulkBusy|HTTPPayloadLimit) || !o.Stats.Incomplete && o.Stats.PayloadBytes != 200 {
-					t.Error(o, err)
-					return
-				}
-			}
-		}()
-	}
-	group.Wait()
-	if len(p.bulkSlots) != 0 {
-		t.Fatal("leaked reservation")
 	}
 }

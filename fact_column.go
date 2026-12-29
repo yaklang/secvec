@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/projector"
 )
 
 // scalarColumn is detached from the text reader. The source determines
@@ -48,7 +49,7 @@ func (c *scalarColumn) project(v *PVec2x, kind scalarKind, listed bool, delay bo
 	if n < 3 || !delay {
 		finishFactSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), sketch, n)
 	}
-	scalarFeatures(v, d, kind, c.source.Forms&fieldplan.ScalarBoolean != 0, compact, listed, c.escapes)
+	projector.ScalarFeatures((*[128]float32)(v), d, kind, c.source.Forms&fieldplan.ScalarBoolean != 0, compact, listed, c.escapes)
 	return
 }
 

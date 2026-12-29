@@ -5,6 +5,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Pure single-pass C99 passive LiteralMask bits (evaluated in-band during C99
@@ -835,21 +836,7 @@ var httpPrivateTargetEdges = func() *ragel.EdgePlan {
 			suf = append(suf, ragel.Anchor{Bit: 0, Text: t, FoldASCII: true, Mode: ragel.PrefixSOI})
 		}
 	}
-	add(
-		"/.env", "/.env.local", "/.env.production", "/.git-credentials", "/.htpasswd", "/.htaccess",
-		"/web.config", "/id_rsa", "/id_ed25519", "/.npmrc", "/.netrc",
-		"/.git/config", "/.git/head", "/.git/index", "/.git/packed-refs",
-		"/.svn/entries", "/.svn/wc.db", "/web-inf/web.xml",
-		".bak", ".backup", ".bkp", ".old", ".save", ".swp", ".swo", ".inc", ".cnf",
-	)
-	webExts := []string{
-		".php", ".php3", ".php5", ".jsp", ".jspx", ".asp", ".aspx", ".cgi", ".pl", ".py", ".rb",
-		".cfm", ".config", ".env", ".conf", ".ini", ".html", ".htm", ".css", ".js", ".xml", ".json",
-		".gif", ".png", ".jpg", ".jpeg", ".svg",
-	}
-	for _, ext := range webExts {
-		add(ext+"~", ext+".java")
-	}
+	add(vecplan.PrivateTargetSuffixes(false)...)
 	p, err := ragel.CompileEdges(ragel.EdgeSpec{
 		MinWidth: 3,
 		MaxWidth: 1 << 20,

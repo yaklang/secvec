@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"errors"
+
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -13,7 +14,10 @@ type fieldSession struct {
 }
 
 func (s *fieldSession) start(kind ragel.FlowKind, base int, dst fieldOutput) error {
-	if dst == nil {
+	return s.begin(kind, base, dst, nil)
+}
+func (s *fieldSession) begin(kind ragel.FlowKind, base int, dst fieldOutput, observe func(FieldResult)) error {
+	if dst == nil && observe == nil {
 		return errors.New("secvec: field output is required")
 	}
 	plan, err := compiledFieldPlan()
@@ -23,7 +27,7 @@ func (s *fieldSession) start(kind ragel.FlowKind, base int, dst fieldOutput) err
 	if err = s.cursor.Reset(plan, kind, base, &s.consumer); err != nil {
 		return err
 	}
-	s.consumer = fieldProjection{dst: dst}
+	s.consumer = fieldProjection{dst: dst, observe: observe}
 	return nil
 }
 

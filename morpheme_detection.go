@@ -10,6 +10,7 @@ import (
 // normalized string. A worker that handles only plain scalars pays no
 // workspace allocation.
 type islandObserver struct {
+	work        *HTTPWork
 	ws          *morpheme.Workspace
 	spans       *ragel.LexemeBuffer
 	lexemeWork  *ragel.LexemeWork // optional local work ledger
@@ -38,6 +39,10 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view morp
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()
 	}
+	if ragel.WorkEnabled && o.work != nil {
+		o.work.add("independent-reduce", "", len(raw))
+		o.work.ledger.Unknown(len(raw))
+	}
 	o.ws.ReduceField(raw, mode, view)
 	return o.ws
 }
@@ -46,7 +51,10 @@ func (o *islandObserver) reduceRegion(out ragel.RegionOutput, mode morpheme.Inpu
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()
 	}
-	o.regionScope.Reduce(o.ws, out, mode, view)
+	ok := o.regionScope.Reduce(o.ws, out, mode, view)
+	if ragel.WorkEnabled && o.work != nil && ok {
+		o.work.event(ragel.WorkEvent{Kind: ragel.WorkFieldReduction, Index: out.Index(), Hi: out.Width()})
+	}
 	return o.ws
 }
 

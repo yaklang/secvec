@@ -25,6 +25,9 @@ type HTTPSemanticObservation struct {
 // the vector or reenter this workspace. These features are sensitive.
 // Unscored fields stay in the counts. Best and Bound have no scores.
 func (d *HTTPDetector) ObserveSemanticInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPSemanticWorkspace, input HTTPInputState, teacher *PayloadSemanticRankModel, visit func(HTTPSemanticObservation) error) (DetectionResult, HTTPSemanticRanking, error) {
+	if w != nil {
+		w.selected = false
+	}
 	if w == nil || teacher == nil || teacher.joint == nil || visit == nil {
 		r := DetectionResult{Review: true}
 		r.Coverage.InputBytes = len(raw)
@@ -38,6 +41,7 @@ func (d *HTTPDetector) ObserveSemanticInto(raw []byte, cfg HTTPMultiConfig, prof
 	x := &w.work
 	q, peers := projectHTTPValues(x, teacher)
 	ranks := x.top.Finish()
+	w.selected = true
 	for j, rank := range ranks {
 		slot := x.semantic.slots[rank.Slot]
 		if !slot.available {

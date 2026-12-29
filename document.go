@@ -5,6 +5,8 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/projector"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // SensitivityProfile controls how fenced code blocks, code/JS bundles, and prose
@@ -275,7 +277,7 @@ func (projection payloadProjection) embed(raw []byte, profile SensitivityProfile
 	if len(raw) == 0 {
 		return PVec2x{}
 	}
-	if len(raw) <= defaultTargetSegmentBytes {
+	if len(raw) < defaultTargetSegmentBytes {
 		if t := readTerminal(raw); t.admitted {
 			return t.project(false)
 		}
@@ -290,15 +292,9 @@ func (projection payloadProjection) embed(raw []byte, profile SensitivityProfile
 			finalizeSingleSegmentGenre(&v2, &sum, profile)
 			return v2
 		}
-		// A multi-segment short value already has its complete split.
-		// At exactly 2048 bytes the document path can still collapse a
-		// repeated run, which would invalidate those offsets.
-		if len(raw) < 2048 || !hasLongIdenticalByteRun(raw, 1024) {
-			rep := projection.analyzeSegments(eng, ws, raw, profile, false, DefaultTopNFindings, spans, splitInfo)
-			eng.releaseWorkspace(ws)
-			return rep.AggregatedVec
-		}
+		rep := projection.analyzeSegments(eng, ws, raw, profile, false, DefaultTopNFindings, spans, splitInfo)
 		eng.releaseWorkspace(ws)
+		return rep.AggregatedVec
 	}
 	rep := projection.analyzeDocument(raw, profile, false, DefaultTopNFindings)
 	return rep.AggregatedVec
@@ -327,142 +323,6 @@ func finalizeSingleSegmentGenre(v2 *PVec2x, sum *segmentSummary, profile Sensiti
 	}
 }
 
-func hasLongIdenticalByteRun(raw []byte, minRun int) bool {
-	n := len(raw)
-	if n < minRun || minRun <= 1 {
-		return false
-	}
-	if minRun < 8 {
-		run := 1
-		prev := raw[0]
-		for i := 1; i < n; i++ {
-			b := raw[i]
-			if b == prev && b != '\n' && b != '\r' {
-				run++
-				if run >= minRun {
-					return true
-				}
-			} else {
-				prev = b
-				run = 1
-			}
-		}
-		return false
-	}
-	// Exact stride-probing: any contiguous run of >= minRun identical bytes MUST cross at least
-	// one multiple of step = minRun/2 with raw[pos] == raw[pos-1].
-	step := minRun >> 1
-	for pos := step; pos < n; pos += step {
-		b := raw[pos]
-		if b != raw[pos-1] || b == '\n' || b == '\r' {
-			continue
-		}
-		lo := pos - 1
-		for lo > 0 && raw[lo-1] == b {
-			lo--
-		}
-		hi := pos + 1
-		limit := lo + minRun
-		if limit > n {
-			return false
-		}
-		for hi < limit && raw[hi] == b {
-			hi++
-		}
-		if hi-lo >= minRun {
-			return true
-		}
-		if hi > pos {
-			pos = hi
-		}
-	}
-	return false
-}
-
-func collapseIdenticalByteRuns(raw []byte, keepRun int) ([]byte, func(int) int) {
-	n := len(raw)
-	if n == 0 || keepRun < 8 {
-		return raw, nil
-	}
-	out := make([]byte, 0, minInt(n, 4096))
-	chunks := make([]docSampleMapChunk, 0, 8)
-	i := 0
-	for i < n {
-		b := raw[i]
-		if b == '\n' || b == '\r' {
-			segStart := i
-			for i < n && (raw[i] == '\n' || raw[i] == '\r') {
-				i++
-			}
-			sStart := len(out)
-			out = append(out, raw[segStart:i]...)
-			chunks = append(chunks, docSampleMapChunk{
-				sampStart: sStart,
-				sampEnd:   len(out),
-				rawStart:  segStart,
-				rawEnd:    i,
-			})
-			continue
-		}
-		j := i + 1
-		for j < n && raw[j] == b {
-			j++
-		}
-		if j-i > keepRun {
-			sStart := len(out)
-			out = append(out, raw[i:i+keepRun]...)
-			chunks = append(chunks, docSampleMapChunk{
-				sampStart: sStart,
-				sampEnd:   len(out),
-				rawStart:  i,
-				rawEnd:    j,
-			})
-		} else {
-			// Group ordinary non-run spans into single chunks where possible
-			if len(chunks) > 0 && chunks[len(chunks)-1].rawEnd == i && chunks[len(chunks)-1].sampEnd == len(out) &&
-				chunks[len(chunks)-1].rawEnd-chunks[len(chunks)-1].rawStart == chunks[len(chunks)-1].sampEnd-chunks[len(chunks)-1].sampStart {
-				out = append(out, raw[i:j]...)
-				chunks[len(chunks)-1].sampEnd = len(out)
-				chunks[len(chunks)-1].rawEnd = j
-			} else {
-				sStart := len(out)
-				out = append(out, raw[i:j]...)
-				chunks = append(chunks, docSampleMapChunk{
-					sampStart: sStart,
-					sampEnd:   len(out),
-					rawStart:  i,
-					rawEnd:    j,
-				})
-			}
-		}
-		i = j
-	}
-	mapOffset := func(off int) int {
-		if len(chunks) == 0 {
-			return off
-		}
-		lo, hi := 0, len(chunks)-1
-		for lo <= hi {
-			mid := (lo + hi) >> 1
-			ch := chunks[mid]
-			if off < ch.sampStart {
-				hi = mid - 1
-			} else if off > ch.sampEnd {
-				lo = mid + 1
-			} else {
-				delta := off - ch.sampStart
-				mapped := ch.rawStart + delta
-				if mapped > ch.rawEnd {
-					mapped = ch.rawEnd
-				}
-				return mapped
-			}
-		}
-		return chunks[len(chunks)-1].rawEnd
-	}
-	return out, mapOffset
-}
-
 func analyzeDocumentInternal(raw []byte, profile SensitivityProfile, buildFindings bool, topN int) DocumentReport {
 	return fullProjection.analyzeDocument(raw, profile, buildFindings, topN)
 }
@@ -473,13 +333,18 @@ func (projection payloadProjection) analyzeDocument(raw []byte, profile Sensitiv
 	}
 	var mapOffset func(int) int
 	scanRaw := raw
-	collapsedBomb := false
-	if len(raw) >= 2048 && hasLongIdenticalByteRun(raw, 1024) {
-		scanRaw, mapOffset = collapseIdenticalByteRuns(raw, 128)
-		if len(raw) >= 16384 && len(scanRaw)*4 < len(raw) {
-			collapsedBomb = true
+	var source ragel.RunResult
+	if len(raw) >= defaultTargetSegmentBytes {
+		var cursor ragel.RunCursor
+		cursor.Reset(vecplan.DocumentRuns())
+		cursor.Feed(raw)
+		source = cursor.Finish()
+		if source.ViewWidth != source.Width {
+			scanRaw = source.View(raw)
+			mapOffset = source.SourceOffset
 		}
 	}
+	collapsedBomb := len(raw) >= 16384 && len(scanRaw) <= (len(raw)-1)/4
 	if len(scanRaw) > maxBoundedDocBytes {
 		sampRaw, sampMap := sampleLargeDocument(scanRaw)
 		scanRaw = sampRaw
@@ -494,6 +359,11 @@ func (projection payloadProjection) analyzeDocument(raw []byte, profile Sensitiv
 		}
 	}
 	rep := projection.analyzeDocumentCore(scanRaw, profile, buildFindings, topN)
+	// The local window is only a syntax view. Do not let it replace
+	// the distribution of a field whose spelling was shortened.
+	if source.Matched {
+		rep.AggregatedVec[DimPayloadLenLog], rep.AggregatedVec[DimShannonEntropy] = projector.SourceDistribution(source)
+	}
 	if collapsedBomb && rep.DominantGenre == "attack" {
 		rep.HighDensityBomb = true
 	}
@@ -1799,7 +1669,7 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 		relTo = n
 	}
 	scanStart := relFrom
-	wideSpan := relTo-relFrom > 256 || (relTo-relFrom > 80 && hasLongIdenticalByteRun(winBytes[relFrom:relTo], 48))
+	wideSpan := relTo-relFrom > 256 || (relTo-relFrom > 80 && vecplan.WindowRuns().Contains(winBytes[relFrom:relTo]))
 	if wideSpan {
 		scanStart = relTo
 		relFrom = maxInt(relFrom, relTo-160)

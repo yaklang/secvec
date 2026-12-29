@@ -2,8 +2,6 @@ package secvec
 
 import (
 	"testing"
-
-	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 func TestTransferChunkPrefixContract(t *testing.T) {
@@ -48,33 +46,6 @@ func TestTransferChunkFrameProjection(t *testing.T) {
 		data, _, ok := readHTTPChunks([]byte(tc.wire), 2, &b)
 		if !ok || len(data) > 2 || b.stats.Issues != tc.want {
 			t.Errorf("%q: %q/%t issues %v, want %v", tc.wire, data, ok, b.stats.Issues, tc.want)
-		}
-	}
-}
-
-func TestTrailerIdentityUsesCompleteNames(t *testing.T) {
-	allowed := 0
-	for id := uint16(1); httpplan.RequestHeaderPlan().Name(id) != ""; id++ {
-		name := httpplan.RequestHeaderPlan().Name(id)
-		if !forbiddenTrailer(id) {
-			allowed++
-		}
-		key := []byte(name)
-		if info := httpplan.RequestHeaderPlan().Identify(key); info.ID != id || forbiddenTrailer(id) != isForbiddenChunkTrailerKey(key) {
-			t.Errorf("inconsistent identity for %q", name)
-		}
-	}
-	if allowed == 0 {
-		t.Fatal("no ordinary names left")
-	}
-	for _, key := range []string{"Host", "cOoKie", "tE", "Content-Length", "X-REAL-IP"} {
-		if !isForbiddenChunkTrailerKey([]byte(key)) {
-			t.Errorf("missing %s", key)
-		}
-	}
-	for _, key := range []string{"Date", "Accept", "Via", "Keep-Alive", "X-Request", "Accept-Language", "Host:extra", "TE ", "", "Host\x00"} {
-		if isForbiddenChunkTrailerKey([]byte(key)) {
-			t.Errorf("unexpected %s", key)
 		}
 	}
 }

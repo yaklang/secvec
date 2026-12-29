@@ -3,12 +3,13 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Retain the directory roles used by request paths. A scalar can also
 // carry a delimited leaf, without being a whole request target.
 var artifactPath = func() *ragel.LabelPlan {
-	p, err := ragel.CompilePathSchema(ragel.PathSchema{Segment: compileSegmentSchema()})
+	p, err := ragel.CompilePathSchema(ragel.PathSchema{Segment: vecplan.SegmentSchema()})
 	if err != nil {
 		panic(err)
 	}
@@ -30,7 +31,7 @@ var artifactPath = func() *ragel.LabelPlan {
 
 func hasUploadDirSegment(path []byte) bool {
 	v := artifactPath.Read(path)
-	return v.Path.Exports&(1<<(pathUploadContext-1)) != 0
+	return v.Path.Exports&(1<<(vecplan.PathUploadContext-1)) != 0
 }
 
 // Walk the bounded class vector, never the source. The earliest eligible
@@ -110,7 +111,7 @@ func filenamePath(raw []byte, multipart bool, m *[4]uint64) scalarProof {
 	if !scheme && !uploadPathAlphabet(m) {
 		return scalarProof{}
 	}
-	placed := f.Path.Exports&(1<<(pathUploadContext-1)) != 0
+	placed := f.Path.Exports&(1<<(vecplan.PathUploadContext-1)) != 0
 	if scheme && (!dot || !multipart && (x&fieldplan.ExtPrimary == 0 || !placed) || !uploadPathAlphabet(&f.Path.Mask)) {
 		return scalarProof{}
 	}

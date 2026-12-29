@@ -7,6 +7,7 @@ import (
 	"github.com/yaklang/minirehs"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // 12 First-Order Syntactic Operator Categories for 2nd-order Bigram[12][12] transition analysis.
@@ -85,6 +86,7 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
+	containers        vecplan.ContainerPlan
 	multipartSpan     ragel.FlagID
 	clockMember       ragel.FlagID
 	quantityLabel     ragel.FlagID
@@ -690,15 +692,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	}
 	ids := &m.spec.ids
 
-	// 1. Inline Context Gates (compiled into the same single-pass Ragel streaming machine!)
-	// GuardPrevNot ensures 3+ consecutive backticks/tildes (such as 14-backtick Markdown fences)
-	// trigger CtxMarkdownFence exactly ONCE per delimiter run rather than Parity-flipping!
-	b.GateToggle(ragel.CtxMarkdownFence, ragel.Alt(
-		b.GuardPrevNot('`', litAtom(b, "```")),
-		b.GuardPrevNot('~', litAtom(b, "~~~")),
-	))
-	b.GateEnter(ragel.CtxHTMLCodeBlock, safeLitGroup(b, "<code>", "<code ", "<pre>", "<pre "))
-	b.GateExit(ragel.CtxHTMLCodeBlock, safeLitGroup(b, "</code>", "</pre>"))
+	vecplan.DeclareCodeFences(b)
 
 	// 2. Shared Atomic Security Operators (all lowercase, >=3B Teddy-M3 required literals, numLit <= 256, NumAlwaysOn == 0)
 	opSQLQuoteEnd := b.Cat(CatQuoteDelim, safeLitGroup(b,
@@ -1342,6 +1336,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	registerRecordFacts(b)
 	b.ObserveLiteralBounds(archiveLiterals)
 	registerProjectionDocuments(b, &m.spec.flags)
+	m.spec.flags.containers = vecplan.RegisterContainers(b)
+
 }
 
 // mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged
@@ -1350,7 +1346,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 //
 // Performance Invariant (enforced at compile time):
 //   - prog.Info().NumAlwaysOn == 0 (all patterns require >=2B literal prefix triggers)
-func mustCompileRulesEngine() *payloadRulesEngine {
+var declaredPayload = sync.OnceValues(compilePayloadDeclarations)
+
+func compilePayloadDeclarations() (*ragel.Program, *embedRulesSpec) {
 	spec := &embedRulesSpec{}
 
 	prog, err := ragel.CompileMergedWithOptions(
@@ -1381,6 +1379,11 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		panic(fmt.Sprintf("secvec: Teddy-M3 SIMD invariant violated: expected 0 always-on patterns, got %d (ids=%v)", info.NumAlwaysOn, badIDs))
 	}
 
+	return prog, spec
+}
+
+func mustCompileRulesEngine() *payloadRulesEngine {
+	prog, spec := declaredPayload()
 	return &payloadRulesEngine{
 		wordReject:        prog.DecisionFlags(wordRejectFlags(&spec.flags)),
 		wordSlots:         wordSlotMask(&spec.slots),

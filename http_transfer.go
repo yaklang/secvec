@@ -7,8 +7,8 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // User text and byte-oriented tokens have different permitted outputs.

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // HTTPContextFlags explains evidence beyond the trained request model.
@@ -118,7 +119,8 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 			c.readPath = fd.RawPath
 		}
 		if n := b.regions.pathLeaf; n > 0 && (fd.Method == "GET" || fd.Method == "HEAD") && fd.RawPath[0] == '/' {
-			if httpPrivateTarget(fd.RawPath, n) {
+			path := &b.wireIntegrity.path.facts
+			if path.Last&(1<<vecplan.PathPrivateTarget) != 0 || path.Last&(1<<vecplan.PathBackslashKey) != 0 && vecplan.BackslashKeyTarget(n, path.Bytes, path.LastTagEnd) {
 				c.flags |= HTTPExposureProbe
 			} else {
 				c.retrieve = true

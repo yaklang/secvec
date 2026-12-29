@@ -2,14 +2,14 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // A committed fragment can prove a complete production, exclude it or
 // leave one explicit dependency. Unknown never counts as a match.
-func cookieFragmentPlan(item *ragel.CookieEvent) fielddecision.OperandPlan {
+func cookieFragmentPlan(item *ragel.ListEvent) fielddecision.OperandPlan {
 	decision := fielddecision.DecideCookieFragment(fielddecision.CookieFragment{
 		Start: item.Start, End: item.End, Equal: item.Equal, First: item.First,
 		Terminal: item.Has(cookieplan.Terminal), Simple: item.Has(cookieplan.Simple),
@@ -57,7 +57,7 @@ type cookieEvidence struct {
 	origin                                     fieldOrigin
 }
 
-func (c *cookieEvidence) commit(item ragel.CookieEvent, from fieldOrigin) {
+func (c *cookieEvidence) commit(item ragel.ListEvent, from fieldOrigin) {
 	if item.Equal > item.Start {
 		c.names++
 		if item.Duplicate {

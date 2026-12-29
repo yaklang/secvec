@@ -15,5 +15,10 @@ type fieldScorer struct {
 }
 
 func (s *fieldScorer) acceptField(v projectedField) {
+	// A partial measurement is useful for diagnostics, never a zero-filled
+	// input to the existing model.
+	if v.partial {
+		return
+	}
 	s.dst.acceptPrediction(fieldPrediction{field: v, prediction: s.model.PredictFast2x(v.vector)})
 }

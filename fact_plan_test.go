@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 type flowScalarObservation struct {
@@ -33,7 +34,7 @@ func TestFactScalarAdmissionParity(t *testing.T) {
 	sim := func(b []byte) {
 		t.Helper()
 		x = flowScalarObservation{}
-		if err := c.Reset(p, ragel.FlowPayload, 0, &x); err != nil {
+		if err := c.Reset(p, plans.FlowPayload, 0, &x); err != nil {
 			t.Fatal(err)
 		}
 		for i := 0; i < len(b); i += 3 {

@@ -9,15 +9,15 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // The reference grammar supplies the unchanged lazy admission path, with
 // no object facts from framing. No rule engine or external data is needed.
-func unprojectedCookie(t testing.TB) *ragel.CookieGrammar {
+func unprojectedCookie(t testing.TB) *ragel.ListProgram {
 	t.Helper()
-	g, err := ragel.CompileCookieSchema(cookieplan.FieldSchema(true))
+	g, err := ragel.CompileListSchema(cookieplan.FieldSchema(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func testAdmitFramedCookieField(w *HTTPRegionWorkspace, index int, raw []byte) b
 	return false
 }
 
-func runCookieAdmission(w *HTTPRegionWorkspace, g *ragel.CookieGrammar, src []byte, s string) uint64 {
+func runCookieAdmission(w *HTTPRegionWorkspace, g *ragel.ListProgram, src []byte, s string) uint64 {
 	w.budget = httpRegionBudget{screen: true}
 	w.totals = httpFieldTotals{}
 	w.projections.reset()
@@ -108,7 +108,7 @@ func runCookieAdmission(w *HTTPRegionWorkspace, g *ragel.CookieGrammar, src []by
 	b.slots = b.slots[:0]
 	b.stats = HTTPScanStats{}
 	b.init()
-	var names ragel.CookieNames
+	var names ragel.ListNames
 	cur := g.Read(src)
 	consumeCookiePairs(src, src, s, b, 24, &names, &cur)
 	b.flushIdentifiers()
@@ -199,7 +199,7 @@ func TestCookieObjectWordDemand(t *testing.T) {
 	e.identifierWords = compileIdentifierPlan(&e.identRejectPairs)
 	for i, v := range []string{"sea", "sea%20green", "sea green", "%73ea%20green"} {
 		s := "style=%7B%22color%22%3A%22" + v + "%22%7D"
-		for _, g := range []*ragel.CookieGrammar{old, cookieplan.ScreenFields()} {
+		for _, g := range []*ragel.ListProgram{old, cookieplan.ScreenFields()} {
 			got := runCookieAdmission(w, g, []byte(s), s)
 			if (got != 0) != (i == 0) {
 				t.Fatalf("case %d word evidence", i)
@@ -241,7 +241,7 @@ func BenchmarkCookieObjectAdmission(b *testing.B) {
 	} {
 		for _, plan := range []struct {
 			name string
-			g    *ragel.CookieGrammar
+			g    *ragel.ListProgram
 		}{{"Before", old}, {"After", cookieplan.ScreenFields()}} {
 			b.Run(tc.name+"/"+plan.name, func(b *testing.B) {
 				src := []byte(tc.test)

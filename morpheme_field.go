@@ -843,7 +843,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	if (onlyStructure && !escaped && !compact || m.plainText) && !d.recover {
 		return observedWS
 	}
-	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.family() == ClassSQLi {
+	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.Family() == ClassSQLi {
 		// A mixed field can have a different winning class than its
 		// observed behavior. Only explain the existing same-field
 		// decision here. Do not create a new alert or shadow witness.
@@ -930,6 +930,42 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
 	}
 	return observedWS
+}
+
+// ExplainIslands locates evidence in support of existing coordinates.
+// It cannot create a field-independent detection.
+func (v *PVec2x) ExplainIslands(w *morpheme.Workspace) IslandAssessment {
+	if w == nil {
+		return IslandAssessment{}
+	}
+	if _, done := w.InputExtent(); v == nil || !done || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return IslandAssessment{Status: w.Status}
+	}
+	return islandReadout(w.Status, (*familyTrace)(nil).explainField(w, v))
+}
+
+// OwnsMarkupSpan checks a selected range on the original field. An
+// attribute marker without an owned expression is not enough.
+func (v *PVec2x) OwnsMarkupSpan(w *morpheme.Workspace, start, end uint32) bool {
+	n, done := w.InputExtent()
+	if v == nil || !done || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 || start >= end || end > n {
+		return false
+	}
+	return activeMarkupSpan(w, v, islandDecision{start: start, end: end})
+}
+
+// EntityDeclaration locates a complete declaration, without changing
+// its interpretation into an independent alert.
+func EntityDeclaration(w *morpheme.Workspace) (IslandAssessment, bool) {
+	if w == nil {
+		return IslandAssessment{}, false
+	}
+	if _, done := w.InputExtent(); !done || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return IslandAssessment{Status: w.Status}, false
+	}
+	var d islandDecision
+	ok := bindEntityDeclaration(w, &d)
+	return islandReadout(w.Status, d), ok
 }
 
 // An XML prologue, document type or closing element can be the most
@@ -1057,6 +1093,19 @@ func (trace *familyTrace) explainField(x *morpheme.Workspace, v *PVec2x) (out is
 	return out
 }
 
+// ExplainLabel locates evidence for an already chosen label. The score
+// comes from the matching head. A partial parent may retain a complete
+// child, but this explanation never creates a new alert.
+func (v *PVec2x) ExplainLabel(w *morpheme.Workspace, label string, score float32) IslandAssessment {
+	if w == nil {
+		return IslandAssessment{}
+	}
+	if _, done := w.InputExtent(); v == nil || !done || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 || !(score >= 0 && score <= 1) {
+		return IslandAssessment{Status: w.Status}
+	}
+	return islandReadout(w.Status, explainLabel(w, v, label, score))
+}
+
 func explainLabel(x *morpheme.Workspace, v *PVec2x, label string, p float32) (out islandDecision) {
 	if p <= .5 {
 		return
@@ -1164,6 +1213,17 @@ func (w *HTTPRegionWorkspace) attributedIsland(r *HTTPDetection) fieldIsland {
 		return fieldIsland{}
 	}
 	return w.views.fields[a.Index].island
+}
+
+// AttributedIsland returns a detached attribution for the current
+// detection before this workspace is reused. A span alone has no family.
+// The availability bit reports a family, not the presence of coordinates.
+func (w *HTTPRegionWorkspace) AttributedIsland(r *HTTPDetection) (IslandAssessment, bool) {
+	if w == nil || r == nil {
+		return IslandAssessment{}, false
+	}
+	a := w.attributedIsland(r)
+	return IslandAssessment{Available: a.label != 0, Family: a.family(), RawStart: a.start, RawEnd: a.end, Decoded: a.decoded, Contextual: a.contextual, Visual: a.visual, PercentLiteral: a.percentLiteral}, a.label != 0
 }
 
 func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetection, span HTTPFieldSpan) {

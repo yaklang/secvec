@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // A path is not form data. A filename is not a document body. Each
@@ -15,7 +16,7 @@ func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m 
 		if reqPath := w.frame.batch.wireIntegrity.reqPath; len(reqPath) >= 4 && len(reqPath) <= 576 {
 			if p := w.frame.batch.wireIntegrity.path.normal; p.family != "" {
 				tr := ragel.TrackRaw
-				if st.URLEncBytes != 0 || w.frame.batch.wireIntegrity.path.facts.Seen&(1<<pathWirePercent) != 0 {
+				if st.URLEncBytes != 0 || w.frame.batch.wireIntegrity.path.facts.Seen&(1<<vecplan.PathWirePercent) != 0 {
 					tr = ragel.TrackDecoded
 				}
 				w.recordFieldProof(index, f.loc, p.behavior(), tr)

@@ -76,3 +76,73 @@ func (t witnessTerms) classical(n int, trim *ragel.TrackTrimStats, m *[4]uint64,
 func printableFieldTrack(mask *[4]uint64) bool {
 	return mask[2]|mask[3]|(mask[0]&0xffffffff)|(mask[1]>>63) == 0
 }
+
+// A projection requests only value-changing witnesses. The authority,
+// structural and header prefilters are deliberately broader in the HTTP
+// classifier, where mere presence also contributes to an explanation.
+func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uint64, act ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs, a ragel.FlowActions) bool {
+	absent := classicalExclusions(act, tr, flags)
+	if !t.classical(n, trim, m, absent) {
+		return false
+	}
+	c, ok := flags.containers.Read(act, tr, a)
+	if !ok {
+		return true
+	}
+	if c.Binary() {
+		return true
+	}
+	if n >= 28 && (c.Compiler() || trim.TrailWS == 0 && trim.LastByte == 'B' && t.possible(projectionFooter)) {
+		return true
+	}
+	hex := streamMarkerPossible(*m) && (!simpleMarkerWindow(*m) || n >= 8 && t.possible(projectionHexVersion))
+	plan, _ := classicalFacts(*m, n, true, absent, hex)
+	if plan&checkStructure != 0 {
+		if c.Text(a, tr, m, absent&checkStructure == 0, mayHaveQuoteEscapedStructure(*m)) {
+			return true
+		}
+		plan &^= checkStructure
+	}
+	if plan&checkPercentEncoded != 0 && !c.PercentEncoded(a, tr) {
+		plan &^= checkPercentEncoded
+	}
+	if !c.EncodedForm() {
+		plan &^= checkBase64Encoded
+	}
+	if !c.Expression(a, tr) {
+		plan &^= checkExpression
+	}
+	if plan&checkMarkupAuth != 0 && !t.activeMarkup(n, m, c.SubsetDeclaration(), c.MarkupIdentity()) {
+		plan &^= checkMarkupAuth
+	}
+	if !c.Authority(a, tr) {
+		plan &^= checkAuthority
+	}
+	return plan != 0 || c.RuntimeTail() && mayHaveRuntimeFactory(*m, n) && t.possible(projectionRuntime)
+}
+
+// activeMarkup requires the conjunction of syntax elements used by each
+// consumer. Header-only observations never establish an active declaration.
+func (t witnessTerms) activeMarkup(n int, m *[4]uint64, subset, identity bool) bool {
+	if identity && t.possible(projectionClassAuth) {
+		return true
+	}
+	if n <= 1024 && maskHas(m, '.') && maskHas(m, 'c') && maskHas(m, 'l') && maskHas(m, 's') {
+		if bits, ok := t.source.Bits(); !ok || bits&(1<<factClassLoader) != 0 {
+			return true
+		}
+	}
+	if !maskHas(m, '<') {
+		return false
+	}
+	z, ok := t.source.Mask(markupTerms.LiteralMask)
+	if !ok {
+		return true
+	}
+	a := z[0]
+	both := func(x, y int) bool { return a&(1<<x) != 0 && a&(1<<y) != 0 }
+	return both(markupXinclude, markupHref) && a&(1<<markupRefScheme) != 0 ||
+		both(markupEsi, markupSrc) || a&(1<<markupXslStyle|1<<markupXslTransform) != 0 && a&(1<<markupXslDocument|1<<markupXslExtension) != 0 ||
+		both(markupSsiExec, markupSsiCommand) || both(markupSsiInclude, markupSsiLocation) && a&(1<<markupSsiResource) != 0 ||
+		subset && a&(1<<markupDoctype|1<<markupEntity) != 0
+}

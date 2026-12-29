@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/vecplan"
+
 // SegmentKind classifies the syntactic boundary origin of a zero-copy segment span.
 type SegmentKind uint8
 
@@ -635,82 +637,25 @@ func findSafeHardCut(raw []byte, segStart, pos, totalLen int) int {
 type segmentFlags uint16
 
 const (
-	segmentPlainStop segmentFlags = 1 << iota
-	segmentQuoteStop
-	segmentLineStop
-	segmentBlockStop
-	segmentPercent
-	segmentEscape
-	segmentReference
-	segmentOtherBase64
-	segmentOtherComponent
-	segmentPlus
-	segmentInspected
-	segmentLongPlainStop
-	segmentLongQuoteStop
-	segmentStage0Unsafe
-)
-
-const (
-	stage0QueryReject0 = uint64(0xffffffff) | (1 << '"') | (1 << '#') | (1 << '$') | (1 << '%') |
-		(1 << '&') | (1 << '\'') | (1 << '(') | (1 << ')') | (1 << '*') | (1 << '/') |
-		(1 << ';') | (1 << '<') | (1 << '=') | (1 << '>') | (1 << '?')
-	stage0QueryReject1 = (1 << ('@' - 64)) | (1 << ('[' - 64)) | (1 << ('\\' - 64)) | (1 << (']' - 64)) |
-		(1 << ('^' - 64)) | (1 << ('`' - 64)) | (1 << ('{' - 64)) | (1 << ('|' - 64)) |
-		(1 << ('}' - 64)) | (1 << ('~' - 64)) | (uint64(1) << 63)
+	segmentPlainStop      segmentFlags = segmentFlags(vecplan.SegmentPlainStop)
+	segmentQuoteStop      segmentFlags = segmentFlags(vecplan.SegmentQuoteStop)
+	segmentLineStop       segmentFlags = segmentFlags(vecplan.SegmentLineStop)
+	segmentBlockStop      segmentFlags = segmentFlags(vecplan.SegmentBlockStop)
+	segmentPercent        segmentFlags = segmentFlags(vecplan.SegmentPercent)
+	segmentEscape         segmentFlags = segmentFlags(vecplan.SegmentEscape)
+	segmentReference      segmentFlags = segmentFlags(vecplan.SegmentReference)
+	segmentOtherBase64    segmentFlags = segmentFlags(vecplan.SegmentOtherBase64)
+	segmentOtherComponent segmentFlags = segmentFlags(vecplan.SegmentOtherComponent)
+	segmentPlus           segmentFlags = segmentFlags(vecplan.SegmentPlus)
+	segmentInspected      segmentFlags = segmentFlags(vecplan.SegmentInspected)
+	segmentLongPlainStop  segmentFlags = segmentFlags(vecplan.SegmentLongPlainStop)
+	segmentLongQuoteStop  segmentFlags = segmentFlags(vecplan.SegmentLongQuoteStop)
+	segmentStage0Unsafe   segmentFlags = segmentFlags(vecplan.SegmentStage0Unsafe)
 )
 
 var segmentByte = func() (table [256]segmentFlags) {
-	for i := range table {
-		c := byte(i)
-		var f segmentFlags
-		switch c {
-		case '\n', '\r', '/', '\'', '"', '`', '{', '}', '[', ']', '(', ')', '<':
-			f |= segmentLongPlainStop
-		}
-		switch c {
-		case '\\', '\'', '"', '`', '\n':
-			f |= segmentLongQuoteStop
-		}
-		switch c {
-		case '\'', '"', '`', '~', '<', '/', '(', ')', '[', ']', '{', '}':
-			f |= segmentPlainStop
-		}
-		switch c {
-		case '\\', '\'', '"', '`', '~', '<':
-			f |= segmentQuoteStop
-		}
-		switch c {
-		case '\n', '`', '~', '<':
-			f |= segmentLineStop
-		}
-		switch c {
-		case '*', '`', '~', '<':
-			f |= segmentBlockStop
-		}
-		switch c {
-		case '%':
-			f |= segmentPercent
-		case '\\':
-			f |= segmentEscape
-		case '&':
-			f |= segmentReference
-		case '+':
-			f |= segmentPlus
-		}
-		if !isASCIIAlpha(c) && c-'0' > 9 && c != '%' && c != '+' {
-			// Percent escapes can contribute bytes to either alphabet.
-			if c != '/' && c != '=' {
-				f |= segmentOtherBase64
-			}
-			if c != '_' && c != '.' && c != '-' && c != '~' {
-				f |= segmentOtherComponent
-			}
-		}
-		if c >= 128 || (c < 64 && stage0QueryReject0&(uint64(1)<<c) != 0) || (c >= 64 && stage0QueryReject1&(uint64(1)<<(c-64)) != 0) {
-			f |= segmentStage0Unsafe
-		}
-		table[i] = f
+	for i, f := range vecplan.Alphabet() {
+		table[i] = segmentFlags(f)
 	}
 	return
 }()
@@ -741,123 +686,11 @@ func skipSegmentBytes(raw []byte, i int, stop, flags segmentFlags) (int, segment
 	return i, flags
 }
 
-// fastInspectShortSegment checks fences, quote and bracket balance and
-// the whole-value alphabet together. Only balance ignores comment bodies.
+// Short segment projections are consumed directly from the field program.
 func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, bracketImb int, flags segmentFlags) {
-	n := len(raw)
-	inS, inD, inBT, esc := false, false, false, false
-	inLineC, inBlockC := false, false
-	rD, sD, cD, imb := 0, 0, 0, 0
-
-	for i := 0; i < n; {
-		if !inLineC && !inBlockC && !inS && !inD && !inBT {
-			i, flags = skipSegmentBytes(raw, i, segmentPlainStop, flags)
-		} else if (inS || inD || inBT) && !esc {
-			i, flags = skipSegmentBytes(raw, i, segmentQuoteStop, flags)
-		} else if inLineC {
-			i, flags = skipSegmentBytes(raw, i, segmentLineStop, flags)
-		} else if inBlockC {
-			i, flags = skipSegmentBytes(raw, i, segmentBlockStop, flags)
-		}
-		if i == n {
-			break
-		}
-		b := raw[i]
-		flags |= segmentByte[b]
-		if (b == '`' || b == '~') && i+2 < n && raw[i+1] == b && raw[i+2] == b {
-			return true, false, 0, 0
-		}
-		if b == '<' && n >= 6 && i+4 < n && (raw[i+1]|0x20) == 'p' && (raw[i+2]|0x20) == 'r' && (raw[i+3]|0x20) == 'e' {
-			return true, false, 0, 0
-		}
-		if inLineC {
-			if b == '\n' {
-				inLineC = false
-			}
-			i++
-			continue
-		}
-		if inBlockC {
-			if b == '*' && i+1 < n && raw[i+1] == '/' {
-				inBlockC = false
-				flags |= segmentByte[raw[i+1]]
-				i += 2
-				continue
-			}
-			i++
-			continue
-		}
-		if inS || inD || inBT {
-			if esc {
-				esc = false
-				i++
-				continue
-			}
-			if b == '\\' {
-				esc = true
-				i++
-				continue
-			}
-			if inS && b == '\'' {
-				inS = false
-			} else if inD && b == '"' {
-				inD = false
-			} else if inBT && b == '`' {
-				inBT = false
-			}
-			i++
-			continue
-		}
-		if b == '/' && i+1 < n {
-			nx := raw[i+1]
-			if nx == '/' && (i == 0 || raw[i-1] != ':') {
-				inLineC = true
-				flags |= segmentByte[raw[i+1]]
-				i += 2
-				continue
-			}
-			if nx == '*' {
-				inBlockC = true
-				flags |= segmentByte[raw[i+1]]
-				i += 2
-				continue
-			}
-		}
-		switch b {
-		case '\'':
-			if !isProseContraction(raw, i) {
-				inS = true
-			}
-		case '"':
-			inD = true
-		case '`':
-			inBT = true
-		case '(':
-			rD++
-		case ')':
-			if rD > 0 {
-				rD--
-			} else {
-				imb++
-			}
-		case '[':
-			sD++
-		case ']':
-			if sD > 0 {
-				sD--
-			} else {
-				imb++
-			}
-		case '{':
-			cD++
-		case '}':
-			if cD > 0 {
-				cD--
-			} else {
-				imb++
-			}
-		}
-		i++
+	f := vecplan.Payload(raw)
+	if f.Raw.Surface.Marked {
+		return true, false, 0, 0
 	}
-	return false, inS || inD || inBT, imb + rD + sD + cD, flags | segmentInspected
+	return false, f.Raw.Surface.Unclosed, f.Raw.Surface.Imbalance, segmentInspected | segmentFlags(f.Raw.Surface.Flags)
 }

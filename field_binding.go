@@ -3,7 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 type bindingRole uint8
@@ -24,7 +24,7 @@ type reqHeaderBindingEntry struct {
 }
 
 var staticReqHeaderBinding = func() []reqHeaderBindingEntry {
-	rp := httpplan.RequestHeaderPlan()
+	rp := plans.RequestHeaderPlan()
 	out := make([]reqHeaderBindingEntry, 1)
 	for id := uint16(1); ; id++ {
 		name := rp.Name(id)

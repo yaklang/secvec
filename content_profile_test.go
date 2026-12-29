@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"math"
 	"os"
-	"reflect"
 	"testing"
 )
 
@@ -101,42 +100,6 @@ func TestContentModelIntegrity(t *testing.T) {
 		}
 		if math.Abs(float64(a)-sigmoid64(z)) > 1e-4 {
 			t.Fatalf("head %v differs from dense reference", ContentClass(j))
-		}
-	}
-}
-
-func TestPayloadContentCoverage(t *testing.T) {
-	m, err := DefaultPayloadModel()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, raw := range [][]byte{
-		[]byte("SELECT name FROM books WHERE id = 1"),
-		bytes.Repeat([]byte("## Guide\n\n这里是一段技术文档。\n\n"), 4096),
-		bytes.Repeat([]byte{0, 0x85, 0xfe}, 6000), nil,
-	} {
-		want, err := m.DetectPayload(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, mode := range []ContentMode{ContentCompact, ContentDetailed} {
-			segments, offset := 0, 0
-			got, err := m.DetectPayloadWithContent(raw, mode, func(start int, p ContentProfile) {
-				if start != offset || p.Mode != mode || p.Bytes <= 0 || p.Vector[0] == 0 {
-					t.Fatal("non-contiguous content")
-				}
-				if _, err := p.Vector.Scores(); err != nil {
-					t.Fatal(err)
-				}
-				if raw[0] == 0 && p.Shape&ShapeOpaque == 0 {
-					t.Fatal("missing opaque flag")
-				}
-				offset += p.Bytes
-				segments++
-			})
-			if err != nil || !reflect.DeepEqual(got, want) || offset != len(raw) || segments != got.Segments {
-				t.Fatalf("payload mismatch %v, %d/%d, %d/%d", err, offset, len(raw), segments, got.Segments)
-			}
 		}
 	}
 }

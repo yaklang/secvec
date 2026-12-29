@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/projector"
 )
 
 // A terminal is a single committed spelling. Admission, projection and
@@ -16,7 +17,7 @@ type terminal struct {
 
 func classifyTerminal(f ragel.TerminalFacts) terminal {
 	t := terminal{stats: f.Rollup, forms: f.Forms}
-	if !f.Rollup.Complete {
+	if !f.Rollup.Complete || f.StatisticsOnly {
 		return t
 	}
 	t.kind, t.admitted = scalarClass(ragel.ViewFacts{Bytes: f.Rollup.Width}, f.Forms, f.Word)
@@ -27,7 +28,7 @@ func (t *terminal) project(delay bool) PVec2x {
 	if !t.admitted {
 		return PVec2x{}
 	}
-	v, _ := scalarVector(t.stats, t.kind, t.forms&fieldplan.ScalarBoolean != 0, delay)
+	v, _ := projector.Scalar(t.stats, t.kind, t.forms&fieldplan.ScalarBoolean != 0, delay)
 	return v
 }
 

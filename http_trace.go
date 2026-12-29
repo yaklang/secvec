@@ -5,6 +5,8 @@ package secvec
 import (
 	"errors"
 	"unsafe"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // HTTPFieldTrace describes an admitted field before top-K selection. The
@@ -298,4 +300,222 @@ func locateField(source, scanned []byte, f *httpParamRef, m *httpFieldMeta) HTTP
 		return HTTPFieldSpan{}
 	}
 	return HTTPFieldSpan{int(i), int(i) + len(scanned)}
+}
+
+// HTTPTraceState describes active outputs and temporary scoring modes.
+// No buffers, field names or request data are retained in a snapshot.
+type HTTPTraceState struct {
+	Families, Execution      bool // temporary outputs still attached to the workspace
+	Probe                    bool // a selection probe is installed
+	ProbeSlots               int  // retained projection slots
+	Fields, Wire, Source     bool
+	Folded, WireMessage      bool
+	Detached                 bool // the temporary trace for a detached result is still attached
+	OmitKeySketch, Shadowing bool
+}
+
+// TraceState lets the owner verify that diagnostic and temporary state
+// has been released before reusing this workspace.
+func (w *HTTPRegionWorkspace) TraceState() HTTPTraceState {
+	if w == nil {
+		return HTTPTraceState{}
+	}
+	slots := 0
+	if w.probe != nil {
+		slots = len(w.probe.slots)
+	}
+	d := &w.resultTrace
+	detached := d.folded != nil || d.raw != nil || d.spans != nil || d.directive != (directiveSpan{}) ||
+		d.body.HTTPSourceMap != nil || d.body.entity != nil || d.checkEnvelope
+	return HTTPTraceState{
+		Families: w.families != nil, Execution: w.execution != nil,
+		Probe: w.probe != nil, ProbeSlots: slots,
+		Fields: w.trace != nil, Wire: w.wireTrace != nil, Source: w.budget.source != nil,
+		Folded: w.foldedTrace != nil, WireMessage: w.framing.WireMessage,
+		Detached: detached, OmitKeySketch: w.omitKeySketch, Shadowing: w.values.shadowing,
+	}
+}
+
+// PendingField reports the first occurrence with outstanding deliveries.
+// This opt-in diagnostic checks metadata only, in field order.
+func (w *HTTPRegionWorkspace) PendingField() (int, bool) {
+	if w != nil {
+		for i := range w.views.fields {
+			f := &w.views.fields[i]
+			if f.copies != 0 || f.extraCopies != 0 {
+				return i, true
+			}
+		}
+	}
+	return -1, false
+}
+
+// GlobalProjection copies the request-wide features of the current
+// detection. Capture them before reusing the owning workspace.
+func (w *HTTPRegionWorkspace) GlobalProjection() HTTPGlobalVector {
+	return w.global
+}
+
+// RequestVector pools the retained fields with the global features of the
+// same detection. It neither reopens the input nor runs the classifier.
+func (r *HTTPDetection) RequestVector(global HTTPGlobalVector) HTTPMultiVector {
+	report := HTTPMultiReport{Regions: r.Regions}
+	copy(report.Vector[:len(global)], global[:])
+	report.pool()
+	return report.Vector
+}
+
+// HTTPFieldPlanProfile reports the identity and settings of an immutable
+// compiled plan. It does not expose program operations or retain input bytes.
+type HTTPFieldPlanProfile struct {
+	identity  *ragel.RegionPlan // equality distinguishes recompilation with the same flags
+	Installed bool
+	Summary   ragel.RegionPlanDiag
+}
+
+// FieldPlanProfiles reads the standard plans already installed in this
+// workspace. Slot numbers identify profiles within this build only. Custom
+// byte budgets may bypass these profiles.
+func (w *HTTPRegionWorkspace) FieldPlanProfiles() (out [8]HTTPFieldPlanProfile) {
+	if w != nil {
+		for i, plan := range w.fieldPlans {
+			if plan != nil {
+				out[i] = HTTPFieldPlanProfile{identity: plan, Installed: true, Summary: plan.DiagSummary()}
+			}
+		}
+	}
+	return out
+}
+
+// HTTPIdentifierStats accounts for all admitted names, including those
+// discarded from the bounded candidate set. Deferred describes scheduling.
+type HTTPIdentifierStats struct {
+	Fields, Bytes int
+	Deferred      bool
+}
+
+// HTTPIdentifierProjection is a retained name's numerical prefix and
+// local window. Neither the name nor the input buffer is retained.
+type HTTPIdentifierProjection struct {
+	Prefix [88]float32
+	Window ragel.SyntaxWindow
+}
+
+// IdentifierProjectionsInto copies the current name candidates in slot
+// order before workspace reuse. Call after successful detection. This
+// operation neither reopens names nor changes the selection.
+func (w *HTTPRegionWorkspace) IdentifierProjectionsInto(dst []HTTPIdentifierProjection) (HTTPIdentifierStats, []HTTPIdentifierProjection) {
+	dst = dst[:0]
+	if w == nil {
+		return HTTPIdentifierStats{}, dst
+	}
+	r := HTTPIdentifierStats{Fields: w.totals.identifiers, Bytes: w.totals.identifierBytes, Deferred: w.delaySpectrum}
+	// A request without names does not reset the reusable identifier heap.
+	if r.Fields > 0 {
+		for i := range w.identifiers.fields {
+			q := &w.identifiers.fields[i]
+			dst = append(dst, HTTPIdentifierProjection{Prefix: q.prefix, Window: q.window})
+		}
+	}
+	return r, dst
+}
+
+// HTTPRankedValue describes a retained field at the end of selection.
+// ComputedList identifies a verified report-column expression. Only such
+// entries carry a vector. Low-risk selections can reuse stale storage.
+type HTTPRankedValue struct {
+	Rank         ragel.RegionRank
+	ComputedList bool
+	Vector       HTTPValueVector
+}
+
+// RankedValue reads a completed selection in rank order, before reuse.
+// It neither finalizes an in-progress heap nor computes a missing vector.
+func (w *HTTPRegionWorkspace) RankedValue(i int) (v HTTPRankedValue, ok bool) {
+	if w == nil {
+		return v, false
+	}
+	rank, ok := w.top.FinalRank(i)
+	if !ok || uint(rank.Slot) >= uint(len(w.values.slots)) {
+		return v, false
+	}
+	if uint(i) >= uint(len(w.out)) || w.out[i].Index != rank.Index {
+		return v, false
+	}
+	v.Rank = rank
+	if w.out[i].Vector[DimHTTPParamRisk] < minHTTPValueRisk {
+		return v, true
+	}
+	slot := &w.values.slots[rank.Slot]
+	v.ComputedList = slot.computed
+	if v.ComputedList {
+		v.Vector = slot.vector
+	}
+	return v, true
+}
+
+// HTTPParamRisk returns the maximum attack primitive for one field's
+// payload projection. It is a selection feature, not a calibrated score.
+func (v *PVec2x) HTTPParamRisk() float32 {
+	if v == nil {
+		return 0
+	}
+	return maxParamSlotAttack(v)
+}
+
+// ObserveField adds a field projection to the unnormalized request
+// accumulator. Supply every admitted field in its original order.
+func (g *HTTPGlobalVector) ObserveField(v *PVec2x, loc ParamLocation, evidence float32, window ragel.SyntaxWindow) {
+	if g != nil && v != nil {
+		g.observe(v, loc, v.HTTPParamRisk(), evidence, window)
+	}
+}
+
+// HTTPMappingAvailable reports whether a field's edit map is usable by
+// the bounded HTTP structure projection. A larger diagnostic map can have
+// full byte coverage and still exceed this budget.
+func HTTPMappingAvailable(m *ragel.FieldSyntax, enc ragel.FieldEncoding) bool {
+	return nativeFieldMapped(m, enc)
+}
+
+// HTTPModelInputs is a detached schema of the features read by a forest.
+// Used is strictly increasing and contains no leaves or duplicate splits.
+type HTTPModelInputs struct {
+	Width int
+	Used  []int
+}
+
+func forestInputs(f *httpForest) (out HTTPModelInputs) {
+	if f == nil || f.width <= 0 {
+		return out
+	}
+	out.Width = f.width
+	seen := make([]bool, out.Width)
+	for _, tree := range f.trees {
+		for _, node := range tree {
+			if node.feature != httpParamLeaf && int(node.feature) < len(seen) {
+				seen[node.feature] = true
+			}
+		}
+	}
+	for i, used := range seen {
+		if used {
+			out.Used = append(out.Used, i)
+		}
+	}
+	return out
+}
+
+// Inputs describes the request model's input columns.
+func (m *HTTPMultiModel) Inputs() HTTPModelInputs { return forestInputs((*httpForest)(m)) }
+
+// Inputs describes the retained-value model's input columns.
+func (m *HTTPValueModel) Inputs() HTTPModelInputs { return forestInputs((*httpForest)(m)) }
+
+// Inputs describes the preselection model's input columns.
+func (m *HTTPRegionRanker) Inputs() HTTPModelInputs {
+	if m == nil {
+		return HTTPModelInputs{}
+	}
+	return forestInputs(&m.httpForest)
 }

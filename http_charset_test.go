@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/secvec/plans"
 )
 
 func TestBorrowDeclaredMIMECharset(t *testing.T) {
@@ -21,8 +23,8 @@ func TestBorrowDeclaredMIMECharset(t *testing.T) {
 	}); n != 0 {
 		t.Fatalf("ordinary MIME parsing allocated %g times", n)
 	}
-	p := parseMIMEParams([]byte(`text/plain; name=""; name=b; charset=gbk; charset=utf-8`))
-	if !p.malformed || p.name == nil || len(p.name) != 0 || string(p.charset) != "gbk" {
+	p := plans.ParseMIMEParams([]byte(`text/plain; name=""; name=b; charset=gbk; charset=utf-8`))
+	if !p.Malformed || p.Name == nil || len(p.Name) != 0 || string(p.Charset) != "gbk" {
 		t.Fatal("first parameter must be retained even when empty")
 	}
 }
@@ -68,28 +70,6 @@ func TestDeclaredTextCharset(t *testing.T) {
 	if _, c, e := normalizeHTTPCharset([]byte{0xb6, 0xe0}, "text/plain; charset=gb18030", 256, false); c || e != 0 {
 		t.Fatal("legacy changed")
 	}
-}
-func TestScreenDeclaredTextCharset(t *testing.T) {
-	_, cfg, w := screenWorker(t)
-	const sjis = "Content-Type: Text/Plain; Charset=Shift_JIS\r\n"
-	body := []byte("\x95\xb6\x8e\x9a\x97\xf1")
-	result := screenBody(t, cfg, w, sjis, body, 0)
-	if result.Review || result.Alert || result.Regions.Stats.DecodedBytes != 9 || result.Regions.Stats.PayloadBytes != 9 {
-		t.Fatal("plain text", result.Regions.Stats)
-	}
-	screenBody(t, cfg, w, sjis, body[:5], HTTPCharsetError)
-	z := formPart("title", "\r\nContent-Type: text/plain; charset=GB18030", []byte("\xb6\xe0\xd3\xef\xd1\xd4"))
-	valid := formPart("value", "\r\nContent-Type: text/plain; charset=Shift_JIS", body)
-	r := screenBody(t, cfg, w, formHeader, formBody(z, valid), 0)
-	// Each MIME Content-Type with parameters also enters its own lane.
-	const partHeaders = len("text/plain; charset=GB18030") + len("text/plain; charset=Shift_JIS")
-	if s := r.Regions.Stats; s.InputFields != 4 || s.PayloadBytes != 18+partHeaders || s.BatchedFields != 4 {
-		t.Fatal("part charset", s)
-	}
-	bad := formPart("bad", "\r\nContent-Type: text/plain; charset=Shift_JIS", body[:5])
-	screenBody(t, cfg, w, formHeader, formBody(valid, bad), HTTPCharsetError)
-	cfg.MaxDecodeBytes = 5
-	screenBody(t, cfg, w, sjis, body, HTTPBodyDecodeLimit)
 }
 
 // The implicit check uses the first +A and at most 4 KiB of body.

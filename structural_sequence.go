@@ -43,6 +43,13 @@ func SequenceFeatureNames() (names [96]string) {
 	return
 }
 
+// TransitionDistance reports the total variation of the single and
+// adjacent-pair distributions in two observed transition summaries.
+// Each argument represents an independently completed stream.
+func TransitionDistance(x, y ragel.SyntaxTransitions) (single, pairs float32) {
+	return sequenceTV(&x, &y)
+}
+
 // Transition counts are normalized within each stream. Use a point mass
 // for the absence of observations, so empty vs empty is zero and empty
 // vs nonempty is one. Do not turn a missing track into an empty stream.

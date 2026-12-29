@@ -103,6 +103,44 @@ func scalarSpec(extended bool) ragel.RollupSpec {
 	return s
 }
 
+// TextRollup keeps the scalar counters and extends the transition
+// alphabet to arbitrary text. The classifier still decides admission.
+func TextRollup() *ragel.RollupPlan {
+	s := scalarSpec(false)
+	s.Observations = TextPopulation()
+	s.WideEntropy = true
+	s.AlternativeLag2['/'], s.AlternativeLag2['.'] = true, true
+	s.Edges = [8][8]ragel.RollupEdge{}
+	s.ExtendedEdges = new([16][16]ragel.RollupEdge)
+	roles := [...]int{0, SyntaxAlpha, SyntaxAlpha, SyntaxDigit, SyntaxOp, SyntaxAlpha, SyntaxBracket, SyntaxQuote, SyntaxSpace}
+	alphabet := SyntaxRoles()
+	s.Partition = &alphabet
+	for i, role := range alphabet {
+		sym := &s.Symbols[i]
+		if sym.Class != 0 {
+			continue
+		}
+		switch role {
+		case SyntaxBracket:
+			sym.Class = 6
+		case SyntaxQuote:
+			sym.Class = 7
+		case SyntaxSpace:
+			sym.Class = 8
+		case SyntaxAlpha:
+			sym.Class = 5
+		default:
+			sym.Class = 4
+		}
+	}
+	declareEdges(&s, roles[:])
+	p, err := ragel.CompileRollup(s)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
 func ScalarRollup() *ragel.RollupPlan {
 	p, err := ragel.CompileRollup(scalarSpec(false))
 	if err != nil {
@@ -140,21 +178,72 @@ const (
 	ScalarUnsigned
 	ScalarJSONLiteral
 	ScalarSerialHeader
+	TextBool
+	TextInteger
+	TextFloat
+	TextAlpha
+	TextIdent
+	TextUUID
+	TextHex
+	TextPhrase
+	TextCalls
+	TextPadded
+	TextDigitsPoint
+	TextWord
+	TextGroupPrefix
+	TextEscapedPhrase
+	TextPlusPhrase
 )
 
-var terminalBinding = sync.OnceValue(func() ragel.FlowBinding {
+func fieldBinding(text bool) ragel.FlowBinding {
 	// One terminal DFA shares the digit prefix between all the numeric,
 	// digest and identifier projections. Class bits can overlap.
-	forms, err := ragel.CompileASCIIClassifier([]string{
+	patterns := []string{
 		"[+-]?[0-9]+", HexWordPattern, LetterWordPattern,
 		UUIDPattern,
 		"[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]", "-[A-Za-z0-9_-]*", "P[DH][A-Za-z0-9_-]*", "[0-9]+", "true|false|null", "[aA][cC][eE][dD][a-fA-F0-9-]*",
-	}, 256)
+	}
+	if text {
+		const ws = "[ \t\r\n\v\f]*"
+		const id = "[A-Za-z0-9_-]"
+		const digit = "[0-9]"
+		// Full-spelling forms share a single deterministic recognizer. Whitespace
+		// belongs to the spelling and can be ignored by a form without slicing.
+		patterns = append(patterns,
+			ws+"([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])"+ws,
+			ws+"[+-]?"+digit+"+"+ws,
+			ws+"([+-]?[0-9]+[.][0-9]*|[+-][.][0-9]*|[.][0-9]+)"+ws,
+			ws+"[a-zA-Z]+"+ws, ws+id+"*[a-zA-Z]"+id+"*"+ws,
+			ws+UUIDPattern+ws, ws+"[0-9A-Fa-f]+"+ws,
+			"[a-z]+( +[a-z]+)+",
+			"([a-z]+[(])+[a-z]+[)]+",
+			"[A-Za-z0-9_+/=-]*=",
+			"[0-9]+[.][0-9]+",
+			"[A-Za-z]+",
+			"([a-z]+[(])+[a-z]+[)]*",
+			"[a-z]+((%20)+[a-z]+)+",
+			"[a-z]+([+]+[a-z]+)+",
+		)
+	}
+	forms, err := ragel.CompileASCIIClassifier(patterns, 1024)
 	if err != nil {
 		panic(err)
 	}
-	return ragel.FlowBinding{Part: ragel.FlowContent, Role: 1, Forms: forms, WholeWord: Identifiers(), Rollup: ScalarRollup()}
-})
+	binding := ragel.FlowBinding{Part: ragel.FlowContent, Role: 1, Forms: forms, WholeWord: Identifiers()}
+	if text {
+		binding.WholeWord = textIdentifiers()
+		binding.Rollup = TextRollup()
+	} else {
+		binding.Rollup = ScalarRollup()
+	}
+	return binding
+}
+
+var terminalBinding = sync.OnceValue(func() ragel.FlowBinding { return fieldBinding(false) })
+
+func TextBinding() ragel.FlowBinding { return richTextBinding() }
+
+var richTextBinding = sync.OnceValue(func() ragel.FlowBinding { return fieldBinding(true) })
 
 // Compiling a single terminal never loads the HTTP grammars.
 var standaloneColumn = sync.OnceValue(func() *ragel.FlowPlan {
@@ -208,7 +297,12 @@ func SyntaxRoles() (roles [256]uint8) {
 func declareEdges(s *ragel.RollupSpec, roles []int) {
 	for from := 1; from < len(roles); from++ {
 		for to := 1; to < len(roles); to++ {
-			e := &s.Edges[from][to]
+			var e *ragel.RollupEdge
+			if s.ExtendedEdges != nil {
+				e = &s.ExtendedEdges[from][to]
+			} else {
+				e = &s.Edges[from][to]
+			}
 			column := uint(roles[from]*6 + roles[to])
 			for k, mask := range TransitionMasks() {
 				e.Channels |= uint8(mask>>column&1) << k

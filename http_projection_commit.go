@@ -10,6 +10,10 @@ import "github.com/yaklang/minirehs/ragel"
 func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 	w.batchStart = i + 1
 	w.resetPostC99Cache(i)
+	if m := &w.views.fields[i]; m.committedProjection {
+		w.acceptProjection(i, &w.frame.batch.committed[m.projectionID-1])
+		return
+	}
 	var v PVec2x
 	var window ragel.SyntaxWindow
 	if q := w.headers.consume(i); q != nil {
@@ -57,6 +61,11 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 }
 
 func (w *HTTPRegionWorkspace) commitProjectedOutput(index int, v *PVec2x, out ragel.RegionOutput, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, neutral bool, risk float32) int {
+	if ragel.WorkEnabled && w.work != nil {
+		if f, ok := w.work.index(index); ok {
+			w.work.add("commit-ranked", f.loc, f.view.End-f.view.Start)
+		}
+	}
 	retained := -1
 	f := w.frame.batch.slots[index]
 	var score float32

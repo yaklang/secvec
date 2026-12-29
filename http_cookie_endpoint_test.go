@@ -5,16 +5,16 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // Use ordinary note/list delimiters. Only the suffix projections and
 // the pre-existing operand oracles are under comparison.
 func TestCookieOrdinaryEndpointDetail(t *testing.T) {
-	g, err := ragel.CompileCookieNamesWithFragmentPlan(ragel.CookieSchema{}, fieldplan.BindingKeys(),
-		ragel.CookieFragmentPlan{Forms: fieldplan.CompileWireForms("note ", "list,"), First: cookieplan.Ping, Prefixes: 3, ContinueAfter: "ol"})
+	g, err := ragel.CompileListNamesWithFragmentPlan(ragel.ListSchema{Fields: ragel.ListSpec{Syntax: cookieplan.Syntax()}}, fieldplan.BindingKeys(),
+		ragel.ListFragmentPlan{Forms: fieldplan.CompileWireForms("note ", "list,"), First: cookieplan.Ping, Prefixes: 3, ContinueAfter: "ol"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestCookieOrdinaryEndpointDetail(t *testing.T) {
 		want = want && len(strings.TrimRight(text, " \t\r\n")) <= 512
 		raw := []byte("; " + text)
 		c := g.Read(raw)
-		var e ragel.CookieEvent
+		var e ragel.ListEvent
 		if !c.Next(&e, nil, false) {
 			t.Fatalf("case %d: no event", n)
 		}

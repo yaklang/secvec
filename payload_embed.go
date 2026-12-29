@@ -6,6 +6,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 var syntaxRoleLUT = fieldplan.SyntaxRoles()
@@ -204,12 +205,29 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 		}
 	}
 
+	committed := 0
 	for i := 0; i < n; i++ {
-		raw := inputs[i]
 		if httpBatch != nil {
 			httpBatch.stats.InputFields++
-			httpBatch.stats.PayloadBytes += len(raw)
+			if committed < len(httpBatch.projectedSlots) && httpBatch.projectedSlots[committed] == i {
+				f := &httpBatch.committed[committed]
+				committed++
+				width := f.End - f.Start
+				httpBatch.stats.ProjectedFields++
+				httpBatch.stats.ProjectedBytes += width
+				httpBatch.stats.PayloadBytes += width
+				if httpBatch.views != nil {
+					httpBatch.views.fields[i].capture(f.Relation)
+				}
+				var row PVec2x
+				src := f.ModelPrefix()
+				copy(row[:len(src)], src[:])
+				store(i, row)
+				continue
+			}
+			httpBatch.stats.PayloadBytes += len(inputs[i])
 		}
+		raw := inputs[i]
 		if len(raw) == 0 {
 			store(i, PVec2x{})
 			continue
@@ -484,7 +502,7 @@ func (ws *embedWorkspace) focusSegment(eng *payloadRulesEngine, seg []byte, outS
 		}
 	}
 	if len(morphSrc) == len(seg) && outSum.unfencedAtkScore >= 0.72 && outSum.needleRelFrom >= 0 && outSum.needleRelTo > outSum.needleRelFrom &&
-		(len(seg) > 360 || (len(seg) > 96 && hasLongIdenticalByteRun(seg, 48))) {
+		(len(seg) > 360 || (len(seg) > 96 && vecplan.WindowRuns().Contains(seg))) {
 		fLo, fHi := tightenNeedleBounds(seg, int(outSum.needleRelFrom), int(outSum.needleRelTo))
 		if fHi-fLo >= 8 {
 			morphSrc = seg[fLo:fHi]

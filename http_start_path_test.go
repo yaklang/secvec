@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 // Ordinary borrowed requests. Keep allocation, string conversion and plan
@@ -42,19 +42,19 @@ func BenchmarkHTTPStartPath(b *testing.B) {
 			pb := httpParamBatch{regions: &httpRegionBudget{screen: true}}
 			pb.init()
 			buf := make([]byte, 0, 128)
-			var head ragel.HTTPHead
-			var start ragel.StartLine
-			var prefix ragel.PathPrefix
+			var head plans.Head
+			var start plans.StartLine
+			var prefix ragel.PathBatch
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				s := &samples[i%len(samples)]
 				if phase == "Split" {
-					head.SplitStart(httpplan.Request(), s.wire, &start)
+					head.SplitStart(plans.RequestHead(), s.wire, &start)
 					continue
 				}
 				if phase == "SharedSplit" {
-					head.SplitStartPath(httpplan.Request(), s.wire, &start, pathFields, &prefix)
+					head.SplitStartPath(plans.RequestHead(), s.wire, &start, plans.RequestPath(), &prefix)
 					continue
 				}
 				pb.slots, pb.rawSlices = pb.slots[:0], pb.rawSlices[:0]
@@ -63,51 +63,15 @@ func BenchmarkHTTPStartPath(b *testing.B) {
 					normalizePathInto(s.path, s.wire, s.text, buf, &pb)
 					continue
 				}
-				line, _ := head.SplitStartPath(httpplan.Request(), s.wire, &start, pathFields, &prefix)
+				line, _ := head.SplitStartPath(plans.RequestHead(), s.wire, &start, plans.RequestPath(), &prefix)
 				normalizePathPrefix(line[start.PathStart:start.PathEnd], s.wire, s.text, buf, &pb, &prefix)
 			}
 		})
 	}
 }
 
-func BenchmarkHTTPPathStages(b *testing.B) {
-	samples := startPathSamples()
-	schema := ragel.PathSchema{UUID: true, Base64: true, Count: '+', Window: 256, Whole: wholePathMask()}
-	for _, phase := range []string{"Shape", "Words", "Rules"} {
-		switch phase {
-		case "Words":
-			schema.Segment.Words = compileSegmentSchema().Words
-		case "Rules":
-			schema.Segment = compileSegmentSchema()
-		}
-		p, err := ragel.CompilePathSchema(schema)
-		if err != nil {
-			b.Fatal(err)
-		}
-		b.Run(phase, func(b *testing.B) {
-			var r ragel.PathReader
-			var v ragel.PathSegment
-			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
-				raw := samples[i%len(samples)].path
-				_ = r.Reset(p, 0)
-				for {
-					n, ok, err := r.Next(raw, true, &v)
-					if err != nil {
-						b.Fatal(err)
-					}
-					if !ok || !v.More {
-						break
-					}
-					raw = raw[n:]
-				}
-			}
-		})
-	}
-}
-
 func TestHTTPStartPathParity(t *testing.T) {
-	var prefix ragel.PathPrefix
+	var prefix ragel.PathBatch
 	samples := startPathSamples()
 	for _, text := range []string{
 		"HEAD https://example.test/guide/book?lang=fr HTTP/1.1\r\n",
@@ -120,10 +84,10 @@ func TestHTTPStartPathParity(t *testing.T) {
 	}
 	for _, screen := range []bool{false, true} {
 		for _, s := range samples {
-			var a, b ragel.HTTPHead
-			var x, y ragel.StartLine
-			line, rest := a.SplitStartPath(httpplan.Request(), s.wire, &x, pathFields, &prefix)
-			other, tail := b.SplitStart(httpplan.Request(), s.wire, &y)
+			var a, b plans.Head
+			var x, y plans.StartLine
+			line, rest := a.SplitStartPath(plans.RequestHead(), s.wire, &x, plans.RequestPath(), &prefix)
+			other, tail := b.SplitStart(plans.RequestHead(), s.wire, &y)
 			if x != y || !reflect.DeepEqual(a, b) || !bytes.Equal(line, other) || !bytes.Equal(rest, tail) || (rest == nil) != (tail == nil) {
 				t.Fatalf("%q: %+v %+v", s.text, x, y)
 			}

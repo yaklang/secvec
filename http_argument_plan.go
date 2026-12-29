@@ -282,14 +282,6 @@ func elementAssignment(b []byte) bool {
 	return false
 }
 
-func repeatedObjectEnd(b []byte, sep byte) (int, bool, bool) {
-	return fieldplan.ObjectAssignments().Scan(b, sep, true)
-}
-
-func encodedObjectEnd(b []byte, sep byte) (int, bool, bool) {
-	return fieldplan.ObjectAssignments().Scan(b, sep, false)
-}
-
 func sqlEndMarker(b []byte) bool {
 	switch b[len(b)-1] | 32 {
 	case '-':

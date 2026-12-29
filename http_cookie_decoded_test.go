@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 func TestCookieDecodedSubscribers(t *testing.T) {

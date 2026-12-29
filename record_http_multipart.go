@@ -1,12 +1,15 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+)
 
 var plainPartPlan = func() *ragel.MultipartPlan {
 	p, err := ragel.CompileMultipartPlan(ragel.MultipartSpec{
 		Headers: partHeaders, MaxBoundary: maxMultipartBoundaryBytes, MaxParts: 1, MaxHeaders: 2,
 		Fields: []ragel.MultipartField{
-			{Role: partDisposition, Parameters: mimeParamPlan},
+			{Role: partDisposition, Parameters: plans.MIMEParameters()},
 			{Role: partContentType, Tokens: []string{"text/plain"}},
 		},
 	})
@@ -28,14 +31,14 @@ func plainSingleTextMultipart(b, boundary []byte) bool {
 	}
 	var part ragel.MultipartPart
 	var name, file ragel.MIMEParameter
-	var disp, typ ragel.HeaderEvent
+	var disp, typ ragel.PropertyEvent
 	var plain bool
 	err := r.Feed(b, true, ragel.MultipartSink{
 		Parameter: func(e ragel.MultipartParameter) {
 			switch e.Role {
-			case mimeName:
+			case plans.MIMEName:
 				name = e.MIMEParameter
-			case mimeFilename:
+			case plans.MIMEFilename:
 				file = e.MIMEParameter
 			}
 		},
@@ -46,10 +49,10 @@ func plainSingleTextMultipart(b, boundary []byte) bool {
 			switch e.Role {
 			case partDisposition:
 				if e.Parameters.Assignments == 2 {
-					disp = e.HeaderEvent
+					disp = e.PropertyEvent
 				}
 			case partContentType:
-				typ, plain = e.HeaderEvent, e.Token == 1
+				typ, plain = e.PropertyEvent, e.Token == 1
 			}
 		},
 		Part: func(e ragel.MultipartPart) { part = e },

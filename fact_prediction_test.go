@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
 
 type retainedTestField struct {
@@ -34,7 +35,7 @@ func TestFactFieldScoring(t *testing.T) {
 	out := fieldScorer{model: m, dst: &r}
 	for _, tc := range []struct{ wire, value string }{{"n=20", "20"}, {"z=%37%37", "77"}, {"n=Tea", "Tea"}, {"key=ABC-2", "ABC-2"}} {
 		b := []byte(tc.wire)
-		if err := f.start(ragel.FlowCookie, 13, &out); err != nil {
+		if err := f.start(plans.FlowCookie, 13, &out); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := f.feed(b, true); err != nil {
@@ -45,7 +46,7 @@ func TestFactFieldScoring(t *testing.T) {
 		}
 		clear(b)
 		v := EmbedPayload2x([]byte(tc.value))
-		if r.field.vector != v || r.field.origin.id.Part != ragel.FlowCookieValue || !reflect.DeepEqual(r.prediction, m.PredictFast2x(v)) {
+		if r.field.vector != v || r.field.origin.id.Part != plans.FlowCookieValue || !reflect.DeepEqual(r.prediction, m.PredictFast2x(v)) {
 			t.Fatal("prediction mismatch", r.field.origin)
 		}
 	}
@@ -64,8 +65,8 @@ func BenchmarkFactLayers(b *testing.B) {
 		kind ragel.FlowKind
 		wire string
 	}{
-		{"Cookie", ragel.FlowCookie, "n=20; z=%37%37; color=Tea"},
-		{"Request", ragel.FlowRequest, "POST /?n=20 HTTP/1.1\r\nCookie: z=%37%37; color=Tea\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 4\r\n\r\nx=12"},
+		{"Cookie", plans.FlowCookie, "n=20; z=%37%37; color=Tea"},
+		{"Request", plans.FlowRequest, "POST /?n=20 HTTP/1.1\r\nCookie: z=%37%37; color=Tea\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 4\r\n\r\nx=12"},
 	} {
 		data := []byte(tc.wire)
 		for step, label := range []string{"FramingAndFacts", "AddProjection", "AddFieldModel"} {

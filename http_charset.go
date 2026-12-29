@@ -4,6 +4,7 @@ import (
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -39,9 +40,9 @@ var declaredCharsetPlan = func() *ragel.BytePatternPlan {
 func (pb *httpParamBatch) declaredText(body []byte, ct string, budget int) ([]byte, bool, HTTPScanIssue) {
 	// parseMIMEParams only reads the input. Its subslices stay local to
 	// this call, even for a header too long for a temporary stack buffer.
-	p := parseMIMEParams(unsafe.Slice(unsafe.StringData(ct), len(ct)))
+	p := plans.ParseMIMEParams(unsafe.Slice(unsafe.StringData(ct), len(ct)))
 	var enc encoding.Encoding
-	switch declaredCharsetPlan.MatchExact(p.charset) {
+	switch declaredCharsetPlan.MatchExact(p.Charset) {
 	case 1 << declaredCSGB18030:
 		enc = simplifiedchinese.GB18030
 	case 1 << declaredCSGBK:
@@ -49,12 +50,12 @@ func (pb *httpParamBatch) declaredText(body []byte, ct string, budget int) ([]by
 	case 1 << declaredCSShiftJIS:
 		enc = japanese.ShiftJIS
 	default:
-		if p.malformed && p.charset != nil {
+		if p.Malformed && p.Charset != nil {
 			return body, false, HTTPCharsetError
 		}
 		return body, false, 0
 	}
-	if p.malformed || len(body) >= 2 && (body[0] == 0xfe && body[1] == 0xff || body[0] == 0xff && body[1] == 0xfe) ||
+	if p.Malformed || len(body) >= 2 && (body[0] == 0xfe && body[1] == 0xff || body[0] == 0xff && body[1] == 0xfe) ||
 		len(body) >= 3 && body[0] == 0xef && body[1] == 0xbb && body[2] == 0xbf {
 		return body, false, HTTPCharsetError
 	}

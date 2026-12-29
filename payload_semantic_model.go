@@ -180,3 +180,13 @@ func (m *PayloadSemanticRankModel) expressionMargin(x *semanticInput) float64 {
 	}
 	return sum/semanticReplicas - m.expression
 }
+
+// ModelDigest returns a copy of the binding digest for this decoded
+// SVSEMR01 model. The zero value has no binding. This digest identifies
+// the model bytes and cannot authenticate their source.
+func (m *PayloadSemanticRankModel) ModelDigest() [sha256.Size]byte {
+	if m == nil {
+		return [sha256.Size]byte{}
+	}
+	return m.digest
+}

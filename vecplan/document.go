@@ -1,0 +1,40 @@
+package vecplan
+
+import "github.com/yaklang/minirehs/ragel"
+
+func mustRuns(s ragel.RunSpec) *ragel.RunPlan {
+	p, err := ragel.CompileRuns(s)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+// Preserve line breaks even in a padded document. The projection budgets
+// are independent of the model's selected-window size.
+var documentRuns = mustRuns(ragel.RunSpec{
+	Trigger: 1024, Keep: 128, Exclude: "\r\n",
+	MaxGaps: 4096, MaxView: 1 << 20,
+})
+
+func DocumentRuns() *ragel.RunPlan { return documentRuns }
+
+var windowRuns = mustRuns(ragel.RunSpec{Trigger: 48, Exclude: "\r\n"})
+
+func WindowRuns() *ragel.RunPlan { return windowRuns }
+
+func FocusWindow() ragel.WindowGate {
+	return ragel.WindowGate{MinWidth: 97, FullWidth: 361, Runs: windowRuns}
+}
+
+// LocalWindow declares independent boundaries for per-fragment morphology.
+// The whole field retains its own chain ordering and canonical statistics.
+func LocalWindow(end ragel.RegID) *ragel.FlowWindowSpec {
+	return &ragel.FlowWindowSpec{
+		MinOutput: 8, MaxOutput: 512, DefaultBefore: 28, DefaultAfter: 44, LookBack: 96, LookAhead: 128,
+		MaxSpan: 256, RepeatedSpan: 80, Keep: 160, BoundaryRun: 8,
+		Stops: "\r\n", PairLead: ':', PairTail: "\" ", RightQuote: '"', RightFollowers: ",}]", Escape: '\\', UTF8: true,
+		Prefix:         &ragel.WindowPrefix{End: end, MaxInput: 2048, Initial: "<", TailASCII: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ \t.,!?-", Letters: true, Numbers: true},
+		MaxDecodeBytes: 8192,
+	}
+}

@@ -1,6 +1,10 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // HTTPScanIssue identifies a coverage gap, independently of the verdict.
 // Multiple bits can apply to a single request. No request text is retained.
@@ -57,6 +61,9 @@ func (i HTTPScanIssue) ProtocolOrContainerGap() bool {
 // each stage, not CPU memory traffic. Derived bytes and the payload stage
 // are reported separately from the HTTP program.
 type HTTPScanStats struct {
+	// ParameterText covers only field programs run inside pair framing.
+	// It is independent of model scores and protocol region counts.
+	ParameterText, CookieText vecplan.TextStats
 	// Cookie names use exact, case-sensitive spelling across request headers.
 	// Fragments lack a usable name/value boundary. Anomalies count pairs
 	// with a non-token name or unmatched edge quotes. These are structural
@@ -125,6 +132,9 @@ type HTTPScanStats struct {
 	// fields evaluated in batches using a shared projection for
 	// identical values.
 	InputFields, PayloadBatches, BatchedFields, ScalarFields, PayloadBytes int
+	// ProjectedFields is the subset of InputFields committed from the
+	// protocol cursor. These bytes do not enter the Payload batch.
+	ProjectedFields, ProjectedBytes int
 
 	// Trivial cookie filtering precedes overflow. Of the overflow candidates,
 	// OmittedFields exceed the byte/count budgets, SummarizedFields were
@@ -170,7 +180,7 @@ type httpScanScratch struct {
 	scratch *ragel.Scratch
 }
 
-func (s *httpScanScratch) scan(prog *ragel.Program, data []byte, stats *HTTPScanStats) *ragel.Scratch {
+func (s *httpScanScratch) prepare(prog *ragel.Program) {
 	if s.program != prog {
 		sc, err := prog.NewScratch()
 		if err != nil {
@@ -178,6 +188,9 @@ func (s *httpScanScratch) scan(prog *ragel.Program, data []byte, stats *HTTPScan
 		}
 		s.program, s.scratch = prog, sc
 	}
+}
+func (s *httpScanScratch) scan(prog *ragel.Program, data []byte, stats *HTTPScanStats) *ragel.Scratch {
+	s.prepare(prog)
 	if _, err := prog.ScanStream(data, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, s.scratch); err != nil {
 		panic(err)
 	}
@@ -357,4 +370,21 @@ func reservedHTTPKey(name []byte) bool {
 		return true
 	}
 	return false
+}
+
+var responseTextPlan = plans.CompileResponseText(jsonText)
+
+func (s *httpScanScratch) scanResponse(program *ragel.Program, body []byte, declared ragel.Class, keys []ragel.ResponseKey, stats *HTTPScanStats) ragel.ResponseFacts {
+	s.prepare(program)
+	v, err := responseTextPlan.Scan(body, declared, keys, program, s.scratch)
+	if err != nil {
+		panic(err)
+	}
+	// Empty or padding-only samples do not contribute a protocol region.
+	if v.TrimStart < v.TrimEnd {
+		stats.ProtocolCalls++
+		stats.ProtocolRegions++
+		stats.ProtocolBytes += v.End - v.Start
+	}
+	return v
 }

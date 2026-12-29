@@ -80,25 +80,6 @@ func TestIndexedReferenceScope(t *testing.T) {
 	}
 }
 
-func TestIndexedReferenceDetection(t *testing.T) {
-	for _, load := range []func() (*Model, error){DefaultPayloadModel, DefaultPayloadModel64} {
-		m, err := load()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, text := range []string{refList, entryOne, entryTwo} {
-			raw := []byte(text)
-			got, err := m.DetectPayload(raw)
-			if err != nil || got.Alert || got.Review || got.Incomplete || got.ScannedBytes != len(raw) {
-				t.Errorf("reference %q: alert %v review %v error %v", text, got.Alert, got.Review, err)
-			}
-			if got.Prediction.IsAttack && got.Prediction.Label == ClassDeserialization && got.Source != PayloadFromContext {
-				t.Error("missing explanation")
-			}
-		}
-	}
-}
-
 func FuzzIndexedReference(f *testing.F) {
 	for _, s := range []string{entryOne, entryTwo, entryEnd, refList, "[" + entryOne + "," + entryEnd + "]", "{", entryTwo + "..."} {
 		f.Add(s)

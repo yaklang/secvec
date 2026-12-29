@@ -5,7 +5,8 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 var (
@@ -262,12 +263,13 @@ const (
 	hppDoubleAmp
 )
 
-var hppPercentPatterns = []miniMaskACPat{
-	{hppOverlong, "%c0%af"}, {hppOverlong, "%e0%80%af"}, {hppOverlong, "%f0%80%80%af"},
-	{hppOverlong, "%c0%ae"}, {hppOverlong, "%u0027"}, {hppOverlong, "%u0022"},
-	{hppOverlong, "%u002f"}, {hppOverlong, "%u003c"}, {hppOverlong, "%u005c"},
-	{hppComma, "%2c"}, {hppEscAmp, "%26"}, {hppDoubleAmp, "%2526"},
-}
+var hppPercentPatterns = func() []miniMaskACPat {
+	var pats []miniMaskACPat
+	for _, word := range vecplan.OverlongSpellings() {
+		pats = append(pats, miniMaskACPat{hppOverlong, word})
+	}
+	return append(pats, miniMaskACPat{hppComma, "%2c"}, miniMaskACPat{hppEscAmp, "%26"}, miniMaskACPat{hppDoubleAmp, "%2526"})
+}()
 
 var (
 	hppPercentTokens = newMiniMaskAC(hppPercentPatterns)
@@ -2194,7 +2196,8 @@ func readEmbeddedHTTPProtocol(b []byte, deferred *scalarProof) scalarProof {
 // A non-nil deferred slot requests the normal morpheme handoff, retaining
 // the exact result that would otherwise require re-reading the record.
 func embeddedHTTPProtocolFromCapture(b, bs []byte, f *ragel.RecordHTTPCapture, fields []ragel.RecordHTTPLine, members []ragel.RecordHTTPMember, deferred *scalarProof) scalarProof {
-	e := &f.First
+	var e plans.StartLine
+	e.Project(&f.First, false)
 	head, body, hasSep := bs[:f.HeadEnd], bs[f.BodyStart:], f.Separated
 	if f.HeadLo&(1<<recordFenceBit) != 0 || hasFenceMarkers(body) {
 		return scalarProof{}
@@ -2335,7 +2338,7 @@ func embeddedHTTPProtocolFromCapture(b, bs []byte, f *ragel.RecordHTTPCapture, f
 		}
 		switch lastKey {
 		case "host":
-			if badColonWS || len(vStr) == 0 || h.ValueTags&httpplan.MarkHost != 0 {
+			if badColonWS || len(vStr) == 0 || h.ValueTags&plans.MarkHost != 0 {
 				return scalarProof{ClassHTTPSmuggling, "malformed_host_header"}
 			}
 			if firstHost == nil {
@@ -2815,7 +2818,7 @@ func hasRecordMultipartBoundaryAnomaly(ctHdr, body []byte) bool {
 }
 
 func recordBoundaryAnomaly(source []byte, a ragel.RecordHTTPParameter, body []byte) bool {
-	if a.Role != mimeBoundary {
+	if a.Role != plans.MIMEBoundary {
 		return false
 	}
 	if a.Status != 0 || a.Space || a.ValueEnd <= a.ValueStart || a.ValueEnd-a.ValueStart > maxMultipartBoundaryBytes {

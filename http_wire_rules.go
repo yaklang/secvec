@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 type httpWireFlagIDs struct {
@@ -10,7 +11,7 @@ type httpWireFlagIDs struct {
 	mediaActive, mediaMarkup, mediaScript, mediaEndScript ragel.FlagID
 	hostSSRFOrOAST                                        ragel.FlagID
 	bodyFormDisp                                          ragel.FlagID
-	bodyDispHdr                                           ragel.FlagID
+	bodyDispHdr, bodyMarker                               ragel.FlagID
 	bodyFilename                                          ragel.FlagID
 	bodyRPCQuery                                          ragel.FlagID
 	bodyQueryKey                                          ragel.FlagID
@@ -99,6 +100,8 @@ func (r *httpRules) registerContent(b *ragel.Builder) {
 	b.RuleFlag(f.jsonLDSchema, ciLitGroup(b, "schema.org", "w3.org/ns/"))
 	f.bodyFormDisp = b.Flag("hw_body_form_disp")
 	b.RuleFlag(f.bodyFormDisp, b.LitI("content-disposition: form-data"))
+	f.bodyMarker = b.Flag("hw_body_marker")
+	b.PrefixFlag(ragel.PrefixSOI, false, f.bodyMarker, "--")
 	f.bodyDispHdr = b.Flag("hw_body_disp_hdr")
 	b.RuleFlag(f.bodyDispHdr, b.GuardOffsetBelow(int32(512-len("content-disposition:")+1), b.LitI("content-disposition:")))
 	f.bodyFilename = b.Flag("hw_body_filename")
@@ -146,14 +149,14 @@ func (r *httpRules) registerPath(b *ragel.Builder) {
 		debugProbe:   b.Flag("path_debug_probe"),
 		debugMetrics: b.Flag("path_debug_metrics"),
 	}
-	b.RuleFlag(flags.staticExt, b.GuardAtEnd(ciLitGroup(b, pathStaticWords...)))
-	b.RuleFlag(flags.authLogin, ciLitGroup(b, pathAuthWords...))
-	b.RuleFlag(flags.bulkExport, ciLitGroup(b, pathBulkWords...))
-	b.RuleFlag(flags.upload, ciLitGroup(b, pathUploadWords...))
-	b.RuleFlag(flags.webhookRPC, ciLitGroup(b, pathRPCWords...))
-	b.RuleFlag(flags.admin, ciLitGroup(b, pathAdminWords...))
-	b.RuleFlag(flags.debugProbe, ciLitGroup(b, pathDebugWords...))
-	b.RuleFlag(flags.debugMetrics, ciLitGroup(b, pathMetricsWords...))
+	b.RuleFlag(flags.staticExt, b.GuardAtEnd(ciLitGroup(b, vecplan.PathStaticWords()...)))
+	b.RuleFlag(flags.authLogin, ciLitGroup(b, vecplan.PathAuthWords()...))
+	b.RuleFlag(flags.bulkExport, ciLitGroup(b, vecplan.PathBulkWords()...))
+	b.RuleFlag(flags.upload, ciLitGroup(b, vecplan.PathUploadWords()...))
+	b.RuleFlag(flags.webhookRPC, ciLitGroup(b, vecplan.PathRPCWords()...))
+	b.RuleFlag(flags.admin, ciLitGroup(b, vecplan.PathAdminWords()...))
+	b.RuleFlag(flags.debugProbe, ciLitGroup(b, vecplan.PathDebugWords()...))
+	b.RuleFlag(flags.debugMetrics, ciLitGroup(b, vecplan.PathMetricsWords()...))
 	b.RuleFlag(flags.commentGap, b.Lit("/**/"))
 	r.pathFlags = flags
 }
@@ -173,9 +176,9 @@ func (r *httpRules) registerSensitivePath(b *ragel.Builder) {
 		return !httpHasPrefixFold(tail, known) ||
 			(len(tail) > len(known) && tail[len(known)] != '/')
 	})
-	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardAtEndOrOffset(256, ciLitGroup(b, pathSensitiveSuffixWords...))))
-	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardAtEndOrOffset(256, ciLitGroup(b, pathSensitiveCompositeWords...))))
-	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardMaxEnd(256, ciLitGroup(b, pathSensitiveContainsWords...))))
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardAtEndOrOffset(256, ciLitGroup(b, vecplan.PathSensitiveSuffixWords()...))))
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardAtEndOrOffset(256, ciLitGroup(b, vecplan.PathSensitiveCompositeWords()...))))
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardMaxEnd(256, ciLitGroup(b, vecplan.PathSensitiveContainsWords()...))))
 }
 
 func (r *httpRules) registerUA(b *ragel.Builder) {

@@ -84,17 +84,6 @@ func (b *ProtocolLiterals) Len() int                                 { return le
 func (b *ProtocolLiterals) Column(id int) ragel.ColumnFacts          { return b.columns[id-1] }
 func (b *ProtocolLiterals) Dictionary(name string) *ragel.ExactWords { return b.names[name] }
 
-// BindHeaders resolves field names during schema construction. Empty
-// names designate the separate Cookie value dictionary.
-func (b *ProtocolLiterals) BindHeaders(p *ragel.HeaderPlan) (*ragel.HeaderValues, error) {
-	names := make(map[string]*ragel.ExactWords, len(b.names))
-	for name, d := range b.names {
-		if name != "" {
-			names[name] = d
-		}
-	}
-	return p.CompileValues(names)
-}
 func ProtocolBook() *ProtocolLiterals { return protocolBook() }
 
 var protocolBook = sync.OnceValue(func() *ProtocolLiterals {
@@ -166,3 +155,13 @@ var protocolBook = sync.OnceValue(func() *ProtocolLiterals {
 	}
 	return b
 })
+
+func (b *ProtocolLiterals) BindProperties(p *ragel.PropertyPlan) (*ragel.PropertyValues, error) {
+	names := make(map[string]*ragel.ExactWords, len(b.names))
+	for name, d := range b.names {
+		if name != "" {
+			names[name] = d
+		}
+	}
+	return p.CompileValues(names)
+}

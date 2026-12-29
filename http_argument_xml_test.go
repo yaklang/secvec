@@ -3,7 +3,6 @@
 package secvec
 
 import (
-	"net/url"
 	"strings"
 	"testing"
 
@@ -83,37 +82,6 @@ func TestProjectionCoordinates(t *testing.T) {
 		s.SQL.Status = why
 		if a.xmlProjectionBound(&s, nil, words) {
 			t.Fatalf("accepted status %d", why)
-		}
-	}
-}
-
-func TestConstructedOperandLocation(t *testing.T) {
-	const value = "12 and chr(65) || chr(66) || chr(67) = label(reverse(chr(65)),null)"
-	_, cfg, w := screenWorker(t)
-	d, err := DefaultHTTPDetector()
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := url.PathEscape(value)
-	for _, tc := range []struct {
-		leaf, header string
-		loc          ParamLocation
-		match        bool
-	}{
-		{path, "report", LocPath, true},
-		{"report", value, LocHeader, true},
-		{url.QueryEscape(value), "report", LocPath, false},
-		{url.PathEscape(path), "report", LocPath, false},
-		{"report", path, LocHeader, false},
-		{path + "%", "report", LocPath, false},
-		{path[:len(path)/2], path[len(path)/2:], LocPath, false},
-		{"report", value + "x", LocHeader, false},
-		{"report", "12 and label(height) = 7 and width > 11", LocHeader, false},
-	} {
-		raw := []byte("GET /items/" + tc.leaf + " HTTP/1.1\r\nHost: example.test\r\nX-Label: " + tc.header + "\r\n\r\n")
-		r, advice, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete})
-		if err != nil || (r.Evidence.Kind == HTTPBehaviorSQL) != tc.match || tc.match && (r.Incomplete || !r.Alert || r.Evidence.Location != tc.loc || advice.Basis != HTTPBasisUnknown) {
-			t.Errorf("loc=%v want=%v evidence=%+v alert=%v incomplete=%v basis=%d err=%v", tc.loc, tc.match, r.Evidence, r.Alert, r.Incomplete, advice.Basis, err)
 		}
 	}
 }

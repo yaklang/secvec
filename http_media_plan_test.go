@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 // Compare the combined declaration to the original per-consumer
@@ -28,7 +28,7 @@ func TestProjectedMediaParity(t *testing.T) {
 		}
 		json, mode := m.json()
 		json0, mode0 := jsonMedia(low)
-		if m.rpc() != rpcMedia(low) || m.has(httpplan.CTRawRPC) != isGRPCOrProtobufContentType(low) || json != json0 || mode != mode0 || m.has(httpplan.CTPlainJSON) != plainJSONMedia(low) {
+		if m.rpc() != rpcMedia(low) || m.has(plans.CTRawRPC) != isGRPCOrProtobufContentType(low) || json != json0 || mode != mode0 || m.has(plans.CTPlainJSON) != plainJSONMedia(low) {
 			t.Fatalf("dispatch %q flags %x RPC %d/%d JSON %t %d/%t %d", value, m, m.rpc(), rpcMedia(low), json, mode, json0, mode0)
 		}
 		head, _, _ := strings.Cut(low, ";")
@@ -36,19 +36,19 @@ func TestProjectedMediaParity(t *testing.T) {
 			bit httpMedia
 			yes bool
 		}{
-			{httpplan.CTForm, strings.Trim(head, " \t") == "application/x-www-form-urlencoded"},
-			{httpplan.CTFormPrefix, strings.HasPrefix(low, "application/x-www-form-urlencoded")},
-			{httpplan.CTMarkdown, strings.TrimSpace(head) == "text/markdown"},
-			{httpplan.CTRawForm, strings.Contains(low, "x-www-form-urlencoded")},
-			{httpplan.CTRawJSON, strings.Contains(low, "json")},
-			{httpplan.CTImage, strings.HasPrefix(low, "image/")},
-			{httpplan.CTText, strings.HasPrefix(low, "text/plain")},
-			{httpplan.CTRawHTML, strings.Contains(low, "text/html")},
-			{httpplan.CTRawXML, strings.Contains(low, "xml")},
-			{httpplan.CTRawDump, strings.Contains(low, "application/sql") || strings.Contains(low, "text/csv")},
-			{httpplan.CTMultipartExact, low == "multipart/form-data"},
-			{httpplan.CTMultipartParam, strings.HasPrefix(low, "multipart/form-data;")},
-			{httpplan.CTMultipartBody, strings.Contains(low, "multipart/form-data") || strings.Contains(low, "multipart/mixed") || strings.Contains(low, "multipart/related") || strings.Contains(low, "multipart/alternative")},
+			{plans.CTForm, strings.Trim(head, " \t") == "application/x-www-form-urlencoded"},
+			{plans.CTFormPrefix, strings.HasPrefix(low, "application/x-www-form-urlencoded")},
+			{plans.CTMarkdown, strings.TrimSpace(head) == "text/markdown"},
+			{plans.CTRawForm, strings.Contains(low, "x-www-form-urlencoded")},
+			{plans.CTRawJSON, strings.Contains(low, "json")},
+			{plans.CTImage, strings.HasPrefix(low, "image/")},
+			{plans.CTText, strings.HasPrefix(low, "text/plain")},
+			{plans.CTRawHTML, strings.Contains(low, "text/html")},
+			{plans.CTRawXML, strings.Contains(low, "xml")},
+			{plans.CTRawDump, strings.Contains(low, "application/sql") || strings.Contains(low, "text/csv")},
+			{plans.CTMultipartExact, low == "multipart/form-data"},
+			{plans.CTMultipartParam, strings.HasPrefix(low, "multipart/form-data;")},
+			{plans.CTMultipartBody, strings.Contains(low, "multipart/form-data") || strings.Contains(low, "multipart/mixed") || strings.Contains(low, "multipart/related") || strings.Contains(low, "multipart/alternative")},
 		} {
 			if m.has(v.bit) != v.yes {
 				t.Fatalf("scope %q %x wanted %v flags %x", value, v.bit, v.yes, m)

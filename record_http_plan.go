@@ -2,7 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 // The closed file grammar and the more permissive capture grammar bind
@@ -28,8 +28,8 @@ const (
 	recordAuthFold
 )
 
-func compileRecordHeaders(capture bool) *ragel.HeaderPlan {
-	var s httpplan.HeaderSchema
+func compileRecordHeaders(capture bool) *ragel.PropertyPlan {
+	var s plans.HeaderSchema
 	s.Add(recordForwarded, 0, "forwarded")
 	s.Add(recordHost, recordCriticalFold, "host")
 	s.Add(recordCL, recordCriticalFold, "content-length")
@@ -58,7 +58,7 @@ func compileRecordHeaders(capture bool) *ragel.HeaderPlan {
 			s[i].Class |= recordNoTrailer
 		}
 	}
-	return s.Compile("", ragel.HeaderMark{Roles: []ragel.Role{recordHost}, Bytes: ",@", Mask: httpplan.MarkHost})
+	return s.Compile("", ragel.PropertyMark{Roles: []ragel.Role{recordHost}, Bytes: ",@", Mask: plans.MarkHost})
 }
 
 var (
@@ -97,7 +97,7 @@ func recordValuePlan(terms ...recordValueTerm) *ragel.MediaPlan {
 }
 
 func compileRecordMedia(whole, essence []recordValueTerm) *ragel.MediaPlan {
-	var s ragel.MediaSpec
+	s := ragel.MediaSpec{Syntax: plans.MediaSyntax()}
 	add := func(terms []recordValueTerm, scope ragel.MediaScope) {
 		for _, t := range terms {
 			s.Terms = append(s.Terms, ragel.MediaTerm{ID: ragel.WordID(len(s.Terms) + 1), Scope: scope, Match: t.match, Text: t.text, Class: t.class})
@@ -144,7 +144,7 @@ var (
 		recordValueTerm{recordLocalName, ragel.WordContains, "localhost"},
 	)
 	recordBoundary = func() *ragel.MIMEPlan {
-		p, err := ragel.CompileMIMEPlan(ragel.MIMESpec{Keys: []ragel.MIMEKey{{Name: "boundary", Role: mimeBoundary}}})
+		p, err := ragel.CompileMIMEPlan(ragel.MIMESpec{Syntax: plans.MediaSyntax(), Keys: []ragel.MIMEKey{{Name: "boundary", Role: plans.MIMEBoundary}}})
 		if err != nil {
 			panic(err)
 		}
@@ -215,7 +215,7 @@ func compileRecordHTTP(strict bool) *ragel.RecordHTTPPlan {
 			{recordMultipartEssence, ragel.WordExact, "multipart/form-data"},
 		}
 	}
-	s := ragel.RecordHTTPSpec{Start: httpplan.Start(), Headers: recordHeaders, StrictCRLF: strict,
+	s := ragel.RecordHTTPSpec{Start: plans.Start().Row(false), Alternate: plans.Start().Row(true), Headers: recordHeaders, StrictCRLF: strict,
 		Fields: []ragel.RecordHTTPField{
 			{Role: recordCL, DecimalLimit: 1 << 24},
 			{Role: recordTE, Media: recordTransfer},
@@ -223,7 +223,7 @@ func compileRecordHTTP(strict bool) *ragel.RecordHTTPPlan {
 		}}
 	if !strict {
 		s.Headers = captureHeaders
-		var ps httpplan.HeaderSchema
+		var ps plans.HeaderSchema
 		ps.Add(recordHeader, 0, "method", "path", "authority", "scheme", "protocol", "status", "setting", "rst-stream")
 		s.Pseudo = ps.Compile("")
 		m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{

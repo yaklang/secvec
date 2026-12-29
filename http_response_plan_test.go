@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 func TestResponseProjectionSchema(t *testing.T) {
@@ -107,7 +107,7 @@ func TestResponseProjectionLines(t *testing.T) {
 func TestResponseProjectionStorage(t *testing.T) {
 	f := new(httpFlowScratch)
 	defer func() { f.response.scratch.Close() }()
-	m := projectEntity(httpplan.Response(), nil, declaredMedia(""))
+	m := projectEntity(plans.ResponseHead(), nil, declaredMedia(""))
 	for _, s := range []string{"{\"Month\":\"May\",\"Übersicht\":\"Notiz\"}", "  <head>calendar</head>", strings.Repeat("a,b,c\n", 84), strings.Repeat("x", 512) + "<body>"} {
 		body := []byte(s)
 		if n := testing.AllocsPerRun(5, func() {
@@ -142,13 +142,13 @@ func TestResponseProjectionPrefixes(t *testing.T) {
 		"Calendar\nTypeError: date format\nTypeError: time format",
 		"{\"Year\":1,\"Month\":\"May\\",
 	} {
-		var want, got [responseKeyBudget]ragel.ResponseKey
+		var want, got [plans.ResponseKeyBudget]ragel.ResponseKey
 		data := []byte(text)
-		facts, err := responseTextPlan.Scan(data, responseJSONClass, want[:], hr.respProg, full)
+		facts, err := responseTextPlan.Scan(data, plans.ResponseJSONClass, want[:], hr.respProg, full)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := stream.Reset(responseTextPlan, responseJSONClass, got[:], hr.respProg, pieces); err != nil {
+		if err := stream.Reset(responseTextPlan, plans.ResponseJSONClass, got[:], hr.respProg, pieces); err != nil {
 			t.Fatal(err)
 		}
 		for i := 0; i <= len(data); i++ {

@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // HTTPFeatureObservation is an ephemeral numeric training view. Field
@@ -19,8 +20,8 @@ type HTTPFeatureObservation struct {
 	Vector              []float32
 }
 
-// The field flags refer to the actual lane. The last flags describe the
-// decision and permissions at the request and review stages only.
+// Field flags describe the actual lane. Decision and permission flags
+// apply only to the request and review stages.
 const (
 	AuditFast uint32 = 1 << iota
 	AuditDecoded
@@ -37,6 +38,11 @@ const (
 	AuditAlert
 	AuditProtected
 	AuditPending
+
+	// AuditSparse marks a fast field with only its committed shape and,
+	// for values, length and entropy summaries. The other columns are
+	// unavailable. No content or position rows accompany such a field.
+	AuditSparse
 )
 
 type httpFeatureAudit struct {
@@ -65,17 +71,10 @@ func auditNormalized(row HTTPFeatureObservation, e *payloadRulesEngine, w *embed
 	return emit(row)
 }
 
-func (a *httpFeatureAudit) fieldOutput(w *HTTPRegionWorkspace, i int, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats, m *segmentSummary) {
-	if a.emit == nil || a.err != nil {
-		return
-	}
+func (a *httpFeatureAudit) beginField(w *HTTPRegionWorkspace, i, width int) HTTPFeatureObservation {
 	f := &w.views.fields[i]
 	if a.sizes == nil {
 		a.sizes = make([]int, len(w.frame.batch.slots))
-	}
-	width := out.Width()
-	if width == 0 {
-		width = f.valueWidth
 	}
 	a.sizes[i] = width
 	var flags uint32
@@ -91,28 +90,68 @@ func (a *httpFeatureAudit) fieldOutput(w *HTTPRegionWorkspace, i int, out ragel.
 	if f.truncated {
 		flags |= AuditTruncated
 	}
+	return HTTPFeatureObservation{
+		Stage: "field", Field: i, Bytes: width,
+		Location: uint8(locationIndex(w.frame.batch.slots[i].loc) + 1), Container: f.container, Flags: flags,
+	}
+}
+
+// Consume the same numbers as the sparse accumulator. An observer must
+// not promote a pruned field to a ranked vector or restart the scanner.
+func (a *httpFeatureAudit) sparseField(w *HTTPRegionWorkspace, i, width int, shape uint8, fit, lenLog, ent float32) {
+	if a.emit == nil || a.err != nil {
+		return
+	}
+	row := a.beginField(w, i, width)
+	row.Flags |= AuditFast | AuditSparse
+	var x [payloadContextDim]float32
+	if shape > 0 && shape <= 6 {
+		x[shape-1] = fit
+	}
+	x[DimPayloadLenLog], x[DimShannonEntropy] = lenLog, ent
+	row.Vector = x[:]
+	a.err = a.emit(row)
+}
+
+func (a *httpFeatureAudit) fieldOutput(w *HTTPRegionWorkspace, i int, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats, m *segmentSummary) {
+	if a.emit == nil || a.err != nil {
+		return
+	}
+	f := &w.views.fields[i]
+	width := out.Width()
+	if width == 0 {
+		width = f.valueWidth
+	}
+	row := a.beginField(w, i, width)
 	var x [payloadContextDim]float32
 	if m == nil || st == nil {
-		flags |= AuditFast
+		row.Flags |= AuditFast
 		copy(x[:88], v[:88])
 	} else {
 		if st.HasDecoded {
-			flags |= AuditDecoded
+			row.Flags |= AuditDecoded
 		}
 		if m.hardExploit {
-			flags |= AuditHard
+			row.Flags |= AuditHard
 		}
 		if m.outerJSON {
-			flags |= AuditOuterJSON
+			row.Flags |= AuditOuterJSON
 		}
 		x = contextInputs(v, st, m)
 	}
-	row := HTTPFeatureObservation{
-		Stage: "field", Field: i, Bytes: width,
-		Location: uint8(locationIndex(w.frame.batch.slots[i].loc) + 1), Container: f.container, Flags: flags, Vector: x[:],
-	}
+	row.Vector = x[:]
 	a.err = a.emit(row)
 	if a.err == nil && m != nil && st != nil {
+		if a.positions && !f.truncated && !f.overflow && !f.broken && !f.conflict {
+			facts := out.Facts()
+			a.err = emitChainLayout(row, st, w.decodeLimit(), func(tr ragel.TrackKind) (ragel.ChainLayout, bool) {
+				return vecplan.ChainLayout().FromRegion(facts, tr)
+			}, a.emit)
+			if a.err != nil {
+				return
+			}
+		}
+
 		var rawFreq, decFreq [256]uint32
 		if out.Facts().ContentHistogram(ragel.TrackRaw, &rawFreq) {
 			var decPtr *[256]uint32
@@ -263,7 +302,9 @@ func walkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error, no
 			return err
 		}
 		if positions {
-			if err := emitChainLayout(HTTPFeatureObservation{Field: i, Bytes: len(s.bytes)}, s.ws.sc, s.bytes, summaryDecodeBytes, emit); err != nil {
+			if err := emitChainLayout(HTTPFeatureObservation{Field: i, Bytes: len(s.bytes)}, &s.ws.sc.Stats, summaryDecodeBytes, func(tr ragel.TrackKind) (ragel.ChainLayout, bool) {
+				return vecplan.ChainLayout().FromScratch(s.ws.sc, s.bytes, tr)
+			}, emit); err != nil {
 				return err
 			}
 		}
@@ -294,4 +335,11 @@ func (w *HTTPRegionWorkspace) TrainingMultiVector(regions HTTPRegionReport) HTTP
 	copy(multi.Vector[:128], w.global[:])
 	multi.pool()
 	return multi.Vector
+}
+
+// FeatureAuditActive reports whether the training build still owns a
+// feature observer. Call on the owning worker after an observation ends,
+// including when a callback aborted it.
+func (w *HTTPRegionWorkspace) FeatureAuditActive() bool {
+	return w != nil && w.audit.emit != nil
 }

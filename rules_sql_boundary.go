@@ -24,11 +24,6 @@ func mapSQLScalarRole(r ragel.SQLScalarRole) sqlTransportRole {
 	}
 }
 
-func mixedQuery(p []byte) bool              { return secVecSQLExprPlan.MatchMixedQuery(p) }
-func sqlOperationLead(p []byte) bool        { return secVecSQLExprPlan.HasOperationLead(p) }
-func splitProjection(p []byte) bool         { return secVecSQLExprPlan.MatchSplitProjection(p) }
-func carriageReturnPredicate(p []byte) bool { return secVecSQLExprPlan.MatchCarriageReturnPredicate(p) }
-
 func transportedSQL(p []byte, obscured bool) bool {
 	return transportSQLRole(p, obscured) != noSQLRole
 }

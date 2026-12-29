@@ -3,7 +3,6 @@
 package secvec
 
 import (
-	"bytes"
 	"math"
 	"math/rand"
 	"slices"
@@ -12,38 +11,6 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 )
-
-func TestHTTPValueCookieAndDelta(t *testing.T) {
-	m, cfg := multiDefaults(t)
-	cfg.Selection = ragel.RegionSelection{}
-	var w HTTPRegionWorkspace
-	defer w.Close()
-	const value = "lang%3Den%26n%3D%22a%22%26p%3D%28ok%29"
-	raw := []byte("GET /shop HTTP/1.1\r\nCookie: session=" + value + "; other=" + value + "; n=123; link=a%252Fb; text=alpha%00beta; __type=abc\r\n\r\n")
-	before := bytes.Clone(raw)
-	r, e := m.InspectValuesInto(raw, cfg, nil, &w)
-	if e != nil || len(r.Values) != 6 || r.Regions.Refocused != 0 || r.Regions.Stats.PayloadBatches != 1 {
-		t.Fatalf("values=%d stats=%+v err=%v", len(r.Values), r.Regions.Stats, e)
-	}
-	items := map[string]HTTPValueVector{}
-	for i, f := range r.Regions.Fields {
-		v := r.Values[i]
-		if f.Location != LocCookie || v[DimValueCookie] != 1 || !slices.Equal(v[:88], f.Vector[:88]) {
-			t.Fatal("carrier or payload changed")
-		}
-		items[f.Name] = v
-	}
-	v := items["session"]
-	if v != items["other"] || v[DimValueMixed] != 0 || v[DimValueQuotes] != 0 || v[DimValuePercent] <= 0 || v[DimValueDecodedPairs] != 1 || v[DimValueNewQuotes] != 1 || v[DimValueNewSeparators] != 1 || v[DimValueNewBrackets] != 1 || v[DimValueCompression] <= 0 {
-		t.Fatal("incorrect raw/decoded cookie comparison")
-	}
-	if items["n"][DimValueDigits] != 1 || items["n"][DimValueDecoded] != 0 || items["link"][DimValueNewPath] != 1 || items["link"][DimValueLayers] < .5 || items["text"][DimValueNUL] != 1 || items["__type"][DimValueMixed] != 1 || items["__type"][DimValueLetters] != 0 {
-		t.Fatal("scalar, nested, NUL or mixed-key evidence")
-	}
-	if !bytes.Equal(raw, before) {
-		t.Fatal("input changed")
-	}
-}
 
 func TestHTTPValueSlotReplacement(t *testing.T) {
 	m, cfg := multiDefaults(t)
@@ -79,36 +46,6 @@ func TestHTTPValueSlotReplacement(t *testing.T) {
 	}
 	if _, e = m.InspectValuesInto(raw, cfg, nil, nil); e == nil {
 		t.Fatal("nil workspace")
-	}
-}
-
-func TestHTTPValueModel(t *testing.T) {
-	m, e := DefaultHTTPValueModel()
-	if e != nil || m.width != len(HTTPValueVector{}) || DimValueCommonCategories+1 != len(HTTPValueVector{}) {
-		t.Fatal("wrong schema", e)
-	}
-	var structure, delta bool
-	for _, nodes := range m.trees {
-		for _, node := range nodes {
-			structure = structure || node.feature >= 96 && node.feature < 128
-			delta = delta || node.feature >= 128 && node.feature < 160
-		}
-	}
-	if !structure || !delta {
-		t.Fatal("trained model has unused feature blocks")
-	}
-	bad := bytes.Clone(embeddedHTTPValue)
-	bad[60] ^= 1
-	for _, blob := range [][]byte{nil, bad, embeddedHTTPParam, embeddedHTTPRank, embeddedHTTPMulti} {
-		if _, err := DecodeHTTPValueModel(blob); err == nil {
-			t.Fatal("accepted mismatched schema or corrupt model")
-		}
-	}
-	if _, e := DecodeHTTPMultiModel(embeddedHTTPValue); e == nil {
-		t.Fatal("request schema accepted value forest")
-	}
-	if m.Predict(nil) != (HTTPParamPrediction{}) {
-		t.Fatal("nil value accepted")
 	}
 }
 

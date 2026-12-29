@@ -1,9 +1,8 @@
 package secvec
 
 import (
-	"math"
-
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/projector"
 )
 
 // MarkupVector contains four independent blocks in StructureTrack order.
@@ -32,18 +31,6 @@ func MarkupFeatureNames() [MarkupWidth]string {
 	}
 }
 
-func markupDistance(v []float32, d *ragel.MarkupDistance, n uint32) {
-	if d.Count == 0 {
-		return
-	}
-	c := float64(d.Count)
-	mean := float64(d.Sum) / c
-	variance := max(0, float64(d.Squares)/c-mean*mean)
-	v[0] = float32(d.Adjacent) / float32(d.Count)
-	v[1] = structureRatio(float32(mean), float32(n))
-	v[2] = structureRatio(float32(math.Sqrt(variance)), float32(n))
-}
-
 func (m *MarkupVector) observe(track StructureTrack, t *ragel.SyntaxSummary, r *ragel.MarkupRelationSet) {
 	v := m[int(track)*MarkupWidth:][:MarkupWidth]
 	markupBlock(v, t, r)
@@ -69,8 +56,10 @@ func markupBlock(v []float32, t *ragel.SyntaxSummary, r *ragel.MarkupRelationSet
 	v[22], v[23], v[24] = fraction(r.WithValues), fraction(r.WithHandlers), fraction(r.WithStyle)
 	v[25], v[26] = fraction(r.WithResource), fraction(r.WithScriptURI)
 	v[27], v[28] = fraction(r.WithAttributeCalls), fraction(r.WithBodyCalls)
-	markupDistance(v[29:32], &r.Parent, t.Processed)
-	markupDistance(v[32:35], &r.Sibling, t.Processed)
+	parent := projector.MarkupMoments(r.Parent, t.Processed)
+	copy(v[29:32], parent[:])
+	sibling := projector.MarkupMoments(r.Sibling, t.Processed)
+	copy(v[32:35], sibling[:])
 	v[35] = structureCount(t.Markup.Depth)
 }
 

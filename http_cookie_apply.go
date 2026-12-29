@@ -2,8 +2,9 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 const (
@@ -28,29 +29,41 @@ func (m *httpFieldMeta) commitCookieForms(flags uint64) {
 }
 
 func extractCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int) (int, bool) {
-	var names ragel.CookieNames
+	var names ragel.ListNames
 	return projectCookiePairs(raw, reqBase, reqStr, pb, limit, &names)
 }
 
-func projectCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int, names *ragel.CookieNames) (count int, orphanHdrInject bool) {
+func projectCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int, names *ragel.ListNames) (count int, orphanHdrInject bool) {
 	cur := pb.cookieGrammar().Read(raw)
 	return consumeCookiePairs(raw, reqBase, reqStr, pb, limit, names, &cur)
 }
 
-func (pb *httpParamBatch) cookieGrammar() *ragel.CookieGrammar {
+func (pb *httpParamBatch) cookieGrammar() *ragel.ListProgram {
 	if pb.regions != nil && pb.regions.screen {
 		return cookieplan.ScreenFields()
 	}
 	return cookieplan.Fields()
 }
 
-func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int, names *ragel.CookieNames, cur *ragel.CookieBatch) (count int, orphanHdrInject bool) {
+func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int, names *ragel.ListNames, cur *ragel.ListCursor) (count int, orphanHdrInject bool) {
 	screen := pb.regions != nil && pb.regions.screen
-	var item ragel.CookieEvent
+	base, mapped := requestOffset(reqBase, raw)
+	if ragel.WorkEnabled && !mapped && pb.regions != nil && pb.regions.work != nil {
+		pb.regions.work.add("unmapped-container", LocCookie, len(raw))
+	}
+	projections := &pb.listProjection
+	if err := cur.Project(plans.CookieText(), base, projections, nil); err != nil {
+		pb.stats.mark(HTTPFieldDecodeLimit)
+		return 0, false
+	}
+	var item ragel.ListEvent
 	for cur.Next(&item, names, pb.regions == nil && pb.cookies >= limit) {
+		key, val := projections.Fields()
+		pb.stats.CookieText.Add(key)
+		pb.stats.CookieText.Add(val)
 		pair := raw[item.Start:item.End]
 		if item.Equal <= item.Start {
-			if item.OrphanHeader && len(pair) >= 8 {
+			if item.BarePrefix && len(pair) >= 8 {
 				orphanHdrInject = true
 			}
 			pb.stats.CookieFragments++
@@ -126,7 +139,11 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			pb.current.nameUses = keyUses(item.NameForms)
 		}
 		pb.current.protocolID = item.ValueID
+		ordinal := len(pb.slots)
 		pb.addBytes(LocCookie, name, reqSliceString(reqBase, reqStr, value), embed)
+		if !item.NameMatch {
+			pb.saveField(ordinal, base+item.Equal+1, val)
+		}
 		pb.current.protocolID = 0
 		pb.current.cookieProjection = 0
 		pb.current.cookieObject = 0
@@ -142,6 +159,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.current.cookieName = 0
 		pb.current.nameBinding, pb.current.nameUses = 0, 0
 	}
+	pb.stats.CookieText.Charge(projections.Stats())
 	return count, orphanHdrInject
 }
 
@@ -149,7 +167,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 // cannot share a field. Never use this memo for a transformed track.
 const formChecked = cookieplan.FormComplete
 
-func (stats *HTTPScanStats) consumeSetCookie(f ragel.SetCookieFacts) {
+func (stats *HTTPScanStats) consumeSetCookie(f ragel.ParameterFacts) {
 	stats.SetCookieFields++
 	stats.SetCookieAttributes += f.Attributes
 	stats.SetCookieAnomalies += f.Malformed

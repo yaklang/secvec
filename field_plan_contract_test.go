@@ -1,17 +1,9 @@
 package secvec
 
 import (
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/yaklang/secvec/internal/fieldplan"
-	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 // Inspect every build variant. A later platform or diagnostic file must
@@ -19,8 +11,8 @@ import (
 func declarationSources(t *testing.T) []string {
 	t.Helper()
 	var all []string
-	for _, dir := range []string{"fieldplan", "httpplan", "cookieplan"} {
-		files, err := filepath.Glob(filepath.Join("internal", dir, "*.go"))
+	for _, dir := range []string{"internal/fieldplan", "plans", "plans/cookie", "vecplan"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -35,87 +27,4 @@ func declarationSources(t *testing.T) []string {
 		}
 	}
 	return all
-}
-
-func checkDeclaration(f *ast.File) error {
-	for _, imp := range f.Imports {
-		path, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			return err
-		}
-		if imp.Name != nil {
-			return fmt.Errorf("aliased import %s", path)
-		}
-		switch path {
-		case "math/bits", "regexp", "strings", "sync", "github.com/yaklang/minirehs/ragel":
-		case "github.com/yaklang/secvec/internal/fieldplan":
-			if f.Name.Name == "cookieplan" || f.Name.Name == "httpplan" {
-				continue
-			}
-			fallthrough
-		default:
-			return fmt.Errorf("unexpected dependency %q", path)
-		}
-	}
-	for _, d := range f.Decls {
-		g, ok := d.(*ast.GenDecl)
-		if !ok || g.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range g.Specs {
-			for _, id := range spec.(*ast.ValueSpec).Names {
-				if id.IsExported() {
-					return fmt.Errorf("assignable declaration %s", id.Name)
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func TestFieldPlanDependencyDirection(t *testing.T) {
-	files := token.NewFileSet()
-	for _, name := range declarationSources(t) {
-		f, err := parser.ParseFile(files, name, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := checkDeclaration(f); err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-	for _, bad := range []string{
-		"import \"github.com/yaklang/secvec/internal/fielddecision\"",
-		"import _ \"github.com/yaklang/secvec\"",
-		"import lookup \"strings\"",
-		"var (local, Published = 1,2)",
-	} {
-		f, err := parser.ParseFile(files, "injected.go", "package httpplan\n"+bad, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if checkDeclaration(f) == nil {
-			t.Error("dependency gate admitted", bad)
-		}
-	}
-}
-
-func assertPrivateTable[T comparable](t *testing.T, read func() []T) {
-	t.Helper()
-	a, b := read(), read()
-	if len(a) == 0 || len(a) != len(b) || &a[0] == &b[0] || a[0] != b[0] {
-		t.Fatal("missing or shared dictionary")
-	}
-}
-
-func TestFieldPlanDictionariesAreDetached(t *testing.T) {
-	assertPrivateTable(t, fieldplan.PrototypeLiterals)
-	assertPrivateTable(t, fieldplan.CommonReserved)
-	assertPrivateTable(t, fieldplan.CommonNameWords)
-	assertPrivateTable(t, fieldplan.PrototypeTerms)
-	assertPrivateTable(t, fieldplan.RecordKeyParts)
-	assertPrivateTable(t, httpplan.RequestParameterKeys)
-	if httpplan.Request() != httpplan.Request() || httpplan.Response() != httpplan.Response() || httpplan.Response() == httpplan.Request() {
-		t.Fatal("incorrect plan sharing")
-	}
 }

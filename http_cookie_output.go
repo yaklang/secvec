@@ -4,8 +4,8 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // cookieContext is an independent value, not the mutable batch metadata.

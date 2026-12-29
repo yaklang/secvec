@@ -96,7 +96,7 @@ type PayloadStructure struct {
 type payloadStructureObserver struct {
 	options         ragel.SyntaxOptions
 	visit           func(PayloadStructure)
-	rank            *payloadRankCandidates
+	rank            *PayloadRankSelection
 	interpretations func(PayloadInterpretation, *ragel.FieldGrams)
 	// whole borrows the workspace before the native classifier can reuse it.
 	// It is meaningful only when one scan covers the complete document.
@@ -194,7 +194,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			s.ws.sc.ReadSyntax(&facts)
 			s.ws.structureBuffers().input.projectTracks(&facts, &v.Structure, false)
 			if structure.rank != nil {
-				structure.rank.observe(doc.segments, &v)
+				structure.rank.Observe(doc.segments, &v)
 			} else {
 				structure.visit(v)
 			}
@@ -257,7 +257,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		}
 		doc.observe(&s, &result)
 		if structure != nil && structure.rank != nil {
-			structure.rank.retain(&doc)
+			structure.rank.Retain(doc.plain.result.Evidence.Index, doc.source.result.Evidence.Index)
 		}
 	}
 	if s.err != nil {

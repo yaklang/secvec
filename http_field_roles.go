@@ -4,9 +4,9 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fieldplan"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // Compile-time FieldRole assignments passed to RegionScanner.SetNextFieldRole.
@@ -101,11 +101,11 @@ var (
 		hdrSlotStdFetch:   roleHeaderStdFetch,
 	}
 
-	staticAuxHeaderPlan = func() *ragel.HeaderPlan {
-		var keys []ragel.HeaderKey
+	staticAuxHeaderPlan = func() *ragel.PropertyPlan {
+		var keys []ragel.PropertyKey
 		add := func(slot uint8, names ...string) {
 			for _, name := range names {
-				keys = append(keys, ragel.HeaderKey{Name: name, Role: ragel.Role(slot)})
+				keys = append(keys, ragel.PropertyKey{Name: name, Role: ragel.Role(slot)})
 			}
 		}
 		add(hdrSlotUA, "user-agent")
@@ -123,7 +123,7 @@ var (
 		add(hdrSlotClientHint, "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
 			"sec-ch-ua-arch", "sec-ch-ua-bitness", "sec-ch-ua-model", "sec-ch-ua-platform-version",
 			"sec-ch-ua-wow64", "sec-ch-ua-full-version", "sec-ch-ua-full-version-list", "sec-ch-ua-form-factors")
-		p, err := ragel.CompileHeaderPlan(ragel.HeaderSpec{Keys: keys, HashPrefix: "FH:"})
+		p, err := ragel.CompilePropertyPlan(plans.HeaderSyntax(ragel.PropertySpec{Keys: keys, HashPrefix: "FH:"}))
 		if err != nil {
 			panic(err)
 		}
@@ -131,7 +131,7 @@ var (
 	}()
 
 	staticReqHeaderIDToSlot = func() (tbl [256]uint8) {
-		rp := httpplan.RequestHeaderPlan()
+		rp := plans.RequestHeaderPlan()
 		for id := uint16(1); id < uint16(len(tbl)); id++ {
 			name := rp.Name(id)
 			if name == "" {
@@ -148,17 +148,17 @@ var (
 		return
 	}()
 
-	staticProxyTrustHeaderPlan = func() *ragel.HeaderPlan {
+	staticProxyTrustHeaderPlan = func() *ragel.PropertyPlan {
 		names := []string{
 			"x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip",
 			"x-originating-ip", "x-client-ip", "forwarded", "x-forwarded-host",
 			"x-original-url", "x-rewrite-url", "x-custom-ip-authorization",
 		}
-		keys := make([]ragel.HeaderKey, len(names))
+		keys := make([]ragel.PropertyKey, len(names))
 		for i, name := range names {
-			keys[i] = ragel.HeaderKey{Name: name, Role: 1}
+			keys[i] = ragel.PropertyKey{Name: name, Role: 1}
 		}
-		p, err := ragel.CompileHeaderPlan(ragel.HeaderSpec{Keys: keys, HashPrefix: "PT:"})
+		p, err := ragel.CompilePropertyPlan(plans.HeaderSyntax(ragel.PropertySpec{Keys: keys, HashPrefix: "PT:"}))
 		if err != nil {
 			panic(err)
 		}

@@ -509,7 +509,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	if (!m.markdown && (gate.predicate() || hypothesis || (m.plainText && !gate.fenced))) || gate.sequence || hasSQLDom {
 		allowedMask |= LampBit(LampSQLPredicate)
 	}
-	if !m.markdown && !m.plainText && (gate.projection || (needExplain && (c.evidence.Kind.family() == ClassSQLi || (v != nil && v[DimPrimSQLDML] > 0)))) {
+	if !m.markdown && !m.plainText && (gate.projection || (needExplain && (c.evidence.Kind.Family() == ClassSQLi || (v != nil && v[DimPrimSQLDML] > 0)))) {
 		allowedMask |= LampBit(LampSQLProjection)
 	}
 	if (!m.markdown && !m.plainText && !m.conflict && m.layers <= 1 && wireBase == 0 && gate.indexed) ||

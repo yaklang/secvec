@@ -6,6 +6,7 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Preserve the original dissection limit outside the screening API.
@@ -257,7 +258,7 @@ func compileJSONText(names *ragel.NamePlan) *ragel.JSONStringPlan {
 
 var (
 	jsonText       = compileJSONText(nil)
-	jsonMemberText = compileJSONText(jsonNames)
+	jsonMemberText = compileJSONText(vecplan.JSONNames())
 )
 
 // Keep the projected content local until a colon commits the member

@@ -3,15 +3,25 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 var pageSchemes = fieldplan.CompileWireForms("http://", "https://")
 
-var requestColumns = func() *ragel.HeaderColumnPlan {
-	p, err := httpplan.Request().CompileHeaderColumns(
-		ragel.HeaderSelection{Role: httpplan.HeaderReferer, Reference: destinationSyntax, Prefix: pageSchemes},
-		ragel.HeaderSelection{Role: httpplan.HeaderOrigin, Reference: destinationSyntax, Prefix: pageSchemes},
+// The unranked dissection path subscribes only to the media-range form.
+var requestMediaColumns = func() *ragel.PropertyColumnPlan {
+	p, err := plans.RequestHead().CompileColumns(plans.AcceptColumn())
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+var requestColumns = func() *ragel.PropertyColumnPlan {
+	p, err := plans.RequestHead().CompileColumns(
+		plans.AcceptColumn(),
+		ragel.PropertySelection{Split: '?', Role: plans.HeaderReferer, Reference: destinationSyntax, Prefix: pageSchemes},
+		ragel.PropertySelection{Split: '?', Role: plans.HeaderOrigin, Reference: destinationSyntax, Prefix: pageSchemes},
 	)
 	if err != nil {
 		panic(err)
@@ -31,7 +41,7 @@ type referenceColumn struct {
 	last, before byte
 }
 
-func (b *httpParamBatch) retainHeader(x *ragel.HeaderColumns, role ragel.Role, n int) uint32 {
+func (b *httpParamBatch) retainHeader(x *ragel.PropertyColumns, role ragel.Role, n int) uint32 {
 	if b.views == nil || b.regions == nil || n == 0 || b.regions.maxFields > 0 && len(b.views.references) >= b.regions.maxFields {
 		return 0
 	}
@@ -59,4 +69,11 @@ func (v *httpParamViews) headerReference(m *httpFieldMeta) *referenceColumn {
 		return nil
 	}
 	return &v.references[i-1]
+}
+
+func (b *httpParamBatch) projectedHeaderName(id uint16, lower []byte) string {
+	if id != 0 {
+		return plans.RequestHeaderPlan().Name(id)
+	}
+	return b.headerName(lower)
 }

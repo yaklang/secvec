@@ -1,0 +1,39 @@
+package plans
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
+
+// Query preserves literal plus signs. FormData translates only wire '+'.
+// Both apply the first raw '=' and raw '&' before any view transformations.
+func Query() ragel.FormComponents {
+	return ragel.FormComponents{Plan: vecplan.View(ragel.PercentView), Key: QueryName, Value: QueryValue}
+}
+func FormData() ragel.FormComponents {
+	return ragel.FormComponents{Plan: vecplan.View(ragel.FormView), Key: FormName, Value: FormValue}
+}
+
+func programs() []ragel.FieldProgram {
+	query, form := Query(), FormData()
+	return []ragel.FieldProgram{
+		{Role: query.Key, Plan: query.Plan}, {Role: query.Value, Plan: query.Plan},
+		{Role: form.Key, Plan: form.Plan}, {Role: form.Value, Plan: form.Plan},
+		{Role: CookieName, Plan: vecplan.AnyText()}, {Role: CookieValue, Plan: vecplan.View(ragel.PercentView)},
+		{Role: Body, Plan: vecplan.AnyText()},
+		{Role: PartData, Plan: vecplan.AnyText()},
+		{Role: PartHeader, Plan: vecplan.AnyText()},
+		{Role: JSONName, Plan: vecplan.View(ragel.JSONView), IsolateSyntax: true},
+		{Role: JSONString, Plan: vecplan.View(ragel.JSONView), IsolateSyntax: true},
+		{Role: JSONLiteral, Plan: vecplan.AnyText(), Validate: jsonLiteral()},
+	}
+}
+
+// CookieText uses a distinct identity for each member, with no form-style
+// plus conversion. Names do not inherit a neighboring value's decoder.
+func CookieText() ragel.ListComponents {
+	return ragel.ListComponents{TrimTail: true,
+		Key:   ragel.FieldProgram{Role: CookieName, Plan: vecplan.AnyText()},
+		Value: ragel.FieldProgram{Role: CookieValue, Plan: vecplan.View(ragel.PercentView)},
+	}
+}

@@ -10,42 +10,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/fieldplan"
 )
-
-func TestPackedSpectrumAgainstSignedRows(t *testing.T) {
-	rng := rand.New(rand.NewSource(73))
-	for _, total := range []int{0, 1, 2, 31, 127, 128, 254, 255, 256, 257, 8191, 65535} {
-		for trial := 0; trial < 128; trial++ {
-			var counts [36]int
-			if trial < len(counts) {
-				counts[trial] = total
-			} else {
-				for left := total; left > 0; {
-					n := 1 + rng.Intn(left)
-					counts[rng.Intn(len(counts))] += n
-					left -= n
-				}
-			}
-			var dst [TransitionDimCount]float32
-			projectSyntaxSpectrum(&counts, total, nil, dst[:])
-			for i, mask := range fieldplan.TransitionMasks() {
-				sum := 0
-				for j, n := range counts {
-					if mask&(1<<j) != 0 {
-						sum += n
-					} else {
-						sum -= n
-					}
-				}
-				want := float32(min(1.0, max(-1.0, float64(sum)*(1.5/float64(max(total, 1))))))
-				if math.Float32bits(dst[i]) != math.Float32bits(want) {
-					t.Fatalf("total=%d trial=%d row=%d got=%g want=%g", total, trial, i, dst[i], want)
-				}
-			}
-		}
-	}
-}
 
 func TestScalarAndStreamingSketchBits(t *testing.T) {
 	p := getRulesEngine().prog

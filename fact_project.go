@@ -1,6 +1,10 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/projector"
+)
 
 // fieldOrigin is independent of input lifetime. The raw envelope of a
 // discontinuous value cannot be presented as a contiguous match.
@@ -13,84 +17,143 @@ type fieldOrigin struct {
 // projectedField is the only value crossing from the feature projection
 // into the scoring stage. It may be retained after the transport advances.
 type projectedField struct {
-	origin fieldOrigin
-	vector PVec2x
+	origin  fieldOrigin
+	vector  PVec2x
+	partial bool
 }
 
 type fieldOutput interface{ acceptField(projectedField) }
 
 type projectionCoverage struct {
-	fields, views, projected, shared, unavailable int
+	fields, views, projected, shared, unavailable, partial int
 	// Pending transport does not commit a complete semantic decision.
 	status ragel.GrammarStatus
 }
 
 func (p projectionCoverage) incomplete() bool {
-	return p.status != 0 || p.unavailable != 0 || p.projected == 0
+	return p.status != 0 || p.unavailable != 0 || p.partial != 0 || p.projected == 0
 }
 
 type fieldProjection struct {
+	observe  func(FieldResult)
+	actions  func(FieldActionFacts)
 	argument argumentEvidence
 	cookies  cookieEvidence
 	dst      fieldOutput
 	coverage projectionCoverage
 }
 
+func (p *fieldProjection) ObserveWholeActions() bool { return p.actions != nil }
+
 func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	f := o.Facts()
+	id := o.Identity()
+	from := fieldOrigin{id: id, start: f.RawStart, end: f.RawEnd}
 	c := &p.coverage
 	c.fields++
 	c.status |= f.Status
-	id := o.Identity()
-	from := fieldOrigin{id: id, start: f.RawStart, end: f.RawEnd}
-	if id.Part == ragel.FlowCookieValue || id.Part == ragel.FlowCookieName && id.Bare {
-		event, ok := o.Cookie()
-		if !ok {
-			c.unavailable++
-			return
+	item, hasItem := o.Item()
+	var row projector.Projection
+	state, constant := p.project(o, &f, &from, item, hasItem, &row)
+	if p.actions != nil {
+		if a, ok := o.Actions(); ok {
+			p.actions(FieldActionFacts{Identity: id, Role: o.SourceRole(), Start: f.RawStart, End: f.RawEnd, Actions: a, State: state, Missing: row.Missing})
 		}
-		p.cookies.commit(event, from)
+	}
+	switch state {
+	case FieldReady, FieldPartial, FieldConstant:
+		c.projected++
+		if state == FieldPartial {
+			c.partial++
+		}
+		if p.dst != nil {
+			v := PVec2x(row.Vector)
+			if constant != 0 {
+				e, _ := protocolEntry(constant)
+				v = e.prefix
+			}
+			p.dst.acceptField(projectedField{origin: from, vector: v, partial: state == FieldPartial})
+		}
+	default:
+		c.unavailable++
+	}
+	if p.observe != nil {
+		var wide projector.Wide
+		if sample, ok := o.GramSample(); ok {
+			wide = projector.NormalizeWide(sample)
+		}
+		p.observe(FieldResult{wide: wide, Identity: id, Role: o.SourceRole(), Facts: f, View: from.view,
+			Projection: row, State: state, constant: constant, Item: item, HasItem: hasItem,
+			Shared: o.Alias(), SharedPrefix: o.SharedPrefix()})
+	}
+}
+
+func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from *fieldOrigin, item ragel.ListEvent, hasItem bool, row *projector.Projection) (FieldState, int) {
+	id, c := from.id, &p.coverage
+	if id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare {
+		if !hasItem {
+			return FieldIncomplete, 0
+		}
+		p.cookies.commit(item, *from)
 	}
 	switch id.Part {
-	case ragel.FlowContent, ragel.FlowCookieValue, ragel.FlowQueryValue, ragel.FlowFormValue:
-		p.commitArgument(o, &f, from)
+	case ragel.FlowContent, plans.FlowCookieValue, plans.FlowQueryValue, plans.FlowFormValue:
+		p.commitArgument(o, f, *from)
 	}
-	// Only the declared field role and original spelling can supply a
-	// protocol constant. A decoded lookalike is a different observation.
-	if f.Status == 0 && (id.Part == ragel.FlowCookieValue || id.Part == ragel.FlowHeaderValue) {
+	// A protocol constant must be an exact wire observation.
+	if f.Status == 0 && (id.Part == plans.FlowCookieValue || id.Part == plans.FlowHeaderValue) {
 		if token, ok := o.Exact(ragel.RawView); ok && token != 0 {
-			if e, found := protocolEntry(int(token)); found {
+			if _, found := protocolEntry(int(token)); found {
 				c.views++
-				c.projected++
-				p.dst.acceptField(projectedField{origin: from, vector: e.prefix})
-				return
+				return FieldConstant, int(token)
 			}
 		}
 	}
-	// Protocol metadata is handled separately by the envelope consumer.
-	// Never use a parameter spelling to classify protocol fields.
-	if f.Role == flowWire || f.Role == 0 {
-		c.unavailable++
-		return
+	if id.Part != plans.FlowBody && f.Role == flowWire || f.Role == 0 {
+		return FieldUnsubscribed, 0
 	}
-	if f.Status != 0 {
-		c.unavailable++
-		return
-	}
-	// A derived alias carries exactly the same observations. Its provenance
-	// is the wire view. A transformed view owns a separate model input.
-	if o.Alias() {
-		c.shared++
-	} else if f.Derived.View != ragel.RawView {
+	if !o.Alias() && f.Derived.View != ragel.RawView {
 		from.view = f.Derived.View
 	}
-	c.views++
-	facts, ok := o.Terminal(from.view)
-	if !ok {
-		c.unavailable++
-		return
+	if id.Part == ragel.FlowContent && f.Raw.Bytes > 0 {
+		if a, ok := o.Actions(); ok {
+			c.views++
+			if o.Alias() {
+				c.shared++
+			}
+			plan, _ := standaloneActions()
+			*row = plan.project(f, a)
+			if row.Complete() {
+				return FieldReady, 0
+			}
+			if a.Status() != 0 {
+				return FieldIncomplete, 0
+			}
+			return FieldPartial, 0
+		}
 	}
-	p.consume(from, facts)
+	if f.Status != 0 {
+		// Diagnostics retain the raw measurements of an incomplete spelling.
+		// Never expose this row as a prediction.
+		if p.observe != nil {
+			projector.Into(f, ragel.RawView, row)
+		}
+		return FieldIncomplete, 0
+	}
+	if o.Alias() {
+		c.shared++
+	}
+	c.views++
+	if f.Raw.Bytes == 0 {
+		return FieldEmpty, 0
+	}
+	if !projector.Into(f, from.view, row) {
+		return FieldUnsubscribed, 0
+	}
+	if !row.Complete() {
+		return FieldPartial, 0
+	}
+	return FieldReady, 0
 }
 
 func (p *fieldProjection) consume(from fieldOrigin, facts ragel.TerminalFacts) {

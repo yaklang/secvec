@@ -246,3 +246,12 @@ func (r DetectionResult) ShouldReview(p DetectionPolicy) bool {
 	return v.Review
 }
 func (r DetectionResult) ShouldBlock(p DetectionPolicy) bool { v, _ := r.Recommend(p); return v.Block }
+
+// DetectionSyntax snapshots the primary syntax evidence without retaining
+// the projection. A nil projection or invalid track has no evidence.
+func (p *StructureProjection) DetectionSyntax() DetectionSyntax {
+	if p == nil || uint(p.Primary) >= uint(len(p.Tracks)) {
+		return DetectionSyntax{}
+	}
+	return detectionSyntax(p)
+}

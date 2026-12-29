@@ -5,7 +5,7 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // HTTPParamVector is the request-only field embedding. Dimensions 0..87
@@ -195,6 +195,8 @@ const (
 )
 
 type httpFieldMeta struct {
+	committedProjection                            bool
+	projectionID                                   int // one-based, detached field in this message
 	headerRef                                      uint32
 	rpcField                                       bool
 	protocolID                                     uint16 // committed original value, never a decoded or unfolded alias
@@ -326,7 +328,6 @@ func completeFormPairMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ra
 }
 
 type httpParamViews struct {
-	columns    ragel.HeaderColumns
 	references []referenceColumn
 	cookieMask [48][2]uint64
 	index      httpGroupIndex

@@ -239,7 +239,7 @@ func (s *HTTPShadowDecision) corroborate(r *HTTPDetection, w *HTTPRegionWorkspac
 		s.Reasons |= HTTPNoBoundRelation
 		s.Status |= HTTPStatusUnknownContext
 	}
-	s.Family = s.Behavior.family()
+	s.Family = s.Behavior.Family()
 	if s.Behavior == HTTPBehaviorTemplateProbe || s.Behavior >= HTTPBehaviorPromptDirective || s.Behavior != 0 && s.Family == "" {
 		s.Reasons |= HTTPUnsupportedBehavior
 	}

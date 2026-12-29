@@ -10,10 +10,11 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/featureplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // HTTPRegionConfig controls request-only field selection. Limits apply
@@ -93,6 +94,7 @@ func (r *HTTPRegionReport) VerifiedBusinessRead() bool {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	work                          *HTTPWork
 	execution                     []FieldExecution // optional, diagnostic workers only
 	families, familyScratch       *familyTrace
 	semantic                      *httpSemanticState
@@ -167,6 +169,7 @@ type HTTPRegionWorkspace struct {
 	zeroActiveRequest  bool
 	forceAllLamps      bool
 	islandDiag         *islandDiagSession
+	projectionStats    ProjectionStats
 	zeroSignalValues   int
 	zeroSignalSkipped  int
 	zeroSignalBytes    int
@@ -271,6 +274,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.keptValues = 0
 	w.worstValueScore = float32(math.Inf(1))
+	w.projectionStats = ProjectionStats{}
 	w.zeroSignalValues = 0
 	w.zeroSignalSkipped = 0
 	w.zeroSignalBytes = 0
@@ -369,6 +373,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	var fd FlowDissection
 	// A string view keeps large requests from allocating a separate string per
 	// value. Like the returned names, this is only borrowed from the input.
+	if ragel.WorkEnabled && w.work != nil {
+		w.beginWork(b, len(rawReq))
+		defer w.finishWork()
+	}
 	rawString := unsafe.String(unsafe.SliceData(rawReq), len(rawReq))
 	dissectHTTP(rawReq, nil, FlowMeta{}, rawString, &fd, &w.frame, nil, true)
 	if w.context.active {
@@ -419,6 +427,14 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	if w.trace != nil || w.wireTrace != nil {
 		w.initTrace(n)
+	}
+	if ragel.WorkEnabled && w.work != nil {
+		w.work.fieldsOf(b, rawReq)
+		if w.sparseActive {
+			w.work.add("sparse-message", "", len(rawReq))
+		} else {
+			w.work.add("dense-message", "", len(rawReq))
+		}
 	}
 	w.prepareGroups(b.slots)
 	// The global vector uses independent window and mean statistics in
@@ -678,7 +694,7 @@ func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
 		if w.refocusFn == nil {
 			w.refocusFn = w.windowRefocus
 		}
-		w.scanner.SetWindowRefocus(w.refocusFn)
+		w.scanner.SetWindowPlan(w.refocusFn, vecplan.FocusWindow())
 	} else {
 		w.scanner.SetWindowRefocus(nil)
 	}
@@ -695,7 +711,7 @@ func (w *HTTPRegionWorkspace) beginFields(opts ragel.StreamOptions) error {
 			return err
 		}
 	}
-	if w.commitPinned != nil && (w.headers != nil || reuseNeutralValues && w.neutral != nil) {
+	if w.commitPinned != nil && (len(w.frame.batch.committed) > 0 || w.headers != nil || reuseNeutralValues && w.neutral != nil) {
 		return w.scanner.SetCommit(w.commitPinned)
 	}
 	return nil
@@ -878,8 +894,8 @@ func likelyFastScalarHint(raw []byte, pol ragel.FastScalarPolicy) bool {
 	b0, bn := raw[0], raw[n-1]
 	if n > 64 {
 		if pol&ragel.FastScalarHexDigest != 0 && n <= 4096 &&
-			((b0 >= '0' && b0 <= '9') || ((b0 | 32) >= 'a' && (b0 | 32) <= 'f')) &&
-			((bn >= '0' && bn <= '9') || ((bn | 32) >= 'a' && (bn | 32) <= 'f')) {
+			((b0 >= '0' && b0 <= '9') || ((b0|32) >= 'a' && (b0|32) <= 'f')) &&
+			((bn >= '0' && bn <= '9') || ((bn|32) >= 'a' && (bn|32) <= 'f')) {
 			return true
 		}
 		if pol&ragel.FastScalarQuotedHex != 0 && n <= 96 && bn == '"' && (b0 == '"' || b0 == 'W') {
@@ -902,8 +918,8 @@ func likelyFastScalarHint(raw []byte, pol ragel.FastScalarPolicy) bool {
 		return true
 	}
 	if pol&ragel.FastScalarHexDigest != 0 && n >= 8 &&
-		((b0 >= '0' && b0 <= '9') || ((b0 | 32) >= 'a' && (b0 | 32) <= 'f')) &&
-		((bn >= '0' && bn <= '9') || ((bn | 32) >= 'a' && (bn | 32) <= 'f')) {
+		((b0 >= '0' && b0 <= '9') || ((b0|32) >= 'a' && (b0|32) <= 'f')) &&
+		((bn >= '0' && bn <= '9') || ((bn|32) >= 'a' && (bn|32) <= 'f')) {
 		return true
 	}
 	if pol&ragel.FastScalarDateTime != 0 && n >= 19 && n <= 35 &&
@@ -1142,6 +1158,10 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 		}
 		if w.forceAllLamps && len(raw) > 0 && (b.slots[i].loc == LocQuery || b.slots[i].loc == LocBody) &&
 			!w.views.fields[i].identifier && !w.views.fields[i].literal {
+			goto enqueueC99
+		}
+		if id := w.views.fields[i].projectionID; id != 0 && w.canCommitProjection(i, &b.committed[id-1], dl) {
+			w.views.fields[i].committedProjection = true
 			goto enqueueC99
 		}
 		if w.sparseActive {
@@ -1405,6 +1425,21 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 				}
 				started = true
 			}
+			if fm.committedProjection {
+				prior = nil
+				queued++
+				ok, e := w.scanner.PushCommitted(i)
+				if e != nil {
+					return e
+				}
+				if !ok {
+					return errors.New("secvec: rejected committed projection")
+				}
+				if w.batchStart > i || queued%httpScanLanes == 0 {
+					batchFloor = i + 1
+				}
+				continue
+			}
 			if isFastHint {
 				prior = nil
 			} else {
@@ -1504,7 +1539,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 		totalNonFast := preBatchedFields + nonFastScanned
 		b.stats.BatchedFields += totalNonFast
 		if totalNonFast > 0 {
-			b.stats.PayloadBatches = (totalNonFast + httpScanLanes - 1) / httpScanLanes + b.stats.PayloadBatches
+			b.stats.PayloadBatches = (totalNonFast+httpScanLanes-1)/httpScanLanes + b.stats.PayloadBatches
 		}
 		err = finishErr
 	}

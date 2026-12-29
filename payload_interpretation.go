@@ -243,3 +243,22 @@ func (f segmentFlags) wholeReadings(n int) ragel.FieldSet {
 	}
 	return modes
 }
+
+// PayloadRankInterpretationOptions selects the syntax facts used for ranking.
+// Set grid when the rank model uses grid coordinates.
+func PayloadRankInterpretationOptions(grid bool) ragel.SyntaxOptions {
+	return rankInterpretationOptions(grid)
+}
+
+// PayloadReadings groups field views by encoding. All views must be from the
+// same finished field and remain borrowed until its syntax state is reused.
+type PayloadReadings [len(PayloadInterpretations{})]ragel.FieldView
+
+// Selection reports viable readings, terminal choices and incomplete views.
+// Missing raw coverage counts as limited even if no other view was produced.
+func (r *PayloadReadings) Selection() (all, terminal, limited ragel.FieldSet) {
+	if r == nil {
+		return 0, 0, 1
+	}
+	return (*payloadReadings)(r).selectViews()
+}

@@ -14,7 +14,9 @@ func (r *HTTPDetection) wireAnomaly(issues HTTPScanIssue) bool {
 	return issues&wire != 0 || r.Regions.Stats.ProtocolAnomaly()
 }
 
-func (b HTTPBehavior) family() string {
+// Family maps the observed behavior to its evidence family. The final
+// detector decision may also include independent field or model evidence.
+func (b HTTPBehavior) Family() string {
 	switch b {
 	case HTTPBehaviorCommand:
 		return ClassCMDi
@@ -176,7 +178,7 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 	out.Attribution = string(attr.Source)
 	bound := attr.Source == HTTPAlertBehavior && attr.Index == r.Evidence.Index && attr.Location == r.Evidence.Location
 	if bound {
-		out.Family = r.Evidence.Kind.family()
+		out.Family = r.Evidence.Kind.Family()
 		out.Evidence.Decoded = r.Evidence.Track == ragel.TrackDecoded
 	}
 	if attr.Location != "" && uint(attr.Index) < uint(len(w.resultSpans)) && attr.Index < len(w.views.fields) {

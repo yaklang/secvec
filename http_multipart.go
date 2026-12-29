@@ -55,75 +55,75 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 			added++
 		}
 	}
-	name := pb.fieldString(disp.name)
+	name := pb.fieldString(disp.Name)
 	if name == "" {
 		if requireName {
 			pb.multipartIssue()
 		}
 		name = "part_" + strconv.Itoa(ordinal)
 	} else if pb.regions == nil {
-		sketch.addPrefixLowerBytes("MP:", disp.name)
+		sketch.addPrefixLowerBytes("MP:", disp.Name)
 	}
 	screen := pb.regions != nil && pb.regions.screen
-	if screen && disp.extended == nil && disp.hasCont {
+	if screen && disp.Extended == nil && disp.HasCont {
 		total := 0
-		for _, seg := range disp.cont {
+		for _, seg := range disp.Cont {
 			total += len(seg)
 		}
 		if total > 0 && total <= 512 {
 			joined := pb.decodeSpace(total)
-			for _, seg := range disp.cont {
+			for _, seg := range disp.Cont {
 				joined = append(joined, seg...)
 			}
-			disp.extended = joined
+			disp.Extended = joined
 		}
 	}
-	if screen && (disp.filename != nil || disp.extended != nil || cte != nil) {
+	if screen && (disp.Filename != nil || disp.Extended != nil || cte != nil) {
 		pb.regions.timingHost = nil
 	}
-	if screen && added < limit && disp.projectName {
+	if screen && added < limit && disp.ProjectName {
 		pb.current.component = httpNameOnly
-		pb.partValue("multipart@name", disp.name, 256)
+		pb.partValue("multipart@name", disp.Name, 256)
 		pb.current.component = httpValueOnly
 		added++
 	}
 	fnSlot := -1
 	pb.current.filename = true
-	if len(disp.filename) > 0 && added < limit {
+	if len(disp.Filename) > 0 && added < limit {
 		prevSlots := len(pb.slots)
-		pb.partValue(pb.partName(name, "@filename"), disp.filename, 256)
+		pb.partValue(pb.partName(name, "@filename"), disp.Filename, 256)
 		if len(pb.slots) > prevSlots {
 			fnSlot = prevSlots
 		}
 		added++
 		if screen && added < limit {
-			if dec2047, ok := decodeRFC2047Word(disp.filename, pb); ok && len(dec2047) > 0 {
+			if dec2047, ok := decodeRFC2047Word(disp.Filename, pb); ok && len(dec2047) > 0 {
 				pb.partValue(pb.partName(name, "@filename_decoded"), dec2047, 256)
 				added++
 			}
 		}
 	}
-	if screen && len(disp.altFilename) > 0 && added < limit {
+	if screen && len(disp.AltFilename) > 0 && added < limit {
 		prevSlots := len(pb.slots)
-		pb.partValue(pb.partName(name, "@filename_alt"), disp.altFilename, 256)
+		pb.partValue(pb.partName(name, "@filename_alt"), disp.AltFilename, 256)
 		if len(pb.slots) > prevSlots && pb.regions.members.proof.family == "" {
 			pb.regions.members = memberObservation{proof: scalarProof{ClassFileUpload, "double_filename_spoof"}, slot: prevSlots}
 		}
 		added++
 	}
-	if len(disp.extended) > 0 && added < limit && (len(disp.filename) == 0 || screen) {
+	if len(disp.Extended) > 0 && added < limit && (len(disp.Filename) == 0 || screen) {
 		suffix := "@filename"
-		if len(disp.filename) > 0 {
+		if len(disp.Filename) > 0 {
 			suffix += "*"
 		}
 		prevSlots := len(pb.slots)
-		pb.partValue(pb.partName(name, suffix), disp.extended, 256)
+		pb.partValue(pb.partName(name, suffix), disp.Extended, 256)
 		if fnSlot < 0 && len(pb.slots) > prevSlots {
 			fnSlot = prevSlots
 		}
 		added++
 		if screen && added < limit {
-			if dec2231, ok := decodeRFC2231Value(disp.extended, pb); ok && len(dec2231) > 0 {
+			if dec2231, ok := decodeRFC2231Value(disp.Extended, pb); ok && len(dec2231) > 0 {
 				prevDec := len(pb.slots)
 				pb.partValue(pb.partName(name, suffix+"_decoded"), dec2231, 256)
 				if len(pb.slots) > prevDec {
@@ -138,9 +138,9 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 		if !screen || fnSlot < 0 || pb.regions.members.proof.family != "" {
 			return
 		}
-		fn := disp.filename
+		fn := disp.Filename
 		if len(fn) == 0 {
-			fn = disp.extended
+			fn = disp.Extended
 		}
 		if h.folded {
 			if dot := findLastByte(fn, '.'); dot > 0 && isExecExt(fn[dot+1:]) {
@@ -250,7 +250,7 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 	}
 	if declaredJSON || screen && looksLikeJSONContainer(trim) || !screen && (trim[0] == '{' || trim[0] == '[') {
 		if screen {
-			pb.regions.memberPart = disp.filename == nil && disp.extended == nil && len(disp.name) > 0
+			pb.regions.memberPart = disp.Filename == nil && disp.Extended == nil && len(disp.Name) > 0
 		}
 		c, _ := scanJSONLeaves2x(trim, nil, "", pb, sketch, limit-added, format)
 		if screen {
@@ -279,12 +279,12 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 		body = body[:maxBytes]
 		pb.current.truncated = true
 	}
-	pb.current.fileContent = len(disp.filename) > 0 || len(disp.extended) > 0
+	pb.current.fileContent = len(disp.Filename) > 0 || len(disp.Extended) > 0
 	// Bind the declared file role before releasing this part. A sibling
 	// filename, an alternate disposition or a transfer codec cannot confer it.
-	pb.current.pagePart = screen && requireName && disp.extended == nil && cte == nil &&
-		len(disp.name) > 0 && len(disp.filename) > 0 && len(body) <= maxHTMLExampleBytes &&
-		pagePrefix(body) && pageFile(disp.filename, h.media)
+	pb.current.pagePart = screen && requireName && disp.Extended == nil && cte == nil &&
+		len(disp.Name) > 0 && len(disp.Filename) > 0 && len(body) <= maxHTMLExampleBytes &&
+		pagePrefix(body) && pageFile(disp.Filename, h.media)
 	pb.partValue(name, body, 512)
 	pb.current.fileContent, pb.current.pagePart = false, false
 	pb.current.truncated = false

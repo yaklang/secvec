@@ -76,6 +76,9 @@ func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, s
 }
 
 func (w *HTTPRegionWorkspace) projectRegionRankWith(i int, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, keep bool, late *pendingSpectrum, allowRefocus, resumeDraft bool) (ragel.RegionOutput, *ragel.StreamStats) {
+	if ragel.WorkEnabled && w.work != nil {
+		w.work.add("rank-request", w.frame.batch.slots[i].loc, out.Width())
+	}
 	e, r := w.engine, &w.rankOutput
 	plan := e.valuePlan()
 	n := out.Width()
@@ -161,6 +164,9 @@ func (w *HTTPRegionWorkspace) projectRegionRankWith(i int, out ragel.RegionOutpu
 // non-cached field delivered by RegionScanner.BeginOutputs / BeginOptionsOutputs.
 func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 	i := out.Index()
+	if ragel.WorkEnabled && w.work != nil {
+		w.work.path(i, "field-received")
+	}
 	m := &w.views.fields[i]
 	w.resetPostC99Cache(i)
 	w.batchStart = i + 1
@@ -205,6 +211,9 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 		}
 	}
 	if reuseHTTPValues && d.hit {
+		if ragel.WorkEnabled && w.work != nil {
+			w.work.add("projection-reuse", w.frame.batch.slots[i].loc, out.Width())
+		}
 		w.embed.keepTypeEvidence = false
 		w.embed.witness.ready = false
 		m.businessVeto = d.shared.businessVeto

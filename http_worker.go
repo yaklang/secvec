@@ -102,6 +102,15 @@ type HTTPPlan struct {
 	bulkSlots chan struct{}
 }
 
+// Version identifies the validated configuration of this immutable plan.
+// An absent or uninitialized plan has version zero.
+func (p *HTTPPlan) Version() uint64 {
+	if p == nil {
+		return 0
+	}
+	return p.config.Version
+}
+
 // NewHTTPPlan validates limits before publishing a plan. Input length,
 // field count, aggregate payload, decoder and Top-K all require finite
 // positive caps, even where an unbounded value is valid for offline APIs.
@@ -194,6 +203,39 @@ type HTTPWorker struct {
 	state     atomic.Uint32
 	plan      *HTTPPlan
 	workspace HTTPRegionWorkspace
+}
+
+// HTTPWorkerRetention summarizes reusable state between inspections.
+// No request data, scanner, or reference to the worker is returned.
+type HTTPWorkerRetention struct {
+	Version                    uint64
+	Scanner, HeaderCache       bool
+	Lookups, Hits, ReusedBytes uint64
+	BorrowedNames              int
+}
+
+// Retention reads a snapshot between requests. It occupies the worker
+// like Inspect and returns immediately if the worker is busy or closed.
+func (w *HTTPWorker) Retention() (HTTPWorkerRetention, error) {
+	if w == nil {
+		return HTTPWorkerRetention{}, ErrHTTPWorkerConfig
+	}
+	if !w.state.CompareAndSwap(workerReady, workerInUse) {
+		if w.state.Load() == workerClosed {
+			return HTTPWorkerRetention{}, ErrHTTPWorkerClosed
+		}
+		return HTTPWorkerRetention{}, ErrHTTPWorkerBusy
+	}
+	defer w.state.Store(workerReady)
+	s := &w.workspace
+	r := HTTPWorkerRetention{Version: w.plan.Version(), Scanner: s.scanner != nil, HeaderCache: s.headers != nil}
+	r.Lookups, r.Hits, r.ReusedBytes = s.HeaderCacheStats()
+	for i := range s.out {
+		if s.out[i].Name != "" {
+			r.BorrowedNames++
+		}
+	}
+	return r, nil
 }
 
 func (w *HTTPWorker) release() error {
@@ -324,4 +366,13 @@ func (w *HTTPWorker) inspect(ctx context.Context, p *HTTPPlan, raw []byte, opts 
 		return out.stop(err, HTTPStatusBudgetExceeded, 0)
 	}
 	return out, nil
+}
+
+// BulkInUse returns a point-in-time count of occupied bulk worker slots.
+// This observation neither reserves a slot nor synchronizes worker completion.
+func (p *HTTPPlan) BulkInUse() int {
+	if p == nil {
+		return 0
+	}
+	return len(p.bulkSlots)
 }

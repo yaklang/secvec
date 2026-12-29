@@ -2,7 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 var requestExcerptPlan = func() *ragel.RequestRecordPlan {
@@ -10,7 +10,7 @@ var requestExcerptPlan = func() *ragel.RequestRecordPlan {
 	if err != nil {
 		panic(err)
 	}
-	var inline httpplan.HeaderSchema
+	var inline plans.HeaderSchema
 	inline.Add(recordHeader, 0, "host", "content-length", "transfer-encoding", "x-forwarded-for", "authorization")
 	fold, err := ragel.CompileLiteralMask([]ragel.LiteralBit{{Bit: 0, Text: "127.0.0.1"}, {Bit: 0, Text: "localhost"}})
 	if err != nil {

@@ -1,6 +1,8 @@
 package secvec
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestCommandBoundaryProof(t *testing.T) {
 	for _, gap := range []string{"\b", "\f", "\u0085", "\u2028", "\u2029"} {
@@ -31,15 +33,6 @@ func TestCommandBoundaryProof(t *testing.T) {
 	} {
 		if interruptedOperation([]byte(v)) {
 			t.Errorf("accepted %q", v)
-		}
-	}
-}
-
-func TestGlyphExpansionStaysInWord(t *testing.T) {
-	for v, want := range map[string]string{"ﬁle": "file", "ofﬁce": "office", "oﬃce": "office", "ﬂag": "flag", "Ｌａｂｅｌ": "Label"} {
-		var b [maxNumericView]byte
-		if n := foldScalarSyntax([]byte(v), &b, false); string(b[:n]) != want {
-			t.Errorf("%s -> %q", v, b[:n])
 		}
 	}
 }

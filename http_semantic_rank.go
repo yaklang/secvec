@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -122,10 +123,11 @@ type HTTPSemanticRanking struct {
 // lane. Its zero value is ready. It retains scratch for selected values,
 // never a borrowed field view. Do not copy a workspace after first use.
 type HTTPSemanticWorkspace struct {
-	work    HTTPRegionWorkspace
-	state   httpSemanticState
-	teacher *PayloadSemanticRankModel
-	limits  HTTPInterpretationLimits
+	work     HTTPRegionWorkspace
+	state    httpSemanticState
+	teacher  *PayloadSemanticRankModel
+	limits   HTTPInterpretationLimits
+	selected bool
 }
 
 // HTTPInterpretationLimits bounds the syntax and source mapping work
@@ -184,6 +186,9 @@ func (w *HTTPSemanticWorkspace) Close() error {
 // scores, evidence, policy or coverage. No value is scanned a second time.
 func (d *HTTPDetector) DetectSemanticResultInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPSemanticWorkspace, input HTTPInputState, m *HTTPSemanticRankModel) (DetectionResult, HTTPSemanticRanking, error) {
 	var empty HTTPSemanticRanking
+	if w != nil {
+		w.selected = false
+	}
 	if w == nil || m == nil || m.payload == nil || len(m.forests) == 0 {
 		out := DetectionResult{Review: true}
 		out.Coverage.InputBytes = len(raw)
@@ -195,6 +200,7 @@ func (d *HTTPDetector) DetectSemanticResultInto(raw []byte, cfg HTTPMultiConfig,
 		return r, empty, err
 	}
 	rank := m.rank(&w.work, &r)
+	w.selected = true
 	return r, rank, w.state.values.visit(&w.work, raw)
 }
 
@@ -490,4 +496,68 @@ func (m *HTTPSemanticRankModel) rank(w *HTTPRegionWorkspace, r *DetectionResult)
 		}
 	}
 	return q
+}
+
+// HTTPSemanticSelection is detached from the request and workspace.
+// Fields are in rank order. Spans are indexed by the original field index.
+type HTTPSemanticSelection struct {
+	Fields []HTTPRegion
+	Spans  []HTTPFieldSpan
+}
+
+// Selection copies the last completed ranking for inspection. Call it
+// during value delivery or before starting another request. The hot path
+// does not build this snapshot. Field names may contain private data.
+func (w *HTTPSemanticWorkspace) Selection() HTTPSemanticSelection {
+	if w == nil || !w.selected {
+		return HTTPSemanticSelection{}
+	}
+	fields := slices.Clone(w.work.out)
+	for i := range fields {
+		fields[i].Name = strings.Clone(fields[i].Name)
+	}
+	return HTTPSemanticSelection{Fields: fields, Spans: slices.Clone(w.work.resultSpans)}
+}
+
+// HTTPSemanticProjection describes one selected rank. Available means
+// a field observation qualified for evaluation. HasTransitions indicates
+// that the active plan requested the sixteen transition coordinates.
+type HTTPSemanticProjection struct {
+	Index                     int
+	Available, HasTransitions bool
+	Declared                  ragel.FieldEncoding
+	Syntax                    DetectionSyntax
+	Transitions               [16]float32
+}
+
+// FieldObservation reads the numeric facts at a one-based rank without
+// copying the full selection. A retained key or a scalar may have no
+// semantic evidence. False reports a missing rank or an inactive result.
+func (w *HTTPSemanticWorkspace) FieldObservation(rank int) (HTTPSemanticProjection, bool) {
+	if w == nil || !w.selected || rank < 1 || rank > len(w.work.out) {
+		return HTTPSemanticProjection{}, false
+	}
+	v := &w.work.out[rank-1]
+	item := HTTPSemanticProjection{Index: v.Index}
+	if v.Identifier {
+		return item, true
+	}
+	ranks := w.work.top.Finish()
+	if rank > len(ranks) {
+		return HTTPSemanticProjection{}, false
+	}
+	r := ranks[rank-1]
+	if r.Index != v.Index || uint(r.Slot) >= uint(len(w.state.slots)) {
+		return HTTPSemanticProjection{}, false
+	}
+	s := w.state.slots[r.Slot]
+	if s == nil || !s.available {
+		return item, true
+	}
+	item.Available, item.Syntax, item.Declared = true, s.syntax.value, s.declared
+	if w.state.projection&httpNeedsSequence != 0 {
+		item.HasTransitions = true
+		copy(item.Transitions[:], s.vector[88:104])
+	}
+	return item, true
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
 
 const (
@@ -643,8 +644,9 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 		VerifiedRead: reqRes.Coverage.Complete && w.frame.batch.stats.VerifiedBusinessRead(),
 	}
 	if len(rawResp) > 0 {
-		statusLine, remResp := nextHTTPLine(rawResp)
-		out.StatusCode = parseStatusCode(statusLine)
+		var status plans.StartLine
+		_, remResp := plans.Start().Split(rawResp, true, &status)
+		out.StatusCode = status.Code
 		var respCT string
 		var respCE []byte
 		var respBody []byte

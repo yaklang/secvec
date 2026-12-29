@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fieldplan"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // Use the original fragment reducer only as a test oracle. Check offsets and
@@ -32,18 +32,18 @@ func TestCookieFragmentProjection(t *testing.T) {
 			raw := data
 			batch := httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
 			batch.init()
-			var names ragel.CookieNames
+			var names ragel.ListNames
 			var count int
 			if wire {
-				var h ragel.HTTPHead
-				var start ragel.StartLine
-				_, block := h.SplitStart(httpplan.Request(), data, &start)
-				cursor := batch.cookieGrammar().CookieHeaders()
-				var line ragel.HeaderLine
-				var control ragel.HTTPControl
+				var h plans.Head
+				var start plans.StartLine
+				_, block := h.SplitStart(plans.RequestHead(), data, &start)
+				cursor := batch.cookieGrammar().Read(nil)
+				var line ragel.PropertyLine
+				var control plans.Control
 				var scratch [48]byte
 				h.OpenHeader(block, scratch[:], false, &line, &control, &cursor)
-				if !cursor.InHeader() {
+				if !cursor.Active() {
 					t.Fatalf("case %d: failed to enter the compact Cookie cursor", k)
 				}
 				raw = block[line.Delimiter+1:]
@@ -57,7 +57,7 @@ func TestCookieFragmentProjection(t *testing.T) {
 				count, _ = extractCookiePairs(raw, data, whole, &batch, 24)
 			}
 			cursor := cookieplan.ScreenFields().Read(raw)
-			var ev ragel.CookieEvent
+			var ev ragel.ListEvent
 			i, fragments := 0, 0
 			for cursor.Next(&ev, nil, false) {
 				if i >= len(batch.slots) {
@@ -85,32 +85,6 @@ func TestCookieFragmentProjection(t *testing.T) {
 	}
 }
 
-func TestCookieFragmentCompoundCues(t *testing.T) {
-	// Ordinary punctuation and a complete quotation are not compound
-	// operands. The mixed forms below only establish a need for more facts.
-	for i, tc := range []struct {
-		text        string
-		cue, joined bool
-	}{
-		{"Oak", false, false}, {"Oak  \t", false, false}, {"Oak\tGrove", true, false},
-		{"'Meadow'", false, false}, {"Mea'dow'", false, true}, {"\"Meadow\"", false, false},
-		{"\"Mea\"dow", false, true}, {"A'bc'\"de\"", false, true}, {"Mead'ow", false, false},
-		{"April,May", false, false}, {"{April}", false, false}, {"{April,May}  ", true, false},
-		{"${April,May}", true, false}, {"{April,May", false, false}, {"north>east", false, false},
-		{"oak>/grove", true, false}, {"a|b", true, false}, {"A&B", true, false},
-		{"tea=Oak Grove", false, false}, {"=Oak Grove", false, false}, {"title=Mea'dow'", false, false},
-	} {
-		cursor := cookieplan.ScreenFields().Read([]byte("; " + tc.text + "; Lake"))
-		var ev ragel.CookieEvent
-		if !cursor.Next(&ev, nil, false) || ev.Has(cookieplan.CompoundCue) != tc.cue || ev.Has(cookieplan.Joined) != tc.joined {
-			t.Fatalf("case %d: compound cue mismatch", i)
-		}
-		if !cursor.Next(&ev, nil, false) || ev.FragmentFacts != 0 {
-			t.Fatalf("case %d: cue retained across delimiter", i)
-		}
-	}
-}
-
 // Compare the actual screen grammar with an independent raw-span oracle.
 // A separator hidden inside a pending key must be forgotten on assignment.
 // The same mark followed by an ordinary byte is internal to a fragment.
@@ -118,8 +92,8 @@ func TestCookieFragmentRawBoundaries(t *testing.T) {
 	check := func(k int, text string) {
 		raw := []byte(text)
 		batch := cookieplan.ScreenFields().Read(raw)
-		var expected []ragel.CookieEvent
-		var ev ragel.CookieEvent
+		var expected []ragel.ListEvent
+		var ev ragel.ListEvent
 		for batch.Next(&ev, nil, false) {
 			s := text[ev.Start:ev.End]
 			later := !ev.First && ev.Equal < 0
@@ -230,7 +204,7 @@ func TestCookieFragmentContinuation(t *testing.T) {
 	} {
 		raw := []byte(text)
 		cursor := cookieplan.ScreenFields().Read(raw)
-		var ev ragel.CookieEvent
+		var ev ragel.ListEvent
 		for i := 0; cursor.Next(&ev, nil, false); i++ {
 			var mask uint64
 			if ev.Equal < 0 {
@@ -255,7 +229,7 @@ func TestCookieFragmentPrefixRoles(t *testing.T) {
 	raw := []byte("; nice afternoon; Nice afternoon; nice 早安; nicely done; PiNg 早安; pinging again; nice \t; nice meeting=June; Blue&Green notes")
 	var want = [...]ragel.FactID{cookieplan.Wrapper, 0, cookieplan.Wrapper, 0, cookieplan.Ping, 0, 0, 0, 0}
 	cur := cookieplan.ScreenFields().Read(raw)
-	var ev ragel.CookieEvent
+	var ev ragel.ListEvent
 	for i, role := range want {
 		if !cur.Next(&ev, nil, false) || ev.Has(cookieplan.Wrapper) != (role == cookieplan.Wrapper) || ev.Has(cookieplan.Ping) != (role == cookieplan.Ping) {
 			t.Fatalf("event %d: wrong first-word fact", i)

@@ -365,9 +365,67 @@ func settingsFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islan
 	return x
 }
 
+// TextRecordRole identifies a complete text envelope in a field.
+type TextRecordRole uint8
+
+const (
+	TextRecordPart    TextRecordRole = recordTextPart
+	TextRecordMessage TextRecordRole = recordTextMessage
+)
+
+// RecordProjection is the result of one settings projection. Role is
+// zero outside a recognized text envelope. Verified covers the complete
+// settings record, while Log and Endpoint specify its supported kind.
+type RecordProjection struct {
+	Role                               TextRecordRole
+	Available, Verified, Log, Endpoint bool
+	slot                               int
+	vote                               bool
+}
+
+// Supports reports a positive settings vote for this exact dimension.
+func (r RecordProjection) Supports(slot int) bool { return r.vote && slot == r.slot }
+
+// ProjectRecord reads the existing settings features and performs at most
+// one model vote for the unique eligible dimension.
+func ProjectRecord(w *morpheme.Workspace) (r RecordProjection) {
+	if _, done := w.InputExtent(); !done || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return r
+	}
+	mv := w.ProjectContentVector()
+	x := settingsFeatures(w, &mv)
+	r.Available = true
+	r.Verified = x[coreSemanticDims] != 0
+	r.Log, r.Endpoint = x[coreSemanticDims+1] != 0, x[coreSemanticDims+2] != 0
+	switch {
+	case x[coreSemanticDims+recordTextPart] != 0:
+		r.Role = TextRecordPart
+	case x[coreSemanticDims+recordTextMessage] != 0:
+		r.Role = TextRecordMessage
+	}
+	switch {
+	case r.Role != 0:
+		r.slot = Dim2xSubCRLFHeaderSplit
+	case r.Log && !r.Endpoint:
+		r.slot = DimPrimSensitivePath
+	case r.Endpoint && !r.Log:
+		r.slot = DimPrimSSRFNetScheme
+	default:
+		return r
+	}
+	r.vote = recordFeatureVote(&x, r.slot)
+	return r
+}
+
+// Share the original admission conditions without reprojecting a field
+// for each coordinate inspected by a diagnostic caller.
 func settingsVote(w *morpheme.Workspace, slot int) bool {
 	mv := w.ProjectContentVector()
 	x := settingsFeatures(w, &mv)
+	return recordFeatureVote(&x, slot)
+}
+
+func recordFeatureVote(x *[islandDims]float32, slot int) bool {
 	log, endpoint := x[coreSemanticDims+1] != 0, x[coreSemanticDims+2] != 0
 	if slot == Dim2xSubCRLFHeaderSplit {
 		if x[coreSemanticDims+recordTextPart] == 0 && x[coreSemanticDims+recordTextMessage] == 0 {
@@ -376,7 +434,22 @@ func settingsVote(w *morpheme.Workspace, slot int) bool {
 	} else if log == endpoint || log != (slot == DimPrimSensitivePath) || endpoint != (slot == DimPrimSSRFNetScheme) {
 		return false
 	}
-	return benignSettingsVote(&x)
+	return benignSettingsVote(x)
+}
+
+// IsolatedRecordSignal checks a record contribution against other
+// dimensions in the same field vector. It never changes the vector.
+func (v *PVec2x) IsolatedRecordSignal(slot int) bool {
+	return v != nil && slot >= 0 && slot < len(v) && loneRecordSignal(v, slot)
+}
+
+// SupportedRecordHeader verifies the committed evidence range and role
+// of a single header against a complete field-local record.
+func (e PayloadMatch) SupportedRecordHeader(w *morpheme.Workspace) bool {
+	if _, done := w.InputExtent(); !done || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return false
+	}
+	return recordHeaderVote(w, &e)
 }
 
 func benignSettingsVote(x *[islandDims]float32) bool {

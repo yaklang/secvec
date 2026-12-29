@@ -7,7 +7,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 // A physical reference is interpreted while its header is framed. After
@@ -34,7 +34,7 @@ func TestReferenceColumnDischargesWithoutRawVisit(t *testing.T) {
 		if w.frame.batch.slots[i].name == "referer" {
 			arrivals++
 			col := w.views.headerReference(&w.views.fields[i])
-			if col == nil || col.role != httpplan.HeaderReferer || col.end-col.start != o.Width() || col.start != len(first)+len("Referer: ") {
+			if col == nil || col.role != plans.HeaderReferer || col.end-col.start != o.Width() || col.start != len(first)+len("Referer: ") {
 				t.Fatalf("wrong source at slot %d", i)
 			}
 			old := w.frame.batch.rawSlices[i]

@@ -7,9 +7,9 @@ import (
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/cookieplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans/cookie"
 )
 
 func unsafeStrBytes(s string) []byte {
@@ -465,7 +465,6 @@ func (w *HTTPRegionWorkspace) computeSparseActiveEligible(cfg HTTPRegionConfig, 
 		return false
 	}
 	if w.semantic != nil || cfg.Refocus ||
-		w.audit.contentMin() != 0 ||
 		(w.context.telemetry.active && w.context.builder == nil) || w.context.securityReport.active ||
 		(w.values.active && !w.values.filtering) ||
 		reuseNeutralValues || reuseHTTPValues {
@@ -483,6 +482,7 @@ func (w *HTTPRegionWorkspace) skipZeroSignalIdentifier(index, rawLen int) {
 	w.views.fields[index].shape = uint8(DimAlphaIdentPurity + 1)
 	w.views.fields[index].fit = 1
 	w.views.fields[index].risk = 0
+	w.audit.sparseField(w, index, rawLen, w.views.fields[index].shape, 1, 0, 0)
 	if w.budget.business != nil {
 		var zv PVec2x
 		w.business.fieldOutput(w, index, &zv, nil, ragel.ActionFacts{})
@@ -561,6 +561,11 @@ func (w *HTTPRegionWorkspace) bindScalarProjection(index, width int, shape uint8
 }
 
 func (w *HTTPRegionWorkspace) commitZeroSignalValue(index, rawLen int, shape uint8, fit float32, out *ragel.RegionOutput, st *ragel.StreamStats, detail *sparseProjection) {
+	if ragel.WorkEnabled && w.work != nil {
+		if f, ok := w.work.index(index); ok {
+			w.work.add("commit-sparse", f.loc, f.view.End-f.view.Start)
+		}
+	}
 	f := &w.frame.batch.slots[index]
 	loc, name := f.loc, f.name
 	if st == nil && w.structure != nil {
@@ -593,6 +598,7 @@ func (w *HTTPRegionWorkspace) commitZeroSignalValue(index, rawLen int, shape uin
 		}
 		w.zeroSigSums[6] += lenLog
 		w.zeroSigSums[7] += ent
+		w.audit.sparseField(w, index, rawLen, shape, fit, lenLog, ent)
 	}
 	w.zeroSignalValues++
 	if w.execution != nil {

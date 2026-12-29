@@ -153,6 +153,40 @@ type HTTPBusinessObservation struct {
 // Signals returns the observed relations, including those outside Top-K.
 func (o *HTTPBusinessObservation) Signals() HTTPBusinessSignals { return o.signals }
 
+// Cooccurs reports that two distinct key-pair signals were observed in
+// the same scope. Unrelated records may set both Signals without an edge.
+// Each argument must select one of HTTPBusinessLogin..HTTPBusinessOperation.
+// On incomplete observations a missing edge is not proof of absence.
+func (o *HTTPBusinessObservation) Cooccurs(a, b HTTPBusinessSignals) bool {
+	if o == nil || a == b || a > HTTPBusinessOperation || b > HTTPBusinessOperation ||
+		bits.OnesCount32(uint32(a)) != 1 || bits.OnesCount32(uint32(b)) != 1 {
+		return false
+	}
+	i, j := bits.TrailingZeros32(uint32(a)), bits.TrailingZeros32(uint32(b))
+	return o.vector[bizJoined+businessEdge(i, j)] != 0
+}
+
+// HTTPBusinessDomains is a snapshot of value types on paired keys.
+// In each mask, bits 2*i and 2*i+1 are the two key roles of signal
+// 1<<i (0 <= i < 8). Both bits require a partner in their own scope.
+// No names, values, counts or identifiers are retained.
+type HTTPBusinessDomains struct {
+	Scalar, Quantity, Boolean uint16
+}
+
+// PairedDomains returns the captured key-role masks without applying
+// model-specific projections. Consult Complete for coverage.
+func (o *HTTPBusinessObservation) PairedDomains() HTTPBusinessDomains {
+	if o == nil {
+		return HTTPBusinessDomains{}
+	}
+	return HTTPBusinessDomains{
+		Scalar:   o.values[businessScalarValue],
+		Quantity: o.values[businessQuantity],
+		Boolean:  o.values[businessBoolean],
+	}
+}
+
 // Fields counts all admitted value regions, including fast scalars.
 func (o *HTTPBusinessObservation) Fields() int { return o.fields }
 

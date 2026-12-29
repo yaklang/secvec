@@ -84,13 +84,15 @@ type HTTPJointRanking struct {
 	Applied      bool           `json:"applied"`
 }
 
-type jointVector [jointRankWidth]float32
+// HTTPJointVector holds the joint ranker's declared or original view.
+// A value copy preserves a projection before trying the other view.
+type HTTPJointVector [jointRankWidth]float32
 
 // The declared relation block contains 32 element and 40 query
 // coordinates. The parallel block pools each coordinate over that
 // interpretation and the two heuristic tracks. Keep these separate so
 // the model can distinguish direct support from a decoding hypothesis.
-func (x *jointVector) relations(p *StructureProjection, raw bool) {
+func (x *HTTPJointVector) relations(p *StructureProjection, raw bool) {
 	m, q := p.Markup[:], p.SQLRoles[:]
 	if !raw && m[MarkupWidth] == 1 {
 		m = m[MarkupWidth:]
@@ -116,26 +118,42 @@ func (x *jointVector) relations(p *StructureProjection, raw bool) {
 	}
 }
 
-func (x *jointVector) observe(v *HTTPParamVector, p *StructureProjection) {
-	wire, profile := fieldRankVectors(v, p)
+// Project fills the joint coordinates from the same committed field.
+// A missing input clears the destination and returns false.
+func (x *HTTPJointVector) Project(v *HTTPParamVector, p *StructureProjection) bool {
+	if x == nil {
+		return false
+	}
+	if p == nil || v == nil {
+		*x = HTTPJointVector{}
+		return false
+	}
+
+	wire, profile := p.FieldRankVectors(v)
 	copy(x[:128], wire[:])
 	copy(x[128:139], profile[6:17])
 	copy(x[139:159], profile[40:60])
 	copy(x[159:192], p.Field[48:81])
 	x.relations(p, false)
+	return true
 }
 
-// Substitute the original-document coordinates without fetching the
-// field bytes or scanning them again. The first 128 entries never change.
-func (x *jointVector) alternative(p *StructureProjection) {
+// UseOriginal replaces the interpretation in a vector filled by Project.
+// Supply the same field observation. The first 128 entries stay unchanged.
+// It returns false without updating the vector on missing input.
+func (x *HTTPJointVector) UseOriginal(p *StructureProjection) bool {
+	if x == nil || p == nil {
+		return false
+	}
 	copy(x[128:139], x[6:17])
 	copy(x[139:159], x[40:60])
 	copy(x[159:191], p.Sequence[:32])
 	x[191] = p.Vector[0]
 	x.relations(p, true)
+	return true
 }
 
-func (m *HTTPJointRankModel) support(x *jointVector) float64 {
+func (m *HTTPJointRankModel) support(x *HTTPJointVector) float64 {
 	var scores [maxRankReplicas]float64
 	for j, f := range m.forests {
 		scores[j] = f.margin(x[:]) - f.weak
@@ -145,18 +163,21 @@ func (m *HTTPJointRankModel) support(x *jointVector) float64 {
 	return scores[n/2]
 }
 
-func (m *HTTPJointRankModel) score(v *HTTPRegion, rank int, p *StructureProjection) HTTPJointField {
+// RankField returns the support margins for one retained value. Rank is
+// one-based. Provide the region and projection from the same observation.
+// This calculation does not change the request verdict or its attribution.
+func (m *HTTPJointRankModel) RankField(v *HTTPRegion, rank int, p *StructureProjection) HTTPJointField {
 	var r HTTPJointField
-	if p.Limited() || !p.Field.Complete() || !p.Field.HasSequence() || p.Sequence[92] != 1 ||
+	if m == nil || len(m.forests) == 0 || v == nil || v.Identifier || rank < 1 || p == nil || p.Limited() || !p.Field.Complete() || !p.Field.HasSequence() || p.Sequence[92] != 1 ||
 		p.Markup[0] != 1 || p.SQLRoles[32] != 1 {
 		return r
 	}
-	var x jointVector
-	x.observe(&v.Vector, p)
+	var x HTTPJointVector
+	x.Project(&v.Vector, p)
 	r = HTTPJointField{Available: true, Index: v.Index, Rank: rank, Location: v.Location, Hypothesis: p.FieldIsHypothesis(), Margin: m.support(&x)}
 	r.Support = r.Margin
 	if r.Hypothesis {
-		x.alternative(p)
+		x.UseOriginal(p)
 		r.Alternative = m.support(&x)
 		r.Support = max(r.Support, r.Alternative)
 	}
@@ -188,7 +209,7 @@ func (m *HTTPJointRankModel) rank(w *HTTPRegionWorkspace, r *DetectionResult) HT
 		}
 		var item HTTPJointField
 		if p, ok := w.borrowRegionStructure(i); ok {
-			item = m.score(v, i+1, p)
+			item = m.RankField(v, i+1, p)
 		}
 		if !item.Available {
 			out.Unavailable++

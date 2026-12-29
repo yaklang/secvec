@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 const (
@@ -414,7 +415,7 @@ func isMetadataKey(name string, loc ParamLocation) bool {
 	if loc == LocCookie {
 		join = '@'
 	}
-	f, ok := metadataNames.Identifier([]byte(name), join)
+	f, ok := vecplan.MetadataNames().Identifier([]byte(name), join)
 	return ok && !f.Exact && !f.Contains
 }
 

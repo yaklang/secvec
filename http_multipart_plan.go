@@ -2,7 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 const (
@@ -38,7 +38,7 @@ func (m partMedia) has(mask partMedia) bool { return m&mask != 0 }
 // Part dispatch uses whole-value anchors for legacy spelling checks and
 // the trimmed essence for JSON. All terms share a single MediaReader.
 var partMediaPlan = func() *ragel.MediaPlan {
-	var s ragel.MediaSpec
+	s := ragel.MediaSpec{Syntax: plans.MediaSyntax()}
 	add := func(scope ragel.MediaScope, mode ragel.WordMatch, class partMedia, terms ...string) {
 		for _, word := range terms {
 			s.Terms = append(s.Terms, ragel.MediaTerm{ID: ragel.WordID(len(s.Terms) + 1), Text: word, Match: mode, Scope: scope, Class: ragel.Class(class)})
@@ -65,13 +65,13 @@ var partMediaPlan = func() *ragel.MediaPlan {
 	return p
 }()
 
-var partHeaders = func() *ragel.HeaderPlan {
-	var s httpplan.HeaderSchema
+var partHeaders = func() *ragel.PropertyPlan {
+	var s plans.HeaderSchema
 	s.Add(partDisposition, 0, "content-disposition")
 	s.Add(partContentType, 0, "content-type")
 	s.Add(partTransfer, 0, "content-transfer-encoding")
 	s.Add(partMetadata, 0, "content-id", "content-length")
-	return s.Compile("", ragel.HeaderMark{Roles: []ragel.Role{partContentType}, Bytes: "<>'\"\x60${}();|\\", Mask: httpplan.MarkStatement})
+	return s.Compile("", ragel.PropertyMark{Roles: []ragel.Role{partContentType}, Bytes: "<>'\"\x60${}();|\\", Mask: plans.MarkStatement})
 }()
 
 func compileMultipart(parts int) *ragel.MultipartPlan {
@@ -80,7 +80,7 @@ func compileMultipart(parts int) *ragel.MultipartPlan {
 		MaxParts: parts, MaxHeaders: 256,
 		RecoverOpening: true, RecordSeparators: true,
 		Fields: []ragel.MultipartField{
-			{Role: partDisposition, Parameters: mimeParamPlan},
+			{Role: partDisposition, Parameters: plans.MIMEParameters()},
 			{Role: partContentType, Media: partMediaPlan},
 			{Role: partTransfer, Tokens: []string{"base64", "quoted-printable", "binary", "7bit", "8bit"}},
 		},
@@ -97,7 +97,7 @@ var (
 )
 
 type partProjection struct {
-	disp     mimeParams
+	disp     plans.MIMEParams
 	ct, cte  []byte
 	media    partMedia
 	transfer uint16
@@ -111,7 +111,7 @@ type partProjection struct {
 type partPending struct {
 	afterLF *partProjection
 	head    partProjection
-	params  mimeParams
+	params  plans.MIMEParams
 }
 
 type partDeferred struct {
@@ -146,7 +146,7 @@ func (m *multipartProjection) parameter(e ragel.MultipartParameter) {
 	if m.added >= m.limit || e.Role == 0 {
 		return
 	}
-	m.pending[e.View].params.project(&e.MIMEParameter, m.value(e.Value, e.Unfolded))
+	m.pending[e.View].params.Project(&e.MIMEParameter, m.value(e.Value, e.Unfolded))
 }
 
 func (m *multipartProjection) header(e ragel.MultipartHeader) {
@@ -176,7 +176,7 @@ func (m *multipartProjection) header(e ragel.MultipartHeader) {
 	case partDisposition:
 		h.malformed = h.malformed || h.disposition || e.Parameters.Status != 0
 		h.disp, h.disposition = slot.params, true
-		slot.params = mimeParams{}
+		slot.params = plans.MIMEParams{}
 	case partContentType:
 		h.malformed = h.malformed || h.ct != nil
 		h.ct = m.value(e.Value, e.Unfolded)
@@ -192,7 +192,7 @@ func (m *multipartProjection) header(e ragel.MultipartHeader) {
 				}
 			}
 		}
-		if e.ValueTags&httpplan.MarkStatement != 0 {
+		if e.ValueTags&plans.MarkStatement != 0 {
 			if h.marked == nil {
 				h.marked = h.ct
 			} else if len(h.more) < m.limit-1 {
@@ -257,8 +257,8 @@ func (m *multipartProjection) finish(f ragel.MultipartFacts, primary bool) bool 
 }
 
 func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (int, bool) {
-	params := parseMIMEParams(rawCT)
-	if params.malformed {
+	params := plans.ParseMIMEParams(rawCT)
+	if params.Malformed {
 		pb.multipartIssue()
 	}
 	plan := ownedMultipartPlan
@@ -269,11 +269,11 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 		pb.multipartReader = new(ragel.MultipartReader)
 	}
 	r := pb.multipartReader
-	if err := r.Reset(plan, 0, params.boundary, params.altBoundary); err != nil {
+	if err := r.Reset(plan, 0, params.Boundary, params.AltBoundary); err != nil {
 		pb.multipartIssue()
 		return 0, false
 	}
-	m := multipartProjection{pb: pb, body: body, limit: limit, requireName: !params.unnamedParts}
+	m := multipartProjection{pb: pb, body: body, limit: limit, requireName: !params.UnnamedParts}
 	// A staged part may persist until the alternate lane closes.
 	// Keep the tiny wire accumulator local to this message. Capturing
 	// the caller's address would force a heap escape on every request.

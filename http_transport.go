@@ -9,23 +9,13 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
 )
 
 // decodeChunkedHTTPBody preserves the best-effort legacy prefix API.
 func decodeChunkedHTTPBody(raw []byte, maxBytes int) ([]byte, int, bool) {
 	return readHTTPChunks(raw, maxBytes, nil)
 }
-
-var transferChunks = func() *ragel.ChunkPlan {
-	// This is an event limit, not a retained table. Keep the existing
-	// request field budget authoritative for ordinary traffic.
-	p, err := ragel.CompileChunkPlan(ragel.ChunkSpec{Trailers: httpplan.RequestHeaderPlan(), MaxTrailers: 1 << 20})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
 
 // readHTTPChunks projects the de-framer's events into the existing prefix
 // API. Only the screening path consumes the trailer block. A complete
@@ -35,7 +25,7 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 		maxBytes = maxDeobfuscatedHTTPBodyBytes
 	}
 	var r ragel.ChunkReader
-	if err := r.Reset(transferChunks, 0, maxBytes); err != nil {
+	if err := r.Reset(plans.RequestChunks(), 0, maxBytes); err != nil {
 		if screen != nil {
 			screen.stats.mark(HTTPChunkFraming)
 		}
@@ -150,14 +140,14 @@ func (pb *httpParamBatch) observeChunkLine(l ragel.ChunkLine) {
 // participate in the committed trailer set or in transfer decoding.
 func (pb *httpParamBatch) shortChunk(fragment []byte) {
 	pb.stats.mark(HTTPChunkFraming)
-	var fields [8]ragel.HeaderEvent
-	t, err := transferChunks.InspectTail(fragment, 0, fields[:])
+	var fields [8]ragel.PropertyEvent
+	t, err := plans.RequestChunks().InspectTail(fragment, 0, fields[:])
 	if err != nil || !t.Found {
 		return
 	}
 	conflict := t.Empty
 	for _, h := range fields[:t.Fields] {
-		if forbiddenTrailer(h.ID) {
+		if plans.ForbiddenTrailer(h.ID) {
 			conflict = true
 			break
 		}
@@ -183,33 +173,9 @@ func (pb *httpParamBatch) chunkSurplus(rem []byte) {
 	}
 }
 
-// Both declared and actual trailer fields use the request grammar's
-// IDs. Resolve the policy with that grammar, including at package init.
-var forbiddenTrailerKeys = func() (set [257]bool) {
-	for _, name := range []string{
-		"content-length", "transfer-encoding", "host",
-		"content-type", "content-encoding", "authorization",
-		"proxy-authorization", "cookie", "te",
-		"trailer", "x-forwarded-for", "x-real-ip",
-		"forwarded", "x-original-url", "x-rewrite-url",
-		"x-override-url", "set-cookie", "x-admin",
-		"x-role", "x-user", "x-http-method-override",
-		"x-forwarded-host",
-	} {
-		id := httpplan.RequestHeaderPlan().Identify([]byte(name)).ID
-		if id == 0 || set[id] {
-			panic("secvec: undeclared or duplicate trailer role " + name)
-		}
-		set[id] = true
-	}
-	return
-}()
-
-func forbiddenTrailer(id uint16) bool { return forbiddenTrailerKeys[id] }
-
 // Trailer fields are independent header regions. They cannot override the
 // framing and decoding decisions already taken for this request.
-func (pb *httpParamBatch) chunkTrailer(raw []byte, h ragel.HeaderEvent) {
+func (pb *httpParamBatch) chunkTrailer(raw []byte, h ragel.PropertyEvent) {
 	if !h.Valid {
 		line := raw[h.Start:h.End]
 		pb.stats.mark(HTTPMalformedHeader)
@@ -221,13 +187,13 @@ func (pb *httpParamBatch) chunkTrailer(raw []byte, h ragel.HeaderEvent) {
 		return
 	}
 	switch h.Role {
-	case httpplan.HeaderContentLength, httpplan.HeaderTransferEncoding, httpplan.HeaderHost, httpplan.HeaderContentType, httpplan.HeaderContentEncoding:
+	case plans.HeaderContentLength, plans.HeaderTransferEncoding, plans.HeaderHost, plans.HeaderContentType, plans.HeaderContentEncoding:
 		pb.stats.mark(HTTPFramingConflict)
 	}
 	key, value := raw[h.NameStart:h.NameEnd], raw[h.ValueStart:h.ValueEnd]
 	prev := len(pb.slots)
 	pb.addBytes(LocHeader, pb.fieldString(key), pb.fieldString(value), value)
-	if forbiddenTrailer(h.ID) {
+	if plans.ForbiddenTrailer(h.ID) {
 		pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
 		if len(pb.slots) > prev {
 			pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
@@ -265,8 +231,6 @@ func httpTokenLength(key []byte) int {
 	}
 	return len(key)
 }
-
-func validChunkExtensions(ext []byte) bool { return ragel.ValidChunkExtensions(ext) }
 
 func skipHTTPWhitespace(s []byte) []byte {
 	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t') {

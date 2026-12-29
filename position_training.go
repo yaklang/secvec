@@ -2,11 +2,7 @@
 
 package secvec
 
-import (
-	"math/bits"
-
-	"github.com/yaklang/minirehs/ragel"
-)
+import "github.com/yaklang/minirehs/ragel"
 
 // AuditPositionDim is the width of the position stage, version 1. It has
 // no effect on any model layout. The stage is sparse. A missing row
@@ -20,53 +16,49 @@ const AuditPositionDim = 24
 // two statistics unavailable. 10..15 describe boundary roles and symmetry.
 // 16..23 distinguish track choice, raw and decoded counts, and alignment.
 // No category scores or predictions are observed here.
-func emitChainLayout(row HTTPFeatureObservation, sc *ragel.Scratch, raw []byte, limit int, emit func(HTTPFeatureObservation) error) error {
-	const r, d = ragel.TrackRaw, ragel.TrackDecoded
-	s := &sc.Stats
-	a, ok := sc.TrackChainPositions(r)
-	if !ok || a.Incomplete || s.BytesTotal != len(raw) || len(raw) == 0 || len(raw) > limit {
+func emitChainLayout(row HTTPFeatureObservation, st *ragel.StreamStats, limit int, read func(ragel.TrackKind) (ragel.ChainLayout, bool), emit func(HTTPFeatureObservation) error) error {
+	if row.Bytes <= 0 || row.Bytes > limit || row.Bytes != st.BytesTotal {
 		return nil
 	}
-	tr, p, b := r, a, raw
+	raw, ok := read(ragel.TrackRaw)
+	if !ok || raw.Positions.Incomplete {
+		return nil
+	}
+	a, chosen := raw.Positions, raw
 	var x [AuditPositionDim]float32
 	x[18] = float32(a.Count)
-	if s.HasDecoded {
-		n, ok := sc.TrackChainPositions(d)
-		if !ok || n.Incomplete || s.NormLen == 0 {
+	if st.HasDecoded {
+		decoded, ok := read(ragel.TrackDecoded)
+		if !ok || decoded.Positions.Incomplete {
 			return nil
 		}
+		n := decoded.Positions
 		x[16], x[19] = 1, float32(n.Count)
 		row.Flags |= AuditDecoded
-		// Prefer the track with the most observations, then the canonical
-		// spelling. Never concatenate raw positions with decoded positions.
+		// Prefer the track with more observations, breaking ties in favor of
+		// the canonical spelling. Offsets never mix coordinate systems.
 		if n.Count >= a.Count {
-			tr, p, b = d, n, sc.NormBytes()
+			chosen = decoded
 			x[17] = 1
 		}
 		if a.Count > 0 && n.Count > 0 {
+			if !raw.Mapped || !decoded.Mapped {
+				return nil
+			}
+			lo, hi := decoded.RawStart, decoded.RawEnd
+			left, right := raw.RawStart, raw.RawEnd
 			from, to := int(n.FirstFrom), int(n.FirstTo)
-			if from < 0 || to <= from || to > s.NormLen {
-				return nil
-			}
-			lo, hi := sc.NormRawRange(from, to)
-			left, right := int(a.FirstFrom), int(a.FirstTo)
-			if lo < 0 || hi <= lo || hi > len(raw) || left < 0 || right <= left || right > len(raw) {
-				return nil
-			}
 			x[20] = 1
 			x[21] = contentBit(left == lo && right == hi)
 			x[22] = float32(max(0, min(right, hi)-max(left, lo))) / float32(max(right, hi)-min(left, lo))
 			x[23] = float32(hi-lo-(to-from)) / float32(hi-lo)
 		}
 	}
-	for _, m := range sc.TrackActiveChainWords(tr) {
-		x[3] += float32(bits.OnesCount64(m))
-	}
+
+	p := chosen.Positions
+	x[3] = float32(chosen.Active)
 	if p.Count > 0 {
-		i, j, n := int(p.FirstFrom), int(p.FirstTo), len(b)
-		if i < 0 || j <= i || j > n || int(p.LastTo) > n || p.LastTo < p.FirstTo {
-			return nil
-		}
+		i, j, n := int(p.FirstFrom), int(p.FirstTo), chosen.Width
 		x[0], x[1] = float32(p.Count), float32(p.Disjoint)
 		x[2] = x[0] / float32(n)
 		x[4] = float32(i) / float32(n)
@@ -79,39 +71,12 @@ func emitChainLayout(row HTTPFeatureObservation, sc *ragel.Scratch, raw []byte, 
 		if v, ok := p.GapVariance(); ok {
 			x[9] = float32(v / (float64(n) * float64(n)))
 		}
-		x[10], x[11] = layoutRole(b[i]), layoutRole(b[j-1])
-		if i > 0 {
-			x[12] = layoutRole(b[i-1])
-		}
-		if j < n {
-			x[13] = layoutRole(b[j])
-		}
-		x[14] = contentBit(j > i+1 && x[10] == 5 && b[i] == b[j-1])
+
+		x[10], x[11] = float32(chosen.First), float32(chosen.Last)
+		x[12], x[13] = float32(chosen.Before), float32(chosen.After)
+		x[14] = contentBit(j > i+1 && x[10] == 5 && chosen.SameEnds)
 		x[15] = contentBit(x[12] > 0 && x[12] == x[13])
 	}
 	row.Stage, row.Vector = "position", x[:]
 	return emit(row)
-}
-
-// Zero denotes a missing neighbor. Non-ASCII bytes remain unclassified.
-func layoutRole(c byte) float32 {
-	switch {
-	case isASCIIAlphaByte(c):
-		return 1
-	case c >= '0' && c <= '9':
-		return 2
-	case c >= 128:
-		return 3
-	}
-	switch c {
-	case ' ', '\n', '\r', '\t':
-		return 4
-	case ';', '|', '&', ',', ':', '/', '.', '-', '_':
-		return 5
-	case 39, '"', 96:
-		return 6
-	case '(', ')', '[', ']', '<', '>', '{', '}':
-		return 7
-	}
-	return 8
 }

@@ -5,7 +5,8 @@ import (
 	"net/netip"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/httpplan"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 var (
@@ -135,7 +136,7 @@ type httpWireIntegrityState struct {
 	firstOriginScp ipScope
 	seenSingleIP   bool
 	firstSingleIP  netip.Addr
-	firstSingleHdr httpplan.TrustHeaderKind
+	firstSingleHdr plans.TrustHeaderKind
 	xffCount       int
 	xffFirstScope  ipScope
 }
@@ -231,20 +232,7 @@ func isHTTP2PseudoHeaderOnHTTP1(ln []byte) bool {
 	return false
 }
 
-const (
-	pathWireAnomaly = iota
-	pathPrivilege
-	pathWirePercent
-	pathSeparator
-)
-
-var pathPrivilegeSpecs = []miniMaskACPat{
-	{pathPrivilege, ";admin=true"}, {pathPrivilege, ";admin=1"},
-	{pathPrivilege, ";is_admin=true"}, {pathPrivilege, ";role=admin"},
-}
-var pathPrivilegeTokens = newMiniMaskAC(pathPrivilegeSpecs)
-
-func inspectOuterRequestLineAndPath(start *ragel.StartLine, rawPath []byte, facts uint64) httpWireAlertKind {
+func inspectOuterRequestLineAndPath(start *plans.StartLine, rawPath []byte, facts uint64) httpWireAlertKind {
 	if start.RecordValid {
 		if start.RecordLower || start.Unusual || start.RecordVersion == "" {
 			return wireAlertSmuggling
@@ -259,17 +247,18 @@ func inspectOuterRequestLineAndPath(start *ragel.StartLine, rawPath []byte, fact
 		}
 	}
 
-	if facts&(1<<pathWireAnomaly) != 0 {
+	if facts&(1<<vecplan.PathWireAnomaly) != 0 {
 		return wireAlertSmuggling
 	}
 	// A single unquote can produce ';' only from ';' or '%3b'.
 	// Longer paths retain the wire interpretation and its original limit.
-	if facts&(1<<pathSeparator) != 0 {
+	if facts&(1<<vecplan.PathSeparator) != 0 {
 		var pbuf [1024]byte
-		if len(rawPath) <= len(pbuf) && facts&(1<<pathWirePercent) != 0 {
-			facts = pathPrivilegeTokens.matches(urlUnquoteLoose(rawPath, false, pbuf[:0]))
-		}
-		if facts&(1<<pathPrivilege) != 0 {
+		if len(rawPath) <= len(pbuf) && facts&(1<<vecplan.PathWirePercent) != 0 {
+			if vecplan.DecodedPrivilege(urlUnquoteLoose(rawPath, false, pbuf[:0])) {
+				return wireAlertHPP
+			}
+		} else if facts&(1<<vecplan.PathPrivilege) != 0 {
 			return wireAlertHPP
 		}
 	}
@@ -612,16 +601,16 @@ func isFullWidthIPObfuscation(b []byte) bool {
 
 // inspectTrustHeader analyzes one IP/Forwarded/Host/Routing trust header at slotIdx.
 // Returns an elevated wafBypassHdr score [0..1] and records behavioral alert attribution when poisoned.
-func (s *httpWireIntegrityState) inspectTrustHeader(kind httpplan.TrustHeaderKind, hdrName string, vBytes []byte, slotIdx int, untrustedEdge bool) float64 {
+func (s *httpWireIntegrityState) inspectTrustHeader(kind plans.TrustHeaderKind, hdrName string, vBytes []byte, slotIdx int, untrustedEdge bool) float64 {
 	var score float64
 	poisoned := false
 
 	switch kind {
-	case httpplan.TrustHeaderIPChain, httpplan.TrustHeaderSingleIP, httpplan.TrustHeaderBypassIP:
+	case plans.TrustHeaderIPChain, plans.TrustHeaderSingleIP, plans.TrustHeaderBypassIP:
 		if len(trimASCIISpaceBytes(vBytes)) == 0 {
 			return 0
 		}
-		if kind == httpplan.TrustHeaderIPChain {
+		if kind == plans.TrustHeaderIPChain {
 			s.xffCount++
 		}
 		rem := vBytes
@@ -634,7 +623,7 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind httpplan.TrustHeaderKin
 			if comma := bytes.IndexByte(rem, ','); comma >= 0 {
 				elem = rem[:comma]
 				rem = rem[comma+1:]
-				if kind == httpplan.TrustHeaderSingleIP {
+				if kind == plans.TrustHeaderSingleIP {
 					// Single-IP headers (X-Real-IP, CF-Connecting-IP, True-Client-IP, Fastly-Client-IP)
 					// must never carry comma-chained hop lists!
 					s.trust |= HTTPTrustMultiHeaderConflict
@@ -645,14 +634,14 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind httpplan.TrustHeaderKin
 				elem = rem
 				rem = nil
 			}
-			p := parseTrustIPToken(elem, kind == httpplan.TrustHeaderBypassIP, true)
+			p := parseTrustIPToken(elem, kind == plans.TrustHeaderBypassIP, true)
 			s.scoreTrustIP(p, 0.98, 0.96, &poisoned, &score)
 			if p.valid && !p.placeholder {
 				if p.scope == ipScopeLoopback {
-					if hopIdx == 0 || kind != httpplan.TrustHeaderIPChain || firstHop.scope != ipScopePublic {
+					if hopIdx == 0 || kind != plans.TrustHeaderIPChain || firstHop.scope != ipScopePublic {
 						score = max(score, 0.88)
 					}
-					if kind == httpplan.TrustHeaderBypassIP || (untrustedEdge && (hopIdx == 0 || kind != httpplan.TrustHeaderIPChain || firstHop.scope != ipScopePublic)) {
+					if kind == plans.TrustHeaderBypassIP || (untrustedEdge && (hopIdx == 0 || kind != plans.TrustHeaderIPChain || firstHop.scope != ipScopePublic)) {
 						s.trust |= HTTPTrustLoopbackSpoof
 						poisoned = true
 						score = max(score, 0.96)
@@ -689,13 +678,13 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind httpplan.TrustHeaderKin
 			poisoned = s.checkOriginIPConsistency(kind, firstHop, poisoned, &score)
 		}
 
-	case httpplan.TrustHeaderForwarded7239:
+	case plans.TrustHeaderForwarded7239:
 		score, poisoned = s.inspectRFC7239Forwarded(vBytes, untrustedEdge)
 
-	case httpplan.TrustHeaderForwardedHost:
+	case plans.TrustHeaderForwardedHost:
 		score, poisoned = s.inspectForwardedHost(vBytes)
 
-	case httpplan.TrustHeaderRouteOverride:
+	case plans.TrustHeaderRouteOverride:
 		score = 0.95
 		s.trust |= HTTPTrustRouteOverride
 		// Alert if overriding to a different target than the request line, or carrying path traversal / null / encoded slash.
@@ -704,7 +693,7 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind httpplan.TrustHeaderKin
 			poisoned = true
 		}
 
-	case httpplan.TrustHeaderMethodOverride:
+	case plans.TrustHeaderMethodOverride:
 		s.trust |= HTTPTrustRouteOverride
 		score = 0.85
 		vTrim := trimASCIISpaceBytes(vBytes)
@@ -723,8 +712,8 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind httpplan.TrustHeaderKin
 	return score
 }
 
-func (s *httpWireIntegrityState) checkOriginIPConsistency(kind httpplan.TrustHeaderKind, firstHop parsedTrustIP, poisoned bool, score *float64) bool {
-	if kind == httpplan.TrustHeaderIPChain {
+func (s *httpWireIntegrityState) checkOriginIPConsistency(kind plans.TrustHeaderKind, firstHop parsedTrustIP, poisoned bool, score *float64) bool {
+	if kind == plans.TrustHeaderIPChain {
 		if s.xffCount > 1 && s.xffFirstScope != ipScopeUnknown && s.xffFirstScope != firstHop.scope &&
 			(s.xffFirstScope == ipScopeLoopback || firstHop.scope == ipScopeLoopback ||
 				s.xffFirstScope == ipScopePrivate && firstHop.scope == ipScopePublic ||
@@ -738,7 +727,7 @@ func (s *httpWireIntegrityState) checkOriginIPConsistency(kind httpplan.TrustHea
 			s.xffFirstScope = firstHop.scope
 		}
 	}
-	if kind == httpplan.TrustHeaderSingleIP {
+	if kind == plans.TrustHeaderSingleIP {
 		if s.seenSingleIP && s.firstSingleIP != firstHop.addr {
 			// Two authoritative single-IP proxy headers (e.g., X-Real-IP vs CF-Connecting-IP / True-Client-IP) disagree!
 			// Note: allow Public + Private only when X-Real-IP holds local LB IP? No: X-Real-IP, True-Client-IP,
@@ -907,7 +896,7 @@ func (s *httpWireIntegrityState) inspectRFC7239Forwarded(vBytes []byte, untruste
 		}
 	}
 	if sawFirstFor && firstFor.valid && !firstFor.placeholder {
-		poisoned = s.checkOriginIPConsistency(httpplan.TrustHeaderIPChain, firstFor, poisoned, &score)
+		poisoned = s.checkOriginIPConsistency(plans.TrustHeaderIPChain, firstFor, poisoned, &score)
 	}
 	return score, poisoned
 }
@@ -1121,8 +1110,4 @@ func hasHTTPRequestLineAtStart(line []byte) bool {
 		reqRest = reqRest[:nl]
 	}
 	return findByteSeq(reqRest, http1ProtoMarker) >= 0
-}
-
-func isForbiddenChunkTrailerKey(key []byte) bool {
-	return forbiddenTrailer(httpplan.RequestHeaderPlan().Identify(key).ID)
 }

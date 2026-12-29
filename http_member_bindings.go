@@ -17,6 +17,7 @@ type jsonMemberBindings struct {
 	escaped, decoded, visual bool
 	mixed                    [morpheme.MaxVerifySpanBytes]byte
 	mixedLen                 int
+	plain                    [morpheme.MaxSymbolSlots]int
 	replacement              int // one-based field ordinal
 }
 
@@ -96,15 +97,45 @@ func (s *jsonMemberBindings) scalar(scope int, g *jsonGrammar, value []byte, quo
 		}
 	}
 	var r morpheme.MemberComparison
+	index := -1
 	decoded := s.escaped || quoted && g.keyEscape
 	if quoted && len(value) == 0 {
 		r = s.table.CompareType(scope, name, kind, decoded)
 	} else {
-		r = s.table.Compare(scope, name, mixed, kind, value, decoded)
+		r, index = s.table.CompareIndexed(scope, name, mixed, kind, value, decoded)
+		// A plain text overwrite is contextual evidence of disagreement
+		// between first- and last-value readers. Track it until the object
+		// is closed. Structural, decoded and type conflicts remain independent.
+		if index >= 0 && quoted && !r.Decoded {
+			if r.Relation == morpheme.ValRelEqual {
+				s.plain[index] = 0
+			}
+			if r.Relation == morpheme.ValRelNotEqual {
+				s.plain[index] = slot + 1
+			}
+			return
+		}
 	}
 	if r.Relation == morpheme.ValRelNotEqual || r.VisualConflict && s.replacement == 0 {
 		s.replacement = slot + 1
 		s.decoded, s.visual = r.Decoded, r.VisualConflict
+	}
+}
+
+// Commit only independently established differences. A later matching
+// value in another scope has a different table slot and cannot cancel one.
+func (s *jsonMemberBindings) finish() {
+	if s.replacement != 0 && !s.visual {
+		return
+	}
+	first := 0
+	for _, v := range s.plain {
+		if v != 0 && (first == 0 || first > v) {
+			first = v
+		}
+	}
+	if first > 0 {
+		s.replacement, s.decoded, s.visual = first, false, false
 	}
 }
 

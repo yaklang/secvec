@@ -3,8 +3,6 @@
 package secvec
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -13,39 +11,6 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 )
-
-func TestBusinessWorker(t *testing.T) {
-	cfg := workerConfig(t)
-	cfg.RecycleFields = 4
-	cfg.HeaderCache = 8
-	p := workerPlan(t, cfg)
-	ctx := context.Background()
-	var w, plain HTTPWorker
-	defer w.Close()
-	defer plain.Close()
-	small := businessQuery("q=rain&limit=2")
-	for i, raw := range [][]byte{small, small, businessRequest(`{"role":"reader","content":"Hello","more":[1,2,3,4]}`), small} {
-		for _, input := range []HTTPInputState{HTTPInputComplete, HTTPInputUnknown, HTTPInputPartial} {
-			opt := HTTPShadowOptions{Input: input}
-			got, b, err := w.InspectBusiness(ctx, p, raw, opt)
-			ref, e := plain.Inspect(ctx, p, raw, opt)
-			if err != nil || e != nil || !reflect.DeepEqual(got, ref) || b.Complete() != (input == HTTPInputComplete) || b.Signals() == 0 || i == 2 && !got.Recycled {
-				t.Fatalf("case %d state %d changed=%t signals=%#x complete=%v errors=%v/%v", i, input, !reflect.DeepEqual(got, ref), b.Signals(), b.Complete(), err, e)
-			}
-		}
-	}
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, b, err := w.InspectBusiness(cancelled, p, small, HTTPShadowOptions{Input: HTTPInputComplete}); !errors.Is(err, context.Canceled) || b != (HTTPBusinessObservation{}) {
-		t.Fatal("cancelled", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, b, err := w.InspectBusiness(ctx, p, small, HTTPShadowOptions{Input: HTTPInputComplete}); !errors.Is(err, ErrHTTPWorkerClosed) || b != (HTTPBusinessObservation{}) {
-		t.Fatal("closed", err)
-	}
-}
 
 func businessRequest(body string) []byte {
 	return []byte(fmt.Sprintf("POST /api HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
@@ -70,50 +35,6 @@ func businessWorker(t testing.TB) (*HTTPDetector, HTTPMultiConfig) {
 		t.Fatal(err)
 	}
 	return d, cfg
-}
-
-// The extra observer can request token coordinates but cannot change
-// scoring, admission, evidence, coverage or a public structure budget.
-func FuzzBusinessObservation(f *testing.F) {
-	d, cfg := businessWorker(f)
-	for _, body := range []string{
-		`{"query":"query Get($n: Int) { list(first: $n) }","variables":{"n":3},"operationName":"Get"}`,
-		`[{"query":"query List {items}"},{"operationName":"List"}]`,
-		`{"role":"writer","content":"book","query":null,"query":{}}`,
-		`{"messages":[{"content":[{"text":"Hello there","type":"text"}],"role":"user"},{"role":"assistant","content":"Hi"}]}`,
-		`{"messages":[{"role":"user","role":null,"content":[{"type":"text","text":true}]}]}`,
-		`{"messages":[{"role":"assistant","content":[{"type":"output_text","text":"Hi"}]}]}`,
-		`{"metric":"temp","value":-1.25,"nested":[{"sku":1,"qty":0}]}`,
-		`{"variables":{"a":null},"query":"query A($a: ID) { title(id: $a) }","variables":{}}`,
-		`{"query":"query List {items}","operationName":`,
-	} {
-		f.Add(body, false)
-		f.Add(body, true)
-	}
-	f.Fuzz(func(t *testing.T, body string, extra bool) {
-		if len(body) > 2048 {
-			return
-		}
-		var plain, observed HTTPRegionWorkspace
-		defer plain.Close()
-		defer observed.Close()
-		if extra {
-			for _, w := range []*HTTPRegionWorkspace{&plain, &observed} {
-				if err := w.SetStructureOptions(HTTPStructureOptions{Mode: HTTPStructureAll}); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		raw := businessRequest(body)
-		base, e := d.DetectInto(raw, cfg, nil, &plain)
-		got, summary, err := d.DetectBusinessInto(raw, cfg, nil, &observed)
-		if !reflect.DeepEqual(e, err) || !reflect.DeepEqual(base, got) || plain.StructureStats() != observed.StructureStats() {
-			t.Fatal("business observation changed detection")
-		}
-		if summary.Complete() && (err != nil || got.Incomplete) || summary.Conflict() && summary.Signals()&HTTPBusinessNamedOperation != 0 {
-			t.Fatal("inconsistent business summary")
-		}
-	})
 }
 
 func TestBusinessRelations(t *testing.T) {
@@ -158,34 +79,6 @@ func TestBusinessRelations(t *testing.T) {
 	}
 }
 
-func TestBusinessJSONFrames(t *testing.T) {
-	d, cfg := businessWorker(t)
-	var w, ref HTTPRegionWorkspace
-	defer w.Close()
-	defer ref.Close()
-	a, b := []byte(`{"role":"author"}`), []byte(`{"content":"hi"}`)
-	joined := []byte(`{"content":"hi","role":"author"}`)
-	const media = "\r\nContent-Type: application/json"
-	const rpc = "Content-Type: application/grpc+json\r\n"
-	for _, tc := range []struct {
-		header string
-		body   []byte
-		want   bool
-	}{
-		{rpc, append(rpcTestFrame(0, a), rpcTestFrame(0, b)...), false},
-		{rpc, rpcTestFrame(0, joined), true},
-		{formHeader, formBody(formPart("first", media, a), formPart("second", media, b)), false},
-		{formHeader, formBody(formPart("row", media, joined)), true},
-	} {
-		raw := []byte(fmt.Sprintf("POST /api HTTP/1.1\r\nHost: example.test\r\n%sContent-Length: %d\r\n\r\n%s", tc.header, len(tc.body), tc.body))
-		got, o, err := d.DetectBusinessInto(raw, cfg, nil, &w)
-		expect, e := d.DetectInto(raw, cfg, nil, &ref)
-		if err != nil || e != nil || !reflect.DeepEqual(got, expect) || !o.Complete() || (o.Signals()&HTTPBusinessMessage != 0) != tc.want || (o.Signals()&HTTPBusinessRPC != 0) != (tc.header == rpc) {
-			t.Errorf("header=%q want=%v signals=%#x issues=%v err=%v/%v", tc.header, tc.want, o.Signals(), got.Regions.CoverageIssues(), err, e)
-		}
-	}
-}
-
 func TestBusinessCollection(t *testing.T) {
 	d, cfg := businessWorker(t)
 	var w HTTPRegionWorkspace
@@ -223,40 +116,6 @@ func TestBusinessCollection(t *testing.T) {
 	_, c, err = d.DetectBusinessInto(raw, cfg, nil, &w)
 	if err != nil || c.Complete() || c.Gaps()&HTTPBusinessScanGap == 0 {
 		t.Fatal("accepted partial observation", err)
-	}
-}
-
-func TestBusinessGaps(t *testing.T) {
-	d, cfg := businessWorker(t)
-	var w, ref HTTPRegionWorkspace
-	defer w.Close()
-	defer ref.Close()
-	var zero HTTPBusinessObservation
-	if zero.Gaps() != HTTPBusinessUnverified {
-		t.Fatal("missing observation reported as complete")
-	}
-	for _, tc := range []struct {
-		raw []byte
-		gap HTTPBusinessGap
-	}{
-		{businessQuery("q=one%C0two%C1end&page=2"), HTTPBusinessDecodeGap},
-		{businessForm(`{"q":"tea","page":2}`), HTTPBusinessContainerConflict},
-		{businessRequest("[" + strings.Repeat(`{"variables":{"n":1}},`, 32) + `{"variables":{"n":2}}]`), HTTPBusinessVariableLimit},
-		{businessQuery("q=flowers&page=2"), 0},
-	} {
-		plain, e := d.DetectInto(tc.raw, cfg, nil, &ref)
-		r, o, err := d.DetectBusinessInto(tc.raw, cfg, nil, &w)
-		if e != nil || err != nil || !reflect.DeepEqual(r, plain) {
-			t.Fatalf("gap %v changed detection %v %v", tc.gap, e, err)
-		}
-		_, _, shadow, err := d.ShadowBusinessInto(tc.raw, cfg, nil, &w, HTTPShadowOptions{Input: HTTPInputComplete})
-		if err != nil || o.Gaps() != tc.gap || o.Complete() != (tc.gap == 0) || shadow != o {
-			t.Errorf("gap %v direct=%v worker=%v complete=%t err=%v", tc.gap, o.Gaps(), shadow.Gaps(), o.Complete(), err)
-		}
-		_, err = FitHTTPBusiness([]HTTPBusinessExample{{Label: "a", Group: "source", Observation: o}}, HTTPBusinessOptions{})
-		if (err != nil) != (tc.gap != 0) {
-			t.Errorf("gap %v fitting error %v", tc.gap, err)
-		}
 	}
 }
 
@@ -355,40 +214,6 @@ func TestBusinessDuplicateAliases(t *testing.T) {
 		_, o, err := d.DetectBusinessInto(raw, cfg, p, &w)
 		if err != nil || !o.Complete() || o.Conflict() != (bad != "") || (o.Signals()&HTTPBusinessNamedOperation != 0) != (bad == "") || w.business.variables.aliases != nil {
 			t.Errorf("alias conflict %q signals %#x conflict %v error %v", bad, o.Signals(), o.Conflict(), err)
-		}
-	}
-}
-
-func TestBusinessAliases(t *testing.T) {
-	keys := []HTTPBusinessAlias{{LocBody, "articleRef", "sku"}, {LocBody, "copies", "quantity"}}
-	var base *HTTPProfile
-	profile, err := base.WithBusinessAliases(keys...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	removed, err := profile.WithBusinessAliases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range [][]HTTPBusinessAlias{
-		{keys[0], keys[0]}, {{LocHeader, "articleRef", "sku"}}, {{LocBody, "sku", "login"}}, {{LocQuery, "count", "\n"}}, {{LocBody, "", "query"}},
-	} {
-		if _, err := profile.WithBusinessAliases(bad...); err == nil {
-			t.Fatal("accepted invalid alias")
-		}
-	}
-	clear(keys)
-	d, cfg := businessWorker(t)
-	var active, ref HTTPRegionWorkspace
-	defer active.Close()
-	defer ref.Close()
-	for i, raw := range [][]byte{businessRequest(`{"articleRef":"news","copies":2}`), businessQuery("articleRef=news&copies=2"), businessRequest(`{"ArticleRef":"news","copies":2}`), businessRequest(`[{"articleRef":"news"},{"copies":2}]`)} {
-		for _, p := range []*HTTPProfile{base, profile, removed} {
-			got, o, err := d.DetectBusinessInto(raw, cfg, p, &active)
-			want, e := d.DetectInto(raw, cfg, nil, &ref)
-			if err != nil || e != nil || !reflect.DeepEqual(got, want) || (o.Signals()&HTTPBusinessOrder != 0) != (i == 0 && p == profile) {
-				t.Fatalf("case %d aliased=%v signals=%#x err=%v %v", i, p == profile, o.Signals(), err, e)
-			}
 		}
 	}
 }

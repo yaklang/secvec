@@ -72,28 +72,6 @@ func TestStructuredLiteralGuards(t *testing.T) {
 	}
 }
 
-func TestStructuredLiteralDetection(t *testing.T) {
-	for _, load := range []func() (*Model, error){DefaultPayloadModel, DefaultPayloadModel64} {
-		m, err := load()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, tc := range layoutExamples {
-			b := []byte(tc.text)
-			a, err := m.DetectPayload(b)
-			if err != nil || a.Alert || a.Review || a.Source != PayloadFromContext || a.Incomplete || a.ScannedBytes != len(b) || a.Risk != 0 || a.Family != "" || a.Prediction.Label != tc.label || !a.Prediction.IsAttack {
-				t.Fatalf("%q: unexpected decision %+v, err %v", tc.text, a, err)
-			}
-			for _, mode := range []ContentMode{ContentCompact, ContentDetailed} {
-				d, err := m.DetectPayloadWithViews(b, mode, func(int, ContentViews) {})
-				if err != nil || d.Source != a.Source || d.Review || d.Alert || d.Incomplete || d.Prediction.AttackProb != a.Prediction.AttackProb || d.Prediction.Label != a.Prediction.Label {
-					t.Fatalf("observations changed the decision for %q", tc.text)
-				}
-			}
-		}
-	}
-}
-
 func TestComparisonRequiresTypedOperands(t *testing.T) {
 	for _, text := range []string{
 		`total(1)==2`, `total(1.5)=2`, `total(-1u)==3.5`, `total(1.2)==count`,

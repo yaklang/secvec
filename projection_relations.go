@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // A relation uses the lane's own half-open coordinates. Attribute
 // registers alone are in transport space; translate the joined interval
@@ -20,15 +23,8 @@ func (r trackRelations) span(id ragel.ChainID) (payloadSpan, bool) {
 }
 
 func (r trackRelations) attribute(regs *payloadRegIDs, total int) (start, end int) {
-	end = int(r.a.Register(r.tr, regs.attributeEnd))
-	if end == 0 {
-		return 0, 0
-	}
-	start = int(r.a.Register(r.tr, regs.attributeStart))
-	if start < 0 || start >= end || end > total || r.a.FenceTransitions(r.tr) != 0 {
-		return 0, 0
-	}
-	return start, end
+	attributes := vecplan.AttributeRegisters{Start: regs.attributeStart, End: regs.attributeEnd}
+	return attributes.RawSpan(r.a, r.tr, total)
 }
 
 // A compact markup fragment can have the same statistics as minified

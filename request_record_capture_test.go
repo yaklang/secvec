@@ -37,7 +37,7 @@ func TestRequestCaptureAgreement(t *testing.T) {
 			}
 			for i := 0; i < want.Lines; i++ {
 				h, w := c.Line(f.fields[:], i), &lines[i]
-				if h.HeaderEvent != w.HeaderEvent || h.ValueClass != w.ValueClass || h.Parameter != w.Parameter {
+				if h.PropertyEvent != w.PropertyEvent || h.ValueClass != w.ValueClass || h.Parameter != w.Parameter {
 					t.Fatalf("different field %d for %q", i, raw)
 				}
 			}
