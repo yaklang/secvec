@@ -11,8 +11,13 @@ import (
 // are declared at the physical producer, before string ownership changes.
 // Equal lengths are insufficient to turn a value into its enclosing pair.
 type parameterKeys struct {
+	sequence         ragel.GramSequence
+	large            bool
+	delayed          fieldKeyRows
+	delayedSource    []keyOrigin
+	framed, failed   int
 	columns          fieldKeyRows
-	whole            []bool
+	sources          []keyOrigin
 	shared, separate int
 }
 
@@ -20,7 +25,14 @@ var parameterKeysPool = sync.Pool{New: func() any { return new(parameterKeys) }}
 
 func (k *parameterKeys) begin() {
 	k.columns.reset(0)
-	k.whole = k.whole[:0]
+	if k.large {
+		k.sequence = ragel.GramSequence{}
+		k.large = false
+	}
+	k.delayed.reset(0)
+	k.delayedSource = k.delayedSource[:0]
+	k.framed, k.failed = 0, 0
+	k.sources = k.sources[:0]
 	k.shared, k.separate = 0, 0
 }
 func (k *parameterKeys) release() {
@@ -33,19 +45,19 @@ func (k *parameterKeys) release() {
 
 func (k *parameterKeys) register(whole bool) {
 	k.columns.rows = append(k.columns.rows, nil)
-	k.whole = append(k.whole, whole)
+	k.sources = append(k.sources, keySource(whole))
 }
 
 func (k *parameterKeys) insert(i int) {
-	k.whole[len(k.whole)-1] = true
-	moveLastTo(k.whole, i)
+	k.sources[len(k.sources)-1] = keyOnOperand
+	moveLastTo(k.sources, i)
 	moveLastTo(k.columns.rows, i)
 }
 
 func (b *httpParamBatch) addWholeValue(loc ParamLocation, name, value string, source []byte) {
 	b.addBytes(loc, name, value, source)
 	if k := b.keyPlan; k != nil {
-		k.whole[len(k.whole)-1] = true
+		k.sources[len(k.sources)-1] = keyOnOperand
 	}
 }
 
@@ -66,14 +78,92 @@ func (k *parameterKeys) commit(i int, o ragel.FlowOutput) bool {
 // of the spelling used for embedding. Submit each exactly once before
 // scoring. Overflow promotion appends slots in wire order.
 func (k *parameterKeys) complete(params []ParamSlot) {
-	for len(k.whole) < len(params) {
+	for len(k.sources) < len(params) {
 		k.register(false)
+		k.sources[len(k.sources)-1] = keyMissing
+		k.failed++
 	}
 	for i := range params {
-		if k.whole[i] || k.columns.rows[i] != nil || len(params[i].Value) == 0 {
+		if k.sources[i] != keyIndependent && k.columns.rows[i] == nil && len(params[i].Value) > 0 {
+			markUnavailable(params[i].Vec[:])
+			markUnavailable(params[i].Vec2x[:])
+		}
+		if k.sources[i] != keyIndependent || k.columns.rows[i] != nil || len(params[i].Value) == 0 {
 			continue
 		}
 		k.columns.acquire(i, params[i].Value)
 		k.separate++
 	}
+}
+
+// Capture the public value before substitutions. Its lexical spelling can
+// differ from both the model operand and the request's joined assignment.
+// Overflow candidates are compacted in a different namespace.
+func (b *httpParamBatch) valueKeys(f *ragel.FieldFacts, start, end int, over bool) {
+	k := b.keyPlan
+	if k == nil || start == end {
+		return
+	}
+	var keys vecplan.LexicalKeys
+	count, st, present := k.sequence.Read(f.Role, start, end, keys.Index[:])
+	a := &k.columns
+	sources := k.sources
+	if over {
+		a = &k.delayed
+		sources = k.delayedSource
+	}
+	i := len(a.rows) - 1
+	// A bound source is never submitted a second time, even on an invalid
+	// commitment. The explicit unavailable state propagates to the model.
+	sources[i] = keyCommitted
+	if !present || st != 0 || f.RawStart != start || f.RawEnd != end {
+		k.failed++
+		b.stats.mark(HTTPFieldDecodeLimit)
+		b.pool.unavailable = true
+		sources[i] = keyMissing
+		return
+	}
+	a.put(i, keys.Index[:count])
+	k.framed++
+}
+
+func (k *parameterKeys) delay(whole bool) {
+	k.delayed.rows = append(k.delayed.rows, nil)
+	k.delayedSource = append(k.delayedSource, keySource(whole))
+}
+
+func (k *parameterKeys) expand() {
+	k.sources = append(k.sources, k.delayedSource...)
+	k.columns.rows = append(k.columns.rows, k.delayed.rows...)
+}
+
+func (k *parameterKeys) promote(from, to int) {
+	k.columns.rows[to] = k.columns.rows[from]
+	k.sources[to] = k.sources[from]
+}
+
+func (k *parameterKeys) trim(n int) {
+	clear(k.columns.rows[n:])
+	k.columns.rows = k.columns.rows[:n]
+	k.sources = k.sources[:n]
+}
+
+type keyOrigin uint8
+
+const (
+	keyIndependent keyOrigin = iota
+	keyOnOperand
+	keyCommitted
+	keyMissing
+)
+
+func keySource(whole bool) keyOrigin {
+	if whole {
+		return keyOnOperand
+	}
+	return keyIndependent
+}
+func (k *parameterKeys) sequenceFor(n int) *ragel.GramSequence {
+	k.large = k.large || n > 32768
+	return &k.sequence
 }

@@ -5,6 +5,7 @@ import (
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 const (
@@ -60,6 +61,13 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.stats.mark(HTTPFieldDecodeLimit)
 		return 0, false
 	}
+	if k := pb.keyPlan; k != nil {
+		if err := projections.SubscribeValueKeys(vecplan.LexicalKeyPlan(), len(raw), k.sequenceFor(len(raw))); err != nil {
+			pb.stats.mark(HTTPFieldDecodeLimit)
+			pb.pool.unavailable = true
+			return 0, false
+		}
+	}
 	var item ragel.ListEvent
 	for cur.Next(&item, names, pb.regions == nil && pb.cookies >= limit) {
 		key, val := projections.Fields()
@@ -106,6 +114,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			if over {
 				if pb.reserveOverflow(LocCookie, len(k)+len(value), embed) {
 					pb.addOverflow(LocCookie, reqSliceString(reqBase, reqStr, k), reqSliceString(reqBase, reqStr, value), embed)
+					pb.valueKeys(val, base+item.Equal+1, base+item.End, true)
 					pb.current.formPlus = false
 				}
 				continue
@@ -145,6 +154,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.current.protocolID = item.ValueID
 		ordinal := len(pb.slots)
 		pb.addBytes(LocCookie, name, reqSliceString(reqBase, reqStr, value), embed)
+		pb.valueKeys(val, base+item.Equal+1, base+item.End, false)
 		if !item.NameMatch {
 			pb.saveField(ordinal, base+item.Equal+1, val)
 		}

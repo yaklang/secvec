@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
 import (
 	"bytes"
 	"fmt"
@@ -30,6 +32,9 @@ func TestHTTPSubscribedParameterKeys(t *testing.T) {
 			if !reflect.DeepEqual(f, want) {
 				t.Fatal("subscribing to lexical keys changed the public dissection")
 			}
+			if subscribed.failed != 0 || (id == 0 || id == 1 || id == 3) && subscribed.framed == 0 {
+				t.Fatalf("framed=%d failed=%d", subscribed.framed, subscribed.failed)
+			}
 			if id == 0 && subscribed.shared == 0 {
 				t.Fatal("default dissection did not deliver any joint key rows")
 			}
@@ -42,7 +47,7 @@ func TestHTTPSubscribedParameterKeys(t *testing.T) {
 				var ref vecplan.LexicalKeys
 				ref.Collect([]byte(p.Value))
 				if (got == nil) != (len(p.Value) == 0) || !slices.Equal(got, ref.Index[:ref.Count]) {
-					t.Fatalf("slot %d %s shared=%t want=%d have=%d", i, p.Location, subscribed.whole[i], ref.Count, len(got))
+					t.Fatalf("slot %d %s shared=%t want=%d have=%d", i, p.Location, subscribed.sources[i] == keyOnOperand, ref.Count, len(got))
 				}
 			}
 		})
@@ -66,5 +71,18 @@ func TestHTTPSubscribedValueOwnership(t *testing.T) {
 	k.complete([]ParamSlot{{Value: "/path"}, {Value: "aaaaaaaa"}, {Value: "bbbbbbbb"}})
 	if k.separate != 1 || slices.Equal(k.columns.rows[1], k.columns.rows[2]) {
 		t.Fatal("view identity lost")
+	}
+}
+
+func TestHTTPSubscribedMissingSource(t *testing.T) {
+	var k parameterKeys
+	b := httpParamBatch{keyPlan: &k}
+	b.init()
+	b.addBytes(LocQuery, "n", "value", []byte("value"))
+	b.valueKeys(&ragel.FieldFacts{}, 2, 7, false)
+	rows := []ParamSlot{{Value: "value"}}
+	k.complete(rows)
+	if k.failed != 1 || k.separate != 0 || k.sources[0] != keyMissing || k.columns.rows[0] != nil || !unavailablePayload(rows[0].Vec2x[:]) {
+		t.Fatal("failed subscription was reconstructed from source bytes")
 	}
 }

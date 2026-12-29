@@ -113,7 +113,7 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 	c := s.column
 	c.ready, c.hasSelection, c.relate = false, false, b.views != nil
 	c.keys = nil
-	if b.keyPlan != nil && i < len(b.keyPlan.whole) && b.keyPlan.whole[i] {
+	if b.keyPlan != nil && i < len(b.keyPlan.sources) && b.keyPlan.sources[i] == keyOnOperand {
 		c.keys, c.index = b.keyPlan, i
 	}
 	err := c.read(b.rawSlices[i])

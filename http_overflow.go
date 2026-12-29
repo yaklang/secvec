@@ -72,9 +72,15 @@ func (b *httpParamBatch) addOverflow(loc ParamLocation, name, value string, raw 
 	meta.sameRawValue = len(value) > 0 && len(value) == len(raw) && unsafe.StringData(value) == unsafe.SliceData(raw)
 	meta.prePairEq = meta.component == httpPair && len(raw) == len(name)+1+len(value) && len(name) > 0 && len(value) > 0 && raw[len(name)] == '='
 	b.overflow = append(b.overflow, overflowField{loc, name, value, raw, meta})
+	if k := b.keyPlan; k != nil {
+		k.delay(meta.sameRawValue)
+	}
 }
 
 func (b *httpParamBatch) prepareOverflow() {
+	if k := b.keyPlan; k != nil {
+		k.expand()
+	}
 	for i := range b.overflow {
 		f := &b.overflow[i]
 		b.rawSlices = append(b.rawSlices, f.raw)
@@ -123,10 +129,16 @@ func (b *httpParamBatch) finishOverflow(vecs []PVec2x) {
 			}
 			// Wire order guarantees the destination is never ahead of the source.
 			b.pool.promote(i, len(b.slots))
+			if k := b.keyPlan; k != nil {
+				k.promote(n+i, len(b.slots))
+			}
 			vecs[len(b.slots)] = vecs[n+i]
 			b.slots = append(b.slots, httpParamRef{f.loc, f.name, f.value})
 			break
 		}
+	}
+	if k := b.keyPlan; k != nil {
+		k.trim(len(b.slots))
 	}
 	b.stats.SummarizedFields = len(b.overflow) - (len(b.slots) - n)
 	if b.views != nil {
