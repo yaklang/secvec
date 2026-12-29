@@ -66,8 +66,8 @@ func EmbedPayload4xString(s string) PVec4x {
 	return EmbedPayload4x([]byte(s))
 }
 
-// Document and HTTP analysis retain segment methods until their evidence
-// consumers switch. Standalone embeddings have no segment evaluator.
+// Detection still has segment-specific evidence consumers. Batch, document
+// and parameter embeddings do not enter this evaluator.
 type payloadProjection struct{}
 
 var fullProjection payloadProjection
@@ -87,12 +87,6 @@ func EmbedPayload2x(raw []byte) PVec2x {
 	return EmbedPayloadWithProfile(raw, SensitivityBalanced)
 }
 
-type batchSegItem struct {
-	idx        int
-	unclosedQ  bool
-	bracketImb int
-}
-
 // EmbedPayload2xBatch computes 128-dimensional PVec2x vectors for a batch of standalone payloads
 // under SensitivityBalanced, reusing one field cursor for the entire batch.
 // Each input commits its own statistics and action state before the next row.
@@ -108,153 +102,6 @@ func EmbedPayload2xBatch(inputs [][]byte, out []PVec2x) []PVec2x {
 // bit-identical to EmbedPayloadWithProfile on each independent input.
 func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile, out []PVec2x) []PVec2x {
 	return projectRows(inputs, profile, out, func(v PVec2x) PVec2x { return v })
-}
-
-func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec2x, owned *embedBatchWorkspace, httpBatch *httpParamBatch) []PVec2x {
-	n := len(inputs)
-	if n == 0 {
-		if out == nil {
-			return nil
-		}
-		return out[:0]
-	}
-	var dst []PVec2x
-	if cap(out) >= n {
-		dst = out[:n]
-	} else {
-		dst = make([]PVec2x, n)
-	}
-
-	// The HTTP consumer still has separate committed slots and relation
-	// metadata. The standalone embedding API never enters this adapter.
-
-	var (
-		eng        *payloadRulesEngine
-		bws        = owned
-		shortData  [embedBatchChunk][]byte
-		shortItems [embedBatchChunk]batchSegItem
-		shortCnt   int
-		midData    [embedBatchChunk][]byte
-		midItems   [embedBatchChunk]batchSegItem
-		midCnt     int
-	)
-	flushChunk := func(chunkData [][]byte, chunkItems []batchSegItem, skipSubs uint64) {
-		cnt := len(chunkData)
-		if cnt == 0 {
-			return
-		}
-		httpBatch.stats.PayloadBatches++
-		httpBatch.stats.BatchedFields += cnt
-		bws.ensure(eng, cnt)
-		opts := ragel.StreamOptions{
-			EnableInlineDecode:    true,
-			MaxDecodeBytes:        8192,
-			EnableBase64Peek:      true,
-			CollectMorphology:     true,
-			RoleLUT:               &syntaxRoleLUT,
-			EnableWindowEntropy:   true,
-			EnableSketch12:        true,
-			EnableMorpheme:        true,
-			SkipSubMachines:       skipSubs,
-			SkipLegacyMaterialize: true,
-			NarrowingText:         ghostNarrowText,
-			NarrowingMask:         ghostNarrowMask,
-		}
-		_ = eng.prog.ScanStreamBatch(chunkData, 0, opts, bws.scPtrs[:cnt])
-		for k := 0; k < cnt; k++ {
-			ws := bws.ws[k]
-			if httpBatch.views != nil {
-				httpBatch.views.fields[chunkItems[k].idx].capture(ws.sc.ViewRelation())
-			}
-			raw := chunkData[k]
-			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
-			var sum segmentSummary
-			_ = summarizePreScannedSegment(eng, ws, raw, sp, 0, &sum)
-			v2 := fullProjection.evaluatePreScannedSegmentVector(
-				eng, ws, raw, raw, sp, profile,
-				chunkItems[k].unclosedQ, chunkItems[k].bracketImb,
-				true, false, &sum,
-			)
-			finalizeSingleSegmentGenre(&v2, &sum, profile)
-			dst[chunkItems[k].idx] = v2
-		}
-	}
-
-	committed := 0
-	for i := 0; i < n; i++ {
-		httpBatch.stats.InputFields++
-		if committed < len(httpBatch.projectedSlots) && httpBatch.projectedSlots[committed] == i {
-			f := &httpBatch.committed[committed]
-			committed++
-			width := f.End - f.Start
-			httpBatch.stats.ProjectedFields++
-			httpBatch.stats.ProjectedBytes += width
-			httpBatch.stats.PayloadBytes += width
-			if httpBatch.views != nil {
-				httpBatch.views.fields[i].capture(f.Relation)
-			}
-			var row PVec2x
-			src := f.ModelPrefix()
-			copy(row[:len(src)], src[:])
-			dst[i] = row
-			continue
-		}
-		httpBatch.stats.PayloadBytes += len(inputs[i])
-		raw := inputs[i]
-		if len(raw) == 0 {
-			dst[i] = PVec2x{}
-			continue
-		}
-		if t := readTerminal(raw); t.admitted {
-			dst[i] = t.project(false)
-			continue
-		}
-		if eng == nil {
-			eng = getRulesEngine()
-		}
-		if len(raw) <= singleSegmentFastThreshold {
-			hasFences, unclosedQ, bImb, _ := fastInspectShortSegment(raw)
-			if !hasFences {
-				if len(raw) <= 512 {
-					shortData[shortCnt] = raw
-					shortItems[shortCnt] = batchSegItem{idx: i, unclosedQ: unclosedQ, bracketImb: bImb}
-					shortCnt++
-					if shortCnt == embedBatchChunk {
-						skipShort := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
-						flushChunk(shortData[:shortCnt], shortItems[:shortCnt], skipShort)
-						shortCnt = 0
-					}
-				} else {
-					midData[midCnt] = raw
-					midItems[midCnt] = batchSegItem{idx: i, unclosedQ: unclosedQ, bracketImb: bImb}
-					midCnt++
-					if midCnt == embedBatchChunk {
-						skipMid := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog) |
-							(uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
-						flushChunk(midData[:midCnt], midItems[:midCnt], skipMid)
-						midCnt = 0
-					}
-				}
-				continue
-			}
-		}
-		httpBatch.stats.ScalarFields++
-		if httpBatch.views != nil {
-			httpBatch.views.fields[i].noTrack = true
-		}
-		dst[i] = payloadVector(raw, profile)
-	}
-
-	if shortCnt > 0 {
-		skipShort := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
-		flushChunk(shortData[:shortCnt], shortItems[:shortCnt], skipShort)
-	}
-	if midCnt > 0 {
-		skipMid := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog) |
-			(uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
-		flushChunk(midData[:midCnt], midItems[:midCnt], skipMid)
-	}
-	return dst
 }
 
 // EmbedPayloadBatch computes 64-dimensional PVec vectors for a batch of standalone payloads,

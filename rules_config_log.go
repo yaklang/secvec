@@ -460,7 +460,7 @@ func (id configLogEOF) OnEOF(ctx *ragel.ActionCtx) {
 			}
 			n = st.NormLen
 		}
-		if n < 24 || st.NullBytes != 0 || !st.HasAnyActiveByte(dec, &maskCfgLogCand) {
+		if n < 24 || st.ActiveNUL(dec) || !st.HasAnyActiveByte(dec, &maskCfgLogCand) {
 			return
 		}
 		if ctx.TrackLen() < 24 {

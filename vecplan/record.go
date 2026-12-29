@@ -105,7 +105,7 @@ func encodedRecords() *ragel.RadixRecords {
 	if err != nil {
 		panic(err)
 	}
-	d := &ragel.RadixRecords{Direct: 0x3fffff, MaxDirect: 16384, Views: 1<<spellingSource | 1<<spellingPercent, Records: 3, MaxEncoded: 5462, MaxExpanded: 8192, Gzip: true, Zlib: true, Decode: code}
+	d := &ragel.RadixRecords{AliasFrom: ' ', AliasTo: '+', StopPair: '-', Direct: 0x3fffff, MaxDirect: 16384, Views: 1<<spellingSource | 1<<spellingPercent | 1<<spellingSingle | 1<<spellingDouble, Records: 3, MaxEncoded: 5462, MaxExpanded: 8192, Gzip: true, Zlib: true, Decode: code}
 	d.Widths = [64]uint8{24, 0, 0, 7, 6, 5, 4, 3}
 	for _, c := range []byte(" \r\n\t") {
 		d.Ignore[c>>6] |= 1 << (c & 63)
@@ -166,21 +166,33 @@ func EncodedRecord(a ragel.FlowActions, tr ragel.TrackKind, percent bool) (Recor
 				return NoRecord, false
 			}
 		}
-		if r.Symbols < 10 {
-			continue
+		if k, ready := classifyRecord(r); !ready || k != NoRecord {
+			return k, ready
 		}
-		if x := classifyBinary(r.Decoded, true); x != NoRecord {
-			return x, true
+		if other, active := a.AlternateRecord(tr, view, i); active {
+			if k, ready := classifyRecord(other); !ready || k != NoRecord {
+				return k, ready
+			}
 		}
-		if x := classifyBinary(r.Expanded, false); x != NoRecord {
-			return x, true
-		}
-		// This model scores a declared prefix, even for a partially
-		// inflated record. An exhausted execution budget, unlike reaching
-		// the end of the prefix, cannot prove a negative.
-		if r.Status&ragel.Overflow != 0 {
-			return NoRecord, false
-		}
+	}
+	return NoRecord, true
+}
+
+func classifyRecord(r ragel.RadixRecord) (RecordKind, bool) {
+	if r.Symbols < 10 {
+		return NoRecord, true
+	}
+	if x := classifyBinary(r.Decoded, true); x != NoRecord {
+		return x, true
+	}
+	if x := classifyBinary(r.Expanded, false); x != NoRecord {
+		return x, true
+	}
+	// This model scores a declared prefix, even for a partially
+	// inflated record. An exhausted execution budget, unlike reaching
+	// the end of the prefix, cannot prove a negative.
+	if r.Status&ragel.Overflow != 0 {
+		return NoRecord, false
 	}
 	return NoRecord, true
 }
@@ -222,6 +234,10 @@ func DirectRecord(a ragel.FlowActions, tr ragel.TrackKind, percent bool) (Record
 	if percent {
 		view = spellingPercent
 	}
+	return classifyDirect(a, tr, view)
+}
+
+func classifyDirect(a ragel.FlowActions, tr ragel.TrackKind, view int) (RecordKind, bool) {
 	r, present, known := a.DirectRecord(tr, view)
 	if !known || !present {
 		return NoRecord, known

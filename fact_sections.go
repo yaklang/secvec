@@ -209,7 +209,7 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 		if !fenced {
 			init = 0
 		}
-		seg, ok := a.NextPartition(i, init)
+		seg, ok := a.NextPartitionWithLimit(i, init, encFloodSegs >= 2 && i+1 < numSegs)
 		if !ok || seg.Status() != 0 {
 			return PVec2x{}, projector.NeedSegment
 		}
@@ -260,7 +260,7 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 			endCtx := view.FinalContext()
 			hasFence := init&ragel.CtxCodeFenceMask != 0 || fenced || segHasFence
 			segIsDense := !hasFence && (segOpHits >= 20 && m >= 1280 || segOpHits >= 14 && m >= 640 && segOpHits*64 >= m)
-			segIsEncFlood := m >= 1024 && (st.URLEncBytes*3 >= m || st.HexUniEsc >= 32 || st.HTMLEntCount >= 32)
+			segIsEncFlood := seg.ReducedLimit() || m >= 1024 && (st.URLEncBytes*3 >= m || st.HexUniEsc >= 32 || st.HTMLEntCount >= 32)
 			if segHasFence {
 				anySpanFenced = true
 			}

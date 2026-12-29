@@ -54,3 +54,13 @@ func LocalWindow(end ragel.RegID) *ragel.FlowWindowSpec {
 		MaxDecodeBytes: 8192,
 	}
 }
+
+// ShortActions binds syntax that is defined only on short spellings.
+// Every partition measures its own length, including derived intervals.
+func ShortActions(subs ...ragel.SubMachineID) ragel.ActionLimit {
+	d := ragel.ActionLimit{Width: 512}
+	for _, id := range subs {
+		d.Mask |= 1 << id
+	}
+	return d
+}

@@ -25,7 +25,7 @@ var sections = func() *ragel.PartitionPlan {
 func DocumentIntervals() *ragel.PartitionActionsSpec {
 	return &ragel.PartitionActionsSpec{
 		Trim: " \t\r\n\v\f", EscapeSet: "%\\&", Prefixes: []string{"<", "\"><", "'><", "javascript:", "{%", "{{", "$" + "{jndi:"},
-		ShortLimit: 512, LongLimit: 1024, Continuation: '%', EncodingWidth: 3, TrimUTF8: true,
+		ShortLimit: 512, ShortEscapeScale: 6, LongLimit: 1024, Continuation: '%', EncodingWidth: 3, TrimUTF8: true,
 	}
 }
 

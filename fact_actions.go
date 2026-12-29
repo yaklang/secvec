@@ -22,6 +22,7 @@ var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 	program, ids := declaredPayload()
 	a, err := ragel.CompileFlowActions(program, ragel.FlowActionSpec{
 		Selection:  vecplan.DocumentSelection(),
+		Through:    vecplan.ShortActions(ids.subs.uriRedir, ids.subs.shortShellTail),
 		Languages:  vecplan.ContainerLanguages(byteStringPlan, containerPlan, formContainerPlan),
 		Partitions: vecplan.DocumentSections(), Intervals: vecplan.DocumentIntervals(),
 		Window:   vecplan.LocalWindow(ids.regs.scriptEnd),

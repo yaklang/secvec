@@ -30,6 +30,8 @@ const (
 	DimWeirdWhitespace       = 21
 	DimEscapeDensity         = 22
 	DimHeadTailDiverge       = 23
+	DimPrimSQLFunc           = 25
+	Dim2xSubSQLiTimeError    = 65
 	DimPrimTautology         = 26
 	TransitionDimStart       = 40
 	SketchDimStart           = 48

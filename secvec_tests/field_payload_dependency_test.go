@@ -42,7 +42,7 @@ func payloadDependencies(fset *token.FileSet, files []*ast.File) error {
 						}
 						name = id.Name + "." + name
 						pending = append(pending, name)
-					case "payloadColumn", "payloadActions", "vectorFrame", "documentProjection":
+					case "payloadColumn", "payloadActions", "vectorFrame", "documentProjection", "parameterColumn", "parameterColumns", "assignmentPool":
 						name = id.Name + "." + name
 						pending = append(pending, name)
 					default:
@@ -102,7 +102,7 @@ func payloadDependencies(fset *token.FileSet, files []*ast.File) error {
 				"ScanStream", "ScanStreamBatch", "ScanStreamRegions", "RescanViews", "projectScannedSegment",
 				"evaluatePreScannedSegmentVector", "evaluateSegmentVector", "summarizePreScannedSegment",
 				"readTerminal", "splitSegmentsInto", "focusSegment", "analyzeDocumentCore", "evalStreamedSegment", "isHighDensityEscapeSlice", "AnalyzeDocument", "sampleLargeDocument", "tightenParagraphOrRecordBounds", "tightenNeedleBounds",
-				"embedPayload2xBatch", "Upgrade2xWithWire", "newPayloadStream", "payloadStreamUsing",
+				"embedPayload2xBatch", "embedBatchWorkspace", "Upgrade2xWithWire", "newPayloadStream", "payloadStreamUsing",
 				"readView", "reduceRegion":
 				failure = fmt.Errorf("%s: %s reaches %s", fset.Position(id.Pos()), name, id.Name)
 				return false

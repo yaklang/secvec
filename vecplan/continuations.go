@@ -62,7 +62,7 @@ func (c ContainerFacts) Markup(a ragel.FlowActions, tr ragel.TrackKind) (MarkupE
 		NeedsEntity: pendingEntity(xml),
 		Directory:   c.has(conBind) && c.has(conBindColumn),
 		Unsigned:    c.token && compactMismatch(src.Radix),
-		NeedsHeader: c.token && src.Radix.Forms == 0,
+		NeedsHeader: c.token && compactUnresolved(src.Radix),
 	}
 	if c.has(conDotEscape) {
 		for _, i := range [...]int{spellingPercent, spellingSingle} {

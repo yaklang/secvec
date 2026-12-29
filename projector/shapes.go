@@ -177,6 +177,13 @@ func (p *Projection) shapes(v *ragel.ViewFacts) {
 	// balanced call also needs the local production at the same spelling.
 	switch {
 	case n <= 23 && t.RunHits == 0 && t.Forms&fieldplan.TextPhrase != 0:
+		// In this grammar the connective can satisfy only the first
+		// step of a two-step chain. Preserve that partial contribution.
+		if t.Forms&fieldplan.TextInnerConnective != 0 {
+			weight := ChainScore(0, .5)
+			p.set(DimPrimSQLFunc, weight)
+			p.set(Dim2xSubSQLiTimeError, weight)
+		}
 		if p.Vector[DimNaturalTextLike] >= .68 {
 			p.set(Dim2xSuppressProse, .94)
 		}
@@ -186,4 +193,15 @@ func (p *Projection) shapes(v *ragel.ViewFacts) {
 		return
 	}
 	p.finalize()
+}
+
+// ChainScore weights a terminal hit or the fraction of the chain committed so far.
+func ChainScore(hits uint16, depth float32) float32 {
+	if hits > 0 {
+		return Clamp(0.80 + 0.12*float64(hits))
+	}
+	if depth > 0 {
+		return depth * 0.56
+	}
+	return 0
 }

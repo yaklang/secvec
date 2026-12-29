@@ -430,9 +430,6 @@ type embedWorkspace struct {
 	cfgLogEval   configLogTrackState
 	spans        [64]SegmentSpan
 	longSpans    []SegmentSpan
-	segEvals     [64]segmentSummary
-	scores       [64]float32
-	sortedScores [64]float32
 
 	keepTypeEvidence bool
 	witness          segmentWitness
@@ -442,33 +439,6 @@ type embedWorkspace struct {
 	mathFoldCount    int
 	semanticRank     *wholePayloadRank
 	semanticObs      payloadStructureObserver
-}
-
-const embedBatchChunk = 8
-
-type embedBatchWorkspace struct {
-	program *ragel.Program
-	ws      [embedBatchChunk]*embedWorkspace
-	scPtrs  [embedBatchChunk]*ragel.Scratch
-}
-
-func (bws *embedBatchWorkspace) ensure(e *payloadRulesEngine, n int) {
-	if bws.program != e.prog {
-		*bws = embedBatchWorkspace{program: e.prog}
-	}
-	if n > embedBatchChunk {
-		n = embedBatchChunk
-	}
-	for i := 0; i < n; i++ {
-		if bws.ws[i] == nil {
-			sc, err := e.prog.NewScratch()
-			if err != nil {
-				panic(err)
-			}
-			bws.ws[i] = &embedWorkspace{sc: sc}
-			bws.scPtrs[i] = sc
-		}
-	}
 }
 
 var (

@@ -29,6 +29,9 @@ const (
 	formCtor
 	formProperty
 	formTrailer
+	formDoubleBinary
+	formFramedCall
+	formStoppedCall
 )
 const (
 	headLines = 1 << 24
@@ -59,6 +62,13 @@ func (c ContainerFacts) PercentEncoded(a ragel.FlowActions, tr ragel.TrackKind) 
 // Membership bits from separate spellings are never unioned into a record.
 func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPlan) *ragel.LanguagePlan {
 	const arg = "[a-zA-Z0-9_.]+\\r*\\n"
+	// A subsequent global also owes two complete lines. Before
+	// STOP, an unterminated global invalidates the framing even when
+	// the bytes between the operands happened to include an opcode.
+	const operand = "(?:[^c]|c" + arg + arg + ")*"
+	// An instance header invokes its pair immediately. A global header
+	// must reach a subsequent invocation before a stop can commit.
+	const frame = "[(]?(?:c" + arg + arg + operand + "[Rob]|i" + arg + arg + ")" + operand
 	const name = "[A-Za-z_$0-9\\[]+[./][A-Za-z_$0-9]+[./]"
 	var omit [4]uint64
 	for _, c := range []byte(" '+~\"\\") {
@@ -68,11 +78,10 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 	scope.End[0] = 1<<33 - 1 | 1<<'>' | 1<<'/'
 	records := encodedRecords()
 	s := ragel.LanguageSpec{
-		WordStart: formWordCall,
-		Counted:   countedClass(),
+		WordStart: formWordCall, AtStart: formFramedCall | formStoppedCall,
+		Counted: countedClass(),
 		Orders: []ragel.FormOrder{
-			{First: formWordCall, Last: formCallEnd, Coincident: true},
-			{First: formLines, Last: formCallEnd},
+			{First: formWordCall, Last: formCallEnd, Coincident: true, FirstThrough: 512},
 		},
 		Octets: octetSeries(records.Decode), After: recordContinuations(), Records: records, Scope: &scope, Radix: compactHeader(), Span: addressSpan(), Prefix: transportPrefixes(), Terms: containerMask, MaxStates: 1024, Forms: []string{
 			"[oOcC]:[+]?[0-9]{1,5}:\"",
@@ -86,6 +95,8 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 			"\"constructor\"",
 			"\"prototype\"",
 			"[\\x01-\\x10]\\x00\\x00\\x00GBMB",
+			`\\\\[xX](?:00|[0-9a-fA-F]{2}\\\\[xX][0-9a-fA-F]{2})`,
+			frame, frame + "[.]",
 		}, Views: []ragel.LanguageView{
 			{Escape: octets},
 			{Parent: spellingSingle, Escape: octets},

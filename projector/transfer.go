@@ -40,7 +40,7 @@ type Field struct {
 // comparisons across roles and projection into other models.
 func (f *Field) ModelPrefix() [Dim2xHasHTTPCtx]float32 {
 	v := f.Prefix
-	if f.Kind == TextField && f.Layers != 0 && v[DimNaturalTextLike] >= .72 {
+	if f.Kind == TextField && f.Layers != 0 && v[DimPrimSQLFunc] == 0 && v[DimNaturalTextLike] >= .72 {
 		v[DimURLEncodeDensity] *= .25
 		v[DimNestedEncodeDepth] = 0
 	}
@@ -110,9 +110,13 @@ func Compose(f *ragel.FieldFacts, dst *Field) bool {
 		p.Vector[DimURLEncodeDensity] = Clamp(float64(3*escapes) / float64(raw.Bytes) * 1.5)
 		p.Vector[DimNestedEncodeDepth] = .45
 		p.Vector[DimNaturalTextLike] = max(p.Vector[DimNaturalTextLike], d.Vector[DimNaturalTextLike])
-		if p.Vector[DimNaturalTextLike] >= .72 {
+		p.Vector[DimPrimSQLFunc] = d.Vector[DimPrimSQLFunc]
+		p.Vector[Dim2xSubSQLiTimeError] = d.Vector[Dim2xSubSQLiTimeError]
+		// The prose and clean-encoding gates are independent. Symbol
+		// density belongs to the source, not its normalized spelling.
+		nt := p.Vector[DimNaturalTextLike]
+		if nt >= .68 && p.Vector[DimSymbolDensity] < .14 || nt >= .72 && p.Vector[DimPrimSQLFunc] == 0 {
 			p.Vector[Dim2xSuppressProse] = .94
-
 		}
 		copy(p.Vector[SketchDimStart:SketchDimStart+SketchDimCount], d.Vector[SketchDimStart:SketchDimStart+SketchDimCount])
 		kind = TextField

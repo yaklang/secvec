@@ -1,0 +1,205 @@
+package secvec
+
+import (
+	"sync"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/projector"
+	"github.com/yaklang/secvec/vecplan"
+)
+
+var parameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+	a, err := standaloneActions()
+	if err != nil {
+		return nil, err
+	}
+	actions, err := a.plan.WithMinimumSource()
+	if err != nil {
+		return nil, err
+	}
+	column := vecplan.TextBinding()
+	column.Part, column.Role, column.Actions = ragel.FlowContent, flowScalar, actions
+	return ragel.CompileFlow(ragel.FlowSchema{Sources: []ragel.FlowSource{plans.PayloadSource()}, Bindings: []ragel.FlowBinding{column}, MaxFields: 1})
+})
+
+// parameterColumns submits unbound operands in wire order. A committed
+// field is transferred by slot, never mixed into an input batch. No
+// segment prescan or terminal reclassification precedes a submission.
+type parameterColumns struct {
+	column  *parameterColumn
+	pending [8]int
+	count   int
+}
+
+func (s *parameterColumns) submit(b *httpParamBatch, dst []PVec2x) []PVec2x {
+	n := len(b.rawSlices)
+	if cap(dst) < n {
+		dst = make([]PVec2x, n)
+	} else {
+		dst = dst[:n]
+	}
+	s.count = 0
+	committed := 0
+	for i, raw := range b.rawSlices {
+		b.stats.InputFields++
+		if committed < len(b.projectedSlots) && b.projectedSlots[committed] == i {
+			f := &b.committed[committed]
+			committed++
+			width := f.End - f.Start
+			b.stats.ProjectedFields++
+			b.stats.ProjectedBytes += width
+			b.stats.PayloadBytes += width
+			if b.views != nil {
+				b.views.fields[i].capture(f.Relation)
+			}
+			src := f.ModelPrefix()
+			dst[i] = PVec2x{}
+			copy(dst[i][:], src[:])
+			continue
+		}
+		b.stats.PayloadBytes += len(raw)
+		if len(raw) == 0 {
+			dst[i] = PVec2x{}
+			continue
+		}
+		if len(raw) > singleSegmentFastThreshold {
+			s.flush(b, dst)
+			b.stats.ScalarFields++
+			s.submitOne(b, dst, i)
+			continue
+		}
+		s.pending[s.count] = i
+		s.count++
+		if s.count == len(s.pending) {
+			s.flush(b, dst)
+		}
+	}
+	s.flush(b, dst)
+	return dst
+}
+
+func (s *parameterColumns) flush(b *httpParamBatch, dst []PVec2x) {
+	if s.count == 0 {
+		return
+	}
+	b.stats.PayloadBatches++
+	b.stats.BatchedFields += s.count
+	for _, i := range s.pending[:s.count] {
+		s.submitOne(b, dst, i)
+	}
+	s.count = 0
+}
+
+func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
+	if s.column == nil {
+		s.column = new(parameterColumn)
+	}
+	c := s.column
+	c.ready, c.hasSelection, c.relate = false, false, b.views != nil
+	if err := c.read(b.rawSlices[i]); err != nil || !c.ready {
+		b.stats.mark(HTTPFieldDecodeLimit)
+		b.pool.unavailable = true
+		markUnavailable(dst[i][:])
+		if b.views != nil {
+			b.views.fields[i].noTrack = true
+		}
+		return
+	}
+	dst[i] = c.public
+	if b.views != nil {
+		if c.related {
+			b.views.fields[i].capture(c.relation)
+		} else {
+			b.views.fields[i].noTrack = true
+		}
+	}
+	if c.hasSelection {
+		b.pool.selectValue(i, len(b.slots), c.selected)
+	}
+}
+
+type parameterColumn struct {
+	cursor                               ragel.FlowCursor
+	public, selected                     PVec2x
+	relation                             ragel.ViewRelation
+	ready, hasSelection, relate, related bool
+}
+
+func (c *parameterColumn) read(raw []byte) error {
+	plan, err := parameterPlan()
+	if err != nil {
+		return err
+	}
+	if err = c.cursor.Reset(plan, plans.FlowPayload, 0, c); err != nil {
+		return err
+	}
+	if len(raw) > vecplan.DocumentViewLimit {
+		if err = c.cursor.ExpectSingleField(len(raw)); err != nil {
+			return err
+		}
+	}
+	n, err := c.cursor.Feed(raw, true)
+	if err != nil {
+		return err
+	}
+	if n != len(raw) || !c.cursor.Done() {
+		return ErrProjectionUnavailable
+	}
+	return nil
+}
+
+// The parameter and transaction contracts differ only for a reduced document.
+// The original distribution belongs to the public parameter. The transaction
+// consumes the selected distribution. At the minimum width the two policies
+// may select different spellings, both already committed by the cursor.
+func (c *parameterColumn) CommitField(o ragel.FlowOutput) {
+	actions, ok := o.Actions()
+	if !ok || o.Identity().Part != ragel.FlowContent {
+		return
+	}
+	f, spelling := o.Facts(), o.ActionSpelling()
+	p, err := standaloneActions()
+	if err != nil {
+		return
+	}
+	if c.relate {
+		c.related = false
+		if !spelling.Reduced && spelling.Width <= singleSegmentFastThreshold {
+			c.relation, c.related = actions.Relation()
+		}
+	}
+	row := p.project(&f, actions, spelling, SensitivityBalanced)
+	if !row.Complete() {
+		return
+	}
+	c.public = PVec2x(row.Vector)
+	if spelling.SourceMeasured {
+		c.hasSelection = true
+		c.selected = c.public
+		if alt, ok := o.MinimumSource(); ok {
+			n := spelling.SourceWidth
+			original := p.project(&f, alt, ragel.ActionSpelling{Width: n, SourceWidth: n}, SensitivityBalanced)
+			if !original.Complete() {
+				return
+			}
+			c.selected = PVec2x(original.Vector)
+		}
+		c.public[DimPayloadLenLog], c.public[DimShannonEntropy] = projector.SourceDistribution(ragel.RunResult{Width: spelling.SourceWidth, Entropy: spelling.SourceEntropy})
+	}
+	c.ready = true
+}
+
+func (w *assignmentPool) selectValue(i, main int, row PVec2x) {
+	index := &w.direct
+	if i >= main {
+		index = &w.overflow
+		i -= main
+	}
+	// A declared key-value spelling has priority over the individual value.
+	if i < len(*index) && (*index)[i] != 0 {
+		return
+	}
+	w.rows = append(w.rows, row)
+	*index = recordAssignment(*index, i, len(w.rows))
+}

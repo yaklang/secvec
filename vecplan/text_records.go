@@ -59,13 +59,16 @@ func (c ContainerFacts) TextRecord(a ragel.FlowActions, tr ragel.TrackKind, dire
 	// an escaped backslash followed by a letter never activates the
 	// second view on its own, even though the letter appears in the AC.
 	active := f.Escaped('n') && src.Has('.') || f.Escaped('x') || f.Escaped('X') || f.Escaped('u') || f.Escaped('U') || f.Escaped('"')
+	view := spellingSingle
 	if f.Bytes < src.Bytes && f.Bytes <= 1024 && f.Has('\\') {
 		z, ok := a.Language(tr, spellingDouble)
 		if !ok {
 			return NoRecord, false
 		}
 		if z.Bytes < f.Bytes {
+			view = spellingDouble
 			f = z
+			active = active || src.Forms&formDoubleBinary != 0
 		}
 	}
 	if k := textRecord(f, true); k != NoRecord {
@@ -74,10 +77,17 @@ func (c ContainerFacts) TextRecord(a ragel.FlowActions, tr ragel.TrackKind, dire
 	if f.Terms[0]&(1<<conLatinHeader) != 0 {
 		return JavaRecord, true
 	}
+	if active && binarySpelling(f) {
+		if k, ok := classifyDirect(a, tr, view); !ok || k != NoRecord {
+			return k, ok
+		}
+	}
 	// Whole records already have an operand boundary at byte zero. An
 	// embedded pair must first prove a legal following instruction.
 	embedded := f.Ordered&1 != 0
-	framed := f.Bytes >= 8 && f.Head&headLines != 0 && f.Ordered&2 != 0
+	// An explicit stop is irrevocable. Only the unterminated form
+	// requires the remainder of the field to be structurally sound.
+	framed := f.Bytes >= 8 && f.Head&headLines != 0 && (f.Forms&formStoppedCall != 0 || f.FinalForms&formFramedCall != 0)
 	if active && (embedded || framed) && f.Terms[0]&(1<<conAllowedPair) == 0 && f.Has('.') {
 		return PythonRecord, true
 	}

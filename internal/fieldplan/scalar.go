@@ -193,6 +193,9 @@ const (
 	TextGroupPrefix
 	TextEscapedPhrase
 	TextPlusPhrase
+	// A complete word with both separators inside a lower-case phrase.
+	// This is an unfinished sequence, never evidence of a full call.
+	TextInnerConnective
 )
 
 func fieldBinding(text bool) ragel.FlowBinding {
@@ -223,6 +226,7 @@ func fieldBinding(text bool) ragel.FlowBinding {
 			"([a-z]+[(])+[a-z]+[)]*",
 			"[a-z]+((%20)+[a-z]+)+",
 			"[a-z]+([+]+[a-z]+)+",
+			"[a-z]+( +[a-z]+)* +(and|or|xor|having) +[a-z]+( +[a-z]+)*",
 		)
 	}
 	forms, err := ragel.CompileASCIIClassifier(patterns, 1024)

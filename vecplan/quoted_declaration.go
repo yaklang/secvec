@@ -61,5 +61,5 @@ func pendingEntity(f ragel.LanguageFacts) bool {
 	}
 	// A literal with no indirection or declaration syntax cannot reference
 	// an external document. Preserve ambiguity for uncommitted references.
-	return f.After&entityLocal == 0 && (f.Terms[0]&(1<<conDTDExternal) != 0 || f.Has('%') || f.Has('&') && f.Has('#'))
+	return f.After&entityLocal == 0 && (f.Terms[0]&(1<<conDTDExternal) != 0 || f.Has(';') && (f.Has('%') || f.Has('&') && f.Has('#')))
 }

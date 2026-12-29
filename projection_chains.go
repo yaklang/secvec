@@ -4,6 +4,7 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/projector"
 )
 
 // chainInput names the compiled outputs consumed by segment scoring.
@@ -143,13 +144,7 @@ func trackChainScore(a *ragel.ActionFacts, tk ragel.TrackKind, cid ragel.ChainID
 	if unf {
 		hits, depth = c.Unfenced, c.UnfencedDepth
 	}
-	if hits > 0 {
-		return clamp01(0.80 + 0.12*float64(hits))
-	}
-	if depth > 0 {
-		return depth * 0.56
-	}
-	return 0
+	return projector.ChainScore(hits, depth)
 }
 
 func chainActivationScore(a *ragel.ActionFacts, hasDec, hasB64 bool, cid ragel.ChainID, unfencedOnly bool) float32 {

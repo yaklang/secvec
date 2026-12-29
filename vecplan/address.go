@@ -23,7 +23,7 @@ func addressSpan() *ragel.LanguageSpan {
 		panic(err)
 	}
 	q := &ragel.SpanValues{
-		Views: 1<<spellingSource | 1<<spellingPercent, Classes: d, Max: 5,
+		Views: 1<<spellingSource | 1<<spellingPercent, Classes: d, Max: 5, Prefix: 1024,
 		Widths: [64]uint8{conSchemeShort: 6, conSchemeFour: 7, conSchemeFive: 8, conSchemeSix: 9},
 		RuneClasses: []ragel.HostRuneRange{
 			{Lo: 0xff10, Hi: 0xff19, Bit: 0}, {Lo: 0x3002, Hi: 0x3002, Bit: 1},
@@ -53,7 +53,7 @@ func (c ContainerFacts) AddressValues(a ragel.FlowActions, tr ragel.TrackKind, d
 		if !c.has(conPercentScheme) {
 			return ragel.SpanValue{}, 0, true
 		}
-		view = spellingPercent
+		return a.PrefixSpanValue(tr, spellingPercent, index)
 	} else if c.terms&schemes == 0 {
 		return ragel.SpanValue{}, 0, true
 	}

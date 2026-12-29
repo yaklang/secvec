@@ -36,10 +36,26 @@ func compactHeader() *ragel.RadixSeries {
 	if err != nil {
 		panic(err)
 	}
+	// The unambiguous sublanguage permits one top-level reference
+	// bound to an ordinary DNS name and path. No escapes, userinfo, IP
+	// aliases, fragments, additional references or nested objects.
+	const ws = "[ \t\r\n]*"
+	const sep = ws + ":" + ws
+	const comma = ws + "," + ws
+	const dns = "[a-zA-Z](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?"
+	const https = `"(?i:https)://` + dns + "(?:[.]" + dns + `)+(?:/[a-zA-Z0-9_./+~=-]*)?"`
+	// Opaque sibling values cannot themselves contain a URL or
+	// escape. Repeated role-bearing names disqualify the closed proof.
+	const simple = `"(?i:[a-z0-9_]+|x5t#s256)"` + sep + `"[a-zA-Z0-9._=+#/-]+"`
+	const alg = `"(?i:alg)"` + sep + `"[a-zA-Z0-9._=+#:/-]+"`
+	const field = "(?:" + simple + "|" + alg + ")"
+	const reference = `"(?i:jku|x5u)"` + sep + https
+	const closed = "[{]" + ws + "(?:" + field + comma + ")*" + reference + "(?:" + comma + field + ")*" + ws + "[}]" + ws
 	form, err := ragel.CompileASCIIClassifier([]string{
 		"(?s:.*)[{,][ \\t\\n\\r]*\"[aA][lL][gG]\"[ \\t\\r\\n]*:[ \\t\\n\\r]*\"[ \\t]*[nN][oO][nN][eE][ \\t]*\"[ \\t\\r\\n]*[,}]",
 		"(?s:.*)[{,][ \\t\\n\\r]*\"[aA][lL][gG]\"[ \\t\\r\\n]*:[ \\t\\n\\r]*\"[ \\t]*(?i:eddsa|[hrep]s(?:256|384|512))[ \\t]*\"[ \\t\\r\\n]*[,}]",
-	}, 128)
+		closed,
+	}, 1024)
 	if err != nil {
 		panic(err)
 	}
@@ -63,6 +79,17 @@ func pendingIdentity(h ragel.RadixSeriesFacts) bool {
 	}
 	m := h.Terms[0]
 	return m&headEscape != 0 || m&headAlgorithm != 0 && (m&headNone != 0 || !h.Tail) || m&headReference != 0 && m&headRemote != 0 || m&headKey != 0 && m&headSpecial != 0
+}
+
+// Known algorithms retain their existing independent tail checks.
+// Only a closed, flat spelling can prove that a URL token does not
+// constitute differential evidence for the embedding.
+func compactUnresolved(h ragel.RadixSeriesFacts) bool {
+	if h.Forms&3 != 0 {
+		return false
+	}
+	const ambiguous = headEscape | headNone | headSpecial
+	return h.Repeated&(headReference|headKey|headAlgorithm) != 0 || h.FinalForms&4 == 0 || h.Terms[0]&ambiguous != 0
 }
 
 func compactMismatch(h ragel.RadixSeriesFacts) bool {

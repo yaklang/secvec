@@ -2,6 +2,15 @@ package plans
 
 import "github.com/yaklang/minirehs/ragel"
 
+// MultipartProjection keeps structural evidence distinct from declared
+// field roles. A model trained on the wire structure can observe a framed
+// example inside text. A field-role consumer must honor explicit text.
+func (v BodyFacts) MultipartProjection(marker bool, width int, model bool) bool {
+	multi, mk := v.Get(EntityMultipart)
+	plain, pk := v.Get(EntityPlainText)
+	return multi && mk || marker && width > 16 && (model || !(plain && pk))
+}
+
 // media spellings and entity activation are distinct. request and
 // response may use the same word in different projections.
 const (

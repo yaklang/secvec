@@ -527,7 +527,7 @@ type httpFlowScratch struct {
 	seenHdrNames [48][]byte
 	request      requestScan
 	response     httpScanScratch
-	embed        embedBatchWorkspace
+	operands     parameterColumns
 	preScanDec   [1536]byte
 
 	batch    httpParamBatch
@@ -1793,7 +1793,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			pBatch.prepareOverflow()
 		}
 		if len(pBatch.rawSlices) > 0 {
-			sc.vecs = embedPayload2xBatch(pBatch.rawSlices, SensitivityBalanced, sc.vecs, &sc.embed, pBatch)
+			sc.vecs = sc.operands.submit(pBatch, sc.vecs)
 			if len(pBatch.overflow) > 0 {
 				pBatch.finishOverflow(sc.vecs)
 			}
@@ -2093,6 +2093,12 @@ func (b *httpParamBatch) insert(i int, loc ParamLocation, name, val string, raw 
 	}
 	moveLastTo(b.slots, i)
 	moveLastTo(b.rawSlices, i)
+	// A deferred field shifts every following slot, including an already
+	// committed assignment. Its position in the evidence pool is stable.
+	if i < len(b.pool.direct) {
+		b.pool.direct = append(b.pool.direct, 0)
+		moveLastTo(b.pool.direct, i)
+	}
 	if ragel.WorkEnabled && b.regions != nil && b.regions.work != nil {
 		b.regions.work.insert(i)
 	}
@@ -2442,12 +2448,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			return cnt, 2
 		}
 	}
-	isMultipart := media.active(plans.EntityMultipart)
-	// A text field may contain a quoted upload example. A weak body hint
-	// alone cannot turn its text into file and filename fields.
-	if !isMultipart && !media.active(plans.EntityPlainText) && len(body) > 16 {
-		isMultipart = pb.formHint
-	}
+	isMultipart := media.selected.MultipartProjection(pb.formHint, len(body), pb.regions == nil)
 	if isMultipart {
 		pb.admitBulkBody(len(body), false)
 		pb.current.container = httpMultipart

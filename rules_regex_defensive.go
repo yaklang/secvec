@@ -414,7 +414,7 @@ func (id regexDefEOF) OnEOF(ctx *ragel.ActionCtx) {
 			}
 			n = st.NormLen
 		}
-		if n < 4 || st.NullBytes != 0 || !st.HasAnyActiveByte(dec, &maskRegexRuleCand) {
+		if n < 4 || st.ActiveNUL(dec) || !st.HasAnyActiveByte(dec, &maskRegexRuleCand) {
 			return
 		}
 		if ctx.TrackLen() < 4 || !trackRegexDocumentCtx(ctx, st, dec) {
