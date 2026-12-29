@@ -1141,13 +1141,28 @@ func summarizeDiagVector(v *PVec2x) (activated, suppressed []IslandDimScore) {
 	return activated, suppressed
 }
 
+var diagBenignExpectedPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: 0, Text: "benign", FoldASCII: true},
+			{ID: 0, Text: "allow", FoldASCII: true},
+			{ID: 0, Text: "clean", FoldASCII: true},
+			{ID: 0, Text: "0"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
 func classifySingleDiagVerdict(rep *IslandSingleDiagReport) {
-	exp := strings.ToLower(strings.TrimSpace(rep.Expected))
+	exp := strings.TrimSpace(rep.Expected)
 	if exp == "" {
 		rep.Diagnosis = "Exploratory white-box lamp & L0–L4 trace complete."
 		return
 	}
-	expectBenign := exp == "benign" || exp == "allow" || exp == "clean" || exp == "0"
+	expectBenign := diagBenignExpectedPlan.MatchExactString(exp) != 0
 	if expectBenign {
 		if !rep.ReactiveAlert {
 			rep.FPBucket = FPTriageAligned

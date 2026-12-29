@@ -68,10 +68,11 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 	tr := ragel.TrackRaw
 	switch {
 	case (f.loc == LocQuery || m.container == httpForm) && (st.URLEncBytes != 0 || st.QueryPlusDecoded):
-		if st.HasDecoded && st.NestedLayers <= 1 && !maskHas(&st.NormByteMask, '%') {
+		if st.HasDecoded && st.NestedLayers <= 1 && !maskHas(&st.NormByteMask, '%') &&
+			!(st.NormIndentedLines > 0 && maskHas(&st.NormByteMask, '/')) {
 			cgRaw, okR := outColdGateBits(out, ragel.TrackRaw)
 			cgDec, okD := outColdGateBits(out, ragel.TrackDecoded)
-			if okR && okD && (cgRaw|cgDec)&(1<<cgBitReqRecord) == 0 {
+			if okR && okD && (cgRaw|cgDec)&(1<<cgBitReqRecord|1<<cgBitUploadExcerpt) == 0 {
 				return
 			}
 		}
@@ -86,8 +87,10 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 3 * maxProofBytes}
 		tr = ragel.TrackDecoded
 	default:
-		if cgRaw, okR := outColdGateBits(out, ragel.TrackRaw); okR && cgRaw&(1<<cgBitReqRecord) == 0 {
-			return
+		if !(st.RawIndentedLines > 0 && maskHas(&st.RawByteMask, '/')) {
+			if cgRaw, okR := outColdGateBits(out, ragel.TrackRaw); okR && cgRaw&(1<<cgBitReqRecord|1<<cgBitUploadExcerpt) == 0 {
+				return
+			}
 		}
 	}
 	rf, ok := out.EvalRequestRecordView(vs, ragel.RequestLine, httpReqRecordEvalSpec)

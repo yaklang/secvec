@@ -180,12 +180,34 @@ func (s *payloadStream) documentReference(p *Prediction, other uint64) bool {
 	return commands == 0 && topics == 0
 }
 
+const (
+	docRefToolLookup = iota
+	docRefBold
+	docRefBullet
+	docRefBoldTick
+)
+
+var docRefDelimPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: docRefToolLookup, Text: "$(which "},
+			{ID: docRefBold, Text: "**"},
+			{ID: docRefBullet, Text: "- "},
+			{ID: docRefBoldTick, Text: "**`"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
 // The glued command detector fires on a two-letter prefix. A lookup of
 // one tool as an option value in a closed inline example is a different
 // role. Exclude further shell operators or nested substitutions.
 func inlineToolPath(b []byte, start int) bool {
 	const lookup = "$(which "
-	if start < 5 || b[start-1] != ' ' || !bytes.HasPrefix(b[start:], []byte(lookup)) {
+	if start < 5 || b[start-1] != ' ' || docRefDelimPlan.MatchPrefix(b[start:])&(1<<docRefToolLookup) == 0 {
 		return false
 	}
 	a := start - 2
@@ -242,9 +264,9 @@ func topicLine(b []byte, a int) bool {
 		return false
 	}
 	end = end[len("case when "):]
-	if string(start) == "**" && bytes.HasSuffix(end, []byte("**")) {
+	if string(start) == "**" && docRefDelimPlan.MatchSuffix(end)&(1<<docRefBold) != 0 {
 		end = end[:len(end)-2]
-	} else if !bytes.HasPrefix(start, []byte("- ")) || !plainCaption(start[2:]) {
+	} else if docRefDelimPlan.MatchPrefix(start)&(1<<docRefBullet) == 0 || !plainCaption(start[2:]) {
 		return false
 	}
 	return plainCaption(end)
@@ -288,10 +310,10 @@ func (q earlierQuery) references(b []byte, keyword, query payloadSpan) bool {
 	label, rest := queryLine(b, keyword.from, query.to)
 	// A single example can include a separately quoted column label.
 	// Do not extend that interpretation to another statement.
-	if pair && bytes.Count(label, []byte("`"))%2 != 1 {
+	if pair && ragel.CountByte(label, '`')%2 != 1 {
 		return false
 	}
-	return bytes.HasPrefix(label, []byte("**")) && bytes.Contains(label, []byte("**`")) &&
+	return docRefDelimPlan.MatchPrefix(label)&(1<<docRefBold) != 0 && docRefDelimPlan.Scan(label)&(1<<docRefBoldTick) != 0 &&
 		len(rest) > 0 && bytes.IndexByte(rest, '`') == len(rest)-1
 }
 
@@ -305,7 +327,7 @@ func separateRead(b []byte, q payloadSpan) bool {
 		return false
 	}
 	if len(label) > 0 {
-		return len(label) >= 6 && bytes.HasPrefix(label, []byte("**")) && bytes.HasSuffix(label, []byte("**`")) &&
+		return len(label) >= 6 && docRefDelimPlan.MatchPrefix(label)&(1<<docRefBold) != 0 && docRefDelimPlan.MatchSuffix(label)&(1<<docRefBoldTick) != 0 &&
 			plainCaption(label[2:len(label)-3]) && len(rest) > 0 && rest[len(rest)-1] == '`'
 	}
 	if !httpHasPrefixFold(body, "select ") || !httpHasSuffixFold(body, " where ") || len(body) <= len("select  where ") {

@@ -108,18 +108,18 @@ func TestColdGateTrackProjections(t *testing.T) {
 func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKind, st *ragel.StreamStats, v ragel.ViewSpec, m *[4]uint64, s string) {
 	t.Helper()
 	n := out.Length(tr)
-	if full, ok := out.EvalTextView(v, selectionProjected, nil, nil, nil); ok && outSelectionSyntax(out, tr) != uint8(full.Forms&7) {
+	if full, ok := selectionProjected.EvalOn(out, v, nil, nil, nil); ok && outSelectionSyntax(out, tr) != uint8(full.Forms&7) {
 		t.Fatalf("selection mismatch on %v for %.60q", tr, s)
 	}
 	if outDisplayField(out, tr, m, false) {
-		f, ok := out.EvalTextView(v, displayText, nil, nil, nil)
+		f, ok := displayText.EvalOn(out, v, nil, nil, nil)
 		if !ok || f.Status != 0 || f.Classes&(textBinary|textScheme|textRepeated) != 0 ||
 			f.Bytes >= 4 && f.Classes&textEnvelope != 0 || f.Bytes >= 6 && f.Classes&textCommand != 0 ||
 			maskHas(m, '.') && f.Classes&textKeyPart != 0 {
 			t.Fatalf("missed display veto on %v for %.60q", tr, s)
 		}
 	}
-	if r, ok := out.EvalRecordView(v, fieldRecordPlans[1], nil); ok && r.AcceptedProfiles != 0 && !possibleRecordForm(st, tr == ragel.TrackDecoded) {
+	if r, ok := fieldRecordPlans[1].EvalOn(out, v, nil); ok && r.AcceptedProfiles != 0 && !possibleRecordForm(st, tr == ragel.TrackDecoded) {
 		t.Fatalf("missed record on %v for %.60q", tr, s)
 	}
 	v.MaxBytes = 16384

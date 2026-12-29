@@ -1,9 +1,91 @@
 package secvec
 
 import (
-	"bytes"
 	"math"
 	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+const (
+	wpSSHBanner = iota
+	wpJRMPBanner
+	wpConnectBanner
+)
+
+const (
+	wmRESPFrame = iota
+	wmRedisCmd
+	wmMySQLAuth
+	wmSMBMagic
+	wmLDAPAttr
+)
+
+const (
+	dnsQTTunnel = iota
+	dnsQTAddr
+)
+
+var (
+	wireChunkSplitPlan = func() *ragel.WireBannerPlan {
+		p, err := ragel.CompileWireBannerPlan(ragel.WireBannerSpec{
+			Markers: []ragel.BytePattern{
+				{ID: 0, Text: "transfer-encoding: chunked", FoldASCII: true},
+				{ID: 0, Text: "transfer-encoding:\tchunked", FoldASCII: true},
+			},
+			CountedFrames: []ragel.BytePattern{
+				{ID: 0, Text: "\r\n1\r\n"},
+				{ID: 1, Text: "\r\n2\r\n"},
+				{ID: 2, Text: "\r\n3\r\n"},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	rawWireProtoBannerPlan = func() *ragel.WireBannerPlan {
+		p, err := ragel.CompileWireBannerPlan(ragel.WireBannerSpec{
+			Prefixes: []ragel.BytePattern{
+				{ID: wpSSHBanner, Text: "SSH-2.0-"},
+				{ID: wpSSHBanner, Text: "SSH-1."},
+				{ID: wpJRMPBanner, Text: "JRMI"},
+				{ID: wpJRMPBanner, Text: "JDWP-Handshake"},
+				{ID: wpConnectBanner, Text: "connect ", FoldASCII: true},
+			},
+			Markers: []ragel.BytePattern{
+				{ID: wmRESPFrame, Text: "\r\n$"},
+				{ID: wmRedisCmd, Text: "config set dir", FoldASCII: true},
+				{ID: wmRedisCmd, Text: "slaveof ", FoldASCII: true},
+				{ID: wmRedisCmd, Text: "module load", FoldASCII: true},
+				{ID: wmMySQLAuth, Text: "mysql_native_password", FoldASCII: true},
+				{ID: wmMySQLAuth, Text: "caching_sha2_password", FoldASCII: true},
+				{ID: wmSMBMagic, Bytes: []byte{0xff, 'S', 'M', 'B'}},
+				{ID: wmSMBMagic, Bytes: []byte{0xfe, 'S', 'M', 'B'}},
+				{ID: wmLDAPAttr, Text: "objectclass", FoldASCII: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	wireDomainLabelPlan = ragel.CompileLabelSequencePlan(ragel.LabelSequenceSpec{Sep: '.', TrimOuter: '.'})
+	dnsQTypePlan        = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: dnsQTTunnel, Text: "TXT", FoldASCII: true},
+				{ID: dnsQTTunnel, Text: "NULL", FoldASCII: true},
+				{ID: dnsQTTunnel, Text: "CNAME", FoldASCII: true},
+				{ID: dnsQTAddr, Text: "A", FoldASCII: true},
+				{ID: dnsQTAddr, Text: "AAAA", FoldASCII: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
 )
 
 // TCP flag bitmask constants for WirePacket.TCPFlags.
@@ -375,8 +457,8 @@ func populateTransport64(w *WireInput, p2x PVec2x, p4 *PVec4x) {
 		} else if !t.HasGREASE && t.ExtensionCount <= 6 {
 			p4[Dim4xTLSAutoToolJA] = 0.85
 		}
-		sni := strings.TrimSpace(strings.ToLower(t.SNI))
-		if sni == "" || isIPLiteralHost(sni) || (t.HTTPDeclaredHost != "" && !strings.EqualFold(stripPort(t.HTTPDeclaredHost), sni)) {
+		sni := strings.TrimSpace(ragel.FoldASCIIString(t.SNI, false))
+		if sni == "" || isIPLiteralHost(sni) || (t.HTTPDeclaredHost != "" && !ragel.EqualFoldASCIIString(stripPort(t.HTTPDeclaredHost), sni)) {
 			p4[Dim4xTLSSNIMissingIP] = 0.92
 		}
 		if sni != "" {
@@ -496,15 +578,13 @@ func populateTransport64(w *WireInput, p2x PVec2x, p4 *PVec4x) {
 }
 
 func scoreChunkSplitEvasion(raw []byte) float32 {
-	lower := bytes.ToLower(raw[:minInt(len(raw), 1024)])
+	f := wireChunkSplitPlan.Evaluate(raw, 1024)
 	score := 0.0
-	if bytes.Contains(lower, []byte("transfer-encoding: chunked")) || bytes.Contains(lower, []byte("transfer-encoding:\tchunked")) {
+	if f.MarkerMask != 0 {
 		score += 0.30
 	}
-	// Count tiny 1-2 byte chunks like "\r\n1\r\n" or "\r\n2\r\n"
-	tinyChunks := bytes.Count(lower, []byte("\r\n1\r\n")) + bytes.Count(lower, []byte("\r\n2\r\n")) + bytes.Count(lower, []byte("\r\n3\r\n"))
-	if tinyChunks >= 2 {
-		score += 0.40 + float64(tinyChunks)*0.12
+	if f.FrameCount >= 2 {
+		score += 0.40 + float64(f.FrameCount)*0.12
 	}
 	return clamp01(score)
 }
@@ -578,19 +658,7 @@ func scoreHighFreqAttackerAttribution(w *WireInput, p2x *PVec2x, p4 *PVec4x) {
 }
 
 func isIPLiteralHost(h string) bool {
-	if strings.Contains(h, ":") {
-		return true // IPv6
-	}
-	parts := strings.Split(h, ".")
-	if len(parts) != 4 {
-		return false
-	}
-	for _, p := range parts {
-		if !isAllDigits(p) {
-			return false
-		}
-	}
-	return true
+	return ragel.IsIPv4OrIPv6Literal(h)
 }
 
 func stripPort(hostport string) string {
@@ -601,14 +669,30 @@ func stripPort(hostport string) string {
 }
 
 func scoreDomainDGA(fqdn string) (entropyScore, dgaScore float32) {
-	labels := strings.Split(strings.Trim(fqdn, "."), ".")
-	if len(labels) == 0 {
+	trimmed := strings.Trim(fqdn, ".")
+	if trimmed == "" {
+		return 0, 0
+	}
+	var first, prev, secondLast string
+	labelCount := 0
+	wireDomainLabelPlan.ForEachString(trimmed, func(idx int, lbl string, isLast bool) bool {
+		if idx == 0 {
+			first = lbl
+		}
+		if isLast && idx >= 1 {
+			secondLast = prev
+		}
+		prev = lbl
+		labelCount++
+		return true
+	})
+	if labelCount == 0 {
 		return 0, 0
 	}
 	// Pick longest non-TLD label (e.g. SLD or subdomain)
-	target := labels[0]
-	if len(labels) >= 2 && len(labels[len(labels)-2]) > len(target) {
-		target = labels[len(labels)-2]
+	target := first
+	if labelCount >= 2 && len(secondLast) > len(target) {
+		target = secondLast
 	}
 	n := len(target)
 	if n == 0 {
@@ -657,19 +741,25 @@ func scoreDomainDGA(fqdn string) (entropyScore, dgaScore float32) {
 }
 
 func scoreDNSTunnel(d *DNSInfo) float32 {
-	q := strings.Trim(strings.ToLower(d.QName), ".")
+	q := strings.Trim(d.QName, ".")
 	if q == "" {
 		return 0
 	}
-	parts := strings.Split(q, ".")
+	st := wireDomainLabelPlan.InspectString(q)
 	subLen := 0
 	var f [256]uint16
-	if len(parts) > 2 {
-		sub := strings.Join(parts[:len(parts)-2], "")
-		subLen = len(sub)
-		for i := 0; i < len(sub); i++ {
-			f[sub[i]]++
-		}
+	if st.Count > 2 {
+		limit := st.Count - 2
+		wireDomainLabelPlan.ForEachString(q, func(idx int, lbl string, _ bool) bool {
+			if idx >= limit {
+				return false
+			}
+			subLen += len(lbl)
+			for i := 0; i < len(lbl); i++ {
+				f[asciiLowerLUT[lbl[i]]]++
+			}
+			return true
+		})
 	}
 	score := 0.0
 	if subLen >= 24 {
@@ -681,15 +771,15 @@ func scoreDNSTunnel(d *DNSInfo) float32 {
 	if subLen > 0 && shannonEntropy(&f, subLen) >= 3.6 {
 		score += 0.30
 	}
-	qt := strings.ToUpper(d.QType)
-	if qt == "TXT" || qt == "NULL" || qt == "CNAME" {
+	qtMask := dnsQTypePlan.MatchExactString(d.QType)
+	if qtMask&(1<<dnsQTTunnel) != 0 {
 		score += 0.20
 	}
 	if d.AnswerBytes >= 256 {
 		score += 0.15
 	}
 	res := clamp01(score)
-	if (qt == "A" || qt == "AAAA" || qt == "") && subLen < 42 && d.AnswerBytes < 160 && res > 0.25 {
+	if (d.QType == "" || qtMask&(1<<dnsQTAddr) != 0) && subLen < 42 && d.AnswerBytes < 160 && res > 0.25 {
 		res = 0.25
 	}
 	return res
@@ -709,40 +799,39 @@ func scoreRawWireProtocols(raw []byte, dstPort uint16, isHTTP bool, p4 *PVec4x) 
 		p4[Dim4xWireRawEntropy] = clamp01((h - 5.5) / 2.5)
 	}
 
+	wire := rawWireProtoBannerPlan.Evaluate(sample, 0)
 	detectedPort := uint16(0)
 	// SSH: "SSH-2.0-" or "SSH-1.99-"
-	if bytes.HasPrefix(sample, []byte("SSH-2.0-")) || bytes.HasPrefix(sample, []byte("SSH-1.")) {
+	if wire.PrefixMask&(1<<wpSSHBanner) != 0 {
 		p4[Dim4xProtoSSHBanner] = 1.0
 		detectedPort = 22
 	}
 	// Redis RESP: "*2\r\n$" / "*3\r\n$" or inline CONFIG SET / SLAVEOF / AUTH
-	lower := bytes.ToLower(sample)
-	if (sample[0] == '*' && bytes.Contains(sample, []byte("\r\n$"))) ||
-		bytes.Contains(lower, []byte("config set dir")) || bytes.Contains(lower, []byte("slaveof ")) || bytes.Contains(lower, []byte("module load")) {
+	if (sample[0] == '*' && wire.MarkerMask&(1<<wmRESPFrame) != 0) || wire.MarkerMask&(1<<wmRedisCmd) != 0 {
 		p4[Dim4xProtoRedisRESP] = 0.98
 		detectedPort = 6379
 	}
 	// MySQL Greeting / Command packet (3-byte len + seq + protocol 0x0a or command)
-	if len(sample) >= 8 && (bytes.Contains(lower, []byte("mysql_native_password")) || bytes.Contains(lower, []byte("caching_sha2_password")) || (sample[3] == 0x00 && sample[4] == 0x0a)) {
+	if len(sample) >= 8 && (wire.MarkerMask&(1<<wmMySQLAuth) != 0 || (sample[3] == 0x00 && sample[4] == 0x0a)) {
 		p4[Dim4xProtoMySQLWire] = 0.95
 		detectedPort = 3306
 	}
 	// SMB (\xffSMB / \xfeSMB), RDP TPKT (\x03\x00), or LDAP BER (\x30...)
-	if bytes.Contains(sample, []byte("\xffSMB")) || bytes.Contains(sample, []byte("\xfeSMB")) ||
+	if wire.MarkerMask&(1<<wmSMBMagic) != 0 ||
 		(len(sample) >= 4 && sample[0] == 0x03 && sample[1] == 0x00 && dstPort == 3389) ||
-		(len(sample) >= 6 && sample[0] == 0x30 && (dstPort == 389 || bytes.Contains(lower, []byte("objectclass")))) {
+		(len(sample) >= 6 && sample[0] == 0x30 && (dstPort == 389 || wire.MarkerMask&(1<<wmLDAPAttr) != 0)) {
 		p4[Dim4xProtoSMBRDPLDAP] = 0.95
 		detectedPort = 445
 	}
 	// Java RMI/JRMP ("JRMI\x00\x02K"), JDWP ("JDWP-Handshake"), Dubbo ("\xda\xbb")
-	if bytes.HasPrefix(sample, []byte("JRMI")) || bytes.HasPrefix(sample, []byte("JDWP-Handshake")) ||
+	if wire.PrefixMask&(1<<wpJRMPBanner) != 0 ||
 		(len(sample) >= 2 && sample[0] == 0xda && sample[1] == 0xbb) {
 		p4[Dim4xProtoJRMPJDWP] = 1.0
 		detectedPort = 1099
 	}
 	// SOCKS4/5 ("\x05\x01\x00", "\x05\x02\x00\x02", "\x04\x01") or HTTP CONNECT proxy
 	if (len(sample) >= 3 && sample[0] == 0x05 && (sample[1] == 0x01 || sample[1] == 0x02) && sample[2] == 0x00) ||
-		bytes.HasPrefix(lower, []byte("connect ")) {
+		wire.PrefixMask&(1<<wpConnectBanner) != 0 {
 		p4[Dim4xProtoSOCKSTunnel] = 0.95
 		detectedPort = 1080
 	}

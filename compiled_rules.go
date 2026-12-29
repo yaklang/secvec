@@ -2,7 +2,6 @@ package secvec
 
 import (
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/yaklang/minirehs"
@@ -543,16 +542,16 @@ func litAtom(b *ragel.Builder, s string) ragel.Expr {
 // and trailing bytes) so RE2's AST simplifier can NEVER factor a <3-byte prefix/suffix!
 func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 	type bucket struct {
-		p3    string
+		p3    [3]byte
 		items []string
 	}
 	var buckets []bucket
-	idxByP3 := make(map[string]int, len(lits))
+	idxByP3 := make(map[[3]byte]int, len(lits))
 	for _, s := range lits {
 		if len(s) < 3 {
 			panic("secvec: literal shorter than 3 bytes forbidden in safeLitGroup: " + s)
 		}
-		p3 := strings.ToLower(s[:3])
+		p3 := [3]byte{asciiLowerLUT[s[0]], asciiLowerLUT[s[1]], asciiLowerLUT[s[2]]}
 		if idx, ok := idxByP3[p3]; ok {
 			buckets[idx].items = append(buckets[idx].items, s)
 		} else {

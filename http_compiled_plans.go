@@ -1821,22 +1821,6 @@ func outDisplayField(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64, p
 	return true
 }
 
-func outCleanDigest(out ragel.RegionOutput, tr ragel.TrackKind, n int, exact bool) bool {
-	switch n {
-	case 36:
-		vk := ragel.ViewRaw
-		if tr == ragel.TrackDecoded {
-			vk = ragel.ViewDecoded
-		}
-		cls, ok := out.ClassifyView(ragel.ViewSpec{Kind: vk}, canonicalUUID)
-		return ok && cls != 0
-	case 32, 40, 64:
-		cls, ok := out.ClassifyPresence(tr, digestPresence, exact)
-		return ok && cls == 1
-	}
-	return false
-}
-
 var httpCaptionClassifier = func() *ragel.ASCIIClassifier {
 	// Han script runs are folded to 'H' and CJK punctuation (：。！？) to ':' / '.'
 	// inside Minirehs ClassifyFoldedScript before matching this pure ASCII DFA.
@@ -2696,26 +2680,32 @@ func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr r
 			kvCand = st.Freq[','] == 1
 		}
 	}
-	if kvCand {
-		evalKV := func(kvs ragel.ViewSpec) (HTTPBehavior, ragel.TrackKind) {
-			if kv, ok := out.EvalKVList(kvs, httpKVListSpec); ok {
-				outTr := tr
-				if kv.FromEscaped {
-					outTr = ragel.TrackDecoded
-				}
-				if kv.RuleHits&(1<<0) != 0 || kv.DupIntDiffRoleMask&svKeyContentLength != 0 || kv.NegIntRoleMask&svKeyContentLength != 0 {
-					return HTTPBehaviorEmbeddedSmuggling, outTr
-				}
-				if kv.RuleHits&(1<<1|1<<2|1<<3) != 0 || kv.HasMixedSubscript || kv.HasNormalizedKeyCollision || kv.HasNestedSepInValue {
-					return HTTPBehaviorHPP, outTr
-				}
+	evalKV := func(kvs ragel.ViewSpec) (HTTPBehavior, ragel.TrackKind) {
+		if kv, ok := out.EvalKVList(kvs, httpKVListSpec); ok {
+			outTr := tr
+			if kv.FromEscaped {
+				outTr = ragel.TrackDecoded
 			}
-			return 0, 0
+			if kv.RuleHits&(1<<0) != 0 || kv.DupIntDiffRoleMask&svKeyContentLength != 0 || kv.NegIntRoleMask&svKeyContentLength != 0 {
+				return HTTPBehaviorEmbeddedSmuggling, outTr
+			}
+			if kv.RuleHits&(1<<1|1<<2|1<<3) != 0 || kv.HasMixedSubscript || kv.HasNormalizedKeyCollision || kv.HasNestedSepInValue {
+				return HTTPBehaviorHPP, outTr
+			}
 		}
+		return 0, 0
+	}
+	if kvCand {
 		if beh, outTr := evalKV(vs); beh != 0 {
 			return beh, outTr
 		}
-		if vs.Kind == ragel.ViewDecoded && st.URLEncBytes > 0 && outLexBits(out, ragel.TrackRaw)&(1<<lexPct25) != 0 {
+	}
+	if vs.Kind == ragel.ViewDecoded && st.URLEncBytes > 0 && maskHas(mask, '=') &&
+		st.RawByteMask[0]&(1<<'\n'|1<<'\r'|1<<'<') == 0 &&
+		outAnchorBits(out.Actions(), ragel.TrackRaw)&(ancHTTPPlain|ancHTTPSPlain|ancDataPharHTTP) == 0 {
+		cgRaw, cgRawOK := outColdGateBits(out, ragel.TrackRaw)
+		if outLexBits(out, ragel.TrackRaw)&(1<<lexPct25) != 0 ||
+			(maskHas(&st.RawByteMask, '=') && (!cgRawOK || cgRaw&(1<<cgBitPctAmp) != 0)) {
 			if beh, outTr := evalKV(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}); beh != 0 {
 				return beh, outTr
 			}

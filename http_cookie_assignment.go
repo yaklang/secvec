@@ -3,10 +3,21 @@
 package secvec
 
 import (
-	"bytes"
-
 	"github.com/yaklang/minirehs/ragel"
 )
+
+var cookieHTTPSchemePrefixPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: 0, Text: "https://"},
+			{ID: 1, Text: "http://"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // The telemetry syntax admits dots in a key and uses a different
 // fingerprint from regular form fields. Both are projected at the same
@@ -62,7 +73,7 @@ func inspectCookieAssignments(b []byte, labels bool, eng *payloadRulesEngine, ou
 		}
 		if a.ValueTags&(1<<hppEq) != 0 {
 			val := b[field.Equal+1 : field.End]
-			if !(bytes.HasPrefix(val, []byte("https://")) || bytes.HasPrefix(val, []byte("http://"))) {
+			if cookieHTTPSchemePrefixPlan.MatchPrefix(val) == 0 {
 				distinct = false
 				continue
 			}

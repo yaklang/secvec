@@ -145,7 +145,7 @@ func TestRetainedStreamGramKeys(t *testing.T) {
 			var st ragel.StreamStats
 			st.Trans[1] = n - 1
 			saved := w.saveSpectrum(0, &v, &st, &p)
-			if saved != (n <= 256) {
+			if saved != (n <= 504) {
 				t.Fatalf("unexpected retention at %d", n)
 			}
 			if !saved {
@@ -292,7 +292,7 @@ func TestRetainedNormalizedGramKeys(t *testing.T) {
 			var got, want PVec2x
 			p := pendingSpectrum{n: n + 2, normalized: true, deferred: r.View(), merge: merge}
 			saved := w.saveSpectrum(0, &got, &st, &p)
-			if saved != (!merge && n+2 <= 256) {
+			if saved != (!merge && n+2 <= 504) {
 				t.Fatalf("unexpected retention at %d, merge %v", n, merge)
 			}
 			if !saved {
@@ -413,7 +413,7 @@ func TestRetainedCompactGramViews(t *testing.T) {
 				p := ref
 				p.deferred = r.View()
 				saved := w.saveSpectrum(0, &got, &st, &p)
-				if saved != (!merge && rawN <= 256) {
+				if saved != (!merge && rawN <= 504) {
 					t.Fatal("unexpected retention")
 				}
 				if saved {

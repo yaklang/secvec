@@ -7,7 +7,24 @@ import (
 	"strings"
 	"sync"
 	"unsafe"
+
+	"github.com/yaklang/minirehs/ragel"
 )
+
+var refererOASTSpoofPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: 0, Text: "evil.", FoldASCII: true},
+			{ID: 0, Text: "attacker.", FoldASCII: true},
+			{ID: 0, Text: "interact.sh", FoldASCII: true},
+			{ID: 0, Text: "oast.", FoldASCII: true},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // ChainPolicy controls how stages in a serial Chain short-circuit or cascade across resolutions.
 type ChainPolicy uint8
@@ -733,10 +750,7 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 				// but suppress pure OpenRedirect hits on clean https:// Referers without OAST/spoof markers.
 				if p.Location == LocHeader && p.Name == "referer" && verdict.Label == ClassOpenRedirect &&
 					!strings.ContainsAny(p.Value, "'\"<>\\@") &&
-					!strings.Contains(strings.ToLower(p.Value), "evil.") &&
-					!strings.Contains(strings.ToLower(p.Value), "attacker.") &&
-					!strings.Contains(strings.ToLower(p.Value), "interact.sh") &&
-					!strings.Contains(strings.ToLower(p.Value), "oast.") {
+					!refererOASTSpoofPlan.HasAnyString(p.Value) {
 					mark(idx, fieldExcluded)
 					continue
 				}

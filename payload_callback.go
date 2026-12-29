@@ -9,6 +9,16 @@ import (
 // Probe the immediate neighbors of a direct-call hit. The property must
 // flow into that call, terminate its block and start a line comment at a
 // closing tag. A function name, an article or a DOM reference is not enough.
+var browserCallbackEdgePlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{{ID: 0, Text: ");};//</"}},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
 func browserCallbackEnd(b []byte, hit payloadSpan) int {
 	if hit.from < 2 || hit.to >= len(b) || b[hit.from-2] != ')' || b[hit.from-1] != '{' {
 		return 0
@@ -25,7 +35,7 @@ func browserCallbackEnd(b []byte, hit payloadSpan) int {
 		return 0
 	}
 	const edge = ");};//</"
-	if !bytes.HasPrefix(b[i:], []byte(edge)) {
+	if browserCallbackEdgePlan.MatchPrefix(b[i:]) == 0 {
 		return 0
 	}
 	i += len(edge)
@@ -71,7 +81,7 @@ func disruptedResource(b []byte, before, end, quotes int, member bool) bool {
 	prefix, cr, lf := "\"//", "\r", "\n"
 	if member {
 		prefix, cr, lf = `\"//`, `\r`, `\n`
-		remaining := quotes - 3 - bytes.Count(b[end:], []byte{'"'})
+		remaining := quotes - 3 - ragel.CountByte(b[end:], '"')
 		for j, c := range h {
 			if c == '"' {
 				if j == 0 || h[j-1] != '\\' {

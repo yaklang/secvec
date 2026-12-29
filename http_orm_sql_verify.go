@@ -1,6 +1,57 @@
 package secvec
 
-import "bytes"
+import (
+	"bytes"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+const (
+	ormTokDollarBrace = iota
+	ormTokDashDash
+	ormTokSlashStar
+	ormTokLT
+	ormTokHashBrace
+	ormTokIfOpen
+	ormTokGTEnt
+	ormTokLTEnt
+	ormTokIncludeOpen
+	ormTokAtBrace
+	ormTokCDATAClose
+)
+
+var (
+	ormSQLMarkerPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: ormTokDollarBrace, Text: "${"},
+				{ID: ormTokDashDash, Text: "--"},
+				{ID: ormTokSlashStar, Text: "/*"},
+				{ID: ormTokLT, Text: "<"},
+				{ID: ormTokHashBrace, Text: "#{"},
+				{ID: ormTokIfOpen, Text: "#if("},
+				{ID: ormTokGTEnt, Text: "&gt;"},
+				{ID: ormTokLTEnt, Text: "&lt;"},
+				{ID: ormTokIncludeOpen, Text: "<include"},
+				{ID: ormTokAtBrace, Text: "@{"},
+				{ID: ormTokCDATAClose, Text: "]]>"},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	ormIncludeClosePlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "</include>"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+)
 
 type sqlTokKind uint8
 
@@ -25,10 +76,6 @@ type sqlToken struct {
 	plain, integer bool
 	word           [28]byte
 	wlen           uint8
-}
-
-func (t *sqlToken) wordBytes() []byte {
-	return t.word[:t.wlen]
 }
 
 func (t *sqlToken) isConst() bool {
@@ -104,23 +151,6 @@ func isSensitiveUnionIdent(b []byte) bool {
 	return ormSensitiveNamesTerms.ContainsAny(b)
 }
 
-func hasWrappedMapperOrPingSQLPrefix(b []byte) bool {
-	s := trimASCIISpaceBytes(b)
-	if len(s) < 12 {
-		return false
-	}
-	if s[0] == '<' {
-		return hasPrefixFoldBytes(s, "<selectkey") || hasPrefixFoldBytes(s, "<if ") ||
-			hasPrefixFoldBytes(s, "<where") || hasPrefixFoldBytes(s, "<trim ") ||
-			hasPrefixFoldBytes(s, "<choose") || hasPrefixFoldBytes(s, "<foreach ") ||
-			hasPrefixFoldBytes(s, "<include ") || hasPrefixFoldBytes(s, "<![cdata[")
-	}
-	if s[0] == '$' && s[1] == '{' {
-		return isConstantHSQLDBPingSQL(s)
-	}
-	return false
-}
-
 func isConstantHSQLDBPingSQL(view []byte) bool {
 	s := trimASCIISpaceBytes(view)
 	if len(s) < 36 || len(s) > 256 {
@@ -145,7 +175,7 @@ func isConstantHSQLDBPingSQL(view []byte) bool {
 			}
 		}
 		s = trimASCIISpaceBytes(s[2+colon+1 : len(s)-1])
-		if bytes.Contains(s, []byte("${")) || bytes.IndexByte(s, '}') >= 0 {
+		if ormSQLMarkerPlan.Scan(s)&(1<<ormTokDollarBrace) != 0 || bytes.IndexByte(s, '}') >= 0 {
 			return false
 		}
 	}
@@ -211,22 +241,24 @@ func isSafeSelectKeyBody(b []byte) bool {
 	if isConstantHSQLDBPingSQL(s) {
 		return true
 	}
-	return bytes.IndexByte(s, ';') < 0 && !bytes.Contains(s, []byte("--")) && !bytes.Contains(s, []byte("/*")) &&
+	return bytes.IndexByte(s, ';') < 0 && ormSQLMarkerPlan.Scan(s)&((1<<ormTokDashDash)|(1<<ormTokSlashStar)) == 0 &&
 		!isSensitiveUnionIdent(s) && !hasForbiddenSQLErrSysToken(s) &&
 		!selectKeyRestrictionsTerms.ContainsAny(s)
 }
 
 func normalizeMyBatisMapperSQL(b []byte, dst []byte) ([]byte, bool, bool) {
-	if bytes.Contains(b, []byte("${")) && (!bytes.Contains(b, []byte("<")) || !bytes.Contains(b, []byte("#{"))) {
+	m := ormSQLMarkerPlan.Scan(b)
+	if m&(1<<ormTokDollarBrace) != 0 && (m&(1<<ormTokLT) == 0 || m&(1<<ormTokHashBrace) == 0) {
 		return nil, false, false
 	}
 	if hasPrefixFoldBytes(b, "<![cdata[") {
-		if !bytes.HasSuffix(b, []byte("]]>")) {
+		if ormSQLMarkerPlan.MatchSuffix(b)&(1<<ormTokCDATAClose) == 0 {
 			return nil, false, false
 		}
 		b = trimASCIISpaceBytes(b[9 : len(b)-3])
+		m = ormSQLMarkerPlan.Scan(b)
 	}
-	if !bytes.Contains(b, []byte("<")) && !bytes.Contains(b, []byte("#if(")) && !bytes.Contains(b, []byte("&gt;")) && !bytes.Contains(b, []byte("&lt;")) {
+	if m&((1<<ormTokLT)|(1<<ormTokIfOpen)|(1<<ormTokGTEnt)|(1<<ormTokLTEnt)) == 0 {
 		return b, false, true
 	}
 	if cap(dst) < len(b)+16 {
@@ -373,7 +405,7 @@ func normalizeMyBatisMapperSQL(b []byte, dst []byte) ([]byte, bool, bool) {
 						selfClose := j > i && b[j-1] == '/'
 						if tag == "include" && !closing {
 							if !selfClose {
-								closeIdx := bytes.Index(b[j+1:], []byte("</include>"))
+								closeIdx, _ := ormIncludeClosePlan.FindFirst(b[j+1:])
 								if closeIdx >= 0 {
 									j = j + 1 + closeIdx + len("</include>") - 1
 								}
@@ -447,10 +479,11 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowLiteralRecord bool) bool {
 	}
 	var mbBuf [4096]byte
 	hasMyBatis := false
-	if bytes.Contains(b, []byte("#{")) || bytes.Contains(b, []byte("<include")) ||
+	ormBits := ormSQLMarkerPlan.Scan(b)
+	if ormBits&((1<<ormTokHashBrace)|(1<<ormTokIncludeOpen)) != 0 ||
 		fastSeekLowerNeedle(b, "<selectkey") >= 0 ||
 		hasPrefixFoldBytes(b, "<![cdata[") ||
-		(bytes.Contains(b, []byte("#if(")) && bytes.Contains(b, []byte("@{"))) {
+		ormBits&((1<<ormTokIfOpen)|(1<<ormTokAtBrace)) == ((1<<ormTokIfOpen)|(1<<ormTokAtBrace)) {
 		var ok bool
 		b, hasMyBatis, ok = normalizeMyBatisMapperSQL(b, mbBuf[:0])
 		if !ok {

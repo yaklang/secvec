@@ -779,7 +779,8 @@ func (w *HTTPRegionWorkspace) commitFastScalarOutput(out ragel.RegionOutput, cls
 	w.admitSparseScalarOut(i, w.frame.batch.rawSlices[i], shape, fit, &out, nil)
 }
 
-func (w *HTTPRegionWorkspace) fastScalarPolicy(index, n int, extendedFast, noObserver bool, dl int) ragel.FastScalarPolicy {
+func (w *HTTPRegionWorkspace) fastScalarPolicy(index int, raw []byte, extendedFast, noObserver bool, dl int) ragel.FastScalarPolicy {
+	n := len(raw)
 	if !w.sparseActive || index < w.rankUntil {
 		return ragel.FastScalarNone
 	}
@@ -842,7 +843,10 @@ func (w *HTTPRegionWorkspace) fastScalarPolicy(index, n int, extendedFast, noObs
 		pol |= ragel.FastScalarUUID
 		if f.loc == LocCookie || f.loc == LocHeader {
 			pol |= ragel.FastScalarHexDigest
-		} else if (f.loc == LocBody || f.loc == LocQuery) && n >= 16 && n <= 128 && !fm.binding(f.name).affectsValue() && !fm.hasNameUse(f.name, useDirective|useRoute|useTarget) {
+		} else if (f.loc == LocBody || f.loc == LocQuery) && n >= 16 && n <= 128 &&
+			!fm.binding(f.name).affectsValue() && !fm.hasNameUse(f.name, useDirective|useRoute|useTarget) &&
+			!(hexTransferSize(n, raw[0]) && morpheme.MayHaveTextTransferASCII(raw)) &&
+			!mayDecodePrintableUTF8B64Lead(raw) {
 			pol |= ragel.FastScalarHexDigest
 		}
 		if f.loc == LocHeader && (f.name == "etag" || f.name == "if-none-match") {
@@ -1286,7 +1290,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 					}
 				}
 			}
-			fastPol = w.fastScalarPolicy(i, len(raw), extendedFastScalar, noObserver, dl)
+			fastPol = w.fastScalarPolicy(i, raw, extendedFastScalar, noObserver, dl)
 			if cache != nil && f.loc == LocHeader && (f.name == "user-agent" || (!cache.agentOnly && recurringHeader(f.name))) {
 				fastPol = 0
 			}

@@ -5,7 +5,29 @@ package secvec
 import (
 	"strings"
 	"unsafe"
+
+	"github.com/yaklang/minirehs/ragel"
 )
+
+const (
+	privDirGit = iota
+	privDirSVN
+	privDirWebInf
+)
+
+var httpPrivateDirSuffixPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: privDirGit, Text: "/.git/"},
+			{ID: privDirSVN, Text: "/.svn/"},
+			{ID: privDirWebInf, Text: "/web-inf/"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // Inspect the end of the final path component. The preceding directory
 // is significant for repository and container metadata. Long basenames
@@ -38,15 +60,15 @@ func httpPrivateTarget(path string, leaf int) bool {
 			"web.config", "id_rsa", "id_ed25519", ".npmrc", ".netrc":
 			return true
 		case "config", "head", "index", "packed-refs":
-			return strings.HasSuffix(s[:start], "/.git/")
+			return httpPrivateDirSuffixPlan.MatchSuffixString(s[:start])&(1<<privDirGit) != 0
 		case "entries", "wc.db":
-			return strings.HasSuffix(s[:start], "/.svn/")
+			return httpPrivateDirSuffixPlan.MatchSuffixString(s[:start])&(1<<privDirSVN) != 0
 		case "web.xml":
-			return strings.HasSuffix(s[:start], "/web-inf/")
+			return httpPrivateDirSuffixPlan.MatchSuffixString(s[:start])&(1<<privDirWebInf) != 0
 		}
 	}
 	// Backup, editor swap, include and private configuration files.
-	if strings.HasSuffix(name, "~") {
+	if len(name) > 0 && name[len(name)-1] == '~' {
 		return webFileStem(name[:len(name)-1])
 	}
 	i := strings.LastIndexByte(name, '.')

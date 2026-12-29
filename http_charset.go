@@ -1,14 +1,36 @@
 package secvec
 
 import (
-	"bytes"
 	"unsafe"
 
+	"github.com/yaklang/minirehs/ragel"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 )
+
+const (
+	declaredCSGB18030 = iota
+	declaredCSGBK
+	declaredCSShiftJIS
+)
+
+var declaredCharsetPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: declaredCSGB18030, Text: "gb18030", FoldASCII: true},
+			{ID: declaredCSGBK, Text: "gbk", FoldASCII: true},
+			{ID: declaredCSShiftJIS, Text: "shift_jis", FoldASCII: true},
+			{ID: declaredCSShiftJIS, Text: "shift-jis", FoldASCII: true},
+			{ID: declaredCSShiftJIS, Text: "sjis", FoldASCII: true},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // Decode an explicit text charset after content/transfer decoding and
 // before any delimiter is interpreted. A trail byte in one of these
@@ -19,12 +41,12 @@ func (pb *httpParamBatch) declaredText(body []byte, ct string, budget int) ([]by
 	// this call, even for a header too long for a temporary stack buffer.
 	p := parseMIMEParams(unsafe.Slice(unsafe.StringData(ct), len(ct)))
 	var enc encoding.Encoding
-	switch string(p.charset) {
-	case "gb18030":
+	switch declaredCharsetPlan.MatchExact(p.charset) {
+	case 1 << declaredCSGB18030:
 		enc = simplifiedchinese.GB18030
-	case "gbk":
+	case 1 << declaredCSGBK:
 		enc = simplifiedchinese.GBK
-	case "shift_jis", "shift-jis", "sjis":
+	case 1 << declaredCSShiftJIS:
 		enc = japanese.ShiftJIS
 	default:
 		if p.malformed && p.charset != nil {
@@ -53,7 +75,7 @@ func (pb *httpParamBatch) declaredText(body []byte, ct string, budget int) ([]by
 	// x/text substitutes U+FFFD without an error. This is ambiguous even
 	// when that code point was intentional. Keep the wire evidence and
 	// report incomplete coverage instead of trusting replacement text.
-	if issue == HTTPCharsetError || bytes.Contains(out[:written], []byte("\uFFFD")) {
+	if issue == HTTPCharsetError || ragel.HasUTF8Replacement(out[:written]) {
 		return body, false, issue | HTTPCharsetError
 	}
 	return out[:written:written], true, issue

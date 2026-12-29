@@ -57,7 +57,7 @@ var fieldColdGateMask = func() *ragel.LiteralMask {
 	add(cgBitReqRecord,
 		"get ", "head ", "post ", "put ", "delete ", "patch ", "options ",
 		"move ", "copy ", "propfind ", "mkcol ", "trace ", "connect ",
-		":method",
+		":method", "http/0.9",
 		"transfer-encoding:", "content-length:", "authorization:", "destination:",
 		"content-disposition:",
 		"x-original-url:", "x-rewrite-url:", "x-forwarded-user:",
@@ -334,7 +334,7 @@ func wireContainerPossible(n int, trim *ragel.TrackTrimStats, mask *[4]uint64, p
 
 func pubHTTPStateFromRef(rv ragel.ReferenceViewFacts) uint8 {
 	if rv.Facts.Status != 0 || rv.Facts.Dirty || rv.Facts.Relative || rv.Facts.Scheme&referenceWeb == 0 ||
-		rv.Facts.Count != 2 || rv.Facts.At >= 0 || rv.Facts.Gapped || rv.Facts.Changed {
+		rv.Facts.Count != 2 || rv.Facts.At >= 0 || rv.Facts.Gapped || rv.Facts.Upper || rv.Facts.Changed {
 		return 1 // not public HTTP
 	}
 	if rv.HostIP.Valid && rv.HostIP.Scope != ragel.IPScopePublic {
@@ -376,13 +376,17 @@ func (w *HTTPRegionWorkspace) isPublicHTTPOutput(index int, out ragel.RegionOutp
 			return pubHTTPStateAllows(state, allowQuerySpaces, allowQueryEscapes)
 		}
 	}
-	vk := ragel.ViewRaw
+	vs := ragel.ViewSpec{Kind: ragel.ViewRaw}
 	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
+		if st.SingleLayerURL && !maskHas(&st.RawByteMask, '+') && (st.URLDecodedUpper || st.RawByteMask[1]&0x07fffffe != 0) {
+			vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctLitUTF8}
+		} else {
+			vs.Kind = ragel.ViewDecoded
+		}
 	}
 	// The public-state projection consumes only the grammar and host IP.
 	// The delivery retains the grammar for a later destination projection.
-	rv, ok := out.EvalReferenceView(ragel.ViewSpec{Kind: vk}, destinationSyntax, ragel.ReferenceViewOptions{})
+	rv, ok := out.EvalReferenceView(vs, destinationSyntax, ragel.ReferenceViewOptions{})
 	var state uint8 = 1
 	if ok {
 		state = pubHTTPStateFromRef(rv)
@@ -662,11 +666,15 @@ func (w *HTTPRegionWorkspace) admitCleanPublicHTTPDestOutput(index int, f httpPa
 	opts.OriginHostHash = w.originHostHash
 	opts.OriginDomainHash = w.originDomainHash
 	opts.IsURLCarrier = urlCarrier
-	vk := ragel.ViewRaw
+	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxProofBytes}
 	if hasNorm {
-		vk = ragel.ViewDecoded
+		if st.URLDecodedUpper || st.RawByteMask[1]&0x07fffffe != 0 {
+			vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctLitUTF8, MaxBytes: 3 * maxProofBytes}
+		} else {
+			vs.Kind = ragel.ViewDecoded
+		}
 	}
-	rv, ok := out.EvalReferenceView(ragel.ViewSpec{Kind: vk, MaxBytes: 3 * maxProofBytes}, destinationSyntax, opts)
+	rv, ok := out.EvalReferenceView(vs, destinationSyntax, opts)
 	if !ok {
 		return false
 	}
@@ -746,7 +754,9 @@ func possibleStructuredJSON(out ragel.RegionOutput, tr ragel.TrackKind, mask *[4
 	case 0xef:
 		return true
 	case '[':
-		return out.Length(tr) > 4 && (maskHas(mask, '{') || maskHas(mask, ':') || maskHas(mask, ',') || tr == ragel.TrackRaw && st.RawMaxBracketNest >= 8)
+		return out.Length(tr) > 4 && (maskHas(mask, '{') || maskHas(mask, ':') || maskHas(mask, ',') ||
+			(tr == ragel.TrackRaw && st.RawMaxBracketNest >= 8) ||
+			(tr == ragel.TrackDecoded && st.NormSymbols >= 24))
 	case '{':
 		return maskHas(mask, ':') && maskHas(mask, '"') || out.Width() >= 24
 	}
@@ -757,7 +767,9 @@ func possibleArchive(width int, mask *[4]uint64, unescaped bool) bool {
 	if width < 12 {
 		return false
 	}
-	hasZipCtrl := mask[0]&0x7e != 0
+	hasZipCtrl := mask[0]&0x7e != 0 ||
+		(unescaped && maskHas(mask, '\\') && maskLetter(mask, 'u') && maskHas(mask, '0') &&
+			((maskHas(mask, '3') && maskHas(mask, '4')) || (maskHas(mask, '1') && maskHas(mask, '2'))))
 	if hasZipCtrl && maskLetter(mask, 'p') && maskLetter(mask, 'k') {
 		// A directory mismatch requires at least one local or central entry.
 		if unescaped || width >= 30 && (mask[0]&0x18 == 0x18 || mask[0]&0x06 == 0x06) {

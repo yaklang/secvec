@@ -1,10 +1,28 @@
 package secvec
 
 import (
-	"bytes"
-
 	"github.com/yaklang/minirehs/ragel"
 )
+
+const (
+	displaySigRepr = iota
+	displaySigStr
+	displaySigReturn
+)
+
+var displayMethodPrefixPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: displaySigRepr, Text: "def __repr__(self):\n"},
+			{ID: displaySigStr, Text: "def __str__(self):\n"},
+			{ID: displaySigReturn, Text: "return "},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // Some display methods name the type of the object being printed. The
 // classifier sees the same reflection cue as in a dynamic template.
@@ -18,17 +36,21 @@ func displayMethod(b []byte) int {
 	for i < 16 && b[i] == ' ' {
 		i++
 	}
-	for _, sig := range [...]string{"def __repr__(self):\n", "def __str__(self):\n"} {
-		if !bytes.HasPrefix(b[i:], []byte(sig)) {
-			continue
-		}
-		j := i + len(sig)
-		for j < len(b) && j < i+len(sig)+24 && b[j] == ' ' {
-			j++
-		}
-		if indent := j - i - len(sig); indent > i && bytes.HasPrefix(b[j:], []byte("return ")) {
-			return j + 7
-		}
+	sigLen := 0
+	switch displayMethodPrefixPlan.MatchPrefix(b[i:]) & ((1 << displaySigRepr) | (1 << displaySigStr)) {
+	case 1 << displaySigRepr:
+		sigLen = len("def __repr__(self):\n")
+	case 1 << displaySigStr:
+		sigLen = len("def __str__(self):\n")
+	default:
+		return 0
+	}
+	j := i + sigLen
+	for j < len(b) && j < i+sigLen+24 && b[j] == ' ' {
+		j++
+	}
+	if indent := j - i - sigLen; indent > i && displayMethodPrefixPlan.MatchPrefix(b[j:])&(1<<displaySigReturn) != 0 {
+		return j + 7
 	}
 	return 0
 }

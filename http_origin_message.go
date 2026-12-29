@@ -12,6 +12,32 @@ import (
 // string. Neither is a navigation target. This proof explains only the
 // individual value. Normal completeness, conflict and sibling checks
 // still apply to the request.
+var (
+	originMsgKeySuffixPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "Error"},
+				{ID: 0, Text: "Message"},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	originMsgDOMExceptionPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "SecurityError (DOM Exception 18)", FoldASCII: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+)
+
 func verifiedOriginMessageOutput(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
 	const hints = timeHints | 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubOpenRedirect-24)
 	if f.loc != LocBody || m.container != httpJSON || m.component != httpValueOnly || m.filename || m.literal || m.noTrack ||
@@ -25,12 +51,12 @@ func verifiedOriginMessageOutput(f httpParamRef, m *httpFieldMeta, out ragel.Reg
 		return false
 	}
 	name := strings.TrimSuffix(f.name, "s")
-	return (name == "error" || name == "message" || strings.HasSuffix(name, "Error") || strings.HasSuffix(name, "Message")) && browserOriginMessage(f.value)
+	return (name == "error" || name == "message" || originMsgKeySuffixPlan.MatchSuffixString(name) != 0) && browserOriginMessage(f.value)
 }
 
 func browserOriginMessage(s string) bool {
 	// A DOMException may include its standardized name and error code.
-	if prefix, rest, ok := strings.Cut(s, ": "); ok && strings.EqualFold(prefix, "SecurityError (DOM Exception 18)") {
+	if prefix, rest, ok := strings.Cut(s, ": "); ok && originMsgDOMExceptionPlan.MatchExactString(prefix) != 0 {
 		s = rest
 	}
 	const quote = `\"`
@@ -46,7 +72,7 @@ func browserOriginMessage(s string) bool {
 	if !ok || strings.TrimSuffix(suffix, ".") != ". Protocols, domains, and ports must match" && suffix != "." {
 		return false
 	}
-	return !strings.EqualFold(first, second) && diagnosticOrigin(first) && diagnosticOrigin(second)
+	return !ragel.EqualFoldASCIIString(first, second) && diagnosticOrigin(first) && diagnosticOrigin(second)
 }
 
 func diagnosticOrigin(s string) bool {

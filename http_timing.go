@@ -4,10 +4,27 @@ package secvec
 
 import (
 	"bytes"
-	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
 )
+
+const (
+	timingWireQuot = iota
+	timingWireAmp
+)
+
+var timingWireAffixPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: timingWireQuot, Text: "&quot;"},
+			{ID: timingWireAmp, Text: "&amp;"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // A browser report may copy a round-trip timing cookie into JSON with
 // HTML-quoted delimiters. Verify the single entity-count cue while both
@@ -51,7 +68,8 @@ func timingRecord(b []byte, raw string, origin []byte) bool {
 		required = version | domain | session | beacon | firstCounter | firstCounter<<1 | firstCounter<<2
 	)
 	if len(b) < 2 || b[0] != '"' || b[len(b)-1] != '"' ||
-		!strings.HasPrefix(raw, "&quot;") || !strings.HasSuffix(raw, "&quot;") {
+		timingWireAffixPlan.MatchPrefixString(raw)&(1<<timingWireQuot) == 0 ||
+		timingWireAffixPlan.MatchSuffixString(raw)&(1<<timingWireQuot) == 0 {
 		return false
 	}
 	b = b[1 : len(b)-1]
@@ -110,90 +128,8 @@ func timingRecord(b []byte, raw string, origin []byte) bool {
 		if !more {
 			return wire == len(raw)-len("&quot;") && seen&required == required
 		}
-		if wire > len(raw) || !strings.HasPrefix(raw[wire:], "&amp;") {
+		if wire > len(raw) || timingWireAffixPlan.MatchPrefixString(raw[wire:])&(1<<timingWireAmp) == 0 {
 			return false
-		}
-		wire += len("&amp;")
-		b = rest
-	}
-}
-
-func timingRecordDomain(b []byte, raw []byte) ([]byte, bool) {
-	const (
-		version uint16 = 1 << iota
-		domain
-		session
-		beacon
-		firstCounter
-		required = version | domain | session | beacon | firstCounter | firstCounter<<1 | firstCounter<<2
-	)
-	if len(b) < 2 || b[0] != '"' || b[len(b)-1] != '"' ||
-		len(raw) < 12 || string(raw[:6]) != "&quot;" || string(raw[len(raw)-6:]) != "&quot;" {
-		return nil, false
-	}
-	b = b[1 : len(b)-1]
-	wire := len("&quot;")
-	var seen uint16
-	var dm []byte
-	for {
-		pair, rest, more := bytes.Cut(b, []byte("&"))
-		k, value, ok := bytes.Cut(pair, []byte("="))
-		if !ok || len(value) == 0 {
-			return nil, false
-		}
-		var bit uint16
-		switch string(k) {
-		case "z":
-			if string(value) != "1" || seen != 0 {
-				return nil, false
-			}
-			bit = version
-		case "dm":
-			if !simpleDNSName(value) {
-				return nil, false
-			}
-			dm = value
-			bit = domain
-		case "si":
-			if !isUUIDSegBytes(value) {
-				return nil, false
-			}
-			bit = session
-		case "bcn":
-			if len(value) < 7 || value[0] != '/' || value[1] != '/' || value[len(value)-1] != '/' ||
-				!simpleDNSName(value[2:len(value)-1]) {
-				return nil, false
-			}
-			bit = beacon
-		default:
-			for i, key := range [...]string{"ss", "sl", "tt", "obo", "ld", "nu", "cl"} {
-				if string(k) == key {
-					bit = firstCounter << i
-					break
-				}
-			}
-			if bit == 0 || len(value) > 13 {
-				return nil, false
-			}
-			for _, c := range value {
-				if !jsonDigit(c) && (c < 'a' || c > 'z') {
-					return nil, false
-				}
-			}
-		}
-		if seen&bit != 0 {
-			return nil, false
-		}
-		seen |= bit
-		wire += len(pair)
-		if !more {
-			if wire == len(raw)-len("&quot;") && seen&required == required {
-				return dm, true
-			}
-			return nil, false
-		}
-		if wire+5 > len(raw) || string(raw[wire:wire+5]) != "&amp;" {
-			return nil, false
 		}
 		wire += len("&amp;")
 		b = rest

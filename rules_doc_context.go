@@ -378,6 +378,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	f.docBenignHTMLContainer = b.Flag("doc_benign_html_container")
 
 	b.ExcludeEnclosureSchemes("javascript:", "vbscript:", "data:")
+	b.DecodeSplitPrefixes("ftp", "jar", "rmi", "php", "http", "data", "file", "ldap", "dict", "https", "ldaps", "gopher", "vbscript", "javascript")
 	b.ObserveEnclosureCells(docCellTextPlan)
 
 	subs.docCtx = b.RegisterTrackState("doc_context_state", true, func() ragel.TrackState {
@@ -833,6 +834,6 @@ func resolveDocumentAnswers(acts ragel.ActionFacts, flags *payloadFlagIDs, ids *
 }
 
 func lazySubReg(out ragel.RegionOutput, acts ragel.ActionFacts, tr ragel.TrackKind, sub ragel.SubMachineID, reg ragel.RegID) int32 {
-	out.EnsureSubEOF(tr, sub)
+	out.Ensure(ragel.EnsureSubEOFReq(tr, sub))
 	return acts.Register(tr, reg)
 }

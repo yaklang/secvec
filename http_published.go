@@ -4,9 +4,37 @@ package secvec
 
 import (
 	"errors"
-	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+)
+
+var (
+	publishedReservedTablePrefixPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "sqlite_", FoldASCII: true},
+				{ID: 0, Text: "pg_", FoldASCII: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	publishedReservedTableExactPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "information_schema", FoldASCII: true},
+				{ID: 0, Text: "sys", FoldASCII: true},
+				{ID: 0, Text: "mysql", FoldASCII: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	publishedRouteSlashPlan = ragel.CompileLabelSequencePlan(ragel.LabelSequenceSpec{Sep: '/'})
 )
 
 // HTTPPublishedRead declares that a service intentionally publishes every
@@ -39,8 +67,8 @@ func (p *HTTPProfile) WithPublishedReads(reads ...HTTPPublishedRead) (*HTTPProfi
 		if !readRoute(r.Path) || !readName(r.Parameter) || !readName(r.Table) {
 			return nil, errors.New("secvec: literal report path, parameter and table required")
 		}
-		t := strings.ToLower(r.Table)
-		if strings.HasPrefix(t, "sqlite_") || strings.HasPrefix(t, "pg_") || t == "information_schema" || t == "sys" || t == "mysql" {
+		if publishedReservedTablePrefixPlan.MatchPrefixString(r.Table) != 0 ||
+			publishedReservedTableExactPlan.MatchExactString(r.Table) != 0 {
 			return nil, errors.New("secvec: reserved report table")
 		}
 		catalog[r] = struct{}{}
@@ -50,21 +78,25 @@ func (p *HTTPProfile) WithPublishedReads(reads ...HTTPPublishedRead) (*HTTPProfi
 }
 
 func readRoute(s string) bool {
-	if len(s) == 0 || len(s) > 512 || s[0] != '/' || strings.Contains(s, "//") {
+	if len(s) == 0 || len(s) > 512 || s[0] != '/' {
 		return false
 	}
-	for _, part := range strings.Split(s, "/") {
-		if part == "." || part == ".." {
+	valid := true
+	publishedRouteSlashPlan.ForEachString(s[1:], func(_ int, part string, isLast bool) bool {
+		if (part == "" && !isLast) || part == "." || part == ".." {
+			valid = false
 			return false
 		}
 		for i := 0; i < len(part); i++ {
 			b := part[i]
 			if !isASCIIAlphaByte(b) && !jsonDigit(b) && b != '-' && b != '_' && b != '.' {
+				valid = false
 				return false
 			}
 		}
-	}
-	return true
+		return true
+	})
+	return valid
 }
 
 func readName(s string) bool {

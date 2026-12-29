@@ -407,7 +407,9 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 			checkedDecoded = true
 		}
 		if beh == 0 && (st.URLEncBytes > 0 || maskHas(&st.RawByteMask, '%')) && width <= 3*maxNumericView {
-			sameSingleASCII := checkedDecoded && st.SingleLayerURL && st.HighBytes == 0 && st.NormHighBytes == 0 && !maskHas(&st.NormByteMask, '%') && !maskHas(&st.RawByteMask, '+')
+			sameSingleASCII := checkedDecoded && st.SingleLayerURL && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+				!maskHas(&st.NormByteMask, '%') && !maskHas(&st.RawByteMask, '+') &&
+				!st.URLDecodedUpper && st.RawByteMask[1]&0x07fffffe == 0
 			if !sameSingleASCII {
 				tryView(ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctLitUTF8, MaxBytes: 3 * maxNumericView}, ragel.TrackDecoded)
 				if beh == 0 && urlCarrier && maskHas(&st.RawByteMask, '+') {

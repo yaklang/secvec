@@ -11,7 +11,349 @@ import (
 
 	"github.com/klauspost/compress/flate"
 	"github.com/klauspost/compress/gzip"
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
+const (
+	deserHex0005 = iota
+	deserHex05
+)
+
+const (
+	deserURLDNSURL = iota
+	deserURLDNSMap
+)
+
+const (
+	deserProtoKeyDunder = iota
+	deserProtoKeyCtor
+	deserProtoKeyProto
+)
+
+const (
+	deserPHPBraceS = iota
+	deserPHPSemiS
+	deserPHPIdStr
+	deserPHPLsStr
+)
+
+var (
+	deserHexMagicPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: deserHex0005, Text: "0005"},
+				{ID: deserHex05, Text: "05"},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserURLDNSPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: deserURLDNSURL, Text: "java.net.URL"},
+				{ID: deserURLDNSMap, Text: "HashMap"},
+				{ID: deserURLDNSMap, Text: "Hashtable"},
+				{ID: deserURLDNSMap, Text: "HashSet"},
+				{ID: deserURLDNSMap, Text: "urlstreamhandler", FoldASCII: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserRubyPrefixPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "Rack::"},
+				{ID: 0, Text: "Sprockets::"},
+				{ID: 0, Text: "ActionDispatch::"},
+				{ID: 0, Text: "Nokogiri::"},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserJavaBinMagicPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Bytes: []byte{0xac, 0xed, 0x00, 0x05}}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserEllipsisPrefixPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "..."}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserEscapedJavaHexPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: `\xac\xed`},
+				{ID: 0, Text: `\xAC\xED`},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserJavaLatin1MagicPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Bytes: []byte{0xc2, 0xac, 0xc3, 0xad, 0x00, 0x05}}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserExplicitRO0ABPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "rO0AB"},
+				{ID: 1, Text: "@deserialize:", FoldASCII: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserProtoKeyPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: deserProtoKeyDunder, Text: `"__proto__"`},
+				{ID: deserProtoKeyCtor, Text: `"constructor"`},
+				{ID: deserProtoKeyProto, Text: `"prototype"`},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserPHPColonQuotePlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: `:"`}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserPHPStdClassPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: deserPHPBraceS, Text: "{S:"},
+				{ID: deserPHPSemiS, Text: ";S:"},
+				{ID: deserPHPIdStr, Text: `s:2:"id"`},
+				{ID: deserPHPLsStr, Text: `s:2:"ls"`},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserDollarTypePlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: `"$type"`}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserDunderTypePlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: `"__type"`}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserAtTypePlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: `"@type"`}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserAtClassPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: `"@class"`}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserXMLStripPlan = func() *ragel.DelimitedBlockPlan {
+		p, err := ragel.CompileDelimitedBlockPlan(ragel.DelimitedBlockSpec{
+			RespectTagQuotes: true,
+			Rules: []ragel.DelimitedBlockRule{
+				{ID: 0, Open: []byte("<!--"), Close: []byte("-->"), Mode: ragel.DelimitedStrip, SpaceOnCut: true, BreakOnUnclosed: true},
+				{ID: 1, Open: []byte("<![CDATA["), Close: []byte("]]>"), Mode: ragel.DelimitedPreserve},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserXMLCDATAPlan = func() *ragel.DelimitedBlockPlan {
+		p, err := ragel.CompileDelimitedBlockPlan(ragel.DelimitedBlockSpec{
+			Rules: []ragel.DelimitedBlockRule{
+				{ID: 0, Open: []byte("<![CDATA["), Close: []byte("]]>"), Mode: ragel.DelimitedPreserve},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserHashBracePlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "#{"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserRubyYAMLPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "!ruby/"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserYAMLBangPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "!!"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserYAMLTagURIPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "!<tag:yaml.org,2002:"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserXMLCommentOpenPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "<!--"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserXMLClosePrefixPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "</"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserConcatExprPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "'+"},
+				{ID: 0, Text: "'~"},
+				{ID: 0, Text: `"+`},
+				{ID: 0, Text: `"~`},
+				{ID: 0, Text: "' +"},
+				{ID: 0, Text: "' ~"},
+				{ID: 0, Text: `" +`},
+				{ID: 0, Text: `" ~`},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserJWTLeadPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "eyJ"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserLDAPBreakoutPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "*)("},
+				{ID: 0, Text: ")(|("},
+				{ID: 0, Text: ")(&("},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserXMLEntityBuiltinsPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "lt", FoldASCII: true},
+				{ID: 0, Text: "gt", FoldASCII: true},
+				{ID: 0, Text: "amp", FoldASCII: true},
+				{ID: 0, Text: "quot", FoldASCII: true},
+				{ID: 0, Text: "apos", FoldASCII: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserSchemeSepPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "://"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	deserHashAtPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "#@"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
 )
 
 // SerializedContentFlags identifies format-verified serialized object or archive
@@ -204,7 +546,7 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 	// The version check is necessary only on an unspaced view.
 	hex := streamMarkerPossible(mask)
 	if hex && simpleMarkerWindow(mask) {
-		hex = n >= 8 && bytes.Contains(raw[4:min(n, 1024)], []byte("0005"))
+		hex = n >= 8 && deserHexMagicPlan.Scan(raw[4:min(n, 1024)])&(1<<deserHex0005) != 0
 	}
 	text, fixedBits := classicalFacts(mask, n, allowSSRF, absent, hex)
 	return plan | text, fixedBits
@@ -1215,8 +1557,7 @@ func hasDangerousJavaStreamGadget(b []byte) bool {
 		return true
 	}
 	// URLDNS gadget chain: java.net.URL inside HashMap / Hashtable / HashSet (distinct from benign java.net.URI)
-	if bytes.Contains(b, []byte("java.net.URL")) &&
-		(bytes.Contains(b, []byte("HashMap")) || bytes.Contains(b, []byte("Hashtable")) || bytes.Contains(b, []byte("HashSet")) || containsMIMEFoldASCII(b, "urlstreamhandler")) {
+	if deserURLDNSPlan.Scan(b) == (1<<deserURLDNSURL)|(1<<deserURLDNSMap) {
 		return true
 	}
 	return false
@@ -1652,7 +1993,7 @@ func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, compl
 		}
 		cls := b[i+3 : i+3+n]
 		if bytes.Equal(cls, []byte("ERB")) ||
-			(bytes.HasPrefix(cls, []byte("Rack::")) || bytes.HasPrefix(cls, []byte("Sprockets::")) || bytes.HasPrefix(cls, []byte("ActionDispatch::")) || bytes.HasPrefix(cls, []byte("Nokogiri::"))) && rubyLoadKeysTerms.ContainsAny(b) {
+			deserRubyPrefixPlan.MatchPrefix(cls) != 0 && rubyLoadKeysTerms.ContainsAny(b) {
 			return true, true, complete
 		}
 	}
@@ -1785,7 +2126,7 @@ func (views *fieldProjections) percentDeserialization(s []byte) (SerializedConte
 	}
 	// Also scan past key= prefix inside form-urlencoded wire fields (e.g., payload=%AC%ED%00%05...) with zero allocations
 	if len(dec) >= 7 && umask[2]&(uint64(1)<<(0xac-128)) != 0 && umask[3]&(uint64(1)<<(0xed-192)) != 0 {
-		if rel := bytes.Index(dec[1:len(dec)-2], []byte{0xac, 0xed, 0, 5}); rel >= 0 {
+		if rel, _ := deserJavaBinMagicPlan.FindFirst(dec[1 : len(dec)-2]); rel >= 0 {
 			ser, chain, st := matchUncompressedBinaryDeserState(dec[rel+1:])
 			accSer |= ser
 			if st == serialStateConfirmedThreat {
@@ -1917,7 +2258,7 @@ func peelCleanBase64DeserWithFixedState(s []byte, allowDynamic bool, prefixBits 
 			}
 			prefix := s[:off]
 			suffix := cand[min(len(cand), consumed):]
-			if bytes.HasPrefix(suffix, []byte("...")) {
+			if deserEllipsisPrefixPlan.MatchPrefix(suffix) != 0 {
 				st = serialStateIncomplete
 			} else if st == serialStateVerifiedBenign {
 				if !isCleanBase64OuterEnvelope(prefix, suffix) {
@@ -2209,7 +2550,7 @@ func findBase64DeserCandidateIdxWithFixed(s []byte, startOff, limit int, allowDy
 			if fixedBits != 0 {
 				tail := s[i:]
 				for _, entry := range b64ByFirst[c0] {
-					if fixedBits&entry.bit != 0 && bytes.HasPrefix(tail, entry.prefix) {
+					if fixedBits&entry.bit != 0 && ragel.HasPrefixBytes(tail, entry.prefix) {
 						return i
 					}
 				}
@@ -2359,7 +2700,7 @@ func (o *octetTrack) matchTextualDeserializationEscapedState(sample []byte) (Ser
 	var buf2 [1024]byte
 	doubleHexEsc := false
 	if n < len(sample) && n <= len(buf2) && umask[1]&(1<<('\\'&63)) != 0 {
-		if bytes.Contains(view, []byte("\\xac\\xed")) || bytes.Contains(view, []byte("\\xAC\\xED")) {
+		if deserEscapedJavaHexPlan.HasAny(view) {
 			doubleHexEsc = true
 		}
 		if next, mask := o.read(view, buf2[:], true); len(next) > 0 && len(next) < n {
@@ -2497,20 +2838,21 @@ func matchHexOrLatin1JavaStreamState(sample []byte, mask [4]uint64, hasMask bool
 		return 0, "", serialStateNone
 	}
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
-	if has(0xc2) && has(0xc3) && has(0x05) && bytes.Contains(sample, []byte{0xc2, 0xac, 0xc3, 0xad, 0x00, 0x05}) {
-		var rawBin [512]byte
-		idx := bytes.Index(sample, []byte{0xc2, 0xac, 0xc3, 0xad, 0x00, 0x05})
-		rn := collapseUTF8Latin1Bytes(sample[idx:], rawBin[:])
-		if rn >= 6 {
-			if s, chain, st := matchUncompressedBinaryDeserState(rawBin[:rn]); s != 0 {
-				if st == serialStateConfirmedThreat || st == serialStateIncomplete {
-					return SerializedJavaNative, firstNonEmptyChain(chain, "java_latin1_serialization_stream"), serialStateConfirmedThreat
+	if has(0xc2) && has(0xc3) && has(0x05) {
+		if idx, _ := deserJavaLatin1MagicPlan.FindFirst(sample); idx >= 0 {
+			var rawBin [512]byte
+			rn := collapseUTF8Latin1Bytes(sample[idx:], rawBin[:])
+			if rn >= 6 {
+				if s, chain, st := matchUncompressedBinaryDeserState(rawBin[:rn]); s != 0 {
+					if st == serialStateConfirmedThreat || st == serialStateIncomplete {
+						return SerializedJavaNative, firstNonEmptyChain(chain, "java_latin1_serialization_stream"), serialStateConfirmedThreat
+					}
+					return s, chain, st
 				}
-				return s, chain, st
 			}
 		}
 	}
-	if has('@') && has(':') && has('r') && has('O') && has('0') && containsMIMEFoldASCII(sample, "@deserialize:") && bytes.Contains(sample, []byte("rO0AB")) {
+	if has('@') && has(':') && has('r') && has('O') && has('0') && deserExplicitRO0ABPlan.Scan(sample) == (1<<0)|(1<<1) {
 		return SerializedJavaNative, "java_explicit_deserialize_stream", serialStateConfirmedThreat
 	}
 	if !((has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) && (has('d') || has('D')) && has('0') && has('5')) {
@@ -2519,7 +2861,7 @@ func matchHexOrLatin1JavaStreamState(sample []byte, mask [4]uint64, hasMask bool
 	limit := min(len(sample), 1024)
 	// Only spaces and tabs between byte pairs are permitted. The
 	// final pair in the four-byte header is always contiguous.
-	if limit < 8 || !bytes.Contains(sample[6:limit], []byte("05")) {
+	if limit < 8 || deserHexMagicPlan.Scan(sample[6:limit])&(1<<deserHex05) == 0 {
 		return 0, "", serialStateNone
 	}
 	for i := 0; i+8 <= limit; i++ {
@@ -2688,13 +3030,16 @@ func matchTextualView(s []byte, mask [4]uint64, hasMask, directObject bool) (Ser
 		(uint64(1) << ('s' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('u' - 64)) |
 		(uint64(1) << ('p' - 64)) | (uint64(1) << ('y' - 64)) | (uint64(1) << ('e' - 64))
 	if has('"') {
-		if has('_') && has(':') && (!hasMask || (mask[1]&protoLower) == protoLower) &&
-			bytes.Contains(s, []byte(`"__proto__"`)) && bytes.IndexByte(s, ':') >= 0 {
-			return ser, "js_prototype_pollution", serialStateConfirmedThreat
-		}
-		if (!hasMask || (mask[1]&ctorProtoLowerMask) == ctorProtoLowerMask) &&
-			bytes.Contains(s, []byte(`"constructor"`)) && bytes.Contains(s, []byte(`"prototype"`)) {
-			return ser, "js_prototype_pollution", serialStateConfirmedThreat
+		canProto := has('_') && has(':') && (!hasMask || (mask[1]&protoLower) == protoLower)
+		canCtor := !hasMask || (mask[1]&ctorProtoLowerMask) == ctorProtoLowerMask
+		if canProto || canCtor {
+			pk := deserProtoKeyPlan.Scan(s)
+			if canProto && pk&(1<<deserProtoKeyDunder) != 0 && bytes.IndexByte(s, ':') >= 0 {
+				return ser, "js_prototype_pollution", serialStateConfirmedThreat
+			}
+			if canCtor && pk&((1<<deserProtoKeyCtor)|(1<<deserProtoKeyProto)) == ((1<<deserProtoKeyCtor)|(1<<deserProtoKeyProto)) {
+				return ser, "js_prototype_pollution", serialStateConfirmedThreat
+			}
 		}
 	}
 	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
@@ -2726,8 +3071,6 @@ func isLikelyJavaGadgetFQCN(s []byte) bool {
 // classifyPHPSerializedObject validates `O:+?<len>:"<ClassName>":` or `C:+?<len>:"<ClassName>":`
 // verifying exact byte length of <ClassName>, and separates benign value objects (stdClass, DateTime)
 // from POP/framework/magic-method/execution chains.
-var phpColonQuote = []byte{':', '"'}
-
 func classifyPHPSerializedObject(b []byte) (found bool, dangerous bool) {
 	found, dangerous, _ = classifyPHPSerializedObjectState(b)
 	return found, dangerous
@@ -2736,7 +3079,7 @@ func classifyPHPSerializedObject(b []byte) (found bool, dangerous bool) {
 func classifyPHPSerializedObjectState(b []byte) (found bool, dangerous bool, complete bool) {
 	complete = true
 	for pos := 0; pos+6 <= len(b); {
-		rel := bytes.Index(b[pos:], phpColonQuote)
+		rel, _ := deserPHPColonQuotePlan.FindFirst(b[pos:])
 		if rel < 0 {
 			break
 		}
@@ -2816,16 +3159,17 @@ var (
 )
 
 func hasPHPStdClassMaliciousBody(rest []byte) bool {
-	return bytes.Contains(rest, []byte("{S:")) || bytes.Contains(rest, []byte(";S:")) ||
+	m := deserPHPStdClassPlan.Scan(rest)
+	return m&((1<<deserPHPBraceS)|(1<<deserPHPSemiS)) != 0 ||
 		(phpCommandKeysTerms.ContainsAny(rest) && phpCommandValuesTerms.ContainsAny(rest)) ||
-		(bytes.Contains(rest, []byte("s:2:\"id\"")) && bytes.Contains(rest, []byte("s:2:\"ls\"")))
+		m&((1<<deserPHPIdStr)|(1<<deserPHPLsStr)) == ((1<<deserPHPIdStr)|(1<<deserPHPLsStr))
 }
 
 func inspectPHPStdClassFields(body []byte) (threat bool, valid bool) {
 	// Well-formed canonical stdClass maps are owned by morpheme_counted.go (countedDecision)
 	// so contextual attribution & RequiresFieldContext are preserved. Only flag non-canonical
 	// PHP 'S:' hex-string evasion or length-corrupted stdClass frames carrying shell commands.
-	if len(body) >= 4 && (body[0] == 'S' && body[1] == ':' || bytes.Contains(body, []byte(";S:"))) {
+	if len(body) >= 4 && (body[0] == 'S' && body[1] == ':' || deserPHPStdClassPlan.Scan(body)&(1<<deserPHPSemiS) != 0) {
 		return true, true
 	}
 	valid = true
@@ -3023,10 +3367,10 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 }
 
 func classifyDollarTypeFieldState(b []byte) (SerializedContentFlags, serializationState) {
-	idx := bytes.Index(b, []byte(`"$type"`))
+	idx, _ := deserDollarTypePlan.FindFirst(b)
 	keyLen := 7
 	if idx < 0 {
-		idx = bytes.Index(b, []byte(`"__type"`))
+		idx, _ = deserDunderTypePlan.FindFirst(b)
 		keyLen = 8
 	}
 	if idx < 0 {
@@ -3065,18 +3409,24 @@ func classifyJavaJSONTypeDiscriminatorState(b []byte) (SerializedContentFlags, s
 	var st serializationState
 	lastBrace := bytes.LastIndexByte(b, '}')
 	// Check both Fastjson "@type" and Jackson "@class" (iterating over all occurrences in nested JSON)
-	for _, key := range [...]string{`"@type"`, `"@class"`} {
-		kb := []byte(key)
+	for _, entry := range [...]struct {
+		key  string
+		plan *ragel.BytePatternPlan
+	}{
+		{`"@type"`, deserAtTypePlan},
+		{`"@class"`, deserAtClassPlan},
+	} {
+		key := entry.key
 		baseOff := 0
 		rem := b
-		for len(rem) > len(kb)+6 {
-			idx := bytes.Index(rem, kb)
+		for len(rem) > len(key)+6 {
+			idx, _ := entry.plan.FindFirst(rem)
 			if idx < 0 {
 				break
 			}
 			absIdx := baseOff + idx
-			after := rem[idx+len(kb):]
-			baseOff += idx + len(kb)
+			after := rem[idx+len(key):]
+			baseOff += idx + len(key)
 			rem = after
 			typeVal, ok := extractJSONStringValueAfterColon(after)
 			if !ok {
@@ -3136,51 +3486,8 @@ func classifyXMLAndYAMLDeserializationMasked(b []byte, mask [4]uint64, hasMask b
 // stripXMLCommentsInto removes XML comments (`<!-- ... -->`) outside quoted tag attributes
 // while preserving `<![CDATA[ ... ]]>` and quote-protected attribute values.
 func stripXMLCommentsInto(dst, src []byte) []byte {
-	n := 0
-	inTag := false
-	var quote byte
-	for i := 0; i < len(src) && n < len(dst); i++ {
-		c := src[i]
-		if !inTag {
-			if c == '<' {
-				if bytes.HasPrefix(src[i:], []byte("<!--")) {
-					end := bytes.Index(src[i+4:], []byte("-->"))
-					if end < 0 {
-						break
-					}
-					if n > 0 && dst[n-1] != ' ' && n < len(dst) {
-						dst[n] = ' '
-						n++
-					}
-					i += 4 + end + 2
-					continue
-				}
-				if bytes.HasPrefix(src[i:], []byte("<![CDATA[")) {
-					end := bytes.Index(src[i+9:], []byte("]]>"))
-					span := len(src) - i
-					if end >= 0 {
-						span = 9 + end + 3
-					}
-					copied := copy(dst[n:], src[i:i+span])
-					n += copied
-					i += span - 1
-					continue
-				}
-				inTag = true
-			}
-		} else if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-		} else if c == '"' || c == '\'' {
-			quote = c
-		} else if c == '>' {
-			inTag = false
-		}
-		dst[n] = c
-		n++
-	}
-	return dst[:n]
+	out, _ := deserXMLStripPlan.StripInto(dst, src)
+	return out
 }
 
 func findXMLTagCloseQuoteAware(s []byte) int {
@@ -3281,7 +3588,7 @@ func hasActiveSpringSpELOrJNDI(span []byte) bool {
 	}
 	rem := span
 	for len(rem) >= 6 {
-		idx := bytes.Index(rem, []byte("#{"))
+		idx, _ := deserHashBracePlan.FindFirst(rem)
 		if idx < 0 {
 			break
 		}
@@ -3385,7 +3692,7 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 	if has('!') {
 		// 0. Ruby Psych YAML `!ruby/object:` / `!ruby/hash:` / `!ruby/struct:` polymorphic tags
 		if (has('r') || has('R')) && has('/') {
-			if idx := bytes.Index(b, []byte("!ruby/")); idx >= 0 {
+			if idx, _ := deserRubyYAMLPlan.FindFirst(b); idx >= 0 {
 				rest := b[idx+6:]
 				if yamlObjectTagsTerms.ContainsAny(rest) {
 					return SerializedRubyMarshal, "ruby_yaml_psych_gadget", serialStateConfirmedThreat
@@ -3399,10 +3706,10 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 		yRem := b
 		for yamlTags := 0; len(yRem) > 4 && yamlTags < 8; yamlTags++ {
 			var yamlRest []byte
-			if idx := bytes.Index(yRem, []byte("!!")); idx >= 0 {
+			if idx, _ := deserYAMLBangPlan.FindFirst(yRem); idx >= 0 {
 				yamlRest = yRem[idx+2:]
 				yRem = yRem[idx+2:]
-			} else if idx := bytes.Index(yRem, []byte("!<tag:yaml.org,2002:")); idx >= 0 {
+			} else if idx, _ := deserYAMLTagURIPlan.FindFirst(yRem); idx >= 0 {
 				off := idx + len("!<tag:yaml.org,2002:")
 				yamlRest = yRem[off:]
 				yRem = yRem[off:]
@@ -3454,7 +3761,7 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 	rawScan := b[:min(len(b), 4096)]
 	scan := rawScan
 	var xmlCleanBuf [4096]byte
-	if has('!') && has('-') && bytes.Contains(rawScan, []byte("<!--")) {
+	if has('!') && has('-') && deserXMLCommentOpenPlan.HasAny(rawScan) {
 		scan = stripXMLCommentsInto(xmlCleanBuf[:], rawScan)
 		if len(scan) == 0 {
 			return 0, "", serialStateNone
@@ -3499,13 +3806,11 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 		}
 		i += next
 		if scan[i+1] == '/' || scan[i+1] == '?' || scan[i+1] == '!' {
-			if bytes.HasPrefix(scan[i:], []byte("<![CDATA[")) {
-				cEnd := bytes.Index(scan[i+9:], []byte("]]>"))
-				if cEnd < 0 {
-					break
-				}
-				i += 9 + cEnd + 2
+			if sp, ok := deserXMLCDATAPlan.MatchAt(scan, i); ok {
+				i = sp.CloseEnd - 1
 				continue
+			} else if sp.OpenStart == i {
+				break
 			}
 			gt := bytes.IndexByte(scan[i+2:], '>')
 			if gt < 0 {
@@ -3542,7 +3847,7 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 					xmlState = mergeSerializationState(xmlState, serialStateIncomplete)
 				} else {
 					selfClosed := tagClose > 0 && scan[end+tagClose-1] == '/'
-					hasCloseTag := selfClosed || bytes.Contains(scan[end+tagClose+1:], tag) && bytes.Contains(scan[end+tagClose+1:], []byte("</"))
+					hasCloseTag := selfClosed || ragel.IndexBytes(scan[end+tagClose+1:], tag) >= 0 && deserXMLClosePrefixPlan.HasAny(scan[end+tagClose+1:])
 					if !hasCloseTag {
 						xmlState = mergeSerializationState(xmlState, serialStateIncomplete)
 					} else {
@@ -3672,10 +3977,7 @@ func matchEscapedExpressionInjection(b []byte) (string, bool) {
 		return "", false
 	}
 	hasEsc := bytes.IndexByte(b, '\\') >= 0
-	hasConcat := bytes.Contains(b, []byte("'+")) || bytes.Contains(b, []byte("'~")) ||
-		bytes.Contains(b, []byte(`"+`)) || bytes.Contains(b, []byte(`"~`)) ||
-		bytes.Contains(b, []byte("' +")) || bytes.Contains(b, []byte("' ~")) ||
-		bytes.Contains(b, []byte(`" +`)) || bytes.Contains(b, []byte(`" ~`))
+	hasConcat := deserConcatExprPlan.HasAny(b)
 	if !hasEsc && !hasConcat {
 		return "", false
 	}
@@ -3898,7 +4200,7 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 
 	// 5. JWT Header Tampering: eyJ<b64url>.<b64url>.[sig] with alg:none / jku / x5u / traversal kid
 	if has('e') && has('y') && has('J') && has('.') {
-		if idx := bytes.Index(sample, []byte("eyJ")); idx >= 0 && (idx == 0 || !isBase64AlphaNum(sample[idx-1])) {
+		if idx, _ := deserJWTLeadPlan.FindFirst(sample); idx >= 0 && (idx == 0 || !isBase64AlphaNum(sample[idx-1])) {
 			if chain, ok := inspectJWTHdrTamperCold(sample[idx:]); ok {
 				return classicalInspectMatch{family: ClassAuthTamper, behavior: clsBehAuthTamper,
 					chain: chain, isThreat: true}, true
@@ -3910,7 +4212,7 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 
 	// 6. LDAP Search Filter Breakout: `*)(uid=*`, `*)(|(`, `*)(&(`, `)(|(password=`
 	if has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) &&
-		(bytes.Contains(sample, []byte("*)(")) || bytes.Contains(sample, []byte(")(|(")) || bytes.Contains(sample, []byte(")(&("))) &&
+		deserLDAPBreakoutPlan.HasAny(sample) &&
 		(!hasMask || bytes.IndexByte(sample, '=') > 0) &&
 		directoryKeysTerms.ContainsAny(sample) {
 		return classicalInspectMatch{
@@ -3937,7 +4239,7 @@ func classifyClassicalDTDThreat(sample []byte) string {
 	rawScan := sample[:min(len(sample), 4096)]
 	scan := rawScan
 	var xmlCleanBuf [4096]byte
-	if bytes.Contains(rawScan, []byte("<!--")) {
+	if deserXMLCommentOpenPlan.HasAny(rawScan) {
 		scan = stripXMLCommentsInto(xmlCleanBuf[:], rawScan)
 		if len(scan) == 0 {
 			return ""
@@ -4144,7 +4446,7 @@ func countXMLReferencesInLiteral(b []byte) int {
 		}
 		if j > i+1 && j < len(b) && b[j] == ';' {
 			ref := b[i+1 : j]
-			if b[i] == '&' && (bytes.EqualFold(ref, []byte("lt")) || bytes.EqualFold(ref, []byte("gt")) || bytes.EqualFold(ref, []byte("amp")) || bytes.EqualFold(ref, []byte("quot")) || bytes.EqualFold(ref, []byte("apos"))) {
+			if b[i] == '&' && deserXMLEntityBuiltinsPlan.MatchExact(ref) != 0 {
 				i = j
 				continue
 			}
@@ -4457,7 +4759,7 @@ func matchSSRFDifferential(sample []byte) (string, bool) {
 
 func matchSSRFDifferentialMasked(sample []byte, mask [4]uint64, hasMask bool) (string, bool) {
 	if !hasMask || (mask[0]&((uint64(1)<<':')|(uint64(1)<<'/')) == ((uint64(1) << ':') | (uint64(1) << '/'))) {
-		if idx := bytes.Index(sample, []byte("://")); idx >= 0 {
+		if idx, _ := deserSchemeSepPlan.FindFirst(sample); idx >= 0 {
 			if chain, ok := matchSSRFDifferentialAt(sample, idx); ok {
 				return chain, true
 			}
@@ -4481,7 +4783,7 @@ func matchSSRFDifferentialMasked(sample []byte, mask [4]uint64, hasMask bool) (s
 func matchSSRFDifferentialAllInView(s []byte) (string, bool) {
 	rem := s
 	for tries := 0; tries < 4 && len(rem) >= 10; tries++ {
-		idx := bytes.Index(rem, []byte("://"))
+		idx, _ := deserSchemeSepPlan.FindFirst(rem)
 		if idx < 0 {
 			break
 		}
@@ -4585,7 +4887,7 @@ func matchSSRFDifferentialAt(s []byte, idx int) (string, bool) {
 	// Differential 1: Fragment #@ authority confusion (`http://169.254.169.254#@safe.example.com`)
 	if authFlags&afHash != 0 {
 		if authFlags&afAt != 0 {
-			if hashAt := bytes.Index(rawAuth, []byte("#@")); hashAt > 0 {
+			if hashAt, _ := deserHashAtPlan.FindFirst(rawAuth); hashAt > 0 {
 				leftHost := rawAuth[:hashAt]
 				if isInternalOrObfuscatedSSRFHost(leftHost) {
 					return "ssrf_fragment_authority_differential", true

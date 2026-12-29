@@ -2,7 +2,142 @@
 
 package secvec
 
-import "bytes"
+import (
+	"bytes"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+const (
+	obfSfxExecFlag = iota
+	obfSfxSubShell
+	obfSfxDashE
+	obfSfxDashExec
+	obfSfxRuleEnd
+)
+
+const (
+	obfPfxSlashSlash = iota
+	obfPfxCommentOpen
+	obfPfxUNCShare
+)
+
+var (
+	obfCRLFPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "\r\n"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfBlockCommentEndPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "*/"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfShellSubstPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "$("}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfBraceOpenPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "{{"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfBraceClosePlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "}}"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfHashBracePlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "#{"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfCompoundFilterPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: ")("}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfDashDashPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "--"}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfSuffixPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: obfSfxExecFlag, Text: "--exec="},
+				{ID: obfSfxSubShell, Text: "$("},
+				{ID: obfSfxDashE, Text: " -e"},
+				{ID: obfSfxDashExec, Text: " -exec"},
+				{ID: obfSfxRuleEnd, Text: ";)"},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfPrefixPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: obfPfxSlashSlash, Text: "//"},
+				{ID: obfPfxCommentOpen, Text: "/*"},
+				{ID: obfPfxUNCShare, Text: `\\`},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	obfMailQuitPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "\nquit\r"},
+				{ID: 0, Text: "\nquit\n"},
+				{ID: 0, Text: "\nQUIT\r"},
+				{ID: 0, Text: "\nQUIT\n"},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+)
 
 var nonB64Mask0, nonB64Mask1 = func() (uint64, uint64) {
 	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
@@ -398,7 +533,7 @@ func isProxyTraceTranscript(raw, b []byte) bool {
 }
 
 func hasCRLFHeaderSplit(b []byte) bool {
-	idx := bytes.Index(b, []byte("\r\n"))
+	idx, _ := obfCRLFPlan.FindFirst(b)
 	if idx < 0 || idx+4 >= len(b) {
 		return false
 	}
@@ -618,7 +753,7 @@ func matchActiveEmbedTags(b []byte) bool {
 			}
 			tag = rem
 			if (standalone && len(trimASCIISpaceBytes(rem)) == 0 || after[6] == '/' || (len(prefix) > 0 && prefix[len(prefix)-1] == '<')) &&
-				(hasPrefixFoldASCII(src, "http:") || hasPrefixFoldASCII(src, "https:") || bytes.HasPrefix(src, []byte("//"))) {
+				(hasPrefixFoldASCII(src, "http:") || hasPrefixFoldASCII(src, "https:") || obfPrefixPlan.MatchPrefix(src)&(1<<obfPfxSlashSlash) != 0) {
 				return true
 			}
 		}
@@ -825,7 +960,7 @@ func foldJSObfuscation(b, dst []byte) int {
 	limit := min(len(dst), len(stage1))
 	for i := 0; i < len(b) && n < limit; i++ {
 		if b[i] == '/' && i+3 < len(b) && b[i+1] == '*' {
-			end := bytes.Index(b[i+2:], []byte("*/"))
+			end, _ := obfBlockCommentEndPlan.FindFirst(b[i+2:])
 			if end >= 0 {
 				i += 3 + end
 				continue
@@ -1095,7 +1230,7 @@ func (f *peelFacts) shellSeparator(masked bool) bool {
 // Keep the command verb inside the matching substitution.
 func shellSubstitution(b []byte) bool {
 	for len(b) > 2 {
-		i := bytes.Index(b, []byte("$("))
+		i, _ := obfShellSubstPlan.FindFirst(b)
 		if i < 0 {
 			return false
 		}
@@ -1134,7 +1269,7 @@ func matchBacktickCmd(b []byte) bool {
 
 func shellCommandPosition(prefix []byte) bool {
 	prefix = trimASCIISpaceBytes(prefix)
-	if bytes.HasSuffix(prefix, []byte("--exec=")) {
+	if obfSuffixPlan.MatchSuffix(prefix)&(1<<obfSfxExecFlag) != 0 {
 		return true
 	}
 	if n := len(prefix); n > 0 {
@@ -1382,7 +1517,7 @@ func hasCompoundFilter(b []byte) bool {
 		if j == len(attr) || attr[j] != '=' {
 			continue
 		}
-		if !bytes.Contains(attr[j+1:], []byte(")(")) {
+		if !obfCompoundFilterPlan.HasAny(attr[j+1:]) {
 			return false
 		}
 		if numeric || bytes.IndexAny(start, "|!*") >= 0 {
@@ -1742,7 +1877,7 @@ var nestedSetOperatorsTerms = compileTerms(" union all select ", " union select 
 // The normal SQL model and the independent grammar still inspect it.
 func nestedUnionProjection(b []byte) bool {
 	b = trimASCIISpaceBytes(b)
-	if !hasPrefixFoldASCII(b, "select ") || bytes.IndexAny(b, ";'\"/\\#=<>!") >= 0 || bytes.Contains(b, []byte("--")) {
+	if !hasPrefixFoldASCII(b, "select ") || bytes.IndexAny(b, ";'\"/\\#=<>!") >= 0 || obfDashDashPlan.HasAny(b) {
 		return false
 	}
 	i := fastSeekLowerNeedle(b, " from (select ")
@@ -1831,13 +1966,13 @@ func hasInterpreterInvocation(b []byte) bool {
 			}
 			left := trimASCIISpaceBytes(b[:i])
 			n := len(left)
-			if n == 0 || shellCommandPosition(left) || left[n-1] == '`' || bytes.HasSuffix(left, []byte("$(")) {
+			if n == 0 || shellCommandPosition(left) || left[n-1] == '`' || obfSuffixPlan.MatchSuffix(left)&(1<<obfSfxSubShell) != 0 {
 				return true
 			}
 			if n > 96 {
 				left = left[n-96:]
 			}
-			if bytes.HasSuffix(left, []byte(" -e")) || bytes.HasSuffix(left, []byte(" -exec")) ||
+			if obfSuffixPlan.MatchSuffix(left)&((1<<obfSfxDashE)|(1<<obfSfxDashExec)) != 0 ||
 				interpreterCallsTerms.ContainsAny(left) {
 				return true
 			}
@@ -1852,21 +1987,21 @@ func hasInterpreterInvocation(b []byte) bool {
 func hasUnionProjection(b []byte) bool {
 	t := trimASCIISpaceBytes(b)
 	rule := hasPrefixFoldASCII(t, "rule ") && t[len(t)-1] == '}' && containsMIMEFoldASCII(t, "strings:") && containsMIMEFoldASCII(t, "condition:")
-	alert := hasPrefixFoldASCII(t, "alert ") && bytes.HasSuffix(t, []byte(";)")) && containsMIMEFoldASCII(t, " -> ") && containsMIMEFoldASCII(t, "content:")
+	alert := hasPrefixFoldASCII(t, "alert ") && obfSuffixPlan.MatchSuffix(t)&(1<<obfSfxRuleEnd) != 0 && containsMIMEFoldASCII(t, " -> ") && containsMIMEFoldASCII(t, "content:")
 	for len(t) >= 7 {
 		i := fastSeekLowerNeedle(t, "union")
 		if i < 0 {
 			return false
 		}
 		after := t[i+5:]
-		if hasPrefixFoldASCII(after, " select ") || hasPrefixFoldASCII(after, " all select ") || bytes.HasPrefix(after, []byte("/*")) {
+		if hasPrefixFoldASCII(after, " select ") || hasPrefixFoldASCII(after, " all select ") || obfPrefixPlan.MatchPrefix(after)&(1<<obfPfxCommentOpen) != 0 {
 			if !rule && !alert {
 				return true
 			}
 			left := t[:i]
 			quote := bytes.LastIndexByte(left, '"')
 			end := bytes.IndexByte(after, '"')
-			if quote < 1 || bytes.Count(left, []byte{'"'})%2 == 0 || end < 0 {
+			if quote < 1 || ragel.CountByte(left, '"')%2 == 0 || end < 0 {
 				return true
 			}
 			start := trimASCIISpaceBytes(left[:quote])
@@ -1939,8 +2074,8 @@ var (
 func matchPeeledCore(p []byte, f peelFacts) HTTPBehavior {
 	// Expression interpolation and template directives.
 	if f.has(peelBraces) || f.has(peelInterpolation) {
-		if idx := bytes.Index(p, []byte("{{")); idx >= 0 {
-			if end := bytes.Index(p[idx+2:], []byte("}}")); end >= 3 && end <= 128 {
+		if idx, _ := obfBraceOpenPlan.FindFirst(p); idx >= 0 {
+			if end, _ := obfBraceClosePlan.FindFirst(p[idx+2:]); end >= 3 && end <= 128 {
 				expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
 				if isArithmeticTemplateProbe(expr) ||
 					peeledTemplateObjectsTerms.ContainsAny(expr) {
@@ -1948,7 +2083,7 @@ func matchPeeledCore(p []byte, f peelFacts) HTTPBehavior {
 				}
 			}
 		}
-		if idx := bytes.Index(p, []byte("#{")); idx >= 0 {
+		if idx, _ := obfHashBracePlan.FindFirst(p); idx >= 0 {
 			if end := bytes.IndexByte(p[idx+2:], '}'); end >= 3 && end <= 128 {
 				expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
 				if isArithmeticTemplateProbe(expr) || peeledJavaMethodsTerms.ContainsAny(expr) {
@@ -2009,7 +2144,7 @@ func matchPeeledCore(p []byte, f peelFacts) HTTPBehavior {
 			f.has(peelTerminatedPath) || f.has(peelWebDescriptor) {
 			return HTTPBehaviorSystemPath
 		}
-		if bytes.HasPrefix(trimASCIISpaceBytes(p), []byte(`\\`)) && f.has(peelShare) &&
+		if obfPrefixPlan.MatchPrefix(trimASCIISpaceBytes(p))&(1<<obfPfxUNCShare) != 0 && f.has(peelShare) &&
 			f.has(peelWindowsPath) {
 			return HTTPBehaviorSystemPath
 		}
@@ -2076,8 +2211,7 @@ func hasMailCRLFCommand(p []byte) bool {
 	if mailHeadersTerms.ContainsAny(p) {
 		return true
 	}
-	if bytes.Contains(p, []byte("\nquit\r")) || bytes.Contains(p, []byte("\nquit\n")) ||
-		bytes.Contains(p, []byte("\nQUIT\r")) || bytes.Contains(p, []byte("\nQUIT\n")) {
+	if obfMailQuitPlan.HasAny(p) {
 		return true
 	}
 	if containsMIMEFoldASCII(p, "capability") && containsMIMEFoldASCII(p, "fetch ") {

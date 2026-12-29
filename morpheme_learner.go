@@ -3,10 +3,23 @@ package secvec
 import (
 	"errors"
 	"math"
-	"strings"
 
 	"github.com/yaklang/minirehs/morpheme"
+	"github.com/yaklang/minirehs/ragel"
 )
+
+var sketchCoordPrefixPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: 0, Text: "sketch_"},
+			{ID: 1, Text: "ngram_sketch_"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // MorphemeRepKind selects which feature representation from Section 10.7 is evaluated
 // by the lightweight sidecar learner.
@@ -595,7 +608,7 @@ func (m *MorphemeSidecarModel) ExplainVector(x []float32, topK int) (
 
 		space, localDim, name := m.coordMeta(d, &mNames)
 		// Skip opaque hash/sketch coordinates in white-box top drivers unless no white-box exists
-		if strings.HasPrefix(name, "sketch_") || strings.HasPrefix(name, "ngram_sketch_") {
+		if sketchCoordPrefixPlan.MatchPrefixString(name) != 0 {
 			continue
 		}
 		attr := SidecarFeatureAttribution{

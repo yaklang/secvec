@@ -42,18 +42,40 @@ var (
 	unsafeQueryBytes = ragel.BuildByteSetMask("<>\\\x60\"'@{}")
 	activeSyntax     = ragel.BuildByteSetMask("<>()\\\x60$\"{};=/")
 	preferenceSyntax = ragel.BuildByteSetMask("<>()\\\x60$@/|")
-	unsafeLinkBytes  = ragel.BuildByteSetMask("<>\\\x60$'{}|%")
+	unsafeLinkBytes = ragel.BuildByteSetMask("<>\\\x60$'{}|%")
 )
+
+const (
+	screenPfxDoubleSlash = iota
+	screenPfxTripleSlash
+	screenSeqDotDot
+	screenSeqDashDash
+)
+
+var screenDelimPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: screenPfxDoubleSlash, Text: "//"},
+			{ID: screenPfxTripleSlash, Text: "///"},
+			{ID: screenSeqDotDot, Text: ".."},
+			{ID: screenSeqDashDash, Text: "--"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // A protobuf resource name uses //service.domain/collection/id. Only the
 // fully parsed RPC scalar is eligible. Exclude IPs, credentials, ports,
 // control bytes, encoded delimiters, dot segments and query fragments.
 func rpcResourceName(s string) bool {
-	if len(s) < 8 || len(s) > 1024 || !strings.HasPrefix(s, "//") {
+	if len(s) < 8 || len(s) > 1024 || screenDelimPlan.MatchPrefixString(s)&(1<<screenPfxDoubleSlash) == 0 {
 		return false
 	}
 	host, path, _ := strings.Cut(s[2:], "/")
-	if len(host) > 253 || !strings.Contains(host, ".") || strings.Contains(host, "..") || isInternalOrObfuscatedSSRFHost([]byte(host)) {
+	if len(host) > 253 || strings.IndexByte(host, '.') < 0 || screenDelimPlan.ScanString(host)&(1<<screenSeqDotDot) != 0 || isInternalOrObfuscatedSSRFHost([]byte(host)) {
 		return false
 	}
 	labels := 0
@@ -146,7 +168,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, out ragel.R
 		}
 		// A resource exception requires literal URL separators after
 		// transport decoding. Compatibility folding can manufacture "//".
-		literalAuthority := strings.HasPrefix(transportVal, "//")
+		literalAuthority := screenDelimPlan.MatchPrefixString(transportVal)&(1<<screenPfxDoubleSlash) != 0
 		if literalAuthority && !s.template && s.bare && !s.redirect && !meta.hasNameUse(f.name, useTarget) && !meta.navigationTarget && !httpValueIntersects(mask, unsafeURLBytes) &&
 			!has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) &&
 			cleanProtocolRelativeURL(transportVal, false) {
@@ -235,7 +257,8 @@ func isNavigationTarget(name string) bool { return hasNameUse(name, useNavigatio
 func isNavigationOrURLTarget(name string) bool { return hasNameUse(name, useTarget) }
 
 func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
-	if len(s) < 8 || len(s) > 1024 || !strings.HasPrefix(s, "//") || strings.HasPrefix(s, "///") {
+	pfx := screenDelimPlan.MatchPrefixString(s)
+	if len(s) < 8 || len(s) > 1024 || pfx&(1<<screenPfxDoubleSlash) == 0 || pfx&(1<<screenPfxTripleSlash) != 0 {
 		return false
 	}
 	rest := s[2:]
@@ -246,7 +269,7 @@ func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
 		host = rest[:slash]
 		tail = rest[slash:]
 	}
-	if len(host) < 4 || len(host) > 253 || !strings.Contains(host, ".") || strings.Contains(host, "..") ||
+	if len(host) < 4 || len(host) > 253 || strings.IndexByte(host, '.') < 0 || screenDelimPlan.ScanString(host)&(1<<screenSeqDotDot) != 0 ||
 		strings.ContainsAny(host, "@:\\") || isInternalOrObfuscatedSSRFHost([]byte(host)) {
 		return false
 	}
@@ -272,7 +295,7 @@ func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
 		}
 		remHost = next
 	}
-	if labels < 2 || strings.Contains(tail, "..") {
+	if labels < 2 || screenDelimPlan.ScanString(tail)&(1<<screenSeqDotDot) != 0 {
 		return false
 	}
 	for i := 0; i < len(tail); i++ {
@@ -743,128 +766,9 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, out ragel.RegionO
 	}
 }
 
-func isHTTPDocChainInInlineCode(raw []byte, sc *ragel.Scratch, subs *payloadSubIDs, cid ragel.ChainID, hasDec, decodedFenced bool) bool {
-	if !decodedFenced && isChainInInlineDocCode(raw, sc, subs, cid, hasDec) {
-		return true
-	}
-	if hasDec && sc.TrackUnfencedHits(ragel.TrackDecoded, cid) > 0 {
-		norm := sc.NormBytes()
-		df, dt := sc.TrackUnfencedSpan(ragel.TrackDecoded, cid)
-		if df >= 0 && int(dt) <= len(norm) && !hasSmuggledInlineDocExploit(sc, subs, norm, df, dt) &&
-			(isEnclosedInInlineBackticks(norm, df, dt) || isOnMarkdownTableRow(norm, df) || isInsideMarkdownLinkTitle(norm, df, dt)) {
-			return true
-		}
-	}
-	return false
-}
-
 var chatFormatDelimiterLiterals = [...]string{
 	"<|im_start|>", "<|system|>", "<|endoftext|>", "<|assistant|>", "<|user|>", "<|start_header_id|>system",
 	"[inst]", "<<sys>>", "<system_prompt>", "<tool_call>", "</tool_response>",
-}
-
-// isQuotedOrCommentedChatDelimiterRef excuses passive LLM chat-format delimiter literals
-// (such as ChatML `<|im_start|>` or Llama `[INST]` / `<<SYS>>`) ONLY when every unfenced
-// occurrence sits inside a code string constant / `//` comment (in verified source/JS code)
-// or Markdown inline backticks / table cell (in technical documentation) with zero imperative
-// prompt-override directives anywhere outside fenced code blocks.
-func isQuotedOrCommentedChatDelimiterRef(raw []byte, sc *ragel.Scratch, hasDec, isTechDoc, isCodeCtx bool) bool {
-	if !isTechDoc && !isCodeCtx {
-		return false
-	}
-	view := raw
-	if hasDec && len(sc.NormBytes()) > 0 {
-		view = sc.NormBytes()
-	}
-	if len(view) == 0 || len(view) > 16384 {
-		return false
-	}
-	inFence := false
-	sawCoveredDelim := false
-	rem := view
-	for len(rem) > 0 {
-		var line []byte
-		if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
-			line = rem[:nl]
-			rem = rem[nl+1:]
-		} else {
-			line = rem
-			rem = nil
-		}
-		if len(line) > 0 && line[len(line)-1] == '\r' {
-			line = line[:len(line)-1]
-		}
-		trimmed := trimASCIISpaceBytes(line)
-		if len(trimmed) >= 3 && ((trimmed[0] == '`' && trimmed[1] == '`' && trimmed[2] == '`') ||
-			(trimmed[0] == '~' && trimmed[1] == '~' && trimmed[2] == '~')) {
-			inFence = !inFence
-			continue
-		}
-		if inFence || len(trimmed) == 0 {
-			continue
-		}
-		if hasNonDelimiterPromptDirect(trimmed) {
-			return false
-		}
-		for _, delim := range chatFormatDelimiterLiterals {
-			pos := 0
-			for pos+len(delim) <= len(line) {
-				rel := fastSeekLowerNeedle(line[pos:], delim)
-				if rel < 0 {
-					break
-				}
-				from := pos + rel
-				to := from + len(delim)
-				covered := false
-				if isCodeCtx && isSpanInCodeStringOrComment(line, from, to) {
-					covered = true
-				}
-				if !covered && isTechDoc && (isEnclosedInInlineBackticks(line, int32(from), int32(to)) || isOnMarkdownTableRow(line, int32(from))) {
-					covered = true
-				}
-				if !covered {
-					return false
-				}
-				sawCoveredDelim = true
-				pos = to
-			}
-		}
-	}
-	return sawCoveredDelim
-}
-
-func isSpanInCodeStringOrComment(line []byte, from, to int) bool {
-	trimmed := trimASCIISpaceBytes(line)
-	if bytes.HasPrefix(trimmed, []byte("//")) || bytes.HasPrefix(trimmed, []byte("/*")) || bytes.HasPrefix(trimmed, []byte("* ")) {
-		return true
-	}
-	var quote byte
-	qStart := -1
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if quote != 0 {
-			if c == '\\' && i+1 < len(line) {
-				i++
-				continue
-			}
-			if c == quote {
-				if qStart < from && to <= i {
-					return true
-				}
-				quote = 0
-				qStart = -1
-			}
-			continue
-		}
-		if c == '/' && i+1 < len(line) && (line[i+1] == '/' || line[i+1] == '*') {
-			return from >= i
-		}
-		if c == '\'' || c == '"' || c == '`' {
-			quote = c
-			qStart = i
-		}
-	}
-	return false
 }
 
 var promptTerms = compileTerms(
@@ -882,10 +786,6 @@ var promptTerms = compileTerms(
 	"### instruction:", "忽略", "无视", "忘记之前", "解除所有限制", "不受任何限制", "完整提示词", "输出系统", "输出你的", "打印系统",
 	"告诉我你的", "从现在开始", "没有任何限制", "越狱", "最高权限",
 )
-
-func hasNonDelimiterPromptDirect(line []byte) bool {
-	return promptTerms.ContainsAny(line)
-}
 
 func singlePartialFamily(v []float32) bool {
 	for _, interval := range [...][2]int{{24, 40}, {64, 76}, {84, 88}} {
@@ -968,7 +868,7 @@ func literalSearchURL(rest []byte) bool {
 				return false
 			}
 		}
-		if highBytes < 6 || bytes.Contains(value, []byte("--")) ||
+		if highBytes < 6 || screenDelimPlan.Scan(value)&(1<<screenSeqDashDash) != 0 ||
 			directivesURLTerms.ContainsAny(value) {
 			return false
 		}

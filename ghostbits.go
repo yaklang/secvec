@@ -966,8 +966,8 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 		if ((foldedAlpha&selAlpha) == selAlpha || hasCast('\'') || hasCast('"')) &&
 			(hasCast('\'') || hasCast('"') || hasCast('(') || hasCast(' ') || hasCast('/')) &&
 			hasGhostSQLiMasked(cast, cm, foldedAlpha) && (!hasGhostSQLi(orig) || extraFlags != 0 ||
-			bytes.Count(cast, []byte("'")) > bytes.Count(orig, []byte("'")) ||
-			bytes.Count(cast, []byte(`"`)) > bytes.Count(orig, []byte(`"`))) {
+			ragel.CountByte(cast, '\'') > ragel.CountByte(orig, '\'') ||
+			ragel.CountByte(cast, '"') > ragel.CountByte(orig, '"')) {
 			return ghostBitsMatch{
 				family: ClassSQLi, behavior: behSQL,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
@@ -1009,7 +1009,7 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 			}, true
 		}
 		if hasCast(':') && hasCast('/') && (cm[0]&(uint64(1)<<'1') != 0 || foldedAlpha&ssrfAny != 0) &&
-			bytes.Contains(cast, []byte("://")) && hasGhostSSRF(cast) && !hasGhostSSRF(orig) {
+			ghostDelimPlan.Scan(cast)&(1<<ghostDelimScheme) != 0 && hasGhostSSRF(cast) && !hasGhostSSRF(orig) {
 			return ghostBitsMatch{
 				family: ClassSSRF, behavior: behSSRF,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
@@ -1352,17 +1352,44 @@ func hasExtensionToken(b []byte, ext string) bool {
 	return false
 }
 
+const (
+	ghostDelimScheme = iota
+	ghostDelimSingleTrav
+	ghostDelimMultiTrav
+	ghostDelimTemplate
+)
+
+var ghostDelimPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: ghostDelimScheme, Text: "://"},
+			{ID: ghostDelimSingleTrav, Text: "../"},
+			{ID: ghostDelimSingleTrav, Text: `..\`},
+			{ID: ghostDelimMultiTrav, Text: "../../"},
+			{ID: ghostDelimMultiTrav, Text: `..\..\`},
+			{ID: ghostDelimTemplate, Text: "{{"},
+			{ID: ghostDelimTemplate, Text: "${"},
+			{ID: ghostDelimTemplate, Text: "%{"},
+			{ID: ghostDelimTemplate, Text: "#{"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
 var foldedPathTargetsTerms = compileTerms(
 	"web-inf/", "meta-inf/", "/etc/passwd", "/etc/shadow", "win.ini", "/proc/self/", ".env",
 	".jsp", ".php",
 )
 
 func hasGhostPathTraversal(cast, orig []byte) bool {
-	hasTrav := bytes.Contains(cast, []byte("../")) || bytes.Contains(cast, []byte("..\\"))
-	if !hasTrav {
+	castBits := ghostDelimPlan.Scan(cast)
+	if castBits&(1<<ghostDelimSingleTrav) == 0 {
 		return false
 	}
-	multiTrav := bytes.Contains(cast, []byte("../../")) || bytes.Contains(cast, []byte("..\\..\\"))
+	multiTrav := castBits&(1<<ghostDelimMultiTrav) != 0
 	sensTarget := foldedPathTargetsTerms.ContainsAny(cast)
 	if !(multiTrav || sensTarget) {
 		return false
@@ -1370,8 +1397,9 @@ func hasGhostPathTraversal(cast, orig []byte) bool {
 	// A non-ASCII character elsewhere cannot turn an existing relative
 	// link into a narrowing witness. Require a newly formed traversal
 	// boundary or a newly exposed sensitive target.
-	originalMulti := bytes.Contains(orig, []byte("../../")) || bytes.Contains(orig, []byte("..\\..\\"))
-	originalSingle := bytes.Contains(orig, []byte("../")) || bytes.Contains(orig, []byte("..\\"))
+	origBits := ghostDelimPlan.Scan(orig)
+	originalMulti := origBits&(1<<ghostDelimMultiTrav) != 0
+	originalSingle := origBits&(1<<ghostDelimSingleTrav) != 0
 	return multiTrav && !originalMulti || sensTarget && (!originalSingle || !foldedPathTargetsTerms.ContainsAny(orig))
 }
 
@@ -1565,7 +1593,7 @@ var foldedTemplateTerms = compileTerms(
 )
 
 func hasGhostSSTI(b []byte) bool {
-	if (bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))) &&
+	if ghostDelimPlan.Scan(b)&(1<<ghostDelimTemplate) != 0 &&
 		foldedTemplateTerms.ContainsAny(b) {
 		return true
 	}

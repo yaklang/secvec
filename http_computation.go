@@ -3,8 +3,6 @@
 package secvec
 
 import (
-	"strings"
-
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -231,7 +229,7 @@ func (w *HTTPRegionWorkspace) uniqueReportKey(index int) bool {
 				return false
 			}
 		}
-		if j != index && strings.EqualFold(key, f.name) {
+		if j != index && ragel.EqualFoldASCIIString(key, f.name) {
 			return false
 		}
 	}

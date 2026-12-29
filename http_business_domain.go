@@ -10,6 +10,34 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
+const (
+	bdJWTPrefix = iota
+	bdDotDot
+	bdDashDash
+	bdSlashStar
+	bdCodeFence
+	bdH1Prefix
+	bdSubHeading
+)
+
+var businessDomainPatternPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: bdJWTPrefix, Text: "eyJ"},
+			{ID: bdDotDot, Text: ".."},
+			{ID: bdDashDash, Text: "--"},
+			{ID: bdSlashStar, Text: "/*"},
+			{ID: bdCodeFence, Text: "```"},
+			{ID: bdH1Prefix, Text: "# "},
+			{ID: bdSubHeading, Text: "\n## "},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
 // HTTPParamDomain represents the 12-class semantic business data domain lattice
 // learned per (route, location, parameter) in HTTPProfile.
 type HTTPParamDomain uint16
@@ -136,7 +164,7 @@ func canonicalRouteSkeleton(endpoint string) string {
 		if isDynamicRouteSkeletonSeg(seg) {
 			b.WriteString("{*}")
 		} else {
-			b.WriteString(strings.ToLower(seg))
+			b.WriteString(ragel.FoldASCIIString(seg, false))
 		}
 	}
 	return b.String()
@@ -319,7 +347,7 @@ func isHashOrTokenBytes(b []byte) bool {
 		}
 	}
 	// JWT (3 dot-separated base64url segments starting with eyJ)
-	if n >= 24 && bytes.HasPrefix(b, []byte("eyJ")) && bytes.Count(b, []byte(".")) == 2 {
+	if n >= 24 && businessDomainPatternPlan.MatchPrefix(b)&(1<<bdJWTPrefix) != 0 && ragel.CountByte(b, '.') == 2 {
 		ok := true
 		for i := 0; i < n; i++ {
 			c := b[i]
@@ -377,7 +405,7 @@ func isCleanURLOrPathBytes(b []byte) bool {
 	if !(b[0] == '/' || httpHasPrefixFold(b, "https://") || httpHasPrefixFold(b, "http://")) {
 		return false
 	}
-	if bytes.Contains(b, []byte("..")) {
+	if businessDomainPatternPlan.Scan(b)&(1<<bdDotDot) != 0 {
 		return false
 	}
 	for i := 0; i < len(b); i++ {
@@ -400,7 +428,8 @@ func looksLikeSQLOrGraphQLBusinessDSL(b []byte) bool {
 }
 
 func looksLikeRichMarkupContent(b []byte) bool {
-	if bytes.Contains(b, []byte("```")) || bytes.HasPrefix(b, []byte("# ")) || bytes.Contains(b, []byte("\n## ")) {
+	if businessDomainPatternPlan.Scan(b)&((1<<bdCodeFence)|(1<<bdSubHeading)) != 0 ||
+		businessDomainPatternPlan.MatchPrefix(b)&(1<<bdH1Prefix) != 0 {
 		return true
 	}
 	for _, tag := range [...]string{"<p>", "</p>", "<div>", "</div>", "<ul>", "<li>", "<h1>", "<h2>", "<strong>", "<em>", "<br", "<blockquote"} {
@@ -447,7 +476,7 @@ func isStrictScalarDomainAttackViolation(expectedDomains, observedDomain HTTPPar
 			return true
 		}
 	}
-	if bytes.Contains(rawVal, []byte("..")) || bytes.Contains(rawVal, []byte("--")) || bytes.Contains(rawVal, []byte("/*")) ||
+	if businessDomainPatternPlan.Scan(rawVal)&((1<<bdDotDot)|(1<<bdDashDash)|(1<<bdSlashStar)) != 0 ||
 		scalarEscapedOperatorsTerms.ContainsAny(rawVal) {
 		return true
 	}
@@ -624,7 +653,7 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 			v = trimASCIISpaceBytes(v)
 			switch {
 			case httpEqualFold(trimASCIISpaceBytes(k), "content-type"):
-				respCT = strings.ToLower(string(v))
+				respCT = string(ragel.AppendFoldASCII(make([]byte, 0, len(v)), v, false))
 			case httpEqualFold(trimASCIISpaceBytes(k), "content-encoding"):
 				respCE = v
 			}

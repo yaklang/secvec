@@ -142,7 +142,7 @@ func completedPolicyChain(acts ragel.ActionFacts, e *payloadRulesEngine) bool {
 }
 
 func loopbackRoot(s string) bool {
-	if len(s) > 64 || !strings.HasSuffix(s, "/") {
+	if len(s) == 0 || len(s) > 64 || s[len(s)-1] != '/' {
 		return false
 	}
 	scheme, host, ok := strings.Cut(s[:len(s)-1], "://")

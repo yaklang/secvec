@@ -9,6 +9,55 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+const (
+	brKeyEntries = iota
+	brKeyReporter
+	brKeyServerIP
+	brKeyURL
+	brKeyWasProxied
+)
+
+var (
+	browserReportKeyCountPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: brKeyEntries, Text: `"entries"`, FoldASCII: true},
+				{ID: brKeyReporter, Text: `"reporter"`, FoldASCII: true},
+				{ID: brKeyServerIP, Text: `"server_ip"`, FoldASCII: true},
+				{ID: brKeyURL, Text: `"url"`, FoldASCII: true},
+				{ID: brKeyWasProxied, Text: `"was_proxied"`, FoldASCII: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	metricCookiePrefixPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{
+				{ID: 0, Text: "id:"},
+				{ID: 1, Text: "{"},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	encodedLatinPctPlan = func() *ragel.BytePatternPlan {
+		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+			Patterns: []ragel.BytePattern{{ID: 0, Text: "%c3%", FoldASCII: true}},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
 )
 
 // These grammars apply only to a model hit on a complete HTTP field.
@@ -341,11 +390,12 @@ func browserReportProxy(fd *FlowDissection, rawReq []byte) string {
 	}
 	// Reject ambiguous bindings, including duplicate addresses. Only the
 	// unescaped field names emitted by the browser are recognized.
-	keys := bytes.ToLower(body)
-	if bytes.Count(keys, []byte(`"entries"`)) != 1 || bytes.Count(keys, []byte(`"reporter"`)) != 1 ||
-		bytes.Count(keys, []byte(`"server_ip"`)) != len(report.Entries) ||
-		bytes.Count(keys, []byte(`"url"`)) != len(report.Entries) ||
-		bytes.Count(keys, []byte(`"was_proxied"`)) != len(report.Entries) {
+	var keyCounts [5]int
+	browserReportKeyCountPlan.CountEach(body, keyCounts[:])
+	if keyCounts[brKeyEntries] != 1 || keyCounts[brKeyReporter] != 1 ||
+		keyCounts[brKeyServerIP] != len(report.Entries) ||
+		keyCounts[brKeyURL] != len(report.Entries) ||
+		keyCounts[brKeyWasProxied] != len(report.Entries) {
 		return ""
 	}
 	proxy := report.Entries[0].ServerIP
@@ -382,13 +432,13 @@ func isMetricCookie(value string) bool {
 	case len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"':
 		id := value[1 : len(value)-1]
 		return id == "" || (len(id) >= 16 && len(id) <= 64 && isAllHexBytes([]byte(id)))
-	case strings.Contains(value, "|"):
+	case strings.IndexByte(value, '|') >= 0:
 		return matchVisitCounters(value) || matchVisitTimes(value) || matchVisitorMetrics(value)
-	case strings.Contains(value, "$"):
+	case strings.IndexByte(value, '$') >= 0:
 		return matchTraceID(value) || matchSessionMetrics(value) || matchMetricClock(value)
-	case strings.HasPrefix(value, "id:"):
+	case metricCookiePrefixPlan.MatchPrefixString(value)&(1<<0) != 0:
 		return matchVisitorToken(value)
-	case strings.HasPrefix(value, "{"):
+	case metricCookiePrefixPlan.MatchPrefixString(value)&(1<<1) != 0:
 		return matchPreferenceFlags(value)
 	case len(value) == 5 && value[:2] == "[[" && value[3:] == "]]":
 		return isASCIIAlphaByte(value[2])
@@ -399,7 +449,7 @@ func isMetricCookie(value string) bool {
 // Accept only a complete identifier containing an escaped UTF-8 Latin letter.
 // Invalid UTF-8 decodes to RuneError and is left for the model to judge.
 func isEncodedLatinIdentifier(raw string) bool {
-	if len(raw) > 128 || (!strings.Contains(raw, "%C3%") && !strings.Contains(raw, "%c3%")) {
+	if len(raw) > 128 || !encodedLatinPctPlan.HasAnyString(raw) {
 		return false
 	}
 	value, err := url.PathUnescape(raw)

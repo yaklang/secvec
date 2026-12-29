@@ -4,7 +4,19 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
 )
+
+var transportViewDispositionPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{{ID: 0, Text: "Content-Disposition:"}},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // TransportViewKind identifies one of the 5 canonical HTTP wire encapsulation views
 // used during multi-transport boundary data augmentation.
@@ -116,7 +128,7 @@ func ExpandTransportViews(payload string) []TransportViewVariant {
 				break
 			}
 		}
-		if !addedMP && !strings.Contains(payload, "Content-Disposition:") {
+		if !addedMP && !transportViewDispositionPlan.HasAnyString(payload) {
 			add(ViewMultipartPart, "Content-Disposition: form-data; name=\"payload\"\r\n\r\n"+payload)
 		}
 	}
