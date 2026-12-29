@@ -26,8 +26,7 @@ func (e *Engine) AnalyzeHTTPWithParamModel(rawReq, rawResp []byte, meta FlowMeta
 	w := paramViewsPool.Get().(*httpParamViews)
 	w.fields = w.fields[:0]
 	w.out = w.out[:0]
-	fd := dissectHTTPOwned(rawReq, rawResp, meta, w)
-	legacy := e.analyzeDissection(rawReq, rawResp, meta, nil, fd, w.fields)
+	legacy := e.analyzeRequest(rawReq, rawResp, meta, nil, w)
 	result := m.assess(legacy, w)
 	paramViewsPool.Put(w)
 	return result

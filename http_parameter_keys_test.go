@@ -1,0 +1,70 @@
+package secvec
+
+import (
+	"bytes"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yaklang/secvec/vecplan"
+)
+
+func TestHTTPSubscribedParameterKeys(t *testing.T) {
+	var subscribed parameterKeys
+	for id, request := range []string{
+		"GET /section/path?a=One&a=Two+Three&bare&x= HTTP/1.1\r\nHost: example.org\r\nOrigin: https://example.org\r\nX-Example: hello\r\nCookie: x=abc; y=test\r\n\r\n",
+		"POST /form HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nx=abc+test&key=1&key=another&y=%20",
+		"POST /obj HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"field\":\"a\\u0020b\",\"other\":[123,\"example\"]}",
+		"GET /items?" + strings.Repeat("item=value&", 170) + "key=last HTTP/1.1\r\nHost: example.org\r\nX-Trace: " + strings.Repeat("ABCxyz", 800) + "\r\n\r\n",
+		"POST /text HTTP/1.1\r\nContent-Type: text/plain\r\n\r\n" + strings.Repeat("documents/record ", 191),
+		"GET / HTTP/1.1\r\n\r\n", "",
+	} {
+		t.Run(fmt.Sprint(id), func(t *testing.T) {
+			subscribed.begin()
+			raw := []byte(request)
+			want := DissectHTTP(raw, nil, FlowMeta{})
+			f := dissectHTTPColumns(raw, nil, FlowMeta{}, nil, &subscribed)
+			subscribed.complete(f.Params)
+			if !reflect.DeepEqual(f, want) {
+				t.Fatal("subscribing to lexical keys changed the public dissection")
+			}
+			if id == 0 && subscribed.shared == 0 {
+				t.Fatal("default dissection did not deliver any joint key rows")
+			}
+			if len(subscribed.columns.rows) != len(f.Params) {
+				t.Fatal("source slots no longer aligned")
+			}
+			clear(raw)
+			for i, p := range f.Params {
+				got := subscribed.columns.rows[i]
+				var ref vecplan.LexicalKeys
+				ref.Collect([]byte(p.Value))
+				if (got == nil) != (len(p.Value) == 0) || !slices.Equal(got, ref.Index[:ref.Count]) {
+					t.Fatalf("slot %d %s shared=%t want=%d have=%d", i, p.Location, subscribed.whole[i], ref.Count, len(got))
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPSubscribedValueOwnership(t *testing.T) {
+	var b httpParamBatch
+	var k parameterKeys
+	b.keyPlan = &k
+	b.init()
+	other := bytes.Repeat([]byte("b"), 8)
+	b.addBytes(LocBody, "distinct", "aaaaaaaa", other)
+	b.addWholeValue(LocBody, "whole", string(other), other)
+	b.insertWholeValue(0, LocPath, "path", "/path", []byte("/path"))
+	var op parameterColumns
+	op.submit(&b, nil)
+	if k.shared != 2 || k.columns.rows[1] != nil {
+		t.Fatal("same-size field treated as identical")
+	}
+	k.complete([]ParamSlot{{Value: "/path"}, {Value: "aaaaaaaa"}, {Value: "bbbbbbbb"}})
+	if k.separate != 1 || slices.Equal(k.columns.rows[1], k.columns.rows[2]) {
+		t.Fatal("view identity lost")
+	}
+}

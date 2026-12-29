@@ -74,7 +74,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			if screen {
 				pb.current.cookieFragment = true
 				pb.current.terminalCommand = cookieFragmentPlan(&item) == fielddecision.OperandPresent
-				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
+				pb.addWholeValue(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
 				pb.current.cookieFragment = false
 				pb.current.terminalCommand = false
 				count++

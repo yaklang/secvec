@@ -581,6 +581,10 @@ func (w *httpScreenWorkspace) release() {
 // Batch only built-in, side-effect-free stages. Custom stages retain their
 // parameter-by-parameter execution order, including rich evaluation of hits.
 func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
+	return c.scoreColumns(params, nil)
+}
+
+func (c *Chain) scoreColumns(params []ParamSlot, columns *fieldKeyRows) *httpScreenWorkspace {
 	if len(params) < 2 || len(c.Stages) == 0 {
 		return nil
 	}
@@ -593,7 +597,15 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 	}
 	w := httpScreenPool.Get().(*httpScreenWorkspace)
 	n := len(params)
-	w.columns.reset(n)
+	if columns == nil {
+		columns = &w.columns
+		columns.reset(n)
+		if ordered, _ := c.headDemand(); ordered {
+			for i := range params {
+				columns.acquire(i, params[i].Value)
+			}
+		}
+	}
 	w.out = slices.Grow(w.out[:0], n)[:n]
 	w.scores = slices.Grow(w.scores[:0], n)[:n]
 	w.active = slices.Grow(w.active[:0], n)
@@ -624,7 +636,7 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 					// original slot indexes survive stage compaction.
 					w.ordered = slices.Grow(w.ordered[:0], n)[:n]
 					for j, i := range active {
-						w.ordered[j] = w.columns.acquire(i, params[i].Value)
+						w.ordered[j] = columns.rows[i]
 					}
 					ms.Model.predictKeyBatch(vectors, scores, w.ordered[:len(active)])
 				}
@@ -640,7 +652,7 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 			} else if isModel {
 				var signal lexicalSignal
 				ordered := ms.Model.usesOrderedKeys()
-				keys, ext := w.columns.observation(i, params[i].Value, ordered, !ordered, &signal)
+				keys, ext := columns.observation(i, params[i].Value, ordered, !ordered, &signal)
 				v, stop = ms.evaluateAcquired(vectors[j][:], keys, ext, false)
 			} else {
 				v, stop = (FastScalarGate{}).EvaluateSliceFast(vectors[j][:])
@@ -694,11 +706,28 @@ func (c *Chain) httpLexicalModel() (model *Model, builtIn bool) {
 // AnalyzeFullStack runs the complete 3-tier CascadeFunnel across L7 Payload (64d),
 // HTTP Application Context (128d PVec2x), and Transport/TLS/Session/Raw-Protocol (256d PVec4x).
 func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput) FlowAnalysisReport {
-	fd := DissectHTTP(rawReq, rawResp, meta)
-	return e.analyzeDissection(rawReq, rawResp, meta, wire, fd, nil)
+	return e.analyzeRequest(rawReq, rawResp, meta, wire, nil)
 }
 
-func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput, fd FlowDissection, fields []httpFieldMeta) FlowAnalysisReport {
+func (e *Engine) analyzeRequest(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput, views *httpParamViews) FlowAnalysisReport {
+	var keys *parameterKeys
+	if e.PayloadChain != nil {
+		if enabled, _ := e.PayloadChain.headDemand(); enabled {
+			keys = parameterKeysPool.Get().(*parameterKeys)
+			keys.begin()
+			defer keys.release()
+		}
+	}
+	fd := dissectHTTPColumns(rawReq, rawResp, meta, views, keys)
+	var fields []httpFieldMeta
+	if views != nil {
+		fields = views.fields
+	}
+	var columns *fieldKeyRows
+	if keys != nil {
+		keys.complete(fd.Params)
+		columns = &keys.columns
+	}
 	rep := FlowAnalysisReport{Dissection: fd}
 
 	if e.PayloadChain != nil {
@@ -707,14 +736,9 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 		var bestAtk, bestBenignFast, bestEvalFast Prediction
 		bestBenignIdx, bestEvalIdx := -1, -1
 		hasAtk := false
-		batch := e.PayloadChain.screenHTTPParams(fd.Params)
-		var local fieldKeyRows
-		columns := &local
+		batch := e.PayloadChain.scoreColumns(fd.Params, columns)
 		if batch != nil {
 			defer batch.release()
-			columns = &batch.columns
-		} else if ordered {
-			local.reset(len(fd.Params))
 		}
 		score := func(i int, rich bool) Prediction {
 			p := &fd.Params[i]

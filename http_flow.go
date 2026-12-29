@@ -23,6 +23,7 @@ type httpParamRef struct {
 }
 
 type httpParamBatch struct {
+	keyPlan           *parameterKeys
 	pool              assignmentPool
 	committed         []projector.Field
 	projectedSlots    []int // increasing dissection slot per committed field
@@ -266,6 +267,9 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 		b.regions.used += len(embedRaw)
 	}
 	b.slots = append(b.slots, httpParamRef{loc, name, valStr})
+	if keys := b.keyPlan; keys != nil {
+		keys.register(len(valStr) > 0 && len(valStr) == len(embedRaw) && unsafe.StringData(valStr) == unsafe.SliceData(embedRaw))
+	}
 	b.rawSlices = append(b.rawSlices, embedRaw)
 	if b.views != nil {
 		fields := b.views.fields
@@ -676,6 +680,10 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 }
 
 func dissectHTTPOwned(rawReq, rawResp []byte, meta FlowMeta, views *httpParamViews) FlowDissection {
+	return dissectHTTPColumns(rawReq, rawResp, meta, views, nil)
+}
+
+func dissectHTTPColumns(rawReq, rawResp []byte, meta FlowMeta, views *httpParamViews, keys *parameterKeys) FlowDissection {
 	var fd FlowDissection
 	sc := flowScratchPool.Get().(*httpFlowScratch)
 	var reqStr string
@@ -683,8 +691,10 @@ func dissectHTTPOwned(rawReq, rawResp []byte, meta FlowMeta, views *httpParamVie
 		reqStr = string(rawReq)
 	}
 	sc.batch.views = views
+	sc.batch.keyPlan = keys
 	dissectHTTP(rawReq, rawResp, meta, reqStr, &fd, sc, nil, false)
 	sc.batch.views = nil
+	sc.batch.keyPlan = nil
 	flowScratchPool.Put(sc)
 	return fd
 }
@@ -815,7 +825,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if pBatch.regions != nil || hdrParamCount < 48 {
 					saved, savedID := pBatch.current.headerRef, pBatch.current.reqHeaderID
 					pBatch.current.headerRef, pBatch.current.reqHeaderID = originRef, originReqHeaderID
-					pBatch.insert(originIndex, LocHeader, "origin", reqSliceString(rawReq, reqStr, origin), origin)
+					pBatch.insertWholeValue(originIndex, LocHeader, "origin", reqSliceString(rawReq, reqStr, origin), origin)
 					pBatch.current.headerRef, pBatch.current.reqHeaderID = saved, savedID
 					hdrParamCount++
 				} else if pBatch.reserveOverflow(LocHeader, len("origin")+len(origin), origin) {
@@ -831,7 +841,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if pBatch.regions != nil || hdrParamCount < 48 {
 				savedID := pBatch.current.reqHeaderID
 				pBatch.current.reqHeaderID = curReqHeaderID
-				pBatch.addBytes(LocHeader, name, reqSliceString(rawReq, reqStr, valBytes), valBytes)
+				pBatch.addWholeValue(LocHeader, name, reqSliceString(rawReq, reqStr, valBytes), valBytes)
 				pBatch.current.reqHeaderID = savedID
 				hdrParamCount++
 			} else if pBatch.reserveOverflow(LocHeader, len(name)+len(valBytes), valBytes) {
@@ -877,13 +887,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if (bytes.HasPrefix(tReq, []byte("PRI ")) && !bytes.Equal(tReq, []byte("PRI * HTTP/2.0"))) ||
 				(sliceHasSuffixASCII(tReq, " http/0.9") && containsFoldSlice(remLines[:min(len(remLines), 512)], "host:")) {
 				prev := len(pBatch.slots)
-				pBatch.addBytes(LocPath, "_protocol", reqSliceString(rawReq, reqStr, reqLine), reqLine)
+				pBatch.addWholeValue(LocPath, "_protocol", reqSliceString(rawReq, reqStr, reqLine), reqLine)
 				if len(pBatch.slots) > prev {
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocPath)
 				}
 			} else if start.TargetHit {
 				prev := len(pBatch.slots)
-				pBatch.addBytes(LocPath, "_protocol", reqSliceString(rawReq, reqStr, target), target)
+				pBatch.addWholeValue(LocPath, "_protocol", reqSliceString(rawReq, reqStr, target), target)
 				if len(pBatch.slots) > prev {
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocPath)
 				}
@@ -1533,7 +1543,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				surplus := body[declaredSize:min(len(body), declaredSize+1024)]
 				if screen == nil || (len(surplus) <= decodeBytes && !screen.skipRegion(LocBody, len(surplus))) {
 					prev := len(pBatch.slots)
-					pBatch.addBytes(LocBody, "_smuggled", reqSliceString(rawReq, reqStr, surplus), surplus)
+					pBatch.addWholeValue(LocBody, "_smuggled", reqSliceString(rawReq, reqStr, surplus), surplus)
 					if len(pBatch.slots) > prev {
 						pBatch.wireIntegrity.recordEmbeddedSmuggle(len(pBatch.slots)-1, LocBody)
 					}
@@ -1712,7 +1722,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			screen != nil && len(rawPath) >= 7 && rawPath[0] == '/' && rawPath[1] == '/' && pathProjection.normal.family != "" ||
 			screen != nil && len(rawPath) <= maxNumericView && pathSc.HasFlag(hr.pathFlags.commentGap) && secVecSQLExprPlan.EvalCommentPathBytes(rawPath)) {
 			// Keep the original path/query/header order after deferred path scoring.
-			pBatch.insert(pathSlots, LocPath, "_uri_path", fd.RawPath, rawPath)
+			pBatch.insertWholeValue(pathSlots, LocPath, "_uri_path", fd.RawPath, rawPath)
 		}
 		scoreUserAgent2xBytes(uaSc, hasAcceptLang, hasSecFetch, hdrCount, &httpBlock)
 		pBatch.formHint = bodySc != nil && bodySc.HasFlag(hr.httpWireFlags.bodyMarker) && bodySc.HasFlag(hr.httpWireFlags.bodyDispHdr)
@@ -1765,7 +1775,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					w.alertSlot = 0
 				} else if len(rawReq) > 0 && decodeBytes > 0 {
 					proto := rawReq[:1]
-					pBatch.addBytes(LocPath, "_protocol", reqSliceString(rawReq, reqStr, proto), proto)
+					pBatch.addWholeValue(LocPath, "_protocol", reqSliceString(rawReq, reqStr, proto), proto)
 					if len(pBatch.slots) > 0 {
 						w.alertSlot = len(pBatch.slots) - 1
 					}
@@ -1776,7 +1786,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					w.fallbackSlot = 0
 				} else if len(rawReq) > 0 && decodeBytes > 0 {
 					proto := rawReq[:1]
-					pBatch.addBytes(LocPath, "_protocol", reqSliceString(rawReq, reqStr, proto), proto)
+					pBatch.addWholeValue(LocPath, "_protocol", reqSliceString(rawReq, reqStr, proto), proto)
 					if len(pBatch.slots) > 0 {
 						w.fallbackSlot = len(pBatch.slots) - 1
 					}
@@ -2085,11 +2095,16 @@ func encodeMethodRisk(m string) float32 {
 	}
 }
 
-func (b *httpParamBatch) insert(i int, loc ParamLocation, name, val string, raw []byte) {
+// The delayed origin and path slots carry the very same source
+// spelling as their public values, even when the string is owned.
+func (b *httpParamBatch) insertWholeValue(i int, loc ParamLocation, name, val string, raw []byte) {
 	n := len(b.slots)
 	b.addBytes(loc, name, val, raw)
 	if len(b.slots) == n {
 		return
+	}
+	if keys := b.keyPlan; keys != nil {
+		keys.insert(i)
 	}
 	moveLastTo(b.slots, i)
 	moveLastTo(b.rawSlices, i)
@@ -2139,7 +2154,7 @@ func normalizePathPrefix(rawPath, reqBase []byte, reqStr string, tplBuf []byte, 
 
 	addPath := func(index int, val []byte) {
 		if pb.regions != nil || len(pb.slots) < 48 {
-			pb.addBytes(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
+			pb.addWholeValue(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
 		} else if pb.reserveOverflow(LocPath, len(val), val) {
 			pb.addOverflow(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
 		}
@@ -2467,7 +2482,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 	if media.active(plans.EntityGraphQL) {
 		pb.admitBulkBody(len(body), false)
 		pb.current.container = httpOpaque
-		pb.addBytes(LocBody, "_body", pb.fieldString(body), body)
+		pb.addWholeValue(LocBody, "_body", pb.fieldString(body), body)
 		extra := pb.dissectGraphQLDocument(body, false, max(0, limit-1))
 		return 1 + extra, 2
 	}
@@ -2492,7 +2507,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			// data doesn't establish JSON field boundaries.
 			pb.stats.mark(HTTPJSONFraming)
 			pb.current.container, pb.current.broken = httpOpaque, true
-			pb.addBytes(LocBody, "_body", pb.fieldString(body), body)
+			pb.addWholeValue(LocBody, "_body", pb.fieldString(body), body)
 			return 1, 1
 		}
 	}
@@ -2551,7 +2566,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 		// The screen borrows the same bytes submitted to the scanner.
 		// The 512-byte display cap on owned legacy values must not make
 		// a fully scanned opaque field appear to be truncated.
-		pb.addBytes(LocBody, "_body", pb.fieldString(body), body)
+		pb.addWholeValue(LocBody, "_body", pb.fieldString(body), body)
 		if plainTextDocument(contentType) && pb.regions.members.proof.family == "" {
 			tb := trimScalar(body)
 			if len(tb) >= 8 && len(tb) <= maxProofBytes && tb[0] == '{' {
@@ -2695,7 +2710,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					tuple = append(tuple, `["`...)
 					tuple = append(tuple, strBytes...)
 					tuple = append(tuple, `",{}`...)
-					pb.addBytes(LocBody, "jackson@type", pb.fieldString(tuple), tuple)
+					pb.addWholeValue(LocBody, "jackson@type", pb.fieldString(tuple), tuple)
 					added++
 					count++
 				}
@@ -2714,7 +2729,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			history.active = false
 			plain := b[event.Start:event.End]
 			pb.current.container = httpOpaque
-			pb.addBytes(LocBody, "_text", pb.fieldString(plain), plain)
+			pb.addWholeValue(LocBody, "_text", pb.fieldString(plain), plain)
 			pb.current.container = httpJSON
 			count++
 			added++
@@ -3057,7 +3072,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						pb.current.observed = grammar.observed
 					}
 					slot := len(pb.slots)
-					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
+					pb.addWholeValue(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
 					if bindScalars && quotedToken && event.Scope >= 0 && !event.Array && len(pb.slots) == slot+1 {
 						bindings.scalar(event.Scope, &grammar, strBytes, true, slot)
 					}
@@ -3139,7 +3154,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						}
 					}
 					slot := len(pb.slots)
-					pb.addBytes(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
+					pb.addWholeValue(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
 					if bindScalars && event.Scope >= 0 && !event.Array && len(pb.slots) == slot+1 {
 						bindings.scalar(event.Scope, &grammar, litBytes, false, slot)
 					}
@@ -3162,7 +3177,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			fragment := b[event.Start:event.End]
 			broken := pb.current.broken
 			pb.current.broken = true
-			pb.addBytes(LocBody, "_json_fragment", pb.fieldString(fragment), fragment)
+			pb.addWholeValue(LocBody, "_json_fragment", pb.fieldString(fragment), fragment)
 			pb.current.broken = broken
 			added++
 		}

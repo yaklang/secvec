@@ -165,7 +165,7 @@ func (pb *httpParamBatch) chunkSurplus(rem []byte) {
 		surplus := rem[:min(len(rem), 1024)]
 		if pb.regions == nil || (len(surplus) <= pb.regions.decodeBytes && !pb.skipRegion(LocBody, len(surplus))) {
 			prev := len(pb.slots)
-			pb.addBytes(LocBody, "_smuggled", pb.fieldString(surplus), surplus)
+			pb.addWholeValue(LocBody, "_smuggled", pb.fieldString(surplus), surplus)
 			if len(pb.slots) > prev {
 				pb.wireIntegrity.recordEmbeddedSmuggle(len(pb.slots)-1, LocBody)
 			}
@@ -179,7 +179,7 @@ func (pb *httpParamBatch) chunkTrailer(raw []byte, h ragel.PropertyEvent) {
 	if !h.Valid {
 		line := raw[h.Start:h.End]
 		pb.stats.mark(HTTPMalformedHeader)
-		pb.addBytes(LocHeader, "_raw", pb.fieldString(line), line)
+		pb.addWholeValue(LocHeader, "_raw", pb.fieldString(line), line)
 		if h.Delimiter < 0 && isSimpleRecordHeaderName(trimScalar(line)) {
 			pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
 			pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
@@ -192,7 +192,7 @@ func (pb *httpParamBatch) chunkTrailer(raw []byte, h ragel.PropertyEvent) {
 	}
 	key, value := raw[h.NameStart:h.NameEnd], raw[h.ValueStart:h.ValueEnd]
 	prev := len(pb.slots)
-	pb.addBytes(LocHeader, pb.fieldString(key), pb.fieldString(value), value)
+	pb.addWholeValue(LocHeader, pb.fieldString(key), pb.fieldString(value), value)
 	if plans.ForbiddenTrailer(h.ID) {
 		pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
 		if len(pb.slots) > prev {

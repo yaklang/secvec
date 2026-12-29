@@ -126,7 +126,7 @@ func (pb *httpParamBatch) rpcFragment(b []byte) {
 	if len(b) != 0 {
 		saved := pb.current
 		pb.current.container, pb.current.broken = httpOpaque, true
-		pb.addBytes(LocBody, "grpc_fragment", pb.fieldString(b), b)
+		pb.addWholeValue(LocBody, "grpc_fragment", pb.fieldString(b), b)
 		pb.current = saved
 	}
 }

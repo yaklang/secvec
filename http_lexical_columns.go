@@ -52,7 +52,7 @@ func (a *fieldKeyRows) observation(index int, value string, ordered, custom bool
 		return nil, nil
 	}
 	if ordered {
-		signal.keys.Count = copy(signal.keys.Index[:], a.acquire(index, value))
+		signal.keys.Count = copy(signal.keys.Index[:], a.rows[index])
 	}
 	if custom {
 		return signal, []byte(value)

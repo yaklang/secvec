@@ -16,15 +16,21 @@ var parameterActions = sync.OnceValues(func() (*ragel.FlowActionPlan, error) {
 	}
 	return a.plan.WithMinimumSource()
 })
-var parameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+var parameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(false) })
+var parameterScorePlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(true) })
+
+func compileParameterColumn(ordered bool) (*ragel.FlowPlan, error) {
 	actions, err := parameterActions()
 	if err != nil {
 		return nil, err
 	}
 	column := vecplan.TextBinding()
 	column.Part, column.Role, column.Actions = ragel.FlowContent, flowScalar, actions
+	if ordered {
+		column.GramStride = vecplan.LexicalKeyPlan()
+	}
 	return ragel.CompileFlow(ragel.FlowSchema{Sources: []ragel.FlowSource{plans.PayloadSource()}, Bindings: []ragel.FlowBinding{column}, MaxFields: 1})
-})
+}
 
 // parameterColumns submits unbound operands in wire order. A committed
 // field is transferred by slot, never mixed into an input batch. No
@@ -106,7 +112,13 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 	}
 	c := s.column
 	c.ready, c.hasSelection, c.relate = false, false, b.views != nil
-	if err := c.read(b.rawSlices[i]); err != nil || !c.ready {
+	c.keys = nil
+	if b.keyPlan != nil && i < len(b.keyPlan.whole) && b.keyPlan.whole[i] {
+		c.keys, c.index = b.keyPlan, i
+	}
+	err := c.read(b.rawSlices[i])
+	c.keys = nil
+	if err != nil || !c.ready {
 		b.stats.mark(HTTPFieldDecodeLimit)
 		b.pool.unavailable = true
 		markUnavailable(dst[i][:])
@@ -129,6 +141,8 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 }
 
 type parameterColumn struct {
+	keys   *parameterKeys
+	index  int
 	fold   payloadFold
 	cursor ragel.FlowCursor
 	parameterResult
@@ -140,14 +154,18 @@ type parameterResult struct {
 }
 
 func (c *parameterColumn) read(raw []byte) error {
-	plan, err := parameterPlan()
+	acquire := parameterPlan
+	if c.keys != nil {
+		acquire = parameterScorePlan
+	}
+	plan, err := acquire()
 	if err != nil {
 		return err
 	}
 	if err = c.cursor.Reset(plan, plans.FlowPayload, 0, c); err != nil {
 		return err
 	}
-	if len(raw) > vecplan.DocumentViewLimit {
+	if c.keys != nil || len(raw) > vecplan.DocumentViewLimit {
 		if err = c.cursor.ExpectSingleField(len(raw)); err != nil {
 			return err
 		}
@@ -170,7 +188,12 @@ func (c *parameterColumn) ColumnFold() ragel.ActionFold {
 	plan, _ := standaloneActions()
 	return c.fold.bind(plan, SensitivityBalanced, nil, nil)
 }
-func (c *parameterColumn) CommitField(o ragel.FlowOutput) { c.parameterResult.commit(o, &c.fold) }
+func (c *parameterColumn) CommitField(o ragel.FlowOutput) {
+	c.parameterResult.commit(o, &c.fold)
+	if c.keys != nil && !c.keys.commit(c.index, o) {
+		c.ready = false
+	}
+}
 func (c *parameterResult) commit(o ragel.FlowOutput, fold *payloadFold) {
 	actions, ok := o.Actions()
 	if !ok || o.Identity().Part != ragel.FlowContent {

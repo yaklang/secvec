@@ -398,7 +398,7 @@ func (pb *httpParamBatch) emitHPPJoinedViews(loc ParamLocation, slotStart int) {
 			}
 		}
 		hppName := pb.partName("hpp@", key)
-		pb.addBytes(loc, hppName, pb.fieldString(joined), joined)
+		pb.addWholeValue(loc, hppName, pb.fieldString(joined), joined)
 	}
 }
 
@@ -478,7 +478,7 @@ func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int)
 					after := eRem[qIdx+1:]
 					if qEnd := bytes.IndexByte(after, q); qEnd > 0 && added < limit {
 						uri := after[:qEnd]
-						pb.addBytes(LocBody, "xml@entity_uri", pb.fieldString(uri), uri)
+						pb.addWholeValue(LocBody, "xml@entity_uri", pb.fieldString(uri), uri)
 						added++
 					}
 				}
@@ -635,7 +635,7 @@ func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int)
 			if len(curTag) > 0 && len(curTag) <= 32 {
 				slotName = pb.partName("xml@", pb.fieldString(curTag))
 			}
-			pb.addBytes(LocBody, slotName, pb.fieldString(emit), emit)
+			pb.addWholeValue(LocBody, slotName, pb.fieldString(emit), emit)
 			added++
 		}
 	}
@@ -711,7 +711,7 @@ func (pb *httpParamBatch) extractInterestingXMLAttrs(tag, attrs []byte, entities
 			*xmlFlags |= HTTPXMLCharEntityObfus
 			aVal = pb.reassembleXMLLeaf(aVal, entities, 2048)
 		}
-		pb.addBytes(LocBody, pb.partName("xml@", pb.fieldString(aName)), pb.fieldString(aVal), aVal)
+		pb.addWholeValue(LocBody, pb.partName("xml@", pb.fieldString(aName)), pb.fieldString(aVal), aVal)
 		added++
 	}
 	return added
@@ -985,7 +985,7 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 				if len(argName) > 0 && len(argName) <= 32 {
 					name = pb.partName("gql@", pb.fieldString(argName))
 				}
-				pb.addBytes(LocBody, name, pb.fieldString(lit), lit)
+				pb.addWholeValue(LocBody, name, pb.fieldString(lit), lit)
 				added++
 			}
 			afterColon = false
@@ -1664,7 +1664,7 @@ func (pb *httpParamBatch) scanProtoSubtree(b []byte, prefix []byte, treeDepth in
 					nameBuf = append(nameBuf, '.')
 					nameBuf = strconv.AppendUint(nameBuf, num, 10)
 					pb.current.rpcField = true
-					pb.addBytes(LocBody, pb.fieldString(nameBuf), pb.fieldString(sub), sub)
+					pb.addWholeValue(LocBody, pb.fieldString(nameBuf), pb.fieldString(sub), sub)
 					pb.current.rpcField = false
 				} else {
 					pb.sweepOmittedSentinel(sub)
