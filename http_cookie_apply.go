@@ -29,6 +29,22 @@ func (m *httpFieldMeta) commitCookieForms(flags uint64) {
 	m.cookieHead = cookieLeadFacts(flags >> 16)
 }
 
+// The sparse value consumer and subsequent role selection have
+// distinct admission budgets. Do not make a wide spelling visible to
+// the first consumer merely because the second one requested it.
+func (m *httpFieldMeta) rememberCookieRole(e ragel.ListFormEvidence) {
+	m.cookieRoleFlags = 0
+	if e.Known {
+		m.cookieRoleFlags = uint32(e.Flags) | uint32(formChecked)
+	}
+}
+
+func (m *httpFieldMeta) selectCookieRole() {
+	if m.cookieRoleFlags != 0 && (m.wireForm == 0 || m.cookieHead&cookieplan.HeadKnown == 0 && m.cookieProjection != 0) {
+		m.commitCookieForms(uint64(m.cookieRoleFlags))
+	}
+}
+
 func extractCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int) (int, bool) {
 	var names ragel.ListNames
 	return projectCookiePairs(raw, reqBase, reqStr, pb, limit, &names)
@@ -40,8 +56,8 @@ func projectCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 }
 
 func (pb *httpParamBatch) cookieGrammar() *ragel.ListProgram {
-	if pb.regions != nil && pb.regions.screen {
-		return cookieplan.ScreenFields()
+	if pb.regions != nil {
+		return cookieplan.RankedFields(pb.regions.screen)
 	}
 	return cookieplan.Fields()
 }
@@ -80,9 +96,11 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			}
 			pb.stats.CookieFragments++
 			if screen {
+				pb.current.rememberCookieRole(item.SelectedSpelling)
 				pb.current.cookieFragment = true
 				pb.current.terminalCommand = cookieFragmentPlan(&item) == fielddecision.OperandPresent
 				pb.addWholeValue(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
+				pb.current.cookieRoleFlags = 0
 				pb.current.cookieFragment = false
 				pb.current.terminalCommand = false
 				count++
@@ -151,6 +169,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			}
 			pb.current.nameUses = keyUses(item.NameForms)
 		}
+		pb.current.rememberCookieRole(item.SelectedSpelling)
 		pb.current.protocolID = item.ValueID
 		ordinal := len(pb.slots)
 		pb.addBytes(LocCookie, name, reqSliceString(reqBase, reqStr, value), embed)
@@ -158,6 +177,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		if !item.NameMatch {
 			pb.saveField(ordinal, base+item.Equal+1, val)
 		}
+		pb.current.cookieRoleFlags = 0
 		pb.current.protocolID = 0
 		pb.current.cookieProjection = 0
 		pb.current.cookieObject = 0
@@ -168,7 +188,9 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.current.component = httpValueOnly
 		if screen && !item.NameMatch && httpNameShape(item.NameShape).identifier(len(k)) {
 			pb.current.cookieName = cookieplan.KeyFacts(&item)
+			pb.current.rememberCookieRole(item.KeySpelling)
 			pb.addIdentifier(LocCookie, name)
+			pb.current.cookieRoleFlags = 0
 		}
 		pb.current.cookieName = 0
 		pb.current.nameBinding, pb.current.nameUses = 0, 0

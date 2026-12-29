@@ -279,6 +279,28 @@ var windows = func() *ragel.FieldWindows {
 
 var fields, screenFields = compileCookieFields(false), compileCookieFields(true)
 
+// The value recognizer retains its 2048-byte admission budget. The
+// independent role subscription also covers assigned names, whole
+// pairs and fragments through the wider role limit.
+const RoleFormLimit = 4096
+
+var rankedFields, rankedScreen = ranked(fields), ranked(screenFields)
+
+func ranked(g *ragel.ListProgram) *ragel.ListProgram {
+	q, err := g.WithMemberForms(screenFields, RoleFormLimit)
+	if err != nil {
+		panic(err)
+	}
+	return q
+}
+
+func RankedFields(screen bool) *ragel.ListProgram {
+	if screen {
+		return rankedScreen
+	}
+	return rankedFields
+}
+
 var overflowCookieValue = func() *ragel.ASCIIClassifier {
 	p, err := ragel.CompileASCIIClassifier([]string{
 		"[a-zA-Z0-9_.:+/=~-]+",

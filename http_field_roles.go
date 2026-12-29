@@ -256,9 +256,8 @@ func (w *HTTPRegionWorkspace) prepareFieldRole(f httpParamRef, fm *httpFieldMeta
 	}
 	switch f.loc {
 	case LocCookie:
-		if !fm.truncated && len(raw) >= 6 && len(raw) <= 4096 &&
-			(fm.wireForm == 0 || (fm.cookieHead&cookieplan.HeadKnown == 0 && fm.cookieProjection != 0)) {
-			fm.cookieWireForm(raw, nil, nil)
+		if !fm.truncated && len(raw) >= 6 && len(raw) <= cookieplan.RoleFormLimit {
+			fm.selectCookieRole()
 		}
 	case LocBody:
 		if fold := &w.budget.fold; fold.original != nil {

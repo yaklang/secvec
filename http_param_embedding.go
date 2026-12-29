@@ -197,7 +197,8 @@ const (
 
 type httpFieldMeta struct {
 	committedProjection                            bool
-	projectionID                                   int // one-based, detached field in this message
+	cookieRoleFlags                                uint32 // unmodified, wider role proof pending role selection
+	projectionID                                   int    // one-based, detached field in this message
 	headerRef                                      uint32
 	rpcField                                       bool
 	protocolID                                     uint16 // committed original value, never a decoded or unfolded alias

@@ -39,39 +39,10 @@ func (m *httpFieldMeta) acceptsNegotiation(name string, raw []byte, rm *[4]uint6
 		(name == "accept-language" && m.wireForm&2 != 0)
 }
 
-// Classify a private or unprojected spelling with the same compiled
-// grammar. A committed value never returns to a wire reader.
-func (m *httpFieldMeta) cookieWireForm(raw []byte, rm *[4]uint64, haveMask *bool) uint16 {
-	if m.wireForm == 0 || (m.cookieHead&cookieplan.HeadKnown == 0 && len(raw) > 0 && m.cookieProjection != 0) {
-		flags, mask := cookieplan.ScreenFields().ProjectSpelling(raw)
-		m.commitCookieForms(flags)
-		if haveMask != nil && !*haveMask {
-			foldPreScanMask(&mask)
-			*rm = mask
-			*haveMask = true
-		}
-	}
-	return m.wireForm
-}
-
-func (m *httpFieldMeta) acceptsKeyHex(raw []byte, rm *[4]uint64) bool {
-	return len(raw) >= 36 && len(raw) <= 384 &&
-		(maskHas(rm, '?') || maskHas(rm, '%')) && m.cookieWireForm(raw, rm, nil)&(cookieplan.FormKeyHex|cookieplan.FormTransferPrefix) == cookieplan.FormKeyHex
-}
-
 func (m *httpFieldMeta) acceptsKeyHexMeta(width int, rm *[4]uint64) bool {
 	return width >= 36 && width <= 384 &&
 		(maskHas(rm, '?') || maskHas(rm, '%')) &&
 		m.wireForm&(cookieplan.FormKeyHex|cookieplan.FormTransferPrefix) == cookieplan.FormKeyHex
-}
-
-// Intake for a raw spelling. A normalized track never enters this
-// adapter, even if a transform happened to preserve its length.
-func (m *httpFieldMeta) cookieWireToken(raw []byte, mask *[4]uint64, allowSensor bool) bool {
-	if !cookieTokenAlphabet(len(raw), mask) {
-		return false
-	}
-	return cookieTokenShape(len(raw), mask, m.cookieWireForm(raw, mask, nil), allowSensor)
 }
 
 func (m *httpFieldMeta) cookieWireTokenMeta(width int, mask *[4]uint64, allowSensor bool) bool {
@@ -370,12 +341,6 @@ func (m *httpFieldMeta) clientHint(raw []byte, short bool) bool {
 		return string(raw) == `""` || string(raw) == "?0" || string(raw) == "?1"
 	}
 	return len(raw) >= 4 && len(raw) <= 256 && m.wireFacts(hintForms, raw, nil, nil, nil) == 1
-}
-
-func (m *httpFieldMeta) dollarCookie(raw []byte, mask *[4]uint64) bool {
-	// Plain labels are already a subset of the pipe alphabet.
-	// A complete pair also carries its key and assignment delimiter.
-	return m.component == httpValueOnly && len(raw) >= 6 && len(raw) <= 96 && maskHas(mask, '$') && m.cookieWireForm(raw, mask, nil)&cookieplan.FormLabelDollar != 0
 }
 
 func (m *httpFieldMeta) dollarCookieMeta(width int, mask *[4]uint64) bool {

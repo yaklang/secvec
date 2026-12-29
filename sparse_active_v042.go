@@ -1378,7 +1378,10 @@ func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta,
 			return false
 		}
 	}
-	if maskHas(vmCheck, '?') && !meta.acceptsKeyHex(raw, rm) {
+	if maskHas(vmCheck, '?') && len(raw) >= 36 && len(raw) <= 384 && (maskHas(rm, '?') || maskHas(rm, '%')) {
+		meta.selectCookieRole()
+	}
+	if maskHas(vmCheck, '?') && !meta.acceptsKeyHexMeta(len(raw), rm) {
 		if !(maskHas(vmCheck, '&') && maskHas(vmCheck, '=') && hasToken(vCheck, "://")) {
 			return false
 		}

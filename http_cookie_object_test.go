@@ -76,7 +76,18 @@ func testAdmitFramedCookieField(w *HTTPRegionWorkspace, index int, raw []byte) b
 			foldPreScanMask(&rm)
 			haveMask = true
 		}
-		shapeResult := fielddecision.CookieAdmission(n, cookieFormFacts(fm.cookieWireForm(raw, &rm, &haveMask)))
+		// This test also drives the comparator without the subscribed
+		// list grammar. Derive that reference directly in the test.
+		if fm.wireForm == 0 || fm.cookieHead&cookieplan.HeadKnown == 0 && fm.cookieProjection != 0 {
+			bits, mask := cookieplan.ScreenFields().ProjectSpelling(raw)
+			fm.commitCookieForms(bits)
+			if !haveMask {
+				rm = mask
+				foldPreScanMask(&rm)
+				haveMask = true
+			}
+		}
+		shapeResult := fielddecision.CookieAdmission(n, cookieFormFacts(fm.wireForm))
 		if shapeResult == fielddecision.CookieIdentifier || shapeResult == fielddecision.CookieMap {
 			shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
 			if shapeResult == fielddecision.CookieMap {

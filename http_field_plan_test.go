@@ -39,7 +39,7 @@ func TestNegotiationFieldRole(t *testing.T) {
 			m.acceptsNegotiation("cookie", raw, &rm, nil) {
 			t.Errorf("unexpected negotiation role for %q", c.text)
 		}
-		if have && rm != computeBytePresenceMask(raw) {
+		if rm != computeBytePresenceMask(raw) {
 			t.Errorf("mask mismatch for %q", c.text)
 		}
 	}
@@ -65,15 +65,17 @@ func TestCookieWireForms(t *testing.T) {
 	} {
 		raw := []byte(c.text)
 		var m httpFieldMeta
-		var rm [4]uint64
-		var have bool
-		if (fielddecision.CookieAdmission(len(raw), cookieFormFacts(m.cookieWireForm(raw, &rm, &have))) == fielddecision.CookieIdentifier) != c.valid {
+		flags, rm := cookieplan.ScreenFields().ProjectSpelling(raw)
+		foldPreScanMask(&rm)
+		m.rememberCookieRole(ragel.ListFormEvidence{Known: true, Flags: flags})
+		m.selectCookieRole()
+		if (fielddecision.CookieAdmission(len(raw), cookieFormFacts(m.wireForm)) == fielddecision.CookieIdentifier) != c.valid {
 			t.Errorf("wrong shape for %q", c.text)
 		}
-		if have && rm != computeBytePresenceMask(raw) {
+		if rm != computeBytePresenceMask(raw) {
 			t.Errorf("mask mismatch for %q", c.text)
 		}
-		if (fielddecision.CookieAdmission(len(raw), cookieFormFacts(m.cookieWireForm(raw, &rm, nil))) == fielddecision.CookieIdentifier) != c.valid {
+		if (fielddecision.CookieAdmission(len(raw), cookieFormFacts(m.wireForm)) == fielddecision.CookieIdentifier) != c.valid {
 			t.Fatal("inconsistent cached facts")
 		}
 	}
@@ -121,13 +123,15 @@ func TestCookieTokenTracks(t *testing.T) {
 		raw := []byte(tc.value)
 		rm := computeBytePresenceMask(raw)
 		var m httpFieldMeta
-		if m.cookieWireToken(raw, &rm, false) != tc.opaque || m.cookieWireToken(raw, &rm, true) != tc.sensor {
+		bits, _ := cookieplan.ScreenFields().ProjectSpelling(raw)
+		m.commitCookieForms(bits)
+		if m.cookieWireTokenMeta(len(raw), &rm, false) != tc.opaque || m.cookieWireTokenMeta(len(raw), &rm, true) != tc.sensor {
 			t.Fatalf("wrong token flags for %q", tc.value)
 		}
 		view := []byte(id + "=x")
 		vm := computeBytePresenceMask(view)
 		forms, _ := cookieplan.ScreenFields().ProjectSpelling(view)
-		if decodedCookieToken(len(view), &vm, formChecked|uint16(forms)) || m.cookieWireToken(raw, &rm, true) != tc.sensor {
+		if decodedCookieToken(len(view), &vm, formChecked|uint16(forms)) || m.cookieWireTokenMeta(len(raw), &rm, true) != tc.sensor {
 			t.Fatalf("decoded form changed wire evidence for %q", tc.value)
 		}
 	}
@@ -155,10 +159,9 @@ func TestWireCookieConditionalForms(t *testing.T) {
 		{"1234||5678", false, false},
 	} {
 		raw := []byte(tc.wire)
-		var f httpFieldMeta
 		mask := computeBytePresenceMask(raw)
-		have := true
-		if got := fielddecision.CookieAdmission(len(raw), cookieFormFacts(f.cookieWireForm(raw, &mask, &have))) == fielddecision.CookieMap; got != tc.mapOK {
+		flags, _ := cookieplan.ScreenFields().ProjectSpelling(raw)
+		if got := fielddecision.CookieAdmission(len(raw), cookieFormFacts(uint16(flags)|formChecked)) == fielddecision.CookieMap; got != tc.mapOK {
 			t.Errorf("numeric map %q got %t", raw, got)
 		}
 		for _, forms := range []uint16{0, formChecked | uint16(cookieplan.Forms().Classify(raw))} {
@@ -313,11 +316,13 @@ func TestCookieLabelGrammar(t *testing.T) {
 		raw := []byte(c.text)
 		var m httpFieldMeta
 		mask := computeBytePresenceMask(raw)
-		if m.dollarCookie(raw, &mask) != c.want {
+		bits, _ := cookieplan.ScreenFields().ProjectSpelling(raw)
+		m.commitCookieForms(bits)
+		if m.dollarCookieMeta(len(raw), &mask) != c.want {
 			t.Errorf("%q", c.text)
 		}
 		m.component = httpPair
-		if m.dollarCookie(raw, &mask) {
+		if m.dollarCookieMeta(len(raw), &mask) {
 			t.Fatal("value role borrowed by pair")
 		}
 	}
