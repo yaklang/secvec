@@ -1294,6 +1294,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	vecplan.DeclareComparisonEdges(b, ids.sqlQuoteTaut, ids.sqlBareTaut)
 	m.spec.regs.links = vecplan.DeclareLinks(b, linkHeads)
 	vecplan.DeclareOperandWindow(b, ids.cmdShellExec)
+	vecplan.DeclareHeading(b)
 
 }
 

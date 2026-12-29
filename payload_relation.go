@@ -11,27 +11,28 @@ import (
 // both tracks and no evidence of a partial or complete operation. Only
 // whole segments are eligible. Do not reinterpret natural language intent.
 func (s *payloadStream) encodedWord(family string) bool {
-	sc, f := s.ws.sc, &s.engine.flags
-	st := &sc.Stats
+	acts, f := s.actions.Results(), &s.engine.flags
+	st := &s.ws.sc.Stats
 	if family == ClassPromptInjection || s.sum.hardExploit || s.sum.inCodeFence ||
 		st.BytesTotal != len(s.raw) || st.BytesTotal > summaryDecodeBytes ||
 		!st.ValidUTF8 || st.HasFences || st.Ctrls != 0 || st.NullBytes != 0 || st.B64Len != 0 ||
 		st.BidiMarkHits != 0 || st.LatinFoldHits != 0 || st.HTMLEntCount != 0 ||
 		st.HexUniEsc != 0 || st.EvasionUnicodeHits != 0 || st.CommentHits != 0 ||
-		sc.TrackActiveChainMask(ragel.TrackRaw)|sc.TrackActiveChainMask(ragel.TrackDecoded) != 0 ||
-		sc.HasFlag(f.commandAction) || sc.HasFlag(f.promptImperativeTok) ||
-		sc.HasFlag(f.hardSQLCore) || sc.HasFlag(f.hardSQLConfirm) ||
-		sc.HasFlag(f.hardCmdUnix) || sc.HasFlag(f.hardCmdWin) || sc.HasFlag(f.hardUnixShellTok) || sc.HasFlag(f.hardXSS) {
+		acts.ActiveChains(ragel.TrackRaw)|acts.ActiveChains(ragel.TrackDecoded) != 0 ||
+		acts.AnyFlag(f.commandAction) || acts.AnyFlag(f.promptImperativeTok) ||
+		acts.AnyFlag(f.hardSQLCore) || acts.AnyFlag(f.hardSQLConfirm) ||
+		acts.AnyFlag(f.hardCmdUnix) || acts.AnyFlag(f.hardCmdWin) || acts.AnyFlag(f.hardUnixShellTok) || acts.AnyFlag(f.hardXSS) {
 		return false
 	}
 	if !st.HasDecoded {
 		return family == ClassOpenRedirect && st.BytesTotal >= 12 && st.BytesTotal == 6*int(st.Freq['\\']) &&
-			sc.TrackHasFlag(ragel.TrackRaw, f.escapedWord)
+			acts.Flag(ragel.TrackRaw, f.escapedWord)
 	}
 	// The only admissible punctuation is the entire opening sequence
 	// of an ATX heading, followed by whitespace and a plain title.
 	if st.NormSymbols != 0 {
-		if !encodedHeading(sc.NormBytes(), st) {
+		edges, ok := vecplan.CaptureHeading(s.actions.Literals(ragel.TrackDecoded))
+		if !ok || !encodedHeading(edges, st) {
 			return false
 		}
 	} else if st.NormHighBytes == 0 {
@@ -50,18 +51,10 @@ func (s *payloadStream) encodedWord(family string) bool {
 		st.NormAlphas+st.NormDigits+st.NormHighBytes+st.NormBlanks+st.NormSymbols == st.NormLen
 }
 
-func encodedHeading(b []byte, st *ragel.StreamStats) bool {
+func encodedHeading(edges vecplan.HeadingEdges, st *ragel.StreamStats) bool {
 	n := st.NormSymbols
-	if n < 1 || n > 6 || n+3 > len(b) || b[n] != ' ' || b[n+1] == ' ' || b[len(b)-1] == ' ' ||
-		st.NormAlphas+st.NormLetterBytes < 2 {
-		return false
-	}
-	for _, c := range b[:n] {
-		if c != '#' {
-			return false
-		}
-	}
-	return true
+	return n >= 1 && n <= 6 && n+3 <= st.NormLen && st.NormAlphas+st.NormLetterBytes >= 2 &&
+		edges.Levels == 1<<(n-1) && !edges.ExtraSeparator && !edges.TrailingSeparator
 }
 
 // Only the final decision may use a placement proof. Preserve the original
