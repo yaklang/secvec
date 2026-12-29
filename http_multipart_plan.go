@@ -1,8 +1,6 @@
 package secvec
 
 import (
-	"strings"
-
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/httpplan"
 )
@@ -186,7 +184,7 @@ func (m *multipartProjection) header(e ragel.MultipartHeader) {
 		if e.Media.NonASCII && h.media.has(partRawJSON) {
 			// Preserve the imported-record API's Unicode space semantics.
 			h.media &^= partJSON | partJSONLines
-			if ok, mode := jsonMedia(strings.ToLower(m.pb.fieldString(h.ct))); ok {
+			if ok, mode := jsonMedia(ragel.FoldUnicodeLowerBytes(h.ct)); ok {
 				if mode == jsonLines {
 					h.media |= partJSONLines
 				} else {

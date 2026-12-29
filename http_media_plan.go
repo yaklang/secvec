@@ -142,7 +142,7 @@ func (b *httpParamBatch) finishLongMedia(raw []byte, control *ragel.HTTPControl,
 	if f.NonASCII {
 		// Unicode mapping can change both spelling and length. This is
 		// a distinct legacy view, never another parse of the raw bytes.
-		ct = strings.ToLower(string(raw))
+		ct = ragel.FoldUnicodeLowerBytes(raw)
 		var mapped ragel.MediaFacts
 		httpplan.Media().ReadInto([]byte(ct), nil, &mapped)
 		return ct, mediaClasses(&mapped, ct), mapped.Tags&1 != 0
@@ -154,7 +154,7 @@ func (b *httpParamBatch) finishLongMedia(raw []byte, control *ragel.HTTPControl,
 			ct = string(raw)
 		}
 	} else if !hasPrefix {
-		ct = strings.ToLower(string(raw))
+		ct = ragel.FoldASCIIString(string(raw), false)
 	} else {
 		var low []byte
 		if b != nil && b.regions != nil {

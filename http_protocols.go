@@ -7,13 +7,56 @@ import (
 	"math"
 	"math/bits"
 	"strconv"
-	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/morpheme"
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/asciispan"
 )
+
+const (
+	xmlBlockCDATA = iota
+	xmlBlockComment
+)
+
+var (
+	plaintextXMLPrefixPlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: 0, Text: "<?xml"},
+		ragel.BytePattern{ID: 1, Text: "<soap"},
+		ragel.BytePattern{ID: 2, Text: "<Envelope"},
+	)
+	xmlEntityDeclPlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: 0, Text: "<!ENTITY"},
+		ragel.BytePattern{ID: 1, Text: "<!entity"},
+	)
+	xmlLeafMarkerPlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: 0, Text: ".."},
+		ragel.BytePattern{ID: 1, Text: "://"},
+		ragel.BytePattern{ID: 2, Text: "rO0AB"},
+		ragel.BytePattern{ID: 3, Text: "H4sI"},
+		ragel.BytePattern{ID: 4, Text: "gAS"},
+		ragel.BytePattern{ID: 5, Text: "eJ"},
+	)
+	xmlDelimPlan = func() *ragel.DelimitedBlockPlan {
+		p, err := ragel.CompileDelimitedBlockPlan(ragel.DelimitedBlockSpec{
+			Rules: []ragel.DelimitedBlockRule{
+				{ID: xmlBlockCDATA, Open: []byte("<![CDATA["), Close: []byte("]]>"), Mode: ragel.DelimitedUnwrap, BreakOnUnclosed: true},
+				{ID: xmlBlockComment, Open: []byte("<!--"), Close: []byte("-->"), Mode: ragel.DelimitedStrip, BreakOnUnclosed: true},
+			},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	tripleQuoteBytes = []byte{'"', '"', '"'}
+)
+
+func hasTwoBytes(b []byte, c byte) bool {
+	i := bytes.IndexByte(b, c)
+	return i >= 0 && bytes.IndexByte(b[i+1:], c) >= 0
+}
 
 // HTTPGraphQLFlags records GraphQL protocol-level abuse and amplification patterns.
 type HTTPGraphQLFlags uint8
@@ -49,14 +92,15 @@ func isRecognizablePlaintextContainer(raw []byte, contentType string) bool {
 	if bytes.IndexByte(sample, 0) >= 0 || !utf8.Valid(sample) {
 		return false
 	}
+	cm := deobfMediaPlan.ClassifyString(contentType)
 	switch {
 	case (trim[0] == '{' && trim[len(trim)-1] == '}') || (trim[0] == '[' && trim[len(trim)-1] == ']'):
 		return true
-	case bytes.HasPrefix(trim, []byte("<?xml")) || bytes.HasPrefix(trim, []byte("<soap")) || bytes.HasPrefix(trim, []byte("<Envelope")):
+	case plaintextXMLPrefixPlan.MatchPrefix(trim) != 0:
 		return true
-	case len(trim) > 8 && trim[0] == '-' && trim[1] == '-' && strings.Contains(contentType, "multipart/"):
+	case len(trim) > 8 && trim[0] == '-' && trim[1] == '-' && cm&(1<<deobfCTMultipart) != 0:
 		return true
-	case strings.Contains(contentType, "x-www-form-urlencoded") && bytes.IndexByte(sample, '=') > 0:
+	case cm&(1<<deobfCTForm) != 0 && bytes.IndexByte(sample, '=') > 0:
 		return true
 	default:
 		return false
@@ -66,15 +110,14 @@ func isRecognizablePlaintextContainer(raw []byte, contentType string) bool {
 // decodeRFC2047Word decodes MIME encoded-word tokens (=?charset?B?...?= or =?charset?Q?...?=)
 // used to smuggle filenames/parameters past naive header/multipart filters.
 func decodeRFC2047Word(src []byte, pb *httpParamBatch) ([]byte, bool) {
-	idx := bytes.Index(src, []byte("=?"))
-	if idx < 0 {
+	start := findBytePair(src, '=', '?')
+	if start < 0 {
 		return nil, false
 	}
 	out := pb.decodeSpace(min(len(src)*2, 512))
 	changed := false
 	rem := src
 	for len(rem) > 0 {
-		start := bytes.Index(rem, []byte("=?"))
 		if start < 0 {
 			out = append(out, rem...)
 			break
@@ -85,11 +128,12 @@ func decodeRFC2047Word(src []byte, pb *httpParamBatch) ([]byte, bool) {
 		if q1 <= 0 || q1+3 >= len(rest) || rest[q1+2] != '?' {
 			out = append(out, rem[start:start+2]...)
 			rem = rest
+			start = findBytePair(rem, '=', '?')
 			continue
 		}
 		enc := asciiLowerLUT[rest[q1+1]]
 		payloadAndEnd := rest[q1+3:]
-		end := bytes.Index(payloadAndEnd, []byte("?="))
+		end := findBytePair(payloadAndEnd, '?', '=')
 		if end < 0 {
 			out = append(out, rem[start:]...)
 			break
@@ -111,10 +155,8 @@ func decodeRFC2047Word(src []byte, pb *httpParamBatch) ([]byte, bool) {
 				if encoded[i] == '_' {
 					out = append(out, ' ')
 				} else if encoded[i] == '=' && i+2 < len(encoded) {
-					hi, ok1 := hexNibble(encoded[i+1])
-					lo, ok2 := hexNibble(encoded[i+2])
-					if ok1 && ok2 {
-						out = append(out, (hi<<4)|lo)
+					if ch, ok := decodeHexPair(encoded[i+1], encoded[i+2]); ok {
+						out = append(out, ch)
 						i += 2
 						continue
 					}
@@ -128,6 +170,7 @@ func decodeRFC2047Word(src []byte, pb *httpParamBatch) ([]byte, bool) {
 			out = append(out, rem[start:start+2+q1+3+end+2]...)
 		}
 		rem = payloadAndEnd[end+2:]
+		start = findBytePair(rem, '=', '?')
 	}
 	return out, changed
 }
@@ -144,22 +187,9 @@ func decodeRFC2231Value(src []byte, pb *httpParamBatch) ([]byte, bool) {
 	if bytes.IndexByte(val, '%') < 0 {
 		return nil, false
 	}
-	out := pb.decodeSpace(len(val))
-	changed := false
-	for i := 0; i < len(val); i++ {
-		if val[i] == '%' && i+2 < len(val) {
-			hi, ok1 := hexNibble(val[i+1])
-			lo, ok2 := hexNibble(val[i+2])
-			if ok1 && ok2 {
-				out = append(out, (hi<<4)|lo)
-				i += 2
-				changed = true
-				continue
-			}
-		}
-		out = append(out, val[i])
-	}
-	return out, changed
+	out := pb.decodeSpace(len(val))[:len(val)]
+	n := decodePercentInto(val, out, false)
+	return out[:n], n < len(val)
 }
 
 // unescapeJSONRawSlice unescapes JSON backslash escapes (\n, \", \\, \uXXXX including UTF-16 surrogate pairs).
@@ -237,10 +267,7 @@ func decodeEscapedSlice(src []byte, pb *httpParamBatch, maxOut int, form *morphe
 		case 'x':
 			// Non-standard \xXX hex escape used in Fastjson evasion
 			if i+2 < len(src) {
-				hi, ok1 := hexNibble(src[i+1])
-				lo, ok2 := hexNibble(src[i+2])
-				if ok1 && ok2 {
-					b := (hi << 4) | lo
+				if b, ok := decodeHexPair(src[i+1], src[i+2]); ok {
 					if isExploitMetaByte(b) {
 						metaEscaped = true
 					}
@@ -327,7 +354,7 @@ func (pb *httpParamBatch) emitHPPJoinedViews(loc ParamLocation, slotStart int) {
 			continue
 		}
 		h := (uint64(key[0])*131 + uint64(key[len(key)-1])*17 + uint64(len(key))) & 127
-		if dup[h>>6]&(uint64(1)<<(h&63)) == 0 || strings.HasPrefix(key, "hpp@") {
+		if dup[h>>6]&(uint64(1)<<(h&63)) == 0 || (len(key) >= 4 && key[:4] == "hpp@") {
 			continue
 		}
 		occurrences := 1
@@ -379,10 +406,8 @@ func hasHPPSplitOperator(b []byte) bool {
 	for i := 0; i < len(b); i++ {
 		c := b[i]
 		if c == '%' && i+2 < len(b) {
-			hi, ok1 := hexNibble(b[i+1])
-			lo, ok2 := hexNibble(b[i+2])
-			if ok1 && ok2 {
-				c = (hi << 4) | lo
+			if ch, ok := decodeHexPair(b[i+1], b[i+2]); ok {
+				c = ch
 				i += 2
 			}
 		}
@@ -418,14 +443,11 @@ func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int)
 	}
 
 	// Pass 1: Scan <!DOCTYPE / <!ENTITY declarations if present
-	if dIdx := bytes.Index(body[:min(len(body), 8192)], []byte("<!")); dIdx >= 0 {
+	if dIdx := findBytePair(body[:min(len(body), 8192)], '<', '!'); dIdx >= 0 {
 		scan := body[dIdx:min(len(body), dIdx+16384)]
 		pos := 0
 		for pos < len(scan) {
-			eIdx := bytes.Index(scan[pos:], []byte("<!ENTITY"))
-			if eIdx < 0 {
-				eIdx = bytes.Index(scan[pos:], []byte("<!entity"))
-			}
+			eIdx, _ := xmlEntityDeclPlan.FindFirst(scan[pos:])
 			if eIdx < 0 {
 				break
 			}
@@ -467,13 +489,11 @@ func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int)
 				if qEnd := bytes.IndexByte(eRem[1:], q); qEnd >= 0 {
 					val := eRem[1 : 1+qEnd]
 					// Check if entity value expands other entities (&other;) -> Billion Laughs / chained entity obfuscation
-					if bytes.Count(val, []byte("&")) >= 2 {
-						xmlFlags |= HTTPXMLBillionLaughs
-					} else if len(val) >= 256 && bytes.Count(body[dIdx:], []byte("&")) >= 2 {
+					if hasTwoBytes(val, '&') || (len(val) >= 256 && hasTwoBytes(body[dIdx:], '&')) {
 						xmlFlags |= HTTPXMLBillionLaughs
 					} else if amp := bytes.IndexByte(val, '&'); amp >= 0 {
 						for k := 0; k < numEntities; k++ {
-							if bytes.Contains(val[amp:], entities[k].name) {
+							if findByteSeq(val[amp:], entities[k].name) >= 0 {
 								xmlFlags |= HTTPXMLBillionLaughs
 								break
 							}
@@ -498,38 +518,22 @@ func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int)
 			break
 		}
 		i += lt
-		if i+9 <= n && bytes.HasPrefix(body[i:n], []byte("<![CDATA[")) {
-			i += 9
-			endCD := bytes.Index(body[i:n], []byte("]]>"))
-			if endCD < 0 {
+		if sp, ok := xmlDelimPlan.MatchAt(body[:n], i); sp.OpenStart >= 0 {
+			if !ok {
 				break
 			}
-			i += endCD + 3
+			i = sp.CloseEnd
 			continue
 		}
-		if i+4 <= n && bytes.HasPrefix(body[i:n], []byte("<!--")) {
-			endC := bytes.Index(body[i+4:n], []byte("-->"))
-			if endC < 0 {
-				break
-			}
-			i += 4 + endC + 3
-			continue
-		}
-		if i+2 <= n && (body[i+1] == '?' || body[i+1] == '!') {
+		if i+2 <= n && (body[i+1] == '?' || body[i+1] == '!' || body[i+1] == '/') {
 			gt := bytes.IndexByte(body[i+2:n], '>')
 			if gt < 0 {
 				break
 			}
-			i += 2 + gt + 1
-			continue
-		}
-		if i+2 <= n && body[i+1] == '/' {
-			gt := bytes.IndexByte(body[i+2:n], '>')
-			if gt < 0 {
-				break
+			if body[i+1] == '/' {
+				curTag = nil
 			}
 			i += 2 + gt + 1
-			curTag = nil
 			continue
 		}
 		// Start tag: <tag attr="val"...>
@@ -568,21 +572,14 @@ func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int)
 		isLeaf := false
 		for pos < n {
 			if body[pos] == '<' {
-				if pos+9 <= n && bytes.HasPrefix(body[pos:n], []byte("<![CDATA[")) {
-					endCD := bytes.Index(body[pos+9:n], []byte("]]>"))
-					if endCD < 0 {
+				if blk, ok := xmlDelimPlan.MatchAt(body[:n], pos); blk.OpenStart >= 0 {
+					if !ok {
 						break
 					}
-					cdataCount++
-					pos += 9 + endCD + 3
-					continue
-				}
-				if pos+4 <= n && bytes.HasPrefix(body[pos:n], []byte("<!--")) {
-					endC := bytes.Index(body[pos+4:n], []byte("-->"))
-					if endC < 0 {
-						break
+					if blk.RuleID == xmlBlockCDATA {
+						cdataCount++
 					}
-					pos += 4 + endC + 3
+					pos = blk.CloseEnd
 					continue
 				}
 				if pos+2 <= n && body[pos+1] == '/' {
@@ -595,8 +592,8 @@ func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int)
 					hasCharOrCustomEntity = true
 				} else if numEntities > 0 {
 					for k := 0; k < numEntities; k++ {
-						if bytes.HasPrefix(body[pos+1:n], entities[k].name) &&
-							pos+1+len(entities[k].name) < n && body[pos+1+len(entities[k].name)] == ';' {
+						en := entities[k].name
+						if end := pos + 1 + len(en); end < n && body[end] == ';' && bytes.Equal(body[pos+1:end], en) {
 							hasCharOrCustomEntity = true
 							break
 						}
@@ -617,30 +614,29 @@ func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int)
 			xmlFlags |= HTTPXMLCharEntityObfus
 		}
 
-		needsReassembly := cdataCount >= 2 || (cdataCount == 1 && len(rawLeaf) > cdataCount*12 && !bytes.HasPrefix(trimASCIISpaceBytes(rawLeaf), []byte("<![CDATA["))) || hasCharOrCustomEntity
+		trimLeaf := trimASCIISpaceBytes(rawLeaf)
+		cdataSp, _ := xmlDelimPlan.MatchAt(trimLeaf, 0)
+		startsCDATA := cdataSp.OpenStart == 0 && cdataSp.RuleID == xmlBlockCDATA
+		needsReassembly := cdataCount >= 2 || (cdataCount == 1 && len(rawLeaf) > cdataCount*12 && !startsCDATA) || hasCharOrCustomEntity
+		var emit []byte
 		if needsReassembly && len(rawLeaf) <= 8192 && added < limit {
-			dec := pb.reassembleXMLLeaf(rawLeaf, entities[:numEntities], 4096)
-			if len(dec) > 0 {
-				slotName := "xml@leaf"
-				if len(curTag) > 0 && len(curTag) <= 32 {
-					slotName = pb.partName("xml@", pb.fieldString(curTag))
-				}
-				pb.addBytes(LocBody, slotName, pb.fieldString(dec), dec)
-				added++
-			}
+			emit = pb.reassembleXMLLeaf(rawLeaf, entities[:numEntities], 4096)
 		} else if largeEnvelope && added < limit {
-			val := trimASCIISpaceBytes(rawLeaf)
-			if cdataCount == 1 && bytes.HasPrefix(val, []byte("<![CDATA[")) && bytes.HasSuffix(val, []byte("]]>")) {
+			val := trimLeaf
+			if cdataCount == 1 && startsCDATA && len(val) >= 12 && val[len(val)-3] == ']' && val[len(val)-2] == ']' && val[len(val)-1] == '>' {
 				val = val[9 : len(val)-3]
 			}
 			if len(val) >= 4 && len(val) <= 4096 && hasInterestingXMLLeafBytes(val) {
-				slotName := "xml@leaf"
-				if len(curTag) > 0 && len(curTag) <= 32 {
-					slotName = pb.partName("xml@", pb.fieldString(curTag))
-				}
-				pb.addBytes(LocBody, slotName, pb.fieldString(val), val)
-				added++
+				emit = val
 			}
+		}
+		if len(emit) > 0 {
+			slotName := "xml@leaf"
+			if len(curTag) > 0 && len(curTag) <= 32 {
+				slotName = pb.partName("xml@", pb.fieldString(curTag))
+			}
+			pb.addBytes(LocBody, slotName, pb.fieldString(emit), emit)
+			added++
 		}
 	}
 	pb.stats.XMLFlags |= xmlFlags
@@ -679,8 +675,7 @@ func hasInterestingXMLLeafBytes(b []byte) bool {
 			return true
 		}
 	}
-	return bytes.Contains(b, []byte("..")) || bytes.Contains(b, []byte("://")) ||
-		bytes.Contains(b, []byte("rO0AB")) || bytes.Contains(b, []byte("H4sI")) || bytes.Contains(b, []byte("gAS")) || bytes.Contains(b, []byte("eJ"))
+	return xmlLeafMarkerPlan.HasAny(b)
 }
 
 func (pb *httpParamBatch) extractInterestingXMLAttrs(tag, attrs []byte, entities []xmlEntityDef, xmlFlags *HTTPXMLFlags, limit int) int {
@@ -704,7 +699,7 @@ func (pb *httpParamBatch) extractInterestingXMLAttrs(tag, attrs []byte, entities
 		}
 		aVal := rem[1 : 1+qEnd]
 		rem = rem[1+qEnd+1:]
-		hasNumEnt := bytes.Contains(aVal, []byte("&#"))
+		hasNumEnt := findBytePair(aVal, '&', '#') >= 0
 		interestingAttr := hasNumEnt || httpEqualFold(aName, "href") || httpEqualFold(aName, "src") ||
 			httpEqualFold(aName, "schemalocation") || httpEqualFold(aName, "class") ||
 			(httpEqualFold(tag, "void") && httpEqualFold(aName, "method")) ||
@@ -714,8 +709,7 @@ func (pb *httpParamBatch) extractInterestingXMLAttrs(tag, attrs []byte, entities
 		}
 		if hasNumEnt {
 			*xmlFlags |= HTTPXMLCharEntityObfus
-			dec := pb.decodeXMLEntities(aVal, entities, 2048)
-			aVal = dec
+			aVal = pb.reassembleXMLLeaf(aVal, entities, 2048)
 		}
 		pb.addBytes(LocBody, pb.partName("xml@", pb.fieldString(aName)), pb.fieldString(aVal), aVal)
 		added++
@@ -727,22 +721,15 @@ func (pb *httpParamBatch) reassembleXMLLeaf(raw []byte, entities []xmlEntityDef,
 	buf := pb.decodeSpace(min(len(raw)+64, maxOut))
 	i := 0
 	for i < len(raw) && len(buf) < maxOut {
-		if i+9 <= len(raw) && bytes.HasPrefix(raw[i:], []byte("<![CDATA[")) {
-			endCD := bytes.Index(raw[i+9:], []byte("]]>"))
-			if endCD < 0 {
+		if blk, ok := xmlDelimPlan.MatchAt(raw, i); blk.OpenStart >= 0 {
+			if !ok {
 				break
 			}
-			take := min(endCD, maxOut-len(buf))
-			buf = append(buf, raw[i+9:i+9+take]...)
-			i += 9 + endCD + 3
-			continue
-		}
-		if i+4 <= len(raw) && bytes.HasPrefix(raw[i:], []byte("<!--")) {
-			endC := bytes.Index(raw[i+4:], []byte("-->"))
-			if endC < 0 {
-				break
+			if blk.RuleID == xmlBlockCDATA {
+				take := min(blk.BodyEnd-blk.BodyStart, maxOut-len(buf))
+				buf = append(buf, raw[blk.BodyStart:blk.BodyStart+take]...)
 			}
-			i += 4 + endC + 3
+			i = blk.CloseEnd
 			continue
 		}
 		if raw[i] == '&' {
@@ -777,10 +764,6 @@ func (pb *httpParamBatch) reassembleXMLLeaf(raw []byte, entities []xmlEntityDef,
 		i++
 	}
 	return buf
-}
-
-func (pb *httpParamBatch) decodeXMLEntities(raw []byte, entities []xmlEntityDef, maxOut int) []byte {
-	return pb.reassembleXMLLeaf(raw, entities, maxOut)
 }
 
 func resolveXMLEntityRune(ref []byte) (rune, bool) {
@@ -968,27 +951,18 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 			i++
 		case '"':
 			// Block string """...""" or regular string "..."
+			var lit []byte
+			emit := false
 			if i+6 <= n && src[i+1] == '"' && src[i+2] == '"' {
-				endB := bytes.Index(src[i+3:], []byte(`"""`))
-				var lit []byte
+				endB := findByteSeq(src[i+3:], tripleQuoteBytes)
 				if endB < 0 {
-					lit = src[i+3:]
-					i = n
+					lit, i = src[i+3:], n
 				} else {
-					lit = src[i+3 : i+3+endB]
-					i += 3 + endB + 3
+					lit, i = src[i+3:i+3+endB], i+3+endB+3
 				}
-				if len(lit) > 0 && added < limit {
-					name := "gql@arg"
-					if len(argName) > 0 && len(argName) <= 32 {
-						name = pb.partName("gql@", pb.fieldString(argName))
-					}
-					pb.addBytes(LocBody, name, pb.fieldString(lit), lit)
-					added++
-				}
+				emit = true
 			} else {
-				j := i + 1
-				hasEsc := false
+				j, hasEsc := i+1, false
 				for j < n && src[j] != '"' {
 					if src[j] == '\\' && j+1 < n {
 						hasEsc = true
@@ -997,25 +971,22 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 					}
 					j++
 				}
-				lit := src[i+1 : j]
-				if j < n {
-					i = j + 1
-				} else {
-					i = n
-				}
+				lit = src[i+1 : j]
+				i = min(j+1, n)
 				if hasEsc {
 					if unesc, _ := unescapeJSONRawSlice(lit, pb, 4096); len(unesc) > 0 {
 						lit = unesc
 					}
 				}
-				if len(lit) > 0 && added < limit && (afterColon || parenDepth > 0) {
-					name := "gql@arg"
-					if len(argName) > 0 && len(argName) <= 32 {
-						name = pb.partName("gql@", pb.fieldString(argName))
-					}
-					pb.addBytes(LocBody, name, pb.fieldString(lit), lit)
-					added++
+				emit = afterColon || parenDepth > 0
+			}
+			if emit && len(lit) > 0 && added < limit {
+				name := "gql@arg"
+				if len(argName) > 0 && len(argName) <= 32 {
+					name = pb.partName("gql@", pb.fieldString(argName))
 				}
+				pb.addBytes(LocBody, name, pb.fieldString(lit), lit)
+				added++
 			}
 			afterColon = false
 		default:
@@ -1443,7 +1414,7 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				continue
 			}
 			rem := raw[i:]
-			if bytes.HasPrefix(rem, []byte("${jndi:")) ||
+			if (len(rem) >= 7 && string(rem[:7]) == "${jndi:") ||
 				(raw[i+1] == '{' && sentinelMacroTerms.ContainsAny(rem[:min(len(rem), 96)])) ||
 				(raw[i+1] == '(' && sentinelCommandTerms.ContainsAny(rem[:min(len(rem), 96)])) {
 				return true
@@ -1533,7 +1504,7 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 			}
 		case 'g':
 			if raw[i+1] == 'A' && raw[i+2] == 'S' {
-				if bytes.HasPrefix(raw[i:], []byte("gASV")) && (!confirm || tailSerializedThreat(raw[i:], stats)) {
+				if raw[i+3] == 'V' && (!confirm || tailSerializedThreat(raw[i:], stats)) {
 					return true
 				}
 			} else if (raw[i+1]|0x20) == 'o' && (raw[i+2]|0x20) == 'p' {
@@ -1542,12 +1513,12 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				}
 			}
 		case 'r':
-			if raw[i+1] == 'O' && raw[i+2] == '0' && bytes.HasPrefix(raw[i:], []byte("rO0AB")) {
+			if i+5 <= len(raw) && raw[i+1] == 'O' && raw[i+2] == '0' && raw[i+3] == 'A' && raw[i+4] == 'B' {
 				return true
 			}
 		case 'H':
 			// Base64 of gzip (1f 8b 08 00 -> H4sIA)
-			if raw[i+1] == '4' && raw[i+2] == 's' && bytes.HasPrefix(raw[i:], []byte("H4sIA")) && (!confirm || tailSerializedThreat(raw[i:], stats)) {
+			if i+5 <= len(raw) && raw[i+1] == '4' && raw[i+2] == 's' && raw[i+3] == 'I' && raw[i+4] == 'A' && (!confirm || tailSerializedThreat(raw[i:], stats)) {
 				return true
 			}
 		case 'O':
@@ -1558,12 +1529,12 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				}
 			}
 		case '1':
-			if raw[i+1] == '6' && raw[i+2] == '9' && raw[i+3] == '.' && bytes.HasPrefix(raw[i:], []byte("169.254.169.254")) {
+			if raw[i+1] == '6' && raw[i+2] == '9' && raw[i+3] == '.' && i+15 <= len(raw) && string(raw[i:i+15]) == "169.254.169.254" {
 				return true
 			}
 		case '.':
 			if raw[i+1] == '.' && (raw[i+2] == '/' || raw[i+2] == '\\') &&
-				(bytes.HasPrefix(raw[i:], []byte("../../")) || bytes.HasPrefix(raw[i:], []byte("..\\..\\"))) {
+				i+6 <= len(raw) && raw[i+3] == '.' && raw[i+4] == '.' && raw[i+5] == raw[i+2] {
 				return true
 			}
 		case '%':
@@ -1580,17 +1551,17 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				if sentinelEncodedTerms.ContainsAny(rem[:min(len(rem), 6)]) {
 					var decWin [256]byte
 					win := raw[i:min(len(raw), i+384)]
-					dn := urlDecodeSentinelWindow(win, decWin[:])
+					dn := decodePercentInto(win, decWin[:], true)
 					if dn >= 8 {
 						dec := decWin[:dn]
 						if activeTailTag(dec) ||
 							(bytes.IndexByte(dec, '\'') >= 0 && sentinelDecodedQueryTerms.ContainsAny(dec)) ||
-							(bytes.Contains(dec, []byte("$(")) && sentinelDecodedArgsTerms.ContainsAny(dec)) {
+							(findBytePair(dec, '$', '(') >= 0 && sentinelDecodedArgsTerms.ContainsAny(dec)) {
 							return true
 						}
 					}
 				}
-				if bytes.HasPrefix(rem, []byte("%00")) {
+				if rem[1] == '0' && rem[2] == '0' {
 					if !confirm || (i > 0 && (raw[i-1] == '.' || raw[i-1] == '/' || raw[i-1] == '\\')) ||
 						(i >= 3 && raw[i-3] == '%' && (httpHasPrefixFold(raw[i-3:], "%2f") || httpHasPrefixFold(raw[i-3:], "%5c") || httpHasPrefixFold(raw[i-3:], "%2e"))) {
 						return true
@@ -1600,29 +1571,6 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 		}
 	}
 	return false
-}
-
-func urlDecodeSentinelWindow(src, dst []byte) int {
-	n := 0
-	for i := 0; i < len(src) && n < len(dst); i++ {
-		if src[i] == '%' && i+2 < len(src) {
-			hi, ok1 := hexNibble(src[i+1])
-			lo, ok2 := hexNibble(src[i+2])
-			if ok1 && ok2 {
-				dst[n] = (hi << 4) | lo
-				n++
-				i += 2
-				continue
-			}
-		} else if src[i] == '+' {
-			dst[n] = ' '
-			n++
-			continue
-		}
-		dst[n] = src[i]
-		n++
-	}
-	return n
 }
 
 const (

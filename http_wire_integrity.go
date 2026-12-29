@@ -3,11 +3,25 @@ package secvec
 import (
 	"bytes"
 	"net/netip"
-	"strings"
-	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/httpplan"
+)
+
+var (
+	routeOverrideProbePlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: 0, Text: ".."}, ragel.BytePattern{ID: 1, Text: "%2e", FoldASCII: true},
+		ragel.BytePattern{ID: 2, Text: "%2f", FoldASCII: true}, ragel.BytePattern{ID: 3, Text: "%00"},
+	)
+	embeddedReqPrefixPlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: 0, Text: "PRI * HTTP/2.0"},
+		ragel.BytePattern{ID: 1, Text: "GET "}, ragel.BytePattern{ID: 1, Text: "POST "},
+		ragel.BytePattern{ID: 1, Text: "PUT "}, ragel.BytePattern{ID: 1, Text: "DELETE "},
+		ragel.BytePattern{ID: 1, Text: "PATCH "}, ragel.BytePattern{ID: 1, Text: "HEAD "},
+		ragel.BytePattern{ID: 1, Text: "OPTIONS "}, ragel.BytePattern{ID: 1, Text: "TRACE "},
+		ragel.BytePattern{ID: 1, Text: "CONNECT "},
+	)
+	http1ProtoMarker = []byte(" HTTP/1.")
 )
 
 // HTTPSmugglingFlags identifies HTTP/1.x parser-differential desynchronization
@@ -328,9 +342,8 @@ func parseTrustIPToken(raw []byte, allowBracketV4, allowPlaceholder bool) parsed
 		}
 	}
 
-	// Fast syntax-injection / obfuscation byte scan
-	hasPercent := false
-	hasNonASCII := false
+	// Fast single-pass syntax-injection / obfuscation byte scan
+	hasPercent, hasNonASCII, hasColon, hasDotDot := false, false, false, false
 	for i := 0; i < len(tok); i++ {
 		c := tok[i]
 		if c < 0x20 || c == 0x7f {
@@ -345,9 +358,19 @@ func parseTrustIPToken(raw []byte, allowBracketV4, allowPlaceholder bool) parsed
 			return parsedTrustIP{syntaxInjection: true}
 		case '%':
 			hasPercent = true
+		case ':':
+			hasColon = true
+		case '.':
+			if i > 0 && tok[i-1] == '.' {
+				hasDotDot = true
+			}
+		case '-':
+			if i > 0 && tok[i-1] == '-' {
+				return parsedTrustIP{syntaxInjection: true}
+			}
 		}
 	}
-	if bytes.Contains(tok, []byte("..")) && bytes.IndexByte(tok, ':') < 0 || bytes.Contains(tok, []byte("--")) {
+	if hasDotDot && !hasColon {
 		return parsedTrustIP{syntaxInjection: true}
 	}
 	if hasNonASCII {
@@ -522,12 +545,11 @@ func tryPercentDecodeIPStack(src []byte) ([]byte, bool) {
 			if i+2 >= len(src) {
 				return nil, false
 			}
-			hi, ok1 := hexNibble(src[i+1])
-			lo, ok2 := hexNibble(src[i+2])
-			if !ok1 || !ok2 {
+			ch, ok := decodeHexPair(src[i+1], src[i+2])
+			if !ok {
 				return nil, false
 			}
-			buf[n] = (hi << 4) | lo
+			buf[n] = ch
 			n++
 			i += 2
 		} else {
@@ -624,22 +646,8 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind httpplan.TrustHeaderKin
 				rem = nil
 			}
 			p := parseTrustIPToken(elem, kind == httpplan.TrustHeaderBypassIP, true)
-			if p.syntaxInjection {
-				s.trust |= HTTPTrustSyntaxInjection
-				poisoned = true
-				score = max(score, 0.98)
-			}
-			if p.obfuscated {
-				s.trust |= HTTPTrustObfuscatedIP
-				poisoned = true
-				score = max(score, 0.96)
-			}
+			s.scoreTrustIP(p, 0.98, 0.96, &poisoned, &score)
 			if p.valid && !p.placeholder {
-				if p.scope == ipScopeMetadata {
-					s.trust |= HTTPTrustMetadataTarget
-					poisoned = true
-					score = max(score, 0.99)
-				}
 				if p.scope == ipScopeLoopback {
 					if hopIdx == 0 || kind != httpplan.TrustHeaderIPChain || firstHop.scope != ipScopePublic {
 						score = max(score, 0.88)
@@ -685,28 +693,14 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind httpplan.TrustHeaderKin
 		score, poisoned = s.inspectRFC7239Forwarded(vBytes, untrustedEdge)
 
 	case httpplan.TrustHeaderForwardedHost:
-		score, poisoned = s.inspectAuthority(vBytes, true)
-		if !poisoned && len(vBytes) > 0 {
-			if len(s.firstHost) > 0 {
-				if !asciiEqualFoldHost(stripHostPortSlice(s.firstHost), stripHostPortSlice(vBytes)) {
-					s.trust |= HTTPTrustHostAuthorityConflict
-					poisoned = true
-					score = max(score, 0.95)
-				}
-			} else if s.nPendingXFHs < len(s.pendingXFHs) {
-				s.pendingXFHs[s.nPendingXFHs] = vBytes
-				s.nPendingXFHs++
-			}
-		}
+		score, poisoned = s.inspectForwardedHost(vBytes)
 
 	case httpplan.TrustHeaderRouteOverride:
 		score = 0.95
 		s.trust |= HTTPTrustRouteOverride
 		// Alert if overriding to a different target than the request line, or carrying path traversal / null / encoded slash.
 		vTrim := trimASCIISpaceBytes(vBytes)
-		if len(vTrim) == 0 || !bytes.Equal(vTrim, s.reqPath) ||
-			bytes.Contains(vTrim, []byte("..")) || containsMIMEFoldASCII(vTrim, "%2e") ||
-			containsMIMEFoldASCII(vTrim, "%2f") || containsMIMEFoldASCII(vTrim, "%00") {
+		if len(vTrim) == 0 || !bytes.Equal(vTrim, s.reqPath) || routeOverrideProbePlan.HasAny(vTrim) {
 			poisoned = true
 		}
 
@@ -801,6 +795,40 @@ func isInternalMeshHostBytes(host []byte) bool {
 	return false
 }
 
+func (s *httpWireIntegrityState) scoreTrustIP(p parsedTrustIP, synScore, obfScore float64, poisoned *bool, score *float64) {
+	if p.syntaxInjection {
+		s.trust |= HTTPTrustSyntaxInjection
+		*poisoned = true
+		*score = max(*score, synScore)
+	}
+	if p.obfuscated {
+		s.trust |= HTTPTrustObfuscatedIP
+		*poisoned = true
+		*score = max(*score, obfScore)
+	}
+	if p.valid && !p.placeholder && p.scope == ipScopeMetadata {
+		s.trust |= HTTPTrustMetadataTarget
+		*poisoned = true
+		*score = max(*score, 0.99)
+	}
+}
+
+func (s *httpWireIntegrityState) inspectForwardedHost(v []byte) (float64, bool) {
+	score, poisoned := s.inspectAuthority(v, true)
+	if !poisoned && len(v) > 0 {
+		if len(s.firstHost) > 0 {
+			if !asciiEqualFoldHost(stripHostPortSlice(s.firstHost), stripHostPortSlice(v)) {
+				s.trust |= HTTPTrustHostAuthorityConflict
+				return max(score, 0.95), true
+			}
+		} else if s.nPendingXFHs < len(s.pendingXFHs) {
+			s.pendingXFHs[s.nPendingXFHs] = v
+			s.nPendingXFHs++
+		}
+	}
+	return score, poisoned
+}
+
 func (s *httpWireIntegrityState) inspectRFC7239Forwarded(vBytes []byte, untrustedEdge bool) (float64, bool) {
 	if len(vBytes) == 0 {
 		s.trust |= HTTPTrustSyntaxInjection
@@ -842,22 +870,8 @@ func (s *httpWireIntegrityState) inspectRFC7239Forwarded(vBytes []byte, untruste
 			switch {
 			case httpEqualFold(k, "for"):
 				p := parseTrustIPToken(v, false, true)
-				if p.syntaxInjection {
-					s.trust |= HTTPTrustSyntaxInjection
-					poisoned = true
-					score = max(score, 0.98)
-				}
-				if p.obfuscated {
-					s.trust |= HTTPTrustObfuscatedIP
-					poisoned = true
-					score = max(score, 0.96)
-				}
+				s.scoreTrustIP(p, 0.98, 0.96, &poisoned, &score)
 				if p.valid && !p.placeholder {
-					if p.scope == ipScopeMetadata {
-						s.trust |= HTTPTrustMetadataTarget
-						poisoned = true
-						score = max(score, 0.99)
-					}
 					if p.scope == ipScopeLoopback && untrustedEdge {
 						s.trust |= HTTPTrustLoopbackSpoof
 						poisoned = true
@@ -877,40 +891,10 @@ func (s *httpWireIntegrityState) inspectRFC7239Forwarded(vBytes []byte, untruste
 					}
 				}
 			case httpEqualFold(k, "by"):
-				p := parseTrustIPToken(v, false, true)
-				if p.syntaxInjection {
-					s.trust |= HTTPTrustSyntaxInjection
-					poisoned = true
-					score = max(score, 0.96)
-				}
-				if p.obfuscated {
-					s.trust |= HTTPTrustObfuscatedIP
-					poisoned = true
-					score = max(score, 0.95)
-				}
-				if p.valid && p.scope == ipScopeMetadata {
-					s.trust |= HTTPTrustMetadataTarget
-					poisoned = true
-					score = max(score, 0.99)
-				}
+				s.scoreTrustIP(parseTrustIPToken(v, false, true), 0.96, 0.95, &poisoned, &score)
 			case httpEqualFold(k, "host"):
-				unq := stripBalancedQuotes(v)
-				hScore, hPoison := s.inspectAuthority(unq, true)
-				if !hPoison && len(unq) > 0 {
-					if len(s.firstHost) > 0 {
-						if !asciiEqualFoldHost(stripHostPortSlice(s.firstHost), stripHostPortSlice(unq)) {
-							s.trust |= HTTPTrustHostAuthorityConflict
-							hPoison = true
-							hScore = max(hScore, 0.95)
-						}
-					} else if s.nPendingXFHs < len(s.pendingXFHs) {
-						s.pendingXFHs[s.nPendingXFHs] = unq
-						s.nPendingXFHs++
-					}
-				}
-				if hScore > score {
-					score = hScore
-				}
+				hScore, hPoison := s.inspectForwardedHost(stripBalancedQuotes(v))
+				score = max(score, hScore)
 				poisoned = poisoned || hPoison
 			case httpEqualFold(k, "proto"):
 				unq := stripBalancedQuotes(v)
@@ -1042,11 +1026,12 @@ func asciiEqualFoldHost(a, b []byte) bool {
 }
 
 func stripDefaultPort(h []byte) []byte {
-	if bytes.HasSuffix(h, []byte(":80")) {
-		return h[:len(h)-3]
+	n := len(h)
+	if n >= 3 && h[n-3] == ':' && h[n-2] == '8' && h[n-1] == '0' {
+		return h[:n-3]
 	}
-	if bytes.HasSuffix(h, []byte(":443")) {
-		return h[:len(h)-4]
+	if n >= 4 && h[n-4] == ':' && h[n-3] == '4' && h[n-2] == '4' && h[n-1] == '3' {
+		return h[:n-4]
 	}
 	return h
 }
@@ -1119,34 +1104,23 @@ func hasHTTPRequestLineAtStart(line []byte) bool {
 	if len(line) < 14 {
 		return false
 	}
-	if bytes.HasPrefix(line, []byte("PRI * HTTP/2.0")) {
+	pm := embeddedReqPrefixPlan.MatchPrefix(line)
+	if pm == 0 {
+		return false
+	}
+	if pm&1 != 0 {
 		return true
 	}
-	sp1 := bytes.IndexByte(line[:min(len(line), 12)], ' ')
-	if sp1 < 3 {
-		return false
-	}
-	switch string(line[:sp1]) {
-	case "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT":
-	default:
-		return false
-	}
+	sp1 := bytes.IndexByte(line[:min(len(line), 8)], ' ')
 	rest := line[sp1+1:]
 	if len(rest) < 10 || (rest[0] != '/' && rest[0] != '*' && !httpHasPrefixFold(rest, "http://") && !httpHasPrefixFold(rest, "https://")) {
 		return false
 	}
-	nl := bytes.IndexByte(rest[:min(len(rest), 2048)], '\n')
-	var reqRest []byte
-	if nl >= 0 {
-		reqRest = rest[:nl]
-		if len(reqRest) > 0 && reqRest[len(reqRest)-1] == '\r' {
-			reqRest = reqRest[:len(reqRest)-1]
-		}
-	} else {
-		reqRest = rest[:min(len(rest), 2048)]
+	reqRest := rest[:min(len(rest), 2048)]
+	if nl := bytes.IndexByte(reqRest, '\n'); nl >= 0 {
+		reqRest = reqRest[:nl]
 	}
-	return bytes.HasSuffix(reqRest, []byte(" HTTP/1.1")) || bytes.HasSuffix(reqRest, []byte(" HTTP/1.0")) ||
-		strings.Contains(unsafe.String(unsafe.SliceData(reqRest), len(reqRest)), " HTTP/1.")
+	return findByteSeq(reqRest, http1ProtoMarker) >= 0
 }
 
 func isForbiddenChunkTrailerKey(key []byte) bool {

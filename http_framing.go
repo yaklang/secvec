@@ -1,6 +1,10 @@
 package secvec
 
-import "bytes"
+import (
+	"bytes"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // HTTPFramingOptions describes the representation received by the
 // screening APIs. Zero accepts a separately delimited body (common for
@@ -59,6 +63,8 @@ func startsContinuation(b []byte) bool {
 	return len(b) > 0 && (b[0] == ' ' || b[0] == '\t')
 }
 
+var ordinaryHeaderPrefixPlan = mustBytePatternPlan(ragel.BytePattern{ID: 0, Text: "content-"}, ragel.BytePattern{ID: 1, Text: "x-forwarded-"})
+
 // The caller has already handled headers with dedicated interpretations.
 // Also keep intermediary controls and method overrides out of recovery.
 func ordinaryHeader(key []byte) bool {
@@ -66,7 +72,7 @@ func ordinaryHeader(key []byte) bool {
 	case "connection", "upgrade", "te", "trailer", "expect", "forwarded", "via", "proxy-authorization", "proxy-connection", "ping-to", "x-http-method-override", "x-http-method", "x-method-override", "x-original-method", "x-original-host", "x-forwarded-uri":
 		return false
 	}
-	return !bytes.HasPrefix(key, []byte("content-")) && !bytes.HasPrefix(key, []byte("x-forwarded-"))
+	return ordinaryHeaderPrefixPlan.MatchPrefix(key) == 0
 }
 
 // Walk continuation boundaries inside the remaining budget. The length

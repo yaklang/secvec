@@ -2,8 +2,6 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"strings"
-
 	"github.com/yaklang/secvec/internal/httpplan"
 )
 
@@ -11,7 +9,7 @@ func requestFields(line []byte, e *ragel.StartLine) (method string, target, path
 	method = e.Method
 	if method == "" {
 		if m := e.Primary.HeadEnd; m > 0 && m < len(line) {
-			method = strings.ToUpper(string(line[:m]))
+			method = ragel.FoldASCIIString(string(line[:m]), true)
 		} else {
 			method = "GET"
 		}

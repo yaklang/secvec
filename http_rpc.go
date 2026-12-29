@@ -23,7 +23,7 @@ const (
 // Match the lower-case media type, never its parameters. In particular
 // gRPC with a +proto suffix still requires the five-byte envelope.
 func rpcMedia(ct string) rpcFormat {
-	if !strings.HasPrefix(ct, "application/") {
+	if len(ct) < len("application/") || ct[:len("application/")] != "application/" {
 		return 0
 	}
 	media, _, _ := strings.Cut(ct[len("application/"):], ";")

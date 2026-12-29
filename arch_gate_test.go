@@ -189,21 +189,11 @@ func TestArchGate(t *testing.T) {
 		legacyRegexpAllow := map[string]bool{}
 		// Monotonic ratchet for runtime strings/bytes search/fold/split ops on Knife-3 legacy files.
 		// All rules_*.go and HTTP hot-path core files have an unconditional ceiling of 0.
-		// Batch 1 (18 files / 66 ops) and Batch 2 (7 files / 166 ops) burned to 0;
-		// only Batch 3 (12 HTTP framing/body-dissection files / 119 ops) remains.
+		// Batch 1 (18 files / 66 ops), Batch 2 (7 files / 166 ops), and W3-C (10 files / 89 ops)
+		// burned to 0; only http_flow.go (29) and http_json.go (1) remain (30 ops).
 		legacyStrOpsRatchet := map[string]int{
-			"http_deobfuscate.go":    16,
-			"http_flow.go":           29,
-			"http_framing.go":        2,
-			"http_json.go":           1,
-			"http_media_plan.go":     2,
-			"http_multipart.go":      8,
-			"http_multipart_plan.go": 1,
-			"http_protocols.go":      48,
-			"http_rpc.go":            1,
-			"http_start_plan.go":     1,
-			"http_structural.go":     1,
-			"http_wire_integrity.go": 9,
+			"http_flow.go": 29,
+			"http_json.go": 1,
 		}
 
 		for _, pf := range goFiles {

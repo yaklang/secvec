@@ -3,10 +3,10 @@ package secvec
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/binary"
 	"mime/quotedprintable"
 	"strconv"
-	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 func (pb *httpParamBatch) multipartIssue() {
@@ -212,9 +212,9 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 		var issue HTTPScanIssue
 		switch {
 		case h.media.has(partUTF):
-			dec, changed, issue = pb.normalizeCharset(body, strings.ToLower(pb.fieldString(ct)), maxBytes, true)
+			dec, changed, issue = pb.normalizeCharset(body, ragel.FoldASCIIString(pb.fieldString(ct), false), maxBytes, true)
 		case h.media.has(partText) && h.media.has(partCharset):
-			dec, changed, issue = pb.declaredText(body, strings.ToLower(pb.fieldString(ct)), maxBytes)
+			dec, changed, issue = pb.declaredText(body, ragel.FoldASCIIString(pb.fieldString(ct), false), maxBytes)
 		}
 		if issue != 0 {
 			pb.stats.mark(issue)
@@ -331,26 +331,28 @@ func (pb *httpParamBatch) decodeMIMEBase64(b []byte, maxBytes int) []byte {
 	return dec
 }
 
+var mediaEnvelopePlan = func() *ragel.BinaryEnvelopePlan {
+	p, err := ragel.CompileBinaryEnvelopePlan(ragel.BinaryEnvelopeSpec{
+		Rules: []ragel.BinaryEnvelopeRule{
+			{ID: 1, MinLen: 45, Prefix: []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), Suffix: []byte("\x00\x00\x00\x00IEND\xaeB\x60\x82")},
+			{ID: 2, MinLen: 16, Prefix: []byte{0xff, 0xd8, 0xff}, Suffix: []byte{0xff, 0xd9}},
+			{ID: 3, MinLen: 16, Prefix: []byte("GIF87a"), Suffix: []byte(";")},
+			{ID: 4, MinLen: 16, Prefix: []byte("GIF89a"), Suffix: []byte(";")},
+			{ID: 5, MinLen: 16, Prefix: []byte("RIFF"), HasLEUint32Len: true, LEUint32LenOffset: 4, LEUint32LenDelta: 8, OffsetChecks: []ragel.OffsetCheck{{Offset: 8, Bytes: []byte("WEBP")}, {Offset: 12, Bytes: []byte("VP8")}}},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
 // Match both ends of the binary envelope. A MIME label or filename is
 // insufficient. Unrecognized files still take the regular payload path.
 // This is a dispatch hint, not image validation or content sanitization.
 func mediaEnvelope(b []byte) bool {
-	if len(b) < 16 {
-		return false
-	}
-	switch b[0] {
-	case 0x89:
-		return len(b) >= 45 && bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")) &&
-			bytes.HasSuffix(b, []byte("\x00\x00\x00\x00IEND\xaeB\x60\x82"))
-	case 0xff:
-		return b[1] == 0xd8 && b[2] == 0xff && b[len(b)-2] == 0xff && b[len(b)-1] == 0xd9
-	case 'G':
-		return (bytes.HasPrefix(b, []byte("GIF87a")) || bytes.HasPrefix(b, []byte("GIF89a"))) && b[len(b)-1] == ';'
-	case 'R':
-		return bytes.HasPrefix(b, []byte("RIFF")) && uint64(binary.LittleEndian.Uint32(b[4:])) == uint64(len(b)-8) &&
-			bytes.Equal(b[8:12], []byte("WEBP")) && bytes.HasPrefix(b[12:], []byte("VP8"))
-	}
-	return false
+	_, ok := mediaEnvelopePlan.Match(b)
+	return ok
 }
 
 // An ordinary image needs no text embedding. Cover every admitted byte in

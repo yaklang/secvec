@@ -198,7 +198,7 @@ func (h *httpStructures) begin(n int, ct string) {
 	h.stats = HTTPStructureStats{Admitted: n}
 	media, _, _ := strings.Cut(ct, ";")
 	media = strings.TrimSpace(media)
-	h.xml = media == "text/xml" || media == "application/xml" || strings.HasSuffix(media, "+xml")
+	h.xml = media == "text/xml" || media == "application/xml" || len(media) >= 4 && media[len(media)-4:] == "+xml"
 }
 
 func reduceNamedSelectionLexical(reg *ragel.TokenRegisters, t ragel.SyntaxToken, _ []byte, _ bool) {

@@ -8,7 +8,42 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/yaklang/minirehs/ragel"
 )
+
+const (
+	deobfCTText = iota
+	deobfCTCharset
+	deobfCTUTF7
+	deobfCTUTF16
+	deobfCTUTF16BE
+	deobfCTGRPC
+	deobfCTProtobuf
+	deobfCTConnectProto
+	deobfCTGRPCWebText
+	deobfCTPlusJSON
+	deobfCTProto
+	deobfCTMultipart
+	deobfCTForm
+)
+
+var deobfMediaPlan = func() *ragel.MediaClassPlan {
+	const mc = ragel.MediaRuleWholeContains
+	p, err := ragel.CompileMediaClassPlan(ragel.MediaClassSpec{Rules: []ragel.MediaClassRule{
+		{Bit: deobfCTText, Text: "text/", Scope: ragel.MediaRuleWholePrefix},
+		{Bit: deobfCTCharset, Text: "charset", Scope: mc}, {Bit: deobfCTUTF7, Text: "utf-7", Scope: mc},
+		{Bit: deobfCTUTF16, Text: "utf-16", Scope: mc}, {Bit: deobfCTUTF16BE, Text: "utf-16be", Scope: mc},
+		{Bit: deobfCTGRPC, Text: "grpc", Scope: mc}, {Bit: deobfCTProtobuf, Text: "protobuf", Scope: mc},
+		{Bit: deobfCTConnectProto, Text: "connect+proto", Scope: mc}, {Bit: deobfCTGRPCWebText, Text: "grpc-web-text", Scope: mc},
+		{Bit: deobfCTPlusJSON, Text: "+json", Scope: mc}, {Bit: deobfCTProto, Text: "proto", Scope: mc},
+		{Bit: deobfCTMultipart, Text: "multipart/", Scope: mc}, {Bit: deobfCTForm, Text: "x-www-form-urlencoded", Scope: mc},
+	}})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 const maxDeobfuscatedHTTPBodyBytes = 64 * 1024
 
@@ -26,12 +61,13 @@ func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxB
 	if len(body) == 0 {
 		return body, false, 0
 	}
-	if screen && strings.HasPrefix(contentType, "text/") && strings.Contains(contentType, "charset") {
+	cm := deobfMediaPlan.ClassifyString(contentType)
+	if screen && cm&((1<<deobfCTText)|(1<<deobfCTCharset)) == ((1<<deobfCTText)|(1<<deobfCTCharset)) {
 		if b, changed, issue := pb.declaredText(body, contentType, maxBytes); changed || issue != 0 {
 			return b, changed, issue
 		}
 	}
-	if mode := detectUTF16Mode(body, contentType); mode != 0 {
+	if mode := detectUTF16ModeMask(body, cm); mode != 0 {
 		if len(body) >= 2 && (body[0] == 0xff && body[1] == 0xfe || body[0] == 0xfe && body[1] == 0xff) {
 			body = body[2:]
 		}
@@ -44,10 +80,11 @@ func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxB
 		dec, issue := appendUTF16(out, body, mode == 2, maxBytes)
 		return dec, true, issue
 	}
-	if looksLikeUTF7Evasion(body, contentType) {
+	hasUTF7 := cm&(1<<deobfCTUTF7) != 0
+	if hasUTF7 && bytes.IndexByte(body, '+') >= 0 || !hasUTF7 && ragel.HasShiftedPrefix(body, 4096, '+', 'A', 'C', 'H') {
 		out := pb.decodeSpace(min(len(body), maxBytes))
-		dec, changed, issue := decodeUTF7BoundedInto(body, maxBytes, screen && !strings.Contains(contentType, "utf-7"), out)
-		if !strings.Contains(contentType, "utf-7") {
+		dec, changed, issue := decodeUTF7BoundedInto(body, maxBytes, screen && !hasUTF7, out)
+		if !hasUTF7 {
 			issue &^= HTTPCharsetError
 		}
 		if changed {
@@ -90,23 +127,15 @@ func foldMathAlphanumericRune(r rune) (byte, bool) {
 // hasMathAlphanumericPair fast-checks in O(1) SIMD IndexByte whether src
 // contains at least two Unicode Mathematical Alphanumeric Symbols (0xF0 0x9D ...).
 func hasMathAlphanumericPair(src []byte) bool {
-	i := bytes.IndexByte(src, 0xf0)
-	if i < 0 || i+3 >= len(src) {
-		return false
-	}
 	count := 0
-	for i < len(src) {
-		rel := bytes.IndexByte(src[i:], 0xf0)
+	for i := 0; i+3 < len(src); {
+		rel := bytes.IndexByte(src[i:len(src)-3], 0xf0)
 		if rel < 0 {
-			break
+			return false
 		}
 		i += rel
-		if i+3 >= len(src) {
-			break
-		}
 		if src[i+1] == 0x9d {
-			r, w := utf8.DecodeRune(src[i : i+4])
-			if w == 4 {
+			if r, w := utf8.DecodeRune(src[i : i+4]); w == 4 {
 				if _, ok := foldMathAlphanumericRune(r); ok {
 					count++
 					if count >= 2 {
@@ -175,6 +204,10 @@ func foldMathAlphanumericSlice(src []byte, dst []byte, offMap []int32, trackOffs
 
 // detectUTF16Mode returns 1 for UTF-16LE, 2 for UTF-16BE, or 0 for non-UTF-16.
 func detectUTF16Mode(b []byte, contentType string) int {
+	return detectUTF16ModeMask(b, deobfMediaPlan.ClassifyString(contentType))
+}
+
+func detectUTF16ModeMask(b []byte, ctMask uint64) int {
 	if len(b) >= 2 {
 		if b[0] == 0xff && b[1] == 0xfe {
 			return 1
@@ -183,10 +216,10 @@ func detectUTF16Mode(b []byte, contentType string) int {
 			return 2
 		}
 	}
-	if strings.Contains(contentType, "utf-16be") {
+	if ctMask&(1<<deobfCTUTF16BE) != 0 {
 		return 2
 	}
-	if strings.Contains(contentType, "utf-16") {
+	if ctMask&(1<<deobfCTUTF16) != 0 {
 		return 1
 	}
 	// Fast check on first 32 bytes for BOM-less null-interleaved ASCII (IIS / Java UTF-16 WAF bypass).
@@ -256,25 +289,11 @@ func appendUTF16(out, b []byte, bigEndian bool, maxBytes int) ([]byte, HTTPScanI
 	return out, issue
 }
 
-// Reuse the search key. Converting the literal to []byte at this
-// call site can allocate on every body after profile-guided inlining.
-var utf7ASCIIPrefix = [...]byte{'+', 'A'}
-
 func looksLikeUTF7Evasion(b []byte, contentType string) bool {
-	if strings.Contains(contentType, "utf-7") {
+	if deobfMediaPlan.ClassifyString(contentType)&(1<<deobfCTUTF7) != 0 {
 		return bytes.IndexByte(b, '+') >= 0
 	}
-	sample := b
-	if len(sample) > 4096 {
-		sample = sample[:4096]
-	}
-	idx := bytes.Index(sample, utf7ASCIIPrefix[:])
-	if idx < 0 || idx+4 >= len(sample) {
-		return false
-	}
-	// UTF-7 ASCII metacharacters (<, >, ', ", ;, $, {, }, (, ), /) encode to +AC... / +AD... / +AF... / +AH...
-	c2 := sample[idx+2]
-	return c2 == 'C' || c2 == 'D' || c2 == 'E' || c2 == 'F' || c2 == 'G' || c2 == 'H'
+	return ragel.HasShiftedPrefix(b, 4096, '+', 'A', 'C', 'H')
 }
 
 func isUTF7Base64Byte(c byte) bool {
@@ -383,15 +402,11 @@ func (pb *httpParamBatch) isPureBinaryMediaWithoutPolyglot(partBody []byte) bool
 		return false
 	}
 	// Scan up to first 4 KB + last 512 B for polyglot WebShell / XSS / XXE / JNDI payloads embedded in image comments!
-	head := partBody
-	if len(head) > 4096 {
-		head = head[:4096]
-	}
-	if pb.hasPolyglotScriptMarker(head) {
+	if pb.hasPolyglotScriptMarker(partBody[:min(len(partBody), 4096)]) {
 		return false
 	}
 	if len(partBody) > 4096 {
-		tail := partBody[len(partBody)-minInt(512, len(partBody)-4096):]
+		tail := partBody[len(partBody)-min(512, len(partBody)-4096):]
 		if pb.hasPolyglotScriptMarker(tail) {
 			return false
 		}
@@ -407,16 +422,16 @@ func (pb *httpParamBatch) hasPolyglotScriptMarker(b []byte) bool {
 // ==================== gRPC-Web / Connect / Protobuf Frame Dissector ====================
 
 func isGRPCOrProtobufContentType(ct string) bool {
-	return strings.Contains(ct, "grpc") || strings.Contains(ct, "protobuf") ||
-		strings.Contains(ct, "x-protobuf") || strings.Contains(ct, "connect+proto")
+	return deobfMediaPlan.ClassifyString(ct)&((1<<deobfCTGRPC)|(1<<deobfCTProtobuf)|(1<<deobfCTConnectProto)) != 0
 }
 
 func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (int, bool) {
 	if len(body) < 5 {
 		return 0, false
 	}
+	cm := deobfMediaPlan.ClassifyString(contentType)
 	raw := body
-	if strings.Contains(contentType, "grpc-web-text") {
+	if cm&(1<<deobfCTGRPCWebText) != 0 {
 		cleanB64 := bytes.TrimSpace(raw)
 		if len(cleanB64) > maxDeobfuscatedHTTPBodyBytes {
 			cleanB64 = cleanB64[:maxDeobfuscatedHTTPBodyBytes]
@@ -462,7 +477,7 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 			continue
 		}
 		fTrim := trimASCIISpaceBytes(frame)
-		if len(fTrim) > 0 && (fTrim[0] == '{' || fTrim[0] == '[' || strings.Contains(contentType, "+json")) {
+		if len(fTrim) > 0 && (fTrim[0] == '{' || fTrim[0] == '[' || cm&(1<<deobfCTPlusJSON) != 0) {
 			c, _ := scanJSONLeaves2x(fTrim, nil, "", pb, sketch, limit-added, jsonSingle)
 			added += c
 			continue
@@ -471,7 +486,7 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 	}
 
 	// Raw unframed application/x-protobuf body without 5-byte gRPC prefix.
-	if frames == 0 && (strings.Contains(contentType, "protobuf") || strings.Contains(contentType, "proto")) {
+	if frames == 0 && cm&(1<<deobfCTProto) != 0 {
 		c := extractProtobufStrings2x(raw, 0, pb, limit)
 		return c, c > 0
 	}
