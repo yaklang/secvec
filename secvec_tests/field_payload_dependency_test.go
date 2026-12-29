@@ -42,7 +42,7 @@ func payloadDependencies(fset *token.FileSet, files []*ast.File) error {
 						}
 						name = id.Name + "." + name
 						pending = append(pending, name)
-					case "payloadColumn", "payloadActions", "vectorFrame", "documentProjection", "parameterColumn", "parameterColumns", "assignmentPool":
+					case "payloadColumn", "payloadActions", "vectorFrame", "documentProjection", "parameterResult", "parameterColumn", "parameterColumns", "assignmentPool":
 						name = id.Name + "." + name
 						pending = append(pending, name)
 					default:

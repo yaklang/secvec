@@ -94,13 +94,20 @@ func TestFeatureMigrationInventory(t *testing.T) {
 	if len(files) != 393 || count != 1351 {
 		t.Fatalf("unexpected ledger extent %d files %d tests", len(files), count)
 	}
-	// Inspect only the local contracts, including the two hooks requiring
+	// Inspect local contracts (including field ownership) plus the hook requiring
 	// access to the detector's non-exported session and delivery boundary.
 	local, err := filepath.Glob("*_test.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	local = append(local, "../feature_fact_projection_test.go", "../feature_field_ownership_test.go")
+	local = append(local, "../feature_fact_projection_test.go")
+	// Keep exercising the ownership contract throughout the move from
+	// the white-box package to the public API tests. Never skip it.
+	if _, err := os.Stat("compat_feature_field_ownership_test.go"); os.IsNotExist(err) {
+		local = append(local, "../feature_field_ownership_test.go")
+	} else if err != nil {
+		t.Fatal(err)
+	}
 	implemented := map[string]bool{}
 	for _, filename := range local {
 		f, err := parser.ParseFile(token.NewFileSet(), filename, nil, parser.SkipObjectResolution)

@@ -9,12 +9,15 @@ import (
 	"github.com/yaklang/secvec/vecplan"
 )
 
-var parameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+var parameterActions = sync.OnceValues(func() (*ragel.FlowActionPlan, error) {
 	a, err := standaloneActions()
 	if err != nil {
 		return nil, err
 	}
-	actions, err := a.plan.WithMinimumSource()
+	return a.plan.WithMinimumSource()
+})
+var parameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+	actions, err := parameterActions()
 	if err != nil {
 		return nil, err
 	}
@@ -51,11 +54,17 @@ func (s *parameterColumns) submit(b *httpParamBatch, dst []PVec2x) []PVec2x {
 			b.stats.ProjectedBytes += width
 			b.stats.PayloadBytes += width
 			if b.views != nil {
-				b.views.fields[i].capture(f.Relation)
+				if !b.views.fields[i].noTrack {
+					b.views.fields[i].capture(f.Relation)
+				}
 			}
 			src := f.ModelPrefix()
 			dst[i] = PVec2x{}
-			copy(dst[i][:], src[:])
+			if f.Kind == projector.ParameterField && unavailablePayload(src[:]) {
+				markUnavailable(dst[i][:])
+			} else {
+				copy(dst[i][:], src[:])
+			}
 			continue
 		}
 		b.stats.PayloadBytes += len(raw)
@@ -120,7 +129,10 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 }
 
 type parameterColumn struct {
-	cursor                               ragel.FlowCursor
+	cursor ragel.FlowCursor
+	parameterResult
+}
+type parameterResult struct {
 	public, selected                     PVec2x
 	relation                             ragel.ViewRelation
 	ready, hasSelection, relate, related bool
@@ -153,7 +165,8 @@ func (c *parameterColumn) read(raw []byte) error {
 // The original distribution belongs to the public parameter. The transaction
 // consumes the selected distribution. At the minimum width the two policies
 // may select different spellings, both already committed by the cursor.
-func (c *parameterColumn) CommitField(o ragel.FlowOutput) {
+func (c *parameterColumn) CommitField(o ragel.FlowOutput) { c.parameterResult.commit(o) }
+func (c *parameterResult) commit(o ragel.FlowOutput) {
 	actions, ok := o.Actions()
 	if !ok || o.Identity().Part != ragel.FlowContent {
 		return

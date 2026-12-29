@@ -65,7 +65,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		return 0
 	}
 	if pb.regions == nil {
-		if err := pb.pool.bind(&cur, loc); err != nil {
+		if err := pb.pool.bind(&cur, loc, limit); err != nil {
 			pb.pool.unavailable = true
 			pb.stats.mark(HTTPFieldDecodeLimit)
 			return 0
@@ -169,7 +169,14 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		if hasValue {
 			name = reqSliceString(reqBase, reqStr, k)
 		}
-		if plus {
+		var operand ragel.FlowOutput
+		var bound bool
+		if pb.regions == nil && !over && hasValue && len(value) > 0 && len(value) == len(embed) {
+			operand, bound = pb.pool.operand.Output()
+		}
+		if bound {
+			pb.current.formPlus = plus
+		} else if plus {
 			dst := pb.allocScratch(len(embed))
 			if changed, ok := cur.Copy(dst, field.End-len(embed), field.End); ok {
 				pb.current.formPlus = changed
@@ -194,7 +201,12 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 			ordinal := len(pb.slots)
 			pb.addBytes(loc, name, v, embed)
-			if hasValue && len(value) == len(embed) {
+			if bound {
+				if plus && pb.views != nil {
+					pb.views.fields[ordinal].sameRawValue = false
+				}
+				pb.commitOperand(ordinal, base+field.Equal+1, base+field.End, operand)
+			} else if hasValue && len(value) == len(embed) {
 				pb.saveField(ordinal, base+field.Equal+1, val)
 			}
 			if track {

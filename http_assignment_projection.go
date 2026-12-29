@@ -5,12 +5,14 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/projector"
 )
 
 // Joined evidence is owned only by the transaction pool. It is never
 // installed in a public parameter slot or transferred to a different key.
 type assignmentPool struct {
 	column           *ragel.FormJoin
+	operand          *ragel.FormOperand
 	unavailable      bool
 	rows             []PVec2x
 	direct, overflow []int
@@ -36,7 +38,7 @@ func (w *assignmentPool) reset() {
 	w.direct, w.overflow, w.rows = w.direct[:0], w.overflow[:0], w.rows[:0]
 }
 
-func (w *assignmentPool) bind(cur *ragel.FormCursor, loc ParamLocation) error {
+func (w *assignmentPool) bind(cur *ragel.FormCursor, loc ParamLocation, limit int) error {
 	p, err := assignmentPlans()
 	if err != nil {
 		return err
@@ -48,7 +50,24 @@ func (w *assignmentPool) bind(cur *ragel.FormCursor, loc ParamLocation) error {
 	if loc == LocBody {
 		plan = p[1]
 	}
-	return cur.Join(plan, w.column)
+	if err := cur.Join(plan, w.column); err != nil {
+		return err
+	}
+	if limit <= 0 {
+		return nil
+	}
+	operands, err := operandPlans()
+	if err != nil {
+		return err
+	}
+	if w.operand == nil {
+		w.operand = new(ragel.FormOperand)
+	}
+	j := 0
+	if loc == LocBody {
+		j = 1
+	}
+	return cur.SubscribeOperand(operands[j], w.operand, limit)
 }
 
 func (w *assignmentPool) record(slot int, overflow bool, start, end int) bool {
@@ -95,4 +114,45 @@ func (w *assignmentPool) get(index []int, i int, regular *PVec2x) *PVec2x {
 		return &w.rows[index[i]-1]
 	}
 	return regular
+}
+
+var operandPlans = sync.OnceValues(func() ([2]*ragel.FormOperandPlan, error) {
+	var out [2]*ragel.FormOperandPlan
+	a, err := parameterActions()
+	if err != nil {
+		return out, err
+	}
+	for i, k := range [...]ragel.FlowKind{plans.FlowQuery, plans.FlowForm} {
+		out[i], err = plans.Operand(k, a)
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+})
+
+// commitOperand consumes a physical value exactly once. A failed result
+// remains explicitly unavailable. It must never fall back to a byte scan.
+func (b *httpParamBatch) commitOperand(i, start, end int, o ragel.FlowOutput) {
+	f := o.Facts()
+	var c parameterResult
+	c.relate = b.views != nil
+	if f.RawStart == start && f.RawEnd == end && end > start && i+1 == len(b.slots) {
+		c.commit(o)
+	}
+	if !c.ready {
+		b.stats.mark(HTTPFieldDecodeLimit)
+		b.pool.unavailable = true
+		markUnavailable(c.public[:])
+	} else if c.hasSelection {
+		b.pool.selectValue(i, len(b.slots), c.selected)
+	}
+	p := projector.Field{Kind: projector.ParameterField, Role: f.Role, Status: f.Status, Start: start, End: end, Relation: c.relation}
+	copy(p.Prefix[:], c.public[:])
+	if b.views != nil && !c.related {
+		b.views.fields[i].noTrack = true
+	}
+	b.committed = append(b.committed, p)
+	b.projectedSlots = append(b.projectedSlots, i)
+	b.rawSlices[i] = nil
 }

@@ -35,3 +35,18 @@ func Assignment(kind ragel.FlowKind, actions *ragel.FlowActionPlan) (*ragel.Form
 	}
 	return ragel.CompileFormJoin(s)
 }
+
+// Operand binds the model spelling after pair framing. The query
+// grammar still reports literal pluses. The operand replaces only
+// physical plus signs, never the result of decoding an escape.
+func Operand(kind ragel.FlowKind, actions *ragel.FlowActionPlan) (*ragel.FormOperandPlan, error) {
+	role := QueryValue
+	switch kind {
+	case FlowQuery:
+	case FlowForm:
+		role = FormValue
+	default:
+		return nil, errors.New("plans: unsupported operand source")
+	}
+	return ragel.CompileFormOperand(ragel.FormOperandSpec{Kind: kind, Role: role, Part: ragel.FlowContent, Actions: actions, Substitutions: map[byte]byte{'+': ' '}})
+}

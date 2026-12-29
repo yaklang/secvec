@@ -23,6 +23,37 @@ func columnVectorHash(v sv.PVec2x) string {
 
 // Frozen 94ab1ff/1436989 coordinates. Joined spellings affect the whole
 // transaction while the public parameter keeps its own field identity.
+func TestFieldHTTPColumnContract(t *testing.T) {
+	var w sv.FlowWorkspace
+	for _, tc := range []struct {
+		phrase  string
+		partial float32
+	}{
+		{"red and turquoise", .28}, {"red or green", .28}, {"red andy blue", 0}, {"red having blue", .28},
+		{"red and green and city", .28}, {"red xor green", .28}, {"red and", 0}, {"and blue", 0},
+	} {
+		text := strings.ReplaceAll(tc.phrase, " ", "+")
+		req := "GET /?color=" + text + " HTTP/1.1\r\n\r\n"
+		msg, rows := sv.DissectHTTPParamsInto([]byte(req), nil, &w)
+		if len(rows) != 1 || len(msg.Params) != 1 {
+			t.Fatal("field cardinality", len(rows))
+		}
+		ref := sv.EmbedPayload2xString(tc.phrase)
+		if ref[25] != tc.partial || ref[65] != tc.partial || ref[76] != .94 {
+			t.Fatalf("phrase=%q partial=%g,%g prose=%g", tc.phrase, ref[25], ref[65], ref[76])
+		}
+		for i := 0; i < 88; i++ {
+			bits := math.Float32bits(ref[i])
+			if math.Float32bits(rows[0][i]) != bits || math.Float32bits(msg.Params[0].Vec2x[i]) != bits {
+				t.Fatalf("phrase=%q dim=%d", tc.phrase, i)
+			}
+		}
+		st := w.ScanStats()
+		if st.ProjectedFields != 1 || st.PayloadBatches != 0 {
+			t.Fatalf("phrase=%q projected=%d batches=%d", tc.phrase, st.ProjectedFields, st.PayloadBatches)
+		}
+	}
+}
 func TestFieldHTTPInsertedSlot(t *testing.T) {
 	var w sv.FlowWorkspace
 	for _, tc := range []struct {

@@ -54,6 +54,8 @@ const (
 	CallField
 	TextField
 	FractionField
+	// ParameterField has already consumed the complete action facts.
+	ParameterField
 )
 
 // Compose resolves a field's wire and semantic projections. For a form
