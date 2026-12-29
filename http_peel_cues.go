@@ -384,6 +384,9 @@ func registerRegionLiterals(b *ragel.Builder) {
 	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, vecplan.FieldTransportLimit); err != nil {
 		panic(err)
 	}
+	if err := scalarSignals.DeclareRecord(b, viewPctFormKeepNul, 3*maxProofBytes); err != nil {
+		panic(err)
+	}
 	if err := fieldClasses.Declare(b); err != nil {
 		panic(err)
 	}

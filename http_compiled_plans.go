@@ -5,6 +5,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -265,11 +266,10 @@ const (
 )
 
 var (
-	// PercentPlans for multi-view evaluation on RegionOutput.
-	viewPctFormKeepNul = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, AllowMalformed: true, PreserveEscapedNUL: true})
-	viewPctLitKeepNul  = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: false, AllowMalformed: true, PreserveEscapedNUL: true})
-	viewPctFormUTF8    = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, RequireUTF8: true})
-	viewPctLitUTF8     = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: false, RequireUTF8: true})
+	viewPctFormKeepNul = plans.ParameterViews().FormKeepNUL
+	viewPctLitKeepNul  = plans.ParameterViews().LiteralKeepNUL
+	viewPctFormUTF8    = plans.ParameterViews().FormUTF8
+	viewPctLitUTF8     = plans.ParameterViews().LiteralUTF8
 )
 
 func outLexBits(out ragel.RegionOutput, tr ragel.TrackKind) uint64 {
@@ -774,118 +774,24 @@ var httpReferenceViewOpts = func() ragel.ReferenceViewOptions {
 	}
 }()
 
-// Compiled cold scalar-proof dictionary (only invoked on the <0.4% fields that
-// fail sparse admission & obfuscation skip gates and reach completeArgument).
 const (
-	scBitXSS = iota
-	scBitSQL
-	scBitCMD
-	scBitSSTI
-	scBitPath
-	scBitSSRF
-	scBitXXE
-	scBitDeser
-	scBitUpload
-	scBitWebShell
-	scBitCRLF
-	scBitLDAP
+	scBitXSS      = vecplan.SignalXSS
+	scBitSQL      = vecplan.SignalSQL
+	scBitCMD      = vecplan.SignalCMD
+	scBitSSTI     = vecplan.SignalSSTI
+	scBitPath     = vecplan.SignalPath
+	scBitSSRF     = vecplan.SignalSSRF
+	scBitXXE      = vecplan.SignalXXE
+	scBitDeser    = vecplan.SignalDeser
+	scBitUpload   = vecplan.SignalUpload
+	scBitWebShell = vecplan.SignalWebShell
+	scBitCRLF     = vecplan.SignalCRLF
+	scBitLDAP     = vecplan.SignalLDAP
 )
 
-var httpScalarProofMask = func() *ragel.LiteralMask {
-	var spec []ragel.LiteralBit
-	add := func(bit int, terms ...string) {
-		for _, t := range terms {
-			spec = append(spec, ragel.LiteralBit{Bit: bit, Text: t})
-		}
-	}
-	add(scBitXSS,
-		"vbscript:", "data:text/html", "+adw-script",
-		"<base href=", "<base\thref=",
-		"<img name='cookie'", "<img name=\"cookie\"",
-		"?callback=window.name", "callback=window.name",
-	)
-	add(scBitSQL,
-		"union select", "union all select",
-		"waitfor delay", "pg_sleep(", "benchmark(", "extractvalue(",
-		"updatexml(", "into outfile", "into dumpfile",
-		"load_file(", "' or '1'='1", "\" or \"1\"=\"1", "1' or 1=1",
-		"'; drop ", "'; select ", "from(select",
-	)
-	add(scBitCMD,
-		"$(id)", "`id`", ";id;", ";id\n", "|id\n", "; id", "| id", "&& pwd", "&& id",
-		"$(whoami)", "`whoami`", ";whoami", "|whoami", "; whoami", "| whoami",
-		"/bin/sh -", "/bin/bash -", "cmd.exe /c", "powershell -",
-		"cat /etc/passwd", "wget http", "curl http", "nc -e", "bash -i",
-		"$ifs", "xp_cmdshell", "rm -rf /", "getent passwd",
-		"\u2029pwd", "\u2028pwd", "\nwhoami",
-	)
-	add(scBitSSTI,
-		"{{7*7}}", "${7*7}", "#{7*7}", "<%= 7*7 %>",
-		"__subclasses__", "__globals__", "__builtins__",
-		`\137\137class`, `\137\137mro`, `\137\137globals`, `\137\137builtins`, `\137\137subclasses`,
-		`\\137\\137class`, `\\137\\137mro`, `\\137\\137globals`, `\\137\\137builtins`,
-		`\x5f\x5fclass`, `\x5f\x5fmro`, `\x5f\x5fglobals`, `\x5f\x5fbuiltins`,
-		`\\x5f\\x5fclass`, `\\x5f\\x5fmro`, `\\x5f\\x5fglobals`, `\\x5f\\x5fbuiltins`,
-		"${jndi:", "#{t(java.", "${t(java.", "@ognl.",
-		"freemarker.template.utility", "<#assign",
-	)
-	add(scBitPath,
-		"php://filter", "php://input", "file:///etc/",
-	)
-	add(scBitSSRF,
-		"http://169.254.169.254", "gopher://127.0.0.1", "dict://127.0.0.1",
-		"http://metadata.google.internal", "http://100.100.100.200",
-	)
-	add(scBitXXE, "<!entity", "system \"file://", "system 'file://", "xi:include")
-	add(scBitDeser, "objectdataprovider", "invokertransformer", "ysoserial", "__halt_compiler()")
-	add(scBitUpload,
-		"php_admin_value", "addtype application/x-httpd-php",
-		"allow_url_include=on",
-		"options +includes", "errordocument 404 /uploads/", "setenvif user-agent",
-		"scriptprocessor=", "validaterequest=\"false\"", "::$data", ".php%00.",
-	)
-	add(scBitWebShell,
-		"eval($_", "system($_", "passthru($_", "shell_exec($_", "<%@ page",
-		"runtime.getruntime().exec", "<% eval ", "<%eval ", "<%@ webhandler",
-		"vm.runinnewcontext", "groovyshell", "loadstring(", "kernel.send(",
-		"require('child_process')", "require(\"child_process\")", "eval(compile(",
-		"@{ var ", "system.io.file.readalltext", "'sys'.'tem'", "chr(115).chr(121)",
-	)
-	add(scBitCRLF, "\r\nset-cookie:", "\r\nlocation:", "\r\nx-injected:", "\u2028set-cookie:", "\u2029set-cookie:")
-	add(scBitLDAP, ")(|(uid=*", ")(|(cn=*", "*)(uid=*))(|(uid=*", ")(&(objectclass=*", "1.2.840.113556",
-		`eval "return `, `eval 'return `, "redis.call(", "evalsha ", "script load ", "'; return ", "' || '1'=='1", "' || 1==1",
-	)
-	m, err := ragel.CompileLiteralMask(spec)
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
-
-var httpScalarPeeledMask = func() *ragel.LiteralMask {
-	var spec []ragel.LiteralBit
-	add := func(bit int, terms ...string) {
-		for _, t := range terms {
-			spec = append(spec, ragel.LiteralBit{Bit: bit, Text: t})
-		}
-	}
-	add(scBitXSS,
-		"<script", "</script",
-		"onerror=", "onload=", "onfocus=", "onmouseover=",
-		"document.cookie", "alert(", "prompt(", "confirm(",
-	)
-	add(scBitSQL, "select * from", "select 1 from", "sleep(", "information_schema", " or 1=1", "declare @")
-	add(scBitCMD, "whoami", "/bin/sh", "/bin/bash", "cmd.exe", "powershell", "id;", "ls -la", "uname -a", "quit\r\n", "rcpt to:")
-	add(scBitSSTI, "{{config", "__class__", "#context")
-	add(scBitSSRF, "http://127.0.0.1", "http://localhost", "http://[::1]")
-	add(scBitWebShell, "<?php")
-	add(scBitLDAP, "$where", "db.", "(uid=", "1.2.840.113556", ":2.5.13.")
-	m, err := ragel.CompileLiteralMask(spec)
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
+var scalarSignals = vecplan.ScalarSignals()
+var httpScalarProofMask = scalarSignals.Base
+var httpScalarPeeledMask = scalarSignals.Nested
 
 func scalarMaskToBehavior(lo uint64) HTTPBehavior {
 	switch {

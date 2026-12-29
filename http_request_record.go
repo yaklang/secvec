@@ -131,13 +131,8 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 		case rf.ValidVersion && (rf.QueryKVRuleHits&(1<<1|1<<2|1<<3) != 0 || rf.QueryKVAnomaly):
 			beh = HTTPBehaviorHPP
 		case rf.ValidVersion && rf.HeaderCount > 0:
-			if sf, sOK := out.RescanViews().EvalScalarView(vs, ragel.ScalarViewSpec{
-				MaxBytes:         3 * maxProofBytes,
-				AllowPercentPeel: 1,
-				Percent:          viewPctFormKeepNul,
-				Literals:         httpScalarProofMask,
-			}); sOK {
-				beh = scalarMaskToBehavior(sf.LiteralHitsLo)
+			if hits, known := viewPctFormKeepNul.ContinuationTerms(out, vs, httpScalarProofMask); known {
+				beh = scalarMaskToBehavior(hits)
 			}
 			if beh == 0 {
 				if nf, nOK := ragel.EvalNumericRelationOn(out, vs, httpSQLBoolWords, scalarFoldPlan); nOK && nf.Matched && (nf.WasFolded || nf.HadInlineComment || (nf.HadQuote && nf.HadTrailComment)) {
