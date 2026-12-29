@@ -87,6 +87,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 	var item ragel.ListEvent
 	for cur.Next(&item, names, pb.regions == nil && pb.cookies >= limit) {
 		key, val := projections.Fields()
+		keyForm, valueForm := cur.MemberForms()
 		pb.stats.CookieText.Add(key)
 		pb.stats.CookieText.Add(val)
 		pair := raw[item.Start:item.End]
@@ -96,7 +97,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			}
 			pb.stats.CookieFragments++
 			if screen {
-				pb.current.rememberCookieRole(item.SelectedSpelling)
+				pb.current.rememberCookieRole(valueForm)
 				pb.current.cookieFragment = true
 				pb.current.terminalCommand = cookieFragmentPlan(&item) == fielddecision.OperandPresent
 				pb.addWholeValue(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
@@ -169,7 +170,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			}
 			pb.current.nameUses = keyUses(item.NameForms)
 		}
-		pb.current.rememberCookieRole(item.SelectedSpelling)
+		pb.current.rememberCookieRole(valueForm)
 		pb.current.protocolID = item.ValueID
 		ordinal := len(pb.slots)
 		pb.addBytes(LocCookie, name, reqSliceString(reqBase, reqStr, value), embed)
@@ -188,7 +189,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.current.component = httpValueOnly
 		if screen && !item.NameMatch && httpNameShape(item.NameShape).identifier(len(k)) {
 			pb.current.cookieName = cookieplan.KeyFacts(&item)
-			pb.current.rememberCookieRole(item.KeySpelling)
+			pb.current.rememberCookieRole(keyForm)
 			pb.addIdentifier(LocCookie, name)
 			pb.current.cookieRoleFlags = 0
 		}
