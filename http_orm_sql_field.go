@@ -57,7 +57,7 @@ func verifiedORMQuery(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.
 	lex := outLexBits(out, trLex)
 	hasMyBatis := lex&(1<<lexMyBatisDirect) != 0 || (lex&(1<<lexMyBatisIf) != 0 && lex&(1<<lexMyBatisAt) != 0)
 	if jsonView && !hasMyBatis {
-		if mBits, mOK := out.RescanViews().MatchViewMask(vs, fieldLexMask); mOK {
+		if mBits, mOK := vs.Terms(out, fieldLexMask); mOK {
 			hasMyBatis = mBits[0]&(1<<lexMyBatisDirect) != 0 || (mBits[0]&(1<<lexMyBatisIf) != 0 && mBits[0]&(1<<lexMyBatisAt) != 0)
 		}
 	}

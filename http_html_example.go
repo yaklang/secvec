@@ -14,20 +14,6 @@ func completeFormPair(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.St
 
 // Reconstruct one complete application value. The normalized search
 // track can remove syntax and must never be used to prove a benign field.
-var httpHTMLExampleRejectMask = func() *ragel.LiteralMask {
-	m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: 0, Text: "<svg"}, {Bit: 0, Text: "<iframe"}, {Bit: 0, Text: "<img"},
-		{Bit: 0, Text: "<embed"}, {Bit: 0, Text: "<object"}, {Bit: 0, Text: "<applet"},
-		{Bit: 0, Text: "<style"}, {Bit: 0, Text: "<video"}, {Bit: 0, Text: "<audio"},
-		{Bit: 0, Text: "<math"}, {Bit: 0, Text: "<details"}, {Bit: 0, Text: "<marquee"},
-		{Bit: 0, Text: "<base"}, {Bit: 0, Text: "<!entity"}, {Bit: 0, Text: "<![cdata["},
-		{Bit: 0, Text: "javascript:"}, {Bit: 0, Text: "vbscript:"}, {Bit: 0, Text: "data:text/html"},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
 
 func (w *HTTPRegionWorkspace) verifiedHTMLExample(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta) bool {
 	rawWidth := out.Width()
@@ -64,7 +50,7 @@ func (w *HTTPRegionWorkspace) verifiedHTMLExample(out ragel.RegionOutput, st *ra
 	if !ok {
 		return false
 	}
-	if rej, okR := out.RescanViews().MatchViewMask(vs, httpHTMLExampleRejectMask); okR && (rej[0]|rej[1]) != 0 {
+	if rej, okR := vs.Terms(out, documentTerms.ActiveMarkup); !okR || (rej[0]|rej[1]) != 0 {
 		return false
 	}
 	validDoc := mf.ClosedHTMLDoc && !mf.HasBodyTagAttr

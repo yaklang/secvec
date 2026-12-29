@@ -3,7 +3,6 @@
 package secvec
 
 import (
-
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -198,7 +197,7 @@ func verifiedInertCodeConfigSnippet(out ragel.RegionOutput, st *ragel.StreamStat
 	lf, ok := ragel.EvalLineDocOn(out, vs, expressionEffectsTerms)
 	hasJS := false
 	if ok && lf.PlainCodeJSExpr && rawWidth <= 512 {
-		if req, okR := out.RescanViews().MatchViewMask(vs, jsExprRequiredMask); okR && req[0] != 0 {
+		if req, okR := vs.Terms(out, documentTerms.Script); okR && req[0] != 0 {
 			hasJS = true
 		}
 	}
@@ -206,7 +205,7 @@ func verifiedInertCodeConfigSnippet(out ragel.RegionOutput, st *ragel.StreamStat
 	hasCfg := false
 	if okCfg && lfCfg.BalancedJSONObj && !lfCfg.HasForbidden && rawWidth >= 32 && rawWidth <= 4096 &&
 		(vs.Kind == ragel.ViewJSON || !maskHas(&st.RawByteMask, '\\')) {
-		if req, okR := out.RescanViews().MatchViewMask(vs, jsonCfgRequiredMask); okR && req[0]&0x7 == 0x7 && req[0]&0x8 != 0 {
+		if req, okR := vs.Terms(out, documentTerms.ProjectConfig); okR && req[0]&0x7 == 0x7 && req[0]&0x8 != 0 {
 			hasCfg = true
 		}
 	}
@@ -232,36 +231,7 @@ var expressionEffectsTerms = compileTerms(
 	"http:", "https:", "javascript:",
 )
 
-var jsExprRequiredMask = func() *ragel.LiteralMask {
-	m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: 0, Text: "=>"},
-		{Bit: 0, Text: "get __proto__("},
-		{Bit: 0, Text: "set __proto__("},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
-
-var jsonCfgRequiredMask = func() *ragel.LiteralMask {
-	m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: 0, Text: `"extends"`},
-		{Bit: 1, Text: "tsconfig"},
-		{Bit: 2, Text: ".json"},
-		{Bit: 3, Text: `"include"`},
-		{Bit: 3, Text: `"exclude"`},
-		{Bit: 3, Text: `"compileroptions"`},
-		{Bit: 3, Text: `"references"`},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
-
 var projectPathsTerms = compileTerms(
 	"/etc", "/proc", "/var", "/usr", "/root", "/home", "/tmp", "passwd", "shadow", "win.ini",
 	"boot.ini", "web.config", ".env", "id_rsa", "authorized_keys", "hosts",
 )
-

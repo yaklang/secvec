@@ -1257,7 +1257,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 		cgRaw, cgOK := outColdGateBits(out, ragel.TrackRaw)
 		if !cgOK || cgRaw&(1<<cgBitConfigDir) != 0 {
 			if df, ok := httpConfigDirectiveSpec.EvalOn(out, rawVS); ok && df.MatchedPairBits != 0 {
-				if excl, okE := out.RescanViews().MatchViewMask(rawVS, httpRuleDocExcludeMask); !okE || (excl[0]|excl[1]) == 0 {
+				if excl, okE := rawVS.Terms(out, documentTerms.RuleDocument); !okE || (excl[0]|excl[1]) == 0 {
 					return HTTPBehaviorFileUpload, ragel.TrackRaw
 				}
 			}

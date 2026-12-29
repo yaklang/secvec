@@ -375,7 +375,12 @@ var islandTrackClassifier = func() *ragel.TrackClassifier {
 
 var fieldClasses = vecplan.CompileFieldClasses(productForms, hintForms)
 
+var documentTerms = vecplan.Documents()
+
 func registerRegionLiterals(b *ragel.Builder) {
+	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, 3*maxHTMLExampleBytes); err != nil {
+		panic(err)
+	}
 	if err := fieldClasses.Declare(b); err != nil {
 		panic(err)
 	}
@@ -386,7 +391,7 @@ func registerRegionLiterals(b *ragel.Builder) {
 		panic(err)
 	}
 	b.ObserveMask(peelDictionary)
-	b.ObserveMasks(fieldLexMask, fieldColdGateMask, fieldWireGateMask, httpScalarProofMask, businessVetoTerms.LiteralMask, scannerUserAgents.LiteralMask)
+	b.ObserveMasks(fieldColdGateMask, fieldWireGateMask, httpScalarProofMask, businessVetoTerms.LiteralMask, scannerUserAgents.LiteralMask)
 	if err := b.ObserveAnchors(fieldplan.Leads()); err != nil {
 		panic(err)
 	}

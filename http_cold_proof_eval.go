@@ -711,14 +711,14 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 		(maskHas(mask, '=') && maskHas(mask, '_') && out.Width() >= 10 && ((maskLetter(mask, 'a') && maskLetter(mask, 'l')) || (maskLetter(mask, 'p') && maskLetter(mask, 'h')))))
 	if cfgCand {
 		if df, ok := httpConfigDirectiveSpec.EvalOn(out, vs); ok && df.MatchedPairBits != 0 {
-			if excl, okE := out.RescanViews().MatchViewMask(vs, httpRuleDocExcludeMask); !okE || (excl[0]|excl[1]) == 0 {
+			if excl, okE := vs.Terms(out, documentTerms.RuleDocument); !okE || (excl[0]|excl[1]) == 0 {
 				return HTTPBehaviorFileUpload, tr
 			}
 		}
 	}
 	if !cgOK || cg&(1<<cgBitWebConfig|1<<cgBitUploadExcerpt) != 0 {
 		if b := outEvalWebConfigOrUploadExcerpt(out, vs, mask); b != 0 {
-			if excl, okE := out.RescanViews().MatchViewMask(vs, httpRuleDocExcludeMask); !okE || (excl[0]|excl[1]) == 0 {
+			if excl, okE := vs.Terms(out, documentTerms.RuleDocument); !okE || (excl[0]|excl[1]) == 0 {
 				return b, tr
 			}
 		}

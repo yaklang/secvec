@@ -1204,72 +1204,14 @@ func outHasUploadFilename(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint
 	return outTailEdgeBits(out, tr)&tailEdgeExec != 0
 }
 
-var httpWebConfigMask = func() *ragel.LiteralMask {
-	var spec []ragel.LiteralBit
-	add := func(bit int, terms ...string) {
-		for _, t := range terms {
-			spec = append(spec, ragel.LiteralBit{Bit: bit, Text: t})
-		}
-	}
-	// Bit 0: web.config container
-	add(0, "<configuration>", "web.config")
-	// Bit 1: web.config section
-	add(1, "<system.webserver", "<system.web>", "<connectionstrings>", "<httphandlers", "<handlers")
-	// Bit 2: dangerous IIS handler/module/validation/rewrite/credential directives
-	add(2,
-		"scriptprocessor=", "isapimodule", "handlerfactory", "simplehandler", "pagehandlerfactory",
-		"accesspolicy=", `debug="true"`, `validaterequest="false"`,
-		`path="*.jpg"`, `path="*.png"`, `path="*.gif"`, `path="*.txt"`, `path="*"`,
-		"<modules>", "response_server", `type="rewrite"`, "connectionstring=",
-	)
-	m, err := ragel.CompileLiteralMask(spec)
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
-
-var httpUploadExcerptMask = func() *ragel.LiteralMask {
-	var spec []ragel.LiteralBit
-	add := func(bit int, terms ...string) {
-		for _, t := range terms {
-			spec = append(spec, ragel.LiteralBit{Bit: bit, Text: t})
-		}
-	}
-	// Bit 0: multipart / upload part envelope markers
-	add(0, "content-disposition:", "filename*=", "filename*0", "boundary=")
-	// Bit 1: filename= marker
-	add(1, "filename=", "filename:")
-	// Bit 2: dangerous script/exec filename extensions or traversal inside upload excerpt
-	add(2,
-		".php", ".phtml", ".php3", ".php5", ".php7", ".phar", ".pht",
-		".jsp", ".jspx", ".jspf", ".asp", ".aspx", ".ashx", ".asmx", ".asax",
-		".cgi", ".pl", ".sh", ".cfm", ".cfc", ".war", ".htaccess", ".user.ini", "web.config",
-		"../", `..\`, "%2e%2e/", "/etc/",
-	)
-	// Bit 3: executable MIME types or framing conflict markers
-	add(3,
-		"application/x-httpd-php", "x-httpd-php", "application/x-php", "application/x-sh",
-		"application/x-shellscript", "application/x-executable", "application/x-msdownload",
-		"transfer-encoding: chunked", ":\r\n filename", ";\r\n filename", ";\n filename", ";\r\n\tfilename",
-	)
-	// Bit 4: WebDAV / upload directory override
-	add(4, "mkcol /", "move /", "copy /", "proppatch /", "x-upload-path:", "x-target-path:", "x-file-name:", `"upload_dir"`, `"target_dir"`)
-	m, err := ragel.CompileLiteralMask(spec)
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
-
 func outEvalWebConfigOrUploadExcerpt(out ragel.RegionOutput, vs ragel.ViewSpec, mask *[4]uint64) HTTPBehavior {
 	if mask == nil || (maskHas(mask, '<') && maskLetter(mask, 'c') && maskLetter(mask, 'e')) {
-		if m, ok := out.RescanViews().MatchViewMask(vs, httpWebConfigMask); ok && m[0]&(1<<0) != 0 && m[0]&(1<<1) != 0 && m[0]&(1<<2) != 0 {
+		if m, ok := vs.Terms(out, documentTerms.ServerConfig); ok && m[0]&(1<<0) != 0 && m[0]&(1<<1) != 0 && m[0]&(1<<2) != 0 {
 			return HTTPBehaviorFileUpload
 		}
 	}
 	if mask == nil || ((maskHas(mask, '=') || maskHas(mask, ':') || maskHas(mask, '/')) && (maskHas(mask, '.') || maskHas(mask, '/') || maskHas(mask, '\n')) && (maskLetter(mask, 'f') || maskLetter(mask, 'd') || maskLetter(mask, 'b') || maskLetter(mask, 'p') || maskLetter(mask, 'x') || maskLetter(mask, 'm') || maskLetter(mask, 'c'))) {
-		if m, ok := out.RescanViews().MatchViewMask(vs, httpUploadExcerptMask); ok && ((m[0]&(1<<0|1<<1) != 0 && m[0]&(1<<2|1<<3) != 0) || (m[0]&(1<<4) != 0 && m[0]&(1<<2) != 0)) {
+		if m, ok := vs.Terms(out, documentTerms.UploadExcerpt); ok && ((m[0]&(1<<0|1<<1) != 0 && m[0]&(1<<2|1<<3) != 0) || (m[0]&(1<<4) != 0 && m[0]&(1<<2) != 0)) {
 			return HTTPBehaviorFileUpload
 		}
 	}
@@ -1745,18 +1687,6 @@ var (
 				2: mustMask("symlink", "hardlink", "typeflag=1", "typeflag=2"),
 			},
 		}
-	}()
-
-	httpRuleDocExcludeMask = func() *ragel.LiteralMask {
-		m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-			{Bit: 0, Text: "/opt/demo/calendar.inc"}, {Bit: 0, Text: "/opt/locale/calendar.inc"},
-			{Bit: 0, Text: "calendar.cgi"}, {Bit: 0, Text: "calendar.jsp"},
-			{Bit: 1, Text: "alert tcp "}, {Bit: 1, Text: "# snort "}, {Bit: 1, Text: "# threat intelligence "},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return m
 	}()
 
 	httpCSSDeclSpec = func() *ragel.DeclBlockSpec {
