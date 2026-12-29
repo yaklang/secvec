@@ -34,6 +34,7 @@ func TestCaptionFieldFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
 	title := "说明： (a+b)=c"
 	atLimit := "说明：" + strings.Repeat(" ", vecplan.MaxNumericView-len("说明：(a-b)=c")) + "(a-b)=c"
 	cases := []struct {
