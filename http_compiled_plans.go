@@ -712,68 +712,6 @@ var httpWireFormatPlan = func() *ragel.WireFormatPlan {
 	return p
 }()
 
-var httpReferenceViewOpts = func() ragel.ReferenceViewOptions {
-	pathPfx, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: 0, Text: "/etc/passwd"}, {Bit: 0, Text: "/etc/shadow"}, {Bit: 0, Text: "/etc/hosts"},
-		{Bit: 0, Text: "/etc/group"}, {Bit: 0, Text: "/etc/crontab"}, {Bit: 0, Text: "/proc/self/"},
-		{Bit: 0, Text: "/proc/1/"}, {Bit: 0, Text: "/var/run/docker.sock"}, {Bit: 0, Text: "/run/docker.sock"},
-		{Bit: 0, Text: "/var/run/secrets/kubernetes.io/"}, {Bit: 0, Text: "/android_asset/"},
-		{Bit: 0, Text: "/c:/windows/"}, {Bit: 0, Text: "/windows/win.ini"}, {Bit: 0, Text: "/windows/system32/"},
-		{Bit: 1, Text: "/get "}, {Bit: 1, Text: "/post "}, {Bit: 1, Text: "/put "},
-		{Bit: 1, Text: "/delete "}, {Bit: 1, Text: "/info "}, {Bit: 1, Text: "/stats "},
-		{Bit: 1, Text: "/config "}, {Bit: 1, Text: "/auth "}, {Bit: 1, Text: "/set "}, {Bit: 1, Text: "/eval "},
-	})
-	if err != nil {
-		panic(err)
-	}
-	mgmtWords, err := ragel.CompileASCIIClassifier([]string{
-		`(?i:admin|internal|private|actuator|debug|metrics|manager|_cat|_cluster|_nodes|_search|config_dump|server_info|containers|exec|pods|secrets|version|v2\.0)`,
-	}, 512)
-	if err != nil {
-		panic(err)
-	}
-	rootKeys, err := ragel.CompileASCIIClassifier([]string{
-		`(?i:url|uri|to|u|src|next|next_url|redirect|redirect_url|return|returnurl|return_url|return_to|goto|forward|forward_url|dest|destination|continue|redir|ret|rurl|out|go|r|target)`,
-	}, 512)
-	if err != nil {
-		panic(err)
-	}
-	wrapperPfx, err := ragel.CompileASCIIClassifier([]string{
-		`(?i:intent://|android-app://|itms-apps://|market://|ms-msdt:|search-ms:)`,
-	}, 256)
-	if err != nil {
-		panic(err)
-	}
-	dispatchSegs, err := ragel.CompileASCIIClassifier([]string{
-		`(?i:go|out|jump|redirect|redir|redirect-to|r|proxy|fetch|img|preview|login|logout|signin|forward|next|return|url|continue|open|webview|callback|301|302|307)`,
-	}, 512)
-	if err != nil {
-		panic(err)
-	}
-	hostSuf, err := ragel.CompileASCIIClassifier([]string{
-		`(?i:.*\.service\.consul|.*\.node\.consul|.*\.consul)`,
-		`(?i:.*\.svc\.cluster\.local|.*\.svc|.*\.kube-system)`,
-		`(?i:metadata\.google\.internal|metadata\.goog|instance-data|169\.254\.169\.254\.nip\.io)`,
-	}, 512)
-	if err != nil {
-		panic(err)
-	}
-	return ragel.ReferenceViewOptions{
-		TailExtMask:       execExtOnlyMask,
-		PathPrefixMask:    pathPfx,
-		PathFirstSegWords: mgmtWords,
-		RootKeyWords:      rootKeys,
-		WrapperPrefixes:   wrapperPfx,
-		DispatchSegments:  dispatchSegs,
-		HostSuffixClass:   hostSuf,
-		HeaderSplitPrefix: "location:",
-		Fold:              scalarFoldPlan,
-		Escape:            requestHexPlan,
-		Percent:           viewPctLitUTF8,
-		AllowObscured:     true,
-	}
-}()
-
 const (
 	scBitXSS      = vecplan.SignalXSS
 	scBitSQL      = vecplan.SignalSQL
@@ -1352,7 +1290,7 @@ func outCommentSQLPath(out ragel.RegionOutput, tr ragel.TrackKind) bool {
 }
 
 // fnv1a64LowerHost computes lowercase FNV-1a 64-bit hashes for host and
-// registrable domain matching ragel.EvalReferenceView.
+// registrable domain matching the committed reference layout.
 func fnv1a64LowerHost(host []byte) (hostHash, domainHash uint64) {
 	if len(host) == 0 {
 		return 0, 0

@@ -375,13 +375,15 @@ var islandTrackClassifier = func() *ragel.TrackClassifier {
 
 var fieldClasses = vecplan.CompileFieldClasses(productForms, hintForms)
 
+var destinationLayout = vecplan.CompileDestinationLayout(viewPctLitUTF8, requestHexPlan, 3*maxProofBytes)
+
 var documentTerms = vecplan.Documents()
 
 func registerRegionLiterals(b *ragel.Builder) {
-	if err := b.ObserveReference(destinationSyntax); err != nil {
+	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, vecplan.FieldTransportLimit); err != nil {
 		panic(err)
 	}
-	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, vecplan.FieldTransportLimit); err != nil {
+	if err := b.ObserveReferenceLayout(destinationLayout); err != nil {
 		panic(err)
 	}
 	if err := scalarSignals.DeclareRecord(b, viewPctFormKeepNul, 3*maxProofBytes); err != nil {

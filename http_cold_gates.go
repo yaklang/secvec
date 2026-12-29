@@ -2,6 +2,8 @@
 
 package secvec
 
+import "github.com/yaklang/secvec/projector"
+
 import (
 	"unicode"
 	"unicode/utf8"
@@ -308,7 +310,7 @@ func wireContainerPossible(n int, trim *ragel.TrackTrimStats, mask *[4]uint64, p
 	return false
 }
 
-func pubHTTPStateFromRef(rv ragel.ReferenceViewFacts) uint8 {
+func pubHTTPStateFromRef(rv projector.Destination) uint8 {
 	return pubHTTPState(ragel.ReferencePoint{Facts: rv.Facts, HostIP: rv.HostIP})
 }
 func pubHTTPState(rv ragel.ReferencePoint) uint8 {
@@ -595,7 +597,7 @@ func evalColdScalarProof(out ragel.RegionOutput, tr ragel.TrackKind, isForm, isJ
 	return 0, 0
 }
 
-// admitCleanPublicHTTPDestOutput proves in one EvalReferenceView pass that a
+// admitCleanPublicHTTPDestOutput proves using committed component facts that a
 // LocQuery/LocBody public http(s):// URL carries zero destination SSRF/redirect
 // or path evidence, matching captureDestination + isPostDestVerifiedCleanPublicHTTPURLOutput
 // while allowing admitSparseLayoutOutput to settle the field before ranking/observeOutput.
@@ -645,10 +647,7 @@ func (w *HTTPRegionWorkspace) admitCleanPublicHTTPDestOutput(index int, f httpPa
 	if hasOrigin && meta.depth <= 1 && !meta.historyURL && !meta.hasNameUse(f.name, usePassive) && protoRel {
 		return false
 	}
-	opts := httpReferenceViewOpts
-	opts.OriginHostHash = w.originHostHash
-	opts.OriginDomainHash = w.originDomainHash
-	opts.IsURLCarrier = urlCarrier
+	origin := projector.Origin{Host: w.originHostHash, Domain: w.originDomainHash, Carrier: urlCarrier}
 	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxProofBytes}
 	if hasNorm {
 		if st.URLDecodedUpper || st.RawByteMask[1]&0x07fffffe != 0 {
@@ -657,7 +656,7 @@ func (w *HTTPRegionWorkspace) admitCleanPublicHTTPDestOutput(index int, f httpPa
 			vs.Kind = ragel.ViewDecoded
 		}
 	}
-	rv, ok := out.RescanViews().EvalReferenceView(vs, destinationSyntax, opts)
+	rv, ok := committedDestination(out, vs, origin)
 	if !ok {
 		return false
 	}
@@ -672,7 +671,7 @@ func (w *HTTPRegionWorkspace) admitCleanPublicHTTPDestOutput(index int, f httpPa
 		return false
 	}
 	if hasNorm && ancRaw&(ancSlashSlash|ancHTTPPlain|ancHTTPSPlain|ancPct2F2F) != 0 {
-		if rvRaw, okRaw := out.RescanViews().EvalReferenceView(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxProofBytes}, destinationSyntax, opts); okRaw {
+		if rvRaw, okRaw := committedDestination(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxProofBytes}, origin); okRaw {
 			if w.postCache.index == index && ancRaw&(ancHTTPPlain|ancHTTPSPlain) != 0 {
 				w.postCache.pubHTTP[ragel.TrackRaw] = pubHTTPStateFromRef(rvRaw)
 			}

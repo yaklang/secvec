@@ -2,6 +2,8 @@
 
 package secvec
 
+import "github.com/yaklang/secvec/projector"
+
 import "github.com/yaklang/minirehs/ragel"
 
 func trimRequestSegment(reqPath []byte) []byte {
@@ -155,7 +157,15 @@ func (v *fieldProjections) externalRedirectSchemeOrLoginProof(raw []byte, urlCar
 	return scalarProof{}
 }
 
-func evalReferenceDestination(rv ragel.ReferenceViewFacts, use destinationUse, hasOrigin bool, originHostHash, originDomainHash uint64) HTTPBehavior {
+func committedDestination(out ragel.RegionOutput, v ragel.ViewSpec, origin projector.Origin) (projector.Destination, bool) {
+	z, ok := destinationLayout.Sections(out, v)
+	if !ok {
+		return projector.Destination{}, false
+	}
+	return projector.ProjectDestination(&z, origin), true
+}
+
+func evalReferenceDestination(rv projector.Destination, use destinationUse, hasOrigin bool, originHostHash, originDomainHash uint64) HTTPBehavior {
 	if rv.DelegatedInternalIP {
 		return HTTPBehaviorSSRF
 	}
@@ -346,13 +356,10 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 		}
 	}
 
-	opts := httpReferenceViewOpts
-	opts.OriginHostHash = w.originHostHash
-	opts.OriginDomainHash = w.originDomainHash
-	opts.IsURLCarrier = urlCarrier
+	origin := projector.Origin{Host: w.originHostHash, Domain: w.originDomainHash, Carrier: urlCarrier}
 	if st.NullBytes != 0 {
 		if st.Freq[0] == 0 && width <= 3*maxNumericView {
-			if rv, ok := out.RescanViews().EvalReferenceView(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxNumericView}, destinationSyntax, opts); ok && rv.RefFormKind != 0 {
+			if rv, ok := committedDestination(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxNumericView}, origin); ok && rv.RefFormKind != 0 {
 				if rv.RefFormKind == 2 {
 					w.recordDestinationBehavior(index, f.loc, HTTPBehaviorSSRF, ragel.TrackDecoded)
 				} else {
@@ -365,14 +372,14 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 
 	var beh HTTPBehavior
 	tr := ragel.TrackRaw
-	var rvBest ragel.ReferenceViewFacts
+	var rvBest projector.Destination
 	var haveRV bool
 
 	tryView := func(vs ragel.ViewSpec, viewTr ragel.TrackKind) {
 		if beh != 0 {
 			return
 		}
-		rv, ok := out.RescanViews().EvalReferenceView(vs, destinationSyntax, opts)
+		rv, ok := committedDestination(out, vs, origin)
 		if !ok {
 			if w.postCache.index == index && (vs.Kind == ragel.ViewRaw || vs.Kind == ragel.ViewDecoded) && viewTr <= ragel.TrackDecoded {
 				w.postCache.pubHTTP[viewTr] = 1
