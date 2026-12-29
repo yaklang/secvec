@@ -2,6 +2,9 @@ package vecplan
 
 import "github.com/yaklang/minirehs/ragel"
 
+// DocumentSourceLimit bounds the optional source-position indexes.
+const DocumentSourceLimit = 4 << 20
+
 func mustRuns(s ragel.RunSpec) *ragel.RunPlan {
 	p, err := ragel.CompileRuns(s)
 	if err != nil {
@@ -18,6 +21,16 @@ var documentRuns = mustRuns(ragel.RunSpec{
 })
 
 func DocumentRuns() *ragel.RunPlan { return documentRuns }
+
+// At the first possible document width the historical model keeps a
+// single syntactic interval intact. A split field uses the reduced spelling.
+func DocumentSelection() *ragel.ActionSelectionSpec {
+	return &ragel.ActionSelectionSpec{Runs: documentRuns, Minimum: 2048, SplitAtMinimum: true, MaxPending: DocumentSourceLimit, Sample: &ragel.ActionSampleSpec{
+		Windows: 4, Width: 16384, Radius: 256, Separators: "\n;", Join: "\n", UTF8: true,
+		Toggle: 96, Run: 3, Suspend: "\n\x60\x60\x60\n", Resume: "\x60\x60\x60\n",
+		MaxSource: DocumentSourceLimit,
+	}}
+}
 
 var windowRuns = mustRuns(ragel.RunSpec{Trigger: 48, Exclude: "\r\n"})
 

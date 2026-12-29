@@ -35,6 +35,7 @@ func (p projectionCoverage) incomplete() bool {
 }
 
 type fieldProjection struct {
+	profile  SensitivityProfile
 	observe  func(FieldResult)
 	actions  func(FieldActionFacts)
 	argument argumentEvidence
@@ -79,10 +80,11 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	}
 	if p.observe != nil {
 		var wide projector.Wide
-		if sample, ok := o.GramSample(); ok {
+		sample, wideStatus, subscribed := o.IndexedGrams()
+		if subscribed {
 			wide = projector.NormalizeWide(sample)
 		}
-		p.observe(FieldResult{wide: wide, Identity: id, Role: o.SourceRole(), Facts: f, View: from.view,
+		p.observe(FieldResult{Spelling: o.ActionSpelling(), wideStatus: wideStatus, wide: wide, Identity: id, Role: o.SourceRole(), Facts: f, View: from.view,
 			Projection: row, State: state, constant: constant, Item: item, HasItem: hasItem,
 			Shared: o.Alias(), SharedPrefix: o.SharedPrefix()})
 	}
@@ -122,7 +124,7 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from 
 				c.shared++
 			}
 			plan, _ := standaloneActions()
-			*row = plan.project(f, a)
+			*row = plan.project(f, a, o.ActionSpelling(), p.profile)
 			if row.Complete() {
 				return FieldReady, 0
 			}

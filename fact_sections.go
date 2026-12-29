@@ -64,26 +64,31 @@ func (p *payloadActions) representative(a ragel.FlowActions, d segmentPolicy, ev
 	return intervalVector{v, need}
 }
 
-func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer bool, best *[4]intervalWinner) {
+func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer bool, profile SensitivityProfile, best *[4]intervalWinner) {
 	var win intervalVector
 	have := false
 	for k := range best {
 		eff := ev.unfencedAtkScore
-		if ev.inCodeFence {
+		if profile == SensitivityStrict {
+			eff = ev.strictAtkScore
+		} else if ev.inCodeFence {
+			if profile == SensitivityCodeAndDocSafe {
+				continue
+			}
 			if k&1 != 0 {
 				eff *= .10
 			} else {
 				eff = ev.strictAtkScore
 			}
 		}
-		if k&2 != 0 && !ev.hardExploit && ev.packerSignal < .45 && ev.webshellInSignal < .55 {
+		if k&2 != 0 && profile != SensitivityStrict && !ev.hardExploit && ev.packerSignal < .45 && ev.webshellInSignal < .55 {
 			eff *= .15
 		}
 		prev := &best[k]
 		if eff < .48 || eff < prev.score || eff == prev.score && ev.maxChainDepth <= prev.depth {
 			continue
 		}
-		if k&2 != 0 && !ev.hardExploit {
+		if k&2 != 0 && profile != SensitivityStrict && !ev.hardExploit {
 			*prev = intervalWinner{score: eff, depth: ev.maxChainDepth}
 			continue
 		}
@@ -103,10 +108,10 @@ func sectionSubstantial(st *ragel.StreamStats) bool {
 	return n >= 40
 }
 
-func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFacts, env ragel.PartitionEnvelope, semi bool) (PVec2x, projector.Requirement) {
+func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFacts, env ragel.PartitionEnvelope, semi bool, profile SensitivityProfile) (PVec2x, projector.Requirement) {
 	numSegs := parts.Count()
 	outerDocJSON := vecplan.OuterObject(env, semi)
-	profile := SensitivityBalanced
+
 	d := segmentPolicy{whole: env.Width, profile: profile, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: outerDocJSON}
 	lexClean := !parts.Unclosed && parts.Imbalance <= 3
 	var rep DocumentReport
@@ -114,6 +119,7 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 	var best [4]intervalWinner
 	var first [2]float32
 	haveTypical := false
+	var strictScore float32
 	anySpanFenced := false
 	for i := 0; i < numSegs; i++ {
 		sp, _ := parts.At(i)
@@ -192,12 +198,25 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 			encFloodSegs++
 		default:
 			var segOpHits int
-			ev, segOpHits = p.summarize(seg, p.inputs(&st, act), sp, init, outerDocJSON)
+			view, offset := seg, 0
+			if !inFenceBefore && floodActive && denseSegCount >= 2 && i+1 == numSegs && isByteMaskSubset(cm, floodCharMask) {
+				view, offset, ok = seg.PartitionTail()
+				if !ok || view.Status() != 0 {
+					return PVec2x{}, projector.NeedFocus
+				}
+				st, act = view.Statistics(), view.Results()
+			}
+			m := st.BytesTotal
+			ev, segOpHits = p.summarize(view, p.inputs(&st, act), sp, init, outerDocJSON)
+			if offset > 0 && ev.needleRelFrom >= 0 {
+				ev.needleRelFrom += int32(offset)
+				ev.needleRelTo += int32(offset)
+			}
 			segHasFence := act.FenceTransitions(ragel.TrackRaw) > 0
-			endCtx := seg.FinalContext()
+			endCtx := view.FinalContext()
 			hasFence := init&ragel.CtxCodeFenceMask != 0 || fenced || segHasFence
-			segIsDense := !hasFence && (segOpHits >= 20 && n >= 1280 || segOpHits >= 14 && n >= 640 && segOpHits*64 >= n)
-			segIsEncFlood := n >= 1024 && (st.URLEncBytes*3 >= n || st.HexUniEsc >= 32 || st.HTMLEntCount >= 32)
+			segIsDense := !hasFence && (segOpHits >= 20 && m >= 1280 || segOpHits >= 14 && m >= 640 && segOpHits*64 >= m)
+			segIsEncFlood := m >= 1024 && (st.URLEncBytes*3 >= m || st.HexUniEsc >= 32 || st.HTMLEntCount >= 32)
 			if segHasFence {
 				anySpanFenced = true
 			}
@@ -282,15 +301,19 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 		if i < 2 {
 			first[i] = ev.minJSSignal
 		}
-		if i == 0 || (!haveTypical && !ev.inCodeFence && ev.trimLen >= 48) {
-			haveTypical = !ev.inCodeFence && ev.trimLen >= 48
+		strictRepresentative := profile == SensitivityStrict && ev.strictAtkScore >= .48 && ev.strictAtkScore > strictScore
+		if strictRepresentative {
+			strictScore = ev.strictAtkScore
+		}
+		if i == 0 || strictRepresentative || (!haveTypical && !ev.inCodeFence && ev.trimLen >= 48) {
+			haveTypical = strictRepresentative || !ev.inCodeFence && ev.trimLen >= 48
 			typical = p.representative(seg, d, ev, false)
 			compact = typical
 			if n > 512 {
 				compact = p.representative(seg, d, ev, true)
 			}
 		}
-		p.consider(seg, &ev, outerDocJSON, &best)
+		p.consider(seg, &ev, outerDocJSON, profile, &best)
 		// Streaming Top-N Attack Early Bailout: once topN irrevocable unfenced attack segments
 		// saturate during a high-density attack flood, stop scanning trailing bomb segments immediately!
 		if !ev.inCodeFence && ev.unfencedAtkScore >= 0.80 &&

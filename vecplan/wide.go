@@ -5,7 +5,7 @@ import "github.com/yaklang/minirehs/ragel"
 // The budget is in raw positions. Projection windows count emitted symbols.
 var payloadGrams = func() *ragel.GramSamplePlan {
 	p, err := ragel.CompileGramSample(ragel.GramSampleSpec{
-		Head: 320, Center: 160, Tail: 160, MaxSource: 128 << 10,
+		Head: 320, Center: 160, Tail: 160, MaxSource: 128 << 10, IndexLimit: DocumentSourceLimit,
 		FoldASCII: true, Percent: true,
 		Taps: []ragel.GramTap{
 			{Positions: 0b11, Salt: 0x20000, Weight: .6},

@@ -95,7 +95,7 @@ func expandedRows(t *testing.T, root string, p expandedPanel, visit func(int, [3
 			t.Fatal(i, e)
 		}
 		n := int(binary.BigEndian.Uint32(ref[5:9]))
-		if n > 64<<20 {
+		if n > 128<<20 {
 			t.Fatal(i, "invalid length")
 		}
 		if decoder != nil {
@@ -154,7 +154,7 @@ func expandedDiff(v []float32, ref []byte) int {
 
 func TestBytesVectorExpanded(t *testing.T) {
 	root := os.Getenv("SECVEC_CORPUS")
-	panels := expandedManifest(t, root, "payload.jsonl", "0654b452f31141355227b7465cd285de19401b641210696e10484499e6c42483")
+	panels := expandedManifest(t, root, "payload-all.jsonl", "7c5576ea158eaf864841238aa8796175c26a0c70419717c715cca542decf6fb8")
 	var r byteVectorReader
 	seen := make(map[[32]byte]bool)
 	var total, failed int
@@ -227,7 +227,35 @@ func TestBytesVectorExpanded(t *testing.T) {
 		}
 	}
 	t.Logf("expanded total=%d failed=%d distinct=%d distinct_failed=%d", total, failed, len(seen), uniqueBad)
-	if total != 719739 || len(seen) != 423699 || failed != 0 {
+	if total != 948157 || len(seen) != 640098 || failed != 0 {
 		t.Error("expanded replay incomplete or nonidentical")
+	}
+}
+
+// TestExpandedHTTPReference verifies identity and integrity of the legacy
+// HTTP-only reference archive. It deliberately makes no parity claim for a
+// standalone field. Context: EmbedHTTP2x(request, nil, zero FlowMeta).
+func TestExpandedHTTPReference(t *testing.T) {
+	root := os.Getenv("SECVEC_CORPUS")
+	panels := expandedManifest(t, root, "http-all.jsonl", "569c41b48496f4e5bb3d0ecbb2581c04322507087f810a7226f19b74c961249f")
+	seen := make(map[[32]byte]struct{}, 2402933)
+	total := 0
+	for _, p := range panels {
+		t.Run(p.Name, func(t *testing.T) {
+			if p.Kind != "http" {
+				t.Fatal("unexpected input kind")
+			}
+			expandedRows(t, root, p, func(i int, key [32]byte, raw, ref []byte) {
+				if len(ref) != 128*4 || len(raw) == 0 {
+					t.Fatal(i, "incomplete HTTP fixture")
+				}
+				seen[key] = struct{}{}
+				total++
+			})
+		})
+	}
+	t.Logf("HTTP references rows=%d distinct=%d", total, len(seen))
+	if total != 2601347 || len(seen) != 2402933 {
+		t.Error("incomplete HTTP archive")
 	}
 }

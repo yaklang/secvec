@@ -21,6 +21,7 @@ type payloadActions struct {
 var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 	program, ids := declaredPayload()
 	a, err := ragel.CompileFlowActions(program, ragel.FlowActionSpec{
+		Selection:  vecplan.DocumentSelection(),
 		Languages:  vecplan.ContainerLanguages(byteStringPlan, containerPlan, formContainerPlan),
 		Partitions: vecplan.DocumentSections(), Intervals: vecplan.DocumentIntervals(),
 		Window:   vecplan.LocalWindow(ids.regs.scriptEnd),
@@ -35,7 +36,7 @@ var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 	return &payloadActions{a, ids, primitiveFlagMask(&ids.flags), program.NumChains()}, nil
 })
 
-func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions) projector.Projection {
+func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions, spelling ragel.ActionSpelling, profile SensitivityProfile) projector.Projection {
 	var v PVec2x
 	parts := a.Partitions()
 	if a.Status() != 0 {
@@ -46,18 +47,18 @@ func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions) proje
 	}
 	if parts.Count() > 1 {
 		env, ok := a.Envelope()
-		if !ok || env.Width != f.Raw.Bytes {
+		if !ok || env.Width != spelling.Width {
 			return projector.PayloadResult(f, a, v, projector.NeedSegment)
 		}
-		v, need := p.document(a, parts, env, f.Raw.ContainsByte(';'))
+		v, need := p.document(a, parts, env, f.Raw.ContainsByte(';'), profile)
 		return projector.PayloadResult(f, a, v, need)
 	}
 	st, act := a.Statistics(), a.Results()
 	n := st.BytesTotal
-	if n != f.Raw.Bytes || a.Status() != 0 || !act.Available(ragel.TrackRaw) || st.HasDecoded && !act.Available(ragel.TrackDecoded) || st.B64Len > 0 && !act.Available(ragel.TrackBase64) {
+	if n != spelling.Width || a.Status() != 0 || !act.Available(ragel.TrackRaw) || st.HasDecoded && !act.Available(ragel.TrackDecoded) || st.B64Len > 0 && !act.Available(ragel.TrackBase64) {
 		return projector.PayloadResult(f, a, v, projector.NeedAction)
 	}
-	if n <= maxPendingScalar && f.Raw.HasTerminal {
+	if n <= maxPendingScalar && !spelling.Reduced && f.Raw.HasTerminal {
 		if t := classifyTerminal(f.Raw.Terminal); t.admitted {
 			return projector.PayloadResult(f, a, t.project(false), 0)
 		}
@@ -68,7 +69,7 @@ func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions) proje
 	}
 	sp := partSpan(part)
 	in := p.inputs(&st, act)
-	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: SensitivityBalanced}
+	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: profile}
 	sum, _ := p.summarize(a, in, sp, 0, d.outer)
 	v, need := p.vector(a, d, sum)
 	return projector.PayloadResult(f, a, v, need)

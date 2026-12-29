@@ -25,7 +25,11 @@ const (
 // View identifies the selected spelling. A failed transform can still
 // have independently measured raw coordinates in Projection.
 type FieldResult struct {
+	// Spelling describes the action input. Its coordinates may be local
+	// to a bounded syntax view. Facts always describes the source field.
+	Spelling     ragel.ActionSpelling
 	wide         projector.Wide
+	wideStatus   ragel.GrammarStatus
 	Identity     ragel.FlowIdentity
 	Role         ragel.Role
 	Facts        ragel.FieldFacts
@@ -152,13 +156,15 @@ func (c FieldCoverage) TransportComplete() bool {
 // WideSketch returns the independent multi-scale block. It can be
 // inspected even when other coordinates are still unavailable.
 func (r *FieldResult) WideSketch() ([64]float32, bool) {
-	if r == nil || !r.wide.Available {
+	if r == nil || !r.wide.Available || r.wideStatus != 0 {
 		return [64]float32{}, false
 	}
 	return r.wide.Vector, true
 }
 
-// Vector4x commits the nested standalone vector only when both projections
+// Vector4x uses the separately bounded position index. A full grammar
+// subscription can exhaust its budget (reported by WideStatus) while
+// all three sampling windows remain available. Both model projections
 // are complete. A standalone payload carries no transport observations.
 func (r *FieldResult) Vector4x() (PVec4x, bool) {
 	if r == nil || !r.wide.Available {
@@ -180,5 +186,5 @@ func (r *FieldResult) WideStatus() (ragel.GrammarStatus, bool) {
 	if r == nil {
 		return 0, false
 	}
-	return r.wide.Status, r.wide.Available || r.wide.Status != 0
+	return r.wideStatus | r.wide.Status, r.wide.Available || r.wide.Status != 0 || r.wideStatus != 0
 }
