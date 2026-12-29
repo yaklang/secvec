@@ -55,8 +55,21 @@ func SplitSegments(raw []byte, maxSegBytes int) []SegmentSpan {
 }
 
 func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]SegmentSpan, segSplitInfo) {
-	var inline [12]ragel.Partition
-	facts := vecplan.SectionLayout().Append(raw, maxSegBytes, inline[:0])
+	facts := vecplan.SectionLayout().Append(raw, maxSegBytes, nil)
+	parts := facts.Parts
+	dst = dst[:0]
+	for i := 0; i < parts.Count(); i++ {
+		part, _ := parts.At(i)
+		dst = append(dst, partSpan(part))
+	}
+	return dst, sectionInfo(facts)
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func sectionInfo(facts ragel.LayoutFacts) segSplitInfo {
 	parts := facts.Parts
 	info := segSplitInfo{unclosedQ: parts.Unclosed, bracketImb: parts.Imbalance,
 		docOuterJSON:    vecplan.OuterObject(facts.Envelope, facts.Mask[0]&(uint64(1)<<';') != 0),
@@ -65,16 +78,7 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 	if facts.Complete {
 		info.observed = segmentInspected | segmentFlags(facts.Flags)
 	}
-	dst = dst[:0]
-	for i := 0; i < parts.Count(); i++ {
-		part, _ := parts.At(i)
-		dst = append(dst, partSpan(part))
-	}
-	return dst, info
-}
-
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+	return info
 }
 
 // Segment inspection visits every byte, including comment and quote

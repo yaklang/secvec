@@ -40,19 +40,6 @@ func (need documentDemand) anchored(track ragel.LiteralProjection) (match, known
 	return documentDemand(bits)&need != 0, ok
 }
 
-func (need documentDemand) atOrigin(sc *ragel.Scratch, decoded bool, data []byte, start int) bool {
-	if sc != nil {
-		tr := ragel.TrackRaw
-		if decoded {
-			tr = ragel.TrackDecoded
-		}
-		if ok, known := need.anchored(sc.ProjectLiterals(tr, len(data))); known {
-			return ok
-		}
-	}
-	return documentDemand(independentDocumentHead.Read(data[start:]))&need != 0
-}
-
 func (need documentDemand) atOriginCtx(ctx *ragel.ActionCtx, start int) bool {
 	if sc := ctx.Scratch(); sc != nil {
 		if ok, known := need.anchored(sc.ProjectLiterals(ctx.Track(), ctx.TrackLen())); known {

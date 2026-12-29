@@ -426,10 +426,9 @@ type embedWorkspace struct {
 	sc           *ragel.Scratch
 	cv           canonicalView
 	docOuterJSON bool
-	regexDefEval regexDefTrackState
-	cfgLogEval   configLogTrackState
-	spans        [64]SegmentSpan
-	longSpans    []SegmentSpan
+
+	spans     [64]ragel.Partition
+	longSpans []ragel.Partition
 
 	keepTypeEvidence bool
 	witness          segmentWitness

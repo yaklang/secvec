@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // PayloadMatch uses half-open byte offsets in the original input, including
@@ -281,7 +282,7 @@ type payloadStream struct {
 	ws              *embedWorkspace
 	pooled          bool
 	raw, bytes      []byte
-	spans           []SegmentSpan
+	spans           []ragel.Partition
 	info            segSplitInfo
 	ctx             ragel.ContextFlag
 	offset          int
@@ -309,7 +310,8 @@ func payloadStreamUsing(raw []byte, ws *embedWorkspace) payloadStream {
 	if cap(ws.longSpans) > 0 {
 		dst = ws.longSpans
 	}
-	spans, info := splitSegmentsInto(raw, defaultTargetSegmentBytes, dst)
+	layout := vecplan.SectionLayout().Append(raw, defaultTargetSegmentBytes, dst)
+	spans, info := layout.Intervals(), sectionInfo(layout)
 	// Cache only small arrays of offsets. A large document must not
 	// permanently inflate every pooled worker.
 	if cap(spans) > len(ws.spans) && cap(spans) <= 512 {
@@ -343,7 +345,7 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 		}
 		return part, 0, false
 	}
-	part = s.spans[0]
+	part = partSpan(s.spans[0])
 	if part.Start != s.offset || part.End <= part.Start || part.End > len(s.raw) {
 		s.err = errors.New("secvec: non-contiguous segment span")
 		return part, 0, false
@@ -505,15 +507,16 @@ func (s *payloadStream) applyTwoTierSerializationDecision(r *PayloadDetection) {
 			return
 		}
 	}
+	facts := s.ws.sc.Actions()
 	if r.Family == ClassDeserialization && r.SerializedContent == 0 && !s.sum.hardExploit &&
-		isStructuredLogOrBuildJavaMention(s.bytes) && !s.hasNonDeserHardPrimitive() {
+		isStructuredLogOrBuildJavaMention(s.bytes, facts.Register(ragel.TrackRaw, s.engine.regs.cfgLogScore)) && !s.hasNonDeserHardPrimitive() {
 		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
 	}
 }
 
 var buildDescriptorsTerms = compileTerms("<groupid>", "<artifactid>", "<dependencies>", "implementation(", "testimplementation(")
 
-func isStructuredLogOrBuildJavaMention(b []byte) bool {
+func isStructuredLogOrBuildJavaMention(b []byte, logScore int32) bool {
 	if len(b) >= 28 && containsMIMEFoldASCII(b, `"@context"`) &&
 		(containsMIMEFoldASCII(b, "schema.org") || containsMIMEFoldASCII(b, "w3.org/ns/")) {
 		return true
@@ -525,11 +528,7 @@ func isStructuredLogOrBuildJavaMention(b []byte) bool {
 	if buildDescriptorsTerms.ContainsAny(b) {
 		return true
 	}
-	eng := getRulesEngine()
-	ws := eng.acquireWorkspace()
-	ok := ws.cfgLogEval.evalBytes(b) >= 80
-	eng.releaseWorkspace(ws)
-	return ok
+	return logScore >= 80
 }
 
 func (s *payloadStream) hasNonDeserHardPrimitive() bool {

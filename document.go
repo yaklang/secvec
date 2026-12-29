@@ -269,7 +269,11 @@ func classifySingleGenre(v2 *PVec2x, effAtk float32) string {
 const summaryDecodeBytes = 8192
 
 func summaryStreamOptions(eng *payloadRulesEngine, n int) ragel.StreamOptions {
-	return summaryOptions(eng.subs, n)
+	opts := summaryOptions(eng.subs, n)
+	// Request both document classifiers on the same segment as the chain facts.
+	// Content-only consumers of summaryOptions do not subscribe to these.
+	opts.SkipSubMachines &^= 1<<eng.subs.regexDef | 1<<eng.subs.configLog
+	return opts
 }
 
 const shortSummaryLimit = 512

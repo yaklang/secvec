@@ -255,3 +255,93 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
 	return trackLogDocument(nil, st, decoded, data, true)
 }
+
+// Independent byte-level oracle for the demand and prefilter tests.
+// Never linked by a serving executable.
+func trackRegexDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte) bool {
+	trim, mask := &st.RawTrim, &st.RawByteMask
+	if decoded {
+		trim, mask = &st.NormTrim, &st.NormByteMask
+	}
+	active := mask
+	if decoded && !st.HasDecoded {
+		active = &st.RawByteMask
+	}
+	need := regexDemand(len(data), trim, mask, active)
+	if need == 0 || need == docLex {
+		return need == docLex
+	}
+	return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
+}
+
+// A run of 65 whitespace bytes contains a complete four-byte probe
+// starting at a multiple of 62, even when the run begins just after a
+// probe. A hit only enables the full lexer, which resolves the actual gap.
+func possibleSpaceOverflow(data []byte) bool {
+	// Keep lookahead bounded by the raw lexer budget. Oversize
+	// documents may still contain a short block after trimming.
+	if len(data) > configLogByteLimit+configPendingSpace {
+		return true
+	}
+	const stride = configPendingSpace + 1 - 3
+	for i := 0; i <= len(data)-4; i += stride {
+		if trimWSLUT[data[i]] && trimWSLUT[data[i+1]] && trimWSLUT[data[i+2]] && trimWSLUT[data[i+3]] {
+			return true
+		}
+	}
+	return false
+}
+
+func possibleTrackLog(sc *ragel.Scratch, decoded bool, data []byte, escapedWS ragel.FlagID) bool {
+	tr := ragel.TrackRaw
+	if decoded {
+		tr = ragel.TrackDecoded
+	}
+	return trackLogDocument(sc, &sc.Stats, decoded, data, sc.TrackHasFlag(tr, escapedWS))
+}
+
+func trackLogDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
+	trim, mask, spaces, maxWS := &st.RawTrim, &st.RawByteMask, st.Spaces, st.RawMaxWSRun
+	hasStats := st.BytesTotal > 0
+	if decoded {
+		trim, mask, spaces, maxWS = &st.NormTrim, &st.NormByteMask, st.NormSpaces, st.NormMaxWSRun
+		hasStats = st.HasDecoded && st.NormLen > 0
+	}
+	need := logDemand(len(data), spaces, trim, mask, escapedSpace)
+	gapHit := false
+	if need&docGap != 0 {
+		if hasStats {
+			gapHit = possibleSpaceOverflowStats(len(data), maxWS)
+		} else {
+			gapHit = possibleSpaceOverflow(data)
+		}
+	}
+	if need == docLex || gapHit {
+		return true
+	}
+	if need&^docGap == 0 {
+		return false
+	}
+	line := data[trim.FirstNonWS:]
+	switch need &^ docGap {
+	case docDate:
+		return line[4] == '-' && line[7] == '-' && line[13] == ':' && line[16] == ':'
+	case docTime, docLevel:
+		return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
+	default:
+		return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
+	}
+}
+
+func (need documentDemand) atOrigin(sc *ragel.Scratch, decoded bool, data []byte, start int) bool {
+	if sc != nil {
+		tr := ragel.TrackRaw
+		if decoded {
+			tr = ragel.TrackDecoded
+		}
+		if ok, known := need.anchored(sc.ProjectLiterals(tr, len(data))); known {
+			return ok
+		}
+	}
+	return documentDemand(independentDocumentHead.Read(data[start:]))&need != 0
+}

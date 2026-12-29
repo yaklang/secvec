@@ -500,7 +500,7 @@ func (trace *familyTrace) activeIslandOutput(w *morpheme.Workspace, out ragel.Re
 	return
 }
 
-func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpan, trace *familyTrace) {
+func (s *payloadStream) finishIslands(r *PayloadDetection, segments []ragel.Partition, trace *familyTrace) {
 	gate := s.islandGate
 	// A short, type-tagged scalar may contain compact source by
 	// construction. A genuine source region or document is ineligible.
@@ -742,13 +742,13 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	commitIsland(r, segments, trace, d)
 }
 
-func islandSegment(segments []SegmentSpan, start int) int {
+func islandSegment(segments []ragel.Partition, start int) int {
 	// Never borrow a score, a chain name or a segment index from another
 	// part of the document. A verified local predicate has its own span.
 	idx, at := 0, 0
 	for _, seg := range segments {
 		if start < seg.End {
-			if seg.StartsFence || seg.Kind == SegKindHTMLCodeBlock || seg.Kind == SegKindMarkdownFence {
+			if seg.Enclosed || seg.Kind == ragel.PartBlock || seg.Kind == ragel.PartRun {
 				return -1
 			}
 			idx += (start - at) / summaryDecodeBytes
@@ -759,7 +759,7 @@ func islandSegment(segments []SegmentSpan, start int) int {
 	}
 	return idx
 }
-func commitIsland(r *PayloadDetection, segments []SegmentSpan, trace *familyTrace, d islandDecision) {
+func commitIsland(r *PayloadDetection, segments []ragel.Partition, trace *familyTrace, d islandDecision) {
 	idx := islandSegment(segments, int(d.start))
 	if idx < 0 || idx >= r.Segments {
 		return

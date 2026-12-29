@@ -153,28 +153,7 @@ func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, vie
 			}
 			q.consumeWitness(&w, &v, &sum, &st)
 		}
-		var doc documentScores
-		if q.wantsDocument(&sum) {
-			score := func(t ragel.TrackKind, key ragel.RegID) float32 { return float32(act.Register(t, key)) * .01 }
-			if st.Freq[0] == 0 && n >= 4 {
-				doc.regex = score(ragel.TrackRaw, p.regs.regexRuleScore)
-			}
-			if doc.regex == 0 && q.decoded && cv.urlEncBytes >= 3 && st.NormLen >= 4 {
-				doc.regex = score(ragel.TrackDecoded, p.regs.regexRuleScore)
-			}
-			if doc.regex < .8 && q.mayUseConfig(&p.ids, &v) {
-				if q.act.cleanSystemd {
-					doc.log = .94
-				} else {
-					if st.Freq[0] == 0 && n >= 24 {
-						doc.log = score(ragel.TrackRaw, p.regs.cfgLogScore)
-					}
-					if doc.log == 0 && q.decoded && cv.urlEncBytes >= 3 && st.NormLen >= 24 {
-						doc.log = score(ragel.TrackDecoded, p.regs.cfgLogScore)
-					}
-				}
-			}
-		}
+		doc := q.documentScores(&pi, &sum, &v)
 		if d.retain != nil {
 			d.retain.document = doc
 		}
@@ -188,4 +167,35 @@ func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, vie
 		}
 	}
 	return v, need
+}
+
+// documentScores combines committed registers. Neither ranking nor a
+// delayed projection can request a new classification of the field.
+func (q *vectorFrame) documentScores(in *primitiveInput, sum *segmentSummary, v *PVec2x) documentScores {
+	st, cv, act := in.stats, in.cv, in.actions
+	n := st.BytesTotal
+	var doc documentScores
+	if q.wantsDocument(sum) {
+		score := func(t ragel.TrackKind, key ragel.RegID) float32 { return float32(act.Register(t, key)) * .01 }
+		if st.Freq[0] == 0 && n >= 4 {
+			doc.regex = score(ragel.TrackRaw, in.regs.regexRuleScore)
+		}
+		if doc.regex == 0 && q.decoded && cv.urlEncBytes >= 3 && st.NormLen >= 4 {
+			doc.regex = score(ragel.TrackDecoded, in.regs.regexRuleScore)
+		}
+		if doc.regex < .8 && q.mayUseConfig(in.ids, v) {
+			if q.act.cleanSystemd {
+				doc.log = .94
+			} else {
+				if st.Freq[0] == 0 && n >= 24 {
+					doc.log = score(ragel.TrackRaw, in.regs.cfgLogScore)
+				}
+				if doc.log == 0 && q.decoded && cv.urlEncBytes >= 3 && st.NormLen >= 24 {
+					doc.log = score(ragel.TrackDecoded, in.regs.cfgLogScore)
+				}
+			}
+		}
+	}
+
+	return doc
 }

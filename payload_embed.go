@@ -217,42 +217,8 @@ func projectScannedSegment(
 		collectSegmentWitness(&ws.witness, seg, ws.sc, &eng.flags, wire)
 		q.consumeWitness(&ws.witness, v2, outSum, st)
 	}
-	var doc documentScores
-	if q.wantsDocument(outSum) {
-		doc = ws.collectDocumentEvidence(&q, &eng.flags, &eng.ids, seg, v2)
-	}
+	doc := q.documentScores(&pi, outSum, v2)
 	return q.finish(&pi, &eng.slots, doc, outSum, v2, nil)
-}
-
-func (ws *embedWorkspace) collectDocumentEvidence(q *vectorFrame, flags *payloadFlagIDs, ids *payloadChainIDs, morphSrc []byte, v2 *PVec2x) documentScores {
-	st := &ws.sc.Stats
-	n := len(morphSrc)
-	decViewActive := q.decoded
-	var normView []byte
-	if decViewActive {
-		normView = ws.sc.NormBytes()
-	}
-	var regexRuleScore, cfgLogScore float32
-	if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && trackRegexDocument(ws.sc, st, false, morphSrc) {
-		regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
-	}
-	if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && trackRegexDocument(ws.sc, st, true, normView) {
-		regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
-	}
-	if regexRuleScore < .8 && q.mayUseConfig(ids, v2) {
-		if q.act.cleanSystemd {
-			cfgLogScore = .94
-		} else {
-			if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && possibleTrackLog(ws.sc, false, morphSrc, flags.logEscapedSpace) {
-				cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
-			}
-			if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && possibleTrackLog(ws.sc, true, normView, flags.logEscapedSpace) {
-				cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
-			}
-		}
-	}
-
-	return documentScores{regexRuleScore, cfgLogScore}
 }
 
 var nonScalarBytes = func() [4]uint64 {
@@ -468,83 +434,8 @@ var (
 	slashSyntax = ragel.BuildByteSetMask("^[$*+?{|")
 )
 
-func trackRegexDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte) bool {
-	trim, mask := &st.RawTrim, &st.RawByteMask
-	if decoded {
-		trim, mask = &st.NormTrim, &st.NormByteMask
-	}
-	active := mask
-	if decoded && !st.HasDecoded {
-		active = &st.RawByteMask
-	}
-	need := regexDemand(len(data), trim, mask, active)
-	if need == 0 || need == docLex {
-		return need == docLex
-	}
-	return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
-}
-
 func possibleSpaceOverflowStats(n, maxWSRun int) bool {
 	return n > configLogByteLimit+configPendingSpace || maxWSRun > configPendingSpace
-}
-
-// A run of 65 whitespace bytes contains a complete four-byte probe
-// starting at a multiple of 62, even when the run begins just after a
-// probe. A hit only enables the full lexer, which resolves the actual gap.
-func possibleSpaceOverflow(data []byte) bool {
-	// Keep lookahead bounded by the raw lexer budget. Oversize
-	// documents may still contain a short block after trimming.
-	if len(data) > configLogByteLimit+configPendingSpace {
-		return true
-	}
-	const stride = configPendingSpace + 1 - 3
-	for i := 0; i <= len(data)-4; i += stride {
-		if trimWSLUT[data[i]] && trimWSLUT[data[i+1]] && trimWSLUT[data[i+2]] && trimWSLUT[data[i+3]] {
-			return true
-		}
-	}
-	return false
-}
-
-func possibleTrackLog(sc *ragel.Scratch, decoded bool, data []byte, escapedWS ragel.FlagID) bool {
-	tr := ragel.TrackRaw
-	if decoded {
-		tr = ragel.TrackDecoded
-	}
-	return trackLogDocument(sc, &sc.Stats, decoded, data, sc.TrackHasFlag(tr, escapedWS))
-}
-
-func trackLogDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
-	trim, mask, spaces, maxWS := &st.RawTrim, &st.RawByteMask, st.Spaces, st.RawMaxWSRun
-	hasStats := st.BytesTotal > 0
-	if decoded {
-		trim, mask, spaces, maxWS = &st.NormTrim, &st.NormByteMask, st.NormSpaces, st.NormMaxWSRun
-		hasStats = st.HasDecoded && st.NormLen > 0
-	}
-	need := logDemand(len(data), spaces, trim, mask, escapedSpace)
-	gapHit := false
-	if need&docGap != 0 {
-		if hasStats {
-			gapHit = possibleSpaceOverflowStats(len(data), maxWS)
-		} else {
-			gapHit = possibleSpaceOverflow(data)
-		}
-	}
-	if need == docLex || gapHit {
-		return true
-	}
-	if need&^docGap == 0 {
-		return false
-	}
-	line := data[trim.FirstNonWS:]
-	switch need &^ docGap {
-	case docDate:
-		return line[4] == '-' && line[7] == '-' && line[13] == ':' && line[16] == ':'
-	case docTime, docLevel:
-		return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
-	default:
-		return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
-	}
 }
 
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression
@@ -553,11 +444,7 @@ func IsBenignRegexOrRulePayload(s string) bool {
 	if len(s) < 4 {
 		return false
 	}
-	eng := getRulesEngine()
-	ws := eng.acquireWorkspace()
-	ok := ws.regexDefEval.evalString(s) >= 80
-	eng.releaseWorkspace(ws)
-	return ok
+	return (regexDefTrackState{}).evalString(s) >= 80
 }
 
 // IsBenignConfigOrLogBlock reports whether s is a clean, non-threat configuration block
@@ -566,11 +453,7 @@ func IsBenignConfigOrLogBlock(s string) bool {
 	if len(s) < 24 {
 		return false
 	}
-	eng := getRulesEngine()
-	ws := eng.acquireWorkspace()
-	ok := ws.cfgLogEval.evalString(s) >= 80
-	eng.releaseWorkspace(ws)
-	return ok
+	return (configLogTrackState{}).evalString(s) >= 80
 }
 
 var (
