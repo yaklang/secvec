@@ -12,6 +12,10 @@ func (m *Model) predictBatchViaC(_ []PVec2x, _ []Prediction, _ []byte, _ []uintp
 	panic("cgo inference unavailable")
 }
 
+func (m *Model) predictKeyBatch(_ []PVec2x, _ []Prediction, _ [][]uint16) {
+	panic("cgo inference unavailable")
+}
+
 type cFastVerdict struct {
 	maxSim          float32
 	maxProtoClass   int

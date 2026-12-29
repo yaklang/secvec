@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -562,18 +561,20 @@ type httpScreenWorkspace struct {
 	out, scores []Prediction
 	active      []int
 	vectors     []PVec2x
-	payload     []byte
-	ends        []uintptr
+	columns     fieldKeyRows
+	ordered     [][]uint16
 }
 
 var httpScreenPool = sync.Pool{New: func() any { return new(httpScreenWorkspace) }}
 
 func (w *httpScreenWorkspace) release() {
-	if cap(w.out) > 256 || cap(w.payload) > 1<<20 {
+	if cap(w.out) > 256 || cap(w.columns.arena) > 1<<19 {
 		return
 	}
 	clear(w.out)
 	clear(w.scores)
+	clear(w.ordered)
+	w.columns.reset(0)
 	httpScreenPool.Put(w)
 }
 
@@ -592,6 +593,7 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 	}
 	w := httpScreenPool.Get().(*httpScreenWorkspace)
 	n := len(params)
+	w.columns.reset(n)
 	w.out = slices.Grow(w.out[:0], n)[:n]
 	w.scores = slices.Grow(w.scores[:0], n)[:n]
 	w.active = slices.Grow(w.active[:0], n)
@@ -618,14 +620,13 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 				_, builtin := ms.Model.lexical.(*quantizedLexical)
 				batchModel = builtin && ms.Model.canFuseFastVerdicts()
 				if batchModel {
-					// Pass disjoint Go strings to C through one pointer-free,
-					// reusable byte arena. Empty slots retain vector calibration.
-					w.payload, w.ends = w.payload[:0], w.ends[:0]
-					for _, i := range active {
-						w.payload = append(w.payload, params[i].Value...)
-						w.ends = append(w.ends, uintptr(len(w.payload)))
+					// Send only the keys for the current survivors. The
+					// original slot indexes survive stage compaction.
+					w.ordered = slices.Grow(w.ordered[:0], n)[:n]
+					for j, i := range active {
+						w.ordered[j] = w.columns.acquire(i, params[i].Value)
 					}
-					ms.Model.predictBatchViaC(vectors, scores, w.payload, w.ends)
+					ms.Model.predictKeyBatch(vectors, scores, w.ordered[:len(active)])
 				}
 			}
 		}
@@ -637,7 +638,10 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 				v = scores[j]
 				stop = ms.fastStop(vectors[j][:], v)
 			} else if isModel {
-				v, stop = ms.evaluateSliceCore(vectors[j][:], ms.Model.httpParamBytes(params[i].Value), false)
+				var signal lexicalSignal
+				ordered := ms.Model.usesOrderedKeys()
+				keys, ext := w.columns.observation(i, params[i].Value, ordered, !ordered, &signal)
+				v, stop = ms.evaluateAcquired(vectors[j][:], keys, ext, false)
 			} else {
 				v, stop = (FastScalarGate{}).EvaluateSliceFast(vectors[j][:])
 			}
@@ -662,15 +666,6 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 		}
 	}
 	return w
-}
-
-// A custom projector may retain or modify its input. Only pass immutable
-// string storage to the built-in read-only projector.
-func (m *Model) httpParamBytes(value string) []byte {
-	if _, ok := m.lexical.(*quantizedLexical); ok {
-		return unsafe.Slice(unsafe.StringData(value), len(value))
-	}
-	return []byte(value)
 }
 
 // A custom projector needs owned input, even in a mixed chain. Leave
@@ -707,20 +702,28 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 	rep := FlowAnalysisReport{Dissection: fd}
 
 	if e.PayloadChain != nil {
-		lexicalModel, builtIn := e.PayloadChain.httpLexicalModel()
-		paramBytes := func(p *ParamSlot) []byte {
-			if lexicalModel != nil {
-				return lexicalModel.httpParamBytes(p.Value)
-			}
-			return nil
-		}
-		rich := func(p *ParamSlot) Prediction { return e.PayloadChain.runSlice(p.Vec2x[:], paramBytes(p)).Final }
+		_, builtIn := e.PayloadChain.httpLexicalModel()
+		ordered, custom := e.PayloadChain.headDemand()
 		var bestAtk, bestBenignFast, bestEvalFast Prediction
 		bestBenignIdx, bestEvalIdx := -1, -1
 		hasAtk := false
 		batch := e.PayloadChain.screenHTTPParams(fd.Params)
+		var local fieldKeyRows
+		columns := &local
 		if batch != nil {
 			defer batch.release()
+			columns = &batch.columns
+		} else if ordered {
+			local.reset(len(fd.Params))
+		}
+		score := func(i int, rich bool) Prediction {
+			p := &fd.Params[i]
+			var signal lexicalSignal
+			keys, ext := columns.observation(i, p.Value, ordered, custom, &signal)
+			if rich {
+				return e.PayloadChain.runAcquired(p.Vec2x[:], keys, ext).Final
+			}
+			return e.PayloadChain.runAcquiredFast(p.Vec2x[:], keys, ext)
 		}
 		var metadata httpMetadata
 		mark := func(idx int, decision httpFieldDecision) {
@@ -739,7 +742,7 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 			if batch != nil {
 				verdict = batch.out[idx]
 			} else {
-				verdict = e.PayloadChain.runSliceFast(p.Vec2x[:], paramBytes(p))
+				verdict = score(idx, false)
 			}
 			// Resolve typed HTTP values before ranking, so a rejected hit
 			// cannot reappear as the fallback TopPayload on a single field.
@@ -767,7 +770,7 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 					mark(idx, fieldExcluded)
 					continue
 				}
-				fullVerdict := rich(p)
+				fullVerdict := score(idx, true)
 				mark(idx, fieldHit)
 				rep.ParamHits = append(rep.ParamHits, ParamHit{
 					Location: p.Location,
@@ -789,9 +792,9 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 		if hasAtk {
 			rep.TopPayload = bestAtk
 		} else if bestBenignIdx >= 0 {
-			rep.TopPayload = rich(&fd.Params[bestBenignIdx])
+			rep.TopPayload = score(bestBenignIdx, true)
 		} else if bestEvalIdx >= 0 {
-			rep.TopPayload = rich(&fd.Params[bestEvalIdx])
+			rep.TopPayload = score(bestEvalIdx, true)
 		} else if metadata.found {
 			meta := LookupClassMeta(ClassBenignStructured)
 			rep.TopPayload = Prediction{

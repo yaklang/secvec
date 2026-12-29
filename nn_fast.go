@@ -578,9 +578,9 @@ func (cm *cFastModel) runCFusedFastVerdict(rawIn []float32, D int, payload []byt
 	return cm.runCFusedObserved(rawIn, D, &signal, residual, nil, nil)
 }
 
-func loadOrderedKeys(dst *C.sv_key_row_t, src *vecplan.LexicalKeys) {
-	dst.count = C.int32_t(src.Count)
-	copy(unsafe.Slice((*uint16)(unsafe.Pointer(&dst.index[0])), len(dst.index)), src.Index[:src.Count])
+func loadOrderedKeys(dst *C.sv_key_row_t, src []uint16) {
+	dst.count = C.int32_t(len(src))
+	copy(unsafe.Slice((*uint16)(unsafe.Pointer(&dst.index[0])), len(dst.index)), src)
 }
 
 func (cm *cFastModel) runCFusedObserved(rawIn []float32, D int, signal *lexicalSignal, residual *[64]float32, trace *familyTrace, classes []ClassEntry) (cFastVerdict, bool) {
@@ -603,7 +603,7 @@ func (cm *cFastModel) runCFusedObserved(rawIn []float32, D int, signal *lexicalS
 		ctx = cm.vectorCtx
 	} else {
 		keys = &buf.keys[0]
-		loadOrderedKeys(keys, &signal.keys)
+		loadOrderedKeys(keys, signal.keys.Index[:signal.keys.Count])
 	}
 	// The heads-only log buffer is unused during a fused verdict.
 	var observed *C.double
@@ -640,17 +640,33 @@ func readCFastVerdict(m *C.sv_infer_out_t) cFastVerdict {
 	}
 }
 
-func vectorOnlyAt(ends []uintptr, i int) bool {
-	if len(ends) == 0 {
-		return true
-	}
-	if i == 0 {
-		return ends[0] == 0
-	}
-	return ends[i] == ends[i-1]
-}
-
+// Ordered key rows distinguish an empty field (nil) from a short,
+// non-empty field with no lexical triples (a non-nil zero-length row).
 func (m *Model) predictBatchViaC(vecs []PVec2x, out []Prediction, raw []byte, ends []uintptr) {
+	if len(ends) == 0 {
+		m.predictKeyBatch(vecs, out, nil)
+		return
+	}
+	// Adapter only for independently supplied public vector/spelling pairs.
+	// Keep input scratch bounded, even when the caller provides a large batch.
+	var rows [16][]uint16
+	var keys [16]vecplan.LexicalKeys
+	var at uintptr
+	for start := 0; start < len(vecs); {
+		end := min(start+len(rows), len(vecs))
+		for i, next := range ends[start:end] {
+			rows[i] = nil
+			if at != next {
+				keys[i].Collect(raw[at:next])
+				rows[i] = keys[i].Index[:keys[i].Count]
+			}
+			at = next
+		}
+		m.predictKeyBatch(vecs[start:end], out[start:end], rows[:end-start])
+		start = end
+	}
+}
+func (m *Model) predictKeyBatch(vecs []PVec2x, out []Prediction, ordered [][]uint16) {
 	if m.boundedSuppression && m.Space == SpacePayload {
 		evalD := m.effectiveDim()
 		needCopy := false
@@ -688,35 +704,27 @@ func (m *Model) predictBatchViaC(vecs []PVec2x, out []Prediction, raw []byte, en
 	for base := 0; base < len(vecs); {
 		width := len(vecs) - base
 		var rows *C.sv_key_row_t
-		if len(ends) != 0 {
+		if len(ordered) != 0 {
 			width = min(width, len(buf.keys))
 			rows = &buf.keys[0]
-			var f vecplan.LexicalKeys
-			for i := 0; i < width; i++ {
-				j := base + i
-				if vectorOnlyAt(ends, j) {
-					buf.keys[i].count = -1
-					continue
+			for i, row := range ordered[base : base+width] {
+				buf.keys[i].count = -1
+				if row != nil {
+					loadOrderedKeys(&buf.keys[i], row)
 				}
-				var start uintptr
-				if j > 0 {
-					start = ends[j-1]
-				}
-				f.Collect(raw[start:ends[j]])
-				loadOrderedKeys(&buf.keys[i], &f)
 			}
 		}
 		for first := 0; first < width; {
 			tie := int(C.sv_predict_2x_checked(m.cFast.ctx, buf.sc, (*C.float)(unsafe.Pointer(&vecs[base][0])),
 				C.size_t(first), C.size_t(width), &batch[base], m.cFast.vectorCtx, rows))
 			for i := base + first; i < base+tie; i++ {
-				out[i] = m.finishFastVerdict(vecs[i][:], D, readCFastVerdict(&batch[i]), vectorOnlyAt(ends, i))
+				out[i] = m.finishFastVerdict(vecs[i][:], D, readCFastVerdict(&batch[i]), len(ordered) == 0 || ordered[i] == nil)
 			}
 			if tie == width {
 				break
 			}
 			j := base + tie
-			vectorOnly := vectorOnlyAt(ends, j)
+			vectorOnly := len(ordered) == 0 || ordered[j] == nil
 			var residual [64]float32
 			if !vectorOnly {
 				residual = *(*[64]float32)(unsafe.Pointer(&buf.sc.dots[0]))

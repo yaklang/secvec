@@ -33,7 +33,7 @@ func TestLexicalDelivery(t *testing.T) {
 		"chain_columns.go":   {"evaluateAcquired"},
 		"payload_repeats.go": {"predict"},
 		"fact_entry.go":      {"CommitField"},
-		"nn_fast.go":         {"runCFusedObserved"},
+		"nn_fast.go":         {"runCFusedObserved", "predictKeyBatch"},
 	} {
 		fs := token.NewFileSet()
 		tree, err := parser.ParseFile(fs, "../"+file, nil, parser.SkipObjectResolution)
