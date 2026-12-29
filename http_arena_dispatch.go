@@ -261,8 +261,10 @@ func canSkipZeroSignalIslandOutput(w *HTTPRegionWorkspace, index int, out ragel.
 	if q&islandRequired != 0 {
 		return false
 	}
-	if q&islandTransfer != 0 && w.embed.islands.regionScope.HasTextTransferASCII(out) {
-		return false
+	if q&islandTransfer != 0 {
+		if candidate, ok := ragel.ReadPrintable(out.Facts(), ragel.RawView); !ok || candidate.Candidate {
+			return false
+		}
 	}
 	if q&(islandCommand|islandQualified) != 0 {
 		h := w.islandHeadOutput(index, ragel.TrackRaw, out)

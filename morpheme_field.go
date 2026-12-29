@@ -341,11 +341,13 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	urlValue := f.loc == LocQuery || m.container == httpForm
 	if gate.transfer && st.BytesTotal == width && st.HighBytes == 0 && st.Backslashes == 0 {
 		if st.URLEncBytes == 0 && !st.HasDecoded && st.RawByteMask[0]&(1<<'+'|1<<'/'|1<<'='|1<<'%') == 0 {
-			gate.transfer = w.embed.islands.regionScope.HasTextTransferASCII(out)
+			candidate, ok := ragel.ReadPrintable(out.Facts(), ragel.RawView)
+			gate.transfer = ok && candidate.Candidate
 		} else if urlValue && st.SingleLayerURL && st.HasDecoded &&
 			st.NormHighBytes == 0 && width <= 3*morpheme.MaxTransferToken {
-			if b, ok := w.fieldViews(m).textRegion(out, true); ok && len(b) == st.NormLen {
-				gate.transfer = morpheme.MayHaveTextTransferASCII(b)
+			if candidate, ok := ragel.ReadPrintable(out.Facts(), ragel.FormView); ok && candidate.Bytes == st.NormLen &&
+				candidate.Mask[0]&percentControls[0] == 0 && candidate.Mask[1]&percentControls[1] == 0 {
+				gate.transfer = candidate.Candidate
 				exactTransfer = gate.transfer && m.layers == 1 && !m.conflict && !m.residual && !m.broken &&
 					!m.truncated && m.invalidEscapes == 0 && st.URLEncBytes >= 3 && !st.QueryPlusDecoded
 			}

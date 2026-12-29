@@ -19,7 +19,10 @@ func (d DocumentTerms) Declare(b *ragel.Builder, lexicon *ragel.LiteralMask, for
 	if err := b.ObservePercentMasks(form, sourceLimit, d.ActiveMarkup); err != nil {
 		return err
 	}
-	return b.ObserveJSONMasks(16384, lexicon, d.ServerConfig, d.UploadExcerpt, d.RuleDocument, d.Script, d.ProjectConfig, d.ActiveMarkup)
+	if err := b.ObserveJSONMasks(16384, lexicon, d.ServerConfig, d.UploadExcerpt, d.RuleDocument, d.Script, d.ProjectConfig, d.ActiveMarkup); err != nil {
+		return err
+	}
+	return b.ObservePrintableTokens(ragel.RawView, ragel.FormView, ragel.JSONView)
 }
 
 func Documents() DocumentTerms {

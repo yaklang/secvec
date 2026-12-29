@@ -72,16 +72,7 @@ func hexTransferSize(n int, first byte) bool {
 // terminated, quote-bound relation with a matching learned family may be
 // reported. It can never be an HTTP blocking witness.
 func (trace *familyTrace) transferDecision(w *morpheme.Workspace, end uint32) (d islandDecision) {
-	b, kind := w.TextTransfer()
-	if kind == 0 || len(b) == 0 || uint32(len(b)) >= end {
-		return d
-	}
-	var buf [morpheme.MaxTransferToken / 4 * 3]byte
-	n := copy(buf[:], b)
-	cfg := morpheme.DefaultConfig()
-	cfg.EnableDerivedView = false
-	w.Scan(buf[:n], cfg)
-	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+	if !w.ReduceTextTransfer(end) {
 		return d
 	}
 	if seen, _ := w.DocumentFences(); seen {
