@@ -1,10 +1,8 @@
 package secvec
 
 import (
-	"unicode"
-	"unicode/utf8"
-
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Anchor to the original field. An encoded example, a bare script
@@ -41,25 +39,14 @@ func (m *docContextModule) scriptElement(b *ragel.Builder) {
 
 // A trailing word should not dilute the morphology of a complete script.
 // Keep the full field when the suffix might have independent syntax.
-func scriptElementEnd(sc *ragel.Scratch, e *payloadRulesEngine, raw []byte) int {
-	n := int(sc.TrackReg(ragel.TrackRaw, e.regs.scriptEnd))
-	if n <= 0 || n > len(raw) || len(raw) > defaultTargetSegmentBytes || sc.Stats.HasFences {
+func scriptElementEnd(acts ragel.ActionFacts, tr ragel.TrackKind, reg ragel.RegID, width int, fenced bool) int {
+	n := int(acts.Register(ragel.TrackRaw, reg))
+	if n <= 0 || n > width || width > defaultTargetSegmentBytes || fenced {
 		return 0
 	}
-	for tail := raw[n:]; len(tail) > 0; {
-		c := tail[0]
-		if c < utf8.RuneSelf {
-			if !isWordByte(c) && c != ' ' && c != '\t' && c != '.' && c != ',' && c != '!' && c != '?' && c != '-' {
-				return 0
-			}
-			tail = tail[1:]
-		} else {
-			r, size := utf8.DecodeRune(tail)
-			if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
-				return 0
-			}
-			tail = tail[size:]
-		}
+	tail, ok := acts.TrailingClass(vecplan.ElementTail(), tr)
+	if !ok || !tail.Accepts(n) {
+		return 0
 	}
 	return n
 }
@@ -72,7 +59,7 @@ func (s *payloadStream) locateScript(r *PayloadDetection) {
 		!behaviorScalar(&s.vector) || s.vector[DimPrimXSSTagDOM] < .8 {
 		return
 	}
-	if n := scriptElementEnd(s.ws.sc, s.engine, s.raw); n != 0 {
+	if n := scriptElementEnd(s.actions.Results(), ragel.TrackRaw, s.engine.regs.scriptEnd, s.offset, s.ws.sc.Stats.HasFences); n != 0 {
 		r.Alert, r.Review, r.Family = true, false, ClassXSS
 		r.Risk, r.Source = 1, PayloadFromBehavior
 		r.Evidence = PayloadMatch{ByteEnd: n, Localized: true, DominantChain: "script_element"}

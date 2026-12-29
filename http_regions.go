@@ -1012,14 +1012,8 @@ func (w *HTTPRegionWorkspace) windowRefocus(out ragel.RegionOutput) (relFrom, re
 	}
 	sum := &draft.summary
 	if !sum.inCodeFence && !st.HasFences && st.RawTrim.FirstByte == '<' {
-		if end := int(acts.Register(ragel.TrackRaw, e.regs.scriptEnd)); end > 0 && end < n {
-			if sr := (ragel.SpanRelationQuery{
-				Kind:     ragel.SpanRelScriptTail,
-				Offset:   end,
-				MaxWidth: defaultTargetSegmentBytes,
-			}).EvalOn(out, ragel.TrackRaw); sr.Matched && sr.End > 0 && sr.End < n {
-				relFrom, relTo, minWidth, tighten, ok = 0, sr.End, 1, false, true
-			}
+		if end := scriptElementEnd(acts, ragel.TrackRaw, e.regs.scriptEnd, n, false); end > 0 && end < n {
+			relFrom, relTo, minWidth, tighten, ok = 0, end, 1, false, true
 		}
 	}
 	if !ok && sum.unfencedAtkScore >= 0.72 && sum.needleRelFrom >= 0 && sum.needleRelTo > sum.needleRelFrom {
@@ -1067,6 +1061,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 	lazySpec := w.delaySpectrum && !featureplan.Eager && w.audit.contentMin() == 0 && w.content.mode == ContentOff &&
 		w.semantic == nil && w.structure == nil
 	opts := ragel.StreamOptions{
+		Trailing:              vecplan.ElementTail(),
 		ContentMinBytes:       w.audit.contentMin(),
 		CollectChainPositions: w.context.screen,
 		CompactLargeOffsets:   w.budget.bulkField > 0,

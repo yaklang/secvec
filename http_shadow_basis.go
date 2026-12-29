@@ -24,7 +24,7 @@ const (
 
 // Consume existing events while the lane is live. Never search another
 // track for a boundary missing from this one.
-func behaviorBasis(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.StreamStats, e *payloadRulesEngine, tr ragel.TrackKind, kind HTTPBehavior, loc ParamLocation) HTTPBehaviorBasis {
+func behaviorBasis(acts ragel.ActionFacts, st *ragel.StreamStats, e *payloadRulesEngine, tr ragel.TrackKind, kind HTTPBehavior, loc ParamLocation) HTTPBehaviorBasis {
 	if st.HasFences || acts.FenceTransitions(tr) != 0 ||
 		tr == ragel.TrackDecoded && (st.QueryPlusDecoded || loc == LocCookie) {
 		return HTTPBasisUnknown
@@ -45,11 +45,7 @@ func behaviorBasis(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.Str
 			return HTTPBasisPredicate
 		}
 		if acts.Chain(tr, e.ids.sqlTimeBlind).Unfenced > 0 && acts.Chain(tr, e.ids.sqlTimeDirect).Unfenced > 0 &&
-			(ragel.SpanRelationQuery{
-				Kind:   ragel.SpanRelLinkedCall,
-				ChainA: e.ids.sqlTimeBlind,
-				ChainB: e.ids.sqlTimeDirect,
-			}).EvalOn(out, tr).Matched {
+			wholeLinkedCall(acts, tr, st, e.ids.sqlTimeBlind, e.ids.sqlTimeDirect) {
 			return HTTPBasisLinkedCall
 		}
 	case HTTPBehaviorCommand:
@@ -141,4 +137,19 @@ func argumentSupport(a *argumentState, mapped bool, kind HTTPBehavior, loc Param
 		return HTTPBasisUnknown
 	}
 	return HTTPBasisArgument
+}
+
+// wholeLinkedCall relates two committed spans on the same spelling.
+// Trimming and positions must both use that track's coordinates.
+func wholeLinkedCall(acts ragel.ActionFacts, tr ragel.TrackKind, st *ragel.StreamStats, outer, inner ragel.ChainID) bool {
+	n, t := st.BytesTotal, st.RawTrim
+	if tr == ragel.TrackDecoded {
+		if !st.HasDecoded {
+			return false
+		}
+		n, t = st.NormLen, st.NormTrim
+	}
+	a, z := acts.UnfencedSpan(tr, outer)
+	c, d := acts.UnfencedSpan(tr, inner)
+	return n > 0 && a >= 0 && a < c && z == d && int(z) <= n && int(a) == t.LeadWS && int(z) == n-t.TrailWS
 }

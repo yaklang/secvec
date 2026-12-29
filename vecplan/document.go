@@ -43,6 +43,22 @@ func FocusWindow() ragel.WindowGate {
 	return ragel.WindowGate{MinWidth: 97, FullWidth: 361, Runs: windowRuns}
 }
 
+func elementPrefix(end ragel.RegID) *ragel.WindowPrefix {
+	return &ragel.WindowPrefix{End: end, MaxInput: 2048, Initial: "<", TailASCII: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ \t.,!?-", Letters: true, Numbers: true}
+}
+
+var elementTail = func() *ragel.TrailingClass {
+	p, err := ragel.CompileTrailingClass(*elementPrefix(0))
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+// ElementTail shares the local-window alphabet with whole-field decisions.
+// A decoded track uses its own boundary and width, but the raw anchor.
+func ElementTail() *ragel.TrailingClass { return elementTail }
+
 // LocalWindow declares independent boundaries for per-fragment morphology.
 // The whole field retains its own chain ordering and canonical statistics.
 func LocalWindow(end ragel.RegID) *ragel.FlowWindowSpec {
@@ -50,7 +66,7 @@ func LocalWindow(end ragel.RegID) *ragel.FlowWindowSpec {
 		MinOutput: 8, MaxOutput: 512, DefaultBefore: 28, DefaultAfter: 44, LookBack: 96, LookAhead: 128,
 		MaxSpan: 256, RepeatedSpan: 80, Keep: 160, BoundaryRun: 8,
 		Stops: "\r\n", GroupGap: "\n\n", PairLead: ':', PairTail: "\" ", RightQuote: '"', RightFollowers: ",}]", Escape: '\\', UTF8: true,
-		Prefix:         &ragel.WindowPrefix{End: end, MaxInput: 2048, Initial: "<", TailASCII: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ \t.,!?-", Letters: true, Numbers: true},
+		Prefix:         elementPrefix(end),
 		MaxDecodeBytes: 8192,
 	}
 }

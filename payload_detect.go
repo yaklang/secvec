@@ -240,7 +240,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			if !result.Alert || !result.Evidence.Localized || result.Family == ClassSSTI || result.Family == ClassCRLF || result.Family == ClassCMDi {
 				s.locateScalarOperation(&result)
 			}
-			if raw[0] == '<' && (!result.Alert || result.Family == ClassXSS || result.Family == ClassPromptInjection) {
+			if !result.Alert || result.Family == ClassXSS || result.Family == ClassPromptInjection {
 				s.locateScript(&result)
 			}
 			s.locateMarkupRegion(&result)
@@ -371,6 +371,7 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 	}
 	e, ws := s.engine, s.ws
 	opts := summaryStreamOptions(e, len(b))
+	opts.Trailing = vecplan.ElementTail()
 	if s.checkMargins && b[0] == s.raw[0] && b[len(b)-1] == s.raw[0] {
 		opts.EnableSyntaxWindow = true
 	}

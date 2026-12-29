@@ -282,7 +282,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, out ragel.RegionOu
 			return
 		}
 		if kind != 0 {
-			basis := behaviorBasis(out, acts, st, w.engine, tr, kind, f.loc)
+			basis := behaviorBasis(acts, st, w.engine, tr, kind, f.loc)
 			tier := httpBehaviorTier(kind, basis)
 			if tier > w.context.evidenceTier {
 				w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
@@ -1710,15 +1710,7 @@ func (w *HTTPRegionWorkspace) fieldBehaviorOutput(out ragel.RegionOutput, st *ra
 		var yes bool
 		switch q {
 		case questionElement:
-			if !st.HasFences {
-				if end := int(acts.Register(ragel.TrackRaw, e.regs.scriptEnd)); end > 0 && end <= width {
-					yes = (ragel.SpanRelationQuery{
-						Kind:     ragel.SpanRelScriptTail,
-						Offset:   end,
-						MaxWidth: defaultTargetSegmentBytes,
-					}).EvalOn(out, tr).Matched
-				}
-			}
+			yes = scriptElementEnd(acts, tr, e.regs.scriptEnd, width, st.HasFences) > 0
 		case questionComment:
 			yes = width <= maxNumericView && mask[0]&(1<<'*') != 0 && firstByte == '/' && outCommentSQLPath(out, tr)
 		case questionPacked:
