@@ -518,6 +518,7 @@ type FlowWorkspace struct {
 
 type httpFlowScratch struct {
 	cookieNames  ragel.CookieNames
+	cookieBatch  ragel.CookieBatch
 	seenHdrNames [48][]byte
 	request      requestScan
 	response     httpScanScratch
@@ -846,7 +847,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 
 		seenHdrNames := &sc.seenHdrNames
-		cookies := pBatch.cookieGrammar().CookieHeaders()
+		cookies := &sc.cookieBatch
+		cookies.ResetCookieHeaders(pBatch.cookieGrammar())
 		var kLowStack [48]byte
 		var field ragel.HeaderLine
 		var control ragel.HTTPControl
@@ -884,12 +886,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			curReqHeaderID = 0
 			block := remLines
 			var ln, kLow []byte
-			ln, remLines, kLow = requestHead.OpenHeader(remLines, kLowStack[:], wireSketch, &field, &control, &cookies)
+			ln, remLines, kLow = requestHead.OpenHeader(remLines, kLowStack[:], wireSketch, &field, &control, cookies)
 			var orphanHdrInject bool
 			streamingCookie := cookies.InHeader()
 			if streamingCookie {
-				_, orphanHdrInject = consumeCookiePairs(block[field.Delimiter+1:], rawReq, reqStr, pBatch, 24, &sc.cookieNames, &cookies)
-				ln, remLines = requestHead.CloseCookie(block, &field, &cookies)
+				_, orphanHdrInject = consumeCookiePairs(block[field.Delimiter+1:], rawReq, reqStr, pBatch, 24, &sc.cookieNames, cookies)
+				ln, remLines = requestHead.CloseCookie(block, &field, cookies)
 			}
 			if len(ln) == 0 {
 				if len(block)-len(remLines) > 2 && requestHead.MixedContinuation(remLines) {
