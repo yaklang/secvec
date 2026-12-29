@@ -75,19 +75,25 @@ func (p *ContentViews) captureNormalized(e *payloadRulesEngine, sc *ragel.Scratc
 }
 
 func (p *ContentViews) captureNormalizedWithFacts(e *payloadRulesEngine, acts ragel.ActionFacts, s *ragel.StreamStats, limit int) {
+	if p.beginNormalized(s, limit) {
+		p.Normalized = projectNormalizedWithFacts(e, s, acts)
+	}
+}
+
+func (p *ContentViews) beginNormalized(s *ragel.StreamStats, limit int) bool {
 	if s == nil {
-		return
+		return false
 	}
 	p.Incomplete = s.BytesTotal > limit
 	if !s.HasDecoded || p.Incomplete {
-		return
+		return false
 	}
 	p.Layers = s.NestedLayers
 	if s.NormLen == 0 {
-		return
+		return false
 	}
 	p.NormalizedBytes = s.NormLen
-	p.Normalized = projectNormalizedWithFacts(e, s, acts)
+	return true
 }
 
 var normalizedPresence = func() (m [11][2]uint64) {
@@ -114,6 +120,12 @@ func projectNormalized(e *payloadRulesEngine, sc *ragel.Scratch) NormalizedConte
 }
 
 func projectNormalizedWithFacts(e *payloadRulesEngine, s *ragel.StreamStats, acts ragel.ActionFacts) (v NormalizedContentVector) {
+	var lex [16]float32
+	contentLexical(&lex, &e.slots, &e.flags, acts, ragel.TrackDecoded)
+	return projectNormalizedCounts(s, &lex)
+}
+
+func projectNormalizedCounts(s *ragel.StreamStats, lex *[16]float32) (v NormalizedContentVector) {
 	n := s.NormLen
 	inv := 1 / float32(n)
 	v[0] = float32(contentLog(n+1) / 32)
@@ -122,7 +134,7 @@ func projectNormalizedWithFacts(e *payloadRulesEngine, s *ragel.StreamStats, act
 	v[3] = float32(s.NormDigits) * inv
 	v[4] = float32(s.NormSpaces) * inv
 	v[5] = float32(s.NormNewlines) * inv
-	contentLexical((*[16]float32)(v[6:22]), e, acts, ragel.TrackDecoded)
+	copy(v[6:22], lex[:])
 	v[22] = float32(s.NormSymbols) * inv
 	v[23] = float32(s.NormSlashes) * inv
 	v[24] = float32(s.NormHighBytes) * inv

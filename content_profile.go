@@ -71,47 +71,51 @@ func describeContentWithFacts(e *payloadRulesEngine, st *ragel.StreamStats, acts
 	p.Mode = mode
 	p.Bytes = st.BytesTotal
 	p.Vector = vec
-	f := &e.flags
+	p.Shape = measureContentShape(&e.flags, st, acts)
+	return
+}
+
+func measureContentShape(f *payloadFlagIDs, st *ragel.StreamStats, acts ragel.ActionFacts) (shape ContentShape) {
 	for j, id := range [...]ragel.FlagID{
 		f.morphPureInt, f.morphCleanIdent, f.morphPureHex, f.morphStandardUUID, f.morphCleanEmail, f.morphCleanTimestamp,
 		f.cleanSingleSlashPath, f.uriSchemeHTTP, f.morphOuterJSON, f.morphJWTBody, f.morphTrailingDotJWT,
 	} {
 		if acts.Flag(ragel.TrackRaw, id) {
-			p.Shape |= 1 << j
+			shape |= 1 << j
 		}
 	}
 	if acts.Flag(ragel.TrackRaw, f.morphPureFloat) {
-		p.Shape |= ShapeNumber
+		shape |= ShapeNumber
 	}
 	if acts.Flag(ragel.TrackRaw, f.morphFormKV) {
-		p.Shape |= ShapeForm
+		shape |= ShapeForm
 	}
 	if acts.Flag(ragel.TrackRaw, f.clockMember) {
-		p.Shape |= ShapeTimestampMember
+		shape |= ShapeTimestampMember
 	}
 	if st.ValidUTF8 && acts.Flag(ragel.TrackRaw, f.quantityLabel) {
-		p.Shape |= ShapeQuantityLabel
+		shape |= ShapeQuantityLabel
 	}
 	if acts.Flag(ragel.TrackRaw, f.exportedProps) {
-		p.Shape |= ShapeExportedProperties
+		shape |= ShapeExportedProperties
 	}
 	if acts.Flag(ragel.TrackRaw, f.numberedTitles) {
-		p.Shape |= ShapeNumberedTitles
+		shape |= ShapeNumberedTitles
 	}
 	if acts.Flag(ragel.TrackRaw, f.facetFilter) {
-		p.Shape |= ShapeFacetFilter
+		shape |= ShapeFacetFilter
 	}
 	if acts.Flag(ragel.TrackRaw, f.entityRecord) {
-		p.Shape |= ShapeEntityRecord
+		shape |= ShapeEntityRecord
 	}
 	if acts.Flag(ragel.TrackRaw, f.descriptorLiteral) {
-		p.Shape |= ShapeDescriptorLiteral
+		shape |= ShapeDescriptorLiteral
 	}
 	if st.BytesTotal >= 16 && st.B64Chars == st.BytesTotal && st.Alphas > 0 && (st.Digits > 0 || st.Freq['='] != 0) {
-		p.Shape |= ShapeBase64
+		shape |= ShapeBase64
 	}
 	if !st.ValidUTF8 || st.Ctrls > 0 || st.NullBytes > 0 {
-		p.Shape |= ShapeOpaque
+		shape |= ShapeOpaque
 	}
 	return
 }

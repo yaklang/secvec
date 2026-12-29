@@ -329,9 +329,15 @@ func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte,
 const summaryDecodeBytes = 8192
 
 func summaryStreamOptions(eng *payloadRulesEngine, n int) ragel.StreamOptions {
-	skipSubs := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
-	if n > 512 {
-		skipSubs |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+	return summaryOptions(eng.subs, n)
+}
+
+const shortSummaryLimit = 512
+
+func summaryOptions(subs payloadSubIDs, n int) ragel.StreamOptions {
+	skipSubs := (uint64(1) << subs.regexDef) | (uint64(1) << subs.configLog)
+	if n > shortSummaryLimit {
+		skipSubs |= (uint64(1) << subs.uriRedir) | (uint64(1) << subs.shortShellTail)
 	}
 	return ragel.StreamOptions{
 		EnableInlineDecode:    true,
