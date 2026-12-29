@@ -10,7 +10,7 @@ import (
 func TestKernelCompatibility(t *testing.T) {
 	var w *core.Workspace = legacy.NewWorkspace()
 	var same *legacy.Workspace = w
-	if same != w || legacy.WorkspaceFixedBytes() != core.WorkspaceFixedBytes() || legacy.Version != "secvec.morpheme.v1" {
+	if same != w || legacy.WorkspaceFixedBytes() != core.WorkspaceFixedBytes() || legacy.Version != "morpheme.v1" {
 		t.Fatal("workspace or schema mismatch")
 	}
 	b := []byte("label(42, 'abc')")

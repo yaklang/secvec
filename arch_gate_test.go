@@ -15,13 +15,19 @@ import (
 // BOTH default and `-tags minirehs_regions` builds:
 //   - ZeroLegacyResurrection: bans retired legacy entry points, EOF tiers, and byte bridges.
 //   - ZeroRawByteBackdoor: bans any runtime TrackBytes() / RawInput() call across SecVec.
+//   - ZeroStdlibWrapperEscapeHatches: bans single-op ragel stdlib wrappers, locks counts
+//     on monitored ragel.* helpers, forbids single-pattern BytePatternPlan, and caps total
+//     compiled BytePatternPlan count via monotonic ratchet.
+//   - CompileTimeExemptionIntegrity: eliminates broad build*/compile*/register* prefix
+//     exemptions and proves via AST call-graph that every compile-time exempted helper has
+//     zero runtime callers.
 //   - ZeroRuntimeContainsAndRegexp: enforces zero regexp and zero runtime strings/bytes
-//     scans in all rules_*.go and HTTP hot-path core files, with strict monotonic ratchets
-//     on remaining Knife-3 legacy files.
+//     scans across all 19 core+extra APIs in zero-tolerance files, strict monotonic ratchets
+//     on legacy files, and per-file bytes.IndexByte/bytes.Equal locks on the 6 large protocol files.
 //   - ZeroRuntimeRuleSliceLoops: bans new runtime literal string-slice loops in rules_*.go
 //     and HTTP hot-path core files.
-//   - FileBloatGuard: caps http_compiled_plans.go line count.
-//   - SelfCheck: verifies scan coverage floor and forbids t.Skip in this gate.
+//   - FileBloatGuard: caps line counts of http_compiled_plans.go and large protocol files.
+//   - SelfCheck: verifies scan coverage floor, forbids t.Skip, and unit-tests G6 exemption rules.
 func TestArchGate(t *testing.T) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -33,12 +39,7 @@ func TestArchGate(t *testing.T) {
 	}
 
 	fset := token.NewFileSet()
-	type parsedFile struct {
-		name string
-		src  string
-		file *ast.File
-	}
-	var goFiles []parsedFile
+	var goFiles []secVecParsedFile
 	for _, ent := range entries {
 		if ent.IsDir() {
 			continue
@@ -55,8 +56,10 @@ func TestArchGate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
-		goFiles = append(goFiles, parsedFile{name: name, src: string(raw), file: f})
+		goFiles = append(goFiles, secVecParsedFile{name: name, src: string(raw), file: f})
 	}
+
+	ctIndex := buildSecVecCompileTimeIndex(goFiles)
 
 	t.Run("ZeroLegacyResurrection", func(t *testing.T) {
 		bannedIdents := map[string]bool{
@@ -158,42 +161,187 @@ func TestArchGate(t *testing.T) {
 			"EqualFoldASCII":       true,
 			"EqualFoldASCIIString": true,
 		}
+		// Monotonic call-count ratchet on monitored single-op ragel.* string/bytes
+		// helpers so no new single-call stdlib escape hatches can grow unchecked.
+		ragelHelperRatchet := map[string]int{
+			"FoldASCIIString":       6,
+			"AppendFoldASCII":       1,
+			"FoldUnicodeLowerBytes": 2,
+			"HasShiftedPrefix":      2,
+			"HasUTF8Replacement":    1,
+		}
+		ragelHelperCounts := map[string]int{}
+
+		// Monotonic ceiling on compiled BytePatternPlan instances (exact current AST
+		// count = 32: 19 direct ragel.CompileBytePatternPlan outside mustBytePatternPlan
+		// + 13 mustBytePatternPlan calls; strictly non-increasing).
+		const maxBytePatternPlans = 32
+		bytePatternPlanCount := 0
+
 		for _, pf := range goFiles {
+			// Forbid smuggling extra wrappers around ragel.CompileBytePatternPlan
+			// besides the single audited mustBytePatternPlan helper.
+			for _, decl := range pf.file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil || (fn.Recv == nil && fn.Name.Name == "mustBytePatternPlan") {
+					continue
+				}
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					if sel, ok := unwrapSecVecParen(call.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "CompileBytePatternPlan" {
+						if id, ok := unwrapSecVecParen(sel.X).(*ast.Ident); ok && id.Name == "ragel" {
+							t.Errorf("%s:%d: forbidden named wrapper/runtime function %s calling ragel.CompileBytePatternPlan; compile plans at package var-init or via mustBytePatternPlan",
+								pf.name, fset.Position(call.Pos()).Line, secVecFuncKey(fn))
+						}
+					}
+					return true
+				})
+			}
+
 			ast.Inspect(pf.file, func(n ast.Node) bool {
 				switch x := n.(type) {
 				case *ast.SelectorExpr:
-					if id, ok := unwrapSecVecParen(x.X).(*ast.Ident); ok && id.Name == "ragel" && bannedRagelWrappers[x.Sel.Name] {
-						t.Errorf("%s:%d: forbidden stdlib wrapper escape hatch ragel.%s; use real multi-pattern compiled plan or direct parsing",
-							pf.name, fset.Position(x.Pos()).Line, x.Sel.Name)
+					if id, ok := unwrapSecVecParen(x.X).(*ast.Ident); ok && id.Name == "ragel" {
+						if bannedRagelWrappers[x.Sel.Name] {
+							t.Errorf("%s:%d: forbidden stdlib wrapper escape hatch ragel.%s; use real multi-pattern compiled plan or direct parsing",
+								pf.name, fset.Position(x.Pos()).Line, x.Sel.Name)
+						}
+						if _, tracked := ragelHelperRatchet[x.Sel.Name]; tracked {
+							ragelHelperCounts[x.Sel.Name]++
+						}
 					}
 				case *ast.CallExpr:
-					if sel, ok := unwrapSecVecParen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "CompileBytePatternPlan" && len(x.Args) == 1 {
+					if sel, ok := unwrapSecVecParen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "CompileBytePatternPlan" {
 						if id, ok := unwrapSecVecParen(sel.X).(*ast.Ident); ok && id.Name == "ragel" {
-							if count, ok := literalBytePatternCount(x.Args[0]); ok && count < 2 {
-								t.Errorf("%s:%d: forbidden single-pattern BytePatternPlan (%d pattern); merge into a shared multi-pattern BytePatternPlan or DelimitedBlockPlan",
-									pf.name, fset.Position(x.Pos()).Line, count)
+							bytePatternPlanCount++
+							if len(x.Args) == 1 {
+								if count, ok := literalBytePatternCount(x.Args[0]); ok && count < 2 {
+									t.Errorf("%s:%d: forbidden single-pattern BytePatternPlan (%d pattern); merge into a shared multi-pattern BytePatternPlan or DelimitedBlockPlan",
+										pf.name, fset.Position(x.Pos()).Line, count)
+								}
 							}
 						}
-					} else if id, ok := unwrapSecVecParen(x.Fun).(*ast.Ident); ok && id.Name == "mustBytePatternPlan" && !x.Ellipsis.IsValid() && len(x.Args) < 2 {
-						t.Errorf("%s:%d: forbidden single-pattern mustBytePatternPlan (%d pattern); merge into a shared multi-pattern BytePatternPlan or DelimitedBlockPlan",
-							pf.name, fset.Position(x.Pos()).Line, len(x.Args))
+					} else if id, ok := unwrapSecVecParen(x.Fun).(*ast.Ident); ok && id.Name == "mustBytePatternPlan" {
+						bytePatternPlanCount++
+						if !x.Ellipsis.IsValid() && len(x.Args) < 2 {
+							t.Errorf("%s:%d: forbidden single-pattern mustBytePatternPlan (%d pattern); merge into a shared multi-pattern BytePatternPlan or DelimitedBlockPlan",
+								pf.name, fset.Position(x.Pos()).Line, len(x.Args))
+						}
 					}
 				}
 				return true
 			})
+		}
+
+		// Subtract the single internal CompileBytePatternPlan call inside mustBytePatternPlan.
+		if bytePatternPlanCount > 0 {
+			bytePatternPlanCount--
+		}
+		if bytePatternPlanCount > maxBytePatternPlans {
+			t.Errorf("compiled BytePatternPlan count = %d exceeds hard ceiling %d; merge related pattern plans instead of fragmenting imperative scans",
+				bytePatternPlanCount, maxBytePatternPlans)
+		} else if bytePatternPlanCount < maxBytePatternPlans {
+			t.Logf("ratchet tightening opportunity: maxBytePatternPlans %d -> %d", maxBytePatternPlans, bytePatternPlanCount)
+		}
+
+		for helper, limit := range ragelHelperRatchet {
+			got := ragelHelperCounts[helper]
+			if got > limit {
+				t.Errorf("monitored ragel.%s call count = %d exceeds ratchet ceiling %d", helper, got, limit)
+			} else if got < limit {
+				t.Logf("ratchet tightening opportunity: ragel.%s %d -> %d", helper, limit, got)
+			}
+		}
+	})
+
+	t.Run("CompileTimeExemptionIntegrity", func(t *testing.T) {
+		// Verify every explicitly whitelisted *ragel.Builder registration helper:
+		//   1. Exists and actually declares a *ragel.Builder parameter.
+		//   2. Is ONLY called by docContextModule.Register, exploitChainModule.Register,
+		//      or another whitelisted builder helper (strictly ZERO runtime callers!).
+		allowedBuilderCallers := map[string]bool{
+			"docContextModule.Register":   true,
+			"exploitChainModule.Register": true,
+		}
+		for k := range secVecCompileTimeBuilderWhitelist {
+			allowedBuilderCallers[k] = true
+		}
+		for k := range secVecCompileTimeBuilderWhitelist {
+			fn, exists := ctIndex.allFuncs[k]
+			if !exists {
+				t.Errorf("whitelisted compile-time builder helper %q does not exist; remove stale entry", k)
+				continue
+			}
+			if !hasRagelBuilderParam(fn) {
+				t.Errorf("whitelisted compile-time helper %q does not accept *ragel.Builder parameter", k)
+			}
+			for caller := range ctIndex.callersOf(k) {
+				if !allowedBuilderCallers[caller] {
+					t.Errorf("whitelisted compile-time helper %q is called from non-compile-time path %q", k, caller)
+				}
+			}
+		}
+		// Ensure the two Register(*ragel.Builder) methods are never invoked from runtime paths.
+		for _, regKey := range []string{"docContextModule.Register", "exploitChainModule.Register"} {
+			fn, exists := ctIndex.allFuncs[regKey]
+			if !exists || !hasRagelBuilderParam(fn) {
+				t.Errorf("expected %q to exist with *ragel.Builder parameter", regKey)
+			}
 		}
 	})
 
 	t.Run("ZeroRuntimeContainsAndRegexp", func(t *testing.T) {
 		// Zero regexp imports across ALL non-test Go files in SecVec.
 		legacyRegexpAllow := map[string]bool{}
-		// Monotonic ratchet for runtime strings/bytes search/fold/split ops on Knife-3 legacy files.
+		// Monotonic ratchet for core 9 runtime strings/bytes search/fold/split ops on legacy files.
 		// All rules_*.go and HTTP hot-path core files have an unconditional ceiling of 0.
-		// Batch 1 (18 files / 66 ops), Batch 2 (7 files / 166 ops), and W3-C (10 files / 89 ops)
-		// burned to 0; only http_flow.go (29) and http_json.go (1) remain (30 ops).
+		// corpus.go (11) surfaces after closing the broad Build* prefix exemption (G6).
 		legacyStrOpsRatchet := map[string]int{
+			"corpus.go":    11,
 			"http_flow.go": 29,
 			"http_json.go": 1,
+		}
+		// Monotonic ratchet for the 10 newly covered runtime strings/bytes ops
+		// (LastIndex, LastIndexByte, IndexAny, ContainsAny, ContainsRune,
+		// TrimPrefix, TrimSuffix, Replace, ReplaceAll, Fields).
+		// All zero-tolerance files and every unlisted file have an unconditional ceiling of 0.
+		legacyExtraStrOpsRatchet := map[string]int{
+			"byte_spans.go":                 1,
+			"chain.go":                      2,
+			"corpus.go":                     4,
+			"deser_classical.go":            10,
+			"ghostbits.go":                  1,
+			"http_argument_markup.go":       1,
+			"http_business_domain.go":       2,
+			"http_deobfuscate.go":           1,
+			"http_flow.go":                  1,
+			"http_obfuscated_param.go":      8,
+			"http_origin_message.go":        2,
+			"http_protocols.go":             3,
+			"http_screen.go":                2,
+			"http_target.go":                2,
+			"http_wire_integrity.go":        2,
+			"morpheme_http.go":              4,
+			"payload_callback.go":           1,
+			"payload_document_reference.go": 7,
+			"payload_plain_document.go":     1,
+			"sql_record.go":                 2,
+			"structural_field.go":           1,
+			"structural_interpretation.go":  1,
+			"transport_views.go":            1,
+		}
+		// Strict per-file ceilings on bytes.IndexByte and bytes.Equal in the 6 large
+		// protocol files to block bypassing string/bytes gates with imperative byte loops.
+		protocolByteLoopRatchet := map[string]struct{ indexByte, equal int }{
+			"deser_classical.go":       {indexByte: 51, equal: 6},
+			"http_protocols.go":        {indexByte: 39, equal: 10},
+			"http_obfuscated_param.go": {indexByte: 27, equal: 4},
+			"http_flow.go":             {indexByte: 9, equal: 2},
+			"http_deobfuscate.go":      {indexByte: 3, equal: 5},
+			"http_wire_integrity.go":   {indexByte: 11, equal: 1},
 		}
 
 		for _, pf := range goFiles {
@@ -211,10 +359,13 @@ func TestArchGate(t *testing.T) {
 				t.Logf("ratchet tightening opportunity: remove %s from legacyRegexpAllow", pf.name)
 			}
 
-			runtimeOps := 0
+			coreOps := 0
+			extraOps := 0
+			indexByteOps := 0
+			equalOps := 0
 			for _, decl := range pf.file.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Body == nil || isSecVecCompileTimeFunc(fn.Name.Name) {
+				if !ok || fn.Body == nil || ctIndex.isCompileTime(fn) {
 					continue
 				}
 				ast.Inspect(fn.Body, func(bn ast.Node) bool {
@@ -222,26 +373,61 @@ func TestArchGate(t *testing.T) {
 					if !ok {
 						return true
 					}
-					if isBannedStringBytesOp(call.Fun) {
-						runtimeOps++
+					if isCoreBannedStringBytesOp(call.Fun) {
+						coreOps++
 						if isSecVecZeroToleranceFile(pf.name) {
 							t.Errorf("%s:%d: forbidden runtime string/bytes scan in zero-tolerance file (%s)",
-								pf.name, fset.Position(call.Pos()).Line, fn.Name.Name)
+								pf.name, fset.Position(call.Pos()).Line, secVecFuncKey(fn))
+						}
+					} else if isExtraBannedStringBytesOp(call.Fun) {
+						extraOps++
+						if isSecVecZeroToleranceFile(pf.name) {
+							t.Errorf("%s:%d: forbidden runtime extra string/bytes op in zero-tolerance file (%s)",
+								pf.name, fset.Position(call.Pos()).Line, secVecFuncKey(fn))
+						}
+					} else if pkg, op := stringBytesOpName(call.Fun); pkg == "bytes" {
+						if op == "IndexByte" {
+							indexByteOps++
+						} else if op == "Equal" {
+							equalOps++
 						}
 					}
 					return true
 				})
 			}
 
+			if cap, tracked := protocolByteLoopRatchet[pf.name]; tracked {
+				if indexByteOps > cap.indexByte {
+					t.Errorf("%s: runtime bytes.IndexByte count = %d exceeds protocol ratchet ceiling %d",
+						pf.name, indexByteOps, cap.indexByte)
+				} else if indexByteOps < cap.indexByte {
+					t.Logf("ratchet tightening opportunity: %s bytes.IndexByte %d -> %d", pf.name, cap.indexByte, indexByteOps)
+				}
+				if equalOps > cap.equal {
+					t.Errorf("%s: runtime bytes.Equal count = %d exceeds protocol ratchet ceiling %d",
+						pf.name, equalOps, cap.equal)
+				} else if equalOps < cap.equal {
+					t.Logf("ratchet tightening opportunity: %s bytes.Equal %d -> %d", pf.name, cap.equal, equalOps)
+				}
+			}
+
 			if isSecVecZeroToleranceFile(pf.name) {
 				continue
 			}
 			limit, listed := legacyStrOpsRatchet[pf.name]
-			if runtimeOps > limit {
+			if coreOps > limit {
 				t.Errorf("%s: runtime string/bytes ops = %d exceeds ratchet ceiling %d",
-					pf.name, runtimeOps, limit)
-			} else if listed && runtimeOps < limit {
-				t.Logf("ratchet tightening opportunity: %s strOps %d -> %d", pf.name, limit, runtimeOps)
+					pf.name, coreOps, limit)
+			} else if listed && coreOps < limit {
+				t.Logf("ratchet tightening opportunity: %s strOps %d -> %d", pf.name, limit, coreOps)
+			}
+
+			extraLimit, extraListed := legacyExtraStrOpsRatchet[pf.name]
+			if extraOps > extraLimit {
+				t.Errorf("%s: runtime extra string/bytes ops = %d exceeds ratchet ceiling %d",
+					pf.name, extraOps, extraLimit)
+			} else if extraListed && extraOps < extraLimit {
+				t.Logf("ratchet tightening opportunity: %s extraStrOps %d -> %d", pf.name, extraLimit, extraOps)
 			}
 		}
 	})
@@ -257,7 +443,7 @@ func TestArchGate(t *testing.T) {
 			loops := 0
 			for _, decl := range pf.file.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Body == nil || isSecVecCompileTimeFunc(fn.Name.Name) {
+				if !ok || fn.Body == nil || ctIndex.isCompileTime(fn) {
 					continue
 				}
 				ast.Inspect(fn.Body, func(bn ast.Node) bool {
@@ -282,14 +468,28 @@ func TestArchGate(t *testing.T) {
 	})
 
 	t.Run("FileBloatGuard", func(t *testing.T) {
-		const maxCompiledPlansLines = 2920
+		const maxCompiledPlansLines = 2250
+		maxFileLines := map[string]int{
+			"http_compiled_plans.go":   maxCompiledPlansLines,
+			"deser_classical.go":       4600,
+			"http_flow.go":             3460,
+			"http_protocols.go":        1785,
+			"http_obfuscated_param.go": 1980,
+		}
+		seen := map[string]bool{}
 		for _, pf := range goFiles {
-			if pf.name == "http_compiled_plans.go" {
+			if capLines, ok := maxFileLines[pf.name]; ok {
+				seen[pf.name] = true
 				lines := strings.Count(pf.src, "\n") + 1
-				if lines > maxCompiledPlansLines {
-					t.Errorf("http_compiled_plans.go has %d lines (max %d); split or sink generic plans into Minirehs",
-						lines, maxCompiledPlansLines)
+				if lines > capLines {
+					t.Errorf("%s has %d lines (max %d); split or sink generic plans into Minirehs",
+						pf.name, lines, capLines)
 				}
+			}
+		}
+		for name := range maxFileLines {
+			if !seen[name] {
+				t.Errorf("FileBloatGuard expected %s to exist; update guard if file was renamed or removed", name)
 			}
 		}
 		goMod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
@@ -325,6 +525,36 @@ func TestArchGate(t *testing.T) {
 			}
 			return true
 		})
+
+		// Self-verify G6: a build*/compile*/register* function called on a runtime
+		// path or passed as a callback is NEVER exempted as compile-time.
+		synthSrc := `package secvec
+var p = compileReal()
+var cb = Plan{Fn: compileCallback}
+func compileReal() int { return 1 }
+func compileCallback() int { return 2 }
+func buildSneakyBypass() int { return 3 }
+func runtimeHot() int { return buildSneakyBypass() }
+`
+		sf, err := parser.ParseFile(fset, "synth.go", synthSrc, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sIdx := buildSecVecCompileTimeIndex([]secVecParsedFile{{name: "synth.go", src: synthSrc, file: sf}})
+		for _, tc := range []struct {
+			name string
+			want bool
+		}{
+			{"compileReal", true},
+			{"compileCallback", false},
+			{"buildSneakyBypass", false},
+			{"runtimeHot", false},
+		} {
+			fn := sIdx.allFuncs[tc.name]
+			if got := sIdx.isCompileTime(fn); got != tc.want {
+				t.Errorf("SelfCheck G6 isCompileTime(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		}
 	})
 }
 
@@ -350,16 +580,247 @@ func isSecVecZeroToleranceFile(name string) bool {
 	return false
 }
 
-func isSecVecCompileTimeFunc(name string) bool {
-	if name == "init" || name == "scalarLaunches" || name == "scalarPredicates" {
+type secVecParsedFile struct {
+	name string
+	src  string
+	file *ast.File
+}
+
+// Explicit whitelist of *ragel.Builder compile-time registration helpers whose
+// call sites are AST-verified to have strictly ZERO runtime callers.
+var secVecCompileTimeBuilderWhitelist = map[string]bool{
+	"docContextModule.scalarLaunches":   true,
+	"docContextModule.scalarPredicates": true,
+	"registerPayloadFlagsAndSlots":      true,
+	"registerPrivatePath":               true,
+}
+
+type secVecCompileTimeIndex struct {
+	allFuncs          map[string]*ast.FuncDecl
+	pkgFuncs          map[string]*ast.FuncDecl
+	directVarInitCall map[string]bool
+	nonDirectVarRef   map[string]bool
+	nonInitFuncRef    map[string]bool
+	funcCallers       map[string]map[string]bool
+	methodCallers     map[string]map[string]bool
+}
+
+func buildSecVecCompileTimeIndex(files []secVecParsedFile) *secVecCompileTimeIndex {
+	idx := &secVecCompileTimeIndex{
+		allFuncs:          map[string]*ast.FuncDecl{},
+		pkgFuncs:          map[string]*ast.FuncDecl{},
+		directVarInitCall: map[string]bool{},
+		nonDirectVarRef:   map[string]bool{},
+		nonInitFuncRef:    map[string]bool{},
+		funcCallers:       map[string]map[string]bool{},
+		methodCallers:     map[string]map[string]bool{},
+	}
+	for _, pf := range files {
+		for _, decl := range pf.file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			if fn.Recv == nil && fn.Name.Name == "init" {
+				continue
+			}
+			idx.allFuncs[secVecFuncKey(fn)] = fn
+			if fn.Recv == nil {
+				idx.pkgFuncs[fn.Name.Name] = fn
+			}
+		}
+	}
+
+	addCaller := func(m map[string]map[string]bool, callee, caller string) {
+		if m[callee] == nil {
+			m[callee] = map[string]bool{}
+		}
+		m[callee][caller] = true
+	}
+
+	var walkVarExpr func(node ast.Node, inDeferredFuncLit bool)
+	walkVarExpr = func(node ast.Node, inDeferredFuncLit bool) {
+		if node == nil {
+			return
+		}
+		ast.Inspect(node, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if fl, ok := unwrapSecVecParen(x.Fun).(*ast.FuncLit); ok {
+					walkVarExpr(fl.Body, inDeferredFuncLit)
+					for _, arg := range x.Args {
+						walkVarExpr(arg, inDeferredFuncLit)
+					}
+					return false
+				}
+				if id, ok := unwrapSecVecParen(x.Fun).(*ast.Ident); ok {
+					if _, exists := idx.pkgFuncs[id.Name]; exists {
+						if inDeferredFuncLit {
+							idx.nonDirectVarRef[id.Name] = true
+						} else {
+							idx.directVarInitCall[id.Name] = true
+						}
+						for _, arg := range x.Args {
+							walkVarExpr(arg, inDeferredFuncLit)
+						}
+						return false
+					}
+				}
+				walkVarExpr(x.Fun, inDeferredFuncLit)
+				for _, arg := range x.Args {
+					walkVarExpr(arg, inDeferredFuncLit)
+				}
+				return false
+			case *ast.FuncLit:
+				walkVarExpr(x.Body, true)
+				return false
+			case *ast.SelectorExpr:
+				walkVarExpr(x.X, inDeferredFuncLit)
+				return false
+			case *ast.KeyValueExpr:
+				walkVarExpr(x.Value, inDeferredFuncLit)
+				return false
+			case *ast.Ident:
+				if _, exists := idx.pkgFuncs[x.Name]; exists {
+					idx.nonDirectVarRef[x.Name] = true
+				}
+			}
+			return true
+		})
+	}
+
+	var walkFuncBody func(node ast.Node, caller string, isInit bool)
+	walkFuncBody = func(node ast.Node, caller string, isInit bool) {
+		ast.Inspect(node, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if isInit {
+					if id, ok := unwrapSecVecParen(x.Fun).(*ast.Ident); ok {
+						if _, exists := idx.pkgFuncs[id.Name]; exists {
+							idx.directVarInitCall[id.Name] = true
+							for _, arg := range x.Args {
+								walkFuncBody(arg, caller, isInit)
+							}
+							return false
+						}
+					}
+				}
+			case *ast.SelectorExpr:
+				if !isInit {
+					addCaller(idx.methodCallers, x.Sel.Name, caller)
+				}
+				walkFuncBody(x.X, caller, isInit)
+				return false
+			case *ast.KeyValueExpr:
+				walkFuncBody(x.Value, caller, isInit)
+				return false
+			case *ast.Ident:
+				if _, exists := idx.pkgFuncs[x.Name]; exists {
+					if isInit {
+						idx.nonDirectVarRef[x.Name] = true
+					} else {
+						idx.nonInitFuncRef[x.Name] = true
+						addCaller(idx.funcCallers, x.Name, caller)
+					}
+				}
+			}
+			return true
+		})
+	}
+
+	for _, pf := range files {
+		for _, decl := range pf.file.Decls {
+			switch x := decl.(type) {
+			case *ast.GenDecl:
+				if x.Tok == token.VAR {
+					for _, sp := range x.Specs {
+						if vs, ok := sp.(*ast.ValueSpec); ok {
+							for _, val := range vs.Values {
+								walkVarExpr(val, false)
+							}
+						}
+					}
+				}
+			case *ast.FuncDecl:
+				if x.Body == nil {
+					continue
+				}
+				isInit := x.Recv == nil && x.Name.Name == "init"
+				walkFuncBody(x.Body, secVecFuncKey(x), isInit)
+			}
+		}
+	}
+	return idx
+}
+
+func (idx *secVecCompileTimeIndex) callersOf(key string) map[string]bool {
+	if dot := strings.IndexByte(key, '.'); dot >= 0 {
+		return idx.methodCallers[key[dot+1:]]
+	}
+	return idx.funcCallers[key]
+}
+
+func (idx *secVecCompileTimeIndex) isCompileTime(fn *ast.FuncDecl) bool {
+	if fn == nil {
+		return false
+	}
+	if fn.Recv == nil && fn.Name.Name == "init" {
 		return true
 	}
-	for _, pfx := range []string{"compile", "Compile", "build", "Build", "register", "Register"} {
-		if strings.HasPrefix(name, pfx) {
+	key := secVecFuncKey(fn)
+	if secVecCompileTimeBuilderWhitelist[key] {
+		return true
+	}
+	if fn.Recv == nil && !fn.Name.IsExported() &&
+		idx.directVarInitCall[fn.Name.Name] &&
+		!idx.nonDirectVarRef[fn.Name.Name] &&
+		!idx.nonInitFuncRef[fn.Name.Name] &&
+		!returnsFuncType(fn) {
+		return true
+	}
+	return false
+}
+
+func returnsFuncType(fn *ast.FuncDecl) bool {
+	if fn.Type.Results == nil {
+		return false
+	}
+	for _, res := range fn.Type.Results.List {
+		if _, ok := unwrapSecVecParen(res.Type).(*ast.FuncType); ok {
 			return true
 		}
 	}
 	return false
+}
+
+func hasRagelBuilderParam(fn *ast.FuncDecl) bool {
+	if fn.Type.Params == nil {
+		return false
+	}
+	for _, fld := range fn.Type.Params.List {
+		st, ok := unwrapSecVecParen(fld.Type).(*ast.StarExpr)
+		if !ok {
+			continue
+		}
+		sel, ok := unwrapSecVecParen(st.X).(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		if id, ok := unwrapSecVecParen(sel.X).(*ast.Ident); ok && id.Name == "ragel" && sel.Sel.Name == "Builder" {
+			return true
+		}
+	}
+	return false
+}
+
+func secVecFuncKey(fn *ast.FuncDecl) string {
+	if fn.Recv == nil {
+		return fn.Name.Name
+	}
+	if rn := secVecRecvName(fn.Recv); rn != "" {
+		return rn + "." + fn.Name.Name
+	}
+	return fn.Name.Name
 }
 
 func unwrapSecVecParen(expr ast.Expr) ast.Expr {
@@ -372,20 +833,39 @@ func unwrapSecVecParen(expr ast.Expr) ast.Expr {
 	}
 }
 
-func isBannedStringBytesOp(fun ast.Expr) bool {
+func stringBytesOpName(fun ast.Expr) (pkgName, opName string) {
 	sel, ok := unwrapSecVecParen(fun).(*ast.SelectorExpr)
 	if !ok {
-		return false
+		return "", ""
 	}
 	pkg, ok := unwrapSecVecParen(sel.X).(*ast.Ident)
 	if !ok || (pkg.Name != "strings" && pkg.Name != "bytes") {
-		return false
+		return "", ""
 	}
-	switch sel.Sel.Name {
+	return pkg.Name, sel.Sel.Name
+}
+
+func isCoreBannedStringBytesOp(fun ast.Expr) bool {
+	_, op := stringBytesOpName(fun)
+	switch op {
 	case "Contains", "Index", "Count", "ToLower", "ToUpper", "Split", "HasPrefix", "HasSuffix", "EqualFold":
 		return true
 	}
 	return false
+}
+
+func isExtraBannedStringBytesOp(fun ast.Expr) bool {
+	_, op := stringBytesOpName(fun)
+	switch op {
+	case "LastIndex", "LastIndexByte", "IndexAny", "ContainsAny", "ContainsRune",
+		"TrimPrefix", "TrimSuffix", "Replace", "ReplaceAll", "Fields":
+		return true
+	}
+	return false
+}
+
+func isBannedStringBytesOp(fun ast.Expr) bool {
+	return isCoreBannedStringBytesOp(fun) || isExtraBannedStringBytesOp(fun)
 }
 
 func isLiteralStringSliceRange(expr ast.Expr) bool {
