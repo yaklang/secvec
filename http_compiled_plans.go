@@ -1026,54 +1026,6 @@ func outPlainSearchOrProseSQL(out ragel.RegionOutput, tr ragel.TrackKind) bool {
 	return httpProseURLPlan.EvalOn(out, tr)
 }
 
-func locateOperandOutput(e *payloadRulesEngine, out ragel.RegionOutput, s *ragel.StreamStats, acts ragel.ActionFacts, active uint64) labelPlacement {
-	if active != operandHints && active != operandHints|timerHints {
-		return noPlacement
-	}
-	f, ids := &e.flags, &e.ids
-	if s == nil || s.BytesTotal != out.Width() || !s.ValidUTF8 || s.HasFences || s.Ctrls != 0 || s.NullBytes != 0 ||
-		s.B64Len != 0 || s.NestedLayers > 1 || s.CommentHits != 0 || s.HexUniEsc != 0 ||
-		s.HTMLEntCount != 0 || s.EvasionUnicodeHits != 0 ||
-		acts.AnyFlag(f.hardCmdUnix) || acts.AnyFlag(f.hardCmdWin) || acts.AnyFlag(f.hardUnixShellTok) ||
-		acts.AnyFlag(f.pipeCommand) || acts.AnyFlag(f.shellDelay) || acts.AnyFlag(f.trailingBareShellCmd) ||
-		acts.AnyFlag(f.hardSQLCore) || acts.AnyFlag(f.hardSQLConfirm) || acts.AnyFlag(f.hardXSS) ||
-		acts.AnyFlag(f.highRiskFile) || acts.AnyFlag(f.maskedSystemPath) || acts.AnyFlag(f.tmplDelims) ||
-		acts.AnyFlag(f.oastCanaryHost) || acts.AnyFlag(f.computedOutput) || acts.AnyFlag(f.highRiskSSRF) ||
-		acts.AnyFlag(f.commandAction) {
-		return noPlacement
-	}
-	tr := ragel.TrackRaw
-	mask := s.RawByteMask
-	if s.HasDecoded {
-		if !s.NormValidUTF8 || s.NormLen == 0 || s.URLEncBytes != int(s.Freq['%'])*3 {
-			return noPlacement
-		}
-		tr = ragel.TrackDecoded
-		mask = s.NormByteMask
-	}
-	if mask[0]&0xffffffff != 0 || mask[1]>>63 != 0 {
-		return noPlacement
-	}
-	timer := active&timerHints != 0
-	if timer && (!acts.Flag(tr, f.sqlBoolOrSelectSpace) || acts.AnyFlag(f.doubleDash)) {
-		return noPlacement
-	}
-	off := 0
-	if timer {
-		off = 1
-	}
-	res := (ragel.SpanRelationQuery{
-		Kind:   ragel.SpanRelOperandPlacement,
-		ChainA: ids.cmdShellExec,
-		ChainB: ids.sqlTimeBlind,
-		Offset: off,
-	}).EvalOn(out, tr)
-	if !res.Matched {
-		return noPlacement
-	}
-	return labelPlacement(res.End)
-}
-
 func outIsBenignSQLDoc(out ragel.RegionOutput, tr ragel.TrackKind, jsonView bool) bool {
 	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 16384}
 	if jsonView {

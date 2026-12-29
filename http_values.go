@@ -225,7 +225,7 @@ func (s *httpValueScratch) observeRetainedOutput(slot, index int, w *HTTPRegionW
 				(f.loc == LocBody || f.loc == LocQuery) && !isNavigationTarget(f.name) && x[DimValueMixed] == 0 {
 				active := payloadSignals(v).active
 				if active == operandHints || active == operandHints|timerHints {
-					dst.placement = locateOperandOutput(e, out, st, acts, active)
+					dst.placement = operandPosition(&e.flags, &e.ids, st, acts, out.Facts().Coordinates(), out.Width(), active)
 				}
 			}
 			dst.verified = w.verifyStructure(index, meta, out, st, acts, v, dst)

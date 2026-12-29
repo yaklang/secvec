@@ -42,7 +42,7 @@ func (r *PayloadDetection) checkContent(s *payloadStream) error {
 	}
 	if (r.Family == ClassCMDi || r.Family == ClassSSTI) && !s.sum.hardExploit && !s.sum.inCodeFence &&
 		s.sum.dominantChainID == int(s.engine.ids.cmdShellExec) {
-		where := locateOperand(s.engine, s.ws.sc, s.bytes, s.pre.active)
+		where := operandPosition(&s.engine.flags, &s.engine.ids, &s.ws.sc.Stats, s.actions.Results(), s.actions.Coordinates(), len(s.bytes), s.pre.active)
 		// A quoted record can be assigned to the template family by
 		// the classifier. Require neither template delimiters nor any
 		// partial template chain, as checked on both tracks above.

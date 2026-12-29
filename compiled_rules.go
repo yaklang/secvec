@@ -1293,6 +1293,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	registerProjectionDocuments(b, &m.spec.flags)
 	vecplan.DeclareComparisonEdges(b, ids.sqlQuoteTaut, ids.sqlBareTaut)
 	m.spec.regs.links = vecplan.DeclareLinks(b, linkHeads)
+	vecplan.DeclareOperandWindow(b, ids.cmdShellExec)
 
 }
 
