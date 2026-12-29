@@ -1126,6 +1126,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 	for i := 0; i < len(b.rawSlices); i++ {
 		raw := b.rawSlices[i]
 		var fastPol ragel.FastScalarPolicy
+		var isFastHint bool
 		if fm := &w.views.fields[i]; fm.rawWidth == 0 && len(raw) > 0 {
 			f := &b.slots[i]
 			fm.rawWidth = len(raw)
@@ -1289,8 +1290,11 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			if cache != nil && f.loc == LocHeader && (f.name == "user-agent" || (!cache.agentOnly && recurringHeader(f.name))) {
 				fastPol = 0
 			}
-			if fastPol != 0 && (!fm.literal || likelyFastScalarHint(raw, fastPol)) {
-				goto enqueueC99
+			if fastPol != 0 {
+				isFastHint = likelyFastScalarHint(raw, fastPol)
+				if !fm.literal || isFastHint {
+					goto enqueueC99
+				}
 			}
 			if len(raw) > 0 && !(fm.broken || fm.conflict || fm.truncated || fm.overflow || fm.noTrack || fm.literal ||
 				fm.dotQuote || fm.invalidEscapes != 0 || fm.terminalCommand) {
@@ -1378,9 +1382,8 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			fieldRole := w.prepareFieldRole(b.slots[i], fm, raw)
 			needSyntax := hasSyntaxPlan && (fm.argument != 0 || fm.dotQuote || w.budget.business != nil)
 			if hasSyntaxPlan && (fm.argument != 0 || fm.dotQuote) {
-				fastPol = ragel.FastScalarNone
+				isFastHint = false
 			}
-			isFastHint := fastPol != 0 && likelyFastScalarHint(raw, fastPol)
 			if !started {
 				if hasSyntaxPlan {
 					if err = applySyntaxPlan(); err != nil {
@@ -1459,7 +1462,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			}
 			if !pinned {
 				w.scanner.SetNextFieldRole(fieldRole)
-				if fastPol != 0 {
+				if isFastHint {
 					w.scanner.SetNextFastScalar(fastPol)
 				}
 			}

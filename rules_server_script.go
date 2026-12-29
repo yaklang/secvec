@@ -1,5 +1,17 @@
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
+var phpSuperglobalOpenPrefix = func() *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:\$_(?:get|post|request|cookie)\[)`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
 func hasFenceMarkers(b []byte) bool {
 	for i := 0; i+2 < len(b); i++ {
 		if (b[i] == '`' && b[i+1] == '`' && b[i+2] == '`') || (b[i] == '~' && b[i+1] == '~' && b[i+2] == '~') {
@@ -212,10 +224,21 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	// 2. PHP dynamic variable-function, superglobal call, backtick, GIF polyglot, braced/hex dynamic call
 	if dynamic {
 		if maskHas(m, '$') && maskHas(m, '_') && maskHas(m, '[') && maskHas(m, ']') && maskHas(m, '(') {
-			for _, sg := range [...]string{"$_get[", "$_post[", "$_request[", "$_cookie["} {
-				if p := seekToken(raw, sg); p >= 0 {
-					if rb := findByte(raw[p+len(sg):], ']'); rb >= 0 {
-						tail := trimLeftWS(raw[p+len(sg)+rb+1:])
+			var seenSuper uint64
+			for pos := 0; pos+6 < len(raw); {
+				rel := findByte(raw[pos:], '$')
+				if rel < 0 {
+					break
+				}
+				p := pos + rel
+				pos = p + 1
+				if bits, end := phpSuperglobalOpenPrefix.LongestPrefix(raw[p:]); bits != 0 {
+					if seenSuper&bits != 0 {
+						continue
+					}
+					seenSuper |= bits
+					if rb := findByte(raw[p+end:], ']'); rb >= 0 {
+						tail := trimLeftWS(raw[p+end+rb+1:])
 						if len(tail) > 0 && tail[0] == '(' {
 							return scalarProof{ClassCodeWebShell, "php_superglobal_call"}
 						}

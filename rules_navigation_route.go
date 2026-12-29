@@ -2,10 +2,23 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+var navExtSuffixClassifier = func() *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:\.(?:php|jsp|asp|aspx|do|action|cgi|html|htm))`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
 func stripNavigationExt(path []byte) []byte {
-	for _, ext := range [...]string{".php", ".jsp", ".asp", ".aspx", ".do", ".action", ".cgi", ".html", ".htm"} {
-		if len(path) > len(ext) && sliceHasSuffixASCII(path, ext) {
-			return path[:len(path)-len(ext)]
+	for i := len(path) - 1; i >= 1 && len(path)-i <= 7; i-- {
+		if path[i] == '.' {
+			if navExtSuffixClassifier.Classify(path[i:]) != 0 {
+				return path[:i]
+			}
+			break
 		}
 	}
 	return path
@@ -278,19 +291,30 @@ func hasEmbeddedHTTPURLInParam(query []byte, paramName string) bool {
 				v = dec
 			}
 		}
-		for _, pfx := range [...]string{"https://", "http://"} {
-			if idx := seekToken(v, pfx); idx >= 0 {
-				rest := v[idx+len(pfx):]
-				end := len(rest)
-				for i, c := range rest {
-					if c <= ' ' || c == '/' || c == '?' || c == '#' || c == '"' || c == '\'' || c == '>' {
-						end = i
-						break
-					}
+		if idx := seekToken(v, "https://"); idx >= 0 {
+			rest := v[idx+8:]
+			end := len(rest)
+			for i, c := range rest {
+				if c <= ' ' || c == '/' || c == '?' || c == '#' || c == '"' || c == '\'' || c == '>' {
+					end = i
+					break
 				}
-				if end >= 4 && navigationHost(rest[:end]) {
-					return true
+			}
+			if end >= 4 && navigationHost(rest[:end]) {
+				return true
+			}
+		}
+		if idx := seekToken(v, "http://"); idx >= 0 {
+			rest := v[idx+7:]
+			end := len(rest)
+			for i, c := range rest {
+				if c <= ' ' || c == '/' || c == '?' || c == '#' || c == '"' || c == '\'' || c == '>' {
+					end = i
+					break
 				}
+			}
+			if end >= 4 && navigationHost(rest[:end]) {
+				return true
 			}
 		}
 	}

@@ -1,5 +1,17 @@
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
+var respCommandPrefix = func() *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:keys|flushall|flushdb|config|evalsha|eval|slaveof|replicaof|module|script)`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
 // Single-pass bounded recognizers for server-side NoSQL script evaluation,
 // MongoDB $where JavaScript breakouts, RESP frames, and embedded operator queries.
 // Must remain free of bytes imports and imperative strings rescans.
@@ -100,12 +112,10 @@ func redisCommandScalar(b []byte) bool {
 			}
 			p, ok = consumeCRLFOrEscaped(p)
 			if ok {
-				for _, cmd := range [...]string{"keys", "flushall", "flushdb", "config", "eval", "evalsha", "slaveof", "replicaof", "module", "script"} {
-					if len(p) >= len(cmd) && eqFoldASCII(p[:len(cmd)], cmd) {
-						tail := p[len(cmd):]
-						if len(tail) == 0 || tail[0] == '\r' || tail[0] == '\n' || tail[0] == '\\' {
-							return true
-						}
+				if bits, end := respCommandPrefix.LongestPrefix(p); bits != 0 {
+					tail := p[end:]
+					if len(tail) == 0 || tail[0] == '\r' || tail[0] == '\n' || tail[0] == '\\' {
+						return true
 					}
 				}
 			}

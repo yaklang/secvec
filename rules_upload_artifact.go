@@ -339,21 +339,23 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 	// Embedded Content-Disposition filename parameter injection (e.g. a.php"; filename="b.jpg)
 	if (m[0]&(1<<'"'|1<<'\'') != 0 && maskHas(m, ';') && maskHas(m, '=') ||
 		percent && maskHas(m, '2') && maskHas(m, '3') && maskLetter(m, 'b') && maskLetter(m, 'd')) &&
-		maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') && maskLetter(m, 'e') && maskLetter(m, 'n') && maskLetter(m, 'a') && maskLetter(m, 'm') {
-		if fnIdx := seekToken(raw, "filename"); fnIdx >= 4 {
-			for _, sep := range [...]string{`"; filename=`, `'; filename=`, `";filename=`, `';filename=`, "%22%3b%20filename%3d", "%22%3bfilename%3d"} {
-				if idx := seekToken(raw, sep); idx > 2 && findByte(raw[:idx], ' ') < 0 {
-					first := stripOuterQuotes(raw[:idx])
-					second := stripOuterQuotes(trimScalar(raw[idx+len(sep):]))
-					if d1 := findLastByte(first, '.'); d1 > 0 && isExecExt(first[d1+1:]) {
-						return scalarProof{ClassFileUpload, "double_filename_spoof"}
-					}
-					if d2 := findLastByte(second, '.'); d2 > 0 && isExecExt(second[d2+1:]) {
-						return scalarProof{ClassFileUpload, "double_filename_spoof"}
-					}
-					if hasToken(first, "../") || hasToken(first, `..\`) || hasToken(second, "../") || hasToken(second, `..\`) {
-						return scalarProof{ClassFileUpload, "double_filename_spoof"}
-					}
+		maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') && maskLetter(m, 'e') && maskLetter(m, 'n') && maskLetter(m, 'a') && maskLetter(m, 'm') &&
+		hasToken(raw, "filename") && findByte(raw[:3], ' ') < 0 {
+		for idx := 3; idx < len(raw) && raw[idx] != ' '; idx++ {
+			if raw[idx] != '"' && raw[idx] != '\'' && raw[idx] != '%' {
+				continue
+			}
+			if bits, sepLen := uploadDoubleFilenameSep.LongestPrefix(raw[idx:]); bits != 0 {
+				first := stripOuterQuotes(raw[:idx])
+				second := stripOuterQuotes(trimScalar(raw[idx+sepLen:]))
+				if d1 := findLastByte(first, '.'); d1 > 0 && isExecExt(first[d1+1:]) {
+					return scalarProof{ClassFileUpload, "double_filename_spoof"}
+				}
+				if d2 := findLastByte(second, '.'); d2 > 0 && isExecExt(second[d2+1:]) {
+					return scalarProof{ClassFileUpload, "double_filename_spoof"}
+				}
+				if hasToken(first, "../") || hasToken(first, `..\`) || hasToken(second, "../") || hasToken(second, `..\`) {
+					return scalarProof{ClassFileUpload, "double_filename_spoof"}
 				}
 			}
 		}
@@ -381,12 +383,18 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 		percent && (maskHas(m, '\'') || maskHas(m, '2') && maskHas(m, '7')) &&
 			(maskLetter(m, 'f') && (maskLetter(m, 'b') || maskLetter(m, 'd')) || maskLetter(m, 'a'))) &&
 		tailSafeExtDot(raw) > 5 {
-		for _, sep := range [...]string{"%bf%27", "%df%27", "%aa%27", "%bf'", "%df'", "\xbf'", "\xdf'"} {
-			if idx := seekToken(raw, sep); idx > 3 {
-				prefix, suffix := raw[:idx], raw[idx+len(sep):]
-				if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isSafeTailExt(suffix[1:]) {
-					return scalarProof{ClassFileUpload, "multibyte_quote_extension"}
+		for idx := 0; idx+2 < len(raw); idx++ {
+			if raw[idx] != '%' && raw[idx] != 0xbf && raw[idx] != 0xdf {
+				continue
+			}
+			if sepLen := matchMultibyteQuoteSepLen(raw[idx:]); sepLen > 0 {
+				if idx > 3 {
+					prefix, suffix := raw[:idx], raw[idx+sepLen:]
+					if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isSafeTailExt(suffix[1:]) {
+						return scalarProof{ClassFileUpload, "multibyte_quote_extension"}
+					}
 				}
+				break
 			}
 		}
 	}
@@ -600,17 +608,45 @@ func trimTrailingUploadChars(b []byte) ([]byte, bool) {
 	return out, trimmed
 }
 
+var (
+	uploadDoubleFilenameSep = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:["']; ?filename=|%22%3b(?:%20)?filename%3d)`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+	uploadExecHandlerPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:application/x-httpd-(?:php|lsphp|cgi)|x-httpd-(?:php|lsphp)|application/x-php|cgi-script|php-script)`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+)
+
 func isExecHandlerToken(tok []byte) bool {
-	for _, h := range [...]string{
-		"application/x-httpd-php", "x-httpd-php", "application/x-php",
-		"application/x-httpd-lsphp", "x-httpd-lsphp",
-		"application/x-httpd-cgi", "cgi-script", "php-script",
-	} {
-		if sliceHasPrefixASCII(tok, h) {
-			return true
+	bits, _ := uploadExecHandlerPrefix.LongestPrefix(tok)
+	return bits != 0
+}
+
+func matchMultibyteQuoteSepLen(b []byte) int {
+	if len(b) >= 2 && (b[0] == 0xbf || b[0] == 0xdf) && b[1] == '\'' {
+		return 2
+	}
+	if len(b) >= 4 && b[0] == '%' {
+		if sliceHasPrefixASCII(b, "%bf%27") || sliceHasPrefixASCII(b, "%df%27") || sliceHasPrefixASCII(b, "%aa%27") {
+			return 6
+		}
+		if sliceHasPrefixASCII(b, "%bf'") || sliceHasPrefixASCII(b, "%df'") {
+			return 4
 		}
 	}
-	return false
+	return 0
 }
 
 func nextWSField(b []byte) (tok, rest []byte) {
@@ -738,43 +774,48 @@ func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, re
 			isPHPDirective := sliceHasPrefixASCII(line, "php_value ") || sliceHasPrefixASCII(line, "php_value\t") ||
 				sliceHasPrefixASCII(line, "php_admin_value ") || sliceHasPrefixASCII(line, "php_admin_value\t") ||
 				sliceHasPrefixASCII(line, "php_flag ") || sliceHasPrefixASCII(line, "php_admin_flag ")
-			for _, key := range [...]string{"auto_prepend_file", "auto_append_file", "allow_url_include", "open_basedir", "include_path"} {
-				if kidx := seekToken(line, key); kidx >= 0 {
-					if kidx > 0 && isIdentByteASCII(line[kidx-1]) {
-						continue
-					}
-					afterKey := line[kidx+len(key):]
-					val := trimScalar(afterKey)
-					if len(val) > 0 && val[0] == '=' {
-						val = trimScalar(val[1:])
-					} else if isPHPDirective && len(afterKey) > 0 && (afterKey[0] == ' ' || afterKey[0] == '\t') {
-						val, _ = nextWSField(afterKey)
-					} else {
-						continue
-					}
-					val = stripOuterQuotes(val)
-					if len(val) == 0 {
-						continue
-					}
-					switch key {
-					case "auto_prepend_file", "auto_append_file":
-						if !eqFoldASCII(val, "off") && !eqFoldASCII(val, "none") &&
-							!eqFoldASCII(val, "0") && !eqFoldASCII(val, "false") && !eqFoldASCII(val, "null") {
-							return scalarProof{ClassFileUpload, "user_ini_auto_prepend"}
-						}
-					case "allow_url_include":
-						if eqFoldASCII(val, "1") || eqFoldASCII(val, "on") || eqFoldASCII(val, "true") {
-							return scalarProof{ClassFileUpload, "user_ini_url_include"}
-						}
-					case "open_basedir":
-						if eqFoldASCII(val, "none") || eqFoldASCII(val, "/") || hasToken(val, "..") {
-							return scalarProof{ClassFileUpload, "user_ini_open_basedir"}
-						}
-					case "include_path":
-						if isPHPDirective || hasToken(val, "/tmp") || hasToken(val, "..") {
-							return scalarProof{ClassFileUpload, "htaccess_php_include_path"}
-						}
-					}
+			checkPHPIniKey := func(key string) ([]byte, bool) {
+				kidx := seekToken(line, key)
+				if kidx < 0 || (kidx > 0 && isIdentByteASCII(line[kidx-1])) {
+					return nil, false
+				}
+				afterKey := line[kidx+len(key):]
+				val := trimScalar(afterKey)
+				if len(val) > 0 && val[0] == '=' {
+					val = trimScalar(val[1:])
+				} else if isPHPDirective && len(afterKey) > 0 && (afterKey[0] == ' ' || afterKey[0] == '\t') {
+					val, _ = nextWSField(afterKey)
+				} else {
+					return nil, false
+				}
+				val = stripOuterQuotes(val)
+				return val, len(val) > 0
+			}
+			if val, ok := checkPHPIniKey("auto_prepend_file"); ok {
+				if !eqFoldASCII(val, "off") && !eqFoldASCII(val, "none") &&
+					!eqFoldASCII(val, "0") && !eqFoldASCII(val, "false") && !eqFoldASCII(val, "null") {
+					return scalarProof{ClassFileUpload, "user_ini_auto_prepend"}
+				}
+			}
+			if val, ok := checkPHPIniKey("auto_append_file"); ok {
+				if !eqFoldASCII(val, "off") && !eqFoldASCII(val, "none") &&
+					!eqFoldASCII(val, "0") && !eqFoldASCII(val, "false") && !eqFoldASCII(val, "null") {
+					return scalarProof{ClassFileUpload, "user_ini_auto_prepend"}
+				}
+			}
+			if val, ok := checkPHPIniKey("allow_url_include"); ok {
+				if eqFoldASCII(val, "1") || eqFoldASCII(val, "on") || eqFoldASCII(val, "true") {
+					return scalarProof{ClassFileUpload, "user_ini_url_include"}
+				}
+			}
+			if val, ok := checkPHPIniKey("open_basedir"); ok {
+				if eqFoldASCII(val, "none") || eqFoldASCII(val, "/") || hasToken(val, "..") {
+					return scalarProof{ClassFileUpload, "user_ini_open_basedir"}
+				}
+			}
+			if val, ok := checkPHPIniKey("include_path"); ok {
+				if isPHPDirective || hasToken(val, "/tmp") || hasToken(val, "..") {
+					return scalarProof{ClassFileUpload, "htaccess_php_include_path"}
 				}
 			}
 		}
@@ -1685,20 +1726,22 @@ func decodeRFC2047FilenameStack(fn, dst []byte) ([]byte, bool) {
 }
 
 func extractHeaderContentTypeToken(head []byte) []byte {
-	for _, pat := range [...]string{"content-type:", "content-type="} {
-		if idx := seekToken(head, pat); idx >= 0 {
-			val := trimLeftWS(head[idx+len(pat):])
-			end := len(val)
-			for i, c := range val {
-				if c == ';' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-					end = i
-					break
-				}
-			}
-			return val[:end]
+	idx := seekToken(head, "content-type:")
+	if idx < 0 {
+		idx = seekToken(head, "content-type=")
+	}
+	if idx < 0 {
+		return nil
+	}
+	val := trimLeftWS(head[idx+13:])
+	end := len(val)
+	for i, c := range val {
+		if c == ';' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			end = i
+			break
 		}
 	}
-	return nil
+	return val[:end]
 }
 
 // singlePercentDecodeKeepNul decodes one URL-encoding layer while preserving %00 as literal "%00"

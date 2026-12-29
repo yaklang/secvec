@@ -114,8 +114,8 @@ func TestArchGate(t *testing.T) {
 					}
 				case *ast.AssignStmt:
 					for _, lhs := range x.Lhs {
-						if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "visit" {
-							if id, ok := sel.X.(*ast.Ident); ok && id.Name == "w" {
+						if sel, ok := unwrapSecVecParen(lhs).(*ast.SelectorExpr); ok && sel.Sel.Name == "visit" {
+							if id, ok := unwrapSecVecParen(sel.X).(*ast.Ident); ok && id.Name == "w" {
 								t.Errorf("%s:%d: retired w.visit assignment must never be resurrected",
 									pf.name, fset.Position(x.Pos()).Line)
 							}
@@ -134,7 +134,7 @@ func TestArchGate(t *testing.T) {
 				if !ok {
 					return true
 				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
+				sel, ok := unwrapSecVecParen(call.Fun).(*ast.SelectorExpr)
 				if !ok {
 					return true
 				}
@@ -148,14 +148,8 @@ func TestArchGate(t *testing.T) {
 	})
 
 	t.Run("ZeroRuntimeContainsAndRegexp", func(t *testing.T) {
-		// Monotonic ratchet: only these legacy files may import "regexp" until Knife 3 retires them.
-		legacyRegexpAllow := map[string]bool{
-			"http_metadata.go":          true,
-			"payload_caption.go":        true,
-			"payload_passive_format.go": true,
-			"payload_plain_document.go": true,
-			"scalar_fold_plan.go":       true,
-		}
+		// Zero regexp imports across ALL non-test Go files in SecVec.
+		legacyRegexpAllow := map[string]bool{}
 		// Monotonic ratchet for runtime strings/bytes search/fold/split ops on Knife-3 legacy files.
 		// All rules_*.go and HTTP hot-path core files have an unconditional ceiling of 0.
 		legacyStrOpsRatchet := map[string]int{
@@ -249,24 +243,8 @@ func TestArchGate(t *testing.T) {
 	})
 
 	t.Run("ZeroRuntimeRuleSliceLoops", func(t *testing.T) {
-		// Exact ratchet ceiling for pre-existing runtime `for ... range [...]string{...}`
-		// loops in cold rules_*.go files; all HTTP hot-path core files and all other
-		// rules_*.go files must stay strictly at 0.
-		legacyRuleLoopRatchet := map[string]int{
-			"rules_browser_binding.go":     2,
-			"rules_browser_document.go":    1,
-			"rules_destination.go":         3,
-			"rules_directive.go":           3,
-			"rules_header_transition.go":   1,
-			"rules_hpp_record.go":          3,
-			"rules_launch_network.go":      1,
-			"rules_navigation_route.go":    2,
-			"rules_nosql_scalar.go":        1,
-			"rules_resource_path.go":       3,
-			"rules_server_script.go":       1,
-			"rules_structured_argument.go": 1,
-			"rules_upload_artifact.go":     5,
-		}
+		// All rules_*.go and HTTP hot-path core files must stay strictly at 0.
+		legacyRuleLoopRatchet := map[string]int{}
 
 		for _, pf := range goFiles {
 			if !isSecVecZeroToleranceFile(pf.name) {
@@ -308,6 +286,16 @@ func TestArchGate(t *testing.T) {
 					t.Errorf("http_compiled_plans.go has %d lines (max %d); split or sink generic plans into Minirehs",
 						lines, maxCompiledPlansLines)
 				}
+			}
+		}
+		goMod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(goMod), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "replace ") || strings.HasPrefix(trimmed, "replace\t") || trimmed == "replace" || trimmed == "replace (" || strings.HasPrefix(trimmed, "replace(") {
+				t.Errorf("go.mod:%d: forbidden replace directive in repository go.mod: %s", i+1, trimmed)
 			}
 		}
 	})
@@ -370,12 +358,22 @@ func isSecVecCompileTimeFunc(name string) bool {
 	return false
 }
 
+func unwrapSecVecParen(expr ast.Expr) ast.Expr {
+	for {
+		p, ok := expr.(*ast.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = p.X
+	}
+}
+
 func isBannedStringBytesOp(fun ast.Expr) bool {
-	sel, ok := fun.(*ast.SelectorExpr)
+	sel, ok := unwrapSecVecParen(fun).(*ast.SelectorExpr)
 	if !ok {
 		return false
 	}
-	pkg, ok := sel.X.(*ast.Ident)
+	pkg, ok := unwrapSecVecParen(sel.X).(*ast.Ident)
 	if !ok || (pkg.Name != "strings" && pkg.Name != "bytes") {
 		return false
 	}
@@ -387,15 +385,15 @@ func isBannedStringBytesOp(fun ast.Expr) bool {
 }
 
 func isLiteralStringSliceRange(expr ast.Expr) bool {
-	cl, ok := expr.(*ast.CompositeLit)
+	cl, ok := unwrapSecVecParen(expr).(*ast.CompositeLit)
 	if !ok {
 		return false
 	}
-	at, ok := cl.Type.(*ast.ArrayType)
+	at, ok := unwrapSecVecParen(cl.Type).(*ast.ArrayType)
 	if !ok {
 		return false
 	}
-	elt, ok := at.Elt.(*ast.Ident)
+	elt, ok := unwrapSecVecParen(at.Elt).(*ast.Ident)
 	return ok && elt.Name == "string"
 }
 

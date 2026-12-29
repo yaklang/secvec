@@ -45,7 +45,7 @@ func (r admissionRole) supports(n int, env ragel.TrackTrimStats) bool {
 }
 
 func ambiguousOctets(mask [4]uint64) bool {
-	return maskHas(&mask, 0xc2) || maskHas(&mask, 0xe2) || maskHas(&mask, 0xef)
+	return maskHas(&mask, 0xc2) || maskHas(&mask, 0xe2) || maskHas(&mask, 0xef) || maskHas(&mask, 0xf3)
 }
 
 func (r admissionRole) admit(out ragel.RegionOutput, effects fielddecision.Effects, step fielddecision.FieldStep) fielddecision.FieldStep {

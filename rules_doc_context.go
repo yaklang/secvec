@@ -607,6 +607,8 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		ctx.SetFlag(f.relPathInvalid)
 	})
 
+	registerRegionEOFGuards(b, m.spec)
+
 	// Keep the first match, even inside a fence. Require a value and reject
 	// equality before checking the open tag. Older scanners use the same
 	// 125-byte lookbehind and 120-byte attribute limit in the callback.
@@ -665,7 +667,6 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 			}
 		}
 	})
-	registerRegionEOFGuards(b, m.spec)
 }
 
 // ==================== Early-Parking Short Escaped-Newline Trailing Shell Cmd Tracker ====================

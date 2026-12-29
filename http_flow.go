@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ type httpParamBatch struct {
 	formBindings      *ragel.FieldBindings
 	identifiers       []httpIdentifier
 	jsonTypes         []int
+	jsonCursor        jsonWireCursor
 	// An optional region consumer takes the framed spans before legacy
 	// overflow selection and pooling. Its own budgets apply across locations.
 	regions             *httpRegionBudget
@@ -254,31 +256,43 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 	b.slots = append(b.slots, httpParamRef{loc, name, valStr})
 	b.rawSlices = append(b.rawSlices, embedRaw)
 	if b.views != nil {
-		meta := b.current
+		fields := b.views.fields
+		idx := len(fields)
+		if idx < cap(fields) {
+			fields = fields[:idx+1]
+			fields[idx] = b.current
+		} else {
+			fields = append(fields, b.current)
+		}
+		b.views.fields = fields
+		meta := &fields[idx]
 		meta.rawWidth = len(embedRaw)
 		meta.valueWidth = len(valStr)
 		meta.sameRawValue = len(valStr) > 0 && len(valStr) == len(embedRaw) && unsafe.StringData(valStr) == unsafe.SliceData(embedRaw)
 		meta.prePairEq = meta.component == httpPair && len(embedRaw) == len(name)+1+len(valStr) && len(name) > 0 && len(valStr) > 0 && embedRaw[len(name)] == '='
 		if meta.headerRef != 0 && loc == LocHeader && name == "referer" {
-			if c := b.views.headerReference(&meta); c != nil && c.end-c.start == len(embedRaw) {
+			if c := b.views.headerReference(meta); c != nil && c.end-c.start == len(embedRaw) {
 				meta.wireForm = formChecked | c.scheme
 			}
 		}
 		meta.truncated = meta.truncated || loc == LocBody && meta.container != httpForm && meta.container != httpJSON && len(embedRaw) > len(valStr)
 		if b.regions != nil && b.regions.screen && !meta.identifier && meta.component == httpValueOnly && len(embedRaw) >= 3 {
-			meta.argument = argumentCandidate(loc, &meta, embedRaw)
+			meta.argument = 0
+			if (loc != LocHeader && loc != LocPath || len(embedRaw) >= 32 && embedRaw[0] >= '0' && embedRaw[0] <= '9') &&
+				(loc != LocBody || meta.container == httpForm || meta.container == httpJSON) {
+				meta.argument = argumentCandidate(loc, meta, embedRaw)
+			}
 			if meta.argument != 0 {
 				b.regions.arguments = true
 				if loc == LocHeader || loc == LocCookie && meta.argument != ragel.SyntaxJSON || meta.boundEvent {
 					b.regions.fullTrackProof = true
 				}
-			} else if b.regions.business != nil && (loc == LocBody || loc == LocQuery) && selectionPrefix(valStr, &meta) {
+			} else if b.regions.business != nil && (loc == LocBody || loc == LocQuery) && selectionPrefix(valStr, meta) {
 				// Select the token plan only for requests with a possible
 				// named operation. A configured alias may supply the key.
 				b.regions.arguments = true
 			}
 		}
-		b.views.fields = append(b.views.fields, meta)
 	}
 }
 
@@ -503,14 +517,126 @@ type FlowWorkspace struct {
 }
 
 type httpFlowScratch struct {
-	request    requestScan
-	response   httpScanScratch
-	embed      embedBatchWorkspace
-	preScanDec [1536]byte
+	cookieNames  ragel.CookieNames
+	seenHdrNames [48][]byte
+	request      requestScan
+	response     httpScanScratch
+	embed        embedBatchWorkspace
+	preScanDec   [1536]byte
 
 	batch    httpParamBatch
 	endpoint []byte
 	vecs     []PVec2x
+
+	uaCache     [32]protocolFlagCache256
+	originCache [16]protocolFlagCache128
+	bodyCache   [16]protocolFlagCache128
+}
+
+// Each lane owns its keys and flags. Neither scanner output nor request
+// storage is stable across calls to the same workspace.
+type protocolFlagCache struct {
+	flags httpProtocolFlags
+	hash  uint64
+	n     uint16
+	used  bool
+}
+
+type protocolFlagCache128 struct {
+	protocolFlagCache
+	buf [128]byte
+}
+
+type protocolFlagCache256 struct {
+	protocolFlagCache
+	buf [256]byte
+}
+
+func protocolFlagHash(b []byte) uint64 {
+	const prime = 0x9e3779b185ebca87
+	h := uint64(len(b)) * prime
+	for len(b) >= 8 {
+		h = (h ^ binary.LittleEndian.Uint64(b)) * prime
+		h ^= h >> 33
+		b = b[8:]
+	}
+	for _, c := range b {
+		h = (h ^ uint64(c)) * prime
+	}
+	return h ^ h>>32
+}
+
+func (e *protocolFlagCache) hit(buf, b []byte, hash uint64) bool {
+	return e.used && e.hash == hash && int(e.n) == len(b) && bytes.Equal(buf[:e.n], b)
+}
+
+// An eligible nonempty lane returns nil from projected only on a hit.
+// Its logical coverage is identical to a scan, even for all-zero flags.
+func (e *protocolFlagCache) result(buf, b []byte, hash uint64, scanned *httpProtocolFlags, stats *HTTPScanStats) *httpProtocolFlags {
+	if scanned == nil {
+		stats.ProtocolRegions++
+		stats.ProtocolBytes += len(b)
+		return &e.flags
+	}
+	e.flags, e.hash, e.n = *scanned, hash, uint16(len(b))
+	copy(buf, b)
+	e.used = true
+	return scanned
+}
+
+func (sc *httpFlowScratch) projectRequest(path *httpPathProjection, ua, body, origin []byte, screen bool, stats *HTTPScanStats) (pathSc, uaSc, bodySc, originSc *httpProtocolFlags) {
+	scanUA, scanBody, scanOrigin := ua, body, origin
+	var uaEntry *protocolFlagCache256
+	var bodyEntry *protocolFlagCache128
+	var originEntry *protocolFlagCache128
+	var uaHash, bodyHash, originHash uint64
+	if len(ua) > 0 && len(ua) <= len(sc.uaCache[0].buf) {
+		uaHash = protocolFlagHash(ua)
+		uaEntry = &sc.uaCache[int(uaHash)&(len(sc.uaCache)-1)]
+		if uaEntry.hit(uaEntry.buf[:], ua, uaHash) {
+			scanUA = nil
+		}
+	}
+	// The shortest marker consumed by the body projection is "query"
+	// including its quotes. A short body still needs a non-nil result.
+	shortBody := screen && len(body) > 0 && len(body) < 7
+	if shortBody {
+		scanBody = nil
+	} else if len(body) > 0 && len(body) <= len(sc.bodyCache[0].buf) {
+		bodyHash = protocolFlagHash(body)
+		bodyEntry = &sc.bodyCache[int(bodyHash)&(len(sc.bodyCache)-1)]
+		if bodyEntry.hit(bodyEntry.buf[:], body, bodyHash) {
+			scanBody = nil
+		}
+	}
+	if len(origin) > 0 && len(origin) <= len(sc.originCache[0].buf) {
+		originHash = protocolFlagHash(origin)
+		originEntry = &sc.originCache[int(originHash)&(len(sc.originCache)-1)]
+		if originEntry.hit(originEntry.buf[:], origin, originHash) {
+			scanOrigin = nil
+		}
+	}
+
+	beforeCalls, beforeRegions := stats.ProtocolCalls, stats.ProtocolRegions
+	pathSc, uaSc, bodySc, originSc = sc.request.projected(path, scanUA, scanBody, scanOrigin, stats)
+	if uaEntry != nil {
+		uaSc = uaEntry.result(uaEntry.buf[:], ua, uaHash, uaSc, stats)
+	}
+	if shortBody {
+		bodySc = (*httpProtocolFlags)(&sc.request.flags[2])
+		clear(bodySc[:])
+		stats.ProtocolRegions++
+		stats.ProtocolBytes += len(body)
+	} else if bodyEntry != nil {
+		bodySc = bodyEntry.result(bodyEntry.buf[:], body, bodyHash, bodySc, stats)
+	}
+	if originEntry != nil {
+		originSc = originEntry.result(originEntry.buf[:], origin, originHash, originSc, stats)
+	}
+	if stats.ProtocolCalls == beforeCalls && stats.ProtocolRegions != beforeRegions {
+		stats.ProtocolCalls++
+	}
+	return
 }
 
 var flowScratchPool = sync.Pool{New: func() any { return new(httpFlowScratch) }}
@@ -676,7 +802,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		var curReqHeaderID uint16
 		finishOrigin := func(state *httpProtocolFlags) {
 			if state == nil {
-				_, _, _, state = sc.request.scan(nil, nil, nil, originHost, &pBatch.stats)
+				_, _, _, state = sc.projectRequest(&httpPathProjection{}, nil, nil, originHost, false, &pBatch.stats)
 			}
 			if state.HasFlag(hr.httpWireFlags.hostSSRFOrOAST) {
 				if pBatch.regions != nil || hdrParamCount < 48 {
@@ -719,7 +845,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 		}
 
-		var cookieNames ragel.CookieNames
+		seenHdrNames := &sc.seenHdrNames
 		cookies := pBatch.cookieGrammar().CookieHeaders()
 		var kLowStack [48]byte
 		var field ragel.HeaderLine
@@ -730,7 +856,6 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			routeOverrideCount                                               int
 			acceptHdrs                                                       [4][]byte
 			nAcceptHdrs                                                      int
-			seenHdrNames                                                     [48][]byte
 			nSeenHdrNames                                                    int
 			upgradeVal, connVal                                              []byte
 			wsKeyVal, wsVerVal, h2SettingsVal                                []byte
@@ -763,7 +888,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			var orphanHdrInject bool
 			streamingCookie := cookies.InHeader()
 			if streamingCookie {
-				_, orphanHdrInject = consumeCookiePairs(block[field.Delimiter+1:], rawReq, reqStr, pBatch, 24, &cookieNames, &cookies)
+				_, orphanHdrInject = consumeCookiePairs(block[field.Delimiter+1:], rawReq, reqStr, pBatch, 24, &sc.cookieNames, &cookies)
 				ln, remLines = requestHead.CloseCookie(block, &field, &cookies)
 			}
 			if len(ln) == 0 {
@@ -975,7 +1100,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					httpBlock[Dim2xHTTPHasAuth-88] = 0.8
 				}
 				if !streamingCookie {
-					_, orphanHdrInject = projectCookiePairs(vBytes, rawReq, reqStr, pBatch, 24, &cookieNames)
+					_, orphanHdrInject = projectCookiePairs(vBytes, rawReq, reqStr, pBatch, 24, &sc.cookieNames)
 				}
 				if screen != nil && ((cookieHdrCount > 1 && !bytes.HasSuffix(trimScalar(reqLine), []byte(" HTTP/2"))) ||
 					orphanHdrInject) {
@@ -1230,6 +1355,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			}
 		}
+		sc.cookieNames.Reset()
 		curReqHeaderID = 0
 		if requestHead.CRLF && requestHead.BareLF {
 			pBatch.wireIntegrity.smuggling |= HTTPSmuggleBareLF
@@ -1285,6 +1411,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 			}
+			clear(seenHdrNames[:nSeenHdrNames])
 			if len(upgradeVal) > 0 {
 				badUpgrade := bytes.IndexByte(upgradeVal, ',') >= 0
 				switch {
@@ -1543,7 +1670,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					httpEqualFold(body[:len(body)-1], fd.ContentType[len("text/"):])) {
 			screen.regions.markerBytes = uint8(len(body))
 		}
-		pathSc, uaSc, bodySc, originSc := sc.request.projected(pathProjection, uaBytes, bodyData, originHost, &pBatch.stats)
+		pathSc, uaSc, bodySc, originSc := sc.projectRequest(pathProjection, uaBytes, bodyData, originHost, screen != nil, &pBatch.stats)
 		if originSc != nil {
 			// Corroborate a page domain before considering timing metadata.
 			// Neither header establishes a trusted caller.
@@ -2109,8 +2236,10 @@ func normalizePathPrefix(rawPath, reqBase []byte, reqStr string, tplBuf []byte, 
 			} else if mask&pathHigh != 0 {
 				tplBuf = append(tplBuf, strings.ToLower(string(seg))...)
 			} else {
-				for i := 0; i < len(seg); i++ {
-					tplBuf = append(tplBuf, asciiLowerLUT[seg[i]])
+				n := len(tplBuf)
+				tplBuf = append(tplBuf, seg...)
+				for i := n; i < len(tplBuf); i++ {
+					tplBuf[i] = asciiLowerLUT[tplBuf[i]]
 				}
 			}
 		}
@@ -2515,8 +2644,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	// type is checked by the consumer of the input role.
 	chat := jsonMessages{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict}
 
-	var cursor jsonWireCursor
-	jsonBodyPlan(pb.regions, records).ReadInto(b, outer.parent, &cursor)
+	cursor := &pb.jsonCursor
+	plan := jsonBodyPlan(pb.regions, records)
+	plan.ReadInto(b, outer.parent, cursor)
 	cursor.ProbeContainers = strict
 	extensions := records & (jsonSingleQuotes | jsonBareKeys)
 	records &^= extensions
@@ -2724,7 +2854,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				policy && depth == 2 && string(pendingKey) == "original-policy") {
 				entry = &pb.current
 			}
-			grammar.nextPrefix(&cursor, b, event.End, entry, policy)
+			grammar.nextPrefix(cursor, b, event.End, entry, policy)
 			prefix = true
 		case ragel.JSONKey, ragel.JSONStringValue:
 			f := cursor.Text()
@@ -3154,6 +3284,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			}
 		}
 	}
+	// The batch can outlive this document, including in the shared pool.
+	// Drop the borrowed input without clearing the inline frame array.
+	plan.ReadInto(nil, 0, cursor)
 	pb.current = outer
 	return count, maxDepth
 }

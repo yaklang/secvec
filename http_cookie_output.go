@@ -79,6 +79,11 @@ func (m cookieContext) excludesFilename(st *ragel.StreamStats) bool {
 // cookieOutputStep binds only the immutable lane result and the field
 // role. Publication and the request counters are handled separately.
 func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int) (next fielddecision.FieldStep, fit float32) {
+	t, hasT := out.Transforms()
+	return cookieOutputStepWithTransforms(out, fx, m, limit, t, hasT)
+}
+
+func cookieOutputStepWithTransforms(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int, t ragel.TransformProfile, hasT bool) (next fielddecision.FieldStep, fit float32) {
 	switch out.Role() {
 	case cookieValueRole:
 		if !m.value || m.cookieHead&cookieplan.HeadKnown == 0 || m.wireForm&formChecked == 0 {
@@ -96,8 +101,7 @@ func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookie
 		return
 	}
 	n := out.Width()
-	t, ok := out.Transforms()
-	if !ok {
+	if !hasT {
 		return
 	}
 	v, ok := out.Profile(ragel.TrackRaw)
@@ -210,9 +214,23 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 	i := out.Index()
 	m := &w.views.fields[i]
 	r := &w.cookieOutput
-	r.begin(out)
-	if n := out.Length(ragel.TrackDecoded); n >= 16 {
-		flags, _ := cookieDecodedFacts(out.Literals(ragel.TrackDecoded), n)
+	// Only pending fields publish record projections. Refresh the field
+	// identity even when this decision discharges all subscribers.
+	r.step = fielddecision.FieldStep{}
+	r.effects = fieldEffects(out.Effects(r.plan))
+	r.index, r.role, r.ready = i, out.Role(), true
+	if span, known := out.Range(ragel.TrackRaw, 0, out.Width()); known {
+		r.wire = HTTPFieldSpan{Start: span.RawStart, End: span.RawEnd}
+	} else {
+		r.wire = HTTPFieldSpan{}
+	}
+	t, hasT := out.Transforms()
+	var decoded int
+	if !hasT || t.Decoded {
+		decoded = out.Length(ragel.TrackDecoded)
+	}
+	if decoded >= 16 {
+		flags, _ := cookieDecodedFacts(out.Literals(ragel.TrackDecoded), decoded)
 		if flags != 0 {
 			m.normCookieForm = flags
 		}
@@ -222,7 +240,7 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 		w.execution == nil && w.budget.business == nil && w.context.builder == nil && w.context.route == nil &&
 		i >= w.sampling.active && w.trace == nil && w.wireTrace == nil && w.probe == nil {
 		var fit float32
-		r.step, fit = cookieOutputStep(out, r.effects, m.cookieContext(), w.decodeLimit())
+		r.step, fit = cookieOutputStepWithTransforms(out, r.effects, m.cookieContext(), w.decodeLimit(), t, hasT)
 		if r.step.SingleLayer && r.step.Stage == fielddecision.FieldSettled {
 			if relation, ok := out.Relation(); ok {
 				m.capture(relation)
@@ -239,6 +257,9 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 			}
 			return ragel.RegionResolved
 		}
+	}
+	if decoded == 0 {
+		r.records[1] = recordProjection{}
 	}
 	r.projectRecords(out)
 	return ragel.RegionPending

@@ -44,14 +44,15 @@ func nestedBrowserTag(t browserTag, tail []byte) string {
 			return "foreign_active_frame"
 		}
 	case eqFoldASCII(t.name, "table") && !t.selfClosing:
-		for _, tag := range [...]string{"tr", "td"} {
-			c, rest, ok := browserChild(tail, tag)
-			if !ok || c.openValue || c.selfClosing {
-				return ""
-			}
-			tail = rest
+		c, rest, ok := browserChild(tail, "tr")
+		if !ok || c.openValue || c.selfClosing {
+			return ""
 		}
-		c, rest, ok := browserChild(tail, "form")
+		c, rest, ok = browserChild(rest, "td")
+		if !ok || c.openValue || c.selfClosing {
+			return ""
+		}
+		c, rest, ok = browserChild(rest, "form")
 		if !ok || c.openValue || c.selfClosing {
 			return ""
 		}

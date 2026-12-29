@@ -5,6 +5,16 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
+var forgedLogSeverityPrefix = func() *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:\[(?:error|warn|warning|info|critical|fatal|audit|security)\] )`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
 var secVecHeaderLinePlan = ragel.CompileHeaderLinePlan(ragel.HeaderLineSpec{
 	MinBytes:     5,
 	MaxBytes:     512,
@@ -673,12 +683,10 @@ func looksLikeForgedLogEntry(b []byte) bool {
 	}
 	// 1. Bracketed severity record: [ERROR] <msg>, [WARN] <msg>, [INFO] <msg>, [AUDIT] <msg>, [CRITICAL] <msg>
 	if b[0] == '[' {
-		for _, sev := range [...]string{"[error] ", "[warn] ", "[warning] ", "[info] ", "[critical] ", "[fatal] ", "[audit] ", "[security] "} {
-			if sliceHasPrefixASCII(b, sev) {
-				msg := skipHorizontalWS(b[len(sev):])
-				if len(msg) >= 3 && isASCIIAlphaByte(msg[0]) {
-					return true
-				}
+		if bits, end := forgedLogSeverityPrefix.LongestPrefix(b); bits != 0 {
+			msg := skipHorizontalWS(b[end:])
+			if len(msg) >= 3 && isASCIIAlphaByte(msg[0]) {
+				return true
 			}
 		}
 	}

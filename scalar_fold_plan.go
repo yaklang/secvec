@@ -2,7 +2,6 @@ package secvec
 
 import (
 	"cmp"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -11,6 +10,20 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"golang.org/x/text/unicode/norm"
 )
+
+func quoteASCIIRegexMeta(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '\\', '.', '+', '*', '?', '(', ')', '|', '[', ']', '{', '}', '^', '$':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
 
 const (
 	syntaxUnmapped byte = iota + 1
@@ -84,7 +97,7 @@ func compileScalarFolds() (*ragel.FoldPlan, *ragel.FoldPlan) {
 	}
 	terms := make([]string, len(alteredSyntaxWords))
 	for i, s := range alteredSyntaxWords {
-		terms[i] = regexp.QuoteMeta(s)
+		terms[i] = quoteASCIIRegexMeta(s)
 	}
 	d, err := ragel.CompileASCIIClassifier([]string{"(?i:" + strings.Join(terms, "|") + ")"}, 512)
 	if err != nil {

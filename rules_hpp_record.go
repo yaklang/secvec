@@ -8,6 +8,36 @@ import (
 	"github.com/yaklang/secvec/internal/httpplan"
 )
 
+var (
+	hppAdminBypassPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:/(?:\.;/|\.\.;/|;/|/|\./)admin)`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+	hppH2PseudoPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i::(?:authority|method|path|scheme|setting|rst-stream):)`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+	hppTunnelMethodPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:(?:connect|pri|trace|track|debug) )`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+)
+
 func hppAuthorityConflict(name, a, b []byte) bool {
 	if len(a) == 0 || len(b) == 0 || a[0] == '"' || a[0] == '\'' || b[0] == '"' || b[0] == '\'' {
 		return false
@@ -1501,10 +1531,8 @@ func isAdminPathNormalizationProbe(p []byte) bool {
 		}
 		return false
 	}
-	for _, pre := range [...]string{"/.;/admin", "/..;/admin", "/;/admin", "//admin", "/./admin"} {
-		if sliceHasPrefixASCII(p, pre) && hasAdminBound(p[len(pre):]) {
-			return true
-		}
+	if bits, end := hppAdminBypassPrefix.LongestPrefix(p); bits != 0 && hasAdminBound(p[end:]) {
+		return true
 	}
 	if sliceHasPrefixASCII(p, "/admin") {
 		rest := p[6:]
@@ -1826,10 +1854,8 @@ func (facts scalarFacts) singleLineHeader(bs []byte) scalarProof {
 	}
 	// 2. HTTP/2 pseudo-headers
 	if bs[0] == ':' {
-		for _, p := range [...]string{":authority:", ":method:", ":path:", ":scheme:", ":setting:", ":rst-stream:"} {
-			if sliceHasPrefixASCII(bs, p) && len(trimScalar(bs[len(p):])) > 0 {
-				return scalarProof{ClassHTTPSmuggling, "single_line_h2_pseudo"}
-			}
+		if bits, end := hppH2PseudoPrefix.LongestPrefix(bs); bits != 0 && len(trimScalar(bs[end:])) > 0 {
+			return scalarProof{ClassHTTPSmuggling, "single_line_h2_pseudo"}
 		}
 	}
 	// 3. Single-line Host comma / loopback / colon-whitespace spoof
@@ -1929,10 +1955,8 @@ func (facts scalarFacts) singleLineHeader(bs []byte) scalarProof {
 		return scalarProof{ClassHTTPSmuggling, "single_line_ws_ext_inject"}
 	}
 	// 5. Tunnel / debug methods on single request line
-	for _, m := range [...]string{"connect ", "pri ", "trace ", "track ", "debug "} {
-		if sliceHasPrefixASCII(bs, m) && hasToken(bs, " http/") {
-			return scalarProof{ClassHTTPSmuggling, "single_line_tunnel_method"}
-		}
+	if bits, _ := hppTunnelMethodPrefix.LongestPrefix(bs); bits != 0 && hasToken(bs, " http/") {
+		return scalarProof{ClassHTTPSmuggling, "single_line_tunnel_method"}
 	}
 	// 6. Single-line malformed or space-collapsed Upgrade: websocket / h2c
 	if len(bs) >= len(upgradeWSFirst) && facts.has(sfMultiUpgrade) && findByte(bs, ',') >= 8 && facts.multiUpgrade(bs) {

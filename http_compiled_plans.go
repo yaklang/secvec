@@ -683,14 +683,22 @@ var httpWireFormatPlan = func() *ragel.WireFormatPlan {
 	xmlBenign := mustMask(
 		"<groovy.util.mapentry>", "<map><entry>", "<linked-hash-map>", "<java.util.hashmap>",
 	)
-	yamlExpr, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: 0, Text: "!!javax."}, {Bit: 0, Text: "!!java."}, {Bit: 0, Text: "!ruby/object:"},
-		{Bit: 0, Text: "!!python/object"}, {Bit: 0, Text: "!!python/name:"},
-		{Bit: 0, Text: "!!com.sun."}, {Bit: 0, Text: "!!org.springframework."}, {Bit: 0, Text: "!!org.apache."},
+	// The standalone expression check needs only bit 1. Keeping these
+	// terms separate also bounds its packed literal plan to 64 bytes.
+	expressions := []ragel.LiteralBit{
 		{Bit: 1, Text: "${jndi:"}, {Bit: 1, Text: "${java:"}, {Bit: 1, Text: "${env:"},
 		{Bit: 1, Text: "${sys:"}, {Bit: 1, Text: "#{t(java."}, {Bit: 1, Text: "${t(java."},
 		{Bit: 1, Text: `\u0024{`}, {Bit: 1, Text: `\x24{`},
-	})
+	}
+	exprOnly, err := ragel.CompileLiteralMask(expressions)
+	if err != nil {
+		panic(err)
+	}
+	yamlExpr, err := ragel.CompileLiteralMask(append([]ragel.LiteralBit{
+		{Bit: 0, Text: "!!javax."}, {Bit: 0, Text: "!!java."}, {Bit: 0, Text: "!ruby/object:"},
+		{Bit: 0, Text: "!!python/object"}, {Bit: 0, Text: "!!python/name:"},
+		{Bit: 0, Text: "!!com.sun."}, {Bit: 0, Text: "!!org.springframework."}, {Bit: 0, Text: "!!org.apache."},
+	}, expressions...))
 	if err != nil {
 		panic(err)
 	}
@@ -712,7 +720,7 @@ var httpWireFormatPlan = func() *ragel.WireFormatPlan {
 	httpWireKeyJavaBenign = javaBenign
 	httpWireKeyDotNetDanger = dotnetDanger
 	httpWireKeyDotNetBenign = dotnetBenign
-	httpWireExprMask = yamlExpr
+	httpWireExprMask = exprOnly
 	httpWireProtoFactoryMask = protoFactory
 
 	p, err := ragel.CompileWireFormatPlan(ragel.WireFormatSpec{
@@ -1228,20 +1236,16 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 		vk = ragel.ViewDecoded
 	}
 	vs := ragel.ViewSpec{Kind: vk, MaxBytes: 16384}
+	cg, cgOK := outColdGateBits(out, tr)
 	if phpCand && phpEmb {
-		if cg, okCG := outColdGateBits(out, tr); okCG {
-			phpCand = cg&(1<<cgBitPHPObj) != 0
-		}
+		phpCand = (cgOK && cg&(1<<cgBitPHPObj) != 0) || (!cgOK && func() bool { m, ok := out.MatchViewMask(vs, httpWirePHPObjMask); return ok && m[0] != 0 }())
 	}
 	if viewStateCand {
-		if cg, okCG := outColdGateBits(out, tr); okCG {
-			viewStateCand = cg&(1<<cgBitViewState) != 0
-		} else if mVS, okVS := out.MatchViewMask(vs, httpWireViewStateMask); !okVS || mVS[0] == 0 {
-			viewStateCand = false
-		}
+		viewStateCand = (cgOK && cg&(1<<cgBitViewState) != 0) || (!cgOK && func() bool { m, ok := out.MatchViewMask(vs, httpWireViewStateMask); return ok && m[0] != 0 }())
 	}
 	nonAuthObs := obs.classical(n, trim, mask, abs|checkAuthority)
-	factCand := mayHaveRuntimeFactory(*mask, n) && obs.possible(projectionRuntime)
+	runtimeCand := mayHaveRuntimeFactory(*mask, n)
+	factCand := runtimeCand && obs.possible(projectionRuntime)
 	wg, wgOK := outWireGateBits(out, tr)
 	wgFull := wgOK && n <= 16384
 	if !(keyCand || embedPolyCand || phpCand || pickleTextCand || viewStateCand || nonAuthObs || factCand) {
@@ -1263,22 +1267,37 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 		return classicalInspectMatch{}, false, false, true
 	}
 	var wf ragel.WireFormatFacts
-	var wOK bool
 	checkAuth := allowSSRF && abs&checkAuthority == 0
-	if tr == ragel.TrackRaw && phpCand && maskHas(mask, '\\') {
-		wf, wOK = out.EvalWireFormatView(ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 16384}, httpWireFormatPlan, checkAuth)
-	} else {
-		wf, wOK = out.EvalWireFormat(tr, httpWireFormatPlan, checkAuth)
+	if needWireContainer(n, trim, mask, tr, st, phpCand, pickleTextCand, cg, cgOK, wg) {
+		var wOK bool
+		if tr == ragel.TrackRaw && phpCand && maskHas(mask, '\\') {
+			wf, wOK = out.EvalWireFormatView(ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 16384}, httpWireFormatPlan, checkAuth)
+		} else {
+			wf, wOK = out.EvalWireFormat(tr, httpWireFormatPlan, checkAuth)
+		}
+		if !wOK {
+			return classicalInspectMatch{}, false, false, true
+		}
+	} else if checkAuth && maskHas(mask, ':') && (!wgFull || obs.classical(n, trim, mask, abs)) {
+		if auth, okA := out.EvalAuthorityDiff(tr, httpWireFormatPlan); okA {
+			wf.Authority = auth
+		}
 	}
-	if !wOK {
-		return classicalInspectMatch{}, false, false, true
+	// Polymorphic fields otherwise read the same complete view for
+	// several independent dictionaries. Use their union for key and
+	// expression decisions only, after the container has been evaluated.
+	keyBits, keyKnown := wg, wgFull
+	if !keyKnown && n <= 16384 && (keyCand || embedPolyCand && maskHas(mask, '$')) {
+		if bits, ok := out.MatchViewMask(vs, fieldWireGateMask); ok {
+			keyBits, keyKnown = bits[0], true
+		}
 	}
 	if keyCand {
 		if key&bindingDollar != 0 {
-			if wgFull {
-				if wg&(1<<wfGateDotNetDanger) != 0 {
+			if keyKnown {
+				if keyBits&(1<<wfGateDotNetDanger) != 0 {
 					wf.MaskHits[wfSlotDotNetDanger][0] = 1
-				} else if wg&(1<<wfGateDotNetBenign) != 0 {
+				} else if keyBits&(1<<wfGateDotNetBenign) != 0 {
 					wf.MaskHits[wfSlotDotNetBenign][0] = 1
 				}
 			} else if m1, ok1 := out.MatchViewMask(vs, httpWireKeyDotNetDanger); ok1 && (m1[0]|m1[1]) != 0 {
@@ -1287,10 +1306,10 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 				wf.MaskHits[wfSlotDotNetBenign] = m2
 			}
 		}
-		if wgFull {
-			if wg&(1<<wfGateJavaDanger) != 0 {
+		if keyKnown {
+			if keyBits&(1<<wfGateJavaDanger) != 0 {
 				wf.MaskHits[wfSlotJavaDanger][0] = 1
-			} else if wg&(1<<wfGateJavaBenign) != 0 {
+			} else if keyBits&(1<<wfGateJavaBenign) != 0 {
 				wf.MaskHits[wfSlotJavaBenign][0] = 1
 			}
 		} else if m1, ok1 := out.MatchViewMask(vs, httpWireKeyJavaDanger); ok1 && (m1[0]|m1[1]) != 0 {
@@ -1299,11 +1318,11 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 			wf.MaskHits[wfSlotJavaBenign] = m2
 		}
 	} else if bareClassCand || embedPolyCand {
-		if wgFull {
-			if wg&(1<<wfGateJavaDanger) != 0 {
+		if keyKnown {
+			if keyBits&(1<<wfGateJavaDanger) != 0 {
 				return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "java_json_polymorphic_tuple_gadget", serialized: SerializedJavaJSONPoly, serialState: serialStateConfirmedThreat, isThreat: true}, true, false, true
 			}
-			if embedPolyCand && maskHas(mask, '$') && wg&(1<<wfGateDotNetDanger) != 0 {
+			if embedPolyCand && maskHas(mask, '$') && keyBits&(1<<wfGateDotNetDanger) != 0 {
 				return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "dotnet_json_net_type_gadget", serialized: SerializedDotNet, serialState: serialStateConfirmedThreat, isThreat: true}, true, false, true
 			}
 		} else {
@@ -1317,16 +1336,18 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 			}
 		}
 	}
-	if mask[0]&(1<<'$'|1<<'#') != 0 || mask[1]&(1<<('\\'-64)) != 0 {
-		if wgFull {
-			if wg&(1<<wfGateYAMLExpr1) != 0 {
+	if maskHas(mask, '{') && (mask[0]&(1<<'$'|1<<'#') != 0 || mask[1]&(1<<('\\'-64)) != 0) {
+		if keyKnown {
+			if keyBits&(1<<wfGateYAMLExpr1) != 0 {
 				wf.MaskHits[wfSlotYAMLExpr][0] |= 2
 			}
-		} else if m1, ok1 := out.MatchViewMask(vs, httpWireExprMask); ok1 && m1[0]&2 != 0 {
-			wf.MaskHits[wfSlotYAMLExpr][0] |= 2
+		} else if possibleWireExpression(out, tr, n, mask) {
+			if m1, ok1 := out.MatchViewMask(vs, httpWireExprMask); ok1 && m1[0]&2 != 0 {
+				wf.MaskHits[wfSlotYAMLExpr][0] |= 2
+			}
 		}
 	}
-	if (mask[1]&(1<<('_'-64)) != 0 && maskLetter(mask, 'p') && maskLetter(mask, 'r') && maskLetter(mask, 'o') && maskLetter(mask, 't') && (mask[0]&(1<<'"'|1<<'\''|1<<'.') != 0 || mask[1]&(1<<('['-64)) != 0)) || mayHaveRuntimeFactory(*mask, n) {
+	if (mask[1]&(1<<('_'-64)) != 0 && maskLetter(mask, 'p') && maskLetter(mask, 'r') && maskLetter(mask, 'o') && maskLetter(mask, 't') && (mask[0]&(1<<'"'|1<<'\''|1<<'.') != 0 || mask[1]&(1<<('['-64)) != 0)) || runtimeCand {
 		if wgFull {
 			if wg&(1<<wfGateProto0) != 0 {
 				wf.MaskHits[wfSlotProtoFactory][0] |= 1
@@ -1334,8 +1355,11 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 			if wg&(1<<wfGateProto1) != 0 {
 				wf.MaskHits[wfSlotProtoFactory][0] |= 2
 			}
-		} else if m1, ok1 := out.MatchViewMask(vs, httpWireProtoFactoryMask); ok1 && (m1[0]|m1[1]) != 0 {
-			wf.MaskHits[wfSlotProtoFactory] = m1
+		} else if possibleWireFactory(out, tr, n) {
+			if m1, ok1 := out.MatchViewMask(vs, httpWireProtoFactoryMask); ok1 && (m1[0]|m1[1]) != 0 {
+				wf.MaskHits[wfSlotProtoFactory][0] |= m1[0]
+				wf.MaskHits[wfSlotProtoFactory][1] |= m1[1]
+			}
 		}
 	}
 	cm, hit, reinf := wireFormatToClassical(wf, key, allowSSRF)
@@ -1440,36 +1464,6 @@ func isChainEnclosedInInlineDoc(acts ragel.ActionFacts, cid ragel.ChainID, hasDe
 		}
 	}
 	return false
-}
-
-// outIsPublicHTTP checks cleanly whether the view is a safe public http(s):// URL.
-func outIsPublicHTTP(out ragel.RegionOutput, tr ragel.TrackKind, st *ragel.StreamStats, acts ragel.ActionFacts, allowQuerySpaces, allowQueryEscapes bool) bool {
-	if st == nil || st.NullBytes != 0 {
-		return false
-	}
-	anc := outAnchorBits(acts, tr)
-	if anc&(ancHTTPPlain|ancHTTPSPlain) == 0 {
-		return false
-	}
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
-	}
-	rv, ok := out.EvalReferenceView(ragel.ViewSpec{Kind: vk}, destinationSyntax, httpReferenceViewOpts)
-	if !ok || rv.Facts.Status != 0 || rv.Facts.Dirty || rv.Facts.Relative || rv.Facts.Scheme&referenceWeb == 0 ||
-		rv.Facts.Count != 2 || rv.Facts.At >= 0 || rv.Facts.Gapped || rv.Facts.Changed {
-		return false
-	}
-	if rv.HostIP.Valid && rv.HostIP.Scope != ragel.IPScopePublic {
-		return false
-	}
-	if !allowQuerySpaces && rv.Facts.PathSpace {
-		return false
-	}
-	if !allowQueryEscapes && rv.Facts.Encoded {
-		return false
-	}
-	return true
 }
 
 func outIsCleanEmail(out ragel.RegionOutput, tr ragel.TrackKind, vm *[4]uint64) bool {
@@ -1595,12 +1589,7 @@ func outRecordForm(out ragel.RegionOutput, m *httpFieldMeta, decoded, cookie boo
 	}
 	if *slot == 0 {
 		if st := out.BorrowStats(); st != nil {
-			trim := &st.RawTrim
-			if decoded {
-				trim = &st.NormTrim
-			}
-			if (!decoded && st.BytesTotal == out.Width() || decoded && st.HasDecoded && st.NormLen > 0) &&
-				(trim.LeadWS > 0 || (trim.FirstByte != '{' && trim.FirstByte != '[')) {
+			if !possibleRecordForm(st, decoded) {
 				*slot = checkedRecordRoles
 				if cookie {
 					required <<= 4
@@ -1762,6 +1751,9 @@ func outHasResourcePath(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64
 	if out.Width() <= 4 {
 		return outAnchorBits(out.Actions(), tr)&ancDOSReserved != 0
 	}
+	if !possibleResourcePathPrefix(out, tr, m) {
+		return false
+	}
 	vk := ragel.ViewRaw
 	if tr == ragel.TrackDecoded {
 		vk = ragel.ViewDecoded
@@ -1793,11 +1785,10 @@ func outSelectionSyntax(out ragel.RegionOutput, tr ragel.TrackKind) uint8 {
 	if tr == ragel.TrackDecoded {
 		vk = ragel.ViewDecoded
 	}
-	tf, ok := out.EvalTextView(ragel.ViewSpec{Kind: vk}, selectionFull, nil, nil, nil)
-	if !ok || tf.Status != 0 {
-		return 0
-	}
-	return uint8(tf.Forms & 0x7)
+	// This consumer reads only the whole-view forms, without word vetoes
+	// or bracket counters. The diagnostic selection reader still uses both.
+	forms, _ := out.ClassifyView(ragel.ViewSpec{Kind: vk}, selectionForms)
+	return uint8(forms & 0x7)
 }
 
 func outDisplayField(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64, passiveKey bool) bool {
@@ -1806,24 +1797,25 @@ func outDisplayField(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64, p
 	if (m[0]&^allowed0) != 0 || (m[1]&^allowed1) != 0 || (m[2]|m[3]) != 0 {
 		return false
 	}
+	if maskHas(m, '.') && outHasDottedUploadCand(out, tr, m) ||
+		(maskHas(m, '/') || maskHas(m, ':')) && outHasResourcePath(out, tr, m, passiveKey) {
+		return false
+	}
+	lex, known := out.ObservedMask(tr, fieldLexMask)
+	if lex[0]&(1<<lexDotDot|1<<lexDoubleDash) != 0 || maskHas(m, ':') && lex[0]&(1<<lexHeaderSpoof) != 0 {
+		return false
+	}
+	if known && displayWordsExcluded(out, tr, m) {
+		return true
+	}
 	vk := ragel.ViewRaw
 	if tr == ragel.TrackDecoded {
 		vk = ragel.ViewDecoded
 	}
 	tf, ok := out.EvalTextView(ragel.ViewSpec{Kind: vk}, displayText, nil, nil, nil)
-	if !ok || tf.Status != 0 {
-		return false
-	}
-	if tf.Classes&(textRepeated|textBinary|textScheme) != 0 || tf.Bytes >= 4 && tf.Classes&textEnvelope != 0 || tf.Bytes >= 6 && tf.Classes&textCommand != 0 {
-		return false
-	}
-	if maskHas(m, ':') && outLexBits(out, tr)&(1<<lexHeaderSpoof) != 0 {
-		return false
-	}
-	if maskHas(m, '.') && (tf.Classes&textKeyPart != 0 || outHasUploadFilename(out, tr, m)) {
-		return false
-	}
-	if (maskHas(m, '/') || maskHas(m, ':')) && outHasResourcePath(out, tr, m, passiveKey) {
+	if !ok || tf.Status != 0 || tf.Classes&(textRepeated|textBinary|textScheme) != 0 ||
+		tf.Bytes >= 4 && tf.Classes&textEnvelope != 0 || tf.Bytes >= 6 && tf.Classes&textCommand != 0 ||
+		maskHas(m, '.') && tf.Classes&textKeyPart != 0 {
 		return false
 	}
 	return true
@@ -2220,6 +2212,11 @@ var (
 			StripTokens:           []string{"%e2%80%8b", `\u200b`},
 			PrefixMask:            sensPath,
 			SubExprWordClassifier: httpCmdOpWords,
+			SyntaxMask:            httpPathSyntaxMask,
+			AttrSplitTokens:       httpPathAttrSplitTokens,
+			MultibyteQuoteTokens:  httpPathMultibyteQuoteTokens,
+			PaddedDotTokens:       httpPathPaddedDotTokens,
+			NulEscTokens:          httpPathNulEscTokens,
 			MaxBytes:              512,
 		}
 	}()
@@ -2306,7 +2303,7 @@ var (
 			KeyClassifier:   keys,
 			LinePrefixClass: line1Pfx,
 			PairRules: []ragel.DeclPairRule{
-				{KeyBits: 1 << 0, ValMaskIdx: -1, RequireAfterLine: true, OutBit: 0},                       // strong header after any break
+				{KeyBits: 1 << 0, ValMaskIdx: -1, RequireAfterLine: true, OutBit: 0},                         // strong header after any break
 				{KeyBits: 1 << 1, ValMaskIdx: -1, RequireAfterLine: true, RequireStrongSep: true, OutBit: 1}, // tier-2 header after CRLF/U+2028
 			},
 		}
@@ -2491,28 +2488,28 @@ var (
 			ArrayConflictRoles: svKeyRole,
 			ArrayConflictPair:  [2]uint64{svValHigh, svValLow},
 			Rules: []ragel.JSONPairRule{
-				{KeyRole: svKeyMethodOverride, ValClassBits: svValVerbDelete, ValMaskIdx: -1, OutBit: 0},                       // 0: smuggle method override
-				{KeyRole: svKeyAlg, ValClassBits: svValAlgNone, ValMaskIdx: -1, OutBit: 1},                                    // 1: alg=none
-				{KeyRole: svKeyTokenPayload, ValMaskIdx: -1, OutBit: 2},                                                       // 2: token payload present
-				{KeyRole: svKeyKid, ValMaskIdx: 3, OutBit: 3},                                                                 // 3: kid traversal/sensitive path
+				{KeyRole: svKeyMethodOverride, ValClassBits: svValVerbDelete, ValMaskIdx: -1, OutBit: 0},                                       // 0: smuggle method override
+				{KeyRole: svKeyAlg, ValClassBits: svValAlgNone, ValMaskIdx: -1, OutBit: 1},                                                     // 1: alg=none
+				{KeyRole: svKeyTokenPayload, ValMaskIdx: -1, OutBit: 2},                                                                        // 2: token payload present
+				{KeyRole: svKeyKid, ValMaskIdx: 3, OutBit: 3},                                                                                  // 3: kid traversal/sensitive path
 				{KeyRole: svKeyRole | svKeyAdmin, ValClassBits: svValHigh | svValBoolTrue, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 4}, // 4: escaped auth key
-				{KeyRole: svKeyQueryOp, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 5},                                   // 5: escaped query op
-				{KeyRole: svKeyQueryExec | svKeyQueryMatchAll, ValMaskIdx: -1, OutBit: 6},                                     // 6: query exec/matchall
-				{KeyRole: svKeyEscapedProto, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 7},                              // 7: escaped proto
-				{KeyRole: svKeyCmd, ValMaskIdx: 0, OutBit: 8},                                                                 // 8: cmd value
-				{ParentRole: svKeyScriptOwner, ValMaskIdx: 0, OutBit: 8},                                                      // 8: scripts.* cmd value
-				{KeyRole: svKeyArgs, RequireInArray: true, ValMaskIdx: 0, OutBit: 8},                                          // 8: args[] exec option
-				{KeyRole: svKeyAction, RequireInArray: true, ValMaskIdx: 1, OutBit: 9},                                        // 9: action[] SQL predicate
-				{KeyRole: svKeyPatchOp, ValClassBits: svValPatchOp, ValMaskIdx: -1, OutBit: 10},                               // 10: json-patch op
-				{KeyRole: svKeyPatchPath, ValMaskIdx: 3, OutBit: 11},                                                          // 11: json-patch bad path
-				{KeyRole: svKeyRPCVer, ValClassBits: svValRPCVer, ValMaskIdx: -1, OutBit: 12},                                 // 12: jsonrpc version
-				{KeyRole: svKeyRPCMethod, ValMaskIdx: 3, OutBit: 13},                                                          // 13: jsonrpc bad method
-				{KeyRole: svKeyFetchURL, RequireNonPublicRef: true, ValMaskIdx: -1, OutBit: 14},                               // 14: SSRF fetch URL
+				{KeyRole: svKeyQueryOp, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 5},                                                    // 5: escaped query op
+				{KeyRole: svKeyQueryExec | svKeyQueryMatchAll, ValMaskIdx: -1, OutBit: 6},                                                      // 6: query exec/matchall
+				{KeyRole: svKeyEscapedProto, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 7},                                               // 7: escaped proto
+				{KeyRole: svKeyCmd, ValMaskIdx: 0, OutBit: 8},                                                                                  // 8: cmd value
+				{ParentRole: svKeyScriptOwner, ValMaskIdx: 0, OutBit: 8},                                                                       // 8: scripts.* cmd value
+				{KeyRole: svKeyArgs, RequireInArray: true, ValMaskIdx: 0, OutBit: 8},                                                           // 8: args[] exec option
+				{KeyRole: svKeyAction, RequireInArray: true, ValMaskIdx: 1, OutBit: 9},                                                         // 9: action[] SQL predicate
+				{KeyRole: svKeyPatchOp, ValClassBits: svValPatchOp, ValMaskIdx: -1, OutBit: 10},                                                // 10: json-patch op
+				{KeyRole: svKeyPatchPath, ValMaskIdx: 3, OutBit: 11},                                                                           // 11: json-patch bad path
+				{KeyRole: svKeyRPCVer, ValClassBits: svValRPCVer, ValMaskIdx: -1, OutBit: 12},                                                  // 12: jsonrpc version
+				{KeyRole: svKeyRPCMethod, ValMaskIdx: 3, OutBit: 13},                                                                           // 13: jsonrpc bad method
+				{KeyRole: svKeyFetchURL, RequireNonPublicRef: true, ValMaskIdx: -1, OutBit: 14},                                                // 14: SSRF fetch URL
 				{KeyRole: svKeyPrivBool | svKeyEscalateBool, ParentRole: svKeySecCtx, ValClassBits: svValBoolTrue, ValMaskIdx: -1, OutBit: 15}, // 15: k8s priv
-				{KeyRole: svKeyCapAdd, RequireInArray: true, ValClassBits: svValCapAdmin, ValMaskIdx: -1, OutBit: 15},         // 15: SYS_ADMIN
-				{KeyRole: svKeyMountPath, ParentRole: svKeyHostPath, ValClassBits: svValSensitiveMount, ValMaskIdx: -1, OutBit: 15}, // 15: hostPath mount
-				{ValMaskIdx: 2, OutBit: 16},                                                                                   // 16: NoSQL scalar string
-				{RequireInnerDollar: true, ValMaskIdx: -1, OutBit: 17},                                                        // 17: double-encoded JSON dollar
+				{KeyRole: svKeyCapAdd, RequireInArray: true, ValClassBits: svValCapAdmin, ValMaskIdx: -1, OutBit: 15},                          // 15: SYS_ADMIN
+				{KeyRole: svKeyMountPath, ParentRole: svKeyHostPath, ValClassBits: svValSensitiveMount, ValMaskIdx: -1, OutBit: 15},            // 15: hostPath mount
+				{ValMaskIdx: 2, OutBit: 16},                            // 16: NoSQL scalar string
+				{RequireInnerDollar: true, ValMaskIdx: -1, OutBit: 17}, // 17: double-encoded JSON dollar
 			},
 		}
 	}()
@@ -2544,7 +2541,7 @@ var (
 				{KeyRole: svKeyRole | svKeyScope | svKeyPerm, ValClassA: svValHigh, ValClassB: svValLow, RequireBracketOrSemi: true, OutBit: 2},
 				{KeyRole: svKeyAdmin, ValClassA: svValBoolTrue, ValClassB: svValBoolFalse, RequireBracketOrSemi: true, OutBit: 2},
 				{KeyRole: svKeyAction, ValClassA: svValActionDestructive, ValClassB: svValActionReadOnly, RequireBracketOrSemi: true, OutBit: 2},
-				{KeyRole: svKeyPrice, RequireRatio10x: true, OutBit: 2},
+				{KeyRole: svKeyPrice, MinNumericRatio: 10, OutBit: 2},
 				{KeyRole: svKeyCmd, ValClassA: svValShortCmd, RequireBracketOrSemi: true, RequireDistinctVals: true, OutBit: 2},
 				{KeyRole: svKeyAdmin, ValClassA: svValBoolTrue, RequireAfterSemi: true, OutBit: 3},
 				{KeyRole: svKeyRole, ValClassA: svValHigh, RequireAfterSemi: true, OutBit: 3},
@@ -2653,11 +2650,11 @@ func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr r
 		cg, cgOK = outColdGateBits(out, tr)
 	}
 	// 1. JSON structural differential check (gated by leading `{`, `[`, or fullwidth `｛`)
-	trim := st.RawTrim
+	trim := &st.RawTrim
 	if tr == ragel.TrackDecoded {
-		trim = st.NormTrim
+		trim = &st.NormTrim
 	}
-	if isJSONUnesc || trim.FirstByte == 0xef || (trim.FirstByte == '[' && out.Length(tr) > 4 && (maskHas(mask, '{') || maskHas(mask, ':') || maskHas(mask, ',') || (tr == ragel.TrackRaw && st.RawMaxBracketNest >= 8))) || (trim.FirstByte == '{' && (maskHas(mask, ':') && maskHas(mask, '"') || out.Width() >= 24)) {
+	if possibleStructuredJSON(out, tr, mask, st, trim, isJSONUnesc) {
 		if jf, ok := out.EvalJSONStructure(vs, httpJSONStructureSpec); ok {
 			outTr := tr
 			if jf.RuleEscapedHits != 0 {
@@ -2737,9 +2734,11 @@ func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr r
 			tb := outTailEdgeBits(out, tr)
 			multiDot := (tr == ragel.TrackRaw && st.Freq['.'] >= 2) || (tr == ragel.TrackDecoded && st.NormSymbols >= 2)
 			pathSus = tb&tailEdgeExec != 0 || (multiDot && tb&tailEdgeUploadTail != 0)
+		} else if !m.filename && !isJSONUnesc && allowPathName {
+			pathSus = possibleColdPath(out, tr, st, mask, trim)
 		}
-		if pathSus {
-			if ff, ok := out.EvalPathName(vs, httpPathNameSpec); ok {
+		if pathSus && (allowPathName || isJSONUnesc || possiblePathSubExpr(mask, trim)) {
+			if ff, ok := out.EvalPathName(vs, coldPathSpec(mask, m.filename, isJSONUnesc)); ok {
 				if ff.HasSubExpr && ff.SubExprWordBits != 0 {
 					return HTTPBehaviorCommand, tr
 				}
@@ -2754,9 +2753,7 @@ func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr r
 			}
 		}
 	}
-	hasZipCtrl := mask[0]&((1<<1)|(1<<2)|(1<<3)|(1<<4)|(1<<5)|(1<<6)) != 0
-	hasLinkTar := maskHas(mask, '=') && maskLetter(mask, 'l') && maskLetter(mask, 'k') && maskLetter(mask, 'n') && (maskLetter(mask, 't') || maskLetter(mask, 'y') || maskLetter(mask, 'h'))
-	if (!cgOK || cg&(1<<cgBitArchive) != 0) && ((hasZipCtrl && maskLetter(mask, 'p') && maskLetter(mask, 'k')) || hasLinkTar || (out.Width() >= 263 && maskLetter(mask, 'u') && maskLetter(mask, 's') && maskLetter(mask, 't') && maskLetter(mask, 'r'))) {
+	if (!cgOK || cg&(1<<cgBitArchive) != 0) && possibleArchive(out.Width(), mask, isJSONUnesc) {
 		if af, ok := out.EvalArchiveContainer(vs, httpArchiveContainerSpec); ok && ((af.IsTarUstar && (af.TarTypeFlag == '1' || af.TarTypeFlag == '2') && af.TarLinkNonEmpty) || af.ZipOverlap || af.ZipCDHMismatch || af.ZipHasDotDotEntry || (af.MaskBits[0] != 0 && (af.MaskBits[1] != 0 || af.MaskBits[2] != 0))) {
 			return HTTPBehaviorFileUpload, tr
 		}
@@ -2784,9 +2781,11 @@ func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr r
 	//    Works both on bare CSS strings and inline `<iframe style='...'>` attributes.
 	if (!cgOK || cg&(1<<cgBitCSSOverlay) != 0) && maskHas(mask, ':') && maskHas(mask, ';') && maskLetter(mask, 'p') && maskLetter(mask, 'o') {
 		if maskHas(mask, '<') {
-			if mf, ok := out.EvalTagMarkupDoc(vs, httpMarkupDocPlan); ok &&
-				mf.InlineStyleBits&(1<<0|1<<1) == (1<<0|1<<1) && mf.InlineStyleBits&(1<<2) == 0 {
-				return HTTPBehaviorActiveMarkup, tr
+			if isJSONUnesc || maskHas(mask, '>') && maskHas(mask, '=') {
+				if mf, ok := out.EvalTagMarkupDoc(vs, httpMarkupDocPlan); ok &&
+					mf.InlineStyleBits&(1<<0|1<<1) == (1<<0|1<<1) && mf.InlineStyleBits&(1<<2) == 0 {
+					return HTTPBehaviorActiveMarkup, tr
+				}
 			}
 		} else if cf, ok := out.EvalDeclBlock(vs, httpCSSDeclSpec); ok &&
 			cf.MatchedPairBits&(1<<0|1<<1) == (1<<0|1<<1) && cf.MatchedPairBits&(1<<2) == 0 {
@@ -2874,7 +2873,7 @@ func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr r
 		wantQuoteTrail := f.loc != LocHeader && (mask[0]&(1<<'\''|1<<'"') != 0 || maskHas(mask, '`')) &&
 			(maskHas(mask, '#') || outLexBits(out, tr)&(1<<lexDoubleDash) != 0)
 		hasBoolDigit := wantFolded || (mask[0]&(0x3ff<<'0') != 0 && (maskLetter(mask, 'o') || maskLetter(mask, 'a') || maskLetter(mask, 'x')))
-		if hasBoolDigit && (wantFolded || wantInline || wantQuoteTrail) && (mask[0]&(1<<'='|1<<'<'|1<<'>') != 0 || wantFolded) {
+		if hasBoolDigit && (wantFolded || wantInline || wantQuoteTrail) && (mask[0]&(1<<'='|1<<'<'|1<<'>') != 0 || wantFolded) && (isJSONUnesc || possibleBoolWord(mask)) {
 			if nf, ok := out.EvalNumericRelation(vs, httpSQLBoolWords, scalarFoldPlan); ok && nf.Matched {
 				if nf.WasFolded || nf.HadInlineComment || (f.loc != LocHeader && nf.HadQuote && nf.HadTrailComment) {
 					return HTTPBehaviorSQL, tr

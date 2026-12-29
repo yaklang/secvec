@@ -1,6 +1,10 @@
 package secvec
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 func TestFieldNameBinding(t *testing.T) {
 	for _, tc := range []struct {
@@ -41,6 +45,20 @@ func TestNameUsesAndBindingShareField(t *testing.T) {
 		}
 		if got := routingKey([]byte(tc.name)); got != (tc.uses&useRoute != 0) {
 			t.Errorf("%q standalone use %t", tc.name, got)
+		}
+	}
+}
+
+func TestFieldNameBindingShort(t *testing.T) {
+	for _, prefix := range []string{"", "a", "a.", "ab.", "F", "f", "\xff"} {
+		for _, suffix := range []string{"", "ile", "ooD", "ilex", "type", "class", "@class", "@type", "$type", "__type", "@Type", "@CLASS", "__proto__", "url", "lang", "target"} {
+			key := prefix + suffix
+			_, classes, forms := fieldplan.BindingKeys().ClassifyString(key)
+			want := bindingClass(len(key), classes)
+			var m httpFieldMeta
+			if m.binding(key) != want || m.nameUses != keyUses(forms) || bindingOf(key) != want {
+				t.Fatalf("binding %q got %x/%x want %x/%x", key, m.nameBinding, m.nameUses, want, forms)
+			}
 		}
 	}
 }

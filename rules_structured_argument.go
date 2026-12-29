@@ -572,20 +572,28 @@ func parseSignedHeaderInt(b []byte) (val int, neg bool, ok bool) {
 	return val, neg && val > 0, true
 }
 
+var doubleEncodedQueryOpPrefix = func() *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:"\$(?:gt|gte|lt|lte|ne|nin|regex|where|expr)":)`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
 func isDoubleEncodedQueryOperatorJSON(b []byte) bool {
 	if len(b) < 9 || b[0] != '{' || b[len(b)-1] != '}' {
 		return false
 	}
 	inner := trimScalar(b[1 : len(b)-1])
-	for _, op := range [...]string{`"$gt":`, `"$gte":`, `"$lt":`, `"$lte":`, `"$ne":`, `"$nin":`, `"$regex":`, `"$where":`, `"$expr":`} {
-		if sliceHasPrefixASCII(inner, op) {
-			val := trimScalar(inner[len(op):])
-			if len(val) >= 2 && val[0] == '"' {
-				_, end := readJSONStringBytes(val, 0)
-				return end == len(val) && val[end-1] == '"'
-			}
-			return isValidJSONPrimitiveLiteral(val)
+	if bits, end := doubleEncodedQueryOpPrefix.LongestPrefix(inner); bits != 0 {
+		val := trimScalar(inner[end:])
+		if len(val) >= 2 && val[0] == '"' {
+			_, qEnd := readJSONStringBytes(val, 0)
+			return qEnd == len(val) && val[qEnd-1] == '"'
 		}
+		return isValidJSONPrimitiveLiteral(val)
 	}
 	return false
 }

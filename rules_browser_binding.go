@@ -1,5 +1,17 @@
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
+var browserInputNameClassifier = func() *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:(?:user|untrusted|unsanitized|unescaped)_?(?:input|html|markup|content))`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
 // The only alias carried across a statement is a simple declaration
 // read by the very next assignment. No block, write, call or intervening
 // statement may change the binding. JS identifiers are case-sensitive.
@@ -77,17 +89,7 @@ func rawHTMLReference(v []byte) bool {
 }
 
 func inputName(b []byte) bool {
-	for _, prefix := range [...]string{"user", "untrusted", "unsanitized", "unescaped"} {
-		if len(b) <= len(prefix) || !sliceHasPrefixASCII(b, prefix) {
-			continue
-		}
-		name := b[len(prefix):]
-		if name[0] == '_' {
-			name = name[1:]
-		}
-		return eqFoldASCII(name, "input") || eqFoldASCII(name, "html") || eqFoldASCII(name, "markup") || eqFoldASCII(name, "content")
-	}
-	return false
+	return browserInputNameClassifier.Classify(b) != 0
 }
 
 func rawHTMLTag(b []byte) bool {
@@ -111,12 +113,18 @@ func rawHTMLTag(b []byte) bool {
 	if len(body) == 0 || !trimWSLUT[body[0]] {
 		return false
 	}
-	for _, token := range [...]string{"dangerouslySetInnerHTML", "=", "{", "{", "__html", ":"} {
+	consumeBrowserTok := func(tok string) bool {
 		body = browserSpace(body)
-		if !hasPrefixFoldASCII(body, token) {
+		if !hasPrefixFoldASCII(body, tok) {
 			return false
 		}
-		body = body[len(token):]
+		body = body[len(tok):]
+		return true
+	}
+	if !consumeBrowserTok("dangerouslySetInnerHTML") || !consumeBrowserTok("=") ||
+		!consumeBrowserTok("{") || !consumeBrowserTok("{") ||
+		!consumeBrowserTok("__html") || !consumeBrowserTok(":") {
+		return false
 	}
 	v, tail, ok := takeOperand(body, '}')
 	tail = browserSpace(tail)

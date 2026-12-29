@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/secvec/internal/fieldplan"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // resourcePathProof validates complete formal grammars for local/remote file
 // inclusion wrappers, sensitive OS/container/runtime paths, Windows device and
@@ -190,17 +193,42 @@ func dosReservedDeviceProof(b []byte) scalarProof {
 	return scalarProof{}
 }
 
+var (
+	phpWrapperTargetPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:stdin|stdout|stderr|input|output|memory|temp|filter|fd/)`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+	phpSessionPathPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:/(?:tmp|var/tmp|tmp/php|var/lib/php/sessions|var/lib/php5|var/lib/php/session)/sess_)`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+	containerRuntimeSockPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:/(?:var/)?run/(?:docker\.sock|containerd/containerd\.sock|crio/crio\.sock))`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+)
+
 func resourceWrapperProofClean(b []byte) scalarProof {
 	switch b[0] | 32 {
 	case 'p':
 		if sliceHasPrefixASCII(b, "php://") {
-			rest := b[len("php://"):]
-			for _, target := range [...]string{
-				"stdin", "stdout", "stderr", "input", "output", "memory", "temp", "filter", "fd/",
-			} {
-				if eqFoldASCII(rest, target) || sliceHasPrefixASCII(rest, target) {
-					return scalarProof{ClassPathTraversal, "php_stream_wrapper"}
-				}
+			if bits, _ := phpWrapperTargetPrefix.LongestPrefix(b[len("php://"):]); bits != 0 {
+				return scalarProof{ClassPathTraversal, "php_stream_wrapper"}
 			}
 		}
 		if sliceHasPrefixASCII(b, "phar://") && len(b) > len("phar://")+2 {
@@ -298,23 +326,12 @@ func sensitiveRuntimePathProofClean(b []byte) scalarProof {
 		return scalarProof{}
 	}
 	// PHP session file inclusion targets
-	for _, sessPfx := range [...]string{
-		"/tmp/sess_", "/var/tmp/sess_", "/tmp/php/sess_",
-		"/var/lib/php/sessions/sess_", "/var/lib/php5/sess_", "/var/lib/php/session/sess_",
-	} {
-		if sliceHasPrefixASCII(b, sessPfx) && len(b) > len(sessPfx) {
-			return scalarProof{ClassPathTraversal, "php_session_file_include"}
-		}
+	if bits, end := phpSessionPathPrefix.LongestPrefix(b); bits != 0 && len(b) > end {
+		return scalarProof{ClassPathTraversal, "php_session_file_include"}
 	}
 	// Container runtime UNIX domain sockets (direct or bind-mount pair)
-	for _, sock := range [...]string{
-		"/var/run/docker.sock", "/run/docker.sock",
-		"/run/containerd/containerd.sock", "/var/run/containerd/containerd.sock",
-		"/var/run/crio/crio.sock", "/run/crio/crio.sock",
-	} {
-		if eqFoldASCII(b, sock) || (sliceHasPrefixASCII(b, sock) && len(b) > len(sock) && b[len(sock)] == ':') {
-			return scalarProof{ClassPathTraversal, "container_runtime_socket"}
-		}
+	if bits, end := containerRuntimeSockPrefix.LongestPrefix(b); bits != 0 && (len(b) == end || b[end] == ':') {
+		return scalarProof{ClassPathTraversal, "container_runtime_socket"}
 	}
 	// Kubernetes pod ServiceAccount mounted credentials
 	if sliceHasPrefixASCII(b, "/var/run/secrets/kubernetes.io/serviceaccount/") ||

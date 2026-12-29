@@ -89,8 +89,7 @@ func islandRequests(meta *httpFieldMeta, st *ragel.StreamStats, width int) (q is
 func spellingPrerequisites(meta *httpFieldMeta, st *ragel.StreamStats, width int, isCookiePair, isAcceptStar bool) bool {
 	cleanUTF8 := (st.HighBytes == 0 && st.NormHighBytes == 0) ||
 		(st.ValidUTF8 && (!st.HasDecoded || st.NormValidUTF8) && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 &&
-			!maskHas(&st.RawByteMask, 0xc2) && !maskHas(&st.RawByteMask, 0xe2) && !maskHas(&st.RawByteMask, 0xef) &&
-			!maskHas(&st.NormByteMask, 0xc2) && !maskHas(&st.NormByteMask, 0xe2) && !maskHas(&st.NormByteMask, 0xef))
+			!ambiguousOctets(st.RawByteMask) && !ambiguousOctets(st.NormByteMask))
 	if (meta.component != httpValueOnly && !isCookiePair) || meta.filename || meta.fileContent ||
 		meta.truncated || meta.broken || meta.conflict || meta.invalidEscapes != 0 ||
 		width == 0 || st.BytesTotal != width ||

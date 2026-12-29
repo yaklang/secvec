@@ -67,7 +67,7 @@ func checkRetiredFieldSource(name string, src []byte) error {
 				if err != nil {
 					return err
 				}
-			case "mayCaptureDestination", "knownPercentLayer", "needsTailLimit", "fieldCannotOverflowStats", "excludesFilename", "finishedRole", "requiredRank", "resolveMorphology", "rankObserved", "projectWord", "commitProjected", "admitWord", "wordNeedsStructure", "wordNeedsTransfer", "admitReference", "commitSparseOutput", "projectPublicReference", "admitRegion", "admit", "fieldRole", "recordAnomalousField", "registerField", "traceActivity", "commitZeroSignalValue", "bindScalarProjection", "rankFieldPrefix", "commitPinnedProjection":
+			case "mayCaptureDestination", "knownPercentLayer", "needsTailLimit", "fieldCannotOverflowStats", "excludesFilename", "finishedRole", "requiredRank", "resolveMorphology", "rankObserved", "projectWord", "commitProjected", "admitWord", "wordNeedsStructure", "wordNeedsTransfer", "admitReference", "commitSparseOutput", "projectPublicReference", "admitRegion", "admit", "fieldRole", "recordAnomalousField", "registerField", "traceActivity", "commitZeroSignalValue", "commitZeroSignalDetail", "bindScalarProjection", "rankFieldPrefix", "commitPinnedProjection":
 				ast.Inspect(v, func(n ast.Node) bool {
 					id, ok := n.(*ast.Ident)
 					if ok {

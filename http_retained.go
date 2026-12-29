@@ -8,16 +8,18 @@ import "github.com/yaklang/minirehs/ragel"
 // own any delayed keys until eviction or final ranking.
 // A later batch may overwrite every byte in the originating lane.
 type retainedSpectrum struct {
-	sketch [SketchDimCount]int16
-	packed uint64
-	kept   ragel.KeptSketch12
-	n      uint16
-	sum    uint8
-	scalar bool
+	sketch   [SketchDimCount]int16
+	trans    [TransitionDimCount]float32
+	packed   uint64
+	kept     ragel.KeptSketch12
+	n        uint16
+	sum      uint8
+	scalar   bool
+	hasTrans bool
 }
 
 func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.StreamStats, p *pendingSpectrum) bool {
-	if p.merge || p.n > 256 || st == nil && (p.n < 2 || p.deferred.Width() != 0) {
+	if p.merge || p.n > 504 || st == nil && (p.n < 2 || p.n > 256 || p.deferred.Width() != 0) {
 		return false
 	}
 	if slot >= len(w.late) {
@@ -26,7 +28,9 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 	r := &w.late[slot]
 	if st == nil {
 		r.scalar = true
+		r.hasTrans = false
 		r.n, r.packed = uint16(p.n), p.packed
+		r.sum = uint8(p.n - 1)
 		r.sketch = p.sketch
 		return true
 	}
@@ -35,14 +39,20 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 	// postponing the eight Hadamard rows.
 	var packed uint64
 	var sum int
-	for i, c := range st.Trans {
+	for i := range st.Trans {
+		c := st.Trans[i]
 		packed += hadamard36Packed[i] * uint64(c)
 		sum += c
 	}
-	if uint(sum) > 255 {
-		return false
+	r.scalar = false
+	r.n = uint16(p.n)
+	if uint(sum) <= 255 {
+		r.hasTrans = false
+		r.packed, r.sum = packed, uint8(sum)
+	} else {
+		r.hasTrans = true
+		projectSyntaxSpectrum(&st.Trans, p.n-1, nil, r.trans[:])
 	}
-	r.n, r.packed, r.sum = uint16(p.n), packed, uint8(sum)
 	// Large reductions must finish before the lane is recycled.
 	if !p.deferred.KeepView(&r.kept, p.normalized) {
 		projectViewSketch(v, st, p.normalized, nil, p)
@@ -51,14 +61,21 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 }
 
 func (r *retainedSpectrum) finish(v *[88]float32) {
-	if r.scalar {
-		p := pendingSpectrum{sketch: r.sketch, n: int(r.n), packed: r.packed}
-		p.finishScalar(v[:])
-	} else {
-		r.kept.Write((*[SketchDimCount]float32)(v[SketchDimStart:]))
-		if r.n > 1 {
+	// saveSpectrum bounds the transition count for both representations.
+	if r.n > 1 {
+		if r.hasTrans {
+			copy(v[TransitionDimStart:SketchDimStart], r.trans[:])
+		} else {
 			writePackedSpectrum(r.packed, int(r.sum), int(r.n)-1, v[TransitionDimStart:SketchDimStart])
 		}
+	}
+	dst := (*[SketchDimCount]float32)(v[SketchDimStart:])
+	if r.scalar {
+		if r.n >= 3 {
+			finishFactSketch(dst, r.sketch, int(r.n))
+		}
+	} else {
+		r.kept.Write(dst)
 	}
 	*r = retainedSpectrum{}
 }

@@ -62,8 +62,14 @@ func TestCookieOutputDischargesBeforeVisitor(t *testing.T) {
 			visits := 0
 			w.cookieOutput = cookieRecordOutput{plan: w.effectPlan}
 			if err = w.scanner.BeginOptionsOutputs(0, ragel.StreamOptions{CollectMorphology: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+				// Simulate a preceding field with a decoded record. A raw
+				// pending field must publish no part of that projection.
+				w.cookieOutput.records[1] = recordProjection{width: 19}
 				if w.resolveCookie(out) == ragel.RegionResolved {
 					return
+				}
+				if !w.cookieOutput.ready || w.cookieOutput.records[1] != (recordProjection{}) {
+					t.Fatal("pending field retained a decoded record")
 				}
 				i := out.Index()
 				if i == 0 || i == 5 {

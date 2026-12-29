@@ -433,3 +433,30 @@ func TestRetainedCompactGramViews(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkRetainedSpectrum(b *testing.B) {
+	for _, scalar := range []bool{true, false} {
+		b.Run(map[bool]string{true: "scalar", false: "stream"}[scalar], func(b *testing.B) {
+			var w HTTPRegionWorkspace
+			w.late = make([]retainedSpectrum, 1)
+			p := pendingSpectrum{n: 32, packed: 0x0102070905010402, sketch: [SketchDimCount]int16{5, 12, 1, -3}}
+			var st *ragel.StreamStats
+			if !scalar {
+				st = &ragel.StreamStats{BytesTotal: 32}
+				st.Trans[5], st.Trans[11], st.Trans[17] = 8, 11, 12
+				buf := ragel.NewSketchBuffer12(maxPendingRaw)
+				buf.DeferRegionRawSketch12(32)
+				p.deferred = buf.View()
+			}
+			var v PVec2x
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if !w.saveSpectrum(0, &v, st, &p) {
+					b.Fatal("projection declined")
+				}
+				w.late[0].finish((*[88]float32)(v[:]))
+			}
+		})
+	}
+}

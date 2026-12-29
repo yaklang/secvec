@@ -51,32 +51,49 @@ func projectedRelativeEndpoint(b []byte, f *ragel.ReferenceFacts) bool {
 	return addr.valid && (addr.scope == ipScopeLoopback || addr.scope == ipScopeMetadata)
 }
 
+var (
+	sensitiveLocalFileURIPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:/etc/(?:passwd|shadow|hosts|group|crontab)|/proc/(?:self|1)/|/var/run/docker\.sock|/run/docker\.sock|/var/run/secrets/kubernetes\.io/|/android_asset/|/c:/windows/|/windows/(?:win\.ini|system32/))`,
+		}, 512)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+	dictCommandVerbPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:/(?:get|post|put|delete|head|info|stats|config|auth|set|eval) )`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+	encodedLeadingSlashPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:%2f%2f|%5c%5c|/%5c|%5c/|%2f%5c|%5c%2f|%2f\\|\\%2f|%252f%252f|%255c%255c)`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+)
+
 func sensitiveLocalFileURI(path []byte) bool {
 	for _, c := range path {
 		if c <= ' ' || c == 127 || c == '<' || c == '>' || c == '"' || c == '\'' {
 			return false
 		}
 	}
-	for _, p := range [...]string{
-		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/group", "/etc/crontab",
-		"/proc/self/", "/proc/1/", "/var/run/docker.sock", "/run/docker.sock",
-		"/var/run/secrets/kubernetes.io/", "/android_asset/",
-		"/c:/windows/", "/windows/win.ini", "/windows/system32/",
-	} {
-		if sliceHasPrefixASCII(path, p) {
-			return true
-		}
-	}
-	return false
+	bits, _ := sensitiveLocalFileURIPrefix.LongestPrefix(path)
+	return bits != 0
 }
 
 func dictCommandVerbPath(path []byte) bool {
-	for _, v := range [...]string{"/get ", "/post ", "/put ", "/delete ", "/head ", "/info ", "/stats ", "/config ", "/auth ", "/set ", "/eval "} {
-		if sliceHasPrefixASCII(path, v) {
-			return true
-		}
-	}
-	return false
+	bits, _ := dictCommandVerbPrefix.LongestPrefix(path)
+	return bits != 0
 }
 
 func internalUserSegment(b []byte, f *ragel.ReferenceFacts) bool {
@@ -410,12 +427,8 @@ func hasEncodedLeadingSlashes(b []byte) bool {
 			b = b[1:]
 		}
 	}
-	for _, p := range [...]string{"%2f%2f", "%5c%5c", "/%5c", "%5c/", "%2f%5c", "%5c%2f", "%2f\\", "\\%2f", "%252f%252f", "%255c%255c"} {
-		if sliceHasPrefixASCII(b, p) {
-			return true
-		}
-	}
-	return false
+	bits, _ := encodedLeadingSlashPrefix.LongestPrefix(b)
+	return bits != 0
 }
 
 func hasSelectiveEncodedSlashAt(raw []byte) bool {

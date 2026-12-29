@@ -2,21 +2,68 @@ package secvec
 
 import (
 	"bytes"
-	"regexp"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // A closed subset of HTML. Attribute names and values are paired, not
 // searched for independently. No entity expansion, scriptable attributes,
 // external destinations, unrecognized controls or arbitrary nested content.
+// Normalized ASCII buffer maps \p{Han} -> \x01 and [，。！？] -> \x02.
 const (
-	plainText           = "[a-zA-Z0-9\\p{Han}][a-zA-Z0-9\\p{Han} ,.!?，。！？-]*"
+	plainText           = `[a-zA-Z0-9\x01][a-zA-Z0-9\x01\x02 ,.!?-]*`
 	plainHeading        = "(?:<h1>" + plainText + "</h1>|<h2>" + plainText + "</h2>)"
 	htmlGap             = "[ \t\n\r]*"
 	localStylesheetPath = "(?:/[a-zA-Z0-9_-]+)+[.]css"
 	localAnchorPath     = "/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?"
 )
+
+type plainHTMLMatcher struct {
+	c       *ragel.ASCIIClassifier
+	normHan bool
+}
+
+func (m plainHTMLMatcher) Match(b []byte) bool {
+	if !m.normHan {
+		return m.c.Classify(b) != 0
+	}
+	if len(b) > maxHTMLExampleBytes {
+		return false
+	}
+	var buf [maxHTMLExampleBytes]byte
+	norm := buf[:0]
+	for rest := b; len(rest) != 0; {
+		if rest[0] < utf8.RuneSelf {
+			c := rest[0]
+			if c == 1 || c == 2 {
+				return false
+			}
+			norm = append(norm, c)
+			rest = rest[1:]
+			continue
+		}
+		r, n := utf8.DecodeRune(rest)
+		if unicode.Is(unicode.Han, r) {
+			norm = append(norm, 1)
+		} else if r == '，' || r == '。' || r == '！' || r == '？' {
+			norm = append(norm, 2)
+		} else {
+			return false
+		}
+		rest = rest[n:]
+	}
+	return m.c.Classify(norm) != 0
+}
+
+func mustCompilePlainASCII(expr string) *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier([]string{expr}, 1024)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
 
 // Keep attribute names and values paired with balanced delimiters.
 func plainAttr(name, value string) string {
@@ -33,7 +80,7 @@ var pageStart = "(?:<!doctype[ \t]+html>" + htmlGap + ")?<html(?:" + plainAttr("
 	"(?:<head>" + htmlGap + "(?:<meta" + plainAttr("charset", "utf-8") + htmlGap + "/?>" + htmlGap +
 	")?<title>" + plainText + "</title>" + htmlGap + "(?:" + plainStylesheetLink + ")?</head>" + htmlGap + ")?<body>" + htmlGap
 
-var plainPage = func() *regexp.Regexp {
+var plainPage = func() plainHTMLMatcher {
 	anchor := "<a" + plainAttr("href", localAnchorPath) + htmlGap + ">" + plainText + "</a>"
 	flow := "(?:" + plainHeading + "|<p>" + plainText + "</p>|" + anchor + ")"
 	sectionText := "(?:" + plainText + htmlGap + "|(?:" + flow + htmlGap + ")+)"
@@ -42,23 +89,23 @@ var plainPage = func() *regexp.Regexp {
 	footer := "<footer>" + htmlGap + sectionText + "</footer>" + htmlGap
 	landmarks := "(?:" + header + ")?" + mainBlock + "(?:" + footer + ")?"
 	flat := "(?:" + plainText + "|(?:" + plainHeading + "|<p>" + plainText + "</p>)" + htmlGap + "(?:<p>" + plainText + "</p>" + htmlGap + ")*)"
-	return regexp.MustCompile("(?i)^" + pageStart + "(?:" + flat + "|" + landmarks + ")</body>" + htmlGap + "</html>$")
+	return plainHTMLMatcher{c: mustCompilePlainASCII("(?i:" + pageStart + "(?:" + flat + "|" + landmarks + ")</body>" + htmlGap + "</html>)"), normHan: true}
 }()
 
 // Only a single short label without a title, attributes or instructions.
 // The page recognizer supplies the matching heading level.
-var singleHeading = regexp.MustCompile("(?i)^<html>" + htmlGap + "<body>" + htmlGap + "<h[12]>[a-z0-9_-]{1,32}</h[12]>" + htmlGap + "</body>" + htmlGap + "</html>$")
+var singleHeading = plainHTMLMatcher{c: mustCompilePlainASCII("(?i:<html>" + htmlGap + "<body>" + htmlGap + "<h[12]>[a-z0-9_-]{1,32}</h[12]>" + htmlGap + "</body>" + htmlGap + "</html>)")}
 
 // A script MIME type alone proves nothing about its contents. Accept only
 // a complete data block with a fixed vocabulary, one simple type name and
 // no escapes, additional properties, nested contexts or markup.
-var schemaDeclaration = func() *regexp.Regexp {
+var schemaDeclaration = func() *ragel.ASCIIClassifier {
 	context := "\"@context\"" + htmlGap + ":" + htmlGap + "\"https://schema[.]org/?\""
 	kind := "\"@type\"" + htmlGap + ":" + htmlGap + "\"[A-Za-z][A-Za-z0-9]{0,63}\""
 	sep := htmlGap + "," + htmlGap
-	return regexp.MustCompile("^(?i:<script" + plainAttr("type", "application/ld[+]json") + htmlGap + ">)" +
+	return mustCompilePlainASCII("(?i:<script" + plainAttr("type", "application/ld[+]json") + htmlGap + ">)" +
 		htmlGap + "[{]" + htmlGap + "(?:" + context + sep + kind + "|" + kind + sep + context + ")" +
-		htmlGap + "[}]" + htmlGap + "(?i:</script>)$")
+		htmlGap + "[}]" + htmlGap + "(?i:</script>)")
 }()
 
 func formOpen(action, method string) string {
@@ -78,42 +125,42 @@ func labelledControl(input string) string {
 	return "(?:" + input + "|<label>" + htmlGap + plainText + htmlGap + input + "</label>" + htmlGap + ")"
 }
 
-var plainForm = func() *regexp.Regexp {
+var plainForm = func() *ragel.ASCIIClassifier {
 	open := formOpen("(?:/[a-zA-Z][a-zA-Z0-9_-]*)+", "(?:get|post)")
 	name := plainAttr("name", "(?:q|query|search|name|email|message|username)")
 	kind := plainAttr("type", "(?:text|email|search)")
 	label := plainAttr("placeholder", plainText)
 	input := formInput("(?:" + name + "(?:" + kind + ")?|" + kind + name + ")(?:" + label + ")?")
-	return regexp.MustCompile("(?i)^" + open + "(?:" + input + ")+" +
-		"(?:<textarea" + name + "></textarea>" + htmlGap + ")?(?:" + formButton + ")?</form>$")
+	return mustCompilePlainASCII("(?i:" + open + "(?:" + input + ")+" +
+		"(?:<textarea" + name + "></textarea>" + htmlGap + ")?(?:" + formButton + ")?</form>)")
 }()
 
 // Forms with sensitive field names need a much narrower grammar. Only
 // unpopulated controls, an explicit POST to a local authentication route
 // and the matching field roles. No free attributes or destination suffix.
-var localAccountForm = func() *regexp.Regexp {
+var localAccountForm = func() *ragel.ASCIIClassifier {
 	open := formOpen("/(?:login|sign-?in|register|sign-?up)", "post")
-	required := "(?:[ \\t\\n\\r]+required)?"
+	required := "(?:[ \t\n\r]+required)?"
 	userName := plainAttr("name", "(?:username|email)")
 	userKind := plainAttr("type", "(?:text|email)")
 	user := labelledControl(formInput("(?:" + userName + "(?:" + userKind + ")?|" + userKind + userName + ")" + required))
 	name, kind := plainAttr("name", "password"), plainAttr("type", "password")
 	password := labelledControl(formInput("(?:" + name + "(?:" + kind + ")?|" + kind + "(?:" + name + ")?)" + required))
 	confirm := labelledControl(formInput(kind + plainAttr("name", "confirm(?:_password)?") + required))
-	return regexp.MustCompile("(?i)^" + open + user + password + "(?:" + confirm + ")?(?:" + formButton + ")?</form>$")
+	return mustCompilePlainASCII("(?i:" + open + user + password + "(?:" + confirm + ")?(?:" + formButton + ")?</form>)")
 }()
 
-var localSearchForm = func() *regexp.Regexp {
+var localSearchForm = func() *ragel.ASCIIClassifier {
 	open := "(?:<form" + plainAttr("action", "/search") + htmlGap + ">" + htmlGap + "|" + formOpen("/search", "get") + ")"
 	query := formInput(plainAttr("name", "(?:q|query|search)") + plainAttr("value", plainText))
-	return regexp.MustCompile("(?i)^" + open + query + "(?:" + formButton + ")?</form>$")
+	return mustCompilePlainASCII("(?i:" + open + query + "(?:" + formButton + ")?</form>)")
 }()
 
 // This is evidence about passive markup only. A CSRF-shaped field
 // does not establish authenticity, token quality or server validation.
 // Keep a single local POST, a single inert token and typed controls.
 // Never accept populated payment fields, override buttons or extra IDs.
-var localProfileForm = func() *regexp.Regexp {
+var localProfileForm = func() *ragel.ASCIIClassifier {
 	post := formOpen("(?:/[a-z][a-z0-9_-]*)+", "post")
 	token := plainAttr("name", "(?:csrf|xsrf)(?:[-_]?token)?")
 	kind := plainAttr("type", "hidden")
@@ -122,25 +169,25 @@ var localProfileForm = func() *regexp.Regexp {
 	email := formInput(plainAttr("name", "email") + plainAttr("value", "[a-z0-9][a-z0-9._+-]*@[a-z0-9-]+(?:[.][a-z0-9-]+)+"))
 	card := formInput(plainAttr("name", "card[-_]?number")+plainAttr("autocomplete", "cc-number")) +
 		formInput(plainAttr("name", "(?:expiry|expiration)")) + formInput(plainAttr("name", "(?:cvv|cvc)"))
-	return regexp.MustCompile("(?i)^" + post + carry + "(?:" + person + "|" + email + "|" + card + ")(?:" + formButton + ")?</form>$")
+	return mustCompilePlainASCII("(?i:" + post + carry + "(?:" + person + "|" + email + "|" + card + ")(?:" + formButton + ")?</form>)")
 }()
 
-var localImageForm = regexp.MustCompile("(?i)^<form" + plainAttr("action", "(?:/[a-z][a-z0-9_-]*)+") + plainAttr("method", "post") +
+var localImageForm = mustCompilePlainASCII("(?i:<form" + plainAttr("action", "(?:/[a-z][a-z0-9_-]*)+") + plainAttr("method", "post") +
 	plainAttr("enctype", "multipart/form-data") + htmlGap + ">" + htmlGap +
 	formInput(plainAttr("type", "file")+plainAttr("name", "[a-z][a-z0-9_-]*")+
-		plainAttr("accept", "image/(?:png|jpeg|webp)(?:,image/(?:png|jpeg|webp))*")) + formButton + "</form>$")
+		plainAttr("accept", "image/(?:png|jpeg|webp)(?:,image/(?:png|jpeg|webp))*")) + formButton + "</form>)")
 
 // A heading is optional in a standalone form page. The complete local
 // form grammar still has to account for the entire body.
-var pageFormStart = regexp.MustCompile("(?i)^" + pageStart + "(?:" + plainHeading + htmlGap + ")?")
+var pageFormStart = mustCompilePlainASCII("(?i:" + pageStart + "(?:" + plainHeading + htmlGap + ")?)")
 
 // A component can pass a handler by reference. Match all properties in
 // the same element, rejecting calls, property reads and extra attributes.
 var (
-	buttonKind  = regexp.MustCompile("^" + plainAttr("type", "button"))
-	buttonStyle = regexp.MustCompile("^" + plainAttr("className", "[A-Za-z_][A-Za-z0-9_-]*(?: +[A-Za-z_][A-Za-z0-9_-]*)*"))
-	buttonRef   = regexp.MustCompile("^[ \t\n\r]+onClick" + htmlGap + "=" + htmlGap + "[{]" + htmlGap + "[a-zA-Z_][a-zA-Z_0-9]*" + htmlGap + "[}]")
-	buttonText  = regexp.MustCompile("^" + htmlGap + ">" + plainText + "</button>$")
+	buttonKind  = mustCompilePlainASCII(plainAttr("type", "button"))
+	buttonStyle = mustCompilePlainASCII(plainAttr("className", "[A-Za-z_][A-Za-z0-9_-]*(?: +[A-Za-z_][A-Za-z0-9_-]*)*"))
+	buttonRef   = mustCompilePlainASCII("[ \t\n\r]+onClick" + htmlGap + "=" + htmlGap + "[{]" + htmlGap + "[a-zA-Z_][a-zA-Z_0-9]*" + htmlGap + "[}]")
+	buttonText  = mustCompilePlainASCII(htmlGap + ">" + plainText + "</button>")
 )
 
 func componentButton(b []byte) bool {
@@ -150,63 +197,170 @@ func componentButton(b []byte) bool {
 	b = b[7:]
 	seen := 0
 	for i := 0; i < 3; i++ {
-		for j, part := range [...]*regexp.Regexp{buttonKind, buttonStyle, buttonRef} {
-			if seen&(1<<j) == 0 {
-				if v := part.Find(b); v != nil {
-					seen |= 1 << j
-					b = b[len(v):]
-					break
-				}
+		if seen&1 == 0 {
+			if bits, end := buttonKind.LongestPrefix(b); bits != 0 {
+				seen |= 1
+				b = b[end:]
+				continue
 			}
 		}
+		if seen&2 == 0 {
+			if bits, end := buttonStyle.LongestPrefix(b); bits != 0 {
+				seen |= 2
+				b = b[end:]
+				continue
+			}
+		}
+		if seen&4 == 0 {
+			if bits, end := buttonRef.LongestPrefix(b); bits != 0 {
+				seen |= 4
+				b = b[end:]
+				continue
+			}
+		}
+		break
 	}
-	return seen == 7 && buttonText.Match(b)
+	return seen == 7 && buttonText.Classify(b) != 0
 }
 
-// A controlled input reads its own state and forwards only the current
-// event's value to the corresponding setter. Require both bindings.
-const controlID = "([a-zA-Z_][a-zA-Z_0-9]{0,47})"
+func skipHTMLGap(b []byte) []byte {
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return b[i:]
+}
 
-var (
-	controlValue = regexp.MustCompile("^[ \t\n\r]+value" + htmlGap + "=" + htmlGap + "[{]" + htmlGap +
-		"state[.]" + controlID + htmlGap + "[}]")
-	controlChange = regexp.MustCompile("^[ \t\n\r]+onChange" + htmlGap + "=" + htmlGap + "[{]" + htmlGap +
-		"(?:[(]" + controlID + "[)]|" + controlID + ")" + htmlGap + "=>" + htmlGap +
-		"set" + controlID + "[(]" + controlID + "[.](?:target|currentTarget)[.]value[)]" + htmlGap + "[}]")
-)
+func takeControlIdent(b []byte) (ident, rest []byte, ok bool) {
+	if len(b) == 0 || !((b[0] >= 'a' && b[0] <= 'z') || (b[0] >= 'A' && b[0] <= 'Z') || b[0] == '_') {
+		return nil, b, false
+	}
+	i := 1
+	for i < len(b) && i < 48 && ((b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z') || (b[i] >= '0' && b[i] <= '9') || b[i] == '_') {
+		i++
+	}
+	return b[:i], b[i:], true
+}
+
+func parseControlValueAttr(b []byte) (field, rest []byte, ok bool) {
+	if len(b) == 0 || (b[0] != ' ' && b[0] != '\t' && b[0] != '\n' && b[0] != '\r') {
+		return nil, b, false
+	}
+	p := skipHTMLGap(b)
+	if !operandStarts(p, "value") {
+		return nil, b, false
+	}
+	p = skipHTMLGap(p[5:])
+	if len(p) == 0 || p[0] != '=' {
+		return nil, b, false
+	}
+	p = skipHTMLGap(p[1:])
+	if len(p) == 0 || p[0] != '{' {
+		return nil, b, false
+	}
+	p = skipHTMLGap(p[1:])
+	if !operandStarts(p, "state.") {
+		return nil, b, false
+	}
+	id, p, ok := takeControlIdent(p[6:])
+	if !ok {
+		return nil, b, false
+	}
+	p = skipHTMLGap(p)
+	if len(p) == 0 || p[0] != '}' {
+		return nil, b, false
+	}
+	return id, p[1:], true
+}
+
+func parseControlChangeAttr(b []byte) (param, setter, arg, rest []byte, ok bool) {
+	if len(b) == 0 || (b[0] != ' ' && b[0] != '\t' && b[0] != '\n' && b[0] != '\r') {
+		return nil, nil, nil, b, false
+	}
+	p := skipHTMLGap(b)
+	if !operandStarts(p, "onChange") {
+		return nil, nil, nil, b, false
+	}
+	p = skipHTMLGap(p[8:])
+	if len(p) == 0 || p[0] != '=' {
+		return nil, nil, nil, b, false
+	}
+	p = skipHTMLGap(p[1:])
+	if len(p) == 0 || p[0] != '{' {
+		return nil, nil, nil, b, false
+	}
+	p = skipHTMLGap(p[1:])
+	if len(p) > 0 && p[0] == '(' {
+		param, p, ok = takeControlIdent(p[1:])
+		if !ok || len(p) == 0 || p[0] != ')' {
+			return nil, nil, nil, b, false
+		}
+		p = p[1:]
+	} else {
+		param, p, ok = takeControlIdent(p)
+		if !ok {
+			return nil, nil, nil, b, false
+		}
+	}
+	p = skipHTMLGap(p)
+	if !operandStarts(p, "=>") {
+		return nil, nil, nil, b, false
+	}
+	p = skipHTMLGap(p[2:])
+	if !operandStarts(p, "set") {
+		return nil, nil, nil, b, false
+	}
+	setter, p, ok = takeControlIdent(p[3:])
+	if !ok || len(p) == 0 || p[0] != '(' {
+		return nil, nil, nil, b, false
+	}
+	arg, p, ok = takeControlIdent(p[1:])
+	if !ok {
+		return nil, nil, nil, b, false
+	}
+	switch {
+	case operandStarts(p, ".target.value)"):
+		p = p[len(".target.value)"):]
+	case operandStarts(p, ".currentTarget.value)"):
+		p = p[len(".currentTarget.value)"):]
+	default:
+		return nil, nil, nil, b, false
+	}
+	p = skipHTMLGap(p)
+	if len(p) == 0 || p[0] != '}' {
+		return nil, nil, nil, b, false
+	}
+	return param, setter, arg, p[1:], true
+}
 
 func controlledInput(b []byte) bool {
 	if !operandStarts(b, "<input") {
 		return false
 	}
 	b = b[6:]
-	var value, change [][]byte
+	var field, param, setter, arg []byte
 	for i := 0; i < 2; i++ {
-		if value == nil {
-			if value = controlValue.FindSubmatch(b); value != nil {
-				b = b[len(value[0]):]
+		if field == nil {
+			if f, rest, ok := parseControlValueAttr(b); ok {
+				field = f
+				b = rest
 				continue
 			}
 		}
-		if change != nil {
+		if setter != nil {
 			return false
 		}
-		change = controlChange.FindSubmatch(b)
-		if change == nil {
+		p, s, a, rest, ok := parseControlChangeAttr(b)
+		if !ok {
 			return false
 		}
-		b = b[len(change[0]):]
+		param, setter, arg, b = p, s, a, rest
 	}
-	if value == nil || change == nil || string(browserSpace(b)) != "/>" {
+	if field == nil || setter == nil || string(browserSpace(b)) != "/>" {
 		return false
 	}
-	param := change[1]
-	if len(param) == 0 {
-		param = change[2]
-	}
-	field, setter := value[1], change[3]
 	return field[0] >= 'a' && field[0] <= 'z' && field[0]-'a'+'A' == setter[0] &&
-		bytes.Equal(field[1:], setter[1:]) && bytes.Equal(param, change[4])
+		bytes.Equal(field[1:], setter[1:]) && bytes.Equal(param, arg)
 }
 
 const maxHTMLExampleBytes = 512
@@ -243,42 +397,58 @@ func plainHTMLRecord(b []byte, escapedAngles int) string {
 	if b[len(b)-1] != '>' {
 		return ""
 	}
-	// Keep Unicode case folding out of tag names and attribute roles.
+	// Keep Unicode case folding out of tag names and attribute roles,
+	// mapping allowed Han runes to \x01 and CJK punctuation to \x02.
 	angles := 0
+	var normBuf [maxHTMLExampleBytes]byte
+	norm := normBuf[:0]
 	for rest := b; len(rest) != 0; {
-		r, n := utf8.DecodeRune(rest)
-		if r >= 128 && !unicode.Is(unicode.Han, r) && r != '，' && r != '。' && r != '！' && r != '？' {
-			return ""
+		if rest[0] < utf8.RuneSelf {
+			c := rest[0]
+			if c == 1 || c == 2 {
+				return ""
+			}
+			if c == '<' || c == '>' {
+				angles++
+			}
+			norm = append(norm, c)
+			rest = rest[1:]
+			continue
 		}
-		if r == '<' || r == '>' {
-			angles++
+		r, n := utf8.DecodeRune(rest)
+		if unicode.Is(unicode.Han, r) {
+			norm = append(norm, 1)
+		} else if r == '，' || r == '。' || r == '！' || r == '？' {
+			norm = append(norm, 2)
+		} else {
+			return ""
 		}
 		rest = rest[n:]
 	}
 	if escapedAngles != 0 && escapedAngles != angles {
 		return ""
 	}
-	if sliceHasPrefixASCII(b, "<script") {
-		if schemaDeclaration.Match(b) {
+	if sliceHasPrefixASCII(norm, "<script") {
+		if schemaDeclaration.Classify(norm) != 0 {
 			return "metadata"
 		}
 		return ""
 	}
-	if componentButton(b) || controlledInput(b) {
+	if componentButton(norm) || controlledInput(norm) {
 		return "component"
 	}
-	if !sliceHasPrefixASCII(b, "<form") {
-		if plainPage.Match(b) {
+	if !sliceHasPrefixASCII(norm, "<form") {
+		if plainPage.c.Classify(norm) != 0 {
 			return "page"
 		}
 		const end = "</body></html>"
-		start := pageFormStart.Find(b)
-		if len(start) == 0 || len(b) <= len(start)+len(end) || !httpHasSuffixFold(b, end) {
+		bits, startLen := pageFormStart.LongestPrefix(norm)
+		if bits == 0 || startLen == 0 || len(norm) <= startLen+len(end) || !httpHasSuffixFold(norm, end) {
 			return ""
 		}
-		b = b[len(start) : len(b)-len(end)]
+		norm = norm[startLen : len(norm)-len(end)]
 	}
-	if plainForm.Match(b) || localSearchForm.Match(b) || localAccountForm.Match(b) || localProfileForm.Match(b) || localImageForm.Match(b) {
+	if plainForm.Classify(norm) != 0 || localSearchForm.Classify(norm) != 0 || localAccountForm.Classify(norm) != 0 || localProfileForm.Classify(norm) != 0 || localImageForm.Classify(norm) != 0 {
 		return "form"
 	}
 	return ""
@@ -287,7 +457,7 @@ func plainHTMLRecord(b []byte, escapedAngles int) string {
 // Fields with line breaks require paired quotes. Plain text cannot
 // contain a colon, a formula prefix or a control byte. A colon is legal
 // only in an ISO timestamp. Count columns after consuming each cell.
-var csvTimestamp = regexp.MustCompile("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]+)?Z$")
+var csvTimestamp = mustCompilePlainASCII("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]+)?Z")
 
 func labelledTimestamp(b []byte) bool {
 	label, value, ok := bytes.Cut(b, []byte(": "))
@@ -300,13 +470,13 @@ func labelledTimestamp(b []byte) bool {
 			return false
 		}
 	}
-	return csvTimestamp.Match(value)
+	return csvTimestamp.Classify(value) != 0
 }
 
 // Numeric aggregate records are labelled per row and need not have a
 // header or a common width. A currency and a date type the first row.
 // Subsequent records contain only counts. No free text or header colon.
-var aggregateCSV = regexp.MustCompile("^[A-Za-z][A-Za-z_]*,[0-9]+(?:[.][0-9]+)?,[A-Z]{3},[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\r?\n[A-Za-z][A-Za-z_]*,[0-9]+)+\r?\n?$")
+var aggregateCSV = mustCompilePlainASCII("[A-Za-z][A-Za-z_]*,[0-9]+(?:[.][0-9]+)?,[A-Z]{3},[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\r?\n[A-Za-z][A-Za-z_]*,[0-9]+)+\r?\n?")
 
 // Count one literal cell character. Unicode letters are data, while
 // separators, control characters and formula introducers never become
@@ -372,7 +542,7 @@ func csvCell(b []byte, header bool) int {
 			if end < 0 {
 				end = len(b)
 			}
-			if csvTimestamp.Match(b[:end]) {
+			if csvTimestamp.Classify(b[:end]) != 0 {
 				return end
 			}
 			return 0
@@ -435,7 +605,7 @@ func plainDocumentCollision(raw []byte, family string) bool {
 			return isVerifiedORMQueryBytesOpts(raw, true)
 		}
 	case ClassCRLF:
-		return plainFileRecord(raw) || plainCSV(raw) || len(raw) >= 22 && len(raw) <= 512 && bytes.IndexByte(raw, '\n') >= 0 && aggregateCSV.Match(raw)
+		return plainFileRecord(raw) || plainCSV(raw) || len(raw) >= 22 && len(raw) <= 512 && bytes.IndexByte(raw, '\n') >= 0 && aggregateCSV.Classify(raw) != 0
 	case ClassXXE:
 		return plainHTML(raw) == "page"
 	case ClassXSS:

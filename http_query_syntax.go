@@ -22,10 +22,29 @@ func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *h
 		tr = ragel.TrackDecoded
 	}
 	checkFold := st.HighBytes > 0 || st.NormHighBytes > 0 || tr == ragel.TrackDecoded
-	df, ok := out.EvalFilterExpr(vs, scalarFoldPlan, checkFold, httpDirFilterSpec)
+	spec := httpDirFilterSpec
+	if vs.Kind == ragel.ViewRaw || vs.Kind == ragel.ViewDecoded {
+		if cg, okCG := outColdGateBits(out, tr); okCG && cg&(1<<cgBitFilterScalar) == 0 {
+			spec = httpDirFilterSpecNoScalar
+		}
+	}
+	if spec == httpDirFilterSpecNoScalar {
+		vm := &st.RawByteMask
+		if vs.Kind == ragel.ViewDecoded {
+			vm = &st.NormByteMask
+		}
+		if vm[2]|vm[3] == 0 && vm[0]&(1<<'('|1<<')') == 0 && vm[1]&(1<<('{'-64)) == 0 {
+			return false
+		}
+	}
+	df, ok := out.EvalFilterExpr(vs, scalarFoldPlan, checkFold, spec)
 	if !ok && vs.Kind == ragel.ViewJSON {
 		tr = ragel.TrackRaw
-		df, ok = out.EvalFilterExpr(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3072}, scalarFoldPlan, checkFold, httpDirFilterSpec)
+		rawSpec := httpDirFilterSpec
+		if cg, okCG := outColdGateBits(out, ragel.TrackRaw); okCG && cg&(1<<cgBitFilterScalar) == 0 {
+			rawSpec = httpDirFilterSpecNoScalar
+		}
+		df, ok = out.EvalFilterExpr(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3072}, scalarFoldPlan, checkFold, rawSpec)
 	}
 	if !ok {
 		return false

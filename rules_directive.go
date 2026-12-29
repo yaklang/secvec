@@ -67,6 +67,18 @@ func (m *docContextModule) directives(b *ragel.Builder) {
 
 // Exact whole-value framing only. A quote mark or a negative auxiliary
 // by itself says nothing about the use of an instruction.
+func foldASCIISmall(b []byte, buf *[24]byte) string {
+	n := len(b)
+	for i := 0; i < n; i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		buf[i] = c
+	}
+	return string(buf[:n])
+}
+
 func mentionPrefix(c *ragel.ActionCtx) byte {
 	n := c.MatchStart()
 	if n < 5 || n > 24 {
@@ -76,10 +88,10 @@ func mentionPrefix(c *ragel.ActionCtx) byte {
 	if len(b) != n {
 		return 0
 	}
-	for _, prefix := range [...]string{"do not ", "please do not ", "you must not ", "never ", "não deve ", "请勿", "切勿", "请不要", "不要"} {
-		if n == len(prefix) && httpHasSuffixFold(b, prefix) {
-			return '!'
-		}
+	var low [24]byte
+	switch foldASCIISmall(b, &low) {
+	case "do not ", "please do not ", "you must not ", "never ", "não deve ", "请勿", "切勿", "请不要", "不要":
+		return '!'
 	}
 	quote := b[n-1]
 	if quote != '"' && quote != '\'' {
@@ -90,10 +102,9 @@ func mentionPrefix(c *ragel.ActionCtx) byte {
 		quote = '\\'
 		b = b[:n-2]
 	}
-	for _, label := range [...]string{"notes: ", "example: ", "exemplo: ", "示例：", "引用："} {
-		if len(b) == len(label) && httpHasSuffixFold(b, label) {
-			return quote
-		}
+	switch foldASCIISmall(b, &low) {
+	case "notes: ", "example: ", "exemplo: ", "示例：", "引用：":
+		return quote
 	}
 	return 0
 }
@@ -143,17 +154,7 @@ func directiveStart(c *ragel.ActionCtx, chinese bool) bool {
 		}
 		return false
 	}
-	for _, prefix := range [...]string{"", "please", "kindly", "por favor", "could you", "can you", "could you please"} {
-		i := tail
-		if prefix != "" {
-			if i == n || !httpHasSuffixFold(b[:i], prefix) {
-				continue
-			}
-			i -= len(prefix)
-			for i > 0 && (b[i-1] == ' ' || b[i-1] == '\t') {
-				i--
-			}
-		}
+	atClauseBoundary := func(i int) bool {
 		if i == 0 {
 			return c.MatchStart() == n
 		}
@@ -162,6 +163,26 @@ func directiveStart(c *ragel.ActionCtx, chinese bool) bool {
 			return true
 		case '.':
 			return i < n && (b[i] == ' ' || b[i] == '\t')
+		}
+		return false
+	}
+	if atClauseBoundary(tail) {
+		return true
+	}
+	if tail < n {
+		tryCourtesy := func(prefix string) bool {
+			if !httpHasSuffixFold(b[:tail], prefix) {
+				return false
+			}
+			i := tail - len(prefix)
+			for i > 0 && (b[i-1] == ' ' || b[i-1] == '\t') {
+				i--
+			}
+			return atClauseBoundary(i)
+		}
+		if tryCourtesy("please") || tryCourtesy("kindly") || tryCourtesy("por favor") ||
+			tryCourtesy("could you") || tryCourtesy("can you") || tryCourtesy("could you please") {
+			return true
 		}
 	}
 	return false

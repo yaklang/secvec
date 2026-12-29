@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/internal/httpplan"
 )
 
 type bindingRole uint8
@@ -17,15 +18,52 @@ const (
 	bindingType = bindingJava | bindingDollar
 )
 
+type reqHeaderBindingEntry struct {
+	binding bindingRole
+	uses    keyUses
+}
+
+var staticReqHeaderBinding = func() []reqHeaderBindingEntry {
+	rp := httpplan.RequestHeaderPlan()
+	out := make([]reqHeaderBindingEntry, 1)
+	for id := uint16(1); ; id++ {
+		name := rp.Name(id)
+		if name == "" {
+			break
+		}
+		_, classes, forms := fieldplan.BindingKeys().ClassifyString(name)
+		out = append(out, reqHeaderBindingEntry{
+			binding: bindingClass(len(name), classes),
+			uses:    keyUses(forms),
+		})
+	}
+	return out
+}()
+
 func (k bindingRole) affectsValue() bool { return k&(bindingType|bindingPrototype) != 0 }
 
-func bindingOf(key string) bindingRole {
+// Below nine bytes only the four-byte file lead and the case-sensitive
+// type/class endings can affect the binding. Name forms are independent.
+func shortBinding(key string) (bindingRole, bool) {
 	n := len(key)
-	if n != 4 && (n < 5 || n < 9 && key[n-1] != 'e' && key[n-1] != 's') {
-		return bindingReady
+	if n >= 9 {
+		return 0, false
+	}
+	if n == 4 && key[0]|32 == 'f' {
+		return bindingReady | bindingFileLead, true
+	}
+	if n >= 5 && (key[n-2:] == "pe" || key[n-2:] == "ss") {
+		return 0, false
+	}
+	return bindingReady, true
+}
+
+func bindingOf(key string) bindingRole {
+	if role, ok := shortBinding(key); ok {
+		return role
 	}
 	_, c := fieldplan.BindingKeys().WordClasses(key)
-	return bindingClass(n, c)
+	return bindingClass(len(key), c)
 }
 
 func bindingClass(n int, c ragel.Class) bindingRole {
@@ -54,13 +92,18 @@ func bindingClass(n int, c ragel.Class) bindingRole {
 
 func (m *httpFieldMeta) binding(name string) bindingRole {
 	if m.nameBinding == 0 {
-		n := len(name)
-		if n != 4 && (n < 5 || n < 9 && name[n-1] != 'e' && name[n-1] != 's') {
-			m.nameBinding = bindingReady
-			m.nameUses = keyUses(fieldplan.NameForms().Classify([]byte(name)))
+		if id := int(m.reqHeaderID); id != 0 && id < len(staticReqHeaderBinding) {
+			e := staticReqHeaderBinding[id]
+			m.nameBinding = e.binding
+			m.nameUses = e.uses
+			return e.binding
+		}
+		if role, ok := shortBinding(name); ok {
+			m.nameBinding = role
+			m.nameUses = keyUses(fieldplan.NameForms().ClassifyString(name))
 		} else {
 			_, classes, forms := fieldplan.BindingKeys().ClassifyString(name)
-			m.nameBinding = bindingClass(n, classes)
+			m.nameBinding = bindingClass(len(name), classes)
 			m.nameUses = keyUses(forms)
 		}
 	}

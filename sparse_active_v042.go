@@ -30,22 +30,21 @@ func (views *fieldProjections) cleanColonSlash(raw, view []byte, hasNorm bool, f
 	return views.displayField(raw, view, hasNorm, fieldName, rm, vm, nil)
 }
 
-func cleanColonSlashOutput(out ragel.RegionOutput, hasNorm bool, rm, vm *[4]uint64, fieldName string) bool {
+func cleanColonSlashOutput(out ragel.RegionOutput, hasNorm bool, rm, vm *[4]uint64, pas bool, lex uint64) bool {
 	tr := ragel.TrackRaw
 	m := rm
 	if hasNorm {
 		tr = ragel.TrackDecoded
 		m = vm
 	}
-	if outLexBits(out, ragel.TrackRaw)&(1<<lexUploadConfig) != 0 || (hasNorm && outLexBits(out, ragel.TrackDecoded)&(1<<lexUploadConfig) != 0) {
+	if lex&(1<<lexUploadConfig) != 0 {
 		return false
 	}
-	pas := passiveResourceKey(fieldName)
 	if !outDisplayField(out, tr, m, pas) {
 		return false
 	}
 	if hasNorm && (maskHas(rm, '.') || maskHas(rm, '/') || maskHas(rm, ':')) {
-		if outHasUploadFilename(out, ragel.TrackRaw, rm) || outHasResourcePath(out, ragel.TrackRaw, rm, pas) {
+		if outHasDottedUploadCand(out, ragel.TrackRaw, rm) || outHasResourcePath(out, ragel.TrackRaw, rm, pas) {
 			return false
 		}
 	}
@@ -601,6 +600,15 @@ func (w *HTTPRegionWorkspace) commitZeroSignalValue(index, rawLen int, shape uin
 	}
 	w.zeroSignalSkipped++
 	w.zeroSignalBytes += rawLen
+	if detail == nil && w.trace == nil && w.wireTrace == nil {
+		return
+	}
+	w.commitZeroSignalDetail(index, rawLen, loc, out, st, detail)
+}
+
+// Shared projections are immutable. Copy the vector only when a consumer
+// needs it, outside the common summary-only commit.
+func (w *HTTPRegionWorkspace) commitZeroSignalDetail(index, rawLen int, loc ParamLocation, out *ragel.RegionOutput, st *ragel.StreamStats, detail *sparseProjection) {
 	needProbe := w.probe != nil && w.collectGlobal && !w.probe.isSparse(w.sparseActive)
 	var score float32
 	if detail != nil {
@@ -764,12 +772,10 @@ func (meta *httpFieldMeta) encodedGuard(views *fieldProjections, loc ParamLocati
 	return true
 }
 
-func fieldEncodedGuardOutput(out ragel.RegionOutput, acts ragel.ActionFacts, meta *httpFieldMeta, loc ParamLocation, width, viewWidth int, rm, vm *[4]uint64, hasNorm bool) bool {
-	ancRaw := outAnchorBits(acts, ragel.TrackRaw)
-	if ancRaw&(ancPlusA|ancPct2B) != 0 || (hasNorm && viewWidth != width && outAnchorBits(acts, ragel.TrackDecoded)&ancPlusA != 0) {
+func fieldEncodedGuardOutput(st *ragel.StreamStats, ancRaw, ancView uint64, meta *httpFieldMeta, loc ParamLocation, width, viewWidth int, rm, vm *[4]uint64, hasNorm bool) bool {
+	if ancRaw&(ancPlusA|ancPct2B) != 0 || (hasNorm && viewWidth != width && ancView&ancPlusA != 0) {
 		return false
 	}
-	st := out.BorrowStats()
 	mayEncodedCand := func(n int, m *[4]uint64, fb byte, b64Len, uppers, digits, caseFlips int) bool {
 		if b64Len > 0 {
 			return true
@@ -793,13 +799,12 @@ func fieldEncodedGuardOutput(out ragel.RegionOutput, acts ragel.ActionFacts, met
 		}
 	}
 	if hasNorm && viewWidth != width && encodedScalarShape(viewWidth, vm) {
-		ancDec := outAnchorBits(acts, ragel.TrackDecoded)
 		if loc == LocQuery || loc == LocBody {
-			if ancDec&(ancMagicB64|ancEyJ|ancACED|ancCookieSerPfx) != 0 ||
+			if ancView&(ancMagicB64|ancEyJ|ancACED|ancCookieSerPfx) != 0 ||
 				(st != nil && mayEncodedCand(viewWidth, vm, st.NormTrim.FirstByte, st.B64Len, 1, st.NormDigits, 2)) {
 				return false
 			}
-		} else if ancDec&(ancMagicB64|ancEyJ|ancACED|ancCookieSerPfx) != 0 {
+		} else if ancView&(ancMagicB64|ancEyJ|ancACED|ancCookieSerPfx) != 0 {
 			return false
 		}
 	}
@@ -1007,11 +1012,26 @@ func plainCookieIdentifier(mask *[4]uint64) bool {
 		(mask[1]&(1<<('{'&63)|1<<('}'&63)|1<<(0x60&63)|1<<('\\'&63))) == 0
 }
 
+func sparseScreenReject(loc ParamLocation, meta *httpFieldMeta, st *ragel.StreamStats) bool {
+	mask0 := st.RawByteMask[0] | st.NormByteMask[0]
+	if st.BytesTotal >= 16 && (st.URLEncBytes != 0 || st.Backslashes != 0) && mask0&(1<<'<'|1<<'>') != 0 {
+		return true
+	}
+	if loc != LocQuery && loc != LocBody {
+		return false
+	}
+	mask1 := st.RawByteMask[1] | st.NormByteMask[1]
+	const qSyntax = 1<<'(' | 1<<')' | 1<<'='
+	return mask0&(1<<'\n') != 0 || mask1&(1<<('^'-64)) != 0 || meta.container == httpJSON && st.Backslashes != 0 ||
+		mask0&(1<<'$'|1<<':') == 1<<'$'|1<<':' ||
+		mask0&(1<<')'|1<<'*'|1<<'=') == 1<<')'|1<<'*'|1<<'=' || mask0&qSyntax == qSyntax
+}
+
 // Only unresolved value layouts still require live projection here.
 // The caller owns background statistics and trace publication.
 func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, step fielddecision.FieldStep) (uint8, float32, bool) {
 	meta := &w.views.fields[index]
-	f := w.frame.batch.slots[index]
+	f := &w.frame.batch.slots[index]
 	n := out.Width()
 	isAcceptStar := f.loc == LocHeader && f.name == "accept"
 	rawShape, decShape := step.RawShape, step.DecodedShape
@@ -1068,14 +1088,28 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 		return 0, 0, false
 	}
 
+	const pureWordPunct0 = uint64(0xffffffff) | (1 << '.') | (1 << ':') | (1 << '/') | (1 << ';') | (1 << '=') |
+		(1 << '%') | (1 << '+') | (1 << '<') | (1 << '>') | (1 << '\'') | (1 << '"') | (1 << '(') | (1 << ')') |
+		(1 << '$') | (1 << '#') | (1 << '&') | (1 << '*') | (1 << '?')
+	const pureWordPunct1 = (1 << ('\\' - 64)) | (1 << ('|' - 64)) | (1 << ('`' - 64)) | (1 << ('~' - 64)) |
+		(1 << ('@' - 64)) | (1 << ('^' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) |
+		(1 << ('[' - 64)) | (1 << (']' - 64)) | (uint64(1) << 63)
+	// The word-only exit precedes screen rejection. Preserve that
+	// priority even when an inactive track carries residual punctuation.
+	mayWord := !hasNorm && st.RawByteMask[0]&pureWordPunct0 == 0 && st.RawByteMask[1]&pureWordPunct1 == 0
+	screenReject := w.context.screen && sparseScreenReject(f.loc, meta, st)
+	if screenReject && !mayWord {
+		return 0, 0, false
+	}
+
 	cueTrack := ragel.TrackRaw
 	viewLen := n
-	viewTrim := st.RawTrim
+	viewTrim := &st.RawTrim
 	vm := &st.RawByteMask
 	if hasNorm {
 		cueTrack = ragel.TrackDecoded
 		viewLen = st.NormLen
-		viewTrim = st.NormTrim
+		viewTrim = &st.NormTrim
 		vm = &st.NormByteMask
 	}
 	ancRaw := outAnchorBits(acts, ragel.TrackRaw)
@@ -1128,7 +1162,7 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 		if !isVerifiedCleanHeader && !hasNorm {
 			if _, ok := w.fieldProtocolEntry(index, n, true); ok {
 				isVerifiedCleanHeader = true
-			} else if !meta.binding(f.name).affectsValue() && n <= 512 && meta.preCleanFlags&preCleanStdHdr != 0 {
+			} else if n <= 512 && meta.preCleanFlags&preCleanStdHdr != 0 {
 				isVerifiedCleanHeader = true
 			}
 		}
@@ -1157,13 +1191,12 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 		isVerifiedCleanCookieStruct = true
 	}
 	isCleanQueryBodyKVMeta := (f.loc == LocQuery || f.loc == LocBody) &&
-		!meta.hasNameUse(f.name, useDirective|useRoute|useTarget) &&
+		meta.preCleanFlags&preCleanScannedTags != 0 && !meta.hasNameUse(f.name, useRoute|useTarget) &&
 		viewLen >= 12 && viewLen <= 512 && maskHas(vm, ':') && maskHas(vm, ',') && !maskHas(vm, '%') &&
-		(!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(&st.NormByteMask, '%') && !st.QueryPlusDecoded && !maskHas(&st.RawByteMask, '+'))) &&
-		meta.preCleanFlags&preCleanScannedTags != 0
+		(!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(&st.NormByteMask, '%') && !st.QueryPlusDecoded && !maskHas(&st.RawByteMask, '+')))
 	isCleanPublicHTTPURL := (f.loc == LocQuery || f.loc == LocBody) &&
 		ancView&(ancHTTPPlain|ancHTTPSPlain) != 0 &&
-		w.admitCleanPublicHTTPDestOutput(index, f, meta, out, st, acts, hasNorm, cueTrack, vm, ancRaw, ancView)
+		w.admitCleanPublicHTTPDestOutput(index, *f, meta, out, st, acts, hasNorm, cueTrack, vm, ancRaw, ancView)
 
 	if !isVerifiedCleanHeader && !isVerifiedCleanFastScalar && !isVerifiedCleanCookieStruct && !isCleanQueryBodyFlatJSON &&
 		!isCleanQueryBodyKVMeta && !isCleanPublicHTTPURL &&
@@ -1171,15 +1204,8 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 		return 0, 0, false
 	}
 
-	const pureWordPunct0 = uint64(0xffffffff) | (1 << '.') | (1 << ':') | (1 << '/') | (1 << ';') | (1 << '=') |
-		(1 << '%') | (1 << '+') | (1 << '<') | (1 << '>') | (1 << '\'') | (1 << '"') | (1 << '(') | (1 << ')') |
-		(1 << '$') | (1 << '#') | (1 << '&') | (1 << '*') | (1 << '?')
-	const pureWordPunct1 = (1 << ('\\' - 64)) | (1 << ('|' - 64)) | (1 << ('`' - 64)) | (1 << ('~' - 64)) |
-		(1 << ('@' - 64)) | (1 << ('^' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) |
-		(1 << ('[' - 64)) | (1 << (']' - 64)) | (uint64(1) << 63)
-	if out.ZeroDecisionEffects() && !hasNorm && n >= 5 && n <= 4096 && st.B64Len == 0 &&
+	if mayWord && out.ZeroDecisionEffects() && n >= 5 && n <= 4096 && st.B64Len == 0 &&
 		!(st.Spaces > 0 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9') &&
-		(st.RawByteMask[0]&pureWordPunct0) == 0 && (st.RawByteMask[1]&pureWordPunct1) == 0 &&
 		(st.RawByteMask[2]|st.RawByteMask[3]) == 0 &&
 		!st.HasAnyActiveByte(false, &maskRegexRuleCand) && !st.HasAnyActiveByte(false, &maskCfgLogCand) &&
 		!mayRankOpaqueScalar(n, &st.RawByteMask) &&
@@ -1195,22 +1221,11 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 		return shape, fit, true
 	}
 
+	if screenReject {
+		return 0, 0, false
+	}
 	if w.context.screen {
-		if st.BytesTotal >= 16 && (st.URLEncBytes != 0 || st.Backslashes != 0) {
-			if (st.NormByteMask[0]|st.RawByteMask[0])&(1<<'<'|1<<'>') != 0 {
-				return 0, 0, false
-			}
-		}
 		if f.loc == LocQuery || f.loc == LocBody {
-			mask0 := st.RawByteMask[0] | st.NormByteMask[0]
-			mask1 := st.RawByteMask[1] | st.NormByteMask[1]
-			const qSyntax = 1<<'(' | 1<<')' | 1<<'='
-			if mask0&(1<<'\n') != 0 || mask1&(1<<('^'-64)) != 0 || (meta.container == httpJSON && st.Backslashes != 0) ||
-				mask0&(1<<'$'|1<<':') == (1<<'$'|1<<':') ||
-				mask0&((1<<')')|(1<<'*')|(1<<'=')) == ((1<<')')|(1<<'*')|(1<<'=')) ||
-				mask0&qSyntax == qSyntax {
-				return 0, 0, false
-			}
 			requested := mayCaptureDestination(meta, n, st, acts)
 			if w.postCache.index == index {
 				w.postCache.destinationChecked = true
@@ -1222,7 +1237,8 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 					fb != '/' && !eqFoldASCII(unsafeStrBytes(f.name), "file") &&
 					st.RawByteMask[0]&(1<<'/'|1<<'%'|1<<';'|1<<'='|1<<'?'|1<<'\r'|1<<'\n') == 0 &&
 					st.RawByteMask[1]&(1<<('\\'-64)|1<<('@'-64)) == 0 &&
-					!((fb|32 == 'm' || fb|32 == 's') && maskHas(&st.RawByteMask, '-') && maskLetter(&st.RawByteMask, 'm') && maskLetter(&st.RawByteMask, 's'))
+					!((fb|32 == 'm' || fb|32 == 's') && maskHas(&st.RawByteMask, '-') && maskLetter(&st.RawByteMask, 'm') && maskLetter(&st.RawByteMask, 's')) &&
+					!((fb|32) == 'h' && maskHas(&st.RawByteMask, '.') && maskLetter(&st.RawByteMask, 't') && maskLetter(&st.RawByteMask, 'p'))
 				if !cleanNoDestColon {
 					return 0, 0, false
 				}
@@ -1233,10 +1249,10 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 	isCleanFlatJSON := isCleanQueryBodyFlatJSON ||
 		(isVerifiedCleanCookieStruct && viewLen >= 2 && viewTrim.LeadWS == 0 && (viewTrim.FirstByte == '{' || viewTrim.FirstByte == '['))
 
-	if !isCleanQueryBodyKVMeta && !isCleanQueryBodyFlatJSON && !isCleanPublicHTTPURL && (f.loc == LocQuery || f.loc == LocBody) && !w.cachedCanSkipZeroSignalIslandOutput(index, out, n, f, meta, st, true, true) {
+	if !isCleanQueryBodyKVMeta && !isCleanQueryBodyFlatJSON && !isCleanPublicHTTPURL && (f.loc == LocQuery || f.loc == LocBody) && !w.cachedCanSkipZeroSignalIslandOutput(index, out, n, *f, meta, st, true, true) {
 		return 0, 0, false
 	}
-	if !isCleanQueryBodyKVMeta && !isVerifiedCleanHeader && !isCleanFlatJSON && !isCleanPublicHTTPURL && !w.cachedCanSkipObfuscationOutput(index, out, st, acts, hasNorm, f, meta) {
+	if !isCleanQueryBodyKVMeta && !isVerifiedCleanHeader && !isCleanFlatJSON && !isCleanPublicHTTPURL && !w.cachedCanSkipObfuscationOutput(index, out, st, acts, hasNorm, *f, meta) {
 		return 0, 0, false
 	}
 
@@ -1443,12 +1459,12 @@ func (w *HTTPRegionWorkspace) cookieTelemetryOutput(index int, out ragel.RegionO
 	tr := ragel.TrackRaw
 	vm := &st.RawByteMask
 	viewLen := width
-	viewTrim := st.RawTrim
+	viewTrim := &st.RawTrim
 	if decoded {
 		tr = ragel.TrackDecoded
 		vm = &st.NormByteMask
 		viewLen = st.NormLen
-		viewTrim = st.NormTrim
+		viewTrim = &st.NormTrim
 	}
 	eligible := w.postCache.index == index && st.BytesTotal == width && width > 0 && !meta.truncated && (!decoded || viewLen > 0)
 	if eligible {
@@ -1476,7 +1492,7 @@ func (w *HTTPRegionWorkspace) cookieTelemetryOutput(index int, out ragel.RegionO
 				ancView&(ancMagicB64|ancCookieSerPfx|ancACED|ancDataPharHTTP|ancFileScheme) == 0 &&
 				(!maskHas(vm, ':') || lexView&(1<<lexHeaderSpoof) == 0) &&
 				(!maskHas(vm, '@') || (maskHas(vm, '&') && maskHas(vm, '=') && !maskHas(vm, '?') && lexView&(1<<lexProtoSep|1<<lexAtTypeClass) == 0 && !fieldPrototypeOutput(out, tr, vm))) &&
-				fieldEncodedGuardOutput(out, acts, meta, LocCookie, width, viewLen, &st.RawByteMask, vm, decoded) {
+				fieldEncodedGuardOutput(st, ancRaw, ancView, meta, LocCookie, width, viewLen, &st.RawByteMask, vm, decoded) {
 				pas := passiveResourceKey(name)
 				if !outHasUploadFilename(out, ragel.TrackRaw, &st.RawByteMask) &&
 					!outHasResourcePath(out, ragel.TrackRaw, &st.RawByteMask, pas) &&
@@ -1514,7 +1530,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 		return false
 	}
 	zeroEff := out.ZeroDecisionEffects()
-	if w.canSkipZeroSignalObfuscationOutput(index, out, st, acts, f, meta, zeroEff) {
+	if zeroEff && w.canSkipZeroSignalObfuscationOutput(index, out, st, acts, f, meta, true) {
 		return true
 	}
 	width := out.Width()
@@ -1526,13 +1542,13 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 	rm := &st.RawByteMask
 	vm := rm
 	viewWidth := width
-	viewTrim := st.RawTrim
+	viewTrim := &st.RawTrim
 	cueTrack := ragel.TrackRaw
 	if hasNorm {
 		cueTrack = ragel.TrackDecoded
 		vm = &st.NormByteMask
 		viewWidth = st.NormLen
-		viewTrim = st.NormTrim
+		viewTrim = &st.NormTrim
 	}
 	ancRaw := outAnchorBits(acts, ragel.TrackRaw)
 	ancView := ancRaw
@@ -1540,7 +1556,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 		ancView = outAnchorBits(acts, ragel.TrackDecoded)
 	}
 	pasKey := passiveResourceKey(f.name)
-	encGuardOK := fieldEncodedGuardOutput(out, acts, meta, f.loc, width, viewWidth, rm, vm, hasNorm)
+	encGuardOK := fieldEncodedGuardOutput(st, ancRaw, ancView, meta, f.loc, width, viewWidth, rm, vm, hasNorm)
 
 	// 1. Exact O(1) StreamStats bitmask mirror of captureObfuscation.
 	if !isCookiePair && (f.loc != LocHeader || f.name != "user-agent") && unstructuredSpelling(width, rm, vm) &&
@@ -1610,7 +1626,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 				return true
 			}
 		}
-		if viewWidth >= 5 && !mayInspectObfuscatedParamOutput(width, rm, vm, &f, meta, false) {
+		if viewWidth >= 5 {
 			if !hasNorm {
 				if (isPureCleanCookiePipeMask(rm) || meta.dollarCookieMeta(width, rm) || meta.cookieWireTokenMeta(width, rm, true)) && encGuardOK {
 					return true
@@ -1641,7 +1657,6 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 		// Mirror captureObfuscation's zero-signal/morph-clean cookieSafeObf0/1 fast path (including
 		// viewWidth 2..4 cookies) so clean cookies settle without observeOutput.
 		if !isCookiePair && meta.component == httpValueOnly &&
-			!mayInspectObfuscatedParamOutput(width, rm, vm, &f, meta, false) &&
 			st.Backslashes == 0 && st.HighBytes == 0 && st.NormHighBytes == 0 &&
 			!maskHas(vm, '%') && (!hasNorm || st.SingleLayerURL || st.NestedLayers <= 2) &&
 			isZeroOrMorph() {
@@ -1687,7 +1702,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 					return true
 				}
 			case "referer", "origin":
-				if outIsPublicHTTP(out, ragel.TrackRaw, st, acts, false, false) {
+				if w.isPublicHTTPOutput(index, out, ragel.TrackRaw, st, acts, false, false) {
 					return true
 				}
 			case "if-none-match", "etag":
@@ -1726,7 +1741,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 			rm[1]&(1<<('\\'&63)|1<<('|'&63)|1<<('{'&63)|1<<(0x60&63)) == 0 &&
 			outTailEdgeBits(out, ragel.TrackRaw)&tailEdgeExec == 0 &&
 			lexRaw&(1<<lexSemiDot) == 0 &&
-			outIsPublicHTTP(out, ragel.TrackDecoded, st, acts, true, true) {
+			w.isPublicHTTPOutput(index, out, ragel.TrackDecoded, st, acts, true, true) {
 			return true
 		}
 	case LocQuery, LocBody:
@@ -1740,18 +1755,17 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 			ancView&ancDOSReserved == 0 {
 			return true
 		}
-		if (!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(vm, '%') && !st.QueryPlusDecoded && !maskHas(rm, '+'))) &&
-			!maskHas(rm, '\\') && !maskHas(vm, '\\') && !maskHas(rm, '"') &&
-			!(maskHas(vm, ':') && meta.hasNameUse(f.name, useRoute|useTarget)) &&
-			encGuardOK && cleanColonSlashOutput(out, hasNorm, rm, vm, f.name) {
-			return true
-		}
 		if viewWidth >= 3 && viewWidth <= 256 &&
-			!mayInspectObfuscatedParamOutput(width, rm, vm, &f, meta, false) &&
 			viewTrim.LeadWS == 0 && viewTrim.TrailWS == 0 &&
 			(vm[0]&^(uint64(1)<<' ')) == 0 && (vm[1]&^0x07fffffe07fffffe) == 0 &&
 			(viewTrim.FirstByte|32) != 'e' &&
-			ancView&ancTwoCharCmd == 0 {
+			ancView&ancTwoCharCmd == 0 && !mayInspectObfuscatedParamOutput(width, rm, vm, &f, meta, false) {
+			return true
+		}
+		if (!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && !maskHas(vm, '%') && !st.QueryPlusDecoded && !maskHas(rm, '+'))) &&
+			!maskHas(rm, '\\') && !maskHas(vm, '\\') && !maskHas(rm, '"') &&
+			!(maskHas(vm, ':') && meta.hasNameUse(f.name, useRoute|useTarget)) &&
+			encGuardOK && cleanColonSlashOutput(out, hasNorm, rm, vm, pasKey, lexRaw|lexView) {
 			return true
 		}
 		if viewWidth >= 6 && viewWidth <= 254 && maskHas(vm, '@') && maskHas(vm, '.') &&
@@ -1784,11 +1798,11 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 					if maskHas(vm, '.') && maskLetter(vm, 'e') && maskLetter(vm, 'y') && maskLetter(vm, 'j') {
 						return false
 					}
-					if outHasUploadFilename(out, cueTrack, vm) || outHasResourcePath(out, cueTrack, vm, pasKey) {
+					if outHasDottedUploadCand(out, cueTrack, vm) || outHasResourcePath(out, cueTrack, vm, pasKey) {
 						return false
 					}
 					if hasNorm && (maskHas(rm, '.') || maskHas(rm, ':')) {
-						if outHasUploadFilename(out, ragel.TrackRaw, rm) || outHasResourcePath(out, ragel.TrackRaw, rm, pasKey) {
+						if outHasDottedUploadCand(out, ragel.TrackRaw, rm) || outHasResourcePath(out, ragel.TrackRaw, rm, pasKey) {
 							return false
 						}
 					}
@@ -1849,7 +1863,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 			(f.loc == LocBody && (meta.container == httpForm || meta.container == httpJSON))) &&
 		width <= maxProofBytes &&
 		(width < 256 || !interruptedFieldMask(rm) && !interruptedFieldMask(vm)) &&
-		!scalarCueMask(width, st.RawTrim, rm, st.Freq['.']) &&
+		!scalarCueMask(width, &st.RawTrim, rm, st.Freq['.']) &&
 		(!hasNorm || !scalarCueMask(viewWidth, viewTrim, vm, 0)) &&
 		(rm[0]&(1<<'\r'|1<<'\n')) == 0 &&
 		(!hasNorm || (st.SingleLayerURL && st.Backslashes == 0 && (rm[0]&(1<<'$')) == 0 && (vm[0]&(1<<'\r'|1<<'\n'|1<<0x1b|1<<'%'|1<<'$')) == 0 && !(maskHas(vm, '{') && maskHas(vm, '}')))) &&
@@ -1871,14 +1885,14 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 
 // scalarCueMask is an O(1) StreamStats bitmask guard mirroring scalarCue so
 // Section 3 of canSkipObfuscationOutput never skips cold scalar/structured proofs.
-func scalarCueMask(width int, trim ragel.TrackTrimStats, m *[4]uint64, dotFreq uint16) bool {
+func scalarCueMask(width int, trim *ragel.TrackTrimStats, m *[4]uint64, dotFreq uint16) bool {
 	if width < 3 {
 		return false
 	}
 	if m[0]&(1<<'<'|1<<'(') != 0 || m[1]&(1<<(0x60&63)|1<<('|'-64)|1<<('^'-64)) != 0 {
 		return true
 	}
-	if m[1]&(1<<('['-64)|1<<(']'-64)) == (1<<('['-64)|1<<(']'-64)) {
+	if m[1]&(1<<('['-64)|1<<(']'-64)) == (1<<('['-64) | 1<<(']'-64)) {
 		return true
 	}
 	if m[0]&(1<<'=') != 0 && (m[0]&(1<<'&'|1<<';'|1<<',') != 0 || m[1]&(1<<('_'-64)) != 0) {
