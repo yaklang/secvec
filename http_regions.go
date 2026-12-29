@@ -1868,7 +1868,7 @@ func (w *HTTPRegionWorkspace) observeOutput(index int, out ragel.RegionOutput, v
 			}
 			if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
 				(w.budget.pathField == index+1 || f.name == "_uri_path") {
-				if e, ok := out.RescanViews().EvalEdges(ragel.TrackDecoded, httpPrivateTargetEdges); ok && e.Suffix != 0 {
+				if e, ok := out.Literals(ragel.TrackDecoded).Endings(vecplan.TargetEndings()); ok && e != 0 {
 					w.context.recordFieldSignal(index, f.loc)
 					w.context.flags |= HTTPExposureProbe
 				}

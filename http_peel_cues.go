@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // A cue is a necessary substring of a verifier on the current decoded
@@ -372,7 +373,18 @@ var islandTrackClassifier = func() *ragel.TrackClassifier {
 	return tc
 }()
 
+var fieldClasses = vecplan.CompileFieldClasses(productForms, hintForms)
+
 func registerRegionLiterals(b *ragel.Builder) {
+	if err := fieldClasses.Declare(b); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveEndings(vecplan.FieldEndings()); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveEndings(vecplan.TargetEndings()); err != nil {
+		panic(err)
+	}
 	b.ObserveMask(peelDictionary)
 	b.ObserveMasks(fieldLexMask, fieldColdGateMask, httpScalarProofMask, businessVetoTerms.LiteralMask, scannerUserAgents.LiteralMask)
 	if err := b.ObserveAnchors(fieldplan.Leads()); err != nil {

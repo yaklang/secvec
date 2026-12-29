@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Pure single-pass C99 passive cold-proof gate bits (packed into the same
@@ -1011,8 +1012,8 @@ func possibleColdPath(out ragel.RegionOutput, tr ragel.TrackKind, st *ragel.Stre
 	if maskHas(mask, '=') {
 		return false
 	}
-	tail, ok := out.RescanViews().EvalEdges(tr, fieldTailEdges)
-	return !ok || tail.Suffix&tailEdgeExec != 0 || multi && tail.Suffix&tailEdgeUploadTail != 0
+	tail, ok := out.Literals(tr).Endings(vecplan.FieldEndings())
+	return !ok || tail&tailEdgeExec != 0 || multi && tail&tailEdgeUploadTail != 0
 }
 
 func outHasDottedUploadCand(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64) bool {

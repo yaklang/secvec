@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 const (
@@ -12,20 +13,7 @@ const (
 	selectionRead
 )
 
-// An HTTP field and a standalone diagnostic have different alphabets.
-// Both forms and their vetoes consume the same bytes. The grammar does
-// not turn a complete document into an admission or suppression decision.
-const (
-	selectionStart = `[ \t\r\n]*(?:\{|(?i:query|mutation|subscription|fragment))`
-	selectionItem  = `[a-zA-Z0-9_ \t\r\n!,():@{}-]|\$[a-zA-Z_]|\.\.\.`
-	layoutEscape   = `\\[nrt]|\\"\\"`
-)
-
-var selectionForms = fieldplan.CompileWireForms(
-	selectionStart+`(?:`+selectionItem+`)*`,
-	selectionStart+`(?:`+selectionItem+`|`+layoutEscape+`)*`,
-	`(?:query[ {\n]|fragment )[a-zA-Z0-9_ \t\r\n,{}]*`,
-)
+var selectionForms = vecplan.SelectionForms()
 
 const (
 	selectionBlocked ragel.Class = 1 << iota

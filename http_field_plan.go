@@ -7,6 +7,7 @@ import (
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 const (
@@ -308,13 +309,7 @@ func isFastZeroSignalIdentifier(loc ParamLocation, raw []byte) bool {
 	return roles&prototypeIdentifier == 0 || (roles&plainIdentifier != 0 && raw[0]|32 != 'c' && raw[0]|32 != 'p')
 }
 
-// An address is eligible only for a complete mailbox and a permitted
-// terminal label. The second output suppresses all excluded suffixes
-// in the same traversal, even on names with multiple labels.
-var addressForms = fieldplan.CompileWireForms(
-	`[A-Za-z0-9_](?:[a-zA-Z0-9+._-]*[a-zA-Z0-9_+-])?@[a-zA-Z0-9][a-zA-Z0-9-]*(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,12}`,
-	`[a-zA-Z0-9+._@-]*\.(?:`+fieldplan.ExecExtensions+`|(?i:local|localhost|internal))`,
-)
+var addressForms = vecplan.AddressForms()
 
 func isStrictCleanEmailAddr(view []byte, vm *[4]uint64) bool {
 	const emailAllowed0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '-') | (1 << '.')

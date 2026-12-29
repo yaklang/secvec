@@ -254,7 +254,7 @@ var fieldAnchorClassifier = func() *ragel.TrackClassifier {
 	return tc
 }()
 
-// O(1) bounded tail EdgePlan (reads at most last 12 bytes of a track).
+// Stable bits of the field-ending subscription.
 const (
 	tailEdgeExec uint64 = 1 << iota
 	tailEdgePug
@@ -264,59 +264,7 @@ const (
 	tailEdgeUploadTail
 )
 
-var fieldTailEdges = func() *ragel.EdgePlan {
-	var suf []ragel.Anchor
-	add := func(bit uint8, terms ...string) {
-		for _, t := range terms {
-			suf = append(suf, ragel.Anchor{Bit: bit, Text: t, FoldASCII: true, Mode: ragel.PrefixSOI})
-		}
-	}
-	addSplit := func(bit uint8, pipeList string) {
-		for i := 0; i < len(pipeList); {
-			j := i
-			for j < len(pipeList) && pipeList[j] != '|' {
-				j++
-			}
-			if j > i {
-				add(bit, "."+pipeList[i:j])
-			}
-			i = j + 1
-		}
-	}
-	addSplit(0, fieldplan.ExecSpellings)
-	add(1, ".pug", ".jade")
-	add(2, ".php", ".phtml", ".jsp", ".jspx", ".jspf", ".asp", ".aspx", ".ashx", ".asmx", ".asax", ".cgi", ".pl", ".sh", ".cfm", ".cfc", ".war", ".vsi")
-	add(3, ".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".otf", ".mp4", ".mp3", ".webm")
-	add(4, "</script>")
-	addSplit(5, fieldplan.TailSpellings)
-	add(5, ".bz2", ".orig")
-	p, err := ragel.CompileEdges(ragel.EdgeSpec{
-		MinWidth: 3,
-		MaxWidth: 1 << 20,
-		Suffix:   suf,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
 var (
-	commentSQLPathClassifier = func() *ragel.ASCIIClassifier {
-		const (
-			gap        = `/\*\*/`
-			predicate  = `(?:and|or|xor)` + gap + `[0-9]+(?:=|<>|!=|[<>]=?)[0-9]+`
-			projection = `union` + gap + `(?:all` + gap + `)?select` + gap + `[0-9]+(?:,[0-9]+)*`
-		)
-		c, err := ragel.CompileASCIIClassifier([]string{
-			`(?i:/(?:[a-z0-9_-]+/)*[0-9]+` + gap + `(?:` + predicate + `|` + projection + `))`,
-		}, 512)
-		if err != nil {
-			panic(err)
-		}
-		return c
-	}()
-
 	// PercentPlans for multi-view evaluation on RegionOutput.
 	viewPctFormKeepNul = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, AllowMalformed: true, PreserveEscapedNUL: true})
 	viewPctLitKeepNul  = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: false, AllowMalformed: true, PreserveEscapedNUL: true})
@@ -338,11 +286,8 @@ func outAnchorBits(acts ragel.ActionFacts, tr ragel.TrackKind) uint64 {
 }
 
 func outTailEdgeBits(out ragel.RegionOutput, tr ragel.TrackKind) uint64 {
-	e, ok := out.RescanViews().EvalEdges(tr, fieldTailEdges)
-	if !ok {
-		return 0
-	}
-	return e.Suffix
+	bits, _ := out.Literals(tr).Endings(vecplan.FieldEndings())
+	return bits
 }
 
 var httpMarkupDocPlan = func() *ragel.TagMarkupPlan {
@@ -829,25 +774,6 @@ var httpReferenceViewOpts = func() ragel.ReferenceViewOptions {
 	}
 }()
 
-var httpPrivateTargetEdges = func() *ragel.EdgePlan {
-	var suf []ragel.Anchor
-	add := func(terms ...string) {
-		for _, t := range terms {
-			suf = append(suf, ragel.Anchor{Bit: 0, Text: t, FoldASCII: true, Mode: ragel.PrefixSOI})
-		}
-	}
-	add(vecplan.PrivateTargetSuffixes(false)...)
-	p, err := ragel.CompileEdges(ragel.EdgeSpec{
-		MinWidth: 3,
-		MaxWidth: 1 << 20,
-		Suffix:   suf,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
 // Compiled cold scalar-proof dictionary (only invoked on the <0.4% fields that
 // fail sparse admission & obfuscation skip gates and reach completeArgument).
 const (
@@ -1097,11 +1023,7 @@ func outIsCleanEmail(out ragel.RegionOutput, tr ragel.TrackKind, vm *[4]uint64) 
 	if (vm[0]&^emailAllowed0) != 0 || (vm[1]&^emailAllowed1) != 0 || (vm[2]|vm[3]) != 0 {
 		return false
 	}
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
-	}
-	cls, ok := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: vk}, addressForms)
+	cls, ok := out.Literals(tr).Classes(fieldClasses.Address)
 	return ok && cls == 1
 }
 
@@ -1128,7 +1050,7 @@ func outIsCleanHeaderRole(out ragel.RegionOutput, st *ragel.StreamStats, acts ra
 	switch role {
 	case roleHeaderUA:
 		if st.RawTrim.FirstByte == 'M' && st.BytesTotal >= 12 {
-			cls, ok := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: ragel.ViewRaw}, productForms)
+			cls, ok := out.Literals(ragel.TrackRaw).Classes(fieldClasses.Agent)
 			return ok && cls == 1, false, false
 		}
 		return false, false, false
@@ -1160,7 +1082,7 @@ func outIsCleanHeaderRole(out ragel.RegionOutput, st *ragel.StreamStats, acts ra
 			return true, false, true
 		}
 		if st.RawTrim.FirstByte == '"' && st.RawTrim.LastByte == '"' {
-			cls, ok := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: ragel.ViewRaw}, hintForms)
+			cls, ok := out.Literals(ragel.TrackRaw).Classes(fieldClasses.Hint)
 			return ok && cls == 1, false, false
 		}
 		return false, false, false
@@ -1282,17 +1204,6 @@ func outHasUploadFilename(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint
 	return outTailEdgeBits(out, tr)&tailEdgeExec != 0
 }
 
-var httpResPathPrefixClass = func() *ragel.ASCIIClassifier {
-	c, err := ragel.CompileASCIIClassifier([]string{
-		`(?i:/tmp/sess_|(?:/var)?/run/docker\.sock|/var/run/secrets/kubernetes\.io/serviceaccount/|/proc/(?:self|[0-9]+)/|\\etc\\(?:passwd|shadow)|c:\\windows\\)`,
-		`(?i:(?:php|phar|expect|zip|compress\.zlib|bzip2|ogg|rar|ftp|ftps)://|jar:|file:///(?:etc/(?:passwd|shadow|hosts)|proc/self/|var/run/docker\.sock|c:/windows/))`,
-	}, 1024)
-	if err != nil {
-		panic(err)
-	}
-	return c
-}()
-
 var httpWebConfigMask = func() *ragel.LiteralMask {
 	var spec []ragel.LiteralBit
 	add := func(bit int, terms ...string) {
@@ -1379,25 +1290,17 @@ func outHasResourcePath(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64
 	if !possibleResourcePathPrefix(out, tr, m) {
 		return false
 	}
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
+	if out.Meta().Length(tr) > 576 {
+		return false
 	}
-	bits, _, _, ok := out.RescanViews().PrefixView(ragel.ViewSpec{Kind: vk, MaxBytes: 576}, httpResPathPrefixClass)
+	bits, ok := out.Literals(tr).Classes(fieldClasses.Resource)
 	return ok && bits != 0
 }
 
 func outHasScalarProduct(out ragel.RegionOutput, tr ragel.TrackKind, genericOnly bool) bool {
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
-	}
-	bits, end, next, ok := out.RescanViews().PrefixView(ragel.ViewSpec{Kind: vk}, scalarHeads)
+	bits, ok := out.Literals(tr).Classes(fieldClasses.Product)
 	if !ok {
 		return false
-	}
-	if bits&scalarSlash != 0 && (end == out.Meta().Length(tr) || next == '*' || next == '/') {
-		bits &^= scalarSlash
 	}
 	if genericOnly {
 		return bits&scalarIsProduct != 0 && bits&scalarArchive == 0
@@ -1406,13 +1309,9 @@ func outHasScalarProduct(out ragel.RegionOutput, tr ragel.TrackKind, genericOnly
 }
 
 func outSelectionSyntax(out ragel.RegionOutput, tr ragel.TrackKind) uint8 {
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
-	}
 	// This consumer reads only the whole-view forms, without word vetoes
 	// or bracket counters. The diagnostic selection reader still uses both.
-	forms, _ := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: vk}, selectionForms)
+	forms, _ := out.Literals(tr).Classes(fieldClasses.Selection)
 	return uint8(forms & 0x7)
 }
 
@@ -1600,11 +1499,7 @@ func outIsBenignSQLDoc(out ragel.RegionOutput, tr ragel.TrackKind, jsonView bool
 }
 
 func outCommentSQLPath(out ragel.RegionOutput, tr ragel.TrackKind) bool {
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
-	}
-	cls, ok := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: vk}, commentSQLPathClassifier)
+	cls, ok := out.Literals(tr).Classes(fieldClasses.CommentPath)
 	return ok && cls == 1
 }
 

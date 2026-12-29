@@ -5,6 +5,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // A complete scalar proof is independent of the pooled vector. Both
@@ -113,14 +114,7 @@ const (
 	scalarIsProduct = scalarSlash | scalarScheme
 )
 
-var scalarHeads = fieldplan.CompileWireForms(
-	"[a-zA-Z][a-zA-Z0-9_$]{0,15}/",
-	"[a-zA-Z][a-zA-Z0-9_$]{1,15}:/",
-	"(?i:phar://)",
-	"(?i:eyj)",
-	"(?i:http/)",
-	"[ \t-\r]*(?i:new[ \t-\r]|javascript:|vbscript:)",
-)
+var scalarHeads = vecplan.ScalarHeads()
 
 func scalarHead(b []byte) uint64 {
 	bits, end := scalarHeads.PrefixClasses(b)
