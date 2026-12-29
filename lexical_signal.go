@@ -25,6 +25,9 @@ func (m *Model) commitSignal(src []byte, signal *lexicalSignal) *lexicalSignal {
 	if len(src) == 0 {
 		return nil
 	}
+	if !m.usesOrderedKeys() {
+		signal.keys.Count = 0
+	}
 	if m != nil && m.lexical != nil && !m.usesOrderedKeys() && m.logitFusion && m.DeepV3 != nil && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0 {
 		addCustomResidual(m.lexical, src, &signal.custom, minInt(m.DeepV3.OutClasses, len(m.Classes)))
 	}

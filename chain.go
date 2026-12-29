@@ -208,29 +208,32 @@ func (c *Chain) Append(stage Stage) {
 // FastScalarGate and high-confidence 64d Stage-1 verdicts short-circuit immediately (unless Tier-2
 // benign suppressors require 128d context arbitration), without ever scanning the payload twice!
 func (c *Chain) RunPayload(raw []byte) (PVec, ChainVerdict) {
-	p2 := EmbedPayload2x(raw)
+	var signal lexicalSignal
+	p2, keys, extension := c.payloadColumns(raw, &signal)
 	p1 := p2.ToPVec()
 	if len(c.Stages) == 0 {
 		return p1, ChainVerdict{}
 	}
-	return p1, c.runSlice(p2[:], raw)
+	return p1, c.runAcquired(p2[:], keys, extension)
 }
 
 // RunPayloadFast executes single-pass PVec2x embedding and zero-allocation fast cascade verdict,
 // returning direct CWE, Chinese name/description, Confidence, Credibility, and Tier without TopK/TopDrivers.
 func (c *Chain) RunPayloadFast(raw []byte) (PVec, Prediction) {
-	p2 := EmbedPayload2x(raw)
+	var signal lexicalSignal
+	p2, keys, extension := c.payloadColumns(raw, &signal)
 	p1 := p2.ToPVec()
 	if len(c.Stages) == 0 {
 		return p1, Prediction{IsOOD: true, Tier: TierBenign}
 	}
-	return p1, c.runSliceFast(p2[:], raw)
+	return p1, c.runAcquiredFast(p2[:], keys, extension)
 }
 
 // RunPayload2x embeds raw payload bytes into PVec2x and runs the serial Chain.
 func (c *Chain) RunPayload2x(raw []byte) (PVec2x, ChainVerdict) {
-	p2 := EmbedPayload2x(raw)
-	return p2, c.runSlice(p2[:], raw)
+	var signal lexicalSignal
+	p2, keys, extension := c.payloadColumns(raw, &signal)
+	return p2, c.runAcquired(p2[:], keys, extension)
 }
 
 // RunVec evaluates a 64d PVec serially across stages (v1 compatible).
@@ -259,6 +262,11 @@ func (c *Chain) RunSliceFast(rawVec []float32) Prediction {
 }
 
 func (c *Chain) runSliceFast(rawVec []float32, payload []byte) Prediction {
+	var signal lexicalSignal
+	keys, ext := c.independentKeys(payload, &signal)
+	return c.runAcquiredFast(rawVec, keys, ext)
+}
+func (c *Chain) runAcquiredFast(rawVec []float32, keys *lexicalSignal, ext []byte) Prediction {
 	if len(c.Stages) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}
@@ -270,7 +278,7 @@ func (c *Chain) runSliceFast(rawVec []float32, payload []byte) Prediction {
 		var wantStop bool
 		switch s := st.(type) {
 		case *ModelStage:
-			pred, wantStop = s.evaluateSliceCore(rawVec, payload, false)
+			pred, wantStop = s.evaluateAcquired(rawVec, keys, ext, false)
 		case FastScalarGate:
 			pred, wantStop = s.EvaluateSliceFast(rawVec)
 		case *FastScalarGate:
@@ -302,6 +310,11 @@ func (c *Chain) RunSlice(rawVec []float32) ChainVerdict {
 }
 
 func (c *Chain) runSlice(rawVec []float32, payload []byte) ChainVerdict {
+	var signal lexicalSignal
+	keys, ext := c.independentKeys(payload, &signal)
+	return c.runAcquired(rawVec, keys, ext)
+}
+func (c *Chain) runAcquired(rawVec []float32, keys *lexicalSignal, ext []byte) ChainVerdict {
 	var out ChainVerdict
 	if len(c.Stages) == 0 {
 		return out
@@ -313,7 +326,7 @@ func (c *Chain) runSlice(rawVec []float32, payload []byte) ChainVerdict {
 		var pred Prediction
 		var wantStop bool
 		if ms, ok := st.(*ModelStage); ok {
-			pred, wantStop = ms.evaluateSliceCore(rawVec, payload, true)
+			pred, wantStop = ms.evaluateAcquired(rawVec, keys, ext, true)
 		} else {
 			pred, wantStop = st.EvaluateSlice(rawVec)
 		}
