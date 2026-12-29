@@ -13,8 +13,8 @@ import (
 // The embedding API has one consumer. Do not subscribe it to argument
 // evidence, message ledgers or wide positional grams for the 64/128 prefix.
 type payloadColumnsPlan struct {
-	actions               *payloadActions
-	prefix, wide, explain *ragel.FlowPlan
+	actions                                    *payloadActions
+	prefix, wide, explain, score, explainScore *ragel.FlowPlan
 }
 
 var payloadPlans = sync.OnceValues(func() (*payloadColumnsPlan, error) {
@@ -33,11 +33,19 @@ var payloadPlans = sync.OnceValues(func() (*payloadColumnsPlan, error) {
 	if q.prefix, err = ragel.CompileFlow(spec); err != nil {
 		return nil, err
 	}
+	spec.Bindings[0].GramStride = vecplan.LexicalKeyPlan()
+	if q.score, err = ragel.CompileFlow(spec); err != nil {
+		return nil, err
+	}
 	explain, err := vecplan.OperatorIntervals(public)
 	if err != nil {
 		return nil, err
 	}
 	spec.Bindings[0].Actions = explain
+	if q.explainScore, err = ragel.CompileFlow(spec); err != nil {
+		return nil, err
+	}
+	spec.Bindings[0].GramStride = nil
 	if q.explain, err = ragel.CompileFlow(spec); err != nil {
 		return nil, err
 	}
@@ -57,6 +65,8 @@ type payloadColumn struct {
 	actions    *payloadActions
 	profile    SensitivityProfile
 	committed  bool
+	ordered    bool
+	signal     lexicalSignal
 	projection projector.Projection
 	wide       projector.Wide
 }
@@ -105,6 +115,13 @@ func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
 	if row.Complete() && spelling.SourceMeasured {
 		row.Vector[DimPayloadLenLog], row.Vector[DimShannonEntropy] = projector.SourceDistribution(ragel.RunResult{Width: spelling.SourceWidth, Entropy: spelling.SourceEntropy})
 	}
+	if r.ordered {
+		n, status, present := o.OrderedKeys(r.signal.keys.Index[:])
+		if !present || status != 0 {
+			return
+		}
+		r.signal.keys.Count = n
+	}
 	r.projection = row
 	if sample, _, present := o.IndexedGrams(); present {
 		r.wide = projector.NormalizeWide(sample)
@@ -122,7 +139,12 @@ func (r *payloadColumn) project(data []byte, profile SensitivityProfile, wide bo
 		return PVec2x{}, err
 	}
 	plan := p.prefix
-	if r.report.operators != nil {
+	if r.ordered {
+		plan = p.score
+		if r.report.operators != nil {
+			plan = p.explainScore
+		}
+	} else if r.report.operators != nil {
 		plan = p.explain
 	} else if wide {
 		plan = p.wide
@@ -131,7 +153,7 @@ func (r *payloadColumn) project(data []byte, profile SensitivityProfile, wide bo
 	if err = r.cursor.Reset(plan, plans.FlowPayload, 0, r); err != nil {
 		return PVec2x{}, err
 	}
-	if len(data) > vecplan.DocumentViewLimit {
+	if r.ordered || len(data) > vecplan.DocumentViewLimit {
 		if err = r.cursor.ExpectSingleField(len(data)); err != nil {
 			return PVec2x{}, err
 		}

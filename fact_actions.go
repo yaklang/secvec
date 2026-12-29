@@ -23,6 +23,20 @@ var segmentLanguages = sync.OnceValue(func() *ragel.LanguagePlan {
 	return vecplan.ContainerLanguages(byteStringPlan, containerPlan, formContainerPlan)
 })
 
+func segmentProducts(ordered bool) (*ragel.ActionColumnPlan, error) {
+	if ordered {
+		return segmentWithKeys()
+	}
+	return segmentWithoutKeys()
+}
+
+var segmentWithKeys = sync.OnceValues(func() (*ragel.ActionColumnPlan, error) {
+	return ragel.CompileActionColumn(segmentLanguages(), vecplan.LexicalKeyPlan())
+})
+var segmentWithoutKeys = sync.OnceValues(func() (*ragel.ActionColumnPlan, error) {
+	return ragel.CompileActionColumn(segmentLanguages(), nil)
+})
+
 var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 	program, ids := declaredPayload()
 	a, err := ragel.CompileFlowActions(program, ragel.FlowActionSpec{

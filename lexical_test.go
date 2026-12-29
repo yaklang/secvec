@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestLexicalModelRoundTrip(t *testing.T) {
@@ -95,11 +97,11 @@ func TestLexicalModelRoundTrip(t *testing.T) {
 }
 
 func TestLexicalFeatureBudget(t *testing.T) {
-	var f lexicalFeatures
+	var f vecplan.LexicalKeys
 	for _, n := range []int{0, 1, 2, 3, 95, 96, 97, 98, 99, 192, 8193} {
 		b := []byte(strings.Repeat("z", n))
-		f.collect(b)
-		if f.n > len(f.index) || (f.n == 0) != (n < 3) {
+		f.Collect(b)
+		if f.Count > len(f.Index) || (f.Count == 0) != (n < 3) {
 			t.Fatalf("invalid feature count for %d bytes", n)
 		}
 	}
@@ -112,10 +114,10 @@ func TestLexicalKeyOrder(t *testing.T) {
 	}
 	for size := 0; size <= len(buf); size++ {
 		raw := buf[:size:size]
-		var got, want lexicalFeatures
-		got.collect(raw)
+		var got, want vecplan.LexicalKeys
+		got.Collect(raw)
 		// Reference sampling and signed hashes, including both short tails.
-		for i := 0; i <= len(raw)-3 && want.n < len(want.index); {
+		for i := 0; i <= len(raw)-3 && want.Count < len(want.Index); {
 			gram := uint64(1)
 			for j, c := range raw[i:min(i+5, len(raw))] {
 				if c == '\r' || c == '\n' || c == '\t' {
@@ -125,8 +127,8 @@ func TestLexicalKeyOrder(t *testing.T) {
 				if j >= 2 {
 					for _, salt := range [...]uint64{0x9e3779b97f4a7c15, 0xd6e8feb86659fd93} {
 						h := lexicalHash(gram + salt)
-						want.index[want.n] = uint16(h&16383 | (h>>63)<<15)
-						want.n++
+						want.Index[want.Count] = uint16(h&16383 | (h>>63)<<15)
+						want.Count++
 					}
 				}
 			}
@@ -190,7 +192,9 @@ func TestLexicalEmptyRowsPreserveNormalization(t *testing.T) {
 			}
 			for _, n := range []int{3, 4, 5, 6, 17, 97, 98, 99, 130, 131, 132, 191, 196, 258, 259, len(raw)} {
 				var got, want [64]float32
-				q.sparse.project(raw[:n], scale, &got)
+				var keys vecplan.LexicalKeys
+				keys.Collect(raw[:n])
+				q.sparse.project(&keys, scale, &got)
 				q.ProjectResidualLogits(raw[:n], want[:])
 				for j := range want {
 					if math.Float32bits(got[j]) != math.Float32bits(want[j]) {
@@ -209,8 +213,8 @@ func TestLexicalRowPacking(t *testing.T) {
 	const width = 64
 	q := quantizedLexical{classes: width, scale: .0013, weights: make([]int8, lexicalBuckets*width)}
 	raw := []byte(strings.Repeat("abcxyzABC+\x00\xff_ab12345\r\n", 24))
-	var f lexicalFeatures
-	f.collect(raw)
+	var f vecplan.LexicalKeys
+	f.Collect(raw)
 	for i := 0; i < lexicalBuckets; i++ {
 		for j := 0; j < i%16; j++ {
 			q.weights[i*width+63-j] = int8(127 + j)
@@ -218,7 +222,7 @@ func TestLexicalRowPacking(t *testing.T) {
 	}
 	// A full row in a repeated feature must still contribute in the
 	// original order each time it is visited.
-	start := int(f.index[0]&(lexicalBuckets-1)) * width
+	start := int(f.Index[0]&(lexicalBuckets-1)) * width
 	for j := 0; j < width; j++ {
 		q.weights[start+j] = int8(-128 + j)
 	}
@@ -228,7 +232,9 @@ func TestLexicalRowPacking(t *testing.T) {
 	}
 	for i := 0; i < 32; i++ {
 		var got, want [64]float32
-		q.sparse.project(raw[i:], q.scale, &got)
+		var keys vecplan.LexicalKeys
+		keys.Collect(raw[i:])
+		q.sparse.project(&keys, q.scale, &got)
 		q.ProjectResidualLogits(raw[i:], want[:])
 		for j := range got {
 			if math.Float32bits(got[j]) != math.Float32bits(want[j]) {
@@ -428,4 +434,11 @@ func BenchmarkLexicalInference(b *testing.B) {
 		b.ReportMetric(float64(runtime.NumCgoCall()-calls)/float64(b.N), "cgo/op")
 		b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(4*b.N), "ns/param")
 	})
+}
+
+// Independent reference mixing for the key order test.
+func lexicalHash(x uint64) uint64 {
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+	return x ^ (x >> 31)
 }

@@ -1785,14 +1785,12 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 
 // PredictPayload2x uses the optional lexical head when original bytes are available.
 func (m *Model) PredictPayload2x(raw []byte) Prediction {
-	v := EmbedPayload2x(raw)
-	return m.predictWithPayload(v[:], raw, true, true)
+	return m.predictPayloadInput(raw, true)
 }
 
 // PredictPayloadFast2x applies the same lexical residual without building an explanation.
 func (m *Model) PredictPayloadFast2x(raw []byte) Prediction {
-	v := EmbedPayload2x(raw)
-	return m.predictWithPayload(v[:], raw, false, true)
+	return m.predictPayloadInput(raw, false)
 }
 
 func (m *Model) predictWithPayload(rawIn []float32, payload []byte, withExplain, allowCFast bool) Prediction {
@@ -1802,10 +1800,14 @@ func (m *Model) predictWithPayload(rawIn []float32, payload []byte, withExplain,
 // During residual fitting the caller needs the unmodified posterior before any
 // policy veto, abstention, or label selection.
 func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, allowCFast bool, posterior []float64) Prediction {
-	return m.predictObserved(rawIn, payload, withExplain, allowCFast, posterior, nil)
+	var signal lexicalSignal
+	if m.usesOrderedKeys() && len(payload) != 0 && !unavailablePayload(rawIn) {
+		signal.keys.Collect(payload)
+	}
+	return m.predictAcquired(rawIn, m.commitSignal(payload, &signal), withExplain, allowCFast, posterior, nil)
 }
 
-func (m *Model) predictObserved(rawIn []float32, payload []byte, withExplain, allowCFast bool, posterior []float64, trace *familyTrace) Prediction {
+func (m *Model) predictAcquired(rawIn []float32, signal *lexicalSignal, withExplain, allowCFast bool, posterior []float64, trace *familyTrace) Prediction {
 	if unavailablePayload(rawIn) {
 		return unavailablePrediction()
 	}
@@ -1817,18 +1819,23 @@ func (m *Model) predictObserved(rawIn []float32, payload []byte, withExplain, al
 		rawIn = envBuf[:minInt(len(rawIn), DimPVec4x)]
 	}
 	var residual [64]float32
-	vectorOnly := len(payload) == 0
-	_, builtinLexical := m.lexical.(*quantizedLexical)
+	vectorOnly := signal == nil
+	q, builtinLexical := m.lexical.(*quantizedLexical)
 	if posterior == nil && !withExplain && allowCFast && m.canFuseFastVerdicts() && (vectorOnly || m.lexical == nil || builtinLexical) {
 		d := m.effectiveDim()
-		v, tie := m.cFast.runCFusedObserved(rawIn, d, payload, &residual, trace, m.Classes)
+		v, tie := m.cFast.runCFusedObserved(rawIn, d, signal, &residual, trace, m.Classes)
 		if !tie {
 			return m.finishFastVerdict(rawIn, d, v, vectorOnly)
 		}
 		return m.predictHeadsWithRows(rawIn, &residual, vectorOnly, false, false, nil, headRows{}, trace)
 	}
 	if !vectorOnly && m.logitFusion && m.DeepV3 != nil && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0 {
-		m.projectLexical(payload, &residual, minInt(m.DeepV3.OutClasses, len(m.Classes)))
+		if builtinLexical {
+			keys := signal.keys
+			q.add(&keys, &residual, minInt(m.DeepV3.OutClasses, len(m.Classes)))
+		} else if m.lexical != nil {
+			residual = signal.custom
+		}
 	}
 	return m.predictHeadsWithRows(rawIn, &residual, vectorOnly, withExplain, allowCFast, posterior, headRows{}, trace)
 }

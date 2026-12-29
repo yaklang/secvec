@@ -136,6 +136,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		return PayloadDetection{Incomplete: true, Review: true}, nil
 	}
 	s := payloadStreamUsing(raw, ws)
+	s.ordered = m.usesOrderedKeys()
 	// next also divides oversized, otherwise unsplittable spans. Whole-value
 	// rankers cannot use per-segment readings in either case. Leave the
 	// document scan, witnesses and per-segment export observers untouched.
@@ -210,7 +211,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		if len(s.bytes) == len(raw) {
 			head = trace
 		}
-		p := m.predictObserved(s.vector[:], s.lexicalBytes(), false, true, nil, head)
+		p := m.predictAcquired(s.vector[:], m.commitSignal(s.lexicalBytes(), &s.ws.segmentSignal), false, true, nil, head)
 		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)
 		if len(s.bytes) == len(raw) {
 			if err := result.checkContext(s.engine, s.ws.sc, &s.sum, &s.vector, s.pre); err != nil {
@@ -278,6 +279,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 // Training and inference use the very same dissection, context and
 // morphology. Each call to next invalidates the previous observation.
 type payloadStream struct {
+	ordered         bool
 	actions         ragel.FlowActions
 	engine          *payloadRulesEngine
 	ws              *embedWorkspace
@@ -298,7 +300,9 @@ type payloadStream struct {
 }
 
 func newPayloadStream(raw []byte) payloadStream {
-	return payloadStreamUsing(raw, nil)
+	s := payloadStreamUsing(raw, nil)
+	s.ordered = true
+	return s
 }
 
 func payloadStreamUsing(raw []byte, ws *embedWorkspace) payloadStream {
@@ -399,7 +403,13 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 	if ws.segmentColumn == nil {
 		ws.segmentColumn = new(ragel.ColumnSubscription)
 	}
-	next, actions, err := ws.segmentColumn.Scan(e.prog, segmentLanguages(), scanTarget, s.ctx, opts, ws.sc)
+	plan, err := segmentProducts(s.ordered)
+	if err != nil {
+		s.err = err
+		return part, 0, false
+	}
+	next, actions, n, err := plan.Scan(ws.segmentColumn, e.prog, scanTarget, s.ctx, opts, ws.sc, ws.segmentSignal.keys.Index[:])
+	ws.segmentSignal.keys.Count = n
 	s.actions = actions
 	if err != nil {
 		s.err = err

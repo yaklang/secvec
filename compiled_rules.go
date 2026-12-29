@@ -422,6 +422,7 @@ func (e *payloadRulesEngine) http() *httpRules { return e.httpOnce() }
 
 type embedWorkspace struct {
 	segmentColumn *ragel.ColumnSubscription
+	segmentSignal lexicalSignal
 	projection    *structureBuffers
 	islands       islandObserver
 	sc            *ragel.Scratch
@@ -2016,7 +2017,6 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 
 var (
 	asciiLowerLUT [256]byte
-	lexicalByte   [256]byte
 )
 
 func init() {
@@ -2029,8 +2029,6 @@ func init() {
 		}
 
 	}
-	lexicalByte = asciiLowerLUT
-	lexicalByte['\r'], lexicalByte['\n'], lexicalByte['\t'] = ' ', ' ', ' '
 }
 
 func isHexChar(c byte) bool {

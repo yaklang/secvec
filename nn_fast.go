@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // cFastModel holds a single read-only, 64-byte-aligned C heap slab containing sv_infer_ctx_t
@@ -28,6 +30,7 @@ type cFastModel struct {
 }
 
 type cInferBuf struct {
+	keys  [16]C.sv_key_row_t
 	sc    *C.sv_infer_scratch_t
 	batch []C.sv_infer_out_t
 }
@@ -567,10 +570,20 @@ type cFastVerdict struct {
 // Only a numerical tie needs the unscaled residual. It must be copied
 // before recycling scratch, since the reference pass never reads payload.
 func (cm *cFastModel) runCFusedFastVerdict(rawIn []float32, D int, payload []byte, residual *[64]float32) (cFastVerdict, bool) {
-	return cm.runCFusedObserved(rawIn, D, payload, residual, nil, nil)
+	if len(payload) == 0 {
+		return cm.runCFusedObserved(rawIn, D, nil, residual, nil, nil)
+	}
+	var signal lexicalSignal
+	signal.keys.Collect(payload)
+	return cm.runCFusedObserved(rawIn, D, &signal, residual, nil, nil)
 }
 
-func (cm *cFastModel) runCFusedObserved(rawIn []float32, D int, payload []byte, residual *[64]float32, trace *familyTrace, classes []ClassEntry) (cFastVerdict, bool) {
+func loadOrderedKeys(dst *C.sv_key_row_t, src *vecplan.LexicalKeys) {
+	dst.count = C.int32_t(src.Count)
+	copy(unsafe.Slice((*uint16)(unsafe.Pointer(&dst.index[0])), len(dst.index)), src.Index[:src.Count])
+}
+
+func (cm *cFastModel) runCFusedObserved(rawIn []float32, D int, signal *lexicalSignal, residual *[64]float32, trace *familyTrace, classes []ClassEntry) (cFastVerdict, bool) {
 	buf := cInferBufPool.Get().(*cInferBuf)
 	sc := buf.sc
 
@@ -585,19 +598,23 @@ func (cm *cFastModel) runCFusedObserved(rawIn []float32, D int, payload []byte, 
 	}
 
 	ctx := cm.ctx
-	if len(payload) == 0 {
+	var keys *C.sv_key_row_t
+	if signal == nil {
 		ctx = cm.vectorCtx
+	} else {
+		keys = &buf.keys[0]
+		loadOrderedKeys(keys, &signal.keys)
 	}
 	// The heads-only log buffer is unused during a fused verdict.
 	var observed *C.double
 	if trace != nil {
 		observed = &sc.logProtoProb[0]
 	}
-	tie := C.sv_predict_observed(ctx, sc, (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(payload))), C.size_t(len(payload)), observed) != 0
+	tie := C.sv_predict_observed(ctx, sc, keys, observed) != 0
 	if observed != nil && !tie && *observed >= 0 {
 		trace.observePayload(classes, unsafe.Slice((*float64)(unsafe.Pointer(observed)), len(classes)))
 	}
-	if tie && len(payload) > 0 {
+	if tie && signal != nil {
 		*residual = *(*[64]float32)(unsafe.Pointer(&sc.dots[0]))
 	}
 
@@ -665,25 +682,49 @@ func (m *Model) predictBatchViaC(vecs []PVec2x, out []Prediction, raw []byte, en
 	}
 	batch := buf.batch[:len(vecs)]
 	D := m.effectiveDim()
-	// Stop at a tie to consume the borrowed projection before the next
-	// forward pass. A normal batch still crosses the C boundary once.
-	for first := 0; first < len(vecs); {
-		tie := int(C.sv_predict_2x_checked(m.cFast.ctx, buf.sc, (*C.float)(unsafe.Pointer(&vecs[0][0])),
-			C.size_t(first), C.size_t(len(vecs)), &batch[0], m.cFast.vectorCtx,
-			(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(raw))), (*C.size_t)(unsafe.Pointer(unsafe.SliceData(ends)))))
-		for i := first; i < tie; i++ {
-			out[i] = m.finishFastVerdict(vecs[i][:], D, readCFastVerdict(&batch[i]), vectorOnlyAt(ends, i))
+	// Keep the numeric transfer bounded even when an API caller supplies
+	// a very large batch. Unused rows are never projected. Resolve a tie
+	// before overwriting the ungated residual or processing the next row.
+	for base := 0; base < len(vecs); {
+		width := len(vecs) - base
+		var rows *C.sv_key_row_t
+		if len(ends) != 0 {
+			width = min(width, len(buf.keys))
+			rows = &buf.keys[0]
+			var f vecplan.LexicalKeys
+			for i := 0; i < width; i++ {
+				j := base + i
+				if vectorOnlyAt(ends, j) {
+					buf.keys[i].count = -1
+					continue
+				}
+				var start uintptr
+				if j > 0 {
+					start = ends[j-1]
+				}
+				f.Collect(raw[start:ends[j]])
+				loadOrderedKeys(&buf.keys[i], &f)
+			}
 		}
-		if tie == len(vecs) {
-			break
+		for first := 0; first < width; {
+			tie := int(C.sv_predict_2x_checked(m.cFast.ctx, buf.sc, (*C.float)(unsafe.Pointer(&vecs[base][0])),
+				C.size_t(first), C.size_t(width), &batch[base], m.cFast.vectorCtx, rows))
+			for i := base + first; i < base+tie; i++ {
+				out[i] = m.finishFastVerdict(vecs[i][:], D, readCFastVerdict(&batch[i]), vectorOnlyAt(ends, i))
+			}
+			if tie == width {
+				break
+			}
+			j := base + tie
+			vectorOnly := vectorOnlyAt(ends, j)
+			var residual [64]float32
+			if !vectorOnly {
+				residual = *(*[64]float32)(unsafe.Pointer(&buf.sc.dots[0]))
+			}
+			out[j] = m.predictHeads(vecs[j][:], &residual, vectorOnly, false, false, nil)
+			first = tie + 1
 		}
-		vectorOnly := vectorOnlyAt(ends, tie)
-		var residual [64]float32
-		if !vectorOnly {
-			residual = *(*[64]float32)(unsafe.Pointer(&buf.sc.dots[0]))
-		}
-		out[tie] = m.predictHeads(vecs[tie][:], &residual, vectorOnly, false, false, nil)
-		first = tie + 1
+		base += width
 	}
 	cInferBufPool.Put(buf)
 	runtime.KeepAlive(m)

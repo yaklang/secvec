@@ -1,7 +1,8 @@
 package secvec
 
 import (
-	"bytes"
+	"github.com/yaklang/secvec/vecplan"
+	"slices"
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
@@ -48,6 +49,7 @@ func (m *Model) canReuseDocumentPredictions() bool {
 // Only the prediction can be shared. The summary, evidence and
 // current logical offsets must always belong to this interval.
 type segmentPrediction struct {
+	keys    vecplan.LexicalKeys
 	span    SegmentSpan
 	initial ragel.ContextFlag
 	vector  PVec2x
@@ -63,7 +65,9 @@ func (c *segmentPredictions) predict(m *Model, s *payloadStream, part SegmentSpa
 	if s.err != nil {
 		return Prediction{}
 	}
-	// Bound equality checks even on documents with many common prefixes.
+	// Two occurrences can share a posterior only when all model
+	// coordinates and the ordered residual keys agree.
+	keys := &s.ws.segmentSignal.keys
 	short := len(s.bytes) <= 96
 	if short {
 		for i := range c.entries {
@@ -71,14 +75,16 @@ func (c *segmentPredictions) predict(m *Model, s *payloadStream, part SegmentSpa
 			prev := e.span
 			if prev.End-prev.Start == len(s.bytes) && e.initial == initial &&
 				prev.Kind == part.Kind && prev.StartsFence == part.StartsFence && e.vector == s.vector &&
-				bytes.Equal(s.raw[prev.Start:prev.End], s.bytes) {
+				e.keys.Count == keys.Count && slices.Equal(e.keys.Index[:e.keys.Count], keys.Index[:keys.Count]) {
 				return e.verdict
 			}
 		}
 	}
-	p := m.predictWithPayload(s.vector[:], s.lexicalBytes(), false, true)
+	p := m.predictAcquired(s.vector[:], &s.ws.segmentSignal, false, true, nil, nil)
 	if short {
 		e := &c.entries[c.next]
+		e.keys.Count = keys.Count
+		copy(e.keys.Index[:], keys.Index[:keys.Count])
 		e.initial, e.span, e.vector, e.verdict = initial, part, s.vector, p
 		c.next = (c.next + 1) % len(c.entries)
 	}

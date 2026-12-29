@@ -4,6 +4,8 @@ import (
 	"math"
 	"reflect"
 	"testing"
+
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Build two close classes without retaining any evaluation sample. Identical
@@ -25,9 +27,9 @@ func headTieFixture(t testing.TB, dim int) (*Model, PVec2x, []byte) {
 	raw := []byte("Day")
 	n := len(m.Classes)
 	q := &quantizedLexical{classes: n, scale: 0.25, weights: make([]int8, n*lexicalBuckets)}
-	var f lexicalFeatures
-	f.collect(raw)
-	k := f.index[0]
+	var f vecplan.LexicalKeys
+	f.Collect(raw)
+	k := f.Index[0]
 	w := int8(4)
 	if k>>15 != 0 {
 		w = -w

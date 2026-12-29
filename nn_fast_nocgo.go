@@ -31,7 +31,7 @@ func (cm *cFastModel) runCFusedFastVerdict(_ []float32, _ int, _ []byte, _ *[64]
 	return cFastVerdict{}, false
 }
 
-func (cm *cFastModel) runCFusedObserved(_ []float32, _ int, _ []byte, _ *[64]float32, _ *familyTrace, _ []ClassEntry) (cFastVerdict, bool) {
+func (cm *cFastModel) runCFusedObserved(_ []float32, _ int, _ *lexicalSignal, _ *[64]float32, _ *familyTrace, _ []ClassEntry) (cFastVerdict, bool) {
 	return cFastVerdict{}, false
 }
 

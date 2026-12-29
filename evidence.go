@@ -130,12 +130,17 @@ func ExplainPayloadEvidence2x(raw []byte, m *Model) PayloadEvidence {
 // cannot establish a reduction. Evidence already verified remains usable.
 func ExplainPayloadEvidence2xChecked(raw []byte, m *Model) (PayloadEvidence, error) {
 	operators := operatorEvidence{whole: len(raw) <= singleSegmentFastThreshold}
-	doc, err := projectDocument(raw, SensitivityBalanced, documentRequest{findings: true, operators: &operators})
+	var signal lexicalSignal
+	req := documentRequest{findings: true, operators: &operators}
+	if m.usesOrderedKeys() {
+		req.ordered = &signal
+	}
+	doc, err := projectDocument(raw, SensitivityBalanced, req)
 	if err != nil {
 		return PayloadEvidence{Prediction: unavailablePrediction()}, err
 	}
 	v := doc.AggregatedVec
-	report := PayloadEvidence{Prediction: m.predictWithPayload(v[:], raw, true, true)}
+	report := PayloadEvidence{Prediction: m.predictAcquired(v[:], m.commitSignal(raw, &signal), true, true, nil, nil)}
 	drivers := make([]DimExplanation, 0, len(report.Prediction.TopDrivers))
 	for _, d := range report.Prediction.TopDrivers {
 		if d.Kind == InterpWhiteBox && ((d.Index >= DimPrimSQLDML && d.Index <= DimPrimPromptInj) ||

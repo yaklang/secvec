@@ -30,6 +30,8 @@ type reportCandidate struct {
 }
 
 type documentRequest struct {
+	// Only a model requesting an ordered residual subscribes to this product.
+	ordered *lexicalSignal
 	// Only enabled for source-linked driver explanations.
 	operators *operatorEvidence
 	// Set only by callers requesting the pre-distribution model columns.
@@ -51,7 +53,12 @@ func projectDocument(data []byte, profile SensitivityProfile, req documentReques
 	r := payloadColumns.Get().(*payloadColumn)
 	d := &r.report
 	d.documentRequest = req
+	r.ordered = req.ordered != nil
 	v, err := r.project(data, profile, false)
+	if r.ordered && err == nil {
+		req.ordered.keys = r.signal.keys
+	}
+	r.ordered = false
 	rep := d.out
 	if err == nil && (d.failed || rep.SegmentCount == 0) {
 		err = ErrProjectionUnavailable

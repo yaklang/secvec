@@ -3,6 +3,8 @@ package secvec
 import (
 	"errors"
 	"math"
+
+	"github.com/yaklang/secvec/vecplan"
 )
 
 const lexicalL1, lexicalGroup, lexicalRidge = 0.045, 0.080, 0.050
@@ -47,9 +49,9 @@ func fitLexicalResidual(m *Model, samples []Sample, ids map[string]int) (*quanti
 		if !ok {
 			return nil, errors.New("secvec: unknown lexical training class")
 		}
-		var f lexicalFeatures
-		f.collect(s.RawPayload)
-		if f.n == 0 {
+		var f vecplan.LexicalKeys
+		f.Collect(s.RawPayload)
+		if f.Count == 0 {
 			continue
 		}
 		var raw PVec4x
@@ -61,7 +63,7 @@ func fitLexicalResidual(m *Model, samples []Sample, ids map[string]int) (*quanti
 			prob[c] = math.Log(prob[c])
 		}
 		size := 0
-		for _, h := range f.index[:f.n] {
+		for _, h := range f.Index[:f.Count] {
 			id := h & (lexicalBuckets - 1)
 			if stamp[id] != i+1 {
 				touched[size] = id
@@ -88,7 +90,7 @@ func fitLexicalResidual(m *Model, samples []Sample, ids map[string]int) (*quanti
 				w *= 3.0
 			}
 		}
-		rows = append(rows, lexicalFitRow{features, prob, y, w, gate, float64(gain), 1 / math.Sqrt(float64(f.n))})
+		rows = append(rows, lexicalFitRow{features, prob, y, w, gate, float64(gain), 1 / math.Sqrt(float64(f.Count))})
 		// Suppressor-dropout augmentation for multi-hundred-byte BenignCodeJS (.min.js / source files):
 		// teaches the whole-file lexical head to recognize authentic JS bundles & source modules even when
 		// single-segment outlier extraction clears Dim2xSuppressMinifiedJS / Dim2xSuppressSourceCode.
@@ -108,7 +110,7 @@ func fitLexicalResidual(m *Model, samples []Sample, ids map[string]int) (*quanti
 			for c := range dProb {
 				dProb[c] = math.Log(dProb[c])
 			}
-			rows = append(rows, lexicalFitRow{features, dProb, y, 1.15, dGate, float64(dGain), 1 / math.Sqrt(float64(f.n))})
+			rows = append(rows, lexicalFitRow{features, dProb, y, 1.15, dGate, float64(dGain), 1 / math.Sqrt(float64(f.Count))})
 		}
 	}
 	if len(rows) == 0 {
