@@ -1254,7 +1254,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 		rawVS := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
 		cgRaw, cgOK := outColdGateBits(out, ragel.TrackRaw)
 		if !cgOK || cgRaw&(1<<cgBitConfigDir) != 0 {
-			if df, ok := httpConfigDirectiveSpec.EvalOn(out, rawVS); ok && df.MatchedPairBits != 0 {
+			if df, ok := configDecls.Capture(out.Facts(), rawVS); ok && df.MatchedPairBits != 0 {
 				if excl, okE := rawVS.Terms(out, documentTerms.RuleDocument); !okE || (excl[0]|excl[1]) == 0 {
 					return HTTPBehaviorFileUpload, ragel.TrackRaw
 				}

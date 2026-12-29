@@ -715,7 +715,7 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 	cfgCand := (!cgOK || cg&(1<<cgBitConfigDir) != 0) && (((maskHas(mask, ' ') || maskHas(mask, '\t')) && (maskHas(mask, '/') || maskHas(mask, '+') || maskHas(mask, '_') || maskHas(mask, '='))) ||
 		(maskHas(mask, '=') && maskHas(mask, '_') && out.Width() >= 10 && ((maskLetter(mask, 'a') && maskLetter(mask, 'l')) || (maskLetter(mask, 'p') && maskLetter(mask, 'h')))))
 	if cfgCand {
-		if df, ok := httpConfigDirectiveSpec.EvalOn(out, vs); ok && df.MatchedPairBits != 0 {
+		if df, ok := configDecls.Capture(out.Facts(), vs); ok && df.MatchedPairBits != 0 {
 			if excl, okE := vs.Terms(out, documentTerms.RuleDocument); !okE || (excl[0]|excl[1]) == 0 {
 				return HTTPBehaviorFileUpload, tr
 			}
@@ -739,7 +739,7 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 					return HTTPBehaviorActiveMarkup, tr
 				}
 			}
-		} else if cf, ok := httpCSSDeclSpec.EvalOn(out, vs); ok &&
+		} else if cf, ok := styleDecls.Capture(out.Facts(), vs); ok &&
 			cf.MatchedPairBits&(1<<0|1<<1) == (1<<0|1<<1) && cf.MatchedPairBits&(1<<2) == 0 {
 			return HTTPBehaviorActiveMarkup, tr
 		}
@@ -747,13 +747,13 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 
 	// 6. Header line boundary & duplicate conflicting Authorization block
 	if (!cgOK || cg&(1<<cgBitHeaderDecl) != 0) && maskHas(mask, ':') && (maskHas(mask, '\n') || maskHas(mask, '\r') || maskHas(mask, 0xe2) || isJSONUnesc) {
-		if hf, ok := httpHeaderDeclSpec.EvalOn(out, vs); ok {
-			if hf.DupConflictKeyBits&(1<<2) != 0 {
+		if hf, ok := lineDecls.Capture(out.Facts(), vs); ok {
+			if hf.ConflictBits&(1<<2) != 0 {
 				return HTTPBehaviorAuthTamper, tr
 			}
-			if !hf.Line1HasColon && !hf.Line1HasEq && !hf.Line1StartsDashDash && hf.Line1PrefixBits == 0 {
+			if !hf.FirstColon && !hf.FirstEqual && !hf.FirstDoubleDash && hf.FirstClass == 0 {
 				strongBreak := hf.HasCRLF || hf.HasUnicodeLineSep
-				if hf.MatchedPairBits&(1<<0) != 0 || (strongBreak && (!isJSONUnesc || hf.HasUnicodeLineSep || hf.AfterStrongXPrefix) && (hf.MatchedPairBits&(1<<1) != 0 || hf.AfterStrongXPrefix)) {
+				if hf.MatchedPairBits&(1<<0) != 0 || (strongBreak && (!isJSONUnesc || hf.HasUnicodeLineSep || hf.StrongKey) && (hf.MatchedPairBits&(1<<1) != 0 || hf.StrongKey)) {
 					if tr == ragel.TrackRaw || isJSONUnesc || (st.NestedLayers <= 1 && (isForm || f.loc == LocCookie)) {
 						if strongBreak || st.URLEncBytes > 0 {
 							return HTTPBehaviorHeaderBoundary, tr

@@ -403,6 +403,11 @@ func registerRegionLiterals(b *ragel.Builder) {
 	if err := scalarSignals.DeclareRecord(b, viewPctFormKeepNul, 3*maxProofBytes); err != nil {
 		panic(err)
 	}
+	for _, p := range []*ragel.DeclarationPlan{lineDecls, configDecls, styleDecls} {
+		if err := b.ObserveDeclarations(p); err != nil {
+			panic(err)
+		}
+	}
 	if err := b.ObserveElements(vecplan.Markup()); err != nil {
 		panic(err)
 	}
