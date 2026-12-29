@@ -91,7 +91,7 @@ func (w *HTTPRegionWorkspace) registerField(i int) {
 		(!w.values.blockPass || !w.values.hardAnomaly || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
 		w.recordAnomalousField(i)
 	}
-	if r.width > w.decodeLimit() {
+	if r.width > w.decodeLimit() || r.health.ContainerStatus&ragel.Overflow != 0 {
 		m.truncated = true
 		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
 	}

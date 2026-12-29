@@ -238,7 +238,7 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 			m.normCookieForm = flags
 		}
 	}
-	if w.sparseActive && i >= w.rankUntil && m.copies == 0 &&
+	if meta.Health.ContainerStatus&ragel.Overflow == 0 && w.sparseActive && i >= w.rankUntil && m.copies == 0 &&
 		(!reuseNeutralValues || w.neutral == nil || w.neutral.read == w.neutral.write || w.neutral.pending[w.neutral.read].index != i) && !w.refocus && w.structure == nil && w.semantic == nil &&
 		w.execution == nil && w.budget.business == nil && w.context.builder == nil && w.context.route == nil &&
 		i >= w.sampling.active && w.trace == nil && w.wireTrace == nil && w.probe == nil {

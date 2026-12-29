@@ -62,7 +62,8 @@ func TestColdGateTrackProjections(t *testing.T) {
 					parsed++
 				} else {
 					skipped++
-					wf, ok := out.RescanViews().EvalWireFormat(tr, httpWireFormatPlan, false)
+					z, ok := httpWireFormatPlan.Containers(out, v)
+					wf := z.Facts
 					if !ok || wf.Formats != 0 || wf.JWS.ValidStructure || wf.MaskHits != [ragel.WireFormatMaxMasks][2]uint64{} {
 						t.Fatalf("missed wire facts on track %v for %.60q", tr, s)
 					}
@@ -127,17 +128,17 @@ func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKin
 	if actual, bound := out.Literals(tr).Mask(fieldWireGateMask); !bound || ok && actual != union {
 		t.Fatalf("record terms track=%v known=%t %x != %x", tr, bound, actual, union)
 	}
-	for bit, plan := range []*ragel.LiteralMask{httpWireKeyJavaDanger, httpWireKeyJavaBenign, httpWireKeyDotNetDanger, httpWireKeyDotNetBenign} {
+	for bit, plan := range []*ragel.LiteralMask{fieldContainers.KeyJavaDanger, fieldContainers.KeyJavaBenign, fieldContainers.KeyDotNetDanger, fieldContainers.KeyDotNetBenign} {
 		hit, _ := out.RescanViews().MatchViewMask(v, plan)
 		if (hit[0] != 0) != (union[0]&(1<<bit) != 0) {
 			t.Fatalf("key mask %d mismatch on %v for %.60q", bit, tr, s)
 		}
 	}
-	if f, _ := out.RescanViews().MatchViewMask(v, httpWireProtoFactoryMask); (f[0]&1 != 0) != (union[0]&(1<<wfGateProto0) != 0) ||
+	if f, _ := out.RescanViews().MatchViewMask(v, fieldContainers.ProtoFactoryMask); (f[0]&1 != 0) != (union[0]&(1<<wfGateProto0) != 0) ||
 		(f[0]&2 != 0) != (union[0]&(1<<wfGateProto1) != 0) || (f[0] != 0 && !possibleWireFactory(out, tr, n)) {
 		t.Fatalf("factory mismatch on %v for %.60q", tr, s)
 	}
-	if f, _ := out.RescanViews().MatchViewMask(v, httpWireExprMask); (f[0]&2 != 0) != (union[0]&(1<<wfGateYAMLExpr1) != 0) || f[0]&2 != 0 && !possibleWireExpression(out, tr, n, m) {
+	if f, _ := out.RescanViews().MatchViewMask(v, fieldContainers.ExprMask); (f[0]&2 != 0) != (union[0]&(1<<wfGateYAMLExpr1) != 0) || f[0]&2 != 0 && !possibleWireExpression(out, tr, n, m) {
 		t.Fatalf("expression mismatch on %v for %.60q", tr, s)
 	}
 }

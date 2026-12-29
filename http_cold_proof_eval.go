@@ -5,6 +5,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // wireFormatToClassical applies SecVec security classification over purely
@@ -23,83 +24,83 @@ func wireFormatToClassical(f ragel.WireFormatFacts, key bindingRole, allowSSRF b
 	isBenign := false
 	if key&bindingType != 0 {
 		if key&bindingDollar != 0 {
-			if hit(wfSlotDotNetDanger) {
+			if hit(vecplan.SlotDotNetDanger) {
 				return classicalInspectMatch{
 					family: ClassDeserialization, behavior: clsBehDeser,
 					chain: "dotnet_json_net_type_gadget", serialized: SerializedDotNet,
 					serialState: serialStateConfirmedThreat, isThreat: true,
 				}, true, false
 			}
-			if hit(wfSlotDotNetBenign) {
+			if hit(vecplan.SlotDotNetBenign) {
 				accSer |= SerializedDotNet
 				isBenign = true
 			}
 		}
-		if hit(wfSlotJavaDanger) {
+		if hit(vecplan.SlotJavaDanger) {
 			return classicalInspectMatch{
 				family: ClassDeserialization, behavior: clsBehDeser,
 				chain: "java_json_polymorphic_key_gadget", serialized: SerializedJavaJSONPoly,
 				serialState: serialStateConfirmedThreat, isThreat: true,
 			}, true, false
 		}
-		if hit(wfSlotJavaBenign) {
+		if hit(vecplan.SlotJavaBenign) {
 			accSer |= SerializedJavaJSONPoly
 			isBenign = true
 		}
 	}
 	if f.Formats&ragel.WireFmtJava != 0 {
 		accSer |= SerializedJavaNative
-		if hit(wfSlotJavaDanger) {
+		if hit(vecplan.SlotJavaDanger) {
 			isDanger = true
-		} else if hit(wfSlotJavaBenign) {
+		} else if hit(vecplan.SlotJavaBenign) {
 			isBenign = true
 		}
 	}
 	if f.Formats&ragel.WireFmtDotNet != 0 {
 		accSer |= SerializedDotNet
-		if hit(wfSlotDotNetDanger) {
+		if hit(vecplan.SlotDotNetDanger) {
 			isDanger = true
-		} else if hit(wfSlotDotNetBenign) {
+		} else if hit(vecplan.SlotDotNetBenign) {
 			isBenign = true
 		}
 	}
 	if f.Formats&ragel.WireFmtPHP != 0 {
 		accSer |= SerializedPHPObject
-		if hit(wfSlotPHPDanger) {
+		if hit(vecplan.SlotPHPDanger) {
 			isDanger = true
-		} else if hit(wfSlotPHPBenign) {
+		} else if hit(vecplan.SlotPHPBenign) {
 			isBenign = true
 		}
 	}
 	if f.Formats&ragel.WireFmtPHPArray != 0 {
 		accSer |= SerializedPHPObject
-		if hit(wfSlotPHPDanger) {
+		if hit(vecplan.SlotPHPDanger) {
 			isDanger = true
 		}
 	}
-	if f.Formats&ragel.WireFmtXML != 0 && hit(wfSlotXMLBenign) && !hit(wfSlotXMLDanger) {
+	if f.Formats&ragel.WireFmtXML != 0 && hit(vecplan.SlotXMLBenign) && !hit(vecplan.SlotXMLDanger) {
 		accSer |= SerializedJavaXML
 		isBenign = true
 	}
 	if f.Formats&ragel.WireFmtPickle != 0 {
 		accSer |= SerializedPythonPickle
-		if hit(wfSlotPickleDanger) {
+		if hit(vecplan.SlotPickleDanger) {
 			isDanger = true
-		} else if hit(wfSlotPickleBenign) {
+		} else if hit(vecplan.SlotPickleBenign) {
 			isBenign = true
 		}
 	}
 	if f.Formats&ragel.WireFmtRuby != 0 {
 		accSer |= SerializedRubyMarshal
-		if hit(wfSlotRubyDanger) {
+		if hit(vecplan.SlotRubyDanger) {
 			isDanger = true
 		}
 	}
-	if f.Formats&ragel.WireFmtHessian != 0 && (hit(wfSlotJavaDanger) || f.Formats&ragel.WireFmtBase64Wrapped == 0) {
+	if f.Formats&ragel.WireFmtHessian != 0 && (hit(vecplan.SlotJavaDanger) || f.Formats&ragel.WireFmtBase64Wrapped == 0) {
 		accSer |= SerializedJavaHessian
 		isDanger = true
 	}
-	if f.Formats&ragel.WireFmtYAML != 0 && f.MaskHits[wfSlotYAMLExpr][0]&1 != 0 {
+	if f.Formats&ragel.WireFmtYAML != 0 && f.MaskHits[vecplan.SlotYAMLExpr][0]&1 != 0 {
 		accSer |= SerializedJavaXML
 		isDanger = true
 	}
@@ -116,28 +117,28 @@ func wireFormatToClassical(f ragel.WireFormatFacts, key bindingRole, allowSSRF b
 	} else if accSer != 0 {
 		accState = mergeSerializationState(accState, serialStateUnknown)
 	}
-	if f.MaskHits[wfSlotProtoFactory][0]&1 != 0 {
+	if f.MaskHits[vecplan.SlotProtoFactory][0]&1 != 0 {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
 			chain: "js_prototype_pollution", serialized: accSer,
 			serialState: accState, isThreat: true,
 		}, true, false
 	}
-	if f.MaskHits[wfSlotProtoFactory][0]&2 != 0 {
+	if f.MaskHits[vecplan.SlotProtoFactory][0]&2 != 0 {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
 			chain: "runtime_factory_reference", serialized: accSer,
 			serialState: accState, isThreat: true,
 		}, true, false
 	}
-	if hit(wfSlotXMLDanger) && !hit(wfSlotXMLBenign) {
+	if hit(vecplan.SlotXMLDanger) && !hit(vecplan.SlotXMLBenign) {
 		return classicalInspectMatch{
 			family: ClassXXE, behavior: clsBehXXE,
 			chain: "xxe_external_entity", serialized: accSer,
 			serialState: accState, isThreat: true,
 		}, true, false
 	}
-	if f.MaskHits[wfSlotYAMLExpr][0]&2 != 0 {
+	if f.MaskHits[vecplan.SlotYAMLExpr][0]&2 != 0 {
 		return classicalInspectMatch{
 			family: ClassSSTI, behavior: clsBehTemplate,
 			chain: "escaped_expression_gadget", serialized: accSer,
@@ -198,8 +199,7 @@ func wireFormatToClassical(f ragel.WireFormatFacts, key bindingRole, allowSSRF b
 	}, false, false
 }
 
-// evalClassicalOutput replaces unpackClassicalTrack (rules_classical_eof.go)
-// using on-demand memoized ragel.WireFormatPlan evaluation on RegionOutput.
+// evalClassicalOutput combines committed container and field evidence.
 func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs, key bindingRole, allowSSRF bool) (m classicalInspectMatch, ok bool, reinforced bool, available bool) {
 	if !acts.Available(tr) {
 		return classicalInspectMatch{}, false, false, false
@@ -282,14 +282,16 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 	var wf ragel.WireFormatFacts
 	checkAuth := allowSSRF && mayAuthDiff && abs&checkAuthority == 0
 	if needWireContainerTight(n, trim, mask, tr, st, phpCand, pickleTextCand, cg, cgOK, wg) {
-		var wOK bool
-		if tr == ragel.TrackRaw && phpCand && maskHas(mask, '\\') {
-			wf, wOK = out.RescanViews().EvalWireFormatView(ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 16384}, httpWireFormatPlan, checkAuth)
-		} else {
-			wf, wOK = out.RescanViews().EvalWireFormat(tr, httpWireFormatPlan, false)
-			if checkAuth && wOK {
-				wf.Authority, _ = httpWireFormatPlan.Authority(out, tr)
-			}
+		view := ragel.ViewSpec{Kind: ragel.ViewRaw}
+		if tr == ragel.TrackDecoded {
+			view.Kind = ragel.ViewDecoded
+		} else if phpCand && maskHas(mask, '\\') {
+			view.Kind = ragel.ViewJSON
+		}
+		committed, wOK := httpWireFormatPlan.Containers(out, view)
+		wf = committed.Facts
+		if !checkAuth {
+			wf.Authority = ragel.AuthorityDiffFacts{}
 		}
 		if !wOK {
 			return classicalInspectMatch{}, false, false, true
@@ -306,15 +308,15 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 		if keyKnown {
 			if key&bindingDollar != 0 {
 				if keyBits&(1<<wfGateDotNetDanger) != 0 {
-					wf.MaskHits[wfSlotDotNetDanger][0] = 1
+					wf.MaskHits[vecplan.SlotDotNetDanger][0] = 1
 				} else if keyBits&(1<<wfGateDotNetBenign) != 0 {
-					wf.MaskHits[wfSlotDotNetBenign][0] = 1
+					wf.MaskHits[vecplan.SlotDotNetBenign][0] = 1
 				}
 			}
 			if keyBits&(1<<wfGateJavaDanger) != 0 {
-				wf.MaskHits[wfSlotJavaDanger][0] = 1
+				wf.MaskHits[vecplan.SlotJavaDanger][0] = 1
 			} else if keyBits&(1<<wfGateJavaBenign) != 0 {
-				wf.MaskHits[wfSlotJavaBenign][0] = 1
+				wf.MaskHits[vecplan.SlotJavaBenign][0] = 1
 			}
 		}
 	} else if bareClassCand || embedPolyCand {
@@ -330,17 +332,17 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 	if maskHas(mask, '{') && (mask[0]&(1<<'$'|1<<'#') != 0 || mask[1]&(1<<('\\'-64)) != 0) {
 		if keyKnown {
 			if keyBits&(1<<wfGateYAMLExpr1) != 0 {
-				wf.MaskHits[wfSlotYAMLExpr][0] |= 2
+				wf.MaskHits[vecplan.SlotYAMLExpr][0] |= 2
 			}
 		}
 	}
 	if (mask[1]&(1<<('_'-64)) != 0 && maskLetter(mask, 'p') && maskLetter(mask, 'r') && maskLetter(mask, 'o') && maskLetter(mask, 't') && (mask[0]&(1<<'"'|1<<'\''|1<<'.') != 0 || mask[1]&(1<<('['-64)) != 0)) || runtimeCand {
 		if keyKnown {
 			if keyBits&(1<<wfGateProto0) != 0 {
-				wf.MaskHits[wfSlotProtoFactory][0] |= 1
+				wf.MaskHits[vecplan.SlotProtoFactory][0] |= 1
 			}
 			if keyBits&(1<<wfGateProto1) != 0 {
-				wf.MaskHits[wfSlotProtoFactory][0] |= 2
+				wf.MaskHits[vecplan.SlotProtoFactory][0] |= 2
 			}
 		}
 	}
@@ -348,7 +350,7 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 	return cm, hit, reinf, true
 }
 
-// needWireContainerTight is an exact O(1) precondition for EvalWireFormat over
+// needWireContainerTight is an exact O(1) precondition for structural format evidence over
 // secvecWireContainers, avoiding false triggers on valid UTF-8 prose, lowercase
 // English tokens matching case-insensitive cgBitWireMagic, and non-container Base64.
 func needWireContainerTight(n int, trim *ragel.TrackTrimStats, mask *[4]uint64, tr ragel.TrackKind, st *ragel.StreamStats, php, pickle bool, cg uint64, cgOK bool, wg uint64) bool {
