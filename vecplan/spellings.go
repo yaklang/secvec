@@ -51,7 +51,7 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 	}
 	scope := ragel.LanguageScope{Begin: [4]uint64{1 << '<'}}
 	scope.End[0] = 1<<33 - 1 | 1<<'>' | 1<<'/'
-	s := ragel.LanguageSpec{Scope: &scope, Radix: compactHeader(), Span: addressSpan(), Prefix: transportPrefixes(), Terms: containerMask, MaxStates: 1024, Forms: []string{
+	s := ragel.LanguageSpec{Records: encodedRecords(), Scope: &scope, Radix: compactHeader(), Span: addressSpan(), Prefix: transportPrefixes(), Terms: containerMask, MaxStates: 1024, Forms: []string{
 		"[oOcC]:[+]?[0-9]{1,5}:\"",
 		tupleLanguage,
 		"<" + name,

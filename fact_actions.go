@@ -153,10 +153,10 @@ func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmen
 			// strong primitive is present, apply() cannot raise a coordinate
 			// through either classical lane. Other consumers still need metadata.
 			strong := hasStrongPrimitive(&v)
-			if !strong && observedTerms(raw).vectorWitness(n, &st.RawTrim, &st.RawByteMask, act, ragel.TrackRaw, &p.flags, a) {
+			if !strong && observedTerms(raw).vectorWitness(n, &st.RawTrim, &st.RawByteMask, act, ragel.TrackRaw, &p.flags, a, &w) {
 				need |= projector.NeedPrimary
 			}
-			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(&st, n) && !strong && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, act, ragel.TrackDecoded, &p.flags, a) {
+			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(&st, n) && !strong && !w.rawOK && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, act, ragel.TrackDecoded, &p.flags, a, &w) {
 				need |= projector.NeedNormalized
 			}
 			q.consumeWitness(&w, &v, &sum, &st)

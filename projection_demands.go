@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // A track owns its own negative facts. An unregistered program, uncommitted
 // view or independent subspan cannot prove the absence of a required token.
@@ -80,7 +83,7 @@ func printableFieldTrack(mask *[4]uint64) bool {
 // A projection requests only value-changing witnesses. The authority,
 // structural and header prefilters are deliberately broader in the HTTP
 // classifier, where mere presence also contributes to an explanation.
-func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uint64, act ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs, a ragel.FlowActions) bool {
+func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uint64, act ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs, a ragel.FlowActions, w *segmentWitness) bool {
 	absent := classicalExclusions(act, tr, flags)
 	if !t.classical(n, trim, m, absent) {
 		return false
@@ -108,6 +111,15 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 	}
 	if !c.EncodedForm() {
 		plan &^= checkBase64Encoded
+	}
+	if plan&checkEncoded != 0 {
+		record, known := vecplan.EncodedRecord(a, tr, plan&checkPercentEncoded != 0)
+		if known {
+			plan &^= checkEncoded
+			if record != vecplan.NoRecord {
+				return w.record(tr, record)
+			}
+		}
 	}
 	if !c.Expression(a, tr) {
 		plan &^= checkExpression

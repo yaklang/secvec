@@ -84,7 +84,8 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 		if subscribed {
 			wide = projector.NormalizeWide(sample)
 		}
-		p.observe(FieldResult{Spelling: o.ActionSpelling(), wideStatus: wideStatus, wide: wide, Identity: id, Role: o.SourceRole(), Facts: f, View: from.view,
+		a, _ := o.Actions()
+		p.observe(FieldResult{Records: a.RecordStats(), Spelling: o.ActionSpelling(), wideStatus: wideStatus, wide: wide, Identity: id, Role: o.SourceRole(), Facts: f, View: from.view,
 			Projection: row, State: state, constant: constant, Item: item, HasItem: hasItem,
 			Shared: o.Alias(), SharedPrefix: o.SharedPrefix()})
 	}

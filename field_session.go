@@ -28,6 +28,7 @@ type FieldResult struct {
 	// Spelling describes the action input. Its coordinates may be local
 	// to a bounded syntax view. Facts always describes the source field.
 	Spelling     ragel.ActionSpelling
+	Records      ragel.RecordStats
 	wide         projector.Wide
 	wideStatus   ragel.GrammarStatus
 	Identity     ragel.FlowIdentity

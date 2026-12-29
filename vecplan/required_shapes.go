@@ -42,23 +42,17 @@ func (c *ContainerPlan) registerLanguages(b *ragel.Builder) {
 // are not independent record headers. Each prefix needs at least
 // ten consecutive envelope symbols before it can become a candidate.
 func transportPrefixes() *ragel.LanguageHead {
-	var groups [9][]string
-	var all []string
+	var groups [8][]string
 	for _, v := range fieldplan.EncodedPrefixes() {
-		all = append(all, string(v))
-		k := max(0, 10-len(v))
-		if len(v) == 4 {
-			var head [3]byte
-			if decoded := (ragel.Base64Label{}).Decode(v, head[:]); decoded.Status == 0 && decoded.Written == 3 && (head[0] == '(' || head[0] == 'c' || head[0] == 'i') {
-				k = 8
-			}
+		k := 10 - len(v)
+		if k < 0 {
+			k = 0
 		}
 		groups[k] = append(groups[k], string(v))
 	}
 	for _, v := range fieldplan.EncodedRanges() {
 		groups[7] = append(groups[7], string([]byte{v.First, v.Second, '[', v.Lo, '-', v.Hi, ']'}))
 	}
-	all = append(all, groups[7]...)
 	const boundary = "(?s:.*(?:[^a-zA-Z0-9]|%..))?"
 	var expr []string
 	for _, list := range groups {
@@ -68,45 +62,18 @@ func transportPrefixes() *ragel.LanguageHead {
 		}
 		expr = append(expr, boundary+"(?:"+strings.Join(list, "|")+")")
 	}
-	expr = append(expr, "(?s:.*)(?:"+strings.Join(all, "|")+")")
 	p, err := ragel.CompileASCIIClassifier(expr, 1024)
 	if err != nil {
 		panic(err)
 	}
-	q := &ragel.LanguageHead{Starts: p, Capture: encodedRecord()}
+	q := &ragel.LanguageHead{Starts: p}
 	for _, b := range []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/=_\r\n%-") {
 		q.Continue[b>>6] |= 1 << (b & 63)
 	}
 	return q
 }
 
-// The text protocol needs two identifier lines for a global reference.
-// Archive and object labels use an independent dictionary over the same
-// derived symbols. A second candidate or ambiguous alphabet stays pending.
-func encodedRecord() *ragel.RadixCapture {
-	const arg = "[A-Za-z0-9._]+\\r*\\n"
-	pattern, err := ragel.CompileASCIIClassifier([]string{"(?s:.*)[ci]" + arg + arg}, 128)
-	if err != nil {
-		panic(err)
-	}
-	terms := []ragel.LiteralBit{{Text: "__halt_compiler"}, {Text: "gbmb"}}
-	for _, v := range EncodedClassNames() {
-		terms = append(terms, ragel.LiteralBit{Text: v})
-	}
-	classes, err := ragel.CompileLiteralMask(terms)
-	if err != nil {
-		panic(err)
-	}
-	q := &ragel.RadixCapture{Open: 1 << 8, Again: 1 << 9, Terms: classes, Form: pattern}
-	for _, b := range []byte("\r\n\t") {
-		q.Space[b>>6] |= 1 << (b & 63)
-	}
-	for _, b := range []byte(" %") {
-		q.Ambiguous[b>>6] |= 1 << (b & 63)
-	}
-	return q
-}
+// Records and their eligibility share the same prefix transition.
 func encodedSpan(f ragel.LanguageFacts) bool {
-	r := f.Embedded
-	return f.Bytes >= 12 && (f.Prefix != 0 || r.Seen && (r.Status != 0 || r.Terms[0] != 0 || r.Forms != 0))
+	return f.Bytes >= 12 && f.Prefix != 0
 }
