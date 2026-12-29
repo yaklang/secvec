@@ -124,11 +124,26 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 	if !c.Expression(a, tr) {
 		plan &^= checkExpression
 	}
-	if plan&checkMarkupAuth != 0 && !t.activeMarkup(n, m, c.SubsetDeclaration(), c.MarkupIdentity()) {
+	if plan&checkMarkupAuth != 0 {
+		if t.activeMarkup(n, m, c.SubsetDeclaration(), c.MarkupIdentity()) {
+			match, observed := t.markupEvidence(n, m, c, a, tr)
+			if !observed {
+				return true
+			}
+			if match.isThreat {
+				return w.commitClass(tr, match)
+			}
+		}
 		plan &^= checkMarkupAuth
 	}
-	if !c.Authority(a, tr) {
-		plan &^= checkAuthority
+	if plan&checkAuthority != 0 {
+		match, ready := t.address(c, a, tr)
+		if ready {
+			plan &^= checkAuthority
+			if match {
+				return w.commitClass(tr, classicalInspectMatch{family: ClassSSRF, isThreat: true})
+			}
+		}
 	}
 	return plan != 0 || c.RuntimeTail() && mayHaveRuntimeFactory(*m, n) && t.possible(projectionRuntime)
 }
@@ -157,4 +172,69 @@ func (t witnessTerms) activeMarkup(n int, m *[4]uint64, subset, identity bool) b
 		both(markupEsi, markupSrc) || a&(1<<markupXslStyle|1<<markupXslTransform) != 0 && a&(1<<markupXslDocument|1<<markupXslExtension) != 0 ||
 		both(markupSsiExec, markupSsiCommand) || both(markupSsiInclude, markupSsiLocation) && a&(1<<markupSsiResource) != 0 ||
 		subset && a&(1<<markupDoctype|1<<markupEntity) != 0
+}
+
+// Select a family only from a completed, same-track observation. The
+// coordinate consumer needs no field spelling or mutable scanner state.
+func (t witnessTerms) markupEvidence(n int, m *[4]uint64, c vecplan.ContainerFacts, a ragel.FlowActions, tr ragel.TrackKind) (classicalInspectMatch, bool) {
+	evidence, ok := c.Markup(a, tr)
+	if !ok {
+		return classicalInspectMatch{}, false
+	}
+	if maskHas(m, '<') && (maskHas(m, ':') || maskHas(m, '!')) {
+		tags, found := t.source.Mask(markupTerms.LiteralMask)
+		if !found {
+			return classicalInspectMatch{}, false
+		}
+		have := func(id int) bool { return tags[0]&(1<<id) != 0 }
+		if maskHas(m, ':') {
+			switch {
+			case maskHas(m, '=') && have(markupXinclude) && have(markupHref) && have(markupRefScheme):
+				return classicalInspectMatch{family: ClassXXE, isThreat: true}, true
+			case maskHas(m, '=') && have(markupEsi) && have(markupSrc):
+				return classicalInspectMatch{family: ClassSSRF, isThreat: true}, true
+			case have(markupXslStyle) || have(markupXslTransform):
+				if have(markupXslExtension) {
+					return classicalInspectMatch{family: ClassSSTI, isThreat: true}, true
+				}
+				if have(markupXslDocument) {
+					return classicalInspectMatch{family: ClassXXE, isThreat: true}, true
+				}
+			}
+		}
+		if maskHas(m, '!') {
+			if maskHas(m, '-') && maskHas(m, '#') && maskHas(m, '=') && (have(markupSsiExec) && have(markupSsiCommand) || have(markupSsiInclude) && have(markupSsiLocation) && have(markupSsiResource)) {
+				return classicalInspectMatch{family: ClassCMDi, isThreat: true}, true
+			}
+			if have(markupDoctype) || have(markupEntity) {
+				if evidence.Remote {
+					return classicalInspectMatch{family: ClassXXE, isThreat: true}, true
+				}
+				if evidence.NeedsEntity {
+					return classicalInspectMatch{}, false
+				}
+			}
+		}
+	}
+	if maskHas(m, 'e') && maskHas(m, 'y') && maskHas(m, 'J') && maskHas(m, '.') {
+		if evidence.Unsigned {
+			return classicalInspectMatch{family: ClassAuthTamper, isThreat: true}, true
+		}
+		if evidence.NeedsHeader {
+			return classicalInspectMatch{}, false
+		}
+	}
+	if evidence.Directory && maskHas(m, '=') {
+		return classicalInspectMatch{family: ClassNoSQLiLDAPi, isThreat: true}, true
+	}
+	if n <= 1024 && maskHas(m, 'c') && maskHas(m, 'l') && maskHas(m, 's') && maskHas(m, '.') {
+		bits, known := t.source.Bits()
+		if !known {
+			return classicalInspectMatch{}, false
+		}
+		if bits&(1<<factClassLoader) != 0 && (bits&(1<<factClassBinding) != 0 || evidence.ClassPath) {
+			return classicalInspectMatch{family: ClassDeserialization, isThreat: true}, true
+		}
+	}
+	return classicalInspectMatch{}, true
 }

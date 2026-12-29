@@ -51,7 +51,7 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 	}
 	scope := ragel.LanguageScope{Begin: [4]uint64{1 << '<'}}
 	scope.End[0] = 1<<33 - 1 | 1<<'>' | 1<<'/'
-	s := ragel.LanguageSpec{Records: encodedRecords(), Scope: &scope, Radix: compactHeader(), Span: addressSpan(), Prefix: transportPrefixes(), Terms: containerMask, MaxStates: 1024, Forms: []string{
+	s := ragel.LanguageSpec{After: recordContinuations(), Records: encodedRecords(), Scope: &scope, Radix: compactHeader(), Span: addressSpan(), Prefix: transportPrefixes(), Terms: containerMask, MaxStates: 1024, Forms: []string{
 		"[oOcC]:[+]?[0-9]{1,5}:\"",
 		tupleLanguage,
 		"<" + name,
@@ -135,46 +135,6 @@ func (c ContainerFacts) escapedText(a ragel.FlowActions, tr ragel.TrackKind) boo
 		return true
 	}
 	return binarySpelling(f) || f.Has(0x8c) && f.Has(0x93) || f.Has(0xc2) && (f.Has(0xc3) || f.Has(0x80) || f.Has(4) && f.Has(8)) || f.Has('.') && f.Forms&formLines != 0
-}
-
-// addressSpan anchors the classifier to each authority. A digit in a
-// path, a later URL or an unrelated component must not qualify a host.
-// The second result covers special names and reserved service addresses.
-// A noncanonical spelling stays undecided for the semantic consumer.
-func addressSpan() *ragel.LanguageSpan {
-	const part = "(?:0|[1-9][0-9]{0,2})"
-	const port = "(?::(?:0|[1-9][0-9]*))?"
-	const v4 = "(?:" + part + "[.]){3}" + part + port
-	const safe = "[^:@#\\\\]"
-	const name = "[^:@#%\\\\]"
-	// A textual name cannot become a numeric literal. An invalid
-	// triplet aborts the percent decoder for the entire component.
-	// High bytes use a distinct class, as numeric scripts are legal.
-	const domain = "(?:" + name + "*[^:a-fA-FxX0-9.\\[\\]@#%\\\\\\x01]" + name + "*|[A-Za-z]" + name + "*)(?::" + name + "*)?"
-	const badEscape = safe + "*%[a-fA-F0-9]?(?:[^0-9a-fA-F:@#\\\\]" + safe + "*)?"
-	d, err := ragel.CompileASCIIClassifier([]string{
-		"(?:" + domain + "|" + badEscape + "|" + v4 + ")?",
-	}, 512)
-	if err != nil {
-		panic(err)
-	}
-	p := &ragel.LanguageSpan{After: 1 << conSchemeID, Whole: d, HighAs: 1}
-	p.Stops[0] = 1<<33 - 1
-	for _, b := range []byte("/?\"'>") {
-		p.Stops[b>>6] |= 1 << (b & 63)
-	}
-	return p
-}
-
-func possibleAddress(a ragel.FlowActions, tr ragel.TrackKind, index int) bool {
-	f, ok := a.Language(tr, index)
-	if !ok {
-		return true
-	}
-	if f.Span.Count == 0 {
-		return false
-	}
-	return f.Span.All&1 == 0 || f.Span.Terms&(1<<conService) != 0 || index == spellingPercent && f.Bytes > 1024
 }
 
 // ExpressionTerms returns an independent vocabulary for the shared projection.

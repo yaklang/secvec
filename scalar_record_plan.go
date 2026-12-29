@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Prefix selection and strict object validation have different contracts.
@@ -70,16 +71,13 @@ var tokenSeries = func() *ragel.RunSeriesPlan {
 
 var tokenRoleForms = fieldplan.CompileWireForms(`(?i:authorization|proxy-authorization|x-auth-token|access_token|id_token|refresh_token|token|jwt|auth_token)`)
 
-var tokenPrivilege = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
-	{Text: `"admin"`}, {Text: `"root"`}, {Text: `"superuser"`}, {Text: `"system"`}, {Text: `"role":"admin"`}, {Text: `"is_admin":true`},
-})
 var tokenKeyIndicators = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
 	{Text: "../"}, {Text: "..\\"}, {Text: "/dev/null"}, {Text: "/proc/"}, {Text: "/etc/"},
 	{Text: "' union "}, {Text: "\" union "}, {Text: "|"}, {Text: ";"},
 })
 
 func hasPrivilegedClaimsSlice(claims []byte) bool {
-	m, _ := tokenPrivilege.Matches(claims)
+	m, _ := vecplan.ClaimTerms().Matches(claims)
 	return m != 0
 }
 

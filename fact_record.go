@@ -19,6 +19,9 @@ func (w *segmentWitness) record(tr ragel.TrackKind, record vecplan.RecordKind) b
 	default:
 		return true
 	}
+	return w.commitClass(tr, m)
+}
+func (w *segmentWitness) commitClass(tr ragel.TrackKind, m classicalInspectMatch) bool {
 	if tr == ragel.TrackRaw {
 		w.raw, w.rawOK = m, true
 	} else {

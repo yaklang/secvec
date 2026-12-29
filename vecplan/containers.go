@@ -28,7 +28,7 @@ const (
 	conSerial
 	conExternal
 	conClass
-	conService
+	_ // former unscoped address term group
 	conCompiler
 	conScheme
 	conPercentScheme
@@ -42,7 +42,7 @@ const (
 	conRuby
 	conYAMLBinding
 
-	conSchemeID
+	conSchemeShort
 	conBind
 	conBindColumn
 	conEncodedOpener
@@ -57,6 +57,15 @@ const (
 	conOpenExpression
 	conSpelledByte
 	conExpressionTerm
+	conDoc
+	conCatalog
+	conCatalogDomain
+	conNonCatalog
+	conDotEscape
+	conClassModule
+	conSchemeFour
+	conSchemeFive
+	conSchemeSix
 )
 
 var containerMask = func() *ragel.LiteralMask {
@@ -92,7 +101,6 @@ var containerMask = func() *ragel.LiteralMask {
 	add(conSerial, "ro0ab")
 	add(conExternal, "@deserialize:")
 	add(conClass, "class")
-	add(conService, "169.254.169.", "169.254.170.2", "100.100.100.200", "192.0.0.192", "metadata", "instance-data", "kubernetes.default.svc", "localtest.me", "lvh.me", "vcap.me", ".nip.io", ".xip.io", ".sslip.io")
 	add(conCompiler, "__halt_compiler")
 	add(conScheme, "://")
 	add(conPercentScheme, "%3a%2f%2f")
@@ -100,11 +108,20 @@ var containerMask = func() *ragel.LiteralMask {
 
 	add(conDTDExternal, "system", "public")
 	add(conEntity, "<!entity")
+	add(conDoc, "<!doctype")
+	add(conCatalog, "-//w3c//", "-//apple//", "-//sun microsystems//", "-//apache", "-//oasis//", "-//hibernate//", "-//mybatis.org//", "-//spring//", "-//jboss//", "-//ietf//", "-//wapforum//", "-//netscape//", "-//freedesktop//")
+	add(conCatalogDomain, "w3.org/", "apple.com/", "java.sun.com/", "oracle.com/", "apache.org/", "oasis-open.org/", "hibernate.org/", "mybatis.org/", "springframework.org/", "jboss.org/", "freedesktop.org/")
+	add(conNonCatalog, "file:", "ftp://", "php:", "expect:", "jar:", "netdoc:", "gopher:")
+	add(conDotEscape, "\\u002e", "%2e", "%25")
+	add(conClassModule, "class.module.classloader")
 	add(conScriptType, "scriptengine")
 	add(conRuby, "!ruby")
 	add(conYAMLBinding, "php/object", "python/object", "python/name", "python/module")
 
-	add(conSchemeID, "http://", "https://", "gopher://", "dict://", "ldap://", "ldaps://", "rmi://", "tftp://", "netdoc://")
+	add(conSchemeShort, "rmi://")
+	add(conSchemeFour, "http://", "dict://", "ldap://", "tftp://")
+	add(conSchemeFive, "https://", "ldaps://")
+	add(conSchemeSix, "gopher://", "netdoc://")
 	add(conBind, "*)(", ")(|(", ")(&(")
 	add(conBindColumn, "uid=", "cn=", "mail=", "objectclass=", "userpassword", "samaccountname", "memberof=", "=*)")
 	add(conEncodedOpener, "%7b%7b", "%7b%25", "%23%7b", "%24%7b", "%25%7b")
@@ -148,12 +165,6 @@ func (c ContainerPlan) Read(acts ragel.ActionFacts, t ragel.TrackKind, a ragel.F
 
 func (f ContainerFacts) has(i int) bool { return f.terms&(1<<i) != 0 }
 func (f ContainerFacts) Compiler() bool { return f.has(conCompiler) }
-func (f ContainerFacts) Authority(a ragel.FlowActions, tr ragel.TrackKind) bool {
-	if f.has(conSchemeID) && possibleAddress(a, tr, spellingSource) {
-		return true
-	}
-	return f.has(conPercentScheme) && possibleAddress(a, tr, spellingPercent)
-}
 
 // Text asks whether any of the text grammars can affect the vector.
 // The classifier may still need non-threatening metadata in other modes.
