@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // A file stem and extension can both occur strictly inside a longer
@@ -515,10 +516,10 @@ func verifiedCaption(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.A
 		reservedHTTPKey([]byte(f.name)) || linkRole([]byte(f.name)) || isNavigationTarget(f.name) {
 		return false
 	}
-	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxNumericView}
+	var view *ragel.PercentPlan
 	if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) {
-		vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxNumericView}
+		view = viewPctFormUTF8
 	}
-	cls, ok := httpCaptionClassifier.ClassifyFoldedScriptOn(out, vs, maxNumericView)
+	cls, ok := vecplan.Caption().Read(out.Facts(), view)
 	return ok && cls != 0
 }

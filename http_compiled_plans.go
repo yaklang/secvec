@@ -956,20 +956,6 @@ func outDisplayField(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64, p
 	return true
 }
 
-var httpCaptionClassifier = func() *ragel.ASCIIClassifier {
-	// Han script runs are folded to 'H' and CJK punctuation (：。！？) to ':' / '.'
-	// inside Minirehs ClassifyFoldedScript before matching this pure ASCII DFA.
-	c, err := ragel.CompileASCIIClassifier([]string{
-		`(?i:H{2,8}:?[ \t]+(?:\([a-z][+*/-][a-z]\)=[a-z]|\([a-z]=[0-9]+\)(?:[ \t]+(?:and|or)[ \t]+\([a-z]=[0-9]+\))+))`,
-		`(?i:H{2,10}:[ \t]*(?:[0-9]+[ \t]+(?:and|or|xor)[ \t]+[0-9]+[ \t]*(?:=|!=|<>|[<>]=?)[ \t]*[0-9]+[ \t]+H{2,24}|select[ \t]+(?:\*|[a-z_][a-z0-9_]*)[ \t]+from[ \t]+[a-z_][a-z0-9_]*[ \t]+(?:H{2,8}[ \t]*[0-9]+(?:ms|s)|where[ \t]+[a-z_][a-z0-9_]*[ \t]*=[ \t]*[0-9]+))\.?)`,
-		`(?i:H{2,12}[ \t]+javascript:[ \t]+H{2,24}|(?:html[ \t]+)?H{2,12}:[ \t]*&lt;/?script&gt;|[a-zH]{2,12}:[ \t]*[a-z0-9_]*<script>[ \t]+H{2,24})`,
-	}, 1024)
-	if err != nil {
-		panic(err)
-	}
-	return c
-}()
-
 var httpBoomerangKVPlan = ragel.CompileKVSchemaPlan(ragel.KVSchemaSpec{
 	MinRawBytes:  12,
 	MaxRawBytes:  512,
