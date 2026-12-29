@@ -23,6 +23,7 @@ type httpParamRef struct {
 }
 
 type httpParamBatch struct {
+	pool              assignmentPool
 	committed         []projector.Field
 	projectedSlots    []int // increasing dissection slot per committed field
 	cookieProjections uint8
@@ -59,6 +60,7 @@ func (b *httpParamBatch) init() {
 	if b.slots == nil {
 		b.slots = make([]httpParamRef, 0, 16)
 	}
+	b.pool.reset()
 	b.committed = b.committed[:0]
 	b.projectedSlots = b.projectedSlots[:0]
 	b.cookies = 0
@@ -1825,7 +1827,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	// Pool parameter vectors [0..87] via Max-Margin Pooling
 	var pooled88 [88]float32
 	if len(fd.Params) > 0 {
-		pooled88 = poolParamVectors2x(fd.Params, &httpBlock)
+		pooled88 = sc.batch.pool.aggregate(fd.Params, &httpBlock)
 		copy(fd.AggPayloadVec[:], pooled88[:DimPVec])
 	}
 
@@ -1976,6 +1978,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	copy(fd.Vec2x[:88], pooled88[:])
 	copy(fd.Vec2x[88:128], httpBlock[:])
 	fd.Vec2x[Dim2xParamLocCode] = 0.0 // 0.0 = whole-transaction aggregate
+	if len(rawReq) > 0 && sc.batch.pool.unavailable {
+		// A required joint operand cannot be reconstructed from the value.
+		markUnavailable(fd.Vec2x[:])
+		markUnavailable(fd.AggPayloadVec[:])
+	}
 
 	for i := range fd.Params {
 		copy(fd.Params[i].Vec2x[88:128], httpBlock[:])
@@ -3276,27 +3283,23 @@ func readJSONStringBytes(b []byte, startQuote int) ([]byte, int) {
 	return b[start:end], end
 }
 
-func poolParamVectors2x(params []ParamSlot, hb *[40]float32) [88]float32 {
+func (w *assignmentPool) aggregate(params []ParamSlot, hb *[40]float32) [88]float32 {
 	var maxAtk float32
 	anomalous := 0
 	bestIdx := 0
 	bestRisk := float32(-1)
 
 	for idx := range params {
-		p := &params[idx]
-		v2 := p.Vec2x
-		var pvBuf PVec
-		pv := &p.Vec
-		if applyBoundedSuppressionSlice(v2[:88], p.Vec2x[:88], 88) {
-			pvBuf = v2.ToPVec()
-			pv = &pvBuf
-		}
+		src := w.get(w.direct, idx, &params[idx].Vec2x)
+		v2 := *src
+		applyBoundedSuppressionSlice(v2[:88], src[:88], 88)
+		pv := &v2
 		pAtk := maxParamSlotAttack(&v2)
 		var maxSupp float32
 		if pv[DimPrimPromptInj] < 0.45 {
 			for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
-				if p.Vec2x[d] > maxSupp {
-					maxSupp = p.Vec2x[d]
+				if src[d] > maxSupp {
+					maxSupp = src[d]
 				}
 			}
 		}
@@ -3324,33 +3327,33 @@ func poolParamVectors2x(params []ParamSlot, hb *[40]float32) [88]float32 {
 	hb[Dim2xHTTPAnomParamRat-88] = clamp01(float64(anomalous) / float64(len(params)))
 
 	var agg [88]float32
-	copy(agg[:], params[bestIdx].Vec2x[:88])
+	copy(agg[:], w.get(w.direct, bestIdx, &params[bestIdx].Vec2x)[:88])
 	for idx := range params {
-		p := &params[idx]
+		src := w.get(w.direct, idx, &params[idx].Vec2x)
 		var pSupp float32
-		if p.Vec[DimPrimPromptInj] < 0.45 {
+		if src[DimPrimPromptInj] < 0.45 {
 			for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
-				if p.Vec2x[d] > pSupp {
-					pSupp = p.Vec2x[d]
+				if src[d] > pSupp {
+					pSupp = src[d]
 				}
 			}
 		}
-		if pSupp >= 0.65 && p.Vec2x[Dim2xSubURLAuthorityRisk] < 0.75 && p.Vec2x[Dim2xSubOpenRedirect] < 0.75 {
+		if pSupp >= 0.65 && src[Dim2xSubURLAuthorityRisk] < 0.75 && src[Dim2xSubOpenRedirect] < 0.75 {
 			continue
 		}
 		for d := 16; d < 40; d++ {
-			if p.Vec2x[d] > agg[d] {
-				agg[d] = p.Vec2x[d]
+			if src[d] > agg[d] {
+				agg[d] = src[d]
 			}
 		}
 		for d := 64; d < 76; d++ {
-			if p.Vec2x[d] > agg[d] {
-				agg[d] = p.Vec2x[d]
+			if src[d] > agg[d] {
+				agg[d] = src[d]
 			}
 		}
 		for d := Dim2xMultiPrimConfirm; d <= Dim2xSubURLAuthorityRisk; d++ {
-			if p.Vec2x[d] > agg[d] {
-				agg[d] = p.Vec2x[d]
+			if src[d] > agg[d] {
+				agg[d] = src[d]
 			}
 		}
 	}

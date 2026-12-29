@@ -64,6 +64,13 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		pb.stats.mark(HTTPFieldDecodeLimit)
 		return 0
 	}
+	if pb.regions == nil {
+		if err := pb.pool.bind(&cur, loc); err != nil {
+			pb.pool.unavailable = true
+			pb.stats.mark(HTTPFieldDecodeLimit)
+			return 0
+		}
+	}
 	var field ragel.FormPair
 	var keyIndex ragel.FormIndex
 	var path *ragel.FormIndex
@@ -114,10 +121,8 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				track = false
 				path = nil
 			} else {
-				// Public parameter vectors describe the value that was returned.
-				// A region detector can additionally request a joint spelling
-				// for a compound binding. That evidence owns an explicit
-				// pair role and cannot be projected into a value slot.
+				// The exposed parameter and the aggregate may consume
+				// different facts from the same assignment.
 				projection = field.Name.Contains && len(value) > 0 && pb.regions != nil && pb.regions.screen &&
 					vecplan.FormNames().WholeFirst(field.Name, columnProjectionWord, eq)
 				if pb.regions == nil && !details.KeyPlus || projection || !field.Name.Contains && !field.Name.Exact {
@@ -136,8 +141,29 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 			over = false
 		}
-		if over && !pb.reserveOverflow(loc, len(k)+len(value), embed) {
-			continue
+		joint := pb.regions == nil && hasValue && len(embed) == len(value) && (field.Name.Contains || field.Name.Exact)
+		if over {
+			// Budget the spelling ranked by the transaction. For a joint
+			// operand either component can justify retaining the candidate.
+			width := len(k) + len(value)
+			keep := vecplan.KeepOverflow(&val.Raw)
+			if joint || len(embed) == len(pair) {
+				width = len(pair)
+				keep = keep || vecplan.KeepOverflow(&key.Raw)
+			}
+			if !pb.reserveCandidate(loc, width, keep) {
+				continue
+			}
+		}
+		if joint {
+			idx := len(pb.slots)
+			if over {
+				idx = len(pb.overflow)
+			}
+			if !pb.pool.record(idx, over, base+field.Start, base+field.End) {
+				pb.pool.unavailable = true
+				pb.stats.mark(HTTPFieldDecodeLimit)
+			}
 		}
 		name := "_raw"
 		if hasValue {

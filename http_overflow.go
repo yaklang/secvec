@@ -40,11 +40,20 @@ func locationIndex(loc ParamLocation) int {
 }
 
 func (b *httpParamBatch) reserveOverflow(loc ParamLocation, size int, raw []byte) bool {
-	b.stats.OverflowFields++
 	q := &b.budget[locationIndex(loc)]
 	size = max(len(raw), size)
+	keep := q.fields < 40 && size <= 4096-q.bytes
+	if !keep && q.fields < httpOverflowFields && size <= httpOverflowBytes-q.bytes {
+		keep = hasSuspiciousOverflowBytes(raw)
+	}
+	return b.reserveCandidate(loc, size, keep)
+}
+
+func (b *httpParamBatch) reserveCandidate(loc ParamLocation, size int, keep bool) bool {
+	b.stats.OverflowFields++
+	q := &b.budget[locationIndex(loc)]
 	if q.fields >= httpOverflowFields || size > httpOverflowBytes-q.bytes ||
-		((q.fields >= 40 || size > 4096-q.bytes) && !hasSuspiciousOverflowBytes(raw)) {
+		((q.fields >= 40 || size > 4096-q.bytes) && !keep) {
 		q.partial = true
 		b.stats.OmittedFields++
 		return false
@@ -90,7 +99,7 @@ func (b *httpParamBatch) finishOverflow(vecs []PVec2x) {
 	}
 	var top [5][httpOverflowKeep]candidate
 	for i := range b.overflow {
-		v := &vecs[n+i]
+		v := b.pool.get(b.pool.overflow, i, &vecs[n+i])
 		score := httpRegionScore(v, maxParamSlotAttack(v))
 		r := candidate{i + 1, score}
 		row := &top[locationIndex(b.overflow[i].loc)]
@@ -113,6 +122,7 @@ func (b *httpParamBatch) finishOverflow(vecs []PVec2x) {
 				b.views.fields[len(b.slots)] = b.views.fields[n+i]
 			}
 			// Wire order guarantees the destination is never ahead of the source.
+			b.pool.promote(i, len(b.slots))
 			vecs[len(b.slots)] = vecs[n+i]
 			b.slots = append(b.slots, httpParamRef{f.loc, f.name, f.value})
 			break
