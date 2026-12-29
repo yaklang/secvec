@@ -475,7 +475,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			o.ws = morpheme.NewWorkspace()
 		}
 		if wireBase == 0 {
-			if o.regionScope.DeclaredOverflows(o.ws, out, mode, true, nil, w.committedFormOutput(m, out)) {
+			if o.regionScope.DeclaredOverflows(o.ws, out, mode, true, nil, ragel.FormSpelling{}) {
 				c.islandOverflow = true
 			}
 		} else {
@@ -551,7 +551,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			if o.ws == nil {
 				o.ws = morpheme.NewWorkspace()
 			}
-			if o.regionScope.DeclaredOverflows(o.ws, out, mode, true, words, w.committedFormOutput(m, out)) {
+			if o.regionScope.DeclaredOverflows(o.ws, out, mode, true, words, ragel.FormSpelling{}) {
 				c.islandOverflow = true
 			}
 			return observedWS
@@ -625,7 +625,6 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			ActiveGrammars: activeG, Words: words,
 		}
 		if wireBase == 0 {
-			req.Form = w.committedFormOutput(m, out)
 			x = w.embed.islands.reduceRegion(out, mode, req)
 		} else {
 			x = w.embed.islands.readView(foldedRaw, mode, req)

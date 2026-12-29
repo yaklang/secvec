@@ -446,13 +446,3 @@ func webPrefix(raw []byte) uint16 {
 func (m *httpFieldMeta) referencePage() bool {
 	return m.headerRef != 0 && !m.unfolded && m.wireForm&formChecked != 0 && m.wireForm&^formChecked != 0
 }
-
-func (w *HTTPRegionWorkspace) committedFormOutput(m *httpFieldMeta, out ragel.RegionOutput) ragel.FormSpelling {
-	if m == nil || w.projections.meta != m {
-		return ragel.FormSpelling{}
-	}
-	if f := w.projections.lane[1].FormSpellingOutput(out); f.Valid() {
-		return f
-	}
-	return w.projections.lane[0].FormSpellingOutput(out)
-}
