@@ -26,7 +26,9 @@ func recordContinuations() []ragel.AfterTerm {
 		return m
 	}
 	typed := build(key + cls + "\"")
+	remote, local := entityContinuations()
 	return []ragel.AfterTerm{
+		remote, local,
 		{Trigger: 1 << conDoc, Limit: 4096, First: true, Form: decl},
 		{Trigger: 1 << conType, Offset: 2, Form: typed, OnMatch: typeQualified, RequireAny: 1 << conTypeNames},
 		{Trigger: 1 << conType, Offset: 4, Form: build(key + "(?:\\[L?" + cls + ";?|L" + cls + ";)\"")},
@@ -56,8 +58,8 @@ func (c ContainerFacts) Markup(a ragel.FlowActions, tr ragel.TrackKind) (MarkupE
 	m := xml.Terms[0]
 	catalog := m&(1<<conCatalog|1<<conCatalogDomain) == 1<<conCatalog|1<<conCatalogDomain && m&(1<<conNonCatalog) == 0
 	z := MarkupEvidence{
-		Remote:      xml.After&1 != 0 || xml.After&2 != 0 && !catalog,
-		NeedsEntity: m&(1<<conEntity) != 0,
+		Remote:      xml.After&1 != 0 || xml.After&2 != 0 && !catalog || entityReference(xml),
+		NeedsEntity: pendingEntity(xml),
 		Directory:   c.has(conBind) && c.has(conBindColumn),
 		Unsigned:    c.token && compactMismatch(src.Radix),
 		NeedsHeader: c.token && src.Radix.Forms == 0,

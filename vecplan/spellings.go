@@ -28,8 +28,19 @@ const (
 	formPrototype
 	formCtor
 	formProperty
+	formTrailer
 )
-const headLines = 1 << 24
+const (
+	headLines = 1 << 24
+	// The unwrapped transport admits only the two versioned call
+	// prefixes. Decoded spellings can additionally carry version zero.
+	headUnversioned = 1 << 9
+)
+
+func directSpelling(f ragel.LanguageFacts) bool {
+	f.Head &^= headUnversioned
+	return binarySpelling(f)
+}
 
 func binarySpelling(f ragel.LanguageFacts) bool {
 	return f.Bytes >= 6 && (f.Head&(f.Head>>32) != 0 || f.Head&headLines != 0 && f.Forms&formLines != 0)
@@ -57,7 +68,12 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 	scope.End[0] = 1<<33 - 1 | 1<<'>' | 1<<'/'
 	records := encodedRecords()
 	s := ragel.LanguageSpec{
-		WordStart: formWordCall, Orders: []ragel.FormOrder{{First: formWordCall, Last: formCallEnd, Coincident: true}},
+		WordStart: formWordCall,
+		Counted:   countedClass(),
+		Orders: []ragel.FormOrder{
+			{First: formWordCall, Last: formCallEnd, Coincident: true},
+			{First: formLines, Last: formCallEnd},
+		},
 		Octets: octetSeries(records.Decode), After: recordContinuations(), Records: records, Scope: &scope, Radix: compactHeader(), Span: addressSpan(), Prefix: transportPrefixes(), Terms: containerMask, MaxStates: 1024, Forms: []string{
 			"[oOcC]:[+]?[0-9]{1,5}:\"",
 			tupleLanguage,
@@ -69,6 +85,7 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 			"\"__proto__\"",
 			"\"constructor\"",
 			"\"prototype\"",
+			"[\\x01-\\x10]\\x00\\x00\\x00GBMB",
 		}, Views: []ragel.LanguageView{
 			{Escape: octets},
 			{Parent: spellingSingle, Escape: octets},
@@ -82,7 +99,7 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 		}}
 	// Store only class intersections for adjacent header bytes. A
 	// matching first octet in the middle of a record is insufficient.
-	for i, pair := range [][2]byte{{0xac, 0xed}, {0x80, 1}, {0x80, 2}, {0x80, 3}, {0x80, 4}, {0x80, 5}, {4, 8}, {0, 1}, {0xff, 1}, {'c', 0}, {'c', 1}, {'c', 2}, {'H', 2}, {'M', 't'}, {0x1f, 0x8b}} {
+	for i, pair := range [][2]byte{{0xac, 0xed}, {0x80, 1}, {0x80, 2}, {0x80, 3}, {0x80, 4}, {0x80, 5}, {4, 8}, {0, 1}, {0xff, 1}, {'c', 0}, {'c', 1}, {'c', 2}, {'H', 2}, {'H', 1}, {'M', 't'}, {0x1f, 0x8b}} {
 		s.Head[0][pair[0]] |= 1 << i
 		s.Head[1][pair[1]] |= 1 << (i + 32)
 	}

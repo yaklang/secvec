@@ -45,15 +45,21 @@ const (
 	FlowPartData
 )
 
-// Sources binds the same field grammars to standalone and embedded
-// productions. Transition state and name ledgers are private to a cursor.
-func Sources() []ragel.FlowSource {
+// PayloadSource binds arbitrary text to a single physical field. The
+// compiler can subscribe to the same text without any protocol branches.
+func PayloadSource() ragel.FlowSource {
 	plain := ragel.MustCompileMachine(ragel.MachineSpec{
 		Start: "text", States: ragel.States{
 			"text": {ragel.Otherwise("", ragel.Take(Content)), ragel.AtEnd(ragel.Emit(Content))},
 		},
 		Programs: []ragel.FieldProgram{{Role: Content, Plan: vecplan.View(ragel.PercentView)}},
 	})
+	return ragel.FlowSource{Kind: FlowPayload, Plan: plain, Bindings: []ragel.FlowPort{{Role: Content, Part: ragel.FlowContent}}}
+}
+
+// Sources binds the same field grammars to standalone and embedded
+// productions. Transition state and name ledgers are private to a cursor.
+func Sources() []ragel.FlowSource {
 	cookie := ragel.States{}
 	cookies(cookie, false)
 	// The two framing controls are invalid outside an enclosing line.
@@ -98,7 +104,7 @@ func Sources() []ragel.FlowSource {
 		}
 	}
 	return []ragel.FlowSource{
-		{Kind: FlowPayload, Plan: plain, Bindings: []ragel.FlowPort{{Role: Content, Part: ragel.FlowContent}}},
+		PayloadSource(),
 		{Kind: FlowCookie, Plan: list, Bindings: pairs},
 		{Kind: FlowQuery, Plan: arguments(QueryName, QueryValue), Bindings: q},
 		{Kind: FlowForm, Plan: arguments(FormName, FormValue), Bindings: f},

@@ -17,7 +17,6 @@ type operatorColumns struct {
 // vectorFrame describes the consumers of a selected span. It contains
 // no scanner, source spelling, callback or protocol workspace.
 type vectorFrame struct {
-	projection                                        payloadProjection
 	profile                                           SensitivityProfile
 	whole, segment, width, imbalance                  int
 	unclosed, fencedDoc, outerJSON, minJS, sourceCode bool
@@ -32,7 +31,7 @@ type vectorFrame struct {
 }
 
 // Capture the outer evidence before any independent subspan is selected.
-func (q *vectorFrame) prepare(in *chainInput, cv *canonicalView, sp SegmentSpan, outSum *segmentSummary, docJSON, reuseCleanSummary bool, dst *operatorColumns) {
+func (q *vectorFrame) prepare(in *chainInput, cv *canonicalView, sp SegmentSpan, outSum *segmentSummary, docJSON, reuseCleanSummary bool, dst *operatorColumns) (*[maxEmbedChains]float32, *[ragel.MaxCategories][ragel.MaxCategories]uint16) {
 	docUnclosedQuote, docBracketImb, profile := q.unclosed, q.imbalance, q.profile
 	outSum.inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
 		(outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore < 0.45)
@@ -93,7 +92,9 @@ func (q *vectorFrame) prepare(in *chainInput, cv *canonicalView, sp SegmentSpan,
 
 	q.minJS, q.sourceCode, q.fencedDoc, q.outerJSON = isCleanMinJS, isCleanSrcCode, authenticFencedDoc, outerJSON
 	q.zeroChains, q.magic, q.transfer = zeroChains, preFocusJavaSerMagic, preFocusB64Sketch
-	q.scores, q.pairs = chainScores, bg
+	// Return the borrowed views to the owning frame. Storing them via
+	// the receiver here would make even a local field's columns escape.
+	return chainScores, bg
 }
 
 func (q *vectorFrame) allowsFocus() bool { return !q.minJS && !q.sourceCode && !q.fencedDoc }
@@ -270,7 +271,7 @@ type documentScores struct{ regex, log float32 }
 
 func (q *vectorFrame) finish(pi *primitiveInput, slots *payloadSlotIDs, doc documentScores, outSum *segmentSummary, v2 *PVec2x, pending *pendingSpectrum) bool {
 	flags, cv, st, ids := pi.flags, pi.cv, pi.stats, pi.ids
-	n, spaces, projection := q.width, st.Spaces, q.projection
+	n, spaces := q.width, st.Spaces
 	validUTF8, activeText, decViewActive, rawOnly, activeTr := q.valid, q.activeText, q.decoded, !q.decoded, q.view
 	authenticFencedDoc, isCleanMinJS, isCleanSrcCode := q.fencedDoc, q.minJS, q.sourceCode
 	flagTmplDelims, flagHardJavaSorted := q.tmpl, q.hardJava
@@ -461,18 +462,12 @@ func (q *vectorFrame) finish(pi *primitiveInput, slots *payloadSlotIDs, doc docu
 		suppressPlainText(st, !rawOnly, cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0,
 			spacedProse(spaces, !rawOnly, st, outSum.proseSignal), v2)
 	}
-	// URI suppression can change the prefix only via the high-score
-	// identity-purity adjustment below. It never selects a damping
-	// genre, and the attack and prose damping thresholds are disjoint.
 	maxAtk := maxF32(maxExploitPrim, reconScore)
-	needPurity := maxAtk >= 0.70 && v2[DimAlphaIdentPurity] != 0
-	if projection == fullProjection || needPurity {
-		// 80: suppress_safe_uri
-		if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
-			v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
-			act.obfSSRF == 0 && !flagTmplDelims {
-			suppressSafeURI(st, decViewActive, activeText, v2)
-		}
+	// 80: suppress_safe_uri
+	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
+		v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
+		act.obfSSRF == 0 && !flagTmplDelims {
+		suppressSafeURI(st, decViewActive, activeText, v2)
 	}
 	// 81: suppress_clean_struct
 	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && !flagTmplDelims && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && act.dJava == 0 && act.dPHPPy == 0 &&
@@ -481,7 +476,7 @@ func (q *vectorFrame) finish(pi *primitiveInput, slots *payloadSlotIDs, doc docu
 	}
 
 	// 82: multi_prim_confirm & 83: short_probe_risk
-	if (projection == fullProjection && maxAtk >= .35) || needPurity {
+	if maxAtk >= .35 {
 		var maxSupp float32
 		for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
 			if v2[d] > maxSupp {
@@ -495,22 +490,20 @@ func (q *vectorFrame) finish(pi *primitiveInput, slots *payloadSlotIDs, doc docu
 			maxSupp = v2[DimBenignConfigSysSignal]
 		}
 		if maxSupp < .35 {
-			if projection == fullProjection {
-				breakout := math.Max(
-					math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
-					math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
-				)
+			breakout := math.Max(
+				math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
+				math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
+			)
 
-				v2[Dim2xMultiPrimConfirm] = clamp01(math.Sqrt(float64(maxAtk)*math.Max(breakout, 0.45)) * (1.0 - float64(maxSupp)))
-				if (v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70) && v2[Dim2xMultiPrimConfirm] < 0.76 {
-					v2[Dim2xMultiPrimConfirm] = 0.76
-				}
+			v2[Dim2xMultiPrimConfirm] = clamp01(math.Sqrt(float64(maxAtk)*math.Max(breakout, 0.45)) * (1.0 - float64(maxSupp)))
+			if (v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70) && v2[Dim2xMultiPrimConfirm] < 0.76 {
+				v2[Dim2xMultiPrimConfirm] = 0.76
 			}
 			if maxAtk >= 0.70 {
 				v2[DimAlphaIdentPurity] *= 0.15
 			}
 		}
-		if projection == fullProjection && q.width <= 20 && maxAtk >= 0.65 && maxSupp < 0.30 {
+		if q.width <= 20 && maxAtk >= 0.65 && maxSupp < 0.30 {
 			v2[Dim2xShortProbeRisk] = 0.90
 		}
 	}

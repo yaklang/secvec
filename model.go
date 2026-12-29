@@ -1498,6 +1498,25 @@ func (m *Model) PredictFast2xBatch(vecs []PVec2x, out []Prediction) []Prediction
 	if len(vecs) == 0 {
 		return out
 	}
+	// Do not let an unavailable embedding enter either fused backend.
+	start := 0
+	for i := range vecs {
+		if unavailablePayload(vecs[i][:]) {
+			m.predictAvailableRows(vecs[start:i], out[start:i])
+			out[i] = unavailablePrediction()
+			start = i + 1
+		}
+	}
+	m.predictAvailableRows(vecs[start:], out[start:])
+	return out
+}
+func unavailablePrediction() Prediction {
+	return Prediction{Label: ClassUnknownUnclassified, IsOOD: true, Tier: TierReview}
+}
+func (m *Model) predictAvailableRows(vecs []PVec2x, out []Prediction) {
+	if len(vecs) == 0 {
+		return
+	}
 	if m.canFuseFastVerdicts() {
 		m.predictBatchViaC(vecs, out, nil, nil)
 	} else if !hasCFastNN && m != nil && len(m.Classes) > 0 && len(vecs) > 1 {
@@ -1507,7 +1526,6 @@ func (m *Model) PredictFast2xBatch(vecs []PVec2x, out []Prediction) []Prediction
 			out[i] = m.PredictFast2x(vecs[i])
 		}
 	}
-	return out
 }
 
 // Keep the cache local to this call. Even if a custom model changes
@@ -1788,6 +1806,9 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 }
 
 func (m *Model) predictObserved(rawIn []float32, payload []byte, withExplain, allowCFast bool, posterior []float64, trace *familyTrace) Prediction {
+	if unavailablePayload(rawIn) {
+		return unavailablePrediction()
+	}
 	if m == nil || len(m.Classes) == 0 || len(rawIn) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}

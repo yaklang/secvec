@@ -270,34 +270,7 @@ func AnalyzeDocumentTopN(raw []byte, profile SensitivityProfile, topN int) Docum
 // EmbedPayload2x(raw) is identical to EmbedPayloadWithProfile(raw, SensitivityBalanced),
 // and EmbedPayload(raw) is bit-identical to EmbedPayload2x(raw).ToPVec().
 func EmbedPayloadWithProfile(raw []byte, profile SensitivityProfile) PVec2x {
-	return fullProjection.embed(raw, profile)
-}
-
-func (projection payloadProjection) embed(raw []byte, profile SensitivityProfile) PVec2x {
-	if len(raw) == 0 {
-		return PVec2x{}
-	}
-	if len(raw) < defaultTargetSegmentBytes {
-		if t := readTerminal(raw); t.admitted {
-			return t.project(false)
-		}
-		eng := getRulesEngine()
-		ws := eng.acquireWorkspace()
-		spans, splitInfo := splitSegmentsInto(raw, defaultTargetSegmentBytes, ws.spans[:0])
-		if len(spans) == 1 {
-			ws.docOuterJSON = splitInfo.docOuterJSON
-			var sum segmentSummary
-			v2 := projection.evaluateSegmentVector(eng, ws, raw, raw, spans[0], 0, profile, splitInfo.unclosedQ, splitInfo.bracketImb, true, false, &sum)
-			eng.releaseWorkspace(ws)
-			finalizeSingleSegmentGenre(&v2, &sum, profile)
-			return v2
-		}
-		rep := projection.analyzeSegments(eng, ws, raw, profile, false, DefaultTopNFindings, spans, splitInfo)
-		eng.releaseWorkspace(ws)
-		return rep.AggregatedVec
-	}
-	rep := projection.analyzeDocument(raw, profile, false, DefaultTopNFindings)
-	return rep.AggregatedVec
+	return payloadVector(raw, profile)
 }
 
 func finalizeSingleSegmentGenre(v2 *PVec2x, sum *segmentSummary, profile SensitivityProfile) {

@@ -115,8 +115,8 @@ func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmen
 		cv.syncFromStats(&st)
 	}
 	var columns operatorColumns
-	q := vectorFrame{projection: fullProjection, profile: d.profile, whole: d.whole, segment: n, width: n, unclosed: d.unclosed, imbalance: d.imbalance}
-	q.prepare(&in, &cv, d.sp, &sum, d.outer, d.reuse, &columns)
+	q := vectorFrame{profile: d.profile, whole: d.whole, segment: n, width: n, unclosed: d.unclosed, imbalance: d.imbalance}
+	q.scores, q.pairs = q.prepare(&in, &cv, d.sp, &sum, d.outer, d.reuse, &columns)
 	if d.focus && q.allowsFocus() {
 		gate := vecplan.FocusWindow()
 		repeated, known := a.Repetition()

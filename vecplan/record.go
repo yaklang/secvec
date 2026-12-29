@@ -12,6 +12,8 @@ const (
 	CLRRecord
 	PythonRecord
 	RubyRecord
+	ArchiveRecord
+	CountedRecord
 )
 const (
 	binaryJava = 1 << iota
@@ -24,6 +26,7 @@ const (
 	binaryClass
 	binaryMap
 	binaryLayout
+	binaryVersioned
 )
 const (
 	lexJava = iota
@@ -94,14 +97,15 @@ func encodedRecords() *ragel.RadixRecords {
 		{"ci("},
 		{"\x04", "\x08", "ouUCemM{[\"i:ITF0"},
 		{"\x04", "\x08", "m"},
-		{"cH", "\x00\x01\x02", "\x00\x0c"},
+		{"c", "\x00\x01\x02", "\x00\x0c"},
 		{"M", "t", "\x00"},
 		{"\xac", "\xed", "\x00", "\x05"},
+		{"H", "\x02", "\x00"},
 	}})
 	if err != nil {
 		panic(err)
 	}
-	d := &ragel.RadixRecords{Direct: 0x3f7fff, MaxDirect: 16384, Views: 1<<spellingSource | 1<<spellingPercent, Records: 3, MaxEncoded: 5462, MaxExpanded: 8192, Gzip: true, Zlib: true, Decode: code}
+	d := &ragel.RadixRecords{Direct: 0x3fffff, MaxDirect: 16384, Views: 1<<spellingSource | 1<<spellingPercent, Records: 3, MaxEncoded: 5462, MaxExpanded: 8192, Gzip: true, Zlib: true, Decode: code}
 	d.Widths = [64]uint8{24, 0, 0, 7, 6, 5, 4, 3}
 	for _, c := range []byte(" \r\n\t") {
 		d.Ignore[c>>6] |= 1 << (c & 63)
@@ -115,7 +119,7 @@ func classifyBinary(f ragel.BinaryFacts, outer bool) RecordKind {
 	}
 	m := f.Terms[0]
 	has := func(bit int) bool { return m&(1<<bit) != 0 }
-	if f.Prefix&(binaryClass|binaryMap) != 0 && (has(lexNamespace) && (has(lexJava) || has(lexMap)) || has(lexRPC) && has(lexRPCType)) {
+	if f.Prefix&(binaryClass|binaryMap|binaryVersioned) != 0 && (has(lexNamespace) && (has(lexJava) || has(lexMap)) || has(lexRPC) && has(lexRPCType)) {
 		return JavaRecord
 	}
 	if f.Prefix&binaryJava != 0 && (has(lexJava) || has(lexURL) && has(lexMap)) {

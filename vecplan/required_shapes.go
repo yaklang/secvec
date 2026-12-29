@@ -7,36 +7,6 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-// Required sub-languages only eliminate impossible reductions. Each
-// positive shape still needs its own structural and semantic evidence.
-func (c *ContainerPlan) registerLanguages(b *ragel.Builder) {
-	c.callable = b.ObservationFlag()
-
-	c.shape = b.ObservationFlag()
-	c.escape = b.ObservationFlag()
-	c.php = b.ObservationFlag()
-	c.links = b.ObservationFlag()
-	const arg = "[A-Za-z0-9_.]+(?:\\r|\\\\r)*(?:\\n|\\\\n)"
-	if err := b.ObserveSearch("record_languages", []ragel.SearchFlag{
-		{Flag: c.callable, Pattern: "[cCi]" + arg + arg},
-	}, 256); err != nil {
-		panic(err)
-	}
-	err := b.ObserveSearch("container_forms", []ragel.SearchFlag{
-
-		{Flag: c.tuple, Pattern: tupleLanguage},
-		{Flag: c.attr, Pattern: "=[\\x00- ]*['\"]"},
-		{Flag: c.dotted, Pattern: "<[A-Za-z_$0-9\\[]+[.][A-Za-z_$0-9]+[.]"},
-		{Flag: c.shape, Pattern: "<[^!?/\\x00- ]"},
-		{Flag: c.escape, Pattern: "\\\\([uU]00|[xX])[0-9a-fA-F]{2}"},
-		{Flag: c.php, Pattern: "[oOcC]:[+]?[0-9]{1,5}:\""},
-		{Flag: c.links, Pattern: "=[\\x00- ]*['\"][A-Za-z_$0-9\\[]+[./][A-Za-z_$0-9]+[./]"},
-	}, 512)
-	if err != nil {
-		panic(err)
-	}
-}
-
 // A token may start at a boundary, at the start of the track or
 // immediately after a percent triplet. Interior alphabet substrings
 // are not independent record headers. Each prefix needs at least

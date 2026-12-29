@@ -16,6 +16,9 @@ const (
 func textRecord(f ragel.LanguageFacts, direct bool) RecordKind {
 	has := func(id int) bool { return f.Terms[0]&(1<<id) != 0 }
 	if direct {
+		if f.Counted.Unclassified || f.Counted.Signed || f.Counted.Triggered&(1<<conCustom) != 0 {
+			return CountedRecord
+		}
 		if has(conFramework) && f.After&typeAssembly != 0 {
 			return CLRRecord
 		}
@@ -71,7 +74,11 @@ func (c ContainerFacts) TextRecord(a ragel.FlowActions, tr ragel.TrackKind, dire
 	if f.Terms[0]&(1<<conLatinHeader) != 0 {
 		return JavaRecord, true
 	}
-	if active && f.Ordered&1 != 0 && f.Terms[0]&(1<<conAllowedPair) == 0 && f.Has('.') {
+	// Whole records already have an operand boundary at byte zero. An
+	// embedded pair must first prove a legal following instruction.
+	embedded := f.Ordered&1 != 0
+	framed := f.Bytes >= 8 && f.Head&headLines != 0 && f.Ordered&2 != 0
+	if active && (embedded || framed) && f.Terms[0]&(1<<conAllowedPair) == 0 && f.Has('.') {
 		return PythonRecord, true
 	}
 	if f.Has('<') && f.Terms[0]&(1<<conComment) != 0 {

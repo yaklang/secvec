@@ -16,6 +16,10 @@ func (w *segmentWitness) record(tr ragel.TrackKind, record vecplan.RecordKind) b
 		m.serialized = SerializedPythonPickle
 	case vecplan.RubyRecord:
 		m.serialized = SerializedRubyMarshal
+	case vecplan.CountedRecord:
+		m.serialized = SerializedPHPObject
+	case vecplan.ArchiveRecord:
+		m.serialized = SerializedPharArchive | SerializedPHPObject
 	default:
 		return true
 	}

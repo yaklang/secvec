@@ -58,8 +58,7 @@ func EmbedPayload2xString(s string) PVec2x {
 // EmbedPayload4x computes the 256-dimensional PVec4x for a bare payload
 // ([0..127] == EmbedPayload2x(raw), [128..191] = 0 transport mask, [192..255] = 64d wide multi-scale sketch).
 func EmbedPayload4x(raw []byte) PVec4x {
-	p2 := EmbedPayload2x(raw)
-	return Upgrade2xWithWire(p2, nil, raw)
+	return payloadWide(raw)
 }
 
 // EmbedPayload4xString computes the 256-dimensional PVec4x for a bare payload string.
@@ -67,20 +66,19 @@ func EmbedPayload4xString(s string) PVec4x {
 	return EmbedPayload4x([]byte(s))
 }
 
-// The 64-dimensional projection still needs the sub-primitives and
-// suppressors that feed genre, identity purity and the low coordinates.
-// Carry the choice on the call, never in a pooled scanner.
-type payloadProjection uint8
+// Document and HTTP analysis retain segment methods until their evidence
+// consumers switch. Standalone embeddings have no segment evaluator.
+type payloadProjection struct{}
 
-const (
-	fullProjection payloadProjection = iota
-	prefixProjection
-)
+var fullProjection payloadProjection
 
 // EmbedPayload computes the 64-dimensional explainable PVec for raw bytes.
 // Guaranteed bit-identical to EmbedPayload2x(raw).ToPVec() across all payload sizes.
+// All array and batch embedding entry points mark an unavailable row with
+// -1 in every position. Use PayloadVectorAvailable or EmbedPayloadInto to
+// check completion before supplying these arrays to external models.
 func EmbedPayload(raw []byte) PVec {
-	return prefixProjection.embed(raw, SensitivityBalanced).ToPVec()
+	return payloadPrefix(raw, SensitivityBalanced)
 }
 
 // EmbedPayload2x computes the 128-dimensional PVec2x for a standalone payload
@@ -96,8 +94,8 @@ type batchSegItem struct {
 }
 
 // EmbedPayload2xBatch computes 128-dimensional PVec2x vectors for a batch of standalone payloads
-// under SensitivityBalanced, coalescing up to 8 C99-eligible non-scalar payloads into a single CGO
-// ScanStreamBatch call while evaluating clean numeric/UUID/hex/identifier scalars in pure Go (0 CGO).
+// under SensitivityBalanced, reusing one field cursor for the entire batch.
+// Each input commits its own statistics and action state before the next row.
 //
 // If cap(out) >= len(inputs), results are written directly into out[:len(inputs)] with 0 heap allocations
 // and that slice is returned; otherwise a new []PVec2x of length len(inputs) is allocated and returned.
@@ -107,10 +105,9 @@ func EmbedPayload2xBatch(inputs [][]byte, out []PVec2x) []PVec2x {
 }
 
 // EmbedPayload2xBatchWithProfile computes 128-dimensional PVec2x vectors for inputs under profile,
-// amortizing CGO runtime transitions via 8-way ScanStreamBatch while guaranteeing bit-exact identity
-// with EmbedPayloadWithProfile(inputs[i], profile) across all payload sizes and shapes.
+// bit-identical to EmbedPayloadWithProfile on each independent input.
 func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile, out []PVec2x) []PVec2x {
-	return embedPayload2xBatch(inputs, profile, out, nil, nil)
+	return projectRows(inputs, profile, out, func(v PVec2x) PVec2x { return v })
 }
 
 func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec2x, owned *embedBatchWorkspace, httpBatch *httpParamBatch) []PVec2x {
@@ -128,19 +125,9 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 		dst = make([]PVec2x, n)
 	}
 
-	fullProjection.batch(inputs, profile, dst, nil, owned, httpBatch)
-	return dst
-}
+	// The HTTP consumer still has separate committed slots and relation
+	// metadata. The standalone embedding API never enters this adapter.
 
-func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityProfile, dst []PVec2x, prefix []PVec, owned *embedBatchWorkspace, httpBatch *httpParamBatch) {
-	store := func(i int, v PVec2x) {
-		if projection == prefixProjection {
-			copy(prefix[i][:], v[:DimPVec])
-		} else {
-			dst[i] = v
-		}
-	}
-	n := len(inputs)
 	var (
 		eng        *payloadRulesEngine
 		bws        = owned
@@ -151,26 +138,14 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 		midItems   [embedBatchChunk]batchSegItem
 		midCnt     int
 	)
-	defer func() {
-		if owned == nil && bws != nil {
-			eng.releaseBatchWorkspace(bws)
-		}
-	}()
-
 	flushChunk := func(chunkData [][]byte, chunkItems []batchSegItem, skipSubs uint64) {
 		cnt := len(chunkData)
 		if cnt == 0 {
 			return
 		}
-		if httpBatch != nil {
-			httpBatch.stats.PayloadBatches++
-			httpBatch.stats.BatchedFields += cnt
-		}
-		if bws == nil {
-			bws = eng.acquireBatchWorkspace(cnt)
-		} else {
-			bws.ensure(eng, cnt)
-		}
+		httpBatch.stats.PayloadBatches++
+		httpBatch.stats.BatchedFields += cnt
+		bws.ensure(eng, cnt)
 		opts := ragel.StreamOptions{
 			EnableInlineDecode:    true,
 			MaxDecodeBytes:        8192,
@@ -188,52 +163,50 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 		_ = eng.prog.ScanStreamBatch(chunkData, 0, opts, bws.scPtrs[:cnt])
 		for k := 0; k < cnt; k++ {
 			ws := bws.ws[k]
-			if httpBatch != nil && httpBatch.views != nil {
+			if httpBatch.views != nil {
 				httpBatch.views.fields[chunkItems[k].idx].capture(ws.sc.ViewRelation())
 			}
 			raw := chunkData[k]
 			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 			var sum segmentSummary
 			_ = summarizePreScannedSegment(eng, ws, raw, sp, 0, &sum)
-			v2 := projection.evaluatePreScannedSegmentVector(
+			v2 := fullProjection.evaluatePreScannedSegmentVector(
 				eng, ws, raw, raw, sp, profile,
 				chunkItems[k].unclosedQ, chunkItems[k].bracketImb,
 				true, false, &sum,
 			)
 			finalizeSingleSegmentGenre(&v2, &sum, profile)
-			store(chunkItems[k].idx, v2)
+			dst[chunkItems[k].idx] = v2
 		}
 	}
 
 	committed := 0
 	for i := 0; i < n; i++ {
-		if httpBatch != nil {
-			httpBatch.stats.InputFields++
-			if committed < len(httpBatch.projectedSlots) && httpBatch.projectedSlots[committed] == i {
-				f := &httpBatch.committed[committed]
-				committed++
-				width := f.End - f.Start
-				httpBatch.stats.ProjectedFields++
-				httpBatch.stats.ProjectedBytes += width
-				httpBatch.stats.PayloadBytes += width
-				if httpBatch.views != nil {
-					httpBatch.views.fields[i].capture(f.Relation)
-				}
-				var row PVec2x
-				src := f.ModelPrefix()
-				copy(row[:len(src)], src[:])
-				store(i, row)
-				continue
+		httpBatch.stats.InputFields++
+		if committed < len(httpBatch.projectedSlots) && httpBatch.projectedSlots[committed] == i {
+			f := &httpBatch.committed[committed]
+			committed++
+			width := f.End - f.Start
+			httpBatch.stats.ProjectedFields++
+			httpBatch.stats.ProjectedBytes += width
+			httpBatch.stats.PayloadBytes += width
+			if httpBatch.views != nil {
+				httpBatch.views.fields[i].capture(f.Relation)
 			}
-			httpBatch.stats.PayloadBytes += len(inputs[i])
+			var row PVec2x
+			src := f.ModelPrefix()
+			copy(row[:len(src)], src[:])
+			dst[i] = row
+			continue
 		}
+		httpBatch.stats.PayloadBytes += len(inputs[i])
 		raw := inputs[i]
 		if len(raw) == 0 {
-			store(i, PVec2x{})
+			dst[i] = PVec2x{}
 			continue
 		}
 		if t := readTerminal(raw); t.admitted {
-			store(i, t.project(false))
+			dst[i] = t.project(false)
 			continue
 		}
 		if eng == nil {
@@ -265,13 +238,11 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 				continue
 			}
 		}
-		if httpBatch != nil {
-			httpBatch.stats.ScalarFields++
-			if httpBatch.views != nil {
-				httpBatch.views.fields[i].noTrack = true
-			}
+		httpBatch.stats.ScalarFields++
+		if httpBatch.views != nil {
+			httpBatch.views.fields[i].noTrack = true
 		}
-		store(i, projection.embed(raw, profile))
+		dst[i] = payloadVector(raw, profile)
 	}
 
 	if shortCnt > 0 {
@@ -283,26 +254,13 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 			(uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
 		flushChunk(midData[:midCnt], midItems[:midCnt], skipMid)
 	}
+	return dst
 }
 
 // EmbedPayloadBatch computes 64-dimensional PVec vectors for a batch of standalone payloads,
 // guaranteed bit-identical to EmbedPayload(inputs[i]) (and EmbedPayload2x(inputs[i]).ToPVec()).
 func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
-	n := len(inputs)
-	if n == 0 {
-		if out == nil {
-			return nil
-		}
-		return out[:0]
-	}
-	var dst []PVec
-	if cap(out) >= n {
-		dst = out[:n]
-	} else {
-		dst = make([]PVec, n)
-	}
-	prefixProjection.batch(inputs, SensitivityBalanced, nil, dst, nil, nil)
-	return dst
+	return projectRows(inputs, SensitivityBalanced, out, PVec2x.ToPVec)
 }
 
 // An all-letter UUID is valid. The shorter digest forms require at
@@ -459,9 +417,9 @@ func (projection payloadProjection) projectScannedSegment(
 	if len(seg) == 0 {
 		return false
 	}
-	q := vectorFrame{projection: projection, profile: profile, whole: len(fullDoc), segment: len(seg), unclosed: docUnclosedQuote, imbalance: docBracketImb}
+	q := vectorFrame{profile: profile, whole: len(fullDoc), segment: len(seg), unclosed: docUnclosedQuote, imbalance: docBracketImb}
 	in := eng.chainInput(&ws.sc.Stats, ws.sc.Actions())
-	q.prepare(&in, &ws.cv, sp, outSum, ws.docOuterJSON, reuseCleanSummary, &ws.operators)
+	q.scores, q.pairs = q.prepare(&in, &ws.cv, sp, outSum, ws.docOuterJSON, reuseCleanSummary, &ws.operators)
 	morphSrc := seg
 	if allowNeedleFocus && q.allowsFocus() {
 		morphSrc = ws.focusSegment(eng, seg, outSum, len(seg) == len(fullDoc))

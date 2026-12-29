@@ -5,6 +5,9 @@ import "github.com/yaklang/minirehs/ragel"
 // DocumentSourceLimit bounds the optional source-position indexes.
 const DocumentSourceLimit = 4 << 20
 
+// DocumentViewLimit is the maximum retained size of a reduced document.
+const DocumentViewLimit = 1 << 20
+
 func mustRuns(s ragel.RunSpec) *ragel.RunPlan {
 	p, err := ragel.CompileRuns(s)
 	if err != nil {
@@ -17,7 +20,7 @@ func mustRuns(s ragel.RunSpec) *ragel.RunPlan {
 // are independent of the model's selected-window size.
 var documentRuns = mustRuns(ragel.RunSpec{
 	Trigger: 1024, Keep: 128, Exclude: "\r\n",
-	MaxGaps: 4096, MaxView: 1 << 20,
+	MaxGaps: 4096, MaxView: DocumentViewLimit,
 })
 
 func DocumentRuns() *ragel.RunPlan { return documentRuns }

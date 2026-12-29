@@ -77,8 +77,8 @@ func (p rankPlan) bind(r *rankedProjection, in *rankInput, cols *operatorColumns
 		c.finishSummary(n, 0, in.out.Facts().Coordinates(), answer, sum)
 	}
 	q := &r.draft.frame
-	*q = vectorFrame{projection: fullProjection, profile: SensitivityBalanced, whole: n, segment: n, width: n, unclosed: in.stats.LexUnclosedQuote, imbalance: in.stats.LexBracketImb}
-	q.prepare(&c, &r.view, sum.span, sum, sum.docOuterJSON, false, cols)
+	*q = vectorFrame{profile: SensitivityBalanced, whole: n, segment: n, width: n, unclosed: in.stats.LexUnclosedQuote, imbalance: in.stats.LexBracketImb}
+	q.scores, q.pairs = q.prepare(&c, &r.view, sum.span, sum, sum.docOuterJSON, false, cols)
 	r.draft.phase = rankFocus
 }
 

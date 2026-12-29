@@ -88,7 +88,7 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 	if !t.classical(n, trim, m, absent) {
 		return false
 	}
-	c, ok := flags.containers.Read(act, tr, a)
+	c, ok := vecplan.Containers(a, tr)
 	if !ok {
 		return true
 	}
@@ -102,7 +102,13 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 		}
 	}
 	if n >= 28 && (c.Compiler() || trim.TrailWS == 0 && trim.LastByte == 'B' && t.possible(projectionFooter)) {
-		return true
+		record, ready := c.Archive(a, tr, t.source, archiveLiterals)
+		if !ready {
+			return true
+		}
+		if record {
+			return w.record(tr, vecplan.ArchiveRecord)
+		}
 	}
 	hex := streamMarkerPossible(*m) && (!simpleMarkerWindow(*m) || n >= 8 && t.possible(projectionHexVersion))
 	plan, _ := classicalFacts(*m, n, true, absent, hex)
@@ -174,7 +180,16 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 			}
 		}
 	}
-	return plan != 0 || c.RuntimeTail() && mayHaveRuntimeFactory(*m, n) && t.possible(projectionRuntime)
+	if c.RuntimeTail() && mayHaveRuntimeFactory(*m, n) && t.possible(projectionRuntime) {
+		classes, ok := t.source.Classes(vecplan.RuntimeReference())
+		if !ok {
+			return true
+		}
+		if classes != 0 {
+			return w.commitClass(tr, classicalInspectMatch{family: ClassDeserialization, serialState: serialStateConfirmedThreat, isThreat: true})
+		}
+	}
+	return plan != 0
 }
 
 // activeMarkup requires the conjunction of syntax elements used by each

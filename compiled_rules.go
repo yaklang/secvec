@@ -86,7 +86,6 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
-	containers        vecplan.ContainerPlan
 	multipartSpan     ragel.FlagID
 	clockMember       ragel.FlagID
 	quantityLabel     ragel.FlagID
@@ -417,7 +416,6 @@ type payloadRulesEngine struct {
 	reactive          reactiveMorphemeSpec
 	httpOnce          func() *httpRules
 	wsPool            sync.Pool
-	batchPool         sync.Pool
 }
 
 func (e *payloadRulesEngine) http() *httpRules { return e.httpOnce() }
@@ -501,23 +499,6 @@ func (e *payloadRulesEngine) acquireWorkspace() *embedWorkspace {
 func (e *payloadRulesEngine) releaseWorkspace(ws *embedWorkspace) {
 	if ws != nil {
 		e.wsPool.Put(ws)
-	}
-}
-
-func (e *payloadRulesEngine) acquireBatchWorkspace(n int) *embedBatchWorkspace {
-	var bws *embedBatchWorkspace
-	if v := e.batchPool.Get(); v != nil {
-		bws = v.(*embedBatchWorkspace)
-	} else {
-		bws = &embedBatchWorkspace{}
-	}
-	bws.ensure(e, n)
-	return bws
-}
-
-func (e *payloadRulesEngine) releaseBatchWorkspace(bws *embedBatchWorkspace) {
-	if bws != nil {
-		e.batchPool.Put(bws)
 	}
 }
 
@@ -1335,8 +1316,10 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	}
 	registerRecordFacts(b)
 	b.ObserveLiteralBounds(archiveLiterals)
+	if err := b.ObserveClassifier(vecplan.RuntimeReference()); err != nil {
+		panic(err)
+	}
 	registerProjectionDocuments(b, &m.spec.flags)
-	m.spec.flags.containers = vecplan.RegisterContainers(b)
 
 }
 

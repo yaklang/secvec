@@ -419,7 +419,7 @@ func TestPrefixProjectionReusesSplitAndKeepsPurity(t *testing.T) {
 	}
 	for i, x := range xs[:len(cases)] {
 		for _, profile := range []SensitivityProfile{SensitivityBalanced, SensitivityCodeAndDocSafe, SensitivityStrict} {
-			got, want := prefixProjection.embed(x, profile), EmbedPayloadWithProfile(x, profile)
+			got, want := payloadPrefix(x, profile), EmbedPayloadWithProfile(x, profile)
 			for d := range got[:DimPVec] {
 				if math.Float32bits(got[d]) != math.Float32bits(want[d]) {
 					t.Fatalf("profile=%d item=%d dim=%d", profile, i, d)
