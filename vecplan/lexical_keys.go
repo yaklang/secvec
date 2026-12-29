@@ -44,3 +44,10 @@ func (f *LexicalKeys) Collect(raw []byte) {
 	}
 	f.Count = n
 }
+
+// A field proven to use the unspaced transfer alphabet cannot contain
+// a source space. If a form operand replaced pluses, every space in that
+// operand therefore has a unique origin. This is never a general form map.
+var unspacedLexicalKeys = lexicalKeyPlan.WithSubstitutions(map[byte]byte{' ': '+'})
+
+func UnspacedLexicalKeys() *ragel.GramStridePlan { return unspacedLexicalKeys }

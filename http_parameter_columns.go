@@ -16,19 +16,19 @@ var parameterActions = sync.OnceValues(func() (*ragel.FlowActionPlan, error) {
 	}
 	return a.plan.WithMinimumSource()
 })
-var parameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(false) })
-var parameterScorePlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(true) })
+var parameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(nil) })
+var parameterScorePlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(vecplan.LexicalKeyPlan()) })
 
-func compileParameterColumn(ordered bool) (*ragel.FlowPlan, error) {
+var parameterUnspacedPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(vecplan.UnspacedLexicalKeys()) })
+
+func compileParameterColumn(ordered *ragel.GramStridePlan) (*ragel.FlowPlan, error) {
 	actions, err := parameterActions()
 	if err != nil {
 		return nil, err
 	}
 	column := vecplan.TextBinding()
 	column.Part, column.Role, column.Actions = ragel.FlowContent, flowScalar, actions
-	if ordered {
-		column.GramStride = vecplan.LexicalKeyPlan()
-	}
+	column.GramStride = ordered
 	return ragel.CompileFlow(ragel.FlowSchema{Sources: []ragel.FlowSource{plans.PayloadSource()}, Bindings: []ragel.FlowBinding{column}, MaxFields: 1})
 }
 
@@ -52,6 +52,13 @@ func (s *parameterColumns) submit(b *httpParamBatch, dst []PVec2x) []PVec2x {
 	committed := 0
 	for i, raw := range b.rawSlices {
 		b.stats.InputFields++
+		if k := b.keyPlan; k != nil && k.sources[i] == keyIndependent {
+			if i < len(b.slots) {
+				k.acquireIndependent(i, b.slots[i].value)
+			} else {
+				k.acquireIndependent(i, b.overflow[i-len(b.slots)].value)
+			}
+		}
 		if committed < len(b.projectedSlots) && b.projectedSlots[committed] == i {
 			f := &b.committed[committed]
 			committed++
@@ -115,7 +122,7 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 	c.keys = nil
 	if k := b.keyPlan; k != nil && i < len(k.sources) {
 		switch k.sources[i] {
-		case keyOnOperand:
+		case keyOnOperand, keyUnspaced:
 			c.keys, c.index, c.keyWidth = k, i, len(b.rawSlices[i])
 		case keyOnPrefix:
 			c.keys, c.index, c.keyWidth = k, i, len(b.slots[i].value)
@@ -163,6 +170,9 @@ func (c *parameterColumn) read(raw []byte) error {
 	acquire := parameterPlan
 	if c.keys != nil {
 		acquire = parameterScorePlan
+		if c.keys.sources[c.index] == keyUnspaced {
+			acquire = parameterUnspacedPlan
+		}
 	}
 	plan, err := acquire()
 	if err != nil {

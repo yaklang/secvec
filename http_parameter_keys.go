@@ -11,6 +11,7 @@ import (
 // are declared at the physical producer, before string ownership changes.
 // Equal lengths are insufficient to turn a value into its enclosing pair.
 type parameterKeys struct {
+	distinct         fieldKeyRows
 	sequence         ragel.GramSequence
 	large            bool
 	delayed          fieldKeyRows
@@ -29,6 +30,7 @@ func (k *parameterKeys) begin() {
 		k.sequence = ragel.GramSequence{}
 		k.large = false
 	}
+	k.distinct.reset(0)
 	k.delayed.reset(0)
 	k.delayedSource = k.delayedSource[:0]
 	k.framed, k.failed = 0, 0
@@ -36,7 +38,7 @@ func (k *parameterKeys) begin() {
 	k.shared, k.separate = 0, 0
 }
 func (k *parameterKeys) release() {
-	if cap(k.columns.rows) > 256 || cap(k.columns.arena) > 1<<19 {
+	if cap(k.columns.rows) > 256 || cap(k.distinct.arena) > 1<<19 || cap(k.columns.arena) > 1<<19 {
 		return
 	}
 	k.begin()
@@ -74,9 +76,22 @@ func (k *parameterKeys) commit(i int, o ragel.FlowOutput) bool {
 	return true
 }
 
-// An unfolded header or a transformed whole spelling can require an
-// independent source. Prefixes, regular operands and framed components
-// are strictly committed above and cannot use this acquisition path.
+// A separate spelling (e.g. a physical folded header) is submitted at
+// acquisition, before any model can see the field. No failure of a
+// declared subscription selects this path.
+func (k *parameterKeys) acquireIndependent(i int, value string) {
+	if len(value) == 0 {
+		return
+	}
+	if len(k.distinct.rows) == 0 {
+		k.distinct.reset(len(k.sources))
+	}
+	k.distinct.acquire(i, value)
+	k.separate++
+}
+
+// Install captured rows only. Never read an independent spelling or
+// retry a failed observation during ranking or explanation.
 func (k *parameterKeys) complete(params []ParamSlot) {
 	for len(k.sources) < len(params) {
 		k.register(false)
@@ -84,15 +99,13 @@ func (k *parameterKeys) complete(params []ParamSlot) {
 		k.failed++
 	}
 	for i := range params {
-		if k.sources[i] != keyIndependent && k.columns.rows[i] == nil && len(params[i].Value) > 0 {
+		if k.sources[i] == keyIndependent && i < len(k.distinct.rows) {
+			k.columns.rows[i] = k.distinct.rows[i]
+		}
+		if k.columns.rows[i] == nil && len(params[i].Value) > 0 {
 			markUnavailable(params[i].Vec[:])
 			markUnavailable(params[i].Vec2x[:])
 		}
-		if k.sources[i] != keyIndependent || k.columns.rows[i] != nil || len(params[i].Value) == 0 {
-			continue
-		}
-		k.columns.acquire(i, params[i].Value)
-		k.separate++
 	}
 }
 
@@ -139,6 +152,9 @@ func (k *parameterKeys) expand() {
 
 func (k *parameterKeys) promote(from, to int) {
 	k.columns.rows[to] = k.columns.rows[from]
+	if from < len(k.distinct.rows) {
+		k.distinct.rows[to] = k.distinct.rows[from]
+	}
 	k.sources[to] = k.sources[from]
 }
 
@@ -154,6 +170,7 @@ const (
 	keyIndependent keyOrigin = iota
 	keyOnOperand
 	keyOnPrefix
+	keyUnspaced
 	keyCommitted
 	keyMissing
 )
@@ -200,11 +217,15 @@ func (b *httpParamBatch) formKeys(key, val *ragel.FieldFacts, pair *ragel.FormPa
 		b.valueKeys(key, base+pair.Start, base+pair.End, over)
 		return
 	}
+	sources := b.keyPlan.sources
+	if over {
+		sources = b.keyPlan.delayedSource
+	}
 	if !b.current.formPlus {
-		sources := b.keyPlan.sources
-		if over {
-			sources = b.keyPlan.delayedSource
-		}
 		sources[len(sources)-1] = keyOnOperand
+	} else if pair.RawBase64Alphabet {
+		// Only an alphabet-proven key followed by delimiter padding can
+		// select the whole assignment here. Whitespace is not in that alphabet.
+		sources[len(sources)-1] = keyUnspaced
 	}
 }

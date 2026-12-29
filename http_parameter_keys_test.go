@@ -130,3 +130,30 @@ func TestHTTPSubscribedKeysBeforeOverflowAndPrefix(t *testing.T) {
 		t.Fatalf("late reader %d or failed key %d", k.separate, k.failed)
 	}
 }
+
+func TestHTTPSubscribedUnspacedAndLiteralSpelling(t *testing.T) {
+	var k parameterKeys
+	// A padded, unspaced component is treated as a whole operand. The
+	// neighbouring conventional assignments have unrelated space semantics.
+	source := strings.Repeat("Ab9+", 6) + "YZ=="
+	request := "POST / HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n" + source + "&t=abc+123&t=abc 123&bare+word"
+	k.begin()
+	d := dissectHTTPColumns([]byte(request), nil, FlowMeta{}, nil, &k)
+	observed := false
+	for i, f := range d.Params {
+		if f.Value == source {
+			observed = true
+			if k.sources[i] != keyUnspaced {
+				t.Fatal("missing proof on transformed operand")
+			}
+		}
+		var want vecplan.LexicalKeys
+		want.Collect([]byte(f.Value))
+		if !slices.Equal(k.columns.rows[i], want.Index[:want.Count]) {
+			t.Fatalf("slot %d source %d", i, k.sources[i])
+		}
+	}
+	if k.separate != 0 || !observed {
+		t.Fatalf("independent=%d observed=%t", k.separate, observed)
+	}
+}
