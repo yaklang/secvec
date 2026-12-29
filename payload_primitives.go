@@ -143,7 +143,7 @@ func isUnframedJavaClassMention(raw, norm []byte) bool {
 // projection itself cannot recover a recognizer, spelling or workspace.
 func (eng *payloadRulesEngine) primitiveInput(ws *embedWorkspace) primitiveInput {
 	return primitiveInput{
-		stats: &ws.sc.Stats, cv: &ws.cv, actions: ws.sc.Actions(), rawTerms: ws.sc.ProjectLiterals(ragel.TrackRaw, ws.sc.Stats.BytesTotal),
+		stats: &ws.sc.Stats, cv: &ws.cv, actions: ws.sc.Actions().Scalars(), docTerms: documentOperandsFrom(ws.sc.ProjectLiterals(ragel.TrackRaw, ws.sc.Stats.BytesTotal)),
 		flags: &eng.flags, ids: &eng.ids, regs: &eng.regs, independent: &eng.primitiveFlags, keepTypeEvidence: ws.keepTypeEvidence,
 	}
 }

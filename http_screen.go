@@ -42,7 +42,7 @@ var (
 	unsafeQueryBytes = ragel.BuildByteSetMask("<>\\\x60\"'@{}")
 	activeSyntax     = ragel.BuildByteSetMask("<>()\\\x60$\"{};=/")
 	preferenceSyntax = ragel.BuildByteSetMask("<>()\\\x60$@/|")
-	unsafeLinkBytes = ragel.BuildByteSetMask("<>\\\x60$'{}|%")
+	unsafeLinkBytes  = ragel.BuildByteSetMask("<>\\\x60$'{}|%")
 )
 
 const (
@@ -725,9 +725,9 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, out ragel.RegionO
 	}
 	if unfHit(id.pathDotDotMulti) {
 		relOK := acts.Chain(ragel.TrackRaw, id.pathDotDotMulti).Unfenced == 0 ||
-			relativeDocument(acts, st, ragel.TrackRaw, fl)
+			relativeDocument(acts.Scalars(), st, ragel.TrackRaw, fl)
 		if hasDec && acts.Chain(ragel.TrackDecoded, id.pathDotDotMulti).Unfenced > 0 {
-			relOK = (decodedFenced || relOK) && relativeDocument(acts, st, ragel.TrackDecoded, fl)
+			relOK = (decodedFenced || relOK) && relativeDocument(acts.Scalars(), st, ragel.TrackDecoded, fl)
 		}
 		if !relOK {
 			return

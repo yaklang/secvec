@@ -64,3 +64,19 @@ func ShortActions(subs ...ragel.SubMachineID) ragel.ActionLimit {
 	}
 	return d
 }
+
+// PayloadBinding declares the standalone model spelling and independent
+// wide index. Diagnostic subscribers may additionally request the complete
+// physical field, even when the model selects a reduced spelling.
+func PayloadBinding(actions *ragel.FlowActionPlan, sourceContent bool) (ragel.FlowBinding, error) {
+	b := TextBinding()
+	if sourceContent {
+		var err error
+		actions, err = actions.WithContent()
+		if err != nil {
+			return ragel.FlowBinding{}, err
+		}
+	}
+	b.Part, b.GramSample, b.Actions = ragel.FlowContent, PayloadGrams(), actions
+	return b, nil
+}

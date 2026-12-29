@@ -37,7 +37,7 @@ func TestDocumentProjectionGrammar(t *testing.T) {
 				t.Fatal(err)
 			}
 			facts := e.primitiveInput(&embedWorkspace{sc: sc})
-			if _, ok := facts.rawTerms.Mask(projectionDocumentTerms.LiteralMask); !ok {
+			if !facts.docTerms.available {
 				t.Fatalf("sample %d has no projection", i)
 			}
 			got := facts.documents()

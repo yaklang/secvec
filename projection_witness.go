@@ -154,6 +154,9 @@ func (w *segmentWitness) apply(v2 *PVec2x, act *primitiveFacts, outSum *segmentS
 // Standalone segments can have a different focus than the HTTP result.
 // Read the completed DFA flags of the selected view, never its spelling.
 func textForm(a ragel.ActionFacts, tr ragel.TrackKind, f *payloadFlagIDs) uint64 {
+	return textFormValues(a.Scalars(), tr, f)
+}
+func textFormValues(a ragel.ActionScalars, tr ragel.TrackKind, f *payloadFlagIDs) uint64 {
 	var out uint64
 	if a.Flag(tr, f.morphApostropheProse) {
 		out |= morphologyApostropheProse
@@ -195,6 +198,9 @@ func textForm(a ragel.ActionFacts, tr ragel.TrackKind, f *payloadFlagIDs) uint64
 }
 
 func rawForm(a ragel.ActionFacts, f *payloadFlagIDs) uint64 {
+	return rawFormValues(a.Scalars(), f)
+}
+func rawFormValues(a ragel.ActionScalars, f *payloadFlagIDs) uint64 {
 	var x uint64
 	if a.Flag(ragel.TrackRaw, f.morphBoolLit) {
 		x |= morphologyBoolLit

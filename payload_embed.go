@@ -264,7 +264,7 @@ func (projection payloadProjection) projectScannedSegment(
 	if len(seg) == 0 {
 		return false
 	}
-	q := vectorFrame{profile: profile, whole: len(fullDoc), segment: len(seg), unclosed: docUnclosedQuote, imbalance: docBracketImb}
+	q := vectorFrame{frameInputs: frameInputs{profile: profile, whole: len(fullDoc), segment: len(seg), unclosed: docUnclosedQuote, imbalance: docBracketImb}}
 	in := eng.chainInput(&ws.sc.Stats, ws.sc.Actions())
 	q.scores, q.pairs = q.prepare(&in, &ws.cv, sp, outSum, ws.docOuterJSON, reuseCleanSummary, &ws.operators)
 	morphSrc := seg

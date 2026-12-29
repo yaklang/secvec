@@ -14,20 +14,25 @@ type operatorColumns struct {
 	pairs  [ragel.MaxCategories][ragel.MaxCategories]uint16
 }
 
-// vectorFrame describes the consumers of a selected span. It contains
-// no scanner, source spelling, callback or protocol workspace.
-type vectorFrame struct {
+// frameInputs describes the chosen field and its parent. It contains
+// no action handles or workspace pointers.
+type frameInputs struct {
 	profile                                           SensitivityProfile
 	whole, segment, width, imbalance                  int
 	unclosed, fencedDoc, outerJSON, minJS, sourceCode bool
-	scores                                            *[maxEmbedChains]float32
-	pairs                                             *[ragel.MaxCategories][ragel.MaxCategories]uint16
-	zeroChains, magic, primitives                     bool
+	zeroChains, magic                                 bool
 	transfer                                          [SketchDimCount]float32
-	activeText                                        uint64
-	view                                              ragel.TrackKind
-	act                                               primitiveFacts
-	highSSRF, tmpl, hardJava, valid, decoded          bool
+}
+
+type vectorFrame struct {
+	frameInputs
+	scores                                   *[maxEmbedChains]float32
+	pairs                                    *[ragel.MaxCategories][ragel.MaxCategories]uint16
+	primitives                               bool
+	activeText                               uint64
+	view                                     ragel.TrackKind
+	act                                      primitiveFacts
+	highSSRF, tmpl, hardJava, valid, decoded bool
 }
 
 // Capture the outer evidence before any independent subspan is selected.
@@ -129,9 +134,9 @@ func (q *vectorFrame) coordinates(pi *primitiveInput, slots *payloadSlotIDs, h f
 	fn := float64(n)
 	validUTF8 := highBytes == 0 || st.ValidUTF8
 
-	rawText := textForm(pi.actions, ragel.TrackRaw, flags)
+	rawText := textFormValues(pi.actions, ragel.TrackRaw, flags)
 	activeText := rawText
-	x := byteStatistics{stats: st, form: rawForm(pi.actions, flags) | rawText, entropy: h}
+	x := byteStatistics{stats: st, form: rawFormValues(pi.actions, flags) | rawText, entropy: h}
 	x.projectByteStats(n, origLen, cv.b64Len, v2)
 	v2[DimStructuredLike] = structuredLike(
 		st, false, rawText,
@@ -156,7 +161,7 @@ func (q *vectorFrame) coordinates(pi *primitiveInput, slots *payloadSlotIDs, h f
 
 	decViewActive := st.HasDecoded && st.NormLen > 0
 	if decViewActive {
-		activeText = textForm(pi.actions, ragel.TrackDecoded, flags)
+		activeText = textFormValues(pi.actions, ragel.TrackDecoded, flags)
 		// Preserve structured/prose/URI morphology when input was URL-encoded in HTTP query/form transport!
 		if cv.urlEncBytes >= 3 {
 			if ds := structuredLike(

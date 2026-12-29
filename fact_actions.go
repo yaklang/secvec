@@ -12,7 +12,8 @@ import (
 // subscribers. No detector instance, parser workspace or transport view
 // is available to the projection.
 type payloadActions struct {
-	plan *ragel.FlowActionPlan
+	plan    *ragel.FlowActionPlan
+	numbers *coordinateIDs
 	*embedRulesSpec
 	independent [ragel.FlagWords]uint64
 	chains      int
@@ -34,7 +35,9 @@ var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &payloadActions{a, ids, primitiveFlagMask(&ids.flags), program.NumChains()}, nil
+	mask := primitiveFlagMask(&ids.flags)
+	numbers := &coordinateIDs{flags: ids.flags, slots: ids.slots, regs: ids.regs, chains: ids.ids, independent: mask}
+	return &payloadActions{a, numbers, ids, mask, program.NumChains()}, nil
 })
 
 func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions, spelling ragel.ActionSpelling, profile SensitivityProfile) projector.Projection {
@@ -42,6 +45,10 @@ func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions, spell
 }
 
 func (p *payloadActions) projectFor(f *ragel.FieldFacts, a ragel.FlowActions, spelling ragel.ActionSpelling, profile SensitivityProfile, detail *documentProjection) projector.Projection {
+	return p.projectObserved(f, a, spelling, profile, detail, nil)
+}
+
+func (p *payloadActions) projectObserved(f *ragel.FieldFacts, a ragel.FlowActions, spelling ragel.ActionSpelling, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture) projector.Projection {
 	var v PVec2x
 	parts := a.Partitions()
 	if a.Status() != 0 {
@@ -55,7 +62,7 @@ func (p *payloadActions) projectFor(f *ragel.FieldFacts, a ragel.FlowActions, sp
 		if !ok || env.Width != spelling.Width {
 			return projector.PayloadResult(f, a, v, projector.NeedSegment)
 		}
-		v, need := p.document(a, parts, env, f.Raw.ContainsByte(';'), profile, detail)
+		v, need := p.document(a, parts, env, f.Raw.ContainsByte(';'), profile, detail, keep)
 		return projector.PayloadResult(f, a, v, need)
 	}
 	st, act := a.Statistics(), a.Results()
@@ -65,6 +72,9 @@ func (p *payloadActions) projectFor(f *ragel.FieldFacts, a ragel.FlowActions, sp
 	}
 	if n <= maxPendingScalar && !spelling.Reduced && f.Raw.HasTerminal {
 		if t := classifyTerminal(f.Raw.Terminal); t.admitted {
+			if keep != nil {
+				keep.output.terminal = t
+			}
 			v = t.project(false)
 			if detail != nil {
 				detail.out = DocumentReport{ScannedBytes: n, SegmentCount: 1, DominantGenre: "structured"}
@@ -82,12 +92,16 @@ func (p *payloadActions) projectFor(f *ragel.FieldFacts, a ragel.FlowActions, sp
 	sp := partSpan(part)
 	in := p.inputs(&st, act)
 	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: profile, detail: detail}
+	if keep != nil {
+		d.retain = &keep.output.segment
+	}
 	sum, _ := p.summarize(a, in, sp, 0, d.outer)
 	v, need := p.vector(a, d, sum)
 	return projector.PayloadResult(f, a, v, need)
 }
 
 type segmentPolicy struct {
+	retain                        *coordinateFacts
 	detail                        *documentProjection
 	sp                            SegmentSpan
 	whole, imbalance              int
@@ -128,7 +142,7 @@ func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmen
 		cv.syncFromStats(&st)
 	}
 	var columns operatorColumns
-	q := vectorFrame{profile: d.profile, whole: d.whole, segment: n, width: n, unclosed: d.unclosed, imbalance: d.imbalance}
+	q := vectorFrame{frameInputs: frameInputs{profile: d.profile, whole: d.whole, segment: n, width: n, unclosed: d.unclosed, imbalance: d.imbalance}}
 	q.scores, q.pairs = q.prepare(&in, &cv, d.sp, &sum, d.outer, d.reuse, &columns)
 	if d.focus && q.allowsFocus() {
 		gate := vecplan.FocusWindow()
@@ -151,7 +165,10 @@ func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmen
 		}
 	}
 	raw := a.Literals(ragel.TrackRaw)
-	pi := primitiveInput{stats: &st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act, rawTerms: raw}
+	pi := primitiveInput{stats: &st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw)}
+	if d.retain != nil {
+		d.retain.capture(&q, &pi, &sum, p.numbers, d.focus)
+	}
 	h := shannonEntropyMasked(&st.Freq, &st.RawByteMask, n)
 	if !q.coordinates(&pi, &p.slots, h, &sum, &v, nil) {
 		if q.wantsWitness(&sum) {
@@ -171,6 +188,9 @@ func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmen
 			}
 			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(&st, n) && !strong && !w.rawOK && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, act, ragel.TrackDecoded, &p.flags, a, &w) {
 				need |= projector.NeedNormalized
+			}
+			if d.retain != nil {
+				d.retain.witness = w
 			}
 			q.consumeWitness(&w, &v, &sum, &st)
 		}
@@ -195,6 +215,9 @@ func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmen
 					}
 				}
 			}
+		}
+		if d.retain != nil {
+			d.retain.document = doc
 		}
 		q.finish(&pi, &p.slots, doc, &sum, &v, nil)
 	}

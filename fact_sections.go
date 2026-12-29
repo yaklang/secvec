@@ -21,17 +21,17 @@ type intervalWinner struct {
 	selected     bool
 }
 
-func (p *payloadActions) isolated(a ragel.FlowActions, outer bool) intervalVector {
+func (p *payloadActions) isolated(a ragel.FlowActions, outer bool, retain *coordinateFacts) intervalVector {
 	st := a.Statistics()
 	sp := SegmentSpan{End: st.BytesTotal}
 	sum, _ := p.summarize(a, p.inputs(&st, a.Results()), sp, 0, outer)
-	v, need := p.vector(a, segmentPolicy{sp: sp, whole: sp.End, profile: SensitivityStrict, unclosed: true, imbalance: 1, outer: outer}, sum)
+	v, need := p.vector(a, segmentPolicy{retain: retain, sp: sp, whole: sp.End, profile: SensitivityStrict, unclosed: true, imbalance: 1, outer: outer}, sum)
 	return intervalVector{v, need}
 }
 
 // The primary can prefer a stronger full interval. Secondary findings keep
 // the local spelling. Materialize each requested projection at most once.
-func (p *payloadActions) standout(a ragel.FlowActions, ev *segmentSummary, outer, primary, secondary bool) (main, other intervalVector) {
+func (p *payloadActions) standout(a ragel.FlowActions, ev *segmentSummary, outer, primary, secondary bool, retain *coordinateFacts) (main, other intervalVector) {
 	n := ev.span.End - ev.span.Start
 	if !ev.inCodeFence && ev.needleRelFrom >= 0 && ev.needleRelTo > ev.needleRelFrom && (primary && n > 64 || secondary && n > 200) {
 		w, ok := a.SelectWindow(ragel.WindowRequest{Anchor: true, Independent: true, Start: int(ev.needleRelFrom), End: int(ev.needleRelTo)})
@@ -40,12 +40,16 @@ func (p *payloadActions) standout(a ragel.FlowActions, ev *segmentSummary, outer
 			return main, main
 		}
 		if w.Selected {
-			main = p.isolated(w.Actions, outer)
+			main = p.isolated(w.Actions, outer, retain)
 			other = main
 			wholePrimary := primary && main.need == 0 && maxVecPrimitive(&main.v) < .25
 			wholeSecondary := secondary && n <= 200
 			if wholePrimary || wholeSecondary {
-				whole := p.isolated(a, outer)
+				var ref *coordinateFacts
+				if wholePrimary {
+					ref = retain
+				}
+				whole := p.isolated(a, outer, ref)
 				if wholePrimary {
 					main = whole
 				}
@@ -56,7 +60,7 @@ func (p *payloadActions) standout(a ragel.FlowActions, ev *segmentSummary, outer
 			return main, other
 		}
 	}
-	main = p.isolated(a, outer)
+	main = p.isolated(a, outer, retain)
 	return main, main
 }
 
@@ -102,7 +106,7 @@ func sectionScore(ev *segmentSummary, profile SensitivityProfile, k int) float32
 	return eff
 }
 
-func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer bool, profile SensitivityProfile, best *[4]intervalWinner, detail *documentProjection, i int) {
+func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer bool, profile SensitivityProfile, best *[4]intervalWinner, detail *documentProjection, i int, saved *documentCandidates) {
 	var scores [4]float32
 	var winners uint8
 	for k := range best {
@@ -124,11 +128,18 @@ func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer
 	if winners|keep == 0 {
 		return
 	}
-	main, other := p.standout(a, ev, outer, winners != 0, keep != 0)
+	var retain *coordinateFacts
+	if saved != nil {
+		retain = &saved.current
+	}
+	main, other := p.standout(a, ev, outer, winners != 0, keep != 0, retain)
 	for k := range best {
 		if winners&(1<<k) != 0 {
 			best[k].selected = true
 			best[k].intervalVector = main
+			if saved != nil {
+				saved.best[k] = saved.current
+			}
 		}
 	}
 	if keep != 0 {
@@ -144,7 +155,14 @@ func sectionSubstantial(st *ragel.StreamStats) bool {
 	return n >= 40
 }
 
-func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFacts, env ragel.PartitionEnvelope, semi bool, profile SensitivityProfile, detail *documentProjection) (PVec2x, projector.Requirement) {
+func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFacts, env ragel.PartitionEnvelope, semi bool, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture) (PVec2x, projector.Requirement) {
+	var saved *documentCandidates
+	if keep != nil {
+		if keep.candidates == nil {
+			keep.candidates = new(documentCandidates)
+		}
+		saved = keep.candidates
+	}
 	numSegs := parts.Count()
 	outerDocJSON := vecplan.OuterObject(env, semi)
 
@@ -351,17 +369,25 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 		}
 		if i == 0 || strictRepresentative || (!haveTypical && !ev.inCodeFence && ev.trimLen >= 48) {
 			haveTypical = strictRepresentative || !ev.inCodeFence && ev.trimLen >= 48
+			if saved != nil {
+				d.retain = &saved.typical
+			}
 			typical = p.representative(seg, d, ev, false)
 			compact = typical
 			if n > 512 {
+				if saved != nil {
+					d.retain = &saved.compact
+				}
 				compact = p.representative(seg, d, ev, true)
+			} else if saved != nil {
+				saved.compact = saved.typical
 			}
 		}
 		// A reused density estimate cannot carry an anchor past this interval.
 		if int(ev.needleRelTo) > n || int(ev.needleRelFrom) >= n {
 			ev.needleRelFrom, ev.needleRelTo = -1, -1
 		}
-		p.consider(seg, &ev, outerDocJSON, profile, &best, detail, i)
+		p.consider(seg, &ev, outerDocJSON, profile, &best, detail, i, saved)
 		// Streaming Top-N Attack Early Bailout: once topN irrevocable unfenced attack segments
 		// saturate during a high-density attack flood, stop scanning trailing bomb segments immediately!
 		if !ev.inCodeFence && ev.unfencedAtkScore >= 0.80 &&
@@ -432,14 +458,12 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 	chosen := &best[idx]
 	if chosen.selected {
 		winVec := chosen.v
-		for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
-			winVec[d] = 0
+		adjust := documentAdjustment{kind: winningSegment}
+		if keep != nil {
+			keep.output.adjust = adjust
+			keep.output.segment = saved.best[idx]
 		}
-		winVec[DimNaturalTextLike] *= 0.12
-		winVec[DimStructuredLike] *= 0.15
-		if winVec[Dim2xMultiPrimConfirm] < 0.85 {
-			winVec[Dim2xMultiPrimConfirm] = 0.85
-		}
+		adjust.apply(&winVec)
 		if detail != nil {
 			rep.DominantGenre = "attack"
 			detail.multi(rep, idx, &winVec)
@@ -450,72 +474,17 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 		typical = compact
 	}
 	baseVec := typical.v
-	switch {
-	case rep.MinifiedJSCoherence >= 0.45 && rep.MinifiedJSCoherence >= rep.SourceCodeCoherence:
-		rep.DominantGenre = "minified_js"
-		if profile != SensitivityStrict {
-			dampBenignDocumentPrimitives(&baseVec)
-		}
-		if sc := clamp01(float64(rep.MinifiedJSCoherence)*0.35 + 0.65); sc > baseVec[Dim2xSuppressMinifiedJS] {
-			baseVec[Dim2xSuppressMinifiedJS] = sc
-		}
-	case rep.SourceCodeCoherence >= 0.45:
-		rep.DominantGenre = "source_code"
-		if profile != SensitivityStrict {
-			dampBenignDocumentPrimitives(&baseVec)
-		}
-		if sc := clamp01(float64(rep.SourceCodeCoherence)*0.35 + 0.65); sc > baseVec[Dim2xSuppressSourceCode] {
-			baseVec[Dim2xSuppressSourceCode] = sc
-		}
-	case authenticArticle && (docSegHits >= 1 || rep.FencedAttackRatio >= 0.50):
-		rep.DominantGenre = "tech_article"
-		if profile != SensitivityStrict {
-			dampBenignDocumentPrimitives(&baseVec)
-			baseVec[DimURIPathLike] = 0
-		}
-		if baseVec[DimNaturalTextLike] < 0.82 {
-			baseVec[DimNaturalTextLike] = 0.82
-		}
-		if baseVec[Dim2xSuppressArticleHTML] < 0.96 {
-			baseVec[Dim2xSuppressArticleHTML] = 0.96
-		}
-		if baseVec[Dim2xSuppressProse] < 0.92 {
-			baseVec[Dim2xSuppressProse] = 0.92
-		}
-	case (outerDocJSON || baseVec[DimStructuredLike] >= 0.80) && lexClean:
-		rep.DominantGenre = "structured"
-		if profile != SensitivityStrict {
-			dampBenignDocumentPrimitives(&baseVec)
-		}
-		if baseVec[DimStructuredLike] < 0.94 {
-			baseVec[DimStructuredLike] = 0.94
-		}
-		if baseVec[Dim2xSuppressCleanStruct] < 0.92 {
-			baseVec[Dim2xSuppressCleanStruct] = 0.92
-		}
-	case baseVec[Dim2xSuppressCleanStruct] >= 0.70 && !outerDocJSON:
-		rep.DominantGenre = "structured"
-	default:
-		rep.DominantGenre = "prose"
-		if authenticArticle && profile != SensitivityStrict {
-			dampBenignDocumentPrimitives(&baseVec)
-			baseVec[DimURIPathLike] = 0
-			if baseVec[DimNaturalTextLike] < 0.82 {
-				baseVec[DimNaturalTextLike] = 0.82
-			}
-			if baseVec[Dim2xSuppressProse] < 0.94 {
-				baseVec[Dim2xSuppressProse] = 0.94
-			}
+	adjust := documentAdjustment{kind: representativeSegment, profile: profile, minJS: rep.MinifiedJSCoherence, source: rep.SourceCodeCoherence,
+		article: authenticArticle, articleEvidence: docSegHits >= 1 || rep.FencedAttackRatio >= 0.50, outer: outerDocJSON, clean: lexClean}
+	if keep != nil {
+		keep.output.adjust = adjust
+		if rep.HighDensityBomb {
+			keep.output.segment = saved.compact
+		} else {
+			keep.output.segment = saved.typical
 		}
 	}
-
-	if profile == SensitivityCodeAndDocSafe {
-		for d := Dim2xSuppressProse; d <= Dim2xSuppressArticleHTML; d++ {
-			if baseVec[d] > 0.50 {
-				baseVec[d] = clamp01(float64(baseVec[d]) * 1.15)
-			}
-		}
-	}
+	rep.DominantGenre = adjust.apply(&baseVec)
 	if detail != nil {
 		detail.multi(rep, idx, nil)
 	}

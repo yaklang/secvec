@@ -16,13 +16,21 @@ type primitiveInput struct {
 	ids              *payloadChainIDs
 	independent      *[ragel.FlagWords]uint64
 	keepTypeEvidence bool
-	actions          ragel.ActionFacts
-	rawTerms         ragel.LiteralProjection
+	actions          ragel.ActionScalars
+	docTerms         documentOperands
 }
 
+type documentOperands struct {
+	terms     uint64
+	available bool
+}
+
+func documentOperandsFrom(literals ragel.LiteralProjection) documentOperands {
+	m, ok := literals.Mask(projectionDocumentTerms.LiteralMask)
+	return documentOperands{m[0], ok}
+}
 func (in *primitiveInput) documents() projectionDocument {
-	m, _ := in.rawTerms.Mask(projectionDocumentTerms.LiteralMask)
-	return projectedDocument(m[0], in.actions.Flag(ragel.TrackRaw, in.flags.multipartSpan))
+	return projectedDocument(in.docTerms.terms, in.actions.Flag(ragel.TrackRaw, in.flags.multipartSpan))
 }
 
 func (in *primitiveInput) independentPrimitive(v *PVec2x, arithmetic float32, magic, decoded bool) bool {
@@ -556,7 +564,7 @@ func (in *primitiveInput) projectPrimitives(
 
 var equalsOrQuestion = ragel.BuildByteSetMask("=?")
 
-func propertyBraces(a ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs) bool {
+func propertyBraces(a ragel.ActionScalars, tr ragel.TrackKind, flags *payloadFlagIDs) bool {
 	return a.Flag(tr, flags.doubleBraceOpen) &&
 		!a.Flag(tr, flags.sstiDoubleBraceGadget) &&
 		!a.Flag(tr, flags.nonPropDoubleBrace)
@@ -564,7 +572,7 @@ func propertyBraces(a ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagI
 
 // trailingCommand checks short command-injection suffixes at EOF using
 // pre-evaluated single-pass Ragel suffix/trim/track-state flags and byte masks.
-func trailingCommand(a ragel.ActionFacts, st *ragel.StreamStats, tr ragel.TrackKind, f *payloadFlagIDs) bool {
+func trailingCommand(a ragel.ActionScalars, st *ragel.StreamStats, tr ragel.TrackKind, f *payloadFlagIDs) bool {
 	if a.Flag(tr, f.trailingBareShellCmd) || a.Flag(tr, f.trailingBareShellSuf) {
 		return true
 	}
@@ -599,7 +607,7 @@ func trailingCommand(a ragel.ActionFacts, st *ragel.StreamStats, tr ragel.TrackK
 // ellipsis routes (.../entries), inline doc code refs `../DESIGN.md`, quoted JS/AMD/CommonJS
 // module paths ("../../lib/codemirror", "/../lib/codemirror"), and YAML kustomize paths (- ../rbac)
 // when zero sensitive system/config LFI targets follow the ../ prefix (via precomputed Ragel flags).
-func relativeDocument(a ragel.ActionFacts, st *ragel.StreamStats, tr ragel.TrackKind, flags *payloadFlagIDs) bool {
+func relativeDocument(a ragel.ActionScalars, st *ragel.StreamStats, tr ragel.TrackKind, flags *payloadFlagIDs) bool {
 	if !a.Flag(tr, flags.hasDotDotSlash) || a.Flag(tr, flags.relPathInvalid) {
 		return false
 	}
@@ -613,7 +621,7 @@ func relativeDocument(a ragel.ActionFacts, st *ragel.StreamStats, tr ragel.Track
 	return true
 }
 
-func redirectScore(a ragel.ActionFacts, tr ragel.TrackKind, hasCanary bool, regs *payloadRegIDs) float32 {
+func redirectScore(a ragel.ActionScalars, tr ragel.TrackKind, hasCanary bool, regs *payloadRegIDs) float32 {
 	if hasCanary {
 		return float32(a.Register(tr, regs.ctxOpenRedirWithCanaryScore)) * 0.01
 	}

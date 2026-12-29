@@ -187,7 +187,7 @@ func (in *chainInput) independentSignals(width int, sp SegmentSpan, initCtx rage
 					bareRedir = float32(in.actions.Register(activeRedirTr, in.regs.bareOpenRedirScore)) * 0.01
 				}
 				if flagRedirCue && !flagInternalSSRF && !flagXMLDoc {
-					ctxRedir = redirectScore(in.actions, activeRedirTr, flagOASTCanary, in.regs)
+					ctxRedir = redirectScore(in.actions.Scalars(), activeRedirTr, flagOASTCanary, in.regs)
 				}
 				if rScore := maxF32(bareRedir, ctxRedir); rScore > out.unfencedAtkScore {
 					out.unfencedAtkScore = rScore
@@ -216,7 +216,7 @@ func (in *chainInput) independentSignals(width int, sp SegmentSpan, initCtx rage
 						out.needleRelTo = int32(width)
 					}
 				}
-				if hasShellDelim && out.unfencedAtkScore < 0.92 && trailingCommand(in.actions, in.stats, activeRedirTr, in.flags) {
+				if hasShellDelim && out.unfencedAtkScore < 0.92 && trailingCommand(in.actions.Scalars(), in.stats, activeRedirTr, in.flags) {
 					hasMDPunct := out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh ||
 						in.actions.Flag(ragel.TrackRaw, in.flags.mdBulletOrTableLine) || in.actions.Flag(ragel.TrackRaw, in.flags.mdSOIPipeOrH1) ||
 						(in.stats.QuotesTick >= 2 && in.stats.Freq[' '] >= 3 && !in.actions.Flag(ragel.TrackRaw, in.flags.startsMarkupEsc))
@@ -303,8 +303,8 @@ func (in *chainInput) finishSummary(width int, initCtx ragel.ContextFlag, coords
 				jsxOrActionsChecked = true
 				jsxOrActionsVal = in.actions.Flag(ragel.TrackRaw, in.flags.styleDoubleBrace) ||
 					in.actions.Flag(ragel.TrackRaw, in.flags.actionsDoubleBrace) ||
-					propertyBraces(in.actions, ragel.TrackRaw, in.flags) ||
-					(hasDec && propertyBraces(in.actions, ragel.TrackDecoded, in.flags))
+					propertyBraces(in.actions.Scalars(), ragel.TrackRaw, in.flags) ||
+					(hasDec && propertyBraces(in.actions.Scalars(), ragel.TrackDecoded, in.flags))
 			}
 			if jsxOrActionsVal {
 				weight = 0.12
@@ -316,7 +316,7 @@ func (in *chainInput) finishSummary(width int, initCtx ragel.ContextFlag, coords
 		}
 
 		if (cid == in.ids.pathDotDotSingle || cid == in.ids.pathDotDotMulti) && isDocOrCodeCtx {
-			if relativeDocument(in.actions, in.stats, ragel.TrackRaw, in.flags) {
+			if relativeDocument(in.actions.Scalars(), in.stats, ragel.TrackRaw, in.flags) {
 				weight = 0.15
 			}
 		} else if cid == in.ids.webshellExecBare {
@@ -351,7 +351,7 @@ func (in *chainInput) finishSummary(width int, initCtx ragel.ContextFlag, coords
 				}
 			case in.ids.pathSensitiveFile:
 				if inInlineCode ||
-					((in.actions.Chain(ragel.TrackRaw, in.ids.pathDotDotSingle).Unfenced == 0 || relativeDocument(in.actions, in.stats, ragel.TrackRaw, in.flags)) &&
+					((in.actions.Chain(ragel.TrackRaw, in.ids.pathDotDotSingle).Unfenced == 0 || relativeDocument(in.actions.Scalars(), in.stats, ragel.TrackRaw, in.flags)) &&
 						(!hasDec || in.actions.Chain(ragel.TrackDecoded, in.ids.pathDotDotSingle).Unfenced == 0) &&
 						(!flagHighRiskFile || in.proseFile())) {
 					weight = 0.20
@@ -413,8 +413,8 @@ func (in *chainInput) finishSummary(width int, initCtx ragel.ContextFlag, coords
 					jsxOrActionsChecked = true
 					jsxOrActionsVal = in.actions.Flag(ragel.TrackRaw, in.flags.styleDoubleBrace) ||
 						in.actions.Flag(ragel.TrackRaw, in.flags.actionsDoubleBrace) ||
-						propertyBraces(in.actions, ragel.TrackRaw, in.flags) ||
-						(hasDec && propertyBraces(in.actions, ragel.TrackDecoded, in.flags))
+						propertyBraces(in.actions.Scalars(), ragel.TrackRaw, in.flags) ||
+						(hasDec && propertyBraces(in.actions.Scalars(), ragel.TrackDecoded, in.flags))
 				}
 				if inInlineCode || jsxOrActionsVal ||
 					in.placeholder(ragel.TrackRaw) ||
@@ -511,7 +511,7 @@ func (in *chainInput) finishSummary(width int, initCtx ragel.ContextFlag, coords
 				bareRedir = float32(in.actions.Register(activeRedirTr, in.regs.bareOpenRedirScore)) * 0.01
 			}
 			if flagRedirCue && !flagInternalSSRF && !flagXMLDoc {
-				ctxRedir = redirectScore(in.actions, activeRedirTr, flagOASTCanary, in.regs)
+				ctxRedir = redirectScore(in.actions.Scalars(), activeRedirTr, flagOASTCanary, in.regs)
 			}
 			if rScore := maxF32(bareRedir, ctxRedir); rScore > out.unfencedAtkScore {
 				out.unfencedAtkScore = rScore
@@ -544,7 +544,7 @@ func (in *chainInput) finishSummary(width int, initCtx ragel.ContextFlag, coords
 					}
 				}
 			}
-			if !isDocProsePara && hasShellDelim && out.unfencedAtkScore < 0.92 && trailingCommand(in.actions, in.stats, activeRedirTr, in.flags) {
+			if !isDocProsePara && hasShellDelim && out.unfencedAtkScore < 0.92 && trailingCommand(in.actions.Scalars(), in.stats, activeRedirTr, in.flags) {
 				out.unfencedAtkScore = 0.92
 				if out.strictAtkScore < 0.92 {
 					out.strictAtkScore = 0.92

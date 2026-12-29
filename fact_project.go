@@ -35,6 +35,7 @@ func (p projectionCoverage) incomplete() bool {
 }
 
 type fieldProjection struct {
+	keep     *payloadCapture
 	profile  SensitivityProfile
 	observe  func(FieldResult)
 	actions  func(FieldActionFacts)
@@ -55,10 +56,31 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	c.status |= f.Status
 	item, hasItem := o.Item()
 	var row projector.Projection
+	if k := p.keep; k != nil {
+		k.output = PayloadObservation{start: f.RawStart, end: f.RawEnd, spelling: o.ActionSpelling()}
+		k.generation++
+		k.active = false
+	}
 	state, constant := p.project(o, &f, &from, item, hasItem, &row)
+	var sample ragel.GramSample
+	var wideStatus ragel.GrammarStatus
+	var haveSample bool
+	if p.observe != nil {
+		sample, wideStatus, haveSample = o.IndexedGrams()
+	}
 	if p.actions != nil {
 		if a, ok := o.Actions(); ok {
-			p.actions(FieldActionFacts{Identity: id, Role: o.SourceRole(), Start: f.RawStart, End: f.RawEnd, Actions: a, State: state, Missing: row.Missing})
+			source, subscribed := o.SourceActions()
+			var generation uint64
+			if k := p.keep; k != nil {
+				k.output.ready = state == FieldReady && row.Complete() && (k.output.terminal.admitted || k.output.segment.ids != nil)
+				generation, k.active = k.generation, true
+				k.output.sample, k.output.sampled = sample, haveSample
+			}
+			p.actions(FieldActionFacts{retained: p.keep, generation: generation, Source: source, HasSource: subscribed, Identity: id, Role: o.SourceRole(), Start: f.RawStart, End: f.RawEnd, Actions: a, State: state, Missing: row.Missing})
+			if p.keep != nil {
+				p.keep.active = false
+			}
 		}
 	}
 	switch state {
@@ -80,8 +102,7 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	}
 	if p.observe != nil {
 		var wide projector.Wide
-		sample, wideStatus, subscribed := o.IndexedGrams()
-		if subscribed {
+		if haveSample {
 			wide = projector.NormalizeWide(sample)
 		}
 		a, _ := o.Actions()
@@ -125,7 +146,7 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from 
 				c.shared++
 			}
 			plan, _ := standaloneActions()
-			*row = plan.project(f, a, o.ActionSpelling(), p.profile)
+			*row = plan.projectObserved(f, a, o.ActionSpelling(), p.profile, nil, p.keep)
 			if row.Complete() {
 				return FieldReady, 0
 			}

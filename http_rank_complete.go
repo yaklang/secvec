@@ -55,7 +55,7 @@ func (p rankPlan) chain(in *rankInput) chainInput {
 }
 func (p rankPlan) primitives(in *rankInput, r *rankedProjection) primitiveInput {
 	return primitiveInput{stats: in.stats, cv: &r.view, flags: p.flags, regs: p.regs, ids: p.ids, independent: p.independent,
-		keepTypeEvidence: in.keep, actions: in.acts, rawTerms: in.terms}
+		keepTypeEvidence: in.keep, actions: in.acts.Scalars(), docTerms: documentOperandsFrom(in.terms)}
 }
 
 func (p rankPlan) open(r *rankedProjection, in *rankInput, n int, outer bool) {
@@ -77,7 +77,7 @@ func (p rankPlan) bind(r *rankedProjection, in *rankInput, cols *operatorColumns
 		c.finishSummary(n, 0, in.out.Facts().Coordinates(), answer, sum)
 	}
 	q := &r.draft.frame
-	*q = vectorFrame{profile: SensitivityBalanced, whole: n, segment: n, width: n, unclosed: in.stats.LexUnclosedQuote, imbalance: in.stats.LexBracketImb}
+	*q = vectorFrame{frameInputs: frameInputs{profile: SensitivityBalanced, whole: n, segment: n, width: n, unclosed: in.stats.LexUnclosedQuote, imbalance: in.stats.LexBracketImb}}
 	q.scores, q.pairs = q.prepare(&c, &r.view, sum.span, sum, sum.docOuterJSON, false, cols)
 	r.draft.phase = rankFocus
 }

@@ -23,26 +23,33 @@ const (
 var compiledFieldPlan = sync.OnceValues(compileFieldPlan)
 
 func compileFieldPlan() (*ragel.FlowPlan, error) {
+	return bindFieldPlan(false)
+}
+
+var compiledObservationPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return bindFieldPlan(true) })
+
+func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {
 	action, err := standaloneActions()
+	if err != nil {
+		return nil, err
+	}
+	payload, err := vecplan.PayloadBinding(action.plan, content)
 	if err != nil {
 		return nil, err
 	}
 	column := vecplan.TextBinding()
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
-		column.Part, column.Role = part, role
-		column.Phrase = nil
-		column.GramSample = nil
-		column.Actions = nil
+		field := column
 		if part == ragel.FlowContent {
-			column.GramSample = vecplan.PayloadGrams()
-			column.Actions = action.plan
+			field = payload
 		}
+		field.Part, field.Role = part, role
 		switch part {
 		case ragel.FlowContent, plans.FlowCookieValue, plans.FlowQueryValue, plans.FlowFormValue:
-			column.Phrase = fieldplan.OperandPhrases()
+			field.Phrase = fieldplan.OperandPhrases()
 		}
-		bindings = append(bindings, column)
+		bindings = append(bindings, field)
 	}
 	bind(ragel.FlowContent, flowScalar)
 	bind(plans.FlowPartName, flowWire)

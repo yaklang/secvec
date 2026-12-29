@@ -17,10 +17,13 @@ func (s *fieldSession) start(kind ragel.FlowKind, base int, dst fieldOutput) err
 	return s.begin(kind, base, dst, nil)
 }
 func (s *fieldSession) begin(kind ragel.FlowKind, base int, dst fieldOutput, observe func(FieldResult)) error {
+	return s.bind(compiledFieldPlan, kind, base, dst, observe)
+}
+func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.FlowKind, base int, dst fieldOutput, observe func(FieldResult)) error {
 	if dst == nil && observe == nil {
 		return errors.New("secvec: field output is required")
 	}
-	plan, err := compiledFieldPlan()
+	plan, err := resolve()
 	if err != nil {
 		return err
 	}

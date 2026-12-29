@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/projector"
 	"github.com/yaklang/secvec/vecplan"
 )
@@ -96,12 +97,29 @@ func (c FieldCoverage) Incomplete() bool {
 // FieldSession accepts plans.FlowPayload, FlowQuery, FlowCookie, FlowForm,
 // FlowRequest or FlowResponse. The zero value is ready for Reset. Each
 // concurrent producer needs its own session. Do not copy it after Reset.
-type FieldSession struct{ session fieldSession }
+type FieldSession struct {
+	session fieldSession
+	owned   *payloadCapture
+}
 
 // Reset starts an independent message. emit runs synchronously on every
 // committed field. It may retain the result but cannot reenter Feed.
 func (s *FieldSession) Reset(kind ragel.FlowKind, base int, emit func(FieldResult)) error {
 	return s.session.begin(kind, base, nil, emit)
+}
+
+// ResetPayloadFacts subscribes to the detailed measurements of the
+// source spelling in the same stream as the selected model observations.
+// The ordinary Reset path does not build detailed measurements.
+func (s *FieldSession) ResetPayloadFacts(base int, emit func(FieldResult)) error {
+	if err := s.session.bind(compiledObservationPlan, plans.FlowPayload, base, nil, emit); err != nil {
+		return err
+	}
+	if s.owned == nil {
+		s.owned = new(payloadCapture)
+	}
+	s.session.consumer.keep = s.owned
+	return nil
 }
 
 // Feed consumes a prefix and does not borrow input after returning.
