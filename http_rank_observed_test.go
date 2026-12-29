@@ -77,7 +77,9 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 					var sum segmentSummary
 					sp := SegmentSpan{End: len(s), Kind: SegKindPlain}
 					raw := []byte(s)
-					summarizePreScannedSegment(e, ws, raw, sp, 0, &sum)
+					ws.cv.syncFromStats(&ws.sc.Stats)
+					in := e.chainInput(&ws.sc.Stats, ws.sc.Actions())
+					sum, _ = in.summarize(sp, 0, ws.docOuterJSON, ws.sc.Coordinates())
 					want = PVec2x{}
 					projectScannedSegment(e, ws, len(raw), raw, sp, SensitivityBalanced, ref.Stats.LexUnclosedQuote, ref.Stats.LexBracketImb, &sum, &want)
 					finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)

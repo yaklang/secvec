@@ -72,7 +72,7 @@ func (r *PayloadDetection) checkContent(s *payloadStream) error {
 			return nil
 		}
 		if m.docArticleSignal >= .35 || m.sourceCodeSignal >= .35 || m.minJSSignal >= .35 ||
-			isChainInInlineDocCode(s.bytes, sc, &e.subs, e.ids.reconScanner, false) {
+			isChainEnclosedDocCode(sc.Actions(), e.ids.reconScanner, false) {
 			c := projectContent(e, sc, summaryDecodeBytes)
 			scores, err := c.Scores()
 			if err != nil {

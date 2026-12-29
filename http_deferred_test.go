@@ -249,7 +249,8 @@ func checkFieldProjection(t *testing.T, text bool) {
 
 		var sum segmentSummary
 		sp := SegmentSpan{End: len(raw), Kind: SegKindPlain}
-		summarizePreScannedSegment(e, ws, raw, sp, 0, &sum)
+		ws.cv.syncFromStats(&ws.sc.Stats)
+		sum, _ = e.chainInput(&ws.sc.Stats, ws.sc.Actions()).summarize(sp, 0, ws.docOuterJSON, ws.sc.Coordinates())
 		ws.witness = w.embed.witness
 		projectScannedSegment(e, ws, len(raw), raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, &sum, &want)
 		finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)

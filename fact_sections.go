@@ -24,7 +24,7 @@ type intervalWinner struct {
 func (p *payloadActions) isolated(a ragel.FlowActions, outer bool, retain *coordinateFacts) intervalVector {
 	st := a.Statistics()
 	sp := SegmentSpan{End: st.BytesTotal}
-	sum, _ := p.summarize(a, p.inputs(&st, a.Results()), sp, 0, outer)
+	sum, _ := p.inputs(&st, a.Results()).summarize(sp, 0, outer, a.Coordinates())
 	v, need := p.vector(a, segmentPolicy{retain: retain, sp: sp, whole: sp.End, profile: SensitivityStrict, unclosed: true, imbalance: 1, outer: outer}, sum)
 	return intervalVector{v, need}
 }
@@ -82,7 +82,7 @@ func (p *payloadActions) representative(facts ragel.IntervalFacts, d segmentPoli
 	}
 	if !d.reuse {
 		st := a.Statistics()
-		ev, _ = p.summarize(a, p.inputs(&st, a.Results()), d.sp, 0, d.outer)
+		ev, _ = p.inputs(&st, a.Results()).summarize(d.sp, 0, d.outer, a.Coordinates())
 	}
 	v, need := p.vector(a, d, ev)
 	return intervalVector{v, need}
@@ -319,7 +319,7 @@ func (z *documentFold) observe(facts ragel.IntervalFacts) ragel.ActionDemand {
 			st, act = view.Statistics(), view.Results()
 		}
 		m := st.BytesTotal
-		ev, segOpHits = p.summarize(view, p.inputs(&st, act), sp, init, z.outerDocJSON)
+		ev, segOpHits = p.inputs(&st, act).summarize(sp, init, z.outerDocJSON, view.Coordinates())
 		if offset > 0 && ev.needleRelFrom >= 0 {
 			ev.needleRelFrom += int32(offset)
 			ev.needleRelTo += int32(offset)

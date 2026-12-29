@@ -110,7 +110,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	if keep != nil {
 		d.retain = &keep.output.segment
 	}
-	sum, _ := p.summarize(a, in, sp, 0, d.outer)
+	sum, _ := in.summarize(sp, 0, d.outer, a.Coordinates())
 
 	var ok bool
 	r.window, ok = p.prepareInterval(&r.single, a, d, sum)

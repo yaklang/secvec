@@ -16,6 +16,21 @@ type chainInput struct {
 	numChains int
 }
 
+// summarize consumes the same committed chain enclosures and position
+// map for document projection, per-segment detection and field ranking.
+func (in chainInput) summarize(sp SegmentSpan, init ragel.ContextFlag, outer bool, coords ragel.DecodedCoordinates) (sum segmentSummary, ops int) {
+	n := in.stats.BytesTotal
+	ops, ctx := in.prepareSummary(n, sp, init, outer, &sum)
+	if !sum.zeroChainHits {
+		var answer documentAnswers
+		if !ctx.empty() {
+			answer = resolveDocumentAnswers(in.actions, in.flags, in.ids, ctx, in.stats.HasDecoded)
+		}
+		in.finishSummary(n, init, coords, answer, &sum)
+	}
+	return sum, ops
+}
+
 func (in *chainInput) hasQueryMark(t ragel.TrackKind) bool {
 	if t == ragel.TrackDecoded {
 		return in.stats.NormByteMask[0]&(1<<'?') != 0

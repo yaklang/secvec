@@ -28,7 +28,7 @@ func testIntervalVector(t *testing.T, session *FieldSession, seed *segmentSeed, 
 		d := segmentPolicy{sp: SegmentSpan{End: len(raw)}, whole: len(raw), profile: SensitivityBalanced, reuse: reuse, focus: true}
 		var sum segmentSummary
 		if !reuse {
-			sum, _ = a.summarize(view, a.inputs(&st, view.Results()), d.sp, 0, false)
+			sum, _ = a.inputs(&st, view.Results()).summarize(d.sp, 0, false, view.Coordinates())
 		}
 		if window, ok := a.prepareInterval(seed, view, d, sum); !ok || window.Anchor || window.Prefix {
 			t.Fatalf("unexpected interval demand %+v, ok=%v", window, ok)

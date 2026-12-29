@@ -27,7 +27,8 @@ func FuzzEmptyPrimitiveProjection(f *testing.F) {
 		}
 		var sum segmentSummary
 		p := SegmentSpan{End: len(b)}
-		summarizePreScannedSegment(e, ws, b, p, 0, &sum)
+		ws.cv.syncFromStats(&ws.sc.Stats)
+		sum, _ = e.chainInput(&ws.sc.Stats, ws.sc.Actions()).summarize(p, 0, ws.docOuterJSON, ws.sc.Coordinates())
 		if !sum.zeroChainHits {
 			return
 		}

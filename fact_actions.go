@@ -56,18 +56,6 @@ func partSpan(p ragel.Partition) SegmentSpan {
 func (p *payloadActions) inputs(st *ragel.StreamStats, act ragel.ActionFacts) chainInput {
 	return chainInput{genreInput{st, act, &p.flags, &p.slots}, &p.ids, &p.regs, p.chains}
 }
-func (p *payloadActions) summarize(a ragel.FlowActions, in chainInput, sp SegmentSpan, init ragel.ContextFlag, outer bool) (sum segmentSummary, ops int) {
-	n := in.stats.BytesTotal
-	ops, ctx := in.prepareSummary(n, sp, init, outer, &sum)
-	if !sum.zeroChainHits {
-		var answer documentAnswers
-		if !ctx.empty() {
-			answer = resolveDocumentAnswers(in.actions, &p.flags, &p.ids, ctx, in.stats.HasDecoded)
-		}
-		in.finishSummary(n, init, a.Coordinates(), answer, &sum)
-	}
-	return sum, ops
-}
 
 // A segmentSeed is the complete parent contribution before window
 // selection. No parser, source interval or borrowed action is kept in it.

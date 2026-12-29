@@ -428,7 +428,9 @@ func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFl
 			whole = len(scanBuf)
 		}
 	}
-	summarizePreScannedSegment(e, ws, scanBuf, part, initial, &s.sum)
+	ws.cv.syncFromStats(&ws.sc.Stats)
+	in := e.chainInput(&ws.sc.Stats, ws.sc.Actions())
+	s.sum, _ = in.summarize(part, initial, ws.docOuterJSON, ws.sc.Coordinates())
 	s.sum.mathFoldCount = ws.mathFoldCount
 	s.vector = PVec2x{}
 	primitives := projectScannedSegment(e, ws, whole, scanBuf, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, &s.sum, &s.vector)
