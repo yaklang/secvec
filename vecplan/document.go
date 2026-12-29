@@ -49,7 +49,7 @@ func LocalWindow(end ragel.RegID) *ragel.FlowWindowSpec {
 	return &ragel.FlowWindowSpec{
 		MinOutput: 8, MaxOutput: 512, DefaultBefore: 28, DefaultAfter: 44, LookBack: 96, LookAhead: 128,
 		MaxSpan: 256, RepeatedSpan: 80, Keep: 160, BoundaryRun: 8,
-		Stops: "\r\n", PairLead: ':', PairTail: "\" ", RightQuote: '"', RightFollowers: ",}]", Escape: '\\', UTF8: true,
+		Stops: "\r\n", GroupGap: "\n\n", PairLead: ':', PairTail: "\" ", RightQuote: '"', RightFollowers: ",}]", Escape: '\\', UTF8: true,
 		Prefix:         &ragel.WindowPrefix{End: end, MaxInput: 2048, Initial: "<", TailASCII: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ \t.,!?-", Letters: true, Numbers: true},
 		MaxDecodeBytes: 8192,
 	}

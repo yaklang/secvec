@@ -42,6 +42,7 @@ var payloadPlans = sync.OnceValues(func() (*payloadColumnsPlan, error) {
 
 // One exclusive cursor per caller. No input slice survives a submission.
 type payloadColumn struct {
+	report     documentProjection
 	cursor     ragel.FlowCursor
 	actions    *payloadActions
 	profile    SensitivityProfile
@@ -62,7 +63,17 @@ func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
 		return
 	}
 	spelling := o.ActionSpelling()
-	row := r.actions.project(&f, a, spelling, r.profile)
+	var detail *documentProjection
+	if r.report.limit != 0 {
+		detail = &r.report
+	}
+	row := r.actions.projectFor(&f, a, spelling, r.profile, detail)
+	if detail != nil && row.Complete() {
+		if detail.selected != nil {
+			*detail.selected = PVec2x(row.Vector)
+		}
+		detail.mapEvidence(o, spelling)
+	}
 	// The model session exposes the selected syntax window. Public document
 	// embeddings retain the source histogram also used by AnalyzeDocument.
 	if row.Complete() && spelling.SourceMeasured {

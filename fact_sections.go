@@ -29,20 +29,35 @@ func (p *payloadActions) isolated(a ragel.FlowActions, outer bool) intervalVecto
 	return intervalVector{v, need}
 }
 
-func (p *payloadActions) standout(a ragel.FlowActions, ev *segmentSummary, outer bool) intervalVector {
-	if !ev.inCodeFence && ev.span.End-ev.span.Start > 64 && ev.needleRelFrom >= 0 && ev.needleRelTo > ev.needleRelFrom {
+// The primary can prefer a stronger full interval. Secondary findings keep
+// the local spelling. Materialize each requested projection at most once.
+func (p *payloadActions) standout(a ragel.FlowActions, ev *segmentSummary, outer, primary, secondary bool) (main, other intervalVector) {
+	n := ev.span.End - ev.span.Start
+	if !ev.inCodeFence && ev.needleRelFrom >= 0 && ev.needleRelTo > ev.needleRelFrom && (primary && n > 64 || secondary && n > 200) {
 		w, ok := a.SelectWindow(ragel.WindowRequest{Anchor: true, Independent: true, Start: int(ev.needleRelFrom), End: int(ev.needleRelTo)})
 		if !ok || w.Status != 0 {
-			return intervalVector{need: projector.NeedFocus}
+			main.need = projector.NeedFocus
+			return main, main
 		}
 		if w.Selected {
-			v := p.isolated(w.Actions, outer)
-			if v.need != 0 || maxVecPrimitive(&v.v) >= .25 {
-				return v
+			main = p.isolated(w.Actions, outer)
+			other = main
+			wholePrimary := primary && main.need == 0 && maxVecPrimitive(&main.v) < .25
+			wholeSecondary := secondary && n <= 200
+			if wholePrimary || wholeSecondary {
+				whole := p.isolated(a, outer)
+				if wholePrimary {
+					main = whole
+				}
+				if wholeSecondary {
+					other = whole
+				}
 			}
+			return main, other
 		}
 	}
-	return p.isolated(a, outer)
+	main = p.isolated(a, outer)
+	return main, main
 }
 
 func (p *payloadActions) representative(a ragel.FlowActions, d segmentPolicy, ev segmentSummary, dense bool) intervalVector {
@@ -64,39 +79,60 @@ func (p *payloadActions) representative(a ragel.FlowActions, d segmentPolicy, ev
 	return intervalVector{v, need}
 }
 
-func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer bool, profile SensitivityProfile, best *[4]intervalWinner) {
-	var win intervalVector
-	have := false
-	for k := range best {
-		eff := ev.unfencedAtkScore
-		if profile == SensitivityStrict {
+// Until document close there are four possible outcomes for the article
+// and code-coherence gates. Scores and rankings use the same branch.
+func sectionScore(ev *segmentSummary, profile SensitivityProfile, k int) float32 {
+	eff := ev.unfencedAtkScore
+	if profile == SensitivityStrict {
+		eff = ev.strictAtkScore
+	} else if ev.inCodeFence {
+		if profile == SensitivityCodeAndDocSafe {
+			return 0
+		}
+		if k&1 != 0 {
+			eff *= .10
+		} else {
 			eff = ev.strictAtkScore
-		} else if ev.inCodeFence {
-			if profile == SensitivityCodeAndDocSafe {
-				continue
-			}
-			if k&1 != 0 {
-				eff *= .10
-			} else {
-				eff = ev.strictAtkScore
-			}
 		}
-		if k&2 != 0 && profile != SensitivityStrict && !ev.hardExploit && ev.packerSignal < .45 && ev.webshellInSignal < .55 {
-			eff *= .15
-		}
+	}
+	if k&2 != 0 && profile != SensitivityStrict && !ev.hardExploit && ev.packerSignal < .45 && ev.webshellInSignal < .55 {
+		eff *= .15
+	}
+
+	return eff
+}
+
+func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer bool, profile SensitivityProfile, best *[4]intervalWinner, detail *documentProjection, i int) {
+	var scores [4]float32
+	var winners uint8
+	for k := range best {
+		eff := sectionScore(ev, profile, k)
+		scores[k] = eff
 		prev := &best[k]
 		if eff < .48 || eff < prev.score || eff == prev.score && ev.maxChainDepth <= prev.depth {
 			continue
 		}
-		if k&2 != 0 && profile != SensitivityStrict && !ev.hardExploit {
-			*prev = intervalWinner{score: eff, depth: ev.maxChainDepth}
-			continue
+		*prev = intervalWinner{score: eff, depth: ev.maxChainDepth}
+		if k&2 == 0 || profile == SensitivityStrict || ev.hardExploit {
+			winners |= 1 << k
 		}
-		if !have {
-			win = p.standout(a, ev, outer)
-			have = true
+	}
+	var keep uint8
+	if detail != nil {
+		keep = detail.admit(scores, ev.maxChainDepth)
+	}
+	if winners|keep == 0 {
+		return
+	}
+	main, other := p.standout(a, ev, outer, winners != 0, keep != 0)
+	for k := range best {
+		if winners&(1<<k) != 0 {
+			best[k].selected = true
+			best[k].intervalVector = main
 		}
-		*prev = intervalWinner{selected: true, intervalVector: win, score: eff, depth: ev.maxChainDepth}
+	}
+	if keep != 0 {
+		detail.record(a, ev, i, scores, keep, other)
 	}
 }
 
@@ -108,13 +144,17 @@ func sectionSubstantial(st *ragel.StreamStats) bool {
 	return n >= 40
 }
 
-func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFacts, env ragel.PartitionEnvelope, semi bool, profile SensitivityProfile) (PVec2x, projector.Requirement) {
+func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFacts, env ragel.PartitionEnvelope, semi bool, profile SensitivityProfile, detail *documentProjection) (PVec2x, projector.Requirement) {
 	numSegs := parts.Count()
 	outerDocJSON := vecplan.OuterObject(env, semi)
 
 	d := segmentPolicy{whole: env.Width, profile: profile, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: outerDocJSON}
 	lexClean := !parts.Unclosed && parts.Imbalance <= 3
-	var rep DocumentReport
+	rep := DocumentReport{SegmentCount: numSegs}
+	limit := DefaultTopNFindings
+	if detail != nil {
+		limit = detail.limit
+	}
 	var typical, compact intervalVector
 	var best [4]intervalWinner
 	var first [2]float32
@@ -185,21 +225,25 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 		case !inFenceBefore && floodActive && denseSegCount >= 2 && i+1 < numSegs && isByteMaskSubset(cm, floodCharMask):
 			ev = floodEval
 			ev.span = sp
+			rep.TopNTruncated = true
 			denseSegCount++
 			totalUnfencedOpHits += 24
 		case !inFenceBefore && denseAtkActive && i+1 < numSegs && isByteMaskSubset(cm, denseAtkCharMask):
 			ev = denseAtkEval
 			ev.span = sp
+			rep.TopNTruncated = true
 			denseSegCount++
 			totalUnfencedOpHits += 24
 		case !inFenceBefore && encFloodDetected && encFloodSegs >= 2 && i+1 < numSegs && isByteMaskSubset(cm, encFloodCharMask):
 			ev = encFloodEval
 			ev.span = sp
+			rep.TopNTruncated = true
 			encFloodSegs++
 		default:
 			var segOpHits int
 			view, offset := seg, 0
 			if !inFenceBefore && floodActive && denseSegCount >= 2 && i+1 == numSegs && isByteMaskSubset(cm, floodCharMask) {
+				rep.TopNTruncated = true
 				view, offset, ok = seg.PartitionTail()
 				if !ok || view.Status() != 0 {
 					return PVec2x{}, projector.NeedFocus
@@ -313,14 +357,18 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 				compact = p.representative(seg, d, ev, true)
 			}
 		}
-		p.consider(seg, &ev, outerDocJSON, profile, &best)
+		// A reused density estimate cannot carry an anchor past this interval.
+		if int(ev.needleRelTo) > n || int(ev.needleRelFrom) >= n {
+			ev.needleRelFrom, ev.needleRelTo = -1, -1
+		}
+		p.consider(seg, &ev, outerDocJSON, profile, &best, detail, i)
 		// Streaming Top-N Attack Early Bailout: once topN irrevocable unfenced attack segments
 		// saturate during a high-density attack flood, stop scanning trailing bomb segments immediately!
 		if !ev.inCodeFence && ev.unfencedAtkScore >= 0.80 &&
 			(ev.hardExploit || (!anySpanFenced && jsSegHits == 0 && srcSegHits == 0 && docSegHits == 0 &&
 				ev.minJSSignal < 0.35 && ev.sourceCodeSignal < 0.35)) {
 			confidentAtkSegs++
-			if !anySpanFenced && confidentAtkSegs >= DefaultTopNFindings && denseSegCount >= 2 {
+			if !anySpanFenced && confidentAtkSegs >= limit && denseSegCount >= 2 {
 				rep.HighDensityBomb = true
 				if i+1 < numSegs {
 					rep.TopNTruncated = true
@@ -391,6 +439,10 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 		winVec[DimStructuredLike] *= 0.15
 		if winVec[Dim2xMultiPrimConfirm] < 0.85 {
 			winVec[Dim2xMultiPrimConfirm] = 0.85
+		}
+		if detail != nil {
+			rep.DominantGenre = "attack"
+			detail.multi(rep, idx, &winVec)
 		}
 		return winVec, chosen.need
 	}
@@ -463,6 +515,9 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 				baseVec[d] = clamp01(float64(baseVec[d]) * 1.15)
 			}
 		}
+	}
+	if detail != nil {
+		detail.multi(rep, idx, nil)
 	}
 	return baseVec, typical.need
 }

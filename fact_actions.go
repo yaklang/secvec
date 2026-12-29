@@ -37,6 +37,10 @@ var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 })
 
 func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions, spelling ragel.ActionSpelling, profile SensitivityProfile) projector.Projection {
+	return p.projectFor(f, a, spelling, profile, nil)
+}
+
+func (p *payloadActions) projectFor(f *ragel.FieldFacts, a ragel.FlowActions, spelling ragel.ActionSpelling, profile SensitivityProfile, detail *documentProjection) projector.Projection {
 	var v PVec2x
 	parts := a.Partitions()
 	if a.Status() != 0 {
@@ -50,7 +54,7 @@ func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions, spell
 		if !ok || env.Width != spelling.Width {
 			return projector.PayloadResult(f, a, v, projector.NeedSegment)
 		}
-		v, need := p.document(a, parts, env, f.Raw.ContainsByte(';'), profile)
+		v, need := p.document(a, parts, env, f.Raw.ContainsByte(';'), profile, detail)
 		return projector.PayloadResult(f, a, v, need)
 	}
 	st, act := a.Statistics(), a.Results()
@@ -60,7 +64,14 @@ func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions, spell
 	}
 	if n <= maxPendingScalar && !spelling.Reduced && f.Raw.HasTerminal {
 		if t := classifyTerminal(f.Raw.Terminal); t.admitted {
-			return projector.PayloadResult(f, a, t.project(false), 0)
+			v = t.project(false)
+			if detail != nil {
+				detail.out = DocumentReport{ScannedBytes: n, SegmentCount: 1, DominantGenre: "structured"}
+				if t.kind == cleanIdent && v[Dim2xSuppressCleanStruct] < .65 {
+					detail.out.DominantGenre = "prose"
+				}
+			}
+			return projector.PayloadResult(f, a, v, 0)
 		}
 	}
 	part, _ := parts.At(0)
@@ -69,13 +80,14 @@ func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions, spell
 	}
 	sp := partSpan(part)
 	in := p.inputs(&st, act)
-	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: profile}
+	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: profile, detail: detail}
 	sum, _ := p.summarize(a, in, sp, 0, d.outer)
 	v, need := p.vector(a, d, sum)
 	return projector.PayloadResult(f, a, v, need)
 }
 
 type segmentPolicy struct {
+	detail                        *documentProjection
 	sp                            SegmentSpan
 	whole, imbalance              int
 	unclosed, outer, focus, reuse bool
@@ -186,7 +198,11 @@ func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmen
 		q.finish(&pi, &p.slots, doc, &sum, &v, nil)
 	}
 	if d.focus {
-		finalizeSingleSegmentGenre(&v, &sum, d.profile)
+		minJS, source := v[Dim2xSuppressMinifiedJS], v[Dim2xSuppressSourceCode]
+		eff, genre := finalizeSingleSegmentGenre(&v, &sum, d.profile)
+		if d.detail != nil {
+			d.detail.single(&v, &sum, d.whole, operatorHits(act), minJS, source, eff, genre)
+		}
 	}
 	return v, need
 }
