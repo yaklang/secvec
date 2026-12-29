@@ -334,6 +334,10 @@ func computeLegacyGateLampMask(
 func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw []byte, mode morpheme.InputMode, hits *[]IslandLampHit, words *morpheme.IdentifierField, wireBase int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, hypothesis bool) LampMask {
 	o := &w.embed.islands
 	useRegion := wireBase == 0
+	mayJSONKeys := (st.RawByteMask[1]|st.NormByteMask[1])&(1<<('{'-64)|1<<('['-64)) != 0 &&
+		(st.RawTrim.FirstByte == '{' || st.RawTrim.FirstByte == '[' ||
+			(st.HasDecoded && (st.NormTrim.FirstByte == '{' || st.NormTrim.FirstByte == '[')) ||
+			(f.loc == LocBody && m.container == httpJSON && st.Backslashes > 0))
 	if useRegion && hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
 		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
 			if words == nil {
@@ -344,7 +348,9 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 			}
 			if projected, ok := islandIdentifiers.BeginOutput(out, false, o.wordBuffer(), o.lexemeWork); ok {
 				*words = projected
-				words.RequestJSONKeys(islandJSONKeys, false)
+				if mayJSONKeys {
+					words.RequestJSONKeys(islandJSONKeys, false)
+				}
 				mask, ok := words.Activate(islandActivation, nil, nil)
 				if !ok {
 					return AllLampsMask
@@ -361,7 +367,9 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 			if words != nil {
 				if projected, ok := islandIdentifiers.BeginOutput(out, true, o.wordBuffer(), o.lexemeWork); ok {
 					*words = projected
-					words.RequestJSONKeys(islandJSONKeys, false)
+					if mayJSONKeys {
+						words.RequestJSONKeys(islandJSONKeys, false)
+					}
 					mask, ok := words.Activate(islandActivation, nil, nil)
 					if !ok {
 						return AllLampsMask
@@ -380,7 +388,9 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 				return IgniteL1PureASCIIFast(foldedRaw)
 			}
 			*words = o.beginWords(foldedRaw, ragel.RunIndex{})
-			words.RequestJSONKeys(islandJSONKeys, false)
+			if mayJSONKeys {
+				words.RequestJSONKeys(islandJSONKeys, false)
+			}
 			return igniteL1ASCII(foldedRaw, words)
 		}
 		if words == nil {
@@ -396,7 +406,7 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 	}
 	var jsonKeys *ragel.JSONKeyPlan
 	quoted := false
-	if st.HexUniEsc == 0 && st.HTMLEntCount == 0 &&
+	if mayJSONKeys && st.HexUniEsc == 0 && st.HTMLEntCount == 0 &&
 		(st.URLEncBytes == 0 && !st.QueryPlusDecoded || f.loc == LocBody && m.container == httpJSON && !hypothesis) {
 		jsonKeys = islandJSONKeys
 		quoted = f.loc == LocBody && m.container == httpJSON && !hypothesis &&
@@ -577,11 +587,12 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		}
 		return LampBit(LampBracketOverflow), false
 	}
-	lit := w.igniteIslandView(out, foldedRaw, mode, hitsOut, words, wireBase, f, m, st, hypothesis)
 
-	// Single quote + comparison/operator safety net for quote-escaped SQLi without keywords.
+	// Precompute all context/stats-forced lamps before invoking the L1 DFA so
+	// fields whose remaining allowed lamps are provably unreachable skip igniteIslandView.
+	var forcedLit LampMask
 	if m0&(1<<'\'') != 0 && m0&(1<<'='|1<<'<'|1<<'>'|1<<';'|1<<')'|1<<'-'|1<<'*') != 0 {
-		lit |= LampBit(LampSQLPredicate)
+		forcedLit |= LampBit(LampSQLPredicate)
 	}
 	const riskyUTF8Lead3 = uint64(1)<<(0xc2-192) | uint64(1)<<(0xc5-192) |
 		uint64(1)<<(0xce-192) | uint64(1)<<(0xcf-192) | uint64(1)<<(0xd0-192) | uint64(1)<<(0xd1-192) |
@@ -593,65 +604,176 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		((st.HighBytes != 0 || st.NormHighBytes != 0) && !cleanHighUTF8) || st.HexUniEsc != 0 || st.HTMLEntCount != 0
 	if st.CommentHits != 0 || st.EvasionUnicodeHits != 0 {
 		if gate.comparison || gate.numeric || gate.clause || gate.filter {
-			lit |= LampBit(LampSQLPredicate)
+			forcedLit |= LampBit(LampSQLPredicate)
 		}
 	}
 	if gate.projection && (hasEvasionOrNonASCII || m0&(1<<'*'|1<<',') != 0 && m0&ctrlNoWS != 0) {
-		lit |= LampBit(LampSQLProjection)
+		forcedLit |= LampBit(LampSQLProjection)
 	}
 	if m0&ctrlNoWS != 0 {
-		lit |= LampBit(LampCtrlDelimPred) | LampBit(LampSQLPredicate)
+		forcedLit |= LampBit(LampCtrlDelimPred) | LampBit(LampSQLPredicate)
 	}
 	if hasEvasionOrNonASCII {
 		if gate.dispatch || gate.qualified {
-			lit |= LampBit(LampShellDispatch)
+			forcedLit |= LampBit(LampShellDispatch)
 		}
 		if relative {
-			lit |= LampBit(LampRelativePath)
+			forcedLit |= LampBit(LampRelativePath)
 		}
 		if markup {
-			lit |= LampBit(LampStylesheetXML) | LampBit(LampHTMLMarkup)
+			forcedLit |= LampBit(LampStylesheetXML) | LampBit(LampHTMLMarkup)
 		}
 		if message || linePair {
-			lit |= LampBit(LampEscapedLinePair)
+			forcedLit |= LampBit(LampEscapedLinePair)
 		}
 	}
 	// Container/context-owned productions already guarded by their exact input predicates.
 	if message || linePair {
-		lit |= LampBit(LampEscapedLinePair)
+		forcedLit |= LampBit(LampEscapedLinePair)
 	}
 	if tagged {
-		lit |= LampBit(LampTaggedCall)
+		forcedLit |= LampBit(LampTaggedCall)
 	}
 	if counted || mapping {
-		lit |= LampBit(LampCountedMap)
+		forcedLit |= LampBit(LampCountedMap)
 	}
 	if layout {
-		lit |= LampBit(LampConfigLayout)
+		forcedLit |= LampBit(LampConfigLayout)
 	}
 	if application {
-		lit |= LampBit(LampTemplateExpr)
+		forcedLit |= LampBit(LampTemplateExpr)
 	}
 	if networkFile {
-		lit |= LampBit(LampRelativePath)
+		forcedLit |= LampBit(LampRelativePath)
 	}
 	if service {
-		lit |= LampBit(LampServiceURL)
+		forcedLit |= LampBit(LampServiceURL)
 	}
-	if binding && (lit.Has(LampServiceURL) || st.NestedLayers >= 2 || hasEvasionOrNonASCII) {
-		lit |= LampBit(LampServiceURL)
+	if binding && (st.NestedLayers >= 2 || hasEvasionOrNonASCII) {
+		forcedLit |= LampBit(LampServiceURL)
 	}
 	if pattern {
-		lit |= LampBit(LampLiteralPctCall)
+		forcedLit |= LampBit(LampLiteralPctCall)
 	}
 	if transfer {
-		lit |= LampBit(LampTextTransfer)
+		forcedLit |= LampBit(LampTextTransfer)
 	}
 	if hypothesis || escaped || compact {
-		lit |= LampBit(LampHypothesis2x)
+		forcedLit |= LampBit(LampHypothesis2x)
 	}
 	if activeAttrPossible {
-		lit |= LampBit(LampHTMLMarkup)
+		forcedLit |= LampBit(LampHTMLMarkup)
+	}
+	if needExplain || (hitsOut != nil) {
+		if c.evidence.Kind == HTTPBehaviorActiveMarkup {
+			forcedLit |= LampBit(LampHTMLMarkup)
+		}
+		forcedLit |= domainLampMaskFromVec(v)
+	}
+
+	pending := allowedMask &^ forcedLit
+	if pending != 0 && hitsOut == nil && wireBase == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
+		var vm0, vm1 uint64
+		var vtrim *ragel.TrackTrimStats
+		var vlen int
+		var forceWord bool
+		directView := false
+		if st.HighBytes == 0 && st.NormHighBytes == 0 {
+			if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
+				vm0, vm1, vtrim, vlen, directView = st.RawByteMask[0], st.RawByteMask[1], &st.RawTrim, st.BytesTotal, true
+			} else {
+				form := st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
+					(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded))
+				record := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
+					st.URLEncBytes == 0 && st.Backslashes > 0 && !maskHas(&st.NormByteMask, '\\')
+				if (form || record) && st.HasDecoded && st.NormLen > 0 && out.Length(ragel.TrackDecoded) == st.NormLen {
+					vm0, vm1, vtrim, vlen, directView = st.NormByteMask[0], st.NormByteMask[1], &st.NormTrim, st.NormLen, true
+				}
+			}
+		} else if st.ValidUTF8 && st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded &&
+			!maskHas(&st.RawByteMask, '%') && !maskHas(&st.RawByteMask, '&') &&
+			(!(mode == morpheme.ModeQuery || mode == morpheme.ModeForm) || !maskHas(&st.RawByteMask, '+')) {
+			// Exact set of UTF-8 lead bytes that map to non-Natural classes in islandSymbolMap().
+			const symbolSpecialLead3 = uint64(1)<<(0xc2-192) |
+				uint64(1)<<(0xcd-192) | uint64(1)<<(0xce-192) | uint64(1)<<(0xcf-192) |
+				uint64(1)<<(0xd0-192) | uint64(1)<<(0xd1-192) | uint64(1)<<(0xd2-192) |
+				uint64(1)<<(0xd3-192) | uint64(1)<<(0xd4-192) |
+				uint64(1)<<(0xe1-192) | uint64(1)<<(0xe2-192) | uint64(1)<<(0xe3-192) |
+				uint64(1)<<(0xef-192) | uint64(1)<<(0xf0-192)
+			if st.RawByteMask[3]&symbolSpecialLead3 == 0 {
+				vm0, vm1, vtrim, vlen, forceWord, directView = st.RawByteMask[0], st.RawByteMask[1], &st.RawTrim, st.BytesTotal, true, true
+			}
+		}
+		if directView {
+			// Exact sound upper bound of lamps islandActivation can emit on a pure-ASCII
+			// or clean-natural-UTF-8 track with no active escape transforms.
+			const wordMask1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
+			const ctrlMask0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+			hasWord := forceWord || vm1&wordMask1 != 0
+			hasSpace := vm0&(1<<' '|1<<'\t') != 0
+			hasCtrl := vm0&ctrlMask0 != 0 || vm1>>63 != 0
+			var canEmit LampMask
+			if vtrim.FirstByte == '{' && vtrim.LastByte == '}' && vm0&(1<<'"'|1<<':'|1<<',') == (1<<'"'|1<<':'|1<<',') {
+				canEmit |= LampBit(LampJSONMembers)
+			}
+			if hasWord && (vm0 != 0 || vm1&^wordMask1 != 0) {
+				canEmit |= LampBit(LampSQLPredicate) | LampBit(LampSQLProjection)
+			} else if hasCtrl || vm0&(1<<'='|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<'('|1<<'-'|1<<';'|1<<'#'|1<<'*'|1<<'&') != 0 || vm1&(1<<('|'-64)) != 0 {
+				canEmit |= LampBit(LampSQLPredicate)
+			}
+			if (vm0&(1<<'$') != 0 && hasWord) || (vm0&(1<<'=') != 0 && (vm1&(1<<(']'-64)) != 0 || (hasWord && vm0&(1<<'&'|1<<';') != 0))) {
+				canEmit |= LampBit(LampNoSQLOp)
+			}
+			if vm0&(1<<'\''|1<<'"') != 0 && (vm0&(1<<';'|1<<'-'|1<<'#'|1<<'&') != 0 || vm1&(1<<('|'-64)) != 0) {
+				canEmit |= LampBit(LampQuotedSeq)
+			}
+			if (vm1&(1<<('{'-64)) != 0 && vm0&(1<<'%') != 0) || (vm0&(1<<'<') != 0 && vm0&(1<<'%'|1<<'#') != 0) {
+				canEmit |= LampBit(LampTemplateTag) | LampBit(LampTemplateExpr)
+			} else if vm1&(1<<('{'-64)) != 0 {
+				canEmit |= LampBit(LampTemplateExpr)
+			}
+			if vm0&(1<<'<') != 0 {
+				canEmit |= LampBit(LampHTMLMarkup)
+				if hasWord {
+					canEmit |= LampBit(LampStylesheetXML)
+				}
+			} else if hasWord && vm0&(1<<'='|1<<' '|1<<'\t') != 0 {
+				canEmit |= LampBit(LampHTMLMarkup)
+			}
+			if vm0&(1<<'(') != 0 && hasWord {
+				canEmit |= LampBit(LampJSMemberCall)
+			}
+			if vm1&(1<<('`'-64)) != 0 || vm0&(1<<'!') != 0 {
+				canEmit |= LampBit(LampTaggedCall)
+			}
+			if vm1&(1<<('`'-64)|1<<('|'-64)) != 0 || vm0&(1<<';'|1<<'&') != 0 ||
+				(vm0&(1<<'$') != 0 && vm0&(1<<'('|1<<'\'') != 0) ||
+				(hasWord && hasSpace && vm0&(1<<'-'|1<<'#'|1<<'/'|1<<'.'|1<<':') != 0) {
+				canEmit |= LampBit(LampShellDispatch)
+			}
+			if hasWord {
+				canEmit |= LampBit(LampMemberWrite)
+			}
+			if vm0&(1<<'.') != 0 && (vm0&(1<<'/') != 0 || vm1&(1<<('\\'-64)) != 0) {
+				canEmit |= LampBit(LampRelativePath)
+			}
+			if vm0&(1<<'?'|1<<'=') == (1<<'?'|1<<'=') && (vm0&(1<<'/') != 0 || vm1&(1<<('\\'-64)) != 0) {
+				canEmit |= LampBit(LampServiceURL)
+			}
+			if hasCtrl {
+				canEmit |= LampBit(LampCtrlDelimPred)
+			}
+			if vlen >= 16 && (vm0&(1<<'(') != 0 || vm1&(1<<('['-64)|1<<('{'-64)) != 0) &&
+				!fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) {
+				canEmit |= LampBit(LampBracketOverflow)
+			}
+			pending &= canEmit
+		}
+	}
+
+	lit := forcedLit
+	if hitsOut != nil || pending != 0 {
+		lit |= w.igniteIslandView(out, foldedRaw, mode, hitsOut, words, wireBase, f, m, st, hypothesis)
 	}
 	// A selected predicate already schedules the stack reducer, and adding
 	// the depth hint cannot change its grammar set. Markdown filtering and
@@ -663,12 +785,6 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 		if effLen >= 16 && !fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) && !w.fieldCannotOverflowFast(out, foldedRaw, mode, wireBase, words) {
 			lit |= LampBit(LampBracketOverflow)
 		}
-	}
-	if needExplain || (hitsOut != nil) {
-		if c.evidence.Kind == HTTPBehaviorActiveMarkup {
-			lit |= LampBit(LampHTMLMarkup)
-		}
-		lit |= domainLampMaskFromVec(v)
 	}
 
 	// Enforce strict intersection (`&`) with per-field protocol admission mask.

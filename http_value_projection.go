@@ -71,6 +71,9 @@ func (vp *valueProjection) tier(dst *httpValueSlot, st *ragel.StreamStats, v *PV
 		(dst.codeOrDocSuppressed && dst.verifiedCodeDoc) {
 		return 0
 	}
+	if dst.launch {
+		return 4
+	}
 	id, fl := e.ids, e.flags
 	var tier int
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
@@ -80,47 +83,50 @@ func (vp *valueProjection) tier(dst *httpValueSlot, st *ragel.StreamStats, v *PV
 		if a.Slot(tr, e.slots.arithProbeScore) >= 90 ||
 			a.Flag(tr, fl.sstiDoubleBraceGadget) ||
 			a.Flag(tr, fl.hardSSTIStandalone) ||
-			a.Chain(tr, id.sstiReflect).Unfenced > 0 ||
-			(a.Chain(tr, id.sstiExprGadget).Unfenced > 0 && !a.Flag(tr, fl.templateOperand)) ||
 			a.Flag(tr, fl.hardSQLUnionNull) ||
 			a.Flag(tr, fl.sqlSleepCall) ||
 			a.Flag(tr, fl.quotedMutation) ||
-			a.Chain(tr, id.sqlTimeBlind).Unfenced > 0 ||
-			a.Chain(tr, id.sqlTimeDirect).Unfenced > 0 ||
-			a.Chain(tr, id.sqlErrorSys).Unfenced > 0 ||
-			a.Chain(tr, id.sqlQuoteTaut).Unfenced > 0 ||
-			a.Chain(tr, id.sqlBareTaut).Unfenced > 0 ||
-			(a.Chain(tr, id.sqlUnionCore).Unfenced > 0 && (!a.Flag(tr, fl.standaloneSQL) || a.Flag(tr, fl.doubleDash))) ||
 			(a.Flag(tr, fl.hardSQLCore) && (!a.Flag(tr, fl.standaloneSQL) || a.Flag(tr, fl.doubleDash))) ||
 			a.Flag(tr, fl.hardXSS) ||
 			a.Flag(tr, fl.inlineTagOnEvent) ||
 			a.Flag(tr, fl.xmlNsScriptSink) ||
-			a.Chain(tr, id.xssScriptOpen).Unfenced > 0 ||
-			a.Chain(tr, id.xssPseudoProto).Unfenced > 0 ||
-			(a.Chain(tr, id.xssEventAttr).Unfenced > 0 && (a.Chain(tr, id.xssDangerTagSink).Unfenced > 0 || a.Chain(tr, id.xssDirectCall).Unfenced > 0)) ||
-			dst.launch ||
 			a.Flag(tr, fl.hardCmdUnix) ||
 			a.Flag(tr, fl.hardCmdWin) ||
-			a.Chain(tr, id.cmdShellExec).Unfenced > 0 ||
-			a.Chain(tr, id.cmdSubshell).Unfenced > 0 ||
-			a.Chain(tr, id.cmdWinPS).Unfenced > 0 ||
-			a.Chain(tr, id.webshellExecIn).Unfenced > 0 ||
-			a.Chain(tr, id.webshellPHP).Unfenced > 0 ||
 			a.Flag(tr, fl.xxeActive) ||
 			a.Flag(tr, fl.hardXXE) ||
-			a.Chain(tr, id.xxePHPFilter).Unfenced > 0 ||
-			a.Chain(tr, id.jndiLookup).Unfenced > 0 ||
 			a.Flag(tr, fl.oastCanaryHost) ||
 			a.Flag(tr, fl.highRiskSSRF) ||
 			a.Flag(tr, fl.hardDeserPHPPy) ||
 			a.Flag(tr, fl.hardJavaSorted) ||
-			(a.Flag(tr, fl.hardFastjsonType) && a.Flag(tr, fl.hardFastjsonPkg)) ||
-			(a.Chain(tr, id.pathSensitiveFile).Unfenced > 0 && (a.Chain(tr, id.pathDotDotMulti).Unfenced > 0 || a.Flag(tr, fl.highRiskFile))) {
+			(a.Flag(tr, fl.hardFastjsonType) && a.Flag(tr, fl.hardFastjsonPkg)) {
 			return 4
 		}
-		if vp.complete(tr) &&
-			v[Dim2xSuppressSourceCode] < .5 && v[Dim2xSuppressProse] < .5 && v[Dim2xSuppressArticleHTML] < .5 {
-			tier = 3
+		if a.ChainWords(tr) != [ragel.DirtyChainWords]uint64{} {
+			if a.Chain(tr, id.sstiReflect).Unfenced > 0 ||
+				(a.Chain(tr, id.sstiExprGadget).Unfenced > 0 && !a.Flag(tr, fl.templateOperand)) ||
+				a.Chain(tr, id.sqlTimeBlind).Unfenced > 0 ||
+				a.Chain(tr, id.sqlTimeDirect).Unfenced > 0 ||
+				a.Chain(tr, id.sqlErrorSys).Unfenced > 0 ||
+				a.Chain(tr, id.sqlQuoteTaut).Unfenced > 0 ||
+				a.Chain(tr, id.sqlBareTaut).Unfenced > 0 ||
+				(a.Chain(tr, id.sqlUnionCore).Unfenced > 0 && (!a.Flag(tr, fl.standaloneSQL) || a.Flag(tr, fl.doubleDash))) ||
+				a.Chain(tr, id.xssScriptOpen).Unfenced > 0 ||
+				a.Chain(tr, id.xssPseudoProto).Unfenced > 0 ||
+				(a.Chain(tr, id.xssEventAttr).Unfenced > 0 && (a.Chain(tr, id.xssDangerTagSink).Unfenced > 0 || a.Chain(tr, id.xssDirectCall).Unfenced > 0)) ||
+				a.Chain(tr, id.cmdShellExec).Unfenced > 0 ||
+				a.Chain(tr, id.cmdSubshell).Unfenced > 0 ||
+				a.Chain(tr, id.cmdWinPS).Unfenced > 0 ||
+				a.Chain(tr, id.webshellExecIn).Unfenced > 0 ||
+				a.Chain(tr, id.webshellPHP).Unfenced > 0 ||
+				a.Chain(tr, id.xxePHPFilter).Unfenced > 0 ||
+				a.Chain(tr, id.jndiLookup).Unfenced > 0 ||
+				(a.Chain(tr, id.pathSensitiveFile).Unfenced > 0 && (a.Chain(tr, id.pathDotDotMulti).Unfenced > 0 || a.Flag(tr, fl.highRiskFile))) {
+				return 4
+			}
+			if vp.complete(tr) &&
+				v[Dim2xSuppressSourceCode] < .5 && v[Dim2xSuppressProse] < .5 && v[Dim2xSuppressArticleHTML] < .5 {
+				tier = 3
+			}
 		}
 	}
 	return tier

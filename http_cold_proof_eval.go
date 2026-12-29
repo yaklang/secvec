@@ -221,14 +221,24 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 	if n < 5 {
 		return classicalInspectMatch{}, false, false, true
 	}
+	lits := out.Literals(tr)
 	keyCand := key&bindingType != 0 && mask[0]&(1<<'.') != 0 && mask[0]&(1<<'\n'|1<<'<') == 0
 	bareClassCand := !keyCand && n >= 14 && n <= 128 && maskHas(mask, '.') &&
 		(tr == ragel.TrackDecoded || st.Freq['.'] >= 2) &&
 		mask[0]&(1<<' '|1<<'/'|1<<'<'|1<<'\n'|1<<'\r'|1<<':'|1<<'?'|1<<'='|1<<'&'|1<<';') == 0 && (mask[2]|mask[3]) == 0
-	embedPolyCand := !keyCand && n >= 20 && maskHas(mask, '.') && maskHas(mask, ':') &&
-		(outLexBits(out, tr)&(1<<lexAtTypeClass) != 0 || (maskHas(mask, '$') && maskHas(mask, '"')))
+	embedPolyCand := false
+	if !keyCand && n >= 20 && maskHas(mask, '.') && maskHas(mask, ':') {
+		if maskHas(mask, '$') && maskHas(mask, '"') {
+			embedPolyCand = true
+		} else if maskHas(mask, '@') {
+			if lm, okL := lits.Mask(fieldLexMask); okL && lm[0]&(1<<lexAtTypeClass) != 0 {
+				embedPolyCand = true
+			}
+		}
+	}
 	abs := classicalExclusions(acts, tr, flags)
-	obs := observedTerms(out.Literals(tr))
+	obs := observedTerms(lits)
+	mayAuthDiff := maskHas(mask, ':') && (maskHas(mask, '@') || maskHas(mask, '[') || mask[0]&(0x3ff<<'0') != 0)
 	phpTop := trim.FirstByte == 'a' || trim.FirstByte == 'O' || trim.FirstByte == 'o' || trim.FirstByte == 'C' || trim.FirstByte == 'c'
 	phpEmb := !phpTop && maskHas(mask, '"') && (maskLetter(mask, 'o') || maskLetter(mask, 'c'))
 	phpCand := n >= 8 && mask[0]&(0x3ff<<'0') != 0 && maskHas(mask, ':') && maskHas(mask, '{') && maskHas(mask, '}') && (phpTop || phpEmb)
@@ -239,31 +249,40 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 		vk = ragel.ViewDecoded
 	}
 	vs := ragel.ViewSpec{Kind: vk, MaxBytes: 16384}
-	cg, cgOK := outColdGateBits(out, tr)
+	var cg uint64
+	var cgOK, cgLoaded bool
+	loadCG := func() {
+		if !cgLoaded {
+			cgLoaded = true
+			cgM, okM := lits.Mask(fieldColdGateMask)
+			cg, cgOK = cgM[0], okM
+		}
+	}
 	// PHP O:/C: (top-level or embedded) always requires an ObserveMasks cgBitPHPObj prefix;
 	// only lowercase top-level `a:<n>:{...}` arrays bypass cgBitPHPObj.
 	if phpCand && (phpEmb || trim.FirstByte != 'a') {
+		loadCG()
 		phpCand = (cgOK && cg&(1<<cgBitPHPObj) != 0) || (!cgOK && n <= 16384 && func() bool { m, ok := out.MatchViewMask(vs, httpWirePHPObjMask); return ok && m[0] != 0 }())
 	}
 	if viewStateCand {
+		loadCG()
 		viewStateCand = (cgOK && cg&(1<<cgBitViewState) != 0) || (!cgOK && n <= 16384 && func() bool { m, ok := out.MatchViewMask(vs, httpWireViewStateMask); return ok && m[0] != 0 }())
 	}
 	nonAuthObs := obs.classical(n, trim, mask, abs|checkAuthority)
 	runtimeCand := mayHaveRuntimeFactory(*mask, n)
 	factCand := runtimeCand && obs.possible(projectionRuntime)
-	wg, wgOK := outWireGateBits(out, tr)
-	wgFull := wgOK && n <= 16384
 	if !(keyCand || embedPolyCand || phpCand || pickleTextCand || viewStateCand || nonAuthObs || factCand) {
 		if bareClassCand {
-			if wgFull {
-				if wg&(1<<wfGateJavaDanger) != 0 {
+			wgM, wgOK := lits.Mask(fieldWireGateMask)
+			if wgOK && n <= 16384 {
+				if wgM[0]&(1<<wfGateJavaDanger) != 0 {
 					return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "java_json_polymorphic_tuple_gadget", serialized: SerializedJavaJSONPoly, serialState: serialStateConfirmedThreat, isThreat: true}, true, false, true
 				}
 			} else if m1, ok1 := out.MatchViewMask(vs, httpWireKeyJavaDanger); ok1 && (m1[0]|m1[1]) != 0 {
 				return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "java_json_polymorphic_tuple_gadget", serialized: SerializedJavaJSONPoly, serialState: serialStateConfirmedThreat, isThreat: true}, true, false, true
 			}
 		}
-		if allowSSRF && abs&checkAuthority == 0 && obs.classical(n, trim, mask, abs) {
+		if allowSSRF && mayAuthDiff && abs&checkAuthority == 0 && obs.classical(n, trim, mask, abs) {
 			if auth, okA := out.EvalAuthorityDiff(tr, httpWireFormatPlan); okA && (auth.HasMultiAuthority || auth.HostIPScope != ragel.IPScopeNone) {
 				cm, hit, reinf := wireFormatToClassical(ragel.WireFormatFacts{Authority: auth}, key, true)
 				return cm, hit, reinf, true
@@ -271,9 +290,13 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 		}
 		return classicalInspectMatch{}, false, false, true
 	}
+	loadCG()
+	wgM, wgOK := lits.Mask(fieldWireGateMask)
+	wg := wgM[0]
+	wgFull := wgOK && n <= 16384
 	var wf ragel.WireFormatFacts
-	checkAuth := allowSSRF && abs&checkAuthority == 0
-	if needWireContainer(n, trim, mask, tr, st, phpCand, pickleTextCand, cg, cgOK, wg) {
+	checkAuth := allowSSRF && mayAuthDiff && abs&checkAuthority == 0
+	if needWireContainerTight(n, trim, mask, tr, st, phpCand, pickleTextCand, cg, cgOK, wg) {
 		var wOK bool
 		if tr == ragel.TrackRaw && phpCand && maskHas(mask, '\\') {
 			wf, wOK = out.EvalWireFormatView(ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 16384}, httpWireFormatPlan, checkAuth)
@@ -283,7 +306,7 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 		if !wOK {
 			return classicalInspectMatch{}, false, false, true
 		}
-	} else if checkAuth && maskHas(mask, ':') && (!wgFull || obs.classical(n, trim, mask, abs)) {
+	} else if checkAuth && (!wgFull || obs.classical(n, trim, mask, abs)) {
 		if auth, okA := out.EvalAuthorityDiff(tr, httpWireFormatPlan); okA {
 			wf.Authority = auth
 		}
@@ -357,6 +380,145 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 	return cm, hit, reinf, true
 }
 
+// needWireContainerTight is an exact O(1) precondition for EvalWireFormat over
+// secvecWireContainers, avoiding false triggers on valid UTF-8 prose, lowercase
+// English tokens matching case-insensitive cgBitWireMagic, and non-container Base64.
+func needWireContainerTight(n int, trim *ragel.TrackTrimStats, mask *[4]uint64, tr ragel.TrackKind, st *ragel.StreamStats, php, pickle bool, cg uint64, cgOK bool, wg uint64) bool {
+	if trim.TrimLen+trim.LeadWS+trim.TrailWS != n || *mask == [4]uint64{} {
+		return true
+	}
+	if n > 16384 {
+		if !cgOK || tr != ragel.TrackRaw || st == nil || trim.LeadWS >= 8192 {
+			return true
+		}
+		if int(st.Freq[' '])+int(st.Freq['\t'])+int(st.Freq['\r'])+int(st.Freq['\n']) >= 8192 {
+			return true
+		}
+	}
+	if n > 8192 && n <= 16384 && trim.TrimLen <= 8192 {
+		return true
+	}
+	if php || pickle {
+		return true
+	}
+	fb := trim.FirstByte
+	// 1. Text containers (PHP top/embedded, XML, YAML, Pickle text)
+	phpLead := fb == 'a' || fb == 'O' || fb == 'o' || fb == 'C' || fb == 'c'
+	if phpLead && n >= 6 && maskHas(mask, ':') && mask[0]&(0x3ff<<'0') != 0 && (maskHas(mask, '"') || maskHas(mask, '{')) &&
+		(fb == 'a' || !cgOK || cg&(1<<cgBitPHPObj) != 0) {
+		return true
+	}
+	if n >= 8 && maskHas(mask, ':') && mask[0]&(0x3ff<<'0') != 0 && maskHas(mask, '{') && maskHas(mask, '"') &&
+		((cgOK && cg&(1<<cgBitPHPObj) != 0) || (!cgOK && (maskLetter(mask, 'o') || maskLetter(mask, 'c')))) {
+		return true
+	}
+	if fb == '<' && (maskHas(mask, '>') || maskHas(mask, '?') || maskHas(mask, '!')) {
+		if mask[0]&(1<<'!'|1<<':'|1<<'-'|1<<'='|1<<'.') != 0 ||
+			(maskLetter(mask, 'j') && maskLetter(mask, 'n') && maskLetter(mask, 'd') && maskLetter(mask, 'i') && maskLetter(mask, 't')) ||
+			(maskLetter(mask, 'x') && maskLetter(mask, 'm') && maskLetter(mask, 'l') && maskLetter(mask, 'a') && maskLetter(mask, 'p')) ||
+			(maskLetter(mask, 'm') && maskLetter(mask, 'a') && maskLetter(mask, 'p') && maskLetter(mask, 'e') && maskLetter(mask, 'n') && maskLetter(mask, 't') && maskLetter(mask, 'r') && maskLetter(mask, 'y')) {
+			return true
+		}
+	}
+	if maskHas(mask, '!') && (!cgOK || cg&(1<<cgBitWireYAML) != 0) {
+		return true
+	}
+	if n >= 6 && maskHas(mask, '\n') && (fb == 'c' || fb == '(') {
+		return true
+	}
+	// 2. Compact JWS (`eyJ...`)
+	const eyJMask1 = (uint64(1) << ('e' - 64)) | (uint64(1) << ('y' - 64)) | (uint64(1) << ('J' - 64))
+	if n >= 11 && maskHas(mask, '.') && mask[1]&eyJMask1 == eyJMask1 && (!cgOK || cg&(1<<cgBitWireMagic) != 0) {
+		return true
+	}
+	// 3. Direct binary / Gzip / Zlib headers (exact FirstByte of secvecWireContainers.BinaryRules + isPlausibleCompressedHeader)
+	switch fb {
+	case 0xac, 0x00, 0xff, 0x80, 0x04:
+		return true
+	case 0x1f:
+		if n >= 18 {
+			return true
+		}
+	case 'x':
+		if n >= 10 && (mask[0]&(1<<1) != 0 || maskHas(mask, 0x9c) || maskHas(mask, 0xda)) {
+			return true
+		}
+	case 'H', 'C', 'c', 'h':
+		if (fb != 'h' || tr == ragel.TrackDecoded) && n >= 12 && mask[0]&(1<<0|1<<2) == (1<<0|1<<2) {
+			return true
+		}
+	}
+	// 4. Spaced hex Java header (`ac ed 00 05`)
+	if n >= 8 && (fb|32 == 'a' || fb == '\\') &&
+		maskLetter(mask, 'a') && maskLetter(mask, 'c') && maskLetter(mask, 'e') && maskLetter(mask, 'd') &&
+		maskHas(mask, '0') && maskHas(mask, '5') {
+		return true
+	}
+	// 5. Embedded Base64 prefixes (`rO0AB`, `H4sI`, `eJx`, `Tzo`, `YTo`, `gASV`, `BAh`, `/wEP`, `/wEY`)
+	//    On TrackRaw enforce exact-case ASCII mask alongside cgBitWireMagic to skip lowercase words ("toyota", "bahrain").
+	if n >= 12 && (!cgOK || cg&(1<<cgBitWireMagic|1<<cgBitViewState) != 0) {
+		if tr == ragel.TrackDecoded {
+			// On TrackDecoded all ASCII letters are lowercased; exact-case EncodedPrefixes with uppercase letters cannot match.
+			if mask[1]&0x7fffffe != 0 {
+				return true
+			}
+		} else if mask[1]&0x7fffffe != 0 {
+			m0, m1 := mask[0], mask[1]
+			const (
+				rO0AB0 = uint64(1) << '0'
+				rO0AB1 = (1 << ('r' - 64)) | (1 << ('O' - 64)) | (1 << ('A' - 64)) | (1 << ('B' - 64))
+				h4sI0  = uint64(1) << '4'
+				h4sI1  = (1 << ('H' - 64)) | (1 << ('s' - 64)) | (1 << ('I' - 64))
+				eJx1   = (1 << ('e' - 64)) | (1 << ('J' - 64)) | (1 << ('x' - 64))
+				tzo1   = (1 << ('T' - 64)) | (1 << ('z' - 64)) | (1 << ('o' - 64))
+				yto1   = (1 << ('Y' - 64)) | (1 << ('T' - 64)) | (1 << ('o' - 64))
+				gASV1  = (1 << ('g' - 64)) | (1 << ('A' - 64)) | (1 << ('S' - 64)) | (1 << ('V' - 64))
+				bAh1   = (1 << ('B' - 64)) | (1 << ('A' - 64)) | (1 << ('h' - 64))
+				wE0    = uint64(1) << '/'
+				wE1    = (1 << ('w' - 64)) | (1 << ('E' - 64))
+				py1    = (1 << ('P' - 64)) | (1 << ('Y' - 64))
+			)
+			if (m0&rO0AB0 == rO0AB0 && m1&rO0AB1 == rO0AB1) ||
+				(m0&h4sI0 == h4sI0 && m1&h4sI1 == h4sI1) ||
+				(m1&eJx1 == eJx1) ||
+				(m1&tzo1 == tzo1) ||
+				(m1&yto1 == yto1) ||
+				(m1&gASV1 == gASV1) ||
+				(m1&bAh1 == bAh1) ||
+				(m0&wE0 == wE0 && m1&wE1 == wE1 && m1&py1 != 0) {
+				return true
+			}
+		}
+	}
+	// 6. Pure Base64-wrapped container: exact alphabet, no interior WS/mixed/non-trailing '=',
+	//    and first Base64 char must encode a valid lead byte of BinaryRules, Gzip/Zlib, or unpacked PHP.
+	const wfB64SpaceM0 = uint64(0x3ff<<'0') | (1 << '+') | (1 << '-') | (1 << '/') | (1 << '=') | (1 << ' ') | (1 << '\t') | (1 << '\r') | (1 << '\n')
+	const wfB64SpaceM1 = uint64(0x3ffffff<<('A'-64)) | uint64(0x3ffffff<<('a'-64)) | (1 << ('_' - 64))
+	if n >= 8 && n <= 8192 && trim.TrimLen >= 8 &&
+		(mask[0]&^wfB64SpaceM0)|(mask[1]&^wfB64SpaceM1)|mask[2]|mask[3] == 0 {
+		hasWS := mask[0]&(1<<' '|1<<'\t'|1<<'\r'|1<<'\n') != 0
+		if !(trim.LeadWS == 0 && trim.TrailWS == 0 && hasWS) {
+			hasStd := maskHas(mask, '+') || maskHas(mask, '/')
+			hasURL := maskHas(mask, '-') || maskHas(mask, '_')
+			if !(hasStd && hasURL) && !(maskHas(mask, '=') && trim.LastByte != '=') &&
+				!(trim.TrimLen&3 == 1 && !maskHas(mask, '=')) {
+				if tr == ragel.TrackRaw {
+					switch fb {
+					case 'r', 'A', '/', '_', 'g', 'B', 'S', 'Q', 'Y', 'H', 'e', 'T', 'b':
+						return true
+					}
+				} else {
+					switch fb {
+					case 'r', 'a', '/', '_', 'g', 'b', 's', 'q', 'y', 'h', 'e', 't':
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func isUploadFilenameAttack(ff ragel.PathNameFacts, fromMultipart bool) bool {
 	return isUploadFilenameAttackLoc(ff, fromMultipart, false)
 }
@@ -401,8 +563,12 @@ func isUploadFilenameAttackLoc(ff ragel.PathNameFacts, fromMultipart, fromHeader
 }
 
 func evalStructuredColdProof(out ragel.RegionOutput, tr ragel.TrackKind, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, isForm, isJSON bool) (HTTPBehavior, ragel.TrackKind) {
+	return evalStructuredColdProofActs(out, out.Actions(), tr, f, m, st, isForm, isJSON)
+}
+
+func evalStructuredColdProofActs(out ragel.RegionOutput, acts ragel.ActionFacts, tr ragel.TrackKind, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, isForm, isJSON bool) (HTTPBehavior, ragel.TrackKind) {
 	if isJSON && maskHas(&st.RawByteMask, '\\') {
-		if beh, outTr := evalStructuredColdProofView(out, ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: maxProofBytes}, ragel.TrackDecoded, &st.RawByteMask, f, m, st, false, true, true); beh != 0 {
+		if beh, outTr := evalStructuredColdProofViewActs(out, acts, ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: maxProofBytes}, ragel.TrackDecoded, &st.RawByteMask, f, m, st, false, true, true); beh != 0 {
 			return beh, outTr
 		}
 	}
@@ -412,14 +578,21 @@ func evalStructuredColdProof(out ragel.RegionOutput, tr ragel.TrackKind, f httpP
 		vk = ragel.ViewDecoded
 		mask = &st.NormByteMask
 	}
-	return evalStructuredColdProofView(out, ragel.ViewSpec{Kind: vk, MaxBytes: maxProofBytes}, tr, mask, f, m, st, isForm, isJSON, false)
+	return evalStructuredColdProofViewActs(out, acts, ragel.ViewSpec{Kind: vk, MaxBytes: maxProofBytes}, tr, mask, f, m, st, isForm, isJSON, false)
 }
 
 func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr ragel.TrackKind, mask *[4]uint64, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, isForm, isJSON, isJSONUnesc bool) (HTTPBehavior, ragel.TrackKind) {
+	return evalStructuredColdProofViewActs(out, out.Actions(), vs, tr, mask, f, m, st, isForm, isJSON, isJSONUnesc)
+}
+
+func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFacts, vs ragel.ViewSpec, tr ragel.TrackKind, mask *[4]uint64, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, isForm, isJSON, isJSONUnesc bool) (HTTPBehavior, ragel.TrackKind) {
 	var cg uint64
 	var cgOK bool
+	var lits ragel.LiteralProjection
 	if !isJSONUnesc {
-		cg, cgOK = outColdGateBits(out, tr)
+		lits = out.Literals(tr)
+		cgM, okM := lits.Mask(fieldColdGateMask)
+		cg, cgOK = cgM[0], okM
 	}
 	// 1. JSON structural differential check (gated by leading `{`, `[`, or fullwidth `｛`)
 	trim := &st.RawTrim
@@ -457,12 +630,21 @@ func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr r
 	}
 
 	// 2. Key-value assignment list (HPP / embedded smuggling)
+	hasAmpOrSemi := maskHas(mask, '&') || maskHas(mask, ';')
+	hasPctAmp := maskHas(mask, '%') && (!cgOK || cg&(1<<cgBitPctAmp) != 0)
 	kvCand := maskHas(mask, '=') && mask[0]&(1<<'\n'|1<<'\r'|1<<'<') == 0 &&
-		(maskHas(mask, '&') || maskHas(mask, ';') || maskHas(mask, ',') || (maskHas(mask, '%') && (!cgOK || cg&(1<<cgBitPctAmp) != 0))) &&
-		(isJSONUnesc || outAnchorBits(out.Actions(), tr)&(ancHTTPPlain|ancHTTPSPlain|ancDataPharHTTP) == 0)
+		(hasAmpOrSemi || maskHas(mask, ',') || hasPctAmp) &&
+		(isJSONUnesc || outAnchorBits(acts, tr)&(ancHTTPPlain|ancHTTPSPlain|ancDataPharHTTP) == 0)
+	if kvCand && !isJSONUnesc && !hasAmpOrSemi && !hasPctAmp {
+		// Comma-only evalKVListBytes matches exclusively against KeyVocab starting with [a-zA-Z_$] (after optional '?').
+		fb := trim.FirstByte
+		if !(isASCIIAlphaByte(fb) || fb == '_' || fb == '$' || fb == '?') {
+			kvCand = false
+		}
+	}
 	if kvCand && tr == ragel.TrackRaw && !isJSONUnesc && st.Freq['='] < 2 && !maskHas(mask, '%') {
-		if maskHas(mask, '&') || maskHas(mask, ';') {
-			kvCand = (maskHas(mask, '-') && maskLetter(mask, 'c') && maskLetter(mask, 'l')) ||
+		if hasAmpOrSemi {
+			kvCand = (maskHas(mask, '-') && mask[0]&(0x3ff<<'0') != 0 && maskLetter(mask, 'c') && maskLetter(mask, 'l')) ||
 				(maskLetter(mask, 'm') && maskLetter(mask, 'd') && maskLetter(mask, 'e') && maskLetter(mask, 't'))
 		} else {
 			kvCand = st.Freq[','] == 1
@@ -490,7 +672,7 @@ func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr r
 	}
 	if vs.Kind == ragel.ViewDecoded && st.URLEncBytes > 0 && maskHas(mask, '=') &&
 		st.RawByteMask[0]&(1<<'\n'|1<<'\r'|1<<'<') == 0 &&
-		outAnchorBits(out.Actions(), ragel.TrackRaw)&(ancHTTPPlain|ancHTTPSPlain|ancDataPharHTTP) == 0 {
+		outAnchorBits(acts, ragel.TrackRaw)&(ancHTTPPlain|ancHTTPSPlain|ancDataPharHTTP) == 0 {
 		cgRaw, cgRawOK := outColdGateBits(out, ragel.TrackRaw)
 		if outLexBits(out, ragel.TrackRaw)&(1<<lexPct25) != 0 ||
 			(maskHas(&st.RawByteMask, '=') && (!cgRawOK || cgRaw&(1<<cgBitPctAmp) != 0)) {
@@ -514,6 +696,28 @@ func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr r
 			pathSus = tb&tailEdgeExec != 0 || (multiDot && tb&tailEdgeUploadTail != 0)
 		} else if !m.filename && !isJSONUnesc && allowPathName {
 			pathSus = possibleColdPath(out, tr, st, mask, trim)
+			if pathSus {
+				if maskHas(mask, ':') && maskHas(mask, '/') {
+					lm, _ := lits.Mask(fieldLexMask)
+					if lm[0]&(1<<lexProtoSep) != 0 {
+						// With HasSchemeSep true, PathNameSpec skips padded-dot, colon-stream, trailing, and basename checks.
+						pathSus = possiblePathSubExpr(mask, trim) || mask[2]|mask[3] != 0 ||
+							mask[0]&(1|1<<'%'|1<<'"'|1<<'\''|1<<';') != 0 ||
+							mask[1]&(1<<('\\'-64)|1<<('|'-64)) != 0
+					}
+				} else if mask[2]|mask[3] != 0 {
+					const pathSpecialHigh2 = uint64(1) << (0xbf - 128)
+					const pathSpecialHigh3 = uint64(1)<<(0xdf-192) | uint64(1)<<(0xe2-192) | uint64(1)<<(0xe3-192) | uint64(1)<<(0xef-192) | uint64(1)<<(0xf3-192)
+					if mask[2]&pathSpecialHigh2 == 0 && mask[3]&pathSpecialHigh3 == 0 &&
+						!maskHas(mask, '/') && !maskHas(mask, '\\') &&
+						!possiblePathSubExpr(mask, trim) &&
+						mask[0]&(1|1<<'%'|1<<'"'|1<<'\''|1<<';'|1<<':'|1<<'\t') == 0 &&
+						!maskHas(mask, '|') && trim.TrailWS == 0 &&
+						trim.LastByte != '.' && trim.LastByte != '0' && trim.LastByte != '9' {
+						pathSus = false
+					}
+				}
+			}
 		}
 		if pathSus && (allowPathName || isJSONUnesc || possiblePathSubExpr(mask, trim)) {
 			if ff, ok := coldPathSpec(mask, m.filename, isJSONUnesc).EvalOn(out, vs); ok {

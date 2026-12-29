@@ -72,11 +72,13 @@ type fieldProjectionDemand struct {
 }
 
 func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, st *ragel.StreamStats, keep bool, late *pendingSpectrum, allowRefocus, resumeDraft bool) (ragel.RegionOutput, *ragel.StreamStats) {
+	return w.projectRegionRankWith(i, out, st, out.Actions(), keep, late, allowRefocus, resumeDraft)
+}
+
+func (w *HTTPRegionWorkspace) projectRegionRankWith(i int, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, keep bool, late *pendingSpectrum, allowRefocus, resumeDraft bool) (ragel.RegionOutput, *ragel.StreamStats) {
 	e, r := w.engine, &w.rankOutput
 	plan := e.valuePlan()
 	n := out.Width()
-	acts := out.Actions()
-	in := rankInput{w: w, index: i, out: out, stats: st, acts: acts, terms: out.Literals(ragel.TrackRaw), normalized: out.Literals(ragel.TrackDecoded), coords: out.Coordinates(), keep: keep}
 	if !(resumeDraft && !allowRefocus) {
 		if !allowRefocus && !w.refocus && w.audit.contentMin() == 0 && !featureplan.Eager {
 			fx := w.fieldEffectsOutput(i, out)
@@ -102,6 +104,7 @@ func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, s
 			}
 		}
 		out.Ensure(ragel.EnsureSpectrumReq())
+		in := rankInput{w: w, index: i, out: out, stats: st, acts: acts, terms: out.Literals(ragel.TrackRaw), keep: keep}
 		plan.open(r, &in, n, false)
 		if n == 0 {
 			r.seal()
@@ -123,12 +126,24 @@ func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, s
 					w.refocused++
 					out, st = subOut, subSt
 					r.draft.frame.width = subOut.Width()
-					in = rankInput{w: w, index: i, out: out, stats: st, acts: out.Actions(), terms: out.Literals(ragel.TrackRaw), normalized: out.Literals(ragel.TrackDecoded), coords: out.Coordinates(), keep: keep}
+					in = rankInput{w: w, index: i, out: out, stats: st, acts: out.Actions(), terms: out.Literals(ragel.TrackRaw), keep: keep}
 				}
 			}
 		}
 		plan.emit(r, &in, rankedEntropy(out, st), late)
+		if r.draft.phase == rankClosedWitness {
+			r.seal()
+		} else if r.draft.phase == rankWitness {
+			r.draft.frame.consumeWitness(&r.witness, &r.value, &r.summary, st)
+			plan.afterWitness(r, &in, late)
+		}
+		if r.draft.phase == rankDocument {
+			doc := resolveRankDocumentScores(in.out, in.acts, plan.regs, plan.subs, r.draft.frame.decoded, st.Freq[0] == 0, r.draft.frame.width, st.NormLen, r.view.urlEncBytes, r.draft.frame.mayUseConfig(plan.ids, &r.value), r.draft.frame.act.cleanSystemd)
+			plan.close(r, &in, doc, late)
+		}
+		return out, st
 	}
+	in := rankInput{w: w, index: i, out: out, stats: st, acts: acts, terms: out.Literals(ragel.TrackRaw), keep: keep}
 	if r.draft.phase == rankClosedWitness {
 		r.seal()
 	} else if r.draft.phase == rankWitness {
@@ -236,7 +251,7 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 			return
 		}
 	}
-	if w.rankObserved(out, &d, plan, &w.embed.operators) {
+	if w.rankObservedWith(out, st, acts, &d, plan, &w.embed.operators) {
 		return
 	}
 	if d.shape != 0 {
@@ -273,8 +288,11 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 				pending.deferred = out.DeferredSketch()
 			}
 		}
-		out, st = w.projectRegionRank(i, out, st, w.embed.keepTypeEvidence, pending, w.refocus, d.started)
-		acts = out.Actions()
+		prevOut := out
+		out, st = w.projectRegionRankWith(i, out, st, acts, w.embed.keepTypeEvidence, pending, w.refocus, d.started)
+		if out != prevOut {
+			acts = out.Actions()
+		}
 		w.embed.witness, w.embed.cv = rank.witness, rank.view
 		summary = rank.summary
 	}

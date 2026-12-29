@@ -74,7 +74,7 @@ func (p rankPlan) bind(r *rankedProjection, in *rankInput, cols *operatorColumns
 	sum := &r.summary
 	n := sum.span.End
 	if !sum.zeroChainHits {
-		c.finishSummary(n, 0, in.coords, answer, sum)
+		c.finishSummary(n, 0, in.out.Coordinates(), answer, sum)
 	}
 	q := &r.draft.frame
 	*q = vectorFrame{projection: fullProjection, profile: SensitivityBalanced, whole: n, segment: n, width: n, unclosed: in.stats.LexUnclosedQuote, imbalance: in.stats.LexBracketImb}
@@ -136,7 +136,7 @@ func (p rankPlan) requestWitness(in *rankInput, width int) (need projectionChoic
 		need |= needRawClassical
 	}
 	if st.HasDecoded && st.NormLen != 0 && !equivalentCaseFold(st, width) &&
-		(!a.Available(ragel.TrackDecoded) || observedTerms(in.normalized).classical(st.NormLen, &st.NormTrim, &st.NormByteMask, classicalExclusions(a, ragel.TrackDecoded, p.flags))) {
+		(!a.Available(ragel.TrackDecoded) || observedTerms(in.out.Literals(ragel.TrackDecoded)).classical(st.NormLen, &st.NormTrim, &st.NormByteMask, classicalExclusions(a, ragel.TrackDecoded, p.flags))) {
 		need |= needDerivedClassical
 	}
 	return
@@ -170,12 +170,12 @@ func (r *rankedProjection) seal() {
 	r.draft.phase = rankComplete
 }
 
-func (p rankPlan) project(w *HTTPRegionWorkspace, index int, r *rankedProjection, out ragel.RegionOutput, st *ragel.StreamStats, columns *operatorColumns, keepTypes bool, late *pendingSpectrum) (started bool) {
-	a := out.Actions()
+func (p rankPlan) project(w *HTTPRegionWorkspace, index int, r *rankedProjection, out ragel.RegionOutput, st *ragel.StreamStats, a ragel.ActionFacts, columns *operatorColumns, keepTypes bool, late *pendingSpectrum) (started bool) {
 	if out.Width() != st.BytesTotal || st.BytesTotal == 0 || !a.Available(ragel.TrackRaw) || st.HasDecoded && !a.Available(ragel.TrackDecoded) || st.B64Len > 0 && !a.Available(ragel.TrackBase64) {
 		return false
 	}
-	in := rankInput{w: w, index: index, out: out, stats: st, acts: a, terms: out.Literals(ragel.TrackRaw), normalized: out.Literals(ragel.TrackDecoded), coords: out.Coordinates(), keep: keepTypes}
+	out.Ensure(ragel.EnsureSpectrumReq())
+	in := rankInput{w: w, index: index, out: out, stats: st, acts: a, terms: out.Literals(ragel.TrackRaw), keep: keepTypes}
 	p.open(r, &in, st.BytesTotal, false)
 	var ans documentAnswers
 	if !r.draft.context.empty() {

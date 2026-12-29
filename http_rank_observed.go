@@ -178,7 +178,15 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 // pending. Produce the vector once at the typed output boundary. Keep
 // the two acknowledgements distinct until ranking and evidence agree.
 func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProjectionDemand, plan rankPlan, cols *operatorColumns) bool {
-	if featureplan.Eager || w.refocus || w.audit.contentMin() != 0 || d.hit || d.shape != 0 {
+	st := out.BorrowStats()
+	if st == nil {
+		return false
+	}
+	return w.rankObservedWith(out, st, out.Actions(), d, plan, cols)
+}
+
+func (w *HTTPRegionWorkspace) rankObservedWith(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, d *fieldProjectionDemand, plan rankPlan, cols *operatorColumns) bool {
+	if featureplan.Eager || w.refocus || w.audit.contentMin() != 0 || d.hit || d.shape != 0 || st == nil {
 		return false
 	}
 	i := out.Index()
@@ -193,17 +201,12 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		fx = fieldEffects(out.Effects(w.effectPlan))
 		w.postCache.effects = fx
 	}
-	st := out.BorrowStats()
-	if st == nil {
-		return false
-	}
 	if inspect {
 		if !w.requiredRank(out, loc, m, st) {
 			return false
 		}
 		d.step.Stage = fielddecision.FieldProject
 	}
-	acts := out.Actions()
 	choice := resolveMorphology(st, fx, out.Width(), w.decodeLimit(), acts)
 	d.selected, d.choice = true, choice
 	if choice != 0 && !choice.complete() {
@@ -229,14 +232,14 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		pending = &r.spectrum
 		pending.deferred = out.DeferredSketch()
 	}
-	out.Ensure(ragel.EnsureSpectrumReq())
 	var risk float32
 	if choice != 0 {
+		out.Ensure(ragel.EnsureSpectrumReq())
 		r.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
 		r.prepare(choice, st, fx, rankedEntropy(out, st), pending)
 	} else {
-		keep := m.quotedRecord && !w.legacyJSONStrings && !m.accountedTypes(st, out.Actions(), plan.ids.deserJavaJSON)
-		if !plan.project(w, i, r, out, st, cols, keep, pending) {
+		keep := m.quotedRecord && !w.legacyJSONStrings && !m.accountedTypes(st, acts, plan.ids.deserJavaJSON)
+		if !plan.project(w, i, r, out, st, acts, cols, keep, pending) {
 			return false
 		}
 		if r.draft.phase != rankComplete {
@@ -260,7 +263,7 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 	}
 	neutral := w.context.active && w.context.screen && !m.identifier && risk < minHTTPValueRisk && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, risk) && (fx.Zero || out.ChainFree(ragel.TrackRaw))
 	if slot := w.commitProjectedOutput(i, &r.value, out, st, st.SyntaxWindow, pending, false, neutral, risk); slot >= 0 {
-		vp := valueProjection{acts: out.Actions(), plan: plan}
+		vp := valueProjection{acts: acts, plan: plan}
 		n := len(w.frame.batch.slots[i].value)
 		vp.vector(&w.values.slots[slot], &r.value, st, loc, m, n, out.Width() != n, w.values.lazyRatios)
 	}

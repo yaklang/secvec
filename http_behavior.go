@@ -712,7 +712,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 				}
 				if meta.cookieWireTokenMeta(width, rawMask, true) {
 					if encodedScalarShape(width, rawMask) && !meta.noEncodedProof && !meta.cookieHead.transferExcluded(width, rawMask) {
-						if eb, _ := evalColdScalarProof(out, ragel.TrackRaw, false, false, false, rawMask, false); eb != 0 {
+						if eb, _ := w.cachedColdScalarProof(index, out, ragel.TrackRaw, false, false, false, rawMask, false); eb != 0 {
 							w.recordFieldProof(index, f.loc, eb, ragel.TrackDecoded)
 						}
 					}
@@ -729,7 +729,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 			} else if cookiePlusOnlyOutput(width, st, ancRaw) {
 				if meta.cookieWireTokenMeta(width, rawMask, true) {
 					if encodedScalarShape(width, rawMask) && !meta.noEncodedProof && !meta.cookieHead.transferExcluded(width, rawMask) {
-						if eb, _ := evalColdScalarProof(out, ragel.TrackRaw, false, false, false, rawMask, false); eb != 0 {
+						if eb, _ := w.cachedColdScalarProof(index, out, ragel.TrackRaw, false, false, false, rawMask, false); eb != 0 {
 							w.recordFieldProof(index, f.loc, eb, ragel.TrackDecoded)
 						}
 					}
@@ -1212,8 +1212,30 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			if (st.RawTrim.FirstByte == '<' || st.RawTrim.FirstByte == '?') && lexRaw&(1<<lexServerScript) != 0 {
 				return HTTPBehaviorActiveMarkup, ragel.TrackRaw
 			}
-			if b, tr := evalColdScalarProof(out, activeTr, isForm, isJSON, false, activeMask, false); b == HTTPBehaviorActiveMarkup {
-				return b, tr
+			activeLen := width
+			activeTrim := &st.RawTrim
+			if activeTr == ragel.TrackDecoded {
+				activeLen = st.NormLen
+				activeTrim = &st.NormTrim
+			}
+			baseHits, baseOK := outScalarProofBits(out, activeTr)
+			needPairScalar := !baseOK || activeLen > 24576 || baseHits&(1<<scBitXSS) != 0
+			if !needPairScalar {
+				hasPct := maskHas(activeMask, '%') &&
+					((activeTr == ragel.TrackRaw && st.RawDecodeFlags&ragel.DecodeFlagPercentHex != 0) ||
+						(activeTr == ragel.TrackDecoded && st.NormDecodeFlags&ragel.DecodeFlagPercentHex != 0))
+				hasHex := maskHas(activeMask, '\\') && (maskLetter(activeMask, 'x') || maskLetter(activeMask, 'u'))
+				hasFold := activeLen <= 2048 && (activeMask[0]&(1<<'\r'|1<<'\b') != 0 ||
+					(activeMask[3] != 0 && activeMask[3]&^scalarFoldAllowedLeadMask3 == 0))
+				hasB64 := activeLen >= 8 && activeLen <= 6144 &&
+					((isPureBase64Mask(activeMask) && (!maskHas(activeMask, '=') || activeTrim.LastByte == '=')) ||
+						(maskHas(activeMask, '"') && (maskHas(activeMask, '{') || (maskHas(activeMask, '%') && maskLetter(activeMask, 'd')))))
+				needPairScalar = hasPct || hasHex || hasFold || hasB64 || activeLen >= 256
+			}
+			if needPairScalar {
+				if b, tr := w.cachedColdScalarProof(index, out, activeTr, isForm, isJSON, false, activeMask, false); b == HTTPBehaviorActiveMarkup {
+					return b, tr
+				}
 			}
 		}
 		if f.loc == LocBody && !w.context.form && !m.broken && !m.overflow && !m.truncated && !m.identifier &&
@@ -1262,7 +1284,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			}
 			if !m.markdown && !m.fileContent && width <= 3*maxProofBytes {
 				if maskHas(&st.RawByteMask, '{') {
-					if b, tr := evalStructuredColdProofView(out, rawVS, ragel.TrackRaw, &st.RawByteMask, f, m, st, false, false, false); b != 0 {
+					if b, tr := evalStructuredColdProofViewActs(out, acts, rawVS, ragel.TrackRaw, &st.RawByteMask, f, m, st, false, false, false); b != 0 {
 						return b, tr
 					}
 				}
@@ -1356,7 +1378,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 				if b := outEvalWebConfigOrUploadExcerpt(out, jvs, nil); b != 0 {
 					return b, ragel.TrackDecoded
 				}
-				if b, tr := evalStructuredColdProofView(out, jvs, ragel.TrackDecoded, &st.RawByteMask, f, m, st, false, true, true); b != 0 {
+				if b, tr := evalStructuredColdProofViewActs(out, acts, jvs, ragel.TrackDecoded, &st.RawByteMask, f, m, st, false, true, true); b != 0 {
 					return b, tr
 				}
 				if b, tr := evalColdScalarProof(out, ragel.TrackRaw, false, true, false, &st.RawByteMask, st.NullBytes != 0); b != 0 {
@@ -1387,11 +1409,11 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 				!maskHas(&st.RawByteMask, '\n') && !maskHas(&st.RawByteMask, '\r') && ancRaw&ancLeadingNulFilter != 0 {
 				return HTTPBehaviorQueryOperator, ragel.TrackDecoded
 			}
-			if b, tr := evalStructuredColdProof(out, activeTr, f, m, st, isForm, isJSON); b != 0 {
+			if b, tr := evalStructuredColdProofActs(out, acts, activeTr, f, m, st, isForm, isJSON); b != 0 {
 				return b, tr
 			}
 			if isJSON && hasNorm && activeTr != ragel.TrackRaw {
-				if b, tr := evalRawStructuredFallback(out, f, m, st, isForm, isJSON); b != 0 {
+				if b, tr := evalStructuredColdProofViewActs(out, acts, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}, ragel.TrackRaw, &st.RawByteMask, f, m, st, isForm, isJSON, false); b != 0 {
 					return b, tr
 				}
 			}
@@ -1453,14 +1475,14 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 	}
 	// Unified cold scalar & structured grammar proof across raw/decoded/peeled views
 	// for all non-clean carriers (including non-clean headers such as User-Agent).
-	beh, tr := evalStructuredColdProof(out, activeTr, f, m, st, isForm, isJSON)
+	beh, tr := evalStructuredColdProofActs(out, acts, activeTr, f, m, st, isForm, isJSON)
 	if beh == 0 && hasNorm && activeTr != ragel.TrackRaw {
 		const rawStructExtra0 = (1 << '\b') | (1 << '\v') | (1 << '\f') | (1 << '\n') | (1 << '\r') | (1 << '<') | (1 << '(') | (1 << '=') | (1 << ':') | (1 << '.') | (1 << '\'') | (1 << '"') | (1 << ' ') | (1 << '\t')
 		const rawStructExtra1 = (1 << ('{' - 64)) | (1 << ('[' - 64)) | (1 << ('\\' - 64)) | (1 << ('`' - 64))
 		rm, nm := &st.RawByteMask, &st.NormByteMask
 		if (rm[0]&^nm[0])&rawStructExtra0 != 0 || (rm[1]&^nm[1])&rawStructExtra1 != 0 || (rm[2]&^nm[2]) != 0 || (rm[3]&^nm[3]) != 0 ||
 			(isJSON && maskHas(rm, '\\')) || m.filename || (maskHas(rm, '%') && (maskHas(rm, '.') || st.NormHighBytes > 0)) {
-			beh, tr = evalRawStructuredFallback(out, f, m, st, isForm, isJSON)
+			beh, tr = evalStructuredColdProofViewActs(out, acts, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}, ragel.TrackRaw, &st.RawByteMask, f, m, st, isForm, isJSON, false)
 		}
 	}
 	mayScalarProof := beh == 0 && (isPath || st.URLEncBytes > 0 || st.QueryPlusDecoded || (isForm && maskHas(&st.RawByteMask, '+')) || maskHas(&st.RawByteMask, '%') ||
@@ -1475,7 +1497,59 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 	}
 	if beh == 0 && mayScalarProof && hasNorm && activeTr != ragel.TrackRaw &&
 		(st.URLEncBytes > 0 || st.Backslashes > 0 || st.HighBytes > 0 || maskHas(&st.RawByteMask, '%')) {
-		beh, tr = w.cachedColdScalarProof(index, out, ragel.TrackRaw, isForm, isJSON, isPath, &st.RawByteMask, false)
+		skipRawScalar := false
+		rm, nm := &st.RawByteMask, &st.NormByteMask
+		if width <= 24576 && st.NullBytes == 0 && !isPath && !maskHas(rm, '"') &&
+			rm[0]&(1<<'\r'|1<<'\b') == 0 {
+			if rawHits, rawOK := outScalarProofBits(out, ragel.TrackRaw); rawOK && rawHits == 0 {
+				padded := width >= 256
+				if padded {
+					if env, okE := out.Envelope(ragel.TrackRaw); okE {
+						padded = env.LeadIdent64
+					}
+				}
+				if !padded {
+					needRawPct := maskHas(rm, '%') && st.RawDecodeFlags&ragel.DecodeFlagPercentHex != 0
+					hasHexDigit := rm[0]&(0x3ff<<'0') != 0 || rm[1]&((uint64(0x3f)<<('A'-64))|(uint64(0x3f)<<('a'-64))) != 0
+					needRawHex := maskHas(rm, '\\') && (maskLetter(rm, 'x') || maskLetter(rm, 'u')) && hasHexDigit
+					needRawFold := width <= 2048 && rm[3] != 0 && rm[3]&^scalarFoldAllowedLeadMask3 == 0
+					if !needRawPct && !needRawHex && !needRawFold && !isPureBase64Mask(rm) {
+						skipRawScalar = true
+					} else if st.SingleLayerURL && st.URLEncBytes > 0 && st.URLEncBytes == 3*int(st.Freq['%']) &&
+						st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3) &&
+						st.Backslashes == 0 && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+						st.HTMLEntCount == 0 && st.HexUniEsc == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 &&
+						!maskHas(nm, '%') && !isJSON &&
+						(!isForm || st.QueryPlusDecoded || !maskHas(rm, '+')) &&
+						st.NormLen > 0 && st.NormLen <= 24576 &&
+						nm[0]&(1<<'\r'|1<<'\b') == 0 && !maskHas(nm, '"') {
+						if decHits, decOK := outScalarProofBits(out, ragel.TrackDecoded); decOK && decHits == 0 {
+							normCanB64 := st.NormLen >= 8 && st.NormLen <= 6144 && isPureBase64Mask(nm) && nm[1] != 0
+							if normCanB64 {
+								hasStd := maskHas(nm, '+') || maskHas(nm, '/')
+								hasURL := maskHas(nm, '-') || maskHas(nm, '_')
+								if (hasStd && hasURL) ||
+									(maskHas(nm, '=') && st.NormTrim.LastByte != '=') ||
+									(st.NormLen&3 == 1 && !maskHas(nm, '=')) {
+									normCanB64 = false
+								} else if st.RawTrim.LeadWS == 0 && st.RawTrim.FirstByte != '%' && (!isForm || st.RawTrim.FirstByte != '+') {
+									c0 := st.RawTrim.FirstByte
+									if c0 == 'A' || c0 == 'B' || (c0 >= 'E' && c0 <= 'H') {
+										normCanB64 = false
+									}
+								}
+							}
+							if !normCanB64 {
+								skipRawScalar = true
+							}
+						}
+					}
+				}
+			}
+		}
+		if !skipRawScalar {
+			beh, tr = w.cachedColdScalarProof(index, out, ragel.TrackRaw, isForm, isJSON, isPath, rm, false)
+		}
 	}
 	if beh == 0 && isForm && st.URLEncBytes > 0 && lexRaw&(1<<lexPct25) != 0 && width <= 128 {
 		sp := ragel.SplitTailSpec{

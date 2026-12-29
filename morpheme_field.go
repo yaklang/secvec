@@ -143,20 +143,22 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		w.budget.indexReplacement != 0 || w.budget.memberReplacement != 0 || w.budget.descriptorWitness != 0
 
 	// Fast O(1) exit when an inline blocking alert is already confirmed and this
-	// bounded ASCII field cannot trigger any morpheme resource-budget overflow.
+	// field cannot trigger any transfer, escaped-request relation, or morpheme overflow.
 	if c.evidence.Kind != 0 && x == nil && !needExplain && !w.forceAllLamps && diag == nil &&
 		w.budget.fold.original == nil && !c.settings.observe(index) &&
-		st.NullBytes == 0 && st.HighBytes == 0 && st.NormHighBytes == 0 && st.EvasionUnicodeHits == 0 &&
-		st.Backslashes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
-		!m.residual && m.invalidEscapes == 0 && m.layers <= 1 &&
-		!(m.container == httpJSON && st.HasDecoded) && !transferShape(st) {
-		const interpLead0 = 1<<'$' | 1<<'<' | 1<<'#' | 1<<'%'
-		const interpOpen1 = 1 << ('{' - 64)
-		m0All := st.RawByteMask[0] | st.NormByteMask[0]
-		m1All := st.RawByteMask[1] | st.NormByteMask[1]
-		mayInterp := (m0All&interpLead0) != 0 && ((m1All&interpOpen1) != 0 || (m0All&(1<<'<') != 0 && m0All&(1<<'%') != 0))
-		if !mayInterp && (width < 16 || fieldCannotOverflowStats(width, f.loc, m, st, 0)) {
-			return nil
+		!m.textPair && !m.fileContent && !m.residual && m.invalidEscapes == 0 && !transferShape(st) {
+		const escTarget0 = 1<<'?' | 1<<'=' | 1<<'/' | 1<<'.' | 1<<':'
+		mayEscaped := st.URLEncBytes > 0 && ((st.RawByteMask[0]|st.NormByteMask[0])&escTarget0) == escTarget0
+		if !mayEscaped {
+			if st.NullBytes != 0 || c.islandOverflow {
+				return nil
+			}
+			mayHyp := m.container == httpJSON && f.loc == LocBody && m.layers == 1 &&
+				st.HighBytes == 0 && st.Backslashes == 0 && st.URLEncBytes >= 6 &&
+				st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' && st.HasDecoded
+			if !mayHyp && (width < 16 || fieldCannotOverflowStats(width, f.loc, m, st, 0)) {
+				return nil
+			}
 		}
 	}
 
@@ -430,6 +432,9 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	// requests never pointlessly run DeclaredFieldOverflowsSingle.
 	if c.evidence.Kind != 0 && !escaped && !compact && !transfer && !layout && !interpolation && !hypothesis && x == nil &&
 		!needExplain && !w.forceAllLamps && !(diag != nil && diag.collectHits) {
+		if c.islandOverflow && diagEntry == nil {
+			return observedWS
+		}
 		preLayoutOnly := onlyStructure && !members && !message && !pattern && !mapping && !binding &&
 			!service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !application
 		if (m.markdown && !gate.sequence && !gate.deep) ||
@@ -863,7 +868,9 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 	// The wire and value character classes may differ after an ordinary
 	// declared escape. Require a complete, single-layer transport proof
 	// before explaining that case. This path cannot recover an alert.
-	if !onlyStructure && d.family == "" && (!m.unstable || wireBase == 0 && m.layers == 1 && x.DeclaredTransportOnly()) {
+	if (needExplain || diag != nil || escaped || compact || transfer ||
+		(c.relationAlert.Source != "" && c.relationAlert.Index == index)) &&
+		!onlyStructure && d.family == "" && (!m.unstable || wireBase == 0 && m.layers == 1 && x.DeclaredTransportOnly()) {
 		d = w.families.explainField(x, v)
 		d.recover = false
 		if m.unstable {
