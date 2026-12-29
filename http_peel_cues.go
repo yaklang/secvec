@@ -378,6 +378,17 @@ var fieldClasses = vecplan.CompileFieldClasses(productForms, hintForms)
 var destinationLayout = vecplan.CompileDestinationLayout(viewPctLitUTF8, requestHexPlan, 3*maxProofBytes)
 
 var documentTerms = vecplan.Documents()
+var variantSignals = scalarSignals.CompileVariants(viewPctFormKeepNul, viewPctLitKeepNul, requestHexPlan,
+	1<<roleFormVal|1<<roleQueryVal,
+	1<<rolePath|1<<roleCookieVal|1<<roleCookiePair|1<<roleJSONVal|1<<roleOpaqueBody|1<<roleMultipartFilename|
+		((1<<(roleHeaderCustom+1))-(1<<roleHeaderUA)),
+	// Value and body-name consumers stop at maxProofBytes. Wider
+	// records have a distinct split-tail grammar. A combined pair has
+	// no such bound and retains the full subscription.
+	[ragel.MaxFieldRoles]int{
+		roleQueryVal: maxProofBytes, roleFormVal: maxProofBytes, roleJSONVal: maxProofBytes, roleOpaqueBody: maxProofBytes, roleMultipartFilename: maxProofBytes, roleIdentifierBody: maxProofBytes,
+	},
+)
 
 func registerRegionLiterals(b *ragel.Builder) {
 	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, vecplan.FieldTransportLimit); err != nil {
@@ -387,6 +398,9 @@ func registerRegionLiterals(b *ragel.Builder) {
 		panic(err)
 	}
 	if err := scalarSignals.DeclareRecord(b, viewPctFormKeepNul, 3*maxProofBytes); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveVariants(variantSignals); err != nil {
 		panic(err)
 	}
 	if err := fieldClasses.Declare(b); err != nil {

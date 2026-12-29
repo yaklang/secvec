@@ -463,8 +463,8 @@ func (w *HTTPRegionWorkspace) corroborateMorphologyOutput(index int, out ragel.R
 	return true, true
 }
 
-// evalColdScalarProof runs bounded peeling & compiled dictionary matching
-// strictly on cold fields that survived sparse admission & benign skip gates.
+// evalColdScalarProof selects committed spelling facts by field role.
+// Neither dynamic admission nor record order can restart a decoder.
 func evalColdScalarProof(out ragel.RegionOutput, tr ragel.TrackKind, isForm, isJSON, isPath bool, mask *[4]uint64, hasNUL bool) (HTTPBehavior, ragel.TrackKind) {
 	baseHits, baseOK := outScalarProofBits(out, tr)
 	viewLen := out.Meta().Length(tr)
@@ -538,27 +538,16 @@ func evalColdScalarProof(out ragel.RegionOutput, tr ragel.TrackKind, isForm, isJ
 	needHexEsc := maskHas(mask, '\\') && (maskLetter(mask, 'x') || maskLetter(mask, 'u')) && hasHexDigit
 	needEscape := (viewLen <= 8192 || st == nil) && (needPct || needHexEsc || hasNUL)
 	needPeel := !baseOK || viewLen > 24576 || needPaddedTail || needFold || needEscape || needB64
-	var sf ragel.ScalarViewFacts
+	var sf projector.TransportSignals
 	if needPeel {
-		vk := ragel.ViewRaw
-		if tr == ragel.TrackDecoded {
-			vk = ragel.ViewDecoded
-		}
-		pct := viewPctLitKeepNul
-		if isForm {
-			pct = viewPctFormKeepNul
-		}
-		var ok bool
-		sf, ok = out.RescanViews().EvalScalarView(ragel.ViewSpec{Kind: vk}, ragel.ScalarViewSpec{
-			MaxBytes: 24576, AllowPercentPeel: 4, AllowPlusSpace: isForm,
-			AllowHexEscape: isJSON || maskHas(mask, '\\'), AllowBase64Peel: allowB64,
-			AllowPaddedTail: true, StripNUL: hasNUL, Percent: pct, Escape: requestHexPlan,
-			Fold: scalarFoldPlan, Literals: httpScalarProofMask, PeeledLiterals: httpScalarPeeledMask,
-			BoolWords: httpSQLBoolWords, StripLeadingSlash: isPath, SkipBaseLiterals: baseOK && viewLen <= 24576,
-		})
+		facts, ok := variantSignals.Projection(out, tr, isForm)
 		if !ok {
 			return 0, 0
 		}
+		sf = projector.ProjectTransport(&facts, projector.TransportSelection{
+			IncludeBase: !baseOK || viewLen > 24576,
+			Unescape:    isJSON || maskHas(mask, '\\'), StripNUL: hasNUL, Transfer: allowB64, SkipLead: isPath,
+		})
 	}
 	hitsLo := sf.LiteralHitsLo | singleLayerDecHits
 	if baseOK && viewLen <= 24576 {

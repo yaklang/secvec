@@ -729,7 +729,6 @@ const (
 
 var scalarSignals = vecplan.ScalarSignals()
 var httpScalarProofMask = scalarSignals.Base
-var httpScalarPeeledMask = scalarSignals.Nested
 
 func scalarMaskToBehavior(lo uint64) HTTPBehavior {
 	switch {
