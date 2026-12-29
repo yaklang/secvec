@@ -386,7 +386,7 @@ func registerRegionLiterals(b *ragel.Builder) {
 		panic(err)
 	}
 	b.ObserveMask(peelDictionary)
-	b.ObserveMasks(fieldLexMask, fieldColdGateMask, httpScalarProofMask, businessVetoTerms.LiteralMask, scannerUserAgents.LiteralMask)
+	b.ObserveMasks(fieldLexMask, fieldColdGateMask, fieldWireGateMask, httpScalarProofMask, businessVetoTerms.LiteralMask, scannerUserAgents.LiteralMask)
 	if err := b.ObserveAnchors(fieldplan.Leads()); err != nil {
 		panic(err)
 	}

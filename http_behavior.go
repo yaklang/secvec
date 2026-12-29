@@ -447,17 +447,6 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, out ragel.RegionOu
 	}
 }
 
-var httpWireViewStateMask = func() *ragel.LiteralMask {
-	m, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: 0, Text: "/wep"},
-		{Bit: 0, Text: "/wey"},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
-
 var nonCleanCookiePipeMask0, nonCleanCookiePipeMask1 = func() (uint64, uint64) {
 	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
 	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_|-"

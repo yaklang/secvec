@@ -114,94 +114,18 @@ func outScalarProofBits(out ragel.RegionOutput, tr ragel.TrackKind) (uint64, boo
 	return m[0], true
 }
 
-// Standalone wire-format union dictionary (matched explicitly after wire
-// container selection; intentionally NOT registered in ObserveMasks to keep ac16 lean).
 const (
-	wfGateJavaDanger = iota
-	wfGateJavaBenign
-	wfGateDotNetDanger
-	wfGateDotNetBenign
-	wfGateYAMLExpr0
-	wfGateYAMLExpr1
-	wfGateProto0
-	wfGateProto1
+	wfGateJavaDanger   = vecplan.RecordJavaDanger
+	wfGateJavaBenign   = vecplan.RecordJavaBenign
+	wfGateDotNetDanger = vecplan.RecordDotNetDanger
+	wfGateDotNetBenign = vecplan.RecordDotNetBenign
+	wfGateYAMLExpr0    = vecplan.RecordYAMLExpr0
+	wfGateYAMLExpr1    = vecplan.RecordYAMLExpr1
+	wfGateProto0       = vecplan.RecordProto0
+	wfGateProto1       = vecplan.RecordProto1
 )
 
-var fieldWireGateMask = func() *ragel.LiteralMask {
-	var spec []ragel.LiteralBit
-	add := func(bit int, terms ...string) {
-		for _, t := range terms {
-			spec = append(spec, ragel.LiteralBit{Bit: bit, Text: t})
-		}
-	}
-	add(wfGateJavaDanger,
-		"invokertransformer", "chainedtransformer", "constanttransformer", "annotationinvocationhandler",
-		"badattributevalueexpexception", "templatesimpl", "jdbcrosetimpl", "jdbcrowsetimpl",
-		"com.sun.rowset.", "org.apache.commons.collections", "org.apache.commons.beanutils",
-		"beancomparator", "org.apache.xalan.", "javax.management.",
-		"java.lang.runtime", "java.lang.processbuilder", "javax.script.scriptengine",
-		"org.springframework.beans.", "org.springframework.context.", "com.mchange.v2.",
-		"com.caucho.", "com.zaxxer.hikari.", "ysoserial", "bcel.util.classloader", "jndidatasourcefactory", "rmi.server.",
-		"remoteobjectinvocationhandler", "dgcimpl_stub", "unicastref", "priorityqueue",
-	)
-	add(wfGateJavaBenign,
-		"java.lang.string", "java.lang.integer", "java.lang.long", "java.lang.boolean",
-		"java.lang.double", "java.lang.object", "java.util.arraylist", "java.util.hashmap",
-		"java.util.linkedhashmap", "java.util.linkedlist", "java.util.date", "java.util.uuid",
-		"java.util.locale", "java.math.bigdecimal", "java.time.", "com.example.", "org.example.",
-		"org.apache.commons.pool2.", "com.acme.", "poolconfig",
-	)
-	add(wfGateDotNetDanger,
-		"objectdataprovider", "typeconfusedelegate", "windowsidentity", "activitysurrogateselector",
-		"textformattingrunproperties", "expandedwrapper", "system.diagnostics.process",
-		"system.web.ui.losformatter", "system.management.automation", "psobject",
-		"assemblyinstaller", "xamlreader", "dataset", "datatable",
-	)
-	add(wfGateDotNetBenign,
-		"system.string", "system.int32", "system.int64", "system.boolean", "system.guid",
-		"system.datetime", "system.decimal", "system.collections.generic.list",
-	)
-	add(wfGateYAMLExpr0,
-		"!!javax.", "!!java.", "!ruby/object:",
-		"!!python/object", "!!python/name:",
-		"!!com.sun.", "!!org.springframework.", "!!org.apache.",
-	)
-	add(wfGateYAMLExpr1,
-		"${jndi:", "${java:", "${env:",
-		"${sys:", "#{t(java.", "${t(java.",
-		`\u0024{`, `\x24{`,
-	)
-	add(wfGateProto0,
-		`"__proto__"`, `'__proto__'`, `.__proto__`,
-		`__proto__[`, `__proto__.`,
-		"constructor.prototype", "prototype.pollut", "class.module.classloader",
-	)
-	add(wfGateProto1,
-		"javax.naming.initialcontext", "java.lang.runtime",
-		"scriptenginemanager", "javax.el.elprocessor",
-	)
-	m, err := ragel.CompileLiteralMask(spec)
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
-
-var httpWirePHPObjMask = func() *ragel.LiteralMask {
-	terms := []string{
-		"o:0", "o:1", "o:2", "o:3", "o:4", "o:5", "o:6", "o:7", "o:8", "o:9", "o:+",
-		"c:0", "c:1", "c:2", "c:3", "c:4", "c:5", "c:6", "c:7", "c:8", "c:9", "c:+",
-	}
-	spec := make([]ragel.LiteralBit, len(terms))
-	for i, t := range terms {
-		spec[i] = ragel.LiteralBit{Bit: 0, Text: t}
-	}
-	m, err := ragel.CompileLiteralMask(spec)
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
+var fieldWireGateMask = vecplan.RecordTerms()
 
 var (
 	httpPathAttrSplitTokens      = []string{`"; filename=`, `'; filename=`, `";filename=`, `';filename=`, "%22%3b%20filename%3d", "%22%3bfilename%3d"}
@@ -222,14 +146,6 @@ var (
 		return m
 	}()
 )
-
-func outWireGateBits(out ragel.RegionOutput, tr ragel.TrackKind) (uint64, bool) {
-	m, ok := out.Literals(tr).Mask(fieldWireGateMask)
-	if !ok {
-		return 0, false
-	}
-	return m[0], true
-}
 
 // scalarFoldAllowedLeadMask3 is the exact bitmask of UTF-8 lead bytes [0xc0..0xff]
 // that have at least one mapped codepoint in scalarFoldPlan. Any input containing
@@ -887,35 +803,6 @@ func possibleArchive(width int, mask *[4]uint64, unescaped bool) bool {
 	}
 	m := &httpArchiveContainerSpec.MarkerMasks
 	return unescaped || m[0].Possible(mask) && (m[1].Possible(mask) || m[2].Possible(mask))
-}
-
-// The negative proof requires both passive dictionaries on this track.
-// A missing projection falls through to the complete view matcher.
-func possibleWireFactory(out ragel.RegionOutput, tr ragel.TrackKind, n int) bool {
-	if n < 10 || n > 16384 {
-		return false
-	}
-	if cg, ok := outColdGateBits(out, tr); !ok || cg&(1<<cgBitFactoryTail) != 0 {
-		return true
-	}
-	lex, ok := out.Literals(tr).Mask(fieldLexMask)
-	return !ok || lex[0]&(1<<lexObjTmplDanger) != 0
-}
-
-// Only bit 1 is consumed outside the container plan. Every such term
-// starts with an observed expression opener or a backslash escape.
-func possibleWireExpression(out ragel.RegionOutput, tr ragel.TrackKind, n int, m *[4]uint64) bool {
-	if n < 5 || n > 16384 {
-		return false
-	}
-	if maskHas(m, '\\') && maskHas(m, '2') && maskHas(m, '4') && (maskLetter(m, 'x') || maskLetter(m, 'u')) {
-		return true
-	}
-	if !maskHas(m, ':') && !maskHas(m, '.') {
-		return false
-	}
-	lex, ok := out.Literals(tr).Mask(fieldLexMask)
-	return !ok || lex[0]&(1<<lexScalarTmplDanger) != 0
 }
 
 // The caller already excluded ".." and "--". A slash pair, a dotted

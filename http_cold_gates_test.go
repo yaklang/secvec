@@ -123,7 +123,10 @@ func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKin
 		t.Fatalf("missed record on %v for %.60q", tr, s)
 	}
 	v.MaxBytes = 16384
-	union, _ := out.RescanViews().MatchViewMask(v, fieldWireGateMask)
+	union, ok := out.RescanViews().MatchViewMask(v, fieldWireGateMask)
+	if actual, bound := out.Literals(tr).Mask(fieldWireGateMask); !bound || ok && actual != union {
+		t.Fatalf("record terms track=%v known=%t %x != %x", tr, bound, actual, union)
+	}
 	for bit, plan := range []*ragel.LiteralMask{httpWireKeyJavaDanger, httpWireKeyJavaBenign, httpWireKeyDotNetDanger, httpWireKeyDotNetBenign} {
 		hit, _ := out.RescanViews().MatchViewMask(v, plan)
 		if (hit[0] != 0) != (union[0]&(1<<bit) != 0) {
@@ -222,4 +225,33 @@ func TestColdGateLosslessScalarFoldAndJSONAndPath(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// The negative proof requires both passive dictionaries on this track.
+// A missing projection falls through to the complete view matcher.
+func possibleWireFactory(out ragel.RegionOutput, tr ragel.TrackKind, n int) bool {
+	if n < 10 || n > 16384 {
+		return false
+	}
+	if cg, ok := outColdGateBits(out, tr); !ok || cg&(1<<cgBitFactoryTail) != 0 {
+		return true
+	}
+	lex, ok := out.Literals(tr).Mask(fieldLexMask)
+	return !ok || lex[0]&(1<<lexObjTmplDanger) != 0
+}
+
+// Only bit 1 is consumed outside the container plan. Every such term
+// starts with an observed expression opener or a backslash escape.
+func possibleWireExpression(out ragel.RegionOutput, tr ragel.TrackKind, n int, m *[4]uint64) bool {
+	if n < 5 || n > 16384 {
+		return false
+	}
+	if maskHas(m, '\\') && maskHas(m, '2') && maskHas(m, '4') && (maskLetter(m, 'x') || maskLetter(m, 'u')) {
+		return true
+	}
+	if !maskHas(m, ':') && !maskHas(m, '.') {
+		return false
+	}
+	lex, ok := out.Literals(tr).Mask(fieldLexMask)
+	return !ok || lex[0]&(1<<lexScalarTmplDanger) != 0
 }

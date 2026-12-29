@@ -244,29 +244,17 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 	phpCand := n >= 8 && mask[0]&(0x3ff<<'0') != 0 && maskHas(mask, ':') && maskHas(mask, '{') && maskHas(mask, '}') && (phpTop || phpEmb)
 	pickleTextCand := n >= 10 && maskHas(mask, '\n') && (trim.FirstByte == 'c' || trim.FirstByte == '(')
 	viewStateCand := n >= 16 && maskHas(mask, '/') && ((tr == ragel.TrackRaw && mask[1]&(1<<('w'-64)) != 0 && mask[1]&(1<<('E'-64)) != 0 && mask[1]&(1<<('P'-64)|1<<('Y'-64)) != 0) || (tr == ragel.TrackDecoded && maskLetter(mask, 'w') && maskLetter(mask, 'e') && (maskLetter(mask, 'p') || maskLetter(mask, 'y')) && mask[0]&(1<<' '|1<<'<'|1<<'>') == 0))
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
-	}
-	vs := ragel.ViewSpec{Kind: vk, MaxBytes: 16384}
-	var cg uint64
-	var cgOK, cgLoaded bool
-	loadCG := func() {
-		if !cgLoaded {
-			cgLoaded = true
-			cgM, okM := lits.Mask(fieldColdGateMask)
-			cg, cgOK = cgM[0], okM
-		}
-	}
+	cold, cgOK := lits.Mask(fieldColdGateMask)
+	cg := cold[0]
 	// PHP O:/C: (top-level or embedded) always requires an ObserveMasks cgBitPHPObj prefix;
 	// only lowercase top-level `a:<n>:{...}` arrays bypass cgBitPHPObj.
 	if phpCand && (phpEmb || trim.FirstByte != 'a') {
-		loadCG()
-		phpCand = (cgOK && cg&(1<<cgBitPHPObj) != 0) || (!cgOK && n <= 16384 && func() bool { m, ok := out.RescanViews().MatchViewMask(vs, httpWirePHPObjMask); return ok && m[0] != 0 }())
+
+		phpCand = cgOK && cg&(1<<cgBitPHPObj) != 0
 	}
 	if viewStateCand {
-		loadCG()
-		viewStateCand = (cgOK && cg&(1<<cgBitViewState) != 0) || (!cgOK && n <= 16384 && func() bool { m, ok := out.RescanViews().MatchViewMask(vs, httpWireViewStateMask); return ok && m[0] != 0 }())
+
+		viewStateCand = cgOK && cg&(1<<cgBitViewState) != 0
 	}
 	nonAuthObs := obs.classical(n, trim, mask, abs|checkAuthority)
 	runtimeCand := mayHaveRuntimeFactory(*mask, n)
@@ -278,8 +266,6 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 				if wgM[0]&(1<<wfGateJavaDanger) != 0 {
 					return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "java_json_polymorphic_tuple_gadget", serialized: SerializedJavaJSONPoly, serialState: serialStateConfirmedThreat, isThreat: true}, true, false, true
 				}
-			} else if m1, ok1 := out.RescanViews().MatchViewMask(vs, httpWireKeyJavaDanger); ok1 && (m1[0]|m1[1]) != 0 {
-				return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "java_json_polymorphic_tuple_gadget", serialized: SerializedJavaJSONPoly, serialState: serialStateConfirmedThreat, isThreat: true}, true, false, true
 			}
 		}
 		if allowSSRF && mayAuthDiff && abs&checkAuthority == 0 && obs.classical(n, trim, mask, abs) {
@@ -290,7 +276,6 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 		}
 		return classicalInspectMatch{}, false, false, true
 	}
-	loadCG()
 	wgM, wgOK := lits.Mask(fieldWireGateMask)
 	wg := wgM[0]
 	wgFull := wgOK && n <= 16384
@@ -306,21 +291,14 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 		if !wOK {
 			return classicalInspectMatch{}, false, false, true
 		}
-	} else if checkAuth && (!wgFull || obs.classical(n, trim, mask, abs)) {
+	} else if checkAuth {
 		if auth, okA := out.RescanViews().EvalAuthorityDiff(tr, httpWireFormatPlan); okA {
 			wf.Authority = auth
 		}
 	}
-	// Polymorphic fields otherwise read the same complete view for several
-	// independent dictionaries. Evaluate the unified fieldWireGateMask at most
-	// once per view and reuse all 8 bits (Java/DotNet danger+benign, YAML/Expr,
-	// Proto/Factory) without redundant per-family MatchViewMask fallbacks.
+	// The subscriber and the record decision must refer to the same
+	// physical track. The record evidence budget is independent of AC size.
 	keyBits, keyKnown := wg, wgFull
-	if !keyKnown && n <= 16384 && (keyCand || embedPolyCand) {
-		if bits, ok := out.RescanViews().MatchViewMask(vs, fieldWireGateMask); ok {
-			keyBits, keyKnown = bits[0], true
-		}
-	}
 	if keyCand {
 		if keyKnown {
 			if key&bindingDollar != 0 {
@@ -344,19 +322,11 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 			if embedPolyCand && maskHas(mask, '$') && keyBits&(1<<wfGateDotNetDanger) != 0 {
 				return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "dotnet_json_net_type_gadget", serialized: SerializedDotNet, serialState: serialStateConfirmedThreat, isThreat: true}, true, false, true
 			}
-		} else if n <= 16384 {
-			if m1, ok1 := out.RescanViews().MatchViewMask(vs, httpWireKeyJavaDanger); ok1 && (m1[0]|m1[1]) != 0 {
-				return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "java_json_polymorphic_tuple_gadget", serialized: SerializedJavaJSONPoly, serialState: serialStateConfirmedThreat, isThreat: true}, true, false, true
-			}
 		}
 	}
 	if maskHas(mask, '{') && (mask[0]&(1<<'$'|1<<'#') != 0 || mask[1]&(1<<('\\'-64)) != 0) {
 		if keyKnown {
 			if keyBits&(1<<wfGateYAMLExpr1) != 0 {
-				wf.MaskHits[wfSlotYAMLExpr][0] |= 2
-			}
-		} else if n <= 16384 && possibleWireExpression(out, tr, n, mask) {
-			if m1, ok1 := out.RescanViews().MatchViewMask(vs, httpWireExprMask); ok1 && m1[0]&2 != 0 {
 				wf.MaskHits[wfSlotYAMLExpr][0] |= 2
 			}
 		}
@@ -368,11 +338,6 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 			}
 			if keyBits&(1<<wfGateProto1) != 0 {
 				wf.MaskHits[wfSlotProtoFactory][0] |= 2
-			}
-		} else if n <= 16384 && possibleWireFactory(out, tr, n) {
-			if m1, ok1 := out.RescanViews().MatchViewMask(vs, httpWireProtoFactoryMask); ok1 && (m1[0]|m1[1]) != 0 {
-				wf.MaskHits[wfSlotProtoFactory][0] |= m1[0]
-				wf.MaskHits[wfSlotProtoFactory][1] |= m1[1]
 			}
 		}
 	}
