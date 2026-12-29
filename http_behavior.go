@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // HTTPBehavior identifies a combination of syntax on a single field and
@@ -1719,14 +1720,7 @@ func (w *HTTPRegionWorkspace) fieldBehaviorOutput(out ragel.RegionOutput, st *ra
 				outTailEdgeBits(out, tr)&tailEdgeScriptClose != 0
 		case questionComparison:
 			if mask[0]&(1<<'\''|1<<'"') != 0 && mask[0]&(1<<'=') != 0 {
-				yes = (acts.Chain(tr, e.ids.sqlQuoteTaut).Unfenced > 0 && (ragel.SpanRelationQuery{
-					Kind:   ragel.SpanRelDigitEqBound,
-					ChainA: e.ids.sqlQuoteTaut,
-				}).EvalOn(out, tr).Matched) ||
-					(acts.Chain(tr, e.ids.sqlBareTaut).Unfenced > 0 && (ragel.SpanRelationQuery{
-						Kind:   ragel.SpanRelDigitEqBound,
-						ChainA: e.ids.sqlBareTaut,
-					}).EvalOn(out, tr).Matched)
+				yes = vecplan.ComparisonBounded(acts, tr, e.ids.sqlQuoteTaut) || vecplan.ComparisonBounded(acts, tr, e.ids.sqlBareTaut)
 			}
 		case questionSQL:
 			yes = w.confirmSQLRelationOutput(out, acts, st, e, tr, loc, fieldName, meta)

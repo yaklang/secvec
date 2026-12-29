@@ -1291,6 +1291,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		panic(err)
 	}
 	registerProjectionDocuments(b, &m.spec.flags)
+	vecplan.DeclareComparisonEdges(b, ids.sqlQuoteTaut, ids.sqlBareTaut)
 
 }
 
