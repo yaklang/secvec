@@ -23,7 +23,11 @@ const (
 	formElement
 	formAttribute
 	formLines
-	formHex
+	formWordCall
+	formCallEnd
+	formPrototype
+	formCtor
+	formProperty
 )
 const headLines = 1 << 24
 
@@ -51,24 +55,31 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 	}
 	scope := ragel.LanguageScope{Begin: [4]uint64{1 << '<'}}
 	scope.End[0] = 1<<33 - 1 | 1<<'>' | 1<<'/'
-	s := ragel.LanguageSpec{After: recordContinuations(), Records: encodedRecords(), Scope: &scope, Radix: compactHeader(), Span: addressSpan(), Prefix: transportPrefixes(), Terms: containerMask, MaxStates: 1024, Forms: []string{
-		"[oOcC]:[+]?[0-9]{1,5}:\"",
-		tupleLanguage,
-		"<" + name,
-		"=[\\x00- ]*['\"]" + name,
-		"[cCi]" + arg + arg,
-		"[aA][cC][ \\t]*[eE][dD][ \\t]*00[ \\t]*05",
-	}, Views: []ragel.LanguageView{
-		{Escape: octets},
-		{Parent: spellingSingle, Escape: octets},
-		{DropOpen: "<!--", DropClose: "-->"},
-		{Parent: spellingSingle, DropOpen: "<!--", DropClose: "-->"},
-		{Parent: spellingDouble, DropOpen: "<!--", DropClose: "-->"},
-		{Percent: percent},
-		{Omit: omit},
-		{Percent: form},
-		{Parent: spellingForm, Omit: omit},
-	}}
+	records := encodedRecords()
+	s := ragel.LanguageSpec{
+		WordStart: formWordCall, Orders: []ragel.FormOrder{{First: formWordCall, Last: formCallEnd, Coincident: true}},
+		Octets: octetSeries(records.Decode), After: recordContinuations(), Records: records, Scope: &scope, Radix: compactHeader(), Span: addressSpan(), Prefix: transportPrefixes(), Terms: containerMask, MaxStates: 1024, Forms: []string{
+			"[oOcC]:[+]?[0-9]{1,5}:\"",
+			tupleLanguage,
+			"<" + name,
+			"=[\\x00- ]*['\"]" + name,
+			"[cCi]" + arg + arg,
+			"[cC]" + arg + arg + "(?:[pg][0-9]|[qh].|[rj](?s:.{4})|S['\"]|[()VILFNcRt012.P])",
+			"[Rob]",
+			"\"__proto__\"",
+			"\"constructor\"",
+			"\"prototype\"",
+		}, Views: []ragel.LanguageView{
+			{Escape: octets},
+			{Parent: spellingSingle, Escape: octets},
+			{DropOpen: "<!--", DropClose: "-->"},
+			{Parent: spellingSingle, DropOpen: "<!--", DropClose: "-->"},
+			{Parent: spellingDouble, DropOpen: "<!--", DropClose: "-->"},
+			{Percent: percent},
+			{Omit: omit},
+			{Percent: form},
+			{Parent: spellingForm, Omit: omit},
+		}}
 	// Store only class intersections for adjacent header bytes. A
 	// matching first octet in the middle of a record is insufficient.
 	for i, pair := range [][2]byte{{0xac, 0xed}, {0x80, 1}, {0x80, 2}, {0x80, 3}, {0x80, 4}, {0x80, 5}, {4, 8}, {0, 1}, {0xff, 1}, {'c', 0}, {'c', 1}, {'c', 2}, {'H', 2}, {'M', 't'}, {0x1f, 0x8b}} {
@@ -122,7 +133,7 @@ func (c ContainerFacts) escapedText(a ragel.FlowActions, tr ragel.TrackKind) boo
 		}
 	}
 	has := func(i int) bool { return f.Terms[0]&(1<<i) != 0 }
-	if has(conType) || has(conPrototype) || has(conConstructor) && has(conProperty) || has(conFactory) || f.Forms&formPHP != 0 || has(conExternal) && has(conSerial) || f.Forms&formHex != 0 {
+	if has(conType) || has(conPrototype) || has(conConstructor) && has(conProperty) || has(conFactory) || f.Forms&formPHP != 0 || has(conExternal) && has(conSerial) || f.HexRun {
 		return true
 	}
 	if has(conYAML) && (f.Has('.') || has(conRuby) || has(conYAMLBinding) || has(conScriptType)) {

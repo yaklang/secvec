@@ -15,7 +15,25 @@ func recordContinuations() []ragel.AfterTerm {
 	if err != nil {
 		panic(err)
 	}
-	return []ragel.AfterTerm{{Trigger: 1 << conDoc, Limit: 4096, First: true, Form: decl}}
+	const label = "[a-zA-Z0-9_$]+"
+	const cls = label + "(?:[./]" + label + "){2,}"
+	const key = ws + ":" + ws + "\""
+	build := func(seq ...string) *ragel.ASCIIClassifier {
+		m, e := ragel.CompileASCIIClassifier(seq, 256)
+		if e != nil {
+			panic(e)
+		}
+		return m
+	}
+	typed := build(key + cls + "\"")
+	return []ragel.AfterTerm{
+		{Trigger: 1 << conDoc, Limit: 4096, First: true, Form: decl},
+		{Trigger: 1 << conType, Offset: 2, Form: typed, OnMatch: typeQualified, RequireAny: 1 << conTypeNames},
+		{Trigger: 1 << conType, Offset: 4, Form: build(key + "(?:\\[L?" + cls + ";?|L" + cls + ";)\"")},
+		{Trigger: 1 << conAssembly, Offset: 5, Form: build(key + "[^\"]+[.][^\"]*,[^\"]*\"")},
+		{Trigger: 1 << conYAML, Offset: 6, Form: build(cls), RequireAny: 1<<conTypeNames | 1<<conScriptType},
+		{Trigger: 1 << conTypeAttribute, Offset: 7, Form: build(ws + "(?:'" + cls + "'|\"" + cls + "\")"), RequireAny: 1 << conTypeNames},
+	}
 }
 
 type MarkupEvidence struct {

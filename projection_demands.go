@@ -93,7 +93,13 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 		return true
 	}
 	if c.Binary() {
-		return true
+		x, bound := vecplan.DirectRecord(a, tr, false)
+		if !bound {
+			return true
+		}
+		if x != vecplan.NoRecord {
+			return w.record(tr, x)
+		}
 	}
 	if n >= 28 && (c.Compiler() || trim.TrailWS == 0 && trim.LastByte == 'B' && t.possible(projectionFooter)) {
 		return true
@@ -101,8 +107,22 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 	hex := streamMarkerPossible(*m) && (!simpleMarkerWindow(*m) || n >= 8 && t.possible(projectionHexVersion))
 	plan, _ := classicalFacts(*m, n, true, absent, hex)
 	if plan&checkStructure != 0 {
+		if x, ready := c.OctetRecord(a, tr, trim); ready {
+			if x != vecplan.NoRecord {
+				return w.record(tr, x)
+			}
+			plan &^= checkStructure
+		}
+	}
+	if plan&checkStructure != 0 {
 		if c.Text(a, tr, m, absent&checkStructure == 0, mayHaveQuoteEscapedStructure(*m)) {
-			return true
+			kind, ready := c.TextRecord(a, tr, absent&checkStructure == 0)
+			if !ready {
+				return true
+			}
+			if kind != vecplan.NoRecord {
+				return w.record(tr, kind)
+			}
 		}
 		plan &^= checkStructure
 	}
@@ -121,7 +141,16 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 			}
 		}
 	}
-	if !c.Expression(a, tr) {
+	if plan&checkExpression != 0 {
+		if c.Expression(a, tr) {
+			positive, known := c.ExpressionRecord(a, tr)
+			if !known {
+				return true
+			}
+			if positive {
+				return w.commitClass(tr, classicalInspectMatch{family: ClassSSTI, isThreat: true})
+			}
+		}
 		plan &^= checkExpression
 	}
 	if plan&checkMarkupAuth != 0 {

@@ -21,6 +21,9 @@ const (
 	textPython
 	binaryRuby
 	moduleRuby
+	binaryClass
+	binaryMap
+	binaryLayout
 )
 const (
 	lexJava = iota
@@ -33,6 +36,9 @@ const (
 	lexReduce
 	lexClass
 	lexReference
+	lexNamespace
+	lexRPC
+	lexRPCType
 )
 const (
 	shapeGlobal = 1 << iota
@@ -57,6 +63,9 @@ func encodedRecords() *ragel.RadixRecords {
 	add(lexRuby, RubyLoadNames()...)
 	add(lexRubyField, RubyLoadKeys()...)
 	add(lexFactory, EncodedClassNames()...)
+	add(lexNamespace, "com.", "org.", "java.", "javax.", "jakarta.", "sun.")
+	add(lexRPC, "hessian")
+	add(lexRPCType, "gadget")
 	add(lexReduce, "R", "\x81", "\x92")
 	add(lexClass, "gem::")
 	add(lexReference, "os\nsystem", "posix\nsystem", "subprocess", "builtins", "__builtin__")
@@ -77,7 +86,7 @@ func encodedRecords() *ragel.RadixRecords {
 	if err != nil {
 		panic(err)
 	}
-	code, err := ragel.CompileBinaryLexicon(ragel.BinarySpec{Operands: stackOperands(), Terms: terms, Forms: forms, Prefixes: [][]string{
+	code, err := ragel.CompileBinaryLexicon(ragel.BinarySpec{Layout: objectLayout(), Operands: stackOperands(), Terms: terms, Forms: forms, Prefixes: [][]string{
 		{"\xac", "\xed", "\x00", "\x05", "pqrstuvwxyz{|}~"},
 		{"\x00", "\x01", "\x00", "\x00", "\x00", "\xff", "\xff", "\xff", "\xff", "\x01"},
 		{"\xff", "\x01", "\x0f\x16"},
@@ -85,11 +94,14 @@ func encodedRecords() *ragel.RadixRecords {
 		{"ci("},
 		{"\x04", "\x08", "ouUCemM{[\"i:ITF0"},
 		{"\x04", "\x08", "m"},
+		{"cH", "\x00\x01\x02", "\x00\x0c"},
+		{"M", "t", "\x00"},
+		{"\xac", "\xed", "\x00", "\x05"},
 	}})
 	if err != nil {
 		panic(err)
 	}
-	d := &ragel.RadixRecords{Views: 1<<spellingSource | 1<<spellingPercent, Records: 3, MaxEncoded: 5462, MaxExpanded: 8192, Gzip: true, Zlib: true, Decode: code}
+	d := &ragel.RadixRecords{Direct: 0x3f7fff, MaxDirect: 16384, Views: 1<<spellingSource | 1<<spellingPercent, Records: 3, MaxEncoded: 5462, MaxExpanded: 8192, Gzip: true, Zlib: true, Decode: code}
 	d.Widths = [64]uint8{24, 0, 0, 7, 6, 5, 4, 3}
 	for _, c := range []byte(" \r\n\t") {
 		d.Ignore[c>>6] |= 1 << (c & 63)
@@ -103,6 +115,9 @@ func classifyBinary(f ragel.BinaryFacts, outer bool) RecordKind {
 	}
 	m := f.Terms[0]
 	has := func(bit int) bool { return m&(1<<bit) != 0 }
+	if f.Prefix&(binaryClass|binaryMap) != 0 && (has(lexNamespace) && (has(lexJava) || has(lexMap)) || has(lexRPC) && has(lexRPCType)) {
+		return JavaRecord
+	}
 	if f.Prefix&binaryJava != 0 && (has(lexJava) || has(lexURL) && has(lexMap)) {
 		return JavaRecord
 	}
@@ -196,4 +211,54 @@ func stackOperands() *ragel.OperandSpec {
 			{Bytes: "Rob\x81\x92", Kind: ragel.OperandInvoke}, {Bytes: ".", Kind: ragel.OperandStop},
 		},
 	}
+}
+
+func DirectRecord(a ragel.FlowActions, tr ragel.TrackKind, percent bool) (RecordKind, bool) {
+	view := spellingSource
+	if percent {
+		view = spellingPercent
+	}
+	r, present, known := a.DirectRecord(tr, view)
+	if !known || !present {
+		return NoRecord, known
+	}
+	if x := classifyBinary(r.Expanded, false); x != NoRecord {
+		return x, true
+	}
+	if x := classifyBinary(r.Decoded, false); x != NoRecord {
+		return x, true
+	}
+	return NoRecord, r.Status&ragel.Overflow == 0
+}
+
+func octetSeries(lex *ragel.BinaryLexicon) *ragel.OctetSeries {
+	tail, e := ragel.CompileASCIIClassifier([]string{"(?s:sr....)"}, 16)
+	if e != nil {
+		panic(e)
+	}
+	return &ragel.OctetSeries{Prefix: "\xac\xed\x00\x05", Spaces: [4]uint64{1<<' ' | 1<<'\t'}, Search: 1024, Limit: 256, Views: 1<<spellingSource | 1<<spellingSingle | 1<<spellingDouble, Lexicon: lex, Tail: tail}
+}
+
+func (c ContainerFacts) OctetRecord(a ragel.FlowActions, tr ragel.TrackKind, trim *ragel.TrackTrimStats) (RecordKind, bool) {
+	if c.has(conLatinHeader) {
+		return JavaRecord, true
+	}
+	if !c.hex {
+		return NoRecord, false
+	}
+	row, known := a.Octets(tr, spellingSource)
+	if !known {
+		return NoRecord, false
+	}
+	f := row.Decoded
+	if f.Bytes == 4 {
+		n := row.End - row.Start
+		if row.Tail != 0 || trim.TrimLen == n || trim.TrimLen <= n+2 && trim.FirstByte == '"' && trim.LastByte == '"' {
+			return JavaRecord, true
+		}
+	}
+	if f.Prefix&binaryJava != 0 && (row.Gaps || classifyBinary(f, false) == JavaRecord || !completeObject(f)) {
+		return JavaRecord, true
+	}
+	return NoRecord, true
 }

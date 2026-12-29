@@ -8,8 +8,8 @@ import "github.com/yaklang/minirehs/ragel"
 type ContainerPlan struct {
 	callable ragel.FlagID
 
-	shape, escape, php, links                       ragel.FlagID
-	tuple, dotted, terminal, line, magic, hex, attr ragel.FlagID
+	shape, escape, php, links                  ragel.FlagID
+	tuple, dotted, terminal, line, magic, attr ragel.FlagID
 }
 
 const (
@@ -66,6 +66,15 @@ const (
 	conSchemeFour
 	conSchemeFive
 	conSchemeSix
+	conLatinHeader
+	conAssembly
+	conFramework
+	conXStream
+	conTypeAttribute
+	conScripting
+	conContainerField
+	conEscapedConcat
+	conAllowedPair
 )
 
 var containerMask = func() *ragel.LiteralMask {
@@ -101,6 +110,13 @@ var containerMask = func() *ragel.LiteralMask {
 	add(conSerial, "ro0ab")
 	add(conExternal, "@deserialize:")
 	add(conClass, "class")
+	add(conTypeAttribute, "class=", "type=")
+	add(conScripting, "python/object", "python/name", "python/module")
+	add(conFramework, CLRStreamNames()...)
+	add(conAssembly, "\"$type\"", "\"__type\"")
+	add(conXStream, "<dynamic-proxy", "<event-handler")
+	add(conContainerField, "<bean")
+	add(conEscapedConcat, "\\_", "\\#", "\\x", "\\u00")
 	add(conCompiler, "__halt_compiler")
 	add(conScheme, "://")
 	add(conPercentScheme, "%3a%2f%2f")
@@ -108,6 +124,10 @@ var containerMask = func() *ragel.LiteralMask {
 
 	add(conDTDExternal, "system", "public")
 	add(conEntity, "<!entity")
+	add(conLatinHeader, "\xc2\xac\xc3\xad\x00\x05")
+	for _, pair := range stackOperands().Pairs {
+		add(conAllowedPair, "c"+pair[0]+"\n"+pair[1]+"\n")
+	}
 	add(conDoc, "<!doctype")
 	add(conCatalog, "-//w3c//", "-//apple//", "-//sun microsystems//", "-//apache", "-//oasis//", "-//hibernate//", "-//mybatis.org//", "-//spring//", "-//jboss//", "-//ietf//", "-//wapforum//", "-//netscape//", "-//freedesktop//")
 	add(conCatalogDomain, "w3.org/", "apple.com/", "java.sun.com/", "oracle.com/", "apache.org/", "oasis-open.org/", "hibernate.org/", "mybatis.org/", "springframework.org/", "jboss.org/", "freedesktop.org/")
@@ -138,7 +158,7 @@ var containerMask = func() *ragel.LiteralMask {
 // small regular languages in the same transition stream.
 func RegisterContainers(b *ragel.Builder) ContainerPlan {
 
-	c := ContainerPlan{tuple: b.ObservationFlag(), dotted: b.ObservationFlag(), terminal: b.ObservationFlag(), line: b.ObservationFlag(), magic: b.ObservationFlag(), hex: b.ObservationFlag(), attr: b.ObservationFlag()}
+	c := ContainerPlan{tuple: b.ObservationFlag(), dotted: b.ObservationFlag(), terminal: b.ObservationFlag(), line: b.ObservationFlag(), magic: b.ObservationFlag(), attr: b.ObservationFlag()}
 	c.registerLanguages(b)
 	c.registerBinary(b)
 
@@ -160,7 +180,7 @@ func (c ContainerPlan) Read(acts ragel.ActionFacts, t ragel.TrackKind, a ragel.F
 	if !ok || !acts.Available(t) {
 		return ContainerFacts{}, false
 	}
-	return ContainerFacts{src.Scoped[0]&(1<<conTypeNames) != 0, acts.Flag(t, c.callable), encodedSpan(src), pendingIdentity(src.Radix), acts.Flag(t, c.shape), acts.Flag(t, c.escape), acts.Flag(t, c.php), acts.Flag(t, c.links), m[0], acts.Flag(t, c.tuple), acts.Flag(t, c.dotted), acts.Flag(t, c.terminal), acts.Flag(t, c.line), acts.Flag(t, c.magic), acts.Flag(t, c.hex), acts.Flag(t, c.attr)}, true
+	return ContainerFacts{src.Scoped[0]&(1<<conTypeNames) != 0, acts.Flag(t, c.callable), encodedSpan(src), pendingIdentity(src.Radix), acts.Flag(t, c.shape), acts.Flag(t, c.escape), acts.Flag(t, c.php), acts.Flag(t, c.links), m[0], acts.Flag(t, c.tuple), acts.Flag(t, c.dotted), acts.Flag(t, c.terminal), acts.Flag(t, c.line), acts.Flag(t, c.magic), src.HexRun, acts.Flag(t, c.attr)}, true
 }
 
 func (f ContainerFacts) has(i int) bool { return f.terms&(1<<i) != 0 }
@@ -273,29 +293,6 @@ func (c ContainerPlan) registerBinary(b *ragel.Builder) {
 		for _, k := range []ragel.DFAState{word, cr} {
 			d.OnByte(k, '\r', cr)
 			d.OnByte(k, '\n', lf, ragel.EffectSetFlag(c.line))
-		}
-	})
-	// A text stream may separate octets with horizontal whitespace,
-	// but cannot split either hex digit from its partner.
-	b.DefineParallelDFA("shape_hex_header", true, func(d *ragel.ParallelDFABuilder) {
-		s := d.Start()
-		first := d.NewState("a")
-		d.OnSet(s, "aA", first)
-		d.OnDefault(s, s)
-		prev := first
-		for i, cases := range []string{"cC", "eE", "dD", "0", "0", "0", "5"} {
-			d.OnSet(prev, "aA", first)
-			d.OnDefault(prev, s)
-			if i&1 == 1 {
-				d.OnSet(prev, " \t", prev)
-			}
-			if i == 6 {
-				d.OnSet(prev, cases, s, ragel.EffectSetFlag(c.hex))
-				break
-			}
-			next := d.NewState("")
-			d.OnSet(prev, cases, next)
-			prev = next
 		}
 	})
 }
