@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"slices"
 	"testing"
+
+	"github.com/yaklang/secvec/internal/asciispan"
 )
 
 func TestOperandSpanParity(t *testing.T) {
@@ -55,6 +57,14 @@ func TestOperandSpanParity(t *testing.T) {
 func TestSegmentSpanClassUnion(t *testing.T) {
 	r := rand.New(rand.NewSource(3823))
 	for _, stop := range []segmentFlags{segmentPlainStop, segmentQuoteStop, segmentLineStop, segmentBlockStop, segmentLongPlainStop, segmentLongQuoteStop} {
+		var table [256]uint16
+		for i, b := range segmentByte {
+			table[i] = uint16(b)
+			if b&stop != 0 {
+				table[i] |= asciispan.Stop
+			}
+		}
+		classifier := asciispan.New(table)
 		for j := 0; j < 2048; j++ {
 			var data [256]byte
 			r.Read(data[:])
@@ -69,7 +79,8 @@ func TestSegmentSpanClassUnion(t *testing.T) {
 				wf |= segmentByte[data[want]]
 				want++
 			}
-			n, f := skipSegmentBytes(data[:], start, stop, segmentInspected)
+			i, seen := classifier.Scan(data[start:])
+			n, f := i+start, segmentInspected|segmentFlags(seen)
 			if n != want || f != wf {
 				t.Fatalf("mode=%d j=%d got=(%d,%x) want=(%d,%x)", stop, j, n, f, want, wf)
 			}

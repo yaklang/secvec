@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestShortSegmentByteCoverage(t *testing.T) {
@@ -14,8 +15,17 @@ func TestShortSegmentByteCoverage(t *testing.T) {
 		for c := 0; c < 256; c++ {
 			b := append([]byte(prefix), byte(c))
 			b = append(b, "0123*/\n"...)
-			fence, _, _, got := fastInspectShortSegment(b)
-			if fence {
+			short := vecplan.SectionLayout().Append(b, defaultTargetSegmentBytes, nil)
+			independent := vecplan.Payload(b).Raw.Surface
+			flags, ok := short.CompactFlags()
+			if short.Marked != independent.Marked || ok == independent.Marked {
+				t.Fatalf("marker state for prefix %q byte %x", prefix, c)
+			}
+			got := segmentFlags(flags)
+			if ok {
+				got |= segmentInspected
+			}
+			if independent.Marked {
 				if got != 0 || got.wholeReadings(len(b)) != ragel.AllFieldEncodings {
 					t.Fatal("partial inspection restricted candidates", prefix, c)
 				}
