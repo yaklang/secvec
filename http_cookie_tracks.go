@@ -62,7 +62,7 @@ func cookiePairOutput(out ragel.RegionOutput, step *fielddecision.FieldStep, fx 
 			return 0
 		}
 		var ok bool
-		dEnv, ok = out.Envelope(ragel.TrackDecoded)
+		dEnv, ok = out.Facts().Envelope(ragel.TrackDecoded)
 		if !ok || dEnv.LastByte == '#' || cookieDocumentPending(out, ragel.TrackDecoded, decoded, &dEnv) {
 			return 0
 		}

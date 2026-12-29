@@ -87,7 +87,7 @@ func scopedDirectiveOutput(out ragel.RegionOutput, st *ragel.StreamStats, e *pay
 				if start >= 0 && end > start && end <= n {
 					return directiveSpan{start, end}, tr
 				}
-			} else if lo, hi, ok := out.NormRawRange(start, end); ok && lo >= 0 && hi > lo && hi <= n {
+			} else if lo, hi, ok := out.Facts().NormRawRange(start, end); ok && lo >= 0 && hi > lo && hi <= n {
 				return directiveSpan{lo, hi}, tr
 			}
 		}

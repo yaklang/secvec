@@ -572,7 +572,7 @@ func (w *HTTPRegionWorkspace) commitZeroSignalValue(index, rawLen int, shape uin
 			if st != nil {
 				w.observeNeutralWindow(st.SyntaxWindow)
 			} else if out != nil {
-				if win, ok := out.Window(); ok {
+				if win, ok := out.Meta().Window(); ok {
 					w.observeNeutralWindow(win)
 				}
 			}
@@ -1078,7 +1078,7 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 		if st.NormTrim.LastByte == '#' {
 			return 0, 0, false
 		}
-		if out.Length(ragel.TrackDecoded) != st.NormLen {
+		if out.Meta().Length(ragel.TrackDecoded) != st.NormLen {
 			return 0, 0, false
 		}
 		if f.loc == LocCookie && st.URLEncBytes == 0 && st.QueryPlusDecoded {
@@ -1204,7 +1204,7 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 		return 0, 0, false
 	}
 
-	if mayWord && out.ZeroDecisionEffects() && n >= 5 && n <= 4096 && st.B64Len == 0 &&
+	if mayWord && out.Meta().ZeroDecisionEffects && n >= 5 && n <= 4096 && st.B64Len == 0 &&
 		!(st.Spaces > 0 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9') &&
 		(st.RawByteMask[2]|st.RawByteMask[3]) == 0 &&
 		!st.HasAnyActiveByte(false, &maskRegexRuleCand) && !st.HasAnyActiveByte(false, &maskCfgLogCand) &&
@@ -1262,7 +1262,7 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 			return 0, 0, false
 		}
 		if !hasNorm || !knownPercentLayer(st, w.decodeLimit(), acts) {
-			if gm, hit := evaluateGhostNarrowing(out.Narrowing(), false, true); hit || gm != (ghostBitsMatch{}) {
+			if gm, hit := evaluateGhostNarrowing(out.Facts().Narrowing(), false, true); hit || gm != (ghostBitsMatch{}) {
 				return 0, 0, false
 			}
 		}
@@ -1444,7 +1444,7 @@ func isCleanCookiePostC99URLOutput(out ragel.RegionOutput, width int, meta *http
 	if isCleanSingleLayerCookieURLOutput(width, meta.layers, out, st) {
 		return true
 	}
-	return out.ZeroDecisionEffects() && st.Backslashes == 0 && st.BytesTotal == width &&
+	return out.Meta().ZeroDecisionEffects && st.Backslashes == 0 && st.BytesTotal == width &&
 		st.NestedLayers <= 2 && meta.layers <= 2 &&
 		st.HexUniEsc == 0 && st.HTMLEntCount == 0 && st.CommentHits == 0 &&
 		!maskHas(&st.NormByteMask, '%')
@@ -1529,7 +1529,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 	if lexRaw&(1<<lexUploadConfig) != 0 || (hasNorm && lexView&(1<<lexUploadConfig) != 0) {
 		return false
 	}
-	zeroEff := out.ZeroDecisionEffects()
+	zeroEff := out.Meta().ZeroDecisionEffects
 	if zeroEff && w.canSkipZeroSignalObfuscationOutput(index, out, st, acts, f, meta, true) {
 		return true
 	}

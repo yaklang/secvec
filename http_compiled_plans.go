@@ -337,7 +337,7 @@ func outAnchorBits(acts ragel.ActionFacts, tr ragel.TrackKind) uint64 {
 }
 
 func outTailEdgeBits(out ragel.RegionOutput, tr ragel.TrackKind) uint64 {
-	e, ok := out.EvalEdges(tr, fieldTailEdges)
+	e, ok := out.RescanViews().EvalEdges(tr, fieldTailEdges)
 	if !ok {
 		return 0
 	}
@@ -1114,7 +1114,7 @@ func outIsCleanEmail(out ragel.RegionOutput, tr ragel.TrackKind, vm *[4]uint64) 
 	if tr == ragel.TrackDecoded {
 		vk = ragel.ViewDecoded
 	}
-	cls, ok := out.ClassifyView(ragel.ViewSpec{Kind: vk}, addressForms)
+	cls, ok := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: vk}, addressForms)
 	return ok && cls == 1
 }
 
@@ -1141,7 +1141,7 @@ func outIsCleanHeaderRole(out ragel.RegionOutput, st *ragel.StreamStats, acts ra
 	switch role {
 	case roleHeaderUA:
 		if st.RawTrim.FirstByte == 'M' && st.BytesTotal >= 12 {
-			cls, ok := out.ClassifyView(ragel.ViewSpec{Kind: ragel.ViewRaw}, productForms)
+			cls, ok := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: ragel.ViewRaw}, productForms)
 			return ok && cls == 1, false, false
 		}
 		return false, false, false
@@ -1173,7 +1173,7 @@ func outIsCleanHeaderRole(out ragel.RegionOutput, st *ragel.StreamStats, acts ra
 			return true, false, true
 		}
 		if st.RawTrim.FirstByte == '"' && st.RawTrim.LastByte == '"' {
-			cls, ok := out.ClassifyView(ragel.ViewSpec{Kind: ragel.ViewRaw}, hintForms)
+			cls, ok := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: ragel.ViewRaw}, hintForms)
 			return ok && cls == 1, false, false
 		}
 		return false, false, false
@@ -1366,12 +1366,12 @@ var httpUploadExcerptMask = func() *ragel.LiteralMask {
 
 func outEvalWebConfigOrUploadExcerpt(out ragel.RegionOutput, vs ragel.ViewSpec, mask *[4]uint64) HTTPBehavior {
 	if mask == nil || (maskHas(mask, '<') && maskLetter(mask, 'c') && maskLetter(mask, 'e')) {
-		if m, ok := out.MatchViewMask(vs, httpWebConfigMask); ok && m[0]&(1<<0) != 0 && m[0]&(1<<1) != 0 && m[0]&(1<<2) != 0 {
+		if m, ok := out.RescanViews().MatchViewMask(vs, httpWebConfigMask); ok && m[0]&(1<<0) != 0 && m[0]&(1<<1) != 0 && m[0]&(1<<2) != 0 {
 			return HTTPBehaviorFileUpload
 		}
 	}
 	if mask == nil || ((maskHas(mask, '=') || maskHas(mask, ':') || maskHas(mask, '/')) && (maskHas(mask, '.') || maskHas(mask, '/') || maskHas(mask, '\n')) && (maskLetter(mask, 'f') || maskLetter(mask, 'd') || maskLetter(mask, 'b') || maskLetter(mask, 'p') || maskLetter(mask, 'x') || maskLetter(mask, 'm') || maskLetter(mask, 'c'))) {
-		if m, ok := out.MatchViewMask(vs, httpUploadExcerptMask); ok && ((m[0]&(1<<0|1<<1) != 0 && m[0]&(1<<2|1<<3) != 0) || (m[0]&(1<<4) != 0 && m[0]&(1<<2) != 0)) {
+		if m, ok := out.RescanViews().MatchViewMask(vs, httpUploadExcerptMask); ok && ((m[0]&(1<<0|1<<1) != 0 && m[0]&(1<<2|1<<3) != 0) || (m[0]&(1<<4) != 0 && m[0]&(1<<2) != 0)) {
 			return HTTPBehaviorFileUpload
 		}
 	}
@@ -1396,7 +1396,7 @@ func outHasResourcePath(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64
 	if tr == ragel.TrackDecoded {
 		vk = ragel.ViewDecoded
 	}
-	bits, _, _, ok := out.PrefixView(ragel.ViewSpec{Kind: vk, MaxBytes: 576}, httpResPathPrefixClass)
+	bits, _, _, ok := out.RescanViews().PrefixView(ragel.ViewSpec{Kind: vk, MaxBytes: 576}, httpResPathPrefixClass)
 	return ok && bits != 0
 }
 
@@ -1405,11 +1405,11 @@ func outHasScalarProduct(out ragel.RegionOutput, tr ragel.TrackKind, genericOnly
 	if tr == ragel.TrackDecoded {
 		vk = ragel.ViewDecoded
 	}
-	bits, end, next, ok := out.PrefixView(ragel.ViewSpec{Kind: vk}, scalarHeads)
+	bits, end, next, ok := out.RescanViews().PrefixView(ragel.ViewSpec{Kind: vk}, scalarHeads)
 	if !ok {
 		return false
 	}
-	if bits&scalarSlash != 0 && (end == out.Length(tr) || next == '*' || next == '/') {
+	if bits&scalarSlash != 0 && (end == out.Meta().Length(tr) || next == '*' || next == '/') {
 		bits &^= scalarSlash
 	}
 	if genericOnly {
@@ -1425,7 +1425,7 @@ func outSelectionSyntax(out ragel.RegionOutput, tr ragel.TrackKind) uint8 {
 	}
 	// This consumer reads only the whole-view forms, without word vetoes
 	// or bracket counters. The diagnostic selection reader still uses both.
-	forms, _ := out.ClassifyView(ragel.ViewSpec{Kind: vk}, selectionForms)
+	forms, _ := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: vk}, selectionForms)
 	return uint8(forms & 0x7)
 }
 
@@ -1617,7 +1617,7 @@ func outCommentSQLPath(out ragel.RegionOutput, tr ragel.TrackKind) bool {
 	if tr == ragel.TrackDecoded {
 		vk = ragel.ViewDecoded
 	}
-	cls, ok := out.ClassifyView(ragel.ViewSpec{Kind: vk}, commentSQLPathClassifier)
+	cls, ok := out.RescanViews().ClassifyView(ragel.ViewSpec{Kind: vk}, commentSQLPathClassifier)
 	return ok && cls == 1
 }
 

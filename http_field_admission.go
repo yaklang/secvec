@@ -54,20 +54,21 @@ func (r admissionRole) admit(out ragel.RegionOutput, effects fielddecision.Effec
 		return full
 	}
 	n := out.Width()
-	v, valid := out.Profile(ragel.TrackRaw)
+	facts := out.Facts()
+	v, valid := facts.Profile(ragel.TrackRaw)
 	if !valid {
 		return full
 	}
-	t, _ := out.Transforms()
+	t, _ := facts.Transforms()
 	var d ragel.ViewProfile
-	if t.Decoded && out.Length(ragel.TrackDecoded) > 0 {
-		d, valid = out.Profile(ragel.TrackDecoded)
+	if t.Decoded && out.Meta().DecodedLen > 0 {
+		d, valid = facts.Profile(ragel.TrackDecoded)
 		if !valid {
 			return full
 		}
 	}
 	if step.Stage != fielddecision.FieldInspect {
-		env, known := out.Envelope(ragel.TrackRaw)
+		env, known := facts.Envelope(ragel.TrackRaw)
 		if !known || !r.supports(n, env) {
 			return full
 		}

@@ -64,7 +64,7 @@ func (w *HTTPRegionWorkspace) verifiedHTMLExample(out ragel.RegionOutput, st *ra
 	if !ok {
 		return false
 	}
-	if rej, okR := out.MatchViewMask(vs, httpHTMLExampleRejectMask); okR && (rej[0]|rej[1]) != 0 {
+	if rej, okR := out.RescanViews().MatchViewMask(vs, httpHTMLExampleRejectMask); okR && (rej[0]|rej[1]) != 0 {
 		return false
 	}
 	validDoc := mf.ClosedHTMLDoc && !mf.HasBodyTagAttr

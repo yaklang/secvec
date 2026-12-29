@@ -128,7 +128,7 @@ func (w *HTTPRegionWorkspace) publishedReadOutput(f httpParamRef, m *httpFieldMe
 		st.NormLen <= len(readTablePrefix) || st.NormLen > len(readTablePrefix)+63 {
 		return false
 	}
-	coords := out.Coordinates()
+	coords := out.Facts().Coordinates()
 	lo, hi := coords.Original(len(readTablePrefix), st.NormLen)
 	if hi != len(f.value) || lo < len(readTablePrefix) || hi-lo != st.NormLen-len(readTablePrefix) {
 		return false

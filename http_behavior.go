@@ -232,7 +232,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, out ragel.RegionOu
 		allowCRLF := f.loc == LocHeader || f.loc == LocQuery || f.loc == LocCookie || f.loc == LocPath
 		gm, ok := cache.ghost, cache.ghostOK
 		if !cache.ready || meta.filename || (!allowCRLF && gm.flags&HTTPGhostBitsHeaderCRLF != 0) {
-			gm, ok = evaluateGhostNarrowing(out.Narrowing(), meta.filename, allowCRLF)
+			gm, ok = evaluateGhostNarrowing(out.Facts().Narrowing(), meta.filename, allowCRLF)
 		}
 		w.frame.batch.stats.SerializedContent |= gm.serialized
 		ghostSer = gm.serialized
@@ -1268,7 +1268,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 		cgRaw, cgOK := outColdGateBits(out, ragel.TrackRaw)
 		if !cgOK || cgRaw&(1<<cgBitConfigDir) != 0 {
 			if df, ok := httpConfigDirectiveSpec.EvalOn(out, rawVS); ok && df.MatchedPairBits != 0 {
-				if excl, okE := out.MatchViewMask(rawVS, httpRuleDocExcludeMask); !okE || (excl[0]|excl[1]) == 0 {
+				if excl, okE := out.RescanViews().MatchViewMask(rawVS, httpRuleDocExcludeMask); !okE || (excl[0]|excl[1]) == 0 {
 					return HTTPBehaviorFileUpload, ragel.TrackRaw
 				}
 			}
@@ -1441,7 +1441,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 		(!hasNorm || acts.ChainWords(ragel.TrackDecoded) == [ragel.DirtyChainWords]uint64{}) &&
 		!acts.Intersects(ragel.TrackRaw, &w.engine.primitiveFlags) &&
 		(!hasNorm || !acts.Intersects(ragel.TrackDecoded, &w.engine.primitiveFlags)) {
-		isZeroOrMorphClean := out.ZeroDecisionEffects() || w.cachedPostC99MorphCleanNoExecBoolOutput(index, out)
+		isZeroOrMorphClean := out.Meta().ZeroDecisionEffects || w.cachedPostC99MorphCleanNoExecBoolOutput(index, out)
 		isCookie := f.loc == LocCookie
 		if !hasNorm && st.URLEncBytes == 0 && !st.QueryPlusDecoded && !(isForm && maskHas(&st.RawByteMask, '+')) && !maskHas(&st.RawByteMask, '%') {
 			if isZeroOrMorphClean && st.HighBytes == 0 && (width < 256 || !interruptedFieldMask(&st.RawByteMask)) &&
@@ -1504,7 +1504,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			if rawHits, rawOK := outScalarProofBits(out, ragel.TrackRaw); rawOK && rawHits == 0 {
 				padded := width >= 256
 				if padded {
-					if env, okE := out.Envelope(ragel.TrackRaw); okE {
+					if env, okE := out.Facts().Envelope(ragel.TrackRaw); okE {
 						padded = env.LeadIdent64
 					}
 				}
@@ -1708,7 +1708,7 @@ func isExtractedProtocolLeafField(name string) bool {
 }
 
 func (w *HTTPRegionWorkspace) fieldBehaviorOutput(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, width int, firstByte byte, loc ParamLocation, fieldName string, meta *httpFieldMeta) HTTPBehavior {
-	in := behaviorTrack{flags: &e.flags, regs: &e.regs, ids: &e.ids, stats: st, coords: out.Coordinates(),
+	in := behaviorTrack{flags: &e.flags, regs: &e.regs, ids: &e.ids, stats: st, coords: out.Facts().Coordinates(),
 		lane: trackRelations{acts, tr, width}, mask: mask, loc: loc,
 		extracted: loc == LocBody && isExtractedProtocolLeafField(fieldName), requestPath: loc == LocPath && fieldName == "_uri_path",
 		angle: width > 0 && firstByte == '<'}

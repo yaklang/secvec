@@ -43,14 +43,14 @@ func (w *HTTPRegionWorkspace) islandHeadOutput(index int, tr ragel.TrackKind, ou
 }
 
 func (w *HTTPRegionWorkspace) refineIslandHead(index int, out ragel.RegionOutput, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, g *islandGate) {
-	ms, ready := out.MorphemeIfReady()
+	ms, ready := out.Facts().MorphemeIfReady()
 	if ready && (w.engine == nil || ms.Status == 0) {
 		return
 	}
 	plain := st.URLEncBytes == 0 && !st.HasDecoded &&
 		(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%'|1<<'+') == 0) &&
 		(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0)
-	url := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded && out.Length(ragel.TrackDecoded) > 0
+	url := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded && out.Meta().Length(ragel.TrackDecoded) > 0
 	if !plain && !url {
 		return
 	}

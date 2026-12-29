@@ -91,7 +91,7 @@ func (w *HTTPRegionWorkspace) admitWord(out ragel.RegionOutput, d *fieldProjecti
 		return false
 	}
 	x, ok := wordEdges.EvalCommittedOn(out)
-	if !ok || out.Length(ragel.TrackDecoded) != 0 || out.Length(ragel.TrackBase64) != 0 {
+	if meta := out.Meta(); !ok || meta.DecodedLen != 0 || meta.Base64Len != 0 {
 		return false
 	}
 	st := out.BorrowStats()

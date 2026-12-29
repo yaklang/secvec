@@ -352,7 +352,7 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 	opts.IsURLCarrier = urlCarrier
 	if st.NullBytes != 0 {
 		if st.Freq[0] == 0 && width <= 3*maxNumericView {
-			if rv, ok := out.EvalReferenceView(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxNumericView}, destinationSyntax, opts); ok && rv.RefFormKind != 0 {
+			if rv, ok := out.RescanViews().EvalReferenceView(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxNumericView}, destinationSyntax, opts); ok && rv.RefFormKind != 0 {
 				if rv.RefFormKind == 2 {
 					w.recordDestinationBehavior(index, f.loc, HTTPBehaviorSSRF, ragel.TrackDecoded)
 				} else {
@@ -372,7 +372,7 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 		if beh != 0 {
 			return
 		}
-		rv, ok := out.EvalReferenceView(vs, destinationSyntax, opts)
+		rv, ok := out.RescanViews().EvalReferenceView(vs, destinationSyntax, opts)
 		if !ok {
 			if w.postCache.index == index && (vs.Kind == ragel.ViewRaw || vs.Kind == ragel.ViewDecoded) && viewTr <= ragel.TrackDecoded {
 				w.postCache.pubHTTP[viewTr] = 1

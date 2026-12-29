@@ -27,11 +27,11 @@ func (w *HTTPRegionWorkspace) admitReference(out ragel.RegionOutput, d *fieldPro
 	if c == nil || c.role != httpplan.HeaderReferer && c.role != httpplan.HeaderOrigin {
 		return false
 	}
-	t, ok := out.Transforms()
+	t, ok := out.Facts().Transforms()
 	if !ok || t.Decoded || t.Backslashes != 0 || t.URLBytes != 0 {
 		return false
 	}
-	v, ok := out.Profile(ragel.TrackRaw)
+	v, ok := out.Facts().Profile(ragel.TrackRaw)
 	if !ok || !c.literal(v) {
 		return false
 	}
@@ -55,7 +55,7 @@ func wordLayout(v *ragel.ViewProfile) (uint8, float32) {
 func (w *HTTPRegionWorkspace) commitSparseOutput(out ragel.RegionOutput, shape uint8, fit float32) {
 	i := out.Index()
 	if w.collectGlobal && w.collectWindows && w.frame.batch.slots[i].loc == LocHeader {
-		if win, ok := out.Window(); ok {
+		if win, ok := out.Meta().Window(); ok {
 			w.observeNeutralWindow(win)
 		}
 	}

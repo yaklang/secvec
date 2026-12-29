@@ -221,7 +221,7 @@ func (s rankScreen) ready(out ragel.RegionOutput, st *ragel.StreamStats, m *http
 		!plainRoleSpelling(s.loc, m, st, out.Literals(ragel.TrackRaw))) {
 		return false
 	}
-	in := behaviorTrack{flags: s.plan.flags, regs: s.plan.regs, ids: s.plan.ids, stats: st, coords: out.Coordinates(), loc: s.loc,
+	in := behaviorTrack{flags: s.plan.flags, regs: s.plan.regs, ids: s.plan.ids, stats: st, coords: out.Facts().Coordinates(), loc: s.loc,
 		// The extracted-leaf grammar strictly includes the opaque-body
 		// relations. Use it only for negative proofs here.
 		extracted: s.loc == LocBody, angle: st.RawTrim.LeadWS == 0 && st.RawTrim.FirstByte == '<'}

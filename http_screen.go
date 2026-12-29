@@ -130,7 +130,7 @@ func rpcResourceName(s string) bool {
 func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, base *PVec2x) {
 	v := &s.vector
 	vp := valueProjection{acts: acts, plan: e.valuePlan()}
-	if !vp.scalarRelations(s, st, base, f.loc, len(f.value), meta, out.Coordinates()) {
+	if !vp.scalarRelations(s, st, base, f.loc, len(f.value), meta, out.Facts().Coordinates()) {
 		return
 	}
 	mask := st.RawByteMask

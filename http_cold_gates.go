@@ -445,7 +445,7 @@ func (w *HTTPRegionWorkspace) isPublicHTTPOutput(index int, out ragel.RegionOutp
 	}
 	// The public-state projection consumes only the grammar and host IP.
 	// The delivery retains the grammar for a later destination projection.
-	rv, ok := out.EvalReferenceView(vs, destinationSyntax, ragel.ReferenceViewOptions{})
+	rv, ok := out.RescanViews().EvalReferenceView(vs, destinationSyntax, ragel.ReferenceViewOptions{})
 	var state uint8 = 1
 	if ok {
 		state = pubHTTPStateFromRef(rv)
@@ -543,7 +543,7 @@ func (w *HTTPRegionWorkspace) corroborateMorphologyOutput(index int, out ragel.R
 // strictly on cold fields that survived sparse admission & benign skip gates.
 func evalColdScalarProof(out ragel.RegionOutput, tr ragel.TrackKind, isForm, isJSON, isPath bool, mask *[4]uint64, hasNUL bool) (HTTPBehavior, ragel.TrackKind) {
 	baseHits, baseOK := outScalarProofBits(out, tr)
-	viewLen := out.Length(tr)
+	viewLen := out.Meta().Length(tr)
 	st := out.BorrowStats()
 	pureB64 := isPureBase64Mask(mask)
 	if pureB64 {
@@ -572,7 +572,7 @@ func evalColdScalarProof(out ragel.RegionOutput, tr ragel.TrackKind, isForm, isJ
 		const identM1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
 		// AllowPaddedTail requires >=64 leading [A-Za-z0-9_-] bytes followed by a non-ident byte.
 		if (mask[0]&^identM0 | mask[1]&^identM1 | mask[2] | mask[3]) != 0 {
-			if env, ok := out.Envelope(tr); ok {
+			if env, ok := out.Facts().Envelope(tr); ok {
 				needPaddedTail = env.LeadIdent64
 			} else {
 				needPaddedTail = true
@@ -625,7 +625,7 @@ func evalColdScalarProof(out ragel.RegionOutput, tr ragel.TrackKind, isForm, isJ
 			pct = viewPctFormKeepNul
 		}
 		var ok bool
-		sf, ok = out.EvalScalarView(ragel.ViewSpec{Kind: vk}, ragel.ScalarViewSpec{
+		sf, ok = out.RescanViews().EvalScalarView(ragel.ViewSpec{Kind: vk}, ragel.ScalarViewSpec{
 			MaxBytes: 24576, AllowPercentPeel: 4, AllowPlusSpace: isForm,
 			AllowHexEscape: isJSON || maskHas(mask, '\\'), AllowBase64Peel: allowB64,
 			AllowPaddedTail: true, StripNUL: hasNUL, Percent: pct, Escape: requestHexPlan,
@@ -735,7 +735,7 @@ func (w *HTTPRegionWorkspace) admitCleanPublicHTTPDestOutput(index int, f httpPa
 			vs.Kind = ragel.ViewDecoded
 		}
 	}
-	rv, ok := out.EvalReferenceView(vs, destinationSyntax, opts)
+	rv, ok := out.RescanViews().EvalReferenceView(vs, destinationSyntax, opts)
 	if !ok {
 		return false
 	}
@@ -750,7 +750,7 @@ func (w *HTTPRegionWorkspace) admitCleanPublicHTTPDestOutput(index int, f httpPa
 		return false
 	}
 	if hasNorm && ancRaw&(ancSlashSlash|ancHTTPPlain|ancHTTPSPlain|ancPct2F2F) != 0 {
-		if rvRaw, okRaw := out.EvalReferenceView(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxProofBytes}, destinationSyntax, opts); okRaw {
+		if rvRaw, okRaw := out.RescanViews().EvalReferenceView(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3 * maxProofBytes}, destinationSyntax, opts); okRaw {
 			if w.postCache.index == index && ancRaw&(ancHTTPPlain|ancHTTPSPlain) != 0 {
 				w.postCache.pubHTTP[ragel.TrackRaw] = pubHTTPStateFromRef(rvRaw)
 			}
@@ -811,7 +811,7 @@ func possibleStructuredJSON(out ragel.RegionOutput, tr ragel.TrackKind, mask *[4
 		raw := &st.RawTrim
 		return raw.TrimLen == 0 || raw.FirstByte == '\\' || raw.FirstByte == '{' || raw.FirstByte == '[' || raw.FirstByte == 0xef
 	}
-	n := out.Length(tr)
+	n := out.Meta().Length(tr)
 	if n < 2 || n > maxProofBytes {
 		return false
 	}
@@ -922,7 +922,7 @@ func possibleWireExpression(out ragel.RegionOutput, tr ragel.TrackKind, n int, m
 // complete text plan. Missing observations never establish absence.
 func displayWordsExcluded(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64) bool {
 	st := out.BorrowStats()
-	if st == nil || st.FastScalarCertified || out.Length(tr) == 0 ||
+	if st == nil || st.FastScalarCertified || out.Meta().Length(tr) == 0 ||
 		maskHas(m, '/') && (tr != ragel.TrackRaw || st.Freq['/'] != 1) ||
 		maskHas(m, '.') && maskLetter(m, 'e') && maskLetter(m, 'y') && maskLetter(m, 'j') {
 		return false
@@ -1011,7 +1011,7 @@ func possibleColdPath(out ragel.RegionOutput, tr ragel.TrackKind, st *ragel.Stre
 	if maskHas(mask, '=') {
 		return false
 	}
-	tail, ok := out.EvalEdges(tr, fieldTailEdges)
+	tail, ok := out.RescanViews().EvalEdges(tr, fieldTailEdges)
 	return !ok || tail.Suffix&tailEdgeExec != 0 || multi && tail.Suffix&tailEdgeUploadTail != 0
 }
 

@@ -89,7 +89,7 @@ func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m 
 	}
 	if st.HasDecoded && st.URLEncBytes > 0 && st.NestedLayers <= 1 && !st.QueryPlusDecoded && st.NormLen > 0 &&
 		acts.Available(ragel.TrackDecoded) {
-		if sf, ok := out.EvalScalarView(ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 576}, ragel.ScalarViewSpec{
+		if sf, ok := out.RescanViews().EvalScalarView(ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 576}, ragel.ScalarViewSpec{
 			MaxBytes: 576,
 			Literals: httpScalarProofMask,
 		}); ok && sf.LiteralHitsLo&(1<<scBitCMD) != 0 {

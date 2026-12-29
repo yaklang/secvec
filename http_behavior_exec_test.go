@@ -116,7 +116,7 @@ func TestBehaviorExecViews(t *testing.T) {
 				}
 			}
 			w.resetPostC99Cache(0)
-			zero := out.ZeroDecisionEffects()
+			zero := out.Meta().ZeroDecisionEffects
 			var meta httpFieldMeta
 			mask := w.computeCandidateBehaviorMaskOutput(0, out, httpParamRef{loc: LocCookie}, &meta, st, acts, nil, zero, false)
 			if mask&(candBehaviorAny|candIslandAny) != candFullInspect || (mask>>behaviorExecShift != 0) != zero {

@@ -47,7 +47,7 @@ func TestColdGateTrackProjections(t *testing.T) {
 				t.Fatalf("missing stats for width %d", len(s))
 			}
 			for _, tr := range []ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-				n := out.Length(tr)
+				n := out.Meta().Length(tr)
 				if n < 5 {
 					continue
 				}
@@ -62,7 +62,7 @@ func TestColdGateTrackProjections(t *testing.T) {
 					parsed++
 				} else {
 					skipped++
-					wf, ok := out.EvalWireFormat(tr, httpWireFormatPlan, false)
+					wf, ok := out.RescanViews().EvalWireFormat(tr, httpWireFormatPlan, false)
 					if !ok || wf.Formats != 0 || wf.JWS.ValidStructure || wf.MaskHits != [ragel.WireFormatMaxMasks][2]uint64{} {
 						t.Fatalf("missed wire facts on track %v for %.60q", tr, s)
 					}
@@ -107,7 +107,7 @@ func TestColdGateTrackProjections(t *testing.T) {
 // Compare negative proofs with the full consumers on both committed tracks.
 func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKind, st *ragel.StreamStats, v ragel.ViewSpec, m *[4]uint64, s string) {
 	t.Helper()
-	n := out.Length(tr)
+	n := out.Meta().Length(tr)
 	if full, ok := selectionProjected.EvalOn(out, v, nil, nil, nil); ok && outSelectionSyntax(out, tr) != uint8(full.Forms&7) {
 		t.Fatalf("selection mismatch on %v for %.60q", tr, s)
 	}
@@ -123,18 +123,18 @@ func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKin
 		t.Fatalf("missed record on %v for %.60q", tr, s)
 	}
 	v.MaxBytes = 16384
-	union, _ := out.MatchViewMask(v, fieldWireGateMask)
+	union, _ := out.RescanViews().MatchViewMask(v, fieldWireGateMask)
 	for bit, plan := range []*ragel.LiteralMask{httpWireKeyJavaDanger, httpWireKeyJavaBenign, httpWireKeyDotNetDanger, httpWireKeyDotNetBenign} {
-		hit, _ := out.MatchViewMask(v, plan)
+		hit, _ := out.RescanViews().MatchViewMask(v, plan)
 		if (hit[0] != 0) != (union[0]&(1<<bit) != 0) {
 			t.Fatalf("key mask %d mismatch on %v for %.60q", bit, tr, s)
 		}
 	}
-	if f, _ := out.MatchViewMask(v, httpWireProtoFactoryMask); (f[0]&1 != 0) != (union[0]&(1<<wfGateProto0) != 0) ||
+	if f, _ := out.RescanViews().MatchViewMask(v, httpWireProtoFactoryMask); (f[0]&1 != 0) != (union[0]&(1<<wfGateProto0) != 0) ||
 		(f[0]&2 != 0) != (union[0]&(1<<wfGateProto1) != 0) || (f[0] != 0 && !possibleWireFactory(out, tr, n)) {
 		t.Fatalf("factory mismatch on %v for %.60q", tr, s)
 	}
-	if f, _ := out.MatchViewMask(v, httpWireExprMask); (f[0]&2 != 0) != (union[0]&(1<<wfGateYAMLExpr1) != 0) || f[0]&2 != 0 && !possibleWireExpression(out, tr, n, m) {
+	if f, _ := out.RescanViews().MatchViewMask(v, httpWireExprMask); (f[0]&2 != 0) != (union[0]&(1<<wfGateYAMLExpr1) != 0) || f[0]&2 != 0 && !possibleWireExpression(out, tr, n, m) {
 		t.Fatalf("expression mismatch on %v for %.60q", tr, s)
 	}
 }

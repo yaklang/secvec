@@ -19,24 +19,26 @@ type fieldLayout struct {
 
 func (x *fieldLayout) bind(o ragel.RegionOutput) {
 	*x = fieldLayout{}
-	if o.Length(ragel.TrackBase64) != 0 {
+	meta := o.Meta()
+	if meta.Base64Len != 0 {
 		return
 	}
 	shape, ok := fieldplan.ShortLayout().EvalOn(o)
 	if !ok {
 		return
 	}
-	x.raw, ok = o.Profile(ragel.TrackRaw)
+	facts := o.Facts()
+	x.raw, ok = facts.Profile(ragel.TrackRaw)
 	if !ok {
 		return
 	}
-	x.marks, ok = o.Transforms()
+	x.marks, ok = facts.Transforms()
 	if !ok {
 		return
 	}
-	x.norm, _ = o.Profile(ragel.TrackDecoded)
-	x.rawClear = o.ChainFree(ragel.TrackRaw)
-	x.normClear = o.ChainFree(ragel.TrackDecoded)
+	x.norm, _ = facts.Profile(ragel.TrackDecoded)
+	x.rawClear = meta.RawChainFree
+	x.normClear = meta.DecodedChainFree
 	x.shape = shape
 }
 

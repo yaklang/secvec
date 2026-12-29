@@ -40,12 +40,12 @@ func (p *projectionTable) selectSource(o ragel.RegionOutput, m *httpFieldMeta, l
 	if p == nil || !p.active {
 		return nil, false
 	}
-	source := o.Source()
+	source := o.Meta().Source
 	slot := source.Slot()
 	if slot <= 0 || slot > len(p.slots) {
 		return nil, false
 	}
-	v, ok := o.Profile(ragel.TrackRaw)
+	v, ok := o.Facts().Profile(ragel.TrackRaw)
 	if !ok || !canShareProjection(m, loc, n, limit, v) {
 		return nil, false
 	}
@@ -87,7 +87,7 @@ func (w *HTTPRegionWorkspace) projectRegionRankWith(i int, out ragel.RegionOutpu
 			if settled && !choice.complete() {
 				var narr ragel.NarrowingFacts
 				if choice&needNarrowing != 0 {
-					narr = out.Narrowing()
+					narr = out.Facts().Narrowing()
 				}
 				var avail bool
 				settled, avail = w.corroborateMorphologyOutput(i, out, acts, narr, plan.flags, plan.regs, plan.subs,
@@ -120,7 +120,7 @@ func (w *HTTPRegionWorkspace) projectRegionRankWith(i int, out ragel.RegionOutpu
 				if subSt := subOut.BorrowStats(); subSt != nil {
 					subOut.Ensure(ragel.EnsureSpectrumReq())
 					if late != nil {
-						late.deferred = subOut.DeferredSketch()
+						late.deferred = subOut.Facts().DeferredSketch()
 					}
 					w.resetPostC99Cache(i)
 					w.refocused++
@@ -164,7 +164,7 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 	m := &w.views.fields[i]
 	w.resetPostC99Cache(i)
 	w.batchStart = i + 1
-	if out.Role() != 0 {
+	if out.Meta().Role != 0 {
 		if w.resolveCookie(out) == ragel.RegionResolved {
 			return
 		}
@@ -285,7 +285,7 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 		if !d.started {
 			*projection = pendingSpectrum{}
 			if pending != nil {
-				pending.deferred = out.DeferredSketch()
+				pending.deferred = out.Facts().DeferredSketch()
 			}
 		}
 		prevOut := out
@@ -319,7 +319,7 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 	w.observeOutput(i, out, v, st, st.SyntaxWindow, pending, false, false)
 	w.audit.fieldOutput(w, i, out, v, st, &summary)
 	if reuseNeutralValues && d.memo >= 0 {
-		w.neutral.rememberOutput(w, i, d.memo, acts, out.ZeroDecisionEffects(), st, v, pending)
+		w.neutral.rememberOutput(w, i, d.memo, acts, out.Meta().ZeroDecisionEffects, st, v, pending)
 	}
 	if d.header != nil {
 		if projection.n != 0 {

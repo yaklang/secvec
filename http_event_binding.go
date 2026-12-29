@@ -152,7 +152,7 @@ func matchingEventOutput(out ragel.RegionOutput, st *ragel.StreamStats, f httpPa
 		if a < 0 || b <= a || b > st.NormLen || b-a > 10 {
 			return ""
 		}
-		lo, hi, ok := out.NormRawRange(a, b)
+		lo, hi, ok := out.Facts().NormRawRange(a, b)
 		if !ok || hi-lo != b-a || lo < 0 || hi > len(f.value) {
 			return ""
 		}

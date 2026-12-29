@@ -74,7 +74,7 @@ func (p rankPlan) bind(r *rankedProjection, in *rankInput, cols *operatorColumns
 	sum := &r.summary
 	n := sum.span.End
 	if !sum.zeroChainHits {
-		c.finishSummary(n, 0, in.out.Coordinates(), answer, sum)
+		c.finishSummary(n, 0, in.out.Facts().Coordinates(), answer, sum)
 	}
 	q := &r.draft.frame
 	*q = vectorFrame{projection: fullProjection, profile: SensitivityBalanced, whole: n, segment: n, width: n, unclosed: in.stats.LexUnclosedQuote, imbalance: in.stats.LexBracketImb}
@@ -105,7 +105,7 @@ func (p rankPlan) emit(r *rankedProjection, in *rankInput, h float64, late *pend
 		if r.draft.need != 0 {
 			var narr ragel.NarrowingFacts
 			if r.draft.need&needNarrowing != 0 {
-				narr = in.out.Narrowing()
+				narr = in.out.Facts().Narrowing()
 			}
 			if resolveRankWitnessOutput(in.w, in.index, in.out, in.acts, narr, p.flags, &r.witness,
 				st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(st, q.width),
@@ -187,7 +187,7 @@ func (p rankPlan) project(w *HTTPRegionWorkspace, index int, r *rankedProjection
 }
 
 func rankedEntropy(out ragel.RegionOutput, st *ragel.StreamStats) float64 {
-	if h, ok := out.Entropy(); ok {
+	if h, ok := out.Facts().Entropy(); ok {
 		return h
 	}
 	return shannonEntropyMasked(&st.Freq, &st.RawByteMask, st.BytesTotal)

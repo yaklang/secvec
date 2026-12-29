@@ -345,7 +345,7 @@ func (w *HTTPRegionWorkspace) populatePostScanRoleMeta(i int, out ragel.RegionOu
 			}
 		}
 	case LocBody:
-		if fm.container == httpOpaque && !fm.truncated && !fm.broken && !out.ZeroDecisionEffects() && maskHas(rm, '.') {
+		if fm.container == httpOpaque && !fm.truncated && !fm.broken && !out.Meta().ZeroDecisionEffects && maskHas(rm, '.') {
 			if lf, ok := ragel.EvalLineDocOn(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 16384}, nil); ok && (lf.PlainKVRecord || lf.PlainCSV) {
 				fm.preCleanFlags |= preCleanJavaLogMention
 			}

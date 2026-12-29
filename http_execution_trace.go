@@ -45,7 +45,7 @@ func (w *HTTPRegionWorkspace) traceObservedOutput(i int, out ragel.RegionOutput,
 		return
 	}
 	if st != nil {
-		w.traceActivity(i, out.Activity())
+		w.traceActivity(i, out.Facts().Activity())
 	} else if w.execution[i].Route == "" {
 		w.execution[i].Route = "scalar"
 	}

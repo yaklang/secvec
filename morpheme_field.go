@@ -567,13 +567,13 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			(c.evidence.Kind == 0 && (litMask&^jsonClosedStringSafeLamps) == 0 &&
 				!message && allowEscJSON && !pattern && !compact && !mapping && !binding && !service && !linePair &&
 				!memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation && !application && !transfer &&
-				(out.ZeroDecisionEffects() || w.allowURLFieldEffectsOutput(index, out)))
+				(out.Meta().ZeroDecisionEffects || w.allowURLFieldEffectsOutput(index, out)))
 		if canL2JSON && effLen <= 262144 {
 			var canCheck, useNorm, jsonLayoutEsc bool
 			if st.BytesTotal == effLen && cleanJSONUTF8 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 {
 				if (st.URLEncBytes == 0 && !st.QueryPlusDecoded || (f.loc == LocBody && m.container == httpJSON && !hypothesis)) && st.Backslashes == 0 {
 					canCheck = true
-				} else if (f.loc == LocQuery || m.container == httpForm) && m.layers <= 3 && st.HasDecoded && out.Length(ragel.TrackDecoded) == st.NormLen && st.NormLen > 0 {
+				} else if (f.loc == LocQuery || m.container == httpForm) && m.layers <= 3 && st.HasDecoded && out.Meta().Length(ragel.TrackDecoded) == st.NormLen && st.NormLen > 0 {
 					canCheck, useNorm = true, true
 				} else if f.loc == LocBody && m.container == httpJSON && !hypothesis && st.URLEncBytes == 0 && st.Backslashes > 0 {
 					canCheck = true

@@ -104,16 +104,16 @@ func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) C
 func projectContentOutput(e *payloadRulesEngine, out ragel.RegionOutput, s *ragel.StreamStats, decodeLimit int) ContentVector {
 	var cs *ragel.ContentStats
 	var csVal ragel.ContentStats
-	if stats, ok := out.ContentStats(); ok {
+	if stats, ok := out.Facts().ContentStats(); ok {
 		csVal = stats
 		cs = &csVal
 	}
 	var rawBuf, decBuf [256]uint32
 	var rawHist, decHist *[256]uint32
-	if out.ContentHistogram(ragel.TrackRaw, &rawBuf) {
+	if out.Facts().ContentHistogram(ragel.TrackRaw, &rawBuf) {
 		rawHist = &rawBuf
 	}
-	if out.ContentHistogram(ragel.TrackDecoded, &decBuf) {
+	if out.Facts().ContentHistogram(ragel.TrackDecoded, &decBuf) {
 		decHist = &decBuf
 	}
 	return projectContentWithFacts(e, s, cs, rawHist, decHist, out.Actions(), decodeLimit)

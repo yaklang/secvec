@@ -363,7 +363,7 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 			(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded))
 		record := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
 			st.URLEncBytes == 0 && st.Backslashes > 0 && !maskHas(&st.NormByteMask, '\\')
-		if (form || record) && st.HasDecoded && st.NormLen > 0 && out.Length(ragel.TrackDecoded) == st.NormLen {
+		if (form || record) && st.HasDecoded && st.NormLen > 0 && out.Meta().Length(ragel.TrackDecoded) == st.NormLen {
 			if words != nil {
 				if projected, ok := islandIdentifiers.BeginOutput(out, true, o.wordBuffer(), o.lexemeWork); ok {
 					*words = projected
@@ -686,7 +686,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 					(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded))
 				record := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
 					st.URLEncBytes == 0 && st.Backslashes > 0 && !maskHas(&st.NormByteMask, '\\')
-				if (form || record) && st.HasDecoded && st.NormLen > 0 && out.Length(ragel.TrackDecoded) == st.NormLen {
+				if (form || record) && st.HasDecoded && st.NormLen > 0 && out.Meta().Length(ragel.TrackDecoded) == st.NormLen {
 					vm0, vm1, vtrim, vlen, directView = st.NormByteMask[0], st.NormByteMask[1], &st.NormTrim, st.NormLen, true
 				}
 			}

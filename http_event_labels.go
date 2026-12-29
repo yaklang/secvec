@@ -208,7 +208,7 @@ func (w *HTTPRegionWorkspace) eventLabelOutput(index int, out ragel.RegionOutput
 		return false
 	}
 	a, b, okRange := obs.RawRange(uint32(p.from), uint32(p.to))
-	lo, hi, okNorm := out.NormRawRange(p.from, p.to)
+	lo, hi, okNorm := out.Facts().NormRawRange(p.from, p.to)
 	if !okRange || !okNorm || lo < 0 || lo >= hi || int(a) != lo || int(b) != hi {
 		return false
 	}

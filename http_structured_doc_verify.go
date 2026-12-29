@@ -198,7 +198,7 @@ func verifiedInertCodeConfigSnippet(out ragel.RegionOutput, st *ragel.StreamStat
 	lf, ok := ragel.EvalLineDocOn(out, vs, expressionEffectsTerms)
 	hasJS := false
 	if ok && lf.PlainCodeJSExpr && rawWidth <= 512 {
-		if req, okR := out.MatchViewMask(vs, jsExprRequiredMask); okR && req[0] != 0 {
+		if req, okR := out.RescanViews().MatchViewMask(vs, jsExprRequiredMask); okR && req[0] != 0 {
 			hasJS = true
 		}
 	}
@@ -206,7 +206,7 @@ func verifiedInertCodeConfigSnippet(out ragel.RegionOutput, st *ragel.StreamStat
 	hasCfg := false
 	if okCfg && lfCfg.BalancedJSONObj && !lfCfg.HasForbidden && rawWidth >= 32 && rawWidth <= 4096 &&
 		(vs.Kind == ragel.ViewJSON || !maskHas(&st.RawByteMask, '\\')) {
-		if req, okR := out.MatchViewMask(vs, jsonCfgRequiredMask); okR && req[0]&0x7 == 0x7 && req[0]&0x8 != 0 {
+		if req, okR := out.RescanViews().MatchViewMask(vs, jsonCfgRequiredMask); okR && req[0]&0x7 == 0x7 && req[0]&0x8 != 0 {
 			hasCfg = true
 		}
 	}

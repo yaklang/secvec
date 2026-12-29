@@ -131,7 +131,7 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 		case rf.ValidVersion && (rf.QueryKVRuleHits&(1<<1|1<<2|1<<3) != 0 || rf.QueryKVAnomaly):
 			beh = HTTPBehaviorHPP
 		case rf.ValidVersion && rf.HeaderCount > 0:
-			if sf, sOK := out.EvalScalarView(vs, ragel.ScalarViewSpec{
+			if sf, sOK := out.RescanViews().EvalScalarView(vs, ragel.ScalarViewSpec{
 				MaxBytes:         3 * maxProofBytes,
 				AllowPercentPeel: 1,
 				Percent:          viewPctFormKeepNul,

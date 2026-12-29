@@ -733,7 +733,7 @@ var (
 )
 
 func (w *HTTPRegionWorkspace) dispatchRegionOutput(out ragel.RegionOutput) {
-	if cls, ok := out.FastScalar(); ok {
+	if cls, ok := out.Meta().FastScalar(); ok {
 		w.commitFastScalarOutput(out, cls)
 		return
 	}
@@ -977,7 +977,7 @@ func (w *HTTPRegionWorkspace) windowRefocus(out ragel.RegionOutput) (relFrom, re
 	acts := out.Actions()
 	e := w.engine
 	plan := e.valuePlan()
-	in := rankInput{nil, -1, out, st, acts, out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Coordinates(), out.Narrowing(), false}
+	in := rankInput{nil, -1, out, st, acts, out.Literals(ragel.TrackRaw), out.Literals(ragel.TrackDecoded), out.Facts().Coordinates(), out.Facts().Narrowing(), false}
 	var draft rankedProjection
 	plan.open(&draft, &in, n, false)
 	var ans documentAnswers
@@ -1635,7 +1635,7 @@ func (w *HTTPRegionWorkspace) prepareSparsePrefixOutput(i int, out ragel.RegionO
 		result.window = st.SyntaxWindow
 	}
 	if w.probe != nil {
-		if rel, ok := out.Relation(); ok {
+		if rel, ok := out.Facts().Relation(); ok {
 			result.relation = rel
 		}
 	}
@@ -1807,7 +1807,7 @@ func (w *HTTPRegionWorkspace) observeOutput(index int, out ragel.RegionOutput, v
 				w.observeIsland(index, f, meta, out, st, v, nil)
 			}
 		} else {
-			zeroEff := out.ZeroDecisionEffects()
+			zeroEff := out.Meta().ZeroDecisionEffects
 			morphClean := (w.embed.witness.ready && w.embed.witness.morphologyOnly) ||
 				(maxParamSlotAttack(v) == 0 && v[DimPrimSSRFNetScheme] == 0 && v[Dim2xFormatProtoAnomaly] == 0 &&
 					(zeroEff || w.cachedPostC99MorphCleanNoExecBoolOutput(index, out)))
@@ -1833,7 +1833,7 @@ func (w *HTTPRegionWorkspace) observeOutput(index int, out ragel.RegionOutput, v
 			}
 			if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
 				(w.budget.pathField == index+1 || f.name == "_uri_path") {
-				if e, ok := out.EvalEdges(ragel.TrackDecoded, httpPrivateTargetEdges); ok && e.Suffix != 0 {
+				if e, ok := out.RescanViews().EvalEdges(ragel.TrackDecoded, httpPrivateTargetEdges); ok && e.Suffix != 0 {
 					w.context.recordFieldSignal(index, f.loc)
 					w.context.flags |= HTTPExposureProbe
 				}
@@ -1857,7 +1857,7 @@ func (w *HTTPRegionWorkspace) observeOutput(index int, out ragel.RegionOutput, v
 	neutral := false
 	if w.context.active && w.context.screen && risk < minHTTPValueRisk && !m.identifier && st != nil {
 		rawActs := out.Actions()
-		neutral = neutralRankedShape(f.loc, len(f.value), m, st, risk) && (out.ZeroDecisionEffects() || rawActs.ChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{})
+		neutral = neutralRankedShape(f.loc, len(f.value), m, st, risk) && (out.Meta().ZeroDecisionEffects || rawActs.ChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{})
 	}
 	if slot := w.commitProjectedOutput(index, v, out, st, window, pending, decimal, neutral, risk); slot >= 0 {
 		w.values.observeRetainedOutput(slot, index, w, out, v, st)

@@ -105,7 +105,7 @@ func projectRecord(f ragel.LexicalFacts, off, n int, view ragel.OctetFacts, laye
 // This sink receives only immutable output. It keeps no references to
 // the scanning lane. The enclosing protocol owns field identity.
 func committedRecord(out ragel.RegionOutput, tr ragel.TrackKind) recordProjection {
-	trim, ok := out.Envelope(tr)
+	trim, ok := out.Facts().Envelope(tr)
 	if !ok || trim.TrimLen < 6 || trim.TrimLen > maxProofBytes {
 		return recordProjection{}
 	}

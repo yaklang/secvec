@@ -193,7 +193,7 @@ func (w *HTTPRegionWorkspace) rankObservedWith(out ragel.RegionOutput, st *ragel
 	m := &w.views.fields[i]
 	loc := w.frame.batch.slots[i].loc
 	inspect := d.step.Stage == fielddecision.FieldInspect
-	if inspect && (m.copies != 0 || loc != LocQuery && loc != LocBody && loc != LocCookie || loc == LocCookie && (out.Length(ragel.TrackDecoded) == 0 || out.Length(ragel.TrackDecoded) >= 5)) {
+	if inspect && (m.copies != 0 || loc != LocQuery && loc != LocBody && loc != LocCookie || loc == LocCookie && (st.NormLen == 0 || st.NormLen >= 5)) {
 		return false
 	}
 	fx := w.postCache.effects
@@ -212,7 +212,7 @@ func (w *HTTPRegionWorkspace) rankObservedWith(out ragel.RegionOutput, st *ragel
 	if choice != 0 && !choice.complete() {
 		var narr ragel.NarrowingFacts
 		if choice&needNarrowing != 0 {
-			narr = out.Narrowing()
+			narr = out.Facts().Narrowing()
 		}
 		settled, avail := w.corroborateMorphologyOutput(i, out, acts, narr, &w.engine.flags, &w.engine.regs, &w.engine.subs,
 			choice&projectWordOnly != 0, choice&needRawDocument != 0, choice&needDerivedDocument != 0,
@@ -230,7 +230,7 @@ func (w *HTTPRegionWorkspace) rankObservedWith(out ragel.RegionOutput, st *ragel
 	var pending *pendingSpectrum
 	if w.delaySpectrum {
 		pending = &r.spectrum
-		pending.deferred = out.DeferredSketch()
+		pending.deferred = out.Facts().DeferredSketch()
 	}
 	var risk float32
 	if choice != 0 {
@@ -261,7 +261,7 @@ func (w *HTTPRegionWorkspace) rankObservedWith(out ragel.RegionOutput, st *ragel
 	if reuseHTTPValues && d.shared != nil {
 		d.shared.prefix, d.shared.spectrum = r.value, r.spectrum
 	}
-	neutral := w.context.active && w.context.screen && !m.identifier && risk < minHTTPValueRisk && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, risk) && (fx.Zero || out.ChainFree(ragel.TrackRaw))
+	neutral := w.context.active && w.context.screen && !m.identifier && risk < minHTTPValueRisk && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, risk) && (fx.Zero || out.Meta().RawChainFree)
 	if slot := w.commitProjectedOutput(i, &r.value, out, st, st.SyntaxWindow, pending, false, neutral, risk); slot >= 0 {
 		vp := valueProjection{acts: acts, plan: plan}
 		n := len(w.frame.batch.slots[i].value)

@@ -114,13 +114,13 @@ func (a *httpFeatureAudit) fieldOutput(w *HTTPRegionWorkspace, i int, out ragel.
 	a.err = a.emit(row)
 	if a.err == nil && m != nil && st != nil {
 		var rawFreq, decFreq [256]uint32
-		if out.ContentHistogram(ragel.TrackRaw, &rawFreq) {
+		if out.Facts().ContentHistogram(ragel.TrackRaw, &rawFreq) {
 			var decPtr *[256]uint32
-			if st.HasDecoded && out.ContentHistogram(ragel.TrackDecoded, &decFreq) {
+			if st.HasDecoded && out.Facts().ContentHistogram(ragel.TrackDecoded, &decFreq) {
 				decPtr = &decFreq
 			}
 			var cPtr *ragel.ContentStats
-			if c, ok := out.ContentStats(); ok {
+			if c, ok := out.Facts().ContentStats(); ok {
 				cPtr = &c
 			}
 			vec := projectContentWithFacts(w.engine, st, cPtr, &rawFreq, decPtr, out.Actions(), w.decodeLimit())

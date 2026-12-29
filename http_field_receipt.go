@@ -22,9 +22,11 @@ type fieldReceipt struct {
 }
 
 func (r *fieldReceipt) bind(o ragel.RegionOutput, trace bool) {
-	r.width = o.Width()
-	r.origin = o.Origin()
-	r.health, _ = o.Health()
+	meta := o.Meta()
+	facts := o.Facts()
+	r.width = meta.Width
+	r.origin = meta.Origin
+	r.health = meta.Health
 	r.hasRelation = false
 	if r.anomalous() {
 		r.layout.bind(o)
@@ -35,10 +37,10 @@ func (r *fieldReceipt) bind(o ragel.RegionOutput, trace bool) {
 		r.escape = !known || escaped
 	}
 	if r.health.Decoded || r.health.Percent {
-		r.relation, r.hasRelation = o.Relation()
+		r.relation, r.hasRelation = facts.Relation()
 	}
 	if trace {
-		r.activity = o.Activity()
+		r.activity = facts.Activity()
 	}
 }
 
@@ -48,22 +50,23 @@ func (h *fieldReceipt) anomalous() bool {
 }
 
 func (w *HTTPRegionWorkspace) bindSyntax(o ragel.RegionOutput) {
+	facts := o.Facts()
 	if s := w.semantic; s != nil {
-		o.ReadSyntax(&s.facts)
+		facts.ReadSyntax(&s.facts)
 		s.readings = ragel.Interpretations{}
 		s.suffix = ragel.Interpretations{}
 		m := &w.views.fields[o.Index()]
 		if !m.privateSyntax {
 			if m.semanticValue() {
-				o.ReadInterpretations(&s.readings, false)
+				facts.ReadInterpretations(&s.readings, false)
 			}
 			if s.values != nil && m.component == httpPair {
-				o.ReadInterpretations(&s.suffix, true)
+				facts.ReadInterpretations(&s.suffix, true)
 			}
 		}
 	} else if h := w.structure; h != nil {
-		if o.ReadSyntax(&h.facts) && h.options.VisitInterpretation != nil {
-			o.ReadInterpretations(&h.readings, false)
+		if facts.ReadSyntax(&h.facts) && h.options.VisitInterpretation != nil {
+			facts.ReadInterpretations(&h.readings, false)
 		}
 	}
 }
