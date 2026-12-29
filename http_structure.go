@@ -184,7 +184,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, out r
 		v[DimPrimTautology] >= minHTTPValueRisk || v[Dim2xSubSQLiTimeError] >= minHTTPValueRisk ||
 		v[Dim2xSubSQLiUnionStack] >= minHTTPValueRisk {
 		if v[DimPrimSQLDML] >= minHTTPValueRisk &&
-			(reportQueryFieldOutput(out, f, m, st, acts, e, v) || w.context.readPath != "" && w.publishedReadOutput(f, m, out, st, acts, v)) {
+			(reportQueryFieldOutput(f, m, st, acts, e, v) || w.context.readPath != "" && w.publishedReadOutput(f, m, out, st, acts, v)) {
 			return HTTPResolvedReportQuery
 		}
 		if verifiedORMQuery(out, st, acts, f, m, e, v) {

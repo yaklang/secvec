@@ -527,7 +527,7 @@ func cleanHTTPTextTracks(st *ragel.StreamStats) bool {
 
 // Require the grammar to consume the same complete track that fired
 // SELECT/FROM. Never apply a name's interpretation to its value.
-func reportQueryFieldOutput(out ragel.RegionOutput, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
+func reportQueryFieldOutput(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
 	const cues = timeHints | 1<<(DimPrimSQLDML-24) | 1<<(DimPrimTautology-24)
 	if m.truncated || m.broken || m.conflict || m.overflow || m.identifier ||
 		!simpleHTTPText(st) || !singleFamily(v[:], cues) {
@@ -556,10 +556,7 @@ func reportQueryFieldOutput(out ragel.RegionOutput, f httpParamRef, m *httpField
 			return false
 		}
 		if tr == ragel.TrackDecoded {
-			return (ragel.SpanRelationQuery{
-				Kind:   ragel.SpanRelReportKeyTail,
-				KeyLen: len(f.value),
-			}).EvalOn(out, ragel.TrackDecoded).Matched
+			return int(acts.Register(tr, e.regs.reportTail)) == len(f.value)
 		}
 		return start == len(f.name)
 	}

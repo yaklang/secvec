@@ -33,6 +33,7 @@ type payloadRegIDs struct {
 	scriptEnd, activeMarkup     ragel.RegID
 	displayExpression           ragel.RegID
 	reportQuery                 ragel.RegID
+	reportTail                  ragel.RegID
 	scalarLaunch                ragel.RegID
 	graphVariable               ragel.RegID
 	javaSerMagicOffset          ragel.RegID
