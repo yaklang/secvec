@@ -95,7 +95,7 @@ func verifiedInertXMLDocument(out ragel.RegionOutput, st *ragel.StreamStats, act
 	}
 
 	if st.HasDecoded && st.HTMLEntCount > 0 {
-		if mfDec, ok := httpMarkupDocPlan.EvalOn(out, ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}); ok && (mfDec.HasDisallowedDoc || mfDec.HasEventAttr || mfDec.HasUnsafeAttrVal || mfDec.HasFlaggedTag) {
+		if mfDec, ok := classifyMarkup(out.Facts(), ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}); ok && (mfDec.HasDisallowedDoc || mfDec.HasEventAttr || mfDec.HasUnsafeAttrVal || mfDec.HasFlaggedTag) {
 			return false
 		}
 	}
@@ -105,21 +105,9 @@ func verifiedInertXMLDocument(out ragel.RegionOutput, st *ragel.StreamStats, act
 	} else if st.HasDecoded && st.HTMLEntCount == 0 {
 		vs = ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}
 	}
-	mf, ok := httpMarkupDocPlan.EvalOn(out, vs)
+	mf, ok := classifyMarkup(out.Facts(), vs)
 	return ok && mf.BalancedXML
 }
-
-var activeMarkupTerms = compileTerms(
-	"<!doctype", "<!entity", "<!element", "<!attlist", "<![cdata[", "xi:include", "xinclude",
-	":include", ":import", "schemalocation", "nonamespaceschemalocation", "xsl:", "xslt",
-	"xml-stylesheet", "system ", "system\t", "system\"", "system'", "public ", "public\"",
-	"public'", "file:", "expect:", "php:", "gopher:", "jar:", "netdoc:", "data:text/html",
-	"data:application", "javascript:", "vbscript:", "<script", "<svg", "<iframe", "<img", "<body",
-	"<embed", "<object", "<applet", "<meta", "<link", "<style", "<form", "<input", "<math",
-	"<details", "<video", "<audio", "<marquee", "<bean", "dynamic-proxy", "objectdataprovider",
-)
-
-var attributeActionsTerms = compileTerms("javascript:", "vbscript:", "data:", "file:", "expect:", "php:", "gopher:", "jar:")
 
 func verifiedInertCodeConfigSnippet(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, e *payloadRulesEngine, v *PVec2x) bool {
 	rawWidth := out.Width()

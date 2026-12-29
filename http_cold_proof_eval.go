@@ -734,7 +734,7 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 	if (!cgOK || cg&(1<<cgBitCSSOverlay) != 0) && maskHas(mask, ':') && maskHas(mask, ';') && maskLetter(mask, 'p') && maskLetter(mask, 'o') {
 		if maskHas(mask, '<') {
 			if isJSONUnesc || maskHas(mask, '>') && maskHas(mask, '=') {
-				if mf, ok := httpMarkupDocPlan.EvalOn(out, vs); ok &&
+				if mf, ok := classifyMarkup(out.Facts(), vs); ok &&
 					mf.InlineStyleBits&(1<<0|1<<1) == (1<<0|1<<1) && mf.InlineStyleBits&(1<<2) == 0 {
 					return HTTPBehaviorActiveMarkup, tr
 				}

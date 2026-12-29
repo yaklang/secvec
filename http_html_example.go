@@ -28,7 +28,7 @@ func (w *HTTPRegionWorkspace) verifiedHTMLExample(out ragel.RegionOutput, st *ra
 			m.invalidEscapes == 0 && !st.HasDecoded && st.ValidUTF8 && !st.HasFences && rawWidth <= maxHTMLExampleBytes) {
 			return false
 		}
-		mf, ok := httpMarkupDocPlan.EvalOn(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxHTMLExampleBytes})
+		mf, ok := classifyMarkup(out.Facts(), ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxHTMLExampleBytes})
 		return ok && mf.ClosedHTMLDoc && !mf.HasBodyTagAttr
 	}
 	if !form && !(f.loc == LocBody && m.container == httpJSON) ||
@@ -46,7 +46,7 @@ func (w *HTTPRegionWorkspace) verifiedHTMLExample(out ragel.RegionOutput, st *ra
 	} else if rawWidth > maxHTMLExampleBytes {
 		return false
 	}
-	mf, ok := httpMarkupDocPlan.EvalOn(out, vs)
+	mf, ok := classifyMarkup(out.Facts(), vs)
 	if !ok {
 		return false
 	}

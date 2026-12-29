@@ -6,6 +6,7 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/projector"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -290,59 +291,13 @@ func outTailEdgeBits(out ragel.RegionOutput, tr ragel.TrackKind) uint64 {
 	return bits
 }
 
-var httpMarkupDocPlan = func() *ragel.TagMarkupPlan {
-	mustWords := func(words ...string) *ragel.ASCIIClassifier {
-		var buf []byte
-		buf = append(buf, "(?i:"...)
-		for i, s := range words {
-			if i > 0 {
-				buf = append(buf, '|')
-			}
-			for j := 0; j < len(s); j++ {
-				c := s[j]
-				if c == '$' || c == '.' || c == '+' || c == '*' || c == '?' || c == '(' || c == ')' || c == '[' || c == ']' || c == '\\' {
-					buf = append(buf, '\\')
-				}
-				buf = append(buf, c)
-			}
-		}
-		buf = append(buf, ')')
-		p, err := ragel.CompileASCIIClassifier([]string{string(buf)}, 512)
-		if err != nil {
-			panic(err)
-		}
-		return p
+func classifyMarkup(f ragel.RegionFacts, v ragel.ViewSpec) (projector.TagMarkupFacts, bool) {
+	facts, ok := vecplan.Markup().Capture(f, v)
+	if !ok {
+		return projector.TagMarkupFacts{}, false
 	}
-	evAttrs, err := ragel.CompileASCIIClassifier([]string{`(?i:on[a-z]{3,20})`}, 512)
-	if err != nil {
-		panic(err)
-	}
-	activeBody, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: 0, Text: "alert("}, {Bit: 0, Text: "prompt("}, {Bit: 0, Text: "confirm("},
-		{Bit: 0, Text: "eval("}, {Bit: 0, Text: "document.cookie"}, {Bit: 0, Text: "document.domain"},
-		{Bit: 0, Text: "location."}, {Bit: 0, Text: "innerhtml"}, {Bit: 0, Text: "outerhtml"},
-		{Bit: 0, Text: "fetch("}, {Bit: 0, Text: "xmlhttprequest"}, {Bit: 0, Text: "src="},
-		{Bit: 0, Text: "dangerouslysetinnerhtml"}, {Bit: 0, Text: "v-html"},
-	})
-	if err != nil {
-		panic(err)
-	}
-	p, err := ragel.CompileTagMarkupPlan(ragel.TagMarkupSpec{
-		MaxDepth:             32,
-		FlaggedTags:          mustWords("script", "object", "applet"),
-		AllowedEventAttrs:    evAttrs,
-		AllowedScriptTypes:   mustWords("application/json", "application/ld+json", "text/plain", "text/template", "x-template"),
-		TemplateBindAttrs:    mustWords("v-html", "ng-bind-html", "ng-app", "data-ng-app", "x-data", "dangerouslysetinnerhtml"),
-		DisallowedAttrValues: attributeActionsTerms,
-		DisallowedDocMask:    activeMarkupTerms,
-		ActiveBodyMask:       activeBody,
-		InlineStyleSpec:      httpCSSDeclSpec,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
+	return projector.Markup(facts), true
+}
 
 var httpDirFilterSpec = func() *ragel.FilterExprSpec {
 	mustWords := func(words ...string) *ragel.ASCIIClassifier {
@@ -1286,32 +1241,7 @@ var (
 		}
 	}()
 
-	httpCSSDeclSpec = func() *ragel.DeclBlockSpec {
-		keys, err := ragel.CompileASCIIClassifier([]string{
-			`(?i:position)`, `(?i:opacity)`, `(?i:pointer-events)`,
-		}, 256)
-		if err != nil {
-			panic(err)
-		}
-		vals, err := ragel.CompileASCIIClassifier([]string{
-			`(?i:fixed|absolute)`, `(?i:0|0\.0|\.0|0%)`, `(?i:none)`,
-		}, 256)
-		if err != nil {
-			panic(err)
-		}
-		return &ragel.DeclBlockSpec{
-			MaxBytes:       4096,
-			Delim:          ':',
-			SplitSemicolon: true,
-			KeyClassifier:  keys,
-			ValClassifier:  vals,
-			PairRules: []ragel.DeclPairRule{
-				{KeyBits: 1 << 0, ValBits: 1 << 0, ValMaskIdx: -1, OutBit: 0}, // position:fixed|absolute
-				{KeyBits: 1 << 1, ValBits: 1 << 1, ValMaskIdx: -1, OutBit: 1}, // opacity:0
-				{KeyBits: 1 << 2, ValBits: 1 << 2, ValMaskIdx: -1, OutBit: 2}, // pointer-events:none
-			},
-		}
-	}()
+	httpCSSDeclSpec = vecplan.StylePairs()
 
 	httpHeaderDeclSpec = func() *ragel.DeclBlockSpec {
 		keys, err := ragel.CompileASCIIClassifier([]string{
