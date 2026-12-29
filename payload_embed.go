@@ -6,7 +6,6 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
-	"github.com/yaklang/secvec/vecplan"
 )
 
 var syntaxRoleLUT = fieldplan.SyntaxRoles()
@@ -65,12 +64,6 @@ func EmbedPayload4x(raw []byte) PVec4x {
 func EmbedPayload4xString(s string) PVec4x {
 	return EmbedPayload4x([]byte(s))
 }
-
-// Detection still has segment-specific evidence consumers. Batch, document
-// and parameter embeddings do not enter this evaluator.
-type payloadProjection struct{}
-
-var fullProjection payloadProjection
 
 // EmbedPayload computes the 64-dimensional explainable PVec for raw bytes.
 // Guaranteed bit-identical to EmbedPayload2x(raw).ToPVec() across all payload sizes.
@@ -169,72 +162,11 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 	return admitsIdentifier(raw, eng, false)
 }
 
-// evaluateSegmentVector runs the single-pass minirehs/ragel compiled program and byte morphology
-// over seg, populating a full 128d PVec2x ([0..87]) with zero substring-loop scans.
 func hasRawOrDecFlag(sc *ragel.Scratch, hasDec bool, f ragel.FlagID) bool {
 	if sc.TrackHasFlag(ragel.TrackRaw, f) {
 		return true
 	}
 	return hasDec && sc.TrackHasFlag(ragel.TrackDecoded, f)
-}
-
-func (projection payloadProjection) evaluateSegmentVector(
-	eng *payloadRulesEngine,
-	ws *embedWorkspace,
-	fullDoc []byte,
-	seg []byte,
-	sp SegmentSpan,
-	initCtx ragel.ContextFlag,
-	profile SensitivityProfile,
-	docUnclosedQuote bool,
-	docBracketImb int,
-	allowNeedleFocus bool,
-	reuseCleanSummary bool,
-	outSum *segmentSummary,
-) PVec2x {
-	if len(seg) == 0 {
-		return PVec2x{}
-	}
-
-	if reuseCleanSummary {
-		skipAll := (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail) |
-			(uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
-		_, _ = eng.prog.ScanStream(seg, initCtx, ragel.StreamOptions{
-			CollectMorphology:     true,
-			RoleLUT:               &syntaxRoleLUT,
-			EnableWindowEntropy:   true,
-			EnableSketch12:        true,
-			SkipSubMachines:       skipAll,
-			SkipLegacyMaterialize: true,
-			NarrowingText:         ghostNarrowText,
-			NarrowingMask:         ghostNarrowMask,
-		}, ws.sc)
-		ws.cv.reset()
-	} else {
-		_ = scanSegmentSummary(eng, ws, seg, sp, initCtx, outSum)
-	}
-	return projection.evaluatePreScannedSegmentVector(
-		eng, ws, fullDoc, seg, sp, profile,
-		docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum,
-	)
-}
-
-func (projection payloadProjection) evaluatePreScannedSegmentVector(
-	eng *payloadRulesEngine,
-	ws *embedWorkspace,
-	fullDoc []byte,
-	seg []byte,
-	sp SegmentSpan,
-	profile SensitivityProfile,
-	docUnclosedQuote bool,
-	docBracketImb int,
-	allowNeedleFocus bool,
-	reuseCleanSummary bool,
-	outSum *segmentSummary,
-) PVec2x {
-	var v PVec2x
-	projection.projectScannedSegment(eng, ws, fullDoc, seg, sp, profile, docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum, &v, nil, nil)
-	return v
 }
 
 const maxEmbedChains = 64
@@ -244,19 +176,20 @@ var (
 	zeroEmbedBigram      [ragel.MaxCategories][ragel.MaxCategories]uint16
 )
 
-func (projection payloadProjection) projectScannedSegment(
+// The streaming detector still has a segment-specific evidence consumer.
+// It can only project the committed interval. Window selection belongs to
+// the column plan and cannot be requested at this boundary.
+func projectScannedSegment(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
-	fullDoc []byte,
+	whole int,
 	seg []byte,
 	sp SegmentSpan,
 	profile SensitivityProfile,
 	docUnclosedQuote bool,
 	docBracketImb int,
-	allowNeedleFocus bool,
-	reuseCleanSummary bool,
 	outSum *segmentSummary,
-	v2 *PVec2x, pending *pendingSpectrum, wire *fieldProjections,
+	v2 *PVec2x,
 ) (primitives bool) {
 	ws.witness.ready, ws.witness.morphologyOnly = false, false
 	outSum.serializedContent = 0
@@ -264,78 +197,31 @@ func (projection payloadProjection) projectScannedSegment(
 	if len(seg) == 0 {
 		return false
 	}
-	q := vectorFrame{frameInputs: frameInputs{profile: profile, whole: len(fullDoc), segment: len(seg), unclosed: docUnclosedQuote, imbalance: docBracketImb}}
+	q := vectorFrame{frameInputs: frameInputs{profile: profile, whole: whole, segment: len(seg), unclosed: docUnclosedQuote, imbalance: docBracketImb}}
 	in := eng.chainInput(&ws.sc.Stats, ws.sc.Actions())
-	q.scores, q.pairs = q.prepare(&in, &ws.cv, sp, outSum, ws.docOuterJSON, reuseCleanSummary, &ws.operators)
-	morphSrc := seg
-	if allowNeedleFocus && q.allowsFocus() {
-		morphSrc = ws.focusSegment(eng, seg, outSum, len(seg) == len(fullDoc))
-		if len(morphSrc) != len(seg) {
-			wire = nil
-		}
-	}
-
+	q.scores, q.pairs = q.prepare(&in, &ws.cv, sp, outSum, ws.docOuterJSON, false, &ws.operators)
+	var wire *fieldProjections
 	st := &ws.sc.Stats
 	pi := eng.primitiveInput(ws)
-	q.width = len(morphSrc)
-	if q.coordinates(&pi, &eng.slots, rawHistogramEntropy(ws.sc, q.width), outSum, v2, pending) {
+	q.width = len(seg)
+	if q.coordinates(&pi, &eng.slots, rawHistogramEntropy(ws.sc, q.width), outSum, v2, nil) {
 		n := q.width
 		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
-			if cm, ok := wire.literals(ws.sc, ragel.TrackRaw, len(morphSrc)).classicalView(morphSrc, 0, st.RawByteMask, n, true, classicalExclusions(ws.sc.Actions(), ragel.TrackRaw, &eng.flags), wire); !ok && cm.serialized == 0 {
+			if cm, ok := wire.literals(ws.sc, ragel.TrackRaw, len(seg)).classicalView(seg, 0, st.RawByteMask, n, true, classicalExclusions(ws.sc.Actions(), ragel.TrackRaw, &eng.flags), wire); !ok && cm.serialized == 0 {
 				ws.witness = segmentWitness{ready: true, decodedReady: true}
 			}
 		}
 		return false
 	}
 	if q.wantsWitness(outSum) {
-		collectSegmentWitness(&ws.witness, morphSrc, ws.sc, &eng.flags, wire)
+		collectSegmentWitness(&ws.witness, seg, ws.sc, &eng.flags, wire)
 		q.consumeWitness(&ws.witness, v2, outSum, st)
 	}
 	var doc documentScores
 	if q.wantsDocument(outSum) {
-		doc = ws.collectDocumentEvidence(&q, &eng.flags, &eng.ids, morphSrc, v2)
+		doc = ws.collectDocumentEvidence(&q, &eng.flags, &eng.ids, seg, v2)
 	}
-	return q.finish(&pi, &eng.slots, doc, outSum, v2, pending)
-}
-
-func (ws *embedWorkspace) focusSegment(eng *payloadRulesEngine, seg []byte, outSum *segmentSummary, whole bool) []byte {
-	morphSrc := seg
-
-	if seg[0] == '<' && !outSum.inCodeFence && whole {
-		if end := scriptElementEnd(ws.sc, eng, seg); end != 0 {
-			morphSrc = seg[:end]
-		}
-	}
-	if len(morphSrc) == len(seg) && outSum.unfencedAtkScore >= 0.72 && outSum.needleRelFrom >= 0 && outSum.needleRelTo > outSum.needleRelFrom &&
-		(len(seg) > 360 || (len(seg) > 96 && vecplan.WindowRuns().Contains(seg))) {
-		fLo, fHi := tightenNeedleBounds(seg, int(outSum.needleRelFrom), int(outSum.needleRelTo))
-		if fHi-fLo >= 8 {
-			morphSrc = seg[fLo:fHi]
-		}
-	}
-	if len(morphSrc) < len(seg) {
-		// Re-run ScanStream strictly on the localized needle slice without altering ws.cv
-		needleSkip := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
-		if len(morphSrc) > 512 {
-			needleSkip |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
-		}
-		_, _ = eng.prog.ScanStream(morphSrc, 0, ragel.StreamOptions{
-			EnableInlineDecode:    ws.cv.hasDecoded,
-			MaxDecodeBytes:        8192,
-			EnableBase64Peek:      ws.cv.b64Len > 0,
-			CollectMorphology:     true,
-			RoleLUT:               &syntaxRoleLUT,
-			EnableWindowEntropy:   true,
-			EnableSketch12:        true,
-			EnableMorpheme:        true,
-			SkipSubMachines:       needleSkip,
-			SkipLegacyMaterialize: true,
-			NarrowingText:         ghostNarrowText,
-			NarrowingMask:         ghostNarrowMask,
-		}, ws.sc)
-	}
-
-	return morphSrc
+	return q.finish(&pi, &eng.slots, doc, outSum, v2, nil)
 }
 
 func (ws *embedWorkspace) collectDocumentEvidence(q *vectorFrame, flags *payloadFlagIDs, ids *payloadChainIDs, morphSrc []byte, v2 *PVec2x) documentScores {

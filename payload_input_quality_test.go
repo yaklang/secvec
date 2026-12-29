@@ -4,20 +4,59 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
 
+// Force the full coordinate calculation directly from committed interval
+// facts, independently of the public fast terminal chosen for an identifier.
+func testIntervalVector(t *testing.T, session *FieldSession, seed *segmentSeed, raw []byte, reuse bool) (v PVec2x) {
+	t.Helper()
+	a, err := standaloneActions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = session.Reset(plans.FlowPayload, 0, func(FieldResult) {}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	err = session.ObserveActions(func(field FieldActionFacts) {
+		calls++
+		view := field.Actions
+		st := view.Statistics()
+		d := segmentPolicy{sp: SegmentSpan{End: len(raw)}, whole: len(raw), profile: SensitivityBalanced, reuse: reuse, focus: true}
+		var sum segmentSummary
+		if !reuse {
+			sum, _ = a.summarize(view, a.inputs(&st, view.Results()), d.sp, 0, false)
+		}
+		if window, ok := a.prepareInterval(seed, view, d, sum); !ok || window.Anchor || window.Prefix {
+			t.Fatalf("unexpected interval demand %+v, ok=%v", window, ok)
+		}
+		row, need := a.finishInterval(seed, view, ragel.LocalWindow{})
+		if need != 0 {
+			t.Fatalf("missing interval facts %v", need)
+		}
+		v = row
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := session.Feed(raw, true); err != nil || n != len(raw) || calls != 1 {
+		t.Fatalf("committed %d/%d, actions=%d, err=%v", n, len(raw), calls, err)
+	}
+	return
+}
+
 func TestCleanSegmentResetsReusedEncodingCounters(t *testing.T) {
-	eng := getRulesEngine()
-	ws := eng.acquireWorkspace()
-	defer eng.releaseWorkspace(ws)
+	var session FieldSession
+	var seed segmentSeed
 	clean := []byte("delivery window for store orders")
-	span := SegmentSpan{End: len(clean)}
 	for _, reuse := range []bool{false, true} {
-		ws.cv.evasionUnicodeHits = 3
-		ws.cv.normLen = 9
-		var summary segmentSummary
-		vec := fullProjection.evaluateSegmentVector(eng, ws, clean, clean, span, 0, SensitivityBalanced, false, 0, false, reuse, &summary)
-		if vec[DimEvasionUnicodeSplit] != 0 || ws.cv.evasionUnicodeHits != 0 || ws.cv.normLen != 0 {
+		seed.cv.evasionUnicodeHits = 3
+		seed.cv.normLen = 9
+		vec := testIntervalVector(t, &session, &seed, clean, reuse)
+		if vec[DimEvasionUnicodeSplit] != 0 || seed.cv.evasionUnicodeHits != 0 || seed.cv.normLen != 0 {
 			t.Fatalf("clean input inherited encoding counters, reuse=%t", reuse)
 		}
 	}
@@ -67,8 +106,8 @@ func TestIdentifierPairGate(t *testing.T) {
 
 func TestFastCleanAlphaIdentBitIdentity(t *testing.T) {
 	eng := getRulesEngine()
-	ws := eng.acquireWorkspace()
-	defer eng.releaseWorkspace(ws)
+	var session FieldSession
+	var seed segmentSeed
 
 	samples := []string{
 		"a", "id", "ok", "v1", "en-US", "zh_CN", "paid", "laptop", "status", "keyword",
@@ -91,8 +130,7 @@ func TestFastCleanAlphaIdentBitIdentity(t *testing.T) {
 	for _, s := range samples {
 		raw := []byte(s)
 		got := EmbedPayload2x(raw)
-		var summary segmentSummary
-		want := fullProjection.evaluateSegmentVector(eng, ws, raw, raw, SegmentSpan{End: len(raw)}, 0, SensitivityBalanced, false, 0, true, false, &summary)
+		want := testIntervalVector(t, &session, &seed, raw, false)
 		if got != want {
 			for d := 0; d < DimPVec2x; d++ {
 				if got[d] != want[d] {

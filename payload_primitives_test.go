@@ -45,7 +45,8 @@ func FuzzEmptyPrimitiveProjection(f *testing.F) {
 		var chains [64]float32
 		var bigrams [ragel.MaxCategories][ragel.MaxCategories]uint16
 		for _, profile := range [...]SensitivityProfile{SensitivityBalanced, SensitivityCodeAndDocSafe, SensitivityStrict} {
-			v := fullProjection.evaluatePreScannedSegmentVector(e, ws, b, b, p, profile, st.LexUnclosedQuote, st.LexBracketImb, false, false, &sum)
+			var v PVec2x
+			projectScannedSegment(e, ws, len(b), b, p, profile, st.LexUnclosedQuote, st.LexBracketImb, &sum, &v)
 			pi := e.primitiveInput(ws)
 			if pi.independentPrimitive(&v, arith, magic, decoded) {
 				continue

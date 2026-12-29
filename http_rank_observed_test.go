@@ -79,7 +79,7 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 					raw := []byte(s)
 					summarizePreScannedSegment(e, ws, raw, sp, 0, &sum)
 					want = PVec2x{}
-					fullProjection.projectScannedSegment(e, ws, raw, raw, sp, SensitivityBalanced, ref.Stats.LexUnclosedQuote, ref.Stats.LexBracketImb, false, false, &sum, &want, nil, nil)
+					projectScannedSegment(e, ws, len(raw), raw, sp, SensitivityBalanced, ref.Stats.LexUnclosedQuote, ref.Stats.LexBracketImb, &sum, &want)
 					finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
 					ws.sc = owned
 					e.releaseWorkspace(ws)

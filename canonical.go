@@ -17,10 +17,6 @@ type canonicalView struct {
 	nestedLayers       int
 }
 
-func (cv *canonicalView) reset() {
-	*cv = canonicalView{}
-}
-
 func (cv *canonicalView) syncFromStats(st *ragel.StreamStats) {
 	cv.normLen = st.NormLen
 	cv.hasDecoded = st.HasDecoded

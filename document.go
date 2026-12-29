@@ -4,7 +4,6 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/vecplan"
 )
 
 // SensitivityProfile controls how fenced code blocks, code/JS bundles, and prose
@@ -702,83 +701,6 @@ func isOnMarkdownTableRow(seg []byte, relFrom int32) bool {
 		ls++
 	}
 	return ls < len(seg) && seg[ls] == '|'
-}
-
-// tightenNeedleBounds isolates the exact injected line or JSON string value around [relFrom, relTo)
-// so surrounding article prose or neighboring JSON records never dilute the extracted needle vector.
-func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
-	n := len(winBytes)
-	if relFrom < 0 {
-		relFrom = 0
-	}
-	if relTo > n {
-		relTo = n
-	}
-	scanStart := relFrom
-	wideSpan := relTo-relFrom > 256 || (relTo-relFrom > 80 && vecplan.WindowRuns().Contains(winBytes[relFrom:relTo]))
-	if wideSpan {
-		scanStart = relTo
-		relFrom = maxInt(relFrom, relTo-160)
-	}
-	minLo := maxInt(0, relFrom-96)
-	maxHi := minInt(n, relTo+128)
-
-	lo := maxInt(0, relFrom-28)
-	for k := scanStart; k > minLo; k-- {
-		c := winBytes[k-1]
-		if c == '\n' || c == '\r' {
-			lo = k
-			break
-		}
-		// Stop at JSON string value opener ":"
-		if c == '"' && k >= 2 && winBytes[k-2] == ':' {
-			lo = k
-			break
-		}
-		// Stop after prose label colon ": "
-		if c == ' ' && k >= 2 && winBytes[k-2] == ':' {
-			lo = k
-			break
-		}
-		// Stop after long single-byte padding runs (e.g. 8KB "AAAA..." WAF body-padding evasion)
-		if k >= 8 && c == winBytes[k-2] && c == winBytes[k-3] && c == winBytes[k-4] &&
-			c == winBytes[k-5] && c == winBytes[k-6] && c == winBytes[k-7] && c == winBytes[k-8] {
-			lo = k
-			break
-		}
-	}
-
-	hi := minInt(n, relTo+44)
-	for k := relTo; k < maxHi; k++ {
-		c := winBytes[k]
-		if c == '\n' || c == '\r' {
-			hi = k
-			break
-		}
-		// Stop at JSON string value closer "," or "}"
-		if c == '"' && (k == 0 || winBytes[k-1] != '\\') && k+1 < n && (winBytes[k+1] == ',' || winBytes[k+1] == '}' || winBytes[k+1] == ']') {
-			hi = k
-			break
-		}
-	}
-	if !wideSpan && lo > relFrom {
-		lo = relFrom
-	}
-	if lo >= relTo {
-		lo = maxInt(0, relTo-1)
-	}
-	if hi < relTo {
-		hi = relTo
-	}
-	// Preserve UTF-8 rune boundaries so slicing never splits a multi-byte CJK/UTF-8 character
-	// into broken continuation bytes that would falsely trigger invalid-UTF-8 / binary-control signals.
-	for lo > 0 && lo < n && (winBytes[lo]&0xC0) == 0x80 {
-		lo--
-	}
-	for hi > lo && hi < n && (winBytes[hi]&0xC0) == 0x80 {
-		hi++
-	}
-	return lo, hi
 }
 
 func maxF32(a, b float32) float32 {

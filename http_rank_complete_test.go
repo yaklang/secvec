@@ -74,7 +74,7 @@ func testFullRankWithoutSource(t *testing.T, screen, tail bool) {
 					}
 					sp := SegmentSpan{End: len(b), Kind: SegKindPlain}
 					summarizePreScannedSegment(e, ref, b, sp, 0, &sums[i])
-					fullProjection.projectScannedSegment(e, ref, b, b, sp, SensitivityBalanced, ref.sc.Stats.LexUnclosedQuote, ref.sc.Stats.LexBracketImb, false, false, &sums[i], &want[i], nil, nil)
+					projectScannedSegment(e, ref, len(b), b, sp, SensitivityBalanced, ref.sc.Stats.LexUnclosedQuote, ref.sc.Stats.LexBracketImb, &sums[i], &want[i])
 					finalizeSingleSegmentGenre(&want[i], &sums[i], SensitivityBalanced)
 					if !screen {
 						v := &values[i]

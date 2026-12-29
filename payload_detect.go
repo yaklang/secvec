@@ -421,17 +421,17 @@ func (s *payloadStream) lexicalBytes() []byte {
 
 func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFlag) {
 	e, ws, b := s.engine, s.ws, s.bytes
-	scanBuf, scanDoc := b, s.raw
+	scanBuf, whole := b, len(s.raw)
 	if ws.mathFoldCount > 0 {
 		scanBuf = ws.mathFoldBuf
 		if len(b) == len(s.raw) {
-			scanDoc = scanBuf
+			whole = len(scanBuf)
 		}
 	}
 	summarizePreScannedSegment(e, ws, scanBuf, part, initial, &s.sum)
 	s.sum.mathFoldCount = ws.mathFoldCount
 	s.vector = PVec2x{}
-	primitives := fullProjection.projectScannedSegment(e, ws, scanDoc, scanBuf, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil, nil)
+	primitives := projectScannedSegment(e, ws, whole, scanBuf, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, &s.sum, &s.vector)
 	if ws.mathFoldCount > 0 {
 		if split := clamp01(float64(ws.mathFoldCount) / 3.0); split > s.vector[DimEvasionUnicodeSplit] {
 			s.vector[DimEvasionUnicodeSplit] = split
