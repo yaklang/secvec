@@ -347,16 +347,25 @@ func isHashOrTokenBytes(b []byte) bool {
 		}
 	}
 	// JWT (3 dot-separated base64url segments starting with eyJ)
-	if n >= 24 && businessDomainPatternPlan.MatchPrefix(b)&(1<<bdJWTPrefix) != 0 && ragel.CountByte(b, '.') == 2 {
+	if n >= 24 && businessDomainPatternPlan.MatchPrefix(b)&(1<<bdJWTPrefix) != 0 {
+		dots := 0
 		ok := true
 		for i := 0; i < n; i++ {
 			c := b[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			if c == '.' {
+				dots++
+				if dots > 2 {
+					ok = false
+					break
+				}
+				continue
+			}
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
 				ok = false
 				break
 			}
 		}
-		if ok {
+		if ok && dots == 2 {
 			return true
 		}
 	}

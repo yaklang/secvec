@@ -15,194 +15,183 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
+func mustBytePatternPlan(pats ...ragel.BytePattern) *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{Patterns: pats})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+func findBytePair(b []byte, a, c byte) int {
+	for i := 0; i+1 < len(b); {
+		rel := bytes.IndexByte(b[i:len(b)-1], a)
+		if rel < 0 {
+			return -1
+		}
+		if pos := i + rel; b[pos+1] == c {
+			return pos
+		} else {
+			i = pos + 1
+		}
+	}
+	return -1
+}
+
+func findByteSeq(hay, needle []byte) int {
+	n := len(needle)
+	if n == 0 {
+		return 0
+	}
+	if n == 1 {
+		return bytes.IndexByte(hay, needle[0])
+	}
+	for i, lim := 0, len(hay)-n+1; i < lim; {
+		rel := bytes.IndexByte(hay[i:lim], needle[0])
+		if rel < 0 {
+			return -1
+		}
+		pos := i + rel
+		if bytes.Equal(hay[pos+1:pos+n], needle[1:]) {
+			return pos
+		}
+		i = pos + 1
+	}
+	return -1
+}
+
+func decodeHexPair(a, b byte) (byte, bool) {
+	hi, ok1 := hexNibble(a)
+	lo, ok2 := hexNibble(b)
+	return (hi << 4) | lo, ok1 && ok2
+}
+
+func decodePercentInto(src, dst []byte, plusAsSpace bool) int {
+	n := 0
+	for i := 0; i < len(src) && n < len(dst); i++ {
+		if src[i] == '%' && i+2 < len(src) {
+			if ch, ok := decodeHexPair(src[i+1], src[i+2]); ok {
+				dst[n] = ch
+				n++
+				i += 2
+				continue
+			}
+		} else if plusAsSpace && src[i] == '+' {
+			dst[n] = ' '
+			n++
+			continue
+		}
+		dst[n] = src[i]
+		n++
+	}
+	return n
+}
+
+func skipQuoteConcat(b []byte, i int, allowTilde bool) (int, bool) {
+	q := b[i]
+	if q != '\'' && q != '"' {
+		return i, false
+	}
+	j := i + 1
+	for j < len(b) && b[j] == ' ' {
+		j++
+	}
+	if j >= len(b) || (b[j] != '+' && (!allowTilde || b[j] != '~')) {
+		return i, false
+	}
+	j++
+	for j < len(b) && b[j] == ' ' {
+		j++
+	}
+	if j < len(b) && b[j] == q {
+		return j, true
+	}
+	return i, false
+}
+
 const (
 	deserHex0005 = iota
 	deserHex05
+	deserRubyPrefix
+	deserEllipsis
+	deserEscJavaHex
+	deserProtoKeyDunder
+	deserProtoKeyCtor
+	deserProtoKeyProto
+	deserPHPBraceS
+	deserPHPSemiS
+	deserPHPIdStr
+	deserPHPLsStr
+	deserXMLCommentOpen
+	deserConcatExpr
+	deserLDAPBreakout
 )
 
 const (
 	deserURLDNSURL = iota
 	deserURLDNSMap
-)
-
-const (
-	deserProtoKeyDunder = iota
-	deserProtoKeyCtor
-	deserProtoKeyProto
-)
-
-const (
-	deserPHPBraceS = iota
-	deserPHPSemiS
-	deserPHPIdStr
-	deserPHPLsStr
+	deserRO0AB
+	deserAtDeser
+	deserXMLEntityBuiltin
 )
 
 var (
-	deserHexMagicPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: deserHex0005, Text: "0005"},
-				{ID: deserHex05, Text: "05"},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserURLDNSPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: deserURLDNSURL, Text: "java.net.URL"},
-				{ID: deserURLDNSMap, Text: "HashMap"},
-				{ID: deserURLDNSMap, Text: "Hashtable"},
-				{ID: deserURLDNSMap, Text: "HashSet"},
-				{ID: deserURLDNSMap, Text: "urlstreamhandler", FoldASCII: true},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserRubyPrefixPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: 0, Text: "Rack::"},
-				{ID: 0, Text: "Sprockets::"},
-				{ID: 0, Text: "ActionDispatch::"},
-				{ID: 0, Text: "Nokogiri::"},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserJavaBinMagicPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Bytes: []byte{0xac, 0xed, 0x00, 0x05}}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserEllipsisPrefixPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "..."}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserEscapedJavaHexPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: 0, Text: `\xac\xed`},
-				{ID: 0, Text: `\xAC\xED`},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserJavaLatin1MagicPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Bytes: []byte{0xc2, 0xac, 0xc3, 0xad, 0x00, 0x05}}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserExplicitRO0ABPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: 0, Text: "rO0AB"},
-				{ID: 1, Text: "@deserialize:", FoldASCII: true},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserProtoKeyPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: deserProtoKeyDunder, Text: `"__proto__"`},
-				{ID: deserProtoKeyCtor, Text: `"constructor"`},
-				{ID: deserProtoKeyProto, Text: `"prototype"`},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserPHPColonQuotePlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: `:"`}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserPHPStdClassPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: deserPHPBraceS, Text: "{S:"},
-				{ID: deserPHPSemiS, Text: ";S:"},
-				{ID: deserPHPIdStr, Text: `s:2:"id"`},
-				{ID: deserPHPLsStr, Text: `s:2:"ls"`},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserDollarTypePlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: `"$type"`}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserDunderTypePlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: `"__type"`}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserAtTypePlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: `"@type"`}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserAtClassPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: `"@class"`}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
+	deserExactPlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: deserHex0005, Text: "0005"},
+		ragel.BytePattern{ID: deserHex05, Text: "05"},
+		ragel.BytePattern{ID: deserRubyPrefix, Text: "Rack::"},
+		ragel.BytePattern{ID: deserRubyPrefix, Text: "Sprockets::"},
+		ragel.BytePattern{ID: deserRubyPrefix, Text: "ActionDispatch::"},
+		ragel.BytePattern{ID: deserRubyPrefix, Text: "Nokogiri::"},
+		ragel.BytePattern{ID: deserEllipsis, Text: "..."},
+		ragel.BytePattern{ID: deserEscJavaHex, Text: `\xac\xed`},
+		ragel.BytePattern{ID: deserEscJavaHex, Text: `\xAC\xED`},
+		ragel.BytePattern{ID: deserProtoKeyDunder, Text: `"__proto__"`},
+		ragel.BytePattern{ID: deserProtoKeyCtor, Text: `"constructor"`},
+		ragel.BytePattern{ID: deserProtoKeyProto, Text: `"prototype"`},
+		ragel.BytePattern{ID: deserPHPBraceS, Text: "{S:"},
+		ragel.BytePattern{ID: deserPHPSemiS, Text: ";S:"},
+		ragel.BytePattern{ID: deserPHPIdStr, Text: `s:2:"id"`},
+		ragel.BytePattern{ID: deserPHPLsStr, Text: `s:2:"ls"`},
+		ragel.BytePattern{ID: deserXMLCommentOpen, Text: "<!--"},
+		ragel.BytePattern{ID: deserConcatExpr, Text: "'+"},
+		ragel.BytePattern{ID: deserConcatExpr, Text: "'~"},
+		ragel.BytePattern{ID: deserConcatExpr, Text: `"+`},
+		ragel.BytePattern{ID: deserConcatExpr, Text: `"~`},
+		ragel.BytePattern{ID: deserConcatExpr, Text: "' +"},
+		ragel.BytePattern{ID: deserConcatExpr, Text: "' ~"},
+		ragel.BytePattern{ID: deserConcatExpr, Text: `" +`},
+		ragel.BytePattern{ID: deserConcatExpr, Text: `" ~`},
+		ragel.BytePattern{ID: deserLDAPBreakout, Text: "*)("},
+		ragel.BytePattern{ID: deserLDAPBreakout, Text: ")(|("},
+		ragel.BytePattern{ID: deserLDAPBreakout, Text: ")(&("},
+	)
+	deserFoldedPlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: deserURLDNSURL, Text: "java.net.URL"},
+		ragel.BytePattern{ID: deserURLDNSMap, Text: "HashMap"},
+		ragel.BytePattern{ID: deserURLDNSMap, Text: "Hashtable"},
+		ragel.BytePattern{ID: deserURLDNSMap, Text: "HashSet"},
+		ragel.BytePattern{ID: deserURLDNSMap, Text: "urlstreamhandler", FoldASCII: true},
+		ragel.BytePattern{ID: deserRO0AB, Text: "rO0AB"},
+		ragel.BytePattern{ID: deserAtDeser, Text: "@deserialize:", FoldASCII: true},
+		ragel.BytePattern{ID: deserXMLEntityBuiltin, Text: "lt", FoldASCII: true},
+		ragel.BytePattern{ID: deserXMLEntityBuiltin, Text: "gt", FoldASCII: true},
+		ragel.BytePattern{ID: deserXMLEntityBuiltin, Text: "amp", FoldASCII: true},
+		ragel.BytePattern{ID: deserXMLEntityBuiltin, Text: "quot", FoldASCII: true},
+		ragel.BytePattern{ID: deserXMLEntityBuiltin, Text: "apos", FoldASCII: true},
+	)
+	deserDollarTypePlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: 0, Text: `"$type"`},
+		ragel.BytePattern{ID: 1, Text: `"__type"`},
+	)
+	deserAtTypePlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: 0, Text: `"@type"`},
+		ragel.BytePattern{ID: 1, Text: `"@class"`},
+	)
+	deserYAMLTagPlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: 0, Text: "!!"},
+		ragel.BytePattern{ID: 1, Text: "!<tag:yaml.org,2002:"},
+	)
 	deserXMLStripPlan = func() *ragel.DelimitedBlockPlan {
 		p, err := ragel.CompileDelimitedBlockPlan(ragel.DelimitedBlockSpec{
 			RespectTagQuotes: true,
@@ -216,144 +205,11 @@ var (
 		}
 		return p
 	}()
-	deserXMLCDATAPlan = func() *ragel.DelimitedBlockPlan {
-		p, err := ragel.CompileDelimitedBlockPlan(ragel.DelimitedBlockSpec{
-			Rules: []ragel.DelimitedBlockRule{
-				{ID: 0, Open: []byte("<![CDATA["), Close: []byte("]]>"), Mode: ragel.DelimitedPreserve},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserHashBracePlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "#{"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserRubyYAMLPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "!ruby/"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserYAMLBangPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "!!"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserYAMLTagURIPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "!<tag:yaml.org,2002:"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserXMLCommentOpenPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "<!--"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserXMLClosePrefixPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "</"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserConcatExprPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: 0, Text: "'+"},
-				{ID: 0, Text: "'~"},
-				{ID: 0, Text: `"+`},
-				{ID: 0, Text: `"~`},
-				{ID: 0, Text: "' +"},
-				{ID: 0, Text: "' ~"},
-				{ID: 0, Text: `" +`},
-				{ID: 0, Text: `" ~`},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserJWTLeadPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "eyJ"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserLDAPBreakoutPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: 0, Text: "*)("},
-				{ID: 0, Text: ")(|("},
-				{ID: 0, Text: ")(&("},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserXMLEntityBuiltinsPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: 0, Text: "lt", FoldASCII: true},
-				{ID: 0, Text: "gt", FoldASCII: true},
-				{ID: 0, Text: "amp", FoldASCII: true},
-				{ID: 0, Text: "quot", FoldASCII: true},
-				{ID: 0, Text: "apos", FoldASCII: true},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserSchemeSepPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "://"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	deserHashAtPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "#@"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
+	javaBinMagicBytes    = []byte{0xac, 0xed, 0x00, 0x05}
+	javaLatin1MagicBytes = []byte{0xc2, 0xac, 0xc3, 0xad, 0x00, 0x05}
+	rubyYAMLTagBytes     = []byte("!ruby/")
+	jwtLeadBytes         = []byte("eyJ")
+	schemeSepBytes       = []byte("://")
 )
 
 // SerializedContentFlags identifies format-verified serialized object or archive
@@ -384,33 +240,21 @@ func (f SerializedContentFlags) Formats() []string {
 	if f == 0 {
 		return nil
 	}
+	names := [...]struct {
+		bit  SerializedContentFlags
+		name string
+	}{
+		{SerializedJavaNative, "java_native"}, {SerializedJavaHessian, "java_hessian"},
+		{SerializedJavaJSONPoly, "java_json_polymorphic"}, {SerializedJavaXML, "java_xml_yaml"},
+		{SerializedPHPObject, "php_serialize"}, {SerializedPharArchive, "php_phar"},
+		{SerializedPythonPickle, "python_pickle"}, {SerializedDotNet, "dotnet_serialize"},
+		{SerializedRubyMarshal, "ruby_marshal"},
+	}
 	out := make([]string, 0, 4)
-	if f&SerializedJavaNative != 0 {
-		out = append(out, "java_native")
-	}
-	if f&SerializedJavaHessian != 0 {
-		out = append(out, "java_hessian")
-	}
-	if f&SerializedJavaJSONPoly != 0 {
-		out = append(out, "java_json_polymorphic")
-	}
-	if f&SerializedJavaXML != 0 {
-		out = append(out, "java_xml_yaml")
-	}
-	if f&SerializedPHPObject != 0 {
-		out = append(out, "php_serialize")
-	}
-	if f&SerializedPharArchive != 0 {
-		out = append(out, "php_phar")
-	}
-	if f&SerializedPythonPickle != 0 {
-		out = append(out, "python_pickle")
-	}
-	if f&SerializedDotNet != 0 {
-		out = append(out, "dotnet_serialize")
-	}
-	if f&SerializedRubyMarshal != 0 {
-		out = append(out, "ruby_marshal")
+	for _, e := range names {
+		if f&e.bit != 0 {
+			out = append(out, e.name)
+		}
 	}
 	return out
 }
@@ -546,7 +390,7 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 	// The version check is necessary only on an unspaced view.
 	hex := streamMarkerPossible(mask)
 	if hex && simpleMarkerWindow(mask) {
-		hex = n >= 8 && deserHexMagicPlan.Scan(raw[4:min(n, 1024)])&(1<<deserHex0005) != 0
+		hex = n >= 8 && deserExactPlan.Scan(raw[4:min(n, 1024)])&(1<<deserHex0005) != 0
 	}
 	text, fixedBits := classicalFacts(mask, n, allowSSRF, absent, hex)
 	return plan | text, fixedBits
@@ -720,122 +564,46 @@ func possiblePercentDirectDeser(mask [4]uint64, foldedAlpha uint64) bool {
 	return false
 }
 
+var b64FixedCharMasks = func() (out [len(b64FixedPrefixes)][2]uint64) {
+	for i, p := range b64FixedPrefixes {
+		for _, c := range p {
+			out[i][c>>6] |= uint64(1) << (c & 63)
+		}
+	}
+	return
+}()
+
+var b64DynCharMasks = func() (out [len(b64DynamicPrefixes)][4]uint64) {
+	for i, p := range b64DynamicPrefixes {
+		out[i][p.First>>6] |= uint64(1) << (p.First & 63)
+		out[i][p.Second>>6] |= uint64(1) << (p.Second & 63)
+		for c := p.Lo; c <= p.Hi; c++ {
+			out[i][2+(c>>6)] |= uint64(1) << (c & 63)
+		}
+	}
+	return
+}()
+
 func possibleEncodedPrefixMask(mask [4]uint64) (classicalPlan, uint32) {
 	m0, m1 := mask[0], mask[1]
 	var plan classicalPlan
-	var dynBits uint32
-	// Dynamic 3-byte prefixes (only valid at offset <= 4096): gA[E-X], BA[g-j], eA[E-H], eF[4-7], eJ[w-z], eN[o-r]
-	if m1&(uint64(1)<<('A'-64)) != 0 {
-		if m1&(uint64(1)<<('g'-64)) != 0 && m1&(uint64(0xfffff)<<('E'-64)) != 0 {
-			dynBits |= 1 << (dynPrefixShift + 0)
-		}
-		if m1&(uint64(1)<<('B'-64)) != 0 && m1&(uint64(0xf)<<('g'-64)) != 0 {
-			dynBits |= 1 << (dynPrefixShift + 1)
-		}
-	}
-	if m1&(uint64(1)<<('e'-64)) != 0 {
-		if m1&(uint64(1)<<('A'-64)) != 0 && m1&(uint64(0xf)<<('E'-64)) != 0 {
-			dynBits |= 1 << (dynPrefixShift + 2)
-		}
-		if m1&(uint64(1)<<('F'-64)) != 0 && m0&(uint64(0xf)<<'4') != 0 {
-			dynBits |= 1 << (dynPrefixShift + 3)
-		}
-		if m1&(uint64(1)<<('J'-64)) != 0 && m1&(uint64(0xf)<<('w'-64)) != 0 {
-			dynBits |= 1 << (dynPrefixShift + 4)
-		}
-		if m1&(uint64(1)<<('N'-64)) != 0 && m1&(uint64(0xf)<<('o'-64)) != 0 {
-			dynBits |= 1 << (dynPrefixShift + 5)
+	var dynBits, fixedBits uint32
+	for i, dm := range b64DynCharMasks {
+		if (m0&dm[0]) == dm[0] && (m1&dm[1]) == dm[1] && ((m0&dm[2])|(m1&dm[3])) != 0 {
+			dynBits |= 1 << (dynPrefixShift + i)
 		}
 	}
 	if dynBits != 0 {
 		plan |= checkBase64Dynamic
 	}
-	const (
-		mH4sI   = uint64(1)<<('H'-64) | uint64(1)<<('s'-64) | uint64(1)<<('I'-64)
-		mrO0AB  = uint64(1)<<('r'-64) | uint64(1)<<('O'-64) | uint64(1)<<('A'-64) | uint64(1)<<('B'-64)
-		mclO0AB = uint64(1)<<('c'-64) | uint64(1)<<('l'-64) | uint64(1)<<('O'-64) | uint64(1)<<('A'-64) | uint64(1)<<('B'-64)
-		mAAED   = uint64(1)<<('A'-64) | uint64(1)<<('E'-64) | uint64(1)<<('D'-64)
-		mwE     = uint64(1)<<('w'-64) | uint64(1)<<('E'-64)
-		mPW     = uint64(1)<<('P'-64) | uint64(1)<<('W'-64)
-		mKG     = uint64(1)<<('K'-64) | uint64(1)<<('G'-64)
-		mlv     = uint64(1)<<('l'-64) | uint64(1)<<('v'-64)
-		mHByb   = uint64(1)<<('H'-64) | uint64(1)<<('B'-64) | uint64(1)<<('y'-64) | uint64(1)<<('b'-64) | uint64(1)<<('R'-64) | uint64(1)<<('v'-64)
-		maW520  = uint64(1)<<'5' | uint64(1)<<'2' | uint64(1)<<'9'
-		maW521  = uint64(1)<<('a'-64) | uint64(1)<<('W'-64) | uint64(1)<<('b'-64) | uint64(1)<<('t'-64) | uint64(1)<<('l'-64) |
-			uint64(1)<<('c'-64) | uint64(1)<<('n'-64) | uint64(1)<<('R'-64) | uint64(1)<<('y'-64) | uint64(1)<<('Y'-64) |
-			uint64(1)<<('z'-64) | uint64(1)<<('Z'-64) | uint64(1)<<('m'-64) | uint64(1)<<('V'-64)
-	)
-	var fixedBits uint32
-	if m0&(uint64(1)<<'4') != 0 && (m1&mH4sI) == mH4sI {
-		fixedBits |= 1 << 0
-	}
-	if m0&(uint64(1)<<'0') != 0 && (m1&mrO0AB) == mrO0AB {
-		fixedBits |= 1 << 1
-		if (m1 & mclO0AB) == mclO0AB {
-			fixedBits |= 1 << 2
-		}
-	}
-	// .NET BinaryFormatter 00 01 00 00 00 FF FF FF FF 01 encodes byte 5 (0xFF) as '/', '_', or '%2F'.
-	if (m1&mAAED) == mAAED && (m0&(uint64(1)<<'/'|uint64(1)<<'%') != 0 || m1&(uint64(1)<<('_'-64)) != 0) {
-		fixedBits |= 1 << 3
-	}
-	if m0&(uint64(1)<<'/') != 0 && (m1&mwE) == mwE {
-		if m1&(uint64(1)<<('P'-64)) != 0 {
-			fixedBits |= 1 << 4
-		}
-		if m1&(uint64(1)<<('W'-64)) != 0 {
-			fixedBits |= 1 << 5
-		}
-	}
-	if m1&(uint64(1)<<('Y'-64)) != 0 {
-		const b1, b2, b3, b9 = uint64(1) << '1', uint64(1) << '2', uint64(1) << '3', uint64(1) << '9'
-		if (m0 & (b2 | b9)) == (b2 | b9) {
-			if m1&(uint64(1)<<('z'-64)) != 0 {
-				fixedBits |= 1 << 6
+	for i, fm := range b64FixedCharMasks {
+		if (m0&fm[0]) == fm[0] && (m1&fm[1]) == fm[1] {
+			// .NET BinaryFormatter 00 01 00 00 00 FF FF FF FF 01 encodes byte 5 (0xFF) as '/', '_', or '%2F'.
+			if i == 3 && m0&(uint64(1)<<'/'|uint64(1)<<'%') == 0 && m1&(uint64(1)<<('_'-64)) == 0 {
+				continue
 			}
-			if m1&(uint64(1)<<('w'-64)) != 0 {
-				fixedBits |= 1 << 11
-			}
+			fixedBits |= 1 << uint(i)
 		}
-		if m0&b3 != 0 {
-			if (m1 & (uint64(1)<<('B'-64) | uint64(1)<<('v'-64))) == (uint64(1)<<('B'-64) | uint64(1)<<('v'-64)) {
-				fixedBits |= 1 << 7
-			}
-			if m0&b1 != 0 && m1&(uint64(1)<<('N'-64)) != 0 {
-				fixedBits |= 1 << 8
-			}
-			if (m1 & (uint64(1)<<('V'-64) | uint64(1)<<('y'-64))) == (uint64(1)<<('V'-64) | uint64(1)<<('y'-64)) {
-				fixedBits |= 1 << 12
-			}
-		}
-		if (m0&(b2|b1)) == (b2|b1) && m1&(uint64(1)<<('J'-64)) != 0 {
-			fixedBits |= 1 << 9
-		}
-		if (m0&(b1|b9)) == (b1|b9) && m1&(uint64(1)<<('f'-64)) != 0 {
-			fixedBits |= 1 << 10
-		}
-		if (m0&(b1|b9)) == (b1|b9) && m1&(uint64(1)<<('v'-64)) != 0 {
-			fixedBits |= 1 << 18
-		}
-	}
-	if (m1 & mKG) == mKG {
-		if m1&(uint64(1)<<('w'-64)) != 0 {
-			if m1&(uint64(1)<<('R'-64)) != 0 {
-				fixedBits |= 1 << 13
-			}
-			if m1&(uint64(1)<<('x'-64)) != 0 {
-				fixedBits |= 1 << 14
-			}
-		}
-		if (m1 & mlv) == mlv {
-			fixedBits |= 1 << 15
-		}
-	}
-	if m0&(uint64(1)<<'3') != 0 && (m1&mHByb) == mHByb {
-		fixedBits |= 1 << 16
-	}
-	if (m0&maW520) == maW520 && (m1&maW521) == maW521 {
-		fixedBits |= 1 << 17
 	}
 	if fixedBits != 0 {
 		plan |= checkBase64Fixed
@@ -1180,25 +948,25 @@ func inspectCompressedDeser(sample []byte, isGzip bool) (SerializedContentFlags,
 	dec := sc.out[:total]
 	var ser SerializedContentFlags
 	var st serializationState
-	if s2, chain, st2 := matchUncompressedBinaryDeserState(dec); s2 != 0 || st2 == serialStateConfirmedThreat {
+	merge := func(s2 SerializedContentFlags, chain string, st2 serializationState) (string, bool) {
+		if s2 == 0 && st2 != serialStateConfirmedThreat {
+			return "", false
+		}
 		ser |= s2
 		if st2 == serialStateConfirmedThreat {
-			return ser, prefix + chain, serialStateConfirmedThreat
+			return prefix + chain, true
 		}
 		if !streamComplete && st2 == serialStateVerifiedBenign {
 			st2 = serialStateIncomplete
 		}
 		st = mergeSerializationState(st, st2)
+		return "", false
 	}
-	if s2, chain, st2 := matchTextualDeserializationMaskedState(dec, [4]uint64{}, false); s2 != 0 || st2 == serialStateConfirmedThreat {
-		ser |= s2
-		if st2 == serialStateConfirmedThreat {
-			return ser, prefix + chain, serialStateConfirmedThreat
-		}
-		if !streamComplete && st2 == serialStateVerifiedBenign {
-			st2 = serialStateIncomplete
-		}
-		st = mergeSerializationState(st, st2)
+	if ch, hit := merge(matchUncompressedBinaryDeserState(dec)); hit {
+		return ser, ch, serialStateConfirmedThreat
+	}
+	if ch, hit := merge(matchTextualDeserializationMaskedState(dec, [4]uint64{}, false)); hit {
+		return ser, ch, serialStateConfirmedThreat
 	}
 	return ser, "", st
 }
@@ -1221,29 +989,21 @@ func matchBinaryOrArchiveDeserState(sample, full []byte) (SerializedContentFlags
 func (facts literalEvidence) matchBinaryOrArchiveDeserState(sample, full []byte) (SerializedContentFlags, string, serializationState) {
 	var ser SerializedContentFlags
 	var st serializationState
-	if hasGzipHeader(sample) {
-		if s2, chain, st2 := inspectCompressedDeser(sample, true); s2 != 0 || st2 == serialStateConfirmedThreat {
-			ser |= s2
-			st = mergeSerializationState(st, st2)
-			if st2 == serialStateConfirmedThreat {
-				return ser, chain, serialStateConfirmedThreat
-			}
+	merge := func(s2 SerializedContentFlags, chain string, st2 serializationState) (string, bool) {
+		if s2 == 0 && st2 != serialStateConfirmedThreat {
+			return "", false
 		}
-	} else if hasRFC1950ZlibHeader(sample) {
-		if s2, chain, st2 := inspectCompressedDeser(sample, false); s2 != 0 || st2 == serialStateConfirmedThreat {
-			ser |= s2
-			st = mergeSerializationState(st, st2)
-			if st2 == serialStateConfirmedThreat {
-				return ser, chain, serialStateConfirmedThreat
-			}
-		}
-	}
-	if s2, chain, st2 := matchUncompressedBinaryDeserState(sample); s2 != 0 || st2 == serialStateConfirmedThreat {
 		ser |= s2
 		st = mergeSerializationState(st, st2)
-		if st2 == serialStateConfirmedThreat {
-			return ser, chain, serialStateConfirmedThreat
+		return chain, st2 == serialStateConfirmedThreat
+	}
+	if hasGzipHeader(sample) || hasRFC1950ZlibHeader(sample) {
+		if ch, hit := merge(inspectCompressedDeser(sample, hasGzipHeader(sample))); hit {
+			return ser, ch, serialStateConfirmedThreat
 		}
+	}
+	if ch, hit := merge(matchUncompressedBinaryDeserState(sample)); hit {
+		return ser, ch, serialStateConfirmedThreat
 	}
 	if facts.hasPharPolyglotArchive(full) {
 		return ser | SerializedPharArchive | SerializedPHPObject, "php_phar_polyglot", serialStateConfirmedThreat
@@ -1262,6 +1022,19 @@ var (
 	javaContainersTerms = compileTerms("java.util.hashmap", "java.util.hashtable", "java.util.hashset")
 )
 
+func classifiedBinaryState(ser SerializedContentFlags, threatChain string, valid, dangerous, complete bool) (SerializedContentFlags, string, serializationState, bool) {
+	if !valid {
+		return 0, "", serialStateNone, false
+	}
+	if dangerous {
+		return ser, threatChain, serialStateConfirmedThreat, true
+	}
+	if !complete {
+		return ser, "", serialStateIncomplete, true
+	}
+	return ser, "", serialStateVerifiedBenign, true
+}
+
 func matchUncompressedBinaryDeserState(b []byte) (SerializedContentFlags, string, serializationState) {
 	if len(b) < 6 {
 		return 0, "", serialStateNone
@@ -1275,38 +1048,23 @@ func matchUncompressedBinaryDeserState(b []byte) (SerializedContentFlags, string
 	}
 	// 2. Python Pickle Protocol 1..5: 0x80 <1..5>
 	if b[0] == 0x80 && b[1] >= 1 && b[1] <= 5 {
-		if valid, dangerous, complete := classifyPickleBytecodeState(b[2:], false); valid {
-			if dangerous {
-				return SerializedPythonPickle, "python_pickle_gadget_bytecode", serialStateConfirmedThreat
-			}
-			if !complete {
-				return SerializedPythonPickle, "", serialStateIncomplete
-			}
-			return SerializedPythonPickle, "", serialStateVerifiedBenign
+		v, d, c := classifyPickleBytecodeState(b[2:], false)
+		if ser, ch, st, ok := classifiedBinaryState(SerializedPythonPickle, "python_pickle_gadget_bytecode", v, d, c); ok {
+			return ser, ch, st
 		}
 	}
 	// 2b. Python Pickle Protocol 0 (ASCII opcodes: c<module>\n<callable>\n...R. or (dp0 / (i<mod>\n<cls>\n...)
 	if (b[0] == 'c' || b[0] == '(' || b[0] == 'i') && len(b) >= 8 {
-		if valid, dangerous, complete := classifyPickleBytecodeState(b, true); valid {
-			if dangerous {
-				return SerializedPythonPickle, "python_pickle_v0_gadget", serialStateConfirmedThreat
-			}
-			if !complete {
-				return SerializedPythonPickle, "", serialStateIncomplete
-			}
-			return SerializedPythonPickle, "", serialStateVerifiedBenign
+		v, d, c := classifyPickleBytecodeState(b, true)
+		if ser, ch, st, ok := classifiedBinaryState(SerializedPythonPickle, "python_pickle_v0_gadget", v, d, c); ok {
+			return ser, ch, st
 		}
 	}
 	// 3. Ruby Marshal 4.8: 0x04 0x08
 	if b[0] == 0x04 && b[1] == 0x08 {
-		if valid, dangerous, complete := classifyRubyMarshalStreamState(b[2:]); valid {
-			if dangerous {
-				return SerializedRubyMarshal, "ruby_marshal_gadget_stream", serialStateConfirmedThreat
-			}
-			if !complete {
-				return SerializedRubyMarshal, "", serialStateIncomplete
-			}
-			return SerializedRubyMarshal, "", serialStateVerifiedBenign
+		v, d, c := classifyRubyMarshalStreamState(b[2:])
+		if ser, ch, st, ok := classifiedBinaryState(SerializedRubyMarshal, "ruby_marshal_gadget_stream", v, d, c); ok {
+			return ser, ch, st
 		}
 	}
 	// 4. .NET BinaryFormatter SerializationHeaderRecord: 00 01 00 00 00 FF FF FF FF 01 (unconditionally unsafe CA2300 format)
@@ -1353,15 +1111,21 @@ func validateJavaNativeStream(b []byte) serializationState {
 	if len(b) < 6 {
 		return serialStateIncomplete
 	}
+	skipU16Str := func(pos int) (int, bool) {
+		if pos+2 > len(b) {
+			return 0, false
+		}
+		n := int(binary.BigEndian.Uint16(b[pos : pos+2]))
+		if pos+2+n > len(b) {
+			return 0, false
+		}
+		return pos + 2 + n, true
+	}
 	switch b[4] {
 	case 0x70: // TC_NULL
 		return serialStateVerifiedBenign
 	case 0x74: // TC_STRING
-		if len(b) < 7 {
-			return serialStateIncomplete
-		}
-		sLen := int(binary.BigEndian.Uint16(b[5:7]))
-		if 7+sLen > len(b) {
+		if _, ok := skipU16Str(5); !ok {
 			return serialStateIncomplete
 		}
 		return serialStateVerifiedBenign
@@ -1371,13 +1135,10 @@ func validateJavaNativeStream(b []byte) serializationState {
 	default:
 		return serialStateUnknown
 	}
-	if len(b) < 22 {
-		return serialStateIncomplete
-	}
-	if b[5] == 0x7d {
-		return serialStateUnknown
-	}
-	if b[5] != 0x72 {
+	if len(b) < 22 || b[5] != 0x72 {
+		if len(b) >= 6 && b[5] == 0x7d {
+			return serialStateUnknown
+		}
 		return serialStateIncomplete
 	}
 	nameLen := int(binary.BigEndian.Uint16(b[6:8]))
@@ -1386,13 +1147,10 @@ func validateJavaNativeStream(b []byte) serializationState {
 	}
 	clsName := b[8 : 8+nameLen]
 	hasDot := false
-	for i := 0; i < len(clsName); i++ {
-		c := clsName[i]
+	for _, c := range clsName {
 		if c == '.' || c == '/' {
 			hasDot = true
-			continue
-		}
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '[' || c == ';') {
+		} else if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '[' || c == ';') {
 			return serialStateIncomplete
 		}
 	}
@@ -1414,81 +1172,55 @@ func validateJavaNativeStream(b []byte) serializationState {
 		if pos+3 > len(b) {
 			return serialStateIncomplete
 		}
-		tcode := b[pos]
-		fLen := int(binary.BigEndian.Uint16(b[pos+1 : pos+3]))
-		pos += 3
-		if fLen == 0 || pos+fLen > len(b) {
+		tcode, fLen := b[pos], int(binary.BigEndian.Uint16(b[pos+1:pos+3]))
+		pos += 3 + fLen
+		if fLen == 0 || pos > len(b) {
 			return serialStateIncomplete
 		}
-		pos += fLen
 		switch tcode {
 		case 'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z':
 		case 'L', '[':
 			if pos >= len(b) {
 				return serialStateIncomplete
 			}
+			var ok bool
 			switch b[pos] {
 			case 0x74: // TC_STRING
-				if pos+3 > len(b) {
-					return serialStateIncomplete
-				}
-				sLen := int(binary.BigEndian.Uint16(b[pos+1 : pos+3]))
-				if pos+3+sLen > len(b) {
-					return serialStateIncomplete
-				}
-				pos += 3 + sLen
+				pos, ok = skipU16Str(pos + 1)
 			case 0x71: // TC_REFERENCE
-				if pos+5 > len(b) {
-					return serialStateIncomplete
-				}
-				pos += 5
+				pos, ok = pos+5, pos+5 <= len(b)
 			case 0x7c: // TC_LONGSTRING
-				if pos+9 > len(b) {
-					return serialStateIncomplete
+				if pos+9 <= len(b) {
+					if sLen := binary.BigEndian.Uint64(b[pos+1 : pos+9]); sLen <= uint64(len(b)-pos-9) {
+						pos, ok = pos+9+int(sLen), true
+					}
 				}
-				sLen := binary.BigEndian.Uint64(b[pos+1 : pos+9])
-				if sLen > uint64(len(b)-pos-9) {
-					return serialStateIncomplete
-				}
-				pos += 9 + int(sLen)
-			default:
+			}
+			if !ok {
 				return serialStateIncomplete
 			}
 		default:
 			return serialStateIncomplete
 		}
 	}
-	// Walk optional classAnnotation items up to mandatory TC_ENDBLOCKDATA (0x78)
 	for ann := 0; ann < 8 && pos < len(b) && b[pos] != 0x78; ann++ {
+		var ok bool
 		switch b[pos] {
 		case 0x77: // TC_BLOCKDATA
-			if pos+2 > len(b) {
-				return serialStateIncomplete
+			if pos+2 <= len(b) {
+				bl := int(b[pos+1])
+				pos, ok = pos+2+bl, pos+2+bl <= len(b)
 			}
-			bl := int(b[pos+1])
-			if pos+2+bl > len(b) {
-				return serialStateIncomplete
-			}
-			pos += 2 + bl
 		case 0x74: // TC_STRING
-			if pos+3 > len(b) {
-				return serialStateIncomplete
-			}
-			sl := int(binary.BigEndian.Uint16(b[pos+1 : pos+3]))
-			if pos+3+sl > len(b) {
-				return serialStateIncomplete
-			}
-			pos += 3 + sl
-		default:
+			pos, ok = skipU16Str(pos + 1)
+		}
+		if !ok {
 			return serialStateIncomplete
 		}
 	}
 	if pos+1 >= len(b) || b[pos] != 0x78 || (b[pos+1] != 0x70 && b[pos+1] != 0x71 && b[pos+1] != 0x72) {
 		return serialStateIncomplete
 	}
-	// JVM Serialization Spec §6.4: SC_WRITE_METHOD (0x01) or SC_EXTERNALIZABLE (0x04)
-	// invokes custom readObject()/readExternal() on trailing TC_BLOCKDATA / nested TC_OBJECT
-	// bytes after superClassDesc (e.g. HashSet/ArrayList/HashMap readObject).
 	if flags&(0x01|0x04) != 0 && b[pos+1] == 0x70 && pos+2 < len(b) {
 		return serialStateUnknown
 	}
@@ -1557,10 +1289,8 @@ func hasDangerousJavaStreamGadget(b []byte) bool {
 		return true
 	}
 	// URLDNS gadget chain: java.net.URL inside HashMap / Hashtable / HashSet (distinct from benign java.net.URI)
-	if deserURLDNSPlan.Scan(b) == (1<<deserURLDNSURL)|(1<<deserURLDNSMap) {
-		return true
-	}
-	return false
+	const urlDNSWant = (1 << deserURLDNSURL) | (1 << deserURLDNSMap)
+	return deserFoldedPlan.Scan(b)&urlDNSWant == urlDNSWant
 }
 
 var clrGadgetsTerms = compileTerms(
@@ -1619,6 +1349,12 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 	var prevStr, lastStr []byte
 	justPushedStr := false
 
+	trunc := func() (bool, bool, bool) {
+		if !isProto0 && sawCallable && unsafeCallable {
+			return true, true, false
+		}
+		return false, false, false
+	}
 	for i := 0; i < len(ops); i++ {
 		op := ops[i]
 		switch op {
@@ -1627,10 +1363,7 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 		// a truncated frame, so check sizes before advancing.
 		case 0x95, 'G': // FRAME header or BINFLOAT
 			if len(ops)-i < 9 {
-				if !isProto0 && sawCallable && unsafeCallable {
-					return true, true, false
-				}
-				return false, false, false
+				return trunc()
 			}
 			if op == 'G' {
 				prevStr, lastStr, justPushedStr = lastStr, nil, false
@@ -1638,21 +1371,16 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 			i += 8
 		case 'J', 'j', 'r', 0x84:
 			if len(ops)-i < 5 {
-				if !isProto0 && sawCallable && unsafeCallable {
-					return true, true, false
-				}
-				return false, false, false
+				return trunc()
 			}
 			switch op {
 			case 'r':
-				idx := binary.LittleEndian.Uint32(ops[i+1:])
-				if idx < uint32(len(memo)) && justPushedStr {
+				if idx := binary.LittleEndian.Uint32(ops[i+1:]); idx < uint32(len(memo)) && justPushedStr {
 					memo[idx] = lastStr
 				}
 			case 'j':
-				idx := binary.LittleEndian.Uint32(ops[i+1:])
 				var s []byte
-				if idx < uint32(len(memo)) {
+				if idx := binary.LittleEndian.Uint32(ops[i+1:]); idx < uint32(len(memo)) {
 					s = memo[idx]
 				}
 				prevStr, lastStr, justPushedStr = lastStr, s, len(s) > 0
@@ -1669,14 +1397,12 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 			}
 			switch op {
 			case 'q':
-				idx := int(ops[i+1])
-				if idx < len(memo) && justPushedStr {
+				if idx := int(ops[i+1]); idx < len(memo) && justPushedStr {
 					memo[idx] = lastStr
 				}
 			case 'h':
-				idx := int(ops[i+1])
 				var s []byte
-				if idx < len(memo) {
+				if idx := int(ops[i+1]); idx < len(memo) {
 					s = memo[idx]
 				}
 				prevStr, lastStr, justPushedStr = lastStr, s, len(s) > 0
@@ -1687,32 +1413,23 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 		case 'U', 'C', 0x8c, 0x8a, 'X', 'T', 'B', 0x8b, 0x8d, 0x8e, 0x96:
 			rest := ops[i+1:]
 			var size uint64
-			var width int
+			width := 4
 			switch op {
 			case 'U', 'C', 0x8c, 0x8a:
-				if len(rest) < 1 {
-					if !isProto0 && sawCallable && unsafeCallable {
-						return true, true, false
-					}
-					return false, false, false
-				}
-				width, size = 1, uint64(rest[0])
+				width = 1
 			case 0x8d, 0x8e, 0x96:
-				if len(rest) < 8 {
-					if !isProto0 && sawCallable && unsafeCallable {
-						return true, true, false
-					}
-					return false, false, false
-				}
-				width, size = 8, binary.LittleEndian.Uint64(rest)
-			default:
-				if len(rest) < 4 {
-					if !isProto0 && sawCallable && unsafeCallable {
-						return true, true, false
-					}
-					return false, false, false
-				}
-				width, size = 4, uint64(binary.LittleEndian.Uint32(rest))
+				width = 8
+			}
+			if len(rest) < width {
+				return trunc()
+			}
+			switch width {
+			case 1:
+				size = uint64(rest[0])
+			case 4:
+				size = uint64(binary.LittleEndian.Uint32(rest))
+			case 8:
+				size = binary.LittleEndian.Uint64(rest)
 			}
 			if size > uint64(len(rest)-width) {
 				if !isProto0 && ((sawCallable && unsafeCallable) ||
@@ -1722,8 +1439,7 @@ func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous
 				return false, false, false
 			}
 			if (op == 0x8c || op == 'U' || op == 'X' || op == 'T') && size > 0 && size <= 64 {
-				val := rest[width : width+int(size)]
-				prevStr, lastStr, justPushedStr = lastStr, val, true
+				prevStr, lastStr, justPushedStr = lastStr, rest[width:width+int(size)], true
 			} else {
 				prevStr, lastStr, justPushedStr = lastStr, nil, false
 			}
@@ -1993,7 +1709,7 @@ func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, compl
 		}
 		cls := b[i+3 : i+3+n]
 		if bytes.Equal(cls, []byte("ERB")) ||
-			deserRubyPrefixPlan.MatchPrefix(cls) != 0 && rubyLoadKeysTerms.ContainsAny(b) {
+			deserExactPlan.MatchPrefix(cls)&(1<<deserRubyPrefix) != 0 && rubyLoadKeysTerms.ContainsAny(b) {
 			return true, true, complete
 		}
 	}
@@ -2126,7 +1842,7 @@ func (views *fieldProjections) percentDeserialization(s []byte) (SerializedConte
 	}
 	// Also scan past key= prefix inside form-urlencoded wire fields (e.g., payload=%AC%ED%00%05...) with zero allocations
 	if len(dec) >= 7 && umask[2]&(uint64(1)<<(0xac-128)) != 0 && umask[3]&(uint64(1)<<(0xed-192)) != 0 {
-		if rel, _ := deserJavaBinMagicPlan.FindFirst(dec[1 : len(dec)-2]); rel >= 0 {
+		if rel := findByteSeq(dec[1:len(dec)-2], javaBinMagicBytes); rel >= 0 {
 			ser, chain, st := matchUncompressedBinaryDeserState(dec[rel+1:])
 			accSer |= ser
 			if st == serialStateConfirmedThreat {
@@ -2170,45 +1886,33 @@ func peelCleanBase64DeserWithFixed(s []byte, allowDynamic bool, prefixBits uint3
 }
 
 func validRubyModuleFrame(rest []byte) bool {
-	// Accept either Ruby Marshal fixnum length (b[0]-5) or 1/2-byte raw length prefix,
-	// provided the module path is a valid UpperCamelCase Ruby constant occupying the frame.
-	for _, cand := range [3][2]int{
-		{1, int(int8(rest[0])) - 5},
-		{1, int(rest[0])},
-		{2, func() int {
-			if len(rest) >= 3 && rest[0] <= 2 {
-				return int(rest[1])
-			}
-			return -1
-		}()},
-	} {
+	c2 := -1
+	if len(rest) >= 3 && rest[0] <= 2 {
+		c2 = int(rest[1])
+	}
+	for _, cand := range [3][2]int{{1, int(int8(rest[0])) - 5}, {1, int(rest[0])}, {2, c2}} {
 		off, mLen := cand[0], cand[1]
-		if mLen < 2 || mLen > 64 || off+mLen > len(rest) {
+		if mLen < 2 || mLen > 64 || off+mLen > len(rest) || len(rest)-(off+mLen) > 32 {
 			continue
 		}
-		mod := rest[off : off+mLen]
+		mod, tail := rest[off:off+mLen], rest[off+mLen:]
 		if mod[0] < 'A' || mod[0] > 'Z' {
 			continue
 		}
-		allValid := true
+		ok := true
 		for _, c := range mod {
 			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == ':') {
-				allValid = false
+				ok = false
 				break
 			}
 		}
-		if !allValid {
-			continue
-		}
-		tail := rest[off+mLen:]
-		tailPrintable := true
 		for _, c := range tail {
-			if c > 0x7e || (c < 0x20 && c != '\n' && c != '\r' && c != '\t' && c != 0) {
-				tailPrintable = false
+			if !ok || c > 0x7e || (c < 0x20 && c != '\n' && c != '\r' && c != '\t' && c != 0) {
+				ok = false
 				break
 			}
 		}
-		if tailPrintable && len(tail) <= 32 {
+		if ok {
 			return true
 		}
 	}
@@ -2258,7 +1962,7 @@ func peelCleanBase64DeserWithFixedState(s []byte, allowDynamic bool, prefixBits 
 			}
 			prefix := s[:off]
 			suffix := cand[min(len(cand), consumed):]
-			if deserEllipsisPrefixPlan.MatchPrefix(suffix) != 0 {
+			if deserExactPlan.MatchPrefix(suffix)&(1<<deserEllipsis) != 0 {
 				st = serialStateIncomplete
 			} else if st == serialStateVerifiedBenign {
 				if !isCleanBase64OuterEnvelope(prefix, suffix) {
@@ -2298,70 +2002,49 @@ func decodeBase64CandidateIntoState(cand, b64Clean, rawDec []byte) (SerializedCo
 }
 
 func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) (SerializedContentFlags, string, serializationState, int, bool, bool) {
-	cn := 0
-	consumed := 0
-	sawSpace := false
-	limit := len(b64Clean) - 2
+	cn, consumed, sawSpace, limit := 0, 0, false, len(b64Clean)-2
 	for i := 0; i < len(cand) && cn < limit; i++ {
 		c := cand[i]
-		if c == ' ' {
+		if c == ' ' || c == '\r' || c == '\n' || c == '\t' {
 			if cn > 0 && b64Clean[cn-1] == '=' {
 				break
 			}
-			if cn > 0 {
+			if c == ' ' && cn > 0 {
 				sawSpace = true
-			}
-			if spaceAsPlus {
-				if cn == 0 {
+				if spaceAsPlus {
+					c = '+'
+				} else {
 					consumed = i + 1
 					continue
 				}
-				c = '+'
 			} else {
 				consumed = i + 1
 				continue
 			}
-		} else if c == '\r' || c == '\n' || c == '\t' {
-			if cn > 0 && b64Clean[cn-1] == '=' {
-				break
-			}
-			consumed = i + 1
-			continue
 		}
 		step := 1
 		if c == '%' && i+2 < len(cand) {
-			hi, ok1 := hexNibble(cand[i+1])
-			lo, ok2 := hexNibble(cand[i+2])
-			if ok1 && ok2 {
-				switch (hi << 4) | lo {
-				case '+', '/', '=':
-					c = (hi << 4) | lo
-					step = 3
-				}
+			if dec, ok := decodeHexPair(cand[i+1], cand[i+2]); ok && (dec == '+' || dec == '/' || dec == '=') {
+				c, step = dec, 3
 			}
 		}
 		if c == '-' {
 			if i+1 < len(cand) && cand[i+1] == '-' {
-				break // Rails MessageVerifier "<b64>--<digest>" boundary
+				break
 			}
 			c = '+'
 		} else if c == '_' {
 			c = '/'
 		}
 		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' {
-			b64Clean[cn] = c
-			cn++
-			consumed = i + step
+			b64Clean[cn], cn, consumed = c, cn+1, i+step
 			i += step - 1
 		} else {
 			break
 		}
 	}
 	hitCap := cn >= limit && consumed < len(cand) && b64CharFlags[cand[consumed]]&4 != 0
-	if cn%4 == 2 {
-		b64Clean[cn], b64Clean[cn+1] = '=', '='
-		cn += 2
-	} else if cn%4 == 3 {
+	for cn%4 >= 2 {
 		b64Clean[cn] = '='
 		cn++
 	}
@@ -2403,13 +2086,10 @@ var stdB64DecLUT = func() (t [256]uint8) {
 	return
 }()
 
-// decodeStdBase64ZeroAlloc decodes standard 4-byte padded Base64 quartets without
-// boxing base64.CorruptInputError onto the heap on trailing padding/garbage.
 func decodeStdBase64ZeroAlloc(dst, src []byte) (int, bool) {
 	dn := 0
 	for si := 0; si+4 <= len(src) && dn+3 <= len(dst); si += 4 {
-		a := stdB64DecLUT[src[si]]
-		b := stdB64DecLUT[src[si+1]]
+		a, b := stdB64DecLUT[src[si]], stdB64DecLUT[src[si+1]]
 		if a == 0xff || b == 0xff {
 			return dn, false
 		}
@@ -2429,17 +2109,14 @@ func decodeStdBase64ZeroAlloc(dst, src []byte) (int, bool) {
 			if si+4 != len(src) {
 				return dn, false
 			}
-			dst[dn] = (a << 2) | (b >> 4)
-			dst[dn+1] = (b << 4) | (c >> 2)
+			dst[dn], dst[dn+1] = (a<<2)|(b>>4), (b<<4)|(c>>2)
 			return dn + 2, true
 		}
 		d := stdB64DecLUT[c3]
 		if d == 0xff {
 			return dn, false
 		}
-		dst[dn] = (a << 2) | (b >> 4)
-		dst[dn+1] = (b << 4) | (c >> 2)
-		dst[dn+2] = (c << 6) | d
+		dst[dn], dst[dn+1], dst[dn+2] = (a<<2)|(b>>4), (b<<4)|(c>>2), (c<<6)|d
 		dn += 3
 	}
 	return dn, true
@@ -2458,19 +2135,12 @@ func hasBase64JavaGadgetMarker(decoded []byte) bool {
 
 var b64FixedPrefixes = fieldplan.EncodedPrefixes()
 
-type b64FixedEntry struct {
-	prefix []byte
-	bit    uint32
-}
-
-// Index the fixed signatures once. Only inspect token boundaries and
-// compare prefixes with the same first byte. Keep the dynamic families'
-// original 4 KiB search budget and the full fixed-prefix search range.
-var b64ByFirst = func() (out [256][]b64FixedEntry) {
+var b64FixedPrefixPlan = func() *ragel.BytePatternPlan {
+	pats := make([]ragel.BytePattern, len(b64FixedPrefixes))
 	for idx, p := range b64FixedPrefixes {
-		out[p[0]] = append(out[p[0]], b64FixedEntry{prefix: p, bit: 1 << uint(idx)})
+		pats[idx] = ragel.BytePattern{ID: idx, Bytes: p}
 	}
-	return
+	return mustBytePatternPlan(pats...)
 }()
 
 // Index possible prefix pairs once. A first-byte test alone has a high
@@ -2547,13 +2217,8 @@ func findBase64DeserCandidateIdxWithFixed(s []byte, startOff, limit int, allowDy
 					}
 				}
 			}
-			if fixedBits != 0 {
-				tail := s[i:]
-				for _, entry := range b64ByFirst[c0] {
-					if fixedBits&entry.bit != 0 && ragel.HasPrefixBytes(tail, entry.prefix) {
-						return i
-					}
-				}
+			if fixedBits != 0 && b64FixedPrefixPlan.MatchPrefix(s[i:])&uint64(fixedBits) != 0 {
+				return i
 			}
 		}
 		for i++; i <= scanLim && b64CharFlags[s[i-1]]&1 != 0 && !(i >= 3 && s[i-3] == '%'); i++ {
@@ -2700,7 +2365,7 @@ func (o *octetTrack) matchTextualDeserializationEscapedState(sample []byte) (Ser
 	var buf2 [1024]byte
 	doubleHexEsc := false
 	if n < len(sample) && n <= len(buf2) && umask[1]&(1<<('\\'&63)) != 0 {
-		if deserEscapedJavaHexPlan.HasAny(view) {
+		if deserExactPlan.Scan(view)&(1<<deserEscJavaHex) != 0 {
 			doubleHexEsc = true
 		}
 		if next, mask := o.read(view, buf2[:], true); len(next) > 0 && len(next) < n {
@@ -2839,7 +2504,7 @@ func matchHexOrLatin1JavaStreamState(sample []byte, mask [4]uint64, hasMask bool
 	}
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 	if has(0xc2) && has(0xc3) && has(0x05) {
-		if idx, _ := deserJavaLatin1MagicPlan.FindFirst(sample); idx >= 0 {
+		if idx := findByteSeq(sample, javaLatin1MagicBytes); idx >= 0 {
 			var rawBin [512]byte
 			rn := collapseUTF8Latin1Bytes(sample[idx:], rawBin[:])
 			if rn >= 6 {
@@ -2852,7 +2517,8 @@ func matchHexOrLatin1JavaStreamState(sample []byte, mask [4]uint64, hasMask bool
 			}
 		}
 	}
-	if has('@') && has(':') && has('r') && has('O') && has('0') && deserExplicitRO0ABPlan.Scan(sample) == (1<<0)|(1<<1) {
+	const explicitRO0AB = (1 << deserRO0AB) | (1 << deserAtDeser)
+	if has('@') && has(':') && has('r') && has('O') && has('0') && deserFoldedPlan.Scan(sample)&explicitRO0AB == explicitRO0AB {
 		return SerializedJavaNative, "java_explicit_deserialize_stream", serialStateConfirmedThreat
 	}
 	if !((has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) && (has('d') || has('D')) && has('0') && has('5')) {
@@ -2861,7 +2527,7 @@ func matchHexOrLatin1JavaStreamState(sample []byte, mask [4]uint64, hasMask bool
 	limit := min(len(sample), 1024)
 	// Only spaces and tabs between byte pairs are permitted. The
 	// final pair in the four-byte header is always contiguous.
-	if limit < 8 || deserHexMagicPlan.Scan(sample[6:limit])&(1<<deserHex05) == 0 {
+	if limit < 8 || deserExactPlan.Scan(sample[6:limit])&(1<<deserHex05) == 0 {
 		return 0, "", serialStateNone
 	}
 	for i := 0; i+8 <= limit; i++ {
@@ -3033,7 +2699,7 @@ func matchTextualView(s []byte, mask [4]uint64, hasMask, directObject bool) (Ser
 		canProto := has('_') && has(':') && (!hasMask || (mask[1]&protoLower) == protoLower)
 		canCtor := !hasMask || (mask[1]&ctorProtoLowerMask) == ctorProtoLowerMask
 		if canProto || canCtor {
-			pk := deserProtoKeyPlan.Scan(s)
+			pk := deserExactPlan.Scan(s)
 			if canProto && pk&(1<<deserProtoKeyDunder) != 0 && bytes.IndexByte(s, ':') >= 0 {
 				return ser, "js_prototype_pollution", serialStateConfirmedThreat
 			}
@@ -3079,7 +2745,7 @@ func classifyPHPSerializedObject(b []byte) (found bool, dangerous bool) {
 func classifyPHPSerializedObjectState(b []byte) (found bool, dangerous bool, complete bool) {
 	complete = true
 	for pos := 0; pos+6 <= len(b); {
-		rel, _ := deserPHPColonQuotePlan.FindFirst(b[pos:])
+		rel := findBytePair(b[pos:], ':', '"')
 		if rel < 0 {
 			break
 		}
@@ -3159,7 +2825,7 @@ var (
 )
 
 func hasPHPStdClassMaliciousBody(rest []byte) bool {
-	m := deserPHPStdClassPlan.Scan(rest)
+	m := deserExactPlan.Scan(rest)
 	return m&((1<<deserPHPBraceS)|(1<<deserPHPSemiS)) != 0 ||
 		(phpCommandKeysTerms.ContainsAny(rest) && phpCommandValuesTerms.ContainsAny(rest)) ||
 		m&((1<<deserPHPIdStr)|(1<<deserPHPLsStr)) == ((1<<deserPHPIdStr)|(1<<deserPHPLsStr))
@@ -3169,7 +2835,7 @@ func inspectPHPStdClassFields(body []byte) (threat bool, valid bool) {
 	// Well-formed canonical stdClass maps are owned by morpheme_counted.go (countedDecision)
 	// so contextual attribution & RequiresFieldContext are preserved. Only flag non-canonical
 	// PHP 'S:' hex-string evasion or length-corrupted stdClass frames carrying shell commands.
-	if len(body) >= 4 && (body[0] == 'S' && body[1] == ':' || deserPHPStdClassPlan.Scan(body)&(1<<deserPHPSemiS) != 0) {
+	if len(body) >= 4 && (body[0] == 'S' && body[1] == ':' || deserExactPlan.Scan(body)&(1<<deserPHPSemiS) != 0) {
 		return true, true
 	}
 	valid = true
@@ -3209,14 +2875,15 @@ func isBenignPHPValueClass(cls []byte) bool {
 }
 
 func isValidPHPClassName(cls []byte) bool {
-	for i := 0; i < len(cls); i++ {
-		c := cls[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '\\' {
-			continue
-		}
+	if !((cls[0] >= 'a' && cls[0] <= 'z') || (cls[0] >= 'A' && cls[0] <= 'Z') || cls[0] == '_' || cls[0] == '\\') {
 		return false
 	}
-	return (cls[0] >= 'a' && cls[0] <= 'z') || (cls[0] >= 'A' && cls[0] <= 'Z') || cls[0] == '_' || cls[0] == '\\'
+	for i := 1; i < len(cls); i++ {
+		if c := cls[i]; !isBase64AlphaNum(c) && c != '_' && c != '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func extractJacksonPolymorphicArrayFQCN(b []byte) ([]byte, bool) {
@@ -3234,11 +2901,7 @@ func extractJacksonPolymorphicArrayFQCN(b []byte) ([]byte, bool) {
 			continue
 		}
 		endQ := bytes.IndexByte(b[j+1:min(len(b), j+192)], '"')
-		if endQ < 7 {
-			continue
-		}
-		fqcn := b[j+1 : j+1+endQ]
-		if !isValidJavaFQCN(fqcn) {
+		if endQ < 7 || !isValidJavaFQCN(b[j+1:j+1+endQ]) {
 			continue
 		}
 		k := j + 1 + endQ + 1
@@ -3248,12 +2911,10 @@ func extractJacksonPolymorphicArrayFQCN(b []byte) ([]byte, bool) {
 		if k >= len(b) || b[k] != ',' {
 			continue
 		}
-		k++
-		for k < len(b) && b[k] <= ' ' {
-			k++
+		for k++; k < len(b) && b[k] <= ' '; k++ {
 		}
 		if k < len(b) && (b[k] == '{' || b[k] == '[') {
-			return fqcn, true
+			return b[j+1 : j+1+endQ], true
 		}
 	}
 	return nil, false
@@ -3367,14 +3028,13 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 }
 
 func classifyDollarTypeFieldState(b []byte) (SerializedContentFlags, serializationState) {
-	idx, _ := deserDollarTypePlan.FindFirst(b)
-	keyLen := 7
-	if idx < 0 {
-		idx, _ = deserDunderTypePlan.FindFirst(b)
-		keyLen = 8
-	}
+	idx, id := deserDollarTypePlan.FindFirst(b)
 	if idx < 0 {
 		return 0, serialStateNone
+	}
+	keyLen := 7
+	if id == 1 {
+		keyLen = 8
 	}
 	typeSpec, ok := extractJSONStringValueAfterColon(b[idx+keyLen:])
 	if !ok {
@@ -3408,70 +3068,53 @@ func classifyJavaJSONTypeDiscriminatorState(b []byte) (SerializedContentFlags, s
 	var ser SerializedContentFlags
 	var st serializationState
 	lastBrace := bytes.LastIndexByte(b, '}')
-	// Check both Fastjson "@type" and Jackson "@class" (iterating over all occurrences in nested JSON)
-	for _, entry := range [...]struct {
-		key  string
-		plan *ragel.BytePatternPlan
-	}{
-		{`"@type"`, deserAtTypePlan},
-		{`"@class"`, deserAtClassPlan},
-	} {
-		key := entry.key
-		baseOff := 0
-		rem := b
-		for len(rem) > len(key)+6 {
-			idx, _ := entry.plan.FindFirst(rem)
-			if idx < 0 {
-				break
+	// Single-pass scan for both Fastjson "@type" (id=0) and Jackson "@class" (id=1).
+	baseOff := 0
+	for rem := b; len(rem) > 13; {
+		idx, id := deserAtTypePlan.FindFirst(rem)
+		if idx < 0 {
+			break
+		}
+		keyLen := 7
+		if id == 1 {
+			keyLen = 8
+		}
+		absIdx := baseOff + idx
+		after := rem[idx+keyLen:]
+		baseOff += idx + keyLen
+		rem = after
+		typeVal, ok := extractJSONStringValueAfterColon(after)
+		if !ok || !isValidJavaFQCN(typeVal) {
+			continue
+		}
+		ser |= SerializedJavaJSONPoly
+		if isDangerousJavaPolymorphicSink(typeVal, b) {
+			if id == 1 {
+				return ser, "jackson_at_class_gadget", serialStateConfirmedThreat
 			}
-			absIdx := baseOff + idx
-			after := rem[idx+len(key):]
-			baseOff += idx + len(key)
-			rem = after
-			typeVal, ok := extractJSONStringValueAfterColon(after)
-			if !ok {
-				continue
-			}
-			if !isValidJavaFQCN(typeVal) {
-				// Simple JSON-LD noun (e.g. "@context":"https://schema.org", "@type":"NewsArticle") -> not Java serialization
-				continue
-			}
-			ser |= SerializedJavaJSONPoly
-			if isDangerousJavaPolymorphicSink(typeVal, b) {
-				if key == `"@class"` {
-					return ser, "jackson_at_class_gadget", serialStateConfirmedThreat
-				}
-				return ser, "fastjson_autotype_gadget", serialStateConfirmedThreat
-			}
-			if lastBrace <= absIdx {
-				st = mergeSerializationState(st, serialStateIncomplete)
-			} else {
-				st = mergeSerializationState(st, classifyJavaClassBenignTrust(typeVal))
-			}
+			return ser, "fastjson_autotype_gadget", serialStateConfirmedThreat
+		}
+		if lastBrace <= absIdx {
+			st = mergeSerializationState(st, serialStateIncomplete)
+		} else {
+			st = mergeSerializationState(st, classifyJavaClassBenignTrust(typeVal))
 		}
 	}
 	return ser, "", st
 }
 
 func extractJSONStringValueAfterColon(rest []byte) ([]byte, bool) {
-	for len(rest) > 0 && rest[0] <= ' ' {
-		rest = rest[1:]
-	}
+	rest = trimASCIISpaceBytes(rest)
 	if len(rest) == 0 || rest[0] != ':' {
 		return nil, false
 	}
-	rest = rest[1:]
-	for len(rest) > 0 && rest[0] <= ' ' {
-		rest = rest[1:]
-	}
-	if len(rest) < 4 || rest[0] != '"' {
+	if rest = trimASCIISpaceBytes(rest[1:]); len(rest) < 4 || rest[0] != '"' {
 		return nil, false
 	}
-	endQ := bytes.IndexByte(rest[1:min(len(rest), 256)], '"')
-	if endQ < 3 {
-		return nil, false
+	if endQ := bytes.IndexByte(rest[1:min(len(rest), 256)], '"'); endQ >= 3 {
+		return rest[1 : 1+endQ], true
 	}
-	return rest[1 : 1+endQ], true
+	return nil, false
 }
 
 func classifyXMLAndYAMLDeserialization(b []byte) (SerializedContentFlags, string, bool) {
@@ -3588,7 +3231,7 @@ func hasActiveSpringSpELOrJNDI(span []byte) bool {
 	}
 	rem := span
 	for len(rem) >= 6 {
-		idx, _ := deserHashBracePlan.FindFirst(rem)
+		idx := findBytePair(rem, '#', '{')
 		if idx < 0 {
 			break
 		}
@@ -3692,7 +3335,7 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 	if has('!') {
 		// 0. Ruby Psych YAML `!ruby/object:` / `!ruby/hash:` / `!ruby/struct:` polymorphic tags
 		if (has('r') || has('R')) && has('/') {
-			if idx, _ := deserRubyYAMLPlan.FindFirst(b); idx >= 0 {
+			if idx := findByteSeq(b, rubyYAMLTagBytes); idx >= 0 {
 				rest := b[idx+6:]
 				if yamlObjectTagsTerms.ContainsAny(rest) {
 					return SerializedRubyMarshal, "ruby_yaml_psych_gadget", serialStateConfirmedThreat
@@ -3705,17 +3348,16 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 		var yamlState serializationState
 		yRem := b
 		for yamlTags := 0; len(yRem) > 4 && yamlTags < 8; yamlTags++ {
-			var yamlRest []byte
-			if idx, _ := deserYAMLBangPlan.FindFirst(yRem); idx >= 0 {
-				yamlRest = yRem[idx+2:]
-				yRem = yRem[idx+2:]
-			} else if idx, _ := deserYAMLTagURIPlan.FindFirst(yRem); idx >= 0 {
-				off := idx + len("!<tag:yaml.org,2002:")
-				yamlRest = yRem[off:]
-				yRem = yRem[off:]
-			} else {
+			idx, id := deserYAMLTagPlan.FindFirst(yRem)
+			if idx < 0 {
 				break
 			}
+			off := idx + 2
+			if id == 1 {
+				off = idx + len("!<tag:yaml.org,2002:")
+			}
+			yamlRest := yRem[off:]
+			yRem = yamlRest
 			if len(yamlRest) == 0 {
 				break
 			}
@@ -3761,7 +3403,7 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 	rawScan := b[:min(len(b), 4096)]
 	scan := rawScan
 	var xmlCleanBuf [4096]byte
-	if has('!') && has('-') && deserXMLCommentOpenPlan.HasAny(rawScan) {
+	if has('!') && has('-') && deserExactPlan.Scan(rawScan)&(1<<deserXMLCommentOpen) != 0 {
 		scan = stripXMLCommentsInto(xmlCleanBuf[:], rawScan)
 		if len(scan) == 0 {
 			return 0, "", serialStateNone
@@ -3806,10 +3448,10 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 		}
 		i += next
 		if scan[i+1] == '/' || scan[i+1] == '?' || scan[i+1] == '!' {
-			if sp, ok := deserXMLCDATAPlan.MatchAt(scan, i); ok {
+			if sp, ok := deserXMLStripPlan.MatchAt(scan, i); sp.RuleID == 1 && ok {
 				i = sp.CloseEnd - 1
 				continue
-			} else if sp.OpenStart == i {
+			} else if sp.RuleID == 1 && sp.OpenStart == i {
 				break
 			}
 			gt := bytes.IndexByte(scan[i+2:], '>')
@@ -3847,7 +3489,8 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 					xmlState = mergeSerializationState(xmlState, serialStateIncomplete)
 				} else {
 					selfClosed := tagClose > 0 && scan[end+tagClose-1] == '/'
-					hasCloseTag := selfClosed || ragel.IndexBytes(scan[end+tagClose+1:], tag) >= 0 && deserXMLClosePrefixPlan.HasAny(scan[end+tagClose+1:])
+					afterTag := scan[end+tagClose+1:]
+					hasCloseTag := selfClosed || (findBytePair(afterTag, '<', '/') >= 0 && findByteSeq(afterTag, tag) >= 0)
 					if !hasCloseTag {
 						xmlState = mergeSerializationState(xmlState, serialStateIncomplete)
 					} else {
@@ -3951,34 +3594,13 @@ func matchEscapedExpressionInjection(b []byte) (string, bool) {
 	var urlBuf [2048]byte
 	hasDelim := hasExpressionOpener(b)
 	if !hasDelim && hasEncodedExpressionOpener(b) {
-		n := 0
-		for i := 0; i < len(b) && n < len(urlBuf); i++ {
-			if b[i] == '%' && i+2 < len(b) {
-				hi, ok1 := hexNibble(b[i+1])
-				lo, ok2 := hexNibble(b[i+2])
-				if ok1 && ok2 {
-					urlBuf[n] = (hi << 4) | lo
-					n++
-					i += 2
-					continue
-				}
-			} else if b[i] == '+' {
-				urlBuf[n] = ' '
-				n++
-				continue
-			}
-			urlBuf[n] = b[i]
-			n++
-		}
-		b = urlBuf[:n]
+		b = urlBuf[:decodePercentInto(b, urlBuf[:], true)]
 		hasDelim = hasExpressionOpener(b)
 	}
 	if !hasDelim {
 		return "", false
 	}
-	hasEsc := bytes.IndexByte(b, '\\') >= 0
-	hasConcat := deserConcatExprPlan.HasAny(b)
-	if !hasEsc && !hasConcat {
+	if bytes.IndexByte(b, '\\') < 0 && deserExactPlan.Scan(b)&(1<<deserConcatExpr) == 0 {
 		return "", false
 	}
 	return foldEscapedExpressionIntoStack(b)
@@ -3996,92 +3618,54 @@ func foldEscapedExpressionIntoStack(b []byte) (string, bool) {
 	changed := false
 	for i := 0; i < len(b) && n < len(folded); i++ {
 		if b[i] == '\\' && i+1 < len(b) {
-			// Collapse 1..4 consecutive escaping backslashes (e.g. JSON-wrapped "\\137", "\\x5f", "\\u005f")
-			// when immediately followed by a hex, ASCII unicode, or octal character escape.
 			esc := i + 1
 			for esc < len(b) && esc-i < 4 && b[esc] == '\\' {
 				esc++
 			}
 			if esc < len(b) {
 				if b[esc] == '_' || b[esc] == '#' {
-					folded[n] = b[esc]
-					n++
-					i = esc
-					changed = true
+					folded[n], n, i, changed = b[esc], n+1, esc, true
 					continue
 				}
 				if (b[esc] == 'x' || b[esc] == 'X') && esc+2 < len(b) {
-					hi, ok1 := hexNibble(b[esc+1])
-					lo, ok2 := hexNibble(b[esc+2])
-					if ok1 && ok2 {
-						folded[n] = (hi << 4) | lo
-						n++
-						i = esc + 2
-						changed = true
+					if ch, ok := decodeHexPair(b[esc+1], b[esc+2]); ok {
+						folded[n], n, i, changed = ch, n+1, esc+2, true
 						continue
 					}
 				}
 				if (b[esc] == 'u' || b[esc] == 'U') && esc+4 < len(b) && b[esc+1] == '0' && b[esc+2] == '0' {
-					hi, ok1 := hexNibble(b[esc+3])
-					lo, ok2 := hexNibble(b[esc+4])
-					if ok1 && ok2 {
-						folded[n] = (hi << 4) | lo
-						n++
-						i = esc + 4
-						changed = true
+					if ch, ok := decodeHexPair(b[esc+3], b[esc+4]); ok {
+						folded[n], n, i, changed = ch, n+1, esc+4, true
 						continue
 					}
 				}
 				if b[esc] >= '0' && b[esc] <= '7' {
-					octVal := int(b[esc] - '0')
-					consumed := 1
+					octVal, consumed := int(b[esc]-'0'), 1
 					for consumed < 3 && esc+consumed < len(b) && b[esc+consumed] >= '0' && b[esc+consumed] <= '7' {
 						next := octVal*8 + int(b[esc+consumed]-'0')
 						if next > 127 {
 							break
 						}
-						octVal = next
-						consumed++
+						octVal, consumed = next, consumed+1
 					}
 					if octVal >= 0x20 && octVal <= 0x7e {
-						folded[n] = byte(octVal)
-						n++
-						i = esc + consumed - 1
-						changed = true
+						folded[n], n, i, changed = byte(octVal), n+1, esc+consumed-1, true
 						continue
 					}
 				}
 			}
 		}
-		// Collapse adjacent single/double quote concatenation ('__cla'+'ss__' or '__glo' ~ 'bals__')
-		if q := b[i]; q == '\'' || q == '"' {
-			j := i + 1
-			for j < len(b) && b[j] == ' ' {
-				j++
-			}
-			if j < len(b) && (b[j] == '+' || b[j] == '~') {
-				j++
-				for j < len(b) && b[j] == ' ' {
-					j++
-				}
-				if j < len(b) && b[j] == q {
-					i = j
-					changed = true
-					continue
-				}
-			}
+		if nextI, ok := skipQuoteConcat(b, i, true); ok {
+			i, changed = nextI, true
+			continue
 		}
 		folded[n] = b[i]
 		n++
 	}
-	if !changed {
+	if !changed || !escapedExpressionTerms.ContainsAny(folded[:n]) {
 		return "", false
 	}
-	view := folded[:n]
-	if escapedExpressionTerms.ContainsAny(view) {
-		return "escaped_expression_gadget", true
-	}
-	return "", false
+	return "escaped_expression_gadget", true
 }
 
 const (
@@ -4200,7 +3784,7 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 
 	// 5. JWT Header Tampering: eyJ<b64url>.<b64url>.[sig] with alg:none / jku / x5u / traversal kid
 	if has('e') && has('y') && has('J') && has('.') {
-		if idx, _ := deserJWTLeadPlan.FindFirst(sample); idx >= 0 && (idx == 0 || !isBase64AlphaNum(sample[idx-1])) {
+		if idx := findByteSeq(sample, jwtLeadBytes); idx >= 0 && (idx == 0 || !isBase64AlphaNum(sample[idx-1])) {
 			if chain, ok := inspectJWTHdrTamperCold(sample[idx:]); ok {
 				return classicalInspectMatch{family: ClassAuthTamper, behavior: clsBehAuthTamper,
 					chain: chain, isThreat: true}, true
@@ -4212,7 +3796,7 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 
 	// 6. LDAP Search Filter Breakout: `*)(uid=*`, `*)(|(`, `*)(&(`, `)(|(password=`
 	if has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) &&
-		deserLDAPBreakoutPlan.HasAny(sample) &&
+		deserExactPlan.Scan(sample)&(1<<deserLDAPBreakout) != 0 &&
 		(!hasMask || bytes.IndexByte(sample, '=') > 0) &&
 		directoryKeysTerms.ContainsAny(sample) {
 		return classicalInspectMatch{
@@ -4239,82 +3823,69 @@ func classifyClassicalDTDThreat(sample []byte) string {
 	rawScan := sample[:min(len(sample), 4096)]
 	scan := rawScan
 	var xmlCleanBuf [4096]byte
-	if deserXMLCommentOpenPlan.HasAny(rawScan) {
+	if deserExactPlan.Scan(rawScan)&(1<<deserXMLCommentOpen) != 0 {
 		scan = stripXMLCommentsInto(xmlCleanBuf[:], rawScan)
 		if len(scan) == 0 {
 			return ""
 		}
 	}
-	entityDecls := 0
-	entityRefsInValues := 0
-	hasLargeEntityLiteral := false
-	hasParamEntityDecl := false
-
+	entityDecls, entityRefsInValues := 0, 0
+	hasLargeEntityLiteral, hasParamEntityDecl := false, false
+	skipWS := func(j int) int {
+		for j < len(scan) && scan[j] <= ' ' {
+			j++
+		}
+		return j
+	}
 	for i := 0; i+9 <= len(scan); i++ {
-		if scan[i] != '<' || scan[i+1] != '!' {
+		if scan[i] != '<' || scan[i+1] != '!' || !hasPrefixFoldASCII(scan[i:], "<!entity") || (scan[i+8] > ' ' && scan[i+8] != '%') {
 			continue
 		}
-		if hasPrefixFoldASCII(scan[i:], "<!entity") && (scan[i+8] <= ' ' || scan[i+8] == '%') {
-			entityDecls++
-			j := i + 8
-			for j < len(scan) && scan[j] <= ' ' {
-				j++
-			}
-			isParam := false
-			if j < len(scan) && scan[j] == '%' {
-				isParam = true
-				hasParamEntityDecl = true
-				j++
-				for j < len(scan) && scan[j] <= ' ' {
-					j++
+		entityDecls++
+		j := skipWS(i + 8)
+		isParam := false
+		if j < len(scan) && scan[j] == '%' {
+			isParam, hasParamEntityDecl, j = true, true, skipWS(j+1)
+		}
+		for j < len(scan) && scan[j] > ' ' && scan[j] != '>' && scan[j] != '"' && scan[j] != '\'' {
+			j++
+		}
+		if j = skipWS(j); j >= len(scan) {
+			break
+		}
+		if hasPrefixFoldASCII(scan[j:], "system") || hasPrefixFoldASCII(scan[j:], "public") {
+			isPub := hasPrefixFoldASCII(scan[j:], "public")
+			j += 6
+			if isPub {
+				if _, next, ok := readDTDQuotedLiteral(scan, j); ok {
+					j = next
 				}
 			}
-			// Consume entity Name
-			for j < len(scan) && scan[j] > ' ' && scan[j] != '>' && scan[j] != '"' && scan[j] != '\'' {
-				j++
-			}
-			for j < len(scan) && scan[j] <= ' ' {
-				j++
-			}
-			if j >= len(scan) {
-				break
-			}
-			if hasPrefixFoldASCII(scan[j:], "system") || hasPrefixFoldASCII(scan[j:], "public") {
-				isPub := hasPrefixFoldASCII(scan[j:], "public")
-				j += 6
-				if isPub {
-					// Skip PubidLiteral first, then inspect SystemLiteral
-					_, next, ok := readDTDQuotedLiteral(scan, j)
-					if ok {
-						j = next
-					}
-				}
-				sysLit, _, ok := readDTDQuotedLiteral(scan, j)
-				if ok && isExternalOrSensitiveSystemURI(sysLit) {
+			if sysLit, _, ok := readDTDQuotedLiteral(scan, j); ok {
+				if isExternalOrSensitiveSystemURI(sysLit) {
 					return "xxe_external_entity"
 				}
-				if isParam && ok && len(sysLit) > 0 {
+				if isParam && len(sysLit) > 0 {
 					return "xxe_parameter_entity_dtd"
 				}
-				continue
 			}
-			val, next, ok := readDTDQuotedLiteral(scan, j)
-			if !ok {
-				continue
-			}
-			if containsMIMEFoldASCII(val, "<!entity") || containsMIMEFoldASCII(val, "&#x25;") || containsMIMEFoldASCII(val, "&#37;") {
-				return "xxe_parameter_entity_expansion"
-			}
-			refs := countXMLReferencesInLiteral(val)
-			entityRefsInValues += refs
-			if refs >= 2 {
-				return "xxe_entity_expansion"
-			}
-			if len(val) >= 128 {
-				hasLargeEntityLiteral = true
-			}
-			i = next - 1
+			continue
 		}
+		val, next, ok := readDTDQuotedLiteral(scan, j)
+		if !ok {
+			continue
+		}
+		if containsMIMEFoldASCII(val, "<!entity") || containsMIMEFoldASCII(val, "&#x25;") || containsMIMEFoldASCII(val, "&#37;") {
+			return "xxe_parameter_entity_expansion"
+		}
+		refs := countXMLReferencesInLiteral(val)
+		if entityRefsInValues += refs; refs >= 2 {
+			return "xxe_entity_expansion"
+		}
+		if len(val) >= 128 {
+			hasLargeEntityLiteral = true
+		}
+		i = next - 1
 	}
 	if (entityDecls >= 2 && entityRefsInValues >= 1) || (hasLargeEntityLiteral && countXMLReferencesInLiteral(scan) >= 2) {
 		return "xxe_entity_expansion"
@@ -4322,30 +3893,22 @@ func classifyClassicalDTDThreat(sample []byte) string {
 	if hasParamEntityDecl && hasParameterEntityInvocation(scan) {
 		return "xxe_parameter_entity_expansion"
 	}
-	// Root <!DOCTYPE Name SYSTEM/PUBLIC ...> remote DTD load check when no benign public schema FPI matches.
 	for i := 0; i+10 <= len(scan); i++ {
 		if scan[i] != '<' || scan[i+1] != '!' || !hasPrefixFoldASCII(scan[i:], "<!doctype") || scan[i+9] > ' ' {
 			continue
 		}
-		j := i + 9
-		for j < len(scan) && scan[j] <= ' ' {
-			j++
-		}
+		j := skipWS(i + 9)
 		for j < len(scan) && scan[j] > ' ' && scan[j] != '[' && scan[j] != '>' {
 			j++
 		}
-		for j < len(scan) && scan[j] <= ' ' {
-			j++
-		}
-		if hasPrefixFoldASCII(scan[j:], "system") && (j+6 < len(scan) && (scan[j+6] <= ' ' || scan[j+6] == '"' || scan[j+6] == '\'')) {
-			sysLit, _, ok := readDTDQuotedLiteral(scan, j+6)
-			if ok && isRemoteOrFileDTDURI(sysLit) {
+		j = skipWS(j)
+		if hasPrefixFoldASCII(scan[j:], "system") && j+6 < len(scan) && (scan[j+6] <= ' ' || scan[j+6] == '"' || scan[j+6] == '\'') {
+			if sysLit, _, ok := readDTDQuotedLiteral(scan, j+6); ok && isRemoteOrFileDTDURI(sysLit) {
 				return "xxe_remote_dtd"
 			}
-		} else if hasPrefixFoldASCII(scan[j:], "public") && (j+6 < len(scan) && (scan[j+6] <= ' ' || scan[j+6] == '"' || scan[j+6] == '\'')) {
+		} else if hasPrefixFoldASCII(scan[j:], "public") && j+6 < len(scan) && (scan[j+6] <= ' ' || scan[j+6] == '"' || scan[j+6] == '\'') {
 			fpi, next, ok1 := readDTDQuotedLiteral(scan, j+6)
-			sysLit, _, ok2 := readDTDQuotedLiteral(scan, next)
-			if ok1 && ok2 && isRemoteOrFileDTDURI(sysLit) && !isStandardPublicSchemaCatalog(fpi, sysLit) {
+			if sysLit, _, ok2 := readDTDQuotedLiteral(scan, next); ok1 && ok2 && isRemoteOrFileDTDURI(sysLit) && !isStandardPublicSchemaCatalog(fpi, sysLit) {
 				return "xxe_remote_dtd"
 			}
 		}
@@ -4434,23 +3997,17 @@ func isStandardPublicSchemaCatalog(fpi, uri []byte) bool {
 func countXMLReferencesInLiteral(b []byte) int {
 	cnt := 0
 	for i := 0; i+2 < len(b); i++ {
-		if b[i] != '&' && b[i] != '%' {
-			continue
-		}
-		if b[i+1] == '#' {
+		if (b[i] != '&' && b[i] != '%') || b[i+1] == '#' {
 			continue
 		}
 		j := i + 1
-		for j < len(b) && j-i <= 48 && ((b[j] >= 'a' && b[j] <= 'z') || (b[j] >= 'A' && b[j] <= 'Z') || (b[j] >= '0' && b[j] <= '9') || b[j] == '_' || b[j] == '-' || b[j] == '.') {
+		for j < len(b) && j-i <= 48 && (isBase64AlphaNum(b[j]) || b[j] == '_' || b[j] == '-' || b[j] == '.') {
 			j++
 		}
 		if j > i+1 && j < len(b) && b[j] == ';' {
-			ref := b[i+1 : j]
-			if b[i] == '&' && deserXMLEntityBuiltinsPlan.MatchExact(ref) != 0 {
-				i = j
-				continue
+			if b[i] != '&' || deserFoldedPlan.MatchExact(b[i+1:j])&(1<<deserXMLEntityBuiltin) == 0 {
+				cnt++
 			}
-			cnt++
 			i = j
 		}
 	}
@@ -4466,7 +4023,7 @@ func hasParameterEntityInvocation(b []byte) bool {
 		if !((b[j] >= 'a' && b[j] <= 'z') || (b[j] >= 'A' && b[j] <= 'Z') || b[j] == '_') {
 			continue
 		}
-		for j < len(b) && j-i <= 48 && ((b[j] >= 'a' && b[j] <= 'z') || (b[j] >= 'A' && b[j] <= 'Z') || (b[j] >= '0' && b[j] <= '9') || b[j] == '_' || b[j] == '-') {
+		for j < len(b) && j-i <= 48 && (isBase64AlphaNum(b[j]) || b[j] == '_' || b[j] == '-') {
 			j++
 		}
 		if j < len(b) && b[j] == ';' {
@@ -4532,53 +4089,39 @@ func simpleJOSE(b []byte, unescBuf []byte) (h joseStrings, ok bool, badType bool
 		}
 		startU := uPos
 		for i := 0; i < len(val); i++ {
-			if val[i] < 0x20 {
+			if val[i] < 0x20 || uPos >= len(unescBuf) {
 				return nil, 0, false
 			}
-			if val[i] != '\\' {
-				if uPos >= len(unescBuf) {
+			outB := val[i]
+			if outB == '\\' {
+				if i+1 >= len(val) {
 					return nil, 0, false
 				}
-				unescBuf[uPos] = val[i]
-				uPos++
-				continue
-			}
-			if i+1 >= len(val) {
-				return nil, 0, false
-			}
-			i++
-			var outB byte
-			switch val[i] {
-			case '"', '\\', '/':
-				outB = val[i]
-			case 'b':
-				outB = '\b'
-			case 'f':
-				outB = '\f'
-			case 'n':
-				outB = '\n'
-			case 'r':
-				outB = '\r'
-			case 't':
-				outB = '\t'
-			case 'u':
-				if i+4 >= len(val) {
+				i++
+				switch val[i] {
+				case '"', '\\', '/':
+					outB = val[i]
+				case 'b':
+					outB = '\b'
+				case 'f':
+					outB = '\f'
+				case 'n':
+					outB = '\n'
+				case 'r':
+					outB = '\r'
+				case 't':
+					outB = '\t'
+				case 'u':
+					u16, okHex := parseHex16Bytes(val[i+1:])
+					if !okHex || u16 >= 0x80 {
+						return nil, 0, false
+					}
+					outB, i = byte(u16), i+4
+				default:
 					return nil, 0, false
 				}
-				u16, okHex := parseHex16Bytes(val[i+1 : i+5])
-				if !okHex || u16 >= 0x80 {
-					return nil, 0, false // Fall back to encoding/json on non-ASCII \uXXXX
-				}
-				outB = byte(u16)
-				i += 4
-			default:
-				return nil, 0, false
 			}
-			if uPos >= len(unescBuf) {
-				return nil, 0, false
-			}
-			unescBuf[uPos] = outB
-			uPos++
+			unescBuf[uPos], uPos = outB, uPos+1
 		}
 		return unescBuf[startU:uPos], end, true
 	}
@@ -4596,28 +4139,27 @@ func simpleJOSE(b []byte, unescBuf []byte) (h joseStrings, ok bool, badType bool
 		if len(b) < 2 || b[0] != ':' {
 			return h, false, false
 		}
-		b = trimASCIISpaceBytes(b[1:])
-		if len(b) == 0 {
+		if b = trimASCIISpaceBytes(b[1:]); len(b) == 0 {
 			return h, false, false
 		}
-		isAlg := eqFoldASCII(k, "alg")
-		isKid := !isAlg && eqFoldASCII(k, "kid")
-		isJku := !isAlg && !isKid && eqFoldASCII(k, "jku")
-		isX5u := !isAlg && !isKid && !isJku && eqFoldASCII(k, "x5u")
+		var dst *[]byte
+		switch {
+		case eqFoldASCII(k, "alg"):
+			dst = &h.alg
+		case eqFoldASCII(k, "kid"):
+			dst = &h.kid
+		case eqFoldASCII(k, "jku"):
+			dst = &h.jku
+		case eqFoldASCII(k, "x5u"):
+			dst = &h.x5u
+		}
 		if b[0] == '"' {
 			value, end, okV := decodeStr(b)
 			if !okV {
 				return h, false, false
 			}
-			switch {
-			case isAlg:
-				h.alg = value
-			case isKid:
-				h.kid = value
-			case isJku:
-				h.jku = value
-			case isX5u:
-				h.x5u = value
+			if dst != nil {
+				*dst = value
 			}
 			b = trimASCIISpaceBytes(b[end:])
 		} else {
@@ -4629,18 +4171,16 @@ func simpleJOSE(b []byte, unescBuf []byte) (h joseStrings, ok bool, badType bool
 			if tok[0] != '{' && tok[0] != '[' && !isValidJSONPrimitiveLiteral(tok) {
 				return h, false, false
 			}
-			if (isAlg || isKid || isJku || isX5u) && !bytes.Equal(tok, []byte("null")) {
+			if dst != nil && !bytes.Equal(tok, []byte("null")) {
 				return h, true, true
 			}
 			b = trimASCIISpaceBytes(b[end:])
 		}
-		if len(b) > 0 && b[0] == ',' {
-			b = trimASCIISpaceBytes(b[1:])
-			if len(b) == 0 || b[0] != '"' {
-				return h, false, false
-			}
-		} else {
+		if len(b) == 0 || b[0] != ',' {
 			break
+		}
+		if b = trimASCIISpaceBytes(b[1:]); len(b) == 0 || b[0] != '"' {
+			return h, false, false
 		}
 	}
 	return h, len(b) == 1 && b[0] == '}', false
@@ -4759,7 +4299,7 @@ func matchSSRFDifferential(sample []byte) (string, bool) {
 
 func matchSSRFDifferentialMasked(sample []byte, mask [4]uint64, hasMask bool) (string, bool) {
 	if !hasMask || (mask[0]&((uint64(1)<<':')|(uint64(1)<<'/')) == ((uint64(1) << ':') | (uint64(1) << '/'))) {
-		if idx, _ := deserSchemeSepPlan.FindFirst(sample); idx >= 0 {
+		if idx := findByteSeq(sample, schemeSepBytes); idx >= 0 {
 			if chain, ok := matchSSRFDifferentialAt(sample, idx); ok {
 				return chain, true
 			}
@@ -4783,7 +4323,7 @@ func matchSSRFDifferentialMasked(sample []byte, mask [4]uint64, hasMask bool) (s
 func matchSSRFDifferentialAllInView(s []byte) (string, bool) {
 	rem := s
 	for tries := 0; tries < 4 && len(rem) >= 10; tries++ {
-		idx, _ := deserSchemeSepPlan.FindFirst(rem)
+		idx := findByteSeq(rem, schemeSepBytes)
 		if idx < 0 {
 			break
 		}
@@ -4797,29 +4337,16 @@ func matchSSRFDifferentialAllInView(s []byte) (string, bool) {
 
 func matchSSRFDifferentialPercentEncoded(sample []byte) (string, bool) {
 	var decBuf [1024]byte
-	n := 0
-	for i := 0; i < len(sample) && n < len(decBuf); i++ {
-		if sample[i] == '%' && i+2 < len(sample) {
-			hi, ok1 := hexNibble(sample[i+1])
-			lo, ok2 := hexNibble(sample[i+2])
-			if ok1 && ok2 {
-				decBuf[n] = (hi << 4) | lo
-				n++
-				i += 2
-				continue
-			}
-		}
-		decBuf[n] = sample[i]
-		n++
-	}
-	return matchSSRFDifferentialAllInView(decBuf[:n])
+	return matchSSRFDifferentialAllInView(decBuf[:decodePercentInto(sample, decBuf[:], false)])
 }
 
 func isAllowedSSRFScheme(sc []byte) bool {
-	return eqFoldASCII(sc, "http") || eqFoldASCII(sc, "https") ||
-		eqFoldASCII(sc, "gopher") || eqFoldASCII(sc, "dict") ||
-		eqFoldASCII(sc, "ldap") || eqFoldASCII(sc, "ldaps") ||
-		eqFoldASCII(sc, "rmi") || eqFoldASCII(sc, "tftp") || eqFoldASCII(sc, "netdoc")
+	for _, s := range [...]string{"http", "https", "gopher", "dict", "ldap", "ldaps", "rmi", "tftp", "netdoc"} {
+		if eqFoldASCII(sc, s) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchSSRFDifferentialAt(s []byte, idx int) (string, bool) {
@@ -4887,11 +4414,8 @@ func matchSSRFDifferentialAt(s []byte, idx int) (string, bool) {
 	// Differential 1: Fragment #@ authority confusion (`http://169.254.169.254#@safe.example.com`)
 	if authFlags&afHash != 0 {
 		if authFlags&afAt != 0 {
-			if hashAt, _ := deserHashAtPlan.FindFirst(rawAuth); hashAt > 0 {
-				leftHost := rawAuth[:hashAt]
-				if isInternalOrObfuscatedSSRFHost(leftHost) {
-					return "ssrf_fragment_authority_differential", true
-				}
+			if hashAt := findBytePair(rawAuth, '#', '@'); hashAt > 0 && isInternalOrObfuscatedSSRFHost(rawAuth[:hashAt]) {
+				return "ssrf_fragment_authority_differential", true
 			}
 		}
 		if h := bytes.IndexByte(rawAuth, '#'); h >= 0 {
@@ -5028,49 +4552,37 @@ func isSSRFRebindingOrInternalServiceHost(hostPort []byte) bool {
 	if len(h) < 6 {
 		return false
 	}
-	switch h[len(h)-1] | 0x20 {
-	case 'e', 'c', 'l', 'a', 'o':
-	default:
-		return hasPrefixFoldASCII(h, "kubernetes.default.svc.")
-	}
-	switch {
-	case eqFoldASCII(h, "localtest.me") || hasSuffixFoldASCII(h, ".localtest.me"),
-		eqFoldASCII(h, "lvh.me") || hasSuffixFoldASCII(h, ".lvh.me"),
-		eqFoldASCII(h, "vcap.me") || hasSuffixFoldASCII(h, ".vcap.me"),
-		eqFoldASCII(h, "kubernetes.default.svc") || hasPrefixFoldASCII(h, "kubernetes.default.svc."),
-		eqFoldASCII(h, "metadata.google.internal") || eqFoldASCII(h, "instance-data"):
+	if hasPrefixFoldASCII(h, "kubernetes.default.svc.") || eqFoldASCII(h, "kubernetes.default.svc") ||
+		eqFoldASCII(h, "metadata.google.internal") || eqFoldASCII(h, "instance-data") {
 		return true
-	case hasSuffixFoldASCII(h, ".nip.io") || hasSuffixFoldASCII(h, ".xip.io") || hasSuffixFoldASCII(h, ".sslip.io"):
-		for _, sfx := range [...]string{".nip.io", ".xip.io", ".sslip.io"} {
-			if hasSuffixFoldASCII(h, sfx) {
-				var ipBuf [64]byte
-				base := h[:len(h)-len(sfx)]
-				if len(base) > len(ipBuf) {
+	}
+	for _, dom := range [...]string{"localtest.me", "lvh.me", "vcap.me"} {
+		if eqFoldASCII(h, dom) || (len(h) > len(dom) && h[len(h)-len(dom)-1] == '.' && hasSuffixFoldASCII(h, dom)) {
+			return true
+		}
+	}
+	for _, sfx := range [...]string{".nip.io", ".xip.io", ".sslip.io"} {
+		if !hasSuffixFoldASCII(h, sfx) || len(h)-len(sfx) > 64 {
+			continue
+		}
+		var ipBuf [64]byte
+		n := copy(ipBuf[:], h[:len(h)-len(sfx)])
+		dots, start := 0, 0
+		for i := n - 1; i >= 0; i-- {
+			if ipBuf[i] == '-' {
+				ipBuf[i] = '.'
+			}
+			if ipBuf[i] == '.' {
+				if dots++; dots == 4 {
+					start = i + 1
 					break
 				}
-				n := copy(ipBuf[:], base)
-				for i := 0; i < n; i++ {
-					if ipBuf[i] == '-' {
-						ipBuf[i] = '.'
-					}
-				}
-				dots := 0
-				start := 0
-				for i := n - 1; i >= 0; i-- {
-					if ipBuf[i] == '.' {
-						dots++
-						if dots == 4 {
-							start = i + 1
-							break
-						}
-					}
-				}
-				if dots >= 3 {
-					p := parseTrustIPToken(ipBuf[start:n], false, false)
-					if p.valid && (p.scope == ipScopeLoopback || p.scope == ipScopePrivate || p.scope == ipScopeMetadata) {
-						return true
-					}
-				}
+			}
+		}
+		if dots >= 3 {
+			p := parseTrustIPToken(ipBuf[start:n], false, false)
+			if p.valid && (p.scope == ipScopeLoopback || p.scope == ipScopePrivate || p.scope == ipScopeMetadata) {
+				return true
 			}
 		}
 	}

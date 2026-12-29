@@ -49,15 +49,6 @@ var (
 		}
 		return p
 	}()
-	encodedLatinPctPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "%c3%", FoldASCII: true}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
 )
 
 // These grammars apply only to a model hit on a complete HTTP field.
@@ -446,10 +437,25 @@ func isMetricCookie(value string) bool {
 	return false
 }
 
+func hasEncodedLatinPct(s string) bool {
+	for i := 0; i+3 < len(s); {
+		rel := strings.IndexByte(s[i:len(s)-3], '%')
+		if rel < 0 {
+			return false
+		}
+		j := i + rel
+		if (s[j+1] == 'c' || s[j+1] == 'C') && s[j+2] == '3' && s[j+3] == '%' {
+			return true
+		}
+		i = j + 1
+	}
+	return false
+}
+
 // Accept only a complete identifier containing an escaped UTF-8 Latin letter.
 // Invalid UTF-8 decodes to RuneError and is left for the model to judge.
 func isEncodedLatinIdentifier(raw string) bool {
-	if len(raw) > 128 || !encodedLatinPctPlan.HasAnyString(raw) {
+	if len(raw) > 128 || !hasEncodedLatinPct(raw) {
 		return false
 	}
 	value, err := url.PathUnescape(raw)

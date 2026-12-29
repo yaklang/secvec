@@ -147,6 +147,43 @@ func TestArchGate(t *testing.T) {
 		}
 	})
 
+	t.Run("ZeroStdlibWrapperEscapeHatches", func(t *testing.T) {
+		bannedRagelWrappers := map[string]bool{
+			"IndexBytes":           true,
+			"HasPrefixBytes":       true,
+			"HasSuffixBytes":       true,
+			"HasPrefixString":      true,
+			"HasSuffixString":      true,
+			"CountByte":            true,
+			"EqualFoldASCII":       true,
+			"EqualFoldASCIIString": true,
+		}
+		for _, pf := range goFiles {
+			ast.Inspect(pf.file, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.SelectorExpr:
+					if id, ok := unwrapSecVecParen(x.X).(*ast.Ident); ok && id.Name == "ragel" && bannedRagelWrappers[x.Sel.Name] {
+						t.Errorf("%s:%d: forbidden stdlib wrapper escape hatch ragel.%s; use real multi-pattern compiled plan or direct parsing",
+							pf.name, fset.Position(x.Pos()).Line, x.Sel.Name)
+					}
+				case *ast.CallExpr:
+					if sel, ok := unwrapSecVecParen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "CompileBytePatternPlan" && len(x.Args) == 1 {
+						if id, ok := unwrapSecVecParen(sel.X).(*ast.Ident); ok && id.Name == "ragel" {
+							if count, ok := literalBytePatternCount(x.Args[0]); ok && count < 2 {
+								t.Errorf("%s:%d: forbidden single-pattern BytePatternPlan (%d pattern); merge into a shared multi-pattern BytePatternPlan or DelimitedBlockPlan",
+									pf.name, fset.Position(x.Pos()).Line, count)
+							}
+						}
+					} else if id, ok := unwrapSecVecParen(x.Fun).(*ast.Ident); ok && id.Name == "mustBytePatternPlan" && !x.Ellipsis.IsValid() && len(x.Args) < 2 {
+						t.Errorf("%s:%d: forbidden single-pattern mustBytePatternPlan (%d pattern); merge into a shared multi-pattern BytePatternPlan or DelimitedBlockPlan",
+							pf.name, fset.Position(x.Pos()).Line, len(x.Args))
+					}
+				}
+				return true
+			})
+		}
+	})
+
 	t.Run("ZeroRuntimeContainsAndRegexp", func(t *testing.T) {
 		// Zero regexp imports across ALL non-test Go files in SecVec.
 		legacyRegexpAllow := map[string]bool{}
@@ -372,6 +409,27 @@ func isLiteralStringSliceRange(expr ast.Expr) bool {
 	}
 	elt, ok := unwrapSecVecParen(at.Elt).(*ast.Ident)
 	return ok && elt.Name == "string"
+}
+
+func literalBytePatternCount(arg ast.Expr) (int, bool) {
+	cl, ok := unwrapSecVecParen(arg).(*ast.CompositeLit)
+	if !ok {
+		return 0, false
+	}
+	for _, elt := range cl.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		key, ok := kv.Key.(*ast.Ident)
+		if !ok || key.Name != "Patterns" {
+			continue
+		}
+		if pl, ok := unwrapSecVecParen(kv.Value).(*ast.CompositeLit); ok {
+			return len(pl.Elts), true
+		}
+	}
+	return 0, false
 }
 
 func secVecRecvName(fl *ast.FieldList) string {

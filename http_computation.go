@@ -229,7 +229,7 @@ func (w *HTTPRegionWorkspace) uniqueReportKey(index int) bool {
 				return false
 			}
 		}
-		if j != index && ragel.EqualFoldASCIIString(key, f.name) {
+		if j != index && equalFoldASCIIString(key, f.name) {
 			return false
 		}
 	}

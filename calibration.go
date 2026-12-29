@@ -6,9 +6,11 @@ import (
 	"math"
 	"runtime"
 	"sync"
-
-	"github.com/yaklang/minirehs/ragel"
 )
+
+func hasGroupPrefix(key, prefix string) bool {
+	return len(key) >= len(prefix) && key[:len(prefix)] == prefix
+}
 
 func calibrationSampleWeight(s *Sample) (float64, error) {
 	if s == nil || s.Weight <= 0 {
@@ -621,7 +623,7 @@ func BalanceSiteCalibrationWeights(samples []Sample, siteGroupPrefix string, sit
 	siteCount := 0
 	if siteGroupPrefix != "" {
 		for i := range out {
-			if ragel.HasPrefixString(out[i].GroupKey, siteGroupPrefix) {
+			if hasGroupPrefix(out[i].GroupKey, siteGroupPrefix) {
 				siteCount++
 			}
 		}
@@ -637,7 +639,7 @@ func BalanceSiteCalibrationWeights(samples []Sample, siteGroupPrefix string, sit
 	wSite := (siteShare * total) / float32(siteCount)
 	wGlobal := ((1.0 - siteShare) * total) / float32(globalCount)
 	for i := range out {
-		if ragel.HasPrefixString(out[i].GroupKey, siteGroupPrefix) {
+		if hasGroupPrefix(out[i].GroupKey, siteGroupPrefix) {
 			out[i].Weight = wSite
 		} else {
 			out[i].Weight = wGlobal
@@ -692,7 +694,7 @@ func (m *Model) CalibrateTenant(validation []Sample, cfg TenantCalibrateConfig) 
 	rep.TotalSamples = len(weighted)
 	if cfg.SiteGroupPrefix != "" {
 		for i := range weighted {
-			if ragel.HasPrefixString(weighted[i].GroupKey, cfg.SiteGroupPrefix) {
+			if hasGroupPrefix(weighted[i].GroupKey, cfg.SiteGroupPrefix) {
 				rep.TenantSamples++
 			}
 		}

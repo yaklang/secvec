@@ -14,129 +14,29 @@ const (
 	obfSfxDashE
 	obfSfxDashExec
 	obfSfxRuleEnd
-)
-
-const (
-	obfPfxSlashSlash = iota
+	obfPfxSlashSlash
 	obfPfxCommentOpen
 	obfPfxUNCShare
+	obfMarkCompoundFilter
+	obfMarkDashDash
+	obfMarkMailQuit
 )
 
-var (
-	obfCRLFPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "\r\n"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfBlockCommentEndPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "*/"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfShellSubstPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "$("}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfBraceOpenPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "{{"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfBraceClosePlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "}}"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfHashBracePlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "#{"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfCompoundFilterPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: ")("}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfDashDashPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "--"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfSuffixPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: obfSfxExecFlag, Text: "--exec="},
-				{ID: obfSfxSubShell, Text: "$("},
-				{ID: obfSfxDashE, Text: " -e"},
-				{ID: obfSfxDashExec, Text: " -exec"},
-				{ID: obfSfxRuleEnd, Text: ";)"},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfPrefixPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: obfPfxSlashSlash, Text: "//"},
-				{ID: obfPfxCommentOpen, Text: "/*"},
-				{ID: obfPfxUNCShare, Text: `\\`},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	obfMailQuitPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: 0, Text: "\nquit\r"},
-				{ID: 0, Text: "\nquit\n"},
-				{ID: 0, Text: "\nQUIT\r"},
-				{ID: 0, Text: "\nQUIT\n"},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
+var obfEdgePlan = mustBytePatternPlan(
+	ragel.BytePattern{ID: obfSfxExecFlag, Text: "--exec="},
+	ragel.BytePattern{ID: obfSfxSubShell, Text: "$("},
+	ragel.BytePattern{ID: obfSfxDashE, Text: " -e"},
+	ragel.BytePattern{ID: obfSfxDashExec, Text: " -exec"},
+	ragel.BytePattern{ID: obfSfxRuleEnd, Text: ";)"},
+	ragel.BytePattern{ID: obfPfxSlashSlash, Text: "//"},
+	ragel.BytePattern{ID: obfPfxCommentOpen, Text: "/*"},
+	ragel.BytePattern{ID: obfPfxUNCShare, Text: `\\`},
+	ragel.BytePattern{ID: obfMarkCompoundFilter, Text: ")("},
+	ragel.BytePattern{ID: obfMarkDashDash, Text: "--"},
+	ragel.BytePattern{ID: obfMarkMailQuit, Text: "\nquit\r"},
+	ragel.BytePattern{ID: obfMarkMailQuit, Text: "\nquit\n"},
+	ragel.BytePattern{ID: obfMarkMailQuit, Text: "\nQUIT\r"},
+	ragel.BytePattern{ID: obfMarkMailQuit, Text: "\nQUIT\n"},
 )
 
 var nonB64Mask0, nonB64Mask1 = func() (uint64, uint64) {
@@ -533,7 +433,7 @@ func isProxyTraceTranscript(raw, b []byte) bool {
 }
 
 func hasCRLFHeaderSplit(b []byte) bool {
-	idx, _ := obfCRLFPlan.FindFirst(b)
+	idx := findBytePair(b, '\r', '\n')
 	if idx < 0 || idx+4 >= len(b) {
 		return false
 	}
@@ -563,8 +463,7 @@ func (f *peelFacts) mayFoldHTMLEntity() bool {
 // (decimal &#0*DDD;?, hex &#x0*HH;?) and common active named entities (&lpar;, &rpar;,
 // &colon;, &lt;, &gt;, &quot;, &apos;, &tab;, &newline;) into dst on the stack.
 func foldHTMLNullAndEntities(src, dst []byte) (int, bool) {
-	n := 0
-	changed := false
+	n, changed := 0, false
 	for i := 0; i < len(src) && n < len(dst); i++ {
 		c := src[i]
 		if c == 0 {
@@ -573,47 +472,39 @@ func foldHTMLNullAndEntities(src, dst []byte) (int, bool) {
 		}
 		if c == '&' && i+2 < len(src) {
 			if src[i+1] == '#' {
-				j := i + 2
-				base := uint32(10)
+				j, base := i+2, uint32(10)
 				if j < len(src) && (src[j] == 'x' || src[j] == 'X') {
-					base = 16
-					j++
+					base, j = 16, j+1
 				}
-				val := uint32(0)
-				digits := 0
+				val, digits := uint32(0), 0
 				for j < len(src) && digits < 12 {
 					d := src[j]
 					var dv uint32
 					if d >= '0' && d <= '9' {
 						dv = uint32(d - '0')
-					} else if base == 16 && d >= 'a' && d <= 'f' {
-						dv = uint32(d-'a') + 10
-					} else if base == 16 && d >= 'A' && d <= 'F' {
-						dv = uint32(d-'A') + 10
+					} else if base == 16 {
+						nib, ok := hexNibble(d)
+						if !ok {
+							break
+						}
+						dv = uint32(nib)
 					} else {
 						break
 					}
 					if val < 0x100000 {
 						val = val*base + dv
 					}
-					digits++
-					j++
+					digits, j = digits+1, j+1
 				}
 				if digits > 0 && val >= 0x20 && val <= 0x7e {
 					if j < len(src) && src[j] == ';' {
 						j++
 					}
-					dst[n] = byte(val)
-					n++
-					i = j - 1
-					changed = true
+					dst[n], n, i, changed = byte(val), n+1, j-1, true
 					continue
 				}
 			} else if rep, adv, ok := matchHTMLNamedEntity(src[i:]); ok {
-				dst[n] = rep
-				n++
-				i += adv - 1
-				changed = true
+				dst[n], n, i, changed = rep, n+1, i+adv-1, true
 				continue
 			}
 		}
@@ -623,29 +514,22 @@ func foldHTMLNullAndEntities(src, dst []byte) (int, bool) {
 	return n, changed
 }
 
+var htmlNamedEntities = [...]struct {
+	lit string
+	ch  byte
+}{
+	{"&lt;", '<'}, {"&gt;", '>'}, {"&tab;", '\t'}, {"&lpar;", '('}, {"&rpar;", ')'},
+	{"&quot;", '"'}, {"&apos;", '\''}, {"&colon;", ':'}, {"&newline;", '\n'},
+}
+
 func matchHTMLNamedEntity(s []byte) (byte, int, bool) {
 	if len(s) < 4 || s[0] != '&' {
 		return 0, 0, false
 	}
-	switch {
-	case hasPrefixFoldASCII(s, "&lt;"):
-		return '<', 4, true
-	case hasPrefixFoldASCII(s, "&gt;"):
-		return '>', 4, true
-	case hasPrefixFoldASCII(s, "&tab;"):
-		return '\t', 5, true
-	case hasPrefixFoldASCII(s, "&lpar;"):
-		return '(', 6, true
-	case hasPrefixFoldASCII(s, "&rpar;"):
-		return ')', 6, true
-	case hasPrefixFoldASCII(s, "&quot;"):
-		return '"', 6, true
-	case hasPrefixFoldASCII(s, "&apos;"):
-		return '\'', 6, true
-	case hasPrefixFoldASCII(s, "&colon;"):
-		return ':', 7, true
-	case hasPrefixFoldASCII(s, "&newline;"):
-		return '\n', 9, true
+	for _, e := range htmlNamedEntities {
+		if hasPrefixFoldASCII(s, e.lit) {
+			return e.ch, len(e.lit), true
+		}
 	}
 	return 0, 0, false
 }
@@ -753,7 +637,7 @@ func matchActiveEmbedTags(b []byte) bool {
 			}
 			tag = rem
 			if (standalone && len(trimASCIISpaceBytes(rem)) == 0 || after[6] == '/' || (len(prefix) > 0 && prefix[len(prefix)-1] == '<')) &&
-				(hasPrefixFoldASCII(src, "http:") || hasPrefixFoldASCII(src, "https:") || obfPrefixPlan.MatchPrefix(src)&(1<<obfPfxSlashSlash) != 0) {
+				(hasPrefixFoldASCII(src, "http:") || hasPrefixFoldASCII(src, "https:") || obfEdgePlan.MatchPrefix(src)&(1<<obfPfxSlashSlash) != 0) {
 				return true
 			}
 		}
@@ -956,23 +840,20 @@ func scriptAction(b []byte) bool {
 // and collapsing adjacent quote concatenations ('a'+'b' -> 'ab').
 func foldJSObfuscation(b, dst []byte) int {
 	var stage1 [2048]byte
-	n := 0
-	limit := min(len(dst), len(stage1))
+	n, limit := 0, min(len(dst), 2048)
 	for i := 0; i < len(b) && n < limit; i++ {
 		if b[i] == '/' && i+3 < len(b) && b[i+1] == '*' {
-			end, _ := obfBlockCommentEndPlan.FindFirst(b[i+2:])
-			if end >= 0 {
+			if end := findBytePair(b[i+2:], '*', '/'); end >= 0 {
 				i += 3 + end
 				continue
 			}
 		}
 		if b[i] == '/' && i+9 < len(b) && (n == 0 || stage1[n-1] == '[' || stage1[n-1] == '+' || stage1[n-1] == '(' || stage1[n-1] == ' ') {
-			sl := bytes.IndexByte(b[i+1:min(len(b), i+32)], '/')
-			if sl >= 1 && i+2+sl+7 <= len(b) && eqFoldASCII(b[i+2+sl:i+2+sl+7], ".source") {
+			if sl := bytes.IndexByte(b[i+1:min(len(b), i+32)], '/'); sl >= 1 && i+2+sl+7 <= len(b) && eqFoldASCII(b[i+2+sl:i+2+sl+7], ".source") {
 				lit := b[i+1 : i+1+sl]
 				cleanLit := true
-				for k := 0; k < len(lit); k++ {
-					if lit[k] < 0x20 || lit[k] > 0x7e || lit[k] == '\'' || lit[k] == '\r' || lit[k] == '\n' {
+				for _, c := range lit {
+					if c < 0x20 || c > 0x7e || c == '\'' || c == '\r' || c == '\n' {
 						cleanLit = false
 						break
 					}
@@ -989,27 +870,18 @@ func foldJSObfuscation(b, dst []byte) int {
 			}
 		}
 		if b[i] == '\\' && i+3 < len(b) {
-			if b[i+1] == 'x' || b[i+1] == 'X' {
-				hi, ok1 := hexNibble(b[i+2])
-				lo, ok2 := hexNibble(b[i+3])
-				if ok1 && ok2 {
-					ch := (hi << 4) | lo
-					if ch >= 0x20 && ch <= 0x7e {
-						stage1[n] = ch
-						n++
-						i += 3
-						continue
-					}
+			switch b[i+1] | 32 {
+			case 'x':
+				if ch, ok := decodeHexPair(b[i+2], b[i+3]); ok && ch >= 0x20 && ch <= 0x7e {
+					stage1[n], n, i = ch, n+1, i+3
+					continue
 				}
-			} else if b[i+1] == 'u' || b[i+1] == 'U' {
+			case 'u':
 				if b[i+2] == '{' {
-					rb := bytes.IndexByte(b[i+3:min(len(b), i+11)], '}')
-					if rb >= 1 {
-						hexSpan := b[i+3 : i+3+rb]
-						val := uint32(0)
-						okHex := true
-						for k := 0; k < len(hexSpan); k++ {
-							nib, ok := hexNibble(hexSpan[k])
+					if rb := bytes.IndexByte(b[i+3:min(len(b), i+11)], '}'); rb >= 1 {
+						val, okHex := uint32(0), true
+						for _, c := range b[i+3 : i+3+rb] {
+							nib, ok := hexNibble(c)
 							if !ok {
 								okHex = false
 								break
@@ -1017,23 +889,14 @@ func foldJSObfuscation(b, dst []byte) int {
 							val = (val << 4) | uint32(nib)
 						}
 						if okHex && val >= 0x20 && val <= 0x7e {
-							stage1[n] = byte(val)
-							n++
-							i += 3 + rb
+							stage1[n], n, i = byte(val), n+1, i+3+rb
 							continue
 						}
 					}
 				} else if i+5 < len(b) && b[i+2] == '0' && b[i+3] == '0' {
-					hi, ok1 := hexNibble(b[i+4])
-					lo, ok2 := hexNibble(b[i+5])
-					if ok1 && ok2 {
-						ch := (hi << 4) | lo
-						if ch >= 0x20 && ch <= 0x7e {
-							stage1[n] = ch
-							n++
-							i += 5
-							continue
-						}
+					if ch, ok := decodeHexPair(b[i+4], b[i+5]); ok && ch >= 0x20 && ch <= 0x7e {
+						stage1[n], n, i = ch, n+1, i+5
+						continue
 					}
 				}
 			}
@@ -1044,24 +907,11 @@ func foldJSObfuscation(b, dst []byte) int {
 	s1 := stage1[:n]
 	m := 0
 	for i := 0; i < len(s1) && m < len(dst); i++ {
-		q := s1[i]
-		if q == '\'' || q == '"' {
-			j := i + 1
-			for j < len(s1) && s1[j] == ' ' {
-				j++
-			}
-			if j < len(s1) && s1[j] == '+' {
-				j++
-				for j < len(s1) && s1[j] == ' ' {
-					j++
-				}
-				if j < len(s1) && s1[j] == q {
-					i = j
-					continue
-				}
-			}
+		if nextI, ok := skipQuoteConcat(s1, i, false); ok {
+			i = nextI
+			continue
 		}
-		dst[m] = q
+		dst[m] = s1[i]
 		m++
 	}
 	return m
@@ -1230,7 +1080,7 @@ func (f *peelFacts) shellSeparator(masked bool) bool {
 // Keep the command verb inside the matching substitution.
 func shellSubstitution(b []byte) bool {
 	for len(b) > 2 {
-		i, _ := obfShellSubstPlan.FindFirst(b)
+		i := findBytePair(b, '$', '(')
 		if i < 0 {
 			return false
 		}
@@ -1269,7 +1119,7 @@ func matchBacktickCmd(b []byte) bool {
 
 func shellCommandPosition(prefix []byte) bool {
 	prefix = trimASCIISpaceBytes(prefix)
-	if obfSuffixPlan.MatchSuffix(prefix)&(1<<obfSfxExecFlag) != 0 {
+	if obfEdgePlan.MatchSuffix(prefix)&(1<<obfSfxExecFlag) != 0 {
 		return true
 	}
 	if n := len(prefix); n > 0 {
@@ -1307,30 +1157,15 @@ func separatedCommand(b []byte, name string) bool {
 
 // The caller has verified a separator and a shell cue on this view.
 func matchShellOperands(b []byte, f peelFacts, checked bool) bool {
-	if !checked && f.has(peelWhoami) && separatedCommand(b, "whoami") && !f.has(peelEcho) {
+	if (!checked && f.has(peelWhoami) && separatedCommand(b, "whoami") && !f.has(peelEcho)) ||
+		f.has(peelListAnd) || f.has(peelListSemi) || f.has(peelListPipe) ||
+		((f.has(peelWgetSemi) || f.has(peelCurlSemi) || f.has(peelWgetPipe) || f.has(peelCurlPipe) || f.has(peelRemoveTemp)) &&
+			(f.has(peelChmod) || f.has(peelHttp) || f.has(peelHttps))) ||
+		(f.has(peelIfs) && f.has(peelIfsOperand)) ||
+		f.has(peelLookupHosts) || (f.has(peelArithmetic) && f.char('*')) {
 		return true
 	}
-	if f.has(peelListAnd) || f.has(peelListSemi) || f.has(peelListPipe) {
-		return true
-	}
-	if (f.has(peelWgetSemi) || f.has(peelCurlSemi) ||
-		f.has(peelWgetPipe) || f.has(peelCurlPipe) ||
-		f.has(peelRemoveTemp)) &&
-		(f.has(peelChmod) || f.has(peelHttp) || f.has(peelHttps)) {
-		return true
-	}
-	if f.has(peelIfs) &&
-		f.has(peelIfsOperand) {
-		return true
-	}
-	if f.has(peelLookupHosts) ||
-		(f.has(peelArithmetic) && f.char('*')) {
-		return true
-	}
-	if f.has(peelCat) && (f.char('\'') || f.char('"')) {
-		return hasQuoteSplitCatEtc(b)
-	}
-	return false
+	return f.has(peelCat) && (f.char('\'') || f.char('"')) && hasQuoteSplitCatEtc(b)
 }
 
 var quotedPathTargetsTerms = compileTerms("/etc/passwd", "/etc/shadow")
@@ -1517,7 +1352,7 @@ func hasCompoundFilter(b []byte) bool {
 		if j == len(attr) || attr[j] != '=' {
 			continue
 		}
-		if !obfCompoundFilterPlan.HasAny(attr[j+1:]) {
+		if obfEdgePlan.Scan(attr[j+1:])&(1<<obfMarkCompoundFilter) == 0 {
 			return false
 		}
 		if numeric || bytes.IndexAny(start, "|!*") >= 0 {
@@ -1703,28 +1538,31 @@ func (views *fieldProjections) peelHTTPParameterPayloadCold(b []byte, hasSlash, 
 	}
 
 	// Step 4: Try up to 4 quoted string literals inside JSON (`{"id":"<b64>"}`) or PHP serialized strings.
-	if hasQuote && bytes.IndexByte(view, '"') >= 0 {
-		rem := view
-		checked := 0
-		for len(rem) >= 14 && checked < 4 {
-			q1 := bytes.IndexByte(rem, '"')
-			if q1 < 0 || q1+13 >= len(rem) {
-				break
-			}
-			after := rem[q1+1:]
-			q2 := bytes.IndexByte(after, '"')
-			if q2 < 0 {
-				break
-			}
-			tok := after[:q2]
-			if len(tok) >= 12 && len(tok) <= 2048 {
-				checked++
-				if beh := tryDecodeBase64ExploitToken(tok); beh != 0 {
-					return beh
-				}
-			}
-			rem = after[q2+1:]
+	if hasQuote {
+		return scanQuotedBase64Tokens(view, 4, 2048, tryDecodeBase64ExploitToken)
+	}
+	return 0
+}
+
+func scanQuotedBase64Tokens(view []byte, maxChecks, maxTok int, fn func([]byte) HTTPBehavior) HTTPBehavior {
+	rem := view
+	for checked := 0; len(rem) >= 14 && checked < maxChecks; {
+		q1 := bytes.IndexByte(rem, '"')
+		if q1 < 0 || q1+13 >= len(rem) {
+			break
 		}
+		after := rem[q1+1:]
+		q2 := bytes.IndexByte(after, '"')
+		if q2 < 0 {
+			break
+		}
+		if tok := after[:q2]; len(tok) >= 12 && len(tok) <= maxTok {
+			checked++
+			if beh := fn(tok); beh != 0 {
+				return beh
+			}
+		}
+		rem = after[q2+1:]
 	}
 	return 0
 }
@@ -1763,16 +1601,11 @@ func hasMixedNonHexBase64(b []byte) bool {
 	if len(b) < 16 || len(b) > 1536 || len(b)%4 == 1 {
 		return false
 	}
-	hasUpperGZ := false
-	hasLowerGZ := false
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if c >= 'G' && c <= 'Z' {
-			hasUpperGZ = true
-		} else if c >= 'g' && c <= 'z' {
-			hasLowerGZ = true
-		}
-		if hasUpperGZ && hasLowerGZ {
+	var hi, lo bool
+	for _, c := range b {
+		hi = hi || (c >= 'G' && c <= 'Z')
+		lo = lo || (c >= 'g' && c <= 'z')
+		if hi && lo {
 			return true
 		}
 	}
@@ -1806,26 +1639,8 @@ func tryDecodeBase64ExploitToken(tok []byte) HTTPBehavior {
 			if beh := inspectPeelAndMarkup(foldBuf[:fn], peekPeelCues(foldBuf[:fn])); beh != 0 {
 				return beh
 			}
-			if bytes.IndexByte(foldBuf[:fn], '"') >= 0 {
-				rem := foldBuf[:fn]
-				for checked := 0; len(rem) >= 14 && checked < 2; checked++ {
-					q1 := bytes.IndexByte(rem, '"')
-					if q1 < 0 || q1+13 >= len(rem) {
-						break
-					}
-					after := rem[q1+1:]
-					q2 := bytes.IndexByte(after, '"')
-					if q2 < 0 {
-						break
-					}
-					innerTok := after[:q2]
-					if len(innerTok) >= 12 && len(innerTok) <= 1024 {
-						if beh := tryDecodeSingleBase64Leaf(innerTok); beh != 0 {
-							return beh
-						}
-					}
-					rem = after[q2+1:]
-				}
+			if beh := scanQuotedBase64Tokens(foldBuf[:fn], 2, 1024, tryDecodeSingleBase64Leaf); beh != 0 {
+				return beh
 			}
 		}
 	}
@@ -1877,7 +1692,7 @@ var nestedSetOperatorsTerms = compileTerms(" union all select ", " union select 
 // The normal SQL model and the independent grammar still inspect it.
 func nestedUnionProjection(b []byte) bool {
 	b = trimASCIISpaceBytes(b)
-	if !hasPrefixFoldASCII(b, "select ") || bytes.IndexAny(b, ";'\"/\\#=<>!") >= 0 || obfDashDashPlan.HasAny(b) {
+	if !hasPrefixFoldASCII(b, "select ") || bytes.IndexAny(b, ";'\"/\\#=<>!") >= 0 || obfEdgePlan.Scan(b)&(1<<obfMarkDashDash) != 0 {
 		return false
 	}
 	i := fastSeekLowerNeedle(b, " from (select ")
@@ -1966,13 +1781,13 @@ func hasInterpreterInvocation(b []byte) bool {
 			}
 			left := trimASCIISpaceBytes(b[:i])
 			n := len(left)
-			if n == 0 || shellCommandPosition(left) || left[n-1] == '`' || obfSuffixPlan.MatchSuffix(left)&(1<<obfSfxSubShell) != 0 {
+			if n == 0 || shellCommandPosition(left) || left[n-1] == '`' || obfEdgePlan.MatchSuffix(left)&(1<<obfSfxSubShell) != 0 {
 				return true
 			}
 			if n > 96 {
 				left = left[n-96:]
 			}
-			if obfSuffixPlan.MatchSuffix(left)&((1<<obfSfxDashE)|(1<<obfSfxDashExec)) != 0 ||
+			if obfEdgePlan.MatchSuffix(left)&((1<<obfSfxDashE)|(1<<obfSfxDashExec)) != 0 ||
 				interpreterCallsTerms.ContainsAny(left) {
 				return true
 			}
@@ -1987,21 +1802,26 @@ func hasInterpreterInvocation(b []byte) bool {
 func hasUnionProjection(b []byte) bool {
 	t := trimASCIISpaceBytes(b)
 	rule := hasPrefixFoldASCII(t, "rule ") && t[len(t)-1] == '}' && containsMIMEFoldASCII(t, "strings:") && containsMIMEFoldASCII(t, "condition:")
-	alert := hasPrefixFoldASCII(t, "alert ") && obfSuffixPlan.MatchSuffix(t)&(1<<obfSfxRuleEnd) != 0 && containsMIMEFoldASCII(t, " -> ") && containsMIMEFoldASCII(t, "content:")
+	alert := hasPrefixFoldASCII(t, "alert ") && obfEdgePlan.MatchSuffix(t)&(1<<obfSfxRuleEnd) != 0 && containsMIMEFoldASCII(t, " -> ") && containsMIMEFoldASCII(t, "content:")
 	for len(t) >= 7 {
 		i := fastSeekLowerNeedle(t, "union")
 		if i < 0 {
 			return false
 		}
 		after := t[i+5:]
-		if hasPrefixFoldASCII(after, " select ") || hasPrefixFoldASCII(after, " all select ") || obfPrefixPlan.MatchPrefix(after)&(1<<obfPfxCommentOpen) != 0 {
+		if hasPrefixFoldASCII(after, " select ") || hasPrefixFoldASCII(after, " all select ") || obfEdgePlan.MatchPrefix(after)&(1<<obfPfxCommentOpen) != 0 {
 			if !rule && !alert {
 				return true
 			}
 			left := t[:i]
-			quote := bytes.LastIndexByte(left, '"')
+			quote, oddQuotes := -1, false
+			for qi, c := range left {
+				if c == '"' {
+					quote, oddQuotes = qi, !oddQuotes
+				}
+			}
 			end := bytes.IndexByte(after, '"')
-			if quote < 1 || ragel.CountByte(left, '"')%2 == 0 || end < 0 {
+			if quote < 1 || !oddQuotes || end < 0 {
 				return true
 			}
 			start := trimASCIISpaceBytes(left[:quote])
@@ -2072,155 +1892,81 @@ var (
 )
 
 func matchPeeledCore(p []byte, f peelFacts) HTTPBehavior {
-	// Expression interpolation and template directives.
 	if f.has(peelBraces) || f.has(peelInterpolation) {
-		if idx, _ := obfBraceOpenPlan.FindFirst(p); idx >= 0 {
-			if end, _ := obfBraceClosePlan.FindFirst(p[idx+2:]); end >= 3 && end <= 128 {
-				expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
-				if isArithmeticTemplateProbe(expr) ||
-					peeledTemplateObjectsTerms.ContainsAny(expr) {
+		if idx := findBytePair(p, '{', '{'); idx >= 0 {
+			if end := findBytePair(p[idx+2:], '}', '}'); end >= 3 && end <= 128 {
+				if expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end]); templateProduct(expr, 2) || peeledTemplateObjectsTerms.ContainsAny(expr) {
 					return HTTPBehaviorTemplateProbe
 				}
 			}
 		}
-		if idx, _ := obfHashBracePlan.FindFirst(p); idx >= 0 {
+		if idx := findBytePair(p, '#', '{'); idx >= 0 {
 			if end := bytes.IndexByte(p[idx+2:], '}'); end >= 3 && end <= 128 {
-				expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
-				if isArithmeticTemplateProbe(expr) || peeledJavaMethodsTerms.ContainsAny(expr) {
+				if expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end]); templateProduct(expr, 2) || peeledJavaMethodsTerms.ContainsAny(expr) {
 					return HTTPBehaviorTemplateProbe
 				}
 			}
 		}
 	}
-	if f.cues()&cueTag != 0 && f.has(peelAssign) &&
-		f.has(peelConstructor) {
+	if (f.cues()&cueTag != 0 && f.has(peelAssign) && f.has(peelConstructor)) ||
+		(f.cues()&cueVM != 0 && (hasLookupTarget(p) || f.has(peelJavaSystem) || f.has(peelJavaRuntime) || (f.has(peelExpression) && f.has(peelRuntimeObject)))) {
 		return HTTPBehaviorTemplateProbe
 	}
-	if f.cues()&cueVM != 0 {
-		if hasLookupTarget(p) || f.has(peelJavaSystem) ||
-			f.has(peelJavaRuntime) ||
-			(f.has(peelExpression) && f.has(peelRuntimeObject)) {
-			return HTTPBehaviorTemplateProbe
-		}
-	}
 	if f.cues()&cueTag != 0 {
-		if f.has(peelExecDirective) && f.has(peelExecAttribute) {
+		switch {
+		case f.has(peelExecDirective) && f.has(peelExecAttribute):
 			return HTTPBehaviorCommand
-		}
-		if f.has(peelIncludeDirective) && f.has(peelIncludeAttribute) {
+		case f.has(peelIncludeDirective) && f.has(peelIncludeAttribute):
 			return HTTPBehaviorSystemPath
-		}
-		if hasPHPAction(p) {
+		case hasPHPAction(p):
 			return HTTPBehaviorServerScript
-		}
-		if f.has(peelEntity) && (f.has(peelExternalSystem) || f.has(peelLocalFile)) {
+		case f.has(peelEntity) && (f.has(peelExternalSystem) || f.has(peelLocalFile)):
 			return HTTPBehaviorExternalEntity
 		}
 	}
-	if f.completed&viewMarkup == 0 && f.cues()&cueEmbed != 0 && matchActiveEmbedTags(p) {
+	if (f.completed&viewMarkup == 0 && ((f.cues()&cueEmbed != 0 && matchActiveEmbedTags(p)) || (f.char('=') && f.cues()&cueAction != 0 && hasHTMLEventSink(p)))) ||
+		(f.cues()&cueScript != 0 && f.cues()&cueAction != 0 && (f.has(peelJsScheme) || f.has(peelVbScheme)) && scriptAction(p)) ||
+		(f.cues()&cueAction != 0 && len(p) > 1 && (p[0] == '"' || p[0] == '\'') && (f.has(peelQuotedEndDouble) || f.has(peelQuotedEndSingle)) && scriptAction(p[1:])) ||
+		(f.cues()&cueScript != 0 && (f.has(peelOnErrorDoubleStart) || f.has(peelOnErrorSingleStart)) && f.has(peelEventOperand)) {
 		return HTTPBehaviorActiveMarkup
 	}
-
-	if f.completed&viewMarkup == 0 && f.char('=') && f.cues()&cueAction != 0 && hasHTMLEventSink(p) {
-		return HTTPBehaviorActiveMarkup
-	}
-	if f.cues()&cueScript != 0 && f.cues()&cueAction != 0 && (f.has(peelJsScheme) || f.has(peelVbScheme)) && scriptAction(p) {
-		return HTTPBehaviorActiveMarkup
-	}
-	if f.cues()&cueAction != 0 && len(p) > 1 && (p[0] == '"' || p[0] == '\'') && (f.has(peelQuotedEndDouble) || f.has(peelQuotedEndSingle)) && scriptAction(p[1:]) {
-		return HTTPBehaviorActiveMarkup
-	}
-	if f.cues()&cueScript != 0 && (f.has(peelOnErrorDoubleStart) || f.has(peelOnErrorSingleStart)) &&
-		f.has(peelEventOperand) {
-		return HTTPBehaviorActiveMarkup
-	}
-
-	// Path Traversal, Sensitive System Paths, and Windows UNC Admin Shares
 	if f.cues()&cuePath != 0 {
-		if f.has(peelParents) || f.has(peelParentsWin) ||
-			((f.has(peelParent) || f.has(peelParentWin)) &&
-				f.has(peelSystemPath)) ||
-			eqFoldASCII(trimASCIISpaceBytes(p), "/etc/passwd") || eqFoldASCII(trimASCIISpaceBytes(p), "/etc/shadow") ||
-			f.has(peelTerminatedPath) || f.has(peelWebDescriptor) {
-			return HTTPBehaviorSystemPath
-		}
-		if obfPrefixPlan.MatchPrefix(trimASCIISpaceBytes(p))&(1<<obfPfxUNCShare) != 0 && f.has(peelShare) &&
-			f.has(peelWindowsPath) {
+		tp := trimASCIISpaceBytes(p)
+		if f.has(peelParents) || f.has(peelParentsWin) || ((f.has(peelParent) || f.has(peelParentWin)) && f.has(peelSystemPath)) ||
+			eqFoldASCII(tp, "/etc/passwd") || eqFoldASCII(tp, "/etc/shadow") || f.has(peelTerminatedPath) || f.has(peelWebDescriptor) ||
+			(obfEdgePlan.MatchPrefix(tp)&(1<<obfPfxUNCShare) != 0 && f.has(peelShare) && f.has(peelWindowsPath)) {
 			return HTTPBehaviorSystemPath
 		}
 	}
-	// OS Command Execution
-	if f.cues()&cueShell != 0 && (f.char('|') || f.char(';') || f.char('&') || f.char('`') || f.char('$')) {
-		if f.has(peelWhoami) && separatedCommand(p, "whoami") || hasInterpreterInvocation(p) || f.has(peelShellOperand) {
-			return HTTPBehaviorCommand
-		}
-		if f.has(peelIfs) &&
-			f.has(peelIfsOperand) {
-			return HTTPBehaviorCommand
-		}
-		if f.has(peelArithmetic) && f.char('*') {
-			return HTTPBehaviorCommand
-		}
-	}
-	if f.completed&viewDirect == 0 && f.char(0x60) && matchBacktickCmd(p) || f.has(peelSubstitute) && shellSubstitution(p) {
+	if (f.cues()&cueShell != 0 && (f.char('|') || f.char(';') || f.char('&') || f.char('`') || f.char('$')) &&
+		((f.has(peelWhoami) && separatedCommand(p, "whoami")) || hasInterpreterInvocation(p) || f.has(peelShellOperand) ||
+			(f.has(peelIfs) && f.has(peelIfsOperand)) || (f.has(peelArithmetic) && f.char('*')))) ||
+		(f.completed&viewDirect == 0 && f.char(0x60) && matchBacktickCmd(p)) || (f.has(peelSubstitute) && shellSubstitution(p)) {
 		return HTTPBehaviorCommand
 	}
-
-	// SQL injection
-	if f.has(peelUnion) && hasUnionProjection(p) &&
-		((f.char('\'') || f.char(',') || f.char('(') || f.char(')')) || f.has(peelUnionProjection)) && !nestedUnionProjection(p) {
+	if (f.has(peelUnion) && hasUnionProjection(p) && ((f.char('\'') || f.char(',') || f.char('(') || f.char(')')) || f.has(peelUnionProjection)) && !nestedUnionProjection(p)) ||
+		(f.cues()&cueSQL != 0 && (f.has(peelSelectSleep) || f.completed&viewDirect == 0 && f.databaseExpression())) ||
+		(len(p) >= 8 && (jsonDigit(p[0]) || f.cues()&cuePredicate != 0) && decodedNumericSQL(trimASCIISpaceBytes(p), true)) ||
+		(f.cues()&cuePredicate != 0 && (((f.char('\'') || f.char('"')) && (hasQuotedSQLComparison(p) || f.has(peelPredicate))) || (f.has(peelCloseHash) && f.has(peelOr)))) {
 		return HTTPBehaviorSQL
 	}
-	if f.cues()&cueSQL != 0 {
-		if f.has(peelSelectSleep) || f.completed&viewDirect == 0 && f.databaseExpression() {
-			return HTTPBehaviorSQL
-		}
-	}
-	// A complete numeric scalar can contain tabs or block comments
-	// instead of the literal spaces used by the cue dictionary.
-	if len(p) >= 8 && (jsonDigit(p[0]) || f.cues()&cuePredicate != 0) && decodedNumericSQL(trimASCIISpaceBytes(p), true) {
-		return HTTPBehaviorSQL
-	}
-	if f.cues()&cuePredicate != 0 {
-		if ((f.char('\'') || f.char('"')) && (hasQuotedSQLComparison(p) || f.has(peelPredicate))) ||
-			(f.has(peelCloseHash) && f.has(peelOr)) {
-			return HTTPBehaviorSQL
-		}
-	}
-	// NoSQL / LDAP Injection
 	if f.completed&viewDirect == 0 {
 		if beh := matchKnownDatabaseSyntax(p, f, false); beh != 0 {
 			return beh
 		}
 	} else if f.completed&viewMasked != 0 && !f.char(';') && f.dateLoop() {
-		// An immediate-only check requires the statement terminator.
 		return HTTPBehaviorSQL
 	}
-
-	// Mail / Protocol CRLF Injection (SMTP / IMAP line-start commands)
 	if f.cues()&cueMail != 0 && f.char('\n') && hasMailCRLFCommand(p) {
 		return HTTPBehaviorSmuggling
 	}
-
 	return 0
 }
 
 var mailHeadersTerms = compileTerms("\nrcpt to:", "\nmail from:", "\nvrfy ", "\nexpn ")
 
 func hasMailCRLFCommand(p []byte) bool {
-	if mailHeadersTerms.ContainsAny(p) {
-		return true
-	}
-	if obfMailQuitPlan.HasAny(p) {
-		return true
-	}
-	if containsMIMEFoldASCII(p, "capability") && containsMIMEFoldASCII(p, "fetch ") {
-		return true
-	}
-	return false
-}
-
-func isArithmeticTemplateProbe(expr []byte) bool {
-	// A substring in a larger input needs both wider numeric operands.
-	return templateProduct(expr, 2)
+	return mailHeadersTerms.ContainsAny(p) ||
+		obfEdgePlan.Scan(p)&(1<<obfMarkMailQuit) != 0 ||
+		(containsMIMEFoldASCII(p, "capability") && containsMIMEFoldASCII(p, "fetch "))
 }

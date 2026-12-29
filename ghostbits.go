@@ -966,8 +966,7 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 		if ((foldedAlpha&selAlpha) == selAlpha || hasCast('\'') || hasCast('"')) &&
 			(hasCast('\'') || hasCast('"') || hasCast('(') || hasCast(' ') || hasCast('/')) &&
 			hasGhostSQLiMasked(cast, cm, foldedAlpha) && (!hasGhostSQLi(orig) || extraFlags != 0 ||
-			ragel.CountByte(cast, '\'') > ragel.CountByte(orig, '\'') ||
-			ragel.CountByte(cast, '"') > ragel.CountByte(orig, '"')) {
+			hasMoreGhostQuotes(cast, orig)) {
 			return ghostBitsMatch{
 				family: ClassSQLi, behavior: behSQL,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
@@ -1383,6 +1382,25 @@ var foldedPathTargetsTerms = compileTerms(
 	"web-inf/", "meta-inf/", "/etc/passwd", "/etc/shadow", "win.ini", "/proc/self/", ".env",
 	".jsp", ".php",
 )
+
+func hasMoreGhostQuotes(cast, orig []byte) bool {
+	var csq, cdq, osq, odq int
+	for _, c := range cast {
+		if c == '\'' {
+			csq++
+		} else if c == '"' {
+			cdq++
+		}
+	}
+	for _, c := range orig {
+		if c == '\'' {
+			osq++
+		} else if c == '"' {
+			odq++
+		}
+	}
+	return csq > osq || cdq > odq
+}
 
 func hasGhostPathTraversal(cast, orig []byte) bool {
 	castBits := ghostDelimPlan.Scan(cast)

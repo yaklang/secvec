@@ -458,7 +458,7 @@ func populateTransport64(w *WireInput, p2x PVec2x, p4 *PVec4x) {
 			p4[Dim4xTLSAutoToolJA] = 0.85
 		}
 		sni := strings.TrimSpace(ragel.FoldASCIIString(t.SNI, false))
-		if sni == "" || isIPLiteralHost(sni) || (t.HTTPDeclaredHost != "" && !ragel.EqualFoldASCIIString(stripPort(t.HTTPDeclaredHost), sni)) {
+		if sni == "" || isIPLiteralHost(sni) || (t.HTTPDeclaredHost != "" && !equalFoldASCIIString(stripPort(t.HTTPDeclaredHost), sni)) {
 			p4[Dim4xTLSSNIMissingIP] = 0.92
 		}
 		if sni != "" {
@@ -738,6 +738,18 @@ func scoreDomainDGA(fqdn string) (entropyScore, dgaScore float32) {
 		dga += 0.25
 	}
 	return entropyScore, clamp01(dga)
+}
+
+func equalFoldASCIIString(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		if asciiLowerLUT[a[i]] != asciiLowerLUT[b[i]] {
+			return false
+		}
+	}
+	return true
 }
 
 func scoreDNSTunnel(d *DNSInfo) float32 {

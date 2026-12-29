@@ -20,38 +20,27 @@ const (
 	ormTokCDATAClose
 )
 
-var (
-	ormSQLMarkerPlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{
-				{ID: ormTokDollarBrace, Text: "${"},
-				{ID: ormTokDashDash, Text: "--"},
-				{ID: ormTokSlashStar, Text: "/*"},
-				{ID: ormTokLT, Text: "<"},
-				{ID: ormTokHashBrace, Text: "#{"},
-				{ID: ormTokIfOpen, Text: "#if("},
-				{ID: ormTokGTEnt, Text: "&gt;"},
-				{ID: ormTokLTEnt, Text: "&lt;"},
-				{ID: ormTokIncludeOpen, Text: "<include"},
-				{ID: ormTokAtBrace, Text: "@{"},
-				{ID: ormTokCDATAClose, Text: "]]>"},
-			},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	ormIncludeClosePlan = func() *ragel.BytePatternPlan {
-		p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-			Patterns: []ragel.BytePattern{{ID: 0, Text: "</include>"}},
-		})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-)
+var ormSQLMarkerPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: ormTokDollarBrace, Text: "${"},
+			{ID: ormTokDashDash, Text: "--"},
+			{ID: ormTokSlashStar, Text: "/*"},
+			{ID: ormTokLT, Text: "<"},
+			{ID: ormTokHashBrace, Text: "#{"},
+			{ID: ormTokIfOpen, Text: "#if("},
+			{ID: ormTokGTEnt, Text: "&gt;"},
+			{ID: ormTokLTEnt, Text: "&lt;"},
+			{ID: ormTokIncludeOpen, Text: "<include"},
+			{ID: ormTokAtBrace, Text: "@{"},
+			{ID: ormTokCDATAClose, Text: "]]>"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 type sqlTokKind uint8
 
@@ -405,8 +394,7 @@ func normalizeMyBatisMapperSQL(b []byte, dst []byte) ([]byte, bool, bool) {
 						selfClose := j > i && b[j-1] == '/'
 						if tag == "include" && !closing {
 							if !selfClose {
-								closeIdx, _ := ormIncludeClosePlan.FindFirst(b[j+1:])
-								if closeIdx >= 0 {
+								if closeIdx := findExactTagClose(b[j+1:], []byte("</include>")); closeIdx >= 0 {
 									j = j + 1 + closeIdx + len("</include>") - 1
 								}
 							}
@@ -432,6 +420,21 @@ func normalizeMyBatisMapperSQL(b []byte, dst []byte) ([]byte, bool, bool) {
 		i++
 	}
 	return trimASCIISpaceBytes(dst), used, true
+}
+
+func findExactTagClose(b, closeTag []byte) int {
+	for i := 0; i+len(closeTag) <= len(b); {
+		rel := bytes.IndexByte(b[i:len(b)-len(closeTag)+1], '<')
+		if rel < 0 {
+			return -1
+		}
+		pos := i + rel
+		if bytes.Equal(b[pos:pos+len(closeTag)], closeTag) {
+			return pos
+		}
+		i = pos + 1
+	}
+	return -1
 }
 
 func hasPrefixFoldBytes(b []byte, lowerPrefix string) bool {

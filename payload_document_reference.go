@@ -310,8 +310,16 @@ func (q earlierQuery) references(b []byte, keyword, query payloadSpan) bool {
 	label, rest := queryLine(b, keyword.from, query.to)
 	// A single example can include a separately quoted column label.
 	// Do not extend that interpretation to another statement.
-	if pair && ragel.CountByte(label, '`')%2 != 1 {
-		return false
+	if pair {
+		oddTicks := false
+		for _, c := range label {
+			if c == '`' {
+				oddTicks = !oddTicks
+			}
+		}
+		if !oddTicks {
+			return false
+		}
 	}
 	return docRefDelimPlan.MatchPrefix(label)&(1<<docRefBold) != 0 && docRefDelimPlan.Scan(label)&(1<<docRefBoldTick) != 0 &&
 		len(rest) > 0 && bytes.IndexByte(rest, '`') == len(rest)-1
