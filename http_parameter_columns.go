@@ -129,6 +129,7 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 }
 
 type parameterColumn struct {
+	fold   payloadFold
 	cursor ragel.FlowCursor
 	parameterResult
 }
@@ -165,24 +166,27 @@ func (c *parameterColumn) read(raw []byte) error {
 // The original distribution belongs to the public parameter. The transaction
 // consumes the selected distribution. At the minimum width the two policies
 // may select different spellings, both already committed by the cursor.
-func (c *parameterColumn) CommitField(o ragel.FlowOutput) { c.parameterResult.commit(o) }
-func (c *parameterResult) commit(o ragel.FlowOutput) {
+func (c *parameterColumn) ColumnFold() ragel.ActionFold {
+	plan, _ := standaloneActions()
+	return c.fold.bind(plan, SensitivityBalanced, nil, nil)
+}
+func (c *parameterColumn) CommitField(o ragel.FlowOutput) { c.parameterResult.commit(o, &c.fold) }
+func (c *parameterResult) commit(o ragel.FlowOutput, fold *payloadFold) {
 	actions, ok := o.Actions()
 	if !ok || o.Identity().Part != ragel.FlowContent {
 		return
 	}
-	f, spelling := o.Facts(), o.ActionSpelling()
-	p, err := standaloneActions()
-	if err != nil {
+	if fold == nil {
 		return
 	}
+	spelling := o.ActionSpelling()
 	if c.relate {
 		c.related = false
 		if !spelling.Reduced && spelling.Width <= singleSegmentFastThreshold {
 			c.relation, c.related = actions.Relation()
 		}
 	}
-	row := p.project(&f, actions, spelling, SensitivityBalanced)
+	row := fold.main
 	if !row.Complete() {
 		return
 	}
@@ -190,9 +194,8 @@ func (c *parameterResult) commit(o ragel.FlowOutput) {
 	if spelling.SourceMeasured {
 		c.hasSelection = true
 		c.selected = c.public
-		if alt, ok := o.MinimumSource(); ok {
-			n := spelling.SourceWidth
-			original := p.project(&f, alt, ragel.ActionSpelling{Width: n, SourceWidth: n}, SensitivityBalanced)
+		if _, ok := o.MinimumSource(); ok {
+			original := fold.alt
 			if !original.Complete() {
 				return
 			}

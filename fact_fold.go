@@ -1,0 +1,154 @@
+package secvec
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/projector"
+)
+
+// One fold belongs to exactly one active binding. The engine commits
+// partitions before exposing the field. No consumer can enumerate input
+// ranges, start a scan or ask for an interval after column close.
+type payloadFold struct {
+	plan    *payloadActions
+	profile SensitivityProfile
+	detail  *documentProjection
+	keep    *payloadCapture
+
+	main, alt projector.Projection
+	column    ragel.ActionColumn
+	multi     bool
+	single    segmentSeed
+	window    ragel.WindowRequest
+	doc       *documentFold
+	result    PVec2x
+	need      projector.Requirement
+}
+
+func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture) *payloadFold {
+	r.plan, r.profile, r.detail, r.keep = plan, profile, detail, keep
+	return r
+}
+
+func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
+	r.column, r.multi, r.need, r.result = h, false, 0, PVec2x{}
+	f, a, spelling := h.Field.Facts(), h.Parent, h.Spelling
+	p, profile, detail, keep := r.plan, r.profile, r.detail, r.keep
+	if h.Alternate {
+		detail, keep = nil, nil
+	} else {
+		r.main = projector.Projection{Missing: projector.NeedAction}
+		r.alt = projector.Projection{Missing: projector.NeedAction}
+		if keep != nil {
+			keep.output = PayloadObservation{start: f.RawStart, end: f.RawEnd, spelling: spelling}
+			keep.generation++
+			keep.active = false
+		}
+	}
+	if f.Raw.Bytes == 0 || p == nil {
+		r.need = projector.NeedAction
+		return false
+	}
+	parts := a.Partitions()
+	if a.Status() != 0 {
+		r.need = projector.NeedAction
+		return false
+	}
+	if parts.Status != 0 || parts.Count() == 0 || !f.Raw.Surface.Committed {
+		r.need = projector.NeedSegment
+		return false
+	}
+	if parts.Count() > 1 {
+		env, ok := a.Envelope()
+		if !ok || env.Width != spelling.Width {
+			r.need = projector.NeedSegment
+			return false
+		}
+		if r.doc == nil {
+			r.doc = new(documentFold)
+		}
+		r.multi = true
+		r.doc.begin(p, parts, env, f.Raw.ContainsByte(';'), profile, detail, keep)
+		return true
+	}
+	st, act := a.Statistics(), a.Results()
+	n := st.BytesTotal
+	if n != spelling.Width || a.Status() != 0 || !act.Available(ragel.TrackRaw) || st.HasDecoded && !act.Available(ragel.TrackDecoded) || st.B64Len > 0 && !act.Available(ragel.TrackBase64) {
+		r.need = projector.NeedAction
+		return false
+	}
+	if n <= maxPendingScalar && !spelling.Reduced && f.Raw.HasTerminal {
+		if t := classifyTerminal(f.Raw.Terminal); t.admitted {
+			if keep != nil {
+				keep.output.terminal = t
+			}
+			v := t.project(false)
+			r.result = v
+			if detail != nil {
+				detail.out = DocumentReport{ScannedBytes: n, SegmentCount: 1, DominantGenre: "structured"}
+				if t.kind == cleanIdent && v[Dim2xSuppressCleanStruct] < .65 {
+					detail.out.DominantGenre = "prose"
+				}
+			}
+			return false
+		}
+	}
+	part, _ := parts.At(0)
+	if part.Start != 0 || part.End != n {
+		r.need = projector.NeedSegment
+		return false
+	}
+	sp := partSpan(part)
+	in := p.inputs(&st, act)
+	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: profile, detail: detail}
+	if keep != nil {
+		d.retain = &keep.output.segment
+	}
+	sum, _ := p.summarize(a, in, sp, 0, d.outer)
+
+	var ok bool
+	r.window, ok = p.prepareInterval(&r.single, a, d, sum)
+	if !ok {
+		r.need = projector.NeedAction
+	}
+	return ok
+}
+func (r *payloadFold) EnterInterval(i int, part ragel.Partition) ragel.IntervalMode {
+	return r.doc.enter(i, part)
+}
+
+func (r *payloadFold) ObserveInterval(facts ragel.IntervalFacts) ragel.ActionDemand {
+	if r.multi {
+		return r.doc.observe(facts)
+	}
+	return ragel.ActionDemand{Window: r.window}
+}
+
+func (r *payloadFold) CommitInterval(facts ragel.IntervalFacts) bool {
+	if r.multi {
+		return r.doc.commit(facts)
+	}
+	r.result, r.need = r.plan.finishInterval(&r.single, facts.Parent, facts.Window)
+	return true
+}
+
+func (r *payloadFold) CloseColumn(state ragel.GrammarStatus) {
+	if state != 0 {
+		r.need |= projector.NeedBudget
+	}
+	if r.multi {
+		if r.need == 0 {
+			r.result, r.need = r.doc.finish()
+		}
+		r.doc.release()
+	}
+	h := r.column
+	f := h.Field.Facts()
+	row := projector.PayloadResult(&f, h.Parent, r.result, r.need)
+	if h.Alternate {
+		r.alt = row
+	} else {
+		r.main = row
+	}
+	r.column = ragel.ActionColumn{}
+	r.single.policy = segmentPolicy{}
+}

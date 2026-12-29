@@ -31,11 +31,11 @@ func (p *payloadActions) isolated(a ragel.FlowActions, outer bool, retain *coord
 
 // The primary can prefer a stronger full interval. Secondary findings keep
 // the local spelling. Materialize each requested projection at most once.
-func (p *payloadActions) standout(a ragel.FlowActions, ev *segmentSummary, outer, primary, secondary bool, retain *coordinateFacts) (main, other intervalVector) {
+func (p *payloadActions) standout(a ragel.FlowActions, w ragel.LocalWindow, ev *segmentSummary, outer, primary, secondary bool, retain *coordinateFacts) (main, other intervalVector) {
 	n := ev.span.End - ev.span.Start
 	if !ev.inCodeFence && ev.needleRelFrom >= 0 && ev.needleRelTo > ev.needleRelFrom && (primary && n > 64 || secondary && n > 200) {
-		w, ok := a.SelectWindow(ragel.WindowRequest{Anchor: true, Independent: true, Start: int(ev.needleRelFrom), End: int(ev.needleRelTo)})
-		if !ok || w.Status != 0 {
+
+		if w.Status != 0 {
 			main.need = projector.NeedFocus
 			return main, main
 		}
@@ -64,13 +64,18 @@ func (p *payloadActions) standout(a ragel.FlowActions, ev *segmentSummary, outer
 	return main, main
 }
 
-func (p *payloadActions) representative(a ragel.FlowActions, d segmentPolicy, ev segmentSummary, dense bool) intervalVector {
-	d.reuse = ev.strictAtkScore == 0 && !ev.hasEnc && ev.packerSignal == 0 && ev.protoFmtSignal == 0
+func (p *payloadActions) representative(facts ragel.IntervalFacts, d segmentPolicy, ev segmentSummary, dense bool) intervalVector {
+	a := facts.Parent
+	d.reuse = reuseRepresentative(&ev)
 	d.sp = ev.span
 	if dense || d.reuse {
-		var ok bool
-		a, ok = a.PartitionPrefix(dense)
-		if !ok || a.Status() != 0 {
+		if dense {
+			a = facts.Short
+		} else {
+			a = facts.Long
+		}
+
+		if a.Status() != 0 {
 			return intervalVector{need: projector.NeedFocus}
 		}
 		d.sp.End = d.sp.Start + a.Statistics().BytesTotal
@@ -106,7 +111,19 @@ func sectionScore(ev *segmentSummary, profile SensitivityProfile, k int) float32
 	return eff
 }
 
-func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer bool, profile SensitivityProfile, best *[4]intervalWinner, detail *documentProjection, i int, saved *documentCandidates) {
+func reuseRepresentative(ev *segmentSummary) bool {
+	return ev.strictAtkScore == 0 && !ev.hasEnc && ev.packerSignal == 0 && ev.protoFmtSignal == 0
+}
+
+type intervalBid struct {
+	scores        [4]float32
+	winners, keep uint8
+}
+
+// Rank all four final context combinations before the next view can
+// expire. Only a changed winner or a retained finding needs a projection.
+func (z *documentFold) bid(ev *segmentSummary) ragel.WindowRequest {
+	best, detail, profile := &z.best, z.detail, z.profile
 	var scores [4]float32
 	var winners uint8
 	for k := range best {
@@ -125,6 +142,19 @@ func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer
 	if detail != nil {
 		keep = detail.admit(scores, ev.maxChainDepth)
 	}
+
+	z.selection = intervalBid{scores, winners, keep}
+	n := ev.span.End - ev.span.Start
+	if !ev.inCodeFence && ev.needleRelFrom >= 0 && ev.needleRelTo > ev.needleRelFrom && (winners != 0 && n > 64 || keep != 0 && n > 200) {
+		return ragel.WindowRequest{Anchor: true, Independent: true, Start: int(ev.needleRelFrom), End: int(ev.needleRelTo)}
+	}
+	return ragel.WindowRequest{}
+}
+
+func (z *documentFold) record(facts ragel.IntervalFacts) {
+	b := z.selection
+	winners, keep, scores := b.winners, b.keep, b.scores
+	saved, best, ev := z.saved, &z.best, &z.candidate
 	if winners|keep == 0 {
 		return
 	}
@@ -132,7 +162,7 @@ func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer
 	if saved != nil {
 		retain = &saved.current
 	}
-	main, other := p.standout(a, ev, outer, winners != 0, keep != 0, retain)
+	main, other := z.plan.standout(facts.Parent, facts.Window, ev, z.outerDocJSON, winners != 0, keep != 0, retain)
 	for k := range best {
 		if winners&(1<<k) != 0 {
 			best[k].selected = true
@@ -143,7 +173,7 @@ func (p *payloadActions) consider(a ragel.FlowActions, ev *segmentSummary, outer
 		}
 	}
 	if keep != 0 {
-		detail.record(a, ev, i, scores, keep, other)
+		z.detail.record(facts.Parent, ev, z.index, scores, keep, other)
 	}
 }
 
@@ -155,258 +185,309 @@ func sectionSubstantial(st *ragel.StreamStats) bool {
 	return n >= 40
 }
 
-func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFacts, env ragel.PartitionEnvelope, semi bool, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture) (PVec2x, projector.Requirement) {
-	var saved *documentCandidates
-	if keep != nil {
-		if keep.candidates == nil {
-			keep.candidates = new(documentCandidates)
-		}
-		saved = keep.candidates
-	}
-	numSegs := parts.Count()
-	outerDocJSON := vecplan.OuterObject(env, semi)
+// A document retains a bounded number of competing summaries. The
+// parser owns ordinal advancement, selection boundaries and all bytes.
+type documentFold struct {
+	plan    *payloadActions
+	env     ragel.PartitionEnvelope
+	detail  *documentProjection
+	keep    *payloadCapture
+	profile SensitivityProfile
+	saved   *documentCandidates
 
-	d := segmentPolicy{whole: env.Width, profile: profile, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: outerDocJSON}
-	lexClean := !parts.Unclosed && parts.Imbalance <= 3
-	rep := DocumentReport{SegmentCount: numSegs}
-	limit := DefaultTopNFindings
-	if detail != nil {
-		limit = detail.limit
+	numSegs                int
+	outerDocJSON, lexClean bool
+	d                      segmentPolicy
+	rep                    DocumentReport
+	limit                  int
+
+	typical, compact           intervalVector
+	best                       [4]intervalWinner
+	first                      [2]float32
+	haveTypical, anySpanFenced bool
+	strictScore                float32
+	curCtx                     ragel.ContextFlag
+
+	jsSegHits, srcSegHits, docSegHits, nonTrivialSegs int
+	jsSum, jsSqSum                                    float64
+	maxPacker, maxWebshellIn                          float32
+	totalUnfencedProseBytes                           int
+	fencedAtkMass, totalAtkMass                       float64
+
+	evaluatedSegs, denseSegCount, totalUnfencedOpHits          int
+	confidentAtkSegs, encFloodSegs                             int
+	encFloodDetected, floodActive, floodPrimed, denseAtkActive bool
+	floodCharMask, encFloodCharMask, denseAtkCharMask          [4]uint64
+	floodEval, encFloodEval, denseAtkEval                      segmentSummary
+
+	index                 int
+	span                  SegmentSpan
+	fenced, inFenceBefore bool
+	initial               ragel.ContextFlag
+	represent             bool
+	reference, candidate  segmentSummary
+	selection             intervalBid
+	need                  projector.Requirement
+}
+
+func (z *documentFold) begin(p *payloadActions, parts ragel.PartitionFacts, env ragel.PartitionEnvelope, semi bool, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture) {
+	*z = documentFold{plan: p, env: env, profile: profile, detail: detail, keep: keep}
+	if z.keep != nil {
+		if z.keep.candidates == nil {
+			z.keep.candidates = new(documentCandidates)
+		}
+		z.saved = z.keep.candidates
 	}
-	var typical, compact intervalVector
-	var best [4]intervalWinner
-	var first [2]float32
-	haveTypical := false
-	var strictScore float32
-	anySpanFenced := false
-	for i := 0; i < numSegs; i++ {
+	z.numSegs = parts.Count()
+	z.outerDocJSON = vecplan.OuterObject(z.env, semi)
+
+	z.d = segmentPolicy{whole: z.env.Width, profile: z.profile, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: z.outerDocJSON}
+	z.lexClean = !parts.Unclosed && parts.Imbalance <= 3
+	z.rep = DocumentReport{SegmentCount: z.numSegs}
+	z.limit = DefaultTopNFindings
+	if z.detail != nil {
+		z.limit = z.detail.limit
+	}
+	for i := 0; i < z.numSegs; i++ {
 		sp, _ := parts.At(i)
 		if sp.Enclosed || sp.Kind == ragel.PartRun || sp.Kind == ragel.PartBlock {
-			anySpanFenced = true
+			z.anySpanFenced = true
 			break
 		}
 	}
-	curCtx := ragel.ContextFlag(0)
-	jsSegHits := 0
-	srcSegHits := 0
-	docSegHits := 0
-	nonTrivialSegs := 0
-	var jsSum, jsSqSum float64
-	var maxPacker, maxWebshellIn float32
-	totalUnfencedProseBytes := 0
-	var fencedAtkMass, totalAtkMass float64
 
-	evaluatedSegs := 0
-	denseSegCount := 0
-	totalUnfencedOpHits := 0
-	confidentAtkSegs := 0
-	encFloodSegs := 0
-	encFloodDetected := false
+}
+func (z *documentFold) release() {
+	z.saved, z.keep, z.detail, z.d.retain = nil, nil, nil, nil
+}
 
-	floodActive := false
-	floodPrimed := false
-	var floodCharMask [4]uint64
-	var floodEval segmentSummary
+func (z *documentFold) enter(i int, part ragel.Partition) ragel.IntervalMode {
+	sp := partSpan(part)
+	z.evaluatedSegs = i + 1
+	z.rep.ScannedBytes = sp.End
+	z.fenced = sp.StartsFence || part.Kind == ragel.PartRun || part.Kind == ragel.PartBlock
+	z.inFenceBefore = sp.StartsFence || z.curCtx&ragel.CtxCodeFenceMask != 0
+	init := z.curCtx
+	if !z.fenced {
+		init = 0
+	}
 
-	var encFloodCharMask [4]uint64
-	var encFloodEval segmentSummary
+	z.index, z.span, z.initial = i, sp, init
+	return ragel.IntervalMode{Context: init, Constrained: z.encFloodSegs >= 2 && i+1 < z.numSegs}
+}
 
-	denseAtkActive := false
-	var denseAtkCharMask [4]uint64
-	var denseAtkEval segmentSummary
-
-	for i := 0; i < numSegs; i++ {
-		part, _ := parts.At(i)
-		sp := partSpan(part)
-		n := sp.End - sp.Start
-		evaluatedSegs = i + 1
-		rep.ScannedBytes = sp.End
-		fenced := sp.StartsFence || part.Kind == ragel.PartRun || part.Kind == ragel.PartBlock
-		inFenceBefore := sp.StartsFence || curCtx&ragel.CtxCodeFenceMask != 0
-		init := curCtx
-		if !fenced {
-			init = 0
+func (z *documentFold) observe(facts ragel.IntervalFacts) ragel.ActionDemand {
+	seg := facts.Parent
+	p, i, sp, init := z.plan, z.index, z.span, z.initial
+	n := sp.End - sp.Start
+	st, act := seg.Statistics(), seg.Results()
+	if st.BytesTotal != n || !act.Available(ragel.TrackRaw) {
+		z.need = projector.NeedAction
+		return ragel.ActionDemand{}
+	}
+	cm := st.RawByteMask
+	foldPreScanMask(&cm)
+	nonTrivial := sectionSubstantial(&st)
+	var ev segmentSummary
+	switch {
+	case !z.inFenceBefore && z.floodActive && z.denseSegCount >= 2 && i+1 < z.numSegs && isByteMaskSubset(cm, z.floodCharMask):
+		ev = z.floodEval
+		ev.span = sp
+		z.rep.TopNTruncated = true
+		z.denseSegCount++
+		z.totalUnfencedOpHits += 24
+	case !z.inFenceBefore && z.denseAtkActive && i+1 < z.numSegs && isByteMaskSubset(cm, z.denseAtkCharMask):
+		ev = z.denseAtkEval
+		ev.span = sp
+		z.rep.TopNTruncated = true
+		z.denseSegCount++
+		z.totalUnfencedOpHits += 24
+	case !z.inFenceBefore && z.encFloodDetected && z.encFloodSegs >= 2 && i+1 < z.numSegs && isByteMaskSubset(cm, z.encFloodCharMask):
+		ev = z.encFloodEval
+		ev.span = sp
+		z.rep.TopNTruncated = true
+		z.encFloodSegs++
+	default:
+		var segOpHits int
+		view, offset := seg, 0
+		if !z.inFenceBefore && z.floodActive && z.denseSegCount >= 2 && i+1 == z.numSegs && isByteMaskSubset(cm, z.floodCharMask) {
+			if facts.Tail.Status() != 0 {
+				return ragel.ActionDemand{Cuts: ragel.ShortTail}
+			}
+			z.rep.TopNTruncated = true
+			view, offset = facts.Tail, facts.Offset
+			st, act = view.Statistics(), view.Results()
 		}
-		seg, ok := a.NextPartitionWithLimit(i, init, encFloodSegs >= 2 && i+1 < numSegs)
-		if !ok || seg.Status() != 0 {
-			return PVec2x{}, projector.NeedSegment
+		m := st.BytesTotal
+		ev, segOpHits = p.summarize(view, p.inputs(&st, act), sp, init, z.outerDocJSON)
+		if offset > 0 && ev.needleRelFrom >= 0 {
+			ev.needleRelFrom += int32(offset)
+			ev.needleRelTo += int32(offset)
 		}
-		st, act := seg.Statistics(), seg.Results()
-		if st.BytesTotal != n || !act.Available(ragel.TrackRaw) {
-			return PVec2x{}, projector.NeedAction
+		segHasFence := act.FenceTransitions(ragel.TrackRaw) > 0
+		endCtx := view.FinalContext()
+		hasFence := init&ragel.CtxCodeFenceMask != 0 || z.fenced || segHasFence
+		segIsDense := !hasFence && (segOpHits >= 20 && m >= 1280 || segOpHits >= 14 && m >= 640 && segOpHits*64 >= m)
+		segIsEncFlood := seg.ReducedLimit() || m >= 1024 && (st.URLEncBytes*3 >= m || st.HexUniEsc >= 32 || st.HTMLEntCount >= 32)
+		if segHasFence {
+			z.anySpanFenced = true
 		}
-		cm := st.RawByteMask
-		foldPreScanMask(&cm)
-		nonTrivial := sectionSubstantial(&st)
-		var ev segmentSummary
-		switch {
-		case !inFenceBefore && floodActive && denseSegCount >= 2 && i+1 < numSegs && isByteMaskSubset(cm, floodCharMask):
-			ev = floodEval
-			ev.span = sp
-			rep.TopNTruncated = true
-			denseSegCount++
-			totalUnfencedOpHits += 24
-		case !inFenceBefore && denseAtkActive && i+1 < numSegs && isByteMaskSubset(cm, denseAtkCharMask):
-			ev = denseAtkEval
-			ev.span = sp
-			rep.TopNTruncated = true
-			denseSegCount++
-			totalUnfencedOpHits += 24
-		case !inFenceBefore && encFloodDetected && encFloodSegs >= 2 && i+1 < numSegs && isByteMaskSubset(cm, encFloodCharMask):
-			ev = encFloodEval
-			ev.span = sp
-			rep.TopNTruncated = true
-			encFloodSegs++
-		default:
-			var segOpHits int
-			view, offset := seg, 0
-			if !inFenceBefore && floodActive && denseSegCount >= 2 && i+1 == numSegs && isByteMaskSubset(cm, floodCharMask) {
-				rep.TopNTruncated = true
-				view, offset, ok = seg.PartitionTail()
-				if !ok || view.Status() != 0 {
-					return PVec2x{}, projector.NeedFocus
-				}
-				st, act = view.Statistics(), view.Results()
-			}
-			m := st.BytesTotal
-			ev, segOpHits = p.summarize(view, p.inputs(&st, act), sp, init, outerDocJSON)
-			if offset > 0 && ev.needleRelFrom >= 0 {
-				ev.needleRelFrom += int32(offset)
-				ev.needleRelTo += int32(offset)
-			}
-			segHasFence := act.FenceTransitions(ragel.TrackRaw) > 0
-			endCtx := view.FinalContext()
-			hasFence := init&ragel.CtxCodeFenceMask != 0 || fenced || segHasFence
-			segIsDense := !hasFence && (segOpHits >= 20 && m >= 1280 || segOpHits >= 14 && m >= 640 && segOpHits*64 >= m)
-			segIsEncFlood := seg.ReducedLimit() || m >= 1024 && (st.URLEncBytes*3 >= m || st.HexUniEsc >= 32 || st.HTMLEntCount >= 32)
-			if segHasFence {
-				anySpanFenced = true
-			}
-			ev.inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock
-			if ev.inCodeFence {
-				curCtx = endCtx
-			} else {
-				curCtx = 0
-			}
-
-			if !ev.inCodeFence {
-				totalUnfencedOpHits += segOpHits
-				if segIsDense {
-					denseSegCount++
-					if n >= 5120 {
-						denseSegCount++
-					}
-				}
-			}
-			if segIsEncFlood && ev.strictAtkScore < 0.48 {
-				encFloodSegs++
-				encFloodEval = ev
-				encCM := cm
-				for w := 0; w < 4; w++ {
-					encFloodCharMask[w] |= encCM[w]
-				}
-				if encFloodSegs >= 2 {
-					encFloodDetected = true
-				}
-			}
-			if !denseAtkActive && segIsDense && !ev.hasEnc && !ev.inCodeFence && !segHasFence &&
-				ev.unfencedAtkScore >= 0.80 {
-				denseAtkActive = true
-				denseAtkCharMask = cm
-				denseAtkEval = ev
-			}
-			if !floodActive && segIsDense && !ev.hasEnc && !ev.inCodeFence && !segHasFence &&
-				ev.unfencedAtkScore < 0.48 {
-				if segOpHits >= 12 || ev.maxChainDepth <= 0.50 || floodPrimed {
-					floodActive = true
-					floodCharMask = cm
-					floodEval = ev
-				} else {
-					floodPrimed = true
-				}
-			}
+		ev.inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock
+		if ev.inCodeFence {
+			z.curCtx = endCtx
+		} else {
+			z.curCtx = 0
 		}
 
-		if nonTrivial {
-			nonTrivialSegs++
-			if !ev.inCodeFence {
-				jsVal := float64(ev.minJSSignal)
-				jsSum += jsVal
-				jsSqSum += jsVal * jsVal
-				if ev.minJSSignal >= 0.45 {
-					jsSegHits++
-				}
-				if ev.sourceCodeSignal >= 0.45 {
-					srcSegHits++
-				}
-			}
-			if ev.docArticleSignal >= 0.40 || ev.inCodeFence {
-				docSegHits++
-			}
-		}
-		if ev.packerSignal > maxPacker {
-			maxPacker = ev.packerSignal
-		}
-		if ev.webshellInSignal > maxWebshellIn {
-			maxWebshellIn = ev.webshellInSignal
-		}
 		if !ev.inCodeFence {
-			totalUnfencedProseBytes += ev.unfencedProseByte
-		}
-		if ev.inCodeFence && ev.strictAtkScore >= 0.45 {
-			fencedAtkMass += float64(ev.strictAtkScore)
-			totalAtkMass += float64(ev.strictAtkScore)
-		} else if !ev.inCodeFence && ev.unfencedAtkScore >= 0.45 {
-			totalAtkMass += float64(ev.unfencedAtkScore)
-		}
-
-		if i < 2 {
-			first[i] = ev.minJSSignal
-		}
-		strictRepresentative := profile == SensitivityStrict && ev.strictAtkScore >= .48 && ev.strictAtkScore > strictScore
-		if strictRepresentative {
-			strictScore = ev.strictAtkScore
-		}
-		if i == 0 || strictRepresentative || (!haveTypical && !ev.inCodeFence && ev.trimLen >= 48) {
-			haveTypical = strictRepresentative || !ev.inCodeFence && ev.trimLen >= 48
-			if saved != nil {
-				d.retain = &saved.typical
-			}
-			typical = p.representative(seg, d, ev, false)
-			compact = typical
-			if n > 512 {
-				if saved != nil {
-					d.retain = &saved.compact
+			z.totalUnfencedOpHits += segOpHits
+			if segIsDense {
+				z.denseSegCount++
+				if n >= 5120 {
+					z.denseSegCount++
 				}
-				compact = p.representative(seg, d, ev, true)
-			} else if saved != nil {
-				saved.compact = saved.typical
 			}
 		}
-		// A reused density estimate cannot carry an anchor past this interval.
-		if int(ev.needleRelTo) > n || int(ev.needleRelFrom) >= n {
-			ev.needleRelFrom, ev.needleRelTo = -1, -1
+		if segIsEncFlood && ev.strictAtkScore < 0.48 {
+			z.encFloodSegs++
+			z.encFloodEval = ev
+			encCM := cm
+			for w := 0; w < 4; w++ {
+				z.encFloodCharMask[w] |= encCM[w]
+			}
+			if z.encFloodSegs >= 2 {
+				z.encFloodDetected = true
+			}
 		}
-		p.consider(seg, &ev, outerDocJSON, profile, &best, detail, i, saved)
-		// Streaming Top-N Attack Early Bailout: once topN irrevocable unfenced attack segments
-		// saturate during a high-density attack flood, stop scanning trailing bomb segments immediately!
-		if !ev.inCodeFence && ev.unfencedAtkScore >= 0.80 &&
-			(ev.hardExploit || (!anySpanFenced && jsSegHits == 0 && srcSegHits == 0 && docSegHits == 0 &&
-				ev.minJSSignal < 0.35 && ev.sourceCodeSignal < 0.35)) {
-			confidentAtkSegs++
-			if !anySpanFenced && confidentAtkSegs >= limit && denseSegCount >= 2 {
-				rep.HighDensityBomb = true
-				if i+1 < numSegs {
-					rep.TopNTruncated = true
-				}
-				break
+		if !z.denseAtkActive && segIsDense && !ev.hasEnc && !ev.inCodeFence && !segHasFence &&
+			ev.unfencedAtkScore >= 0.80 {
+			z.denseAtkActive = true
+			z.denseAtkCharMask = cm
+			z.denseAtkEval = ev
+		}
+		if !z.floodActive && segIsDense && !ev.hasEnc && !ev.inCodeFence && !segHasFence &&
+			ev.unfencedAtkScore < 0.48 {
+			if segOpHits >= 12 || ev.maxChainDepth <= 0.50 || z.floodPrimed {
+				z.floodActive = true
+				z.floodCharMask = cm
+				z.floodEval = ev
+			} else {
+				z.floodPrimed = true
 			}
 		}
 	}
-	denomSeg := float64(maxInt(nonTrivialSegs, 1))
-	if !outerDocJSON && env.Starts == 0 && maxPacker < 0.50 && maxWebshellIn < 0.50 {
-		jsMean := jsSum / denomSeg
-		jsVar := (jsSqSum / denomSeg) - jsMean*jsMean
+
+	if nonTrivial {
+		z.nonTrivialSegs++
+		if !ev.inCodeFence {
+			jsVal := float64(ev.minJSSignal)
+			z.jsSum += jsVal
+			z.jsSqSum += jsVal * jsVal
+			if ev.minJSSignal >= 0.45 {
+				z.jsSegHits++
+			}
+			if ev.sourceCodeSignal >= 0.45 {
+				z.srcSegHits++
+			}
+		}
+		if ev.docArticleSignal >= 0.40 || ev.inCodeFence {
+			z.docSegHits++
+		}
+	}
+	if ev.packerSignal > z.maxPacker {
+		z.maxPacker = ev.packerSignal
+	}
+	if ev.webshellInSignal > z.maxWebshellIn {
+		z.maxWebshellIn = ev.webshellInSignal
+	}
+	if !ev.inCodeFence {
+		z.totalUnfencedProseBytes += ev.unfencedProseByte
+	}
+	if ev.inCodeFence && ev.strictAtkScore >= 0.45 {
+		z.fencedAtkMass += float64(ev.strictAtkScore)
+		z.totalAtkMass += float64(ev.strictAtkScore)
+	} else if !ev.inCodeFence && ev.unfencedAtkScore >= 0.45 {
+		z.totalAtkMass += float64(ev.unfencedAtkScore)
+	}
+
+	if i < 2 {
+		z.first[i] = ev.minJSSignal
+	}
+	strictRepresentative := z.profile == SensitivityStrict && ev.strictAtkScore >= .48 && ev.strictAtkScore > z.strictScore
+	if strictRepresentative {
+		z.strictScore = ev.strictAtkScore
+	}
+
+	var request ragel.ActionDemand
+	z.represent = i == 0 || strictRepresentative || (!z.haveTypical && !ev.inCodeFence && ev.trimLen >= 48)
+	if z.represent {
+		z.haveTypical = strictRepresentative || !ev.inCodeFence && ev.trimLen >= 48
+		z.reference = ev
+		if reuseRepresentative(&ev) {
+			request.Cuts |= ragel.LongPrefix
+		}
+		if n > 512 {
+			request.Cuts |= ragel.ShortPrefix
+		}
+	}
+	// A reused density estimate cannot carry an anchor past this interval.
+	if int(ev.needleRelTo) > n || int(ev.needleRelFrom) >= n {
+		ev.needleRelFrom, ev.needleRelTo = -1, -1
+	}
+
+	z.candidate = ev
+	request.Window = z.bid(&z.candidate)
+	return request
+}
+
+func (z *documentFold) commit(facts ragel.IntervalFacts) bool {
+	if z.need != 0 {
+		return false
+	}
+	n, i := z.span.End-z.span.Start, z.index
+	if z.represent {
+		if z.saved != nil {
+			z.d.retain = &z.saved.typical
+		}
+		z.typical = z.plan.representative(facts, z.d, z.reference, false)
+		z.compact = z.typical
+		if n > 512 {
+			if z.saved != nil {
+				z.d.retain = &z.saved.compact
+			}
+			z.compact = z.plan.representative(facts, z.d, z.reference, true)
+		} else if z.saved != nil {
+			z.saved.compact = z.saved.typical
+		}
+	}
+
+	z.record(facts)
+	ev := &z.candidate
+	// Early termination is final once the retained findings have saturated.
+	if !ev.inCodeFence && ev.unfencedAtkScore >= 0.80 &&
+		(ev.hardExploit || (!z.anySpanFenced && z.jsSegHits == 0 && z.srcSegHits == 0 && z.docSegHits == 0 &&
+			ev.minJSSignal < 0.35 && ev.sourceCodeSignal < 0.35)) {
+		z.confidentAtkSegs++
+		if !z.anySpanFenced && z.confidentAtkSegs >= z.limit && z.denseSegCount >= 2 {
+			z.rep.HighDensityBomb = true
+			if i+1 < z.numSegs {
+				z.rep.TopNTruncated = true
+			}
+			return false
+		}
+	}
+
+	return true
+}
+
+func (z *documentFold) finish() (PVec2x, projector.Requirement) {
+	if z.need != 0 {
+		return PVec2x{}, z.need
+	}
+	denomSeg := float64(maxInt(z.nonTrivialSegs, 1))
+	if !z.outerDocJSON && z.env.Starts == 0 && z.maxPacker < 0.50 && z.maxWebshellIn < 0.50 {
+		jsMean := z.jsSum / denomSeg
+		jsVar := (z.jsSqSum / denomSeg) - jsMean*jsMean
 		if jsVar < 0 {
 			jsVar = 0
 		}
@@ -415,37 +496,37 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 			cv = math.Sqrt(jsVar) / jsMean
 		}
 		stability := math.Max(0.42, 1.0-0.28*cv)
-		jsCov := float64(jsSegHits) / denomSeg
-		hasOpeningJSModuleHdr := !anySpanFenced && evaluatedSegs >= 2 && jsSegHits >= 2 &&
-			(docSegHits == 0 || float64(docSegHits) <= float64(jsSegHits)*0.5) &&
-			(first[0] >= 0.48 || first[1] >= 0.48) &&
-			(float64(totalUnfencedProseBytes) < float64(maxInt(rep.ScannedBytes, 1))*0.35 || evaluatedSegs >= 8)
+		jsCov := float64(z.jsSegHits) / denomSeg
+		hasOpeningJSModuleHdr := !z.anySpanFenced && z.evaluatedSegs >= 2 && z.jsSegHits >= 2 &&
+			(z.docSegHits == 0 || float64(z.docSegHits) <= float64(z.jsSegHits)*0.5) &&
+			(z.first[0] >= 0.48 || z.first[1] >= 0.48) &&
+			(float64(z.totalUnfencedProseBytes) < float64(maxInt(z.rep.ScannedBytes, 1))*0.35 || z.evaluatedSegs >= 8)
 		if jsCov >= 0.15 || jsMean >= 0.18 || hasOpeningJSModuleHdr {
-			rep.MinifiedJSCoherence = clamp01((0.60*jsCov + 0.62*jsMean) * stability)
-			if ((jsSegHits >= 1 && docSegHits == 0 && totalUnfencedProseBytes == 0) || hasOpeningJSModuleHdr) && rep.MinifiedJSCoherence < 0.52 {
-				rep.MinifiedJSCoherence = 0.52
+			z.rep.MinifiedJSCoherence = clamp01((0.60*jsCov + 0.62*jsMean) * stability)
+			if ((z.jsSegHits >= 1 && z.docSegHits == 0 && z.totalUnfencedProseBytes == 0) || hasOpeningJSModuleHdr) && z.rep.MinifiedJSCoherence < 0.52 {
+				z.rep.MinifiedJSCoherence = 0.52
 			}
 		}
-		srcCov := float64(srcSegHits) / denomSeg
-		if srcCov >= 0.24 || (srcSegHits >= 1 && docSegHits == 0 && totalUnfencedProseBytes == 0) {
-			rep.SourceCodeCoherence = clamp01(0.46 + 0.72*srcCov)
+		srcCov := float64(z.srcSegHits) / denomSeg
+		if srcCov >= 0.24 || (z.srcSegHits >= 1 && z.docSegHits == 0 && z.totalUnfencedProseBytes == 0) {
+			z.rep.SourceCodeCoherence = clamp01(0.46 + 0.72*srcCov)
 		}
 	}
 
-	if totalAtkMass > 0 {
-		rep.FencedAttackRatio = clamp01(fencedAtkMass / totalAtkMass)
+	if z.totalAtkMass > 0 {
+		z.rep.FencedAttackRatio = clamp01(z.fencedAtkMass / z.totalAtkMass)
 	}
 
 	// 2. Compute Effective Segment Attack Scores, OperatorDensity, HighDensityBomb & Outlier Contrast
-	isCoherentCodeOrJS := rep.MinifiedJSCoherence >= 0.45 || rep.SourceCodeCoherence >= 0.45
-	authenticArticle := totalUnfencedProseBytes >= 140 && (docSegHits >= 2 || (evaluatedSegs >= 2 && docSegHits >= 1))
+	isCoherentCodeOrJS := z.rep.MinifiedJSCoherence >= 0.45 || z.rep.SourceCodeCoherence >= 0.45
+	authenticArticle := z.totalUnfencedProseBytes >= 140 && (z.docSegHits >= 2 || (z.evaluatedSegs >= 2 && z.docSegHits >= 1))
 
-	scannedKB := float64(maxInt(rep.ScannedBytes, 256)) / 1024.0
-	opsPerKB := float64(totalUnfencedOpHits) / scannedKB
-	rep.OperatorDensity = clamp01(opsPerKB / 24.0)
-	if encFloodDetected || denseSegCount >= 3 ||
-		(rep.ScannedBytes >= 4096 && totalUnfencedOpHits >= 64 && opsPerKB >= 14.0) {
-		rep.HighDensityBomb = true
+	scannedKB := float64(maxInt(z.rep.ScannedBytes, 256)) / 1024.0
+	opsPerKB := float64(z.totalUnfencedOpHits) / scannedKB
+	z.rep.OperatorDensity = clamp01(opsPerKB / 24.0)
+	if z.encFloodDetected || z.denseSegCount >= 3 ||
+		(z.rep.ScannedBytes >= 4096 && z.totalUnfencedOpHits >= 64 && opsPerKB >= 14.0) {
+		z.rep.HighDensityBomb = true
 	}
 
 	idx := 0
@@ -455,38 +536,38 @@ func (p *payloadActions) document(a ragel.FlowActions, parts ragel.PartitionFact
 	if isCoherentCodeOrJS {
 		idx |= 2
 	}
-	chosen := &best[idx]
+	chosen := &z.best[idx]
 	if chosen.selected {
 		winVec := chosen.v
 		adjust := documentAdjustment{kind: winningSegment}
-		if keep != nil {
-			keep.output.adjust = adjust
-			keep.output.segment = saved.best[idx]
+		if z.keep != nil {
+			z.keep.output.adjust = adjust
+			z.keep.output.segment = z.saved.best[idx]
 		}
 		adjust.apply(&winVec)
-		if detail != nil {
-			rep.DominantGenre = "attack"
-			detail.multi(rep, idx, &winVec)
+		if z.detail != nil {
+			z.rep.DominantGenre = "attack"
+			z.detail.multi(z.rep, idx, &winVec)
 		}
 		return winVec, chosen.need
 	}
-	if rep.HighDensityBomb {
-		typical = compact
+	if z.rep.HighDensityBomb {
+		z.typical = z.compact
 	}
-	baseVec := typical.v
-	adjust := documentAdjustment{kind: representativeSegment, profile: profile, minJS: rep.MinifiedJSCoherence, source: rep.SourceCodeCoherence,
-		article: authenticArticle, articleEvidence: docSegHits >= 1 || rep.FencedAttackRatio >= 0.50, outer: outerDocJSON, clean: lexClean}
-	if keep != nil {
-		keep.output.adjust = adjust
-		if rep.HighDensityBomb {
-			keep.output.segment = saved.compact
+	baseVec := z.typical.v
+	adjust := documentAdjustment{kind: representativeSegment, profile: z.profile, minJS: z.rep.MinifiedJSCoherence, source: z.rep.SourceCodeCoherence,
+		article: authenticArticle, articleEvidence: z.docSegHits >= 1 || z.rep.FencedAttackRatio >= 0.50, outer: z.outerDocJSON, clean: z.lexClean}
+	if z.keep != nil {
+		z.keep.output.adjust = adjust
+		if z.rep.HighDensityBomb {
+			z.keep.output.segment = z.saved.compact
 		} else {
-			keep.output.segment = saved.typical
+			z.keep.output.segment = z.saved.typical
 		}
 	}
-	rep.DominantGenre = adjust.apply(&baseVec)
-	if detail != nil {
-		detail.multi(rep, idx, nil)
+	z.rep.DominantGenre = adjust.apply(&baseVec)
+	if z.detail != nil {
+		z.detail.multi(z.rep, idx, nil)
 	}
-	return baseVec, typical.need
+	return baseVec, z.typical.need
 }

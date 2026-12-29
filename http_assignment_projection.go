@@ -11,6 +11,7 @@ import (
 // Joined evidence is owned only by the transaction pool. It is never
 // installed in a public parameter slot or transferred to a different key.
 type assignmentPool struct {
+	joined, values   *payloadFold
 	column           *ragel.FormJoin
 	operand          *ragel.FormOperand
 	unavailable      bool
@@ -53,6 +54,14 @@ func (w *assignmentPool) bind(cur *ragel.FormCursor, loc ParamLocation, limit in
 	if err := cur.Join(plan, w.column); err != nil {
 		return err
 	}
+	actions, err := standaloneActions()
+	if err != nil {
+		return err
+	}
+	if w.joined == nil {
+		w.joined = new(payloadFold)
+	}
+	w.column.BindFold(w.joined.bind(actions, SensitivityBalanced, nil, nil))
 	if limit <= 0 {
 		return nil
 	}
@@ -67,7 +76,14 @@ func (w *assignmentPool) bind(cur *ragel.FormCursor, loc ParamLocation, limit in
 	if loc == LocBody {
 		j = 1
 	}
-	return cur.SubscribeOperand(operands[j], w.operand, limit)
+	if err := cur.SubscribeOperand(operands[j], w.operand, limit); err != nil {
+		return err
+	}
+	if w.values == nil {
+		w.values = new(payloadFold)
+	}
+	w.operand.BindFold(w.values.bind(actions, SensitivityBalanced, nil, nil))
+	return nil
 }
 
 func (w *assignmentPool) record(slot int, overflow bool, start, end int) bool {
@@ -76,15 +92,14 @@ func (w *assignmentPool) record(slot int, overflow bool, start, end int) bool {
 		return false
 	}
 	f := o.Facts()
-	a, ok := o.Actions()
+	_, ok = o.Actions()
 	if !ok || f.RawStart != start || f.RawEnd != end {
 		return false
 	}
-	actions, err := standaloneActions()
-	if err != nil {
+	if w.joined == nil {
 		return false
 	}
-	projected := actions.project(&f, a, o.ActionSpelling(), SensitivityBalanced)
+	projected := w.joined.main
 	if !projected.Complete() {
 		return false
 	}
@@ -138,7 +153,7 @@ func (b *httpParamBatch) commitOperand(i, start, end int, o ragel.FlowOutput) {
 	var c parameterResult
 	c.relate = b.views != nil
 	if f.RawStart == start && f.RawEnd == end && end > start && i+1 == len(b.slots) {
-		c.commit(o)
+		c.commit(o, b.pool.values)
 	}
 	if !c.ready {
 		b.stats.mark(HTTPFieldDecodeLimit)

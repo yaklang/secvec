@@ -22,6 +22,7 @@ type payloadActions struct {
 var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 	program, ids := declaredPayload()
 	a, err := ragel.CompileFlowActions(program, ragel.FlowActionSpec{
+		Views:      vecplan.DocumentOutputs(),
 		Selection:  vecplan.DocumentSelection(),
 		Through:    vecplan.ShortActions(ids.subs.uriRedir, ids.subs.shortShellTail),
 		Languages:  vecplan.ContainerLanguages(byteStringPlan, containerPlan, formContainerPlan),
@@ -39,66 +40,6 @@ var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 	numbers := &coordinateIDs{flags: ids.flags, slots: ids.slots, regs: ids.regs, chains: ids.ids, independent: mask}
 	return &payloadActions{a, numbers, ids, mask, program.NumChains()}, nil
 })
-
-func (p *payloadActions) project(f *ragel.FieldFacts, a ragel.FlowActions, spelling ragel.ActionSpelling, profile SensitivityProfile) projector.Projection {
-	return p.projectFor(f, a, spelling, profile, nil)
-}
-
-func (p *payloadActions) projectFor(f *ragel.FieldFacts, a ragel.FlowActions, spelling ragel.ActionSpelling, profile SensitivityProfile, detail *documentProjection) projector.Projection {
-	return p.projectObserved(f, a, spelling, profile, detail, nil)
-}
-
-func (p *payloadActions) projectObserved(f *ragel.FieldFacts, a ragel.FlowActions, spelling ragel.ActionSpelling, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture) projector.Projection {
-	var v PVec2x
-	parts := a.Partitions()
-	if a.Status() != 0 {
-		return projector.PayloadResult(f, a, v, projector.NeedAction)
-	}
-	if parts.Status != 0 || parts.Count() == 0 || !f.Raw.Surface.Committed {
-		return projector.PayloadResult(f, a, v, projector.NeedSegment)
-	}
-	if parts.Count() > 1 {
-		env, ok := a.Envelope()
-		if !ok || env.Width != spelling.Width {
-			return projector.PayloadResult(f, a, v, projector.NeedSegment)
-		}
-		v, need := p.document(a, parts, env, f.Raw.ContainsByte(';'), profile, detail, keep)
-		return projector.PayloadResult(f, a, v, need)
-	}
-	st, act := a.Statistics(), a.Results()
-	n := st.BytesTotal
-	if n != spelling.Width || a.Status() != 0 || !act.Available(ragel.TrackRaw) || st.HasDecoded && !act.Available(ragel.TrackDecoded) || st.B64Len > 0 && !act.Available(ragel.TrackBase64) {
-		return projector.PayloadResult(f, a, v, projector.NeedAction)
-	}
-	if n <= maxPendingScalar && !spelling.Reduced && f.Raw.HasTerminal {
-		if t := classifyTerminal(f.Raw.Terminal); t.admitted {
-			if keep != nil {
-				keep.output.terminal = t
-			}
-			v = t.project(false)
-			if detail != nil {
-				detail.out = DocumentReport{ScannedBytes: n, SegmentCount: 1, DominantGenre: "structured"}
-				if t.kind == cleanIdent && v[Dim2xSuppressCleanStruct] < .65 {
-					detail.out.DominantGenre = "prose"
-				}
-			}
-			return projector.PayloadResult(f, a, v, 0)
-		}
-	}
-	part, _ := parts.At(0)
-	if part.Start != 0 || part.End != n {
-		return projector.PayloadResult(f, a, v, projector.NeedSegment)
-	}
-	sp := partSpan(part)
-	in := p.inputs(&st, act)
-	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: profile, detail: detail}
-	if keep != nil {
-		d.retain = &keep.output.segment
-	}
-	sum, _ := p.summarize(a, in, sp, 0, d.outer)
-	v, need := p.vector(a, d, sum)
-	return projector.PayloadResult(f, a, v, need)
-}
 
 type segmentPolicy struct {
 	retain                        *coordinateFacts
@@ -128,42 +69,72 @@ func (p *payloadActions) summarize(a ragel.FlowActions, in chainInput, sp Segmen
 	return sum, ops
 }
 
+// A segmentSeed is the complete parent contribution before window
+// selection. No parser, source interval or borrowed action is kept in it.
+type segmentSeed struct {
+	policy  segmentPolicy
+	sum     segmentSummary
+	cv      canonicalView
+	frame   frameInputs
+	columns operatorColumns
+}
+
+// Isolated intervals and representative prefixes never request subwindows.
 func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmentSummary) (PVec2x, projector.Requirement) {
-	var v PVec2x
-	var need projector.Requirement
+	var seed segmentSeed
+	if _, ok := p.prepareInterval(&seed, a, d, sum); !ok {
+		return PVec2x{}, projector.NeedAction
+	}
+	return p.finishInterval(&seed, a, ragel.LocalWindow{})
+}
+
+func (p *payloadActions) prepareInterval(s *segmentSeed, a ragel.FlowActions, d segmentPolicy, sum segmentSummary) (ragel.WindowRequest, bool) {
 	st, act := a.Statistics(), a.Results()
 	n := st.BytesTotal
 	if n == 0 || n != d.sp.End-d.sp.Start || a.Status() != 0 || !act.Available(ragel.TrackRaw) || st.HasDecoded && !act.Available(ragel.TrackDecoded) || st.B64Len > 0 && !act.Available(ragel.TrackBase64) {
-		return v, projector.NeedAction
+		return ragel.WindowRequest{}, false
 	}
 	in := p.inputs(&st, act)
-	var cv canonicalView
+	s.policy = d
+	s.cv = canonicalView{}
 	if !d.reuse {
-		cv.syncFromStats(&st)
+		s.cv.syncFromStats(&st)
 	}
-	var columns operatorColumns
 	q := vectorFrame{frameInputs: frameInputs{profile: d.profile, whole: d.whole, segment: n, width: n, unclosed: d.unclosed, imbalance: d.imbalance}}
-	q.scores, q.pairs = q.prepare(&in, &cv, d.sp, &sum, d.outer, d.reuse, &columns)
+	q.prepare(&in, &s.cv, d.sp, &sum, d.outer, d.reuse, &s.columns)
+	s.sum, s.frame = sum, q.frameInputs
 	if d.focus && q.allowsFocus() {
 		gate := vecplan.FocusWindow()
 		repeated, known := a.Repetition()
 		end := int(act.Register(ragel.TrackRaw, p.regs.scriptEnd))
 		element := end > 0 && end < n && n <= defaultTargetSegmentBytes && !sum.inCodeFence && !st.HasFences
 		needle := sum.unfencedAtkScore >= .72 && sum.needleRelFrom >= 0 && sum.needleRelTo > sum.needleRelFrom && (n >= gate.FullWidth || n >= gate.MinWidth && (repeated || !known))
+
 		if element || needle {
-			view, ok := a.SelectWindow(ragel.WindowRequest{Prefix: element, Anchor: needle, Start: int(sum.needleRelFrom), End: int(sum.needleRelTo)})
-			if !ok || view.Status != 0 {
-				need |= projector.NeedFocus
-			} else if view.Selected {
-				// The local distribution replaces only the primitive and byte
-				// measurements. cv, sum, q.scores and q.pairs belong to the parent.
-				a = view.Actions
-				act, st = a.Results(), a.Statistics()
-				n = st.BytesTotal
-				q.width = n
-			}
+			return ragel.WindowRequest{Prefix: element, Anchor: needle, Start: int(sum.needleRelFrom), End: int(sum.needleRelTo)}, true
 		}
 	}
+	return ragel.WindowRequest{}, true
+}
+
+// Projection sees only committed facts. A selected local view replaces
+// primitive measurements, never the parent distribution or chain scores.
+func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, view ragel.LocalWindow) (PVec2x, projector.Requirement) {
+	var v PVec2x
+	var need projector.Requirement
+	q := vectorFrame{frameInputs: s.frame, scores: &zeroEmbedChainScores, pairs: &zeroEmbedBigram}
+	if !q.zeroChains {
+		q.scores, q.pairs = &s.columns.scores, &s.columns.pairs
+	}
+	d, sum, cv := s.policy, s.sum, s.cv
+	if view.Status != 0 {
+		need |= projector.NeedFocus
+	} else if view.Selected {
+		a = view.Actions
+	}
+	st, act := a.Statistics(), a.Results()
+	n := st.BytesTotal
+	q.width = n
 	raw := a.Literals(ragel.TrackRaw)
 	pi := primitiveInput{stats: &st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw)}
 	if d.retain != nil {

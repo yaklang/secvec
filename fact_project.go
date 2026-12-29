@@ -35,6 +35,7 @@ func (p projectionCoverage) incomplete() bool {
 }
 
 type fieldProjection struct {
+	fold     *payloadFold
 	keep     *payloadCapture
 	profile  SensitivityProfile
 	observe  func(FieldResult)
@@ -47,6 +48,13 @@ type fieldProjection struct {
 
 func (p *fieldProjection) ObserveWholeActions() bool { return p.actions != nil }
 
+func (p *fieldProjection) ColumnFold() ragel.ActionFold {
+	if p.fold == nil {
+		p.fold = new(payloadFold)
+	}
+	plan, _ := standaloneActions()
+	return p.fold.bind(plan, p.profile, nil, p.keep)
+}
 func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	f := o.Facts()
 	id := o.Identity()
@@ -56,11 +64,6 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	c.status |= f.Status
 	item, hasItem := o.Item()
 	var row projector.Projection
-	if k := p.keep; k != nil {
-		k.output = PayloadObservation{start: f.RawStart, end: f.RawEnd, spelling: o.ActionSpelling()}
-		k.generation++
-		k.active = false
-	}
 	state, constant := p.project(o, &f, &from, item, hasItem, &row)
 	var sample ragel.GramSample
 	var wideStatus ragel.GrammarStatus
@@ -145,8 +148,10 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from 
 			if o.Alias() {
 				c.shared++
 			}
-			plan, _ := standaloneActions()
-			*row = plan.projectObserved(f, a, o.ActionSpelling(), p.profile, nil, p.keep)
+			if p.fold == nil {
+				return FieldIncomplete, 0
+			}
+			*row = p.fold.main
 			if row.Complete() {
 				return FieldReady, 0
 			}

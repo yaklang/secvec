@@ -42,6 +42,7 @@ var payloadPlans = sync.OnceValues(func() (*payloadColumnsPlan, error) {
 
 // One exclusive cursor per caller. No input slice survives a submission.
 type payloadColumn struct {
+	fold       payloadFold
 	report     documentProjection
 	cursor     ragel.FlowCursor
 	actions    *payloadActions
@@ -56,9 +57,16 @@ var payloadColumns = sync.Pool{New: func() any { return new(payloadColumn) }}
 // ErrProjectionUnavailable means a required observation could not commit.
 var ErrProjectionUnavailable = errors.New("secvec: incomplete payload observations")
 
+func (r *payloadColumn) ColumnFold() ragel.ActionFold {
+	var detail *documentProjection
+	if r.report.limit != 0 {
+		detail = &r.report
+	}
+	return r.fold.bind(r.actions, r.profile, detail, nil)
+}
+
 func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
-	f := o.Facts()
-	a, ok := o.Actions()
+	_, ok := o.Actions()
 	if !ok || o.Identity().Part != ragel.FlowContent {
 		return
 	}
@@ -67,7 +75,7 @@ func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
 	if r.report.limit != 0 {
 		detail = &r.report
 	}
-	row := r.actions.projectFor(&f, a, spelling, r.profile, detail)
+	row := r.fold.main
 	if detail != nil && row.Complete() {
 		if detail.selected != nil {
 			*detail.selected = PVec2x(row.Vector)

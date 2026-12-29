@@ -30,7 +30,7 @@ func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.
 	if err = s.cursor.Reset(plan, kind, base, &s.consumer); err != nil {
 		return err
 	}
-	s.consumer = fieldProjection{dst: dst, observe: observe}
+	s.consumer = fieldProjection{dst: dst, observe: observe, fold: s.consumer.fold}
 	return nil
 }
 
