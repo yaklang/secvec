@@ -9,6 +9,7 @@ const (
 	entityOneRef
 	entityTwoRefs
 	entityLocal
+	entityIntroducer
 )
 
 // Bind destinations to the declaration that owns the quoted value. Terms
@@ -38,6 +39,9 @@ func entityContinuations() (ragel.AfterTerm, ragel.AfterTerm) {
 		name + "\\\\?" + value(ref),
 		name + "\\\\?(?:" + reference("\"") + "|" + reference("'") + ")",
 		name + q,
+		// An identifier may continue after the keyword. Only a separator
+		// or parameter marker can begin a declaration on this spelling.
+		"[\x00- %]",
 	}
 	form, err := ragel.CompileASCIIClassifier(pattern[:2], 1024)
 	if err != nil {
@@ -56,7 +60,7 @@ func entityReference(f ragel.LanguageFacts) bool {
 }
 
 func pendingEntity(f ragel.LanguageFacts) bool {
-	if f.Terms[0]&(1<<conEntity) == 0 || entityReference(f) {
+	if f.After&entityIntroducer == 0 || entityReference(f) {
 		return false
 	}
 	// A literal with no indirection or declaration syntax cannot reference

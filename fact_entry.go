@@ -13,8 +13,8 @@ import (
 // The embedding API has one consumer. Do not subscribe it to argument
 // evidence, message ledgers or wide positional grams for the 64/128 prefix.
 type payloadColumnsPlan struct {
-	actions      *payloadActions
-	prefix, wide *ragel.FlowPlan
+	actions               *payloadActions
+	prefix, wide, explain *ragel.FlowPlan
 }
 
 var payloadPlans = sync.OnceValues(func() (*payloadColumnsPlan, error) {
@@ -33,6 +33,15 @@ var payloadPlans = sync.OnceValues(func() (*payloadColumnsPlan, error) {
 	if q.prefix, err = ragel.CompileFlow(spec); err != nil {
 		return nil, err
 	}
+	explain, err := vecplan.OperatorIntervals(public)
+	if err != nil {
+		return nil, err
+	}
+	spec.Bindings[0].Actions = explain
+	if q.explain, err = ragel.CompileFlow(spec); err != nil {
+		return nil, err
+	}
+	spec.Bindings[0].Actions = public
 	spec.Bindings[0].GramSample = vecplan.PayloadGrams()
 	if q.wide, err = ragel.CompileFlow(spec); err != nil {
 		return nil, err
@@ -65,8 +74,13 @@ func (r *payloadColumn) ColumnFold() ragel.ActionFold {
 	return r.fold.bind(r.actions, r.profile, detail, nil)
 }
 
+// The short diagnostic spelling historically has one EOF and one
+// fence context, even if the document ranker has several intervals.
+func (r *payloadColumn) ObserveWholeActions() bool {
+	return r.report.operators != nil && r.report.operators.whole
+}
 func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
-	_, ok := o.Actions()
+	a, ok := o.Actions()
 	if !ok || o.Identity().Part != ragel.FlowContent {
 		return
 	}
@@ -79,6 +93,10 @@ func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
 	if detail != nil && row.Complete() {
 		if detail.selected != nil {
 			*detail.selected = PVec2x(row.Vector)
+		}
+		if e := detail.operators; e != nil && e.whole {
+			n := spelling.Width
+			e.observe(a, 0, 0, n, 0, n, ragel.LocalWindow{})
 		}
 		detail.mapEvidence(o, spelling)
 	}
@@ -104,7 +122,9 @@ func (r *payloadColumn) project(data []byte, profile SensitivityProfile, wide bo
 		return PVec2x{}, err
 	}
 	plan := p.prefix
-	if wide {
+	if r.report.operators != nil {
+		plan = p.explain
+	} else if wide {
 		plan = p.wide
 	}
 	r.actions, r.profile = p.actions, profile

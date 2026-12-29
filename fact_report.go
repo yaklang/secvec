@@ -30,6 +30,8 @@ type reportCandidate struct {
 }
 
 type documentRequest struct {
+	// Only enabled for source-linked driver explanations.
+	operators *operatorEvidence
 	// Set only by callers requesting the pre-distribution model columns.
 	selected *PVec2x
 	limit    int
@@ -137,7 +139,7 @@ func (d *documentProjection) admit(scores [4]float32, depth float32) uint8 {
 	return keep
 }
 
-func (d *documentProjection) record(a ragel.FlowActions, ev *segmentSummary, i int, scores [4]float32, keep uint8, other intervalVector) {
+func (d *documentProjection) record(a ragel.FlowActions, local ragel.LocalWindow, ev *segmentSummary, i int, scores [4]float32, keep uint8, other intervalVector) {
 	lo, hi := ev.span.Start, ev.span.End
 	if !ev.inCodeFence && !ev.needleFromDecoded && hi-lo > 2400 && ev.needleRelFrom >= 0 && ev.needleRelTo > ev.needleRelFrom {
 		left, right, ok := a.GroupBounds(int(ev.needleRelFrom), int(ev.needleRelTo))
@@ -148,6 +150,9 @@ func (d *documentProjection) record(a ragel.FlowActions, ev *segmentSummary, i i
 		} else {
 			lo, hi = lo+left, lo+right
 		}
+	}
+	if d.operators != nil && !d.operators.whole && !d.operators.source {
+		d.operators.observe(a, i, ev.span.Start, ev.span.End, lo, hi, local)
 	}
 	item := reportCandidate{newFinding(i, ev, lo, hi, 0, other.v), other.need}
 	for k, score := range scores {
@@ -224,6 +229,22 @@ func (d *documentProjection) mapEvidence(o ragel.FlowOutput, spelling ragel.Acti
 	}
 	if !spelling.Reduced && !spelling.Sampled {
 		return
+	}
+
+	// A sampled spelling keeps the original operators; only the byte
+	// coordinates have changed. A reduced spelling already delivered its
+	// independent physical intervals through the source subscriber.
+	if e := d.operators; e != nil && !e.source {
+		for i := range e.spans {
+			w := &e.spans[i]
+			left, l := o.ActionSourceOffset(w.from)
+			right, r := o.ActionSourceOffset(w.to)
+			if !l || !r || left >= right {
+				e.state |= ragel.Invalid
+				break
+			}
+			w.from, w.to = left, right
+		}
 	}
 	r.ScannedBytes, ok = o.ActionSourceOffset(r.ScannedBytes)
 	if !ok {

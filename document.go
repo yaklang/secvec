@@ -268,30 +268,6 @@ func classifySingleGenre(v2 *PVec2x, effAtk float32) string {
 	}
 }
 
-func scanSegmentWithOpts(
-	eng *payloadRulesEngine,
-	ws *embedWorkspace,
-	seg []byte,
-	sp SegmentSpan,
-	initCtx ragel.ContextFlag,
-	opts ragel.StreamOptions,
-	out *segmentSummary,
-) (endCtx ragel.ContextFlag, opHits int) {
-	if len(seg) == 0 {
-		*out = segmentSummary{
-			span:            sp,
-			dominantChainID: -1,
-			needleRelFrom:   -1,
-			needleRelTo:     -1,
-		}
-		return initCtx, 0
-	}
-
-	endCtx, _ = eng.prog.ScanStream(seg, initCtx, opts, ws.sc)
-	opHits = summarizePreScannedSegment(eng, ws, seg, sp, initCtx, out)
-	return endCtx, opHits
-}
-
 func summarizePreScannedSegment(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
@@ -315,14 +291,6 @@ func summarizePreScannedSegment(
 		in.finishSummary(len(seg), initCtx, ws.sc.Coordinates(), extra, out)
 	}
 	return ops
-}
-
-// scanSegmentSummary runs a single-pass Ragel ScanStream on seg with full morphology,
-// window entropy, and 12-d sketch accumulation ready for evaluateSegmentVector.
-func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte, sp SegmentSpan, initCtx ragel.ContextFlag, out *segmentSummary) ragel.ContextFlag {
-	opts := summaryStreamOptions(eng, len(seg))
-	endCtx, _ := scanSegmentWithOpts(eng, ws, seg, sp, initCtx, opts, out)
-	return endCtx
 }
 
 const summaryDecodeBytes = 8192

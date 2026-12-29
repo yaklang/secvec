@@ -173,7 +173,7 @@ func (z *documentFold) record(facts ragel.IntervalFacts) {
 		}
 	}
 	if keep != 0 {
-		z.detail.record(facts.Parent, ev, z.index, scores, keep, other)
+		z.detail.record(facts.Parent, facts.Window, ev, z.index, scores, keep, other)
 	}
 }
 

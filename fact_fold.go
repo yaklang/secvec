@@ -57,6 +57,13 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 		r.need = projector.NeedSegment
 		return false
 	}
+	if detail != nil && detail.operators != nil {
+		e := detail.operators
+		e.source = spelling.Reduced
+		if e.source {
+			e.state = ragel.Pending
+		}
+	}
 	if parts.Count() > 1 {
 		env, ok := a.Envelope()
 		if !ok || env.Width != spelling.Width {
@@ -128,6 +135,13 @@ func (r *payloadFold) CommitInterval(facts ragel.IntervalFacts) bool {
 		return r.doc.commit(facts)
 	}
 	r.result, r.need = r.plan.finishInterval(&r.single, facts.Parent, facts.Window)
+	if d := r.detail; d != nil && d.operators != nil && !d.operators.whole && !d.operators.source && !r.column.Alternate {
+		n := r.column.Spelling.Width
+		if len(d.out.Findings) > 0 {
+			f := d.out.Findings[0]
+			d.operators.observe(facts.Parent, 0, 0, n, f.ByteStart, f.ByteEnd, facts.Window)
+		}
+	}
 	return true
 }
 

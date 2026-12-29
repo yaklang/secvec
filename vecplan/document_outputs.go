@@ -8,3 +8,9 @@ import "github.com/yaklang/minirehs/ragel"
 func DocumentOutputs() ragel.ActionViews {
 	return ragel.ShortPrefix | ragel.LongPrefix | ragel.ShortTail | ragel.LocalAnchor | ragel.LocalPrefix
 }
+
+// OperatorIntervals asks for physical source sections only on the diagnostic
+// lane, and only when the model selects a different spelling.
+func OperatorIntervals(p *ragel.FlowActionPlan) (*ragel.FlowActionPlan, error) {
+	return p.WithSourceIntervals()
+}
