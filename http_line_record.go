@@ -22,7 +22,7 @@ func verifiedLineRecord(out ragel.RegionOutput, st *ragel.StreamStats, acts rage
 	case m.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\')):
 		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, JSONStrict: true, MaxBytes: 3 * maxProofBytes}
 	}
-	lf, ok := out.EvalLineDoc(vs, httpScalarProofMask)
+	lf, ok := ragel.EvalLineDocOn(out, vs, httpScalarProofMask)
 	return ok && !lf.HasForbidden && (lf.PlainCSV || lf.PlainKVRecord || (lf.PlainHeaderBody && lf.HeaderLineCount <= 2))
 }
 
@@ -48,7 +48,7 @@ func verifiedHTTPMessageRecord(out ragel.RegionOutput, st *ragel.StreamStats, ac
 			return false
 		}
 	}
-	lf, ok := out.EvalLineDoc(vs, httpScalarProofMask)
+	lf, ok := ragel.EvalLineDocOn(out, vs, httpScalarProofMask)
 	if !ok || lf.PlainHTTPKind == 0 {
 		return false
 	}

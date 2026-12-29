@@ -93,10 +93,10 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 			}
 		}
 	}
-	rf, ok := out.EvalRequestRecordView(vs, ragel.RequestLine, httpReqRecordEvalSpec)
+	rf, ok := httpReqRecordEvalSpec.EvalOn(out, vs, ragel.RequestLine)
 	if !ok && vs.Kind == ragel.ViewPercent {
 		vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormKeepNul, MaxBytes: 3 * maxProofBytes}
-		rf, ok = out.EvalRequestRecordView(vs, ragel.RequestLine, httpReqRecordEvalSpec)
+		rf, ok = httpReqRecordEvalSpec.EvalOn(out, vs, ragel.RequestLine)
 	}
 	if !ok {
 		return
@@ -140,20 +140,20 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 				beh = scalarMaskToBehavior(sf.LiteralHitsLo)
 			}
 			if beh == 0 {
-				if nf, nOK := out.EvalNumericRelation(vs, httpSQLBoolWords, scalarFoldPlan); nOK && nf.Matched && (nf.WasFolded || nf.HadInlineComment || (nf.HadQuote && nf.HadTrailComment)) {
+				if nf, nOK := ragel.EvalNumericRelationOn(out, vs, httpSQLBoolWords, scalarFoldPlan); nOK && nf.Matched && (nf.WasFolded || nf.HadInlineComment || (nf.HadQuote && nf.HadTrailComment)) {
 					beh = HTTPBehaviorSQL
 				}
 			}
 		}
 	}
 	if beh == 0 && maskHas(&st.RawByteMask, ':') {
-		if rfH2, okH2 := out.EvalRequestRecordView(vs, ragel.RequestPseudo, httpReqRecordEvalSpec); okH2 &&
+		if rfH2, okH2 := httpReqRecordEvalSpec.EvalOn(out, vs, ragel.RequestPseudo); okH2 &&
 			rfH2.PseudoMethodOK && (rfH2.PseudoForbiddenHdr || rfH2.HasDupCLConflict || rfH2.HasNegativeCL || (rfH2.HasChunkedTE && rfH2.HasContentLength)) {
 			beh = HTTPBehaviorEmbeddedSmuggling
 		}
 	}
 	if beh == 0 && rf.HasLF && (!rf.Facts.First.Terminated || !rf.ValidVersion) {
-		if rfF, okF := out.EvalRequestRecordView(vs, ragel.RequestFields, httpReqRecordEvalSpec); okF && rfF.HeaderCount > 0 {
+		if rfF, okF := httpReqRecordEvalSpec.EvalOn(out, vs, ragel.RequestFields); okF && rfF.HeaderCount > 0 {
 			switch {
 			case (rfF.HasChunkedTE && rfF.HasContentLength) || rfF.HasDupCLConflict || rfF.HasNegativeCL || rfF.HasSecondReqLine || rfF.ClassifiedHdrBits&(1<<2|1<<3) != 0:
 				beh = HTTPBehaviorEmbeddedSmuggling

@@ -94,14 +94,14 @@ func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, s
 				settled = settled && avail
 			}
 			if settled {
-				out.EnsureSpectrum()
+				out.Ensure(ragel.EnsureSpectrumReq())
 				r.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
 				r.summary = segmentSummary{}
 				r.prepare(choice, st, fx, rankedEntropy(out, st), late)
 				return out, st
 			}
 		}
-		out.EnsureSpectrum()
+		out.Ensure(ragel.EnsureSpectrumReq())
 		plan.open(r, &in, n, false)
 		if n == 0 {
 			r.seal()
@@ -115,7 +115,7 @@ func (w *HTTPRegionWorkspace) projectRegionRank(i int, out ragel.RegionOutput, s
 		if allowRefocus && r.draft.frame.allowsFocus() {
 			if subOut, ok := out.RefocusedOutput(); ok {
 				if subSt := subOut.BorrowStats(); subSt != nil {
-					subOut.EnsureSpectrum()
+					subOut.Ensure(ragel.EnsureSpectrumReq())
 					if late != nil {
 						late.deferred = subOut.DeferredSketch()
 					}

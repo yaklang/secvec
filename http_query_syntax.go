@@ -37,21 +37,21 @@ func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *h
 			return false
 		}
 	}
-	df, ok := out.EvalFilterExpr(vs, scalarFoldPlan, checkFold, spec)
+	df, ok := spec.EvalOn(out, vs, scalarFoldPlan, checkFold)
 	if !ok && vs.Kind == ragel.ViewJSON {
 		tr = ragel.TrackRaw
 		rawSpec := httpDirFilterSpec
 		if cg, okCG := outColdGateBits(out, ragel.TrackRaw); okCG && cg&(1<<cgBitFilterScalar) == 0 {
 			rawSpec = httpDirFilterSpecNoScalar
 		}
-		df, ok = out.EvalFilterExpr(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3072}, scalarFoldPlan, checkFold, rawSpec)
+		df, ok = rawSpec.EvalOn(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 3072}, scalarFoldPlan, checkFold)
 	}
 	if !ok {
 		return false
 	}
 	hasNormHigh := false
 	if tr == ragel.TrackRaw && st.NormHighBytes > 0 && st.HasDecoded && acts.Available(ragel.TrackDecoded) {
-		if dfDec, okDec := out.EvalFilterExpr(ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 3072}, scalarFoldPlan, true, httpDirFilterSpec); okDec {
+		if dfDec, okDec := httpDirFilterSpec.EvalOn(out, ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 3072}, scalarFoldPlan, true); okDec {
 			hasNormHigh = dfDec.HasUnbalancedParen || dfDec.HasFoldedParen
 		}
 	}

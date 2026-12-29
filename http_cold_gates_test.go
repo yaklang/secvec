@@ -67,7 +67,7 @@ func TestColdGateTrackProjections(t *testing.T) {
 						t.Fatalf("missed wire facts on track %v for %.60q", tr, s)
 					}
 				}
-				full, ok := out.EvalPathName(v, httpPathNameSpec)
+				full, ok := httpPathNameSpec.EvalOn(out, v)
 				if !ok {
 					continue
 				}
@@ -79,7 +79,7 @@ func TestColdGateTrackProjections(t *testing.T) {
 				if full.HasSubExpr && !possiblePathSubExpr(mask, trim) {
 					t.Fatalf("missed substitution on track %v for %.60q", tr, s)
 				}
-				fast, ok := out.EvalPathName(v, coldPathSpec(mask, false, false))
+				fast, ok := coldPathSpec(mask, false, false).EvalOn(out, v)
 				if !ok || fast.HasSubExpr != full.HasSubExpr || fast.SubExprWordBits != full.SubExprWordBits ||
 					isUploadFilenameAttackLoc(fast, false, false) != isUploadFilenameAttackLoc(full, false, false) ||
 					isUploadFilenameAttackLoc(fast, false, true) != isUploadFilenameAttackLoc(full, false, true) {
@@ -130,10 +130,96 @@ func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKin
 			t.Fatalf("key mask %d mismatch on %v for %.60q", bit, tr, s)
 		}
 	}
-	if f, _ := out.MatchViewMask(v, httpWireProtoFactoryMask); f[0] != 0 && !possibleWireFactory(out, tr, n) {
-		t.Fatalf("missed factory on %v for %.60q", tr, s)
+	if f, _ := out.MatchViewMask(v, httpWireProtoFactoryMask); (f[0]&1 != 0) != (union[0]&(1<<wfGateProto0) != 0) ||
+		(f[0]&2 != 0) != (union[0]&(1<<wfGateProto1) != 0) || (f[0] != 0 && !possibleWireFactory(out, tr, n)) {
+		t.Fatalf("factory mismatch on %v for %.60q", tr, s)
 	}
 	if f, _ := out.MatchViewMask(v, httpWireExprMask); (f[0]&2 != 0) != (union[0]&(1<<wfGateYAMLExpr1) != 0) || f[0]&2 != 0 && !possibleWireExpression(out, tr, n, m) {
 		t.Fatalf("expression mismatch on %v for %.60q", tr, s)
+	}
+}
+
+func TestColdGateLosslessScalarFoldAndJSONAndPath(t *testing.T) {
+	// 1. Exhaustively verify scalarFoldAllowedLeadMask3 covers EVERY Unicode rune
+	// accepted by scalarFoldPlan.Apply (0 false negatives across 0x80..0x10ffff).
+	var outBuf [16]byte
+	var inBuf [8]byte
+	for r := rune(0x80); r <= 0x10ffff; r++ {
+		if r >= 0xd800 && r <= 0xdfff {
+			continue
+		}
+		n := 0
+		inBuf[n] = 'a'
+		n++
+		for _, b := range []byte(string(r)) {
+			inBuf[n] = b
+			n++
+		}
+		inBuf[n] = 'b'
+		n++
+		fr := scalarFoldPlan.Apply(outBuf[:], inBuf[:n], nil)
+		if fr.Status == 0 {
+			lead := inBuf[1]
+			if lead < 0xc0 || scalarFoldAllowedLeadMask3&(uint64(1)<<(lead-192)) == 0 {
+				t.Fatalf("scalarFoldAllowedLeadMask3 missed accepted rune U+%04X (lead 0x%02x)", r, lead)
+			}
+		}
+	}
+
+	// 2. Verify possibleStructuredJSON and possibleColdPath never miss any hit on tricky shapes.
+	rs, err := getRulesEngine().prog.NewRegionScanner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rs.Close()
+	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}
+	cases := []string{
+		`{"host":"api.example.com","version":"1.2.3"}`,
+		`"shell.php"`,
+		`a.jpg";filename="b.php`,
+		`["alpha","beta","gamma"]`,
+		`[1,2,3,4,5]`,
+		`["content-length",-1]`,
+		`[["x",1],["x",2]]`,
+		`[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]`,
+		`{{{{{{{{{{{{{{{{{{{{{{{{`,
+		`{not-quoted-json-longer-than-24-bytes}`,
+		"\xef\xbd\x9b\"alg\":\"none\",\"sub\":\"1\"\xef\xbd\x9d",
+		"\xef\xbb\xbfhello.txt",
+		"用户提交的中文内容不会触发折叠",
+		`C:\Users\alice\docs\report.txt`,
+	}
+	for _, s := range cases {
+		if err := rs.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
+			st := out.BorrowStats()
+			if st == nil {
+				t.Fatalf("missing stats for %q", s)
+			}
+			v := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
+			if !possibleStructuredJSON(out, ragel.TrackRaw, &st.RawByteMask, st, &st.RawTrim, false) {
+				if jf, ok := out.EvalJSONStructure(v, httpJSONStructureSpec); ok {
+					if jf.RuleHits != 0 || jf.TupleNegInt || jf.TupleKeyIntDiff || jf.DepthExceeded ||
+						jf.NegIntRoleMask&svKeyContentLength != 0 || jf.DupIntDiffRoleMask&svKeyContentLength != 0 ||
+						jf.DupValClassDiffRoleMask&(svKeyRole|svKeyAdmin|svKeyAction|svKeyScope|svKeyPerm) != 0 {
+						t.Fatalf("possibleStructuredJSON missed hit on %q: %+v", s, jf)
+					}
+				}
+			}
+			if st.RawByteMask[0]&(1<<' '|1<<'&'|1<<'?') == 0 && !possibleColdPath(out, ragel.TrackRaw, st, &st.RawByteMask, &st.RawTrim) {
+				if ff, ok := httpPathNameSpec.EvalOn(out, v); ok {
+					if (ff.HasSubExpr && ff.SubExprWordBits != 0) || isUploadFilenameAttackLoc(ff, false, false) {
+						t.Fatalf("possibleColdPath missed hit on %q: %+v", s, ff)
+					}
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rs.Push(0, []byte(s)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rs.Finish(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

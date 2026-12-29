@@ -178,7 +178,7 @@ func (v *fieldProjections) textRegion(out ragel.RegionOutput, form bool) ([]byte
 			i = 1 - i
 		} else {
 			v.used[i] = max(v.used[i], n)
-			*slot = out.EvalPercent(base, v.output[i][:0])
+			*slot = base.EvalOn(out, v.output[i][:0])
 		}
 	}
 	if b, _, ok, known := slot.Read(accept); known {

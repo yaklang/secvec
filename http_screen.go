@@ -326,7 +326,7 @@ func screenURLOutput(value string, out ragel.RegionOutput, sameRawValue bool, do
 	literal = value
 	var layer ragel.PercentProjection
 	if sameRawValue && out.Width() > 0 && out.Width() <= len(scratch) {
-		layer = out.EvalPercent(containerPlan, scratch[:0])
+		layer = containerPlan.EvalOn(out, scratch[:0])
 	} else {
 		layer = containerPlan.Project(scratch[:0], unsafeStrBytes(value), nil)
 	}
@@ -391,7 +391,7 @@ func inertLink(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.StreamS
 	return acts.Chain(ragel.TrackRaw, e.ids.xssPseudoProto).Hits == 0 &&
 		acts.Chain(ragel.TrackDecoded, e.ids.xssPseudoProto).Hits == 1 &&
 		st.B64Len == 0 &&
-		out.EvalSpanRelation(ragel.TrackDecoded, ragel.SpanRelationQuery{
+		(ragel.SpanRelationQuery{
 			Kind:           ragel.SpanRelDelimitedExact,
 			ChainA:         e.ids.xssPseudoProto,
 			LeadByte:       '=',
@@ -401,7 +401,7 @@ func inertLink(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.StreamS
 			ExpectedSpan:   "javascript:",
 			OptionalSuffix: "void(0)",
 			RejectRawMask:  httpInertCookieRejectMask,
-		}).Matched
+		}).EvalOn(out, ragel.TrackDecoded).Matched
 }
 
 // reportLiteral supplements the advisory checks. Check bounded literal
@@ -556,10 +556,10 @@ func reportQueryFieldOutput(out ragel.RegionOutput, f httpParamRef, m *httpField
 			return false
 		}
 		if tr == ragel.TrackDecoded {
-			return out.EvalSpanRelation(ragel.TrackDecoded, ragel.SpanRelationQuery{
+			return (ragel.SpanRelationQuery{
 				Kind:   ragel.SpanRelReportKeyTail,
 				KeyLen: len(f.value),
-			}).Matched
+			}).EvalOn(out, ragel.TrackDecoded).Matched
 		}
 		return start == len(f.name)
 	}
@@ -699,7 +699,7 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, out ragel.RegionO
 		if hasDec && st.NormLen > 0 {
 			chatTr = ragel.TrackDecoded
 		}
-		chatRefOK = out.EvalLineEnclosure(chatTr, httpChatEnclosurePlan, isTechDoc, isCodeCtx)
+		chatRefOK = httpChatEnclosurePlan.EvalOn(out, chatTr, isTechDoc, isCodeCtx)
 	}
 	if unfHit(id.sqlUnionCore) || unfHit(id.sqlQuoteTaut) || unfHit(id.sqlBareTaut) ||
 		unfHit(id.sqlTimeBlind) || (unfFlag(fl.sqlSleepCall) && !unfFlag(fl.dotSleep)) ||

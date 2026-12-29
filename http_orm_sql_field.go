@@ -50,7 +50,7 @@ func verifiedORMQuery(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.
 		vs = ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}
 		trLex = ragel.TrackDecoded
 	}
-	sf, ok := out.EvalSQLStmtTokens(vs, httpSQLDocPlan)
+	sf, ok := httpSQLDocPlan.EvalOn(out, vs)
 	if !ok || !sf.ValidSingleStmt || sf.HasSemicolon || sf.HasComment || sf.HasConstComp || sf.DisallowedHit {
 		return false
 	}

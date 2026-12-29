@@ -96,7 +96,7 @@ func verifiedInertXMLDocument(out ragel.RegionOutput, st *ragel.StreamStats, act
 	}
 
 	if st.HasDecoded && st.HTMLEntCount > 0 {
-		if mfDec, ok := out.EvalTagMarkupDoc(ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}, httpMarkupDocPlan); ok && (mfDec.HasDisallowedDoc || mfDec.HasEventAttr || mfDec.HasUnsafeAttrVal || mfDec.HasFlaggedTag) {
+		if mfDec, ok := httpMarkupDocPlan.EvalOn(out, ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}); ok && (mfDec.HasDisallowedDoc || mfDec.HasEventAttr || mfDec.HasUnsafeAttrVal || mfDec.HasFlaggedTag) {
 			return false
 		}
 	}
@@ -106,7 +106,7 @@ func verifiedInertXMLDocument(out ragel.RegionOutput, st *ragel.StreamStats, act
 	} else if st.HasDecoded && st.HTMLEntCount == 0 {
 		vs = ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}
 	}
-	mf, ok := out.EvalTagMarkupDoc(vs, httpMarkupDocPlan)
+	mf, ok := httpMarkupDocPlan.EvalOn(out, vs)
 	return ok && mf.BalancedXML
 }
 
@@ -195,14 +195,14 @@ func verifiedInertCodeConfigSnippet(out ragel.RegionOutput, st *ragel.StreamStat
 	} else if st.HasDecoded {
 		vs = ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 8192}
 	}
-	lf, ok := out.EvalLineDoc(vs, expressionEffectsTerms)
+	lf, ok := ragel.EvalLineDocOn(out, vs, expressionEffectsTerms)
 	hasJS := false
 	if ok && lf.PlainCodeJSExpr && rawWidth <= 512 {
 		if req, okR := out.MatchViewMask(vs, jsExprRequiredMask); okR && req[0] != 0 {
 			hasJS = true
 		}
 	}
-	lfCfg, okCfg := out.EvalLineDoc(vs, projectPathsTerms)
+	lfCfg, okCfg := ragel.EvalLineDocOn(out, vs, projectPathsTerms)
 	hasCfg := false
 	if okCfg && lfCfg.BalancedJSONObj && !lfCfg.HasForbidden && rawWidth >= 32 && rawWidth <= 4096 &&
 		(vs.Kind == ragel.ViewJSON || !maskHas(&st.RawByteMask, '\\')) {

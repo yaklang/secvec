@@ -148,7 +148,7 @@ func verifiedDeclarativeTemplate(out ragel.RegionOutput, st *ragel.StreamStats, 
 		}
 		vs = ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 16384}
 	}
-	tf, ok := out.EvalDelimTemplate(vs, httpTemplateDocPlan)
+	tf, ok := httpTemplateDocPlan.EvalOn(out, vs)
 	if !ok || tf.HasDisallowed {
 		return false
 	}

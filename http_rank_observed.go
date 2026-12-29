@@ -160,7 +160,7 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 	if (loc == LocBody || loc == LocQuery || loc == LocCookie) && st.BytesTotal <= 2 && !maskHas(&st.RawByteMask, '.') && !island {
 		return true
 	}
-	x, ok := out.Edges(wordEdges)
+	x, ok := wordEdges.EvalCommittedOn(out)
 	if !ok {
 		return false
 	}
@@ -229,7 +229,7 @@ func (w *HTTPRegionWorkspace) rankObserved(out ragel.RegionOutput, d *fieldProje
 		pending = &r.spectrum
 		pending.deferred = out.DeferredSketch()
 	}
-	out.EnsureSpectrum()
+	out.Ensure(ragel.EnsureSpectrumReq())
 	var risk float32
 	if choice != 0 {
 		r.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}

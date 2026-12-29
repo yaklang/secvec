@@ -22,7 +22,7 @@ func (x *fieldLayout) bind(o ragel.RegionOutput) {
 	if o.Length(ragel.TrackBase64) != 0 {
 		return
 	}
-	shape, ok := o.ShortLayout(fieldplan.ShortLayout())
+	shape, ok := fieldplan.ShortLayout().EvalOn(o)
 	if !ok {
 		return
 	}

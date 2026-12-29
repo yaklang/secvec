@@ -78,7 +78,7 @@ func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m 
 		Percent:        viewPctLitUTF8,
 		DecodeForm:     st.URLEncBytes > 0,
 	}
-	if sf, ok := out.EvalSplitTail(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 576}, &pathTailSpec); ok &&
+	if sf, ok := pathTailSpec.EvalOn(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 576}); ok &&
 		sf.HasShellSep && !sf.HasLeadingNewline && !sf.HasNUL && sf.TailWordExact && sf.TailWordBits != 0 {
 		tr := ragel.TrackRaw
 		if st.URLEncBytes > 0 {

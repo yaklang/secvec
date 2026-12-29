@@ -991,11 +991,11 @@ func (w *HTTPRegionWorkspace) windowRefocus(out ragel.RegionOutput) (relFrom, re
 	sum := &draft.summary
 	if !sum.inCodeFence && !st.HasFences && st.RawTrim.FirstByte == '<' {
 		if end := int(acts.Register(ragel.TrackRaw, e.regs.scriptEnd)); end > 0 && end < n {
-			if sr := out.EvalSpanRelation(ragel.TrackRaw, ragel.SpanRelationQuery{
+			if sr := (ragel.SpanRelationQuery{
 				Kind:     ragel.SpanRelScriptTail,
 				Offset:   end,
 				MaxWidth: defaultTargetSegmentBytes,
-			}); sr.Matched && sr.End > 0 && sr.End < n {
+			}).EvalOn(out, ragel.TrackRaw); sr.Matched && sr.End > 0 && sr.End < n {
 				relFrom, relTo, minWidth, tighten, ok = 0, sr.End, 1, false, true
 			}
 		}

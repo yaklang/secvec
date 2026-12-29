@@ -65,8 +65,7 @@ func TestBehaviorExecViews(t *testing.T) {
 	for i, text := range texts {
 		raw := []byte(text)
 		if err = rs.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
-			var snap ragel.StreamStats
-			st := out.Statistics().Read(&snap)
+			st := out.BorrowStats()
 			acts := out.Actions()
 			rawHTTP := acts.Flag(ragel.TrackRaw, f.httpExecutable)
 			decHTTP := acts.Flag(ragel.TrackDecoded, f.httpExecutable)

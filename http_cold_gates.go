@@ -2,7 +2,12 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // Pure single-pass C99 passive cold-proof gate bits (packed into the same
 // 64-bit passive flag word as fieldLexMask & httpScalarProofMask via ObserveMasks).
@@ -93,7 +98,7 @@ var fieldColdGateMask = func() *ragel.LiteralMask {
 }()
 
 func outColdGateBits(out ragel.RegionOutput, tr ragel.TrackKind) (uint64, bool) {
-	m, ok := out.ObservedMask(tr, fieldColdGateMask)
+	m, ok := out.Literals(tr).Mask(fieldColdGateMask)
 	if !ok {
 		return 0, false
 	}
@@ -101,7 +106,7 @@ func outColdGateBits(out ragel.RegionOutput, tr ragel.TrackKind) (uint64, bool) 
 }
 
 func outScalarProofBits(out ragel.RegionOutput, tr ragel.TrackKind) (uint64, bool) {
-	m, ok := out.ObservedMask(tr, httpScalarProofMask)
+	m, ok := out.Literals(tr).Mask(httpScalarProofMask)
 	if !ok {
 		return 0, false
 	}
@@ -218,11 +223,65 @@ var (
 )
 
 func outWireGateBits(out ragel.RegionOutput, tr ragel.TrackKind) (uint64, bool) {
-	m, ok := out.ObservedMask(tr, fieldWireGateMask)
+	m, ok := out.Literals(tr).Mask(fieldWireGateMask)
 	if !ok {
 		return 0, false
 	}
 	return m[0], true
+}
+
+// scalarFoldAllowedLeadMask3 is the exact bitmask of UTF-8 lead bytes [0xc0..0xff]
+// that have at least one mapped codepoint in scalarFoldPlan. Any input containing
+// a byte >= 0xc0 outside this mask (e.g. CJK Han 0xe4..0xe9 or Latin-1 0xc3) is
+// mathematically guaranteed to fail scalarFoldPlan.Apply with Invalid.
+var scalarFoldAllowedLeadMask3 = compileScalarFoldLeadMask()
+
+func compileScalarFoldLeadMask() uint64 {
+	var m uint64
+	mark := func(r rune) {
+		var buf [4]byte
+		if n := utf8.EncodeRune(buf[:], r); n >= 2 && buf[0] >= 0xc0 {
+			m |= uint64(1) << (buf[0] - 192)
+		}
+	}
+	markRange := func(lo, hi rune) {
+		for r := lo; r <= hi; r++ {
+			mark(r)
+		}
+	}
+	markRange(0x80, 0x9f)
+	mark(0xad)
+	mark(0x180e)
+	markRange(0x300, 0x36f)
+	markRange(0x200b, 0x200f)
+	markRange(0x202a, 0x202e)
+	markRange(0x2060, 0x2069)
+	mark(0xfe0f)
+	mark(0xfeff)
+	mark(0xe0001)
+	markRange(0x1d400, 0x1d6a3)
+	markRange(0x1d7ce, 0x1d7ff)
+	for _, r := range "ΑαАаСсΕЕеΙιІіİıKΜМΝνΟОοоΡРрЅѕſΤТΧХх⁄∕。｡․" {
+		mark(r)
+	}
+	for _, s := range unicode.White_Space.R16 {
+		for r := rune(s.Lo); r <= rune(s.Hi); r += rune(s.Stride) {
+			if r >= utf8.RuneSelf {
+				mark(r)
+			}
+		}
+	}
+	for _, s := range unicode.White_Space.R32 {
+		for r := rune(s.Lo); r <= rune(s.Hi); r += rune(s.Stride) {
+			if r >= utf8.RuneSelf {
+				mark(r)
+			}
+		}
+	}
+	markRange(0xff01, 0xff5e)
+	markRange(0xfe50, 0xfe6b)
+	markRange(0xfb00, 0xfb06)
+	return m
 }
 
 // Conservative container eligibility gate matching ragel/wire_format.go.
@@ -505,7 +564,8 @@ func evalColdScalarProof(out ragel.RegionOutput, tr ragel.TrackKind, isForm, isJ
 	}
 	allowB64 := isPath || pureB64 || (maskHas(mask, '{') && maskHas(mask, '"')) || (maskHas(mask, '%') && maskLetter(mask, 'd'))
 	b64JSON := maskHas(mask, '{') && maskHas(mask, '"') && viewLen >= 16 && (tr != ragel.TrackRaw || st == nil || st.QuotesDouble >= 2)
-	needB64 := allowB64 && viewLen >= 8 && viewLen <= 6144 && (pureB64 || b64JSON || (isPath && maskHas(mask, '"')))
+	b64Quoted := allowB64 && maskHas(mask, '"') && viewLen >= 12 && viewLen <= 6144
+	needB64 := allowB64 && viewLen >= 8 && viewLen <= 6144 && (pureB64 || b64JSON || b64Quoted)
 	needPaddedTail := false
 	if viewLen >= 256 && baseOK && viewLen <= 24576 {
 		const identM0 = (uint64(0x3ff) << '0') | (1 << '-')
@@ -544,14 +604,15 @@ func evalColdScalarProof(out ragel.RegionOutput, tr ragel.TrackKind, isForm, isJ
 		}
 	}
 	// The scalar decoder bounds folding to 2 KiB and escape processing
-	// to 8 KiB. Padded tails and oversized head/tail scans are independent.
-	// Even if the top-level fold is too large, a percent layer may
-	// shrink it, or a quoted subvalue may still be base64-decodable.
-	needFold := (viewLen <= 2048 || viewLen <= 8192 && (maskHas(mask, '%') || allowB64) || st == nil) &&
-		(mask[2]|mask[3] != 0 || mask[0]&(1<<'\r'|1<<'\b') != 0)
-	// Preserve backslash trigger within the 8 KiB escape/base64 bound so
-	// independent quoted-token Base64 peeling in EvalScalarView stays identical.
-	needEscape := (viewLen <= 8192 || st == nil) && (needPct || maskHas(mask, '\\') || hasNUL)
+	// to 8 KiB. Any UTF-8 lead byte outside scalarFoldAllowedLeadMask3
+	// (e.g., CJK Han 0xe4..0xe9 or Latin-1 0xc3) or lone continuation
+	// bytes without a lead byte always fail scalarFoldPlan.Apply.
+	topFoldHigh := (mask[2]|mask[3] != 0) && mask[3] != 0 && (mask[3]&^scalarFoldAllowedLeadMask3 == 0)
+	needFold := (viewLen <= 2048 || st == nil) && (topFoldHigh || mask[0]&(1<<'\r'|1<<'\b') != 0)
+	// requestHexPlan only decodes \xHH, \XHH, \uHHHH, \UHHHH (ByteOnly + KeepUnknown).
+	hasHexDigit := mask[0]&(0x3ff<<'0') != 0 || mask[1]&((uint64(0x3f)<<('A'-64))|(uint64(0x3f)<<('a'-64))) != 0
+	needHexEsc := maskHas(mask, '\\') && (maskLetter(mask, 'x') || maskLetter(mask, 'u')) && hasHexDigit
+	needEscape := (viewLen <= 8192 || st == nil) && (needPct || needHexEsc || hasNUL)
 	needPeel := !baseOK || viewLen > 24576 || needPaddedTail || needFold || needEscape || needB64
 	var sf ragel.ScalarViewFacts
 	if needPeel {
@@ -750,15 +811,54 @@ func possibleStructuredJSON(out ragel.RegionOutput, tr ragel.TrackKind, mask *[4
 		raw := &st.RawTrim
 		return raw.TrimLen == 0 || raw.FirstByte == '\\' || raw.FirstByte == '{' || raw.FirstByte == '[' || raw.FirstByte == 0xef
 	}
+	n := out.Length(tr)
+	if n < 2 || n > maxProofBytes {
+		return false
+	}
 	switch trim.FirstByte {
 	case 0xef:
-		return true
+		// Fullwidth `｛` (0xef 0xbd 0x9b) folding requires len in [6, 2048].
+		return n >= 6 && n <= 2048 && maskHas(mask, 0xbd) && maskHas(mask, 0x9b)
 	case '[':
-		return out.Length(tr) > 4 && (maskHas(mask, '{') || maskHas(mask, ':') || maskHas(mask, ',') ||
-			(tr == ragel.TrackRaw && st.RawMaxBracketNest >= 8) ||
-			(tr == ragel.TrackDecoded && st.NormSymbols >= 24))
+		if n <= 4 {
+			return false
+		}
+		if maskHas(mask, '{') {
+			return true
+		}
+		// Without '{', only depth>=24 or ["key",-int]/[["key",n1],["key",n2]] tuples can hit.
+		if (tr == ragel.TrackRaw && (st.RawMaxBracketNest >= 23 || st.Freq['['] >= 23)) ||
+			(tr == ragel.TrackDecoded && st.NormSymbols >= 24) {
+			return true
+		}
+		if !maskHas(mask, '"') {
+			return false
+		}
+		if maskHas(mask, '\\') {
+			return true
+		}
+		if mask[0]&(0x3ff<<'0') == 0 {
+			return false
+		}
+		if maskHas(mask, '-') {
+			return true
+		}
+		return tr != ragel.TrackRaw || st.Freq['['] == 0 || st.Freq['['] >= 3
 	case '{':
-		return maskHas(mask, ':') && maskHas(mask, '"') || out.Width() >= 24
+		if maskHas(mask, '"') {
+			return maskHas(mask, ':') || n >= 24
+		}
+		// Without '"', no object keys, string values, or tuple keys exist; only depth>=24 can fire.
+		if n < 24 {
+			return false
+		}
+		if tr == ragel.TrackRaw {
+			if st.Freq['{'] > 0 {
+				return int(st.Freq['{'])+int(st.Freq['[']) >= 23
+			}
+			return st.RawMaxBracketNest >= 12
+		}
+		return st.NormSymbols >= 23
 	}
 	return false
 }
@@ -797,7 +897,7 @@ func possibleWireFactory(out ragel.RegionOutput, tr ragel.TrackKind, n int) bool
 	if cg, ok := outColdGateBits(out, tr); !ok || cg&(1<<cgBitFactoryTail) != 0 {
 		return true
 	}
-	lex, ok := out.ObservedMask(tr, fieldLexMask)
+	lex, ok := out.Literals(tr).Mask(fieldLexMask)
 	return !ok || lex[0]&(1<<lexObjTmplDanger) != 0
 }
 
@@ -813,7 +913,7 @@ func possibleWireExpression(out ragel.RegionOutput, tr ragel.TrackKind, n int, m
 	if !maskHas(m, ':') && !maskHas(m, '.') {
 		return false
 	}
-	lex, ok := out.ObservedMask(tr, fieldLexMask)
+	lex, ok := out.Literals(tr).Mask(fieldLexMask)
 	return !ok || lex[0]&(1<<lexScalarTmplDanger) != 0
 }
 
@@ -871,8 +971,21 @@ func possibleRecordForm(st *ragel.StreamStats, decoded bool) bool {
 // that can report a result independently of those final bytes.
 func possibleColdPath(out ragel.RegionOutput, tr ragel.TrackKind, st *ragel.StreamStats, mask *[4]uint64, trim *ragel.TrackTrimStats) bool {
 	if possiblePathSubExpr(mask, trim) || mask[2]|mask[3] != 0 ||
-		mask[0]&(0xffffffff|1<<'"'|1<<'\'') != 0 || maskHas(mask, '\\') ||
-		trim.TrailWS != 0 || trim.LastByte == '.' {
+		mask[0]&(0xffffffff&^(1<<'\t')|1<<'\'') != 0 || maskHas(mask, '\\') {
+		return true
+	}
+	// EvalPathName exits early on `"` after Steps 3/4/6 unless outer-quoted (`"a.ext"`),
+	// attribute-split (`";filename=`), tab-padded dot, or percent-encoded tokens exist.
+	// Compact JSON objects (`{"ver":"1.2"}`) hit the early exit and return zero facts.
+	if maskHas(mask, '"') {
+		if (trim.LeadWS == 0 && trim.TrailWS == 0 && trim.FirstByte == '"' && trim.LastByte == '"') ||
+			(maskHas(mask, ';') && maskHas(mask, '=')) ||
+			maskHas(mask, '\t') || maskHas(mask, '%') {
+			return true
+		}
+		return false
+	}
+	if maskHas(mask, '\t') || trim.TrailWS != 0 || trim.LastByte == '.' {
 		return true
 	}
 	multi := tr != ragel.TrackRaw || st.Freq['.'] >= 2

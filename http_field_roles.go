@@ -299,7 +299,7 @@ func (w *HTTPRegionWorkspace) populatePostScanRoleMeta(i int, out ragel.RegionOu
 		}
 	case LocHeader:
 		if !fm.truncated && !fm.broken && !fm.conflict {
-			role := out.FieldRole()
+			role := out.Meta().FieldRole
 			slot := resolveStaticHeaderSlot(f.name, fm)
 			cleanHdr, cleanETag, chShort := outIsCleanHeaderRole(out, st, acts, role, slot)
 			if cleanHdr {
@@ -346,17 +346,17 @@ func (w *HTTPRegionWorkspace) populatePostScanRoleMeta(i int, out ragel.RegionOu
 		}
 	case LocBody:
 		if fm.container == httpOpaque && !fm.truncated && !fm.broken && !out.ZeroDecisionEffects() && maskHas(rm, '.') {
-			if lf, ok := out.EvalLineDoc(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 16384}, nil); ok && (lf.PlainKVRecord || lf.PlainCSV) {
+			if lf, ok := ragel.EvalLineDocOn(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 16384}, nil); ok && (lf.PlainKVRecord || lf.PlainCSV) {
 				fm.preCleanFlags |= preCleanJavaLogMention
 			}
 		}
-		if out.FieldRole() == roleMultipartFilename {
+		if out.Meta().FieldRole == roleMultipartFilename {
 			fm.preCleanFlags |= preCleanFilenameChecked
 			checkFN := func(vs ragel.ViewSpec, fromPct bool) {
 				if fm.preFilenameBeh != 0 {
 					return
 				}
-				if ff, ok := out.EvalPathName(vs, httpPathNameSpec); ok {
+				if ff, ok := httpPathNameSpec.EvalOn(out, vs); ok {
 					if ff.HasSubExpr && ff.SubExprWordBits != 0 {
 						fm.preCleanFlags |= preCleanFilenameLaunch
 					}

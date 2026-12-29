@@ -272,10 +272,10 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, out ragel.RegionOu
 			(f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
 			meta.component == httpValueOnly && !meta.truncated && !meta.conflict && !meta.broken && !meta.overflow &&
 			!meta.filename && !st.HasFences && linkRole(unsafeStrBytes(f.name)) &&
-			out.EvalSpanRelation(tr, ragel.SpanRelationQuery{
+			(ragel.SpanRelationQuery{
 				Kind:   ragel.SpanRelLinkCallEnd,
 				ChainA: w.engine.ids.xssPseudoProto,
-			}).Matched {
+			}).EvalOn(out, tr).Matched {
 			kind = HTTPBehaviorActiveMarkup
 		}
 		if observed != 0 && kind != observed {
@@ -573,7 +573,7 @@ func (w *HTTPRegionWorkspace) inspectObfuscatedParamOutput(index int, out ragel.
 			if v[DimReconScannerSignal] >= 0.70 {
 				return HTTPBehaviorSystemPath
 			}
-			if sm, ok := out.ObservedMask(tr, scannerUserAgents.LiteralMask); ok && (sm[0]|sm[1]) != 0 {
+			if sm, ok := out.Literals(tr).Mask(scannerUserAgents.LiteralMask); ok && (sm[0]|sm[1]) != 0 {
 				return HTTPBehaviorSystemPath
 			}
 			if meta.preCleanFlags&preCleanHeaderUserAgent == 0 {
@@ -897,7 +897,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 				} else if maskHas(rawMask, '.') && (st.Freq['.'] >= 2 || st.RawTrim.LastByte == '.') &&
 					(meta.filename || st.RawTrim.LastByte == '.' || st.RawTrim.TrailWS != 0 ||
 						outTailEdgeBits(out, ragel.TrackRaw)&(tailEdgeExec|tailEdgeUploadTail) != 0) {
-					if ff, ok := out.EvalPathName(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 512}, httpPathNameSpec); ok && isUploadFilenameAttack(ff, meta.filename) {
+					if ff, ok := httpPathNameSpec.EvalOn(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 512}); ok && isUploadFilenameAttack(ff, meta.filename) {
 						beh, tr = HTTPBehaviorFileUpload, ragel.TrackRaw
 					}
 				}
@@ -1245,7 +1245,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 		rawVS := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
 		cgRaw, cgOK := outColdGateBits(out, ragel.TrackRaw)
 		if !cgOK || cgRaw&(1<<cgBitConfigDir) != 0 {
-			if df, ok := out.EvalDeclBlock(rawVS, httpConfigDirectiveSpec); ok && df.MatchedPairBits != 0 {
+			if df, ok := httpConfigDirectiveSpec.EvalOn(out, rawVS); ok && df.MatchedPairBits != 0 {
 				if excl, okE := out.MatchViewMask(rawVS, httpRuleDocExcludeMask); !okE || (excl[0]|excl[1]) == 0 {
 					return HTTPBehaviorFileUpload, ragel.TrackRaw
 				}
@@ -1268,7 +1268,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 				}
 				if width >= 14 && width <= maxProofBytes && maskHas(&st.RawByteMask, '\n') && maskHas(&st.RawByteMask, '/') &&
 					st.RawByteMask[0]&(1<<':'|1<<'='|1<<' ') != 0 {
-					if rf, okR := out.EvalRequestRecordView(rawVS, ragel.RequestLine, httpReqRecordEvalSpec); okR &&
+					if rf, okR := httpReqRecordEvalSpec.EvalOn(out, rawVS, ragel.RequestLine); okR &&
 						rf.Facts.First.Terminated && rf.TargetStartsRoot && !rf.Facts.InteriorCR && rf.ValidVersion {
 						switch {
 						case rf.HeaderCount > 0 && ((rf.HasChunkedTE && rf.HasContentLength) || (rf.HasDupCLConflict && w.frame.batch.stats.Incomplete) || rf.HasNegativeCL || (rf.HasChunkedTE && rf.Facts.Separated) || rf.HasSecondReqLine):
@@ -1289,7 +1289,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 		rawVS := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
 		cgRaw, cgOK := outColdGateBits(out, ragel.TrackRaw)
 		if !cgOK || cgRaw&(1<<cgBitArchive) != 0 {
-			if af, ok := out.EvalArchiveContainer(rawVS, httpArchiveContainerSpec); ok {
+			if af, ok := httpArchiveContainerSpec.EvalOn(out, rawVS); ok {
 				if (af.IsTarUstar && (af.TarTypeFlag == '1' || af.TarTypeFlag == '2') && af.TarLinkNonEmpty) ||
 					af.ZipOverlap || af.ZipCDHMismatch || af.ZipHasDotDotEntry ||
 					(af.MaskBits[0] != 0 && (af.MaskBits[1] != 0 || af.MaskBits[2] != 0)) {
@@ -1485,7 +1485,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			Percent:        viewPctFormUTF8,
 			DecodeForm:     true,
 		}
-		if sf, ok := out.EvalSplitTail(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 128}, &sp); ok &&
+		if sf, ok := sp.EvalOn(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 128}); ok &&
 			sf.HasShellSep && !sf.HasLeadingNewline && !sf.HasNUL && sf.TailWordExact && sf.TailWordBits != 0 {
 			beh, tr = HTTPBehaviorCommand, ragel.TrackDecoded
 		}
@@ -1649,11 +1649,11 @@ func (w *HTTPRegionWorkspace) fieldBehaviorOutput(out ragel.RegionOutput, st *ra
 		case questionElement:
 			if !st.HasFences {
 				if end := int(acts.Register(ragel.TrackRaw, e.regs.scriptEnd)); end > 0 && end <= width {
-					yes = out.EvalSpanRelation(tr, ragel.SpanRelationQuery{
+					yes = (ragel.SpanRelationQuery{
 						Kind:     ragel.SpanRelScriptTail,
 						Offset:   end,
 						MaxWidth: defaultTargetSegmentBytes,
-					}).Matched
+					}).EvalOn(out, tr).Matched
 				}
 			}
 		case questionComment:
@@ -1664,14 +1664,14 @@ func (w *HTTPRegionWorkspace) fieldBehaviorOutput(out ragel.RegionOutput, st *ra
 				outTailEdgeBits(out, tr)&tailEdgeScriptClose != 0
 		case questionComparison:
 			if mask[0]&(1<<'\''|1<<'"') != 0 && mask[0]&(1<<'=') != 0 {
-				yes = (acts.Chain(tr, e.ids.sqlQuoteTaut).Unfenced > 0 && out.EvalSpanRelation(tr, ragel.SpanRelationQuery{
+				yes = (acts.Chain(tr, e.ids.sqlQuoteTaut).Unfenced > 0 && (ragel.SpanRelationQuery{
 					Kind:   ragel.SpanRelDigitEqBound,
 					ChainA: e.ids.sqlQuoteTaut,
-				}).Matched) ||
-					(acts.Chain(tr, e.ids.sqlBareTaut).Unfenced > 0 && out.EvalSpanRelation(tr, ragel.SpanRelationQuery{
+				}).EvalOn(out, tr).Matched) ||
+					(acts.Chain(tr, e.ids.sqlBareTaut).Unfenced > 0 && (ragel.SpanRelationQuery{
 						Kind:   ragel.SpanRelDigitEqBound,
 						ChainA: e.ids.sqlBareTaut,
-					}).Matched)
+					}).EvalOn(out, tr).Matched)
 			}
 		case questionSQL:
 			yes = w.confirmSQLRelationOutput(out, acts, st, e, tr, loc, fieldName, meta)

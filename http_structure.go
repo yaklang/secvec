@@ -519,6 +519,6 @@ func verifiedCaption(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.A
 	if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) {
 		vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxNumericView}
 	}
-	cls, ok := out.ClassifyFoldedScript(vs, httpCaptionClassifier, maxNumericView)
+	cls, ok := httpCaptionClassifier.ClassifyFoldedScriptOn(out, vs, maxNumericView)
 	return ok && cls != 0
 }

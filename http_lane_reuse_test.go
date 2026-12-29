@@ -462,8 +462,7 @@ func TestCookieTelemetryFieldLifetime(t *testing.T) {
 			w.resetPostC99Cache(0)
 			w.views.fields[0] = httpFieldMeta{component: httpValueOnly}
 			if err := rs.BeginOptionsOutputs(0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
-				var snap ragel.StreamStats
-				st := out.Statistics().Read(&snap)
+				st := out.BorrowStats()
 				fn(out, st, out.Actions())
 			}); err != nil {
 				t.Fatal(err)

@@ -63,8 +63,7 @@ func withIslandTracks(t testing.TB, tc islandExample, raw []byte, opts ragel.Str
 	}
 	defer rs.Close()
 	if err = rs.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
-		var snap ragel.StreamStats
-		st := out.Statistics().Read(&snap)
+		st := out.BorrowStats()
 		if st.HasDecoded {
 			m.layers = 1
 		}

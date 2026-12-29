@@ -45,11 +45,11 @@ func behaviorBasis(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.Str
 			return HTTPBasisPredicate
 		}
 		if acts.Chain(tr, e.ids.sqlTimeBlind).Unfenced > 0 && acts.Chain(tr, e.ids.sqlTimeDirect).Unfenced > 0 &&
-			out.EvalSpanRelation(tr, ragel.SpanRelationQuery{
+			(ragel.SpanRelationQuery{
 				Kind:   ragel.SpanRelLinkedCall,
 				ChainA: e.ids.sqlTimeBlind,
 				ChainB: e.ids.sqlTimeDirect,
-			}).Matched {
+			}).EvalOn(out, tr).Matched {
 			return HTTPBasisLinkedCall
 		}
 	case HTTPBehaviorCommand:

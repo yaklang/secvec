@@ -43,7 +43,7 @@ func (w *HTTPRegionWorkspace) captureMarkupRegion(index int, out ragel.RegionOut
 		if isURL {
 			vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8, MaxBytes: 3 * maxProofBytes}
 		}
-		mf, ok := out.EvalTagMarkupDoc(vs, httpMarkupDocPlan)
+		mf, ok := httpMarkupDocPlan.EvalOn(out, vs)
 		if !ok || mf.ActiveRegionStart < 0 {
 			return
 		}

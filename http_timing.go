@@ -49,7 +49,7 @@ func timingCookie(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *
 	if acts.ChainWords(ragel.TrackRaw) != empty || acts.ChainWords(ragel.TrackDecoded) != empty {
 		return false
 	}
-	return out.EvalKVSchema(httpBoomerangKVPlan, originHash)
+	return httpBoomerangKVPlan.EvalOn(out, originHash)
 }
 
 // The two quotes account for six bytes each on the wire. Each remaining
