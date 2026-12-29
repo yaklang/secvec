@@ -58,3 +58,7 @@ func Payload(raw []byte) ragel.FieldFacts {
 	f, _ := stream.End()
 	return f
 }
+
+// RankedTextForms selects the only raw forms that can supply a committed
+// terminal projection to a ranked slot. Grammar evidence remains independent.
+const RankedTextForms = fieldplan.TextGroupPrefix | fieldplan.TextPhrase | fieldplan.TextPlusPhrase | fieldplan.TextEscapedPhrase

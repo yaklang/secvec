@@ -52,7 +52,11 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.regions.work.add("unmapped-container", LocCookie, len(raw))
 	}
 	projections := &pb.listProjection
-	if err := cur.Project(plans.CookieText(), base, projections, nil); err != nil {
+	components := plans.CookieText()
+	if pb.regions != nil {
+		components = plans.RankedCookieText()
+	}
+	if err := cur.Project(components, base, projections, nil); err != nil {
 		pb.stats.mark(HTTPFieldDecodeLimit)
 		return 0, false
 	}

@@ -51,9 +51,17 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 	}
 	var cur ragel.FormCursor
 	plan.ReadInto(raw, &cur)
-	components := plans.FormData()
+	var components ragel.FormComponents
 	if loc == LocQuery {
-		components = plans.Query()
+		if pb.regions != nil {
+			components = plans.RankedQuery()
+		} else {
+			components = plans.Query()
+		}
+	} else if pb.regions != nil {
+		components = plans.RankedFormData()
+	} else {
+		components = plans.FormData()
 	}
 	base, mapped := requestOffset(reqBase, raw)
 	if ragel.WorkEnabled && !mapped && pb.regions != nil && pb.regions.work != nil {

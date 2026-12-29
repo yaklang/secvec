@@ -2,8 +2,8 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/projector"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // The value must own exactly this physical slot. A pair, a dropped value,
@@ -41,7 +41,7 @@ func (b *httpParamBatch) saveField(i, start int, f *ragel.FieldFacts) {
 		m.spans = append(m.spans, framedWork{index: i, start: start, width: f.Raw.Bytes, loc: b.slots[i].loc})
 	}
 	forms := f.Raw.Terminal.Forms
-	if forms&(fieldplan.TextGroupPrefix|fieldplan.TextPhrase|fieldplan.TextPlusPhrase|fieldplan.TextEscapedPhrase) == 0 {
+	if forms&vecplan.RankedTextForms == 0 {
 		if ragel.WorkEnabled && b.regions.work != nil {
 			b.regions.work.add("form-rejected", b.slots[i].loc, f.Raw.Bytes)
 		}
