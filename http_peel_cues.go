@@ -378,7 +378,10 @@ var fieldClasses = vecplan.CompileFieldClasses(productForms, hintForms)
 var documentTerms = vecplan.Documents()
 
 func registerRegionLiterals(b *ragel.Builder) {
-	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, 3*maxHTMLExampleBytes); err != nil {
+	if err := b.ObserveReference(destinationSyntax); err != nil {
+		panic(err)
+	}
+	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, vecplan.FieldTransportLimit); err != nil {
 		panic(err)
 	}
 	if err := fieldClasses.Declare(b); err != nil {

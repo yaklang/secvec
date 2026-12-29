@@ -6,9 +6,10 @@ import (
 	"strings"
 
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
-var extensionForms = fieldplan.CompileWireForms(fieldplan.ExecExtensions, fieldplan.AlternateExtensions, fieldplan.PrimaryExtensions, fieldplan.TailExtensions, fieldplan.MediaExtensions, "(?i:phar)", "(?i:asp|aspx|ashx|asmx)", "(?i:exe|war|dll|bat|cmd|msi)", "(?i:htaccess|inc)", "(?i:jspx)", "(?i:jsp)")
+var extensionForms = vecplan.ExtensionForms()
 
 func extensionClasses(ext []byte) uint64 {
 	if len(ext) < 2 || len(ext) > 5 {

@@ -4,6 +4,9 @@ package vecplan
 
 import "github.com/yaklang/minirehs/ragel"
 
+// FieldTransportLimit is the maximum physical size of a transport spelling.
+const FieldTransportLimit = 49152
+
 // DocumentTerms selects the same passive dictionaries on the wire,
 // the normalized track and an escaped string. Only the role-specific
 // consumers decide what their presence or absence means.

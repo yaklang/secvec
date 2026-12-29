@@ -2,50 +2,25 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/fieldplan"
-)
-
-// The vocabulary, script ranges and evidence thresholds are policy.
-// Label boundaries, port syntax and ACE decoding belong to the host plan.
-const (
-	domainInterior = 1 << iota
-	domainPrefix
-	domainACE
-	domainServiceIO
-	domainIO
-	domainServiceME
-	domainME
-	domainPrivate
-	domainMetadata
-	domainGoog
+	"github.com/yaklang/secvec/vecplan"
 )
 
 const (
-	latinLabel = iota
-	greekOrCyrillicLabel
+	domainInterior       = vecplan.DomainInterior
+	domainPrefix         = vecplan.DomainPrefix
+	domainACE            = vecplan.DomainACE
+	domainServiceIO      = vecplan.DomainServiceIO
+	domainIO             = vecplan.DomainIO
+	domainServiceME      = vecplan.DomainServiceME
+	domainME             = vecplan.DomainME
+	domainPrivate        = vecplan.DomainPrivate
+	domainMetadata       = vecplan.DomainMetadata
+	domainGoog           = vecplan.DomainGoog
+	latinLabel           = vecplan.LatinLabel
+	greekOrCyrillicLabel = vecplan.GreekOrCyrillicLabel
 )
 
-var destinationHost = func() *ragel.HostPlan {
-	p, err := ragel.CompileHostPlan(ragel.HostSpec{
-		Labels: []string{
-			"(?i:com|net|org|edu|gov|example)",
-			"(?i:example-.+)",
-			"(?i:xn--..+)",
-			"(?i:nip|sslip|xip)", "(?i:io)",
-			"(?i:localtest|lvh|vcap)", "(?i:me)",
-			"(?i:localhost|local|internal)", "(?i:metadata)", "(?i:goog)",
-		},
-		Decoded: []ragel.HostRuneRange{
-			{Lo: 'a', Hi: 'z', Bit: latinLabel}, {Lo: 'A', Hi: 'Z', Bit: latinLabel},
-			{Lo: 0xc0, Hi: 0x24f, Bit: latinLabel}, {Lo: 0x1e00, Hi: 0x1eff, Bit: latinLabel},
-			{Lo: 0x370, Hi: 0x3ff, Bit: greekOrCyrillicLabel}, {Lo: 0x400, Hi: 0x52f, Bit: greekOrCyrillicLabel},
-		},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
+var destinationHost = vecplan.DestinationHost()
 
 func qualifiedHost(h *ragel.HostFacts) bool {
 	return h.Qualified && !h.Rooted && h.Colon < 0
@@ -76,50 +51,15 @@ func mixedIDN(h *ragel.HostFacts) bool {
 }
 
 const (
-	referenceWeb uint64 = 1 << iota
-	referenceCommand
-	referenceTransfer
-	referenceService
-	referenceSocket
-	referenceFile
+	referenceWeb      = vecplan.ReferenceWeb
+	referenceCommand  = vecplan.ReferenceCommand
+	referenceTransfer = vecplan.ReferenceTransfer
+	referenceService  = vecplan.ReferenceService
+	referenceSocket   = vecplan.ReferenceSocket
+	referenceFile     = vecplan.ReferenceFile
 )
 
-var destinationSyntax = func() *ragel.ReferencePlan {
-	query, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
-		{Bit: 0, Text: "#intent;"},
-		{Bit: 1, Text: "--"}, {Bit: 1, Text: "; "},
-	})
-	if err != nil {
-		panic(err)
-	}
-	p, err := ragel.CompileReferencePlan(ragel.ReferenceSpec{
-		Schemes: []string{
-			"(?i:https?)",
-			"(?i:dict|gopher)",
-			"(?i:ftp|sftp|tftp|smb)",
-			"(?i:ldaps?|rmi|netdoc|redis|mysql|postgresql|mongodb)",
-			"(?i:unix|http\\+unix)",
-			"(?i:file)",
-		},
-		Tolerant: referenceWeb, Host: destinationHost, Query: query, MaxSeparators: 12, MaxAuthority: 384,
-		Separators: "／＼∕⁄⧸",
-		Components: &ragel.ReferenceComponents{
-			Schemes: referenceWeb,
-			Terms: fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
-				{Text: ".."}, {Text: ";."}, {Text: "models:/"}, {Text: "artifact_uri="},
-			}),
-			Extension: extensionForms,
-			PercentBytes: [4]uint64{
-				1<<' ' | 1<<',' | 1<<':' | 1<<';' | 1<<'/' | 1<<'?' | 1<<'=' | 1<<'&' | 1<<'+',
-				1 << ('|' & 63),
-			},
-		},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
+var destinationSyntax = vecplan.DestinationSyntax()
 
 // Independently apply the destination role to one spelling's facts. A
 // recovered or truncated authority cannot validate a whole host.

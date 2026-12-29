@@ -309,6 +309,9 @@ func wireContainerPossible(n int, trim *ragel.TrackTrimStats, mask *[4]uint64, p
 }
 
 func pubHTTPStateFromRef(rv ragel.ReferenceViewFacts) uint8 {
+	return pubHTTPState(ragel.ReferencePoint{Facts: rv.Facts, HostIP: rv.HostIP})
+}
+func pubHTTPState(rv ragel.ReferencePoint) uint8 {
 	if rv.Facts.Status != 0 || rv.Facts.Dirty || rv.Facts.Relative || rv.Facts.Scheme&referenceWeb == 0 ||
 		rv.Facts.Count != 2 || rv.Facts.At >= 0 || rv.Facts.Gapped || rv.Facts.Upper || rv.Facts.Changed {
 		return 1 // not public HTTP
@@ -355,17 +358,19 @@ func (w *HTTPRegionWorkspace) isPublicHTTPOutput(index int, out ragel.RegionOutp
 	vs := ragel.ViewSpec{Kind: ragel.ViewRaw}
 	if tr == ragel.TrackDecoded {
 		if st.SingleLayerURL && !maskHas(&st.RawByteMask, '+') && (st.URLDecodedUpper || st.RawByteMask[1]&0x07fffffe != 0) {
-			vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctLitUTF8}
+			// The guard above proves there is no literal plus. The exact
+			// transport spelling is shared with the declared form view.
+			vs = ragel.ViewSpec{Kind: ragel.ViewPercent, Percent: viewPctFormUTF8}
 		} else {
 			vs.Kind = ragel.ViewDecoded
 		}
 	}
 	// The public-state projection consumes only the grammar and host IP.
 	// The delivery retains the grammar for a later destination projection.
-	rv, ok := out.RescanViews().EvalReferenceView(vs, destinationSyntax, ragel.ReferenceViewOptions{})
+	rv, ok := destinationSyntax.ViewProjection(out, vs)
 	var state uint8 = 1
 	if ok {
-		state = pubHTTPStateFromRef(rv)
+		state = pubHTTPState(rv)
 	}
 	if w.postCache.index == index && tr <= ragel.TrackDecoded {
 		w.postCache.pubHTTP[tr] = state

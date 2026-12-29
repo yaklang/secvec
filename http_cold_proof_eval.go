@@ -269,7 +269,7 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 			}
 		}
 		if allowSSRF && mayAuthDiff && abs&checkAuthority == 0 && obs.classical(n, trim, mask, abs) {
-			if auth, okA := out.RescanViews().EvalAuthorityDiff(tr, httpWireFormatPlan); okA && (auth.HasMultiAuthority || auth.HostIPScope != ragel.IPScopeNone) {
+			if auth, okA := httpWireFormatPlan.Authority(out, tr); okA && (auth.HasMultiAuthority || auth.HostIPScope != ragel.IPScopeNone) {
 				cm, hit, reinf := wireFormatToClassical(ragel.WireFormatFacts{Authority: auth}, key, true)
 				return cm, hit, reinf, true
 			}
@@ -286,13 +286,16 @@ func evalClassicalOutput(out ragel.RegionOutput, acts ragel.ActionFacts, tr rage
 		if tr == ragel.TrackRaw && phpCand && maskHas(mask, '\\') {
 			wf, wOK = out.RescanViews().EvalWireFormatView(ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: 16384}, httpWireFormatPlan, checkAuth)
 		} else {
-			wf, wOK = out.RescanViews().EvalWireFormat(tr, httpWireFormatPlan, checkAuth)
+			wf, wOK = out.RescanViews().EvalWireFormat(tr, httpWireFormatPlan, false)
+			if checkAuth && wOK {
+				wf.Authority, _ = httpWireFormatPlan.Authority(out, tr)
+			}
 		}
 		if !wOK {
 			return classicalInspectMatch{}, false, false, true
 		}
 	} else if checkAuth {
-		if auth, okA := out.RescanViews().EvalAuthorityDiff(tr, httpWireFormatPlan); okA {
+		if auth, okA := httpWireFormatPlan.Authority(out, tr); okA {
 			wf.Authority = auth
 		}
 	}
