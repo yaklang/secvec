@@ -73,7 +73,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		return 0
 	}
 	if k := pb.keyPlan; k != nil {
-		if err := projection.SubscribeValueKeys(vecplan.LexicalKeyPlan(), len(raw), k.sequenceFor(len(raw))); err != nil {
+		if err := projection.SubscribeLastComponentKeys(vecplan.LexicalKeyPlan(), len(raw), k.sequenceFor(len(raw))); err != nil {
 			pb.stats.mark(HTTPFieldDecodeLimit)
 			pb.pool.unavailable = true
 			return 0
@@ -204,9 +204,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		v := reqSliceString(reqBase, reqStr, value)
 		if over {
 			pb.addOverflow(loc, name, v, embed)
-			if hasValue {
-				pb.valueKeys(val, base+field.Equal+1, base+field.End, true)
-			}
+			pb.formKeys(key, val, &field, base, hasValue, true)
 			pb.current.formPlus = false
 		} else {
 			if hasValue && len(embed) > len(value) {
@@ -219,9 +217,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 			ordinal := len(pb.slots)
 			pb.addBytes(loc, name, v, embed)
-			if hasValue {
-				pb.valueKeys(val, base+field.Equal+1, base+field.End, false)
-			}
+			pb.formKeys(key, val, &field, base, hasValue, false)
 			if bound {
 				if plus && pb.views != nil {
 					pb.views.fields[ordinal].sameRawValue = false

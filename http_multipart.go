@@ -30,7 +30,7 @@ func (pb *httpParamBatch) partValue(name string, b []byte, legacyLimit int) {
 	if pb.regions == nil || !pb.regions.screen {
 		value = b[:min(len(b), legacyLimit)]
 	}
-	pb.addBytes(LocBody, name, pb.fieldString(value), b)
+	pb.addPrefixValue(LocBody, name, pb.fieldString(value), b)
 }
 
 func pageFile(name []byte, media partMedia) bool {

@@ -74,9 +74,9 @@ func (k *parameterKeys) commit(i int, o ragel.FlowOutput) bool {
 	return true
 }
 
-// Unbound values (for example, a prefix of a binary part) are independent
-// of the spelling used for embedding. Submit each exactly once before
-// scoring. Overflow promotion appends slots in wire order.
+// An unfolded header or a transformed whole spelling can require an
+// independent source. Prefixes, regular operands and framed components
+// are strictly committed above and cannot use this acquisition path.
 func (k *parameterKeys) complete(params []ParamSlot) {
 	for len(k.sources) < len(params) {
 		k.register(false)
@@ -153,6 +153,7 @@ type keyOrigin uint8
 const (
 	keyIndependent keyOrigin = iota
 	keyOnOperand
+	keyOnPrefix
 	keyCommitted
 	keyMissing
 )
@@ -166,4 +167,44 @@ func keySource(whole bool) keyOrigin {
 func (k *parameterKeys) sequenceFor(n int) *ragel.GramSequence {
 	k.large = k.large || n > 32768
 	return &k.sequence
+}
+
+// The exposed value is an exact leading interval. Other subscribers
+// still need every byte of the operand.
+func (b *httpParamBatch) addPrefixValue(loc ParamLocation, name, exposed string, src []byte) {
+	b.addBytes(loc, name, exposed, src)
+	if k := b.keyPlan; k != nil && len(exposed) > 0 {
+		k.sources[len(k.sources)-1] = keyOnPrefix
+	}
+}
+
+func (b *httpParamBatch) addWholeOverflow(loc ParamLocation, name, value string, src []byte) {
+	b.addOverflow(loc, name, value, src)
+	if k := b.keyPlan; k != nil {
+		k.delayedSource[len(k.delayedSource)-1] = keyOnOperand
+	}
+}
+
+// Bare keys are their own raw component. A spelling with an assignment
+// separator interpreted as padding is the whole input instead. If the
+// operand applies a substitution it has a different lexical spelling.
+func (b *httpParamBatch) formKeys(key, val *ragel.FieldFacts, pair *ragel.FormPair, base int, assigned, over bool) {
+	if b.keyPlan == nil {
+		return
+	}
+	if assigned {
+		b.valueKeys(val, base+pair.Equal+1, base+pair.End, over)
+		return
+	}
+	if pair.Equal < 0 {
+		b.valueKeys(key, base+pair.Start, base+pair.End, over)
+		return
+	}
+	if !b.current.formPlus {
+		sources := b.keyPlan.sources
+		if over {
+			sources = b.keyPlan.delayedSource
+		}
+		sources[len(sources)-1] = keyOnOperand
+	}
 }

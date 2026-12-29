@@ -471,7 +471,7 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 		if (flag & 0x80) != 0 {
 			// Trailer frame (HTTP-like key: value lines)
 			if bytes.IndexAny(frame, "<>'\"`${}();|\\") >= 0 && added < limit {
-				pb.addBytes(LocBody, "grpc_trailer", pb.fieldString(frame[:minInt(len(frame), 256)]), frame)
+				pb.addPrefixValue(LocBody, "grpc_trailer", pb.fieldString(frame[:minInt(len(frame), 256)]), frame)
 				added++
 			}
 			continue
@@ -573,7 +573,7 @@ func extractProtobufStrings2x(b []byte, depth int, pb *httpParamBatch, limit int
 			if isPrintableUTF8Payload(seg) {
 				name := "grpc." + strconv.Itoa(fieldNum)
 				pb.current.rpcField = true
-				pb.addBytes(LocBody, name, pb.fieldString(seg[:minInt(len(seg), 512)]), seg)
+				pb.addPrefixValue(LocBody, name, pb.fieldString(seg[:minInt(len(seg), 512)]), seg)
 				pb.current.rpcField = false
 				added++
 			} else if depth < 3 && len(seg) >= 3 {
@@ -600,7 +600,7 @@ func extractProtobufStrings2x(b []byte, depth int, pb *httpParamBatch, limit int
 		} else if start >= 0 {
 			if i-start >= 4 {
 				seg := b[start:i]
-				pb.addBytes(LocBody, "grpc_span", pb.fieldString(seg[:minInt(len(seg), 512)]), seg)
+				pb.addPrefixValue(LocBody, "grpc_span", pb.fieldString(seg[:minInt(len(seg), 512)]), seg)
 				added++
 			}
 			start = -1

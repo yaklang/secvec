@@ -113,8 +113,13 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 	c := s.column
 	c.ready, c.hasSelection, c.relate = false, false, b.views != nil
 	c.keys = nil
-	if b.keyPlan != nil && i < len(b.keyPlan.sources) && b.keyPlan.sources[i] == keyOnOperand {
-		c.keys, c.index = b.keyPlan, i
+	if k := b.keyPlan; k != nil && i < len(k.sources) {
+		switch k.sources[i] {
+		case keyOnOperand:
+			c.keys, c.index, c.keyWidth = k, i, len(b.rawSlices[i])
+		case keyOnPrefix:
+			c.keys, c.index, c.keyWidth = k, i, len(b.slots[i].value)
+		}
 	}
 	err := c.read(b.rawSlices[i])
 	c.keys = nil
@@ -141,10 +146,11 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 }
 
 type parameterColumn struct {
-	keys   *parameterKeys
-	index  int
-	fold   payloadFold
-	cursor ragel.FlowCursor
+	keyWidth int
+	keys     *parameterKeys
+	index    int
+	fold     payloadFold
+	cursor   ragel.FlowCursor
 	parameterResult
 }
 type parameterResult struct {
@@ -165,7 +171,11 @@ func (c *parameterColumn) read(raw []byte) error {
 	if err = c.cursor.Reset(plan, plans.FlowPayload, 0, c); err != nil {
 		return err
 	}
-	if c.keys != nil || len(raw) > vecplan.DocumentViewLimit {
+	if c.keys != nil && c.keyWidth != len(raw) {
+		if err = c.cursor.ExpectOrderedPrefix(len(raw), c.keyWidth); err != nil {
+			return err
+		}
+	} else if c.keys != nil || len(raw) > vecplan.DocumentViewLimit {
 		if err = c.cursor.ExpectSingleField(len(raw)); err != nil {
 			return err
 		}

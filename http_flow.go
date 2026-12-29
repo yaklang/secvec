@@ -829,7 +829,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.current.headerRef, pBatch.current.reqHeaderID = saved, savedID
 					hdrParamCount++
 				} else if pBatch.reserveOverflow(LocHeader, len("origin")+len(origin), origin) {
-					pBatch.addOverflow(LocHeader, "origin", reqSliceString(rawReq, reqStr, origin), origin)
+					pBatch.addWholeOverflow(LocHeader, "origin", reqSliceString(rawReq, reqStr, origin), origin)
 				}
 			}
 			origin, originHost, originRef = nil, nil, 0
@@ -845,7 +845,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.current.reqHeaderID = savedID
 				hdrParamCount++
 			} else if pBatch.reserveOverflow(LocHeader, len(name)+len(valBytes), valBytes) {
-				pBatch.addOverflow(LocHeader, name, reqSliceString(rawReq, reqStr, valBytes), valBytes)
+				pBatch.addWholeOverflow(LocHeader, name, reqSliceString(rawReq, reqStr, valBytes), valBytes)
 			}
 		}
 
@@ -2156,7 +2156,7 @@ func normalizePathPrefix(rawPath, reqBase []byte, reqStr string, tplBuf []byte, 
 		if pb.regions != nil || len(pb.slots) < 48 {
 			pb.addWholeValue(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
 		} else if pb.reserveOverflow(LocPath, len(val), val) {
-			pb.addOverflow(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
+			pb.addWholeOverflow(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
 		}
 	}
 	var v ragel.PathSegment
@@ -2580,7 +2580,7 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			}
 		}
 	} else {
-		pb.addBytes(LocBody, "_body", reqSliceString(reqBase, reqStr, body[:minInt(len(body), 512)]), body)
+		pb.addPrefixValue(LocBody, "_body", reqSliceString(reqBase, reqStr, body[:minInt(len(body), 512)]), body)
 	}
 	pb.current.markdown, pb.current.plainText = false, false
 	extraXML := 0
@@ -3033,7 +3033,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					} else {
 						raw := []byte(keyExpr)
 						if pb.reserveOverflow(LocBody, len(keyStr)+len(keyExpr), raw) {
-							pb.addOverflow(LocBody, keyStr, keyExpr, raw)
+							pb.addWholeOverflow(LocBody, keyStr, keyExpr, raw)
 						}
 					}
 				}
@@ -3110,7 +3110,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						count += gqlAdded
 					}
 				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(strBytes), strBytes) {
-					pb.addOverflow(LocBody, resolveLastKey("json_item"), reqSliceString(reqBase, reqStr, strBytes), strBytes)
+					pb.addWholeOverflow(LocBody, resolveLastKey("json_item"), reqSliceString(reqBase, reqStr, strBytes), strBytes)
 				}
 			}
 		case ragel.JSONScalarValue:
@@ -3168,7 +3168,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.businessScalar = 0
 					added++
 				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(litBytes), litBytes) {
-					pb.addOverflow(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
+					pb.addWholeOverflow(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
 				}
 			}
 
@@ -3238,7 +3238,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		}
 		if jp.family != "" {
 			if len(pb.slots) <= slotStart {
-				pb.addBytes(LocBody, "_json", pb.fieldString(b[:minInt(len(b), 512)]), b)
+				pb.addPrefixValue(LocBody, "_json", pb.fieldString(b[:minInt(len(b), 512)]), b)
 			}
 			if slotStart < len(pb.slots) {
 				pb.regions.members = memberObservation{proof: jp, slot: slotStart}

@@ -1,7 +1,5 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
-
 import (
 	"bytes"
 	"fmt"
@@ -10,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -31,6 +30,9 @@ func TestHTTPSubscribedParameterKeys(t *testing.T) {
 			subscribed.complete(f.Params)
 			if !reflect.DeepEqual(f, want) {
 				t.Fatal("subscribing to lexical keys changed the public dissection")
+			}
+			if subscribed.separate != 0 {
+				t.Fatalf("unbound subscriptions %d", subscribed.separate)
 			}
 			if subscribed.failed != 0 || (id == 0 || id == 1 || id == 3) && subscribed.framed == 0 {
 				t.Fatalf("framed=%d failed=%d", subscribed.framed, subscribed.failed)
@@ -84,5 +86,47 @@ func TestHTTPSubscribedMissingSource(t *testing.T) {
 	k.complete(rows)
 	if k.failed != 1 || k.separate != 0 || k.sources[0] != keyMissing || k.columns.rows[0] != nil || !unavailablePayload(rows[0].Vec2x[:]) {
 		t.Fatal("failed subscription was reconstructed from source bytes")
+	}
+}
+
+func TestHTTPSubscribedKeysBeforeOverflowAndPrefix(t *testing.T) {
+	var b httpParamBatch
+	var k parameterKeys
+	b.keyPlan = &k
+	b.init()
+	content := []byte(strings.Repeat("A mixed field\r\n", 90))
+	b.addPrefixValue(LocBody, "preview", string(content[:93]), content)
+	for i := 0; i < 8; i++ {
+		v := fmt.Sprintf("id-sample-%d", i)
+		b.addWholeOverflow(LocBody, "values", v, []byte(v))
+	}
+	b.prepareOverflow()
+	var op parameterColumns
+	vec := op.submit(&b, nil)
+	b.finishOverflow(vec)
+	if len(b.slots) != 1+httpOverflowKeep || k.shared != 9 {
+		t.Fatalf("survivors %d shared %d", len(b.slots), k.shared)
+	}
+	if vec[0] != EmbedPayload2x(content) {
+		t.Fatal("prefix subscription shortened the main coordinate vector")
+	}
+	values := make([]ParamSlot, len(b.slots))
+	for i, s := range b.slots {
+		values[i].Value = s.value
+	}
+	// A second read at score time would observe unrelated data.
+	clear(content)
+	for i := range values {
+		got := k.columns.rows[i]
+		var ref vecplan.LexicalKeys
+		ref.Collect([]byte(values[i].Value))
+		if !slices.Equal(got, ref.Index[:ref.Count]) {
+			t.Fatalf("slot %d before scoring", i)
+		}
+		values[i].Value = "different spelling"
+	}
+	k.complete(values)
+	if k.separate+k.failed != 0 {
+		t.Fatalf("late reader %d or failed key %d", k.separate, k.failed)
 	}
 }
