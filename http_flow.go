@@ -27,6 +27,8 @@ type httpParamBatch struct {
 	identifiers       []httpIdentifier
 	jsonTypes         []int
 	jsonCursor        jsonWireCursor
+	jsonBatchBuf      ragel.JSONBatchBuf
+	formBatchBuf      ragel.FormBatchBuf
 	// An optional region consumer takes the framed spans before legacy
 	// overflow selection and pooling. Its own budgets apply across locations.
 	regions             *httpRegionBudget
@@ -461,21 +463,6 @@ func (s *httpTokenSketch) finish(dst []float32) {
 			dst[i] = 0
 		}
 	}
-}
-
-// reqSliceString returns a zero-alloc substring of baseStr when sub is backed by base
-// (enabled only when len(base) <= 4096 so large bodies are never pinned in memory).
-func reqSliceString(base []byte, baseStr string, sub []byte) string {
-	if len(sub) == 0 {
-		return ""
-	}
-	if len(baseStr) == len(base) {
-		off := cap(base) - cap(sub)
-		if off >= 0 && off+len(sub) <= len(base) && &base[off] == &sub[0] {
-			return baseStr[off : off+len(sub)]
-		}
-	}
-	return string(sub)
 }
 
 func trimASCIISpaceBytes(b []byte) []byte {
@@ -2647,6 +2634,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	chat := jsonMessages{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict}
 
 	cursor := &pb.jsonCursor
+	cursor.UseBatchBuf(&pb.jsonBatchBuf)
 	plan := jsonBodyPlan(pb.regions, records)
 	plan.ReadInto(b, outer.parent, cursor)
 	cursor.ProbeContainers = strict

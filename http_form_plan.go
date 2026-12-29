@@ -58,7 +58,11 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			plan = screenAssignmentFields
 		}
 	}
-	cur := plan.Read(raw)
+	var cur ragel.FormCursor
+	if len(raw) >= 256 {
+		cur.UseBatchBuf(&pb.formBatchBuf)
+	}
+	plan.ReadInto(raw, &cur)
 	var field ragel.FormPair
 	var keyIndex ragel.FormIndex
 	var path *ragel.FormIndex
@@ -216,4 +220,19 @@ func findCrossLocationQueryFormConflict(pb *httpParamBatch) int {
 		pb.stats.mark(HTTPFieldLimit)
 	}
 	return at + 1
+}
+
+// reqSliceString returns a zero-alloc substring of baseStr when sub is backed by base
+// (enabled only when len(base) <= 4096 so large bodies are never pinned in memory).
+func reqSliceString(base []byte, baseStr string, sub []byte) string {
+	if len(sub) == 0 {
+		return ""
+	}
+	if len(baseStr) == len(base) {
+		off := cap(base) - cap(sub)
+		if off >= 0 && off+len(sub) <= len(base) && &base[off] == &sub[0] {
+			return baseStr[off : off+len(sub)]
+		}
+	}
+	return string(sub)
 }
