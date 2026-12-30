@@ -29,24 +29,42 @@ func PayloadResult(f *ragel.FieldFacts, a ragel.FlowActions, values [128]float32
 // A fragmented production has a physical envelope wider than its logical
 // source. Only a committed gap permits the two lengths to differ.
 func ColumnResult(f *ragel.FieldFacts, id ragel.FlowIdentity, view ragel.GrammarView, status ragel.GrammarStatus, values [128]float32, missing Requirement) Projection {
-	if f == nil || f.Role == 0 || f.RawStart < 0 || f.RawEnd <= f.RawStart || f.Raw.Bytes <= 0 {
-		return Projection{Missing: NeedAction}
+	var p Projection
+	var role ragel.Role
+	if f != nil {
+		role = f.Role
+	}
+	CommitColumn(&p, f, role, id, view, status, &values, missing)
+	return p
+}
+
+// CommitColumn writes to the subscriber's reusable destination. The bound
+// role is separate from the immutable originating production. No field
+// facts or action data are retained by the projection.
+func CommitColumn(p *Projection, f *ragel.FieldFacts, role ragel.Role, id ragel.FlowIdentity, view ragel.GrammarView, status ragel.GrammarStatus, values *[128]float32, missing Requirement) {
+	if p == nil {
+		return
+	}
+	if f == nil || role == 0 || values == nil || f.RawStart < 0 || f.RawEnd <= f.RawStart || f.Raw.Bytes <= 0 {
+		*p = Projection{Missing: NeedAction}
+		return
 	}
 	width := f.RawEnd - f.RawStart
 	if width < f.Raw.Bytes || (width > f.Raw.Bytes) != id.Discontinuous ||
 		view != ragel.RawView && (view != f.Derived.View || f.Derived.Transform != 0 || f.Derived.Bytes == 0) {
-		return Projection{Missing: NeedAction}
+		*p = Projection{Missing: NeedAction}
+		return
 	}
-	p := Projection{RawStart: f.RawStart, RawEnd: f.RawEnd, Role: f.Role, View: view, Missing: missing, Status: status}
+	*p = Projection{RawStart: f.RawStart, RawEnd: f.RawEnd, Role: role, View: view, Missing: missing, Status: status}
 	if p.Status != 0 {
 		p.Missing |= NeedBudget
-		return p
+		return
 	}
-	p.Vector = values
+	p.Vector = *values
 	if p.Missing == 0 {
 		p.finalize()
 	}
-	return p
+
 }
 
 // CompleteLiterals selects a complete track for the current field only.

@@ -87,16 +87,21 @@ func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmen
 }
 
 func (p *payloadActions) prepareInterval(s *segmentSeed, a ragel.FlowActions, d segmentPolicy, sum segmentSummary) (ragel.WindowRequest, bool) {
-	st, act := a.Statistics(), a.Results()
+	st := a.Statistics()
+	return p.prepareMeasured(s, a, d, sum, &st, a.Results())
+}
+
+// prepareMeasured never retains stats or the borrowed action cells.
+func (p *payloadActions) prepareMeasured(s *segmentSeed, a ragel.FlowActions, d segmentPolicy, sum segmentSummary, st *ragel.StreamStats, act ragel.ActionFacts) (ragel.WindowRequest, bool) {
 	n := st.BytesTotal
 	if n == 0 || n != d.sp.End-d.sp.Start || a.Status() != 0 || !act.Available(ragel.TrackRaw) || st.HasDecoded && !act.Available(ragel.TrackDecoded) || st.B64Len > 0 && !act.Available(ragel.TrackBase64) {
 		return ragel.WindowRequest{}, false
 	}
-	in := p.inputs(&st, act)
+	in := p.inputs(st, act)
 	s.policy = d
 	s.cv = canonicalView{}
 	if !d.reuse {
-		s.cv.syncFromStats(&st)
+		s.cv.syncFromStats(st)
 	}
 	q := vectorFrame{frameInputs: frameInputs{profile: d.profile, whole: d.whole, segment: n, width: n, unclosed: d.unclosed, imbalance: d.imbalance}}
 	q.prepare(&in, &s.cv, d.sp, &sum, d.outer, d.reuse, &s.columns)
@@ -118,6 +123,16 @@ func (p *payloadActions) prepareInterval(s *segmentSeed, a ragel.FlowActions, d 
 // Projection sees only committed facts. A selected local view replaces
 // primitive measurements, never the parent distribution or chain scores.
 func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, view ragel.LocalWindow) (PVec2x, projector.Requirement) {
+	if view.Status == 0 && view.Selected {
+		a = view.Actions
+	}
+	st := a.Statistics()
+	return p.finishMeasured(s, a, &st, a.Results(), view.Status)
+}
+
+// finishMeasured uses the parent statistics unless a distinct local
+// window was committed. Neither the raw spelling nor a decoder is needed.
+func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st *ragel.StreamStats, act ragel.ActionFacts, status ragel.GrammarStatus) (PVec2x, projector.Requirement) {
 	var v PVec2x
 	var need projector.Requirement
 	q := vectorFrame{frameInputs: s.frame, scores: &zeroEmbedChainScores, pairs: &zeroEmbedBigram}
@@ -125,16 +140,13 @@ func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, vie
 		q.scores, q.pairs = &s.columns.scores, &s.columns.pairs
 	}
 	d, sum, cv := s.policy, s.sum, s.cv
-	if view.Status != 0 {
+	if status != 0 {
 		need |= projector.NeedFocus
-	} else if view.Selected {
-		a = view.Actions
 	}
-	st, act := a.Statistics(), a.Results()
 	n := st.BytesTotal
 	q.width = n
 	raw := a.Literals(ragel.TrackRaw)
-	pi := primitiveInput{stats: &st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw)}
+	pi := primitiveInput{stats: st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw)}
 	if d.retain != nil {
 		d.retain.capture(&q, &pi, &sum, p.numbers, d.focus)
 	}
@@ -142,7 +154,7 @@ func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, vie
 	if !q.coordinates(&pi, &p.slots, h, &sum, &v, nil) {
 		if q.wantsWitness(&sum) {
 			w := segmentWitness{ready: true, decodedReady: true}
-			if observedTerms(raw).narrowing(&st) {
+			if observedTerms(raw).narrowing(st) {
 				if st.Narrowing.Count > 0 && !st.Narrowing.HasText {
 					need |= projector.NeedNarrowing
 				}
@@ -155,13 +167,13 @@ func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, vie
 			if !strong && observedTerms(raw).vectorWitness(n, &st.RawTrim, &st.RawByteMask, st.URLEncBytes, act, ragel.TrackRaw, &p.flags, a, &w) {
 				need |= projector.NeedPrimary
 			}
-			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(&st, n) && !strong && !w.rawOK && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, st.URLEncBytes, act, ragel.TrackDecoded, &p.flags, a, &w) {
+			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(st, n) && !strong && !w.rawOK && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, st.URLEncBytes, act, ragel.TrackDecoded, &p.flags, a, &w) {
 				need |= projector.NeedNormalized
 			}
 			if d.retain != nil {
 				d.retain.witness = w
 			}
-			q.consumeWitness(&w, &v, &sum, &st)
+			q.consumeWitness(&w, &v, &sum, st)
 		}
 		doc := q.documentScores(&pi, &sum, &v)
 		if d.retain != nil {

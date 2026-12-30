@@ -31,7 +31,12 @@ func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, det
 
 func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	r.column, r.multi, r.need, r.result = h, false, 0, PVec2x{}
-	f, a, spelling := h.Field.Facts(), h.Parent, h.Spelling
+	f, _ := h.Field.FactsPtr()
+	a, spelling := h.Parent, h.Spelling
+	if f == nil {
+		r.need = projector.NeedAction
+		return false
+	}
 	source := &f.Raw
 	if h.Field.ActionView() != ragel.RawView {
 		source = &f.Derived
@@ -117,11 +122,19 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	sum, _ := in.summarize(sp, 0, d.outer, a.Coordinates())
 
 	var ok bool
-	r.window, ok = p.prepareInterval(&r.single, a, d, sum)
+	r.window, ok = p.prepareMeasured(&r.single, a, d, sum, &st, act)
 	if !ok {
 		r.need = projector.NeedAction
+		return false
 	}
-	return ok
+	// Without a child window the committed parent is the final operand.
+	// Complete the projection here, retaining no aliases to the action lane.
+	if !r.window.Anchor && !r.window.Prefix {
+		r.result, r.need = p.finishMeasured(&r.single, a, &st, act, 0)
+		r.notifyOperators(ragel.IntervalFacts{Parent: a})
+		return false
+	}
+	return true
 }
 func (r *payloadFold) EnterInterval(i int, part ragel.Partition) ragel.IntervalMode {
 	return r.doc.enter(i, part)
@@ -139,6 +152,11 @@ func (r *payloadFold) CommitInterval(facts ragel.IntervalFacts) bool {
 		return r.doc.commit(facts)
 	}
 	r.result, r.need = r.plan.finishInterval(&r.single, facts.Parent, facts.Window)
+	r.notifyOperators(facts)
+	return true
+}
+
+func (r *payloadFold) notifyOperators(facts ragel.IntervalFacts) {
 	if d := r.detail; d != nil && d.operators != nil && !d.operators.whole && !d.operators.source && !r.column.Alternate {
 		n := r.column.Spelling.Width
 		if len(d.out.Findings) > 0 {
@@ -146,7 +164,6 @@ func (r *payloadFold) CommitInterval(facts ragel.IntervalFacts) bool {
 			d.operators.observe(facts.Parent, 0, 0, n, f.ByteStart, f.ByteEnd, facts.Window)
 		}
 	}
-	return true
 }
 
 func (r *payloadFold) CloseColumn(state ragel.GrammarStatus) {
@@ -160,13 +177,12 @@ func (r *payloadFold) CloseColumn(state ragel.GrammarStatus) {
 		r.doc.release()
 	}
 	h := r.column
-	f := h.Field.Facts()
-	row := projector.ColumnResult(&f, h.Field.Identity(), h.Field.ActionView(), h.Parent.Status(), r.result, r.need)
+	f, role := h.Field.FactsPtr()
+	dst := &r.main
 	if h.Alternate {
-		r.alt = row
-	} else {
-		r.main = row
+		dst = &r.alt
 	}
+	projector.CommitColumn(dst, f, role, h.Field.Identity(), h.Field.ActionView(), h.Parent.Status(), (*[128]float32)(&r.result), r.need)
 	r.column = ragel.ActionColumn{}
 	r.single.policy = segmentPolicy{}
 }
