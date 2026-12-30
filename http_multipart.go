@@ -96,6 +96,7 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 	fnSlot := -1
 	bindUpload := pb.current.container != httpEmbeddedParts
 	pb.current.filename = bindUpload
+	pb.current.partShape = modelPartName
 	if len(disp.Filename) > 0 && added < limit {
 		prevSlots := len(pb.slots)
 		pb.partValue(pb.partName(name, "@filename"), disp.Filename, 256)
@@ -141,6 +142,7 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 		}
 	}
 	pb.current.filename = false
+	pb.current.partShape = 0
 	checkMultipartUploadMeta := func(partBody []byte) {
 		if !screen || !bindUpload || fnSlot < 0 || pb.regions.members.proof.family != "" {
 			return
@@ -286,7 +288,10 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 		body = body[:maxBytes]
 		pb.current.truncated = true
 	}
-	pb.current.fileContent = bindUpload && (len(disp.Filename) > 0 || len(disp.Extended) > 0)
+	if len(disp.Filename) > 0 || len(disp.Extended) > 0 {
+		pb.current.partShape = modelPartContent
+	}
+	pb.current.fileContent = bindUpload && pb.current.partShape == modelPartContent
 	// Bind the declared file role before releasing this part. A sibling
 	// filename, an alternate disposition or a transfer codec cannot confer it.
 	pb.current.pagePart = bindUpload && screen && requireName && disp.Extended == nil && cte == nil &&
@@ -308,6 +313,7 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 	pb.partValue(name, body, 512)
 	pb.current.keyFacts = prior
 	pb.current.fileContent, pb.current.pagePart = false, false
+	pb.current.partShape = 0
 	pb.current.truncated = false
 	return added + 1
 }

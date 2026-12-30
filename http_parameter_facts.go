@@ -1,5 +1,26 @@
 package secvec
 
+// modelFraming describes delimiters in the frozen feature schema.
+// Keep the declared media type and the recovered shape independent.
+// Trace, file ownership and policy still follow the enclosing media.
+func modelFraming(kind uint8) uint8 {
+	if kind == httpEmbeddedParts {
+		return httpMultipart
+	}
+	return kind
+}
+
+type modelPartShape uint8
+
+const (
+	modelPartName modelPartShape = iota + 1
+	modelPartContent
+)
+
+func (m *httpFieldMeta) modelFilename() bool {
+	return m.filename || m.partShape == modelPartName
+}
+
 // HTTPParamFacts owns the inputs to a parameter projection. All observations
 // are values, including the upstream payload prefix, the role evidence and
 // the completed peer statistics. There is no field or workspace reference.
@@ -109,13 +130,7 @@ func (m *paramObservation) project(v *[88]float32, out *HTTPParamVector) {
 		}
 		sketch.recordHash(0x100 + uint64(loc))
 		sketch.recordHash(0x200 + uint64(role))
-		// The trained sketch describes the framing, not the authority of
-		// the enclosing media type. Embedded records use the same delimiters.
-		container := m.container
-		if container == httpEmbeddedParts {
-			container = httpMultipart
-		}
-		sketch.recordHash(0x300 + uint64(container))
+		sketch.recordHash(0x300 + uint64(modelFraming(m.container)))
 		sketch.finish(out[DimHTTPParamSketchStart:])
 	}
 	n := m.peers

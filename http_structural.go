@@ -452,8 +452,8 @@ func (w *HTTPRegionWorkspace) observeStructure(i int) {
 			index: i, location: f.loc, field: true,
 			cookieHypothesis:  f.loc == LocCookie && m.argument == 0 && h.options.CookiePercent,
 			privateAttributes: !h.options.Track.HTMLAttributes,
-			pair:              m.component == httpPair, name: m.component == httpNameOnly || m.identifier, file: m.filename,
-			container: m.container, depth: m.depth, partial: m.broken || m.conflict || m.overflow || m.truncated, formPlus: m.formPlus,
+			pair:              m.component == httpPair, name: m.component == httpNameOnly || m.identifier, file: m.modelFilename(),
+			container: modelFraming(m.container), depth: m.depth, partial: m.broken || m.conflict || m.overflow || m.truncated, formPlus: m.formPlus,
 		},
 	}
 	facts.projectWith(&h.buffers.input, p)

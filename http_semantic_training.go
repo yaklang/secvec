@@ -4,9 +4,6 @@ package secvec
 
 import "errors"
 
-// HTTPSemanticWidth excludes the padding of the binary forest format.
-const HTTPSemanticWidth = httpSemanticFeatures
-
 // HTTPSemanticObservation is a borrowed, scoreable value in one request.
 // Index is zero-based in the parsed request. Rank is one-based among all
 // retained fields, including unscored ones. Wire can be empty for a derived
@@ -39,7 +36,7 @@ func (d *HTTPDetector) ObserveSemanticInto(raw []byte, cfg HTTPMultiConfig, prof
 		return r, HTTPSemanticRanking{}, err
 	}
 	x := &w.work
-	q, peers := projectHTTPValues(x, teacher)
+	q, peers := projectHTTPValues(x, teacher, nil)
 	ranks := x.top.Finish()
 	w.selected = true
 	for j, rank := range ranks {
@@ -51,7 +48,7 @@ func (d *HTTPDetector) ObserveSemanticInto(raw []byte, cfg HTTPMultiConfig, prof
 		peers.finish(&slot.vector, q.Scored, len(x.out))
 		if err := visit(HTTPSemanticObservation{
 			Index: v.Index, Rank: j + 1, Location: v.Location,
-			Container: traceContainer(v.Location, x.views.fields[v.Index].container),
+			Container: traceContainer(v.Location, modelFraming(x.views.fields[v.Index].container)),
 			Wire:      x.resultSpans[v.Index],
 			Vector:    slot.vector[:HTTPSemanticWidth:HTTPSemanticWidth],
 		}); err != nil {

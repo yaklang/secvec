@@ -238,55 +238,58 @@ type httpFieldMeta struct {
 	cookieHead                                     cookieLeadFacts
 	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool
-	dotQuote, privateSyntax, unfolded, pagePart    bool
-	fileContent, fastScalar, terminalCommand       bool
-	cookieFragment                                 bool
-	argument                                       ragel.SyntaxLanguage
-	component, envelope                            uint8
-	layoutEscapes                                  uint16
-	document                                       uint32 // first slot of this JSON frame or part
-	reportEntry                                    int    // one-based entry ordinal, shared by nested failure data
-	observed                                       segmentFlags
-	quotedRecord, markdown, plainText, textPair    bool
-	linkedTypes, extraCopies                       uint8
-	literal, querySeparator, policyList            bool
-	versionEscapes                                 uint8
-	encodedLabels, eventCandidate                  bool
-	boundEvent, historyURL, benignSerialized       bool
-	benignUnsignedJWT, cleanBareResource           bool
-	navigationTarget, closedSearch                 bool
-	inputRole, pendingLayer                        uint8
-	wireForm, normCookieForm, rawTags              uint16
-	rawRecord, normRecord, labelRecord             uint8
-	noEncodedProof                                 bool // only for the complete, unmodified raw value
-	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
-	cookieObject                                   byte // one-layer literal and space facts on a complete Cookie value
-	scope                                          int
-	rawWidth                                       int
-	valueWidth                                     int
-	sameRawValue                                   bool
-	prePairEq                                      bool
-	preFilenameBeh                                 uint8
-	preFilenameTr                                  uint8
-	preFilenameCleanBeh                            uint8
-	preCleanHdr                                    uint8
-	preHPPNamedBeh                                 uint8
-	preHPPNamedTr                                  uint8
-	prePathPeelBeh                                 uint8
-	businessVeto                                   uint8
-	preFoldedSQL                                   bool
-	preFoldedStart                                 uint32
-	preFoldedEnd                                   uint32
-	preCleanFlags                                  uint32
-	parent                                         uint64
-	depth                                          int
-	container                                      uint8
-	truncated, overflow, broken, conflict          bool
-	noTrack, unstable, residual                    bool
-	invalidEscapes, agreement                      float32
-	layers, shape, copies                          uint8
-	fit, risk                                      float32
-	decision                                       httpFieldDecision
+	// Physical part structure is a model input even in a text example.
+	// It cannot authorize file-specific behavior or change field attribution.
+	partShape                                   modelPartShape
+	dotQuote, privateSyntax, unfolded, pagePart bool
+	fileContent, fastScalar, terminalCommand    bool
+	cookieFragment                              bool
+	argument                                    ragel.SyntaxLanguage
+	component, envelope                         uint8
+	layoutEscapes                               uint16
+	document                                    uint32 // first slot of this JSON frame or part
+	reportEntry                                 int    // one-based entry ordinal, shared by nested failure data
+	observed                                    segmentFlags
+	quotedRecord, markdown, plainText, textPair bool
+	linkedTypes, extraCopies                    uint8
+	literal, querySeparator, policyList         bool
+	versionEscapes                              uint8
+	encodedLabels, eventCandidate               bool
+	boundEvent, historyURL, benignSerialized    bool
+	benignUnsignedJWT, cleanBareResource        bool
+	navigationTarget, closedSearch              bool
+	inputRole, pendingLayer                     uint8
+	wireForm, normCookieForm, rawTags           uint16
+	rawRecord, normRecord, labelRecord          uint8
+	noEncodedProof                              bool // only for the complete, unmodified raw value
+	businessScalar                              byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
+	cookieObject                                byte // one-layer literal and space facts on a complete Cookie value
+	scope                                       int
+	rawWidth                                    int
+	valueWidth                                  int
+	sameRawValue                                bool
+	prePairEq                                   bool
+	preFilenameBeh                              uint8
+	preFilenameTr                               uint8
+	preFilenameCleanBeh                         uint8
+	preCleanHdr                                 uint8
+	preHPPNamedBeh                              uint8
+	preHPPNamedTr                               uint8
+	prePathPeelBeh                              uint8
+	businessVeto                                uint8
+	preFoldedSQL                                bool
+	preFoldedStart                              uint32
+	preFoldedEnd                                uint32
+	preCleanFlags                               uint32
+	parent                                      uint64
+	depth                                       int
+	container                                   uint8
+	truncated, overflow, broken, conflict       bool
+	noTrack, unstable, residual                 bool
+	invalidEscapes, agreement                   float32
+	layers, shape, copies                       uint8
+	fit, risk                                   float32
+	decision                                    httpFieldDecision
 }
 
 // Keep the scan plan and capture in sync. Only intact value fields can

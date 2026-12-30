@@ -128,6 +128,7 @@ type HTTPSemanticWorkspace struct {
 	teacher  *PayloadSemanticRankModel
 	limits   HTTPInterpretationLimits
 	selected bool
+	exported []semanticFieldInput
 }
 
 // HTTPInterpretationLimits bounds the syntax and source mapping work
@@ -264,6 +265,7 @@ type httpSemanticSlot struct {
 	shared               ragel.FieldSet
 	parts                httpValueParts
 	vector               httpSemanticVector
+	sequence             [16]float32
 }
 
 type httpSemanticPart struct {
@@ -373,7 +375,7 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 			if v[0].Sequence != nil {
 				sequenceBlock(block[:], v[0].Summary, v[0].Sequence)
 			}
-			copy(dst.vector[88:104], block[16:])
+			copy(dst.sequence[:], block[16:])
 		}
 		return
 	}
@@ -431,7 +433,7 @@ func (m *HTTPSemanticRankModel) scoreFeatures(x []float32) float64 {
 
 // Projection is shared with the offline out-of-fold exporter. The
 // request-level forest is never an input to its own features.
-func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel) (q HTTPSemanticRanking, peers httpSemanticPeers) {
+func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel, dst *HTTPSemanticWorkspace) (q HTTPSemanticRanking, peers httpSemanticPeers) {
 	ranks := w.top.Finish()
 	for j := range w.out {
 		v := &w.out[j]
@@ -450,7 +452,15 @@ func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel
 			continue
 		}
 		if w.semantic.projection != httpProjectionWire {
-			s.project(w, v, teacher)
+			var in semanticMeasurements
+			in.observe(w, v, s, teacher)
+			in.project(&s.vector, &v.Vector, &w.global, w.semantic.projection)
+			if dst != nil {
+				dst.exported = append(dst.exported, semanticFieldInput{
+					source:    HTTPSemanticSource{Index: v.Index, Rank: j + 1, Location: v.Location, Container: traceContainer(v.Location, w.views.fields[v.Index].container), Framing: in.container, Wire: w.resultSpans[v.Index]},
+					parameter: w.views.observed[j], readings: in,
+				})
+			}
 			if w.semantic.projection&httpNeedsPeers != 0 {
 				peers.add(&s.vector)
 			}
@@ -461,7 +471,7 @@ func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel
 }
 
 func (m *HTTPSemanticRankModel) rank(w *HTTPRegionWorkspace, r *DetectionResult) HTTPSemanticRanking {
-	q, peers := projectHTTPValues(w, m.payload)
+	q, peers := projectHTTPValues(w, m.payload, nil)
 	ranks := w.top.Finish()
 	for j := range w.out {
 		v := &w.out[j]
