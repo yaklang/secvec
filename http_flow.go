@@ -526,15 +526,15 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		return raw, reqSliceString(base, baseStr, raw)
 	}
 
+	var proto httpProtocolFacts
+
 	// ==================== 1. Single-Pass HTTP Request via FieldSession ====================
 	if len(rawReq) > 0 {
 		pBatch := &sc.batch
 		pBatch.init()
 		params = params[:0]
 		var (
-			hdrCount         int
 			pendingHeader    string
-			pendingHeaderRaw []byte
 			pendingHeaderPar int
 			pendingKey       string
 			pendingKeyPar    int
@@ -543,17 +543,21 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		emitReq := func(res FieldResult) {
 			raw, text := sliceText(rawReq, reqStr, res.Facts.RawStart, res.Facts.RawEnd)
 			id := res.Identity
+			v, ok := res.Vector()
+			proto.observeRequest(res, &v, ok)
 			switch id.Part {
 			case plans.FlowMethod:
-				fd.Method = text
-				request.method = plans.ClassifyMethod(text)
-				sketch.addPrefixStr("M:", text)
+				if proto.method != "" {
+					fd.Method = proto.method
+				} else {
+					fd.Method = text
+				}
+				sketch.addPrefixStr("M:", fd.Method)
 				return
 			case plans.FlowProtocol:
 				return
 			case plans.FlowHeaderName:
-				hdrCount++
-				pendingHeader, pendingHeaderRaw, pendingHeaderPar = text, raw, id.Parent
+				pendingHeader, pendingHeaderPar = text, id.Parent
 				sketch.addPrefixLowerBytes("H:", raw)
 				return
 			case plans.FlowPartName:
@@ -581,18 +585,18 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			case plans.FlowTarget:
 				loc, name = LocPath, "_uri_path"
 			case plans.FlowHeaderValue:
+				switch id.Property.Role {
+				case plans.HeaderHost:
+					fd.Host = text
+				case plans.HeaderContentType:
+					fd.ContentType = text
+				}
+				if !shouldAdmitHeaderValue(id.Property, res.State, &v) {
+					return
+				}
 				loc = LocHeader
 				if id.Parent == pendingHeaderPar {
 					name = pendingHeader
-					if httpEqualFold(pendingHeaderRaw, "host") {
-						fd.Host = text
-					} else if httpEqualFold(pendingHeaderRaw, "content-type") {
-						fd.ContentType = text
-					} else if httpEqualFold(pendingHeaderRaw, "accept-language") {
-						request.language = true
-					} else if len(pendingHeaderRaw) >= 10 && httpEqualFold(pendingHeaderRaw[:10], "sec-fetch-") {
-						request.fetch = true
-					}
 				}
 			case plans.FlowQueryName:
 				pendingKey, pendingKeyPar = text, id.Parent
@@ -641,14 +645,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			case plans.FlowPartHeader, plans.FlowPartData:
 				loc, name, container = LocBody, pendingPart, httpMultipart
-				request.upload = true
 			case plans.FlowBody, plans.FlowOpaque:
 				loc, name = LocBody, "_body"
 			default:
 				return
 			}
 
-			v, ok := res.Vector()
 			if !ok {
 				if res.State == FieldPartial {
 					v = PVec2x(res.Projection.Vector)
@@ -673,16 +675,21 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 		}
 
-		if err := sc.session.Reset(plans.FlowRequest, 0, emitReq); err == nil {
+		if err := sc.session.ResetHTTP(plans.FlowRequest, 0, emitReq); err == nil {
 			_, _ = sc.session.Feed(rawReq, true)
 			cov := sc.session.Coverage()
 			pBatch.stats.InputFields = len(params)
 			pBatch.stats.PayloadBytes = cov.Flow.FieldBytes
+			pBatch.stats.Smuggling |= proto.smuggling
+			pBatch.stats.TrustHeaders |= proto.trust
+			if proto.framingConflict {
+				pBatch.stats.mark(HTTPFramingConflict)
+			}
 			if !cov.Done || cov.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 {
 				pBatch.stats.Incomplete = true
 			}
 		}
-		request.headers = hdrCount
+		*request = proto.request
 		request.project(&httpBlock)
 		if len(params) > 0 {
 			fd.Params = params
@@ -697,13 +704,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 	// ==================== 2. Single-Pass HTTP Response via FieldSession ====================
 	if len(rawResp) > 0 {
-		var (
-			pendingHeaderRaw []byte
-			pendingHeaderPar int
-		)
 		emitResp := func(res FieldResult) {
 			raw, text := sliceText(rawResp, "", res.Facts.RawStart, res.Facts.RawEnd)
 			id := res.Identity
+			v, ok := res.Vector()
+			proto.observeResponse(res, &v, ok)
 			switch id.Part {
 			case plans.FlowStatusCode:
 				status := 0
@@ -713,7 +718,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 				fd.StatusCode = status
-				response.status = status
+				proto.response.status = status
 				sClass := status / 100
 				if sClass >= 0 && sClass <= 9 {
 					var sTok [5]byte
@@ -723,27 +728,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					sketch.addStr("S:" + strconv.Itoa(sClass) + "xx")
 				}
 			case plans.FlowHeaderName:
-				pendingHeaderRaw, pendingHeaderPar = raw, id.Parent
 				sketch.addPrefixLowerBytes("RH:", raw)
 			case plans.FlowHeaderValue:
-				if id.Parent == pendingHeaderPar {
-					if httpEqualFold(pendingHeaderRaw, "content-type") {
-						fd.RespContentType = text
-					} else if httpEqualFold(pendingHeaderRaw, "www-authenticate") {
-						response.auth = responseChallenge
-					} else if httpEqualFold(pendingHeaderRaw, "location") {
-						response.auth = responseRedirect
-					} else if httpEqualFold(pendingHeaderRaw, "content-disposition") {
-						response.export = true
-					}
+				if id.Property.Role == plans.HeaderContentType {
+					fd.RespContentType = text
 				}
-			case plans.FlowBody, plans.FlowOpaque:
-				response.length += len(raw)
 			}
 		}
-		if err := sc.session.Reset(plans.FlowResponse, 0, emitResp); err == nil {
+		if err := sc.session.ResetHTTP(plans.FlowResponse, 0, emitResp); err == nil {
 			_, _ = sc.session.Feed(rawResp, true)
 		}
+		*response = proto.response
 	}
 
 	exchange.missing = false

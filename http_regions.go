@@ -316,6 +316,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.identifiers.reset(idSel)
 
 	var (
+		proto            httpProtocolFacts
 		method           string
 		rawTarget        string
 		pendingHeader    string
@@ -341,6 +342,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	emit := func(res FieldResult) {
 		raw, text := sliceStr(res.Facts.RawStart, res.Facts.RawEnd)
 		id := res.Identity
+		v, ok := res.Vector()
+		proto.observeRequest(res, &v, ok)
 		var (
 			loc       ParamLocation
 			name      string
@@ -349,7 +352,11 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		)
 		switch id.Part {
 		case plans.FlowMethod:
-			method = text
+			if proto.method != "" {
+				method = proto.method
+			} else {
+				method = text
+			}
 			return
 		case plans.FlowProtocol, plans.FlowStatusCode, plans.FlowReason:
 			return
@@ -363,6 +370,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			rawTarget = text
 			loc, name = LocPath, "_uri_path"
 		case plans.FlowHeaderValue:
+			if !shouldAdmitHeaderValue(id.Property, res.State, &v) {
+				return
+			}
 			loc = LocHeader
 			if id.Parent == pendingHeaderPar {
 				name = pendingHeader
@@ -420,7 +430,6 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			return
 		}
 
-		v, ok := res.Vector()
 		partial := false
 		if !ok {
 			switch res.State {
@@ -450,7 +459,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			rawWidth:   len(raw),
 			container:  container,
 			identifier: isIdent,
-			truncated:  partial || res.Facts.Status != 0,
+			truncated:  partial || res.Facts.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0,
 			parent:     uint64(id.Parent),
 		})
 		w.budget.used += len(raw)
@@ -519,7 +528,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 	}
 
-	if err := w.session.Reset(plans.FlowRequest, 0, emit); err != nil {
+	if err := w.session.ResetHTTP(plans.FlowRequest, 0, emit); err != nil {
 		return HTTPRegionReport{}, err
 	}
 	used, err := w.session.Feed(rawReq, true)
@@ -529,9 +538,15 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	cov := w.session.Coverage()
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
+	b.stats.Smuggling |= proto.smuggling
+	b.stats.TrustHeaders |= proto.trust
+	if proto.framingConflict {
+		b.stats.mark(HTTPFramingConflict)
+	}
 	if !cov.Done || cov.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
 		b.stats.Incomplete = true
 	}
+	proto.request.project(&w.budget.block)
 
 	w.zeroActiveRequest = w.sparseActive && w.keptValues == 0
 	ranks := w.top.Finish()

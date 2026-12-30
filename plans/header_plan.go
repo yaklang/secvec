@@ -54,6 +54,9 @@ const (
 	HeaderDisposition
 )
 
+// HeaderTrust exports the compiled property role for proxy/client trust headers.
+const HeaderTrust = hdrTrust
+
 const (
 	HeaderTrustKindMask ragel.Class = 0xff
 	HeaderLegacyScan    ragel.Class = 1 << 8

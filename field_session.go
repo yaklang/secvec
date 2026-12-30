@@ -42,6 +42,7 @@ type FieldResult struct {
 	HasItem      bool
 	Shared       bool
 	SharedPrefix int
+	Exact        uint16
 	constant     int
 }
 

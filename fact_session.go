@@ -42,6 +42,13 @@ func (s *FieldSession) ResetFacts(kind ragel.FlowKind, base int) error {
 func (s *fieldSession) begin(kind ragel.FlowKind, base int, dst ProjectionSink, observe func(FieldResult)) error {
 	return s.bind(compiledFieldPlan, kind, base, dst, observe)
 }
+
+// ResetHTTP subscribes all HTTP semantic fields (path, query, form, JSON,
+// cookies, headers, multipart parts, body and opaque regions) to full 128d
+// single-pass vector projection directly from minirehs facts.
+func (s *FieldSession) ResetHTTP(kind ragel.FlowKind, base int, emit func(FieldResult)) error {
+	return s.session.bind(compiledFullHTTPPlan, kind, base, nil, emit)
+}
 func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.FlowKind, base int, dst ProjectionSink, observe func(FieldResult)) error {
 	if dst == nil && observe == nil {
 		return errors.New("secvec: field output is required")

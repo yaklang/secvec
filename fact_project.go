@@ -122,8 +122,9 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 			wide = projector.NormalizeWide(sample)
 		}
 		a, _ := o.Actions()
+		exact, _ := o.Exact(ragel.RawView)
 		p.observe(FieldResult{Records: a.RecordStats(), Spelling: o.ActionSpelling(), wideStatus: wideStatus, wide: wide, Identity: id, Role: o.SourceRole(), Facts: f, View: from.view,
-			Projection: row, State: state, constant: constant, Item: item, HasItem: hasItem,
+			Projection: row, State: state, Exact: exact, constant: constant, Item: item, HasItem: hasItem,
 			Shared: o.Alias(), SharedPrefix: o.SharedPrefix()})
 	}
 }
@@ -156,7 +157,8 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from 
 	if !o.Alias() && f.Derived.View != ragel.RawView {
 		from.view = f.Derived.View
 	}
-	if f.Raw.Bytes > 0 && (id.Part == ragel.FlowContent || active && f.Status == 0) {
+	const hardFieldGap = ragel.Pending | ragel.Partial | ragel.Overflow | ragel.Truncated
+	if f.Raw.Bytes > 0 && (id.Part == ragel.FlowContent || active && f.Status&hardFieldGap == 0) {
 		if a, ok := o.Actions(); ok {
 			c.views++
 			if o.Alias() {
@@ -169,24 +171,16 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from 
 			if row.Complete() {
 				return FieldReady, 0
 			}
-			if a.Status() != 0 {
+			if a.Status()&hardFieldGap != 0 {
 				return FieldIncomplete, 0
 			}
 			return FieldPartial, 0
 		}
 	}
-	if f.Status != 0 {
+	if f.Status&hardFieldGap != 0 {
 		// Diagnostics retain the raw measurements of an incomplete spelling.
 		// Never expose this row as a prediction.
-		if p.orderedSignal != nil {
-		n, status, present := o.OrderedKeys(p.orderedSignal.keys.Index[:])
-		if present && status == 0 {
-			p.orderedSignal.keys.Count = n
-		} else {
-			p.orderedSignal.keys.Count = 0
-		}
-	}
-	if p.observe != nil {
+		if p.observe != nil {
 			projector.Into(f, ragel.RawView, row)
 		}
 		return FieldIncomplete, 0

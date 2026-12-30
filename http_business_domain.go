@@ -644,10 +644,12 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 		VerifiedRead: reqRes.Coverage.Complete && w.frame.batch.stats.VerifiedBusinessRead(),
 	}
 	if len(rawResp) > 0 {
+		var proto httpProtocolFacts
 		emitResp := func(res FieldResult) {
 			raw := rawResp[res.Facts.RawStart:res.Facts.RawEnd]
-			switch res.Identity.Part {
-			case plans.FlowStatusCode:
+			v, ok := res.Vector()
+			proto.observeResponse(res, &v, ok)
+			if res.Identity.Part == plans.FlowStatusCode {
 				status := 0
 				for _, b := range raw {
 					if b >= '0' && b <= '9' {
@@ -655,28 +657,25 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 					}
 				}
 				out.StatusCode = status
-			case plans.FlowBody, plans.FlowOpaque:
-				if v, ok := res.Vector(); ok {
-					if v[Dim2xHTTPLeakStackSQL] >= 0.55 {
-						out.ResponseLeaks |= HTTPRespLeakStackOrSQL
-					}
-					if v[Dim2xHTTPLeakSecret] >= 0.55 {
-						out.ResponseLeaks |= HTTPRespLeakSecretConfig
-					}
-					if v[Dim2xHTTPLeakDirList] >= 0.55 {
-						out.ResponseLeaks |= HTTPRespLeakDirListing
-					}
-					if v[Dim2xHTTPEchoCmd] >= 0.45 {
-						out.ResponseLeaks |= HTTPRespLeakCommandEcho
-					}
-					if v[Dim2xHTTPRespAmpDump] >= 0.80 {
-						out.ResponseLeaks |= HTTPRespLeakBulkDump
-					}
-				}
 			}
 		}
-		if err := w.session.Reset(plans.FlowResponse, 0, emitResp); err == nil {
+		if err := w.session.ResetHTTP(plans.FlowResponse, 0, emitResp); err == nil {
 			_, _ = w.session.Feed(rawResp, true)
+		}
+		if proto.response.body.hits[0] > 0 {
+			out.ResponseLeaks |= HTTPRespLeakStackOrSQL
+		}
+		if proto.response.body.hits[1] > 0 {
+			out.ResponseLeaks |= HTTPRespLeakSecretConfig
+		}
+		if proto.response.body.hits[2] > 0 {
+			out.ResponseLeaks |= HTTPRespLeakDirListing
+		}
+		if proto.response.body.hits[3] > 0 {
+			out.ResponseLeaks |= HTTPRespLeakCommandEcho
+		}
+		if proto.response.body.dump {
+			out.ResponseLeaks |= HTTPRespLeakBulkDump
 		}
 	}
 

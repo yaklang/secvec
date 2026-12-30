@@ -17,10 +17,13 @@ func FormData() ragel.FormComponents {
 func programs() []ragel.FieldProgram {
 	query, form := Query(), FormData()
 	return []ragel.FieldProgram{
+		{Role: Path, Plan: vecplan.View(ragel.PercentView)},
+		{Role: HeaderValue, Plan: vecplan.View(ragel.PercentView)},
 		{Role: query.Key, Plan: query.Plan}, {Role: query.Value, Plan: query.Plan},
 		{Role: form.Key, Plan: form.Plan}, {Role: form.Value, Plan: form.Plan},
 		{Role: CookieName, Plan: vecplan.AnyText()}, {Role: CookieValue, Plan: vecplan.View(ragel.PercentView)},
 		{Role: Body, Plan: vecplan.AnyText()},
+		{Role: Opaque, Plan: vecplan.AnyText()},
 		{Role: PartData, Plan: vecplan.AnyText()},
 		{Role: PartHeader, Plan: vecplan.AnyText()},
 		{Role: JSONName, Plan: vecplan.View(ragel.JSONView), IsolateSyntax: true},

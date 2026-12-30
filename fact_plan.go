@@ -28,6 +28,91 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 
 var compiledObservationPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return bindFieldPlan(true) })
 
+// fullHTTPFieldMask subscribes every HTTP semantic field (path, query, form,
+// JSON, cookies, headers, multipart parts, body and opaque regions) to full
+// 128d single-pass payload actions in minirehs.
+const fullHTTPFieldMask uint64 = 1<<plans.FlowTarget |
+	1<<plans.FlowQueryName | 1<<plans.FlowQueryValue |
+	1<<plans.FlowFormName | 1<<plans.FlowFormValue |
+	1<<plans.FlowJSONName | 1<<plans.FlowJSONString | 1<<plans.FlowJSONLiteral |
+	1<<plans.FlowCookieName | 1<<plans.FlowCookieValue |
+	1<<plans.FlowSetCookieName | 1<<plans.FlowSetCookieValue |
+	1<<plans.FlowHeaderValue |
+	1<<plans.FlowPartHeader | 1<<plans.FlowPartData |
+	1<<plans.FlowBody | 1<<plans.FlowOpaque
+
+var compiledFullHTTPPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+	return compileFieldSubscriptions(false, fullHTTPFieldMask)
+})
+
+// Exact HTTP method token IDs emitted directly by minirehs on FlowMethod.
+const (
+	exactMethodGET uint16 = iota + 1
+	exactMethodHEAD
+	exactMethodOPTIONS
+	exactMethodPOST
+	exactMethodPUT
+	exactMethodPATCH
+	exactMethodDELETE
+	exactMethodCONNECT
+	exactMethodTRACE
+	exactMethodTRACK
+)
+
+var httpMethodWords = sync.OnceValue(func() *ragel.ExactWords {
+	w, err := ragel.CompileExactWords([]string{
+		"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "TRACE", "TRACK",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return w
+})
+
+func exactMethodClass(id uint16) plans.MethodClass {
+	switch id {
+	case exactMethodGET, exactMethodHEAD, exactMethodOPTIONS:
+		return plans.MethodRead
+	case exactMethodPOST:
+		return plans.MethodPost
+	case exactMethodPUT:
+		return plans.MethodPut
+	case exactMethodPATCH:
+		return plans.MethodPatch
+	case exactMethodDELETE:
+		return plans.MethodDelete
+	default:
+		return plans.MethodUnknown
+	}
+}
+
+func exactMethodName(id uint16) string {
+	switch id {
+	case exactMethodGET:
+		return "GET"
+	case exactMethodHEAD:
+		return "HEAD"
+	case exactMethodOPTIONS:
+		return "OPTIONS"
+	case exactMethodPOST:
+		return "POST"
+	case exactMethodPUT:
+		return "PUT"
+	case exactMethodPATCH:
+		return "PATCH"
+	case exactMethodDELETE:
+		return "DELETE"
+	case exactMethodCONNECT:
+		return "CONNECT"
+	case exactMethodTRACE:
+		return "TRACE"
+	case exactMethodTRACK:
+		return "TRACK"
+	default:
+		return ""
+	}
+}
+
 var compiledPayloadDetectPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
 	action, err := standaloneActions()
 	if err != nil {
@@ -94,14 +179,22 @@ func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, 
 	bind(plans.FlowSetCookieName, flowName)
 	bind(plans.FlowSetCookieValue, flowValue)
 	bind(plans.FlowAttributeName, flowName)
-	// Protocol fields keep their own spelling. They are never implicitly
-	// projected through a parameter decoder.
+	// Protocol fields keep their own spelling. Selected value-carrying
+	// protocol parts (target path, header values, body, opaque) opt into
+	// full single-pass payload actions when requested by the plan.
 	for _, part := range []ragel.FlowPart{plans.FlowMethod, plans.FlowTarget, plans.FlowStatusCode, plans.FlowProtocol, plans.FlowReason, plans.FlowHeaderName, plans.FlowHeaderValue, plans.FlowAttributeValue, plans.FlowBody, plans.FlowOpaque} {
-		if part == plans.FlowBody && selected&(1<<part) != 0 {
-			bind(part, flowValue)
-			continue
+		switch part {
+		case plans.FlowMethod:
+			bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire, Exact: httpMethodWords()})
+		case plans.FlowTarget, plans.FlowHeaderValue, plans.FlowBody, plans.FlowOpaque:
+			if selected&(1<<part) != 0 {
+				bind(part, flowValue)
+				continue
+			}
+			bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire})
+		default:
+			bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire})
 		}
-		bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire})
 	}
 	if selected != 0 {
 		return nil, errFieldSubscription
