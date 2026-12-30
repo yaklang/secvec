@@ -1511,9 +1511,15 @@ func (a assignmentInput) hppScalarTokens(fieldName, val []byte, m *[4]uint64, sh
 			return scalarProof{ClassAuthTamper, "path_normalization_bypass"}
 		}
 	}
-	if shared.has(sfDisposition) && (m == nil || maskHas(m, ';') && uploadDisposition.possible(m)) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
-		if p := multipartDuplicateAuthorityProof(val); p.family != "" {
-			return p
+	if shared.has(sfDisposition) && (m == nil || maskHas(m, ';') && uploadDisposition.possible(m)) {
+		// Only an independently framed subspan or a different spelling
+		// needs a reader. A committed negative result is definitive too.
+		parts := a.parts
+		if !parts.bound {
+			parts = standalonePartDecision(val)
+		}
+		if parts.conflict {
+			return scalarProof{ClassHPP, "multipart_duplicate_authority"}
 		}
 	}
 	return scalarProof{}
@@ -1551,63 +1557,6 @@ func isAdminPathNormalizationProbe(p []byte) bool {
 		}
 	}
 	return false
-}
-
-func multipartDuplicateAuthorityProof(body []byte) scalarProof {
-	type mpField struct {
-		name  []byte
-		first []byte
-	}
-	var fields [16]mpField
-	nFields := 0
-	rem := body
-	for len(rem) > 0 {
-		idx := seekToken(rem, "content-disposition:")
-		if idx < 0 {
-			break
-		}
-		rem = rem[idx+20:]
-		line, afterLine, ok := takeOperand(rem, '\n')
-		if !ok {
-			break
-		}
-		nIdx := seekToken(line, `name="`)
-		if nIdx < 0 || findByte(line, ';') < 0 || hasToken(line, "filename=") {
-			rem = afterLine
-			continue
-		}
-		nRest := line[nIdx+6:]
-		qEnd := findByte(nRest, '"')
-		if qEnd <= 0 {
-			rem = afterLine
-			continue
-		}
-		fname := nRest[:qEnd]
-		// Expect blank line before value
-		blankLine, valStart, ok2 := takeOperand(afterLine, '\n')
-		if !ok2 || len(trimScalar(blankLine)) != 0 {
-			rem = afterLine
-			continue
-		}
-		valLine, nextRem, _ := takeOperand(valStart, '\n')
-		fval := trimScalar(valLine)
-		rem = nextRem
-
-		matched := false
-		for i := 0; i < nFields; i++ {
-			if string(fields[i].name) == string(fname) {
-				matched = true
-				if hppAuthorityConflict(fname, fields[i].first, fval) {
-					return scalarProof{ClassHPP, "multipart_duplicate_authority"}
-				}
-			}
-		}
-		if !matched && nFields < len(fields) {
-			fields[nFields] = mpField{name: fname, first: fval}
-			nFields++
-		}
-	}
-	return scalarProof{}
 }
 
 func isForbiddenTrailerNameBytes(tk []byte) bool {
@@ -2199,7 +2148,14 @@ func embeddedHTTPProtocolFromCapture(b, bs []byte, f *ragel.RecordHTTPCapture, f
 	var e plans.StartLine
 	e.Project(&f.First, false)
 	head, body, hasSep := bs[:f.HeadEnd], bs[f.BodyStart:], f.Separated
-	if f.HeadLo&(1<<recordFenceBit) != 0 || hasFenceMarkers(body) {
+	if f.HeadLo&(1<<recordFenceBit) != 0 {
+		return scalarProof{}
+	}
+	var partLines partLineFacts
+	if len(body) != 0 {
+		partLines = capturePartLines(plans.RecordPartBindings(), body, f.BodyStart)
+	}
+	if partLines.lines.Marks&plans.PartFence != 0 {
 		return scalarProof{}
 	}
 	if !e.Terminated {
@@ -2508,6 +2464,7 @@ func embeddedHTTPProtocolFromCapture(b, bs []byte, f *ragel.RecordHTTPCapture, f
 			}
 			if !hasReqLine && validCnt >= 2 && h.End == h.Start+1 && bs[h.Start] == '0' {
 				body = head[h.Start:]
+				partLines = capturePartLines(plans.PartBindings(), body, h.Start)
 				break
 			}
 			if hasReqLine {
@@ -2644,9 +2601,9 @@ func embeddedHTTPProtocolFromCapture(b, bs []byte, f *ragel.RecordHTTPCapture, f
 		if firstResp := seekToken(body, "http/1.1 200"); firstResp >= 0 && seekToken(body[firstResp+12:], "http/1.1 200") >= 0 {
 			return scalarProof{ClassHTTPSmuggling, "double_http_response_queue"}
 		}
-		if ctClass&recordMultipart != 0 || hasToken(body, "content-disposition: form-data;") {
-			if mp := multipartDuplicateAuthorityProof(body); mp.family != "" {
-				return mp
+		if ctClass&recordMultipart != 0 || partLines.lines.Marks&plans.PartFormDisposition != 0 {
+			if partLines.pairs.Conflict {
+				return scalarProof{ClassHPP, "multipart_duplicate_authority"}
 			}
 			if teCount > 0 && firstTE&recordHasChunked != 0 && sliceHasPrefixASCII(trimLeftWS(body), "--") {
 				return scalarProof{ClassHTTPSmuggling, "chunked_multipart_missing_size"}

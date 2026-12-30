@@ -1288,6 +1288,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		panic(err)
 	}
 	registerRecordFacts(b)
+	partReduction.Register(b)
 	b.ObserveLiteralBounds(archiveLiterals)
 	if err := b.ObserveClassifier(vecplan.RuntimeReference()); err != nil {
 		panic(err)

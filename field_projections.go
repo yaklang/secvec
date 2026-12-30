@@ -251,6 +251,7 @@ type assignmentProjection struct {
 // transfer sharing, but preserve the canonical list's offsets. Child
 // lists and further derived views never inherit this structure.
 type assignmentInput struct {
+	parts     partDecision
 	wire      *fieldProjections
 	structure *assignmentProjection
 	link      *referenceField

@@ -1261,6 +1261,9 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 			if len(b) != len(orig) {
 				list.wire = nil
 			}
+			if facts.size == len(orig) && maskHas(m, ';') && records.has(sfDisposition) && uploadDisposition.possible(m) {
+				list.parts = committedPartDecision(facts.source)
+			}
 			if p := list.hppScalarTokens(nil, b, m, records); p.family != "" {
 				return p
 			}

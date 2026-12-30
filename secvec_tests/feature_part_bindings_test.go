@@ -135,3 +135,66 @@ func TestPartBindingEnvelopeDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestPartBindingSharedAction(t *testing.T) {
+	first := authorityPart("role", "guest")
+	other := authorityPart("role", "owner")
+	raw := first + other
+	const base = 17
+	var s secvec.FieldSession
+	for _, tc := range []struct {
+		name, text string
+		track      ragel.TrackKind
+		count      int
+		conflict   bool
+	}{
+		{"payload", raw, ragel.TrackRaw, 2, true},
+		{"no marker after conflict", "tea time", ragel.TrackRaw, 0, false},
+		{"value end at EOF", strings.TrimSpace(raw), ragel.TrackRaw, 2, true},
+		{"one", first, ragel.TrackRaw, 1, false},
+		{"private spelling", first + strings.Replace(other, "role", "Role", 1), ragel.TrackRaw, 2, false},
+		{"ordinary", authorityPart("role", "guest") + authorityPart("role", "user"), ragel.TrackRaw, 2, false},
+		{"decoded", strings.ReplaceAll(raw, "\r\n", "%0d%0a"), ragel.TrackDecoded, 2, true},
+		{"encoded bytes", strings.ReplaceAll(raw, "\r\n", "%0d%0a"), ragel.TrackRaw, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, cut := range []int{0, 1, len(tc.text) / 2, len(tc.text) - 1, len(tc.text)} {
+				calls := 0
+				var saved projector.PartAuthority
+				var start, end int
+				if err := s.ResetPayloadFacts(base, func(secvec.FieldResult) {}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.ObserveActions(func(f secvec.FieldActionFacts) {
+					calls++
+					x, v, ok := f.PartBindings(tc.track)
+					if !ok || v.Rows != tc.count || v.Status != 0 || x.Conflict != tc.conflict {
+						t.Fatalf("cut %d track %v known=%t facts=%+v conflict=%t", cut, tc.track, ok, v, x.Conflict)
+					}
+					if x.Conflict {
+						start, end, ok = f.ActionRawSpan(x.Later.RawStart, x.Later.RawEnd)
+						if !ok {
+							t.Fatalf("cut %d missing transport origin", cut)
+						}
+					}
+					saved = x
+				}); err != nil {
+					t.Fatal(err)
+				}
+				for index, part := range []string{tc.text[:cut], tc.text[cut:]} {
+					data := []byte(part)
+					if k, err := s.Feed(data, index == 1); err != nil || k != len(data) {
+						t.Fatalf("cut %d read %d %v", cut, k, err)
+					}
+					clear(data)
+				}
+				if calls != 1 || saved.Conflict != tc.conflict {
+					t.Fatalf("cut %d calls %d", cut, calls)
+				}
+				if tc.conflict && (start != base+strings.Index(tc.text, "owner") || end != start+len("owner")) {
+					t.Fatalf("cut %d source [%d,%d)", cut, start, end)
+				}
+			}
+		})
+	}
+}
