@@ -100,6 +100,10 @@ type HTTPValueReport struct {
 }
 
 type httpValueScratch struct {
+	reader                                  *ragel.TerminalActions
+	submitted                               []valueMeasures
+	snapshot                                bool
+	retained, ordered                       []HTTPValueFacts
 	lazyRatios                              bool
 	globalPeaks                             *httpPeakPlan
 	active, filtering, reviewing, blockPass bool
@@ -187,7 +191,7 @@ func (s *httpValueScratch) observeRetainedOutput(slot, index int, w *HTTPRegionW
 		}
 	}
 	dst.businessVeto = meta.businessVeto
-	vp.vector(dst, v, st, f.loc, meta, len(f.value), meta.rawWidth != len(f.value), s.lazyRatios)
+	vp.retain(s, slot, index, v, st, f.loc, meta, len(f.value), meta.rawWidth != len(f.value))
 	if s.filtering && st != nil {
 		x := &dst.vector
 		framed := false
@@ -268,45 +272,14 @@ func (s *httpValueSlot) isVerifiedBenignSyntax(r *HTTPRegion) bool {
 
 func (x *HTTPValueVector) decoded() bool { return x[DimValueDecoded] != 0 }
 
-func httpValueEnvelope(t ragel.TrackTrimStats) float32 {
-	a, b := t.FirstByte, t.LastByte
-	return httpBit(t.TrimLen >= 2 && ((a == '{' && b == '}') || (a == '[' && b == ']') || (a == '"' && b == '"')))
-}
-
 func httpValueByteCount(m [4]uint64) int {
 	return bits.OnesCount64(m[0]) + bits.OnesCount64(m[1]) + bits.OnesCount64(m[2]) + bits.OnesCount64(m[3])
 }
 
 func (x *HTTPValueVector) structure(s *ragel.StreamStats, counts *httpValueCounts) {
-	inv := 1 / float32(s.BytesTotal)
-	f := &s.Freq
-	if counts != nil {
-		counts.capture(s, inv)
-	} else {
-		x[DimValueDigits] = float32(s.Digits) * inv
-		x[DimValueLetters] = float32(s.Alphas) * inv
-		x[DimValueHex] = float32(s.HexChars) * inv
-		x[DimValueBase64] = float32(s.B64Chars) * inv
-		x[DimValueUpper] = float32(s.Uppers) * inv
-		x[DimValueLower] = float32(s.Lowers) * inv
-		x[DimValueSpace] = float32(s.Spaces) * inv
-		x[DimValueNonASCII] = float32(s.HighBytes) * inv
-		for j := 0; j < len(valuePunctuation); j++ {
-			x[DimValueDot+j] = float32(f[valuePunctuation[j]]) * inv
-		}
-	}
-	for i, b := range [...]byte{'/', 0x5c, '%', '+', '@'} {
-		x[DimValueSlash+i] = float32(f[b]) * inv
-	}
-	x[DimValueQuotes] = float32(s.QuotesSingle+s.QuotesDouble+s.QuotesTick) * inv
-	x[DimValueControls] = float32(s.Ctrls) * inv
-	x[DimValueBraces] = float32(int(f['{'])+int(f['}'])+int(f['['])+int(f[']'])) * inv
-	x[DimValueGrouping] = float32(int(f['('])+int(f[')'])) * inv
-	x[DimValueDelimiters] = float32(min(8, int(f['|'])+int(f['$'])+int(f['&'])+int(f[':'])+int(f['~']))) / 8
-	x[DimValueURLSafe] = httpBit(s.Digits+s.Alphas+int(f['-'])+int(f['_'])+int(f['.'])+int(f['~']) == s.BytesTotal)
-	x[DimValuePadded] = httpBit(s.RawTrim.LastByte == '=' && f['='] <= 2)
-	x[DimValueEnvelope] = httpValueEnvelope(s.RawTrim)
-	x[DimValueDistinct] = float32(httpValueByteCount(s.RawByteMask)) / 256
+	var facts valueMeasures
+	facts.raw(s)
+	facts.structure(x, counts)
 }
 
 var httpValueCharGroups = [...][4]uint64{

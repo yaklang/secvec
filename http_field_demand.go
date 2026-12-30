@@ -3,7 +3,6 @@
 package secvec
 
 import (
-	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
 )
 
@@ -18,15 +17,6 @@ type httpValueCounts struct {
 }
 
 const valuePunctuation = ".=|:$&,~-_"
-
-func (p *httpValueCounts) capture(s *ragel.StreamStats, inv float32) {
-	p.inv = inv
-	p.rates = [...]float32{float32(s.Digits), float32(s.Alphas), float32(s.HexChars), float32(s.B64Chars),
-		float32(s.Uppers), float32(s.Lowers), float32(s.Spaces), float32(s.HighBytes)}
-	for j := range p.freq {
-		p.freq[j] = s.Freq[valuePunctuation[j]]
-	}
-}
 
 func (p *httpValueCounts) put(v []float32, dims []uint8) {
 	if p.inv == 0 {

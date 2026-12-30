@@ -132,34 +132,6 @@ func (vp *valueProjection) tier(dst *httpValueSlot, st *ragel.StreamStats, v *PV
 	return tier
 }
 
-func (vp *valueProjection) vector(dst *httpValueSlot, v *PVec2x, st *ragel.StreamStats, loc ParamLocation, meta *httpFieldMeta, width int, mixed, lazy bool) {
-	*dst = httpValueSlot{}
-	x := &dst.vector
-	copy(x[:88], v[:88])
-	x[DimValuePath+locationIndex(loc)] = 1
-	x[DimValueForm] = httpBit(meta.container == httpForm)
-	x[DimValueJSON] = httpBit(meta.container == httpJSON)
-	// In the exceptional mixed-key case the prefix is evidence about the
-	// pair. Never describe that evidence as a clean cookie value.
-	if mixed {
-		x[DimValueMixed] = 1
-	} else if st == nil {
-		// Fast paths recognize only empty, numeric, identifier or UUID/hex scalars.
-		x[DimValueDigits] = httpBit(v[DimNumericPurity] == 1)
-		x[DimValueLetters] = httpBit(v[DimAlphaIdentPurity] == 1)
-		x[DimValueURLSafe] = httpBit(width > 0)
-	} else if st.BytesTotal > 0 {
-		var counts *httpValueCounts
-		if lazy {
-			counts = &dst.counts
-		}
-		x.structure(st, counts)
-		if st.HasDecoded && st.NormLen > 0 && !meta.truncated {
-			x.delta(st, vp.acts)
-		}
-	}
-}
-
 func (vp *valueProjection) related(dst *httpValueSlot, v *PVec2x, st *ragel.StreamStats, hasIframe bool) {
 	x := &dst.vector
 	// Retain the origin of ambiguous lexical signals while the lane
@@ -228,43 +200,10 @@ func frameTerm(f ragel.LiteralProjection) bool {
 }
 
 func (x *HTTPValueVector) delta(s *ragel.StreamStats, acts ragel.ActionFacts) {
-	a, b := 1/float32(s.BytesTotal), 1/float32(s.NormLen)
-	x[DimValueDecoded] = 1
-	x[DimValueCompression] = 1 - float32(s.NormLen)*a
-	x[DimValueDigitDelta] = float32(s.NormDigits)*b - float32(s.Digits)*a
-	x[DimValueLetterDelta] = float32(s.NormAlphas)*b - float32(s.Alphas)*a
-	x[DimValueSpaceDelta] = float32(s.NormSpaces)*b - float32(s.Spaces)*a
-	x[DimValueSlashDelta] = float32(s.NormSlashes)*b - float32(s.Slashes)*a
-	x[DimValueHighDelta] = float32(s.NormHighBytes)*b - float32(s.HighBytes)*a
-	x[DimValueSymbolDelta] = float32(s.NormSymbols)*b - float32(s.Symbols)*a
-	var added, lost [4]uint64
-	m := s.NormByteMask
-	for i, raw := range s.RawByteMask {
-		added[i] = m[i] &^ raw
-		lost[i] = raw &^ m[i]
-	}
-	x[DimValueAddedBytes] = float32(httpValueByteCount(added)) / 256
-	x[DimValueLostBytes] = float32(httpValueByteCount(lost)) / 256
-	for i, g := range httpValueCharGroups {
-		x[DimValueNewSeparators+i] = httpBit(httpValueIntersects(added, g))
-	}
-	x[DimValueResidual] = httpBit(m[0]&(1<<'%') != 0)
-	x[DimValueInvalidUTF8] = httpBit(!s.NormValidUTF8)
-	x[DimValueUTF8Changed] = httpBit(s.NormValidUTF8 != s.ValidUTF8)
-	x[DimValueNUL] = httpBit(s.NullBytes > 0 || m[0]&1 != 0)
-	x[DimValueUnicode] = float32(min(8, s.EvasionUnicodeHits)) / 8
-	x[DimValueHTMLEntities] = float32(min(8, s.HTMLEntCount)) / 8
-	x[DimValueHexEscapes] = float32(min(8, s.HexUniEsc)) / 8
-	x[DimValueLayers] = float32(min(4, s.NestedLayers)) / 4
-	x[DimValueBase64Decoded] = httpBit(s.B64Len > 0)
-	x[DimValueDecodedGroups] = httpBit(httpValueIntersects(m, httpValueCharGroups[0]))
-	x[DimValueDecodedPairs] = httpBit(m[0]&(1<<'=') != 0 && m[0]&(1<<'&') != 0)
-	x[DimValueDecodedURL] = httpBit(m[0]&(1<<':') != 0 && s.NormSlashes >= 2)
-	x[DimValueDecodedEnvelope] = httpValueEnvelope(s.NormTrim)
-	common, lostCategories, gained, _ := acts.CategoryDelta(ragel.TrackRaw, ragel.TrackDecoded)
-	x[DimValueCommonCategories] = float32(common)
-	x[DimValueLostCategories] = float32(lostCategories)
-	x[DimValueNewCategories] = float32(gained)
+	var facts valueMeasures
+	facts.raw(s)
+	facts.normalized(s, acts)
+	facts.delta(x)
 }
 
 // scalarRelations projects local evidence before any wider context.

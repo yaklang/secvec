@@ -168,6 +168,7 @@ type httpFoldTrace struct {
 	offsets  []int32
 }
 type httpRegionBudget struct {
+	valueDetails                        rankedValueDetails
 	work                                *HTTPWork
 	fold                                httpFoldTrace
 	framing                             HTTPFramingOptions

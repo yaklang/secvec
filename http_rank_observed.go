@@ -265,7 +265,7 @@ func (w *HTTPRegionWorkspace) rankObservedWith(out ragel.RegionOutput, st *ragel
 	if slot := w.commitProjectedOutput(i, &r.value, out, st, st.SyntaxWindow, pending, false, neutral, risk); slot >= 0 {
 		vp := valueProjection{acts: acts, plan: plan}
 		n := len(w.frame.batch.slots[i].value)
-		vp.vector(&w.values.slots[slot], &r.value, st, loc, m, n, out.Width() != n, w.values.lazyRatios)
+		vp.retain(&w.values, slot, i, &r.value, st, loc, m, n, out.Width() != n)
 	}
 	if reuseNeutralValues && d.memo >= 0 && maxParamSlotAttack(&r.value) == 0 {
 		w.neutral.rememberOutput(w, i, d.memo, acts, fx.Zero, st, &r.value, pending)

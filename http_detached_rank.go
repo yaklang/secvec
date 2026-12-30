@@ -104,7 +104,12 @@ func (w *HTTPRegionWorkspace) acceptProjection(i int, c *projector.Field) {
 	} else {
 		out := ragel.RegionOutput{}
 		if slot := w.commitProjectedOutput(i, &v, out, nil, win, nil, false, false, maxParamSlotAttack(&v)); slot >= 0 {
-			w.values.observeRetainedOutput(slot, i, w, out, &v, nil)
+			if w.budget.valueDetails != nil {
+				f := b.slots[i]
+				w.values.commit(slot, i, &v, f.loc, m, len(f.value), m.rawWidth != len(f.value), &w.values.submitted[m.projectionID-1])
+			} else {
+				w.values.observeRetainedOutput(slot, i, w, out, &v, nil)
+			}
 		}
 		if w.context.active && w.context.securityReport.active {
 			w.context.securityReport.field(b.slots[i], m, &v, nil, ragel.ActionFacts{}, w.engine)

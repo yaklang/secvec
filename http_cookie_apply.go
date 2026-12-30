@@ -77,6 +77,12 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.stats.mark(HTTPFieldDecodeLimit)
 		return 0, false
 	}
+	if pb.regions != nil && pb.regions.valueDetails != nil {
+		if err := pb.regions.valueDetails.subscribeList(projections); err != nil {
+			pb.stats.mark(HTTPFieldDecodeLimit)
+			return 0, false
+		}
+	}
 	if k := pb.keyPlan; k != nil {
 		if err := projections.SubscribeValueKeys(vecplan.LexicalKeyPlan(), len(raw), k.sequenceFor(len(raw))); err != nil {
 			pb.stats.mark(HTTPFieldDecodeLimit)

@@ -6,6 +6,15 @@ import (
 	"github.com/yaklang/secvec/vecplan"
 )
 
+// Only consumers of detailed value statistics attach this subscription.
+// A rank decision can use a projected ticket only after its required
+// payload and value facts have both been committed for the same span.
+type rankedValueDetails interface {
+	subscribeForm(*ragel.FormProjection) error
+	subscribeList(*ragel.ListProjection) error
+	measureValue(id, start, end int) bool
+}
+
 // The value must own exactly this physical slot. A pair, a dropped value,
 // a quoted envelope or a same-sized neighbour cannot reuse its projection.
 func (b *httpParamBatch) saveField(i, start int, f *ragel.FieldFacts) {
@@ -52,6 +61,10 @@ func (b *httpParamBatch) saveField(i, start int, f *ragel.FieldFacts) {
 		if ragel.WorkEnabled && b.regions.work != nil {
 			b.regions.work.add("compose-rejected", b.slots[i].loc, f.Raw.Bytes)
 		}
+		return
+	}
+	if d := b.regions.valueDetails; d != nil && !d.measureValue(len(b.committed), p.Start, p.End) {
+		b.stats.mark(HTTPFieldDecodeLimit)
 		return
 	}
 	b.committed = append(b.committed, p)

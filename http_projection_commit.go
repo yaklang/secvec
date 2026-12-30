@@ -49,8 +49,7 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 	}
 	if slot := w.commitProjectedOutput(i, &v, ragel.RegionOutput{}, nil, window, nil, false, false, 0); slot >= 0 {
 		f := w.frame.batch.slots[i]
-		vp := valueProjection{}
-		vp.vector(&w.values.slots[slot], &v, nil, f.loc, &w.views.fields[i], len(f.value), false, w.values.lazyRatios)
+		w.values.commit(slot, i, &v, f.loc, &w.views.fields[i], len(f.value), false, nil)
 	}
 	if w.context.active && w.context.securityReport.active && !w.views.fields[i].identifier {
 		w.context.securityReport.field(w.frame.batch.slots[i], &w.views.fields[i], &v, nil, ragel.ActionFacts{}, nil)

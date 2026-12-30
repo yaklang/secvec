@@ -72,6 +72,12 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		pb.stats.mark(HTTPFieldDecodeLimit)
 		return 0
 	}
+	if pb.regions != nil && pb.regions.valueDetails != nil {
+		if err := pb.regions.valueDetails.subscribeForm(projection); err != nil {
+			pb.stats.mark(HTTPFieldDecodeLimit)
+			return 0
+		}
+	}
 	if k := pb.keyPlan; k != nil {
 		if err := projection.SubscribeLastComponentKeys(vecplan.LexicalKeyPlan(), len(raw), k.sequenceFor(len(raw))); err != nil {
 			pb.stats.mark(HTTPFieldDecodeLimit)
