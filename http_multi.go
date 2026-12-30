@@ -87,20 +87,29 @@ func prepareHTTPMulti(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace) (
 // floor handles all-zero ranks. Window features remain associated with
 // their own payload, including when a higher-ranked field evicts a slot.
 func (r *HTTPMultiReport) pool() {
-	v := r.Vector[128:]
-	var sum float32
+	var pool httpFieldPool
+	v := (*[120]float32)(r.Vector[128:])
 	for i := range r.Regions.Fields {
 		f := &r.Regions.Fields[i]
-		if f.Identifier {
-			continue
+		if !f.Identifier {
+			pool.add(v, &f.Vector, f.Rank, f.Window)
 		}
-		weight := f.Rank*f.Rank + .0001
-		sum += weight
-		window := windowFeatures(f.Window)
-		fieldpool.Add((*[120]float32)(v), (*[128]float32)(&f.Vector), &window, weight)
 	}
-	if sum > 0 {
-		fieldpool.Scale((*[120]float32)(v), 1/sum)
+	pool.finish(v)
+}
+
+type httpFieldPool struct{ sum float32 }
+
+func (p *httpFieldPool) add(v *[120]float32, field *HTTPParamVector, rank float32, w ragel.SyntaxWindow) {
+	weight := rank*rank + .0001
+	p.sum += weight
+	window := windowFeatures(w)
+	fieldpool.Add(v, (*[128]float32)(field), &window, weight)
+}
+
+func (p *httpFieldPool) finish(v *[120]float32) {
+	if p.sum > 0 {
+		fieldpool.Scale(v, 1/p.sum)
 	}
 }
 
@@ -122,6 +131,15 @@ func (g *HTTPGlobalVector) observe(v *PVec2x, loc ParamLocation, risk, evidence 
 }
 
 func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	(*httpShapeMoments)(g[:88]).observe((*[5]float32)(g[109:114]), (*[3]float32)(g[114:117]), v, loc, risk, evidence, window, peaks)
+}
+
+// These are sufficient statistics over all admitted fields, in arrival
+// order, before any normalization or sparse reconciliation. The leading
+// indices match the upstream payload schema for compiled peak selection.
+type httpShapeMoments [88]float32
+
+func (g *httpShapeMoments) observe(best *[5]float32, hits *[3]float32, v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
 	// Fixed indices keep independent field peaks and means in registers.
 	// The 12 sums still accumulate one field at a time in visitor order.
 	g.peak4(v, 0)
@@ -173,15 +191,15 @@ func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, e
 	}
 
 	i := locationIndex(loc)
-	g[109+i] = max(g[109+i], evidence)
+	best[i] = max(best[i], evidence)
 	if evidence >= .05 {
-		g[114]++
+		hits[0]++
 	}
 	if evidence >= .5 {
-		g[115]++
+		hits[1]++
 	}
 	if v[Dim2xMultiPrimConfirm] > 0 {
-		g[116]++
+		hits[2]++
 	}
 }
 
@@ -189,44 +207,51 @@ func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, e
 // hold per-location shares and evidence, followed by cross-field features.
 // No route, host, header name or raw token identity is a model input.
 func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) {
-	copy(g[88:104], w.budget.block[:16])
-	if w.sparseActive {
-		g[89] = clamp01(math.Log1p(float64(w.zeroSignalValues)) / math.Log1p(256))
-		g[90] = clamp01(math.Log1p(float64(w.zeroSignalBytes)) / math.Log1p(65536))
+	var c httpGlobalContext
+	c.capture(w, n, count)
+	c.project(g)
+}
+
+func (c *httpGlobalContext) project(g *HTTPGlobalVector) {
+	n := c.fields
+	copy(g[88:104], c.request[:])
+	if c.sparseActive {
+		g[89] = clamp01(math.Log1p(float64(c.zeroSignalValues)) / math.Log1p(256))
+		g[90] = clamp01(math.Log1p(float64(c.zeroSignalBytes)) / math.Log1p(65536))
 	}
-	g[117] = w.budget.block[Dim2xHTTPWAFBypassHdr-88]
-	g[118], g[119] = count, httpBit(w.frame.batch.stats.Incomplete)
+	g[117] = c.anomaly
+	g[118], g[119] = c.count, httpBit(c.incomplete)
 	if n == 0 {
 		return
 	}
-	t := &w.totals
+	t := &c.totals
 	// Splitting a Cookie header creates several values from a single
 	// metadata field. When only unranked Cookie fragments survive sparse
 	// selection, include their surrounding header context. Never let a
 	// skipped header alter the window of an independently active field.
-	active := n - w.zeroSignalValues
-	if w.sparseActive && w.collectWindows && t.first == 0 && active > 0 && active == w.activeCookieValues && w.zeroSignalValues != 0 {
-		for i, v := range w.zeroSigWindow {
+	active := n - c.zeroSignalValues
+	if c.sparseActive && c.collectWindows && t.first == 0 && active > 0 && active == c.activeCookieValues && c.zeroSignalValues != 0 {
+		for i, v := range c.zeroSigWindow {
 			g[40+i] = max(g[40+i], v)
 		}
 	}
 	inv := 1 / float32(n)
 	if active > 0 {
-		if w.sparseActive && w.zeroSignalValues > 0 {
+		if c.sparseActive && c.zeroSignalValues > 0 {
 			for idx := 0; idx < 6; idx++ {
-				if w.zeroSigPeaks[idx] > g[idx] {
-					g[idx] = w.zeroSigPeaks[idx]
+				if c.zeroSigPeaks[idx] > g[idx] {
+					g[idx] = c.zeroSigPeaks[idx]
 				}
-				g[48+idx] += w.zeroSigSums[idx]
+				g[48+idx] += c.zeroSigSums[idx]
 			}
-			if w.zeroSigPeaks[DimPayloadLenLog] > g[DimPayloadLenLog] {
-				g[DimPayloadLenLog] = w.zeroSigPeaks[DimPayloadLenLog]
+			if c.zeroSigPeaks[DimPayloadLenLog] > g[DimPayloadLenLog] {
+				g[DimPayloadLenLog] = c.zeroSigPeaks[DimPayloadLenLog]
 			}
-			if w.zeroSigPeaks[DimShannonEntropy] > g[DimShannonEntropy] {
-				g[DimShannonEntropy] = w.zeroSigPeaks[DimShannonEntropy]
+			if c.zeroSigPeaks[DimShannonEntropy] > g[DimShannonEntropy] {
+				g[DimShannonEntropy] = c.zeroSigPeaks[DimShannonEntropy]
 			}
-			g[54] += w.zeroSigSums[6]
-			g[55] += w.zeroSigSums[7]
+			g[54] += c.zeroSigSums[6]
+			g[55] += c.zeroSigSums[7]
 		}
 		for j := 48; j < 60; j++ {
 			g[j] *= inv
@@ -248,11 +273,11 @@ func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) 
 	g[124] = httpBit(n > t.groups)
 	g[125] = httpBit(t.typeConflict)
 	g[126] = float32(n-t.groups) * inv
-	g[127] = clamp01(math.Log1p(float64(w.budget.used-t.identifierBytes)/float64(n)) / math.Log1p(4096))
+	g[127] = clamp01(math.Log1p(float64(c.used-t.identifierBytes)/float64(n)) / math.Log1p(4096))
 }
 
 // Four independent peak comparisons per iteration.
-func (g *HTTPGlobalVector) peak4(v *PVec2x, i int) {
+func (g *httpShapeMoments) peak4(v *PVec2x, i int) {
 	g[i] = max(g[i], v[i])
 	g[i+1] = max(g[i+1], v[i+1])
 	g[i+2] = max(g[i+2], v[i+2])

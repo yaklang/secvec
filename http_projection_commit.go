@@ -102,9 +102,9 @@ func (w *HTTPRegionWorkspace) commitProjectedOutput(index int, v *PVec2x, out ra
 				w.activeCookieValues++
 			}
 			if decimal {
-				w.global.observeDecimal(v)
+				w.aggregate.shape.decimal(v)
 			} else {
-				w.global.observeSelected(v, f.loc, risk, score, window, w.values.globalPeaks)
+				w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, f.loc, risk, score, window, w.values.globalPeaks)
 			}
 		}
 		score = rankFieldPrefix(w.ranker, v, score, st, pending)

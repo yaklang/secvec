@@ -127,6 +127,8 @@ type HTTPRegionWorkspace struct {
 	omitKeySketch                 bool
 	legacyJSONStrings             bool
 	global                        HTTPGlobalVector
+	aggregate                     HTTPGlobalFacts
+	rankInputs                    []httpRankInput
 	windows                       []ragel.SyntaxWindow
 	ranker                        *HTTPRegionRanker
 	refocus, delaySpectrum        bool
@@ -326,7 +328,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.values.out = w.values.out[:0]
 	w.collectGlobal, w.collectWindows = global, windows
 	if global {
-		w.global = HTTPGlobalVector{}
+		w.aggregate = HTTPGlobalFacts{}
 	}
 	w.views.fields = w.views.fields[:0]
 	w.views.references = w.views.references[:0]
@@ -524,7 +526,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	var sketch httpTokenSketch
 	var route *httpTokenSketch
 	if (selected > 0 || w.sampling.active > 0 || w.probe != nil) &&
-		(!w.omitKeySketch || cfg.Model != nil || w.sampling.active > 0 || w.probe != nil) {
+		(w.views.snapshot || !w.omitKeySketch || cfg.Model != nil || w.sampling.active > 0 || w.probe != nil) {
 		route = &sketch
 		route.addPrefixStr("R:", fd.EndpointTemplate)
 	}
@@ -554,11 +556,16 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		out.Identifier, out.Window = true, slot.window
 		w.totals.finishPrefix(&w.views, i, f, &slot.prefix, &w.budget.block, b, route, count, &out.Vector)
 	}
+	if w.views.snapshot {
+		w.views.snapshot = false // Sampling and probes are not retained ranks.
+	}
 	if w.sampling.active > 0 {
 		w.sampling.finish(w, route, count)
 	}
 	if global {
-		w.global.finish(w, values, count)
+		w.aggregate.context.capture(w, values, count)
+		w.aggregate.complete = w.values.globalPeaks == nil
+		w.aggregate.project(&w.global)
 		if w.probe != nil {
 			w.probe.finish(w, route, count)
 		}
