@@ -357,16 +357,17 @@ func completeFormPairMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ra
 }
 
 type httpParamViews struct {
-	snapshot   bool
-	observed   []HTTPParamFacts
-	source     parameterSource
-	references []referenceColumn
-	cookieMask [48][2]uint64
-	index      httpGroupIndex
-	short      *httpShortGroups
-	fields     []httpFieldMeta
-	out        []HTTPParamVector
-	groups     map[httpGroup]httpGroupStats
+	transaction *httpFlowEvidence
+	snapshot    bool
+	observed    []HTTPParamFacts
+	source      parameterSource
+	references  []referenceColumn
+	cookieMask  [48][2]uint64
+	index       httpGroupIndex
+	short       *httpShortGroups
+	fields      []httpFieldMeta
+	out         []HTTPParamVector
+	groups      map[httpGroup]httpGroupStats
 }
 
 // Small requests use field indices in place of a general-purpose map.

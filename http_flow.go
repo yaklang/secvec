@@ -517,12 +517,13 @@ func nextHTTPLine(rem []byte) (line, rest []byte) {
 // FlowWorkspace owns a reusable HTTP dissection and its backing storage. Its zero
 // value is ready for use. Set Meta before a call to include flow timing.
 type FlowWorkspace struct {
-	Meta    FlowMeta
-	result  FlowDissection
-	params  []ParamSlot
-	request []byte
-	scratch httpFlowScratch
-	views   httpParamViews
+	exchange httpFlowEvidence
+	Meta     FlowMeta
+	result   FlowDissection
+	params   []ParamSlot
+	request  []byte
+	scratch  httpFlowScratch
+	views    httpParamViews
 }
 
 type httpFlowScratch struct {
@@ -704,18 +705,17 @@ func dissectHTTPColumns(rawReq, rawResp []byte, meta FlowMeta, views *httpParamV
 func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowDissection, sc *httpFlowScratch, params []ParamSlot, borrow bool) {
 	sc.batch.stats = HTTPScanStats{InputBytes: len(rawReq) + len(rawResp)}
 	var httpBlock [40]float32 // Maps directly onto PVec2x[88..127]
-	var sketch httpTokenSketch
+	var exchange httpFlowEvidence
+	exchange.requestBytes = len(rawReq)
+	exchange.hasResponse = len(rawResp) > 0
+	exchange.meta = meta
+	sketch := &exchange.sketch
 	// The legacy projection hashes wire tokens into its final block.
 	// Region models consume the protocol coordinates and construct their
 	// own field sketches. No wire sketch is read on that path.
 	wireSketch := sc.batch.regions == nil
 
-	if len(rawReq) > 0 || len(rawResp) > 0 {
-		httpBlock[Dim2xHasHTTPCtx-88] = 1.0
-	}
-
-	var request httpRequestEvidence
-	var response httpResponseEvidence
+	request, response := &exchange.request, &exchange.response
 
 	// ==================== 1. Parse HTTP Request ====================
 	if len(rawReq) > 0 {
@@ -1748,7 +1748,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if pBatch.regions != nil {
 				bodyLimit = math.MaxInt
 			}
-			extractProjectedBody(bodyTrim, bodyData, reqBaseForBody, reqStrForBody, fd.ContentType, projectEntity(plans.RequestHead(), &requestHead, requestMedia), rawCT, pBatch, &sketch, bodyLimit)
+			extractProjectedBody(bodyTrim, bodyData, reqBaseForBody, reqStrForBody, fd.ContentType, projectEntity(plans.RequestHead(), &requestHead, requestMedia), rawCT, pBatch, sketch, bodyLimit)
 			request.bodyUpload = bodySc.HasFlag(flags.entity.Form) && bodySc.HasFlag(flags.entity.Filename)
 			request.bodyRPC = bodySc.HasFlag(flags.entity.RPC) || bodySc.HasFlag(flags.entity.ArrayHead) && bodySc.HasFlag(flags.entity.QueryKey)
 		}
@@ -1813,8 +1813,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				slot := &params[i]
 				slot.Location, slot.Name, slot.Value = f.loc, f.name, f.value
 				source := &sc.vecs[i]
+				selected := pBatch.pool.get(pBatch.pool.direct, i, source)
+				exchange.pool.accept(selected)
 				if pBatch.views != nil && pBatch.views.source == modelParameter {
-					source = pBatch.pool.get(pBatch.pool.direct, i, source)
+					source = selected
 				}
 				slot.Vec2x = *source
 				slot.Vec = slot.Vec2x.ToPVec()
@@ -1826,18 +1828,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		if pBatch.views != nil {
 			pBatch.views.build(fd, &httpBlock, pBatch)
 		}
-		scoreParamKeySignals2x(fd.Params, &httpBlock)
+		exchange.hints = collectKeySignals(fd.Params)
 		clear(pBatch.rawSlices)
 		clear(pBatch.sliceStack[:])
 		clear(pBatch.slots)
 		pBatch.slots = pBatch.slots[:0]
-	}
-
-	// Pool parameter vectors [0..87] via Max-Margin Pooling
-	var pooled88 [88]float32
-	if len(fd.Params) > 0 {
-		pooled88 = sc.batch.pool.aggregate(fd.Params, &httpBlock)
-		copy(fd.AggPayloadVec[:], pooled88[:DimPVec])
 	}
 
 	// ==================== 2. Parse HTTP Response ====================
@@ -1917,35 +1912,20 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		response.length = max(len(respBody), len(body))
 		response.status = status
-		response.body = sc.captureResponse(respBody, projectEntity(plans.ResponseHead(), &responseHead, responseMedia), &sketch)
-		response.project(&httpBlock, &pooled88, &request, len(rawReq), meta)
+		response.body = sc.captureResponse(respBody, projectEntity(plans.ResponseHead(), &responseHead, responseMedia), sketch)
+
 	}
 
-	// ==================== 3. Opaque Route/Header/Schema Sketch [120..127] ====================
-	sketch.finish(httpBlock[Dim2xHTTPSketchStart-88 : Dim2xHTTPSketchStart-88+Dim2xHTTPSketchCount])
-
-	// Assemble whole-flow Vec2x AND stamp HTTP context + param_loc_code onto every ParamSlot.Vec2x!
-	copy(fd.Vec2x[:88], pooled88[:])
-	copy(fd.Vec2x[88:128], httpBlock[:])
-	fd.Vec2x[Dim2xParamLocCode] = 0.0 // 0.0 = whole-transaction aggregate
-	if len(rawReq) > 0 && sc.batch.pool.unavailable {
-		// A required joint operand cannot be reconstructed from the value.
-		markUnavailable(fd.Vec2x[:])
-		markUnavailable(fd.AggPayloadVec[:])
+	exchange.missing = len(rawReq) > 0 && sc.batch.pool.unavailable
+	exchange.present = true
+	if v := sc.batch.views; v != nil && v.transaction != nil {
+		*v.transaction = exchange
 	}
-
+	exchange.complete(&httpBlock, &fd.Vec2x)
+	fd.AggPayloadVec = fd.Vec2x.ToPVec()
 	for i := range fd.Params {
-		copy(fd.Params[i].Vec2x[88:128], httpBlock[:])
-		fd.Params[i].Vec2x[Dim2xParamLocCode] = encodeParamLocation(fd.Params[i].Location)
-		// Prevent sibling parameter contamination: scale per-slot MaxParamAtk & Coupling by this slot's own payload risk!
-		ownAtk := maxParamSlotAttack(&fd.Params[i].Vec2x)
-		if ownAtk < 0.15 && fd.Params[i].Vec[DimQuoteImbalance] < 0.40 && fd.Params[i].Vec[DimWeirdWhitespace] < 0.50 {
-			fd.Params[i].Vec2x[Dim2xHTTPMaxParamAtk] = ownAtk
-			fd.Params[i].Vec2x[Dim2xHTTPCoupling] = 0
-			fd.Params[i].Vec2x[Dim2xHTTPEchoCmd] = 0
-			fd.Params[i].Vec2x[Dim2xHTTPLeakStackSQL] = 0
-			fd.Params[i].Vec2x[Dim2xHTTPLeakSecret] = 0
-		}
+		slot := &fd.Params[i]
+		stampHTTPContext(&slot.Vec2x, encodeParamLocation(slot.Location), &httpBlock)
 	}
 
 }
@@ -2222,7 +2202,7 @@ func isUUIDSegBytes(s []byte) bool {
 	return true
 }
 
-func scoreParamKeySignals2x(params []ParamSlot, hb *[40]float32) {
+func collectKeySignals(params []ParamSlot) (out httpKeySignals) {
 	var stackKey [32]byte
 	for i := range params {
 		p := &params[i]
@@ -2235,19 +2215,16 @@ func scoreParamKeySignals2x(params []ParamSlot, hb *[40]float32) {
 		}
 		switch string(kl) {
 		case "password", "passwd", "pass", "pwd", "grant_type", "client_secret", "otp", "totp":
-			if hb[Dim2xHTTPIsAuthLogin-88] < 0.92 {
-				hb[Dim2xHTTPIsAuthLogin-88] = 0.92
-			}
+			out.login = true
 		case "jsonrpc":
-			hb[Dim2xHTTPIsWebhookRPC-88] = 1.0
+			out.rpc = true
 		case "limit", "page_size", "rows":
 			if n, ok := parsePositiveIntFast(p.Value); ok && n >= 1000 {
-				if hb[Dim2xHTTPIsBulkExport-88] < 0.88 {
-					hb[Dim2xHTTPIsBulkExport-88] = 0.88
-				}
+				out.bulk = true
 			}
 		}
 	}
+	return out
 }
 
 func parsePositiveIntFast(s string) (int, bool) {
@@ -3147,83 +3124,6 @@ func readJSONStringBytes(b []byte, startQuote int) ([]byte, int) {
 		return b[start:end], end + 1
 	}
 	return b[start:end], end
-}
-
-func (w *assignmentPool) aggregate(params []ParamSlot, hb *[40]float32) [88]float32 {
-	var maxAtk float32
-	anomalous := 0
-	bestIdx := 0
-	bestRisk := float32(-1)
-
-	for idx := range params {
-		src := w.get(w.direct, idx, &params[idx].Vec2x)
-		v2 := *src
-		applyBoundedSuppressionSlice(v2[:88], src[:88], 88)
-		pv := &v2
-		pAtk := maxParamSlotAttack(&v2)
-		var maxSupp float32
-		if pv[DimPrimPromptInj] < 0.45 {
-			for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
-				if src[d] > maxSupp {
-					maxSupp = src[d]
-				}
-			}
-		}
-		effAtk := pAtk
-		if maxSupp >= 0.60 {
-			effAtk = pAtk * (1.0 - 0.72*maxSupp)
-		}
-		if effAtk > maxAtk {
-			maxAtk = effAtk
-		}
-		clean := pv[DimNumericPurity] > 0.8 || pv[DimAlphaIdentPurity] > 0.8 || pv[DimHashLike] > 0.85 || maxSupp >= 0.65
-		if !clean && (effAtk > 0.25 || pv[DimQuoteImbalance] > 0.4 || pv[DimSymbolRichness] > 0.25) {
-			anomalous++
-		}
-		// Discount prose/minified-JS/source-code/article/clean-struct suppressed fields when picking highest-risk parameter
-		supp := maxSupp * 0.75
-		risk := effAtk*2.0 + pv[DimQuoteImbalance]*0.5 + pv[DimBracketNesting]*0.4 + pv[DimSymbolRichness]*0.4 - supp
-		if risk > bestRisk {
-			bestRisk = risk
-			bestIdx = idx
-		}
-	}
-
-	hb[Dim2xHTTPMaxParamAtk-88] = maxAtk
-	hb[Dim2xHTTPAnomParamRat-88] = clamp01(float64(anomalous) / float64(len(params)))
-
-	var agg [88]float32
-	copy(agg[:], w.get(w.direct, bestIdx, &params[bestIdx].Vec2x)[:88])
-	for idx := range params {
-		src := w.get(w.direct, idx, &params[idx].Vec2x)
-		var pSupp float32
-		if src[DimPrimPromptInj] < 0.45 {
-			for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
-				if src[d] > pSupp {
-					pSupp = src[d]
-				}
-			}
-		}
-		if pSupp >= 0.65 && src[Dim2xSubURLAuthorityRisk] < 0.75 && src[Dim2xSubOpenRedirect] < 0.75 {
-			continue
-		}
-		for d := 16; d < 40; d++ {
-			if src[d] > agg[d] {
-				agg[d] = src[d]
-			}
-		}
-		for d := 64; d < 76; d++ {
-			if src[d] > agg[d] {
-				agg[d] = src[d]
-			}
-		}
-		for d := Dim2xMultiPrimConfirm; d <= Dim2xSubURLAuthorityRisk; d++ {
-			if src[d] > agg[d] {
-				agg[d] = src[d]
-			}
-		}
-	}
-	return agg
 }
 
 func (f *httpFlowScratch) analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *httpTokenSketch) {
