@@ -61,3 +61,49 @@ func TestFieldSessionMediaSubscription(t *testing.T) {
 		})
 	}
 }
+
+// One entry per admitted field is required before looking up selected ranks.
+// Two equal values must retain their own physical occurrences.
+func TestCommittedHTTPFieldTrace(t *testing.T) {
+	d, err := sv.DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := sv.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Selection.MinK, cfg.Selection.MaxK = 8, 16
+	var w sv.HTTPRegionWorkspace
+	defer w.Close()
+	req := []byte("GET /colors?q=blue&q=blue HTTP/1.1\r\nHost: shop.example\r\nCookie: shape=round\r\n\r\n")
+	var trace []sv.HTTPFieldTrace
+	var spans []sv.HTTPFieldSpan
+	for run := 0; run < 2; run++ {
+		var r sv.HTTPDetection
+		r, trace, spans, err = d.DetectSpanTraceInto(req, cfg, nil, &w, trace, spans)
+		if err != nil || len(trace) != r.Regions.Stats.InputFields || len(trace) != len(spans) || len(trace) == 0 {
+			t.Fatalf("run %d: trace=%d spans=%d fields=%d err=%v", run, len(trace), len(spans), r.Regions.Stats.InputFields, err)
+		}
+		n := 0
+		last := -1
+		for i, x := range trace {
+			if x.Location == sv.LocQuery && x.Component == "value" && x.Name == "q" {
+				span := spans[i]
+				if span.Start <= last || span.End-span.Start != 4 || string(req[span.Start:span.End]) != "blue" || x.Occurrence != n {
+					t.Fatalf("query %d wrong span or occurrence", n)
+				}
+				n++
+				last = span.Start
+			}
+		}
+		if n != 2 {
+			t.Fatalf("got %d query values", n)
+		}
+		for j, x := range r.Regions.Fields {
+			if trace[x.Index].Rank != j+1 || trace[x.Index].RankScore != x.Rank {
+				t.Fatalf("rank %d lost its admitted field", j)
+			}
+		}
+	}
+}

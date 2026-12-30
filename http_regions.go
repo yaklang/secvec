@@ -594,6 +594,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		score = rankFieldPrefix(w.ranker, v, score, nil, nil)
 	}
 
+	if w.trace != nil || w.wireTrace != nil {
+		w.traceCommitted(idx, res, score, risk)
+	}
 	locIdx := locationIndex(loc)
 	w.peak[locIdx] = max(w.peak[locIdx], score)
 	if isIdent {

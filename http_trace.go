@@ -94,6 +94,43 @@ func (w *HTTPRegionWorkspace) beginTrace(dst []HTTPFieldTrace) {
 	}
 }
 
+// Record the same accepted occurrence used by ranking. Receipt order is
+// the region index, including fields that do not survive top-K selection.
+// A discontinuous envelope never promises a contiguous source interval.
+func (w *HTTPRegionWorkspace) traceCommitted(i int, r *FieldResult, score, risk float32) {
+	f := r.liveFacts()
+	if w.trace != nil {
+		slot, m := &w.frame.batch.slots[i], &w.views.fields[i]
+		component := "value"
+		if m.identifier || r.Identity.Bare {
+			component = "name"
+		}
+		t := HTTPFieldTrace{
+			Component: component, Name: slot.name, Location: slot.loc, Container: traceContainer(slot.loc, m.container),
+			Bytes: f.Raw.Bytes, RankScore: score, Risk: risk, Layers: m.layers,
+			PositionRole: w.positionRole(slot.loc, m),
+			Broken:       m.broken || f.Status&(ragel.Invalid|ragel.Recovered) != 0,
+			Truncated:    m.truncated, Unfolded: m.unfolded,
+		}
+		if !r.Shared && f.Derived.View != ragel.RawView {
+			t.NormalizedBytes = f.Derived.Bytes
+			t.FormPlus = f.Derived.View == ragel.FormView && f.Raw.ContainsByte('+')
+		}
+		w.trace = append(w.trace, t)
+	}
+	if t := w.wireTrace; t != nil {
+		var span HTTPFieldSpan
+		if !r.Identity.Discontinuous && f.RawStart >= 0 && f.RawEnd <= len(t.raw) && f.RawEnd > f.RawStart {
+			span = HTTPFieldSpan{Start: f.RawStart, End: f.RawEnd}
+		}
+		if source := t.body.HTTPSourceMap; source != nil {
+			source.Fields = append(source.Fields, HTTPFieldOffsets{Wire: span})
+		} else {
+			t.spans = append(t.spans, span)
+		}
+	}
+}
+
 func (w *HTTPRegionWorkspace) endTrace(r *HTTPDetection, err error) []HTTPFieldTrace {
 	trace := w.trace
 	w.trace = nil
