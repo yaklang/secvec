@@ -333,7 +333,7 @@ func payloadStreamUsing(raw []byte, ws *embedWorkspace) payloadStream {
 	if cap(ws.longSpans) > 0 {
 		dst = ws.longSpans
 	}
-	layout := vecplan.SectionLayout().Append(raw, defaultTargetSegmentBytes, dst)
+	layout := payloadDocumentPlan.Append(raw, defaultTargetSegmentBytes, dst, &ws.islands.document)
 	spans, info := layout.Intervals(), sectionInfo(layout)
 	// Cache only small arrays of offsets. A large document must not
 	// permanently inflate every pooled worker.

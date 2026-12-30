@@ -8,6 +8,17 @@ type IslandFields[T ~uint16] struct {
 	Layout, Columns, Operand, Pair, Conditional, Compact, NumericAlternative T
 }
 
+// DocumentMargin bounds an independent local grammar nominated by
+// uniform fill in a long unpartitioned input.
+const DocumentMargin = 64
+
+// Document selects the independently selectable products of a continuous
+// text stream. Conditional transport and numeric alternatives are scoped
+// to structured fields; they do not start for the untyped document.
+func (s IslandFields[T]) Document() T {
+	return s.Layout | s.Columns | s.Operand | s.Pair
+}
+
 func (s IslandFields[T]) For(view ragel.GrammarView) T {
 	common := s.Layout | s.Columns | s.Operand | s.Pair | s.Conditional
 	switch view {

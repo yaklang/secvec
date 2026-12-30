@@ -12,6 +12,16 @@ var islandProducts = vecplan.IslandFields[morpheme.FieldProducts]{
 	Compact: morpheme.ProductCompact, NumericAlternative: morpheme.ProductNumberAlternative,
 }
 
+var payloadDocumentPlan = func() *morpheme.DocumentPlan {
+	p, err := morpheme.CompileDocumentPlan(vecplan.SectionLayout(), morpheme.DocumentSpec{
+		Products: islandProducts.Document(), Transfer: true, Rows: true, Margin: vecplan.DocumentMargin,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
 var islandFields = func() *morpheme.FieldPlan {
 	p, err := morpheme.CompileFieldPlan(islandIdentifiers, islandProducts.For(ragel.FormView)|islandProducts.For(ragel.JSONView))
 	if err != nil {
@@ -41,6 +51,7 @@ type islandReceipt struct {
 }
 type islandObserver struct {
 	islandReceipt
+	document morpheme.DocumentFacts
 }
 
 func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Workspace {
@@ -626,8 +637,8 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []ragel.Part
 	if !counted && !interpolation && !memberWrite && !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, morpheme.FieldRequest{Transfer: transfer, Operand: structure && (gate.escaped || binding), Columns: structure && mapping, Layout: structure && (markup || relay || mapping || tagged) || memberWrite && propertyShape(&s.ws.sc.Stats), Pair: structure && linePair})
-	if w.Status.HasOverflow() {
+	w := s.ws.islands.document.Select(morpheme.FieldSelection{Transfer: transfer, Operand: structure && (gate.escaped || binding), Columns: structure && mapping, Layout: structure && (markup || relay || mapping || tagged) || memberWrite && propertyShape(&s.ws.sc.Stats), Pair: structure && linePair})
+	if w == nil || w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
 	}
@@ -635,7 +646,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []ragel.Part
 		return
 	}
 	if rows {
-		if grid, ok := w.CompleteScalarRows(s.raw); ok && (grid.Quoted || grid.Numbered) &&
+		if grid, ok := s.ws.islands.document.ScalarRows(); ok && (grid.Quoted || grid.Numbered) &&
 			(grid.Bracketed && r.Family == ClassPathTraversal || !grid.Bracketed && r.Family == ClassCRLF) {
 			if label, p := trace.predictRelation(w); label == "benign" && p > .5 {
 				r.Alert, r.Source = false, PayloadFromContext
