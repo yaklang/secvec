@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // LampID enumerates the 24 unified declarative grammar-island ignition lamps
@@ -793,48 +794,25 @@ func igniteL1Symbols(raw []byte, mode morpheme.InputMode, hitsOut *[]IslandLampH
 }
 
 // ============================================================================
-// L2 consumes the key facts from activation, or projects an independent
+// L2 consumes the key facts from the selected field track or an independent
 // transport spelling. The local depth threshold is admission policy.
 // ============================================================================
 
-var islandJSONKeys = func() *ragel.JSONKeyPlan {
-	strings, err := ragel.CompileASCIIClassifier([]string{
-		"(?i:content-length|transfer-encoding|content_length|transfer_encoding)",
-		"__proto__|constructor|prototype",
-	}, 256)
-	if err != nil {
-		panic(err)
-	}
-	p, err := ragel.CompileJSONKeys(ragel.JSONKeySpec{Strings: strings, Initial: [256]uint64{'$': 1, '@': 1},
-		Depth: morpheme.MaxExprStackDepth, MaxKeys: 1536, MaxPunctuation: 65536, MaxBytes: 262144})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
+var islandJSONKeys = vecplan.RecordKeys(morpheme.MaxExprStackDepth)
 
-func checkJSONDuplicateKeysL2(view []byte) bool {
-	ok, _ := checkJSONDuplicateKeysAndDepthL2(view, false, nil)
-	return ok
-}
-
-func checkJSONDuplicateKeysAndDepthL2(view []byte, jsonLayoutEsc bool, words *morpheme.IdentifierField) (bool, bool) {
-	facts, shared := words.JSONKeys(islandJSONKeys, view, jsonLayoutEsc)
-	if !shared {
-		facts = islandJSONKeys.Project(view, jsonLayoutEsc)
-	}
-	if facts.Status != 0 || facts.Repeated || facts.Initial != 0 || facts.Strings&1 != 0 || facts.Keys&2 != 0 {
-		return false, false
-	}
-	return true, facts.Depth <= 6
-}
-
-func checkJSONDuplicateKeysAndDepthRegionL2(out ragel.RegionOutput, useNormalized, jsonLayoutEsc bool, words *morpheme.IdentifierField) (bool, bool) {
-	facts, ok := words.OutputJSONKeys(islandJSONKeys, out, useNormalized, jsonLayoutEsc)
+func checkJSONDuplicateKeysAndDepthL2(facts ragel.JSONKeyFacts, ok bool) (bool, bool) {
 	if !ok || facts.Status != 0 || facts.Repeated || facts.Initial != 0 || facts.Strings&1 != 0 || facts.Keys&2 != 0 {
 		return false, false
 	}
 	return true, facts.Depth <= 6
+}
+
+func checkJSONDuplicateKeysAndDepthRegionL2(f ragel.RegionFacts, useNormalized, jsonLayoutEsc bool) (bool, bool) {
+	tr := ragel.TrackRaw
+	if useNormalized {
+		tr = ragel.TrackDecoded
+	}
+	return checkJSONDuplicateKeysAndDepthL2(islandJSONKeys.ReadKeys(f, tr, jsonLayoutEsc))
 }
 
 // ============================================================================
@@ -921,12 +899,15 @@ func DiagnosePayloadIslands(payload []byte, mode morpheme.InputMode, expected st
 		return IslandSingleDiagReport{}, err
 	}
 	var hits []IslandLampHit
-	lit := IgniteL1MicroDFA(payload, mode, &hits)
+	words := islandIdentifiers.BeginField(payload, 0, ragel.RunIndex{}, nil, nil)
+	words.RequestJSONKeys(islandJSONKeys, false)
+	lit := igniteL1Symbols(payload, mode, &hits, &words)
 	level := IslandLevelL1Filtered
 	if len(payload) == 0 {
 		level = IslandLevelL0Silent
 	} else if lit != 0 {
-		if lit == LampBit(LampJSONMembers) && checkJSONDuplicateKeysL2(payload) {
+		keysOK, _ := checkJSONDuplicateKeysAndDepthL2(words.JSONKeys(islandJSONKeys, payload, false))
+		if lit == LampBit(LampJSONMembers) && keysOK {
 			level = IslandLevelL2MicroScan
 		} else if lit == LampBit(LampGraphQLSelect) && checkStaticGraphQLL2(payload) {
 			level = IslandLevelL2MicroScan

@@ -591,7 +591,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				}
 			}
 			if canCheck {
-				noDup, shallowOK := checkJSONDuplicateKeysAndDepthRegionL2(out, useNorm, jsonLayoutEsc, words)
+				noDup, shallowOK := checkJSONDuplicateKeysAndDepthRegionL2(out.Facts(), useNorm, jsonLayoutEsc)
 				if noDup && (shallowOK || !deferredLimit && !litMask.Has(LampBracketOverflow) ||
 					effLen < 16 || fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) ||
 					fieldLimitProven(out.Facts(), fieldMode(f.loc, m.container), wireBase)) {

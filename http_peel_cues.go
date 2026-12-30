@@ -414,6 +414,10 @@ func registerRegionLiterals(b *ragel.Builder) {
 	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, vecplan.FieldTransportLimit); err != nil {
 		panic(err)
 	}
+	const keyRoles = inheritedLimitRoles | 1<<roleIdentifier | 1<<roleQueryVal | 1<<roleFormVal | 1<<roleJSONVal | 1<<roleMultipartFilename | 1<<roleOpaqueBody
+	if err := b.ObserveKeyFacts(islandJSONKeys, keyRoles); err != nil {
+		panic(err)
+	}
 	if err := b.ObserveSymbolFold(islandLimits); err != nil {
 		panic(err)
 	}
