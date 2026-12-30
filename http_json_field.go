@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // These observations belong to one field and one spelling. They contain
 // no input pointers. Never share them between an escaped value and its
@@ -90,7 +93,7 @@ func jsonMarkedMember(raw []byte, t ragel.JSONMemberToken, x *quoteIndex) scalar
 	if k.Start == 0 || k.End > len(raw) {
 		return scalarProof{}
 	}
-	var role memberRole
+	var role vecplan.MemberRole
 	if x != nil {
 		role = x.member(k.Start, k.End)
 	} else {

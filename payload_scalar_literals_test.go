@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/vecplan"
 	"math/rand"
 	"strings"
 	"testing"
@@ -135,7 +136,7 @@ func TestSharedJSONStructure(t *testing.T) {
 			t.Errorf("record %q: %+v, want %+v", v, got, want)
 		}
 	}
-	for k, want := range map[string]memberRole{"AllowPrivilegeEscalation": escalationMember, "  Account_ROLE  ": accessRoleMember, "SCRIPT": instructionMember, "UsEr_Id": identityMember, "catalogItem": otherMember} {
+	for k, want := range map[string]vecplan.MemberRole{"AllowPrivilegeEscalation": vecplan.MemberEscalation, "  Account_ROLE  ": vecplan.MemberAccessRole, "SCRIPT": vecplan.MemberInstruction, "UsEr_Id": vecplan.MemberIdentity, "catalogItem": vecplan.MemberOther} {
 		if got := argumentMember([]byte(k)); got != want {
 			t.Errorf("%q: %v, want %v", k, got, want)
 		}

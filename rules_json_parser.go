@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // Single-pass bounded recognizers for JSON parser-differential anomalies:
 // excessive nesting, oversized keys, cyclic Schema bombs, non-RFC 8259 numbers,
@@ -199,10 +202,10 @@ func json5SingleQuotedProof(b []byte) scalarProof {
 	}
 	inner := val[1 : 1+end]
 	role := argumentMember(key)
-	if (role == cmdMember || role == commandMember) && commandMemberValue(inner, true, false) {
+	if (role == vecplan.MemberCmd || role == vecplan.MemberCommand) && commandMemberValue(inner, true, false) {
 		return scalarProof{ClassJSONParser, "json5_single_quoted"}
 	}
-	if role == accessRoleMember && privilegedMember(role, inner) {
+	if role == vecplan.MemberAccessRole && privilegedMember(role, inner) {
 		return scalarProof{ClassJSONParser, "json5_single_quoted"}
 	}
 	if internalEndpoint(inner, fetchDestination) {
@@ -211,10 +214,10 @@ func json5SingleQuotedProof(b []byte) scalarProof {
 	return scalarProof{}
 }
 
-func isScopedJSONControlMember(role memberRole) bool {
+func isScopedJSONControlMember(role vecplan.MemberRole) bool {
 	switch role {
-	case accessRoleMember, adminMember, isAdminMember, actionMember, userMember, userNameMember,
-		scopeMember, methodOverrideMember, cmdMember, commandMember:
+	case vecplan.MemberAccessRole, vecplan.MemberAdmin, vecplan.MemberIsAdmin, vecplan.MemberAction, vecplan.MemberUser, vecplan.MemberUserName,
+		vecplan.MemberScope, vecplan.MemberMethodOverride, vecplan.MemberCmd, vecplan.MemberCommand:
 		return true
 	}
 	return false

@@ -5,6 +5,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/projector"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -532,6 +533,29 @@ func isUploadFilenameAttackLoc(ff ragel.PathNameFacts, fromMultipart, fromHeader
 	return false
 }
 
+// Preserve the caller's evidence track when consulting the physical
+// spelling after the decoded one. Nested separators have their own origin.
+func committedAssignments(f ragel.RegionFacts, view ragel.ViewSpec, tr ragel.TrackKind) (HTTPBehavior, ragel.TrackKind) {
+	obs, ok := httpAssignmentList.Capture(f, view)
+	if !ok {
+		return 0, 0
+	}
+	rel, ok := projector.AssignmentList(obs)
+	if !ok {
+		return 0, 0
+	}
+	if rel.Escaped {
+		tr = ragel.TrackDecoded
+	}
+	if rel.Framing {
+		return HTTPBehaviorEmbeddedSmuggling, tr
+	}
+	if rel.Ambiguous {
+		return HTTPBehaviorHPP, tr
+	}
+	return 0, 0
+}
+
 func evalStructuredColdProofActs(out ragel.RegionOutput, acts ragel.ActionFacts, tr ragel.TrackKind, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, isForm, isJSON bool) (HTTPBehavior, ragel.TrackKind) {
 	if isJSON && maskHas(&st.RawByteMask, '\\') {
 		if beh, outTr := evalStructuredColdProofViewActs(out, acts, ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: maxProofBytes}, ragel.TrackDecoded, &st.RawByteMask, f, m, st, false, true, true); beh != 0 {
@@ -568,14 +592,14 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 				outTr = ragel.TrackDecoded
 			}
 			msgDescriptor := jf.Valid && jf.TupleKeyIntDiff && !jf.TupleNegInt &&
-				jf.RuleHits&(1<<0) == 0 && jf.NegIntRoleMask&svKeyContentLength == 0 && jf.DupIntDiffRoleMask&svKeyContentLength == 0 &&
+				jf.RuleHits&(1<<0) == 0 && jf.NegIntRoleMask&vecplan.KeyContentLength == 0 && jf.DupIntDiffRoleMask&vecplan.KeyContentLength == 0 &&
 				maskLetter(mask, 'h') && maskLetter(mask, 'b')
 			switch {
-			case jf.RuleHits&(1<<0) != 0 || jf.TupleNegInt || (jf.TupleKeyIntDiff && !msgDescriptor) || jf.NegIntRoleMask&svKeyContentLength != 0 || jf.DupIntDiffRoleMask&svKeyContentLength != 0:
+			case jf.RuleHits&(1<<0) != 0 || jf.TupleNegInt || (jf.TupleKeyIntDiff && !msgDescriptor) || jf.NegIntRoleMask&vecplan.KeyContentLength != 0 || jf.DupIntDiffRoleMask&vecplan.KeyContentLength != 0:
 				return HTTPBehaviorEmbeddedSmuggling, outTr
-			case (jf.RuleHits&(1<<1) != 0 && jf.RuleHits&(1<<2) != 0) || jf.RuleHits&(1<<3|1<<4) != 0 || jf.DupValClassDiffRoleMask&(svKeyRole|svKeyAdmin|svKeyAction|svKeyScope) != 0:
+			case (jf.RuleHits&(1<<1) != 0 && jf.RuleHits&(1<<2) != 0) || jf.RuleHits&(1<<3|1<<4) != 0 || jf.DupValClassDiffRoleMask&(vecplan.KeyRole|vecplan.KeyAdmin|vecplan.KeyAction|vecplan.KeyScope) != 0:
 				return HTTPBehaviorAuthTamper, outTr
-			case jf.DepthExceeded || jf.DupValClassDiffRoleMask&svKeyPerm != 0 || jf.RuleHits&(1<<7|1<<9|1<<17) != 0:
+			case jf.DepthExceeded || jf.DupValClassDiffRoleMask&vecplan.KeyPerm != 0 || jf.RuleHits&(1<<7|1<<9|1<<17) != 0:
 				return HTTPBehaviorJSONParser, outTr
 			case jf.RuleHits&(1<<5|1<<6|1<<16) != 0:
 				return HTTPBehaviorQueryOperator, outTr
@@ -598,7 +622,7 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 		(hasAmpOrSemi || maskHas(mask, ',') || hasPctAmp) &&
 		(isJSONUnesc || outAnchorBits(acts, tr)&(ancHTTPPlain|ancHTTPSPlain|ancDataPharHTTP) == 0)
 	if kvCand && !isJSONUnesc && !hasAmpOrSemi && !hasPctAmp {
-		// Comma-only evalKVListBytes matches exclusively against KeyVocab starting with [a-zA-Z_$] (after optional '?').
+		// Comma pairs require a declared key starting with [a-zA-Z_$] (after optional '?').
 		fb := trim.FirstByte
 		if !(isASCIIAlphaByte(fb) || fb == '_' || fb == '$' || fb == '?') {
 			kvCand = false
@@ -612,23 +636,8 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 			kvCand = st.Freq[','] == 1
 		}
 	}
-	evalKV := func(kvs ragel.ViewSpec) (HTTPBehavior, ragel.TrackKind) {
-		if kv, ok := httpKVListSpec.EvalOn(out, kvs); ok {
-			outTr := tr
-			if kv.FromEscaped {
-				outTr = ragel.TrackDecoded
-			}
-			if kv.RuleHits&(1<<0) != 0 || kv.DupIntDiffRoleMask&svKeyContentLength != 0 || kv.NegIntRoleMask&svKeyContentLength != 0 {
-				return HTTPBehaviorEmbeddedSmuggling, outTr
-			}
-			if kv.RuleHits&(1<<1|1<<2|1<<3) != 0 || kv.HasMixedSubscript || kv.HasNormalizedKeyCollision || kv.HasNestedSepInValue {
-				return HTTPBehaviorHPP, outTr
-			}
-		}
-		return 0, 0
-	}
 	if kvCand {
-		if beh, outTr := evalKV(vs); beh != 0 {
+		if beh, outTr := committedAssignments(out.Facts(), vs, tr); beh != 0 {
 			return beh, outTr
 		}
 	}
@@ -638,7 +647,7 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 		cgRaw, cgRawOK := outColdGateBits(out, ragel.TrackRaw)
 		if outLexBits(out, ragel.TrackRaw)&(1<<lexPct25) != 0 ||
 			(maskHas(&st.RawByteMask, '=') && (!cgRawOK || cgRaw&(1<<cgBitPctAmp) != 0)) {
-			if beh, outTr := evalKV(ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}); beh != 0 {
+			if beh, outTr := committedAssignments(out.Facts(), ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}, tr); beh != 0 {
 				return beh, outTr
 			}
 		}

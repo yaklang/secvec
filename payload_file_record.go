@@ -4,6 +4,7 @@ import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // fileRecordFrame consumes exactly one metadata line and one MIME line.
@@ -203,11 +204,11 @@ func dataJSONRecord(b []byte, tokens []morpheme.Atom, base int) bool {
 
 func fileProperty(b []byte) bool {
 	switch argumentMember(b) {
-	case userMember, userNameMember:
+	case vecplan.MemberUser, vecplan.MemberUserName:
 		return true
-	case identityMember:
+	case vecplan.MemberIdentity:
 		return eqFoldASCII(b, "id")
-	case otherMember:
+	case vecplan.MemberOther:
 		return dataProperty(b) && !eqFoldASCII(b, "script") && !eqFoldASCII(b, "eval")
 	}
 	return false

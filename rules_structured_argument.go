@@ -3,90 +3,13 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // A structured argument is an entire scalar containing a record. Object
 // boundaries and array elements own their state. Keep only roles and byte
 // ranges, never pointers into another field, track or pooled scratch.
 // This is positive evidence only, not a JSON validity or trust decision.
-type memberRole uint8
-
-const (
-	otherMember memberRole = iota
-	accessRoleMember
-	adminMember
-	isAdminMember
-	actionMember
-	userMember
-	userNameMember
-	scopeMember
-	methodOverrideMember
-	cmdMember
-	commandMember
-	algMember
-	jwtPayloadMember
-	permissionsMember
-	contentLengthMember
-	trackedMembers
-	escapedProtoMember
-	scriptsMember
-	instructionMember
-	specMember
-	containersMember
-	securityMember
-	privilegeMember
-	escalationMember
-	capabilitiesMember
-	addMember
-	volumesMember
-	hostPathMember
-	pathMember
-	identityMember
-	roleListMember
-	queryCompareMember
-	queryListMember
-	queryAllMember
-	queryNotMember
-	queryWriteMember
-	queryTypeMember
-	queryExistsMember
-	queryRangeLowMember
-	queryRangeHighMember
-	queryElementMember
-	queryNinMember
-	queryNorMember
-	queryEqualMember
-	queryExecMember
-	queryMutateMember
-	queryScriptOwnerMember
-	queryScriptFnMember
-	queryMatchAllMember
-	queryWildcardMember
-	querySizeMember
-	queryLogicalMember
-	queryRegexMember
-	queryModMember
-	whereClauseMember
-	argsMember
-	jsonrpcMember
-	rpcMethodMember
-	patchOpMember
-	kidMember
-	fetchURLMember
-)
-
-func isMongoDollarOperatorRole(role memberRole) bool {
-	switch role {
-	case queryCompareMember, queryRegexMember, queryModMember, queryListMember,
-		queryAllMember, queryNotMember, queryWriteMember, queryTypeMember,
-		queryExistsMember, queryRangeLowMember, queryRangeHighMember,
-		queryElementMember, queryNinMember, queryNorMember, queryLogicalMember,
-		queryEqualMember, queryExecMember, queryMutateMember, querySizeMember:
-		return true
-	}
-	return false
-}
-
 type valueSpan struct{ lo, hi uint16 }
 
 func (v valueSpan) same(b []byte, w valueSpan) bool {
@@ -96,13 +19,13 @@ func (v valueSpan) same(b []byte, w valueSpan) bool {
 type argumentScope struct {
 	tupleCLVal                                int
 	roleSlot, mountSlot                       int32
-	seen                                      [trackedMembers]valueSpan
+	seen                                      [vecplan.TrackedMembers]valueSpan
 	recent                                    [4]valueSpan
 	rpcMethodSpan, patchPathSpan              valueSpan
 	name, authName, childDiffName             valueSpan
 	arraySeen, arrayElevated, arrayLow        uint16
 	kind                                      byte
-	owner, key                                memberRole
+	owner, key                                vecplan.MemberRole
 	headerTupleIdx                            uint8
 	cursor                                    uint8
 	privileged, escalate, sysadmin, hostMount bool
@@ -114,121 +37,29 @@ type argumentScope struct {
 	hasTupleCL                                bool
 }
 
-var argumentKeys = [...]struct {
-	key  string
-	role memberRole
-}{
-	{"role", accessRoleMember}, {"roles", accessRoleMember}, {"user_role", accessRoleMember}, {"account_role", accessRoleMember}, {"access_level", accessRoleMember},
-	{"admin", adminMember},
-	{"isadmin", isAdminMember}, {"is_admin", isAdminMember},
-	{"action", actionMember},
-	{"scope", scopeMember},
-	{"_method", methodOverrideMember}, {"http_method", methodOverrideMember}, {"x-http-method-override", methodOverrideMember},
-	{"user", userMember},
-	{"username", userNameMember},
-	{"cmd", cmdMember},
-	{"command", commandMember},
-	{"args", argsMember}, {"arguments", argsMember}, {"argv", argsMember},
-	{"alg", algMember},
-	{"payload", jwtPayloadMember}, {"claims", jwtPayloadMember},
-	{"permissions", permissionsMember}, {"permission", permissionsMember},
-	{"content-length", contentLengthMember}, {"content_length", contentLengthMember},
-	{"scripts", scriptsMember},
-	{"spec", specMember},
-	{"containers", containersMember}, {"initcontainers", containersMember},
-	{"securitycontext", securityMember},
-	{"privileged", privilegeMember},
-	{"allowprivilegeescalation", escalationMember},
-	{"capabilities", capabilitiesMember},
-	{"add", addMember},
-	{"volumes", volumesMember},
-	{"hostpath", hostPathMember},
-	{"path", pathMember},
-	{"jsonrpc", jsonrpcMember},
-	{"method", rpcMethodMember},
-	{"op", patchOpMember},
-	{"kid", kidMember},
-	{"url", fetchURLMember}, {"uri", fetchURLMember}, {"endpoint", fetchURLMember}, {"artifact_uri", fetchURLMember},
-	{"run", instructionMember}, {"exec", instructionMember}, {"script", instructionMember}, {"shell", instructionMember}, {"sh", instructionMember},
-	{"inline", instructionMember}, {"entrypoint", instructionMember}, {"pre_hook", instructionMember}, {"post_hook", instructionMember},
-	{"preinstall", instructionMember}, {"install", instructionMember}, {"postinstall", instructionMember},
-	{"execstart", instructionMember}, {"execstartpre", instructionMember}, {"execstartpost", instructionMember}, {"execstop", instructionMember},
-	{"_id", identityMember}, {"id", identityMember}, {"uid", identityMember}, {"user_id", identityMember}, {"userid", identityMember},
-	{"login", identityMember}, {"email", identityMember}, {"password", identityMember}, {"passwd", identityMember}, {"pwd", identityMember},
-	{"pass", identityMember}, {"secret", identityMember}, {"token", identityMember}, {"access_token", identityMember}, {"api_key", identityMember},
-	{"apikey", identityMember}, {"credential", identityMember}, {"tenant_id", identityMember}, {"account_id", identityMember}, {"auth", identityMember},
-	{"privileges", roleListMember}, {"groups", roleListMember},
-	{"$where", queryExecMember}, {"$eval", queryExecMember}, {"$accumulator", queryExecMember}, {"$function", queryExecMember}, {"$jsonschema", queryExecMember},
-	{"$unset", queryMutateMember}, {"$rename", queryMutateMember},
-	{"mapreduce", queryScriptOwnerMember},
-	{"map", queryScriptFnMember}, {"reduce", queryScriptFnMember}, {"init", queryScriptFnMember}, {"accumulate", queryScriptFnMember}, {"finalize", queryScriptFnMember}, {"body", queryScriptFnMember},
-	{"match_all", queryMatchAllMember},
-	{"wildcard", queryWildcardMember},
-	{"$size", querySizeMember},
-	{"$ne", queryCompareMember},
-	{"$regex", queryRegexMember},
-	{"$mod", queryModMember},
-	{"$or", queryLogicalMember}, {"$and", queryLogicalMember},
-	{"where", whereClauseMember},
-	{"$in", queryListMember},
-	{"$all", queryAllMember},
-	{"$nin", queryNinMember},
-	{"$not", queryNotMember},
-	{"$nor", queryNorMember},
-	{"$eq", queryEqualMember},
-	{"$gt", queryRangeLowMember}, {"$gte", queryRangeLowMember},
-	{"$lt", queryRangeHighMember}, {"$lte", queryRangeHighMember},
-	{"$push", queryWriteMember}, {"$addtoset", queryWriteMember}, {"$set", queryWriteMember},
-	{"$type", queryTypeMember},
-	{"$exists", queryExistsMember},
-	{"$elemmatch", queryElementMember},
-	{"__proto__", escapedProtoMember},
+var argumentVocabulary = vecplan.MemberVocabulary(byteStringPlan)
+
+func argumentMemberCleanTrimmed(b []byte) vecplan.MemberRole {
+	return vecplan.ArgumentRole(argumentVocabulary.Exact(b), false)
 }
 
-var argumentVocabulary = func() *ragel.TextVocabulary {
-	words := make([]string, len(argumentKeys))
-	for i, v := range argumentKeys {
-		words[i] = v.key
-	}
-	p, err := ragel.CompileTextVocabulary(words, true, " \t\r\n\v\f", byteStringPlan)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
-func argumentRole(id uint16, escaped bool) memberRole {
-	if id == 0 {
-		return otherMember
-	}
-	v := argumentKeys[id-1].role
-	if v == escapedProtoMember && !escaped {
-		return otherMember
-	}
-	return v
-}
-
-func argumentMemberCleanTrimmed(b []byte) memberRole {
-	return argumentRole(argumentVocabulary.Exact(b), false)
-}
-
-func argumentMemberKnownEscape(b []byte, hasEscape bool) memberRole {
+func argumentMemberKnownEscape(b []byte, hasEscape bool) vecplan.MemberRole {
 	if len(b) < 2 || len(b) > 128 {
-		return otherMember
+		return vecplan.MemberOther
 	}
 	w := argumentVocabulary.Lookup(b)
 	if !hasEscape && w.Escaped {
-		return otherMember
+		return vecplan.MemberOther
 	}
-	return argumentRole(w.ID, hasEscape)
+	return vecplan.ArgumentRole(w.ID, hasEscape)
 }
 
-func argumentMember(b []byte) memberRole {
+func argumentMember(b []byte) vecplan.MemberRole {
 	if len(b) < 2 || len(b) > 128 {
-		return otherMember
+		return vecplan.MemberOther
 	}
 	w := argumentVocabulary.Lookup(b)
-	return argumentRole(w.ID, w.Escaped)
+	return vecplan.ArgumentRole(w.ID, w.Escaped)
 }
 
 // Text evidence is local to the exact value span. Callers which do not
@@ -268,7 +99,7 @@ func (a *argumentScope) observeText(b []byte, lo, hi int, text bool, slot int, s
 		}
 		a.headerTupleIdx++
 		key = a.owner
-		if key > otherMember && key < trackedMembers {
+		if key > vecplan.MemberOther && key < vecplan.TrackedMembers {
 			high := privilegedMember(key, b[lo:hi])
 			low := lowPrivilegeMember(key, b[lo:hi])
 			kbit := uint16(1) << key
@@ -279,21 +110,21 @@ func (a *argumentScope) observeText(b []byte, lo, hi int, text bool, slot int, s
 			if low {
 				a.arrayLow |= kbit
 			}
-			if (key == accessRoleMember || key == adminMember || key == isAdminMember) && a.arrayElevated&kbit != 0 && a.arrayLow&kbit != 0 {
+			if (key == vecplan.MemberAccessRole || key == vecplan.MemberAdmin || key == vecplan.MemberIsAdmin) && a.arrayElevated&kbit != 0 && a.arrayLow&kbit != 0 {
 				return scalarProof{ClassHPP, "conflicting_role_array"}
 			}
-			if key == permissionsMember && a.arrayElevated&kbit != 0 && a.arrayLow&kbit != 0 {
+			if key == vecplan.MemberPermissions && a.arrayElevated&kbit != 0 && a.arrayLow&kbit != 0 {
 				return scalarProof{ClassJSONParser, "conflicting_permission_array"}
 			}
-			if key == actionMember && text && len(b[lo:hi]) > 8 && transportedSQL(b[lo+1:hi-1], true) {
+			if key == vecplan.MemberAction && text && len(b[lo:hi]) > 8 && transportedSQL(b[lo+1:hi-1], true) {
 				return scalarProof{ClassJSONParser, "action_array_predicate"}
 			}
-		} else if key == argsMember && text && hi > lo+8 && cliExecOptionText(b[lo+1:hi-1], spelling) {
+		} else if key == vecplan.MemberArgs && text && hi > lo+8 && cliExecOptionText(b[lo+1:hi-1], spelling) {
 			return scalarProof{ClassCMDi, "execution_option"}
 		}
-	} else if key > otherMember && key < trackedMembers {
+	} else if key > vecplan.MemberOther && key < vecplan.TrackedMembers {
 		raw := b[lo:hi]
-		if key == contentLengthMember {
+		if key == vecplan.MemberContentLength {
 			val := trimScalar(unquoteOperand(raw))
 			if cl, neg, ok := parseSignedHeaderInt(val); ok {
 				if neg {
@@ -310,32 +141,32 @@ func (a *argumentScope) observeText(b []byte, lo, hi int, text bool, slot int, s
 			return scalarProof{}
 		}
 		high := privilegedMember(key, raw)
-		if key == methodOverrideMember && high {
+		if key == vecplan.MemberMethodOverride && high {
 			a.hasMethodOverride = true
 			if a.seen[key].hi == 0 && text && eqFoldASCII(trimScalar(unquoteOperand(raw)), "delete") {
 				return scalarProof{ClassHTTPSmuggling, "json_method_override_delete"}
 			}
 		}
-		if key == algMember && eqFoldASCII(trimScalar(unquoteOperand(raw)), "none") {
+		if key == vecplan.MemberAlg && eqFoldASCII(trimScalar(unquoteOperand(raw)), "none") {
 			a.hasAlgNone = true
 		}
-		if key == jwtPayloadMember {
+		if key == vecplan.MemberJwtPayload {
 			a.hasJWTPay = true
 		}
-		if key == accessRoleMember || key == adminMember || key == isAdminMember ||
-			key == actionMember || key == scopeMember || key == methodOverrideMember {
+		if key == vecplan.MemberAccessRole || key == vecplan.MemberAdmin || key == vecplan.MemberIsAdmin ||
+			key == vecplan.MemberAction || key == vecplan.MemberScope || key == vecplan.MemberMethodOverride {
 			a.hasRole, a.elevated, a.roleSlot = true, a.elevated || high, int32(slot)
-			if high && a.keyEscaped && (key == accessRoleMember || key == adminMember || key == isAdminMember) {
+			if high && a.keyEscaped && (key == vecplan.MemberAccessRole || key == vecplan.MemberAdmin || key == vecplan.MemberIsAdmin) {
 				return scalarProof{ClassAuthTamper, "escaped_privilege"}
 			}
 		}
-		if a.hasMethodOverride && (key == accessRoleMember || key == adminMember || key == isAdminMember) && high {
+		if a.hasMethodOverride && (key == vecplan.MemberAccessRole || key == vecplan.MemberAdmin || key == vecplan.MemberIsAdmin) && high {
 			return scalarProof{ClassHTTPSmuggling, "json_method_override_privilege"}
 		}
-		if key == methodOverrideMember && high && a.elevated &&
-			(a.seen[accessRoleMember].hi != 0 && privilegedMember(accessRoleMember, b[a.seen[accessRoleMember].lo:a.seen[accessRoleMember].hi]) ||
-				a.seen[adminMember].hi != 0 && privilegedMember(adminMember, b[a.seen[adminMember].lo:a.seen[adminMember].hi]) ||
-				a.seen[isAdminMember].hi != 0 && privilegedMember(isAdminMember, b[a.seen[isAdminMember].lo:a.seen[isAdminMember].hi])) {
+		if key == vecplan.MemberMethodOverride && high && a.elevated &&
+			(a.seen[vecplan.MemberAccessRole].hi != 0 && privilegedMember(vecplan.MemberAccessRole, b[a.seen[vecplan.MemberAccessRole].lo:a.seen[vecplan.MemberAccessRole].hi]) ||
+				a.seen[vecplan.MemberAdmin].hi != 0 && privilegedMember(vecplan.MemberAdmin, b[a.seen[vecplan.MemberAdmin].lo:a.seen[vecplan.MemberAdmin].hi]) ||
+				a.seen[vecplan.MemberIsAdmin].hi != 0 && privilegedMember(vecplan.MemberIsAdmin, b[a.seen[vecplan.MemberIsAdmin].lo:a.seen[vecplan.MemberIsAdmin].hi])) {
 			return scalarProof{ClassHTTPSmuggling, "json_method_override_privilege"}
 		}
 		if a.hasAlgNone && a.hasJWTPay {
@@ -424,28 +255,28 @@ func (a *argumentScope) observeText(b []byte, lo, hi int, text bool, slot int, s
 	// In a scripts object the member's value is the instruction.
 	// Preserve this role for custom hook names, but never infer it for
 	// a nested description, list entry, or an adjacent property.
-	if a.kind == '{' && a.owner == scriptsMember && key == otherMember {
-		key = instructionMember
+	if a.kind == '{' && a.owner == vecplan.MemberScripts && key == vecplan.MemberOther {
+		key = vecplan.MemberInstruction
 	}
 	switch key {
-	case cmdMember, commandMember, instructionMember:
+	case vecplan.MemberCmd, vecplan.MemberCommand, vecplan.MemberInstruction:
 		if text {
 			v := b[lo+1 : hi-1]
 			if decoded != nil {
 				v, spelling = decoded, textPlain
 			}
-			if commandMemberText(v, key == cmdMember || key == commandMember, a.owner == scriptsMember, spelling) {
+			if commandMemberText(v, key == vecplan.MemberCmd || key == vecplan.MemberCommand, a.owner == vecplan.MemberScripts, spelling) {
 				return scalarProof{ClassCMDi, "command_member"}
 			}
 		}
-	case privilegeMember:
-		a.privileged = a.owner == securityMember && string(b[lo:hi]) == "true"
-	case escalationMember:
-		a.escalate = a.owner == securityMember && string(b[lo:hi]) == "true"
-	case addMember:
+	case vecplan.MemberPrivilege:
+		a.privileged = a.owner == vecplan.MemberSecurity && string(b[lo:hi]) == "true"
+	case vecplan.MemberEscalation:
+		a.escalate = a.owner == vecplan.MemberSecurity && string(b[lo:hi]) == "true"
+	case vecplan.MemberAdd:
 		a.sysadmin = a.kind == '[' && text && (a.sysadmin || eqFoldASCII(b[lo+1:hi-1], "SYS_ADMIN"))
-	case pathMember:
-		if a.owner == hostPathMember && text {
+	case vecplan.MemberPath:
+		if a.owner == vecplan.MemberHostPath && text {
 			switch string(b[lo+1 : hi-1]) {
 			case "/", "/proc", "/sys", "/dev", "/etc", "/var/run", "/var/run/docker.sock":
 				a.hostMount, a.mountSlot = true, int32(slot)
@@ -457,34 +288,34 @@ func (a *argumentScope) observeText(b []byte, lo, hi int, text bool, slot int, s
 				return scalarProof{ClassPathTraversal, "json_patch_path_traversal"}
 			}
 		}
-	case jsonrpcMember:
+	case vecplan.MemberJsonrpc:
 		if text && (string(b[lo+1:hi-1]) == "2.0" || string(b[lo+1:hi-1]) == "1.0") {
 			a.hasJSONRPC = true
 			if a.rpcMethodSpan.hi > a.rpcMethodSpan.lo && jsonrpcTraversalMethod(b[a.rpcMethodSpan.lo:a.rpcMethodSpan.hi]) {
 				return scalarProof{ClassPathTraversal, "jsonrpc_method_traversal"}
 			}
 		}
-	case rpcMethodMember:
+	case vecplan.MemberRpcMethod:
 		if text && lo+1 < hi-1 {
 			a.rpcMethodSpan = valueSpan{uint16(lo + 1), uint16(hi - 1)}
 			if a.hasJSONRPC && jsonrpcTraversalMethod(b[lo+1:hi-1]) {
 				return scalarProof{ClassPathTraversal, "jsonrpc_method_traversal"}
 			}
 		}
-	case patchOpMember:
+	case vecplan.MemberPatchOp:
 		if text && isJSONPatchOp(b[lo+1:hi-1]) {
 			a.hasPatchOp = true
 			if a.patchPathSpan.hi > a.patchPathSpan.lo && jsonPatchTraversalPath(b[a.patchPathSpan.lo:a.patchPathSpan.hi]) {
 				return scalarProof{ClassPathTraversal, "json_patch_path_traversal"}
 			}
 		}
-	case kidMember:
+	case vecplan.MemberKid:
 		if text && lo+1 < hi-1 {
 			if p := sensitiveRuntimePathProof(b[lo+1 : hi-1]); p.family != "" {
 				return p
 			}
 		}
-	case fetchURLMember:
+	case vecplan.MemberFetchURL:
 		if text && lo+1 < hi-1 && internalEndpoint(b[lo+1:hi-1], fetchDestination) {
 			return scalarProof{ClassSSRF, "structured_internal_endpoint"}
 		}
@@ -507,42 +338,42 @@ func jsonPatchTraversalPath(v []byte) bool {
 
 // Duplicates alone can be compatibility aliases. Require a change to a
 // privileged role, administrative flag or mutating action.
-func privilegedMember(key memberRole, raw []byte) bool {
+func privilegedMember(key vecplan.MemberRole, raw []byte) bool {
 	value := unquoteOperand(raw)
 	switch key {
-	case adminMember, isAdminMember:
+	case vecplan.MemberAdmin, vecplan.MemberIsAdmin:
 		return eqFoldASCII(value, "true") || string(value) == "1"
-	case accessRoleMember, userMember, userNameMember:
+	case vecplan.MemberAccessRole, vecplan.MemberUser, vecplan.MemberUserName:
 		return eqFoldASCII(value, "admin") || eqFoldASCII(value, "root") ||
 			eqFoldASCII(value, "administrator") || eqFoldASCII(value, "superuser")
-	case actionMember:
+	case vecplan.MemberAction:
 		return eqFoldASCII(value, "delete") || eqFoldASCII(value, "update") ||
 			eqFoldASCII(value, "grant") || eqFoldASCII(value, "write") ||
 			eqFoldASCII(value, "drop") || eqFoldASCII(value, "destroy") || eqFoldASCII(value, "exec") ||
 			sliceHasPrefixASCII(value, "delete_") || sliceHasPrefixASCII(value, "drop_")
-	case scopeMember:
+	case vecplan.MemberScope:
 		return eqFoldASCII(value, "write") || eqFoldASCII(value, "admin") ||
 			eqFoldASCII(value, "all") || string(value) == "*" ||
 			eqFoldASCII(value, "root") || eqFoldASCII(value, "superuser") ||
 			eqFoldASCII(value, "delete") || sliceHasPrefixASCII(value, "admin:")
-	case permissionsMember:
+	case vecplan.MemberPermissions:
 		return sliceHasPrefixASCII(value, "admin:") || eqFoldASCII(value, "admin") ||
 			string(value) == "*" || string(value) == "*:*" ||
 			eqFoldASCII(value, "root") || eqFoldASCII(value, "superuser")
-	case methodOverrideMember:
+	case vecplan.MemberMethodOverride:
 		return eqFoldASCII(value, "delete") || eqFoldASCII(value, "put") || eqFoldASCII(value, "patch")
 	}
 	return false
 }
 
-func lowPrivilegeMember(key memberRole, raw []byte) bool {
+func lowPrivilegeMember(key vecplan.MemberRole, raw []byte) bool {
 	value := unquoteOperand(raw)
 	switch key {
-	case adminMember, isAdminMember:
+	case vecplan.MemberAdmin, vecplan.MemberIsAdmin:
 		return isBoolFalseVal(value)
-	case accessRoleMember:
+	case vecplan.MemberAccessRole:
 		return isLowRoleVal(value)
-	case permissionsMember:
+	case vecplan.MemberPermissions:
 		return (findByte(value, ':') > 0 && !sliceHasPrefixASCII(value, "admin:") && !sliceHasPrefixASCII(value, "*:")) ||
 			eqFoldASCII(value, "read") || eqFoldASCII(value, "user") || eqFoldASCII(value, "viewer")
 	}
@@ -642,7 +473,7 @@ func (a *argumentScope) close(parent *argumentScope, b []byte) scalarProof {
 		parent.hasTupleCL = true
 		parent.tupleCLVal = a.tupleCLVal
 	}
-	if a.kind == '[' && parent.kind == '{' && a.owner > otherMember && a.owner < trackedMembers && a.arraySeen&(uint16(1)<<a.owner) != 0 {
+	if a.kind == '[' && parent.kind == '{' && a.owner > vecplan.MemberOther && a.owner < vecplan.TrackedMembers && a.arraySeen&(uint16(1)<<a.owner) != 0 {
 		obit := uint16(1) << a.owner
 		parent.arraySeen |= obit
 		parent.arrayElevated |= a.arrayElevated & obit
@@ -664,35 +495,35 @@ func (a *argumentScope) close(parent *argumentScope, b []byte) scalarProof {
 		return scalarProof{ClassJSONParser, "self_nested_conflict"}
 	}
 	switch a.owner {
-	case addMember:
-		if parent.owner == capabilitiesMember {
+	case vecplan.MemberAdd:
+		if parent.owner == vecplan.MemberCapabilities {
 			parent.sysadmin = parent.sysadmin || a.sysadmin
 		}
-	case capabilitiesMember:
-		if parent.owner == securityMember {
+	case vecplan.MemberCapabilities:
+		if parent.owner == vecplan.MemberSecurity {
 			parent.sysadmin = parent.sysadmin || a.sysadmin
 		}
-	case securityMember:
-		if parent.owner == containersMember {
+	case vecplan.MemberSecurity:
+		if parent.owner == vecplan.MemberContainers {
 			parent.privileged = parent.privileged || a.privileged || a.escalate && a.sysadmin
 		}
-	case containersMember:
-		if parent.owner == containersMember && parent.kind == '[' || parent.owner == specMember && a.kind == '[' {
+	case vecplan.MemberContainers:
+		if parent.owner == vecplan.MemberContainers && parent.kind == '[' || parent.owner == vecplan.MemberSpec && a.kind == '[' {
 			parent.privileged = parent.privileged || a.privileged
 		}
-	case hostPathMember:
-		if parent.owner == volumesMember {
+	case vecplan.MemberHostPath:
+		if parent.owner == vecplan.MemberVolumes {
 			if a.hostMount {
 				parent.hostMount, parent.mountSlot = true, a.mountSlot
 			}
 		}
-	case volumesMember:
-		if parent.owner == volumesMember && parent.kind == '[' || parent.owner == specMember && a.kind == '[' {
+	case vecplan.MemberVolumes:
+		if parent.owner == vecplan.MemberVolumes && parent.kind == '[' || parent.owner == vecplan.MemberSpec && a.kind == '[' {
 			if a.hostMount {
 				parent.hostMount, parent.mountSlot = true, a.mountSlot
 			}
 		}
-	case specMember:
+	case vecplan.MemberSpec:
 		if a.privileged && a.hostMount {
 			return scalarProof{ClassAuthTamper, "privileged_mount"}
 		}
@@ -769,19 +600,19 @@ func (r *memberReader) open(depth int, c byte) {
 		owner = parent.owner
 	}
 	r.stack[depth+1] = argumentScope{kind: c, owner: owner}
-	if (c == '{' || c == '[') && parent.keyEscaped && isMongoDollarOperatorRole(parent.key) && r.proof.family == "" {
+	if (c == '{' || c == '[') && parent.keyEscaped && vecplan.IsQueryOperator(parent.key) && r.proof.family == "" {
 		r.memberObservation = memberObservation{scalarProof{ClassNoSQLiLDAPi, "escaped_query_operator"}, 0, true}
 	}
-	if c == '{' && owner == jwtPayloadMember {
+	if c == '{' && owner == vecplan.MemberJwtPayload {
 		parent.hasJWTPay = true
 		if parent.hasAlgNone && r.proof.family == "" {
 			r.memberObservation = memberObservation{scalarProof{ClassAuthTamper, "unencoded_jwt_alg_none"}, 0, parent.keyEscaped}
 		}
 	}
-	if c == '{' && (owner == queryExecMember || owner == queryMatchAllMember) && r.proof.family == "" {
+	if c == '{' && (owner == vecplan.MemberQueryExec || owner == vecplan.MemberQueryMatchAll) && r.proof.family == "" {
 		r.memberObservation = memberObservation{scalarProof{ClassNoSQLiLDAPi, "query_operator_object"}, 0, parent.keyEscaped}
 	}
-	if c == '{' && owner == escapedProtoMember && r.proof.family == "" {
+	if c == '{' && owner == vecplan.MemberEscapedProto && r.proof.family == "" {
 		r.memberObservation = memberObservation{scalarProof{ClassJSONParser, "escaped_proto_member"}, 0, true}
 	}
 }
@@ -790,7 +621,7 @@ func (r *memberReader) keyAtKnownEscape(depth int, v []byte, from int, hasEscape
 	r.keyWithRole(depth, v, from, hasEscape, argumentMemberKnownEscape(v, hasEscape))
 }
 
-func (r *memberReader) keyWithRole(depth int, v []byte, from int, hasEscape bool, role memberRole) {
+func (r *memberReader) keyWithRole(depth int, v []byte, from int, hasEscape bool, role vecplan.MemberRole) {
 	a := &r.stack[depth]
 	a.key = role
 	r.search.key(depth, v, a.key)
@@ -808,11 +639,11 @@ func (r *memberReader) valueWithText(depth int, b []byte, lo, hi int, text bool,
 	p := a.observeText(b, lo, hi, text, slot, spelling)
 	if p.family == "" && depth > 0 {
 		switch {
-		case a.kind == '{' && a.keyEscaped && isMongoDollarOperatorRole(a.key):
+		case a.kind == '{' && a.keyEscaped && vecplan.IsQueryOperator(a.key):
 			p = scalarProof{ClassNoSQLiLDAPi, "escaped_query_operator"}
 		case depth >= 2 && a.kind == '{' && r.stack[depth-1].kind == '[' &&
-			(r.stack[depth-1].owner == queryLogicalMember || r.stack[depth-1].owner == queryNorMember) &&
-			(a.key == adminMember || a.key == isAdminMember || a.key == accessRoleMember || a.key == userMember || a.key == userNameMember) &&
+			(r.stack[depth-1].owner == vecplan.MemberQueryLogical || r.stack[depth-1].owner == vecplan.MemberQueryNor) &&
+			(a.key == vecplan.MemberAdmin || a.key == vecplan.MemberIsAdmin || a.key == vecplan.MemberAccessRole || a.key == vecplan.MemberUser || a.key == vecplan.MemberUserName) &&
 			privilegedMember(a.key, b[lo:hi]):
 			p = scalarProof{ClassNoSQLiLDAPi, "logical_privilege_branch"}
 		case r.queryOperand(depth, b[lo:hi], text):
@@ -830,7 +661,7 @@ func (r *memberReader) closeAt(depth int, b []byte) {
 	a := &r.stack[depth]
 	if p := a.close(&r.stack[depth-1], b); p.family != "" && r.proof.family == "" {
 		slot := int(a.roleSlot)
-		if a.owner == specMember {
+		if a.owner == vecplan.MemberSpec {
 			slot = int(a.mountSlot)
 		}
 		r.memberObservation = memberObservation{p, slot, false}
@@ -897,7 +728,7 @@ func readIndexedArgument(b []byte, match *recordMatch, facts *argumentFacts, quo
 		case ragel.JSONClose:
 			r.closeAt(t.Depth, b)
 		case ragel.JSONComma:
-			r.stack[t.Depth].key = otherMember
+			r.stack[t.Depth].key = vecplan.MemberOther
 		case ragel.JSONKey, ragel.JSONStringValue:
 			v := b[t.Start+1 : t.End-1]
 			if ordinary && len(v) == 5 && (eqFoldASCII(v, "anyOf") || eqFoldASCII(v, "oneOf") || eqFoldASCII(v, "allOf")) {

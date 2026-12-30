@@ -423,6 +423,12 @@ func registerRegionLiterals(b *ragel.Builder) {
 	if err := b.ObserveLineShapes(documentShapePlan, keyRoles, ^uint64(0)); err != nil {
 		panic(err)
 	}
+	// A scalar can be carried by any registered role. The consumer chooses
+	// whether to use the relation after checking the role and field status.
+	const structuredRoles = (uint64(1) << (roleOpaqueBody + 1)) - 1
+	if err := b.ObserveKVList(httpAssignmentList, structuredRoles); err != nil {
+		panic(err)
+	}
 	if err := vecplan.DeclareIslandViews(b, islandActivation,
 		inheritedLimitRoles|1<<roleOpaqueBody|1<<roleMultipartFilename,
 		inheritedLimitRoles|1<<roleIdentifier|1<<roleQueryVal|1<<roleFormVal,

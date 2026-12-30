@@ -1,10 +1,13 @@
 package secvec
 
-import "github.com/yaklang/secvec/internal/fieldplan"
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
+)
 
-func identityTarget(role memberRole) bool {
+func identityTarget(role vecplan.MemberRole) bool {
 	switch role {
-	case userMember, userNameMember, identityMember, adminMember, isAdminMember, accessRoleMember, roleListMember:
+	case vecplan.MemberUser, vecplan.MemberUserName, vecplan.MemberIdentity, vecplan.MemberAdmin, vecplan.MemberIsAdmin, vecplan.MemberAccessRole, vecplan.MemberRoleList:
 		return true
 	}
 	return false
@@ -61,63 +64,63 @@ func (r *memberReader) queryOperand(depth int, value []byte, text bool) bool {
 	parent := &r.stack[depth-1]
 	owner, key := a.owner, a.key
 	if a.kind == '[' {
-		if owner == queryModMember {
+		if owner == vecplan.MemberQueryMod {
 			return !text && fieldplan.TokenUnit(value).HasAny(fieldplan.UnitDecimal)
 		}
-		if owner == queryListMember && depth == 2 && parent.kind == '{' && parent.owner == otherMember {
-			return privilegedMember(accessRoleMember, value)
+		if owner == vecplan.MemberQueryList && depth == 2 && parent.kind == '{' && parent.owner == vecplan.MemberOther {
+			return privilegedMember(vecplan.MemberAccessRole, value)
 		}
-		if owner != queryListMember && owner != queryNinMember && owner != queryAllMember {
+		if owner != vecplan.MemberQueryList && owner != vecplan.MemberQueryNin && owner != vecplan.MemberQueryAll {
 			return false
 		}
 		key, owner = owner, parent.owner
 	} else {
-		if owner == queryWriteMember {
-			return (key == accessRoleMember || key == roleListMember) && privilegedMember(accessRoleMember, value) ||
-				(key == adminMember || key == isAdminMember) && privilegedMember(key, value)
+		if owner == vecplan.MemberQueryWrite {
+			return (key == vecplan.MemberAccessRole || key == vecplan.MemberRoleList) && privilegedMember(vecplan.MemberAccessRole, value) ||
+				(key == vecplan.MemberAdmin || key == vecplan.MemberIsAdmin) && privilegedMember(key, value)
 		}
-		if key == queryEqualMember && owner == queryNorMember && parent.kind == '[' {
+		if key == vecplan.MemberQueryEqual && owner == vecplan.MemberQueryNor && parent.kind == '[' {
 			return true
 		}
-		if key == queryExecMember {
+		if key == vecplan.MemberQueryExec {
 			return !text || len(value) > 2
 		}
-		if key == queryScriptFnMember && text && jsFunctionLiteral(value) &&
-			(owner == queryExecMember || owner == queryScriptOwnerMember || owner == instructionMember || containsFoldSlice(value, "this.") || containsFoldSlice(value, "emit(")) {
+		if key == vecplan.MemberQueryScriptFn && text && jsFunctionLiteral(value) &&
+			(owner == vecplan.MemberQueryExec || owner == vecplan.MemberQueryScriptOwner || owner == vecplan.MemberInstruction || containsFoldSlice(value, "this.") || containsFoldSlice(value, "emit(")) {
 			return true
 		}
-		if (owner == queryScriptOwnerMember || owner == instructionMember) &&
-			(key == queryScriptOwnerMember || key == instructionMember) && text && len(value) > 2 {
+		if (owner == vecplan.MemberQueryScriptOwner || owner == vecplan.MemberInstruction) &&
+			(key == vecplan.MemberQueryScriptOwner || key == vecplan.MemberInstruction) && text && len(value) > 2 {
 			return true
 		}
-		if key == queryRegexMember && text && universalWildcardRegex(value) {
+		if key == vecplan.MemberQueryRegex && text && universalWildcardRegex(value) {
 			return true
 		}
-		if depth == 1 && owner == otherMember && key == queryCompareMember &&
+		if depth == 1 && owner == vecplan.MemberOther && key == vecplan.MemberQueryCompare &&
 			(string(value) == `""` || !text && string(value) == "null") {
 			return true
 		}
-		if key == whereClauseMember && text && constantEqualityTautology(value) {
+		if key == vecplan.MemberWhereClause && text && constantEqualityTautology(value) {
 			return true
 		}
-		if owner == queryWildcardMember && parent.owner == queryWildcardMember ||
-			(owner == queryWildcardMember && text && string(value) == `"*"` && parent.kind == '{') {
+		if owner == vecplan.MemberQueryWildcard && parent.owner == vecplan.MemberQueryWildcard ||
+			(owner == vecplan.MemberQueryWildcard && text && string(value) == `"*"` && parent.kind == '{') {
 			return true
 		}
-		if key == querySizeMember && !text && string(value) == "0" {
+		if key == vecplan.MemberQuerySize && !text && string(value) == "0" {
 			return true
 		}
-		if owner == queryMutateMember && (identityTarget(key) || string(value) != `""`) {
+		if owner == vecplan.MemberQueryMutate && (identityTarget(key) || string(value) != `""`) {
 			return true
 		}
-		notWrap := owner == queryNotMember
+		notWrap := owner == vecplan.MemberQueryNot
 		if notWrap {
 			owner = parent.owner
 		}
 		if !identityTarget(owner) {
 			return false
 		}
-		if notWrap && key == queryEqualMember {
+		if notWrap && key == vecplan.MemberQueryEqual {
 			return true
 		}
 	}
@@ -125,16 +128,16 @@ func (r *memberReader) queryOperand(depth int, value []byte, text bool) bool {
 		return false
 	}
 	switch key {
-	case queryExistsMember:
+	case vecplan.MemberQueryExists:
 		return !text && (string(value) == "true" || string(value) == "false")
-	case queryTypeMember:
+	case vecplan.MemberQueryType:
 		return text && len(value) > 2 || fieldplan.TokenUnit(value).HasAny(fieldplan.UnitDecimal)
-	case queryListMember:
+	case vecplan.MemberQueryList:
 		// A positive list of ordinary account names is a common filter.
-		return a.kind == '[' && privilegedMember(accessRoleMember, value)
-	case queryAllMember, queryNinMember:
+		return a.kind == '[' && privilegedMember(vecplan.MemberAccessRole, value)
+	case vecplan.MemberQueryAll, vecplan.MemberQueryNin:
 		return a.kind == '['
-	case queryCompareMember, queryRegexMember, queryRangeLowMember, queryRangeHighMember:
+	case vecplan.MemberQueryCompare, vecplan.MemberQueryRegex, vecplan.MemberQueryRangeLow, vecplan.MemberQueryRangeHigh:
 		return true
 	}
 	return false

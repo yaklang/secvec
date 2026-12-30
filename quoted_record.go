@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 const (
 	quoteControl byte = 1 << iota
@@ -70,7 +73,7 @@ type quoteIndex struct {
 	first    int
 	// Distinct committed words have at least two content bytes and
 	// two quotes. No two recognized starts can share a four-byte slot.
-	roles                [ragel.JSONRecordBytes/4 + 1]memberRole
+	roles                [ragel.JSONRecordBytes/4 + 1]vecplan.MemberRole
 	ready, active, marks bool
 }
 
@@ -93,9 +96,9 @@ func (x *quoteIndex) push(q ragel.QuotedSpan, word ragel.QuotedWord, key bool) {
 		x.marks = true
 	}
 	n := q.End - q.Start
-	var role memberRole
+	var role vecplan.MemberRole
 	if q.Closed && word.ID != 0 && n >= 2 && n <= 128 && q.Start <= ragel.JSONRecordBytes {
-		role = argumentRole(word.ID, q.Escaped)
+		role = vecplan.ArgumentRole(word.ID, q.Escaped)
 		x.roles[q.Start/4] = role
 	}
 	if x.active {
@@ -105,10 +108,10 @@ func (x *quoteIndex) push(q ragel.QuotedSpan, word ragel.QuotedWord, key bool) {
 		x.active = true
 	} else if q.Closed {
 		if key {
-			x.active = role != otherMember
+			x.active = role != vecplan.MemberOther
 		} else if n >= 8 {
 			x.active = q.Tags&quoteCall != 0 || n >= 16 && q.Tags&quoteBlank != 0 ||
-				n >= 14 && word.ID != 0 && argumentKeys[word.ID-1].key == "content-length"
+				n >= 14 && word.ID != 0 && vecplan.MemberName(word.ID) == "content-length"
 		}
 	}
 	if x.active {
@@ -118,9 +121,9 @@ func (x *quoteIndex) push(q ragel.QuotedSpan, word ragel.QuotedWord, key bool) {
 
 // The completed record owns the offsets. Never reclassify a key while
 // reading its value, including a second interpretation of the same view.
-func (x *quoteIndex) member(from, to int) memberRole {
+func (x *quoteIndex) member(from, to int) vecplan.MemberRole {
 	if !x.active || from < x.first || to-from < 2 || to > ragel.JSONRecordBytes {
-		return otherMember
+		return vecplan.MemberOther
 	}
 	return x.roles[from/4]
 }

@@ -327,7 +327,7 @@ func canSkipStructuredArgument(b []byte, m *[4]uint64, morph *ragel.MorphemeSumm
 	if maskHas(m, '[') && maskHas(m, '-') && m[0]&(1<<' '|1<<'\t') != 0 {
 		return false
 	}
-	// Value-level observations on ordinary (otherMember) keys inside an object:
+	// Value-level observations on ordinary (vecplan.MemberOther) keys inside an object:
 	// - ';' (separatedStatus / quotedOperation)
 	// - '\'' (json5SingleQuotedProof / mongoWhereBreakout)
 	// - '\n', '\r' (requestRecordProof)

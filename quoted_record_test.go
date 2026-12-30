@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"fmt"
+	"github.com/yaklang/secvec/vecplan"
 	"strings"
 	"testing"
 )
@@ -67,23 +68,23 @@ func TestQuotedRecordObservationLimits(t *testing.T) {
 
 func TestQuotedRecordMemberProjections(t *testing.T) {
 	var fast, container quoteIndex
-	for i, k := range argumentKeys {
-		upper := strings.ToUpper(k.key)
-		encoded := fmt.Sprintf("\\u%04x%s", k.key[0], upper[1:])
-		for _, v := range []string{k.key, upper, encoded, "  " + k.key + "  ", "_" + k.key + "_", "" + k.key + "."} {
+	for i, k := range vecplan.Members() {
+		upper := strings.ToUpper(k.Key)
+		encoded := fmt.Sprintf("\\u%04x%s", k.Key[0], upper[1:])
+		for _, v := range []string{k.Key, upper, encoded, "  " + k.Key + "  ", "_" + k.Key + "_", "" + k.Key + "."} {
 			// Empty and single-byte keys adjacent to a hit must remain unbound.
 			src := []byte("{\"\":1,\"" + v + "\":0,\"a\":\"plain\",\"\":[],\"shade\":{}}")
 			want := argumentMember([]byte(v))
-			if v == encoded && want != k.role {
-				t.Fatalf("entry %d decoded role %d want %d", i, want, k.role)
+			if v == encoded && want != k.Role {
+				t.Fatalf("entry %d decoded role %d want %d", i, want, k.Role)
 			}
 			fast.scan(src, false, false, false, nil)
 			container = quoteIndex{}
 			jsonFieldRequest{quotes: &container}.readContainer(src)
 			for j, q := range []*quoteIndex{&fast, &container} {
 				const first = 7
-				if !q.record.Complete() || q.member(first, first+len(v)) != want || q.member(2, 2) != otherMember ||
-					q.member(first+len(v)+5, first+len(v)+6) != otherMember {
+				if !q.record.Complete() || q.member(first, first+len(v)) != want || q.member(2, 2) != vecplan.MemberOther ||
+					q.member(first+len(v)+5, first+len(v)+6) != vecplan.MemberOther {
 					t.Fatalf("reader %d entry %d got %d want %d", j, i, q.member(first, first+len(v)), want)
 				}
 			}

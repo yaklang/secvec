@@ -2,7 +2,10 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 var httpReqRecordEvalSpec = func() ragel.RequestRecordEvalSpec {
 	methods, err := ragel.CompileASCIIClassifier([]string{
@@ -48,7 +51,7 @@ var httpReqRecordEvalSpec = func() ragel.RequestRecordEvalSpec {
 		ForbiddenH2Roles:  forbidH2,
 		ClassifiedHdrs:    clsHdrs,
 		BodyJSONSpec:      httpJSONStructureSpec,
-		QueryKVSpec:       httpKVListSpec,
+		QueryKVSpec:       &httpKVListSpec,
 	}
 }()
 
@@ -120,15 +123,15 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 			beh = HTTPBehaviorAuthTamper
 		case rf.ValidVersion && rf.ClassifiedHdrBits&(1<<2|1<<3) != 0:
 			beh = HTTPBehaviorEmbeddedSmuggling
-		case rf.ValidVersion && (rf.BodyJSONRuleHits&(1<<0) != 0 || rf.QueryKVRuleHits&(1<<0) != 0):
+		case rf.ValidVersion && (rf.BodyJSONRuleHits&(1<<0) != 0 || rf.QueryKVRuleHits&vecplan.OverrideFraming != 0):
 			beh = HTTPBehaviorEmbeddedSmuggling
-		case rf.ValidVersion && ((rf.BodyJSONRuleHits&(1<<1) != 0 && rf.BodyJSONRuleHits&(1<<2) != 0) || rf.BodyJSONRuleHits&(1<<3|1<<4) != 0 || rf.BodyJSONDupDiff&(svKeyRole|svKeyAdmin|svKeyAction|svKeyScope) != 0):
+		case rf.ValidVersion && ((rf.BodyJSONRuleHits&(1<<1) != 0 && rf.BodyJSONRuleHits&(1<<2) != 0) || rf.BodyJSONRuleHits&(1<<3|1<<4) != 0 || rf.BodyJSONDupDiff&(vecplan.KeyRole|vecplan.KeyAdmin|vecplan.KeyAction|vecplan.KeyScope) != 0):
 			beh = HTTPBehaviorAuthTamper
 		case rf.ValidVersion && rf.BodyJSONRuleHits&(1<<5|1<<6|1<<16) != 0:
 			beh = HTTPBehaviorQueryOperator
 		case rf.ValidVersion && rf.BodyJSONRuleHits&(1<<8|1<<15) != 0:
 			beh = HTTPBehaviorCommand
-		case rf.ValidVersion && (rf.QueryKVRuleHits&(1<<1|1<<2|1<<3) != 0 || rf.QueryKVAnomaly):
+		case rf.ValidVersion && (rf.QueryKVRuleHits&vecplan.AssignmentConflict != 0 || rf.QueryKVAnomaly):
 			beh = HTTPBehaviorHPP
 		case rf.ValidVersion && rf.HeaderCount > 0:
 			if hits, known := viewPctFormKeepNul.ContinuationTerms(out, vs, httpScalarProofMask); known {

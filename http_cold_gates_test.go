@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestColdGateTrackProjections(t *testing.T) {
@@ -242,8 +243,8 @@ func TestColdGateLosslessScalarFoldAndJSONAndPath(t *testing.T) {
 			if !possibleStructuredJSON(out, ragel.TrackRaw, &st.RawByteMask, st, &st.RawTrim, false) {
 				if jf, ok := out.EvalJSONStructure(v, httpJSONStructureSpec); ok {
 					if jf.RuleHits != 0 || jf.TupleNegInt || jf.TupleKeyIntDiff || jf.DepthExceeded ||
-						jf.NegIntRoleMask&svKeyContentLength != 0 || jf.DupIntDiffRoleMask&svKeyContentLength != 0 ||
-						jf.DupValClassDiffRoleMask&(svKeyRole|svKeyAdmin|svKeyAction|svKeyScope|svKeyPerm) != 0 {
+						jf.NegIntRoleMask&vecplan.KeyContentLength != 0 || jf.DupIntDiffRoleMask&vecplan.KeyContentLength != 0 ||
+						jf.DupValClassDiffRoleMask&(vecplan.KeyRole|vecplan.KeyAdmin|vecplan.KeyAction|vecplan.KeyScope|vecplan.KeyPerm) != 0 {
 						t.Fatalf("possibleStructuredJSON missed hit on %q: %+v", s, jf)
 					}
 				}

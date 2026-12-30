@@ -951,67 +951,6 @@ func fnv1a64LowerHost(host []byte) (hostHash, domainHash uint64) {
 	return hostHash, hashLower(h[prevDot+1:])
 }
 
-// SecVec-owned key/value role bitmasks and policy composition over Minirehs's
-// domain-agnostic EvalPathName / EvalArchiveContainer / EvalJSONStructure /
-// EvalKVList / EvalDeclBlock / EvalBracketExpr / EvalSplitTail /
-// EvalNumericRelation / EvalArrowBinding primitives.
-const (
-	svKeyRole uint64 = 1 << iota
-	svKeyAdmin
-	svKeyAction
-	svKeyScope
-	svKeyMethodOverride
-	svKeyContentLength
-	svKeyAlg
-	svKeyTokenPayload
-	svKeyPerm
-	svKeyCmd
-	svKeyArgs
-	svKeyScriptOwner
-	svKeyQueryOp
-	svKeyQueryExec
-	svKeyQueryMatchAll
-	svKeyEscapedProto
-	svKeyPatchOp
-	svKeyPatchPath
-	svKeyRPCVer
-	svKeyRPCMethod
-	svKeyFetchURL
-	svKeySecCtx
-	svKeyPrivBool
-	svKeyEscalateBool
-	svKeyCapAdd
-	svKeyHostPath
-	svKeyMountPath
-	svKeyPrice
-	svKeyStatus
-	svKeyAccess
-	svKeyKid
-)
-
-const (
-	svValHigh uint64 = 1 << iota
-	svValLow
-	svValBoolTrue
-	svValBoolFalse
-	svValVerbDelete
-	svValVerbMutate
-	svValAlgNone
-	svValPatchOp
-	svValSensitiveMount
-	svValCapAdmin
-	svValShortCmd
-	svValActionDestructive
-	svValActionReadOnly
-	svValApprovedHigh
-	svValApprovedLow
-	svValAccessHigh
-	svValAccessLow
-	svValStatusActive
-	svValStatusTerm
-	svValRPCVer
-)
-
 const (
 	svFileExtArchive uint64 = 1 << 11
 	svFileExtTar     uint64 = 1 << 12
@@ -1135,105 +1074,6 @@ var (
 	configDecls = vecplan.ConfigDeclarations()
 	styleDecls  = vecplan.StyleDeclarations()
 
-	httpSharedKeyRoleByID = func() []uint64 {
-		roleByID := make([]uint64, len(argumentKeys)+1)
-		for i, kv := range argumentKeys {
-			id := i + 1
-			switch kv.role {
-			case accessRoleMember, userMember, userNameMember, roleListMember:
-				roleByID[id] = svKeyRole
-			case adminMember, isAdminMember:
-				roleByID[id] = svKeyAdmin
-			case actionMember:
-				roleByID[id] = svKeyAction
-			case scopeMember:
-				roleByID[id] = svKeyScope
-			case methodOverrideMember:
-				roleByID[id] = svKeyMethodOverride
-			case contentLengthMember:
-				roleByID[id] = svKeyContentLength
-			case algMember:
-				roleByID[id] = svKeyAlg
-			case jwtPayloadMember:
-				roleByID[id] = svKeyTokenPayload
-			case permissionsMember:
-				roleByID[id] = svKeyPerm
-			case cmdMember, commandMember, instructionMember:
-				roleByID[id] = svKeyCmd
-			case argsMember:
-				roleByID[id] = svKeyArgs
-			case scriptsMember:
-				roleByID[id] = svKeyScriptOwner
-			case queryExecMember:
-				roleByID[id] = svKeyQueryExec | svKeyQueryOp
-			case queryMatchAllMember:
-				roleByID[id] = svKeyQueryMatchAll
-			case escapedProtoMember:
-				roleByID[id] = svKeyEscapedProto
-			case patchOpMember:
-				roleByID[id] = svKeyPatchOp
-			case pathMember:
-				roleByID[id] = svKeyPatchPath | svKeyMountPath
-			case jsonrpcMember:
-				roleByID[id] = svKeyRPCVer
-			case rpcMethodMember:
-				roleByID[id] = svKeyRPCMethod
-			case fetchURLMember:
-				roleByID[id] = svKeyFetchURL
-			case securityMember:
-				roleByID[id] = svKeySecCtx
-			case privilegeMember:
-				roleByID[id] = svKeyPrivBool
-			case escalationMember:
-				roleByID[id] = svKeyEscalateBool
-			case addMember, capabilitiesMember:
-				roleByID[id] = svKeyCapAdd
-			case hostPathMember, volumesMember:
-				roleByID[id] = svKeyHostPath
-			default:
-				if isMongoDollarOperatorRole(kv.role) {
-					roleByID[id] = svKeyQueryOp
-				}
-			}
-			switch kv.key {
-			case "price", "amount":
-				roleByID[id] |= svKeyPrice
-			case "kid":
-				roleByID[id] |= svKeyKid
-			}
-		}
-		return roleByID
-	}()
-
-	httpSharedValClassifier = func() *ragel.ASCIIClassifier {
-		c, err := ragel.CompileASCIIClassifier([]string{
-			`(?i:admin|administrator|root|superuser|system|owner|write|all|admin:.*|\*|\*:\*)`,
-			`(?i:user|guest|member|reader|viewer|read|editor|staff|anon|anonymous|normal)`,
-			`(?i:true|1)`,
-			`(?i:false|0)`,
-			`(?i:delete)`,
-			`(?i:put|patch|connect|trace)`,
-			`(?i:none)`,
-			`(?i:add|replace|remove|move|copy|test)`,
-			`(?:/|/proc|/sys|/dev|/etc|/var/run|/var/run/docker\.sock)`,
-			`(?i:sys_admin)`,
-			`(?i:id|whoami|ls|pwd|uname|cat|env|sh|bash)`,
-			`(?i:delete|update|grant|write|drop|destroy|purge|exec|delete_.*|drop_.*)`,
-			`(?i:view|read|list|get|show|search)`,
-			`(?i:approved|yes|verified)`,
-			`(?i:pending|no|unverified|rejected)`,
-			`(?i:private|internal|restricted)`,
-			`(?i:public|open)`,
-			`(?i:active|enabled)`,
-			`(?i:deleted|disabled|revoked|banned)`,
-			`(?:1\.0|2\.0)`,
-		}, 1024)
-		if err != nil {
-			panic(err)
-		}
-		return c
-	}()
-
 	httpJSONStructureSpec = func() *ragel.JSONStructureSpec {
 		mustMask := func(terms ...string) *ragel.LiteralMask {
 			bits := make([]ragel.LiteralBit, len(terms))
@@ -1249,8 +1089,8 @@ var (
 		return &ragel.JSONStructureSpec{
 			MaxBytes:      maxProofBytes,
 			KeyVocab:      argumentVocabulary,
-			KeyRoleByID:   httpSharedKeyRoleByID,
-			ValClassifier: httpSharedValClassifier,
+			KeyRoleByID:   vecplan.MemberMaskTable(),
+			ValClassifier: vecplan.MemberValues(),
 			ValMasks: [4]*ragel.LiteralMask{
 				0: mustMask("/bin/sh", "/bin/bash", "cmd.exe", "powershell", "whoami", "id;", ";id", "|id", "$(id)", "`id`", "curl ", "wget ", "nc ", "bash -", "sh -c", "python -c", "perl -e", "cat /etc/", "rm -rf", "uname -", "--upload-pack=", "--receive-pack=", "--to-command=", "--use-compress-program=", "--rsh-command=", "--unzip-command=", "--checkpoint-action=exec=", "-exec ", "-o proxycommand="),
 				1: mustMask(" union ", " select ", "' or ", "\" or ", "1=1", "sleep(", "pg_sleep(", "waitfor "),
@@ -1259,68 +1099,42 @@ var (
 			},
 			Fold:               scalarFoldPlan,
 			Reference:          destinationSyntax,
-			ArrayConflictRoles: svKeyRole,
-			ArrayConflictPair:  [2]uint64{svValHigh, svValLow},
+			ArrayConflictRoles: vecplan.KeyRole,
+			ArrayConflictPair:  [2]uint64{vecplan.ValHigh, vecplan.ValLow},
 			Rules: []ragel.JSONPairRule{
-				{KeyRole: svKeyMethodOverride, ValClassBits: svValVerbDelete, ValMaskIdx: -1, OutBit: 0},                                       // 0: smuggle method override
-				{KeyRole: svKeyAlg, ValClassBits: svValAlgNone, ValMaskIdx: -1, OutBit: 1},                                                     // 1: alg=none
-				{KeyRole: svKeyTokenPayload, ValMaskIdx: -1, OutBit: 2},                                                                        // 2: token payload present
-				{KeyRole: svKeyKid, ValMaskIdx: 3, OutBit: 3},                                                                                  // 3: kid traversal/sensitive path
-				{KeyRole: svKeyRole | svKeyAdmin, ValClassBits: svValHigh | svValBoolTrue, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 4}, // 4: escaped auth key
-				{KeyRole: svKeyQueryOp, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 5},                                                    // 5: escaped query op
-				{KeyRole: svKeyQueryExec | svKeyQueryMatchAll, ValMaskIdx: -1, OutBit: 6},                                                      // 6: query exec/matchall
-				{KeyRole: svKeyEscapedProto, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 7},                                               // 7: escaped proto
-				{KeyRole: svKeyCmd, ValMaskIdx: 0, OutBit: 8},                                                                                  // 8: cmd value
-				{ParentRole: svKeyScriptOwner, ValMaskIdx: 0, OutBit: 8},                                                                       // 8: scripts.* cmd value
-				{KeyRole: svKeyArgs, RequireInArray: true, ValMaskIdx: 0, OutBit: 8},                                                           // 8: args[] exec option
-				{KeyRole: svKeyAction, RequireInArray: true, ValMaskIdx: 1, OutBit: 9},                                                         // 9: action[] SQL predicate
-				{KeyRole: svKeyPatchOp, ValClassBits: svValPatchOp, ValMaskIdx: -1, OutBit: 10},                                                // 10: json-patch op
-				{KeyRole: svKeyPatchPath, ValMaskIdx: 3, OutBit: 11},                                                                           // 11: json-patch bad path
-				{KeyRole: svKeyRPCVer, ValClassBits: svValRPCVer, ValMaskIdx: -1, OutBit: 12},                                                  // 12: jsonrpc version
-				{KeyRole: svKeyRPCMethod, ValMaskIdx: 3, OutBit: 13},                                                                           // 13: jsonrpc bad method
-				{KeyRole: svKeyFetchURL, RequireNonPublicRef: true, ValMaskIdx: -1, OutBit: 14},                                                // 14: SSRF fetch URL
-				{KeyRole: svKeyPrivBool | svKeyEscalateBool, ParentRole: svKeySecCtx, ValClassBits: svValBoolTrue, ValMaskIdx: -1, OutBit: 15}, // 15: k8s priv
-				{KeyRole: svKeyCapAdd, RequireInArray: true, ValClassBits: svValCapAdmin, ValMaskIdx: -1, OutBit: 15},                          // 15: SYS_ADMIN
-				{KeyRole: svKeyMountPath, ParentRole: svKeyHostPath, ValClassBits: svValSensitiveMount, ValMaskIdx: -1, OutBit: 15},            // 15: hostPath mount
+				{KeyRole: vecplan.KeyMethodOverride, ValClassBits: vecplan.ValVerbDelete, ValMaskIdx: -1, OutBit: 0},                                                   // 0: smuggle method override
+				{KeyRole: vecplan.KeyAlg, ValClassBits: vecplan.ValAlgNone, ValMaskIdx: -1, OutBit: 1},                                                                 // 1: alg=none
+				{KeyRole: vecplan.KeyTokenPayload, ValMaskIdx: -1, OutBit: 2},                                                                                          // 2: token payload present
+				{KeyRole: vecplan.KeyKid, ValMaskIdx: 3, OutBit: 3},                                                                                                    // 3: kid traversal/sensitive path
+				{KeyRole: vecplan.KeyRole | vecplan.KeyAdmin, ValClassBits: vecplan.ValHigh | vecplan.ValBoolTrue, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 4}, // 4: escaped auth key
+				{KeyRole: vecplan.KeyQueryOp, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 5},                                                                      // 5: escaped query op
+				{KeyRole: vecplan.KeyQueryExec | vecplan.KeyQueryMatchAll, ValMaskIdx: -1, OutBit: 6},                                                                  // 6: query exec/matchall
+				{KeyRole: vecplan.KeyEscapedProto, RequireEscapedKey: true, ValMaskIdx: -1, OutBit: 7},                                                                 // 7: escaped proto
+				{KeyRole: vecplan.KeyCmd, ValMaskIdx: 0, OutBit: 8},                                                                                                    // 8: cmd value
+				{ParentRole: vecplan.KeyScriptOwner, ValMaskIdx: 0, OutBit: 8},                                                                                         // 8: scripts.* cmd value
+				{KeyRole: vecplan.KeyArgs, RequireInArray: true, ValMaskIdx: 0, OutBit: 8},                                                                             // 8: args[] exec option
+				{KeyRole: vecplan.KeyAction, RequireInArray: true, ValMaskIdx: 1, OutBit: 9},                                                                           // 9: action[] SQL predicate
+				{KeyRole: vecplan.KeyPatchOp, ValClassBits: vecplan.ValPatchOp, ValMaskIdx: -1, OutBit: 10},                                                            // 10: json-patch op
+				{KeyRole: vecplan.KeyPatchPath, ValMaskIdx: 3, OutBit: 11},                                                                                             // 11: json-patch bad path
+				{KeyRole: vecplan.KeyRPCVer, ValClassBits: vecplan.ValRPCVer, ValMaskIdx: -1, OutBit: 12},                                                              // 12: jsonrpc version
+				{KeyRole: vecplan.KeyRPCMethod, ValMaskIdx: 3, OutBit: 13},                                                                                             // 13: jsonrpc bad method
+				{KeyRole: vecplan.KeyFetchURL, RequireNonPublicRef: true, ValMaskIdx: -1, OutBit: 14},                                                                  // 14: SSRF fetch URL
+				{KeyRole: vecplan.KeyPrivBool | vecplan.KeyEscalateBool, ParentRole: vecplan.KeySecCtx, ValClassBits: vecplan.ValBoolTrue, ValMaskIdx: -1, OutBit: 15}, // 15: k8s priv
+				{KeyRole: vecplan.KeyCapAdd, RequireInArray: true, ValClassBits: vecplan.ValCapAdmin, ValMaskIdx: -1, OutBit: 15},                                      // 15: SYS_ADMIN
+				{KeyRole: vecplan.KeyMountPath, ParentRole: vecplan.KeyHostPath, ValClassBits: vecplan.ValSensitiveMount, ValMaskIdx: -1, OutBit: 15},                  // 15: hostPath mount
 				{ValMaskIdx: 2, OutBit: 16},                            // 16: NoSQL scalar string
 				{RequireInnerDollar: true, ValMaskIdx: -1, OutBit: 17}, // 17: double-encoded JSON dollar
 			},
 		}
 	}()
 
-	httpKVListSpec = func() *ragel.KVListSpec {
-		words := make([]string, 0, len(argumentKeys)+5)
-		roles := make([]uint64, 1, len(argumentKeys)+6)
-		for i, kv := range argumentKeys {
-			words = append(words, kv.key)
-			roles = append(roles, httpSharedKeyRoleByID[i+1])
-		}
-		for _, pk := range []string{"price", "unit_price", "amount", "total", "cost"} {
-			words = append(words, pk)
-			roles = append(roles, svKeyPrice)
-		}
-		vocab, err := ragel.CompileTextVocabulary(words, true, "", nil)
+	httpKVListSpec     = plans.AssignmentList(maxProofBytes)
+	httpAssignmentList = func() *ragel.KVListPlan {
+		p, err := ragel.CompileKVList(httpKVListSpec)
 		if err != nil {
 			panic(err)
 		}
-		return &ragel.KVListSpec{
-			MaxBytes:      maxProofBytes,
-			KeyVocab:      vocab,
-			KeyRoleByID:   roles,
-			ValClassifier: httpSharedValClassifier,
-			Percent:       viewPctFormKeepNul,
-			Rules: []ragel.KVPairRule{
-				{KeyRole: svKeyMethodOverride, ValClassA: svValVerbDelete, OutBit: 0},
-				{KeyRole: svKeyMethodOverride, ValClassA: svValVerbDelete | svValVerbMutate, RequireBracketOrSemi: true, RequireDistinctVals: true, OutBit: 1},
-				{KeyRole: svKeyRole | svKeyScope | svKeyPerm, ValClassA: svValHigh, ValClassB: svValLow, RequireBracketOrSemi: true, OutBit: 2},
-				{KeyRole: svKeyAdmin, ValClassA: svValBoolTrue, ValClassB: svValBoolFalse, RequireBracketOrSemi: true, OutBit: 2},
-				{KeyRole: svKeyAction, ValClassA: svValActionDestructive, ValClassB: svValActionReadOnly, RequireBracketOrSemi: true, OutBit: 2},
-				{KeyRole: svKeyPrice, MinNumericRatio: 10, OutBit: 2},
-				{KeyRole: svKeyCmd, ValClassA: svValShortCmd, RequireBracketOrSemi: true, RequireDistinctVals: true, OutBit: 2},
-				{KeyRole: svKeyAdmin, ValClassA: svValBoolTrue, RequireAfterSemi: true, OutBit: 3},
-				{KeyRole: svKeyRole, ValClassA: svValHigh, RequireAfterSemi: true, OutBit: 3},
-			},
-		}
+		return p
 	}()
 
 	httpSplitTailSpecs = func() [4]ragel.SplitTailSpec {

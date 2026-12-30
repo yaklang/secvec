@@ -147,11 +147,11 @@ func (r *memberReader) projectedName(depth int, raw, decoded []byte, from int, e
 		return
 	}
 	a := &r.stack[depth]
-	a.key = otherMember
+	a.key = vecplan.MemberOther
 	if len(raw) >= 2 && len(raw) <= 128 {
 		name := trimScalar(decoded)
 		if len(name) == 9 && name[0] == '_' && eqFoldASCII(name, "__proto__") {
-			a.key = escapedProtoMember
+			a.key = vecplan.MemberEscapedProto
 		} else {
 			a.key = argumentMemberCleanTrimmed(name)
 		}
