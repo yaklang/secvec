@@ -151,7 +151,15 @@ func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKin
 			t.Fatalf("missed display veto on %v for %.60q", tr, s)
 		}
 	}
-	if r, ok := fieldRecordPlans[1].EvalOn(out, v, nil); ok && r.AcceptedProfiles != 0 && !possibleRecordForm(st, tr == ragel.TrackDecoded) {
+	reader := fieldRecordPlans[1].Read(view)
+	var value ragel.RecordString
+	for reader.Next(&value) {
+	}
+	r, ok := recordForms.Capture(out.Facts(), v)
+	if !ok || r.AcceptedProfiles != reader.AcceptedProfiles() {
+		t.Fatalf("record subscription mismatch track=%v width=%d", tr, len(view))
+	}
+	if r.AcceptedProfiles != 0 && !possibleRecordForm(st, tr == ragel.TrackDecoded) {
 		t.Fatalf("missed record on %v for %.60q", tr, s)
 	}
 	v.MaxBytes = 16384

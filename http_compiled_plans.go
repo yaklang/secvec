@@ -366,25 +366,6 @@ var primaryScriptExtMask = func() *ragel.LiteralMask {
 	return m
 }()
 
-var execExtOnlyMask = func() *ragel.LiteralMask {
-	var specs []ragel.LiteralBit
-	for i := 0; i < len(fieldplan.ExecSpellings); {
-		j := i
-		for j < len(fieldplan.ExecSpellings) && fieldplan.ExecSpellings[j] != '|' {
-			j++
-		}
-		if j > i {
-			specs = append(specs, ragel.LiteralBit{Bit: 0, Text: fieldplan.ExecSpellings[i:j]})
-		}
-		i = j + 1
-	}
-	m, err := ragel.CompileLiteralMask(specs)
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
-
 var httpTemplateDocPlan = func() *ragel.DelimTemplatePlan {
 	disallowed, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
 		{Bit: 0, Text: "__"}, {Bit: 0, Text: "self._template"}, {Bit: 0, Text: "cycler"},
@@ -764,11 +745,7 @@ func outRecordForm(out ragel.RegionOutput, m *httpFieldMeta, decoded, cookie boo
 				return *slot&required != 0
 			}
 		}
-		rf, ok := fieldRecordPlans[1].EvalOn(out, ragel.ViewSpec{Kind: vk}, &ragel.RecordSpanRule{
-			TriggerMask:     [4]uint64{1<<'.' | 1<<'/' | 1<<':', 1 << ('\\' - 64)},
-			RejectTerminals: execExtOnlyMask,
-			RejectMask:      fieldLexMask,
-		})
+		rf, ok := recordForms.Capture(out.Facts(), ragel.ViewSpec{Kind: vk})
 		roles := checkedRecordRoles
 		if ok && rf.Checked && !rf.SuspiciousSpan && rf.AcceptedProfiles != 0 {
 			form := recordAny

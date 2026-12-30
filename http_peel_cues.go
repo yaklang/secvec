@@ -441,6 +441,9 @@ func registerRegionLiterals(b *ragel.Builder) {
 			panic(err)
 		}
 	}
+	if err := b.ObserveRecords(recordForms); err != nil {
+		panic(err)
+	}
 	if err := archiveLayout.Declare(b); err != nil {
 		panic(err)
 	}
