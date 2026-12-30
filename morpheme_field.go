@@ -395,17 +395,18 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		nonLayout := m.layoutEscapes == 0 || st.Backslashes > int(m.layoutEscapes)
 		gate.projection = gate.projection || nonLayout && st.RawByteMask[0]&(1<<'*'|1<<',') != 0 || st.QuotesSingle > 0 && st.Freq[','] != 0
 	}
-	// Width folding happens before field selection. Bind its inverse to
-	// the pre-computed preFolded span (no rawSlices read post-Push*).
-	wireBase := 0
-	var foldedRaw []byte
-	if fold := &w.budget.fold; f.loc == LocBody && fold.original != nil && m.preFoldedEnd > m.preFoldedStart {
+	// A spelling change selects the parallel source product. Neither
+	// selection carries a source slice or an activation cursor.
+	wireBase, effLen := 0, width
+	products := ragel.ProductsOf(out)
+	if f.loc == LocBody && m.preFoldedEnd > m.preFoldedStart {
 		wireBase = int(m.preFoldedStart)
-		foldedRaw = fold.original[wireBase-fold.base : int(m.preFoldedEnd)-fold.base]
-	}
-	effLen := width
-	if foldedRaw != nil {
-		effLen = len(foldedRaw)
+		products = products.Source()
+		effLen = int(m.preFoldedEnd - m.preFoldedStart)
+		if products.Width() != effLen {
+			w.embed.islands.deliveryMissing = true
+			return observedWS
+		}
 	}
 	transfer := gate.transfer && !m.plainText && wireBase == 0 && (!m.unstable || exactTransfer) && !m.markdown
 	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 2 && wireBase == 0
@@ -478,18 +479,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				diagEntry.legacyLitMask = LampBit(LampBracketOverflow)
 			}
 		}
-		if wireBase == 0 {
-			w.checkIslandLimit(ragel.ProductsOf(out), mode)
-		} else {
-			o := &w.embed.islands
-			if o.ws == nil {
-				o.ws = morpheme.NewWorkspace()
-			}
-			single, _ := morpheme.SelectFieldViews(mode, effLen, nil, false, false)
-			if o.ws.DeclaredFieldOverflowsWithForm(foldedRaw, mode, single, nil, ragel.FormSpelling{}) {
-				c.islandOverflow = true
-			}
-		}
+		w.checkIslandLimit(products, mode)
 		return observedWS
 	}
 
@@ -507,18 +497,12 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			hitsPtr = &diagEntry.hits
 		}
 	}
-	// Only an unobserved field can have a second lexical consumer.
-	var projection morpheme.IdentifierField
-	var words *morpheme.IdentifierField
-	if x == nil {
-		words = &projection
-	}
 	litMask, deferredLimit := w.igniteFieldLampsL1(
-		out, foldedRaw, f, m, st, v, &gate, wireBase, needExplain,
+		out, f, m, st, v, &gate, wireBase, needExplain,
 		counted, layout, service, memberWrite, linePair, transfer, members, message,
 		escaped, compact, mapping, binding, interpolation, application,
 		networkFile, relative, markup, tagged, relay, pattern, hypothesis,
-		hitsPtr, words,
+		hitsPtr,
 	)
 	if diagEntry != nil {
 		diagEntry.litMask = litMask
@@ -609,26 +593,15 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 
 	if x == nil {
 		mode := fieldMode(f.loc, m.container)
-		single, preFork := morpheme.SelectFieldViews(mode, effLen, completeFieldStats(st, wireBase), hypothesis, needLangObs)
+		_, preFork := morpheme.SelectFieldViews(mode, effLen, completeFieldStats(st, wireBase), hypothesis, needLangObs)
 		membersOnly := onlyStructure && members && !message && !escaped && !pattern && !compact && !mapping && !binding &&
 			!service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation &&
 			!application && !layout && !counted && !needExplain && !w.forceAllLamps
-		var effective *ragel.StreamStats
-		if diag == nil && !needExplain && !w.forceAllLamps && w.structure == nil && w.semantic == nil {
-			effective = completeFieldStats(st, wireBase)
-		}
-		req := morpheme.FieldRequest{
-			EffectiveTrack: effective,
-			Transfer:       transfer, Hypothesis: hypothesis, Operand: escaped || binding, Compact: compact,
+		x = w.embed.islands.captureIslands(products, mode, morpheme.FieldSelection{
+			Transfer: transfer, Hypothesis: hypothesis, Operand: escaped || binding, Compact: compact,
 			Columns: mapping, Layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st),
-			Pair: linePair, SingleView: single, PreForkDerived: preFork, StopAfterRetained: membersOnly,
-			ActiveGrammars: activeG, Words: words,
-		}
-		if wireBase == 0 {
-			x = w.embed.islands.captureIslands(ragel.ProductsOf(out), mode, req.Selection())
-		} else {
-			x = w.embed.islands.readView(foldedRaw, mode, req)
-		}
+			Pair: linePair, PreForkDerived: preFork, ActiveGrammars: activeG,
+		})
 		observedWS = x
 		if membersOnly && !x.Status.HasOverflow() && x.EffectiveTotalAtoms() > morpheme.MaxRetainedAtoms {
 			return observedWS

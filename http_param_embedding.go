@@ -293,19 +293,19 @@ type httpFieldMeta struct {
 	preHPPNamedTr                               uint8
 	prePathPeelBeh                              uint8
 	businessVeto                                uint8
-	preFoldedSQL                                bool
-	preFoldedStart                              uint32
-	preFoldedEnd                                uint32
-	preCleanFlags                               uint32
-	parent                                      uint64
-	depth                                       int
-	container                                   uint8
-	truncated, overflow, broken, conflict       bool
-	noTrack, unstable, residual                 bool
-	invalidEscapes, agreement                   float32
-	layers, shape, copies                       uint8
-	fit, risk                                   float32
-	decision                                    httpFieldDecision
+
+	preFoldedStart                        uint32
+	preFoldedEnd                          uint32
+	preCleanFlags                         uint32
+	parent                                uint64
+	depth                                 int
+	container                             uint8
+	truncated, overflow, broken, conflict bool
+	noTrack, unstable, residual           bool
+	invalidEscapes, agreement             float32
+	layers, shape, copies                 uint8
+	fit, risk                             float32
+	decision                              httpFieldDecision
 }
 
 // Keep the scan plan and capture in sync. Only intact value fields can

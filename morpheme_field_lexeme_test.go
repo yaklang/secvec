@@ -34,8 +34,8 @@ func TestFieldSpellingProjection(t *testing.T) {
 				var work ragel.LexemeWork
 				w.embed.islands.lexemeWork = &work
 				var words morpheme.IdentifierField
-				want := w.igniteIslandView(out, raw, tc.mode, nil, nil, 0, f, &m, st, false)
-				got := w.igniteIslandView(out, raw, tc.mode, nil, &words, 0, f, &m, st, false)
+				want := w.igniteIslandView(out, tc.mode, nil, nil, 0, f, &m, st, false)
+				got := w.igniteIslandView(out, tc.mode, nil, &words, 0, f, &m, st, false)
 				if got != want {
 					t.Fatalf("activation %x, want %x", got, want)
 				}
@@ -80,7 +80,7 @@ func BenchmarkFieldSpellingProjection(b *testing.B) {
 				one, early := morpheme.SelectFieldViews(tc.mode, len(raw), st, false, true)
 				view := morpheme.FieldRequest{SingleView: one, PreForkDerived: early, EffectiveTrack: st, Words: &words}
 				run := func() {
-					mask := w.igniteIslandView(out, raw, tc.mode, nil, &words, 0, f, &m, st, false)
+					mask := w.igniteIslandView(out, tc.mode, nil, &words, 0, f, &m, st, false)
 					view.ActiveGrammars = LampsToActiveGrammars(mask, true)
 					w.embed.islands.readView(raw, tc.mode, view)
 				}

@@ -424,6 +424,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.islandDiag.beginRequest(n)
 		if w.islandDiag.collectHits {
 			w.islandDiag.bindFields(b.slots, b.rawSlices)
+			w.islandDiag.wire = rawReq
 		}
 	}
 	if w.execution != nil {
@@ -1528,13 +1529,20 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 				w.scanner.SetNextFieldRole(fieldRole)
 				// Both the regular and tail paths can consume syntax. Only the
 				// confirmed parameter roles can request a grammar result.
-				if w.context.screen && !fm.identifier && !fm.literal && (loc == LocQuery || loc == LocBody) {
+				mapped := fm.preFoldedEnd > fm.preFoldedStart
+				if mapped || w.context.screen && !fm.identifier && !fm.literal && (loc == LocQuery || loc == LocBody) {
 					mode := fieldMode(loc, fm.container)
 					if fm.textPair {
 						mode = morpheme.ModeHTTPField
 					}
 					if err := subscribeIslandField(w.scanner, mode); err != nil {
 						return err
+					}
+					if mapped {
+						trace := &w.budget.fold
+						if err := trace.original.SubscribeNext(w.scanner, int(fm.preFoldedStart)-trace.base, int(fm.preFoldedEnd)-trace.base, islandSource(fieldMode(loc, fm.container))); err != nil {
+							return err
+						}
 					}
 				}
 				if isFastHint {

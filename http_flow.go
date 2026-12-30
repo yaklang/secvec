@@ -165,7 +165,7 @@ func (b *httpParamBatch) jsonKeyExpression(k string) string {
 // A contiguous body fold has a monotone source map. It is never
 // available for compressed, chunked or otherwise transformed requests.
 type httpFoldTrace struct {
-	original []byte // contiguous entity before width normalization, borrowed during screening
+	original *ragel.SpellingTape // exact substitutions, no borrowed source bytes
 	enabled  bool
 	base     int
 	entity   []byte

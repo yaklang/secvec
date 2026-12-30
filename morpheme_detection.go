@@ -41,18 +41,6 @@ type islandReceipt struct {
 }
 type islandObserver struct {
 	islandReceipt
-	spans *ragel.LexemeBuffer
-}
-
-func (o *islandObserver) wordBuffer() *ragel.LexemeBuffer {
-	if o.spans == nil {
-		o.spans = new(ragel.LexemeBuffer)
-	}
-	return o.spans
-}
-
-func (o *islandObserver) beginWords(raw []byte, runs ragel.RunIndex) morpheme.IdentifierField {
-	return islandIdentifiers.BeginField(raw, 0, runs, o.wordBuffer(), o.lexemeWork)
 }
 
 func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Workspace {

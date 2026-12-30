@@ -64,6 +64,7 @@ func (s *islandDiagSession) rawAt(index int) []byte {
 type islandDiagSession struct {
 	slots         []islandDiagSlot
 	values        [][]byte
+	wire          []byte // diagnostic-only excerpts at committed source spans
 	collectHits   bool
 	compareLegacy bool
 	fields        []islandDiagFieldEntry
@@ -339,7 +340,7 @@ func committedTrackActivation(facts ragel.RegionFacts, track ragel.TrackKind, wo
 
 // igniteIslandView selects exactly one activation view. Only an intact
 // RegionOutput belonging to the original field supplies normalized or raw views.
-func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw []byte, mode morpheme.InputMode, hits *[]IslandLampHit, words *morpheme.IdentifierField, wireBase int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, hypothesis bool) LampMask {
+func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, mode morpheme.InputMode, hits *[]IslandLampHit, words *morpheme.IdentifierField, wireBase int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, hypothesis bool) LampMask {
 	o := &w.embed.islands
 	useRegion := wireBase == 0
 	if useRegion && hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
@@ -354,34 +355,33 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 			return committedTrackActivation(out.Facts(), ragel.TrackDecoded, words, o.lexemeWork)
 		}
 	}
-	if !useRegion {
-		if hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
-			st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
-			if words == nil {
-				return IgniteL1PureASCIIFast(foldedRaw)
-			}
-			*words = o.beginWords(foldedRaw, ragel.RunIndex{})
-			return igniteL1ASCII(foldedRaw, words)
-		}
-		if words == nil {
-			return IgniteL1MicroDFA(foldedRaw, mode, hits)
-		}
-		*words = o.beginWords(foldedRaw, ragel.RunIndex{})
-		return igniteL1Symbols(foldedRaw, mode, hits, words)
-	}
 	var events []ragel.ActivationHit
 	var sink *[]ragel.ActivationHit
 	if hits != nil {
 		sink = &events
 	}
-	mask, ok := morpheme.ReadSymbolActivation(islandActivation, out.Facts(), islandSymbolPlan(mode), words, o.lexemeWork, sink)
+	var mask uint32
+	var ok bool
+	if useRegion {
+		mask, ok = morpheme.ReadSymbolActivation(islandActivation, out.Facts(), islandSymbolPlan(mode), words, o.lexemeWork, sink)
+	} else {
+		logical := hits != nil || st.HighBytes != 0 || st.NormHighBytes != 0 || st.HTMLEntCount != 0 || st.HexUniEsc != 0 || st.Backslashes != 0 || st.URLEncBytes != 0 || st.QueryPlusDecoded
+		mask, ok = islandSource(mode).Activation(ragel.ProductsOf(out).Source(), logical, sink)
+		if !ok {
+			o.deliveryMissing = true
+		}
+	}
 	if !ok {
 		return AllLampsMask
 	}
 	if hits != nil {
 		var diagRaw []byte
 		if w.islandDiag != nil {
-			diagRaw = w.islandDiag.rawAt(out.Index())
+			if useRegion {
+				diagRaw = w.islandDiag.rawAt(out.Index())
+			} else if wire := w.islandDiag.wire; wireBase > 0 && int(m.preFoldedEnd) <= len(wire) {
+				diagRaw = wire[wireBase:int(m.preFoldedEnd)]
+			}
 		}
 		for _, event := range events {
 			excerpt := event.Logical
@@ -407,7 +407,7 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 // preserving 100% recall against ForceAllLampsLit.
 func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	out ragel.RegionOutput,
-	foldedRaw []byte,
+
 	f httpParamRef,
 	m *httpFieldMeta,
 	st *ragel.StreamStats,
@@ -419,7 +419,6 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	escaped, compact, mapping, binding, interpolation, application,
 	networkFile, relative, markup, tagged, relay, pattern, hypothesis bool,
 	hitsOut *[]IslandLampHit,
-	words *morpheme.IdentifierField,
 ) (LampMask, bool) {
 	if w.forceAllLamps {
 		return AllLampsMask, false
@@ -524,8 +523,8 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	}
 
 	effLen := out.Width()
-	if foldedRaw != nil {
-		effLen = len(foldedRaw)
+	if wireBase != 0 {
+		effLen = int(m.preFoldedEnd - m.preFoldedStart)
 	}
 	mode := fieldMode(f.loc, m.container)
 	if allowedMask == LampBit(LampBracketOverflow) && hitsOut == nil {
@@ -720,7 +719,13 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 
 	lit := forcedLit
 	if hitsOut != nil || pending != 0 {
-		lit |= w.igniteIslandView(out, foldedRaw, mode, hitsOut, words, wireBase, f, m, st, hypothesis)
+		// Accounting for a lexical projection is opt-in. The grammar
+		// itself was completed on the cursor and needs no borrowed words.
+		var observer *morpheme.IdentifierField
+		if w.embed.islands.lexemeWork != nil && wireBase == 0 {
+			observer = &morpheme.IdentifierField{}
+		}
+		lit |= w.igniteIslandView(out, mode, hitsOut, observer, wireBase, f, m, st, hypothesis)
 	}
 	// A selected predicate already schedules the stack reducer, and adding
 	// the depth hint cannot change its grammar set. Markdown filtering and

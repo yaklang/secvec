@@ -20,3 +20,17 @@ func (s IslandFields[T]) For(view ragel.GrammarView) T {
 	}
 	return 0
 }
+
+// IslandSources declares the consumers of width substitutions. All
+// three plans use the same activation alphabet and scalar grammar.
+func IslandSources(a *ragel.ActivationPlan, scalar *ragel.SQLExprPlan) [3]*ragel.SourcePlan {
+	var views [3]*ragel.SourcePlan
+	for i, d := range islandSymbols[:len(views)] {
+		p, e := ragel.CompileSourcePlan(a, d, scalar.FoldedRoleColumn)
+		if e != nil {
+			panic(e)
+		}
+		views[i] = p
+	}
+	return views
+}

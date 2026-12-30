@@ -1411,8 +1411,13 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 	if !m.literal && hasNorm && acts.Flag(ragel.TrackDecoded, w.engine.flags.interruptedClause) {
 		return HTTPBehaviorSQL, ragel.TrackDecoded
 	}
-	if !m.literal && f.loc == LocBody && w.budget.fold.original != nil && m.preFoldedSQL {
-		return HTTPBehaviorSQL, ragel.TrackDecoded
+	if !m.literal && f.loc == LocBody && m.preFoldedEnd > m.preFoldedStart && !m.broken && !m.truncated {
+		role, ok := islandSource(fieldMode(f.loc, m.container)).Classification(ragel.ProductsOf(out).Source())
+		if !ok {
+			w.embed.islands.deliveryMissing = true
+		} else if mapSQLScalarRole(ragel.SQLScalarRole(role)) != noSQLRole {
+			return HTTPBehaviorSQL, ragel.TrackDecoded
+		}
 	}
 	// Fast O(1) clean exit mirroring dff2012 before running cold structured/scalar proofs.
 	if !m.literal && !m.filename && st.NullBytes == 0 && !st.HasFences &&

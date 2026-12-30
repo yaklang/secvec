@@ -262,14 +262,10 @@ func (w *HTTPRegionWorkspace) prepareFieldRole(f httpParamRef, fm *httpFieldMeta
 	case LocBody:
 		if fold := &w.budget.fold; fold.original != nil {
 			field := locateField(fold.entity, raw, &f, fm)
-			span := fold.wireWindow(field.Start, field.End, fold.base+len(fold.original))
+			span := fold.wireWindow(field.Start, field.End, fold.base+fold.original.Width())
 			if span.End-span.Start > len(raw) && uint64(span.End) <= uint64(^uint32(0)) {
 				fm.preFoldedStart = uint32(span.Start)
 				fm.preFoldedEnd = uint32(span.End)
-				if !fm.broken && !fm.truncated && !fm.literal {
-					orig := fold.original[span.Start-fold.base : span.End-fold.base]
-					fm.preFoldedSQL = foldedSQLRole(orig) != noSQLRole
-				}
 			}
 		}
 	}

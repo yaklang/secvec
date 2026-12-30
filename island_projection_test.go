@@ -107,7 +107,7 @@ func TestIslandASCIIFieldProjection(t *testing.T) {
 		raw := []byte(tc.text)
 		var work ragel.LexemeWork
 		o.lexemeWork = &work
-		field := o.beginWords(raw, ragel.RunIndex{})
+		field := islandIdentifiers.BeginField(raw, 0, ragel.RunIndex{}, new(ragel.LexemeBuffer), &work)
 		got := igniteL1ASCII(raw, &field)
 		if want := IgniteL1PureASCIIFast(raw); got != want {
 			t.Fatalf("%s L1 changed: %x vs %x", tc.name, got, want)
@@ -150,12 +150,12 @@ func TestIslandFieldViewSources(t *testing.T) {
 				if tc.name == "Symbols" || tc.name == "SymbolForm" {
 					diag = &hits
 				}
-				got := w.igniteIslandView(out, raw, tc.mode, diag, &field, 0, f, &m, st, false)
+				got := w.igniteIslandView(out, tc.mode, diag, &field, 0, f, &m, st, false)
 				var first []IslandLampHit
 				if diag != nil {
 					diag = &first
 				}
-				want := w.igniteIslandView(out, raw, tc.mode, diag, nil, 0, f, &m, st, false)
+				want := w.igniteIslandView(out, tc.mode, diag, nil, 0, f, &m, st, false)
 				if got != want || !slices.Equal(hits, first) {
 					t.Fatalf("different activation or source ranges %x vs %x", got, want)
 				}
@@ -214,7 +214,7 @@ func TestIslandFormTransportSplits(t *testing.T) {
 				var p morpheme.IdentifierField
 				var work ragel.LexemeWork
 				w.embed.islands.lexemeWork = &work
-				w.igniteIslandView(out, raw, tc.mode, diag, &p, 0, f, &m, st, false)
+				w.igniteIslandView(out, tc.mode, diag, &p, 0, f, &m, st, false)
 				a, b := morpheme.NewWorkspace(), morpheme.NewWorkspace()
 				for _, fork := range []bool{false, true} {
 					cfg := morpheme.DefaultConfig()
