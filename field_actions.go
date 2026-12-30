@@ -12,6 +12,7 @@ import (
 // inputs they describe the envelope. The Actions handle expires when the
 // callback returns. Retain its Statistics copy or individual scalar results.
 type FieldActionFacts struct {
+	View       ragel.GrammarView
 	retained   *payloadCapture
 	generation uint64
 	Identity   ragel.FlowIdentity
@@ -23,6 +24,17 @@ type FieldActionFacts struct {
 	// Source aliases Actions on an unchanged spelling when subscribed.
 	Source    ragel.FlowActions
 	HasSource bool
+}
+
+// ActionRawSpan maps an action interval to the absolute envelope in
+// the transport. It is available only during the originating detailed
+// subscription and cannot be used to retrieve or reparse bytes.
+func (f FieldActionFacts) ActionRawSpan(from, to int) (int, int, bool) {
+	k := f.retained
+	if k == nil || !k.active || k.generation != f.generation {
+		return 0, 0, false
+	}
+	return k.field.ActionRawSpan(from, to)
 }
 
 // ObserveActions subscribes to already-declared action results after Reset

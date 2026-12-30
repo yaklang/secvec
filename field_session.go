@@ -115,10 +115,7 @@ func (s *FieldSession) ResetPayloadFacts(base int, emit func(FieldResult)) error
 	if err := s.session.bind(compiledObservationPlan, plans.FlowPayload, base, nil, emit); err != nil {
 		return err
 	}
-	if s.owned == nil {
-		s.owned = new(payloadCapture)
-	}
-	s.session.consumer.keep = s.owned
+	s.retainObservations()
 	return nil
 }
 

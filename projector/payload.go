@@ -22,10 +22,22 @@ const (
 // Independent text diagnostics remain on FieldFacts, even if a separate
 // syntax subscription could not finish its reduction.
 func PayloadResult(f *ragel.FieldFacts, a ragel.FlowActions, values [128]float32, missing Requirement) Projection {
-	if f == nil || f.Role == 0 || f.RawStart < 0 || f.RawEnd-f.RawStart != f.Raw.Bytes || f.Raw.Bytes == 0 {
+	return ColumnResult(f, ragel.FlowIdentity{}, ragel.RawView, a.Status(), values, missing)
+}
+
+// ColumnResult commits the coordinates of a single declared spelling.
+// A fragmented production has a physical envelope wider than its logical
+// source. Only a committed gap permits the two lengths to differ.
+func ColumnResult(f *ragel.FieldFacts, id ragel.FlowIdentity, view ragel.GrammarView, status ragel.GrammarStatus, values [128]float32, missing Requirement) Projection {
+	if f == nil || f.Role == 0 || f.RawStart < 0 || f.RawEnd <= f.RawStart || f.Raw.Bytes <= 0 {
 		return Projection{Missing: NeedAction}
 	}
-	p := Projection{RawStart: f.RawStart, RawEnd: f.RawEnd, Role: f.Role, View: ragel.RawView, Missing: missing, Status: a.Status()}
+	width := f.RawEnd - f.RawStart
+	if width < f.Raw.Bytes || (width > f.Raw.Bytes) != id.Discontinuous ||
+		view != ragel.RawView && (view != f.Derived.View || f.Derived.Transform != 0 || f.Derived.Bytes == 0) {
+		return Projection{Missing: NeedAction}
+	}
+	p := Projection{RawStart: f.RawStart, RawEnd: f.RawEnd, Role: f.Role, View: view, Missing: missing, Status: status}
 	if p.Status != 0 {
 		p.Missing |= NeedBudget
 		return p

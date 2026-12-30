@@ -32,6 +32,10 @@ func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, det
 func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	r.column, r.multi, r.need, r.result = h, false, 0, PVec2x{}
 	f, a, spelling := h.Field.Facts(), h.Parent, h.Spelling
+	source := &f.Raw
+	if h.Field.ActionView() != ragel.RawView {
+		source = &f.Derived
+	}
 	p, profile, detail, keep := r.plan, r.profile, r.detail, r.keep
 	if h.Alternate {
 		detail, keep = nil, nil
@@ -44,7 +48,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 			keep.active = false
 		}
 	}
-	if f.Raw.Bytes == 0 || p == nil {
+	if source.Bytes == 0 || p == nil {
 		r.need = projector.NeedAction
 		return false
 	}
@@ -53,7 +57,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 		r.need = projector.NeedAction
 		return false
 	}
-	if parts.Status != 0 || parts.Count() == 0 || !f.Raw.Surface.Committed {
+	if parts.Status != 0 || parts.Count() == 0 || !source.Surface.Committed {
 		r.need = projector.NeedSegment
 		return false
 	}
@@ -74,7 +78,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 			r.doc = new(documentFold)
 		}
 		r.multi = true
-		r.doc.begin(p, parts, env, f.Raw.ContainsByte(';'), profile, detail, keep)
+		r.doc.begin(p, parts, env, source.ContainsByte(';'), profile, detail, keep)
 		return true
 	}
 	st, act := a.Statistics(), a.Results()
@@ -83,8 +87,8 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 		r.need = projector.NeedAction
 		return false
 	}
-	if n <= maxPendingScalar && !spelling.Reduced && f.Raw.HasTerminal {
-		if t := classifyTerminal(f.Raw.Terminal); t.admitted {
+	if n <= maxPendingScalar && !spelling.Reduced && source.HasTerminal {
+		if t := classifyTerminal(source.Terminal); t.admitted {
 			if keep != nil {
 				keep.output.terminal = t
 			}
@@ -157,7 +161,7 @@ func (r *payloadFold) CloseColumn(state ragel.GrammarStatus) {
 	}
 	h := r.column
 	f := h.Field.Facts()
-	row := projector.PayloadResult(&f, h.Parent, r.result, r.need)
+	row := projector.ColumnResult(&f, h.Field.Identity(), h.Field.ActionView(), h.Parent.Status(), r.result, r.need)
 	if h.Alternate {
 		r.alt = row
 	} else {

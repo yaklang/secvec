@@ -91,13 +91,15 @@ type documentCandidates struct {
 }
 type payloadCapture struct {
 	output     PayloadObservation
+	field      ragel.FlowOutput
 	candidates *documentCandidates
 	generation uint64
 	active     bool
 }
 
 // Capture copies facts from an ObserveActions delivery of a session started
-// with ResetPayloadFacts. An expired, partial or unsubscribed delivery clears o.
+// with ResetPayloadFacts or ResetTextFacts. An expired, partial or
+// unsubscribed delivery clears o.
 func (o *PayloadObservation) Capture(f FieldActionFacts) bool {
 	if o == nil {
 		return false

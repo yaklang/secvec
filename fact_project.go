@@ -77,12 +77,13 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 			var generation uint64
 			if k := p.keep; k != nil {
 				k.output.ready = state == FieldReady && row.Complete() && (k.output.terminal.admitted || k.output.segment.ids != nil)
-				generation, k.active = k.generation, true
+				generation, k.active, k.field = k.generation, true, o
 				k.output.sample, k.output.sampled = sample, haveSample
 			}
-			p.actions(FieldActionFacts{retained: p.keep, generation: generation, Source: source, HasSource: subscribed, Identity: id, Role: o.SourceRole(), Start: f.RawStart, End: f.RawEnd, Actions: a, State: state, Missing: row.Missing})
+			p.actions(FieldActionFacts{View: o.ActionView(), retained: p.keep, generation: generation, Source: source, HasSource: subscribed, Identity: id, Role: o.SourceRole(), Start: f.RawStart, End: f.RawEnd, Actions: a, State: state, Missing: row.Missing})
 			if p.keep != nil {
 				p.keep.active = false
+				p.keep.field = ragel.FlowOutput{}
 			}
 		}
 	}
@@ -128,7 +129,8 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from 
 		p.commitArgument(o, f, *from)
 	}
 	// A protocol constant must be an exact wire observation.
-	if f.Status == 0 && (id.Part == plans.FlowCookieValue || id.Part == plans.FlowHeaderValue) {
+	_, active := o.Actions()
+	if !active && f.Status == 0 && (id.Part == plans.FlowCookieValue || id.Part == plans.FlowHeaderValue) {
 		if token, ok := o.Exact(ragel.RawView); ok && token != 0 {
 			if _, found := protocolEntry(int(token)); found {
 				c.views++
@@ -142,7 +144,7 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from 
 	if !o.Alias() && f.Derived.View != ragel.RawView {
 		from.view = f.Derived.View
 	}
-	if id.Part == ragel.FlowContent && f.Raw.Bytes > 0 {
+	if f.Raw.Bytes > 0 && (id.Part == ragel.FlowContent || active && f.Status == 0) {
 		if a, ok := o.Actions(); ok {
 			c.views++
 			if o.Alias() {

@@ -29,6 +29,9 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 var compiledObservationPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return bindFieldPlan(true) })
 
 func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {
+	return compileFieldSubscriptions(content, 0)
+}
+func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, error) {
 	action, err := standaloneActions()
 	if err != nil {
 		return nil, err
@@ -43,6 +46,10 @@ func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {
 		field := column
 		if part == ragel.FlowContent {
 			field = payload
+		} else if selected&(1<<part) != 0 && role != flowWire && part != plans.FlowAttributeName {
+			field = payload
+			field.Effective = true
+			selected &^= 1 << part
 		}
 		field.Part, field.Role = part, role
 		switch part {
@@ -70,7 +77,14 @@ func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {
 	// Protocol fields keep their own spelling. They are never implicitly
 	// projected through a parameter decoder.
 	for _, part := range []ragel.FlowPart{plans.FlowMethod, plans.FlowTarget, plans.FlowStatusCode, plans.FlowProtocol, plans.FlowReason, plans.FlowHeaderName, plans.FlowHeaderValue, plans.FlowAttributeValue, plans.FlowBody, plans.FlowOpaque} {
+		if part == plans.FlowBody && selected&(1<<part) != 0 {
+			bind(part, flowValue)
+			continue
+		}
 		bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire})
+	}
+	if selected != 0 {
+		return nil, errFieldSubscription
 	}
 	return ragel.CompileFlow(ragel.FlowSchema{
 		Sources:  plans.Sources(),
