@@ -26,10 +26,6 @@ func mayMatchEncodedScalarFast(raw []byte, rm *[4]uint64) bool {
 		(fieldplan.ScalarTransfers().Hex(raw).Kind() != ragel.NoTransfer || len(raw) <= 344 && fieldplan.ScalarTransfers().MayField(raw, rm))
 }
 
-func (views *fieldProjections) cleanColonSlash(raw, view []byte, hasNorm bool, fieldName string, rm, vm *[4]uint64) bool {
-	return views.displayField(raw, view, hasNorm, fieldName, rm, vm, nil)
-}
-
 func cleanColonSlashOutput(out ragel.RegionOutput, hasNorm bool, rm, vm *[4]uint64, pas bool, lex uint64) bool {
 	tr := ragel.TrackRaw
 	m := rm
@@ -51,7 +47,7 @@ func cleanColonSlashOutput(out ragel.RegionOutput, hasNorm bool, rm, vm *[4]uint
 	return true
 }
 
-func (views *fieldProjections) displayField(raw, view []byte, hasNorm bool, fieldName string, rm, vm *[4]uint64, x *admissionText) bool {
+func (views *fieldProjections) displayField(raw, view []byte, hasNorm bool, passive bool, rm, vm *[4]uint64, x *admissionText) bool {
 	n := len(view)
 	if n < 3 || n > 2048 {
 		return false
@@ -93,11 +89,11 @@ func (views *fieldProjections) displayField(raw, view []byte, hasNorm bool, fiel
 		if maskHas(vm, '.') && classes&textKeyPart != 0 {
 			return false
 		}
-		if uploadFilenameMasked(view, false, vm).family != "" || views.reference(hasNorm).fieldResourcePath(view, fieldName, vm).family != "" {
+		if uploadFilenameMasked(view, false, vm).family != "" || views.reference(hasNorm).fieldResourcePath(view, passive, vm).family != "" {
 			return false
 		}
 		if hasNorm && (maskHas(rm, '.') || maskHas(rm, '/') || maskHas(rm, ':')) {
-			if uploadFilenameMasked(raw, false, rm).family != "" || views.reference(false).fieldResourcePath(raw, fieldName, rm).family != "" {
+			if uploadFilenameMasked(raw, false, rm).family != "" || views.reference(false).fieldResourcePath(raw, passive, rm).family != "" {
 				return false
 			}
 		}
@@ -226,7 +222,7 @@ func (w *HTTPRegionWorkspace) isPostDestVerifiedCleanPublicHTTPURLOutput(index i
 		ancRaw := outAnchorBits(acts, ragel.TrackRaw)
 		return ancRaw&ancProtoVer == 0 &&
 			w.isPublicHTTPOutput(index, out, ragel.TrackRaw, st, acts, true, false) &&
-			!outHasResourcePath(out, ragel.TrackRaw, &st.RawByteMask, passiveResourceKey(f.name))
+			!outHasResourcePath(out, ragel.TrackRaw, &st.RawByteMask, meta.keyFacts.has(usePassive))
 	}
 	if !st.HasDecoded || st.NormLen <= 0 || st.NestedLayers > 2 || (st.NormByteMask[2]|st.NormByteMask[3]) != 0 {
 		return false
@@ -235,7 +231,7 @@ func (w *HTTPRegionWorkspace) isPostDestVerifiedCleanPublicHTTPURLOutput(index i
 	return outTailEdgeBits(out, ragel.TrackDecoded)&tailEdgeExec == 0 &&
 		ancDec&ancProtoVer == 0 &&
 		w.isPublicHTTPOutput(index, out, ragel.TrackDecoded, st, acts, true, false) &&
-		!outHasResourcePath(out, ragel.TrackDecoded, &st.NormByteMask, passiveResourceKey(f.name))
+		!outHasResourcePath(out, ragel.TrackDecoded, &st.NormByteMask, meta.keyFacts.has(usePassive))
 }
 
 func (m *HTTPRegionRanker) compileZeroSignalFastTables() {
@@ -1433,12 +1429,12 @@ func (views *fieldProjections) isStrictCleanTelemetryCookie(meta *httpFieldMeta,
 		if maskHas(rm, '.') && wire.filename(raw, rm) {
 			return false
 		}
-		if wire.resource(raw, name, rm, views.reference(false)) {
+		if wire.resource(raw, meta.keyFacts.has(usePassive), rm, views.reference(false)) {
 			return false
 		}
 		if hasNorm || len(vCheck) != len(raw) {
 			if projection.filename(vCheck, vmCheck) ||
-				projection.resource(vCheck, name, vmCheck, link) {
+				projection.resource(vCheck, meta.keyFacts.has(usePassive), vmCheck, link) {
 				return false
 			}
 		}
@@ -1502,7 +1498,7 @@ func (w *HTTPRegionWorkspace) cookieTelemetryOutput(index int, out ragel.RegionO
 				(!maskHas(vm, ':') || lexView&(1<<lexHeaderSpoof) == 0) &&
 				(!maskHas(vm, '@') || (maskHas(vm, '&') && maskHas(vm, '=') && !maskHas(vm, '?') && lexView&(1<<lexProtoSep|1<<lexAtTypeClass) == 0 && !fieldPrototypeOutput(out, tr, vm))) &&
 				fieldEncodedGuardOutput(st, ancRaw, ancView, meta, LocCookie, width, viewLen, &st.RawByteMask, vm, decoded) {
-				pas := passiveResourceKey(name)
+				pas := meta.keyFacts.has(usePassive)
 				if !outHasUploadFilename(out, ragel.TrackRaw, &st.RawByteMask) &&
 					!outHasResourcePath(out, ragel.TrackRaw, &st.RawByteMask, pas) &&
 					(!decoded || (!outHasUploadFilename(out, tr, vm) && !outHasResourcePath(out, tr, vm, pas))) &&
@@ -1565,7 +1561,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 	if hasNorm {
 		ancView = outAnchorBits(acts, ragel.TrackDecoded)
 	}
-	pasKey := passiveResourceKey(f.name)
+	pasKey := meta.keyFacts.has(usePassive)
 	encGuardOK := fieldEncodedGuardOutput(st, ancRaw, ancView, meta, f.loc, width, viewWidth, rm, vm, hasNorm)
 
 	// 1. Exact O(1) StreamStats bitmask mirror of captureObfuscation.
@@ -1727,7 +1723,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 		}
 		if !hasNorm && !meta.unfolded && width >= 4 && width <= 1024 &&
 			f.name != "authorization" && f.name != "proxy-authorization" && f.name != "host" && f.name != "cookie" &&
-			!reservedHTTPKey(unsafeStrBytes(f.name)) {
+			!meta.keyFacts.has(useReserved) {
 			if width >= 16 && !maskHas(rm, '.') && meta.preCleanFlags&preCleanCookieEyJHeader != 0 {
 				return true
 			}

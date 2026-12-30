@@ -210,7 +210,7 @@ func acceptLabelKey(r *ragel.TokenRegisters, t ragel.SyntaxToken, first uint64) 
 func verifiedLabelsOutput(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, v *PVec2x) bool {
 	acts := out.Actions()
 	if m.argument != ragel.SyntaxJSON || m.noTrack || m.truncated || m.broken || m.conflict || m.overflow || m.identifier ||
-		m.filename || m.literal || m.component != httpValueOnly || isNavigationTarget(f.name) ||
+		m.filename || m.literal || m.component != httpValueOnly || m.keyFacts.has(useNavigation) ||
 		out.Width() != len(f.value) || st.BytesTotal != len(f.value) || st.BytesTotal > fieldplan.MaxArgumentBytes || !st.HasDecoded || st.HighBytes != 0 || st.Ctrls != 0 ||
 		st.NullBytes != 0 || st.NormByteMask[0]&1 != 0 || st.NestedLayers > 2 || st.HTMLEntCount != 0 || st.B64Len != 0 ||
 		st.CommentHits != 0 || st.HasFences || st.Freq['\\'] != 0 ||

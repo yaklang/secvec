@@ -252,10 +252,6 @@ func singleFamily(v []float32, allowed uint64) bool {
 
 // A navigation parameter can cause a redirect even when the same
 // link would be incidental metadata in a different field.
-func isNavigationTarget(name string) bool { return hasNameUse(name, useNavigation) }
-
-func isNavigationOrURLTarget(name string) bool { return hasNameUse(name, useTarget) }
-
 func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
 	pfx := screenDelimPlan.MatchPrefixString(s)
 	if len(s) < 8 || len(s) > 1024 || pfx&(1<<screenPfxDoubleSlash) == 0 || pfx&(1<<screenPfxTripleSlash) != 0 {
@@ -551,7 +547,7 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, out ragel.RegionO
 		meta.truncated || meta.broken || meta.conflict || meta.overflow ||
 		!isFullFieldScanMeta(out.Width(), f, meta, st) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
 		st.HasDecoded && (st.NormLen <= 0 || !st.NormValidUTF8) ||
-		reservedHTTPKey([]byte(f.name)) || isNavigationTarget(f.name) ||
+		meta.keyFacts.has(useReserved) || meta.keyFacts.has(useNavigation) ||
 		s.launch || s.canary || s.obfuscated || s.sqlEvidence || s.markupPair {
 		return
 	}
@@ -588,7 +584,7 @@ func (s *httpValueSlot) captureProvenance(vp *valueProjection, out ragel.RegionO
 			corrMask[nlID/64] &^= uint64(1) << (nlID % 64)
 		}
 	}
-	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
+	customHeader := f.loc == LocHeader && !meta.keyFacts.has(useReserved)
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && meta.container == httpForm) ||
 		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || st.RawDecodeFlags&ragel.DecodeFlagPercentU != 0))
 	if (!percentCarrier || meta.invalidEscapes == 0) &&

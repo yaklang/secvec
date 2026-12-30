@@ -146,13 +146,13 @@ func (l *cookieViewFacts) filename(b []byte, m *[4]uint64) bool {
 	}
 	return l.fileEvidence
 }
-func (l *cookieViewFacts) resource(b []byte, name string, m *[4]uint64, link *referenceField) bool {
+func (l *cookieViewFacts) resource(b []byte, passive bool, m *[4]uint64, link *referenceField) bool {
 	if l == nil {
-		return link.fieldResourcePath(b, name, m).family != ""
+		return link.fieldResourcePath(b, passive, m).family != ""
 	}
 	if !l.pathKnown {
 		l.pathKnown = true
-		l.pathEvidence = link.fieldResourcePath(b, name, m).family != ""
+		l.pathEvidence = link.fieldResourcePath(b, passive, m).family != ""
 	}
 	return l.pathEvidence
 }

@@ -83,7 +83,7 @@ func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *h
 		w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, ragel.TrackDecoded)
 		return true
 	}
-	if eqFoldASCII(unsafeStrBytes(f.name), "filter") || eqFoldASCII(unsafeStrBytes(f.name), "ldapFilter") || eqFoldASCII(unsafeStrBytes(f.name), "ldap_filter") {
+	if m.keyFacts.directoryFilter() {
 		m.closedSearch = df.ClosedRFC4515
 	}
 	return m.closedSearch

@@ -213,6 +213,10 @@ func compileCookieFields(screen bool) *ragel.ListProgram {
 	if err != nil {
 		panic(err)
 	}
+	p, err = p.WithAdditionalNameForms(fieldplan.SupplementalForms())
+	if err != nil {
+		panic(err)
+	}
 	return p.WithNameSketch("K:")
 }
 

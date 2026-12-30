@@ -36,7 +36,7 @@ func oldRecordValue(v []byte, f ragel.RecordString, spaces bool) bool {
 	}
 	m := f.Mask
 	foldPreScanMask(&m)
-	return uploadFilenameMasked(v, false, &m).family == "" && fieldResourcePathProofMasked(v, "", &m).family == ""
+	return uploadFilenameMasked(v, false, &m).family == "" && resourcePathProofMasked(v, &m).family == ""
 }
 
 func oldRecordRoles(view []byte, spaces bool) byte {

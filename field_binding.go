@@ -26,10 +26,20 @@ type httpKeyFacts struct {
 	binding bindingRole
 	uses    keyUses
 	role    HTTPParamRole
+	roles   vecplan.KeyRoles
 }
 
+func (k httpKeyFacts) has(want keyUses) bool { return k.uses&want != 0 }
+func (k httpKeyFacts) link() bool            { return k.roles&vecplan.KeyLink != 0 }
+func (k httpKeyFacts) file() bool            { return k.roles&vecplan.KeyFile != 0 }
+func (k httpKeyFacts) protocol() bool        { return k.roles&vecplan.KeyProtocol != 0 }
+func (k httpKeyFacts) markdown() bool        { return k.roles&vecplan.KeyMarkdown != 0 }
+func (k httpKeyFacts) callback() bool        { return k.roles&vecplan.KeyCallback != 0 }
+func (k httpKeyFacts) allowTLS() bool        { return k.roles&vecplan.KeyAllowTLS != 0 }
+func (k httpKeyFacts) directoryFilter() bool { return k.roles&vecplan.KeyDirectoryFilter != 0 }
+
 func committedKey(n int, c ragel.Class, forms, hash uint64) httpKeyFacts {
-	return httpKeyFacts{hash: hash, binding: bindingClass(n, c), uses: keyUses(forms), role: HTTPParamRole(vecplan.NamedRole(forms))}
+	return httpKeyFacts{hash: hash, binding: bindingClass(n, c), uses: keyUses(forms), roles: vecplan.ProjectKeyRoles(n, forms), role: HTTPParamRole(vecplan.NamedRole(forms))}
 }
 
 func independentKey(name string) httpKeyFacts {

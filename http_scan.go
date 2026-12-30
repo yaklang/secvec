@@ -364,14 +364,6 @@ func (b *httpParamBatch) flushIdentifiers() {
 	b.identifiers = b.identifiers[:0]
 }
 
-func reservedHTTPKey(name []byte) bool {
-	switch string(name) {
-	case "__proto__", "__type", "constructor", "prototype", "@type":
-		return true
-	}
-	return false
-}
-
 var responseTextPlan = plans.CompileResponseText(jsonText)
 
 func (s *httpScanScratch) scanResponse(program *ragel.Program, body []byte, declared ragel.Class, keys []ragel.ResponseKey, stats *HTTPScanStats) ragel.ResponseFacts {

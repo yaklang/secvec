@@ -166,7 +166,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, out r
 		return HTTPResolvedMetadata
 	}
 	if (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk) &&
-		!reservedHTTPKey([]byte(f.name)) && !linkRole([]byte(f.name)) && m.keyFacts.uses&useNavigation == 0 {
+		!m.keyFacts.has(useReserved) && !m.keyFacts.link() && m.keyFacts.uses&useNavigation == 0 {
 		if w.verifiedHTMLExample(out, st, acts, f, m) {
 			if dst != nil {
 				dst.verifiedStructuredDoc = true
@@ -208,7 +208,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, out r
 	simple := simpleHTTPText(st)
 	if v[DimPrimTemplateExpr] >= minHTTPValueRisk && singleFamily(v[:], templateHints) {
 		if acts.AnyFlag(e.flags.sizedIcon) && (m.component != httpValueOnly || m.filename || f.loc == LocPath ||
-			f.loc == LocHeader || len(f.value) != st.BytesTotal || isNavigationTarget(f.name)) {
+			f.loc == LocHeader || len(f.value) != st.BytesTotal || m.keyFacts.has(useNavigation)) {
 			return 0
 		}
 		if simple && displayFieldOutput(e, out, st, acts, m.container == httpJSON) ||
@@ -299,7 +299,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, out r
 func verifiedCatalogText(out ragel.RegionOutput, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, e *payloadRulesEngine, v *PVec2x) bool {
 	id := &e.ids
 	if f.loc != LocBody || m.component != httpValueOnly || m.filename || m.literal || m.noTrack ||
-		st.BytesTotal != len(f.value) || st.BytesTotal > 1024 || m.residual || m.invalidEscapes != 0 || isNavigationTarget(f.name) {
+		st.BytesTotal != len(f.value) || st.BytesTotal > 1024 || m.residual || m.invalidEscapes != 0 || m.keyFacts.has(useNavigation) {
 		return false
 	}
 	const raw, dec = ragel.TrackRaw, ragel.TrackDecoded
@@ -513,7 +513,7 @@ func verifiedCaption(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.A
 		rawWidth > 3*maxNumericView || m.component != httpValueOnly || m.filename || m.noTrack ||
 		m.invalidEscapes != 0 || !isFullFieldScanMeta(rawWidth, f, m, st) || !st.ValidUTF8 || st.NullBytes != 0 ||
 		st.B64Len != 0 || st.BidiMarkHits != 0 || st.HexUniEsc != 0 || st.HasFences ||
-		reservedHTTPKey([]byte(f.name)) || linkRole([]byte(f.name)) || isNavigationTarget(f.name) {
+		m.keyFacts.has(useReserved) || m.keyFacts.link() || m.keyFacts.has(useNavigation) {
 		return false
 	}
 	var view *ragel.PercentPlan

@@ -12,13 +12,13 @@ var ormEncodedBreaksTerms = compileTerms("%0d", "%0a")
 // statement to the shared token verifier. Preserve cross-family evidence.
 func verifiedORMQuery(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, e *payloadRulesEngine, v *PVec2x) bool {
 	rawWidth := out.Width()
-	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
+	customHeader := f.loc == LocHeader && !m.keyFacts.has(useReserved)
 	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
 		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || st.RawDecodeFlags&ragel.DecodeFlagPercentU != 0))
 	if (f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader) || m.component != httpValueOnly ||
 		m.truncated || m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.noTrack ||
 		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && st.RawDecodeFlags&ragel.DecodeFlagPercentHex != 0) ||
-		isNavigationTarget(f.name) {
+		m.keyFacts.has(useNavigation) {
 		return false
 	}
 	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || st.RawDecodeFlags&ragel.DecodeFlagUnsafeUnicodeEsc != 0)

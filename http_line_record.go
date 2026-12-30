@@ -10,7 +10,7 @@ func verifiedLineRecord(out ragel.RegionOutput, st *ragel.StreamStats, acts rage
 	rawWidth := out.Width()
 	if rawWidth > 3*maxProofBytes || rawWidth < 6 || (f.loc != LocBody && f.loc != LocQuery) || m.literal ||
 		!wholeHTTPArgumentMeta(rawWidth, f, m, st) || st.HasFences || st.BidiMarkHits != 0 || st.NullBytes != 0 || !st.ValidUTF8 ||
-		reservedHTTPKey(unsafeStrBytes(f.name)) || linkRole(unsafeStrBytes(f.name)) || routingKey(unsafeStrBytes(f.name)) || identityTarget(argumentMember(unsafeStrBytes(f.name))) {
+		m.keyFacts.has(useReserved) || m.keyFacts.link() || m.keyFacts.has(useRoute) || identityTarget(argumentMember(unsafeStrBytes(f.name))) {
 		return false
 	}
 	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
@@ -32,7 +32,7 @@ func verifiedHTTPMessageRecord(out ragel.RegionOutput, st *ragel.StreamStats, ac
 		!m.filename && !m.fileContent && m.invalidEscapes == 0 && isFullFieldScanMeta(rawWidth, f, m, st)
 	if rawWidth > 3*maxProofBytes || rawWidth < 24 || (f.loc != LocBody && f.loc != LocQuery) || m.literal ||
 		(!plainBody && !wholeHTTPArgumentMeta(rawWidth, f, m, st)) || st.HasFences || st.BidiMarkHits != 0 || st.NullBytes != 0 || !st.ValidUTF8 ||
-		reservedHTTPKey(unsafeStrBytes(f.name)) || linkRole(unsafeStrBytes(f.name)) || routingKey(unsafeStrBytes(f.name)) || identityTarget(argumentMember(unsafeStrBytes(f.name))) {
+		m.keyFacts.has(useReserved) || m.keyFacts.link() || m.keyFacts.has(useRoute) || identityTarget(argumentMember(unsafeStrBytes(f.name))) {
 		return false
 	}
 	vs := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: 1024}

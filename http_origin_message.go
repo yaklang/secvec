@@ -31,7 +31,7 @@ func verifiedOriginMessageOutput(f httpParamRef, m *httpFieldMeta, out ragel.Reg
 		m.identifier || m.broken || m.conflict || m.truncated || m.overflow ||
 		out.Width() != len(f.value) || len(f.value) < 64 || len(f.value) > 768 || st.BytesTotal != len(f.value) || st.HighBytes != 0 || st.Backslashes != 4 ||
 		st.HasDecoded || st.HasFences || st.Ctrls != 0 || st.HTMLEntCount != 0 || st.HexUniEsc != 0 ||
-		v[Dim2xSubURLAuthorityRisk] > 0 || !singleFamily(v[:], hints) || isNavigationOrURLTarget(f.name) ||
+		v[Dim2xSubURLAuthorityRisk] > 0 || !singleFamily(v[:], hints) || m.keyFacts.has(useTarget) ||
 		v[DimPrimSSRFNetScheme] >= .5 || v[DimPrimSQLFunc] >= .5 || v[Dim2xSubSQLiTimeError] >= .5 ||
 		acts.Flag(ragel.TrackRaw, e.flags.internalSSRFHost) || acts.Flag(ragel.TrackRaw, e.flags.oastCanaryHost) ||
 		acts.Chain(ragel.TrackRaw, e.ids.openRedirect).Hits != 0 || acts.Chain(ragel.TrackRaw, e.ids.sqlTimeBlind).Hits != 0 {

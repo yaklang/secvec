@@ -251,7 +251,7 @@ func classifyHTTPFieldRole(f httpParamRef, fm *httpFieldMeta) ragel.FieldRole {
 // scanning raw bytes before C99. Only rare line-folded bodies or unprojected
 // synthetic test cookies touch framing helpers.
 func (w *HTTPRegionWorkspace) prepareFieldRole(f httpParamRef, fm *httpFieldMeta, raw []byte) ragel.FieldRole {
-	if len(f.name) == 8 && eqFoldASCII(unsafeStrBytes(f.name), "protocol") {
+	if fm.keyFacts.protocol() {
 		fm.preCleanFlags |= preCleanProtoKey
 	}
 	switch f.loc {
@@ -400,7 +400,7 @@ func (w *HTTPRegionWorkspace) populatePostScanRoleMeta(i int, out ragel.RegionOu
 		}
 		if !fm.hasNameUse(f.name, useDirective|useRoute|useTarget) && width >= 12 && width <= 512 &&
 			maskHas(rm, ':') && maskHas(rm, ',') && !maskHas(rm, '%') && !maskHas(rm, '\\') && !maskHas(rm, '+') &&
-			outDisplayField(out, ragel.TrackRaw, rm, passiveResourceKey(f.name)) {
+			outDisplayField(out, ragel.TrackRaw, rm, fm.keyFacts.has(usePassive)) {
 			fm.preCleanFlags |= preCleanScannedTags
 		}
 	}

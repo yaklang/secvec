@@ -172,7 +172,7 @@ func (w *HTTPRegionWorkspace) tagField(m *httpFieldMeta, lane int, raw []byte, r
 		v = w.fieldViews(m)
 	}
 	return v.fieldEncodedGuard(f.loc, raw, x.view, rm, &x.mask) &&
-		(*fieldProjections)(nil).displayField(raw, x.view, encoded, f.name, rm, &x.mask, &x)
+		(*fieldProjections)(nil).displayField(raw, x.view, encoded, m.keyFacts.has(usePassive), rm, &x.mask, &x)
 }
 
 func (w *HTTPRegionWorkspace) cookieRecordField(m *httpFieldMeta, lane int, raw []byte, rm *[4]uint64) bool {

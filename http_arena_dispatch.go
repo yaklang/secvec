@@ -191,7 +191,7 @@ func (w *HTTPRegionWorkspace) canSkipZeroSignalObfuscationOutput(index int, out 
 			if outHasUploadFilename(out, ragel.TrackRaw, rm) {
 				return false
 			}
-			if maskHas(rm, '/') && outHasResourcePath(out, ragel.TrackRaw, rm, passiveResourceKey(f.name)) {
+			if maskHas(rm, '/') && outHasResourcePath(out, ragel.TrackRaw, rm, meta.keyFacts.has(usePassive)) {
 				return false
 			}
 		}

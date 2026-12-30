@@ -125,7 +125,7 @@ func httpBehaviorTier(kind HTTPBehavior, basis HTTPBehaviorBasis) uint8 {
 }
 
 func (w *HTTPRegionWorkspace) isBenignStandaloneORMFieldOutput(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.StreamStats, e *payloadRulesEngine, f httpParamRef, meta *httpFieldMeta) bool {
-	customHeader := f.loc == LocHeader && !reservedHTTPKey(unsafeStrBytes(f.name))
+	customHeader := f.loc == LocHeader && !meta.keyFacts.has(useReserved)
 	if f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader {
 		return false
 	}
@@ -272,7 +272,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, out ragel.RegionOu
 		if kind == 0 && mask[0]&(1<<':') != 0 && acts.Chain(tr, w.engine.ids.xssPseudoProto).Unfenced != 0 &&
 			(f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
 			meta.component == httpValueOnly && !meta.truncated && !meta.conflict && !meta.broken && !meta.overflow &&
-			!meta.filename && !st.HasFences && linkRole(unsafeStrBytes(f.name)) &&
+			!meta.filename && !st.HasFences && meta.keyFacts.link() &&
 			w.engine.regs.links.Group(acts, tr, w.engine.ids.xssPseudoProto) {
 			kind = HTTPBehaviorActiveMarkup
 		}
@@ -758,7 +758,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 		if noExecAndLaunch && w.cachedCanSkipObfuscationOutput(index, out, st, acts, hasNorm, *f, meta) {
 			return
 		}
-		pasKey := passiveResourceKey(f.name)
+		pasKey := meta.keyFacts.has(usePassive)
 		encGuardOK := fieldEncodedGuardOutput(st, ancRaw, ancView, meta, f.loc, width, viewWidth, rawMask, viewMask, hasNorm)
 		morphNoExec := noExecAndLaunch && maxParamSlotAttack(v) == 0 &&
 			v[DimPrimSSRFNetScheme] == 0 && v[Dim2xFormatProtoAnomaly] == 0 &&
@@ -1040,7 +1040,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 	if beh == 0 || beh == HTTPBehaviorSQL && (w.isBenignStandaloneORMFieldOutput(out, acts, st, w.engine, *f, meta) || outPlainSearchOrProseSQL(out, tr)) {
 		return
 	}
-	if (meta.markdown || eqFoldASCII(unsafeStrBytes(f.name), "markdown")) &&
+	if (meta.markdown || meta.keyFacts.markdown()) &&
 		(beh == HTTPBehaviorEmbeddedSmuggling || beh == HTTPBehaviorHPP || beh == HTTPBehaviorAuthTamper) {
 		return
 	}
@@ -1103,13 +1103,9 @@ func mayInspectObfuscatedParam(rawSlice []byte, rawMask, viewMask *[4]uint64, f 
 	return true
 }
 
-func fieldResourcePathProofMasked(b []byte, fieldName string, m *[4]uint64) scalarProof {
-	return (*referenceField)(nil).fieldResourcePath(b, fieldName, m)
-}
-
-func (r *referenceField) fieldResourcePath(b []byte, fieldName string, m *[4]uint64) scalarProof {
+func (r *referenceField) fieldResourcePath(b []byte, passive bool, m *[4]uint64) scalarProof {
 	p := r.resourcePath(b, m)
-	if p.chain == "protocol_relative_rfi" && passiveResourceKey(fieldName) {
+	if p.chain == "protocol_relative_rfi" && passive {
 		return scalarProof{}
 	}
 	return p
@@ -1452,7 +1448,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 			outTailEdgeBits(out, ragel.TrackDecoded)&tailEdgeExec == 0 &&
 			outLexBits(out, ragel.TrackDecoded)&(1<<lexSemiDot|1<<lexUploadConfig|1<<lexServerScript|1<<lexCmdRecordDanger|1<<lexHeaderSpoof) == 0 &&
 			!fieldPrototypeOutput(out, ragel.TrackDecoded, &st.NormByteMask) &&
-			!outHasResourcePath(out, ragel.TrackDecoded, &st.NormByteMask, passiveResourceKey(f.name)) {
+			!outHasResourcePath(out, ragel.TrackDecoded, &st.NormByteMask, m.keyFacts.has(usePassive)) {
 			return 0, 0
 		}
 	}
@@ -1549,7 +1545,7 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 	}
 	if beh == 0 && !m.literal && (f.loc == LocQuery || f.loc == LocBody) &&
 		(maskHas(activeMask, ':') || maskHas(activeMask, '/') || maskHas(activeMask, '\\')) &&
-		outHasResourcePath(out, activeTr, activeMask, passiveResourceKey(f.name)) {
+		outHasResourcePath(out, activeTr, activeMask, m.keyFacts.has(usePassive)) {
 		beh, tr = HTTPBehaviorSystemPath, activeTr
 	}
 	if beh == 0 && !m.literal && m.filename && outHasUploadFilename(out, activeTr, activeMask) {
@@ -1730,7 +1726,7 @@ func (w *HTTPRegionWorkspace) fieldBehaviorOutput(out ragel.RegionOutput, st *ra
 func (w *HTTPRegionWorkspace) confirmSQLRelationOutput(out ragel.RegionOutput, acts ragel.ActionFacts, st *ragel.StreamStats, e *payloadRulesEngine, tr ragel.TrackKind, loc ParamLocation, fieldName string, meta *httpFieldMeta) bool {
 	container := meta.container
 	f, id := &e.flags, &e.ids
-	customHeader := loc == LocHeader && !reservedHTTPKey(unsafeStrBytes(fieldName))
+	customHeader := loc == LocHeader && !meta.keyFacts.has(useReserved)
 	isBenignStandaloneORM := func() bool {
 		hasDec := st.HasDecoded && !meta.truncated && st.NormLen > 0
 		hasStandalone := acts.Flag(tr, f.standaloneSQL) || (hasDec && acts.Flag(ragel.TrackDecoded, f.standaloneSQL)) ||

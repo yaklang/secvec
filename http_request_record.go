@@ -55,7 +55,7 @@ var httpReqRecordEvalSpec = func() ragel.RequestRecordEvalSpec {
 // A request message encoded into a parameter must recover one complete
 // record on the active view. Only incomplete traffic accepts deferred protocol cues.
 func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts) {
-	if m.literal || m.markdown || eqFoldASCII(unsafeStrBytes(f.name), "markdown") || st.BytesTotal < 14 || st.BytesTotal > 3*maxProofBytes || st.RawByteMask[0]&1 != 0 {
+	if m.literal || m.markdown || m.keyFacts.markdown() || st.BytesTotal < 14 || st.BytesTotal > 3*maxProofBytes || st.RawByteMask[0]&1 != 0 {
 		return
 	}
 	width := out.Width()

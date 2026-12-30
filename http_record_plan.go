@@ -88,7 +88,7 @@ func verifyRecordPath(view []byte, f *ragel.RecordString, check fielddecision.Re
 	if check&fielddecision.RecordFilename != 0 && uploadFilenameMasked(v, false, &mask).family != "" {
 		return false
 	}
-	return check&fielddecision.RecordResource == 0 || fieldResourcePathProofMasked(v, "", &mask).family == ""
+	return check&fielddecision.RecordResource == 0 || resourcePathProofMasked(v, &mask).family == ""
 }
 
 // A record can satisfy several consumers. Do not let a provisional

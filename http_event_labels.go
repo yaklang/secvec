@@ -127,7 +127,7 @@ func (w *HTTPRegionWorkspace) eventLabels(index int, sc *ragel.Scratch, v *PVec2
 	f, m := w.frame.batch.slots[index], &w.views.fields[index]
 	st, id := &sc.Stats, w.engine.ids.xssEventAttr
 	if m.argument != ragel.SyntaxJSON || m.broken || m.conflict || m.truncated || m.residual || m.invalidEscapes != 0 ||
-		m.component != httpValueOnly || m.identifier || m.filename || m.literal || m.noTrack || m.overflow || isNavigationTarget(f.name) ||
+		m.component != httpValueOnly || m.identifier || m.filename || m.literal || m.noTrack || m.overflow || m.keyFacts.has(useNavigation) ||
 		!st.HasDecoded || st.HasFences || st.BidiMarkHits != 0 || st.BytesTotal != len(f.value) || st.Freq['+'] != 0 ||
 		!singleFamily(v[:], 1<<(DimPrimXSSEventProto-24)) {
 		return false
@@ -172,7 +172,7 @@ func (w *HTTPRegionWorkspace) eventLabels(index int, sc *ragel.Scratch, v *PVec2
 func (w *HTTPRegionWorkspace) eventLabelOutput(index int, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, v *PVec2x) bool {
 	id := w.engine.ids.xssEventAttr
 	if m.argument != ragel.SyntaxJSON || m.broken || m.conflict || m.truncated || m.residual || m.invalidEscapes != 0 ||
-		m.component != httpValueOnly || m.identifier || m.filename || m.literal || m.noTrack || m.overflow || isNavigationTarget(f.name) ||
+		m.component != httpValueOnly || m.identifier || m.filename || m.literal || m.noTrack || m.overflow || m.keyFacts.has(useNavigation) ||
 		!st.HasDecoded || st.HasFences || st.BidiMarkHits != 0 || st.BytesTotal != len(f.value) || st.Freq['+'] != 0 ||
 		!singleFamily(v[:], 1<<(DimPrimXSSEventProto-24)) {
 		return false

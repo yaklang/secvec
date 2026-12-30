@@ -594,7 +594,7 @@ func (w *HTTPRegionWorkspace) admitCleanPublicHTTPDestOutput(index int, f httpPa
 	if (f.loc != LocQuery && f.loc != LocBody) || meta.component != httpValueOnly ||
 		meta.identifier || meta.filename || meta.fileContent || meta.literal ||
 		meta.invalidEscapes != 0 || meta.truncated || meta.broken || meta.conflict || meta.overflow ||
-		meta.hasNameUse(f.name, useDirective|useRoute|useTarget|useFetch) || eqFoldASCII(unsafeStrBytes(f.name), "file") {
+		meta.hasNameUse(f.name, useDirective|useRoute|useTarget|useFetch) || meta.keyFacts.file() {
 		return false
 	}
 	if ancView&(ancHTTPPlain|ancHTTPSPlain) == 0 || ancView&ancProtoVer != 0 || ancRaw&ancProtoVer != 0 {
@@ -669,7 +669,7 @@ func (w *HTTPRegionWorkspace) admitCleanPublicHTTPDestOutput(index int, f httpPa
 			}
 		}
 	}
-	pasKey := passiveResourceKey(f.name)
+	pasKey := meta.keyFacts.has(usePassive)
 	return !outHasResourcePath(out, cueTrack, vm, pasKey) && (!hasNorm || !outHasResourcePath(out, ragel.TrackRaw, &st.RawByteMask, pasKey))
 }
 

@@ -24,10 +24,6 @@ const (
 
 func routingKey(key []byte) bool { return keyUses(fieldplan.NameForms().Classify(key))&useRoute != 0 }
 
-func hasNameUse(key string, want keyUses) bool {
-	return keyUses(fieldplan.NameForms().Classify([]byte(key)))&want != 0
-}
-
 // The identifier grammar also serves standalone assignment records.
 // Some whole-key roles have their own cross-location comparison policy.
 const (

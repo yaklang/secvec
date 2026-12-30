@@ -49,11 +49,6 @@ func fetchRequestPath(reqPath []byte) bool {
 		hasRoutePrefixFold(seg, "webhook") || eqFoldASCII(seg, "webhooks")
 }
 
-// These fields describe resources or display text. A relative CDN link
-// alone does not establish a transfer. Independent routing and endpoint
-// checks are evaluated before this passive-resource fallback.
-func passiveResourceKey(name string) bool { return hasNameUse(name, usePassive) }
-
 func staticOrScriptResourceTail(tail []byte) bool {
 	path, _, _ := takeOperand(tail, '?')
 	path, _, _ = takeOperand(path, '#')
@@ -426,7 +421,7 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 		}
 	}
 
-	if beh == 0 && eqFoldASCII(unsafeStrBytes(f.name), "file") {
+	if beh == 0 && m.keyFacts.file() {
 		if ancRaw&ancTmpPHP != 0 || outLexBits(out, ragel.TrackRaw)&(1<<lexResPathDanger) != 0 {
 			tFile := ragel.TrackRaw
 			if urlCarrier && st.URLEncBytes != 0 {
@@ -439,13 +434,11 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 
 	sameOrigin := hasOrigin && haveRV && ((w.originHostHash == rvBest.HostHash && rvBest.HostHash != 0) || (w.originDomainHash == rvBest.DomainHash && rvBest.DomainHash != 0))
 	if beh == 0 && use == navigationDestination && m.hasNameUse(f.name, useRoute) &&
-		!eqFoldASCII(unsafeStrBytes(f.name), "redirect_uri") && !eqFoldASCII(unsafeStrBytes(f.name), "callback") &&
-		!eqFoldASCII(unsafeStrBytes(f.name), "target") && hasOrigin && !sameOrigin && haveRV {
+		!m.keyFacts.callback() && hasOrigin && !sameOrigin && haveRV {
 		onRootSole := string(reqPath) == "/" && (f.loc == LocQuery || f.loc == LocBody) &&
 			soleLocationParameter(w.frame.batch.slots, index, f.loc)
 		onLogin := loginRequestPath(reqPath)
-		allowHTTPSName := eqFoldASCII(unsafeStrBytes(f.name), "next") || eqFoldASCII(unsafeStrBytes(f.name), "redirect") ||
-			eqFoldASCII(unsafeStrBytes(f.name), "forward") || eqFoldASCII(unsafeStrBytes(f.name), "goto")
+		allowHTTPSName := m.keyFacts.allowTLS()
 		if rvBest.StartsHTTP ||
 			(onLogin && rvBest.StartsHTTPS) ||
 			(onRootSole && (rvBest.RootStartsHTTP || (allowHTTPSName && (rvBest.StartsHTTPS || rvBest.RootStartsHTTPS)))) {

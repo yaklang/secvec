@@ -14,6 +14,10 @@ var nameSpelling = func() *ragel.SpellingPlan {
 	if err != nil {
 		panic(err)
 	}
+	p, err = p.WithAdditionalForms(fieldplan.SupplementalForms())
+	if err != nil {
+		panic(err)
+	}
 	return p
 }()
 
@@ -79,4 +83,26 @@ func CountSignal(forms uint64) AssignmentSignals {
 		return RequestBulk
 	}
 	return 0
+}
+
+// KeyRoles carries independent whole-name roles beyond the parameter
+// model's single role byte. Length applies before any value decoding.
+type KeyRoles uint16
+
+const (
+	KeyLink KeyRoles = 1 << iota
+	KeyFile
+	KeyProtocol
+	KeyMarkdown
+	KeyCallback
+	KeyAllowTLS
+	KeyDirectoryFilter
+)
+
+func ProjectKeyRoles(n int, forms uint64) KeyRoles {
+	out := KeyRoles(forms / fieldplan.FormLink)
+	if n < 3 || n > 40 {
+		out &^= KeyLink
+	}
+	return out
 }

@@ -57,7 +57,21 @@ const (
 	FormRPC
 	FormCount
 	FormLarge
+	FormLink
+	FormFile
+	FormProtocol
+	FormMarkdown
+	FormCallback
+	FormAllowTLS
+	FormDirectoryFilter
 )
+
+// Role suffixes accept a whole name, a delimited component, or a
+// transition from lower-case ASCII or a digit to an upper-case initial.
+// Length is an independent constraint on the enclosing name.
+const linkRoleForm = "(?i:url|uri|href|src|action|link|redirect|target)" +
+	"|[a-zA-Z][-a-zA-Z0-9_]*[-_](?i:url|uri|href|src|action|link|redirect|target)" +
+	"|(?:[a-z]|[a-zA-Z][-a-zA-Z0-9_]*[a-z0-9])(?:U(?i:rl|ri)|H(?i:ref)|S(?i:rc)|A(?i:ction)|L(?i:ink)|R(?i:edirect)|T(?i:arget))"
 
 const LargeNumberForm = "0*[1-9][0-9]{3,}"
 
@@ -101,6 +115,25 @@ var nameForms = func() *ragel.ASCIIClassifier {
 		panic(err)
 	}
 	return forms
+}()
+
+// Independent cyclic suffixes advance on the same name bytes. The
+// product with all of the exact names exceeds the terminal state budget.
+func SupplementalForms() *ragel.ASCIIClassifier { return supplementalForms }
+
+var supplementalForms = func() *ragel.ASCIIClassifier {
+	suffixes, err := ragel.CompileASCIIClassifier([]string{
+		linkRoleForm, "(?i:file)", "(?i:protocol)", "(?i:markdown)",
+		"(?i:redirect_uri|callback|target)", "(?i:next|redirect|forward|goto)", "(?i:filter|ldapFilter|ldap_filter)",
+	}, 1024)
+	if err != nil {
+		panic(err)
+	}
+	suffixes, err = suffixes.WithOutputs(FormLink, FormFile, FormProtocol, FormMarkdown, FormCallback, FormAllowTLS, FormDirectoryFilter)
+	if err != nil {
+		panic(err)
+	}
+	return suffixes
 }()
 
 // The same compiled name grammar is used for URL query and form fields.
