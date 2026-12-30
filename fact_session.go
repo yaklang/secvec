@@ -47,18 +47,12 @@ func (s *fieldSession) begin(kind ragel.FlowKind, base int, dst ProjectionSink, 
 // cookies, headers, multipart parts, body and opaque regions) to full 128d
 // single-pass vector projection directly from minirehs facts.
 func (s *FieldSession) ResetHTTP(kind ragel.FlowKind, base int, emit func(FieldResult)) error {
-	if s.session.consumer.vecCache == nil {
-		s.session.consumer.vecCache = new(fieldVecCache)
-	}
 	return s.session.bind(compiledFullHTTPPlan, kind, base, nil, emit)
 }
 
 // resetHTTPPtr is the internal zero-copy variant of ResetHTTP used by HTTP
 // detectors. The *FieldResult pointer is reused across callbacks.
 func (s *FieldSession) resetHTTPPtr(kind ragel.FlowKind, base int, emit func(*FieldResult)) error {
-	if s.session.consumer.vecCache == nil {
-		s.session.consumer.vecCache = new(fieldVecCache)
-	}
 	return s.session.bindPtr(compiledFullHTTPPlan, kind, base, emit)
 }
 
@@ -73,7 +67,7 @@ func (s *fieldSession) bindPtr(resolve func() (*ragel.FlowPlan, error), kind rag
 	if err = s.cursor.Reset(plan, kind, base, &s.consumer); err != nil {
 		return err
 	}
-	s.consumer = fieldProjection{observePtr: observePtr, fold: s.consumer.fold, vecCache: s.consumer.vecCache}
+	s.consumer = fieldProjection{observePtr: observePtr, fold: s.consumer.fold}
 	return nil
 }
 
@@ -88,7 +82,7 @@ func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.
 	if err = s.cursor.Reset(plan, kind, base, &s.consumer); err != nil {
 		return err
 	}
-	s.consumer = fieldProjection{dst: dst, observe: observe, fold: s.consumer.fold, vecCache: s.consumer.vecCache}
+	s.consumer = fieldProjection{dst: dst, observe: observe, fold: s.consumer.fold}
 	return nil
 }
 

@@ -32,14 +32,6 @@ func (p *Projection) Has(i int) bool {
 // Message and transport dimensions still require separate context.
 func (p *Projection) Complete() bool { return p.complete && p.Status == 0 }
 
-// MarkCleanComplete seals a complete-rollup projection whose single-pass
-// minirehs facts have already certified zero syntax/keyword/attack triggers.
-func (p *Projection) MarkCleanComplete() {
-	if p != nil && p.Status == 0 {
-		p.complete = true
-	}
-}
-
 func (p *Projection) set(i int, x float32) {
 	p.Vector[i] = x
 	p.known[i>>6] |= 1 << (i & 63)
@@ -50,21 +42,31 @@ func (p *Projection) set(i int, x float32) {
 // independent statistics, but a failed decoder cannot supply its output.
 func Project(f ragel.FieldFacts, view ragel.GrammarView) (Projection, bool) {
 	var p Projection
-	ok := p.project(&f, view)
+	ok := p.project(&f, f.Role, view)
 	return p, ok
 }
 
 // Into reuses caller-owned output without taking ownership of f.
 func Into(f *ragel.FieldFacts, view ragel.GrammarView, p *Projection) bool {
+	var role ragel.Role
+	if f != nil {
+		role = f.Role
+	}
+	return IntoBound(f, role, view, p)
+}
+
+// IntoBound projects a borrowed field with its bound role. The original
+// production and its role remain immutable for all other subscribers.
+func IntoBound(f *ragel.FieldFacts, role ragel.Role, view ragel.GrammarView, p *Projection) bool {
 	if p == nil {
 		return false
 	}
 	*p = Projection{}
-	return p.project(f, view)
+	return p.project(f, role, view)
 }
 
-func (p *Projection) project(f *ragel.FieldFacts, view ragel.GrammarView) bool {
-	if f == nil || f.Role == 0 || f.RawStart < 0 || f.RawEnd < f.RawStart || view > ragel.JSONView {
+func (p *Projection) project(f *ragel.FieldFacts, role ragel.Role, view ragel.GrammarView) bool {
+	if f == nil || role == 0 || f.RawStart < 0 || f.RawEnd < f.RawStart || view > ragel.JSONView {
 		return false
 	}
 	v := &f.Raw
@@ -77,7 +79,7 @@ func (p *Projection) project(f *ragel.FieldFacts, view ragel.GrammarView) bool {
 		v.Status&ragel.Truncated != 0 && v.Expr.Status&ragel.Truncated == 0 {
 		return false
 	}
-	p.RawStart, p.RawEnd, p.Role, p.View, p.Status = f.RawStart, f.RawEnd, f.Role, view, v.Status
+	p.RawStart, p.RawEnd, p.Role, p.View, p.Status = f.RawStart, f.RawEnd, role, view, v.Status
 	n := v.Bytes
 	if n == 0 || !v.Surface.Committed && !v.HasTerminal {
 		return false

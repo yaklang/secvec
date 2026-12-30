@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -431,19 +432,22 @@ func TestScriptConsumerUsesOneProjection(t *testing.T) {
 // embedding pipeline uses one merged declarative Ragel ScanStream walk with zero
 // "bytes" imports, zero imperative strings rescan calls, and zero secondary ScanStream helpers.
 func TestZeroImperativeStringRescans(t *testing.T) {
+	// These files have no production consumers. A reintroduction must
+	// fail the gate even when it avoids the old helper names.
+	requireRetired(t, "http_admission.go", "http_arena_dispatch.go", "fact_fastscreen.go")
 	files := []string{
 		"payload_embed.go",
 		"payload_field_decode.go",
 		"field_projections.go", "destination_plan.go",
 		"field_literals.go", "field_binding.go",
-		"http_field_plan.go", "http_admission.go", "http_admission_text.go", "http_cookie_apply.go", "http_form_plan.go",
+		"http_field_plan.go", "http_admission_text.go", "http_cookie_apply.go", "http_form_plan.go",
 		"island_words.go",
 		"island_symbols.go",
 		"payload_primitives.go",
 		"payload_scalar_proof.go",
 		"payload_scalar_literals.go",
 		"http_behavior.go",
-		"http_arena_dispatch.go",
+		"http_regions.go", "field_session.go", "fact_fold.go", "fact_http_protocol.go", "fact_argument.go",
 		"morpheme_field.go",
 		"morpheme_detection.go",
 		"document.go",
@@ -457,11 +461,17 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		files[i] = filepath.Join("..", name)
 	}
 	files = append(files, declarationSources(t)...)
-	ruleFiles, err := filepath.Glob("../rules_*.go")
-	if err != nil {
-		t.Fatalf("glob rules_*.go failed: %v", err)
+	for _, pat := range []string{"../rules_*.go", "../fact_*.go", "../projector/*.go"} {
+		matches, err := filepath.Glob(pat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range matches {
+			if !strings.HasSuffix(f, "_test.go") {
+				files = append(files, f)
+			}
+		}
 	}
-	files = append(files, ruleFiles...)
 
 	bannedStringsFuncs := map[string]bool{
 		"Contains":      true,
@@ -500,7 +510,12 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 	}
 
 	fset := token.NewFileSet()
+	seen := make(map[string]bool)
 	for _, fname := range files {
+		if seen[fname] {
+			continue
+		}
+		seen[fname] = true
 		f, err := parser.ParseFile(fset, fname, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", fname, err)
@@ -513,7 +528,7 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			if ident, ok := n.(*ast.Ident); ok {
 				switch ident.Name {
-				case "RegionScope", "readView", "readField":
+				case "RegionScope", "readView", "readField", "ActionBuffer", "MarkCleanComplete", "fieldVecCache":
 					t.Errorf("%s: retired field access %s", fset.Position(ident.Pos()), ident.Name)
 				}
 			}
@@ -554,8 +569,9 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 // Field-side rules receive facts. Reintroducing a local scan or fallback
 // substring matcher here would undo the work sharing between consumers.
 func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
+	requireRetired(t, "http_scalar_plan.go", "http_scalar_flow.go", "http_scalar_observer.go", "http_admission.go")
 	fset := token.NewFileSet()
-	for _, name := range []string{"field_literals.go", "scalar_record_plan.go", "http_scalar_plan.go", "http_scalar_flow.go", "http_scalar_observer.go", "http_field_plan.go", "http_admission.go", "http_admission_text.go", "plans/cookie/plan.go", "http_cookie_apply.go", "internal/fieldplan/field_schema.go", "internal/fieldplan/http_parameter_schema.go", "http_form_plan.go", "field_projections.go", "field_binding.go", "field_name_plan.go", "http_fast_ascii.go", "destination_plan.go", "island_words.go"} {
+	for _, name := range []string{"field_literals.go", "scalar_record_plan.go", "fact_project.go", "fact_terminal.go", "fact_argument.go", "http_field_plan.go", "http_admission_text.go", "plans/cookie/plan.go", "http_cookie_apply.go", "internal/fieldplan/field_schema.go", "internal/fieldplan/http_parameter_schema.go", "http_form_plan.go", "field_projections.go", "field_binding.go", "field_name_plan.go", "http_fast_ascii.go", "destination_plan.go", "island_words.go"} {
 		f, err := parser.ParseFile(fset, filepath.Join("..", name), nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -617,8 +633,9 @@ func TestCompiledFieldPlansDoNotRescan(t *testing.T) {
 
 // Position queries on subspans must not grow local byte walkers again.
 func TestLiteralQueryOwnership(t *testing.T) {
+	requireRetired(t, "http_orm_sql_verify.go")
 	fset := token.NewFileSet()
-	for _, path := range []string{"byte_spans.go", "http_deobfuscate.go", "http_screen.go", "http_orm_sql_verify.go", "deser_classical.go", "http_cookie_assignment.go", "http_protocols.go", "field_binding.go", "sparse_active_v042.go", "http_behavior.go"} {
+	for _, path := range []string{"byte_spans.go", "http_deobfuscate.go", "http_screen.go", "fact_http_protocol.go", "deser_classical.go", "http_cookie_assignment.go", "http_protocols.go", "field_binding.go", "sparse_active_v042.go", "http_behavior.go"} {
 		f, err := parser.ParseFile(fset, filepath.Join("..", path), nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -640,6 +657,15 @@ func TestLiteralQueryOwnership(t *testing.T) {
 					return true
 				})
 			}
+		}
+	}
+}
+
+func requireRetired(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, file := range paths {
+		if _, err := os.Lstat(filepath.Join("..", file)); !os.IsNotExist(err) {
+			t.Errorf("retired parser must stay out of the build: %s (stat=%v)", file, err)
 		}
 	}
 }

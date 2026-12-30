@@ -73,6 +73,8 @@ func (a *sourceAudit) inspect(t *testing.T, pkg, file string, src any) []string 
 				p = aliases[ident.Name]
 			}
 			switch {
+			case v.Sel.Name == "ActionBuffer", v.Sel.Name == "MarkCleanComplete":
+				report(v, "retired raw field access or incomplete projection override")
 			case v.Sel.Name == "RescanViews", v.Sel.Name == "BeginOutput", v.Sel.Name == "ActivateOutput", v.Sel.Name == "BeginNormalized":
 				if a.rescans == nil {
 					a.rescans = map[string]int{}
@@ -87,7 +89,7 @@ func (a *sourceAudit) inspect(t *testing.T, pkg, file string, src any) []string 
 			}
 		case *ast.FuncDecl:
 			switch v.Name.Name {
-			case "scalarGenericProduct", "selectionFacts", "hasMixedNonHexBase64":
+			case "isZeroSyntaxCleanASCII", "hashFieldBuffer", "MarkCleanComplete", "scalarGenericProduct", "selectionFacts", "hasMixedNonHexBase64":
 				report(v, "retired field reader")
 			}
 			if v.Name.Name == "consume" && v.Recv != nil {
@@ -111,6 +113,8 @@ func TestFeatureBoundaryRejectsReentry(t *testing.T) {
 		pkg, src    string
 		bad, replay int
 	}{
+		{"", "package probe\nfunc field(){ _=out.ActionBuffer }", 1, 0},
+		{"/projector", "package probe\nfunc field(){ row.MarkCleanComplete() }", 1, 0},
 		{"", "package probe\nfunc scalarGenericProduct() {}", 1, 0},
 		{"/plans", "package probe\nimport alias \"github.com/yaklang/secvec/vecplan\"\nvar ref=alias.Payload", 1, 0},
 		{"/plans", "package probe\nimport alias \"github.com/yaklang/secvec/vecplan\"\nvar ref=alias.AnyText", 0, 0},
