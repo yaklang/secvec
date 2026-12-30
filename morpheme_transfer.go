@@ -75,6 +75,14 @@ func (trace *familyTrace) transferDecision(w *morpheme.Workspace, end uint32) (d
 	if !w.ReduceTextTransfer(end) {
 		return d
 	}
+	return trace.classifyTransfer(w, end)
+}
+
+// classifyTransfer only consumes the independently sealed narrower view.
+func (trace *familyTrace) classifyTransfer(w *morpheme.Workspace, end uint32) (d islandDecision) {
+	if w == nil || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return d
+	}
 	if seen, _ := w.DocumentFences(); seen {
 		return d
 	}

@@ -136,6 +136,7 @@ type HTTPRegionWorkspace struct {
 	delayKeys                     bool
 	deferRawSketch                bool
 	scalarSpelling                scalarSpelling
+	scalarToken                   *morpheme.TerminalToken
 
 	batchStart         int // first field that may still be pending in a scanner lane
 	rankUntil          int // exclusive end of a group that must enter ranking
@@ -1814,13 +1815,18 @@ func (w *HTTPRegionWorkspace) inspectScalarTokenFastRaw(index int, loc ParamLoca
 				kind = w.fieldViews(m).encodedMasked(raw, nil).behavior()
 			}
 		}
-		if kind == 0 && (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly {
-			mixed := hasMixedNonHexBase64(raw)
+		if kind == 0 && (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly && len(raw) <= 1536 {
+			token := w.scalarSpelling.subscriber.Facts()
+			if token.Size != len(raw) {
+				w.embed.islands.deliveryMissing = true
+				return
+			}
+			mixed := mixedToken(token)
 			if mixed {
 				kind = tryDecodeBase64ExploitToken(raw)
 			}
-			if kind == 0 && (mixed || hexTransferSize(len(raw), raw[0])) {
-				w.observeScalarTransfer(index, m, raw)
+			if kind == 0 && (mixed || hexTransferSize(token.Size, token.First)) {
+				w.observeScalarTransfer(index, m, token)
 			}
 		}
 	}

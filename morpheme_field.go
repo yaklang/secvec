@@ -1249,18 +1249,24 @@ func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetectio
 	out.Evidence.Decoded = out.Evidence.Decoded || a.decoded
 }
 
+func mixedToken(f morpheme.TerminalTokenFacts) bool {
+	const upper uint64 = (1<<20 - 1) << ('G' - 64)
+	const lower uint64 = (1<<20 - 1) << ('g' - 64)
+	return f.Size >= 16 && f.Size <= 1536 && f.Size%4 != 1 && f.Mask[1]&upper != 0 && f.Mask[1]&lower != 0
+}
+
 // The scalar projection can bypass StreamStats. Reuse its existing
 // complete-token admission. This path is restricted to intact arguments
 // with no independent native behavior and never accepts protocol fields.
-func (w *HTTPRegionWorkspace) observeScalarTransfer(index int, m *httpFieldMeta, raw []byte) {
+func (w *HTTPRegionWorkspace) observeScalarTransfer(index int, m *httpFieldMeta, token morpheme.TerminalTokenFacts) {
 	f := w.frame.batch.slots[index]
 	if !morphemeParameter(f.loc, m) || m.markdown || m.plainText || m.literal || m.unstable || m.benignSerialized ||
-		len(raw) != len(f.value) || len(raw) > morpheme.MaxTransferToken || len(raw)%4 != 0 ||
+		token.Size != len(f.value) || token.Size > morpheme.MaxTransferToken || token.Size%4 != 0 || token.Alternative == nil ||
 		w.context.islandAlert.Source != "" {
 		return
 	}
-	ws := w.embed.islands.readField(raw, fieldMode(f.loc, m.container), true)
-	d := w.families.transferDecision(ws, uint32(len(raw)))
+	ws := token.Alternative
+	d := w.families.classifyTransfer(ws, uint32(token.Size))
 	if ws.Status.HasOverflow() {
 		w.context.islandOverflow = true
 		return

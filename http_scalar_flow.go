@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
@@ -44,9 +45,13 @@ type scalarProjection struct {
 	pct            int
 }
 
-type scalarSpelling struct{ column ragel.ColumnReader }
+type scalarSpelling struct {
+	column     ragel.ColumnReader
+	subscriber *morpheme.TerminalToken
+	mode       morpheme.InputMode
+}
 
-func (s *scalarSpelling) reset() { s.column = ragel.ColumnReader{} }
+func (s *scalarSpelling) reset() { *s = scalarSpelling{} }
 
 func (s *scalarSpelling) project(raw []byte, t fieldplan.HTTPScalarPlan, list, cookie, allowPercent bool) (x scalarProjection) {
 	r := t.Text.Start(t.Index)
@@ -61,6 +66,11 @@ func (s *scalarSpelling) project(raw []byte, t fieldplan.HTTPScalarPlan, list, c
 	}
 	if r.ObserveWords(t.Words) != nil || r.ObserveColumn(t.Column, ragel.FlowContent, &s.column, len(raw)) != nil {
 		return scalarProjection{}
+	}
+	if s.subscriber != nil {
+		if r.ObserveColumnReduction(s.subscriber, uint64(s.mode)) != nil {
+			return scalarProjection{}
+		}
 	}
 	parts := scalarParts{state: fielddecision.StartParts(len(raw))}
 	status := r.FeedReduced(raw, true, parts.accept)

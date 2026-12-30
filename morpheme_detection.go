@@ -54,25 +54,6 @@ type islandObserver struct {
 	document morpheme.DocumentFacts
 }
 
-func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Workspace {
-	return o.readField(raw, mode, false)
-}
-func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer bool) *morpheme.Workspace {
-	return o.readView(raw, mode, morpheme.FieldRequest{Transfer: transfer})
-}
-
-func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view morpheme.FieldRequest) *morpheme.Workspace {
-	if o.ws == nil {
-		o.ws = morpheme.NewWorkspace()
-	}
-	if ragel.WorkEnabled && o.work != nil {
-		o.work.add("independent-reduce", "", len(raw))
-		o.work.ledger.Unknown(len(raw))
-	}
-	o.ws.ReduceField(raw, mode, view)
-	return o.ws
-}
-
 func (o *islandReceipt) captureIslands(out ragel.RegionProducts, mode morpheme.InputMode, view morpheme.FieldSelection) *morpheme.Workspace {
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()

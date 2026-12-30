@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
@@ -50,11 +51,32 @@ func (w *HTTPRegionWorkspace) httpScalarAdmission(index int, raw []byte, allowRe
 // A field subscribed to the text reader has already produced all
 // terminal evidence, including a negative or incomplete result.
 func (w *HTTPRegionWorkspace) scalarCandidates(index int, raw []byte, extended, recurring, lists bool) (terminal, scalarAdmission) {
+	// Strict terminals and joined columns share one physical alphabet
+	// subscription. Escaped list separators can never become token
+	// characters, and other escaped spellings use the normal view plan.
+	w.scalarSpelling.subscriber = nil
+	if lists && w.context.screen && w.context.evidence.Kind == 0 && !w.context.telemetry.active && !w.context.securityReport.active && len(raw) >= 8 && len(raw) <= 1536 {
+		f, m := &w.frame.batch.slots[index], &w.views.fields[index]
+		if (f.loc == LocQuery || f.loc == LocBody) && !m.identifier && m.component == httpValueOnly {
+			if w.scalarToken == nil {
+				w.scalarToken = new(morpheme.TerminalToken)
+			}
+			w.scalarSpelling.subscriber = w.scalarToken
+			w.scalarSpelling.mode = fieldMode(f.loc, m.container)
+		}
+	}
 	if extended && len(raw) > 0 && len(raw) <= maxHTTPFastScalarBytes {
 		out := w.httpScalarAdmission(index, raw, recurring, lists)
 		if out.column.source.Distribution.Width > 0 {
 			return out.column.terminal(), out
 		}
+	}
+	if t := w.scalarSpelling.subscriber; t != nil && len(raw) <= maxPendingScalar {
+		facts, ok := fieldplan.Standalone().ProjectTerminalReduced(ragel.FlowContent, raw, t, uint64(w.scalarSpelling.mode))
+		if ok {
+			return classifyTerminal(facts), scalarAdmission{}
+		}
+		return terminal{}, scalarAdmission{}
 	}
 	return readTerminal(raw), scalarAdmission{}
 }
