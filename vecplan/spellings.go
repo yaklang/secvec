@@ -108,7 +108,7 @@ func ContainerLanguages(octets *ragel.EscapePlan, percent, form *ragel.PercentPl
 		}, Views: []ragel.LanguageView{
 			{Escape: octets},
 			{Parent: spellingSingle, Escape: octets},
-			{DropOpen: "<!--", DropClose: "-->"},
+			{DropOpen: "<!--", DropClose: "-->", InputLimit: declarationWidth},
 			{Parent: spellingSingle, DropOpen: "<!--", DropClose: "-->"},
 			{Parent: spellingDouble, DropOpen: "<!--", DropClose: "-->"},
 			{Percent: percent},

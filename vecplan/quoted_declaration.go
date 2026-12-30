@@ -66,7 +66,7 @@ func entityContinuations() (ragel.AfterTerm, ragel.AfterTerm) {
 	if err != nil {
 		panic(err)
 	}
-	return ragel.AfterTerm{NonOverlapping: true, Trigger: 1 << conEntity, Offset: 8, Limit: 4096, NonASCII: 127, Form: form}, ragel.AfterTerm{NonOverlapping: true, Trigger: 1 << conEntity, Offset: 10, Limit: 4096, EndClass: 1 << conBuiltin, Terminal: ' ', NonASCII: 127, Form: literal}
+	return ragel.AfterTerm{NonOverlapping: true, Trigger: 1 << conEntity, Offset: 8, Limit: declarationWidth, NonASCII: 127, Form: form}, ragel.AfterTerm{NonOverlapping: true, Trigger: 1 << conEntity, Offset: 10, Limit: declarationWidth, EndClass: 1 << conBuiltin, Terminal: ' ', NonASCII: 127, Form: literal}
 }
 
 func entityReference(f ragel.LanguageFacts) bool {
@@ -75,8 +75,6 @@ func entityReference(f ragel.LanguageFacts) bool {
 		f.After&entityLong != 0 && f.RepeatedAfter&entityToken != 0
 }
 
-// An unclosed declaration is invalid on a complete spelling. Only
-// exhaustion of the declared lookahead can leave unresolved evidence.
-func pendingEntity(f ragel.LanguageFacts) bool {
-	return f.Bytes > 4096 && f.Terms[0]&(1<<conEntity|1<<conDoc) != 0 && !entityReference(f)
-}
+// This feature measures a bounded source prefix, before elision.
+// A longer parent alone cannot invalidate a fully delivered prefix.
+const declarationWidth = 4096

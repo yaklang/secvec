@@ -134,7 +134,16 @@ func encodedRecords() *ragel.RadixRecords {
 	if err != nil {
 		panic(err)
 	}
-	boundary := &ragel.RecordBoundary{Before: ragel.BuildByteSetMask("<>("), After: ragel.BuildByteSetMask("<>)"), Tail: end}
+	// The shortest signatures can also occur at an internal alphabet
+	// transition in a single token. Only this family needs the mixed-run
+	// exclusion. Longer, explicit heads retain their own semantics.
+	inside := &ragel.RecordInterior{
+		Heads: 1 << 7, Window: 24,
+		Alphabet: ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/_+-"),
+		End:      ragel.BuildByteSetMask("+/_-"), Unique: ragel.BuildByteSetMask("/"),
+		Require: [3][4]uint64{ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyz"), ragel.BuildByteSetMask("0123456789")},
+	}
+	boundary := &ragel.RecordBoundary{Interior: inside, Before: ragel.BuildByteSetMask("<>("), After: ragel.BuildByteSetMask("<>)"), Tail: end}
 	d := &ragel.RadixRecords{Boundary: boundary, AliasFrom: ' ', AliasTo: '+', StopPair: '-', Direct: 0x3fffff, MaxDirect: 16384, Views: 1<<spellingSource | 1<<spellingPercent | 1<<spellingSingle | 1<<spellingDouble, Records: 3, MaxEncoded: 5462, MaxExpanded: 8192, Gzip: true, Zlib: true, Decode: code}
 	d.Widths = [64]uint8{24, 0, 0, 7, 6, 5, 4, 3}
 	for _, c := range []byte(" \r\n\t") {

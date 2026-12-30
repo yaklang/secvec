@@ -50,15 +50,15 @@ func recordContinuations() []ragel.AfterTerm {
 
 	return []ragel.AfterTerm{
 		remote, local,
-		{Trigger: 1 << conEntity, Offset: 17, Limit: 4096, NonOverlapping: true, Form: build(
+		{Trigger: 1 << conEntity, Offset: 17, Limit: declarationWidth, NonOverlapping: true, Form: build(
 			ws+"%",
 			"[\\x00- %]+[^\\x00- >]+[\\x00- ]+\\\\?(?:\"[^\"]*(?i:<!entity|&#x25;|&#37;)|'[^']*(?i:<!entity|&#x25;|&#37;))",
 		)},
-		{Trigger: 1 << conPercentMarker, Offset: 19, Limit: 4096, Form: build("[a-zA-Z_][a-zA-Z0-9_-]{0,47};")},
-		{Trigger: 1<<conPercentMarker | 1<<conAmpMarker, Offset: 20, Limit: 4096, EndClass: 1 << conBuiltin, Terminal: ' ', Form: build("[a-zA-Z0-9_.-]{1,48};")},
-		{Trigger: 1 << conEntity, Offset: 21, Limit: 4096, NonOverlapping: true, NonASCII: 127, Form: longQuotedValue()},
+		{Trigger: 1 << conPercentMarker, Offset: 19, Limit: declarationWidth, Form: build("[a-zA-Z_][a-zA-Z0-9_-]{0,47};")},
+		{Trigger: 1<<conPercentMarker | 1<<conAmpMarker, Offset: 20, Limit: declarationWidth, EndClass: 1 << conBuiltin, Terminal: ' ', Form: build("[a-zA-Z0-9_.-]{1,48};")},
+		{Trigger: 1 << conEntity, Offset: 21, Limit: declarationWidth, NonOverlapping: true, NonASCII: 127, Form: longQuotedValue()},
 		{Trigger: 1 << conTagLead, Offset: 16, Form: element}, {Trigger: 1 << conTagLead, Offset: 16, Form: build(lower + "[\\x00- />]")},
-		{Trigger: 1 << conDoc, Limit: 4096, First: true, Form: decl},
+		{Trigger: 1 << conDoc, Limit: declarationWidth, First: true, Form: decl},
 		{Trigger: 1 << conType, Offset: 2, Form: build(key + "[a-z]" + symbol + "*[./](?:" + symbol + "+[./])+[A-Z]" + symbol + "*" + "\""), OnMatch: typeQualified, RequireAny: 1 << conTypeNames},
 		{Trigger: 1 << conType, Offset: 2, Form: build(key + lower + "\""), OnMatch: typeQualified, RequireAny: 1 << conTypeNames},
 		{Trigger: 1 << conType, Offset: 4, Form: build(key + "(?:\\[L?" + cls + ";?|L" + cls + ";)\"")},
@@ -115,7 +115,7 @@ func (c ContainerFacts) Markup(a ragel.FlowActions, tr ragel.TrackKind) (MarkupE
 		return MarkupEvidence{}, false
 	}
 	xml := src
-	if c.has(conComment) {
+	if c.has(conComment) || src.Bytes > declarationWidth {
 		xml, ok = a.Language(tr, spellingPlainXML)
 		if !ok {
 			return MarkupEvidence{}, false
@@ -129,7 +129,7 @@ func (c ContainerFacts) Markup(a ragel.FlowActions, tr ragel.TrackKind) (MarkupE
 		KeyDirective: c.token && src.Radix.Forms&8 != 0,
 		RemoteKey:    c.token && src.Radix.Forms&16 != 0,
 		Remote:       ref != NoDeclarationReference,
-		NeedsEntity:  pendingEntity(xml),
+		NeedsEntity:  xml.Through != min(src.Bytes, declarationWidth),
 		Directory:    c.has(conBind) && c.has(conBindColumn),
 		Unsigned:     c.token && compactMismatch(src.Radix),
 		NeedsHeader:  c.token && compactUnresolved(src.Radix),
