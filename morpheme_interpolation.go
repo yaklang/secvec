@@ -193,7 +193,7 @@ func (s *payloadStream) marginInterpolation(trace *familyTrace) islandDecision {
 	if !ok || end-start > marginWindow {
 		return islandDecision{}
 	}
-	p, ok := s.ws.islands.document.Isolated(start, end, width)
+	p, ok := s.ws.documentFacts.Isolated(start, end, width)
 	if !ok || int(p.RawStart) < marginWindow || len(s.raw)-int(p.RawEnd) < marginWindow || p.View != morpheme.ViewRaw || p.Statement || p.Infix == 0 || p.Numbers < 2 || p.Names != 0 || p.Calls != 0 || p.Literals != 0 || p.Filters != 0 {
 		return islandDecision{}
 	}

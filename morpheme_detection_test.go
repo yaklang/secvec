@@ -14,7 +14,7 @@ func TestMorphemeAttributeCorroboration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sc.Close()
-	var o islandObserver
+	var doc morpheme.DocumentFacts
 	for _, tc := range []struct {
 		s    string
 		want bool
@@ -38,7 +38,11 @@ func TestMorphemeAttributeCorroboration(t *testing.T) {
 		if _, err := e.prog.ScanStream(raw, 0, summaryStreamOptions(e, len(raw)), sc); err != nil {
 			t.Fatal(err)
 		}
-		w := o.read(raw, morpheme.ModePayload)
+		payloadDocumentPlan.Append(raw, defaultTargetSegmentBytes, nil, &doc)
+		w := doc.Select(morpheme.FieldSelection{})
+		if w == nil {
+			t.Fatal("missing whole document grammar")
+		}
 		d := (*familyTrace)(nil).activeIsland(w, sc, e)
 		if d.recover != tc.want || d.recover && (d.family != ClassXSS || int(d.start) != strings.Index(tc.s, "style=") || int(d.end) != strings.Index(tc.s, ">")) {
 			label, p := (*familyTrace)(nil).predictRelation(w)

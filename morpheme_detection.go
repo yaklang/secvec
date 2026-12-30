@@ -53,10 +53,6 @@ type islandReceipt struct {
 	lexemeWork      *ragel.LexemeWork
 	deliveryMissing bool
 }
-type islandObserver struct {
-	islandReceipt
-	document morpheme.DocumentFacts
-}
 
 func (o *islandReceipt) captureIslands(out ragel.RegionProducts, mode morpheme.InputMode, view morpheme.FieldSelection) *morpheme.Workspace {
 	if o.ws == nil {
@@ -622,7 +618,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []ragel.Part
 	if !counted && !interpolation && !memberWrite && !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.document.Select(morpheme.FieldSelection{Transfer: transfer, Operand: structure && (gate.escaped || binding), Columns: structure && mapping, Layout: structure && (markup || relay || mapping || tagged) || memberWrite && propertyShape(&s.ws.sc.Stats), Pair: structure && linePair})
+	w := s.ws.documentFacts.Select(morpheme.FieldSelection{Transfer: transfer, Operand: structure && (gate.escaped || binding), Columns: structure && mapping, Layout: structure && (markup || relay || mapping || tagged) || memberWrite && propertyShape(&s.ws.sc.Stats), Pair: structure && linePair})
 	if w == nil || w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
@@ -631,7 +627,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []ragel.Part
 		return
 	}
 	if rows {
-		if grid, ok := s.ws.islands.document.ScalarRows(); ok && (grid.Quoted || grid.Numbered) &&
+		if grid, ok := s.ws.documentFacts.ScalarRows(); ok && (grid.Quoted || grid.Numbered) &&
 			(grid.Bracketed && r.Family == ClassPathTraversal || !grid.Bracketed && r.Family == ClassCRLF) {
 			if label, p := trace.predictRelation(w); label == "benign" && p > .5 {
 				r.Alert, r.Source = false, PayloadFromContext

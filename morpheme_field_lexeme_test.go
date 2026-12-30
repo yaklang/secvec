@@ -39,16 +39,16 @@ func TestFieldSpellingProjection(t *testing.T) {
 				if got != want {
 					t.Fatalf("activation %x, want %x", got, want)
 				}
-				var reference islandObserver
+				a, b := morpheme.NewWorkspace(), morpheme.NewWorkspace()
 				for _, lang := range []bool{false, true} {
 					one, early := morpheme.SelectFieldViews(tc.mode, len(raw), st, false, lang)
 					view := morpheme.FieldRequest{SingleView: one, PreForkDerived: early, ActiveGrammars: LampsToActiveGrammars(got, lang)}
 					if !lang {
 						view.EffectiveTrack = st
 					}
-					a := reference.readView(raw, tc.mode, view)
+					a.ReduceField(raw, tc.mode, view)
 					view.Words = &words
-					b := w.embed.islands.readView(raw, tc.mode, view)
+					b.ReduceField(raw, tc.mode, view)
 					if a.Status != b.Status || a.Ledger != b.Ledger ||
 						!slices.Equal(a.PrimaryAtoms(), b.PrimaryAtoms()) || !slices.Equal(a.DerivedAtoms(), b.DerivedAtoms()) ||
 						!slices.Equal(a.PrimaryBoundaries(), b.PrimaryBoundaries()) || !slices.Equal(a.DerivedBoundaries(), b.DerivedBoundaries()) ||
@@ -79,10 +79,11 @@ func BenchmarkFieldSpellingProjection(b *testing.B) {
 				var words morpheme.IdentifierField
 				one, early := morpheme.SelectFieldViews(tc.mode, len(raw), st, false, true)
 				view := morpheme.FieldRequest{SingleView: one, PreForkDerived: early, EffectiveTrack: st, Words: &words}
+				reducer := morpheme.NewWorkspace()
 				run := func() {
 					mask := w.igniteIslandView(out, tc.mode, nil, &words, 0, f, &m, st, false)
 					view.ActiveGrammars = LampsToActiveGrammars(mask, true)
-					w.embed.islands.readView(raw, tc.mode, view)
+					reducer.ReduceField(raw, tc.mode, view)
 				}
 				run()
 				b.ReportAllocs()

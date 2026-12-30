@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs"
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/vecplan"
@@ -424,7 +425,8 @@ type embedWorkspace struct {
 	segmentColumn *ragel.ColumnSubscription
 	segmentSignal lexicalSignal
 	projection    *structureBuffers
-	islands       islandObserver
+	islands       islandReceipt
+	documentFacts morpheme.DocumentFacts
 	sc            *ragel.Scratch
 	cv            canonicalView
 	docOuterJSON  bool

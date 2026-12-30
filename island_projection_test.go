@@ -102,11 +102,10 @@ func TestIslandFieldProjectionInProduction(t *testing.T) {
 }
 
 func TestIslandASCIIFieldProjection(t *testing.T) {
-	var o islandObserver
+	x, y := morpheme.NewWorkspace(), morpheme.NewWorkspace()
 	for _, tc := range syntheticIslandExamples() {
 		raw := []byte(tc.text)
 		var work ragel.LexemeWork
-		o.lexemeWork = &work
 		field := islandIdentifiers.BeginField(raw, 0, ragel.RunIndex{}, new(ragel.LexemeBuffer), &work)
 		got := igniteL1ASCII(raw, &field)
 		if want := IgniteL1PureASCIIFast(raw); got != want {
@@ -114,9 +113,8 @@ func TestIslandASCIIFieldProjection(t *testing.T) {
 		}
 		view := tc.view
 		view.Words = &field
-		x := o.readView(raw, tc.mode, view)
-		var plain islandObserver
-		y := plain.readView(raw, tc.mode, tc.view)
+		x.ReduceField(raw, tc.mode, view)
+		y.ReduceField(raw, tc.mode, tc.view)
 		if x.Status != y.Status || x.Ledger != y.Ledger || x.ProjectVector() != y.ProjectVector() || x.ProjectContentVector() != y.ProjectContentVector() ||
 			!slices.Equal(x.PrimaryAtoms(), y.PrimaryAtoms()) || !slices.Equal(x.DerivedAtoms(), y.DerivedAtoms()) ||
 			!slices.Equal(x.PrimaryBoundaries(), y.PrimaryBoundaries()) || !slices.Equal(x.DerivedBoundaries(), y.DerivedBoundaries()) {
@@ -160,10 +158,10 @@ func TestIslandFieldViewSources(t *testing.T) {
 					t.Fatalf("different activation or source ranges %x vs %x", got, want)
 				}
 				view := morpheme.FieldRequest{PreForkDerived: tc.mode == morpheme.ModeForm}
-				var control islandObserver
-				plain := control.readView(raw, tc.mode, view)
+				plain, shared := morpheme.NewWorkspace(), morpheme.NewWorkspace()
+				plain.ReduceField(raw, tc.mode, view)
 				view.Words = &field
-				shared := o.readView(raw, tc.mode, view)
+				shared.ReduceField(raw, tc.mode, view)
 				if shared.Status != plain.Status || shared.Ledger != plain.Ledger || !slices.Equal(shared.PrimaryAtoms(), plain.PrimaryAtoms()) ||
 					!slices.Equal(shared.DerivedAtoms(), plain.DerivedAtoms()) || !slices.Equal(shared.PrimaryBoundaries(), plain.PrimaryBoundaries()) ||
 					!slices.Equal(shared.DerivedBoundaries(), plain.DerivedBoundaries()) || shared.ProjectVector() != plain.ProjectVector() {
