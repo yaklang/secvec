@@ -4,8 +4,8 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-// Scalar slots retain only numeric projections. General tracks still
-// own any delayed keys until eviction or final ranking.
+// Scalar slots retain only numeric projections. General tracks retain
+// the selected signed bucket totals until eviction or final ranking.
 // A later batch may overwrite every byte in the originating lane.
 type retainedSpectrum struct {
 	sketch   [SketchDimCount]int16
@@ -34,7 +34,7 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 		r.sketch = p.sketch
 		return true
 	}
-	// Keep either the exact keys or the completed sketch of the
+	// Keep either the signed bucket totals or the completed sketch of the
 	// selected view. Check the actual number of transitions before
 	// postponing the eight Hadamard rows.
 	var packed uint64
@@ -55,6 +55,9 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 	}
 	// Large reductions must finish before the lane is recycled.
 	if !p.deferred.KeepView(&r.kept, p.normalized) {
+		// A replacement can already have final coordinates. Never let an
+		// earlier candidate overwrite those coordinates at Finish.
+		r.kept = ragel.KeptSketch12{}
 		projectViewSketch(v, st, p.normalized, nil, p)
 	}
 	return true

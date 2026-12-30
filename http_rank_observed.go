@@ -259,7 +259,7 @@ func (w *HTTPRegionWorkspace) rankObservedWith(out ragel.RegionOutput, st *ragel
 		d.header.remember(w, st, &r.value)
 	}
 	if reuseHTTPValues && d.shared != nil {
-		d.shared.prefix, d.shared.spectrum = r.value, r.spectrum
+		d.shared.save(&r.value, &r.spectrum)
 	}
 	neutral := w.context.active && w.context.screen && !m.identifier && risk < minHTTPValueRisk && neutralRankedShape(loc, len(w.frame.batch.slots[i].value), m, st, risk) && (fx.Zero || out.Meta().RawChainFree)
 	if slot := w.commitProjectedOutput(i, &r.value, out, st, st.SyntaxWindow, pending, false, neutral, risk); slot >= 0 {

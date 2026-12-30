@@ -12,10 +12,19 @@ import (
 // raw keys nor scratch lanes. A private syntax plan has no shared source.
 // Each assignment keeps its own role, decoded offsets, context and rank.
 type sharedProjection struct {
-	source       ragel.RegionSource
-	prefix       PVec2x
-	spectrum     pendingSpectrum
-	businessVeto uint8
+	source            ragel.RegionSource
+	prefix            PVec2x
+	width             int
+	normalized, merge bool
+	businessVeto      uint8
+}
+
+// A repeated field borrows its own current summary. The cache holds only
+// the numerical prefix and the selection of the outstanding coordinates.
+// It must not extend the lifetime of the first field's reduction handle.
+func (s *sharedProjection) save(v *PVec2x, p *pendingSpectrum) {
+	s.prefix = *v
+	s.width, s.normalized, s.merge = p.n, p.normalized, p.merge
 }
 
 type projectionTable struct {
@@ -218,8 +227,8 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 		w.embed.witness.ready = false
 		m.businessVeto = d.shared.businessVeto
 		var borrowed *pendingSpectrum
-		if w.delaySpectrum {
-			borrowed = &d.shared.spectrum
+		if w.delaySpectrum && d.shared.width != 0 {
+			borrowed = &pendingSpectrum{n: d.shared.width, normalized: d.shared.normalized, merge: d.shared.merge, deferred: out.Facts().DeferredSketch()}
 		}
 		st := out.BorrowStats()
 		w.observeRunOutput(i, m.copies, out, st, &d.shared.prefix, borrowed)
@@ -306,7 +315,7 @@ func (w *HTTPRegionWorkspace) receiveField(out ragel.RegionOutput) {
 		summary = rank.summary
 	}
 	if reuseHTTPValues && d.shared != nil {
-		d.shared.prefix, d.shared.spectrum = *v, *projection
+		d.shared.save(v, projection)
 		if vm, ok := out.Literals(ragel.TrackRaw).Mask(businessVetoTerms.LiteralMask); ok {
 			d.shared.businessVeto = uint8(vm[0] & 0x7)
 		} else {

@@ -284,6 +284,13 @@ func (m *HTTPWork) event(e ragel.WorkEvent) {
 		name = "island-reuse"
 	case ragel.WorkRegionMissing:
 		name = "island-missing"
+	case ragel.WorkSketchAvailable:
+		name = "sketch-raw-ready"
+		if e.View == ragel.ViewDecoded {
+			name = "sketch-decoded-ready"
+		}
+	case ragel.WorkWindowPublished:
+		name = "window-summary"
 	case ragel.WorkCommitted:
 		name = "delivered"
 	case ragel.WorkResolved:
