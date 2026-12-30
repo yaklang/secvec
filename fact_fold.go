@@ -9,6 +9,7 @@ import (
 // partitions before exposing the field. No consumer can enumerate input
 // ranges, start a scan or ask for an interval after column close.
 type payloadFold struct {
+	stats   ragel.StreamStats
 	plan    *payloadActions
 	profile SensitivityProfile
 	detail  *documentProjection
@@ -94,7 +95,12 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 		r.doc.begin(p, parts, env, source.ContainsByte(';'), profile, detail, keep)
 		return true
 	}
-	st, act := a.Statistics(), a.Results()
+	st := &r.stats
+	if !a.CopyStatistics(st) {
+		r.need = projector.NeedAction
+		return false
+	}
+	act := a.Results()
 	n := st.BytesTotal
 	if n != spelling.Width || a.Status() != 0 || !act.Available(ragel.TrackRaw) || st.HasDecoded && !act.Available(ragel.TrackDecoded) || st.B64Len > 0 && !act.Available(ragel.TrackBase64) {
 		r.need = projector.NeedAction
@@ -122,7 +128,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 		return false
 	}
 	sp := partSpan(part)
-	in := p.inputs(&st, act)
+	in := p.inputs(st, act)
 	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: profile, detail: detail}
 	if keep != nil {
 		d.retain = &keep.output.segment
@@ -130,7 +136,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	sum, _ := in.summarize(sp, 0, d.outer, a.Coordinates())
 
 	var ok bool
-	r.window, ok = p.prepareMeasured(&r.single, a, d, sum, &st, act)
+	r.window, ok = p.prepareMeasured(&r.single, a, d, sum, st, act)
 	if !ok {
 		r.need = projector.NeedAction
 		return false
@@ -138,7 +144,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	// Without a child window the committed parent is the final operand.
 	// Complete the projection here, retaining no aliases to the action lane.
 	if !r.window.Anchor && !r.window.Prefix {
-		r.need = p.finishMeasured(&r.single, a, &st, act, 0, r.result)
+		r.need = p.finishMeasured(&r.single, a, st, act, 0, r.result)
 		r.notifyOperators(ragel.IntervalFacts{Parent: a})
 		return false
 	}
