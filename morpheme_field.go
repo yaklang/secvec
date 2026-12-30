@@ -109,11 +109,24 @@ func completeFieldStats(st *ragel.StreamStats, wireBase int) *ragel.StreamStats 
 	return st
 }
 
-func (w *HTTPRegionWorkspace) fieldCannotOverflowFast(out ragel.RegionOutput, foldedRaw []byte, mode morpheme.InputMode, wireBase int, words *morpheme.IdentifierField) bool {
-	if wireBase == 0 {
-		return w.embed.islands.regionScope.ProveLimits(out, mode, true, words, false)
+func fieldLimitProven(facts ragel.RegionFacts, mode morpheme.InputMode, wireBase int) bool {
+	// A selected subspan has no proof for the complete physical field.
+	if wireBase != 0 {
+		return false
 	}
-	return morpheme.ProveFieldLimits(foldedRaw, mode, nil, nil, words, false)
+	var view ragel.ViewKind
+	switch mode {
+	case morpheme.ModeQuery, morpheme.ModeForm:
+		view = ragel.ViewPercent
+	case morpheme.ModeJSON:
+		view = ragel.ViewJSON
+	case morpheme.ModeHTTPField:
+		view = ragel.ViewRaw
+	default:
+		return false
+	}
+	proven, ok := islandLimits.Read(facts, view)
+	return ok && proven == 1
 }
 
 func fieldCannotOverflowStats(n int, loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, wireBase int) bool {
@@ -451,12 +464,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 		mode := fieldMode(f.loc, m.container)
 		// Only the limit result survives this branch. Keep the original
 		// diagnostic activation mask when it has an external consumer.
-		var limitOK bool
-		if wireBase == 0 {
-			limitOK = w.embed.islands.regionScope.ProveLimits(out, mode, true, nil, diagEntry == nil)
-		} else {
-			limitOK = morpheme.ProveFieldLimits(foldedRaw, mode, nil, nil, nil, diagEntry == nil)
-		}
+		limitOK := fieldLimitProven(out.Facts(), mode, wireBase)
 		if limitOK {
 			if diagEntry != nil {
 				diagEntry.level = IslandLevelL2MicroScan
@@ -586,7 +594,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				noDup, shallowOK := checkJSONDuplicateKeysAndDepthRegionL2(out, useNorm, jsonLayoutEsc, words)
 				if noDup && (shallowOK || !deferredLimit && !litMask.Has(LampBracketOverflow) ||
 					effLen < 16 || fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) ||
-					w.fieldCannotOverflowFast(out, nil, fieldMode(f.loc, m.container), wireBase, words)) {
+					fieldLimitProven(out.Facts(), fieldMode(f.loc, m.container), wireBase)) {
 					if diagEntry != nil {
 						diagEntry.level = IslandLevelL2MicroScan
 					}

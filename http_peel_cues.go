@@ -5,6 +5,7 @@ package secvec
 import (
 	"math/bits"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/vecplan"
@@ -395,6 +396,15 @@ var (
 	brandClasses   = vecplan.TextClasses(clientBrandList)
 )
 
+// Identifiers and pair records can inherit different source containers.
+// They share the literal prefix until the selected transport diverges.
+const inheritedLimitRoles = 1<<roleDefault | 1<<roleIdentifierBody | 1<<roleFormPair
+
+var islandLimits = vecplan.ExpressionLimits(morpheme.LimitProofSpec(),
+	inheritedLimitRoles|1<<roleOpaqueBody|1<<roleMultipartFilename,
+	inheritedLimitRoles|1<<roleIdentifier|1<<roleFormVal|1<<roleQueryVal,
+	inheritedLimitRoles|1<<roleJSONVal, viewPctFormUTF8)
+
 func registerRegionLiterals(b *ragel.Builder) {
 	for _, p := range []*ragel.TextSubscription{displayClasses, brandClasses} {
 		if err := b.ObserveText(p); err != nil {
@@ -402,6 +412,9 @@ func registerRegionLiterals(b *ragel.Builder) {
 		}
 	}
 	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, vecplan.FieldTransportLimit); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveSymbolFold(islandLimits); err != nil {
 		panic(err)
 	}
 	if err := b.ObserveMappedClassifier(vecplan.Caption(), viewPctFormUTF8); err != nil {

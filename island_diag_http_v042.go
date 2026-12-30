@@ -582,7 +582,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	}
 	mode := fieldMode(f.loc, m.container)
 	if allowedMask == LampBit(LampBracketOverflow) && hitsOut == nil {
-		if effLen < 16 || fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) || w.fieldCannotOverflowFast(out, foldedRaw, mode, wireBase, words) {
+		if effLen < 16 || fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) || fieldLimitProven(out.Facts(), mode, wireBase) {
 			return 0, false
 		}
 		return LampBit(LampBracketOverflow), false
@@ -782,7 +782,7 @@ func (w *HTTPRegionWorkspace) igniteFieldLampsL1(
 	deferLimit := gate.deep && !lit.Has(LampBracketOverflow) && !m.markdown &&
 		w.islandDiag == nil && hitsOut == nil && (lit & allowedMask).HasAny(PredicateLampsMask)
 	if gate.deep && !deferLimit && !lit.Has(LampBracketOverflow) {
-		if effLen >= 16 && !fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) && !w.fieldCannotOverflowFast(out, foldedRaw, mode, wireBase, words) {
+		if effLen >= 16 && !fieldCannotOverflowStats(effLen, f.loc, m, st, wireBase) && !fieldLimitProven(out.Facts(), mode, wireBase) {
 			lit |= LampBit(LampBracketOverflow)
 		}
 	}
