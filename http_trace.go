@@ -307,13 +307,14 @@ func locateField(source, scanned []byte, f *httpParamRef, m *httpFieldMeta) HTTP
 // HTTPTraceState describes active outputs and temporary scoring modes.
 // No buffers, field names or request data are retained in a snapshot.
 type HTTPTraceState struct {
-	Families, Execution      bool // temporary outputs still attached to the workspace
-	Probe                    bool // a selection probe is installed
-	ProbeSlots               int  // retained projection slots
-	Fields, Wire, Source     bool
-	Folded, WireMessage      bool
-	Detached                 bool // the temporary trace for a detached result is still attached
-	OmitKeySketch, Shadowing bool
+	BusinessActive, BusinessAliases bool // relation capture and borrowed alias table
+	Families, Execution             bool // temporary outputs still attached to the workspace
+	Probe                           bool // a selection probe is installed
+	ProbeSlots                      int  // retained projection slots
+	Fields, Wire, Source            bool
+	Folded, WireMessage             bool
+	Detached                        bool // the temporary trace for a detached result is still attached
+	OmitKeySketch, Shadowing        bool
 }
 
 // TraceState lets the owner verify that diagnostic and temporary state
@@ -330,6 +331,7 @@ func (w *HTTPRegionWorkspace) TraceState() HTTPTraceState {
 	detached := d.folded != nil || d.raw != nil || d.spans != nil || d.directive != (directiveSpan{}) ||
 		d.body.HTTPSourceMap != nil || d.body.entity != nil || d.checkEnvelope
 	return HTTPTraceState{
+		BusinessActive: w.business != nil && w.business.active, BusinessAliases: w.business != nil && w.business.variables.aliases != nil,
 		Families: w.families != nil, Execution: w.execution != nil,
 		Probe: w.probe != nil, ProbeSlots: slots,
 		Fields: w.trace != nil, Wire: w.wireTrace != nil, Source: w.budget.source != nil,

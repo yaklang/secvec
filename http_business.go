@@ -666,3 +666,82 @@ func scaleBusiness(x []float32, weight float64) {
 		}
 	}
 }
+
+// HTTPBusinessVector is a detached numerical projection. It carries no
+// labels, field spellings or authorization to classify a request.
+type HTTPBusinessVector [bizSize]float32
+
+// HTTPBusinessPairing describes committed relationships across carriers.
+type HTTPBusinessPairing struct {
+	Partners, Unpaired uint16
+	Order              [speakerPair + 1]uint16
+	TypedParts, Mixed  bool
+}
+
+// Pairing returns masks by value, never references into the worker.
+func (o *HTTPBusinessObservation) Pairing() HTTPBusinessPairing {
+	if o == nil {
+		return HTTPBusinessPairing{}
+	}
+	return HTTPBusinessPairing{Partners: o.partners, Unpaired: o.unpaired, Order: o.ordered, TypedParts: o.typedParts, Mixed: o.mixedPair}
+}
+
+// HTTPBusinessView selects a representation of a committed observation.
+type HTTPBusinessView uint8
+
+const (
+	BusinessFieldView HTTPBusinessView = iota
+	BusinessRelationView
+	BusinessDocumentV3View
+	BusinessContentView
+)
+
+// Projection returns a copy of one requested view. Unsupported or absent
+// views have no projection and do not fall through to a different version.
+func (o *HTTPBusinessObservation) Projection(view HTTPBusinessView) (HTTPBusinessVector, bool) {
+	if o == nil {
+		return HTTPBusinessVector{}, false
+	}
+	var dst businessVector
+	var v *businessVector
+	switch view {
+	case BusinessFieldView:
+		v = &o.vector
+	case BusinessRelationView, BusinessDocumentV3View:
+		v = o.project(&dst, view == BusinessDocumentV3View)
+	case BusinessContentView:
+		v = o.projectContent(&dst)
+	}
+	if v == nil {
+		return HTTPBusinessVector{}, false
+	}
+	return HTTPBusinessVector(*v), true
+}
+
+// HTTPBusinessDistance contains numerical diagnostics only. A vector by
+// itself has no transport context or authority to assign a business label.
+type HTTPBusinessDistance struct {
+	Similarity, Margin float32
+	Support            int
+}
+
+// Distance evaluates an unbound relation model against an already
+// normalized field vector. Bound and carrier-specific models require
+// an actual observation and must be evaluated with Classify.
+func (m *HTTPBusinessModel) Distance(v *HTTPBusinessVector) (HTTPBusinessDistance, bool) {
+	if m == nil || len(m.centers) == 0 || v == nil || m.vocabulary != nil || m.content || m.legacy {
+		return HTTPBusinessDistance{}, false
+	}
+	var norm float64
+	for _, x := range v {
+		if !(x >= 0 && x <= 1) {
+			return HTTPBusinessDistance{}, false
+		}
+		norm += float64(x) * float64(x)
+	}
+	if norm < 1-1e-5 || norm > 1+1e-5 {
+		return HTTPBusinessDistance{}, false
+	}
+	d := m.Classify(&HTTPBusinessObservation{complete: true, hasData: true, vector: businessVector(*v)})
+	return HTTPBusinessDistance{Similarity: d.Similarity, Margin: d.Margin, Support: d.Support}, true
+}
