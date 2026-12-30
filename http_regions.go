@@ -1146,6 +1146,12 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 		(!w.budget.arguments && !w.budget.dotQuote || w.headers == nil && w.budget.business == nil))
 	var mirrorEnd int
 	started := false
+	// Begin may have installed the receiver even if a later subscription
+	// fails. Release all outstanding leases without flushing partial work.
+	defer func() {
+		w.embed.islands.regionScope.Clear()
+		w.scanner.Cancel()
+	}()
 	// Scalar projection owns a payload prefix. A queued value goes to
 	// receiveField with a different vector and never uses this scratch.
 	var v PVec2x
@@ -1558,7 +1564,6 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 	var err error
 	if started {
 		st, finishErr := w.scanner.Finish()
-		w.embed.islands.regionScope.Clear()
 		nonFastScanned := st.Scanned - st.FastScalars
 		totalNonFast := preBatchedFields + nonFastScanned
 		b.stats.BatchedFields += totalNonFast

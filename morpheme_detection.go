@@ -51,8 +51,14 @@ func (o *islandObserver) reduceRegion(out ragel.RegionOutput, mode morpheme.Inpu
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()
 	}
-	ok := o.regionScope.Reduce(o.ws, out, mode, view)
-	if ragel.WorkEnabled && o.work != nil && ok {
+	if !o.regionScope.Reduce(o.ws, out, mode, view) {
+		// An expired or mismatched delivery is not a negative result and
+		// must never publish the previous field's borrowed analysis.
+		o.ws.Reset(morpheme.DefaultConfig())
+		o.ws.Status = morpheme.StatusUnsupported | morpheme.StatusPartial
+		return o.ws
+	}
+	if ragel.WorkEnabled && o.work != nil {
 		o.work.event(ragel.WorkEvent{Kind: ragel.WorkFieldReduction, Index: out.Index(), Hi: out.Width()})
 	}
 	return o.ws
