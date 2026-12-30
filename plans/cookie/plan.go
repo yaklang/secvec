@@ -174,8 +174,15 @@ func FieldSchema(screen bool) ragel.ListSchema {
 	return schema
 }
 
-func compileCookieFields(screen bool) *ragel.ListProgram {
+func compileCookieFields(screen bool, detail bool) *ragel.ListProgram {
 	schema := FieldSchema(screen)
+	if screen && !detail {
+		// The vector subscriber consumes key identity, exact values and
+		// fragment evidence, but not the independent ListValue output.
+		spec := &schema.Fields
+		spec.Forms, spec.Objects = nil, nil
+		spec.MaxFormBytes, spec.MaxValueBytes = 0, 0
+	}
 	var p *ragel.ListProgram
 	var err error
 	if screen {
@@ -195,13 +202,13 @@ func compileCookieFields(screen bool) *ragel.ListProgram {
 		if err == nil {
 			p, err = p.WithFragmentPhrases(fieldplan.OperandPhrases())
 		}
-		if err == nil {
+		if detail && err == nil {
 			p, err = p.WithObjectForms(cookieObjectForms)
 		}
-		if err == nil {
+		if detail && err == nil {
 			p, err = p.WithValueContains(uint64(FormContainsKey), fieldplan.PrototypeTerms()...)
 		}
-		if err == nil {
+		if detail && err == nil {
 			p, err = p.WithValueWindows(windows)
 		}
 		if err == nil {
@@ -281,7 +288,11 @@ var windows = func() *ragel.FieldWindows {
 	return plan
 }()
 
-var fields, screenFields = compileCookieFields(false), compileCookieFields(true)
+var fields, screenFields = compileCookieFields(false, false), compileCookieFields(true, true)
+
+// ProjectionFields declares the list products needed for the HTTP model.
+// Use ScreenFields to also observe the independent raw value classifiers.
+func ProjectionFields() *ragel.ListProgram { return compileCookieFields(true, false) }
 
 // The value recognizer retains its 2048-byte admission budget. The
 // independent role subscription also covers assigned names, whole

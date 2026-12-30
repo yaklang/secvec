@@ -65,7 +65,12 @@ func PayloadSourceFor(plan *ragel.GrammarPlan) ragel.FlowSource {
 
 // Sources binds the same field grammars to standalone and embedded
 // productions. Transition state and name ledgers are private to a cursor.
-func Sources() []ragel.FlowSource {
+func Sources() []ragel.FlowSource { return flowSources(cookieplan.ScreenFields()) }
+
+// ProjectionSources retains every field and its dictionary binding. Only
+// consumers of the public list output require the raw value classifiers.
+func ProjectionSources() []ragel.FlowSource { return flowSources(cookieplan.ProjectionFields()) }
+func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
 	cookie := ragel.States{}
 	cookies(cookie, false)
 	// The two framing controls are invalid outside an enclosing line.
@@ -80,7 +85,7 @@ func Sources() []ragel.FlowSource {
 	cookie["cookie-value"] = append(cookie["cookie-value"], ragel.AtEnd(ragel.Emit(CookieValue)))
 	list := ragel.MustCompileMachine(ragel.MachineSpec{Start: "cookie", States: cookie, Programs: programs()})
 	var pairs = []ragel.FlowPort{
-		{Role: CookieName, Next: CookieValue, Part: FlowCookieName, List: cookieplan.ScreenFields()},
+		{Role: CookieName, Next: CookieValue, Part: FlowCookieName, List: listPlan},
 		{Role: CookieValue, Part: FlowCookieValue},
 	}
 	q := []ragel.FlowPort{{Role: QueryName, Next: QueryValue, Part: FlowQueryName}, {Role: QueryValue, Part: FlowQueryValue}}

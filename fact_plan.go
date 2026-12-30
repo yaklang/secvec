@@ -135,7 +135,16 @@ var compiledPayloadDetectPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) 
 func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {
 	return compileFieldSubscriptions(content, 0)
 }
+
+var compiledDetectorPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+	return compileFieldSources(false, fullHTTPFieldMask, plans.ProjectionSources())
+})
+
 func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, error) {
+	return compileFieldSources(content, selected, plans.Sources())
+}
+
+func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSource) (*ragel.FlowPlan, error) {
 	var (
 		action *payloadActions
 		err    error
@@ -217,7 +226,7 @@ func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, 
 		return nil, errFieldSubscription
 	}
 	return ragel.CompileFlow(ragel.FlowSchema{
-		Sources:  plans.Sources(),
+		Sources:  sources,
 		Bindings: bindings,
 	})
 }

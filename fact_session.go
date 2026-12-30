@@ -51,9 +51,11 @@ func (s *FieldSession) ResetHTTP(kind ragel.FlowKind, base int, emit func(FieldR
 }
 
 // resetHTTPPtr is the internal zero-copy variant of ResetHTTP used by HTTP
-// detectors. The *FieldResult pointer is reused across callbacks.
+// detectors. It keeps the exact dictionary and fragment evidence but
+// does not request Item.Value or object assignment depth. The result is
+// borrowed for the duration of the callback.
 func (s *FieldSession) resetHTTPPtr(kind ragel.FlowKind, base int, emit func(*FieldResult)) error {
-	return s.session.bindPtr(compiledFullHTTPPlan, kind, base, emit)
+	return s.session.bindPtr(compiledDetectorPlan, kind, base, emit)
 }
 
 func (s *fieldSession) bindPtr(resolve func() (*ragel.FlowPlan, error), kind ragel.FlowKind, base int, observePtr func(*FieldResult)) error {
