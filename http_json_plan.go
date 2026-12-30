@@ -30,6 +30,7 @@ func compileJSONBody(format jsonFormat, strict, boundaries, marks bool) *ragel.J
 		}
 	}
 	if strict {
+		s.KeySpelling = vecplan.NameSpelling()
 		s.Limits.Depth = screenJSONDepth
 		s.CheckDelimiters = true
 		s.TextMarks = marks
@@ -208,21 +209,44 @@ func (c *jsonWireCursor) CloseMismatch() jsonFieldObservation {
 	return c.field.finish(c.JSONCursor.CloseMismatch())
 }
 
-// The public slot uses the raw name, even when a different derived
-// spelling provided the expression evidence. Do not propagate a key
-// into the next object when the grammar resets its label.
-func (b *httpParamBatch) addJSONValue(name, value string, raw []byte, key ragel.SpellingFacts, cursor *jsonWireCursor, deferred bool) {
-	prev := b.current.keyFacts
-	if key.Present {
-		b.current.keyFacts = committedKey(len(name), key.Classes, key.Forms, key.Hash)
+// Keep the physical span with the spelling. A nested object can
+// temporarily hide an array label, including a label on an outer array.
+type jsonKeyReceipt struct {
+	span  ragel.JSONSpan
+	facts httpKeyFacts
+	forms uint64
+}
+
+func (r jsonKeyReceipt) at(s ragel.JSONSpan) jsonKeyReceipt {
+	if r.span == s {
+		return r
 	}
+	return jsonKeyReceipt{}
+}
+
+func (b *httpParamBatch) commitJSONKey(f ragel.SpellingFacts, start int, name []byte, base []byte, request string) jsonKeyReceipt {
+	if len(name) == 0 || !f.Present {
+		return jsonKeyReceipt{}
+	}
+	key := committedKey(len(name), f.Classes, f.Forms, f.Hash)
+	if b.regions != nil && b.regions.business != nil && len(b.regions.business.aliases) > 0 {
+		b.regions.business.bindAlias(&key, LocBody, reqSliceString(base, request, name))
+	}
+	return jsonKeyReceipt{span: ragel.JSONSpan{Start: start, End: start + len(name)}, facts: key, forms: f.Forms}
+}
+
+// The public slot uses the raw label even when a different derived
+// spelling provided the expression evidence.
+func (b *httpParamBatch) addJSONValue(name, value string, raw []byte, key jsonKeyReceipt, cursor *jsonWireCursor, deferred bool) {
+	prev := b.current.keyFacts
+	b.current.keyFacts = key.facts
 	if deferred {
 		b.addWholeOverflow(LocBody, name, value, raw)
 	} else {
 		b.addWholeValue(LocBody, name, value, raw)
 	}
 	if b.regions == nil {
-		b.commitHints(vecplan.TokenEvidence(key, cursor.TokenSpelling(), len(value)), deferred)
+		b.commitHints(vecplan.TokenEvidence(ragel.SpellingFacts{Forms: key.forms, Present: key.facts.binding != 0}, cursor.TokenSpelling(), len(value)), deferred)
 	}
 	b.current.keyFacts = prev
 }

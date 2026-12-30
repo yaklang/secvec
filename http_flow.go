@@ -2442,7 +2442,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	var entries, policy bool
 	var last byte
 	var lastKeyBytes []byte
-	var lastKeyToken ragel.SpellingFacts
+	var lastKeyToken jsonKeyReceipt
 	var lastKeyStr string
 	hasLastKeyStr := false
 	added := 0
@@ -2513,7 +2513,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		if event.RecordBreak || strict && (event.Kind == ragel.JSONOpen && c == '[' && depth < screenJSONDepth ||
 			event.Kind == ragel.JSONComma && event.Array) {
 			lastKeyBytes = b[event.Name.Start:event.Name.End]
-			lastKeyToken = ragel.SpellingFacts{}
+			lastKeyToken = lastKeyToken.at(event.Name)
+			if event.Array && depth > 0 && depth <= len(stack) && event.Member.Start == 0 {
+				lastKeyToken = stack[depth-1].arrayName.at(event.Name)
+			}
 			hasLastKeyStr = false
 		}
 		switch event.Kind {
@@ -2564,11 +2567,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					}
 				}
 				*scope = jsonScope{delimiter: c, offset: i, typeStart: len(pb.jsonTypes)}
+				if strict && c == '[' {
+					scope.arrayName = lastKeyToken.at(event.Name)
+				}
 				if pb.views != nil {
 					if chat.active && depth > 0 && depth < 5 {
 						chat.enter(scope, &stack[depth-1], depth, pendingKey, len(pb.slots))
 					}
-					if strict && pb.regions.business != nil && c == '{' && string(pendingKey) == "variables" {
+					if strict && pb.regions.business != nil && c == '{' && lastKeyToken.at(event.Member).facts.business.Variables() {
 						if v := pb.regions.business; v.n > 0 && !v.limited {
 							scope.binding = uint8(v.n)
 							set := &v.sets[v.n-1]
@@ -2688,6 +2694,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 			}
 			if event.Kind == ragel.JSONKey {
+				lastKeyToken = pb.commitJSONKey(cursor.TokenSpelling(), start, strBytes, reqBase, reqStr)
 				var view ragel.JSONKeyView
 				var decoded []byte
 				if f.Escaped {
@@ -2735,7 +2742,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						chat.key(&stack[depth-1], depth, strBytes, pb.regions)
 					}
 					if pb.regions.business != nil && depth > 0 && depth <= len(stack) {
-						pb.regions.business.key(&stack[depth-1], strBytes, &pb.current)
+						pb.regions.business.key(&stack[depth-1], lastKeyToken.facts, &pb.current)
 					}
 					if depth > 0 && depth <= len(stack) && len(strBytes) > 0 && strBytes[0] == '@' {
 						stack[depth-1].metadataKey(strBytes)
@@ -2743,10 +2750,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 
 				lastKeyBytes = strBytes
-				lastKeyToken = cursor.TokenSpelling()
-				if len(strBytes) == 0 {
-					lastKeyToken = ragel.SpellingFacts{}
-				}
 				hasLastKeyStr = false
 				keyForCheck := strBytes
 				var unescKey, canonicalKey []byte
@@ -2795,7 +2798,12 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					if len(unescKey) > 0 {
 						kName = pb.fieldString(unescKey)
 					}
+					saved := pb.current.keyFacts
+					if len(unescKey) == 0 {
+						pb.current.keyFacts = lastKeyToken.facts
+					}
 					pb.addIdentifier(LocBody, kName)
+					pb.current.keyFacts = saved
 					added++
 				} else if suspicious {
 					if added >= limit && len(keyForCheck) > httpOverflowBytes {
@@ -2818,6 +2826,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 							continue
 						}
 					}
+					saved := pb.current.keyFacts
+					if len(unescKey) == 0 {
+						pb.current.keyFacts = lastKeyToken.facts
+					}
 					keyExpr := pb.jsonKeyExpression(keyStr)
 					if added < limit {
 						pb.current.component = httpNameOnly
@@ -2832,6 +2844,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 							pb.addWholeOverflow(LocBody, keyStr, keyExpr, raw)
 						}
 					}
+					pb.current.keyFacts = saved
 				}
 			} else {
 				if strict {

@@ -134,6 +134,7 @@ const (
 // or including a leaf value in the route sketch. Use the object offset only
 // for within-request grouping so array items do not look like duplicate keys.
 type jsonScope struct {
+	arrayName  jsonKeyReceipt
 	typeStart  int
 	linkedKeys uint8
 	schema     bool
@@ -167,15 +168,19 @@ type httpVariableIndex struct {
 // classified at profile construction and never replaces physical identity.
 func (b *httpParamBatch) admitName(meta *httpFieldMeta, loc ParamLocation, name string) {
 	meta.admitKey(name)
-	if b.regions == nil || b.regions.business == nil || len(name) > 128 {
+	if b.regions != nil && b.regions.business != nil {
+		b.regions.business.bindAlias(&meta.keyFacts, loc, name)
+	}
+}
+
+func (v *httpVariableIndex) bindAlias(k *httpKeyFacts, loc ParamLocation, name string) {
+	if k.aliasChecked || len(v.aliases) == 0 || len(name) > 128 {
 		return
 	}
-	if aliases := b.regions.business.aliases; len(aliases) > 0 {
-		if a, ok := aliases[businessAliasKey{loc, name}]; ok {
-			k := &meta.keyFacts
-			k.business = k.business.WithRelation(a.business)
-			k.businessRole = a.role
-		}
+	k.aliasChecked = true
+	if a, ok := v.aliases[businessAliasKey{loc, name}]; ok {
+		k.business = k.business.WithRelation(a.business)
+		k.businessRole = a.role
 	}
 }
 
@@ -185,7 +190,7 @@ type httpVariableSet struct {
 	members              uint8
 }
 
-func (v *httpVariableIndex) key(scope *jsonScope, name []byte, current *httpFieldMeta) {
+func (v *httpVariableIndex) key(scope *jsonScope, key httpKeyFacts, current *httpFieldMeta) {
 	if scope.binding != 0 {
 		s := &v.sets[scope.binding-1]
 		if s.members < 255 {
@@ -195,29 +200,17 @@ func (v *httpVariableIndex) key(scope *jsonScope, name []byte, current *httpFiel
 	// A later null or empty object can shadow an earlier binding
 	// without emitting a value slot. Check each object independently.
 	var bit uint8
-	if len(v.aliases) != 0 && len(name) <= 128 {
-		if alias, ok := v.aliases[businessAliasKey{LocBody, string(name)}]; ok {
-			switch alias.business.Index() {
-			case 14:
-				bit = 1
-			case 15:
-				bit = 2
-			}
-		}
-	}
-	if bit == 0 {
-		switch {
-		case httpEqualFold(name, "query"):
-			bit = 1
-		case httpEqualFold(name, "operationName"), httpEqualFold(name, "operation_name"):
-			bit = 2
-		}
+	switch key.business.Index() {
+	case 14:
+		bit = 1
+	case 15:
+		bit = 2
 	}
 	if scope.operations&bit != 0 {
 		v.duplicate = true
 	}
 	scope.operations |= bit
-	if string(name) != "variables" {
+	if !key.business.Variables() {
 		return
 	}
 	if v.n == len(v.sets) {

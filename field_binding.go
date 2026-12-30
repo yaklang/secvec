@@ -26,6 +26,7 @@ type httpKeyFacts struct {
 	binding      bindingRole
 	uses         keyUses
 	role         HTTPParamRole
+	aliasChecked bool
 	roles        vecplan.KeyRoles
 	business     vecplan.BusinessName
 	businessRole HTTPParamRole
