@@ -73,7 +73,7 @@ func (a *sourceAudit) inspect(t *testing.T, pkg, file string, src any) []string 
 				p = aliases[ident.Name]
 			}
 			switch {
-			case v.Sel.Name == "RescanViews":
+			case v.Sel.Name == "RescanViews", v.Sel.Name == "BeginOutput", v.Sel.Name == "ActivateOutput", v.Sel.Name == "BeginNormalized":
 				if a.rescans == nil {
 					a.rescans = map[string]int{}
 				}
@@ -114,6 +114,10 @@ func TestFeatureBoundaryRejectsReentry(t *testing.T) {
 		{"", "package probe\nfunc (x *HTTPRegionWorkspace) consume(){}", 1, 0},
 		{"", "package probe\nfunc field(){ _=out.RescanViews() }", 0, 1},
 		{"", "package probe\nfunc field(){ _=out.Facts() }", 0, 0},
+		{"", "package probe\nfunc field(){ _=rule.BeginOutput }", 0, 1},
+		{"", "package probe\nfunc field(){ _=x.ActivateOutput(out) }", 0, 1},
+		{"/internal/adapter", "package probe\nfunc field(){ _=x.BeginNormalized(raw,scratch) }", 0, 1},
+		{"", "package probe\nfunc field(){ _=grammar.SymbolActivation(out.Facts()) }", 0, 0},
 	}
 	for i, c := range cases {
 		var a sourceAudit

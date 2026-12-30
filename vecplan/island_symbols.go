@@ -105,6 +105,27 @@ func DeclareIslandViews(b *ragel.Builder, grammar *ragel.ActivationPlan, plain, 
 	if err := b.ObserveActivation(grammar, plain|form|quoted); err != nil {
 		return err
 	}
+	// The ASCII view contract excludes high bytes in both tracks.
+	// A backslash requires the symbolic path except for quoted records.
+	for _, role := range []struct {
+		mask         uint64
+		norm, quoted bool
+	}{
+		{plain &^ (form | quoted), false, false}, {form &^ quoted, true, false}, {quoted, true, true},
+	} {
+		if role.mask == 0 {
+			continue
+		}
+		d := ragel.ActivationDemand{WithoutNormalized: !role.norm, RawUntilPercent: true,
+			RawUntil: [4]uint64{0, 1 << ('\\' - 64), ^uint64(0), ^uint64(0)}}
+		d.NormalizedUntil = d.RawUntil
+		if role.quoted {
+			d.NormalizedUntil[1] = 0
+		}
+		if err := b.RestrictActivation(grammar, role.mask, d); err != nil {
+			return err
+		}
+	}
 	for i, roles := range [...]uint64{plain, form, quoted} {
 		if roles != 0 {
 			if err := b.ObserveActivationSymbols(grammar, islandSymbols[i], roles); err != nil {
