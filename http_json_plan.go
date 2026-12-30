@@ -237,7 +237,7 @@ func (b *httpParamBatch) commitJSONKey(f ragel.SpellingFacts, start int, name []
 
 // The public slot uses the raw label even when a different derived
 // spelling provided the expression evidence.
-func (b *httpParamBatch) addJSONValue(name, value string, raw []byte, key jsonKeyReceipt, cursor *jsonWireCursor, deferred bool) {
+func (b *httpParamBatch) addJSONValue(start int, name, value string, raw []byte, key jsonKeyReceipt, cursor *jsonWireCursor, deferred bool) {
 	prev := b.current.keyFacts
 	b.current.keyFacts = key.facts
 	if deferred {
@@ -246,6 +246,7 @@ func (b *httpParamBatch) addJSONValue(name, value string, raw []byte, key jsonKe
 		b.addWholeValue(LocBody, name, value, raw)
 	}
 	if b.regions == nil {
+		b.commitJSONValue(start, len(raw), deferred)
 		b.commitHints(vecplan.TokenEvidence(ragel.SpellingFacts{Forms: key.forms, Present: key.facts.binding != 0}, cursor.TokenSpelling(), len(value)), deferred)
 	}
 	b.current.keyFacts = prev

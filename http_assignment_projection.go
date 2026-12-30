@@ -18,6 +18,7 @@ type pendingColumn struct {
 
 type assignmentPool struct {
 	list             ragel.ListColumn
+	tokens           *ragel.TokenColumn
 	delayed          []pendingColumn
 	joined, values   *payloadFold
 	column           *ragel.FormJoin

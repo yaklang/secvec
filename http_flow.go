@@ -2432,6 +2432,13 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	cursor.UseBatchBuf(&pb.jsonBatchBuf)
 	plan := jsonBodyPlan(pb.regions, records)
 	plan.ReadInto(b, outer.parent, cursor)
+	if pb.regions == nil {
+		if err := pb.subscribeJSONValues(cursor, len(b)); err != nil {
+			pb.stats.mark(HTTPFieldDecodeLimit)
+			pb.pool.unavailable = true
+			return 0, 0
+		}
+	}
 	cursor.ProbeContainers = strict
 	extensions := records & (jsonSingleQuotes | jsonBareKeys)
 	records &^= extensions
@@ -2881,7 +2888,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						pb.current.observed = grammar.observed
 					}
 					slot := len(pb.slots)
-					pb.addJSONValue(k, reqSliceString(reqBase, reqStr, strBytes), strBytes, lastKeyToken, cursor, false)
+					pb.addJSONValue(start, k, reqSliceString(reqBase, reqStr, strBytes), strBytes, lastKeyToken, cursor, false)
 					if bindScalars && quotedToken && event.Scope >= 0 && !event.Array && len(pb.slots) == slot+1 {
 						bindings.scalar(event.Scope, &grammar, strBytes, true, slot)
 					}
@@ -2918,8 +2925,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						added += gqlAdded
 						count += gqlAdded
 					}
-				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(strBytes), strBytes) {
-					pb.addJSONValue(resolveLastKey("json_item"), reqSliceString(reqBase, reqStr, strBytes), strBytes, lastKeyToken, cursor, true)
+				} else if pb.reserveJSONValue(len(lastKeyBytes) + len(strBytes)) {
+					pb.addJSONValue(start, resolveLastKey("json_item"), reqSliceString(reqBase, reqStr, strBytes), strBytes, lastKeyToken, cursor, true)
 				}
 			}
 		case ragel.JSONScalarValue:
@@ -2963,7 +2970,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						}
 					}
 					slot := len(pb.slots)
-					pb.addJSONValue(resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes, lastKeyToken, cursor, false)
+					pb.addJSONValue(start, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes, lastKeyToken, cursor, false)
 					if bindScalars && event.Scope >= 0 && !event.Array && len(pb.slots) == slot+1 {
 						bindings.scalar(event.Scope, &grammar, litBytes, false, slot)
 					}
@@ -2976,8 +2983,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					}
 					pb.current.businessScalar = 0
 					added++
-				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(litBytes), litBytes) {
-					pb.addJSONValue(resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes, lastKeyToken, cursor, true)
+				} else if pb.reserveJSONValue(len(lastKeyBytes) + len(litBytes)) {
+					pb.addJSONValue(start, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes, lastKeyToken, cursor, true)
 				}
 			}
 
