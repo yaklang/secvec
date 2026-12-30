@@ -104,7 +104,7 @@ func (w *HTTPRegionWorkspace) acceptProjection(i int, c *projector.Field) {
 	} else {
 		out := ragel.RegionOutput{}
 		if slot := w.commitProjectedOutput(i, &v, out, nil, win, nil, false, false, maxParamSlotAttack(&v)); slot >= 0 {
-			if w.budget.valueDetails != nil {
+			if w.values.active && !w.values.filtering && w.budget.valueDetails != nil {
 				f := b.slots[i]
 				w.values.commit(slot, i, &v, f.loc, m, len(f.value), m.rawWidth != len(f.value), &w.values.submitted[m.projectionID-1])
 			} else {
@@ -150,4 +150,29 @@ func (w *HTTPRegionWorkspace) textPeerRanks(i int, c *projector.Field) bool {
 		w.rankUntil = max(end, w.rankUntil)
 	}
 	return rank
+}
+
+// A run occupies the same physical slots as a borrowed scan, but every
+// occurrence retains its own prefix, value facts, identity, rank and score.
+// Only complete blocks may be claimed ahead of later scalar callbacks.
+func (w *HTTPRegionWorkspace) extendCommittedRun(head, i, limit int) int {
+	fields := w.views.fields
+	b := &w.frame.batch
+	stop := i + 1
+	for stop < len(fields) && stop-head <= 255 {
+		m := &fields[stop]
+		if !m.repeatsProjection || m.projectionID == 0 || !w.sameValueMode(head, stop) || !w.canCommitProjection(stop, &b.committed[m.projectionID-1], limit) {
+			break
+		}
+		stop++
+	}
+	extra := stop - i - 1
+	if stop != len(fields) {
+		extra -= extra % httpScanLanes
+	}
+	for j := i + 1; j <= i+extra; j++ {
+		fields[j].committedProjection = true
+	}
+	fields[head].extraCopies = uint8(extra)
+	return extra
 }

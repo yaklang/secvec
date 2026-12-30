@@ -9,6 +9,8 @@ import (
 	"sync"
 )
 
+var rankedRunPlans = sync.OnceValues(func() ([2]*ragel.TerminalActionPlan, error) { return plans.ValueTerminals(nil) })
+
 var rankedValuePlans = sync.OnceValues(func() ([2]*ragel.TerminalActionPlan, error) {
 	var r [2]*ragel.TerminalActionPlan
 	prog, _ := declaredPayload()
@@ -20,7 +22,11 @@ var rankedValuePlans = sync.OnceValues(func() ([2]*ragel.TerminalActionPlan, err
 })
 
 func (s *httpValueScratch) bindTerminal(idx int) (*ragel.TerminalActionPlan, *ragel.TerminalActions, error) {
-	p, err := rankedValuePlans()
+	binding := rankedRunPlans
+	if s.active && !s.filtering {
+		binding = rankedValuePlans
+	}
+	p, err := binding()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -45,14 +51,18 @@ func (s *httpValueScratch) subscribeList(p *ragel.ListProjection) error {
 	return p.SubscribeTerminal(plan, reader)
 }
 
-func (s *httpValueScratch) measureValue(id, start, end int) bool {
+func (s *httpValueScratch) measureValue(id, ordinal, start, end int) (ok, same bool) {
+	valid, link := s.reader.Claim(ordinal, start, end)
+	if !valid || !s.active || s.filtering {
+		return valid, link
+	}
 	a, ok := s.reader.Output(start, end)
 	if !ok || a.Status() != 0 {
-		return false
+		return false, false
 	}
 	stats := a.Statistics()
 	if stats.BytesTotal != end-start || end <= start {
-		return false
+		return false, false
 	}
 	var m valueMeasures
 	m.raw(&stats)
@@ -63,5 +73,5 @@ func (s *httpValueScratch) measureValue(id, start, end int) bool {
 		s.submitted = append(s.submitted, valueMeasures{})
 	}
 	s.submitted[id] = m
-	return true
+	return true, link
 }

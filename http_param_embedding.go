@@ -222,7 +222,7 @@ const (
 
 type httpFieldMeta struct {
 	assignment                                     int // one-based trained spelling for the parameter model
-	committedProjection                            bool
+	committedProjection, repeatsProjection         bool
 	cookieRoleFlags                                uint32 // unmodified, wider role proof pending role selection
 	projectionID                                   int    // one-based, detached field in this message
 	headerRef                                      uint32

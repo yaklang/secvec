@@ -12,7 +12,7 @@ import (
 type rankedValueDetails interface {
 	subscribeForm(*ragel.FormProjection) error
 	subscribeList(*ragel.ListProjection) error
-	measureValue(id, start, end int) bool
+	measureValue(id, ordinal, start, end int) (ok, same bool)
 }
 
 // The value must own exactly this physical slot. A pair, a dropped value,
@@ -63,9 +63,13 @@ func (b *httpParamBatch) saveField(i, start int, f *ragel.FieldFacts) {
 		}
 		return
 	}
-	if d := b.regions.valueDetails; d != nil && !d.measureValue(len(b.committed), p.Start, p.End) {
-		b.stats.mark(HTTPFieldDecodeLimit)
-		return
+	if d := b.regions.valueDetails; d != nil {
+		ok, same := d.measureValue(len(b.committed), i, p.Start, p.End)
+		if !ok {
+			b.stats.mark(HTTPFieldDecodeLimit)
+			return
+		}
+		b.views.fields[i].repeatsProjection = same
 	}
 	b.committed = append(b.committed, p)
 	b.views.fields[i].projectionID = len(b.committed)

@@ -8,9 +8,9 @@ import "github.com/yaklang/minirehs/ragel"
 func ValueTerminals(actions *ragel.FlowActionPlan) ([2]*ragel.TerminalActionPlan, error) {
 	var p [2]*ragel.TerminalActionPlan
 	var err error
-	p[0], err = ragel.CompileTerminalActions(actions, map[byte]byte{'+': ' '})
+	p[0], err = ragel.CompileTerminalRuns(actions, 64, map[byte]byte{'+': ' '})
 	if err == nil {
-		p[1], err = ragel.CompileTerminalActions(actions, nil)
+		p[1], err = ragel.CompileTerminalRuns(actions, 64, nil)
 	}
 	return p, err
 }

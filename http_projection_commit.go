@@ -11,7 +11,16 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 	w.batchStart = i + 1
 	w.resetPostC99Cache(i)
 	if m := &w.views.fields[i]; m.committedProjection {
-		w.acceptProjection(i, &w.frame.batch.committed[m.projectionID-1])
+		end := i + 1 + int(m.copies) + int(m.extraCopies)
+		for j := i; j < end; j++ {
+			if j != i {
+				w.resetPostC99Cache(j)
+			}
+			w.batchStart = j + 1
+			field := &w.views.fields[j]
+			w.acceptProjection(j, &w.frame.batch.committed[field.projectionID-1])
+		}
+		m.copies, m.extraCopies = 0, 0
 		return
 	}
 	var v PVec2x

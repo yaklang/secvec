@@ -364,7 +364,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	b := &w.frame.batch
 	b.regions, b.views = &w.budget, &w.views
-	if w.values.active && !w.values.filtering {
+	if w.collectGlobal || w.values.active && !w.values.filtering {
 		w.values.submitted = w.values.submitted[:0]
 		w.budget.valueDetails = &w.values
 	}
@@ -1433,6 +1433,17 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			if fm.committedProjection {
 				prior = nil
 				queued++
+				if reuse && fm.repeatsProjection && w.views.fields[first].committedProjection && w.shareLaneFloor(first, i, batchFloor) {
+					preBatchedFields++
+					if queued%httpScanLanes == 0 {
+						extra := w.extendCommittedRun(first, i, dl)
+						preBatchedFields += extra
+						i += extra
+						batchFloor = i + 1
+					}
+					continue
+				}
+				first = i
 				ok, e := w.scanner.PushCommitted(i)
 				if e != nil {
 					return e
