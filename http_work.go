@@ -22,9 +22,10 @@ type framedWork struct {
 	loc                 ParamLocation
 }
 type workField struct {
-	path string
-	view ragel.WorkView
-	loc  ParamLocation
+	path              string
+	framed, committed bool
+	view              ragel.WorkView
+	loc               ParamLocation
 }
 
 func (m *HTTPWork) begin(n int) {
@@ -48,6 +49,9 @@ func (m *HTTPWork) close() {
 			label = "field-remaining"
 		}
 		m.add(label, f.loc, f.view.End-f.view.Start)
+		if f.framed && !f.committed {
+			m.add("value-unresolved", f.loc, f.view.End-f.view.Start)
+		}
 	}
 	m.ledger.Close()
 	m.Reads = m.ledger.Total
@@ -148,6 +152,7 @@ func (m *HTTPWork) fieldsOf(b *httpParamBatch, raw []byte) {
 			m.ledger.Unknown(span.width)
 			continue
 		}
+		m.fields[span.index].framed = true
 		m.ledger.Visit(f.view, ragel.WorkOperation{Kind: 256}, 0, span.width)
 	}
 	if b.stats.OmittedFields > 0 {
@@ -206,6 +211,40 @@ func (m *HTTPWork) path(i int, name string) {
 			return
 		}
 		m.fields[i].path = name
+	}
+}
+
+// destination runs at the final commit, after any sharing or peer
+// promotion. A bound projection alone says nothing about its destination.
+// value-* measures physical, verified value fields. ticket-* measures
+// those delivered by the direct protocol projection, once per occurrence.
+func (m *HTTPWork) destination(i int, ranked bool) {
+	f, ok := m.index(i)
+	if !ok {
+		return
+	}
+	n := f.view.End - f.view.Start
+	if f.committed {
+		m.add("repeat-commit", f.loc, n)
+		return
+	}
+	m.fields[i].committed = true
+	if ranked {
+		m.add("commit-ranked", f.loc, n)
+		if f.framed {
+			m.add("value-ranked", f.loc, n)
+		}
+		if f.path == "field-ticket" {
+			m.add("ticket-ranked", f.loc, n)
+		}
+	} else {
+		m.add("commit-sparse", f.loc, n)
+		if f.framed {
+			m.add("value-sparse", f.loc, n)
+		}
+		if f.path == "field-ticket" {
+			m.add("ticket-sparse", f.loc, n)
+		}
 	}
 }
 

@@ -70,9 +70,7 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 
 func (w *HTTPRegionWorkspace) commitProjectedOutput(index int, v *PVec2x, out ragel.RegionOutput, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal, neutral bool, risk float32) int {
 	if ragel.WorkEnabled && w.work != nil {
-		if f, ok := w.work.index(index); ok {
-			w.work.add("commit-ranked", f.loc, f.view.End-f.view.Start)
-		}
+		w.work.destination(index, true)
 	}
 	retained := -1
 	f := w.frame.batch.slots[index]

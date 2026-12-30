@@ -551,9 +551,7 @@ func (w *HTTPRegionWorkspace) bindScalarProjection(index, width int, shape uint8
 
 func (w *HTTPRegionWorkspace) commitZeroSignalValue(index, rawLen int, shape uint8, fit float32, out *ragel.RegionOutput, st *ragel.StreamStats, detail *sparseProjection) {
 	if ragel.WorkEnabled && w.work != nil {
-		if f, ok := w.work.index(index); ok {
-			w.work.add("commit-sparse", f.loc, f.view.End-f.view.Start)
-		}
+		w.work.destination(index, false)
 	}
 	f := &w.frame.batch.slots[index]
 	loc, name := f.loc, f.name
