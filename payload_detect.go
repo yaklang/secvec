@@ -95,6 +95,7 @@ type PayloadStructure struct {
 }
 
 type payloadStructureObserver struct {
+	facts           func(int, int, StructureFacts)
 	options         ragel.SyntaxOptions
 	visit           func(PayloadStructure)
 	rank            *PayloadRankSelection
@@ -157,6 +158,13 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		}
 	}()
 	if structure != nil {
+		if structure.facts != nil {
+			b := s.ws.structureBuffers()
+			if b.retained == nil {
+				b.retained = new(coordinateFacts)
+			}
+			s.retain = b.retained
+		}
 		var err error
 		if structure.whole != nil {
 			o := s.info.observed.rankOptions(structure.options, len(raw))
@@ -179,11 +187,11 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	for s.next() {
 		if structure != nil && structure.whole != nil {
 			var columns ragel.Interpretations
-			s.ws.sc.ReadInterpretations(&columns, false)
+			s.actions.ReadInterpretations(&columns, false)
 			structure.whole.observe(&columns, &s.vector, s.ws.structureBuffers().inputs())
 		} else if structure != nil && structure.interpretations != nil {
 			var columns ragel.Interpretations
-			s.ws.sc.ReadInterpretations(&columns, false)
+			s.actions.ReadInterpretations(&columns, false)
 			visitInterpretations(s.ws.structureBuffers().viewStorage(), &columns, structure.options.Field, false, func(v Interpretation, grams *ragel.FieldGrams) {
 				structure.interpretations(PayloadInterpretation{
 					Offset: s.offset - len(s.bytes), Length: len(s.bytes),
@@ -191,14 +199,20 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 				}, grams)
 			})
 		} else if structure != nil {
-			v := PayloadStructure{Offset: s.offset - len(s.bytes), Length: len(s.bytes), Lexical: s.vector}
-			var facts ragel.SyntaxFacts
-			s.ws.sc.ReadSyntax(&facts)
-			s.ws.structureBuffers().input.projectTracks(&facts, &v.Structure, false)
-			if structure.rank != nil {
-				structure.rank.Observe(doc.segments, &v)
+			off, n := s.offset-len(s.bytes), len(s.bytes)
+			f := StructureFacts{lexical: s.retain}
+			s.actions.ReadSyntax(&f.syntax)
+			if structure.facts != nil {
+				s.actions.ReadInterpretations(&f.readings, false)
+				structure.facts(off, n, f)
 			} else {
-				structure.visit(v)
+				v := PayloadStructure{Offset: off, Length: n, Lexical: s.vector}
+				f.projectWith(&s.ws.structureBuffers().input, &v.Structure)
+				if structure.rank != nil {
+					structure.rank.Observe(doc.segments, &v)
+				} else {
+					structure.visit(v)
+				}
 			}
 		}
 		if visit != nil {
@@ -279,6 +293,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 // Training and inference use the very same dissection, context and
 // morphology. Each call to next invalidates the previous observation.
 type payloadStream struct {
+	retain          *coordinateFacts
 	ordered         bool
 	actions         ragel.FlowActions
 	engine          *payloadRulesEngine
@@ -453,7 +468,7 @@ func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFl
 		return
 	}
 	var c detectionColumn
-	primitives := c.project(p, s.actions, segmentPolicy{sp: part, whole: whole, profile: SensitivityBalanced, unclosed: s.info.unclosedQ, imbalance: s.info.bracketImb, outer: ws.docOuterJSON}, initial, ws.mathFoldCount, ws.keepTypeEvidence)
+	primitives := c.project(p, s.actions, segmentPolicy{retain: s.retain, sp: part, whole: whole, profile: SensitivityBalanced, unclosed: s.info.unclosedQ, imbalance: s.info.bracketImb, outer: ws.docOuterJSON}, initial, ws.mathFoldCount, ws.keepTypeEvidence)
 	if c.missing != 0 {
 		s.err = errors.New("secvec: uncommitted evidence")
 		return
@@ -461,9 +476,7 @@ func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFl
 	ws.witness, ws.operators, ws.cv = c.witness, c.operators, c.canonical
 	s.sum, s.vector = c.summary, c.vector
 	if ws.mathFoldCount > 0 {
-		if split := clamp01(float64(ws.mathFoldCount) / 3.0); split > s.vector[DimEvasionUnicodeSplit] {
-			s.vector[DimEvasionUnicodeSplit] = split
-		}
+		applySegmentFolds(&s.vector, ws.mathFoldCount)
 		if s.sum.needleRelFrom >= 0 && s.sum.needleRelTo > s.sum.needleRelFrom &&
 			int(s.sum.needleRelTo) < len(ws.mathFoldOff) {
 			s.sum.needleRelFrom = ws.mathFoldOff[s.sum.needleRelFrom]
@@ -477,6 +490,14 @@ func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFl
 	}
 	s.islandGate.clause = s.islandGate.clause || s.islandGate.numeric && (s.vector[DimPrimSQLDML] > 0 || s.vector[Dim2xSubSQLiUnionStack] > 0)
 	finalizeSingleSegmentGenre(&s.vector, &s.sum, SensitivityBalanced)
+}
+
+func applySegmentFolds(v *PVec2x, folds int) {
+	if folds > 0 {
+		if split := clamp01(float64(folds) / 3.0); split > v[DimEvasionUnicodeSplit] {
+			v[DimEvasionUnicodeSplit] = split
+		}
+	}
 }
 
 func segmentDecision(e *payloadRulesEngine, sum *segmentSummary, sp SegmentSpan, index int, p *Prediction) PayloadDetection {

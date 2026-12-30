@@ -57,6 +57,9 @@ type HTTPStructureOptions struct {
 	// each observed field. It enables FieldProfile. The index, timing
 	// and coordinate system are the same as for Visit.
 	VisitInterpretation func(index int, view Interpretation)
+	// VisitFacts borrows the committed grammar, interpretations and field
+	// role. It never enables additional transforms. Capture to retain them.
+	VisitFacts func(index int, facts StructureFacts)
 	// CookiePercent extends percent observation to simple cookie
 	// values outside the existing argument plans. Both keep '+' literal.
 	// The wire cookie remains authoritative unless the application's
@@ -443,26 +446,18 @@ func (w *HTTPRegionWorkspace) observeStructure(i int) {
 	}
 	p := h.current
 	f, m := &w.frame.batch.slots[i], &w.views.fields[i]
-	h.buffers.input.projectTracks(&h.facts, p, f.loc == LocCookie && m.argument == 0 && h.options.CookiePercent)
-	if !h.options.Track.HTMLAttributes {
-		// Mandatory attribute bindings are private to the detector.
-		p.HTMLAttributes = HTMLAttributeProjection{}
+	facts := StructureFacts{
+		syntax: h.facts, readings: h.readings,
+		domain: structureDomain{
+			index: i, location: f.loc, field: true,
+			cookieHypothesis:  f.loc == LocCookie && m.argument == 0 && h.options.CookiePercent,
+			privateAttributes: !h.options.Track.HTMLAttributes,
+			pair:              m.component == httpPair, name: m.component == httpNameOnly || m.identifier, file: m.filename,
+			container: m.container, depth: m.depth, partial: m.broken || m.conflict || m.overflow || m.truncated, formPlus: m.formPlus,
+		},
 	}
+	facts.projectWith(&h.buffers.input, p)
 	v := &p.Vector
-	v[112+locationIndex(f.loc)] = 1
-	v[117] = contentBit(m.component == httpNameOnly || m.identifier)
-	v[118] = contentBit(m.component == httpPair)
-	v[119] = contentBit(m.filename)
-	if f.loc == LocBody {
-		v[120] = contentBit(m.container == httpForm)
-		v[121] = contentBit(m.container == httpJSON)
-		v[122] = contentBit(m.container == httpMultipart)
-		v[123] = contentBit(m.container == httpRPC)
-		v[124] = contentBit(m.container == httpOpaque)
-	}
-	v[125] = structureRatio(float32(m.depth), float32(m.depth+2))
-	v[126] = contentBit(m.broken || m.conflict || m.overflow || m.truncated)
-	v[127] = contentBit(m.formPlus)
 	for j, x := range v {
 		h.global[j] = max(h.global[j], x)
 	}
@@ -486,6 +481,9 @@ func (w *HTTPRegionWorkspace) observeStructure(i int) {
 	}
 	if h.facts.Shared {
 		a.SharedFields++
+	}
+	if emit := h.options.VisitFacts; emit != nil {
+		emit(i, facts)
 	}
 	if f := h.options.Visit; f != nil {
 		f(i, *p)

@@ -235,6 +235,7 @@ func (dst *TrackStructure) observe(t *ragel.SyntaxSummary) {
 // ordinary field, a full projection and a multiple-view ranker have
 // different demands. Only reserve space for active subscriptions.
 type structureBuffers struct {
+	retained     *coordinateFacts
 	input        structureInput
 	visitor      *ragel.InterpretationStorage
 	alternatives *interpretationInputs

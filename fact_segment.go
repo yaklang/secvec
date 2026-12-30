@@ -45,6 +45,11 @@ func (c *detectionColumn) project(p *payloadActions, a ragel.FlowActions, d segm
 	if !w.rawOK && st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(&st, n) && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, act, ragel.TrackDecoded, &p.flags, a, w) {
 		c.missing |= projector.NeedNormalized
 	}
+	if d.retain != nil {
+		d.retain.capture(&q, &pi, &c.summary, p.numbers, false)
+		d.retain.witness = *w
+		d.retain.detection = true
+	}
 	if q.coordinates(&pi, &p.slots, shannonEntropyMasked(&st.Freq, &st.RawByteMask, n), &c.summary, &c.vector, nil) {
 		return false
 	}
@@ -52,5 +57,8 @@ func (c *detectionColumn) project(p *payloadActions, a ragel.FlowActions, d segm
 		q.consumeWitness(w, &c.vector, &c.summary, &st)
 	}
 	doc := q.documentScores(&pi, &c.summary, &c.vector)
+	if d.retain != nil {
+		d.retain.document = doc
+	}
 	return q.finish(&pi, &p.slots, doc, &c.summary, &c.vector, nil)
 }

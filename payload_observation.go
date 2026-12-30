@@ -18,21 +18,25 @@ type coordinateIDs struct {
 // A selected local span may have a different coordinate frame, canonical
 // context and distribution than its outer interval. Keep those facts apart.
 type coordinateFacts struct {
-	ids       *coordinateIDs
-	frame     frameInputs
-	columns   operatorColumns
-	actions   ragel.ScalarSnapshot
-	terms     documentOperands
-	stats     ragel.StreamStats
-	canonical canonicalView
-	summary   segmentSummary
-	witness   segmentWitness
-	document  documentScores
-	focus     bool
+	ids              *coordinateIDs
+	frame            frameInputs
+	columns          operatorColumns
+	actions          ragel.ScalarSnapshot
+	terms            documentOperands
+	stats            ragel.StreamStats
+	canonical        canonicalView
+	summary          segmentSummary
+	witness          segmentWitness
+	document         documentScores
+	focus            bool
+	detection        bool
+	keepTypeEvidence bool
 }
 
 func (f *coordinateFacts) capture(q *vectorFrame, in *primitiveInput, sum *segmentSummary, ids *coordinateIDs, focus bool) {
 	f.ids, f.frame, f.focus = ids, q.frameInputs, focus
+	f.detection = false
+	f.keepTypeEvidence = in.keepTypeEvidence
 	f.columns.scores, f.columns.pairs = *q.scores, *q.pairs
 	f.stats, f.canonical, f.summary = *in.stats, *in.cv, *sum
 	f.actions, f.terms = in.actions.Freeze(), in.docTerms
@@ -48,7 +52,7 @@ func (f *coordinateFacts) project() (v PVec2x, ok bool) {
 		return v, false
 	}
 	q := vectorFrame{frameInputs: f.frame, scores: &f.columns.scores, pairs: &f.columns.pairs}
-	in := primitiveInput{stats: &f.stats, cv: &f.canonical, flags: &k.flags, ids: &k.chains, regs: &k.regs, independent: &k.independent, actions: f.actions.Scalars(), docTerms: f.terms}
+	in := primitiveInput{stats: &f.stats, cv: &f.canonical, flags: &k.flags, ids: &k.chains, regs: &k.regs, independent: &k.independent, actions: f.actions.Scalars(), docTerms: f.terms, keepTypeEvidence: f.keepTypeEvidence}
 	sum := f.summary
 	h := shannonEntropyMasked(&f.stats.Freq, &f.stats.RawByteMask, q.width)
 	if !q.coordinates(&in, &k.slots, h, &sum, &v, nil) {
@@ -58,7 +62,10 @@ func (f *coordinateFacts) project() (v PVec2x, ok bool) {
 		}
 		q.finish(&in, &k.slots, f.document, &sum, &v, nil)
 	}
-	if f.focus {
+	if f.detection {
+		applySegmentFolds(&v, sum.mathFoldCount)
+	}
+	if f.focus || f.detection {
 		finalizeSingleSegmentGenre(&v, &sum, q.profile)
 	}
 	return v, true

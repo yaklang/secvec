@@ -65,7 +65,7 @@ func (w *HTTPRegionWorkspace) bindSyntax(o ragel.RegionOutput) {
 			}
 		}
 	} else if h := w.structure; h != nil {
-		if facts.ReadSyntax(&h.facts) && h.options.VisitInterpretation != nil {
+		if facts.ReadSyntax(&h.facts) && (h.options.VisitInterpretation != nil || h.options.VisitFacts != nil) {
 			facts.ReadInterpretations(&h.readings, false)
 		}
 	}
