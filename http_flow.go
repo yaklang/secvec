@@ -2284,11 +2284,6 @@ func extractProjectedBody(body, form, reqBase []byte, reqStr, contentType string
 			pb.current.container = httpEmbeddedParts
 		}
 		if cnt, ok := dissectMultipartBody2x(body, rawCT, pb, sketch, limit); ok {
-			if parts == plans.EnvelopeParts && pb.regions != nil && pb.regions.screen && containsMIMEFoldASCII(body, "content-disposition: form-data;") {
-				if mp := multipartDuplicateAuthorityProof(body); mp.family != "" {
-					pb.wireIntegrity.recordFallback(wireAlertHPP, -1)
-				}
-			}
 			return cnt, 2
 		}
 	}

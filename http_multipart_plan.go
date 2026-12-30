@@ -3,103 +3,13 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
-)
-
-const (
-	partDisposition ragel.Role = iota + 1
-	partContentType
-	partTransfer
-	partMetadata
-)
-
-const (
-	partBase64 uint16 = iota + 1
-	partQuotedPrintable
-)
-
-type partMedia uint32
-
-const (
-	partRawJSON partMedia = 1 << iota
-	partJSON
-	partJSONLines
-	partText
-	partPlain
-	partImage
-	partBinary
-	partPage
-	partNested
-	partUTF
-	partCharset
-)
-
-func (m partMedia) has(mask partMedia) bool { return m&mask != 0 }
-
-// Part dispatch uses whole-value anchors for legacy spelling checks and
-// the trimmed essence for JSON. All terms share a single MediaReader.
-var partMediaPlan = func() *ragel.MediaPlan {
-	s := ragel.MediaSpec{Syntax: plans.MediaSyntax()}
-	add := func(scope ragel.MediaScope, mode ragel.WordMatch, class partMedia, terms ...string) {
-		for _, word := range terms {
-			s.Terms = append(s.Terms, ragel.MediaTerm{ID: ragel.WordID(len(s.Terms) + 1), Text: word, Match: mode, Scope: scope, Class: ragel.Class(class)})
-		}
-	}
-	const whole, essence = ragel.MediaWhole, ragel.MediaEssence
-	const contains, prefix, exact, suffix = ragel.WordContains, ragel.WordPrefix, ragel.WordExact, ragel.WordSuffix
-	add(whole, contains, partRawJSON, "json")
-	add(essence, exact, partJSON, "application/json", "text/json", "application/csp-report")
-	add(essence, suffix, partJSON, "+json")
-	add(essence, exact, partJSONLines, "application/x-ndjson", "application/ndjson", "application/x-json-stream")
-	add(whole, prefix, partText, "text/")
-	add(whole, prefix, partPlain, "text/plain")
-	add(whole, prefix, partImage, "image/")
-	add(whole, prefix, partBinary, "application/octet-stream")
-	add(whole, exact, partPage, "application/octet-stream", "text/html")
-	add(whole, prefix, partNested, "multipart/")
-	add(whole, contains, partUTF, "utf-16", "utf-7")
-	add(whole, contains, partCharset, "charset")
-	p, err := ragel.CompileMediaPlan(s)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
-var partHeaders = func() *ragel.PropertyPlan {
-	var s plans.HeaderSchema
-	s.Add(partDisposition, 0, "content-disposition")
-	s.Add(partContentType, 0, "content-type")
-	s.Add(partTransfer, 0, "content-transfer-encoding")
-	s.Add(partMetadata, 0, "content-id", "content-length")
-	return s.Compile("", ragel.PropertyMark{Roles: []ragel.Role{partContentType}, Bytes: "<>'\"\x60${}();|\\", Mask: plans.MarkStatement})
-}()
-
-func compileMultipart(parts int) *ragel.MultipartPlan {
-	p, err := ragel.CompileMultipartPlan(ragel.MultipartSpec{
-		Headers: partHeaders, MaxBoundary: maxMultipartBoundaryBytes,
-		MaxParts: parts, MaxHeaders: 256,
-		RecoverOpening: true, RecordSeparators: true,
-		Fields: []ragel.MultipartField{
-			{Role: partDisposition, Parameters: plans.MIMEParameters()},
-			{Role: partContentType, Media: partMediaPlan},
-			{Role: partTransfer, Tokens: []string{"base64", "quoted-printable", "binary", "7bit", "8bit"}},
-		},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
-var (
-	ownedMultipartPlan  = compileMultipart(64)
-	screenMultipartPlan = compileMultipart(256)
+	"github.com/yaklang/secvec/projector"
 )
 
 type partProjection struct {
 	disp     plans.MIMEParams
 	ct, cte  []byte
-	media    partMedia
+	media    plans.PartMedia
 	transfer uint16
 	// The first marked value has inline storage. Only repeated marked
 	// headers need a bounded list, in the same order as the wire.
@@ -122,6 +32,7 @@ type partDeferred struct {
 // The second declared boundary may close first. Defer its projections,
 // never a second pass over the body, to retain primary-first slot order.
 type multipartProjection struct {
+	authority    projector.PartAuthority
 	pb           *httpParamBatch
 	body         []byte
 	sketch       httpTokenSketch
@@ -173,22 +84,22 @@ func (m *multipartProjection) header(e ragel.MultipartHeader) {
 		return
 	}
 	switch e.Role {
-	case partDisposition:
+	case plans.PartDisposition:
 		h.malformed = h.malformed || h.disposition || e.Parameters.Status != 0
 		h.disp, h.disposition = slot.params, true
 		slot.params = plans.MIMEParams{}
-	case partContentType:
+	case plans.PartContentType:
 		h.malformed = h.malformed || h.ct != nil
 		h.ct = m.value(e.Value, e.Unfolded)
-		h.media = partMedia(e.Media.Classes)
-		if e.Media.NonASCII && h.media.has(partRawJSON) {
+		h.media = plans.PartMedia(e.Media.Classes)
+		if e.Media.NonASCII && h.media.Has(plans.PartRawJSON) {
 			// Preserve the imported-record API's Unicode space semantics.
-			h.media &^= partJSON | partJSONLines
+			h.media &^= plans.PartJSON | plans.PartJSONLines
 			if ok, mode := jsonMedia(ragel.FoldUnicodeLowerBytes(h.ct)); ok {
 				if mode == jsonLines {
-					h.media |= partJSONLines
+					h.media |= plans.PartJSONLines
 				} else {
-					h.media |= partJSON
+					h.media |= plans.PartJSON
 				}
 			}
 		}
@@ -199,7 +110,7 @@ func (m *multipartProjection) header(e ragel.MultipartHeader) {
 				h.more = append(h.more, h.ct)
 			}
 		}
-	case partTransfer:
+	case plans.PartTransfer:
 		h.malformed = h.malformed || h.cte != nil
 		h.cte = m.value(e.Value, e.Unfolded)
 		h.transfer = e.Token
@@ -261,10 +172,8 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 	if params.Malformed {
 		pb.multipartIssue()
 	}
-	plan := ownedMultipartPlan
-	if pb.regions != nil && pb.regions.screen {
-		plan = screenMultipartPlan
-	}
+	screen := pb.regions != nil && pb.regions.screen
+	plan := plans.MultipartBody(screen, pb.current.container == httpMultipart)
 	if pb.multipartReader == nil {
 		pb.multipartReader = new(ragel.MultipartReader)
 	}
@@ -282,7 +191,7 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 		defer func() { *sketch = m.sketch }()
 	}
 	slotStart := len(pb.slots)
-	if err := r.Feed(body, true, ragel.MultipartSink{Admit: m.admit, Parameter: m.parameter, Header: m.header, Part: m.part}); err != nil {
+	if err := r.Feed(body, true, ragel.MultipartSink{Binding: m.authority.Observe, Admit: m.admit, Parameter: m.parameter, Header: m.header, Part: m.part}); err != nil {
 		pb.multipartIssue()
 		return m.added, m.added > 0
 	}
@@ -300,6 +209,14 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 		ok = ok || altOK
 		if altOK && pb.regions != nil && pb.regions.screen && pb.regions.members.proof.family == "" && len(pb.slots) > slotStart {
 			pb.regions.members = memberObservation{proof: scalarProof{ClassFileUpload, "dual_boundary_conflict"}, slot: slotStart}
+		}
+	}
+	if bindings, active := r.Bindings(); active && ok {
+		if bindings.Status&ragel.Overflow != 0 {
+			pb.stats.mark(HTTPFieldLimit)
+		}
+		if bindings.Marks&plans.PartFormDisposition != 0 && m.authority.Conflict {
+			pb.wireIntegrity.recordFallback(wireAlertHPP, -1)
 		}
 	}
 	return m.added, ok

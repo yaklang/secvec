@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+)
 
 // The log format permits fragments without a declared MIME boundary.
 // Its raw filename marker spans the whole body, even after the last
@@ -38,14 +41,14 @@ func multipartFieldScriptProof(raw []byte) scalarProof {
 	const candidates, headers = 12, 4
 	var table [candidates*(headers+1) + 1]ragel.RequestPart
 	var r ragel.RequestPartReader
-	if r.ResetLines(partHeaders, uploadPartExcerptSet.LiteralMask, 0, table[:]) != nil || r.Feed(raw, true) != nil {
+	if r.ResetLines(plans.PartHeaders(), uploadPartExcerptSet.LiteralMask, 0, table[:]) != nil || r.Feed(raw, true) != nil {
 		return scalarProof{}
 	}
 	lines := table[:r.Facts().Count]
 	for i := 0; i < candidates && len(lines) > 0; i++ {
 		e := lines[0]
 		lines = lines[1:]
-		if !e.Terminated || e.Role != partDisposition || e.Lo&(1<<upExcerptFnameEq) != 0 {
+		if !e.Terminated || e.Role != plans.PartDisposition || e.Lo&(1<<upExcerptFnameEq) != 0 {
 			continue
 		}
 		for j := 0; j < headers && len(lines) > 0; j++ {

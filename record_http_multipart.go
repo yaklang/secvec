@@ -5,20 +5,6 @@ import (
 	"github.com/yaklang/secvec/plans"
 )
 
-var plainPartPlan = func() *ragel.MultipartPlan {
-	p, err := ragel.CompileMultipartPlan(ragel.MultipartSpec{
-		Headers: partHeaders, MaxBoundary: maxMultipartBoundaryBytes, MaxParts: 1, MaxHeaders: 2,
-		Fields: []ragel.MultipartField{
-			{Role: partDisposition, Parameters: plans.MIMEParameters()},
-			{Role: partContentType, Tokens: []string{"text/plain"}},
-		},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
 // The MIME grammar supplies both wire positions and logical assignments.
 // This file excerpt profile accepts only the original canonical layout.
 func plainSingleTextMultipart(b, boundary []byte) bool {
@@ -26,7 +12,7 @@ func plainSingleTextMultipart(b, boundary []byte) bool {
 		return false
 	}
 	var r ragel.MultipartReader
-	if r.Reset(plainPartPlan, 0, boundary, nil) != nil {
+	if r.Reset(plans.SingleTextPart(), 0, boundary, nil) != nil {
 		return false
 	}
 	var part ragel.MultipartPart
@@ -47,11 +33,11 @@ func plainSingleTextMultipart(b, boundary []byte) bool {
 				return
 			}
 			switch e.Role {
-			case partDisposition:
+			case plans.PartDisposition:
 				if e.Parameters.Assignments == 2 {
 					disp = e.PropertyEvent
 				}
-			case partContentType:
+			case plans.PartContentType:
 				typ, plain = e.PropertyEvent, e.Token == 1
 			}
 		},

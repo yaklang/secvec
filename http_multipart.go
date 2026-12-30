@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -34,8 +35,8 @@ func (pb *httpParamBatch) partValue(name string, b []byte, legacyLimit int) {
 	pb.addPrefixValue(LocBody, name, pb.fieldString(value), b)
 }
 
-func pageFile(name []byte, media partMedia) bool {
-	if len(name) > 255 || !media.has(partPage) {
+func pageFile(name []byte, media plans.PartMedia) bool {
+	if len(name) > 255 || !media.Has(plans.PartPage) {
 		return false
 	}
 	base, ext, ok := bytes.Cut(name, []byte("."))
@@ -167,8 +168,8 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 			if dot := findLastByte(fn, '.'); dot > 0 && isSafePathStem(fn[:dot]) {
 				ext := fn[dot+1:]
 				if isPrimaryScriptExt(ext) {
-					if h.media.has(partImage) ||
-						(h.media.has(partPlain) && !(eqFoldASCII(ext, "asp") && isPassiveASPTemplateBody(partBody))) {
+					if h.media.Has(plans.PartImage) ||
+						(h.media.Has(plans.PartPlain) && !(eqFoldASCII(ext, "asp") && isPassiveASPTemplateBody(partBody))) {
 						fam := ClassFileUpload
 						if eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") || eqFoldASCII(ext, "asmx") {
 							fam = ClassCodeWebShell
@@ -176,7 +177,7 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 						pb.regions.members = memberObservation{proof: scalarProof{fam, "mime_disguised_script_upload"}, slot: fnSlot}
 						return
 					}
-					if h.media.has(partBinary) && eqFoldASCII(ext, "asp") && hasToken(partBody, "<%@ page") {
+					if h.media.Has(plans.PartBinary) && eqFoldASCII(ext, "asp") && hasToken(partBody, "<%@ page") {
 						pb.regions.members = memberObservation{proof: scalarProof{ClassFileUpload, "octet_stream_script_upload"}, slot: fnSlot}
 						return
 					}
@@ -199,9 +200,9 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 	if screen {
 		maxBytes = pb.regions.decodeBytes
 	}
-	if h.transfer == partBase64 {
+	if h.transfer == plans.PartBase64 {
 		body = pb.decodeMIMEBase64(body, maxBytes)
-	} else if screen && h.transfer == partQuotedPrintable {
+	} else if screen && h.transfer == plans.PartQuotedPrintable {
 		result := readAllBounded(quotedprintable.NewReader(bytes.NewReader(body)), maxBytes)
 		if result.issue != 0 {
 			pb.stats.mark(result.issue)
@@ -212,7 +213,7 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 	} else if len(cte) > 0 && h.transfer == 0 {
 		pb.multipartIssue()
 	}
-	if screen && h.media.has(partNested) {
+	if screen && h.media.Has(plans.PartNested) {
 		pb.multipartIssue()
 	}
 	if screen {
@@ -220,9 +221,9 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 		var changed bool
 		var issue HTTPScanIssue
 		switch {
-		case h.media.has(partUTF):
+		case h.media.Has(plans.PartUTF):
 			dec, changed, issue = pb.normalizeCharset(body, ragel.FoldASCIIString(pb.fieldString(ct), false), maxBytes, true)
-		case h.media.has(partText) && h.media.has(partCharset):
+		case h.media.Has(plans.PartText) && h.media.Has(plans.PartCharset):
 			dec, changed, issue = pb.declaredText(body, ragel.FoldASCIIString(pb.fieldString(ct), false), maxBytes)
 		}
 		if issue != 0 {
@@ -238,12 +239,12 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 		return added
 	}
 	trim := trimASCIISpaceBytes(body)
-	declaredJSON := h.media.has(partRawJSON)
+	declaredJSON := h.media.Has(plans.PartRawJSON)
 	format := jsonSingle
 	if screen {
 		if declaredJSON {
-			declaredJSON = h.media.has(partJSON | partJSONLines)
-			if h.media.has(partJSONLines) {
+			declaredJSON = h.media.Has(plans.PartJSON | plans.PartJSONLines)
+			if h.media.Has(plans.PartJSONLines) {
 				format = jsonLines
 			}
 		}

@@ -2811,8 +2811,6 @@ func inspectRecordChunkedBody(body []byte, declaredTrailers [][]byte) scalarProo
 }
 
 // Match the bounded delimiter accepted by the HTTP multipart reader.
-const maxMultipartBoundaryBytes = 514
-
 func hasRecordMultipartBoundaryAnomaly(ctHdr, body []byte) bool {
 	return recordBoundaryAnomaly(ctHdr, recordBoundary.RecordParameter(ctHdr), body)
 }
@@ -2821,7 +2819,7 @@ func recordBoundaryAnomaly(source []byte, a ragel.RecordHTTPParameter, body []by
 	if a.Role != plans.MIMEBoundary {
 		return false
 	}
-	if a.Status != 0 || a.Space || a.ValueEnd <= a.ValueStart || a.ValueEnd-a.ValueStart > maxMultipartBoundaryBytes {
+	if a.Status != 0 || a.Space || a.ValueEnd <= a.ValueStart || a.ValueEnd-a.ValueStart > plans.PartBoundaryLimit {
 		return true
 	}
 	bnd := source[a.ValueStart:a.ValueEnd]
@@ -2845,7 +2843,7 @@ func recordBoundaryAnomaly(source []byte, a ragel.RecordHTTPParameter, body []by
 	// Captures historically accepted folded marker spellings anywhere,
 	// including in a preamble. Do not substitute strict part acceptance.
 	var r ragel.RecordBoundaryReader
-	if r.Reset(plainPartPlan, 0, bnd) != nil || r.Feed(body, true) != nil {
+	if r.Reset(plans.SingleTextPart(), 0, bnd) != nil || r.Feed(body, true) != nil {
 		return true
 	}
 	f := r.Facts()
