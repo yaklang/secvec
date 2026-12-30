@@ -771,9 +771,7 @@ func (w *HTTPRegionWorkspace) dispatchRegionOutput(out ragel.RegionOutput) {
 		w.commitFastScalarOutput(out, cls)
 		return
 	}
-	w.embed.islands.regionScope.Enter(out)
 	w.receiveFn(out)
-	w.embed.islands.regionScope.Leave()
 }
 
 func (w *HTTPRegionWorkspace) commitFastScalarOutput(out ragel.RegionOutput, cls ragel.ScalarClass) {
@@ -1146,12 +1144,9 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 		(!w.budget.arguments && !w.budget.dotQuote || w.headers == nil && w.budget.business == nil))
 	var mirrorEnd int
 	started := false
-	// Begin may have installed the receiver even if a later subscription
-	// fails. Release all outstanding leases without flushing partial work.
-	defer func() {
-		w.embed.islands.regionScope.Clear()
-		w.scanner.Cancel()
-	}()
+	// Even a partial Begin must release leases on error.
+	w.embed.islands.deliveryMissing = false
+	defer w.scanner.Cancel()
 	// Scalar projection owns a payload prefix. A queued value goes to
 	// receiveField with a different vector and never uses this scratch.
 	var v PVec2x
@@ -1437,7 +1432,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 				if err = w.beginFields(opts); err != nil {
 					return err
 				}
-				w.embed.islands.regionScope.Begin(len(b.slots))
+
 				w.scanner.EnableArena()
 				if arenaReuse {
 					w.scanner.ReuseUnobservedRegions()
@@ -1531,6 +1526,17 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			}
 			if !pinned {
 				w.scanner.SetNextFieldRole(fieldRole)
+				// Both the regular and tail paths can consume syntax. Only the
+				// confirmed parameter roles can request a grammar result.
+				if w.context.screen && !fm.identifier && !fm.literal && (loc == LocQuery || loc == LocBody) {
+					mode := fieldMode(loc, fm.container)
+					if fm.textPair {
+						mode = morpheme.ModeHTTPField
+					}
+					if err := subscribeIslandField(w.scanner, mode); err != nil {
+						return err
+					}
+				}
 				if isFastHint {
 					w.scanner.SetNextFastScalar(fastPol)
 				}
@@ -1538,7 +1544,6 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			if pinned {
 				_, err = w.scanner.PushCommitted(i)
 			} else if w.context.screen && loc != LocPath && loc != LocCookie {
-				w.embed.islands.regionScope.Bind(i, raw)
 				if fm.quotedRecord && !w.legacyJSONStrings && loc == LocBody && fm.container == httpJSON &&
 					fm.component == httpValueOnly && !fm.filename && !fm.literal && !fm.broken && !fm.conflict &&
 					!fm.overflow && !fm.truncated && !fm.noTrack && !fm.identifier && len(raw) == len(b.slots[i].value) {
@@ -1547,7 +1552,6 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 					_, err = w.scanner.PushLiteralPlus(i, raw)
 				}
 			} else {
-				w.embed.islands.regionScope.Bind(i, raw)
 				_, err = w.scanner.Push(i, raw)
 			}
 			if err != nil {
@@ -1574,6 +1578,9 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 	}
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
+	if err == nil && w.embed.islands.deliveryMissing {
+		return errors.New("secvec: missing subscribed field analysis")
+	}
 	return err
 }
 

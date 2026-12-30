@@ -238,8 +238,13 @@ func (m *HTTPWork) event(e ragel.WorkEvent) {
 	case ragel.WorkDerived:
 		name = "derived-commit"
 	case ragel.WorkFieldReduction:
-		name = "reduce-request"
-		m.ledger.Unknown(n)
+		name = "island-capture"
+	case ragel.WorkRegionSymbols:
+		name = "island-subscription"
+	case ragel.WorkRegionReuse:
+		name = "island-reuse"
+	case ragel.WorkRegionMissing:
+		name = "island-missing"
 	case ragel.WorkCommitted:
 		name = "delivered"
 	case ragel.WorkResolved:

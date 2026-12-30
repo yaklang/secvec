@@ -54,7 +54,7 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 	if !wholeHTTPArgumentMeta(width, f, m, st) {
 		return nil, 0
 	}
-	x := w.embed.islands.reduceRegion(out, fieldMode(f.loc, m.container), morpheme.FieldRequest{Columns: mappingInput(f, m, st), Operand: bindingShape(st), Layout: c.settings.observe(index) || mappingInput(f, m, st)})
+	x := w.embed.islands.captureIslands(ragel.ProductsOf(out), fieldMode(f.loc, m.container), morpheme.FieldSelection{Columns: mappingInput(f, m, st), Operand: bindingShape(st), Layout: c.settings.observe(index) || mappingInput(f, m, st)})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return x, 0
@@ -226,7 +226,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				diagEntry.legacyLitMask = LampBit(LampEscapedLinePair)
 			}
 		}
-		value := w.embed.islands.reduceRegion(out, morpheme.ModeJSON, morpheme.FieldRequest{Pair: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampEscapedLinePair), false)})
+		value := w.embed.islands.captureIslands(ragel.ProductsOf(out), morpheme.ModeJSON, morpheme.FieldSelection{Pair: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampEscapedLinePair), false)})
 		observedWS = value
 		if value.Status.HasOverflow() {
 			c.islandOverflow = true
@@ -288,7 +288,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 					diagEntry.legacyLitMask = LampBit(LampStylesheetXML)
 				}
 			}
-			value := w.embed.islands.reduceRegion(out, morpheme.ModeHTTPField, morpheme.FieldRequest{Layout: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampStylesheetXML), false)})
+			value := w.embed.islands.captureIslands(ragel.ProductsOf(out), morpheme.ModeHTTPField, morpheme.FieldSelection{Layout: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampStylesheetXML), false)})
 			observedWS = value
 			if value.Status.HasOverflow() {
 				c.islandOverflow = true
@@ -319,7 +319,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			!st.HasFences && wholeScalarFieldMeta(width, f, m, st) && declaredRecord(f, m, st) &&
 			(m.container == httpJSON || (m.container == httpForm || f.loc == LocQuery) && m.invalidEscapes == 0) &&
 			propertyShape(st) && !literalPercentCandidate(f, m, st) {
-			value := w.embed.islands.reduceRegion(out, fieldMode(f.loc, m.container), morpheme.FieldRequest{Layout: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampLiteralPctCall)|LampBit(LampMemberWrite), false)})
+			value := w.embed.islands.captureIslands(ragel.ProductsOf(out), fieldMode(f.loc, m.container), morpheme.FieldSelection{Layout: true, ActiveGrammars: LampsToActiveGrammars(LampBit(LampLiteralPctCall)|LampBit(LampMemberWrite), false)})
 			observedWS = value
 			if value.Status.HasOverflow() {
 				c.islandOverflow = true
@@ -478,15 +478,13 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				diagEntry.legacyLitMask = LampBit(LampBracketOverflow)
 			}
 		}
-		o := &w.embed.islands
-		if o.ws == nil {
-			o.ws = morpheme.NewWorkspace()
-		}
 		if wireBase == 0 {
-			if o.regionScope.DeclaredOverflows(o.ws, out, mode, true, nil, ragel.FormSpelling{}) {
-				c.islandOverflow = true
-			}
+			w.checkIslandLimit(ragel.ProductsOf(out), mode)
 		} else {
+			o := &w.embed.islands
+			if o.ws == nil {
+				o.ws = morpheme.NewWorkspace()
+			}
 			single, _ := morpheme.SelectFieldViews(mode, effLen, nil, false, false)
 			if o.ws.DeclaredFieldOverflowsWithForm(foldedRaw, mode, single, nil, ragel.FormSpelling{}) {
 				c.islandOverflow = true
@@ -555,13 +553,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 				diagEntry.level = IslandLevelL2MicroScan
 			}
 			mode := fieldMode(f.loc, m.container)
-			o := &w.embed.islands
-			if o.ws == nil {
-				o.ws = morpheme.NewWorkspace()
-			}
-			if o.regionScope.DeclaredOverflows(o.ws, out, mode, true, words, ragel.FormSpelling{}) {
-				c.islandOverflow = true
-			}
+			w.checkIslandLimit(ragel.ProductsOf(out), mode)
 			return observedWS
 		}
 		const jsonClosedStringSafeLamps LampMask = (1 << LampJSONMembers) | (1 << LampBracketOverflow) |
@@ -633,7 +625,7 @@ func (w *HTTPRegionWorkspace) observeIslandCore(index int, f httpParamRef, m *ht
 			ActiveGrammars: activeG, Words: words,
 		}
 		if wireBase == 0 {
-			x = w.embed.islands.reduceRegion(out, mode, req)
+			x = w.embed.islands.captureIslands(ragel.ProductsOf(out), mode, req.Selection())
 		} else {
 			x = w.embed.islands.readView(foldedRaw, mode, req)
 		}
@@ -1345,12 +1337,28 @@ func (w *HTTPRegionWorkspace) observeTextReference(index int, f httpParamRef, m 
 		w.budget.fold.original != nil || w.frame.batch.stats.Incomplete || st.BytesTotal != out.Width() || !bindingShape(st) {
 		return
 	}
-	x := w.embed.islands.reduceRegion(out, morpheme.ModeHTTPField, morpheme.FieldRequest{Operand: true})
+	x := w.embed.islands.captureIslands(ragel.ProductsOf(out), morpheme.ModeHTTPField, morpheme.FieldSelection{Operand: true})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return
 	}
 	if d := routeReference(x, w.frame.batch.wireIntegrity.firstHost); d.recover {
 		w.keepRelation(index, f.loc, d)
+	}
+}
+
+// Limit-only consumers read the same sealed reduction as the island
+// projection. A missing product is a contract error, never a limit proof.
+func (w *HTTPRegionWorkspace) checkIslandLimit(out ragel.RegionProducts, mode morpheme.InputMode) {
+	overflow, ok := islandFields.Overflow(out, mode)
+	if !ok {
+		w.embed.islands.deliveryMissing = true
+		if ragel.WorkEnabled && w.work != nil {
+			w.work.event(ragel.WorkEvent{Kind: ragel.WorkRegionMissing, Index: out.Index(), Hi: out.Width()})
+		}
+		return
+	}
+	if overflow {
+		w.context.islandOverflow = true
 	}
 }

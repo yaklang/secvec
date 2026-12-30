@@ -16,7 +16,7 @@ func TestIslandDeliveryIsolation(t *testing.T) {
 		if ok.Status.IsIncomplete() || ok.EffectiveTotalAtoms() == 0 {
 			t.Fatalf("missing control for mode %d", mode)
 		}
-		missing := o.reduceRegion(ragel.RegionOutput{}, mode, morpheme.FieldRequest{})
+		missing := o.captureIslands(ragel.RegionProducts{}, mode, morpheme.FieldSelection{})
 		if missing == nil || !missing.Status.IsIncomplete() || missing.EffectiveTotalAtoms() != 0 || len(missing.EffectiveIslands()) != 0 || missing.EffectiveFragments() != 0 {
 			t.Fatalf("mode %d inherited a previous delivery", mode)
 		}

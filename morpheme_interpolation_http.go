@@ -30,7 +30,7 @@ func (w *HTTPRegionWorkspace) observeLiteralInterpolation(index int, f httpParam
 		return false
 	}
 	if x == nil {
-		x = w.embed.islands.reduceRegion(out, fieldMode(f.loc, m.container), morpheme.FieldRequest{})
+		x = w.embed.islands.captureIslands(ragel.ProductsOf(out), fieldMode(f.loc, m.container), morpheme.FieldSelection{})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true

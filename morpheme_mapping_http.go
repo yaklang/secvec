@@ -69,7 +69,7 @@ func (w *HTTPRegionWorkspace) observeFileMapping(index int, f httpParamRef, m *h
 		!isFullFieldScanMeta(out.Width(), f, m, st) || st.HasFences || !mappingShape(st) {
 		return
 	}
-	x := w.embed.islands.reduceRegion(out, morpheme.ModeHTTPField, morpheme.FieldRequest{Columns: true, Layout: true})
+	x := w.embed.islands.captureIslands(ragel.ProductsOf(out), morpheme.ModeHTTPField, morpheme.FieldSelection{Columns: true, Layout: true})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return
@@ -99,7 +99,7 @@ func (w *HTTPRegionWorkspace) observeMappingLiteral(index int, f httpParamRef, m
 		return false
 	}
 	if x == nil {
-		x = w.embed.islands.reduceRegion(out, fieldMode(f.loc, m.container), morpheme.FieldRequest{Columns: true})
+		x = w.embed.islands.captureIslands(ragel.ProductsOf(out), fieldMode(f.loc, m.container), morpheme.FieldSelection{Columns: true})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true

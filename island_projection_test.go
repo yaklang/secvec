@@ -67,12 +67,13 @@ func withIslandTracks(t testing.TB, tc islandExample, raw []byte, opts ragel.Str
 		if st.HasDecoded {
 			m.layers = 1
 		}
-		w.embed.islands.regionScope.Begin(1)
-		w.embed.islands.regionScope.Bind(0, raw)
-		w.embed.islands.regionScope.Enter(out)
-		defer w.embed.islands.regionScope.Clear()
+
 		fn(w, f, m, out, st)
 	}); err != nil {
+		t.Fatal(err)
+	}
+	mode := fieldMode(f.loc, m.container)
+	if err = subscribeIslandField(rs, mode); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = rs.Push(0, raw); err != nil {

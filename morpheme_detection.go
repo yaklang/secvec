@@ -3,18 +3,45 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
-// Per worker. This observer consumes the original value once. It never
-// calls DetectPayload, invokes a second Ragel scan or materializes a
-// normalized string. A worker that handles only plain scalars pays no
-// workspace allocation.
+var islandProducts = vecplan.IslandFields[morpheme.FieldProducts]{
+	Conditional: morpheme.ProductConditionalSyntax, Layout: morpheme.ProductLayout, Columns: morpheme.ProductColumns,
+	Operand: morpheme.ProductOperand, Pair: morpheme.ProductPair,
+	Compact: morpheme.ProductCompact, NumericAlternative: morpheme.ProductNumberAlternative,
+}
+
+var islandFields = func() *morpheme.FieldPlan {
+	p, err := morpheme.CompileFieldPlan(islandIdentifiers, islandProducts.For(ragel.FormView)|islandProducts.For(ragel.JSONView))
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+func subscribeIslandField(s *ragel.RegionScanner, mode morpheme.InputMode) error {
+	view := ragel.RawView
+	switch mode {
+	case morpheme.ModeForm, morpheme.ModeQuery:
+		view = ragel.FormView
+	case morpheme.ModeJSON:
+		view = ragel.JSONView
+	}
+	return islandFields.SubscribeNext(s, mode, islandProducts.For(view))
+}
+
+// A field projection has access to completed products only. Input and
+// lexical buffers belong to the independent entry point.
+type islandReceipt struct {
+	work            *HTTPWork
+	ws              *morpheme.Workspace
+	lexemeWork      *ragel.LexemeWork
+	deliveryMissing bool
+}
 type islandObserver struct {
-	work        *HTTPWork
-	ws          *morpheme.Workspace
-	spans       *ragel.LexemeBuffer
-	lexemeWork  *ragel.LexemeWork // optional local work ledger
-	regionScope morpheme.RegionScope
+	islandReceipt
+	spans *ragel.LexemeBuffer
 }
 
 func (o *islandObserver) wordBuffer() *ragel.LexemeBuffer {
@@ -47,15 +74,15 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view morp
 	return o.ws
 }
 
-func (o *islandObserver) reduceRegion(out ragel.RegionOutput, mode morpheme.InputMode, view morpheme.FieldRequest) *morpheme.Workspace {
+func (o *islandReceipt) captureIslands(out ragel.RegionProducts, mode morpheme.InputMode, view morpheme.FieldSelection) *morpheme.Workspace {
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()
 	}
-	if !o.regionScope.Reduce(o.ws, out, mode, view) {
-		// An expired or mismatched delivery is not a negative result and
-		// must never publish the previous field's borrowed analysis.
-		o.ws.Reset(morpheme.DefaultConfig())
-		o.ws.Status = morpheme.StatusUnsupported | morpheme.StatusPartial
+	if !islandFields.Capture(o.ws, out, mode, view, o.lexemeWork) {
+		o.deliveryMissing = true
+		if ragel.WorkEnabled && o.work != nil {
+			o.work.event(ragel.WorkEvent{Kind: ragel.WorkRegionMissing, Index: out.Index(), Hi: out.Width()})
+		}
 		return o.ws
 	}
 	if ragel.WorkEnabled && o.work != nil {
