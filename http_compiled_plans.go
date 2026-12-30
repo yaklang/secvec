@@ -770,27 +770,10 @@ func outRecordForm(out ragel.RegionOutput, m *httpFieldMeta, decoded, cookie boo
 	return *slot&required != 0
 }
 
-func outCookieAssignments(out ragel.RegionOutput, tr ragel.TrackKind, checkLabels bool, unwrapQuotes bool) ragel.FormViewFacts {
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
-	}
-	var wp *ragel.WordPlan
-	if eng := globalRulesEng; eng != nil {
-		wp = eng.identifierWords
-	}
-	f, _ := cookieAssignmentPlan.EvalOn(out, ragel.ViewSpec{Kind: vk}, ragel.FormViewOptions{
-		MaxDistinct:  48,
-		NonLabelTags: assignmentNonLabel,
-		BadKeyClass:  assignmentVerb | assignmentLength,
-		SpaceTag:     assignmentSpace,
-		EqualTag:     1 << hppEq,
-		LabelWords:   wp,
-		PublicRef:    destinationSyntax,
-		PublicMask:   referenceWeb,
-		CheckLabels:  checkLabels,
-		UnwrapQuotes: unwrapQuotes,
-	})
+var cookiePairs = vecplan.CookiePairShape(cookieAssignmentPlan, destinationSyntax, referenceWeb, assignmentNonLabel, assignmentVerb|assignmentLength)
+
+func cookiePairFacts(out ragel.RegionOutput, tr ragel.TrackKind) ragel.PairShapeFacts {
+	f, _ := cookiePairs.Capture(out.Facts(), tr)
 	return f
 }
 

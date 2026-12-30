@@ -844,7 +844,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, out ragel.RegionOutp
 						ancView&(ancMagicB64|ancEyJ|ancACED|ancCookieSerPfx) == 0 &&
 						encGuardOK &&
 						!fieldPrototypeOutput(out, tr, viewMask) &&
-						(!maskHas(viewMask, '&') || !maskHas(viewMask, '=') || outCookieAssignments(out, tr, false, false).Distinct) &&
+						(!maskHas(viewMask, '&') || !maskHas(viewMask, '=') || cookiePairFacts(out, tr).Distinct) &&
 						(!maskHas(viewMask, ':') || lexView&(1<<lexHeaderSpoof) == 0) &&
 						((rawMask[0]|viewMask[0])&(1<<'.'|1<<'/') == 0 ||
 							(!outHasUploadFilename(out, ragel.TrackRaw, rawMask) &&

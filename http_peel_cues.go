@@ -441,6 +441,9 @@ func registerRegionLiterals(b *ragel.Builder) {
 			panic(err)
 		}
 	}
+	if err := b.ObservePairShape(cookiePairs, 1<<roleDefault|1<<roleIdentifier|1<<roleCookieVal|1<<roleCookiePair); err != nil {
+		panic(err)
+	}
 	if err := b.ObserveRecords(recordForms); err != nil {
 		panic(err)
 	}

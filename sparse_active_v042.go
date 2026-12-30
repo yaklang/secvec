@@ -1510,8 +1510,9 @@ func (w *HTTPRegionWorkspace) cookieTelemetryOutput(index int, out ragel.RegionO
 					unwrap := viewLen >= 7 && viewTrim.FirstByte == '"' && viewTrim.LastByte == '"'
 					if !maskHas(vm, '"') || unwrap {
 						if maskHas(vm, '&') && maskHas(vm, '=') {
-							fa := outCookieAssignments(out, tr, false, unwrap)
-							result = fa.Plain || fa.Distinct
+							fa := cookiePairFacts(out, tr)
+							// Distinct also requires every pair to have a nonempty key.
+							result = !unwrap && fa.Plain || unwrap && fa.QuotedPlain
 						} else if !maskHas(vm, '$') && !maskHas(vm, '(') && !maskHas(vm, ')') && !maskHas(vm, ';') {
 							result = true
 						}
@@ -1683,7 +1684,7 @@ func (w *HTTPRegionWorkspace) canSkipObfuscationOutput(index int, out ragel.Regi
 				ancView&(ancMagicB64|ancEyJ|ancACED|ancCookieSerPfx) == 0 &&
 				encGuardOK &&
 				!fieldPrototypeOutput(out, cueTrack, vm) &&
-				(!maskHas(vm, '&') || !maskHas(vm, '=') || outCookieAssignments(out, cueTrack, false, false).Distinct) &&
+				(!maskHas(vm, '&') || !maskHas(vm, '=') || cookiePairFacts(out, cueTrack).Distinct) &&
 				(!maskHas(vm, ':') || lexView&(1<<lexHeaderSpoof) == 0) &&
 				((rm[0]|vm[0])&(1<<'.'|1<<'/') == 0 ||
 					(!outHasUploadFilename(out, ragel.TrackRaw, rm) &&

@@ -198,7 +198,7 @@ func simpleCookieOutput(out ragel.RegionOutput, tr ragel.TrackKind, width int, m
 	if maskHas(m, '-') && outLexBits(out, tr)&(1<<lexCookieNameTok) != 0 {
 		return false
 	}
-	return outCookieAssignments(out, tr, false, false).Simple
+	return cookiePairFacts(out, tr).Simple
 }
 
 // The telemetry grammar has no quoted-pair escapes. Interior quotes
