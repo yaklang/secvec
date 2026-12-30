@@ -160,7 +160,23 @@ type httpVariableIndex struct {
 	n         int
 	limited   bool
 	duplicate bool
-	aliases   map[businessAliasKey]string
+	aliases   map[businessAliasKey]httpKeyFacts
+}
+
+// Resolve a configured alias once at admission. The stored target was
+// classified at profile construction and never replaces physical identity.
+func (b *httpParamBatch) admitName(meta *httpFieldMeta, loc ParamLocation, name string) {
+	meta.admitKey(name)
+	if b.regions == nil || b.regions.business == nil || len(name) > 128 {
+		return
+	}
+	if aliases := b.regions.business.aliases; len(aliases) > 0 {
+		if a, ok := aliases[businessAliasKey{loc, name}]; ok {
+			k := &meta.keyFacts
+			k.business = k.business.WithRelation(a.business)
+			k.businessRole = a.role
+		}
+	}
 }
 
 type httpVariableSet struct {
@@ -178,18 +194,24 @@ func (v *httpVariableIndex) key(scope *jsonScope, name []byte, current *httpFiel
 	}
 	// A later null or empty object can shadow an earlier binding
 	// without emitting a value slot. Check each object independently.
-	role := name
+	var bit uint8
 	if len(v.aliases) != 0 && len(name) <= 128 {
-		if alias := v.aliases[businessAliasKey{LocBody, string(name)}]; alias != "" {
-			role = []byte(alias)
+		if alias, ok := v.aliases[businessAliasKey{LocBody, string(name)}]; ok {
+			switch alias.business.Index() {
+			case 14:
+				bit = 1
+			case 15:
+				bit = 2
+			}
 		}
 	}
-	var bit uint8
-	switch {
-	case httpEqualFold(role, "query"):
-		bit = 1
-	case httpEqualFold(role, "operationName"), httpEqualFold(role, "operation_name"):
-		bit = 2
+	if bit == 0 {
+		switch {
+		case httpEqualFold(name, "query"):
+			bit = 1
+		case httpEqualFold(name, "operationName"), httpEqualFold(name, "operation_name"):
+			bit = 2
+		}
 	}
 	if scope.operations&bit != 0 {
 		v.duplicate = true
@@ -231,6 +253,7 @@ type httpFieldMeta struct {
 	reqHeaderID                                    uint16 // static RequestHeaderPlan ID when emitted by HTTP framing
 	staticHeaderSlot                               uint8  // lazy-cached static header table slot (1-based; 255 = unknown custom)
 	keyFacts                                       httpKeyFacts
+	selectionStart                                 bool
 	nameBinding                                    bindingRole
 	nameUses                                       keyUses
 	cookieName                                     cookieplan.NameFacts

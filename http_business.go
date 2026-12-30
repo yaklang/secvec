@@ -38,17 +38,21 @@ func (p *HTTPProfile) WithBusinessAliases(aliases ...HTTPBusinessAlias) (*HTTPPr
 	if len(aliases) > 256 {
 		return nil, errors.New("secvec: too many business aliases")
 	}
-	profile.businessAliases = make(map[businessAliasKey]string, len(aliases))
+	profile.businessAliases = make(map[businessAliasKey]httpKeyFacts, len(aliases))
 	for _, a := range aliases {
+		if len(a.As) > 32 {
+			return nil, errors.New("secvec: invalid business alias")
+		}
+		target := independentKey(a.As)
 		if (a.Location != LocBody && a.Location != LocQuery && a.Location != LocCookie) || !validBusinessLabel(a.Name) ||
-			businessKey(a.Name) >= 0 || businessKey(a.As) < 0 {
+			independentKey(a.Name).business.Index() >= 0 || target.business.Index() < 0 {
 			return nil, errors.New("secvec: invalid business alias")
 		}
 		key := businessAliasKey{a.Location, strings.Clone(a.Name)}
-		if profile.businessAliases[key] != "" {
+		if _, exists := profile.businessAliases[key]; exists {
 			return nil, errors.New("secvec: duplicate business alias")
 		}
-		profile.businessAliases[key] = strings.Clone(a.As)
+		profile.businessAliases[key] = target
 	}
 	// Compute once, off the request path. Sort a copy to make the
 	// fingerprint independent of configuration order. Validated names
@@ -77,15 +81,6 @@ func (p *HTTPProfile) vocabulary() [32]byte {
 		return [32]byte{}
 	}
 	return p.businessVocabulary
-}
-
-func (p *HTTPProfile) businessName(f httpParamRef) string {
-	if p != nil && len(p.businessAliases) != 0 && len(f.name) <= maxBusinessLabelBytes {
-		if alias := p.businessAliases[businessAliasKey{f.loc, f.name}]; alias != "" {
-			return alias
-		}
-	}
-	return f.name
 }
 
 // HTTPBusinessSignals describes structural evidence for workload
@@ -308,51 +303,6 @@ func (b *httpBusinessCapture) method(method string) {
 // Adjacent key roles form a relation only within one exact object,
 // parameter list or form. An identical JSON path in another array
 // element has a different opening offset. Never join by a hash alone.
-func businessKey(name string) int {
-	var key [32]byte
-	if len(name) > len(key) {
-		return -1
-	}
-	for i := 0; i < len(name); i++ {
-		key[i] = asciiLowerLUT[name[i]]
-	}
-	switch string(key[:len(name)]) {
-	case "login", "email", "user", "username", "account":
-		return 0
-	case "password", "passwd", "pwd", "otp":
-		return 1
-	case "client_id", "clientid":
-		return 2
-	case "grant_type", "response_type":
-		return 3
-	case "search", "q", "keyword", "term":
-		return 4
-	case "page", "limit", "page_size", "offset", "filter", "sort":
-		return 5
-	case "role", "speaker":
-		return 6
-	case "content", "message", "text":
-		return 7
-	case "event", "event_type", "action":
-		return 8
-	case "time", "timestamp", "ts", "created_at":
-		return 9
-	case "metric", "measurement", "series":
-		return 10
-	case "value", "reading":
-		return 11
-	case "sku", "product", "product_id", "item_id":
-		return 12
-	case "qty", "quantity", "units":
-		return 13
-	case "query":
-		return 14
-	case "operationname", "operation_name":
-		return 15
-	}
-	return -1
-}
-
 func (b *httpBusinessCapture) bind(k, place int, m *httpFieldMeta) *businessScope {
 	b.measures.keys |= 1 << k
 	for i := 0; i <= b.used; i++ {
@@ -452,7 +402,7 @@ func (b *httpBusinessCapture) fieldCoreOutput(w *HTTPRegionWorkspace, index int,
 		if m.container == httpRPC || m.envelope == httpRPC {
 			b.signals |= HTTPBusinessRPC
 		}
-		if m.container == httpJSON && len(f.name) > 1 && f.name[0] == '$' {
+		if m.container == httpJSON && m.keyFacts.business.Operator() {
 			b.signals |= HTTPBusinessFilterKey
 		}
 	}
@@ -460,12 +410,8 @@ func (b *httpBusinessCapture) fieldCoreOutput(w *HTTPRegionWorkspace, index int,
 		return false
 	}
 	b.hasData = b.hasData || len(f.value) != 0
-	name := w.context.profile.businessName(f)
 	key := m.keyFacts
-	if name != f.name {
-		key = independentKey(name)
-	}
-	role, fit := assignFieldRole(key.role, f.loc, m.shape, m.fit)
+	role, fit := assignFieldRole(key.businessRole, f.loc, m.shape, m.fit)
 	b.measures.add(role, m, v)
 	if role == HTTPRoleDocument && v[DimStructuredLike] > 0 {
 		b.signals |= HTTPBusinessDocument
@@ -477,7 +423,7 @@ func (b *httpBusinessCapture) fieldCoreOutput(w *HTTPRegionWorkspace, index int,
 			role = HTTPRoleUnknown
 		}
 		shape := businessShape(f, role, m, v, st)
-		k := businessKey(name)
+		k := key.business.Index()
 		chat := m.inputRole != 0 && w.context.jsonBody && !w.budget.ambiguousPrompt
 		// Account and product identifiers can be represented as
 		// numbers or as strings by different clients. Their wire
@@ -503,7 +449,7 @@ func (b *httpBusinessCapture) fieldCoreOutput(w *HTTPRegionWorkspace, index int,
 						s.linked |= 1 << k
 					case m.inputRole == userInput, m.inputRole == assistantText:
 						b.ordered[speakerPair] |= contentKinds(shape) << (4 * (m.inputRole - userInput))
-						if f.name == "text" {
+						if key.business.Text() {
 							s.linked |= 1 << k
 							b.typedParts = true
 							b.bindShapes(messagePair, shapeWord, shape)

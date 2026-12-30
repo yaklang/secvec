@@ -22,11 +22,13 @@ const (
 // httpKeyFacts is independent of the field value. A nonzero binding
 // includes a completed "no role" result. Hash is sketch-only.
 type httpKeyFacts struct {
-	hash    uint64
-	binding bindingRole
-	uses    keyUses
-	role    HTTPParamRole
-	roles   vecplan.KeyRoles
+	hash         uint64
+	binding      bindingRole
+	uses         keyUses
+	role         HTTPParamRole
+	roles        vecplan.KeyRoles
+	business     vecplan.BusinessName
+	businessRole HTTPParamRole
 }
 
 func (k httpKeyFacts) has(want keyUses) bool { return k.uses&want != 0 }
@@ -39,7 +41,10 @@ func (k httpKeyFacts) allowTLS() bool        { return k.roles&vecplan.KeyAllowTL
 func (k httpKeyFacts) directoryFilter() bool { return k.roles&vecplan.KeyDirectoryFilter != 0 }
 
 func committedKey(n int, c ragel.Class, forms, hash uint64) httpKeyFacts {
-	return httpKeyFacts{hash: hash, binding: bindingClass(n, c), uses: keyUses(forms), roles: vecplan.ProjectKeyRoles(n, forms), role: HTTPParamRole(vecplan.NamedRole(forms))}
+	role := HTTPParamRole(vecplan.NamedRole(forms))
+	return httpKeyFacts{hash: hash, binding: bindingClass(n, c), uses: keyUses(forms),
+		roles: vecplan.ProjectKeyRoles(n, forms), role: role,
+		business: vecplan.ProjectBusinessName(n, c, forms), businessRole: role}
 }
 
 func independentKey(name string) httpKeyFacts {

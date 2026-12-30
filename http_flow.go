@@ -287,7 +287,7 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 		}
 		b.views.fields = fields
 		meta := &fields[idx]
-		meta.admitKey(name)
+		b.admitName(meta, loc, name)
 		meta.rawWidth = len(embedRaw)
 		meta.valueWidth = len(valStr)
 		meta.sameRawValue = len(valStr) > 0 && len(valStr) == len(embedRaw) && unsafe.StringData(valStr) == unsafe.SliceData(embedRaw)
@@ -310,6 +310,7 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 					b.regions.fullTrackProof = true
 				}
 			} else if b.regions.business != nil && (loc == LocBody || loc == LocQuery) && selectionPrefix(valStr, meta) {
+				meta.selectionStart = true
 				// Select the token plan only for requests with a possible
 				// named operation. A configured alias may supply the key.
 				b.regions.arguments = true

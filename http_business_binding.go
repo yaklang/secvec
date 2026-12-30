@@ -13,7 +13,7 @@ import (
 func (w *HTTPRegionWorkspace) namedSelection(i int) bool {
 	f, m := w.frame.batch.slots[i], &w.views.fields[i]
 	if m.argument != 0 || m.dotQuote || m.broken || m.truncated || m.conflict || m.identifier || m.literal || m.filename ||
-		m.component != httpValueOnly || !selectionPrefix(f.value, m) || businessKey(w.context.profile.businessName(f)) != 14 ||
+		m.component != httpValueOnly || !m.selectionStart || m.keyFacts.business.Index() != 14 ||
 		!(f.loc == LocQuery || f.loc == LocBody && (m.container == httpJSON || m.container == httpForm)) {
 		return false
 	}

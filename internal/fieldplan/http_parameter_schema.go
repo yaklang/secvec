@@ -23,6 +23,7 @@ const (
 	KeyJava
 	KeyDollar
 	KeyFileLead
+	KeyDollarPrefix
 )
 
 var bindingKeys = func() *ragel.TextPlan {
@@ -40,6 +41,7 @@ var bindingKeys = func() *ragel.TextPlan {
 	add(KeySeparator, ragel.WordContains, false, "[", "]", ".", ":", "\"", "'", "%")
 	add(KeyLeadingDot, ragel.WordPrefix, false, ".")
 	add(KeyFileLead, ragel.WordPrefix, true, "f")
+	add(KeyDollarPrefix, ragel.WordPrefix, false, "$")
 	add(KeyJava, ragel.WordExact, false, "@type", "@class")
 	add(KeyJava, ragel.WordSuffix, false, ".@type", ".@class")
 	add(KeyDollar, ragel.WordExact, false, "$type", "__type")
@@ -121,15 +123,40 @@ var nameForms = func() *ragel.ASCIIClassifier {
 // product with all of the exact names exceeds the terminal state budget.
 func SupplementalForms() *ragel.ASCIIClassifier { return supplementalForms }
 
+// Bits 48..52 encode mutually exclusive whole-name relations. Zero
+// denotes an ordinary name. Bits 28..43 remain separate role flags.
+const (
+	RelationBase  uint64 = 1 << 48
+	FormText      uint64 = 1 << 53
+	FormVariables uint64 = 1 << 54
+)
+
 var supplementalForms = func() *ragel.ASCIIClassifier {
-	suffixes, err := ragel.CompileASCIIClassifier([]string{
+	forms := []string{
 		linkRoleForm, "(?i:file)", "(?i:protocol)", "(?i:markdown)",
 		"(?i:redirect_uri|callback|target)", "(?i:next|redirect|forward|goto)", "(?i:filter|ldapFilter|ldap_filter)",
-	}, 1024)
+	}
+	outputs := []uint64{FormLink, FormFile, FormProtocol, FormMarkdown, FormCallback, FormAllowTLS, FormDirectoryFilter}
+	for i, words := range [...]string{
+		"login|email|user|username|account", "password|passwd|pwd|otp",
+		"client_id|clientid", "grant_type|response_type",
+		"search|q|keyword|term", "page|limit|page_size|offset|filter|sort",
+		"role|speaker", "content|message|text",
+		"event|event_type|action", "time|timestamp|ts|created_at",
+		"metric|measurement|series", "value|reading",
+		"sku|product|product_id|item_id", "qty|quantity|units",
+		"query", "operationname|operation_name",
+	} {
+		forms = append(forms, "(?i:"+words+")")
+		outputs = append(outputs, uint64(i+1)*RelationBase)
+	}
+	forms = append(forms, "text", "variables")
+	outputs = append(outputs, FormText, FormVariables)
+	suffixes, err := ragel.CompileASCIIClassifier(forms, 1024)
 	if err != nil {
 		panic(err)
 	}
-	suffixes, err = suffixes.WithOutputs(FormLink, FormFile, FormProtocol, FormMarkdown, FormCallback, FormAllowTLS, FormDirectoryFilter)
+	suffixes, err = suffixes.WithOutputs(outputs...)
 	if err != nil {
 		panic(err)
 	}
