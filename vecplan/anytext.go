@@ -13,10 +13,22 @@ func AnyText() *ragel.GrammarPlan { return textViews[ragel.RawView] }
 
 func View(v ragel.GrammarView) *ragel.GrammarPlan { return textViews[v] }
 
-// HeaderSurfaceWords is a lightweight Surface+Words plan (no Terminal rollup,
-// Islands, Expression, or percent-decoding fork) for HTTP header values whose
-// full 128d vectors come from FlowActionPlan or the vector cache.
+// HeaderSurfaceWords exposes only the text features of a header value.
 func HeaderSurfaceWords() *ragel.GrammarPlan { return headerSurfaceWordsPlan }
+
+// CompileSurfaceWords binds a caller's field selectors and text features
+// to a single lexical stream, including non-closing prefix observations.
+func CompileSurfaceWords(selectors []ragel.Word) (*ragel.GrammarPlan, error) {
+	words, err := keywords()
+	if err != nil {
+		return nil, err
+	}
+	words, err = ragel.JoinWords(words, selectors)
+	if err != nil {
+		return nil, err
+	}
+	return ragel.CompileSchema(ragel.Schema{Words: words, Surface: surface()})
+}
 
 // BodySurface is a minimal Surface-only plan for raw HTTP body/opaque regions
 // that always project their 128d vector through FlowActionPlan.
@@ -24,14 +36,7 @@ func BodySurface() *ragel.GrammarPlan { return bodySurfacePlan }
 
 var (
 	headerSurfaceWordsPlan = func() *ragel.GrammarPlan {
-		words, err := keywords()
-		if err != nil {
-			panic(err)
-		}
-		p, err := ragel.CompileSchema(ragel.Schema{
-			Words:   words,
-			Surface: surface(),
-		})
+		p, err := CompileSurfaceWords(nil)
 		if err != nil {
 			panic(err)
 		}

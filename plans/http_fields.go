@@ -1,6 +1,9 @@
 package plans
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // Only a closing edge for the matching role consumes a word class.
 // Identical bytes in other fields carry no authority over framing.
@@ -10,7 +13,12 @@ const (
 	nameType
 	nameLength
 	nameTransfer
-	valueChunked
+)
+
+// Header value selectors share a dictionary with vecplan. Keep control
+// classes disjoint from the feature tags on ordinary identifiers.
+const (
+	valueChunked ragel.Class = 1 << (40 + iota)
 	valueForm
 	valueJSON
 	valueMultipart
@@ -54,3 +62,19 @@ func fields() ragel.Schema {
 	add(valueNoBody, ragel.WordPrefix, "1")
 	return ragel.Schema{Words: words}
 }
+
+// A role-specific grammar replaces the default schema. Subscribe to the
+// media and transfer tokens here so both Emit and Probe keep their authority.
+var headerValuePlan = func() *ragel.GrammarPlan {
+	var selectors []ragel.Word
+	for _, w := range fields().Words {
+		if w.Class&(valueChunked|valueForm|valueJSON|valueMultipart) != 0 {
+			selectors = append(selectors, w)
+		}
+	}
+	plan, err := vecplan.CompileSurfaceWords(selectors)
+	if err != nil {
+		panic(err)
+	}
+	return plan
+}()

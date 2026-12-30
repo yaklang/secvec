@@ -18,7 +18,7 @@ func programs() []ragel.FieldProgram {
 	query, form := Query(), FormData()
 	return []ragel.FieldProgram{
 		{Role: Path, Plan: vecplan.View(ragel.PercentView)},
-		{Role: HeaderValue, Plan: vecplan.HeaderSurfaceWords()},
+		{Role: HeaderValue, Plan: headerValuePlan},
 		{Role: query.Key, Plan: query.Plan}, {Role: query.Value, Plan: query.Plan},
 		{Role: form.Key, Plan: form.Plan}, {Role: form.Value, Plan: form.Plan},
 		{Role: CookieName, Plan: vecplan.AnyText()}, {Role: CookieValue, Plan: vecplan.View(ragel.PercentView)},
