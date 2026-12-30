@@ -646,22 +646,13 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 	if len(rawResp) > 0 {
 		var proto httpProtocolFacts
 		emitResp := func(res *FieldResult) {
-			raw := rawResp[res.Facts.RawStart:res.Facts.RawEnd]
 			v, ok := res.vectorPtr()
 			proto.observeResponse(res, v, ok)
-			if res.Identity.Part == plans.FlowStatusCode {
-				status := 0
-				for _, b := range raw {
-					if b >= '0' && b <= '9' {
-						status = status*10 + int(b-'0')
-					}
-				}
-				out.StatusCode = status
-			}
 		}
 		if err := w.session.resetHTTPPtr(plans.FlowResponse, 0, emitResp); err == nil {
 			_, _ = w.session.Feed(rawResp, true)
 		}
+		out.StatusCode = proto.response.status
 		if proto.response.body.hits[0] > 0 {
 			out.ResponseLeaks |= HTTPRespLeakStackOrSQL
 		}

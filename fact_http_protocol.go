@@ -155,6 +155,8 @@ func (p *httpProtocolFacts) observeResponse(res *FieldResult, vec *PVec2x, hasVe
 	id := res.Identity
 	prop := id.Property
 	switch id.Part {
+	case plans.FlowStatusCode:
+		p.response.status = plans.StatusValue(res.Exact)
 	case plans.FlowHeaderName, plans.FlowHeaderValue:
 		switch prop.Role {
 		case plans.HeaderChallenge:

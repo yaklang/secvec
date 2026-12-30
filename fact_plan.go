@@ -200,6 +200,8 @@ func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, 
 	// full single-pass payload actions when requested by the plan.
 	for _, part := range []ragel.FlowPart{plans.FlowMethod, plans.FlowTarget, plans.FlowStatusCode, plans.FlowProtocol, plans.FlowReason, plans.FlowHeaderName, plans.FlowHeaderValue, plans.FlowAttributeValue, plans.FlowBody, plans.FlowOpaque} {
 		switch part {
+		case plans.FlowStatusCode:
+			bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire, Exact: plans.StatusWords()})
 		case plans.FlowMethod:
 			bindings = append(bindings, ragel.FlowBinding{Part: part, Role: flowWire, Exact: httpMethodWords()})
 		case plans.FlowTarget, plans.FlowHeaderValue, plans.FlowBody, plans.FlowOpaque:

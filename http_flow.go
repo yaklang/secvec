@@ -556,7 +556,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			pendingPart      string
 		)
 		emitReq := func(res *FieldResult) {
-			raw, text := sliceText(rawReq, reqStr, res.Facts.RawStart, res.Facts.RawEnd)
+			f := res.liveFacts()
+			raw, text := sliceText(rawReq, reqStr, f.RawStart, f.RawEnd)
 			id := res.Identity
 			v, ok := res.vectorPtr()
 			proto.observeRequest(res, v, ok)
@@ -720,20 +721,15 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	// ==================== 2. Single-Pass HTTP Response via FieldSession ====================
 	if len(rawResp) > 0 {
 		emitResp := func(res *FieldResult) {
-			raw, text := sliceText(rawResp, "", res.Facts.RawStart, res.Facts.RawEnd)
+			f := res.liveFacts()
+			raw, text := sliceText(rawResp, "", f.RawStart, f.RawEnd)
 			id := res.Identity
 			v, ok := res.vectorPtr()
 			proto.observeResponse(res, v, ok)
 			switch id.Part {
 			case plans.FlowStatusCode:
-				status := 0
-				for _, b := range raw {
-					if b >= '0' && b <= '9' {
-						status = status*10 + int(b-'0')
-					}
-				}
+				status := proto.response.status
 				fd.StatusCode = status
-				proto.response.status = status
 				sClass := status / 100
 				if sClass >= 0 && sClass <= 9 {
 					var sTok [5]byte
