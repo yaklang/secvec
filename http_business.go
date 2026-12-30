@@ -147,7 +147,7 @@ type HTTPBusinessObservation struct {
 	hasData    bool
 	dangling   [8]uint16
 	vocabulary [32]byte
-	vector     businessVector
+	measures   businessMeasures
 }
 
 // Signals returns the observed relations, including those outside Top-K.
@@ -163,7 +163,7 @@ func (o *HTTPBusinessObservation) Cooccurs(a, b HTTPBusinessSignals) bool {
 		return false
 	}
 	i, j := bits.TrailingZeros32(uint32(a)), bits.TrailingZeros32(uint32(b))
-	return o.vector[bizJoined+businessEdge(i, j)] != 0
+	return o.measures.joined&(1<<businessEdge(i, j)) != 0
 }
 
 // HTTPBusinessDomains is a snapshot of value types on paired keys.
@@ -255,10 +255,10 @@ type businessVector [bizSize]float32
 
 type httpBusinessCapture struct {
 	HTTPBusinessObservation
-	active     bool
-	data, used int
-	scopes     [32]businessScope
-	variables  httpVariableIndex
+	active    bool
+	used      int
+	scopes    [32]businessScope
+	variables httpVariableIndex
 }
 
 type businessScope struct {
@@ -302,7 +302,7 @@ func (b *httpBusinessCapture) method(method string) {
 	case "DELETE":
 		i = 4
 	}
-	b.vector[i] = 1
+	b.measures.methods |= 1 << i
 }
 
 // Adjacent key roles form a relation only within one exact object,
@@ -354,7 +354,7 @@ func businessKey(name string) int {
 }
 
 func (b *httpBusinessCapture) bind(k, place int, m *httpFieldMeta) *businessScope {
-	b.vector[bizKey+k] = 1
+	b.measures.keys |= 1 << k
 	for i := 0; i <= b.used; i++ {
 		if i == len(b.scopes) {
 			b.gaps |= HTTPBusinessScopeLimit
@@ -442,9 +442,9 @@ func (b *httpBusinessCapture) fieldCoreOutput(w *HTTPRegionWorkspace, index int,
 		b.gaps |= HTTPBusinessContainerConflict
 	}
 	if f.loc == LocBody {
-		b.vector[bizContainer+int(m.container)] = 1
+		b.measures.containers |= 1 << modelFraming(m.container)
 		if m.envelope != httpOpaque {
-			b.vector[bizContainer+int(m.envelope)] = 1
+			b.measures.containers |= 1 << modelFraming(m.envelope)
 		}
 		if m.container == httpMultipart && (m.filename || m.fileContent) {
 			b.signals |= HTTPBusinessUpload
@@ -459,7 +459,6 @@ func (b *httpBusinessCapture) fieldCoreOutput(w *HTTPRegionWorkspace, index int,
 	if f.loc == LocPath || f.loc == LocHeader || m.component == httpNameOnly {
 		return false
 	}
-	b.data++
 	b.hasData = b.hasData || len(f.value) != 0
 	name := w.context.profile.businessName(f)
 	key := m.keyFacts
@@ -467,16 +466,7 @@ func (b *httpBusinessCapture) fieldCoreOutput(w *HTTPRegionWorkspace, index int,
 		key = independentKey(name)
 	}
 	role, fit := assignFieldRole(key.role, f.loc, m.shape, m.fit)
-	b.vector[bizRole+int(role)]++
-	b.vector[bizShape+int(m.shape)]++
-	b.vector[bizContext] += httpBit(m.layers > 0)
-	b.vector[bizContext+1] += httpBit(m.unstable)
-	b.vector[bizContext+2] += httpBit(m.residual)
-	b.vector[bizContext+3] = max(b.vector[bizContext+3], float32(min(m.depth, 8))/8)
-	for i, dim := range [...]int{DimNaturalTextLike, DimStructuredLike, DimB64JWTLike, DimSymbolDensity} {
-		b.vector[bizMorph+i] = max(b.vector[bizMorph+i], v[dim])
-		b.vector[bizMorph+4+i] += v[dim]
-	}
+	b.measures.add(role, m, v)
 	if role == HTTPRoleDocument && v[DimStructuredLike] > 0 {
 		b.signals |= HTTPBusinessDocument
 	}
@@ -566,38 +556,10 @@ func (b *httpBusinessCapture) finish(w *HTTPRegionWorkspace, err error, input HT
 	if b.conflict {
 		b.signals &^= HTTPBusinessNamedOperation
 	}
-	v := &b.vector
-	copy(v[bizLocation:bizRole], w.global[104:109])
-	v[bizContext+4], v[bizContext+5] = w.global[125], w.global[126]
-	if b.data > 0 {
-		inv := 1 / float32(b.data)
-		for i := bizRole; i < bizContext+3; i++ {
-			v[i] *= inv
-		}
-		for i := bizMorph + 4; i < bizUnpaired; i++ {
-			v[i] *= inv
-		}
-	}
-	for mask := uint32(b.signals); mask != 0; mask &= mask - 1 {
-		v[bizRelation+bits.TrailingZeros32(mask)] = 1
-	}
+	copy(b.measures.location[:], w.global[104:109])
+	copy(b.measures.context[:], w.global[125:127])
 	for i := 0; i < b.used; i++ {
 		b.join(&b.scopes[i])
-	}
-	scaleBusiness(v[:bizRole], .5)
-	scaleBusiness(v[bizRole:bizRelation], 1)
-	scaleBusiness(v[bizKey:bizMorph], 1)
-	scaleBusiness(v[bizMorph:bizUnpaired], .5)
-	scaleBusiness(v[bizUnpaired:bizTyped], .25)
-	b.values.project(v)
-	scaleBusiness(v[bizTyped:bizJoined], 1)
-	scaleBusiness(v[bizJoined:], 2)
-	// Only document observations need model-specific normalization.
-	// Keep their raw relation bits so old models use the original
-	// floating point operations without a second extraction.
-	if b.signals&HTTPBusinessDocument == 0 {
-		scaleBusiness(v[bizRelation:bizKey], 2)
-		scaleBusiness(v[:], 1)
 	}
 	return b.HTTPBusinessObservation
 }
@@ -606,10 +568,10 @@ func (b *httpBusinessCapture) finish(w *HTTPRegionWorkspace, err error, input HT
 // should neither dilute the paired roles nor count as another binding.
 // Normalize it independently with the same weight as value morphology.
 func (o *HTTPBusinessObservation) project(dst *businessVector, legacy bool) *businessVector {
+	o.projectFields(dst)
 	if o.signals&HTTPBusinessDocument == 0 {
-		return &o.vector
+		return dst
 	}
-	*dst = o.vector
 	if !legacy {
 		dst[bizDocument] = 0
 	}
@@ -639,9 +601,7 @@ func (o *HTTPBusinessObservation) join(s *businessScope) {
 	}
 	other := keys &^ bound
 	o.unpaired |= other &^ s.linked
-	for mask := other; mask != 0; mask &= mask - 1 {
-		o.vector[bizUnpaired+bits.TrailingZeros16(mask)] = 1
-	}
+	o.measures.single |= other
 	for pairs != 0 {
 		i := bits.TrailingZeros16(pairs) / 2
 		o.bindShapes(i, s.shapes[2*i], s.shapes[2*i+1])
@@ -649,7 +609,7 @@ func (o *HTTPBusinessObservation) join(s *businessScope) {
 		pairs &= pairs - 1
 		for mask := pairs; mask != 0; mask &= mask - 1 {
 			j := bits.TrailingZeros16(mask) / 2
-			o.vector[bizJoined+businessEdge(i, j)] = 1
+			o.measures.joined |= 1 << businessEdge(i, j)
 		}
 	}
 }
@@ -699,14 +659,15 @@ const (
 // Projection returns a copy of one requested view. Unsupported or absent
 // views have no projection and do not fall through to a different version.
 func (o *HTTPBusinessObservation) Projection(view HTTPBusinessView) (HTTPBusinessVector, bool) {
-	if o == nil {
+	if o == nil || !o.complete && o.gaps == 0 {
 		return HTTPBusinessVector{}, false
 	}
 	var dst businessVector
 	var v *businessVector
 	switch view {
 	case BusinessFieldView:
-		v = &o.vector
+		o.projectFields(&dst)
+		v = &dst
 	case BusinessRelationView, BusinessDocumentV3View:
 		v = o.project(&dst, view == BusinessDocumentV3View)
 	case BusinessContentView:
@@ -742,6 +703,6 @@ func (m *HTTPBusinessModel) Distance(v *HTTPBusinessVector) (HTTPBusinessDistanc
 	if norm < 1-1e-5 || norm > 1+1e-5 {
 		return HTTPBusinessDistance{}, false
 	}
-	d := m.Classify(&HTTPBusinessObservation{complete: true, hasData: true, vector: businessVector(*v)})
-	return HTTPBusinessDistance{Similarity: d.Similarity, Margin: d.Margin, Support: d.Support}, true
+	best, second, at := m.nearestMeasure((*businessVector)(v))
+	return HTTPBusinessDistance{Similarity: best, Margin: best - second, Support: m.centers[at].groups}, true
 }

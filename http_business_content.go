@@ -271,11 +271,7 @@ func (o *HTTPBusinessObservation) projectContent(dst *businessVector) *businessV
 	for mask := o.unpaired; mask != 0; mask &= mask - 1 {
 		dst[bizUnpaired+bits.TrailingZeros16(mask)] = 1
 	}
-	for i := bizTyped; i < bizSize; i++ {
-		if o.vector[i] > 0 {
-			dst[i] = 1
-		}
-	}
+	o.relationsInto(dst)
 	scaleBusiness(dst[:], 1)
 	return dst
 }

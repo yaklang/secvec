@@ -188,6 +188,29 @@ func (m *HTTPBusinessModel) Classify(o *HTTPBusinessObservation) HTTPBusinessMat
 	if input == nil {
 		return HTTPBusinessMatch{}
 	}
+	best, second, at := m.nearestMeasure(input)
+	c := &m.centers[at]
+	out := HTTPBusinessMatch{Similarity: best, Margin: best - second, Support: c.groups, Cohesion: c.cohesion}
+	out.Mismatch = c.values.mismatch(m.observedValues(o))
+	if m.content {
+		out.Mismatch |= c.ordered.mismatch(o.observedPairs())
+	}
+	switch {
+	case best < m.options.MinSimilarity:
+		out.Status = HTTPBusinessDistant
+	case c.groups < m.options.MinGroups || c.cohesion < m.options.MinSimilarity:
+		out.Status = HTTPBusinessSparse
+	case out.Margin < m.options.MinMargin || out.Mismatch != 0 || m.unresolved(o, c):
+		out.Status = HTTPBusinessAmbiguous
+	default:
+		out.Status, out.Label, out.Center = HTTPBusinessMatched, c.label, at+1
+	}
+	return out
+}
+
+// nearestMeasure is independent of the observation and label policy.
+// The caller has checked the input and the nonempty center list.
+func (m *HTTPBusinessModel) nearestMeasure(input *businessVector) (float32, float32, int) {
 	// Most requests occupy only a small fraction of the projection.
 	// Amortize indexing over several centers. Visit nonzero dimensions
 	// in exactly the same order as the dense inner product.
@@ -240,23 +263,7 @@ func (m *HTTPBusinessModel) Classify(o *HTTPBusinessObservation) HTTPBusinessMat
 			second = max(second, s)
 		}
 	}
-	c := &m.centers[at]
-	out := HTTPBusinessMatch{Similarity: best, Margin: best - second, Support: c.groups, Cohesion: c.cohesion}
-	out.Mismatch = c.values.mismatch(m.observedValues(o))
-	if m.content {
-		out.Mismatch |= c.ordered.mismatch(o.observedPairs())
-	}
-	switch {
-	case best < m.options.MinSimilarity:
-		out.Status = HTTPBusinessDistant
-	case c.groups < m.options.MinGroups || c.cohesion < m.options.MinSimilarity:
-		out.Status = HTTPBusinessSparse
-	case out.Margin < m.options.MinMargin || out.Mismatch != 0 || m.unresolved(o, c):
-		out.Status = HTTPBusinessAmbiguous
-	default:
-		out.Status, out.Label, out.Center = HTTPBusinessMatched, c.label, at+1
-	}
-	return out
+	return best, second, at
 }
 
 // An extra timestamp is common. It is ambiguous only if its own object
@@ -320,6 +327,7 @@ func fitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions, co
 	order := make([]int, len(examples))
 	m := &HTTPBusinessModel{options: opt, content: content}
 	vectors := make([]*businessVector, len(examples))
+	storage := make([]businessVector, len(examples))
 	for i := range examples {
 		e := &examples[i]
 		if !e.Observation.complete || !e.Observation.hasData || e.Observation.conflict || content && e.Observation.mixedPair ||
@@ -327,12 +335,9 @@ func fitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions, co
 			return nil, errors.New("secvec: incomplete or conflicting business data, invalid label or missing group")
 		}
 		order[i] = i
-		vectors[i] = &e.Observation.vector
-		if content || e.Observation.signals&HTTPBusinessDocument != 0 {
-			vectors[i] = m.project(&e.Observation, new(businessVector))
-			if vectors[i] == nil {
-				return nil, errors.New("secvec: missing business content")
-			}
+		vectors[i] = m.project(&e.Observation, &storage[i])
+		if vectors[i] == nil {
+			return nil, errors.New("secvec: missing business content")
 		}
 	}
 	slices.SortFunc(order, func(i, j int) int {
