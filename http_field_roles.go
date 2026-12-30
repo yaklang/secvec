@@ -259,15 +259,6 @@ func (w *HTTPRegionWorkspace) prepareFieldRole(f httpParamRef, fm *httpFieldMeta
 		if !fm.truncated && len(raw) >= 6 && len(raw) <= cookieplan.RoleFormLimit {
 			fm.selectCookieRole()
 		}
-	case LocBody:
-		if fold := &w.budget.fold; fold.original != nil {
-			field := locateField(fold.entity, raw, &f, fm)
-			span := fold.wireWindow(field.Start, field.End, fold.base+fold.original.Width())
-			if span.End-span.Start > len(raw) && uint64(span.End) <= uint64(^uint32(0)) {
-				fm.preFoldedStart = uint32(span.Start)
-				fm.preFoldedEnd = uint32(span.End)
-			}
-		}
 	}
 	return classifyHTTPFieldRole(f, fm)
 }
@@ -429,4 +420,26 @@ func isStrictCleanHeaderExactSlot(slot uint8, st *ragel.StreamStats) bool {
 	default:
 		return true
 	}
+}
+
+// originalSpan binds a value by its physical coordinates. A width change
+// attaches a distinct source obligation before any projection can win.
+// Run extensions call this before the later slot reaches field admission.
+func (w *HTTPRegionWorkspace) originalSpan(i int) HTTPFieldSpan {
+	f := &w.budget.fold
+	b := &w.frame.batch
+	if f.original == nil || b.slots[i].loc != LocBody || i >= len(b.rawSlices) {
+		return HTTPFieldSpan{}
+	}
+	m := &w.views.fields[i]
+	if m.preFoldedEnd > m.preFoldedStart {
+		return HTTPFieldSpan{int(m.preFoldedStart), int(m.preFoldedEnd)}
+	}
+	raw := b.rawSlices[i]
+	field := locateField(f.entity, raw, &b.slots[i], m)
+	span := f.wireWindow(field.Start, field.End, f.base+f.original.Width())
+	if span.End-span.Start <= len(raw) || uint64(span.End) > uint64(^uint32(0)) {
+		return HTTPFieldSpan{}
+	}
+	return span
 }

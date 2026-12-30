@@ -91,3 +91,27 @@ func TestIslandSpellingProducts(t *testing.T) {
 		}
 	}
 }
+
+func TestIslandSourceIdentityBeforeReuse(t *testing.T) {
+	var w HTTPRegionWorkspace
+	normalized, offs, _, tape := ragel.FoldMathSpelling([]byte("a=𝑎𝑏&b=ab&c=𝑎𝑏&d=ab"), nil, nil, true, nil)
+	if string(normalized) != "a=ab&b=ab&c=ab&d=ab" {
+		t.Fatal("test map")
+	}
+	w.budget.fold = httpFoldTrace{base: 5, original: tape, offsets: offs, entity: normalized}
+	for i := 0; i < 4; i++ {
+		raw := normalized[2+5*i : 4+5*i]
+		if string(raw) != "ab" {
+			t.Fatalf("field %d is not the expected value", i)
+		}
+		w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: LocBody, value: "ab"})
+		w.frame.batch.rawSlices = append(w.frame.batch.rawSlices, raw)
+		w.views.fields = append(w.views.fields, httpFieldMeta{container: httpForm, component: httpValueOnly})
+	}
+	if w.sameValueMode(0, 1) || w.sameValueMode(1, 2) || w.sameValueMode(0, 2) {
+		t.Fatal("a replacement shared the projection of a different wire occurrence")
+	}
+	if !w.sameValueMode(1, 3) {
+		t.Fatal("unrelated plain values lost sharing")
+	}
+}

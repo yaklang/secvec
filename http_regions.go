@@ -1168,6 +1168,13 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 			fm.sameRawValue = len(f.value) > 0 && len(f.value) == len(raw) && &unsafeStrBytes(f.value)[0] == &raw[0]
 			fm.prePairEq = fm.component == httpPair && len(raw) == len(f.name)+1+len(f.value) && len(f.name) > 0 && len(f.value) > 0 && raw[len(f.name)] == '='
 		}
+		if w.budget.fold.original != nil {
+			if span := w.originalSpan(i); span.End > span.Start {
+				m := &w.views.fields[i]
+				m.preFoldedStart, m.preFoldedEnd = uint32(span.Start), uint32(span.End)
+				goto enqueueC99
+			}
+		}
 		if i < mirrorEnd {
 			goto enqueueC99
 		}
@@ -1502,7 +1509,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 				pinned = true
 				raw = nil
 			}
-			if !pinned && !isFastHint && reuseNeutralValues && memo != nil {
+			if !pinned && !isFastHint && reuseNeutralValues && memo != nil && fm.preFoldedEnd == 0 {
 				if reserve, hit := memo.lookup(w, i, raw); reserve {
 					prior = nil
 					if hit {
@@ -1540,7 +1547,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 					}
 					if mapped {
 						trace := &w.budget.fold
-						if err := trace.original.SubscribeNext(w.scanner, int(fm.preFoldedStart)-trace.base, int(fm.preFoldedEnd)-trace.base, islandSource(fieldMode(loc, fm.container))); err != nil {
+						if err := trace.original.SubscribePatched(w.scanner, int(fm.preFoldedStart)-trace.base, int(fm.preFoldedEnd)-trace.base, islandSource(fieldMode(loc, fm.container)), fm.sourcePatch); err != nil {
 							return err
 						}
 					}
@@ -1648,6 +1655,9 @@ func (w *HTTPRegionWorkspace) sameValueMode(head, i int) bool {
 		return !h.broken && !m.broken && !h.truncated && !m.truncated &&
 			!h.conflict && !m.conflict && !h.overflow && !m.overflow &&
 			headEq && itemEq
+	}
+	if loc == LocBody && w.budget.fold.original != nil && (w.originalSpan(head).End != 0 || w.originalSpan(i).End != 0) {
+		return false
 	}
 	return loc == LocQuery || loc == LocBody && (m.container == httpForm || m.container == httpJSON)
 }

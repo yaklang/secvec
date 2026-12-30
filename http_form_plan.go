@@ -219,7 +219,10 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			pb.current.formPlus = plus
 		} else if plus {
 			dst := pb.allocScratch(len(embed))
-			if changed, ok := cur.Copy(dst, field.End-len(embed), field.End); ok {
+			if loc == LocBody && pb.regions != nil && pb.regions.fold.original != nil {
+				pb.current.sourcePatch = new(ragel.SpellingPatch)
+			}
+			if changed, ok := cur.CopyWithEdits(dst, field.End-len(embed), field.End, pb.current.sourcePatch); ok {
 				pb.current.formPlus = changed
 				embed = dst
 			} else {
@@ -235,6 +238,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 			pb.formKeys(key, val, &field, base, hasValue, true)
 			pb.current.formPlus = false
+			pb.current.sourcePatch = nil
 		} else {
 			if hasValue && len(embed) > len(value) {
 				pb.current.component = httpPair
@@ -276,6 +280,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			pb.current.eventCandidate = false
 			pb.current.boundEvent = false
 			pb.current.formPlus = false
+			pb.current.sourcePatch = nil
 			pb.current.component = httpValueOnly
 			if projection || pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && httpNameShape(field.Name.Shape).identifier(len(k)) {
 				pb.addIdentifier(loc, name)

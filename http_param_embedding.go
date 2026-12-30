@@ -294,6 +294,7 @@ type httpFieldMeta struct {
 	prePathPeelBeh                              uint8
 	businessVeto                                uint8
 
+	sourcePatch                           *ragel.SpellingPatch
 	preFoldedStart                        uint32
 	preFoldedEnd                          uint32
 	preCleanFlags                         uint32
