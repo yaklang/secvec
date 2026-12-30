@@ -160,7 +160,7 @@ func (w *HTTPRegionWorkspace) finishedRole(out ragel.RegionOutput, loc ParamLoca
 	if (loc == LocBody || loc == LocQuery || loc == LocCookie) && st.BytesTotal <= 2 && !maskHas(&st.RawByteMask, '.') && !island {
 		return true
 	}
-	x, ok := wordEdges.EvalCommittedOn(out)
+	x, ok := wordEdges.Capture(out.Facts())
 	if !ok {
 		return false
 	}

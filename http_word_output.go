@@ -90,7 +90,7 @@ func (w *HTTPRegionWorkspace) admitWord(out ragel.RegionOutput, d *fieldProjecti
 		m.nameBinding == 0 || m.nameBinding.affectsValue() || m.nameUses&useDirective != 0 {
 		return false
 	}
-	x, ok := wordEdges.EvalCommittedOn(out)
+	x, ok := wordEdges.Capture(out.Facts())
 	if meta := out.Meta(); !ok || meta.DecodedLen != 0 || meta.Base64Len != 0 {
 		return false
 	}

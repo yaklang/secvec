@@ -23,11 +23,11 @@ func (x *fieldLayout) bind(o ragel.RegionOutput) {
 	if meta.Base64Len != 0 {
 		return
 	}
-	shape, ok := fieldplan.ShortLayout().EvalOn(o)
+	facts := o.Facts()
+	shape, ok := fieldplan.ShortLayout().Capture(facts)
 	if !ok {
 		return
 	}
-	facts := o.Facts()
 	x.raw, ok = facts.Profile(ragel.TrackRaw)
 	if !ok {
 		return
