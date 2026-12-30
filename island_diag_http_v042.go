@@ -329,6 +329,14 @@ func computeLegacyGateLampMask(
 	return m
 }
 
+func committedTrackActivation(facts ragel.RegionFacts, track ragel.TrackKind, words *morpheme.IdentifierField, work *ragel.LexemeWork) LampMask {
+	mask, ok := morpheme.ReadActivation(islandActivation, facts, track, words, work)
+	if !ok {
+		return AllLampsMask
+	}
+	return LampMask(mask)
+}
+
 // igniteIslandView selects exactly one activation view. Only an intact
 // RegionOutput belonging to the original field supplies normalized or raw views.
 func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw []byte, mode morpheme.InputMode, hits *[]IslandLampHit, words *morpheme.IdentifierField, wireBase int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, hypothesis bool) LampMask {
@@ -336,39 +344,14 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 	useRegion := wireBase == 0
 	if useRegion && hits == nil && st.HighBytes == 0 && st.NormHighBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 {
 		if st.Backslashes == 0 && st.URLEncBytes == 0 && !st.QueryPlusDecoded {
-			if words == nil {
-				if mask, ok := islandIdentifiers.ActivateOutput(out, false, nil, false, islandActivation, nil, nil); ok {
-					return LampMask(mask)
-				}
-				return AllLampsMask
-			}
-			if projected, ok := islandIdentifiers.BeginOutput(out, false, o.wordBuffer(), o.lexemeWork); ok {
-				*words = projected
-				mask, ok := words.Activate(islandActivation, nil, nil)
-				if !ok {
-					return AllLampsMask
-				}
-				return LampMask(mask)
-			}
-			return AllLampsMask
+			return committedTrackActivation(out.Facts(), ragel.TrackRaw, words, o.lexemeWork)
 		}
 		form := st.Backslashes == 0 && (f.loc == LocQuery || m.container == httpForm) &&
 			(st.SingleLayerURL || (st.URLEncBytes == 0 && st.QueryPlusDecoded))
 		record := f.loc == LocBody && m.container == httpJSON && m.quotedRecord && !hypothesis &&
 			st.URLEncBytes == 0 && st.Backslashes > 0 && !maskHas(&st.NormByteMask, '\\')
 		if (form || record) && st.HasDecoded && st.NormLen > 0 && out.Meta().Length(ragel.TrackDecoded) == st.NormLen {
-			if words != nil {
-				if projected, ok := islandIdentifiers.BeginOutput(out, true, o.wordBuffer(), o.lexemeWork); ok {
-					*words = projected
-					mask, ok := words.Activate(islandActivation, nil, nil)
-					if !ok {
-						return AllLampsMask
-					}
-					return LampMask(mask)
-				}
-			} else if mask, ok := islandIdentifiers.ActivateOutput(out, true, nil, false, islandActivation, nil, nil); ok {
-				return LampMask(mask)
-			}
+			return committedTrackActivation(out.Facts(), ragel.TrackDecoded, words, o.lexemeWork)
 		}
 	}
 	if !useRegion {
