@@ -44,7 +44,7 @@ func TestValueMemoCollisions(t *testing.T) {
 		s := ragel.StreamStats{ValidUTF8: true, BytesTotal: len(a)}
 		var v PVec2x
 		v[0] = float32(field)
-		c.remember(&w, field, slot, &s, &v, nil)
+		c.rememberCore(&w, field, slot, &s, &v, nil, neutralRankedField(w.frame.batch.slots[field], &w.views.fields[field], &s, w.embed.sc))
 		v[0] = 0
 		if !c.entries[slot].ready || c.prefix(slot).prefix[0] != float32(field) {
 			t.Fatal("lost independent projection")
@@ -160,10 +160,11 @@ func TestValueMemoNeedsLiveStats(t *testing.T) {
 	w.views.fields = []httpFieldMeta{{component: httpValueOnly}}
 	st := ragel.StreamStats{ValidUTF8: true, BytesTotal: 12, Alphas: 11}
 	st.Freq['.'] = 1
-	if !neutralRankedField(w.frame.batch.slots[0], &w.views.fields[0], &st, w.embed.sc) {
+	ranked := neutralRankedField(w.frame.batch.slots[0], &w.views.fields[0], &st, w.embed.sc)
+	if !ranked {
 		t.Fatal("test requires a live neutral-rank exception")
 	}
-	c.remember(&w, 0, 0, &st, &PVec2x{}, nil)
+	c.rememberCore(&w, 0, 0, &st, &PVec2x{}, nil, ranked)
 	if c.entries[0].ready {
 		t.Fatal("cached a rank exception requiring live chain words")
 	}

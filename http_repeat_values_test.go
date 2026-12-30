@@ -104,7 +104,7 @@ func TestRepeatedHTTPValuesAcrossBatches(t *testing.T) {
 				if e != nil || e2 != nil || !reflect.DeepEqual(x, y) {
 					t.Fatalf("projection %s case=%d limit=%d: %v %v", kind, n, limit, e, e2)
 				}
-				if !featureplan.Eager && n == 0 && (w.sharedPrefixes == nil || w.sharedPrefixes.reused < 2 || bits.OnesCount16(w.sharedPrefixes.slotMask) < 2) {
+				if !featureplan.Eager && n == 0 && (w.sharedPrefixes == nil || w.sharedPrefixes.reused < 2 || bits.OnesCount64(w.sharedPrefixes.slotMask) < 2) {
 					t.Fatalf("test did not reuse both source slots: %s limit=%d", kind, limit)
 				}
 				if w.sharedPrefixes != nil {

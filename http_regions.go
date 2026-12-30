@@ -1107,7 +1107,7 @@ func (w *HTTPRegionWorkspace) scan(message []byte) error {
 	// precedence when built with both tags. A profile or a specialized
 	// report may inspect decoder state even for zero-risk values.
 	var memo *valueMemo
-	if reuseNeutralValues && readOnly && !w.budget.arguments && w.budget.business == nil && !reuseHTTPValues && w.context.screen && w.values.filtering && w.collectWindows &&
+	if reuseNeutralValues && readOnly && !w.budget.arguments && w.budget.business == nil && w.context.screen && w.values.filtering && w.collectWindows &&
 		w.context.profile == nil && w.context.builder == nil && !w.context.telemetry.active && !w.context.securityReport.active &&
 		len(b.rawSlices) >= 48 {
 		if w.neutral == nil {
