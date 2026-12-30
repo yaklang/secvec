@@ -66,7 +66,23 @@ var nameForms = func() *ragel.ASCIIClassifier {
 		"(?i:endpoint|target_url|service_url|proxy|proxy_url|webhook|webhook_url|fetch|fetch_url|source_url)",
 		"(?i:scope|rid|page|lang|limit|offset|format|mode|type|id|token)",
 		"text|prompt|content|user_prompt|user_message", strings.Join(commonReserved, "|"),
-	}, 512)
+		// Higher outputs carry the semantic key role. Reserve bits 8..15
+		// for framing-specific classes. Each role has disjoint spellings.
+		"(?i:id|user_id|userid|order_id|uuid|sku|account|username)",                                                                       // Identifier
+		"(?i:page|limit|page_size|offset|size|count|qty|rows|price|amount|timestamp)",                                                     // Number
+		"(?i:authorization|proxy-authorization|token|access_token|refresh_token|session|sessionid|sid|csrf|csrf_token|api_key|x-api-key)", // Token
+		"(?i:password|passwd|pass|pwd|client_secret|otp|totp)",                                                                            // Credential
+		"(?i:_uri_path|url|uri|href|link|redirect|redirect_uri|return_url|next|referer|origin|path|target|callback)",                      // URL
+		"(?i:q|query|keyword|search|text|comment|message|description|title)",                                                              // Text
+		"(?i:json|payload|document|xml)",                                                                                                  // Document
+		"(?i:file|filename|upload|attachment)",                                                                                            // File
+	}, 1024)
+	if err != nil {
+		panic(err)
+	}
+	// Preserve the original eight independent name-use flags.
+	forms, err = forms.WithOutputs(1, 2, 4, 8, 16, 32, 64, 128,
+		1<<16, 2<<16, 3<<16, 4<<16, 5<<16, 6<<16, 7<<16, 8<<16)
 	if err != nil {
 		panic(err)
 	}

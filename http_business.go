@@ -462,7 +462,11 @@ func (b *httpBusinessCapture) fieldCoreOutput(w *HTTPRegionWorkspace, index int,
 	b.data++
 	b.hasData = b.hasData || len(f.value) != 0
 	name := w.context.profile.businessName(f)
-	role, fit := httpFieldRole(name, f.loc, m.shape, m.fit)
+	key := m.keyFacts
+	if name != f.name {
+		key = independentKey(name)
+	}
+	role, fit := assignFieldRole(key.role, f.loc, m.shape, m.fit)
 	b.vector[bizRole+int(role)]++
 	b.vector[bizShape+int(m.shape)]++
 	b.vector[bizContext] += httpBit(m.layers > 0)

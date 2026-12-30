@@ -4,6 +4,7 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 type bindingRole uint8
@@ -18,27 +19,47 @@ const (
 	bindingType = bindingJava | bindingDollar
 )
 
-type reqHeaderBindingEntry struct {
+// httpKeyFacts is independent of the field value. A nonzero binding
+// includes a completed "no role" result. Hash is sketch-only.
+type httpKeyFacts struct {
+	hash    uint64
 	binding bindingRole
 	uses    keyUses
+	role    HTTPParamRole
 }
 
-var staticReqHeaderBinding = func() []reqHeaderBindingEntry {
+func committedKey(n int, c ragel.Class, forms, hash uint64) httpKeyFacts {
+	return httpKeyFacts{hash: hash, binding: bindingClass(n, c), uses: keyUses(forms), role: HTTPParamRole(vecplan.NamedRole(forms))}
+}
+
+func independentKey(name string) httpKeyFacts {
+	f := vecplan.NameSpelling().ReadString(name)
+	return committedKey(len(name), f.Classes, f.Forms, f.Hash)
+}
+
+var staticReqHeaderBinding = func() []httpKeyFacts {
 	rp := plans.RequestHeaderPlan()
-	out := make([]reqHeaderBindingEntry, 1)
+	out := make([]httpKeyFacts, 1)
 	for id := uint16(1); ; id++ {
 		name := rp.Name(id)
 		if name == "" {
 			break
 		}
-		_, classes, forms := fieldplan.BindingKeys().ClassifyString(name)
-		out = append(out, reqHeaderBindingEntry{
-			binding: bindingClass(len(name), classes),
-			uses:    keyUses(forms),
-		})
+		out = append(out, independentKey(name))
 	}
 	return out
 }()
+
+func (m *httpFieldMeta) admitKey(name string) {
+	if m.keyFacts.binding != 0 {
+		return
+	}
+	if id := int(m.reqHeaderID); id != 0 && id < len(staticReqHeaderBinding) {
+		m.keyFacts = staticReqHeaderBinding[id]
+		return
+	}
+	m.keyFacts = independentKey(name)
+}
 
 func (k bindingRole) affectsValue() bool { return k&(bindingType|bindingPrototype) != 0 }
 
@@ -92,20 +113,8 @@ func bindingClass(n int, c ragel.Class) bindingRole {
 
 func (m *httpFieldMeta) binding(name string) bindingRole {
 	if m.nameBinding == 0 {
-		if id := int(m.reqHeaderID); id != 0 && id < len(staticReqHeaderBinding) {
-			e := staticReqHeaderBinding[id]
-			m.nameBinding = e.binding
-			m.nameUses = e.uses
-			return e.binding
-		}
-		if role, ok := shortBinding(name); ok {
-			m.nameBinding = role
-			m.nameUses = keyUses(fieldplan.NameForms().ClassifyString(name))
-		} else {
-			_, classes, forms := fieldplan.BindingKeys().ClassifyString(name)
-			m.nameBinding = bindingClass(len(name), classes)
-			m.nameUses = keyUses(forms)
-		}
+		m.admitKey(name)
+		m.nameBinding, m.nameUses = m.keyFacts.binding, m.keyFacts.uses
 	}
 	return m.nameBinding
 }

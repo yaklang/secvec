@@ -166,7 +166,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, out r
 		return HTTPResolvedMetadata
 	}
 	if (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk) &&
-		!reservedHTTPKey([]byte(f.name)) && !linkRole([]byte(f.name)) && !isNavigationTarget(f.name) {
+		!reservedHTTPKey([]byte(f.name)) && !linkRole([]byte(f.name)) && m.keyFacts.uses&useNavigation == 0 {
 		if w.verifiedHTMLExample(out, st, acts, f, m) {
 			if dst != nil {
 				dst.verifiedStructuredDoc = true
@@ -438,8 +438,8 @@ func entityRecord(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, acts 
 		!singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) || acts.ActiveChains(raw)|acts.ActiveChains(dec) != 0 {
 		return false
 	}
-	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
-	return role == HTTPRoleDocument && !isNavigationTarget(f.name)
+	role, _ := assignFieldRole(m.keyFacts.role, f.loc, m.shape, m.fit)
+	return role == HTTPRoleDocument && m.keyFacts.uses&useNavigation == 0
 }
 
 // Resolve the escape-count heuristic only. Actual packer chains, mixed
@@ -455,8 +455,8 @@ func escapedLetterText(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, 
 		v[Dim2xEvasionPackerObfusc] != .92 || !singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) {
 		return false
 	}
-	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
-	return role == HTTPRoleText && !isNavigationTarget(f.name) &&
+	role, _ := assignFieldRole(m.keyFacts.role, f.loc, m.shape, m.fit)
+	return role == HTTPRoleText && m.keyFacts.uses&useNavigation == 0 &&
 		acts.Chain(ragel.TrackRaw, e.ids.packerObfusc).Hits == 0 && acts.Chain(ragel.TrackDecoded, e.ids.packerObfusc).Hits == 0
 }
 

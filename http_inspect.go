@@ -197,8 +197,8 @@ func foldedLetters(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 		httpValueIntersects(st.NormByteMask, foldedLetterSyntax) {
 		return false
 	}
-	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
-	return role == HTTPRoleText && !isNavigationTarget(f.name)
+	role, _ := assignFieldRole(m.keyFacts.role, f.loc, m.shape, m.fit)
+	return role == HTTPRoleText && m.keyFacts.uses&useNavigation == 0
 }
 
 func (c *httpContextState) recordFieldSignal(index int, loc ParamLocation) {
@@ -273,7 +273,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 	// is not itself a path separator. Keep all other decoder and model evidence.
 	const allowedBidiCtrls = uint64((1 << '\n') | (1 << '\r') | (1 << '\t'))
 	if c.screen && st.BidiMarkHits >= 2 && st.BidiMarkHits == st.EvasionUnicodeHits &&
-		f.loc != LocPath && !isNavigationTarget(f.name) && meta.risk == 0 && !meta.broken && !meta.conflict &&
+		f.loc != LocPath && meta.keyFacts.uses&useNavigation == 0 && meta.risk == 0 && !meta.broken && !meta.conflict &&
 		st.ValidUTF8 && st.NormValidUTF8 && st.NormSpaces >= 2 && st.NormHighBytes >= 6 &&
 		((st.NormSlashes <= 1 && mask[0]&0xffffffff == 0 && !httpValueIntersects(mask, bidiSyntax)) ||
 			(st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}' && mask[0]&(1<<':') != 0 && mask[0]&0xffffffff == 0) ||
@@ -281,7 +281,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 		st.NullBytes == 0 && st.Ctrls == 0 && mask[1]>>63 == 0 {
 		return
 	}
-	if c.screen && f.loc != LocPath && !isNavigationTarget(f.name) && meta.risk == 0 && !meta.broken && !meta.conflict &&
+	if c.screen && f.loc != LocPath && meta.keyFacts.uses&useNavigation == 0 && meta.risk == 0 && !meta.broken && !meta.conflict &&
 		st.ValidUTF8 && st.NormValidUTF8 && st.NormTrim.FirstByte == '^' && st.RawBracketImb == 0 &&
 		mask[1]&((1<<('['-64))|(1<<(']'-64))) == ((1<<('['-64))|(1<<(']'-64))) &&
 		st.NullBytes == 0 && st.Ctrls == 0 && mask[0]&0xffffffff == 0 && mask[1]>>63 == 0 {

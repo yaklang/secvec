@@ -282,6 +282,7 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 		}
 		b.views.fields = fields
 		meta := &fields[idx]
+		meta.admitKey(name)
 		meta.rawWidth = len(embedRaw)
 		meta.valueWidth = len(valStr)
 		meta.sameRawValue = len(valStr) > 0 && len(valStr) == len(embedRaw) && unsafe.StringData(valStr) == unsafe.SliceData(embedRaw)

@@ -101,8 +101,9 @@ func matchingEvent(sc *ragel.Scratch, f httpParamRef, r *ragel.TokenRegisters, p
 		a := end + 3 // closing quote, colon, opening quote
 		field := rawSpan(start, end)
 		if link := r[eventList] >> 1; link != 0 {
-			role, _ := httpFieldRole(field, LocQuery, 0, 0)
-			if field == "" || isNavigationTarget(field) || role == HTTPRoleCredential || role == HTTPRoleToken || r[labelCount] < 3 {
+			keyFacts := independentKey(field)
+			role := keyFacts.role
+			if field == "" || keyFacts.uses&useNavigation != 0 || role == HTTPRoleCredential || role == HTTPRoleToken || r[labelCount] < 3 {
 				return false
 			}
 			if i+1 == link {
@@ -170,8 +171,9 @@ func matchingEventOutput(out ragel.RegionOutput, st *ragel.StreamStats, f httpPa
 		a := end + 3
 		field := rawSpan(start, end)
 		if link := r[eventList] >> 1; link != 0 {
-			role, _ := httpFieldRole(field, LocQuery, 0, 0)
-			if field == "" || isNavigationTarget(field) || role == HTTPRoleCredential || role == HTTPRoleToken || r[labelCount] < 3 {
+			keyFacts := independentKey(field)
+			role := keyFacts.role
+			if field == "" || keyFacts.uses&useNavigation != 0 || role == HTTPRoleCredential || role == HTTPRoleToken || r[labelCount] < 3 {
 				return false
 			}
 			if i+1 == link {

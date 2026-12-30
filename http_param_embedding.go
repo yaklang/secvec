@@ -204,6 +204,7 @@ type httpFieldMeta struct {
 	protocolID                                     uint16 // committed original value, never a decoded or unfolded alias
 	reqHeaderID                                    uint16 // static RequestHeaderPlan ID when emitted by HTTP framing
 	staticHeaderSlot                               uint8  // lazy-cached static header table slot (1-based; 255 = unknown custom)
+	keyFacts                                       httpKeyFacts
 	nameBinding                                    bindingRole
 	nameUses                                       keyUses
 	cookieName                                     cookieplan.NameFacts
@@ -444,30 +445,9 @@ func fieldShape(v *PVec2x) (uint8, float32) {
 	return shape, fit
 }
 
-func httpFieldRole(name string, loc ParamLocation, shape uint8, fit float32) (HTTPParamRole, float32) {
-	var key [40]byte
-	if len(name) <= len(key) {
-		for i := 0; i < len(name); i++ {
-			key[i] = asciiLowerLUT[name[i]]
-		}
-		switch string(key[:len(name)]) {
-		case "id", "user_id", "userid", "order_id", "uuid", "sku", "account", "username":
-			return HTTPRoleIdentifier, 1
-		case "page", "limit", "page_size", "offset", "size", "count", "qty", "rows", "price", "amount", "timestamp":
-			return HTTPRoleNumber, 1
-		case "authorization", "proxy-authorization", "token", "access_token", "refresh_token", "session", "sessionid", "sid", "csrf", "csrf_token", "api_key", "x-api-key":
-			return HTTPRoleToken, 1
-		case "password", "passwd", "pass", "pwd", "client_secret", "otp", "totp":
-			return HTTPRoleCredential, 1
-		case "_uri_path", "url", "uri", "href", "link", "redirect", "redirect_uri", "return_url", "next", "referer", "origin", "path", "target", "callback":
-			return HTTPRoleURL, 1
-		case "q", "query", "keyword", "search", "text", "comment", "message", "description", "title":
-			return HTTPRoleText, 1
-		case "json", "payload", "document", "xml":
-			return HTTPRoleDocument, 1
-		case "file", "filename", "upload", "attachment":
-			return HTTPRoleFile, 1
-		}
+func assignFieldRole(named HTTPParamRole, loc ParamLocation, shape uint8, fit float32) (HTTPParamRole, float32) {
+	if named != HTTPRoleUnknown {
+		return named, 1
 	}
 	if loc == LocHeader {
 		return HTTPRoleMetadata, 0.8
@@ -621,7 +601,7 @@ func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef
 
 	out[DimHTTPParamPresent] = 1
 	out[DimHTTPParamPath+loc] = 1
-	role, confidence := httpFieldRole(f.name, f.loc, m.shape, m.fit)
+	role, confidence := assignFieldRole(m.keyFacts.role, f.loc, m.shape, m.fit)
 	out[DimHTTPParamRole] = float32(role) / float32(HTTPRoleMetadata)
 	out[DimHTTPParamRoleConfidence] = confidence
 	out[DimHTTPParamShapeFit] = m.fit
@@ -645,7 +625,7 @@ func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef
 	out[DimHTTPParamProtocolAnomaly] = hb[Dim2xHTTPWAFBypassHdr-88]
 	if route != nil {
 		sketch := *route
-		sketch.addPrefixStr("K:", f.name)
+		sketch.recordHash(m.keyFacts.hash)
 		if m.parent != 0 {
 			sketch.recordHash(m.parent)
 		}

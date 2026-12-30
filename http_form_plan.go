@@ -27,7 +27,7 @@ func compileFormFields(screen bool) *ragel.FormPlan {
 	if err != nil {
 		panic(err)
 	}
-	return p
+	return p.WithKeySpelling(vecplan.NameSpelling())
 }
 
 const columnProjectionWord = 2 // select
@@ -184,6 +184,10 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		if hasValue {
 			name = reqSliceString(reqBase, reqStr, k)
 		}
+		if hasValue && field.Spelling.Present {
+			x := field.Spelling
+			pb.current.keyFacts = committedKey(len(k), x.Classes, x.Forms, x.Hash)
+		}
 		var operand ragel.FlowOutput
 		var bound bool
 		if pb.regions == nil && !over && hasValue && len(value) > 0 && len(value) == len(embed) {
@@ -247,6 +251,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				pb.addIdentifier(loc, name)
 			}
 		}
+		pb.current.keyFacts = httpKeyFacts{}
 	}
 	if track {
 		pb.regions.indexReplacement = indexes.selectedReplacement()

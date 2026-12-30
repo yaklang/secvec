@@ -169,6 +169,9 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 				pb.current.nameBinding = bindingClass(len(k), item.NameClasses)
 			}
 			pb.current.nameUses = keyUses(item.NameForms)
+			if item.SketchKnown {
+				pb.current.keyFacts = committedKey(len(k), item.NameClasses, item.NameForms, item.NameSketch)
+			}
 		}
 		pb.current.rememberCookieRole(valueForm)
 		pb.current.protocolID = item.ValueID
@@ -195,6 +198,7 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		}
 		pb.current.cookieName = 0
 		pb.current.nameBinding, pb.current.nameUses = 0, 0
+		pb.current.keyFacts = httpKeyFacts{}
 	}
 	pb.stats.CookieText.Charge(projections.Stats())
 	return count, orphanHdrInject

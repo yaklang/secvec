@@ -66,6 +66,9 @@ func (b *httpParamBatch) reserveCandidate(loc ParamLocation, size int, keep bool
 
 func (b *httpParamBatch) addOverflow(loc ParamLocation, name, value string, raw []byte) {
 	meta := b.current
+	if b.views != nil {
+		meta.admitKey(name)
+	}
 	meta.overflow = true
 	meta.rawWidth = len(raw)
 	meta.valueWidth = len(value)

@@ -49,7 +49,7 @@ func (w *HTTPRegionWorkspace) uploadPair(index int, f httpParamRef, m *httpField
 		if contentSlot(other.name) {
 			return false
 		}
-		if role, _ := httpFieldRole(other.name, other.loc, 0, 0); role == HTTPRoleFile {
+		if a.keyFacts.role == HTTPRoleFile {
 			if found || len(other.value) == 0 || !a.semanticValue() || a.literal {
 				return false
 			}

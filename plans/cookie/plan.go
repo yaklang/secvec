@@ -208,12 +208,12 @@ func compileCookieFields(screen bool) *ragel.ListProgram {
 			p, err = p.WithValueDictionary(fieldplan.ProtocolBook().Dictionary(""))
 		}
 	} else {
-		p, err = ragel.CompileListSchema(schema)
+		p, err = ragel.CompileListNames(schema, fieldplan.BindingKeys())
 	}
 	if err != nil {
 		panic(err)
 	}
-	return p
+	return p.WithNameSketch("K:")
 }
 
 // Each word belongs to its original case policy. windows cease on a
