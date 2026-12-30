@@ -17,6 +17,13 @@ func TestColdGateTrackProjections(t *testing.T) {
 	}
 	defer rs.Close()
 	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}
+	// Independent offline reference for the track spelling. No input or
+	// mutable lane is available to either production admission decision.
+	reference, err := getRulesEngine().prog.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reference.Close()
 	var skipped, parsed, decoded int
 	cases := []string{
 		"blue.green?shade=light", "days + nights", "folder/a.b", "map%2Eblue%3Fby%3Dname",
@@ -56,7 +63,17 @@ func TestColdGateTrackProjections(t *testing.T) {
 					decoded++
 					trim, mask, v.Kind = &st.NormTrim, &st.NormByteMask, ragel.ViewDecoded
 				}
-				checkColdProjection(t, out, tr, st, v, mask, s)
+				view := []byte(s)
+				if tr == ragel.TrackDecoded {
+					if _, e := getRulesEngine().prog.ScanStream(view, 0, opts, reference); e != nil {
+						t.Fatal(e)
+					}
+					view = reference.NormBytes()
+				}
+				if len(view) != n {
+					t.Fatal("track width")
+				}
+				checkColdProjection(t, out, tr, st, v, mask, s, view)
 				cg, cgOK := outColdGateBits(out, tr)
 				if needWireContainer(n, trim, mask, tr, st, false, false, cg, cgOK, 0) {
 					parsed++
@@ -106,15 +123,29 @@ func TestColdGateTrackProjections(t *testing.T) {
 }
 
 // Compare negative proofs with the full consumers on both committed tracks.
-func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKind, st *ragel.StreamStats, v ragel.ViewSpec, m *[4]uint64, s string) {
+func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKind, st *ragel.StreamStats, v ragel.ViewSpec, m *[4]uint64, s string, view []byte) {
 	t.Helper()
 	n := out.Meta().Length(tr)
-	if full, ok := selectionProjected.EvalOn(out, v, nil, nil, nil); ok && outSelectionSyntax(out, tr) != uint8(full.Forms&7) {
+	full := selectionProjected.Start(nil)
+	if full.Feed(view, true, nil) != 0 || outSelectionSyntax(out, tr) != uint8(full.Forms&7) {
 		t.Fatalf("selection mismatch on %v for %.60q", tr, s)
 	}
+	f := displayText.Start(nil)
+	if f.Feed(view, true, nil) != 0 {
+		t.Fatal("reference display")
+	}
+	if got, ok := displayClasses.Capture(out.Literals(tr)); !ok || got.Classes != f.Classes || got.Bytes != f.Bytes {
+		t.Fatal("display class mismatch", got, f.Classes, ok)
+	}
+	brand := clientBrandList.Start(nil)
+	if brand.Feed(view, true, nil) != 0 {
+		t.Fatal("reference brand")
+	}
+	if got, ok := brandClasses.Capture(out.Literals(tr)); !ok || got.Classes != brand.Classes || got.Forms != brand.Forms || got.Bytes != brand.Bytes {
+		t.Fatal("brand mismatch", got, brand.Classes, brand.Forms, ok)
+	}
 	if outDisplayField(out, tr, m, false) {
-		f, ok := displayText.EvalOn(out, v, nil, nil, nil)
-		if !ok || f.Status != 0 || f.Classes&(textBinary|textScheme|textRepeated) != 0 ||
+		if f.Classes&(textBinary|textScheme|textRepeated) != 0 ||
 			f.Bytes >= 4 && f.Classes&textEnvelope != 0 || f.Bytes >= 6 && f.Classes&textCommand != 0 ||
 			maskHas(m, '.') && f.Classes&textKeyPart != 0 {
 			t.Fatalf("missed display veto on %v for %.60q", tr, s)

@@ -798,31 +798,6 @@ func possibleArchive(width int, mask *[4]uint64, unescaped bool) bool {
 	return unescaped || m[0].Possible(mask) && (m[1].Possible(mask) || m[2].Possible(mask))
 }
 
-// The caller already excluded ".." and "--". A slash pair, a dotted
-// key fragment or a scheme outside the anchor table still needs the
-// complete text plan. Missing observations never establish absence.
-func displayWordsExcluded(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64) bool {
-	st := out.BorrowStats()
-	if st == nil || st.FastScalarCertified || out.Meta().Length(tr) == 0 ||
-		maskHas(m, '/') && (tr != ragel.TrackRaw || st.Freq['/'] != 1) ||
-		maskHas(m, '.') && maskLetter(m, 'e') && maskLetter(m, 'y') && maskLetter(m, 'j') {
-		return false
-	}
-	if maskHas(m, ':') {
-		first := st.RawTrim.FirstByte
-		if tr == ragel.TrackDecoded {
-			first = st.NormTrim.FirstByte
-		}
-		switch first | 32 {
-		case 'g', 'd', 'l', 'j', 'v':
-			return false
-		}
-	}
-	acts := out.Actions()
-	anc, ok := acts.Classes(tr, fieldAnchorClassifier)
-	return ok && anc&(ancMagicB64|ancDataPharHTTP|ancFileScheme|ancTwoCharCmd) == 0
-}
-
 // Both record profiles require exact outer delimiters. Nonempty objects
 // also require at least one quoted key and a colon. Arrays may be scalar.
 func possibleRecordForm(st *ragel.StreamStats, decoded bool) bool {

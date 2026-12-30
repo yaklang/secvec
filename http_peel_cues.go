@@ -390,7 +390,17 @@ var variantSignals = scalarSignals.CompileVariants(viewPctFormKeepNul, viewPctLi
 	},
 )
 
+var (
+	displayClasses = vecplan.TextClasses(displayText)
+	brandClasses   = vecplan.TextClasses(clientBrandList)
+)
+
 func registerRegionLiterals(b *ragel.Builder) {
+	for _, p := range []*ragel.TextSubscription{displayClasses, brandClasses} {
+		if err := b.ObserveText(p); err != nil {
+			panic(err)
+		}
+	}
 	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, vecplan.FieldTransportLimit); err != nil {
 		panic(err)
 	}

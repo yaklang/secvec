@@ -652,12 +652,8 @@ func outIsCleanEmail(out ragel.RegionOutput, tr ragel.TrackKind, vm *[4]uint64) 
 }
 
 func outIsCleanClientHintBrandList(out ragel.RegionOutput, tr ragel.TrackKind) bool {
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
-	}
-	tf, ok := clientBrandList.EvalOn(out, ragel.ViewSpec{Kind: vk}, nil, nil, nil)
-	return ok && tf.Status == 0 && tf.Forms != 0 && tf.Classes&(textPrototype|textRepeated) == 0
+	tf, ok := brandClasses.Capture(out.Literals(tr))
+	return ok && tf.Forms != 0 && tf.Classes&(textPrototype|textRepeated) == 0
 }
 
 func outIsCleanHeaderRole(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, role ragel.FieldRole, slot uint8) (cleanHdr, cleanETag, chShort bool) {
@@ -891,19 +887,13 @@ func outDisplayField(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64, p
 		(maskHas(m, '/') || maskHas(m, ':')) && outHasResourcePath(out, tr, m, passiveKey) {
 		return false
 	}
-	lex, known := out.Literals(tr).Mask(fieldLexMask)
-	if lex[0]&(1<<lexDotDot|1<<lexDoubleDash) != 0 || maskHas(m, ':') && lex[0]&(1<<lexHeaderSpoof) != 0 {
+	literals := out.Literals(tr)
+	lex, known := literals.Mask(fieldLexMask)
+	if !known || lex[0]&(1<<lexDotDot|1<<lexDoubleDash) != 0 || maskHas(m, ':') && lex[0]&(1<<lexHeaderSpoof) != 0 {
 		return false
 	}
-	if known && displayWordsExcluded(out, tr, m) {
-		return true
-	}
-	vk := ragel.ViewRaw
-	if tr == ragel.TrackDecoded {
-		vk = ragel.ViewDecoded
-	}
-	tf, ok := displayText.EvalOn(out, ragel.ViewSpec{Kind: vk}, nil, nil, nil)
-	if !ok || tf.Status != 0 || tf.Classes&(textRepeated|textBinary|textScheme) != 0 ||
+	tf, ok := displayClasses.Capture(literals)
+	if !ok || tf.Classes&(textRepeated|textBinary|textScheme) != 0 ||
 		tf.Bytes >= 4 && tf.Classes&textEnvelope != 0 || tf.Bytes >= 6 && tf.Classes&textCommand != 0 ||
 		maskHas(m, '.') && tf.Classes&textKeyPart != 0 {
 		return false
