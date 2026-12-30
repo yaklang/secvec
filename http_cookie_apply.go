@@ -77,7 +77,13 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		pb.stats.mark(HTTPFieldDecodeLimit)
 		return 0, false
 	}
-	if pb.regions != nil && pb.regions.valueDetails != nil {
+	if pb.regions == nil {
+		if err := pb.pool.bindList(projections); err != nil {
+			pb.stats.mark(HTTPFieldDecodeLimit)
+			pb.pool.unavailable = true
+			return 0, false
+		}
+	} else if pb.regions.valueDetails != nil {
 		if err := pb.regions.valueDetails.subscribeList(projections); err != nil {
 			pb.stats.mark(HTTPFieldDecodeLimit)
 			return 0, false
@@ -137,9 +143,13 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 			over := pb.cookies >= limit+40
 			pb.cookies++
 			if over {
-				if pb.reserveOverflow(LocCookie, len(k)+len(value), embed) {
+				// The selector has already seen both physical spellings. Include
+				// the name only when the model selected the whole assignment.
+				keep := vecplan.KeepOverflow(&val.Raw) || item.NameMatch && vecplan.KeepOverflow(&key.Raw)
+				if pb.reserveCandidate(LocCookie, max(len(k)+len(value), len(embed)), keep) {
 					pb.addOverflow(LocCookie, reqSliceString(reqBase, reqStr, k), reqSliceString(reqBase, reqStr, value), embed)
 					pb.valueKeys(val, base+item.Equal+1, base+item.End, true)
+					pb.commitListColumn(len(pb.overflow)-1, base, &item, true)
 					pb.current.formPlus = false
 				}
 				continue
@@ -184,7 +194,9 @@ func consumeCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, 
 		ordinal := len(pb.slots)
 		pb.addBytes(LocCookie, name, reqSliceString(reqBase, reqStr, value), embed)
 		pb.valueKeys(val, base+item.Equal+1, base+item.End, false)
-		if !item.NameMatch {
+		if pb.regions == nil {
+			pb.commitListColumn(ordinal, base, &item, false)
+		} else if !item.NameMatch {
 			pb.saveField(ordinal, base+item.Equal+1, val)
 		}
 		pb.current.cookieRoleFlags = 0

@@ -82,6 +82,11 @@ func (b *httpParamBatch) addOverflow(loc ParamLocation, name, value string, raw 
 }
 
 func (b *httpParamBatch) prepareOverflow() {
+	for k := range b.pool.delayed {
+		x := &b.pool.delayed[k]
+		b.projectedSlots = append(b.projectedSlots, len(b.slots)+x.id)
+		b.committed = append(b.committed, x.field)
+	}
 	if k := b.keyPlan; k != nil {
 		k.expand()
 	}

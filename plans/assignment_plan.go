@@ -50,3 +50,10 @@ func Operand(kind ragel.FlowKind, actions *ragel.FlowActionPlan) (*ragel.FormOpe
 	}
 	return ragel.CompileFormOperand(ragel.FormOperandSpec{Kind: kind, Role: role, Part: ragel.FlowContent, Actions: actions, Substitutions: map[byte]byte{'+': ' '}})
 }
+
+// CookieOperand selects the complete assignment for a reserved name
+// and the physical value otherwise. No form-style plus translation is
+// applied. The value grammar retains its independent percent view.
+func CookieOperand(actions *ragel.FlowActionPlan) (*ragel.ListColumnPlan, error) {
+	return ragel.CompileListColumn(ragel.ListColumnSpec{Kind: FlowCookie, Part: ragel.FlowContent, Role: CookieValue, Pair: vecplan.View(ragel.PercentView), Actions: actions})
+}

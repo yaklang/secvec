@@ -11,7 +11,14 @@ import (
 // The transaction and parameter models can select the same assignment.
 // A value-only dissection keeps its own operand. Both projections belong
 // to the same field and neither can be transferred to another key.
+type pendingColumn struct {
+	id    int
+	field projector.Field
+}
+
 type assignmentPool struct {
+	list             ragel.ListColumn
+	delayed          []pendingColumn
 	joined, values   *payloadFold
 	column           *ragel.FormJoin
 	operand          *ragel.FormOperand
@@ -37,6 +44,7 @@ var assignmentPlans = sync.OnceValues(func() ([2]*ragel.FormJoinPlan, error) {
 
 func (w *assignmentPool) reset() {
 	w.unavailable = false
+	w.delayed = w.delayed[:0]
 	w.direct, w.overflow, w.rows = w.direct[:0], w.overflow[:0], w.rows[:0]
 }
 
@@ -164,10 +172,27 @@ var parameterOperands = sync.OnceValues(func() ([2]*ragel.FormOperandPlan, error
 // commitOperand consumes a physical value exactly once. A failed result
 // remains explicitly unavailable. It must never fall back to a byte scan.
 func (b *httpParamBatch) commitOperand(i, start, end int, o ragel.FlowOutput) {
+	b.commitColumn(i, start, end, o, false)
+}
+
+// A delayed field is addressed in its own ordinal space until all
+// physical slots in the message are known. The payload is never returned
+// to the input queue, even if the observation could not be completed.
+func (b *httpParamBatch) commitColumn(i, start, end int, o ragel.FlowOutput, over bool) {
 	f := o.Facts()
-	var c parameterResult
-	c.relate = b.views != nil
-	if f.RawStart == start && f.RawEnd == end && end > start && i+1 == len(b.slots) {
+	c := parameterResult{relate: b.views != nil}
+	ordinal := i
+	var meta *httpFieldMeta
+	if over {
+		ordinal += len(b.slots)
+		meta = &b.overflow[i].meta
+	} else if b.views != nil {
+		meta = &b.views.fields[i]
+	}
+	if start == end {
+		// A present empty value contributes the empty parameter, no action.
+		c.ready, c.related = true, true
+	} else if f.RawStart == start && f.RawEnd == end && (over || i+1 == len(b.slots)) {
 		c.commit(o, b.pool.values)
 	}
 	if !c.ready {
@@ -175,16 +200,58 @@ func (b *httpParamBatch) commitOperand(i, start, end int, o ragel.FlowOutput) {
 		b.pool.unavailable = true
 		markUnavailable(c.public[:])
 	} else if c.hasSelection {
-		b.pool.selectValue(i, len(b.slots), c.selected)
+		b.pool.selectValue(ordinal, len(b.slots), c.selected)
 	}
 	p := projector.Field{Kind: projector.ParameterField, Role: f.Role, Status: f.Status, Start: start, End: end, Relation: c.relation}
 	copy(p.Prefix[:], c.public[:])
-	if b.views != nil && !c.related {
-		b.views.fields[i].noTrack = true
+	if meta != nil && !c.related {
+		meta.noTrack = true
+	}
+	if over {
+		b.pool.delayed = append(b.pool.delayed, pendingColumn{id: i, field: p})
+		b.overflow[i].raw = nil
+		return
 	}
 	b.committed = append(b.committed, p)
 	b.projectedSlots = append(b.projectedSlots, i)
 	b.rawSlices[i] = nil
+}
+
+var cookieOperandPlan = sync.OnceValues(func() (*ragel.ListColumnPlan, error) {
+	a, err := parameterActions()
+	if err != nil {
+		return nil, err
+	}
+	return plans.CookieOperand(a)
+})
+
+func (w *assignmentPool) bindList(p *ragel.ListProjection) error {
+	plan, err := cookieOperandPlan()
+	if err != nil {
+		return err
+	}
+	actions, err := standaloneActions()
+	if err != nil {
+		return err
+	}
+	if w.values == nil {
+		w.values = new(payloadFold)
+	}
+	if w.column == nil {
+		w.column = new(ragel.FormJoin)
+	}
+	if w.operand == nil {
+		w.operand = new(ragel.FormOperand)
+	}
+	return p.SubscribeColumn(plan, &w.list, w.column, w.operand, w.values.bind(actions, SensitivityBalanced, nil, nil))
+}
+func (b *httpParamBatch) commitListColumn(i, base int, item *ragel.ListEvent, over bool) {
+	start := item.Equal + 1
+	if item.NameMatch {
+		start = item.Start
+	}
+	o, _ := b.pool.list.Output()
+	b.commitColumn(i, base+start, base+item.End, o, over)
 }
 
 // useAssignment binds a trained parameter row to an already closed joint
