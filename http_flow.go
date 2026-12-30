@@ -715,6 +715,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	}
 
 	var request httpRequestEvidence
+	var response httpResponseEvidence
 
 	// ==================== 1. Parse HTTP Request ====================
 	if len(rawReq) > 0 {
@@ -1841,10 +1842,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 	// ==================== 2. Parse HTTP Response ====================
 	if len(rawResp) > 0 {
-		httpBlock[Dim2xHasRespCtx-88] = 1.0
 		var body []byte
-		authChal := 0.0
-		exportHdr := 0.0
 
 		var start plans.StartLine
 		var responseHead plans.Head
@@ -1862,20 +1860,6 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			sketch.addBytes(sTok[:])
 		} else {
 			sketch.addStr("S:" + strconv.Itoa(sClass) + "xx")
-		}
-		switch {
-		case status >= 200 && status < 300:
-			httpBlock[Dim2xHTTPStatus2xx3xx-88] = 1.0
-		case status >= 300 && status < 400:
-			httpBlock[Dim2xHTTPStatus2xx3xx-88] = 0.5
-		case status == 401 || status == 403:
-			httpBlock[Dim2xHTTPStatus401403-88] = 1.0
-		case status == 404:
-			httpBlock[Dim2xHTTPStatus404-88] = 1.0
-		case status >= 400 && status < 500:
-			httpBlock[Dim2xHTTPStatus404-88] = 0.80
-		case status >= 500 && status < 600:
-			httpBlock[Dim2xHTTPStatus5xx-88] = 1.0
 		}
 
 		var kLowStack [48]byte
@@ -1903,21 +1887,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			case plans.HeaderSetCookie:
 				sc.batch.stats.consumeSetCookie(control.Parameters)
 			case plans.HeaderChallenge:
-				authChal = 0.85
+				response.auth = responseChallenge
 			case plans.HeaderLocation:
 				if control.Lo != 0 {
-					authChal = 0.75
+					response.auth = responseRedirect
 				}
 			case plans.HeaderDisposition:
 				if control.Lo != 0 {
-					exportHdr = 0.92
+					response.export = true
 				}
 			}
 		}
-		if float32(authChal) > httpBlock[Dim2xHTTPStatus401403-88] {
-			httpBlock[Dim2xHTTPStatus401403-88] = float32(authChal)
-		}
-
 		respBody := body
 		respDecoded := false
 		if responseHead.ContainsChunked && len(respBody) > 0 {
@@ -1935,48 +1915,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		if respDecoded {
 			sc.batch.stats.DecodedBytes += len(respBody)
 		}
-		effRespLen := len(respBody)
-		if len(body) > effRespLen {
-			effRespLen = len(body)
-		}
-
-		respLog := math.Log1p(float64(effRespLen)) / math.Log1p(131072.0)
-		amp := 0.0
-		if len(rawReq) > 0 && effRespLen > 256 {
-			diff := math.Log1p(float64(effRespLen)) - math.Log1p(float64(len(rawReq)))
-			if diff > 0 {
-				amp = diff / 5.5
-			}
-		}
-		lat := 0.0
-		if meta.LatencyMs > 120 {
-			lat = math.Log1p(meta.LatencyMs) / math.Log1p(10000.0)
-		}
-		httpBlock[Dim2xHTTPRespAmpDump-88] = clamp01(math.Max(math.Max(respLog*0.75, amp*0.85), math.Max(lat*0.55, exportHdr)))
-
-		sc.analyzeProjectedResponse(respBody, projectEntity(plans.ResponseHead(), &responseHead, responseMedia), &httpBlock, &sketch)
-
-		// Joint Request-Response Attack Coupling [Dim2xHTTPCoupling = 117]
-		reqAtk := math.Max(float64(httpBlock[Dim2xHTTPMaxParamAtk-88]), float64(httpBlock[Dim2xHTTPDebugProbe-88]))
-		respBad := math.Max(
-			math.Max(float64(httpBlock[Dim2xHTTPEchoCmd-88]), float64(httpBlock[Dim2xHTTPLeakStackSQL-88])),
-			math.Max(float64(httpBlock[Dim2xHTTPLeakSecret-88]), float64(httpBlock[Dim2xHTTPLeakDirList-88])),
-		)
-		if httpBlock[Dim2xHTTPStatus2xx3xx-88] >= 0.9 && (exportHdr > 0.5 || httpBlock[Dim2xHTTPRespAmpDump-88] > 0.72) {
-			if reqAtk > 0.40 || httpBlock[Dim2xHTTPIsBulkExport-88] > 0.5 || httpBlock[Dim2xHTTPIsAdmin-88] > 0.5 {
-				reqAtk = math.Max(reqAtk, 0.75)
-				respBad = math.Max(respBad, 0.80)
-			}
-		}
-		httpBlock[Dim2xHTTPCoupling-88] = clamp01(math.Sqrt(reqAtk * respBad))
-
-		// Encrypted WebShell (Behinder/Godzilla/AntSword) non-browser POST -> 200 compact high-entropy interaction [119]
-		if fd.Method == "POST" && request.dynamicPath && httpBlock[Dim2xHTTPBrowserUA-88] < 0.6 &&
-			httpBlock[Dim2xHTTPStatus2xx3xx-88] >= 0.9 && httpBlock[Dim2xHTTPRespIsHTML-88] == 0 {
-			if pooled88[DimB64JWTLike] >= 0.70 || pooled88[DimShannonEntropy] >= 0.68 || pooled88[DimPrimWebShellCode] >= 0.5 {
-				httpBlock[Dim2xHTTPWebShellInteract-88] = 0.92
-			}
-		}
+		response.length = max(len(respBody), len(body))
+		response.status = status
+		response.body = sc.captureResponse(respBody, projectEntity(plans.ResponseHead(), &responseHead, responseMedia), &sketch)
+		response.project(&httpBlock, &pooled88, &request, len(rawReq), meta)
 	}
 
 	// ==================== 3. Opaque Route/Header/Schema Sketch [120..127] ====================
@@ -3289,6 +3231,11 @@ func (f *httpFlowScratch) analyzeResponseBody2x(body []byte, respCT string, hb *
 }
 
 func (f *httpFlowScratch) analyzeProjectedResponse(body []byte, media entityProjection, hb *[40]float32, sketch *httpTokenSketch) {
+	facts := f.captureResponse(body, media, sketch)
+	facts.project(hb)
+}
+
+func (f *httpFlowScratch) captureResponse(body []byte, media entityProjection, sketch *httpTokenSketch) (out httpResponseBodyFacts) {
 	if len(body) == 0 {
 		return
 	}
@@ -3304,44 +3251,23 @@ func (f *httpFlowScratch) analyzeProjectedResponse(body []byte, media entityProj
 	classes := declared | facts.Classes
 	if classes&plans.ResponseHTMLClass != 0 ||
 		htmlEnd > 0 && htmlEnd <= min(facts.TrimEnd, facts.TrimStart+plans.ResponseHeadBytes) {
-		hb[Dim2xHTTPRespIsHTML-88] = 1
+		out.html = true
 		sketch.addStr("RT:html")
 	} else if classes&plans.ResponseJSONClass != 0 {
-		hb[Dim2xHTTPRespIsJSON-88] = 1
+		out.json = true
 		sketch.addStr("RT:json")
 		for _, key := range keys[:facts.Keys] {
 			sketch.recordHash(key.Hash)
 		}
 	}
 
-	// Bulk record dump / CSV / SQL dump signature
-	dumpScore := float64(hb[Dim2xHTTPRespAmpDump-88])
-	if media.active(plans.EntityDump) || sc.HasFlag(hr.insertInto) {
-		dumpScore = math.Max(dumpScore, 0.92)
+	out.present = true
+	out.dump = media.active(plans.EntityDump) || sc.HasFlag(hr.insertInto)
+	out.lines, out.commaLines, out.colonLines = facts.Lines, facts.CommaLines, facts.ColonLines
+	for i, slot := range hr.respSlots {
+		out.hits[i] = int(sc.Slot(slot))
 	}
-
-	if facts.Lines >= 4 && facts.CommaLines >= 3 {
-		dumpScore = math.Max(dumpScore, 0.88)
-	}
-	hb[Dim2xHTTPRespAmpDump-88] = clamp01(dumpScore)
-
-	// These slots were produced by the same bounded response cursor.
-	stackHits, secHits := int(sc.Slot(hr.respSlots[0])), int(sc.Slot(hr.respSlots[1]))
-	dirHits, echoHits := int(sc.Slot(hr.respSlots[2])), int(sc.Slot(hr.respSlots[3]))
-	if stackHits > 0 {
-		hb[Dim2xHTTPLeakStackSQL-88] = clamp01(0.60 + 0.35*float64(stackHits))
-	}
-	if secHits > 0 {
-		hb[Dim2xHTTPLeakSecret-88] = clamp01(0.60 + 0.35*float64(secHits))
-	}
-	if dirHits > 0 {
-		hb[Dim2xHTTPLeakDirList-88] = clamp01(0.65 + 0.35*float64(dirHits))
-	}
-	colonLineBonus := 0.0
-	if facts.Lines >= 4 && facts.ColonLines >= 3 {
-		colonLineBonus = 0.45
-	}
-	hb[Dim2xHTTPEchoCmd-88] = clamp01(float64(echoHits)*0.55 + colonLineBonus)
+	return
 }
 
 func minInt(a, b int) int {
