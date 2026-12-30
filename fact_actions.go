@@ -32,11 +32,12 @@ var httpPayloadActions = standaloneActions
 func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, error) {
 	program, ids := declaredPayload()
 	a, err := ragel.CompileFlowActions(program, ragel.FlowActionSpec{
-		Views:      vecplan.DocumentOutputs(),
-		Selection:  vecplan.DocumentSelection(),
-		Through:    vecplan.ShortActions(ids.subs.uriRedir, ids.subs.shortShellTail),
-		Languages:  languages,
-		Partitions: vecplan.DocumentSections(), Intervals: vecplan.DocumentIntervals(),
+		Views:            vecplan.DocumentOutputs(),
+		Selection:        vecplan.DocumentSelection(),
+		HistogramEntropy: true,
+		Through:          vecplan.ShortActions(ids.subs.uriRedir, ids.subs.shortShellTail),
+		Languages:        languages,
+		Partitions:       vecplan.DocumentSections(), Intervals: vecplan.DocumentIntervals(),
 		Window:   vecplan.LocalWindow(ids.regs.scriptEnd),
 		MaxBytes: 65536, Lookahead: 384, Runs: vecplan.WindowRuns(),
 		Options: ragel.StreamOptions{EnableInlineDecode: true, MaxDecodeBytes: summaryDecodeBytes, EnableBase64Peek: true,
@@ -151,7 +152,10 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 	if d.retain != nil {
 		d.retain.capture(&q, &pi, &sum, p.numbers, d.focus)
 	}
-	h := shannonEntropyMasked(&st.Freq, &st.RawByteMask, n)
+	h, haveEntropy := a.HistogramEntropy()
+	if !haveEntropy {
+		h = shannonEntropyMasked(&st.Freq, &st.RawByteMask, n)
+	}
 	if !q.coordinates(&pi, &p.slots, h, &sum, v, nil) {
 		if q.wantsWitness(&sum) {
 			w := segmentWitness{ready: true, decodedReady: true}
