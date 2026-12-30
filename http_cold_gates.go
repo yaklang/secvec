@@ -794,8 +794,7 @@ func possibleArchive(width int, mask *[4]uint64, unescaped bool) bool {
 		!(maskLetter(mask, 't') || maskLetter(mask, 'y') || maskLetter(mask, 'h')) {
 		return false
 	}
-	m := &httpArchiveContainerSpec.MarkerMasks
-	return unescaped || m[0].Possible(mask) && (m[1].Possible(mask) || m[2].Possible(mask))
+	return unescaped || archiveLayout.PossibleLabel(mask)
 }
 
 // Both record profiles require exact outer delimiters. Nonempty objects

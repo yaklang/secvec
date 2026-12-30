@@ -706,7 +706,7 @@ func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFa
 		}
 	}
 	if (!cgOK || cg&(1<<cgBitArchive) != 0) && possibleArchive(out.Width(), mask, isJSONUnesc) {
-		if af, ok := httpArchiveContainerSpec.EvalOn(out, vs); ok && ((af.IsTarUstar && (af.TarTypeFlag == '1' || af.TarTypeFlag == '2') && af.TarLinkNonEmpty) || af.ZipOverlap || af.ZipCDHMismatch || af.ZipHasDotDotEntry || (af.MaskBits[0] != 0 && (af.MaskBits[1] != 0 || af.MaskBits[2] != 0))) {
+		if outArchiveAnomaly(out, vs) {
 			return HTTPBehaviorFileUpload, tr
 		}
 	}

@@ -441,6 +441,9 @@ func registerRegionLiterals(b *ragel.Builder) {
 			panic(err)
 		}
 	}
+	if err := archiveLayout.Declare(b); err != nil {
+		panic(err)
+	}
 	if err := b.ObserveElements(vecplan.Markup()); err != nil {
 		panic(err)
 	}

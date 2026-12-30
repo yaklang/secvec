@@ -1298,12 +1298,8 @@ func (w *HTTPRegionWorkspace) completeArgument(index int, f httpParamRef, m *htt
 		rawVS := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
 		cgRaw, cgOK := outColdGateBits(out, ragel.TrackRaw)
 		if !cgOK || cgRaw&(1<<cgBitArchive) != 0 {
-			if af, ok := httpArchiveContainerSpec.EvalOn(out, rawVS); ok {
-				if (af.IsTarUstar && (af.TarTypeFlag == '1' || af.TarTypeFlag == '2') && af.TarLinkNonEmpty) ||
-					af.ZipOverlap || af.ZipCDHMismatch || af.ZipHasDotDotEntry ||
-					(af.MaskBits[0] != 0 && (af.MaskBits[1] != 0 || af.MaskBits[2] != 0)) {
-					return HTTPBehaviorFileUpload, ragel.TrackRaw
-				}
+			if outArchiveAnomaly(out, rawVS) {
+				return HTTPBehaviorFileUpload, ragel.TrackRaw
 			}
 		}
 		if !cgOK || cgRaw&(1<<cgBitWebConfig|1<<cgBitUploadExcerpt) != 0 {

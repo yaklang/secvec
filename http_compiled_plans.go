@@ -1209,27 +1209,7 @@ var (
 		}
 	}()
 
-	httpArchiveContainerSpec = func() *ragel.ArchiveContainerSpec {
-		mustMask := func(terms ...string) *ragel.LiteralMask {
-			bits := make([]ragel.LiteralBit, len(terms))
-			for i, t := range terms {
-				bits[i] = ragel.LiteralBit{Bit: 0, Text: t}
-			}
-			m, err := ragel.CompileLiteralMask(bits)
-			if err != nil {
-				panic(err)
-			}
-			return m
-		}
-		return &ragel.ArchiveContainerSpec{
-			MaxBytes: maxProofBytes,
-			MarkerMasks: [4]*ragel.LiteralMask{
-				0: mustMask("linkname="),
-				1: mustMask("tar ", "typeflag="),
-				2: mustMask("symlink", "hardlink", "typeflag=1", "typeflag=2"),
-			},
-		}
-	}()
+	archiveLayout = vecplan.NewArchiveLayout(maxProofBytes)
 
 	lineDecls   = vecplan.LineDeclarations()
 	configDecls = vecplan.ConfigDeclarations()
@@ -1458,3 +1438,8 @@ var (
 		return m
 	}()
 )
+
+func outArchiveAnomaly(out ragel.RegionOutput, v ragel.ViewSpec) bool {
+	f, ok := archiveLayout.Capture(out.Facts(), v)
+	return ok && projector.ArchiveAnomaly(f)
+}
