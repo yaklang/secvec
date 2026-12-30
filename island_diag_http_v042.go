@@ -374,18 +374,7 @@ func (w *HTTPRegionWorkspace) igniteIslandView(out ragel.RegionOutput, foldedRaw
 	if hits != nil {
 		sink = &events
 	}
-	var mask uint32
-	var ok bool
-	if words == nil {
-		mask, ok = islandIdentifiers.ActivateOutput(out, false, nil, false, islandActivation, islandSymbolPlan(mode), sink)
-	} else {
-		var projected morpheme.IdentifierField
-		projected, ok = islandIdentifiers.BeginOutput(out, false, o.wordBuffer(), o.lexemeWork)
-		if ok {
-			*words = projected
-			mask, ok = words.Activate(islandActivation, islandSymbolPlan(mode), sink)
-		}
-	}
+	mask, ok := morpheme.ReadSymbolActivation(islandActivation, out.Facts(), islandSymbolPlan(mode), words, o.lexemeWork, sink)
 	if !ok {
 		return AllLampsMask
 	}

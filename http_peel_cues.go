@@ -415,7 +415,10 @@ func registerRegionLiterals(b *ragel.Builder) {
 		panic(err)
 	}
 	const keyRoles = inheritedLimitRoles | 1<<roleIdentifier | 1<<roleQueryVal | 1<<roleFormVal | 1<<roleJSONVal | 1<<roleMultipartFilename | 1<<roleOpaqueBody
-	if err := b.ObserveActivation(islandActivation, keyRoles); err != nil {
+	if err := vecplan.DeclareIslandViews(b, islandActivation,
+		inheritedLimitRoles|1<<roleOpaqueBody|1<<roleMultipartFilename,
+		inheritedLimitRoles|1<<roleIdentifier|1<<roleQueryVal|1<<roleFormVal,
+		inheritedLimitRoles|1<<roleJSONVal); err != nil {
 		panic(err)
 	}
 	if err := b.ObserveKeyFacts(islandJSONKeys, keyRoles); err != nil {
