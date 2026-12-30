@@ -11,10 +11,11 @@ import (
 // accessible here. Capture before returning from the delivery callback
 // to keep these facts after the next message.
 type StructureFacts struct {
-	syntax   ragel.SyntaxFacts
-	readings ragel.Interpretations
-	domain   structureDomain
-	lexical  *coordinateFacts
+	syntax           ragel.SyntaxFacts
+	readings         ragel.Interpretations
+	domain           structureDomain
+	lexical          *coordinateFacts
+	viewInputs, grid bool
 }
 
 type structureDomain struct {
@@ -119,9 +120,10 @@ type StructureObservation struct {
 
 func (o *StructureObservation) Capture(f StructureFacts) bool {
 	o.facts = StructureFacts{
-		syntax:   o.columns.Capture(&f.syntax),
-		readings: o.views.Capture(&f.readings),
-		domain:   f.domain,
+		syntax:     o.columns.Capture(&f.syntax),
+		readings:   o.views.Capture(&f.readings),
+		domain:     f.domain,
+		viewInputs: f.viewInputs, grid: f.grid,
 	}
 	if f.lexical != nil {
 		if o.lexical == nil {

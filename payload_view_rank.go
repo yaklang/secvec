@@ -82,6 +82,13 @@ func (m *PayloadViewRankModel) margins(x *[viewRankWidth]float32) (support, conf
 }
 
 func (m *PayloadViewRankModel) observe(wire *PVec2x, views *payloadReadings, q *PayloadViewRanking) {
+	views.projectViewInputs(wire, m, q, nil)
+}
+
+// Projection and inference use the same candidate selection, order,
+// identity suffix and wire prefix. Do not let a callback retain mutable
+// storage shared by two successive candidates.
+func (views *payloadReadings) projectViewInputs(wire *PVec2x, m *PayloadViewRankModel, q *PayloadViewRanking, visit func(ragel.FieldEncoding, PayloadViewVector)) {
 	q.Candidates, q.Terminal, q.Limited = views.selectViews()
 	if q.Limited != 0 || q.Terminal == 0 {
 		return
@@ -96,6 +103,10 @@ func (m *PayloadViewRankModel) observe(wire *PVec2x, views *payloadReadings, q *
 		}
 		clear(x[88:rawStart])
 		(*InterpretationVector)(x[88:rawStart]).project(&views[mode])
+		if visit != nil {
+			visit(mode, PayloadViewVector(x))
+			continue
+		}
 		lo, hi := m.margins(&x)
 		if q.Strongest == 0 || lo > q.Support {
 			q.Strongest, q.Support = mode, lo

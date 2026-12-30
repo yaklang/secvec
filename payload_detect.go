@@ -103,6 +103,9 @@ type payloadStructureObserver struct {
 	// whole borrows the workspace before the native classifier can reuse it.
 	// It is meaningful only when one scan covers the complete document.
 	whole *wholePayloadRank
+	// wholeFacts selects the same compiled view requirements without
+	// applying a forest. Segment-only diagnostics do not set this flag.
+	wholeFacts bool
 }
 
 // DetectPayloadWithStructure adds bounded projections to the same segment
@@ -141,7 +144,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	// next also divides oversized, otherwise unsplittable spans. Whole-value
 	// rankers cannot use per-segment readings in either case. Leave the
 	// document scan, witnesses and per-segment export observers untouched.
-	if structure != nil && structure.whole != nil && (len(s.spans) != 1 || len(raw) > summaryDecodeBytes) {
+	if structure != nil && (structure.whole != nil || structure.wholeFacts) && (len(s.spans) != 1 || len(raw) > summaryDecodeBytes) {
 		structure = nil
 	}
 	if mode == ContentDetailed {
@@ -166,7 +169,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			s.retain = b.retained
 		}
 		var err error
-		if structure.whole != nil {
+		if structure.whole != nil || structure.wholeFacts {
 			o := s.info.observed.rankOptions(structure.options, len(raw))
 			err = s.ws.sc.SetRawSyntax(o)
 		} else {
@@ -200,7 +203,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			})
 		} else if structure != nil {
 			off, n := s.offset-len(s.bytes), len(s.bytes)
-			f := StructureFacts{lexical: s.retain}
+			f := StructureFacts{lexical: s.retain, viewInputs: structure.wholeFacts, grid: structure.options.Footprint}
 			s.actions.ReadSyntax(&f.syntax)
 			if structure.facts != nil {
 				s.actions.ReadInterpretations(&f.readings, false)
