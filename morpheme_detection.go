@@ -23,7 +23,11 @@ var payloadDocumentPlan = func() *morpheme.DocumentPlan {
 }()
 
 var islandFields = func() *morpheme.FieldPlan {
-	p, err := morpheme.CompileFieldPlan(islandIdentifiers, islandProducts.For(ragel.FormView)|islandProducts.For(ragel.JSONView))
+	var triggers [NumIslandLamps]uint32
+	for i := range triggers {
+		triggers[i] = LampsToActiveGrammars(LampBit(LampID(i)), false)
+	}
+	p, err := morpheme.CompileFieldSelections(islandIdentifiers, islandProducts.For(ragel.FormView)|islandProducts.For(ragel.JSONView), triggers[:])
 	if err != nil {
 		panic(err)
 	}
