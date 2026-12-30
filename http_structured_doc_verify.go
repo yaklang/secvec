@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/projector"
 )
 
 // verifiedInertXMLDocument verifies that an HTTP field value is a well-formed,
@@ -182,16 +183,19 @@ func verifiedInertCodeConfigSnippet(out ragel.RegionOutput, st *ragel.StreamStat
 	} else if st.HasDecoded {
 		vs = ragel.ViewSpec{Kind: ragel.ViewDecoded, MaxBytes: 8192}
 	}
-	lf, ok := ragel.EvalLineDocOn(out, vs, expressionEffectsTerms)
+	snapshot, ok := documentShapePlan.Capture(out.Facts(), vs)
+	if !ok || snapshot.Bytes < 4 {
+		return false
+	}
+	lf := projector.Document(snapshot)
 	hasJS := false
-	if ok && lf.PlainCodeJSExpr && rawWidth <= 512 {
+	if lf.PlainCodeJSExpr && rawWidth <= 512 {
 		if req, okR := vs.Terms(out, documentTerms.Script); okR && req[0] != 0 {
 			hasJS = true
 		}
 	}
-	lfCfg, okCfg := ragel.EvalLineDocOn(out, vs, projectPathsTerms)
 	hasCfg := false
-	if okCfg && lfCfg.BalancedJSONObj && !lfCfg.HasForbidden && rawWidth >= 32 && rawWidth <= 4096 &&
+	if lf.BalancedJSONObj && !lf.HasProjectPath && rawWidth >= 32 && rawWidth <= 4096 &&
 		(vs.Kind == ragel.ViewJSON || !maskHas(&st.RawByteMask, '\\')) {
 		if req, okR := vs.Terms(out, documentTerms.ProjectConfig); okR && req[0]&0x7 == 0x7 && req[0]&0x8 != 0 {
 			hasCfg = true
@@ -211,15 +215,3 @@ func verifiedInertCodeConfigSnippet(out ragel.RegionOutput, st *ragel.StreamStat
 	}
 	return false
 }
-
-var expressionEffectsTerms = compileTerms(
-	"constructor", "prototype", "process", "require", "import", "eval", "function(",
-	"new function", "child_process", "exec", "spawn", "fetch", "xmlhttprequest", "document",
-	"window", "globalthis", "alert", "prompt", "confirm", "assign", "setprototypeof", "reflect",
-	"http:", "https:", "javascript:",
-)
-
-var projectPathsTerms = compileTerms(
-	"/etc", "/proc", "/var", "/usr", "/root", "/home", "/tmp", "passwd", "shadow", "win.ini",
-	"boot.ini", "web.config", ".env", "id_rsa", "authorized_keys", "hosts",
-)

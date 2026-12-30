@@ -2,7 +2,18 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/projector"
+)
+
+func documentRows(f ragel.RegionFacts, v ragel.ViewSpec) (projector.DocumentFacts, bool) {
+	snapshot, ok := documentShapePlan.Capture(f, v)
+	if !ok || snapshot.Bytes < 4 || !snapshot.Rows {
+		return projector.DocumentFacts{}, false
+	}
+	return projector.Document(snapshot), true
+}
 
 // A data interpretation is limited to a complete, ordinary application
 // field. A header, filename or actual file body cannot claim this role.
@@ -22,7 +33,7 @@ func verifiedLineRecord(out ragel.RegionOutput, st *ragel.StreamStats, acts rage
 	case m.container == httpJSON && (st.Backslashes != 0 || maskHas(&st.RawByteMask, '\\')):
 		vs = ragel.ViewSpec{Kind: ragel.ViewJSON, JSONStrict: true, MaxBytes: 3 * maxProofBytes}
 	}
-	lf, ok := ragel.EvalLineDocOn(out, vs, httpScalarProofMask)
+	lf, ok := documentRows(out.Facts(), vs)
 	return ok && !lf.HasForbidden && (lf.PlainCSV || lf.PlainKVRecord || (lf.PlainHeaderBody && lf.HeaderLineCount <= 2))
 }
 
@@ -48,7 +59,7 @@ func verifiedHTTPMessageRecord(out ragel.RegionOutput, st *ragel.StreamStats, ac
 			return false
 		}
 	}
-	lf, ok := ragel.EvalLineDocOn(out, vs, httpScalarProofMask)
+	lf, ok := documentRows(out.Facts(), vs)
 	if !ok || lf.PlainHTTPKind == 0 {
 		return false
 	}

@@ -8,6 +8,7 @@ import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -405,6 +406,8 @@ var islandLimits = vecplan.ExpressionLimits(morpheme.LimitProofSpec(),
 	inheritedLimitRoles|1<<roleIdentifier|1<<roleFormVal|1<<roleQueryVal,
 	inheritedLimitRoles|1<<roleJSONVal, viewPctFormUTF8)
 
+var documentShapePlan = plans.DocumentShapes()
+
 func registerRegionLiterals(b *ragel.Builder) {
 	for _, p := range []*ragel.TextSubscription{displayClasses, brandClasses} {
 		if err := b.ObserveText(p); err != nil {
@@ -415,6 +418,11 @@ func registerRegionLiterals(b *ragel.Builder) {
 		panic(err)
 	}
 	const keyRoles = inheritedLimitRoles | 1<<roleIdentifier | 1<<roleQueryVal | 1<<roleFormVal | 1<<roleJSONVal | 1<<roleMultipartFilename | 1<<roleOpaqueBody
+	// Only argument carriers can opt into row recognition. Other
+	// fields can still supply a local delimited snippet.
+	if err := b.ObserveLineShapes(documentShapePlan, keyRoles, ^uint64(0)); err != nil {
+		panic(err)
+	}
 	if err := vecplan.DeclareIslandViews(b, islandActivation,
 		inheritedLimitRoles|1<<roleOpaqueBody|1<<roleMultipartFilename,
 		inheritedLimitRoles|1<<roleIdentifier|1<<roleQueryVal|1<<roleFormVal,
