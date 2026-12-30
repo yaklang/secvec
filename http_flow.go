@@ -714,7 +714,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		httpBlock[Dim2xHasHTTPCtx-88] = 1.0
 	}
 
-	var dynamicRequestPath bool
+	var request httpRequestEvidence
 
 	// ==================== 1. Parse HTTP Request ====================
 	if len(rawReq) > 0 {
@@ -730,7 +730,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			sc.batch.stats.mark(HTTPAmbiguousTarget)
 		}
 		fd.Method = m
-		httpBlock[Dim2xHTTPMethodRisk-88] = encodeMethodRisk(m)
+		request.method = plans.ClassifyMethod(m)
 		if wireSketch {
 			sketch.addPrefixStr("M:", m)
 		}
@@ -757,7 +757,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		endpoint, depth, dynCount := normalizePathPrefix(rawPath, rawReq, reqStr, sc.endpoint, pBatch, &pathPrefix)
 		pathSlots := len(pBatch.slots)
 		pathProjection := &pBatch.wireIntegrity.path
-		dynamicRequestPath = pathProjection.facts.Last&(1<<vecplan.PathDynamic) != 0
+		request.dynamicPath = pathProjection.facts.Last&(1<<vecplan.PathDynamic) != 0
 		// Preserve the empty-slice representation for a header-only request.
 		hasFields := pathSlots > 0 || len(rawQuery) > 0 || len(remLines) > 2
 		sc.endpoint = endpoint
@@ -770,10 +770,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			sketch.addPrefixStr("P:", fd.EndpointTemplate[len(m)+1:])
 		}
 
-		if depth > 0 {
-			httpBlock[Dim2xHTTPPathDepth-88] = clamp01(float64(depth) / 8.0)
-			httpBlock[Dim2xHTTPPathDynRatio-88] = clamp01(float64(dynCount) / float64(depth))
-		}
+		request.depth, request.dynamic = depth, dynCount
 
 		if len(rawQuery) > 0 {
 			qStart := len(pBatch.slots)
@@ -1045,9 +1042,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					screen.regions.declaredCT = fd.ContentType
 					screen.regions.rpc = requestMedia.rpc()
 				}
-				if requestMedia.isRPC(screen != nil) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
-					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.95
-				}
+				request.rpcMedia = request.rpcMedia || requestMedia.isRPC(screen != nil)
 				addTypedHeader("content-type", vBytes, hasDelimiter, control.ExactID)
 			case plans.HeaderRPC, plans.HeaderConnect:
 				if screen != nil {
@@ -1069,9 +1064,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					addHeaderParam("content-encoding", vBytes)
 				}
 			case plans.HeaderSignature:
-				if httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.90 {
-					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.90
-				}
+				request.signature = true
 				if pBatch.regions != nil && pBatch.regions.screen && field.ValueTags&plans.MarkStatement != 0 {
 					addHeaderParam(plans.RequestHeaderPlan().Name(field.ID), vBytes)
 				}
@@ -1098,7 +1091,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if field.Role == plans.HeaderAuth {
 					authHdrCount++
 				}
-				httpBlock[Dim2xHTTPHasAuth-88] = 1.0
+				request.authorization = true
 				authVal := vBytes
 				if len(authVal) > 7 && httpHasPrefixFold(authVal, "bearer ") {
 					authVal = trimASCIISpaceBytes(authVal[7:])
@@ -1119,9 +1112,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			case plans.HeaderCookie:
 				cookieHdrCount++
-				if httpBlock[Dim2xHTTPHasAuth-88] < 0.8 {
-					httpBlock[Dim2xHTTPHasAuth-88] = 0.8
-				}
+				request.cookie = true
 				if !streamingCookie {
 					_, orphanHdrInject = projectCookiePairs(vBytes, rawReq, reqStr, pBatch, 24, &sc.cookieNames)
 				}
@@ -1687,7 +1678,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				bodyData = reqBody
 			}
 		}
-		httpBlock[Dim2xHTTPWAFBypassHdr-88] = float32(wafBypassHdr)
+		request.anomaly = float32(wafBypassHdr)
 		// Keep the terminal byte in the scanned value. Bind any possible
 		// terminator to the entire untransformed, explicitly sized entity.
 		if screen != nil && len(body) >= 2 && len(body) <= 5 && body[len(body)-1] == 0 &&
@@ -1716,7 +1707,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			finishOrigin(originSc)
 		}
-		scorePathSignals2x(pathSc, m, &httpBlock)
+		request.capturePath(pathSc, hr)
 		// Keep the original path as a screening region if separators
 		// could split a single expression. Never join separate path
 		// slots, or alter the legacy endpoint template and depth.
@@ -1726,8 +1717,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			// Keep the original path/query/header order after deferred path scoring.
 			pBatch.insertWholeValue(pathSlots, LocPath, "_uri_path", fd.RawPath, rawPath)
 		}
-		scoreUserAgent2xBytes(uaSc, hasAcceptLang, hasSecFetch, hdrCount, &httpBlock)
-		pBatch.formHint = bodySc != nil && bodySc.HasFlag(hr.httpWireFlags.bodyMarker) && bodySc.HasFlag(hr.httpWireFlags.bodyDispHdr)
+		request.language, request.fetch, request.headers = hasAcceptLang, hasSecFetch, hdrCount
+		request.captureAgent(uaSc, hr)
+		pBatch.formHint = bodySc != nil && bodySc.HasFlag(hr.httpWireFlags.entity.Delimiter) && bodySc.HasFlag(hr.httpWireFlags.entity.Disposition)
 		// Request Body
 		if screen != nil && len(bodyTrim) == 0 && len(reqBody) > 0 && !media {
 			if jsonType, _ := requestMedia.json(); jsonType {
@@ -1750,17 +1742,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			flags := hr.httpWireFlags
 			pBatch.jsonLDKnown = len(bodyTrim) <= 2048
-			pBatch.jsonLD = bodySc.HasFlag(flags.jsonLDContext) && bodySc.HasFlag(flags.jsonLDSchema)
+			pBatch.jsonLD = bodySc.HasFlag(flags.entity.Context) && bodySc.HasFlag(flags.entity.Schema)
 			bodyLimit := 24
 			if pBatch.regions != nil {
 				bodyLimit = math.MaxInt
 			}
 			extractProjectedBody(bodyTrim, bodyData, reqBaseForBody, reqStrForBody, fd.ContentType, projectEntity(plans.RequestHead(), &requestHead, requestMedia), rawCT, pBatch, &sketch, bodyLimit)
-			scoreBodySemanticSignals2x(bodyData, bodySc, &httpBlock)
+			request.bodyUpload = bodySc.HasFlag(flags.entity.Form) && bodySc.HasFlag(flags.entity.Filename)
+			request.bodyRPC = bodySc.HasFlag(flags.entity.RPC) || bodySc.HasFlag(flags.entity.ArrayHead) && bodySc.HasFlag(flags.entity.QueryKey)
 		}
-		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
-			httpBlock[Dim2xHTTPIsUpload-88] = float32(isUpload)
-		}
+		request.upload = isUpload > 0
+		request.project(&httpBlock)
 		if screen != nil {
 			if isChunkedReq && hasEmbeddedHTTPRequestLine(reqBody) {
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
@@ -1979,7 +1971,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		httpBlock[Dim2xHTTPCoupling-88] = clamp01(math.Sqrt(reqAtk * respBad))
 
 		// Encrypted WebShell (Behinder/Godzilla/AntSword) non-browser POST -> 200 compact high-entropy interaction [119]
-		if fd.Method == "POST" && dynamicRequestPath && httpBlock[Dim2xHTTPBrowserUA-88] < 0.6 &&
+		if fd.Method == "POST" && request.dynamicPath && httpBlock[Dim2xHTTPBrowserUA-88] < 0.6 &&
 			httpBlock[Dim2xHTTPStatus2xx3xx-88] >= 0.9 && httpBlock[Dim2xHTTPRespIsHTML-88] == 0 {
 			if pooled88[DimB64JWTLike] >= 0.70 || pooled88[DimShannonEntropy] >= 0.68 || pooled88[DimPrimWebShellCode] >= 0.5 {
 				httpBlock[Dim2xHTTPWebShellInteract-88] = 0.92
@@ -2084,21 +2076,6 @@ func browserOriginHost(val []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return hostPort, true
-}
-
-func encodeMethodRisk(m string) float32 {
-	switch m {
-	case "GET", "HEAD", "OPTIONS":
-		return 0.15
-	case "POST":
-		return 0.65
-	case "PUT", "PATCH":
-		return 0.80
-	case "DELETE":
-		return 0.92
-	default:
-		return 1.0
-	}
 }
 
 // The delayed origin and path slots carry the very same source
@@ -2303,58 +2280,6 @@ func isUUIDSegBytes(s []byte) bool {
 	return true
 }
 
-func scorePathSignals2x(sc *httpProtocolFlags, method string, hb *[40]float32) {
-	if sc == nil {
-		return
-	}
-	hr := getRulesEngine().http()
-
-	if sc.HasFlag(hr.pathFlags.staticExt) {
-		hb[Dim2xHTTPIsStaticExt-88] = 1.0
-	}
-	if sc.HasFlag(hr.pathFlags.authLogin) {
-		hb[Dim2xHTTPIsAuthLogin-88] = 0.95
-	}
-	if sc.HasFlag(hr.pathFlags.bulkExport) {
-		hb[Dim2xHTTPIsBulkExport-88] = 0.95
-	}
-	if (method == "POST" || method == "PUT") && sc.HasFlag(hr.pathFlags.upload) {
-		hb[Dim2xHTTPIsUpload-88] = 0.85
-	}
-	if sc.HasFlag(hr.pathFlags.webhookRPC) {
-		hb[Dim2xHTTPIsWebhookRPC-88] = 0.95
-	}
-	if sc.HasFlag(hr.pathFlags.admin) {
-		if hb[Dim2xHTTPIsAuthLogin-88] >= 0.9 || hb[Dim2xHTTPIsBulkExport-88] >= 0.9 {
-			hb[Dim2xHTTPIsAdmin-88] = 0.35
-		} else {
-			hb[Dim2xHTTPIsAdmin-88] = 0.92
-		}
-	}
-	if sc.HasFlag(hr.pathFlags.debugProbe) {
-		hb[Dim2xHTTPDebugProbe-88] = 0.95
-		if hb[Dim2xHTTPIsAdmin-88] > 0.30 {
-			hb[Dim2xHTTPIsAdmin-88] = 0.25
-		}
-	} else if sc.HasFlag(hr.pathFlags.debugMetrics) {
-		hb[Dim2xHTTPDebugProbe-88] = 0.22
-	}
-}
-
-func scoreBodySemanticSignals2x(sample []byte, tsc *httpProtocolFlags, hb *[40]float32) {
-	hr := getRulesEngine().http()
-	isUpload := tsc.HasFlag(hr.httpWireFlags.bodyFormDisp) && tsc.HasFlag(hr.httpWireFlags.bodyFilename)
-	isRPC := tsc.HasFlag(hr.httpWireFlags.bodyRPCQuery) || (len(sample) > 2 && sample[0] == '[' && tsc.HasFlag(hr.httpWireFlags.bodyQueryKey))
-	if isUpload {
-		hb[Dim2xHTTPIsUpload-88] = 1.0
-	}
-	if isRPC {
-		if hb[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
-			hb[Dim2xHTTPIsWebhookRPC-88] = 0.95
-		}
-	}
-}
-
 func scoreParamKeySignals2x(params []ParamSlot, hb *[40]float32) {
 	var stackKey [32]byte
 	for i := range params {
@@ -2420,32 +2345,6 @@ func hasHeaderAfterBlankLine(tb []byte) bool {
 	hk = trimASCIISpaceBytes(hk)
 	return httpEqualFold(hk, "connection") || httpEqualFold(hk, "transfer-encoding") ||
 		httpEqualFold(hk, "content-length") || httpEqualFold(hk, "host")
-}
-
-func scoreUserAgent2xBytes(sc *httpProtocolFlags, hasAcceptLang, hasSecFetch bool, hdrCount int, hb *[40]float32) {
-	if sc == nil {
-		hb[Dim2xHTTPScannerUA-88] = 0.70
-		return
-	}
-	hr := getRulesEngine().http()
-
-	switch {
-	case sc.HasFlag(hr.uaFlags.scannerTool):
-		hb[Dim2xHTTPScannerUA-88] = 1.00
-	case sc.HasFlag(hr.uaFlags.aiOrCLIAgent):
-		hb[Dim2xHTTPScannerUA-88] = 0.76
-	case sc.HasFlag(hr.uaFlags.sdkClient):
-		hb[Dim2xHTTPScannerUA-88] = 0.18
-	case sc.HasFlag(hr.uaFlags.mozilla5) && sc.HasFlag(hr.uaFlags.browserEngine):
-		score := 0.55
-		if hasAcceptLang {
-			score += 0.25
-		}
-		if hasSecFetch || hdrCount >= 7 {
-			score += 0.20
-		}
-		hb[Dim2xHTTPBrowserUA-88] = clamp01(score)
-	}
 }
 
 func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {

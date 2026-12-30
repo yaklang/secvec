@@ -10,12 +10,8 @@ type httpWireFlagIDs struct {
 	polyglotMagic                                         ragel.FlagID
 	mediaActive, mediaMarkup, mediaScript, mediaEndScript ragel.FlagID
 	hostSSRFOrOAST                                        ragel.FlagID
-	bodyFormDisp                                          ragel.FlagID
-	bodyDispHdr, bodyMarker                               ragel.FlagID
-	bodyFilename                                          ragel.FlagID
-	bodyRPCQuery                                          ragel.FlagID
-	bodyQueryKey                                          ragel.FlagID
-	jsonLDContext, jsonLDSchema                           ragel.FlagID
+	entity                                                vecplan.EntityMarkers
+	bodyDispHdr                                           ragel.FlagID
 }
 
 type httpRules struct {
@@ -94,24 +90,8 @@ func httpRuleFlagIf(b *ragel.Builder, id ragel.FlagID, e ragel.Expr, test func([
 
 func (r *httpRules) registerContent(b *ragel.Builder) {
 	f := &r.httpWireFlags
-	f.jsonLDContext = b.Flag("http_jsonld_context")
-	b.RuleFlag(f.jsonLDContext, b.Lit("\"@context\""))
-	f.jsonLDSchema = b.Flag("http_jsonld_schema")
-	b.RuleFlag(f.jsonLDSchema, ciLitGroup(b, "schema.org", "w3.org/ns/"))
-	f.bodyFormDisp = b.Flag("hw_body_form_disp")
-	b.RuleFlag(f.bodyFormDisp, b.LitI("content-disposition: form-data"))
-	f.bodyMarker = b.Flag("hw_body_marker")
-	b.PrefixFlag(ragel.PrefixSOI, false, f.bodyMarker, "--")
-	f.bodyDispHdr = b.Flag("hw_body_disp_hdr")
-	b.RuleFlag(f.bodyDispHdr, b.GuardOffsetBelow(int32(512-len("content-disposition:")+1), b.LitI("content-disposition:")))
-	f.bodyFilename = b.Flag("hw_body_filename")
-	b.RuleFlag(f.bodyFilename, b.LitI("filename="))
-	f.bodyRPCQuery = b.Flag("hw_body_rpc_query")
-	b.RuleFlag(f.bodyRPCQuery, ciLitGroup(b,
-		"\"jsonrpc\"", "\"query\":\"query", "\"query\":\"mutation", "\"query\": \"query", "\"operationname\"",
-	))
-	f.bodyQueryKey = b.Flag("hw_body_query_key")
-	b.RuleFlag(f.bodyQueryKey, b.LitI("\"query\""))
+	f.entity = vecplan.DeclareEntityMarkers(b)
+	f.bodyDispHdr = f.entity.Disposition
 }
 
 func (r *httpRules) registerResponseFormat(b *ragel.Builder) {
