@@ -65,7 +65,10 @@ func (t witnessTerms) refinePlan(plan classicalPlan, m *[4]uint64, hex bool, url
 			plan &^= checkPercentEncoded
 		}
 	}
-	if plan&checkStructure != 0 && !hex && !t.possible(projectionStructLead) && !act.Flag(tr, flags.tupleLead) && !act.Flag(tr, flags.xmlFQCN) && !act.Flag(tr, flags.escPickleLead) {
+	// The spelling of an escaped structure may have none of the source
+	// track's literal leads. Preserve the subscription already requested
+	// by classicalFacts so the committed escape views can supply evidence.
+	if plan&checkStructure != 0 && !hex && !maskHas(m, '\\') && !t.possible(projectionStructLead) && !act.Flag(tr, flags.tupleLead) && !act.Flag(tr, flags.xmlFQCN) {
 		xmlClass := maskHas(m, '<') && maskHas(m, '=') && t.possible(projectionXMLClass)
 		if !xmlClass {
 			plan &^= checkStructure

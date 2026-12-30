@@ -92,7 +92,6 @@ type payloadFlagIDs struct {
 	tupleLead         ragel.FlagID
 	xmlFQCN           ragel.FlagID
 	authRiskLead      ragel.FlagID
-	escPickleLead     ragel.FlagID
 	hexMagicLead      ragel.FlagID
 	clockMember       ragel.FlagID
 	quantityLabel     ragel.FlagID

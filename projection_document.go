@@ -70,7 +70,6 @@ func registerProjectionDocuments(b *ragel.Builder, f *payloadFlagIDs) {
 	f.tupleLead = b.ObservationFlag()
 	f.xmlFQCN = b.ObservationFlag()
 	f.authRiskLead = b.ObservationFlag()
-	f.escPickleLead = b.ObservationFlag()
 	f.hexMagicLead = b.ObservationFlag()
 
 	// Case-sensitive Base64/serialization transport prefixes derived directly
@@ -116,29 +115,6 @@ func registerProjectionDocuments(b *ragel.Builder, f *payloadFlagIDs) {
 		d.OnDefault(s5, s5)
 	})
 	b.RuleRestartDFA(authDFA, b.Lit("://"))
-
-	// Event-triggered 3-state escaped Pickle v0 call grammar: only activates on
-	// an escaped "\n" immediately preceded by an identifier char, and dies on
-	// the first non-identifier byte (zero cost on ordinary JSON strings).
-	const argChar = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_."
-	escPickleDFA := b.DefineParallelDFA("projection_esc_pickle", false, func(d *ragel.ParallelDFABuilder) {
-		a2Lead := d.Start()
-		a2 := d.NewState("arg2")
-		bs2 := d.NewState("bs2")
-
-		d.OnSet(a2Lead, argChar, a2)
-		d.OnDefault(a2Lead, ragel.DeadDFAState)
-
-		d.OnSet(a2, argChar, a2)
-		d.OnByte(a2, '\\', bs2)
-		d.OnDefault(a2, ragel.DeadDFAState)
-
-		d.OnByte(bs2, 'n', ragel.DeadDFAState, ragel.EffectSetFlag(f.escPickleLead))
-		d.OnByte(bs2, 'r', a2)
-		d.OnByte(bs2, '\\', bs2)
-		d.OnDefault(bs2, ragel.DeadDFAState)
-	})
-	b.RuleRestartDFA(escPickleDFA, b.GuardPrevInSet(ragel.BuildByteSetMask(argChar+"\\"), b.Lit("\\n")))
 
 	// Event-triggered 6-state DFA for hex-encoded Java stream magic (\xac\xed\x00\x05)
 	// matching ragel.OctetSeries exact Spaces=" \t" grammar. Zero cost until "ac" appears.
