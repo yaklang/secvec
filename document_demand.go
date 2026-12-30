@@ -69,19 +69,25 @@ func regexDemand(n int, trim *ragel.TrackTrimStats, mask, active *[4]uint64) doc
 }
 
 func logDemand(n, spaces int, trim *ragel.TrackTrimStats, mask *[4]uint64, escapedSpace bool) documentDemand {
-	if n-spaces > configLogByteLimit || trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
+	if !logAdmissible(n, spaces, trim, mask) {
 		return 0
 	}
-	if mask[0]&(1<<'\n') != 0 {
+	escaped := escapedLogForm(n, mask)
+	if mask[0]&(1<<'\n') != 0 || escaped && escapedSpace {
 		return docLex
 	}
+	return singleLineLogDemand(n, spaces, trim, mask, escaped)
+}
+func logAdmissible(n, spaces int, trim *ragel.TrackTrimStats, mask *[4]uint64) bool {
+	return n-spaces <= configLogByteLimit && trim.FirstByte != '<' && mask[1]&(1<<('`'-64)) == 0
+}
+func escapedLogForm(n int, mask *[4]uint64) bool {
+	return mask[1]&(1<<('\\'-64)) != 0 && n <= configJSONByteLimit
+}
+func singleLineLogDemand(n, spaces int, trim *ragel.TrackTrimStats, mask *[4]uint64, escaped bool) documentDemand {
 	var need documentDemand
 	if spaces > configPendingSpace {
 		need = docGap
-	}
-	escaped := mask[1]&(1<<('\\'-64)) != 0 && n <= configJSONByteLimit
-	if escaped && escapedSpace {
-		return docLex
 	}
 	if mask[0]&(1<<' '|1<<'=') == 0 && mask[1]&(1<<('['-64)) == 0 {
 		return need

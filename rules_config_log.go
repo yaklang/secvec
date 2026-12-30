@@ -416,13 +416,32 @@ func init() {
 	})
 }
 
-func trackLogDocumentCtx(ctx *ragel.ActionCtx, st *ragel.StreamStats, decoded, escapedSpace bool) bool {
+// The two document subscribers have identical prerequisites except for
+// bounded escaped whitespace. Probe the record origin once when it is
+// shared. The candidate bit must still be observed even if the stricter
+// score subscriber rejects the escape.
+func trackLogSubscribers(ctx *ragel.ActionCtx, st *ragel.StreamStats, decoded, escapedSpace bool) (candidate, score bool) {
 	n := ctx.TrackLen()
 	trim, mask, spaces, maxWS := &st.RawTrim, &st.RawByteMask, st.Spaces, st.RawMaxWSRun
 	if decoded {
 		trim, mask, spaces, maxWS = &st.NormTrim, &st.NormByteMask, st.NormSpaces, st.NormMaxWSRun
 	}
-	need := logDemand(n, spaces, trim, mask, escapedSpace)
+	if !logAdmissible(n, spaces, trim, mask) {
+		return false, false
+	}
+	if mask[0]&(1<<'\n') != 0 {
+		return true, true
+	}
+	if escapedLogForm(n, mask) {
+		if escapedSpace {
+			return true, true
+		}
+		return true, matchLogOrigin(ctx, trim, n, maxWS, singleLineLogDemand(n, spaces, trim, mask, true))
+	}
+	ok := matchLogOrigin(ctx, trim, n, maxWS, singleLineLogDemand(n, spaces, trim, mask, false))
+	return ok, ok
+}
+func matchLogOrigin(ctx *ragel.ActionCtx, trim *ragel.TrackTrimStats, n, maxWS int, need documentDemand) bool {
 	gapHit := need&docGap != 0 && possibleSpaceOverflowStats(n, maxWS)
 	if need == docLex || gapHit {
 		return true
@@ -467,14 +486,11 @@ func (id configLogEOF) OnEOF(ctx *ragel.ActionCtx) {
 			return
 		}
 		escWS := ctx.HasFlag(id.spec.flags.logEscapedSpace)
-		cand := trackLogDocumentCtx(ctx, st, dec, true)
+		cand, score := trackLogSubscribers(ctx, st, dec, escWS)
 		if cand {
 			ctx.SetReg(id.spec.regs.docObsFacts, ctx.Reg(id.spec.regs.docObsFacts)|docObsDocCandidate)
 		}
-		if !escWS && !trackLogDocumentCtx(ctx, st, dec, false) {
-			return
-		}
-		if escWS && !cand {
+		if !score {
 			return
 		}
 	}
