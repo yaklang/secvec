@@ -130,12 +130,16 @@ func (x *HTTPJointVector) Project(v *HTTPParamVector, p *StructureProjection) bo
 	}
 
 	wire, profile := p.FieldRankVectors(v)
+	x.combine(&wire, &profile, p)
+	return true
+}
+
+func (x *HTTPJointVector) combine(wire *[128]float32, profile *[88]float32, p *StructureProjection) {
 	copy(x[:128], wire[:])
 	copy(x[128:139], profile[6:17])
 	copy(x[139:159], profile[40:60])
 	copy(x[159:192], p.Field[48:81])
 	x.relations(p, false)
-	return true
 }
 
 // UseOriginal replaces the interpretation in a vector filled by Project.

@@ -74,12 +74,21 @@ type httpRankInput struct {
 	score      float32
 	window     ragel.SyntaxWindow
 	identifier bool
+	structure  *StructureObservation
+	joint      bool
 }
 
 // Capture detaches the ordered slots from their originating workspace.
 func (f HTTPInspectionFacts) Capture() HTTPInspectionFacts {
 	f.fields = slices.Clone(f.fields)
 	f.ranks = slices.Clone(f.ranks)
+	for i := range f.ranks {
+		if p := f.ranks[i].structure; p != nil {
+			dst := new(StructureObservation)
+			dst.Capture(p.Facts())
+			f.ranks[i].structure = dst
+		}
+	}
 	f.values = slices.Clone(f.values)
 	return f
 }
@@ -146,6 +155,9 @@ func (m *HTTPMultiModel) InspectFactsInto(raw []byte, cfg HTTPMultiConfig, profi
 	if w == nil {
 		return HTTPValueReport{}, HTTPInspectionFacts{}, errors.New("secvec: HTTP region workspace required")
 	}
+	if done := w.keepStructures(); done != nil {
+		defer done()
+	}
 	v := &w.views
 	v.snapshot = true
 	v.observed = v.observed[:0]
@@ -157,10 +169,6 @@ func (m *HTTPMultiModel) InspectFactsInto(raw []byte, cfg HTTPMultiConfig, profi
 	if len(v.observed) != len(report.Regions.Fields) {
 		return report, HTTPInspectionFacts{}, errors.New("secvec: incomplete ranked field observations")
 	}
-	w.rankInputs = w.rankInputs[:0]
-	for i := range report.Regions.Fields {
-		r := &report.Regions.Fields[i]
-		w.rankInputs = append(w.rankInputs, httpRankInput{score: r.Rank, window: r.Window, identifier: r.Identifier})
-	}
+	w.bindRanks(report.Regions.Fields)
 	return report, HTTPInspectionFacts{Global: w.aggregate, fields: v.observed, ranks: w.rankInputs, values: values}, nil
 }

@@ -85,6 +85,7 @@ type HTTPInnerStats struct {
 }
 
 type httpStructures struct {
+	replay               rankObservations
 	buffers              structureBuffers
 	facts                ragel.SyntaxFacts
 	readings             ragel.Interpretations
@@ -456,6 +457,9 @@ func (w *HTTPRegionWorkspace) observeStructure(i int) {
 			container: modelFraming(m.container), depth: m.depth, partial: m.broken || m.conflict || m.overflow || m.truncated, formPlus: m.formPlus,
 		},
 	}
+	if h.replay.active {
+		h.replay.current = facts.domain
+	}
 	facts.projectWith(&h.buffers.input, p)
 	v := &p.Vector
 	for j, x := range v {
@@ -511,6 +515,9 @@ func (h *httpStructures) observeInner(p *InnerProjection) {
 }
 
 func (h *httpStructures) retain(slot, index int, name bool) {
+	if h.replay.active {
+		h.keepFacts(slot, index, name)
+	}
 	pool := &h.values
 	if name {
 		pool = &h.names
