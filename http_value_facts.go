@@ -224,7 +224,7 @@ func (s *valueMeasures) delta(x *HTTPValueVector) {
 
 func (s *httpValueScratch) commit(slot, index int, v *PVec2x, loc ParamLocation, meta *httpFieldMeta, width int, mixed bool, measures *valueMeasures) {
 	dst := &s.slots[slot]
-	*dst = httpValueSlot{}
+	*dst = httpValueSlot{navigation: meta.keyFacts.uses&useNavigation != 0}
 	o := valueOrigin{kind: valueScalar, location: uint8(locationIndex(loc)), form: meta.container == httpForm, json: meta.container == httpJSON, nonempty: width > 0}
 	if mixed {
 		o.kind = valueJoint

@@ -154,7 +154,7 @@ type httpValueSlot struct {
 	businessVeto                                            uint8
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
-	tripleSlash                                             bool
+	tripleSlash, navigation                                 bool
 }
 
 func (e *payloadRulesEngine) valuePlan() rankPlan {
@@ -226,7 +226,7 @@ func (s *httpValueScratch) observeRetainedOutput(slot, index int, w *HTTPRegionW
 			if v[DimPrimCmdShellMeta] >= minHTTPValueRisk && !meta.broken && !meta.conflict &&
 				!meta.overflow && !meta.identifier && !meta.filename && !meta.truncated && !meta.noTrack &&
 				meta.invalidEscapes == 0 && !meta.residual && !meta.literal && meta.component == httpValueOnly &&
-				(f.loc == LocBody || f.loc == LocQuery) && !isNavigationTarget(f.name) && x[DimValueMixed] == 0 {
+				(f.loc == LocBody || f.loc == LocQuery) && !dst.navigation && x[DimValueMixed] == 0 {
 				active := payloadSignals(v).active
 				if active == operandHints || active == operandHints|timerHints {
 					dst.placement = operandPosition(&e.flags, &e.ids, st, acts, out.Facts().Coordinates(), out.Width(), active)
@@ -255,19 +255,19 @@ func (s *httpValueScratch) observeRetainedOutput(slot, index int, w *HTTPRegionW
 	}
 }
 
-func (s *httpValueSlot) isVerifiedBenignSyntax(r *HTTPRegion) bool {
-	if s == nil || r == nil {
-		return false
-	}
-	if !(s.verifiedTemplate || s.verifiedORM || s.verifiedStructuredDoc || s.proseOrSearchSuppressed ||
+func (s *httpValueSlot) hasVerifiedSyntax() bool {
+	return s.verifiedTemplate || s.verifiedORM || s.verifiedStructuredDoc || s.proseOrSearchSuppressed ||
 		(s.codeOrDocSuppressed && s.verifiedCodeDoc) ||
-		((s.cleanBare || s.macroURL) && s.resolution == HTTPResolvedMetadataURL)) {
-		return false
-	}
-	return r.Vector[DimHTTPParamRepeated] == 0 &&
-		r.Vector[DimHTTPParamComplete] != 0 &&
-		r.Vector[DimHTTPParamIncomplete] == 0 &&
-		r.Vector[DimHTTPParamContainerConflict] == 0
+		((s.cleanBare || s.macroURL) && s.resolution == HTTPResolvedMetadataURL)
+}
+func (s *httpValueSlot) isVerifiedBenignSyntax(r *HTTPRegion) bool {
+	return s != nil && r != nil && s.hasVerifiedSyntax() && verifiedField(&r.Vector)
+}
+func verifiedField(v *HTTPParamVector) bool {
+	return v[DimHTTPParamRepeated] == 0 &&
+		v[DimHTTPParamComplete] != 0 &&
+		v[DimHTTPParamIncomplete] == 0 &&
+		v[DimHTTPParamContainerConflict] == 0
 }
 
 func (x *HTTPValueVector) decoded() bool { return x[DimValueDecoded] != 0 }

@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
 )
 
@@ -43,18 +44,25 @@ const (
 )
 
 func (g httpReviewGroups) put(v []float32, s *httpValueSlot, r *HTTPRegion) {
+	c := s.reviewCues(r.Location)
+	g.fill(v, &s.vector, &r.Vector, r.Window, &c)
+}
+
+// fill accepts only independent projected inputs and committed cues. Lazy
+// evaluation and offline captures use the same groups in the same order.
+func (g httpReviewGroups) fill(v []float32, value *HTTPValueVector, field *HTTPParamVector, window ragel.SyntaxWindow, s *reviewCues) {
 	if g&reviewValue != 0 {
-		copy(v[:160], s.vector[:])
+		copy(v[:160], value[:])
 	}
 	if g&reviewWindow != 0 {
-		win := windowFeatures(r.Window)
+		win := windowFeatures(window)
 		copy(v[160:168], win[:])
 	}
 	if g&reviewRole != 0 {
-		copy(v[168:178], r.Vector[DimHTTPParamRole:DimHTTPParamCount])
+		copy(v[168:178], field[DimHTTPParamRole:DimHTTPParamCount])
 	}
 	if g&reviewRisk != 0 {
-		copy(v[178:184], r.Vector[DimHTTPParamRisk:DimHTTPParamRoleRisk])
+		copy(v[178:184], field[DimHTTPParamRisk:DimHTTPParamRoleRisk])
 	}
 	if g&reviewFlags != 0 {
 		for j, flag := range [...]bool{s.redirect, s.obfuscated, s.bare, s.canary, s.template, s.eventAttr, s.passive, s.sqlEvidence} {

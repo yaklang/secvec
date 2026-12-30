@@ -115,6 +115,7 @@ type HTTPRegionWorkspace struct {
 	context                       httpContextState
 	values                        httpValueScratch
 	review                        []HTTPReviewCandidate
+	reviewInputs                  []HTTPReviewFacts
 	trace                         []HTTPFieldTrace
 	wireTrace                     *httpWireTrace
 	resultTrace                   httpWireTrace
