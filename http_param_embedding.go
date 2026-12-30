@@ -74,19 +74,44 @@ func (v *HTTPParamVector) Role() HTTPParamRole {
 	return HTTPParamRole(v[DimHTTPParamRole]*float32(HTTPRoleMetadata) + 0.5)
 }
 
-// DissectHTTPParamsInto produces one request-only vector per returned
-// ParamSlot, in the same order, during a normal HTTP dissection. Both slices
-// are valid until the next workspace use. A nil workspace gives owned results.
+// DissectHTTPParamsInto returns the value view in original parameter
+// order. For example, punctuation in a query key cannot change the
+// numeric features of its value. Slices are valid until workspace reuse.
+// A nil workspace yields owned storage.
 func DissectHTTPParamsInto(rawReq, rawResp []byte, ws *FlowWorkspace) (*FlowDissection, []HTTPParamVector) {
+	return dissectParameters(rawReq, rawResp, ws, valueParameter)
+}
+
+// DissectHTTPModelParamsInto returns the trained HTTPParamModel view.
+// The plan can select a complete assignment or a reduced document.
+// The slot prefix then describes that selection. Name and Value still
+// preserve their separate wire spellings. Lifetime follows DissectHTTPParamsInto.
+func DissectHTTPModelParamsInto(rawReq, rawResp []byte, ws *FlowWorkspace) (*FlowDissection, []HTTPParamVector) {
+	return dissectParameters(rawReq, rawResp, ws, modelParameter)
+}
+
+// The paired consumer additionally retains the independent value for
+// the request cascade. It never submits a parameter a second time.
+type parameterSource uint8
+
+const (
+	valueParameter parameterSource = iota
+	modelParameter
+	pairedParameter
+)
+
+func dissectParameters(rawReq, rawResp []byte, ws *FlowWorkspace, source parameterSource) (*FlowDissection, []HTTPParamVector) {
 	if ws == nil {
 		ws = new(FlowWorkspace)
 	}
 	v := &ws.views
+	v.source = source
 	v.fields = v.fields[:0]
 	v.out = v.out[:0]
 	ws.scratch.batch.views = v
 	fd := DissectHTTPInto(rawReq, rawResp, ws)
 	ws.scratch.batch.views = nil
+	v.source = valueParameter
 	return fd, v.out
 }
 
@@ -196,6 +221,7 @@ const (
 )
 
 type httpFieldMeta struct {
+	assignment                                     int // one-based trained spelling for the parameter model
 	committedProjection                            bool
 	cookieRoleFlags                                uint32 // unmodified, wider role proof pending role selection
 	projectionID                                   int    // one-based, detached field in this message
@@ -331,6 +357,7 @@ func completeFormPairMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ra
 }
 
 type httpParamViews struct {
+	source     parameterSource
 	references []referenceColumn
 	cookieMask [48][2]uint64
 	index      httpGroupIndex
@@ -587,7 +614,7 @@ func (t *httpFieldTotals) observeShape(w *httpParamViews, i int, loc ParamLocati
 
 func (t *httpFieldTotals) finish(w *httpParamViews, i int, p *ParamSlot, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
 	f := httpParamRef{loc: p.Location, name: p.Name}
-	t.finishPrefix(w, i, &f, (*[88]float32)(p.Vec2x[:88]), hb, batch, route, count, out)
+	t.finishPrefix(w, i, &f, (*[88]float32)(w.sourceVector(batch, i, p)[:88]), hb, batch, route, count, out)
 }
 
 // Both legacy slots and retained regions already own the same 88
@@ -683,6 +710,13 @@ func httpFieldCount(n int) float32 {
 	return clamp01(math.Log1p(float64(n)) / math.Log1p(256))
 }
 
+func (w *httpParamViews) sourceVector(b *httpParamBatch, i int, p *ParamSlot) *PVec2x {
+	if w.source == pairedParameter {
+		return b.pool.get(b.pool.direct, i, &p.Vec2x)
+	}
+	return &p.Vec2x
+}
+
 func (w *httpParamViews) build(fd *FlowDissection, hb *[40]float32, batch *httpParamBatch) {
 	n := len(fd.Params)
 	if n == 0 {
@@ -699,7 +733,8 @@ func (w *httpParamViews) build(fd *FlowDissection, hb *[40]float32, batch *httpP
 	var totals httpFieldTotals
 	for i := range fd.Params {
 		p := &fd.Params[i]
-		totals.observe(w, i, p.Location, p.Name, &p.Vec2x, maxParamSlotAttack(&p.Vec2x))
+		v := w.sourceVector(batch, i, p)
+		totals.observe(w, i, p.Location, p.Name, v, maxParamSlotAttack(v))
 	}
 	var route httpTokenSketch
 	route.addPrefixStr("R:", fd.EndpointTemplate)

@@ -80,7 +80,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		}
 	}
 	if pb.regions == nil {
-		if err := pb.pool.bind(&cur, loc, limit); err != nil {
+		if err := pb.pool.bind(&cur, loc, limit, pb.views != nil && pb.views.source == modelParameter); err != nil {
 			pb.pool.unavailable = true
 			pb.stats.mark(HTTPFieldDecodeLimit)
 			return 0
@@ -170,6 +170,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				continue
 			}
 		}
+		var modelAssignment int
 		if joint {
 			idx := len(pb.slots)
 			if over {
@@ -177,7 +178,12 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 			if !pb.pool.record(idx, over, base+field.Start, base+field.End) {
 				pb.pool.unavailable = true
+				if pb.views != nil && pb.views.source != valueParameter {
+					modelAssignment = -1
+				}
 				pb.stats.mark(HTTPFieldDecodeLimit)
+			} else if pb.views != nil && pb.views.source != valueParameter {
+				modelAssignment = len(pb.pool.rows)
 			}
 		}
 		name := "_raw"
@@ -188,12 +194,15 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			x := field.Spelling
 			pb.current.keyFacts = committedKey(len(k), x.Classes, x.Forms, x.Hash)
 		}
+		modelOnly := modelAssignment != 0 && pb.views.source == modelParameter
 		var operand ragel.FlowOutput
 		var bound bool
-		if pb.regions == nil && !over && hasValue && len(value) > 0 && len(value) == len(embed) {
+		if !modelOnly && pb.regions == nil && !over && hasValue && len(value) > 0 && len(value) == len(embed) {
 			operand, bound = pb.pool.operand.Output()
 		}
-		if bound {
+		if modelOnly {
+			pb.current.formPlus = field.Plus
+		} else if bound {
 			pb.current.formPlus = plus
 		} else if plus {
 			dst := pb.allocScratch(len(embed))
@@ -208,6 +217,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		v := reqSliceString(reqBase, reqStr, value)
 		if over {
 			pb.addOverflow(loc, name, v, embed)
+			if modelAssignment != 0 {
+				pb.pool.useAssignment(&pb.overflow[len(pb.overflow)-1].meta, modelAssignment, len(pair))
+			}
 			pb.formKeys(key, val, &field, base, hasValue, true)
 			pb.current.formPlus = false
 		} else {
@@ -222,13 +234,18 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			ordinal := len(pb.slots)
 			pb.addBytes(loc, name, v, embed)
 			pb.formKeys(key, val, &field, base, hasValue, false)
-			if bound {
+			if modelOnly {
+				pb.rawSlices[ordinal] = nil
+			} else if bound {
 				if plus && pb.views != nil {
 					pb.views.fields[ordinal].sameRawValue = false
 				}
 				pb.commitOperand(ordinal, base+field.Equal+1, base+field.End, operand)
 			} else if hasValue && len(value) == len(embed) {
 				pb.saveField(ordinal, base+field.Equal+1, val)
+			}
+			if modelAssignment != 0 {
+				pb.pool.useAssignment(&pb.views.fields[ordinal], modelAssignment, len(pair))
 			}
 			if track {
 				binding := name
@@ -252,6 +269,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 		}
 		pb.current.keyFacts = httpKeyFacts{}
+
 	}
 	if track {
 		pb.regions.indexReplacement = indexes.selectedReplacement()

@@ -8,8 +8,9 @@ import (
 	"github.com/yaklang/secvec/projector"
 )
 
-// Joined evidence is owned only by the transaction pool. It is never
-// installed in a public parameter slot or transferred to a different key.
+// The transaction and parameter models can select the same assignment.
+// A value-only dissection keeps its own operand. Both projections belong
+// to the same field and neither can be transferred to another key.
 type assignmentPool struct {
 	joined, values   *payloadFold
 	column           *ragel.FormJoin
@@ -39,7 +40,7 @@ func (w *assignmentPool) reset() {
 	w.direct, w.overflow, w.rows = w.direct[:0], w.overflow[:0], w.rows[:0]
 }
 
-func (w *assignmentPool) bind(cur *ragel.FormCursor, loc ParamLocation, limit int) error {
+func (w *assignmentPool) bind(cur *ragel.FormCursor, loc ParamLocation, limit int, modelFields bool) error {
 	p, err := assignmentPlans()
 	if err != nil {
 		return err
@@ -65,7 +66,11 @@ func (w *assignmentPool) bind(cur *ragel.FormCursor, loc ParamLocation, limit in
 	if limit <= 0 {
 		return nil
 	}
-	operands, err := operandPlans()
+	get := operandPlans
+	if modelFields {
+		get = parameterOperands
+	}
+	operands, err := get()
 	if err != nil {
 		return err
 	}
@@ -146,6 +151,16 @@ var operandPlans = sync.OnceValues(func() ([2]*ragel.FormOperandPlan, error) {
 	return out, nil
 })
 
+var parameterOperands = sync.OnceValues(func() ([2]*ragel.FormOperandPlan, error) {
+	plans, err := operandPlans()
+	if err == nil {
+		for i, p := range plans {
+			plans[i] = p.UnlessJoined()
+		}
+	}
+	return plans, err
+})
+
 // commitOperand consumes a physical value exactly once. A failed result
 // remains explicitly unavailable. It must never fall back to a byte scan.
 func (b *httpParamBatch) commitOperand(i, start, end int, o ragel.FlowOutput) {
@@ -170,4 +185,23 @@ func (b *httpParamBatch) commitOperand(i, start, end int, o ragel.FlowOutput) {
 	b.committed = append(b.committed, p)
 	b.projectedSlots = append(b.projectedSlots, i)
 	b.rawSlices[i] = nil
+}
+
+// useAssignment binds a trained parameter row to an already closed joint
+// operand. Preserve the observed spelling even if a quota moves this slot.
+func (w *assignmentPool) useAssignment(m *httpFieldMeta, row, width int) {
+	m.assignment = row
+	m.component = httpPair
+	m.rawWidth = width
+	m.noTrack = false
+	if row <= 0 {
+		m.noTrack = true
+		return
+	}
+	o, _ := w.column.Output()
+	if relation, ok := parameterRelation(o); ok {
+		m.capture(relation)
+	} else {
+		m.noTrack = true
+	}
 }

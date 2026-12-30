@@ -50,6 +50,7 @@ func (s *parameterColumns) submit(b *httpParamBatch, dst []PVec2x) []PVec2x {
 	}
 	s.count = 0
 	committed := 0
+
 	for i, raw := range b.rawSlices {
 		b.stats.InputFields++
 		if k := b.keyPlan; k != nil && k.sources[i] == keyIndependent {
@@ -59,6 +60,18 @@ func (s *parameterColumns) submit(b *httpParamBatch, dst []PVec2x) []PVec2x {
 				k.acquireIndependent(i, b.overflow[i-len(b.slots)].value)
 			}
 		}
+		if b.views != nil && b.views.source == modelParameter && b.views.fields[i].assignment != 0 {
+			m := &b.views.fields[i]
+			if m.assignment < 0 {
+				markUnavailable(dst[i][:])
+				continue
+			}
+			dst[i] = b.pool.rows[m.assignment-1]
+			b.stats.ProjectedFields++
+			b.stats.ProjectedBytes += m.rawWidth
+			b.stats.PayloadBytes += m.rawWidth
+			continue
+		}
 		if committed < len(b.projectedSlots) && b.projectedSlots[committed] == i {
 			f := &b.committed[committed]
 			committed++
@@ -67,7 +80,7 @@ func (s *parameterColumns) submit(b *httpParamBatch, dst []PVec2x) []PVec2x {
 			b.stats.ProjectedBytes += width
 			b.stats.PayloadBytes += width
 			if b.views != nil {
-				if !b.views.fields[i].noTrack {
+				if !b.views.fields[i].noTrack && b.views.fields[i].assignment == 0 {
 					b.views.fields[i].capture(f.Relation)
 				}
 			}
@@ -140,7 +153,7 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 		return
 	}
 	dst[i] = c.public
-	if b.views != nil {
+	if b.views != nil && b.views.fields[i].assignment == 0 {
 		if c.related {
 			b.views.fields[i].capture(c.relation)
 		} else {
@@ -215,7 +228,7 @@ func (c *parameterColumn) CommitField(o ragel.FlowOutput) {
 	}
 }
 func (c *parameterResult) commit(o ragel.FlowOutput, fold *payloadFold) {
-	actions, ok := o.Actions()
+	_, ok := o.Actions()
 	if !ok || o.Identity().Part != ragel.FlowContent {
 		return
 	}
@@ -224,10 +237,7 @@ func (c *parameterResult) commit(o ragel.FlowOutput, fold *payloadFold) {
 	}
 	spelling := o.ActionSpelling()
 	if c.relate {
-		c.related = false
-		if !spelling.Reduced && spelling.Width <= singleSegmentFastThreshold {
-			c.relation, c.related = actions.Relation()
-		}
+		c.relation, c.related = parameterRelation(o)
 	}
 	row := fold.main
 	if !row.Complete() {
@@ -261,4 +271,19 @@ func (w *assignmentPool) selectValue(i, main int, row PVec2x) {
 	}
 	w.rows = append(w.rows, row)
 	*index = recordAssignment(*index, i, len(w.rows))
+}
+
+// A short physical scalar contributes a relation only when it belongs
+// to the batch grammar. A marked document is a distinct policy even if
+// the partitioner eventually produces a single interval.
+func parameterRelation(o ragel.FlowOutput) (ragel.ViewRelation, bool) {
+	spelling := o.ActionSpelling()
+	if spelling.Reduced || spelling.Width > singleSegmentFastThreshold || o.Facts().Raw.Surface.Marked {
+		return ragel.ViewRelation{}, false
+	}
+	a, ok := o.Actions()
+	if !ok {
+		return ragel.ViewRelation{}, false
+	}
+	return a.Relation()
 }

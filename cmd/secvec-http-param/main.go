@@ -53,7 +53,7 @@ func extract(input io.Reader, output io.Writer) error {
 		if !ok || !valid {
 			return fmt.Errorf("line %d: unknown label or split", line)
 		}
-		fd, views := secvec.DissectHTTPParamsInto(ex.Request, nil, ws)
+		fd, views := secvec.DissectHTTPModelParamsInto(ex.Request, nil, ws)
 		idx, occurrence := -1, 0
 		for i := range fd.Params {
 			p := &fd.Params[i]

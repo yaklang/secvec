@@ -1818,7 +1818,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			for i, f := range pBatch.slots {
 				slot := &params[i]
 				slot.Location, slot.Name, slot.Value = f.loc, f.name, f.value
-				slot.Vec2x = sc.vecs[i]
+				source := &sc.vecs[i]
+				if pBatch.views != nil && pBatch.views.source == modelParameter {
+					source = pBatch.pool.get(pBatch.pool.direct, i, source)
+				}
+				slot.Vec2x = *source
 				slot.Vec = slot.Vec2x.ToPVec()
 			}
 			fd.Params = params
