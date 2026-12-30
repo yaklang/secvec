@@ -45,12 +45,6 @@ const (
 	xmlHexBad
 )
 
-// The compact token dictionary supports at most ten letters. Validate
-// the longer owner against the original byte interval at projection.
-func (a *argumentState) xmlOwner(t ragel.SyntaxToken) (byte, byte) {
-	return a.xmlOwnerLex(t, nil, false, false)
-}
-
 func (a *argumentState) xmlOwnerLex(t ragel.SyntaxToken, raw []byte, unedited, hasRaw bool) (byte, byte) {
 	var flags byte
 	if t.EqualFold("updatexml") {
@@ -66,10 +60,6 @@ func (a *argumentState) xmlOwnerLex(t ragel.SyntaxToken, raw []byte, unedited, h
 	}
 	a[argStyleCall] = uint64(t.Start())<<32 | uint64(t.End())
 	return xmlOpen, flags
-}
-
-func (a *argumentState) xmlStep(t ragel.SyntaxToken, c byte, gap bool, phase, flags, depth byte) (byte, byte, byte) {
-	return a.xmlStepLex(t, c, gap, phase, flags, depth, false, false)
 }
 
 func (a *argumentState) xmlStepLex(t ragel.SyntaxToken, c byte, gap bool, phase, flags, depth byte, unedited, hasRaw bool) (byte, byte, byte) {

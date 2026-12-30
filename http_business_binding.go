@@ -159,14 +159,6 @@ func reduceNamedSelection(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
 	}
 }
 
-// Reject edited identifiers. Escapes in surrounding whitespace do not
-// change the spelling of an argument, type, variable or operation.
-func selectionRange(fs *ragel.FieldSyntax, span uint32, length int) (uint32, uint32, bool) {
-	from, to := span>>16, span&65535
-	a, z, ok := fs.RawRange(from, to)
-	return a, z, ok && z > a && z-a == to-from && int(z) <= length
-}
-
 // Only scalar shapes are checked. Schema, permissions, custom scalars,
 // default values and input objects remain outside this observation.
 func selectionScalar(kind string, scalar byte, value string) bool {

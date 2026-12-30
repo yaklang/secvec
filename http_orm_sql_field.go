@@ -6,8 +6,6 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
-var ormEncodedBreaksTerms = compileTerms("%0d", "%0a")
-
 // Verify the original and decoded views before passing a single complete
 // statement to the shared token verifier. Preserve cross-family evidence.
 func verifiedORMQuery(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, e *payloadRulesEngine, v *PVec2x) bool {

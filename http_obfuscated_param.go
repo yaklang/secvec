@@ -1597,21 +1597,6 @@ func urlDecodeCasePreservingImpl(src, dst []byte, plusAsSpace bool) int {
 	return len(b)
 }
 
-func hasMixedNonHexBase64(b []byte) bool {
-	if len(b) < 16 || len(b) > 1536 || len(b)%4 == 1 {
-		return false
-	}
-	var hi, lo bool
-	for _, c := range b {
-		hi = hi || (c >= 'G' && c <= 'Z')
-		lo = lo || (c >= 'g' && c <= 'z')
-		if hi && lo {
-			return true
-		}
-	}
-	return false
-}
-
 //go:noinline
 func tryDecodeBase64ExploitToken(tok []byte) HTTPBehavior {
 	var decBuf [1536]byte

@@ -247,39 +247,3 @@ func decodeUploadTupleScalar(raw []byte, loc ParamLocation, c uint8, dst []byte)
 	}
 	return raw
 }
-
-// The substitution must close before the file extension. Never remove
-// a suffix from a bare word: it could be part of the executable name.
-func filenameLaunch(raw []byte) bool {
-	if len(raw) < 5 || len(raw) > 255 {
-		return false
-	}
-	i := 0
-	for i < len(raw) && (sqlNameByte(raw[i]) || raw[i] == '-' || raw[i] == '.') {
-		i++
-	}
-	if i == len(raw) {
-		return false
-	}
-	v := raw[i:]
-	stop := byte(0x60)
-	if v[0] == '$' && len(v) > 1 && v[1] == '(' {
-		stop = ')'
-	} else if v[0] != 0x60 {
-		return false
-	}
-	z := findByte(v[1:], stop)
-	if z < 1 || !processOutput(v[:z+2]) {
-		return false
-	}
-	tail := v[z+2:]
-	if len(tail) > 0 && (len(tail) == 1 || tail[0] != '.') {
-		return false
-	}
-	for _, ch := range tail {
-		if !sqlNameByte(ch) && ch != '-' && ch != '.' {
-			return false
-		}
-	}
-	return true
-}

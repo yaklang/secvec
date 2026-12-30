@@ -673,12 +673,6 @@ func (w *HTTPRegionWorkspace) admitCleanPublicHTTPDestOutput(index int, f httpPa
 	return !outHasResourcePath(out, cueTrack, vm, pasKey) && (!hasNorm || !outHasResourcePath(out, ragel.TrackRaw, &st.RawByteMask, pasKey))
 }
 
-// The active-track proof already tried the JSON spelling before the
-// decoded one. Only the raw spelling remains on this fallback.
-func evalRawStructuredFallback(out ragel.RegionOutput, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, form, json bool) (HTTPBehavior, ragel.TrackKind) {
-	return evalStructuredColdProofView(out, ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}, ragel.TrackRaw, &st.RawByteMask, f, m, st, form, json, false)
-}
-
 // Outside filename fields we consume neither exact basename nor prefix
 // classes. The two optional strip tokens both require '2', '0' and 'b'.
 // A JSON unescape may introduce any of those bytes, so keep the full plan.

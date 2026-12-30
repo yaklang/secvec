@@ -11,14 +11,6 @@ const (
 	headChecked
 )
 
-func islandHeadClass(b []byte) uint8 {
-	bits, end := islandPrefix.LongestPrefix(b)
-	if bits == 0 || end < len(b) && maskHas(&headContinue, b[end]) {
-		return 0
-	}
-	return uint8(bits)
-}
-
 func (w *HTTPRegionWorkspace) islandHeadOutput(index int, tr ragel.TrackKind, out ragel.RegionOutput) uint8 {
 	if w.postCache.index != index {
 		bits, known := out.Literals(tr).Bits()

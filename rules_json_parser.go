@@ -24,37 +24,6 @@ func jsonLargeStructuralProofCore(b []byte, m *[4]uint64, schemaPossible bool) s
 	return (*quoteIndex)(nil).scan(b, true, true, schemaPossible, m)
 }
 
-func (views *fieldProjections) largeJSONProof(raw []byte, isURL bool, sc *ragel.Scratch) scalarProof {
-	if len(raw) <= 64 || len(raw) > 24576 {
-		return scalarProof{}
-	}
-	if isURL && sc != nil {
-		st := &sc.Stats
-		if st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen >= 32 && st.NullBytes == 0 &&
-			(!maskHas(&st.RawByteMask, '+') || st.QueryPlusDecoded) {
-			return jsonLargeStructuralProofMasked(sc.NormBytes(), &st.NormByteMask)
-		}
-	}
-	var buf [16384]byte
-	var dec []byte
-	var ok bool
-	if isURL {
-		if !(sliceHasPrefixASCII(raw, "%7b") || sliceHasPrefixASCII(raw, "%5b") || raw[0] == '{' || raw[0] == '[') {
-			return scalarProof{}
-		}
-		dec, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
-	} else {
-		if raw[0] != '{' && raw[0] != '[' {
-			return scalarProof{}
-		}
-		dec, ok = views.json(raw, buf[:0], false)
-	}
-	if !ok || len(dec) < 32 {
-		return scalarProof{}
-	}
-	return jsonLargeStructuralProof(dec)
-}
-
 func jsonMayHaveCtrl(m *[4]uint64) bool {
 	const badCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
 	return m[0]&badCtrl0 != 0 || (maskHas(m, '\\') && maskLetter(m, 'u'))

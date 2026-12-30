@@ -704,13 +704,13 @@ def track_readers(sources):
         'beforeProbe:=s.Read;defer func(){svprobe.Extent("word.reduce",chunk,s.reduction,s.Read-beforeProbe)}()')
     sources["mr/effect_plan"] = inject(sources["mr/effect_plan"], "Project",
         'if p!=nil&&sc!=nil{svprobe.Add("effects.group",sc.Stats.BytesTotal)}')
-    at = "r.step, fit = cookieOutputStep(out, r.effects, m.cookieContext(), w.decodeLimit())"
+    at = "r.step, fit = cookieOutputStepWithTransforms(out, r.effects, m.cookieContext(), w.decodeLimit(), t, hasT)"
     sources["http_cookie_output"] = patch(sources["http_cookie_output"], at, at+'''
  switch r.step.Stage {
- case fielddecision.CookieUnbound:svprobe.Add("route.unbound",out.Width())
- case fielddecision.CookieProject:svprobe.Add("route.project",out.Width())
- case fielddecision.CookieInspect:svprobe.Add("route.inspect",out.Width())
- case fielddecision.CookieSettled:svprobe.Add("route.settled",out.Width())
+ case fielddecision.FieldUnbound:svprobe.Add("route.unbound",out.Width())
+ case fielddecision.FieldProject:svprobe.Add("route.project",out.Width())
+ case fielddecision.FieldInspect:svprobe.Add("route.inspect",out.Width())
+ case fielddecision.FieldSettled:svprobe.Add("route.settled",out.Width())
  }''')
     # The wire Cookie cursor shares a physical line with header.split.
     # Only CloseCookie owns its range. Detached cursors read independently.

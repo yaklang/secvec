@@ -50,8 +50,6 @@ const (
 	docObsDocCandidate = -1 << 31
 )
 
-const docObsReportKeyShift = 3
-
 type docContextModule struct {
 	spec *embedRulesSpec
 }
@@ -221,17 +219,6 @@ func init() {
 	docRelDotDotInitSt, _, _ = docRelWinAC.step(0, '.')
 	docRelDotDotInitSt, _, _ = docRelWinAC.step(docRelDotDotInitSt, '.')
 	docRelDotDotInitSt, _, _ = docRelWinAC.step(docRelDotDotInitSt, '/')
-}
-
-func evalDocSpanMask(sub []byte) uint16 {
-	var st uint16
-	var mask uint64
-	for i := 0; i < len(sub); i++ {
-		var o0 uint64
-		st, o0, _ = docSpanAC.step(st, sub[i])
-		mask |= o0
-	}
-	return uint16(mask)
 }
 
 type relCJKSlot struct {

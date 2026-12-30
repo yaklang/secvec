@@ -162,26 +162,6 @@ func (w *HTTPRegionWorkspace) isBenignStandaloneORMFieldOutput(out ragel.RegionO
 	return outIsBenignSQLDoc(out, ragel.TrackRaw, false)
 }
 
-func hasSemiDashSQLTail(b []byte, m *[4]uint64, fullMask bool) bool {
-	if fullMask && m[0]&(1<<';'|1<<'-') != (1<<';'|1<<'-') {
-		return false
-	}
-	for i := 0; i+2 < len(b); {
-		j := findByte(b[i:], ';')
-		if j < 0 {
-			return false
-		}
-		i += j + 1
-		if i+1 < len(b) && b[i] == '-' && b[i+1] == '-' {
-			return true
-		}
-		if i+2 < len(b) && b[i] == ' ' && b[i+1] == '-' && b[i+2] == '-' {
-			return true
-		}
-	}
-	return false
-}
-
 func mayCaptureDestination(m *httpFieldMeta, width int, st *ragel.StreamStats, a ragel.ActionFacts) bool {
 	if width < 6 || width > 3*maxProofBytes || m.literal || m.filename || m.fileContent ||
 		m.truncated || m.conflict || m.broken || m.overflow || m.noTrack ||
@@ -504,29 +484,6 @@ var nonCleanAcceptMask0, nonCleanAcceptMask1 = func() (uint64, uint64) {
 	}
 	return m0, m1
 }()
-
-func isStrictCleanAcceptHeader(view []byte, m *[4]uint64) bool {
-	if len(view) < 3 || len(view) > 384 ||
-		(m[0]&nonCleanAcceptMask0)|(m[1]&nonCleanAcceptMask1)|m[2]|m[3] != 0 {
-		return false
-	}
-	last := view[len(view)-1]
-	if last == ' ' || last == '.' || view[0] == '/' || view[0] == ' ' {
-		return false
-	}
-	if maskHas(m, '.') && (hasToken(view, "..") || hasToken(view, " .") || (maskHas(m, ';') && hasToken(view, ";.")) || hasTailExecExt(view)) {
-		return false
-	}
-	if len(view) <= 4 && dosReservedDeviceProof(view).family != "" {
-		return false
-	}
-	if maskHas(m, ' ') && (sliceHasPrefixASCII(view, "get ") || sliceHasPrefixASCII(view, "post ") ||
-		sliceHasPrefixASCII(view, "put ") || sliceHasPrefixASCII(view, "delete ") ||
-		sliceHasPrefixASCII(view, "patch ") || sliceHasPrefixASCII(view, "propfind ")) {
-		return false
-	}
-	return true
-}
 
 // The morphological projection certifies the original primitive set only.
 // Encoded tokens can still have independent evidence. Consult the live
@@ -1069,34 +1026,6 @@ func mayInspectObfuscatedParamOutput(width int, rawMask, viewMask *[4]uint64, f 
 		}
 		if rawMask[0]&(1<<'"'|1<<'%') == 0 && rawMask[1]&(1<<('\\'-64)) == 0 &&
 			viewMask[0]&(1<<'%') == 0 && !isPureBase64Mask(rawMask) {
-			return false
-		}
-	}
-	return true
-}
-
-func mayInspectObfuscatedParam(rawSlice []byte, rawMask, viewMask *[4]uint64, f *httpParamRef, meta *httpFieldMeta, immediate bool) bool {
-	if f.loc == LocCookie {
-		return immediate && !meta.truncated && len(rawSlice) > 0
-	}
-	if f.loc == LocHeader {
-		return len(rawSlice) > 0
-	}
-	if (f.loc == LocQuery || f.loc == LocBody) && len(rawSlice) > 4096 {
-		return true
-	}
-	if meta.truncated || len(rawSlice) == 0 {
-		return false
-	}
-	if (f.loc == LocQuery || f.loc == LocBody) && !immediate {
-		if meta.component == httpNameOnly {
-			return f.loc == LocBody
-		}
-		if meta.component != httpValueOnly || len(rawSlice) < 12 {
-			return false
-		}
-		if rawMask[0]&(1<<'"'|1<<'%') == 0 && rawMask[1]&(1<<('\\'-64)) == 0 &&
-			viewMask[0]&(1<<'%') == 0 && !(isPureBase64Mask(rawMask) && mayDecodePrintableUTF8B64Lead(rawSlice)) {
 			return false
 		}
 	}

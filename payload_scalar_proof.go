@@ -128,14 +128,6 @@ func scalarProduct(b []byte) bool {
 	return len(b) >= 3 && isASCIIAlphaByte(b[0]) && scalarHead(b)&scalarIsProduct != 0
 }
 
-func scalarGenericProduct(b []byte) bool {
-	if len(b) < 3 || !isASCIIAlphaByte(b[0]) {
-		return false
-	}
-	head := scalarHead(b)
-	return head&scalarIsProduct != 0 && head&scalarArchive == 0
-}
-
 func (facts literalEvidence) scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) >= 10 && len(b) <= 160 && m[0]&(1<<'.') != 0 &&
 		(m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || m[2]&(1<<(0x85&63)) != 0 || m[3]&(1<<(0xe2&63)) != 0) {

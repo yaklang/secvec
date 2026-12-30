@@ -19,13 +19,6 @@ func unsafeStrBytes(s string) []byte {
 	return unsafe.Slice(unsafe.StringData(s), len(s))
 }
 
-// The hint and the complete decoder share the same compiled alphabet.
-// A hinted assignment still requires exact validation before projection.
-func mayMatchEncodedScalarFast(raw []byte, rm *[4]uint64) bool {
-	return mayBeEncodedScalarMask(raw, rm) &&
-		(fieldplan.ScalarTransfers().Hex(raw).Kind() != ragel.NoTransfer || len(raw) <= 344 && fieldplan.ScalarTransfers().MayField(raw, rm))
-}
-
 func cleanColonSlashOutput(out ragel.RegionOutput, hasNorm bool, rm, vm *[4]uint64, pas bool, lex uint64) bool {
 	tr := ragel.TrackRaw
 	m := rm
@@ -730,10 +723,6 @@ var (
 	printableCookiePlan = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, EscapedPlusAsSpace: true, Reject: printableWireReject})
 )
 
-func cookiePassesEncodedScalarGuardFast(loc ParamLocation, raw, view []byte, rm, vm *[4]uint64) bool {
-	return (*httpFieldMeta)(nil).passesEncodedGuard(loc, raw, view, rm, vm)
-}
-
 func (meta *httpFieldMeta) passesEncodedGuard(loc ParamLocation, raw, view []byte, rm, vm *[4]uint64) bool {
 	return meta.encodedGuard(nil, loc, raw, view, rm, vm)
 }
@@ -807,32 +796,6 @@ func fieldEncodedGuardOutput(st *ragel.StreamStats, ancRaw, ancView uint64, meta
 				return false
 			}
 		} else if ancView&(ancMagicB64|ancEyJ|ancACED|ancCookieSerPfx) != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func isStrictCleanETagHeader(raw []byte, rm *[4]uint64) bool {
-	n := len(raw)
-	if n < 3 || n > 128 || raw[n-1] != '"' {
-		return false
-	}
-	start := 0
-	if n >= 5 && raw[0] == 'W' && raw[1] == '/' && raw[2] == '"' {
-		start = 3
-	} else if raw[0] == '"' {
-		start = 1
-	} else {
-		return false
-	}
-	const etagAllowed0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '-') | (1 << '.') | (1 << '/') | (1 << ':') | (1 << '=') | (1 << '"')
-	const etagAllowed1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
-	if (rm[0]&^etagAllowed0) != 0 || (rm[1]&^etagAllowed1) != 0 || (rm[2]|rm[3]) != 0 {
-		return false
-	}
-	for i := start; i < n-1; i++ {
-		if raw[i] == '"' || (raw[i] == '.' && raw[i-1] == '.') {
 			return false
 		}
 	}

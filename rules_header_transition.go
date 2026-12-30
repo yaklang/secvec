@@ -79,16 +79,6 @@ func headerTransitionTrackFacts(acts ragel.ActionFacts, st *ragel.StreamStats, f
 	return ragel.TrackDecoded, st.HasDecoded && acts.Flag(ragel.TrackDecoded, f.headerTransition)
 }
 
-func countByteInSlice(b []byte, target byte) int {
-	n := 0
-	for _, c := range b {
-		if c == target {
-			n++
-		}
-	}
-	return n
-}
-
 // Group spellings by the alphabet required in the current view.
 // Private JSON views may have no mask, so keep all groups eligible.
 const lineLookup = "${logback:"

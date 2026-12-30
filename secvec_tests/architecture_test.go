@@ -86,6 +86,10 @@ func (a *sourceAudit) inspect(t *testing.T, pkg, file string, src any) []string 
 				report(v, "mutable scan state in declarations")
 			}
 		case *ast.FuncDecl:
+			switch v.Name.Name {
+			case "scalarGenericProduct", "selectionFacts", "hasMixedNonHexBase64":
+				report(v, "retired field reader")
+			}
 			if v.Name.Name == "consume" && v.Recv != nil {
 				ast.Inspect(v.Recv, func(x ast.Node) bool {
 					if id, ok := x.(*ast.Ident); ok && id.Name == "HTTPRegionWorkspace" {
@@ -107,6 +111,7 @@ func TestFeatureBoundaryRejectsReentry(t *testing.T) {
 		pkg, src    string
 		bad, replay int
 	}{
+		{"", "package probe\nfunc scalarGenericProduct() {}", 1, 0},
 		{"/plans", "package probe\nimport alias \"github.com/yaklang/secvec/vecplan\"\nvar ref=alias.Payload", 1, 0},
 		{"/plans", "package probe\nimport alias \"github.com/yaklang/secvec/vecplan\"\nvar ref=alias.AnyText", 0, 0},
 		{"/vecplan", "package probe\nimport _ \"github.com/yaklang/secvec/plans/cookie\"", 1, 0},

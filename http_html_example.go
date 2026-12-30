@@ -4,14 +4,6 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
-// Some unkeyed fragments contain a literal '='. Only accept one
-// contiguous pair in its original frame, never a reconstructed string.
-func completeFormPair(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
-	return m.component == httpPair && !m.unfolded && (f.loc == LocQuery || f.loc == LocBody && m.container == httpForm) &&
-		len(raw) == st.BytesTotal && len(raw) == len(f.name)+1+len(f.value) &&
-		len(f.name) > 0 && len(f.value) > 0 && raw[len(f.name)] == '='
-}
-
 // Reconstruct one complete application value. The normalized search
 // track can remove syntax and must never be used to prove a benign field.
 

@@ -139,24 +139,6 @@ func reduceHistoryURL(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
 	reduceArgument(r, t)
 }
 
-func recordedURL(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta, v *PVec2x) bool {
-	st := &sc.Stats
-	if f.loc != LocBody || m.container != httpJSON || m.broken || m.truncated || m.overflow || m.conflict || m.invalidEscapes != 0 || m.identifier || m.residual || m.noTrack ||
-		st.BytesTotal != len(f.value) || st.HasDecoded || st.HasFences || !simpleHTTPText(st) || st.HighBytes != 0 ||
-		!singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) {
-		return false
-	}
-	s, r := argumentTrack(sc, f, m)
-	if s == nil || r == nil || s.Status.Incomplete() || s.Bytes != uint64(len(f.value)) || uint64(s.Processed) != s.Bytes || r[argEnd] != s.Bytes || r[argCount] != uint64(s.Tokens) {
-		return false
-	}
-	switch r[argFacts] >> historyShift {
-	case eventSegment, eventPathEnd, eventQueryEnd, eventFragmentEnd, historyQuerySlash:
-		return true
-	}
-	return false
-}
-
 func recordedURLOutput(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, f httpParamRef, m *httpFieldMeta, v *PVec2x) bool {
 	if f.loc != LocBody || m.container != httpJSON || m.broken || m.truncated || m.overflow || m.conflict || m.invalidEscapes != 0 || m.identifier || m.residual || m.noTrack ||
 		out.Width() != len(f.value) || st.BytesTotal != len(f.value) || st.HasDecoded || st.HasFences || !simpleHTTPText(st) || st.HighBytes != 0 ||

@@ -621,14 +621,6 @@ func (w *HTTPRegionWorkspace) shareValueFacts(prev, next *httpFieldMeta) {
 	}
 }
 
-// Only the original wire track may contribute a complete transfer.
-func (w *HTTPRegionWorkspace) wireProjection(m *httpFieldMeta, st *ragel.StreamStats) *fieldProjections {
-	if m != nil && (m == w.projections.meta && w.projections.records != nil || maskHas(&st.RawByteMask, '%') || maskHas(&st.RawByteMask, '\\') || maskHas(&st.NormByteMask, '\\')) {
-		return w.fieldViews(m)
-	}
-	return nil
-}
-
 func (w *HTTPRegionWorkspace) fieldViews(m *httpFieldMeta) *fieldProjections {
 	if m != w.projections.meta {
 		w.projections.reset()
@@ -2041,8 +2033,6 @@ func finishDecodedLetterProse(st *ragel.StreamStats, v2 *PVec2x) {
 		finalizeSingleSegmentGenre(v2, &segmentSummary{unfencedProseByte: st.NormLen}, SensitivityBalanced)
 	}
 }
-
-var httpB64TokenClass = ragel.Base64WordTags()
 
 func (w *HTTPRegionWorkspace) fieldProtocolEntry(index, width int, allowRecurringHdr bool) (*httpConstHeaderEntry, bool) {
 	f := &w.frame.batch.slots[index]

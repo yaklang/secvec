@@ -51,20 +51,6 @@ func (a *argumentState) launch() bool {
 	return false
 }
 
-func completeLaunch(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) bool {
-	if m.argument != ragel.SyntaxTokens || len(f.value) > 128 || sc.Stats.BytesTotal != len(f.value) || sc.Stats.HasFences ||
-		m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.truncated || m.noTrack ||
-		m.invalidEscapes != 0 || m.residual || m.literal || m.component != httpValueOnly ||
-		!(f.loc == LocQuery || f.loc == LocBody && (m.container == httpForm || m.container == httpJSON)) {
-		return false
-	}
-	summary, reg := argumentTrack(sc, f, m)
-	if summary == nil || reg == nil || summary.Bytes != uint64(summary.Processed) || uint64(summary.Tokens) != reg[argCount] {
-		return false
-	}
-	return (*argumentState)(reg).launch()
-}
-
 func completeLaunchOutput(acts ragel.ActionFacts, st *ragel.StreamStats, loc ParamLocation, valueLen int, m *httpFieldMeta) bool {
 	if m.argument != ragel.SyntaxTokens || valueLen > 128 || st.BytesTotal != valueLen || st.HasFences ||
 		m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.truncated || m.noTrack ||

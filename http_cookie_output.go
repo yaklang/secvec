@@ -76,13 +76,6 @@ func (m cookieContext) excludesFilename(st *ragel.StreamStats) bool {
 	return seen+int(st.Freq['_'])+int(st.Freq['-'])+int(st.Freq['.']) == n
 }
 
-// cookieOutputStep binds only the immutable lane result and the field
-// role. Publication and the request counters are handled separately.
-func cookieOutputStep(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int) (next fielddecision.FieldStep, fit float32) {
-	t, hasT := out.Facts().Transforms()
-	return cookieOutputStepWithTransforms(out, fx, m, limit, t, hasT)
-}
-
 func cookieOutputStepWithTransforms(out ragel.RegionOutput, fx fielddecision.Effects, m cookieContext, limit int, t ragel.TransformProfile, hasT bool) (next fielddecision.FieldStep, fit float32) {
 	switch out.Meta().Role {
 	case cookieValueRole:

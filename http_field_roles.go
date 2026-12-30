@@ -36,26 +36,6 @@ const (
 	roleOpaqueBody
 )
 
-func roleIsHeader(r ragel.FieldRole) bool {
-	return r >= roleHeaderUA && r <= roleHeaderCustom
-}
-
-func roleIsCookie(r ragel.FieldRole) bool {
-	return r == roleCookieVal || r == roleCookiePair
-}
-
-func roleIsQueryOrBody(r ragel.FieldRole) bool {
-	return r == roleDefault || (r >= roleQueryVal && r <= roleOpaqueBody)
-}
-
-func roleIsURLCarrier(r ragel.FieldRole) bool {
-	return r == roleDefault || r == roleQueryVal || r == roleFormVal || r == roleFormPair || r == roleJSONVal
-}
-
-func roleIsJSON(r ragel.FieldRole) bool {
-	return r == roleDefault || r == roleJSONVal
-}
-
 func buildHTTPRoleSkipTable(subs *payloadSubIDs) [ragel.MaxFieldRoles]uint64 {
 	var tbl [ragel.MaxFieldRoles]uint64
 	docPair := (uint64(1) << subs.regexDef) | (uint64(1) << subs.configLog)

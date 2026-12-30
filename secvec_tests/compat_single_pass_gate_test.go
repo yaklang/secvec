@@ -197,9 +197,10 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 		"field_path_labels.go":          {"filenamePath", "hasUploadDirSegment"},
 		"rules_upload_artifact.go":      {"extensionClasses", "hasTailExecExt", "hasTailPrimaryScriptExt", "tailSafeExtDot"},
 		"payload_embed.go":              {"cleanNumberLiteral", "isStrictCleanNumericScalar"},
-		"morpheme_detection.go":         {"readView"},
+		"morpheme_detection.go":         {"captureIslands"},
+		"morpheme_field.go":             {"observeScalarTransfer", "mixedToken"},
 		"rules_object_template.go":      {"deserLitPreGate"},
-		"payload_scalar_proof.go":       {"scalarHead", "scalarGenericProduct", "scalarProduct", "scalarCue", "canObjectTemplatePreMask"},
+		"payload_scalar_proof.go":       {"scalarHead", "scalarProduct", "scalarCue", "canObjectTemplatePreMask"},
 		"field_literals.go":             {"objectBoundary", "marshalToken", "escapedSeparator"},
 		"island_lamps_v042.go":          {"checkJSONDuplicateKeysAndDepthL2"},
 		"http_obfuscated_param.go":      {"matchDirectCore", "matchMarkup", "matchKnownDatabaseSyntax", "matchShellOperands", "matchPeeledCore", "inspectParameterFacts"},
@@ -215,6 +216,11 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && (fn.Name.Name == "readView" || fn.Name.Name == "readField") && (path == "morpheme_detection.go" || path == "morpheme_field.go") {
+				t.Errorf("%s: retired island reader %s", files.Position(fn.Pos()), fn.Name.Name)
+			}
+		}
 		for _, name := range names {
 			found := false
 			for _, decl := range f.Decls {
@@ -223,6 +229,31 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 					continue
 				}
 				found = true
+				if path == "morpheme_detection.go" || path == "morpheme_field.go" {
+					// Match the declared fact type and reject a second input channel.
+					want := "TerminalTokenFacts"
+					if name == "captureIslands" {
+						want = "RegionProducts"
+					}
+					hasFacts := false
+					for _, param := range fn.Type.Params.List {
+						if sel, ok := param.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == want {
+							hasFacts = true
+						}
+						ast.Inspect(param.Type, func(n ast.Node) bool {
+							if x, ok := n.(*ast.Ident); ok {
+								switch x.Name {
+								case "string", "byte", "uint8", "RegionScope", "Scratch", "RegionOutput":
+									t.Errorf("%s: island consumer accepts source access through %s", files.Position(x.Pos()), x.Name)
+								}
+							}
+							return true
+						})
+					}
+					if !hasFacts {
+						t.Errorf("%s: %s must receive %s", files.Position(fn.Pos()), name, want)
+					}
+				}
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
 					if path == "payload_scalar_proof.go" || path == "field_reference_plan.go" || path == "rules_uri_ssrf.go" || path == "http_wire_integrity.go" || path == "http_field_plan.go" || path == "payload_embed.go" || path == "rules_upload_artifact.go" || path == "field_path_labels.go" {
 						switch n.(type) {
@@ -254,9 +285,9 @@ func TestHTTPCommittedFieldTransport(t *testing.T) {
 							t.Errorf("%s: %s must use the compiled field dictionary", files.Position(n.Pos()), name)
 						}
 					}
-					if path == "morpheme_detection.go" {
+					if path == "morpheme_detection.go" || path == "morpheme_field.go" {
 						switch id {
-						case "FeedProjected", "FeedChunk", "InsertTransportBoundary", "Reset", "Finish":
+						case "readView", "readField", "ReduceField", "FeedProjected", "FeedChunk", "InsertTransportBoundary", "Reset", "Finish", "ScanStream", "ScanRegion", "Raw", "RawBytes", "Bytes", "Scope", "NormBytes", "B64Bytes":
 							t.Errorf("%s: field reduction belongs to Minirehs", files.Position(n.Pos()))
 						}
 					}

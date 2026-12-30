@@ -572,33 +572,6 @@ func (w *HTTPRegionWorkspace) answerArgumentOutput(out ragel.RegionOutput, loc P
 	return d
 }
 
-func fieldArgument(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *argumentState) {
-	summary, reg := argumentTrack(sc, f, m)
-	return summary, completedArgument(summary, reg)
-}
-
-// Verify a complete mapping before any consumer inspects the registers.
-// Whether a terminal newline is permitted depends on the grammar.
-func argumentTrack(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *ragel.TokenRegisters) {
-	if enc := argumentEncoding(f.loc, m); enc != ragel.FieldIdentity {
-		field := sc.FieldSyntax()
-		if !nativeFieldMapped(field, enc) {
-			return nil, nil
-		}
-		summary := field.Summary
-		if f.loc == LocCookie && (field.Changes == 0 || int(field.Changes) != int(sc.Stats.Freq['%']) ||
-			int(summary.Processed)+2*int(field.Changes) != len(f.value)) {
-			return nil, nil
-		}
-		x, y, ok := field.RawRange(0, summary.Processed)
-		if !ok || x != 0 || int(y) != len(f.value) {
-			return nil, nil
-		}
-		return summary, sc.FieldReduction()
-	}
-	return sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw)
-}
-
 func completedArgument(summary *ragel.SyntaxSummary, reg *ragel.TokenRegisters) *argumentState {
 	if summary == nil || reg == nil || uint64(summary.Processed) != summary.Bytes || summary.Newlines != 0 || uint64(summary.Tokens) != reg[argCount] {
 		return nil

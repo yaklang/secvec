@@ -10,7 +10,6 @@ const (
 	selectionPlain = 1 << iota
 	selectionLayout
 	selectionLocal
-	selectionRead
 )
 
 var selectionForms = vecplan.SelectionForms()
@@ -62,19 +61,6 @@ func committedSelection(r *ragel.TextReader, prototype bool) uint8 {
 		forms &^= selectionLocal
 	}
 	return forms
-}
-
-func (v *fieldProjections) selectionFacts(view []byte, sc *ragel.Scratch, tr ragel.TrackKind) uint8 {
-	slot := &v.selection[tr]
-	if *slot&selectionRead == 0 {
-		f := trackLiterals(sc, tr, len(view))
-		p := selectionFull
-		if f.known {
-			p = selectionProjected
-		}
-		*slot = selectionRead | selectionSyntax(p, view, f.known && f.bits&(1<<fieldplan.FactPrototype) != 0)
-	}
-	return *slot
 }
 
 func checkStaticGraphQLL2(view []byte) bool {

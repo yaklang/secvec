@@ -90,53 +90,6 @@ func computationStep(state, c byte, t ragel.SyntaxToken, gap bool) byte {
 	return 0
 }
 
-func (w *HTTPRegionWorkspace) computedList(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v *PVec2x) bool {
-	if m.argument != ragel.SyntaxSQL || m.component != httpValueOnly || m.identifier || m.filename || m.broken || m.truncated || m.conflict || m.noTrack || m.overflow || m.residual || m.invalidEscapes != 0 || v[Dim2xMultiPrimConfirm] == 0 {
-		return false
-	}
-	e := w.engine
-	const hints = timeHints | 1<<(DimPrimSQLDML-24) | 1<<(DimPrimTautology-24)
-	st := &sc.Stats
-	if st.BytesTotal != len(f.value) || st.HasFences || !simpleHTTPText(st) || !singleFamily(v[:], hints) ||
-		!sc.HasFlag(e.flags.standaloneSQL) || sc.HasFlag(e.flags.hardSQLCore) || sc.HasFlag(e.flags.hardSQLConfirm) || sc.HasFlag(e.flags.doubleDash) {
-		return false
-	}
-	s, a := fieldArgument(sc, f, m)
-	if a == nil || a.at(0) != argSelect || !a.gap(1) || a[argFacts]&argControl != 0 ||
-		s.Status.Incomplete() || s.Tabs != 0 || a[argEnd] != s.Bytes || st.HasDecoded && int(s.Processed) != st.NormLen {
-		return false
-	}
-	state := byte(a[argFacts] >> computationShift)
-	if state != computeEnd && state != computeTerminated {
-		return false
-	}
-	q := &s.SQL
-	if q.Status != ragel.SyntaxComplete || q.Statements != 1 || q.LinkedClauses != 1 || q.Bindings.Sources != 1 ||
-		q.Depth != 1 || q.Calls == 0 || q.Flow.SourcedComputations != q.Calls || q.Calls != q.Groups ||
-		q.Comments != 0 || q.Operators != 0 || q.Recoveries != 0 || q.Bindings.ContextCalls != 0 || q.Bindings.SystemVariables != 0 {
-		return false
-	}
-	// A partial SELECT and a partial time probe may both originate at
-	// the same keyword. A completed chain on either track vetoes the
-	// interpretation, as does any independent partial chain.
-	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && !st.HasDecoded {
-			break
-		}
-		words := sc.TrackActiveChainWords(tr)
-		for _, id := range [...]ragel.ChainID{e.ids.sqlSelectFrom, e.ids.sqlTimeBlind} {
-			if sc.TrackChainHits(tr, id) != 0 {
-				return false
-			}
-			words[id/64] &^= 1 << (id % 64)
-		}
-		if words != [ragel.DirtyChainWords]uint64{} {
-			return false
-		}
-	}
-	return true
-}
-
 func (w *HTTPRegionWorkspace) computedListOutput(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, v *PVec2x) bool {
 	if m.argument != ragel.SyntaxSQL || m.component != httpValueOnly || m.identifier || m.filename || m.broken || m.truncated || m.conflict || m.noTrack || m.overflow || m.residual || m.invalidEscapes != 0 || v[Dim2xMultiPrimConfirm] == 0 {
 		return false

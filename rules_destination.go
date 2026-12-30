@@ -443,9 +443,6 @@ func hasSelectiveEncodedSlashAt(raw []byte) bool {
 	return false
 }
 
-func obscuredPercentNavigation(raw []byte, urlCarrier bool, use destinationUse, origin []byte) scalarProof {
-	return percentNavigationView(raw, urlCarrier, use, origin, nil, nil)
-}
 func percentNavigationView(raw []byte, urlCarrier bool, use destinationUse, origin []byte, views *fieldProjections, st *ragel.StreamStats) scalarProof {
 	if len(raw) < 8 || len(raw) > 3*maxNumericView || findByte(raw, '%') < 0 {
 		return scalarProof{}

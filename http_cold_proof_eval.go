@@ -532,10 +532,6 @@ func isUploadFilenameAttackLoc(ff ragel.PathNameFacts, fromMultipart, fromHeader
 	return false
 }
 
-func evalStructuredColdProof(out ragel.RegionOutput, tr ragel.TrackKind, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, isForm, isJSON bool) (HTTPBehavior, ragel.TrackKind) {
-	return evalStructuredColdProofActs(out, out.Actions(), tr, f, m, st, isForm, isJSON)
-}
-
 func evalStructuredColdProofActs(out ragel.RegionOutput, acts ragel.ActionFacts, tr ragel.TrackKind, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, isForm, isJSON bool) (HTTPBehavior, ragel.TrackKind) {
 	if isJSON && maskHas(&st.RawByteMask, '\\') {
 		if beh, outTr := evalStructuredColdProofViewActs(out, acts, ragel.ViewSpec{Kind: ragel.ViewJSON, MaxBytes: maxProofBytes}, ragel.TrackDecoded, &st.RawByteMask, f, m, st, false, true, true); beh != 0 {
@@ -549,10 +545,6 @@ func evalStructuredColdProofActs(out ragel.RegionOutput, acts ragel.ActionFacts,
 		mask = &st.NormByteMask
 	}
 	return evalStructuredColdProofViewActs(out, acts, ragel.ViewSpec{Kind: vk, MaxBytes: maxProofBytes}, tr, mask, f, m, st, isForm, isJSON, false)
-}
-
-func evalStructuredColdProofView(out ragel.RegionOutput, vs ragel.ViewSpec, tr ragel.TrackKind, mask *[4]uint64, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, isForm, isJSON, isJSONUnesc bool) (HTTPBehavior, ragel.TrackKind) {
-	return evalStructuredColdProofViewActs(out, out.Actions(), vs, tr, mask, f, m, st, isForm, isJSON, isJSONUnesc)
 }
 
 func evalStructuredColdProofViewActs(out ragel.RegionOutput, acts ragel.ActionFacts, vs ragel.ViewSpec, tr ragel.TrackKind, mask *[4]uint64, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, isForm, isJSON, isJSONUnesc bool) (HTTPBehavior, ragel.TrackKind) {

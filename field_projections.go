@@ -11,7 +11,6 @@ type labelSyntaxBits uint8
 type fieldProjections struct {
 	origin       ragel.FieldOrigin
 	tokens       tokenObservations
-	selection    [2]uint8
 	octets       [2]octetTrack
 	records      *[2]recordProjection
 	layerWords   [4]ragel.LexicalCursor
@@ -44,7 +43,6 @@ func (v *fieldProjections) reset() {
 	v.layerDone = 0
 	v.tokens = tokenObservations{}
 	v.peelReady = 0
-	v.selection = [2]uint8{}
 	v.octets[0].reset()
 	v.octets[1].reset()
 	v.lane = [2]ragel.PercentProjection{}

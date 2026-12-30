@@ -76,37 +76,6 @@ func staticOrScriptResourceTail(tail []byte) bool {
 	return false
 }
 
-func (v *fieldProjections) protocolRelativeNavigationCandidate(raw []byte, urlCarrier bool) bool {
-	b := raw
-	var buf [64]byte
-	if urlCarrier && len(raw) >= 10 && sliceHasPrefixASCII(raw, "%2f%2f") && !sliceHasPrefixASCII(raw, "%2f%2f%2f") {
-		n := len(raw)
-		if n > len(buf) {
-			n = len(buf)
-		}
-		if dec, ok := singlePercentDecodeUTF8(raw[:n], false, buf[:0]); ok {
-			b = dec
-		}
-	}
-	if len(b) < 6 || !operandStarts(b, "//") || operandStarts(b, "///") {
-		return false
-	}
-	if b[2] == '*' || findByte(b, '[') >= 0 || findByte(b, ' ') >= 0 || findByte(b, '\n') >= 0 {
-		return false
-	}
-	r, ok := v.reference(false).navigate(raw, navigationDestination)
-	if !ok && urlCarrier && len(raw) <= 3*maxNumericView {
-		var full [3 * maxNumericView]byte
-		if dec, ok2 := v.text(raw, nil, nil, false, full[:0]); ok2 {
-			r, ok = v.uriReference().navigate(dec, navigationDestination)
-		}
-	}
-	if !ok || !r.relative {
-		return false
-	}
-	return !staticOrScriptResourceTail(r.tail)
-}
-
 func soleLocationParameter(slots []httpParamRef, index int, loc ParamLocation) bool {
 	count := 0
 	for i := range slots {
@@ -122,34 +91,6 @@ func soleLocationParameter(slots []httpParamRef, index int, loc ParamLocation) b
 		}
 	}
 	return count == 1 && slots[index].loc == loc
-}
-
-func (v *fieldProjections) externalRedirectSchemeOrLoginProof(raw []byte, urlCarrier, onLogin, onRootSole bool, fieldName string, origin []byte) scalarProof {
-	var buf [3 * maxNumericView]byte
-	b, ref := v.navigationText(raw, urlCarrier, urlCarrier && len(raw) <= len(buf) && findByte(raw, '%') >= 0, buf[:])
-	if onRootSole {
-		if eq := findByte(b, '='); eq >= 3 && eq <= 16 && (eqFoldASCII(b[:eq], "url") || routingKey(b[:eq])) &&
-			(sliceHasPrefixASCII(b[eq+1:], "http://") || sliceHasPrefixASCII(b[eq+1:], "https://")) {
-			b = b[eq+1:]
-			ref = nil
-		}
-	}
-	r, ok := ref.navigate(b, navigationDestination)
-	if !ok || r.relative || len(origin) == 0 || sameNavigationDomain(origin, r.host) {
-		return scalarProof{}
-	}
-	if sliceHasPrefixASCII(b, "http://") {
-		return scalarProof{ClassOpenRedirect, "cleartext_redirect_authority"}
-	}
-	if onLogin && sliceHasPrefixASCII(b, "https://") {
-		return scalarProof{ClassOpenRedirect, "login_external_redirect"}
-	}
-	if onRootSole && sliceHasPrefixASCII(b, "https://") &&
-		(eqFoldASCII(unsafeStrBytes(fieldName), "next") || eqFoldASCII(unsafeStrBytes(fieldName), "redirect") ||
-			eqFoldASCII(unsafeStrBytes(fieldName), "forward") || eqFoldASCII(unsafeStrBytes(fieldName), "goto")) {
-		return scalarProof{ClassOpenRedirect, "root_dispatch_redirect"}
-	}
-	return scalarProof{}
 }
 
 func committedDestination(out ragel.RegionOutput, v ragel.ViewSpec, origin projector.Origin) (projector.Destination, bool) {

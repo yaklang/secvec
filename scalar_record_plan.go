@@ -245,20 +245,3 @@ func (o tokenObservations) reinforced(data []byte) bool {
 	}
 	return privilegedClaimSpan(data, o.first, o.second)
 }
-
-// Only rule out a compact, prefixed or decomposed record when a required
-// symbol is missing on this complete wire spelling. Preserve the unmasked
-// membership semantics of the other named record consumers.
-func (v *fieldProjections) namedRecord(data []byte, sc *ragel.Scratch) assignmentInput {
-	a := v.assignments(false)
-	if sc != nil && sc.Stats.BytesTotal == len(data) {
-		m := &sc.Stats.RawByteMask
-		a.noLF = !maskHas(m, '\n')
-		compact := maskHas(m, '.') && maskHas(m, 'J') && maskLetter(m, 'e') && maskLetter(m, 'y')
-		a.noToken = !compact && !(jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m))
-		if bits, known := sc.LiteralFacts(ragel.TrackRaw); known && bits&(1<<(factRecordBase+sfTokenLead)) == 0 {
-			a.noToken = true
-		}
-	}
-	return a
-}

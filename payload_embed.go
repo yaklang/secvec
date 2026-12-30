@@ -162,13 +162,6 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 	return admitsIdentifier(raw, eng, false)
 }
 
-func hasRawOrDecFlag(sc *ragel.Scratch, hasDec bool, f ragel.FlagID) bool {
-	if sc.TrackHasFlag(ragel.TrackRaw, f) {
-		return true
-	}
-	return hasDec && sc.TrackHasFlag(ragel.TrackDecoded, f)
-}
-
 const maxEmbedChains = 64
 
 var (

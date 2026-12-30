@@ -582,46 +582,6 @@ func resolveRankDocumentScores(out ragel.RegionOutput, acts ragel.ActionFacts, r
 	return documentScores{regex: regexScore, log: logScore}
 }
 
-// isChainEnclosedInInlineDoc uses ragel.ActionFacts.ChainEnclosure/ChainRawEnclosure
-// already computed by Minirehs enclosure.go, eliminating redundant byte rescans.
-func isChainEnclosedInInlineDoc(acts ragel.ActionFacts, cid ragel.ChainID, hasDec, decodedFenced bool) bool {
-	checkEncl := func(e uint16, cell uint64) bool {
-		if ragel.Class(cell)&(textCommand|textBinary|textScheme) != 0 {
-			return false
-		}
-		if e&(ragel.EnclOpenBacktick|ragel.EnclCloseBacktick) == (ragel.EnclOpenBacktick | ragel.EnclCloseBacktick) {
-			return true
-		}
-		if e&ragel.EnclPipeRow != 0 {
-			return true
-		}
-		if e&(ragel.EnclOpenBracket|ragel.EnclCloseLink) == (ragel.EnclOpenBracket|ragel.EnclCloseLink) && e&ragel.EnclLinkUnsafe == 0 {
-			return true
-		}
-		return false
-	}
-	if !decodedFenced && acts.Chain(ragel.TrackRaw, cid).Unfenced > 0 {
-		_, last := acts.ChainEnclosure(ragel.TrackRaw, cid)
-		if checkEncl(last, acts.ChainCellClasses(ragel.TrackRaw, cid)) {
-			return true
-		}
-	}
-	if hasDec && acts.Chain(ragel.TrackDecoded, cid).Unfenced > 0 {
-		if decodedFenced {
-			_, last := acts.ChainEnclosure(ragel.TrackDecoded, cid)
-			if checkEncl(last, acts.ChainCellClasses(ragel.TrackDecoded, cid)) {
-				return true
-			}
-		} else {
-			rawE := acts.ChainRawEnclosure(ragel.TrackDecoded, cid)
-			if checkEncl(rawE, acts.ChainRawCellClasses(ragel.TrackDecoded, cid)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func outIsCleanEmail(out ragel.RegionOutput, tr ragel.TrackKind, vm *[4]uint64) bool {
 	const emailAllowed0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '-') | (1 << '.')
 	const emailAllowed1 = (uint64(1) << ('@' - 64)) | (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))

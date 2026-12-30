@@ -56,13 +56,6 @@ func codeConstructor(t ragel.SyntaxToken) bool {
 	return t.EqualFold("char") || t.EqualFold("chr") || t.EqualFold("nchar")
 }
 
-// Require a chain of scalar constructors on the left and another
-// constructor nested under at least two completed calls on the right.
-// The only expression operator inside an argument list is concatenation.
-func (a *argumentState) bindConstructedOperand(t ragel.SyntaxToken, c byte, gap bool) {
-	a.bindConstructedOperandLex(t, c, gap, nil, false, false)
-}
-
 func (a *argumentState) bindConstructedOperandLex(t ragel.SyntaxToken, c byte, gap bool, raw []byte, unedited, hasRaw bool) {
 	bits := a[argFacts] >> sqlConstructShift
 	phase, count, depth := byte(bits), byte(bits>>8), byte(bits>>16)

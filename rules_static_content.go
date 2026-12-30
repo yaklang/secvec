@@ -131,17 +131,6 @@ const (
 	quantityTail
 )
 
-// The prefix already consumed the first ASCII letter of the first name.
-func matchQuantityLabel(rem []byte) bool {
-	x := quantityLabel{state: quantityFirst, n: 1}
-	for i := 0; i < len(rem); i++ {
-		if !x.consume(rem[i]) {
-			return false
-		}
-	}
-	return x.width == 0 && (x.state == quantityText || x.state == quantityTail)
-}
-
 func (x *quantityLabel) consume(b byte) bool {
 	if len(x.want) != 0 {
 		if x.want[0] != b {

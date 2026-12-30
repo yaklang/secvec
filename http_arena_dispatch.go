@@ -25,64 +25,6 @@ const (
 	candIslandAny     = candIsland
 )
 
-func isStrictCleanStandardHeader(name string, raw []byte, rm *[4]uint64) bool {
-	if len(raw) == 0 || len(raw) > 256 || (rm[2]|rm[3]) != 0 || (rm[0]&0xffffffff) != 0 || (rm[1]>>63) != 0 {
-		return false
-	}
-	if raw[0] == ' ' || raw[len(raw)-1] == ' ' || raw[len(raw)-1] == '.' {
-		return false
-	}
-	switch name {
-	case "accept-encoding", "cache-control", "pragma", "connection", "te":
-		return isStrictCleanAcceptHeader(raw, rm)
-	case "content-type":
-		if maskHas(rm, ';') {
-			return eqFoldASCII(raw, "application/json; charset=utf-8") ||
-				eqFoldASCII(raw, "application/json;charset=utf-8") ||
-				eqFoldASCII(raw, "text/html; charset=utf-8") ||
-				eqFoldASCII(raw, "text/plain; charset=utf-8") ||
-				eqFoldASCII(raw, "application/x-www-form-urlencoded; charset=utf-8")
-		}
-		return isStrictCleanAcceptHeader(raw, rm)
-	case "host", "x-forwarded-host":
-		const hostBad0 = ^uint64(1<<'-' | 1<<'.' | 1<<':' | (uint64(0x3ff) << '0'))
-		const hostBad1 = ^uint64((uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)))
-		if (rm[0]&hostBad0)|(rm[1]&hostBad1) != 0 || raw[0] == '.' || raw[0] == ':' || raw[0] == '-' {
-			return false
-		}
-		return !(maskHas(rm, '.') && (hasToken(raw, "..") || hasTailExecExt(raw)))
-	case "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip":
-		const ipBad0 = ^uint64(1<<' ' | 1<<',' | 1<<'.' | 1<<':' | (uint64(0x3ff) << '0'))
-		const ipBad1 = ^uint64((uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64)))
-		if (rm[0]&ipBad0)|(rm[1]&ipBad1) != 0 {
-			return false
-		}
-		return !(maskHas(rm, '.') && hasToken(raw, ".."))
-	case "date", "if-modified-since", "expires", "last-modified":
-		const dateBad0 = ^uint64(1<<' ' | 1<<',' | 1<<':' | 1<<'-' | 1<<'+' | (uint64(0x3ff) << '0'))
-		const dateBad1 = ^uint64((uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)))
-		return len(raw) >= 16 && len(raw) <= 40 && (rm[0]&dateBad0)|(rm[1]&dateBad1) == 0
-	case "etag", "if-none-match":
-		if len(raw) >= 4 && len(raw) <= 96 && raw[len(raw)-1] == '"' {
-			inner := raw
-			if len(inner) >= 4 && inner[0] == 'W' && inner[1] == '/' && inner[2] == '"' {
-				inner = inner[3 : len(inner)-1]
-			} else if inner[0] == '"' {
-				inner = inner[1 : len(inner)-1]
-			} else {
-				return false
-			}
-			for _, c := range inner {
-				if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-' || c == '_') {
-					return false
-				}
-			}
-			return len(inner) >= 2
-		}
-	}
-	return false
-}
-
 // The low bits select consumers. The high half carries only read-only
 // machine facts for this visit, never the result of checking a spelling.
 // In particular a Cookie '+' override applies only to the skip proof.
