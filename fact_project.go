@@ -90,6 +90,9 @@ func (p *fieldProjection) SkipFieldActions(o ragel.FlowOutput) bool {
 	if !active || a.Status() != 0 || h.Reduced || h.Sampled || h.Width != v.Bytes {
 		return false
 	}
+	if p.observePtr != nil && p.observe == nil {
+		return projector.TextTerminal(v)
+	}
 	_, admitted := projector.ClassifyTerminal(&v.Terminal)
 	return admitted
 }

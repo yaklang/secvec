@@ -89,10 +89,7 @@ func (p *Projection) project(f *ragel.FieldFacts, role ragel.Role, view ragel.Gr
 		// The projection can establish all coordinates even when the
 		// conservative screening gate requires further processing. This
 		// proof must not suppress any independently required observation.
-		word := t.Word
-		if word.Hits != 0 && word.Whole && t.Forms&fieldplan.TextWord != 0 && v.Words == 0 && v.Classes == 0 && v.Islands == 0 {
-			word.Hits = fieldplan.RelevantHits(word.Hits, v.Bytes)
-		}
+		word := committedWord(v)
 		if k, ok := classifyWidth(n, t.Forms, word); ok && !t.StatisticsOnly && v.Status == 0 {
 			if writeScalar(&p.Vector, &t.Rollup, k, t.Forms&fieldplan.ScalarBoolean != 0, false) {
 				p.finalize()
@@ -141,4 +138,29 @@ func (p *Projection) rollup(r ragel.Rollup) {
 	}
 	p.set(DimRepeatRunRatio, Ratio(repeat))
 	p.set(DimTokenSwitchRate, Ratio(switches))
+}
+
+func committedWord(v *ragel.ViewFacts) ragel.FlowWord {
+	t := &v.Terminal
+	word := t.Word
+	if word.Hits != 0 && word.Whole && t.Forms&fieldplan.TextWord != 0 && v.Words == 0 && v.Classes == 0 && v.Islands == 0 {
+		word.Hits = fieldplan.RelevantHits(word.Hits, v.Bytes)
+	}
+	return word
+}
+
+// TextTerminal reports whether the bound text plan supplies the entire
+// scalar projection. Only whole all-letter words can discharge a prefix
+// through its compiled minimum width. Independent products still need
+// their own subscriptions.
+func TextTerminal(v *ragel.ViewFacts) bool {
+	if v == nil || v.Status != 0 || v.Transform != 0 || !v.HasTerminal {
+		return false
+	}
+	t := &v.Terminal
+	if t.StatisticsOnly || !t.Rollup.Complete || t.Rollup.Width != v.Bytes {
+		return false
+	}
+	_, ok := classifyWidth(v.Bytes, t.Forms, committedWord(v))
+	return ok
 }
