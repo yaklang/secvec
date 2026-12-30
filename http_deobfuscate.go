@@ -5,389 +5,74 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"strconv"
-	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
 )
-
-const (
-	deobfCTText = iota
-	deobfCTCharset
-	deobfCTUTF7
-	deobfCTUTF16
-	deobfCTUTF16BE
-	deobfCTGRPC
-	deobfCTProtobuf
-	deobfCTConnectProto
-	deobfCTGRPCWebText
-	deobfCTPlusJSON
-	deobfCTProto
-	deobfCTMultipart
-	deobfCTForm
-)
-
-var deobfMediaPlan = func() *ragel.MediaClassPlan {
-	const mc = ragel.MediaRuleWholeContains
-	p, err := ragel.CompileMediaClassPlan(ragel.MediaClassSpec{Rules: []ragel.MediaClassRule{
-		{Bit: deobfCTText, Text: "text/", Scope: ragel.MediaRuleWholePrefix},
-		{Bit: deobfCTCharset, Text: "charset", Scope: mc}, {Bit: deobfCTUTF7, Text: "utf-7", Scope: mc},
-		{Bit: deobfCTUTF16, Text: "utf-16", Scope: mc}, {Bit: deobfCTUTF16BE, Text: "utf-16be", Scope: mc},
-		{Bit: deobfCTGRPC, Text: "grpc", Scope: mc}, {Bit: deobfCTProtobuf, Text: "protobuf", Scope: mc},
-		{Bit: deobfCTConnectProto, Text: "connect+proto", Scope: mc}, {Bit: deobfCTGRPCWebText, Text: "grpc-web-text", Scope: mc},
-		{Bit: deobfCTPlusJSON, Text: "+json", Scope: mc}, {Bit: deobfCTProto, Text: "proto", Scope: mc},
-		{Bit: deobfCTMultipart, Text: "multipart/", Scope: mc}, {Bit: deobfCTForm, Text: "x-www-form-urlencoded", Scope: mc},
-	}})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
 
 const maxDeobfuscatedHTTPBodyBytes = 64 * 1024
 
-// normalizeBodyCharsetEvasion converts UTF-16LE/BE (with or without BOM) and RFC 2152 UTF-7
-// modified-Base64 evasion payloads into standard UTF-8. Fast-exits in O(1) on normal ASCII/UTF-8.
-func normalizeBodyCharsetEvasion(body []byte, contentType string, maxBytes int) ([]byte, bool, HTTPScanIssue) {
-	return normalizeHTTPCharset(body, contentType, maxBytes, false)
+// TranscodeHTTPText is the external encoding adapter for plans.CharsetOptions.
+// The plan owns label recognition and the output limit. This adapter sees
+// only an already resolved codec and the source and destination buffers.
+func TranscodeHTTPText(codec plans.TextCodec, dst, src []byte) (int, ragel.GrammarStatus) {
+	var enc encoding.Encoding
+	switch codec {
+	case plans.CodecGB18030:
+		enc = simplifiedchinese.GB18030
+	case plans.CodecGBK:
+		enc = simplifiedchinese.GBK
+	case plans.CodecShiftJIS:
+		enc = japanese.ShiftJIS
+	default:
+		return 0, ragel.Invalid
+	}
+	n, read, err := enc.NewDecoder().Transform(dst, src, true)
+	if err == transform.ErrShortDst {
+		return n, ragel.Overflow
+	}
+	if err != nil || read != len(src) {
+		return n, ragel.Invalid
+	}
+	return n, 0
 }
 
-func normalizeHTTPCharset(body []byte, contentType string, maxBytes int, screen bool) ([]byte, bool, HTTPScanIssue) {
-	return (*httpParamBatch)(nil).normalizeCharset(body, contentType, maxBytes, screen)
+// ProjectHTTPText maps syntax and capacity facts to the existing HTTP
+// issue bits. A malformed observation may still retain a bounded prefix.
+func ProjectHTTPText(v plans.CharsetResult) ([]byte, bool, HTTPScanIssue) {
+	var issue HTTPScanIssue
+	if v.Status&ragel.Invalid != 0 {
+		issue |= HTTPCharsetError
+	}
+	if v.Status&ragel.Overflow != 0 {
+		issue |= HTTPBodyDecodeLimit
+	}
+	return v.Body, v.Changed, issue
 }
 
 func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxBytes int, screen bool) ([]byte, bool, HTTPScanIssue) {
-	if len(body) == 0 {
-		return body, false, 0
+	opts := plans.CharsetOptions{Transcode: TranscodeHTTPText, Limit: maxBytes, Screen: screen}
+	if pb != nil {
+		opts.Reserve = pb.decodeSpace
+		opts.Spare = len(pb.arena) - pb.arenaUsed
+		opts.Offsets = pb.regions != nil && pb.regions.fold.enabled && pb.regions.fold.base > 0
 	}
-	cm := deobfMediaPlan.ClassifyString(contentType)
-	if screen && cm&((1<<deobfCTText)|(1<<deobfCTCharset)) == ((1<<deobfCTText)|(1<<deobfCTCharset)) {
-		if b, changed, issue := pb.declaredText(body, contentType, maxBytes); changed || issue != 0 {
-			return b, changed, issue
-		}
+	v := opts.Read(body, contentType)
+	if len(v.RawOffsets) != 0 {
+		pb.regions.fold.entity, pb.regions.fold.offsets = v.Body, v.RawOffsets
+		pb.regions.fold.original = v.Spelling
 	}
-	if mode := detectUTF16ModeMask(body, cm); mode != 0 {
-		if len(body) >= 2 && (body[0] == 0xff && body[1] == 0xfe || body[0] == 0xfe && body[1] == 0xff) {
-			body = body[2:]
-		}
-		n := min(len(body)/2, maxBytes)
-		// UTF-16 may need three UTF-8 bytes per input word.
-		if pb != nil && n <= (len(pb.arena)-pb.arenaUsed)/3 {
-			n = min(n*3, maxBytes)
-		}
-		out := pb.decodeSpace(n)
-		dec, issue := appendUTF16(out, body, mode == 2, maxBytes)
-		return dec, true, issue
-	}
-	hasUTF7 := cm&(1<<deobfCTUTF7) != 0
-	if hasUTF7 && bytes.IndexByte(body, '+') >= 0 || !hasUTF7 && ragel.HasShiftedPrefix(body, 4096, '+', 'A', 'C', 'H') {
-		out := pb.decodeSpace(min(len(body), maxBytes))
-		dec, changed, issue := decodeUTF7BoundedInto(body, maxBytes, screen && !hasUTF7, out)
-		if !hasUTF7 {
-			issue &^= HTTPCharsetError
-		}
-		if changed {
-			return dec, true, issue
-		}
-		return body, false, issue & HTTPCharsetError
-	}
-	if len(body) <= maxBytes {
-		trace := pb != nil && pb.regions != nil && pb.regions.fold.enabled && pb.regions.fold.base > 0
-		dec, offsets, folds, spelling := ragel.FoldMathSpelling(body, nil, nil, trace, pb.decodeSpace)
-		if folds >= 2 {
-			if trace {
-				pb.regions.fold.entity, pb.regions.fold.offsets = dec, offsets
-				pb.regions.fold.original = spelling
-			}
-			return dec, true, 0
-		}
-	}
-	return body, false, 0
+	return ProjectHTTPText(v)
 }
-
-// foldMathAlphanumericRune maps Unicode Mathematical Alphanumeric Symbols
-// (U+1D400..U+1D6A3 Latin styles and U+1D7CE..U+1D7FF digit styles) to their
-// base ASCII letter or digit.
-func foldMathAlphanumericRune(r rune) (byte, bool) {
-	if r >= 0x1D400 && r <= 0x1D6A3 {
-		off := int(r-0x1D400) % 52
-		if off < 26 {
-			return byte('A' + off), true
-		}
-		return byte('a' + off - 26), true
-	}
-	if r >= 0x1D7CE && r <= 0x1D7FF {
-		return byte('0' + int(r-0x1D7CE)%10), true
-	}
-	return 0, false
+func (pb *httpParamBatch) declaredText(body []byte, ct string, budget int) ([]byte, bool, HTTPScanIssue) {
+	o := plans.CharsetOptions{Transcode: TranscodeHTTPText, Limit: budget, Reserve: pb.decodeSpace}
+	return ProjectHTTPText(o.Declared(body, ct))
 }
-
-// hasMathAlphanumericPair fast-checks in O(1) SIMD IndexByte whether src
-// contains at least two Unicode Mathematical Alphanumeric Symbols (0xF0 0x9D ...).
-func hasMathAlphanumericPair(src []byte) bool {
-	count := 0
-	for i := 0; i+3 < len(src); {
-		rel := bytes.IndexByte(src[i:len(src)-3], 0xf0)
-		if rel < 0 {
-			return false
-		}
-		i += rel
-		if src[i+1] == 0x9d {
-			if r, w := utf8.DecodeRune(src[i : i+4]); w == 4 {
-				if _, ok := foldMathAlphanumericRune(r); ok {
-					count++
-					if count >= 2 {
-						return true
-					}
-					i += 4
-					continue
-				}
-			}
-		}
-		i++
-	}
-	return false
-}
-
-// foldMathAlphanumericSlice normalizes Unicode Mathematical Alphanumeric Symbols
-// (U+1D400..U+1D7FF) into ASCII letters/digits while optionally recording an
-// exact byte-offset back-map (offMap[foldedIdx] == rawIdx, with sentinel len(src)
-// at offMap[len(folded)]). Returns src untouched when fewer than 2 math symbols exist.
-func foldMathAlphanumericSlice(src []byte, dst []byte, offMap []int32, trackOffsets bool) ([]byte, []int32, int) {
-	if !hasMathAlphanumericPair(src) {
-		return src, nil, 0
-	}
-	if cap(dst) < len(src) {
-		dst = make([]byte, 0, len(src))
-	} else {
-		dst = dst[:0]
-	}
-	if trackOffsets {
-		if cap(offMap) < len(src)+1 {
-			offMap = make([]int32, 0, len(src)+1)
-		} else {
-			offMap = offMap[:0]
-		}
-	}
-	folds := 0
-	for i := 0; i < len(src); {
-		if src[i] == 0xf0 && i+3 < len(src) && src[i+1] == 0x9d {
-			r, w := utf8.DecodeRune(src[i : i+4])
-			if w == 4 {
-				if ascii, ok := foldMathAlphanumericRune(r); ok {
-					if trackOffsets {
-						offMap = append(offMap, int32(i))
-					}
-					dst = append(dst, ascii)
-					folds++
-					i += 4
-					continue
-				}
-			}
-		}
-		if trackOffsets {
-			offMap = append(offMap, int32(i))
-		}
-		dst = append(dst, src[i])
-		i++
-	}
-	if folds < 2 {
-		return src, nil, 0
-	}
-	if trackOffsets {
-		offMap = append(offMap, int32(len(src)))
-	}
-	return dst, offMap, folds
-}
-
-// detectUTF16Mode returns 1 for UTF-16LE, 2 for UTF-16BE, or 0 for non-UTF-16.
-func detectUTF16Mode(b []byte, contentType string) int {
-	return detectUTF16ModeMask(b, deobfMediaPlan.ClassifyString(contentType))
-}
-
-func detectUTF16ModeMask(b []byte, ctMask uint64) int {
-	if len(b) >= 2 {
-		if b[0] == 0xff && b[1] == 0xfe {
-			return 1
-		}
-		if b[0] == 0xfe && b[1] == 0xff {
-			return 2
-		}
-	}
-	if ctMask&(1<<deobfCTUTF16BE) != 0 {
-		return 2
-	}
-	if ctMask&(1<<deobfCTUTF16) != 0 {
-		return 1
-	}
-	// Fast check on first 32 bytes for BOM-less null-interleaved ASCII (IIS / Java UTF-16 WAF bypass).
-	if len(b) < 4 || b[0] != 0 && b[1] != 0 && b[2] != 0 && b[3] != 0 {
-		return 0
-	}
-	sampleLen := len(b)
-	if sampleLen > 64 {
-		sampleLen = 64
-	}
-	pairs := sampleLen / 2
-	if pairs < 3 {
-		return 0
-	}
-	evenZeroOddASCII := 0
-	oddZeroEvenASCII := 0
-	for i := 0; i < pairs; i++ {
-		e, o := b[2*i], b[2*i+1]
-		if e == 0 && ((o >= 0x20 && o <= 0x7e) || o == '\r' || o == '\n' || o == '\t') {
-			evenZeroOddASCII++
-		} else if o == 0 && ((e >= 0x20 && e <= 0x7e) || e == '\r' || e == '\n' || e == '\t') {
-			oddZeroEvenASCII++
-		}
-	}
-	if oddZeroEvenASCII*10 >= pairs*6 && evenZeroOddASCII == 0 {
-		return 1 // UTF-16LE
-	}
-	if evenZeroOddASCII*10 >= pairs*6 && oddZeroEvenASCII == 0 {
-		return 2 // UTF-16BE
-	}
-	return 0
-}
-
-// Share a single output budget across all shifted UTF-7 runs. Never cut
-// through a surrogate pair or a multibyte UTF-8 character.
-func appendUTF16(out, b []byte, bigEndian bool, maxBytes int) ([]byte, HTTPScanIssue) {
-	word := func(b []byte) uint16 {
-		if bigEndian {
-			return binary.BigEndian.Uint16(b)
-		}
-		return binary.LittleEndian.Uint16(b)
-	}
-	var issue HTTPScanIssue
-	for len(b) >= 2 {
-		r := rune(word(b))
-		b = b[2:]
-		if utf16.IsSurrogate(r) {
-			dec := utf8.RuneError
-			if len(b) >= 2 {
-				dec = utf16.DecodeRune(r, rune(word(b)))
-			}
-			if dec != utf8.RuneError {
-				b = b[2:]
-			} else {
-				issue |= HTTPCharsetError
-			}
-			r = dec
-		}
-		if utf8.RuneLen(r) > maxBytes-len(out) {
-			return out, issue | HTTPBodyDecodeLimit
-		}
-		out = utf8.AppendRune(out, r)
-	}
-	if len(b) != 0 {
-		issue |= HTTPCharsetError
-	}
-	return out, issue
-}
-
-func looksLikeUTF7Evasion(b []byte, contentType string) bool {
-	if deobfMediaPlan.ClassifyString(contentType)&(1<<deobfCTUTF7) != 0 {
-		return bytes.IndexByte(b, '+') >= 0
-	}
-	return ragel.HasShiftedPrefix(b, 4096, '+', 'A', 'C', 'H')
-}
-
-func isUTF7Base64Byte(c byte) bool {
-	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'
-}
-
-func decodeUTF7BoundedInto(b []byte, maxBytes int, implicit bool, out []byte) ([]byte, bool, HTTPScanIssue) {
-	limit := min(len(b), maxBytes*2)
-	out = out[:0]
-	changed := false
-	var issue HTTPScanIssue
-	i := 0
-	for i < limit && len(out) < maxBytes {
-		if b[i] != '+' {
-			out = append(out, b[i])
-			i++
-			continue
-		}
-		if implicit && (limit-i < 5 || b[i+1] != 'A' || b[i+2] < 'C' || b[i+2] > 'H') {
-			out = append(out, '+')
-			i++
-			continue
-		}
-		if i+1 < limit && b[i+1] == '-' {
-			out = append(out, '+')
-			i += 2
-			changed = true
-			continue
-		}
-		start, j := i+1, i+1
-		for j < limit && (!implicit || j-start <= 64) && isUTF7Base64Byte(b[j]) {
-			j++
-		}
-		if implicit && (j-start > 64 || j == limit || b[j] != '-') {
-			out = append(out, '+')
-			i++
-			continue
-		}
-		span := b[start:j]
-		var stack [96]byte
-		raw16 := stack[:]
-		if n := base64.RawStdEncoding.DecodedLen(len(span)); n > len(raw16) {
-			raw16 = make([]byte, n)
-		}
-		encoding := base64.RawStdEncoding
-		if implicit {
-			encoding = strictUTF7Encoding
-		}
-		n, err := encoding.Decode(raw16, span)
-		if err != nil || n < 2 || implicit && !implicitUTF7(raw16[:n]) {
-			issue |= HTTPCharsetError
-			out = append(out, '+')
-			i++
-			continue
-		}
-		var bad HTTPScanIssue
-		out, bad = appendUTF16(out, raw16[:n], true, maxBytes)
-		issue |= bad
-		changed = true
-		if bad&HTTPBodyDecodeLimit != 0 {
-			break
-		}
-		if j < limit && b[j] == '-' {
-			j++
-		}
-		i = j
-	}
-	if i < len(b) {
-		issue |= HTTPBodyDecodeLimit
-	}
-	return out, changed, issue
-}
-
-var strictUTF7Encoding = base64.RawStdEncoding.Strict()
-
-// Without an explicit charset, a plus in a Base64 string or an ordinary
-// form is not a shift. Require a terminated, canonical encoding of a
-// structural character. Leave unrelated spans in the same body intact.
-func implicitUTF7(tmp []byte) bool {
-	n := len(tmp)
-	// A heuristic must never introduce JSON string delimiters, escapes
-	// or form separators ahead of framing. Explicit UTF-7 is handled
-	// separately and may of course contain them.
-	if n < 2 || n%2 != 0 || tmp[0] != 0 || strings.IndexByte("<>'$()|", tmp[1]) < 0 {
-		return false
-	}
-	for i := 2; i < n; i += 2 {
-		if tmp[i] == 0 && (tmp[i+1] < ' ' || strings.IndexByte("\"\\&=,{}[]", tmp[i+1]) >= 0) {
-			return false
-		}
-	}
-	return true
-}
-
-// ==================== Hardened Multipart/Form-Data Dissector ====================
 
 func (pb *httpParamBatch) isPureBinaryMediaWithoutPolyglot(partBody []byte) bool {
 	if len(partBody) < 8 {
@@ -420,17 +105,13 @@ func (pb *httpParamBatch) hasPolyglotScriptMarker(b []byte) bool {
 
 // ==================== gRPC-Web / Connect / Protobuf Frame Dissector ====================
 
-func isGRPCOrProtobufContentType(ct string) bool {
-	return deobfMediaPlan.ClassifyString(ct)&((1<<deobfCTGRPC)|(1<<deobfCTProtobuf)|(1<<deobfCTConnectProto)) != 0
-}
-
 func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (int, bool) {
 	if len(body) < 5 {
 		return 0, false
 	}
-	cm := deobfMediaPlan.ClassifyString(contentType)
+	cm := plans.CharsetMedia().ClassifyString(contentType)
 	raw := body
-	if cm&(1<<deobfCTGRPCWebText) != 0 {
+	if cm&(1<<plans.CharsetGRPCWebText) != 0 {
 		cleanB64 := bytes.TrimSpace(raw)
 		if len(cleanB64) > maxDeobfuscatedHTTPBodyBytes {
 			cleanB64 = cleanB64[:maxDeobfuscatedHTTPBodyBytes]
@@ -476,7 +157,7 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 			continue
 		}
 		fTrim := trimASCIISpaceBytes(frame)
-		if len(fTrim) > 0 && (fTrim[0] == '{' || fTrim[0] == '[' || cm&(1<<deobfCTPlusJSON) != 0) {
+		if len(fTrim) > 0 && (fTrim[0] == '{' || fTrim[0] == '[' || cm&(1<<plans.CharsetPlusJSON) != 0) {
 			c, _ := scanJSONLeaves2x(fTrim, nil, "", pb, sketch, limit-added, jsonSingle)
 			added += c
 			continue
@@ -485,7 +166,7 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 	}
 
 	// Raw unframed application/x-protobuf body without 5-byte gRPC prefix.
-	if frames == 0 && cm&(1<<deobfCTProto) != 0 {
+	if frames == 0 && cm&(1<<plans.CharsetProto) != 0 {
 		c := extractProtobufStrings2x(raw, 0, pb, limit)
 		return c, c > 0
 	}

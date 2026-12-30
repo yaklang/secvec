@@ -2,21 +2,20 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/vecplan"
 )
 
-type bindingRole uint8
+type bindingRole vecplan.Binding
 
 const (
-	bindingReady bindingRole = 1 << iota
-	bindingBean
-	bindingPrototype
-	bindingJava
-	bindingDollar
-	bindingFileLead
-	bindingType = bindingJava | bindingDollar
+	bindingReady     = bindingRole(vecplan.BindingReady)
+	bindingBean      = bindingRole(vecplan.BindingBean)
+	bindingPrototype = bindingRole(vecplan.BindingPrototype)
+	bindingJava      = bindingRole(vecplan.BindingJava)
+	bindingDollar    = bindingRole(vecplan.BindingDollar)
+	bindingFileLead  = bindingRole(vecplan.BindingFileLead)
+	bindingType      = bindingRole(vecplan.BindingType)
 )
 
 // httpKeyFacts is independent of the field value. A nonzero binding
@@ -79,52 +78,9 @@ func (m *httpFieldMeta) admitKey(name string) {
 
 func (k bindingRole) affectsValue() bool { return k&(bindingType|bindingPrototype) != 0 }
 
-// Below nine bytes only the four-byte file lead and the case-sensitive
-// type/class endings can affect the binding. Name forms are independent.
-func shortBinding(key string) (bindingRole, bool) {
-	n := len(key)
-	if n >= 9 {
-		return 0, false
-	}
-	if n == 4 && key[0]|32 == 'f' {
-		return bindingReady | bindingFileLead, true
-	}
-	if n >= 5 && (key[n-2:] == "pe" || key[n-2:] == "ss") {
-		return 0, false
-	}
-	return bindingReady, true
-}
-
-func bindingOf(key string) bindingRole {
-	if role, ok := shortBinding(key); ok {
-		return role
-	}
-	_, c := fieldplan.BindingKeys().WordClasses(key)
-	return bindingClass(len(key), c)
-}
-
+func bindingOf(key string) bindingRole { return bindingRole(vecplan.FieldBinding(key)) }
 func bindingClass(n int, c ragel.Class) bindingRole {
-	v := bindingReady
-	if n == 4 && c&fieldplan.KeyFileLead != 0 {
-		v |= bindingFileLead
-	}
-	if c&fieldplan.KeyJava != 0 {
-		v |= bindingJava
-	}
-	if c&fieldplan.KeyDollar != 0 {
-		v |= bindingDollar
-	}
-	switch {
-	case n >= 14 && c&fieldplan.KeyBracket != 0 || c&(fieldplan.KeyClass|fieldplan.KeyLeadingDot) == fieldplan.KeyClass:
-		v |= bindingBean | bindingPrototype
-	case c&fieldplan.KeyUnderscore != 0:
-		if n == 9 || c&fieldplan.KeySeparator != 0 {
-			v |= bindingPrototype
-		}
-	case n >= len("constructorprototype") && c&(fieldplan.KeyCtor|fieldplan.KeyProto) == fieldplan.KeyCtor|fieldplan.KeyProto:
-		v |= bindingPrototype
-	}
-	return v
+	return bindingRole(vecplan.ProjectName(n, c, 0).Binding)
 }
 
 func (m *httpFieldMeta) binding(name string) bindingRole {

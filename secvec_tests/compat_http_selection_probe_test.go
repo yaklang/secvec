@@ -103,3 +103,65 @@ func BenchmarkHTTPSelectionProbe(b *testing.B) {
 		})
 	}
 }
+
+func TestHTTPSelectionProbeIsolation(t *testing.T) {
+	d, err := secvec.DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cfg, w := screenWorker(t)
+	var ref secvec.HTTPRegionWorkspace
+	defer ref.Close()
+	raw := []byte("GET /?z=12&x=37&y=1234567&n=23 HTTP/1.1\r\nCookie: a=77; b=3\r\n\r\n")
+	cfg.Ranker = nil
+	a, err := d.DetectInto(raw, cfg, nil, &ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A cap of one in the probe must not turn the request into a review.
+	var observed int
+	for _, order := range []secvec.HTTPSelectionOrder{secvec.HTTPSelectionLength, secvec.HTTPSelectionWindow} {
+		seen := false
+		err = w.SetSelectionProbe(&secvec.HTTPSelectionProbe{Order: order, Selection: ragel.RegionSelection{MaxK: 1}, Visit: func(x secvec.HTTPSelectionSample) {
+			if len(x.Fields) != 1 || x.Fields[0].Index != 2 || !x.SelectionCapped || x.Deselected != 5 || x.Fields[0].Name != "" {
+				t.Fatal("alternative value selection", x.Deselected, x.SelectionCapped, len(x.Fields))
+			}
+			seen = true
+			if order == secvec.HTTPSelectionWindow {
+				observed++
+			}
+			x.Fields[0].Vector[secvec.DimHTTPParamRisk] = 1
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := d.DetectInto(raw, cfg, nil, w)
+		if err != nil || !seen || !reflect.DeepEqual(a, b) {
+			t.Fatal("alternate selection changed the detector", err)
+		}
+	}
+	cfg.DisableWindows = true
+	if _, err = d.DetectInto(raw, cfg, nil, w); err == nil {
+		t.Fatal("window policy without syntax windows")
+	}
+	// The last window observer must continue to deliver its result after
+	// each rejected update. Exercise it, including its original closure.
+	cfg.DisableWindows = false
+
+	for _, o := range []secvec.HTTPSelectionProbe{
+		{Selection: cfg.Selection},
+		{Order: 77, Selection: cfg.Selection, Visit: func(secvec.HTTPSelectionSample) {}},
+		{Visit: func(secvec.HTTPSelectionSample) {}},
+		{Selection: ragel.RegionSelection{MaxK: 257}, Visit: func(secvec.HTTPSelectionSample) {}},
+		{Selection: ragel.RegionSelection{MinK: 2, MaxK: 1}, Visit: func(secvec.HTTPSelectionSample) {}},
+	} {
+		if w.SetSelectionProbe(&o) == nil {
+			t.Fatal("invalid options accepted")
+		}
+		before := observed
+		got, err := d.DetectInto(raw, cfg, nil, w)
+		if err != nil || observed != before+1 || !reflect.DeepEqual(got, a) {
+			t.Fatal("invalid update changed live state", err)
+		}
+	}
+}

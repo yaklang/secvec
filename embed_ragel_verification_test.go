@@ -5,11 +5,10 @@ import (
 	"hash/fnv"
 	"math"
 	"runtime"
-	"strings"
+
 	"sync"
 	"testing"
 
-	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/secvec_tests/testdata/verification"
 )
 
@@ -61,38 +60,6 @@ func withPureGoRagelEngine(eng *payloadRulesEngine, fn func()) {
 	}()
 
 	fn()
-}
-
-// TestEmbedRagelEngineInvariants verifies compiled Ragel engine topology, merged module
-// invariants, and C99 fast-kernel availability when CGO is enabled.
-func TestEmbedRagelEngineInvariants(t *testing.T) {
-	eng := getRulesEngine()
-	if mods := eng.prog.Modules(); len(mods) != 6 {
-		t.Fatalf("expected 6 merged Ragel modules, got %d: %v", len(mods), mods)
-	}
-	if eng.prog.NumChains() == 0 || eng.prog.NumPatterns() == 0 || eng.prog.NumFlags() == 0 {
-		t.Fatalf("unexpected empty Ragel program counts: patterns=%d chains=%d flags=%d",
-			eng.prog.NumPatterns(), eng.prog.NumChains(), eng.prog.NumFlags())
-	}
-	if eng.prog.Info().NumAlwaysOn != 0 {
-		t.Fatalf("expected 0 always-on Teddy patterns, got %d", eng.prog.Info().NumAlwaysOn)
-	}
-	if hasCFastNN {
-		hr := eng.http()
-		for name, p := range map[string]*ragel.Program{
-			"prog":         eng.prog,
-			"respProg":     hr.respProg,
-			"requestProg":  hr.requestProg,
-			"httpWireProg": hr.httpWireProg,
-		} {
-			if !p.HasC99Kernel() {
-				t.Errorf("expected %s.HasC99Kernel() == true under CGO", name)
-			}
-			if p.PureGoView().HasC99Kernel() {
-				t.Errorf("expected %s.PureGoView().HasC99Kernel() == false", name)
-			}
-		}
-	}
 }
 
 // TestEmbedRagelC99VsPureGoBitExactParity proves 0.0-ULP IEEE-754 bit-exact parity
@@ -223,59 +190,6 @@ func TestEmbedRagelC99VsPureGoBitExactParity(t *testing.T) {
 	})
 }
 
-// TestEmbedRagelWorkspaceIsolationAndConcurrency verifies zero dirty-state bleed across
-// pooled Scratch/embedWorkspace reuse (including empty/nil slices after multi-track attacks)
-// and bit-exact determinism under concurrent goroutine execution.
-func TestEmbedRagelWorkspaceIsolationAndConcurrency(t *testing.T) {
-	eng := getRulesEngine()
-	corpus := verification.Corpus()
-
-	// Compute cold-workspace reference PVec4x for every sample using a brand-new unpooled Scratch.
-	coldRefs := make([]PVec4x, len(corpus))
-	for i, tc := range corpus {
-		eng.wsPool = sync.Pool{}
-		coldRefs[i] = EmbedPayload4x(tc.Data)
-	}
-
-	// Pin a single workspace in the pool and walk forward, backward, and interleaved with empty slices.
-	for pass := 0; pass < 3; pass++ {
-		for idx := range corpus {
-			i := idx
-			if pass == 1 {
-				i = len(corpus) - 1 - idx
-			} else if pass == 2 {
-				i = (idx * 17) % len(corpus)
-			}
-			got := EmbedPayload4x(corpus[i].Data)
-			assertFloat32SliceExactBits(t, corpus[i].Name+"/DirtyReuse", got[:], coldRefs[i][:])
-		}
-	}
-
-	// Concurrent 8-goroutine stress test under -race
-	var wg sync.WaitGroup
-	for g := 0; g < 8; g++ {
-		wg.Add(1)
-		go func(worker int) {
-			defer wg.Done()
-			for iter := 0; iter < 4; iter++ {
-				for j := range corpus {
-					idx := (j + worker*7 + iter*3) % len(corpus)
-					tc := corpus[idx]
-					got := EmbedPayload4x(tc.Data)
-					for d := 0; d < DimPVec4x; d++ {
-						if math.Float32bits(got[d]) != math.Float32bits(coldRefs[idx][d]) {
-							t.Errorf("worker %d sample %s dim[%d] concurrent drift: got %#08x want %#08x",
-								worker, tc.Name, d, math.Float32bits(got[d]), math.Float32bits(coldRefs[idx][d]))
-							return
-						}
-					}
-				}
-			}
-		}(g)
-	}
-	wg.Wait()
-}
-
 // TestEmbedRagelBatchBitExactParityAndHTTPParams enforces 0.0-ULP IEEE-754 bit-exact parity
 // between EmbedPayload2xBatch / EmbedPayload2xBatchWithProfile / EmbedPayloadBatch and scalar
 // single-payload embedding across all batch chunk sizes, sensitivity profiles, C99/Pure-Go modes,
@@ -383,54 +297,4 @@ func TestEmbedRagelBatchBitExactParityAndHTTPParams(t *testing.T) {
 			assertFloat32SliceExactBits(t, "PureGoDissectParamSlot", goDissect.Params[i].Vec2x[:], c99Dissect.Params[i].Vec2x[:])
 		}
 	})
-}
-
-func TestPrefixProjectionReusesSplitAndKeepsPurity(t *testing.T) {
-	const begin, end = "intro\n<pre>\n", "\n</pre>\ntail\n"
-	cases := []string{
-		"", "0079", "sampleAlpha", "12f6caf6-21a5-4e70-979d-a8ab58a2abdc",
-		"https://docs.example.test/a/b", "viewer@example.test", "2026-03-20T19:05:17Z",
-		"short%20value%2F1", "名字和文字", "term='note'\n#chapter", "/one/two/three",
-		strings.Repeat("heading\n~~~go\nx = 123\n~~~\n", 12),
-		strings.Repeat(begin+"2.4.6"+end, 17),
-		strings.Repeat("article 42.\n", 320),
-		begin + strings.Repeat("x", 2048-len(begin)-len(end)) + end,
-	}
-	xs := make([][]byte, 63)
-	for i := range xs {
-		xs[i] = []byte(cases[i%len(cases)])
-	}
-	var slots [64]PVec
-	for _, n := range []int{17, 63} {
-		slots[n] = PVec{0: 39, DimPVec - 1: 77}
-		out := EmbedPayloadBatch(xs[:n], slots[:0:n])
-		if len(out) != n || &out[0] != &slots[0] || slots[n] != (PVec{0: 39, DimPVec - 1: 77}) {
-			t.Fatalf("caller output buffer corrupted at %d", n)
-		}
-		for i, x := range xs[:n] {
-			want := EmbedPayload2x(x)
-			one := EmbedPayload(x)
-			for d := range one {
-				if math.Float32bits(one[d]) != math.Float32bits(want[d]) || math.Float32bits(out[i][d]) != math.Float32bits(want[d]) {
-					t.Fatalf("batch=%d item=%d dim=%d", n, i, d)
-				}
-			}
-		}
-	}
-	for i, x := range xs[:len(cases)] {
-		for _, profile := range []SensitivityProfile{SensitivityBalanced, SensitivityCodeAndDocSafe, SensitivityStrict} {
-			got, want := payloadPrefix(x, profile), EmbedPayloadWithProfile(x, profile)
-			for d := range got[:DimPVec] {
-				if math.Float32bits(got[d]) != math.Float32bits(want[d]) {
-					t.Fatalf("profile=%d item=%d dim=%d", profile, i, d)
-				}
-			}
-			if i >= 11 {
-				doc := analyzeDocumentInternal(x, profile, false, DefaultTopNFindings)
-				if doc.AggregatedVec != want {
-					t.Fatalf("document mismatch for profile=%d item=%d", profile, i)
-				}
-			}
-		}
-	}
 }

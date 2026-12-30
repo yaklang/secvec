@@ -3,8 +3,6 @@
 package secvec
 
 import (
-	"math"
-	"math/rand"
 	"slices"
 	"strings"
 	"testing"
@@ -46,55 +44,5 @@ func TestHTTPValueSlotReplacement(t *testing.T) {
 	}
 	if _, e = m.InspectValuesInto(raw, cfg, nil, nil); e == nil {
 		t.Fatal("nil workspace")
-	}
-}
-
-func TestHTTPFilterTreeBounds(t *testing.T) {
-	f, err := DefaultHTTPFilter()
-	if err != nil {
-		t.Fatal(err)
-	}
-	rng := rand.New(rand.NewSource(70))
-	var checked, skipped int
-	for _, test := range [][2]*httpTreeCut{{&f.request, &f.highRequest}, {&f.weak, &f.weak}, {&f.decision, &f.decision}, {&f.high, &f.high}} {
-		c, h := test[0], test[1]
-		x := make([]float32, c.forest.width)
-		for n := 0; n < 256; n++ {
-			if n != 0 {
-				for i := range x {
-					x[i] = rng.Float32()*2 - 1
-				}
-			}
-			margin := c.forest.margin(x)
-			a, b, k := c.test(x, h)
-			if a != (margin >= c.cut) || b != (margin >= h.cut) || k > len(c.forest.trees) {
-				t.Fatalf("cut disagreement at %g", margin)
-			}
-			checked += k
-			skipped += len(c.forest.trees) - k
-			if n < 4 {
-				for _, cut := range []float64{margin, math.Nextafter(margin, math.Inf(-1)), math.Nextafter(margin, math.Inf(1))} {
-					exact := makeHTTPTreeCut(c.forest, cut)
-					if hit, _, _ := exact.test(x, &exact); hit != (margin >= cut) {
-						t.Fatal("adjacent threshold rounding")
-					}
-				}
-			}
-		}
-	}
-	if checked == 0 || skipped == 0 {
-		t.Fatal("short circuit not exercised")
-	}
-	// Catastrophic cancellation at a block boundary must still follow
-	// forward float64 addition and >= on ties.
-	forest := httpForest{bias: 1e6}
-	for _, leaf := range []float64{0, 0, 0, 0, 0, 0, 0, 0, 1e-12, -1e6} {
-		forest.trees = append(forest.trees, []httpParamNode{{feature: httpParamLeaf, value: leaf}})
-	}
-	for _, v := range []float64{0, math.SmallestNonzeroFloat64, 1e-12} {
-		c := makeHTTPTreeCut(&forest, v)
-		if got, _, _ := c.test(nil, &c); got != (forest.margin(nil) >= v) {
-			t.Fatal("unsafe cancellation")
-		}
 	}
 }

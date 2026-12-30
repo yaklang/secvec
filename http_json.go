@@ -2,17 +2,16 @@ package secvec
 
 import (
 	"strings"
-	"unicode"
 
-	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/vecplan"
 )
 
 // Preserve the original dissection limit outside the screening API.
 // A screen only grows the fixed-size stack on the first excess level.
 const (
-	inlineJSONDepth = 32
+	inlineJSONDepth = plans.InlineJSONDepth
 	screenJSONDepth = 128
 )
 
@@ -219,110 +218,13 @@ func policyListPrefix(b []byte, start int) (int, bool) {
 	return len(b), false
 }
 
-// readString keeps the original escaped bytes for the inline decoder.
-// A bad escape is reported without discarding later, independent fields.
-func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy bool) ([]byte, int) {
-	return g.readStringPlan(b, i, entry, policy, false)
-}
-
-// String framing, spelling and raw flags share the same Minirehs
-// transitions. The two declarations differ only in the name projection.
-func compileJSONText(names *ragel.NamePlan) *ragel.JSONStringPlan {
-	spec := ragel.JSONStringSpec{
-		Names:              names,
-		BeforeEscapedQuote: "..",
-		MatchUnit:          func(v uint16) bool { return byte(v) >= 0x80 && unicode.IsLetter(rune(v)) },
-	}
-	if names != nil {
-		spec.Spelling = &ragel.JSONSpellingSpec{ChangedOnly: true,
-			Exact: []string{"@type", "$type", "__proto__"},
-			Map: func(u uint16) ragel.JSONMapping {
-				b, c := morpheme.ComparisonSymbol(rune(u))
-				var alternate byte
-				if u < 128 || u >= 256 && isCastPrintableASCII(byte(u)) {
-					alternate = byte(u)
-				}
-				return ragel.JSONMapping{Byte: b, Tags: byte(c), Alternate: alternate}
-			},
-		}
-	}
-	for i, f := range segmentByte {
-		spec.RawTags[i] = uint16(f)
-	}
-	p, err := ragel.CompileJSONStrings(spec)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
 var (
-	jsonText       = compileJSONText(nil)
-	jsonMemberText = compileJSONText(vecplan.JSONNames())
+	jsonText       = plans.JSONValues()
+	jsonMemberText = plans.JSONKeys()
+	jsonScalars    = plans.JSONNumbers()
 )
 
-// Keep the projected content local until a colon commits the member
-// role. Only a retained decoded key needs storage in the message arena.
-type jsonKeyProjection struct {
-	projected bool
-	facts     ragel.JSONString
-	spelling  ragel.JSONSpelling
-	data      [256]byte
-}
-
-func jsonASCIIEnd(b []byte, i int) int { return i + ragel.JSONASCIIEnd(b[i:]) }
-
-func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, policy, boundariesOnly bool) ([]byte, int) {
-	return g.readProjectedString(b, i, entry, policy, boundariesOnly, nil)
-}
-
-func (g *jsonGrammar) readProjectedString(b []byte, i int, entry *httpFieldMeta, policy, boundariesOnly bool, key *jsonKeyProjection) ([]byte, int) {
-	start := i + 1
-	i = g.stringPrefix(b, start, entry, policy)
-	var local ragel.JSONString
-	f := &local
-	var dst []byte
-	if key != nil && i == start && g.state.WantsKey() {
-		f = &key.facts
-		jsonMemberText.ReadInto(b[i:], key.data[:], f, &key.spelling)
-		key.projected = f.Closed && f.Status&ragel.Invalid == 0 && (!f.Escaped || f.Status&ragel.Overflow == 0)
-	} else {
-		if i == start && !g.state.WantsKey() {
-			dst = g.escapedScalar.data[:]
-		}
-		if boundariesOnly {
-			jsonText.BoundariesInto(b[i:], dst, f)
-		} else {
-			jsonText.ReadInto(b[i:], dst, f, nil)
-		}
-	}
-	if f.Bytes <= len(dst) {
-		dst = dst[:f.Bytes]
-	}
-	g.projectString(*f, i == start, boundariesOnly, dst)
-	if g.state.WantsKey() {
-		g.escapedScalar.n = -1
-	}
-	g.bad = g.bad || f.Status&ragel.Invalid != 0
-	end := i + f.End
-	if !f.Closed {
-		return b[start:end], end
-	}
-	return b[start:end], end + 1
-}
-
 func jsonDigit(c byte) bool { return '0' <= c && c <= '9' }
-
-// One compiled projection serves wire fields and embedded records. An
-// exhausted decimal cannot prove an exact relation. Its complete source
-// spelling and valid JSON structure remain available to the caller.
-var jsonScalars = func() *ragel.JSONScalarPlan {
-	p, err := ragel.CompileJSONScalars(ragel.JSONScalarSpec{FractionDigits: morpheme.MaxFractionDigits, Exponent: morpheme.MaxDecimalExponent})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
 
 func (g *jsonGrammar) readScalar(b []byte, i int) int {
 	g.value('v')
@@ -366,12 +268,12 @@ func looksLikeJSONContainer(b []byte) bool {
 	}
 }
 
-type jsonFormat uint8
+type jsonFormat = plans.JSONFormat
 
 const (
-	jsonSingle jsonFormat = iota
-	jsonLines
-	jsonInText
+	jsonSingle            = plans.JSONSingle
+	jsonLines             = plans.JSONLines
+	jsonInText jsonFormat = iota
 	jsonContainers
 
 	// Applied only at dispatch of a declared outer JSON container.
@@ -396,31 +298,13 @@ func (f HTTPFramingOptions) containerFormat(plain bool) jsonFormat {
 	return mode
 }
 
-func jsonMedia(media string) (bool, jsonFormat) {
-	media, _, _ = strings.Cut(media, ";")
-	media = strings.TrimSpace(media)
-	switch media {
-	case "application/x-ndjson", "application/ndjson", "application/x-json-stream":
-		return true, jsonLines
-	case "application/json", "text/json", "application/csp-report":
-		return true, jsonSingle
-	}
-	return strings.HasSuffix(media, "+json"), jsonSingle
-}
-
-func plainJSONMedia(media string) bool {
-	media, _, _ = strings.Cut(media, ";")
-	media = strings.TrimSpace(media)
-	return media == "application/json" || media == "text/json"
-}
-
 // A container starts with '{' or '['. Check the leading sextet before
 // reserving space. Decode at most once and leave the full original body
 // for normal inspection if a quantum is invalid. The strict decoder
 // checks tail bits but skips CR/LF. The exact decoded length for this
 // many quanta rules out those skipped bytes and keeps offsets invertible.
 func (pb *httpParamBatch) decodeBase64JSON(raw []byte, media string) []byte {
-	return pb.decodeJSONEnvelope(raw, plainJSONMedia(media))
+	return pb.decodeJSONEnvelope(raw, plans.DeclaredMedia(media).Has(plans.CTPlainJSON))
 }
 
 func (pb *httpParamBatch) decodeJSONEnvelope(raw []byte, plain bool) []byte {
@@ -450,23 +334,13 @@ func (pb *httpParamBatch) decodeJSONEnvelope(raw []byte, plain bool) []byte {
 // sibling, an unrelated URL, and repeated keys cannot neutralize a
 // class name. Keep both the raw name and value in the candidate set.
 const (
-	jsonTypeKey uint8 = 1 << iota
-	jsonContextKey
-	jsonKeyRepeated
+	jsonTypeKey     = vecplan.JSONTypeKey
+	jsonContextKey  = vecplan.JSONContextKey
+	jsonKeyRepeated = vecplan.JSONKeyRepeated
 )
 
-func jsonMetadataKey(k []byte) uint8 {
-	switch string(k) {
-	case "@type":
-		return jsonTypeKey
-	case "@context":
-		return jsonContextKey
-	}
-	return 0
-}
-
 func (s *jsonScope) metadataKey(k []byte) {
-	mask := jsonMetadataKey(k)
+	mask := uint8(vecplan.JSONMetadataKeys().Classify(k))
 	if s.linkedKeys&mask != 0 {
 		s.linkedKeys |= jsonKeyRepeated
 	}
@@ -476,58 +350,12 @@ func (s *jsonScope) metadataKey(k []byte) {
 // Recognize only the root of a dotted HTTP(S) origin in an explicit
 // @context string. This is syntax evidence for the type name only. Never
 // fetch or trust the remote vocabulary. The URL is scanned independently.
-func simpleJSONContext(v []byte) bool {
-	if len(v) < 10 || len(v) > 262 {
-		return false
-	}
-	switch {
-	case string(v[:8]) == "https://":
-		v = v[8:]
-	case string(v[:7]) == "http://":
-		v = v[7:]
-	default:
-		return false
-	}
-	if v[len(v)-1] == '/' {
-		v = v[:len(v)-1]
-	}
-	return simpleDNSName(v)
-}
-
-func simpleDNSName(v []byte) bool {
-	if len(v) > 253 {
-		return false
-	}
-	part, dots := 0, 0
-	letters := true
-	for i, c := range v {
-		if c == '.' {
-			if part == 0 || v[i-1] == '-' {
-				return false
-			}
-			part = 0
-			dots++
-			letters = true
-			continue
-		}
-		if !isASCIIAlphaByte(c) {
-			if !jsonDigit(c) && (c != '-' || part == 0) {
-				return false
-			}
-			letters = false
-		}
-		part++
-		if part > 63 {
-			return false
-		}
-	}
-	return dots > 0 && letters && part >= 2
-}
+func simpleDNSName(v []byte) bool { return vecplan.SimpleDomain(v) }
 
 func (s *jsonScope) metadataValue(b *httpParamBatch, k, v []byte) {
 	switch string(k) {
 	case "@context":
-		s.schema = simpleJSONContext(v)
+		s.schema = vecplan.JSONContext(v)
 	case "@type":
 		n := len(b.slots)
 		if n > 0 && b.slots[n-1].name == "@type" && b.views.fields[n-1].component == httpNameOnly && b.views.fields[n-1].scope == s.offset+1 {
@@ -572,135 +400,7 @@ func (b *httpParamBatch) localTypeLabel(index int, m *httpFieldMeta) bool {
 		next.depth != m.depth || next.conflict || next.truncated || next.broken || field.name != "@type" {
 		return false
 	}
-	return simpleJSONType(field.value)
-}
-
-var quotedJSONBody = func() *ragel.JSONContainerPlan {
-	p, err := ragel.CompileJSONContainer(ragel.JSONContainerSpec{
-		Records: ragel.JSONQuotedRecord, Scalars: jsonScalars,
-		Limits: ragel.GrammarLimits{Depth: inlineJSONDepth, Events: 64 << 20},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
-func quotedRecordStart(b []byte) bool {
-	if len(b) != 0 && b[0] == '[' {
-		b = b[1:]
-	}
-	return len(b) >= 3 && string(b[:3]) == `{\"`
-}
-
-// A nested record owns only a validated prefix of the outer string.
-// The shared reader supplies raw token coordinates, order and depth.
-// Keep only scoped application labels here. A failure returns the
-// first unclaimed byte to the outer decoder, never the field start.
-func (outer *jsonGrammar) readQuotedRecord(b []byte, start int) (int, uint8) {
-	if !quotedRecordStart(b[start:]) {
-		return start, 0
-	}
-	var reader ragel.JSONContainerReader
-	_ = reader.Reset(quotedJSONBody, start)
-	var event ragel.JSONEvent
-	var scopes [inlineJSONDepth]struct{ keys, pending byte }
-	var n, unresolved, key byte
-	i := start
-	for {
-		used, ok, _ := reader.Next(b[i:], true, &event)
-		i += used
-		if !ok {
-			return i, 0
-		}
-		if event.Kind == ragel.JSONFragment {
-			return event.Start, 0
-		}
-		if event.Status&ragel.Invalid != 0 {
-			if event.Kind == ragel.JSONKey || event.Kind == ragel.JSONStringValue {
-				if text := reader.Text(); !text.Closed || text.Status&ragel.Invalid != 0 {
-					return reader.QuotedPrefixEnd(), 0
-				}
-			}
-			switch event.Kind {
-			case ragel.JSONClose:
-				// A matching delimiter is consumed even when the
-				// preceding member was incomplete.
-				if key != 0 || event.Depth == 0 || event.Array != (event.First == ']') {
-					return event.Start, 0
-				}
-			case ragel.JSONScalarValue:
-				if reader.Scalar().Kind != ragel.JSONNumber {
-					return event.Start, 0
-				}
-			}
-			return i, 0
-		}
-		switch event.Kind {
-		case ragel.JSONColon:
-			outer.quotedRecord = true
-		case ragel.JSONOpen:
-			if event.Depth >= len(scopes) || key != 0 {
-				return event.Start, 0
-			}
-			scope := &scopes[event.Depth]
-			scope.keys, scope.pending = 0, unresolved
-		case ragel.JSONClose:
-			if key != 0 || event.Depth == 0 {
-				return event.Start, 0
-			}
-			scope := scopes[event.Depth-1]
-			if scope.keys&jsonContextKey != 0 {
-				unresolved = scope.pending
-			}
-			if event.Depth == 1 {
-				if i == len(b) || b[i] != '"' || unresolved != 0 {
-					return i, 0
-				}
-				return i, n
-			}
-		case ragel.JSONKey:
-			text := reader.Text()
-			key = jsonMetadataKey(b[text.Start:text.End])
-			scope := &scopes[event.Depth-1]
-			if scope.keys&key != 0 {
-				return i, 0
-			}
-			scope.keys |= key
-		case ragel.JSONStringValue:
-			text := reader.Text()
-			token := b[text.Start:text.End]
-			switch key {
-			case jsonContextKey:
-				if !simpleJSONContext(token) {
-					return i, 0
-				}
-			case jsonTypeKey:
-				if n == 255 || !simpleJSONType(string(token)) {
-					return i, 0
-				}
-				n++
-				unresolved++
-			}
-			key = 0
-		case ragel.JSONScalarValue:
-			if key != 0 {
-				return event.Start, 0
-			}
-		}
-	}
-}
-
-func simpleJSONType(name string) bool {
-	if len(name) < 2 || len(name) > 63 || !isASCIIAlphaByte(name[0]) {
-		return false
-	}
-	for i := 1; i < len(name); i++ {
-		if b := name[i]; !isASCIIAlphaByte(b) && !jsonDigit(b) && b != '_' && b != '-' {
-			return false
-		}
-	}
-	return name != "true" && name != "false" && name != "null"
+	return vecplan.JSONType(field.value)
 }
 
 // scalarMemberNames tracks only reserved names with a directly assigned
@@ -739,7 +439,7 @@ func (p *scalarMemberNames) key(k []byte, escaped bool, index int) {
 
 func (p *scalarMemberNames) value(k, v []byte, index int) {
 	bit := scalarMemberBit(k)
-	if bit != 0 && p.seen&bit != 0 && p.slots[bit-1]+1 == index && simpleJSONType(string(v)) {
+	if bit != 0 && p.seen&bit != 0 && p.slots[bit-1]+1 == index && vecplan.JSONType(string(v)) {
 		p.label |= bit
 	}
 }

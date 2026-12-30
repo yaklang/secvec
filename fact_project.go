@@ -14,23 +14,26 @@ type fieldOrigin struct {
 	view       ragel.GrammarView
 }
 
-// projectedField is the only value crossing from the feature projection
-// into the scoring stage. It may be retained after the transport advances.
-type projectedField struct {
-	origin  fieldOrigin
-	vector  PVec2x
-	partial bool
+// ProjectedField is a detached model input. Partial vectors may lack
+// coordinates and cannot be passed to a complete-vector model.
+type ProjectedField struct {
+	Origin  FieldWitness
+	Vector  PVec2x
+	Partial bool
 }
 
-type fieldOutput interface{ acceptField(projectedField) }
+// ProjectionSink receives detached vectors as the plan commits fields.
+type ProjectionSink interface{ AcceptProjection(ProjectedField) }
 
-type projectionCoverage struct {
+// ProjectionProgress records coverage for a sequence of detached inputs.
+// Streaming callers should use FieldSession.Coverage for transport status.
+type ProjectionProgress struct {
 	fields, views, projected, shared, unavailable, partial int
 	// Pending transport does not commit a complete semantic decision.
 	status ragel.GrammarStatus
 }
 
-func (p projectionCoverage) incomplete() bool {
+func (p ProjectionProgress) Incomplete() bool {
 	return p.status != 0 || p.unavailable != 0 || p.partial != 0 || p.projected == 0
 }
 
@@ -42,8 +45,8 @@ type fieldProjection struct {
 	actions  func(FieldActionFacts)
 	argument argumentEvidence
 	cookies  cookieEvidence
-	dst      fieldOutput
-	coverage projectionCoverage
+	dst      ProjectionSink
+	coverage ProjectionProgress
 }
 
 func (p *fieldProjection) ObserveWholeActions() bool { return p.actions != nil }
@@ -99,7 +102,7 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 				e, _ := protocolEntry(constant)
 				v = e.prefix
 			}
-			p.dst.acceptField(projectedField{origin: from, vector: v, partial: state == FieldPartial})
+			p.dst.AcceptProjection(ProjectedField{Origin: from.witness(), Vector: v, Partial: state == FieldPartial})
 		}
 	default:
 		c.unavailable++
@@ -187,12 +190,16 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from 
 	return FieldReady, 0
 }
 
-func (p *fieldProjection) consume(from fieldOrigin, facts ragel.TerminalFacts) {
-	t := classifyTerminal(facts)
-	if !t.admitted {
-		p.coverage.unavailable++
+// CommitTerminal projects a committed standalone terminal. Incomplete
+// input or a missing sink leaves an explicit gap and produces no vector.
+func (p *ProjectionProgress) CommitTerminal(from FieldWitness, facts ragel.TerminalFacts, dst ProjectionSink) {
+	p.fields++
+	p.views++
+	v, ok := ProjectTerminal(facts)
+	if !ok || dst == nil {
+		p.unavailable++
 		return
 	}
-	p.coverage.projected++
-	p.dst.acceptField(projectedField{origin: from, vector: t.project(false)})
+	p.projected++
+	dst.AcceptProjection(ProjectedField{Origin: from, Vector: v})
 }

@@ -96,10 +96,6 @@ func (d *docContextTrackState) numericText(c *ragel.ActionCtx) {
 	}
 }
 
-func numericDisplay(sc *ragel.Scratch, f *payloadFlagIDs) bool {
-	return sc.HasFlag(f.numericDisplay)
-}
-
 // HTTP can report either operation as SQL. Scoring a transformed
 // comparison must not turn an ordinal into a predicate.
 func decodedNumericSQL(p []byte, allowOrdinals bool) bool {

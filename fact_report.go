@@ -269,3 +269,9 @@ func (d *documentProjection) mapEvidence(o ragel.FlowOutput, spelling ragel.Acti
 		f.ByteStart, f.ByteEnd = start, end
 	}
 }
+
+// AnalyzeDocumentSummary computes aggregate measurements with the default
+// document budget and leaves the per-segment findings unsubscribed.
+func AnalyzeDocumentSummary(data []byte, profile SensitivityProfile) (DocumentReport, error) {
+	return projectDocument(data, profile, documentRequest{limit: DefaultTopNFindings})
+}

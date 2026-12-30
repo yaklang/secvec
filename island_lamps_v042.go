@@ -427,7 +427,9 @@ const (
 )
 
 // The declaration is compiled once. Only the immutable plan survives.
-var islandActivation = func() *ragel.ActivationPlan {
+var islandActivation = compileIslandActivation(islandIdentifiers)
+
+func compileIslandActivation(identifiers *morpheme.IdentifierPlan) *ragel.ActivationPlan {
 	var (
 		l1DFA     [64][32]uint8
 		l1Emit    [64]uint32
@@ -715,7 +717,7 @@ var islandActivation = func() *ragel.ActivationPlan {
 	l1DFA[sBQuote][ecSlash] = eShellSub
 	bit := func(id LampID) uint32 { return uint32(LampBit(id)) }
 	pred, dispatch, member := bit(LampSQLPredicate), bit(LampShellDispatch), bit(LampJSMemberCall)
-	plan, err := islandIdentifiers.CompileActivation(ragel.ActivationSpec{
+	plan, err := identifiers.CompileActivation(ragel.ActivationSpec{
 		ByteClass: l1ASCIIEC, Next: l1DFA, Emit: l1Emit,
 		Word: ecWord, Space: ecSpace, Number: ecNum, WordClasses: islandWordClasses[:],
 		AttributeWords: 1 << (len(islandWordClasses) - 1),
@@ -742,7 +744,7 @@ var islandActivation = func() *ragel.ActivationPlan {
 		panic(err)
 	}
 	return plan
-}()
+}
 
 // IgniteL1PureASCIIFast executes the L1 Micro-DFA directly over an already-decoded
 // pure ASCII buffer (plain raw or C99 sc.NormBytes()), avoiding all secondary

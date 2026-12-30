@@ -3,6 +3,9 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
+
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
@@ -14,68 +17,24 @@ const tagPair = `[a-zA-Z][a-zA-Z0-9_.-]{1,31}:[a-zA-Z0-9_][a-zA-Z0-9_./:-]{0,127
 var tagStart = fieldplan.CompileWireForms(`(?s:.{0,34})(?:%3[aA]|:)`)
 
 const (
-	textPrototype ragel.Class = 1 << iota
-	textRecordKey
-	textRepeated
-	textKeyPart
-	textScheme
-	textCommand
-	textEnvelope
-	textBinary
-	textTagForm
-	textWordRejected
-	textClassified
+	textPrototype    = vecplan.TextPrototype
+	textRecordKey    = vecplan.TextRecordKey
+	textRepeated     = vecplan.TextRepeated
+	textKeyPart      = vecplan.TextKeyPart
+	textScheme       = vecplan.TextScheme
+	textCommand      = vecplan.TextCommand
+	textEnvelope     = vecplan.TextEnvelope
+	textBinary       = vecplan.TextBinary
+	textTagForm      = vecplan.TextTagForm
+	textWordRejected = vecplan.TextWordRejected
+	textClassified   = vecplan.TextClassified
 )
-
-type admissionGrammar uint8
-
-const (
-	admissionLabel admissionGrammar = iota
-	admissionRecord
-	admissionBrand
-)
-
-func compileAdmissionText(kind admissionGrammar, forms *ragel.ASCIIClassifier) *ragel.TextPlan {
-	s := ragel.TextSpec{Forms: forms}
-	add := func(c ragel.Class, mode ragel.WordMatch, fold bool, values ...string) {
-		for _, v := range values {
-			s.Words = append(s.Words, ragel.Word{ID: ragel.WordID(len(s.Words) + 1), Text: v, Class: c, Match: mode, FoldASCII: fold})
-		}
-	}
-	for _, t := range fieldplan.PrototypeLiterals() {
-		add(textPrototype, ragel.WordContains, true, t.Text)
-	}
-	switch kind {
-	case admissionBrand:
-		add(textRepeated, ragel.WordContains, false, "..", "--")
-	case admissionRecord:
-		add(textRecordKey, ragel.WordContains, true, fieldplan.RecordKeyParts()...)
-	default:
-		add(textRepeated, ragel.WordContains, false, "..", "//", "--")
-		add(textKeyPart, ragel.WordContains, true, "eyj")
-		add(textCommand, ragel.WordPrefix, true, "mv ", "cp ", "dd ")
-		add(textScheme, ragel.WordPrefix, true, "http/", "data:", "phar:", "file:", "gopher:", "dict:", "ldap:", "javascript:", "vbscript:")
-		add(textEnvelope, ragel.WordPrefix, true, "eyj", "ro0a", "gasv", "aced", "ac ed", "ac-ed", "ac:ed")
-		add(textBinary, ragel.WordPrefix, false, "PD", "PH", "PC", "PG", "PK", "BAh", "UEs", "TVq", "Tzo", "f0V", "YTo", "Czo", "_wE")
-	}
-	p, err := ragel.CompileTextPlan(s)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
 
 var (
-	cookieRecordText = compileAdmissionText(admissionRecord, nil)
-	cookieWordsOnly  = func() *ragel.TextPlan {
-		p, err := ragel.CompileTextPlan(ragel.TextSpec{})
-		if err != nil {
-			panic(err)
-		}
-		return p
-	}()
-	displayText = compileAdmissionText(admissionLabel, nil)
-	tagText     = compileAdmissionText(admissionLabel, fieldplan.CompileWireForms(tagPair+"(?:,"+tagPair+")+,?"))
+	cookieRecordText = vecplan.CompileAdmissionText(vecplan.AdmissionRecord, nil)
+	cookieWordsOnly  = vecplan.PlainWords()
+	displayText      = vecplan.CompileAdmissionText(vecplan.AdmissionLabel, nil)
+	tagText          = vecplan.CompileAdmissionText(vecplan.AdmissionLabel, fieldplan.CompileWireForms(tagPair+"(?:,"+tagPair+")+,?"))
 )
 
 type admissionText struct {
@@ -348,17 +307,4 @@ func (w *HTTPRegionWorkspace) telemetryField(meta *httpFieldMeta, lane int, raw 
 	return bits != 0 && !telemetryDots.ContainsAny(view) && !hasTailExecExt(view) && !hasPrototypeBytesFoldMasked(view, &vm) && meta.passesEncodedGuard(LocCookie, raw, view, rm, &vm)
 }
 
-// A brand is 2..48 bytes and a version is 1..32 bytes. Internal dots
-// are permitted. Consecutive dots or dashes and reserved names veto
-// the form on the same spelling, including across chunk boundaries.
-const clientBrand = `[a-zA-Z0-9][a-zA-Z0-9_.: -]{0,46}[a-zA-Z0-9_.:-];[0-9](?:[0-9.]{0,30}[0-9])?`
-
-var clientBrandList = compileAdmissionText(admissionBrand, fieldplan.CompileWireForms(clientBrand+`(?:\|`+clientBrand+`)*`))
-
-func isStrictCleanClientHintBrandList(view []byte, mask *[4]uint64) bool {
-	if len(view) < 6 || len(view) > 512 || !maskHas(mask, ';') {
-		return false
-	}
-	r := clientBrandList.Start(nil)
-	return r.Feed(view, true, nil) == 0 && r.Forms != 0 && r.Classes&(textPrototype|textRepeated) == 0
-}
+var clientBrandList = plans.ClientBrands()

@@ -6,6 +6,8 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/projector"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // cookieContext is an independent value, not the mutable batch metadata.
@@ -120,7 +122,7 @@ func cookieOutputStepWithTransforms(out ragel.RegionOutput, fx fielddecision.Eff
 			Active: t.Decoded, SingleURL: t.SingleURL, Plus: t.Plus, RawPlus: maskHas(&v.Mask, '+'), Residual: maskHas(&d.Mask, '%'), Backslash: t.Backslashes != 0,
 		}).Layer()
 		if !layer && t.URLBytes > 0 && (maskHas(&d.Mask, '%') || t.UnicodeEscapes != 0 || n-d.Width != 2*(t.URLBytes/3)) &&
-			!simpleEscapeSpelling(out.Literals(ragel.TrackRaw)) {
+			!projector.SimpleEscapeSpelling(out.Literals(ragel.TrackRaw)) {
 			return fielddecision.FieldStep{Stage: fielddecision.FieldProject}, 0
 		}
 
@@ -186,7 +188,7 @@ func cookieOutputStepWithTransforms(out ragel.RegionOutput, fx fielddecision.Eff
 	active := fielddecision.CookieSpelling{
 		Width: n, Forms: cookieFormFacts(m.wireForm), Complete: true, WordPending: needWord, Leaf: leaf,
 		Key:           m.wireForm&cookieplan.FormContainsKey != 0 || maskHas(x, '[') || maskHas(x, ']'),
-		Encoded:       markers&cookieplan.EscapeHead != 0 || n >= 8 && n <= 384 && x[0]&nonEncodedScalarMask0 == 0 && x[1]&nonEncodedScalarMask1 == 0 && !m.noEncodedProof && !markers.transferExcluded(n, x),
+		Encoded:       markers&cookieplan.EscapeHead != 0 || n >= 8 && n <= 384 && !vecplan.OutsideEncodedASCII(x) && !m.noEncodedProof && !markers.transferExcluded(n, x),
 		Document:      x[0]&maskRegexRuleCand[0]|x[1]&maskRegexRuleCand[1] != 0 || n >= 24 && x[0]&maskCfgLogCand[0]|x[1]&maskCfgLogCand[1] != 0,
 		ValidAlphabet: x[0]&nonCleanCookieTildeB64Mask0|x[1]&(nonCleanCookieTildeB64Mask1&^(1<<('|'&63))) == 0,
 		PipeForm:      isPureCleanCookiePipeMask(x), Pipe: maskHas(x, '|'), Padding: maskHas(x, '='), Separator: maskHas(x, '~'),
@@ -232,7 +234,7 @@ func (w *HTTPRegionWorkspace) resolveCookie(out ragel.RegionOutput) ragel.Region
 		}
 	}
 	if meta.Health.ContainerStatus&ragel.Overflow == 0 && w.sparseActive && i >= w.rankUntil && m.copies == 0 &&
-		(!reuseNeutralValues || w.neutral == nil || w.neutral.read == w.neutral.write || w.neutral.pending[w.neutral.read].index != i) && !w.refocus && w.structure == nil && w.semantic == nil &&
+		(!reuseNeutralValues || w.neutral == nil || !w.neutral.Waiting(i)) && !w.refocus && w.structure == nil && w.semantic == nil &&
 		w.execution == nil && w.budget.business == nil && w.context.builder == nil && w.context.route == nil &&
 		i >= w.sampling.active && w.trace == nil && w.wireTrace == nil && w.probe == nil {
 		var fit float32

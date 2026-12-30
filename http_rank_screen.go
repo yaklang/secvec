@@ -6,6 +6,7 @@ import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/projector"
 )
 
 // A request for a transfer, command or identifier proof is distinct
@@ -111,14 +112,14 @@ func singleLayerCookie(n, layers int, st *ragel.StreamStats, literals ragel.Lite
 	if st.Backslashes != 0 || maskHas(&st.NormByteMask, '%') || st.BytesTotal != n {
 		return false
 	}
-	if (st.SingleLayerURL || plainURLWidth(n, st)) && layers <= 1 &&
+	if (st.SingleLayerURL || projector.PlainURLLayer(n, st)) && layers <= 1 &&
 		st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3) {
 		return true
 	}
 	pcts := int(st.Freq['%'])
 	return st.QueryPlusDecoded && st.NestedLayers <= 2 && layers <= 2 &&
 		pcts > 0 && st.URLEncBytes == 3*pcts && st.BytesTotal-st.NormLen == 2*pcts &&
-		simpleEscapeSpelling(literals)
+		projector.SimpleEscapeSpelling(literals)
 }
 
 // A pending encoding or file question cannot be satisfied by a clean
@@ -170,11 +171,11 @@ func plainRoleSpelling(loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStat
 }
 
 type rankScreen struct {
-	loc                                 ParamLocation
-	watchIsland, explain, morphOnly     bool
-	directivePrompt                     bool
-	fx                                  fielddecision.Effects
-	plan                                rankPlan
+	loc                             ParamLocation
+	watchIsland, explain, morphOnly bool
+	directivePrompt                 bool
+	fx                              fielddecision.Effects
+	plan                            rankPlan
 }
 
 func (s rankScreen) ready(out ragel.RegionOutput, st *ragel.StreamStats, m *httpFieldMeta, v *PVec2x, risk float32) bool {

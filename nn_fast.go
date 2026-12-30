@@ -938,3 +938,10 @@ func runCV3TrainChunk(
 		pSoft,
 	)
 }
+
+func (cm *cFastModel) lexicalTables() LexicalTables {
+	result := LexicalTables{Weights: cm.ctx.lexicalWeights != nil, Index: cm.ctx.lexicalIndex != nil, Packed: cm.ctx.lexicalPacked != nil,
+		VectorWeights: cm.vectorCtx.lexicalWeights != nil, VectorIndex: cm.vectorCtx.lexicalIndex != nil, VectorPacked: cm.vectorCtx.lexicalPacked != nil}
+	runtime.KeepAlive(cm)
+	return result
+}

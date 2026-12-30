@@ -12,110 +12,68 @@ import (
 	"github.com/yaklang/secvec/plans"
 )
 
-// decodeChunkedHTTPBody preserves the best-effort legacy prefix API.
-func decodeChunkedHTTPBody(raw []byte, maxBytes int) ([]byte, int, bool) {
-	return readHTTPChunks(raw, maxBytes, nil)
+// HTTPChunkObservation includes the protocol outcome and the screening
+// issues. An available prefix alone cannot prove that the frame ended.
+type HTTPChunkObservation struct {
+	plans.ChunkProjection
+	Stats HTTPScanStats
 }
 
-// readHTTPChunks projects the de-framer's events into the existing prefix
-// API. Only the screening path consumes the trailer block. A complete
-// payload prefix does not imply a complete message.
-func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, int, bool) {
+// ObserveHTTPChunks runs a single independent transfer observation. A
+// positive field limit enables the bounded region accounting for trailers.
+// Live requests subscribe inside the transport path, without replay.
+func ObserveHTTPChunks(raw []byte, maxBytes, fields int) HTTPChunkObservation {
+	var pb httpParamBatch
 	if maxBytes <= 0 {
 		maxBytes = maxDeobfuscatedHTTPBodyBytes
 	}
-	var r ragel.ChunkReader
-	if err := r.Reset(plans.RequestChunks(), 0, maxBytes); err != nil {
-		if screen != nil {
-			screen.stats.mark(HTTPChunkFraming)
-		}
-		return nil, 0, false
+	if fields > 0 {
+		pb.regions = &httpRegionBudget{screen: true, maxFields: fields, maxBytes: maxBytes, decodeBytes: maxBytes}
 	}
-	var out []byte
-	micro, off := 0, 0
-	partial := false
-	for !r.Done() {
-		var e ragel.ChunkEvent
-		n, ok, err := r.Next(raw[off:], true, &e)
-		if screen != nil && off == 0 && r.Facts().LeadingSpace {
+	pb.init()
+	v := projectHTTPChunks(raw, maxBytes, &pb)
+	return HTTPChunkObservation{ChunkProjection: v, Stats: pb.stats}
+}
+
+func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, int, bool) {
+	v := projectHTTPChunks(raw, maxBytes, screen)
+	return v.Prefix, v.Micro, v.Available
+}
+
+func projectHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) plans.ChunkProjection {
+	if screen == nil {
+		return plans.ReadChunks(raw, maxBytes, nil)
+	}
+	hooks := plans.ChunkObserver{
+		Reserve: screen.decodeSpace,
+		Size:    screen.observeChunkLine,
+		Leading: func() {
 			screen.stats.mark(HTTPChunkFraming)
 			screen.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 			screen.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
-		}
-		off += n
-		if err != nil {
-			break
-		}
-		if !ok {
-			continue
-		}
-		switch e.Kind {
-		case ragel.ChunkSize:
-			line := e.Line
-			if screen != nil {
-				screen.observeChunkLine(line)
-			}
-			if line.BadSize {
-				break
-			}
-			if line.Size == 0 {
-				if screen == nil {
-					return out, micro, true
-				}
-				continue
-			}
-			if line.Size <= 3 {
-				micro++
-			}
-			remaining, space := len(raw)-off, maxBytes-len(out)
-			if out == nil {
-				take := int(min(line.Size, uint64(remaining), uint64(space)))
-				out = screen.decodeSpace(min(remaining, maxBytes, max(take, 4096)))
-			}
-			partial = line.Size > uint64(min(remaining, space))
-			if partial {
-				if screen != nil {
-					if r.Facts().BadSeparator {
-						screen.stats.mark(HTTPChunkFraming)
-					}
-					if line.Size > uint64(remaining) {
-						screen.shortChunk(raw[off:])
-					}
-					if remaining >= space {
-						screen.stats.mark(HTTPBodyDecodeLimit)
-					}
-				}
-				if remaining == 0 || space == 0 {
-					return out, micro, true
-				}
-			}
-		case ragel.ChunkData:
-			d := e.Data
-			if screen != nil && screen.regions != nil && screen.regions.source != nil {
-				t := screen.regions.source
-				t.chunk(t.BodyStart+d.RawStart, d.Start, d.End-d.Start)
-			}
-			out = append(out, raw[d.RawStart:d.RawEnd]...)
-			if partial {
-				return out, micro, true
-			}
-		case ragel.ChunkTrailer:
-			screen.chunkTrailer(raw, e.Trailer)
-		}
+		},
+		Short:   func(at int) { screen.shortChunk(raw[at:]) },
+		Trailer: func(h ragel.PropertyEvent) { screen.chunkTrailer(raw, h) },
 	}
-	f := r.Facts()
-	if screen != nil {
-		if f.BadSeparator || !f.Complete {
-			screen.stats.mark(HTTPChunkFraming)
-		}
-		if f.TrailerLimited {
-			screen.stats.mark(HTTPFieldLimit)
-		}
-		if f.Complete && off < len(raw) {
-			screen.chunkSurplus(raw[off:])
-		}
+	if screen.regions != nil && screen.regions.source != nil {
+		t := screen.regions.source
+		hooks.Data = func(d ragel.GrammarSpan) { t.chunk(t.BodyStart+d.RawStart, d.Start, d.End-d.Start) }
 	}
-	return out, micro, f.Last || len(out) != 0
+	v := plans.ReadChunks(raw, maxBytes, &hooks)
+	f := v.Facts
+	if f.BadSeparator || (!f.Complete && !v.Partial) {
+		screen.stats.mark(HTTPChunkFraming)
+	}
+	if v.Limited {
+		screen.stats.mark(HTTPBodyDecodeLimit)
+	}
+	if f.TrailerLimited {
+		screen.stats.mark(HTTPFieldLimit)
+	}
+	if f.Complete && v.Consumed < len(raw) {
+		screen.chunkSurplus(raw[v.Consumed:])
+	}
+	return v
 }
 
 func (pb *httpParamBatch) observeChunkLine(l ragel.ChunkLine) {
@@ -248,12 +206,7 @@ type httpDecoded struct {
 
 func (d httpDecoded) usable() bool { return len(d.data) > 0 || d.issue == 0 }
 
-func hasGzipHeader(raw []byte) bool {
-	return len(raw) >= 3 && raw[0] == 0x1f && raw[1] == 0x8b && raw[2] == 8
-}
-func hasZlibHeader(raw []byte) bool {
-	return len(raw) >= 2 && raw[0] == 0x78 && (raw[1] == 1 || raw[1] == 0x5e || raw[1] == 0x9c || raw[1] == 0xda)
-}
+func hasGzipHeader(raw []byte) bool { return plans.BodyPrefix(raw) == plans.CodingGzip }
 
 // decodeContent handles a declared coding, or an undeclared but recognizable
 // stream. Never infer prior decompression from text that looks plausible.
@@ -263,26 +216,26 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 		return raw, false
 	}
 	var result httpDecoded
+	hints := plans.BodyCoding(raw, coding, true)
 	switch {
 	case len(coding) == 0:
 		switch {
-		case hasGzipHeader(raw):
+		case hints.Prefix == plans.CodingGzip:
 			result = pb.readHTTPGzip(raw, opts.decodeBytes, true)
-		case hasZlibHeader(raw):
+		case hints.Prefix == plans.CodingDeflate:
 			result = pb.readHTTPDeflate(raw, opts.decodeBytes)
 		default:
 			return raw, false
 		}
 		// Magic alone does not prove a coding. Preserve ordinary text
 		// that shares two leading bytes with zlib.
-		if !result.usable() && !hasGzipHeader(raw) {
+		if !result.usable() && hints.Prefix != plans.CodingGzip {
 			return raw, false
 		}
-	case httpEqualFold(coding, "identity"):
+	case hints.Declared == plans.CodingIdentity:
 		return raw, false
-	case httpEqualFold(coding, "gzip"), httpEqualFold(coding, "x-gzip"),
-		httpEqualFold(coding, "identity, gzip"), httpEqualFold(coding, "gzip, identity"):
-		if opts.framing.RecoverPlaintextCoding && !hasGzipHeader(raw) && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+	case hints.Declared == plans.CodingGzip:
+		if opts.framing.RecoverPlaintextCoding && hints.Prefix != plans.CodingGzip && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
 			pb.stats.DeclaredCodingMismatches++
 			return raw, false
 		}
@@ -290,7 +243,7 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 		// together. Validate the entire stream, including CRC and size,
 		// through the same bounded inflater as the original wire path.
 		if opts.framing.RestoreLatin1Binary && !opts.framing.WireMessage && pb.stats.Issues == 0 &&
-			len(raw) >= 4 && len(raw) <= opts.decodeBytes && raw[0] == 0x1f && raw[1] == 0xc2 && raw[2] == 0x8b && raw[3] == 8 {
+			len(raw) <= opts.decodeBytes && hints.Prefix == plans.CodingRestoredGzip {
 			if restored := pb.restoreLatin1(raw); restored != nil {
 				result = pb.readHTTPGzip(restored, opts.decodeBytes, true)
 				if result.issue != 0 {
@@ -304,15 +257,14 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 			}
 		}
 		result = pb.readHTTPGzip(raw, opts.decodeBytes, true)
-	case httpEqualFold(coding, "deflate"), httpEqualFold(coding, "x-deflate"),
-		httpEqualFold(coding, "identity, deflate"), httpEqualFold(coding, "deflate, identity"):
-		if opts.framing.RecoverPlaintextCoding && !hasZlibHeader(raw) && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+	case hints.Declared == plans.CodingDeflate:
+		if opts.framing.RecoverPlaintextCoding && hints.Prefix != plans.CodingDeflate && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
 			pb.stats.DeclaredCodingMismatches++
 			return raw, false
 		}
 		result = pb.readHTTPDeflate(raw, opts.decodeBytes)
 	default:
-		if opts.framing.RecoverPlaintextCoding && (httpEqualFold(coding, "br") || httpEqualFold(coding, "zstd")) &&
+		if opts.framing.RecoverPlaintextCoding && hints.Declared == plans.CodingOther &&
 			isRecognizablePlaintextContainer(raw, opts.declaredCT) {
 			pb.stats.DeclaredCodingMismatches++
 			return raw, false
@@ -329,25 +281,48 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 	return result.data, true
 }
 
-// Keep legacy prefix semantics for owned dissections and responses.
-func decompressHTTPBodyBounded(raw, contentEncoding []byte, maxBytes int) ([]byte, bool) {
+// HTTPBodyPrefix reports the available bytes independently of decoding
+// completeness. Data aliases the original input when no prefix was decoded.
+type HTTPBodyPrefix struct {
+	Data    []byte
+	Decoded bool
+	Issue   HTTPScanIssue
+}
+
+// ReadHTTPBodyPrefix decodes a bounded prefix of an isolated body. A
+// nonpositive budget selects the default dissection budget. Callers that
+// require a complete value must check Issue as well as Decoded.
+func ReadHTTPBodyPrefix(raw, encoding []byte, limit int) HTTPBodyPrefix {
+	return readBodyPrefix(raw, encoding, limit, false)
+}
+func readBodyPrefix(raw, encoding []byte, limit int, response bool) (v HTTPBodyPrefix) {
+	v.Data = raw
 	if len(raw) < 2 {
-		return raw, false
+		return
 	}
-	if maxBytes <= 0 {
-		maxBytes = maxDeobfuscatedHTTPBodyBytes
+	if limit <= 0 {
+		limit = maxDeobfuscatedHTTPBodyBytes
 	}
-	if hasGzipHeader(raw) || containsMIMEFoldASCII(contentEncoding, "gzip") {
-		if dec, ok := readGzipBounded(raw, maxBytes); ok {
-			return dec, true
+	hints := plans.BodyCoding(raw, encoding, false)
+	if response && len(encoding) == 0 && hints.Prefix != plans.CodingGzip {
+		return
+	}
+	kinds := hints.Prefix | hints.Declared
+	if kinds&plans.CodingGzip != 0 {
+		d := (*httpParamBatch)(nil).readHTTPGzip(raw, limit, false)
+		if len(d.data) > 0 {
+			return HTTPBodyPrefix{Data: d.data, Decoded: true, Issue: d.issue}
 		}
+		v.Issue |= d.issue
 	}
-	if hasZlibHeader(raw) || containsMIMEFoldASCII(contentEncoding, "deflate") {
-		if dec, ok := readDeflateBounded(raw, maxBytes); ok {
-			return dec, true
+	if kinds&plans.CodingDeflate != 0 {
+		d := (*httpParamBatch)(nil).readHTTPDeflate(raw, limit)
+		if len(d.data) > 0 {
+			return HTTPBodyPrefix{Data: d.data, Decoded: true, Issue: v.Issue | d.issue}
 		}
+		v.Issue |= d.issue
 	}
-	return raw, false
+	return
 }
 
 func readGzipBounded(raw []byte, maxBytes int) ([]byte, bool) {
@@ -437,7 +412,7 @@ func (pb *httpParamBatch) readBounded(r io.Reader, maxBytes int, buf []byte) htt
 	var out []byte
 	for {
 		remaining := maxBytes - len(out)
-		n, err := r.Read(buf[:min(len(buf), remaining+1)])
+		n, err := r.Read(buf[:min(len(buf)-1, remaining)+1])
 		if n > 0 {
 			if out == nil {
 				out = pb.decodeSpace(min(maxBytes, max(n*2, 512)))

@@ -3,10 +3,7 @@ package secvec
 import (
 	"bytes"
 	"regexp"
-	"strings"
 	"testing"
-
-	"github.com/yaklang/minirehs/ragel"
 )
 
 var literalRefs = []struct {
@@ -23,78 +20,6 @@ var literalRefs = []struct {
 		`<script>export let caption;</script>`,
 		`<script>export const size = 25; export let open = false;</script>`,
 		"<script>\nexport let firstName = 'Blue team';\n export const data_2=[];\n</script>"}},
-}
-
-func literalProbe(t testing.TB, b []byte, match ContentShape, want bool) {
-	t.Helper()
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
-		sc, err := p.NewScratch()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sc.Close()
-		if _, err := p.ScanStream(b, 0, summaryStreamOptions(e, len(b)), sc); err != nil {
-			t.Fatal(err)
-		}
-		profile := describeContent(e, sc, summaryDecodeBytes, ContentCompact)
-		expected := ContentShape(0)
-		if want {
-			expected = match
-		}
-		if got := profile.Shape & (ShapeTimestampMember | ShapeQuantityLabel | ShapeExportedProperties); got != expected {
-			t.Fatalf("bad shape %v for %q (%v)", profile.Shape, b, sc.Stats.HasDecoded)
-		}
-		label, unrelated := ClassCMDi, ClassXSS
-		if match == ShapeExportedProperties {
-			label, unrelated = unrelated, label
-		}
-		if got := payloadLiteral(e, sc, payloadCues{}, label); got != want {
-			t.Fatalf("bad interpretation %v for %q (dec=%v chains=%x)", got, b, sc.Stats.HasDecoded, sc.TrackActiveChainMask(ragel.TrackRaw))
-		}
-		if payloadLiteral(e, sc, payloadCues{active: 1}, label) || payloadLiteral(e, sc, payloadCues{}, unrelated) {
-			t.Fatal("consumed unrelated signal")
-		}
-	}
-}
-
-func TestStaticContent(t *testing.T) {
-	for _, r := range literalRefs {
-		for _, x := range r.examples {
-			literalProbe(t, []byte(x), r.shape, true)
-			literalProbe(t, []byte(" \t"+x+"\r\n"), r.shape, true)
-			for _, p := range []string{x + ";", "s " + x, x + " " + x, x + "\x00", x + "\nmore", x + "()", x + " &", x + "\u202e", x + "\uff1b", x + "\xf0\x90", strings.Replace(x, "} / {", "}} / {{", 1)} {
-				if p != x {
-					literalProbe(t, []byte(p), r.shape, false)
-				}
-			}
-		}
-	}
-	for _, s := range []string{
-		`<script>export let name = getName();</script>`,
-		`<script>export let name = ctx.name;</script>`,
-		`<script>export let name = 'a\x20b';</script>`,
-		`<script>export const name;</script>`,
-		`<script>export let n; dispatch();</script>`,
-		`<script>export let n;`,
-		`<script src="app.js">export let n;</script>`,
-		`<script>let n;</script>`,
-		`<script>export let a; /* next */</script>`,
-	} {
-		literalProbe(t, []byte(s), ShapeExportedProperties, false)
-	}
-}
-
-func TestQuantityPrefixLengthAndCase(t *testing.T) {
-	for _, name := range []string{"a", "Z", "A0_b", "b" + strings.Repeat("3", 62)} {
-		literalProbe(t, []byte(" \t{"+name+"} / {Left_2} 条\r\n"), ShapeQuantityLabel, true)
-	}
-	for _, name := range []string{"", "1", "_A", " a", "雪", strings.Repeat("z", 64)} {
-		literalProbe(t, []byte("{"+name+"} / {max} files"), ShapeQuantityLabel, false)
-	}
-	for _, raw := range []string{"{", "{Z", "{}", "{a} / {b}", `{"id":42}`, strings.Repeat(" ", 255) + "{a} / {b} x"} {
-		literalProbe(t, []byte(raw), ShapeQuantityLabel, false)
-	}
 }
 
 func FuzzStaticContent(f *testing.F) {

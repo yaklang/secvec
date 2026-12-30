@@ -328,25 +328,6 @@ func (f peelFacts) without(mask peelCue) peelFacts {
 	return f
 }
 
-// A percent marker cannot occur within either suffix alphabet. Another
-// trigger thus cannot invalidate a prefix that could still complete.
-var transportEscapes = func() *ragel.FollowingPlan {
-	p, err := ragel.CompileFollowing([]ragel.Following{
-		{Trigger: "%25", Expression: "[[:xdigit:]]{2}", Bit: 0},
-		{Trigger: "%u", FoldTrigger: true, Expression: "[[:xdigit:]]{4}", Bit: 0},
-	}, 8)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
-// A missing or partial track can never certify the absence of an escape.
-func simpleEscapeSpelling(f ragel.LiteralProjection) bool {
-	bits, ok := f.Following(transportEscapes)
-	return ok && bits == 0
-}
-
 var headContinue = ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 
 var islandPrefix = func() *ragel.ASCIIClassifier {
@@ -505,7 +486,7 @@ func registerRegionLiterals(b *ragel.Builder) {
 	if err := b.ObserveWindows(cookieDecodedPosition); err != nil {
 		panic(err)
 	}
-	if err := b.ObserveFollowing(transportEscapes); err != nil {
+	if err := b.ObserveFollowing(vecplan.TransportEscapes()); err != nil {
 		panic(err)
 	}
 }

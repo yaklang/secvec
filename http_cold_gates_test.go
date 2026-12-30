@@ -127,7 +127,7 @@ func TestColdGateTrackProjections(t *testing.T) {
 func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKind, st *ragel.StreamStats, v ragel.ViewSpec, m *[4]uint64, s string, view []byte) {
 	t.Helper()
 	n := out.Meta().Length(tr)
-	full := selectionProjected.Start(nil)
+	full := vecplan.SelectionText(true).Start(nil)
 	if full.Feed(view, true, nil) != 0 || outSelectionSyntax(out, tr) != uint8(full.Forms&7) {
 		t.Fatalf("selection mismatch on %v for %.60q", tr, s)
 	}

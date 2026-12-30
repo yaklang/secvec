@@ -213,3 +213,23 @@ func TestFactArgumentBinding(t *testing.T) {
 		}
 	}
 }
+
+type projectionRecorder struct{ rows []secvec.ProjectedField }
+
+func (s *projectionRecorder) AcceptProjection(v secvec.ProjectedField) { s.rows = append(s.rows, v) }
+
+func TestFactProjectionHasNoSource(t *testing.T) {
+	var dst projectionRecorder
+	var p secvec.ProjectionProgress
+	origin := secvec.FieldWitness{RawStart: 7, RawEnd: 8}
+	facts := ragel.TerminalFacts{Forms: fieldplan.ScalarInteger, Rollup: ragel.Rollup{Width: 1, Complete: true}}
+	p.CommitTerminal(origin, facts, &dst)
+	if p.Incomplete() || len(dst.rows) != 1 || dst.rows[0].Origin != origin || dst.rows[0].Vector[secvec.DimNumericPurity] != 1 {
+		t.Fatal("committed numeric facts lost")
+	}
+	facts.Rollup.Complete = false
+	p.CommitTerminal(origin, facts, &dst)
+	if !p.Incomplete() || len(dst.rows) != 1 {
+		t.Fatal("missing evidence treated as success")
+	}
+}

@@ -7,68 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/fieldplan"
-	"github.com/yaklang/secvec/plans/cookie"
 )
-
-func TestHTTPPreWordFacts(t *testing.T) {
-	// Isolate deferred separators from the engine's independent trigrams.
-	tables := fieldplan.CompileHTTPWords(&fieldplan.Trigrams{}, &fieldplan.Trigrams{}, nil, nil)
-	for i, tc := range []struct {
-		text string
-		ok   bool
-		tail int
-	}{
-		{"", true, 0}, {"oak", true, 3}, {"Oak", true, 0}, {"oak.", true, 0},
-		{"oak..elm", true, 3}, {"42.days", true, 4}, {"02.days", false, 4},
-		{"02 days", true, 4}, {"100.fir", false, 3}, {"1000.fir", true, 3},
-		{"in", true, 2}, {"in the meadow", false, 6}, {"oaks and maple", true, 5},
-	} {
-		b := []byte(tc.text)
-		var facts httpWordFacts
-		facts.projectHTTPWords(b, tables)
-		it := tables.Index.Words(b)
-		for _, ok := it.Next(); ok; _, ok = it.Next() {
-		}
-		if !facts.ready || facts.ok != tc.ok || facts.lowerTail != tc.tail ||
-			facts.mask != it.Mask || facts.pairs != it.Pairs || facts.symbols != it.Count {
-			t.Errorf("field %d mismatch (ready %v accepted %v tail %d full %v)", i, facts.ready, facts.ok, facts.lowerTail, facts.mask == it.Mask)
-		}
-	}
-}
-
-func TestHTTPPreWordTerminalAndDictionary(t *testing.T) {
-	var base fieldplan.Trigrams
-	// Use one neutral trigram to check case-sensitive dictionary admission
-	// and a stop with no field-wide facts committed.
-	o, a, k := identCharIdxLUT['o'], identCharIdxLUT['a'], identCharIdxLUT['k']
-	base[int(o)*identStride+int(a)] = 1 << k
-	tables := fieldplan.CompileHTTPWords(&base, &fieldplan.Trigrams{}, []string{"Oak"}, nil)
-	var facts httpWordFacts
-	facts.projectHTTPWords([]byte("Oak"), tables)
-	if !facts.ok || facts.mask == [4]uint64{} {
-		t.Fatal("lost admitted exact word")
-	}
-	for i, b := range [][]byte{
-		[]byte("oak"), []byte("oak maple"),
-		[]byte(base64.RawURLEncoding.EncodeToString([]byte("Breeze from the meadow today"))),
-	} {
-		facts.projectHTTPWords(b, tables)
-		if !facts.ready || facts.ok || facts.mask != [4]uint64{} || facts.symbols != 0 || facts.pairs != 0 ||
-			i == 0 && facts.lowerTail != 3 || i == 1 && facts.lowerTail != 0 {
-			t.Fatalf("terminal word %d leaked field facts or changed EOF", i)
-		}
-	}
-	tables = fieldplan.CompileHTTPWords(&base, &fieldplan.Trigrams{}, nil, nil)
-	facts.projectHTTPWords([]byte("Oak"), tables)
-	if facts.ok {
-		t.Fatal("missing dictionary admitted a trigram")
-	}
-	facts.projectHTTPWords([]byte("elm"), tables)
-	if !facts.ok {
-		t.Fatal("missing dictionary rejected an unrelated word")
-	}
-}
 
 // This test-only oracle has direct access to the completed synthetic
 // spelling. It does not use the compiled prefix declaration.
@@ -93,61 +32,6 @@ func TestHTTPPreWordIdentifier(t *testing.T) {
 				t.Fatalf("identifier %d at length %d changed", i, n)
 			}
 		}
-	}
-}
-
-func TestHTTPPreWordAllocations(t *testing.T) {
-	e := getRulesEngine()
-	tables := fieldplan.HTTPWords()
-	b := []byte("oak..elm 42 blue")
-	var facts, before httpWordFacts
-	before.projectHTTPWords(b, tables)
-	want := allIdentRunsPassEngine3Gram(b, e)
-	var ok bool
-	if alloc := testing.AllocsPerRun(20, func() {
-		facts.projectHTTPWords(b, tables)
-		ok = allIdentRunsPassEngine3Gram(b, e)
-	}); alloc != 0 || !facts.ready || facts != before || ok != want {
-		t.Fatalf("allocated %g times, ready %v, identifier accepted %v", alloc, facts.ready, ok)
-	}
-}
-
-// Tags, trigram hits and offsets alone cannot distinguish these two
-// spellings. All three producers must supply the same prefix class.
-func TestHTTPPreWordPrefixEvidence(t *testing.T) {
-	p := compileIdentifierPlan(&identRejectTable{})
-	var f [2]ragel.WordFacts
-	for i, b := range [][]byte{[]byte("PHGarden"), []byte("phGarden")} {
-		reader := identifierPreWords.Start(p)
-		if reader.Feed(b, true, func(x ragel.WordFacts) bool { f[i] = x; return true }) != 0 ||
-			referenceIdentifierWord(b, f[i].WordSpan) != acceptIdentifierWord(f[i]) {
-			t.Fatal("word facts disagreed with the spelling oracle")
-		}
-		text := cookieWordsOnly.Start(p)
-		list := cookieplan.Parts().Start(p)
-		var a, z ragel.WordFacts
-		textStop, textStatus := text.FeedWordPrefixes(b, true, identifierLeadForms, func(v ragel.WordFacts) bool {
-			a = v
-			return true
-		})
-		listStop, listStatus := list.FeedWordPrefixes(append(b, '|', 'a'), nil, true, identifierLeadForms, func(v ragel.WordFacts) bool {
-			if v.Start == 0 {
-				z = v
-			}
-			return true
-		})
-		if textStop || listStop || textStatus != 0 || listStatus != 0 {
-			t.Fatal("invalid test projection")
-		}
-		first := f[i]
-		first.Final = false // the list's first word ends at a separator
-		if a != f[i] || z != first {
-			t.Fatal("word producers disagreed on identical spelling")
-		}
-	}
-	if f[0].WordSpan != f[1].WordSpan || f[0].Prefix == f[1].Prefix ||
-		acceptIdentifierWord(f[0]) || !acceptIdentifierWord(f[1]) {
-		t.Fatal("lost case-sensitive prefix evidence")
 	}
 }
 

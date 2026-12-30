@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/vecplan"
 	"math"
 
 	"github.com/yaklang/minirehs/morpheme"
@@ -21,29 +22,13 @@ type jsonMemberBindings struct {
 	replacement              int // one-based field ordinal
 }
 
-func (s *jsonMemberBindings) projectedKey(q *jsonKeyProjection) {
-	s.mixedLen = 0
-	f := q.facts
-	if f.Simple || f.RawNonASCII || f.Surrogate || q.spelling.Tags != byte(morpheme.SpellingLatin|morpheme.SpellingOther) {
-		return
-	}
-	if b := q.spelling.Bytes(); len(b) <= len(s.mixed) {
-		s.mixedLen = copy(s.mixed[:], b)
-	}
+func (s *jsonMemberBindings) projectedKey(f ragel.JSONString, spelling *ragel.JSONSpelling) {
+	s.mixedLen = copy(s.mixed[:], vecplan.MixedJSONName(f, spelling))
 }
 
 func (s *jsonMemberBindings) key(raw, unescaped []byte, g *jsonGrammar) {
 	s.escaped = g.keyEscape
-	s.name = raw
-	if s.escaped {
-		// The existing decoder has a 256 byte output cap. A key outside
-		// this bound, or a surrogate substitution, cannot supply identity.
-		if len(raw) > 6*morpheme.MaxVerifySpanBytes || g.keySurrogate {
-			s.name = nil
-			return
-		}
-		s.name = unescaped
-	}
+	s.name = vecplan.CanonicalJSONName(raw, unescaped, g.keyEscape, g.keySurrogate)
 }
 
 func (g *jsonGrammar) descriptorNumber(first byte) descriptorValue {

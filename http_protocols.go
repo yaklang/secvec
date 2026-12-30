@@ -13,6 +13,7 @@ import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/asciispan"
+	"github.com/yaklang/secvec/plans"
 )
 
 const (
@@ -92,15 +93,15 @@ func isRecognizablePlaintextContainer(raw []byte, contentType string) bool {
 	if bytes.IndexByte(sample, 0) >= 0 || !utf8.Valid(sample) {
 		return false
 	}
-	cm := deobfMediaPlan.ClassifyString(contentType)
+	cm := plans.CharsetMedia().ClassifyString(contentType)
 	switch {
 	case (trim[0] == '{' && trim[len(trim)-1] == '}') || (trim[0] == '[' && trim[len(trim)-1] == ']'):
 		return true
 	case plaintextXMLPrefixPlan.MatchPrefix(trim) != 0:
 		return true
-	case len(trim) > 8 && trim[0] == '-' && trim[1] == '-' && cm&(1<<deobfCTMultipart) != 0:
+	case len(trim) > 8 && trim[0] == '-' && trim[1] == '-' && cm&(1<<plans.CharsetMultipart) != 0:
 		return true
-	case cm&(1<<deobfCTForm) != 0 && bytes.IndexByte(sample, '=') > 0:
+	case cm&(1<<plans.CharsetForm) != 0 && bytes.IndexByte(sample, '=') > 0:
 		return true
 	default:
 		return false
@@ -1220,7 +1221,7 @@ func isInertBinaryProtoBlob(b []byte) bool {
 	if len(b) >= 4 && b[0] == 0xac && b[1] == 0xed && b[2] == 0x00 && b[3] == 0x05 {
 		return false
 	}
-	if hasGzipHeader(b) || hasZlibHeader(b) {
+	if plans.BodyPrefix(b)&(plans.CodingGzip|plans.CodingDeflate) != 0 {
 		return false
 	}
 	if len(b) >= 2 && ((b[0] == 0x80 && b[1] >= 1 && b[1] <= 5) || (b[0] == 0x04 && b[1] == 0x08)) {

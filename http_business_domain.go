@@ -670,10 +670,8 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 			}
 		}
 		if len(respBody) > 0 {
-			if len(respCE) > 0 || hasGzipHeader(respBody) || hasZlibHeader(respBody) {
-				if dec, ok := decompressHTTPBodyBounded(respBody, respCE, maxDeobfuscatedHTTPBodyBytes); ok {
-					respBody = dec
-				}
+			if v := ReadHTTPBodyPrefix(respBody, respCE, maxDeobfuscatedHTTPBodyBytes); v.Decoded {
+				respBody = v.Data
 			}
 			var hb [40]float32
 			var sk httpTokenSketch

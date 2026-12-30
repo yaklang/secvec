@@ -22,12 +22,34 @@ func TestAttributeTrackAndRange(t *testing.T) {
 	const lead = `style="width:expression(confirm(`
 	const end = `2))"`
 	escape := func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
-	for _, pr := range []*ragel.Program{program, program.PureGoView()} {
-		sc, err := pr.NewScratch()
+	plan, err := ragel.CompileFlowActions(program, ragel.FlowActionSpec{
+		Options: opts, MaxBytes: 8192, Lookahead: 384,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, portable := range []bool{false, true} {
+		sc, err := plan.NewClosedActions(portable)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if portable && sc.HasC99Kernel() {
+			t.Fatal("unexpected native kernel")
+		}
 		defer sc.Close()
+		read := func(input []byte, visit func(ragel.ActionFacts, int)) {
+			t.Helper()
+			count := 0
+			if err := sc.Scan(input, func(a ragel.FlowActions) {
+				count++
+				if a.Status() != 0 || a.Statistics().BytesTotal != len(input) {
+					t.Fatal("incomplete attribute projection")
+				}
+				visit(a.Results(), a.Statistics().BytesTotal)
+			}); err != nil || count != 1 {
+				t.Fatal("attribute delivery", err, count)
+			}
+		}
 		for _, tc := range []struct {
 			prefix, match, tail string
 			decoded             bool
@@ -44,17 +66,16 @@ func TestAttributeTrackAndRange(t *testing.T) {
 			{`<p `, lead, end + ` ` + lead + end, false},
 		} {
 			raw := []byte(tc.prefix + tc.match + tc.tail)
-			if _, err := pr.ScanStream(raw, 0, opts, sc); err != nil {
-				t.Fatal(err)
-			}
-			tr := ragel.TrackRaw
-			if tc.decoded {
-				tr = ragel.TrackDecoded
-			}
-			a, z := attrs.RawSpan(sc.Actions(), tr, sc.Stats.BytesTotal)
-			if a != len(tc.prefix) || z != len(tc.prefix)+len(tc.match) {
-				t.Errorf("input %q track %d: interval [%d,%d)", raw, tr, a, z)
-			}
+			read(raw, func(actions ragel.ActionFacts, width int) {
+				tr := ragel.TrackRaw
+				if tc.decoded {
+					tr = ragel.TrackDecoded
+				}
+				a, z := attrs.RawSpan(actions, tr, width)
+				if a != len(tc.prefix) || z != len(tc.prefix)+len(tc.match) {
+					t.Errorf("input %q track %d: interval [%d,%d)", raw, tr, a, z)
+				}
+			})
 		}
 		for _, v := range []string{
 			`style="width:calc(10px + 2em)"`, `style="color:blue" title="expression(confirm(2))"`,
@@ -66,14 +87,13 @@ func TestAttributeTrackAndRange(t *testing.T) {
 			`href="https://example.invalid/?q=javascript:confirm(2)"`,
 			`style="width:expression(`, `confirm(2))"`, strings.Repeat("~", 3) + "\n" + lead + end + "\n~~~",
 		} {
-			if _, err := pr.ScanStream([]byte(v), 0, opts, sc); err != nil {
-				t.Fatal(err)
-			}
-			for _, tr := range []ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-				if _, z := attrs.RawSpan(sc.Actions(), tr, sc.Stats.BytesTotal); z != 0 {
-					t.Errorf("attribute incorrectly recognized on %d in %q", tr, v)
+			read([]byte(v), func(actions ragel.ActionFacts, width int) {
+				for _, tr := range []ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+					if _, z := attrs.RawSpan(actions, tr, width); z != 0 {
+						t.Errorf("attribute incorrectly recognized on %d in %q", tr, v)
+					}
 				}
-			}
+			})
 		}
 	}
 }

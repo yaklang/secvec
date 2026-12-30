@@ -40,9 +40,23 @@ func (p *projectionTable) end() {
 }
 
 func canShareProjection(m *httpFieldMeta, loc ParamLocation, valueWidth, limit int, v ragel.ViewProfile) bool {
-	return v.Width >= 8 && v.Width <= 64 && v.Width <= limit && valueWidth == v.Width && !maskHas(&v.Mask, '+') &&
-		m.semanticValue() && !m.quotedRecord && m.argument == 0 && !m.filename &&
-		(loc == LocQuery || loc == LocBody && (m.container == httpJSON || m.container == httpForm))
+	return (HTTPValueSharing{
+		Width: valueWidth, Limit: limit, Semantic: m.semanticValue(), Quoted: m.quotedRecord, Argument: m.argument != 0, Filename: m.filename,
+		EligibleRole: loc == LocQuery || loc == LocBody && (m.container == httpJSON || m.container == httpForm),
+	}).Accepts(v)
+}
+
+// HTTPValueSharing describes one candidate for sharing an already
+// committed value. Identity remains the responsibility of the field plan.
+type HTTPValueSharing struct {
+	Width, Limit                                       int
+	Semantic, Quoted, Argument, Filename, EligibleRole bool
+}
+
+// Accepts checks the profile without revisiting the source spelling.
+func (f HTTPValueSharing) Accepts(v ragel.ViewProfile) bool {
+	return v.Width >= 8 && v.Width <= 64 && v.Width <= f.Limit && f.Width == v.Width && !maskHas(&v.Mask, '+') &&
+		f.Semantic && !f.Quoted && !f.Argument && !f.Filename && f.EligibleRole
 }
 
 func (p *projectionTable) selectSource(o ragel.RegionOutput, m *httpFieldMeta, loc ParamLocation, n, limit int) (*sharedProjection, bool) {

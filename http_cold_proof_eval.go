@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/projector"
 	"github.com/yaklang/secvec/vecplan"
@@ -150,25 +151,25 @@ func wireFormatToClassical(f ragel.WireFormatFacts, key bindingRole, allowSSRF b
 		reinf := f.JWS.SampleMaskBits != 0
 		if f.JWS.KeyIDMaskBits != 0 {
 			return classicalInspectMatch{
-				family: ClassAuthTamper, behavior: clsBehAuthTamper,
+				family: ClassAuthTamper, behavior: fielddecision.TokenTamper,
 				chain: "jwt_kid_header_injection", isThreat: true,
 			}, true, reinf
 		}
 		if f.JWS.URLMaskBits != 0 {
 			return classicalInspectMatch{
-				family: ClassAuthTamper, behavior: clsBehAuthTamper,
+				family: ClassAuthTamper, behavior: fielddecision.TokenTamper,
 				chain: "jwt_remote_key_url_injection", isThreat: true,
 			}, true, reinf
 		}
 		if f.JWS.AlgIsNone {
 			return classicalInspectMatch{
-				family: ClassAuthTamper, behavior: clsBehAuthTamper,
+				family: ClassAuthTamper, behavior: fielddecision.TokenTamper,
 				chain: "jwt_alg_none_bypass", isThreat: true,
 			}, true, reinf
 		}
 		if f.JWS.EmptySignature && reinf {
 			return classicalInspectMatch{
-				family: ClassAuthTamper, behavior: clsBehAuthTamper,
+				family: ClassAuthTamper, behavior: fielddecision.TokenTamper,
 				chain: "jwt_alg_none_bypass", isThreat: false,
 			}, true, reinf
 		}

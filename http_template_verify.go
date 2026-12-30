@@ -158,17 +158,7 @@ func verifiedDeclarativeTemplate(out ragel.RegionOutput, st *ragel.StreamStats, 
 	return tf.BalancedCurly || tf.BalancedPercent || tf.BalancedIndented
 }
 
-func hasPugExtension(b []byte) bool {
-	for i := 0; i <= len(b)-4; i++ {
-		if b[i] == '.' && (hasPrefixFoldBytes(b[i+1:], "pug") || hasPrefixFoldBytes(b[i+1:], "jade")) {
-			return true
-		}
-	}
-	return false
-}
-
 func hasPugExtensionCue(out ragel.RegionOutput, hasDec bool) bool {
 	return outLexBits(out, ragel.TrackRaw)&(1<<lexPugExt) != 0 ||
 		(hasDec && outLexBits(out, ragel.TrackDecoded)&(1<<lexPugExt) != 0)
 }
-

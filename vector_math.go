@@ -3,6 +3,8 @@ package secvec
 import (
 	"math"
 
+	"github.com/yaklang/minirehs/ragel"
+
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/projector"
 )
@@ -66,4 +68,39 @@ func zeroSignalLenAndEnt(rawLen int) (lenLog, ent float32) {
 func TransitionSpectrum(counts [36]int, total int) (v [TransitionDimCount]float32) {
 	projectSyntaxSpectrum(&counts, total, nil, v[:])
 	return v
+}
+
+// HistogramEntropy computes bits per byte in increasing byte order.
+// A non-nil mask selects occupied bins. Its bit positions and counts
+// must describe the same histogram.
+func HistogramEntropy(freq *[256]uint16, mask *[4]uint64, n int) float64 {
+	if freq == nil || n <= 1 {
+		return 0
+	}
+	if mask == nil {
+		return shannonEntropy(freq, n)
+	}
+	return shannonEntropyMasked(freq, mask, n)
+}
+
+// RegionEntropy projects an observed histogram with the requested
+// denominator. A committed reduction is valid only over the full extent.
+func RegionEntropy(out ragel.RegionOutput, n int) (float64, bool) {
+	st := out.BorrowStats()
+	if st == nil || n < 0 {
+		return 0, false
+	}
+	var h float64
+	var ok bool
+	if n == st.BytesTotal {
+		h, ok = out.Facts().Entropy()
+	}
+	return entropyAtWidth(st, n, h, ok), true
+}
+
+func entropyAtWidth(st *ragel.StreamStats, n int, cached float64, valid bool) float64 {
+	if valid && n == st.BytesTotal {
+		return cached
+	}
+	return shannonEntropyMasked(&st.Freq, &st.RawByteMask, n)
 }

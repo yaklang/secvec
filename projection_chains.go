@@ -82,7 +82,7 @@ func (in *chainInput) prepareSummary(width int, sp SegmentSpan, initCtx ragel.Co
 	}
 	if st.Freq['|'] != 0 || st.Freq[96] != 0 || st.Freq['['] != 0 {
 		if in.prose(sp, initCtx, out) {
-			q.inline = activeChainMask(&in.actions, hasDec, false)
+			q.inline = projector.ActiveChainMask(&in.actions, hasDec, false)
 			if n := in.ids.numAttackChains; n < 64 {
 				q.inline &= (uint64(1) << n) - 1
 			}
@@ -98,19 +98,6 @@ func (in *chainInput) prose(sp SegmentSpan, initCtx ragel.ContextFlag, out *segm
 		(in.stats.QuotesTick >= 2 && in.stats.Freq[' '] >= 3 && !in.actions.Flag(ragel.TrackRaw, in.flags.startsMarkupEsc))
 	return !sp.StartsFence && (initCtx&ragel.CtxCodeFenceMask) == 0 && !out.outerJSON &&
 		(out.unfencedProseByte >= 24 || hasMDPunct)
-}
-
-// activeChainMask is a union of possible witnesses, including partially
-// matched chains. Scoring and evidence still use each track independently.
-func activeChainMask(a *ragel.ActionFacts, hasDec, hasB64 bool) uint64 {
-	m := a.ActiveChains(ragel.TrackRaw)
-	if hasDec {
-		m |= a.ActiveChains(ragel.TrackDecoded)
-	}
-	if hasB64 {
-		m |= a.ActiveChains(ragel.TrackBase64)
-	}
-	return m
 }
 
 func trackHasChainActivity(a *ragel.ActionFacts, tr ragel.TrackKind, numChains int) bool {
@@ -138,7 +125,7 @@ func trackHasChainActivity(a *ragel.ActionFacts, tr ragel.TrackKind, numChains i
 
 func hasAnyChainActivity(a *ragel.ActionFacts, numChains int, hasDec, hasB64 bool) bool {
 	if numChains <= 64 {
-		m := activeChainMask(a, hasDec, hasB64)
+		m := projector.ActiveChainMask(a, hasDec, hasB64)
 		return m != 0
 	}
 	if trackHasChainActivity(a, ragel.TrackRaw, numChains) {
@@ -273,7 +260,7 @@ func (in *chainInput) finishSummary(width int, initCtx ragel.ContextFlag, coords
 	flagNonFileDangerScheme := in.actions.VisibleFlag(hasDec, in.flags.nonFileDangerScheme)
 	flagHighRiskFile := in.actions.VisibleFlag(hasDec, in.flags.highRiskFile)
 
-	activeMask := activeChainMask(&in.actions, hasDec, hasB64)
+	activeMask := projector.ActiveChainMask(&in.actions, hasDec, hasB64)
 	if numAtkChains < 64 {
 		activeMask &= (uint64(1) << numAtkChains) - 1
 	}
@@ -649,7 +636,7 @@ func (in *chainInput) hardEvidence(
 	}
 	// Test membership before consulting the depth and completion counters.
 	// Any track can supply the score, including a partial unfenced match.
-	active := activeChainMask(&in.actions, hasDec, hasB64)
+	active := projector.ActiveChainMask(&in.actions, hasDec, hasB64)
 	score := func(cid ragel.ChainID) float32 {
 		if cid < 64 && active&(uint64(1)<<cid) == 0 {
 			return 0

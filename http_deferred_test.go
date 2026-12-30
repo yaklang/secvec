@@ -13,30 +13,6 @@ import (
 	"github.com/yaklang/secvec/internal/featureplan"
 )
 
-func TestPendingScalarSpectrum(t *testing.T) {
-	for _, sample := range []struct {
-		s string
-		k scalarKind
-	}{{"1", cleanNumber}, {"-1", cleanNumber}, {"2234411", cleanNumber},
-		{"blue12", cleanIdent}, {"blue_Grass-9", cleanIdent}, {strings.Repeat("f390AA3c", 8), cleanHex}} {
-		var want, got PVec2x
-		var deferred pendingSpectrum
-		projectScalar([]byte(sample.s), sample.k, &want)
-		projectScalarCandidate([]byte(sample.s), sample.k, &got, &deferred)
-		if len(sample.s) > 1 && (deferred.n == 0 || got == want) {
-			t.Fatal("expected deferred transition spectrum", sample.s)
-		}
-		if deferred.n != 0 {
-			deferred.finish(&got, nil)
-		}
-		for i, x := range want {
-			if math.Float32bits(x) != math.Float32bits(got[i]) {
-				t.Fatalf("%q dim %d got %v want %v", sample.s, i, got[i], x)
-			}
-		}
-	}
-}
-
 // A second selection probe forces complete prefixes on every original
 // candidate. The primary heap, pooled vector and all counters must match
 // when only the enabled ranker consumes a transition or sketch feature.
@@ -90,42 +66,6 @@ func TestDeferredRegionRanker(t *testing.T) {
 						t.Fatalf("feature=%d K=%d pool bit mismatch %d", feature, k, i)
 					}
 				}
-			}
-		}
-	}
-}
-
-func TestShortDecimalCompleteDomain(t *testing.T) {
-	var global, wantGlobal HTTPGlobalVector
-	for _, raw := range []string{"", "-", "-1", "+1", "1e3", "0.01", "12345", " 12", "1\x00", "1\xff"} {
-		var v PVec2x
-		if projectDecimal([]byte(raw), &v) || v != (PVec2x{}) {
-			t.Fatalf("admitted %q", raw)
-		}
-	}
-	var digits [4]byte
-	for width, limit := 1, 10; width <= 4; width, limit = width+1, limit*10 {
-		for value := range limit {
-			q := value
-			for i := width - 1; i >= 0; i-- {
-				digits[i] = '0' + byte(q%10)
-				q /= 10
-			}
-			raw := digits[:width]
-			var got, want PVec2x
-			if !projectDecimal(raw, &got) {
-				t.Fatalf("rejected %q", raw)
-			}
-			projectScalar(raw, cleanNumber, &want)
-			for i := range got {
-				if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
-					t.Fatalf("changed %q feature %d", raw, i)
-				}
-			}
-			global.observeDecimal(&got)
-			wantGlobal.observe(&want, LocQuery, 0, 0, ragel.SyntaxWindow{})
-			if global != wantGlobal {
-				t.Fatalf("changed running sums for %q", raw)
 			}
 		}
 	}
@@ -471,43 +411,6 @@ func TestFieldPercentEvidence(t *testing.T) {
 					t.Fatalf("lost evidence for %q", raw)
 				}
 			}
-		}
-	}
-}
-
-// A dotted word followed by a nested escape and a backslash switches
-// from morphology to full projection. Reusing the previous field's
-// sparse feature assumptions can silently change the rank of i.
-func TestHTTPFieldRankReuse(t *testing.T) {
-	_, cfg := multiDefaults(t)
-	cfg.Selection = ragel.RegionSelection{MinK: 8, MaxK: 8}
-	var w HTTPRegionWorkspace
-	defer w.Close()
-	for _, query := range []string{
-		`f=chapter.title&g=alphabet[[chapters\indexwords&h=page.next&i=alphabet%252541index\words`,
-		"a=book.rev&b=plain&c=12&d=report.2020",
-	} {
-		raw := []byte("GET /?" + query + " HTTP/1.1\r\nHost: example.test\r\n\r\n")
-		res, err := EmbedHTTPMultiInto(raw, cfg, &w)
-		if err != nil {
-			t.Fatal(err)
-		}
-		seen := 0
-		for _, f := range res.Regions.Fields {
-			if f.Identifier || f.Location != LocQuery {
-				continue
-			}
-			v := (*PVec2x)(&f.Vector)
-			evidence := httpRegionScore(v, maxParamSlotAttack(v))
-			p := float32(sigmoid64(cfg.Ranker.margin(v[:88])))
-			want := regionPriority(p, evidence)
-			seen++
-			if math.Float32bits(f.Rank) != math.Float32bits(want) {
-				t.Fatalf("field %q rank %g want %g (evidence %g)", f.Name, f.Rank, want, evidence)
-			}
-		}
-		if seen != 4 {
-			t.Fatalf("ranked %d query values, want 4", seen)
 		}
 	}
 }

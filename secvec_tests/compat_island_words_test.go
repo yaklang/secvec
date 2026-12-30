@@ -45,3 +45,33 @@ func TestIslandTransportProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestIslandLexemeClasses(t *testing.T) {
+	lex := secvec.CompileIslandLexicon()
+	words := lex.Identifiers.Lexemes()
+	for _, tc := range []struct {
+		token string
+		class uint8
+		event bool
+	}{
+		{"query", lex.GraphQL, false}, {"Query", lex.Word, false},
+		{"Object", lex.Prototype, false}, {"object", lex.Word, false},
+		{"Class", lex.Prototype, false}, {"sElecT", lex.SQLStrong, false},
+		{"ONFOCUS", lex.ShellHead, true}, {"onfocus2", lex.Word, false},
+		{"one", lex.Word, false}, {"select_image_001", lex.Word, false},
+		{"query_with_a_long_common_prefix", lex.Word, false},
+	} {
+		s := words.Start()
+		for i := 0; i < len(tc.token); i++ {
+			if !words.Step(&s, tc.token[i]) {
+				t.Fatal(tc.token)
+			}
+		}
+		mask, h := words.Result(s)
+		end, m, h2 := words.Prefix([]byte(tc.token + ".jpg"))
+		class, event := lex.Activation.WordClass(mask)
+		if m != mask || h != h2 || end != len(tc.token) || class != tc.class || event != tc.event {
+			t.Errorf("%s: class %d event %t length %d", tc.token, class, event, end)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"sync"
 
@@ -101,7 +102,7 @@ func (r *PayloadDetection) checkContext(e *payloadRulesEngine, sc *ragel.Scratch
 		return nil
 	}
 	if !m.hardExploit && (payloadLiteral(e, sc, pre, p.Label) ||
-		sc.TrackHasFlag(ragel.TrackRaw, e.flags.descriptorLiteral) && descriptorCollision(sc, m, pre, p.Label)) {
+		sc.TrackHasFlag(ragel.TrackRaw, e.flags.descriptorLiteral) && descriptorMatch(&sc.Stats, sc.Actions()) && descriptorScope(m.zeroChainHits, m.dominantChainID >= 0, m.inCodeFence, pre.active, p.Label)) {
 		r.Alert, r.Review = false, false
 		r.Source = PayloadFromContext
 		return nil
@@ -147,18 +148,21 @@ func (r *PayloadDetection) checkContext(e *payloadRulesEngine, sc *ragel.Scratch
 // The literal has a separate, strict source grammar. Generic decoding
 // may expose binary tag bytes. Require both tracks to be free of even
 // partial chains, and explain the entire primitive set with escaping.
-func descriptorCollision(sc *ragel.Scratch, m *segmentSummary, cues payloadCues, label string) bool {
+func descriptorScope(zeroChainHits, dominant, inCodeFence bool, active uint64, label string) bool {
 	const escaping = 1 << (Dim2xEvasionPackerObfusc - 24)
 	switch label {
 	case ClassSuspiciousObfusc, ClassOpenRedirect, ClassPathTraversal, ClassXSS:
 	default:
 		return false
 	}
-	if cues.active&^escaping != 0 ||
-		m.dominantChainID >= 0 || !m.zeroChainHits || m.inCodeFence {
+	if active&^escaping != 0 ||
+		dominant || !zeroChainHits || inCodeFence {
 		return false
 	}
-	st := &sc.Stats
+	return true
+}
+func descriptorMatch(st *ragel.StreamStats, acts ragel.ActionFacts) bool {
+
 	// The completed source grammar accepts an escaped zero only as
 	// an enum value or oneof index. Never discount a raw NUL, a
 	// second zero, a different encoding or a partial descriptor.
@@ -168,53 +172,180 @@ func descriptorCollision(sc *ragel.Scratch, m *segmentSummary, cues payloadCues,
 	var empty [ragel.DirtyChainWords]uint64
 	return st.HasDecoded && st.ValidUTF8 && st.HighBytes == 0 && st.Ctrls == 0 &&
 		!st.HasFences && st.B64Len == 0 && st.URLEncBytes == 0 && st.HTMLEntCount == 0 &&
-		sc.TrackActiveChainWords(ragel.TrackRaw) == empty && sc.TrackActiveChainWords(ragel.TrackDecoded) == empty
+		acts.ChainWords(ragel.TrackRaw) == empty && acts.ChainWords(ragel.TrackDecoded) == empty
 }
 
-// Require a complete literal interpretation and a single family.
-func payloadLiteral(e *payloadRulesEngine, sc *ragel.Scratch, cues payloadCues, label string) bool {
-	st := &sc.Stats
+// Isolate feature policy from the completed, immutable grammar evidence.
+// The zero value has no recognized production.
+type literalKind uint8
+
+const (
+	literalNone literalKind = iota
+	literalArithmetic
+	literalLog
+	literalComponent
+	literalQualified
+	literalTemplate
+	literalReference
+	literalCount
+)
+
+func resolveLiteral(peak float32, active uint64, label string) literalKind {
+	switch label {
+	case ClassReconScanner, ClassSQLi:
+		// A connector alone can start a timer chain without completing it.
+		const partial = 1<<(DimPrimSQLFunc-24) | 1<<(Dim2xSubSQLiTimeError-24)
+		if active&^partial == 0 && peak < .5 {
+			return literalArithmetic
+		}
+	case ClassCMDi:
+		if active == 0 {
+			return literalLog
+		}
+	case ClassXSS:
+		const tags = 1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24)
+		if active&^tags == 0 {
+			return literalComponent
+		}
+	case ClassSuspiciousObfusc:
+		if active == 0 {
+			return literalQualified
+		}
+	case ClassSSTI:
+		const display = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
+		if active&^display == 0 {
+			return literalTemplate
+		}
+	case ClassPathTraversal:
+		if active&^(1<<(DimPrimPathTraversal-24)) == 0 {
+			return literalReference
+		}
+	}
+	return literalNone
+}
+
+func (d displayIDs) matches(st *ragel.StreamStats, a ragel.ActionFacts, k literalKind, rawVector func() ContentVector) bool {
 	if st.HasDecoded || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 || st.B64Len != 0 {
 		return false
 	}
-	switch label {
-	case ClassReconScanner, ClassSQLi:
-		// A connector by itself can start (but cannot complete) a timer
-		// chain. A complete display expression has no independent cue.
-		const partial = 1<<(DimPrimSQLFunc-24) | 1<<(Dim2xSubSQLiTimeError-24)
-		return cues.active&^partial == 0 && cues.peak < .5 && !st.HasFences &&
-			(sc.TrackHasFlag(ragel.TrackRaw, e.flags.integerOperation) || numericDisplay(sc, &e.flags))
-	case ClassCMDi:
-		// These short display and logging fragments can collide with
-		// command tokens even in the complete absence of a command.
-		return st.BytesTotal <= 256 && cues.active == 0 && sc.TrackActiveChainMask(ragel.TrackRaw) == 0 &&
-			!st.HasFences && st.BidiMarkHits == 0 && st.HexUniEsc == 0 && st.URLEncBytes == 0 &&
-			(sc.TrackHasFlag(ragel.TrackRaw, e.flags.clockMember) || sc.TrackHasFlag(ragel.TrackRaw, e.flags.quantityLabel))
-	case ClassXSS:
-		// Both ends of a single component script can contribute to
-		// markup chains. No other chain may have even partially matched.
-		const tags = 1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24)
-		if cues.active&^tags != 0 || !sc.TrackHasFlag(ragel.TrackRaw, e.flags.exportedProps) ||
-			st.BytesTotal > 1024 || st.HasFences || sc.HasFlag(e.flags.hardXSS) {
+	const raw = ragel.TrackRaw
+	f, id := d.f, d.id
+	switch k {
+	case literalArithmetic:
+		return !st.HasFences && (a.Flag(raw, f.integerOperation) || a.AnyFlag(f.numericDisplay))
+	case literalLog:
+		return st.BytesTotal <= 256 && a.ActiveChains(raw) == 0 && !st.HasFences && st.BidiMarkHits == 0 && st.HexUniEsc == 0 && st.URLEncBytes == 0 && (a.Flag(raw, f.clockMember) || a.Flag(raw, f.quantityLabel))
+	case literalComponent:
+		if !a.Flag(raw, f.exportedProps) || st.BytesTotal > 1024 || st.HasFences || a.AnyFlag(f.hardXSS) {
 			return false
 		}
-		id := &e.ids
+		// Both ends can enter markup chains. Preserve any competing chain.
 		allowed := uint64(1)<<id.xssScriptOpen | uint64(1)<<id.xssDangerTagSink | uint64(1)<<id.xssBreakoutTag
-		return sc.TrackActiveChainMask(ragel.TrackRaw)&^allowed == 0 &&
-			sc.TrackChainHits(ragel.TrackRaw, id.xssScriptOpen) == 1 &&
-			sc.TrackChainHits(ragel.TrackRaw, id.xssDangerTagSink) <= 1 &&
-			sc.TrackChainHits(ragel.TrackRaw, id.xssBreakoutTag) == 0
-	case ClassSuspiciousObfusc:
-		return cues.active == 0 && st.URLEncBytes == 0 && sc.TrackHasFlag(ragel.TrackRaw, e.flags.qualifiedLabel)
-	case ClassSSTI:
-		const display = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
-		return cues.active&^display == 0 && displayField(e, sc, false)
-	case ClassPathTraversal:
-		const ref = 1 << (DimPrimPathTraversal - 24)
-		f := &e.flags
-		return sc.TrackHasFlag(ragel.TrackRaw, f.sourceExcerpt) && !sc.HasFlag(f.highRiskFile) && !sc.HasFlag(f.sensFileAnyHit) && !sc.HasFlag(f.maskedSystemPath) && cues.active&^ref == 0
+		return a.ActiveChains(raw)&^allowed == 0 && a.Chain(raw, id.xssScriptOpen).Hits == 1 && a.Chain(raw, id.xssDangerTagSink).Hits <= 1 && a.Chain(raw, id.xssBreakoutTag).Hits == 0
+	case literalQualified:
+		return st.URLEncBytes == 0 && a.Flag(raw, f.qualifiedLabel)
+	case literalTemplate:
+		return d.field(st, a, false, rawVector)
+	case literalReference:
+		return a.Flag(raw, f.sourceExcerpt) && !a.AnyFlag(f.highRiskFile) && !a.AnyFlag(f.sensFileAnyHit) && !a.AnyFlag(f.maskedSystemPath)
 	}
 	return false
+}
+
+// The decision path evaluates only the requested contributor.
+func payloadLiteral(e *payloadRulesEngine, sc *ragel.Scratch, cues payloadCues, label string) bool {
+	k := resolveLiteral(cues.peak, cues.active, label)
+	return k != literalNone && e.displayIDs().matches(&sc.Stats, sc.Actions(), k, func() ContentVector { return projectContent(e, sc, summaryDecodeBytes) })
+}
+
+// LiteralSignals describes the independent pre-attenuation coordinates
+// of a field. Active uses bit (dimension - 24).
+type LiteralSignals struct {
+	Peak   float32
+	Active uint64
+}
+
+// MeasureLiteralSignals is shared with the decision path.
+func MeasureLiteralSignals(v *PVec2x) LiteralSignals {
+	if v == nil {
+		return LiteralSignals{}
+	}
+	c := payloadSignals(v)
+	return LiteralSignals{Peak: c.peak, Active: c.active}
+}
+
+// LiteralObservation is a detached explanation of one completed field.
+// It cannot change a prediction, emit an alert or reopen a scanner.
+type LiteralObservation struct {
+	RawDescriptor, DecodedDescriptor bool
+	RawDisplay, DecodedDisplay       int32
+	RawChains                        uint64
+	descriptor                       bool
+	matches                          [literalCount]bool
+}
+
+// DisplayLiteral identifies a verified literal display production.
+const DisplayLiteral = displayLiteral
+
+// Capture reads committed actions. Other programs or expired deliveries
+// clear the result. A model projection is requested only for a sized icon.
+func (r *LiteralObservation) Capture(a ragel.FlowActions) bool {
+	if r == nil {
+		return false
+	}
+	*r = LiteralObservation{}
+	if a.Status() != 0 {
+		return false
+	}
+	prog, ids := declaredPayload()
+	if !a.FromProgram(prog) {
+		return false
+	}
+	st := a.Statistics()
+	acts := a.Results()
+	if !acts.Available(ragel.TrackRaw) {
+		return false
+	}
+	d := displayIDs{&ids.flags, &ids.ids, &ids.regs, &ids.slots}
+	r.RawDescriptor = acts.Flag(ragel.TrackRaw, d.f.descriptorLiteral)
+	r.DecodedDescriptor = acts.Flag(ragel.TrackDecoded, d.f.descriptorLiteral)
+	r.RawChains = acts.ActiveChains(ragel.TrackRaw)
+	r.descriptor = r.RawDescriptor && descriptorMatch(&st, acts)
+	if d.verified(acts, ragel.TrackRaw) {
+		r.RawDisplay = acts.Register(ragel.TrackRaw, d.reg.displayExpression)
+	}
+	if st.HasDecoded && d.verified(acts, ragel.TrackDecoded) {
+		r.DecodedDisplay = acts.Register(ragel.TrackDecoded, d.reg.displayExpression)
+	}
+	var missing bool
+	for k := literalArithmetic; k < literalCount; k++ {
+		r.matches[k] = d.matches(&st, acts, k, func() ContentVector {
+			var p ContentObservation
+			if !p.Capture(a, ContentDecodeLimit) {
+				missing = true
+				return ContentVector{}
+			}
+			return p.Vector()
+		})
+	}
+	if missing {
+		*r = LiteralObservation{}
+		return false
+	}
+	return true
+}
+
+// Explains tests one family against the same independent evidence gates.
+func (r *LiteralObservation) Explains(cues LiteralSignals, label string) bool {
+	return r != nil && r.matches[resolveLiteral(cues.Peak, cues.Active, label)]
+}
+
+// DescriptorContext records which independent segment facts were present.
+type DescriptorContext struct{ ZeroChainHits, DominantChain, InCodeFence bool }
+
+// ExplainsDescriptor additionally requires a completed raw descriptor.
+func (r *LiteralObservation) ExplainsDescriptor(c DescriptorContext, cues LiteralSignals, label string) bool {
+	return r != nil && r.descriptor && descriptorScope(c.ZeroChainHits, c.DominantChain, c.InCodeFence, cues.Active, label)
 }
 
 func payloadDocumentCues(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, tr ragel.TrackKind) (code, markup bool) {
@@ -333,4 +464,34 @@ func literalChecksumStatement(e *payloadRulesEngine, sc *ragel.Scratch, m *segme
 		st.Freq[';'] == 1 && st.Freq['('] == 1 && st.Freq[')'] == 1 && st.QuotesSingle+st.QuotesDouble == 2 &&
 		st.RawTrim.LastByte == ';' && st.Freq['\n'] == 0 && st.Freq['\r'] == 0 &&
 		!sc.HasFlag(e.flags.standaloneSQL) && !sc.HasFlag(e.flags.tmplDelims)
+}
+
+// PayloadContextInfo identifies a loaded residual model and its operating
+// points. It contains no model storage or mutable feature state.
+type PayloadContextInfo struct {
+	Width                int
+	Weak, Decision, High float64
+	Digest               [sha256.Size]byte
+}
+
+func contextInfo(m *httpForest, data []byte) *PayloadContextInfo {
+	return &PayloadContextInfo{Width: m.width, Weak: m.weak, Decision: m.decision, High: m.high, Digest: sha256.Sum256(data)}
+}
+
+// InspectPayloadContext validates a serialized residual without installing it.
+func InspectPayloadContext(data []byte) (*PayloadContextInfo, error) {
+	m, err := decodeHTTPForest(data, "SVPCX001", payloadContextDim, payloadContextDim)
+	if err != nil {
+		return nil, err
+	}
+	return contextInfo(m, data), nil
+}
+
+// DefaultPayloadContext describes the residual used in payload decisions.
+func DefaultPayloadContext() (*PayloadContextInfo, error) {
+	m, err := payloadContextModel()
+	if err != nil {
+		return nil, err
+	}
+	return contextInfo(m, payloadContextBytes), nil
 }

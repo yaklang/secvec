@@ -61,3 +61,39 @@ func TestLaunchTrackBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestShellOperandIsolation(t *testing.T) {
+	launch := committedLaunch(t, actionInputs(t))
+	for _, r := range []struct {
+		s    string
+		want bool
+	}{
+		{"sh -c ls -l /preview", true},
+		{"sh -c 'ls -l /preview'", true},
+		{"sh -c 'ls' -l /preview", false},
+		{"sh -c ls -l /preview notes", false},
+		{"sh -c ls --invalid", false},
+		{"ls /preview", false},
+		{"chroot / pwd", true},
+		{"chroot relative pwd", false},
+		{"eval 'pwd'", true},
+		{"eval 'pwd' other", false},
+		{"xargs -I{} pwd", true},
+		{"xargs -I{} preview", false},
+		{`Rscript -e 'system(label)'`, true},
+		{`Rscript -e 'print("system(label)")'`, false},
+		{`lua -e os.execute(label)`, true},
+		{`lua -e 'os.execute(label)'junk`, false},
+		{`lua -e 'other.os.execute(label)'`, false},
+		{`node -e 'process.mainModule.require("child_process").spawn(label)'`, true},
+		{`node -e 'other.require("child_process").spawn(label)'`, false},
+		{`perl -e 'open(f,"preview.txt")'`, false},
+		{`perl -e 'open(f,"|preview")'`, true},
+		{`perl -e 'open(f,"preview")'`, false},
+		{`perl -e 'qx(label)'`, true},
+	} {
+		if got := launch([]byte(r.s)); got != r.want {
+			t.Errorf("%q got %v", r.s, got)
+		}
+	}
+}

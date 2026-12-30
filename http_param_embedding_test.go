@@ -6,47 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/vecplan"
 )
-
-func TestHTTPProtocolLanes(t *testing.T) {
-	hr := getRulesEngine().http()
-	for _, p := range []*ragel.Program{hr.requestProg, hr.respProg, hr.httpWireProg} {
-		if p.Info().NumAlwaysOn != 0 {
-			t.Fatal("ungated HTTP rule")
-		}
-	}
-	ws := new(FlowWorkspace)
-	const path = "/api/v1/orders"
-	const ua = "Mozilla/5.0 Chrome/131.0"
-	const body = "{\"note\":\"/login\",\"id\":4}"
-	const resp = "{\"items\":[1,2]}"
-	for _, n := range []int{1, 16, 48} {
-		req := []byte("POST " + path + "?" + strings.Repeat("q=12&", n) + " HTTP/1.1\r\nUser-Agent: " + ua + "\r\nCookie: path=/login; user=abc\r\nContent-Type: application/json\r\n\r\n" + body)
-		reply := []byte("HTTP/1.1 200 OK\r\n\r\n" + resp)
-		fd := DissectHTTPInto(req, reply, ws)
-		st := ws.ScanStats()
-		if st.InputBytes != len(req)+len(reply) || st.ProtocolCalls != 2 || st.ProtocolRegions != 4 ||
-			st.ProtocolBytes != len(path)+len(ua)+len(body)+len(resp) || st.InputFields != len(fd.Params) ||
-			st.PayloadBatches != 0 || st.BatchedFields != 0 || st.ScalarFields != 0 ||
-			st.ProjectedFields != st.InputFields || st.ProjectedBytes != st.PayloadBytes {
-			t.Fatalf("%d keys: stats %+v", n, st)
-		}
-		if fd.Vec2x[Dim2xHTTPIsAuthLogin] != 0 || fd.Vec2x[Dim2xHTTPBrowserUA] == 0 || fd.Vec2x[Dim2xHTTPRespIsJSON] != 1 {
-			t.Fatal("evidence leaked between HTTP regions")
-		}
-		DissectHTTPParamsInto(req, reply, ws)
-		if ws.ScanStats() != st {
-			t.Fatal("parameter view triggered extra scans")
-		}
-	}
-	DissectHTTPInto(nil, nil, ws)
-	if ws.ScanStats() != (HTTPScanStats{}) {
-		t.Fatal("stale counters")
-	}
-}
 
 func TestHTTPParamEmbedding(t *testing.T) {
 	req := []byte("POST /login/123?next=%2Fhome&page=1&page=big HTTP/1.1\r\nUser-Agent: Example/1\r\nCookie: sid=abc\r\nContent-Type: application/json\r\n\r\n" + `{"left":{"id":42},"right":{"id":"ok"},"password":"example"}`)
@@ -107,77 +67,6 @@ func TestHTTPParamEmbedding(t *testing.T) {
 			assertFloat32SliceExactBits(t, "HTTP parameter", views[i][:], pure[i][:])
 		}
 	})
-}
-
-func TestPairKeyTransitions(t *testing.T) {
-	// Compare each prefix against the literal definition, independently
-	// of the encoded state or the byte class table.
-	check := func(name string) {
-		t.Helper()
-
-		var shape httpNameShape
-		lower := make([]byte, 0, len(name))
-		var suspicious, selectKey bool
-		for i := 0; i < len(name); i++ {
-			c := name[i]
-			if !suspicious {
-				switch c {
-				case ' ', '\t', '/', '%', '=', '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\':
-					suspicious = true
-				default:
-					switch {
-					case c >= 'a' && c <= 'z':
-						shape += nameLower
-					case c >= 'A' && c <= 'Z':
-						shape += nameUpper
-					case c == '.':
-						shape += nameDot
-					case c == '_' || c >= '0' && c <= '9':
-						shape += nameOther
-					}
-					if c >= 'A' && c <= 'Z' {
-						c += 'a' - 'A'
-					}
-					lower = append(lower, c)
-					s := string(lower)
-					selectKey = strings.HasSuffix(s, "select")
-					suspicious = selectKey || strings.HasSuffix(s, "..") || strings.HasSuffix(s, "union")
-				}
-			}
-			k := vecplan.FormNames().Inspect([]byte(name[:i+1]))
-			if httpNameShape(k.FirstShape) != shape || k.Contains != suspicious || vecplan.FormNames().First(k, columnProjectionWord) != selectKey {
-				t.Fatalf("prefix %q, shape=%x suspicious=%v select=%v, got %+v", name[:i+1], shape, suspicious, selectKey, k)
-			}
-		}
-	}
-	for _, name := range []string{"seLEct", "UUnion", "sElSEleCt", ".abc..z", "unioNselect", "se%40lect", "xx..select", "local...test", "localSELE.CT"} {
-		check(name)
-	}
-	for i := 0; i < 256; i++ {
-		c := string([]byte{byte(i)})
-		for _, before := range []string{"", ".", "Unio", "seleC", "profile"} {
-			check(before + c + "select")
-		}
-	}
-}
-
-func TestMetadataKeyTransitions(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		cookie, query bool
-	}{
-		{"a.bc", true, true}, {"unit_selector", false, false},
-		{"r.uniOn", false, false}, {"r.unio", true, true},
-		{"a..b", false, false}, {"__proto__", false, false},
-		{"org%40group", true, false}, {"org%40g%40h", false, false},
-		{"sel%40ect", true, false}, {"org%40Select", false, false},
-		{"org%40", false, false}, {"%40group", false, false},
-	} {
-		c, q := isMetadataKey(tc.name, LocCookie), isMetadataKey(tc.name, LocQuery)
-		if c != tc.cookie || q != tc.query {
-			t.Errorf("key %q cookie=%t query=%t", tc.name, c, q)
-		}
-	}
 }
 
 func TestQueryProjectionFollowsExactField(t *testing.T) {

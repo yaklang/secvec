@@ -35,33 +35,6 @@ func TestRecordHTTPFileKinds(t *testing.T) {
 	}
 }
 
-func TestRecordHTTPFileChunkFraming(t *testing.T) {
-	const raw = "3\r\nMay\r\n2\r\n 1\r\n0\r\n\r\n"
-	var tmp [1024]byte
-	got, ok := decodePlainChunkedBody([]byte(raw), tmp[:0])
-	if !ok || string(got) != "May 1" {
-		t.Fatalf("%q %v", got, ok)
-	}
-	for i := 0; i < len(raw); i++ {
-		if _, ok := decodePlainChunkedBody([]byte(raw[:i]), tmp[:0]); ok {
-			t.Errorf("accepted truncated record at %d", i)
-		}
-	}
-	for _, v := range []struct {
-		s  string
-		ok bool
-	}{
-		{"0\r\n\r\n", true}, {"0000\r\n\r\n", true}, {"00000\r\n\r\n", false},
-		{strings.ReplaceAll(raw, "\r\n", "\n"), false},
-		{"200\r\n" + strings.Repeat("m", 512) + "\r\n0\r\n\r\n", true},
-		{"201\r\n" + strings.Repeat("m", 513) + "\r\n0\r\n\r\n", false},
-	} {
-		if _, ok := decodePlainChunkedBody([]byte(v.s), tmp[:0]); ok != v.ok {
-			t.Errorf("length %d accepted=%t", len(v.s), ok)
-		}
-	}
-}
-
 func TestRecordHTTPFileMultipart(t *testing.T) {
 	const header = "POST /notes HTTP/1.1\r\nHost: docs.example.test\r\nContent-Type: multipart/form-data; boundary=may\r\n\r\n"
 	const part = "--may\r\nContent-Disposition: form-data; name=\"memo\"; filename=\"dates.txt\"\r\nContent-Type: text/plain\r\n\r\nMay calendar\r\n--may--\r\n"

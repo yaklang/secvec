@@ -68,6 +68,31 @@ func TestHeldOutAttackTemperature(t *testing.T) {
 	}
 }
 
+func TestBinaryEvaluationCountsWrongFamilyAsDetected(t *testing.T) {
+	model, err := secvec.DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	train, _ := secvec.BuildPayloadBenchmarkDataset()
+	for _, sample := range train {
+		p := model.PredictSample(&sample, false, false)
+		if !p.IsAttack || p.Label == secvec.ClassSQLi {
+			continue
+		}
+		attack, benign := sample, sample
+		attack.Label, benign.Label = secvec.ClassSQLi, secvec.ClassBenignNaturalText
+		r := secvec.Evaluate(model, []secvec.Sample{attack, benign})
+		prob := float64(p.AttackProb)
+		wantBrier := ((1-prob)*(1-prob) + prob*prob) / 2
+		if r.AttackTotal != 1 || r.AttackDetected != 1 || r.AttackRecall != 1 || r.BenignFP != 1 ||
+			r.OverallAccuracy != 0 || math.Abs(r.AttackBrierScore-wantBrier) > 1e-7 {
+			t.Fatalf("binary and family metrics: %+v", r)
+		}
+		return
+	}
+	t.Fatal("expected a built-in attack prediction")
+}
+
 func TestNeymanPearsonBiasCalibrationAndCoresetDedup(t *testing.T) {
 	model, err := secvec.DefaultPayloadModel()
 	if err != nil {

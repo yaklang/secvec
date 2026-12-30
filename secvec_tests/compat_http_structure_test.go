@@ -9,6 +9,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestScalarArrayEvidence(t *testing.T) {
@@ -132,6 +133,51 @@ func TestScreenMetadataProof(t *testing.T) {
 	cfg.Limits.MaxRegions = 1
 	if r := run(document + `{"@type":"Product"}`); r.Resolution != 0 || !r.Incomplete || (!r.Alert && !r.Review) {
 		t.Fatal("incomplete key resolved")
+	}
+}
+
+func TestScreenJSONTypeScope(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, _ := secvec.DefaultHTTPDetector()
+	cfg.Selection = ragel.RegionSelection{MaxK: 16}
+	const schema = `"@context":"https://schema.example/"`
+	const leaf = `"@type":"Product"`
+	for _, tc := range []struct {
+		body string
+		n    int
+	}{
+		{`{` + schema + `,` + leaf + `}`, 1},
+		{`{"rows":[{` + leaf + `},{"items":[{` + leaf + `}]}],` + schema + `}`, 2},
+		{`[{"rows":[{` + leaf + `}]},{` + schema + `}]`, 0},
+		{`{"x":{` + leaf + `},"y":{` + schema + `}}`, 0},
+		{`{` + schema + `,"x":{"@context":null,` + leaf + `}}`, 0},
+		{`{` + schema + `,"x":{"@context":"ftp://schema.example",` + leaf + `}}`, 0},
+		{`{` + schema + `,"@type":"com.example.Product"}`, 0},
+		{`{` + schema + `,` + schema + `,` + leaf + `}`, 0},
+		{`{` + schema + `,` + leaf + `,` + leaf + `}`, 0},
+		{`{` + leaf + `}`, 0},
+	} {
+		r, err := d.DetectInto([]byte("POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"+tc.body), cfg, nil, w)
+		if err != nil || r.Incomplete {
+			t.Fatal(err, r.Regions.Stats)
+		}
+		names, types := 0, 0
+		for _, f := range r.Regions.Fields {
+			if f.Name == "@type" {
+				types++
+				if f.Identifier {
+					names++
+				}
+			}
+		}
+		if names != tc.n || types != 2*strings.Count(tc.body, `"@type"`) {
+			t.Fatal(tc.body, "identifiers", names, "total type fields", types)
+		}
+	}
+	for _, ctx := range []string{"https://a", "https://127.0.0.1", "https://.a.b/", "http://a..example", "http://a-.example", "https://usr@a.example", "https://a.example/path", "https://a.example/#", "http://" + strings.Repeat("a", 64) + ".example"} {
+		if vecplan.JSONContext([]byte(ctx)) {
+			t.Fatal("invalid context", ctx)
+		}
 	}
 }
 

@@ -52,9 +52,9 @@ func (w *HTTPRegionWorkspace) commitPinnedProjection(i int) {
 		if !hit {
 			panic("secvec: missing pinned field projection")
 		}
-		e := w.neutral.prefix(slot)
-		copy(v[:88], e.prefix[:])
-		window = e.window
+		e, _, _ := w.neutral.Row(slot)
+		copy(v[:88], e.Vector[:])
+		window = e.Window
 	}
 	if slot := w.commitProjectedOutput(i, &v, ragel.RegionOutput{}, nil, window, nil, false, false, 0); slot >= 0 {
 		f := w.frame.batch.slots[i]

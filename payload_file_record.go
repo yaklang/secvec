@@ -385,7 +385,7 @@ func plainHTTPMessageKind(b []byte) string {
 	}
 	var chunkBuf [1024]byte
 	if hasTE {
-		ub, ok := decodePlainChunkedBody(body, chunkBuf[:0])
+		ub, ok := plans.ReadRecordChunks(body, chunkBuf[:0])
 		if !ok {
 			return ""
 		}
@@ -636,39 +636,6 @@ func plainHTTPSLocation(val []byte) bool {
 		return plainDottedAuthority(rest)
 	}
 	return plainDottedAuthority(rest[:slash]) && validPlainOriginPath(rest[slash:])
-}
-
-func decodePlainChunkedBody(b, dst []byte) ([]byte, bool) {
-	var r ragel.ChunkReader
-	if r.Reset(plans.RequestChunks(), 0, 1024-len(dst)) != nil {
-		return nil, false
-	}
-	var e ragel.ChunkEvent
-	for pos := 0; !r.Done(); {
-		n, ok, err := r.Next(b[pos:], true, &e)
-		if err != nil {
-			return nil, false
-		}
-		pos += n
-		if !ok {
-			continue
-		}
-		switch e.Kind {
-		case ragel.ChunkSize:
-			if e.Status != 0 || e.Line.Extension || e.Line.Digits > 4 || e.Line.Size > 512 {
-				return nil, false
-			}
-		case ragel.ChunkData:
-			dst = append(dst, b[e.Data.RawStart:e.Data.RawEnd]...)
-		case ragel.ChunkTrailer:
-			return nil, false
-		}
-	}
-	f := r.Facts()
-	if f.Status != 0 || !f.Complete || f.Trailers != 0 || f.Next != len(b) {
-		return nil, false
-	}
-	return dst, true
 }
 
 func httpExcerptSensitiveKey(k []byte) bool {

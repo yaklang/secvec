@@ -129,16 +129,37 @@ func fullRank(i int, scores []float64) int {
 }
 
 func (t *familyTrace) observe(source string, matrix []islandWeightRow, logits []float64, best int, denominator float64) {
+	t.rankLabels(source, logits, best, denominator, familyLabels{rows: matrix})
+}
+
+func (t *familyTrace) observeLabels(source string, labels []string, logits []float64, best int, denominator float64) {
+	t.rankLabels(source, logits, best, denominator, familyLabels{names: labels})
+}
+
+type familyLabels struct {
+	rows  []islandWeightRow
+	names []string
+}
+
+func (m familyLabels) at(i int) string {
+	if m.rows != nil {
+		return m.rows[i].Label
+	}
+	return m.names[i]
+}
+
+func (t *familyTrace) rankLabels(source string, logits []float64, best int, denominator float64, labels familyLabels) {
 	t.pending = familyHead{}
-	if source == "" || matrix[best].Label == "other" || matrix[best].Label == "benign" {
+	if source == "" || labels.at(best) == "other" || labels.at(best) == "benign" {
 		return
 	}
 	// Compare the original float64 logits, retaining declaration order
 	// on ties. Do not renormalize after dropping non-family labels.
 	var top [familyLimit]int
 	n := 0
-	for i, r := range matrix {
-		if r.Label == "other" || r.Label == "benign" {
+	for i := range logits {
+		name := labels.at(i)
+		if name == "other" || name == "benign" {
 			continue
 		}
 		n = insertRank(&top, n, i, logits)
@@ -146,7 +167,7 @@ func (t *familyTrace) observe(source string, matrix []islandWeightRow, logits []
 	t.pending.n = n
 	for k, i := range top[:n] {
 		rank := fullRank(i, logits)
-		t.pending.items[k] = FamilyCandidate{Family: matrix[i].Label, Source: source, Score: float32(math.Exp(logits[i]-logits[best]) / denominator), ModelRank: rank}
+		t.pending.items[k] = FamilyCandidate{Family: labels.at(i), Source: source, Score: float32(math.Exp(logits[i]-logits[best]) / denominator), ModelRank: rank}
 	}
 }
 
@@ -273,3 +294,78 @@ func headSource(rows []islandWeightRow) string {
 		return ""
 	}
 }
+
+// FamilyRanking replays detached scores and field evidence for an offline
+// comparison. The zero value starts a new request. It does not run a model,
+// change a verdict or rescale independent heads into a common probability.
+// Do not copy it after use or share it between concurrent requests.
+type FamilyRanking struct {
+	trace familyTrace
+}
+
+// ObserveIsland records one hypothesis in model order. winner and denominator
+// belong to the complete original head (including non-family labels).
+// Invalid inputs discard the pending hypothesis but not prior attachments.
+func (r *FamilyRanking) ObserveIsland(source string, labels []string, logits []float64, winner int, denominator float64) bool {
+	r.trace.pending = familyHead{}
+	if len(labels) != len(logits) || winner < 0 || winner >= len(labels) || denominator <= 0 || math.IsInf(denominator, 0) || math.IsNaN(denominator) {
+		return false
+	}
+	for i, x := range logits {
+		if labels[i] == "" || math.IsInf(x, 0) || math.IsNaN(x) {
+			return false
+		}
+	}
+	r.trace.observeLabels(source, labels, logits, winner, denominator)
+	return true
+}
+
+// Attach retains the observed ranking only when the accepted assessment
+// has the same winner and score. A negative index denotes the payload.
+func (r *FamilyRanking) Attach(index int, loc ParamLocation, result IslandAssessment) {
+	if !result.Available {
+		r.trace.pending = familyHead{}
+		return
+	}
+	r.trace.accept(index, loc, islandDecision{family: result.Family, strength: result.Score, recover: result.Recovered})
+}
+
+// Pending reports the number of current candidates before field attachment.
+// A payload head stays inline and remains pending for For.
+func (r *FamilyRanking) Pending() int { return r.trace.pending.n }
+
+// FieldCount excludes the separate whole-payload result.
+func (r *FamilyRanking) FieldCount() int { return len(r.trace.heads) }
+
+// ObservePayload takes the complete fused class output, in declaration order.
+// A failed update drops the previous payload ranking to avoid stale evidence.
+func (r *FamilyRanking) ObservePayload(classes []ClassEntry, scores []float64) bool {
+	r.trace.payload = familyHead{}
+	r.trace.winner, r.trace.winnerScore = "", 0
+	if len(classes) == 0 || len(classes) != len(scores) {
+		return false
+	}
+	for i, x := range scores {
+		if classes[i].Meta.Name == "" || math.IsInf(x, 0) || math.IsNaN(x) || math.Abs(x) > math.MaxFloat32 {
+			return false
+		}
+	}
+	r.trace.observePayload(classes, scores)
+	return true
+}
+
+// AddSignal retains the strongest independent evidence for each family.
+func (r *FamilyRanking) AddSignal(s FamilySignal) {
+	if s.Family != "" && !math.IsNaN(float64(s.Strength)) && !math.IsInf(float64(s.Strength), 0) {
+		r.trace.signal(s)
+	}
+}
+
+// Signals returns a detached, strength-ordered copy of the retained signals.
+func (r *FamilyRanking) Signals() []FamilySignal {
+	return append([]FamilySignal(nil), r.trace.signals[:r.trace.n]...)
+}
+
+// For applies the same coverage, field and winner checks as live reporting.
+// The supplied decision is preserved.
+func (r *FamilyRanking) For(d DetectionResult) CandidateResult { return r.trace.result(d) }

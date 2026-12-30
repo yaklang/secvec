@@ -211,3 +211,13 @@ func httpHasSuffixFold(s []byte, suf string) bool {
 	}
 	return true
 }
+
+// InspectHTTPCompilation describes the request, response and transport
+// programs in that order. The result contains no mutable program handles.
+func InspectHTTPCompilation() (result [3]PayloadCompilation) {
+	rules := getRulesEngine().http()
+	for i, p := range [...]*ragel.Program{rules.requestProg, rules.respProg, rules.httpWireProg} {
+		result[i] = inspectCompilation(p)
+	}
+	return result
+}

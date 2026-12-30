@@ -3,6 +3,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/plans"
+
 	"bytes"
 	"compress/flate"
 	"compress/zlib"
@@ -15,7 +17,10 @@ import (
 func TestHTTPBorrowedDecodeSpace(t *testing.T) {
 	b := &httpParamBatch{regions: &httpRegionBudget{screen: true, maxBytes: 4096, decodeBytes: 4096}}
 	b.init()
-	header := b.lowerContentType([]byte("Application/Vnd.Example+JSON"))
+	rawName := []byte("Application/Vnd.Example+JSON")
+	var control plans.Control
+	plans.Media().ReadInto(rawName, control.Folded[:], &control.Media)
+	header, _, _ := b.consumeMedia(rawName, &control)
 	first, _, ok := readHTTPChunks([]byte("3\r\none\r\n0\r\n\r\n"), 64, b)
 	if !ok || b.stats.Incomplete {
 		t.Fatal("chunk framing")

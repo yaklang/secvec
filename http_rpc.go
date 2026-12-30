@@ -4,57 +4,22 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"math"
-	"strings"
+
+	"github.com/yaklang/secvec/plans"
 )
 
 // Only the inline detector uses strict RPC framing. Legacy dissections
 // continue to expose their original bounded, best-effort field set.
-type rpcFormat uint8
+type rpcFormat = plans.RPCFormat
 
 const (
-	rpcProto rpcFormat = 1 << iota
-	rpcFramed
-	rpcText
-	rpcConnect
-	rpcJSON
-	rpcUnknown
+	rpcProto   = plans.RPCProto
+	rpcFramed  = plans.RPCFramed
+	rpcText    = plans.RPCText
+	rpcConnect = plans.RPCConnect
+	rpcJSON    = plans.RPCJSON
+	rpcUnknown = plans.RPCUnknown
 )
-
-// Match the lower-case media type, never its parameters. In particular
-// gRPC with a +proto suffix still requires the five-byte envelope.
-func rpcMedia(ct string) rpcFormat {
-	if len(ct) < len("application/") || ct[:len("application/")] != "application/" {
-		return 0
-	}
-	media, _, _ := strings.Cut(ct[len("application/"):], ";")
-	media = strings.TrimSpace(media)
-	switch media {
-	case "proto", "protobuf", "x-protobuf", "vnd.google.protobuf":
-		return rpcProto
-	}
-	prefix, suffix, hasSuffix := strings.Cut(media, "+")
-	mode := rpcFramed
-	switch prefix {
-	case "grpc", "grpc-web":
-	case "grpc-web-text":
-		mode |= rpcText
-	case "connect":
-		if !hasSuffix {
-			return 0
-		}
-		mode |= rpcConnect
-	default:
-		return 0
-	}
-	switch {
-	case !hasSuffix || suffix == "proto":
-		return mode | rpcProto
-	case suffix == "json":
-		return mode | rpcJSON
-	default:
-		return mode | rpcUnknown
-	}
-}
 
 type rpcCoding uint8
 
@@ -142,10 +107,10 @@ func (pb *httpParamBatch) rpcMessage(frame []byte, codec rpcCoding, remaining *i
 		// Keep a recognizable prefix for inspection, but never treat
 		// guessed compression as a verified message boundary.
 		pb.stats.mark(HTTPRPCFraming)
-		switch {
-		case hasGzipHeader(frame):
+		switch plans.BodyPrefix(frame) {
+		case plans.CodingGzip:
 			d = pb.readHTTPGzip(frame, *remaining, true)
-		case hasZlibHeader(frame):
+		case plans.CodingDeflate:
 			d = pb.readHTTPDeflate(frame, *remaining)
 		default:
 			return nil, false

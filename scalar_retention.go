@@ -1,5 +1,18 @@
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
+// ProjectionKeys describes a committed, possibly deferred projection.
+// A deferred view is borrowed until the originating lane is reused.
+// For a scalar, Channels and Sketch are detached and View must be empty.
+type ProjectionKeys struct {
+	Width             int
+	Normalized, Merge bool
+	View              ragel.DeferredSketch12
+	Channels          uint64
+	Sketch            [SketchDimCount]int16
+}
+
 // A retained scalar has no borrowed slice. It may outlive its field
 // or the entire traversal, including all source storage.
 func commitTerminal(t *terminal, v *PVec2x, p *pendingSpectrum) {

@@ -1755,10 +1755,7 @@ func singlePercentDecodeKeepNulMask(raw []byte, queryPlus bool, dst []byte, mask
 	if cap(dst) < len(raw) || len(raw) > 3*maxProofBytes {
 		return nil, false
 	}
-	plan := uriProofPlan
-	if queryPlus {
-		plan = formProofPlan
-	}
+	plan := fieldplan.PercentDecoders().Proof(queryPlus)
 	out, ok := plan.Decode(dst, raw, mask)
 	if !ok {
 		return nil, false

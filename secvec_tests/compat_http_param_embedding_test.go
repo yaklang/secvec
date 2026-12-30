@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestHTTPPathAndSampleBoundaries(t *testing.T) {
@@ -200,5 +201,125 @@ func TestHTTPParamProtocolAnomaly(t *testing.T) {
 	_, fields = secvec.DissectHTTPParamsInto([]byte("GET /?id=1 HTTP/1.1\r\n\r\n"), nil, ws)
 	if len(fields) != 1 || fields[0][secvec.DimHTTPParamProtocolAnomaly] != 0 {
 		t.Fatal("stale protocol evidence")
+	}
+}
+
+func TestHTTPProtocolLanes(t *testing.T) {
+	for _, program := range secvec.InspectHTTPCompilation() {
+		if program.AlwaysOn != 0 || len(program.Modules) == 0 {
+			t.Fatal("missing or ungated HTTP program", program)
+		}
+	}
+	ws := new(secvec.FlowWorkspace)
+	const path = "/api/v1/orders"
+	const ua = "Mozilla/5.0 Chrome/131.0"
+	const body = "{\"note\":\"/login\",\"id\":4}"
+	const resp = "{\"items\":[1,2]}"
+	for _, n := range []int{1, 16, 48} {
+		req := []byte("POST " + path + "?" + strings.Repeat("q=12&", n) + " HTTP/1.1\r\nUser-Agent: " + ua + "\r\nCookie: path=/login; user=abc\r\nContent-Type: application/json\r\n\r\n" + body)
+		reply := []byte("HTTP/1.1 200 OK\r\n\r\n" + resp)
+		fd := secvec.DissectHTTPInto(req, reply, ws)
+		st := ws.ScanStats()
+		if st.InputBytes != len(req)+len(reply) || st.ProtocolCalls != 2 || st.ProtocolRegions != 4 ||
+			st.ProtocolBytes != len(path)+len(ua)+len(body)+len(resp) || st.InputFields != len(fd.Params) ||
+			st.PayloadBatches != 0 || st.BatchedFields != 0 || st.ScalarFields != 0 ||
+			st.ProjectedFields != st.InputFields || st.ProjectedBytes != st.PayloadBytes {
+			t.Fatalf("%d keys: stats %+v", n, st)
+		}
+		if fd.Vec2x[secvec.Dim2xHTTPIsAuthLogin] != 0 || fd.Vec2x[secvec.Dim2xHTTPBrowserUA] == 0 || fd.Vec2x[secvec.Dim2xHTTPRespIsJSON] != 1 {
+			t.Fatal("evidence leaked between HTTP regions")
+		}
+		secvec.DissectHTTPParamsInto(req, reply, ws)
+		if ws.ScanStats() != st {
+			t.Fatal("parameter view triggered extra scans")
+		}
+	}
+	secvec.DissectHTTPInto(nil, nil, ws)
+	if ws.ScanStats() != (secvec.HTTPScanStats{}) {
+		t.Fatal("stale counters")
+	}
+}
+
+func TestPairKeyTransitions(t *testing.T) {
+	// Compare each prefix against the literal definition, independently
+	// of the encoded state or the byte class table.
+	check := func(name string) {
+		t.Helper()
+
+		// The packed shape and the projection-word id are wire contracts.
+		const (
+			nameUpper            = 1
+			nameDot              = 1 << 8
+			nameLower            = 1 << 16
+			nameOther            = 1 << 24
+			columnProjectionWord = 2
+		)
+		var shape uint32
+		lower := make([]byte, 0, len(name))
+		var suspicious, selectKey bool
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			if !suspicious {
+				switch c {
+				case ' ', '\t', '/', '%', '=', '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\':
+					suspicious = true
+				default:
+					switch {
+					case c >= 'a' && c <= 'z':
+						shape += nameLower
+					case c >= 'A' && c <= 'Z':
+						shape += nameUpper
+					case c == '.':
+						shape += nameDot
+					case c == '_' || c >= '0' && c <= '9':
+						shape += nameOther
+					}
+					if c >= 'A' && c <= 'Z' {
+						c += 'a' - 'A'
+					}
+					lower = append(lower, c)
+					s := string(lower)
+					selectKey = strings.HasSuffix(s, "select")
+					suspicious = selectKey || strings.HasSuffix(s, "..") || strings.HasSuffix(s, "union")
+				}
+			}
+			k := vecplan.FormNames().Inspect([]byte(name[:i+1]))
+			if uint32(k.FirstShape) != shape || k.Contains != suspicious || vecplan.FormNames().First(k, columnProjectionWord) != selectKey {
+				t.Fatalf("prefix %q, shape=%x suspicious=%v select=%v, got %+v", name[:i+1], shape, suspicious, selectKey, k)
+			}
+		}
+	}
+	for _, name := range []string{"seLEct", "UUnion", "sElSEleCt", ".abc..z", "unioNselect", "se%40lect", "xx..select", "local...test", "localSELE.CT"} {
+		check(name)
+	}
+	for i := 0; i < 256; i++ {
+		c := string([]byte{byte(i)})
+		for _, before := range []string{"", ".", "Unio", "seleC", "profile"} {
+			check(before + c + "select")
+		}
+	}
+}
+
+func TestMetadataKeyTransitions(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cookie, query bool
+	}{
+		{"a.bc", true, true}, {"unit_selector", false, false},
+		{"r.uniOn", false, false}, {"r.unio", true, true},
+		{"a..b", false, false}, {"__proto__", false, false},
+		{"org%40group", true, false}, {"org%40g%40h", false, false},
+		{"sel%40ect", true, false}, {"org%40Select", false, false},
+		{"org%40", false, false}, {"%40group", false, false},
+	} {
+		plan := vecplan.MetadataNames()
+		accepted := func(join byte) bool {
+			f, ok := plan.Identifier([]byte(tc.name), join)
+			return ok && !f.Exact && !f.Contains
+		}
+		c, q := accepted('@'), accepted(0)
+		if c != tc.cookie || q != tc.query {
+			t.Errorf("key %q cookie=%t query=%t", tc.name, c, q)
+		}
 	}
 }

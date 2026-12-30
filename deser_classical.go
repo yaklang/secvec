@@ -12,6 +12,7 @@ import (
 	"github.com/klauspost/compress/flate"
 	"github.com/klauspost/compress/gzip"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/vecplan"
 )
@@ -302,12 +303,11 @@ type classicalInspectMatch struct {
 }
 
 const (
-	clsBehCommand    = 2
-	clsBehTemplate   = 3
-	clsBehXXE        = 5
-	clsBehDeser      = 10
-	clsBehSSRF       = 11
-	clsBehAuthTamper = 15 // HTTPBehaviorAuthTamper, distinct from wire trust violations.
+	clsBehCommand  = 2
+	clsBehTemplate = 3
+	clsBehXXE      = 5
+	clsBehDeser    = 10
+	clsBehSSRF     = 11
 )
 
 // JWTObservations retains token properties independently of exploit evidence.
@@ -3708,7 +3708,7 @@ func (facts literalEvidence) classicalMarkup(sample []byte, allowSSRF bool, mask
 	if has('e') && has('y') && has('J') && has('.') {
 		if idx := findByteSeq(sample, jwtLeadBytes); idx >= 0 && (idx == 0 || !isBase64AlphaNum(sample[idx-1])) {
 			if chain, ok := inspectJWTHdrTamperCold(sample[idx:]); ok {
-				return classicalInspectMatch{family: ClassAuthTamper, behavior: clsBehAuthTamper,
+				return classicalInspectMatch{family: ClassAuthTamper, behavior: fielddecision.TokenTamper,
 					chain: chain, isThreat: true}, true
 			} else if chain != "" {
 				observed.chain = chain

@@ -112,3 +112,11 @@ func surface() *ragel.SurfaceSpec {
 		Markers: 1<<(TildeFence-1) | 1<<(BacktickFence-1), Interior: 1 << (BlockStart - 1), Minimum: 6,
 	}
 }
+
+var encodedAlphabet = ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_%")
+
+// OutsideEncodedASCII reports ASCII evidence outside the shared token
+// alphabet. A high byte alone is not an ASCII exclusion.
+func OutsideEncodedASCII(mask *[4]uint64) bool {
+	return mask[0]&^encodedAlphabet[0] != 0 || mask[1]&^encodedAlphabet[1] != 0
+}

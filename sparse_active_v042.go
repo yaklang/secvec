@@ -10,6 +10,8 @@ import (
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/projector"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func unsafeStrBytes(s string) []byte {
@@ -679,40 +681,24 @@ func hasPrototypeBytesFoldMasked(raw []byte, rm *[4]uint64) bool {
 // field. Defer these conditions until EOF instead of peeking ahead.
 // Results apply only to the current spelling. A word rejection is
 // terminal for both the label and general pre-admission consumers.
-type httpWordFacts struct {
-	mask      [4]uint64
-	symbols   int
-	lowerTail int
-	pairs     byte
-	ready, ok bool
-}
+type httpWordFacts struct{ projector.WordSummary }
 
 func (x *httpWordFacts) projectHTTPWords(raw []byte, tables fieldplan.HTTPWordPlan) {
-	*x = httpWordFacts{ready: true}
-	var d httpPreWords
+	var reduction projector.WordReducer
 	it := tables.Reduce.Start(tables.Index)
-	status := it.Feed(raw, true, d.observe)
-	x.lowerTail = d.LowerTail
-	if status != 0 {
-		return
-	}
-	dot := maskHas(&it.Mask, '.')
-	path := dot || maskHas(&it.Mask, '/') || maskHas(&it.Mask, ':')
-	sep := path || maskHas(&it.Mask, ' ') || maskHas(&it.Mask, '|') || maskHas(&it.Mask, ',')
-	x.ok = d.Accept(dot, path, sep, it.Pairs&fieldplan.PairAlways != 0)
-	x.mask, x.symbols, x.pairs = it.Mask, it.Count, it.Pairs
+	status := it.Feed(raw, true, reduction.Observe)
+	x.WordSummary = reduction.Finish(it.Mask, it.Count, it.Pairs, status)
 }
 
 func allIdentRunsPassEngine3Gram(view []byte, eng *payloadRulesEngine) bool {
 	if eng == nil {
 		return false
 	}
-	// A missing identifier plan previously yielded an empty WordCursor.
 	if eng.identifierWords == nil {
 		return true
 	}
-	it := identifierPreWords.Start(eng.identifierWords)
-	return it.Feed(view, true, acceptIdentifierWord) == 0
+	it := vecplan.IdentifierReduction().Start(eng.identifierWords)
+	return it.Feed(view, true, projector.AcceptIdentifier) == 0
 }
 
 var (
@@ -847,9 +833,9 @@ func isCleanZeroEscapeGraphQLSelectionFieldOutput(w *HTTPRegionWorkspace, f http
 	if (vm[2]|vm[3]) != 0 || !maskHas(vm, '{') || !maskHas(vm, '}') {
 		return false
 	}
-	want := uint8(selectionPlain)
+	want := uint8(vecplan.SelectionPlain)
 	if isJSONLayoutEsc {
-		want = uint8(selectionLayout)
+		want = uint8(vecplan.SelectionLayout)
 	}
 	return outSelectionSyntax(out, tr)&want != 0
 }
@@ -1247,7 +1233,7 @@ func (w *HTTPRegionWorkspace) admitSparseLayoutOutput(index int, out ragel.Regio
 		} else {
 			allowSSRF := true
 			if isCleanPublicHTTPURL || ((f.loc == LocHeader && (f.name == "referer" || f.name == "origin") && w.isPublicHTTPOutput(index, out, cueTrack, st, acts, true, true)) &&
-				(!hasNorm || ((st.SingleLayerURL || plainURLWidth(n, st)) && meta.preCleanFlags&preCleanHdrActionablePct == 0))) ||
+				(!hasNorm || ((st.SingleLayerURL || projector.PlainURLLayer(n, st)) && meta.preCleanFlags&preCleanHdrActionablePct == 0))) ||
 				(!hasNorm && st.Backslashes == 0 && (f.loc == LocQuery || f.loc == LocBody || f.loc == LocCookie) && maskHas(vm, '@') && outIsCleanEmail(out, ragel.TrackRaw, vm)) {
 				allowSSRF = false
 			}

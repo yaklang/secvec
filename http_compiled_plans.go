@@ -10,119 +10,42 @@ import (
 	"github.com/yaklang/secvec/vecplan"
 )
 
-// Pure single-pass C99 passive LiteralMask bits (evaluated in-band during C99
-// Teddy/AC scanning; never alters ZeroDecisionEffects).
+// Stable ordinals of the passive field lexicon.
 const (
-	lexDotDot = iota
-	lexSpaceDot
-	lexSemiDot
-	lexDoubleDash
-	lexDoubleQuote
-	lexProtoSep
-	lexSemiSpace
-	lexSemiDash
-	lexBslashDotDot
-	lexEscLF
-	lexPctCRLF
-	lexPctMakoOpen
-	lexMyBatisDirect
-	lexMyBatisIf
-	lexMyBatisAt
-	lexSysParen
-	lexAtTypeClass
-	lexPct25
-	lexHeaderSpoof
-	lexUploadConfig
-	lexUploadExcerpt
-	lexServerScript
-	lexResPathDanger
-	lexResPathProtoRel
-	lexObjTmplDanger
-	lexScalarTmplDanger
-	lexCmdRecordDanger
-	lexCookieNameTok
-	lexPugExt
-	lexQueryOp
+	lexDotDot           = vecplan.LexDotDot
+	lexSpaceDot         = vecplan.LexSpaceDot
+	lexSemiDot          = vecplan.LexSemiDot
+	lexDoubleDash       = vecplan.LexDoubleDash
+	lexDoubleQuote      = vecplan.LexDoubleQuote
+	lexProtoSep         = vecplan.LexProtoSep
+	lexSemiSpace        = vecplan.LexSemiSpace
+	lexSemiDash         = vecplan.LexSemiDash
+	lexBslashDotDot     = vecplan.LexBslashDotDot
+	lexEscLF            = vecplan.LexEscLF
+	lexPctCRLF          = vecplan.LexPctCRLF
+	lexPctMakoOpen      = vecplan.LexPctMakoOpen
+	lexMyBatisDirect    = vecplan.LexMyBatisDirect
+	lexMyBatisIf        = vecplan.LexMyBatisIf
+	lexMyBatisAt        = vecplan.LexMyBatisAt
+	lexSysParen         = vecplan.LexSysParen
+	lexAtTypeClass      = vecplan.LexAtTypeClass
+	lexPct25            = vecplan.LexPct25
+	lexHeaderSpoof      = vecplan.LexHeaderSpoof
+	lexUploadConfig     = vecplan.LexUploadConfig
+	lexUploadExcerpt    = vecplan.LexUploadExcerpt
+	lexServerScript     = vecplan.LexServerScript
+	lexResPathDanger    = vecplan.LexResPathDanger
+	lexResPathProtoRel  = vecplan.LexResPathProtoRel
+	lexObjTmplDanger    = vecplan.LexObjTmplDanger
+	lexScalarTmplDanger = vecplan.LexScalarTmplDanger
+	lexCmdRecordDanger  = vecplan.LexCmdRecordDanger
+	lexCookieNameTok    = vecplan.LexCookieNameTok
+	lexPugExt           = vecplan.LexPugExt
+	lexQueryOp          = vecplan.LexQueryOp
 )
 
-var fieldLexMask = func() *ragel.LiteralMask {
-	var spec []ragel.LiteralBit
-	add := func(bit int, terms ...string) {
-		for _, t := range terms {
-			spec = append(spec, ragel.LiteralBit{Bit: bit, Text: t})
-		}
-	}
-	add(lexDotDot, "..")
-	add(lexSpaceDot, " .")
-	add(lexSemiDot, ";.")
-	add(lexDoubleDash, "--")
-	add(lexDoubleQuote, "''")
-	add(lexProtoSep, "://")
-	add(lexSemiSpace, "; ")
-	add(lexSemiDash, ";--", "; --")
-	add(lexBslashDotDot, `\..`)
-	add(lexEscLF, `\n`)
-	add(lexPctCRLF, "%0d", "%0a")
-	add(lexPctMakoOpen, "%3c%25def", "%3c%25call")
-	add(lexMyBatisDirect, "#{", "<include", "<selectkey")
-	add(lexMyBatisIf, "#if(")
-	add(lexMyBatisAt, "@{")
-	add(lexSysParen, "system (")
-	add(lexAtTypeClass, "@type", "@class")
-	add(lexPct25, "%25")
-	add(lexHeaderSpoof,
-		"transfer-encoding:", "content-length:", "host :", "host\t:",
-		":method:", ":authority:", ":path:", ":scheme:", ":setting:", ":rst-stream:",
-	)
-	add(lexUploadConfig,
-		"php_value", "php_admin_value", "php_flag", "php_admin_flag",
-		"addhandler application/x-httpd-php", "addtype application/x-httpd-php",
-		"sethandler application/x-httpd-php", "forcetype application/x-httpd-php",
-		"auto_prepend_file", "auto_append_file", "allow_url_include",
-		"options +includes", "scriptprocessor=", "validaterequest=\"false\"",
-	)
-	add(lexUploadExcerpt,
-		"content-disposition:", "filename=", "upload_progress",
-	)
-	add(lexServerScript,
-		"<?php", "<?=", "<%@", "<%!", "<script runat=",
-		"eval($_", "system($_", "passthru($_", "shell_exec($_", "assert($_",
-		"runtime.getruntime().exec", "processbuilder",
-	)
-	add(lexResPathDanger,
-		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/group", "/etc/issue",
-		"/proc/self/", "/proc/1/", "win.ini", "boot.ini", "system32/",
-		"web-inf/", "meta-inf/", ".htaccess", ".htpasswd", ".user.ini",
-		"/web.config", "\\web.config", "/.env", "\\.env", ".git/config", "id_rsa", "id_ed25519",
-		"php://", "phar://", "expect://", "file:///", "jar:http", "netdoc:",
-		"zip://", "compress.zlib://", "data://",
-	)
-	add(lexResPathProtoRel, "gopher://", "dict://", "ldap://", "ldaps://", "tftp://")
-	add(lexObjTmplDanger,
-		"!!javax.", "!!java.", "!ruby/object:",
-		"!!python/object", "objectdataprovider", "invokertransformer",
-		"class.module.classloader", "__proto__", "constructor.prototype",
-		"<java>", "<object class=", "<void method=",
-	)
-	add(lexScalarTmplDanger,
-		"{{", "<%", "${", "#{", "*{", "@{",
-	)
-	add(lexCmdRecordDanger,
-		"/bin/sh", "/bin/bash", "cmd.exe", "powershell", "whoami",
-		"curl ", "wget ", "nc -", "bash -i", "python -c", "perl -e",
-		"$ifs", "xp_cmdshell",
-	)
-	add(lexCookieNameTok, "filename", "file-name", "file_name")
-	add(lexPugExt, ".pug", ".jade")
-	add(lexQueryOp, "evalsha ", "script load ", "redis.call(")
-	m, err := ragel.CompileLiteralMask(spec)
-	if err != nil {
-		panic(err)
-	}
-	return m
-}()
+var fieldLexMask = vecplan.FieldLexicon()
 
-// Pure single-pass C99 passive TrackClassifier bits (compiled into cPureDFAMask).
 const (
 	ancExactInertLink uint64 = 1 << iota
 	ancFetchOrPriorityHdr

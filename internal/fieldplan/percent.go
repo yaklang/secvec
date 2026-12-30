@@ -24,3 +24,12 @@ type PercentViews struct {
 func PercentDecoders() PercentViews {
 	return PercentViews{Controls: percentControls, URIText: uriTextPlan, FormText: formTextPlan, URIProof: uriProofPlan, FormProof: formProofPlan, Container: containerPlan}
 }
+
+// Proof selects the exact decoder used for the emitted byte mask and
+// the corresponding literal evidence. Only form data folds literal plus.
+func (v PercentViews) Proof(form bool) *ragel.PercentPlan {
+	if form {
+		return v.FormProof
+	}
+	return v.URIProof
+}

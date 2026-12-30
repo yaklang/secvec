@@ -13,13 +13,34 @@ type fieldSession struct {
 	consumer fieldProjection
 }
 
-func (s *fieldSession) start(kind ragel.FlowKind, base int, dst fieldOutput) error {
-	return s.begin(kind, base, dst, nil)
+// ResetProjection selects the compact result contract for this message.
+// Only the detached projection is delivered. Reset or ResetPayloadFacts
+// is required for detailed action observations.
+func (s *FieldSession) ResetProjection(kind ragel.FlowKind, base int, dst ProjectionSink) error {
+	if scorer, ok := dst.(*FieldScorer); ok && (scorer == nil || scorer.Model == nil || scorer.Dst == nil) {
+		return errors.New("secvec: field scoring requires both a model and a result sink")
+	}
+	return s.session.begin(kind, base, dst, nil)
 }
-func (s *fieldSession) begin(kind ragel.FlowKind, base int, dst fieldOutput, observe func(FieldResult)) error {
+
+// ResetFacts runs framing and grammar subscriptions only. Wire coverage
+// remains available but the absence of projections is explicit.
+func (s *FieldSession) ResetFacts(kind ragel.FlowKind, base int) error {
+	plan, err := compiledFieldPlan()
+	if err != nil {
+		return err
+	}
+	if err = s.session.cursor.Reset(plan, kind, base, nil); err != nil {
+		return err
+	}
+	s.session.consumer = fieldProjection{fold: s.session.consumer.fold}
+	return nil
+}
+
+func (s *fieldSession) begin(kind ragel.FlowKind, base int, dst ProjectionSink, observe func(FieldResult)) error {
 	return s.bind(compiledFieldPlan, kind, base, dst, observe)
 }
-func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.FlowKind, base int, dst fieldOutput, observe func(FieldResult)) error {
+func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.FlowKind, base int, dst ProjectionSink, observe func(FieldResult)) error {
 	if dst == nil && observe == nil {
 		return errors.New("secvec: field output is required")
 	}
@@ -38,7 +59,7 @@ func (s *fieldSession) feed(data []byte, final bool) (int, error) {
 	return s.cursor.Feed(data, final)
 }
 
-func (s *fieldSession) coverage() projectionCoverage {
+func (s *fieldSession) coverage() ProjectionProgress {
 	result := s.consumer.coverage
 	result.status |= s.cursor.Status()
 	return result

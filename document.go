@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // SensitivityProfile controls how fenced code blocks, code/JS bundles, and prose
@@ -163,10 +164,7 @@ func documentOrUnknown(rep DocumentReport, err error) DocumentReport {
 
 // Pre-scan masks follow computeBytePresenceMask. The stream itself
 // preserves case. Project the exact mask without revisiting the bytes.
-func foldPreScanMask(m *[4]uint64) {
-	const upper uint64 = 0x3ffffff << ('A' - 64)
-	m[1] = m[1]&^upper | (m[1]&upper)<<32
-}
+func foldPreScanMask(m *[4]uint64) { *m = vecplan.FoldedMask(*m) }
 
 func computeBytePresenceMask(b []byte) [4]uint64 {
 	var m [4]uint64

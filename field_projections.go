@@ -1,9 +1,12 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // labelSyntaxBits is the stored result of the HTTP label projection.
-type labelSyntaxBits uint8
+type labelSyntaxBits vecplan.LabelSyntaxBits
 
 // fieldProjections belongs to one complete wire field. No offsets, prefixes,
 // decoded subspans or second layers are eligible for its views. The owner
@@ -22,7 +25,7 @@ type fieldProjections struct {
 	lists        [2]assignmentProjection
 	links        [3]referenceField
 	inner        [2]referenceField
-	labels       [4]labelSyntaxBits
+	labels       vecplan.LabelViews
 
 	kept               [2]ragel.PercentProjection
 	expanded           [2][]byte
@@ -50,7 +53,7 @@ func (v *fieldProjections) reset() {
 	v.lists[0].ready, v.lists[1].ready = false, false
 	v.meta = nil
 	v.inner[0].ready, v.inner[1].ready = false, false
-	v.labels = [4]labelSyntaxBits{}
+	v.labels.Reset()
 	v.links[0].ready, v.links[1].ready, v.links[2].ready = false, false, false
 	v.jsonSource = nil
 }

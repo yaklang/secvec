@@ -4,6 +4,7 @@ package secvec_tests
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/internal/fielddecision"
 )
 
 func TestVerifiedReadRequiresSelectionCoverage(t *testing.T) {
@@ -606,5 +608,32 @@ func TestRC035TemplateMultipartAndPayloadRegressions(t *testing.T) {
 	mdDoc := "# Scanner Probe Anatomy\n\nSecurity scanners often send truncated expressions inside a fenced example:\n\n```http\nGET /actions/seomatic/meta/?uri={{228* HTTP/1.1\n```\n\nAlways validate upstream input parameters before rendering.\n"
 	if pr, err := pm.DetectPayload([]byte(mdDoc)); err != nil || pr.Alert {
 		t.Fatalf("fenced Markdown doc expected clean pass, got err=%v alert=%v fam=%q", err, pr.Alert, pr.Family)
+	}
+}
+
+func TestTokenEvidenceAndWireTrustAreIndependent(t *testing.T) {
+	if secvec.HTTPBehavior(fielddecision.TokenTamper) != secvec.HTTPBehaviorAuthTamper || secvec.HTTPBehaviorAuthTamper == secvec.HTTPBehaviorTrustHeaderPoison {
+		t.Fatal("token and wire trust evidence share an ordinal")
+	}
+	d, err := secvec.DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w secvec.HTTPRegionWorkspace
+	defer w.Close()
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","jku":"https://keys.example.test/keys.json"}`))
+	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"https://keys.example.test/"}`))
+	raw := []byte("GET /catalog HTTP/1.1\r\nHost: shop.test\r\nAuthorization: Bearer " + header + "." + claims + ".example\r\n\r\n")
+	r, err := d.DetectInto(raw, cfg, nil, &w)
+	if err != nil || r.Alert || r.Review || r.Regions.Stats.JWT != secvec.JWTRemoteKey || r.Regions.Stats.TrustHeaders != 0 {
+		t.Fatalf("reference: err=%v, alert=%t, review=%t, flags=%d", err, r.Alert, r.Review, r.Regions.Stats.JWT)
+	}
+	r, err = d.DetectInto([]byte("GET / HTTP/1.1\r\nHost: shop.test\r\n\r\n"), cfg, nil, &w)
+	if err != nil || r.Regions.Stats.JWT != 0 || r.Evidence.Kind != 0 {
+		t.Fatal("workspace retained previous evidence")
 	}
 }

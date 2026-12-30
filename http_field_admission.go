@@ -7,6 +7,7 @@ import (
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/projector"
 )
 
 // Each occurrence contributes its own role. The proof below has no
@@ -83,7 +84,7 @@ func (r admissionRole) admit(out ragel.RegionOutput, effects fielddecision.Effec
 				return full
 			}
 		}
-		if t.URLBytes > 0 && !(t.Decoded && !maskHas(&d.Mask, '%') && n-d.Width == 2*(t.URLBytes/3)) && !simpleEscapeSpelling(out.Literals(ragel.TrackRaw)) {
+		if t.URLBytes > 0 && !(t.Decoded && !maskHas(&d.Mask, '%') && n-d.Width == 2*(t.URLBytes/3)) && !projector.SimpleEscapeSpelling(out.Literals(ragel.TrackRaw)) {
 			return full
 		}
 		step = (fielddecision.FieldLane{Width: n, Effects: effects}).Next()

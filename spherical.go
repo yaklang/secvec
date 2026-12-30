@@ -2,10 +2,12 @@ package secvec
 
 import (
 	"math"
+
+	"github.com/yaklang/secvec/internal/ordered"
 )
 
 const (
-	sphereTile   = 16
+	sphereTile   = ordered.SphereTile
 	sphereBands  = 16
 	maxSuperCaps = 256
 )

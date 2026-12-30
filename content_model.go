@@ -168,3 +168,53 @@ func (m *contentModel) predict(v []float32, columns []uint8) (out ContentScores)
 	}
 	return
 }
+
+// ContentClassifier is the immutable raw-content head for one revision.
+// It uses the production transforms and never takes ownership of field text.
+type ContentClassifier struct{ head *contentModel }
+
+// ContentColumns returns an independent copy of the raw projection order.
+func ContentColumns() [len(compactContent)]uint8 { return compactContent }
+
+// Classifier selects an embedded raw model without changing the default.
+func (r ContentRevision) Classifier() (ContentClassifier, error) {
+	m, _, err := r.load()
+	return ContentClassifier{head: m}, err
+}
+
+// DecodeContentClassifier checks the raw model layout, checksum, finite
+// coefficients and column order. The caller can then reuse the input buffer.
+func DecodeContentClassifier(data []byte) (ContentClassifier, error) {
+	m, err := decodeContent(data)
+	return ContentClassifier{head: m}, err
+}
+
+// ValidateNormalizedClassifier checks the independent normalized vocabulary.
+// It deliberately rejects a raw content head.
+func ValidateNormalizedClassifier(data []byte) error {
+	_, err := decodeContentLayout(data, "SVCNM001", normalizedColumns[:])
+	return err
+}
+
+// Project applies the classifier to an already validated raw vector. For
+// caller-constructed vectors use ContentVector.ScoresAt to validate first.
+func (m ContentClassifier) Project(v *ContentVector) ContentScores {
+	if m.head == nil || v == nil {
+		return ContentScores{}
+	}
+	return m.head.scores(v)
+}
+
+// Coefficients reports the bias and raw, saturation and presence terms for
+// one active class in ContentColumns order. The returned weights are a copy.
+func (m ContentClassifier) Coefficients(head ContentClass) (bias float32, weights [len(compactContent)][3]float32, active bool) {
+	if m.head == nil || int(head) >= len(m.head.bias) || m.head.active>>head&1 == 0 {
+		return
+	}
+	for i := range weights {
+		for j := range weights[i] {
+			weights[i][j] = m.head.weights[i][j][head]
+		}
+	}
+	return m.head.bias[head], weights, true
+}

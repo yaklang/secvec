@@ -37,9 +37,14 @@ func embeddedFileWord(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, a
 // A high retrieval rank does not by itself imply another active chain.
 // Require every byte to be a letter or one punctuation mark on a complete
 // scalar. Preserve the original conflict bit for all other resolutions.
-func neutralRankedField(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, sc *ragel.Scratch) bool {
-	return sc != nil && neutralRankedShape(f.loc, len(f.value), m, st, m.risk) &&
-		(sc.ZeroDecisionEffects() || sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{})
+// NeutralRank measures the part of rank admission depending on the field
+// alone. A live consumer must additionally establish that the action
+// result has no active decision chain before using this classification.
+type NeutralRank struct {
+	Location                                ParamLocation
+	Width                                   int
+	Risk                                    float32
+	NonValue, Untracked, Overflow, Filename bool
 }
 
 func neutralRankedFieldOutput(loc ParamLocation, m *httpFieldMeta, st *ragel.StreamStats, acts ragel.ActionFacts, zeroEffects bool) bool {
@@ -50,9 +55,13 @@ func neutralRankedFieldOutput(loc ParamLocation, m *httpFieldMeta, st *ragel.Str
 // A shape alone does not discharge a conflict. Its originating view must
 // independently certify that it has no decision chain.
 func neutralRankedShape(loc ParamLocation, width int, m *httpFieldMeta, st *ragel.StreamStats, risk float32) bool {
-	return st != nil && risk == 0 && !m.noTrack && !m.overflow && !m.filename &&
-		(loc == LocQuery || loc == LocBody) && m.component == httpValueOnly &&
-		!st.HasDecoded && st.B64Len == 0 && st.BytesTotal == width && st.Alphas > 0 &&
+	return (NeutralRank{Location: loc, Width: width, Risk: risk, NonValue: m.component != httpValueOnly, Untracked: m.noTrack, Overflow: m.overflow, Filename: m.filename}).Matches(st)
+}
+
+// Matches takes only committed statistics. A missing measurement cannot qualify.
+func (r NeutralRank) Matches(st *ragel.StreamStats) bool {
+	return st != nil && r.Risk == 0 && !r.Untracked && !r.Overflow && !r.Filename &&
+		(r.Location == LocQuery || r.Location == LocBody) && !r.NonValue && !st.HasDecoded && st.B64Len == 0 && st.BytesTotal == r.Width && st.Alphas > 0 &&
 		st.Alphas+int(st.Freq['.']+st.Freq['_']+st.Freq['-']) == st.BytesTotal && st.BytesTotal-st.Alphas <= 1
 }
 

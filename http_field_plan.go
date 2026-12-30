@@ -3,41 +3,14 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
+
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans/cookie"
-	"github.com/yaklang/secvec/vecplan"
 )
-
-const (
-	mediaToken = `[a-zA-Z0-9]+(?:[.+-][a-zA-Z0-9]+)*`
-	mediaRange = `(?:` + mediaToken + `/(?:` + mediaToken + `|\*)|\*/\*)`
-	langRange  = `(?:[a-zA-Z]{1,8}(?:-[a-zA-Z0-9]{1,8})*|\*)`
-	quality    = `(?: *; *[qQ]=(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?))?`
-)
-
-var negotiationForms = fieldplan.CompileWireForms(
-	mediaRange+quality+`(?: *, *`+mediaRange+quality+`)*`,
-	langRange+quality+`(?: *, *`+langRange+quality+`)*`,
-)
-
-func (m *httpFieldMeta) acceptsNegotiation(name string, raw []byte, rm *[4]uint64, haveMask *bool) bool {
-	if len(raw) < 3 || len(raw) > 384 {
-		return false
-	}
-	if m.wireForm == 0 {
-		forms := m.wireFacts(negotiationForms, raw, rm, haveMask, nil)
-		// Preserve independent negative evidence at the field boundary.
-		if forms != 0 && ((maskHas(rm, '.') && hasTailExecExt(raw)) ||
-			(len(raw) <= 4 && dosReservedDeviceProof(raw).family != "")) {
-			forms = 0
-		}
-		m.wireForm = formChecked | uint16(forms)
-	}
-	return (name == "accept" && m.wireForm&1 != 0) ||
-		(name == "accept-language" && m.wireForm&2 != 0)
-}
 
 func (m *httpFieldMeta) acceptsKeyHexMeta(width int, rm *[4]uint64) bool {
 	return width >= 36 && width <= 384 &&
@@ -169,8 +142,8 @@ func (words *httpWordFacts) cookieLabel(raw []byte, rm *[4]uint64, w *HTTPRegion
 	if n <= 64 && maskHas(rm, '.') && rm[0]&^domAllowed0 == 0 && rm[1]&^domAllowed1 == 0 &&
 		raw[n-1] != '.' && raw[n-1] != '-' && eng != nil {
 		words.projectHTTPWords(raw, fieldplan.HTTPWords())
-		t := words.lowerTail
-		if words.ok && words.pairs&fieldplan.PairDots == 0 && t >= 2 && t <= 8 && n-t > 1 && raw[n-t-1] == '.' &&
+		t := words.LowerTail
+		if words.Accepted && words.Pairs&fieldplan.PairDots == 0 && t >= 2 && t <= 8 && n-t > 1 && raw[n-t-1] == '.' &&
 			!isExecExt(raw[n-t:]) && !meta.cookieContainsKey(raw, rm, true) {
 			return true
 		}
@@ -291,24 +264,8 @@ func isStrictCleanEmailAddr(view []byte, vm *[4]uint64) bool {
 	return addressForms.Classify(view) == 1
 }
 
-// Match complete header values, including their permitted alphabets.
-// Parentheses in the product grammar are not recursive. The second
-// output in each classifier is a veto, even on a valid first output.
-const (
-	productText = `[-A-Za-z0-9 +./_]`
-	commentText = `[-A-Za-z0-9 +,./:;_]`
-	commentForm = `\(` + commentText + `*\)`
-	hintText    = `[-A-Za-z0-9 +(),./:;=?_]`
-)
-
-var productForms = fieldplan.CompileWireForms(
-	`Mozilla/5\.0 `+commentForm+`(?:`+productText+`|`+commentForm+`)*`,
-	`.*(?:[;,][;,]|\.\.|//|--|(?i:compatible)).*`,
-)
-var hintForms = fieldplan.CompileWireForms(
-	`"`+hintText+`*(?:"`+hintText+`*"`+hintText+`*)*"`,
-	`.*(?:/.*/|\.\.|--).*`,
-)
+var productForms = plans.ProductForms()
+var hintForms = plans.ClientHintForms()
 
 // A field has a single wire role. Never assign this result to a
 // transformed spelling or a pair. Admission runs first when requested
@@ -332,69 +289,23 @@ func (m *httpFieldMeta) wireFacts(plan *ragel.ASCIIClassifier, raw []byte, rm *[
 	return m.wireForm &^ formChecked
 }
 
-func (m *httpFieldMeta) userAgent(raw []byte) bool {
-	return len(raw) >= 24 && len(raw) <= 384 && m.wireFacts(productForms, raw, nil, nil, nil) == 1
-}
-
-func (m *httpFieldMeta) clientHint(raw []byte, short bool) bool {
-	if short && len(raw) == 2 {
-		return string(raw) == `""` || string(raw) == "?0" || string(raw) == "?1"
-	}
-	return len(raw) >= 4 && len(raw) <= 256 && m.wireFacts(hintForms, raw, nil, nil, nil) == 1
-}
-
 func (m *httpFieldMeta) dollarCookieMeta(width int, mask *[4]uint64) bool {
-	return m.component == httpValueOnly && width >= 6 && width <= 96 && maskHas(mask, '$') &&
-		m.wireForm&cookieplan.FormLabelDollar != 0
+	return cookieLabel(width, mask, m.wireForm, m.component == httpValueOnly)
 }
 
-// Delimiters have distinct roles. Only transport-decoded semicolons with
-// alphanumeric neighbours may separate labels. A parenthesized label is
-// flat and follows a space. Dollar suffixes have their own alphabet.
 const (
-	labelUnquoted labelSyntaxBits = 1 << iota
-	labelParentheses
-	labelBadSeparator
-	labelDollarWord
-	labelReservedWord
-	labelProjected
+	labelUnquoted     = labelSyntaxBits(vecplan.LabelUnquoted)
+	labelParentheses  = labelSyntaxBits(vecplan.LabelParentheses)
+	labelBadSeparator = labelSyntaxBits(vecplan.LabelBadSeparator)
 )
 
-var labelForms = fieldplan.CompileWireForms(
-	`[^"]*`,
-	`(?:[^()]| \([A-Za-z ]*\))*`,
-	`(?s:;.*|.*;|.*(?:[^A-Za-z0-9];|;[^A-Za-z0-9]).*)`,
-)
-var labelSuffixes = fieldplan.CompileWireForms(
-	`(?:[^$]|\$[A-Za-z0-9_])*`,
-	`(?s:.*\$(?i:_get|_post|_request|_cookie|_server|_files|globals|argv|ifs|path).*)`,
-)
-
-func (s labelSyntaxBits) dollar() bool {
-	return s&(labelDollarWord|labelReservedWord) == labelDollarWord
-}
-
-// Keys are (wire or normalized, entire value or quote interior). A private
-// admission spelling has no owner and cannot populate these four slots.
+func (s labelSyntaxBits) dollar() bool { return vecplan.LabelSyntaxBits(s).Dollar() }
 func (v *fieldProjections) labelSyntax(b []byte, decoded, interior bool) labelSyntaxBits {
-	i := 0
-	if decoded {
-		i = 1
-	}
-	if interior {
-		i += 2
-	}
-	if v != nil && v.labels[i] != 0 {
-		return v.labels[i]
-	}
-	// High octets are opaque outside the ASCII-only telemetry grammar.
-	// They cannot satisfy an identifier next to a dollar or separator.
-	body, suffix := labelForms.ClassifyWithOpaque(b, labelSuffixes, 127)
-	x := labelProjected | labelSyntaxBits(body) | labelSyntaxBits(suffix)*labelDollarWord
+	var views *vecplan.LabelViews
 	if v != nil {
-		v.labels[i] = x
+		views = &v.labels
 	}
-	return x
+	return labelSyntaxBits(views.Observe(b, decoded, interior))
 }
 
 // The scheme spelling here is case sensitive. A header projected as
@@ -410,4 +321,40 @@ func webPrefix(raw []byte) uint16 {
 // values have a separate identity from the physical header.
 func (m *httpFieldMeta) referencePage() bool {
 	return m.headerRef != 0 && !m.unfolded && m.wireForm&formChecked != 0 && m.wireForm&^formChecked != 0
+}
+
+// CookieValueFacts is the family-independent preselection for one
+// committed spelling. Neither grammar nor alphabet alone grants admission.
+type CookieValueFacts struct {
+	Identifier, NumericMap bool
+	Token, SensorToken     bool
+	dollar                 bool
+}
+
+// DollarLabel is scoped to the value only. Pairs and fragments have their
+// own key or separator characters and cannot reuse this observation.
+func (v CookieValueFacts) DollarLabel(valueOnly bool) bool { return valueOnly && v.dollar }
+
+func cookieLabel(n int, mask *[4]uint64, forms uint16, valueOnly bool) bool {
+	return valueOnly && n >= 6 && n <= 96 && maskHas(mask, '$') && forms&cookieplan.FormLabelDollar != 0
+}
+
+// ProjectCookieValue consumes a completed spelling and never interprets
+// a transformed spelling as evidence about the original value.
+func ProjectCookieValue(v cookieplan.Spelling) (f CookieValueFacts) {
+	if !v.Measured {
+		return f
+	}
+	bits := uint16(v.Forms) | formChecked
+	n := v.Width
+	mask := vecplan.FoldedMask(v.Mask)
+	result := fielddecision.CookieAdmission(n, cookieFormFacts(bits))
+	f.Identifier = result == fielddecision.CookieIdentifier
+	f.NumericMap = result == fielddecision.CookieMap
+	f.dollar = cookieLabel(n, &mask, bits, true)
+	if cookieTokenAlphabet(n, &mask) {
+		f.Token = cookieTokenShape(n, &mask, bits, false)
+		f.SensorToken = cookieTokenShape(n, &mask, bits, true)
+	}
+	return
 }

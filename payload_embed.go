@@ -158,10 +158,6 @@ func admitsIdentifier(raw []byte, eng *payloadRulesEngine, lettersOnly bool) boo
 	return word && hits == 0 && tags&wordHasLetter != 0 && (!lettersOnly || tags&wordNonAlpha == 0)
 }
 
-func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
-	return admitsIdentifier(raw, eng, false)
-}
-
 const maxEmbedChains = 64
 
 var (
@@ -420,17 +416,13 @@ func init() {
 // A region may have computed entropy with its histogram. Older scanners
 // and arbitrary spans still use the same ordered sparse reduction.
 func rawHistogramEntropy(sc *ragel.Scratch, n int) float64 {
-	st := &sc.Stats
-	if n == st.BytesTotal {
-		if q, ok := any(sc).(interface{ CachedRawEntropy() (float64, bool) }); ok {
-			if h, valid := q.CachedRawEntropy(); valid {
-				return h
-			}
-		}
+	var h float64
+	var ok bool
+	if n == sc.Stats.BytesTotal {
+		h, ok = sc.CachedRawEntropy()
 	}
-	return shannonEntropyMasked(&st.Freq, &st.RawByteMask, n)
+	return entropyAtWidth(&sc.Stats, n, h, ok)
 }
-
 func shannonEntropyMasked(freq *[256]uint16, mask *[4]uint64, total int) float64 {
 	if total <= 1 {
 		return 0

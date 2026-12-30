@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/projector"
 	"math"
 	"math/bits"
 
@@ -75,7 +76,7 @@ func (q *vectorFrame) prepare(in *chainInput, cv *canonicalView, sp SegmentSpan,
 		actions := in.actions
 		numC := in.numChains
 		clear(dst.scores[:min(numC, maxEmbedChains)])
-		activeMask := activeChainMask(&actions, hasDec, hasB64)
+		activeMask := projector.ActiveChainMask(&actions, hasDec, hasB64)
 		if numC < maxEmbedChains {
 			activeMask &= (uint64(1) << numC) - 1
 		}

@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/projector"
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -77,7 +78,7 @@ func destinationWithViews(raw []byte, st *ragel.StreamStats, norm []byte, use de
 		}
 		// A carrier would have to expose another percent layer or mixed-case
 		// scheme obfuscation. A non-carrier can instead expose a delimiter.
-		if !plainURLLayer(raw, st) || hasUpper || !urlCarrier &&
+		if !projector.PlainURLLayer(len(raw), st) || hasUpper || !urlCarrier &&
 			(st.NormByteMask[0]&syntax != 0 || maskHas(&st.NormByteMask, '\\')) {
 			if p := percentNavigationView(raw, urlCarrier, use, origin, views, st); p.family != "" {
 				return p, ragel.TrackDecoded
@@ -252,23 +253,6 @@ func (facts literalEvidence) scalarCue(b []byte, m *[4]uint64) bool {
 	return m[1]&(1<<('['&63)) != 0 || head&scalarBrowser != 0
 }
 
-// nonEncodedScalarMask0 / nonEncodedScalarMask1 mark ASCII bytes (< 128) outside
-// the union of Base64 ([A-Za-z0-9+/=-_]) and percent ('%'). Any raw input
-// containing a byte outside that union (or >= 128) cannot pass encodedScalar.
-var nonEncodedScalarMask0, nonEncodedScalarMask1 = func() (uint64, uint64) {
-	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
-	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_%"
-	for i := 0; i < len(alpha); i++ {
-		c := alpha[i]
-		if c < 64 {
-			m0 &^= uint64(1) << c
-		} else {
-			m1 &^= uint64(1) << (c - 64)
-		}
-	}
-	return m0, m1
-}()
-
 func hasRawOnlyPercentProofCue(raw []byte, rm, nm *[4]uint64) bool {
 	// Keep raw suffix and delimiter proofs even when the normalized
 	// representation can also be inspected.
@@ -325,37 +309,7 @@ func mayBeEncodedScalarMask(raw []byte, m *[4]uint64) bool {
 }
 func encodedScalarShape(n int, m *[4]uint64) bool {
 	return n >= 8 && n <= 384 &&
-		(m[2]|m[3]) == 0 && (m[0]&nonEncodedScalarMask0) == 0 && (m[1]&nonEncodedScalarMask1) == 0
-}
-
-// plainURLLayer accounts for every escape and the size of one entire
-// transport layer. The normalized spelling may differ in letter case, so
-// this permits only case-insensitive alphabet or delimiter exclusions.
-func plainURLLayer(raw []byte, st *ragel.StreamStats) bool {
-	return plainURLWidth(len(raw), st)
-}
-
-func plainURLWidth(n int, st *ragel.StreamStats) bool {
-	if st.SingleLayerURL && st.BytesTotal == n && st.NormLen > 0 &&
-		!st.QueryPlusDecoded && st.HighBytes == 0 && st.NormHighBytes == 0 &&
-		!maskHas(&st.RawByteMask, '+') && !maskHas(&st.NormByteMask, '%') {
-		return true
-	}
-	if !st.HasDecoded || st.URLEncBytes == 0 || st.BytesTotal != n || st.NormLen <= 0 ||
-		st.NestedLayers > 1 || st.QueryPlusDecoded || st.NullBytes != 0 ||
-		st.HexUniEsc != 0 || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HTMLEntCount != 0 ||
-		st.HighBytes != 0 || st.NormHighBytes != 0 || maskHas(&st.RawByteMask, '+') ||
-		maskHas(&st.NormByteMask, '%') {
-		return false
-	}
-	escapes := int(st.Freq['%'])
-	return 3*escapes == st.URLEncBytes && n-st.NormLen == 2*escapes
-}
-
-func nonTokenURLLayer(raw []byte, st *ragel.StreamStats) bool {
-	return st.URLEncBytes != 0 &&
-		(st.NormByteMask[0]&nonEncodedScalarMask0 != 0 || st.NormByteMask[1]&nonEncodedScalarMask1 != 0) &&
-		plainURLLayer(raw, st)
+		(m[2]|m[3]) == 0 && !vecplan.OutsideEncodedASCII(m)
 }
 
 // Case alone never creates a new candidate. On a form track with a
@@ -376,7 +330,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 	if st.RawByteMask[0]&shiftUTF7Req0 != 0 && views.shiftedSQLDocument(raw, form) {
 		return scalarProof{ClassSQLi, "encoded_statement"}, ragel.TrackDecoded
 	}
-	if mayBeEncodedScalarMask(raw, &st.RawByteMask) && !nonTokenURLLayer(raw, st) {
+	if mayBeEncodedScalarMask(raw, &st.RawByteMask) && !projector.NonTokenURLLayer(len(raw), st) {
 		if p := views.encodedMasked(raw, &st.RawByteMask); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
@@ -540,7 +494,7 @@ func scalarTrackWithViews(raw []byte, sc *ragel.Scratch, form bool, views *field
 	if !checkedPercent && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes &&
 		!(singleURL && st.NormLen > maxProofBytes) &&
 		!(normChecked && exactSingleURL && st.NormHighBytes == 0 && !maskHas(&st.NormByteMask, '\r') && !(form && (st.CommentHits != 0 || maskHas(&st.NormByteMask, '%')))) &&
-		!((normChecked && noCaseSensitiveCue || proved != nil && plainURLLayer(raw, st) &&
+		!((normChecked && noCaseSensitiveCue || proved != nil && projector.PlainURLLayer(len(raw), st) &&
 			st.RawByteMask[1]&0x07fffffe == 0 && !maskHas(&st.RawByteMask, '4') && !maskHas(&st.RawByteMask, '5')) &&
 			st.NormHighBytes == 0 && !(maskHas(&st.NormByteMask, '{') && maskHas(&st.NormByteMask, '}')) &&
 			!maskHas(&st.NormByteMask, '\r') && !(form && (st.CommentHits != 0 || maskHas(&st.NormByteMask, '%')))) {
@@ -611,10 +565,7 @@ func (views *fieldProjections) checkPercentDecodedViewCore(dec, proved []byte, m
 		var facts literalEvidence
 		var shared *quoteIndex
 		if singleURL && sc != nil && st == &sc.Stats {
-			plan := uriProofPlan
-			if form {
-				plan = formProofPlan
-			}
+			plan := fieldplan.PercentDecoders().Proof(form)
 			if caseFoldProved && normalized != nil && normalized.ready && plan.AlignedRecord(sc, len(dec), &normalized.record) {
 				shared = normalized
 			}

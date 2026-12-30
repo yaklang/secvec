@@ -3,10 +3,12 @@ package secvec_tests
 import (
 	"math"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/secvec_tests/testdata/verification"
 )
 
@@ -170,5 +172,161 @@ func TestEmbedRagelMatryoshkaPrefixIdentity(t *testing.T) {
 		p1From2 := v2.ToPVec()
 		assertFloat32SliceExactBits(t, tc.Name+"/Matryoshka_4xTo2x", p2From4[:], v2[:])
 		assertFloat32SliceExactBits(t, tc.Name+"/Matryoshka_2xTo1x", p1From2[:], v1[:])
+	}
+}
+
+// TestEmbedRagelEngineInvariants verifies compiled Ragel engine topology, merged module
+// invariants, and C99 fast-kernel availability when CGO is enabled.
+func TestEmbedRagelEngineInvariants(t *testing.T) {
+	engine := secvec.InspectPayloadCompilation()
+	if mods := engine.Modules; len(mods) != 6 {
+		t.Fatalf("expected 6 merged Ragel modules, got %d: %v", len(mods), mods)
+	}
+	if len(engine.ChainNames) == 0 || engine.Patterns == 0 || engine.Flags == 0 {
+		t.Fatalf("unexpected empty Ragel program counts: patterns=%d chains=%d flags=%d",
+			engine.Patterns, len(engine.ChainNames), engine.Flags)
+	}
+	if engine.AlwaysOn != 0 {
+		t.Fatalf("expected 0 always-on Teddy patterns, got %d", engine.AlwaysOn)
+	}
+	if (*secvec.Model)(nil).InferenceKernels().Compiled {
+		hr := secvec.InspectHTTPCompilation()
+		for name, p := range map[string]secvec.PayloadCompilation{
+			"prog":         engine,
+			"respProg":     hr[1],
+			"requestProg":  hr[0],
+			"httpWireProg": hr[2],
+		} {
+			if !p.Native {
+				t.Errorf("expected %s.HasC99Kernel() == true under CGO", name)
+			}
+			if p.PortableNative {
+				t.Errorf("expected %s.PureGoView().HasC99Kernel() == false", name)
+			}
+		}
+	}
+}
+
+// Exercise stream isolation and bit-exact concurrent embedding across workspace reuse.
+func TestEmbedRagelWorkspaceIsolationAndConcurrency(t *testing.T) {
+	corpus := verification.Corpus()
+	// Use a fresh session for every reference. Resetting a retired pool
+	// cannot establish that the current projection was computed cold.
+	coldRefs := make([]secvec.PVec4x, len(corpus))
+	for i, tc := range corpus {
+		if len(tc.Data) == 0 {
+			if err := secvec.EmbedPayloadInto(coldRefs[i][:], nil, secvec.SensitivityBalanced); err != nil || coldRefs[i] != (secvec.PVec4x{}) {
+				t.Fatalf("empty payload: %v", err)
+			}
+			continue
+		}
+		var session secvec.FieldSession
+		var row secvec.FieldResult
+		count := 0
+		if err := session.Reset(plans.FlowPayload, 0, func(r secvec.FieldResult) { row = r; count++ }); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := session.Feed(tc.Data, true); err != nil || n != len(tc.Data) || !session.Coverage().Done || count != 1 {
+			t.Fatalf("%s: read=%d commits=%d err=%v", tc.Name, n, count, err)
+		}
+		v, ok := row.Vector4x()
+		if !ok {
+			t.Fatalf("%s: incomplete cold projection %v", tc.Name, row.State)
+		}
+		coldRefs[i] = v
+	}
+	// Compare the public pooled path, including empty inputs, in the original orders.
+	for pass := 0; pass < 3; pass++ {
+		for idx := range corpus {
+			i := idx
+			if pass == 1 {
+				i = len(corpus) - 1 - idx
+			} else if pass == 2 {
+				i = (idx * 17) % len(corpus)
+			}
+			got := secvec.EmbedPayload4x(corpus[i].Data)
+			assertFloat32SliceExactBits(t, corpus[i].Name+"/DirtyReuse", got[:], coldRefs[i][:])
+		}
+	}
+
+	// Concurrent 8-goroutine stress test under -race
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for iter := 0; iter < 4; iter++ {
+				for j := range corpus {
+					idx := (j + worker*7 + iter*3) % len(corpus)
+					tc := corpus[idx]
+					got := secvec.EmbedPayload4x(tc.Data)
+					for d := 0; d < secvec.DimPVec4x; d++ {
+						if math.Float32bits(got[d]) != math.Float32bits(coldRefs[idx][d]) {
+							t.Errorf("worker %d sample %s dim[%d] concurrent drift: got %#08x want %#08x",
+								worker, tc.Name, d, math.Float32bits(got[d]), math.Float32bits(coldRefs[idx][d]))
+							return
+						}
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func TestPrefixProjectionReusesSplitAndKeepsPurity(t *testing.T) {
+	const begin, end = "intro\n<pre>\n", "\n</pre>\ntail\n"
+	cases := []string{
+		"", "0079", "sampleAlpha", "12f6caf6-21a5-4e70-979d-a8ab58a2abdc",
+		"https://docs.example.test/a/b", "viewer@example.test", "2026-03-20T19:05:17Z",
+		"short%20value%2F1", "名字和文字", "term='note'\n#chapter", "/one/two/three",
+		strings.Repeat("heading\n~~~go\nx = 123\n~~~\n", 12),
+		strings.Repeat(begin+"2.4.6"+end, 17),
+		strings.Repeat("article 42.\n", 320),
+		begin + strings.Repeat("x", 2048-len(begin)-len(end)) + end,
+	}
+	xs := make([][]byte, 63)
+	for i := range xs {
+		xs[i] = []byte(cases[i%len(cases)])
+	}
+	var slots [64]secvec.PVec
+	for _, n := range []int{17, 63} {
+		slots[n] = secvec.PVec{0: 39, secvec.DimPVec - 1: 77}
+		out := secvec.EmbedPayloadBatch(xs[:n], slots[:0:n])
+		if len(out) != n || &out[0] != &slots[0] || slots[n] != (secvec.PVec{0: 39, secvec.DimPVec - 1: 77}) {
+			t.Fatalf("caller output buffer corrupted at %d", n)
+		}
+		for i, x := range xs[:n] {
+			want := secvec.EmbedPayload2x(x)
+			one := secvec.EmbedPayload(x)
+			for d := range one {
+				if math.Float32bits(one[d]) != math.Float32bits(want[d]) || math.Float32bits(out[i][d]) != math.Float32bits(want[d]) {
+					t.Fatalf("batch=%d item=%d dim=%d", n, i, d)
+				}
+			}
+		}
+	}
+	for i, x := range xs[:len(cases)] {
+		for _, profile := range []secvec.SensitivityProfile{secvec.SensitivityBalanced, secvec.SensitivityCodeAndDocSafe, secvec.SensitivityStrict} {
+			var got secvec.PVec
+			if err := secvec.EmbedPayloadInto(got[:], x, profile); err != nil {
+				t.Fatal(err)
+			}
+			want := secvec.EmbedPayloadWithProfile(x, profile)
+			for d := range got[:secvec.DimPVec] {
+				if math.Float32bits(got[d]) != math.Float32bits(want[d]) {
+					t.Fatalf("profile=%d item=%d dim=%d", profile, i, d)
+				}
+			}
+			if i >= 11 {
+				doc, err := secvec.AnalyzeDocumentSummary(x, profile)
+				if err != nil || len(doc.Findings) != 0 {
+					t.Fatalf("summary findings=%d err=%v", len(doc.Findings), err)
+				}
+				if doc.AggregatedVec != want {
+					t.Fatalf("document mismatch for profile=%d item=%d", profile, i)
+				}
+			}
+		}
 	}
 }

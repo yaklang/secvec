@@ -22,7 +22,7 @@ import (
 const (
 	edgeFileHeader = "SVEDGE01"
 	edgeRecordSize = 16 + 8 + 3*len(edgeVector{}) + 4
-	edgeFileLimit  = 256 + 2*maxEdgeFields*edgeRecordSize
+	edgeFileLimit  = 256 + 2*EdgeMaxFields*edgeRecordSize
 )
 
 var ErrEdgeImage = errors.New("secvec: invalid or unauthenticated edge image")
@@ -128,7 +128,7 @@ func (e *HTTPEdge) readModel(data *[]byte) (*edgeModel, error) {
 	}
 	version, until, n := binary.LittleEndian.Uint64(b[1:]), int64(binary.LittleEndian.Uint64(b[9:])), binary.LittleEndian.Uint32(b[17:])
 	b = b[21:]
-	if version == 0 || version >= ^uint64(0)-1 || until <= 0 || n == 0 || n > maxEdgeFields || int(n) > len(b)/edgeRecordSize {
+	if version == 0 || version >= ^uint64(0)-1 || until <= 0 || n == 0 || n > EdgeMaxFields || int(n) > len(b)/edgeRecordSize {
 		return nil, ErrEdgeImage
 	}
 	m := &edgeModel{domain: e.domain, method: method, version: version, until: until, rules: make(map[edgeIndex]edgeRule, n)}

@@ -4,7 +4,6 @@ package secvec
 
 import (
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -121,12 +120,4 @@ func TestHTTPShadowAttribution(t *testing.T) {
 			t.Fatal(probe, s)
 		}
 	}
-}
-
-func verifiedReviewRequest() []byte {
-	const body = `{"media":{"image":"//images.example.com/photos/bbbbbbbbbbbbbbbbbbbbbbbb/preview",` +
-		`"items":[{"url":"//static.example.com/0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/preview"},` +
-		`{"url":"//static.example.com/1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/preview"}]}}`
-	return []byte("POST /media HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Length: " +
-		strconv.Itoa(len(body)) + "\r\n\r\n" + body)
 }

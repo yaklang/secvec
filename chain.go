@@ -4,26 +4,10 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 
-	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
-
-var refererOASTSpoofPlan = func() *ragel.BytePatternPlan {
-	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
-		Patterns: []ragel.BytePattern{
-			{ID: 0, Text: "evil.", FoldASCII: true},
-			{ID: 0, Text: "attacker.", FoldASCII: true},
-			{ID: 0, Text: "interact.sh", FoldASCII: true},
-			{ID: 0, Text: "oast.", FoldASCII: true},
-		},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
 
 // ChainPolicy controls how stages in a serial Chain short-circuit or cascade across resolutions.
 type ChainPolicy uint8
@@ -553,11 +537,45 @@ func (e *Engine) AnalyzeHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowAnalysis
 	return e.AnalyzeFullStack(rawReq, rawResp, meta, nil)
 }
 
-func skipHTTPParam(p *ParamSlot) bool {
-	return p.Location == LocHeader && p.Name == "user-agent" && !strings.ContainsAny(p.Value, "'\"${}<>;|`%\\")
+func excludeClient(p *ParamSlot) bool {
+	return p.Location == LocHeader && p.Name == "user-agent" && !vecplan.ReadHeaderCues(p.Value).Client()
+}
+
+// RunFieldFast predicts a single already projected field, retaining the
+// lexical input for model heads that use it.
+func (c *Chain) RunFieldFast(field *ParamSlot) Prediction {
+	if c == nil || field == nil {
+		return Prediction{IsOOD: true, Tier: TierBenign}
+	}
+	return c.runSliceFast(field.Vec2x[:], []byte(field.Value))
+}
+
+// ScreenHTTPFields evaluates a batch of projected values in source order.
+// A false return means the chain cannot be batched and no callbacks ran.
+// Excluded metadata is explicitly marked. No pooled storage is returned.
+func (c *Chain) ScreenHTTPFields(fields []ParamSlot, emit func(index int, admitted bool, verdict Prediction)) bool {
+	if c == nil {
+		return false
+	}
+	w := c.batchFields(fields)
+	if w == nil {
+		return false
+	}
+	defer w.release()
+	if emit != nil {
+		for i, v := range w.out {
+			emit(i, !w.excluded(i), v)
+		}
+	}
+	return true
+}
+
+func (w *httpScreenWorkspace) excluded(i int) bool {
+	return len(w.skipped) > 0 && w.skipped[i>>6]&(uint64(1)<<uint(i&63)) != 0
 }
 
 type httpScreenWorkspace struct {
+	skipped     []uint64
 	out, scores []Prediction
 	active      []int
 	vectors     []PVec2x
@@ -580,7 +598,7 @@ func (w *httpScreenWorkspace) release() {
 
 // Batch only built-in, side-effect-free stages. Custom stages retain their
 // parameter-by-parameter execution order, including rich evaluation of hits.
-func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
+func (c *Chain) batchFields(params []ParamSlot) *httpScreenWorkspace {
 	return c.scoreColumns(params, nil)
 }
 
@@ -611,11 +629,21 @@ func (c *Chain) scoreColumns(params []ParamSlot, columns *fieldKeyRows) *httpScr
 	w.active = slices.Grow(w.active[:0], n)
 	w.vectors = slices.Grow(w.vectors[:0], n)
 	out, active, vectors := w.out, w.active, w.vectors
+	// Admission belongs to the field identity, including duplicate values.
+	// Allocate an exclusion mask only for batches with omitted metadata.
+	w.skipped = w.skipped[:0]
 	for i := range params {
-		if !skipHTTPParam(&params[i]) {
-			active = append(active, i)
-			vectors = append(vectors, params[i].Vec2x)
+		if excludeClient(&params[i]) {
+			if len(w.skipped) == 0 {
+				words := (n + 63) / 64
+				w.skipped = slices.Grow(w.skipped, words)[:words]
+				clear(w.skipped)
+			}
+			w.skipped[i>>6] |= uint64(1) << uint(i&63)
+			continue
 		}
+		active = append(active, i)
+		vectors = append(vectors, params[i].Vec2x)
 	}
 	scores := w.scores[:len(active)]
 	for _, st := range c.Stages {
@@ -757,7 +785,7 @@ func (e *Engine) analyzeRequest(rawReq, rawResp []byte, meta FlowMeta, wire *Wir
 		}
 		for idx := range fd.Params {
 			p := &fd.Params[idx]
-			if skipHTTPParam(p) {
+			if batch != nil && batch.excluded(idx) || batch == nil && excludeClient(p) {
 				mark(idx, fieldExcluded)
 				continue
 			}
@@ -789,8 +817,7 @@ func (e *Engine) analyzeRequest(rawReq, rawResp []byte, meta FlowMeta, wire *Wir
 				// during normal SSO/OAuth navigation). Still inspect Referer for all injection classes (SQLi/XSS/JNDI/CMDi/etc.),
 				// but suppress pure OpenRedirect hits on clean https:// Referers without OAST/spoof markers.
 				if p.Location == LocHeader && p.Name == "referer" && verdict.Label == ClassOpenRedirect &&
-					!strings.ContainsAny(p.Value, "'\"<>\\@") &&
-					!refererOASTSpoofPlan.HasAnyString(p.Value) {
+					!vecplan.ReadHeaderCues(p.Value).Navigation() {
 					mark(idx, fieldExcluded)
 					continue
 				}

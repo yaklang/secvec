@@ -109,3 +109,5 @@ func runCV3TrainChunk(
 ) {
 	runGoV3TrainChunk(p, g, sampleIdxs, allX, allTargets, allHardNeg, allSoftTargets)
 }
+
+func (*cFastModel) lexicalTables() LexicalTables { return LexicalTables{} }

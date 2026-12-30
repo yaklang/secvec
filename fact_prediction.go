@@ -1,24 +1,27 @@
 package secvec
 
-// fieldPrediction retains one vector and model result. A field score alone
-// cannot issue an HTTP decision. Policy is a distinct aggregation step.
-type fieldPrediction struct {
-	field      projectedField
-	prediction Prediction
+// FieldPrediction pairs one detached field with its score. The score
+// alone does not decide the outcome of a request.
+type FieldPrediction struct {
+	Field      ProjectedField
+	Prediction Prediction
 }
 
-type predictionOutput interface{ acceptPrediction(fieldPrediction) }
+// PredictionSink receives one result per fully projected field.
+type PredictionSink interface{ AcceptPrediction(FieldPrediction) }
 
-type fieldScorer struct {
-	model *Model
-	dst   predictionOutput
+// FieldScorer connects a FieldSession projection to a model. Set Model
+// and Dst before registering the scorer as a ProjectionSink.
+type FieldScorer struct {
+	Model *Model
+	Dst   PredictionSink
 }
 
-func (s *fieldScorer) acceptField(v projectedField) {
-	// A partial measurement is useful for diagnostics, never a zero-filled
-	// input to the existing model.
-	if v.partial {
+// AcceptProjection never scores an incomplete vector as if missing
+// coordinates had been measured as zero.
+func (s *FieldScorer) AcceptProjection(v ProjectedField) {
+	if v.Partial || s == nil || s.Model == nil || s.Dst == nil {
 		return
 	}
-	s.dst.acceptPrediction(fieldPrediction{field: v, prediction: s.model.PredictFast2x(v.vector)})
+	s.Dst.AcceptPrediction(FieldPrediction{Field: v, Prediction: s.Model.PredictFast2x(v.Vector)})
 }

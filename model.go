@@ -94,18 +94,9 @@ type deepHeadV3 struct {
 	SubUnit    []float32 `json:"sub_unit,omitempty"` // [OutClasses * SubCenters * Hidden2] unit-normalized
 }
 
-// obliviousForestV3 stores a Matryoshka-compatible ensemble of symmetric (oblivious) decision trees
-// fitted via 2nd-order Newton gradient boosting on neural logit residuals, plus optional
-// Neyman-Pearson calibrated per-class logit biases.
-type obliviousForestV3 struct {
-	NumTrees   int       `json:"num_trees"`
-	Depth      int       `json:"depth"`
-	OutClasses int       `json:"out_classes"`
-	FeatIdx    []uint16  `json:"feat_idx,omitempty"`    // [NumTrees * Depth]
-	Thresholds []float32 `json:"thresholds,omitempty"`  // [NumTrees * Depth]
-	LeafValues []float32 `json:"leaf_values,omitempty"` // [NumTrees * (1<<Depth) * OutClasses]
-	ClassBias  []float32 `json:"class_bias,omitempty"`  // [OutClasses]
-}
+// The serialized layout is shared with the pure Go inference kernel.
+// Persistence, model slicing and cloning belong to the model.
+type obliviousForestV3 ordered.Forest
 
 func (f *obliviousForestV3) clone() *obliviousForestV3 {
 	if f == nil {
@@ -180,70 +171,7 @@ func (f *obliviousForestV3) filterForDim(targetDim int) *obliviousForestV3 {
 }
 
 func (f *obliviousForestV3) addLogitsPureGo(x []float32, usableD int, logits []float64) {
-	if f == nil || len(logits) == 0 {
-		return
-	}
-	outC := minInt(len(logits), f.OutClasses)
-	if len(f.ClassBias) >= outC {
-		for c := 0; c < outC; c++ {
-			logits[c] += float64(f.ClassBias[c])
-		}
-	}
-	if f.NumTrees <= 0 || f.Depth <= 0 || f.Depth > 10 || outC <= 0 {
-		return
-	}
-	numLeaves := 1 << uint(f.Depth)
-	leafStride := numLeaves * f.OutClasses
-	if len(f.FeatIdx) < f.NumTrees*f.Depth || len(f.Thresholds) < f.NumTrees*f.Depth ||
-		len(f.LeafValues) < f.NumTrees*leafStride {
-		return
-	}
-	limD := minInt(usableD, len(x))
-	// Interleave independent paths but accumulate the selected leaves in
-	// tree order. Reassociation changes the result for mixed magnitudes.
-	t := 0
-	for ; t+4 <= f.NumTrees; t += 4 {
-		var a, b, c, d int
-		for l := 0; l < f.Depth; l++ {
-			k := t*f.Depth + l
-			a = a<<1 | f.splitBit(x, limD, k)
-			b = b<<1 | f.splitBit(x, limD, k+f.Depth)
-			c = c<<1 | f.splitBit(x, limD, k+2*f.Depth)
-			d = d<<1 | f.splitBit(x, limD, k+3*f.Depth)
-		}
-		a = t*leafStride + a*f.OutClasses
-		b = (t+1)*leafStride + b*f.OutClasses
-		c = (t+2)*leafStride + c*f.OutClasses
-		d = (t+3)*leafStride + d*f.OutClasses
-		la, lb := f.LeafValues[a:a+outC], f.LeafValues[b:b+outC]
-		lc, ld := f.LeafValues[c:c+outC], f.LeafValues[d:d+outC]
-		for j := 0; j < outC; j++ {
-			v := logits[j] + float64(la[j])
-			v += float64(lb[j])
-			v += float64(lc[j])
-			logits[j] = v + float64(ld[j])
-		}
-	}
-	for ; t < f.NumTrees; t++ {
-		leaf := 0
-		base := t * f.Depth
-		for l := 0; l < f.Depth; l++ {
-			leaf = (leaf << 1) | f.splitBit(x, limD, base+l)
-		}
-		lvOff := t*leafStride + leaf*f.OutClasses
-		lv := f.LeafValues[lvOff : lvOff+outC]
-		for c := 0; c < outC; c++ {
-			logits[c] += float64(lv[c])
-		}
-	}
-}
-
-func (f *obliviousForestV3) splitBit(x []float32, limD, k int) int {
-	fi := int(f.FeatIdx[k])
-	if fi < limD && x[fi] > f.Thresholds[k] {
-		return 1
-	}
-	return 0
+	(*ordered.Forest)(f).AddLogits(x, usableD, logits)
 }
 
 // Model is a dynamic-dimension (64 / 128 / 256), serializable security vector classifier combining:
@@ -277,7 +205,7 @@ type Model struct {
 	Allowlist             []AllowlistEntry `json:"allowlist,omitempty"`
 	AllowlistCosThreshold float32          `json:"allowlist_cos_threshold,omitempty"`
 
-	goSphere      *goSpherePlan
+	goSphere      *ordered.SpherePlan
 	goRows        [3]*ordered.Rows
 	totalProtos   int
 	protoColT     []float32     // Column-major [InputDim * totalProtos] for sparse SAXPY dot products
@@ -444,9 +372,10 @@ func (p Prediction) BriefCN() string {
 	return b.String()
 }
 
-// Match fmt's fixed-point formatting of float32 operands. In particular
-// percentage multiplication is rounded to float32 before conversion.
-func writePredictionNumber(b *strings.Builder, x float32, digits int) {
+// WritePredictionNumber writes a fixed-point prediction using the same
+// float32 precision as the human-readable reports. For percentages,
+// multiply the value by 100 in float32 before calling it.
+func WritePredictionNumber(b *strings.Builder, x float32, digits int) {
 	var buf [48]byte
 	b.Write(strconv.AppendFloat(buf[:0], float64(x), 'f', digits, 32))
 }
@@ -474,7 +403,7 @@ func (p *Prediction) writeBriefCN(b *strings.Builder) {
 	switch {
 	case !p.IsAttack && p.IsOOD:
 		b.WriteString("[OOD 未知分布 · " + TierBenign + "] 未命中已知攻击模型（最近邻相似度 ")
-		writePredictionNumber(b, p.ProtoSimilarity*100, 1)
+		WritePredictionNumber(b, p.ProtoSimilarity*100, 1)
 		b.WriteByte('%')
 		if cnName != "" {
 			b.WriteString("，最接近：")
@@ -488,11 +417,11 @@ func (p *Prediction) writeBriefCN(b *strings.Builder) {
 			return
 		}
 		b.WriteString("[正常 · " + TierBenign + "] ")
-		writePredictionNumber(b, p.Confidence*100, 1)
+		WritePredictionNumber(b, p.Confidence*100, 1)
 		b.WriteString("% 概率为 ")
 		b.WriteString(cnName)
 		b.WriteString("（攻击总概率 ")
-		writePredictionNumber(b, p.AttackProb*100, 1)
+		WritePredictionNumber(b, p.AttackProb*100, 1)
 		b.WriteString("%）")
 	default:
 		tag := p.CWE
@@ -513,11 +442,11 @@ func (p *Prediction) writeBriefCN(b *strings.Builder) {
 		b.WriteByte('[')
 		b.WriteString(tag)
 		b.WriteString("] ")
-		writePredictionNumber(b, p.Confidence*100, 1)
+		WritePredictionNumber(b, p.Confidence*100, 1)
 		b.WriteString("% 概率为 ")
 		b.WriteString(cnName)
 		b.WriteString("（校准可信度 ")
-		writePredictionNumber(b, cred*100, 1)
+		WritePredictionNumber(b, cred*100, 1)
 		b.WriteString("% · ")
 		b.WriteString(tier)
 		b.WriteByte(' ')
@@ -566,13 +495,13 @@ func (p Prediction) buildExplanationCN() string {
 			}
 			b.WriteString(name)
 			b.WriteByte('(')
-			writePredictionNumber(&b, d.Value, 2)
+			WritePredictionNumber(&b, d.Value, 2)
 			b.WriteByte(')')
 		}
 	}
 	if p.IsAttack {
 		b.WriteString("；原型相似度 ")
-		writePredictionNumber(&b, p.ProtoSimilarity*100, 1)
+		WritePredictionNumber(&b, p.ProtoSimilarity*100, 1)
 		tier := p.Tier
 		if tier == "" {
 			tier = p.TriageTier()
@@ -586,18 +515,18 @@ func (p Prediction) buildExplanationCN() string {
 			b.WriteString("%，位于待复核灰度区，可能与正常语法存在重叠，建议人工复核或结合精确规则判定。")
 		default:
 			b.WriteString("%、攻击总概率 ")
-			writePredictionNumber(&b, p.AttackProb*100, 1)
+			WritePredictionNumber(&b, p.AttackProb*100, 1)
 			b.WriteString("%，存在类间投票分散或碰撞弱信号，仅建议审计落盘或聚类去重。")
 		}
 	} else if p.IsOOD {
 		b.WriteString("；输入偏离已训练分布范围，按非阻断未知分布拒识处理。")
 	} else if p.AttackProb >= 0.15 {
 		b.WriteString("；白盒上下文/形态抑制生效（原型相似度 ")
-		writePredictionNumber(&b, p.ProtoSimilarity*100, 1)
+		WritePredictionNumber(&b, p.ProtoSimilarity*100, 1)
 		b.WriteString("%），已消除误报风险。")
 	} else {
 		b.WriteString("；原型相似度 ")
-		writePredictionNumber(&b, p.ProtoSimilarity*100, 1)
+		WritePredictionNumber(&b, p.ProtoSimilarity*100, 1)
 		b.WriteString("%，特征与正常样本基线高度吻合。")
 	}
 	return b.String()
@@ -1239,8 +1168,11 @@ func (m *Model) refreshProtoNormCache() {
 	}
 
 	m.goSphere = nil
-	if !hasCFastNN {
-		m.goSphere = m.planGoSpheres()
+	if !hasCFastNN && m.fastReady && len(m.classProtoOff) == len(m.Classes)+1 {
+		m.goSphere = (ordered.SphereSpace{
+			Width: m.effectiveDim(), Count: m.totalProtos, Offsets: m.classProtoOff,
+			Columns: m.protoColT, Inverse: m.protoInvNorm,
+		}).Compile()
 	}
 	m.goRows = [3]*ordered.Rows{}
 	if h := m.DeepV3; !hasCFastNN && h != nil && h.OutClasses > 0 && h.OutClasses <= 64 {
@@ -1328,7 +1260,7 @@ type headRows [3]ordered.VerifiedRows
 func addPackedRows(plan ordered.VerifiedRows, dst []float64, weights []float32, base int, x []float64) {
 	taken := plan.Dense(dst, base, x)
 	if taken < len(dst) {
-		addDenseRows(dst[taken:], weights[taken*len(x):], x)
+		ordered.AddDenseRows(dst[taken:], weights[taken*len(x):], x)
 	}
 }
 
@@ -1348,7 +1280,7 @@ func (v3 *deepHeadV3) forwardRows(x []float32, outLogits []float64, rows headRow
 	if R > 0 && len(v3.CrossV) >= R*D && len(v3.CrossU) >= D*R && len(v3.CrossB) >= D {
 		var zcBuf [32]float64
 		zc := zcBuf[:R]
-		addSparseRows(zc, v3.CrossV, D, xc)
+		ordered.AddSparseRows(zc, v3.CrossV, D, xc)
 		for d, xd := range xc {
 			if xd == 0 {
 				xc[d] = 0
@@ -1368,7 +1300,7 @@ func (v3 *deepHeadV3) forwardRows(x []float32, outLogits []float64, rows headRow
 	for h, v := range v3.B1[:H1] {
 		h1[h] = float64(v)
 	}
-	addSparseRows(h1, v3.W1, D, xc)
+	ordered.AddSparseRows(h1, v3.W1, D, xc)
 	for h, acc := range h1 {
 		h1[h] = silu64(acc)
 	}
@@ -2001,12 +1933,12 @@ func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vec
 				for c := range protoSim {
 					protoSim[c] = -1
 				}
-				if m.goSphere == nil || !m.routedGoScores(sWQ[:D], activeMask, invDA, protoSim, bestProtoIdx) {
+				if m.goSphere == nil || !m.goSphere.Score(sWQ[:D], activeMask, invDA, protoSim, bestProtoIdx) {
 					for start := 0; start < totalP; start += len(scratch) {
 						end := min(start+len(scratch), totalP)
 						dots := scratch[:end-start]
 						clear(dots)
-						addPrototypeColumns(dots, sWQ[:D], m.protoColT, totalP, start)
+						ordered.AddPrototypeColumns(dots, sWQ[:D], m.protoColT, totalP, start)
 						for c := range protoSim {
 							base := m.classProtoOff[c]
 							for p := max(start, base); p < min(end, m.classProtoOff[c+1]); p++ {

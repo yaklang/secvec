@@ -2,27 +2,25 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
-// Whole-name forms have independent outputs. A name may have more
-// than one use. In particular a resource key need not initiate navigation.
-type keyUses uint8
+type keyUses = vecplan.NameUse
 
 const (
-	useRoute keyUses = 1 << iota
-	useNavigation
-	useURL
-	usePassive
-	useFetch
-	useMetadata
-	useDirective
-	useReserved
-	useTarget      = useNavigation | useURL
-	useDestination = useRoute | useTarget | usePassive | useFetch
+	useRoute       = vecplan.UseRoute
+	useNavigation  = vecplan.UseNavigation
+	useURL         = vecplan.UseURL
+	usePassive     = vecplan.UsePassive
+	useFetch       = vecplan.UseFetch
+	useMetadata    = vecplan.UseMetadata
+	useDirective   = vecplan.UseDirective
+	useReserved    = vecplan.UseReserved
+	useTarget      = vecplan.UseTarget
+	useDestination = vecplan.UseDestination
 )
 
-func routingKey(key []byte) bool { return keyUses(fieldplan.NameForms().Classify(key))&useRoute != 0 }
+func routingKey(key []byte) bool { return vecplan.NameForms(key)&useRoute != 0 }
 
 // The identifier grammar also serves standalone assignment records.
 // Some whole-key roles have their own cross-location comparison policy.

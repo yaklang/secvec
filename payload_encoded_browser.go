@@ -1,6 +1,10 @@
 package secvec
 
-import "encoding/base64"
+import (
+	"encoding/base64"
+
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // In a form, a literal plus is a space. Only a percent-escaped plus can
 // start a charset shift there. Decode after field framing and require a
@@ -30,7 +34,7 @@ func shiftedBrowserDocument(raw []byte, form bool) bool {
 		return false
 	}
 	var docBuf [maxNumericView]byte
-	doc, changed, issue := decodeUTF7BoundedInto(b, maxNumericView, true, docBuf[:0])
+	doc, changed, issue := vecplan.ShiftedText().Decode(b, maxNumericView, true, docBuf[:0])
 	if !changed || issue != 0 || findByte(doc, '+') >= 0 || findByte(doc, 0) >= 0 {
 		return false
 	}
@@ -103,51 +107,11 @@ func (views *fieldProjections) shiftedSQLDocument(raw []byte, form bool) bool {
 		return false
 	}
 	var out [maxNumericView]byte
-	n, shifts := 0, 0
-	for i := 0; i < len(b); {
-		if b[i] == '+' && i+4 < len(b) && b[i+1] == 'A' && b[i+2] >= 'C' && b[i+2] <= 'H' {
-			j := i + 1
-			for j < len(b) && j-(i+1) <= 64 && isUTF7Base64Byte(b[j]) {
-				j++
-			}
-			if j > i+1 && j-(i+1) <= 64 && j < len(b) && b[j] == '-' {
-				var raw16 [64]byte
-				dn, err := strictUTF7Encoding.Decode(raw16[:], b[i+1:j])
-				if err == nil && dn >= 2 && dn%2 == 0 {
-					asciiOK := true
-					for k := 0; k < dn; k += 2 {
-						if raw16[k] != 0 || raw16[k+1] < 0x20 || raw16[k+1] >= 0x7f {
-							asciiOK = false
-							break
-						}
-					}
-					if asciiOK && n+dn/2 <= len(out) {
-						for k := 0; k < dn; k += 2 {
-							out[n] = raw16[k+1]
-							n++
-						}
-						shifts++
-						i = j + 1
-						continue
-					}
-				}
-			}
-		}
-		if n >= len(out) {
-			return false
-		}
-		if b[i] == '+' {
-			out[n] = ' '
-		} else {
-			out[n] = b[i]
-		}
-		n++
-		i++
-	}
-	if shifts == 0 {
+	view, changed, status := vecplan.ShiftedText().Printable(b, len(out), out[:0])
+	if !changed || status != 0 {
 		return false
 	}
-	doc := trimScalar(out[:n])
+	doc := trimScalar(view)
 	// Strip an XML/HTML charset declaration prologue (e.g. <?charset=UTF-8) before a quote interruption.
 	if operandStarts(doc, "<?") {
 		if q := findByte(doc, '\''); q > 2 && q <= 32 {

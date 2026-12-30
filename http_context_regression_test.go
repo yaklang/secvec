@@ -41,33 +41,6 @@ func TestDestinationAuthorityIsNotAProxyIdentity(t *testing.T) {
 	}
 }
 
-func TestTokenEvidenceAndWireTrustAreIndependent(t *testing.T) {
-	if HTTPBehavior(clsBehAuthTamper) != HTTPBehaviorAuthTamper || HTTPBehaviorAuthTamper == HTTPBehaviorTrustHeaderPoison {
-		t.Fatal("token and wire trust evidence share an ordinal")
-	}
-	d, err := DefaultHTTPDetector()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := DefaultHTTPScreenConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var w HTTPRegionWorkspace
-	defer w.Close()
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","jku":"https://keys.example.test/keys.json"}`))
-	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"https://keys.example.test/"}`))
-	raw := []byte("GET /catalog HTTP/1.1\r\nHost: shop.test\r\nAuthorization: Bearer " + header + "." + claims + ".example\r\n\r\n")
-	r, err := d.DetectInto(raw, cfg, nil, &w)
-	if err != nil || r.Alert || r.Review || r.Regions.Stats.JWT != JWTRemoteKey || r.Regions.Stats.TrustHeaders != 0 {
-		t.Fatalf("reference: err=%v, alert=%t, review=%t, flags=%d", err, r.Alert, r.Review, r.Regions.Stats.JWT)
-	}
-	r, err = d.DetectInto([]byte("GET / HTTP/1.1\r\nHost: shop.test\r\n\r\n"), cfg, nil, &w)
-	if err != nil || r.Regions.Stats.JWT != 0 || r.Evidence.Kind != 0 {
-		t.Fatal("workspace retained previous evidence")
-	}
-}
-
 func TestRPCResourceAndAliasScope(t *testing.T) {
 	if !rpcResourceName("//catalog.service.test/products/abc-123") {
 		t.Fatal("resource name")

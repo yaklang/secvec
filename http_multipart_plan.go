@@ -95,7 +95,7 @@ func (m *multipartProjection) header(e ragel.MultipartHeader) {
 		if e.Media.NonASCII && h.media.Has(plans.PartRawJSON) {
 			// Preserve the imported-record API's Unicode space semantics.
 			h.media &^= plans.PartJSON | plans.PartJSONLines
-			if ok, mode := jsonMedia(ragel.FoldUnicodeLowerBytes(h.ct)); ok {
+			if ok, mode := plans.DeclaredMedia(ragel.FoldUnicodeLowerBytes(h.ct)).JSON(); ok {
 				if mode == jsonLines {
 					h.media |= plans.PartJSONLines
 				} else {

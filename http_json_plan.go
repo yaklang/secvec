@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -104,7 +105,7 @@ func (g *jsonGrammar) stringPrefix(b []byte, start int, entry *httpFieldMeta, po
 	case entry != nil:
 		end, entry.querySeparator, entry.versionEscapes = reportURLPrefix(b, start)
 	case start < len(b) && (b[start] == '{' || b[start] == '['):
-		end, g.linkedTypes = g.readQuotedRecord(b, start)
+		end, g.linkedTypes, g.quotedRecord = plans.QuotedPrefix(b, start)
 		if end != start {
 			g.letterEscapes = -1
 		}
@@ -115,27 +116,14 @@ func (g *jsonGrammar) stringPrefix(b []byte, start int, entry *httpFieldMeta, po
 // Project a committed string once. A prefix owned by another production
 // cannot certify the name, decoded scalar or alphabet of the whole value.
 func (g *jsonGrammar) projectString(f ragel.JSONString, full, boundaries bool, decoded []byte) {
-	g.escapedScalar.n = -1
-	if full && !f.Simple && !f.Surrogate && f.Status == 0 {
-		g.escapedScalar.n = 0
-		if f.Escaped && len(decoded) == f.Bytes && len(decoded) <= len(g.escapedScalar.data) {
-			g.escapedScalar.n = copy(g.escapedScalar.data[:], decoded)
-		}
+	fct := vecplan.ProjectJSONText(f, full, boundaries, len(decoded), g.letterEscapes < 0)
+	g.escapedScalar.n = fct.ScalarSize
+	if fct.ScalarSize > 0 {
+		copy(g.escapedScalar.data[:], decoded)
 	}
-	g.dotQuote, g.keyEscape, g.keySurrogate = f.BeforeQuote, f.Escaped, f.Surrogate
-	g.layoutEscapes = f.LayoutEscapes
-	if f.Simple || f.MatchedUnits != f.UnicodeUnits {
-		g.letterEscapes = -1
-	} else if g.letterEscapes >= 0 {
-		g.letterEscapes = f.UnicodeUnits
-	}
-	g.observed = 0
-	if f.Closed {
-		g.observed = segmentFlags(f.Tags)
-		if !boundaries && !f.Escaped && full {
-			g.observed |= segmentInspected
-		}
-	}
+	g.dotQuote, g.keyEscape, g.keySurrogate = fct.DotQuote, fct.Escaped, fct.Surrogate
+	g.layoutEscapes, g.letterEscapes = fct.LayoutEscapes, fct.LetterEscapes
+	g.observed = segmentFlags(fct.Observed)
 }
 
 // The role dictionary contains only ASCII names. For valid escaped keys

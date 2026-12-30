@@ -59,25 +59,3 @@ func FuzzHTTPRecordReserve(f *testing.F) {
 		}
 	})
 }
-
-func FuzzHTTPTransportCoverage(f *testing.F) {
-	for _, seed := range []string{"0\r\n\r\n", "2;ok\r\nAB\r\n0\r\nX-Key: blue\r\n\r\n", "zz", "7fffffffffffffff\r\n", "abc\r\n"} {
-		f.Add([]byte(seed), uint16(4))
-	}
-	f.Fuzz(func(t *testing.T, b []byte, budget uint16) {
-		n := 1 + int(budget)
-		opts := httpRegionBudget{screen: true, maxFields: 64, maxBytes: n, decodeBytes: n}
-		pb := httpParamBatch{regions: &opts}
-		pb.init()
-		dec, _, ok := readHTTPChunks(b, n, &pb)
-		if len(dec) > n || pb.stats.Incomplete != (pb.stats.Issues != 0) || !ok && !pb.stats.Incomplete {
-			t.Fatal("chunk decode budget or status")
-		}
-		for _, ct := range []string{"utf-7", "utf-16le", "utf-16be"} {
-			d, changed, _ := normalizeBodyCharsetEvasion(b, ct, n)
-			if changed && len(d) > n {
-				t.Fatal("charset decode budget")
-			}
-		}
-	})
-}

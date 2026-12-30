@@ -48,3 +48,26 @@ func ColumnResult(f *ragel.FieldFacts, id ragel.FlowIdentity, view ragel.Grammar
 	}
 	return p
 }
+
+// CompleteLiterals selects a complete track for the current field only.
+// Use it only inside the action callback. It rejects unavailable tracks
+// and widths that do not match the complete spelling.
+func CompleteLiterals(a ragel.FlowActions, track ragel.TrackKind, width int) ragel.LiteralProjection {
+	if width <= 0 || a.Status() != 0 {
+		return ragel.LiteralProjection{}
+	}
+	st := a.Statistics()
+	size := 0
+	switch track {
+	case ragel.TrackRaw:
+		size = st.BytesTotal
+	case ragel.TrackDecoded:
+		size = st.NormLen
+	case ragel.TrackBase64:
+		size = st.B64Len
+	}
+	if width != size {
+		return ragel.LiteralProjection{}
+	}
+	return a.Literals(track)
+}

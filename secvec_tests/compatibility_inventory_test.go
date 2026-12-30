@@ -44,6 +44,18 @@ func TestCompatibilityLocations(t *testing.T) {
 					t.Errorf("%s: unexpected import %s", path, imp.Path.Value)
 				}
 			}
+			// Registered compatibility cases consume results. Inspect
+			// selector syntax so comments and source-gate fixtures cannot
+			// be mistaken for calls to a mutable lane.
+			ast.Inspect(syntax, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok {
+					switch sel.Sel.Name {
+					case "NewScratch", "ScanStream", "NormBytes", "B64Bytes":
+						t.Errorf("%s: direct lane access via %s", path, sel.Sel.Name)
+					}
+				}
+				return true
+			})
 			if strings.Contains(string(b), "\n//go:linkname ") {
 				t.Errorf("%s: private symbol link", path)
 			}

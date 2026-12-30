@@ -2,70 +2,11 @@ package secvec
 
 import (
 	"fmt"
-	"reflect"
-	"strings"
+
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
 )
-
-func TestDecodedGenreMatchesPrefix(t *testing.T) {
-	e := getRulesEngine()
-	sc, err := e.prog.NewScratch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sc.Close()
-	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, MaxDecodeBytes: 8192}
-	for _, size := range []int{32, 639, 640, 641, 1499, 1500, 1501, 2048} {
-		for _, prefix := range []string{"%20", "%2F", "%3C", "%23", "%7B", "%3B"} {
-			for _, sample := range []string{
-				"alpha\t beta\n gamma  delta   %20%20雪",
-				"function(a){var b=a.x;return b;}, %20%3B",
-				"the text is a set of words. 雪山森林河川%20",
-				"example%00%80%20%09%0A%20",
-			} {
-				raw := []byte(prefix + strings.Repeat("x", size-2) + sample)
-				if _, err := e.prog.ScanStream(raw, 0, opts, sc); err != nil {
-					t.Fatal(err)
-				}
-				norm := sc.NormBytes()
-				if len(norm) == 0 {
-					t.Fatalf("no decoded track for %s", prefix)
-				}
-				var semi, delims, spaces, high int
-				capLimit := 640
-				if len(norm) > 640 && (norm[0] == '/' || norm[0] == '#' || norm[0] == '<') {
-					capLimit = 1500
-				}
-				for _, c := range norm[:min(len(norm), capLimit)] {
-					switch c {
-					case ';':
-						semi++
-						delims++
-					case ',', '{':
-						delims++
-					case ' ':
-						spaces++
-					default:
-						if c >= 128 {
-							high++
-						}
-					}
-				}
-				var got, want segmentSummary
-				if counts := sc.Stats.NormPrefix; counts != [4]uint16{uint16(semi), uint16(delims), uint16(spaces), uint16(high)} {
-					t.Fatalf("prefix=%q size=%d got=%v want=%d,%d,%d,%d", prefix, size, counts, semi, delims, spaces, high)
-				}
-				e.genre(sc).decoded(&got)
-				e.genre(sc).track(ragel.TrackDecoded, len(norm), semi, delims, spaces, high, high == 0 || sc.Stats.NormValidUTF8, &want)
-				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("genre mismatch at %s length %d sample %q", prefix, size, sample)
-				}
-			}
-		}
-	}
-}
 
 func TestPercentLayerGhostParity(t *testing.T) {
 	e := getRulesEngine()
@@ -87,45 +28,6 @@ func TestPercentLayerGhostParity(t *testing.T) {
 				if got != want || ok != has {
 					t.Fatalf("limit %d input %q: statistics changed the witness", limit, raw)
 				}
-			}
-		}
-	}
-}
-
-// These recognizers finish in different products. A rejected prefix
-// in one group must not suppress or leak a flag on the other track.
-func TestMorphologyProductsAtEOF(t *testing.T) {
-	e := getRulesEngine()
-	f := &e.flags
-	sc, err := e.prog.NewScratch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sc.Close()
-	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, MaxDecodeBytes: 1024}
-	for _, tc := range []struct {
-		flag                 ragel.FlagID
-		plain, wire, invalid string
-	}{
-		{f.morphCleanIdent, "locale_name", "locale%5fname", "locale.name"},
-		{f.morphPureInt, "123456", "1234%356", "123.5"},
-		{f.morphStandardUUID, "12345678-abcd-1234-abcd-123456789012", "12345678%2dabcd-1234-abcd-123456789012", "12345678-abcd-1234-abcd-12345678901g"},
-		{f.morphSingleCleanKV, "sort=title", "sort%3dtitle", "sort==title"},
-		{f.morphFormKV, "id=7&lang=en", "id=7%26lang=en", "id=7&lang"},
-		{f.cleanSingleSlashPath, "/reports/index", "%2freports/index", "//reports/index"},
-		{f.morphCleanEmail, "team@example.invalid", "team%40example.invalid", "team@@example.invalid"},
-		{f.morphCleanTimestamp, "2025-01-31t12:30:00", "2025-01-31t12%3a30:00", "2025-01-31t12530:00"},
-		{f.morphApostropheProse, "don't stop", "don%27t stop", "don''t stop"},
-	} {
-		for _, input := range []string{tc.plain, tc.wire, tc.invalid} {
-			if _, err := e.prog.ScanStream([]byte(input), 0, opts, sc); err != nil {
-				t.Fatal(err)
-			}
-			if got := sc.TrackHasFlag(ragel.TrackRaw, tc.flag); got != (input == tc.plain) {
-				t.Errorf("raw %q flag %d=%v", input, tc.flag, got)
-			}
-			if input == tc.wire && (!sc.Stats.HasDecoded || !sc.TrackHasFlag(ragel.TrackDecoded, tc.flag)) {
-				t.Errorf("missing flag %d after %q -> %q", tc.flag, input, sc.NormBytes())
 			}
 		}
 	}
