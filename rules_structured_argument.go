@@ -39,10 +39,6 @@ type argumentScope struct {
 
 var argumentVocabulary = vecplan.MemberVocabulary(byteStringPlan)
 
-func argumentMemberCleanTrimmed(b []byte) vecplan.MemberRole {
-	return vecplan.ArgumentRole(argumentVocabulary.Exact(b), false)
-}
-
 func argumentMemberKnownEscape(b []byte, hasEscape bool) vecplan.MemberRole {
 	if len(b) < 2 || len(b) > 128 {
 		return vecplan.MemberOther
@@ -617,20 +613,12 @@ func (r *memberReader) open(depth int, c byte) {
 	}
 }
 
-func (r *memberReader) keyAtKnownEscape(depth int, v []byte, from int, hasEscape bool) {
-	r.keyWithRole(depth, v, from, hasEscape, argumentMemberKnownEscape(v, hasEscape))
-}
-
 func (r *memberReader) keyWithRole(depth int, v []byte, from int, hasEscape bool, role vecplan.MemberRole) {
 	a := &r.stack[depth]
 	a.key = role
 	r.search.key(depth, v, a.key)
 	a.keyEscaped = hasEscape
 	a.name = valueSpan{uint16(from), uint16(from + len(v))}
-}
-
-func (r *memberReader) valueAt(depth int, b []byte, lo, hi int, text bool, slot int) {
-	r.valueWithText(depth, b, lo, hi, text, slot, textUnobserved)
 }
 
 func (r *memberReader) valueWithText(depth int, b []byte, lo, hi int, text bool, slot int, spelling argumentText) {

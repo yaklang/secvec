@@ -176,15 +176,3 @@ func isISODateOrTimestamp(b []byte) bool {
 	}
 	return true
 }
-
-func closedQueryCollision(raw []byte, family string) bool {
-	switch family {
-	case ClassNoSQLiLDAPi, ClassCodeWebShell, ClassSQLi:
-		if b := trimScalar(raw); len(b) > 0 && b[0] == '{' {
-			_, ok := analyzeArgument(b)
-			return ok
-		}
-		return closedDirectorySearch(raw)
-	}
-	return false
-}

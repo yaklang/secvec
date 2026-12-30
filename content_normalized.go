@@ -57,29 +57,6 @@ func (v *NormalizedContentVector) Scores() (ContentScores, error) {
 	return m.predict(v[:], nil), nil
 }
 
-func describeViews(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode ContentMode) ContentViews {
-	p := ContentViews{Raw: describeContent(e, sc, limit, mode)}
-	p.captureNormalized(e, sc, limit)
-	return p
-}
-
-func describeViewsOutput(e *payloadRulesEngine, out ragel.RegionOutput, st *ragel.StreamStats, limit int, mode ContentMode) ContentViews {
-	p := ContentViews{Raw: describeContentOutput(e, out, st, limit, mode)}
-	p.captureNormalizedWithFacts(e, out.Actions(), st, limit)
-	return p
-}
-
-// No histogram, byte slice or decoder state is retained.
-func (p *ContentViews) captureNormalized(e *payloadRulesEngine, sc *ragel.Scratch, limit int) {
-	p.captureNormalizedWithFacts(e, sc.Actions(), &sc.Stats, limit)
-}
-
-func (p *ContentViews) captureNormalizedWithFacts(e *payloadRulesEngine, acts ragel.ActionFacts, s *ragel.StreamStats, limit int) {
-	if p.beginNormalized(s, limit) {
-		p.Normalized = projectNormalizedWithFacts(e, s, acts)
-	}
-}
-
 func (p *ContentViews) beginNormalized(s *ragel.StreamStats, limit int) bool {
 	if s == nil {
 		return false
@@ -114,16 +91,6 @@ var normalizedSymbols = func() (m [2]uint64) {
 	}
 	return
 }()
-
-func projectNormalized(e *payloadRulesEngine, sc *ragel.Scratch) NormalizedContentVector {
-	return projectNormalizedWithFacts(e, &sc.Stats, sc.Actions())
-}
-
-func projectNormalizedWithFacts(e *payloadRulesEngine, s *ragel.StreamStats, acts ragel.ActionFacts) (v NormalizedContentVector) {
-	var lex [16]float32
-	contentLexical(&lex, &e.slots, &e.flags, acts, ragel.TrackDecoded)
-	return projectNormalizedCounts(s, &lex)
-}
 
 func projectNormalizedCounts(s *ragel.StreamStats, lex *[16]float32) (v NormalizedContentVector) {
 	n := s.NormLen

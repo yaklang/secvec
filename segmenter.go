@@ -65,10 +65,6 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 	return dst, sectionInfo(facts)
 }
 
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
 func sectionInfo(facts ragel.LayoutFacts) segSplitInfo {
 	parts := facts.Parts
 	info := segSplitInfo{unclosedQ: parts.Unclosed, bracketImb: parts.Imbalance,

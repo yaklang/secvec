@@ -139,21 +139,3 @@ func classifyCaption(raw []byte) TextFragment {
 	}
 	return TextUnclassified
 }
-
-func (s *payloadStream) captionCollision(r *PayloadDetection) bool {
-	st := &s.ws.sc.Stats
-	if st.HighBytes < 6 || st.BytesTotal != len(s.raw) || st.BytesTotal > maxNumericView ||
-		s.ws.mathFoldCount != 0 || !st.ValidUTF8 || st.NullBytes != 0 || st.HasFences || st.B64Len != 0 ||
-		st.URLEncBytes != 0 || st.HexUniEsc != 0 || st.BidiMarkHits != 0 || s.sum.inCodeFence || s.sum.outerJSON {
-		return false
-	}
-	switch classifyCaption(s.raw) {
-	case TextFormulaCaption:
-		return r.Family == ClassCMDi || r.Family == ClassSQLi
-	case TextSQLCaption:
-		return r.Family == ClassSQLi
-	case TextMarkupCaption:
-		return r.Family == ClassXSS
-	}
-	return false
-}

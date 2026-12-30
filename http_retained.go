@@ -22,18 +22,6 @@ func (p *pendingSpectrum) retainable(st *ragel.StreamStats) bool {
 	return !p.merge && p.n <= 504 && (st != nil || p.n >= 2 && p.n <= 256 && p.deferred.Width() == 0)
 }
 
-func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.StreamStats, p *pendingSpectrum) bool {
-	if !p.retainable(st) {
-		return false
-	}
-	if slot >= len(w.late) {
-		w.late = append(w.late, make([]retainedSpectrum, slot+1-len(w.late))...)
-	}
-
-	w.late[slot].capture(v, st, p)
-	return true
-}
-
 func (r *retainedSpectrum) capture(v *PVec2x, st *ragel.StreamStats, p *pendingSpectrum) {
 	if st == nil {
 		r.scalar = true

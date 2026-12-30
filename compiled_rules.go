@@ -5,7 +5,7 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs"
-	"github.com/yaklang/minirehs/morpheme"
+
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/vecplan"
@@ -421,29 +421,6 @@ type payloadRulesEngine struct {
 
 func (e *payloadRulesEngine) http() *httpRules { return e.httpOnce() }
 
-type embedWorkspace struct {
-	segmentColumn *ragel.ColumnSubscription
-	segmentSignal lexicalSignal
-	projection    *structureBuffers
-	islands       islandReceipt
-	documentFacts morpheme.DocumentFacts
-	sc            *ragel.Scratch
-	cv            canonicalView
-	docOuterJSON  bool
-
-	spans     [64]ragel.Partition
-	longSpans []ragel.Partition
-
-	keepTypeEvidence bool
-	witness          segmentWitness
-	operators        operatorColumns
-	mathFoldBuf      []byte
-	mathFoldOff      []int32
-	mathFoldCount    int
-	semanticRank     *wholePayloadRank
-	semanticObs      payloadStructureObserver
-}
-
 var (
 	globalRulesOnce sync.Once
 	globalRulesEng  *payloadRulesEngine
@@ -455,33 +432,6 @@ func getRulesEngine() *payloadRulesEngine {
 	})
 	return globalRulesEng
 }
-
-func (e *payloadRulesEngine) acquireWorkspace() *embedWorkspace {
-	if v := e.wsPool.Get(); v != nil {
-		return v.(*embedWorkspace)
-	}
-	sc, err := e.prog.NewScratch()
-	if err != nil {
-		panic(err)
-	}
-	return &embedWorkspace{
-		sc: sc,
-	}
-}
-
-func (e *payloadRulesEngine) releaseWorkspace(ws *embedWorkspace) {
-	if ws != nil {
-		e.wsPool.Put(ws)
-	}
-}
-
-const (
-	identStride   = fieldplan.IdentifierStride
-	wordHasLetter = fieldplan.HasLetter
-	wordNonAlpha  = fieldplan.NonAlpha
-)
-
-var identCharIdxLUT = fieldplan.Alphabet()
 
 type identRejectTable = fieldplan.Trigrams
 

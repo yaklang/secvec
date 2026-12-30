@@ -828,8 +828,3 @@ func resolveDocumentAnswers(acts ragel.ActionFacts, flags *payloadFlagIDs, ids *
 	}
 	return a
 }
-
-func lazySubReg(out ragel.RegionOutput, acts ragel.ActionFacts, tr ragel.TrackKind, sub ragel.SubMachineID, reg ragel.RegID) int32 {
-	out.Ensure(ragel.EnsureSubEOFReq(tr, sub))
-	return acts.Register(tr, reg)
-}

@@ -103,61 +103,6 @@ func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
 	return projectRows(inputs, SensitivityBalanced, out, PVec2x.ToPVec)
 }
 
-// An all-letter UUID is valid. The shorter digest forms require at
-// least one digit. Both constraints are resolved on the same transition.
-var digestForms = fieldplan.CompileWireForms(fieldplan.HexWordPattern, fieldplan.LetterWordPattern)
-var canonicalUUID = fieldplan.CompileWireForms(fieldplan.UUIDPattern)
-
-var digestPresence = digestForms.CompilePresence(3)
-
-func isStrictCleanUUIDOrHex(raw []byte) bool {
-	return cleanDigest(raw, nil)
-}
-
-func cleanDigest(raw []byte, exact *[2]uint64) bool {
-	switch len(raw) {
-	case 36:
-		return raw[8] == '-' && raw[13] == '-' && raw[18] == '-' && raw[23] == '-' && canonicalUUID.Classify(raw) != 0
-	case 32, 40, 64:
-		return digestPresence.Classify(raw, exact) == 1
-	}
-	return false
-}
-
-// Integer and fractional forms share their entire digit prefix. The
-// decimal-only consumers deliberately ignore the fractional output.
-var numberForms = fieldplan.CompileWireForms(`[+-]?[0-9]+`, `-?[0-9]+\.[0-9]{1,8}`)
-
-const (
-	integerForm uint64 = 1 << iota
-	fractionForm
-)
-
-func isStrictCleanNumericScalar(raw []byte) bool {
-	return len(raw) > 0 && len(raw) <= maxPendingDecimal && numberForms.Classify(raw)&integerForm != 0
-}
-
-func cleanNumberLiteral(raw []byte) bool {
-	n := len(raw)
-	if n == 0 || n > maxPendingDecimal {
-		return false
-	}
-	shape := numberForms.Classify(raw)
-	return shape&integerForm != 0 || n <= 20 && shape&fractionForm != 0
-}
-
-func admitsIdentifier(raw []byte, eng *payloadRulesEngine, lettersOnly bool) bool {
-	n := len(raw)
-	if n == 0 || n > 23 || raw[0] == '-' {
-		return false
-	}
-	if n >= 8 && raw[0] == 'P' && (raw[1] == 'D' || raw[1] == 'H') {
-		return false
-	}
-	tags, hits, word := eng.identifierWords.MatchWord(raw)
-	return word && hits == 0 && tags&wordHasLetter != 0 && (!lettersOnly || tags&wordNonAlpha == 0)
-}
-
 const maxEmbedChains = 64
 
 var (
@@ -413,16 +358,6 @@ func init() {
 	}
 }
 
-// A region may have computed entropy with its histogram. Older scanners
-// and arbitrary spans still use the same ordered sparse reduction.
-func rawHistogramEntropy(sc *ragel.Scratch, n int) float64 {
-	var h float64
-	var ok bool
-	if n == sc.Stats.BytesTotal {
-		h, ok = sc.CachedRawEntropy()
-	}
-	return entropyAtWidth(&sc.Stats, n, h, ok)
-}
 func shannonEntropyMasked(freq *[256]uint16, mask *[4]uint64, total int) float64 {
 	if total <= 1 {
 		return 0
@@ -498,55 +433,4 @@ func shannonEntropy(freq *[256]uint16, total int) float64 {
 		return 0
 	}
 	return h
-}
-
-// A hash bit selects the sign of a positive gram weight.
-func signedGram(weight float32, bit uint64) float32 {
-	return math.Float32frombits(math.Float32bits(weight) | uint32(bit)<<31)
-}
-
-func sketchGram3(g uint64, dst *[SketchDimCount]float32) {
-	h := (g ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
-	h ^= h >> 27
-	h *= 0x94d049bb133111eb
-	h ^= h >> 31
-	dst[int(h%SketchDimCount)] += signedGram(1, h>>5)
-}
-
-func sketchGram4(g uint64, dst *[SketchDimCount]float32) {
-	h := (g ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
-	h ^= h >> 29
-	dst[int(h%SketchDimCount)] += signedGram(.75, h>>6)
-}
-
-func shortGram(gram uint32, n int, dst *[SketchDimCount]float32) {
-	if n == 0 {
-		return
-	}
-	h := uint64(0x9e3779b97f4a7c15)
-	if n > 1 {
-		h = (h ^ uint64(gram>>8)) * 0xbf58476d1ce4e5b9
-	}
-	h = (h ^ uint64(byte(gram))) * 0xbf58476d1ce4e5b9
-	dst[int(h%SketchDimCount)] = signedGram(1, h>>4)
-}
-
-// Keep the fixed-width 3/4-gram order identical to the scalar path.
-func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
-	*dst = [SketchDimCount]float32{}
-	var gram uint32
-	for i, b := range buf {
-		gram = gram<<8 | uint32(asciiLowerLUT[b])
-		if i >= 2 {
-			if i >= 3 {
-				sketchGram4(uint64(gram), dst)
-			}
-			sketchGram3(uint64(gram&0xffffff), dst)
-		}
-	}
-	if len(buf) < 3 {
-		shortGram(gram, len(buf), dst)
-	} else {
-		normalizeGram(dst)
-	}
 }

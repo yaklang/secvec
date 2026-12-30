@@ -134,14 +134,6 @@ func fieldRecordRoles(view []byte, spaces bool) byte {
 	return roles
 }
 
-func fieldRecordShape(view []byte, spaces, cookie bool) byte {
-	roles := fieldRecordRoles(view, spaces)
-	if cookie {
-		return roles >> 4
-	}
-	return roles & 15
-}
-
 // Complete raw and normalized tracks are the only cache keys. Private
 // decoders and subspans always use a separate, uncached reader. Each
 // role has a nibble so a permissive cookie shape cannot certify a body.

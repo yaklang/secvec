@@ -815,37 +815,6 @@ func verifyMultipartRelatedSOAP(raw []byte) string {
 	return ""
 }
 
-// utf16XMLDTDProof detects UTF-16LE/BE NUL-interleaved XML documents carrying
-// external DTD/ENTITY declarations (`<\x00?\x00x\x00m\x00l...<!ENTITY...SYSTEM...`).
-func utf16XMLDTDProof(raw []byte) scalarProof {
-	if len(raw) < 32 || len(raw) > 2*maxProofBytes {
-		return scalarProof{}
-	}
-	// Verify interleaved NUL UTF-16 ASCII pattern on at least 16 characters
-	var compact [maxProofBytes]byte
-	n, nuls := 0, 0
-	for i := 0; i < len(raw) && n < len(compact); i++ {
-		if raw[i] == 0 {
-			nuls++
-			continue
-		}
-		compact[n] = raw[i]
-		n++
-	}
-	if nuls < 12 || n < 20 || nuls*2 < n {
-		return scalarProof{}
-	}
-	view := trimScalar(compact[:n])
-	if len(view) < 20 || view[0] != '<' {
-		return scalarProof{}
-	}
-	if (otHas(view, "<!doctype") || otHas(view, "<!entity")) &&
-		(otHas(view, "system") || otHas(view, "public")) {
-		return scalarProof{ClassXXE, "xxe_utf16_dtd_entity"}
-	}
-	return scalarProof{}
-}
-
 // ---------------------------------------------------------------------------
 // 3. Deserialization Property-Binding, Stream-Wrapper & Wire-Token Verifiers
 // ---------------------------------------------------------------------------
@@ -1198,25 +1167,6 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 	return ""
 }
 
-// payloadRawPercentDeserProof detects percent-encoded serialization headers (`O%3A<len>%3A%22...`,
-// `rO0AB...%3D`) in unframed `payload` mode where URL-encoding is not an HTTP transport layer.
-func payloadRawPercentDeserProof(raw []byte) scalarProof {
-	b := trimScalar(raw)
-	if len(b) < 16 || len(b) > 512 {
-		return scalarProof{}
-	}
-	if (sliceHasPrefixASCII(b, "o%3a") && otHas(b, "%22")) ||
-		(sliceHasPrefixASCII(b, "ro0ab") && otHas(b, "%3d")) {
-		var dst [512]byte
-		if dec, ok := singlePercentDecodeUTF8(b, false, dst[:0]); ok && len(dec) < len(b) {
-			if cm, _ := inspectDeserializationAndClassical(dec, "", false); cm.serialized != 0 {
-				return scalarProof{ClassDeserialization, "url_encoded_serialized_payload"}
-			}
-		}
-	}
-	return scalarProof{}
-}
-
 func verifyObfuscatedSerializationHeader(b []byte) string {
 	// 0. Integer-indexed PHP command vector array (`a:<N>:{i:0;s:<L1>:"<cmd1>";i:1;s:<L2>:"<cmd2>";...}`, N >= 2)
 	if (b[0] == 'a' || b[0] == 'A') && len(b) >= 26 && b[1] == ':' && b[len(b)-1] == '}' {
@@ -1437,26 +1387,6 @@ func verifyPercentUTF16Template(b []byte) bool {
 	}
 	role, _ := scalarTemplate(dec[:n])
 	return role != ""
-}
-
-func binaryNulDeserProof(raw []byte) scalarProof {
-	if len(raw) < 12 || len(raw) > maxProofBytes {
-		return scalarProof{}
-	}
-	// Ruby Marshal 4.8 binary header (0x04 0x08 + object/module type tag + embedded NUL frame)
-	if raw[0] == 0x04 && raw[1] == 0x08 &&
-		(raw[2] == 'o' || raw[2] == 'u' || raw[2] == 'U' || raw[2] == 'C' || raw[2] == 'e' || raw[2] == 'm' || raw[2] == 'M') {
-		return scalarProof{ClassDeserialization, "ruby_marshal_binary_stream"}
-	}
-	// Caucho Hessian 1.0 binary call header ('c' 0x00 0x0c / 'c' 0x01 0x00 / 'c' 0x02 0x00)
-	if raw[0] == 'c' && (raw[1] == 0x00 || raw[1] == 0x01 || raw[1] == 0x02) && otHas(raw, "hessian") {
-		return scalarProof{ClassDeserialization, "java_hessian_gadget_rpc"}
-	}
-	// Pickle v4 FRAME binary header (0x80 0x04 0x95 0x00...) with os.system
-	if raw[0] == 0x80 && raw[1] >= 1 && raw[1] <= 5 && otHas(raw, "os.system") {
-		return scalarProof{ClassDeserialization, "python_pickle_frame_descriptor"}
-	}
-	return scalarProof{}
 }
 
 func (facts literalEvidence) classBinding(b []byte) bool {

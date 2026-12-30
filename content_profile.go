@@ -59,22 +59,6 @@ type ContentProfile struct {
 	Scalar, Mixed bool
 }
 
-func describeContent(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode ContentMode) ContentProfile {
-	return describeContentWithFacts(e, &sc.Stats, sc.Actions(), projectContent(e, sc, limit), mode)
-}
-
-func describeContentOutput(e *payloadRulesEngine, out ragel.RegionOutput, st *ragel.StreamStats, limit int, mode ContentMode) ContentProfile {
-	return describeContentWithFacts(e, st, out.Actions(), projectContentOutput(e, out, st, limit), mode)
-}
-
-func describeContentWithFacts(e *payloadRulesEngine, st *ragel.StreamStats, acts ragel.ActionFacts, vec ContentVector, mode ContentMode) (p ContentProfile) {
-	p.Mode = mode
-	p.Bytes = st.BytesTotal
-	p.Vector = vec
-	p.Shape = measureContentShape(&e.flags, st, acts)
-	return
-}
-
 func measureContentShape(f *payloadFlagIDs, st *ragel.StreamStats, acts ragel.ActionFacts) (shape ContentShape) {
 	for j, id := range [...]ragel.FlagID{
 		f.morphPureInt, f.morphCleanIdent, f.morphPureHex, f.morphStandardUUID, f.morphCleanEmail, f.morphCleanTimestamp,

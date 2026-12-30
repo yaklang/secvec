@@ -52,38 +52,3 @@ func (m *docContextModule) binaryBindings(b *ragel.Builder) {
 	m.spec.regs.streamHeader = bind("typed_stream_header", "com.mchange.v2.c3p0.",
 		ident+dot+`*`+ws+`=`+ws+`\{`+ws+`"`+ident+`"`+ws+`:`+ws+`"`+obj)
 }
-
-func (s *payloadStream) binaryWitness(r *PayloadDetection) bool {
-	const hints = 1<<(DimPrimTemplateExpr-24) | 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserJavaJSON-24) | 1<<(Dim2xSubSSTIEngine-24)
-	if s.pre.active&hints == 0 || r.Alert || r.Prediction.AllowlistVetoed || s.sum.inCodeFence || len(s.bytes) != len(s.raw) {
-		return false
-	}
-	sc, e := s.ws.sc, s.engine
-	if sc.Stats.HasFences || !sc.Stats.ValidUTF8 || sc.Stats.NullBytes != 0 {
-		return false
-	}
-	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && (!sc.Stats.HasDecoded || !sc.Stats.NormValidUTF8 || sc.Stats.NormByteMask[0]&1 != 0) {
-			break
-		}
-		regs := e.regs.classHeader
-		family, role := ClassCodeWebShell, "reflection_class_header"
-		if sc.TrackReg(tr, regs.end) == 0 {
-			regs = e.regs.streamHeader
-			family, role = ClassDeserialization, "typed_stream_header"
-		}
-		hi := int(sc.TrackReg(tr, regs.end))
-		if hi == 0 || hi > len(s.bytes) || sc.TrackTotalFenceToggles(tr) != 0 {
-			continue
-		}
-		lo := int(sc.TrackReg(tr, regs.start))
-		if lo < 0 || lo >= hi {
-			continue
-		}
-		r.Alert, r.Review = true, false
-		r.Family, r.Source, r.Risk = family, PayloadFromBehavior, 1
-		r.Evidence = PayloadMatch{ByteStart: lo, ByteEnd: hi, Localized: true, Decoded: tr == ragel.TrackDecoded, DominantChain: role}
-		return true
-	}
-	return false
-}

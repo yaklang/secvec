@@ -1,11 +1,11 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/plans/cookie"
 	"math"
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // HTTPParamVector is the request-only field embedding. Dimensions 0..87
@@ -309,71 +309,9 @@ type httpFieldMeta struct {
 	decision                              httpFieldDecision
 }
 
-// Keep the scan plan and capture in sync. Only intact value fields can
-// enter the semantic model. Native syntax evidence still applies to every
-// retained field, including identifiers and combined name=value spans.
-const (
-	preCleanStdHdr uint32 = 1 << iota
-	preCleanETag
-	preCleanClientHintShort
-	preCleanHeaderUserAgent
-	preCleanHeaderAccept
-	preCleanHeaderAcceptLang
-	preCleanHeaderClientHint
-	preCleanCookieWireToken
-	preCleanCookieDollar
-	preCleanCookieEyJCookie
-	preCleanCookieEyJArg
-	preCleanCookieEyJHeader
-	preCleanJavaLogMention
-	preCleanPathInterrupted
-	preCleanProtoKey
-	preCleanFilenameLaunch
-	preCleanFilenamePercent
-	preCleanFilenameChecked
-	preCleanSlashOrHTTP
-	preCleanCookieEyJPrefix
-	preCleanPathEncodedCand
-	preCleanQueryBodyEncCand
-	preCleanScannedTags
-	preCleanHdrActionablePct
-)
-
 func (a *httpFieldMeta) semanticValue() bool {
 	return a.component == httpValueOnly && !a.identifier && !a.broken && !a.conflict &&
 		!a.overflow && !a.truncated && !a.unfolded && !a.noTrack
-}
-
-func isFullFieldScanMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
-	if st == nil || rawWidth <= 0 || st.BytesTotal != rawWidth {
-		return false
-	}
-	if m != nil && m.container == httpJSON {
-		return len(f.value) > 0 && len(f.value) <= rawWidth
-	}
-	return rawWidth == len(f.value)
-}
-
-func wholeScalarFieldMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
-	if !m.semanticValue() || m.filename || m.fileContent || !isFullFieldScanMeta(rawWidth, f, m, st) {
-		return false
-	}
-	switch f.loc {
-	case LocQuery, LocCookie, LocHeader:
-		return true
-	case LocBody:
-		return m.container == httpForm || m.container == httpJSON || m.container == httpMultipart
-	}
-	return false
-}
-
-func wholeHTTPArgumentMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
-	return m.invalidEscapes == 0 && wholeScalarFieldMeta(rawWidth, f, m, st)
-}
-
-func completeFormPairMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
-	return m.component == httpPair && !m.unfolded && (f.loc == LocQuery || f.loc == LocBody && m.container == httpForm) &&
-		rawWidth > 0 && st.BytesTotal == rawWidth && rawWidth == len(f.name)+1+len(f.value) && m.prePairEq
 }
 
 type httpParamViews struct {
@@ -705,10 +643,7 @@ func httpFieldCount(n int) float32 {
 	return clamp01(math.Log1p(float64(n)) / math.Log1p(256))
 }
 
-func (w *httpParamViews) sourceVector(b *httpParamBatch, i int, p *ParamSlot) *PVec2x {
-	if w.source == pairedParameter {
-		return b.pool.get(b.pool.direct, i, &p.Vec2x)
-	}
+func (w *httpParamViews) sourceVector(_ *httpParamBatch, _ int, p *ParamSlot) *PVec2x {
 	return &p.Vec2x
 }
 

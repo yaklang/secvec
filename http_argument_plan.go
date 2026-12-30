@@ -40,16 +40,6 @@ func selectionPrefix(s string, m *httpFieldMeta) bool {
 	return false
 }
 
-func argumentEncoding(loc ParamLocation, m *httpFieldMeta) ragel.FieldEncoding {
-	if loc == LocQuery || loc == LocBody && m.container == httpForm || loc == LocCookie && m.argument != 0 || loc == LocPath && m.argument == ragel.SyntaxSQL {
-		return ragel.FieldPercent
-	}
-	if loc == LocBody && m.container == httpJSON {
-		return ragel.FieldJSONString
-	}
-	return ragel.FieldIdentity
-}
-
 const argumentWeb = ragel.SyntaxHTML | ragel.SyntaxXML | ragel.SyntaxJavaScript | ragel.SyntaxCSS
 const argumentLookup = ragel.SyntaxHTML | ragel.SyntaxJavaScript
 

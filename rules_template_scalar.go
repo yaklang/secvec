@@ -33,13 +33,13 @@ const (
 )
 
 type secVecTmplRules struct {
-	frame      *ragel.TemplateFramePlan
-	words      *ragel.ASCIIClassifier
-	unitLex    *ragel.ASCIIClassifier
-	shellCls   *ragel.ASCIIClassifier
-	shellMask  uint64
-	winCls     *ragel.ASCIIClassifier
-	winMask    uint64
+	frame     *ragel.TemplateFramePlan
+	words     *ragel.ASCIIClassifier
+	unitLex   *ragel.ASCIIClassifier
+	shellCls  *ragel.ASCIIClassifier
+	shellMask uint64
+	winCls    *ragel.ASCIIClassifier
+	winMask   uint64
 }
 
 var secVecTemplateRules = compileSecVecTemplateRules()
@@ -50,30 +50,30 @@ func compileSecVecTemplateRules() *secVecTmplRules {
 	winCls, winMask := fieldplan.ProgramClassifierForRole("windows")
 
 	exprs := []string{
-		"(?i:sh|bash|dash|ash|zsh|ksh|/bin/sh|/bin/bash)",               // tmBitShellPipe
-		"(?i:cat|head|tail|nl|more|less)",                               // tmBitShellReader
-		"(?i:curl|wget)",                                                // tmBitShellTransfer
-		"(?i:config|settings|request|self|session)",                     // tmBitDoubleBraceRoot
-		"(?i:debug|csrf_token)",                                         // tmBitStmtSolo
-		"(?i:config|settings|self)",                                     // tmBitStmtConvSolo
-		"(?i:openblock|openvariable|closeblock|closevariable)",          // tmBitStmtTagArg
-		"(?i:now|extends)",                                              // tmBitStmtStringVerb
-		"(?i:contextPath|locale|requestURI|scheme|serverName)",          // tmBitPageCtxExcl
-		"(?i:data_model|globals|main)",                                  // tmBitDotProp2
-		"(?i:__class__|__globals__|__builtins__)",                       // tmBitAnyIdentMem
-		"(?i:config|settings)",                                          // tmBitConfigRoot
-		"(?i:items|keys|values)",                                        // tmBitConfigNoArg
-		"(?i:secret|password|credentials|token)",                        // tmBitSensitiveKey
-		"(?i:child_process|process)",                                    // tmBitSpawnRecv
-		"(?i:spawn|spawnSync|execFile|execFileSync)",                    // tmBitSpawnFn
-		"(?i:run|call|check_call|check_output|Popen)",                   // tmBitSubprocFn
-		"(?i:exec|system|popen)",                                        // tmBitBareLauncher
-		"(?i:system|popen|execute)",                                     // tmBitOsMethod
-		"(?i:exec|execSync)",                                            // tmBitExecMethod
-		"(?i:ProcessBuilder|Runtime|String)",                            // tmBitReflectLangCls
-		"(?i:getRealPath|getSession|getServletContext)",                 // tmBitDotCall
-		"(?i:environ|application|args|cookies|user)",                    // tmBitReqProp3
-		"(?i:servletContext|session)",                                   // tmBitPageCtxProp
+		"(?i:sh|bash|dash|ash|zsh|ksh|/bin/sh|/bin/bash)",      // tmBitShellPipe
+		"(?i:cat|head|tail|nl|more|less)",                      // tmBitShellReader
+		"(?i:curl|wget)",                                       // tmBitShellTransfer
+		"(?i:config|settings|request|self|session)",            // tmBitDoubleBraceRoot
+		"(?i:debug|csrf_token)",                                // tmBitStmtSolo
+		"(?i:config|settings|self)",                            // tmBitStmtConvSolo
+		"(?i:openblock|openvariable|closeblock|closevariable)", // tmBitStmtTagArg
+		"(?i:now|extends)",                                     // tmBitStmtStringVerb
+		"(?i:contextPath|locale|requestURI|scheme|serverName)", // tmBitPageCtxExcl
+		"(?i:data_model|globals|main)",                         // tmBitDotProp2
+		"(?i:__class__|__globals__|__builtins__)",              // tmBitAnyIdentMem
+		"(?i:config|settings)",                                 // tmBitConfigRoot
+		"(?i:items|keys|values)",                               // tmBitConfigNoArg
+		"(?i:secret|password|credentials|token)",               // tmBitSensitiveKey
+		"(?i:child_process|process)",                           // tmBitSpawnRecv
+		"(?i:spawn|spawnSync|execFile|execFileSync)",           // tmBitSpawnFn
+		"(?i:run|call|check_call|check_output|Popen)",          // tmBitSubprocFn
+		"(?i:exec|system|popen)",                               // tmBitBareLauncher
+		"(?i:system|popen|execute)",                            // tmBitOsMethod
+		"(?i:exec|execSync)",                                   // tmBitExecMethod
+		"(?i:ProcessBuilder|Runtime|String)",                   // tmBitReflectLangCls
+		"(?i:getRealPath|getSession|getServletContext)",        // tmBitDotCall
+		"(?i:environ|application|args|cookies|user)",           // tmBitReqProp3
+		"(?i:servletContext|session)",                          // tmBitPageCtxProp
 	}
 
 	words, err := ragel.CompileASCIIClassifier(exprs, 1024)
@@ -838,48 +838,4 @@ func tmHasTokenFold(b []byte, sub string) bool {
 		}
 	}
 	return false
-}
-
-func templateOperationTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, string) {
-	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && !sc.Stats.HasDecoded {
-			break
-		}
-		role := ""
-		switch {
-		case sc.TrackHasFlag(tr, f.templateProduct):
-			role = "template_arithmetic"
-		case sc.TrackHasFlag(tr, f.templateRuntime):
-			role = "template_runtime"
-		default:
-			continue
-		}
-		if sc.TrackHasFlag(tr, f.templateFolded) {
-			return ragel.TrackDecoded, role
-		}
-		return tr, role
-	}
-	return 0, ""
-}
-
-func templateOperationTrackFacts(acts ragel.ActionFacts, st *ragel.StreamStats, f *payloadFlagIDs) (ragel.TrackKind, string) {
-	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && !st.HasDecoded {
-			break
-		}
-		role := ""
-		switch {
-		case acts.Flag(tr, f.templateProduct):
-			role = "template_arithmetic"
-		case acts.Flag(tr, f.templateRuntime):
-			role = "template_runtime"
-		default:
-			continue
-		}
-		if acts.Flag(tr, f.templateFolded) {
-			return ragel.TrackDecoded, role
-		}
-		return tr, role
-	}
-	return 0, ""
 }

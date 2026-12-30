@@ -13,21 +13,3 @@ func (w *HTTPRegionWorkspace) ObserveWork(m *HTTPWork) bool {
 	w.work = m
 	return true
 }
-
-func (w *HTTPRegionWorkspace) beginWork(b *httpParamBatch, n int) {
-	m := w.work
-	m.begin(n)
-	b.regions.work = m
-	w.embed.islands.work = m
-	if !w.scanner.ObserveWork(m.event) {
-		m.add("observer-unavailable", "", n)
-		m.ledger.Unknown(n)
-	}
-}
-
-func (w *HTTPRegionWorkspace) finishWork() {
-	w.scanner.ObserveWork(nil)
-	w.embed.islands.work = nil
-	w.budget.work = nil
-	w.work.close()
-}

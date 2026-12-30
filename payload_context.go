@@ -93,58 +93,6 @@ func payloadSignals(v *PVec2x) (c payloadCues) {
 	return c
 }
 
-// A context residual can discount a lexical coincidence in standalone
-// code. Never let a display label or a low residual excuse independently
-// corroborated syntax. Raw and decoded tracks must corroborate separately.
-func (r *PayloadDetection) checkContext(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, v *PVec2x, pre payloadCues) error {
-	p := &r.Prediction
-	if !p.IsAttack || p.AllowlistVetoed {
-		return nil
-	}
-	if !m.hardExploit && (payloadLiteral(e, sc, pre, p.Label) ||
-		sc.TrackHasFlag(ragel.TrackRaw, e.flags.descriptorLiteral) && descriptorMatch(&sc.Stats, sc.Actions()) && descriptorScope(m.zeroChainHits, m.dominantChainID >= 0, m.inCodeFence, pre.active, p.Label)) {
-		r.Alert, r.Review = false, false
-		r.Source = PayloadFromContext
-		return nil
-	}
-	model, err := payloadContextModel()
-	if err != nil {
-		return err
-	}
-	x := contextInputs(v, &sc.Stats, m)
-	margin := model.margin(x[:])
-	high := r.Alert
-	supported := p.AttackProb > .45 || pre.peak > .10
-	certain := corroboratedPayload(e, sc, m, p, ragel.TrackRaw) ||
-		sc.Stats.HasDecoded && corroboratedPayload(e, sc, m, p, ragel.TrackDecoded)
-	reattributedRecon := false
-	if !certain && p.Label != ClassReconScanner &&
-		(corroboratedReconProbe(e, sc, m, ragel.TrackRaw) ||
-			sc.Stats.HasDecoded && corroboratedReconProbe(e, sc, m, ragel.TrackDecoded)) {
-		certain, reattributedRecon = true, true
-	}
-	r.Alert = high && (certain || margin >= model.decision) || supported && (certain || margin >= model.high)
-	// Only contextualize an existing model prediction, with the same
-	// support requirement. A checksum computed over a literal is observable
-	// output but a standalone source sample supplies no execution context.
-	if !r.Alert && supported && p.Label == ClassCMDi && literalChecksumStatement(e, sc, m) {
-		r.Alert = true
-		r.ContextRequired = true
-		r.Source = PayloadFromContext
-	}
-	r.Review = !r.Alert && margin >= model.weak
-	if reattributedRecon && r.Alert {
-		r.Family = ClassReconScanner
-	}
-	if !r.Alert || !high {
-		r.Source = PayloadFromContext
-	}
-	if r.Alert {
-		r.Risk = max(r.Risk, p.AttackProb)
-	}
-	return nil
-}
-
 // The literal has a separate, strict source grammar. Generic decoding
 // may expose binary tag bytes. Require both tracks to be free of even
 // partial chains, and explain the entire primitive set with escaping.
@@ -252,12 +200,6 @@ func (d displayIDs) matches(st *ragel.StreamStats, a ragel.ActionFacts, k litera
 	return false
 }
 
-// The decision path evaluates only the requested contributor.
-func payloadLiteral(e *payloadRulesEngine, sc *ragel.Scratch, cues payloadCues, label string) bool {
-	k := resolveLiteral(cues.peak, cues.active, label)
-	return k != literalNone && e.displayIDs().matches(&sc.Stats, sc.Actions(), k, func() ContentVector { return projectContent(e, sc, summaryDecodeBytes) })
-}
-
 // LiteralSignals describes the independent pre-attenuation coordinates
 // of a field. Active uses bit (dimension - 24).
 type LiteralSignals struct {
@@ -346,124 +288,6 @@ type DescriptorContext struct{ ZeroChainHits, DominantChain, InCodeFence bool }
 // ExplainsDescriptor additionally requires a completed raw descriptor.
 func (r *LiteralObservation) ExplainsDescriptor(c DescriptorContext, cues LiteralSignals, label string) bool {
 	return r != nil && r.descriptor && descriptorScope(c.ZeroChainHits, c.DominantChain, c.InCodeFence, cues.Active, label)
-}
-
-func payloadDocumentCues(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, tr ragel.TrackKind) (code, markup bool) {
-	f := &e.flags
-	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
-	slot := func(id ragel.SlotID) bool { return sc.TrackSlot(tr, id) > 0 }
-	code = flag(f.leadingComment) || flag(f.leadingCode) || slot(e.slots.srcDecls) || slot(e.slots.srcKeywords) || slot(e.slots.jsModuleHdr) || slot(e.slots.mdMarkers) || m.sourceCodeSignal > .2 || m.minJSSignal > .2
-	markup = flag(f.leadingMarkup) || flag(f.htmlDocMarkup) || flag(f.xmlCloseTag) || slot(e.slots.htmlBlocks)
-	return
-}
-
-func corroboratedPayload(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, p *Prediction, tr ragel.TrackKind) bool {
-	f, c := &e.flags, &e.ids
-	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
-	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
-	slot := func(id ragel.SlotID) bool { return sc.TrackSlot(tr, id) > 0 }
-	sql := sc.HasFlag(f.standaloneSQL)
-	code, markup := payloadDocumentCues(e, sc, m, tr)
-	if m.hardExploit && !sql && !markup && !sc.HasFlag(f.leadingMarkup) && !sc.HasFlag(f.xmlCloseTag) {
-		return true
-	}
-	cue := m.unfencedAtkScore
-	if m.dominantChainID < 0 || !hit(ragel.ChainID(m.dominantChainID)) {
-		cue = 0
-	}
-	simple := !code && !sql && !markup && !flag(f.tmplDelims) && !m.inCodeFence && m.docArticleSignal <= .25 && m.proseSignal <= .25 && (cue >= .25 || p.AttackProb >= .7)
-	switch p.Label {
-	case ClassSQLi:
-		// Only an independently delimited, single-line fragment can
-		// confirm this branch. Timers use a separate signature.
-		mask := sc.Stats.RawByteMask
-		if tr == ragel.TrackDecoded {
-			mask = sc.Stats.NormByteMask
-		}
-		fragment := !sql && !flag(f.leadingComment) && !flag(f.leadingCode) && !flag(f.xmlCloseTag) && mask[0]&((1<<'\n')|(1<<'\r')) == 0
-		tautology := !code && !markup && (hit(c.sqlQuoteTaut) || hit(c.sqlBareTaut)) && cue >= .8 && tr == ragel.TrackRaw && sc.Stats.QuotesSingle >= 2
-		return fragment && (flag(f.sqlBoolOrSelectSpace) || flag(f.numericPredicate) || flag(f.numericOrdinals) || flag(f.scalarSubquery) || tautology) ||
-			flag(f.hardSQLCore) && (!sql && hit(c.sqlErrorSys) || flag(f.doubleDash)) ||
-			flag(f.hardSQLStandalone) ||
-			(flag(f.tsqlDeclareVar) && flag(f.tsqlTypeVar) && flag(f.tsqlAssignVar)) ||
-			flag(f.sqlSleepCall) && !flag(f.dotSleep)
-	case ClassXSS:
-		return simple || flag(f.hardXSS) || (flag(f.ieXMLDataIslandOpen) && flag(f.ieXMLDataIslandSrc) && flag(f.ieXMLDataIslandID)) || flag(f.inlineTagOnEvent) && !code && !slot(e.slots.htmlBlocks) && cue > .65
-	case ClassCMDi:
-		return simple || flag(f.hardUnixShellTok) || flag(f.pipeCommand) || !markup && ((hit(c.cmdShellExec) || hit(c.cmdSubshell) || hit(c.cmdWinPS)) && cue >= .5 || flag(f.hardCmdUnix) || flag(f.hardCmdWin) || flag(f.shellDelay) || flag(f.trailingBareShellCmd))
-	case ClassPathTraversal:
-		return !code && (hit(c.pathDotDotMulti) || hit(c.pathSensitiveFile)) && cue >= .65 || flag(f.highRiskFile) || flag(f.maskedSystemPath)
-	case ClassSSTI:
-		return flag(f.tmplDelims) && (flag(f.oastCanaryHost) || flag(f.vbsOrDataHTML)) ||
-			flag(f.sstiDoubleBraceGadget) || flag(f.hardSSTIStandalone) || slot(e.slots.arithProbeScore) || hit(c.sstiExprGadget) && (hit(c.webshellExecBare) || hit(c.webshellExecIn)) || hit(c.sstiReflect) && cue > .8 && !markup && !code
-	case ClassSSRF:
-		return simple || flag(f.highRiskSSRF) || flag(f.oastCanaryHost) || hit(c.ssrfDangerScheme)
-	case ClassDeserialization:
-		return simple || hit(c.deserJavaJSON) || hit(c.deserPHPPy) || flag(f.hardDeserPHPPy)
-	case ClassJNDI:
-		return simple || hit(c.jndiLookup)
-	case ClassXXE:
-		return simple || hit(c.xxeEntitySys) || hit(c.xxePHPFilter) || flag(f.xxeActive)
-	case ClassCodeWebShell:
-		obfBare := !markup && !m.inCodeFence &&
-			(sc.Stats.HTMLEntCount >= 3 || sc.Stats.HexUniEsc >= 3 || m.mathFoldCount >= 3) &&
-			hit(c.webshellExecBare)
-		return !code && (hit(c.webshellExecIn) || hit(c.webshellPHP) || flag(f.phpOpenTag) || obfBare)
-	case ClassNoSQLiLDAPi:
-		return simple || !markup && (hit(c.nosqlOp) || hit(c.nosqlSSJS) || flag(f.nosqlActivePunct))
-	case ClassCRLF:
-		return simple || hit(c.crlfSplit)
-	case ClassOpenRedirect:
-		return simple || hit(c.openRedirect) || flag(f.oastCanaryHost) || flag(f.urlAuthCue) || flag(f.openRedirHint)
-	case ClassAuthTamper:
-		return simple || hit(c.authJWTTamper)
-	case ClassReconScanner:
-		if isBenignReconProbeContext(e, sc, m, tr) {
-			return false
-		}
-		return sc.TrackHasUnfencedFlag(tr, f.vulnAssessProbe) ||
-			(hit(c.reconScanner) && (sc.Stats.Spaces < 4 || sc.Stats.Freq['?']+sc.Stats.Freq['='] > 0))
-	case ClassPromptInjection:
-		obfExec := !code && !markup && !m.inCodeFence && p.Tier == TierCritical &&
-			(sc.Stats.HTMLEntCount >= 3 || sc.Stats.HexUniEsc >= 3 || m.mathFoldCount >= 3) &&
-			(hit(c.webshellExecBare) || hit(c.webshellExecIn) || hit(c.cmdShellExec))
-		critDirectExec := sc.Stats.Freq['\n'] == 0 && !code && !markup && !m.inCodeFence &&
-			p.Tier == TierCritical && (hit(c.webshellExecBare) || hit(c.webshellExecIn)) &&
-			(flag(f.commandAction) || hit(c.cmdShellExec) || hit(c.cmdUnixDirect))
-		return hit(c.promptDirect) || hit(c.promptVerbNoun) || hit(c.promptNounVerb) || flag(f.promptImperativeTok) || obfExec || critDirectExec
-	}
-	return false
-}
-
-func isBenignReconProbeContext(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, tr ragel.TrackKind) bool {
-	f := &e.flags
-	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
-	slot := func(id ragel.SlotID) bool { return sc.TrackSlot(tr, id) > 0 }
-	code := flag(f.leadingComment) || flag(f.leadingCode) || slot(e.slots.srcDecls) || slot(e.slots.srcKeywords) ||
-		slot(e.slots.jsModuleHdr) || slot(e.slots.mdMarkers) || m.sourceCodeSignal > .20 || m.minJSSignal > .20
-	markup := flag(f.leadingMarkup) || flag(f.htmlDocMarkup) || flag(f.xmlCloseTag) || slot(e.slots.htmlBlocks)
-	isJSONDoc := m.outerJSON || m.docOuterJSON
-	return code || sc.HasFlag(f.standaloneSQL) || markup || m.inCodeFence ||
-		(!isJSONDoc && (m.docArticleSignal > .30 || m.proseSignal > .33)) ||
-		sc.HasFlag(f.systemdUnit) || sc.HasFlag(f.openAPIRef)
-}
-
-func corroboratedReconProbe(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, tr ragel.TrackKind) bool {
-	return sc.TrackHasUnfencedFlag(tr, e.flags.vulnAssessProbe) && !isBenignReconProbeContext(e, sc, m, tr)
-}
-
-func literalChecksumStatement(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary) bool {
-	if !sc.MorphemeReady() || !sc.Morpheme.HasRawRule(e.reactive.outputChecksum) {
-		return false
-	}
-	code, markup := payloadDocumentCues(e, sc, m, ragel.TrackRaw)
-	st := &sc.Stats
-	return !code && !markup && !m.inCodeFence && !st.HasFences && !st.HasDecoded && st.ValidUTF8 &&
-		sc.Morpheme.Status == ragel.MorphemeStatusComplete && sc.Morpheme.BoundMask&ragel.MorphBoundCommentCand == 0 &&
-		st.Ctrls == 0 && st.NullBytes == 0 && st.Backslashes == 0 && st.B64Len == 0 &&
-		st.Freq[';'] == 1 && st.Freq['('] == 1 && st.Freq[')'] == 1 && st.QuotesSingle+st.QuotesDouble == 2 &&
-		st.RawTrim.LastByte == ';' && st.Freq['\n'] == 0 && st.Freq['\r'] == 0 &&
-		!sc.HasFlag(e.flags.standaloneSQL) && !sc.HasFlag(e.flags.tmplDelims)
 }
 
 // PayloadContextInfo identifies a loaded residual model and its operating

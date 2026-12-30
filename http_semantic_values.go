@@ -143,22 +143,6 @@ func (o *httpObservedValues) place(k httpValueKey) *httpValueParts {
 	return &h.parts
 }
 
-// Transfer ownership before the primary slot is reused. No large vector
-// is copied. If a reserve slot is replaced, recycle its old storage.
-func (o *httpObservedValues) replace(s *httpSemanticState, slot int) {
-	if slot == len(o.primary) {
-		o.primary = append(o.primary, httpValueKey{})
-		return
-	}
-	old := o.primary[slot]
-	o.primary[slot] = httpValueKey{}
-	if old.modes != 0 {
-		if parts := o.place(old); parts != nil {
-			*parts, s.slots[slot].parts = s.slots[slot].parts, *parts
-		}
-	}
-}
-
 func (o *httpObservedValues) keep(w *HTTPRegionWorkspace, slot, index int, score float32) {
 	if slot < 0 && o.options.Reserve == 0 {
 		return

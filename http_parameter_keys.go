@@ -82,20 +82,6 @@ func (k *parameterKeys) capture(i int, o ragel.FlowOutput, rows *fieldKeyRows) b
 	return true
 }
 
-// A separate spelling (e.g. a physical folded header) is submitted at
-// acquisition, before any model can see the field. No failure of a
-// declared subscription selects this path.
-func (k *parameterKeys) acquireIndependent(i int, value string) {
-	if len(value) == 0 {
-		return
-	}
-	if len(k.distinct.rows) == 0 {
-		k.distinct.reset(len(k.sources))
-	}
-	k.distinct.acquire(i, value)
-	k.separate++
-}
-
 // Install captured rows only. Never read an independent spelling or
 // retry a failed observation during ranking or explanation.
 func (k *parameterKeys) complete(params []ParamSlot) {
@@ -115,37 +101,6 @@ func (k *parameterKeys) complete(params []ParamSlot) {
 	}
 }
 
-// Capture the public value before substitutions. Its lexical spelling can
-// differ from both the model operand and the request's joined assignment.
-// Overflow candidates are compacted in a different namespace.
-func (b *httpParamBatch) valueKeys(f *ragel.FieldFacts, start, end int, over bool) {
-	k := b.keyPlan
-	if k == nil || start == end {
-		return
-	}
-	var keys vecplan.LexicalKeys
-	count, st, present := k.sequence.Read(f.Role, start, end, keys.Index[:])
-	a := &k.columns
-	sources := k.sources
-	if over {
-		a = &k.delayed
-		sources = k.delayedSource
-	}
-	i := len(a.rows) - 1
-	// A bound source is never submitted a second time, even on an invalid
-	// commitment. The explicit unavailable state propagates to the model.
-	sources[i] = keyCommitted
-	if !present || st != 0 || f.RawStart != start || f.RawEnd != end {
-		k.failed++
-		b.stats.mark(HTTPFieldDecodeLimit)
-		b.pool.unavailable = true
-		sources[i] = keyMissing
-		return
-	}
-	a.put(i, keys.Index[:count])
-	k.framed++
-}
-
 func (k *parameterKeys) delay(whole bool) {
 	k.delayed.rows = append(k.delayed.rows, nil)
 	k.delayedSource = append(k.delayedSource, keySource(whole))
@@ -154,14 +109,6 @@ func (k *parameterKeys) delay(whole bool) {
 func (k *parameterKeys) expand() {
 	k.sources = append(k.sources, k.delayedSource...)
 	k.columns.rows = append(k.columns.rows, k.delayed.rows...)
-}
-
-func (k *parameterKeys) promote(from, to int) {
-	k.columns.rows[to] = k.columns.rows[from]
-	if from < len(k.distinct.rows) {
-		k.distinct.rows[to] = k.distinct.rows[from]
-	}
-	k.sources[to] = k.sources[from]
 }
 
 func (k *parameterKeys) trim(n int) {
@@ -186,52 +133,4 @@ func keySource(whole bool) keyOrigin {
 		return keyOnOperand
 	}
 	return keyIndependent
-}
-func (k *parameterKeys) sequenceFor(n int) *ragel.GramSequence {
-	k.large = k.large || n > 32768
-	return &k.sequence
-}
-
-// The exposed value is an exact leading interval. Other subscribers
-// still need every byte of the operand.
-func (b *httpParamBatch) addPrefixValue(loc ParamLocation, name, exposed string, src []byte) {
-	b.addBytes(loc, name, exposed, src)
-	if k := b.keyPlan; k != nil && len(exposed) > 0 {
-		k.sources[len(k.sources)-1] = keyOnPrefix
-	}
-}
-
-func (b *httpParamBatch) addWholeOverflow(loc ParamLocation, name, value string, src []byte) {
-	b.addOverflow(loc, name, value, src)
-	if k := b.keyPlan; k != nil {
-		k.delayedSource[len(k.delayedSource)-1] = keyOnOperand
-	}
-}
-
-// Bare keys are their own raw component. A spelling with an assignment
-// separator interpreted as padding is the whole input instead. If the
-// operand applies a substitution it has a different lexical spelling.
-func (b *httpParamBatch) formKeys(key, val *ragel.FieldFacts, pair *ragel.FormPair, base int, assigned, over bool) {
-	if b.keyPlan == nil {
-		return
-	}
-	if assigned {
-		b.valueKeys(val, base+pair.Equal+1, base+pair.End, over)
-		return
-	}
-	if pair.Equal < 0 {
-		b.valueKeys(key, base+pair.Start, base+pair.End, over)
-		return
-	}
-	sources := b.keyPlan.sources
-	if over {
-		sources = b.keyPlan.delayedSource
-	}
-	if !b.current.formPlus {
-		sources[len(sources)-1] = keyOnOperand
-	} else if pair.RawBase64Alphabet {
-		// Only an alphabet-proven key followed by delimiter padding can
-		// select the whole assignment here. Whitespace is not in that alphabet.
-		sources[len(sources)-1] = keyUnspaced
-	}
 }

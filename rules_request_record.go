@@ -266,14 +266,6 @@ func criticalRequestFold(prev ragel.PropertyIdentity, h *ragel.RecordHTTPLine) b
 	return (captureHeaders.Name(prev.ID) == "x-forwarded-for" || prev.Role == requestVia) && (h.FoldFirst == ',' || h.FoldHit)
 }
 
-// The message reader also calls this adapter with an already isolated
-// folded line. The excerpt path uses the existing table entry directly.
-func criticalObsFoldLine(prevHdr, foldedLine []byte) bool {
-	prev := captureHeaders.Identify(prevHdr)
-	h := requestExcerptPlan.Field(foldedLine)
-	return criticalRequestFold(prev, &h)
-}
-
 func bodyExcerptJSONProof(raw []byte, f *requestRecordFrame) scalarProof {
 	if f == nil || f.mode != ragel.RequestFields || !f.facts.Separated {
 		return scalarProof{}

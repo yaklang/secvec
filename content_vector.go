@@ -88,37 +88,6 @@ func contentBit(b bool) float32 {
 	return 0
 }
 
-// projectContent only reads counters and first-pass recognizers while
-// the lane is live. In particular it never reads raw, NormBytes or a
-// classifier verdict. Invalid UTF-8 has no inferred script proportions.
-func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) ContentVector {
-	return projectContentWithFacts(e, &sc.Stats, sc.ContentStats(), sc.ContentHistogram(ragel.TrackRaw), sc.ContentHistogram(ragel.TrackDecoded), sc.Actions(), decodeLimit)
-}
-
-func projectContentOutput(e *payloadRulesEngine, out ragel.RegionOutput, s *ragel.StreamStats, decodeLimit int) ContentVector {
-	var cs *ragel.ContentStats
-	var csVal ragel.ContentStats
-	if stats, ok := out.Facts().ContentStats(); ok {
-		csVal = stats
-		cs = &csVal
-	}
-	var rawBuf, decBuf [256]uint32
-	var rawHist, decHist *[256]uint32
-	if out.Facts().ContentHistogram(ragel.TrackRaw, &rawBuf) {
-		rawHist = &rawBuf
-	}
-	if out.Facts().ContentHistogram(ragel.TrackDecoded, &decBuf) {
-		decHist = &decBuf
-	}
-	return projectContentWithFacts(e, s, cs, rawHist, decHist, out.Actions(), decodeLimit)
-}
-
-func projectContentWithFacts(e *payloadRulesEngine, s *ragel.StreamStats, c *ragel.ContentStats, f, nf *[256]uint32, acts ragel.ActionFacts, decodeLimit int) (v ContentVector) {
-	var lex [16]float32
-	contentLexical(&lex, &e.slots, &e.flags, acts, ragel.TrackRaw)
-	return projectContentCounts(s, c, f, nf, &lex, decodeLimit)
-}
-
 func projectContentCounts(s *ragel.StreamStats, c *ragel.ContentStats, f, nf *[256]uint32, lex *[16]float32, decodeLimit int) (v ContentVector) {
 	if f == nil || s == nil {
 		return
@@ -367,11 +336,9 @@ func (o *ContentObservation) ReadDerived(raw []byte, mode ContentMode, pureGo bo
 	return
 }
 
-// The two length classes differ in the submachines subscribed at compile
-// time. Readers use the merged program, which owns no external database.
-var contentReaders [2][2][2]sync.Pool
+var contentSessionPool = sync.Pool{New: func() any { return new(FieldSession) }}
 
-func (o *ContentObservation) read(raw []byte, mode ContentMode, pureGo bool, views *ragel.DerivedViews) error {
+func (o *ContentObservation) read(raw []byte, mode ContentMode, _ bool, views *ragel.DerivedViews) error {
 	if o == nil {
 		return errors.New("secvec: missing content destination")
 	}
@@ -382,31 +349,21 @@ func (o *ContentObservation) read(raw []byte, mode ContentMode, pureGo bool, vie
 	if mode != ContentCompact && mode != ContentDetailed {
 		return errors.New("secvec: invalid observation mode")
 	}
-	length, backend := 0, 0
-	if len(raw) > shortSummaryLimit {
-		length = 1
+	session := contentSessionPool.Get().(*FieldSession)
+	defer contentSessionPool.Put(session)
+	if err := session.ResetPayloadFacts(0, func(FieldResult) {}); err != nil {
+		return err
 	}
-	if pureGo {
-		backend = 1
-	}
-	pool := &contentReaders[length][mode-ContentCompact][backend]
-	reader, _ := pool.Get().(*ragel.ClosedActions)
-	if reader == nil {
-		var err error
-		reader, err = bindContentKernel(len(raw), mode, pureGo)
-		if err != nil {
-			return err
-		}
-	}
-	defer pool.Put(reader)
 	var ok bool
-	var err error
-	if views == nil {
-		err = reader.Scan(raw, func(a ragel.FlowActions) { ok = o.Capture(a, ContentDecodeLimit) })
-	} else {
-		err = reader.ScanDerived(raw, func(a ragel.FlowActions, v ragel.DerivedViews) { ok = o.Capture(a, ContentDecodeLimit); *views = v })
+	if err := session.ObserveActions(func(fa FieldActionFacts) {
+		ok = o.Capture(fa.Actions, ContentDecodeLimit)
+		if views != nil {
+			*views = ragel.DerivedViews{}
+		}
+	}); err != nil {
+		return err
 	}
-	if err != nil {
+	if _, err := session.Feed(raw, true); err != nil {
 		return err
 	}
 	if !ok {
@@ -415,52 +372,41 @@ func (o *ContentObservation) read(raw []byte, mode ContentMode, pureGo bool, vie
 	return nil
 }
 
-func bindContentKernel(n int, mode ContentMode, pureGo bool) (*ragel.ClosedActions, error) {
-	p, ids := declaredPayload()
-	opts := summaryOptions(ids.subs, n)
-	if mode == ContentDetailed {
-		opts.ContentMinBytes = 1
-	}
-	return p.NewClosedActions(opts, math.MaxInt32, pureGo)
-}
-
-// PayloadSummaryReader applies the length-specific, complete-field
-// declarations to independent inputs. The caller owns one reader. Close
-// it after use. Existing streams should supply actions to Capture instead.
+// PayloadSummaryReader runs complete-field observations through a reusable
+// FieldSession. The caller owns one reader. Close it after use.
 type PayloadSummaryReader struct {
-	lanes [2]*ragel.ClosedActions
-	busy  bool
+	session FieldSession
+	ready   bool
+	busy    bool
 }
 
-// NewPayloadSummaryReader binds both length classes to the requested backend.
-func NewPayloadSummaryReader(pureGo bool) (*PayloadSummaryReader, error) {
-	var r PayloadSummaryReader
-	for i, n := range [...]int{shortSummaryLimit, shortSummaryLimit + 1} {
-		a, err := bindContentKernel(n, ContentCompact, pureGo)
-		if err != nil {
-			r.Close()
-			return nil, err
-		}
-		r.lanes[i] = a
-	}
-	return &r, nil
+// NewPayloadSummaryReader allocates a FieldSession-backed summary reader.
+func NewPayloadSummaryReader(_ bool) (*PayloadSummaryReader, error) {
+	return &PayloadSummaryReader{ready: true}, nil
 }
 
 // Scan delivers one compact observation, borrowed until visit returns.
 func (r *PayloadSummaryReader) Scan(input []byte, visit func(ragel.FlowActions)) error {
-	if r == nil || r.busy || r.lanes[0] == nil {
+	if r == nil || r.busy || !r.ready {
 		return errors.New("secvec: invalid summary delivery")
 	}
 	r.busy = true
 	defer func() { r.busy = false }()
-	lane := r.lanes[0]
-	if len(input) > shortSummaryLimit {
-		lane = r.lanes[1]
+	if err := r.session.ResetPayloadFacts(0, func(FieldResult) {}); err != nil {
+		return err
 	}
-	return lane.Scan(input, visit)
+	if visit != nil {
+		if err := r.session.ObserveActions(func(fa FieldActionFacts) {
+			visit(fa.Actions)
+		}); err != nil {
+			return err
+		}
+	}
+	_, err := r.session.Feed(input, true)
+	return err
 }
 
-// Close releases both kernels. Closing from a delivery is rejected.
+// Close releases the session. Closing from a delivery is rejected.
 func (r *PayloadSummaryReader) Close() error {
 	if r == nil {
 		return nil
@@ -468,12 +414,7 @@ func (r *PayloadSummaryReader) Close() error {
 	if r.busy {
 		return errors.New("secvec: summary delivery in progress")
 	}
-	var err error
-	for i, c := range r.lanes {
-		if c != nil {
-			err = errors.Join(err, c.Close())
-			r.lanes[i] = nil
-		}
-	}
-	return err
+	r.session = FieldSession{}
+	r.ready = false
+	return nil
 }

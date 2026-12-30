@@ -279,14 +279,6 @@ func (e *payloadRulesEngine) displayIDs() displayIDs {
 	return displayIDs{&e.flags, &e.ids, &e.regs, &e.slots}
 }
 
-func displayFieldOutput(e *payloadRulesEngine, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, jsonString bool) bool {
-	return e.displayIDs().field(st, acts, jsonString, func() ContentVector { return projectContentOutput(e, out, st, summaryDecodeBytes) })
-}
-
-func verifiedDisplayOutput(e *payloadRulesEngine, acts ragel.ActionFacts, tr ragel.TrackKind) bool {
-	return e.displayIDs().verified(acts, tr)
-}
-
 func (d displayIDs) field(st *ragel.StreamStats, acts ragel.ActionFacts, jsonString bool, rawVector func() ContentVector) bool {
 
 	tr := ragel.TrackRaw
@@ -303,10 +295,6 @@ func (d displayIDs) field(st *ragel.StreamStats, acts ragel.ActionFacts, jsonStr
 		return false
 	}
 	return d.icon(st, acts, tr, rawVector)
-}
-
-func corroborateIconOutput(e *payloadRulesEngine, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, tr ragel.TrackKind) bool {
-	return e.displayIDs().icon(st, acts, tr, func() ContentVector { return projectContentOutput(e, out, st, summaryDecodeBytes) })
 }
 
 func (d displayIDs) icon(st *ragel.StreamStats, acts ragel.ActionFacts, tr ragel.TrackKind, rawVector func() ContentVector) bool {

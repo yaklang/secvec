@@ -314,20 +314,6 @@ var peelDictionary = func() *ragel.LiteralMask {
 	return fieldplan.CompileFieldLiterals(spec)
 }()
 
-type peelFacts struct {
-	ragel.LiteralView
-	// View-local completion never travels with the shared literal facts.
-	completed viewChecks
-}
-
-func (f *peelFacts) has(bit int) bool { return f.Bits[bit>>6]&(1<<(bit&63)) != 0 }
-func (f *peelFacts) char(c byte) bool { return maskHas(&f.Mask, c) }
-func (f *peelFacts) cues() peelCue    { return peelCue(f.Bits[0]) & ((1 << cueBitCount) - 1) }
-func (f peelFacts) without(mask peelCue) peelFacts {
-	f.Bits[0] &^= uint64(mask)
-	return f
-}
-
 var headContinue = ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 
 var islandPrefix = func() *ragel.ASCIIClassifier {
@@ -489,75 +475,4 @@ func registerRegionLiterals(b *ragel.Builder) {
 	if err := b.ObserveFollowing(vecplan.TransportEscapes()); err != nil {
 		panic(err)
 	}
-}
-
-// Bind only the live track of the complete batch slot. A normalized
-// span has its own alphabet and dictionary bits. Copy those facts
-// before the scanner advances and keep completion local to each policy.
-func (v *fieldProjections) projectParameterTrack(sc *ragel.Scratch, tr ragel.TrackKind, n int) {
-	if n == 0 || n != sc.Stats.BytesTotal {
-		return
-	}
-	bits, ok := sc.ObservedMask(tr, peelDictionary)
-	if !ok {
-		return
-	}
-	alphabet := &sc.Stats.RawByteMask
-	if tr == ragel.TrackDecoded {
-		if sc.Stats.NormLen != len(sc.NormBytes()) {
-			return
-		}
-		alphabet = &sc.Stats.NormByteMask
-	}
-	v.peel[tr] = ragel.LiteralView{Bits: bits, Mask: *alphabet}
-	v.peelReady |= 1 << tr
-}
-
-func peekPeelCues(b []byte) (f peelFacts) {
-	peelDictionary.Observe(&f.LiteralView, b)
-	return
-}
-
-// A shared scan can advance to another field with the same spelling.
-// Reuse only the immutable Minirehs output. Each consumer separately
-// chooses its policies and starts with an empty completion set.
-func (v *fieldProjections) parameterFacts(b []byte, track uint8) peelFacts {
-	if v == nil {
-		return peekPeelCues(b)
-	}
-	bit := uint8(1) << track
-	if v.peelReady&bit == 0 {
-		v.peel[track] = peekPeelCues(b).LiteralView
-		v.peelReady |= bit
-	}
-	return peelFacts{LiteralView: v.peel[track]}
-}
-
-var scalarEscapeLiterals = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
-	{Bit: 0, Text: "\\u00"}, {Bit: 0, Text: "\\x"},
-})
-
-func (v *fieldProjections) hasScalarEscape(raw []byte) bool {
-	if v != nil && v.peelReady&1 != 0 {
-		f := v.parameterFacts(raw, 0)
-		return f.has(peelScalarEscape)
-	}
-	return scalarEscapeLiterals.ContainsAny(raw)
-}
-
-// A partial output window cannot use the complete transfer mask.
-// Its bounded dictionary reader already produces the exact alphabet,
-// including punctuation and ASCII case, while resolving its anchors.
-func (v *fieldProjections) containerPrefix(raw []byte, form bool, limit int, f *peelFacts) ([]byte, [4]uint64, bool) {
-	p := containerPlan
-	if form {
-		p = formContainerPlan
-	}
-	b, m, _ := v.layer(raw, nil, form, p)
-	if len(b) <= limit {
-		return b, m, false
-	}
-	b = b[:limit:limit]
-	*f = peekPeelCues(b)
-	return b, f.Mask, true
 }

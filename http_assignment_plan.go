@@ -125,35 +125,6 @@ func (r *assignmentRecord) observe(f *ragel.FormPair, a ragel.Assignment, size i
 	r.n++
 }
 
-// The HTTP framer keeps the original name, value and spans. The HPP
-// proof uses offsets in the canonical assignment projection. Preserve
-// untrimmed wire tags for admission even when the final run is discarded.
-func (r *assignmentRecord) observeWire(field *ragel.FormPair, cur *ragel.FormCursor, size int) {
-	a, edge := cur.Assignment(), cur.AssignmentEdges()
-	if edge.Leading != 0 {
-		r.leading = edge.Leading
-	}
-	r.trailingBytes = edge.Trailing
-	r.wireTags |= edge.Tags
-	r.wireTokens |= uint16(edge.EndTokens)
-	if r.leading == 0 && edge.Trailing == 0 {
-		r.observe(field, a, size)
-		return
-	}
-	f := *field
-	size -= r.leading + edge.Trailing
-	f.Start = max(0, f.Start-r.leading)
-	f.End -= r.leading + edge.Trailing
-	if f.Equal >= 0 {
-		f.Equal -= r.leading
-	}
-	if f.Start == size {
-		r.trailing = f.Start > 0
-		return
-	}
-	r.observe(&f, a, size)
-}
-
 func (r *assignmentRecord) read(raw []byte) {
 	cursor := standaloneAssignments.Read(raw)
 	var field ragel.FormPair
@@ -187,20 +158,6 @@ func (r *assignmentRecord) plain(facts uint64) bool {
 		}
 	}
 	return !r.overflow
-}
-
-func (r *assignmentRecord) needsQueryProof(raw []byte, multi bool) bool {
-	tags, tokens := r.tags|r.wireTags, r.tokens|r.wireTokens
-	long := len(raw) > maxProofBytes
-	pct := tags&assignmentPercent != 0
-	if !multi && !long && tags&(1<<hppSemi|1<<hppComma|assignmentLine) == 0 &&
-		!(pct && (tags&(1<<hppAmp) != 0 || tokens&assignmentPrefix != 0)) {
-		return false
-	}
-	if long || pct || tags&(1<<hppSemi|assignmentLine) != 0 {
-		return true
-	}
-	return !r.plain(0)
 }
 
 func (r *assignmentRecord) proof(raw []byte) (scalarProof, bool) {

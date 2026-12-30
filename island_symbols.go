@@ -20,16 +20,3 @@ func islandSymbolPlan(mode morpheme.InputMode) *ragel.SymbolPlan {
 		return vecplan.IslandSymbols(vecplan.SymbolsPlain)
 	}
 }
-
-var islandSources = vecplan.IslandSources(islandActivation, secVecSQLExprPlan)
-
-func islandSource(mode morpheme.InputMode) *ragel.SourcePlan {
-	switch mode {
-	case morpheme.ModeQuery, morpheme.ModeForm:
-		return islandSources[vecplan.SymbolsForm]
-	case morpheme.ModeJSON:
-		return islandSources[vecplan.SymbolsString]
-	default:
-		return islandSources[vecplan.SymbolsPlain]
-	}
-}

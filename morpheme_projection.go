@@ -532,24 +532,6 @@ func scalarNotation(w *morpheme.Workspace) notation {
 	return notationNone
 }
 
-// A value-dependent report formula and a constant guard can share
-// virtually all token counts. Keep the dependency relation local.
-func guardFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
-	if c, ok := w.EffectiveProjectedChoice(); ok {
-		return projectGuard(c, mv)
-	}
-	if c, ok := w.EffectiveCallPredicate(); ok {
-		return projectCallPredicate(w, c, mv)
-	}
-	if t := w.EffectiveStatementTail(); t != nil {
-		return projectStatementTail(t, mv)
-	}
-	if q, ok := w.EffectiveQuotedOperand(); ok {
-		return projectQuotedOperand(q, mv)
-	}
-	s, _ := w.EffectiveScalarExpression()
-	return projectScalarExpression(s, mv)
-}
 func projectStatementTail(t *morpheme.StatementTail, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
 	v := x[coreSemanticDims:]

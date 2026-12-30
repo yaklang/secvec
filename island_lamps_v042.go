@@ -809,14 +809,6 @@ func checkJSONDuplicateKeysAndDepthL2(facts ragel.JSONKeyFacts, ok bool) (bool, 
 	return true, facts.Depth <= 6
 }
 
-func checkJSONDuplicateKeysAndDepthRegionL2(f ragel.RegionFacts, useNormalized, jsonLayoutEsc bool) (bool, bool) {
-	tr := ragel.TrackRaw
-	if useNormalized {
-		tr = ragel.TrackDecoded
-	}
-	return checkJSONDuplicateKeysAndDepthL2(islandJSONKeys.ReadKeys(f, tr, jsonLayoutEsc))
-}
-
 // ============================================================================
 // L3 Fine-Grained Physical AST Subtree Mapping (LampMask -> ActiveGrammars)
 // ============================================================================

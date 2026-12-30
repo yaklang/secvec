@@ -35,11 +35,6 @@ func ObserveHTTPChunks(raw []byte, maxBytes, fields int) HTTPChunkObservation {
 	return HTTPChunkObservation{ChunkProjection: v, Stats: pb.stats}
 }
 
-func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, int, bool) {
-	v := projectHTTPChunks(raw, maxBytes, screen)
-	return v.Prefix, v.Micro, v.Available
-}
-
 func projectHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) plans.ChunkProjection {
 	if screen == nil {
 		return plans.ReadChunks(raw, maxBytes, nil)
@@ -190,13 +185,6 @@ func httpTokenLength(key []byte) int {
 	return len(key)
 }
 
-func skipHTTPWhitespace(s []byte) []byte {
-	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t') {
-		s = s[1:]
-	}
-	return s
-}
-
 // Decode status is independent of prefix availability. A partial member
 // remains useful for detection, but a decoder error is never a clean EOF.
 type httpDecoded struct {
@@ -325,15 +313,6 @@ func readBodyPrefix(raw, encoding []byte, limit int, response bool) (v HTTPBodyP
 	return
 }
 
-func readGzipBounded(raw []byte, maxBytes int) ([]byte, bool) {
-	d := (*httpParamBatch)(nil).readHTTPGzip(raw, maxBytes, false)
-	return d.data, len(d.data) > 0
-}
-func readDeflateBounded(raw []byte, maxBytes int) ([]byte, bool) {
-	d := (*httpParamBatch)(nil).readHTTPDeflate(raw, maxBytes)
-	return d.data, len(d.data) > 0
-}
-
 type httpGzipReader struct {
 	src bytes.Reader
 	zr  gzip.Reader
@@ -399,13 +378,6 @@ func (pb *httpParamBatch) readHTTPDeflate(raw []byte, maxBytes int) httpDecoded 
 		result.issue = HTTPContentCoding
 	}
 	return result
-}
-
-// Read one byte past the limit to distinguish exact fits from truncated
-// prefixes, and to force the reader to verify its checksum at EOF.
-func readAllBounded(r io.Reader, maxBytes int) httpDecoded {
-	var buf [4096]byte
-	return (*httpParamBatch)(nil).readBounded(r, maxBytes, buf[:])
 }
 
 func (pb *httpParamBatch) readBounded(r io.Reader, maxBytes int, buf []byte) httpDecoded {

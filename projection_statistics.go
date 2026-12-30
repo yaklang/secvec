@@ -100,10 +100,6 @@ func (x byteStatistics) shape() projector.Shape {
 		Prefixed: st.RawTrim.FirstByte|0x20 == 'b', Padded: st.RawTrim.LastByte == '='}
 }
 
-func (x byteStatistics) computeB64JWTLike(n, b64, upper, lower, digits, flips, decoded int) float32 {
-	return x.shape().B64JWTLike(n, b64, upper, lower, digits, flips, decoded)
-}
-
 func cleanEmailOrTimestamp(st *ragel.StreamStats, isDec bool, form uint64) bool {
 	trim := trackTrimStats(st, isDec)
 	if trim.TrimLen >= 6 && trim.TrimLen <= 96 && form&morphologyCleanEmail != 0 {

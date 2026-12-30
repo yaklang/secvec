@@ -65,20 +65,6 @@ func headerTransition(b []byte) bool {
 	return secVecHeaderLinePlan.EvalBytes(b)
 }
 
-func headerTransitionTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, bool) {
-	if sc.TrackHasFlag(ragel.TrackRaw, f.headerTransition) {
-		return ragel.TrackRaw, true
-	}
-	return ragel.TrackDecoded, sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.headerTransition)
-}
-
-func headerTransitionTrackFacts(acts ragel.ActionFacts, st *ragel.StreamStats, f *payloadFlagIDs) (ragel.TrackKind, bool) {
-	if acts.Flag(ragel.TrackRaw, f.headerTransition) {
-		return ragel.TrackRaw, true
-	}
-	return ragel.TrackDecoded, st.HasDecoded && acts.Flag(ragel.TrackDecoded, f.headerTransition)
-}
-
 // Group spellings by the alphabet required in the current view.
 // Private JSON views may have no mask, so keep all groups eligible.
 const lineLookup = "${logback:"
@@ -139,20 +125,6 @@ func (f literalEvidence) projectLine(b []byte, m *[4]uint64) lineProjection {
 
 func (v lineProjection) hasBreak() bool { return v.low&(1<<'\r'|1<<'\n') != 0 }
 
-func encodedLineFacts(b []byte, m *[4]uint64) uint64 {
-	return literalEvidence{}.lineFacts(b, m)
-}
-func (f literalEvidence) lineFacts(b []byte, m *[4]uint64) uint64 {
-	return f.projectLine(b, m).bits &^ lineLookupHit
-}
-
-// encodedCRLFScalarProof detects multi-encoded CRLF header/HTML splitting,
-// Logback JNDI-style lookups, non-SGR terminal escapes, fullwidth CRLF,
-// newline parameter forging, and 2nd-line log entry forging.
-func encodedCRLFScalarProof(raw, dec []byte, isJSONStr bool) scalarProof {
-	return encodedCRLFTracks(raw, dec, isJSONStr, nil, nil)
-}
-
 func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scalarProof {
 	return encodedCRLFWithJSON(raw, dec, isJSONStr, rm, dm, nil)
 }
@@ -161,19 +133,6 @@ func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scala
 // projection. A generic decoded track may contain other transforms.
 func encodedCRLFWithJSON(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte) scalarProof {
 	return (*fieldProjections)(nil).checkLineViews(raw, dec, isJSONStr, rm, dm, jsonView, literalEvidence{}, literalEvidence{})
-}
-
-func (views *fieldProjections) streamedLineProof(sc *ragel.Scratch, raw, dec []byte, isJSONStr bool) scalarProof {
-	st := &sc.Stats
-	r := trackLiterals(sc, ragel.TrackRaw, len(raw))
-	var d literalEvidence
-	if len(dec) > 0 {
-		d = trackLiterals(sc, ragel.TrackDecoded, len(dec))
-	}
-	if len(raw) <= 1536 && maskHas(&st.RawByteMask, '\\') {
-		views.bindJSON(raw)
-	}
-	return views.checkLineViews(raw, dec, isJSONStr, &st.RawByteMask, &st.NormByteMask, nil, r, d)
 }
 
 func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte, r, d literalEvidence) scalarProof {
@@ -216,7 +175,12 @@ func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, r
 			view = v
 		}
 	} else if wire.low&(1<<'%') != 0 {
-		if v, ok := views.text(raw, nil, nil, !isJSONStr, buf1[:0]); ok {
+		p := containerPlan
+		if !isJSONStr {
+			p = formContainerPlan
+		}
+		var m [4]uint64
+		if v, ok := p.Decode(buf1[:0], raw, &m); ok {
 			view = v
 		} else if norm.hasBreak() || decFacts&lineBreaks != 0 {
 			view = dec

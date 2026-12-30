@@ -7,9 +7,6 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-// disableExtendedFastScalar is toggled by differential tests against RegionScanner.
-var disableExtendedFastScalar bool
-
 // The policies share the same field and raw spelling. Admission remains
 // conditional on the caller's independent field, decoder and risk checks.
 type urlQueryPolicy uint8
@@ -19,20 +16,6 @@ const (
 	urlQueryEscapes
 	urlQuerySpaces
 )
-
-func (r *referenceField) publicHTTP(view []byte, m *[4]uint64, policy urlQueryPolicy) bool {
-	pct, space, ok := publicAlphabet(len(view), m, policy)
-	if !ok {
-		return false
-	}
-	if r != nil {
-		return acceptsPublicReference(r.read(view), view, pct, space)
-	}
-	// Nested cookie assignments are separate fields, not the parent's
-	// raw or normalized view.
-	f := destinationSyntax.Read(view)
-	return acceptsPublicReference(&f, view, pct, space)
-}
 
 func publicAlphabet(n int, m *[4]uint64, policy urlQueryPolicy) (bool, bool, bool) {
 	const bad0 = (uint64(1) << 32) - 1 | 1<<'"' | 1<<'\'' | 1<<'$' | 1<<'<' | 1<<'>'
@@ -46,14 +29,6 @@ func publicAlphabet(n int, m *[4]uint64, policy urlQueryPolicy) (bool, bool, boo
 		return false, false, false
 	}
 	return pct, space, true
-}
-
-func acceptsPublicReference(f *ragel.ReferenceFacts, view []byte, pct, space bool) bool {
-	end := len(view)
-	if pct || space {
-		end = f.End + f.Tail.Query
-	}
-	return end >= 11 && end <= len(view) && projectPublicReference(f, end, view[end-1], pct, space)
 }
 
 func projectPublicReference(f *ragel.ReferenceFacts, end int, last byte, pct, space bool) bool {

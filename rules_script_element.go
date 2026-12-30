@@ -2,7 +2,6 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/vecplan"
 )
 
 // Anchor to the original field. An encoded example, a bare script
@@ -35,33 +34,4 @@ func (m *docContextModule) scriptElement(b *ragel.Builder) {
 	}
 	install("inline_script", "<script", inline+"|"+source)
 	install("svg_script", "<svg>", "[ \t]*<script"+inline+"[ \t]*</svg>")
-}
-
-// A trailing word should not dilute the morphology of a complete script.
-// Keep the full field when the suffix might have independent syntax.
-func scriptElementEnd(acts ragel.ActionFacts, tr ragel.TrackKind, reg ragel.RegID, width int, fenced bool) int {
-	n := int(acts.Register(ragel.TrackRaw, reg))
-	if n <= 0 || n > width || width > defaultTargetSegmentBytes || fenced {
-		return 0
-	}
-	tail, ok := acts.TrailingClass(vecplan.ElementTail(), tr)
-	if !ok || !tail.Accepts(n) {
-		return 0
-	}
-	return n
-}
-
-// A segment-level model label can change with suffix length even when
-// the same closed element is present. Preserve the original Prediction
-// and report the independent, localized behavior separately.
-func (s *payloadStream) locateScript(r *PayloadDetection) {
-	if r.Prediction.AllowlistVetoed || s.sum.benignSerialized || s.sum.inCodeFence || s.ws.mathFoldCount != 0 ||
-		!behaviorScalar(&s.vector) || s.vector[DimPrimXSSTagDOM] < .8 {
-		return
-	}
-	if n := scriptElementEnd(s.actions.Results(), ragel.TrackRaw, s.engine.regs.scriptEnd, s.offset, s.ws.sc.Stats.HasFences); n != 0 {
-		r.Alert, r.Review, r.Family = true, false, ClassXSS
-		r.Risk, r.Source = 1, PayloadFromBehavior
-		r.Evidence = PayloadMatch{ByteEnd: n, Localized: true, DominantChain: "script_element"}
-	}
 }

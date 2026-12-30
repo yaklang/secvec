@@ -4,8 +4,6 @@ package secvec
 
 import (
 	"math/bits"
-
-	"github.com/yaklang/minirehs/ragel"
 )
 
 // One bit per key role in each plane. Only fields with a partner in
@@ -38,25 +36,6 @@ func (x businessValues) project(v *businessVector) {
 			}
 		}
 	}
-}
-
-func (w *HTTPRegionWorkspace) businessValueFacts(k int, m *httpFieldMeta, v *PVec2x, st *ragel.StreamStats, acts ragel.ActionFacts) int {
-	if m.businessScalar == 't' || m.businessScalar == 'f' {
-		return businessBoolean
-	}
-	switch k {
-	case eventTimeKey, readingKey, quantityKey:
-		if m.businessScalar != 0 || v[DimNumericPurity] >= .9 {
-			return businessQuantity
-		}
-		if st != nil {
-			flags := &w.engine.flags
-			if k == eventTimeKey && acts.AnyFlag(flags.morphCleanTimestamp) || st.HasDecoded && (acts.Flag(ragel.TrackDecoded, flags.morphPureInt) || acts.Flag(ragel.TrackDecoded, flags.morphPureFloat)) {
-				return businessQuantity
-			}
-		}
-	}
-	return businessScalarValue
 }
 
 func (x *businessValues) add(other businessValues) {

@@ -43,7 +43,3 @@ func (t *terminal) literal() {
 		t.kind, t.admitted = cleanIdent, true
 	}
 }
-
-func (t *terminal) sparseAdmitted() bool {
-	return t.admitted && (t.kind != cleanHex || t.forms&fieldplan.ScalarSerialHeader == 0)
-}

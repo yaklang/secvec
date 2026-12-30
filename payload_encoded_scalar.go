@@ -81,11 +81,7 @@ func scalarLayer(b, dst []byte, prior *[4]uint64, depth int, saw64 bool, t ragel
 			return
 		}
 		var ok bool
-		if depth == 0 && views != nil {
-			out, mask, ok = views.layer(b, nil, false, uriTextPlan)
-		} else {
-			out, ok = uriTextPlan.Decode(dst[:0], b, &mask)
-		}
+		out, ok = uriTextPlan.Decode(dst[:0], b, &mask)
 		if !ok {
 			out = nil
 		}
@@ -114,14 +110,6 @@ func scalarLayer(b, dst []byte, prior *[4]uint64, depth int, saw64 bool, t ragel
 }
 
 var scalarHexAlphabet = ragel.BuildByteSetMask("0123456789abcdefABCDEF")
-
-func printableBase64Token(b, dst []byte) int {
-	f := fieldplan.ScalarTransfers().Base64(b).Decode(dst)
-	if f.Status != 0 {
-		return 0
-	}
-	return f.Written
-}
 
 func decodedScalarOperationMasked(b []byte, m *[4]uint64) scalarProof {
 	if len(b) < 3 {

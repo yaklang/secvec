@@ -28,6 +28,26 @@ func compileFieldPlan() (*ragel.FlowPlan, error) {
 
 var compiledObservationPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return bindFieldPlan(true) })
 
+var compiledPayloadDetectPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+	action, err := standaloneActions()
+	if err != nil {
+		return nil, err
+	}
+	payload, err := vecplan.PayloadBinding(action.plan, true)
+	if err != nil {
+		return nil, err
+	}
+	payload.Part = ragel.FlowContent
+	payload.Role = flowScalar
+	payload.Phrase = fieldplan.OperandPhrases()
+	payload.GramStride = vecplan.LexicalKeyPlan()
+	return ragel.CompileFlow(ragel.FlowSchema{
+		Sources:   []ragel.FlowSource{plans.PayloadSource()},
+		Bindings:  []ragel.FlowBinding{payload},
+		MaxFields: 1,
+	})
+})
+
 func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {
 	return compileFieldSubscriptions(content, 0)
 }
@@ -94,13 +114,4 @@ func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, 
 
 func scalarClass(v ragel.ViewFacts, forms uint64, word ragel.FlowWord) (scalarKind, bool) {
 	return projector.Classify(v, forms, word)
-}
-
-// mustFieldPlan is initialized once, independently of any model or scanner.
-func mustFieldPlan() *ragel.FlowPlan {
-	p, err := compiledFieldPlan()
-	if err != nil {
-		panic(err)
-	}
-	return p
 }

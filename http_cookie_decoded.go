@@ -3,9 +3,9 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/plans/cookie"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
-	"github.com/yaklang/secvec/plans/cookie"
 )
 
 // Short punctuation has no Teddy literal. Use prefix DFAs on the
@@ -22,11 +22,6 @@ func boundaryPrefixes(track ragel.TrackMask, expressions ...string) *ragel.Track
 	}
 	return p
 }
-
-const (
-	prefixColon uint64 = 1 << iota
-	prefixOpenSlash
-)
 
 var destinationPrefix = boundaryPrefixes(ragel.TrackMaskRaw, `[A-Za-z][^:]{0,31}:`, `/[\x00-\x20/]`)
 
@@ -77,48 +72,3 @@ var cookieDecodedPosition = func() ragel.TrackWindow {
 	}
 	return ragel.TrackWindow{Windows: p, Tracks: ragel.TrackMaskDecoded, MinBytes: 263}
 }()
-
-// Only normalized token and leading-byte facts are returned here.
-// The two spellings must never be ORed into one set of flags.
-func cookieDecodedFacts(f ragel.LiteralProjection, n int) (flags uint16, head cookieLeadFacts) {
-	bits, ok := f.Classes(fieldDecodedClasses)
-	if !ok || n == 0 {
-		return 0, 0
-	}
-	flags = formChecked
-	head = cookieplan.HeadKnown
-	if bits&decPadded != 0 {
-		flags |= cookieplan.FormPadded
-	}
-	if bits&decSensor != 0 {
-		flags |= cookieplan.FormSensor
-	}
-	if bits&decExcluded != 0 {
-		flags |= cookieplan.FormExcludedHead
-	}
-	if bits&decSerial != 0 {
-		head |= cookieplan.Serialization
-	}
-	if bits&(decSerial|decMagic) != 0 {
-		flags |= cookieplan.FormTransferPrefix
-	}
-	if bits&decEscape != 0 {
-		head |= cookieplan.EscapeHead
-	}
-	if bits&decHex != 0 {
-		head |= cookieplan.HexOctet
-	}
-	if bits&decQuartet != 0 {
-		head |= cookieplan.Quartet
-	}
-	if n >= 263 {
-		position, ok := f.Windows(cookieDecodedPosition)
-		if !ok {
-			return 0, 0
-		}
-		if position != 0 {
-			flags |= cookieplan.FormExcludedPosition
-		}
-	}
-	return
-}

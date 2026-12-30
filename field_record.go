@@ -102,25 +102,6 @@ func projectRecord(f ragel.LexicalFacts, off, n int, view ragel.OctetFacts, laye
 	return p
 }
 
-// This sink receives only immutable output. It keeps no references to
-// the scanning lane. The enclosing protocol owns field identity.
-func committedRecord(out ragel.RegionOutput, tr ragel.TrackKind) recordProjection {
-	trim, ok := out.Facts().Envelope(tr)
-	if !ok || trim.TrimLen < 6 || trim.TrimLen > maxProofBytes {
-		return recordProjection{}
-	}
-	src := out.Literals(tr)
-	lex, ok := src.Lexical(recordWords)
-	if !ok {
-		return recordProjection{}
-	}
-	oct, layer, ok := src.Octets(recordOctets)
-	if !ok {
-		return recordProjection{}
-	}
-	return projectRecord(lex, trim.LeadWS, trim.TrimLen, oct, layer)
-}
-
 // Independent scalar inputs and private transforms have no region
 // receiver. Recover their exact projection with the same declaration,
 // without taking a negative from the parent field.
@@ -180,55 +161,6 @@ func (f literalEvidence) recordLabel(b []byte, m *[4]uint64) string {
 		return p.verdict.ConfirmToken(t.nested, confirmed).Label()
 	}
 	return p.verdict.Label()
-}
-
-// attachLayerRecord binds the exact borrowed spelling before trimming.
-// Only provenance and transform results leave this scheduling adapter.
-// A normalized track can serve a different spelling only if every
-// relevant observation is insensitive to the difference.
-func (v *fieldProjections) attachLayerRecord(f *literalEvidence, sc *ragel.Scratch, data []byte, mask *[4]uint64, form bool) {
-	if v == nil || v.records == nil || len(data) == 0 {
-		return
-	}
-	if sc != nil && sc.Stats.NormLen == len(data) && v.records[1].verdict != decision.Unobserved {
-		src := sc.NormBytes()
-		if len(src) == len(data) && &src[0] == &data[0] {
-			f.record = &v.records[1]
-			return
-		}
-		if !maskHas(mask, '\\') || !maskHas(mask, '.') || !recordEscapeAlphabet(mask) {
-			if _, aligned := f.source.Lexical(recordWords); aligned {
-				f.record = &v.records[1]
-				return
-			}
-		}
-	}
-	i := 0
-	if form {
-		i = 1
-	}
-	for _, k := range [...]int{i, 1 - i, i + 2, 3 - i} {
-		var view *ragel.PercentProjection
-		if k < 2 {
-			view = &v.lane[k]
-		} else {
-			view = &v.kept[k-2]
-		}
-		if !view.CoversLexicon(recordWords, data) {
-			continue
-		}
-		if v.layerDone&(1<<k) == 0 {
-			var scratch [recordWindow * 2]byte
-			facts, ok := view.ProjectLayer(recordWords, data, recordSelection, scratch[:])
-			if !ok {
-				return
-			}
-			v.layerRecords[k] = projectRecord(facts.Lexical, facts.Start, facts.End-facts.Start, facts.Octets, int(facts.Layers))
-			v.layerDone |= 1 << k
-		}
-		f.record = &v.layerRecords[k]
-		return
-	}
 }
 
 // A successful fold has already observed the substituted spelling,

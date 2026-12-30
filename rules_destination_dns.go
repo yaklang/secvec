@@ -165,13 +165,6 @@ func internalResolutionPath(path []byte) bool {
 	return p.valid && (p.scope == ipScopeLoopback || p.scope == ipScopePrivate || p.scope == ipScopeMetadata)
 }
 
-// An internal service namespace is meaningful with its control-plane
-// port or management route, not where a label merely contains a keyword.
-func serviceAuthority(auth, path []byte) bool {
-	h := destinationHost.Inspect(auth)
-	return projectedService(auth, path, &h)
-}
-
 func projectedService(auth, path []byte, h *ragel.HostFacts) bool {
 	explicit := h.Colon >= 0
 	if !h.Qualified || h.Rooted || explicit && (!h.DecimalPort || h.PaddedPort) {

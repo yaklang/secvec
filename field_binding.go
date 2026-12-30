@@ -8,16 +8,6 @@ import (
 
 type bindingRole vecplan.Binding
 
-const (
-	bindingReady     = bindingRole(vecplan.BindingReady)
-	bindingBean      = bindingRole(vecplan.BindingBean)
-	bindingPrototype = bindingRole(vecplan.BindingPrototype)
-	bindingJava      = bindingRole(vecplan.BindingJava)
-	bindingDollar    = bindingRole(vecplan.BindingDollar)
-	bindingFileLead  = bindingRole(vecplan.BindingFileLead)
-	bindingType      = bindingRole(vecplan.BindingType)
-)
-
 // httpKeyFacts is independent of the field value. A nonzero binding
 // includes a completed "no role" result. Hash is sketch-only.
 type httpKeyFacts struct {
@@ -37,8 +27,6 @@ func (k httpKeyFacts) file() bool            { return k.roles&vecplan.KeyFile !=
 func (k httpKeyFacts) protocol() bool        { return k.roles&vecplan.KeyProtocol != 0 }
 func (k httpKeyFacts) markdown() bool        { return k.roles&vecplan.KeyMarkdown != 0 }
 func (k httpKeyFacts) callback() bool        { return k.roles&vecplan.KeyCallback != 0 }
-func (k httpKeyFacts) allowTLS() bool        { return k.roles&vecplan.KeyAllowTLS != 0 }
-func (k httpKeyFacts) directoryFilter() bool { return k.roles&vecplan.KeyDirectoryFilter != 0 }
 
 func committedKey(n int, c ragel.Class, forms, hash uint64) httpKeyFacts {
 	role := HTTPParamRole(vecplan.NamedRole(forms))
@@ -76,9 +64,6 @@ func (m *httpFieldMeta) admitKey(name string) {
 	m.keyFacts = independentKey(name)
 }
 
-func (k bindingRole) affectsValue() bool { return k&(bindingType|bindingPrototype) != 0 }
-
-func bindingOf(key string) bindingRole { return bindingRole(vecplan.FieldBinding(key)) }
 func bindingClass(n int, c ragel.Class) bindingRole {
 	return bindingRole(vecplan.ProjectName(n, c, 0).Binding)
 }
@@ -89,11 +74,4 @@ func (m *httpFieldMeta) binding(name string) bindingRole {
 		m.nameBinding, m.nameUses = m.keyFacts.binding, m.keyFacts.uses
 	}
 	return m.nameBinding
-}
-
-func (m *httpFieldMeta) hasNameUse(name string, want keyUses) bool {
-	if m.nameBinding == 0 {
-		m.binding(name)
-	}
-	return m.nameUses&want != 0
 }

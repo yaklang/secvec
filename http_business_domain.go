@@ -644,53 +644,39 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 		VerifiedRead: reqRes.Coverage.Complete && w.frame.batch.stats.VerifiedBusinessRead(),
 	}
 	if len(rawResp) > 0 {
-		var status plans.StartLine
-		_, remResp := plans.Start().Split(rawResp, true, &status)
-		out.StatusCode = status.Code
-		var respCT string
-		var respCE []byte
-		var respBody []byte
-		for len(remResp) > 0 {
-			var ln []byte
-			ln, remResp = nextHTTPLine(remResp)
-			if len(ln) == 0 {
-				respBody = remResp
-				break
-			}
-			k, v, ok := bytes.Cut(ln, []byte(":"))
-			if !ok {
-				continue
-			}
-			v = trimASCIISpaceBytes(v)
-			switch {
-			case httpEqualFold(trimASCIISpaceBytes(k), "content-type"):
-				respCT = string(ragel.AppendFoldASCII(make([]byte, 0, len(v)), v, false))
-			case httpEqualFold(trimASCIISpaceBytes(k), "content-encoding"):
-				respCE = v
+		emitResp := func(res FieldResult) {
+			raw := rawResp[res.Facts.RawStart:res.Facts.RawEnd]
+			switch res.Identity.Part {
+			case plans.FlowStatusCode:
+				status := 0
+				for _, b := range raw {
+					if b >= '0' && b <= '9' {
+						status = status*10 + int(b-'0')
+					}
+				}
+				out.StatusCode = status
+			case plans.FlowBody, plans.FlowOpaque:
+				if v, ok := res.Vector(); ok {
+					if v[Dim2xHTTPLeakStackSQL] >= 0.55 {
+						out.ResponseLeaks |= HTTPRespLeakStackOrSQL
+					}
+					if v[Dim2xHTTPLeakSecret] >= 0.55 {
+						out.ResponseLeaks |= HTTPRespLeakSecretConfig
+					}
+					if v[Dim2xHTTPLeakDirList] >= 0.55 {
+						out.ResponseLeaks |= HTTPRespLeakDirListing
+					}
+					if v[Dim2xHTTPEchoCmd] >= 0.45 {
+						out.ResponseLeaks |= HTTPRespLeakCommandEcho
+					}
+					if v[Dim2xHTTPRespAmpDump] >= 0.80 {
+						out.ResponseLeaks |= HTTPRespLeakBulkDump
+					}
+				}
 			}
 		}
-		if len(respBody) > 0 {
-			if v := ReadHTTPBodyPrefix(respBody, respCE, maxDeobfuscatedHTTPBodyBytes); v.Decoded {
-				respBody = v.Data
-			}
-			var hb [40]float32
-			var sk httpTokenSketch
-			w.frame.analyzeResponseBody2x(respBody, respCT, &hb, &sk)
-			if hb[Dim2xHTTPLeakStackSQL-88] >= 0.55 {
-				out.ResponseLeaks |= HTTPRespLeakStackOrSQL
-			}
-			if hb[Dim2xHTTPLeakSecret-88] >= 0.55 {
-				out.ResponseLeaks |= HTTPRespLeakSecretConfig
-			}
-			if hb[Dim2xHTTPLeakDirList-88] >= 0.55 {
-				out.ResponseLeaks |= HTTPRespLeakDirListing
-			}
-			if hb[Dim2xHTTPEchoCmd-88] >= 0.45 {
-				out.ResponseLeaks |= HTTPRespLeakCommandEcho
-			}
-			if hb[Dim2xHTTPRespAmpDump-88] >= 0.80 {
-				out.ResponseLeaks |= HTTPRespLeakBulkDump
-			}
+		if err := w.session.Reset(plans.FlowResponse, 0, emitResp); err == nil {
+			_, _ = w.session.Feed(rawResp, true)
 		}
 	}
 

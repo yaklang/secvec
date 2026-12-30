@@ -202,48 +202,6 @@ func (w *wholePayloadRank) observe(src *ragel.Interpretations, wire *PVec2x, in 
 	}
 }
 
-// Only the ranking path can discard impossible decodings. Diagnostics
-// still expose failed and unchanged views. Raw semantics always consume
-// the byte profile, but only decoded candidates use the gram bank.
-func (f segmentFlags) rankOptions(o ragel.SyntaxOptions, n int) ragel.SyntaxOptions {
-	o.FieldAlternatives &= f.wholeReadings(n)
-	o.FieldProfile = true
-	if o.FieldAlternatives == 0 {
-		o.FieldGrams = false
-	}
-	return o
-}
-
-// Bound the candidates before allocating or advancing their observers.
-// This is only a necessary condition for each whole-value interpretation.
-// The normal decoder, completeness checks and terminal selection still
-// run for every surviving possibility.
-func (f segmentFlags) wholeReadings(n int) ragel.FieldSet {
-	if f&segmentInspected == 0 {
-		return ragel.AllFieldEncodings
-	}
-	var modes ragel.FieldSet
-	if f&segmentPercent != 0 && f&segmentOtherComponent == 0 {
-		modes |= 1<<ragel.FieldPercent | 1<<ragel.FieldDoublePercent
-		if f&segmentPlus != 0 {
-			modes |= 1 << ragel.FieldForm
-		}
-	}
-	if f&segmentReference != 0 {
-		modes |= 1 << ragel.FieldHTMLReferences
-	}
-	if f&segmentEscape != 0 {
-		modes |= 1 << ragel.FieldJSONString
-	}
-	// This view uses standard, padded Base64 after one percent layer.
-	// That layer cannot grow the input. Its byte count is also part
-	// of the final qualification, even if it made no substitutions.
-	if n >= 8 && f&segmentOtherBase64 == 0 && (n%4 == 0 || f&segmentPercent != 0) {
-		modes |= 1<<ragel.FieldPercentBase64 | 1<<ragel.FieldPercent
-	}
-	return modes
-}
-
 // PayloadRankInterpretationOptions selects the syntax facts used for ranking.
 // Set grid when the rank model uses grid coordinates.
 func PayloadRankInterpretationOptions(grid bool) ragel.SyntaxOptions {

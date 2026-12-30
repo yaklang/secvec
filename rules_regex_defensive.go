@@ -431,10 +431,6 @@ func (id regexDefEOF) OnEOF(ctx *ragel.ActionCtx) {
 // to the compiled Minirehs MultiFormDocSchema.
 type regexDefTrackState struct{}
 
-func (regexDefTrackState) evalBytes(b []byte) int32 {
-	return secVecRuleDocSchema.EvalBytes(b).Score
-}
-
 func (regexDefTrackState) evalString(s string) int32 {
 	if len(s) == 0 {
 		return 0

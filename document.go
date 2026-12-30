@@ -266,37 +266,6 @@ func classifySingleGenre(v2 *PVec2x, effAtk float32) string {
 
 const summaryDecodeBytes = 8192
 
-func summaryStreamOptions(eng *payloadRulesEngine, n int) ragel.StreamOptions {
-	opts := summaryOptions(eng.subs, n)
-	// Request both document classifiers on the same segment as the chain facts.
-	// Content-only consumers of summaryOptions do not subscribe to these.
-	opts.SkipSubMachines &^= 1<<eng.subs.regexDef | 1<<eng.subs.configLog
-	return opts
-}
-
-const shortSummaryLimit = 512
-
-func summaryOptions(subs payloadSubIDs, n int) ragel.StreamOptions {
-	skipSubs := (uint64(1) << subs.regexDef) | (uint64(1) << subs.configLog)
-	if n > shortSummaryLimit {
-		skipSubs |= (uint64(1) << subs.uriRedir) | (uint64(1) << subs.shortShellTail)
-	}
-	return ragel.StreamOptions{
-		EnableInlineDecode:    true,
-		MaxDecodeBytes:        summaryDecodeBytes,
-		EnableBase64Peek:      true,
-		CollectMorphology:     true,
-		RoleLUT:               &syntaxRoleLUT,
-		EnableWindowEntropy:   true,
-		EnableSketch12:        true,
-		EnableMorpheme:        true,
-		SkipSubMachines:       skipSubs,
-		SkipLegacyMaterialize: true,
-		NarrowingText:         ghostNarrowText,
-		NarrowingMask:         ghostNarrowMask,
-	}
-}
-
 func (e *payloadRulesEngine) chainInput(st *ragel.StreamStats, actions ragel.ActionFacts) chainInput {
 	return chainInput{genreInput{st, actions, &e.flags, &e.slots}, &e.ids, &e.regs, e.prog.NumChains()}
 }

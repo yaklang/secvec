@@ -235,13 +235,3 @@ func (v *fieldProjections) tokenObservations(b []byte) tokenObservations {
 func jwtScalarTamperProof(data, fieldName []byte) scalarProof {
 	return readTokenObservations(data).proof(fieldName)
 }
-
-func (o tokenObservations) reinforced(data []byte) bool {
-	if o.altered || sliceHasPrefixASCII(trimScalar(data), "bearer ") {
-		return true
-	}
-	if o.firstKnown {
-		return o.firstPrivileged
-	}
-	return privilegedClaimSpan(data, o.first, o.second)
-}

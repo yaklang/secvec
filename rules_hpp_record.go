@@ -433,18 +433,9 @@ const (
 	hppKindLeafScalar uint8 = 1 << 4
 )
 
-func hppAssignmentListProof(s []byte, isOuter bool) scalarProof {
-	p, _ := hppRecordProofMode(s, isOuter, false)
-	return p
-}
-
 func hppAssignmentListProofMode(s []byte, isOuter, allowFullScalarAuthority bool) scalarProof {
 	p, _ := hppRecordProofMode(s, isOuter, allowFullScalarAuthority)
 	return p
-}
-
-func hppRecordProof(s []byte, isOuter bool) (scalarProof, bool) {
-	return hppRecordProofMode(s, isOuter, false)
 }
 
 func hppRecordProofMode(s []byte, isOuter, allowFullScalarAuthority bool) (scalarProof, bool) {
@@ -1391,10 +1382,6 @@ func (a assignmentInput) hppNamedScalarProof(fieldName, val []byte) scalarProof 
 		return a.wire.tokenObservations(val).proof(fieldName)
 	}
 	return a.hppScalarTokens(fieldName, val, nil, unknownScalarFacts)
-}
-
-func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
-	return hppScalarTokens(fieldName, val, m, unknownScalarFacts)
 }
 
 func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) scalarProof {
@@ -2679,22 +2666,6 @@ func isStandardMorphemeEnvelopeMethod(m string) bool {
 	return false
 }
 
-func isContradictoryAcceptPair(accepts [][]byte) bool {
-	hasHTML, hasJSON := false, false
-	for _, a := range accepts {
-		if seekToken(a, "*/*") >= 0 {
-			return false
-		}
-		if hasToken(a, "text/html") {
-			hasHTML = true
-		}
-		if hasToken(a, "application/json") {
-			hasJSON = true
-		}
-	}
-	return hasHTML && hasJSON
-}
-
 func hasCompactJSONMethodDelete(b []byte) bool {
 	return hasCompactPair(b, `"method":`, `"delete"`)
 }
@@ -2765,11 +2736,6 @@ func inspectRecordChunkedBody(body []byte, declaredTrailers [][]byte) scalarProo
 		}
 	}
 	return scalarProof{}
-}
-
-// Match the bounded delimiter accepted by the HTTP multipart reader.
-func hasRecordMultipartBoundaryAnomaly(ctHdr, body []byte) bool {
-	return recordBoundaryAnomaly(ctHdr, recordBoundary.RecordParameter(ctHdr), body)
 }
 
 func recordBoundaryAnomaly(source []byte, a ragel.RecordHTTPParameter, body []byte) bool {

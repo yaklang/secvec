@@ -3,7 +3,6 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/vecplan"
 )
 
 // Delimiter admission can be lossy. Only CompleteInterpolation can
@@ -180,24 +179,6 @@ func (trace *familyTrace) projectInterpolation(p morpheme.Interpolation, percent
 	}
 	return islandDecision{start: p.RawStart, end: p.RawEnd, decoded: p.View != morpheme.ViewRaw, contextual: true, structural: true, recover: true,
 		percentLiteral: percent, family: label, strength: score}
-}
-
-// Demand at least one full syntax window of fill on both sides. This
-// keeps normal identifiers and short text around a template ineligible.
-const marginWindow = vecplan.DocumentMargin
-
-// Positions are from the original field, independent of the segment
-// which happened to contain the opening or closing delimiter.
-func (s *payloadStream) marginInterpolation(trace *familyTrace) islandDecision {
-	start, end, width, ok := s.margins.Window(len(s.raw))
-	if !ok || end-start > marginWindow {
-		return islandDecision{}
-	}
-	p, ok := s.ws.documentFacts.Isolated(start, end, width)
-	if !ok || int(p.RawStart) < marginWindow || len(s.raw)-int(p.RawEnd) < marginWindow || p.View != morpheme.ViewRaw || p.Statement || p.Infix == 0 || p.Numbers < 2 || p.Names != 0 || p.Calls != 0 || p.Literals != 0 || p.Filters != 0 {
-		return islandDecision{}
-	}
-	return trace.projectInterpolation(p, false)
 }
 
 // This contributor consumes only a sealed field and has no HTTP dependency.

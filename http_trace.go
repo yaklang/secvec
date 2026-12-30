@@ -4,7 +4,6 @@ package secvec
 
 import (
 	"errors"
-	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -121,107 +120,6 @@ func (w *HTTPRegionWorkspace) endTrace(r *HTTPDetection, err error) []HTTPFieldT
 	return trace
 }
 
-func (w *HTTPRegionWorkspace) initTrace(n int) {
-	if w.wireTrace != nil {
-		t := w.wireTrace
-		t.folded = nil
-		if s := t.body.HTTPSourceMap; s != nil {
-			if cap(s.Fields) < n {
-				s.Fields = make([]HTTPFieldOffsets, n)
-			} else {
-				s.Fields = s.Fields[:n]
-				clear(s.Fields)
-			}
-		} else if cap(t.spans) < n {
-			t.spans = make([]HTTPFieldSpan, n)
-		} else {
-			t.spans = t.spans[:n]
-			clear(t.spans)
-		}
-	}
-	if w.trace != nil {
-		if cap(w.trace) < n {
-			w.trace = make([]HTTPFieldTrace, n)
-		} else {
-			w.trace = w.trace[:n]
-		}
-	}
-	// Resolve source identities once while the batch still owns the field.
-	// A shared or cached prefix may be committed without any backing bytes.
-	for i, data := range w.frame.batch.rawSlices[:n] {
-		if w.trace != nil {
-			w.trace[i] = HTTPFieldTrace{Bytes: len(data)}
-		}
-		if t := w.wireTrace; t != nil {
-			f, m := &w.frame.batch.slots[i], &w.views.fields[i]
-			wire := locateField(t.raw, data, f, m)
-			if f.loc == LocBody && wire.End <= wire.Start && w.budget.fold.entity != nil {
-				fold := &w.budget.fold
-				field := locateField(fold.entity, data, f, m)
-				if field.End > field.Start {
-					if t.folded == nil {
-						t.folded = make(map[int]HTTPFieldSpan)
-					}
-					t.folded[i] = field
-					if w.trace != nil {
-						if w.foldedTrace == nil {
-							w.foldedTrace = make(map[int]HTTPFieldSpan)
-						}
-						w.foldedTrace[i] = fold.wireWindow(field.Start, field.End, len(t.raw))
-					}
-				}
-			}
-			if sm := t.body.HTTPSourceMap; sm != nil {
-				sm.Fields[i].Wire = wire
-				if f.loc == LocBody {
-					sm.Fields[i].Entity = locateField(t.body.entity, data, f, m)
-				}
-			} else {
-				t.spans[i] = wire
-			}
-		}
-	}
-}
-
-// wireWindow maps a half-open interval through the exact offset table
-// captured on a contiguous wire body. A transformed buffer alone does
-// not establish an association with any occurrence in the request.
-func (f *httpFoldTrace) wireWindow(start, end, limit int) HTTPFieldSpan {
-	if start < 0 || end <= start || end >= len(f.offsets) || f.base <= 0 {
-		return HTTPFieldSpan{}
-	}
-	left, right := f.base+int(f.offsets[start]), f.base+int(f.offsets[end])
-	if left < f.base || right <= left || right > limit {
-		return HTTPFieldSpan{}
-	}
-	return HTTPFieldSpan{left, right}
-}
-
-func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
-	b := &w.frame.batch
-	f, m := &b.slots[i], &w.views.fields[i]
-	if t := w.wireTrace; t != nil && t.folded != nil {
-		a := &m.island
-		if field, ok := t.folded[i]; ok && a.label != 0 && !a.wire && int(a.end) <= field.End-field.Start {
-			span := w.budget.fold.wireWindow(field.Start+int(a.start), field.Start+int(a.end), len(t.raw))
-			if span.End > span.Start && uint64(span.End) <= uint64(^uint32(0)) {
-				a.start, a.end, a.decoded, a.wire = uint32(span.Start), uint32(span.End), true, true
-			}
-		}
-	}
-	if w.trace == nil {
-		return
-	}
-	w.trace[i] = HTTPFieldTrace{
-		Component: [...]string{"value", "name", "pair"}[m.component],
-		Name:      f.name, Location: f.loc, Container: traceContainer(f.loc, m.container),
-		Bytes: w.trace[i].Bytes, RankScore: score, Risk: risk, Layers: m.layers,
-		Broken: m.broken, Truncated: m.truncated,
-		FormPlus: m.formPlus, Unfolded: m.unfolded,
-		PositionRole: w.positionRole(f.loc, m),
-	}
-}
-
 func (w *HTTPRegionWorkspace) positionRole(loc ParamLocation, m *httpFieldMeta) string {
 	if loc == LocBody && m.component == httpValueOnly && !m.identifier {
 		switch {
@@ -280,28 +178,6 @@ func (d *HTTPDetector) DetectSpanTraceInto(raw []byte, cfg HTTPMultiConfig, prof
 		return r, nil, nil, err
 	}
 	return r, trace, t.spans, nil
-}
-
-func locateField(source, scanned []byte, f *httpParamRef, m *httpFieldMeta) HTTPFieldSpan {
-	if len(scanned) == 0 || len(scanned) > len(source) {
-		return HTTPFieldSpan{}
-	}
-	ptr := unsafe.SliceData(scanned)
-	if m.formPlus || m.unfolded {
-		// A plus substitution or unfolding changes only the address.
-		// The original value (or the key of a joint span) is borrowed.
-		ptr = unsafe.StringData(f.value)
-		if m.component == httpPair {
-			ptr = unsafe.StringData(f.name)
-		}
-	}
-	// Only use the integer difference as a candidate index. Check actual
-	// pointer identity even when equal-sized copies or duplicates exist.
-	i := uintptr(unsafe.Pointer(ptr)) - uintptr(unsafe.Pointer(unsafe.SliceData(source)))
-	if i > uintptr(len(source)-len(scanned)) || &source[i] != ptr {
-		return HTTPFieldSpan{}
-	}
-	return HTTPFieldSpan{int(i), int(i) + len(scanned)}
 }
 
 // HTTPTraceState describes active outputs and temporary scoring modes.
@@ -381,13 +257,6 @@ type HTTPFieldPlanProfile struct {
 // workspace. Slot numbers identify profiles within this build only. Custom
 // byte budgets may bypass these profiles.
 func (w *HTTPRegionWorkspace) FieldPlanProfiles() (out [8]HTTPFieldPlanProfile) {
-	if w != nil {
-		for i, plan := range w.fieldPlans {
-			if plan != nil {
-				out[i] = HTTPFieldPlanProfile{identity: plan, Installed: true, Summary: plan.DiagSummary()}
-			}
-		}
-	}
 	return out
 }
 

@@ -109,15 +109,6 @@ type literalEvidence struct {
 	known  bool
 }
 
-func trackLiterals(sc *ragel.Scratch, tr ragel.TrackKind, n int) literalEvidence {
-	if sc == nil || tr == ragel.TrackRaw && n != sc.Stats.BytesTotal || tr == ragel.TrackDecoded && n != sc.Stats.NormLen {
-		return literalEvidence{}
-	}
-	projection := sc.ProjectLiterals(tr, n)
-	bits, ok := projection.Bits()
-	return literalEvidence{bits: bits, known: ok, size: n, source: projection}
-}
-
 // Only the complete spelling owns its positional facts. Independent
 // transforms and unbound readers share one pass over both margins.
 func (f literalEvidence) literalMargins(plan *ragel.LiteralBoundsPlan, full []byte, head, tail int) ragel.LiteralBounds {
@@ -165,38 +156,6 @@ var (
 	escapeOnly       = fieldplan.CompileFieldLiterals(scalarEscapes)
 )
 
-func fieldPrototype(sc *ragel.Scratch, decoded bool, b []byte, m *[4]uint64) bool {
-	if len(b) < 5 {
-		return false
-	}
-	if maskHas(m, '[') || maskHas(m, ']') {
-		return true
-	}
-	if sc != nil {
-		tr, n := ragel.TrackRaw, sc.Stats.BytesTotal
-		if decoded {
-			tr, n = ragel.TrackDecoded, sc.Stats.NormLen
-		}
-		if len(b) == n {
-			if facts, ok := sc.LiteralFacts(tr); ok {
-				return facts&(1<<fieldplan.FactPrototype) != 0
-			}
-		}
-	}
-	bits, _ := fieldplan.PrototypeOnly().MatchesMasked(b, m)
-	return bits&(1<<fieldplan.FactPrototype) != 0
-}
-
-func fieldPrototypeOutput(out ragel.RegionOutput, tr ragel.TrackKind, m *[4]uint64) bool {
-	if maskHas(m, '[') || maskHas(m, ']') {
-		return true
-	}
-	if bits, ok := out.Literals(tr).Bits(); ok {
-		return bits&(1<<fieldplan.FactPrototype) != 0
-	}
-	return false
-}
-
 // A submitted alphabet can include bytes removed by outer trimming.
 // Bind the exact window to the checked slice when positions matter.
 func (f literalEvidence) objectBoundary(b []byte, series, calls bool) bool {
@@ -213,13 +172,6 @@ func (f literalEvidence) marshalToken(b []byte) bool {
 		return f.bits&(1<<factObjectMarshal) != 0
 	}
 	return marshalOnly.ContainsAny(b)
-}
-
-func (f literalEvidence) escapedSeparator(b []byte, m *[4]uint64) bool {
-	if f.known && len(b) == f.size {
-		return f.bits&(1<<factEscapedAmp|1<<factEscapedEquals) != 0
-	}
-	return (maskHas(m, '2') && maskHas(m, '6') || maskHas(m, '3') && maskLetter(m, 'd')) && escapeOnly.ContainsAny(b)
 }
 
 // Group spellings at initialization. A query on an independent span

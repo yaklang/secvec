@@ -4,6 +4,8 @@ import (
 	"errors"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Only the framing adapter owns an input cursor. A user of the
@@ -55,8 +57,39 @@ func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.
 	return nil
 }
 
+func (s *FieldSession) resetPayloadDetect(base, rawLen int, signal *lexicalSignal, emit func(FieldResult)) error {
+	resolve := compiledObservationPlan
+	if signal != nil {
+		resolve = compiledPayloadDetectPlan
+	}
+	if err := s.session.bind(resolve, plans.FlowPayload, base, nil, emit); err != nil {
+		return err
+	}
+	s.session.consumer.orderedSignal = signal
+	if signal != nil || rawLen > vecplan.DocumentViewLimit {
+		if err := s.session.cursor.ExpectSingleField(rawLen); err != nil {
+			return err
+		}
+	}
+	s.retainObservations()
+	return nil
+}
+
 func (s *fieldSession) feed(data []byte, final bool) (int, error) {
 	return s.cursor.Feed(data, final)
+}
+
+func (s *fieldSession) runFlow(plan *ragel.FlowPlan, kind ragel.FlowKind, base int, sink ragel.FlowSink, data []byte, expectSingle bool) (int, bool, error) {
+	if err := s.cursor.Reset(plan, kind, base, sink); err != nil {
+		return 0, false, err
+	}
+	if expectSingle {
+		if err := s.cursor.ExpectSingleField(len(data)); err != nil {
+			return 0, false, err
+		}
+	}
+	n, err := s.cursor.Feed(data, true)
+	return n, s.cursor.Done(), err
 }
 
 func (s *fieldSession) coverage() ProjectionProgress {

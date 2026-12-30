@@ -76,10 +76,6 @@ func (t witnessTerms) classical(n int, trim *ragel.TrackTrimStats, m *[4]uint64,
 		mayHaveRuntimeFactory(*m, n) && t.possible(projectionRuntime)
 }
 
-func printableFieldTrack(mask *[4]uint64) bool {
-	return mask[2]|mask[3]|(mask[0]&0xffffffff)|(mask[1]>>63) == 0
-}
-
 // A projection requests only value-changing witnesses. The authority,
 // structural and header prefilters are deliberately broader in the HTTP
 // classifier, where mere presence also contributes to an explanation.

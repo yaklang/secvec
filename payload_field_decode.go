@@ -14,21 +14,6 @@ var (
 	containerPlan   = fieldplan.PercentDecoders().Container
 )
 
-// The current field must own sc. A raw subspan or a second transport
-// layer must use singlePercentDecodeUTF8 instead.
-func fieldPercentText(sc *ragel.Scratch, raw []byte, form bool, dst []byte) ([]byte, bool) {
-	plan := uriTextPlan
-	if form {
-		plan = formTextPlan
-	}
-	if sc != nil && len(raw) == sc.Stats.BytesTotal && (len(raw) <= 16384 || cap(dst) >= len(raw)) {
-		if v, ok := plan.Borrow(sc); ok {
-			return v, true
-		}
-	}
-	return singlePercentDecodeUTF8(raw, form, dst)
-}
-
 // Case-preserving views may contain either ASCII case. The mask is a
 // necessary condition only. Exact matching still decides the outcome.
 func maskLetter(m *[4]uint64, lower byte) bool {
@@ -127,11 +112,6 @@ func jsonFieldResult(data []byte, tags uint8, ok, benign bool) ([]byte, bool) {
 		return nil, false
 	}
 	return data, true
-}
-
-func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
-	b, tags, ok := decodeJSONSpelling(raw, dst)
-	return jsonFieldResult(b, tags, ok, benign)
 }
 
 func decodeJSONSpelling(raw, dst []byte) ([]byte, uint8, bool) {

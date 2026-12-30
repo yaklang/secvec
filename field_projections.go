@@ -5,9 +5,6 @@ import (
 	"github.com/yaklang/secvec/vecplan"
 )
 
-// labelSyntaxBits is the stored result of the HTTP label projection.
-type labelSyntaxBits vecplan.LabelSyntaxBits
-
 // fieldProjections belongs to one complete wire field. No offsets, prefixes,
 // decoded subspans or second layers are eligible for its views. The owner
 // drops all borrowed slices before a field buffer or a request is reused.
@@ -73,69 +70,6 @@ func (v *fieldProjections) release() {
 	}
 }
 
-// Keep one permissive, case-preserving transport layer for each
-// actual plus spelling. Minirehs applies the individual rejection,
-// UTF-8 and escaped-NUL policies using its committed decode trace.
-// Only a proof that preserves an escaped NUL needs additional storage.
-func (v *fieldProjections) layer(raw []byte, sc *ragel.Scratch, form bool, accept *ragel.PercentPlan) ([]byte, [4]uint64, bool) {
-	if len(raw) > len(v.output[0]) {
-		return nil, [4]uint64{}, false
-	}
-	i, base := 0, containerPlan
-	if form {
-		i, base = 1, formContainerPlan
-	}
-	// The workspace binds projections to the complete field before
-	// admission. Private layers and subspans pass a nil receiver and may
-	// be backed by stack storage. Do not retain raw here.
-	slot := &v.lane[i]
-	if _, _, _, known := slot.Read(base); !known {
-		if _, _, _, shared := v.lane[1-i].Read(base); shared {
-			slot = &v.lane[1-i]
-			i = 1 - i
-		} else {
-			v.used[i] = max(v.used[i], len(raw))
-			// Only bind an immutable source owned by the HTTP workspace.
-			// Private views can point into temporary stack storage.
-			if v.records != nil {
-				*slot = base.ProjectLexical(v.output[i][:0], raw, sc, recordWords, &v.layerWords[i])
-			} else {
-				*slot = base.ProjectBound(v.output[i][:0], raw, sc, v.origin)
-			}
-		}
-	}
-	if b, m, ok, known := slot.Read(accept); known {
-		return b, m, ok
-	}
-	if b, m, ok, known := v.kept[i].Read(accept); known {
-		return b, m, ok
-	}
-	if len(v.expanded[i]) < len(raw) {
-		v.expanded[i] = make([]byte, len(raw))
-	}
-	if v.records != nil {
-		v.kept[i] = slot.ExpandNULWithLexicon(v.expanded[i], recordWords, &v.layerWords[i+2])
-	} else {
-		v.kept[i] = slot.ExpandNUL(v.expanded[i])
-	}
-	b, m, ok, _ := v.kept[i].Read(accept)
-	return b, m, ok
-}
-
-func (v *fieldProjections) percent(raw []byte, st *ragel.StreamStats, sc *ragel.Scratch, form, text bool) ([]byte, [4]uint64, bool) {
-	accept := uriProofPlan
-	if form {
-		accept = formProofPlan
-	}
-	if text {
-		accept = uriTextPlan
-		if form {
-			accept = formTextPlan
-		}
-	}
-	return v.layer(raw, sc, form, accept)
-}
-
 // A bounded consumer never borrows a truncated result. A prefix-only
 // caller uses its original destination when the source exceeds its cap.
 func (v *fieldProjections) container(raw []byte, form bool, dst []byte) ([]byte, [4]uint64, bool) {
@@ -143,24 +77,9 @@ func (v *fieldProjections) container(raw []byte, form bool, dst []byte) ([]byte,
 	if form {
 		p = formContainerPlan
 	}
-	if v != nil && len(raw) <= len(v.output[0]) {
-		b, m, ok := v.layer(raw, nil, form, p)
-		if len(b) > len(dst) {
-			return nil, [4]uint64{}, false
-		}
-		return b, m, ok
-	}
 	var mask [4]uint64
 	b, ok := p.Decode(dst[:0:len(dst)], raw, &mask)
 	return b, mask, ok
-}
-
-func (v *fieldProjections) text(raw []byte, st *ragel.StreamStats, sc *ragel.Scratch, form bool, fallback []byte) ([]byte, bool) {
-	if v == nil || len(raw) > len(v.output[0]) {
-		return fieldPercentText(sc, raw, form, fallback)
-	}
-	b, _, ok := v.percent(raw, st, sc, form, true)
-	return b, ok
 }
 
 // A complete raw token proof is independent of header, cookie and argument
@@ -175,13 +94,6 @@ func (m *httpFieldMeta) encodedProjection(raw []byte, mask *[4]uint64, views *fi
 		m.noEncodedProof = true
 	}
 	return p
-}
-
-func (v *fieldProjections) encodedMasked(raw []byte, mask *[4]uint64) scalarProof {
-	if v == nil {
-		return encodedScalarMasked(raw, mask)
-	}
-	return v.meta.encodedProjection(raw, mask, v)
 }
 
 // Only a field owner may retain its source until the next handoff.
@@ -207,14 +119,6 @@ func (v *fieldProjections) json(raw, fallback []byte, benign bool) ([]byte, bool
 func (v *fieldProjections) readJSON(raw, fallback []byte, benign bool) ([]byte, bool) {
 	data, tags, ok := v.jsonSpelling(raw, fallback)
 	return jsonFieldResult(data, tags, ok, benign)
-}
-
-// jsonRecord uses the upload-compatible spelling. Strict consumers
-// must check jsonInvalidUnit as well. A malformed escape is conclusive
-// for both policies. Bind only a complete transport-owned field.
-func (v *fieldProjections) jsonRecord(raw, dst []byte) ([]byte, uint8, bool) {
-	v.bindJSON(raw)
-	return v.jsonSpelling(raw, dst[:0])
 }
 
 func (v *fieldProjections) jsonSpelling(raw, fallback []byte) ([]byte, uint8, bool) {
@@ -283,12 +187,6 @@ func (a assignmentInput) formSuffix(field []byte, start int, dst []byte) []byte 
 // Absence of LF on a full projected spelling also proves absence on
 // its suffix. A presence bit on the prefix alone proves nothing.
 func (a assignmentInput) formLine(field []byte, start int, dst []byte) ([]byte, bool) {
-	if a.wire != nil && len(field) <= len(a.wire.output[0]) && len(field)-start <= len(dst) {
-		b, m, ok := a.wire.layer(field, nil, true, formContainerPlan)
-		if ok && len(b) >= start {
-			return b[start:], !maskHas(&m, '\n')
-		}
-	}
 	if len(field)-start > cap(dst) {
 		return field[start:], false
 	}
@@ -316,35 +214,10 @@ func (v *fieldProjections) reference(decoded bool) *referenceField {
 	return &v.links[0]
 }
 
-func (v *fieldProjections) uriReference() *referenceField {
-	if v == nil {
-		return nil
-	}
-	return &v.links[2]
-}
-
 func (r *referenceField) read(b []byte) *ragel.ReferenceFacts {
 	if !r.ready {
 		r.facts = destinationSyntax.Read(b)
 		r.ready = true
 	}
 	return &r.facts
-}
-
-func (r *referenceField) navigate(b []byte, use destinationUse) (navigationRef, bool) {
-	if r == nil {
-		return readNavigation(b, use)
-	}
-	return projectNavigation(b, r.read(b), use, false)
-}
-
-// Only use the URI text projection when the admission cap applies to
-// the complete field. A short prefix is a separate decode.
-func (v *fieldProjections) navigationText(b []byte, carrier, encoded bool, buf []byte) ([]byte, *referenceField) {
-	if carrier && encoded && len(b) <= cap(buf) {
-		if dec, ok := v.text(b, nil, nil, false, buf[:0]); ok {
-			return dec, v.uriReference()
-		}
-	}
-	return b, v.reference(false)
 }

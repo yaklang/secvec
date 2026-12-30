@@ -326,33 +326,3 @@ func (r *jsonTypedMembers) compare(pair ragel.JSONRootPair, b []byte) {
 		r.n++
 	}
 }
-
-// Compatibility for the standalone caller. A combined observer should
-// pass its jsonTypedMembers to jsonArgumentWithMembers instead.
-var jsonPairPlan = func() *ragel.JSONContainerPlan {
-	p, err := ragel.CompileJSONContainer(ragel.JSONContainerSpec{
-		BoundariesOnly: true, Limits: ragel.GrammarLimits{Depth: 32, Events: 64 << 20},
-	})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
-func hasDuplicateTypedJSONKey(b []byte) bool {
-	b = trimScalar(b)
-	if len(b) < 10 || b[0] != '{' || b[len(b)-1] != '}' {
-		return false
-	}
-	var pairs jsonTypedMembers
-	var c ragel.JSONCursor
-	jsonPairPlan.ReadInto(b, 0, &c)
-	var e ragel.JSONEvent
-	for c.Next(&e) {
-		pairs.observe(&c, e, b)
-		if pairs.conflict {
-			return true
-		}
-	}
-	return false
-}

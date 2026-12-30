@@ -487,10 +487,6 @@ func (id configLogEOF) OnEOF(ctx *ragel.ActionCtx) {
 // to the compiled Minirehs LineSchema.
 type configLogTrackState struct{}
 
-func (configLogTrackState) evalBytes(b []byte) int32 {
-	return secVecConfigLogSchema.EvalBytes(b).Score
-}
-
 func (configLogTrackState) evalString(s string) int32 {
 	if len(s) == 0 {
 		return 0

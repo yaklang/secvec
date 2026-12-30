@@ -579,7 +579,3 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 	b.DefineParallelDFA("morph_trim_form_kv", true, trimForm)
 	b.DefineParallelDFA("morph_clean_email", true, email)
 }
-
-func (e *payloadRulesEngine) genre(sc *ragel.Scratch) genreInput {
-	return genreInput{stats: &sc.Stats, actions: sc.Actions(), flags: &e.flags, slots: &e.slots}
-}

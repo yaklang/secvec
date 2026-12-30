@@ -254,13 +254,6 @@ func (b *structureBuffers) inputs() *interpretationInputs {
 	return b.alternatives
 }
 
-func (w *embedWorkspace) structureBuffers() *structureBuffers {
-	if w.projection == nil {
-		w.projection = new(structureBuffers)
-	}
-	return w.projection
-}
-
 // Select the same principal track for compact inference diagnostics
 // and detached exports. Preserve identity when no decoder forked.
 type structureInput struct {

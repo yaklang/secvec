@@ -54,39 +54,3 @@ func assembledProgram(b []byte) string {
 	}
 	return ""
 }
-
-func assemblyTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, string) {
-	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && !sc.Stats.HasDecoded {
-			break
-		}
-		if sc.TrackHasFlag(tr, f.nativeWord) {
-			return tr, "escaped_native_word"
-		}
-		if sc.TrackHasFlag(tr, f.nativeBinding) {
-			return tr, "native_program_binding"
-		}
-		if sc.TrackHasFlag(tr, f.sliceProgram) {
-			return tr, "environment_word_assembly"
-		}
-	}
-	return 0, ""
-}
-
-func assemblyTrackFacts(acts ragel.ActionFacts, st *ragel.StreamStats, f *payloadFlagIDs) (ragel.TrackKind, string) {
-	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && !st.HasDecoded {
-			break
-		}
-		if acts.Flag(tr, f.nativeWord) {
-			return tr, "escaped_native_word"
-		}
-		if acts.Flag(tr, f.nativeBinding) {
-			return tr, "native_program_binding"
-		}
-		if acts.Flag(tr, f.sliceProgram) {
-			return tr, "environment_word_assembly"
-		}
-	}
-	return 0, ""
-}

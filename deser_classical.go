@@ -89,28 +89,6 @@ func decodePercentInto(src, dst []byte, plusAsSpace bool) int {
 	return n
 }
 
-func skipQuoteConcat(b []byte, i int, allowTilde bool) (int, bool) {
-	q := b[i]
-	if q != '\'' && q != '"' {
-		return i, false
-	}
-	j := i + 1
-	for j < len(b) && b[j] == ' ' {
-		j++
-	}
-	if j >= len(b) || (b[j] != '+' && (!allowTilde || b[j] != '~')) {
-		return i, false
-	}
-	j++
-	for j < len(b) && b[j] == ' ' {
-		j++
-	}
-	if j < len(b) && b[j] == q {
-		return j, true
-	}
-	return i, false
-}
-
 const (
 	deserHex0005 = iota
 	deserHex05
@@ -320,20 +298,6 @@ const (
 	JWTUnsafeKey
 )
 
-func (m classicalInspectMatch) jwtObservation() JWTObservations {
-	switch m.chain {
-	case "jwt_alg_none_bypass":
-		return JWTUnsigned
-	case "jwt_key_reference":
-		return JWTRemoteKey
-	case "jwt_remote_key_url_injection":
-		return JWTRemoteKey | JWTUnsafeKey
-	case "jwt_kid_header_injection":
-		return JWTUnsafeKey
-	}
-	return 0
-}
-
 // Gate expensive recognizers using the scanner's exact byte sets. The
 // mask is a negative filter only. It cannot establish a threat.
 const (
@@ -362,39 +326,6 @@ const (
 const haltCompilerLettersMask = (uint64(1) << ('h' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('l' - 64)) |
 	(uint64(1) << ('t' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('m' - 64)) |
 	(uint64(1) << ('p' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('r' - 64))
-
-func inspectMaskedClassical(raw []byte, mask [4]uint64, n int, allowSSRF bool) (classicalInspectMatch, bool) {
-	return inspectMaskedClassicalKey(raw, "", mask, n, allowSSRF)
-}
-
-func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalPlan, uint32) {
-	if n < 6 {
-		return 0, 0
-	}
-	has := func(c byte) bool { return mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
-	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
-	var plan classicalPlan
-	const digitBits = uint64(0x3ff) << '0'
-	b0, b1 := raw[0], raw[1]
-	if (b0 == 0xac && b1 == 0xed) || (b0 == 0x80 && b1 >= 1 && b1 <= 5) ||
-		(b0 == 0x1f && b1 == 0x8b) || (b0 == 0x04 && b1 == 0x08) ||
-		(b0 == 0x00 && b1 == 0x01) || (b0 == 0xff && b1 == 0x01) ||
-		((b0 == 'H' || b0 == 'c') && (b1 == 0x01 || b1 == 0x02)) ||
-		(b0 == 'M' && b1 == 't' && raw[2] == 0x00) ||
-		hasRFC1950ZlibHeader(raw) ||
-		(has('\n') && has('.') && (b0 == 'c' || b0 == '(' || b0 == 'i')) ||
-		(n >= 28 && (((b0 == 'G' || has('G')) && has('B') && has('M') && hasPharFooterMarker(raw)) ||
-			(has('_') && (n > 32768 || (has(':') && has('"') && mask[0]&digitBits != 0)) && (foldedAlpha&haltCompilerLettersMask) == haltCompilerLettersMask))) {
-		plan |= checkBinary
-	}
-	// The version check is necessary only on an unspaced view.
-	hex := streamMarkerPossible(mask)
-	if hex && simpleMarkerWindow(mask) {
-		hex = n >= 8 && deserExactPlan.Scan(raw[4:min(n, 1024)])&(1<<deserHex0005) != 0
-	}
-	text, fixedBits := classicalFacts(mask, n, allowSSRF, absent, hex)
-	return plan | text, fixedBits
-}
 
 // Shared by field observations and standalone documents. A missing
 // positional confirmation leaves the whole lexical candidate active.
@@ -467,55 +398,6 @@ func classicalFacts(mask [4]uint64, n int, allowSSRF bool, absent classicalPlan,
 		}
 	}
 	return plan, fixedBits
-}
-
-func inspectMaskedClassicalKey(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool) (classicalInspectMatch, bool) {
-	return inspectClassicalView(raw, keyName, mask, n, allowSSRF, 0)
-}
-
-// absent carries proofs for a complete, already scanned view. Keep the
-// general path for different windows and for key-specific policies.
-func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
-	return literalEvidence{}.classicalView(raw, bindingOf(keyName), mask, n, allowSSRF, absent, nil)
-}
-
-func (facts literalEvidence) classicalView(raw []byte, key bindingRole, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan, wire *fieldProjections) (classicalInspectMatch, bool) {
-	if len(raw) != n {
-		wire = nil
-	}
-	if key&bindingPrototype != 0 {
-		return classicalInspectMatch{
-			family: ClassDeserialization, behavior: clsBehDeser,
-			chain: "prototype_pollution_path", isThreat: true,
-		}, true
-	}
-	if key&bindingType != 0 {
-		return facts.classicalPlanFixed(raw, key, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true, wire)
-	}
-	if len(raw) != n {
-		return inspectDeserializationAndClassical(raw, "", allowSSRF)
-	}
-	return facts.projectClassical(raw, mask, allowSSRF, absent, wire)
-}
-
-func inspectClassicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
-	return literalEvidence{}.classicalField(raw, mask, allowSSRF, absent)
-}
-
-func (facts literalEvidence) classicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
-	return facts.projectClassical(raw, mask, allowSSRF, absent, nil)
-}
-
-func (facts literalEvidence) projectClassical(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan, views *fieldProjections) (classicalInspectMatch, bool) {
-	n := len(raw)
-	if n < 6 {
-		return classicalInspectMatch{}, false
-	}
-	plan, fixedBits := mayHaveClassicalMask(raw, mask, n, allowSSRF, absent)
-	if plan == 0 && !mayHaveRuntimeFactory(mask, n) {
-		return classicalInspectMatch{}, false
-	}
-	return facts.classicalPlanFixed(raw, 0, allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0, views)
 }
 
 var b64DynamicPrefixes = fieldplan.EncodedRanges()
@@ -611,182 +493,6 @@ func possibleEncodedPrefixMask(mask [4]uint64) (classicalPlan, uint32) {
 	return plan, fixedBits | dynBits
 }
 
-// inspectDeserializationAndClassical runs fast zero-false-positive structural state machines:
-//   - Two-tier serialization classification: sets cm.serialized for ANY verified serialized stream,
-//     and sets cm.isThreat = true ONLY when dangerous gadget/JNDI/JDBC/RMI/proxy/execution sinks exist;
-//   - Multi-layer URL -> Base64/URL-Base64 -> Gzip/Zlib stream peeling (8 KiB bounded inflate);
-//   - Polymorphic JSON/XML/YAML (@type, @class, ["pkg.Class", {...}], $type, XMLDecoder, XStream, !!yaml);
-//   - PHP arbitrary-length O:N:"Class": / C:N:"Class": POP chains + Phar polyglot archives;
-//   - Deep nested prototype pollution (__proto__ / constructor.prototype);
-//   - Escaped & quote-concatenated SSTI / EL / OGNL / SpEL / Jinja2 / Twig expressions;
-//   - XInclude XXE (<xi:include), Server-Side Includes (<!--#exec), XSLT runtime gadgets,
-//     JWT header tampering (alg:none / jku / x5u / traversal kid), LDAP filter breakouts (*)(...);
-//   - SSRF multi-parser URL authority differentials (@, #@, \@, all-base obfuscated IP, nip.io/k8s).
-func inspectDeserializationAndClassical(raw []byte, keyName string, allowSSRF bool) (classicalInspectMatch, bool) {
-	return inspectClassicalPlan(raw, keyName, allowSSRF, checkAll)
-}
-
-func inspectClassicalPlan(raw []byte, keyName string, allowSSRF bool, plan classicalPlan) (classicalInspectMatch, bool) {
-	return inspectClassicalPlanMasked(raw, keyName, allowSSRF, plan, [4]uint64{}, false)
-}
-
-func inspectClassicalPlanMasked(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, mask [4]uint64, hasMask bool) (classicalInspectMatch, bool) {
-	var prefixBits uint32
-	if plan&checkBase64Fixed != 0 {
-		prefixBits |= allFixedPrefixBits
-	}
-	if plan&checkBase64Dynamic != 0 {
-		prefixBits |= allDynPrefixBits
-	}
-	return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, plan, prefixBits, mask, hasMask, true)
-}
-
-func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool) (classicalInspectMatch, bool) {
-	return literalEvidence{}.classicalPlanFixed(raw, bindingOf(keyName), allowSSRF, plan, fixedBits, mask, hasMask, directObject, nil)
-}
-
-func (facts literalEvidence) classicalPlanFixed(raw []byte, key bindingRole, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool, views *fieldProjections) (classicalInspectMatch, bool) {
-	if len(raw) == 0 {
-		return classicalInspectMatch{}, false
-	}
-	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
-
-	// 0. Check key name itself for deep bracket/dot prototype pollution
-	if key&bindingPrototype != 0 {
-		return classicalInspectMatch{
-			family: ClassDeserialization, behavior: clsBehDeser,
-			chain: "prototype_pollution_path", isThreat: true,
-		}, true
-	}
-
-	sample := raw
-	if len(sample) > 32768 {
-		sample = sample[:32768]
-		views = nil
-	}
-
-	var accSer SerializedContentFlags
-	var accState serializationState
-
-	// 0b. Dissected JSON leaf key "@type" / "@class" / "$type" where raw is the extracted class value
-	if key&bindingType != 0 {
-		val := trimASCIISpaceBytes(sample)
-		if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
-			val = val[1 : len(val)-1]
-		}
-		if key&bindingDollar != 0 && bytes.IndexByte(val, '.') > 0 && bytes.IndexByte(val, ',') > 0 {
-			accSer |= SerializedDotNet
-			if hasDangerousDotNetGadget(val) {
-				return classicalInspectMatch{
-					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: "dotnet_json_net_type_gadget", serialized: accSer,
-					serialState: serialStateConfirmedThreat, isThreat: true,
-				}, true
-			}
-			accState = mergeSerializationState(accState, classifyBenignDotNetTypeSpec(val))
-		} else if isValidJavaFQCN(val) {
-			accSer |= SerializedJavaJSONPoly
-			if isDangerousJavaPolymorphicSink(val, val) {
-				return classicalInspectMatch{
-					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: "java_json_polymorphic_key_gadget", serialized: accSer,
-					serialState: serialStateConfirmedThreat, isThreat: true,
-				}, true
-			}
-			accState = mergeSerializationState(accState, classifyJavaClassBenignTrust(val))
-		}
-	}
-
-	// A qualified transformer or factory used as a complete scalar
-	// is different from a package name occurring in source or a log.
-	if len(sample) >= 16 && len(sample) <= 128 && has('.') && (has('r') || has('R') || has('o') || has('O')) &&
-		(!hasMask || bytes.IndexByte(sample, '.') > 0) && runtimeFactoryRef(sample) {
-		return classicalInspectMatch{
-			family: ClassDeserialization, behavior: clsBehDeser,
-			chain: "runtime_factory_reference", serialState: serialStateConfirmedThreat, isThreat: true,
-		}, true
-	}
-	// 1. Direct binary, compressed binary/text, & Phar polyglot deserialization check
-	if plan&checkBinary != 0 {
-		if ser, chain, st := facts.matchBinaryOrArchiveDeserState(sample, raw); ser != 0 || st == serialStateConfirmedThreat {
-			accSer |= ser
-			accState = mergeSerializationState(accState, st)
-			if st == serialStateConfirmedThreat {
-				return classicalInspectMatch{
-					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: chain, serialized: accSer, serialState: serialStateConfirmedThreat, isThreat: true,
-				}, true
-			}
-		}
-	}
-	// Only the archive consumer above queries the full track. No shorter
-	// sample may inherit the other consumers' whole-field observations.
-	if len(sample) != len(raw) {
-		facts = literalEvidence{}
-	}
-	// 2. Peel URL -> Base64/URL-Base64 -> Gzip/Zlib head (Shiro/ViewState/Spring/Celery/Rails)
-	if plan&checkEncoded != 0 {
-		if ser, chain, st := views.encodedDeserialization(sample, plan, fixedBits); ser != 0 || st == serialStateConfirmedThreat {
-			accSer |= ser
-			accState = mergeSerializationState(accState, st)
-			if st == serialStateConfirmedThreat {
-				return classicalInspectMatch{
-					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: chain, serialized: accSer, serialState: serialStateConfirmedThreat, isThreat: true,
-				}, true
-			}
-		}
-	}
-	// 3. Text/Structured Deserialization: PHP POP, Jackson @class / 2-tuple, Fastjson @type,
-	//    .NET $type, XMLDecoder / XStream / SnakeYAML, Prototype Pollution, Hex Java Stream
-	if plan&checkStructure != 0 {
-		if ser, chain, st := facts.octets.matchTextualTrack(sample, mask, hasMask, directObject); ser != 0 || st == serialStateConfirmedThreat {
-			accSer |= ser
-			accState = mergeSerializationState(accState, st)
-			if st == serialStateConfirmedThreat {
-				return classicalInspectMatch{
-					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: chain, serialized: accSer, serialState: serialStateConfirmedThreat, isThreat: true,
-				}, true
-			}
-		}
-	}
-	// 4. Escaped & Quote-Concatenated SSTI / EL / OGNL / SpEL / Jinja2 / Twig expressions
-	if plan&checkExpression != 0 && (has('{') || (has('%') && has('7') && (has('b') || has('B')))) &&
-		(hasMask || bytes.IndexByte(sample, '{') >= 0 || bytes.IndexByte(sample, '%') >= 0) {
-		if chain, ok := matchEscapedExpressionInjection(sample); ok {
-			return classicalInspectMatch{
-				family: ClassSSTI, behavior: clsBehTemplate,
-				chain: chain, serialized: accSer, serialState: accState, isThreat: true,
-			}, true
-		}
-	}
-	// 5. Classical XML/Markup/Auth/Directory Gaps: XInclude XXE, SSI, XSLT, JWT tamper, LDAPi
-	var m classicalInspectMatch
-	if plan&checkMarkupAuth != 0 {
-		var ok bool
-		m, ok = facts.classicalMarkup(sample, allowSSRF, mask, hasMask)
-		if ok {
-			m.serialized |= accSer
-			m.serialState = mergeSerializationState(m.serialState, accState)
-			return m, true
-		}
-	}
-	// 6. SSRF Multi-Parser URL Authority Differential
-	if allowSSRF && plan&checkAuthority != 0 {
-		if chain, ok := matchSSRFDifferentialMasked(sample, mask, hasMask); ok {
-			return classicalInspectMatch{
-				family: ClassSSRF, behavior: clsBehSSRF,
-				chain: chain, serialized: accSer, serialState: accState, isThreat: true,
-			}, true
-		}
-	}
-
-	m.serialized = accSer
-	m.serialState = accState
-	return m, false
-}
-
 // Both qualified prefixes contain u, t, r, e, n, m. Every accepted
 // class ends with Transformer or Factory, which also requires f, o, a.
 // The shortest form is runtime.CloneTransformer, even before trimming.
@@ -794,26 +500,6 @@ func mayHaveRuntimeFactory(mask [4]uint64, n int) bool {
 	const common = 1<<('r'-64) | 1<<('e'-64) | 1<<('n'-64) | 1<<('m'-64) |
 		1<<('u'-64) | 1<<('t'-64) | 1<<('f'-64) | 1<<('o'-64) | 1<<('a'-64)
 	return n >= len("runtime.CloneTransformer") && n <= 128 && mask[0]&(1<<'.') != 0 && (mask[1]|(mask[1]<<32))&common == common
-}
-
-func runtimeFactoryRef(s []byte) bool {
-	s = trimASCIISpaceBytes(s)
-	if !hasPrefixFoldASCII(s, "runtime.") && !hasPrefixFoldASCII(s, "org.apache.commons.collections.functors.") && !hasPrefixFoldASCII(s, "org.apache.commons.collections4.functors.") {
-		return false
-	}
-	_, cls, ok := bytes.Cut(s, []byte("."))
-	if !ok {
-		return false
-	}
-	if !hasPrefixFoldASCII(s, "runtime.") {
-		cls = s[bytes.LastIndexByte(s, '.')+1:]
-	}
-	for _, name := range [...]string{"invokertransformer", "instantiatetransformer", "clonetransformer", "prototypetransformer", "prototypeclonefactory", "prototypeserializationfactory", "instantiatefactory", "chainedtransformer", "constanttransformer"} {
-		if eqFoldASCII(cls, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // The field projection and the archive verifier both require these
@@ -1009,11 +695,6 @@ func (facts literalEvidence) matchBinaryOrArchiveDeserState(sample, full []byte)
 		return ser | SerializedPharArchive | SerializedPHPObject, "php_phar_polyglot", serialStateConfirmedThreat
 	}
 	return ser, "", st
-}
-
-func matchUncompressedBinaryDeser(b []byte) (SerializedContentFlags, string, bool) {
-	ser, chain, st := matchUncompressedBinaryDeserState(b)
-	return ser, chain, st == serialStateConfirmedThreat
 }
 
 var (
@@ -1684,158 +1365,8 @@ func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, compl
 	return true, false, complete
 }
 
-func peelEncodedCompressedDeser(sample []byte) (SerializedContentFlags, string, bool) {
-	return peelEncodedCompressedDeserPlanFixed(sample, checkEncoded, allEncodedPrefixBits)
-}
-
-func peelEncodedCompressedDeserPlanFixed(sample []byte, plan classicalPlan, fixedBits uint32) (SerializedContentFlags, string, bool) {
-	ser, chain, st := peelEncodedCompressedDeserPlanFixedState(sample, plan, fixedBits)
-	return ser, chain, st == serialStateConfirmedThreat
-}
-
-func peelEncodedCompressedDeserPlanFixedState(sample []byte, plan classicalPlan, fixedBits uint32) (SerializedContentFlags, string, serializationState) {
-	return (*fieldProjections)(nil).encodedDeserialization(sample, plan, fixedBits)
-}
-
-func (views *fieldProjections) encodedDeserialization(sample []byte, plan classicalPlan, fixedBits uint32) (SerializedContentFlags, string, serializationState) {
-	s := trimASCIISpaceBytes(sample)
-	if len(s) < 12 {
-		return 0, "", serialStateNone
-	}
-	if len(s) >= 14 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
-		s = s[1 : len(s)-1]
-	}
-	// Whitespace and matching quotes change the source extent.
-	if len(sample) != len(s) {
-		views = nil
-	}
-	allowDyn := plan&checkBase64Dynamic != 0
-	if plan&checkPercentEncoded != 0 {
-		head := s[:min(len(s), 160)]
-		if bytes.IndexByte(head, '%') >= 0 {
-			if hasActionablePercentDirect(s) {
-				return views.percentDeserialization(s)
-			}
-			if plan&checkBase64Encoded != 0 {
-				if idx := findBase64DeserCandidateIdxWithFixed(s, 0, len(s)-12, allowDyn, fixedBits); idx >= 0 {
-					return views.percentDeserialization(s)
-				}
-			}
-			return 0, "", serialStateNone
-		}
-	}
-	if plan&checkBase64Encoded != 0 {
-		return peelCleanBase64DeserWithFixedState(s, allowDyn, fixedBits)
-	}
-	return 0, "", serialStateNone
-}
-
 func directEncodedByte(b byte, atStart bool) bool {
 	return isBase64AlphaNum(b) || (atStart && (b == 0 || b == 0x04 || b == 0x1f || b == 0x80 || b == 0xac || b == 0xff))
-}
-
-// hasActionablePercentDirect checks only the leading 256-byte percent window without scanning s for Base64 prefixes.
-// Single-byte binary stream magics (%00, %04, %1f, %78, %80, %ff) only match at stream offset 0;
-// %ac matches at offset 0 or anywhere when followed by %ed (Java 0xACED0005 after key=).
-func hasActionablePercentDirect(s []byte) bool {
-	scan := s[:min(len(s), 256)]
-	for i := 0; i+2 < len(scan); {
-		rel := bytes.IndexByte(scan[i:], '%')
-		if rel < 0 || i+rel+2 >= len(scan) {
-			break
-		}
-		p := i + rel
-		hi, ok1 := hexNibble(scan[p+1])
-		lo, ok2 := hexNibble(scan[p+2])
-		if ok1 && ok2 {
-			b := (hi << 4) | lo
-			switch {
-			case directEncodedByte(b, p == 0):
-				return true
-			case b == 0xac && p+5 < len(scan) && scan[p+3] == '%' && (scan[p+4]|0x20) == 'e' && (scan[p+5]|0x20) == 'd':
-				return true
-			case b == '/' && p+5 < len(scan) && scan[p+3] == 'w' && scan[p+4] == 'E' && (scan[p+5] == 'P' || scan[p+5] == 'W'):
-				return true
-			}
-		}
-		i = p + 3
-	}
-	return false
-}
-
-var urlDecodePool = sync.Pool{New: func() any { return new([5464]byte) }}
-
-func (views *fieldProjections) percentDeserialization(s []byte) (SerializedContentFlags, string, serializationState) {
-	var smallBuf [256]byte
-	var dec []byte
-	var umask [4]uint64
-	var fullURL bool
-	// Only a complete projection inside the original output budget may
-	// replace the bounded decoder. Larger sources may have partial evidence.
-	if views != nil && len(s) <= 5464 {
-		dec, umask, fullURL = views.layer(s, nil, false, containerPlan)
-	} else if len(s) <= len(smallBuf) {
-		var n int
-		n, umask, fullURL = decodePercentIntoMasked(s, smallBuf[:])
-		dec = smallBuf[:n]
-	} else {
-		urlBuf := urlDecodePool.Get().(*[5464]byte)
-		defer urlDecodePool.Put(urlBuf)
-		var n int
-		n, umask, fullURL = decodePercentIntoMasked(s, urlBuf[:])
-		dec = urlBuf[:n]
-	}
-	var accSer SerializedContentFlags
-	var accState serializationState
-	if ser, chain, st := matchUncompressedBinaryDeserState(dec); ser != 0 || st == serialStateConfirmedThreat {
-		accSer |= ser
-		if st == serialStateConfirmedThreat {
-			return accSer, "url_" + chain, serialStateConfirmedThreat
-		}
-		if !fullURL && st == serialStateVerifiedBenign {
-			st = serialStateIncomplete
-		}
-		accState = mergeSerializationState(accState, st)
-	} else if hasGzipHeader(dec) || hasRFC1950ZlibHeader(dec) {
-		if ser, chain, st := matchBinaryOrArchiveDeserState(dec, dec); ser != 0 || st == serialStateConfirmedThreat {
-			accSer |= ser
-			if st == serialStateConfirmedThreat {
-				return accSer, "url_" + chain, serialStateConfirmedThreat
-			}
-			if !fullURL && st == serialStateVerifiedBenign {
-				st = serialStateIncomplete
-			}
-			accState = mergeSerializationState(accState, st)
-		}
-	}
-	// Also scan past key= prefix inside form-urlencoded wire fields (e.g., payload=%AC%ED%00%05...) with zero allocations
-	if len(dec) >= 7 && umask[2]&(uint64(1)<<(0xac-128)) != 0 && umask[3]&(uint64(1)<<(0xed-192)) != 0 {
-		if rel := findByteSeq(dec[1:len(dec)-2], javaBinMagicBytes); rel >= 0 {
-			ser, chain, st := matchUncompressedBinaryDeserState(dec[rel+1:])
-			accSer |= ser
-			if st == serialStateConfirmedThreat {
-				return accSer, "url_" + chain, serialStateConfirmedThreat
-			}
-			if !fullURL && st == serialStateVerifiedBenign {
-				st = serialStateIncomplete
-			} else if st == serialStateVerifiedBenign && !isCleanBase64OuterEnvelope(dec[:rel+1], nil) {
-				st = serialStateUnknown
-			}
-			accState = mergeSerializationState(accState, st)
-		}
-	}
-	b64Plan, fixedBits := possibleEncodedPrefixMask(umask)
-	if b64Plan == 0 {
-		return accSer, "", accState
-	}
-	ser2, chain2, st2 := peelCleanBase64DeserWithFixedState(dec, b64Plan&checkBase64Dynamic != 0, fixedBits)
-	if st2 == serialStateConfirmedThreat {
-		return accSer | ser2, chain2, serialStateConfirmedThreat
-	}
-	if !fullURL && st2 == serialStateVerifiedBenign {
-		st2 = serialStateIncomplete
-	}
-	return accSer | ser2, chain2, mergeSerializationState(accState, st2)
 }
 
 func decodePercentIntoMasked(s, dst []byte) (int, [4]uint64, bool) {
@@ -2136,10 +1667,6 @@ func has10Base64TokenChars(s []byte) bool {
 	return (b64CharFlags[s[0]] & b64CharFlags[s[1]] & b64CharFlags[s[2]] & b64CharFlags[s[3]] &
 		b64CharFlags[s[4]] & b64CharFlags[s[5]] & b64CharFlags[s[6]] & b64CharFlags[s[7]] &
 		b64CharFlags[s[8]] & b64CharFlags[s[9]] & 4) != 0
-}
-
-func findBase64DeserCandidateIdx(s []byte) int {
-	return findBase64DeserCandidateIdxWithFixed(s, 0, len(s)-12, true, allEncodedPrefixBits)
 }
 
 func findBase64DeserCandidateIdxWithFixed(s []byte, startOff, limit int, allowDynamic bool, prefixBits uint32) int {
@@ -2677,10 +2204,6 @@ func matchPHPSerializedObject(b []byte) bool {
 	return found && dangerous
 }
 
-func isLikelyJavaGadgetFQCN(s []byte) bool {
-	return isValidJavaFQCN(s)
-}
-
 // classifyPHPSerializedObject validates `O:+?<len>:"<ClassName>":` or `C:+?<len>:"<ClassName>":`
 // verifying exact byte length of <ClassName>, and separates benign value objects (stdClass, DateTime)
 // from POP/framework/magic-method/execution chains.
@@ -3041,15 +2564,6 @@ func extractJSONStringValueAfterColon(rest []byte) ([]byte, bool) {
 		return rest[1 : 1+endQ], true
 	}
 	return nil, false
-}
-
-func classifyXMLAndYAMLDeserialization(b []byte) (SerializedContentFlags, string, bool) {
-	return classifyXMLAndYAMLDeserializationMasked(b, [4]uint64{}, false)
-}
-
-func classifyXMLAndYAMLDeserializationMasked(b []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, bool) {
-	ser, chain, st := classifyXMLAndYAMLDeserializationMaskedState(b, mask, hasMask)
-	return ser, chain, st == serialStateConfirmedThreat
 }
 
 // stripXMLCommentsInto removes XML comments (`<!-- ... -->`) outside quoted tag attributes
@@ -3470,124 +2984,6 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 		return SerializedJavaXML, "", xmlState
 	}
 	return 0, "", serialStateNone
-}
-
-// Literal openers all contain a brace. At each brace inspect just
-// its two neighbors, including at the ends of a truncated view.
-func hasExpressionOpener(b []byte) bool {
-	for start := 0; start < len(b); {
-		j := bytes.IndexByte(b[start:], '{')
-		if j < 0 {
-			break
-		}
-		i := start + j
-		if i+1 < len(b) && (b[i+1] == '{' || b[i+1] == '%') ||
-			i > 0 && (b[i-1] == '$' || b[i-1] == '%' || b[i-1] == '#') {
-			return true
-		}
-		start = i + 1
-	}
-	return false
-}
-
-// Each percent-escaped opener has %7B as one of two adjacent
-// triplets. Search the 7 rather than revisiting every percent sign
-// for each opener. A partial triplet never qualifies.
-func hasEncodedExpressionOpener(b []byte) bool {
-	for start := 1; start+1 < len(b); {
-		j := bytes.IndexByte(b[start:len(b)-1], '7')
-		if j < 0 {
-			break
-		}
-		i := start + j
-		start = i + 1
-		if b[i-1] != '%' || b[i+1]|32 != 'b' {
-			continue
-		}
-		if i+4 < len(b) && b[i+2] == '%' && ((b[i+3] == '7' && b[i+4]|32 == 'b') || (b[i+3] == '2' && b[i+4] == '5')) {
-			return true
-		}
-		if i >= 4 && b[i-4] == '%' && b[i-3] == '2' && (b[i-2] == '3' || b[i-2] == '4' || b[i-2] == '5') {
-			return true
-		}
-	}
-	return false
-}
-
-// matchEscapedExpressionInjection folds octal (\137, \43), hex (\x5f, \u005f), and adjacent
-// quote-concatenated ('__glo'~'bals__', '__in'+'it__') literals inside template/EL delimiters.
-func matchEscapedExpressionInjection(b []byte) (string, bool) {
-	var urlBuf [2048]byte
-	hasDelim := hasExpressionOpener(b)
-	if !hasDelim && hasEncodedExpressionOpener(b) {
-		b = urlBuf[:decodePercentInto(b, urlBuf[:], true)]
-		hasDelim = hasExpressionOpener(b)
-	}
-	if !hasDelim {
-		return "", false
-	}
-	if bytes.IndexByte(b, '\\') < 0 && deserExactPlan.Scan(b)&(1<<deserConcatExpr) == 0 {
-		return "", false
-	}
-	return foldEscapedExpressionIntoStack(b)
-}
-
-var escapedExpressionTerms = compileTerms(vecplan.ExpressionTerms()...)
-
-func foldEscapedExpressionIntoStack(b []byte) (string, bool) {
-	var folded [2048]byte
-	n := 0
-	changed := false
-	for i := 0; i < len(b) && n < len(folded); i++ {
-		if b[i] == '\\' && i+1 < len(b) {
-			esc := i + 1
-			for esc < len(b) && esc-i < 4 && b[esc] == '\\' {
-				esc++
-			}
-			if esc < len(b) {
-				if b[esc] == '_' || b[esc] == '#' {
-					folded[n], n, i, changed = b[esc], n+1, esc, true
-					continue
-				}
-				if (b[esc] == 'x' || b[esc] == 'X') && esc+2 < len(b) {
-					if ch, ok := decodeHexPair(b[esc+1], b[esc+2]); ok {
-						folded[n], n, i, changed = ch, n+1, esc+2, true
-						continue
-					}
-				}
-				if (b[esc] == 'u' || b[esc] == 'U') && esc+4 < len(b) && b[esc+1] == '0' && b[esc+2] == '0' {
-					if ch, ok := decodeHexPair(b[esc+3], b[esc+4]); ok {
-						folded[n], n, i, changed = ch, n+1, esc+4, true
-						continue
-					}
-				}
-				if b[esc] >= '0' && b[esc] <= '7' {
-					octVal, consumed := int(b[esc]-'0'), 1
-					for consumed < 3 && esc+consumed < len(b) && b[esc+consumed] >= '0' && b[esc+consumed] <= '7' {
-						next := octVal*8 + int(b[esc+consumed]-'0')
-						if next > 127 {
-							break
-						}
-						octVal, consumed = next, consumed+1
-					}
-					if octVal >= 0x20 && octVal <= 0x7e {
-						folded[n], n, i, changed = byte(octVal), n+1, esc+consumed-1, true
-						continue
-					}
-				}
-			}
-		}
-		if nextI, ok := skipQuoteConcat(b, i, true); ok {
-			i, changed = nextI, true
-			continue
-		}
-		folded[n] = b[i]
-		n++
-	}
-	if !changed || !escapedExpressionTerms.ContainsAny(folded[:n]) {
-		return "", false
-	}
-	return "escaped_expression_gadget", true
 }
 
 const (

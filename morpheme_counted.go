@@ -2,16 +2,9 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/morpheme"
-	"github.com/yaklang/minirehs/ragel"
+
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
-
-// Admit a possible length-prefixed object on one transport track.
-// The statistical scan supplies this hint without fetching the input.
-func countedShape(t ragel.TrackTrimStats, mask [4]uint64) bool {
-	const punctuation = 1<<':' | 1<<';' | 1<<'"'
-	return (t.FirstByte == 'a' || t.FirstByte == 'O' || t.FirstByte == 'o') && t.LastByte == '}' && mask[0]&punctuation == punctuation
-}
 
 func countedMap(v morpheme.CountedValue) bool {
 	return v.Text == nil && (v.Tag == 'a' && v.TypeName == nil || v.Tag == 'O' && v.TypeName != nil && v.TypeName.Is("stdClass"))

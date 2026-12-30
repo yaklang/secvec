@@ -6,7 +6,6 @@ import (
 	"errors"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/vecplan"
 )
 
 // HTTPFeatureObservation is an ephemeral numeric training view. Field
@@ -58,122 +57,6 @@ func (a *httpFeatureAudit) contentMin() int {
 		return 1
 	}
 	return 0
-}
-
-func auditNormalized(row HTTPFeatureObservation, e *payloadRulesEngine, w *embedWorkspace, limit int, emit func(HTTPFeatureObservation) error) error {
-	st := &w.sc.Stats
-	if !st.HasDecoded || st.NormLen == 0 || st.BytesTotal > limit {
-		return nil
-	}
-	v := projectNormalized(e, w.sc)
-	row.Stage, row.Bytes, row.Vector = "normalized", st.NormLen, v[:]
-	row.Flags |= AuditDecoded
-	return emit(row)
-}
-
-func (a *httpFeatureAudit) beginField(w *HTTPRegionWorkspace, i, width int) HTTPFeatureObservation {
-	f := &w.views.fields[i]
-	if a.sizes == nil {
-		a.sizes = make([]int, len(w.frame.batch.slots))
-	}
-	a.sizes[i] = width
-	var flags uint32
-	if f.component != httpValueOnly {
-		flags |= AuditNonValue
-	}
-	if f.identifier {
-		flags |= AuditIdentifier
-	}
-	if f.broken || f.conflict {
-		flags |= AuditBroken
-	}
-	if f.truncated {
-		flags |= AuditTruncated
-	}
-	return HTTPFeatureObservation{
-		Stage: "field", Field: i, Bytes: width,
-		Location: uint8(locationIndex(w.frame.batch.slots[i].loc) + 1), Container: f.container, Flags: flags,
-	}
-}
-
-// Consume the same numbers as the sparse accumulator. An observer must
-// not promote a pruned field to a ranked vector or restart the scanner.
-func (a *httpFeatureAudit) sparseField(w *HTTPRegionWorkspace, i, width int, shape uint8, fit, lenLog, ent float32) {
-	if a.emit == nil || a.err != nil {
-		return
-	}
-	row := a.beginField(w, i, width)
-	row.Flags |= AuditFast | AuditSparse
-	var x [payloadContextDim]float32
-	if shape > 0 && shape <= 6 {
-		x[shape-1] = fit
-	}
-	x[DimPayloadLenLog], x[DimShannonEntropy] = lenLog, ent
-	row.Vector = x[:]
-	a.err = a.emit(row)
-}
-
-func (a *httpFeatureAudit) fieldOutput(w *HTTPRegionWorkspace, i int, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats, m *segmentSummary) {
-	if a.emit == nil || a.err != nil {
-		return
-	}
-	f := &w.views.fields[i]
-	width := out.Width()
-	if width == 0 {
-		width = f.valueWidth
-	}
-	row := a.beginField(w, i, width)
-	var x [payloadContextDim]float32
-	if m == nil || st == nil {
-		row.Flags |= AuditFast
-		copy(x[:88], v[:88])
-	} else {
-		if st.HasDecoded {
-			row.Flags |= AuditDecoded
-		}
-		if m.hardExploit {
-			row.Flags |= AuditHard
-		}
-		if m.outerJSON {
-			row.Flags |= AuditOuterJSON
-		}
-		x = contextInputs(v, st, m)
-	}
-	row.Vector = x[:]
-	a.err = a.emit(row)
-	if a.err == nil && m != nil && st != nil {
-		if a.positions && !f.truncated && !f.overflow && !f.broken && !f.conflict {
-			facts := out.Facts()
-			a.err = emitChainLayout(row, st, w.decodeLimit(), func(tr ragel.TrackKind) (ragel.ChainLayout, bool) {
-				return vecplan.ChainLayout().FromRegion(facts, tr)
-			}, a.emit)
-			if a.err != nil {
-				return
-			}
-		}
-
-		var rawFreq, decFreq [256]uint32
-		if out.Facts().ContentHistogram(ragel.TrackRaw, &rawFreq) {
-			var decPtr *[256]uint32
-			if st.HasDecoded && out.Facts().ContentHistogram(ragel.TrackDecoded, &decFreq) {
-				decPtr = &decFreq
-			}
-			var cPtr *ragel.ContentStats
-			if c, ok := out.Facts().ContentStats(); ok {
-				cPtr = &c
-			}
-			vec := projectContentWithFacts(w.engine, st, cPtr, &rawFreq, decPtr, out.Actions(), w.decodeLimit())
-			row.Stage, row.Vector = "content", vec[:]
-			a.err = a.emit(row)
-			if a.normalized && a.err == nil && !f.truncated && !f.overflow && !f.broken && !f.conflict &&
-				st.HasDecoded && st.NormLen > 0 && st.BytesTotal <= w.decodeLimit() {
-				nv := projectNormalizedWithFacts(w.engine, st, out.Actions())
-				row.Stage, row.Bytes, row.Vector = "normalized", st.NormLen, nv[:]
-				row.Flags |= AuditDecoded
-				a.err = a.emit(row)
-			}
-		}
-	}
 }
 
 // WalkHTTPFeatures runs the production screening and review stages once.
@@ -289,36 +172,49 @@ func WalkPayloadRelations(raw []byte, emit func(HTTPFeatureObservation) error) e
 	return walkPayloadFeatures(raw, emit, true, true)
 }
 
-func walkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error, normalized, positions bool) error {
+func walkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error, normalized, _ bool) error {
 	if emit == nil {
 		return errors.New("secvec: missing audit output")
 	}
-	s := newPayloadStream(raw)
-	s.contentMinBytes = 1
-	defer s.close()
-	for i := 0; s.next(); i++ {
-		x := contextInputs(&s.vector, &s.ws.sc.Stats, &s.sum)
-		if err := emit(HTTPFeatureObservation{Stage: "payload", Field: i, Bytes: len(s.bytes), Vector: x[:]}); err != nil {
+	var session FieldSession
+	var vec PVec2x
+	var st ragel.StreamStats
+	var obs ContentObservation
+	var gotVec, gotObs bool
+	if err := session.ResetPayloadFacts(0, func(r FieldResult) {
+		if v, ok := r.Vector(); ok {
+			vec, gotVec = v, true
+		}
+	}); err != nil {
+		return err
+	}
+	if err := session.ObserveActions(func(fa FieldActionFacts) {
+		st = fa.Actions.Statistics()
+		gotObs = obs.Capture(fa.Actions, summaryDecodeBytes)
+	}); err != nil {
+		return err
+	}
+	if _, err := session.Feed(raw, true); err != nil {
+		return err
+	}
+	if !gotVec || !gotObs {
+		return ErrProjectionUnavailable
+	}
+	var sum segmentSummary
+	x := contextInputs(&vec, &st, &sum)
+	if err := emit(HTTPFeatureObservation{Stage: "payload", Field: 0, Bytes: len(raw), Vector: x[:]}); err != nil {
+		return err
+	}
+	views := obs.Views()
+	if err := emit(HTTPFeatureObservation{Stage: "content", Field: 0, Bytes: len(raw), Vector: views.Raw.Vector[:]}); err != nil {
+		return err
+	}
+	if normalized && views.NormalizedBytes > 0 {
+		if err := emit(HTTPFeatureObservation{Stage: "normalized", Field: 0, Bytes: views.NormalizedBytes, Vector: views.Normalized[:]}); err != nil {
 			return err
-		}
-		if positions {
-			if err := emitChainLayout(HTTPFeatureObservation{Field: i, Bytes: len(s.bytes)}, &s.ws.sc.Stats, summaryDecodeBytes, func(tr ragel.TrackKind) (ragel.ChainLayout, bool) {
-				return vecplan.ChainLayout().FromScratch(s.ws.sc, s.bytes, tr)
-			}, emit); err != nil {
-				return err
-			}
-		}
-		v := projectContent(s.engine, s.ws.sc, summaryDecodeBytes)
-		if err := emit(HTTPFeatureObservation{Stage: "content", Field: i, Bytes: len(s.bytes), Vector: v[:]}); err != nil {
-			return err
-		}
-		if normalized {
-			if err := auditNormalized(HTTPFeatureObservation{Field: i}, s.engine, s.ws, summaryDecodeBytes, emit); err != nil {
-				return err
-			}
 		}
 	}
-	return s.err
+	return nil
 }
 
 // TrainingWindow returns the independent window coordinates substituted

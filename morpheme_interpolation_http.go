@@ -2,47 +2,6 @@
 
 package secvec
 
-import (
-	"github.com/yaklang/minirehs/morpheme"
-	"github.com/yaklang/minirehs/ragel"
-)
-
-// A pair of statement delimiters can account for a literal percent
-// sign. Only the typed declaration can own the marks. Do not admit
-// the field into any general recovery or change the decoding mode.
-func (w *HTTPRegionWorkspace) observeLiteralInterpolation(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, out ragel.RegionOutput, x *morpheme.Workspace) bool {
-	c := &w.context
-	width := out.Width()
-	if c.evidence.Kind != 0 || w.budget.fold.original != nil || m.markdown || m.plainText ||
-		!declaredRecord(f, m, st) || !wholeScalarFieldMeta(width, f, m, st) || !interpolationShape(st) {
-		return false
-	}
-	if m.container == httpJSON {
-		if st.URLEncBytes != 0 || st.Freq['%'] != 2 {
-			return false
-		}
-	} else if f.loc != LocQuery && m.container != httpForm || m.invalidEscapes != 0 || !m.residual {
-		return false
-	}
-	const assignment = 1<<'%' | 1<<'='
-	if !(st.RawTrim.FirstByte == '{' && st.RawByteMask[0]&assignment == assignment ||
-		st.HasDecoded && st.NormTrim.FirstByte == '{' && st.NormByteMask[0]&assignment == assignment) {
-		return false
-	}
-	if x == nil {
-		x = w.embed.islands.captureIslands(ragel.ProductsOf(out), fieldMode(f.loc, m.container), morpheme.FieldSelection{})
-	}
-	if x.Status.HasOverflow() {
-		c.islandOverflow = true
-		return true
-	}
-	if d := w.families.interpolationDecision(x); d.recover && d.percentLiteral && int(d.end) == width {
-		w.families.accept(index, f.loc, d)
-		w.keepRelation(index, f.loc, d)
-	}
-	return true
-}
-
 // A complete declarative template normally explains a positive request.
 // Reconcile only a sole cue whose exact field also proves a dynamic
 // def-use edge. Keep independent policy, reviews and all other fields.
@@ -71,22 +30,4 @@ func (w *HTTPRegionWorkspace) confirmTemplateBinding(r *HTTPFilterResult) {
 		r.Alert, r.Resolution, r.Attribution = true, 0, at
 		return
 	}
-}
-
-// Only a parameter explicitly carrying expressions or template source
-// can supply the missing outer interpreter. A field name alone has no
-// authority, and a free application never enters payload recovery.
-func applicationInput(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
-	switch f.name {
-	case "expr", "expression", "formula", "template", "tpl":
-	default:
-		return false
-	}
-	if f.loc != LocQuery && m.container != httpForm && m.container != httpJSON ||
-		m.plainText || m.markdown || m.copies != 0 || !declaredRecord(f, m, st) ||
-		st.BytesTotal > maxProofBytes || st.HasFences {
-		return false
-	}
-	const call = 1<<'.' | 1<<'(' | 1<<')'
-	return st.RawByteMask[0]&call == call || st.HasDecoded && st.NormByteMask[0]&call == call
 }

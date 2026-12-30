@@ -248,15 +248,3 @@ func (s *httpValueScratch) commit(slot, index int, v *PVec2x, loc ParamLocation,
 		}
 	}
 }
-func (vp *valueProjection) retain(s *httpValueScratch, slot, index int, v *PVec2x, st *ragel.StreamStats, loc ParamLocation, meta *httpFieldMeta, width int, mixed bool) {
-	if mixed || st == nil {
-		s.commit(slot, index, v, loc, meta, width, mixed, nil)
-		return
-	}
-	var facts valueMeasures
-	facts.raw(st)
-	if st.BytesTotal > 0 && st.HasDecoded && st.NormLen > 0 && !meta.truncated {
-		facts.normalized(st, vp.acts)
-	}
-	s.commit(slot, index, v, loc, meta, width, mixed, &facts)
-}

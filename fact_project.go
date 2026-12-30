@@ -38,15 +38,16 @@ func (p ProjectionProgress) Incomplete() bool {
 }
 
 type fieldProjection struct {
-	fold     *payloadFold
-	keep     *payloadCapture
-	profile  SensitivityProfile
-	observe  func(FieldResult)
-	actions  func(FieldActionFacts)
-	argument argumentEvidence
-	cookies  cookieEvidence
-	dst      ProjectionSink
-	coverage ProjectionProgress
+	fold          *payloadFold
+	keep          *payloadCapture
+	profile       SensitivityProfile
+	observe       func(FieldResult)
+	actions       func(FieldActionFacts)
+	orderedSignal *lexicalSignal
+	argument      argumentEvidence
+	cookies       cookieEvidence
+	dst           ProjectionSink
+	coverage      ProjectionProgress
 }
 
 func (p *fieldProjection) ObserveWholeActions() bool { return p.actions != nil }
@@ -71,6 +72,14 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	var sample ragel.GramSample
 	var wideStatus ragel.GrammarStatus
 	var haveSample bool
+	if p.orderedSignal != nil {
+		n, status, present := o.OrderedKeys(p.orderedSignal.keys.Index[:])
+		if present && status == 0 {
+			p.orderedSignal.keys.Count = n
+		} else {
+			p.orderedSignal.keys.Count = 0
+		}
+	}
 	if p.observe != nil {
 		sample, wideStatus, haveSample = o.IndexedGrams()
 	}
@@ -169,7 +178,15 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, from 
 	if f.Status != 0 {
 		// Diagnostics retain the raw measurements of an incomplete spelling.
 		// Never expose this row as a prediction.
-		if p.observe != nil {
+		if p.orderedSignal != nil {
+		n, status, present := o.OrderedKeys(p.orderedSignal.keys.Index[:])
+		if present && status == 0 {
+			p.orderedSignal.keys.Count = n
+		} else {
+			p.orderedSignal.keys.Count = 0
+		}
+	}
+	if p.observe != nil {
 			projector.Into(f, ragel.RawView, row)
 		}
 		return FieldIncomplete, 0

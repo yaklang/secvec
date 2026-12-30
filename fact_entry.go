@@ -57,11 +57,11 @@ var payloadPlans = sync.OnceValues(func() (*payloadColumnsPlan, error) {
 	return q, nil
 })
 
-// One exclusive cursor per caller. No input slice survives a submission.
+// One exclusive FieldSession per caller. No input slice survives a submission.
 type payloadColumn struct {
 	fold       payloadFold
 	report     documentProjection
-	cursor     ragel.FlowCursor
+	session    FieldSession
 	actions    *payloadActions
 	profile    SensitivityProfile
 	committed  bool
@@ -150,19 +150,11 @@ func (r *payloadColumn) project(data []byte, profile SensitivityProfile, wide bo
 		plan = p.wide
 	}
 	r.actions, r.profile = p.actions, profile
-	if err = r.cursor.Reset(plan, plans.FlowPayload, 0, r); err != nil {
-		return PVec2x{}, err
-	}
-	if r.ordered || len(data) > vecplan.DocumentViewLimit {
-		if err = r.cursor.ExpectSingleField(len(data)); err != nil {
-			return PVec2x{}, err
-		}
-	}
-	n, err := r.cursor.Feed(data, true)
+	n, done, err := r.session.session.runFlow(plan, plans.FlowPayload, 0, r, data, r.ordered || len(data) > vecplan.DocumentViewLimit)
 	if err != nil {
 		return PVec2x{}, err
 	}
-	if n != len(data) || !r.cursor.Done() || !r.committed || !r.projection.Complete() || wide && !r.wide.Available {
+	if n != len(data) || !done || !r.committed || !r.projection.Complete() || wide && !r.wide.Available {
 		return PVec2x{}, ErrProjectionUnavailable
 	}
 	return PVec2x(r.projection.Vector), nil

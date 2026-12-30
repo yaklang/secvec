@@ -274,16 +274,6 @@ func recordConflict(w *morpheme.Workspace) islandDecision {
 	return writes.conflict
 }
 
-func labelRecordVote(w *morpheme.Workspace) bool {
-	v := w.ProjectContentVector()
-	x := islandFeatures(w, &v)
-	if x[attributeDims] == 0 {
-		return false
-	}
-	label, p := (*familyTrace)(nil).inferIsland(&x, &relationIslandWeights)
-	return label == "benign" && p > .5
-}
-
 // A path and a numeric address are meaningful in their own scope. A
 // level or port from a sibling object cannot qualify another value.
 type recordSettings struct {
@@ -415,14 +405,6 @@ func ProjectRecord(w *morpheme.Workspace) (r RecordProjection) {
 	}
 	r.vote = recordFeatureVote(&x, r.slot)
 	return r
-}
-
-// Share the original admission conditions without reprojecting a field
-// for each coordinate inspected by a diagnostic caller.
-func settingsVote(w *morpheme.Workspace, slot int) bool {
-	mv := w.ProjectContentVector()
-	x := settingsFeatures(w, &mv)
-	return recordFeatureVote(&x, slot)
 }
 
 func recordFeatureVote(x *[islandDims]float32, slot int) bool {

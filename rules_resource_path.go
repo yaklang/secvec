@@ -361,13 +361,6 @@ func sensitiveRuntimePathProofClean(b []byte) scalarProof {
 	return scalarProof{}
 }
 
-func windowsResourcePathProof(b []byte, payloadModeOnly bool) scalarProof {
-	if len(b) < 7 || !isCleanResourceToken(b) {
-		return scalarProof{}
-	}
-	return windowsResourcePathProofClean(b, payloadModeOnly)
-}
-
 func windowsResourcePathProofClean(b []byte, payloadModeOnly bool) scalarProof {
 	// Win32 extended-length / device namespace prefix \\?\ or \\.\
 	if operandStarts(b, `\\?\`) || operandStarts(b, `\\.\`) {

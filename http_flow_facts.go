@@ -8,19 +8,6 @@ import (
 
 type httpKeySignals vecplan.AssignmentSignals
 
-// Candidates over the primary budget own their evidence until promoted.
-// Never copy a discarded candidate's measurements to the exchange.
-func (b *httpParamBatch) commitHints(out vecplan.AssignmentSignals, deferred bool) {
-	if b.regions != nil || out == 0 {
-		return
-	}
-	if deferred {
-		b.overflow[len(b.overflow)-1].hints = httpKeySignals(out)
-	} else {
-		b.signals |= httpKeySignals(out)
-	}
-}
-
 func (s httpKeySignals) project(hb *[40]float32) {
 	if vecplan.AssignmentSignals(s)&vecplan.RequestCredential != 0 {
 		hb[Dim2xHTTPIsAuthLogin-88] = max(hb[Dim2xHTTPIsAuthLogin-88], .92)

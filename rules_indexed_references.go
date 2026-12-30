@@ -86,7 +86,7 @@ type indexedRefState struct {
 	label    [49]byte
 }
 
-func (s *indexedRefState) Reset() { *s = indexedRefState{} }
+func (s *indexedRefState) Reset()                 { *s = indexedRefState{} }
 func (s *indexedRefState) OnEOF(*ragel.ActionCtx) {}
 func (s *indexedRefState) Step(_ *ragel.ActionCtx, b byte) bool {
 	if s.closed {
@@ -105,32 +105,3 @@ func (s *indexedRefState) Step(_ *ragel.ActionCtx, b byte) bool {
 }
 
 const maxLinkedItems = 64
-
-// The number of complete, disjoint hits must match the number of
-// independently placed discriminators. An extra class token, partial
-// chain or other evidence anywhere in the region invalidates the proof.
-func indexedReferences(sc *ragel.Scratch, e *payloadRulesEngine) bool {
-	const tr = ragel.TrackRaw
-	f, id := &e.flags, e.ids.deserJavaJSON
-	one, many := sc.TrackHasFlag(tr, f.indexedRef), sc.TrackHasFlag(tr, f.indexedList)
-	if !one && !many {
-		return false
-	}
-	st := &sc.Stats
-	if st.HasDecoded || st.B64Len != 0 || st.Ctrls != 0 || st.NullBytes != 0 || st.HighBytes != 0 ||
-		st.HasFences || st.RawBracketImb != 0 || st.LexUnclosedQuote || st.CommentHits != 0 ||
-		sc.TrackActiveChainMask(tr) != uint64(1)<<id || sc.HasFlag(f.hardFastjsonPkg) || sc.HasFlag(f.hardJavaSorted) ||
-		sc.HasFlag(f.javaSerMagic) || sc.HasFlag(f.oastCanaryHost) || sc.HasFlag(f.highRiskSSRF) || sc.HasFlag(f.internalSSRFHost) ||
-		sc.HasFlag(f.highRiskFile) || sc.HasFlag(f.commandAction) || sc.HasFlag(f.tmplDelims) || sc.HasFlag(f.hardXSS) {
-		return false
-	}
-	n := sc.TrackSlot(tr, e.slots.linkedOrdinal)
-	if n < 1 || n > maxLinkedItems || (n == 1) != one ||
-		int32(sc.TrackChainHits(tr, id)) != n || int32(sc.TrackUnfencedHits(tr, id)) != n {
-		return false
-	}
-	pos, ok := sc.TrackChainPositions(tr)
-	const lenTypeToken = int32(len(`"@type"`))
-	return ok && !pos.Incomplete && pos.Count == uint32(n) && pos.Disjoint == pos.Count &&
-		pos.FirstTo-pos.FirstFrom == lenTypeToken && pos.LastTo-pos.LastFrom == lenTypeToken
-}

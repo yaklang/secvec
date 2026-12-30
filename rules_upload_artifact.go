@@ -678,10 +678,6 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	return literalEvidence{}.uploadConfig(raw, m)
 }
 
-func uploadConfigTokens(raw []byte, m *[4]uint64, records scalarFacts) scalarProof {
-	return literalEvidence{}.uploadConfigWithTokens(raw, m, records)
-}
-
 func (facts literalEvidence) uploadConfig(raw []byte, m *[4]uint64) scalarProof {
 	return facts.uploadConfigWithTokens(raw, m, unknownScalarFacts)
 }
@@ -1090,10 +1086,6 @@ var archiveTerms = compileTermGroups([][]string{
 	archiveMarker: {"mz", "../", "%pdf-", "\x89png"},
 })
 
-func archiveStructuralProof(raw []byte) scalarProof {
-	return literalEvidence{}.archiveStructure(raw, nil)
-}
-
 func (facts literalEvidence) archiveStructure(raw []byte, mask *[4]uint64) scalarProof {
 	// Binary 512-byte POSIX ustar header with typeflag '1' (hardlink) or '2' (symlink)
 	if len(raw) >= 263 && raw[257] == 'u' && raw[258] == 's' && raw[259] == 't' && raw[260] == 'a' && raw[261] == 'r' {
@@ -1185,15 +1177,6 @@ func binaryZIPStructuralProof(raw []byte) scalarProof {
 		}
 	}
 	return scalarProof{}
-}
-
-// uploadPartExcerptProof inspects embedded Content-Disposition / filename=... / multipart framing upload excerpts.
-func uploadPartExcerptProof(raw []byte) scalarProof {
-	return uploadPartExcerptProofMasked(raw, nil)
-}
-
-func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
-	return literalEvidence{}.uploadExcerpt(raw, m)
 }
 
 func (f literalEvidence) uploadExcerpt(raw []byte, m *[4]uint64) scalarProof {

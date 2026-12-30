@@ -82,27 +82,27 @@ func compileSecVecMarkupRegionPlan() *ragel.MarkupRegionPlan {
 	focusTags := []string{"input", "textarea", "button", "select"}
 
 	compWords, err := ragel.CompileASCIIClassifier([]string{
-		"template",                 // mcViewTag
-		"v",                        // mcViewDirL
-		"html",                     // mcViewDirR
+		"template",                   // mcViewTag
+		"v",                          // mcViewDirL
+		"html",                       // mcViewDirR
 		"code|pre|template|textarea", // mcViewBlocked
-		"script",                   // mcScriptTag
-		"export",                   // mcExport
-		"default",                  // mcDefault
-		"const",                    // mcConst
-		"await",                    // mcAwait
-		"Promise",                  // mcPromise
-		"all",                      // mcAll
-		"this",                     // mcThis
-		"return",                   // mcReturn
-		"function",                 // mcFunction
-		"useState",                 // mcUseState
-		"fetch",                    // mcFetch
-		"then",                     // mcThen
-		"json",                     // mcJSON
-		"map",                      // mcMap
-		"dangerouslySetInnerHTML",  // mcRawSinkAttr
-		"__html",                   // mcRawSinkProp
+		"script",                     // mcScriptTag
+		"export",                     // mcExport
+		"default",                    // mcDefault
+		"const",                      // mcConst
+		"await",                      // mcAwait
+		"Promise",                    // mcPromise
+		"all",                        // mcAll
+		"this",                       // mcThis
+		"return",                     // mcReturn
+		"function",                   // mcFunction
+		"useState",                   // mcUseState
+		"fetch",                      // mcFetch
+		"then",                       // mcThen
+		"json",                       // mcJSON
+		"map",                        // mcMap
+		"dangerouslySetInnerHTML",    // mcRawSinkAttr
+		"__html",                     // mcRawSinkProp
 	}, 1024)
 	if err != nil {
 		panic("secvec: compile markup component words: " + err.Error())
@@ -110,45 +110,45 @@ func compileSecVecMarkupRegionPlan() *ragel.MarkupRegionPlan {
 
 	flowWords, err := ragel.CompileASCIIClassifier([]string{
 		"(?i:sanitize|encodeURI|encodeURIComponent|escape|createHTML)", // mfSanitizer
-		"(?i:window)",                                                  // mfWindow
-		"(?i:document)",                                                // mfDocument
-		"(?i:location)",                                                // mfLocation
-		"(?i:window|self|globalThis)",                                  // mfGlobalRecv
-		"(?i:onmessage)",                                               // mfMsgAttr
-		"(?i:addEventListener)",                                        // mfAddListener
-		"(?i:message)",                                                 // mfMsgEvent
-		"(?i:data)",                                                    // mfData
-		"(?i:function)",                                                // mfFunction
-		"(?i:const)",                                                   // mfConst
-		"(?i:new)",                                                     // mfNew
-		"(?i:hash|search|href)",                                        // mfLocProp
-		"(?i:cookie|referrer|URL)",                                     // mfDocProp
-		"(?i:name)",                                                    // mfName
-		"(?i:body)",                                                    // mfBody
-		"(?i:innerText)",                                               // mfInnerText
-		"(?i:localStorage|sessionStorage)",                             // mfStorage
-		"(?i:getItem)",                                                 // mfGetItem
-		"(?i:searchParams)",                                            // mfSearchParams
-		"(?i:URLSearchParams)",                                         // mfURLSearch
-		"(?i:get)",                                                     // mfGet
-		"(?i:search)",                                                  // mfSearch
-		"(?i:URL)",                                                     // mfURL
-		"(?i:innerHTML|outerHTML|srcdoc)",                              // mfSinkProp
-		"(?i:href)",                                                    // mfHref
-		"(?i:assign|replace)",                                          // mfNavMethod
-		"(?i:write|writeln)",                                           // mfDomWrite
-		"(?i:eval|settimeout|setinterval)",                             // mfEvalFn
-		"(?i:postMessage)",                                             // mfPostMsg
-		`(?i:\$|jQuery)`,                                               // mfSelector
-		"(?i:appendTo|prependTo|insertBefore|insertAfter)",             // mfInsertMethod
-		"(?i:html)",                                                    // mfHTMLMethod
-		"(?i:insertAdjacentHTML)",                                      // mfAdjHTML
-		"(?i:fetch)",                                                   // mfFetch
-		"(?i:alert|confirm|prompt|eval|msgbox|execute)",                // mfActionCall
-		`(?i:\$eval)`,                                                  // mfEvalInterp
-		"(?i:constructor)",                                             // mfDynCtor
+		"(?i:window)",                      // mfWindow
+		"(?i:document)",                    // mfDocument
+		"(?i:location)",                    // mfLocation
+		"(?i:window|self|globalThis)",      // mfGlobalRecv
+		"(?i:onmessage)",                   // mfMsgAttr
+		"(?i:addEventListener)",            // mfAddListener
+		"(?i:message)",                     // mfMsgEvent
+		"(?i:data)",                        // mfData
+		"(?i:function)",                    // mfFunction
+		"(?i:const)",                       // mfConst
+		"(?i:new)",                         // mfNew
+		"(?i:hash|search|href)",            // mfLocProp
+		"(?i:cookie|referrer|URL)",         // mfDocProp
+		"(?i:name)",                        // mfName
+		"(?i:body)",                        // mfBody
+		"(?i:innerText)",                   // mfInnerText
+		"(?i:localStorage|sessionStorage)", // mfStorage
+		"(?i:getItem)",                     // mfGetItem
+		"(?i:searchParams)",                // mfSearchParams
+		"(?i:URLSearchParams)",             // mfURLSearch
+		"(?i:get)",                         // mfGet
+		"(?i:search)",                      // mfSearch
+		"(?i:URL)",                         // mfURL
+		"(?i:innerHTML|outerHTML|srcdoc)",  // mfSinkProp
+		"(?i:href)",                        // mfHref
+		"(?i:assign|replace)",              // mfNavMethod
+		"(?i:write|writeln)",               // mfDomWrite
+		"(?i:eval|settimeout|setinterval)", // mfEvalFn
+		"(?i:postMessage)",                 // mfPostMsg
+		`(?i:\$|jQuery)`,                   // mfSelector
+		"(?i:appendTo|prependTo|insertBefore|insertAfter)", // mfInsertMethod
+		"(?i:html)",               // mfHTMLMethod
+		"(?i:insertAdjacentHTML)", // mfAdjHTML
+		"(?i:fetch)",              // mfFetch
+		"(?i:alert|confirm|prompt|eval|msgbox|execute)", // mfActionCall
+		`(?i:\$eval)`,      // mfEvalInterp
+		"(?i:constructor)", // mfDynCtor
 		"(?i:(user|untrusted|unsanitized|unescaped)_?(input|html|markup|content))", // mfInputName
-		"(?i:url|href|src)",                                            // mfMsgURLKey
+		"(?i:url|href|src)", // mfMsgURLKey
 	}, 1024)
 	if err != nil {
 		panic("secvec: compile markup flow words: " + err.Error())
@@ -762,10 +762,6 @@ func evalSecVecScriptMessage(sc *ragel.ClassifiedScript, start, end int) bool {
 	return false
 }
 
-func browserRegionPrefix(b []byte) bool {
-	return len(b) > 0 && (b[0] == '<' || operandStarts(b, "import") || operandStarts(b, "export") || operandStarts(b, "function") || operandStarts(b, "const"))
-}
-
 func (t *browserTag) inlineScript() bool {
 	return eqFoldASCII(t.name, "script") && !t.selfClosing && t.dest == nil &&
 		(t.kind == nil || eqFoldASCII(t.kind, "module") || eqFoldASCII(t.kind, "text/javascript") || eqFoldASCII(t.kind, "application/javascript"))
@@ -776,10 +772,6 @@ func (t *browserTag) actionableEvent() bool {
 		(browserActionCall(t.event) || scriptBodyAction(t.event))
 }
 
-func activeMarkupRegion(raw []byte) (int, int) {
-	return secVecMarkupRegionPlan.EvalBytes(raw)
-}
-
 func scriptBodyAction(b []byte) bool {
 	return secVecMarkupRegionPlan.EvalScriptActionBytes(b)
 }
@@ -788,21 +780,4 @@ func (d *docContextTrackState) markupRegion(c *ragel.ActionCtx) {
 	if a, z := secVecMarkupRegionPlan.EvalTrack(c); z > 0 {
 		c.SetReg(d.spec.regs.activeMarkup, int32(a<<16|z))
 	}
-}
-
-func (s *payloadStream) locateMarkupRegion(r *PayloadDetection) {
-	if r.Alert || r.Prediction.AllowlistVetoed || s.ws.mathFoldCount != 0 || s.sum.benignSerialized || len(s.raw) != len(s.bytes) {
-		return
-	}
-	v := int(s.ws.sc.TrackReg(ragel.TrackRaw, s.engine.regs.activeMarkup))
-	a, z := v>>16, v&0xffff
-	if a >= 0 && a < z && z <= len(s.raw) {
-		r.markupRegionMatch(a, z)
-	}
-}
-
-func (r *PayloadDetection) markupRegionMatch(a, z int) {
-	r.Alert, r.Review, r.Family = true, false, ClassXSS
-	r.Source, r.Risk = PayloadFromBehavior, 1
-	r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteStart: a, ByteEnd: z, DominantChain: "active_markup_region"}
 }

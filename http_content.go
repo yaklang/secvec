@@ -4,8 +4,6 @@ package secvec
 
 import (
 	"errors"
-
-	"github.com/yaklang/minirehs/ragel"
 )
 
 type httpContentSlots struct {
@@ -66,55 +64,4 @@ func (w *HTTPRegionWorkspace) regionContent(position int) (*ContentViews, bool) 
 		return nil, false
 	}
 	return &slots[ranks[position].Slot], true
-}
-
-func (w *HTTPRegionWorkspace) retainContentOutput(slot, index int, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats) {
-	slots := &w.content.values
-	meta := &w.views.fields[index]
-	if meta.identifier {
-		slots = &w.content.names
-	}
-	if slot == len(*slots) {
-		*slots = append(*slots, ContentViews{})
-	}
-	p := &(*slots)[slot]
-	*p = ContentViews{}
-	if st != nil && w.refocus {
-		*p = w.content.beforeRefocus
-		p.Raw.Mixed = meta.component == httpPair
-	} else {
-		w.describeFieldOutput(&p.Raw, index, out, v, st)
-		if st != nil {
-			p.captureNormalizedWithFacts(w.engine, out.Actions(), st, w.decodeLimit())
-		}
-	}
-	if meta.truncated || meta.overflow || meta.broken || meta.conflict {
-		*p = ContentViews{Raw: p.Raw, Incomplete: true}
-	}
-}
-
-func (w *HTTPRegionWorkspace) describeFieldOutput(p *ContentProfile, index int, out ragel.RegionOutput, v *PVec2x, st *ragel.StreamStats) {
-	if st != nil && w.refocus {
-		*p = w.content.beforeRefocus.Raw
-	} else if st != nil {
-		*p = describeContentOutput(w.engine, out, st, w.decodeLimit(), w.content.mode)
-	} else {
-		n := w.views.fields[index].valueWidth
-		if n == 0 {
-			n = out.Width()
-		}
-		*p = ContentProfile{Mode: w.content.mode, Scalar: true, Bytes: n}
-		switch {
-		case n == 0:
-		case v[DimNumericPurity] == 1:
-			p.Shape = ShapeNumber
-		case n <= 23:
-			p.Shape = ShapeIdentifier
-		case n == 36:
-			p.Shape = ShapeUUID
-		default:
-			p.Shape = ShapeHex
-		}
-	}
-	p.Mixed = w.views.fields[index].component == httpPair
 }

@@ -14,32 +14,6 @@ type httpRequestEvidence struct {
 	agent                                              struct{ present, scannerTool, aiOrCLIAgent, sdkClient, mozilla5, browserEngine bool }
 }
 
-func (r *httpRequestEvidence) capturePath(sc *httpProtocolFlags, h *httpRules) {
-	if sc == nil {
-		return
-	}
-	r.path.staticExt = sc.HasFlag(h.pathFlags.staticExt)
-	r.path.authLogin = sc.HasFlag(h.pathFlags.authLogin)
-	r.path.bulkExport = sc.HasFlag(h.pathFlags.bulkExport)
-	r.path.upload = sc.HasFlag(h.pathFlags.upload)
-	r.path.webhookRPC = sc.HasFlag(h.pathFlags.webhookRPC)
-	r.path.admin = sc.HasFlag(h.pathFlags.admin)
-	r.path.debugProbe = sc.HasFlag(h.pathFlags.debugProbe)
-	r.path.debugMetrics = sc.HasFlag(h.pathFlags.debugMetrics)
-}
-
-func (r *httpRequestEvidence) captureAgent(sc *httpProtocolFlags, h *httpRules) {
-	if sc == nil {
-		return
-	}
-	r.agent.present = true
-	r.agent.scannerTool = sc.HasFlag(h.uaFlags.scannerTool)
-	r.agent.aiOrCLIAgent = sc.HasFlag(h.uaFlags.aiOrCLIAgent)
-	r.agent.sdkClient = sc.HasFlag(h.uaFlags.sdkClient)
-	r.agent.mozilla5 = sc.HasFlag(h.uaFlags.mozilla5)
-	r.agent.browserEngine = sc.HasFlag(h.uaFlags.browserEngine)
-}
-
 func methodRisk(m plans.MethodClass) float32 {
 	switch m {
 	case plans.MethodRead:

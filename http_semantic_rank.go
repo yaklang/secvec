@@ -309,13 +309,6 @@ func semanticFieldSyntax(w *HTTPRegionWorkspace, index int, scanned bool) (seman
 	return semanticSyntax{value: v, present: true}, declared
 }
 
-func (s *httpSemanticState) captureName(w *HTTPRegionWorkspace, slot, index int, scanned bool) {
-	for len(s.names) <= slot {
-		s.names = append(s.names, semanticSyntax{})
-	}
-	s.names[slot], _ = semanticFieldSyntax(w, index, scanned)
-}
-
 func (s *httpSemanticState) syntax(w *HTTPRegionWorkspace, rank int) semanticSyntax {
 	ranks := w.top.Finish()
 	if w.out[rank].Identifier {

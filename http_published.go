@@ -111,31 +111,3 @@ func readName(s string) bool {
 	}
 	return true
 }
-
-// The anchored prefix consumes the operation. The entire remaining token
-// must be a configured name of at most 63 bytes. Normalization folds case.
-func (w *HTTPRegionWorkspace) publishedReadOutput(f httpParamRef, m *httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts, v *PVec2x) bool {
-	const cues = timeHints | 1<<(DimPrimSQLDML-24)
-	c, e := &w.context, w.engine
-	if f.loc != LocQuery || m.component != httpValueOnly || m.filename || m.formPlus || m.layers > 1 ||
-		len(f.name)+1+len(f.value) != w.budget.publishedBytes || out.Width() != len(f.value) || len(f.value) != st.BytesTotal ||
-		len(f.name) > 63 || len(c.readPath) > 512 || len(f.value) > 3*(len(readTablePrefix)+63) ||
-		!simpleHTTPText(st) || !singleFamily(v[:], cues) || acts.AnyFlag(e.flags.hardSQLCore) || acts.AnyFlag(e.flags.hardSQLConfirm) {
-		return false
-	}
-	const tr = ragel.TrackDecoded
-	if !st.HasDecoded || !acts.Flag(tr, e.flags.readTablePrefix) || acts.Chain(tr, e.ids.sqlSelectFrom).Hits != 0 ||
-		st.NormLen <= len(readTablePrefix) || st.NormLen > len(readTablePrefix)+63 {
-		return false
-	}
-	coords := out.Facts().Coordinates()
-	lo, hi := coords.Original(len(readTablePrefix), st.NormLen)
-	if hi != len(f.value) || lo < len(readTablePrefix) || hi-lo != st.NormLen-len(readTablePrefix) {
-		return false
-	}
-	_, ok := c.profile.published[HTTPPublishedRead{c.readPath, f.name, f.value[lo:hi]}]
-	if ok {
-		c.readHit = true
-	}
-	return ok
-}

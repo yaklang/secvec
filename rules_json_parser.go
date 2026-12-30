@@ -11,22 +11,6 @@ import (
 // key/privilege collisions, and bracket-mismatch differentials.
 // Must remain free of bytes imports and imperative strings rescans.
 
-func jsonLargeStructuralProof(b []byte) scalarProof {
-	return jsonLargeStructuralProofMasked(b, nil)
-}
-
-func jsonLargeStructuralProofMasked(b []byte, m *[4]uint64) scalarProof {
-	return jsonLargeStructuralProofCore(b, m, true)
-}
-
-func jsonLargeStructuralProofCore(b []byte, m *[4]uint64, schemaPossible bool) scalarProof {
-	b = trimScalar(b)
-	if len(b) < 32 || len(b) > 16384 || b[0] != '{' && b[0] != '[' {
-		return scalarProof{}
-	}
-	return (*quoteIndex)(nil).scan(b, true, true, schemaPossible, m)
-}
-
 func jsonMayHaveCtrl(m *[4]uint64) bool {
 	const badCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
 	return m[0]&badCtrl0 != 0 || (maskHas(m, '\\') && maskLetter(m, 'u'))

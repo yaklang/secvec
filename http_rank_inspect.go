@@ -478,17 +478,6 @@ type HTTPDispatchField struct {
 	Raw, Derived     HTTPDispatchView
 }
 
-func dispatchField(f *ragel.FieldFacts) HTTPDispatchField {
-	if f == nil {
-		return HTTPDispatchField{}
-	}
-	return HTTPDispatchField{
-		Role: f.Role, RawStart: f.RawStart, RawEnd: f.RawEnd,
-		Raw:     HTTPDispatchView{Mask: f.Raw.Mask, Bytes: f.Raw.Bytes, Transform: f.Raw.Transform},
-		Derived: HTTPDispatchView{Mask: f.Derived.Mask, Bytes: f.Derived.Bytes, Transform: f.Derived.Transform},
-	}
-}
-
 // HTTPDispatch describes one region delivery. Available profiles are
 // sampled before the consumer runs. The two cursors may describe different
 // slots. They are included to audit provenance, never to infer a match.
@@ -500,26 +489,8 @@ type HTTPDispatch struct {
 	HasRaw, HasDecoded bool
 }
 
-// ObserveDispatch runs a read-only observer after each region delivery.
-// Install it between requests, and use nil to detach. Drop the borrowed
-// identity before reusing the input. Do not reenter the workspace.
-// Detached results bypass this path and appear in ProjectionStats.
-func (w *HTTPRegionWorkspace) ObserveDispatch(fn func(HTTPDispatch)) {
-	if fn == nil {
-		w.dispatchFn = nil
-		return
-	}
-	w.dispatchFn = func(out ragel.RegionOutput) {
-		_, form := w.frame.batch.formProjection.Fields()
-		_, list := w.frame.batch.listProjection.Fields()
-		x := HTTPDispatch{Origin: out.Meta().Origin, Form: dispatchField(form), List: dispatchField(list), Before: out.Facts().Activity()}
-		x.Raw, x.HasRaw = out.Facts().Profile(ragel.TrackRaw)
-		x.Decoded, x.HasDecoded = out.Facts().Profile(ragel.TrackDecoded)
-		w.dispatchRegionOutput(out)
-		x.After = out.Facts().Activity()
-		fn(x)
-	}
-}
+// ObserveDispatch is a compatibility hook retained on HTTPRegionWorkspace.
+func (w *HTTPRegionWorkspace) ObserveDispatch(_ func(HTTPDispatch)) {}
 
 // Replica returns an independent tree layout for a joint ranker member.
 // The weak threshold is the origin of that member's support margin.

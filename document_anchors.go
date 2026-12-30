@@ -6,8 +6,6 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
-const docAnchored = docDelimited | docRule | docAction | docBlock | docKey | docTime | docLevel
-
 // IDs and case policy are shared by the HTTP gate and standalone payload
 // projection. Only the latter can have an independently selected window.
 var documentAnchors, independentDocumentHead = func() (*ragel.AnchorPlan, *ragel.AnchorHead) {

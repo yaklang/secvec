@@ -2,39 +2,6 @@ package secvec
 
 import "github.com/yaklang/secvec/internal/fieldplan"
 
-// Attribute comparisons are not SQL predicates. Recognize a deliberately
-// small, closed subset of directory searches. A wildcard, an escaped
-// byte, a credential or a second expression defeats this interpretation.
-func closedDirectorySearch(b []byte) bool {
-	if len(b) < 7 || len(b) > 1024 {
-		return false
-	}
-	b = trimASCIISpaceBytes(b)
-	if sliceHasPrefixASCII(b, "ldap ") {
-		head, rest, ok := takeOperand(b, ':')
-		if !ok || len(head) > 40 {
-			return false
-		}
-		heading := false
-		for len(head) > 0 {
-			word, tail, _ := takeOperand(head, ' ')
-			head = tail
-			for _, c := range word {
-				if !isASCIIAlphaByte(c) {
-					return false
-				}
-			}
-			heading = heading || eqFoldASCII(word, "filter") || eqFoldASCII(word, "query")
-		}
-		if !heading {
-			return false
-		}
-		b = trimASCIISpaceBytes(rest)
-	}
-	d := directoryReader{b: b}
-	return d.filter(0, false) && len(d.b) == 0 && d.terms > 0
-}
-
 type directoryReader struct {
 	b     []byte
 	terms int
@@ -440,9 +407,4 @@ func (d *directoryReader) space() {
 	for len(d.b) > 0 && (d.b[0] == ' ' || d.b[0] == '\t' || d.b[0] == '\r' || d.b[0] == '\n') {
 		d.b = d.b[1:]
 	}
-}
-
-func directoryCue(m uint64) bool {
-	const tokens = (1 << '(') | (1 << ')') | (1 << '*') | (1 << '=')
-	return m&tokens == tokens
 }

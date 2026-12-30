@@ -228,7 +228,7 @@ func (w *HTTPWorker) Retention() (HTTPWorkerRetention, error) {
 	}
 	defer w.state.Store(workerReady)
 	s := &w.workspace
-	r := HTTPWorkerRetention{Version: w.plan.Version(), Scanner: s.scanner != nil, HeaderCache: s.headers != nil}
+	r := HTTPWorkerRetention{Version: w.plan.Version(), Scanner: false, HeaderCache: s.headers != nil}
 	r.Lookups, r.Hits, r.ReusedBytes = s.HeaderCacheStats()
 	for i := range s.out {
 		if s.out[i].Name != "" {
