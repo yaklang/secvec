@@ -29,7 +29,9 @@ func TestHTTPProtocolLanes(t *testing.T) {
 		fd := DissectHTTPInto(req, reply, ws)
 		st := ws.ScanStats()
 		if st.InputBytes != len(req)+len(reply) || st.ProtocolCalls != 2 || st.ProtocolRegions != 4 ||
-			st.ProtocolBytes != len(path)+len(ua)+len(body)+len(resp) || st.InputFields != len(fd.Params) || st.PayloadBatches != 1 {
+			st.ProtocolBytes != len(path)+len(ua)+len(body)+len(resp) || st.InputFields != len(fd.Params) ||
+			st.PayloadBatches != 0 || st.BatchedFields != 0 || st.ScalarFields != 0 ||
+			st.ProjectedFields != st.InputFields || st.ProjectedBytes != st.PayloadBytes {
 			t.Fatalf("%d keys: stats %+v", n, st)
 		}
 		if fd.Vec2x[Dim2xHTTPIsAuthLogin] != 0 || fd.Vec2x[Dim2xHTTPBrowserUA] == 0 || fd.Vec2x[Dim2xHTTPRespIsJSON] != 1 {

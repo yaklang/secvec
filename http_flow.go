@@ -815,6 +815,14 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		} else {
 			cols.Reset(requestMediaColumns)
 		}
+		var properties *ragel.PropertyTokens
+		if pBatch.regions == nil {
+			var err error
+			properties, err = pBatch.subscribeHeaders(cols, len(rawReq))
+			if err != nil {
+				panic(err)
+			}
+		}
 		if err := requestHead.UseColumns(cols); err != nil {
 			panic(err)
 		}
@@ -842,6 +850,18 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		addHeaderParam := func(name string, valBytes []byte) {
 			if originHost != nil && hdrParamCount >= 47 {
 				finishOrigin(nil)
+			}
+			if properties != nil {
+				savedID := pBatch.current.reqHeaderID
+				pBatch.current.reqHeaderID = curReqHeaderID
+				committed := pBatch.addPropertyColumn(properties, name, reqSliceString(rawReq, reqStr, valBytes), valBytes, hdrParamCount >= 48)
+				pBatch.current.reqHeaderID = savedID
+				if committed {
+					if hdrParamCount < 48 {
+						hdrParamCount++
+					}
+					return
+				}
 			}
 			if pBatch.regions != nil || hdrParamCount < 48 {
 				savedID := pBatch.current.reqHeaderID
@@ -1099,7 +1119,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				request.authorization = true
 				authVal := vBytes
-				if len(authVal) > 7 && httpHasPrefixFold(authVal, "bearer ") {
+				if start, end, _, selected := properties.Selected(); selected {
+					authVal = rawReq[start:end:end]
+				} else if len(authVal) > 7 && httpHasPrefixFold(authVal, "bearer ") {
 					authVal = trimASCIISpaceBytes(authVal[7:])
 				} else if len(authVal) > 6 && httpHasPrefixFold(authVal, "basic ") {
 					authVal = trimASCIISpaceBytes(authVal[6:])
@@ -1374,6 +1396,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			}
 		}
+		properties = nil
 		// Splitting a list across physical rows is observable independently
 		// of a verified conflict. The row selector already classified the
 		// version. No request-line search or value replay is needed here.

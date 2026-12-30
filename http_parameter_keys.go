@@ -11,6 +11,8 @@ import (
 // are declared at the physical producer, before string ownership changes.
 // Equal lengths are insufficient to turn a value into its enclosing pair.
 type parameterKeys struct {
+	// A nested list may bind its own sequence before the next property.
+	headers          ragel.GramSequence
 	distinct         fieldKeyRows
 	sequence         ragel.GramSequence
 	large            bool
@@ -28,6 +30,7 @@ func (k *parameterKeys) begin() {
 	k.columns.reset(0)
 	if k.large {
 		k.sequence = ragel.GramSequence{}
+		k.headers = ragel.GramSequence{}
 		k.large = false
 	}
 	k.distinct.reset(0)
@@ -66,12 +69,15 @@ func (b *httpParamBatch) addWholeValue(loc ParamLocation, name, value string, so
 // A subscribed source that failed to commit must stay unavailable. Do
 // not run the independent spelling adapter to repair a failed observation.
 func (k *parameterKeys) commit(i int, o ragel.FlowOutput) bool {
+	return k.capture(i, o, &k.columns)
+}
+func (k *parameterKeys) capture(i int, o ragel.FlowOutput, rows *fieldKeyRows) bool {
 	var f vecplan.LexicalKeys
 	n, status, ok := o.OrderedKeys(f.Index[:])
 	if !ok || status != 0 {
 		return false
 	}
-	k.columns.put(i, f.Index[:n])
+	rows.put(i, f.Index[:n])
 	k.shared++
 	return true
 }

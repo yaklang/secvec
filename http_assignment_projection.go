@@ -17,6 +17,7 @@ type pendingColumn struct {
 }
 
 type assignmentPool struct {
+	properties       *ragel.PropertyTokens
 	list             ragel.ListColumn
 	tokens           *ragel.TokenColumn
 	delayed          []pendingColumn
