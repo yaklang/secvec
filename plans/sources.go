@@ -48,11 +48,17 @@ const (
 // PayloadSource binds arbitrary text to a single physical field. The
 // compiler can subscribe to the same text without any protocol branches.
 func PayloadSource() ragel.FlowSource {
+	return PayloadSourceFor(vecplan.View(ragel.PercentView))
+}
+
+// PayloadSourceFor preserves the same framing when the enclosing protocol
+// selects additional terminal facts at compile time.
+func PayloadSourceFor(plan *ragel.GrammarPlan) ragel.FlowSource {
 	plain := ragel.MustCompileMachine(ragel.MachineSpec{
 		Start: "text", States: ragel.States{
 			"text": {ragel.Otherwise("", ragel.Take(Content)), ragel.AtEnd(ragel.Emit(Content))},
 		},
-		Programs: []ragel.FieldProgram{{Role: Content, Plan: vecplan.View(ragel.PercentView)}},
+		Programs: []ragel.FieldProgram{{Role: Content, Plan: plan}},
 	})
 	return ragel.FlowSource{Kind: FlowPayload, Plan: plain, Bindings: []ragel.FlowPort{{Role: Content, Part: ragel.FlowContent}}}
 }

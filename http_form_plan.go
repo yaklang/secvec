@@ -27,7 +27,14 @@ func compileFormFields(screen bool) *ragel.FormPlan {
 	if err != nil {
 		panic(err)
 	}
-	return p.WithKeySpelling(vecplan.NameSpelling())
+	p = p.WithKeySpelling(vecplan.NameSpelling())
+	if !screen {
+		p, err = p.WithValueForms(fieldplan.FormCount, vecplan.CountValueForms())
+		if err != nil {
+			panic(err)
+		}
+	}
+	return p
 }
 
 const columnProjectionWord = 2 // select
@@ -273,6 +280,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			if projection || pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && httpNameShape(field.Name.Shape).identifier(len(k)) {
 				pb.addIdentifier(loc, name)
 			}
+		}
+		if pb.regions == nil && hasValue && field.Spelling.Present {
+			pb.commitHints(vecplan.AssignmentEvidence(field.Spelling.Forms, details.ValueForms, len(value)), over)
 		}
 		pb.current.keyFacts = httpKeyFacts{}
 

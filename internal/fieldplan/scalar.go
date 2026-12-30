@@ -196,9 +196,16 @@ const (
 	// A complete word with both separators inside a lower-case phrase.
 	// This is an unfinished sequence, never evidence of a full call.
 	TextInnerConnective
+	TextLargeNumber
 )
 
-func fieldBinding(text bool) ragel.FlowBinding {
+func fieldBinding(text bool) ragel.FlowBinding { return makeTerminalBinding(text, false) }
+
+func CountBinding() ragel.FlowBinding { return countBinding() }
+
+var countBinding = sync.OnceValue(func() ragel.FlowBinding { return makeTerminalBinding(true, true) })
+
+func makeTerminalBinding(text, count bool) ragel.FlowBinding {
 	// One terminal DFA shares the digit prefix between all the numeric,
 	// digest and identifier projections. Class bits can overlap.
 	patterns := []string{
@@ -228,6 +235,9 @@ func fieldBinding(text bool) ragel.FlowBinding {
 			"[a-z]+([+]+[a-z]+)+",
 			"[a-z]+( +[a-z]+)* +(and|or|xor|having) +[a-z]+( +[a-z]+)*",
 		)
+	}
+	if count {
+		patterns = append(patterns, LargeNumberForm)
 	}
 	forms, err := ragel.CompileASCIIClassifier(patterns, 1024)
 	if err != nil {

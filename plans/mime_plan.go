@@ -21,7 +21,7 @@ var mimeParamPlan = func() *ragel.MIMEPlan {
 		Essences: []string{"multipart/mixed", "multipart/related", "multipart/alternative"},
 		Keys: []ragel.MIMEKey{
 			{Name: "boundary", Role: MIMEBoundary, Unique: true, CommaList: true},
-			{Name: "name", Role: MIMEName, Unique: true, ValueName: vecplan.JSONNames()},
+			{Name: "name", Role: MIMEName, Unique: true, ValueName: vecplan.JSONNames(), ValueSpelling: vecplan.NameSpelling(), FoldedPrefix: "MP:"},
 			{Name: "filename", Role: MIMEFilename, Unique: true},
 			{Name: "filename*", Role: mimeExtended, Unique: true},
 			{Name: "charset", Role: mimeCharset, Unique: true},
@@ -44,6 +44,8 @@ var mimeParamPlan = func() *ragel.MIMEPlan {
 // Parameter values borrow the input, including empty assignments. Keep
 // duplicate policy separate from the grammar's structural observations.
 type MIMEParams struct {
+	NameSpelling                                                          ragel.SpellingFacts
+	NameFoldedHash                                                        uint64
 	Boundary, AltBoundary, Name, Filename, AltFilename, Extended, Charset []byte
 	Cont                                                                  [4][]byte
 	HasCont, Malformed, UnnamedParts, ProjectName                         bool
@@ -76,6 +78,7 @@ func (p *MIMEParams) Project(e *ragel.MIMEParameter, value []byte) {
 		p.Boundary = value
 	case MIMEName:
 		p.Name = value
+		p.NameSpelling, p.NameFoldedHash = e.Spelling, e.FoldedHash
 		p.ProjectName = e.Name.Contains || e.Name.Exact || e.ValueTags&1 != 0
 	case MIMEFilename:
 		p.Filename = value

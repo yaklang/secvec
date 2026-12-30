@@ -51,6 +51,16 @@ var bindingKeys = func() *ragel.TextPlan {
 	return p
 }()
 
+// Upper bits are independent of the eight uses and the role byte.
+const (
+	FormAuth uint64 = 1 << (24 + iota)
+	FormRPC
+	FormCount
+	FormLarge
+)
+
+const LargeNumberForm = "0*[1-9][0-9]{3,}"
+
 // Compile all variants once. A routing suffix is optional only on the
 // first group. Bare target and decorated success are distinct cases.
 var nameForms = func() *ragel.ASCIIClassifier {
@@ -76,13 +86,17 @@ var nameForms = func() *ragel.ASCIIClassifier {
 		"(?i:q|query|keyword|search|text|comment|message|description|title)",                                                              // Text
 		"(?i:json|payload|document|xml)",                                                                                                  // Document
 		"(?i:file|filename|upload|attachment)",                                                                                            // File
+		"(?i:password|passwd|pass|pwd|grant_type|client_secret|otp|totp)",
+		"(?i:jsonrpc)",
+		"(?i:limit|page_size|rows)",
+		LargeNumberForm,
 	}, 1024)
 	if err != nil {
 		panic(err)
 	}
 	// Preserve the original eight independent name-use flags.
 	forms, err = forms.WithOutputs(1, 2, 4, 8, 16, 32, 64, 128,
-		1<<16, 2<<16, 3<<16, 4<<16, 5<<16, 6<<16, 7<<16, 8<<16)
+		1<<16, 2<<16, 3<<16, 4<<16, 5<<16, 6<<16, 7<<16, 8<<16, FormAuth, FormRPC, FormCount, FormLarge)
 	if err != nil {
 		panic(err)
 	}

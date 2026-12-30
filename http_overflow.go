@@ -21,6 +21,7 @@ type overflowField struct {
 	name, value string
 	raw         []byte
 	meta        httpFieldMeta
+	hints       httpKeySignals
 }
 
 func locationIndex(loc ParamLocation) int {
@@ -74,7 +75,7 @@ func (b *httpParamBatch) addOverflow(loc ParamLocation, name, value string, raw 
 	meta.valueWidth = len(value)
 	meta.sameRawValue = len(value) > 0 && len(value) == len(raw) && unsafe.StringData(value) == unsafe.SliceData(raw)
 	meta.prePairEq = meta.component == httpPair && len(raw) == len(name)+1+len(value) && len(name) > 0 && len(value) > 0 && raw[len(name)] == '='
-	b.overflow = append(b.overflow, overflowField{loc, name, value, raw, meta})
+	b.overflow = append(b.overflow, overflowField{loc, name, value, raw, meta, 0})
 	if k := b.keyPlan; k != nil {
 		k.delay(meta.sameRawValue)
 	}
@@ -131,6 +132,7 @@ func (b *httpParamBatch) finishOverflow(vecs []PVec2x) {
 				b.views.fields[len(b.slots)] = b.views.fields[n+i]
 			}
 			// Wire order guarantees the destination is never ahead of the source.
+			b.signals |= f.hints
 			b.pool.promote(i, len(b.slots))
 			if k := b.keyPlan; k != nil {
 				k.promote(n+i, len(b.slots))

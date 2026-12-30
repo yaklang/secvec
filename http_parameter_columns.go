@@ -16,29 +16,61 @@ var parameterActions = sync.OnceValues(func() (*ragel.FlowActionPlan, error) {
 	}
 	return a.plan.WithMinimumSource()
 })
-var parameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(nil) })
-var parameterScorePlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(vecplan.LexicalKeyPlan()) })
 
-var parameterUnspacedPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) { return compileParameterColumn(vecplan.UnspacedLexicalKeys()) })
+type columnProgram struct {
+	plain, count func() (*ragel.FlowPlan, error)
+}
 
-func compileParameterColumn(ordered *ragel.GramStridePlan) (*ragel.FlowPlan, error) {
+func columnPrograms(ordered func() *ragel.GramStridePlan) columnProgram {
+	program := func(count bool) func() (*ragel.FlowPlan, error) {
+		return sync.OnceValues(func() (*ragel.FlowPlan, error) {
+			var keys *ragel.GramStridePlan
+			if ordered != nil {
+				keys = ordered()
+			}
+			return compileParameterColumn(keys, count)
+		})
+	}
+	return columnProgram{plain: program(false), count: program(true)}
+}
+
+var (
+	parameterPlan         = columnPrograms(nil)
+	parameterScorePlan    = columnPrograms(vecplan.LexicalKeyPlan)
+	parameterUnspacedPlan = columnPrograms(vecplan.UnspacedLexicalKeys)
+)
+
+func compileParameterColumn(ordered *ragel.GramStridePlan, count bool) (*ragel.FlowPlan, error) {
 	actions, err := parameterActions()
 	if err != nil {
 		return nil, err
 	}
+	text := vecplan.View(ragel.PercentView)
 	column := vecplan.TextBinding()
+	if count {
+		column = vecplan.CountBinding()
+		grammar, err := vecplan.CountText()
+		if err != nil {
+			return nil, err
+		}
+		text, err = grammar.WithView(ragel.PercentView)
+		if err != nil {
+			return nil, err
+		}
+	}
 	column.Part, column.Role, column.Actions = ragel.FlowContent, flowScalar, actions
 	column.GramStride = ordered
-	return ragel.CompileFlow(ragel.FlowSchema{Sources: []ragel.FlowSource{plans.PayloadSource()}, Bindings: []ragel.FlowBinding{column}, MaxFields: 1})
+	return ragel.CompileFlow(ragel.FlowSchema{Sources: []ragel.FlowSource{plans.PayloadSourceFor(text)}, Bindings: []ragel.FlowBinding{column}, MaxFields: 1})
 }
 
 // parameterColumns submits unbound operands in wire order. A committed
 // field is transferred by slot, never mixed into an input batch. No
 // segment prescan or terminal reclassification precedes a submission.
 type parameterColumns struct {
-	column  *parameterColumn
-	pending [8]int
-	count   int
+	column    *parameterColumn
+	pending   [8]int
+	count     int
+	nextCount int
 }
 
 func (s *parameterColumns) submit(b *httpParamBatch, dst []PVec2x) []PVec2x {
@@ -48,7 +80,7 @@ func (s *parameterColumns) submit(b *httpParamBatch, dst []PVec2x) []PVec2x {
 	} else {
 		dst = dst[:n]
 	}
-	s.count = 0
+	s.count, s.nextCount = 0, 0
 	committed := 0
 
 	for i, raw := range b.rawSlices {
@@ -141,6 +173,10 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 			c.keys, c.index, c.keyWidth = k, i, len(b.slots[i].value)
 		}
 	}
+	c.count = s.nextCount < len(b.countSlots) && b.countSlots[s.nextCount] == i
+	if c.count {
+		s.nextCount++
+	}
 	err := c.read(b.rawSlices[i])
 	c.keys = nil
 	if err != nil || !c.ready {
@@ -151,6 +187,14 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 			b.views.fields[i].noTrack = true
 		}
 		return
+	}
+	if c.count {
+		if !c.countKnown {
+			b.pool.unavailable = true
+			b.stats.mark(HTTPFieldDecodeLimit)
+		} else {
+			b.signals |= httpKeySignals(c.countSignal)
+		}
 	}
 	dst[i] = c.public
 	if b.views != nil && b.views.fields[i].assignment == 0 {
@@ -166,11 +210,13 @@ func (s *parameterColumns) submitOne(b *httpParamBatch, dst []PVec2x, i int) {
 }
 
 type parameterColumn struct {
-	keyWidth int
-	keys     *parameterKeys
-	index    int
-	fold     payloadFold
-	cursor   ragel.FlowCursor
+	count, countKnown bool
+	countSignal       vecplan.AssignmentSignals
+	keyWidth          int
+	keys              *parameterKeys
+	index             int
+	fold              payloadFold
+	cursor            ragel.FlowCursor
 	parameterResult
 }
 type parameterResult struct {
@@ -187,7 +233,12 @@ func (c *parameterColumn) read(raw []byte) error {
 			acquire = parameterUnspacedPlan
 		}
 	}
-	plan, err := acquire()
+	compile := acquire.plain
+	if c.count {
+		c.countKnown = false
+		compile = acquire.count
+	}
+	plan, err := compile()
 	if err != nil {
 		return err
 	}
@@ -223,6 +274,10 @@ func (c *parameterColumn) ColumnFold() ragel.ActionFold {
 }
 func (c *parameterColumn) CommitField(o ragel.FlowOutput) {
 	c.parameterResult.commit(o, &c.fold)
+	if c.count {
+		forms, ok := o.Forms(ragel.RawView)
+		c.countSignal, c.countKnown = vecplan.CountSignal(forms), ok
+	}
 	if c.keys != nil && !c.keys.commit(c.index, o) {
 		c.ready = false
 	}

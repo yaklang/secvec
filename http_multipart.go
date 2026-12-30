@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func (pb *httpParamBatch) multipartIssue() {
@@ -62,7 +63,12 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 		}
 		name = "part_" + strconv.Itoa(ordinal)
 	} else if pb.regions == nil {
-		sketch.addPrefixLowerBytes("MP:", disp.Name)
+		if disp.NameSpelling.Present {
+			sketch.recordHash(disp.NameFoldedHash)
+		} else {
+			pb.stats.mark(HTTPMultipartFraming)
+			pb.pool.unavailable = true
+		}
 	}
 	screen := pb.regions != nil && pb.regions.screen
 	if screen && disp.Extended == nil && disp.HasCont {
@@ -286,7 +292,21 @@ func (pb *httpParamBatch) addMIMEPart(body []byte, h *partProjection, sketch *ht
 	pb.current.pagePart = bindUpload && screen && requireName && disp.Extended == nil && cte == nil &&
 		len(disp.Name) > 0 && len(disp.Filename) > 0 && len(body) <= maxHTMLExampleBytes &&
 		pagePrefix(body) && pageFile(disp.Filename, h.media)
+	// Part names have independent physical lifetimes. Bind their committed
+	// role to this part only. A decoded transfer body is the actual operand.
+	prior := pb.current.keyFacts
+	if len(disp.Name) > 0 && disp.NameSpelling.Present {
+		key := disp.NameSpelling
+		pb.current.keyFacts = committedKey(len(name), key.Classes, key.Forms, key.Hash)
+		if pb.regions == nil {
+			pb.commitHints(vecplan.AssignmentEvidence(key.Forms, 0, 0), false)
+			if vecplan.NeedsCount(key, len(body)) {
+				pb.countSlots = append(pb.countSlots, len(pb.slots))
+			}
+		}
+	}
 	pb.partValue(name, body, 512)
+	pb.current.keyFacts = prior
 	pb.current.fileContent, pb.current.pagePart = false, false
 	pb.current.truncated = false
 	return added + 1

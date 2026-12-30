@@ -34,11 +34,14 @@ var textViews = func() (views [4]*ragel.GrammarPlan) {
 }()
 
 func Compile(limits ragel.GrammarLimits) (*ragel.GrammarPlan, error) {
+	return compileText(limits, TextBinding())
+}
+
+func compileText(limits ragel.GrammarLimits, terminal ragel.FlowBinding) (*ragel.GrammarPlan, error) {
 	words, err := keywords()
 	if err != nil {
 		return nil, err
 	}
-	terminal := TextBinding()
 	return ragel.CompileSchema(ragel.Schema{
 		Terminal: &ragel.TerminalSpec{Forms: terminal.Forms, Word: terminal.WholeWord, Rollup: terminal.Rollup},
 		Words:    words, Islands: structures(), Surface: surface(), Expression: expressions(), Limits: limits,

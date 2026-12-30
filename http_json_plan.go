@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Below depth 12, every positive schemaTermsMatch needs one of these
@@ -21,6 +22,7 @@ func compileJSONBody(format jsonFormat, strict, boundaries, marks bool) *ragel.J
 	}
 	s.SingleQuotes = format&jsonSingleQuotes != 0
 	if !strict {
+		s.TokenSpelling = vecplan.NameSpelling()
 		// Match the existing JK: sketch before the first emitted key byte.
 		s.FoldedKeySeed = 0xcbf29ce484222325
 		for _, c := range []byte("JK:") {
@@ -204,4 +206,23 @@ func (c *jsonWireCursor) Next(e *ragel.JSONEvent) bool {
 
 func (c *jsonWireCursor) CloseMismatch() jsonFieldObservation {
 	return c.field.finish(c.JSONCursor.CloseMismatch())
+}
+
+// The public slot uses the raw name, even when a different derived
+// spelling provided the expression evidence. Do not propagate a key
+// into the next object when the grammar resets its label.
+func (b *httpParamBatch) addJSONValue(name, value string, raw []byte, key ragel.SpellingFacts, cursor *jsonWireCursor, deferred bool) {
+	prev := b.current.keyFacts
+	if key.Present {
+		b.current.keyFacts = committedKey(len(name), key.Classes, key.Forms, key.Hash)
+	}
+	if deferred {
+		b.addWholeOverflow(LocBody, name, value, raw)
+	} else {
+		b.addWholeValue(LocBody, name, value, raw)
+	}
+	if b.regions == nil {
+		b.commitHints(vecplan.TokenEvidence(key, cursor.TokenSpelling(), len(value)), deferred)
+	}
+	b.current.keyFacts = prev
 }
