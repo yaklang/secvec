@@ -89,6 +89,7 @@ type payloadChainIDs struct {
 type payloadFlagIDs struct {
 	multipartSpan     ragel.FlagID
 	encodedLead       ragel.FlagID
+	encodedEdge       ragel.FlagID
 	tupleLead         ragel.FlagID
 	xmlFQCN           ragel.FlagID
 	authRiskLead      ragel.FlagID

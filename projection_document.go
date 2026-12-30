@@ -67,6 +67,15 @@ func registerProjectionDocuments(b *ragel.Builder, f *payloadFlagIDs) {
 	b.ObserveMasks(projectionDocumentTerms.LiteralMask)
 	f.multipartSpan = b.ObservationFlag()
 	f.encodedLead = b.ObservationFlag()
+	f.encodedEdge = b.ObservationFlag()
+	boundary := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+	for i := range boundary {
+		boundary[i] = ^boundary[i]
+	}
+	prefix := func(v []byte) {
+		b.RuleFlag(f.encodedLead, b.Lit(string(v)))
+		b.RuleFlag(f.encodedEdge, b.GuardPrevBoundary(boundary, b.Lit(string(v))))
+	}
 	f.tupleLead = b.ObservationFlag()
 	f.xmlFQCN = b.ObservationFlag()
 	f.authRiskLead = b.ObservationFlag()
@@ -75,11 +84,11 @@ func registerProjectionDocuments(b *ragel.Builder, f *payloadFlagIDs) {
 	// Case-sensitive Base64/serialization transport prefixes derived directly
 	// from fieldplan.EncodedPrefixes and fieldplan.EncodedRanges (zero magic).
 	for _, p := range fieldplan.EncodedPrefixes() {
-		b.RuleFlag(f.encodedLead, b.Lit(string(p)))
+		prefix(p)
 	}
 	for _, r := range fieldplan.EncodedRanges() {
 		for c := r.Lo; c <= r.Hi; c++ {
-			b.RuleFlag(f.encodedLead, b.Lit(string([]byte{r.First, r.Second, c})))
+			prefix([]byte{r.First, r.Second, c})
 		}
 	}
 

@@ -57,7 +57,9 @@ func (t witnessTerms) refinePlan(plan classicalPlan, m *[4]uint64, hex bool, url
 	if plan&checkExpression != 0 && !t.possible(projectionExprOpen) {
 		plan &^= checkExpression
 	}
-	if plan&checkBase64Encoded != 0 && !act.Flag(tr, flags.encodedLead) {
+	// A full envelope needs a ten-symbol run on an eligible edge.
+	// The unguarded lead remains necessary after a percent triplet.
+	if plan&checkBase64Encoded != 0 && (!act.Flag(tr, flags.encodedLead) || !maskHas(m, '%') && !act.Flag(tr, flags.encodedEdge)) {
 		plan &^= checkBase64Encoded
 	}
 	if plan&checkPercentEncoded != 0 {
