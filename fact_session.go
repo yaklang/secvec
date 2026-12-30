@@ -47,8 +47,36 @@ func (s *fieldSession) begin(kind ragel.FlowKind, base int, dst ProjectionSink, 
 // cookies, headers, multipart parts, body and opaque regions) to full 128d
 // single-pass vector projection directly from minirehs facts.
 func (s *FieldSession) ResetHTTP(kind ragel.FlowKind, base int, emit func(FieldResult)) error {
+	if s.session.consumer.vecCache == nil {
+		s.session.consumer.vecCache = new(fieldVecCache)
+	}
 	return s.session.bind(compiledFullHTTPPlan, kind, base, nil, emit)
 }
+
+// resetHTTPPtr is the internal zero-copy variant of ResetHTTP used by HTTP
+// detectors. The *FieldResult pointer is reused across callbacks.
+func (s *FieldSession) resetHTTPPtr(kind ragel.FlowKind, base int, emit func(*FieldResult)) error {
+	if s.session.consumer.vecCache == nil {
+		s.session.consumer.vecCache = new(fieldVecCache)
+	}
+	return s.session.bindPtr(compiledFullHTTPPlan, kind, base, emit)
+}
+
+func (s *fieldSession) bindPtr(resolve func() (*ragel.FlowPlan, error), kind ragel.FlowKind, base int, observePtr func(*FieldResult)) error {
+	if observePtr == nil {
+		return errors.New("secvec: field output is required")
+	}
+	plan, err := resolve()
+	if err != nil {
+		return err
+	}
+	if err = s.cursor.Reset(plan, kind, base, &s.consumer); err != nil {
+		return err
+	}
+	s.consumer = fieldProjection{observePtr: observePtr, fold: s.consumer.fold, vecCache: s.consumer.vecCache}
+	return nil
+}
+
 func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.FlowKind, base int, dst ProjectionSink, observe func(FieldResult)) error {
 	if dst == nil && observe == nil {
 		return errors.New("secvec: field output is required")
@@ -60,7 +88,7 @@ func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.
 	if err = s.cursor.Reset(plan, kind, base, &s.consumer); err != nil {
 		return err
 	}
-	s.consumer = fieldProjection{dst: dst, observe: observe, fold: s.consumer.fold}
+	s.consumer = fieldProjection{dst: dst, observe: observe, fold: s.consumer.fold, vecCache: s.consumer.vecCache}
 	return nil
 }
 

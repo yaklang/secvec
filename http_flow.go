@@ -370,6 +370,21 @@ func (s *httpTokenSketch) addPrefixStr(prefix, rest string) {
 	s.recordHash(h)
 }
 
+func (s *httpTokenSketch) addPrefixRoute(prefix, method, target string) {
+	var h uint64 = 0xcbf29ce484222325
+	for i := 0; i < len(prefix); i++ {
+		h = (h ^ uint64(prefix[i])) * 0x100000001b3
+	}
+	for i := 0; i < len(method); i++ {
+		h = (h ^ uint64(method[i])) * 0x100000001b3
+	}
+	h = (h ^ uint64(' ')) * 0x100000001b3
+	for i := 0; i < len(target); i++ {
+		h = (h ^ uint64(target[i])) * 0x100000001b3
+	}
+	s.recordHash(h)
+}
+
 func (s *httpTokenSketch) addPrefixLowerBytes(prefix string, raw []byte) {
 	if hasHighByteSlice(raw) {
 		s.addPrefixStr(prefix, strings.ToLower(string(raw)))
@@ -540,11 +555,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			pendingKeyPar    int
 			pendingPart      string
 		)
-		emitReq := func(res FieldResult) {
+		emitReq := func(res *FieldResult) {
 			raw, text := sliceText(rawReq, reqStr, res.Facts.RawStart, res.Facts.RawEnd)
 			id := res.Identity
-			v, ok := res.Vector()
-			proto.observeRequest(res, &v, ok)
+			v, ok := res.vectorPtr()
+			proto.observeRequest(res, v, ok)
 			switch id.Part {
 			case plans.FlowMethod:
 				if proto.method != "" {
@@ -591,7 +606,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				case plans.HeaderContentType:
 					fd.ContentType = text
 				}
-				if !shouldAdmitHeaderValue(id.Property, res.State, &v) {
+				if !shouldAdmitHeaderValue(id.Property, res.State, v) {
 					return
 				}
 				loc = LocHeader
@@ -653,17 +668,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 			if !ok {
 				if res.State == FieldPartial {
-					v = PVec2x(res.Projection.Vector)
+					v = (*PVec2x)(&res.Projection.Vector)
 				} else if res.State != FieldEmpty {
 					return
 				}
 			}
-			exchange.pool.accept(&v)
+			exchange.pool.accept(v)
 			params = append(params, ParamSlot{
 				Location: loc,
 				Name:     name,
 				Value:    text,
-				Vec2x:    v,
+				Vec2x:    *v,
 				Vec:      v.ToPVec(),
 			})
 			if pBatch.views != nil {
@@ -675,7 +690,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 		}
 
-		if err := sc.session.ResetHTTP(plans.FlowRequest, 0, emitReq); err == nil {
+		if err := sc.session.resetHTTPPtr(plans.FlowRequest, 0, emitReq); err == nil {
 			_, _ = sc.session.Feed(rawReq, true)
 			cov := sc.session.Coverage()
 			pBatch.stats.InputFields = len(params)
@@ -704,11 +719,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 	// ==================== 2. Single-Pass HTTP Response via FieldSession ====================
 	if len(rawResp) > 0 {
-		emitResp := func(res FieldResult) {
+		emitResp := func(res *FieldResult) {
 			raw, text := sliceText(rawResp, "", res.Facts.RawStart, res.Facts.RawEnd)
 			id := res.Identity
-			v, ok := res.Vector()
-			proto.observeResponse(res, &v, ok)
+			v, ok := res.vectorPtr()
+			proto.observeResponse(res, v, ok)
 			switch id.Part {
 			case plans.FlowStatusCode:
 				status := 0
@@ -735,7 +750,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			}
 		}
-		if err := sc.session.ResetHTTP(plans.FlowResponse, 0, emitResp); err == nil {
+		if err := sc.session.resetHTTPPtr(plans.FlowResponse, 0, emitResp); err == nil {
 			_, _ = sc.session.Feed(rawResp, true)
 		}
 		*response = proto.response

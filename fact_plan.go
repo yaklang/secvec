@@ -137,7 +137,15 @@ func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {
 	return compileFieldSubscriptions(content, 0)
 }
 func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, error) {
-	action, err := standaloneActions()
+	var (
+		action *payloadActions
+		err    error
+	)
+	if !content && selected != 0 {
+		action, err = httpPayloadActions()
+	} else {
+		action, err = standaloneActions()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -154,6 +162,14 @@ func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, 
 		} else if selected&(1<<part) != 0 && role != flowWire && part != plans.FlowAttributeName {
 			field = payload
 			field.Effective = true
+			if !content {
+				field.GramSample = nil
+				if part == plans.FlowHeaderValue || part == plans.FlowBody || part == plans.FlowOpaque {
+					field.Forms = nil
+					field.WholeWord = nil
+					field.Rollup = nil
+				}
+			}
 			selected &^= 1 << part
 		}
 		field.Part, field.Role = part, role

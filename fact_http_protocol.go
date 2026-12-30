@@ -21,15 +21,23 @@ type httpProtocolFacts struct {
 	ipTrustCount    int
 }
 
-func (p *httpProtocolFacts) observeRequest(res FieldResult, vec *PVec2x, hasVec bool) {
+func (r *FieldResult) liveFacts() *ragel.FieldFacts {
+	if r.factsRef != nil {
+		return r.factsRef
+	}
+	return &r.Facts
+}
+
+func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec bool) {
 	id := res.Identity
+	lf := res.liveFacts()
 	prop := id.Property
 	switch id.Part {
 	case plans.FlowMethod:
 		p.request.method = exactMethodClass(res.Exact)
 		p.method = exactMethodName(res.Exact)
 	case plans.FlowTarget:
-		n := res.Facts.RawEnd - res.Facts.RawStart
+		n := lf.RawEnd - lf.RawStart
 		if n > 0 {
 			p.request.depth = max(1, min(8, n/12+1))
 		}
@@ -122,7 +130,7 @@ func (p *httpProtocolFacts) observeRequest(res FieldResult, vec *PVec2x, hasVec 
 				p.request.agent.present = true
 				if vec[DimReconScannerSignal] >= 0.35 || risk >= 0.45 {
 					p.request.agent.scannerTool = true
-				} else if res.Facts.Raw.Bytes >= 48 && vec[DimNaturalTextLike] >= 0.25 {
+				} else if lf.Raw.Bytes >= 48 && vec[DimNaturalTextLike] >= 0.25 {
 					p.request.agent.mozilla5 = true
 					p.request.agent.browserEngine = true
 				}
@@ -143,7 +151,7 @@ func (p *httpProtocolFacts) observeRequest(res FieldResult, vec *PVec2x, hasVec 
 	}
 }
 
-func (p *httpProtocolFacts) observeResponse(res FieldResult, vec *PVec2x, hasVec bool) {
+func (p *httpProtocolFacts) observeResponse(res *FieldResult, vec *PVec2x, hasVec bool) {
 	id := res.Identity
 	prop := id.Property
 	switch id.Part {
@@ -158,7 +166,8 @@ func (p *httpProtocolFacts) observeResponse(res FieldResult, vec *PVec2x, hasVec
 			p.response.body.dump = true
 		}
 	case plans.FlowBody, plans.FlowOpaque:
-		n := res.Facts.RawEnd - res.Facts.RawStart
+		lf := res.liveFacts()
+		n := lf.RawEnd - lf.RawStart
 		p.response.length += n
 		if n > 0 {
 			p.response.body.present = true

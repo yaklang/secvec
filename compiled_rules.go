@@ -88,6 +88,12 @@ type payloadChainIDs struct {
 
 type payloadFlagIDs struct {
 	multipartSpan     ragel.FlagID
+	encodedLead       ragel.FlagID
+	tupleLead         ragel.FlagID
+	xmlFQCN           ragel.FlagID
+	authRiskLead      ragel.FlagID
+	escPickleLead     ragel.FlagID
+	hexMagicLead      ragel.FlagID
 	clockMember       ragel.FlagID
 	quantityLabel     ragel.FlagID
 	indexedRef        ragel.FlagID
@@ -1233,7 +1239,6 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	registerReactiveMorpheme(b, m.spec)
 	b.ObserveLiterals(fieldLiterals...)
 	b.ObserveMasks(markupTerms.LiteralMask, endpointTerms.LiteralMask, archiveTerms.LiteralMask)
-	registerRegionLiterals(b)
 	if err := b.ObserveAnchors(documentAnchors); err != nil {
 		panic(err)
 	}

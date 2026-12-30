@@ -42,36 +42,72 @@ func (t witnessTerms) markup(n int, m *[4]uint64) bool {
 	return !known || tags[0]&anyTag != 0
 }
 
+func isBinaryNonASCIIHeadByte(fb byte) bool {
+	switch fb {
+	case 0xac, 0x80, 0x04, 0x00, 0xff, 0x1f:
+		return true
+	}
+	return fb&0x0f == 8 && fb >= 0x28 && fb <= 0x78
+}
+
+func (t witnessTerms) refinePlan(plan classicalPlan, m *[4]uint64, hex bool, urlEncBytes int, act ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs) classicalPlan {
+	if plan&checkAuthority != 0 && !act.Flag(tr, flags.authRiskLead) && !t.possible(projectionAuthHost) {
+		plan &^= checkAuthority
+	}
+	if plan&checkExpression != 0 && !t.possible(projectionExprOpen) {
+		plan &^= checkExpression
+	}
+	if plan&checkBase64Encoded != 0 && !act.Flag(tr, flags.encodedLead) {
+		plan &^= checkBase64Encoded
+	}
+	if plan&checkPercentEncoded != 0 {
+		if (tr == ragel.TrackRaw && urlEncBytes == 0) || (!t.possible(projectionPctMagic) && !act.Flag(tr, flags.encodedLead)) {
+			plan &^= checkPercentEncoded
+		}
+	}
+	if plan&checkStructure != 0 && !hex && !t.possible(projectionStructLead) && !act.Flag(tr, flags.tupleLead) && !act.Flag(tr, flags.xmlFQCN) && !act.Flag(tr, flags.escPickleLead) {
+		xmlClass := maskHas(m, '<') && maskHas(m, '=') && t.possible(projectionXMLClass)
+		if !xmlClass {
+			plan &^= checkStructure
+		}
+	}
+	return plan
+}
+
 // A candidate only means more evidence is required. The grammar interprets
 // the exact header bytes and positions if any alternative remains.
-func (t witnessTerms) classical(n int, trim *ragel.TrackTrimStats, m *[4]uint64, absent classicalPlan) bool {
+func (t witnessTerms) classical(n int, trim *ragel.TrackTrimStats, m *[4]uint64, absent classicalPlan, urlEncBytes int, act ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs) bool {
 	if n < 6 {
 		return false
 	}
-	const binCtrl0 = uint64(0xffffffff) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
-	if m[0]&binCtrl0 != 0 || m[1]>>63 != 0 {
-		return true
-	}
-	if maskHas(m, '\n') && (trim.FirstByte == 'c' || trim.FirstByte == '(' || trim.FirstByte == 'i') {
-		return true
-	}
-	if m[2]|m[3] != 0 {
+	if trim.LeadWS == 0 {
 		fb := trim.FirstByte
-		if fb == 0 || fb == 0xac || fb == 0x80 || fb == 0xff || (fb&0x0f == 8 && fb >= 0x08 && fb <= 0x78) {
+		const binCtrl0 = uint64(0xffffffff) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+		if isBinaryNonASCIIHeadByte(fb) && (m[0]&binCtrl0 != 0 || m[1]>>63 != 0 || m[2]|m[3] != 0) {
 			return true
 		}
+		if (fb == 'c' || fb == 'H' || fb == 'M') && (m[0]&binCtrl0 != 0 || m[1]>>63 != 0) {
+			return true
+		}
+		if (fb == 'c' || fb == '(' || fb == 'i') && maskHas(m, '\n') {
+			return true
+		}
+	}
+	if maskHas(m, 0x8c) && maskHas(m, 0x93) {
+		return true
 	}
 	if n >= 28 {
 		if trim.TrailWS == 0 && trim.LastByte == 'B' && maskHas(m, 'G') && maskHas(m, 'M') && t.possible(projectionFooter) {
 			return true
 		}
 		folded := m[1] | ((m[1] & (uint64(0x3ffffff) << 1)) << 32)
-		if maskHas(m, '_') && (n > 32768 || maskHas(m, ':') && maskHas(m, '"') && m[0]&(0x3ff<<'0') != 0) && folded&haltCompilerLettersMask == haltCompilerLettersMask {
+		if maskHas(m, '_') && (n > 32768 || maskHas(m, ':') && maskHas(m, '"') && m[0]&(0x3ff<<'0') != 0) && folded&haltCompilerLettersMask == haltCompilerLettersMask && t.possible(projectionFooter) {
 			return true
 		}
 	}
-	hex := streamMarkerPossible(*m) && (!simpleMarkerWindow(*m) || n >= 8 && t.possible(projectionHexVersion))
+	hex := streamMarkerPossible(*m) && act.Flag(tr, flags.hexMagicLead)
 	plan, _ := classicalFacts(*m, n, true, absent, hex)
+	plan = t.refinePlan(plan, m, hex, urlEncBytes, act, tr, flags)
 	return plan&^checkMarkupAuth != 0 || plan&checkMarkupAuth != 0 && t.markup(n, m) ||
 		mayHaveRuntimeFactory(*m, n) && t.possible(projectionRuntime)
 }
@@ -79,9 +115,9 @@ func (t witnessTerms) classical(n int, trim *ragel.TrackTrimStats, m *[4]uint64,
 // A projection requests only value-changing witnesses. The authority,
 // structural and header prefilters are deliberately broader in the HTTP
 // classifier, where mere presence also contributes to an explanation.
-func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uint64, act ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs, a ragel.FlowActions, w *segmentWitness) bool {
+func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uint64, urlEncBytes int, act ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs, a ragel.FlowActions, w *segmentWitness) bool {
 	absent := classicalExclusions(act, tr, flags)
-	if !t.classical(n, trim, m, absent) {
+	if !t.classical(n, trim, m, absent, urlEncBytes, act, tr, flags) {
 		return false
 	}
 	c, ok := vecplan.Containers(a, tr)
@@ -107,8 +143,9 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 			return false
 		}
 	}
-	hex := streamMarkerPossible(*m) && (!simpleMarkerWindow(*m) || n >= 8 && t.possible(projectionHexVersion))
+	hex := streamMarkerPossible(*m) && act.Flag(tr, flags.hexMagicLead)
 	plan, _ := classicalFacts(*m, n, true, absent, hex)
+	plan = t.refinePlan(plan, m, hex, urlEncBytes, act, tr, flags)
 	if plan&checkPercentEncoded != 0 && !c.PercentEncoded(a, tr) {
 		plan &^= checkPercentEncoded
 	}

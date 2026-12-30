@@ -645,10 +645,10 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 	}
 	if len(rawResp) > 0 {
 		var proto httpProtocolFacts
-		emitResp := func(res FieldResult) {
+		emitResp := func(res *FieldResult) {
 			raw := rawResp[res.Facts.RawStart:res.Facts.RawEnd]
-			v, ok := res.Vector()
-			proto.observeResponse(res, &v, ok)
+			v, ok := res.vectorPtr()
+			proto.observeResponse(res, v, ok)
 			if res.Identity.Part == plans.FlowStatusCode {
 				status := 0
 				for _, b := range raw {
@@ -659,7 +659,7 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 				out.StatusCode = status
 			}
 		}
-		if err := w.session.ResetHTTP(plans.FlowResponse, 0, emitResp); err == nil {
+		if err := w.session.resetHTTPPtr(plans.FlowResponse, 0, emitResp); err == nil {
 			_, _ = w.session.Feed(rawResp, true)
 		}
 		if proto.response.body.hits[0] > 0 {

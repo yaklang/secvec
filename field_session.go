@@ -35,6 +35,7 @@ type FieldResult struct {
 	Identity     ragel.FlowIdentity
 	Role         ragel.Role
 	Facts        ragel.FieldFacts
+	factsRef     *ragel.FieldFacts
 	View         ragel.GrammarView
 	Projection   projector.Projection
 	State        FieldState
@@ -57,23 +58,34 @@ func (r *FieldResult) Vector64() (PVec, bool) {
 	return v.ToPVec(), true
 }
 
+var zeroVec2x PVec2x
+
 // Vector returns the complete numerical prefix for this one field.
 // Context dimensions belong to the enclosing message. Missing or
 // incomplete observations do not produce a model-ready zero vector.
 func (r *FieldResult) Vector() (PVec2x, bool) {
+	if v, ok := r.vectorPtr(); ok {
+		return *v, true
+	}
+	return PVec2x{}, false
+}
+
+// vectorPtr returns a read-only pointer to the complete 128d vector without
+// copying 512 bytes. The pointer is valid only during the current field callback.
+func (r *FieldResult) vectorPtr() (*PVec2x, bool) {
 	if r != nil {
 		switch r.State {
 		case FieldReady:
 			if r.Projection.Complete() {
-				return PVec2x(r.Projection.Vector), true
+				return (*PVec2x)(&r.Projection.Vector), true
 			}
 		case FieldConstant:
 			if e, ok := protocolEntry(r.constant); ok {
-				return e.prefix, true
+				return &e.prefix, true
 			}
 		}
 	}
-	return PVec2x{}, false
+	return &zeroVec2x, false
 }
 
 // FieldCoverage counts observed fields separately from submitted rows.

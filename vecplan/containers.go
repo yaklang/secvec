@@ -63,7 +63,7 @@ const (
 	conTypeAttribute
 	conScripting
 	conContainerField
-	_
+	conEscapeUnicode
 	conAllowedPair
 	conCustom
 	conBuiltin
@@ -149,6 +149,7 @@ var containerMask = func() *ragel.LiteralMask {
 	add(conXML, "<bean", "<dynamic-proxy", "<event-handler", "<sorted-set")
 	add(conComment, "<!--")
 	add(conEscape, "\\u00", "\\x")
+	add(conEscapeUnicode, "\\u")
 	add(conDescriptor, "\"[", "'[", "<[", "\"L", "'L", "<L")
 	add(conEscapedObject, "__proto__", "constructor", "@type", "@class", "$type", "__type", "!ruby", "o:", "c:")
 	add(conBreak, "\\n")

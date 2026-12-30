@@ -13,6 +13,44 @@ func AnyText() *ragel.GrammarPlan { return textViews[ragel.RawView] }
 
 func View(v ragel.GrammarView) *ragel.GrammarPlan { return textViews[v] }
 
+// HeaderSurfaceWords is a lightweight Surface+Words plan (no Terminal rollup,
+// Islands, Expression, or percent-decoding fork) for HTTP header values whose
+// full 128d vectors come from FlowActionPlan or the vector cache.
+func HeaderSurfaceWords() *ragel.GrammarPlan { return headerSurfaceWordsPlan }
+
+// BodySurface is a minimal Surface-only plan for raw HTTP body/opaque regions
+// that always project their 128d vector through FlowActionPlan.
+func BodySurface() *ragel.GrammarPlan { return bodySurfacePlan }
+
+var (
+	headerSurfaceWordsPlan = func() *ragel.GrammarPlan {
+		words, err := keywords()
+		if err != nil {
+			panic(err)
+		}
+		p, err := ragel.CompileSchema(ragel.Schema{
+			Words:   words,
+			Surface: surface(),
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+	bodySurfacePlan = func() *ragel.GrammarPlan {
+		s := surface()
+		s.Markers = 0
+		s.Interior = 0
+		p, err := ragel.CompileSchema(ragel.Schema{
+			Surface: s,
+		})
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}()
+)
+
 var textColumn = fieldplan.TextBinding()
 
 // TextBinding shares the recognizers and accumulator of AnyText with

@@ -157,6 +157,24 @@ type HTTPRegionWorkspace struct {
 	late               []retainedSpectrum
 	out                []HTTPRegion
 	peak               [5]float32
+
+	// Reusable per-request emit state (zero heap escape for selectHTTPRegionsInto).
+	emitFn  func(*FieldResult)
+	emitReq []byte
+	emitLim ragel.RegionLimits
+	emitSt  httpEmitState
+}
+
+type httpEmitState struct {
+	proto            httpProtocolFacts
+	method           string
+	rawTarget        string
+	pendingHeader    string
+	pendingHeaderPar int
+	pendingKey       string
+	pendingKeyPar    int
+	pendingPart      string
+	hasIdentifiers   bool
 }
 
 // SetLegacyJSONStrings reproduces the earlier screening projections in
@@ -315,220 +333,14 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.identifiers.reset(idSel)
 
-	var (
-		proto            httpProtocolFacts
-		method           string
-		rawTarget        string
-		pendingHeader    string
-		pendingHeaderPar int
-		pendingKey       string
-		pendingKeyPar    int
-		pendingPart      string
-		hasIdentifiers   bool
-	)
-	sliceStr := func(start, end int) ([]byte, string) {
-		if start < 0 {
-			start = 0
-		}
-		if end > len(rawReq) {
-			end = len(rawReq)
-		}
-		if end < start {
-			end = start
-		}
-		raw := rawReq[start:end]
-		return raw, unsafe.String(unsafe.SliceData(raw), len(raw))
-	}
-	emit := func(res FieldResult) {
-		raw, text := sliceStr(res.Facts.RawStart, res.Facts.RawEnd)
-		id := res.Identity
-		v, ok := res.Vector()
-		proto.observeRequest(res, &v, ok)
-		var (
-			loc       ParamLocation
-			name      string
-			container uint8
-			isIdent   bool
-		)
-		switch id.Part {
-		case plans.FlowMethod:
-			if proto.method != "" {
-				method = proto.method
-			} else {
-				method = text
-			}
-			return
-		case plans.FlowProtocol, plans.FlowStatusCode, plans.FlowReason:
-			return
-		case plans.FlowHeaderName:
-			pendingHeader, pendingHeaderPar = text, id.Parent
-			return
-		case plans.FlowPartName:
-			pendingPart = text
-			return
-		case plans.FlowTarget:
-			rawTarget = text
-			loc, name = LocPath, "_uri_path"
-		case plans.FlowHeaderValue:
-			if !shouldAdmitHeaderValue(id.Property, res.State, &v) {
-				return
-			}
-			loc = LocHeader
-			if id.Parent == pendingHeaderPar {
-				name = pendingHeader
-			}
-		case plans.FlowQueryName:
-			pendingKey, pendingKeyPar = text, id.Parent
-			loc, name = LocQuery, text
-			isIdent = !id.Bare
-		case plans.FlowQueryValue:
-			loc = LocQuery
-			if id.Parent == pendingKeyPar {
-				name = pendingKey
-			}
-		case plans.FlowCookieName:
-			pendingKey, pendingKeyPar = text, id.Parent
-			loc, name = LocCookie, text
-			isIdent = !id.Bare
-		case plans.FlowCookieValue:
-			loc = LocCookie
-			if id.Parent == pendingKeyPar {
-				name = pendingKey
-			}
-		case plans.FlowFormName:
-			pendingKey, pendingKeyPar = text, id.Parent
-			loc, name, container = LocBody, text, httpForm
-			isIdent = !id.Bare
-		case plans.FlowFormValue:
-			loc, container = LocBody, httpForm
-			if id.Parent == pendingKeyPar {
-				name = pendingKey
-			}
-		case plans.FlowJSONName:
-			pendingKey, pendingKeyPar = text, id.Parent
-			loc, name, container = LocBody, text, httpJSON
-			isIdent = !id.Bare
-		case plans.FlowJSONString, plans.FlowJSONLiteral:
-			loc, container = LocBody, httpJSON
-			if id.Parent == pendingKeyPar {
-				name = pendingKey
-			}
-		case plans.FlowPartHeader, plans.FlowPartData:
-			loc, name, container = LocBody, pendingPart, httpMultipart
-		case plans.FlowBody, plans.FlowOpaque:
-			loc, name = LocBody, "_body"
-		default:
-			return
-		}
-
-		if cfg.Limits.MaxRegions > 0 && len(b.slots) >= cfg.Limits.MaxRegions {
-			b.stats.mark(HTTPFieldLimit)
-			return
-		}
-		if cfg.Limits.MaxBytes > 0 && w.budget.used+len(raw) > cfg.Limits.MaxBytes {
-			b.stats.mark(HTTPPayloadLimit)
-			return
-		}
-
-		partial := false
-		if !ok {
-			switch res.State {
-			case FieldPartial:
-				v = PVec2x(res.Projection.Vector)
-				partial = true
-			case FieldEmpty:
-				// Zero vector for empty field.
-			case FieldIncomplete:
-				b.stats.Incomplete = true
-				return
-			default:
-				// Unsubscribed framing/wire field with no vector.
-				return
-			}
-		}
-
-		win := res.Facts.Raw.Surface.Window
-		if !res.Shared && res.View != ragel.RawView && res.Facts.Derived.Surface.WindowKnown {
-			win = res.Facts.Derived.Surface.Window
-		}
-
-		idx := len(b.slots)
-		b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
-		b.rawSlices = append(b.rawSlices, raw)
-		w.views.fields = append(w.views.fields, httpFieldMeta{
-			rawWidth:   len(raw),
-			container:  container,
-			identifier: isIdent,
-			truncated:  partial || res.Facts.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0,
-			parent:     uint64(id.Parent),
-		})
-		w.budget.used += len(raw)
-
-		risk := maxParamSlotAttack(&v)
-		var score float32
-		if isIdent {
-			hasIdentifiers = true
-			w.totals.identifiers++
-			w.totals.identifierBytes += len(raw)
-			m := &w.views.fields[idx]
-			m.shape, m.fit = fieldShape(&v)
-			m.risk = risk
-			score = .01 + .02*risk
-		} else {
-			w.totals.observe(&w.views, idx, loc, name, &v, risk)
-			score = httpRegionScore(&v, risk)
-			if w.collectGlobal {
-				if loc == LocCookie {
-					w.activeCookieValues++
-				}
-				w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, &v, loc, risk, score, win, w.values.globalPeaks)
-			}
-			score = rankFieldPrefix(w.ranker, &v, score, nil, nil)
-		}
-
-		locIdx := locationIndex(loc)
-		w.peak[locIdx] = max(w.peak[locIdx], score)
-		if isIdent {
-			w.identifiers.offer(idx, score, &v, win, nil, nil)
-			return
-		}
-		if w.context.active {
-			w.context.fieldAt(idx, b.slots[idx], &w.views.fields[idx], &v, score, nil)
-		}
-		slot, kept := w.top.Offer(idx, score)
-		if kept {
-			w.keptValues++
-			if score < w.worstValueScore {
-				w.worstValueScore = score
-			}
-			if slot == len(w.prefixes) {
-				w.prefixes = append(w.prefixes, [88]float32{})
-			}
-			copy(w.prefixes[slot][:], v[:88])
-			if w.collectWindows {
-				if slot == len(w.windows) {
-					w.windows = append(w.windows, win)
-				} else {
-					w.windows[slot] = win
-				}
-			}
-			if w.values.active {
-				if valSlot := w.values.reserve(slot, risk); valSlot >= 0 {
-					dst := &w.values.slots[valSlot]
-					*dst = httpValueSlot{}
-					valueOrigin{
-						location: uint8(locationIndex(loc)),
-						form:     container == httpForm,
-						json:     container == httpJSON,
-						nonempty: len(raw) > 0,
-						kind:     valueScalar,
-					}.project(&dst.vector, (*[DimValuePath]float32)(v[:DimValuePath]), nil, nil)
-				}
-			}
-		}
+	w.emitReq = rawReq
+	w.emitLim = cfg.Limits
+	w.emitSt = httpEmitState{}
+	if w.emitFn == nil {
+		w.emitFn = w.emitHTTPRegionField
 	}
 
-	if err := w.session.ResetHTTP(plans.FlowRequest, 0, emit); err != nil {
+	if err := w.session.resetHTTPPtr(plans.FlowRequest, 0, w.emitFn); err != nil {
 		return HTTPRegionReport{}, err
 	}
 	used, err := w.session.Feed(rawReq, true)
@@ -536,6 +348,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		return HTTPRegionReport{}, err
 	}
 	cov := w.session.Coverage()
+	proto := &w.emitSt.proto
+	method := w.emitSt.method
+	rawTarget := w.emitSt.rawTarget
+	hasIdentifiers := w.emitSt.hasIdentifiers
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
 	b.stats.Smuggling |= proto.smuggling
@@ -573,7 +389,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		(w.views.snapshot || !w.omitKeySketch || cfg.Model != nil || w.sampling.active > 0 || w.probe != nil) {
 		route = &sketch
 		if method != "" || rawTarget != "" {
-			route.addPrefixStr("R:", method+" "+rawTarget)
+			route.addPrefixRoute("R:", method, rawTarget)
 		}
 	}
 	for j, r := range ranks {
@@ -618,7 +434,211 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}, nil
 }
 
+func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
+	rawReq := w.emitReq
+	lf := res.liveFacts()
+	start, end := lf.RawStart, lf.RawEnd
+	if start < 0 {
+		start = 0
+	}
+	if end > len(rawReq) {
+		end = len(rawReq)
+	}
+	if end < start {
+		end = start
+	}
+	raw := rawReq[start:end]
+	text := unsafe.String(unsafe.SliceData(raw), len(raw))
+	id := res.Identity
+	v, ok := res.vectorPtr()
+	st := &w.emitSt
+	st.proto.observeRequest(res, v, ok)
+	var (
+		loc       ParamLocation
+		name      string
+		container uint8
+		isIdent   bool
+	)
+	switch id.Part {
+	case plans.FlowMethod:
+		if st.proto.method != "" {
+			st.method = st.proto.method
+		} else {
+			st.method = text
+		}
+		return
+	case plans.FlowProtocol, plans.FlowStatusCode, plans.FlowReason:
+		return
+	case plans.FlowHeaderName:
+		st.pendingHeader, st.pendingHeaderPar = text, id.Parent
+		return
+	case plans.FlowPartName:
+		st.pendingPart = text
+		return
+	case plans.FlowTarget:
+		st.rawTarget = text
+		loc, name = LocPath, "_uri_path"
+	case plans.FlowHeaderValue:
+		if !shouldAdmitHeaderValue(id.Property, res.State, v) {
+			return
+		}
+		loc = LocHeader
+		if id.Parent == st.pendingHeaderPar {
+			name = st.pendingHeader
+		}
+	case plans.FlowQueryName:
+		st.pendingKey, st.pendingKeyPar = text, id.Parent
+		loc, name = LocQuery, text
+		isIdent = !id.Bare
+	case plans.FlowQueryValue:
+		loc = LocQuery
+		if id.Parent == st.pendingKeyPar {
+			name = st.pendingKey
+		}
+	case plans.FlowCookieName:
+		st.pendingKey, st.pendingKeyPar = text, id.Parent
+		loc, name = LocCookie, text
+		isIdent = !id.Bare
+	case plans.FlowCookieValue:
+		loc = LocCookie
+		if id.Parent == st.pendingKeyPar {
+			name = st.pendingKey
+		}
+	case plans.FlowFormName:
+		st.pendingKey, st.pendingKeyPar = text, id.Parent
+		loc, name, container = LocBody, text, httpForm
+		isIdent = !id.Bare
+	case plans.FlowFormValue:
+		loc, container = LocBody, httpForm
+		if id.Parent == st.pendingKeyPar {
+			name = st.pendingKey
+		}
+	case plans.FlowJSONName:
+		st.pendingKey, st.pendingKeyPar = text, id.Parent
+		loc, name, container = LocBody, text, httpJSON
+		isIdent = !id.Bare
+	case plans.FlowJSONString, plans.FlowJSONLiteral:
+		loc, container = LocBody, httpJSON
+		if id.Parent == st.pendingKeyPar {
+			name = st.pendingKey
+		}
+	case plans.FlowPartHeader, plans.FlowPartData:
+		loc, name, container = LocBody, st.pendingPart, httpMultipart
+	case plans.FlowBody, plans.FlowOpaque:
+		loc, name = LocBody, "_body"
+	default:
+		return
+	}
+
+	b := &w.frame.batch
+	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
+		b.stats.mark(HTTPFieldLimit)
+		return
+	}
+	if w.emitLim.MaxBytes > 0 && w.budget.used+len(raw) > w.emitLim.MaxBytes {
+		b.stats.mark(HTTPPayloadLimit)
+		return
+	}
+
+	partial := false
+	if !ok {
+		switch res.State {
+		case FieldPartial:
+			v = (*PVec2x)(&res.Projection.Vector)
+			partial = true
+		case FieldEmpty:
+		case FieldIncomplete:
+			b.stats.Incomplete = true
+			return
+		default:
+			return
+		}
+	}
+
+	win := lf.Raw.Surface.Window
+	if !res.Shared && res.View != ragel.RawView && lf.Derived.Surface.WindowKnown {
+		win = lf.Derived.Surface.Window
+	}
+
+	idx := len(b.slots)
+	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
+	b.rawSlices = append(b.rawSlices, raw)
+	w.views.fields = append(w.views.fields, httpFieldMeta{
+		rawWidth:   len(raw),
+		container:  container,
+		identifier: isIdent,
+		truncated:  partial || lf.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0,
+		parent:     uint64(id.Parent),
+	})
+	w.budget.used += len(raw)
+
+	risk := maxParamSlotAttack(v)
+	var score float32
+	if isIdent {
+		st.hasIdentifiers = true
+		w.totals.identifiers++
+		w.totals.identifierBytes += len(raw)
+		m := &w.views.fields[idx]
+		m.shape, m.fit = fieldShape(v)
+		m.risk = risk
+		score = .01 + .02*risk
+	} else {
+		w.totals.observe(&w.views, idx, loc, name, v, risk)
+		score = httpRegionScore(v, risk)
+		if w.collectGlobal {
+			if loc == LocCookie {
+				w.activeCookieValues++
+			}
+			w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, score, win, w.values.globalPeaks)
+		}
+		score = rankFieldPrefix(w.ranker, v, score, nil, nil)
+	}
+
+	locIdx := locationIndex(loc)
+	w.peak[locIdx] = max(w.peak[locIdx], score)
+	if isIdent {
+		w.identifiers.offer(idx, score, v, win, nil, nil)
+		return
+	}
+	if w.context.active {
+		w.context.fieldAt(idx, b.slots[idx], &w.views.fields[idx], v, score, nil)
+	}
+	slot, kept := w.top.Offer(idx, score)
+	if kept {
+		w.keptValues++
+		if score < w.worstValueScore {
+			w.worstValueScore = score
+		}
+		if slot == len(w.prefixes) {
+			w.prefixes = append(w.prefixes, [88]float32{})
+		}
+		copy(w.prefixes[slot][:], v[:88])
+		if w.collectWindows {
+			if slot == len(w.windows) {
+				w.windows = append(w.windows, win)
+			} else {
+				w.windows[slot] = win
+			}
+		}
+		if w.values.active {
+			if valSlot := w.values.reserve(slot, risk); valSlot >= 0 {
+				dst := &w.values.slots[valSlot]
+				*dst = httpValueSlot{}
+				valueOrigin{
+					location: uint8(locationIndex(loc)),
+					form:     container == httpForm,
+					json:     container == httpJSON,
+					nonempty: len(raw) > 0,
+					kind:     valueScalar,
+				}.project(&dst.vector, (*[DimValuePath]float32)(v[:DimValuePath]), nil, nil)
+			}
+		}
+	}
+}
+
 func (w *HTTPRegionWorkspace) releaseInput() {
+	w.emitReq = nil
+	w.emitSt = httpEmitState{}
 	if h := w.structure; h != nil {
 		h.facts = ragel.SyntaxFacts{}
 		h.readings = ragel.Interpretations{}

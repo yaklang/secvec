@@ -24,12 +24,18 @@ var segmentLanguages = sync.OnceValue(func() *ragel.LanguagePlan {
 })
 
 var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
+	return compilePayloadActions(segmentLanguages())
+})
+
+var httpPayloadActions = standaloneActions
+
+func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, error) {
 	program, ids := declaredPayload()
 	a, err := ragel.CompileFlowActions(program, ragel.FlowActionSpec{
 		Views:      vecplan.DocumentOutputs(),
 		Selection:  vecplan.DocumentSelection(),
 		Through:    vecplan.ShortActions(ids.subs.uriRedir, ids.subs.shortShellTail),
-		Languages:  segmentLanguages(),
+		Languages:  languages,
 		Partitions: vecplan.DocumentSections(), Intervals: vecplan.DocumentIntervals(),
 		Window:   vecplan.LocalWindow(ids.regs.scriptEnd),
 		MaxBytes: 65536, Lookahead: 384, Runs: vecplan.WindowRuns(),
@@ -43,7 +49,7 @@ var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
 	mask := primitiveFlagMask(&ids.flags)
 	numbers := &coordinateIDs{flags: ids.flags, slots: ids.slots, regs: ids.regs, chains: ids.ids, independent: mask}
 	return &payloadActions{a, numbers, ids, mask, program.NumChains()}, nil
-})
+}
 
 type segmentPolicy struct {
 	retain                        *coordinateFacts
@@ -146,10 +152,10 @@ func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, vie
 			// strong primitive is present, apply() cannot raise a coordinate
 			// through either classical lane. Other consumers still need metadata.
 			strong := hasStrongPrimitive(&v)
-			if !strong && observedTerms(raw).vectorWitness(n, &st.RawTrim, &st.RawByteMask, act, ragel.TrackRaw, &p.flags, a, &w) {
+			if !strong && observedTerms(raw).vectorWitness(n, &st.RawTrim, &st.RawByteMask, st.URLEncBytes, act, ragel.TrackRaw, &p.flags, a, &w) {
 				need |= projector.NeedPrimary
 			}
-			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(&st, n) && !strong && !w.rawOK && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, act, ragel.TrackDecoded, &p.flags, a, &w) {
+			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(&st, n) && !strong && !w.rawOK && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, st.URLEncBytes, act, ragel.TrackDecoded, &p.flags, a, &w) {
 				need |= projector.NeedNormalized
 			}
 			if d.retain != nil {

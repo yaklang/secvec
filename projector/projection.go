@@ -32,6 +32,14 @@ func (p *Projection) Has(i int) bool {
 // Message and transport dimensions still require separate context.
 func (p *Projection) Complete() bool { return p.complete && p.Status == 0 }
 
+// MarkCleanComplete seals a complete-rollup projection whose single-pass
+// minirehs facts have already certified zero syntax/keyword/attack triggers.
+func (p *Projection) MarkCleanComplete() {
+	if p != nil && p.Status == 0 {
+		p.complete = true
+	}
+}
+
 func (p *Projection) set(i int, x float32) {
 	p.Vector[i] = x
 	p.known[i>>6] |= 1 << (i & 63)
