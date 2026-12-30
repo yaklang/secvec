@@ -57,7 +57,7 @@ type cookieEvidence struct {
 	origin                                     fieldOrigin
 }
 
-func (c *cookieEvidence) commit(item ragel.ListEvent, from fieldOrigin) {
+func (c *cookieEvidence) commit(item *ragel.ListEvent, from fieldOrigin) {
 	if item.Equal > item.Start {
 		c.names++
 		if item.Duplicate {
@@ -72,7 +72,7 @@ func (c *cookieEvidence) commit(item ragel.ListEvent, from fieldOrigin) {
 		return
 	}
 	c.fragments++
-	switch cookieFragmentPlan(&item) {
+	switch cookieFragmentPlan(item) {
 	case fielddecision.OperandPresent:
 		if !c.observed {
 			c.origin = from

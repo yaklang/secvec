@@ -137,8 +137,13 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	c := &p.coverage
 	c.fields++
 	c.status |= f.Status
-	item, hasItem := o.Item()
-	state, constant := p.project(o, f, fRole, &from, item, hasItem, &res.Projection)
+	if o.CopyItem(&res.Item) {
+		res.HasItem = true
+	} else if res.HasItem {
+		res.Item = ragel.ListEvent{}
+		res.HasItem = false
+	}
+	state, constant := p.project(o, f, fRole, &from, &res.Projection)
 	var sample ragel.GramSample
 	var wideStatus ragel.GrammarStatus
 	var haveSample bool
@@ -215,8 +220,6 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 		res.View = from.view
 		res.State = state
 		res.constant = constant
-		res.Item = item
-		res.HasItem = hasItem
 		res.Shared = o.Alias()
 		res.SharedPrefix = o.SharedPrefix()
 		if p.observePtr != nil {
@@ -230,14 +233,14 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	}
 }
 
-func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role ragel.Role, from *fieldOrigin, item ragel.ListEvent, hasItem bool, row *projector.Projection) (FieldState, int) {
+func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role ragel.Role, from *fieldOrigin, row *projector.Projection) (FieldState, int) {
 	id, c := from.id, &p.coverage
 	if id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare {
-		if !hasItem {
+		if !p.res.HasItem {
 			*row = projector.Projection{Missing: projector.NeedAction}
 			return FieldIncomplete, 0
 		}
-		p.cookies.commit(item, *from)
+		p.cookies.commit(&p.res.Item, *from)
 	}
 	switch id.Part {
 	case ragel.FlowContent, plans.FlowCookieValue, plans.FlowQueryValue, plans.FlowFormValue:
