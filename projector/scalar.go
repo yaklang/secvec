@@ -21,9 +21,15 @@ func FinishSketch(dst *[SketchDimCount]float32, sketch [SketchDimCount]int16, n 
 // Delayed projection retains only counts. Selection and ranking cannot
 // acquire access to the source spelling or restart a terminal.
 func Scalar(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v [128]float32, ok bool) {
+	ok = writeScalar(&v, &stats, kind, boolean, delay)
+	return
+}
+
+// writeScalar fills a zeroed projection owned by the caller.
+func writeScalar(v *[128]float32, stats *ragel.Rollup, kind scalarKind, boolean, delay bool) bool {
 	n := stats.Width
 	if !stats.Complete || n < 1 || n > 64 || kind != cleanNumber && kind != cleanIdent && kind != cleanHex {
-		return v, false
+		return false
 	}
 	if !delay || n < 3 {
 		FinishSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), stats.Sketch, n)
@@ -42,8 +48,8 @@ func Scalar(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v [128]fl
 	for i, c := range stats.Split {
 		d.Split[i] = ragel.DistributionSplit{Head: uint16(c.Head), Total: uint16(c.Total)}
 	}
-	ScalarFeatures(&v, &d, kind, boolean, true, false, 0)
-	return v, true
+	ScalarFeatures(v, &d, kind, boolean, true, false, 0)
+	return true
 }
 
 const maxHTTPFastScalarBytes = fieldplan.MaxScalarWidth
@@ -171,8 +177,20 @@ func Classify(v ragel.ViewFacts, forms uint64, word ragel.FlowWord) (scalarKind,
 	if v.Terminal.StatisticsOnly || v.Status != 0 {
 		return 0, false
 	}
+	return classifyWidth(v.Bytes, forms, word)
+}
+
+// ClassifyTerminal checks one committed rollup using the original word
+// evidence. It never applies view-specific exclusions to the spelling.
+func ClassifyTerminal(t *ragel.TerminalFacts) (scalarKind, bool) {
+	if t == nil || t.StatisticsOnly || !t.Rollup.Complete {
+		return 0, false
+	}
+	return classifyWidth(t.Rollup.Width, t.Forms, t.Word)
+}
+func classifyWidth(width int, forms uint64, word ragel.FlowWord) (scalarKind, bool) {
 	return fielddecision.Scalar(fielddecision.ScalarFacts{
-		Width:   v.Bytes,
+		Width:   width,
 		Integer: forms&fieldplan.ScalarInteger != 0, Hex: forms&fieldplan.ScalarDigest != 0, LettersAF: forms&fieldplan.ScalarLettersAF != 0, UUID: forms&fieldplan.ScalarUUID != 0,
 		LeadingDash: forms&fieldplan.ScalarDash != 0, Carrier: forms&fieldplan.ScalarCarrier != 0,
 		WholeWord: word.Whole, HasLetter: word.Tags&fieldplan.HasLetter != 0, Rejected: word.Hits != 0,

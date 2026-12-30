@@ -17,10 +17,7 @@ type terminal struct {
 
 func classifyTerminal(f ragel.TerminalFacts) terminal {
 	t := terminal{stats: f.Rollup, forms: f.Forms}
-	if !f.Rollup.Complete || f.StatisticsOnly {
-		return t
-	}
-	t.kind, t.admitted = scalarClass(ragel.ViewFacts{Bytes: f.Rollup.Width}, f.Forms, f.Word)
+	t.kind, t.admitted = projector.ClassifyTerminal(&f)
 	return t
 }
 

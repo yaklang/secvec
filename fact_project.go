@@ -87,7 +87,11 @@ func (p *fieldProjection) SkipFieldActions(o ragel.FlowOutput) bool {
 	}
 	h := o.ActionSpelling()
 	a, active := o.Actions()
-	return active && a.Status() == 0 && !h.Reduced && !h.Sampled && h.Width == v.Bytes && classifyTerminal(v.Terminal).admitted
+	if !active || a.Status() != 0 || h.Reduced || h.Sampled || h.Width != v.Bytes {
+		return false
+	}
+	_, admitted := projector.ClassifyTerminal(&v.Terminal)
+	return admitted
 }
 
 func exactProtocol(o ragel.FlowOutput, part ragel.FlowPart) int {

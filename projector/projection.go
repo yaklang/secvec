@@ -93,9 +93,8 @@ func (p *Projection) project(f *ragel.FieldFacts, role ragel.Role, view ragel.Gr
 		if word.Hits != 0 && word.Whole && t.Forms&fieldplan.TextWord != 0 && v.Words == 0 && v.Classes == 0 && v.Islands == 0 {
 			word.Hits = fieldplan.RelevantHits(word.Hits, v.Bytes)
 		}
-		if k, ok := Classify(*v, t.Forms, word); ok {
-			if a, ok := Scalar(t.Rollup, k, t.Forms&fieldplan.ScalarBoolean != 0, false); ok {
-				p.Vector = a
+		if k, ok := classifyWidth(n, t.Forms, word); ok && !t.StatisticsOnly && v.Status == 0 {
+			if writeScalar(&p.Vector, &t.Rollup, k, t.Forms&fieldplan.ScalarBoolean != 0, false) {
 				p.finalize()
 				return true
 			}

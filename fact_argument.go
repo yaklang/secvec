@@ -13,7 +13,7 @@ type argumentEvidence struct {
 	role   int32
 }
 
-func phraseRole(o ragel.FlowOutput, v ragel.ViewFacts) (int32, ragel.GrammarStatus) {
+func phraseRole(o ragel.FlowOutput, v *ragel.ViewFacts) (int32, ragel.GrammarStatus) {
 	// Width is part of the language, independent of observer budgets.
 	if v.Bytes < 6 || v.Bytes > 512 {
 		return 0, 0
@@ -46,9 +46,9 @@ func (p *fieldProjection) commitArgument(o ragel.FlowOutput, f *ragel.FieldFacts
 	}
 	var a fielddecision.ArgumentFacts
 	var status ragel.GrammarStatus
-	a.Raw, status = phraseRole(o, f.Raw)
+	a.Raw, status = phraseRole(o, &f.Raw)
 	if !o.Alias() && f.Derived.View != ragel.RawView {
-		role, st := phraseRole(o, f.Derived)
+		role, st := phraseRole(o, &f.Derived)
 		a.HasDerived, a.Derived = true, role
 		status |= st
 	}

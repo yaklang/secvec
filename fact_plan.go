@@ -6,7 +6,6 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans"
-	"github.com/yaklang/secvec/projector"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -221,8 +220,4 @@ func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, 
 		Sources:  plans.Sources(),
 		Bindings: bindings,
 	})
-}
-
-func scalarClass(v ragel.ViewFacts, forms uint64, word ragel.FlowWord) (scalarKind, bool) {
-	return projector.Classify(v, forms, word)
 }
