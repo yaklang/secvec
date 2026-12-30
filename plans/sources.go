@@ -90,7 +90,7 @@ func Sources() []ragel.FlowSource {
 			{Role: Version, Part: FlowProtocol}, {Role: HeaderName, Part: FlowHeaderName, Next: HeaderValue, Properties: p.Properties()},
 			{Role: HeaderValue, Part: FlowHeaderValue}, {Role: Body, Part: FlowBody},
 			{Role: PartName, Part: FlowPartName, Next: PartHeader}, {Role: PartHeader, Part: FlowPartHeader}, {Role: PartData, Part: FlowPartData},
-			{Role: JSONName, Part: FlowJSONName}, {Role: JSONString, Part: FlowJSONString}, {Role: JSONLiteral, Part: FlowJSONLiteral},
+			{Role: JSONName, Part: FlowJSONName, ScopedBy: JSONName}, {Role: JSONString, Part: FlowJSONString, ScopedBy: JSONName}, {Role: JSONLiteral, Part: FlowJSONLiteral, ScopedBy: JSONName},
 			{Role: Opaque, Part: FlowOpaque}, {Role: TrailerName, Part: FlowOpaque}, {Role: TrailerValue, Part: FlowOpaque},
 		}
 	}

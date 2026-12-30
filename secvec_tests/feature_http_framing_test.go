@@ -107,3 +107,58 @@ func TestCommittedHTTPFieldTrace(t *testing.T) {
 		}
 	}
 }
+
+func TestCommittedScopeOwnership(t *testing.T) {
+	var ss sv.FieldSession
+	for _, tc := range []struct {
+		body string
+		keys []string
+	}{
+		{"{\"size\":[10,{\"name\":\"sky\"},[12],13],\"next\":true}", []string{"size", "name", "size", "size", "next"}},
+		{"[\"one\",2]", []string{"", ""}},
+		{"{\"a\":{\"id\":1},\"b\":{\"id\":2},\"c\":\"\"}", []string{"id", "id", "c"}},
+	} {
+		req := []byte(fmt.Sprintf("POST /edit HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(tc.body), tc.body))
+		for cut := 0; cut < len(req); cut++ {
+			owners := map[int]string{}
+			i := 0
+			err := ss.ResetHTTP(plans.FlowRequest, 0, func(r sv.FieldResult) {
+				id := r.Identity
+				switch id.Part {
+				case plans.FlowJSONName:
+					owners[id.Ordinal] = string(req[r.Facts.RawStart:r.Facts.RawEnd])
+				case plans.FlowJSONLiteral, plans.FlowJSONString:
+					if i >= len(tc.keys) || owners[id.Parent] != tc.keys[i] {
+						t.Fatalf("cut %d leaf %d mismatched physical owner", cut, i)
+					}
+					i++
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cut > 0 {
+				if _, err = ss.Feed(req[:cut], false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = ss.Feed(req[cut:], true); err != nil || i != len(tc.keys) {
+				t.Fatalf("cut %d values=%d, err=%v", cut, i, err)
+			}
+		}
+		d := sv.DissectHTTP(req, nil, sv.FlowMeta{})
+		i := 0
+		for _, p := range d.Params {
+			if p.Location != sv.LocBody {
+				continue
+			}
+			if i >= len(tc.keys) || p.Name != tc.keys[i] {
+				t.Fatalf("dissection lost leaf %d", i)
+			}
+			i++
+		}
+		if i != len(tc.keys) {
+			t.Fatalf("dissection leaves=%d want=%d", i, len(tc.keys))
+		}
+	}
+}

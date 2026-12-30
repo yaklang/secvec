@@ -28,23 +28,26 @@ const (
 type FieldResult struct {
 	// Spelling describes the action input. Its coordinates may be local
 	// to a bounded syntax view. Facts always describes the source field.
-	Spelling     ragel.ActionSpelling
-	Records      ragel.RecordStats
-	wide         projector.Wide
-	wideStatus   ragel.GrammarStatus
-	Identity     ragel.FlowIdentity
-	Role         ragel.Role
-	Facts        ragel.FieldFacts
-	factsRef     *ragel.FieldFacts
-	View         ragel.GrammarView
-	Projection   projector.Projection
-	State        FieldState
-	Item         ragel.ListEvent
-	HasItem      bool
-	Shared       bool
-	SharedPrefix int
-	Exact        uint16
-	constant     int
+	Spelling   ragel.ActionSpelling
+	Records    ragel.RecordStats
+	wide       projector.Wide
+	wideStatus ragel.GrammarStatus
+	// KeyStart and KeyEnd refer to the owning physical key of a scoped
+	// value. KeyEnd is zero if there is no key interval.
+	KeyStart, KeyEnd int
+	Identity         ragel.FlowIdentity
+	Role             ragel.Role
+	Facts            ragel.FieldFacts
+	factsRef         *ragel.FieldFacts
+	View             ragel.GrammarView
+	Projection       projector.Projection
+	State            FieldState
+	Item             ragel.ListEvent
+	HasItem          bool
+	Shared           bool
+	SharedPrefix     int
+	Exact            uint16
+	constant         int
 }
 
 // Vector64 returns the core payload coordinates. The low coordinates

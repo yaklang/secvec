@@ -648,16 +648,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					name = pendingKey
 				}
 			case plans.FlowJSONName:
-				pendingKey, pendingKeyPar = text, id.Parent
 				sketch.addPrefixStr("J:", text)
-				if !id.Bare {
-					return
-				}
-				loc, name, container = LocBody, text, httpJSON
+				return
 			case plans.FlowJSONString, plans.FlowJSONLiteral:
 				loc, container = LocBody, httpJSON
-				if id.Parent == pendingKeyPar {
-					name = pendingKey
+				if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= f.RawStart {
+					_, name = sliceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
 				}
 			case plans.FlowPartHeader, plans.FlowPartData:
 				loc, name, container = LocBody, pendingPart, httpMultipart

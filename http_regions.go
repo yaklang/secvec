@@ -514,13 +514,12 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			name = st.pendingKey
 		}
 	case plans.FlowJSONName:
-		st.pendingKey, st.pendingKeyPar = text, id.Parent
 		loc, name, container = LocBody, text, httpJSON
 		isIdent = !id.Bare
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
 		loc, container = LocBody, httpJSON
-		if id.Parent == st.pendingKeyPar {
-			name = st.pendingKey
+		if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= start {
+			name = unsafe.String(unsafe.SliceData(rawReq[res.KeyStart:res.KeyEnd]), res.KeyEnd-res.KeyStart)
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:
 		loc, name, container = LocBody, st.pendingPart, httpMultipart
