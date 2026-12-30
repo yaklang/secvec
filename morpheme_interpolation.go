@@ -205,3 +205,34 @@ func (s *payloadStream) marginInterpolation(trace *familyTrace) islandDecision {
 	d.end += uint32(start)
 	return d
 }
+
+// This contributor consumes only a sealed field and has no HTTP dependency.
+func (trace *familyTrace) applicationDecision(w *morpheme.Workspace) islandDecision {
+	p, ok := w.CompleteMemberApplication()
+	if !ok {
+		return islandDecision{}
+	}
+	method, key, ok := p.AppliedMember()
+	if !ok {
+		return islandDecision{}
+	}
+	switch p.Form {
+	case morpheme.PrefixedApplication:
+		if !w.IdentifierIs(p.Head, "new") {
+			return islandDecision{}
+		}
+		evaluate := !key.IsIdentifierLike() && (w.IdentifierIs(method, "evaluate") || w.IdentifierIs(method, "eval"))
+		launch := (w.IdentifierIs(method, "exec") || w.IdentifierIs(method, "execute")) &&
+			(w.IdentifierIs(key, "executable") || w.IdentifierIs(key, "command"))
+		if !evaluate && !launch {
+			return islandDecision{}
+		}
+	case morpheme.SequenceApplication:
+		if !w.IdentifierIs(method, "execute") {
+			return islandDecision{}
+		}
+	default:
+		return islandDecision{}
+	}
+	return trace.projectInterpolation(p, false)
+}
