@@ -357,6 +357,8 @@ func completeFormPairMeta(rawWidth int, f httpParamRef, m *httpFieldMeta, st *ra
 }
 
 type httpParamViews struct {
+	snapshot   bool
+	observed   []HTTPParamFacts
 	source     parameterSource
 	references []referenceColumn
 	cookieMask [48][2]uint64
@@ -473,16 +475,19 @@ func fieldShape(v *PVec2x) (uint8, float32) {
 }
 
 func assignFieldRole(named HTTPParamRole, loc ParamLocation, shape uint8, fit float32) (HTTPParamRole, float32) {
+	return assignFieldRoleAt(named, locationIndex(loc), shape, fit)
+}
+func assignFieldRoleAt(named HTTPParamRole, loc int, shape uint8, fit float32) (HTTPParamRole, float32) {
 	if named != HTTPRoleUnknown {
 		return named, 1
 	}
-	if loc == LocHeader {
+	if loc == locationIndex(LocHeader) {
 		return HTTPRoleMetadata, 0.8
 	}
-	if loc == LocCookie {
+	if loc == locationIndex(LocCookie) {
 		return HTTPRoleMetadata, 0.6
 	}
-	if loc == LocPath {
+	if loc == locationIndex(LocPath) {
 		return HTTPRoleIdentifier, 0.75
 	}
 	if fit < 0.65 {
@@ -492,23 +497,23 @@ func assignFieldRole(named HTTPParamRole, loc ParamLocation, shape uint8, fit fl
 	return roles[shape], fit * 0.5
 }
 
-func roleEvidence(role HTTPParamRole, v *[88]float32, hb *[40]float32) (fit, route, risk float32) {
+func roleEvidence(role HTTPParamRole, v *[88]float32, h *paramRouteEvidence) (fit, route, risk float32) {
 	switch role {
 	case HTTPRoleCredential, HTTPRoleToken:
 		fit = max(v[DimHashLike], v[DimB64JWTLike], v[DimAlphaIdentPurity], v[DimNumericPurity])
-		route = hb[Dim2xHTTPIsAuthLogin-88]
+		route = h.auth
 		risk = v[Dim2xSubAuthJWTTamper]
 	case HTTPRoleURL:
 		fit = max(v[DimURIPathLike], v[Dim2xSuppressSafeURI])
-		route = hb[Dim2xHTTPIsWebhookRPC-88]
+		route = h.webhook
 		risk = max(v[Dim2xSubURLAuthorityRisk], v[Dim2xSubOpenRedirect], v[DimPrimPathTraversal])
 	case HTTPRoleDocument:
 		fit = max(v[DimStructuredLike], v[Dim2xSuppressCleanStruct])
-		route = hb[Dim2xHTTPIsWebhookRPC-88]
+		route = h.webhook
 		risk = max(v[DimPrimDeserMagic], v[Dim2xFormatProtoAnomaly], v[DimPrimXXEEntity])
 	case HTTPRoleFile:
 		fit = max(v[DimURIPathLike], v[DimAlphaIdentPurity])
-		route = hb[Dim2xHTTPIsUpload-88]
+		route = h.upload
 		risk = max(v[DimPrimPathTraversal], v[DimPrimSensitivePath])
 	case HTTPRoleText:
 		fit = max(v[DimNaturalTextLike], v[DimAlphaIdentPurity], v[Dim2xSuppressProse])
@@ -521,7 +526,7 @@ func roleEvidence(role HTTPParamRole, v *[88]float32, hb *[40]float32) (fit, rou
 		if role == HTTPRoleIdentifier {
 			fit = max(fit, v[DimAlphaIdentPurity], v[DimHashLike])
 		}
-		route = hb[Dim2xHTTPIsBulkExport-88]
+		route = h.bulk
 		risk = max(v[DimPrimTautology], v[Dim2xSubSQLiUnionStack], v[Dim2xSubSQLiTimeError])
 	}
 	return
@@ -617,59 +622,10 @@ func (t *httpFieldTotals) finish(w *httpParamViews, i int, p *ParamSlot, hb *[40
 	t.finishPrefix(w, i, &f, (*[88]float32)(w.sourceVector(batch, i, p)[:88]), hb, batch, route, count, out)
 }
 
-// Both legacy slots and retained regions already own the same 88
-// payload coordinates. Materialize them directly into the final vector.
-func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef, v *[88]float32, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
-	stats := &batch.stats
+// Resolve the request-local name index while the collection still owns
+// the keys. Only completed group statistics cross the projection boundary.
+func (w *httpParamViews) groupStats(i int, f *httpParamRef) httpGroupStats {
 	m := &w.fields[i]
-	copy(out[:88], v[:88])
-	clear(out[88:])
-	loc := locationIndex(f.loc)
-
-	out[DimHTTPParamPresent] = 1
-	out[DimHTTPParamPath+loc] = 1
-	role, confidence := assignFieldRole(m.keyFacts.role, f.loc, m.shape, m.fit)
-	out[DimHTTPParamRole] = float32(role) / float32(HTTPRoleMetadata)
-	out[DimHTTPParamRoleConfidence] = confidence
-	out[DimHTTPParamShapeFit] = m.fit
-	out[DimHTTPParamComplete] = httpBit(!m.truncated && !m.broken)
-	if !m.noTrack {
-		out[DimHTTPParamEncodingFit] = 1 - m.invalidEscapes
-		out[DimHTTPParamTypeStable] = httpBit(!m.unstable)
-		out[DimHTTPParamDecodeDepth] = float32(m.layers) / 4
-		out[DimHTTPParamResidualEscape] = httpBit(m.residual)
-		out[DimHTTPParamTrackAgreement] = m.agreement
-	}
-	out[DimHTTPParamDepth] = float32(min(m.depth, 8)) / 8
-	out[DimHTTPParamRoleFit], out[DimHTTPParamRouteFit], out[DimHTTPParamRoleRisk] = roleEvidence(role, v, hb)
-	out[DimHTTPParamIncomplete] = httpBit(m.truncated || m.overflow || m.noTrack || m.broken || batch.budget[loc].partial || (f.loc == LocCookie && stats.FilteredCookies > 0) || (f.loc == LocBody && stats.Incomplete))
-	risk := m.risk
-	out[DimHTTPParamRisk] = risk
-	out[DimHTTPParamFamilyCount] = fieldFamilies(v)
-	out[DimHTTPParamBoundaryIssue] = max(httpBit(m.broken), v[DimQuoteImbalance], v[Dim2xSubCRLFHeaderSplit])
-	out[DimHTTPParamContainerConflict] = httpBit(m.conflict)
-	out[DimHTTPParamBenignStructure] = max(v[Dim2xSuppressCleanStruct], v[Dim2xSuppressSafeURI], v[Dim2xSuppressProse], v[Dim2xSuppressArticleHTML])
-	out[DimHTTPParamProtocolAnomaly] = hb[Dim2xHTTPWAFBypassHdr-88]
-	if route != nil {
-		sketch := *route
-		sketch.recordHash(m.keyFacts.hash)
-		if m.parent != 0 {
-			sketch.recordHash(m.parent)
-		}
-		sketch.recordHash(0x100 + uint64(loc))
-		sketch.recordHash(0x200 + uint64(role))
-		// The trained sketch describes the framing, not the authority of
-		// the enclosing media type. Embedded records use the same delimiters.
-		container := m.container
-		if container == httpEmbeddedParts {
-			container = httpMultipart
-		}
-		sketch.recordHash(0x300 + uint64(container))
-		sketch.finish(out[DimHTTPParamSketchStart:])
-	}
-	n := max(1, len(w.fields)-t.identifiers)
-	out[DimHTTPParamCount] = count
-	out[DimHTTPParamLocationShare] = float32(t.counts[loc]) / float32(n)
 	var g httpGroupStats
 	if s := w.short; s != nil {
 		slot := s.groupFor[i]
@@ -695,15 +651,33 @@ func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef
 			g = w.groups[httpGroup{m.scope, f.name, m.parent, f.loc}]
 		}
 	}
-	out[DimHTTPParamRepeated] = httpBit(g.repeated)
-	out[DimHTTPParamRepeatedTypeConflict] = httpBit(g.conflict)
-	if n > 1 {
-		out[DimHTTPParamRelativeRisk] = clamp01(float64(risk) - (t.sum-float64(risk))/float64(n-1))
-		out[DimHTTPParamPeerRisk] = t.first
-		if risk == t.first {
-			out[DimHTTPParamPeerRisk] = t.second
-		}
+
+	return g
+}
+
+func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef, v *[88]float32, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
+	m := &w.fields[i]
+	loc := locationIndex(f.loc)
+	data := paramObservation{
+		index: i, loc: loc, depth: m.depth, count: count,
+		peers: max(1, len(w.fields)-t.identifiers), local: t.counts[loc],
+		first: t.first, second: t.second, sum: t.sum,
+		parent: m.parent, key: m.keyFacts.hash,
+		hints: paramRouteEvidence{auth: hb[Dim2xHTTPIsAuthLogin-88], webhook: hb[Dim2xHTTPIsWebhookRPC-88], upload: hb[Dim2xHTTPIsUpload-88], bulk: hb[Dim2xHTTPIsBulkExport-88], anomaly: hb[Dim2xHTTPWAFBypassHdr-88]},
+		risk:  m.risk, agreement: m.agreement, fit: m.fit, invalidEscapes: m.invalidEscapes,
+		group: w.groupStats(i, f), named: m.keyFacts.role,
+		layers: m.layers, shape: m.shape, container: m.container,
+		truncated: m.truncated, broken: m.broken, noTrack: m.noTrack, unstable: m.unstable, residual: m.residual, conflict: m.conflict, overflow: m.overflow,
+		sampled:    batch.budget[loc].partial || f.loc == LocCookie && batch.stats.FilteredCookies > 0 || f.loc == LocBody && batch.stats.Incomplete,
+		identifier: m.identifier, present: true, routeKnown: route != nil,
 	}
+	if route != nil {
+		data.route = *route
+	}
+	if w.snapshot {
+		w.observed = append(w.observed, HTTPParamFacts{prefix: *v, context: data})
+	}
+	data.project(v, out)
 }
 
 func httpFieldCount(n int) float32 {
