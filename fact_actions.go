@@ -127,13 +127,14 @@ func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, vie
 		a = view.Actions
 	}
 	st := a.Statistics()
-	return p.finishMeasured(s, a, &st, a.Results(), view.Status)
+	var v PVec2x
+	need := p.finishMeasured(s, a, &st, a.Results(), view.Status, &v)
+	return v, need
 }
 
 // finishMeasured uses the parent statistics unless a distinct local
 // window was committed. Neither the raw spelling nor a decoder is needed.
-func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st *ragel.StreamStats, act ragel.ActionFacts, status ragel.GrammarStatus) (PVec2x, projector.Requirement) {
-	var v PVec2x
+func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st *ragel.StreamStats, act ragel.ActionFacts, status ragel.GrammarStatus, v *PVec2x) projector.Requirement {
 	var need projector.Requirement
 	q := vectorFrame{frameInputs: s.frame, scores: &zeroEmbedChainScores, pairs: &zeroEmbedBigram}
 	if !q.zeroChains {
@@ -151,7 +152,7 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 		d.retain.capture(&q, &pi, &sum, p.numbers, d.focus)
 	}
 	h := shannonEntropyMasked(&st.Freq, &st.RawByteMask, n)
-	if !q.coordinates(&pi, &p.slots, h, &sum, &v, nil) {
+	if !q.coordinates(&pi, &p.slots, h, &sum, v, nil) {
 		if q.wantsWitness(&sum) {
 			w := segmentWitness{ready: true, decodedReady: true}
 			if observedTerms(raw).narrowing(st) {
@@ -163,7 +164,7 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 			// The vector consumer has no use for document metadata. Once a
 			// strong primitive is present, apply() cannot raise a coordinate
 			// through either classical lane. Other consumers still need metadata.
-			strong := hasStrongPrimitive(&v)
+			strong := hasStrongPrimitive(v)
 			if !strong && observedTerms(raw).vectorWitness(n, &st.RawTrim, &st.RawByteMask, st.URLEncBytes, act, ragel.TrackRaw, &p.flags, a, &w) {
 				need |= projector.NeedPrimary
 			}
@@ -173,22 +174,22 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 			if d.retain != nil {
 				d.retain.witness = w
 			}
-			q.consumeWitness(&w, &v, &sum, st)
+			q.consumeWitness(&w, v, &sum, st)
 		}
-		doc := q.documentScores(&pi, &sum, &v)
+		doc := q.documentScores(&pi, &sum, v)
 		if d.retain != nil {
 			d.retain.document = doc
 		}
-		q.finish(&pi, &p.slots, doc, &sum, &v, nil)
+		q.finish(&pi, &p.slots, doc, &sum, v, nil)
 	}
 	if d.focus {
 		minJS, source := v[Dim2xSuppressMinifiedJS], v[Dim2xSuppressSourceCode]
-		eff, genre := finalizeSingleSegmentGenre(&v, &sum, d.profile)
+		eff, genre := finalizeSingleSegmentGenre(v, &sum, d.profile)
 		if d.detail != nil {
-			d.detail.single(&v, &sum, d.whole, operatorHits(act), minJS, source, eff, genre)
+			d.detail.single(v, &sum, d.whole, operatorHits(act), minJS, source, eff, genre)
 		}
 	}
-	return v, need
+	return need
 }
 
 // documentScores combines committed registers. Neither ranking nor a

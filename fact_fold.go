@@ -14,23 +14,33 @@ type payloadFold struct {
 	detail  *documentProjection
 	keep    *payloadCapture
 
-	main, alt projector.Projection
-	column    ragel.ActionColumn
-	multi     bool
-	single    segmentSeed
-	window    ragel.WindowRequest
-	doc       *documentFold
-	result    PVec2x
-	need      projector.Requirement
+	main   *projector.Projection
+	alt    projector.Projection
+	column ragel.ActionColumn
+	multi  bool
+	single segmentSeed
+	window ragel.WindowRequest
+	doc    *documentFold
+	result *PVec2x
+	need   projector.Requirement
 }
 
-func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture) *payloadFold {
+func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture, out *projector.Projection) *payloadFold {
+	r.main = out
 	r.plan, r.profile, r.detail, r.keep = plan, profile, detail, keep
 	return r
 }
 
 func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
-	r.column, r.multi, r.need, r.result = h, false, 0, PVec2x{}
+	r.column, r.multi, r.need = h, false, 0
+	// Project directly into the subscriber's destination. An independent
+	// spelling must never overwrite the already committed parent.
+	dst := r.main
+	if h.Alternate {
+		dst = &r.alt
+	}
+	*dst = projector.Projection{Missing: projector.NeedAction}
+	r.result = (*PVec2x)(&dst.Vector)
 	f, _ := h.Field.FactsPtr()
 	a, spelling := h.Parent, h.Spelling
 	if f == nil {
@@ -45,8 +55,6 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	if h.Alternate {
 		detail, keep = nil, nil
 	} else {
-		r.main = projector.Projection{Missing: projector.NeedAction}
-		r.alt = projector.Projection{Missing: projector.NeedAction}
 		if keep != nil {
 			keep.output = PayloadObservation{start: f.RawStart, end: f.RawEnd, spelling: spelling}
 			keep.generation++
@@ -98,7 +106,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 				keep.output.terminal = t
 			}
 			v := t.project(false)
-			r.result = v
+			*r.result = v
 			if detail != nil {
 				detail.out = DocumentReport{ScannedBytes: n, SegmentCount: 1, DominantGenre: "structured"}
 				if t.kind == cleanIdent && v[Dim2xSuppressCleanStruct] < .65 {
@@ -130,7 +138,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	// Without a child window the committed parent is the final operand.
 	// Complete the projection here, retaining no aliases to the action lane.
 	if !r.window.Anchor && !r.window.Prefix {
-		r.result, r.need = p.finishMeasured(&r.single, a, &st, act, 0)
+		r.need = p.finishMeasured(&r.single, a, &st, act, 0, r.result)
 		r.notifyOperators(ragel.IntervalFacts{Parent: a})
 		return false
 	}
@@ -151,7 +159,7 @@ func (r *payloadFold) CommitInterval(facts ragel.IntervalFacts) bool {
 	if r.multi {
 		return r.doc.commit(facts)
 	}
-	r.result, r.need = r.plan.finishInterval(&r.single, facts.Parent, facts.Window)
+	*r.result, r.need = r.plan.finishInterval(&r.single, facts.Parent, facts.Window)
 	r.notifyOperators(facts)
 	return true
 }
@@ -172,17 +180,18 @@ func (r *payloadFold) CloseColumn(state ragel.GrammarStatus) {
 	}
 	if r.multi {
 		if r.need == 0 {
-			r.result, r.need = r.doc.finish()
+			*r.result, r.need = r.doc.finish()
 		}
 		r.doc.release()
 	}
 	h := r.column
 	f, role := h.Field.FactsPtr()
-	dst := &r.main
+	dst := r.main
 	if h.Alternate {
 		dst = &r.alt
 	}
-	projector.CommitColumn(dst, f, role, h.Field.Identity(), h.Field.ActionView(), h.Parent.Status(), (*[128]float32)(&r.result), r.need)
+	projector.CommitColumn(dst, f, role, h.Field.Identity(), h.Field.ActionView(), h.Parent.Status(), (*[128]float32)(r.result), r.need)
+	r.result = nil
 	r.column = ragel.ActionColumn{}
 	r.single.policy = segmentPolicy{}
 }

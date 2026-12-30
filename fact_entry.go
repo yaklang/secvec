@@ -81,7 +81,7 @@ func (r *payloadColumn) ColumnFold() ragel.ActionFold {
 	if r.report.limit != 0 {
 		detail = &r.report
 	}
-	return r.fold.bind(r.actions, r.profile, detail, nil)
+	return r.fold.bind(r.actions, r.profile, detail, nil, &r.projection)
 }
 
 // The short diagnostic spelling historically has one EOF and one
@@ -99,7 +99,7 @@ func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
 	if r.report.limit != 0 {
 		detail = &r.report
 	}
-	row := r.fold.main
+	row := &r.projection
 	if detail != nil && row.Complete() {
 		if detail.selected != nil {
 			*detail.selected = PVec2x(row.Vector)
@@ -122,7 +122,6 @@ func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
 		}
 		r.signal.keys.Count = n
 	}
-	r.projection = row
 	if sample, _, present := o.IndexedGrams(); present {
 		r.wide = projector.NormalizeWide(sample)
 	}

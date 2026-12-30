@@ -55,16 +55,18 @@ func CommitColumn(p *Projection, f *ragel.FieldFacts, role ragel.Role, id ragel.
 		*p = Projection{Missing: NeedAction}
 		return
 	}
-	*p = Projection{RawStart: f.RawStart, RawEnd: f.RawEnd, Role: role, View: view, Missing: missing, Status: status}
-	if p.Status != 0 {
-		p.Missing |= NeedBudget
+	if status != 0 {
+		*p = Projection{RawStart: f.RawStart, RawEnd: f.RawEnd, Role: role, View: view, Missing: missing | NeedBudget, Status: status}
 		return
 	}
-	p.Vector = *values
+	p.RawStart, p.RawEnd, p.Role, p.View = f.RawStart, f.RawEnd, role, view
+	p.Missing, p.Status, p.known, p.complete = missing, 0, [2]uint64{}, false
+	if values != &p.Vector {
+		p.Vector = *values
+	}
 	if p.Missing == 0 {
 		p.finalize()
 	}
-
 }
 
 // CompleteLiterals selects a complete track for the current field only.

@@ -106,7 +106,7 @@ func (p *fieldProjection) ColumnFold() ragel.ActionFold {
 		p.fold = new(payloadFold)
 	}
 	plan, _ := standaloneActions()
-	return p.fold.bind(plan, p.profile, nil, p.keep)
+	return p.fold.bind(plan, p.profile, nil, p.keep, &p.res.Projection)
 }
 func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	res := &p.res
@@ -257,11 +257,10 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role 
 			if o.Alias() {
 				c.shared++
 			}
-			if p.fold == nil {
+			if p.fold == nil || p.fold.main != row {
 				*row = projector.Projection{Missing: projector.NeedAction}
 				return FieldIncomplete, 0
 			}
-			*row = p.fold.main
 			if row.Complete() {
 				return FieldReady, 0
 			}
