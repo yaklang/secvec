@@ -2,7 +2,11 @@ package plans
 
 import "github.com/yaklang/minirehs/ragel"
 
-func headers(s ragel.States, reply, isolated bool) {
+func headers(s ragel.States, reply, isolated, parameters bool) {
+	bearer := "value-start"
+	if parameters {
+		bearer = credentialOperand(s)
+	}
 	cookie := nameCookie
 	if reply {
 		cookie = nameSetCookie
@@ -17,6 +21,7 @@ func headers(s ragel.States, reply, isolated bool) {
 	s["name"] = []ragel.Edge{
 		ragel.On(":", "value-start", ragel.Link(HeaderName),
 			ragel.Jump("cookie").ForClass(cookie),
+			ragel.Jump(bearer).ForClass(nameCredential),
 			ragel.Jump("type").ForClass(nameType),
 			ragel.Jump("length").ForClass(nameLength),
 			ragel.Jump("transfer").ForClass(nameTransfer),

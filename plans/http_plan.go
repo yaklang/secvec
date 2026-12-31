@@ -39,9 +39,10 @@ const (
 )
 
 var (
-	request         = compile("method", false, false)
-	isolatedRequest = compile("method", false, true)
-	response        = compile("response-version", true, false)
+	request          = compile("method", false, false, false)
+	isolatedRequest  = compile("method", false, true, false)
+	parameterRequest = compile("method", false, true, true)
+	response         = compile("response-version", true, false, false)
 )
 
 // Request and Response return immutable plans. Each concurrent reader owns
@@ -54,7 +55,7 @@ func Response() *ragel.MachinePlan { return response }
 // application budgets for submitted regions and payload bytes.
 const MaxMessageFields = 65536
 
-func compile(start string, reply, isolated bool) *ragel.MachinePlan {
+func compile(start string, reply, isolated, parameters bool) *ragel.MachinePlan {
 	states := ragel.States{}
 	if reply {
 		states["response-version"] = column(Version, "before-status")
@@ -76,7 +77,7 @@ func compile(start string, reply, isolated bool) *ragel.MachinePlan {
 		queryFields(states)
 		states["version"] = append([]ragel.Edge{ragel.On(" \t", "", ragel.Mark(AmbiguousTarget), ragel.Take(Version))}, line(Version, "header")...)
 	}
-	headers(states, reply, isolated)
+	headers(states, reply, isolated, parameters)
 	cookies(states, reply)
 	entity(states, reply)
 	multipartFields(states)

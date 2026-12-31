@@ -10,6 +10,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/projector"
 )
 
 // Defer allocating the two large vectors per slot until field extraction
@@ -533,13 +534,17 @@ type messageDelivery struct {
 	column                          fieldProvenance
 }
 
-func (c *messageDelivery) sliceText(base []byte, baseStr string, start, end int) ([]byte, string) {
-	raw := base[start:end]
-	if c.borrow {
-		return raw, unsafe.String(unsafe.SliceData(raw), len(raw))
+// A returned spelling belongs to the caller's result, never to the
+// request buffer or a reused transform arena. A workspace snapshot and
+// a physical occurrence have the same coordinates, so keep offsets.
+func occurrenceText(base []byte, owned string, start, end int) ([]byte, string) {
+	raw := base[start:end:end]
+	if len(owned) == len(base) {
+		return raw, owned[start:end]
 	}
-	return raw, reqSliceString(base, baseStr, raw)
+	return raw, string(raw)
 }
+
 func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	call := &sc.call
 	rawReq, reqStr, fd, proto, pBatch, exchange := call.rawReq, call.reqStr, &call.result, &call.proto, &sc.batch, &call.exchange
@@ -552,7 +557,7 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawReq)) {
 		return
 	}
-	raw, text := call.sliceText(rawReq, reqStr, f.RawStart, f.RawEnd)
+	raw, text := occurrenceText(rawReq, reqStr, f.RawStart, f.RawEnd)
 	id := res.Identity
 	v, ok := res.vectorPtr()
 	proto.observeRequest(res, v, ok)
@@ -671,12 +676,12 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		}
 		loc, container = LocBody, httpJSON
 		if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= f.RawStart {
-			_, name = call.sliceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
+			_, name = occurrenceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
 		}
 	case plans.FlowPartData:
 		loc, container = LocBody, httpMultipart
 		if res.Signals.Key.Spelling.Present && res.KeyStart >= 0 && res.KeyEnd >= res.KeyStart && res.KeyEnd <= res.Facts.RawStart {
-			_, name = call.sliceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
+			_, name = occurrenceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
 		}
 		if res.Role == plans.PartFilename {
 			name += "@filename"
@@ -708,6 +713,13 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	}
 	// Only model occurrences contribute to parameter accounting. Envelope
 	// metadata, source delimiters and a second spelling are not more rows.
+	// Public parameter embeddings retain source moments, even when the
+	// model used a shorter measured spelling. Do not mutate a shared row.
+	if ok && res.Spelling.SourceMeasured && res.Spelling.SourceWidth == len(text) {
+		row := *v
+		projector.RestoreDistribution((*[128]float32)(&row), res.Spelling)
+		v = &row
+	}
 	pBatch.recordParameter(loc, container, len(text))
 	exchange.pool.accept(v)
 	pBatch.slots = append(pBatch.slots, httpParamRef{loc: loc, name: name, value: text})
@@ -735,7 +747,7 @@ func (sc *httpFlowScratch) receiveResponse(res *FieldResult) {
 	if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawResp)) {
 		return
 	}
-	raw, text := call.sliceText(rawResp, "", f.RawStart, f.RawEnd)
+	raw, text := occurrenceText(rawResp, "", f.RawStart, f.RawEnd)
 	id := res.Identity
 	_, ok := res.vectorPtr()
 	proto.observeSetCookie(res, &sc.batch.stats)
@@ -790,11 +802,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	pBatch.init()
 	if len(rawReq) > 0 {
 		sc.endpoint = sc.endpoint[:0]
-		plan := compiledDetectorPlan
-		if pBatch.views != nil {
-			plan = compiledParameterPlan
-		}
-		if err := sc.session.session.bindPtr(plan, plans.FlowRequest, 0, sc.onRequest); err == nil {
+		// All dissection variants consume the same occurrence spellings.
+		// Observing parameter rows must not select a different parser.
+		if err := sc.session.session.bindPtr(compiledParameterPlan, plans.FlowRequest, 0, sc.onRequest); err == nil {
 			sc.session.session.consumer.endpoint = &sc.endpoint
 			sc.session.session.consumer.layoutScreen = pBatch.regions != nil && pBatch.regions.screen
 			if pBatch.views != nil {

@@ -18,6 +18,7 @@ const (
 	paramLabel
 	paramFilename
 	paramExtended
+	nameCredential
 )
 
 // Header value selectors share a dictionary with vecplan. Keep control
@@ -100,6 +101,7 @@ func fields() ragel.Schema {
 	add(valueFormSections, ragel.WordExact, "multipart/form-data")
 	add(valueNoBody, ragel.WordExact, "204", "304")
 	add(valueNoBody, ragel.WordPrefix, "1")
+	add(nameCredential, ragel.WordExact, "authorization")
 	return ragel.Schema{Words: words}
 }
 

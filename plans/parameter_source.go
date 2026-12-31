@@ -27,6 +27,7 @@ func ParameterSources() []ragel.FlowSource {
 		if src[i].Kind != FlowRequest {
 			continue
 		}
+		src[i].Plan = parameterRequest
 		for k := range src[i].Bindings {
 			p := &src[i].Bindings[k]
 			if p.Role == CookieName {

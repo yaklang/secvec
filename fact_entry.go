@@ -112,8 +112,8 @@ func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
 	}
 	// The model session exposes the selected syntax window. Public document
 	// embeddings retain the source histogram also used by AnalyzeDocument.
-	if row.Complete() && spelling.SourceMeasured {
-		row.Vector[DimPayloadLenLog], row.Vector[DimShannonEntropy] = projector.SourceDistribution(ragel.RunResult{Width: spelling.SourceWidth, Entropy: spelling.SourceEntropy})
+	if row.Complete() {
+		projector.RestoreDistribution(&row.Vector, spelling)
 	}
 	if r.ordered {
 		n, status, present := o.OrderedKeys(r.signal.keys.Index[:])
