@@ -611,7 +611,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	var track ragel.TrackKind
 	if ok && !id.Discontinuous && !isIdent && w.context.active && w.context.screen && w.context.evidenceTier < 3 {
 		switch {
-		case (loc == LocHeader || res.Role == plans.TrailerName) && st.proto.incident != 0:
+		case (loc == LocHeader || loc == LocCookie || res.Role == plans.TrailerName) && st.proto.incident != 0:
 			switch st.proto.incident {
 			case framingIncident:
 				kind = HTTPBehaviorSmuggling

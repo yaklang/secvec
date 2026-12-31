@@ -21,6 +21,7 @@ type httpProtocolFacts struct {
 	teCount          int
 	hostCount        int
 	claims           originClaims
+	members          [64]memberClaim
 	ingress, limited bool
 	incident         messageIncident
 	pendingWire      HTTPSmugglingFlags
@@ -96,6 +97,8 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		case plans.HeaderResponseOnly, plans.HeaderIPAlias:
 			p.request.anomaly = max(p.request.anomaly, 0.70)
 		}
+	case plans.FlowCookieValue:
+		p.acceptMember(res)
 	case plans.FlowOpaque:
 		if res.Role == plans.TrailerName && plans.ForbiddenTrailer(prop.ID) {
 			p.smuggling |= HTTPSmuggleTrailerFraming
@@ -235,3 +238,33 @@ const (
 	framingIncident messageIncident = iota + 1
 	trustIncident
 )
+
+// memberClaim compares only exact name slots in this message. A different
+// size or hash proves unequal spellings. Equal hashes never prove identity
+// or suppress analysis. Conflicts within a single list are not competing
+// header claims.
+type memberClaim struct {
+	hash         uint64
+	owner, width int
+	varied       bool
+}
+
+func (p *httpProtocolFacts) acceptMember(r *FieldResult) {
+	id, e, v := r.Identity, &r.Item, r.Signals.valueSpelling
+	if !r.HasItem || !v.Present || id.ListKey == 0 || int(id.ListKey) > len(p.members) ||
+		id.Discontinuous || id.Boundary != 0 || id.Property.Role != plans.HeaderCookie ||
+		e.BadName || e.Unbalanced || e.DuplicateUnknown || e.Equal <= e.Start || p.request.headers == 0 ||
+		r.Facts.Raw.Bytes != r.Facts.RawEnd-r.Facts.RawStart {
+		return
+	}
+	m := &p.members[id.ListKey-1]
+	if m.owner == 0 {
+		*m = memberClaim{hash: v.Hash, owner: p.request.headers, width: r.Facts.Raw.Bytes}
+		return
+	}
+	m.varied = m.varied || m.width != r.Facts.Raw.Bytes || m.hash != v.Hash
+	if p.request.headers != m.owner && m.varied {
+		p.incident = trustIncident
+		p.trust |= HTTPTrustCookieConflict
+	}
+}

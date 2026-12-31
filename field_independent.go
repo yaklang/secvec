@@ -10,6 +10,7 @@ import (
 type FieldSignals struct {
 	Route          DeliveredRoute
 	reference      uint32
+	valueSpelling  ragel.SpellingFacts
 	Key            PhysicalFieldKey
 	Line           HeaderSeries
 	PropertyTags   uint16

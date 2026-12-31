@@ -31,6 +31,9 @@ func ParameterSources() []ragel.FlowSource {
 			p := &src[i].Bindings[k]
 			if p.Role == CookieName {
 				p.JoinMatched = true
+				p.ReferenceNames = false
+			} else if p.Role == CookieValue {
+				p.Series = nil
 			}
 		}
 	}

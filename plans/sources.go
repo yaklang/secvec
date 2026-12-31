@@ -71,6 +71,16 @@ func Sources() []ragel.FlowSource { return flowSources(cookieplan.ScreenFields()
 // consumers of the public list output require the raw value classifiers.
 func ProjectionSources() []ragel.FlowSource { return flowSources(cookieplan.ProjectionFields()) }
 
+// Message values need only spelling inequality. No key vocabulary or
+// normalized value matcher is activated by this subscription.
+var memberSpelling = func() *ragel.SeriesPlan {
+	p, err := ragel.CompileSpelling("", nil)
+	if err != nil {
+		panic(err)
+	}
+	return series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Spelling: p})
+}()
+
 // Field names receive one spelling reduction at the close edge. The same
 // evidence travels with a linked value or its parent's scoped array entries.
 var fieldNameSeries = series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Spelling: vecplan.NameSpelling()})
@@ -148,7 +158,12 @@ func MessageSources() []ragel.FlowSource {
 			sources[i].Plan = isolatedRequest
 			for k := range sources[i].Bindings {
 				port := &sources[i].Bindings[k]
-				if port.Role == PartData {
+				switch port.Role {
+				case CookieName:
+					port.ReferenceNames = true
+				case CookieValue:
+					port.Series = memberSpelling
+				case PartData:
 					port.ScopedBy = PartLabel
 				}
 			}
