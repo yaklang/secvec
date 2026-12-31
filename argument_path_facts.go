@@ -158,7 +158,8 @@ func projectPathPart(e ragel.PathSegment, size int, screen bool) (part HTTPRoute
 		part.Replacement = "{int}"
 	case n >= 16 && e.Tags&plans.PathNonHex == 0:
 		part.Replacement = "{hex}"
-	case e.Tags&plans.PathSpecial != 0:
+	case e.Tags&plans.PathSpecial != 0 || e.Classes&vecplan.PathParent != 0 ||
+		n >= 4 && e.Classes&(vecplan.PathIPv6Left|vecplan.PathIPv6Right) == vecplan.PathIPv6Left|vecplan.PathIPv6Right && e.Tags&plans.PathColon != 0:
 		part.Replacement = "{suspect}"
 	default:
 		part.Fold = e.Tags&plans.PathNeedsFold != 0

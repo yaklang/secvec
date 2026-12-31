@@ -11,17 +11,19 @@ import (
 // retained only when its independent envelope has evidence.
 type pathDelivery struct {
 	fieldProjection
-	owner *httpFlowScratch
-	index int
+	owner     *httpFlowScratch
+	index     int
+	onOperand func(*FieldResult)
 }
 
 func (sc *httpFlowScratch) startPath() error {
 	if sc.path == nil {
 		sc.path = &pathDelivery{}
+		sc.path.onOperand = sc.path.accept
 	}
 	p := sc.path
 	p.index, p.owner = 0, sc
-	p.fieldProjection = fieldProjection{fold: p.fold, dissect: true, keys: sc.batch.keyPlan, observePtr: p.accept, layoutScreen: sc.batch.regions != nil && sc.batch.regions.screen}
+	p.fieldProjection = fieldProjection{fold: p.fold, dissect: true, keys: sc.batch.keyPlan, observePtr: p.onOperand, layoutScreen: sc.batch.regions != nil && sc.batch.regions.screen}
 	if sc.batch.views != nil {
 		p.valueFacts = sc.onColumn
 	}

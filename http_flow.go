@@ -733,7 +733,9 @@ func (sc *httpFlowScratch) submitOccurrence(res *FieldResult, v *PVec2x, loc Par
 	// metadata, source delimiters and a second spelling are not more rows.
 	// Public parameter embeddings retain source moments, even when the
 	// model used a shorter measured spelling. Do not mutate a shared row.
-	if res.Spelling.SourceMeasured && res.Spelling.SourceWidth == len(text) {
+	// A raw message body is itself the model document. Its distribution
+	// belongs to the same reduced spelling as its segment statistics.
+	if res.Identity.Part != plans.FlowBody && res.Spelling.SourceMeasured && res.Spelling.SourceWidth == len(text) {
 		row := *v
 		projector.RestoreDistribution((*[128]float32)(&row), res.Spelling)
 		v = &row
