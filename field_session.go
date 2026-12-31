@@ -115,8 +115,9 @@ func (c FieldCoverage) Incomplete() bool {
 // FlowRequest or FlowResponse. The zero value is ready for Reset. Each
 // concurrent producer needs its own session. Do not copy it after Reset.
 type FieldSession struct {
-	session fieldSession
-	owned   *payloadCapture
+	intervals *payloadIntervals
+	session   fieldSession
+	owned     *payloadCapture
 }
 
 // Reset starts an independent message. emit runs synchronously on every

@@ -4,8 +4,6 @@ import (
 	"errors"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/plans"
-	"github.com/yaklang/secvec/vecplan"
 )
 
 // Only the framing adapter owns an input cursor. A user of the
@@ -85,24 +83,6 @@ func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.
 		return err
 	}
 	s.consumer = fieldProjection{dst: dst, observe: observe, fold: s.consumer.fold}
-	return nil
-}
-
-func (s *FieldSession) resetPayloadDetect(base, rawLen int, signal *lexicalSignal, emit func(FieldResult)) error {
-	resolve := compiledObservationPlan
-	if signal != nil {
-		resolve = compiledPayloadDetectPlan
-	}
-	if err := s.session.bind(resolve, plans.FlowPayload, base, nil, emit); err != nil {
-		return err
-	}
-	s.session.consumer.orderedSignal = signal
-	if signal != nil || rawLen > vecplan.DocumentViewLimit {
-		if err := s.session.cursor.ExpectSingleField(rawLen); err != nil {
-			return err
-		}
-	}
-	s.retainObservations()
 	return nil
 }
 

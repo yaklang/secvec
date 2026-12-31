@@ -131,6 +131,7 @@ func ExplainPayloadEvidence2x(raw []byte, m *Model) PayloadEvidence {
 func ExplainPayloadEvidence2xChecked(raw []byte, m *Model) (PayloadEvidence, error) {
 	operators := operatorEvidence{whole: len(raw) <= singleSegmentFastThreshold}
 	var signal lexicalSignal
+	acquired := m.acquireApplicationResidual(raw, &signal)
 	req := documentRequest{findings: true, operators: &operators}
 	if m.usesOrderedKeys() {
 		req.ordered = &signal
@@ -140,7 +141,7 @@ func ExplainPayloadEvidence2xChecked(raw []byte, m *Model) (PayloadEvidence, err
 		return PayloadEvidence{Prediction: unavailablePrediction()}, err
 	}
 	v := doc.AggregatedVec
-	report := PayloadEvidence{Prediction: m.predictAcquired(v[:], m.commitSignal(raw, &signal), true, true, nil, nil)}
+	report := PayloadEvidence{Prediction: m.predictAcquired(v[:], acquired, true, true, nil, nil)}
 	drivers := make([]DimExplanation, 0, len(report.Prediction.TopDrivers))
 	for _, d := range report.Prediction.TopDrivers {
 		if d.Kind == InterpWhiteBox && ((d.Index >= DimPrimSQLDML && d.Index <= DimPrimPromptInj) ||

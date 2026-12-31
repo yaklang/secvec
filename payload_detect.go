@@ -146,156 +146,37 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		session = payloadDetectSessions.Get().(*FieldSession)
 		defer payloadDetectSessions.Put(session)
 	}
-	var ordered lexicalSignal
-	var sig *lexicalSignal
-	if m.usesOrderedKeys() {
-		sig = &ordered
-	}
-	var (
-		gotField    bool
-		gotVec      bool
-		vec         PVec2x
-		fieldRes    FieldResult
-		obs         PayloadObservation
-		contentObs  ContentObservation
-		gotContent  bool
-		structBuf   *structureBuffers
-		structFacts StructureFacts
-		gotStruct   bool
-	)
-	if structure != nil {
-		structBuf = new(structureBuffers)
-	}
-	emit := func(r FieldResult) {
-		fieldRes = r
-		gotField = true
-		if v, ok := r.Vector(); ok {
-			vec = v
-			gotVec = true
-		} else if r.State == FieldPartial {
-			vec = PVec2x(r.Projection.Vector)
-		}
-	}
-	if err := session.resetPayloadDetect(0, len(raw), sig, emit); err != nil {
-		return PayloadDetection{Incomplete: true, Review: true}, err
-	}
-	if visit != nil || views != nil || structure != nil {
-		if err := session.ObserveActions(func(fa FieldActionFacts) {
-			obs.Capture(fa)
-			if visit != nil || views != nil {
-				gotContent = contentObs.Capture(fa.Actions, summaryDecodeBytes)
-			}
-			if structure != nil {
-				gotStruct = true
-				structFacts = StructureFacts{
-					viewInputs: structure.wholeFacts,
-					grid:       structure.options.Footprint,
-				}
-				if obs.ready && obs.segment.ids != nil {
-					segCopy := obs.segment
-					structFacts.lexical = &segCopy
-				}
-				fa.Actions.ReadSyntax(&structFacts.syntax)
-				if structure.facts != nil || structure.whole != nil || structure.interpretations != nil {
-					fa.Actions.ReadInterpretations(&structFacts.readings, false)
-				}
-			}
-		}); err != nil {
-			return PayloadDetection{Incomplete: true, Review: true}, err
-		}
-	}
-	used, err := session.Feed(raw, true)
+	plan, err := compiledPayloadDetectPlan()
 	if err != nil {
 		return PayloadDetection{Incomplete: true, Review: true}, err
 	}
-	cov := session.Coverage()
-	if !gotField || used != len(raw) || !cov.Done {
-		return PayloadDetection{
-			Incomplete:   true,
-			Review:       true,
-			ScannedBytes: used,
-		}, nil
+	if session.intervals == nil {
+		session.intervals = new(payloadIntervals)
 	}
-	if structure != nil && gotStruct {
-		if structure.whole != nil {
-			structure.whole.observe(&structFacts.readings, &vec, structBuf.inputs())
-		} else if structure.interpretations != nil {
-			visitInterpretations(structBuf.viewStorage(), &structFacts.readings, structure.options.Field, false, func(v Interpretation, grams *ragel.FieldGrams) {
-				structure.interpretations(PayloadInterpretation{
-					Offset: fieldRes.Facts.RawStart, Length: fieldRes.Facts.RawEnd - fieldRes.Facts.RawStart,
-					Lexical: vec, Interpretation: v,
-				}, grams)
-			})
-		} else if structure.facts != nil {
-			structure.facts(fieldRes.Facts.RawStart, fieldRes.Facts.RawEnd-fieldRes.Facts.RawStart, structFacts)
-		} else {
-			v := PayloadStructure{
-				Offset:  fieldRes.Facts.RawStart,
-				Length:  fieldRes.Facts.RawEnd - fieldRes.Facts.RawStart,
-				Lexical: vec,
-			}
-			structFacts.projectWith(&structBuf.input, &v.Structure)
-			if structure.rank != nil {
-				structure.rank.Observe(0, &v)
-				structure.rank.Retain(0, 0)
-			} else if structure.visit != nil {
-				structure.visit(v)
-			}
+	z := session.intervals
+	var opt ragel.SyntaxOptions
+	if structure != nil {
+		opt = structure.options
+		if z.buf == nil {
+			z.buf = new(structureBuffers)
 		}
 	}
-	if gotContent {
-		if visit != nil {
-			visit(0, contentObs.Views().Raw)
-		} else if views != nil {
-			views(0, contentObs.Views())
-		}
+	program, err := standaloneActions()
+	if err != nil {
+		return PayloadDetection{Incomplete: true, Review: true}, err
 	}
-	if !gotVec {
-		return PayloadDetection{
-			Incomplete:   true,
-			Review:       true,
-			Segments:     1,
-			ScannedBytes: len(raw),
-			Evidence:     PayloadMatch{Index: 0, ByteStart: fieldRes.Facts.RawStart, ByteEnd: fieldRes.Facts.RawEnd},
-		}, nil
+	z.reset(program, m, mode, visit, views, structure, trace, len(raw))
+	defer z.release()
+	m.acquireApplicationResidual(raw, &z.signal)
+	progress, err := z.stream.Deliver(plan, raw, opt, z)
+	d := z.best
+	d.SerializedContent = z.formats
+	d.Segments, d.ScannedBytes = progress.Intervals, progress.Bytes
+	if err != nil || z.failed || progress.Status != 0 || progress.Bytes != len(raw) || !z.selected {
+		d.Incomplete = true
+		d.Review = !d.Alert
 	}
-	var evalSig *lexicalSignal
-	if sig != nil {
-		evalSig = sig
-	} else if m.lexical != nil {
-		evalSig = m.commitSignal(raw, &ordered)
-	}
-	p := m.predictAcquired(vec[:], evalSig, false, true, nil, trace)
-	if trace != nil {
-		trace.observeSignals(&vec, -1, "")
-	}
-	alert := p.IsAttack && !p.AllowlistVetoed && (p.Tier == TierHigh || p.Tier == TierCritical)
-	review := !alert && p.IsAttack && !p.AllowlistVetoed
-	incomplete := cov.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0
-	if incomplete && !alert {
-		review = true
-	}
-	family := p.Label
-	risk := p.Credibility
-	if !alert && !review {
-		family, risk = "", 0
-	}
-	return PayloadDetection{
-		Alert:        alert,
-		Review:       review,
-		Incomplete:   incomplete,
-		Source:       PayloadFromModel,
-		Family:       family,
-		Risk:         risk,
-		Segments:     1,
-		ScannedBytes: len(raw),
-		Evidence: PayloadMatch{
-			Index:     0,
-			ByteStart: fieldRes.Facts.RawStart,
-			ByteEnd:   fieldRes.Facts.RawEnd,
-		},
-		Prediction: p,
-	}, nil
+	return d, err
 }
 
 func applySegmentFolds(v *PVec2x, folds int) {

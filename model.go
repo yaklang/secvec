@@ -1733,10 +1733,11 @@ func (m *Model) predictWithPayload(rawIn []float32, payload []byte, withExplain,
 // policy veto, abstention, or label selection.
 func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, allowCFast bool, posterior []float64) Prediction {
 	var signal lexicalSignal
+	acquired := m.acquireApplicationResidual(payload, &signal)
 	if m.usesOrderedKeys() && len(payload) != 0 && !unavailablePayload(rawIn) {
 		signal.keys.Collect(payload)
 	}
-	return m.predictAcquired(rawIn, m.commitSignal(payload, &signal), withExplain, allowCFast, posterior, nil)
+	return m.predictAcquired(rawIn, acquired, withExplain, allowCFast, posterior, nil)
 }
 
 func (m *Model) predictAcquired(rawIn []float32, signal *lexicalSignal, withExplain, allowCFast bool, posterior []float64, trace *familyTrace) Prediction {

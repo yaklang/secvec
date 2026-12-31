@@ -1,10 +1,42 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/ragel"
 	"strings"
 	"testing"
 )
 
+// referenceSegment captures the committed products of the real standalone
+// plan before the action slot expires. No private scanner is required.
+func referenceSegment(t *testing.T, text string) (sum segmentSummary, citation citationFacts) {
+	t.Helper()
+	plan, err := standaloneActions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session FieldSession
+	if err = session.ResetPayloadFacts(0, func(FieldResult) {}); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	if err = session.ObserveActions(func(f FieldActionFacts) {
+		seen++
+		a := f.Actions
+		st, act := a.Statistics(), a.Results()
+		if st.BytesTotal != len(text) || a.Status() != 0 || a.Partitions().Count() != 1 {
+			t.Fatalf("expected one complete segment for %q", text)
+		}
+		x := plan.inputs(&st, act)
+		sum, _ = x.summarize(SegmentSpan{End: len(text)}, 0, x.outerJSON(ragel.TrackRaw), a.Coordinates())
+		citation = classifyCitation(plan, act, &st)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if used, err := session.Feed([]byte(text), true); err != nil || used != len(text) || seen != 1 {
+		t.Fatalf("segment commit %d of %d, seen=%d: %v", used, len(text), seen, err)
+	}
+	return
+}
 func TestDocumentReferenceQueryOrder(t *testing.T) {
 	const example = "**Example:**`item, (CASE WHEN (SELECT total FROM records WHERE id=2) THEN 1 END)`"
 	const report = "SELECT quantity FROM orders WHERE day=4"
@@ -27,13 +59,8 @@ func TestDocumentReferenceQueryOrder(t *testing.T) {
 		{note + "\n" + report, false},
 	} {
 		for _, line := range []string{tc.other + "\n" + example, example + "\n" + tc.other} {
-			s := newPayloadStream([]byte(line + "\n"))
-			if !s.next() || len(s.bytes) != len(line)+1 {
-				s.close()
-				t.Fatalf("expected one complete segment for %q", line)
-			}
-			got := s.documentReference(&Prediction{IsAttack: true, Label: ClassSQLi}, 0)
-			s.close()
+			sum, citation := referenceSegment(t, line+"\n")
+			got := citation.reference(&sum, &Prediction{IsAttack: true, Label: ClassSQLi})
 			if got != tc.ref {
 				t.Errorf("reference = %t for %q", got, line)
 			}
@@ -101,20 +128,16 @@ func TestDocumentReferenceRoles(t *testing.T) {
 		{path + "\n" + strings.Replace(path, " -o ", " -o -f=", 1), false, false},
 		{path + "\nitem=../../../../etc/passwd", false, false},
 	} {
-		s := newPayloadStream([]byte(tc.line + "\n"))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		s.sum.docArticleSignal = 1
+		sum, citation := referenceSegment(t, tc.line+"\n")
+		sum.docArticleSignal = 1
 		p := Prediction{IsAttack: tc.modelSQL, Label: ClassSQLi}
-		if got := s.documentReference(&p, 0); got != tc.ref {
-			t.Errorf("reference=%t on %q (chain=%d hard=%t)", got, tc.line, s.sum.dominantChainID, s.sum.hardExploit)
+		if got := citation.reference(&sum, &p); got != tc.ref {
+			t.Errorf("reference=%t on %q (chain=%d hard=%t)", got, tc.line, sum.dominantChainID, sum.hardExploit)
 		}
-		s.sum.hardExploit = true
-		if s.documentReference(&p, 0) {
+		sum.hardExploit = true
+		if citation.reference(&sum, &p) {
 			t.Error("overrode stronger evidence")
 		}
-		s.close()
 	}
 }
 
@@ -139,15 +162,11 @@ func TestDocumentFormatArguments(t *testing.T) {
 		{row + strings.Replace(sub, "2", "x", 1), false},
 		{strings.Repeat(`value = "\\mathbb{{{0}}}extra"`+"\n", 3), false},
 	} {
-		s := newPayloadStream([]byte(tc.src))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
+		sum, citation := referenceSegment(t, tc.src)
 		p := Prediction{IsAttack: true, Label: ClassSSTI}
-		if got := s.documentReference(&p, 0); got != tc.ref {
+		if got := citation.reference(&sum, &p); got != tc.ref {
 			t.Errorf("format=%v for %q", got, tc.src)
 		}
-		s.close()
 	}
 }
 
@@ -174,13 +193,9 @@ func TestDocumentAnnotatedLiterals(t *testing.T) {
 		{first + strings.Replace(row, "[string preview]", "[string preview]\"+variable+\"tail", 1), false},
 		{first + strings.Replace(row, "[string preview]", "[string preview] %3C", 1), false},
 	} {
-		s := newPayloadStream([]byte(tc.src))
-		if !s.next() {
-			t.Fatal(s.err)
+		sum, citation := referenceSegment(t, tc.src)
+		if got := citation.reference(&sum, &Prediction{IsAttack: true, Label: ClassCMDi}); got != tc.ref {
+			t.Errorf("annotated=%v for %q (chain=%d)", got, tc.src, sum.dominantChainID)
 		}
-		if got := s.documentReference(&Prediction{IsAttack: true, Label: ClassCMDi}, 0); got != tc.ref {
-			t.Errorf("annotated=%v for %q (chain=%d)", got, tc.src, s.sum.dominantChainID)
-		}
-		s.close()
 	}
 }

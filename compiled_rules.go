@@ -311,6 +311,7 @@ type payloadFlagIDs struct {
 }
 
 type payloadSlotIDs struct {
+	citations       vecplan.DocumentSlots
 	indentedAssert  ragel.SlotID
 	displayBalance  ragel.SlotID
 	displayAngles   ragel.SlotID

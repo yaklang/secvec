@@ -112,24 +112,18 @@ func exactMethodName(id uint16) string {
 	}
 }
 
-var compiledPayloadDetectPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+// Detection always subscribes to original disjoint intervals. In contrast,
+// an embedding may deliberately choose a reduced or sampled spelling.
+var compiledPayloadDetectPlan = sync.OnceValues(func() (*ragel.PartitionDeliveryPlan, error) {
 	action, err := standaloneActions()
 	if err != nil {
 		return nil, err
 	}
-	payload, err := vecplan.PayloadBinding(action.plan, true)
+	detailed, err := action.plan.WithContent()
 	if err != nil {
 		return nil, err
 	}
-	payload.Part = ragel.FlowContent
-	payload.Role = flowScalar
-	payload.Phrase = fieldplan.OperandPhrases()
-	payload.GramStride = vecplan.LexicalKeyPlan()
-	return ragel.CompileFlow(ragel.FlowSchema{
-		Sources:   []ragel.FlowSource{plans.PayloadSource()},
-		Bindings:  []ragel.FlowBinding{payload},
-		MaxFields: 1,
-	})
+	return ragel.CompilePartitionDelivery(vecplan.SectionLayout(), detailed, vecplan.LexicalKeyPlan(), vecplan.DocumentSourceLimit)
 })
 
 func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {

@@ -65,7 +65,7 @@ func (s *ModelStage) evaluateAcquired(v []float32, signal *lexicalSignal, extern
 	if m.lexical != nil && !m.usesOrderedKeys() && signal != nil {
 		// Preserve lazy invocation and stage order for an application callback.
 		var owned lexicalSignal
-		signal = m.commitSignal(external, &owned)
+		signal = m.acquireApplicationResidual(external, &owned)
 	}
 	pred := m.predictAcquired(v, signal, explain, true, nil, nil)
 	return pred, s.fastStop(v, pred)

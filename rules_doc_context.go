@@ -228,7 +228,6 @@ type relCJKSlot struct {
 
 type docContextTrackState struct {
 	inline    inlineProse
-	citations documentCitations
 	click     clickSpans
 	directive directiveSpan
 	mention   directiveMention
@@ -250,7 +249,6 @@ type docContextTrackState struct {
 
 func (d *docContextTrackState) Reset() {
 	d.inline = inlineProse{}
-	d.citations = documentCitations{}
 	d.click = clickSpans{}
 	d.directive = directiveSpan{}
 	d.mention = directiveMention{}
@@ -386,7 +384,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.spec.regs.shortShellEnd = b.Reg("short_shell_end")
 	m.spec.regs.shortShellKind = b.Reg("short_shell_kind")
 	m.inlineReferences(b)
-	m.documentCitations(b)
+	m.spec.slots.citations = vecplan.DeclareDocumentSlots(b)
 	m.annotatedLiterals(b)
 	m.directives(b)
 	subs.shortShellTail = b.RegisterTrackState("short_shell_tail", true, func() ragel.TrackState {
