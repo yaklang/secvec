@@ -24,6 +24,7 @@ const (
 	SeriesOriginURI
 	SeriesReferrer
 	SeriesAttribute
+	SeriesAgent
 )
 const (
 	TransferChunked uint16 = iota + 1
@@ -45,7 +46,7 @@ func series(r ...ragel.SeriesRule) *ragel.SeriesPlan {
 	return p
 }
 
-var targetSeries = series(ragel.SeriesRule{ID: SeriesTarget, Kind: ragel.SeriesReference, Path: RequestPath()})
+var targetSeries = series(ragel.SeriesRule{ID: SeriesTarget, Kind: ragel.SeriesReference, Path: RequestPath(), Label: ragel.CompileSeriesLabel("P:", false, false)})
 var headerSeries = func() *ragel.SeriesPlan {
 	const ws = " \t"
 	token := seriesWords("unknown")
@@ -68,6 +69,7 @@ var headerSeries = func() *ragel.SeriesPlan {
 		return r
 	}
 	return series(
+		ragel.SeriesRule{ID: SeriesAgent, Property: HeaderUserAgent, Kind: ragel.SeriesTerms, Terms: vecplan.AgentMarkers()},
 		ragel.SeriesRule{ID: SeriesOriginURI, Property: HeaderOrigin, Kind: ragel.SeriesLocator, Locator: vecplan.DestinationSyntax()},
 		ragel.SeriesRule{ID: SeriesReferrer, Property: HeaderReferer, Kind: ragel.SeriesLocator, Locator: vecplan.DestinationSyntax()},
 		ragel.SeriesRule{ID: SeriesHost, Property: HeaderHost, Kind: ragel.SeriesAuthority, Trim: ws},

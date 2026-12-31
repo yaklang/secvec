@@ -383,6 +383,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 		w.session.session.consumer.valueFacts = w.values.captureColumn
 	}
+	w.emitSt.proto.delivery.screen = w.context.screen
 	used, err := w.session.Feed(rawReq, true)
 	if ragel.WorkEnabled && w.work != nil {
 		w.work.closure(w.session.Coverage(), used)
@@ -405,6 +406,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	c := &w.session.session.cursor
 	extent, controls := c.Extent(), c.ControlBits()
 	proto.observeDelivery(extent)
+	proto.delivery.finish(extent, &b.stats)
 	if w.context.screen {
 		w.context.navigation = w.emitSt.authorities.resolve(proto)
 	}
@@ -553,7 +555,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	case plans.FlowStatusCode, plans.FlowReason:
 		return
 	case plans.FlowHeaderName:
-		st.pendingHeader, st.pendingHeaderPar = text, id.Parent
+		st.pendingHeader, st.pendingHeaderPar = b.headerName(res, text, true), id.Parent
 		return
 	case plans.FlowPartName, plans.FlowPartHeader:
 		return

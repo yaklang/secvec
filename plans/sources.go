@@ -83,6 +83,18 @@ var memberSpelling = func() *ragel.SeriesPlan {
 
 // Field names receive one spelling reduction at the close edge. The same
 // evidence travels with a linked value or its parent's scoped array entries.
+// The key language is reusable, while the sketch domain belongs to
+// the physical role. Fold only the field-name rendering, never its key ID.
+func namedColumn(prefix string, fold bool) *ragel.SeriesPlan {
+	return series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Spelling: vecplan.NameSpelling(), Label: ragel.CompileSeriesLabel(prefix, fold, fold)})
+}
+
+var (
+	requestNames  = namedColumn("H:", true)
+	responseNames = namedColumn("RH:", true)
+	jsonNames     = namedColumn("J:", false)
+	methodColumn  = series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Label: ragel.CompileSeriesLabel("M:", false, false)})
+)
 var fieldNameSeries = series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Spelling: vecplan.NameSpelling()})
 
 func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
@@ -108,15 +120,19 @@ func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
 	q := []ragel.FlowPort{{Role: QueryName, Series: fieldNameSeries, Next: QueryValue, Part: FlowQueryName}, {Role: QueryValue, Part: FlowQueryValue}}
 	f := []ragel.FlowPort{{Role: FormName, Series: fieldNameSeries, Next: FormValue, Part: FlowFormName}, {Role: FormValue, Part: FlowFormValue}}
 	common := func(p *Direction) []ragel.FlowPort {
+		names := requestNames
+		if p == ResponseHead() {
+			names = responseNames
+		}
 		return []ragel.FlowPort{
-			{Role: Version, Part: FlowProtocol}, {Role: HeaderName, Series: fieldNameSeries, Part: FlowHeaderName, Next: HeaderValue, Properties: p.Properties()},
+			{Role: Version, Part: FlowProtocol}, {Role: HeaderName, Series: names, Part: FlowHeaderName, Next: HeaderValue, Properties: p.Properties()},
 			{Role: HeaderValue, Part: FlowHeaderValue}, {Role: Body, Part: FlowBody},
 			{Role: PartName, Series: fieldNameSeries, Part: FlowPartName, Next: PartHeader}, {Role: PartHeader, Part: FlowPartHeader}, {Role: PartData, Part: FlowPartData},
-			{Role: JSONName, Series: fieldNameSeries, Part: FlowJSONName, ScopedBy: JSONName}, {Role: JSONString, Part: FlowJSONString, ScopedBy: JSONName}, {Role: JSONLiteral, Part: FlowJSONLiteral, ScopedBy: JSONName},
+			{Role: JSONName, Series: jsonNames, Part: FlowJSONName, ScopedBy: JSONName}, {Role: JSONString, Part: FlowJSONString, ScopedBy: JSONName}, {Role: JSONLiteral, Part: FlowJSONLiteral, ScopedBy: JSONName},
 			{Role: Opaque, Part: FlowOpaque}, {Role: TrailerName, Part: FlowOpaque, Next: TrailerValue, Properties: p.Properties()}, {Role: TrailerValue, Part: FlowOpaque},
 		}
 	}
-	req := append(common(RequestHead()), ragel.FlowPort{Role: Method, Part: FlowMethod}, ragel.FlowPort{Role: Path, Part: FlowTarget})
+	req := append(common(RequestHead()), ragel.FlowPort{Role: Method, Part: FlowMethod, Series: methodColumn}, ragel.FlowPort{Role: Path, Part: FlowTarget})
 	req = append(append(append(req, q...), f...), pairs...)
 	for i := range req {
 		switch req[i].Role {

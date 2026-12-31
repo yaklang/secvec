@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"math"
 	"strconv"
-	"strings"
 	"sync"
 	"unsafe"
 
@@ -377,21 +376,26 @@ func (s *httpTokenSketch) addPrefixRoute(prefix, method, target string) {
 	s.recordHash(h)
 }
 
-func (s *httpTokenSketch) addPrefixLowerBytes(prefix string, raw []byte) {
-	if hasHighByteSlice(raw) {
-		s.addPrefixStr(prefix, strings.ToLower(string(raw)))
-		return
+func (s *httpTokenSketch) label(r *FieldResult) {
+	if l := &r.Signals.label; l.Present {
+		s.recordHash(l.Hash)
 	}
-	var h uint64 = 0xcbf29ce484222325
-	for i := 0; i < len(prefix); i++ {
-		h = (h ^ uint64(prefix[i])) * 0x100000001b3
-	}
-	for i := 0; i < len(raw); i++ {
-		h = (h ^ uint64(asciiLowerLUT[raw[i]])) * 0x100000001b3
-	}
-	s.recordHash(h)
 }
 
+// A label is presentation data, never an input to a new matcher. Borrow
+// only the workspace copy, not the next field's transient observation.
+func (b *httpParamBatch) headerName(r *FieldResult, original string, borrow bool) string {
+	l := &r.Signals.label
+	if !l.Present || !l.Shown {
+		return original
+	}
+	if !borrow {
+		return string(l.Display[:l.Size])
+	}
+	dst := b.allocScratch(int(l.Size))
+	copy(dst, l.Display[:l.Size])
+	return unsafe.String(unsafe.SliceData(dst), len(dst))
+}
 func (s *httpTokenSketch) finish(dst []float32) {
 	var normSq float64
 	for i := 0; i < Dim2xHTTPSketchCount; i++ {
@@ -573,15 +577,19 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		} else {
 			fd.Method = text
 		}
-		sketch.addPrefixStr("M:", fd.Method)
+		if proto.method != "" {
+			sketch.addPrefixStr("M:", proto.method)
+		} else {
+			sketch.label(res)
+		}
 		sc.endpoint = append(sc.endpoint[:0], fd.Method...)
 		sc.endpoint = append(sc.endpoint, ' ')
 		return
 	case plans.FlowProtocol:
 		return
 	case plans.FlowHeaderName:
-		call.pendingHeader, call.pendingHeaderPar = text, id.Parent
-		sketch.addPrefixLowerBytes("H:", raw)
+		call.pendingHeader, call.pendingHeaderPar = pBatch.headerName(res, text, call.borrow), id.Parent
+		sketch.label(res)
 		return
 	case plans.FlowPartName, plans.FlowPartHeader:
 		return
@@ -604,7 +612,7 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		} else {
 			fd.EndpointTemplate = string(sc.endpoint)
 		}
-		sketch.addPrefixStr("P:", text)
+		sketch.label(res)
 	}
 	if rejected {
 		return
@@ -628,6 +636,12 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 			fd.Host = text
 		case plans.HeaderContentType:
 			fd.ContentType = text
+		}
+		// The parameter API keeps ordinary Origin authorities in the
+		// protocol columns. Independent field alarms, malformed references
+		// and every detector subscription remain live.
+		if res.Signals.Line.CanonicalOrigin && id.Property.Role == plans.HeaderOrigin && res.Signals.PropertyTags == 0 && !res.Signals.Callback && proto.incident == 0 && res.Facts.Status == 0 && !id.Discontinuous && v != nil && maxParamSlotAttack(v) == 0 {
+			return
 		}
 		if !proto.admitHeader(res, v) {
 			return
@@ -683,7 +697,7 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 			name = call.pendingKey
 		}
 	case plans.FlowJSONName:
-		sketch.addPrefixStr("J:", text)
+		sketch.label(res)
 		return
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
 		if id.Part == plans.FlowJSONLiteral && res.Exact != 0 {
@@ -779,7 +793,7 @@ func (sc *httpFlowScratch) receiveResponse(res *FieldResult) {
 	if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawResp)) {
 		return
 	}
-	raw, text := occurrenceText(rawResp, "", f.RawStart, f.RawEnd)
+	_, text := occurrenceText(rawResp, "", f.RawStart, f.RawEnd)
 	id := res.Identity
 	_, ok := res.vectorPtr()
 	proto.observeSetCookie(res, &sc.batch.stats)
@@ -800,7 +814,7 @@ func (sc *httpFlowScratch) receiveResponse(res *FieldResult) {
 			sketch.addStr("S:" + strconv.Itoa(sClass) + "xx")
 		}
 	case plans.FlowHeaderName:
-		sketch.addPrefixLowerBytes("RH:", raw)
+		sketch.label(res)
 	case plans.FlowHeaderValue:
 		if id.Property.Role == plans.HeaderContentType {
 			fd.RespContentType = text
@@ -832,6 +846,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	clear(pBatch.slots)
 	pBatch.slots = pBatch.slots[:0]
 	pBatch.init()
+	proto.delivery.screen = pBatch.regions != nil && pBatch.regions.screen
 	if len(rawReq) > 0 {
 		sc.endpoint = sc.endpoint[:0]
 		// All dissection variants consume the same occurrence spellings.
@@ -857,6 +872,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			sc.endPath()
 			sc.session.deliverExtent(&pBatch.stats, used, len(rawReq), nil)
 			proto.observeDelivery(sc.session.session.cursor.Extent())
+			proto.delivery.finish(sc.session.session.cursor.Extent(), &pBatch.stats)
 			sc.session.session.consumer.observePtr = nil
 			sc.session.session.consumer.attachments = nil
 			sc.session.session.consumer.endpoint = nil
@@ -896,6 +912,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			profile := sc.session.ResponseObservation()
 			proto.commitResponse(&profile, &exchange.sketch)
+			profile.count(&pBatch.stats)
 			if profile.Incomplete {
 				pBatch.stats.Incomplete = true
 			}

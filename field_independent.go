@@ -9,6 +9,7 @@ import (
 // an arbitrary domain suffix or a keyword alone cannot supply these facts.
 type FieldSignals struct {
 	reservedSpelling bool
+	label            ragel.SeriesLabel
 	Route            DeliveredRoute
 	reference        uint32
 	valueSpelling    ragel.SpellingFacts
@@ -24,6 +25,7 @@ type FieldSignals struct {
 }
 
 func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
+	s.label = out.Label()
 	switch part {
 	case plans.FlowTarget, plans.FlowHeaderValue, plans.FlowAttributeName:
 		s.Line = readHeaderSeries(out)

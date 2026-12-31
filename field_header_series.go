@@ -11,6 +11,9 @@ import (
 // and placeholder positions do not make interchangeable assertions.
 // None of these identities grants access or bypasses other observations.
 type HeaderSeries struct {
+	AgentMask                               uint64
+	AuthorityWidth                          int
+	CanonicalOrigin                         bool
 	ID, Word                                uint16
 	Count                                   int
 	Status                                  ragel.GrammarStatus
@@ -32,6 +35,15 @@ func readHeaderSeries(o ragel.FlowOutput) (h HeaderSeries) {
 	h.ID, h.Status, h.Count = facts.ID, facts.Status, facts.Count
 	h.Name, h.Resource, h.Service, h.Absolute = facts.Name, facts.Resource, facts.Service, facts.Absolute
 	h.Conflict = facts.Conflict
+	if h.ID == plans.SeriesAgent && h.Status == 0 {
+		h.AgentMask = facts.Terms[0]
+	}
+	if h.ID == plans.SeriesOriginURI {
+		if x, _, _, ok := o.Locator(); ok && x.Status == 0 && x.Start >= 0 && x.End > x.Start && x.End <= facts.Width {
+			h.AuthorityWidth = x.End - x.Start
+			h.CanonicalOrigin = x.Scheme != 0 && x.Host.Qualified && x.Host.LDHName && !x.Dirty && !x.Space && !x.Leading && !x.Changed && !x.Encoded && !x.Gapped && x.At < 0 && x.End == facts.Width
+		}
+	}
 	h.Ambiguous = h.Status&(ragel.Partial|ragel.Overflow|ragel.Pending|ragel.Truncated) != 0
 	if h.Ambiguous {
 		return

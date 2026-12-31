@@ -117,9 +117,10 @@ type HTTPScanStats struct {
 	SentinelDecodes          int
 	SentinelCapped           bool
 
-	// Calls count ScanStream or ScanStreamBatch submissions. One call can
-	// contain multiple disjoint regions. Additional MIME parts or duplicate
-	// Origin headers may require separate submissions.
+	// Logical protocol submissions, independent of scorer admission. A
+	// request round covers route, agent, origin authority and bounded body.
+	// A repeated role and the reply body each have their own delivery.
+	// These widths do not represent extra visits to the original message.
 	ProtocolCalls, ProtocolRegions, ProtocolBytes int
 
 	// MediaBytes is the subset of ProtocolBytes inspected for embedded

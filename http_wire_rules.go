@@ -160,21 +160,11 @@ func (r *httpRules) registerUA(b *ragel.Builder) {
 		mozilla5:      b.Flag("ua_mozilla"),
 		browserEngine: b.Flag("ua_browser_eng"),
 	}
-	b.RuleFlag(flags.scannerTool, ciLitGroup(b,
-		"sqlmap", "nuclei", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster",
-		"ffuf", "wfuzz", "feroxbuster", "xray", "awvs", "burp", "acunetix", "nessus",
-	))
-	b.RuleFlag(flags.aiOrCLIAgent, ciLitGroup(b,
-		"claude", "gpt", "agent", "mcp", "langchain", "python-httpx", "python-requests",
-		"aiohttp", "go-http-client", "curl/", "wget/",
-	))
-	b.RuleFlag(flags.sdkClient, ciLitGroup(b,
-		"okhttp", "axios/", "prometheus/", "kube-probe/",
-	))
-	b.RuleFlag(flags.mozilla5, b.LitI("mozilla/5.0"))
-	b.RuleFlag(flags.browserEngine, ciLitGroup(b,
-		"applewebkit", "gecko", "chrome/", "firefox/", "safari/", "edg/",
-	))
+	b.RuleFlag(flags.scannerTool, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentScanner)...))
+	b.RuleFlag(flags.aiOrCLIAgent, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentAutomation)...))
+	b.RuleFlag(flags.sdkClient, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentSDK)...))
+	b.RuleFlag(flags.mozilla5, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentMozilla)...))
+	b.RuleFlag(flags.browserEngine, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentBrowser)...))
 	r.uaFlags = flags
 }
 

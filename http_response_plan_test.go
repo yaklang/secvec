@@ -52,7 +52,7 @@ func TestResponseProjectionSchema(t *testing.T) {
 			want.addStr(tc.token)
 		}
 		for _, name := range tc.keys {
-			want.addPrefixLowerBytes("RK:", []byte(name))
+			want.addPrefixStr("RK:", strings.ToLower(name))
 		}
 		f.stats = HTTPScanStats{ProtocolCalls: 1, ProtocolRegions: 3, ProtocolBytes: 17}
 		f.measure([]byte(tc.body), responseMedia(tc.content), &hb, &got)

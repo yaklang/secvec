@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // httpProtocolFacts accumulates HTTP request/response protocol-level evidence
@@ -10,6 +11,7 @@ import (
 // PropertyIdentity roles/classes/marks, and projected 128d field vectors)
 // without re-scanning raw bytes or running string-matching header dissectors.
 type httpProtocolFacts struct {
+	delivery         protocolDelivery
 	request          httpRequestEvidence
 	response         httpResponseEvidence
 	attributeMask    uint64
@@ -38,6 +40,9 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		p.method = exactMethodName(res.Exact)
 	case plans.FlowTarget:
 		p.claims.target = res.Signals.Line
+		if !p.delivery.screen || !res.Signals.Route.Plain || res.Signals.Route.Facts.Bytes > 1 {
+			p.delivery.add(routeProtocol, res.Signals.Route.Facts.Bytes)
+		}
 		res.Signals.Route.project(&p.request)
 		if hasVec && vec != nil {
 			if vec[DimReconScannerSignal] >= 0.35 || vec[DimPrimPathTraversal] >= 0.35 {
@@ -107,22 +112,23 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		}
 	case plans.FlowHeaderValue:
 		p.acceptSeries(res.Signals.Line, prop, res.Signals.PropertyTags)
+		if prop.Role == plans.HeaderOrigin {
+			p.delivery.add(sourceProtocol, res.Signals.Line.AuthorityWidth)
+		}
+		if prop.Role == plans.HeaderUserAgent {
+			p.delivery.add(agentProtocol, lf.Raw.Bytes)
+		}
 		if res.Signals.PropertyTags != 0 && prop.Role != plans.HeaderTrust && prop.Role != plans.HeaderRoute {
 			p.request.anomaly = max(p.request.anomaly, .55)
 		}
-		if hasVec && vec != nil {
-			risk := maxParamSlotAttack(vec)
-			switch prop.Role {
-			case plans.HeaderUserAgent:
-				p.request.agent.present = true
-				if vec[DimReconScannerSignal] >= 0.35 || risk >= 0.45 {
-					p.request.agent.scannerTool = true
-				} else if lf.Raw.Bytes >= 48 && vec[DimNaturalTextLike] >= 0.25 {
-					p.request.agent.mozilla5 = true
-					p.request.agent.browserEngine = true
-				}
-
-			}
+		if prop.Role == plans.HeaderUserAgent && res.Signals.Line.ID == plans.SeriesAgent {
+			a, m := &p.request.agent, res.Signals.Line.AgentMask
+			a.present = true
+			a.scannerTool = a.scannerTool || m&(1<<vecplan.AgentScanner) != 0
+			a.aiOrCLIAgent = a.aiOrCLIAgent || m&(1<<vecplan.AgentAutomation) != 0
+			a.sdkClient = a.sdkClient || m&(1<<vecplan.AgentSDK) != 0
+			a.mozilla5 = a.mozilla5 || m&(1<<vecplan.AgentMozilla) != 0
+			a.browserEngine = a.browserEngine || m&(1<<vecplan.AgentBrowser) != 0
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:
 		p.request.upload = true
