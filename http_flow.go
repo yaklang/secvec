@@ -384,14 +384,14 @@ func (s *httpTokenSketch) label(r *FieldResult) {
 
 // A label is presentation data, never an input to a new matcher. Borrow
 // only the workspace copy, not the next field's transient observation.
-func (b *httpParamBatch) headerName(r *FieldResult, original string, borrow bool) string {
+func (b *httpParamBatch) headerName(r *FieldResult, original string, borrow bool, display string) string {
 	l := &r.Signals.label
 	if !l.Present {
 		return original
 	}
 	if !l.Shown {
-		if name := l.ExtendedDisplay(); name != "" {
-			return name
+		if display != "" {
+			return display
 		}
 		return original
 	}
@@ -594,7 +594,7 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	case plans.FlowProtocol:
 		return
 	case plans.FlowHeaderName:
-		call.pendingHeader, call.pendingHeaderPar = pBatch.headerName(res, text, call.borrow), id.Parent
+		call.pendingHeader, call.pendingHeaderPar = pBatch.headerName(res, text, call.borrow, sc.session.session.consumer.labelDisplay), id.Parent
 		sketch.label(res)
 		return
 	case plans.FlowPartName, plans.FlowPartHeader:

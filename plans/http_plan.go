@@ -79,6 +79,11 @@ func compile(start string, reply, isolated, parameters bool) *ragel.MachinePlan 
 	multipartFields(states)
 	delim, roles := multipartDelimiter(), programs()
 	if isolated {
+		for i := range roles {
+			if roles[i].Role == CookieName {
+				roles[i].Plan = vecplan.LabelColumn()
+			}
+		}
 		partProducts(states, delim)
 		roles = bindParts(roles)
 	}

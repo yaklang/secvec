@@ -232,11 +232,11 @@ func islandReadout(status morpheme.AnalysisStatus, d islandDecision) IslandAsses
 	return r
 }
 
-func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
+func islandFeatures(w morpheme.Reading, mv *morpheme.Semantic128) [islandDims]float32 {
 	return projectIslands(w, mv, containedCall(w))
 }
 
-func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morpheme.CompositeAtom) [islandDims]float32 {
+func projectIslands(w morpheme.Reading, mv *morpheme.Semantic128, call morpheme.CompositeAtom) [islandDims]float32 {
 	facts := measureIslandRelations(w, call)
 	return facts.project(mv)
 }
@@ -262,7 +262,7 @@ func projectBoundComparison(v []float32, truth morpheme.EvalTruth, numeric, isol
 // The same numeric relation can be the filter of an explicit scalar
 // or the RHS of a logical operator. Keep the quote edge coordinate
 // unset for a filter. It does not prove an escaped quote.
-func (trace *familyTrace) filterDecision(w *morpheme.Workspace, f morpheme.ScalarFilter) islandDecision {
+func (trace *familyTrace) filterDecision(w morpheme.Reading, f morpheme.ScalarFilter) islandDecision {
 	if f.Truth != morpheme.TruthConstantTrue && f.Truth != morpheme.TruthConstantFalse {
 		return islandDecision{}
 	}
@@ -349,7 +349,7 @@ func applicationEvidence(a morpheme.WordApplication) (active, contextual bool) {
 	return a.Interpolated || a.SchemeIs("gopher") && a.Octets && a.Port != 0 && a.Path, false
 }
 
-func containedCall(w *morpheme.Workspace) morpheme.CompositeAtom {
+func containedCall(w morpheme.Reading) morpheme.CompositeAtom {
 	// Marginal call and element counts cannot tell an attribute call
 	// from an unrelated example in the same field. Reductions arrive
 	// inside-out. Use their verified spans to encode containment.
@@ -466,13 +466,13 @@ const (
 // Classify only a completely observed scalar. A prefix, a transformation
 // hypothesis, traversal, quotes, calls and field concatenation cannot use
 // the context-only disposition.
-func scalarNotation(w *morpheme.Workspace) notation {
-	if w.Status.IsIncomplete() || w.DerivedChanged() {
+func scalarNotation(w morpheme.Reading) notation {
+	if w.ReadStatus().IsIncomplete() || w.DerivedChanged() {
 		return notationNone
 	}
 	a := w.PrimaryAtoms()
-	if len(a) == 0 || uint32(len(a)) != w.Ledger.AtomsEmitted || a[0].RawStart != 0 ||
-		a[len(a)-1].RawEnd != w.Ledger.BytesScanned {
+	if len(a) == 0 || uint32(len(a)) != w.ReadLedger().AtomsEmitted || a[0].RawStart != 0 ||
+		a[len(a)-1].RawEnd != w.ReadLedger().BytesScanned {
 		return notationNone
 	}
 	if len(a) == 1 {
@@ -562,7 +562,7 @@ func projectStatementTail(t *morpheme.StatementTail, mv *morpheme.Semantic128) (
 	return
 }
 
-func (trace *familyTrace) statementTailDecision(w *morpheme.Workspace, t *morpheme.StatementTail) islandDecision {
+func (trace *familyTrace) statementTailDecision(w morpheme.Reading, t *morpheme.StatementTail) islandDecision {
 	mv := w.ProjectContentCoreVector()
 	x := projectStatementTail(t, &mv)
 	if x[coreSemanticDims+32] == 0 {
@@ -593,7 +593,7 @@ func projectQuotedOperand(q morpheme.QuotedOperand, mv *morpheme.Semantic128) (x
 	return
 }
 
-func (trace *familyTrace) quotedOperandDecision(w *morpheme.Workspace, q morpheme.QuotedOperand) islandDecision {
+func (trace *familyTrace) quotedOperandDecision(w morpheme.Reading, q morpheme.QuotedOperand) islandDecision {
 	mv := w.ProjectContentCoreVector()
 	x := projectQuotedOperand(q, &mv)
 	if x[coreSemanticDims+22] != 0 {
@@ -651,7 +651,7 @@ func projectScalarExpression(s morpheme.ScalarExpression, mv *morpheme.Semantic1
 
 // These roles belong to the SQL domain. Only the symbols bound to the
 // innermost query and its enclosing measurement can supply them.
-func metadataRoutine(w *morpheme.Workspace, a morpheme.Atom) bool {
+func metadataRoutine(w morpheme.Reading, a morpheme.Atom) bool {
 	for _, name := range [...]string{"database", "schema", "version", "user", "current_user", "session_user", "system_user", "current_database", "current_schema", "db_name", "suser_sname", "user_name"} {
 		if w.IdentifierIsFold(a, name) {
 			return true
@@ -659,7 +659,7 @@ func metadataRoutine(w *morpheme.Workspace, a morpheme.Atom) bool {
 	}
 	return false
 }
-func measuredValue(w *morpheme.Workspace, a morpheme.Atom) bool {
+func measuredValue(w morpheme.Reading, a morpheme.Atom) bool {
 	for _, name := range [...]string{"length", "char_length", "character_length", "octet_length", "bit_length", "len", "datalength", "ascii", "ord", "unicode", "substring", "substr", "mid", "left", "right", "hex"} {
 		if w.IdentifierIsFold(a, name) {
 			return true
@@ -668,7 +668,7 @@ func measuredValue(w *morpheme.Workspace, a morpheme.Atom) bool {
 	return false
 }
 
-func projectCallPredicate(w *morpheme.Workspace, c morpheme.CallPredicate, mv *morpheme.Semantic128) (x [islandDims]float32) {
+func projectCallPredicate(w morpheme.Reading, c morpheme.CallPredicate, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
 	v := x[coreSemanticDims:]
 	v[10] = 1
@@ -704,7 +704,7 @@ func projectCallPredicate(w *morpheme.Workspace, c morpheme.CallPredicate, mv *m
 	return
 }
 
-func (trace *familyTrace) callPredicateDecision(w *morpheme.Workspace, c morpheme.CallPredicate) islandDecision {
+func (trace *familyTrace) callPredicateDecision(w morpheme.Reading, c morpheme.CallPredicate) islandDecision {
 	mv := w.ProjectContentCoreVector()
 	x := projectCallPredicate(w, c, &mv)
 	if x[coreSemanticDims+18] == 0 {
@@ -716,7 +716,7 @@ func (trace *familyTrace) callPredicateDecision(w *morpheme.Workspace, c morphem
 	return islandDecision{}
 }
 
-func (trace *familyTrace) scalarDecision(w *morpheme.Workspace) islandDecision {
+func (trace *familyTrace) scalarDecision(w morpheme.Reading) islandDecision {
 	s, ok := w.EffectiveScalarExpression()
 	if !ok || !(s.Projection && s.Groups > 1 || splitFault(s)) {
 		return islandDecision{}
@@ -733,7 +733,7 @@ func constantGuard(c morpheme.ProjectedChoice) bool {
 	return (c.ScalarInput || c.Nested) && (c.Truth == morpheme.TruthConstantTrue || c.Truth == morpheme.TruthConstantFalse)
 }
 
-func (trace *familyTrace) guardDecision(w *morpheme.Workspace, c morpheme.ProjectedChoice) islandDecision {
+func (trace *familyTrace) guardDecision(w morpheme.Reading, c morpheme.ProjectedChoice) islandDecision {
 	mv := w.ProjectContentCoreVector()
 	x := projectGuard(c, &mv)
 	if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
@@ -748,13 +748,13 @@ func (trace *familyTrace) guardDecision(w *morpheme.Workspace, c morpheme.Projec
 
 // The decoder, grammar and inference head share one set of observations.
 // No input text, aliases or class names enter the linear classifier.
-func (trace *familyTrace) predictRelation(w *morpheme.Workspace) (string, float32) {
+func (trace *familyTrace) predictRelation(w morpheme.Reading) (string, float32) {
 	v := w.ProjectContentCoreVector()
 	x := islandFeatures(w, &v)
 	return trace.inferIsland(&x, &relationIslandWeights)
 }
 
-func (trace *familyTrace) predictIsland(w *morpheme.Workspace) (string, float32) {
+func (trace *familyTrace) predictIsland(w morpheme.Reading) (string, float32) {
 	v := w.ProjectCoreVector()
 	x := islandFeatures(w, &v)
 	return trace.inferIsland(&x, &islandWeights)
@@ -846,7 +846,7 @@ const islandScale = 4096
 
 // A complete postfix test can bind a comparison even when the call's
 // value is unknown. Keep its result separate from constant truth.
-func (trace *familyTrace) nullTestDecision(w *morpheme.Workspace, t morpheme.CallNullTest) islandDecision {
+func (trace *familyTrace) nullTestDecision(w morpheme.Reading, t morpheme.CallNullTest) islandDecision {
 	if label, p := trace.predictRelation(w); label == ClassSQLi && p > .5 {
 		return islandDecision{start: t.RawStart, end: t.RawEnd, decoded: t.View != morpheme.ViewRaw,
 			recover: true, contextual: true, family: label, strength: p}

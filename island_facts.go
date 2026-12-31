@@ -61,7 +61,7 @@ type islandRelations struct {
 	contained, labels, document, member, navigation bool
 }
 
-func measureIslandRelations(w *morpheme.Workspace, call morpheme.CompositeAtom) (a islandRelations) {
+func measureIslandRelations(w morpheme.Reading, call morpheme.CompositeAtom) (a islandRelations) {
 	a.contained = call.Kind != morpheme.CompNone
 	for _, g := range w.EffectiveIslands() {
 		h, b := g.Head, g.Binding

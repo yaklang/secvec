@@ -41,7 +41,15 @@ const fullHTTPFieldMask uint64 = 1<<plans.FlowTarget |
 	1<<plans.FlowBody | 1<<plans.FlowOpaque
 
 var compiledFullHTTPPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
-	return compileFieldSources(false, fullHTTPFieldMask, plans.MessageSources())
+	p, err := compileFieldSources(false, fullHTTPFieldMask, plans.MessageSources())
+	if err != nil {
+		return nil, err
+	}
+	columns, e := compiledColumns()
+	if e != nil {
+		return nil, e
+	}
+	return columns.Bind(p)
 })
 
 // Exact HTTP method token IDs emitted directly by minirehs on FlowMethod.

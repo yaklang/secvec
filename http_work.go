@@ -23,9 +23,11 @@ type HTTPWork struct {
 }
 
 type FieldWork struct {
-	Fields, Bytes, Complete, Empty, Metadata, Partial, Incomplete uint64
-	Source, Derived, Shared, Matcher, Islands, TransformFaults    uint64
-	Ranked, Sparse, Identifiers, Committed, Missing               uint64
+	Fields, Bytes, Complete, Empty, Metadata, Partial, Incomplete             uint64
+	Source, Derived, Shared, Matcher, Islands, TransformFaults                uint64
+	Ranked, Sparse, Identifiers, Committed, Missing                           uint64
+	SyntaxColumns, SyntaxSymbols, SyntaxMapped, SyntaxInvalid, SyntaxOverflow uint64
+	SyntaxPrimary, SyntaxAlternate, SyntaxInherited                           uint64
 }
 
 func (m *HTTPWork) begin(n int) {
@@ -144,6 +146,23 @@ func (m *HTTPWork) receipt(r *FieldResult, ok bool) {
 	a.Shared += uint64(stats.JoinedBytes)
 	a.Matcher += uint64(stats.MatcherSteps)
 	a.Islands += uint64(stats.IslandStarts)
+	syntax := r.Signals.Syntax
+	if d := syntax.Delivery; d.Committed {
+		a.SyntaxColumns++
+		a.SyntaxSymbols += uint64(d.Reduced)
+		a.SyntaxPrimary += uint64(d.Work.Primary)
+		a.SyntaxAlternate += uint64(d.Work.Alternate)
+		a.SyntaxInherited += uint64(d.Work.Inherited)
+		if d.View != ragel.RawView {
+			a.SyntaxMapped++
+		}
+		if d.Status&ragel.Overflow != 0 || syntax.Status.HasOverflow() {
+			a.SyntaxOverflow++
+		}
+		if d.Status&(ragel.Invalid|ragel.Partial) != 0 {
+			a.SyntaxInvalid++
+		}
+	}
 	if f.Derived.Transform != 0 {
 		a.TransformFaults++
 		m.add("derived-transform", loc, n)

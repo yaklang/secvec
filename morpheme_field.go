@@ -7,31 +7,9 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
-// Keep structural labels separate from the learned classifier rows.
-var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling, ClassFileUpload, ClassOpenRedirect, ClassCRLF, ClassProtoPollution, ClassDeserialization}
-
-func (a fieldIsland) family() string {
-	if int(a.label) > len(islandWeights) {
-		return structuralLabels[int(a.label)-len(islandWeights)-1]
-	}
-	if a.label == 0 {
-		return ""
-	}
-	return islandWeights[a.label-1].Label
-}
-
 func (m *httpFieldMeta) keepIsland(d islandDecision) {
-	for i, family := range structuralLabels {
-		if d.family == family {
-			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, wire: d.wire, contextual: true, visual: d.visual, percentLiteral: d.percentLiteral}
-			return
-		}
-	}
-	for i := range islandWeights {
-		if islandWeights[i].Label == d.family {
-			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded, wire: d.wire, contextual: d.contextual, percentLiteral: d.percentLiteral}
-			return
-		}
+	if a := islandRecord(d); a.label != 0 {
+		m.island = a
 	}
 }
 
@@ -247,7 +225,15 @@ func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpField
 		if r.Alert && r.Attribution.Source == HTTPAlertBehavior && r.Evidence.Kind == HTTPBehaviorJSONParser {
 			return
 		}
-		r.Incomplete, r.Review, r.Alert = true, true, false
+		// A bounded local grammar may fail after a separate column or
+		// behavior already supplied a complete decision. Do not revoke
+		// that decision or attribute it to the missing reduction. Coverage
+		// remains incomplete and Shadow must return REVIEW in either case.
+		r.Incomplete = true
+		if r.Alert && (r.Attribution.Source == HTTPAlertConfirmation || r.Attribution.Source == HTTPAlertValue || r.Attribution.Source == HTTPAlertBehavior) {
+			return
+		}
+		r.Review, r.Alert = true, false
 		return
 	}
 	confirmed := r.Attribution.Source == HTTPAlertConfirmation && (c.relationDecision.family == ClassHTTPSmuggling || c.relationDecision.family == ClassOpenRedirect || c.relationDecision.family == ClassXXE)

@@ -81,13 +81,30 @@ func Compile(limits ragel.GrammarLimits) (*ragel.GrammarPlan, error) {
 }
 
 func compileText(limits ragel.GrammarLimits, terminal ragel.FlowBinding) (*ragel.GrammarPlan, error) {
+	return compileColumnText(limits, terminal, expressions())
+}
+
+// A protocol label subscribes to the complete lexical, terminal, surface
+// and structural products. It does not evaluate free-standing arithmetic.
+// Value roles continue to request the expression stack independently.
+var labelColumn = func() *ragel.GrammarPlan {
+	p, err := compileColumnText(ragel.GrammarLimits{}, TextBinding(), nil)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+func LabelColumn() *ragel.GrammarPlan { return labelColumn }
+
+func compileColumnText(limits ragel.GrammarLimits, terminal ragel.FlowBinding, expr *ragel.ExpressionSpec) (*ragel.GrammarPlan, error) {
 	words, err := keywords()
 	if err != nil {
 		return nil, err
 	}
 	return ragel.CompileSchema(ragel.Schema{
 		Terminal: &ragel.TerminalSpec{Forms: terminal.Forms, Word: terminal.WholeWord, Rollup: terminal.Rollup},
-		Words:    words, Islands: structures(), Surface: surface(), Expression: expressions(), Limits: limits,
+		Words:    words, Islands: structures(), Surface: surface(), Expression: expr, Limits: limits,
 		Grammar: ragel.Grammar{Triggers: []ragel.Trigger{
 			{When: ragel.Always(), Enable: ragel.ProjectIslands},
 		}},

@@ -8,6 +8,7 @@ import (
 // FieldSignals contains independent, scope-checked facts. A vector score,
 // an arbitrary domain suffix or a keyword alone cannot supply these facts.
 type FieldSignals struct {
+	Syntax           ColumnSemantics
 	reservedSpelling bool
 	label            ragel.SeriesLabel
 	Route            DeliveredRoute
@@ -26,6 +27,7 @@ type FieldSignals struct {
 
 func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 	s.label = out.Label()
+	s.Syntax = readColumnSyntax(out)
 	switch part {
 	case plans.FlowTarget, plans.FlowHeaderValue, plans.FlowAttributeName:
 		s.Line = readHeaderSeries(out)

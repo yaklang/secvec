@@ -38,6 +38,7 @@ func (p ProjectionProgress) Incomplete() bool {
 }
 
 type fieldProjection struct {
+	labelDisplay  string
 	dissect       bool
 	attachments   *httpParamViews
 	layoutScreen  bool
@@ -252,7 +253,9 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 			if p.structure != nil {
 				p.structure(o)
 			}
+			p.labelDisplay = o.ExtendedDisplay()
 			p.observePtr(res)
+			p.labelDisplay = ""
 			if p.capture != nil {
 				p.capture.output.ready = false
 			}

@@ -555,7 +555,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	case plans.FlowStatusCode, plans.FlowReason:
 		return
 	case plans.FlowHeaderName:
-		st.pendingHeader, st.pendingHeaderPar = b.headerName(res, text, true), id.Parent
+		st.pendingHeader, st.pendingHeaderPar = b.headerName(res, text, true, w.session.session.consumer.labelDisplay), id.Parent
 		return
 	case plans.FlowPartName, plans.FlowPartHeader:
 		return
@@ -703,6 +703,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
 	meta := res.parameterMeta(container, isIdent)
+	w.context.acceptColumnSyntax(idx, loc, &meta, res.Signals.Syntax)
 	if w.context.active || w.values.active {
 		w.values.recordReviewAnomaly(lf, loc, meta.keyFacts)
 	}
