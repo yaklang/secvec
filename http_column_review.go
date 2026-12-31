@@ -11,6 +11,7 @@ import (
 // A summary describes the subscribed view. It never certifies another
 // view, a prefix, a sampled column or an uncommitted sibling.
 type valueObservations struct {
+	destination                                                         columnDestination
 	relation                                                            fieldRelation
 	stats                                                               ragel.StreamStats
 	source                                                              fieldProvenance
@@ -25,6 +26,9 @@ func (o *valueObservations) captureSpelling(out ragel.FlowOutput, complete bool)
 		a, _ = out.OriginalActions()
 	}
 	o.capture(a, complete)
+	if complete {
+		o.destination = destinationColumn(out)
+	}
 	if !complete {
 		// A malformed inner expression is not a transport gap. Inspect the
 		// independently completed action spelling only. Keep the field's

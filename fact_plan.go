@@ -176,6 +176,9 @@ func bindFieldSources(content bool, selected uint64, sources []ragel.FlowSource,
 		return nil, err
 	}
 	column := vecplan.TextBinding()
+	if !parameters && !content && selected != 0 {
+		plans.BindDestinations(sources, selected)
+	}
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
 		field := column

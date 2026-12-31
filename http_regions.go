@@ -173,6 +173,7 @@ type HTTPRegionWorkspace struct {
 }
 
 type httpEmitState struct {
+	authorities      authorityCandidates
 	headerMemo       *headerProjectionCache
 	ranks            rankRun
 	proto            httpProtocolFacts
@@ -404,6 +405,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	c := &w.session.session.cursor
 	extent, controls := c.Extent(), c.ControlBits()
 	proto.observeDelivery(extent)
+	if w.context.screen {
+		w.context.navigation = w.emitSt.authorities.resolve(proto)
+	}
 	w.budget.unsupportedLine = !w.emitSt.start.Supported(controls, w.framing.WireMessage)
 	if w.framing.WireMessage && controls&(plans.HasLength|plans.HasTransfer) == 0 && extent.Open && extent.Input > 0 {
 		b.stats.mark(HTTPBodyLengthMismatch)
@@ -771,6 +775,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	if w.context.active {
 		// Scalar claims require admission, but not a Top-K win. The
 		// protocol can independently report an omitted header conflict.
+		if w.context.screen && w.context.navigation.Kind == 0 && ok && res.State == FieldReady {
+			w.emitSt.authorities.offer(w.values.column.destination, w.views.fields[idx].keyFacts, idx, loc)
+		}
 		if w.context.screen && w.context.evidenceTier < 3 && !isIdent {
 			if r := w.values.column.relation; r.kind != 0 && r.admissible(v, res) {
 				w.context.evidence = HTTPBehaviorEvidence{Kind: r.kind, Index: idx, Location: loc, Track: r.track}

@@ -162,6 +162,12 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	// Navigation is observational. Preserve stronger decisions, including
 	// the original attribution of an already confirmed redirect.
 	morphemeRoute := screen && c.relationAlert.Source != "" && c.relationDecision.family == ClassOpenRedirect && !out.Review
+	// A request-level hit need not change its disposition to acquire
+	// the single committed point. Never overwrite an independent witness.
+	if d := c.navigation; err == nil && out.Alert && d.Kind != 0 && !out.Incomplete && out.Evidence.Kind == 0 &&
+		(out.Attribution.Source == HTTPAlertRequest || out.Attribution.Location == d.Location && out.Attribution.Index == d.Index) {
+		out.Evidence = d
+	}
 	if d := c.navigation; err == nil && d.Kind != 0 && !morphemeRoute && !out.Alert && !out.Incomplete && out.Resolution == 0 && !w.budget.unsupportedLine {
 		out.Alert, out.Review, out.Evidence = true, false, d
 		out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: d.Index, Location: d.Location}
