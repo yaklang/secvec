@@ -29,6 +29,7 @@ func programs() []ragel.FieldProgram {
 		{Role: PartHeader, Plan: vecplan.AnyText()},
 		{Role: JSONName, Plan: vecplan.View(ragel.JSONView), IsolateSyntax: true},
 		{Role: JSONString, Plan: vecplan.View(ragel.JSONView), IsolateSyntax: true},
+		{Role: SingleName, Plan: vecplan.AnyText()}, {Role: SingleText, Plan: vecplan.AnyText()},
 		{Role: JSONLiteral, Plan: vecplan.AnyText(), Validate: jsonLiteral()},
 	}
 }

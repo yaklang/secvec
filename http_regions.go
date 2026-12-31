@@ -363,6 +363,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if err := w.bindRequest(); err != nil {
 		return HTTPRegionReport{}, err
 	}
+	if err := plans.DocumentOptions(&w.session.session.cursor, w.framing.JSONContainers, w.framing.JSONBareKeys, w.framing.JSONSingleQuotes); err != nil {
+		return HTTPRegionReport{}, err
+	}
 	if err := w.session.session.cursor.ConfigureExtent(ragel.ExtentOptions{RestorePlain: w.framing.RecoverPlaintextCoding && !w.framing.WireMessage, MaxOutput: w.budget.decodeBytes, Decoded: w.budget.contentDecoded || !w.context.screen && w.context.active}); err != nil {
 		return HTTPRegionReport{}, err
 	}
@@ -609,6 +612,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		isIdent = !id.Bare
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
 		loc, container = LocBody, httpJSON
+		if id.Parent == id.Ordinal {
+			name = "_json"
+		}
 		if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= start {
 			name = unsafe.String(unsafe.SliceData(rawReq[res.KeyStart:res.KeyEnd]), res.KeyEnd-res.KeyStart)
 		}

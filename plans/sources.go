@@ -128,6 +128,8 @@ func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
 			{Role: Version, Part: FlowProtocol}, {Role: HeaderName, Series: names, Part: FlowHeaderName, Next: HeaderValue, Properties: p.Properties()},
 			{Role: HeaderValue, Part: FlowHeaderValue}, {Role: Body, Part: FlowBody},
 			{Role: PartName, Series: fieldNameSeries, Part: FlowPartName, Next: PartHeader}, {Role: PartHeader, Part: FlowPartHeader}, {Role: PartData, Part: FlowPartData},
+			{Role: SingleName, Series: jsonNames, Part: FlowJSONName, ScopedBy: JSONName, KeyAlias: true},
+			{Role: SingleText, Part: FlowJSONString, ScopedBy: JSONName},
 			{Role: JSONName, Series: jsonNames, Part: FlowJSONName, ScopedBy: JSONName}, {Role: JSONString, Part: FlowJSONString, ScopedBy: JSONName}, {Role: JSONLiteral, Part: FlowJSONLiteral, ScopedBy: JSONName},
 			{Role: Opaque, Part: FlowOpaque}, {Role: TrailerName, Part: FlowOpaque, Next: TrailerValue, Properties: p.Properties()}, {Role: TrailerValue, Part: FlowOpaque},
 		}

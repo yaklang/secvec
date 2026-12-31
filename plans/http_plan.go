@@ -94,7 +94,8 @@ func compile(start string, reply, isolated, parameters bool) *ragel.MachinePlan 
 	return ragel.MustCompileMachine(ragel.MachineSpec{
 		Envelope: &ragel.EnvelopeSpec{Role: Body, Rollup: vecplan.TextBinding().Rollup, Statistics: vecplan.AnyText()},
 		Start:    start, States: states, Delimiter: delim, Schema: fields(), Programs: roles,
-		MaxFields: limit, OnShort: ragel.Invalid,
+		OptionMask: sequenceDocuments | allowBareNames | allowQuotedTokens,
+		MaxFields:  limit, OnShort: ragel.Invalid, MaxDepth: 64, SpillDepth: JSONDepthLimit - 64,
 	})
 }
 

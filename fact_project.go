@@ -38,6 +38,7 @@ func (p ProjectionProgress) Incomplete() bool {
 }
 
 type fieldProjection struct {
+	documentFault bool
 	labelDisplay  string
 	dissect       bool
 	attachments   *httpParamViews
@@ -145,6 +146,14 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	from := fieldOrigin{id: id, start: f.RawStart, end: f.RawEnd}
 	c := &p.coverage
 	c.fields++
+	switch id.Part {
+	case plans.FlowJSONLiteral:
+		// The full scalar grammar validates the entire literal at EOF.
+		p.documentFault = p.documentFault || f.Raw.Status&ragel.Invalid != 0
+	case plans.FlowJSONName, plans.FlowJSONString:
+		u := &f.Raw.Surface
+		p.documentFault = p.documentFault || f.Derived.Transform != 0 || f.Raw.Mask[0]&0xffffffff != 0 || u.UTF8Checked && !u.ValidUTF8
+	}
 	c.status |= f.Status
 	res.KeyForms, res.MemberForms = o.MemberForms()
 	if o.CopyItem(&res.Item) {

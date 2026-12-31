@@ -35,6 +35,8 @@ const (
 	valueFormSections
 	valueXML
 	valueHTTP1
+	valuePlainJSON
+	valueJSONLines
 )
 
 // These flags belong to one message and are cleared by cursor.Reset.
@@ -72,6 +74,15 @@ const (
 	versionOne
 	lineCommitted
 	bareLineFeed
+	InvalidDocument
+	plainJSON
+	lineJSON
+	sequenceDocuments
+	allowBareNames
+	allowQuotedTokens
+	acceptSequence
+	acceptBare
+	acceptSingle
 )
 
 func fields() ragel.Schema {
@@ -98,7 +109,9 @@ func fields() ragel.Schema {
 	add(valueIdentity, ragel.WordExact, "identity")
 	add(valueChunked, ragel.WordExact, "chunked")
 	add(valueForm, ragel.WordExact, "application/x-www-form-urlencoded")
-	add(valueJSON, ragel.WordExact, "application/json", "text/json", "application/x-ndjson")
+	add(valueJSON|valuePlainJSON, ragel.WordExact, "application/json", "text/json")
+	add(valueJSON|valueJSONLines, ragel.WordExact, "application/x-ndjson", "application/ndjson", "application/x-json-stream")
+	add(valueJSON, ragel.WordExact, "application/csp-report")
 	add(valueJSON, ragel.WordSuffix, "+json")
 	add(valueXML, ragel.WordSuffix, "+xml")
 	add(valueXML, ragel.WordExact, "text/xml", "application/xml")

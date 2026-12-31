@@ -45,8 +45,16 @@ func (s *FieldSession) deliverExtent(st *HTTPScanStats, used, total int, src *ht
 			st.mark(HTTPMultipartFraming)
 		}
 	}
-	if flags&plans.JSON != 0 && e.Status == 0 && !e.Short && c.Status()&ragel.Partial != 0 && flags&plans.InvalidSegment == 0 {
-		st.mark(HTTPJSONFraming)
+	if flags&plans.JSON != 0 && !e.Short && flags&plans.InvalidSegment == 0 {
+		p := c.Progress()
+		st.JSONSingleQuoted = p.Count(plans.SingleToken)
+		st.JSONBareKeys = p.Count(plans.BareName)
+		st.JSONRecordBreaks = p.Count(plans.NextDocument)
+		if p.Continuation&ragel.Overflow != 0 {
+			st.mark(HTTPJSONFraming | HTTPJSONDepthLimit)
+		} else if flags&plans.InvalidDocument != 0 || p.Continuation != 0 || s.session.consumer.documentFault || c.Status()&ragel.Partial != 0 {
+			st.mark(HTTPJSONFraming)
+		}
 	}
 	if flags&plans.AmbiguousMedia != 0 {
 		st.mark(HTTPFramingConflict)

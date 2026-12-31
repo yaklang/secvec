@@ -58,7 +58,8 @@ func headers(s ragel.States, reply, isolated, parameters bool) {
 	token(s, "type", ";", []ragel.Op{
 		ragel.Emit(HeaderValue),
 		ragel.Mark(Form).ForClass(valueForm),
-		ragel.Mark(JSON).ForClass(valueJSON), ragel.Mark(MarkupEntity).ForClass(valueXML),
+		ragel.Mark(JSON).ForClass(valueJSON), ragel.Mark(plainJSON).ForClass(valuePlainJSON),
+		ragel.Mark(lineJSON).ForClass(valueJSONLines), ragel.Mark(MarkupEntity).ForClass(valueXML),
 		ragel.Mark(Multipart).ForClass(valueMultipart), ragel.Mark(RequiresLabel).ForClass(valueFormSections),
 	})
 	// Continue a malformed list on the same cursor. Its last media
