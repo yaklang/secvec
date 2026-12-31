@@ -28,6 +28,15 @@ func (w *HTTPRegionWorkspace) bindRequest() error {
 
 func (h *httpStructures) acceptSyntax(out ragel.FlowOutput) {
 	h.present = out.BoundSyntax(&h.facts, &h.readings, &h.suffix)
+	if h.present && out.Identity().Part == plans.FlowCookieValue && !h.options.CookiePercent {
+		var view ragel.SyntaxSummary
+		// A parsed, linked argument owns its own field track. Incidental
+		// text remains wire text even when the transform would succeed.
+		if h.facts.Field.Summary.Read(&view) == nil || view.Languages&ragel.SyntaxSQL == 0 ||
+			view.SQL.Clauses < 2 && view.SQL.Projections == 0 && view.SQL.LinkedClauses == 0 {
+			h.present = h.facts.SelectOriginal(&h.readings)
+		}
+	}
 }
 
 // Project a borrowed observation before its slot may be reused. No

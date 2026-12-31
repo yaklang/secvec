@@ -392,6 +392,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	method := w.emitSt.method
 	rawTarget := w.emitSt.rawTarget
 	hasIdentifiers := w.emitSt.hasIdentifiers
+	b.stats.cookieContext(w.session.Context().Cookies)
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
 	b.stats.Smuggling |= proto.smuggling
@@ -617,6 +618,8 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			case trustIncident:
 				kind = HTTPBehaviorTrustHeaderPoison
 			}
+		case res.Signals.Listing:
+			kind, track = HTTPBehaviorCommand, ragel.TrackRaw
 		case res.Signals.Directory && (loc == LocQuery || loc == LocBody && (container == httpForm || container == httpJSON) || loc == LocCookie):
 			kind, track = HTTPBehaviorSystemPath, res.Signals.DirectoryTrack
 		case res.Signals.Callback:
@@ -789,7 +792,7 @@ func (w *HTTPRegionWorkspace) commitRank(idx int, loc ParamLocation, m *httpFiel
 				if facts.width > 0 {
 					shape = &facts.measures
 				}
-				w.values.commit(valSlot, idx, v, loc, m, m.rawWidth, false, shape)
+				w.values.commit(valSlot, idx, v, loc, m, m.rawWidth, m.jointBinding, shape)
 				facts.apply(&w.values.slots[valSlot], loc, m, v)
 			}
 		}

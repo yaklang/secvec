@@ -1254,6 +1254,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	m.spec.regs.links = vecplan.DeclareLinks(b, linkHeads)
 	vecplan.DeclareOperandWindow(b, ids.cmdShellExec)
 	vecplan.DeclareHeading(b)
+	registerFieldObservers(b)
 
 }
 

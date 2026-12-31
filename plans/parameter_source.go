@@ -1,0 +1,38 @@
+package plans
+
+import "github.com/yaklang/minirehs/ragel"
+
+// WireParameter selects occurrence spellings for the dissection API.
+// There is no second field pass. Protocol views retain their diagnostics,
+// while the model's action stream receives the specified spelling.
+func WireParameter(part ragel.FlowPart) bool {
+	switch part {
+	case FlowCookieValue, FlowQueryValue, FlowFormValue, FlowJSONString:
+		return true
+	}
+	return false
+}
+
+// A JSON null is absence, not a string with four letters.
+func NullToken() (*ragel.ExactWords, error) {
+	return ragel.CompileExactWords([]string{"null"})
+}
+
+// ParameterSources selects the independent occurrence spelling of a
+// reserved assignment on the dissection route only. The detector retains
+// independent facts for both components.
+func ParameterSources() []ragel.FlowSource {
+	src := MessageSources()
+	for i := range src {
+		if src[i].Kind != FlowRequest {
+			continue
+		}
+		for k := range src[i].Bindings {
+			p := &src[i].Bindings[k]
+			if p.Role == CookieName {
+				p.JoinMatched = true
+			}
+		}
+	}
+	return src
+}

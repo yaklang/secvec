@@ -18,7 +18,16 @@ func HTTPFieldSyntax(p *ragel.FlowPlan, base ragel.SyntaxOptions, cookiePercent 
 			opt.Field = ragel.FieldPercent
 		case FlowFormValue:
 			opt.Field = ragel.FieldForm
-		case FlowCookieValue, FlowSetCookieValue:
+		case FlowCookieValue:
+			// Keep the physical profile alongside the optional interpretation.
+			// The same decoder serves both the configured percent track and
+			// the alternative. The output selector can retain just the raw
+			// spelling when no structured argument was established.
+			opt.Field = ragel.FieldPercent
+			if !cookiePercent {
+				opt.FieldAlternatives |= 1 << ragel.FieldPercent
+			}
+		case FlowSetCookieValue:
 			if cookiePercent {
 				opt.Field = ragel.FieldPercent
 			}

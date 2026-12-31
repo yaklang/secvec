@@ -22,12 +22,13 @@ func (r *FieldResult) parameterMeta(container uint8, identifier bool) (m httpFie
 		desc := cookieplan.Describe(e)
 		// This occurrence always contributes its own column. Whole-pair
 		// statistics cannot be attributed to one side of the assignment.
-		desc.Pair = false
+		desc.Pair = id.Joined
 		role := r.MemberForms
 		if identifier {
 			role = r.KeyForms
 		}
 		m = memberIdentity(e, desc, role, identifier)
+		m.jointBinding = e.NameMatch && e.Equal > e.Start && !identifier
 	}
 	m.rawWidth, m.valueWidth = f.Raw.Bytes, f.Raw.Bytes
 	m.truncated = f.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0
@@ -103,7 +104,7 @@ func (p *fieldProvenance) observe(o ragel.FlowOutput, complete bool) {
 		return
 	}
 	a, ok := o.Actions()
-	if plans.InspectSpelling(o.Identity().Part) {
+	if plans.InspectSpelling(o.Identity().Part) && o.ActionView() != ragel.RawView {
 		a, ok = o.OriginalActions()
 	}
 	if !ok {

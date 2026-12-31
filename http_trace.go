@@ -125,6 +125,13 @@ func (w *HTTPRegionWorkspace) traceCommitted(i int, r *FieldResult, score, risk 
 		}
 		if source := t.body.HTTPSourceMap; source != nil {
 			offsets := HTTPFieldOffsets{Wire: span}
+			if r.Signals.Listing && r.Signals.ListingChanges != 0 {
+				offsets.ArgumentEncoding = ragel.FieldPercent
+				offsets.ArgumentChanges = r.Signals.ListingChanges
+				if r.View == ragel.FormView {
+					offsets.ArgumentEncoding = ragel.FieldForm
+				}
+			}
 			if r.Identity.Origin != ragel.PhysicalOrigin {
 				offsets.Entity = HTTPFieldSpan{Start: f.RawStart, End: f.RawEnd}
 			} else if x := w.session.session.cursor.Extent(); x.Open && f.RawStart >= x.Start && !x.Segmented && f.RawEnd > f.RawStart {

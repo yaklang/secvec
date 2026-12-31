@@ -236,7 +236,8 @@ const (
 )
 
 type httpFieldMeta struct {
-	assignment                                     int // one-based trained spelling for the parameter model
+	jointBinding                                   bool // a reserved assignment is not independent scalar evidence
+	assignment                                     int  // one-based trained spelling for the parameter model
 	committedProjection, repeatsProjection         bool
 	cookieRoleFlags                                uint32 // unmodified, wider role proof pending role selection
 	projectionID                                   int    // one-based, detached field in this message

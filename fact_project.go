@@ -261,7 +261,7 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 
 func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role ragel.Role, from *fieldOrigin, row *projector.Projection) (FieldState, int) {
 	id, c := from.id, &p.coverage
-	if id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare {
+	if id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && (id.Bare || id.Joined) {
 		if !p.res.HasItem {
 			*row = projector.Projection{Missing: projector.NeedAction}
 			return FieldIncomplete, 0
@@ -286,7 +286,7 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role 
 	}
 	if !o.Alias() && f.Derived.View != ragel.RawView {
 		from.view = f.Derived.View
-		if o.RecoveredSource() {
+		if o.RecoveredSource() || active && o.ActionView() == ragel.RawView {
 			from.view = ragel.RawView
 		}
 	}

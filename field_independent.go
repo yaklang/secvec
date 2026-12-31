@@ -13,6 +13,8 @@ type FieldSignals struct {
 	Key            PhysicalFieldKey
 	Line           HeaderSeries
 	PropertyTags   uint16
+	Listing        bool
+	ListingChanges uint32
 	Directory      bool
 	DirectoryTrack ragel.TrackKind
 	Callback       bool
@@ -58,6 +60,7 @@ func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 			}
 		}
 	}
+	s.Listing, s.ListingChanges = listingSignal(out, a, part)
 	collect(a, out.ActionView())
 	if out.ActionView() != ragel.RawView {
 		if raw, ok := out.OriginalActions(); ok {

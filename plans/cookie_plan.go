@@ -38,6 +38,15 @@ func cookiePair(s ragel.States, name, next string, key, value ragel.Role) {
 		ragel.On("\r", "line-lf", ragel.Emit(value)),
 		ragel.On("\n", "header", ragel.Emit(value)),
 		ragel.On("\"", q, ragel.Take(value)),
+		ragel.Otherwise(v+"-text", ragel.Take(value)),
+	}
+	// A quoted string can only begin at the start of the member.
+	// A stray quote in ordinary text cannot consume the next member.
+	s[v+"-text"] = []ragel.Edge{
+		ragel.On(" \t", "", ragel.Pad(value)),
+		ragel.On(";", next, ragel.Emit(value)),
+		ragel.On("\r", "line-lf", ragel.Emit(value)),
+		ragel.On("\n", "header", ragel.Emit(value)),
 		ragel.Otherwise("", ragel.Take(value)),
 	}
 	// Quotes shield separators, never physical line endings.

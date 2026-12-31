@@ -97,5 +97,5 @@ func KeepSourceActions(part ragel.FlowPart) bool {
 // alongside the model projection of the effective text. This choice is
 // separate from subscribing to a fallback for a malformed escape.
 func InspectSpelling(p ragel.FlowPart) bool {
-	return p == FlowTarget || p == FlowFormValue || p == FlowQueryValue
+	return p == FlowTarget || p == FlowFormValue || p == FlowQueryValue || p == FlowCookieValue
 }

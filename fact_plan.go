@@ -138,6 +138,14 @@ func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, 
 }
 
 func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSource) (*ragel.FlowPlan, error) {
+	return bindFieldSources(content, selected, sources, false)
+}
+
+var compiledParameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+	return bindFieldSources(false, fullHTTPFieldMask, plans.ParameterSources(), true)
+})
+
+func bindFieldSources(content bool, selected uint64, sources []ragel.FlowSource, parameters bool) (*ragel.FlowPlan, error) {
 	var (
 		action *payloadActions
 		err    error
@@ -163,6 +171,10 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 	if err != nil {
 		return nil, err
 	}
+	null, err := plans.NullToken()
+	if err != nil {
+		return nil, err
+	}
 	column := vecplan.TextBinding()
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
@@ -171,11 +183,11 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 			field = payload
 		} else if selected&(1<<part) != 0 && role != flowWire && part != plans.FlowAttributeName {
 			field = payload
-			field.Effective = true
+			field.Effective = !parameters || !plans.WireParameter(part)
 			if !content {
 				field.GramSample = nil
-				field.RetainSource = plans.KeepSourceActions(part)
-				field.OriginalActions = plans.InspectSpelling(part)
+				field.RetainSource = field.Effective && plans.KeepSourceActions(part)
+				field.OriginalActions = field.Effective && plans.InspectSpelling(part)
 				if part == plans.FlowHeaderValue || part == plans.FlowBody || part == plans.FlowOpaque {
 					field.Forms = nil
 					field.WholeWord = nil
@@ -185,6 +197,9 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 			selected &^= 1 << part
 		}
 		field.Part, field.Role = part, role
+		if part == plans.FlowJSONLiteral {
+			field.Exact = null
+		}
 		switch part {
 		case ragel.FlowContent, plans.FlowCookieValue, plans.FlowQueryValue, plans.FlowFormValue:
 			field.Phrase = fieldplan.OperandPhrases()

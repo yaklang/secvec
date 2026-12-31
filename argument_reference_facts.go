@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -99,4 +100,44 @@ func (f HTTPCommandFacts) Project(index int, loc ParamLocation, width int, view 
 		}
 	}
 	return
+}
+
+// Both tracks use the same symbolic classifier. The effective track is
+// already a decoded column. Reading its raw action bit never starts a
+// second layer, even when the value contains another percent marker.
+func registerFieldObservers(b *ragel.Builder) {
+	if err := ObserveArgumentCommands(b); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveFollowing(vecplan.TransportEscapes()); err != nil {
+		panic(err)
+	}
+}
+
+func listingSignal(o ragel.FlowOutput, a ragel.FlowActions, part ragel.FlowPart) (bool, uint32) {
+	if part != plans.FlowCookieValue && part != plans.FlowQueryValue && part != plans.FlowFormValue {
+		return false, 0
+	}
+	f, _ := o.FactsPtr()
+	if f == nil || f.Status != 0 || f.Raw.Status != 0 || f.Derived.Transform != 0 || o.Identity().Boundary != 0 || o.RecoveredSource() {
+		return false, 0
+	}
+	bits, ok := a.Literals(ragel.TrackRaw).Classes(argumentCommandForms)
+	if !ok || bits == 0 {
+		return false, 0
+	}
+	if o.ActionView() == ragel.RawView {
+		return true, 0
+	}
+	d := f.Raw.Bytes - f.Derived.Bytes
+	if d < 0 || d%2 != 0 {
+		return false, 0
+	}
+	edits := d / 2
+	if o.ActionView() == ragel.FormView {
+		if x, ok := o.OriginalActions(); ok {
+			edits += int(x.Statistics().Freq['+'])
+		}
+	}
+	return true, uint32(edits)
 }

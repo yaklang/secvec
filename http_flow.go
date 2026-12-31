@@ -629,11 +629,24 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		}
 	case plans.FlowCookieName:
 		call.pendingKey, call.pendingKeyPar = text, id.Parent
-		if !id.Bare {
+		if !id.Joined {
+			// Unassigned members are evidence for the detector, not
+			// value occurrences for the public parameter API.
+			if !id.Bare || pBatch.views != nil {
+				return
+			}
+			loc, name = LocCookie, text
+		} else {
+			if !res.HasItem || res.Item.Equal <= f.RawStart || res.Item.Equal >= f.RawEnd {
+				pBatch.stats.mark(HTTPFieldDecodeLimit)
+				return
+			}
+			loc, name = LocCookie, text[:res.Item.Equal-f.RawStart]
+		}
+	case plans.FlowCookieValue:
+		if pBatch.views != nil && (!res.HasItem || res.Item.Equal <= res.Item.Start) {
 			return
 		}
-		loc, name = LocCookie, text
-	case plans.FlowCookieValue:
 		loc = LocCookie
 		if id.Parent == call.pendingKeyPar {
 			name = call.pendingKey
@@ -653,6 +666,9 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		sketch.addPrefixStr("J:", text)
 		return
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
+		if id.Part == plans.FlowJSONLiteral && res.Exact != 0 {
+			return
+		}
 		loc, container = LocBody, httpJSON
 		if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= f.RawStart {
 			_, name = call.sliceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
@@ -690,6 +706,9 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	if k := pBatch.keyPlan; k != nil {
 		k.admit(len(text), loc != LocHeader)
 	}
+	// Only model occurrences contribute to parameter accounting. Envelope
+	// metadata, source delimiters and a second spelling are not more rows.
+	pBatch.recordParameter(loc, container, len(text))
 	exchange.pool.accept(v)
 	pBatch.slots = append(pBatch.slots, httpParamRef{loc: loc, name: name, value: text})
 	call.params = append(call.params, ParamSlot{
@@ -771,7 +790,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	pBatch.init()
 	if len(rawReq) > 0 {
 		sc.endpoint = sc.endpoint[:0]
-		if err := sc.session.resetHTTPPtr(plans.FlowRequest, 0, sc.onRequest); err == nil {
+		plan := compiledDetectorPlan
+		if pBatch.views != nil {
+			plan = compiledParameterPlan
+		}
+		if err := sc.session.session.bindPtr(plan, plans.FlowRequest, 0, sc.onRequest); err == nil {
 			sc.session.session.consumer.endpoint = &sc.endpoint
 			sc.session.session.consumer.layoutScreen = pBatch.regions != nil && pBatch.regions.screen
 			if pBatch.views != nil {
@@ -794,7 +817,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			sc.session.session.consumer.valueFacts = nil
 			cov := sc.session.Coverage()
 			pBatch.stats.InputFields = len(call.params)
-			pBatch.stats.PayloadBytes = cov.Flow.FieldBytes
+			pBatch.stats.cookieContext(sc.session.Context().Cookies)
 			pBatch.stats.Smuggling |= proto.smuggling
 			pBatch.stats.TrustHeaders |= proto.trust
 			if proto.framingConflict {

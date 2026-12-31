@@ -87,7 +87,9 @@ func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
 	for _, name := range []string{"cookie-quoted", "cookie-escape"} {
 		cookie[name] = append(cookie[name], ragel.AtEnd(ragel.Emit(CookieValue), malformed))
 	}
-	cookie["cookie-value"] = append(cookie["cookie-value"], ragel.AtEnd(ragel.Emit(CookieValue)))
+	for _, name := range []string{"cookie-value", "cookie-value-text"} {
+		cookie[name] = append(cookie[name], ragel.AtEnd(ragel.Emit(CookieValue)))
+	}
 	list := ragel.MustCompileMachine(ragel.MachineSpec{Start: "cookie", States: cookie, Programs: programs()})
 	var pairs = []ragel.FlowPort{
 		{Role: CookieName, Next: CookieValue, Part: FlowCookieName, List: listPlan},
