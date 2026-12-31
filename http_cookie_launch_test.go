@@ -131,7 +131,7 @@ func TestOperandPhrasesCompleteLaunchParity(t *testing.T) {
 		}
 		if ev.Equal < 0 {
 			span := raw[ev.Start:ev.End]
-			oracle := orphanOperation(span)
+			oracle := fragmentReference(span)
 			plan := cookieFragmentPlan(&ev)
 			proof := ev.FragmentPhrase
 			if plan == fielddecision.CheckWrapper {

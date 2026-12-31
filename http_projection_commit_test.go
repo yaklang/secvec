@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/plans"
 	"reflect"
 	"testing"
 )
@@ -22,17 +23,24 @@ func TestCommittedHeaderSkipsInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	global := w.global
-	commit := w.commitPinned
-	defer func() { w.commitPinned = commit }()
+	commit := w.emitFn
+	defer func() { w.emitFn = commit }()
 	n := 0
-	w.commitPinned = func(i int) {
+	w.emitFn = func(r *FieldResult) {
+		if r.Identity.Part != plans.FlowHeaderValue || r.Identity.Property.Role != plans.HeaderUserAgent {
+			commit(r)
+			return
+		}
 		n++
-		if f := w.frame.batch.slots[i]; f.loc != LocHeader || f.name != "user-agent" {
+		if r.Identity.Parent != w.emitSt.pendingHeaderPar || plans.RequestHeaderPlan().Name(r.Identity.Property.ID) != "user-agent" {
 			t.Fatal("incorrect ticket owner")
 		}
 		saved := w.frame.batch.rawSlices
 		w.frame.batch.rawSlices = nil
-		commit(i)
+		if _, ok := r.Vector(); !ok {
+			t.Fatal("missing header projection")
+		}
+		commit(r)
 		w.frame.batch.rawSlices = saved
 	}
 	after, at, err := d.DetectTraceInto(raw, cfg, nil, w, nil)

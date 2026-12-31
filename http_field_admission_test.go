@@ -8,21 +8,41 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
 	"github.com/yaklang/secvec/internal/fielddecision"
-	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
+// Independent raw action fixture. The receipt and coordinates survive
+// destruction of the caller buffer and immediate reuse of the action lane.
+func committedTestLayout(t *testing.T, p *ragel.Program, text string) (layoutReceipt, PVec2x) {
+	t.Helper()
+	sc, e := p.NewScratch()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer sc.Close()
+	buf := []byte(text)
+	opt := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}
+	act := scanTestColumn(t, p, buf, opt, sc)
+	var f coordinateFacts
+	sum, _ := projectTestColumn(t, &f, act, SegmentSpan{End: len(buf), Kind: SegKindPlain}, SensitivityBalanced)
+	st := act.Statistics()
+	facts := ragel.FieldFacts{RawEnd: len(buf), Raw: ragel.ViewFacts{Bytes: len(buf), Mask: st.RawByteMask}}
+	if st.HasDecoded {
+		facts.Derived = ragel.ViewFacts{View: ragel.PercentView, Bytes: st.NormLen, Mask: st.NormByteMask}
+	}
+	clear(buf)
+	scanTestColumn(t, p, []byte("unrelated"), opt, sc)
+	v, full := f.project()
+	if !full {
+		t.Fatal("missing detached vector")
+	}
+	finalizeSingleSegmentGenre(&v, &sum, SensitivityBalanced)
+	return recordLayout(&facts, true), v
+}
 func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 	e := getRulesEngine()
 	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
-		w := &HTTPRegionWorkspace{engine: e, effectPlan: compileHTTPFieldEffects(e), sparseActive: true}
-		var err error
-		w.scanner, err = p.NewRegionScanner()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer w.scanner.Close()
-		w.context.screen = true
-		w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
+		w := new(HTTPRegionWorkspace)
 		rows := []struct {
 			data     string
 			loc      ParamLocation
@@ -42,39 +62,27 @@ func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 		ranked := func(i int) bool { return !featureplan.Eager && (i == 4 || i == 5 || i == 7) }
 		w.identifiers.reset(ragel.RegionSelection{MinK: len(rows), MaxK: len(rows)})
 		seen := make([]int, len(rows))
-		plan := w.engine.valuePlan()
-		if err = w.scanner.BeginOptionsOutputs(0, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
-			i := out.Index()
-			w.resetPostC99Cache(i)
-			w.registerField(i)
-			var d fieldProjectionDemand
-			d.step = w.admitRegion(out)
-			if d.step.Stage == fielddecision.FieldSettled {
-				w.skipZeroSignalIdentifier(i, out.Width())
-				return
-			}
-			if w.rankObserved(out, &d, plan, &w.embed.operators) {
-				return
-			}
-			if rows[i].resolved || ranked(i) {
-				t.Fatalf("identifier %d required raw fallback", i)
-			}
-			seen[i]++
-		}); err != nil {
-			t.Fatal(err)
-		}
-		_ = w.scanner.SelectEdges(wordEdges)
-		_ = w.scanner.SelectShortLayout(fieldplan.ShortLayout())
-		w.scanner.ReuseEqualRegions()
+		lastEnd := 0
 		for i, r := range rows {
-			w.views.fields = append(w.views.fields, httpFieldMeta{identifier: true, broken: r.damaged})
-			w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: r.loc})
-			if ok, err := w.scanner.Push(i, []byte(r.data)); err != nil || !ok {
-				t.Fatal(i, err)
+			d, v := committedTestLayout(t, p, r.data)
+			m := httpFieldMeta{identifier: true, broken: r.damaged}
+			d.choose(r.loc, &m, &v, true)
+			w.views.fields = append(w.views.fields, m)
+			if d.stage == fielddecision.FieldSettled {
+				d.apply(&w.views.fields[i])
+				w.totals.identifiers++
+				w.zeroSignalSkipped++
+			} else if d.stage == fielddecision.FieldInspect && !featureplan.Eager && r.loc != LocPath {
+				w.views.fields[i].shape, w.views.fields[i].fit = d.shape, d.fit
+				w.identifiers.offer(i, .01+.02*maxParamSlotAttack(&v), &v, ragel.SyntaxWindow{}, nil, nil)
+				lastEnd = d.end
+				w.totals.identifiers++
+			} else {
+				if rows[i].resolved || ranked(i) {
+					t.Fatalf("identifier %d required raw fallback", i)
+				}
+				seen[i]++
 			}
-		}
-		if _, err = w.scanner.Finish(); err != nil {
-			t.Fatal(err)
 		}
 		for i, r := range rows {
 			if r.resolved {
@@ -97,7 +105,7 @@ func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 			}
 			for i, sel := range w.identifiers.fields {
 				if i == 2 {
-					if sel.prefix[DimCommentNullSignal] == 0 || w.rankOutput.summary.span.End != len(rows[7].data) {
+					if sel.prefix[DimCommentNullSignal] == 0 || lastEnd != len(rows[7].data) {
 						t.Fatal("general identifier evidence lost")
 					}
 				}
@@ -115,16 +123,6 @@ func TestSparseIdentifierAdmissionWithoutInput(t *testing.T) {
 func TestWordProjectionIntactBoundaries(t *testing.T) {
 	e := getRulesEngine()
 	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
-		w := &HTTPRegionWorkspace{engine: e, effectPlan: compileHTTPFieldEffects(e), sparseActive: true}
-		var err error
-		w.scanner, err = p.NewRegionScanner()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer w.scanner.Close()
-		w.views.groups = make(map[httpGroup]httpGroupStats)
-		w.context.screen = true
-		w.budget.decodeBytes = defaultHTTPScreenDecodeBytes
 		cases := []struct {
 			value                           string
 			loc                             ParamLocation
@@ -137,39 +135,21 @@ func TestWordProjectionIntactBoundaries(t *testing.T) {
 			{"green.14", LocBody, false, false, true},
 		}
 		seen := make([]bool, len(cases))
-		if err := w.scanner.BeginOptionsOutputs(0, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
-			i := out.Index()
-			w.resetPostC99Cache(i)
-			w.registerField(i)
-			var d fieldProjectionDemand
-			d.step = w.admitRegion(out)
-			if d.step.Stage == fielddecision.FieldInspect && w.admitWord(out, &d) {
-				w.commitSparseOutput(out, d.shape, d.fit)
-				return
+		for i, c := range cases {
+			m := httpFieldMeta{nameBinding: bindingRole(vecplan.BindingReady), truncated: c.damaged}
+			if c.subscription {
+				m.nameBinding |= bindingRole(vecplan.BindingType)
+			}
+			d, v := committedTestLayout(t, p, c.value)
+			d.choose(c.loc, &m, &v, true)
+			if d.stage == fielddecision.FieldSettled {
+				d.apply(&m)
+				continue
 			}
 			if cases[i].resolved {
 				t.Fatalf("unexpected fallback at %d", i)
 			}
 			seen[i] = true
-		}); err != nil {
-			t.Fatal(err)
-		}
-		_ = w.scanner.SelectEdges(wordEdges)
-		_ = w.scanner.SelectShortLayout(fieldplan.ShortLayout())
-		w.scanner.ReuseEqualRegions()
-		for i, c := range cases {
-			m := httpFieldMeta{nameBinding: bindingReady, truncated: c.damaged}
-			if c.subscription {
-				m.nameBinding |= bindingType
-			}
-			w.views.fields = append(w.views.fields, m)
-			w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: c.loc, name: "display", value: c.value})
-			if _, err := w.scanner.Push(i, []byte(c.value)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := w.scanner.Finish(); err != nil {
-			t.Fatal(err)
 		}
 		for i, c := range cases {
 			if seen[i] == c.resolved {

@@ -36,20 +36,21 @@ type FieldResult struct {
 	wideStatus ragel.GrammarStatus
 	// KeyStart and KeyEnd refer to the owning physical key of a scoped
 	// value. KeyEnd is zero if there is no key interval.
-	KeyStart, KeyEnd int
-	Identity         ragel.FlowIdentity
-	Role             ragel.Role
-	Facts            ragel.FieldFacts
-	factsRef         *ragel.FieldFacts
-	View             ragel.GrammarView
-	Projection       projector.Projection
-	State            FieldState
-	Item             ragel.ListEvent
-	HasItem          bool
-	Shared           bool
-	SharedPrefix     int
-	Exact            uint16
-	constant         int
+	KeyStart, KeyEnd      int
+	Identity              ragel.FlowIdentity
+	Role                  ragel.Role
+	Facts                 ragel.FieldFacts
+	factsRef              *ragel.FieldFacts
+	View                  ragel.GrammarView
+	Projection            projector.Projection
+	State                 FieldState
+	Item                  ragel.ListEvent
+	HasItem               bool
+	KeyForms, MemberForms ragel.ListFormEvidence
+	Shared                bool
+	SharedPrefix          int
+	Exact                 uint16
+	constant              int
 }
 
 // Vector64 returns the core payload coordinates. The low coordinates
@@ -85,7 +86,7 @@ func (r *FieldResult) vectorPtr() (*PVec2x, bool) {
 				return (*PVec2x)(&r.Projection.Vector), true
 			}
 		case FieldConstant:
-			if e, ok := protocolEntry(r.constant); ok {
+			if e, ok := r.boundLiteral(r.liveFacts().Raw.Bytes); ok {
 				return &e.prefix, true
 			}
 		}
@@ -222,4 +223,17 @@ func (r *FieldResult) WideStatus() (ragel.GrammarStatus, bool) {
 		return 0, false
 	}
 	return r.wideStatus | r.wide.Status, r.wide.Available || r.wide.Status != 0 || r.wideStatus != 0
+}
+
+// A dictionary number belongs to this committed spelling only. Never
+// attach a literal column to an envelope, sample or alternate extent.
+func (r *FieldResult) boundLiteral(width int) (*httpConstHeaderEntry, bool) {
+	if r == nil || r.State != FieldConstant || r.Identity.Discontinuous || width <= 0 {
+		return nil, false
+	}
+	f := r.liveFacts()
+	if f.Status != 0 || f.Raw.Status != 0 || f.Raw.Bytes != width || f.RawEnd-f.RawStart != width {
+		return nil, false
+	}
+	return protocolEntry(r.constant)
 }

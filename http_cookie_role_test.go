@@ -14,8 +14,7 @@ func TestCookieRoleEvidenceDetached(t *testing.T) {
 		b := &httpParamBatch{regions: &httpRegionBudget{screen: screen}, views: &httpParamViews{}}
 		b.init()
 		src := []byte("BareFragment  ; =nonehere; namewhole=example; prototype=position; separate_key=ordinary; another_key=abc\xffdef; pad_key=left right   ; a1=" + strings.Repeat("w", 2048) + "; a2=" + strings.Repeat("x", 2049) + "; a3=" + strings.Repeat("y", 4096) + "; a4=" + strings.Repeat("z", 4097))
-		extractCookiePairs(src, nil, "", b, 52)
-		b.flushIdentifiers()
+		collectTestMembers(b, src, nil, true)
 		var checked, over int
 		for i, v := range b.rawSlices {
 			f := &b.views.fields[i]
@@ -39,13 +38,13 @@ func TestCookieRoleEvidenceDetached(t *testing.T) {
 			t.Fatal("insufficient coverage", checked, over)
 		}
 		clear(src)
-		var w HTTPRegionWorkspace
+
 		for i, v := range b.rawSlices {
 			f := &b.views.fields[i]
 			if len(v) < 6 || len(v) > cookieplan.RoleFormLimit || f.truncated {
 				continue
 			}
-			w.prepareFieldRole(b.slots[i], f, v)
+			f.selectMemberRole()
 			if f.wireForm != uint16(f.cookieRoleFlags) || f.cookieHead != cookieLeadFacts(f.cookieRoleFlags>>16) {
 				t.Fatalf("role %d borrowed modified bytes", i)
 			}

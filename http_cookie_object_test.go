@@ -10,7 +10,10 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // The reference grammar supplies the unchanged lazy admission path, with
@@ -24,110 +27,123 @@ func unprojectedCookie(t testing.TB) *ragel.ListProgram {
 	return g
 }
 
-func cookieObjectWorkspace() *HTTPRegionWorkspace {
-	w := new(HTTPRegionWorkspace)
-	e := &payloadRulesEngine{}
-	e.identifierWords = compileIdentifierPlan(&e.identRejectPairs)
-	w.engine = e
+type testLayerFacts struct {
+	data           []byte
+	mask           [4]uint64
+	allowed, known bool
+}
+type objectCase struct {
+	HTTPRegionWorkspace
+	words  fieldplan.Trigrams
+	layers [64][5]testLayerFacts
+}
+
+func cookieObjectWorkspace() *objectCase {
+	w := new(objectCase)
 	w.frame.batch.regions = &w.budget
 	w.frame.batch.views = &w.views
 	w.views.groups = make(map[httpGroup]httpGroupStats)
 	return w
 }
 
-func testAdmitFramedCookieField(w *HTTPRegionWorkspace, index int, raw []byte) bool {
-	fm := &w.views.fields[index]
-	if fm.broken || fm.conflict || fm.truncated || fm.overflow || fm.noTrack {
-		return false
-	}
-	f := w.frame.batch.slots[index]
-	n := len(raw)
-	if fm.identifier {
-		if n == 0 || isFastZeroSignalIdentifier(f.loc, raw) {
-			w.skipZeroSignalIdentifier(index, n)
-			return true
-		}
-		return false
-	}
-	if n == 0 || n > 4096 {
-		return n == 0
-	}
-	var exact *[2]uint64
-	if fm.cookieProjection != 0 && f.loc == LocCookie && n == len(f.value) {
-		exact = &w.views.cookieMask[fm.cookieProjection-1]
-	}
-	if n <= maxPendingDecimal && (raw[0]-'0' <= 9 || raw[0] == '-') && numberForms.CompilePresence(integerForm).Classify(raw, exact) != 0 {
-		w.commitZeroSignalValue(index, n, uint8(DimNumericPurity+1), 1, nil, nil, nil)
-		return true
-	}
-	if cleanDigest(raw, exact) && !hasACEDPrefix(raw) && !(n >= 8 && fm.cleanTransferHint(raw)) {
-		w.commitZeroSignalValue(index, n, uint8(DimHashLike+1), 1, nil, nil, nil)
-		return true
-	}
-	if n <= 23 && !fm.binding(f.name).affectsValue() && admitsIdentifier(raw, w.engine, false) && !(n >= 8 && fm.cleanTransferHint(raw)) {
-		w.commitZeroSignalValue(index, n, uint8(DimAlphaIdentPurity+1), 1, nil, nil, nil)
-		return true
-	}
-	if n >= 5 && n <= 2048 && !fm.binding(f.name).affectsValue() {
-		var rm [4]uint64
-		var haveMask bool
-		if exact != nil {
-			rm[0], rm[1] = exact[0], exact[1]
-			foldPreScanMask(&rm)
-			haveMask = true
-		}
-		// This test also drives the comparator without the subscribed
-		// list grammar. Derive that reference directly in the test.
-		if fm.wireForm == 0 || fm.cookieHead&cookieplan.HeadKnown == 0 && fm.cookieProjection != 0 {
-			bits, mask := cookieplan.ScreenFields().ProjectSpelling(raw)
-			fm.commitCookieForms(bits)
-			if !haveMask {
-				rm = mask
-				foldPreScanMask(&rm)
-				haveMask = true
-			}
-		}
-		shapeResult := fielddecision.CookieAdmission(n, cookieFormFacts(fm.wireForm))
-		if shapeResult == fielddecision.CookieIdentifier || shapeResult == fielddecision.CookieMap {
-			shape, fit := uint8(DimAlphaIdentPurity+1), float32(0.22)
-			if shapeResult == fielddecision.CookieMap {
-				shape, fit = uint8(DimStructuredLike+1), 0.80
-			}
-			w.commitZeroSignalValue(index, n, shape, fit, nil, nil, nil)
-			return true
-		}
-		if !haveMask {
-			rm = computeBytePresenceMask(raw)
-		}
-		if (rm[2]|rm[3]) == 0 && (fm.cookieHead&cookieplan.Open != 0 && !maskHas(&rm, '%') || n >= 6 && fm.cookieHead&cookieplan.PercentOpen != 0) &&
-			w.cookieRecordField(fm, 0, raw, &rm) {
-			w.commitZeroSignalValue(index, n, uint8(DimStructuredLike+1), 0.80, nil, nil, nil)
-			return true
-		}
-	}
-	return false
-}
+var objectTextReference = vecplan.CompileAdmissionText(vecplan.AdmissionRecord, fieldplan.CompileWireForms("(?s:.* .*)"))
+var cookieTransportReference = ragel.CompilePercentPlan(ragel.PercentOptions{AllowMalformed: true, PlusAsSpace: true, EscapedPlusAsSpace: true})
+var printableCookieReference = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, EscapedPlusAsSpace: true, Reject: [4]uint64{0xffffffff, 1 << 63, ^uint64(0), ^uint64(0)}})
+var printableObjectReference = ragel.CompilePercentPlan(ragel.PercentOptions{Reject: [4]uint64{0xffffffff, 1 << 63, ^uint64(0), ^uint64(0)}})
 
-func runCookieAdmission(w *HTTPRegionWorkspace, g *ragel.ListProgram, src []byte, s string) uint64 {
+// An independent column observer validates every transport policy, even
+// when the list did not subscribe to value facts or exhausted its quota.
+func (w *objectCase) referenceViews(i int, raw []byte) (record bool, spaces, blocked bool) {
+	var storage [3][4096]byte
+	var offsets [4096]uint16
+	var form, cookie ragel.PercentColumn
+	if form.Start(formContainerPlan, storage[1][:]) != nil || cookie.Start(cookieTransportReference, storage[2][:]) != nil {
+		panic("invalid policy binding")
+	}
+	rr := objectTextReference.StartPercent(fieldplan.WordPlan(&w.words), containerPlan, storage[0][:], offsets[:])
+	reject, status := rr.FeedColumns(raw, true, vecplan.IdentifierLeads(), func(f ragel.WordFacts) bool { return f.Hits == 0 }, &form, &cookie)
+	base := rr.Projection()
+	fp, cp := form.Projection(), cookie.Projection()
+	for j, p := range []*ragel.PercentPlan{containerPlan, printableObjectReference, printableCookieReference, uriTextPlan, formTextPlan} {
+		src := &base
+		if j == 2 {
+			src = &cp
+		}
+		if j == 4 {
+			src = &fp
+		}
+		data, mask, ok, known := src.Read(p)
+		w.layers[i][j] = testLayerFacts{bytes.Clone(data), mask, ok, known}
+	}
+	marker := rr.Classes&(vecplan.TextPrototype|vecplan.TextRecordKey) != 0
+	return (status == 0 && w.layers[i][1].allowed && !marker), rr.Forms != 0, reject
+}
+func runCookieAdmission(w *objectCase, g *ragel.ListProgram, src []byte, _ string) uint64 {
+	return w.checkMembers(g, src, false)
+}
+func (w *objectCase) checkMembers(g *ragel.ListProgram, src []byte, quota bool) uint64 {
 	w.budget = httpRegionBudget{screen: true}
 	w.totals = httpFieldTotals{}
-	w.projections.reset()
-	w.projections.meta = nil
 	clear(w.views.groups)
 	w.views.fields = w.views.fields[:0]
 	b := &w.frame.batch
 	b.slots = b.slots[:0]
 	b.stats = HTTPScanStats{}
 	b.init()
+	if quota {
+		b.cookieProjections = uint8(len(w.views.cookieMask))
+	}
 	var names ragel.ListNames
 	cur := g.Read(src)
-	consumeCookiePairs(src, src, s, b, 24, &names, &cur)
-	b.flushIdentifiers()
+	rows := testCookieRows{batch: b}
+	rows.collect(src, &names, &cur)
+	rows.appendNames()
 	var admitted uint64
-	for i, raw := range b.rawSlices {
-		if testAdmitFramedCookieField(w, i, raw) {
-			admitted |= 1 << uint(i)
+	index := 0
+	if err := w.session.ResetHTTP(plans.FlowCookie, 0, func(r FieldResult) {
+		if r.Identity.Part != plans.FlowCookieValue {
+			return
 		}
+		i := index
+		index++
+		m := &w.views.fields[i]
+		if g != cookieplan.ScreenFields() {
+			// Independent name binding for the unsubscribed reference grammar.
+			m.binding(b.slots[i].name)
+		}
+		if !r.HasItem {
+			panic("missing physical list item")
+		}
+		if m.wireForm == 0 {
+			spelling := cookieplan.ReadSpelling(b.rawSlices[i])
+			m.wireForm = uint16(spelling.Forms) | formChecked
+			m.cookieHead = cookieLeadFacts(spelling.Forms >> 16)
+		}
+		v, full := r.Vector()
+		d := recordLayout(&r.Facts, full)
+		d.choose(LocCookie, m, &v, full)
+		if d.raw.width >= 7 && d.raw.width <= 2048 && maskHas(&d.raw.mask, '%') {
+			m.pendingLayer = uint8(i + 1)
+			record, gap, word := w.referenceViews(i, b.rawSlices[i])
+			if m.cookieObject&128 != 0 {
+				record = record && m.cookieObject&1 == 0
+				gap = m.cookieObject&2 != 0
+			}
+			if d.object(record, gap, word) {
+				d.stage = fielddecision.FieldSettled
+				d.shape = DimStructuredLike + 1
+				d.fit = .8
+			}
+		}
+		if d.stage == fielddecision.FieldSettled {
+			d.apply(m)
+			admitted |= 1 << i
+		}
+	}); err != nil {
+		panic(err)
+	}
+	if n, e := w.session.Feed(src, true); n != len(src) || e != nil || index != len(b.slots) {
+		panic("missing value subscription")
 	}
 	return admitted
 }
@@ -185,9 +201,10 @@ func TestCookieObjectAdmission(t *testing.T) {
 				t.Fatalf("case %d field %d changed metadata", i, j)
 			}
 			if left.pendingLayer != 0 {
-				for _, plan := range []*ragel.PercentPlan{containerPlan, printableWirePlan, printableCookiePlan, uriTextPlan, formTextPlan} {
-					l, lm, lo, lk := a.layers[left.pendingLayer-1].layer.Read(plan)
-					r, rm, ro, rk := b.layers[right.pendingLayer-1].layer.Read(plan)
+				for plan := range a.layers[left.pendingLayer-1] {
+					x, y := a.layers[left.pendingLayer-1][plan], b.layers[right.pendingLayer-1][plan]
+					l, lm, lo, lk := x.data, x.mask, x.allowed, x.known
+					r, rm, ro, rk := y.data, y.mask, y.allowed, y.known
 					if !bytes.Equal(l, r) || lm != rm || lo != ro || lk != rk {
 						t.Fatalf("case %d lost projection", i)
 					}
@@ -205,9 +222,8 @@ func TestCookieObjectWordDemand(t *testing.T) {
 	old := unprojectedCookie(t)
 	w := cookieObjectWorkspace()
 	// A synthetic trigram distinguishes the two word activation cases.
-	e := w.engine
-	e.identRejectPairs[int(identCharIdxLUT['s'])*identStride+int(identCharIdxLUT['e'])] = 1 << identCharIdxLUT['a']
-	e.identifierWords = compileIdentifierPlan(&e.identRejectPairs)
+	alphabet := fieldplan.Alphabet()
+	w.words[int(alphabet['s'])*fieldplan.IdentifierStride+int(alphabet['e'])] = 1 << alphabet['a']
 	for i, v := range []string{"sea", "sea%20green", "sea green", "%73ea%20green"} {
 		s := "style=%7B%22color%22%3A%22" + v + "%22%7D"
 		for _, g := range []*ragel.ListProgram{old, cookieplan.ScreenFields()} {
@@ -284,26 +300,8 @@ func TestCookieValuePresenceAdmission(t *testing.T) {
 		"00%E4%BA%8C", "123四56", "0123456  ", strings.Repeat("9", 2049),
 	} {
 		src := "color=blue; entry=" + value + ";lang=en"
-		read := func(w *HTTPRegionWorkspace, quota bool) uint64 {
-			w.budget = httpRegionBudget{screen: true}
-			w.totals = httpFieldTotals{}
-			clear(w.views.groups)
-			w.views.fields = w.views.fields[:0]
-			p := &w.frame.batch
-			p.slots = p.slots[:0]
-			p.init()
-			if quota {
-				p.cookieProjections = uint8(len(p.views.cookieMask))
-			}
-			v := []byte(src)
-			extractCookiePairs(v, v, src, p, 24)
-			var accepted uint64
-			for i, raw := range p.rawSlices {
-				if testAdmitFramedCookieField(w, i, raw) {
-					accepted |= 1 << uint(i)
-				}
-			}
-			return accepted
+		read := func(w *objectCase, quota bool) uint64 {
+			return w.checkMembers(cookieplan.ScreenFields(), []byte(src), quota)
 		}
 		x, y := read(a, false), read(b, true)
 		if x != y || !reflect.DeepEqual(a.totals, b.totals) {

@@ -525,15 +525,6 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	request, response := &exchange.request, &exchange.response
 
 	sliceText := func(base []byte, baseStr string, start, end int) ([]byte, string) {
-		if start < 0 {
-			start = 0
-		}
-		if end > len(base) {
-			end = len(base)
-		}
-		if end < start {
-			end = start
-		}
 		raw := base[start:end]
 		if borrow {
 			return raw, unsafe.String(unsafe.SliceData(raw), len(raw))
@@ -557,10 +548,16 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		)
 		emitReq := func(res *FieldResult) {
 			f := res.liveFacts()
+			if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawReq)) {
+				return
+			}
 			raw, text := sliceText(rawReq, reqStr, f.RawStart, f.RawEnd)
 			id := res.Identity
 			v, ok := res.vectorPtr()
 			proto.observeRequest(res, v, ok)
+			if sc.batch.stats.rejectGap(res.State, ok) {
+				return
+			}
 			switch id.Part {
 			case plans.FlowMethod:
 				if proto.method != "" {
@@ -663,12 +660,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				return
 			}
 
-			if !ok {
-				if res.State == FieldPartial {
-					v = (*PVec2x)(&res.Projection.Vector)
-				} else if res.State != FieldEmpty {
-					return
-				}
+			if !ok && res.State != FieldEmpty {
+				return
+			}
+			if k := pBatch.keyPlan; k != nil {
+				k.admit(len(text))
 			}
 			exchange.pool.accept(v)
 			params = append(params, ParamSlot{
@@ -688,7 +684,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 
 		if err := sc.session.resetHTTPPtr(plans.FlowRequest, 0, emitReq); err == nil {
+			if k := pBatch.keyPlan; k != nil {
+				if err := k.subscribe(&sc.session, len(rawReq)); err != nil {
+					pBatch.stats.Incomplete = true
+				}
+			}
 			_, _ = sc.session.Feed(rawReq, true)
+			sc.session.session.consumer.keys = nil
 			cov := sc.session.Coverage()
 			pBatch.stats.InputFields = len(params)
 			pBatch.stats.PayloadBytes = cov.Flow.FieldBytes
@@ -718,10 +720,16 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	if len(rawResp) > 0 {
 		emitResp := func(res *FieldResult) {
 			f := res.liveFacts()
+			if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawResp)) {
+				return
+			}
 			raw, text := sliceText(rawResp, "", f.RawStart, f.RawEnd)
 			id := res.Identity
 			v, ok := res.vectorPtr()
 			proto.observeResponse(res, v, ok)
+			if sc.batch.stats.rejectGap(res.State, ok) {
+				return
+			}
 			switch id.Part {
 			case plans.FlowStatusCode:
 				status := proto.response.status

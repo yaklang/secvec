@@ -197,6 +197,10 @@ func (r *payloadFold) CloseColumn(state ragel.GrammarStatus) {
 		dst = &r.alt
 	}
 	projector.CommitColumn(dst, f, role, h.Field.Identity(), h.Field.ActionView(), h.Parent.Status(), (*[128]float32)(r.result), r.need)
+	if !h.Alternate && r.keep != nil {
+		out := &r.keep.output
+		out.ready = dst.Complete() && (out.terminal.admitted || out.segment.ids != nil)
+	}
 	r.result = nil
 	r.column = ragel.ActionColumn{}
 	r.single.policy = segmentPolicy{}

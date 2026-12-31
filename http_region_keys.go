@@ -2,13 +2,19 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans/cookie"
+)
 
 const maxPackedRegion = 4 * (maxPendingRaw - 2)
 
 type deferredSketch = ragel.DeferredSketch12
 
 func registerRegionSketch(b *ragel.Builder, s *embedRulesSpec) {
+	if err := cookieplan.DeclareDerived(b); err != nil {
+		panic(err)
+	}
 	s.subs.regionGrams = b.RegisterTrackState("region_sketch_keys", true, func() ragel.TrackState { return ragel.NewSketchBuffer12(maxPendingRaw) })
 	if g, ok := any(b).(interface {
 		SetRegionEOFFilter(func(*ragel.ActionCtx, uint64, uint64) uint64)

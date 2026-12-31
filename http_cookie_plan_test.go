@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestCookieFieldSeparation(t *testing.T) {
@@ -15,7 +17,10 @@ func TestCookieFieldSeparation(t *testing.T) {
 	b.init()
 	var index ragel.ListNames
 	first := " id=a+b%3Bc==; id=2; ID=3; x=\"a;b\"; =z; p.Upper=live; constructor=1"
-	_, anomaly := projectCookiePairs([]byte(first), nil, "", b, 24, &index)
+	buf := []byte(first)
+	c := cookieplan.RankedFields(true).Read(buf)
+	rows := testCookieRows{batch: b}
+	_, anomaly := rows.collect(buf, &index, &c)
 	if anomaly || b.stats.CookieDuplicates != 1 || b.stats.CookieAnomalies != 1 || b.stats.CookieFragments != 2 {
 		t.Fatalf("bad counts %+v", b.stats)
 	}
@@ -23,15 +28,15 @@ func TestCookieFieldSeparation(t *testing.T) {
 		string(b.rawSlices[len(b.rawSlices)-1]) != "constructor=1" || b.views.fields[len(b.views.fields)-1].component != httpPair {
 		t.Fatal("changed cookie spelling or key role")
 	}
-	if len(b.identifiers) != 1 || b.identifiers[0].name != "p.Upper" {
+	if len(rows.names) != 1 || rows.names[0].name != "p.Upper" {
 		t.Fatal("identifier mismatch")
 	}
-	_, anomaly = projectCookiePairs([]byte("id=4; Location: example"), nil, "", b, 24, &index)
+	_, anomaly = collectTestMembers(b, []byte("id=4; Location: example"), &index, false)
 	if !anomaly || b.stats.CookieDuplicates != 2 || b.stats.CookieFragments != 3 {
 		t.Fatal("across field index")
 	}
 	index.Reset()
-	projectCookiePairs([]byte("id=5"), nil, "", b, 24, &index)
+	collectTestMembers(b, []byte("id=5"), &index, false)
 	if b.stats.CookieDuplicates != 2 {
 		t.Fatal("duplicate leaked to next request")
 	}
@@ -44,7 +49,7 @@ func TestCookieFieldIndexDoesNotLimitFraming(t *testing.T) {
 	for i := 0; i < 75; i++ {
 		fmt.Fprintf(&raw, "field%d=abcdefgh; ", i)
 	}
-	n, _ := extractCookiePairs([]byte(raw.String()), nil, "", b, 24)
+	n, _ := collectTestMembers(b, []byte(raw.String()), nil, false)
 	if n != 75 || !b.stats.CookieNamesIncomplete || b.stats.CookieFragments != 0 || len(b.slots) != 75 || b.stats.Incomplete {
 		t.Fatalf("n=%d slots=%d stats=%+v", n, len(b.slots), b.stats)
 	}
@@ -60,8 +65,7 @@ func TestCookieValueStamp(t *testing.T) {
 		s := "K=" + body + "; K2=safe=+==; abc.AAA=valid"
 		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
 		b.init()
-		extractCookiePairs([]byte(s), nil, "", b, 24)
-		b.flushIdentifiers()
+		collectTestMembers(b, []byte(s), nil, true)
 		for i, m := range b.views.fields {
 			if m.cookieProjection == 0 {
 				continue
@@ -88,7 +92,7 @@ func TestCookieAssignmentDoesNotUseNeighbourLength(t *testing.T) {
 	for _, tail := range []string{"", "; next=" + strings.Repeat("word", 20)} {
 		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
 		b.init()
-		extractCookiePairs([]byte("k=%7B%22onx=blue%7D"+tail), nil, "", b, 24)
+		collectTestMembers(b, []byte("k=%7B%22onx=blue%7D"+tail), nil, false)
 		if b.views.fields[0].eventCandidate {
 			t.Fatal("short field borrowed length from its neighbour")
 		}
@@ -109,8 +113,8 @@ func TestCookieGrammarRoleParity(t *testing.T) {
 			var ev ragel.ListEvent
 			for cur.Next(&ev, nil, false) {
 				chunk := raw[ev.Start:ev.End]
-				expected := !ev.First && ev.Equal < 0 && orphanOperation(chunk)
-				actual := !ev.First && ev.Equal < 0 && fragmentOperation(chunk, ev.Has(cookieplan.Terminal))
+				expected := !ev.First && ev.Equal < 0 && fragmentReference(chunk)
+				actual := cookieFragmentPlan(&ev) == fielddecision.OperandPresent
 				if actual != expected || (ev.First || ev.Equal >= 0) && ev.Has(cookieplan.Terminal) {
 					t.Fatalf("bad declaration at [%d,%d) for %q", ev.Start, ev.End, raw)
 				}
@@ -126,8 +130,7 @@ func TestCookieNameRolesBeforeAdmission(t *testing.T) {
 		raw := []byte(key + "=1; " + key + "; ok=two; " + key + "=3")
 		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
 		b.init()
-		extractCookiePairs(raw, raw, string(raw), b, 32)
-		b.flushIdentifiers()
+		collectTestMembers(b, raw, nil, true)
 		if len(b.slots) < 4 {
 			t.Fatalf("missing fields for %q", key)
 		}
@@ -139,7 +142,7 @@ func TestCookieNameRolesBeforeAdmission(t *testing.T) {
 				}
 				continue
 			}
-			want, uses := bindingOf(slot.name), keyUses(fieldplan.NameForms().Classify([]byte(slot.name)))
+			want, uses := bindingRole(vecplan.FieldBinding(slot.name)), keyUses(fieldplan.NameForms().Classify([]byte(slot.name)))
 			if m.nameBinding != want || m.nameUses != uses {
 				t.Fatalf("%q index %d: got (%x,%x) want (%x,%x)", key, i, m.nameBinding, m.nameUses, want, uses)
 			}

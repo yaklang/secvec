@@ -122,3 +122,16 @@ func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
 		{Kind: FlowRequest, Plan: Request(), Bindings: req}, {Kind: FlowResponse, Plan: Response(), Bindings: resp},
 	}
 }
+
+// MessageSources selects the standalone-message contract. Unlike Request,
+// the caller supplies an isolated entity and its EOF, even when there is
+// no transfer framing. A declared length or chunk boundary still wins.
+func MessageSources() []ragel.FlowSource {
+	sources := flowSources(cookieplan.RankedFields(true))
+	for i := range sources {
+		if sources[i].Kind == FlowRequest {
+			sources[i].Plan = isolatedRequest
+		}
+	}
+	return sources
+}

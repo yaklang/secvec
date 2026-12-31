@@ -41,7 +41,7 @@ func TestCookieDecodedSubscribers(t *testing.T) {
 			if n == 0 {
 				t.Fatalf("case %d missing view", i)
 			}
-			f, h := cookieDecodedFacts(sc.ProjectLiterals(ragel.TrackDecoded, n), n)
+			f, h := cookieplan.DerivedForms(sc.ProjectLiterals(ragel.TrackDecoded, n), n)
 			// Standalone projection is a test oracle only. A decoded
 			// view never goes back through the wire admission grammar.
 			want, mask := cookieplan.ScreenFields().ProjectSpelling(view)
@@ -50,16 +50,16 @@ func TestCookieDecodedSubscribers(t *testing.T) {
 				forms |= cookieplan.FormExcludedPosition
 			}
 			const lead = cookieplan.Serialization | cookieplan.EscapeHead | cookieplan.HexOctet | cookieplan.Quartet
-			if f != formChecked|uint16(want)&forms || h != cookieplan.HeadKnown|cookieLeadFacts(want>>16)&lead {
-				t.Fatalf("case %d width %d forms %x/%x prefix %x/%x", i, n, f, formChecked|uint16(want)&forms, h, cookieplan.HeadKnown|cookieLeadFacts(want>>16)&lead)
+			if f != formChecked|uint16(want)&forms || h != cookieplan.HeadKnown|uint16(want>>16)&lead {
+				t.Fatalf("case %d width %d forms %x/%x prefix %x/%x", i, n, f, formChecked|uint16(want)&forms, h, cookieplan.HeadKnown|uint16(want>>16)&lead)
 			}
-			if f, h := cookieDecodedFacts(sc.ProjectLiterals(ragel.TrackRaw, len(raw)), len(raw)); f|uint16(h) != 0 {
+			if f, h := cookieplan.DerivedForms(sc.ProjectLiterals(ragel.TrackRaw, len(raw)), len(raw)); f|uint16(h) != 0 {
 				t.Fatal("raw track borrowed decoded facts")
 			}
-			if f, h := cookieDecodedFacts(sc.ProjectLiterals(ragel.TrackDecoded, n-1), n-1); f|uint16(h) != 0 {
+			if f, h := cookieplan.DerivedForms(sc.ProjectLiterals(ragel.TrackDecoded, n-1), n-1); f|uint16(h) != 0 {
 				t.Fatal("prefix borrowed a whole track")
 			}
-			if decodedCookieToken(n, &mask, 0) {
+			if ProjectCookieValue(cookieplan.Spelling{Width: n, Mask: mask}).SensorToken {
 				t.Fatal("uncommitted track accepted")
 			}
 		}

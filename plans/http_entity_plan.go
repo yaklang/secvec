@@ -4,7 +4,7 @@ import "github.com/yaklang/minirehs/ragel"
 
 // Selection runs on the blank line, after committing all controlling
 // headers. A conflict cannot authorize a parameter decoder.
-func endHeaders(reply bool) []ragel.Op {
+func endHeaders(reply, isolated bool) []ragel.Op {
 	ops := []ragel.Op{
 		ragel.Mark(AmbiguousLength).If(HasTransfer).Unless(Chunked),
 		malformed.If(AmbiguousLength),
@@ -13,7 +13,7 @@ func endHeaders(reply bool) []ragel.Op {
 		ragel.Stop().If(NoBody),
 		ragel.Jump("chunk-size").If(Chunked).Unless(AmbiguousLength),
 	}
-	if !reply {
+	if !reply && !isolated {
 		ops = append(ops, ragel.Stop().Unless(HasLength|HasTransfer))
 	}
 	ops = append(ops, ragel.BeginEnvelope().If(JSON).Unless(Chunked|AmbiguousLength), ragel.BeginEnvelope().If(Multipart).Unless(Chunked|AmbiguousLength))

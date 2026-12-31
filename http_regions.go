@@ -162,14 +162,17 @@ type HTTPRegionWorkspace struct {
 	peak               [5]float32
 
 	// Reusable per-request emit state (zero heap escape for selectHTTPRegionsInto).
-	dispatch func(HTTPDispatch)
-	emitFn   func(*FieldResult)
-	emitReq  []byte
-	emitLim  ragel.RegionLimits
-	emitSt   httpEmitState
+	dispatch     func(HTTPDispatch)
+	emitFn       func(*FieldResult)
+	emitReq      []byte
+	emitLim      ragel.RegionLimits
+	emitSt       httpEmitState
+	onRankCommit func(rankCommit)
+	rankFacts    *rankFactSubscription
 }
 
 type httpEmitState struct {
+	ranks            rankRun
 	proto            httpProtocolFacts
 	method           string
 	rawTarget        string
@@ -305,6 +308,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		clear(w.views.groups)
 	}
 	w.totals = httpFieldTotals{}
+	if w.execution != nil {
+		w.execution = w.execution[:0]
+	}
 	w.peak = [5]float32{}
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
@@ -349,6 +355,16 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 
 	if err := w.session.resetHTTPPtr(plans.FlowRequest, 0, w.emitFn); err != nil {
 		return HTTPRegionReport{}, err
+	}
+	if w.rankFacts != nil {
+		w.rankFacts.commit.output.ready = false
+		w.session.session.consumer.capture = &w.rankFacts.commit
+	}
+	if w.values.active || w.execution != nil {
+		if w.values.captureColumn == nil {
+			w.values.captureColumn = w.values.column.capture
+		}
+		w.session.session.consumer.valueFacts = w.values.captureColumn
 	}
 	used, err := w.session.Feed(rawReq, true)
 	if err != nil {
@@ -445,14 +461,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	rawReq := w.emitReq
 	lf := res.liveFacts()
 	start, end := lf.RawStart, lf.RawEnd
-	if start < 0 {
-		start = 0
-	}
-	if end > len(rawReq) {
-		end = len(rawReq)
-	}
-	if end < start {
-		end = start
+	b := &w.frame.batch
+	if !b.stats.validEnvelope(start, end, len(rawReq)) {
+		return
 	}
 	raw := rawReq[start:end]
 	text := unsafe.String(unsafe.SliceData(raw), len(raw))
@@ -461,6 +472,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	st := &w.emitSt
 	st.proto.observeRequest(res, v, ok)
 	w.observeTextField(res, lf, ok, ragel.IdentifyField(raw))
+	if b.stats.rejectGap(res.State, ok) {
+		return
+	}
 	var (
 		loc       ParamLocation
 		name      string
@@ -537,7 +551,6 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	}
 
-	b := &w.frame.batch
 	endpoint := ok && !id.Discontinuous && res.Signals.Callback && w.context.active && w.context.screen && w.context.evidenceTier < 3
 	if endpoint {
 		w.context.evidence = HTTPBehaviorEvidence{Kind: HTTPBehaviorCallback, Index: -1, Location: loc, Track: res.Signals.CallbackTrack}
@@ -563,19 +576,8 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	}
 
-	partial := false
-	if !ok {
-		switch res.State {
-		case FieldPartial:
-			v = (*PVec2x)(&res.Projection.Vector)
-			partial = true
-		case FieldEmpty:
-		case FieldIncomplete:
-			b.stats.Incomplete = true
-			return
-		default:
-			return
-		}
+	if !ok && res.State != FieldEmpty {
+		return
 	}
 
 	win := lf.Raw.Surface.Window
@@ -588,12 +590,25 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	b.rawSlices = append(b.rawSlices, raw)
 	w.views.fields = append(w.views.fields, httpFieldMeta{
 		rawWidth:   len(raw),
+		valueWidth: len(raw),
 		container:  container,
 		identifier: isIdent,
-		truncated:  partial || lf.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0,
+		truncated:  lf.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0,
 		parent:     uint64(id.Parent),
 	})
 	w.budget.used += len(raw)
+	if w.values.active || w.execution != nil {
+		if w.execution != nil {
+			w.execution = append(w.execution, FieldExecution{})
+		}
+		var trace *FieldExecution
+		if w.execution != nil {
+			trace = &w.execution[idx]
+		}
+		if w.values.column.source.apply(&w.views.fields[idx], trace, w.decodeLimit()) {
+			b.stats.mark(HTTPFieldDecodeLimit)
+		}
+	}
 
 	risk := maxParamSlotAttack(v)
 	var score float32
@@ -609,14 +624,14 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		w.totals.observe(&w.views, idx, loc, name, v, risk)
 		score = httpRegionScore(v, risk)
 		if w.collectGlobal {
-			if loc == LocCookie {
-				w.activeCookieValues++
-			}
 			w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, score, win, w.values.globalPeaks)
 		}
-		score = rankFieldPrefix(w.ranker, v, score, nil, nil)
+		score = w.rankDelivered(res, idx, loc, &w.views.fields[idx], v, score)
 	}
 
+	if sub := w.rankFacts; sub != nil {
+		sub.publish(res, idx, loc, isIdent, score, win)
+	}
 	if w.trace != nil || w.wireTrace != nil {
 		w.traceCommitted(idx, res, score, risk)
 	}
@@ -632,6 +647,13 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			w.omittedEvidence = FieldWitness{}
 		}
 		w.context.fieldAt(idx, b.slots[idx], &w.views.fields[idx], v, score, nil)
+	}
+	w.commitRank(idx, loc, &w.views.fields[idx], v, win, score, risk)
+}
+
+func (w *HTTPRegionWorkspace) commitRank(idx int, loc ParamLocation, m *httpFieldMeta, v *PVec2x, win ragel.SyntaxWindow, score, risk float32) {
+	if w.collectGlobal && loc == LocCookie {
+		w.activeCookieValues++
 	}
 	slot, kept := w.top.Offer(idx, score)
 	if kept {
@@ -652,15 +674,13 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		}
 		if w.values.active {
 			if valSlot := w.values.reserve(slot, risk); valSlot >= 0 {
-				dst := &w.values.slots[valSlot]
-				*dst = httpValueSlot{}
-				valueOrigin{
-					location: uint8(locationIndex(loc)),
-					form:     container == httpForm,
-					json:     container == httpJSON,
-					nonempty: len(raw) > 0,
-					kind:     valueScalar,
-				}.project(&dst.vector, (*[DimValuePath]float32)(v[:DimValuePath]), nil, nil)
+				facts := &w.values.column
+				var shape *valueMeasures
+				if facts.width > 0 {
+					shape = &facts.measures
+				}
+				w.values.commit(valSlot, idx, v, loc, m, m.rawWidth, false, shape)
+				facts.apply(&w.values.slots[valSlot], loc, m, v)
 			}
 		}
 	}

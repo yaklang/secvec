@@ -39,8 +39,9 @@ const (
 )
 
 var (
-	request  = compile("method", false)
-	response = compile("response-version", true)
+	request         = compile("method", false, false)
+	isolatedRequest = compile("method", false, true)
+	response        = compile("response-version", true, false)
 )
 
 // Request and Response return immutable plans. Each concurrent reader owns
@@ -48,7 +49,7 @@ var (
 func Request() *ragel.MachinePlan  { return request }
 func Response() *ragel.MachinePlan { return response }
 
-func compile(start string, reply bool) *ragel.MachinePlan {
+func compile(start string, reply, isolated bool) *ragel.MachinePlan {
 	states := ragel.States{}
 	if reply {
 		states["response-version"] = column(Version, "before-status")
@@ -70,7 +71,7 @@ func compile(start string, reply bool) *ragel.MachinePlan {
 		queryFields(states)
 		states["version"] = line(Version, "header")
 	}
-	headers(states, reply)
+	headers(states, reply, isolated)
 	cookies(states, reply)
 	entity(states, reply)
 	multipartFields(states)

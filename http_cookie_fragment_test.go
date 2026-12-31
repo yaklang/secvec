@@ -38,7 +38,7 @@ func TestCookieFragmentProjection(t *testing.T) {
 				var h plans.Head
 				var start plans.StartLine
 				_, block := h.SplitStart(plans.RequestHead(), data, &start)
-				cursor := batch.cookieGrammar().Read(nil)
+				cursor := cookieplan.RankedFields(true).Read(nil)
 				var line ragel.PropertyLine
 				var control plans.Control
 				var scratch [48]byte
@@ -47,14 +47,15 @@ func TestCookieFragmentProjection(t *testing.T) {
 					t.Fatalf("case %d: failed to enter the compact Cookie cursor", k)
 				}
 				raw = block[line.Delimiter+1:]
-				count, _ = consumeCookiePairs(raw, data, whole, &batch, 24, &names, &cursor)
+				rows := testCookieRows{batch: &batch}
+				count, _ = rows.collect(raw, &names, &cursor)
 				_, rest := h.CloseCookie(block, &line, &cursor)
 				if string(rest) != "Next: blue\r\n\r\n" {
 					t.Fatal("following header consumed")
 				}
 				raw = raw[:len(text)]
 			} else {
-				count, _ = extractCookiePairs(raw, data, whole, &batch, 24)
+				count, _ = collectTestMembers(&batch, raw, nil, false)
 			}
 			cursor := cookieplan.ScreenFields().Read(raw)
 			var ev ragel.ListEvent
@@ -67,7 +68,7 @@ func TestCookieFragmentProjection(t *testing.T) {
 				if ev.Equal <= ev.Start {
 					fragments++
 					span := raw[ev.Start:ev.End]
-					want = !ev.First && ev.Equal < 0 && orphanOperation(span)
+					want = !ev.First && ev.Equal < 0 && fragmentReference(span)
 					got := batch.rawSlices[i]
 					if len(got) != len(span) || &got[0] != &span[0] || batch.slots[i].name != "_raw" {
 						t.Fatalf("case %d: fragment %d span changed", k, i)
@@ -237,7 +238,7 @@ func TestCookieFragmentPrefixRoles(t *testing.T) {
 		if i == len(want)-1 && ev.Has(cookieplan.Launch) {
 			t.Fatal("later space revived a rejected first token")
 		}
-		if orphanOperation(raw[ev.Start:ev.End]) {
+		if fragmentReference(raw[ev.Start:ev.End]) {
 			t.Fatalf("event %d: unexpected terminal role", i)
 		}
 	}

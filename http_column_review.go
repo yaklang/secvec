@@ -1,0 +1,97 @@
+//go:build minirehs_regions
+
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// valueObservations owns the reductions used by a single admitted value.
+// A summary describes the subscribed view. It never certifies another
+// view, a prefix, a sampled column or an uncommitted sibling.
+type valueObservations struct {
+	source                                                              fieldProvenance
+	measures                                                            valueMeasures
+	width                                                               int
+	separated, inert, quotedLink, metadata, preference, caption, dotted bool
+}
+
+func (o *valueObservations) capture(a ragel.FlowActions, complete bool) {
+	*o = valueObservations{}
+	var st ragel.StreamStats
+	if !complete || !a.CopyStatistics(&st) || st.BytesTotal <= 0 {
+		return
+	}
+	o.width = st.BytesTotal
+	o.measures.raw(&st)
+	o.source.width = st.BytesTotal
+	o.source.relation, o.source.tracks = a.Relation()
+	o.source.activity = a.Activity()
+	acts := a.Results()
+	track := ragel.TrackRaw
+	mask := st.RawByteMask
+	if st.HasDecoded {
+		o.measures.normalized(&st, acts)
+		mask, track = st.NormByteMask, ragel.TrackDecoded
+	}
+	if st.B64Len != 0 || st.NullBytes != 0 || st.Ctrls != 0 || !st.ValidUTF8 || (st.HasDecoded && !st.NormValidUTF8) {
+		return
+	}
+	_, ids := declaredPayload()
+	o.dotted = !st.HasDecoded && st.Alphas > 0 && st.Freq['.'] != 0
+	o.inert = o.width <= 96 && (st.HasDecoded || o.width <= 24) && ids.regs.links.Constant(acts, track)
+	if !st.HasDecoded {
+		return
+	}
+	o.metadata = !httpValueIntersects(mask, unsafeURLBytes)
+	o.caption = st.NormSpaces >= 2 && st.NormAlphas >= 12 && !httpValueIntersects(mask, activeSyntax)
+	o.preference = st.NormTrim.FirstByte == 'a' && st.NormTrim.LastByte == '}' && st.NormHighBytes == 0 && !httpValueIntersects(mask, preferenceSyntax) && mask[1]&^(1<<('a'-64)|1<<('i'-64)|1<<('{'-64)|1<<('}'-64)) == 0
+	o.quotedLink = ids.regs.links.Inert(acts, &st, ids.ids.xssPseudoProto, a.Literals(ragel.TrackRaw), a.Coordinates())
+	if st.NormLen <= 0 || st.NormLen > 2048 || st.HasFences || acts.FenceTransitions(track) != 0 {
+		return
+	}
+	n := acts.Chain(track, ids.ids.xssBreakoutTag).Unfenced
+	if n == 0 || n == 1 && acts.Chain(track, ids.ids.xssEventAttr).Unfenced == 0 && acts.Chain(track, ids.ids.xssPseudoProto).Unfenced == 0 {
+		return
+	}
+	before, ok := acts.ChainPositions(ragel.TrackRaw)
+	after, valid := acts.ChainPositions(track)
+	if !ok || !valid || before.Incomplete || before.Count != 0 || after.Incomplete || after.Disjoint < 2 || after.FirstTo > after.LastFrom || int(after.LastTo) > st.NormLen {
+		return
+	}
+	pos := a.Coordinates()
+	first, end := pos.Original(int(after.FirstFrom), int(after.FirstTo))
+	next, last := pos.Original(int(after.LastFrom), int(after.LastTo))
+	o.separated = first >= 0 && first < end && end <= next && next < last && last <= o.width
+}
+
+// apply only consumes facts and upstream features. A contradiction from
+// another independent primitive prevents an isolated-cue resolution.
+func (o *valueObservations) apply(dst *httpValueSlot, loc ParamLocation, m *httpFieldMeta, base *PVec2x) {
+	if o.width == 0 || m.truncated || m.component != httpValueOnly || m.identifier || m.filename || m.noTrack || m.overflow || m.residual || m.invalidEscapes != 0 || base[Dim2xSuppressSourceCode] >= minHTTPValueRisk {
+		return
+	}
+	v := &dst.vector
+	has := func(i int) bool { return v[i] >= minHTTPValueRisk }
+	if has(DimValueMixed) {
+		return
+	}
+	dst.markupPair = o.separated && (loc == LocQuery || loc == LocBody && (m.container == httpJSON || m.container == httpForm)) && has(DimPrimXSSTagDOM) && has(Dim2xSubXSSBreakout)
+	if dst.canary || dst.bare || dst.redirect || dst.obfuscated || dst.template {
+		return
+	}
+	title := loc == LocQuery && o.caption && has(Dim2xSubCMDiUnix) && !has(DimValueNewOperators)
+	id := (loc == LocHeader || loc == LocCookie) && o.dotted && has(Dim2xSubURLAuthorityRisk) && has(DimValueURLSafe)
+	if id && singleFamily(v[:], networkID) || title && has(Dim2xSubSQLiTimeError) && singleFamily(v[:], titleHints|timeHints) {
+		dst.passive = true
+		return
+	}
+	switch {
+	case has(DimPrimXSSEventProto) && singleFamily(v[:], 1<<(DimPrimXSSEventProto-24)) && ((loc == LocBody || loc == LocQuery) && o.inert || loc == LocCookie && o.quotedLink && has(DimValueDecodedPairs)):
+		dst.resolution = HTTPResolvedInertLink
+	case o.metadata && !m.keyFacts.has(useNavigation) && has(Dim2xSubOpenRedirect) && has(DimValueDecodedURL) && (loc == LocCookie || has(DimValueDecodedPairs) && !has(DimValueNewOperators)) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)):
+		dst.resolution = HTTPResolvedMetadataURL
+	case loc == LocCookie && o.preference && has(Dim2xSubDeserPHPPy) && singleFamily(v[:], 1<<(DimPrimDeserMagic-24)|1<<(Dim2xSubDeserPHPPy-24)):
+		dst.resolution = HTTPResolvedPreference
+	case title && singleFamily(v[:], titleHints):
+		dst.resolution = HTTPResolvedTitle
+	}
+}

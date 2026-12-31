@@ -40,12 +40,15 @@ func (p ProjectionProgress) Incomplete() bool {
 type fieldProjection struct {
 	fold          *payloadFold
 	keep          *payloadCapture
+	capture       *payloadCapture // passive HTTP capture, never enables an omitted action
 	hasWide       bool
 	hasActMeta    bool
 	profile       SensitivityProfile
 	observe       func(FieldResult)
 	observePtr    func(*FieldResult)
+	valueFacts    func(ragel.FlowActions, bool)
 	actions       func(FieldActionFacts)
+	keys          *parameterKeys
 	orderedSignal *lexicalSignal
 	argument      argumentEvidence
 	cookies       cookieEvidence
@@ -113,7 +116,11 @@ func (p *fieldProjection) ColumnFold() ragel.ActionFold {
 		p.fold = new(payloadFold)
 	}
 	plan, _ := standaloneActions()
-	return p.fold.bind(plan, p.profile, nil, p.keep, &p.res.Projection)
+	keep := p.keep
+	if keep == nil {
+		keep = p.capture
+	}
+	return p.fold.bind(plan, p.profile, nil, keep, &p.res.Projection)
 }
 func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	res := &p.res
@@ -137,11 +144,15 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	c := &p.coverage
 	c.fields++
 	c.status |= f.Status
+	res.KeyForms, res.MemberForms = o.MemberForms()
 	if o.CopyItem(&res.Item) {
 		res.HasItem = true
 	} else if res.HasItem {
 		res.Item = ragel.ListEvent{}
 		res.HasItem = false
+	}
+	if p.keys != nil {
+		p.keys.observe(o)
 	}
 	state, constant := p.project(o, f, fRole, &from, &res.Projection)
 	var sample ragel.GramSample
@@ -203,15 +214,15 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 				res.wideStatus = 0
 				p.hasWide = false
 			}
-			if a, ok := o.Actions(); ok {
-				res.Records = a.RecordStats()
-				res.Spelling = o.ActionSpelling()
-				p.hasActMeta = true
-			} else if p.hasActMeta {
-				res.Records = ragel.RecordStats{}
-				res.Spelling = ragel.ActionSpelling{}
-				p.hasActMeta = false
-			}
+		}
+		if a, ok := o.Actions(); ok {
+			res.Records = a.RecordStats()
+			res.Spelling = o.ActionSpelling()
+			p.hasActMeta = true
+		} else if p.hasActMeta {
+			res.Records = ragel.RecordStats{}
+			res.Spelling = ragel.ActionSpelling{}
+			p.hasActMeta = false
 		}
 		res.Exact, _ = o.Exact(ragel.RawView)
 		res.Identity = id
@@ -224,12 +235,20 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 		res.constant = constant
 		res.Shared = o.Alias()
 		res.SharedPrefix = o.SharedPrefix()
+		if state != FieldReady && state != FieldPartial && state != FieldIncomplete {
+			res.Projection = projector.Projection{}
+		}
 		if p.observePtr != nil {
-			p.observePtr(res)
-		} else {
-			if state != FieldReady && state != FieldPartial && state != FieldIncomplete {
-				res.Projection = projector.Projection{}
+			if p.valueFacts != nil {
+				a, active := o.Actions()
+				spelling := o.ActionSpelling()
+				p.valueFacts(a, active && !spelling.Sampled && !spelling.Reduced && state == FieldReady && !id.Discontinuous && f.Status == 0)
 			}
+			p.observePtr(res)
+			if p.capture != nil {
+				p.capture.output.ready = false
+			}
+		} else {
 			p.observe(*res)
 		}
 	}
@@ -262,6 +281,9 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role 
 	}
 	if !o.Alias() && f.Derived.View != ragel.RawView {
 		from.view = f.Derived.View
+		if o.RecoveredSource() {
+			from.view = ragel.RawView
+		}
 	}
 	const hardFieldGap = ragel.Pending | ragel.Partial | ragel.Overflow | ragel.Truncated
 	if f.Raw.Bytes > 0 && (id.Part == ragel.FlowContent || active && f.Status&hardFieldGap == 0) {

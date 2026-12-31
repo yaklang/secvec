@@ -41,7 +41,7 @@ func (f FieldActionFacts) ActionRawSpan(from, to int) (int, int, bool) {
 // and before any bytes have been consumed. It never requests an extra pass.
 // Reset detaches the subscriber. Only bound productions emit results.
 func (s *FieldSession) ObserveActions(emit func(FieldActionFacts)) error {
-	if s == nil || s.session.consumer.observe == nil || s.session.cursor.Done() || s.session.cursor.Stats().WireBytes != 0 {
+	if s == nil || (s.session.consumer.observe == nil && s.session.consumer.observePtr == nil) || s.session.cursor.Done() || s.session.cursor.Stats().WireBytes != 0 {
 		return errors.New("secvec: bind field actions before feeding the session")
 	}
 	s.session.consumer.actions = emit

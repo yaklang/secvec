@@ -100,6 +100,8 @@ type HTTPValueReport struct {
 }
 
 type httpValueScratch struct {
+	column                                  valueObservations
+	captureColumn                           func(ragel.FlowActions, bool)
 	reader                                  *ragel.TerminalActions
 	submitted                               []valueMeasures
 	snapshot                                bool

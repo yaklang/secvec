@@ -41,7 +41,7 @@ const fullHTTPFieldMask uint64 = 1<<plans.FlowTarget |
 	1<<plans.FlowBody | 1<<plans.FlowOpaque
 
 var compiledFullHTTPPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
-	return compileFieldSubscriptions(false, fullHTTPFieldMask)
+	return compileFieldSources(false, fullHTTPFieldMask, plans.MessageSources())
 })
 
 // Exact HTTP method token IDs emitted directly by minirehs on FlowMethod.
@@ -130,9 +130,8 @@ func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {
 	return compileFieldSubscriptions(content, 0)
 }
 
-var compiledDetectorPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
-	return compileFieldSources(false, fullHTTPFieldMask, plans.ProjectionSources())
-})
+// Both consumer modes must receive the same field declaration.
+var compiledDetectorPlan = compiledFullHTTPPlan
 
 func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, error) {
 	return compileFieldSources(content, selected, plans.Sources())
@@ -166,6 +165,7 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 			field.Effective = true
 			if !content {
 				field.GramSample = nil
+				field.RetainSource = part == plans.FlowCookieValue
 				if part == plans.FlowHeaderValue || part == plans.FlowBody || part == plans.FlowOpaque {
 					field.Forms = nil
 					field.WholeWord = nil

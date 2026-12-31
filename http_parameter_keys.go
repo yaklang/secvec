@@ -12,7 +12,8 @@ import (
 // Equal lengths are insufficient to turn a value into its enclosing pair.
 type parameterKeys struct {
 	// A nested list may bind its own sequence before the next property.
-	headers          ragel.GramSequence
+	pending          vecplan.LexicalKeys
+	ready            bool
 	distinct         fieldKeyRows
 	sequence         ragel.GramSequence
 	large            bool
@@ -30,13 +31,14 @@ func (k *parameterKeys) begin() {
 	k.columns.reset(0)
 	if k.large {
 		k.sequence = ragel.GramSequence{}
-		k.headers = ragel.GramSequence{}
+		k.ready = false
 		k.large = false
 	}
 	k.distinct.reset(0)
 	k.delayed.reset(0)
 	k.delayedSource = k.delayedSource[:0]
 	k.framed, k.failed = 0, 0
+	k.ready = false
 	k.sources = k.sources[:0]
 	k.shared, k.separate = 0, 0
 }
@@ -69,7 +71,11 @@ func (b *httpParamBatch) addWholeValue(loc ParamLocation, name, value string, so
 // A subscribed source that failed to commit must stay unavailable. Do
 // not run the independent spelling adapter to repair a failed observation.
 func (k *parameterKeys) commit(i int, o ragel.FlowOutput) bool {
-	return k.capture(i, o, &k.columns)
+	if !k.capture(i, o, &k.columns) {
+		k.markMissing(i)
+		return false
+	}
+	return true
 }
 func (k *parameterKeys) capture(i int, o ragel.FlowOutput, rows *fieldKeyRows) bool {
 	var f vecplan.LexicalKeys
@@ -133,4 +139,45 @@ func keySource(whole bool) keyOrigin {
 		return keyOnOperand
 	}
 	return keyIndependent
+}
+
+// subscribe binds the source before its first field. Delivered rows are
+// transferred only for operands admitted by this same commit.
+func (k *parameterKeys) subscribe(s *FieldSession, width int) error {
+	k.ready = false
+	if width > 65536 {
+		k.large = true
+	}
+	if err := s.session.cursor.SubscribeOrdered(vecplan.LexicalKeyPlan(), width, &k.sequence); err != nil {
+		return err
+	}
+	s.session.consumer.keys = k
+	return nil
+}
+func (k *parameterKeys) observe(o ragel.FlowOutput) {
+	n, status, present := o.OrderedKeys(k.pending.Index[:])
+	k.pending.Count = n
+	k.ready = present && status == 0
+}
+func (k *parameterKeys) markMissing(i int) {
+	if k.sources[i] != keyMissing {
+		k.failed++
+	}
+	k.sources[i] = keyMissing
+	k.columns.rows[i] = nil
+}
+func (k *parameterKeys) admit(width int) {
+	i := len(k.sources)
+	k.register(true)
+	if width == 0 {
+		return
+	}
+	if !k.ready {
+		k.markMissing(i)
+		return
+	}
+	k.columns.put(i, k.pending.Index[:k.pending.Count])
+	k.framed++
+	k.shared++
+	k.ready = false
 }

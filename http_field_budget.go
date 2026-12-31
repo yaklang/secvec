@@ -1,3 +1,5 @@
+//go:build minirehs_regions
+
 package secvec
 
 // The reserve can widen only the raw aggregate allowance. It never raises

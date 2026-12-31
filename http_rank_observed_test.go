@@ -4,7 +4,6 @@ package secvec
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -18,13 +17,8 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 	e := getRulesEngine()
 	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
 		for _, delay := range []bool{false, true} {
-			w := HTTPRegionWorkspace{engine: e, effectPlan: compileHTTPFieldEffects(e), delaySpectrum: delay, deferRawSketch: delay, delayKeys: delay, collectGlobal: true, collectWindows: true}
+			w := HTTPRegionWorkspace{engine: e, collectGlobal: true, collectWindows: true}
 			var err error
-			w.scanner, err = p.NewRegionScanner()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer w.scanner.Close()
 			w.views.groups = make(map[httpGroup]httpGroupStats)
 			w.context.active, w.context.screen = true, true
 			w.values.active, w.values.filtering = true, true
@@ -37,25 +31,10 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 			if !delay {
 				opt.SkipSubMachines = 1 << e.subs.regionGrams
 			}
-			if err = w.beginFields(opt); err != nil {
-				t.Fatal(err)
-			}
-			for i, s := range input {
-				loc := []ParamLocation{LocCookie, LocBody, LocQuery}[i%3]
-				w.views.fields = append(w.views.fields, httpFieldMeta{nameBinding: bindingReady, component: httpValueOnly})
-				// Deliberately supply no rawSlices. The compatibility field contains
-				// a different spelling with the same width. No input is retained.
-				w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: loc, name: "palette", value: strings.Repeat(".", len(s))})
-				if ok, err := w.scanner.Push(i, []byte(s)); err != nil || !ok {
-					t.Fatal(i, err)
-				}
-			}
-			if _, err = w.scanner.Finish(); err != nil {
-				t.Fatal(err)
-			}
-			if w.keptValues != len(input) || w.zeroSignalSkipped != 0 || w.embed.sc != nil || w.context.evidence.Kind != 0 ||
+			testRankedFacts(t, p, &w, input, opt, delay, func(i int) ParamLocation { return []ParamLocation{LocCookie, LocBody, LocQuery}[i%3] }, nil)
+			if w.keptValues != len(input) || w.zeroSignalSkipped != 0 || w.emitReq != nil || len(w.frame.batch.rawSlices) > 0 || w.context.evidence.Kind != 0 ||
 				w.activeCookieValues != 6 || len(w.prefixes) != len(input) || len(w.windows) != len(input) || len(w.values.slots) != len(input) {
-				t.Fatalf("unexpected placement: kept=%d late=%d", w.keptValues, len(w.late))
+				t.Fatalf("unexpected placement: kept=%d delay=%v", w.keptValues, delay)
 			}
 			ref, err := p.NewScratch()
 			if err != nil {
@@ -66,23 +45,15 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 			for i, s := range input {
 				column := scanTestColumn(t, p, []byte(s), opt, ref)
 				var want PVec2x
-				byteStatistics{stats: &ref.Stats, form: rawForm(ref.Actions(), &e.flags), entropy: rawHistogramEntropy(ref, len(s))}.projectByteStats(len(s), len(s), 0, &want)
+				byteStatistics{stats: &ref.Stats, form: rankFormOracle(ref.Actions(), ragel.TrackRaw, &e.flags), entropy: shannonEntropyMasked(&ref.Stats.Freq, &ref.Stats.RawByteMask, len(s))}.projectByteStats(len(s), len(s), 0, &want)
 				projectSpectrum(&want, &ref.Stats, len(s), nil, false, nil, nil)
 				if i >= 12 {
-					ws := e.acquireWorkspace()
-					owned := ws.sc
-					ws.sc = ref
 					var sum segmentSummary
 					sp := SegmentSpan{End: len(s), Kind: SegKindPlain}
-					sum, want = projectTestColumn(t, ws, column, sp, SensitivityBalanced)
+					sum, want = projectTestColumn(t, nil, column, sp, SensitivityBalanced)
 					finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
-					ws.sc = owned
-					e.releaseWorkspace(ws)
 				}
 				got := w.prefixes[i]
-				if delay {
-					w.late[i].finish(&got)
-				}
 				if !reflect.DeepEqual(got[:], want[:88]) || w.windows[i] != ref.Stats.SyntaxWindow {
 					t.Fatalf("ranked projection %d mismatch delay=%v", i, delay)
 				}
@@ -93,7 +64,10 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 
 func TestRankedMorphologyEffects(t *testing.T) {
 	e := getRulesEngine()
-	plan := compileHTTPFieldEffects(e)
+	plan, err := compileFormProjection(&e.flags)
+	if err != nil {
+		t.Fatal(err)
+	}
 	samples := []string{"Alice's pencil is blue", "contact@example.org", "/store/catalog/blue", "//store/catalog/blue", "https://example.org/catalog", "ftp://example.org/files", "2030-12-24T01:20:53Z", "{\"name\":\"blue\"}", "[1,2]", "a=b", "a=b&c=d", "file", "blue%20item", "%2Fstore%2Fcatalog", "contact%40example.org", "k%3Dv%26b%3D2", "%7B%22name%22%3A%22blue%22%7D", "end"}
 	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
 		sc, err := p.NewScratch()
@@ -106,12 +80,19 @@ func TestRankedMorphologyEffects(t *testing.T) {
 			if _, err = p.ScanStream([]byte(s), 0, opts, sc); err != nil {
 				t.Fatal(err)
 			}
-			fx := fieldEffects(plan.Project(sc))
-			if !fx.Known || fx.HasDecoded != sc.Stats.HasDecoded || fx.Raw>>32 != (textForm(sc.Actions(), ragel.TrackRaw, &e.flags)|rawForm(sc.Actions(), &e.flags))>>32 {
+			a := sc.Actions().Scalars()
+			var fx struct {
+				Known, HasDecoded bool
+				Raw, Decoded      uint64
+			}
+			fx.Known, fx.HasDecoded = a.Available(ragel.TrackRaw), a.Available(ragel.TrackDecoded)
+			fx.Raw = plan.Project(&a, ragel.TrackRaw)
+			fx.Decoded = plan.Project(&a, ragel.TrackDecoded) & textShapeMask
+			if !fx.Known || fx.HasDecoded != sc.Stats.HasDecoded || fx.Raw>>32 != rankFormOracle(sc.Actions(), ragel.TrackRaw, &e.flags)>>32 {
 				t.Fatalf("raw effect mismatch at %d", i)
 			}
 			const both = morphologySchemeStd6 - morphologyStructJSONRich
-			if fx.HasDecoded && fx.Decoded&both != textForm(sc.Actions(), ragel.TrackDecoded, &e.flags)&both {
+			if fx.HasDecoded && fx.Decoded&both != rankFormOracle(sc.Actions(), ragel.TrackDecoded, &e.flags)&both {
 				t.Fatalf("derived effect mismatch at %d", i)
 			}
 			if !fx.HasDecoded && fx.Decoded != 0 {
@@ -119,4 +100,38 @@ func TestRankedMorphologyEffects(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Compare the compact flag projection with independent reads of its
+// actions, without giving either side the bytes of the input.
+func rankFormOracle(a ragel.ActionFacts, tr ragel.TrackKind, f *payloadFlagIDs) uint64 {
+	var bits uint64
+	for _, term := range [...]ragel.FlagOutput{
+		{Flag: f.morphApostropheProse, Bits: morphologyApostropheProse},
+		{Flag: f.morphStructJSONRich, Bits: morphologyStructJSONRich},
+		{Flag: f.morphStructJSONBare, Bits: morphologyStructJSONBare},
+		{Flag: f.morphFormKV, Bits: morphologyFormKV},
+		{Flag: f.morphSingleCleanKV, Bits: morphologySingleCleanKV},
+		{Flag: f.morphCleanEmail, Bits: morphologyCleanEmail},
+		{Flag: f.morphCleanTimestamp, Bits: morphologyCleanTimestamp},
+		{Flag: f.uriSchemeHTTP, Bits: morphologySchemeHTTP},
+		{Flag: f.cleanSingleSlashPath, Bits: morphologyCleanPath},
+		{Flag: f.trimPfxDoubleSlash, Bits: morphologyDoubleSlash},
+		{Flag: f.uriSchemeStd6, Bits: morphologySchemeStd6},
+		{Flag: f.uriPathLead, Bits: morphologyPathLead},
+		{Flag: f.morphBoolLit, Bits: morphologyBoolLit},
+		{Flag: f.morphPureInt, Bits: morphologyPureInt},
+		{Flag: f.morphPureFloat, Bits: morphologyPureFloat},
+		{Flag: f.morphPureAlpha, Bits: morphologyPureAlpha},
+		{Flag: f.morphCleanIdent, Bits: morphologyCleanIdent},
+		{Flag: f.morphStandardUUID, Bits: morphologyStandardUUID},
+		{Flag: f.morphPureHex, Bits: morphologyPureHex},
+		{Flag: f.morphTrailingDotJWT, Bits: morphologyTrailingDotJWT},
+		{Flag: f.morphJWTBody, Bits: morphologyJWTBody},
+	} {
+		if a.Flag(tr, term.Flag) {
+			bits |= term.Bits
+		}
+	}
+	return bits
 }

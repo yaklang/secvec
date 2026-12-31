@@ -101,7 +101,8 @@ func TestCookieLinkedBookLabels(t *testing.T) {
 		pb := httpParamBatch{regions: &httpRegionBudget{screen: true, maxFields: capFields}, views: &httpParamViews{}}
 		pb.init()
 		cur := g.Read(raw)
-		count, orphan := consumeCookiePairs(raw, raw, text, &pb, 24, nil, &cur)
+		rows := testCookieRows{batch: &pb}
+		count, orphan := rows.collect(raw, nil, &cur)
 		want := len(records)
 		if capFields != 0 {
 			want = capFields

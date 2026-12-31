@@ -9,7 +9,49 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
+	"github.com/yaklang/secvec/plans"
 )
+
+// The public ranker operates on vectors. These test-owned operands are
+// acquired independently. No raw source is passed to the run reducer.
+func rankTestKey(w *HTTPRegionWorkspace, i int) rankInputKey {
+	b := &w.frame.batch
+	f := &b.slots[i]
+	m := w.views.fields[i]
+	m.rawWidth, m.valueWidth = len(b.rawSlices[i]), len(f.value)
+	v := EmbedPayload2x(b.rawSlices[i])
+	return inputForRank(f.loc, &m, &v, 0)
+}
+
+func rankTestAdjacent(w *HTTPRegionWorkspace, start, i, first int) bool {
+	if i/rankDeliveryGroup != start/rankDeliveryGroup {
+		return false
+	}
+	run := rankRun{key: rankTestKey(w, start), first: start, count: i - start}
+	ok := run.accepts(rankTestKey(w, i), first, i)
+	if ok {
+		w.views.fields[start].copies = uint8(run.count)
+	}
+	return ok
+}
+
+func rankTestExtent(w *HTTPRegionWorkspace, head int) {
+	b := &w.frame.batch
+	key := rankTestKey(w, head)
+	stop := rankDeliveryGroup
+	// The inputs are identical aliases except the explicitly changed row.
+	// Each distinct input gets its own independently acquired vector.
+	v := EmbedPayload2x(b.rawSlices[head])
+	for ; stop < len(b.rawSlices); stop++ {
+		m := w.views.fields[stop]
+		m.rawWidth = len(b.rawSlices[stop])
+		if m.rawWidth != key.width || inputForRank(b.slots[stop].loc, &m, &v, 0) != key {
+			break
+		}
+	}
+	m := &w.views.fields[head]
+	m.extraCopies = uint8(rankExtent(0, stop, stop == len(b.rawSlices)) - rankDeliveryGroup)
+}
 
 func TestSharedLaneIdentity(t *testing.T) {
 	var w HTTPRegionWorkspace
@@ -22,15 +64,15 @@ func TestSharedLaneIdentity(t *testing.T) {
 		b.rawSlices[i] = []byte("spring gift delivery")
 	}
 	for i := 1; i < 9; i++ {
-		if w.shareLane(0, i) != (i < 8) {
+		if rankTestAdjacent(&w, 0, i, 0) != (i < 8) {
 			t.Fatalf("wrong run boundary at %d", i)
 		}
 	}
-	w.batchStart = 9
-	if w.shareLane(8, 9) {
+	first := 9
+	if rankTestAdjacent(&w, 8, 9, first) {
 		t.Fatal("crossed a batch")
 	}
-	w.batchStart = 0
+	first = 0
 	if w.views.fields[0].copies != 7 {
 		t.Fatal("wrong run length")
 	}
@@ -47,7 +89,7 @@ func TestSharedLaneIdentity(t *testing.T) {
 		b.slots[9].loc = LocQuery
 		b.rawSlices[9] = []byte("spring gift delivery")
 		edit()
-		if w.shareLane(8, 9) {
+		if rankTestAdjacent(&w, 8, 9, first) {
 			t.Fatal("grouped incompatible fields")
 		}
 	}
@@ -86,7 +128,7 @@ func TestHTTPRunAtCommitBoundary(t *testing.T) {
 			}
 			m := &w.views.fields[head]
 			m.copies = uint8(7 - head)
-			w.extendRun(head, 7, raw)
+			rankTestExtent(&w, head)
 			if int(m.copies) != 7-head || int(m.extraCopies) != test.end-8 {
 				t.Fatalf("head=%d stop=%d: first=%d extra=%d", head, test.stop, m.copies, m.extraCopies)
 			}
@@ -101,7 +143,7 @@ func TestHTTPRunAtCommitBoundary(t *testing.T) {
 	b.rawSlices = b.rawSlices[:n]
 	w.views.fields[19].quotedRecord = true
 	w.views.fields[0].copies = 7
-	w.extendRun(0, 7, raw)
+	rankTestExtent(&w, 0)
 	if w.views.fields[0].copies != 7 || w.views.fields[0].extraCopies != 8 {
 		t.Fatal("run included an incompatible field")
 	}
@@ -114,7 +156,7 @@ func TestCookieLaneIdentity(t *testing.T) {
 	b.slots = []httpParamRef{{loc: LocCookie, name: "one", value: value}, {loc: LocCookie, name: "two", value: value}}
 	b.rawSlices = [][]byte{[]byte(value), []byte(value)}
 	w.views.fields = make([]httpFieldMeta, 2)
-	if !w.shareLane(0, 1) {
+	if !rankTestAdjacent(&w, 0, 1, 0) {
 		t.Fatal("equal cookie values were not grouped")
 	}
 	for _, m := range []httpFieldMeta{
@@ -124,14 +166,14 @@ func TestCookieLaneIdentity(t *testing.T) {
 		for i := 0; i <= 1; i++ {
 			clear(w.views.fields)
 			w.views.fields[i] = m
-			if w.shareLane(0, 1) {
+			if rankTestAdjacent(&w, 0, 1, 0) {
 				t.Fatalf("shared incompatible cookie %d with %+v", i, m)
 			}
 		}
 	}
 	clear(w.views.fields)
 	b.slots[1].value = "partial"
-	if w.shareLane(0, 1) {
+	if rankTestAdjacent(&w, 0, 1, 0) {
 		t.Fatal("partial value was shared")
 	}
 }
@@ -159,17 +201,14 @@ func TestCookieLaneCompaction(t *testing.T) {
 	}
 	var cookieDeliveries int
 	var planned bool
-	receive := w.receiveFn
-	w.receiveFn = func(out ragel.RegionOutput) {
-		i := out.Index()
-		if i < 0 || out.Width() == 0 {
+	w.onRankCommit = func(out rankCommit) {
+		if out.Index < 0 || out.Width == 0 {
 			t.Fatal("empty placeholder reached the scanner")
 		}
-		if w.frame.batch.slots[i].loc == LocCookie {
+		if out.Part == plans.FlowCookieValue && !out.Scalar && !out.Shared {
 			cookieDeliveries++
 		}
-		planned = planned || w.views.fields[i].privateSyntax
-		receive(out)
+		planned = planned || out.Grammar
 	}
 	// Both a long value and a short value that needs scanning use the
 	// same logical batch boundary. Scalar fields still run immediately.
@@ -216,12 +255,15 @@ func TestCookieTelemetryFieldLifetime(t *testing.T) {
 		b := &w.frame.batch
 		b.slots = []httpParamRef{{loc: LocCookie, name: "theme"}, {loc: LocCookie, name: "color"}}
 		w.views.fields = make([]httpFieldMeta, 2)
+		var binding memberBinding
 		runTel := func(raw []byte, fn func(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts)) {
 			t.Helper()
-			w.resetPostC99Cache(0)
+			binding.bind(0, false)
 			w.views.fields[0] = httpFieldMeta{component: httpValueOnly}
 			if err := rs.BeginOptionsOutputs(0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
 				st := out.BorrowStats()
+				binding.content.raw = spellingFact{width: st.BytesTotal, mask: st.RawByteMask, complete: true}
+				binding.content.canonical = spellingFact{width: st.NormLen, mask: st.NormByteMask, complete: st.HasDecoded}
 				fn(out, st, out.Actions())
 			}); err != nil {
 				t.Fatal(err)
@@ -233,35 +275,53 @@ func TestCookieTelemetryFieldLifetime(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		classify := func(i int, decoded bool) bool {
+			s := binding.content.raw
+			if decoded {
+				s = binding.content.canonical
+			}
+			return binding.policy.labels.classify(i, &w.views.fields[0], s, decoded)
+		}
+		reported := func() (r [2]uint8) {
+			for i, ok := range binding.policy.labels.observed {
+				if ok {
+					r[i] = 1
+					if binding.policy.labels.labels[i] {
+						r[i] = 2
+					}
+				}
+			}
+			return
+		}
 		raw := []byte("blue%2Esky")
 		runTel(raw, func(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts) {
 			if !maskHas(&st.RawByteMask, '%') || !maskHas(&st.NormByteMask, '.') || !st.HasDecoded || st.NormLen != len("blue.sky") {
 				t.Fatal("expected a complete derived view")
 			}
 			for _, decoded := range []bool{false, true, true, false} {
-				if got := w.cookieTelemetryOutput(0, out, st, acts, &w.views.fields[0], "theme", decoded); got != decoded {
+				if got := classify(0, decoded); got != decoded {
 					t.Fatalf("decoded %t returned %t", decoded, got)
 				}
 			}
-			if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryOther || w.postCache.telemetry[ragel.TrackDecoded] != cookieTelemetryMatch {
+			if reported()[ragel.TrackRaw] != 1 || reported()[ragel.TrackDecoded] != 2 {
 				t.Fatal("the two lanes must keep separate outcomes")
 			}
 			// An independent slot or truncated field must not populate slot 0 telemetry cache.
-			w.resetPostC99Cache(0)
-			w.cookieTelemetryOutput(1, out, st, acts, &w.views.fields[0], "theme", false)
+			binding.bind(0, false)
+			classify(1, false)
 			w.views.fields[0].truncated = true
-			w.cookieTelemetryOutput(0, out, st, acts, &w.views.fields[0], "theme", false)
+			classify(0, false)
 			w.views.fields[0].truncated = false
-			if w.postCache.telemetry != [2]uint8{} {
+			if reported() != [2]uint8{} {
 				t.Fatal("cached a different field or truncated span")
 			}
 		})
 		// Reusing the slot starts a new field.
 		runTel([]byte("blue_sky_a"), func(out ragel.RegionOutput, st *ragel.StreamStats, acts ragel.ActionFacts) {
-			if w.postCache.telemetry != [2]uint8{} || !w.cookieTelemetryOutput(0, out, st, acts, &w.views.fields[0], "theme", false) {
+			if reported() != [2]uint8{} || !classify(0, false) {
 				t.Fatal("stale field state")
 			}
-			if w.postCache.telemetry[ragel.TrackRaw] != cookieTelemetryMatch || w.postCache.telemetry[ragel.TrackDecoded] != 0 {
+			if reported()[ragel.TrackRaw] != 2 || reported()[ragel.TrackDecoded] != 0 {
 				t.Fatal("raw proof supplied a decoded fact")
 			}
 		})
@@ -269,14 +329,17 @@ func TestCookieTelemetryFieldLifetime(t *testing.T) {
 }
 
 func TestSharedPostScanPolicyIsolation(t *testing.T) {
-	cache := postC99EvalCache{index: 2, destinationChecked: true, destinationRequested: true, obfChecked: true, obfClean: true, morphChecked: true, rawShape: true, telemetry: [2]uint8{1, 2}}
-	cache.cookieFacts[0] = cookieViewFacts{assignments: assignmentSimple, fileKnown: true, pathKnown: true, pathEvidence: true}
-	cache.nextShared(3)
-	if !cache.morphChecked || !cache.rawShape || !cache.cookieFacts[0].fileKnown || cache.cookieFacts[0].assignments != assignmentSimple || cache.cookieFacts[0].pathKnown || cache.obfChecked || cache.destinationChecked || cache.destinationRequested || cache.telemetry != [2]uint8{} {
+	run := memberBinding{
+		content: memberContent{analyzed: true, rawShape: true, filenameKnown: true, assigned: true},
+		policy:  memberDecision{path: true, destination: true, obfuscated: true, labels: memberTrackLabels{index: 2, observed: [2]bool{true, true}, labels: [2]bool{false, true}}},
+	}
+	before := run.content
+	run.bind(3, true)
+	if run.content != before || run.policy != (memberDecision{labels: memberTrackLabels{index: 3}}) {
 		t.Fatal("cross-field policy leak or dropped content facts")
 	}
-	cache.nextShared(5)
-	if cache != (postC99EvalCache{index: 5}) {
+	run.bind(5, true)
+	if run != (memberBinding{policy: memberDecision{labels: memberTrackLabels{index: 5}}}) {
 		t.Fatal("facts persisted outside the shared run")
 	}
 }

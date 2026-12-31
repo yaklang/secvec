@@ -40,7 +40,7 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 		Partitions:       vecplan.DocumentSections(), Intervals: vecplan.DocumentIntervals(),
 		Window:   vecplan.LocalWindow(ids.regs.scriptEnd),
 		MaxBytes: 65536, Lookahead: 384, Runs: vecplan.WindowRuns(),
-		Options: ragel.StreamOptions{EnableInlineDecode: true, MaxDecodeBytes: summaryDecodeBytes, EnableBase64Peek: true,
+		Options: ragel.StreamOptions{CollectChainPositions: true, EnableInlineDecode: true, MaxDecodeBytes: summaryDecodeBytes, EnableBase64Peek: true,
 			CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true, EnableSketch12: true,
 			SkipLegacyMaterialize: true, NarrowingText: ghostNarrowText, NarrowingMask: ghostNarrowMask},
 	})

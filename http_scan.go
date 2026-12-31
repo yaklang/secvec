@@ -181,3 +181,25 @@ type httpProtocolFlags [ragel.FlagWords]uint64
 func (f *httpProtocolFlags) HasFlag(id ragel.FlagID) bool {
 	return id < ragel.MaxFlags && f[id>>6]&(1<<(id&63)) != 0
 }
+
+// The parser commits half-open source envelopes. A bad origin must never
+// be clipped into evidence for a different occurrence.
+func (s *HTTPScanStats) validEnvelope(start, end, width int) bool {
+	if start >= 0 && start <= end && end <= width {
+		return true
+	}
+	s.Incomplete = true
+	s.OmittedFields++
+	return false
+}
+
+// An available prefix and a zero missing-reason mask do not prove model
+// readiness. This check runs before aggregation, scoring and Top-K.
+func (s *HTTPScanStats) rejectGap(state FieldState, complete bool) bool {
+	if state != FieldPartial && state != FieldIncomplete && (complete || state != FieldReady && state != FieldConstant) {
+		return false
+	}
+	s.Incomplete = true
+	s.OmittedFields++
+	return true
+}
