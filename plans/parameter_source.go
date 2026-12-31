@@ -1,6 +1,9 @@
 package plans
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans/cookie"
+)
 
 // WireParameter selects occurrence spellings for the dissection API.
 // There is no second field pass. Protocol views retain their diagnostics,
@@ -31,6 +34,7 @@ func ParameterSources() []ragel.FlowSource {
 		for k := range src[i].Bindings {
 			p := &src[i].Bindings[k]
 			if p.Role == CookieName {
+				p.List = cookieplan.RankedFields(false)
 				p.JoinMatched = true
 				p.ReferenceNames = false
 			} else if p.Role == CookieValue {

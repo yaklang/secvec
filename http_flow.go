@@ -31,7 +31,6 @@ type httpParamBatch struct {
 	stats               HTTPScanStats
 	cookies             int
 	budget              [5]overflowBudget
-	overflow            []overflowField
 	current             httpFieldMeta
 	views               *httpParamViews
 	formHint            bool
@@ -706,9 +705,7 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	if !ok && res.State != FieldEmpty {
 		return
 	}
-	if k := pBatch.keyPlan; k != nil {
-		k.admit(len(text), loc != LocHeader)
-	}
+
 	// Only model occurrences contribute to parameter accounting. Envelope
 	// metadata, source delimiters and a second spelling are not more rows.
 	// Public parameter embeddings retain source moments, even when the
@@ -718,8 +715,13 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		projector.RestoreDistribution((*[128]float32)(&row), res.Spelling)
 		v = &row
 	}
-	pBatch.recordParameter(loc, container, len(text))
-	exchange.pool.accept(v)
+	admitted, over := pBatch.retainOccurrence(res, loc, container, len(text), v)
+	if !admitted {
+		return
+	}
+	if k := pBatch.keyPlan; k != nil {
+		k.admit(len(text), loc != LocHeader)
+	}
 	pBatch.slots = append(pBatch.slots, httpParamRef{loc: loc, name: name, value: text})
 	call.params = append(call.params, ParamSlot{
 		Location: loc,
@@ -730,6 +732,7 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	})
 	if pBatch.views != nil {
 		meta := res.parameterMeta(container, false)
+		meta.overflow = over
 		call.column.attach(&meta)
 		pBatch.views.fields = append(pBatch.views.fields, meta)
 	}
@@ -825,7 +828,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			sc.session.session.consumer.keys = nil
 			sc.session.session.consumer.valueFacts = nil
 			cov := sc.session.Coverage()
-			pBatch.stats.InputFields = len(call.params)
+			pBatch.finishOccurrences(call)
 			pBatch.stats.cookieContext(sc.session.Context().Cookies)
 			pBatch.stats.Smuggling |= proto.smuggling
 			pBatch.stats.TrustHeaders |= proto.trust

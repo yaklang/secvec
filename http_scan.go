@@ -145,22 +145,6 @@ type HTTPScanStats struct {
 // Overflow is a per-location admission ordinal, distinct from an
 // omission. Projected spill rows use the same committed column as their
 // peers. The protocol cursor has already enforced the actual byte limits.
-func (b *httpParamBatch) recordParameter(loc ParamLocation, container uint8, width int) {
-	q := &b.budget[locationIndex(loc)]
-	q.fields++
-	q.bytes += width
-	limit := 48
-	if loc == LocCookie || container == httpJSON {
-		limit = 24
-	}
-	if q.fields > limit {
-		b.stats.OverflowFields++
-	}
-	b.stats.ProjectedFields++
-	b.stats.ProjectedBytes += width
-	b.stats.PayloadBytes += width
-}
-
 func (s *HTTPScanStats) cookieContext(c CookieContext) {
 	s.CookieFragments = c.Fragments
 	s.CookieDuplicates = c.Duplicates

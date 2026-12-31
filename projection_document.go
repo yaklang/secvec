@@ -23,6 +23,7 @@ const (
 	projectionStructLead
 	projectionXMLClass
 	projectionPctMagic
+	projectionReservedSpelling
 )
 
 var projectionDocumentTerms = compileTermGroups(buildProjectionDocumentTerms())
@@ -40,6 +41,10 @@ func buildProjectionDocumentTerms() [][]string {
 	for d := byte('0'); d <= '9'; d++ {
 		structLeads = append(structLeads, string([]byte{'o', ':', d}), string([]byte{'c', ':', d}))
 	}
+	reserved := make([]string, 0, 4)
+	for _, term := range fieldplan.PrototypeLiterals() {
+		reserved = append(reserved, term.Text)
+	}
 	return [][]string{
 		{"content-disposition:"}, {"form-data"},
 		{"set-cookie:", "location:", "http/1.1 ", "http/1.0 ", "access-control-allow-origin:", "x-xss-protection:", "refresh:"},
@@ -56,6 +61,7 @@ func buildProjectionDocumentTerms() [][]string {
 		structLeads,
 		{"class=", " class", "\tclass", "\nclass", "\rclass"},
 		{"%0", "%1", "%2f", "%2b", "%4", "%5", "%6", "%7", "%8", "%a", "%f", "%30", "%31", "%32", "%33", "%34", "%35", "%36", "%37", "%38", "%39"},
+		reserved,
 	}
 }
 

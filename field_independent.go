@@ -8,18 +8,19 @@ import (
 // FieldSignals contains independent, scope-checked facts. A vector score,
 // an arbitrary domain suffix or a keyword alone cannot supply these facts.
 type FieldSignals struct {
-	Route          DeliveredRoute
-	reference      uint32
-	valueSpelling  ragel.SpellingFacts
-	Key            PhysicalFieldKey
-	Line           HeaderSeries
-	PropertyTags   uint16
-	Listing        bool
-	ListingChanges uint32
-	Directory      bool
-	DirectoryTrack ragel.TrackKind
-	Callback       bool
-	CallbackTrack  ragel.TrackKind
+	reservedSpelling bool
+	Route            DeliveredRoute
+	reference        uint32
+	valueSpelling    ragel.SpellingFacts
+	Key              PhysicalFieldKey
+	Line             HeaderSeries
+	PropertyTags     uint16
+	Listing          bool
+	ListingChanges   uint32
+	Directory        bool
+	DirectoryTrack   ragel.TrackKind
+	Callback         bool
+	CallbackTrack    ragel.TrackKind
 }
 
 func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
@@ -41,6 +42,9 @@ func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 	spelling := out.ActionSpelling()
 	if spelling.Sampled || spelling.Reduced {
 		return
+	}
+	if terms, known := a.Literals(ragel.TrackRaw).Mask(projectionDocumentTerms.LiteralMask); known {
+		s.reservedSpelling = terms[0]&projectionReservedSpelling != 0
 	}
 	_, ids := declaredPayload()
 	collect := func(a ragel.FlowActions, view ragel.GrammarView) {
