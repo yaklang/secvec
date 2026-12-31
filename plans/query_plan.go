@@ -87,7 +87,7 @@ func RankedCookieText() ragel.ListComponents {
 func KeepSourceActions(part ragel.FlowPart) bool {
 	switch part {
 	case FlowQueryName, FlowQueryValue, FlowFormName, FlowFormValue, FlowTarget,
-		FlowCookieValue, FlowSetCookieValue:
+		FlowCookieValue, FlowSetCookieValue, FlowJSONString, FlowJSONName:
 		return true
 	}
 	return false
