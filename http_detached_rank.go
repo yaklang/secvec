@@ -36,7 +36,7 @@ func (w *HTTPRegionWorkspace) observeTextField(r *FieldResult, f *ragel.FieldFac
 		return
 	}
 	value := id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue || id.Part == plans.FlowCookieValue
-	if value && complete && f.Raw.HasTerminal && f.Raw.Terminal.Forms&vecplan.RankedTextForms != 0 && f.RawEnd-f.RawStart == f.Raw.Bytes {
+	if value && complete && terminalReceipt(f) {
 		w.projectionStats.Fields++
 		w.projectionStats.Bytes += f.Raw.Bytes
 		if f.Status != 0 {

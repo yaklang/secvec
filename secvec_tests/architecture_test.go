@@ -38,6 +38,7 @@ func (a *sourceAudit) inspect(t *testing.T, pkg, file string, src any) []string 
 	}
 	var imports []string
 	aliases := map[string]string{}
+	isProject := pkg == module+"/projector" || strings.HasPrefix(pkg, module+"/projector/")
 	isVec := pkg == module+"/vecplan" || strings.HasPrefix(pkg, module+"/vecplan/")
 	isPlan := pkg == module+"/plans" || strings.HasPrefix(pkg, module+"/plans/")
 	for _, im := range f.Imports {
@@ -73,6 +74,10 @@ func (a *sourceAudit) inspect(t *testing.T, pkg, file string, src any) []string 
 				p = aliases[ident.Name]
 			}
 			switch {
+			case v.Sel.Name == "EvalOn":
+				report(v, "deferred evaluation of an existing field")
+			case isProject && forbiddenProjectionMethod(v.Sel.Name):
+				report(v, "projection accessed a parser, byte source or matching operation")
 			case v.Sel.Name == "ActionBuffer", v.Sel.Name == "MarkCleanComplete":
 				report(v, "retired raw field access or incomplete projection override")
 			case v.Sel.Name == "RescanViews", v.Sel.Name == "BeginOutput", v.Sel.Name == "ActivateOutput", v.Sel.Name == "BeginNormalized":
@@ -86,6 +91,16 @@ func (a *sourceAudit) inspect(t *testing.T, pkg, file string, src any) []string 
 				report(v, "raw region callback")
 			case (isPlan || isVec) && p == "github.com/yaklang/minirehs/ragel" && (v.Sel.Name == "RegionScanner" || v.Sel.Name == "Scratch"):
 				report(v, "mutable scan state in declarations")
+			}
+		case *ast.CallExpr:
+			// .Raw is a ViewFacts value and .Bytes is its integer width.
+			// Calling a source accessor is a separate capability.
+			if sel, ok := v.Fun.(*ast.SelectorExpr); isProject && ok && (sel.Sel.Name == "Raw" || sel.Sel.Name == "Bytes") {
+				report(sel, "projection requested source material")
+			}
+		case *ast.ArrayType:
+			if name, ok := v.Elt.(*ast.Ident); ok && isProject && v.Len == nil && (name.Name == "byte" || name.Name == "uint8") {
+				report(v, "borrowed bytes in projection")
 			}
 		case *ast.FuncDecl:
 			switch v.Name.Name {
@@ -116,6 +131,10 @@ func TestFeatureBoundaryRejectsReentry(t *testing.T) {
 		{"", "package probe\nfunc field(){ _=out.ActionBuffer }", 1, 0},
 		{"/projector", "package probe\nfunc field(){ row.MarkCleanComplete() }", 1, 0},
 		{"", "package probe\nfunc scalarGenericProduct() {}", 1, 0},
+		{"/projector", "package probe\nfunc (f *facts) project(){method:=f.raw.Read;func(){_=method()}()}", 1, 0},
+		{"/projector", "package probe\ntype view struct { raw []byte }; func (v *view) via(){_=func()byte{return v.raw[0]}}", 1, 0},
+		{"/projector", "package probe\nfunc project(){m:=r.Match; _=func(){m();m()}}", 1, 0},
+		{"", "package probe\nfunc consume(){fn:=x.EvalOn;_=func(){fn()}}", 1, 0},
 		{"/plans", "package probe\nimport alias \"github.com/yaklang/secvec/vecplan\"\nvar ref=alias.Payload", 1, 0},
 		{"/plans", "package probe\nimport alias \"github.com/yaklang/secvec/vecplan\"\nvar ref=alias.AnyText", 0, 0},
 		{"/vecplan", "package probe\nimport _ \"github.com/yaklang/secvec/plans/cookie\"", 1, 0},
@@ -171,7 +190,7 @@ func TestFeatureProductionBoundary(t *testing.T) {
 		}
 	}
 	walk(module)
-	for _, p := range []string{module + "/plans", module + "/vecplan"} {
+	for _, p := range []string{module + "/plans", module + "/vecplan", module + "/projector"} {
 		if !seen[p] {
 			t.Errorf("production import graph does not reach %s", p)
 		}
@@ -191,4 +210,12 @@ func TestFeatureProductionBoundary(t *testing.T) {
 			t.Errorf("production still builds %d explicit byte-rescan handles in %d files (static sites, not runtime counts): %s", total, len(sites), strings.Join(sites, ", "))
 		}
 	})
+}
+
+func forbiddenProjectionMethod(name string) bool {
+	switch name {
+	case "Reader", "Read", "Open", "ReadView", "ReadDerived", "RawBytesView", "Feed", "FeedChunk", "Scan", "Match", "Find", "Index", "IndexByte", "Contains", "Parse", "Decode", "DecodeString", "Scratch", "FlowOutput", "RegionOutput", "RegionScanner", "FlowCursor", "MachineCursor", "GrammarStream", "ReduceField", "ActionBuffer", "ExtentMaterial":
+		return true
+	}
+	return false
 }

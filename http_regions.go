@@ -344,6 +344,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.identifiers.reset(idSel)
 
+	if ragel.WorkEnabled && w.work != nil {
+		w.work.begin(len(rawReq))
+		defer w.work.close()
+	}
 	w.emitReq = rawReq
 	w.emitLim = cfg.Limits
 	w.emitSt = httpEmitState{proto: httpProtocolFacts{ingress: w.framing.UntrustedClientIPHeaders}}
@@ -371,6 +375,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.session.session.consumer.valueFacts = w.values.captureColumn
 	}
 	used, err := w.session.Feed(rawReq, true)
+	if ragel.WorkEnabled && w.work != nil {
+		w.work.closure(w.session.Coverage(), used)
+	}
 	if err != nil {
 		return HTTPRegionReport{}, err
 	}
@@ -489,6 +496,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	v, ok := res.vectorPtr()
 	st := &w.emitSt
 	st.proto.observeRequest(res, v, ok)
+	if ragel.WorkEnabled && w.work != nil {
+		w.work.receipt(res, ok)
+	}
 	w.observeTextField(res, lf, ok, ragel.IdentifyField(raw))
 	if b.stats.rejectGap(res.State, ok) {
 		return
@@ -682,6 +692,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	}
 	risk := maxParamSlotAttack(v)
 	var score float32
+	var sparseRank bool
 	if isIdent {
 		st.hasIdentifiers = true
 		w.totals.identifiers++
@@ -696,9 +707,12 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if w.collectGlobal {
 			w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, score, win, w.values.globalPeaks)
 		}
-		score = w.rankDelivered(res, idx, loc, &w.views.fields[idx], v, score)
+		score, sparseRank = w.rankDelivered(res, idx, loc, &w.views.fields[idx], v, score)
 	}
 
+	if ragel.WorkEnabled && w.work != nil {
+		w.work.dispatch(res, loc, ok, isIdent, sparseRank)
+	}
 	if sub := w.rankFacts; sub != nil {
 		sub.publish(res, idx, loc, isIdent, score, win)
 	}

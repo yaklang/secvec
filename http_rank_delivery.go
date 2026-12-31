@@ -19,6 +19,7 @@ type rankInputKey struct {
 	container uint8
 	width     int
 	eligible  bool
+	sparse    bool
 }
 
 func inputForRank(loc ParamLocation, m *httpFieldMeta, v *PVec2x, priority float32) (k rankInputKey) {
@@ -69,11 +70,15 @@ func (r *rankRun) deliver(ranker *HTTPRegionRanker, src *PVec2x, k rankInputKey,
 	}
 	r.key = k
 	r.first, r.count = index, 1
-	r.score = rankFieldPrefix(ranker, src, priority, nil, nil)
+	if k.sparse {
+		r.score = ranker.sparsePriority(src[:88], priority)
+	} else {
+		r.score = rankFieldPrefix(ranker, src, priority, nil, nil)
+	}
 	return r.score, false
 }
 
-func (w *HTTPRegionWorkspace) rankDelivered(res *FieldResult, idx int, loc ParamLocation, m *httpFieldMeta, v *PVec2x, priority float32) float32 {
+func (w *HTTPRegionWorkspace) rankDelivered(res *FieldResult, idx int, loc ParamLocation, m *httpFieldMeta, v *PVec2x, priority float32) (float32, bool) {
 	stats := &w.frame.batch.stats
 	st := &w.emitSt
 	part := res.Identity.Part
@@ -85,6 +90,11 @@ func (w *HTTPRegionWorkspace) rankDelivered(res *FieldResult, idx int, loc Param
 	direct := single || part == plans.FlowHeaderValue || part == plans.FlowTarget
 	var score float32
 	ev := rankCommit{Part: part, Index: idx, Width: field.Raw.Bytes, Scalar: single, Grammar: field.Raw.Islands != 0 || field.Raw.Boundaries != 0 || field.Raw.Groups != 0}
+	// A sparse product is an alternative representation of a complete
+	// rank input. Incomplete coordinates must never enter either representation.
+	sparse := !direct && w.sparseActive && w.ranker != nil && len(w.ranker.sparseZero) != 0 &&
+		res.State == FieldReady && res.Projection.Complete() && directReceipt(res, true) &&
+		field.Status == 0 && field.Derived.Transform == 0 && !res.Spelling.Sampled && !m.truncated && !m.conflict
 	if direct {
 		if single {
 			stats.ScalarFields++
@@ -93,6 +103,7 @@ func (w *HTTPRegionWorkspace) rankDelivered(res *FieldResult, idx int, loc Param
 		score = rankFieldPrefix(w.ranker, v, priority, nil, nil)
 	} else {
 		k := inputForRank(loc, m, v, priority)
+		k.sparse = sparse
 		if stats.BatchedFields%rankDeliveryGroup == 0 {
 			stats.PayloadBatches++
 		}
@@ -102,5 +113,5 @@ func (w *HTTPRegionWorkspace) rankDelivered(res *FieldResult, idx int, loc Param
 	if w.onRankCommit != nil {
 		w.onRankCommit(ev)
 	}
-	return score
+	return score, sparse
 }

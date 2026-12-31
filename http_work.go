@@ -1,6 +1,10 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // HTTPWork is an opt-in, aggregate measurement for one worker.
 // Totals are logical intervals. Calls and widths for unverified lookups
@@ -12,25 +16,25 @@ type HTTPWork struct {
 	Reads        ragel.WorkSummary
 	MessageLimit int
 
+	// Roles uses protocol role IDs, not labels or value hashes.
+	Roles  map[ragel.Role]FieldWork
 	ledger ragel.WorkLedger
-	fields []workField
-	spans  []framedWork
+	last   int
 }
 
-type framedWork struct {
-	index, start, width int
-	loc                 ParamLocation
-}
-type workField struct {
-	path              string
-	framed, committed bool
-	view              ragel.WorkView
-	loc               ParamLocation
+type FieldWork struct {
+	Fields, Bytes, Complete, Empty, Metadata, Partial, Incomplete uint64
+	Source, Derived, Shared, Matcher, Islands, TransformFaults    uint64
+	Ranked, Sparse, Identifiers, Committed, Missing               uint64
 }
 
 func (m *HTTPWork) begin(n int) {
 	m.ledger.Limit = m.MessageLimit
 	m.ledger.Begin()
+	m.last = -1
+	if m.Roles == nil {
+		m.Roles = make(map[ragel.Role]FieldWork)
+	}
 	if m.Counters == nil {
 		m.Counters = make(map[string]ragel.WorkCount)
 	}
@@ -39,40 +43,18 @@ func (m *HTTPWork) begin(n int) {
 	}
 	m.add("message", "", n)
 }
-
 func (m *HTTPWork) close() {
-	// Only observations of an actual consumer classify the field. A
-	// skipped, reused or interrupted slot is retained in the denominator.
-	for _, f := range m.fields {
-		label := f.path
-		if label == "" {
-			label = "field-remaining"
-		}
-		m.add(label, f.loc, f.view.End-f.view.Start)
-		if f.framed && !f.committed {
-			m.add("value-unresolved", f.loc, f.view.End-f.view.Start)
-		}
-	}
 	m.ledger.Close()
 	m.Reads = m.ledger.Total
-	clear(m.fields)
-	m.fields = m.fields[:0]
-	clear(m.spans)
-	m.spans = m.spans[:0]
 }
-
-// Reset discards totals between experiments. Call between messages.
 func (m *HTTPWork) Reset() {
 	m.ledger.Reset()
 	m.Reads = ragel.WorkSummary{}
+	clear(m.Roles)
 	clear(m.Counters)
 	for _, v := range m.Locations {
 		clear(v)
 	}
-	clear(m.fields)
-	m.fields = m.fields[:0]
-	clear(m.spans)
-	m.spans = m.spans[:0]
 }
 func workIncrement(dst map[string]ragel.WorkCount, op string, n int) {
 	c := dst[op]
@@ -91,162 +73,147 @@ func (m *HTTPWork) add(op string, loc ParamLocation, n int) {
 	}
 }
 
-// The raw grammar is physically fused into pair framing. A transfer to
-// a subscriber is counted here only once. The scanner may then visit the
-// same physical interval under a separate operation.
-func (m *HTTPWork) framed(i int, b *httpParamBatch, f *ragel.FieldFacts) {
-	if i < 0 || i >= len(b.slots) || len(b.slots) != i+1 || len(b.rawSlices) != i+1 || f == nil {
-		return
+func terminalReceipt(f *ragel.FieldFacts) bool {
+	return f.Raw.HasTerminal && f.Raw.Terminal.Forms&vecplan.RankedTextForms != 0 && f.RawEnd-f.RawStart == f.Raw.Bytes
+}
+
+func workLocation(f *FieldResult) ParamLocation {
+	switch f.Identity.Part {
+	case plans.FlowQueryValue, plans.FlowQueryName:
+		return LocQuery
+	case plans.FlowCookieName, plans.FlowCookieValue, plans.FlowSetCookieName, plans.FlowSetCookieValue:
+		return LocCookie
+	case plans.FlowMethod, plans.FlowProtocol, plans.FlowTarget:
+		return LocPath
+	case plans.FlowHeaderName, plans.FlowHeaderValue, plans.FlowAttributeName, plans.FlowAttributeValue:
+		return LocHeader
 	}
-	loc, n := b.slots[i].loc, f.Raw.Bytes
-	m.add("framed-value", loc, n)
+	if f.Role == plans.TrailerName || f.Role == plans.TrailerValue {
+		return LocHeader
+	}
+	return LocBody
+}
+
+func workValue(r *FieldResult) bool {
+	switch r.Identity.Part {
+	case plans.FlowFormValue, plans.FlowQueryValue, plans.FlowCookieValue, plans.FlowJSONString, plans.FlowJSONLiteral, plans.FlowBody, plans.FlowPartData:
+		return true
+	}
+	return false
+}
+
+func directReceipt(r *FieldResult, ok bool) bool {
+	if !ok || r.Identity.Discontinuous || r.Facts.Raw.Bytes == 0 {
+		return false
+	}
+	switch r.Identity.Part {
+	case plans.FlowQueryValue, plans.FlowFormValue, plans.FlowCookieValue:
+		return terminalReceipt(&r.Facts)
+	}
+	return false
+}
+
+// receipt runs at physical field commitment, before filtering, budgeting
+// and ranking. Never charge a committed surface merely for having a span:
+// only transitions reported by the shared cursor are known visits.
+func (m *HTTPWork) receipt(r *FieldResult, ok bool) {
+	f, stats, id := &r.Facts, r.TextWork, r.Identity
+	loc, n := workLocation(r), f.Raw.Bytes
+	m.add("field", loc, n)
+	a := m.Roles[r.Role]
+	a.Fields++
+	a.Bytes += uint64(n)
+	switch r.State {
+	case FieldEmpty:
+		a.Empty++
+	case FieldPartial:
+		a.Partial++
+	case FieldIncomplete:
+		a.Incomplete++
+	case FieldUnsubscribed:
+		a.Metadata++
+	default:
+		if ok {
+			a.Complete++
+		} else {
+			a.Missing++
+		}
+	}
+	a.Source += uint64(stats.RawBytes)
+	a.Derived += uint64(stats.DerivedBytes)
+	a.Shared += uint64(stats.JoinedBytes)
+	a.Matcher += uint64(stats.MatcherSteps)
+	a.Islands += uint64(stats.IslandStarts)
 	if f.Derived.Transform != 0 {
+		a.TransformFaults++
 		m.add("derived-transform", loc, n)
 	}
-	if f.Status != 0 {
-		m.add("grammar-status", loc, n)
+	m.Roles[r.Role] = a
+	value := workValue(r)
+	if value {
+		m.add("framed-value", loc, n)
+		m.add("value-span", loc, n)
 	}
-	if !f.Raw.HasTerminal {
-		m.add("no-terminal", loc, n)
-	}
-	if n > 64 {
-		m.add("wide", loc, n)
-	}
-	if n == 0 {
-		m.add("empty", loc, n)
-	}
-	if f.Raw.HasTerminal && (f.Raw.Terminal.Forms != 0) {
-		m.add("form", loc, n)
-	}
-}
-
-// A late protocol slot can precede already-framed values. Preserve
-// occurrence identity across that insertion, including equal-width peers.
-func (m *HTTPWork) insert(i int) {
-	for j := len(m.spans) - 1; j >= 0 && m.spans[j].index >= i; j-- {
-		m.spans[j].index++
-	}
-}
-
-func (m *HTTPWork) index(i int) (workField, bool) {
-	if uint(i) >= uint(len(m.fields)) {
-		return workField{}, false
-	}
-	return m.fields[i], true
-}
-
-func (m *HTTPWork) path(i int, name string) {
-	if f, ok := m.index(i); ok {
-		if f.path != "" {
-			m.add("repeat-delivery", f.loc, f.view.End-f.view.Start)
-			return
-		}
-		m.fields[i].path = name
-	}
-}
-
-// destination runs at the final commit, after any sharing or peer
-// promotion. A bound projection alone says nothing about its destination.
-// value-* measures physical, verified value fields. ticket-* measures
-// those delivered by the direct protocol projection, once per occurrence.
-func (m *HTTPWork) destination(i int, ranked bool) {
-	f, ok := m.index(i)
-	if !ok {
-		return
-	}
-	n := f.view.End - f.view.Start
-	if f.committed {
-		m.add("repeat-commit", f.loc, n)
-		return
-	}
-	m.fields[i].committed = true
-	if ranked {
-		m.add("commit-ranked", f.loc, n)
-		if f.framed {
-			m.add("value-ranked", f.loc, n)
-		}
-		if f.path == "field-ticket" {
-			m.add("ticket-ranked", f.loc, n)
-		}
-	} else {
-		m.add("commit-sparse", f.loc, n)
-		if f.framed {
-			m.add("value-sparse", f.loc, n)
-		}
-		if f.path == "field-ticket" {
-			m.add("ticket-sparse", f.loc, n)
-		}
-	}
-}
-
-func (m *HTTPWork) event(e ragel.WorkEvent) {
-	f, ok := m.index(e.Index)
-	n := e.Hi - e.Lo
-	if !ok {
-		m.add("unbound-event", "", n)
-		m.ledger.Unknown(n)
-		return
-	}
-	view := f.view
-	view.Transform = uint32(e.View)
-	view.Policy = e.Policy
-	op := ragel.WorkOperation{Kind: uint16(e.Kind), Budget: e.Budget}
-	var name string
-	switch e.Kind {
-	case ragel.WorkCursor:
-		name = "cursor"
-		m.ledger.Visit(view, op, e.Lo, e.Hi)
-	case ragel.WorkNativeStart:
-		name = "native-initial"
-	case ragel.WorkNativeResume:
-		name = "native-resume"
-	case ragel.WorkNativeEmpty:
-		name = "native-zero-progress"
-	case ragel.WorkLazyMorpheme:
-		name = "morpheme"
-		m.ledger.Visit(view, op, e.Lo, e.Hi)
-	case ragel.WorkDerived:
-		name = "derived-commit"
-	case ragel.WorkFieldReduction:
-		name = "island-capture"
-	case ragel.WorkRegionSymbols:
-		name = "island-subscription"
-	case ragel.WorkRegionReuse:
-		name = "island-reuse"
-	case ragel.WorkRegionMissing:
-		name = "island-missing"
-	case ragel.WorkSketchAvailable:
-		name = "sketch-raw-ready"
-		if e.View == ragel.ViewDecoded {
-			name = "sketch-decoded-ready"
-		}
-	case ragel.WorkWindowPublished:
-		name = "window-summary"
-	case ragel.WorkCommitted:
-		name = "delivered"
-	case ragel.WorkResolved:
-		name = "view-lookup"
-		m.ledger.Unknown(n)
-	case ragel.WorkRejected:
-		name = "view-missing"
-	case ragel.WorkRescan:
-		name = "rescan-handle"
-	case ragel.WorkViewBuilt:
-		name = "view-decode"
-		m.ledger.Unknown(n)
-	case ragel.WorkViewShared:
-		name = "view-reused"
-	case ragel.WorkAlias:
-		name = "lane-alias"
-	case ragel.WorkFocus:
-		name = "focus-request"
-		m.ledger.Unknown(n)
-	case ragel.WorkLegacyCallback:
-		name = "legacy-visitor"
-		m.ledger.Unknown(n)
+	switch {
+	case directReceipt(r, ok):
+		m.add("field-ticket", loc, n)
+	case ok:
+		m.add("field-received", loc, n)
 	default:
-		name = "unclassified"
-		m.ledger.Unknown(n)
+		m.add("field-remaining", loc, n)
+		if value && r.State != FieldEmpty {
+			m.add("value-unresolved", loc, n)
+		}
 	}
-	m.add(name, f.loc, n)
+	if id.Ordinal <= m.last {
+		m.add("repeat-commit", loc, n)
+	}
+	m.last = id.Ordinal
+	if stats.RawBytes != n || stats.JoinedBytes > stats.DerivedBytes {
+		m.ledger.Unknown(n)
+		return
+	}
+	v := ragel.WorkView{WorkOrigin: ragel.WorkOrigin{Field: id.Ordinal, Role: uint16(r.Role), Start: f.RawStart, End: f.RawEnd, Mapped: !id.Discontinuous && f.RawEnd-f.RawStart == n && id.Origin == ragel.PhysicalOrigin}, Policy: uint32(id.Origin)}
+	m.ledger.Visit(v, ragel.WorkOperation{Kind: 1}, 0, stats.RawBytes)
+	if stats.DerivedBytes > stats.JoinedBytes {
+		v.Transform = uint32(f.Derived.View) + 1
+		m.ledger.Visit(v, ragel.WorkOperation{Kind: 1}, stats.JoinedBytes, stats.DerivedBytes)
+	}
+}
+func (m *HTTPWork) dispatch(r *FieldResult, loc ParamLocation, complete, identifier, sparse bool) {
+	n := r.Facts.Raw.Bytes
+	a := m.Roles[r.Role]
+	a.Committed++
+	path := "ranked"
+	if identifier {
+		a.Identifiers++
+		path = "identifier"
+	} else if sparse {
+		a.Sparse++
+		path = "sparse"
+	} else {
+		a.Ranked++
+	}
+	m.Roles[r.Role] = a
+	m.add("commit-"+path, loc, n)
+	if !complete && r.State != FieldEmpty {
+		m.add("incomplete-ranked", loc, n)
+	}
+	if workValue(r) {
+		m.add("value-"+path, loc, n)
+	}
+	if directReceipt(r, complete) {
+		m.add("committed-ticket", loc, n)
+		m.add("ticket-"+path, loc, n)
+	}
+}
+func (m *HTTPWork) closure(c FieldCoverage, used int) {
+	if c.Flow.Dropped != 0 {
+		m.add("dropped-message", "", c.Flow.Dropped)
+		m.ledger.Unknown(0)
+	}
+	if c.WireBytes != used {
+		m.add("span-mismatch", "", used)
+		m.ledger.Unknown(used)
+	}
 }

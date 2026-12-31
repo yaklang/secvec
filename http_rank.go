@@ -16,6 +16,7 @@ import (
 // Ranking priority is separate from the final request decision.
 type HTTPRegionRanker struct {
 	httpForest
+	sparseZero         [][]uint8
 	bands              []httpRankBand
 	deferred           []httpRankGuard
 	shallow            []httpTreeBlock
@@ -53,6 +54,7 @@ func DecodeHTTPRegionRanker(data []byte) (*HTTPRegionRanker, error) {
 		shallow:    compileHTTPBlocks(m.trees, 3),
 	}
 	out.compileZeroSignalFastTables()
+	out.compileSparseZero()
 	return out, nil
 }
 

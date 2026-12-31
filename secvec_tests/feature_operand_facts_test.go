@@ -4,6 +4,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -68,9 +71,35 @@ func TestDetachedOperandFacts(t *testing.T) {
 
 // Reject re-entry via helpers as well as a direct invocation at the caller.
 func TestRetiredSpanReaders(t *testing.T) {
-	for _, file := range []string{"payload_relation.go", "payload_content.go", "http_values.go", "http_behavior.go", "http_screen.go", "http_compiled_plans.go", "http_regions.go", "rules_script_element.go", "vecplan/link.go", "vecplan/operand.go", "projector/operand.go"} {
+	// Inspect the entire production surface. A reader cannot escape this
+	// check because its old file was retired, split or renamed.
+	var files []string
+	for _, dir := range []string{".", "plans", "vecplan", "projector"} {
+		root := filepath.Join("..", dir)
+		if err := filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if dir == "." && file != root {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") {
+				files = append(files, file)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(files) == 0 {
+		t.Fatal("empty production audit")
+	}
+	for _, file := range files {
 		set := token.NewFileSet()
-		f, e := parser.ParseFile(set, "../"+file, nil, parser.SkipObjectResolution)
+		f, e := parser.ParseFile(set, file, nil, parser.SkipObjectResolution)
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -125,7 +125,6 @@ type httpFoldTrace struct {
 }
 type httpRegionBudget struct {
 	valueDetails                        rankedValueDetails
-	work                                *HTTPWork
 	fold                                httpFoldTrace
 	framing                             HTTPFramingOptions
 	checkEnvelope, unsupportedLine      bool
