@@ -9,6 +9,7 @@ import (
 // The numerical projection has no input or parser capability. Raw and
 // derived flags are independent, even when the spelling lengths agree.
 type primitiveInput struct {
+	forms            *ragel.FlagProjection
 	stats            *ragel.StreamStats
 	cv               *canonicalView
 	flags            *payloadFlagIDs

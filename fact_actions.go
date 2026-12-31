@@ -48,7 +48,11 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 		return nil, err
 	}
 	mask := primitiveFlagMask(&ids.flags)
-	numbers := &coordinateIDs{flags: ids.flags, slots: ids.slots, regs: ids.regs, chains: ids.ids, independent: mask}
+	forms, err := compileFormProjection(&ids.flags)
+	if err != nil {
+		return nil, err
+	}
+	numbers := &coordinateIDs{forms: forms, flags: ids.flags, slots: ids.slots, regs: ids.regs, chains: ids.ids, independent: mask}
 	return &payloadActions{a, numbers, ids, mask, program.NumChains()}, nil
 }
 
@@ -148,7 +152,7 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 	n := st.BytesTotal
 	q.width = n
 	raw := a.Literals(ragel.TrackRaw)
-	pi := primitiveInput{stats: st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw)}
+	pi := primitiveInput{forms: p.numbers.forms, stats: st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw)}
 	if d.retain != nil {
 		d.retain.capture(&q, &pi, &sum, p.numbers, d.focus)
 	}

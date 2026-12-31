@@ -151,75 +151,32 @@ func (w *segmentWitness) apply(v2 *PVec2x, act *primitiveFacts, outSum *segmentS
 	return activated
 }
 
-func textFormValues(a ragel.ActionScalars, tr ragel.TrackKind, f *payloadFlagIDs) uint64 {
-	var out uint64
-	if a.Flag(tr, f.morphApostropheProse) {
-		out |= morphologyApostropheProse
-	}
-	if a.Flag(tr, f.morphStructJSONRich) {
-		out |= morphologyStructJSONRich
-	}
-	if a.Flag(tr, f.morphStructJSONBare) {
-		out |= morphologyStructJSONBare
-	}
-	if a.Flag(tr, f.morphFormKV) {
-		out |= morphologyFormKV
-	}
-	if a.Flag(tr, f.morphSingleCleanKV) {
-		out |= morphologySingleCleanKV
-	}
-	if a.Flag(tr, f.morphCleanEmail) {
-		out |= morphologyCleanEmail
-	}
-	if a.Flag(tr, f.morphCleanTimestamp) {
-		out |= morphologyCleanTimestamp
-	}
-	if a.Flag(tr, f.uriSchemeHTTP) {
-		out |= morphologySchemeHTTP
-	}
-	if a.Flag(tr, f.cleanSingleSlashPath) {
-		out |= morphologyCleanPath
-	}
-	if a.Flag(tr, f.trimPfxDoubleSlash) {
-		out |= morphologyDoubleSlash
-	}
-	if a.Flag(tr, f.uriSchemeStd6) {
-		out |= morphologySchemeStd6
-	}
-	if a.Flag(tr, f.uriPathLead) {
-		out |= morphologyPathLead
-	}
-	return out
-}
+// Both views share the same action layout. Raw-only morphology is masked
+// out of the text operand on either track.
+const textShapeMask = morphologyApostropheProse | morphologyStructJSONRich | morphologyStructJSONBare | morphologyFormKV | morphologySingleCleanKV | morphologyCleanEmail | morphologyCleanTimestamp | morphologySchemeHTTP | morphologyCleanPath | morphologyDoubleSlash | morphologySchemeStd6 | morphologyPathLead
 
-func rawFormValues(a ragel.ActionScalars, f *payloadFlagIDs) uint64 {
-	var x uint64
-	if a.Flag(ragel.TrackRaw, f.morphBoolLit) {
-		x |= morphologyBoolLit
-	}
-	if a.Flag(ragel.TrackRaw, f.morphPureInt) {
-		x |= morphologyPureInt
-	}
-	if a.Flag(ragel.TrackRaw, f.morphPureFloat) {
-		x |= morphologyPureFloat
-	}
-	if a.Flag(ragel.TrackRaw, f.morphPureAlpha) {
-		x |= morphologyPureAlpha
-	}
-	if a.Flag(ragel.TrackRaw, f.morphCleanIdent) {
-		x |= morphologyCleanIdent
-	}
-	if a.Flag(ragel.TrackRaw, f.morphStandardUUID) {
-		x |= morphologyStandardUUID
-	}
-	if a.Flag(ragel.TrackRaw, f.morphPureHex) {
-		x |= morphologyPureHex
-	}
-	if a.Flag(ragel.TrackRaw, f.morphTrailingDotJWT) {
-		x |= morphologyTrailingDotJWT
-	}
-	if a.Flag(ragel.TrackRaw, f.morphJWTBody) {
-		x |= morphologyJWTBody
-	}
-	return x
+func compileFormProjection(f *payloadFlagIDs) (*ragel.FlagProjection, error) {
+	return ragel.CompileFlagProjection([]ragel.FlagOutput{
+		{Flag: f.morphApostropheProse, Bits: morphologyApostropheProse},
+		{Flag: f.morphStructJSONRich, Bits: morphologyStructJSONRich},
+		{Flag: f.morphStructJSONBare, Bits: morphologyStructJSONBare},
+		{Flag: f.morphFormKV, Bits: morphologyFormKV},
+		{Flag: f.morphSingleCleanKV, Bits: morphologySingleCleanKV},
+		{Flag: f.morphCleanEmail, Bits: morphologyCleanEmail},
+		{Flag: f.morphCleanTimestamp, Bits: morphologyCleanTimestamp},
+		{Flag: f.uriSchemeHTTP, Bits: morphologySchemeHTTP},
+		{Flag: f.cleanSingleSlashPath, Bits: morphologyCleanPath},
+		{Flag: f.trimPfxDoubleSlash, Bits: morphologyDoubleSlash},
+		{Flag: f.uriSchemeStd6, Bits: morphologySchemeStd6},
+		{Flag: f.uriPathLead, Bits: morphologyPathLead},
+		{Flag: f.morphBoolLit, Bits: morphologyBoolLit},
+		{Flag: f.morphPureInt, Bits: morphologyPureInt},
+		{Flag: f.morphPureFloat, Bits: morphologyPureFloat},
+		{Flag: f.morphPureAlpha, Bits: morphologyPureAlpha},
+		{Flag: f.morphCleanIdent, Bits: morphologyCleanIdent},
+		{Flag: f.morphStandardUUID, Bits: morphologyStandardUUID},
+		{Flag: f.morphPureHex, Bits: morphologyPureHex},
+		{Flag: f.morphTrailingDotJWT, Bits: morphologyTrailingDotJWT},
+		{Flag: f.morphJWTBody, Bits: morphologyJWTBody},
+	})
 }

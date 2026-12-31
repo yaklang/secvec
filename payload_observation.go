@@ -8,6 +8,7 @@ import (
 // coordinateIDs is immutable and has no back-reference to a program,
 // parser or workspace. All records from a declaration share these IDs.
 type coordinateIDs struct {
+	forms       *ragel.FlagProjection
 	chains      payloadChainIDs
 	independent [ragel.FlagWords]uint64
 	flags       payloadFlagIDs
@@ -52,7 +53,7 @@ func (f *coordinateFacts) project() (v PVec2x, ok bool) {
 		return v, false
 	}
 	q := vectorFrame{frameInputs: f.frame, scores: &f.columns.scores, pairs: &f.columns.pairs}
-	in := primitiveInput{stats: &f.stats, cv: &f.canonical, flags: &k.flags, ids: &k.chains, regs: &k.regs, independent: &k.independent, actions: f.actions.Scalars(), docTerms: f.terms, keepTypeEvidence: f.keepTypeEvidence}
+	in := primitiveInput{forms: k.forms, stats: &f.stats, cv: &f.canonical, flags: &k.flags, ids: &k.chains, regs: &k.regs, independent: &k.independent, actions: f.actions.Scalars(), docTerms: f.terms, keepTypeEvidence: f.keepTypeEvidence}
 	sum := f.summary
 	h := shannonEntropyMasked(&f.stats.Freq, &f.stats.RawByteMask, q.width)
 	if !q.coordinates(&in, &k.slots, h, &sum, &v, nil) {

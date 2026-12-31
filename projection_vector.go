@@ -135,9 +135,10 @@ func (q *vectorFrame) coordinates(pi *primitiveInput, slots *payloadSlotIDs, h f
 	fn := float64(n)
 	validUTF8 := highBytes == 0 || st.ValidUTF8
 
-	rawText := textFormValues(pi.actions, ragel.TrackRaw, flags)
+	forms := pi.forms.Project(&pi.actions, ragel.TrackRaw)
+	rawText := forms & textShapeMask
 	activeText := rawText
-	x := byteStatistics{stats: st, form: rawFormValues(pi.actions, flags) | rawText, entropy: h}
+	x := byteStatistics{stats: st, form: forms, entropy: h}
 	x.projectByteStats(n, origLen, cv.b64Len, v2)
 	v2[DimStructuredLike] = structuredLike(
 		st, false, rawText,
@@ -162,7 +163,7 @@ func (q *vectorFrame) coordinates(pi *primitiveInput, slots *payloadSlotIDs, h f
 
 	decViewActive := st.HasDecoded && st.NormLen > 0
 	if decViewActive {
-		activeText = textFormValues(pi.actions, ragel.TrackDecoded, flags)
+		activeText = pi.forms.Project(&pi.actions, ragel.TrackDecoded) & textShapeMask
 		// Preserve structured/prose/URI morphology when input was URL-encoded in HTTP query/form transport!
 		if cv.urlEncBytes >= 3 {
 			if ds := structuredLike(
