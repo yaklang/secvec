@@ -126,9 +126,11 @@ func SupplementalForms() *ragel.ASCIIClassifier { return supplementalForms }
 // Bits 48..52 encode mutually exclusive whole-name relations. Zero
 // denotes an ordinary name. Bits 28..43 remain separate role flags.
 const (
-	RelationBase  uint64 = 1 << 48
-	FormText      uint64 = 1 << 53
-	FormVariables uint64 = 1 << 54
+	RelationBase        uint64 = 1 << 48
+	FormText            uint64 = 1 << 53
+	FormVariables       uint64 = 1 << 54
+	FormMetadataType    uint64 = 1 << 55
+	FormMetadataContext uint64 = 1 << 56
 )
 
 var supplementalForms = func() *ragel.ASCIIClassifier {
@@ -150,8 +152,8 @@ var supplementalForms = func() *ragel.ASCIIClassifier {
 		forms = append(forms, "(?i:"+words+")")
 		outputs = append(outputs, uint64(i+1)*RelationBase)
 	}
-	forms = append(forms, "text", "variables")
-	outputs = append(outputs, FormText, FormVariables)
+	forms = append(forms, "text", "variables", "@type", "@context")
+	outputs = append(outputs, FormText, FormVariables, FormMetadataType, FormMetadataContext)
 	suffixes, err := ragel.CompileASCIIClassifier(forms, 1024)
 	if err != nil {
 		panic(err)

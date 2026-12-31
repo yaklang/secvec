@@ -93,6 +93,7 @@ var (
 	requestNames  = namedColumn("H:", true)
 	responseNames = namedColumn("RH:", true)
 	jsonNames     = namedColumn("J:", false)
+	jsonMetadata  = series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Spelling: vecplan.MetadataSpelling()})
 	methodColumn  = series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Label: ragel.CompileSeriesLabel("M:", false, false)})
 )
 var fieldNameSeries = series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Spelling: vecplan.NameSpelling()})
@@ -130,7 +131,7 @@ func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
 			{Role: PartName, Series: fieldNameSeries, Part: FlowPartName, Next: PartHeader}, {Role: PartHeader, Part: FlowPartHeader}, {Role: PartData, Part: FlowPartData},
 			{Role: SingleName, Series: jsonNames, Part: FlowJSONName, ScopedBy: JSONName, KeyAlias: true},
 			{Role: SingleText, Part: FlowJSONString, ScopedBy: JSONName},
-			{Role: JSONName, Series: jsonNames, Part: FlowJSONName, ScopedBy: JSONName}, {Role: JSONString, Part: FlowJSONString, ScopedBy: JSONName}, {Role: JSONLiteral, Part: FlowJSONLiteral, ScopedBy: JSONName},
+			{Role: JSONName, Series: jsonNames, Part: FlowJSONName, ScopedBy: JSONName}, {Role: JSONString, Part: FlowJSONString, ScopedBy: JSONName, Series: jsonMetadata, SelectSeries: vecplan.JSONRoleMask}, {Role: JSONLiteral, Part: FlowJSONLiteral, ScopedBy: JSONName},
 			{Role: Opaque, Part: FlowOpaque}, {Role: TrailerName, Part: FlowOpaque, Next: TrailerValue, Properties: p.Properties()}, {Role: TrailerValue, Part: FlowOpaque},
 		}
 	}

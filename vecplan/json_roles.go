@@ -2,6 +2,7 @@ package vecplan
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // JSON metadata declarations are shared by ordinary and embedded records.
@@ -29,6 +30,29 @@ var (
 		"http://"+dnsName, "https://"+dnsName, "http://"+dnsName+"/", "https://"+dnsName+"/")
 	metadataDomain = compileMetadata(dnsName)
 )
+
+const JSONRoleMask = fieldplan.FormMetadataType | fieldplan.FormMetadataContext
+
+func JSONKeyRole(f ragel.SpellingFacts) uint8 {
+	if !f.Present {
+		return 0
+	}
+	return uint8((f.Forms & JSONRoleMask) / fieldplan.FormMetadataType)
+}
+
+var metadataSpelling = func() *ragel.SpellingPlan {
+	p, err := ragel.CompileSpelling("", nil)
+	if err != nil {
+		panic(err)
+	}
+	p, err = p.WithAdditionalForms(metadataValues)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+func MetadataSpelling() *ragel.SpellingPlan { return metadataSpelling }
 
 func JSONMetadataKeys() *ragel.ASCIIClassifier   { return metadataKeys }
 func JSONMetadataValues() *ragel.ASCIIClassifier { return metadataValues }

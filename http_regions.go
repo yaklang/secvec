@@ -168,6 +168,7 @@ type HTTPRegionWorkspace struct {
 	emitReq      []byte
 	emitLim      ragel.RegionLimits
 	emitSt       httpEmitState
+	metadata     documentNames
 	onRankCommit func(rankCommit)
 	rankFacts    *rankFactSubscription
 }
@@ -346,6 +347,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		idSel.MinK = 0
 	}
 	w.identifiers.reset(idSel)
+	w.metadata.reset()
 
 	if ragel.WorkEnabled && w.work != nil {
 		w.work.begin(len(rawReq))
@@ -433,6 +435,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if (len(rawReq) != 0 || global) && (proto.limited || !cov.Done || cov.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0) {
 		b.stats.Incomplete = true
 	}
+	w.metadata.finish(w.views.fields, !b.stats.Incomplete && b.stats.OmittedFields == 0)
 	proto.request.project(&w.budget.block)
 
 	w.zeroActiveRequest = w.sparseActive && w.keptValues == 0
@@ -609,7 +612,8 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		}
 	case plans.FlowJSONName:
 		loc, name, container = LocBody, text, httpJSON
-		isIdent = !id.Bare
+		metadata := w.metadata.name(res)
+		isIdent = !id.Bare && !metadata
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
 		loc, container = LocBody, httpJSON
 		if id.Parent == id.Ordinal {
@@ -709,6 +713,12 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
 	meta := res.parameterMeta(container, isIdent)
+	if id.Part == plans.FlowJSONName {
+		meta.component = httpNameOnly
+	}
+	if id.Part == plans.FlowJSONString {
+		w.metadata.observe(res, idx, w.views.fields)
+	}
 	w.context.acceptColumnSyntax(idx, loc, &meta, res.Signals.Syntax)
 	if w.context.active || w.values.active {
 		w.values.recordReviewAnomaly(lf, loc, meta.keyFacts)

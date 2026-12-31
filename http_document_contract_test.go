@@ -67,3 +67,46 @@ func TestCommittedDocumentContinuation(t *testing.T) {
 		}
 	}
 }
+
+func TestCommittedDocumentVocabularyIsPathLocal(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Selection = ragel.RegionSelection{MaxK: 16}
+	w := new(HTTPRegionWorkspace)
+	defer w.Close()
+	for i, tc := range []struct {
+		body      string
+		qualified int
+	}{
+		{"{\"@type\":\"Menu\",\"@context\":\"https://example.invalid/\"}", 1},
+		{"[{\"@context\":\"https://example.invalid/\"},[{\"@type\":\"Menu\"}]]", 0},
+		{"{\"items\":[[{\"@type\":\"Menu\"}]],\"@context\":\"https://example.invalid\"}", 1},
+		{"{\"@context\":\"https://example.invalid\",\"items\":[{\"@context\":{},\"@type\":\"Menu\"}]}", 0},
+		{"{\"@context\":\"https://example.invalid\",\"items\":[{\"@type\":\"Menu\",\"@type\":\"Node\"}]}", 0},
+		{"{\"@type\":\"Menu\"}", 0},
+	} {
+		raw := []byte("POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n" + tc.body)
+		got, e := d.DetectInto(raw, cfg, nil, w)
+		if e != nil || got.Incomplete {
+			t.Fatalf("case %d err=%v incomplete=%v", i, e, got.Incomplete)
+		}
+		found, qualified := 0, 0
+		for _, f := range got.Regions.Fields {
+			if f.Name == "@type" {
+				found++
+				if f.Identifier {
+					qualified++
+				}
+			}
+		}
+		if qualified != tc.qualified || found != 2*strings.Count(tc.body, "\"@type\"") {
+			t.Fatalf("case %d found=%d qualified=%d", i, found, qualified)
+		}
+	}
+}
