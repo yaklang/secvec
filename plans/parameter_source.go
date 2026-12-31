@@ -11,7 +11,7 @@ import (
 // while the model's action stream receives the specified spelling.
 func WireParameter(part ragel.FlowPart) bool {
 	switch part {
-	case FlowCookieValue, FlowQueryValue, FlowFormValue, FlowJSONString:
+	case FlowCookieValue, FlowQueryValue, FlowFormValue, FlowFormName, FlowJSONString:
 		return true
 	}
 	return false
@@ -36,6 +36,8 @@ func ParameterSources() []ragel.FlowSource {
 			p := &src[i].Bindings[k]
 			if p.Role == Path {
 				p.Segments = &ragel.PathColumns{Part: ragel.FlowContent, Role: Content, Grammar: vecplan.View(ragel.PercentView), Join: true, Tail: vecplan.PathEmbedded}
+			} else if p.Role == FormName {
+				p.Suffix = paddedComponent()
 			} else if p.Role == CookieName {
 				p.List = cookieplan.RankedFields(false)
 				p.JoinMatched = true

@@ -744,6 +744,9 @@ func (sc *httpFlowScratch) submitOccurrence(res *FieldResult, v *PVec2x, loc Par
 	}
 	if k := pBatch.keyPlan; k != nil {
 		k.admit(len(text), loc != LocHeader)
+		if res.Identity.Extended && k.sources[len(k.sources)-1] != keyMissing {
+			k.sources[len(k.sources)-1] = keyUnspaced
+		}
 	}
 	pBatch.slots = append(pBatch.slots, httpParamRef{loc: loc, name: name, value: text})
 	call.params = append(call.params, ParamSlot{
