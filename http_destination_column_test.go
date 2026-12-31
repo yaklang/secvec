@@ -52,3 +52,37 @@ func TestDestinationColumnRoleIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestDeclaredServiceNeedsIndependentWitness(t *testing.T) {
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	for _, auth := range []string{"service:unused@backend.staging.internal:8443", "service:unused@backend.staging.example:8443"} {
+		for _, field := range []string{"url", "next"} {
+			ref := "https://" + auth + "/status/check"
+			assignment := field + "=" + url.QueryEscape(ref)
+			const tail = " HTTP/1.1\r\nHost: app.example\r\n"
+			for i, raw := range []string{"GET /?" + assignment + tail + "\r\n", "POST /" + tail + "Content-Type: application/x-www-form-urlencoded\r\n\r\n" + assignment, "POST /" + tail + "Content-Type: application/json\r\n\r\n" + fmt.Sprintf("{%q:%q}", field, ref)} {
+				z, e := d.DetectInto([]byte(raw), cfg, nil, &w)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if field == "url" && z.Alert || field == "next" && !z.Alert {
+					for _, slot := range w.values.slots {
+						if slot.vector[Dim2xSubOpenRedirect] != 0 {
+							t.Logf("bare=%v obf=%v redirect=%v new=%v dec=%v", slot.bare, slot.obfuscated, slot.redirect, slot.vector[DimValueNewCategories], slot.vector.decoded())
+						}
+					}
+					t.Errorf("case=%d role=%s alert=%v source=%v", i, field, z.Alert, z.Attribution.Source)
+				}
+			}
+		}
+	}
+}

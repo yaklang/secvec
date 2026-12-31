@@ -21,9 +21,14 @@ type FieldActionFacts struct {
 	State      FieldState
 	Missing    projector.Requirement
 	Actions    ragel.FlowActions
-	// Source aliases Actions on an unchanged spelling when subscribed.
-	Source    ragel.FlowActions
-	HasSource bool
+	// Source is the unsampled model input, which may already be decoded.
+	// Original is the complete transport spelling, before that transform.
+	// They are borrowed for the same notification as Actions. Neither
+	// requests new work or substitutes a selected window for the whole.
+	Source      ragel.FlowActions
+	HasSource   bool
+	Original    ragel.FlowActions
+	HasOriginal bool
 }
 
 // ActionRawSpan maps an action interval to the absolute envelope in

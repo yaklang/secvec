@@ -701,6 +701,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
 	meta := res.parameterMeta(container, isIdent)
+	if w.context.active || w.values.active {
+		w.values.recordReviewAnomaly(lf, loc, meta.keyFacts)
+	}
 	if w.budget.business != nil {
 		w.budget.business.bindAlias(&meta.keyFacts, loc, name)
 	}

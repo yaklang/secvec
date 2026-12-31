@@ -678,6 +678,12 @@ const (
 // A nil cut without a keep leaves this field unresolved. Always consider
 // the other retained fields before routing the request to review.
 func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, *httpTreeCut) {
+	// Treat an isolated, declared service reference as one cue. It
+	// remains eligible for review; other fields and transport evidence
+	// are still considered independently.
+	if slot.serviceReference {
+		return false, nil
+	}
 	if slot.resolution == HTTPResolvedInertLink {
 		return false, nil
 	}
@@ -716,7 +722,7 @@ func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, 
 	// A nested landing URL in metadata can activate the contextual
 	// redirect primitive alone. Look for a separate target or chain.
 	if has(Dim2xSubOpenRedirect) {
-		if slot.canary || slot.tripleSlash || slot.bare && slot.obfuscated {
+		if slot.canary || slot.tripleSlash || slot.redirectWitness || slot.bare && slot.obfuscated {
 			return true, nil
 		}
 		if !has(DimValueDecodedEnvelope) && !slot.macroURL && (slot.redirect || slot.bare && has(DimValueNewCategories)) {

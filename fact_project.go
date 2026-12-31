@@ -175,13 +175,14 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	if p.actions != nil {
 		if a, ok := o.Actions(); ok {
 			source, subscribed := o.SourceActions()
+			original, physical := o.OriginalActions()
 			var generation uint64
 			if k := p.keep; k != nil {
 				k.output.ready = state == FieldReady && res.Projection.Complete() && (k.output.terminal.admitted || k.output.segment.ids != nil)
 				generation, k.active, k.field = k.generation, true, o
 				k.output.sample, k.output.sampled = sample, haveSample
 			}
-			p.actions(FieldActionFacts{View: o.ActionView(), retained: p.keep, generation: generation, Source: source, HasSource: subscribed, Identity: id, Role: o.SourceRole(), Start: f.RawStart, End: f.RawEnd, Actions: a, State: state, Missing: res.Projection.Missing})
+			p.actions(FieldActionFacts{View: o.ActionView(), retained: p.keep, generation: generation, Source: source, HasSource: subscribed, Original: original, HasOriginal: physical, Identity: id, Role: o.SourceRole(), Start: f.RawStart, End: f.RawEnd, Actions: a, State: state, Missing: res.Projection.Missing})
 			if p.keep != nil {
 				p.keep.active = false
 				p.keep.field = ragel.FlowOutput{}

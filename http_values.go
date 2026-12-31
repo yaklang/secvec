@@ -140,6 +140,8 @@ func (m *HTTPMultiModel) InspectValuesInto(raw []byte, cfg HTTPMultiConfig, prof
 }
 
 type httpValueSlot struct {
+	redirectWitness                                         bool
+	serviceReference                                        bool
 	counts                                                  httpValueCounts
 	placement                                               labelPlacement
 	tracks                                                  httpReviewTracks

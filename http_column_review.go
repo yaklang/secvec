@@ -11,6 +11,7 @@ import (
 // A summary describes the subscribed view. It never certifies another
 // view, a prefix, a sampled column or an uncommitted sibling.
 type valueObservations struct {
+	plain, decoded                                                      reviewTrack
 	destination                                                         columnDestination
 	relation                                                            fieldRelation
 	stats                                                               ragel.StreamStats
@@ -67,6 +68,11 @@ func (o *valueObservations) capture(a ragel.FlowActions, complete bool) {
 	o.source.relation, o.source.tracks = a.Relation()
 	o.source.activity = a.Activity()
 	acts := a.Results()
+	_, ids := declaredPayload()
+	o.plain.capture(&acts, ragel.TrackRaw, ids, a.Literals(ragel.TrackRaw), st.HasFences)
+	if st.HasDecoded {
+		o.decoded.capture(&acts, ragel.TrackDecoded, ids, a.Literals(ragel.TrackDecoded), st.HasFences)
+	}
 	track := ragel.TrackRaw
 	mask := st.RawByteMask
 	if st.HasDecoded {
@@ -76,7 +82,6 @@ func (o *valueObservations) capture(a ragel.FlowActions, complete bool) {
 	if st.B64Len != 0 || st.NullBytes != 0 || st.Ctrls != 0 || !st.ValidUTF8 || (st.HasDecoded && !st.NormValidUTF8) {
 		return
 	}
-	_, ids := declaredPayload()
 	o.dotted = !st.HasDecoded && st.Alphas > 0 && st.Freq['.'] != 0
 	o.inert = o.width <= 96 && (st.HasDecoded || o.width <= 24) && ids.regs.links.Constant(acts, track)
 	if !st.HasDecoded {
@@ -113,6 +118,18 @@ func (o *valueObservations) apply(dst *httpValueSlot, loc ParamLocation, m *http
 	v := &dst.vector
 	has := func(i int) bool { return v[i] >= minHTTPValueRisk }
 	if has(DimValueMixed) {
+		return
+	}
+	o.plain.project(dst, false)
+	if v.decoded() {
+		o.decoded.project(dst, true)
+	}
+	dst.serviceReference = o.destination.service && m.keyFacts.has(usePassive) && !m.keyFacts.has(useRoute|useFetch|useNavigation) &&
+		!dst.redirect && !dst.canary && !dst.obfuscated && singleFamily(v[:], networkID|1<<(Dim2xSubOpenRedirect-24))
+	dst.tripleSlash = o.destination.multiple && v[Dim2xSubOpenRedirect] > 0
+	if o.destination.resource && m.keyFacts.has(usePassive) && !m.keyFacts.has(useRoute|useTarget|useFetch) && !dst.template && dst.bare && !dst.canary && !dst.obfuscated && !dst.redirect && !has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) {
+		dst.cleanBare = true
+		dst.resolution = HTTPResolvedMetadataURL
 		return
 	}
 	dst.markupPair = o.separated && (loc == LocQuery || loc == LocBody && (m.container == httpJSON || m.container == httpForm)) && has(DimPrimXSSTagDOM) && has(Dim2xSubXSSBreakout)

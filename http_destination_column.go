@@ -12,6 +12,7 @@ import (
 // Point facts are relative to one complete interpretation. No origin,
 // role or trust is inferred from the path or from a sibling's key.
 type columnDestination struct {
+	service, resource          bool
 	name                       ragel.AtomKey
 	track                      ragel.TrackKind
 	multiple                   bool
@@ -46,7 +47,30 @@ func destinationColumn(out ragel.FlowOutput) (d columnDestination) {
 		return d
 	}
 	d.name = v.Name
+	if facts, _ := out.FactsPtr(); facts != nil {
+		column := &facts.Raw
+		if v.View != ragel.RawView {
+			column = &facts.Derived
+		}
+		// Only the literal, complete presentation can establish a passive
+		// resource. Folding may create separators that were never sent.
+		d.resource = f.Relative && f.Count == 2 && f.Start == 2 && f.At < 0 && !f.Changed && !f.Encoded && !f.Gapped &&
+			!f.DirectDirty && f.End-f.Start >= 4 && f.End-f.Start <= 253 && h.Colon < 0 && domain && h.AlphaFinal && !internal && !ip.IsValid() &&
+			v.Width >= 8 && v.Width <= 1024 && column.Status == 0 && column.Mask[2]|column.Mask[3] == 0 && column.Mask[1]>>63 == 0 &&
+			!httpValueIntersects(column.Mask, unsafeURLBytes) && f.Tail.Backslash < 0 && f.Tail.Query < 0 && f.Tail.Fragment < 0 &&
+			!f.Components.DotSegment && f.Components.Terms[0] == 0 && f.Components.Escapes == 0
+	}
 	d.multiple = f.Relative && f.Count >= 3
+	// A credential and service port in a single direct authority can
+	// explain both a URL score and a newly decoded separator. Neither
+	// proves a second destination. Keep the cue for contextual review.
+	d.service = domain && !ip.IsValid() && f.Scheme&vecplan.ReferenceWeb != 0 && f.Begin == 0 &&
+		!f.Relative && f.Count == 2 && !f.Gapped && !f.Changed && !f.Encoded &&
+		f.Start == f.Direct && f.End == f.Limit && f.At > f.Start && f.At == f.DirectAt &&
+		f.At == f.NextAt(f.Start) && f.End-f.Start <= 512 && a.Port != 0 &&
+		f.User.Colon > 0 && f.User.Colon == f.User.LastColon && f.User.Colon+1 < f.At-f.Start &&
+		f.User.Labels == 1 && f.User.LDHName &&
+		!a.Alternate && !h.PaddedPort && f.Tail.Query < 0 && f.Tail.Fragment < 0 && f.Tail.Backslash < 0
 	d.track = ragel.TrackRaw
 	if v.View != ragel.RawView {
 		d.track = ragel.TrackDecoded
