@@ -25,8 +25,8 @@ func TestHTTPFlowScratchReleasesNamesAndJSON(t *testing.T) {
 		if consumer.observePtr != nil || consumer.observe != nil {
 			t.Error("request names retained by field callback", screen)
 		}
-		for _, p := range sc.batch.rawSlices[:cap(sc.batch.rawSlices)] {
-			if p != nil {
+		for _, p := range sc.batch.slots[:cap(sc.batch.slots)] {
+			if p.name != "" || p.value != "" {
 				t.Error("request body retained", screen)
 			}
 		}
@@ -76,7 +76,8 @@ func TestHTTPFlowWarmFieldCopies(t *testing.T) {
 	b := &sc.batch
 	b.views, b.regions = &views, &budget
 	run := func() {
-		b.slots, b.rawSlices = b.slots[:0], b.rawSlices[:0]
+		clear(b.slots)
+		b.slots = b.slots[:0]
 		views.fields, views.references = views.fields[:0], views.references[:0]
 		budget = httpRegionBudget{screen: true, maxFields: 64, maxBytes: 8192, decodeBytes: 8192}
 		var fd FlowDissection

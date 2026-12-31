@@ -331,7 +331,6 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	b := &w.frame.batch
 	b.init()
 	b.slots = b.slots[:0]
-	b.rawSlices = b.rawSlices[:0]
 	b.stats = HTTPScanStats{InputBytes: len(rawReq)}
 	b.regions, b.views = &w.budget, &w.views
 	if w.collectGlobal || w.values.active && !w.values.filtering {
@@ -395,7 +394,12 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.wireTrace != nil {
 		source = &w.wireTrace.body
 	}
-	w.session.deliverExtent(&b.stats, used, len(rawReq), source)
+	// No message was provided to the standalone selector. Still close
+	// the flow, but there is no header whose framing could have failed.
+	// A full detector must retain its missing-message diagnostic.
+	if len(rawReq) != 0 || global {
+		w.session.deliverExtent(&b.stats, used, len(rawReq), source)
+	}
 	proto := &w.emitSt.proto
 	c := &w.session.session.cursor
 	extent, controls := c.Extent(), c.ControlBits()
@@ -692,7 +696,6 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
-	b.rawSlices = append(b.rawSlices, raw)
 	meta := res.parameterMeta(container, isIdent)
 	if w.budget.business != nil {
 		w.budget.business.bindAlias(&meta.keyFacts, loc, name)
@@ -867,11 +870,8 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 	b := &w.frame.batch
 	clear(w.views.cookieMask[:b.cookieProjections])
 	b.cookieProjections = 0
-	clear(b.rawSlices)
-	clear(b.sliceStack[:])
 	clear(b.slots)
 	b.slots = b.slots[:0]
-	b.rawSlices = b.rawSlices[:0]
 	if w.views.short != nil {
 		w.short.refs = nil
 		clear(w.short.first[:])

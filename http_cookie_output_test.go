@@ -308,7 +308,8 @@ func TestCookieNameOutputNeverVisitsOriginal(t *testing.T) {
 		b.views = &w.views
 		b.init()
 		raw := []byte("p.Upper=tea; tint=blue; constructor=1; p.Upper=ink")
-		collectTestMembers(b, raw, nil, true)
+		var operands [][]byte
+		collectTestMembers(b, raw, nil, true, &operands)
 		var pending, visited, pairs, settled, settledBytes int
 		var roles []string
 		for i := range w.views.fields {
@@ -334,7 +335,7 @@ func TestCookieNameOutputNeverVisitsOriginal(t *testing.T) {
 				}
 				continue
 			}
-			rawPart := string(b.rawSlices[i])
+			rawPart := string(operands[i])
 			roles = append(roles, rawPart)
 			in := rawPart
 			if key {

@@ -38,8 +38,6 @@ type httpParamBatch struct {
 	jsonLDKnown, jsonLD bool
 	wireIntegrity       httpWireIntegrityState
 	slots               []httpParamRef
-	rawSlices           [][]byte
-	sliceStack          [32][]byte
 	arena               [2048]byte
 	arenaUsed           int
 	spill               []byte
@@ -56,10 +54,6 @@ func (b *httpParamBatch) init() {
 	b.jsonLDKnown, b.jsonLD = false, false
 	b.budget = [5]overflowBudget{}
 	b.current = httpFieldMeta{}
-	if b.rawSlices == nil {
-		b.rawSlices = b.sliceStack[:0]
-	}
-	b.rawSlices = b.rawSlices[:0]
 	b.arenaUsed = 0
 	b.spill = b.spill[:0]
 	b.wireIntegrity.reset()
@@ -195,7 +189,6 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 	if keys := b.keyPlan; keys != nil {
 		keys.register(len(valStr) > 0 && len(valStr) == len(embedRaw) && unsafe.StringData(valStr) == unsafe.SliceData(embedRaw))
 	}
-	b.rawSlices = append(b.rawSlices, embedRaw)
 	if b.views != nil {
 		fields := b.views.fields
 		idx := len(fields)

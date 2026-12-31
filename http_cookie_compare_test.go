@@ -111,7 +111,7 @@ func TestCookieLinkedBookLabels(t *testing.T) {
 			t.Fatal("batch boundaries changed")
 		}
 		for i, v := range pb.views.fields {
-			if !v.cookieFragment || v.terminalCommand != records[i].equal || string(pb.rawSlices[i]) != records[i].text {
+			if !v.cookieFragment || v.terminalCommand != records[i].equal || string(rows.operands[i]) != records[i].text {
 				t.Fatalf("operand %d: caller lost evidence", i)
 			}
 		}

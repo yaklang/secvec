@@ -28,8 +28,9 @@ type testCookieDelivery struct {
 	meta  httpFieldMeta
 }
 type testCookieRows struct {
-	batch *httpParamBatch
-	names []testCookieDelivery
+	batch    *httpParamBatch
+	names    []testCookieDelivery
+	operands [][]byte
 }
 
 func (r *testCookieRows) add(x testCookieDelivery) {
@@ -40,7 +41,7 @@ func (r *testCookieRows) add(x testCookieDelivery) {
 		return
 	}
 	b.slots = append(b.slots, httpParamRef{loc: LocCookie, name: x.name, value: x.value})
-	b.rawSlices = append(b.rawSlices, x.raw)
+	r.operands = append(r.operands, x.raw)
 	x.meta.rawWidth, x.meta.valueWidth = len(x.raw), len(x.value)
 	b.views.fields = append(b.views.fields, x.meta)
 }
@@ -86,7 +87,7 @@ func (r *testCookieRows) collect(src []byte, index *ragel.ListNames, cur *ragel.
 	b.stats.CookieNamesIncomplete = b.stats.CookieNamesIncomplete || aggregate.unknownNames != 0
 	return n, warning
 }
-func collectTestMembers(b *httpParamBatch, src []byte, index *ragel.ListNames, includeNames bool) (int, bool) {
+func collectTestMembers(b *httpParamBatch, src []byte, index *ragel.ListNames, includeNames bool, audit ...*[][]byte) (int, bool) {
 	if index == nil {
 		index = new(ragel.ListNames)
 	}
@@ -95,6 +96,9 @@ func collectTestMembers(b *httpParamBatch, src []byte, index *ragel.ListNames, i
 	n, warn := rows.collect(src, index, &c)
 	if includeNames {
 		rows.appendNames()
+	}
+	if len(audit) > 0 {
+		*audit[0] = rows.operands
 	}
 	return n, warn
 }

@@ -177,9 +177,9 @@ func TestHTTPRegionsWideAndBudgeted(t *testing.T) {
 	}
 	got = selectRegions(t, nil, HTTPRegionConfig{}, &w)
 	if got.Stats != (HTTPScanStats{}) || len(got.Fields) != 0 || got.Deselected != 0 || got.LocationMax != ([5]float32{}) {
-		t.Fatal("state leaked to empty input")
+		t.Fatalf("state leaked to empty input: stats=%+v fields=%d deselected=%d max=%v", got.Stats, len(got.Fields), got.Deselected, got.LocationMax)
 	}
-	if len(w.frame.batch.slots) > 0 || len(w.views.groups) > 0 || w.emitReq != nil || len(w.frame.batch.rawSlices) != 0 || w.views.index.refs != nil {
+	if len(w.frame.batch.slots) > 0 || len(w.views.groups) > 0 || w.emitReq != nil || retainsSpelling(&w.frame.batch) || w.views.index.refs != nil {
 		t.Fatal("borrowed state retained")
 	}
 }

@@ -67,10 +67,11 @@ func TestHTTPSubscribedValueOwnership(t *testing.T) {
 	b.addBytes(LocBody, "distinct", "aaaaaaaa", other)
 	b.addWholeValue(LocBody, "whole", string(other), other)
 	b.addWholeValue(LocPath, "path", "/path", []byte("/path"))
-	moveLastTo(b.rawSlices, 0)
+	inputs := [][]byte{other, other, []byte("/path")}
+	moveLastTo(inputs, 0)
 	moveLastTo(b.slots, 0)
 	k.insert(0)
-	projectSubscribedRows(t, &b)
+	projectSubscribedRows(t, &b, inputs)
 	if k.shared != 2 || k.columns.rows[1] != nil {
 		t.Fatal("same-size field treated as identical")
 	}
@@ -100,12 +101,14 @@ func TestHTTPSubscribedKeysBeforeOverflowAndPrefix(t *testing.T) {
 	b.init()
 	content := []byte(strings.Repeat("A mixed field\r\n", 90))
 	b.addWholeValue(LocBody, "preview", string(content[:93]), content)
+	inputs := [][]byte{content}
 	k.sources[0] = keyOnPrefix
 	for i := 0; i < 8; i++ {
 		v := fmt.Sprintf("id-sample-%d", i)
-		b.addWholeValue(LocBody, "values", v, []byte(v))
+		inputs = append(inputs, []byte(v))
+		b.addWholeValue(LocBody, "values", v, inputs[len(inputs)-1])
 	}
-	vec := projectSubscribedRows(t, &b)
+	vec := projectSubscribedRows(t, &b, inputs)
 	// Retain three ranked operands after their lexical rows have committed.
 	const httpOverflowKeep = 3
 	var top ragel.RegionTopK
@@ -178,7 +181,7 @@ func TestHTTPSubscribedUnspacedAndLiteralSpelling(t *testing.T) {
 // Each test row is an independent published input. The same action sink
 // commits its full vector and bounded ordered-prefix subscription. No
 // column can acquire bytes at ranking time.
-func projectSubscribedRows(t *testing.T, b *httpParamBatch) []PVec2x {
+func projectSubscribedRows(t *testing.T, b *httpParamBatch, inputs [][]byte) []PVec2x {
 	t.Helper()
 	k := b.keyPlan
 	k.distinct.reset(len(b.slots))
@@ -191,7 +194,7 @@ func projectSubscribedRows(t *testing.T, b *httpParamBatch) []PVec2x {
 	c := &payloadColumn{ordered: true, profile: SensitivityBalanced, actions: p.actions}
 	for i, slot := range b.slots {
 		key := k.sources[i]
-		data := b.rawSlices[i]
+		data := inputs[i]
 		width := len(slot.value)
 		if key == keyIndependent {
 			k.distinct.acquire(i, slot.value)

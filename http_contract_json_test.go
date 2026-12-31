@@ -48,7 +48,7 @@ func conflictingRootValues(raw []byte) bool {
 
 // Only tests needing to inspect the original slice extract the committed
 // offsets here. Production consumers must use the structured field facts.
-func collectDocumentEvents(raw []byte, batch *httpParamBatch, format plans.JSONFormat, limit int) (int, int) {
+func collectDocumentEvents(raw []byte, batch *httpParamBatch, format plans.JSONFormat, limit int, audit ...*[][]byte) (int, int) {
 	p := plans.JSONRecords(format, batch.regions.jsonBoundariesOnly, false)
 	cur := p.Read(raw, 0)
 	var e ragel.JSONEvent
@@ -80,6 +80,9 @@ func collectDocumentEvents(raw []byte, batch *httpParamBatch, format plans.JSONF
 		}
 		batch.current = httpFieldMeta{broken: e.Kind == ragel.JSONFragment}
 		batch.addBytes(LocBody, name, string(raw[from:to]), raw[from:to])
+		if len(audit) > 0 {
+			*audit[0] = append(*audit[0], raw[from:to])
+		}
 	}
 	summary := cur.Summary()
 	if !summary.Complete {

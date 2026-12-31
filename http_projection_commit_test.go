@@ -35,13 +35,13 @@ func TestCommittedHeaderSkipsInput(t *testing.T) {
 		if r.Identity.Parent != w.emitSt.pendingHeaderPar || plans.RequestHeaderPlan().Name(r.Identity.Property.ID) != "user-agent" {
 			t.Fatal("incorrect ticket owner")
 		}
-		saved := w.frame.batch.rawSlices
-		w.frame.batch.rawSlices = nil
+		saved := append([]httpParamRef(nil), w.frame.batch.slots...)
+		clear(w.frame.batch.slots)
 		if _, ok := r.Vector(); !ok {
 			t.Fatal("missing header projection")
 		}
 		commit(r)
-		w.frame.batch.rawSlices = saved
+		copy(w.frame.batch.slots, saved)
 	}
 	after, at, err := d.DetectTraceInto(raw, cfg, nil, w, nil)
 	if n != 1 || err != nil || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(bt, at) || w.global != global {

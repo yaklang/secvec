@@ -42,14 +42,15 @@ func FuzzHTTPRecordReserve(f *testing.F) {
 		pb.init()
 		collectBudgetedBody(t, &pb, ct, body)
 		var sum int
-		for _, field := range pb.rawSlices {
+		for _, slot := range pb.slots {
+			field := slot.value
 			if len(field) > n {
 				t.Fatal("aggregate budget expanded an individual field")
 			}
 			sum += len(field)
 		}
 		if sum != r.used || sum > r.maxBytes || r.maxBytes > upper || len(body) > upper && r.maxBytes != n ||
-			r.decodeBytes != n || len(pb.slots) > r.maxFields || len(pb.rawSlices) != len(pb.slots) ||
+			r.decodeBytes != n || len(pb.slots) > r.maxFields || len(pb.views.fields) != len(pb.slots) ||
 			pb.stats.Incomplete != (pb.stats.Issues != 0) || pb.stats.OmittedFields > 0 && !pb.stats.Incomplete {
 			t.Fatal("record admission accounting", r.used, sum, len(pb.slots), pb.stats)
 		}

@@ -36,7 +36,7 @@ func FuzzHTTPMIMEFraming(f *testing.F) {
 		}
 		collectPartFacts(body, ct, &pb, 16)
 		if budget.used > budget.maxBytes || budget.maxBytes > 512 || budget.decodeBytes != 128 || len(pb.slots) > budget.maxFields ||
-			len(pb.slots) != len(pb.rawSlices) || len(pb.views.fields) != len(pb.slots) ||
+			!committedPartWidths(&pb) || len(pb.views.fields) != len(pb.slots) ||
 			pb.stats.Incomplete != (pb.stats.Issues != 0) || pb.stats.MediaBytes > budget.decodeBytes {
 			t.Fatal("multipart accounting", pb.stats)
 		}

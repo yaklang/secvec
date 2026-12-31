@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
@@ -102,7 +103,8 @@ func argumentContractRequest(t testing.TB, wire []byte, screen bool) (*httpFlowS
 		sc.batch.regions = &httpRegionBudget{screen: true, maxFields: 1024, maxBytes: 1 << 20, decodeBytes: 1 << 20}
 	}
 	var fd FlowDissection
-	dissectHTTP(wire, nil, FlowMeta{}, string(wire), &fd, &sc, nil, true)
+	// This lifetime is bounded by the test fixture, so verify borrowed spellings, including their addresses.
+	dissectHTTP(wire, nil, FlowMeta{}, unsafe.String(unsafe.SliceData(wire), len(wire)), &fd, &sc, nil, true)
 	if !sc.session.Coverage().Done {
 		t.Fatal("uncommitted HTTP request")
 	}

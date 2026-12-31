@@ -34,6 +34,7 @@ func TestCookieFragmentProjection(t *testing.T) {
 			batch.init()
 			var names ragel.ListNames
 			var count int
+			var operands [][]byte
 			if wire {
 				var h plans.Head
 				var start plans.StartLine
@@ -49,13 +50,14 @@ func TestCookieFragmentProjection(t *testing.T) {
 				raw = block[line.Delimiter+1:]
 				rows := testCookieRows{batch: &batch}
 				count, _ = rows.collect(raw, &names, &cursor)
+				operands = rows.operands
 				_, rest := h.CloseCookie(block, &line, &cursor)
 				if string(rest) != "Next: blue\r\n\r\n" {
 					t.Fatal("following header consumed")
 				}
 				raw = raw[:len(text)]
 			} else {
-				count, _ = collectTestMembers(&batch, raw, nil, false)
+				count, _ = collectTestMembers(&batch, raw, nil, false, &operands)
 			}
 			cursor := cookieplan.ScreenFields().Read(raw)
 			var ev ragel.ListEvent
@@ -69,7 +71,7 @@ func TestCookieFragmentProjection(t *testing.T) {
 					fragments++
 					span := raw[ev.Start:ev.End]
 					want = !ev.First && ev.Equal < 0 && fragmentReference(span)
-					got := batch.rawSlices[i]
+					got := operands[i]
 					if len(got) != len(span) || &got[0] != &span[0] || batch.slots[i].name != "_raw" {
 						t.Fatalf("case %d: fragment %d span changed", k, i)
 					}

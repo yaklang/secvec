@@ -32,7 +32,7 @@ func TestRankedDeliveryWithoutFieldSource(t *testing.T) {
 				opt.SkipSubMachines = 1 << e.subs.regionGrams
 			}
 			testRankedFacts(t, p, &w, input, opt, delay, func(i int) ParamLocation { return []ParamLocation{LocCookie, LocBody, LocQuery}[i%3] }, nil)
-			if w.keptValues != len(input) || w.zeroSignalSkipped != 0 || w.emitReq != nil || len(w.frame.batch.rawSlices) > 0 || w.context.evidence.Kind != 0 ||
+			if w.keptValues != len(input) || w.zeroSignalSkipped != 0 || w.emitReq != nil || retainsSpelling(&w.frame.batch) || w.context.evidence.Kind != 0 ||
 				w.activeCookieValues != 6 || len(w.prefixes) != len(input) || len(w.windows) != len(input) || len(w.values.slots) != len(input) {
 				t.Fatalf("unexpected placement: kept=%d delay=%v", w.keptValues, delay)
 			}

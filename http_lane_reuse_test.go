@@ -14,62 +14,62 @@ import (
 
 // The public ranker operates on vectors. These test-owned operands are
 // acquired independently. No raw source is passed to the run reducer.
-func rankTestKey(w *HTTPRegionWorkspace, i int) rankInputKey {
+func rankTestKey(w *HTTPRegionWorkspace, inputs [][]byte, i int) rankInputKey {
 	b := &w.frame.batch
 	f := &b.slots[i]
 	m := w.views.fields[i]
-	m.rawWidth, m.valueWidth = len(b.rawSlices[i]), len(f.value)
-	v := EmbedPayload2x(b.rawSlices[i])
+	m.rawWidth, m.valueWidth = len(inputs[i]), len(f.value)
+	v := EmbedPayload2x(inputs[i])
 	return inputForRank(f.loc, &m, &v, 0)
 }
 
-func rankTestAdjacent(w *HTTPRegionWorkspace, start, i, first int) bool {
+func rankTestAdjacent(w *HTTPRegionWorkspace, inputs [][]byte, start, i, first int) bool {
 	if i/rankDeliveryGroup != start/rankDeliveryGroup {
 		return false
 	}
-	run := rankRun{key: rankTestKey(w, start), first: start, count: i - start}
-	ok := run.accepts(rankTestKey(w, i), first, i)
+	run := rankRun{key: rankTestKey(w, inputs, start), first: start, count: i - start}
+	ok := run.accepts(rankTestKey(w, inputs, i), first, i)
 	if ok {
 		w.views.fields[start].copies = uint8(run.count)
 	}
 	return ok
 }
 
-func rankTestExtent(w *HTTPRegionWorkspace, head int) {
+func rankTestExtent(w *HTTPRegionWorkspace, inputs [][]byte, head int) {
 	b := &w.frame.batch
-	key := rankTestKey(w, head)
+	key := rankTestKey(w, inputs, head)
 	stop := rankDeliveryGroup
 	// The inputs are identical aliases except the explicitly changed row.
 	// Each distinct input gets its own independently acquired vector.
-	v := EmbedPayload2x(b.rawSlices[head])
-	for ; stop < len(b.rawSlices); stop++ {
+	v := EmbedPayload2x(inputs[head])
+	for ; stop < len(inputs); stop++ {
 		m := w.views.fields[stop]
-		m.rawWidth = len(b.rawSlices[stop])
+		m.rawWidth = len(inputs[stop])
 		if m.rawWidth != key.width || inputForRank(b.slots[stop].loc, &m, &v, 0) != key {
 			break
 		}
 	}
 	m := &w.views.fields[head]
-	m.extraCopies = uint8(rankExtent(0, stop, stop == len(b.rawSlices)) - rankDeliveryGroup)
+	m.extraCopies = uint8(rankExtent(0, stop, stop == len(inputs)) - rankDeliveryGroup)
 }
 
 func TestSharedLaneIdentity(t *testing.T) {
 	var w HTTPRegionWorkspace
 	b := &w.frame.batch
 	b.slots = make([]httpParamRef, 11)
-	b.rawSlices = make([][]byte, len(b.slots))
+	inputs := make([][]byte, len(b.slots))
 	w.views.fields = make([]httpFieldMeta, len(b.slots))
 	for i := range b.slots {
 		b.slots[i].loc = LocQuery
-		b.rawSlices[i] = []byte("spring gift delivery")
+		inputs[i] = []byte("spring gift delivery")
 	}
 	for i := 1; i < 9; i++ {
-		if rankTestAdjacent(&w, 0, i, 0) != (i < 8) {
+		if rankTestAdjacent(&w, inputs, 0, i, 0) != (i < 8) {
 			t.Fatalf("wrong run boundary at %d", i)
 		}
 	}
 	first := 9
-	if rankTestAdjacent(&w, 8, 9, first) {
+	if rankTestAdjacent(&w, inputs, 8, 9, first) {
 		t.Fatal("crossed a batch")
 	}
 	first = 0
@@ -87,9 +87,9 @@ func TestSharedLaneIdentity(t *testing.T) {
 	} {
 		w.views.fields[9] = httpFieldMeta{}
 		b.slots[9].loc = LocQuery
-		b.rawSlices[9] = []byte("spring gift delivery")
+		inputs[9] = []byte("spring gift delivery")
 		edit()
-		if rankTestAdjacent(&w, 8, 9, first) {
+		if rankTestAdjacent(&w, inputs, 8, 9, first) {
 			t.Fatal("grouped incompatible fields")
 		}
 	}
@@ -103,11 +103,11 @@ func TestHTTPRunAtCommitBoundary(t *testing.T) {
 	w.views.fields = make([]httpFieldMeta, n)
 	b := &w.frame.batch
 	b.slots = make([]httpParamRef, n)
-	b.rawSlices = make([][]byte, n)
+	inputs := make([][]byte, n)
 	raw := []byte("display%20settings")
 	for i := range b.slots {
 		b.slots[i].loc = LocQuery
-		b.rawSlices[i] = raw
+		inputs[i] = raw
 	}
 	for head := 0; head < 7; head++ {
 		for _, test := range []struct {
@@ -120,15 +120,15 @@ func TestHTTPRunAtCommitBoundary(t *testing.T) {
 			{9, 9, true}, {15, 15, true}, {17, 17, true}, {255, 255, true}, {256, 256, true},
 			{265, 256, false}, {289, 256, true},
 		} {
-			b.rawSlices = b.rawSlices[:n]
+			inputs = inputs[:n]
 			if test.final {
-				b.rawSlices = b.rawSlices[:test.stop]
+				inputs = inputs[:test.stop]
 			} else {
-				b.rawSlices[test.stop] = []byte("1")
+				inputs[test.stop] = []byte("1")
 			}
 			m := &w.views.fields[head]
 			m.copies = uint8(7 - head)
-			rankTestExtent(&w, head)
+			rankTestExtent(&w, inputs, head)
 			if int(m.copies) != 7-head || int(m.extraCopies) != test.end-8 {
 				t.Fatalf("head=%d stop=%d: first=%d extra=%d", head, test.stop, m.copies, m.extraCopies)
 			}
@@ -136,14 +136,14 @@ func TestHTTPRunAtCommitBoundary(t *testing.T) {
 				t.Fatalf("head=%d stop=%d final=%v: end=%d want %d", head, test.stop, test.final, end, test.end)
 			}
 			if !test.final {
-				b.rawSlices[test.stop] = raw
+				inputs[test.stop] = raw
 			}
 		}
 	}
-	b.rawSlices = b.rawSlices[:n]
+	inputs = inputs[:n]
 	w.views.fields[19].quotedRecord = true
 	w.views.fields[0].copies = 7
-	rankTestExtent(&w, 0)
+	rankTestExtent(&w, inputs, 0)
 	if w.views.fields[0].copies != 7 || w.views.fields[0].extraCopies != 8 {
 		t.Fatal("run included an incompatible field")
 	}
@@ -154,9 +154,9 @@ func TestCookieLaneIdentity(t *testing.T) {
 	var w HTTPRegionWorkspace
 	b := &w.frame.batch
 	b.slots = []httpParamRef{{loc: LocCookie, name: "one", value: value}, {loc: LocCookie, name: "two", value: value}}
-	b.rawSlices = [][]byte{[]byte(value), []byte(value)}
+	inputs := [][]byte{[]byte(value), []byte(value)}
 	w.views.fields = make([]httpFieldMeta, 2)
-	if !rankTestAdjacent(&w, 0, 1, 0) {
+	if !rankTestAdjacent(&w, inputs, 0, 1, 0) {
 		t.Fatal("equal cookie values were not grouped")
 	}
 	for _, m := range []httpFieldMeta{
@@ -166,14 +166,14 @@ func TestCookieLaneIdentity(t *testing.T) {
 		for i := 0; i <= 1; i++ {
 			clear(w.views.fields)
 			w.views.fields[i] = m
-			if rankTestAdjacent(&w, 0, 1, 0) {
+			if rankTestAdjacent(&w, inputs, 0, 1, 0) {
 				t.Fatalf("shared incompatible cookie %d with %+v", i, m)
 			}
 		}
 	}
 	clear(w.views.fields)
 	b.slots[1].value = "partial"
-	if rankTestAdjacent(&w, 0, 1, 0) {
+	if rankTestAdjacent(&w, inputs, 0, 1, 0) {
 		t.Fatal("partial value was shared")
 	}
 }

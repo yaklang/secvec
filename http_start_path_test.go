@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"reflect"
 	"testing"
+	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
@@ -171,15 +172,15 @@ func TestHTTPStartPathParity(t *testing.T) {
 			if screen && (got.batch.regions.pathField != field || got.batch.regions.pathLeaf != leaf || got.batch.regions.used != used) {
 				t.Fatalf("%q accounting changed", s.text)
 			}
-			if len(names) != len(spans) || len(got.batch.rawSlices) != len(got.batch.slots) {
+			if len(names) != len(spans) || len(fd.Params) != len(got.batch.slots) {
 				t.Fatal("path field alignment")
 			}
 			j := 0
-			for i, slot := range got.batch.slots {
-				if slot.loc != LocPath {
+			for i, slot := range fd.Params {
+				if slot.Location != LocPath {
 					continue
 				}
-				if j >= len(names) || names[j] != slot.name {
+				if j >= len(names) || names[j] != slot.Name {
 					t.Fatalf("%q slot %d identity", s.text, j)
 				}
 				span := spans[j]
@@ -187,8 +188,8 @@ func TestHTTPStartPathParity(t *testing.T) {
 					t.Fatalf("%q span %+v", s.text, span)
 				}
 				want := s.wire[span.Start:span.End]
-				v := got.batch.rawSlices[i]
-				if slot.value != string(want) || !bytes.Equal(v, want) || len(v) > 0 && &v[0] != &want[0] {
+				v := unsafe.Slice(unsafe.StringData(slot.Value), len(slot.Value))
+				if slot.Value != string(want) || !bytes.Equal(v, want) || len(v) > 0 && &v[0] != &want[0] {
 					t.Fatalf("%q slot %d lost source", s.text, i)
 				}
 				j++

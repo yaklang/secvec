@@ -33,6 +33,7 @@ type testLayerFacts struct {
 	allowed, known bool
 }
 type objectCase struct {
+	operands [][]byte
 	HTTPRegionWorkspace
 	words  fieldplan.Trigrams
 	layers [64][5]testLayerFacts
@@ -98,6 +99,7 @@ func (w *objectCase) checkMembers(g *ragel.ListProgram, src []byte, quota bool) 
 	rows := testCookieRows{batch: b}
 	rows.collect(src, &names, &cur)
 	rows.appendNames()
+	w.operands = rows.operands
 	var admitted uint64
 	index := 0
 	if err := w.session.ResetHTTP(plans.FlowCookie, 0, func(r FieldResult) {
@@ -115,7 +117,7 @@ func (w *objectCase) checkMembers(g *ragel.ListProgram, src []byte, quota bool) 
 			panic("missing physical list item")
 		}
 		if m.wireForm == 0 {
-			spelling := cookieplan.ReadSpelling(b.rawSlices[i])
+			spelling := cookieplan.ReadSpelling(rows.operands[i])
 			m.wireForm = uint16(spelling.Forms) | formChecked
 			m.cookieHead = cookieLeadFacts(spelling.Forms >> 16)
 		}
@@ -124,7 +126,7 @@ func (w *objectCase) checkMembers(g *ragel.ListProgram, src []byte, quota bool) 
 		d.choose(LocCookie, m, &v, full)
 		if d.raw.width >= 7 && d.raw.width <= 2048 && maskHas(&d.raw.mask, '%') {
 			m.pendingLayer = uint8(i + 1)
-			record, gap, word := w.referenceViews(i, b.rawSlices[i])
+			record, gap, word := w.referenceViews(i, rows.operands[i])
 			if m.cookieObject&128 != 0 {
 				record = record && m.cookieObject&1 == 0
 				gap = m.cookieObject&2 != 0
@@ -188,7 +190,7 @@ func TestCookieObjectAdmission(t *testing.T) {
 			left.cookieObject, right.cookieObject = 0, 0
 			// Only the projected grammar declares head outputs. Verify them
 			// against the standalone spelling before comparing shared state.
-			raw := b.frame.batch.rawSlices[j]
+			raw := b.operands[j]
 			expected := cookieLeadFacts(cookieplan.Windows().Classify(raw) >> 16)
 			if extension := cookieplan.Forms().Classify(raw); extension>>16 != 0 {
 				expected |= cookieLeadFacts(extension >> 16)

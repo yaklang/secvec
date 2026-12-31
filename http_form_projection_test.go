@@ -19,13 +19,14 @@ func TestCompiledFormViewsAndSource(t *testing.T) {
 		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
 		b.init()
 		raw := []byte(request)
-		n := collectFormModel(raw, loc, b, 64)
+		var operands [][]byte
+		n := collectFormModel(raw, loc, b, 64, &operands)
 		if n != len(want) || len(b.slots) != n || string(raw) != request {
 			t.Fatalf("loc %v fields %d/%d", loc, n, len(b.slots))
 		}
 		for j, v := range want {
-			if string(b.rawSlices[j]) != v {
-				t.Fatalf("loc %v item %d got %q want %q", loc, j, b.rawSlices[j], v)
+			if string(operands[j]) != v {
+				t.Fatalf("loc %v item %d got %q want %q", loc, j, operands[j], v)
 			}
 		}
 		if b.slots[0].value != "id+name" || b.slots[2].name != "na+me" || b.slots[5].name != "_raw" || b.views.fields[3].formPlus || b.views.fields[6].formPlus {
@@ -37,7 +38,7 @@ func TestCompiledFormViewsAndSource(t *testing.T) {
 // The compatibility column intentionally observes the model's space
 // spelling for BOTH locations. FlowQuery independently retains a literal
 // plus at the transport layer. Original values stay attached to the pair.
-func collectFormModel(raw []byte, loc ParamLocation, b *httpParamBatch, limit int) int {
+func collectFormModel(raw []byte, loc ParamLocation, b *httpParamBatch, limit int, audit ...*[][]byte) int {
 	projectionWord := slices.Index(fieldplan.CommonNameWords(), "select")
 	var fields ragel.FormPair
 	c := screenFormFields.Read(raw)
@@ -69,6 +70,9 @@ func collectFormModel(raw []byte, loc ParamLocation, b *httpParamBatch, limit in
 			}
 		}
 		b.addBytes(loc, key, string(raw[start:end]), dst)
+		if len(audit) > 0 {
+			*audit[0] = append(*audit[0], dst)
+		}
 	}
 	return len(b.slots)
 }

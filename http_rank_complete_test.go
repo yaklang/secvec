@@ -3,7 +3,6 @@
 package secvec
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -101,7 +100,7 @@ func testFullRankWithoutSource(t *testing.T, screen, tail bool) {
 					t.Fatal("changed prior evidence or overflow")
 				}
 				ranks := w.top.Finish()
-				if count != len(input) || len(ranks) != count || w.zeroSignalSkipped != 0 || len(w.frame.batch.rawSlices) != 0 {
+				if count != len(input) || len(ranks) != count || w.zeroSignalSkipped != 0 || retainsSpelling(&w.frame.batch) {
 					t.Fatal("incomplete ranking")
 				}
 				for _, sel := range ranks {
@@ -162,7 +161,7 @@ func testRankedFacts(t *testing.T, p *ragel.Program, w *HTTPRegionWorkspace, inp
 		d.window = sc.Stats.SyntaxWindow
 		clear(buf)
 		w.views.fields = append(w.views.fields, httpFieldMeta{rawWidth: len(text), component: httpValueOnly})
-		w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: location(i), name: "palette", value: strings.Repeat(".", len(text))})
+		w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: location(i)})
 		if !delay {
 			submit(i)
 		}

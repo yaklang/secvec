@@ -81,13 +81,14 @@ func TestJSONContainerWireProjection(t *testing.T) {
 				v := new(httpParamViews)
 				pb := httpParamBatch{views: v, regions: &httpRegionBudget{screen: true, jsonRoot: true, jsonBoundariesOnly: boundaries, decodeBytes: 8192}}
 				pb.init()
-				collectDocumentEvents(b, &pb, tc.format, math.MaxInt)
+				var sources [][]byte
+				collectDocumentEvents(b, &pb, tc.format, math.MaxInt, &sources)
 				var got []string
 				for i, slot := range pb.slots {
 					if m := v.fields[i]; m.broken != (tc.broken || slot.name == "_json_fragment") {
 						t.Fatalf("%q field=%s broken=%t", b, slot.name, m.broken)
 					}
-					if slot.value != string(pb.rawSlices[i]) {
+					if slot.value != string(sources[i]) {
 						t.Fatalf("raw identity %q", b)
 					}
 					got = append(got, fmt.Sprintf("%s=%s", slot.name, slot.value))
@@ -117,7 +118,8 @@ func TestJSONContainerFieldRecovery(t *testing.T) {
 			b := []byte(tc.body)
 			pb := httpParamBatch{views: new(httpParamViews), regions: &httpRegionBudget{screen: true, jsonRoot: true, jsonBoundariesOnly: boundaries, decodeBytes: 8192}}
 			pb.init()
-			collectDocumentEvents(b, &pb, plans.JSONSingle, math.MaxInt)
+			var sources [][]byte
+			collectDocumentEvents(b, &pb, plans.JSONSingle, math.MaxInt, &sources)
 			if (pb.stats.Issues&HTTPJSONFraming != 0) != tc.invalid || len(pb.slots) < 2 {
 				t.Fatalf("body %q stats=%+v", tc.body, pb.stats)
 			}
@@ -127,7 +129,7 @@ func TestJSONContainerFieldRecovery(t *testing.T) {
 			n := len(pb.slots) - 1
 			last := pb.slots[n]
 			if last.name != "next" || last.value != "kept" || pb.views.fields[n].quotedRecord || pb.views.fields[n].broken ||
-				len(pb.rawSlices[n]) != 4 || &pb.rawSlices[n][0] != &b[len(b)-6] {
+				len(sources[n]) != 4 || &sources[n][0] != &b[len(b)-6] {
 				t.Fatalf("raw sibling lost for %q", tc.body)
 			}
 		}

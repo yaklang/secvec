@@ -24,8 +24,8 @@ func TestCookieFieldSeparation(t *testing.T) {
 	if anomaly || b.stats.CookieDuplicates != 1 || b.stats.CookieAnomalies != 1 || b.stats.CookieFragments != 2 {
 		t.Fatalf("bad counts %+v", b.stats)
 	}
-	if string(b.rawSlices[0]) != "a+b%3Bc==" || b.slots[0].value != "a+b%3Bc==" ||
-		string(b.rawSlices[len(b.rawSlices)-1]) != "constructor=1" || b.views.fields[len(b.views.fields)-1].component != httpPair {
+	if string(rows.operands[0]) != "a+b%3Bc==" || b.slots[0].value != "a+b%3Bc==" ||
+		string(rows.operands[len(rows.operands)-1]) != "constructor=1" || b.views.fields[len(b.views.fields)-1].component != httpPair {
 		t.Fatal("changed cookie spelling or key role")
 	}
 	if len(rows.names) != 1 || rows.names[0].name != "p.Upper" {
@@ -65,7 +65,8 @@ func TestCookieValueStamp(t *testing.T) {
 		s := "K=" + body + "; K2=safe=+==; abc.AAA=valid"
 		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
 		b.init()
-		collectTestMembers(b, []byte(s), nil, true)
+		var operands [][]byte
+		collectTestMembers(b, []byte(s), nil, true, &operands)
 		for i, m := range b.views.fields {
 			if m.cookieProjection == 0 {
 				continue
@@ -73,9 +74,9 @@ func TestCookieValueStamp(t *testing.T) {
 			if m.identifier || m.component != httpValueOnly {
 				t.Fatal("unrelated projection")
 			}
-			classes, mask := cookieplan.Forms().ClassifyWithMask(b.rawSlices[i])
-			classes |= cookieplan.Windows().Classify(b.rawSlices[i])
-			if bits, _ := fieldplan.PrototypeOnly().Matches(b.rawSlices[i]); bits&1 != 0 {
+			classes, mask := cookieplan.Forms().ClassifyWithMask(operands[i])
+			classes |= cookieplan.Windows().Classify(operands[i])
+			if bits, _ := fieldplan.PrototypeOnly().Matches(operands[i]); bits&1 != 0 {
 				classes |= uint64(cookieplan.FormContainsKey)
 			}
 			if p := b.views.cookieMask[m.cookieProjection-1]; p[0] != mask[0] || p[1] != mask[1] {

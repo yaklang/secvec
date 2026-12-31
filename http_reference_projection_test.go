@@ -41,13 +41,13 @@ func TestReferenceColumnDischargesWithoutRawVisit(t *testing.T) {
 			t.Errorf("wrong physical reference [%d,%d) width=%d status=%v", f.RawStart, f.RawEnd, f.Raw.Bytes, f.Status)
 			return
 		}
-		if len(w.frame.batch.slots) != i+1 || len(w.views.fields) <= i || len(w.frame.batch.rawSlices) <= i {
+		if len(w.frame.batch.slots) != i+1 || len(w.views.fields) <= i || len(w.frame.batch.slots[i].value) != f.Raw.Bytes {
 			t.Errorf("no committed reference at slot %d", i)
 			return
 		}
-		old := w.frame.batch.rawSlices[i]
-		w.frame.batch.rawSlices[i] = nil
-		defer func() { w.frame.batch.rawSlices[i] = old }()
+		old := w.frame.batch.slots[i]
+		w.frame.batch.slots[i] = httpParamRef{}
+		defer func() { w.frame.batch.slots[i] = old }()
 		col := w.views.headerReference(&w.views.fields[i])
 		if col == nil || col.role != plans.HeaderReferer || col.start != f.RawStart || col.end != f.RawEnd {
 			t.Errorf("missing or misplaced reference at slot %d", i)

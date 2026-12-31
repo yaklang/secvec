@@ -14,9 +14,10 @@ func TestCookieRoleEvidenceDetached(t *testing.T) {
 		b := &httpParamBatch{regions: &httpRegionBudget{screen: screen}, views: &httpParamViews{}}
 		b.init()
 		src := []byte("BareFragment  ; =nonehere; namewhole=example; prototype=position; separate_key=ordinary; another_key=abc\xffdef; pad_key=left right   ; a1=" + strings.Repeat("w", 2048) + "; a2=" + strings.Repeat("x", 2049) + "; a3=" + strings.Repeat("y", 4096) + "; a4=" + strings.Repeat("z", 4097))
-		collectTestMembers(b, src, nil, true)
+		var operands [][]byte
+		collectTestMembers(b, src, nil, true, &operands)
 		var checked, over int
-		for i, v := range b.rawSlices {
+		for i, v := range operands {
 			f := &b.views.fields[i]
 			flags, _ := cookieplan.ScreenFields().ProjectSpelling(v)
 			if len(v) > cookieplan.RoleFormLimit {
@@ -39,7 +40,7 @@ func TestCookieRoleEvidenceDetached(t *testing.T) {
 		}
 		clear(src)
 
-		for i, v := range b.rawSlices {
+		for i, v := range operands {
 			f := &b.views.fields[i]
 			if len(v) < 6 || len(v) > cookieplan.RoleFormLimit || f.truncated {
 				continue

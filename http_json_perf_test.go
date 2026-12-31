@@ -91,7 +91,8 @@ func BenchmarkJSONRequest(b *testing.B) {
 					}
 					budget = mode
 					views.fields = views.fields[:0]
-					pb.slots, pb.rawSlices = pb.slots[:0], pb.rawSlices[:0]
+					clear(pb.slots)
+					pb.slots = pb.slots[:0]
 					pb.init()
 					collectDocumentEvents(raw, &pb, plans.JSONSingle, math.MaxInt)
 				}
