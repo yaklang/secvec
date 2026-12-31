@@ -120,11 +120,17 @@ func (w *HTTPRegionWorkspace) traceCommitted(i int, r *FieldResult, score, risk 
 	}
 	if t := w.wireTrace; t != nil {
 		var span HTTPFieldSpan
-		if !r.Identity.Discontinuous && f.RawStart >= 0 && f.RawEnd <= len(t.raw) && f.RawEnd > f.RawStart {
+		if r.Identity.Origin == ragel.PhysicalOrigin && !r.Identity.Discontinuous && f.RawStart >= 0 && f.RawEnd <= len(t.raw) && f.RawEnd > f.RawStart {
 			span = HTTPFieldSpan{Start: f.RawStart, End: f.RawEnd}
 		}
 		if source := t.body.HTTPSourceMap; source != nil {
-			source.Fields = append(source.Fields, HTTPFieldOffsets{Wire: span})
+			offsets := HTTPFieldOffsets{Wire: span}
+			if r.Identity.Origin != ragel.PhysicalOrigin {
+				offsets.Entity = HTTPFieldSpan{Start: f.RawStart, End: f.RawEnd}
+			} else if x := w.session.session.cursor.Extent(); x.Open && f.RawStart >= x.Start && !x.Segmented && f.RawEnd > f.RawStart {
+				offsets.Entity = HTTPFieldSpan{Start: f.RawStart - x.Start, End: f.RawEnd - x.Start}
+			}
+			source.Fields = append(source.Fields, offsets)
 		} else {
 			t.spans = append(t.spans, span)
 		}

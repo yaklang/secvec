@@ -98,6 +98,7 @@ func (r *FieldResult) vectorPtr() (*PVec2x, bool) {
 // account for field and event capacity separately (Machine.GrammarStats
 // owns the dropped event count). A raw byte and an alias are charged once.
 type FieldCoverage struct {
+	Extent                                                 ragel.ExtentFacts
 	Fields, Views, Projected, Shared, Partial, Unavailable int
 	WireBytes                                              int
 	Done                                                   bool
@@ -151,7 +152,7 @@ func (s *FieldSession) Coverage() FieldCoverage {
 	x := &s.session
 	c := x.coverage()
 	f := x.cursor.Stats()
-	return FieldCoverage{Fields: c.fields, Views: c.views, Projected: c.projected, Shared: c.shared,
+	return FieldCoverage{Extent: x.cursor.Extent(), Fields: c.fields, Views: c.views, Projected: c.projected, Shared: c.shared,
 		Partial: c.partial, Unavailable: c.unavailable, Status: c.status, Done: x.cursor.Done(), WireBytes: f.WireBytes,
 		Flow: f, Machine: x.cursor.Work().GrammarStats}
 }

@@ -13,6 +13,7 @@ const (
 	nameType
 	nameLength
 	nameTransfer
+	nameEncoding
 )
 
 // Header value selectors share a dictionary with vecplan. Keep control
@@ -23,6 +24,9 @@ const (
 	valueJSON
 	valueMultipart
 	valueNoBody
+	valueGzip
+	valueDeflate
+	valueIdentity
 )
 
 // These flags belong to one message and are cleared by cursor.Reset.
@@ -37,6 +41,17 @@ const (
 	NoBody
 	AmbiguousMedia
 	AmbiguousLength
+	HasEncoding
+	EncodingGzip
+	EncodingDeflate
+	EncodingIdentity
+	EncodingConflict
+	RepeatedLength
+	MalformedName
+	AmbiguousTarget
+	InvalidSegment
+	InvalidTrailer
+	FramingTrailer
 )
 
 func fields() ragel.Schema {
@@ -51,8 +66,12 @@ func fields() ragel.Schema {
 	add(nameCookie, ragel.WordExact, "cookie")
 	add(nameSetCookie, ragel.WordExact, "set-cookie")
 	add(nameLength, ragel.WordExact, "content-length")
+	add(nameEncoding, ragel.WordExact, "content-encoding")
 	add(nameTransfer, ragel.WordExact, "transfer-encoding")
 	add(nameType, ragel.WordExact, "content-type")
+	add(valueGzip, ragel.WordExact, "gzip", "x-gzip", "identity, gzip", "gzip, identity")
+	add(valueDeflate, ragel.WordExact, "deflate", "x-deflate", "identity, deflate", "deflate, identity")
+	add(valueIdentity, ragel.WordExact, "identity")
 	add(valueChunked, ragel.WordExact, "chunked")
 	add(valueForm, ragel.WordExact, "application/x-www-form-urlencoded")
 	add(valueJSON, ragel.WordExact, "application/json", "text/json", "application/x-ndjson")
@@ -68,7 +87,7 @@ func fields() ragel.Schema {
 var headerValuePlan = func() *ragel.GrammarPlan {
 	var selectors []ragel.Word
 	for _, w := range fields().Words {
-		if w.Class&(valueChunked|valueForm|valueJSON|valueMultipart) != 0 {
+		if w.Class&(valueChunked|valueForm|valueJSON|valueMultipart|valueGzip|valueDeflate|valueIdentity) != 0 {
 			selectors = append(selectors, w)
 		}
 	}

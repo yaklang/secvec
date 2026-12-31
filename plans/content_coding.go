@@ -65,3 +65,20 @@ func BodyCoding(raw, encoding []byte, screen bool) CodingFacts {
 	}
 	return f
 }
+
+// Segment syntax and content coding share one coordinate authority.
+// The decoder consumes only the declared extent. Flags are assigned by
+// the corresponding physical control line, never by a payload token.
+var messageExtent = func() *ragel.ExtentPlan {
+	p, err := ragel.CompileExtent(ragel.ExtentSpec{MaxInput: 16 << 20, MaxOutput: 16 << 20, MaxSegments: 256, Segmented: Chunked, Rules: []ragel.ExtentRule{
+		{Mask: EncodingConflict, Value: EncodingConflict, Codec: ragel.ExtentConflict},
+		{Mask: EncodingGzip, Value: EncodingGzip, Codec: ragel.ExtentGzip},
+		{Mask: EncodingDeflate, Value: EncodingDeflate, Codec: ragel.ExtentDeflate},
+		{Mask: EncodingIdentity, Value: EncodingIdentity, Codec: ragel.ExtentIdentity},
+		{Mask: HasEncoding, Value: HasEncoding, Codec: ragel.ExtentUnknown},
+	}})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()

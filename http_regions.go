@@ -356,6 +356,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if err := w.bindRequest(); err != nil {
 		return HTTPRegionReport{}, err
 	}
+	if err := w.session.session.cursor.ConfigureExtent(ragel.ExtentOptions{MaxOutput: w.budget.decodeBytes, Decoded: w.budget.contentDecoded || !w.context.screen && w.context.active}); err != nil {
+		return HTTPRegionReport{}, err
+	}
 	w.session.session.consumer.attachments = &w.views
 	w.session.session.consumer.layoutScreen = w.context.screen
 	if w.rankFacts != nil {
@@ -373,6 +376,11 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		return HTTPRegionReport{}, err
 	}
 	cov := w.session.Coverage()
+	var source *httpBodySource
+	if w.wireTrace != nil {
+		source = &w.wireTrace.body
+	}
+	w.session.deliverExtent(&b.stats, used, len(rawReq), source)
 	proto := &w.emitSt.proto
 	method := w.emitSt.method
 	rawTarget := w.emitSt.rawTarget
@@ -466,6 +474,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 
 func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	rawReq := w.emitReq
+	if res.Identity.Origin != ragel.PhysicalOrigin {
+		rawReq = w.session.session.cursor.ExtentMaterial()
+	}
 	lf := &res.Facts
 	start, end := lf.RawStart, lf.RawEnd
 	b := &w.frame.batch
@@ -559,7 +570,18 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	case plans.FlowPartHeader, plans.FlowPartData:
 		loc, name, container = LocBody, st.pendingPart, httpMultipart
 	case plans.FlowBody, plans.FlowOpaque:
-		loc, name = LocBody, "_body"
+		switch res.Role {
+		case plans.TrailerName:
+			st.pendingHeader, st.pendingHeaderPar = text, id.Parent
+			return
+		case plans.TrailerValue:
+			loc = LocHeader
+			if id.Parent == st.pendingHeaderPar {
+				name = st.pendingHeader
+			}
+		default:
+			loc, name = LocBody, "_body"
+		}
 	default:
 		return
 	}
@@ -597,7 +619,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	}
 	if loc == LocBody && !st.bodyStarted {
 		st.bodyStarted = true
-		if !id.Discontinuous && !w.budget.contentDecoded {
+		if !id.Discontinuous && id.Origin == ragel.PhysicalOrigin && !w.budget.contentDecoded {
 			w.budget.reserveBody(len(rawReq)-start, container == httpJSON || container == httpForm)
 		}
 	}

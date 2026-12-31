@@ -545,6 +545,9 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	call := &sc.call
 	rawReq, reqStr, fd, proto, pBatch, exchange := call.rawReq, call.reqStr, &call.result, &call.proto, &sc.batch, &call.exchange
 	sketch := &exchange.sketch
+	if res.Identity.Origin != ragel.PhysicalOrigin {
+		rawReq, reqStr = sc.session.session.cursor.ExtentMaterial(), ""
+	}
 
 	f := &res.Facts
 	if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawReq)) {
@@ -659,7 +662,18 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	case plans.FlowPartHeader, plans.FlowPartData:
 		loc, name, container = LocBody, call.pendingPart, httpMultipart
 	case plans.FlowBody, plans.FlowOpaque:
-		loc, name = LocBody, "_body"
+		switch res.Role {
+		case plans.TrailerName:
+			call.pendingHeader, call.pendingHeaderPar = text, id.Parent
+			return
+		case plans.TrailerValue:
+			loc = LocHeader
+			if id.Parent == call.pendingHeaderPar {
+				name = call.pendingHeader
+			}
+		default:
+			loc, name = LocBody, "_body"
+		}
 	default:
 		return
 	}
@@ -689,6 +703,9 @@ func (sc *httpFlowScratch) receiveResponse(res *FieldResult) {
 	call := &sc.call
 	rawResp, fd, proto, sketch := call.rawResp, &call.result, &call.proto, &call.exchange.sketch
 
+	if res.Identity.Origin != ragel.PhysicalOrigin {
+		rawResp = sc.session.session.cursor.ExtentMaterial()
+	}
 	f := &res.Facts
 	if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawResp)) {
 		return
@@ -761,7 +778,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.stats.Incomplete = true
 				}
 			}
-			_, _ = sc.session.Feed(rawReq, true)
+			used, _ := sc.session.Feed(rawReq, true)
+			sc.session.deliverExtent(&pBatch.stats, used, len(rawReq), nil)
 			sc.session.session.consumer.observePtr = nil
 			sc.session.session.consumer.attachments = nil
 			sc.session.session.consumer.endpoint = nil

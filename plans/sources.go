@@ -145,6 +145,9 @@ func MessageSources() []ragel.FlowSource {
 		if sources[i].Kind == FlowRequest {
 			sources[i].Plan = isolatedRequest
 		}
+		if sources[i].Kind == FlowRequest || sources[i].Kind == FlowResponse {
+			sources[i].Extent = messageExtent
+		}
 	}
 	return sources
 }

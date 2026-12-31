@@ -74,7 +74,7 @@ func compile(start string, reply, isolated bool) *ragel.MachinePlan {
 			ragel.Otherwise("path", ragel.Take(Path)),
 		}
 		queryFields(states)
-		states["version"] = line(Version, "header")
+		states["version"] = append([]ragel.Edge{ragel.On(" \t", "", ragel.Mark(AmbiguousTarget), ragel.Take(Version))}, line(Version, "header")...)
 	}
 	headers(states, reply, isolated)
 	cookies(states, reply)

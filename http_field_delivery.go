@@ -55,6 +55,11 @@ func (r *FieldResult) parameterMeta(container uint8, identifier bool) (m httpFie
 	case plans.FlowJSONName, plans.FlowJSONString, plans.FlowJSONLiteral:
 		m.depth = int(id.Scope.Depth)
 		m.scope = id.Scope.ID
+		// Array members inherit the key's spelling, but are not repeated
+		// occurrences of the same object member. Object scopes are positive.
+		if id.Scope.Tag == plans.JSONArrayScope {
+			m.scope = -1 - id.Ordinal
+		}
 		m.parent = uint64(id.Scope.ID)
 		m.literal = id.Part == plans.FlowJSONLiteral
 	}

@@ -11,6 +11,7 @@ func endHeaders(reply, isolated bool) []ragel.Op {
 		malformed.If(AmbiguousMedia),
 		ragel.Forget(Form | JSON | Multipart).If(AmbiguousMedia),
 		ragel.Stop().If(NoBody),
+		ragel.OpenExtent(),
 		ragel.Jump("chunk-size").If(Chunked).Unless(AmbiguousLength),
 	}
 	if !reply && !isolated {
@@ -34,7 +35,7 @@ func entity(s ragel.States, reply bool) {
 	jsonFields(s)
 	s["body"] = []ragel.Edge{ragel.Otherwise("", ragel.Take(Body)), ragel.AtEnd(ragel.Flush())}
 	const hex = "0123456789abcdefABCDEF"
-	bad := ragel.Otherwise("broken", ragel.Flush(), malformed)
+	bad := ragel.Otherwise("broken", ragel.Mark(InvalidSegment), ragel.Flush(), malformed)
 	s["broken"] = []ragel.Edge{ragel.On("\n", "opaque"), ragel.Otherwise(""), ragel.AtEnd(ragel.Flush())}
 	s["opaque"] = []ragel.Edge{ragel.Otherwise("", ragel.Take(Opaque)), ragel.AtEnd(ragel.Flush())}
 	s["chunk-size"] = []ragel.Edge{ragel.On(hex, "chunk-digits", ragel.Digit(16)), bad}
@@ -62,8 +63,8 @@ func entity(s ragel.States, reply bool) {
 		ragel.Otherwise("trailer-name", ragel.Take(TrailerName)),
 	}
 	s["trailer-name"] = []ragel.Edge{
-		ragel.On(":", "trailer-value", ragel.Link(TrailerName)),
-		ragel.On("\r\n", "broken", ragel.Flush(), malformed),
+		ragel.On(":", "trailer-value", ragel.Link(TrailerName), ragel.Mark(FramingTrailer).ForClass(nameLength|nameTransfer)),
+		ragel.On("\r\n", "broken", ragel.Mark(InvalidTrailer), ragel.Flush(), malformed),
 		ragel.Otherwise("", ragel.Take(TrailerName)),
 	}
 	s["trailer-value"] = []ragel.Edge{

@@ -11,8 +11,8 @@ func headers(s ragel.States, reply, isolated bool) {
 	s["header"] = []ragel.Edge{
 		ragel.On("\r", "head-lf"),
 		ragel.On("\n", "body", end...),
-		ragel.On(": \t", "bad-line", malformed),
-		ragel.Otherwise("name", ragel.Take(HeaderName)),
+		ragel.On(": \t", "bad-line", ragel.Mark(MalformedName), malformed),
+		ragel.On(fieldNameBytes, "name", ragel.Take(HeaderName)), ragel.Otherwise("name", ragel.Mark(MalformedName), ragel.Take(HeaderName)),
 	}
 	s["name"] = []ragel.Edge{
 		ragel.On(":", "value-start", ragel.Link(HeaderName),
@@ -20,6 +20,10 @@ func headers(s ragel.States, reply, isolated bool) {
 			ragel.Jump("type").ForClass(nameType),
 			ragel.Jump("length").ForClass(nameLength),
 			ragel.Jump("transfer").ForClass(nameTransfer),
+			ragel.Jump("encoding-head").ForClass(nameEncoding),
+			ragel.Mark(EncodingConflict).If(HasEncoding).ForClass(nameEncoding),
+			ragel.Mark(HasEncoding).ForClass(nameEncoding),
+			ragel.Mark(RepeatedLength).If(HasLength).ForClass(nameLength),
 			ragel.Mark(AmbiguousLength).If(HasLength).ForClass(nameLength|nameTransfer),
 			ragel.Mark(AmbiguousLength).If(HasTransfer).ForClass(nameTransfer|nameLength),
 			ragel.Mark(AmbiguousMedia).If(HasMedia).ForClass(nameType),
@@ -28,7 +32,7 @@ func headers(s ragel.States, reply, isolated bool) {
 			ragel.Mark(HasTransfer).ForClass(nameTransfer)),
 		ragel.On("\r", "line-lf", ragel.Flush(), malformed),
 		ragel.On("\n", "header", ragel.Flush(), malformed),
-		ragel.Otherwise("", ragel.Take(HeaderName)),
+		ragel.On(fieldNameBytes, "", ragel.Take(HeaderName)), ragel.Otherwise("", ragel.Mark(MalformedName), ragel.Take(HeaderName)),
 	}
 	s["value-start"] = []ragel.Edge{
 		ragel.On(" \t", ""),
@@ -53,6 +57,16 @@ func headers(s ragel.States, reply, isolated bool) {
 		ragel.Mark(Multipart).ForClass(valueMultipart),
 	})
 	token(s, "transfer", "", []ragel.Op{ragel.Emit(HeaderValue), ragel.Mark(Chunked).ForClass(valueChunked)})
+	done := []ragel.Op{ragel.Emit(HeaderValue), ragel.Mark(EncodingGzip).ForClass(valueGzip), ragel.Mark(EncodingDeflate).ForClass(valueDeflate), ragel.Mark(EncodingIdentity).ForClass(valueIdentity)}
+	s["encoding-head"] = []ragel.Edge{
+		ragel.On(" \t", ""), ragel.On("\r", "line-lf", done...), ragel.On("\n", "header", done...),
+		ragel.Otherwise("encoding", ragel.Take(HeaderValue)),
+	}
+	s["encoding"] = []ragel.Edge{
+		ragel.On(" \t", "", ragel.Pad(HeaderValue)),
+		ragel.On("\r", "line-lf", done...), ragel.On("\n", "header", done...),
+		ragel.Otherwise("", ragel.Take(HeaderValue)),
+	}
 	length(s)
 }
 

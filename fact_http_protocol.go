@@ -19,6 +19,7 @@ type httpProtocolFacts struct {
 	framingConflict  bool
 	clCount          int
 	teCount          int
+	hostCount        int
 	claims           originClaims
 	ingress, limited bool
 	incident         messageIncident
@@ -60,8 +61,16 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			}
 		}
 		switch prop.Role {
+		case plans.HeaderHost:
+			p.hostCount++
+			if p.hostCount > 1 {
+				p.framingConflict = true
+			}
 		case plans.HeaderContentLength:
 			p.clCount++
+			if p.clCount > 1 {
+				p.framingConflict = true
+			}
 		case plans.HeaderTransferEncoding:
 			p.teCount++
 		case plans.HeaderAuth, plans.HeaderAPIKey, plans.HeaderToken, plans.HeaderProxyAuth, plans.HeaderForwardedAuth:

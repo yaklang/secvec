@@ -25,7 +25,7 @@ func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 		s.Line = readHeaderSeries(out)
 		s.PropertyTags = out.PropertyTags()
 		return
-	case plans.FlowCookieValue, plans.FlowFormValue, plans.FlowQueryValue, plans.FlowJSONString, plans.FlowPartData, plans.FlowBody:
+	case plans.FlowCookieValue, plans.FlowFormValue, plans.FlowQueryValue, plans.FlowJSONString, plans.FlowPartData, plans.FlowBody, plans.FlowOpaque:
 	default:
 		return
 	}

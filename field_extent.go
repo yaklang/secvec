@@ -1,0 +1,76 @@
+package secvec
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+)
+
+// Reduce only the committed extent. Input length is transport metadata,
+// never a view from which to infer a protocol or choose a second decoder.
+func (s *FieldSession) deliverExtent(st *HTTPScanStats, used, total int, src *httpBodySource) {
+	c := &s.session.cursor
+	e := c.Extent()
+	flags := c.ControlBits()
+	if flags&plans.AmbiguousTarget != 0 {
+		st.mark(HTTPAmbiguousTarget)
+	}
+	if flags&plans.MalformedName != 0 {
+		st.mark(HTTPMalformedHeader)
+	}
+	if !e.Open {
+		if flags&plans.NoBody == 0 && (used == total && c.Status()&(ragel.Partial|ragel.Invalid) != 0) {
+			st.mark(HTTPMalformedHeader)
+		}
+		return
+	}
+	if e.Segmented {
+		if flags&plans.FramingTrailer != 0 {
+			st.mark(HTTPFramingConflict)
+		}
+		if flags&plans.InvalidTrailer != 0 {
+			st.mark(HTTPMalformedHeader | HTTPFieldDecodeLimit)
+		} else if flags&plans.InvalidSegment != 0 || e.Short || !e.Closed || used != total || c.Status()&ragel.Partial != 0 && e.Status == 0 {
+			st.mark(HTTPChunkFraming)
+		}
+		st.DecodedBytes += e.Output
+	} else if flags&plans.HasLength != 0 && flags&plans.AmbiguousLength == 0 && (e.Short || !e.Closed || used != total) {
+		st.mark(HTTPBodyLengthMismatch)
+	}
+	if flags&plans.HasLength != 0 && flags&plans.HasTransfer == 0 && flags&plans.AmbiguousLength != 0 && flags&plans.RepeatedLength == 0 {
+		st.mark(HTTPBodyLengthMismatch)
+	}
+	if flags&plans.JSON != 0 && e.Status == 0 && !e.Short && c.Status()&ragel.Partial != 0 && flags&plans.InvalidSegment == 0 {
+		st.mark(HTTPJSONFraming)
+	}
+	if flags&plans.AmbiguousMedia != 0 {
+		st.mark(HTTPFramingConflict)
+	}
+	if flags&plans.HasTransfer != 0 && flags&plans.Chunked == 0 {
+		st.mark(HTTPTransferCoding | HTTPUnsupportedCoding)
+	}
+	if e.Status&ragel.Overflow != 0 {
+		st.mark(HTTPBodyDecodeLimit)
+	}
+	switch e.Codec {
+	case ragel.ExtentUnknown:
+		st.mark(HTTPContentCoding | HTTPUnsupportedCoding)
+	case ragel.ExtentConflict:
+		st.mark(HTTPContentCoding)
+	case ragel.ExtentGzip, ragel.ExtentDeflate:
+		if !e.Segmented {
+			st.DecodedBytes += e.Output
+		}
+		if e.Status&ragel.Invalid != 0 {
+			st.mark(HTTPContentCoding)
+		}
+	}
+	if src != nil && src.HTTPSourceMap != nil {
+		src.BodyStart, src.EntityBytes = e.Start, e.Output
+		src.Dechunked, src.ChunkMapLimited = e.Segmented, e.MapLimited
+		src.Inflated = e.Codec == ragel.ExtentGzip || e.Codec == ragel.ExtentDeflate
+		for i := 0; i < e.Segments; i++ {
+			x, _ := c.Segment(i)
+			src.chunk(x.Start, x.Offset, x.Bytes)
+		}
+	}
+}
