@@ -14,6 +14,10 @@ const (
 	nameLength
 	nameTransfer
 	nameEncoding
+	nameDisposition
+	paramLabel
+	paramFilename
+	paramExtended
 )
 
 // Header value selectors share a dictionary with vecplan. Keep control
@@ -27,6 +31,7 @@ const (
 	valueGzip
 	valueDeflate
 	valueIdentity
+	valueFormSections
 )
 
 // These flags belong to one message and are cleared by cursor.Reset.
@@ -52,6 +57,13 @@ const (
 	InvalidSegment
 	InvalidTrailer
 	FramingTrailer
+	partHasFile
+	partHasType
+	partIsJSON
+	partTypeConflict
+	partHasName
+	partMalformed
+	RequiresLabel
 )
 
 func fields() ragel.Schema {
@@ -63,6 +75,10 @@ func fields() ragel.Schema {
 			})
 		}
 	}
+	add(nameDisposition, ragel.WordExact, "content-disposition")
+	add(paramLabel, ragel.WordExact, "name")
+	add(paramFilename, ragel.WordExact, "filename")
+	add(paramExtended, ragel.WordExact, "filename*")
 	add(nameCookie, ragel.WordExact, "cookie")
 	add(nameSetCookie, ragel.WordExact, "set-cookie")
 	add(nameLength, ragel.WordExact, "content-length")
@@ -77,6 +93,7 @@ func fields() ragel.Schema {
 	add(valueJSON, ragel.WordExact, "application/json", "text/json", "application/x-ndjson")
 	add(valueJSON, ragel.WordSuffix, "+json")
 	add(valueMultipart, ragel.WordPrefix, "multipart/")
+	add(valueFormSections, ragel.WordExact, "multipart/form-data")
 	add(valueNoBody, ragel.WordExact, "204", "304")
 	add(valueNoBody, ragel.WordPrefix, "1")
 	return ragel.Schema{Words: words}
@@ -87,7 +104,7 @@ func fields() ragel.Schema {
 var headerValuePlan = func() *ragel.GrammarPlan {
 	var selectors []ragel.Word
 	for _, w := range fields().Words {
-		if w.Class&(valueChunked|valueForm|valueJSON|valueMultipart|valueGzip|valueDeflate|valueIdentity) != 0 {
+		if w.Class&(valueChunked|valueForm|valueJSON|valueMultipart|valueGzip|valueDeflate|valueIdentity|valueFormSections) != 0 {
 			selectors = append(selectors, w)
 		}
 	}

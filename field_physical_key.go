@@ -24,7 +24,7 @@ func (p *fieldProjection) bindCommittedName(o ragel.FlowOutput, r *FieldResult, 
 		if id.Parent == p.pendingName.Parent && id.Ordinal > id.Parent {
 			*key = p.pendingName
 		}
-	case plans.FlowJSONString, plans.FlowJSONLiteral:
+	case plans.FlowJSONString, plans.FlowJSONLiteral, plans.FlowPartData:
 		*key = PhysicalFieldKey{Start: r.KeyStart, End: r.KeyEnd, Parent: id.Parent, Spelling: o.ScopedSpelling()}
 	case plans.FlowCookieName, plans.FlowCookieValue:
 		if e := &r.Item; r.HasItem && e.NameKnown && e.Equal >= e.Start {

@@ -180,7 +180,6 @@ type httpEmitState struct {
 	pendingHeaderPar int
 	pendingKey       string
 	pendingKeyPar    int
-	pendingPart      string
 	hasIdentifiers   bool
 	bodyStarted      bool
 }
@@ -512,8 +511,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	case plans.FlowHeaderName:
 		st.pendingHeader, st.pendingHeaderPar = text, id.Parent
 		return
-	case plans.FlowPartName:
-		st.pendingPart = text
+	case plans.FlowPartName, plans.FlowPartHeader:
 		return
 	case plans.FlowTarget:
 		st.rawTarget = text
@@ -567,8 +565,16 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= start {
 			name = unsafe.String(unsafe.SliceData(rawReq[res.KeyStart:res.KeyEnd]), res.KeyEnd-res.KeyStart)
 		}
-	case plans.FlowPartHeader, plans.FlowPartData:
-		loc, name, container = LocBody, st.pendingPart, httpMultipart
+	case plans.FlowPartData:
+		loc, container = LocBody, httpMultipart
+		if res.Signals.Key.Spelling.Present && res.KeyStart >= 0 && res.KeyEnd >= res.KeyStart && res.KeyEnd <= res.Facts.RawStart {
+			name = unsafe.String(unsafe.SliceData(rawReq[res.KeyStart:res.KeyEnd]), res.KeyEnd-res.KeyStart)
+		}
+		if res.Role == plans.PartFilename {
+			name += "@filename"
+		} else if res.Role == plans.PartExtendedName {
+			name += "@filename*"
+		}
 	case plans.FlowBody, plans.FlowOpaque:
 		switch res.Role {
 		case plans.TrailerName:

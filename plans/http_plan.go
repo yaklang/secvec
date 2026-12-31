@@ -80,13 +80,18 @@ func compile(start string, reply, isolated bool) *ragel.MachinePlan {
 	cookies(states, reply)
 	entity(states, reply)
 	multipartFields(states)
+	delim, roles := multipartDelimiter(), programs()
+	if isolated {
+		partProducts(states, delim)
+		roles = bindParts(roles)
+	}
 	limit := 1024
 	if isolated {
 		limit = MaxMessageFields
 	}
 	return ragel.MustCompileMachine(ragel.MachineSpec{
 		Envelope: &ragel.EnvelopeSpec{Role: Body, Rollup: vecplan.TextBinding().Rollup, Statistics: vecplan.AnyText()},
-		Start:    start, States: states, Delimiter: multipartDelimiter(), Schema: fields(), Programs: programs(),
+		Start:    start, States: states, Delimiter: delim, Schema: fields(), Programs: roles,
 		MaxFields: limit, OnShort: ragel.Invalid,
 	})
 }

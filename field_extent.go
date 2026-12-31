@@ -39,6 +39,12 @@ func (s *FieldSession) deliverExtent(st *HTTPScanStats, used, total int, src *ht
 	if flags&plans.HasLength != 0 && flags&plans.HasTransfer == 0 && flags&plans.AmbiguousLength != 0 && flags&plans.RepeatedLength == 0 {
 		st.mark(HTTPBodyLengthMismatch)
 	}
+	if flags&plans.Multipart != 0 && flags&plans.AmbiguousMedia == 0 {
+		d := c.Delimiter()
+		if !d.Closed || d.Status != 0 || flags&plans.InvalidPart != 0 {
+			st.mark(HTTPMultipartFraming)
+		}
+	}
 	if flags&plans.JSON != 0 && e.Status == 0 && !e.Short && c.Status()&ragel.Partial != 0 && flags&plans.InvalidSegment == 0 {
 		st.mark(HTTPJSONFraming)
 	}

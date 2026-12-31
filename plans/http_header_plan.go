@@ -54,7 +54,7 @@ func headers(s ragel.States, reply, isolated bool) {
 		ragel.Emit(HeaderValue),
 		ragel.Mark(Form).ForClass(valueForm),
 		ragel.Mark(JSON).ForClass(valueJSON),
-		ragel.Mark(Multipart).ForClass(valueMultipart),
+		ragel.Mark(Multipart).ForClass(valueMultipart), ragel.Mark(RequiresLabel).ForClass(valueFormSections),
 	})
 	token(s, "transfer", "", []ragel.Op{ragel.Emit(HeaderValue), ragel.Mark(Chunked).ForClass(valueChunked)})
 	done := []ragel.Op{ragel.Emit(HeaderValue), ragel.Mark(EncodingGzip).ForClass(valueGzip), ragel.Mark(EncodingDeflate).ForClass(valueDeflate), ragel.Mark(EncodingIdentity).ForClass(valueIdentity)}

@@ -40,6 +40,16 @@ func (r *FieldResult) parameterMeta(container uint8, identifier bool) (m httpFie
 		m.keyFacts = committedKey(k.End-k.Start, k.Spelling.Classes, k.Spelling.Forms, k.Spelling.Hash)
 	}
 	switch id.Part {
+	case plans.FlowPartData:
+		m.component = httpValueOnly
+		m.scope = id.Scope.ID
+		m.filename, m.fileContent = r.Role == plans.PartFilename || r.Role == plans.PartExtendedName, r.Role == plans.PartFileData
+		if m.filename {
+			m.partShape = modelPartName
+		}
+		if m.fileContent {
+			m.partShape = modelPartContent
+		}
 	case plans.FlowHeaderValue:
 		m.reqHeaderID = id.Property.ID
 		m.headerRef = r.Signals.reference

@@ -144,6 +144,18 @@ func MessageSources() []ragel.FlowSource {
 	for i := range sources {
 		if sources[i].Kind == FlowRequest {
 			sources[i].Plan = isolatedRequest
+			for k := range sources[i].Bindings {
+				port := &sources[i].Bindings[k]
+				if port.Role == PartData {
+					port.ScopedBy = PartLabel
+				}
+			}
+			sources[i].Bindings = append(sources[i].Bindings,
+				ragel.FlowPort{Role: PartLabel, Part: FlowPartName, Series: fieldNameSeries, ScopedBy: PartLabel},
+				ragel.FlowPort{Role: PartFilename, Part: FlowPartData, ScopedBy: PartLabel},
+				ragel.FlowPort{Role: PartExtendedName, Part: FlowPartData, ScopedBy: PartLabel},
+				ragel.FlowPort{Role: PartFileData, Part: FlowPartData, ScopedBy: PartLabel},
+			)
 		}
 		if sources[i].Kind == FlowRequest || sources[i].Kind == FlowResponse {
 			sources[i].Extent = messageExtent

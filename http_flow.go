@@ -522,16 +522,16 @@ func dissectHTTPColumns(rawReq, rawResp []byte, meta FlowMeta, views *httpParamV
 // are stable workspace methods; the consumer never retains a closure
 // over the request or a previous caller's result.
 type messageDelivery struct {
-	rawReq, rawResp                        []byte
-	reqStr                                 string
-	result                                 FlowDissection
-	params                                 []ParamSlot
-	borrow                                 bool
-	exchange                               httpFlowEvidence
-	proto                                  httpProtocolFacts
-	pendingHeader, pendingKey, pendingPart string
-	pendingHeaderPar, pendingKeyPar        int
-	column                                 fieldProvenance
+	rawReq, rawResp                 []byte
+	reqStr                          string
+	result                          FlowDissection
+	params                          []ParamSlot
+	borrow                          bool
+	exchange                        httpFlowEvidence
+	proto                           httpProtocolFacts
+	pendingHeader, pendingKey       string
+	pendingHeaderPar, pendingKeyPar int
+	column                          fieldProvenance
 }
 
 func (c *messageDelivery) sliceText(base []byte, baseStr string, start, end int) ([]byte, string) {
@@ -577,8 +577,7 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		call.pendingHeader, call.pendingHeaderPar = text, id.Parent
 		sketch.addPrefixLowerBytes("H:", raw)
 		return
-	case plans.FlowPartName:
-		call.pendingPart = text
+	case plans.FlowPartName, plans.FlowPartHeader:
 		return
 	case plans.FlowTarget:
 		fd.RawPath = text
@@ -659,8 +658,16 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= f.RawStart {
 			_, name = call.sliceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
 		}
-	case plans.FlowPartHeader, plans.FlowPartData:
-		loc, name, container = LocBody, call.pendingPart, httpMultipart
+	case plans.FlowPartData:
+		loc, container = LocBody, httpMultipart
+		if res.Signals.Key.Spelling.Present && res.KeyStart >= 0 && res.KeyEnd >= res.KeyStart && res.KeyEnd <= res.Facts.RawStart {
+			_, name = call.sliceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
+		}
+		if res.Role == plans.PartFilename {
+			name += "@filename"
+		} else if res.Role == plans.PartExtendedName {
+			name += "@filename*"
+		}
 	case plans.FlowBody, plans.FlowOpaque:
 		switch res.Role {
 		case plans.TrailerName:
