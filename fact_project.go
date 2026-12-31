@@ -38,6 +38,7 @@ func (p ProjectionProgress) Incomplete() bool {
 }
 
 type fieldProjection struct {
+	dissect       bool
 	attachments   *httpParamViews
 	layoutScreen  bool
 	endpoint      *[]byte
@@ -154,6 +155,7 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	if p.keys != nil {
 		p.keys.observe(o)
 	}
+	res.physicalColumn = false
 	state, constant := p.project(o, f, fRole, &from, &res.Projection)
 	var sample ragel.GramSample
 	var wideStatus ragel.GrammarStatus
@@ -311,6 +313,15 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role 
 		}
 	}
 	if f.Status&hardFieldGap != 0 || (!active && !o.RecoveredSource() && f.Derived.Transform != 0) {
+		// Expression capacity is independent of the raw action stream.
+		// Leave the field unavailable to the detector even when every
+		// coordinate was actually committed for the dissection API.
+		if p.dissect && active && action.Status() == 0 && o.ActionView() == ragel.RawView &&
+			p.fold != nil && p.fold.main == row && row.Complete() &&
+			completeOccurrence(f, id, o.ActionSpelling()) {
+			p.res.physicalColumn = true
+			return FieldIncomplete, 0
+		}
 		// Diagnostics retain the raw measurements of an incomplete spelling.
 		// Never expose this row as a prediction.
 		if p.observe != nil || p.observePtr != nil {

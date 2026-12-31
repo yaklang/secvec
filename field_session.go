@@ -50,6 +50,9 @@ type FieldResult struct {
 	SharedPrefix          int
 	Exact                 uint16
 	constant              int
+	// Only the dissection binding can prove an independent, full raw column.
+	// This never authorizes a partial field for ranking.
+	physicalColumn bool
 }
 
 // Vector64 returns the core payload coordinates. The low coordinates

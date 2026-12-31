@@ -31,13 +31,14 @@ const (
 	HTTPUnsupportedCoding // coding unavailable, distinct from a corrupt supported stream
 	HTTPJSONDepthLimit    // JSON stack exhausted, also sets HTTPJSONFraming
 	HTTPBulkBusy          // reserve busy during a scan with HTTPPayloadLimit
+	HTTPExpressionLimit   // local grammar exceeded its stack budget
 )
 
 // BudgetOrCodingLimit reports whether a coverage gap reflects a configured
 // scan/decode limit, reserve contention, or an unavailable content coding
 // rather than corrupt wire or container syntax.
 func (i HTTPScanIssue) BudgetOrCodingLimit() bool {
-	const budget = HTTPFieldLimit | HTTPPayloadLimit | HTTPBodyDecodeLimit |
+	const budget = HTTPExpressionLimit | HTTPFieldLimit | HTTPPayloadLimit | HTTPBodyDecodeLimit |
 		HTTPFieldDecodeLimit | HTTPSelectionLimit | HTTPMediaLimit |
 		HTTPUnsupportedCoding | HTTPJSONDepthLimit | HTTPBulkBusy
 	return i&budget != 0

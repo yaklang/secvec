@@ -554,7 +554,12 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	id := res.Identity
 	v, ok := res.vectorPtr()
 	proto.observeRequest(res, v, ok)
-	if sc.batch.stats.rejectGap(res.State, ok) {
+	if res.physicalColumn {
+		// Keep the missing expression visible. The parameter column
+		// belongs to the wire view and is never used for regional rank.
+		sc.batch.stats.mark(HTTPExpressionLimit)
+		v, ok = (*PVec2x)(&res.Projection.Vector), true
+	} else if sc.batch.stats.rejectGap(res.State, ok) {
 		return
 	}
 	switch id.Part {
@@ -798,6 +803,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		// All dissection variants consume the same occurrence spellings.
 		// Observing parameter rows must not select a different parser.
 		if err := sc.session.session.bindPtr(compiledParameterPlan, plans.FlowRequest, 0, sc.onRequest); err == nil {
+			sc.session.session.consumer.dissect = true
 			sc.session.session.consumer.endpoint = &sc.endpoint
 			sc.session.session.consumer.layoutScreen = pBatch.regions != nil && pBatch.regions.screen
 			if pBatch.views != nil {
