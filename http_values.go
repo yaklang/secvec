@@ -209,7 +209,3 @@ var httpValueCharGroups = [...][4]uint64{
 	{0xffffffff, 1 << 63, 0, 0},
 	ragel.BuildByteSetMask("./\\"),
 }
-
-func httpValueIntersects(m [4]uint64, b [4]uint64) bool {
-	return m[0]&b[0]|m[1]&b[1]|m[2]&b[2]|m[3]&b[3] != 0
-}

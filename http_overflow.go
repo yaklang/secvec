@@ -144,3 +144,7 @@ func httpRegionScore(v *PVec2x, risk float32) float32 {
 	score := max(risk, v[Dim2xShortProbeRisk], v[Dim2xMultiPrimConfirm], v[DimEvasionUnicodeSplit], v[DimReconScannerSignal])
 	return score + 0.1*max(v[DimQuoteImbalance], v[DimWeirdWhitespace], v[DimNestedEncodeDepth])
 }
+
+func httpValueIntersects(m [4]uint64, b [4]uint64) bool {
+	return m[0]&b[0]|m[1]&b[1]|m[2]&b[2]|m[3]&b[3] != 0
+}
