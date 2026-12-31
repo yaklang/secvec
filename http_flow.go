@@ -386,7 +386,13 @@ func (s *httpTokenSketch) label(r *FieldResult) {
 // only the workspace copy, not the next field's transient observation.
 func (b *httpParamBatch) headerName(r *FieldResult, original string, borrow bool) string {
 	l := &r.Signals.label
-	if !l.Present || !l.Shown {
+	if !l.Present {
+		return original
+	}
+	if !l.Shown {
+		if name := l.ExtendedDisplay(); name != "" {
+			return name
+		}
 		return original
 	}
 	if !borrow {

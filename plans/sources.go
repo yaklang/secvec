@@ -86,7 +86,7 @@ var memberSpelling = func() *ragel.SeriesPlan {
 // The key language is reusable, while the sketch domain belongs to
 // the physical role. Fold only the field-name rendering, never its key ID.
 func namedColumn(prefix string, fold bool) *ragel.SeriesPlan {
-	return series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Spelling: vecplan.NameSpelling(), Label: ragel.CompileSeriesLabel(prefix, fold, fold)})
+	return series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Spelling: vecplan.NameSpelling(), Label: ragel.CompileSeriesLabel(prefix, fold, fold).WithDisplayLimit(4096)})
 }
 
 var (

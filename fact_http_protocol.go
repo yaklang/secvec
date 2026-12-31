@@ -102,6 +102,11 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		case plans.HeaderResponseOnly, plans.HeaderIPAlias:
 			p.request.anomaly = max(p.request.anomaly, 0.70)
 		}
+		// Length repetition and ambiguous framing share a model coordinate.
+		// acceptSeries compares the values separately for wire evidence.
+		if p.clCount > 1 || p.clCount != 0 && p.teCount != 0 {
+			p.request.anomaly = 1
+		}
 	case plans.FlowCookieValue:
 		p.acceptMember(res)
 	case plans.FlowOpaque:
@@ -215,6 +220,11 @@ func (p *httpProtocolFacts) admitHeader(res *FieldResult, v *PVec2x) bool {
 	}
 	if (h.ID == plans.SeriesHops || h.ID == plans.SeriesOrigin) && h.Status == 0 && h.Count != 0 && h.HasFirst && h.Trust == 0 && res.Signals.PropertyTags&plans.MarkValue == 0 {
 		return false
+	}
+	// A declared parameter-bearing header can carry a structured value
+	// even when the spelling has a compiled constant projection.
+	if res.Identity.Property.Role == plans.HeaderParameter && res.Signals.PropertyTags&plans.MarkParameter != 0 {
+		return true
 	}
 	return shouldAdmitHeaderValue(res.Identity.Property, res.State, v)
 }
