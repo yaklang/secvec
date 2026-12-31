@@ -451,6 +451,7 @@ type FlowWorkspace struct {
 }
 
 type httpFlowScratch struct {
+	path                  *pathDelivery
 	call                  messageDelivery
 	onRequest, onResponse func(*FieldResult)
 	onColumn              func(ragel.FlowOutput, bool)
@@ -553,13 +554,17 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	id := res.Identity
 	v, ok := res.vectorPtr()
 	proto.observeRequest(res, v, ok)
+	rejected := false
 	if res.physicalColumn {
 		// Keep the missing expression visible. The parameter column
 		// belongs to the wire view and is never used for regional rank.
 		sc.batch.stats.mark(HTTPExpressionLimit)
 		v, ok = (*PVec2x)(&res.Projection.Vector), true
-	} else if sc.batch.stats.rejectGap(res.State, ok) {
-		return
+	} else {
+		rejected = sc.batch.stats.rejectGap(res.State, ok)
+		if rejected && id.Part != plans.FlowTarget {
+			return
+		}
 	}
 	switch id.Part {
 	case plans.FlowMethod:
@@ -581,6 +586,15 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	case plans.FlowPartName, plans.FlowPartHeader:
 		return
 	case plans.FlowTarget:
+		// Geometry is independently committed, even when end-of-stream
+		// prevents action completion. Never send the missing row to a scorer.
+		route := &res.Signals.Route
+		pBatch.wireIntegrity.path.facts = route.Facts
+		if budget := pBatch.regions; budget != nil {
+			budget.pathField = route.Projection.LeafField
+			budget.pathLeaf = route.Projection.LeafWidth
+			budget.used += route.Projection.FieldBytes
+		}
 		fd.RawPath = text
 		if !res.Signals.Route.Complete {
 			sc.endpoint = append(sc.endpoint[:min(len(sc.endpoint), len(fd.Method)+1)], raw...)
@@ -592,6 +606,9 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		}
 		sketch.addPrefixStr("P:", text)
 	}
+	if rejected {
+		return
+	}
 
 	var (
 		loc       ParamLocation
@@ -600,7 +617,8 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	)
 	switch id.Part {
 	case plans.FlowTarget:
-		if !proto.targetOperand(res) {
+		route := &res.Signals.Route
+		if !retainPathEnvelope(route) {
 			return
 		}
 		loc, name = LocPath, "_uri_path"
@@ -706,11 +724,16 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		return
 	}
 
+	sc.submitOccurrence(res, v, loc, name, text, container)
+}
+
+func (sc *httpFlowScratch) submitOccurrence(res *FieldResult, v *PVec2x, loc ParamLocation, name, text string, container uint8) {
+	call, pBatch := &sc.call, &sc.batch
 	// Only model occurrences contribute to parameter accounting. Envelope
 	// metadata, source delimiters and a second spelling are not more rows.
 	// Public parameter embeddings retain source moments, even when the
 	// model used a shorter measured spelling. Do not mutate a shared row.
-	if ok && res.Spelling.SourceMeasured && res.Spelling.SourceWidth == len(text) {
+	if res.Spelling.SourceMeasured && res.Spelling.SourceWidth == len(text) {
 		row := *v
 		projector.RestoreDistribution((*[128]float32)(&row), res.Spelling)
 		v = &row
@@ -733,6 +756,9 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	if pBatch.views != nil {
 		meta := res.parameterMeta(container, false)
 		meta.overflow = over
+		if loc == LocPath {
+			meta.keyFacts = pathBinding
+		}
 		call.column.attach(&meta)
 		pBatch.views.fields = append(pBatch.views.fields, meta)
 	}
@@ -819,7 +845,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.stats.Incomplete = true
 				}
 			}
+			if err := sc.startPath(); err != nil {
+				pBatch.stats.mark(HTTPAmbiguousTarget)
+			}
 			used, _ := sc.session.Feed(rawReq, true)
+			sc.endPath()
 			sc.session.deliverExtent(&pBatch.stats, used, len(rawReq), nil)
 			proto.observeDelivery(sc.session.session.cursor.Extent())
 			sc.session.session.consumer.observePtr = nil

@@ -33,7 +33,7 @@ func bindStartRecord(s ragel.States, enabled bool) {
 	}
 	s["path"] = []ragel.Edge{
 		ragel.On("?", "query", ragel.Emit(Path)),
-		ragel.On(" ", "version", ragel.Emit(Path)),
+		targetGap(s, "path", Path, Path, invalid),
 		ragel.On("\t", "version", ragel.Emit(Path), invalid),
 		ragel.On("\r\n", "bad-line", ragel.Flush(), malformed, invalid),
 		ragel.Otherwise("path", ragel.Take(Path)),
@@ -69,4 +69,36 @@ func (p ProtocolColumn) ReuseLimit() int {
 		return 128
 	}
 	return 0
+}
+
+// A space may be part of an ambiguous request target. Wait only for
+// the version introducer. On mismatch resume the same field, conserving
+// its spelling and handling the current symbol as a real separator.
+func targetGap(s ragel.States, state string, role, left ragel.Role, invalid ragel.Op) ragel.Edge {
+	prefix := state + "-gap"
+	for i, letters := range []string{"Hh", "Tt", "Tt", "Pp", "/"} {
+		here := prefix + string(rune('0'+i))
+		next := prefix + string(rune('1'+i))
+		match := ragel.On(letters, next, ragel.Delay())
+		if letters == "/" {
+			match = ragel.On(letters, "version", ragel.Separate(left, Version, 1), ragel.Take(Version))
+		}
+		resume, amb := ragel.Resume(role), ragel.Mark(AmbiguousTarget)
+		row := []ragel.Edge{match,
+			ragel.On(" ", prefix+"0", resume, amb, ragel.Delay()),
+			ragel.On("\t", "version", resume, amb, ragel.Emit(role), invalid),
+			ragel.On("\r\n", "bad-line", resume, amb, ragel.Flush(), malformed),
+			ragel.AtEnd(resume, amb, ragel.Flush(), malformed),
+		}
+		if role == Path {
+			row = append(row, ragel.On("?", "query", resume, amb, ragel.Emit(Path)))
+		} else {
+			row = append(row, ragel.On("&", "query", resume, amb, ragel.Emit(role)))
+			if role == QueryName {
+				row = append(row, ragel.On("=", "query-value", resume, amb, ragel.Link(role)))
+			}
+		}
+		s[here] = append(row, ragel.Otherwise(state, resume, amb, ragel.Take(role)))
+	}
+	return ragel.On(" ", prefix+"0", ragel.Delay())
 }

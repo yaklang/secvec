@@ -107,30 +107,15 @@ func (p *HTTPRouteProjection) Commit(e ragel.PathSegment, size int, screen bool)
 	if p.grouped {
 		return
 	}
-	part.Index = e.Index
-	part.Span = HTTPFieldSpan{Start: e.Start, End: e.End}
-	n := e.End - e.Start
-	switch {
-	case e.Has(vecplan.PathEmbedded):
-		part.Replacement = "{suspect}"
-		part.Span.End = size
+	part = projectPathPart(e, size, screen)
+	if e.Has(vecplan.PathEmbedded) {
 		p.grouped = true
-	case e.UUID:
-		part.Replacement = "{uuid}"
-	case e.Tags&plans.PathNonDigit == 0:
-		part.Replacement = "{int}"
-	case n >= 16 && e.Tags&plans.PathNonHex == 0:
-		part.Replacement = "{hex}"
-	case e.Tags&plans.PathSpecial != 0:
-		part.Replacement = "{suspect}"
-	default:
-		part.Fold = e.Tags&plans.PathNeedsFold != 0
 	}
 	p.Depth++
 	if part.Replacement != "" {
 		p.Dynamic++
 	}
-	part.Field = part.Replacement != "" || screen && e.Count >= 2
+
 	if part.Field {
 		p.Fields++
 		p.FieldBytes += part.Span.End - part.Span.Start
@@ -155,4 +140,29 @@ func (p HTTPRouteProjection) Complete(f ragel.PathFacts, size int) bool {
 		return f.Mask == [4]uint64{}
 	}
 	return f.Mask == [4]uint64{1 << '/'}
+}
+
+// projectPathPart is shared by the segment subscriber and route summary.
+// The subscriber already knows the full width of a grouped operand.
+func projectPathPart(e ragel.PathSegment, size int, screen bool) (part HTTPRoutePart) {
+	part.Index = e.Index
+	part.Span = HTTPFieldSpan{Start: e.Start, End: e.End}
+	n := e.End - e.Start
+	switch {
+	case e.Has(vecplan.PathEmbedded):
+		part.Replacement = "{suspect}"
+		part.Span.End = size
+	case e.UUID:
+		part.Replacement = "{uuid}"
+	case e.Tags&plans.PathNonDigit == 0:
+		part.Replacement = "{int}"
+	case n >= 16 && e.Tags&plans.PathNonHex == 0:
+		part.Replacement = "{hex}"
+	case e.Tags&plans.PathSpecial != 0:
+		part.Replacement = "{suspect}"
+	default:
+		part.Fold = e.Tags&plans.PathNeedsFold != 0
+	}
+	part.Field = part.Replacement != "" || screen && e.Count >= 2
+	return
 }

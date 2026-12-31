@@ -16,13 +16,13 @@ func pairs(s ragel.States, name string, key, value ragel.Role, target, record bo
 	v := name + "-value"
 	s[name] = []ragel.Edge{ragel.On("=", v, ragel.Link(key)), ragel.On("&", name, ragel.Flush()), ragel.Otherwise("", ragel.Take(key))}
 	s[v] = []ragel.Edge{ragel.On("&", name, ragel.Emit(value)), ragel.Otherwise("", ragel.Take(value))}
-	finish := func(state string, end ragel.Op) {
+	finish := func(state string, role, left ragel.Role, end ragel.Op) {
 		if target {
-			s[state] = append(s[state], ragel.On(" ", "version", end), ragel.On("\t", "version", end, startMark(record, badRequestLine)), ragel.On("\r\n", "bad-line", end, malformed))
+			s[state] = append(s[state], targetGap(s, state, role, left, startMark(record, badRequestLine)), ragel.On("\t", "version", end, startMark(record, badRequestLine)), ragel.On("\r\n", "bad-line", end, malformed))
 		} else {
 			s[state] = append(s[state], ragel.AtEnd(end))
 		}
 	}
-	finish(name, ragel.Flush())
-	finish(v, ragel.Emit(value))
+	finish(name, key, 0, ragel.Flush())
+	finish(v, value, value, ragel.Emit(value))
 }

@@ -3,6 +3,7 @@ package plans
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // WireParameter selects occurrence spellings for the dissection API.
@@ -33,7 +34,9 @@ func ParameterSources() []ragel.FlowSource {
 		src[i].Plan = parameterRequest
 		for k := range src[i].Bindings {
 			p := &src[i].Bindings[k]
-			if p.Role == CookieName {
+			if p.Role == Path {
+				p.Segments = &ragel.PathColumns{Part: ragel.FlowContent, Role: Content, Grammar: vecplan.View(ragel.PercentView), Join: true, Tail: vecplan.PathEmbedded}
+			} else if p.Role == CookieName {
 				p.List = cookieplan.RankedFields(false)
 				p.JoinMatched = true
 				p.ReferenceNames = false
