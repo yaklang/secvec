@@ -808,6 +808,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		}
 		w.context.fieldAt(idx, b.slots[idx], &w.views.fields[idx], v, score, measures)
 	}
+	if w.values.active {
+		w.values.column.staticPage = res.staticPage(&w.views.fields[idx], v)
+	}
 	w.commitRank(idx, loc, &w.views.fields[idx], v, win, score, risk)
 }
 

@@ -307,6 +307,12 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 		w.attributeCappedTopK(f, &r, &out, screen, high)
 		return out, nil
 	}
+	if screen && !out.Incomplete && out.PolicyViolation == 0 && c.cues > 0 &&
+		!c.conflict && !c.islandOverflow && c.islandAlert.Source == "" && c.relationAlert.Source == "" &&
+		c.fieldHint.Kind == 0 && c.navigation.Kind == 0 && c.directive.Kind == 0 && c.flags == 0 && r.Vector[117] == 0 &&
+		r.Regions.MaxDeselected < minHTTPValueRank {
+		w.commitClosedPages(&r.Regions, c.cues)
+	}
 	if screen && out.Alert && !out.Incomplete && out.PolicyViolation == 0 && w.placedLabels(&r.Regions) {
 		out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedMetadata, HTTPAttribution{}
 		return out, nil

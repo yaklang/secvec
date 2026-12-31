@@ -140,25 +140,25 @@ func (m *HTTPMultiModel) InspectValuesInto(raw []byte, cfg HTTPMultiConfig, prof
 }
 
 type httpValueSlot struct {
-	redirectWitness                                         bool
-	serviceReference                                        bool
-	counts                                                  httpValueCounts
-	placement                                               labelPlacement
-	tracks                                                  httpReviewTracks
-	resolution, verified                                    HTTPResolution
-	sqlEvidence, markupPair, passive, isolatedLink          bool
-	computed, launch, eventLabel, clickCaption, history     bool
-	timing                                                  bool
-	uncorroborated, codeOrDocSuppressed, verifiedCodeDoc    bool
-	proseOrSearchSuppressed                                 bool
-	cleanBare, macroURL                                     bool
-	verifiedTemplate, verifiedORM, verifiedStructuredDoc    bool
-	activeTagSink, subshellCmd, hardSubshell, arithProbe    bool
-	evidenceTier                                            uint8
-	businessVeto                                            uint8
-	vector                                                  HTTPValueVector
-	redirect, obfuscated, bare, canary, template, eventAttr bool
-	tripleSlash, navigation                                 bool
+	redirectWitness                                                  bool
+	serviceReference                                                 bool
+	counts                                                           httpValueCounts
+	placement                                                        labelPlacement
+	tracks                                                           httpReviewTracks
+	resolution, verified                                             HTTPResolution
+	sqlEvidence, markupPair, passive, isolatedLink                   bool
+	computed, launch, eventLabel, clickCaption, history              bool
+	timing                                                           bool
+	uncorroborated, codeOrDocSuppressed, verifiedCodeDoc             bool
+	proseOrSearchSuppressed                                          bool
+	cleanBare, macroURL                                              bool
+	closedPage, verifiedTemplate, verifiedORM, verifiedStructuredDoc bool
+	activeTagSink, subshellCmd, hardSubshell, arithProbe             bool
+	evidenceTier                                                     uint8
+	businessVeto                                                     uint8
+	vector                                                           HTTPValueVector
+	redirect, obfuscated, bare, canary, template, eventAttr          bool
+	tripleSlash, navigation                                          bool
 }
 
 func (s *httpValueScratch) reserve(slot int, risk float32) int {

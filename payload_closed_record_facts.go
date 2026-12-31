@@ -12,9 +12,7 @@ import (
 func DocumentRoleColumns() (*ragel.ColumnForms, error) { return documentRoleColumns() }
 
 var documentRoleColumns = sync.OnceValues(func() (*ragel.ColumnForms, error) {
-	return vecplan.ClosedRecordColumns(vecplan.MarkupAtoms{
-		Start: pageStart, Heading: plainHeading, Text: plainText, Space: htmlGap, Path: localAnchorPath, Attr: plainAttr,
-	})
+	return vecplan.ClosedRecordColumns(vecplan.StaticMarkup())
 })
 
 // DocumentRoles distinguishes bounded syntactic evidence from a decision
@@ -68,7 +66,7 @@ func (d DocumentRoles) Explains(family string) bool {
 	case ClassXXE:
 		return d.Page
 	case ClassCRLF:
-		return d.FileRecord || d.NumericRows
+		return d.FileRecord || d.NumericRows || d.Tabular()
 	}
 	return false
 }

@@ -110,6 +110,12 @@ func (z *payloadIntervals) intervalDecision(ev ragel.IntervalDelivery, p Predict
 	if !p.IsAttack {
 		return d, 0
 	}
+	// A closed document explains only a model cue in its own family.
+	// Independently localized actions above always retain precedence.
+	if ev.Span.Start == 0 && ev.Span.End == z.width && z.document.Explains(p.Label) {
+		d.Source = PayloadFromContext
+		return d, 0
+	}
 	ref := classifyCitation(z.plan, ev.Parent.Results(), &z.stats)
 	if ref.reference(sum, &p) {
 		d.Source = PayloadFromContext

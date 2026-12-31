@@ -11,6 +11,7 @@ import (
 // A summary describes the subscribed view. It never certifies another
 // view, a prefix, a sampled column or an uncommitted sibling.
 type valueObservations struct {
+	staticPage                                                          bool
 	plain, decoded                                                      reviewTrack
 	destination                                                         columnDestination
 	relation                                                            fieldRelation
@@ -112,6 +113,7 @@ func (o *valueObservations) capture(a ragel.FlowActions, complete bool) {
 // apply only consumes facts and upstream features. A contradiction from
 // another independent primitive prevents an isolated-cue resolution.
 func (o *valueObservations) apply(dst *httpValueSlot, loc ParamLocation, m *httpFieldMeta, base *PVec2x) {
+	dst.closedPage = o.staticPage
 	if o.width == 0 || m.truncated || m.component != httpValueOnly || m.identifier || m.filename || m.noTrack || m.overflow || m.residual || m.invalidEscapes != 0 || base[Dim2xSuppressSourceCode] >= minHTTPValueRisk {
 		return
 	}
@@ -151,5 +153,49 @@ func (o *valueObservations) apply(dst *httpValueSlot, loc ParamLocation, m *http
 		dst.resolution = HTTPResolvedPreference
 	case title && singleFamily(v[:], titleHints):
 		dst.resolution = HTTPResolvedTitle
+	}
+}
+
+// A page explains markup syntax on its own complete value only. Neither
+// neighboring fields nor other primitive families inherit this result.
+func (r *FieldResult) staticPage(m *httpFieldMeta, v *PVec2x) bool {
+	p := r.Signals.Page
+	if !p.Committed || p.Status != 0 || p.Forms|p.Alternate == 0 || p.Width == 0 ||
+		p.View != r.View || p.Width != r.Spelling.SourceWidth || r.Spelling.Sampled || r.Spelling.Reduced ||
+		r.State != FieldReady || r.Facts.Status != 0 || r.Identity.Discontinuous ||
+		!m.semanticValue() || m.filename || m.fileContent || m.jointBinding || m.residual || m.invalidEscapes != 0 {
+		return false
+	}
+	const markup = 1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24) | 1<<(DimPrimXXEEntity-24)
+	return singleFamily(v[:], markup)
+}
+
+// Wait for all siblings, not just those already ranked at the end of a
+// field. Every contributing value must be covered and unambiguous. Slots
+// below the input cut can still belong to previously evicted fields.
+func (w *HTTPRegionWorkspace) commitClosedPages(report *HTTPRegionReport, remaining int) {
+	ranks := w.top.Finish()
+	if remaining > len(ranks) {
+		return
+	}
+	for j, r := range ranks {
+		v := &report.Fields[j].Vector
+		if v[DimHTTPParamRisk] < minHTTPValueRisk {
+			continue
+		}
+		if !w.values.slots[r.Slot].closedPage || v[DimHTTPParamRepeated] != 0 || v[DimHTTPParamComplete] == 0 || v[DimHTTPParamIncomplete] != 0 || v[DimHTTPParamContainerConflict] != 0 {
+			return
+		}
+		remaining--
+	}
+	if remaining != 0 {
+		return
+	}
+	for j, r := range ranks {
+		if report.Fields[j].Vector[DimHTTPParamRisk] >= minHTTPValueRisk {
+			dst := &w.values.slots[r.Slot]
+			dst.verifiedStructuredDoc = true
+			dst.verified = HTTPResolvedMetadata
+		}
 	}
 }

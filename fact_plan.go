@@ -49,7 +49,15 @@ var compiledFullHTTPPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
 	if e != nil {
 		return nil, e
 	}
-	return columns.Bind(p)
+	p, e = columns.Bind(p)
+	if e != nil {
+		return nil, e
+	}
+	doc, e := plans.PageLanguage()
+	if e != nil {
+		return nil, e
+	}
+	return p.WithValueLanguage(doc)
 })
 
 // Exact HTTP method token IDs emitted directly by minirehs on FlowMethod.
@@ -131,7 +139,15 @@ var compiledPayloadDetectPlan = sync.OnceValues(func() (*ragel.PartitionDelivery
 	if err != nil {
 		return nil, err
 	}
-	return ragel.CompilePartitionDelivery(vecplan.SectionLayout(), detailed, vecplan.LexicalKeyPlan(), vecplan.DocumentSourceLimit)
+	p, err := ragel.CompilePartitionDelivery(vecplan.SectionLayout(), detailed, vecplan.LexicalKeyPlan(), vecplan.DocumentSourceLimit)
+	if err != nil {
+		return nil, err
+	}
+	forms, err := DocumentRoleColumns()
+	if err != nil {
+		return nil, err
+	}
+	return p.WithSourceForms(forms)
 })
 
 func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {

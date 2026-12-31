@@ -9,6 +9,7 @@ import (
 // provisional winner contains only detached model and evidence data. A
 // later interval can never change the span or grammar of that evidence.
 type payloadIntervals struct {
+	document                DocumentRoles
 	stream                  ragel.PartitionDelivery
 	buf                     *structureBuffers
 	plan                    *payloadActions
@@ -35,6 +36,7 @@ type payloadIntervals struct {
 func (z *payloadIntervals) reset(p *payloadActions, m *Model, mode ContentMode, content func(int, ContentProfile), views func(int, ContentViews), obs *payloadStructureObserver, tr *familyTrace, width int) {
 	z.plan, z.model, z.mode, z.content, z.views, z.structure, z.trace = p, m, mode, content, views, obs, tr
 	z.width, z.count, z.init = width, 0, 0
+	z.document = DocumentRoles{}
 	z.selected, z.failed, z.ready, z.formats = false, false, false, 0
 	z.best, z.bestWeight = PayloadDetection{}, 0
 	z.signal = lexicalSignal{}
@@ -45,6 +47,9 @@ func (z *payloadIntervals) release() {
 }
 func (z *payloadIntervals) OpenPartitions(v ragel.PartitionOverview) {
 	z.count, z.unclosed, z.imbalance = v.Count, v.Unclosed, v.Imbalance
+	if v.HasForms && v.Forms.Width == z.width && v.Count == 1 && !v.Unclosed {
+		z.document = ProjectDocumentRoles(&v.Forms)
+	}
 	z.outer = vecplan.OuterObject(v.Envelope, v.Mask[0]&(uint64(1)<<';') != 0)
 }
 func (z *payloadIntervals) BeginInterval(i int, part ragel.Partition) ragel.ContextFlag {

@@ -3,11 +3,13 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // FieldSignals contains independent, scope-checked facts. A vector score,
 // an arbitrary domain suffix or a keyword alone cannot supply these facts.
 type FieldSignals struct {
+	Page             ragel.ValueForms
 	Syntax           ColumnSemantics
 	reservedSpelling bool
 	label            ragel.SeriesLabel
@@ -28,6 +30,9 @@ type FieldSignals struct {
 func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 	s.label = out.Label()
 	s.Syntax = readColumnSyntax(out)
+	if p, e := vecplan.PageColumns(); e == nil {
+		s.Page = out.ValueForms(p)
+	}
 	switch part {
 	case plans.FlowTarget, plans.FlowHeaderValue, plans.FlowAttributeName:
 		s.Line = readHeaderSeries(out)

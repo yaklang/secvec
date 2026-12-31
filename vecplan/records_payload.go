@@ -45,7 +45,10 @@ func (m MarkupAtoms) forms() []string {
 	paragraph := elem("p", m.Text)
 	heading := m.Heading + gap
 	link := "<a" + attr("href", m.Path) + ">" + m.Text + "</a>" + gap
-	landmarks := elem("header", heading) + elem("main", `(`+paragraph+`)+(`+link+`)*`) + elem("footer", m.Text)
+	list := elem("ul", "("+elem("li", m.Text)+")+")
+	landmarks := elem("header", "("+heading+"|"+link+")") +
+		elem("main", "("+heading+")?("+paragraph+")+("+list+")?("+link+")*") +
+		elem("footer", "("+m.Text+"|"+paragraph+")")
 	page := m.Start + `(` + heading + `)?(` + paragraph + `)+` + end
 	button := elem("button", m.Text)
 	control := func(fields string) string { return "<input" + fields + gap + "/?>" + gap }
@@ -70,7 +73,10 @@ func (m MarkupAtoms) forms() []string {
 	context := `"@context"` + gap + ":" + gap + `"https://schema[.]org/?"`
 	data := "<script" + attr("type", `application/ld[+]json`) + ">" + gap + `\{` + gap + `(` + item + gap + "," + gap + context + "|" + context + gap + "," + gap + item + `)` + gap + `\}` + gap + "</script>"
 	labeledLogin := form("/(login|sign-in|session)", elem("label", m.Text+control(typ("email")+name("email")+`[ \t]+required`))+elem("label", m.Text+control(name("password")+typ("password")))+button)
-	query := "<form" + attr("method", "get") + attr("action", "/search") + ">" + gap + control(name("(q|query)")+value(m.Text)) + button + "</form>"
+	query := "<form" + attr("method", "get") + "(" +
+		attr("action", "/search") + ">" + gap + control(name("(q|query)")+value(m.Text)) + "|" +
+		attr("action", m.Path) + ">" + gap + control(typ("search")+name("(q|query)")) +
+		")" + button + "</form>"
 	forms := []string{page, m.Start + landmarks + end, login, m.Start + "(" + heading + ")?" + login + gap + end, photo, profile, m.Start + search + gap + end, data, labeledLogin, query, m.Start + heading + end}
 	for i := range forms {
 		forms[i] = "(?i:" + forms[i] + ")"
@@ -82,7 +88,7 @@ func (m MarkupAtoms) forms() []string {
 // reducer together. Keys, nesting and closure come from RecordPlan.
 // Content tags alone never commit a manifest.
 func ClosedRecordColumns(markup MarkupAtoms) (*ragel.ColumnForms, error) {
-	symbols, err := docSymbols()
+	symbols, err := markupSymbols()
 	if err != nil {
 		return nil, err
 	}
@@ -159,15 +165,24 @@ func ClosedRecordColumns(markup MarkupAtoms) (*ragel.ColumnForms, error) {
 		Quoted:    fieldplan.CompileWireForms(cell + `((,[ \t]*(\r?\n)?|\r?\n)` + cell + `)*`),
 		Separator: ',', Quote: '"', MaxRows: 512, MaxColumns: 128}
 	return ragel.CompileColumnForms(ragel.ColumnFormsSpec{
-		Limit: 4096, Symbols: symbols, Reserved: "\x01\x02\x1f", OtherLetters: 0x1f, Table: &table, Count: ",",
+		Limit: 4096, Symbols: symbols, Reserved: "\x01\x02\x1e\x1f", OtherLetters: 0x1f, Table: &table, Count: ",",
 		Spans: spans, Equal: []ragel.ColumnEquality{{Left: 0, Right: 1, FoldInitial: true}, {Left: 2, Right: 3, FoldInitial: true}}, Forms: forms, Record: &ragel.ColumnRecordSpec{Head: head, Plan: records, QuotedClass: [256]byte{1: 'X', 2: '.'}},
 	})
 }
 
-func docSymbols() (*ragel.SymbolMap, error) {
+func docSymbols() (*ragel.SymbolMap, error) { return textSymbols(nil) }
+
+func markupSymbols() (*ragel.SymbolMap, error) {
+	return textSymbols([]ragel.SymbolRange{
+		{First: '、', Last: '、', Bytes: "\x1e"},
+		{First: '：', Last: '；', Bytes: "\x1e"},
+	})
+}
+
+func textSymbols(extra []ragel.SymbolRange) (*ragel.SymbolMap, error) {
 	reject := ragel.SymbolValue{Class: 1}
-	return ragel.CompileScriptMap(reject, reject, []ragel.SymbolRange{
+	return ragel.CompileScriptMap(reject, reject, append([]ragel.SymbolRange{
 		{First: '。', Last: '。', Bytes: "\x02"}, {First: '！', Last: '！', Bytes: "\x02"},
 		{First: '，', Last: '，', Bytes: "\x02"}, {First: '？', Last: '？', Bytes: "\x02"},
-	}, "Han", ragel.SymbolValue{Byte: 1})
+	}, extra...), "Han", ragel.SymbolValue{Byte: 1})
 }
