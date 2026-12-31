@@ -101,6 +101,7 @@ type HTTPRegionWorkspace struct {
 	content                       httpContentSlots
 	sampling                      edgeSampling
 	headers                       *headerProjectionCache
+	protocolMemo                  *protocolColumnCache
 	sharedPrefixes                *projectionTable
 	neutral                       *valueMemo
 	byteBudget                    HTTPByteBudget
@@ -172,6 +173,7 @@ type HTTPRegionWorkspace struct {
 }
 
 type httpEmitState struct {
+	headerMemo       *headerProjectionCache
 	ranks            rankRun
 	proto            httpProtocolFacts
 	start            plans.RequestRecord
@@ -352,6 +354,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.emitReq = rawReq
 	w.emitLim = cfg.Limits
 	w.emitSt = httpEmitState{proto: httpProtocolFacts{ingress: w.framing.UntrustedClientIPHeaders}}
+	w.emitSt.headerMemo = w.headers.begin(w)
 	w.omittedEvidence = FieldWitness{}
 	if w.emitFn == nil {
 		w.emitFn = w.emitHTTPRegionField
@@ -362,6 +365,11 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	if err := w.session.session.cursor.ConfigureExtent(ragel.ExtentOptions{RestorePlain: w.framing.RecoverPlaintextCoding && !w.framing.WireMessage, MaxOutput: w.budget.decodeBytes, Decoded: w.budget.contentDecoded || !w.context.screen && w.context.active}); err != nil {
 		return HTTPRegionReport{}, err
+	}
+	if p := w.protocolMemo; p != nil {
+		if err := w.session.session.cursor.ObserveEnvelope(p.acceptEnvelope); err != nil {
+			return HTTPRegionReport{}, err
+		}
 	}
 	w.session.session.consumer.attachments = &w.views
 	w.session.session.consumer.layoutScreen = w.context.screen
@@ -504,6 +512,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	v, ok := res.vectorPtr()
 	st := &w.emitSt
 	st.proto.observeRequest(res, v, ok)
+	if p := w.protocolMemo; p != nil {
+		p.field(res)
+	}
 	if ragel.WorkEnabled && w.work != nil {
 		w.work.receipt(res, ok)
 	}
@@ -512,10 +523,12 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	}
 	var (
-		loc       ParamLocation
-		name      string
-		container uint8
-		isIdent   bool
+		reduction  headerScore
+		calculated bool
+		loc        ParamLocation
+		name       string
+		container  uint8
+		isIdent    bool
 	)
 	switch id.Part {
 	case plans.FlowMethod:
@@ -546,6 +559,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		}
 		loc, name = LocPath, "_uri_path"
 	case plans.FlowHeaderValue:
+		reduction, calculated = st.headerMemo.reduce(w, res, v)
 		if !st.proto.admitHeader(res, v) {
 			return
 		}
@@ -707,7 +721,10 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	if w.structure != nil {
 		w.projectStructure(idx, loc, lf.Raw.Bytes)
 	}
-	risk := maxParamSlotAttack(v)
+	risk := reduction.risk
+	if !calculated {
+		risk = maxParamSlotAttack(v)
+	}
 	var score float32
 	var sparseRank bool
 	if isIdent {
@@ -720,7 +737,10 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		score = .01 + .02*risk
 	} else {
 		w.totals.observe(&w.views, idx, loc, name, v, risk)
-		score = httpRegionScore(v, risk)
+		score = reduction.priority
+		if !calculated {
+			score = httpRegionScore(v, risk)
+		}
 		if w.collectGlobal {
 			w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, score, win, w.values.globalPeaks)
 		}

@@ -52,6 +52,7 @@ const (
 	HeaderChallenge
 	HeaderLocation
 	HeaderDisposition
+	HeaderNegotiation
 )
 
 // HeaderTrust exports the compiled property role for proxy/client trust headers.
@@ -114,6 +115,7 @@ var requestHeaderPlan = func() *ragel.PropertyPlan {
 	s.Add(HeaderReferer, 0, "referer")
 	s.Add(HeaderOrigin, 0, "origin")
 	s.Add(HeaderAccept, 0, "accept")
+	s.Add(HeaderNegotiation, 0, "accept-charset")
 	s.Add(HeaderConnection, 0, "connection")
 	s.Add(HeaderTE, 0, "te")
 	s.Add(HeaderCookie, 0, "cookie")

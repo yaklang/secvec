@@ -9,7 +9,8 @@ import (
 	"testing"
 )
 
-// Exercise the production reuse contract one role at a time. A one-entry
+// Exercise the protocol-column contract independently of the opt-in
+// metadata header cache, which must never retain bodies or origins. A one-entry
 // table makes a same-length replacement collide in the very same bucket.
 // A cleared source must not alter the entry. An independently computed
 // projection of the replacement must not inherit poisoned evidence.
@@ -18,9 +19,7 @@ func argumentContractReuse(t testing.TB, lane int, value []byte, eligible bool) 
 	var w, direct HTTPRegionWorkspace
 	defer w.Close()
 	defer direct.Close()
-	if err := w.SetHeaderCache(1); err != nil {
-		t.Fatal(err)
-	}
+	w.ObserveProtocolColumns(func(HTTPProtocolColumn) {})
 	det, err := DefaultHTTPDetector()
 	if err != nil {
 		t.Fatal(err)
@@ -55,15 +54,15 @@ func argumentContractReuse(t testing.TB, lane int, value []byte, eligible bool) 
 	}
 	primary := packet(value)
 	check(primary)
-	entry := &w.headers.entries[0]
+	entry := &w.protocolMemo.entries[lane]
 	snapshot := *entry
 	clear(primary)
 	if *entry != snapshot {
 		t.Error("cache borrowed a request buffer")
 	}
-	_, hits, n := w.HeaderCacheStats()
+	_, hits, n := w.ProtocolColumnStats()
 	check(packet(value))
-	_, again, width := w.HeaderCacheStats()
+	_, again, width := w.ProtocolColumnStats()
 	if (again-hits == 1 && width-n == uint64(len(value))) != eligible || (eligible && (entry.length != len(value) || *entry != snapshot)) || (!eligible && (again != hits || width != n)) {
 		t.Errorf("cache cutoff or reuse mismatch for lane %d width %d: %d hits %d bytes", lane, len(value), again-hits, width-n)
 	}
@@ -72,7 +71,7 @@ func argumentContractReuse(t testing.TB, lane int, value []byte, eligible bool) 
 	entry.zeroSignal = !entry.zeroSignal
 	entry.prefix[0] += 1
 	check(packet(changed))
-	_, after, _ := w.HeaderCacheStats()
+	_, after, _ := w.ProtocolColumnStats()
 	if after != again || eligible && entry.key == snapshot.key {
 		t.Error("same bucket and width accepted a changed key")
 	}
@@ -99,9 +98,7 @@ func TestArgumentContractDetectorCache(t *testing.T) {
 	}
 	var w HTTPRegionWorkspace
 	defer w.Close()
-	if err := w.SetHeaderCache(16); err != nil {
-		t.Fatal(err)
-	}
+	w.ObserveProtocolColumns(func(HTTPProtocolColumn) {})
 	det, err := DefaultHTTPDetector()
 	if err != nil {
 		t.Fatal(err)

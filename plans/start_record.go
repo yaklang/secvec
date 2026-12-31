@@ -47,3 +47,26 @@ func bindStartRecord(s ragel.States, enabled bool) {
 	}
 	s["request-end"] = []ragel.Edge{ragel.On("\n", "header", startMark(enabled, lineCommitted)), ragel.Otherwise("bad-line", malformed, invalid)}
 }
+
+// ProtocolBodyWindow bounds the independent protocol-marker subscription.
+// This prefix is never a substitute for a complete entity.
+const ProtocolBodyWindow = 2048
+
+// ProtocolColumn defines the three separately bounded request summaries.
+type ProtocolColumn uint8
+
+const (
+	AgentColumn ProtocolColumn = iota
+	EntityColumn
+	OriginColumn
+)
+
+func (p ProtocolColumn) ReuseLimit() int {
+	switch p {
+	case AgentColumn:
+		return 256
+	case EntityColumn, OriginColumn:
+		return 128
+	}
+	return 0
+}

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
 
 // Bind the protocol declarations without constructing the payload engine.
@@ -109,5 +110,9 @@ func argumentProtocolBatch(t testing.TB, p *ragel.Program, scanner *ragel.Region
 
 func (r *argumentProtocol) batch(t testing.TB, parts [4][]byte) ([4]*httpProtocolFlags, ragel.RegionStats) {
 	t.Helper()
+	// The independent reference keeps its original 2048-byte entity
+	// window. Bind that same declared input to the batch, without
+	// truncating other roles or using a sampled window as a body.
+	parts[2] = parts[2][:min(len(parts[2]), plans.ProtocolBodyWindow)]
 	return argumentProtocolBatch(t, r.declarations.requestProg, r.scanner, parts)
 }
