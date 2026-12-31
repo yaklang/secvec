@@ -747,7 +747,7 @@ func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, 
 		return false, nil
 	}
 	if serialization || authority || cmdPath || jwt && !has(DimValueURLSafe) || slot.template ||
-		has(DimPrimNoSQLLDAP) && (quote || group || (v[DimValueDollar] > 0 || v[DimValueEqual] > 0) && (v[DimValueGrouping] > 0 || v[DimValueBraces] > 0)) {
+		has(DimPrimNoSQLLDAP) && (quote || group || slot.hasAssignmentMarker() && (v[DimValueGrouping] > 0 || v[DimValueBraces] > 0)) {
 		return false, &f.decision
 	}
 	return false, &f.high
