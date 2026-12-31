@@ -192,7 +192,7 @@ func (p *httpProtocolFacts) observeResponse(res *FieldResult) {
 // header values for field ranking while avoiding benign transport framing
 // headers (Content-Length, Connection, Accept-Encoding, etc.) when clean.
 func (p *httpProtocolFacts) admitHeader(res *FieldResult, v *PVec2x) bool {
-	if p.incident != 0 {
+	if p.incident != 0 || res.Signals.Callback {
 		return true
 	}
 	// Client address chains are request metadata. Only the claimant,

@@ -34,6 +34,7 @@ const (
 	valueIdentity
 	valueFormSections
 	valueXML
+	valueHTTP1
 )
 
 // These flags belong to one message and are cleared by cursor.Reset.
@@ -67,6 +68,10 @@ const (
 	partMalformed
 	RequiresLabel
 	MarkupEntity
+	badRequestLine
+	versionOne
+	lineCommitted
+	bareLineFeed
 )
 
 func fields() ragel.Schema {
@@ -102,6 +107,7 @@ func fields() ragel.Schema {
 	add(valueNoBody, ragel.WordExact, "204", "304")
 	add(valueNoBody, ragel.WordPrefix, "1")
 	add(nameCredential, ragel.WordExact, "authorization")
+	add(valueHTTP1, ragel.WordExact, "HTTP/1.0", "HTTP/1.1")
 	return ragel.Schema{Words: words}
 }
 

@@ -342,6 +342,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.pathOperation(b)
 	m.scalarPredicates(b)
 	m.scalarListings(b)
+	m.spec.regs.bound = vecplan.DeclareBoundActions(b)
 	attributes := vecplan.DeclareActiveAttributes(b)
 	m.spec.regs.attributeStart, m.spec.regs.attributeEnd = attributes.Start, attributes.End
 	m.scriptElement(b)
@@ -608,60 +609,9 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	// equality before checking the open tag. Older scanners use the same
 	// 125-byte lookbehind and 120-byte attribute limit in the callback.
 	trigger := b.Re(`[\x00-\x20/'"]on[a-z]{3,18}[ \t]*=`, minirehs.FlagCaseless)
-	if guarded, ok := any(b).(interface {
-		GuardTagAttribute(uint16, uint8, uint16, ragel.Expr) ragel.Expr
-	}); ok {
-		tag := guarded.GuardTagAttribute(125, 19, 120, trigger)
-		value := b.GuardMinRemaining(1, b.GuardNextNot('=', tag))
-		b.RuleFlag(f.inlineTagOnEvent, b.GuardFlagClear(f.inlineTagOnEvent, value))
-		return
-	}
-	b.OnMatch(trigger, func(ctx *ragel.ActionCtx) {
-		if ctx.HasFlag(f.inlineTagOnEvent) {
-			return
-		}
-		la := ctx.Lookahead(1)
-		if len(la) == 0 || la[0] == '=' {
-			return
-		}
-		mf, mt := ctx.MatchStart(), ctx.MatchEnd()
-		lb := ctx.Lookbehind(125)
-		lbLen := len(lb)
-		for idx := lbLen - 1; idx >= 0; idx-- {
-			b0 := lb[idx]
-			if b0 == '>' {
-				return
-			}
-			if b0 == '<' {
-				k := mf - (lbLen - idx)
-				if idx+1 < lbLen && isASCIIAlphaByte(lb[idx+1]) {
-					jOff := idx + 2
-					for jOff < lbLen && jOff < idx+20 {
-						c := lb[jOff]
-						if isASCIIAlphaByte(c) || (c >= '0' && c <= '9') || c == '-' || c == ':' {
-							jOff++
-						} else {
-							break
-						}
-					}
-					j := mf - (lbLen - jOff)
-					if j <= mf && mf-j < 120 && mt <= j+120 {
-						var sep byte
-						if jOff < lbLen {
-							sep = lb[jOff]
-						} else if mb := ctx.MatchedBytes(); len(mb) > 0 {
-							sep = mb[0]
-						}
-						if sep <= ' ' || sep == '/' || sep == '"' || sep == '\'' {
-							ctx.SetFlag(f.inlineTagOnEvent)
-							return
-						}
-					}
-				}
-				_ = k
-			}
-		}
-	})
+	tag := b.GuardTagAttribute(125, 19, 120, trigger)
+	value := b.GuardMinRemaining(1, b.GuardNextNot('=', tag))
+	b.RuleFlag(f.inlineTagOnEvent, b.GuardFlagClear(f.inlineTagOnEvent, value))
 }
 
 // ==================== Early-Parking Short Escaped-Newline Trailing Shell Cmd Tracker ====================

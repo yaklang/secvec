@@ -67,15 +67,8 @@ func compile(start string, reply, isolated, parameters bool) *ragel.MachinePlan 
 		}
 		states["reason"] = line(Reason, "header")
 	} else {
-		states["method"] = column(Method, "path")
-		states["path"] = []ragel.Edge{
-			ragel.On("?", "query", ragel.Emit(Path)),
-			ragel.On(" \t", "version", ragel.Emit(Path)),
-			ragel.On("\r\n", "bad-line", ragel.Flush(), malformed),
-			ragel.Otherwise("path", ragel.Take(Path)),
-		}
-		queryFields(states)
-		states["version"] = append([]ragel.Edge{ragel.On(" \t", "", ragel.Mark(AmbiguousTarget), ragel.Take(Version))}, line(Version, "header")...)
+		bindStartRecord(states, isolated)
+		queryFields(states, isolated)
 	}
 	headers(states, reply, isolated, parameters)
 	cookies(states, reply)

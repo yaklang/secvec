@@ -174,6 +174,7 @@ type HTTPRegionWorkspace struct {
 type httpEmitState struct {
 	ranks            rankRun
 	proto            httpProtocolFacts
+	start            plans.RequestRecord
 	method           string
 	rawTarget        string
 	pendingHeader    string
@@ -388,7 +389,13 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.session.deliverExtent(&b.stats, used, len(rawReq), source)
 	proto := &w.emitSt.proto
-	proto.observeDelivery(w.session.session.cursor.Extent())
+	c := &w.session.session.cursor
+	extent, controls := c.Extent(), c.ControlBits()
+	proto.observeDelivery(extent)
+	w.budget.unsupportedLine = !w.emitSt.start.Supported(controls, w.framing.WireMessage)
+	if w.framing.WireMessage && controls&(plans.HasLength|plans.HasTransfer) == 0 && extent.Open && extent.Input > 0 {
+		b.stats.mark(HTTPBodyLengthMismatch)
+	}
 	method := w.emitSt.method
 	rawTarget := w.emitSt.rawTarget
 	hasIdentifiers := w.emitSt.hasIdentifiers
@@ -512,13 +519,17 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	)
 	switch id.Part {
 	case plans.FlowMethod:
+		st.start.MethodWidth = end - start
 		if st.proto.method != "" {
 			st.method = st.proto.method
 		} else {
 			st.method = text
 		}
 		return
-	case plans.FlowProtocol, plans.FlowStatusCode, plans.FlowReason:
+	case plans.FlowProtocol:
+		st.start.VersionOffset = start
+		return
+	case plans.FlowStatusCode, plans.FlowReason:
 		return
 	case plans.FlowHeaderName:
 		st.pendingHeader, st.pendingHeaderPar = text, id.Parent
@@ -629,6 +640,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	if kind != 0 {
 		w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Index: -1, Location: loc, Track: track}
 		w.context.evidenceTier = 3
+		if w.values.shadowing {
+			w.values.basis = HTTPBasisUnknown
+		}
 		w.omittedEvidence = FieldWitness{Identity: id, View: res.View, RawStart: start, RawEnd: end}
 	}
 	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
@@ -732,6 +746,17 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	}
 	if w.context.active {
+		// Scalar claims require admission, but not a Top-K win. The
+		// protocol can independently report an omitted header conflict.
+		if w.context.screen && w.context.evidenceTier < 3 && !isIdent {
+			if r := w.values.column.relation; r.kind != 0 && r.admissible(v, res) {
+				w.context.evidence = HTTPBehaviorEvidence{Kind: r.kind, Index: idx, Location: loc, Track: r.track}
+				w.context.evidenceTier = 3
+				if w.values.shadowing {
+					w.values.basis = r.basis
+				}
+			}
+		}
 		if kind != 0 {
 			w.context.evidence.Index = idx
 			w.omittedEvidence = FieldWitness{}

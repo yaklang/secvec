@@ -11,6 +11,7 @@ import (
 // A summary describes the subscribed view. It never certifies another
 // view, a prefix, a sampled column or an uncommitted sibling.
 type valueObservations struct {
+	relation                                                            fieldRelation
 	stats                                                               ragel.StreamStats
 	source                                                              fieldProvenance
 	measures                                                            valueMeasures
@@ -24,6 +25,30 @@ func (o *valueObservations) captureSpelling(out ragel.FlowOutput, complete bool)
 		a, _ = out.OriginalActions()
 	}
 	o.capture(a, complete)
+	if !complete {
+		// A malformed inner expression is not a transport gap. Inspect the
+		// independently completed action spelling only. Keep the field's
+		// recovery status and never borrow the normal clean-field measures.
+		z, _ := out.FactsPtr()
+		if z == nil || z.Raw.Status != ragel.Invalid|ragel.Recovered || z.Status&(ragel.Pending|ragel.Truncated|ragel.Overflow|ragel.Partial) != 0 ||
+			z.Raw.Bytes != z.RawEnd-z.RawStart || out.Identity().Discontinuous || out.ActionView() != ragel.RawView {
+			return
+		}
+		m := out.ActionSpelling()
+		if m.Sampled || m.Reduced || m.Width != z.Raw.Bytes || m.SourceWidth != z.Raw.Bytes {
+			return
+		}
+	}
+	// The selected field spelling can differ from the physical spelling.
+	// Do not combine the flags of these two views.
+	primary, ok := out.Actions()
+	if !ok {
+		return
+	}
+	o.relation = relateActions(primary, out.ActionView(), out.Identity().Part)
+	if o.relation.kind == 0 && out.ActionView() != ragel.RawView && plans.InspectSpelling(out.Identity().Part) {
+		o.relation = relateActions(a, ragel.RawView, out.Identity().Part)
+	}
 }
 
 func (o *valueObservations) capture(a ragel.FlowActions, complete bool) {

@@ -27,7 +27,9 @@ func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 	case plans.FlowTarget, plans.FlowHeaderValue, plans.FlowAttributeName:
 		s.Line = readHeaderSeries(out)
 		s.PropertyTags = out.PropertyTags()
-		return
+		if part != plans.FlowHeaderValue {
+			return
+		}
 	case plans.FlowCookieValue, plans.FlowFormValue, plans.FlowQueryValue, plans.FlowJSONString, plans.FlowPartData, plans.FlowBody, plans.FlowOpaque:
 	default:
 		return
@@ -56,17 +58,19 @@ func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 			}
 			// This flag represents a complete, bounded relation between
 			// masked components, matching separators and a terminated leaf.
-			if !s.Directory && f.Flag(track, ids.flags.maskedSystemPath) {
+			if part != plans.FlowHeaderValue && !s.Directory && f.Flag(track, ids.flags.maskedSystemPath) {
 				s.Directory, s.DirectoryTrack = true, evidence
 			}
 		}
 	}
-	s.Listing, s.ListingChanges = listingSignal(out, a, part)
-	collect(a, out.ActionView())
+	if part != plans.FlowHeaderValue {
+		s.Listing, s.ListingChanges = listingSignal(out, a, part)
+	}
 	if out.ActionView() != ragel.RawView {
 		if raw, ok := out.OriginalActions(); ok {
 			collect(raw, ragel.RawView)
 		}
 	}
+	collect(a, out.ActionView())
 	return
 }
