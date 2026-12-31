@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
 
 // ContentVector v1 describes a single scanned region, independent of attack
@@ -336,7 +337,24 @@ func (o *ContentObservation) ReadDerived(raw []byte, mode ContentMode, pureGo bo
 	return
 }
 
-var contentSessionPool = sync.Pool{New: func() any { return new(FieldSession) }}
+// The independent content entry has one subscriber. It needs statistics
+// for the whole spelling even when the model would sample a smaller range.
+type contentColumn struct {
+	cursor      ragel.FlowCursor
+	observation *ContentObservation
+	views       *ragel.DerivedViews
+	valid       bool
+}
+
+func (c *contentColumn) CommitField(out ragel.FlowOutput) {
+	source, ok := out.SourceActions()
+	c.valid = ok && c.observation.Capture(source, ContentDecodeLimit)
+	if c.valid && c.views != nil {
+		c.valid = out.CopySourceViews(c.views)
+	}
+}
+
+var contentSessionPool = sync.Pool{New: func() any { return new(contentColumn) }}
 
 func (o *ContentObservation) read(raw []byte, mode ContentMode, _ bool, views *ragel.DerivedViews) error {
 	if o == nil {
@@ -349,26 +367,25 @@ func (o *ContentObservation) read(raw []byte, mode ContentMode, _ bool, views *r
 	if mode != ContentCompact && mode != ContentDetailed {
 		return errors.New("secvec: invalid observation mode")
 	}
-	session := contentSessionPool.Get().(*FieldSession)
-	defer contentSessionPool.Put(session)
-	if err := session.ResetPayloadFacts(0, func(FieldResult) {}); err != nil {
+
+	plan, err := compiledObservationPlan()
+	if err != nil {
 		return err
 	}
-	var ok bool
-	if err := session.ObserveActions(func(fa FieldActionFacts) {
-		ok = o.Capture(fa.Actions, ContentDecodeLimit)
-		if views != nil {
-			*views = ragel.DerivedViews{}
-		}
-	}); err != nil {
+	c := contentSessionPool.Get().(*contentColumn)
+	c.observation, c.views, c.valid = o, views, false
+	defer func() { c.observation, c.views = nil, nil; contentSessionPool.Put(c) }()
+	if err = c.cursor.Reset(plan, plans.FlowPayload, 0, c); err != nil {
 		return err
 	}
-	if _, err := session.Feed(raw, true); err != nil {
+	if _, err = c.cursor.Feed(raw, true); err != nil {
 		return err
 	}
-	if !ok {
+	if !c.valid || (mode == ContentDetailed && o.mode != ContentDetailed) || o.stats.BytesTotal != len(raw) {
+		*o = ContentObservation{}
 		return errors.New("secvec: content measurements unavailable")
 	}
+	o.mode = mode
 	return nil
 }
 
