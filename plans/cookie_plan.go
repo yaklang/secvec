@@ -13,6 +13,8 @@ func cookies(s ragel.States, reply bool) {
 	cookiePair(s, "cookie", next, CookieName, CookieValue)
 }
 
+var malformedEnd = ragel.ReportField(ragel.Invalid | ragel.Recovered)
+
 func cookiePair(s ragel.States, name, next string, key, value ragel.Role) {
 	v, q, esc := name+"-value", name+"-quoted", name+"-escape"
 	s[name] = []ragel.Edge{
@@ -42,13 +44,13 @@ func cookiePair(s ragel.States, name, next string, key, value ragel.Role) {
 	s[q] = []ragel.Edge{
 		ragel.On("\\", esc, ragel.Take(value)),
 		ragel.On("\"", v, ragel.Take(value)),
-		ragel.On("\r", "line-lf", ragel.Emit(value), malformed),
-		ragel.On("\n", "header", ragel.Emit(value), malformed),
+		ragel.On("\r", "line-lf", malformedEnd, ragel.Emit(value)),
+		ragel.On("\n", "header", malformedEnd, ragel.Emit(value)),
 		ragel.Otherwise("", ragel.Take(value)),
 	}
 	s[esc] = []ragel.Edge{
-		ragel.On("\r", "line-lf", ragel.Emit(value), malformed),
-		ragel.On("\n", "header", ragel.Emit(value), malformed),
+		ragel.On("\r", "line-lf", malformedEnd, ragel.Emit(value)),
+		ragel.On("\n", "header", malformedEnd, ragel.Emit(value)),
 		ragel.Otherwise(q, ragel.Take(value)),
 	}
 }

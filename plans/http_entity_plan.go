@@ -16,7 +16,11 @@ func endHeaders(reply, isolated bool) []ragel.Op {
 	if !reply && !isolated {
 		ops = append(ops, ragel.Stop().Unless(HasLength|HasTransfer))
 	}
-	ops = append(ops, ragel.BeginEnvelope().If(JSON).Unless(Chunked|AmbiguousLength), ragel.BeginEnvelope().If(Multipart).Unless(Chunked|AmbiguousLength))
+	if reply {
+		ops = append(ops, ragel.BeginEnvelope())
+	} else {
+		ops = append(ops, ragel.BeginEnvelope().If(JSON).Unless(Chunked|AmbiguousLength), ragel.BeginEnvelope().If(Multipart).Unless(Chunked|AmbiguousLength))
+	}
 	ops = append(ops, ragel.Jump("parts-leading").If(Multipart).Unless(Chunked|AmbiguousLength))
 	ops = append(ops, ragel.Jump("json-root").If(JSON).Unless(Chunked|AmbiguousLength))
 	if !reply {
@@ -38,7 +42,13 @@ func entity(s ragel.States, reply bool) {
 		ragel.On(hex, "", ragel.Digit(16)), ragel.On(";", "extension"), ragel.On("\r", "chunk-lf"), bad,
 	}
 	s["extension"] = []ragel.Edge{ragel.On("\r", "chunk-lf"), ragel.On("\n", "opaque", ragel.Flush(), malformed), ragel.Otherwise("")}
-	payload := []ragel.Op{ragel.BeginEnvelope().If(JSON), ragel.BeginEnvelope().If(Multipart), ragel.Jump("json-root").If(JSON), ragel.Jump("parts-leading").If(Multipart)}
+	var payload []ragel.Op
+	if reply {
+		payload = append(payload, ragel.BeginEnvelope())
+	} else {
+		payload = append(payload, ragel.BeginEnvelope().If(JSON), ragel.BeginEnvelope().If(Multipart))
+	}
+	payload = append(payload, ragel.Jump("json-root").If(JSON), ragel.Jump("parts-leading").If(Multipart))
 	if !reply {
 		formFields(s)
 		payload = append(payload, ragel.Jump("form").If(Form))

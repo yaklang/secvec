@@ -117,7 +117,7 @@ func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
 	resp := append(common(ResponseHead()),
 		ragel.FlowPort{Role: StatusCode, Part: FlowStatusCode}, ragel.FlowPort{Role: Reason, Part: FlowReason},
 		ragel.FlowPort{Role: CookieName, Next: CookieValue, Part: FlowSetCookieName}, ragel.FlowPort{Role: CookieValue, Part: FlowSetCookieValue},
-		ragel.FlowPort{Role: AttributeName, Next: AttributeValue, Part: FlowAttributeName}, ragel.FlowPort{Role: AttributeValue, Part: FlowAttributeValue},
+		ragel.FlowPort{Role: AttributeName, Series: attributeSeries, Next: AttributeValue, Part: FlowAttributeName}, ragel.FlowPort{Role: AttributeValue, Part: FlowAttributeValue},
 	)
 	for _, ports := range [][]ragel.FlowPort{req, resp} {
 		for i := range ports {

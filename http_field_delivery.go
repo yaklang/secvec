@@ -16,7 +16,7 @@ var (
 // links pair a physical name and value; they are not a grouping key.
 // Identically named fields are grouped only inside one container scope.
 func (r *FieldResult) parameterMeta(container uint8, identifier bool) (m httpFieldMeta) {
-	f, id := r.liveFacts(), r.Identity
+	f, id := &r.Facts, r.Identity
 	if r.HasItem && (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName) {
 		e := &r.Item
 		desc := cookieplan.Describe(e)
@@ -103,7 +103,7 @@ func (p *fieldProvenance) observe(o ragel.FlowOutput, complete bool) {
 // parameter name is metadata for its linked value. A bare key, a different
 // decoded spelling or an active grammar cannot be discharged as metadata.
 func (r *FieldResult) identityOnly() bool {
-	f := r.liveFacts()
+	f := &r.Facts
 	if r.Identity.Bare || r.Identity.Discontinuous || r.State != FieldReady && r.State != FieldConstant ||
 		f.Status != 0 || f.Raw.Status != 0 || f.Raw.Bytes == 0 || f.Raw.Bytes > 64 ||
 		f.Raw.Groups != 0 || f.Raw.Islands != 0 || !r.Shared && f.Derived.View != ragel.RawView {

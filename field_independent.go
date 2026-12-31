@@ -21,7 +21,7 @@ type FieldSignals struct {
 
 func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 	switch part {
-	case plans.FlowTarget, plans.FlowHeaderValue:
+	case plans.FlowTarget, plans.FlowHeaderValue, plans.FlowAttributeName:
 		s.Line = readHeaderSeries(out)
 		s.PropertyTags = out.PropertyTags()
 		return

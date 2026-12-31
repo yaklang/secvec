@@ -143,6 +143,15 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 		err    error
 	)
 	if !content && selected != 0 {
+		for i := range sources {
+			if sources[i].Kind == plans.FlowResponse {
+				a, e := ragel.CompileFlowActions(getRulesEngine().http().respProg, ragel.FlowActionSpec{MaxBytes: plans.ResponseSampleBytes, Options: ragel.StreamOptions{SkipLegacyMaterialize: true}})
+				if e != nil {
+					return nil, e
+				}
+				sources[i].Envelope = ragel.EnvelopeBinding{Actions: a, Layout: responseColumn, KeyLimit: plans.ResponseKeyBudget}
+			}
+		}
 		action, err = httpPayloadActions()
 	} else {
 		action, err = standaloneActions()

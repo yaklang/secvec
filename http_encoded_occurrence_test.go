@@ -51,7 +51,7 @@ func TestCommittedTransportRecoveryAcrossRoles(t *testing.T) {
 							return
 						}
 						seen++
-						f := r.liveFacts()
+						f := &r.Facts
 						if seen > 1 {
 							if string(raw[f.RawStart:f.RawEnd]) != "z" {
 								t.Error("foreign occurrence")

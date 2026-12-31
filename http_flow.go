@@ -546,7 +546,7 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 	rawReq, reqStr, fd, proto, pBatch, exchange := call.rawReq, call.reqStr, &call.result, &call.proto, &sc.batch, &call.exchange
 	sketch := &exchange.sketch
 
-	f := res.liveFacts()
+	f := &res.Facts
 	if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawReq)) {
 		return
 	}
@@ -689,14 +689,15 @@ func (sc *httpFlowScratch) receiveResponse(res *FieldResult) {
 	call := &sc.call
 	rawResp, fd, proto, sketch := call.rawResp, &call.result, &call.proto, &call.exchange.sketch
 
-	f := res.liveFacts()
+	f := &res.Facts
 	if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawResp)) {
 		return
 	}
 	raw, text := call.sliceText(rawResp, "", f.RawStart, f.RawEnd)
 	id := res.Identity
-	v, ok := res.vectorPtr()
-	proto.observeResponse(res, v, ok)
+	_, ok := res.vectorPtr()
+	proto.observeSetCookie(res, &sc.batch.stats)
+	proto.observeResponse(res)
 	if sc.batch.stats.rejectGap(res.State, ok) {
 		return
 	}
@@ -795,7 +796,14 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	// ==================== 2. Single-Pass HTTP Response via FieldSession ====================
 	if len(rawResp) > 0 {
 		if err := sc.session.resetHTTPPtr(plans.FlowResponse, 0, sc.onResponse); err == nil {
-			_, _ = sc.session.Feed(rawResp, true)
+			if _, err := sc.session.Feed(rawResp, true); err != nil {
+				pBatch.stats.Incomplete = true
+			}
+			profile := sc.session.ResponseObservation()
+			proto.commitResponse(&profile, &exchange.sketch)
+			if profile.Incomplete {
+				pBatch.stats.Incomplete = true
+			}
 			sc.session.session.consumer.observePtr = nil
 		}
 		*response = proto.response

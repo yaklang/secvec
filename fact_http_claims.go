@@ -61,10 +61,11 @@ func (o *originClaims) observe(h HeaderSeries, ingress bool) HTTPTrustHeaderFlag
 		if ingress && h.Loopback {
 			t |= HTTPTrustLoopbackSpoof
 		}
-		if !h.First.IsValid() {
+		if !h.HasFirst {
 			return t
 		}
-		scope := classifyAddrScope(h.First)
+		first := netip.AddrFrom16(h.FirstIP).Unmap()
+		scope := classifyAddrScope(first)
 		if scope == ipScopeLoopback && o.scopeSeen&(1<<ipScopePublic) != 0 || scope == ipScopePublic && o.scopeSeen&(1<<ipScopeLoopback) != 0 {
 			t |= HTTPTrustLoopbackSpoof | HTTPTrustMultiHeaderConflict
 		}
@@ -79,9 +80,9 @@ func (o *originClaims) observe(h HeaderSeries, ingress bool) HTTPTrustHeaderFlag
 		}
 		if h.ID == plans.SeriesOrigin {
 			if !o.firstSingle.IsValid() {
-				o.firstSingle = h.First
+				o.firstSingle = first
 			}
-			if o.firstSingle != h.First {
+			if o.firstSingle != first {
 				other := classifyAddrScope(o.firstSingle)
 				if scope == other || scope == ipScopeLoopback || other == ipScopeLoopback || scope == ipScopeMetadata || other == ipScopeMetadata {
 					t |= HTTPTrustMultiHeaderConflict

@@ -46,7 +46,7 @@ func (w *HTTPRegionWorkspace) ObserveRankFacts(emit func(HTTPRankFacts, float32)
 }
 
 func (s *rankFactSubscription) publish(res *FieldResult, idx int, loc ParamLocation, name bool, score float32, win ragel.SyntaxWindow) {
-	f := res.liveFacts()
+	f := &res.Facts
 	a := HTTPRankFacts{Index: idx, Location: loc, Identifier: name, State: res.State,
 		Signals: res.Signals, Window: win, Spelling: res.Spelling,
 		Source: FieldWitness{Identity: res.Identity, RawStart: f.RawStart, RawEnd: f.RawEnd, View: res.View},

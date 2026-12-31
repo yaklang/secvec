@@ -129,20 +129,15 @@ func (p *fieldProjection) ColumnFold() ragel.ActionFold {
 }
 func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	res := &p.res
-	var f *ragel.FieldFacts
-	var fRole ragel.Role
-	if p.observe != nil {
-		res.Facts = o.Facts()
+	f, fRole := o.FactsPtr()
+	if f == nil {
+		res.Facts = ragel.FieldFacts{Status: ragel.Invalid}
 		f = &res.Facts
-		fRole = f.Role
-		res.factsRef = nil
-	} else {
-		f, fRole = o.FactsPtr()
-		if f == nil {
-			res.Facts = ragel.FieldFacts{Status: ragel.Invalid}
-			f = &res.Facts
-		}
-		res.factsRef = f
+	} else if p.observe != nil || p.observePtr != nil {
+		// Even internal deliveries use the same owned observation. The
+		// projection-only sink has no need for this additional copy.
+		res.Facts = *f
+		f = &res.Facts
 	}
 	id := o.Identity()
 	from := fieldOrigin{id: id, start: f.RawStart, end: f.RawEnd}
@@ -315,7 +310,7 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role 
 			return FieldPartial, 0
 		}
 	}
-	if f.Status&hardFieldGap != 0 {
+	if f.Status&hardFieldGap != 0 || (!active && !o.RecoveredSource() && f.Derived.Transform != 0) {
 		// Diagnostics retain the raw measurements of an incomplete spelling.
 		// Never expose this row as a prediction.
 		if p.observe != nil || p.observePtr != nil {

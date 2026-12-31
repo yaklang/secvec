@@ -57,3 +57,46 @@ func (o *responseColumnFacts) describe(media plans.EntityView, sketch *httpToken
 	}
 	return facts
 }
+
+// ResponseObservation owns a projection input, with source extent separate
+// from the sampled prefix. A truncated prefix can still have positive
+// witnesses. It cannot certify the rest of the body.
+type ResponseObservation struct {
+	Start, End, Bytes, Observed        int
+	Sampled, Incomplete, Discontinuous bool
+	Status                             ragel.GrammarStatus
+	column                             responseColumnFacts
+}
+
+func (s *FieldSession) ResponseObservation() (o ResponseObservation) {
+	c := &s.session.cursor
+	o.Status = c.Status()
+	o.Incomplete = !c.Done() || o.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0
+	col, ok := c.EnvelopeColumn()
+	if !ok {
+		return
+	}
+	o.Start, o.End, o.Bytes, o.Observed = col.Start, col.End, col.Bytes, col.Sampled
+	o.Sampled = col.Sampled < col.Bytes
+	o.Discontinuous = col.End-col.Start != col.Bytes
+	o.Status |= col.Status
+	o.Incomplete = o.Incomplete || col.Status&^ragel.Truncated != 0 || col.Bytes != 0 && !col.Actions.Available(ragel.TrackRaw)
+	v := &o.column
+	v.sample = col.Layout
+	for i := 0; i < col.Layout.Keys; i++ {
+		v.keys[i], _ = col.Key(i)
+	}
+	ids := getRulesEngine().http()
+	v.firstMarkup = int(col.Actions.Register(ragel.TrackRaw, ids.firstHTML))
+	v.insert = col.Actions.Flag(ragel.TrackRaw, ids.insertInto)
+	for i, k := range ids.respSlots {
+		v.slots[i] = int(col.Actions.Slot(ragel.TrackRaw, k))
+	}
+	return
+}
+
+func (p *httpProtocolFacts) commitResponse(o *ResponseObservation, sketch *httpTokenSketch) {
+	p.response.length = o.Bytes
+	p.response.body = o.column.describe(plans.EntityView{}, sketch)
+	p.response.body.dump = p.response.body.dump || p.response.export
+}

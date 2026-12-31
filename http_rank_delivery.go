@@ -77,7 +77,7 @@ func (w *HTTPRegionWorkspace) rankDelivered(res *FieldResult, idx int, loc Param
 	stats := &w.frame.batch.stats
 	st := &w.emitSt
 	part := res.Identity.Part
-	field := res.liveFacts()
+	field := &res.Facts
 	t := classifyTerminal(field.Raw.Terminal)
 	single := res.State == FieldConstant || res.State == FieldEmpty || field.Raw.HasTerminal && t.decimal() && !res.Identity.Discontinuous && res.State == FieldReady
 	// Framing properties are submitted in place, outside the value batches.

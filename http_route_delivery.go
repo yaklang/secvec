@@ -11,7 +11,6 @@ import (
 type DeliveredRoute struct {
 	Facts           ragel.PathFacts
 	Projection      HTTPRouteProjection
-	First           HTTPRoutePart
 	Offset          int
 	Complete, Plain bool
 }
@@ -33,9 +32,6 @@ func (p *fieldProjection) takeRoute(o ragel.FlowOutput, out *DeliveredRoute) {
 		part, emit := out.Projection.Commit(e, f.Bytes, screen)
 		if !emit {
 			continue
-		}
-		if part.Field && out.Projection.Fields == 1 {
-			out.First = part
 		}
 		if dst := p.endpoint; dst != nil {
 			*dst = append(*dst, '/')
@@ -74,7 +70,7 @@ func (r *DeliveredRoute) project(h *httpRequestEvidence) {
 // Extension and authority names alone never suppress a field.
 func (p *httpProtocolFacts) targetOperand(r *FieldResult) bool {
 	v := &r.Signals.Route
-	if !v.Plain || v.Projection.Fields > 0 || r.Signals.Line.Status != 0 || r.Identity.Discontinuous || r.liveFacts().Status != 0 {
+	if !v.Plain || v.Projection.Fields > 0 || r.Signals.Line.Status != 0 || r.Identity.Discontinuous || r.Facts.Status != 0 {
 		return true
 	}
 	const independent = uint64(1<<vecplan.PathSensitiveSuffix | 1<<vecplan.PathSensitiveContains | 1<<vecplan.PathSensitiveComposite | 1<<vecplan.PathWireAnomaly | 1<<vecplan.PathPrivilege)

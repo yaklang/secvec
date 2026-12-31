@@ -10,7 +10,7 @@ const (
 )
 
 const (
-	responseSampleBytes = 4096
+	ResponseSampleBytes = 4096
 	ResponseHeadBytes   = 256
 	ResponseKeyBudget   = 16
 )
@@ -19,7 +19,7 @@ const (
 // takes precedence at projection time, including a late program match.
 func CompileResponseText(jsonText *ragel.JSONStringPlan) *ragel.ResponsePlan {
 	p, err := ragel.CompileResponsePlan(ragel.ResponseSpec{
-		SampleBytes: responseSampleBytes, CommaWindow: 16, MinCommas: 2, MinColons: 5, CommaExclude: "{}",
+		SampleBytes: ResponseSampleBytes, CommaWindow: 16, MinCommas: 2, MinColons: 5, CommaExclude: "{}",
 		Prefixes: []ragel.Word{
 			{ID: 1, Text: "{", Match: ragel.WordPrefix, Class: ResponseJSONClass},
 			{ID: 2, Text: "[", Match: ragel.WordPrefix, Class: ResponseJSONClass},

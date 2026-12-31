@@ -34,7 +34,7 @@ func TestReferenceColumnDischargesWithoutRawVisit(t *testing.T) {
 			return
 		}
 		arrivals++
-		f := *r.liveFacts()
+		f := *&r.Facts
 		i := len(w.frame.batch.slots)
 		receive(r)
 		if f.RawStart != len(first)+len("Referer: ") || f.RawEnd-f.RawStart != f.Raw.Bytes || r.Identity.Discontinuous || f.Status != 0 {

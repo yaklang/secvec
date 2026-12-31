@@ -23,6 +23,7 @@ const (
 	SeriesKey
 	SeriesOriginURI
 	SeriesReferrer
+	SeriesAttribute
 )
 const (
 	TransferChunked uint16 = iota + 1

@@ -40,7 +40,6 @@ type FieldResult struct {
 	Identity              ragel.FlowIdentity
 	Role                  ragel.Role
 	Facts                 ragel.FieldFacts
-	factsRef              *ragel.FieldFacts
 	View                  ragel.GrammarView
 	Projection            projector.Projection
 	State                 FieldState
@@ -86,7 +85,7 @@ func (r *FieldResult) vectorPtr() (*PVec2x, bool) {
 				return (*PVec2x)(&r.Projection.Vector), true
 			}
 		case FieldConstant:
-			if e, ok := r.boundLiteral(r.liveFacts().Raw.Bytes); ok {
+			if e, ok := r.boundLiteral(r.Facts.Raw.Bytes); ok {
 				return &e.prefix, true
 			}
 		}
@@ -231,7 +230,7 @@ func (r *FieldResult) boundLiteral(width int) (*httpConstHeaderEntry, bool) {
 	if r == nil || r.State != FieldConstant || r.Identity.Discontinuous || width <= 0 {
 		return nil, false
 	}
-	f := r.liveFacts()
+	f := &r.Facts
 	if f.Status != 0 || f.Raw.Status != 0 || f.Raw.Bytes != width || f.RawEnd-f.RawStart != width {
 		return nil, false
 	}

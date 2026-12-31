@@ -11,12 +11,13 @@ import (
 // and placeholder positions do not make interchangeable assertions.
 // None of these identities grants access or bypasses other observations.
 type HeaderSeries struct {
-	ID                                      uint16
+	ID, Word                                uint16
 	Count                                   int
 	Status                                  ragel.GrammarStatus
 	Name, Resource                          ragel.AtomKey
 	Service                                 uint16
-	First                                   netip.Addr
+	FirstIP                                 [16]byte
+	HasFirst                                bool
 	Length                                  uint64
 	Absolute, Conflict, Loopback, Ambiguous bool
 	Trust                                   HTTPTrustHeaderFlags
@@ -36,6 +37,10 @@ func readHeaderSeries(o ragel.FlowOutput) (h HeaderSeries) {
 		return
 	}
 	switch h.ID {
+	case plans.SeriesAttribute:
+		if h.Count == 1 && h.Status == 0 {
+			h.Word = facts.Atoms[0].Word
+		}
 	case plans.SeriesLength:
 		h.Length = facts.Atoms[0].Number
 		if h.Conflict || h.Status&ragel.Invalid != 0 {
@@ -80,7 +85,7 @@ func readHeaderSeries(o ragel.FlowOutput) (h HeaderSeries) {
 			}
 			scope := classifyAddrScope(ip)
 			if i == 0 {
-				h.First = ip
+				h.FirstIP, h.HasFirst = ip.As16(), true
 			}
 			switch scope {
 			case ipScopeMetadata:

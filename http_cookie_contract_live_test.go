@@ -39,7 +39,7 @@ type memberSignature struct {
 }
 
 func committedMember(r *FieldResult) (z memberSignature) {
-	f := r.liveFacts()
+	f := &r.Facts
 	z.id, z.span, z.state, z.view = r.Identity, [2]int{f.RawStart, f.RawEnd}, r.State, r.View
 	z.status, z.raw, z.transform = f.Status, f.Raw.Status, f.Derived.Transform
 	z.hasItem, z.item = r.HasItem, r.Item
@@ -89,7 +89,7 @@ func TestCommittedCookieValueContract(t *testing.T) {
 					count := 0
 					var z memberSignature
 					observe := func(r *FieldResult) {
-						if r.Identity.Part == plans.FlowCookieValue && r.liveFacts().RawStart == at {
+						if r.Identity.Part == plans.FlowCookieValue && r.Facts.RawStart == at {
 							count++
 							z = committedMember(r)
 						}
@@ -168,7 +168,7 @@ func TestCommittedCookieFailedDecodeMatchesSource(t *testing.T) {
 				at := bytes.Index(raw, []byte("lonely; theme=")) + len("lonely; theme=")
 				count := 0
 				err := s.resetHTTPPtr(plans.FlowRequest, 0, func(r *FieldResult) {
-					f := r.liveFacts()
+					f := &r.Facts
 					if r.Identity.Part != plans.FlowCookieValue || f.RawStart != at {
 						return
 					}

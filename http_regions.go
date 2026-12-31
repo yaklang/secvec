@@ -466,7 +466,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 
 func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	rawReq := w.emitReq
-	lf := res.liveFacts()
+	lf := &res.Facts
 	start, end := lf.RawStart, lf.RawEnd
 	b := &w.frame.batch
 	if !b.stats.validEnvelope(start, end, len(rawReq)) {

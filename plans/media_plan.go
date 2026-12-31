@@ -121,8 +121,10 @@ var media = func() *ragel.MediaPlan {
 
 // response attributes never join the request index. The counters describe
 // spelling and structure only; no value or identifier leaves the cursor.
+var attributeWords = []string{"secure", "httponly", "samesite", "path", "domain", "expires", "max-age", "partitioned"}
+var attributeSeries = series(ragel.SeriesRule{ID: SeriesAttribute, Kind: ragel.SeriesWords, Trim: " \t", Words: seriesWords(attributeWords...)})
 var responseCookieFields = func() *ragel.ParameterPlan {
-	p, err := ragel.CompileParameters(ragel.ListSyntax{Separator: ';', Assign: '=', Quote: '"', NameBytes: fieldNameBytes, Trim: " \t"}, []string{"Secure", "HttpOnly", "SameSite", "Path", "Domain", "Expires", "Max-Age", "Partitioned"}, true)
+	p, err := ragel.CompileParameters(ragel.ListSyntax{Separator: ';', Assign: '=', Quote: '"', NameBytes: fieldNameBytes, Trim: " \t"}, attributeWords, true)
 	if err != nil {
 		panic(err)
 	}

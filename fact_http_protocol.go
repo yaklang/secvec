@@ -12,6 +12,7 @@ import (
 type httpProtocolFacts struct {
 	request          httpRequestEvidence
 	response         httpResponseEvidence
+	attributeMask    uint64
 	method           string
 	smuggling        HTTPSmugglingFlags
 	trust            HTTPTrustHeaderFlags
@@ -24,17 +25,10 @@ type httpProtocolFacts struct {
 	pendingWire      HTTPSmugglingFlags
 }
 
-func (r *FieldResult) liveFacts() *ragel.FieldFacts {
-	if r.factsRef != nil {
-		return r.factsRef
-	}
-	return &r.Facts
-}
-
 func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec bool) {
 	p.incident = 0
 	id := res.Identity
-	lf := res.liveFacts()
+	lf := &res.Facts
 	prop := id.Property
 	switch id.Part {
 	case plans.FlowMethod:
@@ -128,7 +122,42 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 	}
 }
 
-func (p *httpProtocolFacts) observeResponse(res *FieldResult, vec *PVec2x, hasVec bool) {
+// observeSetCookie counts physical response occurrences, never request
+// fields. A flag with no equals is valid after the initial pair. Only an
+// exact registered attribute identity can be counted as a duplicate.
+func (p *httpProtocolFacts) observeSetCookie(r *FieldResult, st *HTTPScanStats) {
+	id := r.Identity
+	switch id.Part {
+	case plans.FlowHeaderName:
+		p.attributeMask = 0
+		if id.Property.Role == plans.HeaderSetCookie {
+			st.SetCookieFields++
+		}
+	case plans.FlowSetCookieName:
+		if id.Bare || r.Facts.Raw.Bytes == 0 {
+			st.SetCookieAnomalies++
+		}
+	case plans.FlowAttributeName:
+		st.SetCookieAttributes++
+		attr := r.Signals.Line.Word
+		if attr > 0 && attr <= 64 {
+			bit := uint64(1) << (attr - 1)
+			if p.attributeMask&bit != 0 {
+				st.SetCookieDuplicateAttributes++
+			}
+			p.attributeMask |= bit
+		}
+		if r.Facts.Raw.Bytes == 0 {
+			st.SetCookieAnomalies++
+		}
+	case plans.FlowAttributeValue, plans.FlowSetCookieValue:
+		if id.Boundary&ragel.Invalid != 0 {
+			st.SetCookieAnomalies++
+		}
+	}
+}
+
+func (p *httpProtocolFacts) observeResponse(res *FieldResult) {
 	id := res.Identity
 	prop := id.Property
 	switch id.Part {
@@ -143,36 +172,6 @@ func (p *httpProtocolFacts) observeResponse(res *FieldResult, vec *PVec2x, hasVe
 		case plans.HeaderDisposition:
 			p.response.export = true
 			p.response.body.dump = true
-		}
-	case plans.FlowBody, plans.FlowOpaque:
-		lf := res.liveFacts()
-		n := lf.RawEnd - lf.RawStart
-		p.response.length += n
-		if n > 0 {
-			p.response.body.present = true
-		}
-		if hasVec && vec != nil {
-			if vec[DimStructuredLike] >= 0.55 {
-				p.response.body.json = true
-			}
-			if vec[DimPrimXSSTagDOM] >= 0.40 {
-				p.response.body.html = true
-			}
-			if vec[Dim2xSubSQLiTimeError] >= 0.45 || vec[DimPrimSQLDML] >= 0.55 {
-				p.response.body.hits[0]++
-			}
-			if vec[Dim2xSubAuthJWTTamper] >= 0.50 || vec[DimPrimPathTraversal] >= 0.55 {
-				p.response.body.hits[1]++
-			}
-			if vec[DimReconScannerSignal] >= 0.55 {
-				p.response.body.hits[2]++
-			}
-			if vec[Dim2xSubCMDiUnix] >= 0.50 || vec[DimPrimCmdShellMeta] >= 0.60 {
-				p.response.body.hits[3]++
-			}
-			if p.response.export || n >= 65536 {
-				p.response.body.dump = true
-			}
 		}
 	}
 }
@@ -196,7 +195,7 @@ func (p *httpProtocolFacts) admitHeader(res *FieldResult, v *PVec2x) bool {
 	if h.ID == plans.SeriesHost && h.Status == 0 && h.Count == 1 && h.Name.Present() && h.Trust == 0 && res.Signals.PropertyTags&plans.MarkHost == 0 {
 		return false
 	}
-	if (h.ID == plans.SeriesHops || h.ID == plans.SeriesOrigin) && h.Status == 0 && h.Count != 0 && h.First.IsValid() && h.Trust == 0 && res.Signals.PropertyTags&plans.MarkValue == 0 {
+	if (h.ID == plans.SeriesHops || h.ID == plans.SeriesOrigin) && h.Status == 0 && h.Count != 0 && h.HasFirst && h.Trust == 0 && res.Signals.PropertyTags&plans.MarkValue == 0 {
 		return false
 	}
 	return shouldAdmitHeaderValue(res.Identity.Property, res.State, v)

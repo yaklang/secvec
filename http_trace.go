@@ -98,7 +98,7 @@ func (w *HTTPRegionWorkspace) beginTrace(dst []HTTPFieldTrace) {
 // the region index, including fields that do not survive top-K selection.
 // A discontinuous envelope never promises a contiguous source interval.
 func (w *HTTPRegionWorkspace) traceCommitted(i int, r *FieldResult, score, risk float32) {
-	f := r.liveFacts()
+	f := &r.Facts
 	if w.trace != nil {
 		slot, m := &w.frame.batch.slots[i], &w.views.fields[i]
 		component := "value"
