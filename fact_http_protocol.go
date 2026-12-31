@@ -124,7 +124,13 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			p.delivery.add(agentProtocol, lf.Raw.Bytes)
 		}
 		if res.Signals.PropertyTags != 0 && prop.Role != plans.HeaderTrust && prop.Role != plans.HeaderRoute {
-			p.request.anomaly = max(p.request.anomaly, .55)
+			// Routing marks identify a subscription. A quoted constant
+			// or a browser brand comment alone isn't a wire anomaly.
+			metadata := (prop.Role == plans.HeaderBrowser || prop.Role == plans.HeaderParameter && res.State == FieldConstant) &&
+				lf.Status == 0 && !res.Identity.Discontinuous && !plans.HintOperand(lf.Raw.Mask)
+			if !metadata {
+				p.request.anomaly = max(p.request.anomaly, .55)
+			}
 		}
 		if prop.Role == plans.HeaderUserAgent && res.Signals.Line.ID == plans.SeriesAgent {
 			a, m := &p.request.agent, res.Signals.Line.AgentMask
@@ -202,7 +208,7 @@ func (p *httpProtocolFacts) observeResponse(res *FieldResult) {
 // shouldAdmitHeaderValue selects security-relevant or attack-carrying HTTP
 // header values for field ranking while avoiding benign transport framing
 // headers (Content-Length, Connection, Accept-Encoding, etc.) when clean.
-func (p *httpProtocolFacts) admitHeader(res *FieldResult, v *PVec2x) bool {
+func (p *httpProtocolFacts) admitHeader(res *FieldResult, v *PVec2x, screening bool) bool {
 	if p.incident != 0 || res.Signals.Callback {
 		return true
 	}
@@ -221,9 +227,13 @@ func (p *httpProtocolFacts) admitHeader(res *FieldResult, v *PVec2x) bool {
 	if (h.ID == plans.SeriesHops || h.ID == plans.SeriesOrigin) && h.Status == 0 && h.Count != 0 && h.HasFirst && h.Trust == 0 && res.Signals.PropertyTags&plans.MarkValue == 0 {
 		return false
 	}
-	// A declared parameter-bearing header can carry a structured value
-	// even when the spelling has a compiled constant projection.
-	if res.Identity.Property.Role == plans.HeaderParameter && res.Signals.PropertyTags&plans.MarkParameter != 0 {
+	// The unfiltered inventory retains every marked value. Screening
+	// still uses the typed constant policy for complete literals, so a
+	// mere quote in protocol metadata cannot evict another candidate.
+	// Never extend that contract to a non-literal, a different role or
+	// an occurrence with independent evidence.
+	if res.Identity.Property.Role == plans.HeaderParameter && res.Signals.PropertyTags&plans.MarkParameter != 0 &&
+		(!screening || res.State != FieldConstant || plans.HintOperand(res.Facts.Raw.Mask)) {
 		return true
 	}
 	return shouldAdmitHeaderValue(res.Identity.Property, res.State, v)

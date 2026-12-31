@@ -77,6 +77,23 @@ const (
 	MarkParameter
 )
 
+// Structured metadata uses quotes, versions and parenthesized brand
+// parts. The property marks route the entire field to consumers. Preserve
+// other metacharacters separately for the anomaly coordinate.
+const hintMarks = "<>'`${}\\|%@"
+
+var hintMask = func() (m [4]uint64) {
+	for i := range len(hintMarks) {
+		b := hintMarks[i]
+		m[b>>6] |= 1 << (b & 63)
+	}
+	return
+}()
+
+func HintOperand(mask [4]uint64) bool {
+	return mask[0]&hintMask[0]|mask[1]&hintMask[1] != 0
+}
+
 type HeaderSchema []ragel.PropertyKey
 
 func (s *HeaderSchema) Add(role ragel.Role, class ragel.Class, names ...string) {
@@ -156,7 +173,7 @@ var requestHeaderPlan = func() *ragel.PropertyPlan {
 		ragel.PropertyMark{Mask: MarkHost, Roles: []ragel.Role{HeaderHost}, Bytes: "'\"${}<>;/\\@"},
 		ragel.PropertyMark{Mask: MarkValue, Roles: []ragel.Role{HeaderContentEncoding, HeaderAcceptLanguage, HeaderTransferEncoding, hdrTrust, HeaderRoute}, Bytes: HeaderValueBytes},
 		ragel.PropertyMark{Mask: MarkStatement, Roles: []ragel.Role{HeaderSignature}, Bytes: "<>'\"`${}();|\\%@"},
-		ragel.PropertyMark{Mask: MarkQuoted, Roles: []ragel.Role{HeaderBrowser, HeaderFetchMode}, Bytes: "<>'`${}()\\|%@"},
+		ragel.PropertyMark{Mask: MarkQuoted, Roles: []ragel.Role{HeaderBrowser, HeaderFetchMode}, Bytes: hintMarks + "()"},
 		ragel.PropertyMark{Mask: MarkParameter, Roles: []ragel.Role{HeaderParameter, HeaderConnection, HeaderTE, HeaderAccept}, Bytes: "<>'\"`${}();|\\=%@"},
 	)
 }()

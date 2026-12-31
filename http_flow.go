@@ -649,7 +649,7 @@ func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
 		if res.Signals.Line.CanonicalOrigin && id.Property.Role == plans.HeaderOrigin && res.Signals.PropertyTags == 0 && !res.Signals.Callback && proto.incident == 0 && res.Facts.Status == 0 && !id.Discontinuous && v != nil && maxParamSlotAttack(v) == 0 {
 			return
 		}
-		if !proto.admitHeader(res, v) {
+		if !proto.admitHeader(res, v, pBatch.regions != nil && pBatch.regions.screen) {
 			return
 		}
 		loc = LocHeader

@@ -570,7 +570,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		loc, name = LocPath, "_uri_path"
 	case plans.FlowHeaderValue:
 		reduction, calculated = st.headerMemo.reduce(w, res, v)
-		if !st.proto.admitHeader(res, v) {
+		if !st.proto.admitHeader(res, v, w.context.screen) {
 			return
 		}
 		loc = LocHeader

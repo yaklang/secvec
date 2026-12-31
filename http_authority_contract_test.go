@@ -103,3 +103,63 @@ func TestCommittedAuthorityIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestCommittedHeaderRoutingIsNotAnomaly(t *testing.T) {
+	const head = "GET /?q=blue HTTP/1.1\r\nHost: store.example\r\n"
+	for _, h := range []string{
+		"Sec-CH-UA-Platform: \"Linux\"\r\n",
+		"Sec-CH-UA: \"Example\";v=\"1\", \"Brand(Compat)\";v=\"7\"\r\n",
+	} {
+		_, params := DissectHTTPParamsInto([]byte(head+h+"\r\n"), nil, new(FlowWorkspace))
+		if len(params) == 0 || params[0][DimHTTPParamProtocolAnomaly] != 0 {
+			t.Errorf("presentation mark changed framing coordinate (%d fields)", len(params))
+		}
+	}
+}
+
+func TestCommittedTypedHeaderInventoryAndRanking(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	for _, c := range []struct {
+		name, value string
+		compete     bool
+	}{
+		{"Sec-CH-UA-Platform", "\"Linux\"", false},
+		{"Sec-CH-UA-Platform", "\"Linux\"; key=changed", true},
+		{"Sec-CH-UA-Platform", "\"Linux\"", false},
+	} {
+		wire := []byte("GET /catalog?k=v HTTP/1.1\r\n" + c.name + ": " + c.value + "\r\n\r\n")
+		report, err := SelectHTTPRegionsInto(wire, HTTPRegionConfig{}, &w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, f := range report.Fields {
+			if f.Location == LocHeader {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("unfiltered inventory dropped the marked field")
+		}
+		n := 0
+		w.ObserveRankFacts(func(f HTTPRankFacts, _ float32) {
+			if f.Source.Identity.Part == plans.FlowHeaderValue {
+				n++
+			}
+		})
+		_, err = d.DetectInto(wire, cfg, nil, &w)
+		w.ObserveRankFacts(nil)
+		if err != nil || (n > 0) != c.compete {
+			t.Errorf("ranked header count %d, want candidate=%t err=%v", n, c.compete, err)
+		}
+	}
+}
