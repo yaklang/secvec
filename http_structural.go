@@ -4,9 +4,9 @@ package secvec
 
 import (
 	"errors"
-	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
 
 // HTTPStructureMode selects optional structural observation. Fast scalar
@@ -83,6 +83,10 @@ type HTTPInnerStats struct {
 }
 
 type httpStructures struct {
+	plan                 *ragel.FlowPlan
+	load                 func(ragel.FlowOutput)
+	suffix               ragel.Interpretations
+	present              bool
 	replay               rankObservations
 	buffers              structureBuffers
 	facts                ragel.SyntaxFacts
@@ -95,7 +99,6 @@ type httpStructures struct {
 	values, names        []*StructureProjection
 	current              *StructureProjection
 	index, used, enabled int
-	xml                  bool
 }
 
 func (w *HTTPRegionWorkspace) SetStructureOptions(o HTTPStructureOptions) error {
@@ -115,7 +118,17 @@ func (w *HTTPRegionWorkspace) SetStructureOptions(o HTTPStructureOptions) error 
 	if _, err := ragel.NewSyntaxState(o.Track, nil); err != nil {
 		return err
 	}
-	w.structure = &httpStructures{options: o, index: -1}
+	program, err := compiledDetectorPlan()
+	if err != nil {
+		return err
+	}
+	plan, err := plans.HTTPFieldSyntax(program, o.Track, o.CookiePercent)
+	if err != nil {
+		return err
+	}
+	h := &httpStructures{options: o, index: -1, plan: plan}
+	h.load = h.acceptSyntax
+	w.structure = h
 	return nil
 }
 
@@ -182,15 +195,13 @@ func (w *HTTPRegionWorkspace) borrowRegionStructure(position int) (*StructurePro
 	return p, p.Tracks[StructureRaw].Present
 }
 
-func (h *httpStructures) begin(n int, ct string) {
+func (h *httpStructures) begin() {
 	h.index, h.used, h.enabled = -1, 0, 0
 	h.values, h.names = h.values[:0], h.names[:0]
 	h.global = StructuralVector{}
 	h.inner, h.innerStats = InnerVector{}, HTTPInnerStats{}
-	h.stats = HTTPStructureStats{Admitted: n}
-	media, _, _ := strings.Cut(ct, ";")
-	media = strings.TrimSpace(media)
-	h.xml = media == "text/xml" || media == "application/xml" || len(media) >= 4 && media[len(media)-4:] == "+xml"
+	h.stats = HTTPStructureStats{}
+	h.present = false
 }
 
 // An optional observer can retain more source coordinates than the

@@ -79,3 +79,22 @@ func RankedCookieText() ragel.ListComponents {
 	c.Key.Plan, c.Value.Plan = rankedCookieKey, rankedCookieValue
 	return c
 }
+
+// KeepSourceActions declares the physical alternate for transports that can
+// finish with an invalid escape. A valid transport still owns its view.
+// Form '+' and literal query '+' share no transformation state.
+func KeepSourceActions(part ragel.FlowPart) bool {
+	switch part {
+	case FlowQueryName, FlowQueryValue, FlowFormName, FlowFormValue, FlowTarget,
+		FlowCookieValue, FlowSetCookieValue:
+		return true
+	}
+	return false
+}
+
+// InspectSpelling marks the roles that use transport encoding evidence
+// alongside the model projection of the effective text. This choice is
+// separate from subscribing to a fallback for a malformed escape.
+func InspectSpelling(p ragel.FlowPart) bool {
+	return p == FlowTarget || p == FlowFormValue || p == FlowQueryValue
+}

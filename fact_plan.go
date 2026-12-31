@@ -165,7 +165,8 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 			field.Effective = true
 			if !content {
 				field.GramSample = nil
-				field.RetainSource = part == plans.FlowCookieValue
+				field.RetainSource = plans.KeepSourceActions(part)
+				field.OriginalActions = plans.InspectSpelling(part)
 				if part == plans.FlowHeaderValue || part == plans.FlowBody || part == plans.FlowOpaque {
 					field.Forms = nil
 					field.WholeWord = nil

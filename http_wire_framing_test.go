@@ -57,12 +57,12 @@ func FuzzHeaderUnfold(f *testing.F) {
 			return
 		}
 		i := bytes.IndexByte(b, '\r')
-		if i < 0 || len(b)-i < 3 || !plans.ContinuedHeader.Continuation(b[i+2:]) {
+		if i < 0 || len(b)-i < 3 || !plans.ContinuedHeader().Continuation(b[i+2:]) {
 			return
 		}
 		prev := bytes.Clone(b)
 		v := make([]byte, min(len(b), int(lim)))
-		joined := plans.ContinuedHeader.Read(b, v, int(lim))
+		joined := plans.ContinuedHeader().Read(b, v, int(lim))
 		n := joined.End
 		if !reflect.DeepEqual(b, prev) {
 			t.Fatal("source was modified")
@@ -70,7 +70,7 @@ func FuzzHeaderUnfold(f *testing.F) {
 		if n == 0 {
 			return
 		}
-		if n > int(lim) || n+2 > len(b) || string(b[n:n+2]) != "\r\n" || plans.ContinuedHeader.Continuation(b[n+2:]) {
+		if n > int(lim) || n+2 > len(b) || string(b[n:n+2]) != "\r\n" || plans.ContinuedHeader().Continuation(b[n+2:]) {
 			t.Fatal("bad boundary")
 		}
 		v = v[:n]

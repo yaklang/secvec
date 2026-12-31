@@ -353,16 +353,16 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.emitFn = w.emitHTTPRegionField
 	}
 
-	if err := w.session.resetHTTPPtr(plans.FlowRequest, 0, w.emitFn); err != nil {
+	if err := w.bindRequest(); err != nil {
 		return HTTPRegionReport{}, err
 	}
 	if w.rankFacts != nil {
 		w.rankFacts.commit.output.ready = false
 		w.session.session.consumer.capture = &w.rankFacts.commit
 	}
-	if w.values.active || w.execution != nil {
+	if w.collectGlobal || w.values.active || w.execution != nil || w.context.active {
 		if w.values.captureColumn == nil {
-			w.values.captureColumn = w.values.column.capture
+			w.values.captureColumn = w.values.column.captureSpelling
 		}
 		w.session.session.consumer.valueFacts = w.values.captureColumn
 	}
@@ -396,6 +396,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	var nameRanks []ragel.RegionRank
 	if hasIdentifiers {
 		nameRanks = w.identifiers.finish(len(ranks), cfg.Selection.MaxK, &discarded, &highest)
+	}
+	if h := w.structure; h != nil {
+		h.finish(ranks, nameRanks)
 	}
 	selected := len(ranks) + len(nameRanks)
 	if cap(w.out) < selected {
@@ -499,6 +502,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	case plans.FlowTarget:
 		st.rawTarget = text
+		if w.context.active {
+			w.context.bindRoute(st.method, st.rawTarget)
+		}
 		loc, name = LocPath, "_uri_path"
 	case plans.FlowHeaderValue:
 		if !shouldAdmitHeaderValue(id.Property, res.State, v) {
@@ -551,9 +557,18 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	}
 
-	endpoint := ok && !id.Discontinuous && res.Signals.Callback && w.context.active && w.context.screen && w.context.evidenceTier < 3
-	if endpoint {
-		w.context.evidence = HTTPBehaviorEvidence{Kind: HTTPBehaviorCallback, Index: -1, Location: loc, Track: res.Signals.CallbackTrack}
+	var kind HTTPBehavior
+	var track ragel.TrackKind
+	if ok && !id.Discontinuous && !isIdent && w.context.active && w.context.screen && w.context.evidenceTier < 3 {
+		switch {
+		case res.Signals.Directory && (loc == LocQuery || loc == LocBody && (container == httpForm || container == httpJSON) || loc == LocCookie):
+			kind, track = HTTPBehaviorSystemPath, res.Signals.DirectoryTrack
+		case res.Signals.Callback:
+			kind, track = HTTPBehaviorCallback, res.Signals.CallbackTrack
+		}
+	}
+	if kind != 0 {
+		w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Index: -1, Location: loc, Track: track}
 		w.context.evidenceTier = 3
 		w.omittedEvidence = FieldWitness{Identity: id, View: res.View, RawStart: start, RawEnd: end}
 	}
@@ -597,7 +612,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		parent:     uint64(id.Parent),
 	})
 	w.budget.used += len(raw)
-	if w.values.active || w.execution != nil {
+	if w.collectGlobal || w.values.active || w.execution != nil || w.context.active {
 		if w.execution != nil {
 			w.execution = append(w.execution, FieldExecution{})
 		}
@@ -605,11 +620,20 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if w.execution != nil {
 			trace = &w.execution[idx]
 		}
-		if w.values.column.source.apply(&w.views.fields[idx], trace, w.decodeLimit()) {
+		limit := w.decodeLimit()
+		// A plain, untransformed body can use the reserve. Nested records
+		// and data requiring transport decoding keep their original limit.
+		if id.Part == plans.FlowBody && !w.budget.contentDecoded && w.budget.bulkLimit != 0 && w.budget.maxBytes == w.budget.bulkLimit && !w.values.column.source.activity.Decoded {
+			limit = w.budget.maxBytes
+		}
+		if w.values.column.source.apply(&w.views.fields[idx], trace, limit) {
 			b.stats.mark(HTTPFieldDecodeLimit)
 		}
 	}
 
+	if w.structure != nil {
+		w.projectStructure(idx, loc, lf.Raw.Bytes)
+	}
 	risk := maxParamSlotAttack(v)
 	var score float32
 	if isIdent {
@@ -638,15 +662,27 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	locIdx := locationIndex(loc)
 	w.peak[locIdx] = max(w.peak[locIdx], score)
 	if isIdent {
-		w.identifiers.offer(idx, score, v, win, nil, nil)
+		slot := w.identifiers.offer(idx, score, v, win, nil, nil)
+		if slot >= 0 && w.structure != nil {
+			w.retainStructure(slot, idx, true)
+		}
 		return
 	}
 	if w.context.active {
-		if endpoint {
+		if kind != 0 {
 			w.context.evidence.Index = idx
 			w.omittedEvidence = FieldWitness{}
 		}
-		w.context.fieldAt(idx, b.slots[idx], &w.views.fields[idx], v, score, nil)
+		var measures *ragel.StreamStats
+		if w.values.column.width > 0 {
+			measures = &w.values.column.stats
+		}
+		// The parser has already committed the body grammar. No content
+		// type reparsing and no use of the preceding request's media.
+		if container == httpForm {
+			w.context.form = true
+		}
+		w.context.fieldAt(idx, b.slots[idx], &w.views.fields[idx], v, score, measures)
 	}
 	w.commitRank(idx, loc, &w.views.fields[idx], v, win, score, risk)
 }
@@ -656,7 +692,21 @@ func (w *HTTPRegionWorkspace) commitRank(idx int, loc ParamLocation, m *httpFiel
 		w.activeCookieValues++
 	}
 	slot, kept := w.top.Offer(idx, score)
+	if lane := w.semantic; lane != nil && lane.values != nil {
+		if kept {
+			lane.values.acquire(lane, slot)
+		} else if w.structure != nil && w.structure.index == idx {
+			lane.facts, lane.readings, lane.suffix = w.structure.facts, w.structure.readings, w.structure.suffix
+			lane.values.keep(w, -1, idx, score)
+		}
+	}
 	if kept {
+		if w.structure != nil {
+			w.retainStructure(slot, idx, false)
+			if lane := w.semantic; lane != nil && lane.values != nil && w.structure.index == idx {
+				lane.values.keep(w, slot, idx, score)
+			}
+		}
 		w.keptValues++
 		if score < w.worstValueScore {
 			w.worstValueScore = score
@@ -692,6 +742,7 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 	if h := w.structure; h != nil {
 		h.facts = ragel.SyntaxFacts{}
 		h.readings = ragel.Interpretations{}
+		h.suffix = ragel.Interpretations{}
 		if s := w.semantic; s != nil {
 			s.facts = ragel.SyntaxFacts{}
 			s.readings = ragel.Interpretations{}

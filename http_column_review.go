@@ -2,26 +2,38 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+)
 
 // valueObservations owns the reductions used by a single admitted value.
 // A summary describes the subscribed view. It never certifies another
 // view, a prefix, a sampled column or an uncommitted sibling.
 type valueObservations struct {
+	stats                                                               ragel.StreamStats
 	source                                                              fieldProvenance
 	measures                                                            valueMeasures
 	width                                                               int
 	separated, inert, quotedLink, metadata, preference, caption, dotted bool
 }
 
+func (o *valueObservations) captureSpelling(out ragel.FlowOutput, complete bool) {
+	a, _ := out.Actions()
+	if plans.InspectSpelling(out.Identity().Part) {
+		a, _ = out.OriginalActions()
+	}
+	o.capture(a, complete)
+}
+
 func (o *valueObservations) capture(a ragel.FlowActions, complete bool) {
 	*o = valueObservations{}
-	var st ragel.StreamStats
-	if !complete || !a.CopyStatistics(&st) || st.BytesTotal <= 0 {
+	st := &o.stats
+	if !complete || !a.CopyStatistics(st) || st.BytesTotal <= 0 {
 		return
 	}
 	o.width = st.BytesTotal
-	o.measures.raw(&st)
+	o.measures.raw(st)
 	o.source.width = st.BytesTotal
 	o.source.relation, o.source.tracks = a.Relation()
 	o.source.activity = a.Activity()
@@ -29,7 +41,7 @@ func (o *valueObservations) capture(a ragel.FlowActions, complete bool) {
 	track := ragel.TrackRaw
 	mask := st.RawByteMask
 	if st.HasDecoded {
-		o.measures.normalized(&st, acts)
+		o.measures.normalized(st, acts)
 		mask, track = st.NormByteMask, ragel.TrackDecoded
 	}
 	if st.B64Len != 0 || st.NullBytes != 0 || st.Ctrls != 0 || !st.ValidUTF8 || (st.HasDecoded && !st.NormValidUTF8) {
@@ -44,7 +56,7 @@ func (o *valueObservations) capture(a ragel.FlowActions, complete bool) {
 	o.metadata = !httpValueIntersects(mask, unsafeURLBytes)
 	o.caption = st.NormSpaces >= 2 && st.NormAlphas >= 12 && !httpValueIntersects(mask, activeSyntax)
 	o.preference = st.NormTrim.FirstByte == 'a' && st.NormTrim.LastByte == '}' && st.NormHighBytes == 0 && !httpValueIntersects(mask, preferenceSyntax) && mask[1]&^(1<<('a'-64)|1<<('i'-64)|1<<('{'-64)|1<<('}'-64)) == 0
-	o.quotedLink = ids.regs.links.Inert(acts, &st, ids.ids.xssPseudoProto, a.Literals(ragel.TrackRaw), a.Coordinates())
+	o.quotedLink = ids.regs.links.Inert(acts, st, ids.ids.xssPseudoProto, a.Literals(ragel.TrackRaw), a.Coordinates())
 	if st.NormLen <= 0 || st.NormLen > 2048 || st.HasFences || acts.FenceTransitions(track) != 0 {
 		return
 	}

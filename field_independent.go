@@ -8,12 +8,18 @@ import (
 // FieldSignals contains independent, scope-checked facts. A vector score,
 // an arbitrary domain suffix or a keyword alone cannot supply these facts.
 type FieldSignals struct {
-	Callback      bool
-	CallbackTrack ragel.TrackKind
+	PropertyTags   uint16
+	Directory      bool
+	DirectoryTrack ragel.TrackKind
+	Callback       bool
+	CallbackTrack  ragel.TrackKind
 }
 
 func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 	switch part {
+	case plans.FlowHeaderValue:
+		s.PropertyTags = out.PropertyTags()
+		return
 	case plans.FlowCookieValue, plans.FlowFormValue, plans.FlowQueryValue, plans.FlowJSONString, plans.FlowPartData, plans.FlowBody:
 	default:
 		return
@@ -27,10 +33,30 @@ func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 		return
 	}
 	_, ids := declaredPayload()
-	f := a.Results()
-	for _, track := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded, ragel.TrackBase64} {
-		if f.Available(track) && f.Flag(track, ids.flags.callbackEndpoint) {
-			return FieldSignals{Callback: true, CallbackTrack: track}
+	collect := func(a ragel.FlowActions, view ragel.GrammarView) {
+		f := a.Results()
+		for _, track := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded, ragel.TrackBase64} {
+			if !f.Available(track) {
+				continue
+			}
+			evidence := track
+			if view != ragel.RawView && track == ragel.TrackRaw {
+				evidence = ragel.TrackDecoded
+			}
+			if !s.Callback && f.Flag(track, ids.flags.callbackEndpoint) {
+				s.Callback, s.CallbackTrack = true, evidence
+			}
+			// This flag represents a complete, bounded relation between
+			// masked components, matching separators and a terminated leaf.
+			if !s.Directory && f.Flag(track, ids.flags.maskedSystemPath) {
+				s.Directory, s.DirectoryTrack = true, evidence
+			}
+		}
+	}
+	collect(a, out.ActionView())
+	if out.ActionView() != ragel.RawView {
+		if raw, ok := out.OriginalActions(); ok {
+			collect(raw, ragel.RawView)
 		}
 	}
 	return

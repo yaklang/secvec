@@ -46,7 +46,8 @@ type fieldProjection struct {
 	profile       SensitivityProfile
 	observe       func(FieldResult)
 	observePtr    func(*FieldResult)
-	valueFacts    func(ragel.FlowActions, bool)
+	valueFacts    func(ragel.FlowOutput, bool)
+	structure     func(ragel.FlowOutput)
 	actions       func(FieldActionFacts)
 	keys          *parameterKeys
 	orderedSignal *lexicalSignal
@@ -240,9 +241,12 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 		}
 		if p.observePtr != nil {
 			if p.valueFacts != nil {
-				a, active := o.Actions()
+				_, active := o.Actions()
 				spelling := o.ActionSpelling()
-				p.valueFacts(a, active && !spelling.Sampled && !spelling.Reduced && state == FieldReady && !id.Discontinuous && f.Status == 0)
+				p.valueFacts(o, active && !spelling.Sampled && !spelling.Reduced && state == FieldReady && !id.Discontinuous && f.Raw.Status == 0)
+			}
+			if p.structure != nil {
+				p.structure(o)
 			}
 			p.observePtr(res)
 			if p.capture != nil {

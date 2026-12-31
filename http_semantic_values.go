@@ -290,3 +290,24 @@ func (o *httpObservedValues) emit(w *HTTPRegionWorkspace, raw []byte, k *httpVal
 	}
 	return o.options.Visit(v)
 }
+
+// Acquire the logical slot before writing its new structure. If the
+// evicted occurrence wins a reserve slot, exchange storage as well as
+// the identity. A missing successor must leave no reading behind.
+func (o *httpObservedValues) acquire(s *httpSemanticState, slot int) {
+	if slot >= len(o.primary) {
+		for len(o.primary) <= slot {
+			o.primary = append(o.primary, httpValueKey{})
+		}
+		return
+	}
+	prior := o.primary[slot]
+	o.primary[slot] = httpValueKey{}
+	if prior.modes == 0 {
+		return
+	}
+	if reserved := o.place(prior); reserved != nil {
+		parts := &s.slots[slot].parts
+		*reserved, *parts = *parts, *reserved
+	}
+}

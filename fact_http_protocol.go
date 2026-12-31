@@ -120,7 +120,7 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			}
 		}
 	case plans.FlowHeaderValue:
-		if prop.ValueMask != 0 {
+		if res.Signals.PropertyTags != 0 {
 			p.request.anomaly = max(p.request.anomaly, 0.55)
 		}
 		if hasVec && vec != nil {
@@ -134,8 +134,16 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 					p.request.agent.mozilla5 = true
 					p.request.agent.browserEngine = true
 				}
-			case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
-				if risk >= 0.35 || prop.ValueMask != 0 {
+			case plans.HeaderHost:
+				// A host literal (including an IPv6 authority) can carry
+				// resource coordinates. Those are not syntax observations.
+				// The full header still contributes to independent ranking.
+				if res.Signals.PropertyTags&plans.MarkHost != 0 {
+					p.trust |= HTTPTrustSyntaxInjection
+					p.request.anomaly = max(p.request.anomaly, 0.85)
+				}
+			case plans.HeaderTrust, plans.HeaderRoute:
+				if risk >= 0.35 || res.Signals.PropertyTags != 0 {
 					p.trust |= HTTPTrustSyntaxInjection
 					p.request.anomaly = max(p.request.anomaly, 0.85)
 				}
