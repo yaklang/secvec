@@ -355,7 +355,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if err := w.bindRequest(); err != nil {
 		return HTTPRegionReport{}, err
 	}
-	if err := w.session.session.cursor.ConfigureExtent(ragel.ExtentOptions{MaxOutput: w.budget.decodeBytes, Decoded: w.budget.contentDecoded || !w.context.screen && w.context.active}); err != nil {
+	if err := w.session.session.cursor.ConfigureExtent(ragel.ExtentOptions{RestorePlain: w.framing.RecoverPlaintextCoding && !w.framing.WireMessage, MaxOutput: w.budget.decodeBytes, Decoded: w.budget.contentDecoded || !w.context.screen && w.context.active}); err != nil {
 		return HTTPRegionReport{}, err
 	}
 	w.session.session.consumer.attachments = &w.views
@@ -381,6 +381,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.session.deliverExtent(&b.stats, used, len(rawReq), source)
 	proto := &w.emitSt.proto
+	proto.observeDelivery(w.session.session.cursor.Extent())
 	method := w.emitSt.method
 	rawTarget := w.emitSt.rawTarget
 	hasIdentifiers := w.emitSt.hasIdentifiers

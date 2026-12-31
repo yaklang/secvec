@@ -70,7 +70,11 @@ func BodyCoding(raw, encoding []byte, screen bool) CodingFacts {
 // The decoder consumes only the declared extent. Flags are assigned by
 // the corresponding physical control line, never by a payload token.
 var messageExtent = func() *ragel.ExtentPlan {
-	p, err := ragel.CompileExtent(ragel.ExtentSpec{MaxInput: 16 << 20, MaxOutput: 16 << 20, MaxSegments: 256, Segmented: Chunked, Rules: []ragel.ExtentRule{
+	p, err := ragel.CompileExtent(ragel.ExtentSpec{MaxInput: 16 << 20, MaxOutput: 16 << 20, MaxSegments: 256, Segmented: Chunked, Plain: []ragel.PlainExtent{
+		{Required: JSON, Start: "{"}, {Required: JSON, Start: "["},
+		{Required: MarkupEntity, Start: "<?"}, {Required: MarkupEntity, Start: "<!"},
+		{Required: Multipart, Start: "--"},
+	}, Rules: []ragel.ExtentRule{
 		{Mask: EncodingConflict, Value: EncodingConflict, Codec: ragel.ExtentConflict},
 		{Mask: EncodingGzip, Value: EncodingGzip, Codec: ragel.ExtentGzip},
 		{Mask: EncodingDeflate, Value: EncodingDeflate, Codec: ragel.ExtentDeflate},

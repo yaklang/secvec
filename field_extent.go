@@ -57,6 +57,13 @@ func (s *FieldSession) deliverExtent(st *HTTPScanStats, used, total int, src *ht
 	if e.Status&ragel.Overflow != 0 {
 		st.mark(HTTPBodyDecodeLimit)
 	}
+	if e.PlainMismatch {
+		if e.RestoredPlain {
+			st.DeclaredCodingMismatches++
+		} else {
+			st.mark(HTTPContentCoding)
+		}
+	}
 	switch e.Codec {
 	case ragel.ExtentUnknown:
 		st.mark(HTTPContentCoding | HTTPUnsupportedCoding)
@@ -78,5 +85,12 @@ func (s *FieldSession) deliverExtent(st *HTTPScanStats, used, total int, src *ht
 			x, _ := c.Segment(i)
 			src.chunk(x.Start, x.Offset, x.Bytes)
 		}
+	}
+}
+
+func (p *httpProtocolFacts) observeDelivery(e ragel.ExtentFacts) {
+	// Contiguous input spans split by calls to Feed are one segment.
+	if e.Segmented && e.TinySegments >= 4 && e.TinySegments*2 >= e.Segments {
+		p.request.anomaly = max(p.request.anomaly, 0.8)
 	}
 }

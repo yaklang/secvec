@@ -32,6 +32,7 @@ const (
 	valueDeflate
 	valueIdentity
 	valueFormSections
+	valueXML
 )
 
 // These flags belong to one message and are cleared by cursor.Reset.
@@ -64,6 +65,7 @@ const (
 	partHasName
 	partMalformed
 	RequiresLabel
+	MarkupEntity
 )
 
 func fields() ragel.Schema {
@@ -92,6 +94,8 @@ func fields() ragel.Schema {
 	add(valueForm, ragel.WordExact, "application/x-www-form-urlencoded")
 	add(valueJSON, ragel.WordExact, "application/json", "text/json", "application/x-ndjson")
 	add(valueJSON, ragel.WordSuffix, "+json")
+	add(valueXML, ragel.WordSuffix, "+xml")
+	add(valueXML, ragel.WordExact, "text/xml", "application/xml")
 	add(valueMultipart, ragel.WordPrefix, "multipart/")
 	add(valueFormSections, ragel.WordExact, "multipart/form-data")
 	add(valueNoBody, ragel.WordExact, "204", "304")
@@ -104,7 +108,7 @@ func fields() ragel.Schema {
 var headerValuePlan = func() *ragel.GrammarPlan {
 	var selectors []ragel.Word
 	for _, w := range fields().Words {
-		if w.Class&(valueChunked|valueForm|valueJSON|valueMultipart|valueGzip|valueDeflate|valueIdentity|valueFormSections) != 0 {
+		if w.Class&(valueChunked|valueForm|valueJSON|valueMultipart|valueGzip|valueDeflate|valueIdentity|valueFormSections|valueXML) != 0 {
 			selectors = append(selectors, w)
 		}
 	}

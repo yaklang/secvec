@@ -53,9 +53,13 @@ func headers(s ragel.States, reply, isolated bool) {
 	token(s, "type", ";", []ragel.Op{
 		ragel.Emit(HeaderValue),
 		ragel.Mark(Form).ForClass(valueForm),
-		ragel.Mark(JSON).ForClass(valueJSON),
+		ragel.Mark(JSON).ForClass(valueJSON), ragel.Mark(MarkupEntity).ForClass(valueXML),
 		ragel.Mark(Multipart).ForClass(valueMultipart), ragel.Mark(RequiresLabel).ForClass(valueFormSections),
 	})
+	// Continue a malformed list on the same cursor. Its last media
+	// token can still choose a recovery production; the conflict survives.
+	s["type-token"] = append([]ragel.Edge{ragel.On(",", "media-next", ragel.Mark(partMalformed), ragel.Take(HeaderValue))}, s["type-token"]...)
+	mediaList(s)
 	token(s, "transfer", "", []ragel.Op{ragel.Emit(HeaderValue), ragel.Mark(Chunked).ForClass(valueChunked)})
 	done := []ragel.Op{ragel.Emit(HeaderValue), ragel.Mark(EncodingGzip).ForClass(valueGzip), ragel.Mark(EncodingDeflate).ForClass(valueDeflate), ragel.Mark(EncodingIdentity).ForClass(valueIdentity)}
 	s["encoding-head"] = []ragel.Edge{
@@ -115,5 +119,27 @@ func length(s ragel.States) {
 	s["after-length"] = []ragel.Edge{
 		ragel.On(" \t", "", ragel.Pad(HeaderValue)), ragel.On("\r", "line-lf", ragel.Emit(HeaderValue)), ragel.On("\n", "header", ragel.Emit(HeaderValue)),
 		ragel.Otherwise("value", ragel.Take(HeaderValue), bad),
+	}
+}
+
+func mediaList(s ragel.States) {
+	const token = "multipart/"
+	from := "media-next"
+	for i := range len(token) {
+		next := "media-next-" + token[:i+1]
+		sym := string(token[i])
+		if token[i] >= 'a' && token[i] <= 'z' {
+			sym += string(token[i] - 32)
+		}
+		var ready []ragel.Op
+		if i == len(token)-1 {
+			next = "param-other"
+			ready = append(ready, ragel.Mark(Multipart))
+		}
+		if i == 0 {
+			s[from] = append(s[from], ragel.On(" \t", "", ragel.Take(HeaderValue)))
+		}
+		s[from] = append(s[from], ragel.On(sym, next, append(ready, ragel.Take(HeaderValue))...), ragel.On("\r", "line-lf", ragel.Emit(HeaderValue)), ragel.On("\n", "header", ragel.Emit(HeaderValue)), ragel.Otherwise("value", ragel.Take(HeaderValue)))
+		from = next
 	}
 }

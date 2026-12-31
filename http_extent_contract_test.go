@@ -91,3 +91,33 @@ func TestCommittedExtentOrigins(t *testing.T) {
 		}
 	}
 }
+
+func TestCommittedCodingDisposition(t *testing.T) {
+	d, e := DefaultHTTPDetector()
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg, e := DefaultHTTPScreenConfig()
+	if e != nil {
+		t.Fatal(e)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	const payload = "{\"label\":\"blue\"}"
+	for _, tc := range []struct {
+		stale, wire bool
+		expected    int
+	}{{false, false, 0}, {true, false, 1}, {true, true, 0}, {false, false, 0}} {
+		w.SetFramingOptions(HTTPFramingOptions{RecoverPlaintextCoding: tc.stale, WireMessage: tc.wire})
+		for _, codec := range []string{"gzip", "deflate"} {
+			req := []byte(fmt.Sprintf("POST /save HTTP/1.1\r\nHost: test.invalid\r\nContent-Type: application/json\r\nContent-Encoding: %s\r\nContent-Length: %d\r\n\r\n%s", codec, len(payload), payload))
+			r, e := d.DetectInto(req, cfg, nil, &w)
+			if e != nil || r.Alert || r.Regions.Stats.DeclaredCodingMismatches != tc.expected || (r.Regions.Stats.Issues&HTTPContentCoding != 0) != (tc.expected == 0) {
+				t.Fatalf("record=%v wire=%v codec=%s alert=%t gaps=%x restored=%d error=%v", tc.stale, tc.wire, codec, r.Alert, r.Regions.Stats.Issues, r.Regions.Stats.DeclaredCodingMismatches, e)
+			}
+			if w.session.session.cursor.Extent().PlainMismatch == false || r.Regions.Stats.InputFields == 0 {
+				t.Fatal("available physical text went missing")
+			}
+		}
+	}
+}

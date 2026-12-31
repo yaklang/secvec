@@ -787,6 +787,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			used, _ := sc.session.Feed(rawReq, true)
 			sc.session.deliverExtent(&pBatch.stats, used, len(rawReq), nil)
+			proto.observeDelivery(sc.session.session.cursor.Extent())
 			sc.session.session.consumer.observePtr = nil
 			sc.session.session.consumer.attachments = nil
 			sc.session.session.consumer.endpoint = nil
