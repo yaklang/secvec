@@ -167,8 +167,13 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	}
 	z.reset(program, m, mode, visit, views, structure, trace, len(raw))
 	defer z.release()
-	m.acquireApplicationResidual(raw, &z.signal)
-	progress, err := z.stream.Deliver(plan, raw, opt, z)
+	var acquire func([]byte)
+	if m.lexical != nil && !m.usesOrderedKeys() {
+		// Only explicitly supplied application callbacks use the byte contract.
+		// The receiver and all built-in heads consume numbers or ordered keys.
+		acquire = func(input []byte) { m.acquireApplicationResidual(input, &z.signal) }
+	}
+	progress, err := z.stream.DeliverWithSubscriber(plan, raw, opt, z, acquire)
 	d := z.best
 	d.SerializedContent = z.formats
 	d.Segments, d.ScannedBytes = progress.Intervals, progress.Bytes

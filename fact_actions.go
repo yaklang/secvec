@@ -13,10 +13,15 @@ import (
 // is available to the projection.
 type payloadActions struct {
 	plan    *ragel.FlowActionPlan
-	numbers *coordinateIDs
+	numbers *coordinatePlan
 	*embedRulesSpec
 	independent [ragel.FlagWords]uint64
 	chains      int
+}
+
+type coordinatePlan struct {
+	forms *ragel.FlagProjection
+	ids   *coordinateIDs
 }
 
 var segmentLanguages = sync.OnceValue(func() *ragel.LanguagePlan {
@@ -52,7 +57,7 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 	if err != nil {
 		return nil, err
 	}
-	numbers := &coordinateIDs{forms: forms, flags: ids.flags, slots: ids.slots, regs: ids.regs, chains: ids.ids, independent: mask}
+	numbers := &coordinatePlan{forms: forms, ids: &coordinateIDs{flags: ids.flags, slots: ids.slots, regs: ids.regs, chains: ids.ids, independent: mask}}
 	return &payloadActions{a, numbers, ids, mask, program.NumChains()}, nil
 }
 
@@ -154,7 +159,7 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 	raw := a.Literals(ragel.TrackRaw)
 	pi := primitiveInput{forms: p.numbers.forms, stats: st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw)}
 	if d.retain != nil {
-		d.retain.capture(&q, &pi, &sum, p.numbers, d.focus)
+		d.retain.capture(&q, &pi, &sum, p.numbers.ids, d.focus)
 	}
 	h, haveEntropy := a.HistogramEntropy()
 	if !haveEntropy {

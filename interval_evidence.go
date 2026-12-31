@@ -86,3 +86,48 @@ func (z *payloadIntervals) localProof(ev ragel.IntervalDelivery, v *PVec2x) inte
 	}
 	return intervalProof{}
 }
+
+// A physical partition may straddle the end of a fence. The enclosing
+// interval alone can neither prove nor rule out an active occurrence.
+// Bind a complete region to the unfenced chain in the same raw lane.
+func (z *payloadIntervals) documentWitness(ev ragel.IntervalDelivery) (intervalProof, bool) {
+	s, st := &z.seed.sum, &z.stats
+	miss := intervalProof{}
+	if z.count < 2 || ev.Parent.Status() != 0 || s.benignSerialized || ev.Span.Start != s.span.Start || ev.Span.End != s.span.End || ev.Span.End-ev.Span.Start != st.BytesTotal || st.NullBytes != 0 {
+		return miss, false
+	}
+	a, ids := ev.Parent.Results(), &z.plan.ids
+	const lane = ragel.TrackRaw
+	if !a.Available(lane) {
+		return miss, false
+	}
+	switch ragel.ChainID(s.dominantChainID) {
+	case ids.xssDangerTagSink, ids.xssBreakoutTag, ids.xssScriptOpen:
+		span := uint32(a.Register(lane, z.plan.regs.activeMarkup))
+		begin, end := int32(span>>16), int32(span&65535)
+		chain := ragel.ChainID(s.dominantChainID)
+		lo, hi := a.UnfencedSpan(lane, chain)
+		if span == 0 || lo < begin || hi <= lo || hi > end || a.Chain(lane, chain).Unfenced == 0 {
+			return miss, false
+		}
+		hit := locatePayload(ev, int(chain), begin, end, false, false)
+		return intervalProof{ClassXSS, hit}, hit.Localized
+	case ids.sqlUnionFrom:
+		// A detached query reference must not absorb a live quoted argument.
+		// Require two completed, overlapping productions outside all fences.
+		f := &z.plan.flags
+		if s.inCodeFence || !s.hardExploit || s.needleFromDecoded || st.QuotesSingle+st.QuotesDouble == 0 ||
+			!a.Unfenced(lane, f.hardSQLCore) || !a.Unfenced(lane, f.hardSQLConfirm) ||
+			a.Chain(lane, ids.sqlUnionFrom).Unfenced == 0 || a.Chain(lane, ids.sqlSelectFrom).Unfenced == 0 {
+			return miss, false
+		}
+		lo, hi := a.UnfencedSpan(lane, ids.sqlUnionFrom)
+		x, y := a.UnfencedSpan(lane, ids.sqlSelectFrom)
+		if lo < 0 || x <= lo || x >= hi || y <= x {
+			return miss, false
+		}
+		hit := locatePayload(ev, int(ids.sqlUnionFrom), lo, max(hi, y), false, false)
+		return intervalProof{ClassSQLi, hit}, hit.Localized
+	}
+	return miss, false
+}

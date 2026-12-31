@@ -97,6 +97,11 @@ func (z *payloadIntervals) intervalDecision(ev ragel.IntervalDelivery, p Predict
 	if p.AllowlistVetoed {
 		return d, 0
 	}
+	if h, ok := z.documentWitness(ev); ok {
+		d.Alert, d.Source, d.Risk = true, PayloadFromChain, 1
+		d.Family, d.Evidence = h.family, h.match
+		return d, 4
+	}
 	if proof := z.localProof(ev, v); proof.match.Localized {
 		d.Alert, d.Source, d.Risk = true, PayloadFromBehavior, 1
 		d.Family, d.Evidence = proof.family, proof.match
