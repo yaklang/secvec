@@ -5,6 +5,7 @@ package secvec
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/yaklang/secvec/plans"
 	"math"
 	"strings"
 	"testing"
@@ -78,9 +79,9 @@ func FuzzJSONLiteralFraming(f *testing.F) {
 		var v httpParamViews
 		pb := httpParamBatch{regions: &httpRegionBudget{screen: true, decodeBytes: 8192}, views: &v}
 		pb.init()
-		_, depth := scanJSONLeaves2x(b, nil, "", &pb, new(httpTokenSketch), math.MaxInt, jsonSingleQuotes|jsonBareKeys)
+		_, depth := collectDocumentEvents(b, &pb, plans.JSONSingleQuotes|plans.JSONBareKeys, math.MaxInt)
 		standard, ok := standardizeLiterals(b)
-		want := ok && depth <= screenJSONDepth && json.Valid(standard)
+		want := ok && depth <= plans.JSONDepthLimit && json.Valid(standard)
 		if (pb.stats.Issues&HTTPJSONFraming == 0) != want || pb.regions.used > 32*len(b) {
 			t.Fatalf("want valid=%t issues=%#x depth=%d bytes=%d", want, pb.stats.Issues, depth, pb.regions.used)
 		}

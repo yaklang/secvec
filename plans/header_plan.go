@@ -247,3 +247,13 @@ func ResponseHeaderPlan() *ragel.PropertyPlan { return responseHeaderPlan }
 func RequestHead() *Direction { return requestHead }
 
 func ResponseHead() *Direction { return responseHead }
+
+// ContinuedHeader is the bounded unfolding grammar for a value already
+// positioned at its first physical record.
+var ContinuedHeader = func() *ragel.ContinuedLinePlan {
+	p, err := ragel.CompileContinuedLine([2]byte{'\r', '\n'}, " \t", ' ')
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()

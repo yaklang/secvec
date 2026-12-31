@@ -215,6 +215,7 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 		}
 		res.Exact, _ = o.Exact(ragel.RawView)
 		res.Identity = id
+		res.Signals = fieldSignals(o, id.Part)
 		res.TextWork = o.TextWork()
 		res.KeyStart, res.KeyEnd, _ = o.ScopedKey()
 		res.Role = o.SourceRole()

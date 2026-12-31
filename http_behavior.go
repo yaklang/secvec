@@ -75,6 +75,7 @@ func MaxHTTPBehavior() HTTPBehavior { return httpBehaviorMax }
 
 // HTTPBehaviorEvidence is a copyable audit record. Index is the zero-based
 // input field index, like HTTPRegion.Index. Its field may be outside top-K.
+// Index -1 denotes independent evidence outside the admitted ranking budget.
 // No user-supplied names, values or pointers are retained.
 type HTTPBehaviorEvidence struct {
 	Kind     HTTPBehavior

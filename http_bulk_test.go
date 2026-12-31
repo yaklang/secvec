@@ -56,7 +56,7 @@ func TestHTTPBulkAdmission(t *testing.T) {
 	var holder HTTPRegionWorkspace
 	holder.budget = httpRegionBudget{bulkSlots: p.bulkSlots, maxBytes: 64, bulkLimit: 512, decodeBytes: 64}
 	holder.frame.batch.regions = &holder.budget
-	holder.frame.batch.admitBulkBody(96, false)
+	holder.budget.reserveBody(96, false)
 	if len(p.bulkSlots) != 1 {
 		t.Fatal("first reservation missing")
 	}

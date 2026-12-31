@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"fmt"
+	"github.com/yaklang/secvec/plans"
 	"math"
 	"strings"
 	"testing"
@@ -10,23 +11,24 @@ import (
 )
 
 func TestJSONContainerClosingParity(t *testing.T) {
-	p := jsonBodyPlan(&httpRegionBudget{screen: true}, jsonSingle)
+
 	cases := 0
 	check := func(input string) {
 		cases++
 		t.Helper()
 		raw := []byte(input)
 		b := trimScalar(raw)
-		c := p.Read(raw, 0)
+		var c documentFactCheck
+		c.open(raw, 0)
 		var e ragel.JSONEvent
-		for c.Next(&e) {
+		for c.next(&e) {
 		}
-		close := c.CloseMismatch()
+		close := c.observation()
 		end := cap(raw) - cap(b) + len(b)
 		if got, want := jsonMismatchedClose(close, end), hasMismatchedJSONClose(b); got != want {
 			t.Fatalf("source=%q close=%+v end=%d got=%t want=%t", input, close, end, got, want)
 		}
-		if got, want := jsonContainerDifferential(raw, close), jsonParserDifferential(raw, true); got != want {
+		if got, want := observedDifference(raw, close), jsonParserDifferential(raw, true); got != want {
 			t.Fatalf("source=%q got=%+v want=%+v", input, got, want)
 		}
 	}
@@ -54,20 +56,20 @@ func TestJSONContainerClosingParity(t *testing.T) {
 func TestJSONContainerWireProjection(t *testing.T) {
 	for _, tc := range []struct {
 		body            string
-		format          jsonFormat
+		format          plans.JSONFormat
 		want            string
 		broken, invalid bool
 	}{
-		{"{\"colors\":[\"red\",{\"t\":\"ink\"},[\"blue\"],4],\"empty\":\"\"}", jsonSingle, "colors=red,t=ink,colors=blue,colors=4,empty=", false, false},
-		{"{\"a\":\"first\",\"b\":notready,\"next\":\"ok\"}", jsonSingle, "a=first,b=notready,next=ok", false, true},
-		{"{\"k\":\"before\", bad data,\"after\":12}", jsonSingle, "k=before,_json_fragment=bad data,after=12", false, true},
-		{"{\"v\":\"\\u00z\",\"n\":\"after\"}", jsonSingle, "v=\\u00z,n=after", false, true},
-		{"{\"item\":[\"blue\"},\"next\":\"green\"}", jsonSingle, "item=blue,next=green", true, true},
-		{"{\"color\":\"blue\",\"note\":\"unfinished", jsonSingle, "color=blue,note=unfinished", true, true},
-		{"{\"label\":\"\\u0061\"}\r\n{\"note\":\"\\u0062\"}", jsonLines, "label=\\u0061,note=\\u0062", false, false},
-		{"{\"name\":\"a\"}\r\nnote: {\"name\":\"b\"}", jsonInText, "name=a,_text=note: ,name=b", false, false},
-		{"{name:'蓝色'}[{color:'blue'}]", jsonContainers | jsonSingleQuotes | jsonBareKeys, "name=蓝色,color=blue", false, false},
-		{"{\"t\\u0069tle\":\"{\\\"book\\\":\\\"blue\\\"}\",\"next\":\"red\"}", jsonSingle, "t\\u0069tle={\\\"book\\\":\\\"blue\\\"},next=red", false, false},
+		{"{\"colors\":[\"red\",{\"t\":\"ink\"},[\"blue\"],4],\"empty\":\"\"}", plans.JSONSingle, "colors=red,t=ink,colors=blue,colors=4,empty=", false, false},
+		{"{\"a\":\"first\",\"b\":notready,\"next\":\"ok\"}", plans.JSONSingle, "a=first,b=notready,next=ok", false, true},
+		{"{\"k\":\"before\", bad data,\"after\":12}", plans.JSONSingle, "k=before,_json_fragment=bad data,after=12", false, true},
+		{"{\"v\":\"\\u00z\",\"n\":\"after\"}", plans.JSONSingle, "v=\\u00z,n=after", false, true},
+		{"{\"item\":[\"blue\"},\"next\":\"green\"}", plans.JSONSingle, "item=blue,next=green", true, true},
+		{"{\"color\":\"blue\",\"note\":\"unfinished", plans.JSONSingle, "color=blue,note=unfinished", true, true},
+		{"{\"label\":\"\\u0061\"}\r\n{\"note\":\"\\u0062\"}", plans.JSONLines, "label=\\u0061,note=\\u0062", false, false},
+		{"{\"name\":\"a\"}\r\nnote: {\"name\":\"b\"}", plans.JSONInText, "name=a,_text=note: ,name=b", false, false},
+		{"{name:'蓝色'}[{color:'blue'}]", plans.JSONContainers | plans.JSONSingleQuotes | plans.JSONBareKeys, "name=蓝色,color=blue", false, false},
+		{"{\"t\\u0069tle\":\"{\\\"book\\\":\\\"blue\\\"}\",\"next\":\"red\"}", plans.JSONSingle, "t\\u0069tle={\\\"book\\\":\\\"blue\\\"},next=red", false, false},
 	} {
 		name := "outer"
 		if strings.Contains(tc.body, "book") {
@@ -79,7 +81,7 @@ func TestJSONContainerWireProjection(t *testing.T) {
 				v := new(httpParamViews)
 				pb := httpParamBatch{views: v, regions: &httpRegionBudget{screen: true, jsonRoot: true, jsonBoundariesOnly: boundaries, decodeBytes: 8192}}
 				pb.init()
-				scanJSONLeaves2x(b, nil, "", &pb, new(httpTokenSketch), math.MaxInt, tc.format)
+				collectDocumentEvents(b, &pb, tc.format, math.MaxInt)
 				var got []string
 				for i, slot := range pb.slots {
 					if m := v.fields[i]; m.broken != (tc.broken || slot.name == "_json_fragment") {
@@ -115,7 +117,7 @@ func TestJSONContainerFieldRecovery(t *testing.T) {
 			b := []byte(tc.body)
 			pb := httpParamBatch{views: new(httpParamViews), regions: &httpRegionBudget{screen: true, jsonRoot: true, jsonBoundariesOnly: boundaries, decodeBytes: 8192}}
 			pb.init()
-			scanJSONLeaves2x(b, nil, "", &pb, new(httpTokenSketch), math.MaxInt, jsonSingle)
+			collectDocumentEvents(b, &pb, plans.JSONSingle, math.MaxInt)
 			if (pb.stats.Issues&HTTPJSONFraming != 0) != tc.invalid || len(pb.slots) < 2 {
 				t.Fatalf("body %q stats=%+v", tc.body, pb.stats)
 			}

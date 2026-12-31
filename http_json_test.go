@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"encoding/json"
+	"github.com/yaklang/secvec/plans"
 	"math"
 	"strings"
 	"testing"
@@ -26,8 +27,8 @@ func FuzzScreenJSONFraming(f *testing.F) {
 		var v httpParamViews
 		pb := httpParamBatch{regions: &httpRegionBudget{screen: true, decodeBytes: 8192}, views: &v}
 		pb.init()
-		_, depth := scanJSONLeaves2x(b, nil, "", &pb, new(httpTokenSketch), math.MaxInt, jsonSingle)
-		want := json.Valid(b) && utf8.Valid(b) && depth <= screenJSONDepth
+		_, depth := collectDocumentEvents(b, &pb, plans.JSONSingle, math.MaxInt)
+		want := json.Valid(b) && utf8.Valid(b) && depth <= plans.JSONDepthLimit
 		if got := pb.stats.Issues&HTTPJSONFraming == 0; got != want {
 			t.Fatalf("complete %t expected %t depth %d bytes %d", got, want, depth, len(b))
 		}

@@ -5,6 +5,7 @@ package secvec
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/yaklang/secvec/plans"
 	"io"
 	"math"
 	"reflect"
@@ -25,10 +26,10 @@ func FuzzJSONContainerFraming(f *testing.F) {
 		var views httpParamViews
 		pb := httpParamBatch{regions: &httpRegionBudget{screen: true, decodeBytes: 8192}, views: &views}
 		pb.init()
-		_, depth := scanJSONLeaves2x(b, nil, "", &pb, new(httpTokenSketch), math.MaxInt, jsonContainers)
+		_, depth := collectDocumentEvents(b, &pb, plans.JSONContainers, math.MaxInt)
 		d := json.NewDecoder(bytes.NewReader(b))
 		documents := 0
-		want := utf8.Valid(b) && depth <= screenJSONDepth
+		want := utf8.Valid(b) && depth <= plans.JSONDepthLimit
 		for want {
 			var raw json.RawMessage
 			err := d.Decode(&raw)
@@ -56,19 +57,24 @@ func FuzzHeaderUnfold(f *testing.F) {
 			return
 		}
 		i := bytes.IndexByte(b, '\r')
-		if i < 0 || len(b)-i < 3 || !startsContinuation(b[i+2:]) {
+		if i < 0 || len(b)-i < 3 || !plans.ContinuedHeader.Continuation(b[i+2:]) {
 			return
 		}
-		n := foldedHeaderSize(b, i, int(lim))
+		prev := bytes.Clone(b)
+		v := make([]byte, min(len(b), int(lim)))
+		joined := plans.ContinuedHeader.Read(b, v, int(lim))
+		n := joined.End
+		if !reflect.DeepEqual(b, prev) {
+			t.Fatal("source was modified")
+		}
 		if n == 0 {
 			return
 		}
-		if n > int(lim) || n+2 > len(b) || string(b[n:n+2]) != "\r\n" || startsContinuation(b[n+2:]) {
+		if n > int(lim) || n+2 > len(b) || string(b[n:n+2]) != "\r\n" || plans.ContinuedHeader.Continuation(b[n+2:]) {
 			t.Fatal("bad boundary")
 		}
-		v := make([]byte, n)
-		prev := bytes.Clone(b)
-		if unfoldHTTPValue(v, b[:n]) && (bytes.IndexAny(v, "\r\n") >= 0 || !reflect.DeepEqual(b, prev)) {
+		v = v[:n]
+		if joined.Status != 0 || joined.Joins == 0 || (bytes.IndexAny(v, "\r\n") >= 0 || !reflect.DeepEqual(b, prev)) {
 			t.Fatal("invalid replacement")
 		}
 	})

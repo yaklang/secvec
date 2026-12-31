@@ -32,15 +32,9 @@ func FuzzHTTPMIMEFraming(f *testing.F) {
 		pb.init()
 		if len(body)&1 == 0 {
 			budget.bulkLimit = 512
-			pb.admitBulkBody(len(body), false)
+			budget.reserveBody(len(body), false)
 		}
-		defer func() {
-			if pb.wire.scratch != nil {
-				pb.wire.scratch.Close()
-			}
-		}()
-		var sketch httpTokenSketch
-		dissectMultipartBody2x(body, ct, &pb, &sketch, 16)
+		collectPartFacts(body, ct, &pb, 16)
 		if budget.used > budget.maxBytes || budget.maxBytes > 512 || budget.decodeBytes != 128 || len(pb.slots) > budget.maxFields ||
 			len(pb.slots) != len(pb.rawSlices) || len(pb.views.fields) != len(pb.slots) ||
 			pb.stats.Incomplete != (pb.stats.Issues != 0) || pb.stats.MediaBytes > budget.decodeBytes {

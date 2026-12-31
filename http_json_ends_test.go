@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/plans"
 	"strings"
 	"testing"
 )
@@ -20,7 +21,7 @@ func TestJSONLeafQuotedFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := []byte(tc.text)
-			want := jsonLargeStructuralProof(raw)
+			want := (*quoteIndex)(nil).scan(raw, true, true, true, nil)
 			if (want.family != "") != tc.structural {
 				t.Fatal("unexpected reference classification")
 			}
@@ -28,8 +29,12 @@ func TestJSONLeafQuotedFallback(t *testing.T) {
 				r := httpRegionBudget{screen: true, jsonRoot: true, jsonBoundariesOnly: boundaries}
 				p := httpParamBatch{regions: &r, views: &httpParamViews{}}
 				p.init()
-				var sketch httpTokenSketch
-				scanJSONLeaves2x(raw, raw, tc.text, &p, &sketch, 64, jsonSingle)
+
+				collectDocumentEvents(raw, &p, plans.JSONSingle, 64)
+				// The independent quote program observes original spelling, including a
+				// quote escaped inside a value. The JSON cursor supplies only committed
+				// key/value boundaries and cannot manufacture a match by decoding.
+				r.members = observeRecordTerms(raw, &p)
 				if r.members.proof != want || tc.structural && r.members.slot != 0 {
 					t.Fatalf("changed proof or first slot, boundaries=%t", boundaries)
 				}

@@ -88,6 +88,9 @@ func (r *HTTPRegionReport) VerifiedBusinessRead() bool {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	// Omitted fields never occupy a ranking slot. Retain their independent
+	// evidence by physical identity, not by another field's eventual slot.
+	omittedEvidence               FieldWitness
 	session                       FieldSession
 	work                          *HTTPWork
 	execution                     []FieldExecution // optional, diagnostic workers only
@@ -176,6 +179,7 @@ type httpEmitState struct {
 	pendingKeyPar    int
 	pendingPart      string
 	hasIdentifiers   bool
+	bodyStarted      bool
 }
 
 // SetLegacyJSONStrings reproduces the earlier screening projections in
@@ -315,6 +319,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		decodeBytes:        w.context.decodeBytes,
 		contentDecoded:     w.context.contentDecoded,
 	}
+	w.budget.configureReserve(w.byteBudget, w.bulkSlots)
 	b := &w.frame.batch
 	b.init()
 	b.slots = b.slots[:0]
@@ -337,6 +342,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.emitReq = rawReq
 	w.emitLim = cfg.Limits
 	w.emitSt = httpEmitState{}
+	w.omittedEvidence = FieldWitness{}
 	if w.emitFn == nil {
 		w.emitFn = w.emitHTTPRegionField
 	}
@@ -532,11 +538,27 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	}
 
 	b := &w.frame.batch
+	endpoint := ok && !id.Discontinuous && res.Signals.Callback && w.context.active && w.context.screen && w.context.evidenceTier < 3
+	if endpoint {
+		w.context.evidence = HTTPBehaviorEvidence{Kind: HTTPBehaviorCallback, Index: -1, Location: loc, Track: res.Signals.CallbackTrack}
+		w.context.evidenceTier = 3
+		w.omittedEvidence = FieldWitness{Identity: id, View: res.View, RawStart: start, RawEnd: end}
+	}
 	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
 		b.stats.mark(HTTPFieldLimit)
 		return
 	}
-	if w.emitLim.MaxBytes > 0 && w.budget.used+len(raw) > w.emitLim.MaxBytes {
+	if loc == LocBody && !st.bodyStarted {
+		st.bodyStarted = true
+		if !id.Discontinuous && !w.budget.contentDecoded {
+			w.budget.reserveBody(len(rawReq)-start, container == httpJSON || container == httpForm)
+		}
+	}
+	if w.budget.maxBytes > 0 && len(raw) > w.budget.maxBytes-w.budget.used || w.budget.bulkField > 0 && len(raw) > w.budget.bulkField {
+		if w.budget.bulkBusy {
+			b.stats.mark(HTTPBulkBusy)
+		}
+		b.stats.OmittedFields++
 		b.stats.mark(HTTPPayloadLimit)
 		return
 	}
@@ -605,6 +627,10 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	}
 	if w.context.active {
+		if endpoint {
+			w.context.evidence.Index = idx
+			w.omittedEvidence = FieldWitness{}
+		}
 		w.context.fieldAt(idx, b.slots[idx], &w.views.fields[idx], v, score, nil)
 	}
 	slot, kept := w.top.Offer(idx, score)

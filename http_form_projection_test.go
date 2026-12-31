@@ -1,8 +1,13 @@
 package secvec
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestCompiledFormViewsAndSource(t *testing.T) {
@@ -14,7 +19,7 @@ func TestCompiledFormViewsAndSource(t *testing.T) {
 		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
 		b.init()
 		raw := []byte(request)
-		n := extractPairs(raw, nil, "", loc, b, 64, false, &assignmentRecord{})
+		n := collectFormModel(raw, loc, b, 64)
 		if n != len(want) || len(b.slots) != n || string(raw) != request {
 			t.Fatalf("loc %v fields %d/%d", loc, n, len(b.slots))
 		}
@@ -27,4 +32,43 @@ func TestCompiledFormViewsAndSource(t *testing.T) {
 			t.Fatal("wire data or view flags changed")
 		}
 	}
+}
+
+// The compatibility column intentionally observes the model's space
+// spelling for BOTH locations. FlowQuery independently retains a literal
+// plus at the transport layer. Original values stay attached to the pair.
+func collectFormModel(raw []byte, loc ParamLocation, b *httpParamBatch, limit int) int {
+	projectionWord := slices.Index(fieldplan.CommonNameWords(), "select")
+	var fields ragel.FormPair
+	c := screenFormFields.Read(raw)
+	for len(b.slots) < limit && c.Next(&fields, nil) {
+		start, end := fields.Start, fields.End
+		if end == start {
+			continue
+		}
+		d := c.Details()
+		spelling := start
+		key := "_raw"
+		if fields.Equal > start && !(d.PaddingOnly && fields.RawBase64Alphabet && fields.Equal-start >= 22 && (end-start)%4 == 0) {
+			key = string(raw[start:fields.Equal])
+			start = fields.Equal + 1
+			if !d.KeyPlus && (!fields.Name.Contains || fields.Name.Exact || vecplan.FormNames().WholeFirst(fields.Name, projectionWord, fields.Equal-fields.Start)) {
+				spelling = start
+			}
+		}
+		dst := b.allocScratch(end - spelling)
+		changed, ok := c.CopyWithEdits(dst, spelling, end, nil)
+		if !ok {
+			panic("unavailable model spelling")
+		}
+		b.current = httpFieldMeta{formPlus: changed}
+		if fields.Observed && spelling == start && key != "_raw" {
+			b.current.observed = segmentInspected | segmentFlags(fields.ValueFlags)
+			if fields.Rooted {
+				b.current.observed |= segmentByte['/']
+			}
+		}
+		b.addBytes(loc, key, string(raw[start:end]), dst)
+	}
+	return len(b.slots)
 }

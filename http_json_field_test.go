@@ -82,7 +82,7 @@ func TestJSONFieldMemberScope(t *testing.T) {
 		if want.family == "" {
 			want = jsonParserDifferential(b, false)
 		}
-		if got != want || members.conflict != tc.different || hasDuplicateTypedJSONKey(b) != tc.different {
+		if got != want || members.conflict != tc.different || conflictingRootValues(b) != tc.different {
 			t.Fatalf("%q combined=%v original=%v conflict=%v", b, got, want, members.conflict)
 		}
 	}
@@ -93,26 +93,27 @@ func TestJSONFieldMemberScope(t *testing.T) {
 	for _, i := range []int{15, 16} {
 		b := []byte("{" + strings.Join(names, ",") + fmt.Sprintf(",\"label%d\":2}", i))
 		jsonArgumentWithMembers(b, &members)
-		if members.conflict != (i < 16) || hasDuplicateTypedJSONKey(b) != members.conflict {
+		if members.conflict != (i < 16) || conflictingRootValues(b) != members.conflict {
 			t.Fatal(i, members.conflict)
 		}
 	}
 }
 
 func TestJSONFieldWireIsolation(t *testing.T) {
-	p := jsonBodyPlan(&httpRegionBudget{screen: true}, jsonSingle)
+
 	for _, body := range []string{
 		"{\"label\":\"green\",\"n\":1.3e-2}",
 		"{\"label\":\"before\", \"color\":\"blue\" ]",
 		"{\"label\":\"after\",\"other\":true}",
 	} {
 		b := []byte(body)
-		c := p.Read(b, 0)
+		var c documentFactCheck
+		c.open(b, 0)
 		var e ragel.JSONEvent
-		for c.Next(&e) {
+		for c.next(&e) {
 		}
-		v := c.CloseMismatch()
-		if got, want := jsonContainerDifferential(b, v), jsonParserDifferential(b, true); got != want {
+		v := c.observation()
+		if got, want := observedDifference(b, v), jsonParserDifferential(b, true); got != want {
 			t.Fatal(body, got, want)
 		}
 		if (v.Found != 0) != strings.HasSuffix(body, "]") {
@@ -122,7 +123,7 @@ func TestJSONFieldWireIsolation(t *testing.T) {
 }
 
 func TestJSONFieldActivation(t *testing.T) {
-	p := jsonBodyPlan(&httpRegionBudget{screen: true}, jsonSingle)
+
 	for _, tc := range []struct {
 		raw   string
 		marks bool
@@ -132,10 +133,11 @@ func TestJSONFieldActivation(t *testing.T) {
 		{"{\"title\":\"" + strings.Repeat("a", 520) + "\\u2028\"}", false},
 		{"[\"book\\u2028\"]", false},
 	} {
-		c := p.Read([]byte(tc.raw), 0)
+		var c documentFactCheck
+		c.open([]byte(tc.raw), 0)
 		var e ragel.JSONEvent
 		count := 0
-		for c.Next(&e) {
+		for c.next(&e) {
 			if e.Kind == ragel.JSONStringValue {
 				count++
 				if c.TextMarks().EscapedLine != tc.marks || (c.field.to > c.field.from) != tc.marks {

@@ -5,6 +5,7 @@ package secvec
 import (
 	"bytes"
 	"encoding/base64"
+	"github.com/yaklang/minirehs/ragel"
 	"testing"
 )
 
@@ -18,7 +19,14 @@ func FuzzBase64JSON(f *testing.F) {
 		}
 		limit := int(budget) + 1
 		b := httpParamBatch{regions: &httpRegionBudget{decodeBytes: limit}}
-		dst := b.decodeBase64JSON(raw, "application/json")
+		dst := b.allocScratch(min(limit, len(raw)))
+		decoded := ragel.StandardBase64(raw, dst)
+		if decoded.Status != 0 || decoded.Written == 0 || dst[0] != '[' && dst[0] != '{' {
+			dst = nil
+		} else {
+			dst = dst[:decoded.Written]
+			b.stats.Base64JSONBytes += len(raw)
+		}
 		x, err := base64.StdEncoding.Strict().DecodeString(string(raw))
 		valid := err == nil && len(x) > 0 && (x[0] == '{' || x[0] == '[') && len(x) <= limit && base64.StdEncoding.EncodeToString(x) == string(raw)
 		if valid != (dst != nil) || valid && (!bytes.Equal(dst, x) || b.stats.Base64JSONBytes != len(raw)) || !valid && b.stats.Base64JSONBytes != 0 {

@@ -20,17 +20,19 @@ func TestHTTPBorrowedDecodeSpace(t *testing.T) {
 	rawName := []byte("Application/Vnd.Example+JSON")
 	var control plans.Control
 	plans.Media().ReadInto(rawName, control.Folded[:], &control.Media)
-	header, _, _ := b.consumeMedia(rawName, &control)
-	first, _, ok := readHTTPChunks([]byte("3\r\none\r\n0\r\n\r\n"), 64, b)
+	header, _, _ := control.ProjectMedia(rawName, b.allocScratch(control.MediaSpace(len(rawName)))).Values()
+	chunks := plans.ReadChunks([]byte("3\r\none\r\n0\r\n\r\n"), 64, &plans.ChunkObserver{Reserve: b.decodeSpace})
+	first, ok := chunks.Prefix, chunks.Available && !chunks.Partial
 	if !ok || b.stats.Incomplete {
 		t.Fatal("chunk framing")
 	}
-	key := b.jsonKeyExpression("$key")
-	dec, changed, issue := b.normalizeCharset([]byte{0xfe, 0xff, 0, 'A', 0x4e, 0x16}, "text/plain", 32, true)
+	key := frameTestName(b, "$key")
+	norm := plans.CharsetOptions{Screen: true, Limit: 32, Reserve: b.decodeSpace, Transcode: TranscodeHTTPText}.Read([]byte{0xfe, 0xff, 0, 'A', 0x4e, 0x16}, "text/plain")
+	dec, changed, issue := norm.Body, norm.Changed, norm.Status
 	if !changed || issue != 0 {
 		t.Fatal("UTF-16")
 	}
-	text, left := b.decodeRPCText([]byte("dHdv"), 32)
+	text, left := contractTextFrame(b, []byte("dHdv"), 32)
 	if text.issue != 0 || len(left) > 0 {
 		t.Fatal("RPC text")
 	}
@@ -187,9 +189,9 @@ func TestBorrowedNameSpillGrowth(t *testing.T) {
 		for i := range keys {
 			name[0], name[1] = byte(i>>8), byte(i)
 			if i%2 == 0 {
-				keys[i] = b.headerName(name)
+				keys[i] = copyTestHeader(b, name)
 			} else {
-				keys[i] = b.jsonKeyExpression(string(name))
+				keys[i] = frameTestName(b, string(name))
 			}
 		}
 	}
@@ -216,16 +218,16 @@ func TestBorrowedNameSpillGrowth(t *testing.T) {
 		b.init()
 		for i := range keys {
 			if i%2 == 0 {
-				keys[i] = b.headerName(name)
+				keys[i] = copyTestHeader(b, name)
 			} else {
-				keys[i] = b.jsonKeyExpression(key)
+				keys[i] = frameTestName(b, key)
 			}
 		}
 	}); a != 0 || cap(b.spill) > maxHTTPSpill {
 		t.Fatalf("warmed allocations %g capacity %d", a, cap(b.spill))
 	}
 	b.regions = nil
-	owned := b.headerName(name)
+	owned := copyTestHeader(b, name)
 	name[1]++
 	b.regions = &httpRegionBudget{}
 	run()

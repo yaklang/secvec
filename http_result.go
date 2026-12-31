@@ -180,6 +180,9 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 	if bound {
 		out.Family = r.Evidence.Kind.Family()
 		out.Evidence.Decoded = r.Evidence.Track == ragel.TrackDecoded
+		if attr.Index < 0 && w.omittedEvidence.RawEnd > w.omittedEvidence.RawStart {
+			out.Evidence.Start, out.Evidence.End = w.omittedEvidence.RawStart, w.omittedEvidence.RawEnd
+		}
 	}
 	if attr.Location != "" && uint(attr.Index) < uint(len(w.resultSpans)) && attr.Index < len(w.views.fields) {
 		a := &w.views.fields[attr.Index]

@@ -11,8 +11,8 @@ func projectMultipartTest(t *testing.T, ct, body string, limit int, want HTTPSca
 	opts := httpRegionBudget{screen: true, decodeBytes: 4096, maxBytes: 8192, maxFields: 64}
 	pb := httpParamBatch{regions: &opts}
 	pb.init()
-	var sketch httpTokenSketch
-	n, ok := dissectMultipartBody2x([]byte(body), []byte(ct), &pb, &sketch, limit)
+
+	n, ok := collectPartFacts([]byte(body), []byte(ct), &pb, limit)
 	if !ok || pb.stats.Issues != want || n != len(pb.slots) || n != len(pb.rawSlices) {
 		t.Fatalf("got %d/%t issues %v, expected %v, fields %v", n, ok, pb.stats.Issues, want, pb.slots)
 	}

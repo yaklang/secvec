@@ -3,6 +3,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/secvec/plans"
+	"strconv"
 	"testing"
 )
 
@@ -38,13 +40,7 @@ func FuzzHTTPRecordReserve(f *testing.F) {
 		r := httpRegionBudget{screen: true, recordReserve: true, maxFields: 32, maxBytes: n, decodeBytes: n, bulkLimit: upper}
 		pb := httpParamBatch{regions: &r, views: &httpParamViews{}}
 		pb.init()
-		defer func() {
-			if pb.wire.scratch != nil {
-				pb.wire.scratch.Close()
-			}
-		}()
-		extractBodyParams2x(body, body, body, string(body), ct, []byte(ct), &pb, new(httpTokenSketch), 8192)
-		pb.flushIdentifiers()
+		collectBudgetedBody(t, &pb, ct, body)
 		var sum int
 		for _, field := range pb.rawSlices {
 			if len(field) > n {
@@ -58,4 +54,30 @@ func FuzzHTTPRecordReserve(f *testing.F) {
 			t.Fatal("record admission accounting", r.used, sum, len(pb.slots), pb.stats)
 		}
 	})
+}
+
+// Exercise the live flow plan without the model so the accounting check
+// also covers explicitly empty values and incomplete input.
+func collectBudgetedBody(t *testing.T, b *httpParamBatch, media string, body []byte) {
+	head := "POST / HTTP/1.1\r\nContent-Type: " + media + "\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n"
+	b.regions.reserveBody(len(body), true)
+	var fs FieldSession
+	if err := fs.ResetHTTP(plans.FlowRequest, 0, func(f FieldResult) {
+		switch f.Identity.Part {
+		case plans.FlowFormName, plans.FlowFormValue, plans.FlowJSONName, plans.FlowJSONString, plans.FlowJSONLiteral, plans.FlowOpaque, plans.FlowBody:
+			start, end := f.Facts.RawStart-len(head), f.Facts.RawEnd-len(head)
+			if start < 0 || end < start || end > len(body) {
+				t.Fatalf("invalid committed range %d..%d", start, end)
+			}
+			b.addBytes(LocBody, "", string(body[start:end]), body[start:end])
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Feed([]byte(head), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Feed(body, true); err != nil {
+		t.Fatal(err)
+	}
 }

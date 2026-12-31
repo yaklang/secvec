@@ -9,8 +9,8 @@ import (
 )
 
 func TestResponseProjectionSchema(t *testing.T) {
-	f := new(httpFlowScratch)
-	defer func() { f.response.scratch.Close() }()
+	f := new(responseColumnTest)
+	f.init(t)
 	long := strings.Repeat("M", 32)
 	var repeated []string
 	for i := 0; i < 16; i++ {
@@ -54,18 +54,18 @@ func TestResponseProjectionSchema(t *testing.T) {
 		for _, name := range tc.keys {
 			want.addPrefixLowerBytes("RK:", []byte(name))
 		}
-		f.batch.stats = HTTPScanStats{ProtocolCalls: 1, ProtocolRegions: 3, ProtocolBytes: 17}
-		f.analyzeResponseBody2x([]byte(tc.body), tc.content, &hb, &got)
+		f.stats = HTTPScanStats{ProtocolCalls: 1, ProtocolRegions: 3, ProtocolBytes: 17}
+		f.measure([]byte(tc.body), responseMedia(tc.content), &hb, &got)
 		wantStats := HTTPScanStats{ProtocolCalls: 2, ProtocolRegions: 4, ProtocolBytes: 17 + min(len(tc.body), 4096)}
-		if got != want || hb != expected || f.batch.stats != wantStats {
-			t.Fatalf("%q size=%d head=%q: got %v %v %+v, want %v %v %+v", tc.content, len(tc.body), tc.body[:min(32, len(tc.body))], hb, got, f.batch.stats, expected, want, wantStats)
+		if got != want || hb != expected || f.stats != wantStats {
+			t.Fatalf("%q size=%d head=%q: got %v %v %+v, want %v %v %+v", tc.content, len(tc.body), tc.body[:min(32, len(tc.body))], hb, got, f.stats, expected, want, wantStats)
 		}
 	}
 }
 
 func TestResponseProjectionLines(t *testing.T) {
-	f := new(httpFlowScratch)
-	defer func() { f.response.scratch.Close() }()
+	f := new(responseColumnTest)
+	f.init(t)
 	const rows = "a,b,c\n1,2,3\n4,5,6"
 	const times = "09:10:11:12:13:14\n"
 	for _, tc := range []struct {
@@ -86,7 +86,7 @@ func TestResponseProjectionLines(t *testing.T) {
 		hb[Dim2xHTTPRespAmpDump-88] = 0.22
 		hb[Dim2xHTTPEchoCmd-88] = 0.12
 		var k httpTokenSketch
-		f.analyzeResponseBody2x([]byte(tc.body), tc.content, &hb, &k)
+		f.measure([]byte(tc.body), responseMedia(tc.content), &hb, &k)
 		if hb[Dim2xHTTPRespAmpDump-88] != tc.dump || hb[Dim2xHTTPEchoCmd-88] != tc.echo || k != (httpTokenSketch{}) {
 			t.Fatalf("size=%d: %v %v", len(tc.body), hb, k)
 		}
@@ -96,24 +96,24 @@ func TestResponseProjectionLines(t *testing.T) {
 		hb[Dim2xHTTPEchoCmd-88] = 0.5
 		var k httpTokenSketch
 		k.addStr("S:2")
-		want, wantKeys, stats := hb, k, f.batch.stats
-		f.analyzeResponseBody2x([]byte(s), "application/json", &hb, &k)
-		if hb != want || k != wantKeys || f.batch.stats != stats {
+		want, wantKeys, stats := hb, k, f.stats
+		f.measure([]byte(s), responseMedia("application/json"), &hb, &k)
+		if hb != want || k != wantKeys || f.stats != stats {
 			t.Fatal("empty sample changed prior results")
 		}
 	}
 }
 
 func TestResponseProjectionStorage(t *testing.T) {
-	f := new(httpFlowScratch)
-	defer func() { f.response.scratch.Close() }()
+	f := new(responseColumnTest)
+	f.init(t)
 	m := plans.ProjectEntity(plans.ResponseHead(), nil, plans.DeclaredMedia(""))
 	for _, s := range []string{"{\"Month\":\"May\",\"Übersicht\":\"Notiz\"}", "  <head>calendar</head>", strings.Repeat("a,b,c\n", 84), strings.Repeat("x", 512) + "<body>"} {
 		body := []byte(s)
 		if n := testing.AllocsPerRun(5, func() {
 			var hb [40]float32
 			var k httpTokenSketch
-			f.analyzeProjectedResponse(body, m, &hb, &k)
+			f.measure(body, m, &hb, &k)
 		}); n != 0 {
 			t.Fatalf("response size %d allocated %v times", len(body), n)
 		}
@@ -144,11 +144,11 @@ func TestResponseProjectionPrefixes(t *testing.T) {
 	} {
 		var want, got [plans.ResponseKeyBudget]ragel.ResponseKey
 		data := []byte(text)
-		facts, err := responseTextPlan.Scan(data, plans.ResponseJSONClass, want[:], hr.respProg, full)
+		facts, err := responseColumn.Scan(data, plans.ResponseJSONClass, want[:], hr.respProg, full)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := stream.Reset(responseTextPlan, plans.ResponseJSONClass, got[:], hr.respProg, pieces); err != nil {
+		if err := stream.Reset(responseColumn, plans.ResponseJSONClass, got[:], hr.respProg, pieces); err != nil {
 			t.Fatal(err)
 		}
 		for i := 0; i <= len(data); i++ {
@@ -166,4 +166,34 @@ func TestResponseProjectionPrefixes(t *testing.T) {
 			}
 		}
 	}
+}
+
+type responseColumnTest struct {
+	scratch *ragel.Scratch
+	stats   HTTPScanStats
+}
+
+func (r *responseColumnTest) init(t *testing.T) {
+	sc, err := getRulesEngine().http().respProg.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.scratch = sc
+	t.Cleanup(func() { sc.Close() })
+}
+func responseMedia(ct string) plans.EntityView {
+	return plans.ProjectEntity(plans.ResponseHead(), nil, plans.DeclaredMedia(ct))
+}
+func (r *responseColumnTest) measure(raw []byte, m plans.EntityView, dst *[40]float32, sketch *httpTokenSketch) {
+	o, err := captureResponseColumn(raw, m.Selected.ResponseClasses(), r.scratch)
+	if err != nil {
+		panic(err)
+	}
+	v := o.describe(m, sketch)
+	if v.present {
+		r.stats.ProtocolCalls++
+		r.stats.ProtocolRegions++
+		r.stats.ProtocolBytes += o.sample.End - o.sample.Start
+	}
+	v.project(dst)
 }

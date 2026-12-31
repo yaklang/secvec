@@ -26,6 +26,7 @@ const (
 // View identifies the selected spelling. A failed transform can still
 // have independently measured raw coordinates in Projection.
 type FieldResult struct {
+	Signals FieldSignals
 	// Spelling describes the action input. Its coordinates may be local
 	// to a bounded syntax view. Facts always describes the source field.
 	Spelling   ragel.ActionSpelling

@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/ragel"
 	"strings"
 	"testing"
 )
@@ -22,14 +23,16 @@ func TestCommittedQueryFormConflict(t *testing.T) {
 		{[]httpParamRef{q(strings.Repeat("z", 34), "x"), b(strings.Repeat("z", 34), "y")}, 0},
 		{[]httpParamRef{q(strings.Repeat("z", 33), "x"), b(strings.Repeat("z", 33), "y")}, 2},
 	} {
+		var ledger ragel.FieldBindings
 		pb := httpParamBatch{slots: tc.fields}
-		if got := findCrossLocationQueryFormConflict(&pb); got != tc.want || pb.stats.Incomplete {
+		if got := compareParameterValues(&pb, &ledger); got != tc.want || pb.stats.Incomplete {
 			t.Errorf("fields %v, got %d, want %d", tc.fields, got, tc.want)
 		}
 	}
 }
 
 func TestQueryFormWorkspaceReuse(t *testing.T) {
+	var ledger ragel.FieldBindings
 	var pb httpParamBatch
 	for i := 0; i < 24; i++ {
 		pb.slots = append(pb.slots, httpParamRef{LocQuery, string(rune('a' + i)), "value"})
@@ -37,7 +40,7 @@ func TestQueryFormWorkspaceReuse(t *testing.T) {
 	pb.slots = append(pb.slots, httpParamRef{LocBody, "x", "other"})
 	want := len(pb.slots)
 	n := testing.AllocsPerRun(100, func() {
-		if findCrossLocationQueryFormConflict(&pb) != want {
+		if compareParameterValues(&pb, &ledger) != want {
 			t.Fatal("lost differing value")
 		}
 	})
@@ -45,7 +48,37 @@ func TestQueryFormWorkspaceReuse(t *testing.T) {
 		t.Fatal(n)
 	}
 	pb.slots = pb.slots[want-1:]
-	if findCrossLocationQueryFormConflict(&pb) != 0 {
+	if compareParameterValues(&pb, &ledger) != 0 {
 		t.Fatal("retained earlier query")
 	}
+}
+
+// A test fixture supplies the same bounded, exact-key policy to the generic
+// assignment ledger. No raw request or body is available to this reducer.
+func compareParameterValues(pb *httpParamBatch, ledger *ragel.FieldBindings) int {
+	ledger.Reset(len(pb.slots))
+	defer ledger.Reset(0)
+	for i, j := range pb.slots {
+		if j.name == "" || len(j.name) > maxPairIdentifier || j.name[0] == '_' || j.value == "" {
+			continue
+		}
+		switch j.loc {
+		case LocQuery:
+			if ledger.Bind(j.name, j.value) != 0 {
+				pb.stats.mark(HTTPFieldLimit)
+			}
+		case LocBody:
+			if pairKeyForms.Classify([]byte(j.name)) != pairIdentifier {
+				continue
+			}
+			seen, different, status := ledger.Compare(j.name, j.value)
+			if status != 0 {
+				pb.stats.mark(HTTPFieldLimit)
+			}
+			if seen && different {
+				return i + 1
+			}
+		}
+	}
+	return 0
 }

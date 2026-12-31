@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"bytes"
+	"github.com/yaklang/secvec/plans"
 	"math"
 	"strings"
 	"testing"
@@ -27,13 +28,13 @@ func BenchmarkJSONRequest(b *testing.B) {
 		raw := []byte(tc.text)
 		b.Run(tc.name, func(b *testing.B) {
 			mode := httpRegionBudget{screen: true, jsonRoot: true, decodeBytes: 8192}
-			spec := jsonBodyPlan(&mode, jsonSingle)
+			spec := plans.JSONRecords(plans.JSONSingle, false, false)
 			b.Run("Cursor", func(b *testing.B) {
 				var cur ragel.JSONCursor
 				var e ragel.JSONEvent
 				b.ReportAllocs()
 				for i := 0; i < b.N; i++ {
-					spec.plan.ReadInto(raw, 0, &cur)
+					spec.ReadInto(raw, 0, &cur)
 					for cur.Next(&e) {
 					}
 				}
@@ -46,7 +47,7 @@ func BenchmarkJSONRequest(b *testing.B) {
 				var e ragel.JSONEvent
 				b.ReportAllocs()
 				for i := 0; i < b.N; i++ {
-					_ = r.Reset(spec.plan, 0)
+					_ = r.Reset(spec, 0)
 					pos := 0
 					for pos < len(raw) {
 						end := min(pos+7, len(raw))
@@ -70,17 +71,17 @@ func BenchmarkJSONRequest(b *testing.B) {
 				var e ragel.JSONEvent
 				b.ReportAllocs()
 				for i := 0; i < b.N; i++ {
-					var cur jsonWireCursor
-					spec.ReadInto(raw, 0, &cur)
+					var cur documentFactCheck
+					cur.open(raw, 0)
 					cur.ProbeContainers = true
-					for cur.Next(&e) {
+					for cur.next(&e) {
 					}
 				}
 			})
 			b.Run("Leaves", func(b *testing.B) {
 				var budget httpRegionBudget
 				var views httpParamViews
-				var sketch httpTokenSketch
+
 				pb := httpParamBatch{views: &views, regions: &budget}
 				b.ReportAllocs()
 				// Warm the same reusable field slots as the production call.
@@ -90,9 +91,9 @@ func BenchmarkJSONRequest(b *testing.B) {
 					}
 					budget = mode
 					views.fields = views.fields[:0]
-					pb.slots, pb.identifiers = pb.slots[:0], pb.identifiers[:0]
+					pb.slots, pb.rawSlices = pb.slots[:0], pb.rawSlices[:0]
 					pb.init()
-					scanJSONLeaves2x(raw, raw, tc.text, &pb, &sketch, math.MaxInt, jsonSingle)
+					collectDocumentEvents(raw, &pb, plans.JSONSingle, math.MaxInt)
 				}
 				if len(pb.slots) == 0 || pb.stats.Issues&HTTPJSONFraming != 0 {
 					b.Fatal("lost leaves")
@@ -106,13 +107,12 @@ func BenchmarkJSONRequest(b *testing.B) {
 // cursor was abandoned at a prefix. Compare with a fresh grammar and
 // an unfiltered member view, including raw bounds and closing facts.
 func TestJSONWireReadIntoIsolation(t *testing.T) {
-	var cur jsonWireCursor
-	mode := httpRegionBudget{screen: true, jsonRoot: true}
-	plan := jsonBodyPlan(&mode, jsonSingle)
-	plan.ReadInto([]byte(`{"label":"[blue]"}`), 3, &cur)
+	var cur documentFactCheck
+
+	cur.open([]byte(`{"label":"[blue]"}`), 3)
 	cur.ProbeContainers = true
 	var e ragel.JSONEvent
-	for cur.Next(&e) && e.Kind != ragel.JSONPrefix {
+	for cur.next(&e) && e.Kind != ragel.JSONPrefix {
 	}
 	if e.Kind != ragel.JSONPrefix {
 		t.Fatal("expected pending prefix")
@@ -131,21 +131,21 @@ func TestJSONWireReadIntoIsolation(t *testing.T) {
 		{`{"名称":"茶","n":3,"ok":true}`, true},
 	} {
 		raw := []byte(tc.raw)
-		plan.ReadInto(raw, 17, &cur)
+		cur.open(raw, 17)
 		if cur.ProbeContainers || cur.ProbeNext || (cur.field.to > cur.field.from) != tc.bounded {
 			t.Fatalf("residual state for %q", raw)
 		}
-		p := plan.plan
+		p := plans.JSONRecords(plans.JSONSingle, false, false)
 		var ref jsonFieldReducer
 		if tc.bounded {
-			p = plan.field
+			p = plans.JSONRecords(plans.JSONSingle, false, true)
 			ref = jsonFieldProjection(raw, trimScalar(raw), true, true, true)
 			ref.members.MarkedTextOnly = false
 		}
 		want := p.Read(raw, 17)
 		var v ragel.JSONEvent
 		for want.Next(&v) {
-			if !cur.Next(&e) || e != v {
+			if !cur.next(&e) || e != v {
 				t.Fatalf("%q got %+v want %+v", raw, e, v)
 			}
 			if tc.bounded {
@@ -159,8 +159,8 @@ func TestJSONWireReadIntoIsolation(t *testing.T) {
 				}
 			}
 		}
-		if cur.Next(&e) || cur.Summary() != want.Summary() ||
-			cur.CloseMismatch() != ref.finish(want.CloseMismatch()) {
+		if cur.next(&e) || cur.Summary() != want.Summary() ||
+			cur.observation() != ref.finish(want.CloseMismatch()) {
 			t.Fatalf("different final projection for %q", raw)
 		}
 	}
