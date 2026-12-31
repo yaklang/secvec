@@ -12,6 +12,7 @@ import (
 // without re-scanning raw bytes or running string-matching header dissectors.
 type httpProtocolFacts struct {
 	delivery         protocolDelivery
+	following        FieldWitness
 	request          httpRequestEvidence
 	response         httpResponseEvidence
 	attributeMask    uint64
@@ -106,6 +107,10 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		// acceptSeries compares the values separately for wire evidence.
 		if p.clCount > 1 || p.clCount != 0 && p.teCount != 0 {
 			p.request.anomaly = 1
+		}
+	case plans.FlowBody:
+		if !id.Discontinuous && id.Origin == ragel.PhysicalOrigin && p.clCount > 0 && p.teCount > 0 {
+			p.recordAfter(id, lf.RawStart, lf.RawEnd-lf.RawStart, res.Signals.Record)
 		}
 	case plans.FlowCookieValue:
 		p.acceptMember(res)

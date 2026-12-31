@@ -240,3 +240,14 @@ func (r *FieldResult) boundLiteral(width int) (*httpConstHeaderEntry, bool) {
 	}
 	return protocolEntry(r.constant)
 }
+
+// FeedIsolated accepts an entire chunk of a single captured message. The
+// returned count excludes surplus after a self-delimiting frame. All input
+// is submitted, including surplus, and must not be resubmitted. Use Feed
+// instead for a stream of pipelined messages.
+func (s *FieldSession) FeedIsolated(data []byte, final bool) (int, error) {
+	return s.session.cursor.FeedIsolated(data, final)
+}
+
+// Remainder returns the already committed surplus and prefix proof.
+func (s *FieldSession) Remainder() ragel.RemainderFacts { return s.session.cursor.Remainder() }

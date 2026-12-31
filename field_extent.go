@@ -96,7 +96,10 @@ func (s *FieldSession) deliverExtent(st *HTTPScanStats, used, total int, src *ht
 	}
 }
 
-func (p *httpProtocolFacts) observeDelivery(e ragel.ExtentFacts) {
+func (p *httpProtocolFacts) observeDelivery(e ragel.ExtentFacts, controls uint64, tail ragel.RemainderFacts) {
+	if tail.Bytes != 0 && e.Open && e.Closed && !e.Short && (controls&plans.HasLength != 0 || e.Segmented) && controls&plans.AmbiguousLength == 0 {
+		p.recordAfter(ragel.FlowIdentity{Input: plans.FlowRequest, Part: plans.FlowOpaque, Ordinal: -1}, tail.Start, tail.Bytes, tail.Leading)
+	}
 	// Contiguous input spans split by calls to Feed are one segment.
 	if e.Segmented && e.TinySegments >= 4 && e.TinySegments*2 >= e.Segments {
 		p.request.anomaly = max(p.request.anomaly, 0.8)

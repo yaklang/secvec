@@ -389,7 +389,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.session.session.consumer.valueFacts = w.values.captureColumn
 	}
 	w.emitSt.proto.delivery.screen = w.context.screen
-	used, err := w.session.Feed(rawReq, true)
+	used, err := w.session.FeedIsolated(rawReq, true)
 	if ragel.WorkEnabled && w.work != nil {
 		w.work.closure(w.session.Coverage(), used)
 	}
@@ -410,7 +410,17 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	proto := &w.emitSt.proto
 	c := &w.session.session.cursor
 	extent, controls := c.Extent(), c.ControlBits()
-	proto.observeDelivery(extent)
+	tail := c.Remainder()
+	proto.observeDelivery(extent, controls, tail)
+	if ragel.WorkEnabled && w.work != nil && tail.Leading.Examined > 0 {
+		w.work.add("trailing-prefix", LocBody, tail.Leading.Examined)
+		v := ragel.WorkView{WorkOrigin: ragel.WorkOrigin{Field: -1, Role: uint16(plans.Opaque), Start: tail.Start, End: tail.Start + tail.Bytes, Mapped: true}}
+		w.work.ledger.Visit(v, ragel.WorkOperation{Kind: 2}, 0, tail.Leading.Examined)
+	}
+	if p := proto.following; p.RawEnd > p.RawStart && w.context.active && w.context.screen &&
+		(w.context.evidenceTier < 3 || w.context.evidence.Kind == HTTPBehaviorSmuggling) {
+		w.commitWireWitness(LocBody, p)
+	}
 	proto.delivery.finish(extent, &b.stats)
 	if w.context.screen {
 		w.context.navigation = w.emitSt.authorities.resolve(proto)
@@ -528,6 +538,10 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	v, ok := res.vectorPtr()
 	st := &w.emitSt
 	st.proto.observeRequest(res, v, ok)
+	if ragel.WorkEnabled && w.work != nil && res.Signals.Record.Examined > 0 {
+		// The leading reduction shares this field's original transitions.
+		w.work.add("in-field-prefix", LocBody, res.Signals.Record.Examined)
+	}
 	if p := w.protocolMemo; p != nil {
 		p.field(res)
 	}
@@ -636,6 +650,11 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		switch res.Role {
 		case plans.TrailerName:
 			st.pendingHeader, st.pendingHeaderPar = text, id.Parent
+			// The name alone owns this restriction. A value, even an
+			// empty or omitted one, cannot change or erase its provenance.
+			if st.proto.incident == framingIncident && w.context.screen && w.context.active && w.context.evidenceTier < 3 && !id.Discontinuous {
+				w.commitWireWitness(LocHeader, FieldWitness{Identity: id, View: res.View, RawStart: start, RawEnd: end})
+			}
 			return
 		case plans.TrailerValue:
 			loc = LocHeader
@@ -976,4 +995,10 @@ func (s *identifierSelection) finish(n, limit int, discarded *int, highest *floa
 	*discarded += d
 	*highest = max(*highest, h)
 	return keys
+}
+
+func (w *HTTPRegionWorkspace) commitWireWitness(loc ParamLocation, witness FieldWitness) {
+	w.context.evidenceTier = 3
+	w.context.evidence = HTTPBehaviorEvidence{Kind: HTTPBehaviorSmuggling, Index: -1, Location: loc, Track: ragel.TrackRaw}
+	w.omittedEvidence = witness
 }

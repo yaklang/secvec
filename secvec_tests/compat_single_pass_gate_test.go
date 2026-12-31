@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/plans"
 )
 
 func TestFourteenBacktickMarkdownFenceSingleToggle(t *testing.T) {
@@ -111,7 +112,37 @@ func TestHTTPHeaderRoleDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]int{"requestHead.OpenHeader": 0, "requestHead.CloseCookie": 0, "responseHead.SplitHeader": 0}
+	// One production per role, formerly counted at the three raw
+	// framing calls. Those calls now constitute an extra execution.
+	seen := map[string]int{"request header": 0, "request cookie": 0, "response header": 0, "response cookie": 0,
+		"request delivery": 0, "response delivery": 0}
+	for _, src := range plans.ParameterSources() {
+		var dir string
+		var head *plans.Direction
+		var part ragel.FlowPart
+		switch src.Kind {
+		case plans.FlowRequest:
+			dir, head, part = "request", plans.RequestHead(), plans.FlowCookieName
+		case plans.FlowResponse:
+			dir, head, part = "response", plans.ResponseHead(), plans.FlowSetCookieName
+		default:
+			continue
+		}
+		for _, p := range src.Bindings {
+			switch p.Role {
+			case plans.HeaderName:
+				if p.Properties != head.Properties() || p.Next != plans.HeaderValue || p.Part != plans.FlowHeaderName {
+					t.Fatalf("%s: header delivery lost its committed property identity", dir)
+				}
+				seen[dir+" header"]++
+			case plans.CookieName:
+				if p.Inherit != plans.HeaderName || p.Part != part || p.Next != plans.CookieValue {
+					t.Fatalf("%s: cookie and physical header must use the same cursor", dir)
+				}
+				seen[dir+" cookie"]++
+			}
+		}
+	}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "dissectHTTP" {
@@ -124,13 +155,22 @@ func TestHTTPHeaderRoleDispatch(t *testing.T) {
 			}
 			switch x := call.Fun.(type) {
 			case *ast.SelectorExpr:
+				if chain, ok := x.X.(*ast.SelectorExpr); ok && chain.Sel.Name == "session" {
+					switch x.Sel.Name {
+					case "FeedIsolated":
+						seen["request delivery"]++
+					case "Feed":
+						seen["response delivery"]++
+					}
+				}
 				id, ok := x.X.(*ast.Ident)
 				if !ok {
 					return true
 				}
 				callName := id.Name + "." + x.Sel.Name
-				if _, known := seen[callName]; known {
-					seen[callName]++
+				switch callName {
+				case "requestHead.OpenHeader", "requestHead.CloseCookie", "responseHead.SplitHeader":
+					t.Errorf("%s: retired %s creates a duplicate framing site", fset.Position(call.Pos()), callName)
 				}
 				if callName == "requestHead.SplitHeader" {
 					t.Errorf("%s: cookie and physical header must use the same cursor", fset.Position(call.Pos()))

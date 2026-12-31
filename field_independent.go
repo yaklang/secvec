@@ -10,6 +10,7 @@ import (
 // an arbitrary domain suffix or a keyword alone cannot supply these facts.
 type FieldSignals struct {
 	Page             ragel.ValueForms
+	Record           ragel.LeadingFacts
 	Syntax           ColumnSemantics
 	reservedSpelling bool
 	label            ragel.SeriesLabel
@@ -29,6 +30,9 @@ type FieldSignals struct {
 
 func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 	s.label = out.Label()
+	if part == plans.FlowBody {
+		s.Record = out.Leading()
+	}
 	s.Syntax = readColumnSyntax(out)
 	if p, e := vecplan.PageColumns(); e == nil {
 		s.Page = out.ValueForms(p)

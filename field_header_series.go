@@ -55,7 +55,7 @@ func readHeaderSeries(o ragel.FlowOutput) (h HeaderSeries) {
 		}
 	case plans.SeriesLength:
 		h.Length = facts.Atoms[0].Number
-		if h.Conflict || h.Count > 1 && h.Status&ragel.Invalid != 0 {
+		if h.Conflict || h.Count > 1 && h.Status&ragel.Invalid != 0 || facts.Key.Forms != 0 {
 			h.Framing |= HTTPSmuggleCLConflict
 		}
 	case plans.SeriesTransfer:
@@ -64,7 +64,7 @@ func readHeaderSeries(o ragel.FlowOutput) (h HeaderSeries) {
 		}
 		for i := 0; i < h.Count; i++ {
 			x := facts.Atoms[i]
-			if x.Invalid || x.Word == 0 && h.Count > 1 || x.Word != 0 && (x.Word == plans.TransferChunked) != (i+1 == h.Count) {
+			if x.Invalid || x.Word == 0 && (h.Count > 1 || facts.Key.Forms != 0) || x.Word != 0 && (x.Word == plans.TransferChunked) != (i+1 == h.Count) {
 				h.Framing |= HTTPSmuggleTEObfuscated
 			}
 		}

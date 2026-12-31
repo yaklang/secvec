@@ -874,10 +874,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if err := sc.startPath(); err != nil {
 				pBatch.stats.mark(HTTPAmbiguousTarget)
 			}
-			used, _ := sc.session.Feed(rawReq, true)
+			used, err := sc.session.FeedIsolated(rawReq, true)
+			if err != nil {
+				pBatch.stats.Incomplete = true
+			}
 			sc.endPath()
 			sc.session.deliverExtent(&pBatch.stats, used, len(rawReq), nil)
-			proto.observeDelivery(sc.session.session.cursor.Extent())
+			proto.observeDelivery(sc.session.session.cursor.Extent(), sc.session.session.cursor.ControlBits(), sc.session.Remainder())
 			proto.delivery.finish(sc.session.session.cursor.Extent(), &pBatch.stats)
 			sc.session.session.consumer.observePtr = nil
 			sc.session.session.consumer.attachments = nil

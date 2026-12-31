@@ -22,7 +22,7 @@ func (r fieldRelation) admissible(v *PVec2x, field *FieldResult) bool {
 
 func relateActions(x ragel.FlowActions, view ragel.GrammarView, role ragel.FlowPart) fieldRelation {
 	switch role {
-	case plans.FlowFormValue, plans.FlowQueryValue, plans.FlowCookieValue, plans.FlowJSONString, plans.FlowHeaderValue, plans.FlowTarget:
+	case plans.FlowFormValue, plans.FlowQueryValue, plans.FlowCookieValue, plans.FlowJSONString, plans.FlowHeaderValue, plans.FlowTarget, plans.FlowPartData:
 	default:
 		return fieldRelation{}
 	}
@@ -59,6 +59,14 @@ func relateActions(x ragel.FlowActions, view ragel.GrammarView, role ragel.FlowP
 			mask = st.NormByteMask
 		}
 		has := func(c byte) bool { return mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
+		// The transition belongs to one physical application operand.
+		// A physical header line already has its own framing semantics.
+		if a.Flag(tr, fl.headerTransition) && role != plans.FlowHeaderValue && role != plans.FlowTarget {
+			return result(HTTPBehaviorHeaderBoundary, HTTPBasisUnknown)
+		}
+		if role == plans.FlowPartData {
+			continue
+		}
 		id := &p.ids
 		hits := a.Chain(tr, id.cmdShellExec).Unfenced
 		if hits > 0 && (has('|') || has('&') || has(';')) {

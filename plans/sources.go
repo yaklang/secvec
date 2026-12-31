@@ -175,9 +175,13 @@ func MessageSources() []ragel.FlowSource {
 	for i := range sources {
 		if sources[i].Kind == FlowRequest {
 			sources[i].Plan = isolatedRequest
+			sources[i].Trailing = followingRecord
 			for k := range sources[i].Bindings {
 				port := &sources[i].Bindings[k]
 				switch port.Role {
+				case Body:
+					port.Series = conflictingEntity
+					port.SeriesIf = AmbiguousLength | HasTransfer | HasLength | Chunked
 				case CookieName:
 					port.ReferenceNames = true
 				case CookieValue:
