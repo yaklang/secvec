@@ -30,6 +30,7 @@ type FieldResult struct {
 	// to a bounded syntax view. Facts always describes the source field.
 	Spelling   ragel.ActionSpelling
 	Records    ragel.RecordStats
+	TextWork   ragel.GrammarStats
 	wide       projector.Wide
 	wideStatus ragel.GrammarStatus
 	// KeyStart and KeyEnd refer to the owning physical key of a scoped

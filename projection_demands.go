@@ -42,7 +42,8 @@ func (t witnessTerms) markup(n int, m *[4]uint64) bool {
 	return !known || tags[0]&anyTag != 0
 }
 
-func isBinaryNonASCIIHeadByte(fb byte) bool {
+func hasBinaryLead(trim *ragel.TrackTrimStats) bool {
+	fb := trim.FirstByte
 	switch fb {
 	case 0xac, 0x80, 0x04, 0x00, 0xff, 0x1f:
 		return true
@@ -88,7 +89,7 @@ func (t witnessTerms) classical(n int, trim *ragel.TrackTrimStats, m *[4]uint64,
 	if trim.LeadWS == 0 {
 		fb := trim.FirstByte
 		const binCtrl0 = uint64(0xffffffff) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
-		if isBinaryNonASCIIHeadByte(fb) && (m[0]&binCtrl0 != 0 || m[1]>>63 != 0 || m[2]|m[3] != 0) {
+		if hasBinaryLead(trim) && (m[0]&binCtrl0 != 0 || m[1]>>63 != 0 || m[2]|m[3] != 0) {
 			return true
 		}
 		if (fb == 'c' || fb == 'H' || fb == 'M') && (m[0]&binCtrl0 != 0 || m[1]>>63 != 0) {

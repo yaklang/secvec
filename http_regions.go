@@ -159,10 +159,11 @@ type HTTPRegionWorkspace struct {
 	peak               [5]float32
 
 	// Reusable per-request emit state (zero heap escape for selectHTTPRegionsInto).
-	emitFn  func(*FieldResult)
-	emitReq []byte
-	emitLim ragel.RegionLimits
-	emitSt  httpEmitState
+	dispatch func(HTTPDispatch)
+	emitFn   func(*FieldResult)
+	emitReq  []byte
+	emitLim  ragel.RegionLimits
+	emitSt   httpEmitState
 }
 
 type httpEmitState struct {
@@ -453,6 +454,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	v, ok := res.vectorPtr()
 	st := &w.emitSt
 	st.proto.observeRequest(res, v, ok)
+	w.observeTextField(res, lf, ok, ragel.IdentifyField(raw))
 	var (
 		loc       ParamLocation
 		name      string
