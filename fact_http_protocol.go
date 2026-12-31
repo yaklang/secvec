@@ -246,7 +246,6 @@ const (
 type memberClaim struct {
 	hash         uint64
 	owner, width int
-	varied       bool
 }
 
 func (p *httpProtocolFacts) acceptMember(r *FieldResult) {
@@ -262,8 +261,14 @@ func (p *httpProtocolFacts) acceptMember(r *FieldResult) {
 		*m = memberClaim{hash: v.Hash, owner: p.request.headers, width: r.Facts.Raw.Bytes}
 		return
 	}
-	m.varied = m.varied || m.width != r.Facts.Raw.Bytes || m.hash != v.Hash
-	if p.request.headers != m.owner && m.varied {
+	// Compare only the first claim on each physical header. Other
+	// occurrences on the same line still have separate model rows, but
+	// cannot turn an earlier disagreement into a cross-line witness.
+	if p.request.headers == m.owner {
+		return
+	}
+	m.owner = p.request.headers
+	if m.width != r.Facts.Raw.Bytes || m.hash != v.Hash {
 		p.incident = trustIncident
 		p.trust |= HTTPTrustCookieConflict
 	}
