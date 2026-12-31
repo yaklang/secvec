@@ -77,7 +77,15 @@ func TestRequestExcerptLimits(t *testing.T) {
 			t.Fatal("ordinary header")
 		}
 	}
-	if criticalObsFoldLine([]byte("note"), []byte("\tJune")) {
+	raw := []byte(start + "note: May\n\tJune\n\n")
+	mode, _, _ := requestRecordMode(raw)
+	f := requestRecordFrame{mode: mode}
+	f.read(raw)
+	headers := f.headers()
+	if len(headers) < 3 || !headers[2].Continuation || !headers[2].FoldContent {
+		t.Fatalf("missing folded field facts: %+v", headers)
+	}
+	if criticalRequestFold(headers[1].PropertyIdentity, &headers[2]) {
 		t.Fatal("ordinary continuation")
 	}
 }

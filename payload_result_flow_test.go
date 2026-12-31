@@ -10,44 +10,44 @@ import (
 // Exercise the value reducer on isolated subexpressions. These do not
 // have an outer query or the field binding needed for an alert.
 func TestResultFlowScopes(t *testing.T) {
+	type role struct{ read, digest bool }
+	read := contractLayoutReader(t, false, true)
 	const part = "(select substring(current_database(),1,2))"
 	for _, tt := range []struct {
 		input string
-		want  resultRole
+		want  role
 	}{
-		{"concat(chr(40)," + part + ",chr(41))", enclosedRead},
-		{"concat(concat(chr(40)," + part + "),chr(41))", enclosedRead},
-		{"concat(chr(40),substring(current_database(),1,2),chr(41))", 0},
-		{"concat(chr(40),(select current_database()),chr(41))", 0},
-		{"concat(chr(40),(select substring(title,1,2)),chr(41))", 0},
-		{"concat(chr(40),plain,chr(41)," + part + ")", 0},
-		{"concat(" + part + ",chr(40),chr(41))", 0},
-		{"concat(chr(40)," + part + ",other,chr(41))", 0},
-		{"concat(chr(40)," + part + ",chr(41)", 0},
-		{"concat(chr(40),'" + part + "',chr(41))", 0},
-		{"concat(0x1234,md5(7),0x5678)", enclosedDigest},
-		{"concat(0x1234,md5(name),0x5678)", 0},
-		{"concat(0x1234,md5(7),0xnothex)", 0},
-		{"concat(0x1234,md5(7),other,0x5678)", 0},
-		{"concat(0x1234," + strings.Repeat("(", 15) + "md5(7)" + strings.Repeat(")", 15) + ",0x5678)", 0},
+		{"concat(chr(40)," + part + ",chr(41))", role{read: true}},
+		{"concat(concat(chr(40)," + part + "),chr(41))", role{read: true}},
+		{"concat(chr(40),substring(current_database(),1,2),chr(41))", role{}},
+		{"concat(chr(40),(select current_database()),chr(41))", role{}},
+		{"concat(chr(40),(select substring(title,1,2)),chr(41))", role{}},
+		{"concat(chr(40),plain,chr(41)," + part + ")", role{}},
+		{"concat(" + part + ",chr(40),chr(41))", role{}},
+		{"concat(chr(40)," + part + ",other,chr(41))", role{}},
+		{"concat(chr(40)," + part + ",chr(41)", role{}},
+		{"concat(chr(40),'" + part + "',chr(41))", role{}},
+		{"concat(0x1234,md5(7),0x5678)", role{digest: true}},
+		{"concat(0x1234,md5(name),0x5678)", role{}},
+		{"concat(0x1234,md5(7),0xnothex)", role{}},
+		{"concat(0x1234,md5(7),other,0x5678)", role{}},
+		{"concat(0x1234," + strings.Repeat("(", 15) + "md5(7)" + strings.Repeat(")", 15) + ",0x5678)", role{}},
 	} {
-		s := newPayloadStream([]byte(tt.input))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		a := argumentLayout{s.bytes, s.ws.sc.TrackRuns(ragel.TrackRaw)}
-		if a.runs.Len() == 0 {
-			t.Fatalf("missing run index for %q", tt.input)
-		}
-		got, _ := a.resultFlow(0)
-		if got != tt.want {
-			t.Errorf("%s got %d, want %d", tt.input, got, tt.want)
-		}
-		r := PayloadDetection{}
-		if s.resultWitness(&r) {
-			t.Errorf("unbound expression %q", tt.input)
-		}
-		s.close()
+		read(t, []byte(tt.input), func(l contractLayout) {
+			if l.runs == 0 {
+				t.Fatalf("missing run index for %q", tt.input)
+			}
+			read, digest := l.facts.resultFlowRoles()
+			got := role{read, digest}
+			if got != tt.want {
+				t.Errorf("%s got %+v, want %+v", tt.input, got, tt.want)
+			}
+		})
+		contractBehavior(t, []byte(tt.input), func(s *contractInterval) {
+			if r := s.candidate(PayloadDetection{}); r.Source == PayloadFromBehavior || r.Alert {
+				t.Errorf("unbound expression %q", tt.input)
+			}
+		})
 	}
 }
 
@@ -59,21 +59,18 @@ func TestResultFlowArgument(t *testing.T) {
 	const tail = "&page_size=10"
 	check := func(raw string, want bool) {
 		t.Helper()
-		s := newPayloadStream([]byte(raw))
-		defer s.close()
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		r := PayloadDetection{}
-		if got := s.resultWitness(&r); got != want {
-			t.Fatalf("binding %v for %q", got, raw)
-		}
-		if want {
-			e := r.Evidence
-			if !r.Alert || r.Review || r.Family != ClassSQLi || !e.Localized || !e.Decoded || e.ByteStart != len(key) || e.ByteEnd != len(key)+len(value) {
-				t.Errorf("wrong projection span %+v", e)
+		contractBehavior(t, []byte(raw), func(s *contractInterval) {
+			r := s.candidate(PayloadDetection{})
+			if got := r.Source == PayloadFromBehavior; got != want || got != r.Alert {
+				t.Fatalf("binding %v for %q", got, raw)
 			}
-		}
+			if want {
+				e := r.Evidence
+				if !r.Alert || r.Review || r.Family != ClassSQLi || !e.Localized || !e.Decoded || e.ByteStart != len(key) || e.ByteEnd != len(key)+len(value) {
+					t.Errorf("wrong projection span %+v", e)
+				}
+			}
+		})
 	}
 	check(key+value+tail, true)
 	check(key+value, true)
@@ -108,18 +105,15 @@ func FuzzResultFlow(f *testing.F) {
 		if len(b) == 0 || len(b) > 3*ragel.MaxLayoutBytes {
 			return
 		}
-		s := newPayloadStream(b)
-		defer s.close()
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		d := PayloadDetection{}
-		if s.resultWitness(&d) {
-			e := d.Evidence
-			if !d.Alert || d.Review || d.Family != ClassSQLi || e.ByteStart < 0 || e.ByteEnd <= e.ByteStart || e.ByteEnd > len(b) ||
-				e.ByteStart > 0 && b[e.ByteStart-1] != '=' || e.ByteEnd < len(b) && b[e.ByteEnd] != '&' || e.Decoded && !s.ws.sc.Stats.HasDecoded {
-				t.Fatalf("invalid projection span for %d bytes: %+v", len(b), e)
+		contractBehavior(t, b, func(s *contractInterval) {
+			d := s.candidate(PayloadDetection{})
+			if d.Source == PayloadFromBehavior {
+				e := d.Evidence
+				if !d.Alert || d.Review || d.Family != ClassSQLi || e.ByteStart < 0 || e.ByteEnd <= e.ByteStart || e.ByteEnd > len(b) ||
+					e.ByteStart > 0 && b[e.ByteStart-1] != '=' || e.ByteEnd < len(b) && b[e.ByteEnd] != '&' || e.Decoded && !s.z.stats.HasDecoded {
+					t.Fatalf("invalid projection span for %d bytes: %+v", len(b), e)
+				}
 			}
-		}
+		})
 	})
 }

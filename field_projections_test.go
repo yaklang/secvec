@@ -10,16 +10,34 @@ import (
 )
 
 func TestProjectionBelongsToSingleHTTPField(t *testing.T) {
-	var w HTTPRegionWorkspace
+	var views fieldProjections
 	var fields [2]httpFieldMeta
 	for i, s := range []string{"a+b%2Bc", "100%25", "%00", "%E4%B8%AD", "%C0", "a%2", "a%00b", "a%25+%2B", "%E2%80%8B", "case%45%2b", ""} {
 		raw := []byte(s)
-		st := &ragel.StreamStats{BytesTotal: len(raw), RawByteMask: computeBytePresenceMask(raw)}
+		views.reset()
+		views.meta = &fields[i&1]
+		views.origin = ragel.IdentifyField(raw)
+		// Produce both physical plus policies once. Each reader applies
+		// its own UTF-8 and NUL restrictions to its committed view.
+		for lane, p := range []*ragel.PercentPlan{uriProofPlan, formProofPlan} {
+			views.used[lane] = max(views.used[lane], len(raw))
+			views.lane[lane] = p.ProjectField(views.output[lane][:0], raw, nil)
+		}
 		for _, form := range []bool{false, true, true, false} {
-			v := w.fieldViews(&fields[i&1])
+			lane := 0
+			if form {
+				lane = 1
+			}
 			var tmp [128]byte
 			for _, text := range []bool{i&1 == 0, i&1 != 0} {
-				got, m, ok := v.percent(raw, st, nil, form, text)
+				p := []*ragel.PercentPlan{uriProofPlan, formProofPlan}[lane]
+				if text {
+					p = []*ragel.PercentPlan{uriTextPlan, formTextPlan}[lane]
+				}
+				got, m, ok, known := views.lane[lane].Read(p)
+				if !known {
+					t.Fatalf("field %d has no committed status form=%v text=%v", i, form, text)
+				}
 				var want []byte
 				var expected bool
 				if text {
@@ -37,11 +55,11 @@ func TestProjectionBelongsToSingleHTTPField(t *testing.T) {
 			}
 		}
 	}
-	w.releaseInput()
-	if w.projections.meta != nil || w.projections.used != [2]int{} {
+	views.release()
+	if views.meta != nil || views.used != [2]int{} {
 		t.Fatal("projection survived input release")
 	}
-	for _, b := range w.projections.output {
+	for _, b := range views.output {
 		for _, c := range b {
 			if c != 0 {
 				t.Fatal("decoded byte retained")
@@ -55,8 +73,14 @@ func TestProjectionSteadyState(t *testing.T) {
 	raw := []byte("Section+3%2E2%3A+example")
 	if n := testing.AllocsPerRun(200, func() {
 		v.reset()
-		v.percent(raw, nil, nil, true, false)
-		b, _, ok := v.percent(raw, nil, nil, true, true)
+		v.lane[1] = formProofPlan.ProjectField(v.output[1][:0], raw, nil)
+		if _, _, ok, known := v.lane[1].Read(formProofPlan); !ok || !known {
+			t.Fatal("missing primary view")
+		}
+		b, _, ok, known := v.lane[1].Read(formTextPlan)
+		if !known {
+			t.Fatal("unknown text view")
+		}
 		if !ok || string(b) != "Section 3.2: example" {
 			t.Fatal("invalid shared view")
 		}
@@ -66,9 +90,9 @@ func TestProjectionSteadyState(t *testing.T) {
 }
 
 func TestProjectionSharesJSONWithoutSharingPolicy(t *testing.T) {
-	var w HTTPRegionWorkspace
+	var views fieldProjections
 	var fields [2]httpFieldMeta
-	defer w.Close()
+	defer views.release()
 	for i, tc := range []struct {
 		raw, decoded     string
 		accepted, benign bool
@@ -84,7 +108,9 @@ func TestProjectionSharesJSONWithoutSharingPolicy(t *testing.T) {
 		{`te\\xt`, `te\xt`, true, true},
 	} {
 		raw := []byte(tc.raw)
-		slot := w.fieldViews(&fields[i%2])
+		views.reset()
+		views.meta = &fields[i%2]
+		slot := &views
 		var dst [64]byte
 		for _, strict := range []bool{i%2 == 0, i%2 != 0, i%2 == 0} {
 			data, ok := slot.json(raw, dst[:0], strict)
@@ -97,8 +123,8 @@ func TestProjectionSharesJSONWithoutSharingPolicy(t *testing.T) {
 			t.Fatal("unexpected projection on same-size subview")
 		}
 	}
-	w.releaseInput()
-	if w.projections.jsonSource != nil || w.projections.jsonUsed != 0 || w.projections.escaped != [3 * maxProofBytes]byte{} {
+	views.release()
+	if views.jsonSource != nil || views.jsonUsed != 0 || views.escaped != [3 * maxProofBytes]byte{} {
 		t.Fatal("JSON field retained after request")
 	}
 }
@@ -126,18 +152,23 @@ func TestPercentLayerConsumptionOrder(t *testing.T) {
 		var storage [192]byte
 		for start := 0; start < 6; start++ {
 			v.reset()
+			for lane, p := range []*ragel.PercentPlan{containerPlan, formContainerPlan} {
+				v.used[lane] = max(v.used[lane], len(b))
+				v.lane[lane] = p.ProjectField(v.output[lane][:0], b, nil)
+				v.expanded[lane] = make([]byte, len(b))
+				v.kept[lane] = v.lane[lane].ExpandNUL(v.expanded[lane])
+			}
 			for j := 0; j < 7; j++ {
 				mode := (start + j) % 6
-				form := mode >= 3
-				var got []byte
-				var mask [4]uint64
-				var ok bool
-				if mode%3 == 0 {
-					got, mask, ok = v.container(b, form, storage[:])
-				} else {
-					got, mask, ok = v.percent(b, nil, nil, form, mode%3 == 1)
-				}
+				lane := mode / 3
 				p := []*ragel.PercentPlan{containerPlan, uriTextPlan, uriProofPlan, formContainerPlan, formTextPlan, formProofPlan}[mode]
+				got, mask, ok, known := v.lane[lane].Read(p)
+				if !known {
+					got, mask, ok, known = v.kept[lane].Read(p)
+				}
+				if !known {
+					t.Fatalf("consumer %d order %d input %q not committed", mode, start, b)
+				}
 				var expected [4]uint64
 				want, valid := p.Decode(storage[:0], b, &expected)
 				if ok != valid || ok && (!bytes.Equal(got, want) || mask != expected) || !ok && (got != nil || mask != [4]uint64{}) {
@@ -159,7 +190,7 @@ func TestPercentLayerConsumptionOrder(t *testing.T) {
 // Plain and percent projections for the same logical field keep different
 // delimiter offsets. The role can change on each occurrence of a value.
 func TestProjectionAssignmentSpans(t *testing.T) {
-	var w HTTPRegionWorkspace
+	var views fieldProjections
 	var fields [2]httpFieldMeta
 	for round := 0; round < 2; round++ {
 		for _, s := range []string{
@@ -168,13 +199,19 @@ func TestProjectionAssignmentSpans(t *testing.T) {
 		} {
 			for i, data := range []string{s, "p=1&q=2"} {
 				b := []byte(data)
-				v := w.fieldViews(&fields[i])
+				views.reset()
+				views.meta = &fields[i]
+				v := &views
 				if v.lists[0].ready || v.lists[1].ready {
 					t.Fatal("assignment offsets outlived input")
 				}
 				rm := computeBytePresenceMask(b)
 				if round != 0 {
-					v.layer(b, nil, false, containerPlan)
+					v.used[0] = max(v.used[0], len(b))
+					v.lane[0] = containerPlan.ProjectField(v.output[0][:0], b, nil)
+					if _, _, ok, known := v.lane[0].Read(containerPlan); !known || !ok {
+						t.Fatal("missing container before assignments")
+					}
 				}
 				a := v.assignments(false)
 				name := []byte("field")
@@ -209,8 +246,8 @@ func TestProjectionAssignmentSpans(t *testing.T) {
 			}
 		}
 	}
-	w.projections.release()
-	if w.projections.lists != ([2]assignmentProjection{}) {
+	views.release()
+	if views.lists != ([2]assignmentProjection{}) {
 		t.Fatal("framing state retained")
 	}
 }
@@ -221,20 +258,29 @@ func TestProjectionPrefixAndWhole(t *testing.T) {
 		raw := append(body, []byte("%3A%5B%00%2")...)
 		for _, form := range []bool{true, false} {
 			v.reset()
-			var f peelFacts
-			prefix, m, projected := v.containerPrefix(raw, form, 2048, &f)
 			var want [2048]byte
 			var mask [4]uint64
 			plan := containerPlan
 			if form {
 				plan = formContainerPlan
 			}
-			b, _ := plan.Decode(want[:0], raw, &mask)
+			view := plan.ProjectField(make([]byte, len(raw)), raw, nil)
+			spelling, _, ok, known := view.Read(plan)
+			if !known || !ok {
+				t.Fatal("missing container spelling")
+			}
+			prefix := spelling[:min(len(want), len(spelling))]
+			var f ragel.LiteralView
+			peelDictionary.Observe(&f, prefix)
+			m := f.Mask
+			b, complete := plan.Decode(want[:0], raw, &mask)
+			projected := !complete
 			if !bytes.Equal(b, prefix) || m != mask {
 				t.Fatal("prefix includes data from a later position")
 			}
-			all, _, ok := v.layer(raw, nil, form, plan)
-			if !ok || projected != (len(all) > len(prefix)) || projected && f != peekPeelCues(prefix) || len(all) < len(prefix) || !bytes.HasPrefix(all, prefix) {
+			all, _, ok := v.container(raw, form, make([]byte, len(raw)))
+			lo, hi := peelDictionary.Matches(b)
+			if !ok || projected != (len(all) > len(prefix)) || projected && f.Bits != [2]uint64{lo, hi} || len(all) < len(prefix) || !bytes.HasPrefix(all, prefix) {
 				t.Fatal("whole view lost")
 			}
 		}
@@ -246,15 +292,28 @@ func TestProjectionMappedAndOriginalKeys(t *testing.T) {
 	for _, s := range []string{"language=en&theme=white", "k=a&k=b", "p=v%3D1&w=bb", "v=1+23&t=green", " +t=1&a=2", "?k=3&w=b"} {
 		var next assignmentProjection
 		raw := []byte(s)
-		inspectCookieAssignments(raw, false, nil, &next)
+		input := assignmentInput{structure: &next}
+		input.hppNamedScalarProof([]byte("field"), raw)
 		if s[0] == ' ' || s[0] == '?' {
 			if next.ready {
 				t.Fatalf("published offsets from a different span on %q", raw)
 			}
 			continue
 		}
-		var want assignmentRecord
+		var want, mapped assignmentRecord
 		want.read(raw)
+		c := cookieAssignmentPlan.Read(raw)
+		var pair ragel.FormPair
+		for c.Next(&pair, nil) {
+			a := c.Assignment()
+			if a.MappedHash == 0 {
+				t.Fatalf("unbound mapped key %q", raw)
+			}
+			mapped.observe(&pair, a, len(raw))
+		}
+		if mapped != want {
+			t.Errorf("key mapping changed original assignment facts on %q", raw)
+		}
 		if !next.ready || want != next.pairs {
 			t.Errorf("mapped labels changed structural facts on %q", raw)
 		}
@@ -294,7 +353,8 @@ func TestProjectionDocumentBounds(t *testing.T) {
 			b := append(bytes.Repeat([]byte("q"), n-len(suffix)), suffix...)
 			for _, benign := range []bool{false, true, false} {
 				got, ok := v.json(b, nil, benign)
-				want, valid := decodeJSONField(b, nil, benign)
+				spelling, tags, complete := decodeJSONSpelling(b, nil)
+				want, valid := jsonFieldResult(spelling, tags, complete, benign)
 				if ok != valid || !bytes.Equal(got, want) {
 					t.Fatalf("projection %d / %t: ok=%t len=%d", n, benign, ok, len(got))
 				}
@@ -336,7 +396,8 @@ func TestJSONRecordProjection(t *testing.T) {
 			if !recordFirst {
 				v.json(src, temp[:0], true)
 			}
-			rec, tags, ok := v.jsonRecord(src, temp[:0])
+			v.bindJSON(src)
+			rec, tags, ok := v.jsonSpelling(src, temp[:0])
 			if (tt.spelling != "") != ok || ok && string(rec) != tt.spelling || (tags&jsonEscapedLF != 0) != tt.line {
 				t.Errorf("%q got %x tags %d complete %t", tt.raw, rec, tags, ok)
 			}

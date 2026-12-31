@@ -49,6 +49,11 @@ var (
 func Request() *ragel.MachinePlan  { return request }
 func Response() *ragel.MachinePlan { return response }
 
+// MaxMessageFields counts physical productions, including names,
+// protocol metadata and values. It is independent of the tighter
+// application budgets for submitted regions and payload bytes.
+const MaxMessageFields = 65536
+
 func compile(start string, reply, isolated bool) *ragel.MachinePlan {
 	states := ragel.States{}
 	if reply {
@@ -75,10 +80,14 @@ func compile(start string, reply, isolated bool) *ragel.MachinePlan {
 	cookies(states, reply)
 	entity(states, reply)
 	multipartFields(states)
+	limit := 1024
+	if isolated {
+		limit = MaxMessageFields
+	}
 	return ragel.MustCompileMachine(ragel.MachineSpec{
 		Envelope: &ragel.EnvelopeSpec{Role: Body, Rollup: vecplan.TextBinding().Rollup, Statistics: vecplan.AnyText()},
 		Start:    start, States: states, Delimiter: multipartDelimiter(), Schema: fields(), Programs: programs(),
-		MaxFields: 1024, OnShort: ragel.Invalid,
+		MaxFields: limit, OnShort: ragel.Invalid,
 	})
 }
 

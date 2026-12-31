@@ -6,9 +6,12 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestHTTPShadowScalarCall(t *testing.T) {
+	scan := argumentContractPlan(t, ragel.SyntaxSQL, ragel.FieldIdentity, nil)
+	bind := func(data []byte) *ragel.OperandSummary { return scan(data, len(data)) }
 	// Synthetic intervals. No dictionary match is needed for this test.
 	for _, tc := range []struct {
 		prefix, join, suffix string
@@ -23,54 +26,52 @@ func TestHTTPShadowScalarCall(t *testing.T) {
 	} {
 		data := []byte(tc.prefix + tc.join + "f" + tc.suffix)
 		end := len(tc.prefix) + len(tc.join) + 2
-		a := payloadSpan{from: len(tc.prefix), to: end}
-		b := payloadSpan{from: end - 2, to: end}
+		a := HTTPFieldSpan{Start: len(tc.prefix), End: end}
+		b := HTTPFieldSpan{Start: end - 2, End: end}
 		tr := ragel.TrackTrimStats{FirstByte: data[0], FirstNonWS: 0, LastNonWS: len(data) - 1}
-		if scalarCall(tr, a, b, data) != tc.want {
+		facts := bind(data)
+		if vecplan.ScalarInvocation(facts, tr, a.Start, a.End, b.Start, b.End) != tc.want {
 			t.Error("binding", tc)
 		}
-		if scalarCall(tr, a, b, data[:end-1]) {
+		if vecplan.ScalarInvocation(bind(data[:end-1]), tr, a.Start, a.End, b.Start, b.End) {
 			t.Error("truncated", tc)
 		}
-		b.to--
-		if scalarCall(tr, a, b, data) {
+		b.End--
+		if vecplan.ScalarInvocation(facts, tr, a.Start, a.End, b.Start, b.End) {
 			t.Error("unrelated endpoint", tc)
 		}
-		b.to++
+		b.End++
 		tr.TrimNewlines = 1
-		if scalarCall(tr, a, b, data) {
+		if vecplan.ScalarInvocation(facts, tr, a.Start, a.End, b.Start, b.End) {
 			t.Error("newline", tc)
 		}
 	}
 }
 
 func TestHTTPShadowReducerOwnership(t *testing.T) {
-	s := sqlRoleSequence([]byte{argBool, argNumber, '=', argNumber}, 1)
+	role := argumentContractSymbols(t)
+
+	s := []ragel.Role{role("bool"), role("number"), '=', role("number")}
+	gaps := []int{1}
 	field := &ragel.FieldSyntax{Changes: 1}
-	if argumentBasis(&s, field, HTTPBehaviorSQL, LocQuery) != HTTPBasisArgument ||
-		argumentBasis(&s, field, HTTPBehaviorSQL, LocCookie) != HTTPBasisUnknown ||
-		argumentBasis(nil, nil, HTTPBehaviorSQL, LocQuery) != HTTPBasisUnknown ||
-		argumentBasis(&s, nil, HTTPBehaviorCallback, LocQuery) != HTTPBasisUnknown {
+	if argumentBasis(vecplan.RoleRelations(s, gaps), field, false, HTTPBehaviorSQL, LocQuery) != HTTPBasisArgument ||
+		argumentBasis(vecplan.RoleRelations(s, gaps), field, false, HTTPBehaviorSQL, LocCookie) != HTTPBasisUnknown ||
+		argumentBasis(vecplan.RoleRelations(nil, nil), nil, false, HTTPBehaviorSQL, LocQuery) != HTTPBasisUnknown ||
+		argumentBasis(vecplan.RoleRelations(s, gaps), nil, false, HTTPBehaviorCallback, LocQuery) != HTTPBasisUnknown {
 		t.Fatal("accepted the wrong reducer")
 	}
-	for _, role := range []byte{argSelect, argFilter, argAs, argBackup, argList} {
-		a := sqlRoleSequence([]byte{role, argNumber}, 1)
-		if argumentBasis(&a, nil, HTTPBehaviorSQL, LocQuery) != HTTPBasisUnknown {
-			t.Error("standalone statement", role)
+	for _, r := range []ragel.Role{role("select"), role("filter"), role("as"), role("backup"), role("list")} {
+		a := []ragel.Role{r, role("number")}
+		if argumentBasis(vecplan.RoleRelations(a, gaps), nil, false, HTTPBehaviorSQL, LocQuery) != HTTPBasisUnknown {
+			t.Error("standalone statement", r)
 		}
 	}
-	a := sqlRoleSequence([]byte{argInterpreter, '-', argName}, 1)
-	a[argFacts] |= argReadTarget
-	if argumentBasis(&a, nil, HTTPBehaviorCommand, LocQuery) != HTTPBasisUnknown {
+	a := []ragel.Role{role("interpreter"), '-', role("name")}
+	if argumentBasis(vecplan.RoleRelations(a, gaps), nil, true, HTTPBehaviorCommand, LocQuery) != HTTPBasisUnknown {
 		t.Fatal("unrelated read target")
 	}
-	a = sqlRoleSequence([]byte{'|', argName}, 1)
-	a[argFacts] |= argReadTarget
-	if argumentBasis(&a, nil, HTTPBehaviorCommand, LocQuery) != HTTPBasisArgument {
+	a = []ragel.Role{'|', role("name")}
+	if argumentBasis(vecplan.RoleRelations(a, gaps), nil, true, HTTPBehaviorCommand, LocQuery) != HTTPBasisArgument {
 		t.Fatal("linked read target")
 	}
-}
-
-func argumentBasis(a *argumentState, field *ragel.FieldSyntax, kind HTTPBehavior, loc ParamLocation) HTTPBehaviorBasis {
-	return argumentSupport(a, field != nil, kind, loc)
 }

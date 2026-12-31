@@ -10,15 +10,18 @@ import (
 // PropertyIdentity roles/classes/marks, and projected 128d field vectors)
 // without re-scanning raw bytes or running string-matching header dissectors.
 type httpProtocolFacts struct {
-	request         httpRequestEvidence
-	response        httpResponseEvidence
-	method          string
-	smuggling       HTTPSmugglingFlags
-	trust           HTTPTrustHeaderFlags
-	framingConflict bool
-	clCount         int
-	teCount         int
-	ipTrustCount    int
+	request          httpRequestEvidence
+	response         httpResponseEvidence
+	method           string
+	smuggling        HTTPSmugglingFlags
+	trust            HTTPTrustHeaderFlags
+	framingConflict  bool
+	clCount          int
+	teCount          int
+	claims           originClaims
+	ingress, limited bool
+	incident         messageIncident
+	pendingWire      HTTPSmugglingFlags
 }
 
 func (r *FieldResult) liveFacts() *ragel.FieldFacts {
@@ -29,6 +32,7 @@ func (r *FieldResult) liveFacts() *ragel.FieldFacts {
 }
 
 func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec bool) {
+	p.incident = 0
 	id := res.Identity
 	lf := res.liveFacts()
 	prop := id.Property
@@ -37,10 +41,8 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		p.request.method = exactMethodClass(res.Exact)
 		p.method = exactMethodName(res.Exact)
 	case plans.FlowTarget:
-		n := lf.RawEnd - lf.RawStart
-		if n > 0 {
-			p.request.depth = max(1, min(8, n/12+1))
-		}
+		p.claims.target = res.Signals.Line
+		res.Signals.Route.project(&p.request)
 		if hasVec && vec != nil {
 			if vec[DimReconScannerSignal] >= 0.35 || vec[DimPrimPathTraversal] >= 0.35 {
 				p.request.path.debugProbe = true
@@ -54,27 +56,20 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		}
 	case plans.FlowHeaderName:
 		p.request.headers++
+		p.pendingWire = 0
+		if prop.ID != 0 && lf.Raw.Bytes != len(plans.RequestHeaderPlan().Name(prop.ID)) {
+			switch prop.Role {
+			case plans.HeaderContentLength:
+				p.pendingWire = HTTPSmuggleCLConflict
+			case plans.HeaderTransferEncoding:
+				p.pendingWire = HTTPSmuggleTEObfuscated
+			}
+		}
 		switch prop.Role {
 		case plans.HeaderContentLength:
 			p.clCount++
-			if p.clCount > 1 {
-				p.smuggling |= HTTPSmuggleCLConflict
-				p.framingConflict = true
-			}
-			if p.teCount > 0 {
-				p.smuggling |= HTTPSmuggleCLTEDesync
-				p.framingConflict = true
-			}
 		case plans.HeaderTransferEncoding:
 			p.teCount++
-			if p.teCount > 1 {
-				p.smuggling |= HTTPSmuggleTEObfuscated
-				p.framingConflict = true
-			}
-			if p.clCount > 0 {
-				p.smuggling |= HTTPSmuggleCLTEDesync
-				p.framingConflict = true
-			}
 		case plans.HeaderAuth, plans.HeaderAPIKey, plans.HeaderToken, plans.HeaderProxyAuth, plans.HeaderForwardedAuth:
 			p.request.authorization = true
 		case plans.HeaderCookie:
@@ -89,9 +84,6 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			p.request.rpcMedia = true
 		case plans.HeaderUserAgent:
 			p.request.agent.present = true
-		case plans.HeaderRoute:
-			p.trust |= HTTPTrustRouteOverride
-			p.request.anomaly = max(p.request.anomaly, 0.75)
 		case plans.HeaderFramingAlias:
 			p.smuggling |= HTTPSmuggleTEObfuscated
 			p.request.anomaly = max(p.request.anomaly, 0.85)
@@ -100,28 +92,17 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			p.request.anomaly = max(p.request.anomaly, 0.65)
 		case plans.HeaderResponseOnly, plans.HeaderIPAlias:
 			p.request.anomaly = max(p.request.anomaly, 0.70)
-		case plans.HeaderTrust:
-			kind := plans.TrustHeaderKind(prop.Class & plans.HeaderTrustKindMask)
-			switch kind {
-			case plans.TrustHeaderRouteOverride:
-				p.trust |= HTTPTrustRouteOverride
-				p.request.anomaly = max(p.request.anomaly, 0.75)
-			case plans.TrustHeaderForwardedHost:
-				p.trust |= HTTPTrustHostAuthorityConflict
-				p.request.anomaly = max(p.request.anomaly, 0.65)
-			case plans.TrustHeaderMethodOverride:
-				p.request.anomaly = max(p.request.anomaly, 0.55)
-			case plans.TrustHeaderIPChain, plans.TrustHeaderSingleIP, plans.TrustHeaderBypassIP, plans.TrustHeaderForwarded7239:
-				p.ipTrustCount++
-				if p.ipTrustCount > 1 {
-					p.trust |= HTTPTrustMultiHeaderConflict
-				}
-				p.request.anomaly = max(p.request.anomaly, 0.45)
-			}
+		}
+	case plans.FlowOpaque:
+		if res.Role == plans.TrailerName && plans.ForbiddenTrailer(prop.ID) {
+			p.smuggling |= HTTPSmuggleTrailerFraming
+			p.framingConflict = true
+			p.incident = framingIncident
 		}
 	case plans.FlowHeaderValue:
-		if res.Signals.PropertyTags != 0 {
-			p.request.anomaly = max(p.request.anomaly, 0.55)
+		p.acceptSeries(res.Signals.Line, prop, res.Signals.PropertyTags)
+		if res.Signals.PropertyTags != 0 && prop.Role != plans.HeaderTrust && prop.Role != plans.HeaderRoute {
+			p.request.anomaly = max(p.request.anomaly, .55)
 		}
 		if hasVec && vec != nil {
 			risk := maxParamSlotAttack(vec)
@@ -134,19 +115,7 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 					p.request.agent.mozilla5 = true
 					p.request.agent.browserEngine = true
 				}
-			case plans.HeaderHost:
-				// A host literal (including an IPv6 authority) can carry
-				// resource coordinates. Those are not syntax observations.
-				// The full header still contributes to independent ranking.
-				if res.Signals.PropertyTags&plans.MarkHost != 0 {
-					p.trust |= HTTPTrustSyntaxInjection
-					p.request.anomaly = max(p.request.anomaly, 0.85)
-				}
-			case plans.HeaderTrust, plans.HeaderRoute:
-				if risk >= 0.35 || res.Signals.PropertyTags != 0 {
-					p.trust |= HTTPTrustSyntaxInjection
-					p.request.anomaly = max(p.request.anomaly, 0.85)
-				}
+
 			}
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:
@@ -211,6 +180,28 @@ func (p *httpProtocolFacts) observeResponse(res *FieldResult, vec *PVec2x, hasVe
 // shouldAdmitHeaderValue selects security-relevant or attack-carrying HTTP
 // header values for field ranking while avoiding benign transport framing
 // headers (Content-Length, Connection, Accept-Encoding, etc.) when clean.
+func (p *httpProtocolFacts) admitHeader(res *FieldResult, v *PVec2x) bool {
+	if p.incident != 0 {
+		return true
+	}
+	// Client address chains are request metadata. Only the claimant,
+	// address and hop observations belong to this role. The language
+	// models were trained on parameter values, not intermediary addresses.
+	// Require complete typed reduction, in addition to the independently
+	// evaluated conflict, lexical marks and encoding checks.
+	h := res.Signals.Line
+	// Canonical destination authority contributes to the protocol block.
+	// Its vector and the source spelling are still delivered. The trained
+	// parameter block admits conflicting or syntactically active authorities.
+	if h.ID == plans.SeriesHost && h.Status == 0 && h.Count == 1 && h.Name.Present() && h.Trust == 0 && res.Signals.PropertyTags&plans.MarkHost == 0 {
+		return false
+	}
+	if (h.ID == plans.SeriesHops || h.ID == plans.SeriesOrigin) && h.Status == 0 && h.Count != 0 && h.First.IsValid() && h.Trust == 0 && res.Signals.PropertyTags&plans.MarkValue == 0 {
+		return false
+	}
+	return shouldAdmitHeaderValue(res.Identity.Property, res.State, v)
+}
+
 func shouldAdmitHeaderValue(prop ragel.PropertyIdentity, state FieldState, v *PVec2x) bool {
 	if v != nil && maxParamSlotAttack(v) >= 0.15 {
 		return true
@@ -229,3 +220,10 @@ func shouldAdmitHeaderValue(prop ragel.PropertyIdentity, state FieldState, v *PV
 		return true
 	}
 }
+
+type messageIncident uint8
+
+const (
+	framingIncident messageIncident = iota + 1
+	trustIncident
+)

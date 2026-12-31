@@ -13,44 +13,52 @@ func FuzzEmptyPrimitiveProjection(f *testing.F) {
 	for _, s := range []string{"ordinary text", "middle%20section", "alpha,beta,gamma", "a%2Fb%3Fx%3D1", "https://docs.example.test/", "..", "[Service]\nKey=value", "no rules", "abc%20%20%20%20%20", "日本語", "a%2Fb", "one\x00\x00\x01", "%26%26", "a.b.", "abcd[0]=1", "x%3Cem%3Es%3C%2Fem%3E", "/*abc*/", "a\nb\n"} {
 		f.Add([]byte(s))
 	}
-	e := getRulesEngine()
-	ws := e.acquireWorkspace()
-	f.Cleanup(func() { e.releaseWorkspace(ws) })
+	p, err := standaloneActions()
+	if err != nil {
+		f.Fatal(err)
+	}
+	program, _ := declaredPayload()
+	sc, err := program.NewScratch()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() {
+		if err := sc.Close(); err != nil {
+			f.Error(err)
+		}
+	})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if len(b) == 0 || len(b) > 4096 {
 			return
 		}
-		opts := summaryStreamOptions(e, len(b))
-		column := scanTestColumn(t, e.prog, b, opts, ws.sc)
-		var sum segmentSummary
-		p := SegmentSpan{End: len(b)}
-		ws.cv.syncFromStats(&ws.sc.Stats)
-		sum, _ = e.chainInput(&ws.sc.Stats, ws.sc.Actions()).summarize(p, 0, ws.docOuterJSON, ws.sc.Coordinates())
+		opts := ragel.StreamOptions{EnableInlineDecode: true, MaxDecodeBytes: summaryDecodeBytes, EnableBase64Peek: true, CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true, EnableSketch12: true}
+		column := scanTestColumn(t, program, b, opts, sc)
+		st, acts := column.Statistics(), column.Results()
+		span := SegmentSpan{End: len(b)}
+		sum, _ := p.inputs(&st, acts).summarize(span, 0, false, column.Coordinates())
 		if !sum.zeroChainHits {
 			return
 		}
-		sc := ws.sc
-		st := &sc.Stats
-		decoded := st.HasDecoded && len(sc.NormBytes()) > 0
-		arithmetic := sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore)
+		decoded := st.HasDecoded && st.NormLen > 0
+		arithmetic := acts.Slot(ragel.TrackRaw, p.slots.arithProbeScore)
 		tr := ragel.TrackRaw
 		if decoded {
 			tr = ragel.TrackDecoded
-			arithmetic = max(arithmetic, sc.TrackSlot(tr, e.slots.arithProbeScore))
+			arithmetic = max(arithmetic, acts.Slot(tr, p.slots.arithProbeScore))
 		}
-		magic := sc.HasFlag(e.flags.javaSerMagic)
+		magic := acts.AnyFlag(p.flags.javaSerMagic)
 		arith := float32(arithmetic) / 100
 		var chains [64]float32
 		var bigrams [ragel.MaxCategories][ragel.MaxCategories]uint16
 		for _, profile := range [...]SensitivityProfile{SensitivityBalanced, SensitivityCodeAndDocSafe, SensitivityStrict} {
-			var v PVec2x
-			sum, v = projectTestColumn(t, ws, column, p, profile)
-			pi := e.primitiveInput(ws)
+			var col coordinateFacts
+			sum, v := projectTestColumn(t, &col, column, span, profile)
+			pi := primitiveInput{forms: p.numbers.forms, stats: &col.stats, cv: &col.canonical, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: col.actions.Scalars(), docTerms: col.terms}
 			if pi.independentPrimitive(&v, arith, magic, decoded) {
 				continue
 			}
 			expected := v
-			act := pi.projectPrimitives(&expected, &sum, profile, &chains, &bigrams, textForm(ws.sc.Actions(), tr, &e.flags), tr, arith, magic, false, false)
+			act := pi.projectPrimitives(&expected, &sum, profile, &chains, &bigrams, pi.forms.Project(&pi.actions, tr)&textShapeMask, tr, arith, magic, false, false)
 			if act != (primitiveFacts{}) || v != expected {
 				t.Fatalf("missing signal on track %d, profile %d, bytes %d", tr, profile, len(b))
 			}

@@ -19,7 +19,7 @@ func TestComponentBinding(t *testing.T) {
 		dataView,
 		strings.Replace(dataView, "row = await fetch('/feed').then(r=>r.json())", "[one,row] = await Promise.all([fetch('/first').then(v=>v.json()), fetch('/next').then(v=>v.json())])", 1),
 	} {
-		if !componentHTML([]byte(s)) {
+		if !secVecMarkupRegionPlan.EvalComponentBytes([]byte(s)) {
 			t.Errorf("missing bound data %s", s)
 		}
 	}
@@ -38,7 +38,7 @@ func TestComponentBinding(t *testing.T) {
 		{dataView, "this.entry=row", "this.entry=other"},
 	} {
 		s := strings.Replace(tc[0], tc[1], tc[2], 1)
-		if s == tc[0] || componentHTML([]byte(s)) {
+		if s == tc[0] || secVecMarkupRegionPlan.EvalComponentBytes([]byte(s)) {
 			t.Errorf("wrong dependency after %q -> %q", tc[1], tc[2])
 		}
 	}

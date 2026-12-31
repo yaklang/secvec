@@ -94,7 +94,15 @@ func (z *payloadIntervals) intervalDecision(ev ragel.IntervalDelivery, p Predict
 		d.Alert, d.Family, d.Risk, d.Source, d.Evidence = true, ClassPathTraversal, 1, PayloadFromChain, h
 		return d, 4
 	}
-	if !p.IsAttack || p.AllowlistVetoed {
+	if p.AllowlistVetoed {
+		return d, 0
+	}
+	if proof := z.localProof(ev, v); proof.match.Localized {
+		d.Alert, d.Source, d.Risk = true, PayloadFromBehavior, 1
+		d.Family, d.Evidence = proof.family, proof.match
+		return d, 4
+	}
+	if !p.IsAttack {
 		return d, 0
 	}
 	ref := classifyCitation(z.plan, ev.Parent.Results(), &z.stats)

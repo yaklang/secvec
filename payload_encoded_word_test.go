@@ -10,6 +10,7 @@ import (
 )
 
 func TestEncodedWord(t *testing.T) {
+	read := contractScalarReader(t, false)
 	for _, tc := range []struct {
 		value string
 		want  bool
@@ -50,23 +51,18 @@ func TestEncodedWord(t *testing.T) {
 		{"%E6%96", false}, {"%ED%A0%80", false}, {"%C0%AF", false},
 		{"title+description", false}, {"plain%20word", false},
 	} {
-		s := newPayloadStream([]byte(tc.value))
-		if !s.next() {
-			s.close()
-			t.Fatal(tc.value)
-		}
-		got := s.pre.active == 0 && s.encodedWord(ClassOpenRedirect)
+		s := read([]byte(tc.value))
+		got := s.pre.active == 0 && s.plainWord(ClassOpenRedirect)
 		if got != tc.want {
 			t.Errorf("%q: got %v, want %v", tc.value, got, tc.want)
 		}
-		if s.encodedWord(ClassPromptInjection) {
+		if s.plainWord(ClassPromptInjection) {
 			t.Fatal("reinterpreted intent")
 		}
 		s.sum.hardExploit = true
-		if s.encodedWord(ClassOpenRedirect) {
+		if s.plainWord(ClassOpenRedirect) {
 			t.Fatal("dropped an independent signal")
 		}
-		s.close()
 	}
 }
 
@@ -78,9 +74,8 @@ func FuzzEncodedWord(f *testing.F) {
 		if len(raw) == 0 || len(raw) > 192 {
 			return
 		}
-		s := newPayloadStream([]byte(raw))
-		defer s.close()
-		if !s.next() || s.pre.active != 0 || !s.encodedWord(ClassOpenRedirect) {
+		s := contractScalarReader(t, false)([]byte(raw))
+		if s.pre.active != 0 || !s.plainWord(ClassOpenRedirect) {
 			return
 		}
 		var text string
@@ -90,7 +85,7 @@ func FuzzEncodedWord(f *testing.F) {
 			}
 		} else {
 			text = raw
-			for i := 0; i < s.ws.sc.Stats.NestedLayers; i++ {
+			for i := 0; i < s.stats.NestedLayers; i++ {
 				v, err := url.QueryUnescape(text)
 				if err != nil {
 					t.Fatal(err)

@@ -27,31 +27,28 @@ func screenWorker(t *testing.T) (*HTTPFilter, HTTPMultiConfig, *HTTPRegionWorksp
 
 func scanRegionContext(t *testing.T, p *ragel.Program, e *payloadRulesEngine, opts ragel.StreamOptions, field httpParamRef, meta *httpFieldMeta, base *PVec2x, slot *httpValueSlot, initDelta bool) ragel.ChainPositions {
 	t.Helper()
-	rs, err := p.NewRegionScanner()
+	// The callback exercises the same statistics and ordered chain
+	// summaries as the detector. Neither input nor a scan handle is
+	// available to the policy after capture.
+	var column ragel.ColumnSubscription
+	lane, err := p.NewScratch()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
-	var pos ragel.ChainPositions
-	if err := rs.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
-		st := out.BorrowStats()
-		acts := out.Actions()
-		if initDelta && st != nil {
-			slot.vector.delta(st, acts)
-		}
-		if st != nil {
-			slot.context(field, meta, out, st, acts, e, base)
-		}
-		pos, _ = acts.ChainPositions(ragel.TrackDecoded)
-	}); err != nil {
-		t.Fatal(err)
+	defer lane.Close()
+	_, a, err := column.Scan(p, segmentLanguages(), []byte(field.value), 0, opts, lane)
+	if err != nil || a.Status() != 0 {
+		t.Fatalf("column status=%v err=%v", a.Status(), err)
 	}
-	if ok, err := rs.Push(0, []byte(field.value)); !ok || err != nil {
-		t.Fatalf("push %v: ok=%v err=%v", field.value, ok, err)
+	var facts valueObservations
+	facts.capture(a, true)
+	if initDelta {
+		facts.measures.delta(&slot.vector)
 	}
-	if _, err := rs.Finish(); err != nil {
-		t.Fatal(err)
-	}
+	meta.admitKey(field.name)
+	facts.apply(slot, field.loc, meta, base)
+	acts := a.Results()
+	pos, _ := acts.ChainPositions(ragel.TrackDecoded)
 	return pos
 }
 
@@ -82,7 +79,7 @@ func TestScreenDecodedMarkupPair(t *testing.T) {
 			{pair, LocQuery, httpFieldMeta{invalidEscapes: 1}, false},
 			{start + `<input type="text">` + pair, LocQuery, httpFieldMeta{}, false},
 		} {
-			opts := summaryStreamOptions(e, len(tc.raw))
+			opts := contractColumnOptions()
 			opts.CollectChainPositions = true
 			var v httpValueSlot
 			for _, d := range []int{DimPrimXSSTagDOM, DimPrimXSSEventProto, Dim2xSubXSSBreakout} {
@@ -194,15 +191,15 @@ func TestScreenGroupStorageAlternatingRequests(t *testing.T) {
 		if err != nil || a.Incomplete != (n > cfg.Limits.MaxRegions) || a.Incomplete && !a.Review && !a.Alert {
 			t.Fatal(n, a.Incomplete, err)
 		}
-		if w.largeGroups == nil || len(w.largeGroups) != 0 {
+		if w.views.groups == nil || len(w.views.groups) != 0 || w.views.index.rows != nil || w.views.index.refs != nil || w.emitReq != nil {
 			t.Fatal("large request storage retained input")
 		}
 		m, err := f.ScreenInto(medium, cfg, nil, w)
-		if err != nil || m.Incomplete || w.mediumGroups == nil || len(w.mediumGroups) != 0 || len(w.largeGroups) != 0 {
+		if err != nil || m.Incomplete || w.views.groups == nil || len(w.views.groups) != 0 || w.views.index.rows != nil || w.views.index.refs != nil || w.emitReq != nil {
 			t.Fatal("stale state in medium request", err)
 		}
 		b, err := f.FilterInto(small, cfg, nil, w)
-		if err != nil || b.Incomplete || b.Review || b.Alert || w.short.refs != nil || w.views.short != nil || w.short.first != [httpShortGroupLimit]uint8{} || len(w.mediumGroups) != 0 || len(w.largeGroups) != 0 {
+		if err != nil || b.Incomplete || b.Review || b.Alert || w.short.refs != nil || w.views.short != nil || w.short.first != [httpShortGroupLimit]uint8{} || len(w.views.groups) != 0 || w.views.index.refs != nil || w.views.index.rows != nil || w.emitReq != nil {
 			t.Fatal("stale state in legacy request", err)
 		}
 	}

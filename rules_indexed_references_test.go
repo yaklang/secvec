@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/yaklang/minirehs/ragel"
 )
 
 const (
@@ -18,30 +16,34 @@ const (
 )
 
 func TestIndexedReferenceScope(t *testing.T) {
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
-		sc, err := p.NewScratch()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sc.Close()
+	for _, portable := range []bool{false, true} {
+		withPositions := argumentContractIndex(t, portable, true)
+		withoutPositions := argumentContractIndex(t, portable, false)
 		check := func(text string, want bool) {
 			t.Helper()
 			b := []byte(text)
-			opts := summaryStreamOptions(e, len(b))
-			opts.CollectChainPositions = true
-			if _, err := p.ScanStream(b, 0, opts, sc); err != nil {
-				t.Fatal(err)
+			got := withPositions(t, b)
+			off := withoutPositions(t, b)
+			if got.object != off.object || got.list != off.list || got.ordinal != off.ordinal {
+				t.Fatalf("position subscription changed lexical actions: %+v / %+v", got, off)
 			}
-			if got := indexedReferences(sc, e); got != want {
-				t.Fatalf("len %d, %q: got %t, want %t", len(text), text[:min(105, len(text))], got, want)
+			if want {
+				// The fixtures are canonical JSON. Count their explicit keys
+				// independently of both the grammar and the chain collector.
+				const key = "\"@type\""
+				n := strings.Count(text, key)
+				p := got.positions
+				if got.object != (n == 1) || got.list != (n > 1) || int(got.ordinal) != n || p.Incomplete ||
+					int(p.Count) != n || int(p.Disjoint) != n || int(p.FirstFrom) != strings.Index(text, key) ||
+					int(p.LastFrom) != strings.LastIndex(text, key) || int(p.FirstTo-p.FirstFrom) != len(key) || int(p.LastTo-p.LastFrom) != len(key) {
+					t.Errorf("width %d, wanted %d complete members; facts %+v", len(b), n, got)
+				}
 			}
-			opts.CollectChainPositions = false
-			if _, err := p.ScanStream(b, 0, opts, sc); err != nil {
-				t.Fatal(err)
+			if got.explained != want {
+				t.Errorf("portable %t len %d, %q: got %t, want %t", portable, len(text), text[:min(105, len(text))], got.explained, want)
 			}
-			if indexedReferences(sc, e) {
-				t.Fatal("missing positions")
+			if off.explained {
+				t.Fatalf("missing positions for len %d", len(text))
 			}
 		}
 		check(entryOne, true)
@@ -84,12 +86,7 @@ func FuzzIndexedReference(f *testing.F) {
 	for _, s := range []string{entryOne, entryTwo, entryEnd, refList, "[" + entryOne + "," + entryEnd + "]", "{", entryTwo + "..."} {
 		f.Add(s)
 	}
-	e := getRulesEngine()
-	sc, err := e.prog.NewScratch()
-	if err != nil {
-		f.Fatal(err)
-	}
-	defer sc.Close()
+	indexed := argumentContractIndex(f, false, true)
 	type entry struct {
 		Type     string `json:"@type"`
 		Position int    `json:"position"`
@@ -102,12 +99,8 @@ func FuzzIndexedReference(f *testing.F) {
 			return
 		}
 		b := []byte(text)
-		opts := summaryStreamOptions(e, len(b))
-		opts.CollectChainPositions = true
-		if _, err := e.prog.ScanStream(b, 0, opts, sc); err != nil {
-			t.Fatal(err)
-		}
-		if !indexedReferences(sc, e) {
+		facts := indexed(t, b)
+		if !facts.explained {
 			return
 		}
 		var rows []entry
@@ -119,7 +112,7 @@ func FuzzIndexedReference(f *testing.F) {
 			t.Fatal(err)
 		}
 		reencoded, err := json.Marshal(rows)
-		if err != nil || !slices.Equal(reencoded, b) || len(rows) == 0 || len(rows) > maxLinkedItems || isList != (len(rows) > 1) {
+		if err != nil || !slices.Equal(reencoded, b) || int(facts.ordinal) != len(rows) || int(facts.positions.Disjoint) != len(rows) || len(rows) == 0 || len(rows) > maxLinkedItems || isList != (len(rows) > 1) {
 			t.Fatal("incomplete or repeated member")
 		}
 		for i, m := range rows {

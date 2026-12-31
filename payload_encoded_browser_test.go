@@ -2,22 +2,68 @@ package secvec
 
 import (
 	"encoding/base64"
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 	"net/url"
 	"strings"
 	"testing"
 )
 
+// A shifted spelling is a separate source. The field must also prove
+// the active tag, its destination, close and end of input.
+type contractBrowser struct {
+	part  ragel.FlowPart
+	count int
+	facts browserFacts
+}
+
+func (c *contractBrowser) CommitField(o ragel.FlowOutput) {
+	if o.Identity().Part == c.part {
+		c.count++
+		c.facts = browserProjection(o)
+	}
+}
+
 func TestShiftedBrowserDocument(t *testing.T) {
+	plan, err := browserPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session ragel.FlowCursor
+	shifted := func(input []byte, form bool) bool {
+		t.Helper()
+		kind := plans.FlowPayload
+		if form {
+			kind = plans.FlowForm
+			input = append([]byte("field="), input...)
+		}
+		r := contractBrowser{part: ragel.FlowContent}
+		if form {
+			r.part = plans.FlowFormValue
+		}
+		err := session.Reset(plan, kind, 0, &r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := session.Feed(input, true); err != nil || n != len(input) || r.count != 1 || !session.Done() {
+			t.Fatalf("shifted form=%t count=%d width=%d/%d: %v", form, r.count, n, len(input), err)
+		}
+		got, known := r.facts.shiftedDocument()
+		if !known {
+			t.Fatalf("missing shifted document facts form=%t", form)
+		}
+		return got
+	}
 	shift := func(c byte) string {
 		return "+" + base64.RawStdEncoding.EncodeToString([]byte{0, c}) + "-"
 	}
 	open, close := shift('<'), shift('>')
 	const tag = "iframe src='https://assets.example.invalid/preview'"
 	doc := open + tag + close + open + "/iframe" + close
-	if !shiftedBrowserDocument([]byte(doc), false) || !shiftedBrowserDocument([]byte(url.QueryEscape(doc)), true) {
+	if !shifted([]byte(doc), false) || !shifted([]byte(url.QueryEscape(doc)), true) {
 		t.Fatal("lost a complete document")
 	}
-	if shiftedBrowserDocument([]byte(doc), true) {
+	if shifted([]byte(doc), true) {
 		t.Fatal("raw form plus was interpreted as a shift")
 	}
 	for _, v := range []string{
@@ -26,7 +72,7 @@ func TestShiftedBrowserDocument(t *testing.T) {
 		strings.Replace(doc, "iframe ", "iframe sandbox ", 1), strings.Replace(doc, "https:", "name:", 1),
 		strings.Replace(doc, "assets", strings.Repeat("x", 260), 1),
 	} {
-		if shiftedBrowserDocument([]byte(v), false) || shiftedBrowserDocument([]byte(url.QueryEscape(v)), true) {
+		if shifted([]byte(v), false) || shifted([]byte(url.QueryEscape(v)), true) {
 			t.Errorf("accepted incomplete or inert input %q", v)
 		}
 	}

@@ -45,8 +45,8 @@ func TestHeaderTransitionScalar(t *testing.T) {
 		"next： X-Test: 1",
 		"%1b%5d0;pwned%07tail",
 	} {
-		if p := encodedCRLFScalarProof([]byte(enc), nil, false); p.family != ClassCRLF {
-			t.Errorf("missing encodedCRLFScalarProof in %q: %+v", enc, p)
+		if p := encodedCRLFTracks([]byte(enc), nil, false, nil, nil); p.family != ClassCRLF {
+			t.Errorf("missing line proof in %q: %+v", enc, p)
 		}
 	}
 	for _, safeEnc := range []string{
@@ -54,8 +54,8 @@ func TestHeaderTransitionScalar(t *testing.T) {
 		"Content-Type: text/html; charset=utf-8\r\n\r\n<!DOCTYPE html><html lang=\"zh\">",
 		"%1B%5B32mPASS%1B%5B0m+45+tests",
 	} {
-		if p := encodedCRLFScalarProof([]byte(safeEnc), nil, false); p.family != "" {
-			t.Errorf("unexpected encodedCRLFScalarProof in %q: %+v", safeEnc, p)
+		if p := encodedCRLFTracks([]byte(safeEnc), nil, false, nil, nil); p.family != "" {
+			t.Errorf("unexpected line proof in %q: %+v", safeEnc, p)
 		}
 	}
 	for _, s := range []string{
@@ -79,7 +79,7 @@ func TestHeaderTransitionMasksAgreeWithPrivateViews(t *testing.T) {
 		for _, dec := range [][]byte{nil, raw, []byte("item=green\nX-Sample-Label: tea")} {
 			dm := computeBytePresenceMask(dec)
 			for _, isJSON := range []bool{false, true} {
-				want := encodedCRLFScalarProof(raw, dec, isJSON)
+				want := encodedCRLFTracks(raw, dec, isJSON, nil, nil)
 				if got := encodedCRLFTracks(raw, dec, isJSON, &rm, &dm); got != want {
 					t.Fatalf("raw=%q dec=%q json=%t got %v want %v", raw, dec, isJSON, got, want)
 				}
@@ -120,12 +120,12 @@ func TestEncodedLineFactsPerView(t *testing.T) {
 	} {
 		b := []byte(strings.Repeat("A", 95) + x.text)
 		m := computeBytePresenceMask(b)
-		if encodedLineFacts(b, &m) != x.want || encodedLineFacts(b, nil) != x.want {
+		if (literalEvidence{}).projectLine(b, &m).bits != x.want || (literalEvidence{}).projectLine(b, nil).bits != x.want {
 			t.Errorf("unexpected line evidence for %q", x.text)
 		}
 	}
 }
 
 func hasEncodedNewlineToken(b []byte, m *[4]uint64) bool {
-	return encodedLineFacts(b, m)&lineBreaks != 0
+	return (literalEvidence{}).projectLine(b, m).bits&lineBreaks != 0
 }

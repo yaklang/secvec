@@ -8,16 +8,13 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Resolve harmless renderer names independently of the security
 // vocabulary, across all cuts of both input views.
 func TestWebArgumentBinding(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: argumentWeb, Field: ragel.FieldPercent}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetTokenReducer(reduceWebArgument)
+	scan := argumentContractPlan(t, argumentWeb, ragel.FieldPercent, nil)
 	const draw = `<?php $brush='pa'."int"; $brush(3); ?>`
 	replace := func(a, b string) string { return strings.Replace(draw, a, b, 1) }
 	for _, tc := range []struct{ raw, want string }{
@@ -52,16 +49,11 @@ func TestWebArgumentBinding(t *testing.T) {
 		for _, raw := range []string{tc.raw, strings.ReplaceAll(url.QueryEscape(tc.raw), "+", "%20")} {
 			b := []byte(raw)
 			for i := 0; i <= len(b); i++ {
-				s.Reset()
-				s.Push(b[:i])
-				s.Push(b[i:])
-				s.Finish()
-				f := s.FieldSyntax()
-				a := (*argumentState)(s.FieldReduction())
-				var out [16]byte
-				n := a.boundCallable(raw, f, &out)
-				if string(out[:n]) != tc.want || a.boundServerCall(raw, f) {
-					t.Fatalf("cut=%d input=%q got %q want %q", i, raw, out[:n], tc.want)
+				facts := scan(b, i)
+				out, server, _ := vecplan.ServerOperands(facts)
+				known := facts.Complete()
+				if !known || len(out) > 16 || out != tc.want || server {
+					t.Fatalf("cut=%d input=%q got %q want %q", i, raw, out, tc.want)
 				}
 			}
 		}
@@ -69,28 +61,22 @@ func TestWebArgumentBinding(t *testing.T) {
 }
 
 func TestWebArgumentLegacy(t *testing.T) {
-	old, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: argumentWeb, Field: ragel.FieldPercent}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	next, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: argumentWeb, Field: ragel.FieldPercent}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old.SetTokenReducer(reduceArgument)
-	next.SetTokenReducer(reduceWebArgument)
-	for _, raw := range []string{
+	general := argumentContractPlan(t, argumentWeb|ragel.SyntaxTokens, ragel.FieldPercent, nil)
+	web := argumentContractPlan(t, argumentWeb, ragel.FieldPercent, nil)
+	// Complete quoted execution, import and shorthand indexing are
+	// independent positive cases. A split close and a literal assignment
+	// are not complete script evidence.
+	want := []bool{true, false, true, false, false, false, true, true}
+	for i, raw := range []string{
 		"<?php $a=`draw`; ?>", "<?php $a=`draw`; ? >", "<?php $a=`draw blue rose`; ?>",
 		"<?php $a=`draw blue rose`; ? >", "<?php $a='color'; ?>", "<?php\n$a='color'; ?>",
 		`<?php include('/paint/theme/default.php'); ?>`, `<?= $colors['blue'] ?>`,
 	} {
-		for _, s := range []*ragel.SyntaxState{old, next} {
-			s.Reset()
-			s.Push([]byte(raw))
-			s.Finish()
-		}
-		a, b := (*argumentState)(old.FieldReduction()), (*argumentState)(next.FieldReduction())
-		if a.serverScript() != b.serverScript() || a.behavior(old.FieldSyntax().Summary, argumentWeb) != b.behavior(next.FieldSyntax().Summary, argumentWeb) {
+		a := ProjectOperandExecution(general([]byte(raw), len(raw)), HTTPBehaviorServerScript)
+		x, kindX, okX := a.Script, a.Kind, a.Complete
+		b := ProjectOperandExecution(web([]byte(raw), len(raw)), HTTPBehaviorServerScript)
+		y, kindY, okY := b.Script, b.Kind, b.Complete
+		if !okX || !okY || x != y || kindX != kindY || x != want[i] || (kindX == HTTPBehaviorServerScript) != want[i] || !want[i] && kindX != 0 {
 			t.Errorf("legacy decision changed for %q", raw)
 		}
 	}

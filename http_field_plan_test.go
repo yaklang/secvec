@@ -6,14 +6,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans/cookie"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestWireCookieConditionalForms(t *testing.T) {
-	var w HTTPRegionWorkspace
-	w.engine = getRulesEngine()
+	var lane admissionColumn
 	for _, tc := range []struct {
 		wire           string
 		mapOK, partsOK bool
@@ -33,14 +34,13 @@ func TestWireCookieConditionalForms(t *testing.T) {
 		{"1234||5678", false, false},
 	} {
 		raw := []byte(tc.wire)
-		mask := computeBytePresenceMask(raw)
 		flags, _ := cookieplan.ScreenFields().ProjectSpelling(raw)
 		if got := fielddecision.CookieAdmission(len(raw), cookieFormFacts(uint16(flags)|formChecked)) == fielddecision.CookieMap; got != tc.mapOK {
 			t.Errorf("numeric map %q got %t", raw, got)
 		}
 		for _, forms := range []uint16{0, formChecked | uint16(cookieplan.Forms().Classify(raw))} {
 			c := httpFieldMeta{wireForm: forms}
-			if got := w.cookieListField(&c, 0, raw, &mask); got != tc.partsOK {
+			if got := lane.assignList(&c, 0, raw); got != tc.partsOK {
 				t.Errorf("segment form %q/%x got %t", raw, forms, got)
 			}
 		}
@@ -48,7 +48,7 @@ func TestWireCookieConditionalForms(t *testing.T) {
 }
 
 func TestCookieLabelCompletion(t *testing.T) {
-	w := &HTTPRegionWorkspace{engine: getRulesEngine()}
+	var lane admissionColumn
 	prefix := "FPID2.2." + strings.Repeat("a%2b", 6)
 	signed := strings.Repeat("abc", 9) + "-1234567890-1."
 	for _, c := range []struct {
@@ -76,18 +76,19 @@ func TestCookieLabelCompletion(t *testing.T) {
 		{"123..22*1", false},
 	} {
 		raw := []byte(c.text)
-		mask := computeBytePresenceMask(raw)
-		var x httpWordFacts
-		if got := x.cookieLabel(raw, &mask, w, &httpFieldMeta{}); got != c.allowed {
+		x := lane.capture(&httpFieldMeta{}, raw, false, vecplan.LabelShapes())
+		if got := x.typedLabel(); got != c.allowed {
 			t.Errorf("label %q accepted=%v", c.text, got)
 		}
-		if strings.HasPrefix(c.text, "box.") && !x.Ready {
+		if strings.HasPrefix(c.text, "box.") && (!x.valid || x.width != len(raw)) {
 			t.Fatal("missing committed word result")
 		}
 	}
 }
 
 func TestAdmissionWholeFieldProjection(t *testing.T) {
+	var lane admissionColumn
+	var m httpFieldMeta
 	for _, tc := range []struct {
 		text             string
 		integer, decimal bool
@@ -99,7 +100,8 @@ func TestAdmissionWholeFieldProjection(t *testing.T) {
 		{strings.Repeat("7", 19) + ".1", false, false},
 	} {
 		b := []byte(tc.text)
-		if isStrictCleanNumericScalar(b) != tc.integer || cleanNumberLiteral(b) != tc.decimal {
+		f := lane.capture(&m, b, false, vecplan.FieldAdmission())
+		if (f.valid && f.forms&vecplan.IntegerField != 0) != tc.integer || (f.valid && f.forms&vecplan.DecimalField != 0) != tc.decimal {
 			t.Errorf("number %q", b)
 		}
 	}
@@ -113,7 +115,8 @@ func TestAdmissionWholeFieldProjection(t *testing.T) {
 		{"n_Prototype", false, false}, {"a\x00b", false, false},
 	} {
 		b := []byte(tc.text)
-		if isFastZeroSignalIdentifier(LocPath, b) != tc.path || isFastZeroSignalIdentifier(LocBody, b) != tc.normal {
+		f := lane.capture(&m, b, false, vecplan.FieldAdmission())
+		if f.identifier(LocPath) != tc.path || f.identifier(LocBody) != tc.normal {
 			t.Errorf("identifier %q", b)
 		}
 	}
@@ -126,8 +129,7 @@ func TestAdmissionWholeFieldProjection(t *testing.T) {
 		{"+u@a.co", false}, {"_@x.test", true}, {"end.@x.test", false},
 	} {
 		b := []byte(tc.text)
-		m := computeBytePresenceMask(b)
-		if got := isStrictCleanEmailAddr(b, &m); got != tc.allowed {
+		if got := vecplan.AddressForms().Classify(b)&3 == 1; got != tc.allowed {
 			t.Errorf("address %q", b)
 		}
 	}
@@ -141,15 +143,13 @@ func TestAdmissionWholeFieldProjection(t *testing.T) {
 }
 
 func TestCookieListTransfer(t *testing.T) {
-	w := &HTTPRegionWorkspace{engine: getRulesEngine()}
-	defer w.Close()
+	var lanes [2]admissionColumn
 	var fields [2]httpFieldMeta
 	for i, text := range []string{"1234%7C5678", "9876%7c5432."} {
 		m := &fields[i]
 		raw := []byte(text)
 		m.wireForm = formChecked | uint16(cookieplan.Forms().Classify(raw))
-		mask := computeBytePresenceMask(raw)
-		if accepted := w.cookieListField(m, i, raw, &mask); accepted != (i == 0) {
+		if accepted := lanes[i].assignList(m, i, raw); accepted != (i == 0) {
 			t.Fatalf("unexpected list acceptance at %d", i)
 		}
 		if m.pendingLayer != uint8(i+1) {
@@ -157,15 +157,20 @@ func TestCookieListTransfer(t *testing.T) {
 		}
 	}
 	for i, want := range []string{"1234|5678", "9876|5432."} {
-		projection := &w.fieldViews(&fields[i]).lane[0]
-		v, _, ok, known := projection.Read(printableCookiePlan)
-		if !known || !ok || string(v) != want || &v[0] != &w.layers[i].data[0] {
+		projection, bound := lanes[i].projectionFor(&fields[i], printableColumn)
+		if !bound {
+			t.Fatalf("lost owner at %d", i)
+		}
+		v, _, ok, known := projection.Read(printableColumn)
+		if !known || !ok || string(v) != want || &v[0] != &lanes[i].storage[0][0] {
 			t.Fatalf("view was lost or replaced at %d", i)
 		}
 	}
-	w.releaseInput()
-	for _, slot := range w.layers[:2] {
-		if slot.owner != nil || slot.used != 0 || slot.data[0] != 0 {
+	for i := range lanes {
+		lanes[i].release()
+	}
+	for _, slot := range lanes {
+		if slot.owner != nil || slot.used != 0 || slot.storage != ([3][4096]byte{}) {
 			t.Fatal("borrowed cookie view survived release")
 		}
 	}
@@ -200,45 +205,56 @@ func TestWebRefererFieldIdentity(t *testing.T) {
 func TestCookieProjectedKey(t *testing.T) {
 	for _, word := range []string{"class.", "classLoader", "Constructor", "prototype", "__proto__", "brackets[]", "almost-Prototyp", "catalogue"} {
 		for _, lead := range []string{"", "G", "%7B%22", "a ", "x~y1", "~A%25", "%25", "tag-"} {
-			b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
-			b.init()
+			var views httpParamViews
 			raw := []byte("K=" + lead + strings.ToUpper(word) + "X; K=neutral; t=next----; K=section")
-			extractCookiePairs(raw, nil, "", b, 24)
-			b.flushIdentifiers()
-			for i, m := range b.views.fields {
-				if m.identifier || m.component != httpValueOnly {
-					continue
+			cursor := cookieplan.ScreenFields().Read(raw)
+			var pair ragel.ListEvent
+			count := 0
+			for cursor.Next(&pair, nil, false) {
+				i := count
+				count++
+				m := views.cookieValueFacts(i, pair.ListPair)
+				if pair.Equal < pair.Start || pair.Status != 0 || m.identifier || m.component != httpValueOnly {
+					t.Fatalf("bad pair at %d", i)
 				}
-				v := b.rawSlices[i]
+				v := raw[pair.Equal+1 : pair.End]
 				mask := computeBytePresenceMask(v)
 				bits, _ := fieldplan.PrototypeOnly().MatchesMasked(v, &mask)
-				if m.cookieContainsKey(v, &mask, false) != (bits&1 != 0) || m.cookieContainsKey(v, &mask, true) != hasPrototypeBytesFoldMasked(v, &mask) {
+				hit, known := m.prototypeRole()
+				independent := false
+				for _, term := range fieldplan.PrototypeTerms() {
+					independent = independent || strings.Contains(strings.ToLower(string(v)), term)
+				}
+				if !known || hit != (bits&1 != 0) || hit != independent {
 					t.Fatalf("key evidence %q %d", word, i)
 				}
-				if m.cookieProjection == 0 {
-					continue
+				if m.cookieProjection == 0 || views.cookieMask[m.cookieProjection-1] != pair.Value.Mask {
+					t.Fatalf("missing alphabet %d", i)
 				}
 				if m.wireForm&formChecked != 0 && (m.wireForm&cookieplan.FormContainsKey != 0) != (bits&1 != 0) {
 					t.Fatal("wire fact mismatch")
 				}
+			}
+			if count != 4 {
+				t.Fatalf("checked %d members", count)
 			}
 		}
 	}
 }
 
 func TestCookieWireFormsRemainIndependentOfAlphabetCapacity(t *testing.T) {
-	b := &httpParamBatch{regions: &httpRegionBudget{screen: true}, views: &httpParamViews{}}
-	b.init()
-	limit := len(b.views.cookieMask)
+	var views httpParamViews
+	limit := len(views.cookieMask)
 	raw := []byte(strings.Repeat("x=ordinary; ", limit) + "x=classLoader; x=cat; x=example; x=" + strings.Repeat("x", 2049))
-	extractCookiePairs(raw, nil, "", b, limit+12)
-	b.flushIdentifiers()
+	cursor := cookieplan.ScreenFields().Read(raw)
+	var pair ragel.ListEvent
 	checked := 0
-	for i, m := range b.views.fields {
-		if m.component != httpValueOnly || m.identifier {
-			continue
+	for cursor.Next(&pair, nil, false) {
+		m := views.cookieValueFacts(checked, pair.ListPair)
+		if pair.Equal < pair.Start || m.identifier || m.component != httpValueOnly {
+			t.Fatalf("bad field at %d", checked)
 		}
-		v := b.rawSlices[i]
+		v := raw[pair.Equal+1 : pair.End]
 		if checked >= limit && m.cookieProjection != 0 {
 			t.Fatal("stale alphabet identity")
 		}
@@ -247,11 +263,11 @@ func TestCookieWireFormsRemainIndependentOfAlphabetCapacity(t *testing.T) {
 				t.Fatal("committed beyond budget")
 			}
 		} else {
-			forms, mask := cookieplan.ScreenFields().ProjectSpelling(v)
+			forms, _ := cookieplan.ScreenFields().ProjectSpelling(v)
 			if m.wireForm != formChecked|uint16(forms) {
 				t.Fatalf("value %d lost its form", checked)
 			}
-			if m.cookieContainsKey(v, &mask, false) != (checked == limit) {
+			if key, known := m.prototypeRole(); !known || key != (checked == limit) {
 				t.Fatalf("key identity %d", checked)
 			}
 		}

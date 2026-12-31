@@ -12,7 +12,7 @@ func TestComponentPropertyRoles(t *testing.T) {
 		`<button type='button' onClick={onNext} className='btn primary'>Next</button>`,
 		`<input onChange={e=>setDisplayName(e.currentTarget.value)} value={state.displayName}/>`,
 	} {
-		if !plainDocumentCollision([]byte(v), ClassXSS) || plainDocumentCollision([]byte(v), ClassPromptInjection) {
+		if roles := readContractDocument(t, []byte(v)); !roles.Explains(ClassXSS) || roles.Explains(ClassPromptInjection) {
 			t.Errorf("wrong role for %q", v)
 		}
 	}
@@ -31,7 +31,7 @@ func TestComponentPropertyRoles(t *testing.T) {
 		{input, "/>", ">"}, {input, "value={", "value={state.title} value={"},
 	} {
 		v := strings.Replace(tc[0], tc[1], tc[2], 1)
-		if plainHTML([]byte(v)) != "" {
+		if readContractDocument(t, []byte(v)).HTMLKind != "" {
 			t.Errorf("unexpected passive role %q", v)
 		}
 	}
@@ -48,20 +48,22 @@ func TestPassiveHeadingRequiresIndependentEvidenceCheck(t *testing.T) {
 		{"<html><body><h2 id='current'>Library</h2></body></html>", false},
 		{"<html><body><h1>Library</h1><p>Details</p></body></html>", false},
 	} {
-		s := newPayloadStream([]byte(tc.v))
-		if !s.next() {
-			s.close()
-			t.Fatal("empty stream")
-		}
-		check := func(want bool) {
-			r := PayloadDetection{Alert: true, Family: ClassPromptInjection}
-			if err := r.checkContent(&s); err != nil || r.Alert == want {
-				t.Errorf("heading resolution %q alert=%t err=%v", tc.v, r.Alert, err)
+		contractBehavior(t, []byte(tc.v), func(s *contractInterval) {
+			check := func(want bool) {
+				r := PayloadDetection{Alert: true, Family: ClassPromptInjection}
+				r = s.resolveAlert(r)
+				if r.Incomplete || r.Alert == want {
+					t.Errorf("heading resolution %q alert=%t incomplete=%v", tc.v, r.Alert, r.Incomplete)
+				}
 			}
-		}
-		check(tc.pass)
-		s.pre.active |= promptOnlyMask
-		check(false)
-		s.close()
+			check(tc.pass)
+			s.pre.active |= promptOnlyMask
+			for d := 24; d < 88; d++ {
+				if promptOnlyMask&(uint64(1)<<(d-24)) != 0 {
+					s.vector[d] = 1
+				}
+			}
+			check(false)
+		})
 	}
 }

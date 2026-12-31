@@ -61,23 +61,23 @@ func TestMorphemeLiteralPercentAdmission(t *testing.T) {
 	st.RawByteMask[0] = marks
 	m := httpFieldMeta{container: httpForm, layers: 1, residual: true}
 	f := httpParamRef{loc: LocBody}
-	if !literalPercentCandidate(f, &m, &st) {
+	if !m.admitsPercentLiteral(f.loc, &st) {
 		t.Fatal("missing declared candidate")
 	}
 	// A single, flat application can own its percentage. Nested data
 	// cannot be a complete member of this production on either track.
 	st.RawMaxBracketNest = 2
-	if literalPercentCandidate(f, &m, &st) {
+	if m.admitsPercentLiteral(f.loc, &st) {
 		t.Fatal("nested record admitted as a scalar call")
 	}
 	st.RawMaxBracketNest = 1
 	m.invalidEscapes = 1
-	if literalPercentCandidate(f, &m, &st) {
+	if m.admitsPercentLiteral(f.loc, &st) {
 		t.Fatal("malformed form")
 	}
 	m.invalidEscapes = 0
 	m.layers = 2
-	if literalPercentCandidate(f, &m, &st) {
+	if m.admitsPercentLiteral(f.loc, &st) {
 		t.Fatal("nested transport")
 	}
 	m.layers = 1
@@ -85,15 +85,15 @@ func TestMorphemeLiteralPercentAdmission(t *testing.T) {
 	st.NormTrim = st.RawTrim
 	st.RawTrim.FirstByte = 'D'
 	st.NormByteMask[0] = marks &^ (1 << ',')
-	if literalPercentCandidate(f, &m, &st) {
+	if m.admitsPercentLiteral(f.loc, &st) {
 		t.Fatal("combined different tracks")
 	}
 	st.NormByteMask[0] = marks | 1<<'\n'
-	if literalPercentCandidate(f, &m, &st) {
+	if m.admitsPercentLiteral(f.loc, &st) {
 		t.Fatal("multiple lines")
 	}
 	st.NormByteMask[0] = marks
-	if !literalPercentCandidate(f, &m, &st) {
+	if !m.admitsPercentLiteral(f.loc, &st) {
 		t.Fatal("missing complete decoded track")
 	}
 }

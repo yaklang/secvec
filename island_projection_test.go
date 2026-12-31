@@ -9,6 +9,7 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 type islandExample struct {
@@ -17,60 +18,102 @@ type islandExample struct {
 	view       morpheme.FieldRequest
 }
 
-func withIslandTracks(t testing.TB, tc islandExample, raw []byte, opts ragel.StreamOptions, fn func(w *HTTPRegionWorkspace, f httpParamRef, m httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats)) {
+// The declared reduction and the lexical subscription share one Minirehs
+// region. Only committed products are passed to the test consumers.
+func contractFieldPlan(t testing.TB) *morpheme.FieldPlan {
 	t.Helper()
-	w := new(HTTPRegionWorkspace)
-	w.engine = getRulesEngine()
-	w.frame.batch.rawSlices = [][]byte{raw}
-	w.values.lazyRatios = true
-	f := httpParamRef{loc: LocBody, name: "note", value: tc.text}
-	m := httpFieldMeta{component: httpValueOnly, container: httpJSON}
-	switch tc.mode {
-	case morpheme.ModeQuery:
-		f.loc = LocQuery
-		m.container = httpOpaque
-	case morpheme.ModeForm:
-		m.container = httpForm
+	plan, err := morpheme.CompileFieldPlan(islandIdentifiers, morpheme.ProductConditionalSyntax)
+	if err != nil {
+		t.Fatal(err)
 	}
-	rs, err := w.engine.prog.NewRegionScanner()
+	return plan
+}
+
+type contractIsland struct {
+	plan     *morpheme.FieldPlan
+	mode     morpheme.InputMode
+	facts    ragel.RegionFacts
+	products ragel.RegionProducts
+}
+
+// Independent grammar checks request all three spellings. The production
+// contract below uses the unmodified production declaration instead.
+func withIslandTracks(t testing.TB, tc islandExample, raw []byte, opts ragel.StreamOptions, fn func(contractIsland, *ragel.StreamStats)) {
+	t.Helper()
+	b := ragel.NewBuilder()
+	if err := vecplan.DeclareIslandViews(b, islandActivation, 1, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ObservePercentMasks(viewPctFormUTF8, vecplan.FieldTransportLimit, documentTerms.ActiveMarkup); err != nil {
+		t.Fatal(err)
+	}
+	p, err := b.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	deliverIslandTracks(t, p, tc, raw, opts, fn)
+}
+
+func deliverIslandTracks(t testing.TB, prog *ragel.Program, tc islandExample, raw []byte, opts ragel.StreamOptions, fn func(contractIsland, *ragel.StreamStats)) {
+	t.Helper()
+	plan := contractFieldPlan(t)
+	rs, err := prog.NewRegionScanner()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rs.Close()
+	count := 0
 	if err = rs.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
-		st := out.BorrowStats()
-		if st.HasDecoded {
-			m.layers = 1
-		}
-
-		fn(w, f, m, out, st)
+		count++
+		st := *out.BorrowStats()
+		fn(contractIsland{plan, tc.mode, out.Facts(), ragel.ProductsOf(out)}, &st)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	mode := fieldMode(f.loc, m.container)
-	if err = subscribeIslandField(rs, mode); err != nil {
+	if err = plan.SubscribeNext(rs, tc.mode, morpheme.ProductConditionalSyntax); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = rs.Push(0, raw); err != nil {
-		t.Fatal(err)
+	if ok, err := rs.Push(0, raw); err != nil || !ok {
+		t.Fatalf("push=%v err=%v", ok, err)
 	}
-	if _, err = rs.Finish(); err != nil {
-		t.Fatal(err)
+	if _, err = rs.Finish(); err != nil || count != 1 {
+		t.Fatalf("deliveries=%d err=%v", count, err)
 	}
+}
+
+func (c contractIsland) activation(t testing.TB, st *ragel.StreamStats, words *morpheme.IdentifierField, work *ragel.LexemeWork, hits *[]ragel.ActivationHit) LampMask {
+	t.Helper()
+	if hits == nil {
+		track := ragel.TrackRaw
+		if st.HasDecoded && (c.mode == morpheme.ModeQuery || c.mode == morpheme.ModeForm || c.mode == morpheme.ModeJSON) {
+			track = ragel.TrackDecoded
+		}
+		if mask, ok := morpheme.ReadActivation(islandActivation, c.facts, track, words, work); ok {
+			return LampMask(mask)
+		}
+	}
+	mask, ok := morpheme.ReadSymbolActivation(islandActivation, c.facts, islandSymbolPlan(c.mode), words, work, hits)
+	if !ok {
+		t.Fatalf("no committed activation for mode %v", c.mode)
+	}
+	return LampMask(mask)
 }
 
 func TestIslandFieldProjectionInProduction(t *testing.T) {
 	tc := islandExample{name: "Catalog", text: strings.Repeat("name=Tea&size=Medium&active=true; ", 12), mode: morpheme.ModeQuery}
 	raw := []byte(tc.text)
-	withIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(w *HTTPRegionWorkspace, f httpParamRef, m httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats) {
+	prog, _ := declaredPayload()
+	deliverIslandTracks(t, prog, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(c contractIsland, st *ragel.StreamStats) {
 		var work ragel.LexemeWork
-		w.embed.islands.lexemeWork = &work
-		w.resetPostC99Cache(0)
-		var e islandDiagFieldEntry
-		var v PVec2x
-		x := w.observeIslandCore(0, f, &m, out, st, &v, nil, &e)
-		t.Logf("level=%d projection=%+v", e.level, work)
-		if x == nil || work.UsedWords != 72 || work.UsedSpaces != 12 || work.UsedBytes != 336 || work.Rejected != 0 || work.UsedBytes != work.ProjectedBytes {
+		var field morpheme.IdentifierField
+		c.activation(t, st, &field, &work, nil)
+		w := morpheme.NewWorkspace()
+		if !c.plan.Capture(w, c.products, tc.mode, morpheme.FieldSelection{}, &work) {
+			t.Fatal("missing committed grammar")
+		}
+		t.Logf("projection=%+v", work)
+		if w.EffectiveTotalAtoms() == 0 || work.UsedWords != 72 || work.UsedSpaces != 12 || work.UsedBytes != 336 || work.Rejected != 0 || work.UsedBytes != work.ProjectedBytes {
 			t.Fatal("production did not consume the matching field projection")
 		}
 	})
@@ -87,22 +130,20 @@ func TestIslandFieldViewSources(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := []byte(tc.text)
-			withIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true, CollectRawLayout: true, CollectDecodedLayout: true, ExtendedLayout: true}, func(w *HTTPRegionWorkspace, f httpParamRef, m httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats) {
-				o := &w.embed.islands
+			withIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true, CollectRawLayout: true, CollectDecodedLayout: true, ExtendedLayout: true}, func(c contractIsland, st *ragel.StreamStats) {
 				var work ragel.LexemeWork
-				o.lexemeWork = &work
 				var field morpheme.IdentifierField
-				var hits []IslandLampHit
-				var diag *[]IslandLampHit
+				var hits []ragel.ActivationHit
+				var diag *[]ragel.ActivationHit
 				if tc.name == "Symbols" || tc.name == "SymbolForm" {
 					diag = &hits
 				}
-				got := w.igniteIslandView(out, tc.mode, diag, &field, 0, f, &m, st, false)
-				var first []IslandLampHit
+				got := c.activation(t, st, &field, &work, diag)
+				var first []ragel.ActivationHit
 				if diag != nil {
 					diag = &first
 				}
-				want := w.igniteIslandView(out, tc.mode, diag, nil, 0, f, &m, st, false)
+				want := c.activation(t, st, nil, nil, diag)
 				if got != want || !slices.Equal(hits, first) {
 					t.Fatalf("different activation or source ranges %x vs %x", got, want)
 				}
@@ -151,17 +192,16 @@ func TestIslandFormTransportSplits(t *testing.T) {
 	for _, text := range []string{"item%20green+tea%2bpack", "item%20green+tea%2BPack", "size%3Dlarge%20box", "name%20%E8%8C%B6+leaf", "note%0D%0Anew+line%2"} {
 		raw := []byte(text)
 		tc := islandExample{name: "FormUnit", text: text, mode: morpheme.ModeForm}
-		withIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(w *HTTPRegionWorkspace, f httpParamRef, m httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats) {
+		withIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(c contractIsland, st *ragel.StreamStats) {
 			for _, symbols := range []bool{false, true} {
-				var hits []IslandLampHit
-				var diag *[]IslandLampHit
+				var hits []ragel.ActivationHit
+				var diag *[]ragel.ActivationHit
 				if symbols {
 					diag = &hits
 				}
 				var p morpheme.IdentifierField
 				var work ragel.LexemeWork
-				w.embed.islands.lexemeWork = &work
-				w.igniteIslandView(out, tc.mode, diag, &p, 0, f, &m, st, false)
+				c.activation(t, st, &p, &work, diag)
 				a, b := morpheme.NewWorkspace(), morpheme.NewWorkspace()
 				for _, fork := range []bool{false, true} {
 					cfg := morpheme.DefaultConfig()

@@ -6,12 +6,14 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/morpheme"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestMorphemeRouteOwnership(t *testing.T) {
-	var doc morpheme.DocumentFacts
+	reader := vecplan.NavigationColumns().Reader()
 	dst := url.QueryEscape("//static.pages.invalid/icons")
 	const base = "shop.example.test"
+	host := vecplan.DestinationHost().Identity([]byte(base))
 	for _, v := range []struct {
 		head, target string
 		match        bool
@@ -37,13 +39,10 @@ func TestMorphemeRouteOwnership(t *testing.T) {
 		{"//shop.invalid/go?to=", dst, false},
 		{"/" + strings.Repeat("g", morpheme.MaxVerifySpanBytes+1) + "?to=", dst, false},
 	} {
-		payloadDocumentPlan.Append([]byte(v.head+v.target), defaultTargetSegmentBytes, nil, &doc)
-		w := doc.Select(morpheme.FieldSelection{Operand: true})
-		if w == nil {
-			t.Fatal("missing document operand")
-		}
-		d := routeReference(w, []byte(base))
-		if d.recover != v.match || v.match && (!d.contextual || !d.decoded || d.family != ClassOpenRedirect || int(d.start) != len(v.head) || int(d.end) != len(v.head)+len(v.target)) {
+		vecplan.SectionLayout().AppendObserved([]byte(v.head+v.target), defaultTargetSegmentBytes, nil, reader, 0)
+		f := reader.Result()
+		d := AssessNavigation(&f, &host)
+		if !d.Available || d.Recovered != v.match || v.match && (!d.Contextual || !d.Decoded || d.Family != ClassOpenRedirect || int(d.RawStart) != len(v.head) || int(d.RawEnd) != len(v.head)+len(v.target)) {
 			t.Errorf("%q %q got %+v", v.head, v.target, d)
 		}
 	}

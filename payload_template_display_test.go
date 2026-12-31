@@ -10,20 +10,18 @@ import (
 func TestPayloadTemplateDisplay(t *testing.T) {
 	check := func(raw string, want bool) {
 		t.Helper()
-		s := newPayloadStream([]byte(raw))
-		defer s.close()
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		if got := s.templateDisplay(); want != got {
-			t.Errorf("display=%t in %q, active=%x, cues=%v dominant=%d hits=%d", got, raw, s.pre.active, s.ws.sc.TrackActiveChainWords(ragel.TrackRaw), s.sum.dominantChainID, s.ws.sc.TrackChainHits(ragel.TrackRaw, s.engine.ids.sstiReflect))
-		}
-		if want {
-			s.sum.packerSignal = 1
-			if s.templateDisplay() {
-				t.Fatal("ignored independent evidence")
+		contractBehavior(t, []byte(raw), func(s *contractInterval) {
+			if got := s.explained(ClassSSTI); want != got {
+				a := s.event.Parent.Results()
+				t.Errorf("display=%t in %q, active=%x, cues=%v dominant=%d hits=%d", got, raw, s.pre.active, a.ChainWords(ragel.TrackRaw), s.z.seed.sum.dominantChainID, a.Chain(ragel.TrackRaw, s.z.plan.ids.sstiReflect).Hits)
 			}
-		}
+			if want {
+				s.z.seed.sum.packerSignal = 1
+				if s.explained(ClassSSTI) {
+					t.Fatal("ignored independent evidence")
+				}
+			}
+		})
 	}
 	const collection = `{{ rows|selectattr("id", "odd")|map(attribute="label")|join("|") }}`
 	const literal = `{{ [1, 2, 3, 4]|reject("even")|join(",") }}`

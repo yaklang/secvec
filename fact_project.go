@@ -38,6 +38,10 @@ func (p ProjectionProgress) Incomplete() bool {
 }
 
 type fieldProjection struct {
+	attachments   *httpParamViews
+	layoutScreen  bool
+	endpoint      *[]byte
+	pendingName   PhysicalFieldKey
 	fold          *payloadFold
 	keep          *payloadCapture
 	capture       *payloadCapture // passive HTTP capture, never enables an omitted action
@@ -230,11 +234,13 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 		res.Signals = fieldSignals(o, id.Part)
 		res.TextWork = o.TextWork()
 		res.KeyStart, res.KeyEnd, _ = o.ScopedKey()
+		p.bindCommittedName(o, res, f, id)
 		res.Role = o.SourceRole()
 		res.View = from.view
 		res.State = state
 		res.constant = constant
 		res.Shared = o.Alias()
+		p.takeLayout(o, res, f)
 		res.SharedPrefix = o.SharedPrefix()
 		if state != FieldReady && state != FieldPartial && state != FieldIncomplete {
 			res.Projection = projector.Projection{}

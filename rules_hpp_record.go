@@ -466,7 +466,7 @@ func (a assignmentInput) hppRecordProofTokens(s []byte, isOuter, allowFullScalar
 		return scalarProof{}, true
 	}
 	if originalLen != len(s) {
-		a.wire = nil
+		a.wire, a.structure = nil, nil
 	}
 	return a.hppListFromRecord(s, isOuter, facts, true, allowFullScalarAuthority, nil), false
 }
@@ -485,7 +485,7 @@ func (a assignmentInput) hppListFromRecord(s []byte, isOuter bool, facts uint64,
 		if len(s) > 1 && s[1] == '?' {
 			return scalarProof{}
 		}
-		a.wire = nil
+		a.wire, a.structure = nil, nil
 		s = s[1:]
 	}
 	if len(s) < 5 {
@@ -1420,7 +1420,7 @@ func (a assignmentInput) hppScalarTokens(fieldName, val []byte, m *[4]uint64, sh
 					}
 					list := a
 					if len(tv) != len(val) {
-						list.wire = nil
+						list.wire, list.structure = nil, nil
 					}
 					if p := list.hppListFromRecord(tv, false, facts, false, false, nil); p.family != "" {
 						return p

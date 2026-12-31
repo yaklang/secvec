@@ -10,10 +10,20 @@ import (
 )
 
 func TestDestinationWindowFacts(t *testing.T) {
-	e := getRulesEngine()
-	ws := e.acquireWorkspace()
-	defer e.releaseWorkspace(ws)
-	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}
+	b := ragel.NewBuilder()
+	if err := b.ObserveClassifier(destinationPrefix); err != nil {
+		t.Fatal(err)
+	}
+	program, err := b.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer program.Close()
+	reader, err := program.NewClosedActions(ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, maxProofBytes, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
 	for _, tc := range []struct {
 		key, data string
 		want      bool
@@ -28,17 +38,23 @@ func TestDestinationWindowFacts(t *testing.T) {
 		{"f\xffxy", "/assets/items", true},
 		{"key", "/assets", false},
 	} {
-		s := ws.sc
-		if _, err := e.prog.ScanStream([]byte(tc.data), 0, opts, s); err != nil {
-			t.Fatal(err)
-		}
-		m := httpFieldMeta{component: httpValueOnly}
-		m.binding(tc.key)
-		if got := mayCaptureDestination(&m, len(tc.data), &s.Stats, s.Actions()); got != tc.want {
-			t.Fatalf("key %q len %d want %v", tc.key, len(tc.data), tc.want)
-		}
-		if !tc.want && !mayCaptureDestination(&m, len(tc.data), &s.Stats, ragel.ActionFacts{}) {
-			t.Fatal("missing prefix subscription was used as a negative")
-		}
+		contractScan(t, reader, []byte(tc.data), func(out ragel.FlowActions) {
+			st, acts := out.Statistics(), out.Results()
+			prefix, observed := acts.Classes(ragel.TrackRaw, destinationPrefix)
+			if !observed {
+				t.Fatal("unobserved prefix")
+			}
+			m := httpFieldMeta{component: httpValueOnly}
+			m.binding(tc.key)
+			p := m.keyFacts
+			if got := p.destinationCandidate(len(tc.data), st, prefix, observed); got != tc.want {
+				t.Fatalf("key %q len %d want %v", tc.key, len(tc.data), tc.want)
+			}
+			var absent ragel.ActionFacts
+			missing, known := absent.Classes(ragel.TrackRaw, destinationPrefix)
+			if !tc.want && !p.destinationCandidate(len(tc.data), st, missing, known) {
+				t.Fatal("missing prefix subscription was used as a negative")
+			}
+		})
 	}
 }

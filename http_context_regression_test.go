@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestDestinationAuthorityIsNotAProxyIdentity(t *testing.T) {
@@ -31,35 +34,68 @@ func TestDestinationAuthorityIsNotAProxyIdentity(t *testing.T) {
 			}
 		}
 	}
-	var s httpWireIntegrityState
-	s.inspectHostHeader([]byte("shop.test"), false)
-	if !s.inspectHostHeader([]byte("localhost"), false) || s.trust&HTTPTrustHostAuthorityConflict == 0 {
-		t.Error("lost conflicting authority evidence")
-	}
-	if _, bad := s.inspectAuthority([]byte("localhost"), true); !bad {
-		t.Error("lost proxy override evidence")
+	for _, tc := range []struct{ header, reason string }{
+		{"Host: localhost", "conflicting authority"},
+		{"X-Forwarded-Host: localhost", "proxy override"},
+	} {
+		raw := []byte("GET /catalog HTTP/1.1\r\nHost: shop.test\r\n" + tc.header + "\r\n\r\n")
+		result, err := d.DetectInto(raw, cfg, nil, &w)
+		if err != nil || result.Regions.Stats.TrustHeaders&HTTPTrustHostAuthorityConflict == 0 || result.Evidence.Kind != HTTPBehaviorTrustHeaderPoison {
+			t.Errorf("lost %s evidence: trust=%d evidence=%v err=%v", tc.reason, result.Regions.Stats.TrustHeaders, result.Evidence, err)
+		}
 	}
 }
 
+func argumentGraphQLFlags(t testing.TB, body string) HTTPGraphQLFlags {
+	t.Helper()
+	req := fmt.Sprintf("POST /graphql HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/graphql\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	sc, _ := argumentContractRequest(t, []byte(req), true)
+	return sc.batch.stats.GraphQLFlags
+}
+
+func argumentReadReference(t testing.TB, input []byte, cut int) uint64 {
+	t.Helper()
+	p, err := vecplan.ArgumentReferences()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := p.Start(nil)
+	if st := r.Feed(input[:cut], false, nil); st != ragel.Partial {
+		t.Fatalf("intermediate status %v", st)
+	}
+	status := r.Feed(input[cut:], true, nil)
+	if r.RawBytes != len(input) {
+		t.Fatalf("reference coverage %d/%d", r.RawBytes, len(input))
+	}
+	if status != 0 || r.Bytes != len(input) {
+		t.Fatalf("incomplete reference %v %d", status, r.Bytes)
+	}
+	return r.Forms
+}
+
 func TestRPCResourceAndAliasScope(t *testing.T) {
-	if !rpcResourceName("//catalog.service.test/products/abc-123") {
+	resource := func(value string) bool {
+		t.Helper()
+		result := argumentReadReference(t, []byte(value), len(value)/2)
+		return result&vecplan.ArgumentResource != 0
+	}
+	if !resource("//catalog.service.test/products/abc-123") {
 		t.Fatal("resource name")
 	}
 	for _, s := range []string{"//127.0.0.1/products/123", "//localhost/items/123", "//user@catalog.service.test/items/123", "//catalog.service.test/a/../b", "//catalog.service.test/a?next=b"} {
-		if rpcResourceName(s) {
+		if resource(s) {
 			t.Errorf("ambiguous resource %q", s)
 		}
 	}
-	var b httpParamBatch
 	var doc strings.Builder
 	doc.WriteString("query {")
 	for i := 0; i < 24; i++ {
 		fmt.Fprintf(&doc, " item%d: statistic%d ", i, i)
 	}
 	doc.WriteString("}")
-	b.dissectGraphQLDocument([]byte(doc.String()), false, 0)
-	if b.stats.GraphQLFlags&HTTPGraphQLManyAliases == 0 || b.stats.GraphQLFlags&HTTPGraphQLAliasAmplification != 0 {
-		t.Errorf("unrelated fields treated as repeated calls, flags %d", b.stats.GraphQLFlags)
+	flags := argumentGraphQLFlags(t, doc.String())
+	if flags&HTTPGraphQLManyAliases == 0 || flags&HTTPGraphQLAliasAmplification != 0 {
+		t.Errorf("unrelated fields treated as repeated calls, flags %d", flags)
 	}
 }
 
@@ -114,17 +150,17 @@ func TestSerializedAndProtocolContextRegressions(t *testing.T) {
 	}
 
 	// 3. GraphQL circular nesting DoS vs nested UI property aliases & uppercase URL macro
-	var b httpParamBatch
 	circ := "query CircularDoS { wf { owner { org { members { wf { owner { org { members { wf { owner { org { members { wf { owner { org { members { id } } } } } } } } } } } } } } } }"
-	b.dissectGraphQLDocument([]byte(circ), false, 0)
-	if b.stats.GraphQLFlags&HTTPGraphQLDepthExcess == 0 {
-		t.Fatalf("expected circular GraphQL depth excess flag, got %#x", b.stats.GraphQLFlags)
+	flags := argumentGraphQLFlags(t, circ)
+	if flags&HTTPGraphQLDepthExcess == 0 {
+		t.Fatalf("expected circular GraphQL depth excess flag, got %#x", flags)
 	}
 	macroReq := []byte("GET /getuid?url=%2F%2Fx.bidswitch.net%2Fsync%3Fdsp_id%3D59%26user_id%3D%7B%7BUUID%7D%7D HTTP/1.1\r\nHost: sync.test\r\n\r\n")
 	if rMacro, err := d.DetectInto(macroReq, cfg, nil, &w); err != nil || rMacro.Alert || rMacro.Review {
 		t.Fatalf("uppercase URL macro: err=%v alert=%v review=%v", err, rMacro.Alert, rMacro.Review)
 	}
-	if hasOnlyUppercaseURLMacros("//x.example.com/sync?u={{config}}") {
+	macro := argumentReadReference(t, []byte("//x.example.com/sync?u={{config}}"), 5)
+	if macro&vecplan.ArgumentMacro != 0 {
 		t.Fatal("lowercase SSTI expression accepted as uppercase URL macro")
 	}
 

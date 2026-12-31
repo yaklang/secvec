@@ -8,7 +8,7 @@ import (
 )
 
 func TestDocumentProjectionGrammar(t *testing.T) {
-	e := getRulesEngine()
+	_, ids := declaredPayload()
 	var samples []string
 	for _, prefix := range []string{"", " ", "\t\r\n", "\v", "\f", "-", "\r\n\t", "a", strings.Repeat(" ", 513)} {
 		for _, tail := range []string{"", "    ", "\v", "\f", "\r\n", strings.Repeat(" ", 40), "\r\nlocation: here"} {
@@ -24,27 +24,22 @@ func TestDocumentProjectionGrammar(t *testing.T) {
 			samples = append(samples, "<!DOCTYPE example "+q+middle+">")
 		}
 	}
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
-		sc, err := p.NewScratch()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sc.Close()
-		opt := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}
+	for _, portable := range []bool{false, true} {
+		reader := contractActions(t, portable, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true})
 		for i, s := range samples {
 			b := []byte(s)
-			if _, err = p.ScanStream(b, 0, opt, sc); err != nil {
-				t.Fatal(err)
-			}
-			facts := e.primitiveInput(&embedWorkspace{sc: sc})
-			if !facts.docTerms.available {
-				t.Fatalf("sample %d has no projection", i)
-			}
-			got := facts.documents()
-			want := projectionDocument{multipart: isWellFormedMultipartPayloadBlock(b), publicType: isCleanPublicDOCTYPE(b)}
-			if got != want {
-				t.Fatalf("sample %d (width %d) got %+v want %+v", i, len(s), got, want)
-			}
+			contractScan(t, reader, b, func(a ragel.FlowActions) {
+				acts := a.Results()
+				facts := primitiveInput{actions: acts.Scalars(), flags: &ids.flags, docTerms: documentOperandsFrom(a.Literals(ragel.TrackRaw))}
+				if !facts.docTerms.available {
+					t.Fatalf("sample %d has no projection", i)
+				}
+				got := facts.documents()
+				want := projectionDocument{multipart: isWellFormedMultipartPayloadBlock(b), publicType: isCleanPublicDOCTYPE(b)}
+				if got != want {
+					t.Fatalf("sample %d (width %d) got %+v want %+v", i, len(s), got, want)
+				}
+			})
 		}
 	}
 }

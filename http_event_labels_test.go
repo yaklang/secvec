@@ -19,30 +19,23 @@ func FuzzEventLabelRecord(f *testing.F) {
 	for _, s := range []string{eventSettings, `{"key":"onload=1","a":"b"}`, `{"k":"onload=1","K":"b"}`, `{"a":["b","c"],"k":"onload=paint()"}`} {
 		f.Add(s, uint16(len(s)/2))
 	}
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxJSON}, nil)
-	if err != nil {
-		f.Fatal(err)
-	}
-	s.SetTokenReducer(reduceLabels)
+	var s FieldSession
 	assignment := regexp.MustCompile(`^[a-zA-Z0-9_]+=(?:[a-zA-Z]{1,10}|[0-9]{1,10})$`)
 	f.Fuzz(func(t *testing.T, text string, n uint16) {
 		if len(text) > fieldplan.MaxArgumentBytes || !utf8.ValidString(text) {
 			return
 		}
-		s.Reset()
 		i := int(n) % (len(text) + 1)
-		s.Push([]byte(text[:i]))
-		s.Push([]byte(text[i:]))
-		v := s.Finish()
-		r := s.Reduction()
-		if r[labelPhase] != eventDone || r[eventMatch] == 0 || r[labelEnd] != v.Bytes || r[labelCount] < 2 || v.JSON.Status != ragel.SyntaxComplete {
+		argumentContractField(t, &s, []byte(text), i)
+		r := argumentLabelReader(t, ragel.FieldIdentity)([]byte(text), i)
+		if r.phase != eventDone || r.assignment == (HTTPFieldSpan{}) || r.end != int(r.summary.Bytes) || r.count < 2 || r.summary.JSON.Status != ragel.SyntaxComplete {
 			return
 		}
 		var obj map[string]any
-		if err := json.Unmarshal([]byte(text), &obj); err != nil || len(obj) != int(r[labelCount]) {
+		if err := json.Unmarshal([]byte(text), &obj); err != nil || len(obj) != r.count {
 			t.Fatal("invalid JSON or duplicate key")
 		}
-		lo, hi := int(r[eventMatch]>>32), int(uint32(r[eventMatch]))
+		lo, hi := r.assignment.Start, r.assignment.End
 		if lo < 1 || lo >= hi || hi >= len(text) || text[lo-1] != '"' || text[hi-1] != '=' || strings.Count(text, "=") != 1 {
 			t.Fatal("ambiguous match bounds")
 		}
@@ -54,4 +47,25 @@ func FuzzEventLabelRecord(f *testing.F) {
 		}
 		t.Fatal("assignment not bound to a scalar")
 	})
+}
+
+func TestArgumentContractEventLabelScope(t *testing.T) {
+	read := argumentLabelReader(t, ragel.FieldIdentity)
+	for _, tc := range []struct {
+		input string
+		ok    bool
+	}{
+		{eventSettings, true},
+		{`{"key":"onload=1","a":"b"}`, true},
+		{`{"k":"onload=1","K":"b"}`, false},
+		{`{"a":["b","c"],"k":"onload=paint()"}`, false},
+	} {
+		raw := []byte(tc.input)
+		for i := 0; i <= len(raw); i++ {
+			r := read(raw, i)
+			if (r.phase == eventDone) != tc.ok || tc.ok && (r.end != len(raw) || r.assignment.End <= r.assignment.Start || r.count < 2) {
+				t.Fatalf("cut %d: %q phase %d count %d", i, tc.input, r.phase, r.count)
+			}
+		}
+	}
 }

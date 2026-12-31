@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 func TestEncodedScalarLayers(t *testing.T) {
@@ -29,7 +31,7 @@ func TestEncodedScalarLayers(t *testing.T) {
 	}
 	var dst [16]byte
 	for _, s := range []string{"SWQ=\r\n", "SWQ==", "SWR=", "SWR", "SW_+", "SW/-", "SWQ=ZG8=", "++//"} {
-		if printableBase64Token([]byte(s), dst[:]) != 0 {
+		if got := fieldplan.ScalarTransfers().Base64([]byte(s)).Decode(dst[:]); got.Status == 0 && got.Written != 0 {
 			t.Errorf("accepted noncanonical spelling %q", s)
 		}
 	}

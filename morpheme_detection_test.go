@@ -8,12 +8,7 @@ import (
 )
 
 func TestMorphemeAttributeCorroboration(t *testing.T) {
-	e := getRulesEngine()
-	sc, err := e.prog.NewScratch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sc.Close()
+	plan := contractDocumentPlan(t, morpheme.DocumentSpec{Products: morpheme.ProductLayout | morpheme.ProductColumns | morpheme.ProductPair | morpheme.ProductOperand})
 	var doc morpheme.DocumentFacts
 	for _, tc := range []struct {
 		s    string
@@ -35,18 +30,15 @@ func TestMorphemeAttributeCorroboration(t *testing.T) {
 		{"~~~\n<a style='height:expression(alert(17))'>x</a>\n~~~", false},
 	} {
 		raw := []byte(tc.s)
-		if _, err := e.prog.ScanStream(raw, 0, summaryStreamOptions(e, len(raw)), sc); err != nil {
-			t.Fatal(err)
-		}
-		payloadDocumentPlan.Append(raw, defaultTargetSegmentBytes, nil, &doc)
+		plan.Append(raw, defaultTargetSegmentBytes, nil, &doc)
 		w := doc.Select(morpheme.FieldSelection{})
 		if w == nil {
 			t.Fatal("missing whole document grammar")
 		}
-		d := (*familyTrace)(nil).activeIsland(w, sc, e)
-		if d.recover != tc.want || d.recover && (d.family != ClassXSS || int(d.start) != strings.Index(tc.s, "style=") || int(d.end) != strings.Index(tc.s, ">")) {
+		d := AssessIslands(w)
+		if !d.Available || d.Recovered != tc.want || d.Recovered && (d.Family != ClassXSS || int(d.RawStart) != strings.Index(tc.s, "style=") || int(d.RawEnd) != strings.Index(tc.s, ">")) {
 			label, p := (*familyTrace)(nil).predictRelation(w)
-			t.Errorf("%q expected %t, got %+v (%s %.3f)", tc.s, tc.want, d, label, p)
+			t.Errorf("%q expected %t, got %+v (%s %.3f, bindings=%d)", tc.s, tc.want, d, label, p, len(w.EffectiveLiteralBindings()))
 		}
 	}
 }

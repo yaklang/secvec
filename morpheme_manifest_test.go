@@ -3,8 +3,6 @@ package secvec
 import (
 	"strings"
 	"testing"
-
-	"github.com/yaklang/secvec/morpheme"
 )
 
 const fileDataHead = "filename=catalog.json\nContent-Type: application/json\n\n"
@@ -15,12 +13,7 @@ func TestMorphemeManifestProofIsClosed(t *testing.T) {
 	const zip = "filename=monthly.zip\nContent-Type: application/zip\n\nPK\x03\x04 "
 	const body = "3 reports: north.csv, south.csv, documents/book.pdf"
 	const ok = zip + body
-	w := morpheme.NewWorkspace()
-	check := func(s string) bool {
-		b := []byte(s)
-		w.Scan(b, morpheme.DefaultConfig())
-		return passiveManifest(w, b)
-	}
+	check := func(s string) bool { return readContractDocument(t, []byte(s)).Manifest }
 	if !check(ok) || !check(fileDataLeaf) {
 		t.Fatal("missing passive list")
 	}

@@ -22,10 +22,11 @@ func TestControlBoundaryCarriers(t *testing.T) {
 	}
 	for _, v := range []string{"label\\bitem", "label\\fitem", "label\\u0008item", "label\\u000citem"} {
 		var buf [96]byte
-		if _, ok := decodeJSONField([]byte(v), buf[:0], true); ok {
+		data, tags, valid := jsonFieldPlan.Decode(buf[:0], []byte(v), nil)
+		if _, ok := jsonFieldResult(data, tags, valid, true); ok {
 			t.Errorf("unsafe benign exemption for %q", v)
 		}
-		if _, ok := decodeJSONField([]byte(v), buf[:0], false); !ok {
+		if _, ok := jsonFieldResult(data, tags, valid, false); !ok {
 			t.Errorf("lost JSON control %q", v)
 		}
 	}

@@ -71,7 +71,7 @@ func BenchmarkDissectHTTPWire(b *testing.B) {
 			}
 			run := func(raw []byte) {
 				batch.slots = batch.slots[:0]
-				batch.identifiers = batch.identifiers[:0]
+				batch.rawSlices = batch.rawSlices[:0]
 				w.views.fields = w.views.fields[:0]
 				w.budget = httpRegionBudget{jsonBoundariesOnly: true, screen: true, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes, decodeBytes: cfg.MaxDecodeBytes}
 				w.budget.fold.enabled = true

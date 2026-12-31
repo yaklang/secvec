@@ -52,7 +52,7 @@ func entity(s ragel.States, reply bool) {
 		ragel.Otherwise("trailer-name", ragel.Take(TrailerName)),
 	}
 	s["trailer-name"] = []ragel.Edge{
-		ragel.On(":", "trailer-value", ragel.Emit(TrailerName)),
+		ragel.On(":", "trailer-value", ragel.Link(TrailerName)),
 		ragel.On("\r\n", "broken", ragel.Flush(), malformed),
 		ragel.Otherwise("", ragel.Take(TrailerName)),
 	}

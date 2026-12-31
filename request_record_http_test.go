@@ -15,16 +15,16 @@ func TestRequestCaptureDeferred(t *testing.T) {
 	deferred := scalarProof{"calendar", "second"}
 	var empty recordMatch
 	for _, tr := range []ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if got := primary.withDeferredProtocol(deferred, true, 19, tr); got != primary {
+		if got := primary.resolveProtocol(deferred, true, 19, tr); got != primary {
 			t.Fatal("prior decision lost", got)
 		}
-		if got := empty.withDeferredProtocol(deferred, false, 19, tr); got != empty {
+		if got := empty.resolveProtocol(deferred, false, 19, tr); got != empty {
 			t.Fatal("complete envelope", got)
 		}
-		if got := empty.withDeferredProtocol(scalarProof{}, true, 19, tr); got != empty {
+		if got := empty.resolveProtocol(scalarProof{}, true, 19, tr); got != empty {
 			t.Fatal("empty fallback", got)
 		}
-		if got := empty.withDeferredProtocol(deferred, true, 19, tr); got != (recordMatch{deferred, 0, 19, tr == ragel.TrackDecoded}) {
+		if got := empty.resolveProtocol(deferred, true, 19, tr); got != (recordMatch{deferred, 0, 19, tr == ragel.TrackDecoded}) {
 			t.Fatal("wrong ownership", got)
 		}
 	}

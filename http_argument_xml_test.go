@@ -7,17 +7,14 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // A stand-in owner exercises the shape reducer without matching the
 // final call name. No source bytes should be shared across chunks.
 func TestProjectionOperands(t *testing.T) {
 	const shape = "12 and renderobject(1,concat(0xAA,0xBB,(select(label(2=3,4))),0xCC))"
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxSQL}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetTokenReducer(reduceSQLArgument)
+	scan := argumentContractPlan(t, ragel.SyntaxSQL, ragel.FieldIdentity, nil)
 	for _, tc := range []struct {
 		old, sub string
 		ok       bool
@@ -41,12 +38,10 @@ func TestProjectionOperands(t *testing.T) {
 	} {
 		raw := strings.Replace(shape, tc.old, tc.sub, 1)
 		for cut := 0; cut <= len(raw); cut++ {
-			s.Reset()
-			s.Push([]byte(raw[:cut]))
-			s.Push([]byte(raw[cut:]))
-			v := s.Finish()
-			a := (*argumentState)(s.Reduction())
-			if got := byte(a[argFacts]>>sqlConstructShift) == xmlBound; got != tc.ok || a.xmlProjectionBound(v, nil, raw) {
+			result := scan([]byte(raw), cut)
+			got, owner := vecplan.ProjectionOperands(result)
+			known := result.Complete()
+			if !known || got != tc.ok || owner {
 				t.Fatalf("substitution %q split %d shape=%v", tc.sub, cut, got)
 			}
 		}
@@ -57,30 +52,31 @@ func TestProjectionOperands(t *testing.T) {
 // reducer. The buffer is just a dictionary of unrelated words.
 func TestProjectionCoordinates(t *testing.T) {
 	const words = "extractvalue 0xAA 0xBB 0xCC"
-	pos := func(start, end uint64) uint64 { return start<<32 | end }
-	a := argumentState{
-		argFacts:     (uint64(xmlBound) | uint64(xmlExtra)<<8) << sqlConstructShift,
-		argStyleCall: pos(0, 12), argFirstCall: pos(13, 17), argCallee: pos(18, 22), argSecondCall: pos(23, 27),
+	scan := argumentContractPlan(t, ragel.SyntaxSQL, ragel.FieldIdentity, nil)
+	read := func(text string) *ragel.OperandSummary {
+		return scan([]byte(text), len(text))
 	}
+	a := read(words)
+	spans := [4][2]int{{0, 12}, {13, 17}, {18, 22}, {23, 27}}
 	s := ragel.SyntaxSummary{Processed: uint32(len(words))}
-	if !a.xmlProjectionBound(&s, nil, words) {
+	if !vecplan.ProjectionReferences(a, spans, s) {
 		t.Fatal("could not bind dictionary spans")
 	}
 	for _, at := range []int{0, 13, 16, 20, 24, 26} {
-		if a.xmlProjectionBound(&s, nil, words[:at]+"?"+words[at+1:]) {
+		if vecplan.ProjectionReferences(read(words[:at]+"?"+words[at+1:]), spans, s) {
 			t.Errorf("accepted changed byte %d", at)
 		}
 	}
-	for _, slot := range []int{argFirstCall, argCallee, argSecondCall, argStyleCall} {
-		b := a
-		b[slot]--
-		if b.xmlProjectionBound(&s, nil, words) {
+	for slot := range spans {
+		b := spans
+		b[slot][1]--
+		if vecplan.ProjectionReferences(a, b, s) {
 			t.Errorf("accepted partial span %d", slot)
 		}
 	}
 	for _, why := range []ragel.SyntaxStatus{ragel.SyntaxByteLimit, ragel.SyntaxTokenLimit, ragel.SyntaxDepthLimit, ragel.SyntaxTruncated} {
 		s.SQL.Status = why
-		if a.xmlProjectionBound(&s, nil, words) {
+		if vecplan.ProjectionReferences(a, spans, s) {
 			t.Fatalf("accepted status %d", why)
 		}
 	}

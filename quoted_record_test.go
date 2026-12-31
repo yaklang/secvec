@@ -60,7 +60,8 @@ func TestQuotedRecordObservationLimits(t *testing.T) {
 		if tc.kind != "" {
 			want = scalarProof{ClassJSONParser, tc.kind}
 		}
-		if got := jsonLargeStructuralProofMasked(b, &m); got != want {
+		var index quoteIndex
+		if got := index.scan(b, true, true, true, &m); got != want {
 			t.Errorf("size=%d prefix=%.26q: got %+v want %+v", len(b), b, got, want)
 		}
 	}

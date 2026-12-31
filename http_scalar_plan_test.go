@@ -9,6 +9,25 @@ import (
 	"testing"
 )
 
+// Supply one materialized oracle separately. Neither its normalized bytes
+// nor its offsets enter the submitted word and column facts.
+func captureScalarColumn(t *testing.T, s *scalarColumnSubscription, data []byte, tables fieldplan.HTTPScalarPlan, list, cookie, escapes bool) scalarColumnSummary {
+	t.Helper()
+	r := tables.Text.Start(tables.Index)
+	if list {
+		r = tables.Text.StartPercentStream(tables.Index, fieldplan.PercentDecoders().Container)
+	}
+	if err := s.subscribe(&r, tables, len(data), list); err != nil {
+		t.Fatal(err)
+	}
+	if status := r.FeedReduced(data, true, s.words.observe); status != 0 {
+		if _, ok := r.Column(); ok {
+			t.Fatal("uncommitted transfer supplied a column")
+		}
+	}
+	result := r.ColumnResult()
+	return s.words.commit(&result, list, cookie, escapes)
+}
 func TestScalarFormsSharing(t *testing.T) {
 	tables := fieldplan.HTTPScalars()
 	for _, tc := range []struct {
@@ -33,9 +52,9 @@ func TestScalarFormsSharing(t *testing.T) {
 		{"A3,34", "a3,34", false, true, false, 0},
 		{"12%2C,34", "", false, true, false, 0},
 	} {
-		var s scalarSpelling
+		var s scalarColumnSubscription
 		data := []byte(tc.raw)
-		x := s.project(data, tables, true, tc.cookie, tc.allowPercent)
+		x := captureScalarColumn(t, &s, data, tables, true, tc.cookie, tc.allowPercent)
 		if x.joined != tc.joined || x.listed != (tc.norm != "") || x.listed && (x.pct != tc.escapes || x.summary.ViewWidth != len(tc.norm)) {
 			t.Errorf("%q: joined %v listed %v escaped %d", tc.raw, x.joined, x.listed, x.pct)
 		}
@@ -63,26 +82,29 @@ func TestScalarFormsSharing(t *testing.T) {
 			if st != 0 || count == 0 || ref.Bytes != stream.Bytes || ref.Mask != stream.Mask {
 				t.Fatal("projection")
 			}
-			view := readScalarColumn([]byte(tc.norm))
-			got := x.column.source.Distribution.Sketch
-			if x.pct > 0 {
-				got = x.column.selected
+			view, ok := tables.Column.ProjectColumn(ragel.FlowContent, []byte(tc.norm))
+			if !ok || !view.Distribution.Complete {
+				t.Fatal("missing independent view sketch")
 			}
-			if got != view.source.Distribution.Sketch {
+			got := x.column.Distribution.Sketch
+			if x.pct > 0 {
+				got = x.selected
+			}
+			if got != view.Distribution.Sketch {
 				t.Errorf("view sketch at width %d", len(data))
 			}
 		}
 		if x.joined {
-			d := s.project(data, tables, false, false, false)
+			d := captureScalarColumn(t, &s, data, tables, false, false, false)
 			if !d.joined || d.parts != x.parts || d.summary.Qualified != x.summary.Qualified || d.summary.Version != x.summary.Version {
 				t.Errorf("changed primary facts for %q", tc.raw)
 			}
 		}
 	}
-	var s scalarSpelling
+	var s scalarColumnSubscription
 	data := []byte("12%2C34")
 	if allocs := testing.AllocsPerRun(200, func() {
-		got := s.project(data, tables, true, false, true)
+		got := captureScalarColumn(t, &s, data, tables, true, false, true)
 		if !got.listed {
 			panic("unexpected rejection")
 		}
@@ -90,8 +112,8 @@ func TestScalarFormsSharing(t *testing.T) {
 		t.Errorf("scalar projection allocations %v", allocs)
 	}
 
-	s.reset()
-	if s != (scalarSpelling{}) {
+	s.release()
+	if s != (scalarColumnSubscription{}) {
 		t.Fatal("spelling retained after release")
 	}
 }

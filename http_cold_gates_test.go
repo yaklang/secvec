@@ -12,7 +12,11 @@ import (
 )
 
 func TestColdGateTrackProjections(t *testing.T) {
-	rs, err := getRulesEngine().prog.NewRegionScanner()
+	program, err := compiledFieldObservations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := program.NewRegionScanner()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +24,7 @@ func TestColdGateTrackProjections(t *testing.T) {
 	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}
 	// Independent offline reference for the track spelling. No input or
 	// mutable lane is available to either production admission decision.
-	reference, err := getRulesEngine().prog.NewScratch()
+	reference, err := program.NewScratch()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,14 +63,14 @@ func TestColdGateTrackProjections(t *testing.T) {
 				if n < 5 {
 					continue
 				}
-				trim, mask, v := &st.RawTrim, &st.RawByteMask, ragel.ViewSpec{Kind: ragel.ViewRaw}
+				mask, v := &st.RawByteMask, ragel.ViewSpec{Kind: ragel.ViewRaw}
 				if tr == ragel.TrackDecoded {
 					decoded++
-					trim, mask, v.Kind = &st.NormTrim, &st.NormByteMask, ragel.ViewDecoded
+					mask, v.Kind = &st.NormByteMask, ragel.ViewDecoded
 				}
 				view := []byte(s)
 				if tr == ragel.TrackDecoded {
-					if _, e := getRulesEngine().prog.ScanStream(view, 0, opts, reference); e != nil {
+					if _, e := program.ScanStream(view, 0, opts, reference); e != nil {
 						t.Fatal(e)
 					}
 					view = reference.NormBytes()
@@ -75,8 +79,11 @@ func TestColdGateTrackProjections(t *testing.T) {
 					t.Fatal("track width")
 				}
 				checkColdProjection(t, out, tr, st, v, mask, s, view)
-				cg, cgOK := outColdGateBits(out, tr)
-				if needWireContainer(n, trim, mask, tr, st, false, false, cg, cgOK, 0) {
+				profile, measured := out.Facts().Profile(tr)
+				if !measured || profile.Width != n {
+					t.Fatal("missing profile")
+				}
+				if wireSubscription(out.Literals(tr), profile) {
 					parsed++
 				} else {
 					skipped++
@@ -90,18 +97,18 @@ func TestColdGateTrackProjections(t *testing.T) {
 				if !ok {
 					continue
 				}
-				if mask[0]&(1<<' '|1<<'&'|1<<'?') == 0 && !possibleColdPath(out, tr, st, mask, trim) &&
-					(full.HasSubExpr && full.SubExprWordBits != 0 || isUploadFilenameAttackLoc(full, false, false) ||
+				if mask[0]&(1<<' '|1<<'&'|1<<'?') == 0 && !pathEvidenceNeeded(mask) &&
+					(full.HasSubExpr && full.SubExprWordBits != 0 || filenameEvidence(full, false) ||
 						out.Width() >= 200 && full.SafeStemChars && !full.HasSchemeSep && full.LastExtBits&fieldplan.ExtExec != 0) {
 					t.Fatalf("missed path facts on track %v for %.60q", tr, s)
 				}
-				if full.HasSubExpr && !possiblePathSubExpr(mask, trim) {
+				if full.HasSubExpr && !pathSubstitution(mask) {
 					t.Fatalf("missed substitution on track %v for %.60q", tr, s)
 				}
-				fast, ok := coldPathSpec(mask, false, false).EvalOn(out, v)
+				fast, ok := fileGatePlan(mask).EvalOn(out, v)
 				if !ok || fast.HasSubExpr != full.HasSubExpr || fast.SubExprWordBits != full.SubExprWordBits ||
-					isUploadFilenameAttackLoc(fast, false, false) != isUploadFilenameAttackLoc(full, false, false) ||
-					isUploadFilenameAttackLoc(fast, false, true) != isUploadFilenameAttackLoc(full, false, true) {
+					filenameEvidence(fast, false) != filenameEvidence(full, false) ||
+					filenameEvidence(fast, true) != filenameEvidence(full, true) {
 					t.Fatalf("path projection mismatch on track %v for %.60q", tr, s)
 				}
 			}
@@ -128,7 +135,8 @@ func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKin
 	t.Helper()
 	n := out.Meta().Length(tr)
 	full := vecplan.SelectionText(true).Start(nil)
-	if full.Feed(view, true, nil) != 0 || outSelectionSyntax(out, tr) != uint8(full.Forms&7) {
+	selected, bound := out.Literals(tr).Classes(fieldClasses.Selection)
+	if !bound || full.Feed(view, true, nil) != 0 || selected&7 != full.Forms&7 {
 		t.Fatalf("selection mismatch on %v for %.60q", tr, s)
 	}
 	f := displayText.Start(nil)
@@ -145,10 +153,10 @@ func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKin
 	if got, ok := brandClasses.Capture(out.Literals(tr)); !ok || got.Classes != brand.Classes || got.Forms != brand.Forms || got.Bytes != brand.Bytes {
 		t.Fatal("brand mismatch", got, brand.Classes, brand.Forms, ok)
 	}
-	if outDisplayField(out, tr, m, false) {
-		if f.Classes&(textBinary|textScheme|textRepeated) != 0 ||
-			f.Bytes >= 4 && f.Classes&textEnvelope != 0 || f.Bytes >= 6 && f.Classes&textCommand != 0 ||
-			maskHas(m, '.') && f.Classes&textKeyPart != 0 {
+	if fieldDisplay(out.Literals(tr), m) {
+		if f.Classes&(vecplan.TextBinary|vecplan.TextScheme|vecplan.TextRepeated) != 0 ||
+			f.Bytes >= 4 && f.Classes&vecplan.TextEnvelope != 0 || f.Bytes >= 6 && f.Classes&vecplan.TextCommand != 0 ||
+			maskHas(m, '.') && f.Classes&vecplan.TextKeyPart != 0 {
 			t.Fatalf("missed display veto on %v for %.60q", tr, s)
 		}
 	}
@@ -160,25 +168,30 @@ func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKin
 	if !ok || r.AcceptedProfiles != reader.AcceptedProfiles() {
 		t.Fatalf("record subscription mismatch track=%v width=%d", tr, len(view))
 	}
-	if r.AcceptedProfiles != 0 && !possibleRecordForm(st, tr == ragel.TrackDecoded) {
+	if profile, known := out.Facts().Profile(tr); r.AcceptedProfiles != 0 && (!known || !mayHaveQuotedRecord(profile)) {
 		t.Fatalf("missed record on %v for %.60q", tr, s)
 	}
-	v.MaxBytes = 16384
-	union, ok := out.RescanViews().MatchViewMask(v, fieldWireGateMask)
-	if actual, bound := out.Literals(tr).Mask(fieldWireGateMask); !bound || ok && actual != union {
+	// The independent oracle receives only the synthetic spelling. The
+	// production side can only read the current track's committed output.
+	standalone := func(plan *ragel.LiteralMask) [2]uint64 {
+		a, b := plan.Matches(view)
+		return [2]uint64{a, b}
+	}
+	union := standalone(fieldWireGateMask)
+	if actual, bound := out.Literals(tr).Mask(fieldWireGateMask); !bound || actual != union {
 		t.Fatalf("record terms track=%v known=%t %x != %x", tr, bound, actual, union)
 	}
 	for bit, plan := range []*ragel.LiteralMask{fieldContainers.KeyJavaDanger, fieldContainers.KeyJavaBenign, fieldContainers.KeyDotNetDanger, fieldContainers.KeyDotNetBenign} {
-		hit, _ := out.RescanViews().MatchViewMask(v, plan)
+		hit := standalone(plan)
 		if (hit[0] != 0) != (union[0]&(1<<bit) != 0) {
 			t.Fatalf("key mask %d mismatch on %v for %.60q", bit, tr, s)
 		}
 	}
-	if f, _ := out.RescanViews().MatchViewMask(v, fieldContainers.ProtoFactoryMask); (f[0]&1 != 0) != (union[0]&(1<<wfGateProto0) != 0) ||
-		(f[0]&2 != 0) != (union[0]&(1<<wfGateProto1) != 0) || (f[0] != 0 && !possibleWireFactory(out, tr, n)) {
+	if f := standalone(fieldContainers.ProtoFactoryMask); (f[0]&1 != 0) != (union[0]&(1<<vecplan.RecordProto0) != 0) ||
+		(f[0]&2 != 0) != (union[0]&(1<<vecplan.RecordProto1) != 0) || (f[0] != 0 && !possibleWireFactory(out, tr, n)) {
 		t.Fatalf("factory mismatch on %v for %.60q", tr, s)
 	}
-	if f, _ := out.RescanViews().MatchViewMask(v, fieldContainers.ExprMask); (f[0]&2 != 0) != (union[0]&(1<<wfGateYAMLExpr1) != 0) || f[0]&2 != 0 && !possibleWireExpression(out, tr, n, m) {
+	if f := standalone(fieldContainers.ExprMask); (f[0]&2 != 0) != (union[0]&(1<<vecplan.RecordYAMLExpr1) != 0) || f[0]&2 != 0 && !possibleWireExpression(out, tr, n, m) {
 		t.Fatalf("expression mismatch on %v for %.60q", tr, s)
 	}
 }
@@ -186,6 +199,7 @@ func checkColdProjection(t *testing.T, out ragel.RegionOutput, tr ragel.TrackKin
 func TestColdGateLosslessScalarFoldAndJSONAndPath(t *testing.T) {
 	// 1. Exhaustively verify scalarFoldAllowedLeadMask3 covers EVERY Unicode rune
 	// accepted by scalarFoldPlan.Apply (0 false negatives across 0x80..0x10ffff).
+	leads := scalarFoldPlan.UTF8Leads()
 	var outBuf [16]byte
 	var inBuf [8]byte
 	for r := rune(0x80); r <= 0x10ffff; r++ {
@@ -204,14 +218,18 @@ func TestColdGateLosslessScalarFoldAndJSONAndPath(t *testing.T) {
 		fr := scalarFoldPlan.Apply(outBuf[:], inBuf[:n], nil)
 		if fr.Status == 0 {
 			lead := inBuf[1]
-			if lead < 0xc0 || scalarFoldAllowedLeadMask3&(uint64(1)<<(lead-192)) == 0 {
+			if lead < 0xc0 || leads&(uint64(1)<<(lead-192)) == 0 {
 				t.Fatalf("scalarFoldAllowedLeadMask3 missed accepted rune U+%04X (lead 0x%02x)", r, lead)
 			}
 		}
 	}
 
 	// 2. Verify possibleStructuredJSON and possibleColdPath never miss any hit on tricky shapes.
-	rs, err := getRulesEngine().prog.NewRegionScanner()
+	program, err := compiledFieldObservations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := program.NewRegionScanner()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +258,7 @@ func TestColdGateLosslessScalarFoldAndJSONAndPath(t *testing.T) {
 				t.Fatalf("missing stats for %q", s)
 			}
 			v := ragel.ViewSpec{Kind: ragel.ViewRaw, MaxBytes: maxProofBytes}
-			if !possibleStructuredJSON(out, ragel.TrackRaw, &st.RawByteMask, st, &st.RawTrim, false) {
+			if !mayHaveJSON(&st.RawByteMask) {
 				if jf, ok := out.EvalJSONStructure(v, httpJSONStructureSpec); ok {
 					if jf.RuleHits != 0 || jf.TupleNegInt || jf.TupleKeyIntDiff || jf.DepthExceeded ||
 						jf.NegIntRoleMask&vecplan.KeyContentLength != 0 || jf.DupIntDiffRoleMask&vecplan.KeyContentLength != 0 ||
@@ -249,9 +267,9 @@ func TestColdGateLosslessScalarFoldAndJSONAndPath(t *testing.T) {
 					}
 				}
 			}
-			if st.RawByteMask[0]&(1<<' '|1<<'&'|1<<'?') == 0 && !possibleColdPath(out, ragel.TrackRaw, st, &st.RawByteMask, &st.RawTrim) {
+			if st.RawByteMask[0]&(1<<' '|1<<'&'|1<<'?') == 0 && !pathEvidenceNeeded(&st.RawByteMask) {
 				if ff, ok := httpPathNameSpec.EvalOn(out, v); ok {
-					if (ff.HasSubExpr && ff.SubExprWordBits != 0) || isUploadFilenameAttackLoc(ff, false, false) {
+					if (ff.HasSubExpr && ff.SubExprWordBits != 0) || filenameEvidence(ff, false) {
 						t.Fatalf("possibleColdPath missed hit on %q: %+v", s, ff)
 					}
 				}
@@ -274,11 +292,11 @@ func possibleWireFactory(out ragel.RegionOutput, tr ragel.TrackKind, n int) bool
 	if n < 10 || n > 16384 {
 		return false
 	}
-	if cg, ok := outColdGateBits(out, tr); !ok || cg&(1<<cgBitFactoryTail) != 0 {
+	if cg, ok := columnGateBits(out.Literals(tr)); !ok || cg&(1<<cgBitFactoryTail) != 0 {
 		return true
 	}
 	lex, ok := out.Literals(tr).Mask(fieldLexMask)
-	return !ok || lex[0]&(1<<lexObjTmplDanger) != 0
+	return !ok || lex[0]&(1<<vecplan.LexObjTmplDanger) != 0
 }
 
 // Only bit 1 is consumed outside the container plan. Every such term
@@ -294,5 +312,5 @@ func possibleWireExpression(out ragel.RegionOutput, tr ragel.TrackKind, n int, m
 		return false
 	}
 	lex, ok := out.Literals(tr).Mask(fieldLexMask)
-	return !ok || lex[0]&(1<<lexScalarTmplDanger) != 0
+	return !ok || lex[0]&(1<<vecplan.LexScalarTmplDanger) != 0
 }

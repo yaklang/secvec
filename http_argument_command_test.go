@@ -12,20 +12,7 @@ import (
 // Substitute rendering verbs so incomplete command blocks can be
 // checked independently of the word dictionary.
 func TestArgumentOperationBoundary(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxTokens}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetTokenReducer(func(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
-		c := argumentClass(t)
-		if t.EqualFold("paint") {
-			c = argOutput
-		}
-		if t.EqualFold("draw") {
-			c = argStatus
-		}
-		(*argumentState)(reg).reduce(t, c)
-	})
+	scan := argumentContractPlan(t, ragel.SyntaxTokens, ragel.FieldIdentity, map[string]string{"paint": "output", "draw": "status"})
 	for _, tc := range []struct {
 		expr  string
 		match bool
@@ -64,12 +51,9 @@ func TestArgumentOperationBoundary(t *testing.T) {
 	} {
 		b := []byte(tc.expr)
 		for i := 0; i <= len(b); i++ {
-			s.Reset()
-			s.Push(b[:i])
-			s.Push(b[i:])
-			v := s.Finish()
-			a := completedArgument(v, s.Reduction())
-			got := a != nil && a.behavior(v, ragel.SyntaxTokens) == HTTPBehaviorCommand
+			decision := ProjectOperandExecution(scan(b, i), HTTPBehaviorCommand)
+			kind, complete := decision.Kind, decision.Complete
+			got := complete && kind == HTTPBehaviorCommand
 			if got != tc.match {
 				t.Fatalf("expr=%q cut=%d match=%t", tc.expr, i, got)
 			}
@@ -78,20 +62,7 @@ func TestArgumentOperationBoundary(t *testing.T) {
 }
 
 func TestArgumentLaunchBoundary(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxTokens}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetTokenReducer(func(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
-		c := argumentClass(t)
-		if t.EqualFold("render") {
-			c = argInterpreter
-		}
-		if t.EqualFold("paint") {
-			c = argStatus
-		}
-		(*argumentState)(reg).reduce(t, c)
-	})
+	scan := argumentContractPlan(t, ragel.SyntaxTokens, ragel.FieldIdentity, map[string]string{"render": "interpreter", "paint": "status"})
 	for _, tc := range []struct {
 		input string
 		ok    bool
@@ -106,15 +77,13 @@ func TestArgumentLaunchBoundary(t *testing.T) {
 	} {
 		b := []byte(tc.input)
 		for i := 0; i <= len(b); i++ {
-			s.Reset()
-			s.Push(b[:i])
-			s.Push(b[i:])
-			v := s.Finish()
-			a := (*argumentState)(s.Reduction())
-			if a.launch() != tc.ok {
+			facts := scan(b, i)
+			decision := ProjectOperandExecution(facts, HTTPBehaviorCommand)
+			launch, complete, v := decision.Launch, decision.Complete, facts.Syntax
+			if launch != tc.ok {
 				t.Fatalf("input %q at cut %d, tokens %d", tc.input, i, v.Tokens)
 			}
-			if v.Newlines != 0 && completedArgument(v, s.Reduction()) != nil {
+			if v.Newlines != 0 && complete {
 				t.Error("relaxed unrelated grammar")
 			}
 		}

@@ -87,7 +87,7 @@ func TestW1BusinessFPVerifiersAndRFCFramingControls(t *testing.T) {
 
 	benignHTML := "<!DOCTYPE html>\n<html><head><title>Portal</title><link rel=\"stylesheet\" href=\"/assets/main.css\"></head>" +
 		"<body><header><h1>Portal</h1></header><main><p>Welcome back.</p><a href=\"/docs\">Documentation</a></main><footer>Status OK</footer></body></html>"
-	if !plainPage.Match([]byte(benignHTML)) {
+	if !readContractDocument(t, []byte(benignHTML)).Page {
 		t.Fatalf("expected closed HTML5 landmark page to satisfy plainPage")
 	}
 	if res, err := model.DetectPayloadResult([]byte(benignHTML), PayloadResultOptions{}); err != nil || res.Alert {
@@ -95,7 +95,7 @@ func TestW1BusinessFPVerifiersAndRFCFramingControls(t *testing.T) {
 	}
 
 	externalCSS := "<!DOCTYPE html><html><head><title>Portal</title><link rel=\"stylesheet\" href=\"https://cdn.other.org/x.css\"></head><body><p>Hi</p></body></html>"
-	if plainPage.Match([]byte(externalCSS)) {
+	if readContractDocument(t, []byte(externalCSS)).Page {
 		t.Errorf("external stylesheet URL must not satisfy closed plainPage grammar")
 	}
 
@@ -112,7 +112,7 @@ func TestW1BusinessFPVerifiersAndRFCFramingControls(t *testing.T) {
 	t.Cleanup(func() { ws.Close() })
 
 	for _, ex := range benignHTTPExcerpts {
-		if plainHTTPMessageKind([]byte(ex)) == "" {
+		if argumentContractFile(t, []byte(ex)).Kind() == "" {
 			t.Errorf("expected plainHTTPMessageKind to verify %q", ex)
 		}
 		if res, err := model.DetectPayloadResult([]byte(ex), PayloadResultOptions{}); err != nil || res.Alert {
@@ -133,7 +133,7 @@ func TestW1BusinessFPVerifiersAndRFCFramingControls(t *testing.T) {
 		"POST /v1/orders HTTP/1.1\r\nHost: store.company.org\r\nContent-Type: application/json\r\nContent-Length: 26\r\n\r\n{\"role\":\"admin\",\"count\":1}",
 	}
 	for _, bad := range rejectedHTTPExcerpts {
-		if kind := plainHTTPMessageKind([]byte(bad)); kind != "" {
+		if kind := argumentContractFile(t, []byte(bad)).Kind(); kind != "" {
 			t.Errorf("expected plainHTTPMessageKind to reject %q, got %q", bad, kind)
 		}
 	}

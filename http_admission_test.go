@@ -8,55 +8,59 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestAdmissionLayerOwnershipAndSpelling(t *testing.T) {
-	w := new(HTTPRegionWorkspace)
+	var lanes [httpScanLanes]admissionColumn
 	var fields [2 * httpScanLanes]httpFieldMeta
 	values := [...]string{"aa%2Bbb+c", "xy%20z", "%00", "%zz", "%2", "ABC%41", "%25", "%ff"}
 	for round := 0; round < 2; round++ {
 		// A skipped value takes no logical lane away from the next field.
 		var skipped httpFieldMeta
-		w.projectAdmission(&skipped, 0, bytes.Repeat([]byte{'s'}, 4096), true, tagText)
+		lanes[0].capture(&skipped, bytes.Repeat([]byte{'s'}, 4096), true, tagText)
 		for i, raw := range values {
-			w.projectAdmission(&fields[round*httpScanLanes+i], i, []byte(raw), true, tagText)
+			lanes[i].capture(&fields[round*httpScanLanes+i], []byte(raw), true, tagText)
 		}
-		if _, _, _, known := w.fieldViews(&skipped).lane[0].Read(containerPlan); known {
+		if _, known := lanes[0].projectionFor(&skipped, containerPlan); known {
 			t.Fatal("displaced field borrowed another lane's spelling")
 		}
 		for i, raw := range values {
 			if round > 0 {
-				if _, _, _, ok := w.fieldViews(&fields[i]).lane[0].Read(containerPlan); ok {
+				if _, ok := lanes[i].projectionFor(&fields[i], containerPlan); ok {
 					t.Fatalf("reused lane %d aliased an earlier owner", i)
 				}
 			}
-			v := w.fieldViews(&fields[round*httpScanLanes+i])
-			for _, p := range []*ragel.PercentPlan{containerPlan, printableWirePlan, uriTextPlan, uriProofPlan, formContainerPlan, formTextPlan} {
+			owner := &fields[round*httpScanLanes+i]
+			for _, p := range []*ragel.PercentPlan{containerPlan, printableColumn, uriTextPlan, uriProofPlan, formContainerPlan, formTextPlan} {
 				var mask [4]uint64
 				want, pass := p.Decode(make([]byte, 0, 64), []byte(raw), &mask)
-				got, m, ok := v.layer([]byte(raw), nil, p == formContainerPlan || p == formTextPlan, p)
-				if ok != pass || ok && (!bytes.Equal(want, got) || m != mask) {
+				v, bound := lanes[i].projectionFor(owner, p)
+				got, m, ok, known := v.Read(p)
+				if !bound || !known || ok != pass || ok && (!bytes.Equal(want, got) || m != mask) {
 					t.Fatalf("different acceptance or projection on lane %d", i)
 				}
-				if p == containerPlan && (&got[0] != &w.layers[i].data[0] || v.used[0] != 0) {
+				if p == containerPlan && (len(got) == 0 || &got[0] != &lanes[i].storage[0][0] || !v.CoversLexicon(recordWords, got)) {
 					t.Fatalf("did not consume committed layer %d", i)
 				}
 			}
 		}
 	}
-	w.releaseInput()
-	for i, a := range w.layers {
-		if a.owner != nil || a.used != 0 || a.data != ([4096]byte{}) {
+	for i := range lanes {
+		lanes[i].release()
+	}
+	for i, a := range lanes {
+		if a.owner != nil || a.used != 0 || a.storage != ([3][4096]byte{}) || a.origin != ([4096]uint16{}) {
 			t.Fatalf("lane %d retained request bytes or ownership", i)
 		}
-		if _, _, _, known := a.layer.Read(containerPlan); known {
+		if _, _, _, known := a.primary.Read(containerPlan); known {
 			t.Fatalf("lane %d retained transfer", i)
 		}
 	}
 }
 
 func TestAdmissionLexicalFacts(t *testing.T) {
-	w := new(HTTPRegionWorkspace)
+	var column admissionColumn
 	f := httpParamRef{loc: LocQuery, name: "colors"}
 	for _, tc := range []struct {
 		value string
@@ -77,21 +81,25 @@ func TestAdmissionLexicalFacts(t *testing.T) {
 		b := []byte(tc.value)
 		rm := computeBytePresenceMask(b)
 		m := new(httpFieldMeta)
-		got := w.tagField(m, 0, b, &rm, f)
-		if got != tc.valid {
-			t.Errorf("%q=%t", b, got)
+		observed := column.capture(m, b, true, tagText)
+		if vecplan.FoldedMask(observed.source) != rm {
+			t.Fatalf("wrong original alphabet %q", b)
 		}
-		if !maskHas(&rm, '%') && w.scannedTags(m, b, &rm, f, false) != got {
+		got := tagAdmission(observed, f)
+		if got != tc.valid {
+			t.Errorf("%q=%t classes=%x wordsRejected=%v forms=%x valid=%t", b, got, observed.classes, observed.wordRejected, observed.forms, observed.valid)
+		}
+		if !maskHas(&rm, '%') && tagAdmission(column.capture(m, b, false, tagText), f) != got {
 			t.Fatalf("inconsistent handoff %q", b)
 		}
 	}
 	// A grammar match alone must not override independent transfer evidence.
-	if x, ok := w.projectAdmission(new(httpFieldMeta), 0, []byte("color%3Ared%2csize%3Asmall"), true, tagText); !ok || x.forms == 0 {
+	if x := column.capture(new(httpFieldMeta), []byte("color%3Ared%2csize%3Asmall"), true, tagText); !x.valid || x.forms == 0 {
 		t.Fatal("missing transferred shape")
 	}
 	for _, n := range []int{33, 34, 35, 36} {
 		for _, sep := range []string{":", "%3A", "%3a"} {
-			if tagPrefix([]byte(strings.Repeat("w", n)+sep+"blue")) != (n < 35) {
+			if roles, _ := tagStart.LongestPrefix([]byte(strings.Repeat("w", n) + sep + "blue")); (roles != 0) != (n < 35) {
 				t.Fatal("activation", n, sep)
 			}
 		}
@@ -99,9 +107,8 @@ func TestAdmissionLexicalFacts(t *testing.T) {
 }
 
 func TestAdmissionTelemetryLayers(t *testing.T) {
-	w := new(HTTPRegionWorkspace)
-	w.engine = getRulesEngine()
-	defer w.Close()
+	var column admissionColumn
+	defer column.release()
 	for _, tc := range []struct {
 		src, plain string
 		pass       bool
@@ -117,15 +124,22 @@ func TestAdmissionTelemetryLayers(t *testing.T) {
 		rm := computeBytePresenceMask(raw)
 		for _, active := range []bool{true, false} {
 			m := new(httpFieldMeta)
+			column.release()
 			if active {
-				w.projectAdmission(m, 0, raw, true, cookieRecordText)
+				column.capture(m, raw, true, vecplan.TelemetryFields())
 			}
-			if pass := w.telemetryField(m, 0, raw, &rm, "pref"); pass != tc.pass {
+			if !active {
+				if _, published := column.telemetry(m, len(raw)); published {
+					t.Fatal("read before delivery")
+				}
+				column.capture(m, raw, true, vecplan.TelemetryFields())
+			}
+			if pass, committed := column.telemetry(m, len(raw)); !committed || pass != tc.pass || vecplan.FoldedMask(column.facts.source) != rm {
 				t.Errorf("%s pass=%v", tc.src, pass)
 			}
-			v := w.fieldViews(m)
-			data, _, ok, known := v.lane[0].Read(containerPlan)
-			if !known || !ok || string(data) != tc.plain || v.used[0] != 0 {
+			v, bound := column.projectionFor(m, containerPlan)
+			data, _, ok, known := v.Read(containerPlan)
+			if !bound || !known || !ok || string(data) != tc.plain || len(data) == 0 || &data[0] != &column.storage[0][0] || !v.CoversLexicon(recordWords, data) {
 				t.Errorf("%s lost wire projection %q", tc.src, data)
 			}
 		}

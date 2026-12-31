@@ -154,8 +154,8 @@ type assignmentProjection struct {
 
 // Only the complete wire spelling can also request a case-preserving
 // transfer layer. Each list uses the same trim and optional leading
-// marker removal before framing. These shorten the field and disable
-// transfer sharing, but preserve the canonical list's offsets. Child
+// marker removal before framing. These change the offset origin, so
+// neither transfer nor assignment positions can be shared. Child
 // lists and further derived views never inherit this structure.
 type assignmentInput struct {
 	parts     partDecision

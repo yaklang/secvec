@@ -1,6 +1,10 @@
 package secvec
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/yaklang/secvec/vecplan"
+)
 
 func TestDestinationEndpointScope(t *testing.T) {
 	for _, row := range []struct {
@@ -64,7 +68,9 @@ func TestServiceAuthorityEvidence(t *testing.T) {
 		{"7f000001.c0000208.lab.invalid", true},
 		{"c0000208.c0000209.lab.invalid", false},
 	} {
-		if got := serviceAuthority([]byte(tc.host), []byte("/")); got != tc.want {
+		auth := []byte(tc.host)
+		host := vecplan.DestinationHost().Inspect(auth)
+		if got := projectedService(auth, []byte("/"), &host); got != tc.want {
 			t.Errorf("host %q got %t", tc.host, got)
 		}
 	}

@@ -9,12 +9,16 @@ import (
 
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // The external spelling is an independent reference. The production
 // subscription cannot access it, including during EOF and diagnostics.
 func TestIslandSpellingProducts(t *testing.T) {
-	rs, err := getRulesEngine().prog.NewRegionScanner()
+	prog, _ := declaredPayload()
+	rs, err := prog.NewRegionScanner()
+	fields := contractFieldPlan(t)
+	sources := vecplan.IslandSources(islandActivation, secVecSQLExprPlan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +47,14 @@ func TestIslandSpellingProducts(t *testing.T) {
 				t.Fatalf("source %d", k)
 			}
 			clear(raw)
-			p := islandSource(mode)
+			transport := vecplan.SymbolsPlain
+			switch mode {
+			case morpheme.ModeForm:
+				transport = vecplan.SymbolsForm
+			case morpheme.ModeJSON:
+				transport = vecplan.SymbolsString
+			}
+			p := sources[transport]
 			n := 0
 			if err := rs.BeginOptionsOutputs(0, ragel.StreamOptions{EnableInlineDecode: true}, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
 				n++
@@ -64,19 +75,19 @@ func TestIslandSpellingProducts(t *testing.T) {
 					}
 				}
 				got := morpheme.NewWorkspace()
-				if !islandFields.Capture(got, products, mode, morpheme.FieldSelection{}, nil) || got.Status != ref.Status ||
+				if !fields.Capture(got, products, mode, morpheme.FieldSelection{}, nil) || got.Status != ref.Status ||
 					got.ProjectVector() != ref.ProjectVector() || got.ProjectContentVector() != ref.ProjectContentVector() ||
 					!slices.Equal(got.PrimaryAtoms(), ref.PrimaryAtoms()) || !slices.Equal(got.DerivedAtoms(), ref.DerivedAtoms()) ||
 					!slices.Equal(got.PrimaryBoundaries(), ref.PrimaryBoundaries()) || !slices.Equal(got.DerivedBoundaries(), ref.DerivedBoundaries()) {
 					t.Fatalf("source %d mode %d disagreed, status %v/%v", k, mode, got.Status, ref.Status)
 				}
-				if v, ok := islandFields.Overflow(products, mode); !ok || v != ref.Status.HasOverflow() {
+				if v, ok := fields.Overflow(products, mode); !ok || v != ref.Status.HasOverflow() {
 					t.Fatalf("limit %d mode %d", k, mode)
 				}
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := subscribeIslandField(rs, mode); err != nil {
+			if err := fields.SubscribeNext(rs, mode, 0); err != nil {
 				t.Fatal(err)
 			}
 			if err := tape.SubscribeNext(rs, 0, len(raw), p); err != nil {
@@ -93,25 +104,82 @@ func TestIslandSpellingProducts(t *testing.T) {
 }
 
 func TestIslandSourceIdentityBeforeReuse(t *testing.T) {
-	var w HTTPRegionWorkspace
 	normalized, offs, _, tape := ragel.FoldMathSpelling([]byte("a=𝑎𝑏&b=ab&c=𝑎𝑏&d=ab"), nil, nil, true, nil)
 	if string(normalized) != "a=ab&b=ab&c=ab&d=ab" {
 		t.Fatal("test map")
 	}
-	w.budget.fold = httpFoldTrace{base: 5, original: tape, offsets: offs, entity: normalized}
-	for i := 0; i < 4; i++ {
-		raw := normalized[2+5*i : 4+5*i]
-		if string(raw) != "ab" {
-			t.Fatalf("field %d is not the expected value", i)
+	prog, _ := declaredPayload()
+	fields := contractFieldPlan(t)
+	sources := vecplan.IslandSources(islandActivation, secVecSQLExprPlan)
+	if tape == nil || len(offs) != len(normalized)+1 {
+		t.Fatalf("unavailable spelling source, offsets=%d", len(offs))
+	}
+	// Probe each pair in isolation. An intervening spelling can evict
+	// an otherwise eligible source from the scanner's bounded table.
+	for _, pair := range [][2]int{{0, 1}, {1, 2}, {0, 2}, {1, 3}} {
+		for _, arena := range []bool{false, true} {
+			rs, err := prog.NewRegionScanner()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rs.Close()
+			var src [2]ragel.RegionSource
+			n := 0
+			if err = rs.BeginOptionsOutputs(0, ragel.StreamOptions{}, ragel.RegionLimits{}, func(o ragel.RegionOutput) {
+				m := o.Meta()
+				if n >= len(pair) {
+					t.Fatal("extra delivery")
+				}
+				start := 2 + 5*pair[n]
+				if m.Index != pair[n] || m.Width != 2 || m.RawStart != 5+int(offs[start]) || !m.Origin.Owns(normalized[start:start+2]) {
+					t.Fatalf("field %d lost occurrence identity, got index %d start %d", n, m.Index, m.RawStart)
+				}
+				width := int(offs[start+2] - offs[start])
+				if got := ragel.ProductsOf(o).Source().Width(); (width > 2 && got != width) || (width == 2 && got != 0) {
+					t.Fatalf("field %d source width %d from %d wire bytes", n, got, width)
+				}
+				src[n] = m.Source
+				n++
+				// Source identities expire at Finish. Compare during delivery.
+				if n == len(src) {
+					if src[0].Slot() == 0 || src[1].Slot() == 0 {
+						t.Fatalf("missing scanner identity for %v", pair)
+					}
+					if (src[0] == src[1]) != (pair == [2]int{1, 3}) {
+						t.Fatalf("wire identity %v arena=%v yielded %v", pair, arena, src)
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if (arena && !rs.EnableArena()) || !rs.ReuseEqualRegions() {
+				t.Fatal("field sharing unavailable")
+			}
+			for _, i := range pair {
+				start := 2 + 5*i
+				raw := normalized[start : start+2]
+				if string(raw) != "ab" {
+					t.Fatalf("field %d is not the expected value", i)
+				}
+				lo, hi := int(offs[start]), int(offs[start+len(raw)])
+				if err := rs.OutputNext(ragel.RegionIdentity{RawStart: 5 + lo}, false); err != nil {
+					t.Fatal(err)
+				}
+				if err := fields.SubscribeNext(rs, morpheme.ModeForm, 0); err != nil {
+					t.Fatal(err)
+				}
+				if hi-lo != len(raw) {
+					if err := tape.SubscribeNext(rs, lo, hi, sources[vecplan.SymbolsForm]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if ok, err := rs.Push(i, raw); !ok || err != nil {
+					t.Fatalf("enqueue %d: %v", i, err)
+				}
+			}
+			if _, err := rs.Finish(); err != nil || n != len(src) {
+				t.Fatalf("fields=%d err=%v", n, err)
+			}
 		}
-		w.frame.batch.slots = append(w.frame.batch.slots, httpParamRef{loc: LocBody, value: "ab"})
-		w.frame.batch.rawSlices = append(w.frame.batch.rawSlices, raw)
-		w.views.fields = append(w.views.fields, httpFieldMeta{container: httpForm, component: httpValueOnly})
-	}
-	if w.sameValueMode(0, 1) || w.sameValueMode(1, 2) || w.sameValueMode(0, 2) {
-		t.Fatal("a replacement shared the projection of a different wire occurrence")
-	}
-	if !w.sameValueMode(1, 3) {
-		t.Fatal("unrelated plain values lost sharing")
 	}
 }

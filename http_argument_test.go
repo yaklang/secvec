@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Admission is bounded. It must not turn a popular business word into
@@ -100,32 +101,25 @@ func TestLongPathProofBudget(t *testing.T) {
 }
 
 func TestArgumentOperandOrder(t *testing.T) {
+	role := argumentContractSymbols(t)
+
 	// Roles only. Moving the reader across an unrelated operand, or
 	// inserting a gap in the path, must break the relation.
 	for _, tc := range []struct {
-		tokens []byte
+		tokens []ragel.Role
 		gap    int
 		ok     bool
 	}{
-		{[]byte{';', argReader, '/', argConfig, '$', argName, '/', argPrivateFile}, 2, true},
-		{[]byte{';', argReader, '/', argConfig, '$', argName, '/', argPrivateFile}, 4, false},
-		{[]byte{';', argReader, argName, '/', argConfig, '$', argName, '/', argPrivateFile}, 2, false},
-		{[]byte{';', argReader, '/', argName, '$', argName, '/', argPrivateFile}, 2, false},
-		{[]byte{';', argReader, '/', argConfig, '$', argName, '/', argName}, 2, false},
-		{[]byte{'&', argNetwork, argInventory}, 2, true},
-		{[]byte{'&', argNetwork, argInventory, argName}, 2, false},
-		{[]byte{argName, argNetwork, argInventory}, 2, false},
+		{[]ragel.Role{';', role("reader"), '/', role("config"), '$', role("name"), '/', role("privateFile")}, 2, true},
+		{[]ragel.Role{';', role("reader"), '/', role("config"), '$', role("name"), '/', role("privateFile")}, 4, false},
+		{[]ragel.Role{';', role("reader"), role("name"), '/', role("config"), '$', role("name"), '/', role("privateFile")}, 2, false},
+		{[]ragel.Role{';', role("reader"), '/', role("name"), '$', role("name"), '/', role("privateFile")}, 2, false},
+		{[]ragel.Role{';', role("reader"), '/', role("config"), '$', role("name"), '/', role("name")}, 2, false},
+		{[]ragel.Role{'&', role("network"), role("inventory")}, 2, true},
+		{[]ragel.Role{'&', role("network"), role("inventory"), role("name")}, 2, false},
+		{[]ragel.Role{role("name"), role("network"), role("inventory")}, 2, false},
 	} {
-		var a argumentState
-		for i, c := range tc.tokens {
-			// The synthetic token has no text. Supply the same gap bit
-			// and byte positions a committed token would have carried.
-			if i == tc.gap {
-				a[argGaps] |= 1 << i
-			}
-			a.accept(ragel.SyntaxToken{}, c)
-		}
-		if a.command() != tc.ok {
+		if func() bool { relation := vecplan.RoleRelations(tc.tokens, []int{tc.gap}); return relation.PathReader() }() != tc.ok {
 			t.Errorf("tokens=%v gap=%d", tc.tokens, tc.gap)
 		}
 	}
@@ -134,22 +128,7 @@ func TestArgumentOperandOrder(t *testing.T) {
 // Bind the compared result, not the presence of several operations on
 // the same row. Use a mock role for the conversion and catalog tests.
 func TestArgumentSQLBindings(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxSQL}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetTokenReducer(func(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
-		c := argumentClass(t)
-		switch {
-		case t.EqualFold("pack"):
-			c = argAggregate
-		case t.EqualFold("listing"):
-			c = argCatalog
-		case t.EqualFold("save"):
-			c = argCopy
-		}
-		(*argumentState)(r).accept(t, c)
-	})
+	scan := argumentContractPlan(t, ragel.SyntaxSQL, ragel.FieldIdentity, map[string]string{"pack": "aggregate", "listing": "catalog", "save": "copy"})
 	for _, tc := range []struct {
 		text  string
 		match bool
@@ -176,13 +155,10 @@ func TestArgumentSQLBindings(t *testing.T) {
 	} {
 		b := []byte(tc.text)
 		for i := 0; i <= len(b); i++ {
-			s.Reset()
-			s.Push(b[:i])
-			s.Push(b[i:])
-			v := s.Finish()
-			got := (*argumentState)(s.Reduction()).predicate(&v.SQL)
-			if got != tc.match {
-				t.Errorf("cut %d %q got %t, bindings %+v", i, tc.text, got, v.SQL.Bindings)
+			facts := scan(b, i)
+			got, sql, known := vecplan.SQLArgument(facts), facts.Syntax.SQL, facts.Complete()
+			if !known || got != tc.match {
+				t.Errorf("cut %d %q got %t, bindings %+v", i, tc.text, got, sql.Bindings)
 				break
 			}
 		}
@@ -190,21 +166,7 @@ func TestArgumentSQLBindings(t *testing.T) {
 }
 
 func TestFragmentRelations(t *testing.T) {
-	s, _ := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: argumentWeb}, nil)
-	// Assign roles to harmless rendering functions to test the relation
-	// separately from the production token dictionary.
-	s.SetTokenReducer(func(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
-		a := (*argumentState)(r)
-		if t.EqualFold("paint") {
-			a.accept(t, argDialog)
-			return
-		}
-		if t.EqualFold("size") {
-			a.accept(t, argDynamic)
-			return
-		}
-		reduceScriptFragment(r, t)
-	})
+	scan := argumentContractPlan(t, argumentWeb, ragel.FieldIdentity, map[string]string{"paint": "dialog", "size": "dynamic"})
 	for _, test := range []struct {
 		expr  string
 		valid bool
@@ -226,13 +188,10 @@ func TestFragmentRelations(t *testing.T) {
 	} {
 		b := []byte(test.expr)
 		for cut := 0; cut <= len(b); cut++ {
-			s.Reset()
-			s.Push(b[:cut])
-			s.Push(b[cut:])
-			v := s.Finish()
-			a := (*argumentState)(s.Reduction())
-			if a.scriptFragment(&v.JavaScript) != test.valid {
-				t.Fatalf("%q cut=%d calls=%d nested=%d", test.expr, cut, v.JavaScript.Calls, v.JavaScript.NestedCalls)
+			facts := scan(b, cut)
+			got, js, known := vecplan.FragmentOperand(facts), facts.Syntax.JavaScript, facts.Complete()
+			if !known || got != test.valid {
+				t.Fatalf("%q cut=%d calls=%d nested=%d", test.expr, cut, js.Calls, js.NestedCalls)
 			}
 		}
 	}

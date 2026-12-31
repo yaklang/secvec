@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"bytes"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 )
 
 func TestReturnedPredicate(t *testing.T) {
+	read := contractScalarReader(t, true)
 	const check = "return 'blue' == 'blue' && '' == '"
 	for _, tc := range []struct {
 		input string
@@ -31,25 +33,23 @@ func TestReturnedPredicate(t *testing.T) {
 		{"';" + strings.Replace(check, "blue", "blue\\", 1), false},
 		{"function ready() { return 'blue' == 'blue' && '' == ''; }", false},
 	} {
-		s := newPayloadStream([]byte(tc.input))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		var d PayloadDetection
-		ok := s.boundScalar(&d)
-		if ok != tc.want || ok && (!d.Alert || d.Review || d.Family != ClassNoSQLiLDAPi ||
+		s := read([]byte(tc.input))
+		d, ok := s.bindingEvidence(PayloadDetection{})
+		if ok != tc.want || d.Alert != ok || ok && (!d.Alert || d.Review || d.Family != ClassNoSQLiLDAPi ||
 			d.Source != PayloadFromBehavior || d.Evidence.DominantChain != "returned_predicate" ||
 			!d.Evidence.Localized || d.Evidence.Decoded || d.Evidence.ByteStart != 0 || d.Evidence.ByteEnd != len(tc.input)) {
 			t.Errorf("predicate match=%v on %q", ok, tc.input)
 		}
-		if s.boundScalar(&PayloadDetection{Prediction: Prediction{AllowlistVetoed: true}}) || s.boundScalar(&PayloadDetection{Alert: true}) {
-			t.Error("overrode a prior decision")
+		for _, prior := range []PayloadDetection{{Prediction: Prediction{AllowlistVetoed: true}}, {Alert: true}} {
+			if result, changed := s.bindingEvidence(prior); changed || !reflect.DeepEqual(result, prior) {
+				t.Error("overrode a prior decision")
+			}
 		}
-		s.close()
 	}
 }
 
 func TestBoundScalarGuards(t *testing.T) {
+	read := contractScalarReader(t, true)
 	for _, text := range []string{
 		"select @@counter", "print @@counter", "or 2 between 1 and 5", "and 6 between 2 and 8",
 		"declare @x varchar(4) set @y = 0x0123", "declare @x varchar(4) set @x = 0x1234ZZ",
@@ -58,21 +58,19 @@ func TestBoundScalarGuards(t *testing.T) {
 		"out__1={{ 1 * 3 }}", "out_={{ 1 * 3 }}", "1_out={{ 1 * 3 }}",
 		"{{ 3 * 4 }}\x00", strings.Repeat("a_", 16) + "n={{2*3}}",
 	} {
-		s := newPayloadStream([]byte(text))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
+		s := read([]byte(text))
 		for _, family := range []string{ClassSSTI, ClassSQLi} {
 			d := PayloadDetection{Prediction: Prediction{IsAttack: true, Label: family}}
-			if s.boundScalar(&d) || d.Alert || d.Evidence.Localized {
+			d, changed := s.bindingEvidence(d)
+			if changed || d.Source == PayloadFromBehavior || d.Alert || d.Evidence.Localized {
 				t.Errorf("accepted %q as %s", text, family)
 			}
 		}
-		s.close()
 	}
 }
 
 func TestBoundScalarWitness(t *testing.T) {
+	read := contractScalarReader(t, true)
 	for _, ex := range []struct{ raw, witness, label string }{
 		{"declare @t varchar(8) set @t = 0x0102 ...", "declare @t varchar(8) set @t = 0x0102", ClassSQLi},
 		{"or 21 --'", "or 21 --'", ClassSQLi},
@@ -81,47 +79,43 @@ func TestBoundScalarWitness(t *testing.T) {
 		{"sum_2_out={{ 3 * 4 }}", "{{ 3 * 4 }}", ClassSSTI},
 		{"<%= 8*2 %>", "<%= 8*2 %>", ClassSSTI},
 	} {
-		s := newPayloadStream([]byte(ex.raw))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		l := s.ws.sc.RawLayout()
-		if l == nil {
+		s := read([]byte(ex.raw))
+		if !s.compact {
 			t.Fatalf("no layout for %q", ex.raw)
 		}
-		x := literalLayout{s.raw, l}
+		end, interrupted, start, ok := s.layout.bindingSpans()
 		if ex.label == ClassSSTI {
-			start, ok := x.evaluatedPair()
-			if !ok || ex.raw[start:] != ex.witness {
+			if !ok || start < 0 || start > len(ex.raw) || ex.raw[start:] != ex.witness {
 				t.Errorf("wrong template for %q", ex.raw)
 			}
-		} else if !x.interruptedCondition() && ex.raw[:x.boundAssignment()] != ex.witness {
+		} else if !interrupted && (end < 0 || end > len(ex.raw) || ex.raw[:end] != ex.witness) {
 			t.Errorf("wrong operand for %q", ex.raw)
 		}
 		p := Prediction{IsAttack: true, Label: ex.label}
-		for _, change := range []func(*payloadStream, *PayloadDetection){
-			func(_ *payloadStream, r *PayloadDetection) { r.Prediction.IsAttack = false },
-			func(_ *payloadStream, r *PayloadDetection) { r.Prediction.AllowlistVetoed = true },
-			func(_ *payloadStream, r *PayloadDetection) { r.Alert = true; r.Evidence.ByteStart = 2 },
-			func(q *payloadStream, _ *PayloadDetection) { q.sum.inCodeFence = true },
-			func(q *payloadStream, _ *PayloadDetection) { q.raw = q.raw[1:] },
+		for _, change := range []func(*scalarLayoutContext, *PayloadDetection){
+			func(_ *scalarLayoutContext, r *PayloadDetection) { r.Prediction.IsAttack = false },
+			func(_ *scalarLayoutContext, r *PayloadDetection) { r.Prediction.AllowlistVetoed = true },
+			func(_ *scalarLayoutContext, r *PayloadDetection) { r.Alert = true; r.Evidence.ByteStart = 2 },
+			func(q *scalarLayoutContext, _ *PayloadDetection) { q.sum.inCodeFence = true },
+			func(q *scalarLayoutContext, _ *PayloadDetection) { q.sum.span.Start++ },
 		} {
 			a, d := s, PayloadDetection{Prediction: p}
 			change(&a, &d)
-			if a.boundScalar(&d) || d.Evidence.Localized {
+			got, changed := a.bindingEvidence(d)
+			if changed || !reflect.DeepEqual(got, d) {
 				t.Fatal("modified an ineligible decision")
 			}
 		}
 		d := PayloadDetection{Prediction: p}
-		if s.boundScalar(&d) {
+		d, changed := s.bindingEvidence(d)
+		if changed {
 			z := d.Evidence
-			if !d.Alert || d.Review || !z.Localized || d.Source != PayloadFromBehavior || d.Family != ex.label || ex.raw[z.ByteStart:z.ByteEnd] != ex.witness || z.Decoded {
+			if !d.Alert || d.Review || !z.Localized || d.Source != PayloadFromBehavior || d.Family != ex.label || z.ByteStart < 0 || z.ByteEnd <= z.ByteStart || z.ByteEnd > len(ex.raw) || ex.raw[z.ByteStart:z.ByteEnd] != ex.witness || z.Decoded {
 				t.Errorf("wrong decision for %q", ex.raw)
 			}
-		} else if x.interruptedCondition() {
+		} else if interrupted {
 			t.Error("missing interrupted condition despite model and flag")
 		}
-		s.close()
 	}
 }
 
@@ -134,35 +128,28 @@ func FuzzBoundScalarLayout(f *testing.F) {
 	const product = ` ?[0-9]+ ?\* ?[0-9]+ ?`
 	template := regexp.MustCompile(`(?i)^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)*=)?(\{\{` + product + `\}\}|<%=` + product + `%>)$`)
 	condition := regexp.MustCompile(`(?i)^(?:or|xor|and) [0-9]+ --['"]$`)
-	e := getRulesEngine()
-	sc, err := e.prog.NewScratch()
-	if err != nil {
-		f.Fatal(err)
-	}
-	f.Cleanup(func() { sc.Close() })
+	read := contractLayoutReader(f, false, false)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if len(b) == 0 || len(b) > ragel.MaxLayoutBytes || bytes.IndexByte(b, 0) >= 0 {
 			return
 		}
-		o := summaryStreamOptions(e, len(b))
-		o.CollectRawLayout = true
-		if _, err := e.prog.ScanStream(b, 0, o, sc); err != nil {
-			t.Fatal(err)
-		}
-		if l := sc.RawLayout(); l != nil {
-			x := literalLayout{b, l}
+		read(t, b, func(l contractLayout) {
+			if !l.compact {
+				return
+			}
+			end, interrupted, pair, valid := l.facts.bindingSpans()
 			m := assign.FindSubmatchIndex(b)
 			want := 0
 			if m != nil && bytes.Equal(b[m[2]:m[3]], b[m[4]:m[5]]) {
 				want = m[7]
 			}
-			if got := x.boundAssignment(); got != want || x.interruptedCondition() != condition.Match(b) {
+			if got := end; got != want || interrupted != condition.Match(b) {
 				t.Fatalf("SQL binding mismatch end %d want %d for %q", got, want, b)
 			}
 			k := template.FindSubmatchIndex(b)
-			if start, ok := x.evaluatedPair(); ok != (k != nil) || ok && start != k[2] {
+			if start, ok := pair, valid; ok != (k != nil) || ok && start != k[2] {
 				t.Fatalf("template mismatch for %q", b)
 			}
-		}
+		})
 	})
 }

@@ -67,30 +67,29 @@ func TestFastHTTPASCIIZeroULPParity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	previous := disableExtendedFastScalar
-	defer func() { disableExtendedFastScalar = previous }()
+	// Force the dense consumer to retain zero-signal fields. Compare the
+	// complete evidence and ranks, including work saved by the fast pass.
+	dense := screenCfg
+	dense.SparseActive, dense.DisableSparseActive = false, true
 	var wFast, wRef HTTPRegionWorkspace
 	defer wFast.Close()
 	defer wRef.Close()
 	for idx, req := range reqs {
 		raw := []byte(req)
 
-		disableExtendedFastScalar = false
 		detFast, err := det.DetectInto(raw, screenCfg, nil, &wFast)
 		if err != nil {
 			t.Fatalf("req[%d] fast DetectInto error: %v", idx, err)
 		}
 
-		disableExtendedFastScalar = true
-		detRef, err := det.DetectInto(raw, screenCfg, nil, &wRef)
-		disableExtendedFastScalar = false
+		detRef, err := det.DetectInto(raw, dense, nil, &wRef)
 		if err != nil {
 			t.Fatalf("req[%d] ref DetectInto error: %v", idx, err)
 		}
 
 		repFast, repRef := &detFast.Regions, &detRef.Regions
 		if idx == 0 && repFast.Stats.BatchedFields >= repRef.Stats.BatchedFields {
-			t.Fatalf("req[0] expected BatchedFields reduction on clean browser request, got fast=%d ref=%d",
+			t.Errorf("req[0] expected BatchedFields reduction on clean browser request, got fast=%d ref=%d",
 				repFast.Stats.BatchedFields, repRef.Stats.BatchedFields)
 		}
 		if len(repFast.Fields) != len(repRef.Fields) {

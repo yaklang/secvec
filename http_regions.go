@@ -347,7 +347,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 
 	w.emitReq = rawReq
 	w.emitLim = cfg.Limits
-	w.emitSt = httpEmitState{}
+	w.emitSt = httpEmitState{proto: httpProtocolFacts{ingress: w.framing.UntrustedClientIPHeaders}}
 	w.omittedEvidence = FieldWitness{}
 	if w.emitFn == nil {
 		w.emitFn = w.emitHTTPRegionField
@@ -356,6 +356,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if err := w.bindRequest(); err != nil {
 		return HTTPRegionReport{}, err
 	}
+	w.session.session.consumer.attachments = &w.views
+	w.session.session.consumer.layoutScreen = w.context.screen
 	if w.rankFacts != nil {
 		w.rankFacts.commit.output.ready = false
 		w.session.session.consumer.capture = &w.rankFacts.commit
@@ -382,7 +384,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if proto.framingConflict {
 		b.stats.mark(HTTPFramingConflict)
 	}
-	if !cov.Done || cov.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
+	// An absent request has no standalone regions. A request detector
+	// still needs the missing-input indication for the decision.
+	if (len(rawReq) != 0 || global) && (proto.limited || !cov.Done || cov.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0) {
 		b.stats.Incomplete = true
 	}
 	proto.request.project(&w.budget.block)
@@ -505,9 +509,12 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if w.context.active {
 			w.context.bindRoute(st.method, st.rawTarget)
 		}
+		if !st.proto.targetOperand(res) {
+			return
+		}
 		loc, name = LocPath, "_uri_path"
 	case plans.FlowHeaderValue:
-		if !shouldAdmitHeaderValue(id.Property, res.State, v) {
+		if !st.proto.admitHeader(res, v) {
 			return
 		}
 		loc = LocHeader
@@ -557,10 +564,20 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	}
 
+	if isIdent && res.identityOnly() {
+		return
+	}
 	var kind HTTPBehavior
 	var track ragel.TrackKind
 	if ok && !id.Discontinuous && !isIdent && w.context.active && w.context.screen && w.context.evidenceTier < 3 {
 		switch {
+		case (loc == LocHeader || res.Role == plans.TrailerName) && st.proto.incident != 0:
+			switch st.proto.incident {
+			case framingIncident:
+				kind = HTTPBehaviorSmuggling
+			case trustIncident:
+				kind = HTTPBehaviorTrustHeaderPoison
+			}
 		case res.Signals.Directory && (loc == LocQuery || loc == LocBody && (container == httpForm || container == httpJSON) || loc == LocCookie):
 			kind, track = HTTPBehaviorSystemPath, res.Signals.DirectoryTrack
 		case res.Signals.Callback:
@@ -573,7 +590,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		w.omittedEvidence = FieldWitness{Identity: id, View: res.View, RawStart: start, RawEnd: end}
 	}
 	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
+		b.budget[locationIndex(loc)].partial = true
 		b.stats.mark(HTTPFieldLimit)
+		b.stats.OmittedFields++
 		return
 	}
 	if loc == LocBody && !st.bodyStarted {
@@ -587,6 +606,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			b.stats.mark(HTTPBulkBusy)
 		}
 		b.stats.OmittedFields++
+		b.budget[locationIndex(loc)].partial = true
 		b.stats.mark(HTTPPayloadLimit)
 		return
 	}
@@ -603,14 +623,11 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
 	b.rawSlices = append(b.rawSlices, raw)
-	w.views.fields = append(w.views.fields, httpFieldMeta{
-		rawWidth:   len(raw),
-		valueWidth: len(raw),
-		container:  container,
-		identifier: isIdent,
-		truncated:  lf.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0,
-		parent:     uint64(id.Parent),
-	})
+	meta := res.parameterMeta(container, isIdent)
+	if w.budget.business != nil {
+		w.budget.business.bindAlias(&meta.keyFacts, loc, name)
+	}
+	w.views.fields = append(w.views.fields, meta)
 	w.budget.used += len(raw)
 	if w.collectGlobal || w.values.active || w.execution != nil || w.context.active {
 		if w.execution != nil {

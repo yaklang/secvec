@@ -17,7 +17,7 @@ func TestMarkupRegionBoundaries(t *testing.T) {
 	} {
 		for _, prefix := range []string{codeExample, "<!doctype html><p>Note</p>", "<script type='text/plain'>inactive</script>", "<!-- <img alt='>'> -->"} {
 			s := prefix + action + "<p>End</p>"
-			if a, z := activeMarkupRegion([]byte(s)); a != len(prefix) || z != a+len(action) {
+			if a, z := secVecMarkupRegionPlan.EvalBytes([]byte(s)); a != len(prefix) || z != a+len(action) {
 				t.Errorf("range %d..%d for %q", a, z, s)
 			}
 		}
@@ -37,7 +37,7 @@ func TestMarkupRegionBoundaries(t *testing.T) {
 		"<img alt='unterminated>" + regionAction, "<p>\x00</p>" + regionAction,
 		"<p>" + strings.Repeat("x", maxMarkupRegion) + "</p>" + regionAction,
 	} {
-		if a, z := activeMarkupRegion([]byte(s)); a != 0 || z != 0 {
+		if a, z := secVecMarkupRegionPlan.EvalBytes([]byte(s)); a != 0 || z != 0 {
 			t.Errorf("spurious action %d..%d for %.100q", a, z, s)
 		}
 	}
@@ -49,7 +49,7 @@ func TestMarkupRegionTemplateScope(t *testing.T) {
 	const unbound = "<div ng-non-bindable><div></div>" + label + "</div>"
 	for _, lead := range []string{codeExample, unbound, "<pre ng-non-bindable>example</pre>", "<input ng-non-bindable>", "<script src='/widget.js'></script>"} {
 		s := lead + label + "<p>Caption</p>"
-		a, z := activeMarkupRegion([]byte(s))
+		a, z := secVecMarkupRegionPlan.EvalBytes([]byte(s))
 		if a != len(lead) || z != a+len(label) {
 			t.Errorf("wrong binding for %q at %d..%d", s, a, z)
 		}
@@ -62,11 +62,11 @@ func TestMarkupRegionTemplateScope(t *testing.T) {
 		"<section ng-app>" + body, "<p ng-app>" + body + " extra</p>",
 		"<div ng-app ng-app>" + body + "</div>", "<script ng-app>" + body + "</script>",
 	} {
-		if _, z := activeMarkupRegion([]byte(s)); z != 0 {
+		if _, z := secVecMarkupRegionPlan.EvalBytes([]byte(s)); z != 0 {
 			t.Errorf("unbound interpolation in %q", s)
 		}
 	}
-	if _, z := activeMarkupRegion([]byte("<div ng-non-bindable>" + regionAction + "</div>")); z == 0 {
+	if _, z := secVecMarkupRegionPlan.EvalBytes([]byte("<div ng-non-bindable>" + regionAction + "</div>")); z == 0 {
 		t.Error("template setting suppressed native event")
 	}
 }

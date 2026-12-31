@@ -6,15 +6,16 @@ import (
 )
 
 func TestCSVUnicodeCells(t *testing.T) {
+	csv := contractCSV(t)
 	for _, nl := range []string{"\n", "\r\n"} {
 		head := "批次,城市" + nl
 		for _, row := range []string{"一,北京", "B2,\"서울,경기\"", "Σ,\"西" + nl + "南\"", "2,Åbo"} {
-			if !plainCSV([]byte(head + row)) {
+			if !csv([]byte(head + row)) {
 				t.Errorf("rejected label %q", row)
 			}
 		}
 		for _, row := range []string{"1,=A1", "1,\"+3\"", "1,@x", "1,\u202eab", "1,\xff", "1,甲:乙", "1,\"甲" + nl + "=1\"", "1,乙,丙", "1,-值", "1,\u0000a"} {
-			if plainCSV([]byte(head + row)) {
+			if csv([]byte(head + row)) {
 				t.Errorf("accepted cell %q", row)
 			}
 		}
@@ -35,7 +36,7 @@ func TestFileRecordBounds(t *testing.T) {
 			"filename=sum.csv" + nl + "Content-Type: text/csv" + nl + nl + "区域,件数" + nl + "华南,30",
 			"filename=report.pdf" + nl + "Content-Type: application/pdf" + nl + nl + "%PDF-1.4" + nl + "Transit statistics",
 		} {
-			if !plainDocumentCollision([]byte(v), ClassCRLF) || plainDocumentCollision([]byte(v), ClassXSS) {
+			if roles := readContractDocument(t, []byte(v)); !roles.Explains(ClassCRLF) || roles.Explains(ClassXSS) {
 				t.Errorf("wrong family or structure %q", v)
 			}
 		}
@@ -54,7 +55,7 @@ func TestFileRecordBounds(t *testing.T) {
 			header + `{"constructor":"label"}`, header + `{"label":"a/b"}`, header + `{"label":"a&b"}`,
 			header + `{"label":"\u4e2d"}`, header + `{"label":"` + "\xc0" + `"}`,
 		} {
-			if plainFileRecord([]byte(invalid)) {
+			if readContractDocument(t, []byte(invalid)).FileRecord {
 				t.Errorf("accepted invalid %q", invalid)
 			}
 		}

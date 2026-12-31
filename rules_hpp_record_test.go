@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/secvec/plans"
 )
 
 func TestHPPRecordFacts(t *testing.T) {
@@ -41,7 +43,7 @@ func TestHPPDistinctBaseValues(t *testing.T) {
 		{"item=red%00&item=green&", false, ""},
 		{"item=red%00&other&item=green", false, ""},
 	} {
-		if got := hppAssignmentListProof([]byte(tc.record), tc.outer); got.chain != tc.want {
+		if got := hppAssignmentListProofMode([]byte(tc.record), tc.outer, true); got.chain != tc.want {
 			t.Errorf("%q outer=%t got %q want %q", tc.record, tc.outer, got.chain, tc.want)
 		}
 	}
@@ -50,12 +52,34 @@ func TestHPPDistinctBaseValues(t *testing.T) {
 func TestEncodingEvidencePriority(t *testing.T) {
 	for _, loc := range []ParamLocation{LocQuery, LocBody} {
 		var state httpWireIntegrityState
-		state.observeParameterRecord([]byte("label=%u002F"), 2, loc)
+		state.reset()
+		kind := plans.FlowQuery
+		if loc == LocBody {
+			kind = plans.FlowForm
+		}
+		var session FieldSession
+		observe := func(start int) {
+			t.Helper()
+			input := []byte("label=%u002F")
+			argumentContractFeed(t, &session, kind, input)
+			facts := captureArgumentAssignments(kind, input)
+			alert, fallback, ok := facts.assignmentWireEvidence()
+			if !ok {
+				t.Fatalf("missing wire evidence in %s", loc)
+			}
+			if alert != wireAlertNone {
+				state.recordAlert(alert, start, loc)
+			}
+			if fallback != wireAlertNone {
+				state.recordFallback(fallback, start)
+			}
+		}
+		observe(2)
 		if state.alertKind != wireAlertNone || state.fallbackKind != wireAlertSmuggling || state.fallbackSlot != 2 {
 			t.Fatalf("encoding alone must remain a fallback in %s", loc)
 		}
 		state.recordAlert(wireAlertTrustHeader, 3, LocHeader)
-		state.observeParameterRecord([]byte("label=%u002F"), 4, loc)
+		observe(4)
 		if state.alertKind != wireAlertTrustHeader || state.alertSlot != 3 || state.fallbackSlot != 2 {
 			t.Fatalf("encoding displaced independent evidence in %s", loc)
 		}
@@ -92,10 +116,16 @@ func TestOrdinaryWireFramingAndPaths(t *testing.T) {
 		boundary := strings.Repeat("b", n)
 		body := "--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nAnnual report\r\n--" + boundary + "--\r\n"
 		ct := "multipart/form-data; boundary=" + boundary
-		if hasRecordMultipartBoundaryAnomaly([]byte(ct), []byte(body)) {
+		declaration := []byte(ct)
+		boundaryFact := plans.MIMEParameters().RecordParameter(declaration)
+		if boundaryFact.Role != plans.MIMEBoundary || boundaryFact.Status != 0 || boundaryFact.ValueEnd-boundaryFact.ValueStart != n {
+			t.Fatalf("missing declared boundary of width %d", n)
+		}
+		if recordBoundaryAnomaly(declaration, boundaryFact, []byte(body)) {
 			t.Errorf("matched boundary width %d", n)
 		}
-		if !hasRecordMultipartBoundaryAnomaly([]byte(ct+"Z"), []byte(body)) {
+		declaration = append(declaration, 'Z')
+		if !recordBoundaryAnomaly(declaration, plans.MIMEParameters().RecordParameter(declaration), []byte(body)) {
 			t.Errorf("mismatched boundary width %d", n)
 		}
 		req := []byte(fmt.Sprintf("POST /reports HTTP/1.1\r\nHost: shop.test\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", ct, len(body), body))

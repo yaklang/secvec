@@ -16,17 +16,19 @@ func TestClosedSQLRecords(t *testing.T) {
 		"SELECT JSON_VALUE(attrs, '$.size') FROM inventory WHERE location=10;",
 		"EXPLAIN ANALYZE SELECT * FROM inventory WHERE size='small';",
 	} {
-		if !isVerifiedORMQueryBytesOpts([]byte(v), true) || isVerifiedORMQueryBytes([]byte(v)) {
+		if guarded, ordinary := argumentQueryRecord(t, []byte(v)); !guarded || ordinary {
 			t.Errorf("missing or unguarded proof %q", v)
 		}
-		if isVerifiedORMQueryBytesOpts([]byte(v+" SELECT another"), true) {
+		if guarded, _ := argumentQueryRecord(t, []byte(v+" SELECT another")); guarded {
 			t.Errorf("trailing SQL %q", v)
 		}
 	}
 	for _, v := range []string{log, object} {
-		if !plainDocumentCollision([]byte(v), ClassSQLi) || plainDocumentCollision([]byte(v), ClassCMDi) {
-			t.Errorf("wrong envelope %q", v)
-		}
+		contractBehavior(t, []byte(v), func(s *contractInterval) {
+			if !s.explained(ClassSQLi) || s.explained(ClassCMDi) {
+				t.Errorf("wrong envelope %q", v)
+			}
+		})
 	}
 	for _, v := range []string{
 		`{"query":"SELECT sku FROM items WHERE size=7", "more":1}`,
@@ -46,11 +48,13 @@ func TestClosedSQLRecords(t *testing.T) {
 		"SELECT qty FROM stock WHERE id='bad..path';",
 		"SELECT qty FROM stock WHERE id=1.2.3;",
 	} {
-		if isVerifiedORMQueryBytesOpts([]byte(v), true) {
+		if guarded, _ := argumentQueryRecord(t, []byte(v)); guarded {
 			t.Errorf("unexpected proof %q", v)
 		}
 	}
-	if plainDocumentCollision([]byte(appendOne), ClassSQLi) {
-		t.Error("bare write treated as query record")
-	}
+	contractBehavior(t, []byte(appendOne), func(s *contractInterval) {
+		if s.explained(ClassSQLi) {
+			t.Error("bare write treated as query record")
+		}
+	})
 }

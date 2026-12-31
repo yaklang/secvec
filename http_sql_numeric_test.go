@@ -4,6 +4,8 @@ package secvec
 
 import (
 	"testing"
+
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestHTTPNumericDecodedField(t *testing.T) {
@@ -21,9 +23,15 @@ func TestHTTPNumericDecodedField(t *testing.T) {
 		{"55=55", false},
 		{"4 OR\n55=55", false},
 	} {
-		got := matchPeeledHighCertaintyExploit([]byte(tc.text))
-		if (got == HTTPBehaviorSQL) != tc.sql {
-			t.Errorf("%q: expected SQL %v, got %v", tc.text, tc.sql, got)
+		view := trimScalar([]byte(tc.text))
+		match := vecplan.SQLExpressions().MatchNumericView(view)
+		if match != tc.sql {
+			t.Errorf("%q: expected numeric predicate %v, got %v", tc.text, tc.sql, match)
+		}
+		mask := computeBytePresenceMask(view)
+		proof := decodedScalarOperationMasked(view, &mask)
+		if (proof.family == HTTPBehaviorSQL.Family()) != tc.sql {
+			t.Errorf("%q: expected SQL %v, got %+v", tc.text, tc.sql, proof)
 		}
 	}
 }

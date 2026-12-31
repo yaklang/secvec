@@ -7,15 +7,6 @@ import (
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-// The execution record and the parameter view are independent projections
-// of a single delivery. Even a field below the selection cut contributes.
-type fieldProvenance struct {
-	width    int
-	tracks   bool
-	relation ragel.ViewRelation
-	activity ragel.RegionActivity
-}
-
 func (f *fieldProvenance) apply(m *httpFieldMeta, trace *FieldExecution, limit int) bool {
 	if trace != nil {
 		*trace = FieldExecution{}
@@ -24,9 +15,7 @@ func (f *fieldProvenance) apply(m *httpFieldMeta, trace *FieldExecution, limit i
 			*trace = FieldExecution{Route: "stream", Minirehs: true, Decoded: a.Decoded, Layers: a.Layers, Morpheme: a.Morpheme, Status: a.Status, RawHits: a.RawHits, NormHits: a.DecodedHits}
 		}
 	}
-	if f.tracks {
-		m.capture(f.relation)
-	}
+	f.attach(m)
 	if limit > 0 && f.width > limit {
 		m.truncated = true
 		return true

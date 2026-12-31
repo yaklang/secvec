@@ -6,41 +6,78 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/projector"
+	"github.com/yaklang/secvec/vecplan"
 )
 
-func TestOperandPlacement(t *testing.T) {
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
-		sc, err := p.NewScratch()
-		if err != nil {
-			t.Fatal(err)
+// Shape is a necessary, not sufficient, condition. In particular the
+// consumer also owns the check for competing cues and width mismatches.
+func contractOperandReader(t testing.TB, portable bool) func(testing.TB, []byte, bool, func(ragel.FlowActions, labelPlacement, []byte)) {
+	t.Helper()
+	p, ids := declaredPayload()
+	if portable {
+		p = p.PureGoView()
+	}
+	sc, err := p.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sc.Close() })
+	var sub ragel.ColumnSubscription
+	return func(t testing.TB, raw []byte, positions bool, inspect func(ragel.FlowActions, labelPlacement, []byte)) {
+		t.Helper()
+		opt := contractColumnOptions()
+		opt.CollectChainPositions = positions
+		_, delivery, err := sub.Scan(p, segmentLanguages(), raw, 0, opt, sc)
+		if err != nil || delivery.Status() != 0 || delivery.Statistics().BytesTotal != len(raw) {
+			t.Fatalf("operand scan positions=%t: %v status=%v", positions, err, delivery.Status())
 		}
-		defer sc.Close()
+		st, actions := delivery.Statistics(), delivery.Results()
+		tr := ragel.TrackRaw
+		spelling := raw
+		if st.HasDecoded {
+			tr = ragel.TrackDecoded
+			spelling = sc.NormBytes() // Independent regexp oracle only.
+		}
+		facts, known := vecplan.CaptureOperand(actions, tr, ids.ids.cmdShellExec, &st, delivery.Coordinates())
+		shape := noPlacement
+		if known {
+			shape = projector.OperandPosition(facts, false)
+		}
+		inspect(delivery, shape, spelling)
+	}
+}
+
+func TestOperandPlacement(t *testing.T) {
+	p, err := standaloneActions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, portable := range []bool{false, true} {
+		read := contractOperandReader(t, portable)
 		check := func(input string, want labelPlacement) {
 			t.Helper()
 			raw := []byte(input)
-			opts := summaryStreamOptions(e, len(raw))
-			opts.CollectChainPositions = true
-			if _, err := p.ScanStream(raw, 0, opts, sc); err != nil {
-				t.Fatal(err)
-			}
-			got := locateOperand(e, sc, raw, operandHints)
-			if got != want {
-				t.Errorf("input=%q, placement=%v want=%v", input, got, want)
-			}
-			if locateOperand(e, sc, raw, operandHints|1<<(DimPrimTemplateExpr-24)) != 0 {
-				t.Fatal("unrelated cue overridden")
-			}
-			if locateOperand(e, sc, raw[1:], operandHints) != 0 {
-				t.Fatal("misaligned input")
-			}
-			opts.CollectChainPositions = false
-			if _, err := p.ScanStream(raw, 0, opts, sc); err != nil {
-				t.Fatal(err)
-			}
-			if locateOperand(e, sc, raw, operandHints) != 0 {
-				t.Fatal("unavailable positions")
-			}
+			read(t, raw, true, func(a ragel.FlowActions, shape labelPlacement, _ []byte) {
+				if want != noPlacement && shape != want {
+					t.Errorf("input=%q, shape=%v want=%v", input, shape, want)
+				}
+				gate := p
+				if got := gate.operandPlacement(a, len(raw), operandHints); got != want || got != noPlacement && got != shape {
+					t.Errorf("input=%q, placement=%v want=%v", input, got, want)
+				}
+				if gate.operandPlacement(a, len(raw), operandHints|1<<(DimPrimTemplateExpr-24)) != noPlacement {
+					t.Fatal("unrelated cue overridden")
+				}
+				if gate.operandPlacement(a, len(raw[1:]), operandHints) != noPlacement {
+					t.Fatal("misaligned input")
+				}
+			})
+			read(t, raw, false, func(a ragel.FlowActions, _ labelPlacement, _ []byte) {
+				if p.operandPlacement(a, len(raw), operandHints) != noPlacement {
+					t.Fatal("unavailable positions")
+				}
+			})
 		}
 		for _, s := range []string{"library|head|sections", "section;tail;collection;reading", "language|less|styling"} {
 			check(s, wordList)
@@ -75,12 +112,11 @@ func TestOperandPlacement(t *testing.T) {
 }
 
 func FuzzOperandList(f *testing.F) {
-	e := getRulesEngine()
-	sc, err := e.prog.NewScratch()
+	read := contractOperandReader(f, false)
+	p, err := standaloneActions()
 	if err != nil {
 		f.Fatal(err)
 	}
-	f.Cleanup(func() { sc.Close() })
 	for _, s := range []string{"shelf|head|section", "nav|head|eight|pages", "garden;tail;guide", "aside|head|", "", "left|tail|right;", "hi;head;hi", "none;tail;topic;more;subjects"} {
 		f.Add(s)
 	}
@@ -90,19 +126,18 @@ func FuzzOperandList(f *testing.F) {
 			return
 		}
 		b := []byte(s)
-		opts := summaryStreamOptions(e, len(b))
-		opts.CollectChainPositions = true
-		if _, err := e.prog.ScanStream(b, 0, opts, sc); err != nil {
-			t.Fatal(err)
-		}
-		if locateOperand(e, sc, b, operandHints) != wordList {
-			return
-		}
-		if sc.Stats.HasDecoded {
-			b = sc.NormBytes()
-		}
-		if !re.Match(b) {
-			t.Errorf("invalid list %q", b)
-		}
+		read(t, b, true, func(a ragel.FlowActions, shape labelPlacement, spelling []byte) {
+			got := p.operandPlacement(a, len(b), operandHints)
+			if got != wordList {
+				return
+			}
+			if shape != wordList {
+				t.Fatal("missing word list neighborhood")
+			}
+			b = spelling
+			if !re.Match(b) {
+				t.Errorf("invalid list %q", b)
+			}
+		})
 	})
 }

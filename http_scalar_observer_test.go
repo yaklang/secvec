@@ -19,32 +19,33 @@ func TestScalarObserverWithoutSource(t *testing.T) {
 		{"Oak", cleanIdent, 1}, {"A1234", cleanIdent, .32}, {"1976-08-04T22:00:00Z", cleanTimestamp, .9},
 		{strings.Repeat("alpha.", 18) + "test", cleanDotTilde, .24}, {"1234", cleanNumber, 1},
 	} {
-		var input scalarSpelling
+		var input scalarColumnSubscription
 		buf := []byte(row.data)
-		x := input.project(buf, plans, false, false, false)
-		if !x.column.complete() {
+		x := captureScalarColumn(t, &input, buf, plans, false, false, false)
+		if !x.column.Distribution.Complete || x.column.Distribution.Width != len(buf) {
 			t.Fatal("missing column")
 		}
-		a := scalarAdmission{kind: row.kind, strict: true, column: x.column}
+		a := x
 		wantWin := httpScalarSyntaxWindow(buf, true)
-		input.reset()
+		input.release()
 		clear(buf)
-		shape, fit := a.sparseShape()
-		if fit != row.fit {
-			t.Fatal("spelling projection", fit)
+		eager, ok := a.project(row.kind, false)
+		if !ok || eager.fit != row.fit {
+			t.Errorf("spelling projection %q complete=%v fit=%v want=%v", row.data, ok, eager.fit, row.fit)
 		}
-		var eager, deferred PVec2x
-		var p pendingSpectrum
-		atom := a.column.terminal()
-		win, decimal := projectScalarObserver(len(buf), shape, fit, false, true, atom, &a, nil, &eager, nil)
-		win2, decimal2 := projectScalarObserver(len(buf), shape, fit, false, true, atom, &a, nil, &deferred, &p)
-		if p.n != 0 {
-			p.finishScalar(deferred[:])
+		deferred, ok := a.project(row.kind, true)
+		if !ok {
+			t.Fatal("unavailable delayed scalar")
 		}
-		if deferred != eager || win2 != win || decimal != decimal2 {
+		if deferred.keys.Width != 0 && !deferred.keys.Finish(&deferred.value, nil) {
+			t.Fatal("cannot finish scalar")
+		}
+		if deferred.value != eager.value || deferred.window != eager.window || deferred.decimal != eager.decimal || deferred.fit != eager.fit || deferred.shape != eager.shape {
 			t.Fatal("observer changed after release")
 		}
-		if !atom.sparseAdmitted() && win != wantWin {
+		atom := classifyTerminal(a.column.Terminal())
+		win := eager.window
+		if !atom.admitted && win != wantWin {
 			t.Fatal("window from other spelling", win, wantWin)
 		}
 	}

@@ -13,20 +13,17 @@ func TestPayloadInlineReference(t *testing.T) {
 	)
 	check := func(raw, family string, want bool) {
 		t.Helper()
-		s := newPayloadStream([]byte(raw))
-		defer s.close()
-		if !s.next() {
-			t.Fatalf("scan failed %v", s.err)
-		}
-		if got := s.inlineReference(family); got != want {
-			t.Errorf("reference for %q as %s = %t, want %t", raw, family, got, want)
-		}
-		if want {
-			s.sum.hardExploit = true
-			if s.inlineReference(family) {
-				t.Errorf("ignored corroborating evidence in %q", raw)
+		contractBehavior(t, []byte(raw), func(s *contractInterval) {
+			if got := s.explained(family); got != want {
+				t.Errorf("reference for %q as %s = %t, want %t", raw, family, got, want)
 			}
-		}
+			if want {
+				s.z.seed.sum.hardExploit = true
+				if s.explained(family) {
+					t.Errorf("ignored corroborating evidence in %q", raw)
+				}
+			}
+		})
 	}
 	check(link, ClassReconScanner, true)
 	check(strings.Replace(link, "ui)", "ui/)", 1), ClassReconScanner, true)

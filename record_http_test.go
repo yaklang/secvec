@@ -29,7 +29,7 @@ func TestRecordHTTPFileKinds(t *testing.T) {
 		{"padded type", response + "Content-Type: text/plain \r\n\r\nFriday", ""},
 		{"unfinished", response + "Content-Type: text/plain\r\n", ""},
 	} {
-		if got := plainHTTPMessageKind([]byte(tc.message)); got != tc.kind {
+		if got := argumentContractFile(t, []byte(tc.message)).Kind(); got != tc.kind {
 			t.Errorf("%s got %q want %q", tc.name, got, tc.kind)
 		}
 	}
@@ -47,7 +47,7 @@ func TestRecordHTTPFileMultipart(t *testing.T) {
 		{"other closing layout", strings.Replace(part, "--may--\r\n", "--may--\n", 1), ""},
 		{"padded boundary", strings.Replace(part, "--may\r\n", "--may \n", 1), ""},
 	} {
-		if got := plainHTTPMessageKind([]byte(header + tc.body)); got != tc.want {
+		if got := argumentContractFile(t, []byte(header+tc.body)).Kind(); got != tc.want {
 			t.Errorf("%s got %q want %q", tc.name, got, tc.want)
 		}
 	}

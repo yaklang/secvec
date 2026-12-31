@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"encoding/json"
+	"github.com/yaklang/secvec/vecplan"
 	"net/url"
 	"strings"
 	"testing"
@@ -16,7 +17,8 @@ func TestFilteredReadTokens(t *testing.T) {
 		"select count(*) from inventory where arrived between '2022-05-01' and '2023-05-01';",
 		"SELECT sku FROM inventory WHERE quantity >= 28 order by sku asc;",
 	} {
-		if !isVerifiedORMQueryBytesOpts([]byte(s), true) || isVerifiedORMQueryBytes([]byte(s)) {
+		facts := vecplan.ReadForms(vecplan.ReadStatementForms().Classify([]byte(s)))
+		if !facts.Accept(true) || facts.Accept(false) {
 			t.Errorf("missing or overbroad read proof for %q", s)
 		}
 	}
@@ -25,7 +27,7 @@ func TestFilteredReadTokens(t *testing.T) {
 		"quantity=7 /* note */", "quantity=7 -- note", "quantity=7; SELECT 2",
 		"quantity=7 ORDER BY 1", "quantity=7 + 4", "quantity='East''s'", "quantity between 4 and vendor",
 		"quantity=(select unit from vendor)", "/*x*/quantity=5"} {
-		if isVerifiedORMQueryBytesOpts([]byte(prefix+s+";"), true) {
+		if vecplan.ReadForms(vecplan.ReadStatementForms().Classify([]byte(prefix + s + ";"))).Accept(true) {
 			t.Errorf("resolved %q", s)
 		}
 	}
@@ -39,7 +41,7 @@ func TestNumericSQLFieldViews(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := jsonNumericSQL(body[1 : len(body)-1]); got != want {
+		if got := contractNumericInput(body[1:len(body)-1], true); got != want {
 			t.Errorf("JSON field %q got %v", field, got)
 		}
 	}
@@ -50,10 +52,10 @@ func TestNumericSQLFieldViews(t *testing.T) {
 	check(strings.ReplaceAll(ordering, " ", `\x2z`), false)
 	check("31 ORDER BY title", false)
 	check(strings.Repeat("1", maxNumericView)+ordering, false)
-	if jsonNumericSQL([]byte(`31\qORDER BY 6 DESC`)) || peeledNumericSQL([]byte(url.QueryEscape(ordering))) {
+	if contractNumericInput([]byte(`31\qORDER BY 6 DESC`), true) || contractNumericInput([]byte(url.QueryEscape(ordering)), false) {
 		t.Fatal("malformed JSON or implicit second plus decode")
 	}
-	if !peeledNumericSQL([]byte(strings.ReplaceAll(url.QueryEscape(ordering), "+", "%20"))) ||
+	if !contractNumericInput([]byte(strings.ReplaceAll(url.QueryEscape(ordering), "+", "%20")), false) ||
 		decodedNumericSQL([]byte(ordering), false) {
 		t.Fatal("wrong scalar role after transport decoding")
 	}

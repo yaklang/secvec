@@ -69,29 +69,27 @@ func TestArgumentAssignment(t *testing.T) {
 		{"/calc?input=", out, "\x00", "", false},
 		{"/calc?x=7&", out, "", "", false},
 	} {
-		s := newPayloadStream([]byte(tc.pre + tc.fragment + tc.post))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		var d PayloadDetection
-		if got := s.argumentWitness(&d); got != (tc.want != "") || got != d.Alert {
-			t.Errorf("%q: got %v want family %q", s.raw, got, tc.want)
-		} else if got {
-			a := d.Evidence
-			if !a.Localized || d.Review || a.Decoded != tc.decoded || d.Family != tc.want || d.Source != PayloadFromBehavior || a.ByteStart != len(tc.pre) || a.ByteEnd != len(tc.pre)+len(tc.fragment) {
-				t.Errorf("invalid evidence for %q: %v", s.raw, a)
+		contractBehavior(t, []byte(tc.pre+tc.fragment+tc.post), func(s *contractInterval) {
+			d := s.candidate(PayloadDetection{})
+			if got := (d.Source == PayloadFromBehavior); got != (tc.want != "") || got != d.Alert {
+				t.Errorf("%q: got %v want family %q", tc.pre+tc.fragment+tc.post, got, tc.want)
+			} else if got {
+				a := d.Evidence
+				if !a.Localized || d.Review || a.Decoded != tc.decoded || d.Family != tc.want || d.Source != PayloadFromBehavior || a.ByteStart != len(tc.pre) || a.ByteEnd != len(tc.pre)+len(tc.fragment) {
+					t.Errorf("invalid evidence for %q: %v", tc.pre+tc.fragment+tc.post, a)
+				}
+				veto := PayloadDetection{Prediction: Prediction{AllowlistVetoed: true}}
+				sentinel := PayloadDetection{Alert: true, Family: ClassXSS}
+				if s.candidate(veto).Alert || s.candidate(sentinel).Alert || s.z.best.Family != ClassXSS {
+					t.Fatal("overrode an existing decision")
+				}
+				s.z.seed.sum.inCodeFence = true
+				if s.candidate(PayloadDetection{}).Alert {
+					t.Fatal("promoted a fenced example")
+				}
 			}
-			veto := PayloadDetection{Prediction: Prediction{AllowlistVetoed: true}}
-			sentinel := PayloadDetection{Alert: true, Family: ClassXSS}
-			if s.argumentWitness(&veto) || s.argumentWitness(&sentinel) || sentinel.Family != ClassXSS {
-				t.Fatal("overrode an existing decision")
-			}
-			s.sum.inCodeFence = true
-			if s.argumentWitness(&PayloadDetection{}) {
-				t.Fatal("promoted a fenced example")
-			}
-		}
-		s.close()
+
+		})
 	}
 }
 
@@ -124,19 +122,17 @@ func TestFileTransition(t *testing.T) {
 		{"prose " + from + "&" + action, false, false},
 	} {
 		const prefix, tail = "id=3&", "&theme=dark"
-		s := newPayloadStream([]byte(prefix + tc.fields + tail))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		var d PayloadDetection
-		ok := s.argumentWitness(&d)
-		s.close()
-		ev := d.Evidence
-		if ok != tc.match || ok && (!d.Alert || d.Review || d.Family != ClassCodeWebShell ||
-			!ev.Localized || ev.DominantChain != "file_type_transition" || ev.Decoded != tc.decoded ||
-			ev.ByteStart != len(prefix) || ev.ByteEnd != len(prefix)+len(tc.fields)) {
-			t.Errorf("match=%v evidence=%v on %q", ok, ev, tc.fields)
-		}
+		contractBehavior(t, []byte(prefix+tc.fields+tail), func(s *contractInterval) {
+			d := s.candidate(PayloadDetection{})
+			ok := d.Source == PayloadFromBehavior
+			ev := d.Evidence
+			if ok != tc.match || ok && (!d.Alert || d.Review || d.Family != ClassCodeWebShell ||
+				!ev.Localized || ev.DominantChain != "file_type_transition" || ev.Decoded != tc.decoded ||
+				ev.ByteStart != len(prefix) || ev.ByteEnd != len(prefix)+len(tc.fields)) {
+				t.Errorf("match=%v evidence=%v on %q", ok, ev, tc.fields)
+			}
+
+		})
 	}
 }
 
@@ -150,51 +146,49 @@ func FuzzArgumentWitness(f *testing.F) {
 		if len(b) == 0 || len(b) > 800 {
 			return
 		}
-		s := newPayloadStream(b)
-		defer s.close()
-		if !s.next() {
-			return
-		}
-		var d PayloadDetection
-		if !s.argumentWitness(&d) {
-			return
-		}
-		a := d.Evidence
-		if a.ByteStart < 0 || a.ByteStart >= a.ByteEnd || a.ByteEnd > len(b) || !a.Localized || !d.Alert || d.Review || d.Source != PayloadFromBehavior {
-			t.Fatal("unmapped decision")
-		}
-		text := b[a.ByteStart:a.ByteEnd]
-		if a.Decoded {
-			if v, err := url.PathUnescape(string(text)); err == nil && s.ws.sc.Stats.HexUniEsc == 0 && s.ws.sc.Stats.HTMLEntCount == 0 && s.ws.sc.Stats.Backslashes == 0 {
-				text = []byte(v)
-			} else {
+		contractBehavior(t, b, func(s *contractInterval) {
+			d := s.candidate(PayloadDetection{})
+			if d.Source != PayloadFromBehavior {
 				return
 			}
-		}
-		switch d.Family {
-		case ClassCMDi:
-			if a.DominantChain == "address_pipeline" {
-				if a.ByteStart < 2 || b[a.ByteStart-1] != '=' || b[0] != '/' ||
-					len(text) < 3 || text[0] != '|' || a.ByteEnd < len(b) && b[a.ByteEnd] != '&' {
-					t.Fatal("unbound address field")
+			a := d.Evidence
+			if a.ByteStart < 0 || a.ByteStart >= a.ByteEnd || a.ByteEnd > len(b) || !a.Localized || !d.Alert || d.Review || d.Source != PayloadFromBehavior {
+				t.Fatal("unmapped decision")
+			}
+			text := b[a.ByteStart:a.ByteEnd]
+			if a.Decoded {
+				if v, err := url.PathUnescape(string(text)); err == nil && s.z.stats.HexUniEsc == 0 && s.z.stats.HTMLEntCount == 0 && s.z.stats.Backslashes == 0 {
+					text = []byte(v)
+				} else {
+					return
 				}
-				return
 			}
-			if len(text) < 2 || text[0] != '`' || text[len(text)-1] != '`' || bytes.Count(text, []byte("`")) != 2 {
-				t.Fatal("unbound command")
-			}
-		case ClassCodeWebShell:
-			if a.DominantChain == "file_type_transition" {
-				if !bytes.Contains(text, []byte("&")) || bytes.Count(text, []byte("=")) < 2 || !bytes.Contains(text, []byte("|")) {
-					t.Fatal("unbound file transition")
+			switch d.Family {
+			case ClassCMDi:
+				if a.DominantChain == "address_pipeline" {
+					if a.ByteStart < 2 || b[a.ByteStart-1] != '=' || b[0] != '/' ||
+						len(text) < 3 || text[0] != '|' || a.ByteEnd < len(b) && b[a.ByteEnd] != '&' {
+						t.Fatal("unbound address field")
+					}
+					return
 				}
-				return
+				if len(text) < 2 || text[0] != '`' || text[len(text)-1] != '`' || bytes.Count(text, []byte("`")) != 2 {
+					t.Fatal("unbound command")
+				}
+			case ClassCodeWebShell:
+				if a.DominantChain == "file_type_transition" {
+					if !bytes.Contains(text, []byte("&")) || bytes.Count(text, []byte("=")) < 2 || !bytes.Contains(text, []byte("|")) {
+						t.Fatal("unbound file transition")
+					}
+					return
+				}
+				if !a.Decoded || !bytes.HasSuffix(text, []byte(");")) || !bytes.Contains(text, []byte("(")) {
+					t.Fatal("unbound call")
+				}
+			default:
+				t.Fatal("unexpected family")
 			}
-			if !a.Decoded || !bytes.HasSuffix(text, []byte(");")) || !bytes.Contains(text, []byte("(")) {
-				t.Fatal("unbound call")
-			}
-		default:
-			t.Fatal("unexpected family")
-		}
+
+		})
 	})
 }

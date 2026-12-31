@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"bytes"
+	"github.com/yaklang/minirehs/ragel"
 	"regexp"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ var layoutExamples = []struct{ label, text, permuted string }{
 }
 
 func TestStructuredLiteralGuards(t *testing.T) {
+	read := contractScalarReader(t, false)
 	for _, tc := range layoutExamples {
 		var freq [256]int
 		for _, b := range []byte(tc.text) {
@@ -33,57 +35,59 @@ func TestStructuredLiteralGuards(t *testing.T) {
 		if freq != ([256]int{}) {
 			t.Fatalf("unequal reference histograms for %q", tc.text)
 		}
-		s := newPayloadStream([]byte(tc.text))
-		if !s.next() || !s.structuredLiteral(tc.label) {
+		s := read([]byte(tc.text))
+		if !s.explainsLiteral(tc.label) {
 			t.Fatalf("no layout for %q", tc.text)
 		}
-		if s.structuredLiteral(ClassXSS) {
+		if s.explainsLiteral(ClassXSS) {
 			t.Fatal("overrode another family")
 		}
-		sc := s.ws.sc
-		for _, change := range []func(*payloadStream){
-			func(q *payloadStream) { q.pre.peak = 0.01 },
-			func(q *payloadStream) { q.pre.active = 1 },
-			func(q *payloadStream) { q.sum.hardExploit = true },
-			func(q *payloadStream) { q.sum.inCodeFence = true },
-			func(q *payloadStream) { q.sum.zeroChainHits = false },
-			func(q *payloadStream) { q.sum.dominantChainID = 1 },
-			func(q *payloadStream) { q.raw = q.raw[1:] },
-			func(q *payloadStream) { q.vector[DimReconScannerSignal] = 0.3 },
+		for _, change := range []func(*scalarLayoutContext){
+			func(q *scalarLayoutContext) {
+				q.pre.peak = 0.01
+				q.vector[DimPrimTemplateExpr] = q.pre.peak
+			},
+			func(q *scalarLayoutContext) {
+				q.pre.active = 1
+				q.vector[24] = 1
+			},
+			func(q *scalarLayoutContext) { q.sum.hardExploit = true },
+			func(q *scalarLayoutContext) { q.sum.inCodeFence = true },
+			func(q *scalarLayoutContext) { q.sum.zeroChainHits = false },
+			func(q *scalarLayoutContext) { q.sum.dominantChainID = 1 },
+			func(q *scalarLayoutContext) { q.sum.span.Start++ },
+			func(q *scalarLayoutContext) { q.vector[DimReconScannerSignal] = 0.3 },
 		} {
 			a := s
 			change(&a)
-			if a.structuredLiteral(tc.label) {
+			if a.explainsLiteral(tc.label) {
 				t.Fatal("overrode a competing cue or an incomplete record")
 			}
 		}
-		sc.Stats.HasDecoded = true
-		if s.structuredLiteral(tc.label) {
+		s.stats.HasDecoded = true
+		if s.explainsLiteral(tc.label) {
 			t.Fatal("accepted a second view")
 		}
-		s.close()
 		for _, text := range []string{tc.permuted, tc.text + ";next", tc.text + "%0a", tc.text + "\x00", tc.text + " | head", tc.text + "{{value}}", tc.text + "%2520extra", "x " + tc.text, tc.text + strings.Repeat("_1", 17)} {
-			b := newPayloadStream([]byte(text))
-			if !b.next() || b.structuredLiteral(tc.label) {
+			if s := read([]byte(text)); s.explainsLiteral(tc.label) {
 				t.Errorf("unexpected layout for %q", text)
 			}
-			b.close()
 		}
 	}
 }
 
 func TestComparisonRequiresTypedOperands(t *testing.T) {
+	read := contractScalarReader(t, false)
 	for _, text := range []string{
 		`total(1)==2`, `total(1.5)=2`, `total(-1u)==3.5`, `total(1.2)==count`,
 		`total(1.5)>=2 extra`, `total(size(1.5))==2`, `total(1.0)==2==3`,
 		`$[?@.name=='one"]`, `$[?@.name==other]`, `$[?@.size>=42u]`,
 		`$[?@.id>2||@.id<9]`, `$[?@.id==7]tail`, `$[?@.size=="a.b"]`,
 	} {
-		s := newPayloadStream([]byte(text))
-		if !s.next() || s.structuredLiteral(ClassCMDi) {
+		if s := read([]byte(text)); s.explainsLiteral(ClassCMDi) {
 			t.Errorf("accepted ambiguous layout %q", text)
 		}
-		s.close()
+
 	}
 }
 
@@ -109,28 +113,21 @@ func FuzzLiteralLayout(f *testing.F) {
 	filter := regexp.MustCompile(`^\$\[\?@\.` + id + op + `(?:` + decimal + `|true|false|null|"[a-zA-Z0-9]*"|'[a-zA-Z0-9]*')\]$`)
 	compare := regexp.MustCompile(`^` + id + `\(` + number + `\)` + op + number + `$`)
 	untyped := regexp.MustCompile(`^` + id + `\(-?[0-9]+\)` + op + `-?[0-9]+$`)
-	e := getRulesEngine()
-	sc, err := e.prog.NewScratch()
-	if err != nil {
-		f.Fatal(err)
-	}
-	f.Cleanup(func() { sc.Close() })
+	read := contractLayoutReader(f, false, false)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if !indexLiteral(b) || bytes.IndexByte(b, 0) >= 0 {
+		if len(b) > ragel.MaxLayoutBytes || bytes.IndexByte(b, 0) >= 0 {
 			return
 		}
-		o := summaryStreamOptions(e, len(b))
-		o.CollectRawLayout = true
-		if _, err := e.prog.ScanStream(b, 0, o, sc); err != nil {
-			t.Fatal(err)
-		}
-		if l := sc.RawLayout(); l != nil {
-			x := literalLayout{b, l}
-			if x.numberedFile() != file.Match(b) || x.rangeCall() && (!call.Match(b) || bytes.Count(b, []byte{'('}) != bytes.Count(b, []byte{')'})) ||
-				x.typedRecord() && !record.Match(b) || x.arrayPairs() && !form.Match(b) || x.segmentedID() && !ident.Match(b) ||
-				x.comparison() != (filter.Match(b) || compare.Match(b) && !untyped.Match(b)) {
+		read(t, b, func(l contractLayout) {
+			if !l.compact {
+				return
+			}
+			isFile, isRange, isRecord, isArray, isID, isComparison := l.facts.literalRoles()
+			if isFile != file.Match(b) || isRange && (!call.Match(b) || bytes.Count(b, []byte{'('}) != bytes.Count(b, []byte{')'})) ||
+				isRecord && !record.Match(b) || isArray && !form.Match(b) || isID && !ident.Match(b) ||
+				isComparison != (filter.Match(b) || compare.Match(b) && !untyped.Match(b)) {
 				t.Fatalf("unaccounted punctuation in %q", b)
 			}
-		}
+		})
 	})
 }

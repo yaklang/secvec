@@ -8,20 +8,43 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestHTTPRelationSpanGuards(t *testing.T) {
-	e := getRulesEngine()
-	sc, err := e.prog.NewScratch()
+	p, err := compiledFieldObservations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := p.NewRegionScanner()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sc.Close()
-	scan := func(raw string) {
+	scan := func(raw string, track ragel.TrackKind, width int, relation uint64) bool {
 		t.Helper()
-		if _, err := e.prog.ScanStream([]byte(raw), 0, summaryStreamOptions(e, len(raw)), sc); err != nil {
+		var matches uint64
+		var emitted int
+		if err := sc.BeginOptionsOutputs(0, ragel.StreamOptions{EnableInlineDecode: true}, ragel.RegionLimits{}, func(o ragel.RegionOutput) {
+			emitted++
+			bits, ok := o.Literals(track).Classes(vecplan.ScopedRelations())
+			if !ok || o.Meta().Length(track) != width || o.Index() != 0 {
+				t.Fatalf("missing relation on %v, width=%d want %d", track, o.Meta().Length(track), width)
+			}
+			matches = bits
+		}); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := sc.Push(0, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sc.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		if emitted != 1 {
+			t.Fatalf("%d relation deliveries", emitted)
+		}
+		return matches&relation != 0
 	}
 	const open = "<script>"
 	const closeTag = "</script>"
@@ -44,8 +67,7 @@ func TestHTTPRelationSpanGuards(t *testing.T) {
 			if tr == ragel.TrackDecoded {
 				v = strings.ReplaceAll(url.QueryEscape(v), "+", "%20")
 			}
-			scan(v)
-			if got := (trackRelations{sc.Actions(), tr, len(tc.path)}).boundPath(&e.ids); got != tc.want {
+			if got := scan(v, tr, len(tc.path), vecplan.RelativeSystemPath); got != tc.want {
 				t.Errorf("target %q track=%v got=%t", v, tr, got)
 			}
 		}
@@ -61,8 +83,7 @@ func TestHTTPRelationSpanGuards(t *testing.T) {
 		{open + term + closeTag + open + closeTag, false},
 		{open + "text" + closeTag, false},
 	} {
-		scan(tc.data)
-		if got := packedScript(sc, e, ragel.TrackRaw, []byte(tc.data)); got != tc.want {
+		if got := scan(tc.data, ragel.TrackRaw, len(tc.data), vecplan.SymbolicScript); got != tc.want {
 			t.Errorf("element %q got=%t", tc.data, got)
 		}
 	}
@@ -80,8 +101,7 @@ func TestHTTPRelationSpanGuards(t *testing.T) {
 			if tr == ragel.TrackDecoded {
 				v = strings.ReplaceAll(url.QueryEscape(v), "+", "%20")
 			}
-			scan(v)
-			if got := (trackRelations{sc.Actions(), tr, len(tc.attribute)}).attributeCall(&e.regs, &e.ids, sc.Stats.BytesTotal, sc.Coordinates()); got != tc.want {
+			if got := scan(v, tr, len(tc.attribute), vecplan.StyleExpressionCall); got != tc.want {
 				t.Errorf("attribute %q track=%v got=%t", v, tr, got)
 			}
 		}

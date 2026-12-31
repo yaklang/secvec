@@ -11,19 +11,17 @@ func TestEncodedLineCallRequiresBothSides(t *testing.T) {
 	const sample = "exec%20%23note%0d%0a%20%28placeholder%29"
 	check := func(raw string, want bool) {
 		t.Helper()
-		s := newPayloadStream([]byte(raw))
-		defer s.close()
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		var d PayloadDetection
-		if got := s.lineWitness(&d); got != want {
-			t.Fatalf("call binding %v, want %v for %q", got, want, raw)
-		}
-		if want && (!d.Alert || d.Review || !d.Evidence.Decoded || !d.Evidence.Localized ||
-			d.Evidence.ByteStart != 0 || d.Evidence.ByteEnd != len(raw) || d.Family != ClassCodeWebShell) {
-			t.Fatalf("bad attribution %+v", d.Evidence)
-		}
+		contractBehavior(t, []byte(raw), func(s *contractInterval) {
+			d := s.candidate(PayloadDetection{})
+			if got := (d.Source == PayloadFromBehavior); got != want {
+				t.Fatalf("call binding %v, want %v for %q", got, want, raw)
+			}
+			if want && (!d.Alert || d.Review || !d.Evidence.Decoded || !d.Evidence.Localized ||
+				d.Evidence.ByteStart != 0 || d.Evidence.ByteEnd != len(raw) || d.Family != ClassCodeWebShell) {
+				t.Fatalf("bad attribution %+v", d.Evidence)
+			}
+
+		})
 	}
 	check(sample, true)
 	for _, pair := range [][2]string{

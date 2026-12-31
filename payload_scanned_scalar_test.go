@@ -3,14 +3,16 @@ package secvec
 import (
 	"math"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/projector"
 )
 
 // HTTP's scalar projection has a different contract. Standalone input still
 // needs the full streaming statistics, even for a single short token.
 func TestScannedScalarSignals(t *testing.T) {
-	e := getRulesEngine()
-	w := e.acquireWorkspace()
-	defer e.releaseWorkspace(w)
+	var session FieldSession
+	var interval PayloadIntervalCheck
 	for _, tc := range []struct {
 		raw     string
 		decoded int
@@ -25,18 +27,25 @@ func TestScannedScalarSignals(t *testing.T) {
 		{"part--", 0, map[int]float32{DimCommentNullSignal: .55}},
 		{"07", 0, map[int]float32{DimNumericPurity: 1, DimHeadTailDiverge: 0, Dim2xSuppressCleanStruct: 0}},
 	} {
-		s := payloadStreamUsing([]byte(tc.raw), w)
-		if !s.next() || s.offset != len(tc.raw) || w.sc.Stats.BytesTotal != len(tc.raw) || w.sc.Stats.B64Len != tc.decoded || s.pre != (payloadCues{}) {
-			t.Fatalf("%q: bytes=%d offset=%d b64=%d cues=%+v err=%v", tc.raw, w.sc.Stats.BytesTotal, s.offset, w.sc.Stats.B64Len, s.pre, s.err)
+		// Test the complete interval submitted by the scan. The standalone
+		// model row is also checked separately against its retained facts.
+		var row PVec2x
+		s := captureContractInterval(t, &session, []byte(tc.raw), func(a ragel.FlowActions) {
+			var missing projector.Requirement
+			row, missing = interval.Project(a, len(tc.raw), false)
+			if missing != 0 {
+				t.Fatalf("%q: unavailable interval facts %#x", tc.raw, missing)
+			}
+		})
+		before := payloadSignals(&row)
+		if s.field.Facts.RawEnd != len(tc.raw) || s.stats.BytesTotal != len(tc.raw) || s.stats.B64Len != tc.decoded || before != (payloadCues{}) {
+			t.Fatalf("%q: bytes=%d offset=%d b64=%d cues=%+v", tc.raw, s.stats.BytesTotal, s.field.Facts.RawEnd, s.stats.B64Len, before)
 		}
 		for d, want := range tc.want {
-			if got := s.vector[d]; math.Float32bits(got) != math.Float32bits(want) {
+			if got := row[d]; math.Float32bits(got) != math.Float32bits(want) {
 				t.Errorf("%q dim %d = %g, want %g", tc.raw, d, got, want)
 			}
 		}
-		if s.next() || s.err != nil {
-			t.Fatal(tc.raw, "extra segment or error", s.err)
-		}
-		s.close()
+
 	}
 }

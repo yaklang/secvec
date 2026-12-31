@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Exercise the same two spelling modes and production window sizes with a
@@ -33,7 +34,7 @@ func TestArchiveLiteralMargins(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := len(src)
-		f := trackLiterals(s, ragel.TrackRaw, n)
+		f := contractProjection(s.ProjectLiterals(ragel.TrackRaw, n), n)
 		if _, ok := f.source.Bounds(plan); !ok {
 			t.Fatal("missing bound output")
 		}
@@ -80,36 +81,36 @@ func TestArchiveLiteralMargins(t *testing.T) {
 }
 
 func TestArchiveLiteralProductionBinding(t *testing.T) {
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
-		s, err := p.NewScratch()
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, portable := range []bool{false, true} {
+		capture := contractColumn(t, portable)
 		raw := bytes.Repeat([]byte("classroom%20notes. 文档\n"), 1700)
-		if _, err := p.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, s); err != nil {
-			t.Fatal(err)
-		}
-		for k, v := range [][]byte{raw, s.NormBytes()} {
-			f := trackLiterals(s, ragel.TrackKind(k), len(v))
-			if m, ok := f.source.Bounds(archiveLiterals); !ok || m != (ragel.LiteralBounds{}) {
-				t.Fatalf("track %d missing committed absence", k)
+		capture(raw, func(a ragel.FlowActions, decoded []byte) {
+			st := a.Statistics()
+			if !st.HasDecoded || len(decoded) != st.NormLen || len(decoded) == 0 {
+				t.Fatal("missing decoded archive view")
 			}
-			if f.archiveMarkers(v) != (archiveWindows{}) || f.hasPharPolyglotArchive(v) || hasPharPolyglotArchive(v) {
-				t.Fatal("ordinary document changed")
+			for k, v := range [][]byte{raw, decoded} {
+				tr := ragel.TrackKind(k)
+				f := contractLiterals(a, tr, len(v))
+				if m, ok := f.source.Bounds(archiveLiterals); !ok || m != (ragel.LiteralBounds{}) {
+					t.Fatalf("track %d missing committed absence", k)
+				}
+				if f.archiveMarkers(v) != (archiveWindows{}) || f.hasPharPolyglotArchive(v) || hasPharPolyglotArchive(v) {
+					t.Fatal("ordinary document changed")
+				}
+				// The new column separates archive evidence from the classical
+				// mask. Require the archive product on *each* complete spelling.
+				records, ok := vecplan.Containers(a, tr)
+				if !ok {
+					t.Fatalf("track %d missing container column", k)
+				}
+				if archive, ready := records.Archive(a, tr, f.source, archiveLiterals); !ready || archive {
+					t.Fatalf("track %d did not commit a negative archive result: ready=%v match=%v", k, ready, archive)
+				}
+				if got, ok := contractWitness(t, a, tr, observedTerms(f.source)); ok || got.serialized != 0 {
+					t.Fatal("unexpected field result")
+				}
 			}
-			mask := s.Stats.RawByteMask
-			if k == int(ragel.TrackDecoded) {
-				mask = s.Stats.NormByteMask
-			}
-			absent := classicalExclusions(s.Actions(), ragel.TrackKind(k), &e.flags)
-			if plan, _ := mayHaveClassicalMask(v, mask, len(v), false, absent); plan&checkBinary == 0 {
-				t.Fatalf("track %d did not exercise the archive path", k)
-			}
-			if got, ok := f.classicalView(v, 0, mask, len(v), false, absent, nil); ok || got.serialized != 0 {
-				t.Fatal("unexpected field result")
-			}
-		}
-		s.Close()
+		})
 	}
 }

@@ -39,9 +39,6 @@ func BenchmarkHTTPStartPath(b *testing.B) {
 	samples := startPathSamples()
 	for _, phase := range []string{"Normalize", "Split", "SharedSplit", "Together"} {
 		b.Run(phase, func(b *testing.B) {
-			pb := httpParamBatch{regions: &httpRegionBudget{screen: true}}
-			pb.init()
-			buf := make([]byte, 0, 128)
 			var head plans.Head
 			var start plans.StartLine
 			var prefix ragel.PathBatch
@@ -57,21 +54,41 @@ func BenchmarkHTTPStartPath(b *testing.B) {
 					head.SplitStartPath(plans.RequestHead(), s.wire, &start, plans.RequestPath(), &prefix)
 					continue
 				}
-				pb.slots, pb.rawSlices = pb.slots[:0], pb.rawSlices[:0]
-				pb.regions.used = 0
+				path := s.path
 				if phase == "Normalize" {
-					normalizePathInto(s.path, s.wire, s.text, buf, &pb)
-					continue
+					if err := prefix.Reset(plans.RequestPath()); err != nil {
+						b.Fatal(err)
+					}
+				} else {
+					line, _ := head.SplitStartPath(plans.RequestHead(), s.wire, &start, plans.RequestPath(), &prefix)
+					path = line[start.PathStart:start.PathEnd]
 				}
-				line, _ := head.SplitStartPath(plans.RequestHead(), s.wire, &start, plans.RequestPath(), &prefix)
-				normalizePathPrefix(line[start.PathStart:start.PathEnd], s.wire, s.text, buf, &pb, &prefix)
+				var layout HTTPRouteProjection
+				var item ragel.PathSegment
+				for {
+					valid, err := prefix.Next(path, &item)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if valid {
+						layout.Commit(item, len(path), true)
+					}
+					if !valid || !item.More {
+						break
+					}
+				}
+				if prefix.Facts().Bytes != len(path) {
+					b.Fatal("missing request path")
+				}
+				if !layout.Complete(prefix.Facts(), len(path)) {
+					b.Fatal("unobserved path layout")
+				}
 			}
 		})
 	}
 }
 
-func TestHTTPStartPathParity(t *testing.T) {
-	var prefix ragel.PathBatch
+func argumentPathCases() []startPathSample {
 	samples := startPathSamples()
 	for _, text := range []string{
 		"HEAD https://example.test/guide/book?lang=fr HTTP/1.1\r\n",
@@ -82,6 +99,33 @@ func TestHTTPStartPathParity(t *testing.T) {
 	} {
 		samples = append(samples, startPathSample{wire: []byte(text), text: text})
 	}
+	return samples
+}
+
+func TestArgumentContractPathEvents(t *testing.T) {
+	var prefix ragel.PathBatch
+	for _, s := range argumentPathCases() {
+		var head plans.Head
+		var row plans.StartLine
+		line, _ := head.SplitStartPath(plans.RequestHead(), s.wire, &row, plans.RequestPath(), &prefix)
+		raw := line[row.PathStart:row.PathEnd]
+		got := argumentContractPath(t, raw, &prefix)
+		want := argumentContractPath(t, raw, nil)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("path event mismatch at width %d", len(raw))
+		}
+		for _, item := range got.segments {
+			seg := raw[item.Start:item.End]
+			if item.Count != bytes.Count(seg, []byte("+")) || bytes.ContainsRune(seg, '/') || item.First != seg[0] || item.Last != seg[len(seg)-1] {
+				t.Fatalf("segment boundaries %+v", item)
+			}
+		}
+	}
+}
+
+func TestHTTPStartPathParity(t *testing.T) {
+	var prefix ragel.PathBatch
+	samples := argumentPathCases()
 	for _, screen := range []bool{false, true} {
 		for _, s := range samples {
 			var a, b plans.Head
@@ -95,25 +139,62 @@ func TestHTTPStartPathParity(t *testing.T) {
 			if s.path != nil && (prefix.Facts().Bytes != len(s.path) || !bytes.Equal(raw, s.path)) {
 				t.Fatalf("%q projected %d bytes", s.text, prefix.Facts().Bytes)
 			}
-			var got, want httpParamBatch
-			if screen {
-				got.regions = &httpRegionBudget{screen: true}
-				want.regions = &httpRegionBudget{screen: true}
+			shared := argumentContractPath(t, raw, &prefix)
+			direct := argumentContractPath(t, raw, nil)
+			if !reflect.DeepEqual(shared, direct) {
+				t.Fatalf("row/path distinction %q", s.text)
 			}
-			got.init()
-			want.init()
-			dst, d, n := normalizePathPrefix(raw, s.wire, s.text, []byte("GET "), &got, &prefix)
-			ref, rd, rn := normalizePathInto(raw, s.wire, s.text, []byte("GET "), &want)
-			if !bytes.Equal(dst, ref) || d != rd || n != rn || got.wireIntegrity.path != want.wireIntegrity.path || !reflect.DeepEqual(got.slots, want.slots) || !reflect.DeepEqual(got.rawSlices, want.rawSlices) {
-				t.Fatalf("%q got %q %d %d, want %q %d %d", s.text, dst, d, n, ref, rd, rn)
+
+			// Match the row subscriber against the complete request's
+			// endpoint, physical slots, original addresses and budget.
+			var split FieldSession
+			if err := split.ResetHTTP(plans.FlowRequest, 0, func(FieldResult) {}); err != nil {
+				t.Fatal(err)
 			}
-			if screen && (got.regions.pathField != want.regions.pathField || got.regions.pathLeaf != want.regions.pathLeaf || got.regions.used != want.regions.used) {
+			cut := x.PathStart + len(raw)/2
+			for i, chunk := range [][]byte{s.wire[:cut], s.wire[cut:]} {
+				if n, err := split.Feed(chunk, i == 1); err != nil || n != len(chunk) {
+					t.Fatal(n, err)
+				}
+			}
+			got, fd := argumentContractRequest(t, s.wire, screen)
+			endpoint, projection, names, spans := argumentExpectedRoute(t, x, raw, shared, screen)
+			depth, dynamic, facts := projection.Depth, projection.Dynamic, shared.facts
+			field, leaf, used := projection.LeafField, projection.LeafWidth, projection.FieldBytes
+			coverage := split.Coverage()
+			ok := projection.Complete(facts, len(raw)) && coverage.Done && coverage.WireBytes == len(s.wire)
+			if !ok || facts != direct.facts || facts != got.batch.wireIntegrity.path.facts || endpoint != fd.EndpointTemplate ||
+				fd.Vec2x[Dim2xHTTPPathDepth] != float32(min(depth, 8))/8 ||
+				fd.Vec2x[Dim2xHTTPPathDynRatio] != float32(dynamic)/float32(max(depth, 1)) {
+				t.Fatalf("%q endpoint=%q depth=%d dynamic=%d fields=%d known=%t", s.text, endpoint, depth, dynamic, len(spans), ok)
+			}
+			if screen && (got.batch.regions.pathField != field || got.batch.regions.pathLeaf != leaf || got.batch.regions.used != used) {
 				t.Fatalf("%q accounting changed", s.text)
 			}
-			for i, v := range got.rawSlices {
-				if len(v) > 0 && &v[0] != &want.rawSlices[i][0] {
+			if len(names) != len(spans) || len(got.batch.rawSlices) != len(got.batch.slots) {
+				t.Fatal("path field alignment")
+			}
+			j := 0
+			for i, slot := range got.batch.slots {
+				if slot.loc != LocPath {
+					continue
+				}
+				if j >= len(names) || names[j] != slot.name {
+					t.Fatalf("%q slot %d identity", s.text, j)
+				}
+				span := spans[j]
+				if span.Start < x.PathStart || span.End > x.PathEnd || span.End < span.Start {
+					t.Fatalf("%q span %+v", s.text, span)
+				}
+				want := s.wire[span.Start:span.End]
+				v := got.batch.rawSlices[i]
+				if slot.value != string(want) || !bytes.Equal(v, want) || len(v) > 0 && &v[0] != &want[0] {
 					t.Fatalf("%q slot %d lost source", s.text, i)
 				}
+				j++
+			}
+			if j != len(names) {
+				t.Fatalf("path slots %d want %d", j, len(names))
 			}
 		}
 	}

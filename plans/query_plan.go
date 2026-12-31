@@ -19,6 +19,7 @@ func programs() []ragel.FieldProgram {
 	return []ragel.FieldProgram{
 		{Role: Path, Plan: vecplan.View(ragel.PercentView)},
 		{Role: HeaderValue, Plan: headerValuePlan},
+		{Role: TrailerName, Plan: vecplan.AnyText()}, {Role: TrailerValue, Plan: vecplan.AnyText()},
 		{Role: query.Key, Plan: query.Plan}, {Role: query.Value, Plan: query.Plan},
 		{Role: form.Key, Plan: form.Plan}, {Role: form.Value, Plan: form.Plan},
 		{Role: CookieName, Plan: vecplan.AnyText()}, {Role: CookieValue, Plan: vecplan.View(ragel.PercentView)},

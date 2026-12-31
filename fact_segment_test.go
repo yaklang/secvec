@@ -22,20 +22,22 @@ func scanTestColumn(t *testing.T, p *ragel.Program, b []byte, opts ragel.StreamO
 	return a
 }
 
-func projectTestColumn(t *testing.T, ws *embedWorkspace, a ragel.FlowActions, sp SegmentSpan, profile SensitivityProfile) (segmentSummary, PVec2x) {
+// Use the actual interval projection on the supplied delivery. The retained
+// numeric facts are independently useful to white-box primitive checks.
+func projectTestColumn(t *testing.T, captured *coordinateFacts, a ragel.FlowActions, sp SegmentSpan, profile SensitivityProfile) (segmentSummary, PVec2x) {
 	t.Helper()
-	p, e := standaloneActions()
-	if e != nil {
-		t.Fatal(e)
+	p, err := standaloneActions()
+	if err != nil {
+		t.Fatal(err)
 	}
 	st := a.Statistics()
-	var c detectionColumn
-	c.project(p, a, segmentPolicy{sp: sp, whole: sp.End - sp.Start, profile: profile, unclosed: st.LexUnclosedQuote, imbalance: st.LexBracketImb, outer: ws.docOuterJSON}, 0, 0, ws.keepTypeEvidence)
-	if c.missing != 0 {
-		t.Fatalf("missing projected properties %#x", c.missing)
+	sum, _ := p.inputs(&st, a.Results()).summarize(sp, 0, false, a.Coordinates())
+	d := segmentPolicy{sp: sp, whole: sp.End - sp.Start, profile: profile, unclosed: st.LexUnclosedQuote, imbalance: st.LexBracketImb, retain: captured}
+	v, missing := p.vector(a, d, sum)
+	if missing != 0 {
+		t.Fatalf("missing projected properties %#x", missing)
 	}
-	ws.witness, ws.operators, ws.cv = c.witness, c.operators, c.canonical
-	return c.summary, c.vector
+	return sum, v
 }
 
 func TestRecordFormatCoordinates(t *testing.T) {

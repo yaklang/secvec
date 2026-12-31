@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/ragel"
 	"strings"
 	"testing"
 )
@@ -34,10 +35,22 @@ func TestReferenceFieldPolicies(t *testing.T) {
 	} {
 		v := []byte(tc.spelling)
 		m := computeBytePresenceMask(v)
+		// A retained field and a detached streaming reader have different
+		// lifetimes. Both must agree with the explicit policy table.
 		var field referenceField
+		committed := field.read(v)
+		reader := destinationSyntax.Start()
+		i := len(v) / 2
+		reader.Feed(v[:i], false)
+		reader.Feed(v[i:], true)
+		detached := reader.Facts()
+		project := func(f *ragel.ReferenceFacts, policy urlQueryPolicy) bool {
+			pct, space, ok := publicAlphabet(len(v), &m, policy)
+			return ok && projectPublicReference(f, len(v), v[len(v)-1], pct, space)
+		}
 		for i, want := range []bool{tc.literal, tc.escaped, tc.space} {
-			a := field.publicHTTP(v, &m, urlQueryPolicy(i))
-			b := (*referenceField)(nil).publicHTTP(v, &m, urlQueryPolicy(i))
+			a := project(committed, urlQueryPolicy(i))
+			b := project(&detached, urlQueryPolicy(i))
 			if a != want || b != want {
 				t.Errorf("policy %d %q, got %t and %t want %t", i, v, a, b, want)
 			}

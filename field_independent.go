@@ -8,6 +8,10 @@ import (
 // FieldSignals contains independent, scope-checked facts. A vector score,
 // an arbitrary domain suffix or a keyword alone cannot supply these facts.
 type FieldSignals struct {
+	Route          DeliveredRoute
+	reference      uint32
+	Key            PhysicalFieldKey
+	Line           HeaderSeries
 	PropertyTags   uint16
 	Directory      bool
 	DirectoryTrack ragel.TrackKind
@@ -17,7 +21,8 @@ type FieldSignals struct {
 
 func fieldSignals(out ragel.FlowOutput, part ragel.FlowPart) (s FieldSignals) {
 	switch part {
-	case plans.FlowHeaderValue:
+	case plans.FlowTarget, plans.FlowHeaderValue:
+		s.Line = readHeaderSeries(out)
 		s.PropertyTags = out.PropertyTags()
 		return
 	case plans.FlowCookieValue, plans.FlowFormValue, plans.FlowQueryValue, plans.FlowJSONString, plans.FlowPartData, plans.FlowBody:

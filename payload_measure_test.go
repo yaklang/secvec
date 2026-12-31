@@ -3,13 +3,16 @@ package secvec
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestComputedProjection(t *testing.T) {
+	read := contractLayoutReader(t, false, true)
 	for _, tc := range []struct {
 		text string
 		ok   bool
@@ -33,19 +36,14 @@ func TestComputedProjection(t *testing.T) {
 		{"select lower(item) suffix", false},
 		{"select abs(abs(abs(abs(abs(x)))))", false},
 	} {
-		s := newPayloadStream([]byte(tc.text))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		sc := s.ws.sc
-		v := argumentLayout{s.bytes, sc.TrackRuns(ragel.TrackRaw)}
-		if v.runs.Len() == 0 {
-			t.Fatalf("missing test index for %q", tc.text)
-		}
-		if got := v.computedProjection(); got != tc.ok {
-			t.Errorf("computed projection of %q = %v", tc.text, got)
-		}
-		s.close()
+		read(t, []byte(tc.text), func(l contractLayout) {
+			if l.runs == 0 {
+				t.Fatalf("missing test index for %q", tc.text)
+			}
+			if got, _ := l.facts.dataRoles(); got != tc.ok {
+				t.Errorf("computed projection of %q = %v", tc.text, got)
+			}
+		})
 	}
 }
 
@@ -57,20 +55,23 @@ func TestEscapedMeasurementEvidence(t *testing.T) {
 	for _, text := range []string{"SELECT avg(volume)", "select cast(price as bigint)"} {
 		raw := projectionEscape(text, true)
 		saved := bytes.Clone(raw)
-		s := newPayloadStream(raw)
-		if !s.next() || !s.sum.hardExploit || !s.escapedProjection(m) {
-			t.Fatalf("did not explain representation of %q", text)
-		}
-		s.pre.active |= 1 << (DimPrimTemplateExpr - 24)
-		if s.escapedProjection(m) {
-			t.Error("ignored independent evidence")
-		}
-		s.pre.active &^= 1 << (DimPrimTemplateExpr - 24)
-		s.ws.sc.Stats.JSONASCIIEscapes--
-		if s.escapedProjection(m) {
-			t.Error("accepted a partially explained source")
-		}
-		s.close()
+		contractBehavior(t, raw, func(s *contractInterval) {
+			if !s.z.seed.sum.hardExploit || !s.escaped(t, m) {
+				t.Fatalf("did not explain representation of %q", text)
+			}
+			original := s.vector[DimPrimTemplateExpr]
+			s.vector[DimPrimTemplateExpr] = 1
+			s.pre.active |= 1 << (DimPrimTemplateExpr - 24)
+			if s.escaped(t, m) {
+				t.Error("ignored independent evidence")
+			}
+			s.vector[DimPrimTemplateExpr] = original
+			s.pre.active &^= 1 << (DimPrimTemplateExpr - 24)
+			s.z.stats.JSONASCIIEscapes--
+			if s.escaped(t, m) {
+				t.Error("accepted a partially explained source")
+			}
+		})
 		got, err := m.DetectPayload(raw)
 		if err != nil || !bytes.Equal(raw, saved) || got.Alert || got.Review || got.Incomplete || got.Risk != 0 ||
 			got.Source != PayloadFromContext || !got.Prediction.IsAttack || got.Prediction.Label != ClassSuspiciousObfusc ||
@@ -79,15 +80,16 @@ func TestEscapedMeasurementEvidence(t *testing.T) {
 		}
 	}
 	for _, text := range []string{"select opaque(x)", "select round(avg(z), 2) extra", "select avg(x);", "select avg(a/b)", "select coalesce(fn(x), 1)"} {
-		s := newPayloadStream(projectionEscape(text, true))
-		if !s.next() || s.escapedProjection(m) {
-			t.Errorf("unverified dense escape %q", text)
-		}
-		s.close()
+		contractBehavior(t, projectionEscape(text, true), func(s *contractInterval) {
+			if s.escaped(t, m) {
+				t.Errorf("unverified dense escape %q", text)
+			}
+		})
 	}
 }
 
 func TestColumnTransform(t *testing.T) {
+	scalar := contractScalarReader(t, false)
 	m, err := DefaultPayloadModel()
 	if err != nil {
 		t.Fatal(err)
@@ -104,15 +106,15 @@ func TestColumnTransform(t *testing.T) {
 			!d.Prediction.IsAttack || d.Prediction.Label != tc.family {
 			t.Errorf("%s: %+v, %v", tc.text, d, err)
 		}
-		s := newPayloadStream(b)
-		if !s.next() || !s.structuredLiteral(tc.family) || s.structuredLiteral(ClassSQLi) {
+		s := scalar(b)
+		if !s.explainsLiteral(tc.family) || s.explainsLiteral(ClassSQLi) {
 			t.Errorf("wrong family for %s", tc.text)
 		}
 		s.pre.peak = .01
-		if s.structuredLiteral(tc.family) {
+		s.vector[DimPrimTemplateExpr] = s.pre.peak
+		if s.explainsLiteral(tc.family) {
 			t.Errorf("ignored independent primitive in %s", tc.text)
 		}
-		s.close()
 	}
 	for _, text := range []string{
 		"unknown(name)", "length()", "length(100)", "length($item)", "length('name')",
@@ -120,29 +122,30 @@ func TestColumnTransform(t *testing.T) {
 		"length(user.name)", "item.length(name)", "length(name/**/)", "length(name_)",
 		"length(name__x)", "length(na+me)", "length(na\x00me)", "length%28name%29",
 	} {
-		s := newPayloadStream([]byte(text))
-		if !s.next() || s.structuredLiteral(ClassCodeWebShell) || s.structuredLiteral(ClassOpenRedirect) {
+		s := scalar([]byte(text))
+		if s.explainsLiteral(ClassCodeWebShell) || s.explainsLiteral(ClassOpenRedirect) {
 			t.Errorf("accepted unrelated syntax %q", text)
 		}
-		s.close()
 	}
 }
 
 func TestClosedDataCall(t *testing.T) {
+	scalar := contractScalarReader(t, true)
+	read := contractLayoutReader(t, false, true)
 	for _, text := range []string{
 		"avg(values.cost);", "ARRAY(1, -2, 3.5);", "coalesce(array(), array(1));",
 		"approx_percentile(cast(samples.t AS DOUBLE), [0.2, 0.3, 0.35]);",
 		"date_trunc('hour', timestamp('2014-04-10 01:02:03'));", "lower(trim(label));",
 	} {
-		s := newPayloadStream([]byte(text))
-		if !s.next() || !s.structuredLiteral(ClassCMDi) || s.structuredLiteral(ClassSQLi) || s.structuredLiteral(ClassCodeWebShell) {
+		s := scalar([]byte(text))
+		if !s.explainsLiteral(ClassCMDi) || s.explainsLiteral(ClassSQLi) || s.explainsLiteral(ClassCodeWebShell) {
 			t.Errorf("unexpected family or data scope for %q", text)
 		}
 		s.pre.peak = .01
-		if s.structuredLiteral(ClassCMDi) {
+		s.vector[DimPrimTemplateExpr] = s.pre.peak
+		if s.explainsLiteral(ClassCMDi) {
 			t.Error("covered a weak primitive")
 		}
-		s.close()
 	}
 	for _, text := range []string{
 		"avg();", "avg(item);x", "avg(item);;", "avg(x,);", "avg(x);avg(y);", "avg(.val);",
@@ -152,11 +155,11 @@ func TestClosedDataCall(t *testing.T) {
 		"sum(1);code(2);", "pkg.avg(2);", "Array([,]);", "sum(cast(1 as int) as y);",
 		"avg(avg(avg(avg(avg(0)))));", "avg(" + strings.Repeat("x,", ragel.MaxRunSeparators) + "y);",
 	} {
-		s := newPayloadStream([]byte(text))
-		if s.next() && (argumentLayout{s.bytes, s.ws.sc.TrackRuns(ragel.TrackRaw)}).closedDataCall() {
-			t.Errorf("accepted %q", text)
-		}
-		s.close()
+		read(t, []byte(text), func(l contractLayout) {
+			if _, closed := l.facts.dataRoles(); closed {
+				t.Errorf("accepted %q", text)
+			}
+		})
 	}
 }
 
@@ -193,6 +196,8 @@ func fuzzDataLayout(f *testing.F, projection bool) {
 		scalar = regexp.MustCompile(`^(?:-?[0-9]+(?:\.[0-9]+)?|` + name + `)$`)
 	}
 	call := regexp.MustCompile(`^(` + name + `)\((.*)\)$`)
+	read := contractLayoutReader(f, false, true)
+	numericTypes, operations, reductionsList := vecplan.DataVocabulary()
 	var accept func(string, int, *int) bool
 	accept = func(text string, depth int, reductions *int) bool {
 		// The grammar contains only ASCII terminals. Case folding
@@ -215,15 +220,15 @@ func fuzzDataLayout(f *testing.F, projection bool) {
 			args = c[2]
 			if (depth > 0 || projection) && fn == "cast" {
 				i := strings.LastIndex(strings.ToLower(args), " as ")
-				return i > 0 && projectionNumberType([]byte(args[i+4:])) && accept(args[:i], depth+1, reductions)
+				return i > 0 && slices.Contains(numericTypes, strings.ToLower(args[i+4:])) && accept(args[:i], depth+1, reductions)
 			}
 			if !projection && depth > 0 && fn == "array" && args == "" {
 				return true
 			}
-			if !dataOperation([]byte(fn)) {
+			if !slices.Contains(operations, fn) {
 				return false
 			}
-			if projection && dataReduction([]byte(fn)) {
+			if projection && slices.Contains(reductionsList, fn) {
 				*reductions++
 				if *reductions > 1 {
 					return false
@@ -255,26 +260,27 @@ func fuzzDataLayout(f *testing.F, projection bool) {
 		if len(b) == 0 || len(b) > ragel.MaxLayoutBytes {
 			return
 		}
-		s := newPayloadStream(b)
-		defer s.close()
-		if !s.next() || len(s.bytes) != len(b) {
-			return
-		}
-		x := argumentLayout{b, s.ws.sc.TrackRuns(ragel.TrackRaw)}
-		if x.runs.Len() == 0 {
-			return
-		}
-		var got, want bool
-		reductions := 0
-		if projection {
-			got = x.computedProjection()
-			want = len(b) > 7 && strings.EqualFold(string(b[:7]), "select ") && accept(string(b[7:]), 0, &reductions)
-		} else {
-			got = x.closedDataCall()
-			want = b[len(b)-1] == ';' && accept(string(b[:len(b)-1]), 0, &reductions)
-		}
-		if got != want {
-			t.Fatalf("indexed=%t text=%t for %q", got, want, b)
-		}
+		read(t, b, func(l contractLayout) {
+			if l.runs == 0 {
+				return
+			}
+			computed, closed := l.facts.dataRoles()
+
+			if len(numericTypes) == 0 || len(operations) == 0 || len(reductionsList) == 0 {
+				t.Fatal("incomplete data grammar vocabulary")
+			}
+			var got, want bool
+			reductions := 0
+			if projection {
+				got = computed
+				want = len(b) > 7 && strings.EqualFold(string(b[:7]), "select ") && accept(string(b[7:]), 0, &reductions)
+			} else {
+				got = closed
+				want = b[len(b)-1] == ';' && accept(string(b[:len(b)-1]), 0, &reductions)
+			}
+			if got != want {
+				t.Fatalf("indexed=%t text=%t for %q", got, want, b)
+			}
+		})
 	})
 }

@@ -11,20 +11,17 @@ func TestPayloadTypeDisplay(t *testing.T) {
 	const item = `f"<{self.__class__.__qualname__}: item={self.item!r}>"`
 	check := func(text string, want bool) {
 		t.Helper()
-		s := newPayloadStream([]byte(text))
-		defer s.close()
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		if got := s.typeDisplay(); got != want {
-			t.Fatalf("display=%v, want %v for %q", got, want, text)
-		}
-		if want {
-			s.sum.needleRelFrom++
-			if s.typeDisplay() {
-				t.Fatal("accepted a different source interval")
+		contractBehavior(t, []byte(text), func(s *contractInterval) {
+			if got := s.explained(payloadChainClass(&s.z.plan.ids, s.z.seed.sum.dominantChainID)); got != want {
+				t.Fatalf("display=%v, want %v for %q", got, want, text)
 			}
-		}
+			if want {
+				s.z.seed.sum.needleRelFrom++
+				if s.explained(payloadChainClass(&s.z.plan.ids, s.z.seed.sum.dominantChainID)) {
+					t.Fatal("accepted a different source interval")
+				}
+			}
+		})
 	}
 	for _, expr := range []string{label, item, `"<%s: %r>" % (self.__class__.__name__, self.box.label)`} {
 		text := header + expr

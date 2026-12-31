@@ -10,20 +10,18 @@ import (
 func TestPayloadTemplateVariable(t *testing.T) {
 	check := func(raw string, want bool) {
 		t.Helper()
-		s := newPayloadStream([]byte(raw))
-		defer s.close()
-		if !s.next() {
-			t.Fatalf("template scan failed %v", s.err)
-		}
-		if got := s.templateVariable(); got != want {
-			t.Errorf("variable for %q = %t, want %t active=%x chain=%v id=%d pos=%d:%d", raw, got, want, s.pre.active, s.ws.sc.TrackActiveChainWords(ragel.TrackRaw), s.engine.ids.nosqlOp, s.sum.needleRelFrom, s.sum.needleRelTo)
-		}
-		if want {
-			s.sum.needleRelFrom++
-			if s.templateVariable() {
-				t.Errorf("accepted a detached cue for %q", raw)
+		contractBehavior(t, []byte(raw), func(s *contractInterval) {
+			if got := s.explained(ClassNoSQLiLDAPi); got != want {
+				a := s.event.Parent.Results()
+				t.Errorf("variable for %q = %t, want %t active=%x chain=%v id=%d pos=%d:%d", raw, got, want, s.pre.active, a.ChainWords(ragel.TrackRaw), s.z.plan.ids.nosqlOp, s.z.seed.sum.needleRelFrom, s.z.seed.sum.needleRelTo)
 			}
-		}
+			if want {
+				s.z.seed.sum.needleRelFrom++
+				if s.explained(ClassNoSQLiLDAPi) {
+					t.Errorf("accepted a detached cue for %q", raw)
+				}
+			}
+		})
 	}
 	for _, raw := range []string{
 		"{{range $comment := $.Items}}",

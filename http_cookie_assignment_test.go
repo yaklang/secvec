@@ -10,6 +10,7 @@ import (
 )
 
 func TestCookieAssignmentFacts(t *testing.T) {
+	pairs := argumentContractPairs(t)
 	for _, tc := range []struct {
 		data             string
 		simple, distinct bool
@@ -26,13 +27,18 @@ func TestCookieAssignmentFacts(t *testing.T) {
 		{"a=1&" + strings.Repeat("x", 49) + "=2", true, false},
 	} {
 		b := []byte(tc.data)
-		var lane cookieViewFacts
-		m := computeBytePresenceMask(b)
-		if got := lane.simple(b, &m, nil, false); got != tc.simple {
-			t.Errorf("%q simple %t", b, got)
+		shape := captureCookieAssignments(b)
+		// Independently compiled telemetry must report the same key certificate.
+		if telemetry := pairs(b); telemetry.Distinct != shape.Distinct {
+			t.Errorf("%q telemetry distinct %t, assignment %t", b, telemetry.Distinct, shape.Distinct)
 		}
-		if got := lane.keys(b)&assignmentDistinct != 0; got != tc.distinct {
-			t.Errorf("%q distinct %t", b, got)
+		// Simple is the admission contract. A structurally delimited pair
+		// with a repeated or forbidden key cannot discharge that contract.
+		if shape.Simple != tc.simple {
+			t.Errorf("%q simple %t, want %t", b, shape.Simple, tc.simple)
+		}
+		if shape.Distinct != tc.distinct {
+			t.Errorf("%q distinct %t, want %t", b, shape.Distinct, tc.distinct)
 		}
 	}
 }
@@ -40,43 +46,56 @@ func TestCookieAssignmentFacts(t *testing.T) {
 func TestCookieAssignmentProjectionIsolation(t *testing.T) {
 	raw := []byte("a=one&a=two")
 	decoded := []byte("a=one&b=two")
-	var a, b cookieViewFacts
-	if a.keys(raw)&assignmentSimple != 0 || b.keys(decoded)&assignmentSimple == 0 {
-		t.Fatal("projection leaked")
+	read := captureCookieAssignments
+	a, b := read(raw), read(decoded)
+	if a.Simple || !b.Simple {
+		t.Error("projection leaked or duplicate key certified simple")
 	}
-	var scratch *cookieViewFacts
-	if scratch.keys(raw)&assignmentDistinct != 0 || scratch.keys(decoded)&assignmentDistinct == 0 {
-		t.Fatal("temporary views aliased")
+	if read(raw).Distinct || !read(decoded).Distinct {
+		t.Error("temporary views aliased")
 	}
-	if n := testing.AllocsPerRun(100, func() { scratch.keys(raw) }); n != 0 {
+	if n := testing.AllocsPerRun(100, func() {
+		if read(raw) != a {
+			t.Fatal("changed after reuse")
+		}
+	}); n != 0 {
 		t.Fatal(n)
 	}
 }
 
 func TestCookieNameTokenTrackScope(t *testing.T) {
-	for _, prog := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
-		sc, err := prog.NewScratch()
+	const name = uint64(1) << (factExcerptBase + upExcerptName)
+	for _, pure := range []bool{false, true} {
+		reader, err := NewPayloadActionCheck(pure)
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw := []byte("label=file%6Eame-7")
-		if _, err := prog.ScanStream(raw, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
-			t.Fatal(err)
+		defer reader.Close()
+		check := func(input []byte, want bool, compareDecoded bool) {
+			t.Helper()
+			seen := 0
+			if err := reader.Scan(input, func(a ragel.FlowActions) {
+				seen++
+				raw, ok := a.Literals(ragel.TrackRaw).Bits()
+				st := a.Statistics()
+				if a.Status() != 0 || st.BytesTotal != len(input) || !ok || (raw&name != 0) != want {
+					t.Fatalf("wrong raw evidence for width %d, known=%t hit=%t", len(input), ok, raw&name != 0)
+				}
+				if compareDecoded {
+					norm, ok := a.Literals(ragel.TrackDecoded).Bits()
+					if !ok || !st.HasDecoded || st.NormLen != len("label=filename-7") || norm&name == 0 || raw&name != 0 {
+						t.Fatal("crossed the spelling boundary")
+					}
+				}
+			}); err != nil || seen != 1 {
+				t.Fatal(err, seen)
+			}
 		}
-		var wire, decoded cookieViewFacts
-		if !trackLiterals(sc, ragel.TrackRaw, len(raw)).known || !trackLiterals(sc, ragel.TrackDecoded, len(sc.NormBytes())).known {
-			t.Fatal("missing complete tracks")
-		}
-		if wire.hasNameToken(raw, sc, false) || !decoded.hasNameToken(sc.NormBytes(), sc, true) {
-			t.Fatal("crossed the spelling boundary")
-		}
-		var interior *cookieViewFacts
-		if !interior.hasNameToken([]byte("label=FiLeNaMe-007"), sc, false) || interior.hasNameToken([]byte("label=blue-gray7"), sc, true) {
-			t.Fatal("interior borrowed the parent facts")
-		}
-		if decoded.hasNameToken(sc.NormBytes()[:5], sc, true) {
-			t.Fatal("prefix borrowed a whole track")
-		}
-		sc.Close()
+		check([]byte("label=file%6Eame-7"), false, true)
+		// Private spellings and a prefix have no right to borrow the
+		// complete parent track. Each is a new independent occurrence.
+		check([]byte("label=FiLeNaMe-007"), true, false)
+		check([]byte("label=blue-gray7"), false, false)
+		check([]byte("label=filename-7")[:5], false, false)
 	}
 }

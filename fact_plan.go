@@ -221,7 +221,8 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 		return nil, errFieldSubscription
 	}
 	return ragel.CompileFlow(ragel.FlowSchema{
-		Sources:  sources,
-		Bindings: bindings,
+		Sources:   sources,
+		MaxFields: plans.MaxMessageFields,
+		Bindings:  bindings,
 	})
 }

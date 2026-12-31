@@ -9,19 +9,9 @@ import (
 // Use standalone scans as the oracle, including all flags the protocol
 // program defines. A shorter batch must not expose an earlier lane.
 func TestRequestProtocolFlagsAndCoverage(t *testing.T) {
-	hr := getRulesEngine().http()
+	scan := argumentContractProtocol(t)
+	hr := &scan.declarations
 	p := hr.requestProg
-	sc, err := p.NewScratch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sc.Close()
-	var s requestScan
-	defer func() {
-		if s.scratch != nil {
-			s.scratch.Close()
-		}
-	}()
 	for _, parts := range [][4][]byte{
 		{[]byte("/images/index.png"), []byte("Mozilla/5.0 AppleWebKit/537.36"), []byte("Content-Disposition: form-data"), []byte("test.invalid")},
 		{nil, nil, nil, []byte("host.invalid")},
@@ -29,10 +19,10 @@ func TestRequestProtocolFlagsAndCoverage(t *testing.T) {
 		{},
 		{[]byte("/dashboard"), nil, []byte("abc"), nil},
 	} {
-		var stats HTTPScanStats
-		a, b, c, d := s.scan(parts[0], parts[1], parts[2], parts[3], &stats)
+		lanes, work := scan.batch(t, parts)
+		stats := HTTPScanStats{ProtocolCalls: work.Batches, ProtocolRegions: work.Scanned, ProtocolBytes: work.Bytes}
 		var want HTTPScanStats
-		for i, got := range [4]*httpProtocolFlags{a, b, c, d} {
+		for i, got := range lanes {
 			raw := parts[i]
 			if len(raw) == 0 {
 				if got != nil {
@@ -46,24 +36,29 @@ func TestRequestProtocolFlagsAndCoverage(t *testing.T) {
 			want.ProtocolCalls = 1
 			want.ProtocolRegions++
 			want.ProtocolBytes += len(raw)
-			if _, err := p.ScanStream(raw, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, sc); err != nil {
-				t.Fatal(err)
-			}
+			ref := scan.single(t, raw)
 			for j := 0; j < p.NumFlags(); j++ {
 				id := ragel.FlagID(j)
-				if got == nil || got.HasFlag(id) != sc.HasFlag(id) {
-					t.Fatalf("part %d flag %d", i, id)
+				if got == nil || got.HasFlag(id) != ref.HasFlag(id) {
+					t.Errorf("part %d flag %d", i, id)
 				}
 			}
 		}
 		if stats != want {
-			t.Fatalf("stats %+v want %+v", stats, want)
+			t.Errorf("stats %+v want %+v", stats, want)
 		}
 	}
 	// Changing programs, including pure Go views, must drop the old scanner.
 	for _, wire := range []*ragel.Program{hr.httpWireProg, hr.httpWireProg.PureGoView(), hr.httpWireProg} {
-		var st HTTPScanStats
-		if got := s.scanWire(wire, []byte("plain"), &st); got.HasFlag(hr.httpWireFlags.polyglotMagic) || st.ProtocolBytes != 5 || st.ProtocolCalls != 1 {
+		scanner, err := wire.NewRegionScanner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, st := argumentProtocolBatch(t, wire, scanner, [4][]byte{[]byte("plain")})
+		if err := scanner.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got[0] == nil || got[0].HasFlag(hr.httpWireFlags.polyglotMagic) || st.Bytes != 5 || st.Batches != 1 || st.Scanned != 1 {
 			t.Fatal(st)
 		}
 	}
@@ -72,13 +67,8 @@ func TestRequestProtocolFlagsAndCoverage(t *testing.T) {
 // These limits are relative to the end of the match on the current lane.
 // They must also hold with minirehs versions using ordinary callbacks.
 func TestRequestProtocolFlagWindows(t *testing.T) {
-	h := getRulesEngine().http()
-	var scan requestScan
-	defer func() {
-		if scan.scratch != nil {
-			scan.scratch.Close()
-		}
-	}()
+	scan := argumentContractProtocol(t)
+	h := &scan.declarations
 	for _, q := range []struct {
 		raw  string
 		flag ragel.FlagID
@@ -92,8 +82,8 @@ func TestRequestProtocolFlagWindows(t *testing.T) {
 		{"a.env", h.pathFlags.sensitive, true},
 		{"a.env.more", h.pathFlags.sensitive, false},
 	} {
-		var st HTTPScanStats
-		a, z, _, _ := scan.scan([]byte(q.raw), []byte("plain"), nil, nil, &st)
+		lanes, _ := scan.batch(t, [4][]byte{[]byte(q.raw), []byte("plain")})
+		a, z := lanes[0], lanes[1]
 		if a.HasFlag(q.flag) != q.want || z.HasFlag(q.flag) {
 			t.Errorf("wrong flags for %q", q.raw)
 		}
@@ -102,21 +92,16 @@ func TestRequestProtocolFlagWindows(t *testing.T) {
 		return append(bytes.Repeat([]byte{'a'}, end-len(pat)), pat+tail...)
 	}
 	for _, delta := range []int{-1, 0, 1} {
-		var st HTTPScanStats
 		path, ua := at(256+delta, ".ENV", "x"), at(256+delta, "web.CONFIG", "y")
 		body, host := at(512+delta, "Content-Disposition:", "text"), at(256+delta, "/.well-known", "x")
-		a, b, c, d := scan.scan(path, ua, body, host, &st)
+		lanes, st := scan.batch(t, [4][]byte{path, ua, body, host})
+		a, b, c, d := lanes[0], lanes[1], lanes[2], lanes[3]
 		id := h.pathFlags.sensitive
 		if a.HasFlag(id) != (delta == 0) || b.HasFlag(id) != (delta <= 0) || c.HasFlag(h.httpWireFlags.bodyDispHdr) != (delta <= 0) || d.HasFlag(id) != (delta != 0) {
 			t.Fatalf("wrong boundary at %+d: %t %t %t %t", delta, a.HasFlag(id), b.HasFlag(id), c.HasFlag(h.httpWireFlags.bodyDispHdr), d.HasFlag(id))
 		}
-		if st.ProtocolRegions != 4 || st.ProtocolCalls != 1 || st.ProtocolBytes != len(path)+len(ua)+len(body)+len(host) {
+		if st.Scanned != 4 || st.Batches != 1 || st.Bytes != len(path)+len(ua)+len(body)+len(host) {
 			t.Fatalf("incorrect protocol accounting %+v", st)
-		}
-		for _, v := range scan.parts {
-			if v != nil {
-				t.Fatal("input retained after protocol scan")
-			}
 		}
 	}
 }

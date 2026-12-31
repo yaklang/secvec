@@ -6,18 +6,20 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
 )
 
 func TestMorphemeSettingValues(t *testing.T) {
-	w := morpheme.NewWorkspace()
+	plan := contractDocumentPlan(t, morpheme.DocumentSpec{Products: morpheme.ProductLayout})
+	var facts morpheme.DocumentFacts
 	closed := func(s string) bool {
-		w.Reset(morpheme.DefaultConfig())
-		w.ObserveLayout()
-		w.FeedChunk([]byte(s))
-		w.Finish()
-		r := w.CompleteLayout()
-		return scalarSettings(r) || passiveElements(r)
+		plan.Append([]byte(s), defaultTargetSegmentBytes, nil, &facts)
+		w := facts.Select(morpheme.FieldSelection{Layout: true})
+		if w == nil {
+			t.Fatal("missing layout facts")
+		}
+		result := passiveSettingFacts(w.CompleteLayout())
+		return result.assignments || result.elements
 	}
 	const head = "</files></defaultDocument></system.webServer></configuration>"
 	const root = "<configuration><system.webServer><defaultDocument><files>"

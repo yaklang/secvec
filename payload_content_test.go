@@ -9,35 +9,35 @@ import (
 
 func TestOpaquePayloadGuard(t *testing.T) {
 	digest := sha256.Sum256([]byte("opaque format sample 1"))
-	eligible := func(raw []byte, mutate func(*payloadStream)) bool {
+	eligible := func(raw []byte, mutate func(*contractInterval)) bool {
 		t.Helper()
-		s := newPayloadStream(raw)
-		defer s.close()
-		if !s.next() || len(s.spans) > 0 {
-			t.Fatal("expected one region")
-		}
-		if mutate != nil {
-			mutate(&s)
-		}
-		p := Prediction{Label: ClassSuspiciousObfusc, IsAttack: true}
-		r := PayloadDetection{Alert: true, Family: p.Label, Prediction: p}
-		if err := r.checkContent(&s); err != nil {
-			t.Fatal(err)
-		}
-		return !r.Alert || r.Review
+		var eligible bool
+		contractBehavior(t, raw, func(s *contractInterval) {
+			if mutate != nil {
+				mutate(s)
+			}
+			p := Prediction{Label: ClassSuspiciousObfusc, IsAttack: true}
+			r := PayloadDetection{Alert: true, Family: p.Label, Prediction: p}
+			r = s.resolveAlert(r)
+			eligible = !r.Alert || r.Review
+		})
+		return eligible
 	}
 	if !eligible(digest[:], nil) {
 		t.Fatal("control is ineligible")
 	}
-	for _, mutate := range []func(*payloadStream){
-		func(s *payloadStream) { s.sum.zeroChainHits = false },
-		func(s *payloadStream) { s.sum.hardExploit = true },
-		func(s *payloadStream) { s.pre.active |= 1 << (DimPrimTemplateExpr - 24) },
-		func(s *payloadStream) { s.ws.sc.Stats.B64Len = 20 },
-		func(s *payloadStream) { s.ws.sc.Stats.NestedLayers = 2 },
-		func(s *payloadStream) { s.ws.sc.Stats.BidiMarkHits = 1 },
-		func(s *payloadStream) { s.ws.sc.Stats.HexUniEsc += 5 },
-		func(s *payloadStream) { s.ws.sc.Stats.BytesTotal-- },
+	for _, mutate := range []func(*contractInterval){
+		func(s *contractInterval) { s.z.seed.sum.zeroChainHits = false },
+		func(s *contractInterval) { s.z.seed.sum.hardExploit = true },
+		func(s *contractInterval) {
+			s.pre.active |= 1 << (DimPrimTemplateExpr - 24)
+			s.vector[DimPrimTemplateExpr] = 1
+		},
+		func(s *contractInterval) { s.z.stats.B64Len = 20 },
+		func(s *contractInterval) { s.z.stats.NestedLayers = 2 },
+		func(s *contractInterval) { s.z.stats.BidiMarkHits = 1 },
+		func(s *contractInterval) { s.z.stats.HexUniEsc += 5 },
+		func(s *contractInterval) { s.z.stats.BytesTotal-- },
 	} {
 		if eligible(digest[:], mutate) {
 			t.Fatal("independent signal was discounted")
@@ -59,19 +59,17 @@ func TestIndependentContentCues(t *testing.T) {
 	const assertion = "\tAssert(index < state->capacity);\n\tAssert(state->values != NULL);"
 	run := func(raw, class string, guard bool) bool {
 		t.Helper()
-		s := newPayloadStream([]byte(raw))
-		defer s.close()
-		if !s.next() || len(s.spans) != 0 {
-			t.Fatal("expected one complete segment")
-		}
-		if guard {
-			s.pre.active |= 1 << (DimPrimXSSTagDOM - 24)
-		}
-		r := PayloadDetection{Alert: true, Family: class, Prediction: Prediction{Label: class, IsAttack: true}}
-		if err := r.checkContent(&s); err != nil {
-			t.Fatal(err)
-		}
-		return !r.Alert && !r.Review && r.Source == PayloadFromContext
+		var resolved bool
+		contractBehavior(t, []byte(raw), func(s *contractInterval) {
+			if guard {
+				s.pre.active |= 1 << (DimPrimXSSTagDOM - 24)
+				s.vector[DimPrimXSSTagDOM] = 1
+			}
+			r := PayloadDetection{Alert: true, Family: class, Prediction: Prediction{Label: class, IsAttack: true}}
+			r = s.resolveAlert(r)
+			resolved = !r.Alert && !r.Review && r.Source == PayloadFromContext
+		})
+		return resolved
 	}
 	for _, example := range []struct{ raw, class string }{
 		{prose, ClassReconScanner}, {assertion, ClassCodeWebShell},

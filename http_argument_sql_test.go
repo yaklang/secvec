@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // These are formatting expressions over character codes. Neither a
@@ -15,11 +16,7 @@ func TestConstructedOperandBinding(t *testing.T) {
 	const left = "chr(65) || char(66) || nchar(67)"
 	const right = "label(reverse(chr(65)),null)"
 	const prefix = "12 and " + left + " = "
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxSQL}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetTokenReducer(reduceSQLArgument)
+	scan := argumentContractPlan(t, ragel.SyntaxSQL, ragel.FieldIdentity, nil)
 	for _, tc := range []struct {
 		expr string
 		want bool
@@ -43,17 +40,13 @@ func TestConstructedOperandBinding(t *testing.T) {
 	} {
 		b := []byte(tc.expr)
 		for cut := 0; cut <= len(b); cut++ {
-			s.Reset()
-			s.Push(b[:cut])
-			s.Push(b[cut:])
-			v := s.Finish()
-			a := completedArgument(v, s.Reduction())
-			if a == nil || a.constructedComparison(v) != tc.want {
+			fact := scan(b, cut)
+			got, complete := vecplan.ConstructedComparison(fact, 0), fact.Complete()
+			if !complete || got != tc.want {
 				t.Fatalf("cut=%d expression=%q expected=%t", cut, tc.expr, tc.want)
 			}
 			if tc.want {
-				v.SQL.Status |= ragel.SyntaxTokenLimit
-				if a.constructedComparison(v) {
+				if vecplan.ConstructedComparison(fact, ragel.SyntaxTokenLimit) {
 					t.Fatal("accepted a partial comparison")
 				}
 			}
@@ -63,61 +56,48 @@ func TestConstructedOperandBinding(t *testing.T) {
 
 // Test the grammar over synthetic roles. Values, routes and identifiers
 // do not participate in this fixture.
-func sqlRoleSequence(seq []byte, gaps ...int) argumentState {
-	var a argumentState
-	for i, c := range seq {
-		if i < 16 {
-			a[argHead+i/8] |= uint64(c) << (8 * (i % 8))
-		}
-		a[argSuffix] = a[argSuffix]<<8 | uint64(c)
-		a[argCount]++
-	}
-	for _, i := range gaps {
-		a[argGaps] |= 1 << i
-	}
-	return a
-}
-
 func TestArgumentSQLRoleBoundaries(t *testing.T) {
+	role := argumentContractSymbols(t)
+
 	for _, tc := range []struct {
-		seq      []byte
+		seq      []ragel.Role
 		gaps     []int
 		stats    ragel.SQLSyntax
 		critical []int
 	}{
-		{[]byte{argName, '"', '-', '-'}, nil, ragel.SQLSyntax{}, []int{1, 2, 3}},
-		{[]byte{argBool, argName, '=', argName, '#'}, []int{1}, ragel.SQLSyntax{}, []int{0, 2, 4}},
-		{[]byte{argNumber, '|', '|', argName, argIs, argNot, argTruth}, []int{1, 3, 4, 5, 6}, ragel.SQLSyntax{Comparisons: 1}, []int{0, 1, 2, 4, 5, 6}},
-		{[]byte{argAs, argName, argFilter, argNumber, '=', argNumber, argBool, argNumber, '=', argNumber}, []int{1, 2, 3, 6, 7}, ragel.SQLSyntax{Bindings: ragel.SQLBindings{LiteralComparisons: 2}}, []int{0, 2, 3, 4, 5, 6, 7, 8, 9}},
-		{[]byte{argIf, '(', argNumber, '=', argNumber, ')', argSelect, argNumber, argElse, argMutation, argName, argName, '-', '-'}, nil, ragel.SQLSyntax{Projections: 1, Bindings: ragel.SQLBindings{LiteralComparisons: 1, Mutations: 1}}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13}},
-		{[]byte{'\'', '|', '|', argName, '.', argName, '(', '\'', argName, '\'', ',', '\'', argName, '\'', ')', '|', '|', '\''}, nil, ragel.SQLSyntax{}, []int{0, 1, 2, 4, 6, 7, 9, 10, 11, 13, 14, 15, 16, 17}},
-		{[]byte{'\'', argGrant, argName, argTo, argName, ';', argGrant, argName, argTo, argName, ';', '-', '-'}, nil, ragel.SQLSyntax{}, []int{0, 1, 3, 5, 6, 8, 10, 11, 12}},
-		{[]byte{argBackup, argDatabase, argName, argTo, argName, '=', '\'', '\\', '\\', argName, '\\', argName, '\''}, nil, ragel.SQLSyntax{Literals: 1, Comparisons: 1}, []int{0, 1, 3, 5, 6, 7, 8, 12}},
+		{[]ragel.Role{role("name"), '"', '-', '-'}, nil, ragel.SQLSyntax{}, []int{1, 2, 3}},
+		{[]ragel.Role{role("bool"), role("name"), '=', role("name"), '#'}, []int{1}, ragel.SQLSyntax{}, []int{0, 2, 4}},
+		{[]ragel.Role{role("number"), '|', '|', role("name"), role("is"), role("not"), role("truth")}, []int{1, 3, 4, 5, 6}, ragel.SQLSyntax{Comparisons: 1}, []int{0, 1, 2, 4, 5, 6}},
+		{[]ragel.Role{role("as"), role("name"), role("filter"), role("number"), '=', role("number"), role("bool"), role("number"), '=', role("number")}, []int{1, 2, 3, 6, 7}, ragel.SQLSyntax{Bindings: ragel.SQLBindings{LiteralComparisons: 2}}, []int{0, 2, 3, 4, 5, 6, 7, 8, 9}},
+		{[]ragel.Role{role("if"), '(', role("number"), '=', role("number"), ')', role("select"), role("number"), role("else"), role("mutation"), role("name"), role("name"), '-', '-'}, nil, ragel.SQLSyntax{Projections: 1, Bindings: ragel.SQLBindings{LiteralComparisons: 1, Mutations: 1}}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13}},
+		{[]ragel.Role{'\'', '|', '|', role("name"), '.', role("name"), '(', '\'', role("name"), '\'', ',', '\'', role("name"), '\'', ')', '|', '|', '\''}, nil, ragel.SQLSyntax{}, []int{0, 1, 2, 4, 6, 7, 9, 10, 11, 13, 14, 15, 16, 17}},
+		{[]ragel.Role{'\'', role("grant"), role("name"), role("to"), role("name"), ';', role("grant"), role("name"), role("to"), role("name"), ';', '-', '-'}, nil, ragel.SQLSyntax{}, []int{0, 1, 3, 5, 6, 8, 10, 11, 12}},
+		{[]ragel.Role{role("backup"), role("database"), role("name"), role("to"), role("name"), '=', '\'', '\\', '\\', role("name"), '\\', role("name"), '\''}, nil, ragel.SQLSyntax{Literals: 1, Comparisons: 1}, []int{0, 1, 3, 5, 6, 7, 8, 12}},
 	} {
-		a := sqlRoleSequence(tc.seq, tc.gaps...)
-		if !a.predicate(&tc.stats) {
+		rel := vecplan.RoleRelations(tc.seq, tc.gaps)
+		retained, ok := rel.Roles(), rel.Predicate(tc.stats)
+		if !ok || len(retained) != len(tc.seq) {
 			t.Fatalf("lost relation %v", tc.seq)
 		}
 		for i := range tc.seq {
-			if a.roleAt(i) != tc.seq[i] {
+			if retained[i] != tc.seq[i] {
 				t.Fatal("lost a retained role")
 			}
 		}
 		for _, i := range tc.critical {
-			u := append([]byte(nil), tc.seq...)
+			u := append([]ragel.Role(nil), tc.seq...)
 			u[i] = '.'
 			if u[i] == tc.seq[i] {
 				u[i] = ','
 			}
-			b := sqlRoleSequence(u, tc.gaps...)
-			if b.predicate(&tc.stats) {
+			if other := vecplan.RoleRelations(u, tc.gaps); other.Predicate(tc.stats) {
 				t.Errorf("unrelated roles satisfied predicate %v at %d", tc.seq, i)
 			}
 		}
 		for _, limit := range []ragel.SyntaxStatus{ragel.SyntaxByteLimit, ragel.SyntaxTokenLimit, ragel.SyntaxDepthLimit, ragel.SyntaxTruncated} {
 			q := tc.stats
 			q.Status |= limit
-			if a.predicate(&q) {
+			if rel.Predicate(q) {
 				t.Errorf("over budget %v", limit)
 			}
 		}
@@ -125,23 +105,10 @@ func TestArgumentSQLRoleBoundaries(t *testing.T) {
 }
 
 func TestSQLWordContinuity(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxSQL}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Use an unrelated word to exercise block comment continuity.
-	s.SetTokenReducer(func(r *ragel.TokenRegisters, tok ragel.SyntaxToken) {
-		if r[0] == 0 || r[1] != 0 && r[1] < 256 {
-			step, done := keywordPart("calendar", byte(r[1]), tok, uint64(tok.Start()) != r[0])
-			r[1] = uint64(step)
-			if done {
-				r[1] = 256
-			}
-		} else {
-			r[1] = 0
-		}
-		r[0] = uint64(tok.End())
-	})
+	// Declare a neutral lexeme to distinguish interrupted evidence from
+	// an adjacent complete dictionary hit.
+	scan := argumentContractPlan(t, ragel.SyntaxSQL, ragel.FieldIdentity, map[string]string{"calendar": "interrupted"})
+
 	for _, v := range []struct {
 		word string
 		ok   bool
@@ -151,11 +118,9 @@ func TestSQLWordContinuity(t *testing.T) {
 		{"ca/**/cal/**/endar", false}, {"cal/**/endar extra", false}, {"cal/ */endar", false},
 	} {
 		for i := 0; i <= len(v.word); i++ {
-			s.Reset()
-			s.Push([]byte(v.word[:i]))
-			s.Push([]byte(v.word[i:]))
-			s.Finish()
-			if (s.Reduction()[1] == 256) != v.ok {
+			facts := scan([]byte(v.word), i)
+			hit, known := vecplan.InterruptedOperand(facts), facts.Complete()
+			if !known || hit != v.ok {
 				t.Errorf("cut %d %q", i, v.word)
 				break
 			}
@@ -164,21 +129,14 @@ func TestSQLWordContinuity(t *testing.T) {
 }
 
 func TestUnrelatedSQLArguments(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxSQL}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetTokenReducer(reduceSQLArgument)
+	expressions := vecplan.SQLExpressions()
 	for _, text := range []string{
 		"select employee, salary from payroll where salary > 20", "select 'or' as label", "if (a=b) then red else green",
 		"or title=blue", "where page=2", "select count(id) from items", "ORDER BY 1", "select @@counter as num",
 		"8\" #", "width \" #", "width\" - -", "key=\"blue\" #", "note /* text */", "text /**/text",
 		"or x=y -- data", "100 || 200", "query: account is not null", "archive database daily locally",
 	} {
-		s.Reset()
-		s.Push([]byte(text))
-		v := s.Finish()
-		if (*argumentState)(s.Reduction()).interruptedSQL(&v.SQL) {
+		if expressions.MatchInterruptedSQL([]byte(text)) {
 			t.Errorf("accepted %q", text)
 		}
 	}

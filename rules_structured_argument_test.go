@@ -44,8 +44,9 @@ func TestStructuredArgumentScope(t *testing.T) {
 		`{"` + strings.Repeat("a", 1050) + `":1}`,
 		`{"$defs":{"A":{"$ref":"#/$defs/B"},"B":{"$ref":"#/$defs/A"}}}`,
 	} {
-		if p := jsonLargeStructuralProof([]byte(s)); p.family != ClassJSONParser {
-			t.Errorf("missing jsonLargeStructuralProof in %s: %v", s, p)
+		var index quoteIndex
+		if p := index.scan([]byte(s), true, true, true, nil); p.family != ClassJSONParser {
+			t.Errorf("missing structural proof in %s: %v", s, p)
 		}
 	}
 	for _, s := range []string{
@@ -122,7 +123,8 @@ func TestRecordValueOwnership(t *testing.T) {
 func TestSchemaCombinatorCounts(t *testing.T) {
 	for n := 4; n <= 5; n++ {
 		s := "{" + strings.Repeat(`"AnyOf":[],`, n-2) + `"oneOf":[],"aLLoF":[],"proof":"off"}`
-		if p := jsonLargeStructuralProof([]byte(s)); (p.chain == "schema_bomb") != (n == 5) {
+		var index quoteIndex
+		if p := index.scan([]byte(s), true, true, true, nil); (p.chain == "schema_bomb") != (n == 5) {
 			t.Fatalf("count %d, got %q", n, p.chain)
 		}
 	}

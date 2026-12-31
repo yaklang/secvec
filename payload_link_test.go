@@ -30,42 +30,41 @@ func TestLinkMemberContext(t *testing.T) {
 		{"plain ", "", false, false},
 	} {
 		raw := []byte(tc.prefix + uri + tc.suffix)
-		s := newPayloadStream(raw)
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		var d PayloadDetection
-		got := s.linkWitness(&d)
-		if got != tc.want || d.Alert != got {
-			t.Errorf("prefix %q suffix %q got %+v", tc.prefix, tc.suffix, d)
-		}
-		if got {
-			v := d.Evidence
-			if d.Family != ClassXSS || !v.Localized || v.Decoded != tc.decoded || v.ByteStart != len(tc.prefix) || v.ByteEnd != len(tc.prefix)+len(uri) {
-				t.Errorf("wrong projection for %q: %+v", tc.prefix, v)
+		contractBehavior(t, raw, func(s *contractInterval) {
+			d := s.candidate(PayloadDetection{})
+			got := d.Source == PayloadFromBehavior
+			if got != tc.want || d.Alert != got {
+				t.Errorf("prefix %q suffix %q got %+v", tc.prefix, tc.suffix, d)
 			}
-			vetoed := PayloadDetection{Prediction: Prediction{AllowlistVetoed: true}}
-			if s.linkWitness(&vetoed) {
-				t.Fatal("overrode veto")
+			if got {
+				v := d.Evidence
+				if d.Family != ClassXSS || !v.Localized || v.Decoded != tc.decoded || v.ByteStart != len(tc.prefix) || v.ByteEnd != len(tc.prefix)+len(uri) {
+					t.Errorf("wrong projection for %q: %+v", tc.prefix, v)
+				}
+				vetoed := PayloadDetection{Prediction: Prediction{AllowlistVetoed: true}}
+				if s.candidate(vetoed).Alert {
+					t.Fatal("overrode veto")
+				}
 			}
-		}
-		s.close()
+
+		})
 	}
 }
 
 func TestLinkSourceInterval(t *testing.T) {
 	const target = `javascript:con\u0066irm('preview')`
 	raw := []byte(`{"item_url":"` + target + `","title":"note"}`)
-	s := newPayloadStream(raw)
-	defer s.close()
-	var d PayloadDetection
-	if !s.next() || !s.linkWitness(&d) {
-		t.Fatalf("missing decoded proof: %v", s.err)
-	}
-	ev := d.Evidence
-	if !ev.Decoded || string(raw[ev.ByteStart:ev.ByteEnd]) != target {
-		t.Fatalf("wrong interval: %+v", ev)
-	}
+	contractBehavior(t, raw, func(s *contractInterval) {
+		d := s.candidate(PayloadDetection{})
+		if d.Source != PayloadFromBehavior {
+			t.Fatalf("missing decoded proof: %+v", d.Evidence)
+		}
+		ev := d.Evidence
+		if !ev.Decoded || string(raw[ev.ByteStart:ev.ByteEnd]) != target {
+			t.Fatalf("wrong interval: %+v", ev)
+		}
+
+	})
 }
 
 func FuzzLinkMember(f *testing.F) {
@@ -75,6 +74,7 @@ func FuzzLinkMember(f *testing.F) {
 	left := regexp.MustCompile(`[{,][ \t]{0,4}"([a-zA-Z][a-zA-Z0-9_-]{2,39})"[ \t]{0,4}:[ \t]{0,4}"$`)
 	nested := regexp.MustCompile(`[{,][ \t]{0,4}\\"([a-zA-Z][a-zA-Z0-9_-]{2,39})\\"[ \t]{0,4}:[ \t]{0,4}\\"$`)
 	call := regexp.MustCompile(`(?i)^javascript:(?:alert|prompt|confirm|eval|fetch|window\.open|document\.write)\((?:'[a-z0-9_. -]{1,64}'|[0-9]{1,64}|[a-z_][a-z0-9_]{0,63})\);?`)
+	read := contractLayoutReader(f, false, true)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if len(b) > 512 || bytes.IndexFunc(b, func(r rune) bool { return r >= 128 }) >= 0 {
 			return
@@ -85,19 +85,24 @@ func FuzzLinkMember(f *testing.F) {
 		}
 		i += 1 + bytes.IndexByte(b[i+1:], '"')
 		i++
-		lo, hi, escaped := memberBeforeLink(b, i)
-		m := left.FindSubmatchIndex(b[:i])
-		if i >= 2 && b[i-2] == '\\' {
-			m = nested.FindSubmatchIndex(b[:i])
-		}
-		if (lo < hi && linkRole(b[lo:hi])) != (m != nil && linkRole(b[m[2]:m[3]])) ||
-			m != nil && (lo != m[2] || hi != m[3] || escaped != (b[i-2] == '\\')) {
-			t.Errorf("member boundaries %d %d want %v", lo, hi, m)
-		}
-		got := linkCallEnd(b, payloadSpan{from: i, to: i + len("javascript:")})
-		c := call.FindIndex(b[i:])
-		if got == 0 && c != nil || got != 0 && (c == nil || i+c[1] != got) {
-			t.Errorf("call end %d want %v", got, c)
-		}
+		read(t, b, func(l contractLayout) {
+			lo, hi, escaped, isLink, got := l.facts.linkMember(i)
+			if lo < hi && (lo < 0 || hi > len(b) || isLink != independentKey(string(b[lo:hi])).link()) {
+				t.Fatalf("bad link identity or span %d..%d", lo, hi)
+			}
+			m := left.FindSubmatchIndex(b[:i])
+			if i >= 2 && b[i-2] == '\\' {
+				m = nested.FindSubmatchIndex(b[:i])
+			}
+			if (lo < hi && isLink) != (m != nil && independentKey(string(b[m[2]:m[3]])).link()) ||
+				m != nil && (lo != m[2] || hi != m[3] || escaped != (b[i-2] == '\\')) {
+				t.Errorf("member boundaries %d %d want %v", lo, hi, m)
+			}
+
+			c := call.FindIndex(b[i:])
+			if got == 0 && c != nil || got != 0 && (c == nil || i+c[1] != got) {
+				t.Errorf("call end %d want %v", got, c)
+			}
+		})
 	})
 }

@@ -5,6 +5,8 @@ package secvec
 import (
 	"encoding/base64"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,15 +14,92 @@ import (
 	"github.com/yaklang/secvec/plans"
 )
 
+// Each result is detached during a single action delivery. Individual
+// language witnesses are deliberately separate from the policy resolver.
+// The tests never reconstruct a decision from dictionary hits.
+type contractParameterViews struct {
+	peeled, direct, maskedDirect, afterPeel, markup, maskedMarkup HTTPBehavior
+	scopes                                                        [16]HTTPBehavior
+	combined                                                      HTTPBehavior
+}
+
+const (
+	checkMarkup = 1 << iota
+	checkDirect
+	checkPeeled
+	checkMasked
+)
+
+func contractParameterColumn(t testing.TB) func([]byte) parameterFacts {
+	t.Helper()
+	p, err := parameterSubscription()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := p.program.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sc.Close() })
+	var sub ragel.ColumnSubscription
+	return func(input []byte) parameterFacts {
+		t.Helper()
+		_, a, rd, err := p.reduce.ScanColumn(&sub, p.program, segmentLanguages(), input, 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, sc, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, ok := p.capture(a, rd.Result())
+		if !ok {
+			t.Fatalf("unavailable input %d: actions=%d, relations=%d", len(input), a.Status(), rd.Result().Status)
+		}
+		return f
+	}
+}
+func contractPolicyReader(t testing.TB) func([]byte) contractParameterViews {
+	t.Helper()
+	read := contractParameterColumn(t)
+	return func(b []byte) (v contractParameterViews) {
+		t.Helper()
+		f := read(b)
+		all := peelCue((1 << cueBitCount) - 1)
+		cue := peelCue(f.cues[0])
+		v.peeled, v.direct, v.maskedDirect = f.peeled(cue), f.direct(all), f.direct(cue)
+		v.markup, v.maskedMarkup = f.markup(all), f.markup(cue)
+		check := parameterPolicy{facts: f}
+		check.selectChecks(false, false, true, false)
+		v.afterPeel = check.selectChecks(false, true, false, false)
+		for i := 1; i < len(v.scopes); i++ {
+			v.scopes[i] = check.selectChecks(i&checkMarkup != 0, i&checkDirect != 0, i&checkPeeled != 0, i&checkMasked != 0)
+		}
+		v.combined = f.combined()
+		return
+	}
+}
+func contractParameterTracks(t testing.TB, opts ragel.StreamOptions) (*parameterPlan, *ragel.ClosedActions) {
+	t.Helper()
+	p, err := parameterSubscription()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := p.program.NewClosedActions(opts, 1<<16, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if e := reader.Close(); e != nil {
+			t.Error(e)
+		}
+	})
+	return p, reader
+}
 func TestHTTPObfuscatedLiteralViews(t *testing.T) {
-	e := getRulesEngine()
-	ws := e.acquireWorkspace()
-	defer e.releaseWorkspace(ws)
+	_, e := declaredPayload()
 	opts := ragel.StreamOptions{
 		EnableInlineDecode: true, MaxDecodeBytes: 1024, EnableBase64Peek: true,
 		CollectMorphology: true, SkipLegacyMaterialize: true,
 		SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog,
 	}
+	reader := contractActions(t, false, opts)
 	for _, literal := range immediatePeelLiterals() {
 		word := strings.ToUpper(literal)
 		// Force a fork inside the word so the decoded track needs its
@@ -36,23 +115,27 @@ func TestHTTPObfuscatedLiteralViews(t *testing.T) {
 			{escaped, ragel.TrackDecoded, true},
 			{"catalogue", ragel.TrackRaw, false},
 		} {
-			if _, err := e.prog.ScanStream([]byte(tc.text), 0, opts, ws.sc); err != nil {
-				t.Fatal(err)
-			}
-			// A percent escape may complete an HTML entity. The decoded
-			// verifier then sees the replacement, not the entity name.
-			if tc.track == ragel.TrackDecoded && strings.HasPrefix(word, "&") && strings.HasSuffix(word, ";") &&
-				len(ws.sc.NormBytes()) == 1 {
-				tc.want = false
-			}
-			if got := ws.sc.TrackHasFlag(tc.track, e.flags.httpExecutable); got != tc.want {
-				t.Fatalf("%q track %v cue = %v, want %v, normalized %q", tc.text, tc.track, got, tc.want, ws.sc.NormBytes())
-			}
+			contractTracks(t, reader, []byte(tc.text), func(a ragel.FlowActions, norm []byte) {
+				facts := a.Results()
+				if !facts.Available(tc.track) {
+					t.Fatalf("unavailable track %v for %q", tc.track, tc.text)
+				}
+				// A percent escape may complete an HTML entity. The decoded
+				// verifier then sees the replacement, not the entity name.
+				if tc.track == ragel.TrackDecoded && strings.HasPrefix(word, "&") && strings.HasSuffix(word, ";") &&
+					len(norm) == 1 {
+					tc.want = false
+				}
+				if got := facts.Flag(tc.track, e.flags.httpExecutable); got != tc.want {
+					t.Fatalf("%q track %v cue = %v, want %v, normalized %q", tc.text, tc.track, got, tc.want, norm)
+				}
+			})
 		}
 	}
 }
 
 func TestHTTPObfuscatedMarkupScope(t *testing.T) {
+	read := contractPolicyReader(t)
 	for _, tc := range []struct {
 		value  string
 		active bool
@@ -71,7 +154,8 @@ func TestHTTPObfuscatedMarkupScope(t *testing.T) {
 		{`<script>prompt('confirm')</script>`, true},
 	} {
 		b := []byte(tc.value)
-		for i, got := range [...]HTTPBehavior{inspectParameterView(b, viewMarkup|viewMasked), inspectParameterView(b, viewMarkup), matchPeeledHighCertaintyExploit(b)} {
+		facts := read(b)
+		for i, got := range [...]HTTPBehavior{facts.scopes[checkMarkup|checkMasked], facts.scopes[checkMarkup], facts.peeled} {
 			if (got == HTTPBehaviorActiveMarkup) != tc.active {
 				t.Errorf("view %d: %q behavior=%d", i, tc.value, got)
 			}
@@ -80,15 +164,17 @@ func TestHTTPObfuscatedMarkupScope(t *testing.T) {
 }
 
 func TestHTTPObfuscatedTokenScope(t *testing.T) {
+	read := contractPolicyReader(t)
 	for _, b := range []string{
 		"SELECT * FROM (SELECT 1 AS n UNION ALL SELECT 2 AS n)",
 		"status_1;whoami_today", "/docs/search?a=1&b=sort `id`",
 		`code=example (&(note))(fragment)`, `{"text":"unit$lt: example"}`,
 	} {
-		if h := matchPeeledHighCertaintyExploit([]byte(b)); h != 0 {
+		facts := read([]byte(b))
+		if h := facts.peeled; h != 0 {
 			t.Errorf("%q behavior=%d", b, h)
 		}
-		if h := inspectParameterView([]byte(b), viewDirect); h != 0 {
+		if h := facts.scopes[checkDirect]; h != 0 {
 			t.Errorf("%q direct=%d", b, h)
 		}
 	}
@@ -99,30 +185,32 @@ func TestHTTPObfuscatedPathCandidate(t *testing.T) {
 		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawURLEncoding} {
 			token := enc.EncodeToString([]byte(s))
 			v := plans.RequestPath().Segment([]byte(token))
-			if !pathBase64Candidate(&v) {
+			if !v.EncodedText {
 				t.Errorf("text segment %q missed", token)
 			}
 		}
 	}
 	for _, s := range []string{"userProfileEntry", base64.StdEncoding.EncodeToString([]byte("abc\xff\x00abcde")), "alphaProfile===="} {
 		v := plans.RequestPath().Segment([]byte(s))
-		if pathBase64Candidate(&v) {
+		if v.EncodedText {
 			t.Errorf("binary or malformed route %q admitted", s)
 		}
 	}
 }
 
 func TestHTTPObfuscatedSearchScope(t *testing.T) {
+	read := contractParameterColumn(t)
+	search := func(b []byte) bool { return read(b).search() }
 	for _, q := range []string{
 		"https://search.example.invalid/search?q=term&next=中文",
 		"https://search.example.invalid/search?q=中文&other=select text from logs",
 		"https://search.example.invalid/search?q=中文&q=duplicate",
 	} {
-		if isBenignSearchURLOrProseSQL([]byte(q)) {
+		if search([]byte(q)) {
 			t.Errorf("unbound query %q", q)
 		}
 	}
-	if !isBenignSearchURLOrProseSQL([]byte("https://search.example.invalid/search?q=site:docs.example.invalid union select 中文&lang=zh")) {
+	if !search([]byte("https://search.example.invalid/search?q=site:docs.example.invalid union select 中文&lang=zh")) {
 		t.Error("bounded search query missed")
 	}
 }
@@ -131,6 +219,7 @@ func TestHTTPObfuscatedSearchScope(t *testing.T) {
 // applicable verifier. Check case folding, offsets and short delimiters
 // against the same exact recognizers with every candidate enabled.
 func TestHTTPObfuscatedCueParity(t *testing.T) {
+	read := contractParameterColumn(t)
 	for _, s := range []string{
 		"/etc/shadow", `..\..\`, "https://example.invalid/docs/entry",
 		"news and events", "price or delivery", "q=note=onload=alert(1)",
@@ -144,16 +233,15 @@ func TestHTTPObfuscatedCueParity(t *testing.T) {
 		for _, view := range []string{s, strings.ToUpper(s), strings.ToLower(s)} {
 			for _, n := range []int{0, 1, 3, 8, 127} {
 				b := []byte(strings.Repeat(" ", n) + view)
-				cues := peekPeelCues(b)
-				for _, match := range []func([]byte, peelFacts) HTTPBehavior{
-					matchPeeledCore, matchDirectWithCues, matchMarkupCore,
-				} {
-					all := cues
-					all.Bits[0] |= (1 << cueBitCount) - 1
-					if got, want := match(b, cues), match(b, all); got != want {
-						t.Fatalf("%q at offset %d gave %d, want %d", view, n, got, want)
-					}
+				facts := read(b)
+				cues := peelCue(facts.cues[0])
+				all := cues | ((1 << cueBitCount) - 1)
+				px, dx, mx := facts.peeled(cues), facts.direct(cues), facts.markup(cues)
+				py, dy, my := facts.peeled(all), facts.direct(all), facts.markup(all)
+				if px != py || dx != dy || mx != my {
+					t.Fatalf("%q offset %d gated %d/%d/%d forced %d/%d/%d", view, n, px, dx, mx, py, dy, my)
 				}
+
 			}
 		}
 	}
@@ -162,6 +250,7 @@ func TestHTTPObfuscatedCueParity(t *testing.T) {
 // A field containing a source fragment is different from a predicate at
 // an object boundary. Check both the direct and the peeled verifier.
 func TestHTTPObfuscatedDatabaseBinding(t *testing.T) {
+	read := contractPolicyReader(t)
 	for _, tc := range []struct {
 		value  string
 		active bool
@@ -185,7 +274,8 @@ func TestHTTPObfuscatedDatabaseBinding(t *testing.T) {
 		{`*)(|(user=*)(uid=x))`, true},
 	} {
 		b := []byte(tc.value)
-		for i, h := range [...]HTTPBehavior{inspectParameterView(b, viewDirect), inspectParameterView(b, viewDirect|viewMasked), matchPeeledHighCertaintyExploit(b)} {
+		facts := read(b)
+		for i, h := range [...]HTTPBehavior{facts.scopes[checkDirect], facts.scopes[checkDirect|checkMasked], facts.peeled} {
 			if (h == HTTPBehaviorSQL) != tc.active {
 				t.Errorf("view %d: %q got %v", i, b, h)
 			}
@@ -202,6 +292,7 @@ func allBytesMaskForTest(b []byte) *[4]uint64 {
 }
 
 func TestHTTPObfuscatedExecutionBinding(t *testing.T) {
+	read := contractPolicyReader(t)
 	for _, tc := range []struct {
 		v    string
 		want HTTPBehavior
@@ -228,13 +319,14 @@ func TestHTTPObfuscatedExecutionBinding(t *testing.T) {
 		{`<iframe src="javascript:void(0)"><iframe src="javascript:alert(1)">`, HTTPBehaviorActiveMarkup},
 	} {
 		b := []byte(tc.v)
-		if h := matchPeeledHighCertaintyExploit(b); h != tc.want {
+		if h := read(b).peeled; h != tc.want {
 			t.Errorf("%q got %v want %v", b, h, tc.want)
 		}
 	}
 }
 
 func TestHTTPObfuscatedQuotedRules(t *testing.T) {
+	read := contractPolicyReader(t)
 	for _, tc := range []struct {
 		value  string
 		active bool
@@ -248,13 +340,14 @@ func TestHTTPObfuscatedQuotedRules(t *testing.T) {
 		{`alert hello ' or 1=1`, true},
 		{`rule something ' UNION SELECT 1,2`, true},
 	} {
-		if got := matchPeeledHighCertaintyExploit([]byte(tc.value)); (got == HTTPBehaviorSQL) != tc.active {
+		if got := read([]byte(tc.value)).peeled; (got == HTTPBehaviorSQL) != tc.active {
 			t.Errorf("%q behavior=%v", tc.value, got)
 		}
 	}
 }
 
 func TestHTTPObfuscatedPathHeaderBinding(t *testing.T) {
+	p, reader := contractParameterTracks(t, contractColumnOptions())
 	// Complete form-encoded header transcripts start on the first line.
 	// Real response directives and trailing data remain eligible.
 	for _, tc := range []struct {
@@ -269,14 +362,25 @@ func TestHTTPObfuscatedPathHeaderBinding(t *testing.T) {
 	} {
 		b := []byte(tc.v)
 		raw := []byte(strings.NewReplacer(" ", "+", ":", "%3A", "\r\n", "%0D%0A").Replace(tc.v))
-		v := inspectHTTPObfuscatedParameter(raw, b, true, allBytesMaskForTest(raw), allBytesMaskForTest(b), &httpParamRef{loc: LocPath}, &httpFieldMeta{}, &PVec2x{}, true)
-		if (v == HTTPBehaviorSmuggling) != tc.active {
-			t.Errorf("header block %q behavior=%v", tc.v, v)
-		}
+		contractTracks(t, reader, raw, func(a ragel.FlowActions, norm []byte) {
+			st := a.Statistics()
+			if st.RawByteMask != *allBytesMaskForTest(raw) || !st.HasDecoded || st.NormLen != len(b) || !strings.EqualFold(string(norm), string(b)) {
+				t.Fatalf("wrong path view %q for %q", norm, b)
+			}
+			v, known := p.pathHeader(a)
+			if !known {
+				t.Fatal("unavailable header view")
+			}
+			if (v == HTTPBehaviorSmuggling) != tc.active {
+				t.Errorf("header block %q behavior=%v", tc.v, v)
+			}
+		})
 	}
 }
 
 func TestHTTPObfuscatedSharedFolds(t *testing.T) {
+	read := contractPolicyReader(t)
+	independent := contractParameterColumn(t)
 	for _, s := range []string{
 		`top['al' + 'ert'](0)`, `self[/alert/.source](0)`, `top['al\x65rt'](0)`,
 		`top['al\u0065rt'](0)`, `parent['al'/**/+'ert'](0)`,
@@ -286,18 +390,16 @@ func TestHTTPObfuscatedSharedFolds(t *testing.T) {
 	} {
 		for _, pad := range []int{0, 2016, 2037, 2048} {
 			b := []byte(strings.Repeat(" ", pad) + s)
-			cues := peekPeelCues(b)
-			want := matchPeeledWithCues(b, cues)
+			facts := read(b)
+			want := facts.peeled
 			if want == 0 {
-				want = matchMarkupWithCues(b, cues)
+				want = facts.markup
 			}
-			if got := inspectPeelAndMarkup(b, cues); got != want {
+			if got := facts.combined; got != want {
 				t.Fatalf("fold %q with %d padding bytes got %v want %v", s, pad, got, want)
 			}
 			if strings.ContainsAny(s, "+\\") || strings.Contains(s, ".source") {
-				var folded [2048]byte
-				n := foldJSObfuscation(b, folded[:])
-				if matchFoldedJSGlobalBracket(b, cues) != hasJSGlobalBracketSink(folded[:n]) {
+				if independent(b).bracket() != contractBracketReference(string(b), 2048) {
 					t.Fatalf("bracket fold %q with %d padding bytes", s, pad)
 				}
 			}
@@ -306,6 +408,7 @@ func TestHTTPObfuscatedSharedFolds(t *testing.T) {
 }
 
 func TestHTTPObfuscatedNestedFilterScope(t *testing.T) {
+	read := contractParameterColumn(t)
 	prefix := strings.Repeat("(&", 4096)
 	for _, tc := range []struct {
 		input string
@@ -320,33 +423,29 @@ func TestHTTPObfuscatedNestedFilterScope(t *testing.T) {
 		{"(&(name~=alice)(org=office))", false},
 		{"(&(name~=alice)(org=*))", true},
 	} {
-		if got := hasCompoundFilter([]byte(tc.input)); got != tc.want {
+		if got := read([]byte(tc.input)).filter(); got != tc.want {
 			t.Fatalf("length %d got %v want %v", len(tc.input), got, tc.want)
 		}
 	}
 }
 
 func TestHTTPObfuscatedEntityWindowPriority(t *testing.T) {
+	read := contractPolicyReader(t)
 	for _, n := range []int{1450, 1490, 1520, 1535, 1536, 1537, 1600, 2000, 2047, 2048, 2049} {
 		for _, source := range []string{"top['alert'](0) ", "&lt;b&gt; ", "prefix\x00 ", "text "} {
 			for _, later := range []string{"&#123;&#123;12*34}}", "&#123;&#123;12*34}} &#60;script>alert(0)&#60;/script>", "&#x3c;script>alert(0)&#60;/script>", "&#123;&#123;12*34}}&#x00;"} {
 				b := []byte(source + strings.Repeat(" ", n) + later)
-				cues := peekPeelCues(b)
-				want := matchPeeledWithCues(b, cues)
+				facts := read(b)
+				want := facts.peeled
 				if want == 0 {
-					want = matchMarkupWithCues(b, cues)
+					want = facts.markup
 				}
-				if got := inspectPeelAndMarkup(b, cues); got != want {
+				if got := facts.combined; got != want {
 					t.Fatalf("window %d prefix %q suffix %q got %v want %v", n, source, later, got, want)
 				}
 			}
 		}
 	}
-}
-
-// Run each evidence policy separately for the precedence oracle.
-func matchDirectWithCues(b []byte, f peelFacts) HTTPBehavior {
-	return matchDirectCore(b, f, directStandalone)
 }
 
 // The oracle is deliberately independent of the compiled table. Check
@@ -386,29 +485,32 @@ func TestHTTPPeelDictionary(t *testing.T) {
 
 func TestHTTPPeelSeparatePolicies(t *testing.T) {
 	// A completed direct check cannot suppress an independent core decision.
+	read := contractPolicyReader(t)
 	verify := func(b []byte) {
-		f := peekPeelCues(b)
-		for checks := viewChecks(1); checks < viewMasked*2; checks++ {
+		f := read(b)
+		for checks := 1; checks < len(f.scopes); checks++ {
 			var want HTTPBehavior
-			masked := checks&viewMasked != 0
-			if checks&viewMarkup != 0 {
-				want = inspectMarkup(b, f, masked)
-			}
-			if want == 0 && checks&viewDirect != 0 {
-				scope := directStandalone
+			masked := checks&checkMasked != 0
+			if checks&checkMarkup != 0 {
+				want = f.markup
 				if masked {
-					scope = directMasked
+					want = f.maskedMarkup
 				}
-				want = matchDirectCore(b, f, scope)
 			}
-			if want == 0 && checks&viewPeeled != 0 {
-				want = matchPeeledWithCues(b, f)
+			if want == 0 && checks&checkDirect != 0 {
+				want = f.direct
+				if masked {
+					want = f.maskedDirect
+				}
 			}
-			if got := inspectParameterFacts(b, f, checks); got != want {
+			if want == 0 && checks&checkPeeled != 0 {
+				want = f.peeled
+			}
+			if got := f.scopes[checks]; got != want {
 				t.Fatalf("scope %d length %d: %d != %d", checks, len(b), got, want)
 			}
 		}
-		if inspectPeelAndMarkup(b, f) == 0 && matchDirectCore(b, f, directAfterPeel) != matchDirectCore(b, f, directStandalone) {
+		if f.combined == 0 && f.afterPeel != f.direct {
 			t.Fatalf("tail result changed for length %d", len(b))
 		}
 	}
@@ -424,64 +526,133 @@ func TestHTTPPeelSeparatePolicies(t *testing.T) {
 }
 
 func TestHTTPPeelProjectionOwnership(t *testing.T) {
-	var v fieldProjections
-	a := v.parameterFacts([]byte("photo+2026"), 0)
-	a.completed = viewMarkup
-	b := v.parameterFacts([]byte("photo 2026"), 1)
-	c := v.parameterFacts([]byte("photo+2026"), 0)
-	if !a.char('+') || b.char('+') || c.completed != 0 || c.Mask != a.Mask {
+	read := contractParameterColumn(t)
+	var cursor ragel.FlowCursor
+	plan, err := browserPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The form grammar owns plus substitution. In particular, the derived
+	// view keeps the same parent even when no lexical cue has fired.
+	var value ragel.FieldFacts
+	capture := contractParameterSpelling{capture: func(f ragel.FieldFacts) { value = f }}
+	if err = cursor.Reset(plan, plans.FlowForm, 0, &capture); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("photo+2026")
+	text := []byte("photo 2026")
+	frame := append([]byte("file="), raw...)
+	if n, err := cursor.Feed(frame, true); err != nil || n != len(frame) || !cursor.Done() || capture.n != 1 {
+		t.Fatalf("form %d/%d: %v", n, len(frame), err)
+	}
+	f := read(raw)
+	policy := parameterPolicy{facts: f}
+	policy.selectChecks(true, false, false, false)
+	if policy.completed == 0 {
+		t.Fatal("policy failed to record completion")
+	}
+	b := read(text)
+	next := parameterPolicy{facts: f}
+	if value.Derived.View != ragel.FormView || !value.Raw.ContainsByte('+') || value.Derived.ContainsByte('+') || !value.Derived.ContainsByte(' ') ||
+		value.Raw.Bytes != len(raw) || value.Derived.Bytes != len(text) || value.Raw.Mask != f.mask || value.Derived.Mask != b.mask ||
+		!maskHas(&f.mask, '+') || maskHas(&b.mask, '+') || next.completed != 0 || next.facts.mask != policy.facts.mask {
 		t.Fatal("view or policy state crossed tracks")
 	}
-	v.reset()
-	d := v.parameterFacts([]byte("photo 2026"), 0)
-	if d.char('+') || d.Mask != b.Mask {
+	if d := read(text); maskHas(&d.mask, '+') || d.mask != b.mask {
 		t.Fatal("field reset retained literal facts")
 	}
 }
 
+type contractParameterSpelling struct {
+	n       int
+	capture func(ragel.FieldFacts)
+}
+
+func (c *contractParameterSpelling) CommitField(o ragel.FlowOutput) {
+	if o.Identity().Part == plans.FlowFormValue {
+		c.n++
+		c.capture(o.Facts())
+	}
+}
+
+// The reference lexes a bounded prefix independently, using the standard
+// Go escape interpreter and a separate matcher over decoded member names.
+var contractBracketExpr = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(?:top|self|parent|frames|window|globalthis|this)\[([^\]]+)\]\s*\(`)
+var contractQuotedJoin = regexp.MustCompile(`['"](?:\s|/\*[^*]*\*/)*\+(?:\s|/\*[^*]*\*/)*['"]`)
+
+func contractBracketReference(b string, budget int) bool {
+	if len(b) > budget {
+		b = b[:budget]
+	}
+	for _, m := range contractBracketExpr.FindAllStringSubmatch(b, -1) {
+		v := m[1]
+		if strings.HasPrefix(v, "/") && strings.HasSuffix(v, "/.source") {
+			v = v[1 : len(v)-len("/.source")]
+		} else {
+			v = contractQuotedJoin.ReplaceAllString(v, "")
+			if len(v) < 2 || v[0] != v[len(v)-1] || v[0] != '\'' && v[0] != '"' {
+				continue
+			}
+			z, err := strconv.Unquote("\"" + v[1:len(v)-1] + "\"")
+			if err != nil {
+				continue
+			}
+			v = z
+		}
+		switch strings.ToLower(v) {
+		case "alert", "prompt", "confirm", "eval", "fetch":
+			return true
+		}
+	}
+	return false
+}
+
 func TestHTTPFieldDictionaryTrackIsolation(t *testing.T) {
-	e := getRulesEngine()
-	ws := e.acquireWorkspace()
-	defer e.releaseWorkspace(ws)
+
 	opts := ragel.StreamOptions{
 		EnableInlineDecode: true, MaxDecodeBytes: 2048, EnableBase64Peek: true,
 		CollectMorphology: true, SkipLegacyMaterialize: true,
-		SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog,
 	}
-	var v fieldProjections
+	_, reader := contractParameterTracks(t, opts)
 	check := func(s string) {
-		v.reset()
 		raw := []byte(s)
-		if _, err := e.prog.ScanStream(raw, 0, opts, ws.sc); err != nil {
-			t.Fatal(err)
-		}
-		for tr, b := range [][]byte{raw, ws.sc.NormBytes()} {
-			kind := ragel.TrackKind(tr)
-			if tr == 1 && !ws.sc.Stats.HasDecoded {
-				if _, ok := ws.sc.ObservedMask(kind, peelDictionary); ok {
-					t.Fatal("unavailable track retained facts")
+		contractTracks(t, reader, raw, func(a ragel.FlowActions, norm []byte) {
+			st := a.Statistics()
+			for tr, b := range [][]byte{raw, norm} {
+				kind := ragel.TrackKind(tr)
+				if tr == 1 && !st.HasDecoded {
+					if _, ok := a.Literals(kind).Mask(peelDictionary); ok {
+						t.Fatal("unavailable track retained facts")
+					}
+					continue
 				}
-				continue
+				if _, ok := contractLiterals(a, kind, len(b)+1).source.Mask(peelDictionary); ok {
+					t.Fatal("truncated lane subscribed")
+				}
+				literals := contractLiterals(a, kind, len(b))
+				got, ready := literals.source.Mask(peelDictionary)
+				if !ready {
+					t.Fatalf("complete track %d lost binding", tr)
+				}
+				var want ragel.LiteralView
+				peelDictionary.Observe(&want, b)
+				mask := st.RawByteMask
+				if tr == 1 {
+					mask = st.NormByteMask
+				}
+				if got != want.Bits || mask != want.Mask {
+					t.Fatalf("track %d dictionary delta %x/%x, alphabet equal %v", tr, got[0]^want.Bits[0], got[1]^want.Bits[1], mask == want.Mask)
+				}
+				if x, ok := literals.source.Mask(markupTerms.LiteralMask); !ok || matchedTerms(x[0]) != markupTerms.read(b) {
+					t.Fatalf("track %d markup delta", tr)
+				}
+				if n := len(b) / 2; n > 0 {
+					if _, ok := contractLiterals(a, kind, n).source.Mask(markupTerms.LiteralMask); ok || literals.terms(markupTerms, b[:n]) != markupTerms.read(b[:n]) {
+						t.Fatal("partial span used the full term set")
+					}
+				}
 			}
-			v.projectParameterTrack(ws.sc, kind, len(raw)+1)
-			if v.peelReady&(1<<tr) != 0 {
-				t.Fatal("truncated lane subscribed")
-			}
-			v.projectParameterTrack(ws.sc, kind, len(raw))
-			if v.peelReady&(1<<tr) == 0 {
-				t.Fatalf("complete track %d lost binding", tr)
-			}
-			want := peekPeelCues(b)
-			if v.peel[tr].Bits != want.Bits || v.peel[tr].Mask != want.Mask {
-				t.Fatalf("track %d dictionary delta %x/%x, alphabet equal %v", tr, v.peel[tr].Bits[0]^want.Bits[0], v.peel[tr].Bits[1]^want.Bits[1], v.peel[tr].Mask == want.Mask)
-			}
-			if x, ok := ws.sc.ObservedMask(kind, markupTerms.LiteralMask); !ok || matchedTerms(x[0]) != markupTerms.read(b) {
-				t.Fatalf("track %d markup delta", tr)
-			}
-			if n := len(b) / 2; n > 0 && trackLiterals(ws.sc, kind, len(b)).terms(markupTerms, b[:n]) != markupTerms.read(b[:n]) {
-				t.Fatal("partial span used the full term set")
-			}
-		}
+		})
 	}
 	visitPeelDictionary(func(_ int, words ...string) {
 		for _, w := range words {

@@ -6,6 +6,7 @@ import (
 )
 
 func TestDisplayLayoutRoles(t *testing.T) {
+	read := contractScalarReader(t, false)
 	for _, tc := range []struct {
 		text, label string
 		want        bool
@@ -45,9 +46,8 @@ func TestDisplayLayoutRoles(t *testing.T) {
 		{"item[title]=Peach&cart[quantity]=12", ClassSuspiciousObfusc, false},
 		{"item[title]=Peach&item[quantity]=12&", ClassSuspiciousObfusc, false},
 	} {
-		s := newPayloadStream([]byte(tc.text))
-		got := s.next() && s.structuredLiteral(tc.label)
-		s.close()
+		s := read([]byte(tc.text))
+		got := s.explainsLiteral(tc.label)
 		if got != tc.want {
 			t.Errorf("%s got %v", tc.text, got)
 		}
@@ -55,24 +55,25 @@ func TestDisplayLayoutRoles(t *testing.T) {
 }
 
 func TestDelimitedRecordBoundaries(t *testing.T) {
+	csv := contractCSV(t)
 	for _, lf := range []string{"\n", "\r\n"} {
 		prefix := "amount,14.50,EUR,2026-02-01" + lf
-		if !plainDocumentCollision([]byte(prefix+"items,3"), ClassCRLF) {
+		if !readContractDocument(t, []byte(prefix+"items,3")).Explains(ClassCRLF) {
 			t.Fatal("lost numeric summary")
 		}
 		for _, row := range []string{"X: id,3", "items,3,", "items,=1", "items,3" + lf + "extra: 1"} {
-			if plainDocumentCollision([]byte(prefix+row), ClassCRLF) {
+			if readContractDocument(t, []byte(prefix+row)).Explains(ClassCRLF) {
 				t.Errorf("unexpected summary %q", row)
 			}
 		}
 		for _, row := range []string{"X5,23.9", "X5,\"one," + lf + "two\"", "X5,2025-03-08T14:05:17.095Z"} {
 			b := "code,detail" + lf + row
-			if !plainCSV([]byte(b)) || !plainCSV([]byte(b+lf)) {
+			if !csv([]byte(b)) || !csv([]byte(b+lf)) {
 				t.Error(row)
 			}
 		}
 		for _, row := range []string{"x,", "x,4,", "x,:", "x,\"unclosed", "x,\"open\"z", "x,4" + lf + "Y: 1,b", "x,\"one" + lf + "field: two\"", "x,\"a\"\"b\"", "x,2025-03-08T14:05:17Z:1", "x,\"a\rb\""} {
-			if plainCSV([]byte("code,detail" + lf + row)) {
+			if csv([]byte("code,detail" + lf + row)) {
 				t.Errorf("unexpected table %q", row)
 			}
 		}
@@ -84,17 +85,17 @@ func TestPassiveHTMLFieldBoundaries(t *testing.T) {
 	const page = "<html lang='zh-CN'><body><h2>欢迎</h2>" + form + "</body></html>"
 	const image = "<form action='/profile/photo' method='post' enctype='multipart/form-data'><input type='file' name='picture' accept='image/webp,image/jpeg'><button>选择图片</button></form>"
 	for _, v := range []string{form, page, image} {
-		if plainHTML([]byte(v)) != "form" {
+		if readContractDocument(t, []byte(v)).HTMLKind != "form" {
 			t.Errorf("missing closed form %s", v)
 		}
 	}
 	for _, p := range [][2]string{{"post", "get"}, {"/sign-in", "//sign-in"}, {"/sign-in", "/other"}, {"/sign-in", "/sign-in/"}, {"name='email'", "name='email' value='a'"}, {"type='password'", "type='hidden'"}, {"<button>", "<button formaction='/else'>"}, {"password' name", "password' id"}, {"<body>", "<body><!--markup-->"}, {"</html>", "</html>more"}} {
-		if plainHTML([]byte(strings.Replace(page, p[0], p[1], 1))) != "" {
+		if readContractDocument(t, []byte(strings.Replace(page, p[0], p[1], 1))).HTMLKind != "" {
 			t.Errorf("accepted substitution %v", p)
 		}
 	}
 	for _, p := range []string{"image/svg+xml", "text/html", "image/png,*"} {
-		if plainHTML([]byte(strings.Replace(image, "image/webp", p, 1))) != "" {
+		if readContractDocument(t, []byte(strings.Replace(image, "image/webp", p, 1))).HTMLKind != "" {
 			t.Errorf("accepted type %q", p)
 		}
 	}
@@ -105,11 +106,11 @@ func TestPassiveDocumentAlternatives(t *testing.T) {
 	const page = "<html>" + head + "<body><p>Part 2</p><p>Details.</p></body></html>"
 	const data = "<script\ntype='application/ld+json'>\n{ \"@type\": \"Book\", \"@context\": \"https://schema.org/\" }\n</script>"
 	for _, v := range []string{page, strings.Replace(page, head, "", 1)} {
-		if !plainDocumentCollision([]byte(v), ClassXXE) {
+		if !readContractDocument(t, []byte(v)).Explains(ClassXXE) {
 			t.Errorf("missing page %s", v)
 		}
 	}
-	if !plainDocumentCollision([]byte(data), ClassXSS) || plainDocumentCollision([]byte(data), ClassXXE) {
+	if roles := readContractDocument(t, []byte(data)); !roles.Explains(ClassXSS) || roles.Explains(ClassXXE) {
 		t.Error("wrong data block role")
 	}
 	for _, p := range [][3]string{
@@ -120,7 +121,7 @@ func TestPassiveDocumentAlternatives(t *testing.T) {
 		{data, "Book", "\\u0042ook"}, {data, "}", ", \"@type\":\"Other\"}"},
 		{data, "</script>", "</script><p>text</p>"}, {data, "\"@type\"", "'@type'"},
 	} {
-		if plainHTML([]byte(strings.Replace(p[0], p[1], p[2], 1))) != "" {
+		if readContractDocument(t, []byte(strings.Replace(p[0], p[1], p[2], 1))).HTMLKind != "" {
 			t.Errorf("unexpected document after replacing %s with %s", p[1], p[2])
 		}
 	}
@@ -131,7 +132,7 @@ func TestPassiveControlRoles(t *testing.T) {
 	const search = "<form method='get' action='/search'><input name='q' value='Library'><button>Find</button></form>"
 	const page = "<html><head><title>Library</title></head><body><h2>Open hours</h2></body></html>"
 	for _, v := range []string{signin, search, page} {
-		if !plainDocumentCollision([]byte(v), ClassXSS) || plainDocumentCollision([]byte(v), ClassPromptInjection) {
+		if roles := readContractDocument(t, []byte(v)); !roles.Explains(ClassXSS) || roles.Explains(ClassPromptInjection) {
 			t.Errorf("document role %q", v)
 		}
 	}
@@ -145,7 +146,7 @@ func TestPassiveControlRoles(t *testing.T) {
 		{page, "<h2>", "<h2 id='heading'>"},
 	} {
 		v := strings.Replace(change[0], change[1], change[2], 1)
-		if plainDocumentCollision([]byte(v), ClassXSS) {
+		if readContractDocument(t, []byte(v)).Explains(ClassXSS) {
 			t.Errorf("document exemption for %q", v)
 		}
 	}
@@ -158,7 +159,7 @@ func TestPassiveProfileOwnership(t *testing.T) {
 	const mail = "<input name='email' value='name@example.invalid'>"
 	const good = start + input + "<button>Save</button></form>"
 	for _, v := range []string{good, start + mail + "</form>"} {
-		if plainHTML([]byte(v)) != "form" {
+		if readContractDocument(t, []byte(v)).HTMLKind != "form" {
 			t.Errorf("not recognized: %q", v)
 		}
 	}
@@ -170,7 +171,7 @@ func TestPassiveProfileOwnership(t *testing.T) {
 		{"</form>", "</form><form>"}, {"exampletoken1234", "a b"}, {"exampletoken1234", ""},
 	} {
 		s := strings.Replace(good, change[0], change[1], 1)
-		if plainHTML([]byte(s)) != "" {
+		if readContractDocument(t, []byte(s)).HTMLKind != "" {
 			t.Errorf("approved altered form %q", s)
 		}
 	}
@@ -182,8 +183,8 @@ func TestClosedPageDocumentBoundary(t *testing.T) {
 	const page = start + "<h2>Updates</h2><p>New items.</p>" + end
 	const search = "<form action='/search'><input name='query' value='Summer'></form>"
 	for _, tail := range []string{"", "\n", "\r\n"} {
-		if !plainDocumentCollision([]byte(page+tail), ClassXXE) ||
-			!plainDocumentCollision([]byte(start+search+end+tail), ClassXSS) {
+		if !readContractDocument(t, []byte(page+tail)).Explains(ClassXXE) ||
+			!readContractDocument(t, []byte(start+search+end+tail)).Explains(ClassXSS) {
 			t.Errorf("closed page with terminator %q", tail)
 		}
 	}
@@ -194,7 +195,7 @@ func TestClosedPageDocumentBoundary(t *testing.T) {
 		start + strings.Replace(search, "<input", "<input disabled", 1) + end,
 		start + strings.Replace(search, "</form>", "", 1) + end + "\n",
 	} {
-		if plainHTML([]byte(invalid)) != "" {
+		if readContractDocument(t, []byte(invalid)).HTMLKind != "" {
 			t.Errorf("accepted an open or unrelated record %q", invalid)
 		}
 	}

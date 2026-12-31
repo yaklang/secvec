@@ -70,6 +70,11 @@ func Sources() []ragel.FlowSource { return flowSources(cookieplan.ScreenFields()
 // ProjectionSources retains every field and its dictionary binding. Only
 // consumers of the public list output require the raw value classifiers.
 func ProjectionSources() []ragel.FlowSource { return flowSources(cookieplan.ProjectionFields()) }
+
+// Field names receive one spelling reduction at the close edge. The same
+// evidence travels with a linked value or its parent's scoped array entries.
+var fieldNameSeries = series(ragel.SeriesRule{ID: SeriesKey, Kind: ragel.SeriesSpelling, Spelling: vecplan.NameSpelling()})
+
 func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
 	cookie := ragel.States{}
 	cookies(cookie, false)
@@ -88,19 +93,27 @@ func flowSources(listPlan *ragel.ListProgram) []ragel.FlowSource {
 		{Role: CookieName, Next: CookieValue, Part: FlowCookieName, List: listPlan},
 		{Role: CookieValue, Part: FlowCookieValue},
 	}
-	q := []ragel.FlowPort{{Role: QueryName, Next: QueryValue, Part: FlowQueryName}, {Role: QueryValue, Part: FlowQueryValue}}
-	f := []ragel.FlowPort{{Role: FormName, Next: FormValue, Part: FlowFormName}, {Role: FormValue, Part: FlowFormValue}}
+	q := []ragel.FlowPort{{Role: QueryName, Series: fieldNameSeries, Next: QueryValue, Part: FlowQueryName}, {Role: QueryValue, Part: FlowQueryValue}}
+	f := []ragel.FlowPort{{Role: FormName, Series: fieldNameSeries, Next: FormValue, Part: FlowFormName}, {Role: FormValue, Part: FlowFormValue}}
 	common := func(p *Direction) []ragel.FlowPort {
 		return []ragel.FlowPort{
-			{Role: Version, Part: FlowProtocol}, {Role: HeaderName, Part: FlowHeaderName, Next: HeaderValue, Properties: p.Properties()},
+			{Role: Version, Part: FlowProtocol}, {Role: HeaderName, Series: fieldNameSeries, Part: FlowHeaderName, Next: HeaderValue, Properties: p.Properties()},
 			{Role: HeaderValue, Part: FlowHeaderValue}, {Role: Body, Part: FlowBody},
-			{Role: PartName, Part: FlowPartName, Next: PartHeader}, {Role: PartHeader, Part: FlowPartHeader}, {Role: PartData, Part: FlowPartData},
-			{Role: JSONName, Part: FlowJSONName, ScopedBy: JSONName}, {Role: JSONString, Part: FlowJSONString, ScopedBy: JSONName}, {Role: JSONLiteral, Part: FlowJSONLiteral, ScopedBy: JSONName},
-			{Role: Opaque, Part: FlowOpaque}, {Role: TrailerName, Part: FlowOpaque}, {Role: TrailerValue, Part: FlowOpaque},
+			{Role: PartName, Series: fieldNameSeries, Part: FlowPartName, Next: PartHeader}, {Role: PartHeader, Part: FlowPartHeader}, {Role: PartData, Part: FlowPartData},
+			{Role: JSONName, Series: fieldNameSeries, Part: FlowJSONName, ScopedBy: JSONName}, {Role: JSONString, Part: FlowJSONString, ScopedBy: JSONName}, {Role: JSONLiteral, Part: FlowJSONLiteral, ScopedBy: JSONName},
+			{Role: Opaque, Part: FlowOpaque}, {Role: TrailerName, Part: FlowOpaque, Next: TrailerValue, Properties: p.Properties()}, {Role: TrailerValue, Part: FlowOpaque},
 		}
 	}
 	req := append(common(RequestHead()), ragel.FlowPort{Role: Method, Part: FlowMethod}, ragel.FlowPort{Role: Path, Part: FlowTarget})
 	req = append(append(append(req, q...), f...), pairs...)
+	for i := range req {
+		switch req[i].Role {
+		case HeaderValue:
+			req[i].Series = headerSeries
+		case Path:
+			req[i].Series = targetSeries
+		}
+	}
 	resp := append(common(ResponseHead()),
 		ragel.FlowPort{Role: StatusCode, Part: FlowStatusCode}, ragel.FlowPort{Role: Reason, Part: FlowReason},
 		ragel.FlowPort{Role: CookieName, Next: CookieValue, Part: FlowSetCookieName}, ragel.FlowPort{Role: CookieValue, Part: FlowSetCookieValue},

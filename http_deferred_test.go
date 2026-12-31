@@ -82,10 +82,8 @@ func TestScannedTextProjection(t *testing.T) {
 }
 
 func TestRegionEndEvidence(t *testing.T) {
-	e := getRulesEngine()
-	ws := e.acquireWorkspace()
-	defer e.releaseWorkspace(ws)
-	r, err := e.prog.NewRegionScanner()
+	program, e := declaredPayload()
+	r, err := program.NewRegionScanner()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,34 +105,40 @@ func TestRegionEndEvidence(t *testing.T) {
 		}
 		seen := 0
 		var decoded, peeked bool
-		visit := func(i int, raw []byte, sc *ragel.Scratch) {
+		single := contractActions(t, false, opts)
+		visit := func(out ragel.RegionOutput) {
+			i := out.Index()
+			if i != seen {
+				t.Fatalf("delivery %d got field %d", seen, i)
+			}
 			seen++
-			decoded = decoded || sc.Stats.HasDecoded
-			peeked = peeked || sc.Stats.B64Len > 0
-			// Ordinary scans run every registered observer in order.
-			if _, err := e.prog.ScanStream(raw, 0, opts, ws.sc); err != nil {
-				t.Fatal(err)
-			}
-			for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded, ragel.TrackBase64} {
-				for id := ragel.FlagID(0); id < ragel.MaxFlags; id++ {
-					if sc.TrackHasFlag(tr, id) != ws.sc.TrackHasFlag(tr, id) ||
-						sc.TrackHasUnfencedFlag(tr, id) != ws.sc.TrackHasUnfencedFlag(tr, id) {
-						t.Fatalf("field %d track %d flag %d differed, morphology %v", i, tr, id, morph)
+			st, got := out.BorrowStats(), out.Actions()
+			decoded = decoded || st.HasDecoded
+			peeked = peeked || st.B64Len > 0
+			// Replay the original fixture independently of the batched lane.
+			contractScan(t, single, []byte(samples[i%len(samples)]), func(a ragel.FlowActions) {
+				ref := a.Results()
+				for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded, ragel.TrackBase64} {
+					for id := ragel.FlagID(0); id < ragel.MaxFlags; id++ {
+						if got.Flag(tr, id) != ref.Flag(tr, id) ||
+							got.Unfenced(tr, id) != ref.Unfenced(tr, id) {
+							t.Fatalf("field %d track %d flag %d differed, morphology %v", i, tr, id, morph)
+						}
+					}
+					for id := ragel.RegID(0); id < ragel.MaxRegs; id++ {
+						if got.Register(tr, id) != ref.Register(tr, id) {
+							t.Fatalf("field %d track %d register %d differed, morphology %v", i, tr, id, morph)
+						}
+					}
+					for id := ragel.SlotID(0); id < ragel.MaxSlots; id++ {
+						if got.Slot(tr, id) != ref.Slot(tr, id) {
+							t.Fatalf("field %d track %d slot %d differed, morphology %v", i, tr, id, morph)
+						}
 					}
 				}
-				for id := ragel.RegID(0); id < ragel.MaxRegs; id++ {
-					if sc.TrackReg(tr, id) != ws.sc.TrackReg(tr, id) {
-						t.Fatalf("field %d track %d register %d differed, morphology %v", i, tr, id, morph)
-					}
-				}
-				for id := ragel.SlotID(0); id < ragel.MaxSlots; id++ {
-					if sc.TrackSlot(tr, id) != ws.sc.TrackSlot(tr, id) {
-						t.Fatalf("field %d track %d slot %d differed, morphology %v", i, tr, id, morph)
-					}
-				}
-			}
+			})
 		}
-		if err := r.Begin(0, opts, ragel.RegionLimits{}, visit); err != nil {
+		if err := r.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, visit); err != nil {
 			t.Fatal(err)
 		}
 		// Coprime sample and batch sizes rotate each input through all lanes.
@@ -153,48 +157,72 @@ func TestRegionEndEvidence(t *testing.T) {
 	}
 }
 
+// These requests are made after the field has been committed. A general
+// vector cannot establish that a morphology-only shortcut was admissible.
+func contractMorphologyColumn(t *testing.T, p *morphologyPlan, prog *ragel.Program, input []byte, opts ragel.StreamOptions, sc *ragel.Scratch) morphologyColumn {
+	t.Helper()
+	opts.NarrowingText, opts.NarrowingMask = ghostNarrowText, ghostNarrowMask
+	var sub ragel.ColumnSubscription
+	_, a, reader, err := p.reduction.ScanColumn(&sub, prog, segmentLanguages(), input, 0, opts, sc, 0)
+	if err != nil || a.Status() != 0 {
+		t.Fatalf("morphology delivery: %v, status %v", err, a.Status())
+	}
+	return p.commit(a, reader.Result(), opts.MaxDecodeBytes)
+}
+
 func checkFieldProjection(t *testing.T, text bool) {
 	t.Helper()
-	e := getRulesEngine()
-	ws := e.acquireWorkspace()
-	defer e.releaseWorkspace(ws)
-	w := HTTPRegionWorkspace{engine: e}
-	w.embed.sc = ws.sc
+	program, e := declaredPayload()
+	sc, err := program.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	project, err := morphologySubscription()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var full coordinateFacts
+	var witness segmentWitness
 	opts := ragel.StreamOptions{
 		EnableInlineDecode: true, MaxDecodeBytes: 8192, EnableBase64Peek: true,
 		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true,
 		EnableSketch12: true, SkipLegacyMaterialize: true, CollectChainPositions: true,
 		SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog | 1<<e.subs.regionGrams,
 	}
-	project := func(raw []byte, v *PVec2x, p *pendingSpectrum) bool { return testMorphology(&w, raw, v, p, !text) }
 	check := func(raw []byte) bool {
 		t.Helper()
-		sc := ws.sc
-		column := scanTestColumn(t, e.prog, raw, opts, sc)
-		var eager, late, want PVec2x
-		var p pendingSpectrum
-		w.embed.witness = segmentWitness{rawOK: true, ghostOK: true}
-		if !project(raw, &eager, nil) {
+		facts := contractMorphologyColumn(t, project, program, raw, opts, sc)
+		column := facts.actions
+		witness = segmentWitness{rawOK: true, ghostOK: true}
+		eager, _, admitted := project.project(facts, !text, false, w.refocus, &witness)
+		if !admitted {
+
 			return false
 		}
-		if c := &w.embed.witness; !c.ready || !c.morphologyOnly || c.ghostOK || c.rawOK || c.decodedOK {
+		if c := &witness; !c.ready || !c.morphologyOnly || c.ghostOK || c.rawOK || c.decodedOK {
 			t.Fatal("stale field observation")
 		}
-		if !project(raw, &late, &p) || p.n != len(raw) || p.normalized != sc.Stats.HasDecoded || p.merge != (sc.Stats.B64Len >= 6) {
+		late, keys, ok := project.project(facts, !text, true, w.refocus, &witness)
+		st := column.Statistics()
+		if !ok || keys.Width != len(raw) || keys.Normalized != st.HasDecoded || keys.Merge != (st.B64Len >= 6) {
 			t.Fatal("missing deferred projection")
 		}
-		p.finish(&late, &sc.Stats)
+		if !keys.Finish(&late, &st) {
+			t.Fatal("cannot finish deferred projection")
+		}
 
-		var sum segmentSummary
 		sp := SegmentSpan{End: len(raw), Kind: SegKindPlain}
-		ws.witness = w.embed.witness
-		sum, want = projectTestColumn(t, ws, column, sp, SensitivityBalanced)
+		full.witness = witness
+		sum, want := projectTestColumn(t, &full, column, sp, SensitivityBalanced)
 		finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
-		if ws.witness.morphologyOnly || maxParamSlotAttack(&want) != 0 {
+		if full.witness.morphologyOnly || maxParamSlotAttack(&want) != 0 {
 			t.Fatal("stale projection or nonzero risk")
 		}
 		if text {
-			rs, err := e.prog.NewRegionScanner()
+			rs, err := program.NewRegionScanner()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -218,7 +246,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 					}
 					for _, loc := range []ParamLocation{LocQuery, LocCookie, LocHeader, LocPath, LocBody} {
 						meta := httpFieldMeta{component: httpValueOnly, container: httpJSON}
-						if b := (*HTTPRegionWorkspace)(nil).fieldBehaviorOutput(out, st, acts, e, &want, tr, mask, trWidth, firstByte, loc, "part", &meta); b != 0 {
+						if b, known := project.behavior(acts, st, &want, tr, mask, trWidth, firstByte, loc, "part", &meta); !known || b != 0 {
 							t.Fatalf("missing %s behavior %d on track %d", loc, b, tr)
 						}
 					}
@@ -256,18 +284,18 @@ func checkFieldProjection(t *testing.T, text bool) {
 			{plain, len(example), false},
 			{plain + "%20v%201", len(example), true},
 		} {
-			if !check([]byte(tc.raw)) || ws.sc.Stats.B64Len != tc.size || ws.sc.Stats.HasDecoded != tc.decoded {
+			if !check([]byte(tc.raw)) || sc.Stats.B64Len != tc.size || sc.Stats.HasDecoded != tc.decoded {
 				t.Errorf("missing Base64 projection for %q", tc.raw)
 			}
 		}
 		// Chains and the independent binary marker can originate
 		// exclusively in the decoded Base64 view.
 		chain := encoded([]byte("green garden books and tea"))
-		if check([]byte(chain)) || ws.sc.TrackActiveChainMask(ragel.TrackBase64) == 0 {
+		if check([]byte(chain)) || sc.TrackActiveChainMask(ragel.TrackBase64) == 0 {
 			t.Error("lost Base64 chain fallback")
 		}
 		marker := encoded([]byte("the file metadata field in the example fixture includes header bytes: \xac\xed\x00\x05 only"))
-		if check([]byte(marker)) || ws.sc.TrackActiveChainMask(ragel.TrackBase64) != 0 || !ws.sc.TrackHasFlag(ragel.TrackBase64, e.flags.javaSerMagic) {
+		if check([]byte(marker)) || sc.TrackActiveChainMask(ragel.TrackBase64) != 0 || !sc.TrackHasFlag(ragel.TrackBase64, e.flags.javaSerMagic) {
 			t.Error("lost Base64 marker fallback")
 		}
 		// Encoded letters supply prose evidence even without a word hit.
@@ -377,14 +405,21 @@ func checkFieldProjection(t *testing.T, text bool) {
 // A literal percent at EOF can be harmless even when it appears in the
 // normalized byte mask. Only a complete single layer may establish that.
 func TestFieldPercentEvidence(t *testing.T) {
-	e := getRulesEngine()
-	ws := e.acquireWorkspace()
-	defer e.releaseWorkspace(ws)
-	w := HTTPRegionWorkspace{engine: e}
+	program, _ := declaredPayload()
+	sc, err := program.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	var w HTTPRegionWorkspace
+	defer w.Close()
 	w.context.screen = true
-	sc := ws.sc
-	w.embed.sc = sc
-	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, MaxDecodeBytes: 8192}
+	opts := contractColumnOptions()
+	proj, err := morphologySubscription()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var witness segmentWitness
 	cases := []struct {
 		tail  string
 		clean bool
@@ -398,85 +433,22 @@ func TestFieldPercentEvidence(t *testing.T) {
 		for _, lim := range []int{len(raw), len(raw) - 1} {
 			w.budget.decodeBytes = lim
 			opts.MaxDecodeBytes = lim
-			if _, err := e.prog.ScanStream(raw, 0, opts, sc); err != nil {
-				t.Fatal(err)
+			facts := contractMorphologyColumn(t, proj, program, raw, opts, sc)
+			a := facts.actions
+			_, _, admitted := proj.project(facts, false, false, w.refocus, &witness)
+			single, known := facts.singlePercent()
+			if admitted && !known {
+				t.Fatalf("unknown encoding proof for %q at %d", raw, lim)
 			}
-			var v PVec2x
-			fast := testMorphology(&w, raw, &v, nil, false) && knownPercentLayer(&sc.Stats, w.decodeLimit(), sc.Actions())
+			fast := admitted && single
 			if fast != (tc.clean && lim == len(raw)) {
 				t.Errorf("%q at %d got shortcut %v", raw, lim, fast)
 			}
 			if fast {
-				if hit, ok := inspectGhostBitsMasked(raw, false, true, sc.Stats.RawByteMask, len(raw)); ok || hit != (ghostBitsMatch{}) {
+				if hit, ok := evaluateGhostNarrowing(a.Statistics().Narrowing, false, true); ok || hit != (ghostBitsMatch{}) {
 					t.Fatalf("lost evidence for %q", raw)
 				}
 			}
 		}
 	}
-}
-
-// Drive the production fact selection independently of the request cursor.
-// These tests deliberately reuse a single lane without field identities.
-func testMorphology(w *HTTPRegionWorkspace, b []byte, v *PVec2x, p *pendingSpectrum, wordOnly bool) bool {
-	if w.refocus || w.audit.contentMin() != 0 {
-		return false
-	}
-	e := w.engine
-	if w.effectPlan == nil {
-		w.effectPlan = compileHTTPFieldEffects(e)
-	}
-	rs, err := e.prog.NewRegionScanner()
-	if err != nil {
-		return false
-	}
-	defer rs.Close()
-	eng := w.engine
-	if eng == nil {
-		eng = getRulesEngine()
-	}
-	opts := ragel.StreamOptions{
-		CollectMorphology:     true,
-		EnableInlineDecode:    true,
-		MaxDecodeBytes:        w.decodeLimit(),
-		EnableBase64Peek:      true,
-		RoleLUT:               &syntaxRoleLUT,
-		EnableWindowEntropy:   true,
-		EnableSketch12:        true,
-		EnableMorpheme:        true,
-		SkipLegacyMaterialize: true,
-		CollectChainPositions: true,
-		SkipSubMachines:       1<<eng.subs.regexDef | 1<<eng.subs.configLog | 1<<eng.subs.regionGrams,
-		NarrowingText:         ghostNarrowText,
-		NarrowingMask:         ghostNarrowMask,
-	}
-	var settled bool
-	if err := rs.BeginOptionsOutputs(0, opts, ragel.RegionLimits{}, func(out ragel.RegionOutput) {
-		st := out.BorrowStats()
-		acts := out.Actions()
-		fx := w.fieldEffectsOutput(-1, out)
-		c := resolveMorphology(st, fx, out.Width(), w.decodeLimit(), acts)
-		if c == 0 || wordOnly && c&projectWordOnly == 0 {
-			return
-		}
-		if !c.complete() {
-			s, avail := corroborateMorphologyOutput(out, acts, out.Facts().Narrowing(), &e.flags, &e.regs, &e.subs,
-				c&projectWordOnly != 0, c&needRawDocument != 0, c&needDerivedDocument != 0,
-				c&needNarrowing != 0, c&needRawClassical != 0, c&needDerivedClassical != 0)
-			if !(s && avail) {
-				return
-			}
-		}
-		w.embed.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
-		c.project(byteStatistics{stats: st, form: fx.Raw, entropy: rankedEntropy(out, st)}, fx.Decoded, &w.embed.cv, v, p)
-		settled = true
-	}); err != nil {
-		return false
-	}
-	if _, err := rs.Push(0, b); err != nil {
-		return false
-	}
-	if _, err := rs.Finish(); err != nil {
-		return false
-	}
-	return settled
 }

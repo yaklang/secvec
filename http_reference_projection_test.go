@@ -6,12 +6,11 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/plans"
 )
 
 // A physical reference is interpreted while its header is framed. After
-// scanning the field, receiveField settles without rawSlices access.
+// the field commits, resolution must not depend on a raw slot.
 func TestReferenceColumnDischargesWithoutRawVisit(t *testing.T) {
 	cfg, err := DefaultHTTPScreenConfig()
 	if err != nil {
@@ -28,29 +27,35 @@ func TestReferenceColumnDischargesWithoutRawVisit(t *testing.T) {
 		t.Fatal(err)
 	}
 	arrivals, resolved := 0, 0
-	receive := w.receiveFn
-	w.receiveFn = func(o ragel.RegionOutput) {
-		i := o.Index()
-		if w.frame.batch.slots[i].name == "referer" {
-			arrivals++
-			col := w.views.headerReference(&w.views.fields[i])
-			if col == nil || col.role != plans.HeaderReferer || col.end-col.start != o.Width() || col.start != len(first)+len("Referer: ") {
-				t.Fatalf("wrong source at slot %d", i)
-			}
-			old := w.frame.batch.rawSlices[i]
-			w.frame.batch.rawSlices[i] = nil
-			receive(o)
-			w.frame.batch.rawSlices[i] = old
-			if w.batchStart == i+1 && w.sparseActive && w.admitRegion(o).Stage == fielddecision.FieldInspect {
-				var demand fieldProjectionDemand
-				demand.step.Stage = fielddecision.FieldInspect
-				if w.admitReference(o, &demand) {
-					resolved++
-				}
-			}
+	receive := w.emitFn
+	w.emitFn = func(r *FieldResult) {
+		if r.Identity.Part != plans.FlowHeaderValue || r.Identity.Property.Role != plans.HeaderReferer {
+			receive(r)
 			return
 		}
-		receive(o)
+		arrivals++
+		f := *r.liveFacts()
+		i := len(w.frame.batch.slots)
+		receive(r)
+		if f.RawStart != len(first)+len("Referer: ") || f.RawEnd-f.RawStart != f.Raw.Bytes || r.Identity.Discontinuous || f.Status != 0 {
+			t.Errorf("wrong physical reference [%d,%d) width=%d status=%v", f.RawStart, f.RawEnd, f.Raw.Bytes, f.Status)
+			return
+		}
+		if len(w.frame.batch.slots) != i+1 || len(w.views.fields) <= i || len(w.frame.batch.rawSlices) <= i {
+			t.Errorf("no committed reference at slot %d", i)
+			return
+		}
+		old := w.frame.batch.rawSlices[i]
+		w.frame.batch.rawSlices[i] = nil
+		defer func() { w.frame.batch.rawSlices[i] = old }()
+		col := w.views.headerReference(&w.views.fields[i])
+		if col == nil || col.role != plans.HeaderReferer || col.start != f.RawStart || col.end != f.RawEnd {
+			t.Errorf("missing or misplaced reference at slot %d", i)
+			return
+		}
+		if col.literal(ragel.ViewProfile{Width: f.Raw.Bytes, Mask: f.Raw.Mask}) {
+			resolved++
+		}
 	}
 	for _, suffix := range []string{"resources/docs", "products/green", "resources/docs"} {
 		msg := []byte(first + "Referer: https://docs.example.com/" + suffix + " \t\r\n\r\n")
@@ -58,8 +63,13 @@ func TestReferenceColumnDischargesWithoutRawVisit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Verify directly via BeginOptionsOutputs + admitReference with rawSlices cleared.
-	for _, p := range []*ragel.Program{w.engine.prog, w.engine.prog.PureGoView()} {
+	// The standalone plan supplies the same reference and envelope without
+	// a detector, retained slot, or access to the input after commit.
+	prog, err := compiledFieldObservations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []*ragel.Program{prog, prog.PureGoView()} {
 		sc, err := p.NewRegionScanner()
 		if err != nil {
 			t.Fatal(err)
@@ -67,19 +77,19 @@ func TestReferenceColumnDischargesWithoutRawVisit(t *testing.T) {
 		defer sc.Close()
 		msg := []byte("https://docs.example.com/resources/docs")
 		if err = sc.BeginOptionsOutputs(0, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, ragel.RegionLimits{}, func(o ragel.RegionOutput) {
-			w.resetPostC99Cache(0)
-			var demand fieldProjectionDemand
-			demand.step = w.admitRegion(o)
-			if w.admitReference(o, &demand) {
+			point, known := destinationSyntax.Projection(o, ragel.TrackRaw)
+			profile, available := o.Facts().Profile(ragel.TrackRaw)
+			edges, bound := o.Facts().Envelope(ragel.TrackRaw)
+			if !known || !available || !bound || profile.Width != o.Width() || o.Index() != 0 {
+				t.Fatalf("incomplete reference facts: %t, %t, %t", known, available, bound)
+			}
+			col := referenceColumn{source: point.Facts, role: plans.HeaderReferer, end: o.Width(), last: edges.LastByte}
+			if col.literal(profile) {
 				resolved++
 			}
 		}); err != nil {
 			t.Fatal(err)
 		}
-		_ = sc.SelectEdges(wordEdges)
-		w.views.fields = append(w.views.fields[:0], httpFieldMeta{headerRef: 1, nameBinding: bindingReady})
-		w.frame.batch.slots = append(w.frame.batch.slots[:0], httpParamRef{loc: LocHeader, name: "referer", value: string(msg)})
-		w.frame.batch.rawSlices = [][]byte{nil}
 		if _, err = sc.Push(0, msg); err != nil {
 			t.Fatal(err)
 		}

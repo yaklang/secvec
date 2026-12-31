@@ -12,6 +12,20 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
+// Bind the exact storage consumed by the group reducer. Exercise both
+// representations with the same independent map as the reference.
+func subscribeTestGroups(w *HTTPRegionWorkspace, refs []httpParamRef, rows *[]httpGroupRow) {
+	if len(refs) <= httpShortGroupLimit {
+		w.short.refs = refs
+		w.views.short = &w.short
+	} else {
+		if w.views.groups == nil {
+			w.views.groups = make(map[httpGroup]httpGroupStats)
+		}
+		w.views.index.begin(refs, rows)
+	}
+}
+
 func TestRegionGroupCollisions(t *testing.T) {
 	w := new(HTTPRegionWorkspace)
 	defer w.Close()
@@ -22,7 +36,8 @@ func TestRegionGroupCollisions(t *testing.T) {
 		w.frame.batch.slots = refs
 		want := httpParamViews{fields: make([]httpFieldMeta, n), groups: make(map[httpGroup]httpGroupStats)}
 		w.views.fields = make([]httpFieldMeta, n)
-		w.prepareGroups(refs)
+		var storage []httpGroupRow
+		subscribeTestGroups(w, refs, &storage)
 		if (w.views.short != nil) != (n <= httpShortGroupLimit) {
 			t.Fatal("unexpected storage for field count", n)
 		}
@@ -76,7 +91,8 @@ func TestRegionGroupIndexSpill(t *testing.T) {
 	w.views.fields = make([]httpFieldMeta, n)
 	for pass := 0; pass < 3; pass++ {
 		w.frame.batch.slots = refs
-		w.prepareGroups(refs)
+		var storage []httpGroupRow
+		subscribeTestGroups(&w, refs, &storage)
 		ref := httpParamViews{fields: make([]httpFieldMeta, n), groups: make(map[httpGroup]httpGroupStats)}
 		var got, want httpFieldTotals
 		for k := 0; k < n; k++ {
@@ -116,7 +132,7 @@ func TestRegionGroupIndexSpill(t *testing.T) {
 		if len(w.views.groups) != 0 || w.views.index.refs != nil || w.views.index.rows != nil {
 			t.Fatal("group references retained")
 		}
-		for _, row := range w.mediumGroups[:n] {
+		for _, row := range storage[:n] {
 			if row != (httpGroupRow{}) {
 				t.Fatal("stale group index")
 			}
@@ -163,7 +179,7 @@ func TestHTTPRegionsWideAndBudgeted(t *testing.T) {
 	if got.Stats != (HTTPScanStats{}) || len(got.Fields) != 0 || got.Deselected != 0 || got.LocationMax != ([5]float32{}) {
 		t.Fatal("state leaked to empty input")
 	}
-	if len(w.frame.batch.slots) > 0 || len(w.views.groups) > 0 || w.embed.sc != nil {
+	if len(w.frame.batch.slots) > 0 || len(w.views.groups) > 0 || w.emitReq != nil || len(w.frame.batch.rawSlices) != 0 || w.views.index.refs != nil {
 		t.Fatal("borrowed state retained")
 	}
 }
@@ -202,9 +218,6 @@ func TestHTTPScalarCandidateBitExact(t *testing.T) {
 		SkipLegacyMaterialize: true,
 		SkipSubMachines:       (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog) | (uint64(1) << e.subs.regionGrams),
 	}
-	var w HTTPRegionWorkspace
-	w.engine = e
-	w.embed.sc = sc
 
 	samples := []struct {
 		raw  string
@@ -267,11 +280,13 @@ func TestHTTPScalarCandidateBitExact(t *testing.T) {
 
 	for _, tc := range samples {
 		raw := []byte(tc.raw)
-		if _, err := e.prog.ScanStream(raw, 0, opts, sc); err != nil {
-			t.Fatalf("ScanStream(%q): %v", tc.raw, err)
-		}
-		var want PVec2x
-		if !testMorphology(&w, raw, &want, nil, false) {
+		a := scanTestColumn(t, e.prog, raw, opts, sc)
+		var facts coordinateFacts
+		sum, _ := projectTestColumn(t, &facts, a, SegmentSpan{End: len(raw), Kind: SegKindPlain}, SensitivityBalanced)
+		want, complete := facts.project()
+		finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
+		acts := a.Results()
+		if !complete || !acts.Available(ragel.TrackRaw) {
 			t.Fatalf("morphology projection rejected %q (kind=%d)", tc.raw, tc.kind)
 		}
 		var gotEager, gotDeferred PVec2x

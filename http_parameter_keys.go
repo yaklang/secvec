@@ -166,7 +166,7 @@ func (k *parameterKeys) markMissing(i int) {
 	k.sources[i] = keyMissing
 	k.columns.rows[i] = nil
 }
-func (k *parameterKeys) admit(width int) {
+func (k *parameterKeys) admit(width int, framed bool) {
 	i := len(k.sources)
 	k.register(true)
 	if width == 0 {
@@ -177,7 +177,10 @@ func (k *parameterKeys) admit(width int) {
 		return
 	}
 	k.columns.put(i, k.pending.Index[:k.pending.Count])
-	k.framed++
-	k.shared++
+	if framed {
+		k.framed++
+	} else {
+		k.shared++
+	}
 	k.ready = false
 }

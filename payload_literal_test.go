@@ -32,27 +32,23 @@ func FuzzStaticContent(f *testing.F) {
 		if len(b) == 0 || len(b) > 512 {
 			return
 		}
-		s := newPayloadStream(b)
-		defer s.close()
-		if !s.next() || len(s.bytes) != len(b) {
-			return
-		}
-		sc := s.ws.sc
-		a := describeContent(s.engine, sc, summaryDecodeBytes, ContentCompact)
+		s := captureContractPayload(t, b)
+		a := s.content.Views().Raw
+		signals := MeasureLiteralSignals(&s.vector)
 		trim := bytes.Trim(b, " \t\n\v\f\r")
 		var match ContentShape
 		for _, r := range literalRefs {
 			has := a.Shape&r.shape != 0
 			expected := r.re.Match(trim)
-			if has && !expected || !has && expected && len(b) <= 256 && sc.Stats.ValidUTF8 {
+			if has && !expected || !has && expected && len(b) <= 256 && s.stats.ValidUTF8 {
 				t.Fatalf("mismatch for %s proof, got %v want %v", r.name, has, expected)
 			}
 			if has {
 				match |= r.shape
 			}
 		}
-		if payloadLiteral(s.engine, sc, s.pre, ClassCMDi) && match&(ShapeTimestampMember|ShapeQuantityLabel) == 0 ||
-			payloadLiteral(s.engine, sc, s.pre, ClassXSS) && match&ShapeExportedProperties == 0 {
+		if s.literal.Explains(signals, ClassCMDi) && match&(ShapeTimestampMember|ShapeQuantityLabel) == 0 ||
+			s.literal.Explains(signals, ClassXSS) && match&ShapeExportedProperties == 0 {
 			t.Fatal("accepted unrecognized input")
 		}
 	})

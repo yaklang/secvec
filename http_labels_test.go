@@ -22,11 +22,8 @@ func labelWire(s string) string {
 }
 
 func TestEncodedLabelGrammar(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxJSON, Field: ragel.FieldPercent, MaxBytes: fieldplan.MaxArgumentBytes}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetTokenReducer(reduceLabels)
+	var s FieldSession
+	observe := argumentLabelReader(t, ragel.FieldPercent)
 	for _, tc := range []struct {
 		v  string
 		ok bool
@@ -54,14 +51,11 @@ func TestEncodedLabelGrammar(t *testing.T) {
 	} {
 		wire := []byte(labelWire(tc.v))
 		for i := 0; i <= len(wire); i++ {
-			s.Reset()
-			s.Push(wire[:i])
-			s.Push(wire[i:])
-			s.Finish()
-			v, r := s.FieldSyntax().Summary, s.FieldReduction()
-			valid := (r[labelPhase] == listDone || r[labelPhase] == recordDone) && r[labelEnd] == v.Bytes && v.Tabs == 0 && v.Newlines == 0
+			argumentQueryValue(t, &s, wire, i)
+			r := observe(wire, i)
+			valid := (r.phase == listDone || r.phase == recordDone) && r.end == int(r.summary.Bytes) && r.summary.Tabs == 0 && r.summary.Newlines == 0
 			if valid != tc.ok {
-				t.Fatalf("split=%d size=%d valid=%v state=%d", i, len(wire), valid, r[labelPhase])
+				t.Fatalf("split=%d size=%d valid=%v state=%d", i, len(wire), valid, r.phase)
 			}
 		}
 	}
@@ -71,35 +65,29 @@ func FuzzEncodedLabels(f *testing.F) {
 	for _, q := range []string{testQuotedList, testLabelRecord, "", `[{"id":"a"}]`, `"[\"a\"]"`} {
 		f.Add([]byte(q), uint16(5))
 	}
-	s, _ := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxJSON, Field: ragel.FieldPercent, MaxBytes: fieldplan.MaxArgumentBytes}, nil)
-	s.SetTokenReducer(reduceLabels)
+	var s FieldSession
 	f.Fuzz(func(t *testing.T, b []byte, cut uint16) {
-		if len(b) > fieldplan.MaxArgumentBytes {
-			t.Skip()
-		}
+		observe := argumentLabelReader(t, ragel.FieldPercent)
 		wire := []byte(labelWire(string(b)))
-		if len(wire) > fieldplan.MaxArgumentBytes {
-			t.Skip()
-		}
 		j := int(cut) % (len(wire) + 1)
-		s.Reset()
-		s.Push(wire[:j])
-		s.Push(wire[j:])
-		s.Finish()
-		v, r := s.FieldSyntax().Summary, s.FieldReduction()
-		if r[labelEnd] != v.Bytes || v.Tabs != 0 || v.Newlines != 0 {
+		argumentQueryValue(t, &s, wire, j)
+		r := observe(wire, j)
+		if r.end != int(r.summary.Bytes) || r.summary.Tabs != 0 || r.summary.Newlines != 0 {
 			return
 		}
-		switch r[labelPhase] {
+		if len(wire) > fieldplan.MaxArgumentBytes && (r.phase == listDone || r.phase == recordDone) {
+			t.Fatal("accepted an over-budget label")
+		}
+		switch r.phase {
 		case listDone:
 			var inner string
 			var values []string
-			if json.Unmarshal(b, &inner) != nil || json.Unmarshal([]byte(inner), &values) != nil || len(values) != int(r[labelCount]) {
+			if json.Unmarshal(b, &inner) != nil || json.Unmarshal([]byte(inner), &values) != nil || len(values) != r.count {
 				t.Fatal("invalid string list accepted")
 			}
 		case recordDone:
 			var records []map[string]string
-			if json.Unmarshal(b, &records) != nil || len(records) != 1 || len(records[0]) != int(r[labelCount]) {
+			if json.Unmarshal(b, &records) != nil || len(records) != 1 || len(records[0]) != r.count {
 				t.Fatal("invalid localized record accepted")
 			}
 		}

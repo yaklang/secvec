@@ -30,12 +30,11 @@ func TestFieldSpellingProjection(t *testing.T) {
 	for _, tc := range fieldSpellingExamples() {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := []byte(tc.text)
-			withIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(w *HTTPRegionWorkspace, f httpParamRef, m httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats) {
+			withIslandTracks(t, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(c contractIsland, st *ragel.StreamStats) {
 				var work ragel.LexemeWork
-				w.embed.islands.lexemeWork = &work
 				var words morpheme.IdentifierField
-				want := w.igniteIslandView(out, tc.mode, nil, nil, 0, f, &m, st, false)
-				got := w.igniteIslandView(out, tc.mode, nil, &words, 0, f, &m, st, false)
+				want := c.activation(t, st, nil, nil, nil)
+				got := c.activation(t, st, &words, &work, nil)
 				if got != want {
 					t.Fatalf("activation %x, want %x", got, want)
 				}
@@ -75,13 +74,13 @@ func BenchmarkFieldSpellingProjection(b *testing.B) {
 	for _, tc := range fieldSpellingExamples() {
 		b.Run(tc.name, func(b *testing.B) {
 			raw := []byte(tc.text)
-			withIslandTracks(b, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(w *HTTPRegionWorkspace, f httpParamRef, m httpFieldMeta, out ragel.RegionOutput, st *ragel.StreamStats) {
+			withIslandTracks(b, tc, raw, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, func(c contractIsland, st *ragel.StreamStats) {
 				var words morpheme.IdentifierField
 				one, early := morpheme.SelectFieldViews(tc.mode, len(raw), st, false, true)
 				view := morpheme.FieldRequest{SingleView: one, PreForkDerived: early, EffectiveTrack: st, Words: &words}
 				reducer := morpheme.NewWorkspace()
 				run := func() {
-					mask := w.igniteIslandView(out, tc.mode, nil, &words, 0, f, &m, st, false)
+					mask := c.activation(b, st, &words, nil, nil)
 					view.ActiveGrammars = LampsToActiveGrammars(mask, true)
 					reducer.ReduceField(raw, tc.mode, view)
 				}

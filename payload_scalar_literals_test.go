@@ -84,13 +84,13 @@ func TestScalarRecordFactsAndFallback(t *testing.T) {
 		if got, want := uint64(facts)&scalarListMask, hppRecordTokens.matches(field); got != want {
 			t.Errorf("record facts %q: %x vs %x", suffix, got, want)
 		}
-		if got, want := hppScalarTokens(nil, field, &mask, facts), hppNamedScalarMasked(nil, field, &mask); got != want {
+		if got, want := hppScalarTokens(nil, field, &mask, facts), hppScalarTokens(nil, field, &mask, unknownScalarFacts); got != want {
 			t.Errorf("record %q: %v vs %v", suffix, got, want)
 		}
 		if got, want := uploadFilenameTokens(field, false, &mask, facts), uploadFilenameMasked(field, false, &mask); got != want {
 			t.Errorf("filename %q: %v vs %v", suffix, got, want)
 		}
-		if got, want := uploadConfigTokens(field, &mask, facts), uploadConfigMasked(field, &mask); got != want {
+		if got, want := (literalEvidence{}).uploadConfigWithTokens(field, &mask, facts), uploadConfigMasked(field, &mask); got != want {
 			t.Errorf("config %q: %v vs %v", suffix, got, want)
 		}
 	}
@@ -107,7 +107,7 @@ func TestPlainListPreservesConflicts(t *testing.T) {
 		{"item=1&order=2&item[store]=blue&item[]=pink", ClassHPP},
 		{"_METHOD=patch&is_admin=1", ClassHTTPSmuggling},
 	} {
-		if got := hppAssignmentListProof([]byte(pair.v), false); got.family != pair.f {
+		if got := hppAssignmentListProofMode([]byte(pair.v), false, true); got.family != pair.f {
 			t.Errorf("record %q: %+v, want %q", pair.v, got, pair.f)
 		}
 	}
@@ -125,7 +125,7 @@ func TestSharedJSONStructure(t *testing.T) {
 		strings.Repeat("[", 45) + "1" + strings.Repeat("]", 45),
 	} {
 		b := []byte(v)
-		want := jsonLargeStructuralProof(b)
+		want := (*quoteIndex)(nil).scan(b, true, true, true, nil)
 		if want.family == "" {
 			want = structuredArgument(b)
 		}

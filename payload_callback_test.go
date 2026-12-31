@@ -39,21 +39,19 @@ func TestBrowserCallbackBoundary(t *testing.T) {
 		{uri(head) + "&content=" + uri(tail), false, false},
 		{field(head + "```" + tail + "```"), false, false},
 	} {
-		s := newPayloadStream([]byte(tc.in))
-		if !s.next() {
-			t.Fatal(s.err)
-		}
-		var d PayloadDetection
-		ok := s.callbackWitness(&d)
-		e := d.Evidence
-		if ok != tc.match || ok && (!d.Alert || d.Review || d.Family != ClassXSS || !e.Localized || e.Decoded != tc.decoded ||
-			e.ByteStart < 0 || e.ByteEnd > len(tc.in) || e.ByteStart >= e.ByteEnd || !strings.Contains(tc.in[e.ByteStart:e.ByteEnd], "document.")) {
-			t.Errorf("callback=%v evidence=%v for %q", ok, e, tc.in)
-		}
-		if s.callbackWitness(&PayloadDetection{Prediction: Prediction{AllowlistVetoed: true}}) || s.callbackWitness(&PayloadDetection{Alert: true}) {
-			t.Fatal("overrode prior decision")
-		}
-		s.close()
+		contractBehavior(t, []byte(tc.in), func(s *contractInterval) {
+			d := s.candidate(PayloadDetection{})
+			ok := d.Source == PayloadFromBehavior
+			e := d.Evidence
+			if ok != tc.match || ok && (!d.Alert || d.Review || d.Family != ClassXSS || !e.Localized || e.Decoded != tc.decoded ||
+				e.ByteStart < 0 || e.ByteEnd > len(tc.in) || e.ByteStart >= e.ByteEnd || !strings.Contains(tc.in[e.ByteStart:e.ByteEnd], "document.")) {
+				t.Errorf("callback=%v evidence=%v for %q", ok, e, tc.in)
+			}
+			if s.candidate(PayloadDetection{Prediction: Prediction{AllowlistVetoed: true}}).Alert || s.candidate(PayloadDetection{Alert: true}).Alert {
+				t.Fatal("overrode prior decision")
+			}
+
+		})
 	}
 }
 
@@ -70,18 +68,16 @@ func FuzzBrowserCallback(f *testing.F) {
 			return
 		}
 		raw := []byte(`{"item":` + strconv.Quote(value) + `}`)
-		s := newPayloadStream(raw)
-		defer s.close()
-		if !s.next() {
-			return
-		}
-		var d PayloadDetection
-		if s.callbackWitness(&d) {
-			e := d.Evidence
-			if !d.Alert || d.Review || d.Family != ClassXSS || !e.Localized || e.ByteStart < 0 || e.ByteEnd > len(raw) || e.ByteStart >= e.ByteEnd ||
-				!strings.Contains(strings.ToLower(string(raw[e.ByteStart:e.ByteEnd])), "document.") {
-				t.Fatal("lost the local DOM operand")
+		contractBehavior(t, raw, func(s *contractInterval) {
+			d := s.candidate(PayloadDetection{})
+			if d.Source == PayloadFromBehavior {
+				e := d.Evidence
+				if !d.Alert || d.Review || d.Family != ClassXSS || !e.Localized || e.ByteStart < 0 || e.ByteEnd > len(raw) || e.ByteStart >= e.ByteEnd ||
+					!strings.Contains(strings.ToLower(string(raw[e.ByteStart:e.ByteEnd])), "document.") {
+					t.Fatal("lost the local DOM operand")
+				}
 			}
-		}
+
+		})
 	})
 }

@@ -2,12 +2,14 @@ package secvec
 
 import (
 	"bytes"
+	"github.com/yaklang/minirehs/ragel"
 	"regexp"
 	"strings"
 	"testing"
 )
 
 func TestDataExpressionScope(t *testing.T) {
+	scalar := contractScalarReader(t, false)
 	valid := []string{
 		"mean(CAST(1.25 AS REAL));",
 		"row_total(CAST(1 AS int), CAST(2 AS DOUBLE));",
@@ -17,11 +19,10 @@ func TestDataExpressionScope(t *testing.T) {
 		"$[0:4]", "$.items.list[-3::2]", "$[?length(@.label)>2]", "$[?count(@) == 2]",
 	}
 	for _, text := range valid {
-		s := newPayloadStream([]byte(text))
-		if !s.next() || !s.structuredLiteral(ClassCMDi) || s.structuredLiteral(ClassSQLi) || s.structuredLiteral(ClassNoSQLiLDAPi) {
+		s := scalar([]byte(text))
+		if !s.explainsLiteral(ClassCMDi) || s.explainsLiteral(ClassSQLi) || s.explainsLiteral(ClassNoSQLiLDAPi) {
 			t.Errorf("unexplained data expression %q", text)
 		}
-		s.close()
 	}
 	for _, text := range []string{
 		"mean(CAST(1 AS real));other()", "mean(CAST(1 AS real)));", "mean(CAST(() AS real))", "mean(CAST(1 AS real)+2)",
@@ -38,33 +39,36 @@ func TestDataExpressionScope(t *testing.T) {
 		"$[?count(@.items)>0]more", "$[?count(@.items())>0]", "$[?count(@)>0][0:2]",
 		"$" + strings.Repeat(".x", 18) + "[0:1]",
 	} {
-		s := newPayloadStream([]byte(text))
-		if !s.next() || s.structuredLiteral(ClassCMDi) {
+		s := scalar([]byte(text))
+		if s.explainsLiteral(ClassCMDi) {
 			t.Errorf("ambiguous expression %q", text)
 		}
-		s.close()
 	}
 }
 
 func TestIndexedMemberFilter(t *testing.T) {
+	scalar := contractScalarReader(t, false)
 	for _, text := range []string{
 		"$[?@.title]", "$[?! (@.end >= @.start)]", "$[?\r(@.a)\t]", "$[?@.used\n<@.limit]",
 		"$[?count( @.* )==2]", "$[?length(@.item\t.name) > 0]", "$[?count(@) != 4]",
 	} {
-		s := newPayloadStream([]byte(text))
-		if !s.next() || !s.structuredLiteral(ClassCMDi) || !s.structuredLiteral(ClassCRLF) ||
-			s.structuredLiteral(ClassNoSQLiLDAPi) || s.structuredLiteral(ClassSQLi) {
+		s := scalar([]byte(text))
+		if !s.explainsLiteral(ClassCMDi) || !s.explainsLiteral(ClassCRLF) ||
+			s.explainsLiteral(ClassNoSQLiLDAPi) || s.explainsLiteral(ClassSQLi) {
 			t.Errorf("wrong filter scope for %q", text)
 		}
-		s.close()
 	}
 	// One extra space exceeds the fixed index. Keep the original
 	// classification even though the expression is syntactically valid.
-	over := newPayloadStream([]byte("$[? ! (@.end >= @.start)]"))
-	if !over.next() || over.ws.sc.RawLayout() != nil || over.structuredLiteral(ClassCMDi) {
+	over := []byte("$[? ! (@.end >= @.start)]")
+	read := contractLayoutReader(t, false, false)
+	bad := scalar(over)
+	if bad.compact {
 		t.Error("accepted a partial punctuation index")
 	}
-	over.close()
+	if bad.explainsLiteral(ClassCMDi) {
+		t.Error("explained a partial punctuation index")
+	}
 	for _, text := range []string{
 		"$[?@]", "$[?(@.x]", "$[?(@.x))]", "$[?@.x junk]", "$[?@.x.a]", "$[?@.x> @ .y]",
 		"$[?@.x<@.*]", "$[?@.x!!@.y]", "$[?@.x! =@.y]", "$[?@.x=@.y]", "$[?@.a\nfield:thing]",
@@ -72,13 +76,15 @@ func TestIndexedMemberFilter(t *testing.T) {
 		"$[?count(@.*)==2more]", "$[?count(@.*)]", "$[?count(@.*.n)==2]", "$[?@.x]tail",
 		"$[?@.x][?@.y]", "$[? @.x\\t]", "$[?@.a + @.b]", "$[?count(@.x;@.y)>0]",
 	} {
-		s := newPayloadStream([]byte(text))
-		if s.next() {
-			if l := s.ws.sc.RawLayout(); l != nil && (literalLayout{s.bytes, l}).memberFilter() {
+		read(t, []byte(text), func(l contractLayout) {
+			if !l.compact {
+				return
+			}
+			_, _, _, member, _ := l.facts.expressionRoles()
+			if member {
 				t.Errorf("unexpected filter %q", text)
 			}
-		}
-		s.close()
+		})
 	}
 }
 
@@ -112,27 +118,20 @@ func FuzzDataExpression(f *testing.F) {
 	const pred = `(?:` + member + `(?:` + op + member + `)?|` + measure + `)`
 	const not = `(?:!` + ws + `)?`
 	memberTest := regexp.MustCompile(`^\$\[` + ws + `\?` + ws + `(?:` + pred + `|` + not + member + `|` + not + `\(` + ws + pred + ws + `\))` + ws + `\]$`)
-	e := getRulesEngine()
-	sc, err := e.prog.NewScratch()
-	if err != nil {
-		f.Fatal(err)
-	}
-	f.Cleanup(func() { sc.Close() })
+	read := contractLayoutReader(f, false, false)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if !indexLiteral(b) || bytes.IndexByte(b, 0) >= 0 {
+		if len(b) > ragel.MaxLayoutBytes || bytes.IndexByte(b, 0) >= 0 {
 			return
 		}
-		opts := summaryStreamOptions(e, len(b))
-		opts.CollectRawLayout = true
-		if _, err := e.prog.ScanStream(b, 0, opts, sc); err != nil {
-			t.Fatal(err)
-		}
-		if l := sc.RawLayout(); l != nil {
-			x := literalLayout{b, l}
-			if x.typedCall() && !call.Match(b) || x.columnCall() && !column.Match(b) || x.selector() && (!sel.Match(b) || bytes.HasSuffix(b, []byte("[:]")) || bytes.HasSuffix(b, []byte("[::]"))) ||
-				x.memberFilter() && !memberTest.Match(b) {
+		read(t, b, func(l contractLayout) {
+			if !l.compact {
+				return
+			}
+			typed, colHit, selected, memberHit, _ := l.facts.expressionRoles()
+			if typed && !call.Match(b) || colHit && !column.Match(b) || selected && (!sel.Match(b) || bytes.HasSuffix(b, []byte("[:]")) || bytes.HasSuffix(b, []byte("[::]"))) ||
+				memberHit && !memberTest.Match(b) {
 				t.Fatalf("unaccounted data expression %q", b)
 			}
-		}
+		})
 	})
 }

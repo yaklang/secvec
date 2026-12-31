@@ -3,6 +3,9 @@ package secvec
 import (
 	"bytes"
 	"encoding/base64"
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+	"math/bits"
 	"strings"
 	"testing"
 )
@@ -47,7 +50,8 @@ func TestSerializedDataIsNotAnInstruction(t *testing.T) {
 		{0x80, 4, 'C', 4, 0x93, 'R', '.', '!', '.'},
 		append([]byte{4, 8, '{', 6, '"', 16}, []byte("Rack::Store")...),
 	} {
-		flags, _, threat := matchUncompressedBinaryDeser(b)
+		flags, _, state := matchUncompressedBinaryDeserState(b)
+		threat := state == serialStateConfirmedThreat
 		if flags == 0 || threat {
 			t.Fatalf("expected format evidence only, got %v %v", flags, threat)
 		}
@@ -89,13 +93,23 @@ func TestClassicalPlanParity(t *testing.T) {
 	for _, prefix := range b64FixedPrefixes {
 		inputs = append(inputs, append(bytes.Clone(prefix), bytes.Repeat([]byte{'A'}, 80)...))
 	}
+	read, ref := contractColumn(t, false), contractColumn(t, true)
 	for i, b := range inputs {
 		var mask [4]uint64
 		for _, c := range b {
 			mask[c>>6] |= uint64(1) << (c & 63)
 		}
-		got, ok := inspectMaskedClassical(b, mask, len(b), true)
-		want, found := inspectDeserializationAndClassical(b, "", true)
+		var got, want classicalInspectMatch
+		var ok, found bool
+		read(b, func(a ragel.FlowActions, _ []byte) {
+			if a.Statistics().RawByteMask != mask {
+				t.Fatalf("lane %d, changed spelling", i)
+			}
+			got, ok = contractWitness(t, a, ragel.TrackRaw, observedTerms(a.Literals(ragel.TrackRaw)))
+		})
+		ref(b, func(a ragel.FlowActions, _ []byte) {
+			want, found = contractWitness(t, a, ragel.TrackRaw, witnessTerms{source: a.Literals(ragel.TrackRaw)})
+		})
 		if ok != found || got != want {
 			t.Errorf("lane %d: got %+v, want %+v", i, got, want)
 		}
@@ -103,43 +117,76 @@ func TestClassicalPlanParity(t *testing.T) {
 }
 
 func TestGhostCommandRequiresChangedEvidence(t *testing.T) {
+	r := contractActions(t, false, contractColumnOptions())
+	facts := func(reader *ragel.ClosedActions, b []byte) (n ragel.NarrowingFacts) {
+		t.Helper()
+		contractScan(t, reader, b, func(a ragel.FlowActions) { n = a.Statistics().Narrowing })
+		return
+	}
 	for _, note := range []string{"curl manual & notes Į", "curl%20manual & notes Į", "curl manual & notes %ĳ1"} {
-		if m, ok := inspectGhostBits([]byte(note), false, false); ok && m.chain == "ghostbits_cmdi" {
+		if m, ok := evaluateGhostNarrowing(facts(r, []byte(note)), false, false); ok && m.chain == "ghostbits_cmdi" {
 			t.Fatal("unrelated Unicode attributed to command evidence")
 		}
 	}
 	// Check coordinates across a 64-bit boundary and after a folded byte.
-	var w ghostCastWindow
-	w.reset()
+	var wire strings.Builder
 	for i, c := range []byte(strings.Repeat(" ", 62) + "%31curl notes & help") {
-		w.pushUnit(c, 1, i == 63 || i == 66, i, i+1)
+		if i == 63 || i == 66 {
+			wire.WriteRune(rune(c) + 256)
+		} else {
+			wire.WriteByte(c)
+		}
 	}
-	var mask [16]uint64
-	folded, ok := foldGhostHexLookups(&w, nil, &mask)
-	if !ok || mask[0] != 1<<62 || mask[1] != 1 || !hasGhostCMDi(folded, &mask) {
-		t.Fatal("lost folded command coordinates")
+	input := []byte(wire.String())
+	// A second declaration binds each post-fold symbol to its position.
+	// The two changed letters are unique in this fixture. Matching the
+	// entire window separately also detects an inserted or dropped byte.
+	want := strings.Repeat(" ", 62) + "1curl notes & help"
+	terms := make([]ragel.LiteralBit, 0, len(want)+1)
+	for j := range want {
+		terms = append(terms, ragel.LiteralBit{Bit: j, Text: want[j : j+1]})
+	}
+	terms = append(terms, ragel.LiteralBit{Bit: len(want), Text: want})
+	opts := contractColumnOptions()
+	var err error
+	opts.NarrowingMask, err = ragel.CompileLiteralMask(terms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := facts(contractActions(t, false, opts), input)
+	mask := probe.ChangedMask
+	full := uint64(1) << (len(want) - 64)
+	if !probe.HexFolded || probe.Count != 2 || probe.Mask[1]&full == 0 || mask[0] != 1<<62 || mask[1] != 1|full {
+		t.Fatalf("lost folded command coordinates %x, changed=%x count=%d folded=%v", probe.Mask, mask, probe.Count, probe.HexFolded)
+	}
+	nf := facts(r, input)
+	if m, ok := evaluateGhostNarrowing(nf, false, false); !ok || !nf.HexFolded || m.chain != "ghostbits_cmdi" {
+		t.Fatalf("missing command proof %q, changed=%x", m.chain, nf.ChangedMask)
 	}
 }
 
 // The two-byte prefilter may collide. It must still validate every
 // remaining byte, respect token boundaries and accept the last legal start.
 func TestClassicalPrefixBoundaries(t *testing.T) {
+	candidate := func(b []byte) int {
+		return findBase64DeserCandidateIdxWithFixed(b, 0, len(b)-12, true, allEncodedPrefixBits)
+	}
 	for _, p := range b64FixedPrefixes {
 		token := append(bytes.Clone(p), bytes.Repeat([]byte{'x'}, max(0, 12-len(p)))...)
 		for _, n := range []int{0, 1, 63, 64, 65, 4097} {
 			b := append(bytes.Repeat([]byte{' '}, n), token...)
-			if got := findBase64DeserCandidateIdx(b); got != n {
+			if got := candidate(b); got != n {
 				t.Fatalf("offset %d got %d", n, got)
 			}
-			if findBase64DeserCandidateIdx(b[:len(b)-1]) != -1 {
+			if candidate(b[:len(b)-1]) != -1 {
 				t.Fatal("short candidate accepted")
 			}
 			b[n+1] ^= 64
-			if findBase64DeserCandidateIdx(b) != -1 {
+			if candidate(b) != -1 {
 				t.Fatal("prefix bitmap collision accepted")
 			}
 		}
-		if findBase64DeserCandidateIdx(append([]byte("a"), token...)) != -1 {
+		if candidate(append([]byte("a"), token...)) != -1 {
 			t.Fatal("matched inside a token")
 		}
 	}
@@ -148,6 +195,18 @@ func TestClassicalPrefixBoundaries(t *testing.T) {
 func TestClassicalExpressionOpenerParity(t *testing.T) {
 	// Keep the former independent searches as a reference, including
 	// partial triplets, mixed-case hex and unaligned views.
+	var groups [2][]string
+	for _, word := range buildProjectionDocumentTerms()[bits.TrailingZeros64(projectionExprOpen)] {
+		i := 0
+		if len(word) > 2 {
+			i = 1
+		}
+		groups[i] = append(groups[i], word)
+	}
+	opener, err := ragel.CompileLiteralGroups(groups[:])
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, offset := range []int{0, 1, 15, 31, 64, 2047} {
 		padding := strings.Repeat("x", offset)
 		for _, token := range []string{
@@ -160,7 +219,9 @@ func TestClassicalExpressionOpenerParity(t *testing.T) {
 				literal := bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("{%")) ||
 					bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))
 				encoded := containsAnyFold(b, "%7b%7b", "%7b%25", "%24%7b", "%25%7b", "%23%7b")
-				if hasExpressionOpener(b) != literal || hasEncodedExpressionOpener(b) != encoded {
+				hits, _ := opener.Matches(b)
+				union, _ := projectionDocumentTerms.Matches(b)
+				if (hits&1 != 0) != literal || (hits&2 != 0) != encoded || (union&projectionExprOpen != 0) != (literal || encoded) {
 					t.Fatalf("offset %d, token %q: want literal=%v encoded=%v", offset, token[:n], literal, encoded)
 				}
 			}
@@ -171,6 +232,7 @@ func TestClassicalExpressionOpenerParity(t *testing.T) {
 // No flagged prefix is required for a qualified reference. Its spelling,
 // including mixed case and whitespace, must still reach the full verifier.
 func TestClassicalFieldQualifiedName(t *testing.T) {
+	read, ref := contractColumn(t, false), contractColumn(t, true)
 	for _, prefix := range []string{"Runtime.", "org.apache.commons.collections.functors.", "ORG.APACHE.COMMONS.COLLECTIONS4.FUNCTORS."} {
 		for _, class := range []string{"CloneTransformer", "InvokerTransformer", "InstantiateFactory", "PrototypeCloneFactory", "PrototypeSerializationFactory"} {
 			name := prefix + class
@@ -180,9 +242,21 @@ func TestClassicalFieldQualifiedName(t *testing.T) {
 				for _, b := range raw {
 					mask[b>>6] |= 1 << (b & 63)
 				}
-				got, hit := inspectClassicalField(raw, mask, true, checkAll)
-				want, ok := inspectClassicalPlanMaskedFixed(raw, "", true, 0, 0, mask, true, false)
-				if got != want || hit != ok || hit != runtimeFactoryRef(raw) {
+				var got, want classicalInspectMatch
+				var hit, ok bool
+				expected := strings.EqualFold(strings.Trim(v, " \r\t\n"), name)
+				read(raw, func(a ragel.FlowActions, _ []byte) {
+					src := a.Literals(ragel.TrackRaw)
+					classes, known := src.Classes(vecplan.RuntimeReference())
+					if !known || (classes != 0) != expected || a.Statistics().RawByteMask != mask {
+						t.Fatalf("unverified qualified name %q: classes=%x known=%v", v, classes, known)
+					}
+					got, hit = contractWitness(t, a, ragel.TrackRaw, observedTerms(src))
+				})
+				ref(raw, func(a ragel.FlowActions, _ []byte) {
+					want, ok = contractWitness(t, a, ragel.TrackRaw, witnessTerms{source: a.Literals(ragel.TrackRaw)})
+				})
+				if got != want || hit != ok || hit != expected {
 					t.Fatalf("qualified value %q changed under the field prefilter", v)
 				}
 			}

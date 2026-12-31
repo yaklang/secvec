@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 func TestHTTPRecordProof(t *testing.T) {
@@ -30,7 +32,12 @@ func TestHTTPRecordProof(t *testing.T) {
 		{`{"a":0,"b":"valid"}tail`, true, 0},
 		{strings.Repeat(`{"a":[`, 15) + "0" + strings.Repeat(`]}`, 15), true, 0},
 	} {
-		if got := fieldRecordShape([]byte(tc.data), true, tc.cookie); got != tc.want|recordChecked {
+		roles := fieldRecordRoles([]byte(tc.data), true)
+		got := roles & 0xf
+		if tc.cookie {
+			got = roles >> 4
+		}
+		if got != tc.want|recordChecked {
 			t.Errorf("record %q cookie=%t got=%d want=%d", tc.data, tc.cookie, got, tc.want|recordChecked)
 		}
 	}
@@ -56,7 +63,57 @@ func TestHTTPRecordRoleIsolation(t *testing.T) {
 }
 
 func TestHTTPRecordLabelRoles(t *testing.T) {
-	engine := getRulesEngine()
+	// These bits describe only the independent expectation table. The
+	// committed production returns one answer per role and spelling.
+	const (
+		labelArgument byte = 1 << iota
+		labelCookie
+		labelAdmission
+		labelHeader
+	)
+	b := ragel.NewBuilder()
+	if err := declareArgumentRecord(b); err != nil {
+		t.Fatal(err)
+	}
+	p, err := b.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	scanner, err := p.NewRegionScanner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scanner.Close()
+	capture := func(src []byte) argumentRecordTracks {
+		t.Helper()
+		return captureArgumentRecord(t, scanner, src)
+	}
+	labels := func(r *argumentRecordTracks) byte {
+		t.Helper()
+		arg, cookie, admission, header, known := r.views[argumentRecordTransfer].recordLabels()
+		if !known {
+			t.Fatal("unobserved label facts")
+		}
+		if r.views[argumentRecordWire] != (argumentRecordLabels{}) || r.views[argumentRecordNormalized] != (argumentRecordLabels{}) {
+			t.Fatal("derived label contaminated raw or normalized facts")
+		}
+		var got byte
+		if arg {
+			got |= labelArgument
+		}
+		if cookie {
+			got |= labelCookie
+		}
+		if admission {
+			got |= labelAdmission
+		}
+		if header {
+			got |= labelHeader
+		}
+		return got
+	}
+
 	for _, tc := range []struct {
 		body  string
 		roles byte
@@ -73,27 +130,26 @@ func TestHTTPRecordLabelRoles(t *testing.T) {
 	} {
 		src := base64.RawStdEncoding.EncodeToString([]byte(tc.body))
 		for _, ending := range []string{"", "==", "=%3d%3D"} {
-			var m httpFieldMeta
 			b := []byte(src + ending)
 			want := tc.roles
 			if len(b) < 12 {
 				want = 0
 			}
-			if got := m.labelRoles(b, engine); got != labelChecked|want {
-				t.Errorf("%s suffix %q profiles=%x want=%x", tc.body, ending, got, want|labelChecked)
+			field := capture(b)
+			got := labels(&field)
+			if got != want {
+				t.Errorf("%s suffix %q profiles=%x want=%x", tc.body, ending, got, want)
 			}
-			if m.rawRecord != 0 || m.normRecord != 0 {
-				t.Fatal("derived label contaminated raw or normalized facts")
-			}
-			var shared httpFieldMeta
-			shared.shareValueFacts(&m)
-			if shared.labelRecord != m.labelRecord || shared.rawRecord != 0 || shared.normRecord != 0 {
+			shared := field
+			clear(b)
+			capture([]byte("other"))
+			if labels(&shared) != got || labels(&field) != got {
 				t.Fatal("inconsistent shared label facts")
 			}
 		}
 	}
-	var partial httpFieldMeta
-	if partial.labelRoles([]byte("eyJmb28iOjF9%3D="), engine) != labelChecked {
+	partial := capture([]byte("eyJmb28iOjF9%3D="))
+	if labels(&partial) != 0 {
 		t.Fatal("interior escaping accepted")
 	}
 }

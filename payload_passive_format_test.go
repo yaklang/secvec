@@ -36,15 +36,16 @@ func TestPassiveFormatRequiresFullRecord(t *testing.T) {
 		{url.PathEscape("$(hostname)"), ClassCodeWebShell, false},
 		{"HTTP/1.1", ClassCodeWebShell, false},
 	} {
-		s := newPayloadStream([]byte(tc.text))
-		ok := s.next() && s.passiveFormat(tc.label)
-		if ok != tc.ok || s.passiveFormat(ClassSQLi) {
-			t.Errorf("format %q %t want %t", tc.text, ok, tc.ok)
-		}
-		s.pre.peak = 0.01
-		if s.passiveFormat(tc.label) {
-			t.Error("retained exemption with independent primitive")
-		}
-		s.close()
+		contractBehavior(t, []byte(tc.text), func(s *contractInterval) {
+			ok := s.explained(tc.label)
+			if ok != tc.ok || s.explained(ClassSQLi) {
+				t.Errorf("format %q %t want %t", tc.text, ok, tc.ok)
+			}
+			s.pre.peak = 0.01
+			s.vector[DimPrimTemplateExpr] = s.pre.peak
+			if s.explained(tc.label) {
+				t.Error("retained exemption with independent primitive")
+			}
+		})
 	}
 }

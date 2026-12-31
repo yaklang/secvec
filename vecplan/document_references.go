@@ -1,7 +1,6 @@
 package vecplan
 
 import (
-	"github.com/yaklang/minirehs"
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -19,7 +18,7 @@ func DeclareDocumentSlots(b *ragel.Builder) (s DocumentSlots) {
 		return slot
 	}
 	row := func(name, pattern string) ragel.SlotID {
-		return add(name, b.Re(`(?m)^`+pattern+`\r?$`, minirehs.FlagCaseless))
+		return add(name, b.Re(`(?im)^`+pattern+`\r?$`, 0))
 	}
 	s.Lookup = add("lookup", b.Lit("$(which "))
 	s.Case = add("case", b.LitI("case when "))

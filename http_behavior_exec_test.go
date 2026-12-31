@@ -7,14 +7,22 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	fd "github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/plans"
 )
 
 // Synthetic labels let the tracks disagree without depending on the security
 // dictionary. The oracle reads the original predicates, not the packed bits.
-func TestBehaviorExecViews(t *testing.T) {
-	var e payloadRulesEngine
+type argumentEffectCase struct {
+	effects                                                                              fd.Effects
+	rawHTTP, decHTTP, header, native, global, rawLaunch, decLaunch, rawOp, decOp, fences bool
+	normLen                                                                              int
+}
+
+func argumentEffectCases(t *testing.T, inspect func(int, argumentEffectCase)) {
+	t.Helper()
+	var f payloadFlagIDs
 	b := ragel.NewBuilder()
-	f := &e.flags
 	f.httpExecutable = b.Flag("color")
 	f.interruptedClause = b.Flag("season")
 	b.RuleFlag(f.httpExecutable, b.GuardTrack(ragel.TrackMaskRaw, b.Lit("blue")))
@@ -32,9 +40,17 @@ func TestBehaviorExecViews(t *testing.T) {
 		b.RuleFlag(*pair.flag, b.Lit(pair.word))
 	}
 	reg := b.Reg("weather")
-	e.regs.scalarLaunch = reg
-	e.regs.attributeEnd = b.Reg("boundary")
-	e.regs.activeMarkup = b.Reg("markup")
+	effects, err := ragel.CompileEffectPlan(
+		ragel.EffectGroup{Output: fd.Executable, Tracks: ragel.TrackMaskAll, Flags: []ragel.FlagID{f.httpExecutable}},
+		ragel.EffectGroup{Output: fd.Interrupted, Tracks: ragel.TrackMaskAll, Flags: []ragel.FlagID{f.interruptedClause}},
+		ragel.EffectGroup{Output: fd.Header, Tracks: ragel.TrackMaskAll, Flags: []ragel.FlagID{f.headerTransition}},
+		ragel.EffectGroup{Output: fd.Native, Tracks: ragel.TrackMaskAll, Flags: []ragel.FlagID{f.nativeWord, f.nativeBinding}},
+		ragel.EffectGroup{Output: fd.Program, Tracks: ragel.TrackMaskAll, Flags: []ragel.FlagID{f.templateRuntime, f.sliceProgram}},
+		ragel.EffectGroup{Output: fd.Launch, Tracks: ragel.TrackMaskAll, Regs: []ragel.RegID{reg}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mark := func(c *ragel.ActionCtx) { c.SetReg(reg, 1) }
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, mark, "rain")
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskDecoded, false, mark, "snow")
@@ -43,19 +59,13 @@ func TestBehaviorExecViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	sc, err := p.NewScratch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sc.Close()
-	w := &HTTPRegionWorkspace{engine: &e, effectPlan: compileHTTPFieldEffects(&e)}
 	rs, err := p.NewRegionScanner()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rs.Close()
 	opts := ragel.StreamOptions{EnableInlineDecode: true, MaxDecodeBytes: 128, EnableBase64Peek: true}
-	var seen behaviorExec
+	delivered := 0
 	texts := []string{
 		"sun", "blue", "blue%20sky", "light%20green", "blue%20green", "blue%20autumn",
 		"spring%20green", "spring", "warm%20autumn", "rain%20drop", "snow%20flake",
@@ -76,79 +86,16 @@ func TestBehaviorExecViews(t *testing.T) {
 			decLaunch := acts.Register(ragel.TrackDecoded, reg) != 0
 			rawOp := rawLaunch || acts.Flag(ragel.TrackRaw, f.interruptedClause)
 			decOp := decLaunch || acts.Flag(ragel.TrackDecoded, f.interruptedClause)
-			w.resetPostC99Cache(0)
-			x := w.readBehaviorExecOutput(0, out, true)
-			seen |= x
-			if light := w.readBehaviorExecOutput(0, out, false); light != x&^(execRawOperation|execDecodedOperation) {
-				t.Fatalf("case %d non-verified flags", i)
+			result := out.Effects(effects)
+			if result.Valid&ragel.TrackMaskRaw == 0 || st.HasDecoded != (result.Valid&ragel.TrackMaskDecoded != 0) || result.ZeroDecision != out.Meta().ZeroDecisionEffects {
+				t.Fatalf("case %d incomplete effect delivery: %+v", i, result)
 			}
-			if x.quiet(st.HasDecoded) != !(rawHTTP || rawOp || global || st.HasDecoded && (decHTTP || decOp)) {
-				t.Fatalf("case %d admission", i)
-			}
-			for _, view := range []struct {
-				n         int
-				truncated bool
-			}{{st.NormLen, false}, {0, false}, {st.NormLen, true}} {
-				norm := st.HasDecoded && view.n > 0 && !view.truncated
-				trackHTTP := rawHTTP
-				if norm {
-					trackHTTP = decHTTP
-				}
-				stop := global || rawOp || norm && decOp
-				a := x.selected(norm)
-				if x.quiet(norm) != !(rawHTTP || norm && decHTTP || stop) ||
-					(a&execBoth == 0) != !(trackHTTP || stop) ||
-					(a&execHTTP != 0) != trackHTTP || (a&execHeader != 0) != header ||
-					(a&(execHeader|execNative) != 0) != (header || native) || (a&execGlobal != 0) != global {
-					t.Fatalf("case %d view %+v", i, view)
-				}
-			}
-			// Seed just the implications of a successful cached morphology
-			// check. Never initialize the process-wide rule masks with test IDs.
-			w.postCache.morphChecked, w.postCache.morphOK = true, true
-			if got := w.readBehaviorExecOutput(1, out, true); got != x {
-				t.Fatalf("case %d cross-field reuse", i)
-			}
-			activeHTTP := !st.HasDecoded && rawHTTP || st.HasDecoded && decHTTP
-			if !activeHTTP && !global && !rawLaunch && !decLaunch {
-				if got := w.readBehaviorExecOutput(0, out, true); got != x {
-					t.Fatalf("case %d residual checks", i)
-				}
-			}
-			w.resetPostC99Cache(0)
-			zero := out.Meta().ZeroDecisionEffects
-			var meta httpFieldMeta
-			mask := w.computeCandidateBehaviorMaskOutput(0, out, httpParamRef{loc: LocCookie}, &meta, st, acts, nil, zero, false)
-			if mask&(candBehaviorAny|candIslandAny) != candFullInspect || (mask>>behaviorExecShift != 0) != zero {
-				t.Fatalf("case %d premature full-inspection work", i)
-			}
-			meta.literal = true
-			mask = w.computeCandidateBehaviorMaskOutput(0, out, httpParamRef{loc: LocBody}, &meta, st, acts, nil, zero, true)
-			want := x
-			if zero {
-				want = execZeroEffects
-			}
-			if mask&(candBehaviorAny|candIslandAny) != candFullInspect || behaviorExec(mask>>behaviorExecShift) != want {
-				t.Fatalf("case %d carrier mismatch", i)
-			}
-			// Force an already discharged spelling proof. Only the admission
-			// flags can request the obfuscation consumer in this configuration.
-			w.context.screen = true
-			w.embed.witness.ready, w.embed.witness.morphologyOnly = true, true
-			w.postCache.obfChecked, w.postCache.obfClean = true, true
-			meta = httpFieldMeta{truncated: true, nameBinding: bindingReady}
-			mask = w.computeCandidateBehaviorMaskOutput(0, out, httpParamRef{loc: LocCookie}, &meta, st, acts, nil, zero, true)
-			wantObf := !st.HasFences && !zero && (rawHTTP || rawOp || global || st.HasDecoded && (decHTTP || decOp))
-			if mask&candFullInspect != 0 || (mask&candObfuscation != 0) != wantObf {
-				t.Fatalf("case %d decoded admission changed by truncation", i)
-			}
-			w.context.screen = false
-			w.embed.witness.ready, w.embed.witness.morphologyOnly = false, false
-			if i == len(texts)-1 {
-				if n := testing.AllocsPerRun(10, func() { seen |= w.readBehaviorExecOutput(0, out, true) }); n != 0 {
-					t.Errorf("allocations %v", n)
-				}
-			}
+			delivered++
+			inspect(i, argumentEffectCase{
+				effects: fd.Effects{Raw: result.Raw, Decoded: result.Decoded, Base64: result.Base64, Known: true, HasDecoded: st.HasDecoded, Zero: result.ZeroDecision},
+				rawHTTP: rawHTTP, decHTTP: decHTTP, header: header, native: native, global: global, rawLaunch: rawLaunch, decLaunch: decLaunch,
+				rawOp: rawOp, decOp: decOp, fences: st.HasFences, normLen: st.NormLen,
+			})
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -159,28 +106,138 @@ func TestBehaviorExecViews(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if seen&execBoth != execBoth {
-		t.Fatalf("missing synthetic blockers %#x", execBoth&^seen)
+	if delivered != len(texts) {
+		t.Fatalf("delivered %d effects for %d fields", delivered, len(texts))
+	}
+}
+
+const (
+	argumentGlobal         = fd.ExecHeader | fd.ExecNative | fd.ExecProgram
+	argumentOperationsMask = fd.ExecRawOperation | fd.ExecDecodedOperation
+	argumentBlockers       = argumentGlobal | fd.ExecRawHTTP | fd.ExecDecodedHTTP | argumentOperationsMask
+)
+
+// Keep the independent action-to-effect comparison runnable even when a
+// downstream field admission consumer is unavailable.
+func TestArgumentContractEffectDelivery(t *testing.T) {
+	var seen uint16
+	argumentEffectCases(t, func(i int, c argumentEffectCase) {
+		e := c.effects
+		x := e.Execution(true)
+		seen |= x
+		if light := e.Execution(false); light != x&^argumentOperationsMask {
+			t.Fatalf("case %d non-verified flags", i)
+		}
+		if (x&fd.ExecRawHTTP != 0) != c.rawHTTP || (x&fd.ExecDecodedHTTP != 0) != (e.HasDecoded && c.decHTTP) ||
+			(x&fd.ExecHeader != 0) != c.header || (x&(fd.ExecHeader|fd.ExecNative) != 0) != (c.header || c.native) ||
+			(x&argumentGlobal != 0) != c.global ||
+			(x&argumentBlockers == 0) != !(c.rawHTTP || c.rawOp || c.global || e.HasDecoded && (c.decHTTP || c.decOp)) {
+			t.Fatalf("case %d unexpected execution flags %#x", i, x)
+		}
+		if n := testing.AllocsPerRun(10, func() { seen |= e.Execution(true) }); n != 0 {
+			t.Errorf("allocations %v", n)
+		}
+	})
+	if seen&argumentBlockers != argumentBlockers {
+		t.Fatalf("missing synthetic blockers %#x", argumentBlockers&^seen)
+	}
+}
+
+// The field policy owns visibility, carrier and sparse admission. The
+// test supplies committed effects, never an executable scanner.
+
+func TestBehaviorExecViews(t *testing.T) {
+	proof := argumentMorphologyProof{index: 0, checked: true, clean: true}
+	var seen uint16
+	argumentEffectCases(t, func(i int, c argumentEffectCase) {
+		e := c.effects
+		x := uint16(argumentExecutionFor(e))
+		seen |= x
+		if light := e.Execution(false); light != x&^argumentOperationsMask {
+			t.Fatalf("case %d non-verified flags", i)
+		}
+		if quiet, _, _, _, _, _ := argumentExecutionFacts(x).selectView(e.HasDecoded); quiet != !(c.rawHTTP || c.rawOp || c.global || e.HasDecoded && (c.decHTTP || c.decOp)) {
+			t.Fatalf("case %d admission", i)
+		}
+		for _, view := range []struct {
+			n         int
+			truncated bool
+		}{{c.normLen, false}, {0, false}, {c.normLen, true}} {
+			norm := e.HasDecoded && view.n > 0 && !view.truncated
+			active := c.rawHTTP
+			if norm {
+				active = c.decHTTP
+			}
+			stop := c.global || c.rawOp || norm && c.decOp
+			quiet, http, header, native, global, blocked := argumentExecutionFacts(x).selectView(norm)
+			if quiet != !(c.rawHTTP || norm && c.decHTTP || stop) || blocked != (active || stop) ||
+				http != active || header != c.header || (header || native) != (c.header || c.native) || global != c.global {
+				t.Fatalf("case %d view %+v", i, view)
+			}
+		}
+		if got := uint16(proof.execution(1, e)); got != x {
+			t.Fatalf("case %d cross-field reuse", i)
+		}
+		activeHTTP := !e.HasDecoded && c.rawHTTP || e.HasDecoded && c.decHTTP
+		if !activeHTTP && !c.global && !c.rawLaunch && !c.decLaunch {
+			if got := uint16(proof.execution(0, e)); got != x {
+				t.Fatalf("case %d residual checks", i)
+			}
+		}
+		full, other, obf, carrier := (argumentAdmission{Location: LocCookie, Fenced: c.fences}).project(e)
+		if !full || other || obf || (carrier != 0) != e.Zero {
+			t.Fatalf("case %d premature full-inspection work", i)
+		}
+		full, other, obf, carrier = (argumentAdmission{Location: LocBody, Literal: true, Fenced: c.fences, Verify: true}).project(e)
+		want := x
+		if e.Zero {
+			want = fd.ExecZero
+		}
+		if !full || other || obf || carrier != want {
+			t.Fatalf("case %d carrier mismatch", i)
+		}
+		full, _, obf, _ = (argumentAdmission{Location: LocCookie, Truncated: true, Fenced: c.fences, Verify: true, Screen: true, CleanSpelling: true}).project(e)
+		wantObf := !c.fences && !e.Zero && (c.rawHTTP || c.rawOp || c.global || e.HasDecoded && (c.decHTTP || c.decOp))
+		if full || obf != wantObf {
+			t.Fatalf("case %d decoded admission changed by truncation", i)
+		}
+		if n := testing.AllocsPerRun(10, func() { seen |= uint16(argumentExecutionFor(e)) }); n != 0 {
+			t.Errorf("allocations %v", n)
+		}
+	})
+	if seen&argumentBlockers != argumentBlockers {
+		t.Fatalf("missing synthetic blockers %#x", argumentBlockers&^seen)
 	}
 }
 
 func TestBehaviorExecCookie(t *testing.T) {
+	var session FieldSession
+	check := func(value string, want bool) {
+		t.Helper()
+		b := []byte("id=" + value)
+		var result FieldResult
+		delivered := 0
+		if err := session.Reset(plans.FlowCookie, 0, func(f FieldResult) {
+			if f.Identity.Part == plans.FlowCookieValue {
+				result = f
+				delivered++
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := session.Feed(b, true); err != nil || n != len(b) || delivered != 1 || result.Facts.RawStart != 3 || result.Facts.RawEnd != len(b) {
+			t.Fatalf("cookie width %d: %d deliveries, %d bytes, %v", len(b), delivered, n, err)
+		}
+		clear(b)
+		if got, ok := cookiePlusOnly(result.Identity.Part, &result.Facts); !ok || got != want {
+			t.Fatalf("cookie spelling selection %q got=%t known=%t want=%t", value, got, ok, want)
+		}
+	}
 	for _, tc := range []struct {
 		raw  string
 		want bool
 	}{{"a+b", true}, {"+Apple", false}, {"+apple", true}} {
-		st := ragel.StreamStats{QueryPlusDecoded: true, NormLen: len(tc.raw)}
-		st.RawByteMask[0] = 1 << '+'
-		var anc uint64
-		if len(tc.raw) >= 2 && tc.raw[0] == '+' && tc.raw[1] == 'A' {
-			anc = ancPlusA
-		}
-		if cookiePlusOnlyOutput(len(tc.raw), &st, anc) != tc.want {
-			t.Fatal("cookie spelling selection")
-		}
-		st.URLEncBytes = 3
-		if cookiePlusOnlyOutput(len(tc.raw), &st, anc) {
-			t.Fatal("other escape suppressed")
-		}
+		check(tc.raw, tc.want)
+		check(tc.raw+"%20", false)
 	}
 }

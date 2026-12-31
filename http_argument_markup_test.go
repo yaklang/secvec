@@ -3,27 +3,17 @@
 package secvec
 
 import (
-	"bytes"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestElementKeyBinding(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: argumentLookup, Field: ragel.FieldPercent}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Assign the callee role to a harmless rendering operation.
-	s.SetTokenReducer(func(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
-		c := argumentClass(t)
-		if t.EqualFold("paint") {
-			c = argDialog
-		}
-		(*argumentState)(r).elementToken(t, c)
-	})
+	scan := argumentContractPlan(t, argumentLookup, ragel.FieldPercent, map[string]string{"paint": "dialog"})
 	const expr = "key=<b>paint</b>;palette[key](4)"
 	for _, tc := range []struct {
 		s  string
@@ -41,13 +31,9 @@ func TestElementKeyBinding(t *testing.T) {
 	} {
 		b := []byte(tc.s)
 		for i := 0; i <= len(b); i++ {
-			s.Reset()
-			s.Push(b[:i])
-			s.Push(b[i:])
-			s.Finish()
-			f := s.FieldSyntax()
-			a := completedArgument(f.Summary, s.FieldReduction())
-			if a == nil || a.elementLookup(f.Summary, f, tc.s) != tc.ok {
+			facts := scan(b, i)
+			found, complete := vecplan.ElementOperand(facts), facts.Complete()
+			if !complete || found != tc.ok {
 				t.Fatalf("cut=%d input=%q want=%t", i, tc.s, tc.ok)
 			}
 		}
@@ -103,20 +89,23 @@ func TestEmbeddedAccessBinding(t *testing.T) {
 
 // Test token ownership without constructing an active document.
 func TestWrappedMarkupRoles(t *testing.T) {
-	seq := []byte{'>', wrappedScript, '<', '/', wrappedOwner, '>', '>',
-		argDialog, '(', argNumber, ')', ';', '<', '<', '/', wrappedOwner, '>',
-		'/', wrappedScript, '<', '/', wrappedOwner, '>', '>'}
-	check := func(roles []byte, gap int) bool {
-		st := wrappedStart
-		for i, r := range roles {
-			st = wrappedStep(st, r, gap == i, r == wrappedOwner, r == wrappedScript)
+	role := argumentContractSymbols(t)
+
+	seq := []ragel.Role{'>', role("script"), '<', '/', role("owner"), '>', '>',
+		role("dialog"), '(', role("number"), ')', ';', '<', '<', '/', role("owner"), '>',
+		'/', role("script"), '<', '/', role("owner"), '>', '>'}
+	check := func(roles []ragel.Role, gap int) bool {
+		var gaps []int
+		if gap >= 0 {
+			gaps = []int{gap}
 		}
-		return st == wrappedDone
+		relation := vecplan.RoleRelations(roles, gaps)
+		return relation.Wrapped()
 	}
-	for _, skip := range [][]byte{nil, {argNumber}, {';'}, {argNumber, ';'}} {
-		var roles []byte
+	for _, skip := range [][]ragel.Role{nil, {role("number")}, {';'}, {role("number"), ';'}} {
+		var roles []ragel.Role
 		for _, c := range seq {
-			if bytes.IndexByte(skip, c) < 0 {
+			if !slices.Contains(skip, c) {
 				roles = append(roles, c)
 			}
 		}
@@ -127,25 +116,24 @@ func TestWrappedMarkupRoles(t *testing.T) {
 			if check(roles, j) || check(roles[:j], -1) {
 				t.Fatalf("accepted gap or truncation at %d", j)
 			}
-			roles[j] = argName
+			roles[j] = role("name")
 			if check(roles, -1) {
 				t.Fatalf("accepted unrelated token at %d", j)
 			}
 			roles[j] = c
 		}
 	}
-	s := &ragel.SyntaxSummary{Processed: 53, Bytes: 53}
-	a := argumentState{argFacts: wrappedDone << bindingShift, argFirstCall: 1, argEnd: 53}
-	if !a.wrappedCallBound(s) {
+	s := ragel.SyntaxSummary{Processed: 53, Bytes: 53}
+	if !vecplan.WrappedInvocation(1, 53, s) {
 		t.Fatal("lost complete invocation")
 	}
 	s.Processed++
-	if a.wrappedCallBound(s) {
+	if vecplan.WrappedInvocation(1, 53, s) {
 		t.Fatal("accepted trailing bytes")
 	}
 	s.Processed--
 	s.Markup.Status = ragel.SyntaxTruncated
-	if a.wrappedCallBound(s) {
+	if vecplan.WrappedInvocation(1, 53, s) {
 		t.Fatal("accepted truncated markup")
 	}
 }
@@ -153,11 +141,7 @@ func TestWrappedMarkupRoles(t *testing.T) {
 // The short-name ID must survive the field decoder's first fork.
 // A harmless label can never provide the executable tag or the call.
 func TestWrappedMarkupIdentity(t *testing.T) {
-	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: argumentWeb, Field: ragel.FieldPercent}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetTokenReducer(reduceWebArgument)
+	scan := argumentContractPlan(t, argumentWeb, ragel.FieldPercent, nil)
 	for _, tc := range []struct {
 		v     string
 		owner bool
@@ -168,12 +152,10 @@ func TestWrappedMarkupIdentity(t *testing.T) {
 	} {
 		b := []byte(tc.v)
 		for i := 0; i <= len(b); i++ {
-			s.Reset()
-			s.Push(b[:i])
-			s.Push(b[i:])
-			s.Finish()
-			a := (*argumentState)(s.FieldReduction())
-			if a == nil || a.wrappedCallBound(s.FieldSyntax().Summary) || (a[argFacts]>>bindingShift == wrappedStart+1) != tc.owner || (a[argParent] != 0) != tc.owner {
+			facts := scan(b, i)
+			bound, first, parent := vecplan.WrappedOperand(facts)
+			known := facts.Complete()
+			if !known || bound || first != tc.owner || parent != tc.owner {
 				t.Fatalf("wrong owner state at %d for %q", i, tc.v)
 			}
 		}

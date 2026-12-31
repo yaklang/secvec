@@ -4,29 +4,28 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 func TestTemplateCallbackBinding(t *testing.T) {
 	const form = `{{ app.request.query.filter('item', 0, 1024, {"options": "to_upper"}) }}`
-	eng := getRulesEngine()
-	for _, prog := range []*ragel.Program{eng.prog, eng.prog.PureGoView()} {
-		sc, err := prog.NewScratch()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { sc.Close() })
+	for _, portable := range []bool{false, true} {
+		short, full := contractLayoutReader(t, portable, false), contractLayoutReader(t, portable, true)
 		check := func(raw, want string, extended bool) {
 			t.Helper()
-			b := []byte(raw)
-			opts := ragel.StreamOptions{CollectRawLayout: true, ExtendedLayout: extended}
-			if _, err := prog.ScanStream(b, 0, opts, sc); err != nil {
-				t.Fatal(err)
+			read := short
+			if extended {
+				read = full
 			}
-			m := argumentLayout{b, sc.TrackRuns(ragel.TrackRaw)}
-			if got := m.requestFilter(); string(got) != want || executionCallback(got) {
-				t.Fatalf("callback %q, want %q in %q", got, want, raw)
-			}
+			read(t, []byte(raw), func(l contractLayout) {
+				lo, hi, execution := l.facts.requestFilterSpan()
+				if lo < 0 || hi < lo || hi > len(raw) {
+					t.Fatalf("callback span %d..%d in %d bytes", lo, hi, len(raw))
+				}
+				if got := raw[lo:hi]; got != want || execution {
+					t.Fatalf("callback %q, want %q in %q", got, want, raw)
+				}
+			})
 		}
 		check(form, "to_upper", true)
 		check(form, "", false)
@@ -47,10 +46,21 @@ func TestTemplateCallbackBinding(t *testing.T) {
 		check(form+" note", "", true)
 		check(form+form, "", true)
 		check(form, "to_upper", true)
-	}
-	for _, name := range []string{"exec", "System", "SHELL_EXEC", "passthru"} {
-		if !executionCallback([]byte(name)) || executionCallback([]byte(name+"s")) {
-			t.Errorf("wrong callback boundary for %q", name)
+		executable := func(name string) (hit bool) {
+			short(t, []byte(name), func(l contractLayout) { hit = l.facts.has(vecplan.LayoutCallbackToken) })
+			raw := strings.Replace(form, "to_upper", name, 1)
+			full(t, []byte(raw), func(l contractLayout) {
+				lo, hi, exec := l.facts.requestFilterSpan()
+				if lo < 0 || hi < lo || hi > len(raw) || raw[lo:hi] != name || exec != hit {
+					t.Fatalf("name and bound callback disagree for %q", name)
+				}
+			})
+			return
+		}
+		for _, name := range []string{"exec", "System", "SHELL_EXEC", "passthru"} {
+			if !executable(name) || executable(name+"s") {
+				t.Errorf("wrong callback boundary for %q", name)
+			}
 		}
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/projector"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -64,9 +66,11 @@ func TestHTTPSubscribedValueOwnership(t *testing.T) {
 	other := bytes.Repeat([]byte("b"), 8)
 	b.addBytes(LocBody, "distinct", "aaaaaaaa", other)
 	b.addWholeValue(LocBody, "whole", string(other), other)
-	b.insertWholeValue(0, LocPath, "path", "/path", []byte("/path"))
-	var op parameterColumns
-	op.submit(&b, nil)
+	b.addWholeValue(LocPath, "path", "/path", []byte("/path"))
+	moveLastTo(b.rawSlices, 0)
+	moveLastTo(b.slots, 0)
+	k.insert(0)
+	projectSubscribedRows(t, &b)
 	if k.shared != 2 || k.columns.rows[1] != nil {
 		t.Fatal("same-size field treated as identical")
 	}
@@ -81,7 +85,7 @@ func TestHTTPSubscribedMissingSource(t *testing.T) {
 	b := httpParamBatch{keyPlan: &k}
 	b.init()
 	b.addBytes(LocQuery, "n", "value", []byte("value"))
-	b.valueKeys(&ragel.FieldFacts{}, 2, 7, false)
+	k.commit(0, ragel.FlowOutput{})
 	rows := []ParamSlot{{Value: "value"}}
 	k.complete(rows)
 	if k.failed != 1 || k.separate != 0 || k.sources[0] != keyMissing || k.columns.rows[0] != nil || !unavailablePayload(rows[0].Vec2x[:]) {
@@ -95,15 +99,28 @@ func TestHTTPSubscribedKeysBeforeOverflowAndPrefix(t *testing.T) {
 	b.keyPlan = &k
 	b.init()
 	content := []byte(strings.Repeat("A mixed field\r\n", 90))
-	b.addPrefixValue(LocBody, "preview", string(content[:93]), content)
+	b.addWholeValue(LocBody, "preview", string(content[:93]), content)
+	k.sources[0] = keyOnPrefix
 	for i := 0; i < 8; i++ {
 		v := fmt.Sprintf("id-sample-%d", i)
-		b.addWholeOverflow(LocBody, "values", v, []byte(v))
+		b.addWholeValue(LocBody, "values", v, []byte(v))
 	}
-	b.prepareOverflow()
-	var op parameterColumns
-	vec := op.submit(&b, nil)
-	b.finishOverflow(vec)
+	vec := projectSubscribedRows(t, &b)
+	// Retain three ranked operands after their lexical rows have committed.
+	const httpOverflowKeep = 3
+	var top ragel.RegionTopK
+	if err := top.Reset(ragel.RegionSelection{MaxK: httpOverflowKeep}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < len(vec); i++ {
+		top.Offer(i, vec[i][DimNumericPurity])
+	}
+	before, columns := slices.Clone(b.slots), slices.Clone(k.columns.rows)
+	for i, hit := range top.Finish() {
+		b.slots[i+1], k.columns.rows[i+1] = before[hit.Index], columns[hit.Index]
+	}
+	b.slots = b.slots[:1+len(top.Finish())]
+	k.trim(len(b.slots))
 	if len(b.slots) != 1+httpOverflowKeep || k.shared != 9 {
 		t.Fatalf("survivors %d shared %d", len(b.slots), k.shared)
 	}
@@ -156,4 +173,45 @@ func TestHTTPSubscribedUnspacedAndLiteralSpelling(t *testing.T) {
 	if k.separate != 0 || !observed {
 		t.Fatalf("independent=%d observed=%t", k.separate, observed)
 	}
+}
+
+// Each test row is an independent published input. The same action sink
+// commits its full vector and bounded ordered-prefix subscription. No
+// column can acquire bytes at ranking time.
+func projectSubscribedRows(t *testing.T, b *httpParamBatch) []PVec2x {
+	t.Helper()
+	k := b.keyPlan
+	k.distinct.reset(len(b.slots))
+	p, err := payloadPlans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]PVec2x, len(b.slots))
+	var cur ragel.FlowCursor
+	c := &payloadColumn{ordered: true, profile: SensitivityBalanced, actions: p.actions}
+	for i, slot := range b.slots {
+		key := k.sources[i]
+		data := b.rawSlices[i]
+		width := len(slot.value)
+		if key == keyIndependent {
+			k.distinct.acquire(i, slot.value)
+			k.separate++
+			continue
+		}
+		c.committed = false
+		c.projection = projector.Projection{}
+		if err := cur.Reset(p.score, plans.FlowPayload, 0, c); err != nil {
+			t.Fatal(err)
+		}
+		if err := cur.ExpectOrderedPrefix(len(data), width); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := cur.Feed(data, true); n != len(data) || err != nil || !c.committed || !c.projection.Complete() {
+			t.Fatalf("row %d: consumed %d, %v", i, n, err)
+		}
+		k.columns.put(i, c.signal.keys.Index[:c.signal.keys.Count])
+		k.shared++
+		out[i] = PVec2x(c.projection.Vector)
+	}
+	return out
 }

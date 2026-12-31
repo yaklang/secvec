@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/bits"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -14,13 +15,9 @@ import (
 // Compare the shortcut with the plan it replaces, even for inputs where
 // that plan would ultimately return an empty match.
 func TestClassicalWordProof(t *testing.T) {
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
-		sc, err := p.NewScratch()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sc.Close()
+	_, ids := declaredPayload()
+	for _, portable := range []bool{false, true} {
+		read := contractColumn(t, portable)
 		for _, tc := range []struct {
 			word string
 			need bool
@@ -32,21 +29,22 @@ func TestClassicalWordProof(t *testing.T) {
 			{"haltcompiler_" + strings.Repeat("a", 32768), true},
 		} {
 			b := []byte(tc.word)
-			if _, err := p.ScanStream(b, 0, summaryStreamOptions(e, len(b)), sc); err != nil {
-				t.Fatal(err)
-			}
-			need := e.wordNeedsClassical(b, sc)
-			if need != tc.need {
-				t.Fatalf("word %.32q length %d: need=%t, want %t", b, len(b), need, tc.need)
-			}
-			if !need {
-				m := sc.Stats.RawByteMask
-				absent := classicalExclusions(sc.Actions(), ragel.TrackRaw, &e.flags)
-				plan, fixed := mayHaveClassicalMask(b, m, len(b), true, absent)
-				if plan != 0 || fixed != 0 || mayHaveRuntimeFactory(m, len(b)) {
-					t.Fatalf("skipped witness for %.32q: plan=%d fixed=%x", b, plan, fixed)
+			read(b, func(a ragel.FlowActions, _ []byte) {
+				st, act := a.Statistics(), a.Results()
+				m := st.RawByteMask
+				absent := classicalExclusions(act, ragel.TrackRaw, &ids.flags)
+				need := observedTerms(a.Literals(ragel.TrackRaw)).classical(len(b), &st.RawTrim, &m, absent, st.URLEncBytes, act, ragel.TrackRaw, &ids.flags)
+				if need != tc.need {
+					t.Errorf("word %.32q length %d: need=%t, want %t", b, len(b), need, tc.need)
 				}
-			}
+				if !need {
+					hex := streamMarkerPossible(m) && act.Flag(ragel.TrackRaw, ids.flags.hexMagicLead)
+					plan, fixed := classicalFacts(m, len(b), true, absent, hex)
+					if plan != 0 || fixed != 0 || mayHaveRuntimeFactory(m, len(b)) {
+						t.Errorf("skipped witness for %.32q: plan=%d fixed=%x", b, plan, fixed)
+					}
+				}
+			})
 		}
 	}
 }
@@ -54,19 +52,22 @@ func TestClassicalWordProof(t *testing.T) {
 // The prefix rules are negative proofs only. A hit must leave the original
 // windowing, token boundary and decoded-view decisions to the classifier.
 func TestClassicalPrefixProof(t *testing.T) {
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+	prog, ids := declaredPayload()
+	// A direct lexical oracle includes every percent-encoded alphanumeric,
+	// the direct binary magic bytes and the percent-escaped ViewState lead.
+	percent := regexp.MustCompile("(?i)%(?:3[0-9]|[46][1-9a-f]|[57][0-9a]|00|04|1f|80|ac|ff|2fwe[pw])")
+	expression := regexp.MustCompile("(?i)(?:[{][%{]|[$%#][{]|%7b%(?:7b|25)|%(?:23|24|25)%7b)")
+	for _, p := range []*ragel.Program{prog, prog.PureGoView()} {
 		sc, err := p.NewScratch()
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer sc.Close()
+		reference := contractColumn(t, true)
 		check := func(s string) {
 			t.Helper()
 			raw := []byte(s)
-			if _, err := p.ScanStream(raw, 0, summaryStreamOptions(e, len(raw)), sc); err != nil {
-				t.Fatal(err)
-			}
+			a := scanTestColumn(t, p, raw, contractColumnOptions(), sc)
 			for _, tr := range []ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 				v, m := raw, sc.Stats.RawByteMask
 				if tr == ragel.TrackDecoded {
@@ -75,20 +76,20 @@ func TestClassicalPrefixProof(t *testing.T) {
 					}
 					v, m = sc.NormBytes(), sc.Stats.NormByteMask
 				}
-				absent := classicalExclusions(sc.Actions(), tr, &e.flags)
-				if shape, full := e.fieldEffects(sc, tr); !full && e.fieldAbsent(sc, tr, shape) != absent {
+				absent := classicalExclusions(sc.Actions(), tr, &ids.flags)
+				if shape, full := contractFieldEffects(p, ids, sc, tr); !full && contractFieldAbsent(ids, sc, tr, shape) != absent {
 					t.Fatalf("track %d changed the witness mask in %.48q", tr, v)
 				}
-				if absent&checkBase64Encoded != 0 && findBase64DeserCandidateIdx(v) >= 0 {
+				if absent&checkBase64Encoded != 0 && findBase64DeserCandidateIdxWithFixed(v, 0, len(v)-12, true, allEncodedPrefixBits) >= 0 {
 					t.Fatalf("track %d lost candidate in %.48q", tr, v)
 				}
-				if absent&checkPercentEncoded != 0 && hasActionablePercentDirect(v) {
+				if absent&checkPercentEncoded != 0 && percent.Match(v) {
 					t.Fatalf("track %d lost percent candidate in %.48q", tr, v)
 				}
 				if absent&checkAuthority != 0 && (bytes.Contains(v, []byte("://")) || containsMIMEFoldASCII(v, "%3a%2f%2f")) {
 					t.Fatalf("track %d lost authority delimiter in %.48q", tr, v)
 				}
-				if absent&checkExpression != 0 && (hasExpressionOpener(v) || hasEncodedExpressionOpener(v)) {
+				if absent&checkExpression != 0 && expression.Match(v) {
 					t.Fatalf("track %d lost expression opener in %.48q", tr, v)
 				}
 				if absent&checkMarkupAuth != 0 {
@@ -107,8 +108,15 @@ func TestClassicalPrefixProof(t *testing.T) {
 						t.Fatalf("track %d lost structured value in %.48q", tr, v)
 					}
 				}
-				want, hit := inspectMaskedClassical(v, m, len(v), true)
-				got, ok := inspectClassicalView(v, "", m, len(v), true, absent)
+				// Compare the independently delimited spelling with the
+				// production column. In the reference the lexical mask is
+				// not allowed to suppress any consumer.
+				var want classicalInspectMatch
+				var hit bool
+				reference(v, func(one ragel.FlowActions, _ []byte) {
+					want, hit = contractWitness(t, one, ragel.TrackRaw, witnessTerms{source: one.Literals(ragel.TrackRaw)})
+				})
+				got, ok := contractWitness(t, a, tr, observedTerms(a.Literals(tr)))
 				if got != want || ok != hit {
 					t.Fatalf("track %d %.48q: got %+v/%t, want %+v/%t", tr, v, got, ok, want, hit)
 				}
@@ -121,7 +129,7 @@ func TestClassicalPrefixProof(t *testing.T) {
 			check(strings.Repeat("a", 30) + fmt.Sprintf("%%%02X", anchor[0]) + anchor[1:] + " ref")
 			check(strings.Repeat("x", 127) + anchor + " example")
 			check("June.day <p title='x:y'> note (a = b) & (c = d) </p>")
-			if classicalExclusions(sc.Actions(), ragel.TrackRaw, &e.flags)&checkMarkupAuth == 0 {
+			if classicalExclusions(sc.Actions(), ragel.TrackRaw, &ids.flags)&checkMarkupAuth == 0 {
 				t.Fatal("reused lane kept a stale markup anchor")
 			}
 		}
@@ -159,8 +167,8 @@ func TestClassicalPrefixProof(t *testing.T) {
 			{`info%3A4%3A%22Demo%22%3A0%3A%7B%7D`, false, false},
 		} {
 			check(tt.text)
-			raw := sc.TrackHasFlag(ragel.TrackRaw, e.flags.classicalObject)
-			dec := sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, e.flags.classicalObject)
+			raw := sc.TrackHasFlag(ragel.TrackRaw, ids.flags.classicalObject)
+			dec := sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, ids.flags.classicalObject)
 			if raw != tt.raw || dec != tt.decoded {
 				t.Fatalf("PHP object prefix %q raw=%v decoded=%v", tt.text, raw, dec)
 			}
@@ -195,12 +203,13 @@ func TestClassicalPrefixProof(t *testing.T) {
 // The word mask distinguishes simple tokens from fields that need
 // the text checks. A grammar score or a chain always needs the full
 // projection, independent of the flag result.
-func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
+func contractFieldEffects(p *ragel.Program, ids *embedRulesSpec, sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
 	if sc.ZeroDecisionEffects() {
 		return false, false
 	}
-	n := eng.prog.NumChains()
-	shape, hasSlot, chains := sc.TrackEffects(tr, &eng.wordReject, &eng.wordSlots)
+	n := p.NumChains()
+	reject, slots := p.DecisionFlags(wordRejectFlags(&ids.flags)), wordSlotMask(&ids.slots)
+	shape, hasSlot, chains := sc.TrackEffects(tr, &reject, &slots)
 	if hasSlot {
 		return false, true
 	}
@@ -213,15 +222,15 @@ func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKin
 
 // When fieldEffects found neither a shape nor a full projection, the
 // only classical flag allowed by wordRejectFlags is classicalMarkup.
-func (eng *payloadRulesEngine) fieldAbsent(sc *ragel.Scratch, tr ragel.TrackKind, shape bool) classicalPlan {
+func contractFieldAbsent(ids *embedRulesSpec, sc *ragel.Scratch, tr ragel.TrackKind, shape bool) classicalPlan {
 	if sc.ZeroDecisionEffects() {
 		return checkEncoded | checkExpression | checkAuthority | checkStructure | checkMarkupAuth
 	}
 	if shape {
-		return classicalExclusions(sc.Actions(), tr, &eng.flags)
+		return classicalExclusions(sc.Actions(), tr, &ids.flags)
 	}
 	const absent = checkEncoded | checkExpression | checkAuthority | checkStructure
-	if sc.TrackHasFlag(tr, eng.flags.classicalMarkup) {
+	if sc.TrackHasFlag(tr, ids.flags.classicalMarkup) {
 		return absent
 	}
 	return absent | checkMarkupAuth

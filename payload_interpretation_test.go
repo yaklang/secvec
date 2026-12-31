@@ -26,7 +26,7 @@ func TestShortSegmentByteCoverage(t *testing.T) {
 				got |= segmentInspected
 			}
 			if independent.Marked {
-				if got != 0 || got.wholeReadings(len(b)) != ragel.AllFieldEncodings {
+				if got != 0 || CandidateReadings(short, len(b)) != ragel.AllFieldEncodings {
 					t.Fatal("partial inspection restricted candidates", prefix, c)
 				}
 				continue
@@ -62,7 +62,7 @@ func TestLongSegmentByteCoverage(t *testing.T) {
 			for _, x := range b {
 				want |= segmentByte[x]
 			}
-			if len(spans) != 1 || info.observed.wholeReadings(len(b)) != want.wholeReadings(len(b)) {
+			if len(spans) != 1 || info.observed != want {
 				t.Fatalf("prefix %q byte %d: got %x want %x", prefix, c, info.observed, want)
 			}
 		}
@@ -106,13 +106,13 @@ func TestWholePayloadSelectionParity(t *testing.T) {
 		strings.Repeat("a", 1550) + " xx", strings.Repeat("YWJj", 400),
 	} {
 		b := []byte(text)
-		_, info := splitSegmentsInto(b, 0, nil)
-		o := info.observed.rankOptions(all, len(b))
+		layout := vecplan.SectionLayout().Append(b, defaultTargetSegmentBytes, nil)
+		o := BoundReadingOptions(all, CandidateReadings(layout, len(b)))
 		if o.FieldGrams != (o.FieldAlternatives != 0) || !o.FieldProfile {
-			t.Fatalf("wrong observers for %q", text)
+			t.Errorf("wrong observers for %q: profile=%t grams=%t alternatives=%b", text, o.FieldProfile, o.FieldGrams, o.FieldAlternatives)
 		}
 		if text == "plain words" && o.FieldAlternatives != 0 {
-			t.Fatal("impossible decoder on plain input")
+			t.Error("impossible decoder on plain input")
 		}
 		want, got := score(all, b), score(o, b)
 		if got != want || !got.Available {

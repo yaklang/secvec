@@ -16,7 +16,7 @@ func TestClosedDirectorySearch(t *testing.T) {
 		"LDAP filter example: (&(objectClass=person)(cn=Robin))",
 		"(!(cn=Old Team))",
 	} {
-		if !closedDirectorySearch([]byte(v)) || directoryTransition([]byte(v)) {
+		if !argumentDirectoryRecord(t, []byte(v)) || directoryTransition([]byte(v)) {
 			t.Errorf("not closed %q", v)
 		}
 		r, err := m.DetectPayload([]byte(v))
@@ -32,7 +32,7 @@ func TestClosedDirectorySearch(t *testing.T) {
 		strings.Repeat("(!", 7) + "(cn=test)" + strings.Repeat(")", 7),
 		"(&" + strings.Repeat("(cn=test)", 21) + ")",
 	} {
-		if closedDirectorySearch([]byte(v)) {
+		if argumentDirectoryRecord(t, []byte(v)) {
 			t.Errorf("unexpected exception %q", v)
 		}
 	}

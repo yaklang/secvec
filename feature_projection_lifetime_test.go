@@ -32,29 +32,27 @@ func TestSharedValuePrefixOwnsEveryColumn(t *testing.T) {
 // Keep may replace a candidate before Finish. The second delivery has
 // already reduced its sketch, so the first set of bins must be forgotten.
 func TestProjectionReplacementSkipsPreviousBins(t *testing.T) {
-	var w HTTPRegionWorkspace
-	defer w.Close()
+	var slot RetainedProjection
 	var st ragel.StreamStats
 	var v PVec2x
 	recv := ragel.NewSketchBuffer12(32)
 	keys := recv.DeferRegionRawSketch12(6)
 	copy(keys, []uint32{0x616263, 0x61626364, 0x62636465, 0x63646566})
-	p := pendingSpectrum{n: 6, deferred: recv.View()}
-	if !w.saveSpectrum(0, &v, &st, &p) {
+	p := ProjectionKeys{Width: 6, View: recv.View()}
+	if !slot.Keep(&v, &st, &p) {
 		t.Fatal("initial retention failed")
 	}
-	old := w.late[0]
-	if w.saveSpectrum(0, &v, &st, &pendingSpectrum{n: 505}) || old != w.late[0] {
+	old := slot
+	if slot.Keep(&v, &st, &ProjectionKeys{Width: 505}) || old != slot {
 		t.Fatal("oversized transfer destroyed the previous candidate")
 	}
 	st.RawSketch12[1] = 1
-	if !w.saveSpectrum(0, &v, &st, &pendingSpectrum{n: 6}) {
+	if !slot.Keep(&v, &st, &ProjectionKeys{Width: 6}) {
 		t.Fatal("replacement failed")
 	}
 	var dst [88]float32
 	copy(dst[:], v[:])
-	w.late[0].finish(&dst)
-	if w.late[0] != (retainedSpectrum{}) {
+	if !slot.Finish(&dst) || slot != (RetainedProjection{}) || slot.Finish(&dst) {
 		t.Fatal("invalid lifetime")
 	}
 	for i, want := range st.RawSketch12 {

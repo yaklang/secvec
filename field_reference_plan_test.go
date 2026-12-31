@@ -7,11 +7,9 @@ import (
 )
 
 func TestLeadingReferenceUsesSameDelimiter(t *testing.T) {
-	e := getRulesEngine()
-	w := e.acquireWorkspace()
-	defer e.releaseWorkspace(w)
+	_, ids := declaredPayload()
 	for _, morph := range []bool{false, true} {
-		opts := ragel.StreamOptions{CollectMorphology: morph, RoleLUT: &syntaxRoleLUT, EnableInlineDecode: true, MaxDecodeBytes: 8192}
+		reader := contractActions(t, false, ragel.StreamOptions{CollectMorphology: morph, RoleLUT: &syntaxRoleLUT, EnableInlineDecode: true, MaxDecodeBytes: 8192})
 		for _, tc := range []struct {
 			s         string
 			tr        ragel.TrackKind
@@ -25,12 +23,15 @@ func TestLeadingReferenceUsesSameDelimiter(t *testing.T) {
 			{"https://docs.example/help?lang=en", ragel.TrackRaw, true},
 			{"https%3a%2f%2fdocs.example%2fhelp", ragel.TrackDecoded, true},
 		} {
-			if _, err := e.prog.ScanStream([]byte(tc.s), 0, opts, w.sc); err != nil {
-				t.Fatal(err)
-			}
-			if b := w.sc.TrackHasFlag(tc.tr, e.flags.cleanDangerRedirCandidate); b != tc.qualified {
-				t.Fatalf("morph=%t track=%d %q got %t", morph, tc.tr, tc.s, b)
-			}
+			contractScan(t, reader, []byte(tc.s), func(a ragel.FlowActions) {
+				facts := a.Results()
+				if !facts.Available(tc.tr) {
+					t.Fatalf("morph=%t track=%d %q unavailable", morph, tc.tr, tc.s)
+				}
+				if b := facts.Flag(tc.tr, ids.flags.cleanDangerRedirCandidate); b != tc.qualified {
+					t.Fatalf("morph=%t track=%d %q got %t", morph, tc.tr, tc.s, b)
+				}
+			})
 		}
 	}
 }

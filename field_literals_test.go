@@ -8,7 +8,7 @@ import (
 )
 
 func TestObjectFactsRespectTrimmedField(t *testing.T) {
-	p := getRulesEngine().prog
+	p, _ := declaredPayload()
 	s, err := p.NewScratch()
 	if err != nil {
 		t.Fatal(err)
@@ -22,8 +22,8 @@ func TestObjectFactsRespectTrimmedField(t *testing.T) {
 			if _, err = p.ScanStream(b, 0, ragel.StreamOptions{}, s); err != nil {
 				t.Fatal(err)
 			}
-			facts := trackLiterals(s, ragel.TrackRaw, len(b))
-			if !facts.known || trackLiterals(s, ragel.TrackRaw, len(b)-1).known {
+			facts := contractProjection(s.ProjectLiterals(ragel.TrackRaw, len(b)), len(b))
+			if !facts.known || contractProjection(s.ProjectLiterals(ragel.TrackRaw, len(b)-1), len(b)-1).known {
 				t.Fatal("invalid track size accepted")
 			}
 			for _, v := range [][]byte{b, trimScalar(b)} {
@@ -38,8 +38,8 @@ func TestObjectFactsRespectTrimmedField(t *testing.T) {
 }
 
 func TestFieldScalarRecordPlan(t *testing.T) {
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+	program, _ := declaredPayload()
+	for _, p := range []*ragel.Program{program, program.PureGoView()} {
 		sc, err := p.NewScratch()
 		if err != nil {
 			t.Fatal(err)
@@ -60,7 +60,7 @@ func TestFieldScalarRecordPlan(t *testing.T) {
 						continue
 					}
 					m := computeBytePresenceMask(val)
-					f := trackLiterals(sc, ragel.TrackKind(tr), len(val))
+					f := contractProjection(sc.ProjectLiterals(ragel.TrackKind(tr), len(val)), len(val))
 					if got, want := f.scalarRecords(len(val), &m), scalarFacts(scalarRecords.matches(val)); got != want || !got.exact() {
 						t.Fatalf("record %d track %d size %d: %x want %x", i, tr, len(val), got, want)
 					}
@@ -95,8 +95,8 @@ func TestFilenameControlTrailingPrefix(t *testing.T) {
 }
 
 func TestFoldedFactsStayWithinHTTPField(t *testing.T) {
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+	program, _ := declaredPayload()
+	for _, p := range []*ragel.Program{program, program.PureGoView()} {
 		sc, err := p.NewScratch()
 		if err != nil {
 			t.Fatal(err)
@@ -138,7 +138,8 @@ func TestFoldedFactsStayWithinHTTPField(t *testing.T) {
 }
 
 func TestStreamedHeaderAndUploadLiterals(t *testing.T) {
-	for _, p := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
+	program, _ := declaredPayload()
+	for _, p := range []*ragel.Program{program, program.PureGoView()} {
 		sc, err := p.NewScratch()
 		if err != nil {
 			t.Fatal(err)
@@ -155,26 +156,26 @@ func TestStreamedHeaderAndUploadLiterals(t *testing.T) {
 				if len(b) == 0 {
 					continue
 				}
-				f := trackLiterals(sc, ragel.TrackKind(tr), len(b))
+				f := contractProjection(sc.ProjectLiterals(ragel.TrackKind(tr), len(b)), len(b))
 				m := computeBytePresenceMask(b)
-				if !f.known || f.lineFacts(b, &m) != encodedLineFacts(b, &m) {
+				if !f.known || f.projectLine(b, &m) != (literalEvidence{}).projectLine(b, &m) {
 					t.Fatalf("line projection for %q track %d", item.lit, tr)
 				}
 				got := f.bits >> factExcerptBase & (1<<upExcerptCount - 1)
 				if want := uploadPartExcerptSet.matches(b); got != want {
 					t.Fatalf("part projection for %q track %d got %x want %x", item.lit, tr, got, want)
 				}
-				if g, w := f.uploadExcerpt(b, &m), uploadPartExcerptProofMasked(b, &m); g != w {
+				if g, w := f.uploadExcerpt(b, &m), (literalEvidence{}).uploadExcerpt(b, &m); g != w {
 					t.Fatalf("part classification for %q track %d", item.lit, tr)
 				}
 				// A subspan cannot inherit the enclosing field's matches.
 				sub := b[len(b)-4:]
-				if f.lineFacts(sub, nil) != 0 {
+				if f.projectLine(sub, nil).bits != 0 {
 					t.Fatalf("inherited line facts for %q", item.lit)
 				}
 			}
 			rm, dm := &sc.Stats.RawByteMask, &sc.Stats.NormByteMask
-			if g, w := (*fieldProjections)(nil).streamedLineProof(sc, raw, dec, false), encodedCRLFTracks(raw, dec, false, rm, dm); g != w {
+			if g, w := (*fieldProjections)(nil).checkLineViews(raw, dec, false, rm, dm, nil, contractProjection(sc.ProjectLiterals(ragel.TrackRaw, len(raw)), len(raw)), contractProjection(sc.ProjectLiterals(ragel.TrackDecoded, len(dec)), len(dec))), encodedCRLFTracks(raw, dec, false, rm, dm); g != w {
 				t.Fatalf("line classification for %q got %+v want %+v", item.lit, g, w)
 			}
 		}
@@ -182,7 +183,8 @@ func TestStreamedHeaderAndUploadLiterals(t *testing.T) {
 }
 
 func TestScalarWindowPositionsAndIndependentSpelling(t *testing.T) {
-	for _, p := range []*ragel.Program{getRulesEngine().prog, getRulesEngine().prog.PureGoView()} {
+	program, _ := declaredPayload()
+	for _, p := range []*ragel.Program{program, program.PureGoView()} {
 		sc, err := p.NewScratch()
 		if err != nil {
 			t.Fatal(err)
@@ -204,14 +206,13 @@ func TestScalarWindowPositionsAndIndependentSpelling(t *testing.T) {
 			if _, err := p.ScanStream(b, 0, ragel.StreamOptions{EnableInlineDecode: true}, sc); err != nil {
 				t.Fatal(err)
 			}
-			complete := trackLiterals(sc, ragel.TrackRaw, len(b))
+			complete := contractProjection(sc.ProjectLiterals(ragel.TrackRaw, len(b)), len(b))
 			if !complete.known {
 				t.Fatal("missing complete facts")
 			}
-			m := computeBytePresenceMask(b)
 			for _, f := range []literalEvidence{complete, {}} {
 				if f.objectBoundary(b, true, false) != tc.head || f.objectBoundary(b, false, true) != tc.call ||
-					f.escapedSeparator(b, &m) != tc.esc {
+					(f.resolve(b)&(1<<factEscapedEquals|1<<factEscapedAmp) != 0) != tc.esc {
 					t.Fatalf("window %q known=%v", tc.s, f.known)
 				}
 			}
@@ -220,8 +221,8 @@ func TestScalarWindowPositionsAndIndependentSpelling(t *testing.T) {
 			}
 			if tc.s == "x%253Dy" {
 				n := sc.NormBytes()
-				mask := computeBytePresenceMask(n)
-				if string(n) != "x=y" || trackLiterals(sc, ragel.TrackDecoded, len(n)).escapedSeparator(n, &mask) {
+				norm := contractProjection(sc.ProjectLiterals(ragel.TrackDecoded, len(n)), len(n))
+				if string(n) != "x=y" || !norm.known || norm.bits&(1<<factEscapedEquals|1<<factEscapedAmp) != 0 {
 					t.Fatal("normalized spelling must not keep the intermediate separator")
 				}
 				var buf [32]byte
@@ -229,7 +230,7 @@ func TestScalarWindowPositionsAndIndependentSpelling(t *testing.T) {
 				v, ok := uriProofPlan.Decode(buf[:0], b, &pm)
 				bits, known := uriProofPlan.FoldedLiteralFacts(sc, len(v))
 				first := literalEvidence{bits: bits, known: known, size: len(v)}
-				if !ok || string(v) != "x%3Dy" || known || !first.escapedSeparator(v, &pm) {
+				if !ok || string(v) != "x%3Dy" || known || first.resolve(v)&(1<<factEscapedEquals|1<<factEscapedAmp) == 0 {
 					t.Fatal("intermediate spelling borrowed a different track's absence")
 				}
 			}
@@ -242,8 +243,8 @@ func TestScalarWindowPositionsAndIndependentSpelling(t *testing.T) {
 // spelling. The two trailing-space terms are absent after trimming, even
 // when present in the passive stream flags of the parent.
 func TestScalarTermGroupsStayLocal(t *testing.T) {
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+	program, _ := declaredPayload()
+	for _, p := range []*ragel.Program{program, program.PureGoView()} {
 		sc, err := p.NewScratch()
 		if err != nil {
 			t.Fatal(err)
@@ -261,9 +262,9 @@ func TestScalarTermGroupsStayLocal(t *testing.T) {
 				if len(b) == 0 {
 					continue
 				}
-				facts := trackLiterals(sc, ragel.TrackKind(i), len(b))
+				facts := contractProjection(sc.ProjectLiterals(ragel.TrackKind(i), len(b)), len(b))
 				for _, plan := range []termDictionary{archiveTerms, endpointTerms, markupTerms} {
-					if _, ok := sc.ObservedMask(ragel.TrackKind(i), plan.LiteralMask); !ok {
+					if _, ok := facts.source.Mask(plan.LiteralMask); !ok {
 						t.Fatal("unbound reader")
 					}
 					for _, span := range [][]byte{b, trimScalar(b)} {
@@ -285,8 +286,8 @@ func TestScalarTermGroupsStayLocal(t *testing.T) {
 // One binding produces facts for both readers. Neither an independent
 // subrange nor the next field can inherit a positive or a negative.
 func TestScalarRecordViewBoundaries(t *testing.T) {
-	e := getRulesEngine()
-	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+	program, _ := declaredPayload()
+	for _, p := range []*ragel.Program{program, program.PureGoView()} {
 		sc, err := p.NewScratch()
 		if err != nil {
 			t.Fatal(err)
@@ -308,7 +309,7 @@ func TestScalarRecordViewBoundaries(t *testing.T) {
 				if len(b) < 2 {
 					continue
 				}
-				evidence := trackLiterals(sc, ragel.TrackKind(i), len(b))
+				evidence := contractProjection(sc.ProjectLiterals(ragel.TrackKind(i), len(b)), len(b))
 				for _, part := range [][]byte{b, b[1:], trimScalar(b)} {
 					m := computeBytePresenceMask(part)
 					facts := evidence.scalarRecords(len(part), &m)

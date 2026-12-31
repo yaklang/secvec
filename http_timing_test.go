@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 const (
@@ -31,10 +34,38 @@ func timingRequest(headers, body string, multipart bool) []byte {
 	return []byte(fmt.Sprintf("%sContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", headers, media, len(body), body))
 }
 
+// Separate input occurrences preserve the distinction between an
+// equivalent decoded counter and its required original spelling.
 func TestTimingRecordGrammar(t *testing.T) {
-	origin := []byte("app.example.test")
+	p, err := vecplan.TimingOperands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := p.NewReader()
+	if err != nil {
+		t.Fatal(err)
+	}
 	verify := func(pairs, raw string) bool {
-		return timingRecord([]byte(`"`+pairs+`"`), raw, origin)
+		var scope ragel.OperandNames
+		read := func(text string, cut int) ragel.OperandSummary {
+			reader.ResetWithNames(&scope)
+			input := []byte(text)
+			reader.Push(input[:cut])
+			reader.Push(input[cut:])
+			f := reader.Finish()
+			clear(input)
+			return f
+		}
+		origin := read("app.example.test", 4)
+		value := read("\""+pairs+"\"", 1)
+		wire := read(raw, len(raw)/2)
+		scope.Reset()
+		reader.Reset()
+		got, known := vecplan.TimingReport(&value, &wire, &origin)
+		if !known {
+			t.Fatal("unobserved timing counter set")
+		}
+		return got
 	}
 	for _, pairs := range []string{timingPairs, strings.TrimSuffix(timingPairs, "&obo=1"), timingPairs + "&cl=ab&nu=12&ld=0"} {
 		if !verify(pairs, timingWire(pairs)) {
@@ -52,6 +83,9 @@ func TestTimingRecordGrammar(t *testing.T) {
 		if verify(pairs, timingWire(pairs)) {
 			t.Errorf("accepted invalid pair change %q", sub)
 		}
+	}
+	if verify(timingPairs, timingWire(strings.Replace(timingPairs, "tt=abc", "tt=abd", 1))) {
+		t.Error("wire value from a different occurrence accepted")
 	}
 	for _, sub := range [][2]string{{"&amp;", "&#38;"}, {"&quot;", "&#x22;"}, {"&amp;", "&"}} {
 		if verify(timingPairs, strings.Replace(timingWire(timingPairs), sub[0], sub[1], 1)) {

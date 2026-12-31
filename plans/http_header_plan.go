@@ -88,18 +88,18 @@ func length(s ragel.States) {
 	s["length"] = []ragel.Edge{
 		ragel.On(" \t", ""),
 		ragel.On(digits, "digits", ragel.Take(HeaderValue), ragel.Digit(10)),
-		ragel.On("\r", "line-lf", bad), ragel.On("\n", "header", bad),
-		ragel.Otherwise("bad-line", bad),
+		ragel.On("\r", "line-lf", ragel.Emit(HeaderValue), bad), ragel.On("\n", "header", ragel.Emit(HeaderValue), bad),
+		ragel.Otherwise("value", ragel.Take(HeaderValue), bad),
 	}
 	s["digits"] = []ragel.Edge{
 		ragel.On(digits, "", ragel.Take(HeaderValue), ragel.Digit(10)),
-		ragel.On(" \t", "after-length", ragel.Emit(HeaderValue)),
+		ragel.On(" \t", "after-length", ragel.Pad(HeaderValue)),
 		ragel.On("\r", "line-lf", ragel.Emit(HeaderValue)),
 		ragel.On("\n", "header", ragel.Emit(HeaderValue)),
-		ragel.Otherwise("bad-line", ragel.Flush(), bad),
+		ragel.Otherwise("value", ragel.Take(HeaderValue), bad),
 	}
 	s["after-length"] = []ragel.Edge{
-		ragel.On(" \t", ""), ragel.On("\r", "line-lf"), ragel.On("\n", "header"),
-		ragel.Otherwise("bad-line", bad),
+		ragel.On(" \t", "", ragel.Pad(HeaderValue)), ragel.On("\r", "line-lf", ragel.Emit(HeaderValue)), ragel.On("\n", "header", ragel.Emit(HeaderValue)),
+		ragel.Otherwise("value", ragel.Take(HeaderValue), bad),
 	}
 }
