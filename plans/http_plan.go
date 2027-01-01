@@ -79,15 +79,17 @@ func compile(start string, reply, detector bool) *ragel.MachinePlan {
 	progs := programs()
 	envStats := vecplan.AnyText()
 	envRollup := vecplan.TextBinding().Rollup
+	maxFields := 1024
 	if detector {
 		progs = detectorPrograms()
 		envStats = vecplan.DetectorView(ragel.RawView)
 		envRollup = vecplan.DetectorTextBinding().Rollup
+		maxFields = 16384
 	}
 	return ragel.MustCompileMachine(ragel.MachineSpec{
 		Envelope: &ragel.EnvelopeSpec{Role: Body, Rollup: envRollup, Statistics: envStats},
 		Start:    start, States: states, Delimiter: multipartDelimiter(), Schema: fields(), Programs: progs,
-		MaxFields: 1024, OnShort: ragel.Invalid,
+		MaxFields: maxFields, OnShort: ragel.Invalid,
 	})
 }
 

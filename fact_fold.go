@@ -18,18 +18,19 @@ type payloadFold struct {
 	detail  *documentProjection
 	keep    *payloadCapture
 
-	main          *projector.Projection
-	alt           projector.Projection
-	column        ragel.ActionColumn
-	multi         bool
-	detector      bool
-	delaySketch   bool
-	pendingSketch ragel.DeferredSketch12
-	single        segmentSeed
-	window        ragel.WindowRequest
-	doc           *documentFold
-	result        *PVec2x
-	need          projector.Requirement
+	main           *projector.Projection
+	alt            projector.Projection
+	column         ragel.ActionColumn
+	multi          bool
+	detector       bool
+	delaySketch    bool
+	measuredAction bool
+	pendingSketch  ragel.DeferredSketch12
+	single         segmentSeed
+	window         ragel.WindowRequest
+	doc            *documentFold
+	result         *PVec2x
+	need           projector.Requirement
 }
 
 func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture, out *projector.Projection, detector, delaySketch bool) *payloadFold {
@@ -40,7 +41,7 @@ func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, det
 }
 
 func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
-	r.column, r.multi, r.need = h, false, 0
+	r.column, r.multi, r.need, r.measuredAction = h, false, 0, false
 	r.pendingSketch = ragel.DeferredSketch12{}
 	// Project directly into the subscriber's destination. An independent
 	// spelling must never overwrite the already committed parent.
@@ -190,6 +191,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 		r.need = projector.NeedAction
 		return false
 	}
+	r.measuredAction = true
 	sp := partSpan(part)
 	in := p.inputs(st, act)
 	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: profile, detail: detail}

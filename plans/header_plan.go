@@ -76,6 +76,63 @@ const (
 	MarkParameter
 )
 
+const (
+	markHostBytes      = "'\"${}<>;/\\@"
+	markStatementBytes = "<>'\"`${}();|\\%@"
+	markQuotedBytes    = "<>'`${}()\\|%@"
+	markParameterBytes = "<>'\"`${}();|\\=%@"
+)
+
+// headerMarkBytes precomputes the 256-bit byte mask for every combination of
+// the 5 PropertyMark bits (MarkHost..MarkParameter) so runtime checks are O(1)
+// bitwise ANDs against already-committed raw byte masks without rescanning.
+var headerMarkBytes = func() [32][4]uint64 {
+	var base [5][4]uint64
+	base[0] = ragel.BuildByteSetMask(markHostBytes)
+	base[1] = ragel.BuildByteSetMask(HeaderValueBytes)
+	base[2] = ragel.BuildByteSetMask(markStatementBytes)
+	base[3] = ragel.BuildByteSetMask(markQuotedBytes)
+	base[4] = ragel.BuildByteSetMask(markParameterBytes)
+	var tab [32][4]uint64
+	for mask := 1; mask < 32; mask++ {
+		for bit := 0; bit < 5; bit++ {
+			if mask&(1<<bit) != 0 {
+				tab[mask][0] |= base[bit][0]
+				tab[mask][1] |= base[bit][1]
+				tab[mask][2] |= base[bit][2]
+				tab[mask][3] |= base[bit][3]
+			}
+		}
+	}
+	return tab
+}()
+
+// HeaderMarkHit reports whether any byte present in byteMask matches the
+// declared PropertyMark byte classes in valMask.
+func HeaderMarkHit(valMask uint16, byteMask [4]uint64) bool {
+	if valMask == 0 {
+		return false
+	}
+	m := &headerMarkBytes[valMask&31]
+	return (byteMask[0]&m[0])|(byteMask[1]&m[1])|(byteMask[2]&m[2])|(byteMask[3]&m[3]) != 0
+}
+
+// HeaderAnomalyMarkHit reports whether a security-sensitive header value
+// contains a syntax-injection mark byte, excluding negotiated/quoted headers
+// like Accept, Accept-Language, Sec-CH-UA, Connection, TE, and standard
+// Cache-Control/Sec-Fetch parameter headers.
+func HeaderAnomalyMarkHit(role ragel.Role, valMask uint16, byteMask [4]uint64) bool {
+	if valMask == 0 {
+		return false
+	}
+	switch role {
+	case HeaderHost, HeaderTrust, HeaderRoute, HeaderTransferEncoding, HeaderContentEncoding, HeaderSignature:
+		return HeaderMarkHit(valMask, byteMask)
+	default:
+		return false
+	}
+}
+
 type HeaderSchema []ragel.PropertyKey
 
 func (s *HeaderSchema) Add(role ragel.Role, class ragel.Class, names ...string) {
@@ -151,11 +208,11 @@ var requestHeaderPlan = func() *ragel.PropertyPlan {
 	s.Add(hdrTrust, ragel.Class(TrustHeaderMethodOverride), "x-http-method-override", "x-http-method", "x-method-override",
 		"x-original-method", "x-forwarded-method")
 	return s.Compile("H:",
-		ragel.PropertyMark{Mask: MarkHost, Roles: []ragel.Role{HeaderHost}, Bytes: "'\"${}<>;/\\@"},
+		ragel.PropertyMark{Mask: MarkHost, Roles: []ragel.Role{HeaderHost}, Bytes: markHostBytes},
 		ragel.PropertyMark{Mask: MarkValue, Roles: []ragel.Role{HeaderContentEncoding, HeaderAcceptLanguage, HeaderTransferEncoding, hdrTrust, HeaderRoute}, Bytes: HeaderValueBytes},
-		ragel.PropertyMark{Mask: MarkStatement, Roles: []ragel.Role{HeaderSignature}, Bytes: "<>'\"`${}();|\\%@"},
-		ragel.PropertyMark{Mask: MarkQuoted, Roles: []ragel.Role{HeaderBrowser, HeaderFetchMode}, Bytes: "<>'`${}()\\|%@"},
-		ragel.PropertyMark{Mask: MarkParameter, Roles: []ragel.Role{HeaderParameter, HeaderConnection, HeaderTE, HeaderAccept}, Bytes: "<>'\"`${}();|\\=%@"},
+		ragel.PropertyMark{Mask: MarkStatement, Roles: []ragel.Role{HeaderSignature}, Bytes: markStatementBytes},
+		ragel.PropertyMark{Mask: MarkQuoted, Roles: []ragel.Role{HeaderBrowser, HeaderFetchMode}, Bytes: markQuotedBytes},
+		ragel.PropertyMark{Mask: MarkParameter, Roles: []ragel.Role{HeaderParameter, HeaderConnection, HeaderTE, HeaderAccept}, Bytes: markParameterBytes},
 	)
 }()
 

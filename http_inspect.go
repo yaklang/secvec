@@ -243,6 +243,44 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 	c.fieldAt(-1, f, meta, v, rank, st)
 }
 
+// observeDerivedEncoding mirrors fieldAt's encoding-evasion checks for fields
+// already percent/form-decoded by GrammarStream's PercentView/FormView before
+// FlowActionPlan ran on the effective (derived) view.
+func (c *httpContextState) observeDerivedEncoding(index int, f httpParamRef, meta *httpFieldMeta, rawBytes, derivedBytes int, derivedMask [4]uint64, st *ragel.StreamStats) {
+	if meta.truncated || (f.loc != LocQuery && f.loc != LocPath && !(f.loc == LocBody && meta.container == httpForm)) {
+		return
+	}
+	if derivedMask[0]&1 != 0 || (st != nil && st.NullBytes > 0) {
+		if index >= 0 && f.loc != "" {
+			c.signalIndex, c.signalLoc = index, f.loc
+		}
+		c.flags |= HTTPEncodedNUL
+	}
+	if st == nil || rawBytes <= derivedBytes {
+		return
+	}
+	// Each %XX escape shrinks rawBytes by 2 bytes relative to derivedBytes.
+	urlEncBytes := ((rawBytes - derivedBytes) / 2) * 3
+	const overlongLeadMask3 = uint64(1<<0) | uint64(1<<1) | (uint64(0x7ff) << 53) // 0xc0, 0xc1, 0xf5..0xff
+	if c.screen && !st.ValidUTF8 && urlEncBytes >= 6 && st.HighBytes >= 2 &&
+		st.RawByteMask[3]&overlongLeadMask3 != 0 && st.Spaces == 0 && st.Alphas > 0 {
+		c.recordFieldSignal(index, f.loc)
+		c.flags |= HTTPRepeatedInvalidEncoding
+	}
+	malformed := !st.ValidUTF8 && st.HighBytes >= 4 && urlEncBytes >= 12
+	if malformed || st.EvasionUnicodeHits >= 2 {
+		separator := st.RawByteMask[0]&(1<<'/') != 0 || st.RawByteMask[1]&(1<<('\\'-64)) != 0
+		compact := st.Spaces == 0 && st.RawByteMask[0]&((1<<'.')|(1<<'%')) != 0
+		if separator || compact {
+			c.labelPath = c.flags&HTTPEncodedPath == 0 && meta.encodedLabels
+			c.recordFieldSignal(index, f.loc)
+			c.flags |= HTTPEncodedPath
+		} else {
+			c.flags |= HTTPUnusualEncoding
+		}
+	}
+}
+
 func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMeta, v *PVec2x, rank float32, st *ragel.StreamStats) {
 	if c.builder != nil || c.route != nil {
 		if f.loc == LocQuery || f.loc == LocPath || f.loc == LocCookie ||
@@ -276,7 +314,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 	if c.telemetry.active {
 		c.telemetry.field(f, meta, v, rank)
 	}
-	if st == nil || !st.HasDecoded || meta.truncated || (f.loc != LocQuery && f.loc != LocPath && !(f.loc == LocBody && c.form && meta.container == httpForm)) {
+	if st == nil || !st.HasDecoded || meta.truncated || (f.loc != LocQuery && f.loc != LocPath && !(f.loc == LocBody && meta.container == httpForm)) {
 		return
 	}
 	mask := st.NormByteMask

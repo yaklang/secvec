@@ -366,10 +366,16 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	b.stats.PayloadBytes = w.budget.used
 	b.stats.Smuggling |= proto.smuggling
 	b.stats.TrustHeaders |= proto.trust
+	b.stats.CookieFragments += proto.cookieFragments
+	b.stats.CookieAnomalies += proto.cookieAnomalies
+	b.stats.CookieDuplicates += proto.cookieDuplicates
+	if proto.cookieNamesIncomplete {
+		b.stats.CookieNamesIncomplete = true
+	}
 	if proto.framingConflict {
 		b.stats.mark(HTTPFramingConflict)
 	}
-	if !cov.Done || cov.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
+	if !cov.Done || cov.CoreStatus&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
 		b.stats.Incomplete = true
 	}
 	proto.request.project(&w.budget.block)
@@ -667,7 +673,10 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	}
 	if w.context.active {
-		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active {
+		liveSt := res.liveStats
+		derivedPct := !res.Shared && (res.View == ragel.PercentView || res.View == ragel.FormView)
+		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active ||
+			(w.context.screen && liveSt != nil && liveSt.HasDecoded) {
 			if hasDelayed {
 				dsk.Write((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), false)
 				hasDelayed = false
@@ -675,11 +684,13 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			if w.context.builder != nil || w.context.route != nil {
 				w.views.coldDirty = true
 			}
-			w.context.fieldAt(idx, b.slots[idx], m, v, score, nil)
+			w.context.fieldAt(idx, b.slots[idx], m, v, score, liveSt)
 		} else if w.context.screen {
 			if risk >= minHTTPValueRisk {
 				w.context.cues++
-				if score >= minHTTPValueRank || risk >= .5 {
+				hasNul := (liveSt != nil && (liveSt.NullBytes != 0 || (liveSt.HasDecoded && liveSt.NormByteMask[0]&1 != 0))) ||
+					(derivedPct && lf.Derived.Mask[0]&1 != 0)
+				if score >= minHTTPValueRank || risk >= .5 || hasNul {
 					w.context.candidateCues++
 				}
 			} else if score >= minHTTPValueRank {
@@ -688,6 +699,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			if truncated {
 				w.context.conflict, w.context.unresolvedConflict, w.context.structuralConflict = true, true, true
 			}
+		}
+		if derivedPct && (lf.Derived.Mask[0]&1 != 0 || (liveSt != nil && (!liveSt.ValidUTF8 || liveSt.EvasionUnicodeHits >= 2))) {
+			w.context.observeDerivedEncoding(idx, b.slots[idx], m, lf.Raw.Bytes, lf.Derived.Bytes, lf.Derived.Mask, liveSt)
 		}
 	}
 	slot, kept := w.top.Offer(idx, score)
@@ -733,15 +747,16 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			}
 		}
 		if valSlot >= 0 {
-			dst := &w.values.slots[valSlot]
-			*dst = httpValueSlot{}
-			valueOrigin{
-				location: uint8(locationIndex(loc)),
-				form:     container == httpForm,
-				json:     container == httpJSON,
-				nonempty: len(raw) > 0,
-				kind:     valueScalar,
-			}.project(&dst.vector, (*[DimValuePath]float32)(v[:DimValuePath]), nil, nil)
+			var vm valueMeasures
+			var vmPtr *valueMeasures
+			if stLive := res.liveStats; stLive != nil && stLive.BytesTotal > 0 {
+				vm.raw(stLive)
+				if stLive.HasDecoded && stLive.NormLen > 0 {
+					vm.normalized(stLive, res.liveAct)
+				}
+				vmPtr = &vm
+			}
+			w.values.commit(valSlot, idx, v, loc, m, len(raw), false, vmPtr)
 		}
 	}
 }

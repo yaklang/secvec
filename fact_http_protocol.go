@@ -10,15 +10,19 @@ import (
 // PropertyIdentity roles/classes/marks, and projected 128d field vectors)
 // without re-scanning raw bytes or running string-matching header dissectors.
 type httpProtocolFacts struct {
-	request         httpRequestEvidence
-	response        httpResponseEvidence
-	method          string
-	smuggling       HTTPSmugglingFlags
-	trust           HTTPTrustHeaderFlags
-	framingConflict bool
-	clCount         int
-	teCount         int
-	ipTrustCount    int
+	request               httpRequestEvidence
+	response              httpResponseEvidence
+	method                string
+	smuggling             HTTPSmugglingFlags
+	trust                 HTTPTrustHeaderFlags
+	framingConflict       bool
+	clCount               int
+	teCount               int
+	ipTrustCount          int
+	cookieFragments       int
+	cookieAnomalies       int
+	cookieDuplicates      int
+	cookieNamesIncomplete bool
 }
 
 func (r *FieldResult) liveFacts() *ragel.FieldFacts {
@@ -120,7 +124,8 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			}
 		}
 	case plans.FlowHeaderValue:
-		if prop.ValueMask != 0 {
+		markHit := plans.HeaderAnomalyMarkHit(prop.Role, prop.ValueMask, lf.Raw.Mask)
+		if markHit {
 			p.request.anomaly = max(p.request.anomaly, 0.55)
 		}
 		if hasVec && vec != nil {
@@ -135,10 +140,35 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 					p.request.agent.browserEngine = true
 				}
 			case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
-				if risk >= 0.35 || prop.ValueMask != 0 {
+				if risk >= 0.35 || markHit {
 					p.trust |= HTTPTrustSyntaxInjection
 					p.request.anomaly = max(p.request.anomaly, 0.85)
 				}
+			}
+		}
+	case plans.FlowCookieValue, plans.FlowCookieName:
+		if res.HasItem && (id.Part == plans.FlowCookieValue || id.Bare) {
+			if id.Bare {
+				p.cookieFragments++
+			} else {
+				if res.Item.Duplicate {
+					p.cookieDuplicates++
+				}
+				if res.Item.DuplicateUnknown {
+					p.cookieNamesIncomplete = true
+				}
+				if res.Item.BadName || res.Item.Unbalanced {
+					p.cookieAnomalies++
+				}
+			}
+		}
+	case plans.FlowFormName, plans.FlowFormValue, plans.FlowBody, plans.FlowOpaque:
+		// Micro-chunked WAF split / chunk-extension evasion: a discontinuous
+		// chunked entity field whose wire span carries >33% chunk-framing overhead.
+		if p.teCount > 0 && id.Discontinuous && lf.Raw.Bytes > 0 {
+			wireSpan := lf.RawEnd - lf.RawStart
+			if wireSpan > lf.Raw.Bytes+max(16, lf.Raw.Bytes/3) {
+				p.request.anomaly = max(p.request.anomaly, 0.78)
 			}
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:

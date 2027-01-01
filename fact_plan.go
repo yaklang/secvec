@@ -243,6 +243,7 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 		Bindings: bindings,
 	}
 	if detector && action != nil {
+		schema.MaxFields = 16384
 		dropReject := action.classicalAndHexMask
 		if fid := action.flags.morphTrailingDotJWT; int(fid>>6) < ragel.FlagWords {
 			dropReject[fid>>6] |= uint64(1) << (fid & 63)

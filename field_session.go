@@ -49,6 +49,8 @@ type FieldResult struct {
 	Exact            uint16
 	constant         int
 	deferredSketch   ragel.DeferredSketch12
+	liveStats        *ragel.StreamStats
+	liveAct          ragel.ActionFacts
 }
 
 // Vector64 returns the core payload coordinates. The low coordinates
@@ -101,6 +103,7 @@ type FieldCoverage struct {
 	WireBytes                                              int
 	Done                                                   bool
 	Status                                                 ragel.GrammarStatus
+	CoreStatus                                             ragel.GrammarStatus
 	Flow                                                   ragel.FlowStats
 	Machine                                                ragel.GrammarStats
 }
@@ -149,8 +152,9 @@ func (s *FieldSession) Coverage() FieldCoverage {
 	x := &s.session
 	c := x.coverage()
 	f := x.cursor.Stats()
+	coreStatus := x.consumer.coverage.status | x.cursor.CoreStatus()
 	return FieldCoverage{Fields: c.fields, Views: c.views, Projected: c.projected, Shared: c.shared,
-		Partial: c.partial, Unavailable: c.unavailable, Status: c.status, Done: x.cursor.Done(), WireBytes: f.WireBytes,
+		Partial: c.partial, Unavailable: c.unavailable, Status: c.status, CoreStatus: coreStatus, Done: x.cursor.Done(), WireBytes: f.WireBytes,
 		Flow: f, Machine: x.cursor.Work().GrammarStats}
 }
 

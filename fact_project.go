@@ -145,13 +145,15 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	c := &p.coverage
 	c.fields++
 	c.status |= f.Status
-	if p.observePtr == nil {
+	if p.observePtr == nil || id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare {
 		if o.CopyItem(&res.Item) {
 			res.HasItem = true
 		} else if res.HasItem {
 			res.Item = ragel.ListEvent{}
 			res.HasItem = false
 		}
+	} else if res.HasItem {
+		res.HasItem = false
 	}
 	state, constant := p.project(o, f, fRole, &from, &res.Projection)
 	var sample ragel.GramSample
@@ -247,7 +249,18 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 			} else {
 				res.deferredSketch = ragel.DeferredSketch12{}
 			}
+			if p.fold != nil && p.fold.measuredAction {
+				if a, ok := o.Actions(); ok && a.Status() == 0 {
+					if stPtr, okSt := a.StatisticsPtr(); okSt {
+						res.liveStats = stPtr
+						res.liveAct = a.Results()
+					}
+				}
+				p.fold.measuredAction = false
+			}
 			p.observePtr(res)
+			res.liveStats = nil
+			res.liveAct = ragel.ActionFacts{}
 		} else {
 			res.Exact, _ = o.Exact(ragel.RawView)
 			res.Identity = id

@@ -167,6 +167,25 @@ func exactProtocolToken(part ragel.FlowPart, tok uint16) int {
 	return 0
 }
 
+func (p *httpProtocolFacts) observeFastCookie(id ragel.FastFieldID, hasItem bool) {
+	if !hasItem || (id.Part != plans.FlowCookieValue && !(id.Part == plans.FlowCookieName && id.Bare)) {
+		return
+	}
+	if id.Bare {
+		p.cookieFragments++
+		return
+	}
+	if id.ItemFlags&ragel.FastItemDup != 0 {
+		p.cookieDuplicates++
+	}
+	if id.ItemFlags&ragel.FastItemDupUnk != 0 {
+		p.cookieNamesIncomplete = true
+	}
+	if id.ItemFlags&(ragel.FastItemBadName|ragel.FastItemUnbal) != 0 {
+		p.cookieAnomalies++
+	}
+}
+
 func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, status ragel.GrammarStatus, hasItem bool) {
 	c := &p.coverage
 	c.fields++
@@ -178,13 +197,11 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 		w.frame.batch.stats.Incomplete = true
 		return
 	}
+	st.proto.observeFastCookie(id, hasItem)
 	if id.Part != plans.FlowBody && role == flowWire || role == 0 {
 		return
 	}
 	if id.Part == plans.FlowHeaderValue {
-		if id.ValMask != 0 {
-			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
-		}
 		if isDroppedTransportHeaderRole(id.PropRole) {
 			return
 		}
@@ -197,7 +214,7 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 		w.frame.batch.stats.Incomplete = true
 		return
 	}
-	w.emitFastZeroRisk(id, rawStart, rawEnd, 0, 0, status, ragel.SyntaxWindow{}, &zeroVec2x, false, nil, nil, -1, 0, ragel.DeferredSketch12{}, nil)
+	w.emitFastZeroRisk(id, rawStart, rawEnd, 0, 0, status, ragel.SyntaxWindow{}, &zeroVec2x, false, nil, nil, -1, 0, ragel.DeferredSketch12{}, nil, false)
 }
 
 func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, exact uint16, status ragel.GrammarStatus, hasItem bool) bool {
@@ -221,9 +238,11 @@ func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, 
 	c.projected++
 	w := p.fast.ws
 	st := &w.emitSt
+	st.proto.observeFastCookie(id, hasItem)
 	v := &e.prefix
 	if id.Part == plans.FlowHeaderValue {
-		if id.ValMask != 0 {
+		markHit := plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, e.rawByteMask)
+		if markHit {
 			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
 		}
 		risk := maxParamSlotAttack(v)
@@ -237,7 +256,7 @@ func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, 
 				st.proto.request.agent.browserEngine = true
 			}
 		case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
-			if risk >= 0.35 || id.ValMask != 0 {
+			if risk >= 0.35 || markHit {
 				st.proto.trust |= HTTPTrustSyntaxInjection
 				st.proto.request.anomaly = max(st.proto.request.anomaly, 0.85)
 			}
@@ -272,7 +291,7 @@ func (p *fieldProjection) CommitDropped(id ragel.FastFieldID, rawStart, rawEnd i
 	c.fields++
 	c.views++
 	c.projected++
-	if id.ValMask != 0 {
+	if plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, stats.RawByteMask) {
 		st := &p.fast.ws.emitSt
 		st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
 	}
@@ -313,7 +332,21 @@ func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, ra
 	c.fields++
 	c.views++
 	c.projected++
-	w.emitFastScalar(id, rawStart, rawEnd, keyStart, keyEnd, v.Surface.Window, vec, canDelay, &v.Terminal.Rollup, sketch, kind == uint8(fielddecision.ScalarNumber), &p.fast.scalarSpecDirty)
+	w.emitSt.proto.observeFastCookie(id, hasItem)
+	markHit := id.Part == plans.FlowHeaderValue && plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, v.Mask)
+	if !alias && (view == ragel.PercentView || view == ragel.FormView) && v.Mask[0]&1 != 0 && w.context.active {
+		if id.Part == plans.FlowQueryValue || id.Part == plans.FlowTarget || id.Part == plans.FlowFormValue {
+			loc := LocQuery
+			if id.Part == plans.FlowTarget {
+				loc = LocPath
+			} else if id.Part == plans.FlowFormValue {
+				loc = LocBody
+			}
+			w.context.signalIndex, w.context.signalLoc = len(w.frame.batch.slots), loc
+			w.context.flags |= HTTPEncodedNUL
+		}
+	}
+	w.emitFastScalar(id, rawStart, rawEnd, keyStart, keyEnd, v.Surface.Window, vec, canDelay, &v.Terminal.Rollup, sketch, kind == uint8(fielddecision.ScalarNumber), &p.fast.scalarSpecDirty, markHit)
 	return true
 }
 
@@ -352,11 +385,25 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 		c.shared++
 	}
 	w := p.fast.ws
+	w.emitSt.proto.observeFastCookie(id, hasItem)
+	markHit := id.Part == plans.FlowHeaderValue && plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, stats.RawByteMask)
 	if id.Part == plans.FlowHeaderValue && isDroppedTransportHeaderRole(id.PropRole) {
-		if id.ValMask != 0 {
+		if markHit {
 			w.emitSt.proto.request.anomaly = max(w.emitSt.proto.request.anomaly, 0.55)
 		}
 		return true
+	}
+	if !alias && (view == ragel.PercentView || view == ragel.FormView) && stats.RawByteMask[0]&1 != 0 && w.context.active {
+		if id.Part == plans.FlowQueryValue || id.Part == plans.FlowTarget || id.Part == plans.FlowFormValue {
+			loc := LocQuery
+			if id.Part == plans.FlowTarget {
+				loc = LocPath
+			} else if id.Part == plans.FlowFormValue {
+				loc = LocBody
+			}
+			w.context.signalIndex, w.context.signalLoc = len(w.frame.batch.slots), loc
+			w.context.flags |= HTTPEncodedNUL
+		}
 	}
 	canDelay := w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active
 	vec := &p.fast.zeroVec
@@ -372,7 +419,7 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 	if stats.RawSketch12 != nil || (!canDelay && (n > 1 || stats.Sketch.Width() > 0)) {
 		p.fast.zeroSpecDirty = true
 	}
-	w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, vec, canDelay, nil, stats.Trans, stats.ZeroIdx, n, stats.Sketch, &p.fast.zeroSpecDirty)
+	w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, vec, canDelay, nil, stats.Trans, stats.ZeroIdx, n, stats.Sketch, &p.fast.zeroSpecDirty, markHit)
 	return true
 }
 
@@ -839,6 +886,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	sketch ragel.DeferredSketch12,
 	isNumber bool,
 	specDirty *bool,
+	markHit bool,
 ) {
 	rawReq := w.emitReq
 	raw := clampRawSlice(rawReq, rawStart, rawEnd)
@@ -860,7 +908,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		st.rawTarget = text
 		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
-		if id.ValMask != 0 {
+		if markHit {
 			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
 		}
 		switch id.PropRole {
@@ -871,7 +919,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 				st.proto.request.agent.browserEngine = true
 			}
 		case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
-			if id.ValMask != 0 {
+			if markHit {
 				st.proto.trust |= HTTPTrustSyntaxInjection
 				st.proto.request.anomaly = max(st.proto.request.anomaly, 0.85)
 			}
@@ -1130,6 +1178,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	transN int,
 	sketch ragel.DeferredSketch12,
 	specDirty *bool,
+	markHit bool,
 ) {
 	rawReq := w.emitReq
 	raw := clampRawSlice(rawReq, rawStart, rawEnd)
@@ -1151,7 +1200,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		st.rawTarget = text
 		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
-		if id.ValMask != 0 {
+		if markHit {
 			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
 		}
 		switch id.PropRole {
@@ -1162,7 +1211,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 				st.proto.request.agent.browserEngine = true
 			}
 		case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
-			if id.ValMask != 0 {
+			if markHit {
 				st.proto.trust |= HTTPTrustSyntaxInjection
 				st.proto.request.anomaly = max(st.proto.request.anomaly, 0.85)
 			}

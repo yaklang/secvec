@@ -89,8 +89,9 @@ func numericDensity(digits, letters, symbols, width int) float32 {
 }
 
 type httpConstHeaderEntry struct {
-	prefix PVec2x
-	window ragel.SyntaxWindow
+	prefix      PVec2x
+	window      ragel.SyntaxWindow
+	rawByteMask [4]uint64
 }
 
 // Projection and selection are separate. IDs are emitted by the
@@ -100,7 +101,11 @@ var protocolVectors = sync.OnceValue(func() []httpConstHeaderEntry {
 	entries := make([]httpConstHeaderEntry, b.Len())
 	for i := range entries {
 		c := b.Column(i + 1)
-		entries[i] = httpConstHeaderEntry{prefix: projectProtocolFacts(c), window: c.Distribution.Syntax}
+		entries[i] = httpConstHeaderEntry{
+			prefix:      projectProtocolFacts(c),
+			window:      c.Distribution.Syntax,
+			rawByteMask: [4]uint64{c.Distribution.Alphabet[0], c.Distribution.Alphabet[1], 0, 0},
+		}
 	}
 	return entries
 })
