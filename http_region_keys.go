@@ -38,11 +38,13 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		RequireByteMask: maskRegexRuleCand,
 		HasByteMask:     true,
 		RequireMinLen:   4,
+		SkipTracks:      1 << ragel.TrackBase64,
 	})
 	b.SetSubMachineEOFGuard(s.subs.configLog, ragel.SubEOFGuard{
 		RequireByteMask: maskCfgLogCand,
 		HasByteMask:     true,
 		RequireMinLen:   24,
+		SkipTracks:      1 << ragel.TrackBase64,
 	})
 	b.SetSubMachineEOFGuard(s.subs.docCtx, ragel.SubEOFGuard{
 		RequireByteMask:      [4]uint64{docCandM0, docCandM1, ^uint64(0), ^uint64(0)},
@@ -53,6 +55,14 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		RequireMinLen:        3,
 		SkipTracks:           1 << ragel.TrackBase64,
 		OrAccessed:           true,
+	})
+	b.SetSubMachineEOFGuard(s.subs.scalarStream, ragel.SubEOFGuard{
+		RequireAnyFlags: []ragel.FlagID{
+			s.flags.ssTrigReqRec, s.flags.ssTrigUpload, s.flags.ssTrigJSON,
+			s.flags.ssTrigHPP, s.flags.ssTrigDest, s.flags.ssTrigXML, s.flags.ssTrigSQLCase,
+		},
+		RequireMinLen: 3,
+		SkipTracks:    1 << ragel.TrackBase64,
 	})
 }
 
@@ -181,6 +191,9 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 	// Short shell tail only runs when the pure-C99 escaped-newline suffix DFA accepted.
 	if entered&(1<<s.subs.shortShellTail) != 0 && !ctx.HasFlag(s.flags.shortShellTailCand) {
 		entered &^= 1 << s.subs.shortShellTail
+	}
+	if entered&(1<<s.subs.scalarStream) != 0 && !evalScalarStream(ctx, s, true) {
+		entered &^= 1 << s.subs.scalarStream
 	}
 	return entered
 }

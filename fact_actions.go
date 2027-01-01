@@ -83,6 +83,8 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 		ids.flags.cleanDangerRedirCandidate, ids.flags.publicDocConfigSlugURL,
 		ids.flags.inertXMLDoc, ids.flags.inertHTMLDoc, ids.flags.inertLineDoc,
 		ids.flags.partFnPrimaryScript, ids.flags.partFnSafeExt,
+		ids.flags.ssTrigReqRec, ids.flags.ssTrigUpload, ids.flags.ssTrigJSON,
+		ids.flags.ssTrigHPP, ids.flags.ssTrigDest, ids.flags.ssTrigXML, ids.flags.ssTrigSQLCase,
 	} {
 		if w := fid >> 6; int(w) < ragel.FlagWords {
 			passive[w] |= uint64(1) << (fid & 63)

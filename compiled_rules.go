@@ -316,6 +316,13 @@ type payloadFlagIDs struct {
 	inertLineDoc            ragel.FlagID
 	partFnPrimaryScript     ragel.FlagID
 	partFnSafeExt           ragel.FlagID
+	ssTrigReqRec            ragel.FlagID
+	ssTrigUpload            ragel.FlagID
+	ssTrigJSON              ragel.FlagID
+	ssTrigHPP               ragel.FlagID
+	ssTrigDest              ragel.FlagID
+	ssTrigXML               ragel.FlagID
+	ssTrigSQLCase           ragel.FlagID
 }
 
 type payloadSlotIDs struct {

@@ -95,10 +95,7 @@ var textViews = func() (views [4]*ragel.GrammarPlan) {
 }()
 
 var detectorViews = func() (views [4]*ragel.GrammarPlan) {
-	words, err := keywords()
-	if err != nil {
-		panic(err)
-	}
+	words := surfaceWords()
 	terminal := DetectorTextBinding()
 	expr := expressions()
 	expr.OverflowOnly = true

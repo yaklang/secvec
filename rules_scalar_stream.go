@@ -4,71 +4,13 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
-const (
-	ssReqRec uint8 = 1 << iota
-	ssUpload
-	ssJSON
-	ssHPP
-	ssDest
-	ssXML
-	ssSQLCase
-)
-
 type scalarStreamState struct {
-	spec     *embedRulesSpec
-	buf      [maxProofBytes]byte
-	n        int
-	mode     uint8
-	overflow bool
+	spec *embedRulesSpec
 }
 
-func (s *scalarStreamState) Reset() {
-	s.n = 0
-	s.mode = 0
-	s.overflow = false
-}
-
-func (s *scalarStreamState) enter(c *ragel.ActionCtx, mode uint8) {
-	if s.overflow {
-		return
-	}
-	if s.mode != 0 {
-		s.mode |= mode
-		return
-	}
-	ms := c.MatchStart()
-	if ms > maxProofBytes {
-		s.overflow = true
-		return
-	}
-	mb := c.MatchedBytes()
-	var lb []byte
-	if ms > 0 {
-		lb = c.Lookbehind(maxProofBytes)
-		if len(lb) < ms {
-			s.overflow = true
-			return
-		}
-	}
-	if len(lb)+len(mb) > len(s.buf) {
-		s.overflow = true
-		return
-	}
-	n := copy(s.buf[:], lb)
-	n += copy(s.buf[n:], mb)
-	s.n = n
-	s.mode = mode
-}
-
-func (s *scalarStreamState) Step(_ *ragel.ActionCtx, b byte) bool {
-	if s.n >= len(s.buf) {
-		s.overflow = true
-		return false
-	}
-	s.buf[s.n] = b
-	s.n++
-	return true
-}
+func (s *scalarStreamState) Reset()                       {}
+func (s *scalarStreamState) EOFOnly() bool                { return true }
+func (s *scalarStreamState) Step(*ragel.ActionCtx, byte) bool { return false }
 
 const (
 	scalarBehNone int32 = iota
@@ -176,145 +118,202 @@ func scalarBehFamily(code int32) string {
 	return ""
 }
 
-func (s *scalarStreamState) recordBehavior(c *ragel.ActionCtx, p scalarProof) bool {
-	if p.family == "" {
-		return false
-	}
-	beh := scalarBehCode(p.family)
-	if beh == 0 {
-		return false
-	}
-	c.SetReg(s.spec.regs.scalarProofBehavior, beh)
-	c.SetFlag(s.spec.flags.scalarProofHit)
-	return true
+func (s *scalarStreamState) OnEOF(c *ragel.ActionCtx) {
+	evalScalarStream(c, s.spec, false)
 }
 
-func (s *scalarStreamState) OnEOF(c *ragel.ActionCtx) {
-	if s.overflow || s.n < 3 || s.mode == 0 {
-		return
+func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool) bool {
+	if c.Track() == ragel.TrackBase64 {
+		return false
+	}
+	n := c.TrackLen()
+	if n < 3 || n > maxProofBytes {
+		return false
 	}
 	st := c.Stats()
 	if st.HasFences {
-		return
+		return false
 	}
-	b := s.buf[:s.n]
+	fl := &spec.flags
+	hasXML := c.Flag(fl.ssTrigXML)
+	hasReq := c.Flag(fl.ssTrigReqRec)
+	hasUpl := c.Flag(fl.ssTrigUpload)
+	hasJSON := c.Flag(fl.ssTrigJSON)
+	hasHPP := c.Flag(fl.ssTrigHPP)
+	hasDest := c.Flag(fl.ssTrigDest)
+	hasSQLCase := c.Flag(fl.ssTrigSQLCase)
+	if !(hasXML || hasReq || hasUpl || hasJSON || hasHPP || hasDest || hasSQLCase) {
+		return false
+	}
+	b := c.Lookbehind(maxProofBytes)
+	if len(b) != n {
+		return false
+	}
 	mask := &st.RawByteMask
 	if c.Track() == ragel.TrackDecoded {
 		mask = &st.NormByteMask
 	}
+	recordBeh := func(p scalarProof) bool {
+		if p.family == "" {
+			return false
+		}
+		beh := scalarBehCode(p.family)
+		if beh == 0 {
+			return false
+		}
+		if !dryRun {
+			c.SetReg(spec.regs.scalarProofBehavior, beh)
+			c.SetFlag(fl.scalarProofHit)
+		}
+		return true
+	}
+	emitted := false
 
-	if s.mode&ssXML != 0 {
-		if p := uploadConfigMasked(b, mask); s.recordBehavior(c, p) {
-			return
+	if hasXML {
+		if p := uploadConfigMasked(b, mask); recordBeh(p) {
+			return true
 		}
-		if p := serverScriptProofMasked(b, mask); s.recordBehavior(c, p) {
-			return
+		if p := serverScriptProofMasked(b, mask); recordBeh(p) {
+			return true
 		}
-		if p := requestRecordSOAPProof(b); s.recordBehavior(c, p) {
-			return
+		if p := requestRecordSOAPProof(b); recordBeh(p) {
+			return true
 		}
 		if !hasActiveXMLConstructStream(b) {
 			if checkInertXMLDocStream(b) {
-				c.SetFlag(s.spec.flags.inertXMLDoc)
+				if dryRun {
+					return true
+				}
+				c.SetFlag(fl.inertXMLDoc)
+				emitted = true
 			} else if checkInertHTMLOrMIMEHTMLStream(b) {
-				c.SetFlag(s.spec.flags.inertHTMLDoc)
+				if dryRun {
+					return true
+				}
+				c.SetFlag(fl.inertHTMLDoc)
+				emitted = true
 			}
 		}
 	}
 
-	if s.mode&ssReqRec != 0 {
-		if rm := requestRecordProof(b); s.recordBehavior(c, rm.scalarProof) {
-			return
+	if hasReq {
+		if rm := requestRecordProof(b); recordBeh(rm.scalarProof) {
+			return true
 		}
-		if p := (literalEvidence{}).uploadExcerpt(b, mask); s.recordBehavior(c, p) {
-			return
+		if p := (literalEvidence{}).uploadExcerpt(b, mask); recordBeh(p) {
+			return true
 		}
-		if p := uploadConfigMasked(b, mask); s.recordBehavior(c, p) {
-			return
+		if p := uploadConfigMasked(b, mask); recordBeh(p) {
+			return true
 		}
 		if plainHTTPMessageStream(b) {
-			c.SetFlag(s.spec.flags.inertLineDoc)
+			if dryRun {
+				return true
+			}
+			c.SetFlag(fl.inertLineDoc)
+			emitted = true
 		}
 	}
 
-	if s.mode&ssUpload != 0 {
+	if hasUpl {
 		// Classify multipart Content-Disposition filename extension for cross-part correlation.
 		if idx := findFilenameEqStream(b); idx >= 0 {
 			fn := trimFilenameTokenStream(b[idx:])
 			if dot := findLastByte(fn, '.'); dot > 0 && dot+1 < len(fn) {
 				ext := fn[dot+1:]
 				if isPrimaryScriptExt(ext) {
-					c.SetFlag(s.spec.flags.partFnPrimaryScript)
+					if dryRun {
+						return true
+					}
+					c.SetFlag(fl.partFnPrimaryScript)
+					emitted = true
 				} else if isSafeTailExt(ext) && !isExecExt(ext) {
-					c.SetFlag(s.spec.flags.partFnSafeExt)
+					if dryRun {
+						return true
+					}
+					c.SetFlag(fl.partFnSafeExt)
+					emitted = true
 				}
 			}
 		}
-		if p := (literalEvidence{}).uploadExcerpt(b, mask); s.recordBehavior(c, p) {
-			return
+		if p := (literalEvidence{}).uploadExcerpt(b, mask); recordBeh(p) {
+			return true
 		}
-		if p := uploadFilenameMasked(b, false, mask); s.recordBehavior(c, p) {
-			return
+		if p := uploadFilenameMasked(b, false, mask); recordBeh(p) {
+			return true
 		}
-		if p := uploadConfigMasked(b, mask); s.recordBehavior(c, p) {
-			return
+		if p := uploadConfigMasked(b, mask); recordBeh(p) {
+			return true
 		}
-		if p := serverScriptProofMasked(b, mask); s.recordBehavior(c, p) {
-			return
+		if p := serverScriptProofMasked(b, mask); recordBeh(p) {
+			return true
 		}
 		if sliceHasPrefixASCII(b, "filename=") && plainFileRecordStream(b) {
-			c.SetFlag(s.spec.flags.inertLineDoc)
+			if dryRun {
+				return true
+			}
+			c.SetFlag(fl.inertLineDoc)
+			emitted = true
 		}
 	}
 
-	if s.mode&ssJSON != 0 {
+	if hasJSON {
 		tb := trimScalar(b)
 		if len(tb) >= 5 && (tb[0] == '{' || tb[0] == '[' || operandStarts(tb, "\xef\xbb\xbf{")) {
-			if p := jsonParserDifferentialMasked(b, true, mask); s.recordBehavior(c, p) {
-				return
+			if p := jsonParserDifferentialMasked(b, true, mask); recordBeh(p) {
+				return true
 			}
-			if p := proveScalarMasked(b, mask); s.recordBehavior(c, p) {
-				return
+			if p := proveScalarMasked(b, mask); recordBeh(p) {
+				return true
 			}
 		}
 	}
 
-	if s.mode&ssHPP != 0 {
-		if p := hppScalarProof(b); s.recordBehavior(c, p) {
-			return
+	if hasHPP {
+		if p := hppScalarProof(b); recordBeh(p) {
+			return true
 		}
 	}
 
-	if s.mode&ssDest != 0 {
+	if hasDest {
 		if p := destinationProof(b, incidentalDestination, nil); p.family != "" {
 			if p.family == ClassOpenRedirect {
-				if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
-					c.SetReg(s.spec.regs.scalarNavBehavior, scalarBehOpenRedirect|0x100)
-				} else {
-					c.SetReg(s.spec.regs.scalarNavBehavior, scalarBehOpenRedirect)
+				if dryRun {
+					return true
 				}
-				c.SetFlag(s.spec.flags.scalarProofHit)
-				return
+				if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+					c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|0x100)
+				} else {
+					c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect)
+				}
+				c.SetFlag(fl.scalarProofHit)
+				return true
 			}
-			if s.recordBehavior(c, p) {
-				return
+			if recordBeh(p) {
+				return true
 			}
 		}
 		if p := destinationProof(b, navigationDestination, nil); p.family != "" {
 			beh := scalarBehCode(p.family)
 			if beh != 0 {
-				c.SetReg(s.spec.regs.scalarNavBehavior, beh|0x100)
-				c.SetFlag(s.spec.flags.scalarProofHit)
-				return
+				if dryRun {
+					return true
+				}
+				c.SetReg(spec.regs.scalarNavBehavior, beh|0x100)
+				c.SetFlag(fl.scalarProofHit)
+				return true
 			}
 		}
 	}
 
-	if s.mode&ssSQLCase != 0 && len(b) <= 256 && nestedSQLCaseConstantStream(b) {
-		c.SetReg(s.spec.regs.scalarProofBehavior, scalarBehSQL)
-		c.SetFlag(s.spec.flags.scalarProofHit)
-		return
+	if hasSQLCase && len(b) <= 256 && nestedSQLCaseConstantStream(b) {
+		if !dryRun {
+			c.SetReg(spec.regs.scalarProofBehavior, scalarBehSQL)
+			c.SetFlag(fl.scalarProofHit)
+		}
+		return true
 	}
+	return emitted
 }
 
 func nestedSQLCaseConstantStream(b []byte) bool {
@@ -350,65 +349,65 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	f.inertLineDoc = b.ObservationFlag()
 	f.partFnPrimaryScript = b.ObservationFlag()
 	f.partFnSafeExt = b.ObservationFlag()
+	f.ssTrigReqRec = b.ObservationFlag()
+	f.ssTrigUpload = b.ObservationFlag()
+	f.ssTrigJSON = b.ObservationFlag()
+	f.ssTrigHPP = b.ObservationFlag()
+	f.ssTrigDest = b.ObservationFlag()
+	f.ssTrigXML = b.ObservationFlag()
+	f.ssTrigSQLCase = b.ObservationFlag()
 	r.scalarProofBehavior = b.Reg("scalar_proof_beh")
 	r.scalarNavBehavior = b.Reg("scalar_nav_beh")
 
-	id := b.RegisterTrackState("scalar_stream", false, func() ragel.TrackState {
+	id := b.RegisterTrackState("scalar_stream", true, func() ragel.TrackState {
 		return &scalarStreamState{spec: m.spec}
 	})
 	m.spec.subs.scalarStream = id
 
-	enterMode := func(mode uint8) func(*ragel.ActionCtx) {
-		return func(c *ragel.ActionCtx) {
-			if c.Track() == ragel.TrackBase64 || c.MatchStart() > maxProofBytes {
-				return
-			}
-			c.EnterSubMachine(id)
-			s := c.TrackState(id).(*scalarStreamState)
-			s.enter(c, mode)
-		}
+	// Pure C99 flag triggers (zero Go OnMatch callbacks, zero C99 yields):
+	// scalarStream executes strictly at EOF when at least one trigger fired.
+	ruleTrig := func(flag ragel.FlagID, pat ragel.Expr) {
+		b.RuleFlag(flag, b.GuardTrack(ragel.TrackMaskRaw|ragel.TrackMaskDecoded, b.GuardOffsetBelow(maxProofBytes, pat)))
 	}
-	enterPrefix := enterMode
-	enterMatch := enterMode
 
 	// Keep trim_soi free of ASCII letters so C99 soi_possible kills prefix tries at byte 0
 	// on ordinary text fields, preserving ragel_plain_pred2 throughput.
 	// 1. Embedded HTTP request / smuggling records & benign HTTP message logs.
-	b.OnMatch(ciLitGroup(b,
+	ruleTrig(f.ssTrigReqRec, ciLitGroup(b,
 		" http/1.", " http/2", "\ntransfer-encoding:", "\ncontent-length:",
 		"\npost ", "\nget ", "\nput ", "\ndelete ", "\nhead ", "\noptions ", "\npatch ",
 		"0\r\n\r\n", "0\n\n",
-	), enterMatch(ssReqRec))
-	b.OnMatch(b.GuardLineStart(ciLitGroup(b,
+	))
+	ruleTrig(f.ssTrigReqRec, b.GuardLineStart(ciLitGroup(b,
 		"http/1.", "http/2", "transfer-encoding:", "content-length:", "pri * ",
-	)), enterMatch(ssReqRec))
+	)))
 
 	// 2. Upload filenames, multipart excerpts, server upload configs, & benign file records.
-	b.OnMatch(b.GuardLineStart(ciLitGroup(b,
+	ruleTrig(f.ssTrigUpload, b.GuardLineStart(ciLitGroup(b,
 		"addtype ", "sethandler ", "addhandler ", "forcetype ",
 		"php_value ", "php_flag ", "auto_prepend", "auto_append",
-	)), enterMatch(ssUpload))
-	b.OnMatch(ciLitGroup(b,
+	)))
+	ruleTrig(f.ssTrigUpload, ciLitGroup(b,
 		"content-disposition:", "filename=", "filename*=",
 		".php", ".pht", ".phar", ".jsp", ".jspx", ".asp", ".aspx", ".ashx", ".asmx",
 		".cfm", ".cgi", ".war", ".htaccess", "web.config", ".user.ini", "::$data", ".shtml",
-	), enterMatch(ssUpload))
-	b.OnMatch(b.Lit("\xe2\x80\xae"), enterMatch(ssUpload))
-	b.OnMatch(b.Lit("\xef\xbc\x8e"), enterMatch(ssUpload))
+	))
+	ruleTrig(f.ssTrigUpload, b.Lit("\xe2\x80\xae"))
+	ruleTrig(f.ssTrigUpload, b.Lit("\xef\xbc\x8e"))
 
 	// 3. XML / HTML markup SOI (covers inert XML/HTML doc verification + upload/SOAP/script proofs).
-	b.OnPrefix(ragel.PrefixTrimSOI, false, enterPrefix(ssXML), "<")
-	b.OnMatch(b.GuardLineStart(ciLitGroup(b, "content-type:")), enterMatch(ssXML))
+	b.PrefixFlag(ragel.PrefixTrimSOI, false, f.ssTrigXML, "<")
+	ruleTrig(f.ssTrigXML, b.GuardLineStart(ciLitGroup(b, "content-type:")))
 
-	b.OnMatch(ciLitGroup(b, "case when "), enterMatch(ssSQLCase))
+	ruleTrig(f.ssTrigSQLCase, ciLitGroup(b, "case when "))
 
 	// 4. JSON parser differentials & actionable JSON records (sparse triggers: zero wakeups on clean JSON).
-	b.OnMatch(b.GuardLineStart(ciLitGroup(b,
+	ruleTrig(f.ssTrigJSON, b.GuardLineStart(ciLitGroup(b,
 		"{'", "{/", "[[[[", "{{{{",
-	)), enterMatch(ssJSON))
-	b.OnMatch(b.Lit("\xef\xbb\xbf{"), enterMatch(ssJSON))
-	b.OnMatch(b.Lit("{\"／／"), enterMatch(ssJSON))
-	b.OnMatch(ciLitGroup(b,
+	)))
+	ruleTrig(f.ssTrigJSON, b.Lit("\xef\xbb\xbf{"))
+	ruleTrig(f.ssTrigJSON, b.Lit("{\"／／"))
+	ruleTrig(f.ssTrigJSON, ciLitGroup(b,
 		"\"cmd\"", "\"command\"", "\"exec\"", "\"admin\"", "\"role\"",
 		"\"__proto__\"", "\"constructor\"", "\"prototype\"", "\"@type\"",
 		"\"$where\"", "\"$ne\"", "\"$gt\"", "\"$lt\"", "\"$regex\"", "\"$eq\"",
@@ -418,33 +417,33 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"\" role", "\" admin", "\" cmd", "role \"", "admin \"", "cmd \"",
 		":nan", ":infinity", ":-infinity", ":+1", ":+0", ":0x", ": 0x",
 		"\\u0000", "\\u00", ",}", ",]",
-	), enterMatch(ssJSON))
+	))
 
 	// 5. Embedded HPP parameter records (sparse: never wake on bare %26 or common &id= in benign URLs).
-	b.OnMatch(ciLitGroup(b,
+	ruleTrig(f.ssTrigHPP, ciLitGroup(b,
 		"%2526", "%26role", "%26admin", "%26amount", "%26price",
 		"%26action", "%26email", "%26account", "%26status", "%26perm", "%26scope", "%26token",
 		"&role=", "&admin=", "&amount=", "&price=",
 		"&action=", "&email=", "&account=", "&status=", "&perm", "&scope=", "&token=",
 		";role=", ";admin=", ";user=", ";id=", ";amount=", ";price=",
-	), enterMatch(ssHPP))
+	))
 
 	// 6. Dangerous URL schemes, relative authority redirects, and internal SSRF destinations.
-	b.OnPrefix(ragel.PrefixTrimSOI, true, enterPrefix(ssDest),
+	b.PrefixFlag(ragel.PrefixTrimSOI, true, f.ssTrigDest,
 		"//", "/\\", "\\\\", "%2f%2f", "%5c",
 	)
-	b.OnMatch(b.GuardLineStart(ciLitGroup(b,
+	ruleTrig(f.ssTrigDest, b.GuardLineStart(ciLitGroup(b,
 		"file:", "gopher:", "dict:", "ldap:", "ldaps:", "ftp:", "sftp:", "tftp:",
 		"jar:", "netdoc:", "php:", "expect:", "data:", "javascript:", "vbscript:", "phar:",
 		"http%3a", "https%3a",
-	)), enterMatch(ssDest))
-	b.OnMatch(ciLitGroup(b,
+	)))
+	ruleTrig(f.ssTrigDest, ciLitGroup(b,
 		"://127.", "://169.254.", "://10.", "://192.168.", "://172.", "://localhost",
 		"://0.", "://0x", "://[", "@127.", "@localhost", "@169.254.",
 		"%40127.", "%40localhost", "%40169.254.", "%400.", "%40[",
 		":/\\", ":\\/", ":\\\\", "///",
 		"metadata.google", "100.100.100.200", ".nip.io", ".xip.io", ".sslip.io", ".localtest.me",
-	), enterMatch(ssDest))
+	))
 }
 
 func hasActiveXMLConstructStream(b []byte) bool {
