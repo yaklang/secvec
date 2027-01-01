@@ -53,6 +53,8 @@ type payloadRegIDs struct {
 	docObsFacts                 ragel.RegID
 	shortShellEnd               ragel.RegID
 	shortShellKind              ragel.RegID
+	scalarProofBehavior         ragel.RegID
+	scalarNavBehavior           ragel.RegID
 }
 
 type payloadSubIDs struct {
@@ -66,6 +68,7 @@ type payloadSubIDs struct {
 	descriptorLiteral ragel.SubMachineID
 	qualifiedLabel    ragel.SubMachineID
 	quantityLabel     ragel.SubMachineID
+	scalarStream      ragel.SubMachineID
 }
 
 type payloadDFAIDs struct {

@@ -310,6 +310,12 @@ type payloadFlagIDs struct {
 	escapedComparison       ragel.FlagID
 	docBenignClosedTag      ragel.FlagID
 	docBenignHTMLContainer  ragel.FlagID
+	scalarProofHit          ragel.FlagID
+	inertXMLDoc             ragel.FlagID
+	inertHTMLDoc            ragel.FlagID
+	inertLineDoc            ragel.FlagID
+	partFnPrimaryScript     ragel.FlagID
+	partFnSafeExt           ragel.FlagID
 }
 
 type payloadSlotIDs struct {

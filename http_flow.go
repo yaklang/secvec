@@ -657,6 +657,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					_, name = sliceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
 				}
 			case plans.FlowPartHeader, plans.FlowPartData:
+				if id.Part == plans.FlowPartData && isPureBinaryMediaPart(res, v) {
+					return
+				}
 				loc, name, container = LocBody, pendingPart, httpMultipart
 			case plans.FlowBody, plans.FlowOpaque:
 				loc, name = LocBody, "_body"

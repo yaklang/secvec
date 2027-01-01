@@ -16,6 +16,7 @@ type payloadActions struct {
 	numbers *coordinateIDs
 	*embedRulesSpec
 	independent         [ragel.FlagWords]uint64
+	corroboratedFlags   [ragel.FlagWords]uint64
 	passiveFlags        [ragel.FlagWords]uint64
 	classicalAndHexMask [ragel.FlagWords]uint64
 	chains              int
@@ -80,6 +81,8 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 		ids.flags.xmlCloseTag, ids.flags.htmlDocMarkup,
 		ids.flags.urlAuthCue, ids.flags.urlSchemePrefix,
 		ids.flags.cleanDangerRedirCandidate, ids.flags.publicDocConfigSlugURL,
+		ids.flags.inertXMLDoc, ids.flags.inertHTMLDoc, ids.flags.inertLineDoc,
+		ids.flags.partFnPrimaryScript, ids.flags.partFnSafeExt,
 	} {
 		if w := fid >> 6; int(w) < ragel.FlagWords {
 			passive[w] |= uint64(1) << (fid & 63)
@@ -94,7 +97,7 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 			classicalAndHex[w] |= uint64(1) << (fid & 63)
 		}
 	}
-	return &payloadActions{a, numbers, ids, mask, passive, classicalAndHex, program.NumChains()}, nil
+	return &payloadActions{a, numbers, ids, mask, corroboratedFlagMask(&ids.flags), passive, classicalAndHex, program.NumChains()}, nil
 }
 
 type segmentPolicy struct {

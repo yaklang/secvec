@@ -23,6 +23,11 @@ type httpProtocolFacts struct {
 	cookieAnomalies       int
 	cookieDuplicates      int
 	cookieNamesIncomplete bool
+	curPartFnScript       bool
+	curPartFnSafe         bool
+	curPartCTDisguise     bool
+	curPartCTExec         bool
+	uploadBehavior        bool
 }
 
 func (r *FieldResult) liveFacts() *ragel.FieldFacts {
@@ -174,6 +179,45 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 	case plans.FlowPartHeader, plans.FlowPartData:
 		p.request.upload = true
 		p.request.bodyUpload = true
+		pl, _ := httpPayloadActions()
+		hasAct := pl != nil && res.liveAct.Available(ragel.TrackRaw)
+		if id.Part == plans.FlowPartHeader {
+			if hasAct {
+				fl := &pl.flags
+				if res.liveAct.Flag(ragel.TrackRaw, fl.partFnPrimaryScript) {
+					p.curPartFnScript = true
+				}
+				if res.liveAct.Flag(ragel.TrackRaw, fl.partFnSafeExt) {
+					p.curPartFnSafe = true
+				}
+			}
+			if lf.Raw.Classes&plans.PartHeaderDisguise != 0 {
+				p.curPartCTDisguise = true
+			}
+			if lf.Raw.Classes&plans.PartHeaderExec != 0 {
+				p.curPartCTExec = true
+			}
+			if (p.curPartFnScript && (p.curPartCTDisguise || p.curPartCTExec)) ||
+				(p.curPartFnSafe && p.curPartCTExec) {
+				p.uploadBehavior = true
+			}
+		} else {
+			execBody := lf.Raw.Classes&plans.PartBodyExecMagic != 0
+			if !execBody && hasAct {
+				fl := &pl.flags
+				execBody = res.liveAct.Flag(ragel.TrackRaw, fl.phpOpenTag) ||
+					res.liveAct.Flag(ragel.TrackRaw, fl.erbOpenTag) ||
+					res.liveAct.Flag(ragel.TrackRaw, fl.hardXSS) ||
+					res.liveAct.Chain(ragel.TrackRaw, pl.ids.webshellPHP).Unfenced > 0
+			}
+			if execBody && (p.curPartFnScript || p.curPartFnSafe || p.curPartCTDisguise || p.curPartCTExec) {
+				p.uploadBehavior = true
+			}
+			p.curPartFnScript = false
+			p.curPartFnSafe = false
+			p.curPartCTDisguise = false
+			p.curPartCTExec = false
+		}
 	case plans.FlowJSONName, plans.FlowJSONString, plans.FlowJSONLiteral:
 		if hasVec && vec != nil && vec[DimStructuredLike] >= 0.65 {
 			p.request.bodyRPC = p.request.bodyRPC || p.request.rpcMedia
@@ -264,4 +308,65 @@ func shouldAdmitHeaderValue(prop ragel.PropertyIdentity, state FieldState, v *PV
 		return false
 	}
 	return !isDroppedTransportHeaderRole(prop.Role)
+}
+
+// isPureBinaryMediaPart reports whether a multipart FlowPartData payload starts
+// with a verified binary media magic signature (PNG/JPEG/GIF/PDF/ZIP/RIFF/GZIP)
+// and carries zero executable, polyglot, or injection attack signals from the
+// single-pass StreamProgram.
+func isPureBinaryMediaPart(res *FieldResult, v *PVec2x) bool {
+	if res == nil || res.Identity.Part != plans.FlowPartData {
+		return false
+	}
+	lf := res.liveFacts()
+	if lf.Raw.Classes&plans.PartBodyMediaMagic == 0 || lf.Raw.Classes&plans.PartBodyExecMagic != 0 {
+		return false
+	}
+	if res.liveAct.Available(ragel.TrackRaw) {
+		pl, _ := httpPayloadActions()
+		if pl != nil {
+			fl := &pl.flags
+			act := &res.liveAct
+			if act.Flag(ragel.TrackRaw, fl.phpOpenTag) ||
+				act.Flag(ragel.TrackRaw, fl.erbOpenTag) ||
+				act.Flag(ragel.TrackRaw, fl.hardXSS) ||
+				act.Flag(ragel.TrackRaw, fl.scalarProofHit) ||
+				act.Flag(ragel.TrackRaw, fl.xxeActive) ||
+				act.Flag(ragel.TrackRaw, fl.hardXXE) ||
+				act.Flag(ragel.TrackRaw, fl.hardCmdUnix) ||
+				act.Flag(ragel.TrackRaw, fl.hardCmdWin) ||
+				act.Flag(ragel.TrackRaw, fl.hardSQLCore) ||
+				act.Flag(ragel.TrackRaw, fl.sstiDoubleBraceGadget) ||
+				act.Flag(ragel.TrackRaw, fl.sensFileAnyHit) ||
+				act.Flag(ragel.TrackRaw, fl.highRiskFile) ||
+				act.Flag(ragel.TrackRaw, fl.maskedSystemPath) {
+				return false
+			}
+			id := &pl.ids
+			if act.Chain(ragel.TrackRaw, id.webshellPHP).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.webshellExecIn).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.webshellExecBare).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.xssScriptOpen).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.xssEventAttr).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.cmdShellExec).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.cmdSubshell).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.xxeEntitySys).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.sqlUnionCore).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.jndiLookup).Hits != 0 ||
+				act.Chain(ragel.TrackRaw, id.pathSensitiveFile).Hits != 0 {
+				return false
+			}
+		}
+	}
+	if v != nil {
+		if v[DimPrimWebShellCode] >= 0.25 || v[DimPrimXSSTagDOM] >= 0.25 ||
+			v[DimPrimXSSEventProto] >= 0.25 || v[DimPrimSQLDML] >= 0.25 ||
+			v[DimPrimSQLFunc] >= 0.25 || v[DimPrimCmdShellMeta] >= 0.25 ||
+			v[DimPrimCmdBinOS] >= 0.25 || v[DimPrimPathTraversal] >= 0.25 ||
+			v[DimPrimXXEEntity] >= 0.25 || v[DimPrimTemplateExpr] >= 0.25 ||
+			v[DimPrimSSRFNetScheme] >= 0.25 || v[DimPrimDeserMagic] >= 0.25 {
+			return false
+		}
+	}
+	return true
 }

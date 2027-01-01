@@ -149,6 +149,8 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 		act.Register(ragel.TrackRaw, p.regs.scriptEnd) == 0 &&
 		act.Register(ragel.TrackRaw, p.regs.attributeEnd) == 0 &&
 		act.Register(ragel.TrackRaw, p.regs.scalarLaunch) == 0 &&
+		act.Register(ragel.TrackRaw, p.regs.scalarProofBehavior) == 0 &&
+		act.Register(ragel.TrackRaw, p.regs.scalarNavBehavior) == 0 &&
 		act.Register(ragel.TrackRaw, p.regs.obfSSRFRisk) == 0 &&
 		act.Register(ragel.TrackRaw, p.regs.obfRedirRisk) == 0 &&
 		act.Register(ragel.TrackRaw, p.regs.bareOpenRedirScore) == 0 &&

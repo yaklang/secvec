@@ -4,7 +4,7 @@ import "github.com/yaklang/minirehs/ragel"
 
 // Selection runs on the blank line, after committing all controlling
 // headers. A conflict cannot authorize a parameter decoder.
-func endHeaders(reply bool) []ragel.Op {
+func endHeaders(reply, detector bool) []ragel.Op {
 	ops := []ragel.Op{
 		ragel.Mark(AmbiguousLength).If(HasTransfer).Unless(Chunked),
 		malformed.If(AmbiguousLength),
@@ -14,21 +14,81 @@ func endHeaders(reply bool) []ragel.Op {
 		ragel.Jump("chunk-size").If(Chunked).Unless(AmbiguousLength),
 	}
 	if !reply {
-		ops = append(ops, ragel.Stop().Unless(HasLength|HasTransfer))
+		if detector {
+			ops = append(ops,
+				ragel.Jump("unframed-multipart").If(Multipart).Unless(HasLength|HasTransfer|Chunked|AmbiguousLength),
+				ragel.Jump("unframed-json").If(JSON).Unless(HasLength|HasTransfer|Chunked|AmbiguousLength),
+				ragel.Jump("unframed-form").If(Form).Unless(HasLength|HasTransfer|Chunked|AmbiguousLength),
+				ragel.Jump("unframed-body").Unless(HasLength|HasTransfer|Multipart|JSON|Form),
+			)
+		} else {
+			ops = append(ops, ragel.Stop().Unless(HasLength|HasTransfer))
+		}
 	}
-	ops = append(ops, ragel.BeginEnvelope().If(JSON).Unless(Chunked|AmbiguousLength), ragel.BeginEnvelope().If(Multipart).Unless(Chunked|AmbiguousLength))
-	ops = append(ops, ragel.Jump("parts-leading").If(Multipart).Unless(Chunked|AmbiguousLength))
-	ops = append(ops, ragel.Jump("json-root").If(JSON).Unless(Chunked|AmbiguousLength))
-	if !reply {
+	if !reply && detector {
 		ops = append(ops,
-			ragel.Jump("form").If(Form).Unless(Chunked|AmbiguousLength))
+			ragel.BeginEnvelope().If(JSON|HasLength).Unless(Chunked|AmbiguousLength),
+			ragel.BeginEnvelope().If(Multipart|HasLength).Unless(Chunked|AmbiguousLength),
+			ragel.Jump("parts-leading").If(Multipart|HasLength).Unless(Chunked|AmbiguousLength),
+			ragel.Jump("json-root").If(JSON|HasLength).Unless(Chunked|AmbiguousLength),
+			ragel.Jump("form").If(Form|HasLength).Unless(Chunked|AmbiguousLength),
+		)
+	} else {
+		ops = append(ops, ragel.BeginEnvelope().If(JSON).Unless(Chunked|AmbiguousLength), ragel.BeginEnvelope().If(Multipart).Unless(Chunked|AmbiguousLength))
+		ops = append(ops, ragel.Jump("parts-leading").If(Multipart).Unless(Chunked|AmbiguousLength))
+		ops = append(ops, ragel.Jump("json-root").If(JSON).Unless(Chunked|AmbiguousLength))
+		if !reply {
+			ops = append(ops,
+				ragel.Jump("form").If(Form).Unless(Chunked|AmbiguousLength))
+		}
 	}
 	return append(ops, ragel.Bound().If(HasLength).Unless(AmbiguousLength))
 }
 
-func entity(s ragel.States, reply bool) {
+func entity(s ragel.States, reply, detector bool) {
 	jsonFields(s)
 	s["body"] = []ragel.Edge{ragel.Otherwise("", ragel.Take(Body)), ragel.AtEnd(ragel.Flush())}
+	if !reply && detector {
+		partial := ragel.Report(ragel.Partial)
+		s["unframed-body"] = []ragel.Edge{
+			ragel.Otherwise("body", partial, ragel.Take(Body)),
+			ragel.AtEnd(),
+		}
+		s["unframed-multipart"] = []ragel.Edge{
+			ragel.Otherwise("parts-leading", partial, ragel.BeginEnvelope(), ragel.Delimited(Opaque)),
+			ragel.AtEnd(),
+		}
+		s["unframed-form"] = []ragel.Edge{
+			ragel.On("=", "form-value", partial, ragel.Link(FormName)),
+			ragel.On("&", "form", partial, ragel.Flush()),
+			ragel.Otherwise("form", partial, ragel.Take(FormName)),
+			ragel.AtEnd(),
+		}
+		obj := ragel.Leave(JSONObjectScope, "json-done")
+		arr := ragel.Leave(JSONArrayScope, "json-done")
+		s["unframed-json"] = []ragel.Edge{
+			ragel.On(jsonWS, "unframed-json-ws", partial, ragel.BeginEnvelope()),
+			ragel.On("{", "json-object", partial, ragel.BeginEnvelope(), ragel.Enter(JSONObjectScope, "json-done", "opaque")),
+			ragel.On("[", "json-array", partial, ragel.BeginEnvelope(), ragel.Enter(JSONArrayScope, "json-done", "opaque")),
+			ragel.On("\"", "json-root-string", partial, ragel.BeginEnvelope()),
+			ragel.On("}", "", partial, ragel.BeginEnvelope(), malformed, obj),
+			ragel.On("]", "", partial, ragel.BeginEnvelope(), malformed, arr),
+			ragel.On(",", "json-recover", partial, ragel.BeginEnvelope(), malformed),
+			ragel.Otherwise("json-root-atom", partial, ragel.BeginEnvelope(), ragel.Take(JSONLiteral)),
+			ragel.AtEnd(),
+		}
+		s["unframed-json-ws"] = []ragel.Edge{
+			ragel.On(jsonWS, ""),
+			ragel.On("{", "json-object", ragel.Enter(JSONObjectScope, "json-done", "opaque")),
+			ragel.On("[", "json-array", ragel.Enter(JSONArrayScope, "json-done", "opaque")),
+			ragel.On("\"", "json-root-string"),
+			ragel.On("}", "", malformed, obj),
+			ragel.On("]", "", malformed, arr),
+			ragel.On(",", "json-recover", malformed),
+			ragel.Otherwise("json-root-atom", ragel.Take(JSONLiteral)),
+			ragel.AtEnd(ragel.Report(ragel.Invalid)),
+		}
+	}
 	const hex = "0123456789abcdefABCDEF"
 	bad := ragel.Otherwise("broken", ragel.Flush(), malformed)
 	s["broken"] = []ragel.Edge{ragel.On("\n", "opaque"), ragel.Otherwise(""), ragel.AtEnd(ragel.Flush())}

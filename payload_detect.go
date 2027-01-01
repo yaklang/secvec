@@ -162,6 +162,11 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		structBuf   *structureBuffers
 		structFacts StructureFacts
 		gotStruct   bool
+		behFamily   string
+		behDecoded  bool
+		inertXML    bool
+		inertLine   bool
+		noHardXML   bool
 	)
 	if structure != nil {
 		structBuf = new(structureBuffers)
@@ -179,8 +184,82 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	if err := session.resetPayloadDetect(0, len(raw), sig, emit); err != nil {
 		return PayloadDetection{Incomplete: true, Review: true}, err
 	}
-	if visit != nil || views != nil || structure != nil {
-		if err := session.ObserveActions(func(fa FieldActionFacts) {
+	plAct, _ := standaloneActions()
+	if err := session.ObserveActions(func(fa FieldActionFacts) {
+		if plAct != nil && fa.Actions.Status() == 0 {
+			if st, ok := fa.Actions.StatisticsPtr(); ok && st != nil && !st.HasFences {
+				act := fa.Actions.Results()
+				hasDec := st.HasDecoded && st.NormLen > 0 && act.Available(ragel.TrackDecoded)
+				fl, regs := &plAct.flags, &plAct.regs
+				for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+					if tr == ragel.TrackDecoded && !hasDec {
+						break
+					}
+					if beh := act.Register(tr, regs.scalarProofBehavior); beh != 0 {
+						if fam := scalarBehFamily(beh); fam != "" {
+							behFamily, behDecoded = fam, tr == ragel.TrackDecoded
+							break
+						}
+					}
+					if navReg := act.Register(tr, regs.scalarNavBehavior); navReg != 0 && navReg&0x100 == 0 {
+						if fam := scalarBehFamily(navReg & 0xff); fam != "" {
+							behFamily, behDecoded = fam, tr == ragel.TrackDecoded
+							break
+						}
+					}
+					if st.NullBytes == 0 {
+						if act.Flag(tr, fl.templateProduct) || act.Flag(tr, fl.templateRuntime) {
+							behFamily, behDecoded = ClassSSTI, tr == ragel.TrackDecoded || act.Flag(tr, fl.templateFolded)
+							break
+						}
+						if act.Flag(tr, fl.nativeWord) || act.Flag(tr, fl.nativeBinding) || act.Flag(tr, fl.sliceProgram) {
+							behFamily, behDecoded = ClassCMDi, tr == ragel.TrackDecoded
+							break
+						}
+						if act.Flag(tr, fl.headerTransition) {
+							behFamily, behDecoded = ClassCRLF, tr == ragel.TrackDecoded
+							break
+						}
+						if act.Flag(tr, fl.interruptedClause) {
+							behFamily, behDecoded = ClassSQLi, tr == ragel.TrackDecoded || act.Flag(tr, fl.encodedPredicate)
+							break
+						}
+					}
+					if act.Register(tr, regs.scalarLaunch) != 0 {
+						behFamily, behDecoded = ClassCMDi, tr == ragel.TrackDecoded
+						break
+					}
+					if act.Flag(tr, fl.maskedSystemPath) {
+						behFamily, behDecoded = ClassPathTraversal, tr == ragel.TrackDecoded
+						break
+					}
+					if act.Flag(tr, fl.callbackEndpoint) {
+						behFamily, behDecoded = ClassReconScanner, tr == ragel.TrackDecoded
+						break
+					}
+					if (act.Flag(tr, fl.dangerSchemeWithHost) && act.Flag(tr, fl.nonFileDangerScheme)) || act.Flag(tr, fl.uriSchemeGopher) {
+						behFamily, behDecoded = ClassSSRF, tr == ragel.TrackDecoded
+						break
+					}
+				}
+				if behFamily == "" && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
+					if act.VisibleFlag(hasDec, fl.inertXMLDoc) {
+						inertXML = true
+						noHardXML = payloadVerifyInertXMLNoHard(&act, plAct, hasDec)
+					} else if act.VisibleFlag(hasDec, fl.inertHTMLDoc) {
+						inertXML = true
+						noHardXML = payloadVerifyInertHTMLNoHard(&act, plAct, hasDec)
+					}
+					if act.VisibleFlag(hasDec, fl.inertLineDoc) &&
+						act.Chain(ragel.TrackRaw, plAct.ids.reconScanner).Unfenced == 0 &&
+						act.Chain(ragel.TrackRaw, plAct.ids.pathSensitiveFile).Unfenced == 0 &&
+						(!hasDec || (act.Chain(ragel.TrackDecoded, plAct.ids.reconScanner).Unfenced == 0 && act.Chain(ragel.TrackDecoded, plAct.ids.pathSensitiveFile).Unfenced == 0)) {
+						inertLine = true
+					}
+				}
+			}
+		}
+		if visit != nil || views != nil || structure != nil {
 			obs.Capture(fa)
 			if visit != nil || views != nil {
 				gotContent = contentObs.Capture(fa.Actions, summaryDecodeBytes)
@@ -200,9 +279,9 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 					fa.Actions.ReadInterpretations(&structFacts.readings, false)
 				}
 			}
-		}); err != nil {
-			return PayloadDetection{Incomplete: true, Review: true}, err
 		}
+	}); err != nil {
+		return PayloadDetection{Incomplete: true, Review: true}, err
 	}
 	used, err := session.Feed(raw, true)
 	if err != nil {
@@ -275,8 +354,21 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	if incomplete && !alert {
 		review = true
 	}
+	source := PayloadFromModel
 	family := p.Label
 	risk := p.Credibility
+	localized := false
+	decoded := false
+	if (alert || review) && behFamily == "" {
+		if inertXML && noHardXML && (family == ClassXXE || family == ClassXSS || family == ClassPathTraversal) {
+			alert, review, source, family, risk = false, false, PayloadFromContext, "", 0
+		} else if inertLine && (family == ClassCRLF || family == ClassHTTPSmuggling || family == ClassXSS) {
+			alert, review, source, family, risk = false, false, PayloadFromContext, "", 0
+		}
+	}
+	if !alert && behFamily != "" {
+		alert, review, source, family, risk, localized, decoded = true, false, PayloadFromBehavior, behFamily, 1, true, behDecoded
+	}
 	if !alert && !review {
 		family, risk = "", 0
 	}
@@ -284,7 +376,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		Alert:        alert,
 		Review:       review,
 		Incomplete:   incomplete,
-		Source:       PayloadFromModel,
+		Source:       source,
 		Family:       family,
 		Risk:         risk,
 		Segments:     1,
@@ -293,9 +385,80 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			Index:     0,
 			ByteStart: fieldRes.Facts.RawStart,
 			ByteEnd:   fieldRes.Facts.RawEnd,
+			Localized: localized,
+			Decoded:   decoded,
 		},
 		Prediction: p,
 	}, nil
+}
+
+func payloadVerifyInertXMLNoHard(act *ragel.ActionFacts, pl *payloadActions, hasDec bool) bool {
+	id, fl, sl := &pl.ids, &pl.flags, &pl.slots
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !hasDec {
+			break
+		}
+		if act.Slot(tr, sl.arithProbeScore) != 0 ||
+			act.Flag(tr, fl.xxeActive) || act.Flag(tr, fl.hardXXE) ||
+			act.Flag(tr, fl.hardXSS) || act.Flag(tr, fl.inlineTagOnEvent) ||
+			act.Flag(tr, fl.xmlNsScriptSink) || act.Flag(tr, fl.vbsOrDataHTML) ||
+			act.Flag(tr, fl.oastCanaryHost) || act.Flag(tr, fl.sstiDoubleBraceGadget) ||
+			act.Flag(tr, fl.hardSSTIStandalone) || act.Flag(tr, fl.hardSQLCore) ||
+			act.Flag(tr, fl.commandAction) || act.Flag(tr, fl.hardCmdUnix) ||
+			act.Flag(tr, fl.hardCmdWin) || act.Flag(tr, fl.sensFileAnyHit) ||
+			act.Flag(tr, fl.highRiskFile) || act.Flag(tr, fl.maskedSystemPath) {
+			return false
+		}
+		if act.Chain(tr, id.xxePHPFilter).Hits != 0 ||
+			act.Chain(tr, id.xssScriptOpen).Hits != 0 || act.Chain(tr, id.xssEventAttr).Hits != 0 ||
+			act.Chain(tr, id.xssDangerTagSink).Hits != 0 || act.Chain(tr, id.xssDOMSink).Hits != 0 ||
+			act.Chain(tr, id.xssDirectCall).Hits != 0 || act.Chain(tr, id.xssPseudoProto).Hits != 0 ||
+			act.Chain(tr, id.jndiLookup).Hits != 0 || act.Chain(tr, id.pathSensitiveFile).Hits != 0 ||
+			act.Chain(tr, id.cmdShellExec).Hits != 0 || act.Chain(tr, id.cmdSubshell).Hits != 0 ||
+			act.Chain(tr, id.cmdWinPS).Hits != 0 || act.Chain(tr, id.webshellExecIn).Hits != 0 ||
+			act.Chain(tr, id.webshellExecBare).Hits != 0 || act.Chain(tr, id.webshellPHP).Hits != 0 ||
+			act.Chain(tr, id.sqlSelectFrom).Hits != 0 || act.Chain(tr, id.sqlUnionCore).Hits != 0 ||
+			act.Chain(tr, id.sqlQuoteTaut).Hits != 0 || act.Chain(tr, id.sqlBareTaut).Hits != 0 ||
+			act.Chain(tr, id.sqlTimeBlind).Hits != 0 || act.Chain(tr, id.sqlTimeDirect).Hits != 0 ||
+			act.Chain(tr, id.sqlErrorSys).Hits != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func payloadVerifyInertHTMLNoHard(act *ragel.ActionFacts, pl *payloadActions, hasDec bool) bool {
+	id, fl, sl := &pl.ids, &pl.flags, &pl.slots
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !hasDec {
+			break
+		}
+		if act.Slot(tr, sl.arithProbeScore) != 0 ||
+			act.Flag(tr, fl.xxeActive) || act.Flag(tr, fl.hardXXE) ||
+			act.Flag(tr, fl.hardXSS) || act.Flag(tr, fl.inlineTagOnEvent) ||
+			act.Flag(tr, fl.xmlNsScriptSink) || act.Flag(tr, fl.vbsOrDataHTML) ||
+			act.Flag(tr, fl.oastCanaryHost) || act.Flag(tr, fl.sstiDoubleBraceGadget) ||
+			act.Flag(tr, fl.hardSSTIStandalone) || act.Flag(tr, fl.hardSQLCore) ||
+			act.Flag(tr, fl.commandAction) || act.Flag(tr, fl.hardCmdUnix) ||
+			act.Flag(tr, fl.hardCmdWin) || act.Flag(tr, fl.sensFileAnyHit) ||
+			act.Flag(tr, fl.highRiskFile) || act.Flag(tr, fl.maskedSystemPath) {
+			return false
+		}
+		if act.Chain(tr, id.xxePHPFilter).Hits != 0 ||
+			act.Chain(tr, id.xssScriptOpen).Hits != 0 || act.Chain(tr, id.xssEventAttr).Hits != 0 ||
+			act.Chain(tr, id.xssDOMSink).Hits != 0 || act.Chain(tr, id.xssDirectCall).Hits != 0 ||
+			act.Chain(tr, id.xssPseudoProto).Hits != 0 || act.Chain(tr, id.jndiLookup).Hits != 0 ||
+			act.Chain(tr, id.pathSensitiveFile).Hits != 0 ||
+			act.Chain(tr, id.cmdShellExec).Hits != 0 || act.Chain(tr, id.cmdSubshell).Hits != 0 ||
+			act.Chain(tr, id.cmdWinPS).Hits != 0 || act.Chain(tr, id.webshellExecIn).Hits != 0 ||
+			act.Chain(tr, id.webshellExecBare).Hits != 0 || act.Chain(tr, id.webshellPHP).Hits != 0 ||
+			act.Chain(tr, id.sqlUnionCore).Hits != 0 || act.Chain(tr, id.sqlQuoteTaut).Hits != 0 ||
+			act.Chain(tr, id.sqlBareTaut).Hits != 0 || act.Chain(tr, id.sqlTimeBlind).Hits != 0 ||
+			act.Chain(tr, id.sqlTimeDirect).Hits != 0 || act.Chain(tr, id.sqlErrorSys).Hits != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func applySegmentFolds(v *PVec2x, folds int) {

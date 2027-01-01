@@ -23,6 +23,10 @@ const (
 	valueJSON
 	valueMultipart
 	valueNoBody
+	PartHeaderDisguise
+	PartHeaderExec
+	PartBodyExecMagic
+	PartBodyMediaMagic
 )
 
 // These flags belong to one message and are cleared by cursor.Reset.
@@ -86,6 +90,48 @@ var detectorHeaderValuePlan = func() *ragel.GrammarPlan {
 			selectors = append(selectors, w)
 		}
 	}
+	plan, err := vecplan.CompileDetectorSurfaceWords(selectors)
+	if err != nil {
+		panic(err)
+	}
+	return plan
+}()
+
+var detectorPartHeaderPlan = func() *ragel.GrammarPlan {
+	var selectors []ragel.Word
+	add := func(class ragel.Class, fold bool, texts ...string) {
+		for _, text := range texts {
+			selectors = append(selectors, ragel.Word{
+				ID: ragel.WordID(len(selectors) + 1), Text: text, Class: class, Match: ragel.WordPrefix, FoldASCII: fold,
+			})
+		}
+	}
+	add(PartHeaderDisguise, true, "image/", "text/plain", "application/octet-stream")
+	add(PartHeaderExec, true,
+		"application/x-httpd-php", "application/x-php", "text/x-php", "application/x-jsp",
+		"application/x-sh", "application/x-shellscript", "application/x-executable",
+		"application/x-msdownload", "application/x-dosexec", "text/html", "image/svg+xml",
+		"application/javascript", "text/javascript",
+	)
+	plan, err := vecplan.CompileDetectorSurfaceWords(selectors)
+	if err != nil {
+		panic(err)
+	}
+	return plan
+}()
+
+var detectorPartDataPlan = func() *ragel.GrammarPlan {
+	var selectors []ragel.Word
+	add := func(class ragel.Class, fold bool, texts ...string) {
+		for _, text := range texts {
+			selectors = append(selectors, ragel.Word{
+				ID: ragel.WordID(len(selectors) + 1), Text: text, Class: class, Match: ragel.WordPrefix, FoldASCII: fold,
+			})
+		}
+	}
+	add(PartBodyExecMagic, false, "\x7fELF", "MZ", "#!/")
+	add(PartBodyExecMagic, true, "<?php", "<?=", "<%", "<script", "<svg")
+	add(PartBodyMediaMagic, false, "\x89PNG\r\n\x1a\n", "\xff\xd8\xff", "GIF87a", "GIF89a", "%PDF-1.", "PK\x03\x04", "RIFF", "\x1f\x8b\x08")
 	plan, err := vecplan.CompileDetectorSurfaceWords(selectors)
 	if err != nil {
 		panic(err)

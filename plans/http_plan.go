@@ -72,9 +72,9 @@ func compile(start string, reply, detector bool) *ragel.MachinePlan {
 		queryFields(states)
 		states["version"] = line(Version, "header")
 	}
-	headers(states, reply)
+	headers(states, reply, detector)
 	cookies(states, reply)
-	entity(states, reply)
+	entity(states, reply, detector)
 	multipartFields(states)
 	progs := programs()
 	envStats := vecplan.AnyText()

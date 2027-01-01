@@ -2,12 +2,12 @@ package plans
 
 import "github.com/yaklang/minirehs/ragel"
 
-func headers(s ragel.States, reply bool) {
+func headers(s ragel.States, reply, detector bool) {
 	cookie := nameCookie
 	if reply {
 		cookie = nameSetCookie
 	}
-	end := endHeaders(reply)
+	end := endHeaders(reply, detector)
 	s["header"] = []ragel.Edge{
 		ragel.On("\r", "head-lf"),
 		ragel.On("\n", "body", end...),

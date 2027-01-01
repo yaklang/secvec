@@ -208,6 +208,12 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 	} else if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData {
 		st.proto.request.upload = true
 		st.proto.request.bodyUpload = true
+		if id.Part == plans.FlowPartData {
+			st.proto.curPartFnScript = false
+			st.proto.curPartFnSafe = false
+			st.proto.curPartCTDisguise = false
+			st.proto.curPartCTExec = false
+		}
 	}
 	const hardGap = ragel.Pending | ragel.Partial | ragel.Overflow | ragel.Truncated
 	if status&hardGap != 0 {
@@ -299,6 +305,9 @@ func (p *fieldProjection) CommitDropped(id ragel.FastFieldID, rawStart, rawEnd i
 }
 
 func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, hasItem bool, keyStart, keyEnd int, v *ragel.ViewFacts, sketch ragel.DeferredSketch12) bool {
+	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData {
+		return false
+	}
 	if (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare) && !hasItem {
 		return false
 	}
@@ -351,6 +360,9 @@ func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, ra
 }
 
 func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, hasItem bool, keyStart, keyEnd int, unclosed bool, imbalance int, win ragel.SyntaxWindow, stats *ragel.CompactZeroStats) bool {
+	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData {
+		return false
+	}
 	if (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare) && !hasItem {
 		return false
 	}

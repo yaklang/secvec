@@ -249,12 +249,14 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 			} else {
 				res.deferredSketch = ragel.DeferredSketch12{}
 			}
-			if p.fold != nil && p.fold.measuredAction {
+			if p.fold != nil && (p.fold.measuredAction || id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData) {
 				if a, ok := o.Actions(); ok && a.Status() == 0 {
-					if stPtr, okSt := a.StatisticsPtr(); okSt {
-						res.liveStats = stPtr
-						res.liveAct = a.Results()
+					if p.fold.measuredAction {
+						if stPtr, okSt := a.StatisticsPtr(); okSt {
+							res.liveStats = stPtr
+						}
 					}
+					res.liveAct = a.Results()
 				}
 				p.fold.measuredAction = false
 			}

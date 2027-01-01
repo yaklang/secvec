@@ -6,7 +6,50 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
+
+func scalarBehToHTTP(code int32) HTTPBehavior {
+	switch code {
+	case scalarBehCallback:
+		return HTTPBehaviorCallback
+	case scalarBehCommand:
+		return HTTPBehaviorCommand
+	case scalarBehTemplateProbe:
+		return HTTPBehaviorTemplateProbe
+	case scalarBehSQL:
+		return HTTPBehaviorSQL
+	case scalarBehExternalEntity:
+		return HTTPBehaviorExternalEntity
+	case scalarBehSystemPath:
+		return HTTPBehaviorSystemPath
+	case scalarBehActiveMarkup:
+		return HTTPBehaviorActiveMarkup
+	case scalarBehServerScript:
+		return HTTPBehaviorServerScript
+	case scalarBehDeserialization:
+		return HTTPBehaviorDeserialization
+	case scalarBehSSRF:
+		return HTTPBehaviorSSRF
+	case scalarBehAuthTamper:
+		return HTTPBehaviorAuthTamper
+	case scalarBehOpenRedirect:
+		return HTTPBehaviorOpenRedirect
+	case scalarBehQueryOperator:
+		return HTTPBehaviorQueryOperator
+	case scalarBehHeaderBoundary:
+		return HTTPBehaviorHeaderBoundary
+	case scalarBehJSONParser:
+		return HTTPBehaviorJSONParser
+	case scalarBehFileUpload:
+		return HTTPBehaviorFileUpload
+	case scalarBehHPP:
+		return HTTPBehaviorHPP
+	case scalarBehEmbeddedSmuggling:
+		return HTTPBehaviorEmbeddedSmuggling
+	}
+	return 0
+}
 
 func httpBehaviorTier(kind HTTPBehavior, basis HTTPBehaviorBasis) uint8 {
 	if kind == 0 {
@@ -145,7 +188,7 @@ func commandViewFacts(loc ParamLocation, container uint8, st *ragel.StreamStats)
 
 // observeActionBehavior extracts O(1) behavioral evidence from already-committed
 // single-pass ActionFacts and StreamStats without re-scanning raw bytes.
-func (w *HTTPRegionWorkspace) observeActionBehavior(index int, loc ParamLocation, container uint8, isIdent, truncated bool, st *ragel.StreamStats, act *ragel.ActionFacts, v *PVec2x) {
+func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, loc ParamLocation, container uint8, isIdent, truncated bool, st *ragel.StreamStats, act *ragel.ActionFacts, v *PVec2x) {
 	if !w.context.screen || w.context.securityReport.active || w.context.telemetry.active || st == nil || act == nil || v == nil {
 		return
 	}
@@ -171,26 +214,59 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, loc ParamLocation
 			return
 		}
 	}
-	// Single-pass declarative argument proofs (compiled into StreamProgram)
-	// apply to bounded non-identifier scalar values without code fences.
+	// Single-pass declarative argument & scalar stream proofs (compiled into
+	// StreamProgram) apply to bounded non-identifier scalar values without code fences.
 	if isIdent || truncated || st.HasFences {
 		return
 	}
-	f := &pl.flags
+	fl := &pl.flags
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !hasDec {
+			break
+		}
+		if beh := scalarBehToHTTP(act.Register(tr, pl.regs.scalarProofBehavior)); beh != 0 {
+			if beh == HTTPBehaviorFileUpload && loc == LocPath {
+				continue
+			}
+			w.recordFieldProofFacts(index, loc, beh, tr)
+			return
+		}
+		if navReg := act.Register(tr, pl.regs.scalarNavBehavior); navReg != 0 {
+			needsNav := navReg&0x100 != 0
+			beh := scalarBehToHTTP(navReg & 0xff)
+			if beh != 0 && !(loc == LocHeader && f.name == "referer") {
+				if !needsNav || isDestinationNavName(f.name) {
+					if beh == HTTPBehaviorOpenRedirect {
+						if d := &w.context.navigation; d.Kind == 0 || index < d.Index {
+							*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: index, Location: loc, Track: tr}
+						}
+					} else {
+						w.recordFieldProofFacts(index, loc, beh, tr)
+					}
+					return
+				}
+			}
+		}
+		if (act.Flag(tr, fl.dangerSchemeWithHost) && act.Flag(tr, fl.nonFileDangerScheme)) ||
+			act.Flag(tr, fl.uriSchemeGopher) {
+			w.recordDirectBehavior(index, loc, HTTPBehaviorSSRF, tr)
+			return
+		}
+	}
 	if st.NullBytes == 0 {
-		if tr, ok := templateOperationTrackFacts(act, hasDec, f); ok {
+		if tr, ok := templateOperationTrackFacts(act, hasDec, fl); ok {
 			w.recordFieldProofFacts(index, loc, HTTPBehaviorTemplateProbe, tr)
 			return
 		}
-		if tr, ok := assemblyTrackFacts(act, hasDec, f); ok && (tr == ragel.TrackRaw || commandViewFacts(loc, container, st)) {
+		if tr, ok := assemblyTrackFacts(act, hasDec, fl); ok && (tr == ragel.TrackRaw || commandViewFacts(loc, container, st)) {
 			w.recordFieldProofFacts(index, loc, HTTPBehaviorCommand, tr)
 			return
 		}
-		if act.Flag(ragel.TrackRaw, f.headerTransition) {
+		if act.Flag(ragel.TrackRaw, fl.headerTransition) {
 			w.recordFieldProofFacts(index, loc, HTTPBehaviorHeaderBoundary, ragel.TrackRaw)
 			return
 		}
-		if hasDec && act.Flag(ragel.TrackDecoded, f.headerTransition) {
+		if hasDec && act.Flag(ragel.TrackDecoded, fl.headerTransition) {
 			w.recordFieldProofFacts(index, loc, HTTPBehaviorHeaderBoundary, ragel.TrackDecoded)
 			return
 		}
@@ -204,19 +280,26 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, loc ParamLocation
 		return
 	}
 	if st.NullBytes == 0 {
-		if act.Flag(ragel.TrackRaw, f.interruptedClause) {
+		if act.Flag(ragel.TrackRaw, fl.interruptedClause) {
 			tr := ragel.TrackRaw
-			if act.Flag(ragel.TrackRaw, f.encodedPredicate) {
+			if act.Flag(ragel.TrackRaw, fl.encodedPredicate) {
 				tr = ragel.TrackDecoded
 			}
 			w.recordFieldProofFacts(index, loc, HTTPBehaviorSQL, tr)
 			return
 		}
-		if hasDec && act.Flag(ragel.TrackDecoded, f.interruptedClause) {
+		if hasDec && act.Flag(ragel.TrackDecoded, fl.interruptedClause) {
 			w.recordFieldProofFacts(index, loc, HTTPBehaviorSQL, ragel.TrackDecoded)
 			return
 		}
 	}
+}
+
+func isDestinationNavName(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	return vecplan.NameForms([]byte(name))&(useNavigation|useRoute) != 0
 }
 
 func fieldBehaviorFacts(act *ragel.ActionFacts, st *ragel.StreamStats, pl *payloadActions, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, n int, loc ParamLocation, container uint8, isIdent, truncated, hasDec bool) HTTPBehavior {
@@ -350,9 +433,10 @@ func hasCompletedAttackChainFacts(act *ragel.ActionFacts, id *payloadChainIDs, t
 	return false
 }
 
-// populateValueSlotWitnesses fills O(1) lexical/structural witnesses on a
-// retained risk-bearing httpValueSlot directly from single-pass ActionFacts.
-func populateValueSlotWitnesses(dst *httpValueSlot, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, v *PVec2x, screen bool) {
+// populateValueSlotWitnesses fills O(1) lexical/structural witnesses and benign
+// provenance/resolution flags on a retained risk-bearing httpValueSlot strictly
+// from single-pass ActionFacts, StreamStats, and PVec2x without re-scanning bytes.
+func populateValueSlotWitnesses(dst *httpValueSlot, f httpParamRef, loc ParamLocation, container uint8, isIdent, truncated bool, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, v *PVec2x, screen bool) {
 	if dst == nil || pl == nil || st == nil || act == nil || v == nil {
 		return
 	}
@@ -410,15 +494,349 @@ func populateValueSlotWitnesses(dst *httpValueSlot, pl *payloadActions, st *rage
 			}
 		}
 	}
-	if screen && !st.HasFences {
-		if v[Dim2xSubCMDiUnix] >= minHTTPValueRisk && dst.vector[DimValueMixed] == 0 {
+	if screen {
+		if !st.HasFences && v[Dim2xSubCMDiUnix] >= minHTTPValueRisk && dst.vector[DimValueMixed] == 0 {
 			if act.Register(ragel.TrackRaw, regs.scalarLaunch) != 0 ||
 				(hasDec && act.Register(ragel.TrackDecoded, regs.scalarLaunch) != 0) {
 				dst.launch = true
 			}
 		}
-		dst.evidenceTier = computeSlotEvidenceTierFacts(dst, pl, st, act, v, hasDec)
+		captureSlotContextFacts(dst, f, loc, container, truncated, pl, st, act, v, hasDec)
+		captureSlotProvenanceFacts(dst, f, loc, container, isIdent, truncated, pl, st, act, v, hasDec)
+		if !st.HasFences {
+			dst.evidenceTier = computeSlotEvidenceTierFacts(dst, pl, st, act, v, hasDec)
+		}
 	}
+}
+
+func isReservedOrNavName(name string) (reserved, nav bool) {
+	if len(name) == 0 {
+		return false, false
+	}
+	uses := vecplan.NameForms([]byte(name))
+	reserved = uses&useReserved != 0 || name == "__proto__" || name == "__type" || name == "constructor" || name == "prototype" || name == "@type"
+	nav = uses&useNavigation != 0
+	return reserved, nav
+}
+
+func captureSlotContextFacts(dst *httpValueSlot, f httpParamRef, loc ParamLocation, container uint8, truncated bool, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, v *PVec2x, hasDec bool) {
+	xv := &dst.vector
+	if truncated || xv[DimValueMixed] != 0 || st.Ctrls != 0 || st.NullBytes != 0 ||
+		!st.ValidUTF8 || (st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0)) {
+		return
+	}
+	mask := st.RawByteMask
+	if st.HasDecoded {
+		mask = st.NormByteMask
+	}
+	has := func(d int) bool { return xv[d] >= minHTTPValueRisk }
+	// Scalar decoded SQL evidence (mirrors v0.4.2 http_screen.go:123-131).
+	if (loc == LocQuery || container == httpForm) && st.BytesTotal <= 64 &&
+		has(DimValueNewQuotes) && !has(DimValueDecodedURL) && !has(DimValueDecodedEnvelope) && !has(DimValueDecodedPairs) {
+		if st.BytesTotal <= 48 && st.NormLen <= 32 && has(DimPrimSQLFunc) && has(DimPrimTautology) &&
+			has(Dim2xSubSQLiTimeError) && mask[0]&(1<<'=') != 0 {
+			dst.sqlEvidence = true
+		} else if has(DimPrimSQLDML) && hasDec && act.Flag(ragel.TrackDecoded, pl.flags.quotedMutation) {
+			dst.sqlEvidence = true
+		}
+	}
+	if dst.canary || dst.bare || dst.redirect || dst.obfuscated || dst.eventAttr || dst.template {
+		return
+	}
+	_, nav := isReservedOrNavName(f.name)
+	idHit := (loc == LocHeader || loc == LocCookie) && has(Dim2xSubURLAuthorityRisk) &&
+		has(DimValueURLSafe) && st.Alphas > 0 && !st.HasDecoded && st.Freq['.'] > 0
+	title := loc == LocQuery && has(Dim2xSubCMDiUnix) && st.HasDecoded && st.NormSpaces >= 2 &&
+		st.NormAlphas >= 12 && !httpValueIntersects(mask, activeSyntax) && !has(DimValueNewOperators)
+	if idHit && singleFamily(xv[:], networkID) || title && has(Dim2xSubSQLiTimeError) && singleFamily(xv[:], titleHints|timeHints) {
+		dst.passive = true
+		return
+	}
+	var allowed uint64
+	switch {
+	case has(Dim2xSubOpenRedirect) && has(DimValueDecodedURL) && !nav && !httpValueIntersects(mask, unsafeURLBytes) &&
+		(loc == LocCookie || loc == LocHeader && f.name == "referer" || has(DimValueDecodedPairs) && !has(DimValueNewOperators)):
+		dst.resolution = HTTPResolvedMetadataURL
+		allowed = 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubOpenRedirect-24)
+	case loc == LocCookie && has(Dim2xSubDeserPHPPy) && st.HasDecoded && st.NormTrim.FirstByte == 'a' &&
+		st.NormTrim.LastByte == '}' && mask[1]&^(1<<('a'-64)|1<<('i'-64)|1<<('{'-64)|1<<('}'-64)) == 0 && st.NormHighBytes == 0 && !httpValueIntersects(mask, preferenceSyntax):
+		dst.resolution = HTTPResolvedPreference
+		allowed = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserPHPPy-24)
+	case title:
+		dst.resolution = HTTPResolvedTitle
+		allowed = titleHints
+	default:
+		return
+	}
+	if !singleFamily(xv[:], allowed) {
+		dst.resolution = 0
+	}
+}
+
+func hasAnyGenreSlotOrFenceFacts(act *ragel.ActionFacts, sl *payloadSlotIDs, hasDec bool) bool {
+	check := func(tr ragel.TrackKind) bool {
+		return act.Slot(tr, sl.jsModuleHdr) > 0 || act.Slot(tr, sl.jsIdioms) > 0 ||
+			act.Slot(tr, sl.srcDecls) > 0 || act.Slot(tr, sl.srcKeywords) > 0 ||
+			act.Slot(tr, sl.mdMarkers) > 0 || act.Slot(tr, sl.htmlBlocks) > 0 ||
+			act.FenceTransitions(tr) >= 2
+	}
+	return check(ragel.TrackRaw) || hasDec && check(ragel.TrackDecoded)
+}
+
+func isChainEnclosedInDocCodeFacts(act *ragel.ActionFacts, tr ragel.TrackKind, cid ragel.ChainID) bool {
+	_, last := act.ChainEnclosure(tr, cid)
+	if last&ragel.EnclLinkUnsafe != 0 {
+		return false
+	}
+	inBackticks := last&(ragel.EnclOpenBacktick|ragel.EnclCloseBacktick) == (ragel.EnclOpenBacktick | ragel.EnclCloseBacktick)
+	inTable := last&ragel.EnclPipeRow != 0
+	inLink := last&(ragel.EnclOpenBracket|ragel.EnclCloseLink) == (ragel.EnclOpenBracket | ragel.EnclCloseLink)
+	return inBackticks || inTable || inLink
+}
+
+func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLocation, container uint8, isIdent, truncated bool, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, base *PVec2x, hasDec bool) {
+	xv := &dst.vector
+	if loc == LocPath || isIdent || truncated || xv[DimValueMixed] != 0 ||
+		!st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
+		st.HasDecoded && (st.NormLen <= 0 || !st.NormValidUTF8) ||
+		dst.launch || dst.canary || dst.obfuscated || dst.sqlEvidence || dst.markupPair || dst.redirect {
+		return
+	}
+	reserved, nav := isReservedOrNavName(f.name)
+	if reserved || nav {
+		return
+	}
+	id, fl, sl := &pl.ids, &pl.flags, &pl.slots
+	// Single-pass verified inert XML/HTML business document or benign HTTP/file line record.
+	if act.VisibleFlag(hasDec, fl.inertXMLDoc) && !st.HasFences && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
+		const allowedXMLFamilyMask = 1<<(DimPrimXXEEntity-24) |
+			1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24) |
+			1<<(DimPrimPathTraversal-24)
+		if singleFamily(xv[:], allowedXMLFamilyMask) && verifyInertXMLNoHardExploit(act, pl, hasDec) {
+			dst.verifiedStructuredDoc = true
+			dst.verified = HTTPResolvedMetadata
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedMetadata
+			}
+			return
+		}
+	}
+	if act.VisibleFlag(hasDec, fl.inertHTMLDoc) &&
+		!st.HasFences && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 &&
+		(st.HexUniEsc == 0 || (container == httpJSON && st.RawByteMask[0]&(1<<'<'|1<<'>') == 0 && st.RawDecodeFlags&ragel.DecodeFlagUnsafeUnicodeEsc == 0)) &&
+		verifyInertHTMLNoHardExploit(act, pl, hasDec) {
+		dst.verifiedStructuredDoc = true
+		dst.verified = HTTPResolvedMetadata
+		if dst.resolution == 0 {
+			dst.resolution = HTTPResolvedMetadata
+		}
+		return
+	}
+	if act.VisibleFlag(hasDec, fl.inertLineDoc) && !st.HasFences && st.B64Len == 0 && st.BidiMarkHits == 0 &&
+		xv[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk &&
+		base[DimReconScannerSignal] < minHTTPValueRisk &&
+		act.Chain(ragel.TrackRaw, id.reconScanner).Unfenced == 0 &&
+		act.Chain(ragel.TrackRaw, id.pathSensitiveFile).Unfenced == 0 &&
+		(!hasDec || (act.Chain(ragel.TrackDecoded, id.reconScanner).Unfenced == 0 && act.Chain(ragel.TrackDecoded, id.pathSensitiveFile).Unfenced == 0)) {
+		const allowedLineMask = 1<<(Dim2xSubCRLFHeaderSplit-24) | 1<<(DimPrimXSSTagDOM-24) |
+			1<<(Dim2xSubOpenRedirect-24) | 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubURLAuthorityRisk-24)
+		if singleFamily(xv[:], allowedLineMask) {
+			dst.verifiedStructuredDoc = true
+			dst.verified = HTTPResolvedMetadata
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedMetadata
+			}
+			return
+		}
+	}
+	hasB64 := st.B64Len > 0 && act.Available(ragel.TrackBase64)
+	isCleanJSONBody := loc == LocBody && container == httpJSON && st.Ctrls == 0 && st.URLEncBytes == 0
+	crlfOK := xv[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk || (isCleanJSONBody && xv[Dim2xSubCRLFHeaderSplit] < .70)
+	corrMask := pl.corroboratedFlags
+	if isCleanJSONBody {
+		nlID := uint(fl.hasEncNewline)
+		if nlID/64 < uint(len(corrMask)) {
+			corrMask[nlID/64] &^= uint64(1) << (nlID % 64)
+		}
+	}
+	if !dst.template && !dst.eventAttr &&
+		xv[Dim2xSubURLAuthorityRisk] < .70 && crlfOK &&
+		xv[Dim2xSubAuthJWTTamper] < .70 && xv[Dim2xEvasionPackerObfusc] < .70 &&
+		!hasCompletedAttackChainFacts(act, id, ragel.TrackRaw) &&
+		(!hasDec || !hasCompletedAttackChainFacts(act, id, ragel.TrackDecoded)) &&
+		(!hasB64 || !hasCompletedAttackChainFacts(act, id, ragel.TrackBase64)) &&
+		!act.Intersects(ragel.TrackRaw, &corrMask) &&
+		(!hasDec || !act.Intersects(ragel.TrackDecoded, &corrMask)) &&
+		act.Slot(ragel.TrackRaw, sl.arithProbeScore) == 0 &&
+		(!hasDec || act.Slot(ragel.TrackDecoded, sl.arithProbeScore) == 0) {
+		dst.uncorroborated = true
+	}
+
+	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
+	if st.BytesTotal < 64 || st.EvasionUnicodeHits != 0 ||
+		hasB64 && hasCompletedAttackChainFacts(act, id, ragel.TrackBase64) ||
+		hasDec && (st.NormLen < 64 || st.NestedLayers > 2 || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
+			act.Flag(ragel.TrackDecoded, fl.startsMarkupEsc)) ||
+		act.Flag(ragel.TrackRaw, fl.startsMarkupEsc) ||
+		!hasAnyGenreSlotOrFenceFacts(act, sl, hasDec) {
+		return
+	}
+	normLen := st.BytesTotal
+	if hasDec {
+		if st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}' {
+			return
+		}
+		normLen = st.NormLen
+	}
+	outerJSON := act.Flag(ragel.TrackRaw, fl.morphOuterJSON) || (hasDec && act.Flag(ragel.TrackDecoded, fl.morphOuterJSON))
+	if outerJSON {
+		return
+	}
+	hasNewline := st.Freq['\n'] > 0 || (hasDec && st.NormByteMask[0]&(1<<'\n') != 0)
+	isMinJS := base[Dim2xSuppressMinifiedJS] >= .50 && normLen >= 70 && !act.VisibleFlag(hasDec, fl.minJSSQLBlock)
+	isSrcCode := hasNewline && base[Dim2xSuppressSourceCode] >= .50 && normLen >= 64
+	isTechDoc := hasNewline && (base[Dim2xSuppressArticleHTML] >= .48 || (base[Dim2xSuppressArticleHTML] >= .38 && st.QuotesTick >= 2 && base[Dim2xSuppressProse] >= .33)) && normLen >= 128
+	if !isMinJS && !isSrcCode && !isTechDoc {
+		return
+	}
+	decodedFenced := (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON) &&
+		hasDec && act.FenceTransitions(ragel.TrackRaw) == 0 && act.FenceTransitions(ragel.TrackDecoded) >= 2
+	unfHit := func(cid ragel.ChainID) bool {
+		if decodedFenced {
+			return act.Chain(ragel.TrackDecoded, cid).Unfenced > 0
+		}
+		return act.Chain(ragel.TrackRaw, cid).Unfenced > 0 || hasDec && act.Chain(ragel.TrackDecoded, cid).Unfenced > 0
+	}
+	unfFlag := func(fid ragel.FlagID) bool {
+		if decodedFenced {
+			return act.Unfenced(ragel.TrackDecoded, fid)
+		}
+		return act.VisibleUnfenced(hasDec, fid)
+	}
+	jsIdioms := act.Slot(ragel.TrackRaw, sl.jsIdioms) + act.Slot(ragel.TrackDecoded, sl.jsIdioms)
+	startsWithFence := st.RawTrim.FirstByte == '`' || (hasDec && st.NormTrim.FirstByte == '`')
+	hasAnyPromptChain := act.Chain(ragel.TrackRaw, id.promptDirect).Hits+act.Chain(ragel.TrackRaw, id.promptVerbNoun).Hits+act.Chain(ragel.TrackRaw, id.promptNounVerb).Hits > 0 ||
+		(hasDec && act.Chain(ragel.TrackDecoded, id.promptDirect).Hits+act.Chain(ragel.TrackDecoded, id.promptVerbNoun).Hits+act.Chain(ragel.TrackDecoded, id.promptNounVerb).Hits > 0)
+	if unfHit(id.sqlUnionCore) || unfHit(id.sqlQuoteTaut) || unfHit(id.sqlBareTaut) ||
+		unfHit(id.sqlTimeBlind) || (unfFlag(fl.sqlSleepCall) && !unfFlag(fl.dotSleep)) ||
+		unfHit(id.sqlErrorSys) && (!isSrcCode || unfFlag(fl.hardSQLCore) || unfFlag(fl.doubleDash)) ||
+		unfHit(id.xssScriptOpen) || unfHit(id.xssEventAttr) || unfHit(id.xssDangerTagSink) ||
+		!isTechDoc && unfHit(id.xssBreakoutTag) ||
+		unfHit(id.xssDOMSink) && (unfHit(id.xssDirectCall) || jsIdioms == 0) ||
+		unfHit(id.jndiLookup) || unfHit(id.xxeEntitySys) || unfHit(id.xxePHPFilter) ||
+		unfHit(id.webshellPHP) || unfHit(id.webshellExecIn) ||
+		unfHit(id.crlfSplit) || unfHit(id.authJWTTamper) ||
+		unfHit(id.promptVerbNoun) || unfHit(id.promptNounVerb) ||
+		(startsWithFence && hasAnyPromptChain) ||
+		unfHit(id.promptDirect) ||
+		unfFlag(fl.xmlNsScriptSink) || unfFlag(fl.inlineTagOnEvent) || unfFlag(fl.hardXSS) ||
+		unfFlag(fl.hardCmdUnix) || unfFlag(fl.hardCmdWin) || unfFlag(fl.quotedMutation) ||
+		unfFlag(fl.oastCanaryHost) || unfFlag(fl.sstiDoubleBraceGadget) ||
+		act.Slot(ragel.TrackRaw, sl.arithProbeScore) > 0 ||
+		hasDec && act.Slot(ragel.TrackDecoded, sl.arithProbeScore) > 0 ||
+		unfHit(id.pathSensitiveFile) && unfFlag(fl.highRiskFile) ||
+		unfHit(id.ssrfDangerScheme) && unfFlag(fl.nonFileDangerScheme) ||
+		(!isTechDoc && unfHit(id.ssrfInternal) && unfFlag(fl.highRiskSSRF)) {
+		return
+	}
+	if unfHit(id.pathDotDotMulti) {
+		relOK := (!unfFlag(fl.relPathInvalid) && !unfFlag(fl.highRiskFile) && !unfFlag(fl.sensFileAnyHit) && unfFlag(fl.relImportTok))
+		if !relOK {
+			return
+		}
+	}
+	if isTechDoc && !isMinJS && !isSrcCode {
+		for _, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML, id.ssrfInternal} {
+			if !unfHit(cid) {
+				continue
+			}
+			inCode := (!decodedFenced && act.Chain(ragel.TrackRaw, cid).Unfenced > 0 && isChainEnclosedInDocCodeFacts(act, ragel.TrackRaw, cid)) ||
+				(hasDec && act.Chain(ragel.TrackDecoded, cid).Unfenced > 0 && isChainEnclosedInDocCodeFacts(act, ragel.TrackDecoded, cid))
+			if !inCode {
+				if cid == id.sqlStackedDML && !unfFlag(fl.sqlDDLOrWaitfor) ||
+					cid == id.ssrfInternal && !unfFlag(fl.highRiskSSRF) ||
+					cid == id.deserJavaJSON && !unfFlag(fl.hardJavaSorted) && !unfFlag(fl.hardFastjsonType) && !unfFlag(fl.escapedFastjsonType) {
+					continue
+				}
+				return
+			}
+		}
+	}
+	hasSemi := st.Freq[';'] > 0 || (hasDec && st.NormByteMask[0]&(1<<';') != 0)
+	dst.codeOrDocSuppressed = true
+	dst.verifiedCodeDoc = isTechDoc || isSrcCode || (isMinJS && (hasSemi || hasNewline || jsIdioms >= 2))
+	if dst.resolution == 0 {
+		dst.resolution = HTTPResolvedMetadata
+	}
+}
+
+func verifyInertXMLNoHardExploit(act *ragel.ActionFacts, pl *payloadActions, hasDec bool) bool {
+	id, fl, sl := &pl.ids, &pl.flags, &pl.slots
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !hasDec {
+			break
+		}
+		if act.Slot(tr, sl.arithProbeScore) != 0 ||
+			act.Flag(tr, fl.xxeActive) || act.Flag(tr, fl.hardXXE) ||
+			act.Flag(tr, fl.hardXSS) || act.Flag(tr, fl.inlineTagOnEvent) ||
+			act.Flag(tr, fl.xmlNsScriptSink) || act.Flag(tr, fl.vbsOrDataHTML) ||
+			act.Flag(tr, fl.oastCanaryHost) || act.Flag(tr, fl.sstiDoubleBraceGadget) ||
+			act.Flag(tr, fl.hardSSTIStandalone) || act.Flag(tr, fl.hardSQLCore) ||
+			act.Flag(tr, fl.commandAction) || act.Flag(tr, fl.hardCmdUnix) ||
+			act.Flag(tr, fl.hardCmdWin) || act.Flag(tr, fl.sensFileAnyHit) ||
+			act.Flag(tr, fl.highRiskFile) || act.Flag(tr, fl.maskedSystemPath) {
+			return false
+		}
+		if act.Chain(tr, id.xxePHPFilter).Hits != 0 ||
+			act.Chain(tr, id.xssScriptOpen).Hits != 0 || act.Chain(tr, id.xssEventAttr).Hits != 0 ||
+			act.Chain(tr, id.xssDangerTagSink).Hits != 0 || act.Chain(tr, id.xssDOMSink).Hits != 0 ||
+			act.Chain(tr, id.xssDirectCall).Hits != 0 || act.Chain(tr, id.xssPseudoProto).Hits != 0 ||
+			act.Chain(tr, id.jndiLookup).Hits != 0 || act.Chain(tr, id.pathSensitiveFile).Hits != 0 ||
+			act.Chain(tr, id.cmdShellExec).Hits != 0 || act.Chain(tr, id.cmdSubshell).Hits != 0 ||
+			act.Chain(tr, id.cmdWinPS).Hits != 0 || act.Chain(tr, id.webshellExecIn).Hits != 0 ||
+			act.Chain(tr, id.webshellExecBare).Hits != 0 || act.Chain(tr, id.webshellPHP).Hits != 0 ||
+			act.Chain(tr, id.sqlSelectFrom).Hits != 0 || act.Chain(tr, id.sqlUnionCore).Hits != 0 ||
+			act.Chain(tr, id.sqlQuoteTaut).Hits != 0 || act.Chain(tr, id.sqlBareTaut).Hits != 0 ||
+			act.Chain(tr, id.sqlTimeBlind).Hits != 0 || act.Chain(tr, id.sqlTimeDirect).Hits != 0 ||
+			act.Chain(tr, id.sqlErrorSys).Hits != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyInertHTMLNoHardExploit(act *ragel.ActionFacts, pl *payloadActions, hasDec bool) bool {
+	id, fl, sl := &pl.ids, &pl.flags, &pl.slots
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !hasDec {
+			break
+		}
+		if act.Slot(tr, sl.arithProbeScore) != 0 ||
+			act.Flag(tr, fl.xxeActive) || act.Flag(tr, fl.hardXXE) ||
+			act.Flag(tr, fl.hardXSS) || act.Flag(tr, fl.inlineTagOnEvent) ||
+			act.Flag(tr, fl.xmlNsScriptSink) || act.Flag(tr, fl.vbsOrDataHTML) ||
+			act.Flag(tr, fl.oastCanaryHost) || act.Flag(tr, fl.sstiDoubleBraceGadget) ||
+			act.Flag(tr, fl.hardSSTIStandalone) || act.Flag(tr, fl.hardSQLCore) ||
+			act.Flag(tr, fl.commandAction) || act.Flag(tr, fl.hardCmdUnix) ||
+			act.Flag(tr, fl.hardCmdWin) || act.Flag(tr, fl.sensFileAnyHit) ||
+			act.Flag(tr, fl.highRiskFile) || act.Flag(tr, fl.maskedSystemPath) {
+			return false
+		}
+		if act.Chain(tr, id.xxePHPFilter).Hits != 0 ||
+			act.Chain(tr, id.xssScriptOpen).Hits != 0 || act.Chain(tr, id.xssEventAttr).Hits != 0 ||
+			act.Chain(tr, id.xssDOMSink).Hits != 0 || act.Chain(tr, id.xssDirectCall).Hits != 0 ||
+			act.Chain(tr, id.xssPseudoProto).Hits != 0 || act.Chain(tr, id.jndiLookup).Hits != 0 ||
+			act.Chain(tr, id.pathSensitiveFile).Hits != 0 ||
+			act.Chain(tr, id.cmdShellExec).Hits != 0 || act.Chain(tr, id.cmdSubshell).Hits != 0 ||
+			act.Chain(tr, id.cmdWinPS).Hits != 0 || act.Chain(tr, id.webshellExecIn).Hits != 0 ||
+			act.Chain(tr, id.webshellExecBare).Hits != 0 || act.Chain(tr, id.webshellPHP).Hits != 0 ||
+			act.Chain(tr, id.sqlUnionCore).Hits != 0 || act.Chain(tr, id.sqlQuoteTaut).Hits != 0 ||
+			act.Chain(tr, id.sqlBareTaut).Hits != 0 || act.Chain(tr, id.sqlTimeBlind).Hits != 0 ||
+			act.Chain(tr, id.sqlTimeDirect).Hits != 0 || act.Chain(tr, id.sqlErrorSys).Hits != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func computeSlotEvidenceTierFacts(dst *httpValueSlot, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, v *PVec2x, hasDec bool) uint8 {

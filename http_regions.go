@@ -385,6 +385,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		} else if proto.trust&HTTPTrustSyntaxInjection != 0 {
 			w.recordDirectBehavior(0, LocHeader, HTTPBehaviorTrustHeaderPoison, ragel.TrackRaw)
 		}
+		if proto.uploadBehavior {
+			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorFileUpload, ragel.TrackRaw)
+		}
 	}
 	if !cov.Done || cov.CoreStatus&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
 		b.stats.Incomplete = true
@@ -556,6 +559,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			name = unsafe.String(unsafe.SliceData(rawReq[res.KeyStart:res.KeyEnd]), res.KeyEnd-res.KeyStart)
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:
+		if id.Part == plans.FlowPartData && isPureBinaryMediaPart(res, v) {
+			return
+		}
 		loc, locIdx, name, container = LocBody, 2, st.pendingPart, httpMultipart
 	case plans.FlowBody, plans.FlowOpaque:
 		loc, locIdx, name = LocBody, 2, "_body"
@@ -715,7 +721,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			w.context.observeDerivedEncoding(idx, b.slots[idx], m, lf.Raw.Bytes, lf.Derived.Bytes, lf.Derived.Mask, liveSt)
 		}
 		if w.context.screen && liveSt != nil {
-			w.observeActionBehavior(idx, loc, container, isIdent, truncated, liveSt, &res.liveAct, v)
+			w.observeActionBehavior(idx, b.slots[idx], loc, container, isIdent, truncated, liveSt, &res.liveAct, v)
 		}
 	}
 	slot, kept := w.top.Offer(idx, score)
@@ -772,7 +778,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			}
 			w.values.commit(valSlot, idx, v, loc, m, len(raw), false, vmPtr)
 			if w.values.filtering && res.liveStats != nil {
-				populateValueSlotWitnesses(&w.values.slots[valSlot], w.emitPayloadPlan, res.liveStats, &res.liveAct, v, w.context.screen)
+				populateValueSlotWitnesses(&w.values.slots[valSlot], b.slots[idx], loc, container, isIdent, truncated, w.emitPayloadPlan, res.liveStats, &res.liveAct, v, w.context.screen)
 			}
 		}
 	}
