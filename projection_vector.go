@@ -242,7 +242,7 @@ func (q *vectorFrame) coordinates(pi *primitiveInput, slots *payloadSlotIDs, h f
 		if v2[DimB64JWTLike] >= .85 {
 			v2[Dim2xSuppressCleanStruct] = .95
 		}
-		pi.sketchDeferred = projectSpectrumDeferred(v2, st, n, nil, false, nil, pending, pi.deferred, pi.delaySketch)
+		pi.sketchDeferred = projectSpectrumDeferred(v2, st, n, nil, false, nil, pending, pi.deferred, pi.delaySketch, pi.sketchDst)
 		return true
 	}
 	q.minJS, q.sourceCode, q.outerJSON = isCleanMinJS, isCleanSrcCode, outerJSON
@@ -526,6 +526,6 @@ func (q *vectorFrame) finish(pi *primitiveInput, slots *payloadSlotIDs, doc docu
 	if q.width != q.segment {
 		pending = nil
 	}
-	pi.sketchDeferred = projectSpectrumDeferred(v2, st, n, bg, decViewActive, base64, pending, pi.deferred, pi.delaySketch)
+	pi.sketchDeferred = projectSpectrumDeferred(v2, st, n, bg, decViewActive, base64, pending, pi.deferred, pi.delaySketch, pi.sketchDst)
 	return primitives
 }

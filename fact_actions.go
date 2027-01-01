@@ -116,11 +116,12 @@ func (p *payloadActions) inputs(st *ragel.StreamStats, act ragel.ActionFacts) ch
 // A segmentSeed is the complete parent contribution before window
 // selection. No parser, source interval or borrowed action is kept in it.
 type segmentSeed struct {
-	policy  segmentPolicy
-	sum     segmentSummary
-	cv      canonicalView
-	frame   frameInputs
-	columns operatorColumns
+	policy    segmentPolicy
+	sum       segmentSummary
+	cv        canonicalView
+	sketchTmp [SketchDimCount]float32
+	frame     frameInputs
+	columns   operatorColumns
 }
 
 // Isolated intervals and representative prefixes never request subwindows.
@@ -194,7 +195,7 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 	if !q.zeroChains {
 		q.scores, q.pairs = &s.columns.scores, &s.columns.pairs
 	}
-	d, sum, cv := s.policy, s.sum, s.cv
+	d, sum := s.policy, s.sum
 	if status != 0 {
 		need |= projector.NeedFocus
 	}
@@ -202,7 +203,7 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 	q.width = n
 	raw := a.Literals(ragel.TrackRaw)
 	dsk := a.DeferredSketch()
-	pi := primitiveInput{forms: p.numbers.forms, stats: st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw), deferred: dsk, delaySketch: delaySketch}
+	pi := primitiveInput{forms: p.numbers.forms, stats: st, cv: &s.cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw), deferred: dsk, sketchDst: &s.sketchTmp, delaySketch: delaySketch}
 	if d.retain != nil {
 		d.retain.capture(&q, &pi, &sum, p.numbers, d.focus)
 		if dsk.Matches(false) {

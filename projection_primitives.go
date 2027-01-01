@@ -20,6 +20,7 @@ type primitiveInput struct {
 	actions          ragel.ActionScalars
 	docTerms         documentOperands
 	deferred         ragel.DeferredSketch12
+	sketchDst        *[SketchDimCount]float32
 	delaySketch      bool
 	sketchDeferred   bool
 }

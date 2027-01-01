@@ -15,6 +15,7 @@ type ProjectionKeys struct {
 
 type pendingSpectrum struct {
 	sketch            [SketchDimCount]int16
+	sketchTmp         [SketchDimCount]float32
 	packed            uint64
 	n                 int
 	normalized, merge bool

@@ -120,11 +120,11 @@ var nonScalarBytes = func() [4]uint64 {
 
 func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCategories][ragel.MaxCategories]uint16,
 	normalized bool, base64 *[SketchDimCount]float32, pending *pendingSpectrum) {
-	projectSpectrumDeferred(v, st, n, bg, normalized, base64, pending, ragel.DeferredSketch12{}, false)
+	projectSpectrumDeferred(v, st, n, bg, normalized, base64, pending, ragel.DeferredSketch12{}, false, nil)
 }
 
 func projectSpectrumDeferred(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCategories][ragel.MaxCategories]uint16,
-	normalized bool, base64 *[SketchDimCount]float32, pending *pendingSpectrum, deferred ragel.DeferredSketch12, delay bool) bool {
+	normalized bool, base64 *[SketchDimCount]float32, pending *pendingSpectrum, deferred ragel.DeferredSketch12, delay bool, sketchDst *[SketchDimCount]float32) bool {
 	// The HTTP selector can reject a candidate using the other
 	// coordinates. Never let the local merged bigram array escape.
 	if pending != nil && bg == nil {
@@ -134,7 +134,7 @@ func projectSpectrumDeferred(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel
 	if n > 1 {
 		projectSyntaxSpectrum(&st.Trans, n-1, bg, v[TransitionDimStart:SketchDimStart])
 	}
-	return projectViewSketchDeferred(v, st, normalized, base64, pending, deferred, delay)
+	return projectViewSketchDeferred(v, st, normalized, base64, pending, deferred, delay, sketchDst)
 }
 
 func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
@@ -156,10 +156,10 @@ func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
 }
 
 func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum) {
-	projectViewSketchDeferred(v2, st, decViewActive, b64Sk, pending, ragel.DeferredSketch12{}, false)
+	projectViewSketchDeferred(v2, st, decViewActive, b64Sk, pending, ragel.DeferredSketch12{}, false, nil)
 }
 
-func projectViewSketchDeferred(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum, deferred ragel.DeferredSketch12, delay bool) bool {
+func projectViewSketchDeferred(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum, deferred ragel.DeferredSketch12, delay bool, sketchDst *[SketchDimCount]float32) bool {
 	if delay && pending == nil && !decViewActive && b64Sk == nil && deferred.Matches(false) {
 		if _, skLen, _ := deferred.KeyRef(); skLen > 0 {
 			return true
@@ -167,9 +167,15 @@ func projectViewSketchDeferred(v2 *PVec2x, st *ragel.StreamStats, decViewActive 
 	}
 	wrote := false
 	if pending != nil {
-		wrote = pending.deferred.Write((*[SketchDimCount]float32)(v2[SketchDimStart:]), decViewActive)
-	} else if !decViewActive {
-		wrote = deferred.Write((*[SketchDimCount]float32)(v2[SketchDimStart:]), false)
+		if pending.deferred.Write(&pending.sketchTmp, decViewActive) {
+			copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], pending.sketchTmp[:])
+			wrote = true
+		}
+	} else if !decViewActive && sketchDst != nil {
+		if deferred.Write(sketchDst, false) {
+			copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], sketchDst[:])
+			wrote = true
+		}
 	}
 	if !wrote {
 		view := &st.RawSketch12
