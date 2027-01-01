@@ -23,6 +23,7 @@ const (
 	valueJSON
 	valueMultipart
 	valueNoBody
+	valueTextPlain
 	PartHeaderDisguise
 	PartHeaderExec
 	PartBodyExecMagic
@@ -41,6 +42,7 @@ const (
 	NoBody
 	AmbiguousMedia
 	AmbiguousLength
+	TextPlain
 )
 
 func fields() ragel.Schema {
@@ -64,6 +66,7 @@ func fields() ragel.Schema {
 	add(valueMultipart, ragel.WordPrefix, "multipart/")
 	add(valueNoBody, ragel.WordExact, "204", "304")
 	add(valueNoBody, ragel.WordPrefix, "1")
+	add(valueTextPlain, ragel.WordExact, "text/plain")
 	return ragel.Schema{Words: words}
 }
 
@@ -86,7 +89,7 @@ var headerValuePlan = func() *ragel.GrammarPlan {
 var detectorHeaderValuePlan = func() *ragel.GrammarPlan {
 	var selectors []ragel.Word
 	for _, w := range fields().Words {
-		if w.Class&(valueChunked|valueForm|valueJSON|valueMultipart) != 0 {
+		if w.Class&(valueChunked|valueForm|valueJSON|valueMultipart|valueTextPlain) != 0 {
 			selectors = append(selectors, w)
 		}
 	}

@@ -51,6 +51,9 @@ func (w *segmentWitness) apply(v2 *PVec2x, act *primitiveFacts, outSum *segmentS
 	outSum.jwtObs = 0
 	outSum.witnessThreat = false
 	outSum.benignSerialized = false
+	outSum.witnessBehavior = 0
+	outSum.witnessTrack = 0
+	outSum.witnessFamily = ""
 
 	raise := func(dim int, val float32) {
 		if v2[dim] < val {
@@ -60,6 +63,11 @@ func (w *segmentWitness) apply(v2 *PVec2x, act *primitiveFacts, outSum *segmentS
 
 	gm, ghostOK := w.ghost, w.ghostOK
 	outSum.serializedContent |= gm.serialized
+	if ghostOK && gm.behavior != 0 {
+		outSum.witnessBehavior = gm.behavior
+		outSum.witnessTrack = ragel.TrackDecoded
+		outSum.witnessFamily = gm.family
+	}
 	strong := ghostOK && hasStrongPrimitive(v2)
 	if ghostOK && !strong {
 		activated = true
@@ -111,6 +119,7 @@ func (w *segmentWitness) apply(v2 *PVec2x, act *primitiveFacts, outSum *segmentS
 	}
 
 	cm, clsOK := w.raw, w.rawOK
+	clsTrack := ragel.TrackRaw
 	outSum.serializedContent |= cm.serialized
 	serState := mergeSerializationState(gm.serialState, cm.serialState)
 	if w.decodedReady && !clsOK {
@@ -121,6 +130,7 @@ func (w *segmentWitness) apply(v2 *PVec2x, act *primitiveFacts, outSum *segmentS
 		}
 		if w.decodedOK {
 			cm, clsOK = child, true
+			clsTrack = ragel.TrackDecoded
 		}
 	}
 	if !ghostOK && clsOK && cm.isThreat {
@@ -131,6 +141,11 @@ func (w *segmentWitness) apply(v2 *PVec2x, act *primitiveFacts, outSum *segmentS
 		outSum.jwtObs = cm.jwtObservation()
 	}
 	outSum.witnessThreat = ghostOK || (clsOK && cm.isThreat)
+	if outSum.witnessBehavior == 0 && clsOK && cm.isThreat && cm.behavior != 0 {
+		outSum.witnessBehavior = cm.behavior
+		outSum.witnessTrack = clsTrack
+		outSum.witnessFamily = cm.family
+	}
 	if clsOK && cm.isThreat && !strong {
 		activated = true
 		switch cm.family {

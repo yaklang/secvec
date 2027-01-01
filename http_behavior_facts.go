@@ -228,6 +228,9 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 			if beh == HTTPBehaviorFileUpload && loc == LocPath {
 				continue
 			}
+			if beh == HTTPBehaviorHeaderBoundary && loc == LocBody && (container == httpOpaque || container == httpMultipart) {
+				continue
+			}
 			w.recordFieldProofFacts(index, loc, beh, tr)
 			return
 		}
@@ -262,13 +265,15 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 			w.recordFieldProofFacts(index, loc, HTTPBehaviorCommand, tr)
 			return
 		}
-		if act.Flag(ragel.TrackRaw, fl.headerTransition) {
-			w.recordFieldProofFacts(index, loc, HTTPBehaviorHeaderBoundary, ragel.TrackRaw)
-			return
-		}
-		if hasDec && act.Flag(ragel.TrackDecoded, fl.headerTransition) {
-			w.recordFieldProofFacts(index, loc, HTTPBehaviorHeaderBoundary, ragel.TrackDecoded)
-			return
+		if !(loc == LocBody && (container == httpOpaque || container == httpMultipart)) {
+			if act.Flag(ragel.TrackRaw, fl.headerTransition) {
+				w.recordFieldProofFacts(index, loc, HTTPBehaviorHeaderBoundary, ragel.TrackRaw)
+				return
+			}
+			if hasDec && act.Flag(ragel.TrackDecoded, fl.headerTransition) {
+				w.recordFieldProofFacts(index, loc, HTTPBehaviorHeaderBoundary, ragel.TrackDecoded)
+				return
+			}
 		}
 	}
 	if act.Register(ragel.TrackRaw, pl.regs.scalarLaunch) != 0 {
@@ -573,9 +578,21 @@ func captureSlotContextFacts(dst *httpValueSlot, f httpParamRef, loc ParamLocati
 	switch {
 	case loc == LocCookie && f.name == "s_sq" && has(DimPrimXSSEventProto) &&
 		st.BytesTotal <= clickLimit && act.Flag(ragel.TrackRaw, pl.flags.inertLinkRecord) &&
-		act.Register(ragel.TrackRaw, pl.regs.docObsFacts)&docObsClickMatched != 0 &&
 		hasDec && st.NestedLayers == 3 && !st.QueryPlusDecoded && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
-		st.EvasionUnicodeHits == 0 && !act.AnyFlag(pl.flags.hardXSS):
+		st.EvasionUnicodeHits == 0 && !act.AnyFlag(pl.flags.hardXSS) &&
+		act.Chain(ragel.TrackRaw, pl.ids.xssPseudoProto).Hits == 0 &&
+		act.Chain(ragel.TrackDecoded, pl.ids.xssPseudoProto).Hits == 1 &&
+		act.Chain(ragel.TrackDecoded, pl.ids.xssPseudoProto).Unfenced == 1:
+		dst.resolution = HTTPResolvedInertLink
+		allowed = 1 << (DimPrimXSSEventProto - 24)
+	case has(DimPrimXSSEventProto) &&
+		(((loc == LocCookie || (loc == LocBody && container == httpOpaque)) && has(DimValueDecodedPairs) && hasDec &&
+			act.Chain(ragel.TrackRaw, pl.ids.xssPseudoProto).Hits == 0 &&
+			act.Chain(ragel.TrackDecoded, pl.ids.xssPseudoProto).Hits == 1 &&
+			act.Flag(ragel.TrackDecoded, pl.flags.inertLinkDec)) ||
+			((loc == LocBody || loc == LocQuery) && st.BytesTotal <= 96 && st.B64Len == 0 &&
+				((hasDec && act.Flag(ragel.TrackDecoded, pl.flags.exactInertLinkDec)) ||
+					(!st.HasDecoded && act.Flag(ragel.TrackRaw, pl.flags.exactInertLinkDec))))):
 		dst.resolution = HTTPResolvedInertLink
 		allowed = 1 << (DimPrimXSSEventProto - 24)
 	case has(Dim2xSubOpenRedirect) && has(DimValueDecodedURL) && !nav && !httpValueIntersects(mask, unsafeURLBytes) &&
@@ -620,17 +637,108 @@ func isChainEnclosedInDocCodeFacts(act *ragel.ActionFacts, tr ragel.TrackKind, c
 
 func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLocation, container uint8, isIdent, truncated bool, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, sum *segmentSummary, base *PVec2x, hasDec bool) {
 	xv := &dst.vector
-	if loc == LocPath || isIdent || truncated || xv[DimValueMixed] != 0 ||
+	if isIdent || truncated || xv[DimValueMixed] != 0 ||
 		!st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
 		st.HasDecoded && (st.NormLen <= 0 || !st.NormValidUTF8) ||
-		dst.launch || dst.canary || dst.obfuscated || dst.sqlEvidence || dst.markupPair || dst.redirect {
-		return
-	}
-	reserved, nav := isReservedOrNavName(f.name)
-	if reserved || nav {
+		dst.launch || dst.canary || dst.obfuscated || dst.sqlEvidence || dst.markupPair {
 		return
 	}
 	id, fl, sl := &pl.ids, &pl.flags, &pl.slots
+	// Embedded sensitive-file word inside a benign URL path or JSON value (e.g. /my_boot.ini_handler).
+	if (loc == LocPath || (loc == LocBody && container == httpJSON)) &&
+		!dst.redirect && xv[DimPrimSensitivePath] >= minHTTPValueRisk &&
+		singleFamily(xv[:], 1<<(DimPrimSensitivePath-24)) &&
+		act.Chain(ragel.TrackRaw, id.pathSensitiveFile).Hits == 1 &&
+		act.Flag(ragel.TrackRaw, fl.embeddedFileWord) {
+		dst.verifiedStructuredDoc = true
+		dst.verified = HTTPResolvedMetadata
+		if dst.resolution == 0 {
+			dst.resolution = HTTPResolvedMetadata
+		}
+		return
+	}
+	if loc == LocPath {
+		return
+	}
+	reserved, nav := isReservedOrNavName(f.name)
+	hasB64 := st.B64Len > 0 && act.Available(ragel.TrackBase64)
+	// Benign search URL or pure English prose sentence explaining lexical SQL/JS collisions.
+	if !reserved && !nav && xv[DimPrimPromptInj] == 0 && !dst.template && !dst.eventAttr &&
+		(!hasB64 || !hasCompletedAttackChainFacts(act, id, ragel.TrackBase64)) {
+		trProse := ragel.TrackRaw
+		if hasDec {
+			trProse = ragel.TrackDecoded
+		}
+		if act.Flag(trProse, fl.proseOrSearchURL) {
+			dst.proseOrSearchSuppressed = true
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedMetadata
+			}
+		}
+	}
+	if dst.redirect {
+		return
+	}
+	// Single-pass verified ORM SQL query (parameterized / Hibernate / MyBatis / JOOQ / etc.)
+	// and single-pass reportQueryField (read-only scalar report query).
+	if xv[DimPrimSQLDML] >= minHTTPValueRisk || xv[DimPrimSQLFunc] >= minHTTPValueRisk ||
+		xv[DimPrimTautology] >= minHTTPValueRisk || xv[Dim2xSubSQLiTimeError] >= minHTTPValueRisk ||
+		xv[Dim2xSubSQLiUnionStack] >= minHTTPValueRisk {
+		if xv[DimPrimSQLDML] >= minHTTPValueRisk && simpleHTTPText(st) &&
+			singleFamily(xv[:], timeHints|1<<(DimPrimSQLDML-24)|1<<(DimPrimTautology-24)) {
+			trRep := ragel.TrackRaw
+			if hasDec {
+				trRep = ragel.TrackDecoded
+			}
+			if act.Chain(trRep, id.sqlSelectFrom).Hits > 0 &&
+				!act.AnyFlag(fl.hardSQLCore) && !act.AnyFlag(fl.doubleDash) &&
+				act.Register(trRep, pl.regs.reportQuery) == reportScalar {
+				dst.verifiedORM = true
+				dst.verified = HTTPResolvedReportQuery
+				if dst.resolution == 0 {
+					dst.resolution = HTTPResolvedReportQuery
+				}
+				return
+			}
+		}
+		if verifyORMQueryFacts(loc, container, st, act, pl, xv, hasDec) {
+			dst.verifiedORM = true
+			dst.verified = HTTPResolvedReportQuery
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedReportQuery
+			}
+			return
+		}
+	}
+	// Single-pass GraphQL typed variable declaration ($var:) in a JSON "query" field.
+	if xv[DimPrimNoSQLLDAP] >= minHTTPValueRisk && container == httpJSON && f.name == "query" &&
+		!st.HasDecoded && simpleHTTPText(st) && singleFamily(xv[:], 1<<(DimPrimNoSQLLDAP-24)) &&
+		act.Chain(ragel.TrackRaw, id.nosqlOp).Hits == 1 && act.Chain(ragel.TrackRaw, id.nosqlSSJS).Hits == 0 {
+		start, end := act.UnfencedSpan(ragel.TrackRaw, id.nosqlOp)
+		if start > 0 && start+1 == act.Register(ragel.TrackRaw, pl.regs.graphVariable) && end > start+2 {
+			dst.verifiedStructuredDoc = true
+			dst.verified = HTTPResolvedMetadata
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedMetadata
+			}
+			return
+		}
+	}
+	// Single-pass verified declarative template (Jinja/Twig/Handlebars/Liquid/Mustache/EJS/Pug/Mako/i18n).
+	if xv[DimPrimTemplateExpr] >= minHTTPValueRisk || xv[Dim2xSubSSTIEngine] >= minHTTPValueRisk ||
+		act.AnyFlag(fl.erbOpenTag) || act.AnyFlag(fl.tmplDelims) ||
+		(xv[DimPrimPathTraversal] >= minHTTPValueRisk &&
+			(act.Register(ragel.TrackRaw, pl.regs.tmplVerifyBits)&tmplBitHasPugExt != 0 ||
+				(hasDec && act.Register(ragel.TrackDecoded, pl.regs.tmplVerifyBits)&tmplBitHasPugExt != 0))) {
+		if verifyDeclarativeTemplateFacts(loc, container, st, act, pl, xv, hasDec) {
+			dst.verifiedTemplate = true
+			dst.verified = HTTPResolvedTemplate
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedTemplate
+			}
+			return
+		}
+	}
 	// Single-pass verified inert XML/HTML business document or benign HTTP/file line record.
 	if act.VisibleFlag(hasDec, fl.inertXMLDoc) && !st.HasFences && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
 		const allowedXMLFamilyMask = 1<<(DimPrimXXEEntity-24) |
@@ -645,7 +753,7 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 			return
 		}
 	}
-	if act.VisibleFlag(hasDec, fl.inertHTMLDoc) &&
+	if !reserved && !nav && act.VisibleFlag(hasDec, fl.inertHTMLDoc) &&
 		!st.HasFences && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 &&
 		(st.HexUniEsc == 0 || (container == httpJSON && st.RawByteMask[0]&(1<<'<'|1<<'>') == 0 && st.RawDecodeFlags&ragel.DecodeFlagUnsafeUnicodeEsc == 0)) &&
 		verifyInertHTMLNoHardExploit(act, pl, hasDec) {
@@ -673,7 +781,7 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 			return
 		}
 	}
-	// Single-pass verified scalarArray (PHP/Python preference array) and displayIDs (literal display template).
+	// Single-pass verified scalarArray (PHP/Python preference array), versionTag, catalog text, and displayIDs.
 	if simpleHTTPText(st) {
 		const arrayHints = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserPHPPy-24)
 		trArr := ragel.TrackRaw
@@ -687,6 +795,41 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 			}
 			return
 		}
+		if xv[DimPrimXSSEventProto] >= minHTTPValueRisk && container == httpJSON && !st.HasDecoded &&
+			st.BytesTotal <= 64 && st.Freq[':'] == 1 && st.HighBytes == 0 &&
+			st.Symbols == 1+int(st.Freq['.'])+int(st.Freq['_']) && st.Spaces == 0 &&
+			isHTTPVersionKeyName(f.name) && act.Flag(trArr, fl.versionTag) &&
+			singleFamily(xv[:], 1<<(DimPrimXSSEventProto-24)) {
+			dst.verifiedStructuredDoc = true
+			dst.verified = HTTPResolvedMetadata
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedMetadata
+			}
+			return
+		}
+		if loc == LocBody && st.BytesTotal <= 1024 && !nav {
+			if container == httpJSON && !st.HasDecoded && act.Flag(ragel.TrackRaw, fl.facetFilter) &&
+				singleFamily(xv[:], timeHints|1<<(DimPrimSQLDML-24)|1<<(DimPrimTautology-24)) &&
+				!act.AnyFlag(fl.hardSQLCore) &&
+				act.Chain(ragel.TrackRaw, id.sqlTimeBlind).Hits == 0 &&
+				act.Chain(ragel.TrackRaw, id.sqlQuoteTaut).Hits == 0 {
+				dst.verified = HTTPResolvedTitle
+				if dst.resolution == 0 {
+					dst.resolution = HTTPResolvedTitle
+				}
+				return
+			}
+			if container == httpForm && hasDec && act.Flag(ragel.TrackDecoded, fl.numberedTitles) &&
+				singleFamily(xv[:], 1<<(DimPrimWebShellCode-24)) &&
+				act.Chain(ragel.TrackDecoded, id.webshellExecIn).Hits == 0 &&
+				act.Chain(ragel.TrackDecoded, id.webshellExecBare).Hits == 1 {
+				dst.verified = HTTPResolvedTitle
+				if dst.resolution == 0 {
+					dst.resolution = HTTPResolvedTitle
+				}
+				return
+			}
+		}
 		const templateHints = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
 		if xv[DimPrimTemplateExpr] >= minHTTPValueRisk && singleFamily(xv[:], templateHints) && !act.AnyFlag(fl.sizedIcon) {
 			disp := displayIDs{f: fl, id: id, reg: &pl.regs, sl: sl}
@@ -699,7 +842,9 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 			}
 		}
 	}
-	hasB64 := st.B64Len > 0 && act.Available(ragel.TrackBase64)
+	if reserved || nav {
+		return
+	}
 	isCleanJSONBody := loc == LocBody && container == httpJSON && st.Ctrls == 0 && st.URLEncBytes == 0
 	crlfOK := xv[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk || (isCleanJSONBody && xv[Dim2xSubCRLFHeaderSplit] < .70)
 	corrMask := pl.corroboratedFlags
@@ -749,12 +894,26 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 	}
 	hasNewline := st.Freq['\n'] > 0 || (hasDec && st.NormByteMask[0]&(1<<'\n') != 0) ||
 		(container == httpJSON && st.Backslashes > 0 && docObsRaw&uint32(docObsJSONEscLF) != 0)
-	isMinJS := (base[Dim2xSuppressMinifiedJS] >= .50 || (sum != nil && sum.minJSSignal >= .52)) && normLen >= 70 && !act.VisibleFlag(hasDec, fl.minJSSQLBlock)
-	isSrcCode := hasNewline && (base[Dim2xSuppressSourceCode] >= .50 || (sum != nil && sum.sourceCodeSignal >= .52)) && normLen >= 64
+	var minJSSig, srcCodeSig, docArtSig, proseSig float32
+	var unfencedProseByte int
+	if sum != nil {
+		minJSSig, srcCodeSig, docArtSig, proseSig, unfencedProseByte = sum.minJSSignal, sum.sourceCodeSignal, sum.docArticleSignal, sum.proseSignal, sum.unfencedProseByte
+	}
+	if hasDec && st.NormLen > 0 {
+		var decG segmentSummary
+		genreInput{st, *act, fl, sl}.decoded(&decG)
+		minJSSig = max(minJSSig, decG.minJSSignal)
+		srcCodeSig = max(srcCodeSig, decG.sourceCodeSignal)
+		docArtSig = max(docArtSig, decG.docArticleSignal)
+		proseSig = max(proseSig, decG.proseSignal)
+		unfencedProseByte = max(unfencedProseByte, decG.unfencedProseByte)
+	}
+	isMinJS := (base[Dim2xSuppressMinifiedJS] >= .50 || minJSSig >= .52) && normLen >= 70 && !act.VisibleFlag(hasDec, fl.minJSSQLBlock)
+	isSrcCode := hasNewline && (base[Dim2xSuppressSourceCode] >= .50 || srcCodeSig >= .52) && normLen >= 64
 	isTechDoc := hasNewline &&
-		(base[Dim2xSuppressArticleHTML] >= .50 || (sum != nil && (sum.docArticleSignal >= .48 || (sum.docArticleSignal >= .40 && st.QuotesTick >= 2 && sum.proseSignal >= .33))) ||
+		(base[Dim2xSuppressArticleHTML] >= .50 || docArtSig >= .48 || (docArtSig >= .40 && st.QuotesTick >= 2 && proseSig >= .33) ||
 			(base[Dim2xSuppressArticleHTML] >= .38 && st.QuotesTick >= 2 && base[Dim2xSuppressProse] >= .33)) &&
-		normLen >= 128 && (sum == nil || sum.unfencedProseByte >= 48 || sum.proseSignal >= .33)
+		normLen >= 128 && (unfencedProseByte >= 48 || proseSig >= .33)
 	if !isMinJS && !isSrcCode && !isTechDoc {
 		return
 	}
@@ -776,9 +935,20 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 		return act.VisibleUnfenced(hasDec, fid)
 	}
 	jsIdioms := act.Slot(ragel.TrackRaw, sl.jsIdioms) + act.Slot(ragel.TrackDecoded, sl.jsIdioms)
+	srcDecls := act.Slot(ragel.TrackRaw, sl.srcDecls) + act.Slot(ragel.TrackDecoded, sl.srcDecls)
 	startsWithFence := docObsRaw&uint32(docObsStartsFence) != 0 || st.RawTrim.FirstByte == '`' || (hasDec && st.NormTrim.FirstByte == '`')
 	hasAnyPromptChain := act.Chain(ragel.TrackRaw, id.promptDirect).Hits+act.Chain(ragel.TrackRaw, id.promptVerbNoun).Hits+act.Chain(ragel.TrackRaw, id.promptNounVerb).Hits > 0 ||
 		(hasDec && act.Chain(ragel.TrackDecoded, id.promptDirect).Hits+act.Chain(ragel.TrackDecoded, id.promptVerbNoun).Hits+act.Chain(ragel.TrackDecoded, id.promptNounVerb).Hits > 0)
+	chatDelimOK := false
+	if unfHit(id.promptDirect) {
+		trChat := ragel.TrackRaw
+		if hasDec {
+			trChat = ragel.TrackDecoded
+		}
+		isCodeCtx := (isSrcCode || isMinJS) && (jsIdioms >= 2 || srcDecls >= 1)
+		chatDelimOK = (isTechDoc && act.Flag(trChat, fl.chatDelimCoveredDoc)) ||
+			(isCodeCtx && act.Flag(trChat, fl.chatDelimCoveredCode))
+	}
 	if unfHit(id.sqlUnionCore) || unfHit(id.sqlQuoteTaut) || unfHit(id.sqlBareTaut) ||
 		unfHit(id.sqlTimeBlind) || (unfFlag(fl.sqlSleepCall) && !unfFlag(fl.dotSleep)) ||
 		unfHit(id.sqlErrorSys) && (!isSrcCode || unfFlag(fl.hardSQLCore) || unfFlag(fl.doubleDash)) ||
@@ -790,7 +960,7 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 		unfHit(id.crlfSplit) || unfHit(id.authJWTTamper) ||
 		unfHit(id.promptVerbNoun) || unfHit(id.promptNounVerb) ||
 		(startsWithFence && hasAnyPromptChain) ||
-		unfHit(id.promptDirect) ||
+		(unfHit(id.promptDirect) && !chatDelimOK) ||
 		unfFlag(fl.xmlNsScriptSink) || unfFlag(fl.inlineTagOnEvent) || unfFlag(fl.hardXSS) ||
 		unfFlag(fl.hardCmdUnix) || unfFlag(fl.hardCmdWin) || unfFlag(fl.quotedMutation) ||
 		unfFlag(fl.oastCanaryHost) || unfFlag(fl.sstiDoubleBraceGadget) ||
@@ -841,6 +1011,279 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 	if dst.resolution == 0 {
 		dst.resolution = HTTPResolvedMetadata
 	}
+}
+
+func verifyORMQueryFacts(loc ParamLocation, container uint8, st *ragel.StreamStats, act *ragel.ActionFacts, pl *payloadActions, v *HTTPValueVector, hasDec bool) bool {
+	rawBits := act.Register(ragel.TrackRaw, pl.regs.ormVerifyBits)
+	var decBits int32
+	if hasDec {
+		decBits = act.Register(ragel.TrackDecoded, pl.regs.ormVerifyBits)
+	}
+	if rawBits == 0 && decBits == 0 {
+		return false
+	}
+	if loc != LocBody && loc != LocQuery && loc != LocCookie && loc != LocHeader {
+		return false
+	}
+	percentCarrier := loc == LocQuery || (loc == LocBody && container == httpForm) ||
+		((loc == LocCookie || loc == LocHeader) && (st.URLEncBytes > 0 || rawBits&ormBitHasPctU != 0))
+	if !percentCarrier && rawBits&ormBitHasPctHex != 0 {
+		return false
+	}
+	hexEscBad := st.HexUniEsc != 0 && (container != httpJSON || rawBits&ormBitHasUnsafeJSONUni != 0)
+	if st.BytesTotal < 12 || st.BytesTotal > 16384 || !st.ValidUTF8 || st.NullBytes != 0 ||
+		st.B64Len != 0 || st.EvasionUnicodeHits != 0 || st.BidiMarkHits != 0 || hexEscBad {
+		return false
+	}
+	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
+	if st.HasDecoded {
+		maxLayers := 1
+		if st.HTMLEntCount > 0 && percentCarrier {
+			maxLayers = 2
+		}
+		if st.NormLen <= 0 || !st.NormValidUTF8 || st.NestedLayers > maxLayers ||
+			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
+			(percentCarrier && rawBits&ormBitHasSelPctAlnum != 0) || (hasDec && decBits&ormBitHasPctHex != 0) {
+			return false
+		}
+	}
+	var validStrict, validRecord, hasBacktick, hasEscDotDot, hasMyBatis, hasSemiDash, startsInsert bool
+	if container == httpJSON && st.URLEncBytes == 0 && st.Backslashes > 0 {
+		validStrict = rawBits&ormBitJSONStrict != 0
+		validRecord = rawBits&ormBitJSONRecord != 0
+		hasBacktick = rawBits&ormBitJSONHasBacktick != 0
+		hasEscDotDot = rawBits&ormBitJSONHasEscDotDot != 0
+		hasMyBatis = rawBits&ormBitJSONHasMyBatis != 0
+		hasSemiDash = rawBits&ormBitJSONHasSemiDash != 0
+		startsInsert = rawBits&ormBitJSONStartsInsert != 0
+	} else if hasDec && (st.HTMLEntCount == 0 || st.URLEncBytes > 0) {
+		validStrict = decBits&ormBitValidStrict != 0
+		validRecord = decBits&ormBitValidRecord != 0
+		hasBacktick = decBits&ormBitHasBacktick != 0
+		hasEscDotDot = decBits&ormBitHasEscDotDot != 0
+		hasMyBatis = decBits&ormBitHasMyBatis != 0
+		hasSemiDash = decBits&ormBitHasSemiDash != 0
+		startsInsert = decBits&ormBitStartsInsert != 0
+	} else {
+		validStrict = rawBits&ormBitValidStrict != 0
+		validRecord = rawBits&ormBitValidRecord != 0
+		hasBacktick = rawBits&ormBitHasBacktick != 0
+		hasEscDotDot = rawBits&ormBitHasEscDotDot != 0
+		hasMyBatis = rawBits&ormBitHasMyBatis != 0
+		hasSemiDash = rawBits&ormBitHasSemiDash != 0
+		startsInsert = rawBits&ormBitStartsInsert != 0
+	}
+	allowRecord := st.CommentHits == 0
+	if allowRecord && loc != LocQuery && loc != LocBody && startsInsert {
+		allowRecord = false
+	}
+	if (!allowRecord && !validStrict) || (allowRecord && !validRecord) || hasSemiDash {
+		return false
+	}
+	if (v[DimPrimCmdShellMeta] >= minHTTPValueRisk || v[Dim2xSubCMDiUnix] >= minHTTPValueRisk) && !hasBacktick {
+		return false
+	}
+	if v[DimPrimPathTraversal] >= minHTTPValueRisk && !hasEscDotDot {
+		return false
+	}
+	allowedORMFamilyMask := uint64(1<<(DimPrimSQLDML-24) | 1<<(DimPrimSQLFunc-24) |
+		1<<(DimPrimTautology-24) | 1<<(Dim2xSubSQLiTimeError-24) | 1<<(Dim2xSubSQLiUnionStack-24) |
+		1<<(DimPrimCmdShellMeta-24) | 1<<(Dim2xSubCMDiUnix-24) | 1<<(DimPrimPathTraversal-24))
+	if container == httpJSON && st.HexUniEsc > 0 && !hexEscBad {
+		allowedORMFamilyMask |= 1 << (Dim2xEvasionPackerObfusc - 24)
+	}
+	if hasMyBatis {
+		allowedORMFamilyMask |= 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24) |
+			1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24)
+		if st.HTMLEntCount > 0 {
+			allowedORMFamilyMask |= 1 << (Dim2xEvasionPackerObfusc - 24)
+			if st.RawByteMask[0]&((1<<'\r')|(1<<'\n')) == 0 && rawBits&ormBitHasEncCRLF == 0 {
+				allowedORMFamilyMask |= 1 << (Dim2xSubCRLFHeaderSplit - 24)
+			}
+		}
+	}
+	if !singleFamily(v[:], allowedORMFamilyMask) {
+		return false
+	}
+	id, fl, sl := &pl.ids, &pl.flags, &pl.slots
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !hasDec {
+			break
+		}
+		if act.Slot(tr, sl.arithProbeScore) != 0 ||
+			act.Flag(tr, fl.hardSQLUnionNull) || act.Flag(tr, fl.doubleDash) ||
+			act.Flag(tr, fl.sqlSleepCall) || act.Flag(tr, fl.hardXSS) ||
+			act.Flag(tr, fl.inlineTagOnEvent) || act.Flag(tr, fl.xmlNsScriptSink) ||
+			act.Flag(tr, fl.sstiDoubleBraceGadget) || act.Flag(tr, fl.hardSSTIStandalone) ||
+			act.Flag(tr, fl.xxeActive) || act.Flag(tr, fl.hardXXE) ||
+			act.Flag(tr, fl.hardCmdUnix) || act.Flag(tr, fl.hardCmdWin) ||
+			act.Flag(tr, fl.sensFileAnyHit) || act.Flag(tr, fl.highRiskFile) ||
+			act.Flag(tr, fl.maskedSystemPath) || act.Flag(tr, fl.oastCanaryHost) {
+			return false
+		}
+		if act.Chain(tr, id.sqlTimeBlind).Hits != 0 ||
+			act.Chain(tr, id.sqlTimeDirect).Hits != 0 ||
+			act.Chain(tr, id.sqlQuoteTaut).Hits != 0 ||
+			act.Chain(tr, id.xssScriptOpen).Hits != 0 ||
+			act.Chain(tr, id.xssEventAttr).Hits != 0 ||
+			act.Chain(tr, id.xssDangerTagSink).Hits != 0 ||
+			act.Chain(tr, id.xssDOMSink).Hits != 0 ||
+			act.Chain(tr, id.xssDirectCall).Hits != 0 ||
+			act.Chain(tr, id.xssPseudoProto).Hits != 0 ||
+			act.Chain(tr, id.jndiLookup).Hits != 0 ||
+			act.Chain(tr, id.xxeEntitySys).Hits != 0 ||
+			act.Chain(tr, id.xxePHPFilter).Hits != 0 ||
+			act.Chain(tr, id.webshellExecIn).Hits != 0 ||
+			act.Chain(tr, id.webshellExecBare).Hits != 0 ||
+			act.Chain(tr, id.cmdShellExec).Hits != 0 ||
+			act.Chain(tr, id.cmdWinPS).Hits != 0 ||
+			act.Chain(tr, id.pathDotDotMulti).Hits != 0 ||
+			act.Chain(tr, id.pathSensitiveFile).Hits != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyDeclarativeTemplateFacts(loc ParamLocation, container uint8, st *ragel.StreamStats, act *ragel.ActionFacts, pl *payloadActions, v *HTTPValueVector, hasDec bool) bool {
+	rawBits := act.Register(ragel.TrackRaw, pl.regs.tmplVerifyBits)
+	var decBits int32
+	if hasDec {
+		decBits = act.Register(ragel.TrackDecoded, pl.regs.tmplVerifyBits)
+	}
+	if rawBits == 0 && decBits == 0 {
+		return false
+	}
+	if loc != LocBody && loc != LocQuery && loc != LocCookie && loc != LocHeader {
+		return false
+	}
+	percentCarrier := loc == LocQuery || (loc == LocBody && container == httpForm) ||
+		((loc == LocCookie || loc == LocHeader) && (st.URLEncBytes > 0 || rawBits&tmplBitHasPctU != 0))
+	if !percentCarrier && rawBits&tmplBitHasNonLitPctHex != 0 {
+		return false
+	}
+	hexEscBad := st.HexUniEsc != 0 && (container != httpJSON || rawBits&tmplBitHasUnsafeJSONUni != 0)
+	allowedEvasionHits := st.LatinFoldHits
+	if container == httpJSON && st.HexUniEsc > 0 && !hexEscBad && rawBits&tmplBitHasNonLitPctHex == 0 {
+		allowedEvasionHits += st.HexUniEsc
+	}
+	if st.BytesTotal < 4 || st.BytesTotal > 16384 || !st.ValidUTF8 || st.NullBytes != 0 ||
+		st.B64Len != 0 || st.EvasionUnicodeHits > allowedEvasionHits || st.BidiMarkHits != 0 || hexEscBad {
+		return false
+	}
+	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
+	encodedMakoDef := percentCarrier && st.HasDecoded && !st.NormValidUTF8 && st.NestedLayers == 2 &&
+		rawBits&tmplBitEncodedMakoDef != 0
+	if st.HasDecoded {
+		onlyMakoDefPct := (!percentCarrier && rawBits&tmplBitHasNonLitPctHex == 0) || encodedMakoDef
+		if st.NormLen <= 0 || (!st.NormValidUTF8 && !onlyMakoDefPct) || st.NestedLayers > 2 ||
+			(st.NestedLayers == 2 && !encodedMakoDef && ((hasDec && decBits&tmplBitHasNonLitPctHex != 0) || rawBits&tmplBitHasDoublePctDelim != 0)) ||
+			(st.NestedLayers <= 1 && !onlyMakoDefPct && hasDec && decBits&tmplBitHasNonLitPctHex != 0) ||
+			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
+			(percentCarrier && rawBits&tmplBitHasSelPctAlnum != 0) {
+			return false
+		}
+	}
+	id, fl, sl := &pl.ids, &pl.flags, &pl.slots
+	if act.AnyFlag(fl.sizedIcon) {
+		return false
+	}
+	const allowedTemplateFamilyMask = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24) |
+		1<<(DimPrimSQLDML-24) | 1<<(DimPrimSQLFunc-24) | 1<<(DimPrimTautology-24) | 1<<(Dim2xSubSQLiTimeError-24) |
+		1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24) | 1<<(DimPrimXXEEntity-24) |
+		1<<(DimPrimPathTraversal-24)
+	allowedMask := uint64(allowedTemplateFamilyMask)
+	if v[Dim2xEvasionPackerObfusc] < .70 || (container == httpJSON && st.HexUniEsc > 0 && !hexEscBad) {
+		allowedMask |= 1 << (Dim2xEvasionPackerObfusc - 24)
+	}
+	if container == httpJSON && st.Ctrls == 0 && rawBits&tmplBitHasNonLitPctHex == 0 && v[Dim2xSubCRLFHeaderSplit] < .70 {
+		allowedMask |= 1 << (Dim2xSubCRLFHeaderSplit - 24)
+	}
+	if !singleFamily(v[:], allowedMask) {
+		return false
+	}
+	hasArithProbe := false
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !hasDec {
+			break
+		}
+		if act.Slot(tr, sl.arithProbeScore) != 0 {
+			hasArithProbe = true
+		}
+		if act.Flag(tr, fl.sstiDoubleBraceGadget) || act.Flag(tr, fl.hardSSTIStandalone) ||
+			act.Flag(tr, fl.oastCanaryHost) || act.Flag(tr, fl.vbsOrDataHTML) ||
+			act.Flag(tr, fl.hardXSS) || act.Flag(tr, fl.inlineTagOnEvent) ||
+			act.Flag(tr, fl.xmlNsScriptSink) || act.Flag(tr, fl.xxeActive) ||
+			act.Flag(tr, fl.hardXXE) || act.Flag(tr, fl.hardSQLCore) ||
+			act.Flag(tr, fl.sqlSleepCall) || act.Flag(tr, fl.quotedMutation) ||
+			act.Flag(tr, fl.commandAction) || act.Flag(tr, fl.hardCmdUnix) ||
+			act.Flag(tr, fl.hardCmdWin) || act.Flag(tr, fl.sensFileAnyHit) ||
+			act.Flag(tr, fl.highRiskFile) || act.Flag(tr, fl.maskedSystemPath) {
+			return false
+		}
+		if act.Chain(tr, id.sqlSelectFrom).Hits != 0 ||
+			act.Chain(tr, id.sqlUnionCore).Hits != 0 ||
+			act.Chain(tr, id.sqlStackedDML).Hits != 0 ||
+			(act.Chain(tr, id.sqlQuoteTaut).Hits != 0 && (v[DimPrimSQLDML] >= .35 || act.Flag(tr, fl.sqlCommentDash))) ||
+			act.Chain(tr, id.sqlBareTaut).Hits != 0 ||
+			act.Chain(tr, id.sqlTimeBlind).Hits != 0 ||
+			act.Chain(tr, id.sqlTimeDirect).Hits != 0 ||
+			act.Chain(tr, id.sqlErrorSys).Hits != 0 ||
+			act.Chain(tr, id.sqlOrderBy).Hits != 0 ||
+			act.Chain(tr, id.xssScriptOpen).Hits != 0 ||
+			act.Chain(tr, id.xssEventAttr).Hits != 0 ||
+			act.Chain(tr, id.xssDangerTagSink).Hits != 0 ||
+			act.Chain(tr, id.xssDOMSink).Hits != 0 ||
+			act.Chain(tr, id.xssDirectCall).Hits != 0 ||
+			act.Chain(tr, id.xssPseudoProto).Hits != 0 ||
+			act.Chain(tr, id.xxeEntitySys).Hits != 0 ||
+			act.Chain(tr, id.xxePHPFilter).Hits != 0 ||
+			act.Chain(tr, id.jndiLookup).Hits != 0 ||
+			act.Chain(tr, id.webshellExecIn).Hits != 0 ||
+			act.Chain(tr, id.webshellExecBare).Hits != 0 ||
+			act.Chain(tr, id.cmdShellExec).Hits != 0 ||
+			act.Chain(tr, id.cmdSubshell).Hits != 0 ||
+			act.Chain(tr, id.cmdWinPS).Hits != 0 ||
+			act.Chain(tr, id.pathSensitiveFile).Hits != 0 {
+			return false
+		}
+	}
+	checkPaths := v[DimPrimPathTraversal] >= minHTTPValueRisk
+	if container == httpJSON && rawBits&tmplBitHasNonLitPctHex == 0 && st.Backslashes > 0 {
+		if hasArithProbe {
+			return rawBits&tmplBitJSONValidMath != 0
+		}
+		if checkPaths {
+			return rawBits&tmplBitJSONValidPaths != 0
+		}
+		return rawBits&tmplBitJSONValidNoPaths != 0
+	}
+	if encodedMakoDef {
+		if hasArithProbe {
+			return false
+		}
+		if loc == LocQuery || container == httpForm {
+			if checkPaths {
+				return rawBits&tmplBitMakoFormPaths != 0
+			}
+			return rawBits&tmplBitMakoFormNoPaths != 0
+		}
+		if checkPaths {
+			return rawBits&tmplBitMakoURIPaths != 0
+		}
+		return rawBits&tmplBitMakoURINoPaths != 0
+	}
+	bits := rawBits
+	if percentCarrier && hasDec && st.URLEncBytes > 0 && st.HTMLEntCount == 0 {
+		bits = decBits
+	}
+	if hasArithProbe {
+		return bits&tmplBitValidMath != 0
+	}
+	if checkPaths {
+		return bits&tmplBitValidPaths != 0
+	}
+	return bits&tmplBitValidNoPaths != 0
 }
 
 func verifyInertXMLNoHardExploit(act *ragel.ActionFacts, pl *payloadActions, hasDec bool) bool {
@@ -970,4 +1413,44 @@ func computeSlotEvidenceTierFacts(dst *httpValueSlot, pl *payloadActions, st *ra
 		}
 	}
 	return tier
+}
+
+func isHTTPVersionKeyName(k string) bool {
+	n := len(k) - len("version")
+	if n < 0 {
+		return false
+	}
+	tail := k[n:]
+	for i := 0; i < len("version"); i++ {
+		if asciiLowerLUT[tail[i]] != "version"[i] {
+			return false
+		}
+	}
+	return n == 0 || k[n] == 'V' && k[n-1] >= 'a' && k[n-1] <= 'z' || k[n-1] == '_' || k[n-1] == '-'
+}
+
+// canScreenSQLTimeConjunction mirrors v0.4.2 screenPrimitives strictly from
+// single-pass StreamStats and ActionFacts: a lone English conjunction starting
+// a partial time-blind chain without any completed SQL time/error chain or hard
+// SQL flag must not fire DimPrimSQLFunc + Dim2xSubSQLiTimeError.
+func canScreenSQLTimeConjunction(v *PVec2x, st *ragel.StreamStats, act ragel.ActionFacts, pl *payloadActions) bool {
+	if st == nil || pl == nil || st.B64Len != 0 || !st.ValidUTF8 || st.NullBytes != 0 {
+		return false
+	}
+	fl := &pl.flags
+	if !act.AnyFlag(fl.sqlBoolOrSelectSpace) || act.AnyFlag(fl.hardSQLCore) ||
+		act.AnyFlag(fl.hardSQLConfirm) || act.AnyFlag(fl.doubleDash) || !singleFamily(v[:], timeHints) {
+		return false
+	}
+	id := &pl.ids
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !st.HasDecoded {
+			continue
+		}
+		if act.Chain(tr, id.sqlTimeBlind).Hits > 0 || act.Chain(tr, id.sqlTimeDirect).Hits > 0 ||
+			act.Chain(tr, id.sqlErrorSys).Hits > 0 || act.Chain(tr, id.sqlOrderBy).Hits > 0 {
+			return false
+		}
+	}
+	return true
 }

@@ -3,9 +3,11 @@
 package secvec
 
 import (
+	"math"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
 
 func unsafeStrBytes(s string) []byte {
@@ -127,4 +129,80 @@ func (w *HTTPRegionWorkspace) computeSparseActiveEligible(cfg HTTPRegionConfig, 
 func (w *HTTPRegionWorkspace) sparseDropsZeroSignalTopK() bool {
 	sel := w.selection
 	return w.sparseActive && sel.ExpandAt >= minHTTPValueRank && sel.MinK <= 2 && !(sel.MinK > 0 && sel.MinK == sel.MaxK)
+}
+
+func (w *HTTPRegionWorkspace) canSparseSkip() bool {
+	return w.sparseActive && w.sparseDropsZeroSignalTopK() &&
+		w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active &&
+		w.semantic == nil && w.sampling.active == 0 && w.budget.business == nil
+}
+
+func isCleanSparseZeroVector(v *PVec2x, part ragel.FlowPart, propRole ragel.Role, truncated, markHit bool) bool {
+	if truncated || markHit {
+		return false
+	}
+	if part == plans.FlowHeaderValue && (propRole == plans.HeaderTrust || propRole == plans.HeaderRoute) {
+		return false
+	}
+	if v == nil {
+		return true
+	}
+	return v[DimSymbolDensity] == 0 &&
+		v[DimURLEncodeDensity] == 0 &&
+		v[DimEscapeDensity] == 0 &&
+		v[DimBinaryCtrlRatio] == 0 &&
+		v[DimQuoteImbalance] == 0 &&
+		v[DimWeirdWhitespace] == 0 &&
+		v[DimCommentNullSignal] == 0 &&
+		v[DimNestedEncodeDepth] == 0 &&
+		v[DimEvasionUnicodeSplit] == 0 &&
+		v[DimReconScannerSignal] == 0 &&
+		v[DimCrawlerBotSignal] == 0 &&
+		v[Dim2xSuppressProse] == 0 &&
+		v[Dim2xSuppressSafeURI] == 0 &&
+		v[Dim2xSuppressCleanStruct] == 0
+}
+
+func zeroSignalLenAndEnt(rawLen int) (lenLog, ent float32) {
+	if rawLen <= 0 {
+		return 0, 0
+	}
+	if rawLen < len(scalarLenLog) {
+		lenLog = scalarLenLog[rawLen]
+	} else {
+		lenLog = float32(clamp01(math.Log1p(float64(rawLen)) / math.Log1p(4096)))
+	}
+	if rawLen > 1 {
+		ent = min(float32(0.50), 0.42*lenLog)
+	}
+	return lenLog, ent
+}
+
+func (w *HTTPRegionWorkspace) recordSparseZeroValue(loc ParamLocation, rawLen int, shape uint8, fit float32, _ *PVec2x, win ragel.SyntaxWindow) {
+	if w.collectGlobal {
+		if w.collectWindows && loc == LocHeader && win.End != 0 {
+			for i, x := range windowFeatures(win) {
+				w.zeroSigWindow[i] = max(w.zeroSigWindow[i], x)
+			}
+		}
+		if shape > 0 && shape <= 6 {
+			sidx := shape - 1
+			if fit > w.zeroSigPeaks[sidx] {
+				w.zeroSigPeaks[sidx] = fit
+			}
+			w.zeroSigSums[sidx] += fit
+		}
+		lenLog, ent := zeroSignalLenAndEnt(rawLen)
+		if lenLog > w.zeroSigPeaks[DimPayloadLenLog] {
+			w.zeroSigPeaks[DimPayloadLenLog] = lenLog
+		}
+		if ent > w.zeroSigPeaks[DimShannonEntropy] {
+			w.zeroSigPeaks[DimShannonEntropy] = ent
+		}
+		w.zeroSigSums[6] += lenLog
+		w.zeroSigSums[7] += ent
+	}
+	w.zeroSignalValues++
+	w.zeroSignalSkipped++
+	w.zeroSignalBytes += rawLen
 }

@@ -118,8 +118,13 @@ func (p *fieldProjection) ColumnFold() ragel.ActionFold {
 	if p.fold == nil {
 		p.fold = new(payloadFold)
 	}
-	plan, _ := standaloneActions()
 	det := p.observePtr != nil && p.observe == nil
+	var plan *payloadActions
+	if det {
+		plan, _ = httpPayloadActions()
+	} else {
+		plan, _ = standaloneActions()
+	}
 	delaySketch := det && p.actions == nil && p.keep == nil && p.dst == nil && p.fast.canDelayLiveSketch()
 	return p.fold.bind(plan, p.profile, nil, p.keep, &p.res.Projection, det, delaySketch)
 }
@@ -249,15 +254,17 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 			} else {
 				res.deferredSketch = ragel.DeferredSketch12{}
 			}
-			if p.fold != nil && (p.fold.measuredAction || id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData) {
+			if p.fold != nil && (p.fold.measuredAction || id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData ||
+				id.Part == plans.FlowTarget ||
+				(id.Part == plans.FlowHeaderValue && (id.Property.Role == plans.HeaderUserAgent || id.Property.Role == plans.HeaderReferer))) {
 				if a, ok := o.Actions(); ok && a.Status() == 0 {
-					if p.fold.measuredAction {
+					if p.fold.measuredAction || id.Part == plans.FlowTarget {
 						if stPtr, okSt := a.StatisticsPtr(); okSt {
 							res.liveStats = stPtr
 						}
-						if p.fold.hasSingleSummary {
-							res.liveSummary = &p.fold.single.sum
-						}
+					}
+					if p.fold.measuredAction && p.fold.hasSingleSummary {
+						res.liveSummary = &p.fold.single.sum
 					}
 					res.liveAct = a.Results()
 				}

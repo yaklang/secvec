@@ -300,6 +300,12 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 		}
 	}
 	st := ctx.Stats()
+	if tr == ragel.TrackRaw && !st.HasFences && st.NullBytes == 0 && st.B64Len == 0 && st.BidiMarkHits == 0 && st.ValidUTF8 &&
+		(d.citations.n > 0 || d.citations.formats >= 2 || ctx.HasFlag(d.spec.flags.annotatedLiterals)) {
+		if d.evalDocumentReference(ctx, st, n) {
+			ctx.SetFlag(d.spec.flags.docRefSuppressed)
+		}
+	}
 	if tr == ragel.TrackRaw && st.Freq['>'] != 0 {
 		lo1, hi1, ok1 := ctx.UnfencedSpan(d.spec.ids.xssDangerTagSink)
 		lo2, hi2, ok2 := ctx.UnfencedSpan(d.spec.ids.xssBreakoutTag)
@@ -428,6 +434,172 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	}
 }
 
+func (d *docContextTrackState) evalDocumentReference(c *ragel.ActionCtx, st *ragel.StreamStats, n int) bool {
+	id, fl := &d.spec.ids, &d.spec.flags
+	if c.HasFlag(fl.annotatedLiterals) &&
+		st.URLEncBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 && st.NestedLayers <= 1 && st.HighBytes == 0 &&
+		st.Freq['['] >= 4 && st.Freq['['] == st.Freq[']'] && st.QuotesDouble >= 10 {
+		b := c.Lookbehind(n)
+		if len(b) == n {
+			for _, cid := range [...]ragel.ChainID{id.cmdWinPS, id.cmdShellExec} {
+				from, to, ok := c.UnfencedSpan(cid)
+				if !ok || c.UnfencedHits(cid) != 1 || !c.OnlyUnfencedHits(uint64(1)<<cid) {
+					continue
+				}
+				f, t := int(from), int(to)
+				if f < 2 || t <= f || t > n {
+					continue
+				}
+				if cid == id.cmdWinPS {
+					if b[f-2] == ']' && b[f-1] == ' ' && t+4 <= n &&
+						b[t] == ' ' && b[t+1] == '`' && b[t+2] == '"' && b[t+3] == ',' {
+						return true
+					}
+				} else {
+					if b[f-2] == '"' && b[f-1] == ' ' && t-f >= 3 &&
+						b[f] == '&' && b[f+1] == '&' && b[f+2] == ' ' &&
+						t+4 < n && b[t] == '-' && isASCIIAlphaByte(b[t+1]) && b[t+2] == ' ' {
+						i := t + 3
+						for i < n && i-t < 48 && (isASCIIAlphaByte(b[i]) || jsonDigit(b[i]) || b[i] == '-' || b[i] == '_' || b[i] == '.') {
+							i++
+						}
+						if i > t+3 && i+9 <= n && streamHasPrefixBytes(b[i:], []byte(" [string ")) {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	if d.citations.formats >= 2 && !st.HasDecoded && st.Freq[':']+st.Freq['='] > 0 &&
+		!c.HasFlag(fl.templateOperand) && c.Slot(d.spec.slots.arithProbeScore) == 0 {
+		fmts := int(d.citations.formats)
+		if st.QuotesDouble >= fmts*2 &&
+			int(c.UnfencedHits(id.sstiReflect)) == fmts &&
+			int(c.UnfencedHits(id.sstiExprGadget)) <= fmts &&
+			c.OnlyUnfencedHits((uint64(1)<<id.sstiExprGadget)|(uint64(1)<<id.sstiReflect)) {
+			return true
+		}
+	}
+	x := &d.citations
+	if x.n == 0 || int(x.n) > len(x.at) || st.HasDecoded {
+		return false
+	}
+	commands := int(c.UnfencedHits(id.cmdShellExec))
+	topics := int(c.UnfencedHits(id.sqlErrorSys))
+	if commands+topics != int(x.n) {
+		return false
+	}
+	b := c.Lookbehind(n)
+	if len(b) != n {
+		return false
+	}
+	allowed := (uint64(1) << id.cmdShellExec) | (uint64(1) << id.sqlErrorSys)
+	if sqlFrom, sqlTo, ok := c.UnfencedSpan(id.sqlSelectFrom); ok {
+		kwFrom, kwTo, found := c.UnfencedSpan(id.sqlErrorSys)
+		if found && topics == 1 && commands == 0 &&
+			c.OnlyUnfencedHits(allowed|(uint64(1)<<id.sqlSelectFrom)) &&
+			x.query.references(b, payloadSpan{from: int(kwFrom), to: int(kwTo)}, payloadSpan{from: int(sqlFrom), to: int(sqlTo)}) {
+			return true
+		}
+		return false
+	}
+	if !c.OnlyUnfencedHits(allowed) || c.HasFlag(fl.hardCmdUnix) || c.HasFlag(fl.hardCmdWin) || c.HasFlag(fl.hardSQLCore) {
+		return false
+	}
+	for _, pos := range x.at[:x.n] {
+		a := int(pos)
+		if a >= n {
+			return false
+		}
+		if b[a] == '$' {
+			if !inlineToolPathStream(b, a) {
+				return false
+			}
+			commands--
+		} else {
+			if !topicLineStream(b, a) {
+				return false
+			}
+			topics--
+		}
+	}
+	return commands == 0 && topics == 0
+}
+
+func inlineToolPathStream(b []byte, start int) bool {
+	if start < 5 || b[start-1] != ' ' || !streamHasPrefixBytes(b[start:], []byte("$(which ")) {
+		return false
+	}
+	isCmdByte := func(c byte) bool {
+		return isASCIIAlphaByte(c) || jsonDigit(c) || c == ' ' || c == '-' || c == '_' || c == '.' || c == '/'
+	}
+	a := start - 2
+	for a >= 0 && start-a <= 48 && b[a] != '`' {
+		if !isCmdByte(b[a]) {
+			return false
+		}
+		a--
+	}
+	if a < 0 || b[a] != '`' || (a > 0 && !trimWSLUT[b[a-1]]) || !isASCIIAlphaByte(b[a+1]) ||
+		b[start-4] != ' ' || b[start-3] != '-' || !isASCIIAlphaByte(b[start-2]) {
+		return false
+	}
+	i := start + 8
+	name := i
+	for i < len(b) && i-name < 32 && (isASCIIAlphaByte(b[i]) || jsonDigit(b[i]) || b[i] == '-') {
+		i++
+	}
+	if i == name || i >= len(b) || b[i] != ')' || !isASCIIAlphaByte(b[name]) {
+		return false
+	}
+	for i++; i < len(b) && i-name < 96; i++ {
+		if b[i] == '`' {
+			return true
+		}
+		if !isCmdByte(b[i]) {
+			return false
+		}
+	}
+	return false
+}
+
+func topicLineStream(b []byte, a int) bool {
+	lo := a - 48
+	if lo < 0 {
+		lo = 0
+	}
+	start := b[lo:a]
+	if i := streamLastIndexByte(start, '\n'); i >= 0 {
+		start = start[i+1:]
+	} else if len(start) != a {
+		return false
+	}
+	hi := a + 64
+	if hi > len(b) {
+		hi = len(b)
+	}
+	end := b[a:hi]
+	if i := streamIndexByte(end, '\n'); i >= 0 {
+		end = end[:i]
+	} else if a+len(end) != len(b) {
+		return false
+	}
+	if len(end) > 0 && end[len(end)-1] == '\r' {
+		end = end[:len(end)-1]
+	}
+	if !streamHasPrefixFold(end, "case when ") {
+		return false
+	}
+	end = end[len("case when "):]
+	if len(start) == 2 && start[0] == '*' && start[1] == '*' && len(end) >= 2 && end[len(end)-2] == '*' && end[len(end)-1] == '*' {
+		end = end[:len(end)-2]
+	} else if !streamHasPrefixBytes(start, []byte("- ")) || !plainCaption(start[2:]) {
+		return false
+	}
+	return plainCaption(end)
+}
+
 func (m *docContextModule) Register(b *ragel.Builder) {
 	m.contextPrefixes(b)
 	m.spec.flags.readTablePrefix, m.spec.regs.reportQuery, m.spec.regs.reportTail = vecplan.DeclareReport(b)
@@ -473,6 +645,26 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	f.shortShellTailCand = b.Flag("short_shell_tail_cand")
 	f.docBenignClosedTag = b.Flag("doc_benign_closed_tag")
 	f.docBenignHTMLContainer = b.Flag("doc_benign_html_container")
+	f.uaMozilla5 = b.ObservationFlag()
+	f.uaBrowserEngine = b.ObservationFlag()
+	f.uaScannerTool = b.ObservationFlag()
+	f.uaAICLIAgent = b.ObservationFlag()
+	f.uaSDKClient = b.ObservationFlag()
+	b.RuleFlag(f.uaMozilla5, b.LitI("mozilla/5.0"))
+	b.RuleFlag(f.uaBrowserEngine, ciLitGroup(b,
+		"applewebkit", "gecko", "chrome/", "firefox/", "safari/", "edg/",
+	))
+	b.RuleFlag(f.uaScannerTool, ciLitGroup(b,
+		"sqlmap", "nuclei", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster",
+		"ffuf", "wfuzz", "feroxbuster", "xray", "awvs", "burp", "acunetix", "nessus",
+	))
+	b.RuleFlag(f.uaAICLIAgent, ciLitGroup(b,
+		"claude", "gpt", "agent", "mcp", "langchain", "python-httpx", "python-requests",
+		"aiohttp", "go-http-client", "curl/", "wget/",
+	))
+	b.RuleFlag(f.uaSDKClient, ciLitGroup(b,
+		"okhttp", "axios/", "prometheus/", "kube-probe/",
+	))
 
 	b.ExcludeEnclosureSchemes("javascript:", "vbscript:", "data:")
 	b.DecodeSplitPrefixes("ftp", "jar", "rmi", "php", "http", "data", "file", "ldap", "dict", "https", "ldaps", "gopher", "vbscript", "javascript")

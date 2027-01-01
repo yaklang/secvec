@@ -1,6 +1,8 @@
 package secvec
 
 import (
+	"unsafe"
+
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/vecplan"
@@ -55,12 +57,32 @@ var staticReqHeaderBinding = func() []httpKeyFacts {
 	return out
 }()
 
+func lookupStaticReqHeaderID(name string) uint16 {
+	if name == "" {
+		return 0
+	}
+	return plans.RequestHeaderPlan().Identify(unsafe.Slice(unsafe.StringData(name), len(name))).ID
+}
+
+var (
+	uriPathKeyFacts = independentKey("_uri_path")
+	bodyKeyFacts    = independentKey("_body")
+)
+
 func (m *httpFieldMeta) admitKey(name string) {
 	if m.keyFacts.binding != 0 {
 		return
 	}
 	if id := int(m.reqHeaderID); id != 0 && id < len(staticReqHeaderBinding) {
 		m.keyFacts = staticReqHeaderBinding[id]
+		return
+	}
+	if name == "_uri_path" {
+		m.keyFacts = uriPathKeyFacts
+		return
+	}
+	if name == "_body" {
+		m.keyFacts = bodyKeyFacts
 		return
 	}
 	m.keyFacts = independentKey(name)

@@ -468,23 +468,45 @@ func (lg *httpLargeGroups) observe(w *httpParamViews, i int, t *httpFieldTotals)
 }
 
 func (v *httpParamViews) appendFast(rawWidth int, container uint8, isIdent, truncated bool, parent uint64) *httpFieldMeta {
+	comp := httpValueOnly
+	if isIdent {
+		comp = httpNameOnly
+	}
 	idx := len(v.fields)
 	if idx < cap(v.fields) {
 		v.fields = v.fields[:idx+1]
 		m := &v.fields[idx]
 		m.rawWidth = rawWidth
 		m.parent = parent
+		m.scope = 0
+		m.depth = 0
 		m.container = container
+		m.component = comp
 		m.identifier = isIdent
 		m.truncated = truncated
+		m.overflow = false
+		m.broken = false
+		m.conflict = false
+		m.noTrack = false
+		m.unfolded = false
 		m.benignSerialized = false
 		m.benignUnsignedJWT = false
+		m.invalidEscapes = 0
+		m.layers = 0
+		m.residual = false
+		m.unstable = false
+		m.agreement = 0
+		m.reqHeaderID = 0
+		m.keyFacts = httpKeyFacts{}
+		m.nameBinding = 0
+		m.nameUses = 0
 		return m
 	}
 	v.fields = append(v.fields, httpFieldMeta{
 		rawWidth:   rawWidth,
 		parent:     parent,
 		container:  container,
+		component:  comp,
 		identifier: isIdent,
 		truncated:  truncated,
 	})
@@ -557,6 +579,27 @@ func (f *httpFieldMeta) capture(v ragel.ViewRelation) {
 	f.unstable = charType(a.Width, a.Digits, a.Letters, a.Slashes, a.Spaces) != charType(b.Width, b.Digits, b.Letters, b.Slashes, b.Spaces)
 	if v.Union > 0 {
 		f.agreement = float32(v.Shared) / float32(v.Union)
+	}
+}
+
+func (f *httpFieldMeta) captureLive(st *ragel.StreamStats, act ragel.ActionFacts) {
+	if st == nil {
+		return
+	}
+	if p := int(st.Freq['%']); p > 0 {
+		f.invalidEscapes = 1 - clamp01(float64(st.URLEncBytes/3)/float64(p))
+	}
+	if !st.HasDecoded {
+		return
+	}
+	f.layers = uint8(min(4, max(1, st.NestedLayers)))
+	f.residual = st.NormByteMask['%'>>6]&(uint64(1)<<('%'&63)) != 0
+	f.unstable = charType(st.BytesTotal, st.Digits, st.Alphas, st.Slashes, st.Spaces) !=
+		charType(st.NormLen, st.NormDigits, st.NormAlphas, st.NormSlashes, st.NormSpaces)
+	if common, lost, gained, ok := act.CategoryDelta(ragel.TrackRaw, ragel.TrackDecoded); ok {
+		if union := common + lost + gained; union > 0 {
+			f.agreement = float32(common) / float32(union)
+		}
 	}
 }
 
@@ -883,6 +926,10 @@ func (t *httpFieldTotals) finishPrefixSnapshot(w *httpParamViews, i int, loc int
 
 func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef, v *[88]float32, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
 	m := &w.fields[i]
+	if f.loc == LocHeader && m.reqHeaderID == 0 {
+		m.reqHeaderID = lookupStaticReqHeaderID(f.name)
+	}
+	m.admitKey(f.name)
 	loc := locationIndex(f.loc)
 	peers := max(1, len(w.fields)-t.identifiers)
 	group := w.groupStats(i, f)

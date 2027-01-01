@@ -314,6 +314,13 @@ type payloadFlagIDs struct {
 	inertXMLDoc             ragel.FlagID
 	inertHTMLDoc            ragel.FlagID
 	inertLineDoc            ragel.FlagID
+	inertLinkDec            ragel.FlagID
+	exactInertLinkDec       ragel.FlagID
+	chatDelimCoveredDoc     ragel.FlagID
+	chatDelimCoveredCode    ragel.FlagID
+	embeddedFileWord        ragel.FlagID
+	proseOrSearchURL        ragel.FlagID
+	docRefSuppressed        ragel.FlagID
 	partFnPrimaryScript     ragel.FlagID
 	partFnSafeExt           ragel.FlagID
 	ssTrigReqRec            ragel.FlagID
@@ -323,6 +330,11 @@ type payloadFlagIDs struct {
 	ssTrigDest              ragel.FlagID
 	ssTrigXML               ragel.FlagID
 	ssTrigSQLCase           ragel.FlagID
+	uaMozilla5              ragel.FlagID
+	uaBrowserEngine         ragel.FlagID
+	uaScannerTool           ragel.FlagID
+	uaAICLIAgent            ragel.FlagID
+	uaSDKClient             ragel.FlagID
 }
 
 type payloadSlotIDs struct {

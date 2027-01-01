@@ -480,8 +480,49 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	const delimiters = 1<<' ' | 1<<'\n' | 1<<'\r' | 1<<'\'' | 1<<'"' | 1<<'<' | 1<<'>'
 	simple := low&delimiters == 0
 	// Check dangerCheckCleanForRedir structural URI condition
-	if u.n >= 12 && u.n <= 384 && u.trimSpaces == 0 && (simple || u.tags&redirForbidTarget == 0) && cleanRedirectHost(&index, s, scheme) {
+	isCleanRedir := u.n >= 12 && u.n <= 384 && u.trimSpaces == 0 && (simple || u.tags&redirForbidTarget == 0) && cleanRedirectHost(&index, s, scheme)
+	if isCleanRedir {
 		ctx.SetFlag(f.cleanDangerRedirCandidate)
+	} else if ctx.Track() != ragel.TrackBase64 && ctx.Reg(r.scalarNavBehavior) == 0 && ctx.Reg(r.scalarProofBehavior) == 0 {
+		st := ctx.Stats()
+		n := ctx.TrackLen()
+		mask := &st.RawByteMask
+		if ctx.Track() == ragel.TrackDecoded {
+			mask = &st.NormByteMask
+		}
+		mayBeRedir := ctx.Flag(f.openRedirHint) || ctx.Flag(f.redirEndpointCue) || !ctx.Flag(f.uriSchemeHTTP) ||
+			mask[0]&(1<<'#') != 0 || mask[1]&(1<<('@'-64)|1<<('\\'-64)) != 0 || (mask[2]|mask[3]) != 0
+		if mayBeRedir && !st.HasFences && n >= 6 && n <= 512 {
+			if full := ctx.Lookbehind(maxProofBytes); len(full) == n {
+				if (maskHas(mask, '\\') || mask[0]&(1<<'\t'|1<<'\n'|1<<'\r'|1<<0x1b) != 0 || mask[2]|mask[3] != 0) && n >= 8 {
+					if p := concealedEndpoint(full); p.family != "" {
+						if beh := scalarBehCode(p.family); beh != 0 {
+							ctx.SetReg(r.scalarProofBehavior, beh)
+							ctx.SetFlag(f.scalarProofHit)
+							return
+						}
+					}
+				}
+				if p := destinationProof(full, incidentalDestination, nil); p.family != "" {
+					if p.family == ClassOpenRedirect {
+						if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+							ctx.SetReg(r.scalarNavBehavior, scalarBehOpenRedirect|0x100)
+						} else {
+							ctx.SetReg(r.scalarNavBehavior, scalarBehOpenRedirect)
+						}
+						ctx.SetFlag(f.scalarProofHit)
+					} else if beh := scalarBehCode(p.family); beh != 0 {
+						ctx.SetReg(r.scalarProofBehavior, beh)
+						ctx.SetFlag(f.scalarProofHit)
+					}
+				} else if p := destinationProof(full, navigationDestination, nil); p.family != "" {
+					if beh := scalarBehCode(p.family); beh != 0 {
+						ctx.SetReg(r.scalarNavBehavior, beh|0x100)
+						ctx.SetFlag(f.scalarProofHit)
+					}
+				}
+			}
+		}
 	}
 
 	// 1. Bare OpenRedirect score (0 or 92)

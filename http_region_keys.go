@@ -61,6 +61,7 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 			s.flags.ssTrigReqRec, s.flags.ssTrigUpload, s.flags.ssTrigJSON,
 			s.flags.ssTrigHPP, s.flags.ssTrigDest, s.flags.ssTrigXML, s.flags.ssTrigSQLCase,
 		},
+		OrActiveChain: true,
 		RequireMinLen: 3,
 		SkipTracks:    1 << ragel.TrackBase64,
 	})
@@ -192,7 +193,9 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 	if entered&(1<<s.subs.shortShellTail) != 0 && !ctx.HasFlag(s.flags.shortShellTailCand) {
 		entered &^= 1 << s.subs.shortShellTail
 	}
-	if entered&(1<<s.subs.scalarStream) != 0 && !evalScalarStream(ctx, s, true) {
+	if entered&(1<<s.subs.scalarStream) != 0 && !ctx.HasActiveChain() &&
+		!ctx.HasFlag(s.flags.tmplDelims) && !ctx.HasFlag(s.flags.erbOpenTag) {
+		evalScalarStream(ctx, s, false, nil, nil)
 		entered &^= 1 << s.subs.scalarStream
 	}
 	return entered

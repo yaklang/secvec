@@ -123,6 +123,7 @@ type HTTPRegionWorkspace struct {
 	aggregate                     HTTPGlobalFacts
 	rankInputs                    []httpRankInput
 	windows                       []ragel.SyntaxWindow
+	jsonKeys                      [64]jsonKeySlot
 	ranker                        *HTTPRegionRanker
 	refocus, delaySpectrum        bool
 	delayKeys                     bool
@@ -388,6 +389,14 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		if proto.uploadBehavior {
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorFileUpload, ragel.TrackRaw)
 		}
+		if proto.jsonSmuggle && (proto.jsonSawHeaders || proto.jsonSawBody) {
+			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorEmbeddedSmuggling, ragel.TrackRaw)
+		}
+		if proto.jsonAuthTamper {
+			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorAuthTamper, ragel.TrackRaw)
+		} else if proto.jsonParserDiff {
+			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorJSONParser, ragel.TrackRaw)
+		}
 	}
 	if !cov.Done || cov.CoreStatus&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
 		b.stats.Incomplete = true
@@ -578,6 +587,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		b.stats.mark(HTTPPayloadLimit)
 		return
 	}
+	if id.Part == plans.FlowJSONName || id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral || (id.Part == plans.FlowOpaque && st.proto.jsonSeen) {
+		st.proto.observeJSONField(id.Part, id.Parent, int32(id.Scope.ID), id.Scope.Tag, text, &w.jsonKeys)
+	}
 
 	partial := false
 	if !ok {
@@ -606,7 +618,16 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	}
 	truncated := partial || lf.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0
 	fieldTruncated := partial || lf.Status&(ragel.Overflow|ragel.Truncated) != 0
-	m := w.views.appendFast(len(raw), container, isIdent, truncated, uint64(id.Parent))
+	m := w.views.appendFast(len(raw), container, isIdent, truncated, 0)
+	if container == httpJSON {
+		m.scope = id.Scope.ID
+		m.depth = int(id.Scope.Depth)
+	} else if id.Part == plans.FlowHeaderValue {
+		m.reqHeaderID = id.Property.ID
+	}
+	if res.liveStats != nil {
+		m.captureLive(res.liveStats, res.liveAct)
+	}
 	if sum := res.liveSummary; sum != nil {
 		b.stats.SerializedContent |= sum.serializedContent
 		b.stats.JWT |= sum.jwtObs
@@ -629,6 +650,14 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if !sum.witnessThreat && sum.jwtObs == JWTUnsigned && !isAuthCredentialKeyName(name) {
 			m.benignUnsignedJWT = true
 		}
+		if w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active &&
+			!isIdent && !fieldTruncated && sum.witnessBehavior != 0 &&
+			(res.liveStats == nil || !res.liveStats.HasFences) {
+			beh := HTTPBehavior(sum.witnessBehavior)
+			if !(beh == HTTPBehaviorSSRF && (loc == LocHeader && name == "referer")) {
+				w.recordDirectBehavior(idx, loc, beh, sum.witnessTrack)
+			}
+		}
 	}
 	if w.views.short != nil {
 		if idx < httpShortGroupLimit {
@@ -643,6 +672,16 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 
 	dsk := res.deferredSketch
 	hasDelayed := dsk.Width() > 0 && v != nil
+	var vScreenBuf PVec2x
+	if w.context.screen && !isIdent && res.liveStats != nil && v != nil && w.emitPayloadPlan != nil &&
+		v[DimPrimSQLFunc] > 0 && v[DimPrimSQLFunc] < .8 && v[DimPrimSQLFunc] == v[Dim2xSubSQLiTimeError] {
+		if canScreenSQLTimeConjunction(v, res.liveStats, res.liveAct, w.emitPayloadPlan) {
+			vScreenBuf = *v
+			vScreenBuf[DimPrimSQLFunc] = 0
+			vScreenBuf[Dim2xSubSQLiTimeError] = 0
+			v = &vScreenBuf
+		}
+	}
 	risk := maxParamSlotAttack(v)
 	var score float32
 	if isIdent {
@@ -656,12 +695,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		shape, fit := fieldShape(v)
 		w.totals.observeShapeAt(&w.views, idx, locIdx, loc, name, shape, fit, risk)
 		score = httpRegionScore(v, risk)
-		if w.collectGlobal {
-			if loc == LocCookie {
-				w.activeCookieValues++
-			}
-			w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, score, win, w.values.globalPeaks)
-		}
+		baseScore := score
 		if hasDelayed {
 			if r := w.ranker; r != nil && len(r.trees) > 0 {
 				if prob, ok := r.tryBandRank(v[:88], true); ok {
@@ -677,6 +711,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		} else {
 			score = rankFieldPrefix(w.ranker, v, score, nil, nil)
 		}
+		_ = baseScore
 	}
 
 	if w.trace != nil || w.wireTrace != nil {
@@ -688,6 +723,11 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	}
 	w.peak[locIdx] = max(w.peak[locIdx], score)
 	if isIdent {
+		if risk == 0 && !truncated && !partial && w.canSparseSkip() {
+			w.zeroSignalSkipped++
+			w.zeroSignalBytes += len(raw)
+			return
+		}
 		if slot := w.identifiers.offer(idx, score, v, win, nil, nil); slot >= 0 {
 			if hasDelayed {
 				skOff, skLen, skPacked := dsk.KeyRef()
@@ -725,8 +765,13 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			if w.context.builder != nil || w.context.route != nil {
 				w.views.coldDirty = true
 			}
+			m.admitKey(name)
 			w.context.fieldAt(idx, b.slots[idx], m, v, score, liveSt)
 		} else if w.context.screen {
+			if loc == LocHeader && name == "referer" && !truncated && res.liveAct.Available(ragel.TrackRaw) &&
+				w.emitPayloadPlan != nil && res.liveAct.Flag(ragel.TrackRaw, w.emitPayloadPlan.flags.uriSchemeHTTP) {
+				w.context.page = true
+			}
 			if risk >= minHTTPValueRisk {
 				w.context.cues++
 				hasNul := (liveSt != nil && (liveSt.NullBytes != 0 || (liveSt.HasDecoded && liveSt.NormByteMask[0]&1 != 0))) ||
@@ -747,6 +792,26 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if w.context.screen && liveSt != nil {
 			w.observeActionBehavior(idx, b.slots[idx], loc, container, isIdent, fieldTruncated, liveSt, &res.liveAct, v)
 		}
+	}
+	if w.canSparseSkip() && risk == 0 && score < minHTTPValueRank && !partial {
+		liveClean := res.liveStats == nil || (res.liveStats.NullBytes == 0 && res.liveStats.Ctrls == 0 &&
+			res.liveStats.ValidUTF8 && !res.liveStats.HasFences && res.liveStats.EvasionUnicodeHits == 0 &&
+			(!res.liveStats.HasDecoded || res.liveStats.NormValidUTF8))
+		summaryClean := res.liveSummary == nil || (!res.liveSummary.witnessThreat && res.liveSummary.witnessBehavior == 0)
+		markHit := id.Part == plans.FlowHeaderValue && plans.HeaderAnomalyMarkHit(id.Property.Role, id.Property.ValueMask, lf.Raw.Mask)
+		if liveClean && summaryClean && isCleanSparseZeroVector(v, id.Part, id.Property.Role, truncated, markHit) {
+			if w.probe != nil && w.collectGlobal && !w.probe.isSparse(w.sparseActive) {
+				w.probe.offer(idx, score, 0, len(raw), m, v, win)
+			}
+			w.recordSparseZeroValue(loc, len(raw), m.shape, m.fit, v, win)
+			return
+		}
+	}
+	if w.collectGlobal {
+		if loc == LocCookie {
+			w.activeCookieValues++
+		}
+		w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, httpRegionScore(v, risk), win, w.values.globalPeaks)
 	}
 	slot, kept := w.top.Offer(idx, score)
 	if kept {
@@ -800,6 +865,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 				}
 				vmPtr = &vm
 			}
+			m.admitKey(name)
 			w.values.commit(valSlot, idx, v, loc, m, len(raw), false, vmPtr)
 			if w.values.filtering && res.liveStats != nil {
 				populateValueSlotWitnesses(&w.values.slots[valSlot], b.slots[idx], loc, container, isIdent, truncated, w.emitPayloadPlan, res.liveStats, &res.liveAct, res.liveSummary, v, w.context.screen)

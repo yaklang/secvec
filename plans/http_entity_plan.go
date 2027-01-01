@@ -9,7 +9,7 @@ func endHeaders(reply, detector bool) []ragel.Op {
 		ragel.Mark(AmbiguousLength).If(HasTransfer).Unless(Chunked),
 		malformed.If(AmbiguousLength),
 		malformed.If(AmbiguousMedia),
-		ragel.Forget(Form | JSON | Multipart).If(AmbiguousMedia),
+		ragel.Forget(Form | JSON | Multipart | TextPlain).If(AmbiguousMedia),
 		ragel.Stop().If(NoBody),
 		ragel.Jump("chunk-size").If(Chunked).Unless(AmbiguousLength),
 	}
@@ -32,6 +32,7 @@ func endHeaders(reply, detector bool) []ragel.Op {
 			ragel.Jump("parts-leading").If(Multipart|HasLength).Unless(Chunked|AmbiguousLength),
 			ragel.Jump("json-root").If(JSON|HasLength).Unless(Chunked|AmbiguousLength),
 			ragel.Jump("form").If(Form|HasLength).Unless(Chunked|AmbiguousLength),
+			ragel.Jump("text-body").If(HasLength).Unless(Chunked|AmbiguousLength|JSON|Form|Multipart),
 		)
 	} else {
 		ops = append(ops, ragel.BeginEnvelope().If(JSON).Unless(Chunked|AmbiguousLength), ragel.BeginEnvelope().If(Multipart).Unless(Chunked|AmbiguousLength))
@@ -49,9 +50,108 @@ func entity(s ragel.States, reply, detector bool) {
 	jsonFields(s)
 	s["body"] = []ragel.Edge{ragel.Otherwise("", ragel.Take(Body)), ragel.AtEnd(ragel.Flush())}
 	if !reply && detector {
+		// Single-pass JSON container sniff for text/plain bodies (e.g. sendBeacon JSON).
+		// Bounded acyclic pad chain (<= 5 runs, well below pendingPadding's 32-run cap)
+		// preserves exact raw bytes (including leading '{'/'[' for SSTI like {{7*7}})
+		// whenever the body does not open a JSON object or array container.
+		s["text-body"] = []ragel.Edge{
+			ragel.On(" ", "", ragel.Pad(Body)),
+			ragel.On("{", "text-json-obj", ragel.Pad(Body)),
+			ragel.On("[", "text-json-arr", ragel.Pad(Body)),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		enterObj := []ragel.Op{ragel.DiscardPad(), ragel.BeginEnvelope(), ragel.Enter(JSONObjectScope, "json-done", "opaque")}
+		enterObjDone := []ragel.Op{ragel.DiscardPad(), ragel.BeginEnvelope()}
+		s["text-json-obj"] = []ragel.Edge{
+			ragel.On("\"", "json-name", enterObj...),
+			ragel.On("}", "json-done", enterObjDone...),
+			ragel.On("\r", "text-json-obj-cr", ragel.Pad(Body)),
+			ragel.On("\n", "text-json-obj-nl", ragel.Pad(Body)),
+			ragel.On(" ", "text-json-obj-sp", ragel.Pad(Body)),
+			ragel.On("\t", "text-json-obj-tab", ragel.Pad(Body)),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		s["text-json-obj-cr"] = []ragel.Edge{
+			ragel.On("\n", "text-json-obj-nl", ragel.Pad(Body)),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		s["text-json-obj-nl"] = []ragel.Edge{
+			ragel.On("\"", "json-name", enterObj...),
+			ragel.On("}", "json-done", enterObjDone...),
+			ragel.On(" ", "text-json-obj-sp", ragel.Pad(Body)),
+			ragel.On("\t", "text-json-obj-tab", ragel.Pad(Body)),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		s["text-json-obj-sp"] = []ragel.Edge{
+			ragel.On(" ", "", ragel.Pad(Body)),
+			ragel.On("\"", "json-name", enterObj...),
+			ragel.On("}", "json-done", enterObjDone...),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		s["text-json-obj-tab"] = []ragel.Edge{
+			ragel.On("\t", "", ragel.Pad(Body)),
+			ragel.On("\"", "json-name", enterObj...),
+			ragel.On("}", "json-done", enterObjDone...),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		enterArrObj := []ragel.Op{ragel.DiscardPad(), ragel.BeginEnvelope(), ragel.Enter(JSONArrayScope, "json-done", "opaque"), ragel.Enter(JSONObjectScope, "json-after-array", "opaque")}
+		enterArrStr := []ragel.Op{ragel.DiscardPad(), ragel.BeginEnvelope(), ragel.Enter(JSONArrayScope, "json-done", "opaque")}
+		s["text-json-arr"] = []ragel.Edge{
+			ragel.On("{", "json-object", enterArrObj...),
+			ragel.On("\"", "json-arr-value-string", enterArrStr...),
+			ragel.On("]", "json-done", enterObjDone...),
+			ragel.On("\r", "text-json-arr-cr", ragel.Pad(Body)),
+			ragel.On("\n", "text-json-arr-nl", ragel.Pad(Body)),
+			ragel.On(" ", "text-json-arr-sp", ragel.Pad(Body)),
+			ragel.On("\t", "text-json-arr-tab", ragel.Pad(Body)),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		s["text-json-arr-cr"] = []ragel.Edge{
+			ragel.On("\n", "text-json-arr-nl", ragel.Pad(Body)),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		s["text-json-arr-nl"] = []ragel.Edge{
+			ragel.On("{", "json-object", enterArrObj...),
+			ragel.On("\"", "json-arr-value-string", enterArrStr...),
+			ragel.On("]", "json-done", enterObjDone...),
+			ragel.On(" ", "text-json-arr-sp", ragel.Pad(Body)),
+			ragel.On("\t", "text-json-arr-tab", ragel.Pad(Body)),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		s["text-json-arr-sp"] = []ragel.Edge{
+			ragel.On(" ", "", ragel.Pad(Body)),
+			ragel.On("{", "json-object", enterArrObj...),
+			ragel.On("\"", "json-arr-value-string", enterArrStr...),
+			ragel.On("]", "json-done", enterObjDone...),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		s["text-json-arr-tab"] = []ragel.Edge{
+			ragel.On("\t", "", ragel.Pad(Body)),
+			ragel.On("{", "json-object", enterArrObj...),
+			ragel.On("\"", "json-arr-value-string", enterArrStr...),
+			ragel.On("]", "json-done", enterObjDone...),
+			ragel.Otherwise("body", ragel.Take(Body)),
+			ragel.AtEnd(ragel.Flush()),
+		}
 		partial := ragel.Report(ragel.Partial)
 		s["unframed-body"] = []ragel.Edge{
+			ragel.On(" \t\r\n", "unframed-body-ws", partial),
 			ragel.Otherwise("body", partial, ragel.Take(Body)),
+			ragel.AtEnd(),
+		}
+		s["unframed-body-ws"] = []ragel.Edge{
+			ragel.On(" \t\r\n", ""),
+			ragel.Otherwise("body", ragel.Take(Body)),
 			ragel.AtEnd(),
 		}
 		s["unframed-multipart"] = []ragel.Edge{

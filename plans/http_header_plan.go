@@ -51,6 +51,7 @@ func headers(s ragel.States, reply, detector bool) {
 		ragel.Mark(Form).ForClass(valueForm),
 		ragel.Mark(JSON).ForClass(valueJSON),
 		ragel.Mark(Multipart).ForClass(valueMultipart),
+		ragel.Mark(TextPlain).ForClass(valueTextPlain),
 	})
 	token(s, "transfer", "", []ragel.Op{ragel.Emit(HeaderValue), ragel.Mark(Chunked).ForClass(valueChunked)})
 	length(s)

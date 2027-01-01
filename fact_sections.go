@@ -19,6 +19,8 @@ type intervalWinner struct {
 	intervalVector
 	score, depth float32
 	selected     bool
+	winIdx       int
+	sum          segmentSummary
 }
 
 func (p *payloadActions) isolated(a ragel.FlowActions, outer bool, retain *coordinateFacts) intervalVector {
@@ -145,7 +147,7 @@ func (z *documentFold) bid(ev *segmentSummary) ragel.WindowRequest {
 		if eff < .48 || eff < prev.score || eff == prev.score && ev.maxChainDepth <= prev.depth {
 			continue
 		}
-		*prev = intervalWinner{score: eff, depth: ev.maxChainDepth}
+		*prev = intervalWinner{score: eff, depth: ev.maxChainDepth, winIdx: z.index, sum: *ev}
 		if k&2 == 0 || profile == SensitivityStrict || ev.hardExploit {
 			winners |= 1 << k
 		}
@@ -220,11 +222,11 @@ type documentFold struct {
 	strictScore                float32
 	curCtx                     ragel.ContextFlag
 
-	jsSegHits, srcSegHits, docSegHits, nonTrivialSegs int
-	jsSum, jsSqSum                                    float64
-	maxPacker, maxWebshellIn                          float32
-	totalUnfencedProseBytes                           int
-	fencedAtkMass, totalAtkMass                       float64
+	jsSegHits, srcSegHits, docSegHits, nonTrivialSegs, codeSegs int
+	jsSum, jsSqSum                                              float64
+	maxPacker, maxWebshellIn                                    float32
+	totalUnfencedProseBytes                                     int
+	fencedAtkMass, totalAtkMass                                 float64
 
 	evaluatedSegs, denseSegCount, totalUnfencedOpHits          int
 	confidentAtkSegs, encFloodSegs                             int
@@ -240,6 +242,14 @@ type documentFold struct {
 	reference, candidate  segmentSummary
 	selection             intervalBid
 	need                  projector.Requirement
+
+	winSummary   segmentSummary
+	winIndex     int
+	winSelected  bool
+	multiCode    bool
+	multiArticle bool
+	docCode      bool
+	onSegment    func(start, end int, vec *PVec2x, act ragel.FlowActions)
 }
 
 func (z *documentFold) begin(p *payloadActions, parts ragel.PartitionFacts, env ragel.PartitionEnvelope, semi bool, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture) {
@@ -343,6 +353,17 @@ func (z *documentFold) observe(facts ragel.IntervalFacts) ragel.ActionDemand {
 			ev.needleRelFrom += int32(offset)
 			ev.needleRelTo += int32(offset)
 		}
+		fl := &p.flags
+		tr := ragel.TrackRaw
+		if ev.needleFromDecoded && st.HasDecoded && act.Available(ragel.TrackDecoded) {
+			tr = ragel.TrackDecoded
+		}
+		ev.docSensitive = act.Flag(tr, fl.highRiskFile) || act.Flag(tr, fl.sensFileAnyHit) || act.Flag(tr, fl.maskedSystemPath)
+		ev.docReference = !ev.inCodeFence && !ev.needleFromDecoded && act.Flag(ragel.TrackRaw, fl.docRefSuppressed)
+		if !ev.docSensitive && ev.docReference && ev.dominantChainID >= 0 {
+			ev.unfencedAtkScore = 0
+			ev.strictAtkScore = 0
+		}
 		segHasFence := act.FenceTransitions(ragel.TrackRaw) > 0
 		endCtx := view.FinalContext()
 		hasFence := init&ragel.CtxCodeFenceMask != 0 || z.fenced || segHasFence
@@ -396,6 +417,9 @@ func (z *documentFold) observe(facts ragel.IntervalFacts) ragel.ActionDemand {
 		}
 	}
 
+	if !ev.inCodeFence && (ev.minJSSignal >= 0.45 || ev.sourceCodeSignal >= 0.45) {
+		z.codeSegs++
+	}
 	if nonTrivial {
 		z.nonTrivialSegs++
 		if !ev.inCodeFence {
@@ -481,6 +505,10 @@ func (z *documentFold) commit(facts ragel.IntervalFacts) bool {
 	}
 
 	z.record(facts)
+	if z.onSegment != nil {
+		segVec := z.plan.isolated(facts.Parent, z.outerDocJSON, nil).v
+		z.onSegment(z.span.Start, z.span.End, &segVec, facts.Parent)
+	}
 	ev := &z.candidate
 	// Early termination is final once the retained findings have saturated.
 	if !ev.inCodeFence && ev.unfencedAtkScore >= 0.80 &&
@@ -555,8 +583,14 @@ func (z *documentFold) finish() (PVec2x, projector.Requirement) {
 	if isCoherentCodeOrJS {
 		idx |= 2
 	}
+	z.multiCode = isCoherentCodeOrJS
+	z.multiArticle = authenticArticle
+	z.docCode = isCoherentCodeOrJS || (z.evaluatedSegs > 0 && float64(z.codeSegs) >= 0.18*float64(z.evaluatedSegs))
 	chosen := &z.best[idx]
 	if chosen.selected {
+		z.winSelected = true
+		z.winIndex = chosen.winIdx
+		z.winSummary = chosen.sum
 		winVec := chosen.v
 		adjust := documentAdjustment{kind: winningSegment}
 		if z.keep != nil {
@@ -573,6 +607,9 @@ func (z *documentFold) finish() (PVec2x, projector.Requirement) {
 	if z.rep.HighDensityBomb {
 		z.typical = z.compact
 	}
+	z.winSelected = false
+	z.winIndex = 0
+	z.winSummary = z.reference
 	baseVec := z.typical.v
 	adjust := documentAdjustment{kind: representativeSegment, profile: z.profile, minJS: z.rep.MinifiedJSCoherence, source: z.rep.SourceCodeCoherence,
 		article: authenticArticle, articleEvidence: z.docSegHits >= 1 || z.rep.FencedAttackRatio >= 0.50, outer: z.outerDocJSON, clean: z.lexClean}

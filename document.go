@@ -86,6 +86,11 @@ type segmentSummary struct {
 	jwtObs            JWTObservations
 	witnessThreat     bool
 	benignSerialized  bool
+	witnessBehavior   uint8
+	witnessTrack      ragel.TrackKind
+	witnessFamily     string
+	docSensitive      bool
+	docReference      bool
 }
 
 // AnalyzeDocument returns the aggregate embedding and up to DefaultTopNFindings

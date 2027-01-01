@@ -316,6 +316,16 @@ func (in *chainInput) finishSummary(width int, initCtx ragel.ContextFlag, coords
 		if (cid == in.ids.sqlTimeDirect || cid == in.ids.sqlTimeBlind) && hasDotSleepOnly {
 			weight = 0.05
 		}
+		// 5. Benign JSON-LD ("@context" + "schema.org") on raw or decoded track is not
+		// a Java/Fastjson deserialization chain unless a Java gadget/magic is present.
+		if cid == in.ids.deserJavaJSON &&
+			in.actions.VisibleUnfenced(hasDec, in.flags.jsonLDContext) &&
+			in.actions.VisibleUnfenced(hasDec, in.flags.jsonLDSchemaOrg) &&
+			!javaMagic &&
+			!in.actions.VisibleUnfenced(hasDec, in.flags.hardJavaSorted) &&
+			!in.actions.VisibleUnfenced(hasDec, in.flags.hardFastjsonPkg) {
+			weight = 0
+		}
 
 		if (cid == in.ids.pathDotDotSingle || cid == in.ids.pathDotDotMulti) && isDocOrCodeCtx {
 			if relativeDocument(in.actions.Scalars(), in.stats, ragel.TrackRaw, in.flags) {
@@ -685,8 +695,8 @@ func (in *chainInput) hardEvidence(
 		return true
 	}
 	if score(in.ids.deserJavaJSON) >= 0.75 {
-		isJSONLDSchema := in.actions.Unfenced(ragel.TrackRaw, in.flags.jsonLDContext) &&
-			in.actions.Unfenced(ragel.TrackRaw, in.flags.jsonLDSchemaOrg)
+		isJSONLDSchema := in.actions.VisibleUnfenced(hasDec, in.flags.jsonLDContext) &&
+			in.actions.VisibleUnfenced(hasDec, in.flags.jsonLDSchemaOrg)
 		if in.actions.VisibleUnfenced(hasDec, in.flags.hardJavaSorted) || (in.actions.VisibleUnfenced(true, in.flags.javaSerMagic) || in.actions.Unfenced(ragel.TrackBase64, in.flags.javaSerMagic)) ||
 			(!isJSONLDSchema && in.actions.Unfenced(ragel.TrackRaw, in.flags.hardFastjsonType) && in.actions.Unfenced(ragel.TrackRaw, in.flags.hardFastjsonPkg)) {
 			return true

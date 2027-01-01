@@ -11,6 +11,17 @@ import (
 // One fold belongs to exactly one active binding. The engine commits
 // partitions before exposing the field. No consumer can enumerate input
 // ranges, start a scan or ask for an interval after column close.
+type payloadMultiInfo struct {
+	numSegs      int
+	winIndex     int
+	winSelected  bool
+	multiCode    bool
+	multiArticle bool
+	docCode      bool
+	fencedRatio  float32
+	sum          segmentSummary
+}
+
 type payloadFold struct {
 	stats   ragel.StreamStats
 	plan    *payloadActions
@@ -18,20 +29,23 @@ type payloadFold struct {
 	detail  *documentProjection
 	keep    *payloadCapture
 
-	main           *projector.Projection
-	alt            projector.Projection
-	column         ragel.ActionColumn
-	multi          bool
+	main             *projector.Projection
+	alt              projector.Projection
+	column           ragel.ActionColumn
+	multi            bool
 	detector         bool
 	delaySketch      bool
 	measuredAction   bool
 	hasSingleSummary bool
+	hasMultiSummary  bool
 	pendingSketch    ragel.DeferredSketch12
-	single         segmentSeed
-	window         ragel.WindowRequest
-	doc            *documentFold
-	result         *PVec2x
-	need           projector.Requirement
+	single           segmentSeed
+	multiInfo        payloadMultiInfo
+	window           ragel.WindowRequest
+	doc              *documentFold
+	result           *PVec2x
+	need             projector.Requirement
+	onSegment        func(start, end int, vec *PVec2x, act ragel.FlowActions)
 }
 
 func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, detail *documentProjection, keep *payloadCapture, out *projector.Projection, detector, delaySketch bool) *payloadFold {
@@ -42,7 +56,7 @@ func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, det
 }
 
 func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
-	r.column, r.multi, r.need, r.measuredAction, r.hasSingleSummary = h, false, 0, false, false
+	r.column, r.multi, r.need, r.measuredAction, r.hasSingleSummary, r.hasMultiSummary = h, false, 0, false, false, false
 	r.pendingSketch = ragel.DeferredSketch12{}
 	// Project directly into the subscriber's destination. An independent
 	// spelling must never overwrite the already committed parent.
@@ -103,6 +117,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 		}
 		r.multi = true
 		r.doc.begin(p, parts, env, source.ContainsByte(';'), profile, detail, keep)
+		r.doc.onSegment = r.onSegment
 		return true
 	}
 	st, okSt := a.StatisticsPtr()
@@ -128,6 +143,18 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 				if t.kind == cleanIdent && v[Dim2xSuppressCleanStruct] < .65 {
 					detail.out.DominantGenre = "prose"
 				}
+			}
+			if !r.detector && !r.column.Alternate {
+				r.single.sum = segmentSummary{
+					zeroChainHits:   true,
+					dominantChainID: -1,
+					needleRelFrom:   -1,
+					needleRelTo:     -1,
+					trimLen:         st.RawTrim.TrimLen,
+					proseSignal:     v[Dim2xSuppressProse],
+				}
+				r.single.pre = payloadSignals(&v)
+				r.hasSingleSummary = true
 			}
 			return false
 		}
@@ -194,6 +221,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 							needleRelTo:     -1,
 							trimLen:         st.RawTrim.TrimLen,
 							outerJSON:       act.Flag(ragel.TrackRaw, p.flags.morphOuterJSON),
+							proseSignal:     r.result[Dim2xSuppressProse],
 						}
 						r.single.pre = payloadSignals(r.result)
 						r.hasSingleSummary = true
@@ -452,6 +480,19 @@ func (r *payloadFold) CloseColumn(state ragel.GrammarStatus) {
 	if r.multi {
 		if r.need == 0 {
 			*r.result, r.need = r.doc.finish()
+			if r.need == 0 && !r.detector && !r.column.Alternate {
+				r.multiInfo = payloadMultiInfo{
+					numSegs:      r.doc.index + 1,
+					winIndex:     r.doc.winIndex,
+					winSelected:  r.doc.winSelected,
+					multiCode:    r.doc.multiCode,
+					multiArticle: r.doc.multiArticle,
+					docCode:      r.doc.docCode,
+					fencedRatio:  r.doc.rep.FencedAttackRatio,
+					sum:          r.doc.winSummary,
+				}
+				r.hasMultiSummary = true
+			}
 		}
 		r.doc.release()
 	}

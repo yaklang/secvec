@@ -3,6 +3,7 @@ package secvec
 import (
 	"crypto/sha256"
 	_ "embed"
+	"math"
 	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -332,7 +333,10 @@ type payloadTrackSnap struct {
 	htmlBlocks            bool
 	tmplDelims            bool
 	hasNewlineOrCR        bool
+	activeChains          uint64
 	unfencedChains        uint64
+	escapedWord           bool
+	hardSQLConfirm        bool
 	sqlBoolOrSelectSpace  bool
 	numericPredicate      bool
 	numericOrdinals       bool
@@ -434,7 +438,10 @@ func captureTrackSnap(pl *payloadActions, st *ragel.StreamStats, act ragel.Actio
 		htmlBlocks:            slot(sl.htmlBlocks),
 		tmplDelims:            flag(f.tmplDelims),
 		hasNewlineOrCR:        mask[0]&((1<<'\n')|(1<<'\r')) != 0,
+		activeChains:          act.ActiveChains(tr),
 		unfencedChains:        unf,
+		escapedWord:           flag(f.escapedWord),
+		hardSQLConfirm:        flag(f.hardSQLConfirm),
 		sqlBoolOrSelectSpace:  flag(f.sqlBoolOrSelectSpace),
 		numericPredicate:      flag(f.numericPredicate),
 		numericOrdinals:       flag(f.numericOrdinals),
@@ -667,16 +674,53 @@ func shortBinaryScalarStats(st *ragel.StreamStats) bool {
 		st.NormLen == n && st.NormSpaces == st.Spaces+st.NullBytes
 }
 
+func (s *payloadEvalSnap) encodedWord(m *segmentSummary, family string, rawLen int) bool {
+	st := &s.stats
+	if family == ClassPromptInjection || m.hardExploit || m.inCodeFence ||
+		st.BytesTotal != rawLen || st.BytesTotal > summaryDecodeBytes ||
+		!st.ValidUTF8 || st.HasFences || st.Ctrls != 0 || st.NullBytes != 0 || st.B64Len != 0 ||
+		st.BidiMarkHits != 0 || st.LatinFoldHits != 0 || st.HTMLEntCount != 0 ||
+		st.HexUniEsc != 0 || st.EvasionUnicodeHits != 0 || st.CommentHits != 0 ||
+		s.raw.activeChains|s.dec.activeChains != 0 ||
+		s.anyFlag(func(x *payloadTrackSnap) bool {
+			return x.commandAction || x.promptImperativeTok || x.hardSQLCore || x.hardSQLConfirm ||
+				x.hardCmdUnix || x.hardCmdWin || x.hardUnixShellTok || x.hardXSS
+		}) {
+		return false
+	}
+	if !st.HasDecoded {
+		return family == ClassOpenRedirect && st.BytesTotal >= 12 && st.BytesTotal == 6*int(st.Freq['\\']) &&
+			s.raw.escapedWord
+	}
+	if st.NormSymbols != 0 || st.NormHighBytes == 0 {
+		return false
+	}
+	escapes, plus := int(st.Freq['%']), int(st.Freq['+'])
+	return st.NormValidUTF8 && st.NestedLayers >= 1 && st.NestedLayers <= 2 &&
+		st.NormLetterBytes == st.NormHighBytes &&
+		escapes > 0 && st.URLEncBytes == 3*escapes && (plus == 0 || st.QueryPlusDecoded) &&
+		st.BytesTotal-st.NormLen == 2*st.NestedLayers*escapes &&
+		escapes+plus == st.NormHighBytes+st.NormBlanks &&
+		st.Alphas+st.Digits+escapes+plus == st.BytesTotal &&
+		st.NormAlphas+st.NormDigits+st.NormHighBytes+st.NormBlanks == st.NormLen
+}
+
 func (r *PayloadDetection) checkContentSnap(pl *payloadActions, snap *payloadEvalSnap, m *segmentSummary, v *PVec2x, pre payloadCues, rawLen int) {
 	if !snap.valid || (!r.Alert && !r.Review) {
 		return
 	}
 	st := &snap.stats
+	if pre.active == 0 && snap.encodedWord(m, r.Family, rawLen) {
+		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+		return
+	}
 	if pre.active == 1<<(Dim2xEvasionPackerObfusc-24) &&
 		m.zeroChainHits && !m.hardExploit && !m.inCodeFence && m.dominantChainID < 0 &&
-		st.BytesTotal == rawLen && st.BytesTotal < 20 &&
+		st.BytesTotal == rawLen &&
 		v[DimBinaryCtrlRatio] >= .45 && v[Dim2xEvasionPackerObfusc] == .92 &&
-		r.Prediction.Label == ClassSuspiciousObfusc && shortBinaryScalarStats(st) &&
+		((st.BytesTotal < 20 && r.Prediction.Label == ClassSuspiciousObfusc && shortBinaryScalarStats(st)) ||
+			(st.BytesTotal >= 20 && !st.ValidUTF8 && 4*st.HighBytes >= st.BytesTotal &&
+				v[DimShannonEntropy]*8 >= .82*float32(min(8.0, math.Log2(float64(st.BytesTotal)))))) &&
 		st.NestedLayers <= 1 && st.URLEncBytes == 0 && st.HTMLEntCount == 0 &&
 		st.B64Len == 0 && st.BidiMarkHits == 0 && st.CommentHits == 0 && !st.HasFences &&
 		st.HexUniEsc == st.EvasionUnicodeHits && st.EvasionUnicodeHits <= 1+st.BytesTotal/128 &&

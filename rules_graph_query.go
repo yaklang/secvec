@@ -14,7 +14,7 @@ func (m *docContextModule) graphQueries(b *ragel.Builder) {
 	})
 	b.OnPrefixTrackGuarded(ragel.PrefixSOI, ragel.TrackMaskAll, false, ragel.PrefixGuard{MaxLen: 2048}, func(c *ragel.ActionCtx) {
 		c.EnterSubMachine(id)
-	}, "query ", "query\t")
+	}, "query ", "query\t", "query\n")
 }
 
 const graphSelectionOnly int32 = -1
@@ -97,7 +97,7 @@ func (q *graphQuery) consume(c *ragel.ActionCtx, b byte) bool {
 		}
 		q.n = 0
 	}
-	if b == ' ' || b == '\t' || b == '\\' {
+	if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\\' {
 		q.escape = b == '\\'
 		return true
 	}

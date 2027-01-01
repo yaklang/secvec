@@ -27,12 +27,14 @@ var segmentLanguages = sync.OnceValue(func() *ragel.LanguagePlan {
 })
 
 var standaloneActions = sync.OnceValues(func() (*payloadActions, error) {
-	return compilePayloadActions(segmentLanguages())
+	return compilePayloadActions(segmentLanguages(), vecplan.DocumentSections())
 })
 
-var httpPayloadActions = standaloneActions
+var httpPayloadActions = sync.OnceValues(func() (*payloadActions, error) {
+	return compilePayloadActions(segmentLanguages(), vecplan.HTTPDetectorSections())
+})
 
-func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, error) {
+func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.PartitionPlan) (*payloadActions, error) {
 	program, ids := declaredPayload()
 	a, err := ragel.CompileFlowActions(program, ragel.FlowActionSpec{
 		Views:            vecplan.DocumentOutputs(),
@@ -42,7 +44,7 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 		DeferRawSketch:   true,
 		Through:          vecplan.ShortActions(ids.subs.uriRedir, ids.subs.shortShellTail),
 		Languages:        languages,
-		Partitions:       vecplan.DocumentSections(), Intervals: vecplan.DocumentIntervals(),
+		Partitions:       partitions, Intervals: vecplan.DocumentIntervals(),
 		Window:   vecplan.LocalWindow(ids.regs.scriptEnd),
 		MaxBytes: 65536, Lookahead: 384, Runs: vecplan.WindowRuns(),
 		Options: ragel.StreamOptions{EnableInlineDecode: true, MaxDecodeBytes: summaryDecodeBytes, EnableBase64Peek: true,
@@ -82,9 +84,13 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 		ids.flags.urlAuthCue, ids.flags.urlSchemePrefix,
 		ids.flags.cleanDangerRedirCandidate, ids.flags.publicDocConfigSlugURL,
 		ids.flags.inertXMLDoc, ids.flags.inertHTMLDoc, ids.flags.inertLineDoc,
+		ids.flags.inertLinkDec, ids.flags.exactInertLinkDec,
+		ids.flags.embeddedFileWord, ids.flags.proseOrSearchURL, ids.flags.docRefSuppressed,
 		ids.flags.partFnPrimaryScript, ids.flags.partFnSafeExt,
 		ids.flags.ssTrigReqRec, ids.flags.ssTrigUpload, ids.flags.ssTrigJSON,
 		ids.flags.ssTrigHPP, ids.flags.ssTrigDest, ids.flags.ssTrigXML, ids.flags.ssTrigSQLCase,
+		ids.flags.uaMozilla5, ids.flags.uaBrowserEngine, ids.flags.uaScannerTool,
+		ids.flags.uaAICLIAgent, ids.flags.uaSDKClient,
 	} {
 		if w := fid >> 6; int(w) < ragel.FlagWords {
 			passive[w] |= uint64(1) << (fid & 63)
@@ -232,12 +238,15 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 			}
 			// The vector consumer has no use for document metadata. Once a
 			// strong primitive is present, apply() cannot raise a coordinate
-			// through either classical lane. Other consumers still need metadata.
+			// through either classical lane. Still run classical metadata
+			// verification when deserialization/JWT/packer primitives fired so
+			// benignSerialized, benignUnsignedJWT, and witnessBehavior are populated.
 			strong := hasStrongPrimitive(v)
-			if !strong && rawTerms.vectorWitness(n, &st.RawTrim, &st.RawByteMask, st.URLEncBytes, act, ragel.TrackRaw, &p.flags, a, &w) {
+			needMeta := v[DimPrimDeserMagic] > 0 || v[Dim2xSubAuthJWTTamper] > 0 || v[Dim2xEvasionPackerObfusc] > 0
+			if (!strong || needMeta) && rawTerms.vectorWitness(n, &st.RawTrim, &st.RawByteMask, st.URLEncBytes, act, ragel.TrackRaw, &p.flags, a, &w) {
 				need |= projector.NeedPrimary
 			}
-			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(st, n) && !strong && !w.rawOK && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, st.URLEncBytes, act, ragel.TrackDecoded, &p.flags, a, &w) {
+			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(st, n) && (!strong || needMeta) && !w.rawOK && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, st.URLEncBytes, act, ragel.TrackDecoded, &p.flags, a, &w) {
 				need |= projector.NeedNormalized
 			}
 			if d.retain != nil {

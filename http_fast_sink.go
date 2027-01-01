@@ -23,7 +23,7 @@ type fastFieldHook struct {
 }
 
 func (w *HTTPRegionWorkspace) attachFastFieldHook() {
-	if w.trace != nil || w.wireTrace != nil || w.structure != nil || w.semantic != nil || w.values.snapshot {
+	if w.trace != nil || w.wireTrace != nil || w.structure != nil || w.semantic != nil || w.probe != nil || w.values.snapshot {
 		w.session.session.consumer.fast = fastFieldHook{}
 		return
 	}
@@ -198,6 +198,13 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 		return
 	}
 	st.proto.observeFastCookie(id, hasItem)
+	if id.Part == plans.FlowJSONName || id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral || (id.Part == plans.FlowOpaque && st.proto.jsonSeen) {
+		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+		if (w.emitLim.MaxRegions == 0 || len(w.frame.batch.slots) < w.emitLim.MaxRegions) &&
+			(w.emitLim.MaxBytes == 0 || w.budget.used+len(raw) <= w.emitLim.MaxBytes) {
+			st.proto.observeJSONField(id.Part, int(id.Parent), id.ScopeID, id.ScopeTag, unsafe.String(unsafe.SliceData(raw), len(raw)), &w.jsonKeys)
+		}
+	}
 	if id.Part != plans.FlowBody && role == flowWire || role == 0 {
 		return
 	}
@@ -245,6 +252,13 @@ func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, 
 	w := p.fast.ws
 	st := &w.emitSt
 	st.proto.observeFastCookie(id, hasItem)
+	if id.Part == plans.FlowJSONName || id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral || (id.Part == plans.FlowOpaque && st.proto.jsonSeen) {
+		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+		if (w.emitLim.MaxRegions == 0 || len(w.frame.batch.slots) < w.emitLim.MaxRegions) &&
+			(w.emitLim.MaxBytes == 0 || w.budget.used+len(raw) <= w.emitLim.MaxBytes) {
+			st.proto.observeJSONField(id.Part, int(id.Parent), id.ScopeID, id.ScopeTag, unsafe.String(unsafe.SliceData(raw), len(raw)), &w.jsonKeys)
+		}
+	}
 	v := &e.prefix
 	if id.Part == plans.FlowHeaderValue {
 		markHit := plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, e.rawByteMask)
@@ -257,9 +271,6 @@ func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, 
 			st.proto.request.agent.present = true
 			if v[DimReconScannerSignal] >= 0.35 || risk >= 0.45 {
 				st.proto.request.agent.scannerTool = true
-			} else if rawEnd-rawStart >= 48 && v[DimNaturalTextLike] >= 0.25 {
-				st.proto.request.agent.mozilla5 = true
-				st.proto.request.agent.browserEngine = true
 			}
 		case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
 			if risk >= 0.35 || markHit {
@@ -305,7 +316,7 @@ func (p *fieldProjection) CommitDropped(id ragel.FastFieldID, rawStart, rawEnd i
 }
 
 func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, hasItem bool, keyStart, keyEnd int, v *ragel.ViewFacts, sketch ragel.DeferredSketch12) bool {
-	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData {
+	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData || id.ScopeID > 1 {
 		return false
 	}
 	if (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare) && !hasItem {
@@ -342,6 +353,13 @@ func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, ra
 	c.views++
 	c.projected++
 	w.emitSt.proto.observeFastCookie(id, hasItem)
+	if id.Part == plans.FlowJSONName || id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral || (id.Part == plans.FlowOpaque && w.emitSt.proto.jsonSeen) {
+		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+		if (w.emitLim.MaxRegions == 0 || len(w.frame.batch.slots) < w.emitLim.MaxRegions) &&
+			(w.emitLim.MaxBytes == 0 || w.budget.used+len(raw) <= w.emitLim.MaxBytes) {
+			w.emitSt.proto.observeJSONField(id.Part, int(id.Parent), id.ScopeID, id.ScopeTag, unsafe.String(unsafe.SliceData(raw), len(raw)), &w.jsonKeys)
+		}
+	}
 	markHit := id.Part == plans.FlowHeaderValue && plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, v.Mask)
 	if !alias && (view == ragel.PercentView || view == ragel.FormView) && v.Mask[0]&1 != 0 && w.context.active {
 		if id.Part == plans.FlowQueryValue || id.Part == plans.FlowTarget || id.Part == plans.FlowFormValue {
@@ -360,7 +378,7 @@ func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, ra
 }
 
 func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, hasItem bool, keyStart, keyEnd int, unclosed bool, imbalance int, win ragel.SyntaxWindow, stats *ragel.CompactZeroStats) bool {
-	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData {
+	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData || id.ScopeID > 1 {
 		return false
 	}
 	if (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare) && !hasItem {
@@ -398,7 +416,43 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 	}
 	w := p.fast.ws
 	w.emitSt.proto.observeFastCookie(id, hasItem)
+	if id.Part == plans.FlowJSONName || id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral || (id.Part == plans.FlowOpaque && w.emitSt.proto.jsonSeen) {
+		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+		if (w.emitLim.MaxRegions == 0 || len(w.frame.batch.slots) < w.emitLim.MaxRegions) &&
+			(w.emitLim.MaxBytes == 0 || w.budget.used+len(raw) <= w.emitLim.MaxBytes) {
+			w.emitSt.proto.observeJSONField(id.Part, int(id.Parent), id.ScopeID, id.ScopeTag, unsafe.String(unsafe.SliceData(raw), len(raw)), &w.jsonKeys)
+		}
+	}
 	markHit := id.Part == plans.FlowHeaderValue && plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, stats.RawByteMask)
+	if id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderReferer && w.context.active && w.context.screen {
+		if fid := pl.flags.uriSchemeHTTP; stats.Flags[fid>>6]&(uint64(1)<<(fid&63)) != 0 {
+			w.context.page = true
+		}
+	}
+	if id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderUserAgent {
+		ag := &w.emitSt.proto.request.agent
+		ag.present = true
+		fl := &pl.flags
+		switch {
+		case stats.Flags[fl.uaScannerTool>>6]&(uint64(1)<<(fl.uaScannerTool&63)) != 0:
+			ag.scannerTool = true
+		case stats.Flags[fl.uaAICLIAgent>>6]&(uint64(1)<<(fl.uaAICLIAgent&63)) != 0:
+			ag.aiOrCLIAgent = true
+		case stats.Flags[fl.uaSDKClient>>6]&(uint64(1)<<(fl.uaSDKClient&63)) != 0:
+			ag.sdkClient = true
+		case stats.Flags[fl.uaMozilla5>>6]&(uint64(1)<<(fl.uaMozilla5&63)) != 0 &&
+			stats.Flags[fl.uaBrowserEngine>>6]&(uint64(1)<<(fl.uaBrowserEngine&63)) != 0:
+			ag.mozilla5 = true
+			ag.browserEngine = true
+		}
+	}
+	if id.Part == plans.FlowTarget {
+		if slashes := stats.Slashes; slashes > 0 {
+			w.emitSt.proto.request.depth = min(8, slashes)
+		} else if n > 0 {
+			w.emitSt.proto.request.depth = 1
+		}
+	}
 	if id.Part == plans.FlowHeaderValue && isDroppedTransportHeaderRole(id.PropRole) {
 		if markHit {
 			w.emitSt.proto.request.anomaly = max(w.emitSt.proto.request.anomaly, 0.55)
@@ -914,8 +968,8 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	)
 	switch id.Part {
 	case plans.FlowTarget:
-		if n := len(raw); n > 0 {
-			st.proto.request.depth = max(1, min(8, n/12+1))
+		if st.proto.request.depth == 0 && len(raw) > 0 {
+			st.proto.request.depth = 1
 		}
 		st.rawTarget = text
 		loc, locIdx, name = LocPath, 0, "_uri_path"
@@ -926,10 +980,6 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		switch id.PropRole {
 		case plans.HeaderUserAgent:
 			st.proto.request.agent.present = true
-			if len(raw) >= 48 && v[DimNaturalTextLike] >= 0.25 {
-				st.proto.request.agent.mozilla5 = true
-				st.proto.request.agent.browserEngine = true
-			}
 		case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
 			if markHit {
 				st.proto.trust |= HTTPTrustSyntaxInjection
@@ -1003,7 +1053,13 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	if w.work != nil {
 		b.rawSlices = append(b.rawSlices, raw)
 	}
-	m := w.views.appendFast(len(raw), container, isIdent, false, uint64(id.Parent))
+	m := w.views.appendFast(len(raw), container, isIdent, false, 0)
+	if container == httpJSON {
+		m.scope = int(id.ScopeID)
+		if id.ScopeID != 0 {
+			m.depth = 1
+		}
+	}
 	if w.views.short != nil {
 		if idx < httpShortGroupLimit {
 			w.short.refs = b.slots
@@ -1044,6 +1100,11 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		m.risk = 0
 		const score float32 = .01
 		w.peak[locIdx] = max(w.peak[locIdx], score)
+		if w.canSparseSkip() {
+			w.zeroSignalSkipped++
+			w.zeroSignalBytes += len(raw)
+			return
+		}
 		if slot, ok := w.identifiers.top.Offer(idx, score); ok {
 			if slot == len(w.identifiers.fields) {
 				w.identifiers.fields = append(w.identifiers.fields, identifierSlot{})
@@ -1080,14 +1141,10 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 
 	w.totals.observeScalarAt(&w.views, idx, locIdx, loc, name, v, isNumber)
 	var score float32
-	if w.collectGlobal {
-		if locIdx == 4 {
-			w.activeCookieValues++
-		}
-		w.aggregate.shape.observeScalarAt(v, win, w.values.globalPeaks)
-	}
 	if r := w.ranker; r != nil && len(r.trees) > 0 {
-		if delayed {
+		if isNumber && len(raw) <= maxPendingDecimal && r.zeroSignalFast {
+			score = r.decimalScores[len(raw)]
+		} else if delayed {
 			if prob, ok := r.tryBandRankFiltered(v[:88], true, r.scalarBands); ok {
 				score = prob * prob
 			} else {
@@ -1108,6 +1165,16 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	}
 
 	w.peak[locIdx] = max(w.peak[locIdx], score)
+	if w.canSparseSkip() && score < minHTTPValueRank && isCleanSparseZeroVector(v, id.Part, id.PropRole, false, markHit) {
+		w.recordSparseZeroValue(loc, len(raw), m.shape, m.fit, v, win)
+		return
+	}
+	if w.collectGlobal {
+		if locIdx == 4 {
+			w.activeCookieValues++
+		}
+		w.aggregate.shape.observeScalarAt(v, win, w.values.globalPeaks)
+	}
 	if w.context.active {
 		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active {
 			if w.context.builder != nil || w.context.route != nil {
@@ -1206,8 +1273,8 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	)
 	switch id.Part {
 	case plans.FlowTarget:
-		if n := len(raw); n > 0 {
-			st.proto.request.depth = max(1, min(8, n/12+1))
+		if st.proto.request.depth == 0 && len(raw) > 0 {
+			st.proto.request.depth = 1
 		}
 		st.rawTarget = text
 		loc, locIdx, name = LocPath, 0, "_uri_path"
@@ -1218,10 +1285,6 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		switch id.PropRole {
 		case plans.HeaderUserAgent:
 			st.proto.request.agent.present = true
-			if len(raw) >= 48 && v[DimNaturalTextLike] >= 0.25 {
-				st.proto.request.agent.mozilla5 = true
-				st.proto.request.agent.browserEngine = true
-			}
 		case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
 			if markHit {
 				st.proto.trust |= HTTPTrustSyntaxInjection
@@ -1302,7 +1365,13 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		b.rawSlices = append(b.rawSlices, raw)
 	}
 	truncated := status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0
-	m := w.views.appendFast(len(raw), container, isIdent, truncated, uint64(id.Parent))
+	m := w.views.appendFast(len(raw), container, isIdent, truncated, 0)
+	if container == httpJSON {
+		m.scope = int(id.ScopeID)
+		if id.ScopeID != 0 {
+			m.depth = 1
+		}
+	}
 	if w.views.short != nil {
 		if idx < httpShortGroupLimit {
 			w.short.refs = b.slots
@@ -1322,6 +1391,11 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		m.risk = 0
 		const score float32 = .01
 		w.peak[locIdx] = max(w.peak[locIdx], score)
+		if !truncated && w.canSparseSkip() {
+			w.zeroSignalSkipped++
+			w.zeroSignalBytes += len(raw)
+			return
+		}
 		if slot, ok := w.identifiers.top.Offer(idx, score); ok {
 			if slot == len(w.identifiers.fields) {
 				w.identifiers.fields = append(w.identifiers.fields, identifierSlot{})
@@ -1358,18 +1432,15 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	}
 
 	w.totals.observeZeroAt(&w.views, idx, locIdx, loc, name, v)
-	var score float32
+	var baseScore float32
 	if q := max(v[DimQuoteImbalance], v[DimWeirdWhitespace]); q > 0 {
-		score = 0.1 * q
+		baseScore = 0.1 * q
 	}
-	if w.collectGlobal {
-		if locIdx == 4 {
-			w.activeCookieValues++
-		}
-		w.aggregate.shape.observeZeroRiskAt(&w.aggregate.evidence, &w.aggregate.hits, v, locIdx, score, win, w.values.globalPeaks)
-	}
+	score := baseScore
 	if r := w.ranker; r != nil && len(r.trees) > 0 {
-		if delayed {
+		if len(raw) == 0 && r.zeroSignalFast {
+			score = r.emptyScore
+		} else if delayed {
 			if prob, ok := r.tryBandRankFiltered(v[:88], true, r.zeroBands); ok {
 				score = regionPriority(prob, score)
 			} else {
@@ -1390,6 +1461,16 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	}
 
 	w.peak[locIdx] = max(w.peak[locIdx], score)
+	if w.canSparseSkip() && score < minHTTPValueRank && isCleanSparseZeroVector(v, id.Part, id.PropRole, truncated, markHit) {
+		w.recordSparseZeroValue(loc, len(raw), m.shape, m.fit, v, win)
+		return
+	}
+	if w.collectGlobal {
+		if locIdx == 4 {
+			w.activeCookieValues++
+		}
+		w.aggregate.shape.observeZeroRiskAt(&w.aggregate.evidence, &w.aggregate.hits, v, locIdx, baseScore, win, w.values.globalPeaks)
+	}
 	if w.context.active {
 		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active {
 			if w.context.builder != nil || w.context.route != nil {
@@ -1515,7 +1596,13 @@ func (w *HTTPRegionWorkspace) emitFastWithRisk(
 		b.rawSlices = append(b.rawSlices, raw)
 	}
 	truncated := status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0
-	m := w.views.appendFast(len(raw), container, false, truncated, uint64(id.Parent))
+	m := w.views.appendFast(len(raw), container, false, truncated, 0)
+	if container == httpJSON {
+		m.scope = int(id.ScopeID)
+		if id.ScopeID != 0 {
+			m.depth = 1
+		}
+	}
 	if w.views.short != nil {
 		if idx < httpShortGroupLimit {
 			w.short.refs = b.slots
@@ -1542,6 +1629,7 @@ func (w *HTTPRegionWorkspace) emitFastWithRisk(
 		if w.context.builder != nil || w.context.route != nil {
 			w.views.coldDirty = true
 		}
+		m.admitKey(name)
 		w.context.fieldAt(idx, b.slots[idx], m, v, score, nil)
 	}
 	slot, kept := w.top.Offer(idx, score)

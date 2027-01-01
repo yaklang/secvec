@@ -152,6 +152,13 @@ func (s *FieldSession) lastSingleSummary() (segmentSummary, payloadCues, bool) {
 	return f.single.sum, f.single.pre, true
 }
 
+func (s *FieldSession) lastMultiSummary() (payloadMultiInfo, bool) {
+	if s == nil || s.session.consumer.fold == nil || !s.session.consumer.fold.hasMultiSummary || !s.session.consumer.fold.multi {
+		return payloadMultiInfo{}, false
+	}
+	return s.session.consumer.fold.multiInfo, true
+}
+
 // ObserveGrammar subscribes to the existing lexer before the first byte.
 func (s *FieldSession) ObserveGrammar(observer func(ragel.GrammarEvent)) error {
 	return s.session.cursor.ObserveGrammar(observer)

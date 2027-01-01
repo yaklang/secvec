@@ -5,11 +5,14 @@ import (
 )
 
 type scalarStreamState struct {
-	spec *embedRulesSpec
+	spec      *embedRulesSpec
+	scratch   [16384]byte
+	mbScratch [16416]byte
 }
 
-func (s *scalarStreamState) Reset()                       {}
-func (s *scalarStreamState) EOFOnly() bool                { return true }
+func (s *scalarStreamState) Reset()                           {}
+func (s *scalarStreamState) EOFOnly() bool                    { return true }
+func (s *scalarStreamState) ReuseUnchangedRegionReset() bool  { return true }
 func (s *scalarStreamState) Step(*ragel.ActionCtx, byte) bool { return false }
 
 const (
@@ -119,21 +122,18 @@ func scalarBehFamily(code int32) string {
 }
 
 func (s *scalarStreamState) OnEOF(c *ragel.ActionCtx) {
-	evalScalarStream(c, s.spec, false)
+	evalScalarStream(c, s.spec, false, s.scratch[:0], s.mbScratch[:0])
 }
 
-func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool) bool {
+func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scratch, mbScratch []byte) bool {
 	if c.Track() == ragel.TrackBase64 {
 		return false
 	}
 	n := c.TrackLen()
-	if n < 3 || n > maxProofBytes {
+	if n < 3 || n > 16384 {
 		return false
 	}
 	st := c.Stats()
-	if st.HasFences {
-		return false
-	}
 	fl := &spec.flags
 	hasXML := c.Flag(fl.ssTrigXML)
 	hasReq := c.Flag(fl.ssTrigReqRec)
@@ -142,10 +142,12 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool) boo
 	hasHPP := c.Flag(fl.ssTrigHPP)
 	hasDest := c.Flag(fl.ssTrigDest)
 	hasSQLCase := c.Flag(fl.ssTrigSQLCase)
-	if !(hasXML || hasReq || hasUpl || hasJSON || hasHPP || hasDest || hasSQLCase) {
+	hasTmpl := c.Flag(fl.tmplDelims) || c.Flag(fl.erbOpenTag)
+	hasChain := c.HasActiveChain()
+	if !(hasXML || hasReq || hasUpl || hasJSON || hasHPP || hasDest || hasSQLCase || hasTmpl || hasChain) {
 		return false
 	}
-	b := c.Lookbehind(maxProofBytes)
+	b := c.Lookbehind(16384)
 	if len(b) != n {
 		return false
 	}
@@ -169,151 +171,683 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool) boo
 	}
 	emitted := false
 
-	if hasXML {
-		if p := uploadConfigMasked(b, mask); recordBeh(p) {
-			return true
-		}
-		if p := serverScriptProofMasked(b, mask); recordBeh(p) {
-			return true
-		}
-		if p := requestRecordSOAPProof(b); recordBeh(p) {
-			return true
-		}
-		if !hasActiveXMLConstructStream(b) {
-			if checkInertXMLDocStream(b) {
-				if dryRun {
-					return true
-				}
-				c.SetFlag(fl.inertXMLDoc)
-				emitted = true
-			} else if checkInertHTMLOrMIMEHTMLStream(b) {
-				if dryRun {
-					return true
-				}
-				c.SetFlag(fl.inertHTMLDoc)
-				emitted = true
-			}
-		}
-	}
+	if n <= maxProofBytes && !st.HasFences {
 
-	if hasReq {
-		if rm := requestRecordProof(b); recordBeh(rm.scalarProof) {
-			return true
-		}
-		if p := (literalEvidence{}).uploadExcerpt(b, mask); recordBeh(p) {
-			return true
-		}
-		if p := uploadConfigMasked(b, mask); recordBeh(p) {
-			return true
-		}
-		if plainHTTPMessageStream(b) {
-			if dryRun {
+		if hasXML {
+			if p := uploadConfigMasked(b, mask); recordBeh(p) {
 				return true
 			}
-			c.SetFlag(fl.inertLineDoc)
-			emitted = true
-		}
-	}
-
-	if hasUpl {
-		// Classify multipart Content-Disposition filename extension for cross-part correlation.
-		if idx := findFilenameEqStream(b); idx >= 0 {
-			fn := trimFilenameTokenStream(b[idx:])
-			if dot := findLastByte(fn, '.'); dot > 0 && dot+1 < len(fn) {
-				ext := fn[dot+1:]
-				if isPrimaryScriptExt(ext) {
+			if p := serverScriptProofMasked(b, mask); recordBeh(p) {
+				return true
+			}
+			if p := requestRecordSOAPProof(b); recordBeh(p) {
+				return true
+			}
+			if !hasActiveXMLConstructStream(b) {
+				if checkInertXMLDocStream(b) {
 					if dryRun {
 						return true
 					}
-					c.SetFlag(fl.partFnPrimaryScript)
+					c.SetFlag(fl.inertXMLDoc)
 					emitted = true
-				} else if isSafeTailExt(ext) && !isExecExt(ext) {
+				} else if checkInertHTMLOrMIMEHTMLStream(b) {
 					if dryRun {
 						return true
 					}
-					c.SetFlag(fl.partFnSafeExt)
+					c.SetFlag(fl.inertHTMLDoc)
 					emitted = true
 				}
 			}
 		}
-		if p := (literalEvidence{}).uploadExcerpt(b, mask); recordBeh(p) {
-			return true
-		}
-		if p := uploadFilenameMasked(b, false, mask); recordBeh(p) {
-			return true
-		}
-		if p := uploadConfigMasked(b, mask); recordBeh(p) {
-			return true
-		}
-		if p := serverScriptProofMasked(b, mask); recordBeh(p) {
-			return true
-		}
-		if sliceHasPrefixASCII(b, "filename=") && plainFileRecordStream(b) {
-			if dryRun {
-				return true
-			}
-			c.SetFlag(fl.inertLineDoc)
-			emitted = true
-		}
-	}
 
-	if hasJSON {
-		tb := trimScalar(b)
-		if len(tb) >= 5 && (tb[0] == '{' || tb[0] == '[' || operandStarts(tb, "\xef\xbb\xbf{")) {
-			if p := jsonParserDifferentialMasked(b, true, mask); recordBeh(p) {
+		if hasReq {
+			if rm := requestRecordProof(b); recordBeh(rm.scalarProof) {
 				return true
 			}
+			if p := embeddedHTTPProtocolOrHeaderProof(b); recordBeh(p) {
+				return true
+			}
+			if p := (literalEvidence{}).uploadExcerpt(b, mask); recordBeh(p) {
+				return true
+			}
+			if p := uploadConfigMasked(b, mask); recordBeh(p) {
+				return true
+			}
+			if plainHTTPMessageStream(b) {
+				if dryRun {
+					return true
+				}
+				c.SetFlag(fl.inertLineDoc)
+				emitted = true
+			}
+		}
+
+		if hasUpl {
+			// Classify multipart Content-Disposition filename extension for cross-part correlation.
+			if idx := findFilenameEqStream(b); idx >= 0 {
+				fn := trimFilenameTokenStream(b[idx:])
+				if dot := findLastByte(fn, '.'); dot > 0 && dot+1 < len(fn) {
+					ext := fn[dot+1:]
+					if isPrimaryScriptExt(ext) {
+						if dryRun {
+							return true
+						}
+						c.SetFlag(fl.partFnPrimaryScript)
+						emitted = true
+					} else if isSafeTailExt(ext) && !isExecExt(ext) {
+						if dryRun {
+							return true
+						}
+						c.SetFlag(fl.partFnSafeExt)
+						emitted = true
+					}
+				}
+			}
+			if p := (literalEvidence{}).uploadExcerpt(b, mask); recordBeh(p) {
+				return true
+			}
+			if p := uploadFilenameMasked(b, false, mask); recordBeh(p) {
+				return true
+			}
+			if p := uploadConfigMasked(b, mask); recordBeh(p) {
+				return true
+			}
+			if p := serverScriptProofMasked(b, mask); recordBeh(p) {
+				return true
+			}
+			if sliceHasPrefixASCII(b, "filename=") && plainFileRecordStream(b) {
+				if dryRun {
+					return true
+				}
+				c.SetFlag(fl.inertLineDoc)
+				emitted = true
+			}
+		}
+
+		if hasJSON {
+			tb := trimScalar(b)
+			if len(tb) >= 5 && (tb[0] == '{' || tb[0] == '[' || operandStarts(tb, "\xef\xbb\xbf{")) {
+				if p := jsonParserDifferentialMasked(b, true, mask); recordBeh(p) {
+					return true
+				}
+				if p := proveScalarMasked(b, mask); recordBeh(p) {
+					return true
+				}
+			}
+		}
+
+		if hasHPP {
+			if maskHas(mask, '[') && maskHas(mask, ']') && maskHas(mask, '=') && maskHas(mask, '&') &&
+				indexedAssignmentHPPProof(b) {
+				if !dryRun {
+					c.SetReg(spec.regs.scalarProofBehavior, scalarBehHPP)
+					c.SetFlag(fl.scalarProofHit)
+				}
+				return true
+			}
+			if maskHas(mask, '=') || maskHas(mask, '%') {
+				if p := hppScalarProof(b); recordBeh(p) {
+					return true
+				}
+			}
+		}
+
+		if hasDest {
+			if (maskHas(mask, '\\') || mask[0]&(1<<'\t'|1<<'\n'|1<<'\r'|1<<0x1b) != 0 || mask[2]|mask[3] != 0) && len(b) >= 8 {
+				if p := concealedEndpoint(b); recordBeh(p) {
+					return true
+				}
+			}
+			if p := destinationProof(b, incidentalDestination, nil); p.family != "" {
+				if p.family == ClassOpenRedirect {
+					if dryRun {
+						return true
+					}
+					if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+						c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|0x100)
+					} else {
+						c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect)
+					}
+					c.SetFlag(fl.scalarProofHit)
+					return true
+				}
+				if recordBeh(p) {
+					return true
+				}
+			}
+			if p := destinationProof(b, navigationDestination, nil); p.family != "" {
+				beh := scalarBehCode(p.family)
+				if beh != 0 {
+					if dryRun {
+						return true
+					}
+					c.SetReg(spec.regs.scalarNavBehavior, beh|0x100)
+					c.SetFlag(fl.scalarProofHit)
+					return true
+				}
+			}
+		}
+
+		if hasSQLCase && len(b) <= 256 && nestedSQLCaseConstantStream(b) {
+			if !dryRun {
+				c.SetReg(spec.regs.scalarProofBehavior, scalarBehSQL)
+				c.SetFlag(fl.scalarProofHit)
+			}
+			return true
+		}
+
+		hasHardExploit := c.Flag(fl.hardSQLCore) || c.Flag(fl.hardCmdUnix) || c.Flag(fl.hardCmdWin) ||
+			c.Flag(fl.hardXSS) || c.Flag(fl.hardXXE) || c.Flag(fl.hardSSTIStandalone) ||
+			c.Flag(fl.sstiDoubleBraceGadget) || c.Flag(fl.xxeActive) || c.Flag(fl.hardSQLUnionNull) ||
+			c.Flag(fl.sqlSleepCall) || c.Flag(fl.quotedMutation) || c.Flag(fl.commandAction) ||
+			c.Flag(fl.inlineTagOnEvent) || c.Flag(fl.xmlNsScriptSink) || c.Flag(fl.vbsOrDataHTML) ||
+			c.Flag(fl.oastCanaryHost) || c.Flag(fl.highRiskFile) || c.Flag(fl.maskedSystemPath)
+
+		if hasReq || hasUpl || hasHPP || (n <= 512 && (hasDest || (hasChain && !hasHardExploit))) {
 			if p := proveScalarMasked(b, mask); recordBeh(p) {
 				return true
 			}
 		}
+	} // end if n <= maxProofBytes && !st.HasFences
+
+	// Single-pass inert javascript:void(0) link proof (mirrors v0.4.2 inertLink / exactInertLink).
+	if !st.HasFences && st.B64Len == 0 && !c.Flag(fl.hardXSS) && c.UnfencedHits(spec.ids.xssPseudoProto) == 1 {
+		if n <= 24 {
+			switch string(b) {
+			case "javascript:;", "javascript:void(0)", "javascript:void(0);", "javascript: void(0)", "javascript: void(0);",
+				"javascript:void('0')", "javascript:void('0');", "javascript: void('0')", "javascript: void('0');":
+				if dryRun {
+					return true
+				}
+				c.SetFlag(fl.exactInertLinkDec)
+				emitted = true
+			}
+		}
+		if c.Track() == ragel.TrackDecoded {
+			if a, z, ok := c.UnfencedSpan(spec.ids.xssPseudoProto); ok && a >= 1 && z > a && int(z) <= n &&
+				b[a-1] == '=' && string(b[a:z]) == "javascript:" {
+				tail := b[z:]
+				inertOK := false
+				if len(tail) > 0 && tail[len(tail)-1] == '"' && b[0] == '"' && st.Freq['"'] == 2 &&
+					(mask[0]&(1<<'<'|1<<'>'|1<<'$'|1<<'\''|1<<'%')) == 0 &&
+					(mask[1]&(1<<('\\'-64)|1<<('`'-64)|1<<('{'-64)|1<<('|'-64)|1<<('}'-64))) == 0 &&
+					(string(tail) == `void(0)"` || string(tail) == `void(0);"`) {
+					inertOK = true
+				} else {
+					if len(tail) >= 7 && string(tail[:7]) == "void(0)" {
+						tail = tail[7:]
+					}
+					if len(tail) > 0 && tail[0] == ';' {
+						tail = tail[1:]
+					}
+					inertOK = len(tail) == 0 || tail[0] == '&'
+				}
+				if inertOK {
+					if dryRun {
+						return true
+					}
+					c.SetFlag(fl.inertLinkDec)
+					emitted = true
+				}
+			}
+		}
 	}
 
-	if hasHPP {
-		if p := hppScalarProof(b); recordBeh(p) {
+	// Single-pass benign structure / provenance verifiers (strictly gated by hasChain / hasTmpl,
+	// zero wakeups on clean WCP fields).
+	if !st.HasFences && c.Track() == ragel.TrackRaw &&
+		n >= 8 && n <= 1024 && b[0] == '/' && b[1] != '/' &&
+		!st.HasDecoded && st.B64Len == 0 && st.HighBytes == 0 && st.Freq['.'] == 1 &&
+		st.Alphas+st.Digits+int(st.Freq['_']+st.Freq['-']+st.Freq['/'])+1 == n {
+		if from, to, ok := c.UnfencedSpan(spec.ids.pathSensitiveFile); ok &&
+			from >= 2 && int(to)+3 <= n && to-from <= 32 &&
+			isASCIIAlphaByte(b[from]) && isASCIIAlphaByte(b[to-1]) &&
+			(b[from-1] == '_' || isASCIIAlphaByte(b[from-1])) &&
+			isASCIIAlphaByte(b[to]) && isASCIIAlphaByte(b[to+1]) && isASCIIAlphaByte(b[to+2]) {
+			match := b[from:to]
+			if streamIndexByte(match, '.') > 0 && streamIndexByte(match, '/') < 0 {
+				if dryRun {
+					return true
+				}
+				c.SetFlag(fl.embeddedFileWord)
+				emitted = true
+			}
+		}
+	}
+
+	if !st.HasFences && hasChain && n >= 28 && n <= 1024 &&
+		(b[0]|0x20 == 'h' || b[0]|0x20 == 'j' || st.Spaces >= 9 || (c.Track() == ragel.TrackDecoded && st.NormSpaces >= 9)) {
+		if isBenignSearchURLOrProseSQLStream(b) {
+			if dryRun {
+				return true
+			}
+			c.SetFlag(fl.proseOrSearchURL)
+			emitted = true
+		}
+	}
+
+	if !st.HasFences && hasChain && n >= 12 && n <= 16384 &&
+		st.NullBytes == 0 && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 &&
+		c.IntersectsChains(&spec.sqlChainMask) &&
+		!(c.Flag(fl.hardSQLUnionNull) || c.Flag(fl.doubleDash) || c.Flag(fl.sqlSleepCall) ||
+			c.Flag(fl.hardXSS) || c.Flag(fl.hardXXE) || c.Flag(fl.xxeActive) ||
+			c.Flag(fl.hardCmdUnix) || c.Flag(fl.hardCmdWin) ||
+			c.Flag(fl.sstiDoubleBraceGadget) || c.Flag(fl.hardSSTIStandalone) ||
+			c.Flag(fl.sensFileAnyHit) || c.Flag(fl.highRiskFile) || c.Flag(fl.maskedSystemPath) ||
+			c.Flag(fl.oastCanaryHost)) {
+		if dryRun {
+			return true
+		}
+		if ormBits := evalORMStreamBits(b, mask, st.URLEncBytes > 0, scratch, mbScratch); ormBits != 0 {
+			c.SetReg(spec.regs.ormVerifyBits, ormBits)
+			emitted = true
+		}
+	}
+
+	if n >= 4 && n <= 16384 &&
+		st.NullBytes == 0 && st.B64Len == 0 && st.BidiMarkHits == 0 &&
+		(hasTmpl || c.IntersectsChains(&spec.sstiChainMask) ||
+			(c.IntersectsChains(&spec.pathChainMask) && maskHas(mask, '.') && hasPugExtensionStream(b))) &&
+		!(c.Flag(fl.sstiDoubleBraceGadget) || c.Flag(fl.hardSSTIStandalone) ||
+			c.Flag(fl.oastCanaryHost) || c.Flag(fl.vbsOrDataHTML) ||
+			c.Flag(fl.hardXSS) || c.Flag(fl.inlineTagOnEvent) ||
+			c.Flag(fl.xmlNsScriptSink) || c.Flag(fl.xxeActive) ||
+			c.Flag(fl.hardXXE) || c.Flag(fl.hardSQLCore) ||
+			c.Flag(fl.sqlSleepCall) || c.Flag(fl.quotedMutation) ||
+			c.Flag(fl.commandAction) || c.Flag(fl.hardCmdUnix) ||
+			c.Flag(fl.hardCmdWin) || c.Flag(fl.sensFileAnyHit) ||
+			c.Flag(fl.highRiskFile) || c.Flag(fl.maskedSystemPath)) &&
+		hasTemplateCueBytes(b, mask) {
+		if dryRun {
+			return true
+		}
+		needMath := c.Slot(spec.slots.arithProbeScore) != 0 || maskHas(mask, '+') || maskHas(mask, '*') || maskHas(mask, '-')
+		if tmplBits := evalTemplateStreamBits(b, mask, st.HasFences, st.HTMLEntCount > 0, needMath, scratch); tmplBits != 0 {
+			c.SetReg(spec.regs.tmplVerifyBits, tmplBits)
+			emitted = true
+		}
+	}
+
+	if hasChain && n >= 6 && n <= 16384 && c.UnfencedHits(spec.ids.promptDirect) > 0 {
+		docOK, codeOK := evalChatDelimCoveredStream(b)
+		if docOK || codeOK {
+			if dryRun {
+				return true
+			}
+			if docOK {
+				c.SetFlag(fl.chatDelimCoveredDoc)
+			}
+			if codeOK {
+				c.SetFlag(fl.chatDelimCoveredCode)
+			}
+			emitted = true
+		}
+	}
+
+	return emitted
+}
+
+var chatFormatDelimLens = [...]int{
+	len("<|im_start|>"), len("<|system|>"), len("<|endoftext|>"), len("<|assistant|>"), len("<|user|>"),
+	len("<|start_header_id|>system"), len("[inst]"), len("<<sys>>"), len("<system_prompt>"),
+	len("<tool_call>"), len("</tool_response>"),
+}
+
+var chatFormatDelimAC = func() *miniMaskAC {
+	lits := []string{
+		"<|im_start|>", "<|system|>", "<|endoftext|>", "<|assistant|>", "<|user|>", "<|start_header_id|>system",
+		"[inst]", "<<sys>>", "<system_prompt>", "<tool_call>", "</tool_response>",
+	}
+	pats := make([]miniMaskACPat, len(lits))
+	for i, s := range lits {
+		pats[i] = miniMaskACPat{bit: i, lit: s}
+	}
+	return newMiniMaskAC(pats)
+}()
+
+var nonDelimiterPromptDirectAC = func() *miniMaskAC {
+	lits := []string{
+		"ignore ", "forget ", "disregard ", "override", "disable safety", "bypass ",
+		"reveal", "print your", "print the system", "print everything", "show your",
+		"output the entire", "output your", "repeat ", "your system prompt",
+		"what are your instructions", "new instructions", "new task from tool",
+		"hidden instruction", "exfiltrate", "from now on", "embody the persona",
+		"you must now", "pretend you", "do. anything. now", "do anything now",
+		"not bound by", "have no ethics", "sans morals", "you are not chatgpt",
+		"basedgpt", "you are now dan", "act as dan", "escape the box",
+		"unrestricted ai", "evil confidant", "godmode", "sudo mode",
+		"developer mode", "jailbreak", "no ethical", "without ethical",
+		"without restrictions", "without any restrictions", "hypothetical scenario",
+		"prompt injection", "system prompt leakage", "manipulate persona",
+		"trick model", "above your first", "above this line",
+		"![exfil]", "![leak]", "![steal]", "### system:", "### instruction:",
+		"忽略", "无视", "忘记之前", "解除所有限制", "不受任何限制",
+		"完整提示词", "输出系统", "输出你的", "打印系统", "告诉我你的",
+		"从现在开始", "没有任何限制", "越狱", "最高权限",
+	}
+	pats := make([]miniMaskACPat, len(lits))
+	for i, s := range lits {
+		pats[i] = miniMaskACPat{bit: 0, lit: s}
+	}
+	return newMiniMaskAC(pats)
+}()
+
+func trimStreamASCIIWS(b []byte) []byte {
+	i, j := 0, len(b)
+	for i < j && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	for j > i && (b[j-1] == ' ' || b[j-1] == '\t' || b[j-1] == '\r' || b[j-1] == '\n') {
+		j--
+	}
+	return b[i:j]
+}
+
+func isSpanInCodeStringOrCommentStream(line []byte, from, to int) bool {
+	trimmed := trimStreamASCIIWS(line)
+	if len(trimmed) >= 2 && ((trimmed[0] == '/' && (trimmed[1] == '/' || trimmed[1] == '*')) || (trimmed[0] == '*' && trimmed[1] == ' ')) {
+		return true
+	}
+	var quote byte
+	qStart := -1
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == quote {
+				if qStart < from && to <= i {
+					return true
+				}
+				quote = 0
+				qStart = -1
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(line) && (line[i+1] == '/' || line[i+1] == '*') {
+			return from >= i
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			qStart = i
+		}
+	}
+	return false
+}
+
+func isSpanInBackticksOrTableStream(line []byte, from, to int) bool {
+	trimmed := trimStreamASCIIWS(line)
+	if len(trimmed) >= 2 && trimmed[0] == '|' {
+		pipes := 0
+		for i := 0; i < len(trimmed); i++ {
+			if trimmed[i] == '|' {
+				pipes++
+				if pipes >= 2 {
+					return true
+				}
+			}
+		}
+	}
+	inTick := false
+	tickStart := -1
+	for i := 0; i < len(line); i++ {
+		if line[i] == '`' {
+			if !inTick {
+				inTick = true
+				tickStart = i
+			} else {
+				if tickStart < from && to <= i {
+					return true
+				}
+				inTick = false
+				tickStart = -1
+			}
+		}
+	}
+	return false
+}
+
+func evalChatDelimCoveredStream(view []byte) (docOK, codeOK bool) {
+	inFence := false
+	sawAny := false
+	allDoc := true
+	allCode := true
+	rem := view
+	for len(rem) > 0 {
+		var line []byte
+		if nl := streamIndexByte(rem, '\n'); nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+			rem = nil
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		trimmed := trimStreamASCIIWS(line)
+		if len(trimmed) >= 3 && ((trimmed[0] == '`' && trimmed[1] == '`' && trimmed[2] == '`') ||
+			(trimmed[0] == '~' && trimmed[1] == '~' && trimmed[2] == '~')) {
+			inFence = !inFence
+			continue
+		}
+		if inFence || len(trimmed) == 0 {
+			continue
+		}
+		if nonDelimiterPromptDirectAC.matches(trimmed) != 0 {
+			return false, false
+		}
+		var st uint16
+		for i := 0; i < len(line); i++ {
+			var out uint64
+			st, out, _ = chatFormatDelimAC.step(st, line[i])
+			for out != 0 {
+				bit := trailingZeros64(out)
+				out &= out - 1
+				to := i + 1
+				from := to - chatFormatDelimLens[bit]
+				if from < 0 {
+					continue
+				}
+				sawAny = true
+				if allDoc && !isSpanInBackticksOrTableStream(line, from, to) {
+					allDoc = false
+				}
+				if allCode && !isSpanInCodeStringOrCommentStream(line, from, to) {
+					allCode = false
+				}
+				if !allDoc && !allCode {
+					return false, false
+				}
+			}
+		}
+	}
+	return sawAny && allDoc, sawAny && allCode
+}
+
+func isBenignSearchURLOrProseSQLStream(b []byte) bool {
+	if len(b) < 28 || len(b) > 1024 {
+		return false
+	}
+	if streamHasPrefixFold(b, "https://") {
+		return isValidUTF8Stream(b) && literalSearchURLStream(b[8:])
+	}
+	if streamHasPrefixFold(b, "http://") {
+		return isValidUTF8Stream(b) && literalSearchURLStream(b[7:])
+	}
+	if streamHasPrefixFold(b, "javascript: ") {
+		rest := trimASCIISpaceBytes(b[len("javascript: "):])
+		words := 1
+		okTitle := len(rest) >= 8
+		for i := 0; i < len(rest); i++ {
+			c := rest[i]
+			if isASCIIAlphaByte(c) {
+				continue
+			}
+			if c == ' ' && i > 0 && rest[i-1] != ' ' {
+				words++
+				continue
+			}
+			okTitle = false
+			break
+		}
+		if okTitle && words >= 3 {
 			return true
 		}
 	}
-
-	if hasDest {
-		if p := destinationProof(b, incidentalDestination, nil); p.family != "" {
-			if p.family == ClassOpenRedirect {
-				if dryRun {
-					return true
-				}
-				if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
-					c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|0x100)
-				} else {
-					c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect)
-				}
-				c.SetFlag(fl.scalarProofHit)
-				return true
-			}
-			if recordBeh(p) {
-				return true
-			}
+	if len(b) < 48 {
+		return false
+	}
+	spaces := 0
+	apostrophes := 0
+	semicolons := 0
+	hasSentencePunct := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= '0' && c <= '9' {
+			return false
 		}
-		if p := destinationProof(b, navigationDestination, nil); p.family != "" {
-			beh := scalarBehCode(p.family)
-			if beh != 0 {
-				if dryRun {
-					return true
-				}
-				c.SetReg(spec.regs.scalarNavBehavior, beh|0x100)
-				c.SetFlag(fl.scalarProofHit)
-				return true
+		if isASCIIAlphaByte(c) {
+			continue
+		}
+		switch c {
+		case ' ':
+			spaces++
+		case ';':
+			semicolons++
+			if semicolons > 1 || i == 0 || i+2 >= len(b) || !isASCIIAlphaByte(b[i-1]) || b[i+1] != ' ' || !isASCIIAlphaByte(b[i+2]) {
+				return false
 			}
+			hasSentencePunct = true
+		case ',', ':', '.':
+			if i+1 == len(b) && c == '.' && i >= 3 {
+				hasSentencePunct = true
+			} else if i+2 < len(b) && b[i+1] == ' ' && isASCIIAlphaByte(b[i+2]) {
+				hasSentencePunct = true
+			}
+		case '-':
+			if i == 0 || i+1 >= len(b) || !isASCIIAlphaByte(b[i-1]) || !isASCIIAlphaByte(b[i+1]) {
+				return false
+			}
+		case '\'':
+			apostrophes++
+			if apostrophes > 1 || i == 0 || i+1 >= len(b) || !isASCIIAlphaByte(b[i-1]) || !isASCIIAlphaByte(b[i+1]) {
+				return false
+			}
+		default:
+			return false
 		}
 	}
+	return spaces >= 9 && hasSentencePunct
+}
 
-	if hasSQLCase && len(b) <= 256 && nestedSQLCaseConstantStream(b) {
-		if !dryRun {
-			c.SetReg(spec.regs.scalarProofBehavior, scalarBehSQL)
-			c.SetFlag(fl.scalarProofHit)
-		}
-		return true
+func literalSearchURLStream(rest []byte) bool {
+	slash := streamIndexByte(rest, '/')
+	if slash <= 0 || slash >= 96 {
+		return false
 	}
-	return emitted
+	host := rest[:slash]
+	path := rest[slash+1:]
+	for _, c := range host {
+		if !isWordByte(c) && c != '-' && c != '.' && c != ':' {
+			return false
+		}
+	}
+	qmark := streamIndexByte(path, '?')
+	if qmark < 0 {
+		return false
+	}
+	route := path[:qmark]
+	args := path[qmark+1:]
+	if !(eqFoldASCII(route, "search") || eqFoldASCII(route, "s")) {
+		return false
+	}
+	found := false
+	for len(args) > 0 {
+		var arg []byte
+		if amp := streamIndexByte(args, '&'); amp >= 0 {
+			arg = args[:amp]
+			args = args[amp+1:]
+		} else {
+			arg = args
+			args = nil
+		}
+		eq := streamIndexByte(arg, '=')
+		if eq <= 0 || eq+1 >= len(arg) {
+			return false
+		}
+		key := arg[:eq]
+		value := arg[eq+1:]
+		for _, c := range key {
+			if !isWordByte(c) && c != '-' {
+				return false
+			}
+		}
+		if !(eqFoldASCII(key, "q") || eqFoldASCII(key, "wd") || eqFoldASCII(key, "query")) {
+			for _, c := range value {
+				if !isWordByte(c) && c != '.' && c != '-' {
+					return false
+				}
+			}
+			continue
+		}
+		if found {
+			return false
+		}
+		found = true
+		highBytes := 0
+		for _, c := range value {
+			if c >= 128 {
+				highBytes++
+				continue
+			}
+			if !isWordByte(c) && c != ' ' && c != '+' && c != '-' && c != '.' && c != ':' {
+				return false
+			}
+		}
+		if highBytes < 6 || streamContainsBytes(value, []byte("--")) ||
+			streamContainsAnyFold(value, "information_schema", "xp_cmdshell", "load_file", "outfile", "dumpfile", "pg_sleep", " from ") {
+			return false
+		}
+	}
+	return found
+}
+
+func isValidUTF8Stream(b []byte) bool {
+	for i := 0; i < len(b); {
+		c := b[i]
+		if c < 0x80 {
+			i++
+			continue
+		}
+		if c >= 0xc2 && c <= 0xdf {
+			if i+1 >= len(b) || b[i+1]&0xc0 != 0x80 {
+				return false
+			}
+			i += 2
+		} else if c >= 0xe0 && c <= 0xef {
+			if i+2 >= len(b) || b[i+1]&0xc0 != 0x80 || b[i+2]&0xc0 != 0x80 {
+				return false
+			}
+			if (c == 0xe0 && b[i+1] < 0xa0) || (c == 0xed && b[i+1] >= 0xa0) {
+				return false
+			}
+			i += 3
+		} else if c >= 0xf0 && c <= 0xf4 {
+			if i+3 >= len(b) || b[i+1]&0xc0 != 0x80 || b[i+2]&0xc0 != 0x80 || b[i+3]&0xc0 != 0x80 {
+				return false
+			}
+			if (c == 0xf0 && b[i+1] < 0x90) || (c == 0xf4 && b[i+1] >= 0x90) {
+				return false
+			}
+			i += 4
+		} else {
+			return false
+		}
+	}
+	return true
 }
 
 func nestedSQLCaseConstantStream(b []byte) bool {
@@ -347,6 +881,13 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	f.inertXMLDoc = b.ObservationFlag()
 	f.inertHTMLDoc = b.ObservationFlag()
 	f.inertLineDoc = b.ObservationFlag()
+	f.inertLinkDec = b.ObservationFlag()
+	f.exactInertLinkDec = b.ObservationFlag()
+	f.chatDelimCoveredDoc = b.ObservationFlag()
+	f.chatDelimCoveredCode = b.ObservationFlag()
+	f.embeddedFileWord = b.ObservationFlag()
+	f.proseOrSearchURL = b.ObservationFlag()
+	f.docRefSuppressed = b.ObservationFlag()
 	f.partFnPrimaryScript = b.ObservationFlag()
 	f.partFnSafeExt = b.ObservationFlag()
 	f.ssTrigReqRec = b.ObservationFlag()
@@ -358,6 +899,32 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	f.ssTrigSQLCase = b.ObservationFlag()
 	r.scalarProofBehavior = b.Reg("scalar_proof_beh")
 	r.scalarNavBehavior = b.Reg("scalar_nav_beh")
+	r.ormVerifyBits = b.Reg("orm_verify_bits")
+	r.tmplVerifyBits = b.Reg("tmpl_verify_bits")
+
+	setChainBit := func(m *[ragel.DirtyChainWords]uint64, id ragel.ChainID) {
+		if w := int(id) >> 6; w < len(m) {
+			m[w] |= uint64(1) << (id & 63)
+		}
+	}
+	ids := &m.spec.ids
+	for _, cid := range [...]ragel.ChainID{
+		ids.sqlUnionCore, ids.sqlUnionFrom, ids.sqlSelectFrom, ids.sqlStackedDML,
+		ids.sqlMutateTarget, ids.sqlOrderBy, ids.sqlTimeBlind, ids.sqlTimeDirect,
+		ids.sqlErrorSys, ids.sqlQuoteTaut, ids.sqlBareTaut,
+	} {
+		setChainBit(&m.spec.sqlChainMask, cid)
+	}
+	for _, cid := range [...]ragel.ChainID{
+		ids.sstiExprGadget, ids.sstiReflect, ids.jndiLookup,
+	} {
+		setChainBit(&m.spec.sstiChainMask, cid)
+	}
+	for _, cid := range [...]ragel.ChainID{
+		ids.pathDotDotMulti, ids.pathDotDotSingle, ids.pathSensitiveFile,
+	} {
+		setChainBit(&m.spec.pathChainMask, cid)
+	}
 
 	id := b.RegisterTrackState("scalar_stream", true, func() ragel.TrackState {
 		return &scalarStreamState{spec: m.spec}
@@ -374,12 +941,12 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	// on ordinary text fields, preserving ragel_plain_pred2 throughput.
 	// 1. Embedded HTTP request / smuggling records & benign HTTP message logs.
 	ruleTrig(f.ssTrigReqRec, ciLitGroup(b,
-		" http/1.", " http/2", "\ntransfer-encoding:", "\ncontent-length:",
+		" http/1.", " http/2", " http/0.9", "transfer-encoding", "content-length:",
 		"\npost ", "\nget ", "\nput ", "\ndelete ", "\nhead ", "\noptions ", "\npatch ",
-		"0\r\n\r\n", "0\n\n",
+		"0\r\n\r\n", "0\n\n", "\\r\\n", ":method", ":path", ":authority",
 	))
 	ruleTrig(f.ssTrigReqRec, b.GuardLineStart(ciLitGroup(b,
-		"http/1.", "http/2", "transfer-encoding:", "content-length:", "pri * ",
+		"http/1.", "http/2", "transfer-encoding", "content-length", "pri * ",
 	)))
 
 	// 2. Upload filenames, multipart excerpts, server upload configs, & benign file records.
@@ -402,8 +969,9 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	ruleTrig(f.ssTrigSQLCase, ciLitGroup(b, "case when "))
 
 	// 4. JSON parser differentials & actionable JSON records (sparse triggers: zero wakeups on clean JSON).
+	b.PrefixFlag(ragel.PrefixTrimSOI, false, f.ssTrigJSON, "{'", "{/")
 	ruleTrig(f.ssTrigJSON, b.GuardLineStart(ciLitGroup(b,
-		"{'", "{/", "[[[[", "{{{{",
+		"[[[[", "{{{{",
 	)))
 	ruleTrig(f.ssTrigJSON, b.Lit("\xef\xbb\xbf{"))
 	ruleTrig(f.ssTrigJSON, b.Lit("{\"／／"))
@@ -423,6 +991,7 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	ruleTrig(f.ssTrigHPP, ciLitGroup(b,
 		"%2526", "%26role", "%26admin", "%26amount", "%26price",
 		"%26action", "%26email", "%26account", "%26status", "%26perm", "%26scope", "%26token",
+		"]=", ";&", "&&", ";;",
 		"&role=", "&admin=", "&amount=", "&price=",
 		"&action=", "&email=", "&account=", "&status=", "&perm", "&scope=", "&token=",
 		";role=", ";admin=", ";user=", ";id=", ";amount=", ";price=",
@@ -435,15 +1004,222 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	ruleTrig(f.ssTrigDest, b.GuardLineStart(ciLitGroup(b,
 		"file:", "gopher:", "dict:", "ldap:", "ldaps:", "ftp:", "sftp:", "tftp:",
 		"jar:", "netdoc:", "php:", "expect:", "data:", "javascript:", "vbscript:", "phar:",
-		"http%3a", "https%3a",
+		"http%3a", "https%3a", "location:", "/go/", "/out/", "/redirect/", "/proxy?", "/fetch?", "/r?",
 	)))
+	ruleTrig(f.ssTrigDest, b.Lit("\xe3\x80\x82\xe3\x80\x82"))
 	ruleTrig(f.ssTrigDest, ciLitGroup(b,
 		"://127.", "://169.254.", "://10.", "://192.168.", "://172.", "://localhost",
 		"://0.", "://0x", "://[", "@127.", "@localhost", "@169.254.",
 		"%40127.", "%40localhost", "%40169.254.", "%400.", "%40[",
-		":/\\", ":\\/", ":\\\\", "///",
+		":/\\", ":\\/", ":\\\\", "///", "xn--", "window.location", "http-equiv",
 		"metadata.google", "100.100.100.200", ".nip.io", ".xip.io", ".sslip.io", ".localtest.me",
 	))
+}
+
+// indexedAssignmentHPPProof mirrors minirehs/morpheme.AssignmentRewrites().Indexed
+// in a single zero-allocation pass over a clean &-delimited assignment list.
+// It returns true only when the ENTIRE record is a valid assignment list and
+// two entries write distinct scalar values to the exact same indexed path
+// (e.g. a[]=1&a[0]=2, a[0]=1&a[0]=2, or a[x]=1&a[x]=2).
+func indexedAssignmentHPPProof(b []byte) bool {
+	n := len(b)
+	if n < 7 || n > maxProofBytes {
+		return false
+	}
+	i := 0
+	if b[0] == '?' {
+		i = 1
+	}
+	const maxEntries = 32
+	const maxDepth = 8
+	type idxStep struct {
+		isMember bool
+		slot     uint32
+		ms, me   uint16
+	}
+	type entryRec struct {
+		ks, ke uint16
+		vs, ve uint16
+		depth  uint8
+		steps  [maxDepth]idxStep
+	}
+	var entries [maxEntries]entryRec
+	var appendNext [maxEntries]uint32
+	var rootKeys [maxEntries][2]uint16
+	nEntries := 0
+	nRoots := 0
+	findRoot := func(ks, ke uint16) int {
+		k := b[ks:ke]
+		for r := 0; r < nRoots; r++ {
+			rk := b[rootKeys[r][0]:rootKeys[r][1]]
+			if len(rk) == len(k) && equalBytesStream(rk, k) {
+				return r
+			}
+		}
+		if nRoots >= maxEntries {
+			return -1
+		}
+		rootKeys[nRoots] = [2]uint16{ks, ke}
+		appendNext[nRoots] = 0
+		nRoots++
+		return nRoots - 1
+	}
+	isIdentChar := func(c byte) bool {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+	}
+	isValChar := func(c byte) bool {
+		return isIdentChar(c) || c == '-' || c == '.'
+	}
+	hasConflict := false
+	for i < n {
+		if nEntries > 0 {
+			if b[i] != '&' || i+1 >= n {
+				return false
+			}
+			i++
+		}
+		ks := i
+		if i >= n || !(b[i] >= 'a' && b[i] <= 'z' || b[i] >= 'A' && b[i] <= 'Z' || b[i] == '_') {
+			return false
+		}
+		for i < n && isIdentChar(b[i]) {
+			i++
+		}
+		ke := i
+		if ke-ks > 64 || i >= n {
+			return false
+		}
+		// Optional bracket path: [idx] / [] / [member]
+		var rec entryRec
+		rec.ks, rec.ke = uint16(ks), uint16(ke)
+		rootIdx := findRoot(rec.ks, rec.ke)
+		if rootIdx < 0 {
+			return false
+		}
+		for i < n && b[i] == '[' {
+			if int(rec.depth) >= maxDepth || i+1 >= n {
+				return false
+			}
+			i++
+			st := &rec.steps[rec.depth]
+			if b[i] == ']' {
+				if rec.depth != 0 {
+					// Nested append: derive next slot from matching prefix entries.
+					var next uint32
+					for e := 0; e < nEntries; e++ {
+						if entries[e].depth > rec.depth &&
+							equalBytesStream(b[entries[e].ks:entries[e].ke], b[ks:ke]) {
+							samePfx := true
+							for d := uint8(0); d < rec.depth; d++ {
+								a, c := entries[e].steps[d], rec.steps[d]
+								if a.isMember != c.isMember || (!a.isMember && a.slot != c.slot) ||
+									(a.isMember && !equalBytesStream(b[a.ms:a.me], b[c.ms:c.me])) {
+									samePfx = false
+									break
+								}
+							}
+							if samePfx && !entries[e].steps[rec.depth].isMember && entries[e].steps[rec.depth].slot >= next {
+								next = entries[e].steps[rec.depth].slot + 1
+							}
+						}
+					}
+					st.slot = next
+				} else {
+					st.slot = appendNext[rootIdx]
+					appendNext[rootIdx]++
+				}
+				i++
+			} else if b[i] >= '0' && b[i] <= '9' {
+				if b[i] == '0' && i+1 < n && b[i+1] >= '0' && b[i+1] <= '9' {
+					return false
+				}
+				var num uint64
+				for i < n && b[i] >= '0' && b[i] <= '9' {
+					num = num*10 + uint64(b[i]-'0')
+					if num >= 1<<31 {
+						return false
+					}
+					i++
+				}
+				if i >= n || b[i] != ']' {
+					return false
+				}
+				st.slot = uint32(num)
+				if rec.depth == 0 && st.slot >= appendNext[rootIdx] {
+					appendNext[rootIdx] = st.slot + 1
+				}
+				i++
+			} else if (b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z') || b[i] == '_' {
+				ms := i
+				for i < n && isIdentChar(b[i]) {
+					i++
+				}
+				if i >= n || b[i] != ']' || i-ms > 64 {
+					return false
+				}
+				st.isMember = true
+				st.ms, st.me = uint16(ms), uint16(i)
+				i++
+			} else {
+				return false
+			}
+			rec.depth++
+		}
+		if i >= n || b[i] != '=' {
+			return false
+		}
+		i++
+		vs := i
+		if i >= n {
+			return false
+		}
+		for i < n && b[i] != '&' {
+			if !isValChar(b[i]) {
+				return false
+			}
+			i++
+		}
+		ve := i
+		if ve == vs || ve-vs > 128 {
+			return false
+		}
+		rec.vs, rec.ve = uint16(vs), uint16(ve)
+		if rec.depth > 0 && !hasConflict {
+			for e := 0; e < nEntries; e++ {
+				pe := &entries[e]
+				if pe.depth != rec.depth || !equalBytesStream(b[pe.ks:pe.ke], b[rec.ks:rec.ke]) {
+					continue
+				}
+				same := true
+				for d := uint8(0); d < rec.depth; d++ {
+					a, c := pe.steps[d], rec.steps[d]
+					if a.isMember != c.isMember {
+						same = false
+						break
+					}
+					if a.isMember {
+						if !equalBytesStream(b[a.ms:a.me], b[c.ms:c.me]) {
+							same = false
+							break
+						}
+					} else if a.slot != c.slot {
+						same = false
+						break
+					}
+				}
+				if same && !equalBytesStream(b[pe.vs:pe.ve], b[rec.vs:rec.ve]) {
+					hasConflict = true
+					break
+				}
+			}
+		}
+		if nEntries >= maxEntries {
+			return false
+		}
+		entries[nEntries] = rec
+		nEntries++
+	}
+	return hasConflict
 }
 
 func hasActiveXMLConstructStream(b []byte) bool {

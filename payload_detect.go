@@ -3,6 +3,8 @@ package secvec
 import (
 	"errors"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -152,22 +154,24 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		sig = &ordered
 	}
 	var (
-		gotField    bool
-		gotVec      bool
-		vec         PVec2x
-		fieldRes    FieldResult
-		obs         PayloadObservation
-		contentObs  ContentObservation
-		gotContent  bool
-		structBuf   *structureBuffers
-		structFacts StructureFacts
-		gotStruct   bool
-		behFamily   string
-		behDecoded  bool
-		inertXML    bool
-		inertLine   bool
-		noHardXML   bool
-		evalSnap    payloadEvalSnap
+		gotField      bool
+		gotVec        bool
+		vec           PVec2x
+		fieldRes      FieldResult
+		obs           PayloadObservation
+		contentObs    ContentObservation
+		gotContent    bool
+		structBuf     *structureBuffers
+		structFacts   StructureFacts
+		gotStruct     bool
+		behFamily     string
+		behDecoded    bool
+		inertXML      bool
+		inertHTML     bool
+		inertLine     bool
+		noHardXML     bool
+		standaloneORM bool
+		evalSnap      payloadEvalSnap
 	)
 	if structure != nil {
 		structBuf = new(structureBuffers)
@@ -184,6 +188,28 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	}
 	if err := session.resetPayloadDetect(0, len(raw), sig, emit); err != nil {
 		return PayloadDetection{Incomplete: true, Review: true}, err
+	}
+	segVisits := 0
+	if structure != nil && structure.visit != nil && structure.whole == nil && structure.interpretations == nil && structure.facts == nil && structure.rank == nil {
+		if session.session.consumer.fold == nil {
+			session.session.consumer.fold = new(payloadFold)
+		}
+		session.session.consumer.fold.onSegment = func(start, end int, segVec *PVec2x, act ragel.FlowActions) {
+			sf := StructureFacts{
+				viewInputs: structure.wholeFacts,
+				grid:       structure.options.Footprint,
+			}
+			act.ReadSyntax(&sf.syntax)
+			v := PayloadStructure{
+				Offset:  start,
+				Length:  end - start,
+				Lexical: *segVec,
+			}
+			sf.projectWith(&structBuf.input, &v.Structure)
+			structure.visit(v)
+			segVisits++
+		}
+		defer func() { session.session.consumer.fold.onSegment = nil }()
 	}
 	plAct, _ := standaloneActions()
 	if err := session.ObserveActions(func(fa FieldActionFacts) {
@@ -252,7 +278,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 							inertXML = true
 							noHardXML = payloadVerifyInertXMLNoHard(&act, plAct, hasDec)
 						} else if act.VisibleFlag(hasDec, fl.inertHTMLDoc) {
-							inertXML = true
+							inertHTML = true
 							noHardXML = payloadVerifyInertHTMLNoHard(&act, plAct, hasDec)
 						}
 						if act.VisibleFlag(hasDec, fl.inertLineDoc) &&
@@ -260,6 +286,15 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 							act.Chain(ragel.TrackRaw, plAct.ids.pathSensitiveFile).Unfenced == 0 &&
 							(!hasDec || (act.Chain(ragel.TrackDecoded, plAct.ids.reconScanner).Unfenced == 0 && act.Chain(ragel.TrackDecoded, plAct.ids.pathSensitiveFile).Unfenced == 0)) {
 							inertLine = true
+						}
+						if act.Register(ragel.TrackRaw, regs.ormVerifyBits)&ormBitStandaloneRecord != 0 &&
+							act.Chain(ragel.TrackRaw, plAct.ids.sqlTimeBlind).Hits == 0 &&
+							act.Chain(ragel.TrackRaw, plAct.ids.sqlTimeDirect).Hits == 0 &&
+							act.Chain(ragel.TrackRaw, plAct.ids.sqlQuoteTaut).Hits == 0 &&
+							!act.Flag(ragel.TrackRaw, fl.hardSQLUnionNull) &&
+							!act.Flag(ragel.TrackRaw, fl.doubleDash) &&
+							!act.Flag(ragel.TrackRaw, fl.sqlSleepCall) {
+							standaloneORM = true
 						}
 					}
 				}
@@ -301,7 +336,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			ScannedBytes: used,
 		}, nil
 	}
-	if structure != nil && gotStruct {
+	if structure != nil && gotStruct && segVisits == 0 {
 		if structure.whole != nil {
 			structure.whole.observe(&structFacts.readings, &vec, structBuf.inputs())
 		} else if structure.interpretations != nil {
@@ -377,6 +412,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		Prediction: p,
 	}
 	sum, pre, hasSum := session.lastSingleSummary()
+	mi, hasMulti := session.lastMultiSummary()
 	if hasSum && evalSnap.valid && plAct != nil {
 		if sum.dominantChainID >= 0 && sum.needleRelFrom >= 0 && sum.needleRelTo > sum.needleRelFrom && int(sum.needleRelTo) <= len(raw) {
 			res.Evidence.ByteStart = int(sum.needleRelFrom)
@@ -392,13 +428,55 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		if incomplete && !res.Alert {
 			res.Review = true
 		}
+	} else if hasMulti && plAct != nil {
+		res.Segments = mi.numSegs
+		res.Evidence.Index = mi.winIndex
+		res.Evidence.ByteStart = mi.sum.span.Start
+		res.Evidence.ByteEnd = mi.sum.span.End
+		res.Evidence.InCodeFence = mi.sum.inCodeFence
+		if mi.sum.dominantChainID >= 0 && mi.sum.needleRelFrom >= 0 && mi.sum.needleRelTo > mi.sum.needleRelFrom {
+			bs := mi.sum.span.Start + int(mi.sum.needleRelFrom)
+			be := mi.sum.span.Start + int(mi.sum.needleRelTo)
+			if bs >= 0 && be > bs && be <= len(raw) {
+				res.Evidence.ByteStart = bs
+				res.Evidence.ByteEnd = be
+				res.Evidence.Localized = true
+				res.Evidence.Decoded = mi.sum.needleFromDecoded
+			}
+		}
+		fam := multiSegmentChainFamily(&plAct.ids, &mi.sum, &p)
+		local := fam != "" && !mi.sum.inCodeFence && res.Evidence.Localized && mi.sum.unfencedAtkScore >= .80
+		sensitive := fam == ClassPathTraversal && mi.sum.docSensitive
+		code := mi.docCode
+		sourceProof := mi.sum.hardExploit || sensitive
+		proof := !p.AllowlistVetoed && local && (!code || sourceProof) && (!mi.sum.docReference || sensitive)
+		if proof {
+			res.Alert, res.Review = true, false
+			res.Source, res.Family, res.Risk = PayloadFromChain, fam, min(float32(1), mi.sum.unfencedAtkScore)
+		} else {
+			res.Source = PayloadFromContext
+			res.Alert = false
+			res.Review = !p.AllowlistVetoed && !mi.sum.inCodeFence && !mi.sum.docReference && p.IsAttack && (!code || mi.sum.hardExploit) && mi.sum.unfencedAtkScore >= .45
+		}
+		res.applyTwoTierSerialization(&mi.sum, &vec)
+		if incomplete && !res.Alert {
+			res.Review = true
+		}
 	}
 	if (res.Alert || res.Review) && behFamily == "" {
-		if inertXML && noHardXML && (res.Family == ClassXXE || res.Family == ClassXSS || res.Family == ClassPathTraversal) {
+		if (inertXML || inertHTML) && noHardXML &&
+			(res.Family == ClassXXE || res.Family == ClassXSS || res.Family == ClassPathTraversal ||
+				(inertHTML && res.Family == ClassPromptInjection && vec[DimPrimPromptInj] < 0.15)) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
-		} else if inertLine && (res.Family == ClassCRLF || res.Family == ClassHTTPSmuggling || res.Family == ClassXSS) {
+		} else if (inertLine || (res.Family == ClassCRLF && (!hasSum || sum.zeroChainHits) && isPlainCSVPayload(raw))) &&
+			(res.Family == ClassCRLF || res.Family == ClassHTTPSmuggling || res.Family == ClassXSS) {
+			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
+		} else if standaloneORM && res.Family == ClassSQLi && (!hasSum || !sum.hardExploit) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		}
+	}
+	if (!res.Alert || !res.Evidence.Localized) && behFamily == "" && hasSum && sum.witnessFamily != "" && !sum.benignSerialized {
+		behFamily, behDecoded = sum.witnessFamily, sum.witnessTrack == ragel.TrackDecoded
 	}
 	if (!res.Alert || !res.Evidence.Localized) && behFamily != "" && (!hasSum || !sum.benignSerialized) {
 		res.Alert, res.Review, res.Source, res.Family, res.Risk = true, false, PayloadFromBehavior, behFamily, 1
@@ -462,7 +540,8 @@ func payloadVerifyInertHTMLNoHard(act *ragel.ActionFacts, pl *payloadActions, ha
 			act.Flag(tr, fl.hardSSTIStandalone) || act.Flag(tr, fl.hardSQLCore) ||
 			act.Flag(tr, fl.commandAction) || act.Flag(tr, fl.hardCmdUnix) ||
 			act.Flag(tr, fl.hardCmdWin) || act.Flag(tr, fl.sensFileAnyHit) ||
-			act.Flag(tr, fl.highRiskFile) || act.Flag(tr, fl.maskedSystemPath) {
+			act.Flag(tr, fl.highRiskFile) || act.Flag(tr, fl.maskedSystemPath) ||
+			act.Flag(tr, fl.promptImperativeTok) {
 			return false
 		}
 		if act.Chain(tr, id.xxePHPFilter).Hits != 0 ||
@@ -470,6 +549,8 @@ func payloadVerifyInertHTMLNoHard(act *ragel.ActionFacts, pl *payloadActions, ha
 			act.Chain(tr, id.xssDOMSink).Hits != 0 || act.Chain(tr, id.xssDirectCall).Hits != 0 ||
 			act.Chain(tr, id.xssPseudoProto).Hits != 0 || act.Chain(tr, id.jndiLookup).Hits != 0 ||
 			act.Chain(tr, id.pathSensitiveFile).Hits != 0 ||
+			act.Chain(tr, id.promptDirect).Hits != 0 || act.Chain(tr, id.promptVerbNoun).Hits != 0 ||
+			act.Chain(tr, id.promptNounVerb).Hits != 0 ||
 			act.Chain(tr, id.cmdShellExec).Hits != 0 || act.Chain(tr, id.cmdSubshell).Hits != 0 ||
 			act.Chain(tr, id.cmdWinPS).Hits != 0 || act.Chain(tr, id.webshellExecIn).Hits != 0 ||
 			act.Chain(tr, id.webshellExecBare).Hits != 0 || act.Chain(tr, id.webshellPHP).Hits != 0 ||
@@ -488,4 +569,311 @@ func applySegmentFolds(v *PVec2x, folds int) {
 			v[DimEvasionUnicodeSplit] = split
 		}
 	}
+}
+
+func payloadChainClass(id *payloadChainIDs, index int) string {
+	if index < 0 {
+		return ""
+	}
+	switch ragel.ChainID(index) {
+	case id.sqlUnionCore, id.sqlUnionFrom, id.sqlTimeBlind, id.sqlTimeDirect, id.sqlErrorSys, id.sqlQuoteTaut,
+		id.sqlSelectFrom, id.sqlBareTaut, id.sqlMutateTarget, id.sqlStackedDML, id.sqlOrderBy:
+		return ClassSQLi
+	case id.xssBreakoutTag, id.xssScriptOpen, id.xssDangerTagSink, id.xssEventAttr, id.xssPseudoProto, id.xssDOMSink, id.xssDirectCall:
+		return ClassXSS
+	case id.cmdShellExec, id.cmdSubshell, id.cmdWinPS, id.cmdUnixDirect:
+		return ClassCMDi
+	case id.pathDotDotMulti, id.pathSensitiveFile, id.pathDotDotSingle:
+		return ClassPathTraversal
+	case id.ssrfInternal, id.ssrfDangerScheme:
+		return ClassSSRF
+	case id.openRedirect:
+		return ClassOpenRedirect
+	case id.jndiLookup:
+		return ClassJNDI
+	case id.sstiExprGadget, id.sstiReflect:
+		return ClassSSTI
+	case id.deserJavaJSON, id.deserPHPPy:
+		return ClassDeserialization
+	case id.xxeEntitySys, id.xxePHPFilter:
+		return ClassXXE
+	case id.nosqlOp, id.nosqlSSJS:
+		return ClassNoSQLiLDAPi
+	case id.webshellExecIn, id.webshellPHP, id.webshellExecBare:
+		return ClassCodeWebShell
+	case id.crlfSplit:
+		return ClassCRLF
+	case id.authJWTTamper:
+		return ClassAuthTamper
+	case id.promptDirect, id.promptVerbNoun, id.promptNounVerb:
+		return ClassPromptInjection
+	case id.packerObfusc:
+		return ClassSuspiciousObfusc
+	case id.reconScanner:
+		return ClassReconScanner
+	}
+	return ""
+}
+
+func multiSegmentChainFamily(id *payloadChainIDs, m *segmentSummary, p *Prediction) string {
+	if m.dominantChainID < 0 {
+		return ""
+	}
+	c := ragel.ChainID(m.dominantChainID)
+	fam := payloadChainClass(id, m.dominantChainID)
+	if fam == "" {
+		return ""
+	}
+	switch c {
+	case id.cmdUnixDirect:
+		if !p.IsAttack || p.Label != ClassCMDi {
+			return ""
+		}
+	case id.ssrfInternal:
+		if !m.hardExploit {
+			return ""
+		}
+	case id.reconScanner:
+		if m.docArticleSignal >= .40 || m.sourceCodeSignal >= .40 || m.minJSSignal >= .40 {
+			return ""
+		}
+	case id.sqlSelectFrom, id.sqlBareTaut, id.sqlMutateTarget, id.sqlStackedDML, id.sqlOrderBy,
+		id.xssDOMSink, id.xssDirectCall, id.webshellPHP, id.webshellExecBare, id.deserPHPPy, id.nosqlOp,
+		id.pathDotDotSingle, id.ssrfDangerScheme, id.openRedirect, id.promptDirect, id.promptVerbNoun, id.promptNounVerb, id.packerObfusc:
+		if !m.hardExploit || !p.IsAttack || p.Label != fam {
+			return ""
+		}
+	}
+	return fam
+}
+
+func isPlainCSVPayload(b []byte) bool {
+	if len(b) > 4096 || streamIndexByte(b, '\n') < 0 {
+		return false
+	}
+	if isPlainCSVTable(b) {
+		return true
+	}
+	return len(b) >= 22 && len(b) <= 512 && isAggregateCSVPayload(b)
+}
+
+func csvCellGlyph(b []byte, digits bool) int {
+	if len(b) == 0 {
+		return 0
+	}
+	r, n := utf8.DecodeRune(b)
+	if unicode.IsLetter(r) || (digits && unicode.IsDigit(r)) {
+		return n
+	}
+	return 0
+}
+
+func isCSVTimestamp(b []byte) bool {
+	if len(b) < 20 || b[len(b)-1] != 'Z' || b[4] != '-' || b[7] != '-' || b[10] != 'T' || b[13] != ':' || b[16] != ':' {
+		return false
+	}
+	for _, i := range [...]int{0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18} {
+		if !jsonDigit(b[i]) {
+			return false
+		}
+	}
+	if len(b) == 20 {
+		return true
+	}
+	if b[19] != '.' || len(b) < 22 {
+		return false
+	}
+	for i := 20; i < len(b)-1; i++ {
+		if !jsonDigit(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func csvCellLen(b []byte, header bool) int {
+	if len(b) == 0 {
+		return 0
+	}
+	if b[0] == '"' && !header {
+		n := csvCellGlyph(b[1:], true)
+		if n == 0 {
+			return 0
+		}
+		for i := 1 + n; i < len(b); {
+			switch b[i] {
+			case '"':
+				return i + 1
+			case ' ', ',', '.', '_', '-':
+				i++
+			case '\r':
+				if i+1 >= len(b) || b[i+1] != '\n' {
+					return 0
+				}
+				i++
+			case '\n':
+				n = csvCellGlyph(b[i+1:], true)
+				if n == 0 {
+					return 0
+				}
+				i += 1 + n
+			default:
+				n = csvCellGlyph(b[i:], true)
+				if n == 0 {
+					return 0
+				}
+				i += n
+			}
+		}
+		return 0
+	}
+	i := csvCellGlyph(b, !header)
+	if i == 0 {
+		return 0
+	}
+	for i < len(b) {
+		c := b[i]
+		if c == ',' || c == '\n' || c == '\r' {
+			break
+		}
+		if c == ':' && !header && i == 13 && jsonDigit(b[0]) {
+			end := streamIndexAny(b, ",\r\n")
+			if end < 0 {
+				end = len(b)
+			}
+			if isCSVTimestamp(b[:end]) {
+				return end
+			}
+			return 0
+		}
+		if c == '_' || (!header && (c == '.' || c == '-')) {
+			i++
+			continue
+		}
+		n := csvCellGlyph(b[i:], true)
+		if n == 0 {
+			return 0
+		}
+		i += n
+	}
+	return i
+}
+
+func isPlainCSVTable(b []byte) bool {
+	width, rows, cols := 0, 0, 0
+	for len(b) > 0 {
+		n := csvCellLen(b, rows == 0)
+		if n == 0 {
+			return false
+		}
+		b = b[n:]
+		cols++
+		if len(b) > 0 {
+			switch b[0] {
+			case ',':
+				b = b[1:]
+				continue
+			case '\r':
+				if len(b) < 2 || b[1] != '\n' {
+					return false
+				}
+				b = b[2:]
+			case '\n':
+				b = b[1:]
+			default:
+				return false
+			}
+		}
+		if cols < 2 || (rows > 0 && cols != width) {
+			return false
+		}
+		width, rows, cols = cols, rows+1, 0
+	}
+	return rows >= 2 && cols == 0
+}
+
+func isAggregateCSVPayload(b []byte) bool {
+	i, n := 0, len(b)
+	if i >= n || !isASCIIAlphaByte(b[i]) {
+		return false
+	}
+	for i < n && (isASCIIAlphaByte(b[i]) || b[i] == '_') {
+		i++
+	}
+	if i >= n || b[i] != ',' {
+		return false
+	}
+	i++
+	d0 := i
+	for i < n && jsonDigit(b[i]) {
+		i++
+	}
+	if i == d0 {
+		return false
+	}
+	if i < n && b[i] == '.' {
+		i++
+		f0 := i
+		for i < n && jsonDigit(b[i]) {
+			i++
+		}
+		if i == f0 {
+			return false
+		}
+	}
+	if i+15 > n || b[i] != ',' {
+		return false
+	}
+	i++
+	for k := 0; k < 3; k++ {
+		if b[i+k] < 'A' || b[i+k] > 'Z' {
+			return false
+		}
+	}
+	i += 3
+	if b[i] != ',' {
+		return false
+	}
+	i++
+	if i+10 > n || b[i+4] != '-' || b[i+7] != '-' {
+		return false
+	}
+	for _, k := range [...]int{0, 1, 2, 3, 5, 6, 8, 9} {
+		if !jsonDigit(b[i+k]) {
+			return false
+		}
+	}
+	i += 10
+	extraRows := 0
+	for i < n {
+		if b[i] == '\r' {
+			i++
+		}
+		if i >= n || b[i] != '\n' {
+			return false
+		}
+		i++
+		if i == n {
+			break
+		}
+		if !isASCIIAlphaByte(b[i]) {
+			return false
+		}
+		for i < n && (isASCIIAlphaByte(b[i]) || b[i] == '_') {
+			i++
+		}
+		if i >= n || b[i] != ',' {
+			return false
+		}
+		i++
+		nd := i
+		for i < n && jsonDigit(b[i]) {
+			i++
+		}
+		if i == nd {
+			return false
+		}
+		extraRows++
+	}
+	return extraRows >= 1
 }
