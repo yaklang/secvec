@@ -175,6 +175,9 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		vulnAssessProbe bool
 		noHardXML       bool
 		standaloneORM   bool
+		morphemeDec     int32
+		morphemeStart   int32
+		morphemeEnd     int32
 		evalSnap        payloadEvalSnap
 	)
 	if structure != nil {
@@ -226,6 +229,11 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 				if !st.HasFences {
 					hasDec := st.HasDecoded && st.NormLen > 0 && act.Available(ragel.TrackDecoded)
 					fl, regs := &plAct.flags, &plAct.regs
+					if mDec := act.Register(ragel.TrackRaw, regs.morphemeDecision); mDec != 0 {
+						morphemeDec = mDec
+						morphemeStart = act.Register(ragel.TrackRaw, regs.morphemeSpanStart)
+						morphemeEnd = act.Register(ragel.TrackRaw, regs.morphemeSpanEnd)
+					}
 					for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 						if tr == ragel.TrackDecoded && !hasDec {
 							break
@@ -512,6 +520,33 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		res.Evidence.Localized, res.Evidence.Decoded = true, behDecoded
 		if hasSum {
 			res.applyTwoTierSerialization(&sum, &vec)
+		}
+	}
+	if morphemeDec != 0 && !res.Evidence.InCodeFence && res.Segments == 1 {
+		if morphemeDec&morphemeBitOverflow != 0 {
+			res.Incomplete, res.Review, res.Alert = true, true, false
+		} else if morphemeDec&morphemeBitRecover != 0 {
+			d := unpackMorphemeDecision(morphemeDec, morphemeStart, morphemeEnd)
+			sourceDoc := vec[Dim2xSuppressSourceCode] > 0 || vec[Dim2xSuppressMinifiedJS] > 0
+			allowSource := morphemeDec&(morphemeBitFromMessage|morphemeBitTypedSource) != 0
+			relabel := d.singleLineScalar && res.Source == PayloadFromContext && res.Family == ClassCRLF && !res.Evidence.Localized && vec[Dim2xSubCRLFHeaderSplit] == 0
+			serialOK := !res.HasSerializedContent() || morphemeDec&morphemeBitFromCounted != 0
+			vetoOK := !res.Prediction.AllowlistVetoed || morphemeDec&(morphemeBitFromCounted|morphemeBitFromInterp) == 0
+			if serialOK && vetoOK && (!sourceDoc || allowSource) &&
+				d.family != "" && d.start < d.end && int(d.end) <= len(raw) &&
+				!(d.contextual && res.Alert && !relabel) &&
+				!(res.Alert && res.Source == PayloadFromBehavior && res.Family != "" && res.Family != d.family) {
+				res.Alert, res.Review, res.Family = true, false, d.family
+				trace.accept(-1, "", d)
+				res.ContextRequired = d.contextual
+				res.ConfusableName = d.visual
+				res.Source = PayloadFromBehavior
+				if d.structural || d.family == ClassHPP || d.family == ClassJSONParser || d.family == ClassHTTPSmuggling || d.family == ClassFileUpload || d.family == ClassOpenRedirect {
+					res.Source = PayloadFromStructure
+				}
+				res.Risk = d.strength
+				res.Evidence = PayloadMatch{Index: 0, ByteStart: int(d.start), ByteEnd: int(d.end), Localized: true, Decoded: d.decoded}
+			}
 		}
 	}
 	if !res.Alert && !res.Review {

@@ -196,6 +196,11 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 	if pl == nil {
 		return
 	}
+	if !isIdent && !truncated && !st.HasFences && st.ValidUTF8 && (loc == LocQuery || loc == LocBody) {
+		if mDec := act.Register(ragel.TrackRaw, pl.regs.morphemeDecision); mDec != 0 {
+			w.observeMorphemeFacts(index, f, loc, container, st, act, v, mDec)
+		}
+	}
 	hasDec := st.HasDecoded && !truncated && st.NormLen > 0 && act.Available(ragel.TrackDecoded)
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 		if tr == ragel.TrackDecoded && !hasDec {
@@ -315,6 +320,89 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 			w.recordFieldProofFacts(index, loc, HTTPBehaviorSQL, ragel.TrackDecoded)
 			return
 		}
+	}
+}
+
+func (w *HTTPRegionWorkspace) observeMorphemeFacts(index int, f httpParamRef, loc ParamLocation, container uint8, st *ragel.StreamStats, act *ragel.ActionFacts, v *PVec2x, mDec int32) {
+	c := &w.context
+	if uint(index) >= uint(len(w.views.fields)) {
+		return
+	}
+	m := &w.views.fields[index]
+	if mDec&morphemeBitOverflow != 0 {
+		if !(container == httpJSON && mDec&morphemeBitFromFormMode != 0) &&
+			(loc == LocQuery || container == httpForm || container == httpJSON || m.markdown || m.plainText) &&
+			v[Dim2xSuppressArticleHTML] == 0 && v[Dim2xSuppressSourceCode] == 0 &&
+			v[Dim2xSuppressMinifiedJS] == 0 && v[Dim2xSuppressProse] == 0 {
+			c.islandOverflow = true
+		}
+		return
+	}
+	if mDec&morphemeBitRecover == 0 {
+		return
+	}
+	pl := w.emitPayloadPlan
+	d := unpackMorphemeDecision(mDec, act.Register(ragel.TrackRaw, pl.regs.morphemeSpanStart), act.Register(ragel.TrackRaw, pl.regs.morphemeSpanEnd))
+	if d.family == "" || d.end <= d.start {
+		return
+	}
+	if m.benignSerialized && mDec&morphemeBitFromCounted == 0 {
+		return
+	}
+	// JSON strings do not declare a percent transport layer; reject percent-decoded
+	// structural/member proofs inside httpJSON (matching v0.4.2 DeclaredOnly contract).
+	if container == httpJSON && mDec&morphemeBitFromFormMode != 0 && d.decoded {
+		if d.family != ClassSQLi && d.family != ClassHTTPSmuggling && d.family != ClassOpenRedirect && d.family != ClassCRLF {
+			return
+		}
+	}
+	if mDec&morphemeBitFromCounted != 0 {
+		if loc != LocQuery && container != httpForm && container != httpJSON {
+			return
+		}
+	}
+	if mDec&morphemeBitNeedsFileKey != 0 {
+		if !isFileRefKeyName(f.name) || (loc != LocQuery && container != httpForm && container != httpJSON) {
+			return
+		}
+	}
+	if mDec&morphemeBitNeedsUploadPair != 0 {
+		if loc == LocBody && container == httpMultipart {
+			w.keepRelation(index, loc, d)
+			return
+		}
+		if contentSlot(f.name) && (loc == LocQuery || container == httpForm || container == httpJSON) {
+			if !c.pendingUpload.d.recover {
+				c.pendingUpload.index, c.pendingUpload.loc, c.pendingUpload.d = index, loc, d
+			}
+		}
+		return
+	}
+	if mDec&morphemeBitFromMemberWrite != 0 {
+		if loc != LocQuery && container != httpForm && container != httpJSON {
+			return
+		}
+	}
+	if mDec&morphemeBitFromInterp != 0 {
+		if loc != LocQuery && container != httpForm && container != httpJSON {
+			return
+		}
+	}
+	if mDec&morphemeBitControlDelim != 0 {
+		if loc != LocQuery && container != httpForm && container != httpJSON {
+			return
+		}
+	}
+	if mDec&morphemeBitRelation != 0 || d.family == ClassHTTPSmuggling {
+		w.keepRelation(index, loc, d)
+		return
+	}
+	w.families.accept(index, loc, d)
+	m.keepIsland(d)
+	m.island.percentLiteral = d.percentLiteral
+	w.views.coldDirty = true
+	if c.islandAlert.Source == "" {
+		c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: loc}
 	}
 }
 

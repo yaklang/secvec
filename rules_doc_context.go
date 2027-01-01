@@ -604,6 +604,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.contextPrefixes(b)
 	m.spec.flags.readTablePrefix, m.spec.regs.reportQuery, m.spec.regs.reportTail = vecplan.DeclareReport(b)
 	m.scalarStreamRules(b)
+	m.morphemeStreamRules(b)
 	m.scalarLaunches(b)
 	m.graphQueries(b)
 	m.displayExpressions(b)

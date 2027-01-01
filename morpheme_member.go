@@ -59,3 +59,12 @@ func propertyDecision(w *morpheme.Workspace) islandDecision {
 	lo, hi, view := p.Span()
 	return islandDecision{start: lo, end: hi, decoded: view != morpheme.ViewRaw, contextual: true, structural: true, recover: true, family: ClassDeserialization, percentLiteral: p.IsFormatted()}
 }
+
+func propertyShape(st *ragel.StreamStats) bool {
+	const bind = 1<<'.' | 1<<'='
+	const delim = 1<<'&' | 1<<';'
+	track := func(mask uint64) bool {
+		return mask&bind == bind && mask&delim != 0 && mask&(1<<' '|1<<'\r'|1<<'\n'|1<<'\t'|1<<'"'|1<<'\'') == 0
+	}
+	return st.BytesTotal <= 3*morpheme.MaxLayoutBytes && (track(st.RawByteMask[0]) || st.HasDecoded && track(st.NormByteMask[0]))
+}

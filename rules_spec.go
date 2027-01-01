@@ -61,6 +61,9 @@ type payloadRegIDs struct {
 	uriDestDomain               ragel.RegID
 	ormVerifyBits               ragel.RegID
 	tmplVerifyBits              ragel.RegID
+	morphemeDecision            ragel.RegID
+	morphemeSpanStart           ragel.RegID
+	morphemeSpanEnd             ragel.RegID
 }
 
 type payloadSubIDs struct {
@@ -76,6 +79,7 @@ type payloadSubIDs struct {
 	quantityLabel     ragel.SubMachineID
 	scalarStream      ragel.SubMachineID
 	scalarProveRare   ragel.SubMachineID
+	morphemeIsland    ragel.SubMachineID
 }
 
 type payloadDFAIDs struct {

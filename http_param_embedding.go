@@ -500,6 +500,7 @@ func (v *httpParamViews) appendFast(rawWidth int, container uint8, isIdent, trun
 		m.keyFacts = httpKeyFacts{}
 		m.nameBinding = 0
 		m.nameUses = 0
+		m.island = fieldIsland{}
 		return m
 	}
 	v.fields = append(v.fields, httpFieldMeta{

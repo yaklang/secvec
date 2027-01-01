@@ -77,10 +77,15 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 }
 
 type httpContextState struct {
-	settings             settingPair
-	islandAlert          HTTPAttribution
-	relationAlert        HTTPAttribution
-	relationDecision     islandDecision
+	settings         settingPair
+	islandAlert      HTTPAttribution
+	relationAlert    HTTPAttribution
+	relationDecision islandDecision
+	pendingUpload    struct {
+		index int
+		loc   ParamLocation
+		d     islandDecision
+	}
 	islandOverflow       bool
 	evidence             HTTPBehaviorEvidence
 	fieldHint            HTTPBehaviorEvidence
@@ -121,6 +126,7 @@ func (c *httpContextState) reset() {
 	c.islandAlert = HTTPAttribution{}
 	c.relationAlert = HTTPAttribution{}
 	c.relationDecision = islandDecision{}
+	c.pendingUpload.d = islandDecision{}
 	c.islandOverflow = false
 	c.evidence = HTTPBehaviorEvidence{}
 	c.fieldHint = HTTPBehaviorEvidence{}

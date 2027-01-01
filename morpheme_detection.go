@@ -353,6 +353,27 @@ func (trace *familyTrace) conditionalDecision(w *morpheme.Workspace) (d islandDe
 	return d
 }
 
+// Indexed writes have a concrete order and two independently verified
+// values. Their consequence depends on the consumer accepting an
+// assignment list. Neither a probability nor a block is implied.
+func assignmentDecision(w *morpheme.Workspace) islandDecision {
+	writes := w.AssignmentRewrites()
+	if pair := writes.Indexed; pair.RawEnd != 0 {
+		return islandDecision{start: pair.RawStart, end: pair.RawEnd, decoded: pair.View != morpheme.ViewRaw, contextual: true, recover: true, family: ClassHPP}
+	}
+	for i := 0; i < writes.ScalarCount(); i++ {
+		key, older, newer := writes.Scalar(i)
+		k, nk := w.AssignmentValue(key)
+		x, nx := w.AssignmentValue(older)
+		y, ny := w.AssignmentValue(newer)
+		if hppAuthorityConflict(k[:nk], x[:nx], y[:ny]) {
+			return islandDecision{start: key.RawStart, end: newer.RawEnd, decoded: newer.View != morpheme.ViewRaw,
+				contextual: true, recover: true, family: ClassHPP}
+		}
+	}
+	return islandDecision{}
+}
+
 // This is an explanation, not HTTPBehaviorEvidence. It cannot be used as
 // the independent witness required by the shadow blocking policy. Relative
 // offsets are detached before the scanner lane or its input is reused.

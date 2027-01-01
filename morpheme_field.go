@@ -242,6 +242,50 @@ func explainNumericOperand(x *morpheme.Workspace, v *PVec2x, p float32) islandDe
 	return islandDecision{}
 }
 
+func (w *HTTPRegionWorkspace) keepRelation(index int, loc ParamLocation, d islandDecision) {
+	c := &w.context
+	if c.relationAlert.Source == "" || c.relationDecision.family != ClassHTTPSmuggling && d.family == ClassHTTPSmuggling {
+		c.relationAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: loc}
+		c.relationDecision = d
+	}
+}
+
+func contentSlot(name string) bool {
+	switch name {
+	case "content", "fileContent", "file_content", "data", "body":
+		return true
+	}
+	return false
+}
+
+func (w *HTTPRegionWorkspace) uploadPair(index int, f httpParamRef, m *httpFieldMeta) bool {
+	b := &w.frame.batch
+	if b.stats.Incomplete || m.inputRole != 0 || m.literal {
+		return false
+	}
+	found := false
+	for j, other := range b.slots {
+		if j == index || other.loc != f.loc {
+			continue
+		}
+		a := &w.views.fields[j]
+		if a.identifier || a.container != m.container || a.scope != m.scope || a.depth != m.depth {
+			continue
+		}
+		if contentSlot(other.name) {
+			return false
+		}
+		a.admitKey(other.name)
+		if a.keyFacts.role == HTTPRoleFile {
+			if found || len(other.value) == 0 || a.literal {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
 func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpFieldMeta) {
 	if c.islandOverflow {
 		if r.Alert && r.Attribution.Source == HTTPAlertBehavior && r.Evidence.Kind == HTTPBehaviorJSONParser {

@@ -72,6 +72,14 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		RequireMinLen:   3,
 		SkipTracks:      1 << ragel.TrackBase64,
 	})
+	b.SetSubMachineEOFGuard(s.subs.morphemeIsland, ragel.SubEOFGuard{
+		RequireByteMask: [4]uint64{morphemeGuardM0, morphemeGuardM1, ^uint64(0), ^uint64(0)},
+		HasByteMask:     true,
+		OrActiveChain:   true,
+		RequireMinLen:   3,
+		SkipTracks:      (1 << ragel.TrackDecoded) | (1 << ragel.TrackBase64),
+		PostDecodeEOF:   true,
+	})
 }
 
 // These observers depend only on events committed before sub-machine
@@ -224,6 +232,62 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 			}
 			if !scalarRareByteMask(mask) {
 				entered &^= 1 << s.subs.scalarProveRare
+			}
+		}
+	}
+	if entered&(1<<s.subs.morphemeIsland) != 0 {
+		n := ctx.TrackLen()
+		st := ctx.Stats()
+		f := &s.flags
+		sc := ctx.Scratch()
+		hasHardProof := func(tr ragel.TrackKind) bool {
+			if sc.TrackReg(tr, s.regs.scalarProofBehavior) != 0 {
+				return true
+			}
+			if sc.TrackHasFlag(tr, f.hardSQLCore) || sc.TrackHasFlag(tr, f.hardXSS) ||
+				sc.TrackHasFlag(tr, f.hardCmdUnix) || sc.TrackHasFlag(tr, f.hardCmdWin) ||
+				sc.TrackHasFlag(tr, f.hardXXE) || sc.TrackHasFlag(tr, f.hardFastjsonType) ||
+				sc.TrackHasFlag(tr, f.hardSQLUnionNull) || sc.TrackHasFlag(tr, f.hardSQLStandalone) {
+				return true
+			}
+			if sc.TrackActiveChainWords(tr) != [ragel.DirtyChainWords]uint64{} {
+				ids := &s.ids
+				return sc.TrackUnfencedHits(tr, ids.sqlUnionCore) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.sqlUnionFrom) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.sqlStackedDML) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.sqlTimeDirect) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.xssBreakoutTag) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.xssScriptOpen) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.xssDangerTagSink) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.xssEventAttr) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.xssPseudoProto) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.pathDotDotMulti) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.jndiLookup) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.xxeEntitySys) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.xxePHPFilter) > 0 ||
+					sc.TrackUnfencedHits(tr, ids.webshellPHP) > 0
+			}
+			return false
+		}
+		alreadyExploit := hasHardProof(ragel.TrackRaw) || (st.HasDecoded && hasHardProof(ragel.TrackDecoded))
+		if ctx.Track() != ragel.TrackRaw || n < 3 || n > 4096 || st.HasFences ||
+			alreadyExploit ||
+			!morphemeL0Candidate(n, &st.RawTrim, &st.RawByteMask, st.Spaces) ||
+			(!morphemeGateAny(n, st) && !ctx.Flag(f.ssTrigUpload)) {
+			entered &^= 1 << s.subs.morphemeIsland
+		} else if ctx.Flag(s.flags.uriSchemeHTTP) && !ctx.HasAnyChain() &&
+			!ctx.Flag(s.flags.midSlashDotDot) && !ctx.Flag(s.flags.trailingDotDot) &&
+			st.RawTrim.LeadWS == 0 && st.RawTrim.TrailWS == 0 && !bindingShape(st) {
+			comb0 := st.RawByteMask[0] | st.NormByteMask[0]
+			comb1 := st.RawByteMask[1] | st.NormByteMask[1]
+			const urlBad0 = (uint64(1)<<32 - 1) | (1 << ' ') | (1 << '\'') | (1 << '"') |
+				(1 << '<') | (1 << '>') | (1 << '$') | (1 << ';') |
+				(1 << '(') | (1 << ')') | (1 << '*') | (1 << '!')
+			const urlBad1 = morphemeGuardM1
+			if comb0&urlBad0 == 0 && comb1&urlBad1 == 0 &&
+				st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 && st.NullBytes == 0 &&
+				st.ValidUTF8 && (!st.HasDecoded || st.NormValidUTF8) {
+				entered &^= 1 << s.subs.morphemeIsland
 			}
 		}
 	}
