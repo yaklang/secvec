@@ -347,6 +347,13 @@ type payloadFlagIDs struct {
 	uaScannerTool           ragel.FlagID
 	uaAICLIAgent            ragel.FlagID
 	uaSDKClient             ragel.FlagID
+	bodyChunkZeroTerm       ragel.FlagID
+	bodyChunkTrailer        ragel.FlagID
+	bodyMPDisp              ragel.FlagID
+	bodyEmbeddedHTTP        ragel.FlagID
+	bodyHeaderCand          ragel.FlagID
+	hdrBoundaryDashDash     ragel.FlagID
+	hdrAdminPrefix          ragel.FlagID
 }
 
 type payloadSlotIDs struct {

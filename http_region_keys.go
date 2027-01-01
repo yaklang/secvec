@@ -60,17 +60,31 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		RequireAnyFlags: []ragel.FlagID{
 			s.flags.ssTrigReqRec, s.flags.ssTrigUpload, s.flags.ssTrigJSON,
 			s.flags.ssTrigHPP, s.flags.ssTrigDest, s.flags.ssTrigXML, s.flags.ssTrigSQLCase,
-			s.flags.ssTrigSettings, s.flags.ssTrigProve,
+			s.flags.ssTrigSettings, s.flags.ssTrigProve, s.flags.urlAuthCue,
 		},
 		OrActiveChain: true,
 		RequireMinLen: 3,
 		SkipTracks:    1 << ragel.TrackBase64,
 	})
 	b.SetSubMachineEOFGuard(s.subs.scalarProveRare, ragel.SubEOFGuard{
-		RequireByteMask: [4]uint64{scalarRareM0, scalarRareM1, ^uint64(0), ^uint64(0)},
+		RequireByteMask:      [4]uint64{scalarRareM0, scalarRareM1, ^uint64(0), ^uint64(0)},
+		HasByteMask:          true,
+		AllowOnDecodedEscape: true,
+		RequireMinLen:        3,
+		SkipTracks:           1 << ragel.TrackBase64,
+	})
+	b.SetSubMachineEOFGuard(s.subs.scalarDecodedProve, ragel.SubEOFGuard{
+		RequireByteMask:      [4]uint64{scalarDecM0, scalarDecM1, ^uint64(0), ^uint64(0)},
+		HasByteMask:          true,
+		AllowOnDecodedEscape: true,
+		RequireMinLen:        3,
+		SkipTracks:           (1 << ragel.TrackRaw) | (1 << ragel.TrackBase64),
+	})
+	b.SetSubMachineEOFGuard(s.subs.scalarBase64Prove, ragel.SubEOFGuard{
+		RequireByteMask: [4]uint64{scalarDecM0, scalarDecM1, ^uint64(0), ^uint64(0)},
 		HasByteMask:     true,
 		RequireMinLen:   3,
-		SkipTracks:      1 << ragel.TrackBase64,
+		SkipTracks:      (1 << ragel.TrackRaw) | (1 << ragel.TrackDecoded),
 	})
 	b.SetSubMachineEOFGuard(s.subs.morphemeIsland, ragel.SubEOFGuard{
 		RequireByteMask: [4]uint64{morphemeGuardM0, morphemeGuardM1, ^uint64(0), ^uint64(0)},
@@ -215,9 +229,9 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 		if ctx.Track() == ragel.TrackBase64 || n < 3 || n > 16384 {
 			entered &^= 1 << s.subs.scalarStream
 		} else {
-			// scalarStream is a strict superset of scalarProveRare on <=maxProofBytes;
-			// clear scalarProveRare so proveScalarFull never runs twice.
-			entered &^= 1 << s.subs.scalarProveRare
+			// scalarStream is a strict superset of scalarProveRare and scalarDecodedProve on <=maxProofBytes;
+			// clear them so proveScalarFull never runs twice on the same track.
+			entered &^= (1 << s.subs.scalarProveRare) | (1 << s.subs.scalarDecodedProve)
 		}
 	}
 	if entered&(1<<s.subs.scalarProveRare) != 0 {
@@ -230,9 +244,26 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 			if ctx.Track() == ragel.TrackDecoded {
 				mask = &st.NormByteMask
 			}
-			if !scalarRareByteMask(mask) {
+			if !scalarRareByteMask(mask) && !(ctx.Track() == ragel.TrackDecoded && (st.HexUniEsc != 0 || st.EvasionUnicodeHits != 0)) {
 				entered &^= 1 << s.subs.scalarProveRare
+			} else {
+				entered &^= 1 << s.subs.scalarDecodedProve
 			}
+		}
+	}
+	if entered&(1<<s.subs.scalarDecodedProve) != 0 {
+		n := ctx.TrackLen()
+		st := ctx.Stats()
+		if ctx.Track() != ragel.TrackDecoded || n < 3 || n > maxProofBytes || st.HasFences ||
+			(!scalarDecByteMask(&st.NormByteMask) && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0) {
+			entered &^= 1 << s.subs.scalarDecodedProve
+		}
+	}
+	if entered&(1<<s.subs.scalarBase64Prove) != 0 {
+		n := ctx.TrackLen()
+		st := ctx.Stats()
+		if ctx.Track() != ragel.TrackBase64 || n < 3 || n > maxProofBytes || st.HasFences || st.BytesTotal > 384 {
+			entered &^= 1 << s.subs.scalarBase64Prove
 		}
 	}
 	if entered&(1<<s.subs.morphemeIsland) != 0 {

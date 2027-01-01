@@ -76,6 +76,17 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 	return alert, !alert && (c.flags != 0 || incomplete)
 }
 
+type pendingNavCandidate struct {
+	index    int
+	loc      ParamLocation
+	tr       ragel.TrackKind
+	navReg   int32
+	destInfo int32
+	name     string
+	depth    int
+	isCarrier bool
+}
+
 type httpContextState struct {
 	settings         settingPair
 	islandAlert      HTTPAttribution
@@ -86,6 +97,8 @@ type httpContextState struct {
 		loc   ParamLocation
 		d     islandDecision
 	}
+	pendingNav           [8]pendingNavCandidate
+	pendingNavCount      int
 	islandOverflow       bool
 	evidence             HTTPBehaviorEvidence
 	fieldHint            HTTPBehaviorEvidence
@@ -127,6 +140,7 @@ func (c *httpContextState) reset() {
 	c.relationAlert = HTTPAttribution{}
 	c.relationDecision = islandDecision{}
 	c.pendingUpload.d = islandDecision{}
+	c.pendingNavCount = 0
 	c.islandOverflow = false
 	c.evidence = HTTPBehaviorEvidence{}
 	c.fieldHint = HTTPBehaviorEvidence{}

@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
 	"github.com/yaklang/secvec/vecplan"
 )
 
@@ -215,11 +216,11 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 			keyDir, remoteKey, unsigned, needsHeader := vecplan.RadixIdentity(rad)
 			switch {
 			case keyDir:
-				return w.commitClass(tr, classicalInspectMatch{family: ClassAuthTamper, chain: "jwt_kid_header_injection", isThreat: true})
+				return w.commitClass(tr, classicalInspectMatch{family: ClassAuthTamper, behavior: fielddecision.TokenTamper, chain: "jwt_kid_header_injection", isThreat: true})
 			case remoteKey:
-				return w.commitClass(tr, classicalInspectMatch{family: ClassAuthTamper, chain: "jwt_remote_key_url_injection", isThreat: true})
+				return w.commitClass(tr, classicalInspectMatch{family: ClassAuthTamper, behavior: fielddecision.TokenTamper, chain: "jwt_remote_key_url_injection", isThreat: true})
 			case unsigned:
-				return w.commitClass(tr, classicalInspectMatch{family: ClassAuthTamper, chain: "jwt_alg_none_bypass", isThreat: true})
+				return w.commitClass(tr, classicalInspectMatch{family: ClassAuthTamper, behavior: fielddecision.TokenTamper, chain: "jwt_alg_none_bypass", isThreat: true})
 			case needsHeader:
 				return true
 			}
@@ -323,7 +324,7 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 			return true
 		}
 		if positive {
-			return w.commitClass(tr, classicalInspectMatch{family: ClassSSTI, chain: "escaped_expression_gadget", isThreat: true})
+			return w.commitClass(tr, classicalInspectMatch{family: ClassSSTI, behavior: clsBehTemplate, chain: "escaped_expression_gadget", isThreat: true})
 		}
 		plan &^= checkExpression
 	}
@@ -344,7 +345,7 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 		if ready {
 			plan &^= checkAuthority
 			if match != "" {
-				return w.commitClass(tr, classicalInspectMatch{family: ClassSSRF, chain: match, isThreat: true})
+				return w.commitClass(tr, classicalInspectMatch{family: ClassSSRF, behavior: clsBehSSRF, chain: match, isThreat: true})
 			}
 		}
 	}
@@ -354,7 +355,7 @@ func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uin
 			return true
 		}
 		if classes != 0 {
-			return w.commitClass(tr, classicalInspectMatch{family: ClassDeserialization, chain: "runtime_factory_reference", serialState: serialStateConfirmedThreat, isThreat: true})
+			return w.commitClass(tr, classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "runtime_factory_reference", serialState: serialStateConfirmedThreat, isThreat: true})
 		}
 	}
 	return plan != 0
@@ -402,21 +403,21 @@ func (t witnessTerms) markupEvidence(n int, m *[4]uint64, c vecplan.ContainerFac
 		if maskHas(m, ':') {
 			switch {
 			case maskHas(m, '=') && have(markupXinclude) && have(markupHref) && have(markupRefScheme):
-				return classicalInspectMatch{family: ClassXXE, chain: "xxe_xinclude_href", isThreat: true}, true
+				return classicalInspectMatch{family: ClassXXE, behavior: clsBehXXE, chain: "xxe_xinclude_href", isThreat: true}, true
 			case maskHas(m, '=') && have(markupEsi) && have(markupSrc):
-				return classicalInspectMatch{family: ClassSSRF, chain: "esi_include_ssrf", isThreat: true}, true
+				return classicalInspectMatch{family: ClassSSRF, behavior: clsBehSSRF, chain: "esi_include_ssrf", isThreat: true}, true
 			case have(markupXslStyle) || have(markupXslTransform):
 				if have(markupXslExtension) {
-					return classicalInspectMatch{family: ClassSSTI, chain: "xslt_extension_exec", isThreat: true}, true
+					return classicalInspectMatch{family: ClassSSTI, behavior: clsBehTemplate, chain: "xslt_extension_exec", isThreat: true}, true
 				}
 				if have(markupXslDocument) {
-					return classicalInspectMatch{family: ClassXXE, chain: "xxe_xslt_document", isThreat: true}, true
+					return classicalInspectMatch{family: ClassXXE, behavior: clsBehXXE, chain: "xxe_xslt_document", isThreat: true}, true
 				}
 			}
 		}
 		if maskHas(m, '!') {
 			if maskHas(m, '-') && maskHas(m, '#') && maskHas(m, '=') && (have(markupSsiExec) && have(markupSsiCommand) || have(markupSsiInclude) && have(markupSsiLocation) && have(markupSsiResource)) {
-				return classicalInspectMatch{family: ClassCMDi, chain: "ssi_directive_injection", isThreat: true}, true
+				return classicalInspectMatch{family: ClassCMDi, behavior: clsBehCommand, chain: "ssi_directive_injection", isThreat: true}, true
 			}
 			if have(markupDoctype) || have(markupEntity) {
 				if evidence.Remote {
@@ -430,13 +431,13 @@ func (t witnessTerms) markupEvidence(n int, m *[4]uint64, c vecplan.ContainerFac
 	}
 	if maskHas(m, 'e') && maskHas(m, 'y') && maskHas(m, 'J') && maskHas(m, '.') {
 		if evidence.KeyDirective {
-			return classicalInspectMatch{family: ClassAuthTamper, chain: "jwt_kid_header_injection", isThreat: true}, true
+			return classicalInspectMatch{family: ClassAuthTamper, behavior: fielddecision.TokenTamper, chain: "jwt_kid_header_injection", isThreat: true}, true
 		}
 		if evidence.RemoteKey {
-			return classicalInspectMatch{family: ClassAuthTamper, chain: "jwt_remote_key_url_injection", isThreat: true}, true
+			return classicalInspectMatch{family: ClassAuthTamper, behavior: fielddecision.TokenTamper, chain: "jwt_remote_key_url_injection", isThreat: true}, true
 		}
 		if evidence.Unsigned {
-			return classicalInspectMatch{family: ClassAuthTamper, chain: "jwt_alg_none_bypass", isThreat: true}, true
+			return classicalInspectMatch{family: ClassAuthTamper, behavior: fielddecision.TokenTamper, chain: "jwt_alg_none_bypass", isThreat: true}, true
 		}
 		if evidence.NeedsHeader {
 			return classicalInspectMatch{}, false
@@ -451,14 +452,14 @@ func (t witnessTerms) markupEvidence(n int, m *[4]uint64, c vecplan.ContainerFac
 			return classicalInspectMatch{}, false
 		}
 		if bits&(1<<factClassLoader) != 0 && (bits&(1<<factClassBinding) != 0 || evidence.ClassPath) {
-			return classicalInspectMatch{family: ClassDeserialization, chain: "spring4shell_classloader_binding", isThreat: true}, true
+			return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "spring4shell_classloader_binding", isThreat: true}, true
 		}
 	}
 	return classicalInspectMatch{}, true
 }
 
 func declarationWitness(ref vecplan.DeclarationReference) classicalInspectMatch {
-	m := classicalInspectMatch{family: ClassXXE, isThreat: true}
+	m := classicalInspectMatch{family: ClassXXE, behavior: clsBehXXE, isThreat: true}
 	switch ref {
 	case vecplan.ExternalEntity:
 		m.chain = "xxe_external_entity"

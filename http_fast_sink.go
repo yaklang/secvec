@@ -68,9 +68,13 @@ func (p *fieldProjection) CommitWire(id ragel.FastFieldID, role ragel.Role, rawS
 	switch id.Part {
 	case plans.FlowHeaderName:
 		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
-		st.proto.observeHeaderName(id.PropRole, id.PropClass, len(raw))
-		st.pendingHeader = unsafe.String(unsafe.SliceData(raw), len(raw))
+		text := unsafe.String(unsafe.SliceData(raw), len(raw))
+		st.proto.observeHeaderName(id.PropRole, id.PropClass, text, len(raw))
+		st.pendingHeader = text
 		st.pendingHeaderPar = int(id.Parent)
+	case plans.FlowProtocol:
+		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+		st.proto.observeProtocolWire(unsafe.String(unsafe.SliceData(raw), len(raw)))
 	case plans.FlowMethod:
 		st.proto.request.method = exactMethodClass(exact)
 		if name := exactMethodName(exact); name != "" {
@@ -140,9 +144,13 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 		return
 	}
 	if id.Part == plans.FlowHeaderValue {
-		if id.PropRole == plans.HeaderContentLength || id.PropRole == plans.HeaderHost || id.PropRole == plans.HeaderTrust || id.PropRole == plans.HeaderTransferEncoding {
+		if isProtocolObservedHeaderRole(id.PropRole) {
 			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
-			st.proto.observeHeaderValue(id.PropRole, id.PropClass, unsafe.String(unsafe.SliceData(raw), len(raw)))
+			hdrName := ""
+			if int(id.Parent) == st.pendingHeaderPar {
+				hdrName = st.pendingHeader
+			}
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, unsafe.String(unsafe.SliceData(raw), len(raw)), raw, nil, false, false, w.framing.UntrustedClientIPHeaders)
 		}
 		if isDroppedTransportHeaderRole(id.PropRole) {
 			return
@@ -162,7 +170,7 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 		w.frame.batch.stats.Incomplete = true
 		return
 	}
-	w.emitFastZeroRisk(id, rawStart, rawEnd, 0, 0, status, ragel.SyntaxWindow{}, &zeroVec2x, false, nil, nil, -1, 0, ragel.DeferredSketch12{}, nil, false, nil)
+	w.emitFastZeroRisk(id, rawStart, rawEnd, 0, 0, status, ragel.SyntaxWindow{}, &zeroVec2x, false, nil, nil, -1, 0, ragel.DeferredSketch12{}, nil, false, nil, nil)
 }
 
 func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, exact uint16, status ragel.GrammarStatus, hasItem bool) bool {
@@ -196,9 +204,13 @@ func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, 
 	}
 	v := &e.prefix
 	if id.Part == plans.FlowHeaderValue {
-		if id.PropRole == plans.HeaderContentLength || id.PropRole == plans.HeaderHost || id.PropRole == plans.HeaderTrust {
+		if isProtocolObservedHeaderRole(id.PropRole) {
 			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
-			st.proto.observeHeaderValue(id.PropRole, id.PropClass, unsafe.String(unsafe.SliceData(raw), len(raw)))
+			hdrName := ""
+			if int(id.Parent) == st.pendingHeaderPar {
+				hdrName = st.pendingHeader
+			}
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, unsafe.String(unsafe.SliceData(raw), len(raw)), raw, nil, false, false, w.framing.UntrustedClientIPHeaders)
 		}
 		markHit := plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, e.rawByteMask)
 		if markHit {
@@ -247,9 +259,14 @@ func (p *fieldProjection) CommitDropped(id ragel.FastFieldID, rawStart, rawEnd i
 	c.fields++
 	c.views++
 	c.projected++
-	if id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderContentLength {
+	if id.Part == plans.FlowHeaderValue && isProtocolObservedHeaderRole(id.PropRole) {
 		raw := clampRawSlice(p.fast.ws.emitReq, rawStart, rawEnd)
-		p.fast.ws.emitSt.proto.observeHeaderValue(id.PropRole, id.PropClass, unsafe.String(unsafe.SliceData(raw), len(raw)))
+		st := &p.fast.ws.emitSt
+		hdrName := ""
+		if int(id.Parent) == st.pendingHeaderPar {
+			hdrName = st.pendingHeader
+		}
+		st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, unsafe.String(unsafe.SliceData(raw), len(raw)), raw, &stats.RawByteMask, stats.Flag(pl.flags.hdrBoundaryDashDash), stats.Flag(pl.flags.hdrAdminPrefix), p.fast.ws.framing.UntrustedClientIPHeaders)
 	}
 	if plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, stats.RawByteMask) {
 		st := &p.fast.ws.emitSt
@@ -317,7 +334,7 @@ func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, ra
 			w.context.flags |= HTTPEncodedNUL
 		}
 	}
-	w.emitFastScalar(id, rawStart, rawEnd, keyStart, keyEnd, v.Surface.Window, vec, canDelay, &v.Terminal.Rollup, sketch, kind == uint8(fielddecision.ScalarNumber), &p.fast.scalarSpecDirty, markHit)
+	w.emitFastScalar(id, rawStart, rawEnd, keyStart, keyEnd, v.Surface.Window, vec, canDelay, &v.Terminal.Rollup, sketch, kind == uint8(fielddecision.ScalarNumber), &p.fast.scalarSpecDirty, markHit, &v.Mask)
 	return true
 }
 
@@ -424,6 +441,14 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 		}
 	}
 	if id.Part == plans.FlowHeaderValue && isDroppedTransportHeaderRole(id.PropRole) {
+		if isProtocolObservedHeaderRole(id.PropRole) {
+			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+			hdrName := ""
+			if int(id.Parent) == w.emitSt.pendingHeaderPar {
+				hdrName = w.emitSt.pendingHeader
+			}
+			w.emitSt.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, unsafe.String(unsafe.SliceData(raw), len(raw)), raw, &stats.RawByteMask, stats.Flag(pl.flags.hdrBoundaryDashDash), stats.Flag(pl.flags.hdrAdminPrefix), w.framing.UntrustedClientIPHeaders)
+		}
 		if markHit {
 			w.emitSt.proto.request.anomaly = max(w.emitSt.proto.request.anomaly, 0.55)
 		}
@@ -454,14 +479,14 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 	if d != nil {
 		projectZeroDecCompact(stats, d, unclosed, imbalance, forms, decForms, &pl.flags, vec, canDelay)
 		p.fast.zeroSpecDirty = true
-		w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, vec, canDelay, nil, stats.Trans, stats.ZeroIdx, n, ragel.DeferredSketch12{}, &p.fast.zeroSpecDirty, markHit, stats)
+		w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, vec, canDelay, nil, stats.Trans, stats.ZeroIdx, n, ragel.DeferredSketch12{}, &p.fast.zeroSpecDirty, markHit, stats, &stats.RawByteMask)
 		return true
 	}
 	projectZeroActionCompact(stats, unclosed, imbalance, forms, &pl.flags, vec, canDelay)
 	if stats.RawSketch12 != nil || (!canDelay && (n > 1 || stats.Sketch.Width() > 0)) {
 		p.fast.zeroSpecDirty = true
 	}
-	w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, vec, canDelay, nil, stats.Trans, stats.ZeroIdx, n, stats.Sketch, &p.fast.zeroSpecDirty, markHit, stats)
+	w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, vec, canDelay, nil, stats.Trans, stats.ZeroIdx, n, stats.Sketch, &p.fast.zeroSpecDirty, markHit, stats, &stats.RawByteMask)
 	return true
 }
 
@@ -1289,6 +1314,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	isNumber bool,
 	specDirty *bool,
 	markHit bool,
+	rawMask *[4]uint64,
 ) {
 	rawReq := w.emitReq
 	raw := clampRawSlice(rawReq, rawStart, rawEnd)
@@ -1304,15 +1330,19 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	)
 	switch id.Part {
 	case plans.FlowTarget:
-		st.proto.observeTargetWire(text)
+		st.proto.observeTargetWire(text, raw, rawMask)
 		if st.proto.request.depth == 0 && len(raw) > 0 {
 			st.proto.request.depth = 1
 		}
 		st.rawTarget = text
 		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
-		if id.PropRole == plans.HeaderHost || id.PropRole == plans.HeaderTrust || id.PropRole == plans.HeaderContentLength || id.PropRole == plans.HeaderTransferEncoding {
-			st.proto.observeHeaderValue(id.PropRole, id.PropClass, text)
+		hdrName := ""
+		if int(id.Parent) == st.pendingHeaderPar {
+			hdrName = st.pendingHeader
+		}
+		if isProtocolObservedHeaderRole(id.PropRole) {
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, text, raw, rawMask, false, false, w.framing.UntrustedClientIPHeaders)
 		}
 		if markHit {
 			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
@@ -1329,18 +1359,25 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		if isDroppedTransportHeaderRole(id.PropRole) {
 			return
 		}
-		loc, locIdx = LocHeader, 3
-		if int(id.Parent) == st.pendingHeaderPar {
-			name = st.pendingHeader
-		}
+		loc, locIdx, name = LocHeader, 3, hdrName
 	case plans.FlowQueryName:
+		if (rawMask != nil && rawMask[1]&(1<<('['-64)) != 0) || containsMIMEFoldASCII(raw, "%5b") {
+			st.proto.queryHasBracket = true
+		}
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
 	case plans.FlowQueryValue:
+		st.proto.queryValueCount++
 		loc, locIdx = LocQuery, 1
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
+			if eqFoldTrimJSONKey(name, "_method") || eqFoldTrimJSONKey(name, "method") {
+				st.proto.queryOverrideCount++
+				if eqFoldTrimJSONKey(text, "delete") || eqFoldTrimJSONKey(text, "put") || eqFoldTrimJSONKey(text, "patch") {
+					st.proto.queryOverrideHit = true
+				}
+			}
 		}
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
@@ -1352,27 +1389,38 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 			name = st.pendingKey
 		}
 	case plans.FlowFormName:
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
 	case plans.FlowFormValue:
+		st.proto.bodyValueCount++
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		loc, locIdx, container = LocBody, 2, httpForm
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
 		}
 	case plans.FlowJSONName:
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		loc, locIdx, name, container = LocBody, 2, text, httpJSON
 		isIdent = !id.Bare
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
+		st.proto.bodyValueCount++
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		loc, locIdx, container = LocBody, 2, httpJSON
 		if keyEnd > 0 && keyStart >= 0 && keyStart <= keyEnd && keyEnd <= rawStart {
 			name = unsafe.String(unsafe.SliceData(rawReq[keyStart:keyEnd]), keyEnd-keyStart)
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		st.proto.request.upload = true
 		st.proto.request.bodyUpload = true
 		loc, locIdx, name, container = LocBody, 2, st.pendingPart, httpMultipart
 	case plans.FlowBody, plans.FlowOpaque:
+		if id.Part == plans.FlowBody {
+			st.proto.bodyValueCount++
+		}
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		loc, locIdx, name = LocBody, 2, "_body"
 	default:
 		return
@@ -1390,6 +1438,11 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
+	if id.Part == plans.FlowQueryValue {
+		w.queryHPP.record(name, text, idx, b.slots)
+	} else if id.Part == plans.FlowFormValue {
+		w.formHPP.record(name, text, idx, b.slots)
+	}
 	if w.work != nil {
 		b.rawSlices = append(b.rawSlices, raw)
 	}
@@ -1597,6 +1650,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	specDirty *bool,
 	markHit bool,
 	decStats *ragel.CompactZeroStats,
+	rawMask *[4]uint64,
 ) {
 	rawReq := w.emitReq
 	raw := clampRawSlice(rawReq, rawStart, rawEnd)
@@ -1612,15 +1666,27 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	)
 	switch id.Part {
 	case plans.FlowTarget:
-		st.proto.observeTargetWire(text)
+		st.proto.observeTargetWire(text, raw, rawMask)
 		if st.proto.request.depth == 0 && len(raw) > 0 {
 			st.proto.request.depth = 1
 		}
 		st.rawTarget = text
 		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
-		if id.PropRole == plans.HeaderHost || id.PropRole == plans.HeaderTrust || id.PropRole == plans.HeaderContentLength || id.PropRole == plans.HeaderTransferEncoding {
-			st.proto.observeHeaderValue(id.PropRole, id.PropClass, text)
+		hdrName := ""
+		if int(id.Parent) == st.pendingHeaderPar {
+			hdrName = st.pendingHeader
+		}
+		if isProtocolObservedHeaderRole(id.PropRole) {
+			var boundaryDash, fwdPrefixDanger bool
+			if decStats != nil && w.emitPayloadPlan != nil {
+				if id.PropRole == plans.HeaderContentType {
+					boundaryDash = decStats.Flag(w.emitPayloadPlan.flags.hdrBoundaryDashDash)
+				} else if id.PropRole == plans.HeaderForwardedPrefix {
+					fwdPrefixDanger = decStats.Flag(w.emitPayloadPlan.flags.hdrAdminPrefix)
+				}
+			}
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, text, raw, rawMask, boundaryDash, fwdPrefixDanger, w.framing.UntrustedClientIPHeaders)
 		}
 		if markHit {
 			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
@@ -1637,18 +1703,25 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		if isDroppedTransportHeaderRole(id.PropRole) {
 			return
 		}
-		loc, locIdx = LocHeader, 3
-		if int(id.Parent) == st.pendingHeaderPar {
-			name = st.pendingHeader
-		}
+		loc, locIdx, name = LocHeader, 3, hdrName
 	case plans.FlowQueryName:
+		if (rawMask != nil && rawMask[1]&(1<<('['-64)) != 0) || containsMIMEFoldASCII(raw, "%5b") {
+			st.proto.queryHasBracket = true
+		}
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
 	case plans.FlowQueryValue:
+		st.proto.queryValueCount++
 		loc, locIdx = LocQuery, 1
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
+			if eqFoldTrimJSONKey(name, "_method") || eqFoldTrimJSONKey(name, "method") {
+				st.proto.queryOverrideCount++
+				if eqFoldTrimJSONKey(text, "delete") || eqFoldTrimJSONKey(text, "put") || eqFoldTrimJSONKey(text, "patch") {
+					st.proto.queryOverrideHit = true
+				}
+			}
 		}
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
@@ -1660,21 +1733,27 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 			name = st.pendingKey
 		}
 	case plans.FlowFormName:
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
 	case plans.FlowFormValue:
+		st.proto.bodyValueCount++
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		loc, locIdx, container = LocBody, 2, httpForm
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
 		}
 	case plans.FlowJSONName:
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		if v[DimStructuredLike] >= 0.65 {
 			st.proto.request.bodyRPC = st.proto.request.bodyRPC || st.proto.request.rpcMedia
 		}
 		loc, locIdx, name, container = LocBody, 2, text, httpJSON
 		isIdent = !id.Bare
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
+		st.proto.bodyValueCount++
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		if v[DimStructuredLike] >= 0.65 {
 			st.proto.request.bodyRPC = st.proto.request.bodyRPC || st.proto.request.rpcMedia
 		}
@@ -1683,10 +1762,19 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 			name = unsafe.String(unsafe.SliceData(rawReq[keyStart:keyEnd]), keyEnd-keyStart)
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		st.proto.request.upload = true
 		st.proto.request.bodyUpload = true
 		loc, locIdx, name, container = LocBody, 2, st.pendingPart, httpMultipart
 	case plans.FlowBody, plans.FlowOpaque:
+		if id.Part == plans.FlowBody {
+			st.proto.bodyValueCount++
+		}
+		var fl *payloadFlagIDs
+		if w.emitPayloadPlan != nil {
+			fl = &w.emitPayloadPlan.flags
+		}
+		st.proto.observeFastBody(id.Part, len(raw), decStats, fl)
 		loc, locIdx, name = LocBody, 2, "_body"
 	default:
 		return
@@ -1704,6 +1792,11 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
+	if id.Part == plans.FlowQueryValue {
+		w.queryHPP.record(name, text, idx, b.slots)
+	} else if id.Part == plans.FlowFormValue {
+		w.formHPP.record(name, text, idx, b.slots)
+	}
 	if w.work != nil {
 		b.rawSlices = append(b.rawSlices, raw)
 	}
@@ -1820,29 +1913,33 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 
 	w.peak[locIdx] = max(w.peak[locIdx], score)
 	if decStats != nil && w.context.active && w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active &&
-		!truncated && (loc == LocQuery || loc == LocBody) && st.proto.hostDomainHash != 0 {
+		!truncated && (loc == LocQuery || loc == LocBody) {
 		rawCap := decStats.CaptureReg
 		var decCap int32
 		if decStats.Dec != nil {
 			decCap = decStats.Dec.CaptureReg
 		}
-		if (rawCap != 0 || decCap != 0) && isExternalRedirectNavKey(name) {
-			checkDest := func(destInfo int32, tr ragel.TrackKind) bool {
-				if destInfo == 0 || uint32(destInfo)&0x3fffffff == st.proto.hostDomainHash {
-					return false
-				}
-				isHTTP := uint32(destInfo)&(1<<30) != 0
-				isHTTPS := uint32(destInfo)&(1<<31) != 0
-				if isHTTP || (isHTTPS && (isLoginTargetPath(st.rawTarget) || (st.rawTarget == "/" && isRootRedirectNavKey(name)))) {
-					if d := &w.context.navigation; d.Kind == 0 || idx < d.Index {
-						*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: idx, Location: loc, Track: tr}
-					}
-					return true
-				}
-				return false
-			}
-			if !checkDest(rawCap, ragel.TrackRaw) && decCap != 0 {
-				checkDest(decCap, ragel.TrackDecoded)
+		if (rawCap != 0 || decCap != 0) && isExternalRedirectContext(name, st.rawTarget) {
+			if rawCap != 0 {
+				w.enqueuePendingNav(pendingNavCandidate{
+					index:     idx,
+					loc:       loc,
+					tr:        ragel.TrackRaw,
+					destInfo:  rawCap,
+					name:      name,
+					depth:     m.depth,
+					isCarrier: loc == LocQuery || container == httpForm,
+				})
+			} else {
+				w.enqueuePendingNav(pendingNavCandidate{
+					index:     idx,
+					loc:       loc,
+					tr:        ragel.TrackDecoded,
+					destInfo:  decCap,
+					name:      name,
+					depth:     m.depth,
+					isCarrier: loc == LocQuery || container == httpForm,
+				})
 			}
 		}
 	}

@@ -93,6 +93,9 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 		ids.flags.ssTrigHPP, ids.flags.ssTrigDest, ids.flags.ssTrigXML, ids.flags.ssTrigSQLCase, ids.flags.ssTrigProve,
 		ids.flags.uaMozilla5, ids.flags.uaBrowserEngine, ids.flags.uaScannerTool,
 		ids.flags.uaAICLIAgent, ids.flags.uaSDKClient,
+		ids.flags.bodyChunkZeroTerm, ids.flags.bodyChunkTrailer, ids.flags.bodyMPDisp,
+		ids.flags.bodyEmbeddedHTTP, ids.flags.bodyHeaderCand,
+		ids.flags.hdrBoundaryDashDash, ids.flags.hdrAdminPrefix,
 	} {
 		if w := fid >> 6; int(w) < ragel.FlagWords {
 			passive[w] |= uint64(1) << (fid & 63)
@@ -238,13 +241,16 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 				}
 				w.ghost, w.ghostOK = evaluateGhostNarrowing(st.Narrowing, false, true)
 			}
-			// The vector consumer has no use for document metadata. Once a
-			// strong primitive is present, apply() cannot raise a coordinate
-			// through either classical lane. Still run classical metadata
-			// verification when deserialization/JWT/packer primitives fired so
-			// benignSerialized, benignUnsignedJWT, and witnessBehavior are populated.
+			// Only run classical/container languageCursor checks when no strong
+			// primitive fired yet, or when a classical/container/JWT/XXE/SSRF/SSTI
+			// primitive or witness cue is present. Keeps 100% witness recall while
+			// skipping languageCursor on strong SQLi/XSS/CMDi/PathTraversal fields.
 			strong := hasStrongPrimitive(v)
-			needMeta := v[DimPrimDeserMagic] > 0 || v[Dim2xSubAuthJWTTamper] > 0 || v[Dim2xEvasionPackerObfusc] > 0
+			needMeta := v[DimPrimDeserMagic] > 0 || v[Dim2xSubAuthJWTTamper] > 0 || v[Dim2xEvasionPackerObfusc] > 0 ||
+				v[DimPrimXXEEntity] > 0 || v[DimPrimSSRFNetScheme] > 0 || v[DimPrimTemplateExpr] > 0 ||
+				act.Flag(ragel.TrackRaw, p.flags.classicalObject) || act.Flag(ragel.TrackRaw, p.flags.classicalEncoded) ||
+				act.Flag(ragel.TrackRaw, p.flags.classicalAuthority) || act.Flag(ragel.TrackRaw, p.flags.classicalMarkup) ||
+				act.Flag(ragel.TrackRaw, p.flags.jwtHeadLead)
 			if (!strong || needMeta) && rawTerms.vectorWitness(n, &st.RawTrim, &st.RawByteMask, st.URLEncBytes, act, ragel.TrackRaw, &p.flags, a, &w) {
 				need |= projector.NeedPrimary
 			}
@@ -256,6 +262,7 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 			}
 			q.consumeWitness(&w, v, &sum, st)
 		}
+		populateWireGateSummary(a, st, &sum)
 		doc := q.documentScores(&pi, &sum, v)
 		if d.retain != nil {
 			d.retain.document = doc

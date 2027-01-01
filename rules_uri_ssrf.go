@@ -481,15 +481,14 @@ func (u *uriRedirTrackState) evalDestProofEOF(ctx *ragel.ActionCtx) bool {
 	}
 	if p := destinationProof(full, incidentalDestination, nil); p.family != "" {
 		if p.family == ClassOpenRedirect {
-			if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
-				flags := int32(0x100)
+			flags := navNoSameOriginFlag(p.chain, full)
+			if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" || p.chain == "relative_authority" {
+				flags |= 0x100
 				if !isStaticResourceTailStream(full) {
 					flags |= 0x400
 				}
-				ctx.SetReg(r.scalarNavBehavior, scalarBehOpenRedirect|flags)
-			} else {
-				ctx.SetReg(r.scalarNavBehavior, scalarBehOpenRedirect)
 			}
+			ctx.SetReg(r.scalarNavBehavior, scalarBehOpenRedirect|flags)
 			ctx.SetFlag(f.scalarProofHit)
 		} else if beh := scalarBehCode(p.family); beh != 0 {
 			ctx.SetReg(r.scalarProofBehavior, beh)
@@ -499,9 +498,10 @@ func (u *uriRedirTrackState) evalDestProofEOF(ctx *ragel.ActionCtx) bool {
 		if beh := scalarBehCode(p.family); beh != 0 {
 			flags := int32(0x100)
 			if p.family == ClassOpenRedirect {
+				flags |= navNoSameOriginFlag(p.chain, full)
 				if p.chain == "scheme_boundary" {
-					flags = 0x300
-				} else if (p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect") && !isStaticResourceTailStream(full) {
+					flags |= 0x200
+				} else if (p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" || p.chain == "relative_authority") && !isStaticResourceTailStream(full) {
 					flags |= 0x400
 				}
 			}

@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 type scalarStreamState struct {
@@ -125,10 +126,26 @@ const (
 	scalarRareM0 = (1 << 0) | (1 << 8) | (1 << '\t') | (1 << '\n') | (1 << '\v') | (1 << '\f') | (1 << '\r') |
 		(1 << '$') | (1 << '\'') | (1 << '<') | (1 << '>')
 	scalarRareM1 = (1 << ('\\' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
+	scalarDecM0  = scalarRareM0 | (1 << '"') | (1 << ';') | (1 << '(') | (1 << ')') | (1 << '&') | (1 << '*') |
+		(1 << '!') | (1 << '%') | (1 << ':') | (1 << '=') | (1 << '?') | (1 << '+')
+	scalarDecM1 = scalarRareM1 | (1 << ('|' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) | (1 << ('[' - 64)) | (1 << (']' - 64))
+	// Strict mask for TrackDecoded-only scalarDecodedProve: excludes plain URL/KV
+	// delimiters (':', '=', '?', '&', '+', '%') that appear on benign percent-decoded
+	// query/cookie/referer values without any active scalar proof syntax.
+	scalarDecStrictM0 = scalarRareM0 | (1 << '"') | (1 << ';') | (1 << '(') | (1 << ')') | (1 << '*') | (1 << '!')
+	scalarDecStrictM1 = scalarDecM1
 )
 
 func scalarRareByteMask(m *[4]uint64) bool {
 	return m[0]&scalarRareM0 != 0 || m[1]&scalarRareM1 != 0 || m[2]|m[3] != 0
+}
+
+func scalarDecByteMask(m *[4]uint64) bool {
+	return m[0]&scalarDecM0 != 0 || m[1]&scalarDecM1 != 0 || m[2]|m[3] != 0
+}
+
+func scalarDecStrictByteMask(m *[4]uint64) bool {
+	return m[0]&scalarDecStrictM0 != 0 || m[1]&scalarDecStrictM1 != 0 || m[2]|m[3] != 0
 }
 
 type scalarProveRareState struct {
@@ -142,6 +159,108 @@ func (s *scalarProveRareState) ReuseUnchangedRegionReset() bool  { return true }
 func (s *scalarProveRareState) Step(*ragel.ActionCtx, byte) bool { return false }
 func (s *scalarProveRareState) OnEOF(c *ragel.ActionCtx) {
 	evalScalarProveRare(c, s.spec, false, s.scratch[:0])
+}
+
+type scalarDecodedProveState struct {
+	spec    *embedRulesSpec
+	scratch [maxProofBytes]byte
+}
+
+func (s *scalarDecodedProveState) Reset()                           {}
+func (s *scalarDecodedProveState) EOFOnly() bool                    { return true }
+func (s *scalarDecodedProveState) ReuseUnchangedRegionReset() bool  { return true }
+func (s *scalarDecodedProveState) Step(*ragel.ActionCtx, byte) bool { return false }
+func (s *scalarDecodedProveState) OnEOF(c *ragel.ActionCtx) {
+	evalScalarDecodedProve(c, s.spec, s.scratch[:0])
+}
+
+type scalarBase64ProveState struct {
+	spec *embedRulesSpec
+}
+
+func (s *scalarBase64ProveState) Reset()                           {}
+func (s *scalarBase64ProveState) EOFOnly() bool                    { return true }
+func (s *scalarBase64ProveState) ReuseUnchangedRegionReset() bool  { return true }
+func (s *scalarBase64ProveState) Step(*ragel.ActionCtx, byte) bool { return false }
+func (s *scalarBase64ProveState) OnEOF(c *ragel.ActionCtx) {
+	evalScalarBase64Prove(c, s.spec)
+}
+
+func evalScalarDecodedProve(c *ragel.ActionCtx, spec *embedRulesSpec, scratch []byte) {
+	fl := &spec.flags
+	if c.Track() != ragel.TrackDecoded || c.Reg(spec.regs.scalarProofBehavior) != 0 ||
+		c.Flag(fl.scalarProofHit) || c.Flag(fl.inertXMLDoc) || c.Flag(fl.inertHTMLDoc) ||
+		c.Flag(fl.inertHTMLExact) || c.Flag(fl.inertLineDoc) || c.Flag(fl.recordTextBenign) {
+		return
+	}
+	n := c.TrackLen()
+	if n < 3 || n > maxProofBytes {
+		return
+	}
+	st := c.Stats()
+	if st.HasFences {
+		return
+	}
+	mask := &st.NormByteMask
+	if !scalarDecByteMask(mask) && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 {
+		return
+	}
+	b := c.Lookbehind(maxProofBytes)
+	if len(b) != n {
+		return
+	}
+	facts := evidenceFromCtx(c, n)
+	if p := proveScalarFull(b, mask, c, facts, true, false, scratch); p.family != "" {
+		if beh := scalarBehCode(p.family); beh != 0 {
+			if p.family == ClassOpenRedirect && p.chain != "embedded_referer_spoof" && p.chain != "embedded_oss_referer_spoof" {
+				flags := navNoSameOriginFlag(p.chain, b)
+				if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+					flags |= 0x100
+					if !isStaticResourceTailStream(b) {
+						flags |= 0x400
+					}
+				}
+				c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|flags)
+			} else {
+				c.SetReg(spec.regs.scalarProofBehavior, beh)
+			}
+			c.SetFlag(spec.flags.scalarProofHit)
+		}
+	}
+}
+
+func evalScalarBase64Prove(c *ragel.ActionCtx, spec *embedRulesSpec) {
+	fl := &spec.flags
+	if c.Track() != ragel.TrackBase64 || c.Reg(spec.regs.scalarProofBehavior) != 0 || c.Flag(fl.scalarProofHit) {
+		return
+	}
+	n := c.TrackLen()
+	if n < 3 || n > maxProofBytes {
+		return
+	}
+	st := c.Stats()
+	if st.HasFences || st.BytesTotal > 384 {
+		return
+	}
+	b := c.Lookbehind(maxProofBytes)
+	if len(b) != n {
+		return
+	}
+	m := computeBytePresenceMask(b)
+	if !fieldplan.ScalarTransfers().Allows(&m) {
+		return
+	}
+	tb := trimScalar(b)
+	p := decodedScalarOperationMasked(tb, &m)
+	if p.family == "" && len(tb) >= 8 && len(tb) <= 344 {
+		p = encodedScalarMasked(tb, &m)
+	}
+	if p.family != "" {
+		if beh := scalarBehCode(p.family); beh != 0 {
+			c.SetReg(spec.regs.scalarProofBehavior, beh)
+			c.SetFlag(fl.scalarProofHit)
+		}
+	}
 }
 
 func evidenceFromCtx(c *ragel.ActionCtx, n int) literalEvidence {
@@ -182,7 +301,18 @@ func evalScalarProveRare(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, 
 	if p := proveScalarFull(b, mask, c, facts, false, false, scratch); p.family != "" {
 		if beh := scalarBehCode(p.family); beh != 0 {
 			if !dryRun {
-				c.SetReg(spec.regs.scalarProofBehavior, beh)
+				if p.family == ClassOpenRedirect && p.chain != "embedded_referer_spoof" && p.chain != "embedded_oss_referer_spoof" {
+					flags := navNoSameOriginFlag(p.chain, b)
+					if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+						flags |= 0x100
+						if !isStaticResourceTailStream(b) {
+							flags |= 0x400
+						}
+					}
+					c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|flags)
+				} else {
+					c.SetReg(spec.regs.scalarProofBehavior, beh)
+				}
 				c.SetFlag(spec.flags.scalarProofHit)
 			}
 			return true
@@ -283,10 +413,22 @@ func proveScalarFull(b []byte, mask *[4]uint64, c *ragel.ActionCtx, facts litera
 		}
 	}
 	if n >= 8 && n <= 384 &&
-		(triggered && (maskHas(mask, '%') || maskHas(mask, '\\') || maskHas(mask, '&') || maskHas(mask, '+') || maskHas(mask, '=')) ||
+		(c.Track() == ragel.TrackRaw && c.Stats().B64Len > 0 ||
+			triggered && (maskHas(mask, '%') || maskHas(mask, '\\') || maskHas(mask, '&') || maskHas(mask, '+') || maskHas(mask, '=')) ||
 			(maskHas(mask, '%') && hasTwoPercentEscapes(b)) || (maskHas(mask, '\\') && hasSlashHexOrOctal(b))) {
 		if p := encodedScalarMasked(b, mask); p.family != "" {
 			return p
+		}
+	}
+	if c.Track() == ragel.TrackRaw && n >= 12 && n <= maxProofBytes {
+		if maskHas(mask, 0) {
+			if p := binaryNulDeserProofStream(b); p.family != "" {
+				return p
+			}
+		} else if maskHas(mask, '%') && maskHas(mask, '0') && n <= 3*maxNumericView {
+			if p := percentNulSQLProofStream(b); p.family != "" {
+				return p
+			}
 		}
 	}
 	// Single-layer JSON/hex-escape peeling on raw track (mirrors v0.4.2 escapedJSONProofDecoded).
@@ -303,6 +445,67 @@ func proveScalarFull(b []byte, mask *[4]uint64, c *ragel.ActionCtx, facts litera
 		if p := proveDoublePercentScalar(b); p.family != "" {
 			return p
 		}
+	}
+	return scalarProof{}
+}
+
+func binaryNulDeserProofStream(raw []byte) scalarProof {
+	if len(raw) < 12 || len(raw) > maxProofBytes {
+		return scalarProof{}
+	}
+	if raw[0] == 0x04 && raw[1] == 0x08 &&
+		(raw[2] == 'o' || raw[2] == 'u' || raw[2] == 'U' || raw[2] == 'C' || raw[2] == 'e' || raw[2] == 'm' || raw[2] == 'M') {
+		return scalarProof{ClassDeserialization, "ruby_marshal_binary_stream"}
+	}
+	if raw[0] == 'c' && (raw[1] == 0x00 || raw[1] == 0x01 || raw[1] == 0x02) && otHas(raw, "hessian") {
+		return scalarProof{ClassDeserialization, "java_hessian_gadget_rpc"}
+	}
+	if raw[0] == 0x80 && raw[1] >= 1 && raw[1] <= 5 && otHas(raw, "os.system") {
+		return scalarProof{ClassDeserialization, "python_pickle_frame_descriptor"}
+	}
+	return scalarProof{}
+}
+
+func percentNulSQLProofStream(raw []byte) scalarProof {
+	if len(raw) < 12 || len(raw) > 3*maxNumericView {
+		return scalarProof{}
+	}
+	var clean [maxNumericView]byte
+	n := 0
+	sawNul := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == 0 {
+			return scalarProof{}
+		}
+		if c == '%' {
+			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
+				return scalarProof{}
+			}
+			v := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
+			i += 2
+			if v == 0 {
+				sawNul = true
+				continue
+			}
+			if (v < 0x20 && v != '\t' && v != '\n' && v != '\r') || v == 0x7f || n >= len(clean) {
+				return scalarProof{}
+			}
+			clean[n] = v
+			n++
+			continue
+		}
+		if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f || n >= len(clean) {
+			return scalarProof{}
+		}
+		clean[n] = c
+		n++
+	}
+	if !sawNul || n < 8 {
+		return scalarProof{}
+	}
+	if transportedSQL(clean[:n], true) {
+		return scalarProof{ClassSQLi, "nul_split_sql"}
 	}
 	return scalarProof{}
 }
@@ -484,6 +687,9 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 			return p
 		}
 		if p := destinationProof(b2, navigationDestination, nil); p.family != "" {
+			if p.family == ClassOpenRedirect && p.chain == "relative_authority" {
+				return scalarProof{ClassOpenRedirect, "relative_authority"}
+			}
 			return p
 		}
 	}
@@ -523,6 +729,183 @@ func (s *scalarStreamState) OnEOF(c *ragel.ActionCtx) {
 	evalScalarStream(c, s.spec, false, s.scratch[:0], s.mbScratch[:0])
 }
 
+// navNoSameOriginFlag returns 0x4000 for OpenRedirect chains whose outer host
+// may legitimately equal the request Host (delegated routes, navigation wrappers,
+// header splits, and non-colon @ userinfo authority confusion), matching v0.4.2.
+func navNoSameOriginFlag(chain string, src []byte) int32 {
+	switch chain {
+	case "delegated_authority", "application_transfer", "wrapped_authority", "header_split_authority",
+		"fragment_authority_spoof", "query_authority_spoof", "authority_boundary":
+		return 0x4000
+	case "authority_userinfo":
+		if at := findByte(src, '@'); at > 8 && findByte(src[8:at], ':') > 0 {
+			return 0
+		}
+		return 0x4000
+	}
+	return 0
+}
+
+// cleanPctFragURL checks in one linear scan whether a lowercase http(s):// URL
+// containing '%' or '#' in its path/query/fragment has zero redirect/SSRF
+// evasion syntax, so evalScalarStream can stay on the ~20ns externalDestDomainInfo
+// fast path instead of running multi-layer percent decoders on benign tracking URLs.
+func cleanPctFragURL(b []byte) bool {
+	n := len(b)
+	var start int
+	if n > 8 && b[0] == 'h' && b[1] == 't' && b[2] == 't' && b[3] == 'p' {
+		if b[4] == ':' && b[5] == '/' && b[6] == '/' {
+			start = 7
+		} else if n > 9 && b[4] == 's' && b[5] == ':' && b[6] == '/' && b[7] == '/' {
+			start = 8
+		}
+	}
+	if start == 0 || start >= n {
+		return false
+	}
+	// Reject IP/numeric/hex authorities (e.g. 127.0.0.1, 0x7f000001, 169.254.169.254, 100.64.*).
+	if b[start] >= '0' && b[start] <= '9' {
+		return false
+	}
+	// Authority segment: disallow %, :, [, .., @, \, ws, non-ASCII, and require a dot (FQDN).
+	i := start
+	lastDot := -1
+	for i < n {
+		c := b[i]
+		if c == '/' || c == '?' || c == '#' {
+			break
+		}
+		if c == '%' || c == ':' || c == '[' || c == '@' || c == '\\' || c <= ' ' || c >= 0x7f {
+			return false
+		}
+		if c == '.' {
+			if i+1 < n && b[i+1] == '.' {
+				return false
+			}
+			lastDot = i
+		}
+		i++
+	}
+	if i == start || lastDot <= start || lastDot+2 >= i {
+		return false
+	}
+	// Reject internal/metadata/rebind TLDs and hostnames so SSRF targets always run destinationProof.
+	auth := b[start:i]
+	tld := b[lastDot+1 : i]
+	if len(tld) < 2 || len(tld) > 6 {
+		return false
+	}
+	for k := 0; k < len(tld); k++ {
+		c := tld[k]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	if eqFoldASCII(tld, "local") || eqFoldASCII(tld, "localhost") || eqFoldASCII(tld, "localdomain") ||
+		eqFoldASCII(tld, "internal") || eqFoldASCII(tld, "consul") || eqFoldASCII(tld, "svc") ||
+		eqFoldASCII(tld, "arpa") || eqFoldASCII(tld, "io") || eqFoldASCII(tld, "me") ||
+		eqFoldASCII(tld, "goog") || eqFoldASCII(tld, "lan") || eqFoldASCII(tld, "corp") ||
+		eqFoldASCII(tld, "home") || eqFoldASCII(tld, "intranet") {
+		return false
+	}
+	if containsMIMEFoldASCII(auth, "local") || containsMIMEFoldASCII(auth, "meta") ||
+		containsMIMEFoldASCII(auth, "internal") || containsMIMEFoldASCII(auth, "consul") ||
+		containsMIMEFoldASCII(auth, "kube") || containsMIMEFoldASCII(auth, "xn--") {
+		return false
+	}
+	// Path/query/fragment: reject evasion encodings, double-slash, fragment domain, or delegated http/admin/.. cues.
+	inQuery := false
+	inFrag := false
+	for ; i < n; i++ {
+		c := b[i]
+		switch c {
+		case '?':
+			if !inFrag {
+				inQuery = true
+			}
+		case '#':
+			inFrag = true
+			if i+1 < n && (b[i+1] == '@' || b[i+1] == '/' || b[i+1] == '\\') {
+				return false
+			}
+		case '/':
+			if i+1 < n && (b[i+1] == '/' || b[i+1] == '\\') {
+				return false
+			}
+		case '.':
+			if inFrag {
+				return false
+			}
+			if i+1 < n && b[i+1] == '.' {
+				return false
+			}
+		case '%':
+			if i+2 >= n {
+				return false
+			}
+			c1, c2 := b[i+1], b[i+2]
+			if c1 == 'u' || c1 == 'U' {
+				return false
+			}
+			lo1, lo2 := asciiLowerLUT[c1], asciiLowerLUT[c2]
+			// Reject %00, %0a, %0d, %25 (double encode), %2f, %3a, %40, %5c, %c0, %fe, %ff.
+			if lo1 == '0' && (lo2 == '0' || lo2 == 'a' || lo2 == 'd' || lo2 == '9') {
+				return false
+			}
+			if (lo1 == '2' && (lo2 == '5' || lo2 == 'f' || lo2 == 'e')) ||
+				(lo1 == '3' && lo2 == 'a') ||
+				(lo1 == '4' && lo2 == '0') ||
+				(lo1 == '5' && lo2 == 'c') ||
+				(lo1 == 'c' && lo2 == '0') ||
+				(lo1 == 'f' && (lo2 == 'e' || lo2 == 'f')) {
+				return false
+			}
+			i += 2
+		case 'h', 'H':
+			if inQuery && i+4 < n && (b[i+1]|32) == 't' && (b[i+2]|32) == 't' && (b[i+3]|32) == 'p' {
+				return false
+			}
+		case 'a', 'A':
+			if inQuery && i+4 < n && (b[i+1]|32) == 'd' && (b[i+2]|32) == 'm' && (b[i+3]|32) == 'i' && (b[i+4]|32) == 'n' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func mayBePercentNavScalar(b []byte) bool {
+	n := len(b)
+	if n < 8 || n > 3*maxNumericView {
+		return false
+	}
+	c0 := b[0]
+	if c0 == '%' || c0 == ' ' || c0 == '\t' || c0 == '/' || c0 == '\\' {
+		return true
+	}
+	if sliceHasPrefixASCII(b, "http:%2f") || sliceHasPrefixASCII(b, "https:%2f") || sliceHasPrefixASCII(b, "http%3a") || sliceHasPrefixASCII(b, "https%3a") {
+		return true
+	}
+	for i := 0; i+2 < n; i++ {
+		if b[i] != '%' {
+			continue
+		}
+		c1, c2 := b[i+1], b[i+2]
+		if c1 == 'u' || c1 == 'U' {
+			return true
+		}
+		lo1, lo2 := asciiLowerLUT[c1], asciiLowerLUT[c2]
+		if (lo1 == '2' && (lo2 == '5' || lo2 == 'f')) ||
+			(lo1 == '5' && lo2 == 'c') ||
+			(lo1 == 'c' && lo2 == '0') ||
+			(lo1 == '0' && (lo2 == '0' || lo2 == 'a' || lo2 == 'd')) {
+			return true
+		}
+		i += 2
+	}
+	return false
+}
+
 // urlAuthDestCandidate is an O(1) bitmask/flag filter proving whether a
 // urlAuthCue-only field can possibly satisfy destinationProof or concealedEndpoint,
 // avoiding scalarStream EOF work on plain single-authority https:// URLs.
@@ -559,7 +942,8 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 	hasJSON := c.Flag(fl.ssTrigJSON)
 	hasHPP := c.Flag(fl.ssTrigHPP)
 	hasDestTrig := c.Flag(fl.ssTrigDest)
-	hasDest := hasDestTrig
+	hasUrlAuth := c.Flag(fl.urlAuthCue)
+	hasDest := hasDestTrig || hasUrlAuth
 	hasSQLCase := c.Flag(fl.ssTrigSQLCase)
 	hasSettings := c.Flag(fl.ssTrigSettings)
 	hasProve := c.Flag(fl.ssTrigProve)
@@ -576,6 +960,42 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 	if len(b) != n {
 		return false
 	}
+	// Ultra-fast path for plain clean http(s):// URLs that only matched urlAuthCue:
+	// record uriDestDomain (~20ns) and return without running scalarRecords or proveScalarFull.
+	if hasUrlAuth && !hasDestTrig && !(hasXML || hasReq || hasUpl || hasJSON || hasHPP || hasSQLCase || hasSettings || hasProve || hasTmpl || hasChain) {
+		if n > maxProofBytes || st.HasFences {
+			return false
+		}
+		trim := &st.RawTrim
+		if c.Track() == ragel.TrackDecoded {
+			trim = &st.NormTrim
+		}
+		hasUpperScheme := trim.LeadWS != 0 || (n >= 5 && ((b[0] >= 'A' && b[0] <= 'Z') ||
+			(b[1] >= 'A' && b[1] <= 'Z') || (b[2] >= 'A' && b[2] <= 'Z') ||
+			(b[3] >= 'A' && b[3] <= 'Z') || (b[4] >= 'A' && b[4] <= 'Z')))
+		hasMidDoubleSlash := c.Track() == ragel.TrackRaw && st.Slashes >= 4 && n > 10 && find2BytesStream(b[8:], '/', '/') >= 0
+		hasRouteEq := !maskHas(mask, '?') && maskHas(mask, '=')
+		if !hasUpperScheme && !hasMidDoubleSlash && !hasRouteEq && !scalarRareByteMask(mask) {
+			destCand := urlAuthDestCandidate(c, spec, c.Track(), st)
+			if destCand && !c.Flag(fl.authRiskLead) && !c.Flag(fl.openRedirHint) && c.Flag(fl.uriSchemeHTTP) &&
+				c.Reg(spec.regs.uriAuthorityCount) < 2 &&
+				mask[0]&((1<<'\t')|(1<<'\n')|(1<<'\r')|(1<<0x1b)) == 0 &&
+				mask[1]&((1<<('@'-64))|(1<<('\\'-64))) == 0 && mask[2]|mask[3] == 0 &&
+				cleanPctFragURL(b) {
+				destCand = false
+			}
+			if !destCand {
+				if info := externalDestDomainInfo(b); info != 0 {
+					if dryRun {
+						return true
+					}
+					c.SetReg(spec.regs.uriDestDomain, info)
+					return true
+				}
+				return false
+			}
+		}
+	}
 	recordBeh := func(p scalarProof) bool {
 		if p.family == "" {
 			return false
@@ -585,7 +1005,18 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			return false
 		}
 		if !dryRun {
-			c.SetReg(spec.regs.scalarProofBehavior, beh)
+			if p.family == ClassOpenRedirect && p.chain != "embedded_referer_spoof" && p.chain != "embedded_oss_referer_spoof" {
+				flags := navNoSameOriginFlag(p.chain, b)
+				if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+					flags |= 0x100
+					if !isStaticResourceTailStream(b) {
+						flags |= 0x400
+					}
+				}
+				c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|flags)
+			} else {
+				c.SetReg(spec.regs.scalarProofBehavior, beh)
+			}
 			c.SetFlag(fl.scalarProofHit)
 		}
 		return true
@@ -683,6 +1114,9 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 		}
 
 		if hasReq {
+			if c.Track() == ragel.TrackRaw && hasEmbeddedHTTPRequestLine(b) && !dryRun {
+				c.SetFlag(fl.bodyEmbeddedHTTP)
+			}
 			if rm := requestRecordProof(b); recordBeh(rm.scalarProof) {
 				return true
 			}
@@ -695,6 +1129,20 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			if p := facts.uploadConfigWithTokens(b, mask, recs); recordBeh(p) {
 				return true
 			}
+			if isPlainHTTPMessageEnvelopeStream(b) {
+				if dryRun {
+					return true
+				}
+				c.SetFlag(fl.recordTextBenign)
+				return true
+			} else if plainHTTPMessageStream(b, c.Track() == ragel.TrackDecoded) {
+				if dryRun {
+					return true
+				}
+				c.SetFlag(fl.inertLineDoc)
+				return true
+			}
+		} else if c.UnfencedHits(spec.ids.crlfSplit) > 0 && maskHas(mask, ':') && (maskHas(mask, '\n') || maskHas(mask, '\r')) {
 			if isPlainHTTPMessageEnvelopeStream(b) {
 				if dryRun {
 					return true
@@ -784,64 +1232,143 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 		}
 
 		if hasDest {
+			if c.Track() == ragel.TrackRaw && !maskHas(mask, 0) && maskHas(mask, '%') {
+				if maskHas(mask, '0') && len(b) >= 9 && len(b) <= 256 && nulEncodedNavigation(b) {
+					if !dryRun {
+						c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|0x200)
+						c.SetFlag(fl.scalarProofHit)
+					}
+					return true
+				}
+				if (mask[1]&((1<<('f'-64))|(1<<('F'-64))) != 0) &&
+					(sliceHasPrefixASCII(b, "%ff%fe") || sliceHasPrefixASCII(b, "%fe%ff") ||
+						sliceHasPrefixASCII(b, "%25ff%25fe") || sliceHasPrefixASCII(b, "%25fe%25ff")) {
+					if p := percentNavigationScalar(b, false, incidentalDestination); recordBeh(p) {
+						return true
+					}
+				}
+			}
 			if (maskHas(mask, '\\') || mask[0]&(1<<'\t'|1<<'\n'|1<<'\r'|1<<0x1b) != 0 || mask[2]|mask[3] != 0) && len(b) >= 8 {
 				if p := concealedEndpoint(b); recordBeh(p) {
 					return true
 				}
 			}
 			evalDest := b
+			var jsonDestBuf [maxProofBytes]byte
+			if maskHas(mask, '\\') && c.Track() == ragel.TrackRaw && len(b) <= maxProofBytes {
+				if jdec, ok := decodeJSONFieldStream(b, jsonDestBuf[:0], false); ok && len(jdec) >= 6 && len(jdec) < len(b) {
+					evalDest = jdec
+				}
+			}
 			var decDestBuf [maxProofBytes]byte
-			if maskHas(mask, '%') && c.Track() == ragel.TrackRaw && len(b) <= maxProofBytes {
-				if dec, ok := singlePercentDecodeUTF8(b, false, decDestBuf[:0]); ok && len(dec) > 0 && len(dec) < len(b) {
-					evalDest = dec
-				}
-			}
-			if p := destinationProof(evalDest, incidentalDestination, nil); p.family != "" {
-				if p.family == ClassOpenRedirect {
-					if dryRun {
-						return true
+			var pctDec []byte
+			if findByte(evalDest, '%') >= 0 && c.Track() == ragel.TrackRaw && len(evalDest) <= maxProofBytes {
+				if dec, ok := singlePercentDecodeUTF8(evalDest, false, decDestBuf[:0]); ok && len(dec) > 0 && len(dec) < len(evalDest) {
+					pctDec = dec
+					if info := externalDestDomainInfo(dec); info != 0 && !dryRun {
+						c.SetReg(spec.regs.uriDestDomain, info)
+						emitted = true
 					}
-					if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
-						flags := int32(0x100)
-						if !isStaticResourceTailStream(evalDest) {
-							flags |= 0x400
-						}
-						c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|flags)
-					} else {
-						c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect)
-					}
-					c.SetFlag(fl.scalarProofHit)
-					return true
-				}
-				if recordBeh(p) {
-					return true
-				}
-			}
-			if p := destinationProof(evalDest, navigationDestination, nil); p.family != "" {
-				beh := scalarBehCode(p.family)
-				if beh != 0 {
-					if dryRun {
-						return true
-					}
-					flags := int32(0x100)
-					if p.family == ClassOpenRedirect {
-						if p.chain == "scheme_boundary" {
-							flags = 0x300
-						} else if (p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect") && !isStaticResourceTailStream(evalDest) {
-							flags |= 0x400
-						}
-					}
-					c.SetReg(spec.regs.scalarNavBehavior, beh|flags)
-					c.SetFlag(fl.scalarProofHit)
-					return true
 				}
 			}
 			if info := externalDestDomainInfo(evalDest); info != 0 {
-				if dryRun {
+				if !dryRun {
+					c.SetReg(spec.regs.uriDestDomain, info)
+				}
+				emitted = true
+			}
+			navSet := false
+			emitDestProof := func(p scalarProof, src []byte, extraFlags int32) (unconditional bool) {
+				if p.family == "" {
+					return false
+				}
+				beh := scalarBehCode(p.family)
+				if beh == 0 {
+					return false
+				}
+				if p.family == ClassOpenRedirect {
+					if navSet {
+						return false
+					}
+					flags := extraFlags | navNoSameOriginFlag(p.chain, src)
+					if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+						flags |= 0x100
+						if !isStaticResourceTailStream(src) {
+							flags |= 0x400
+						}
+					} else if p.chain == "scheme_boundary" && flags&0x100 != 0 {
+						flags |= 0x200
+					}
+					if !dryRun {
+						c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|flags)
+						c.SetFlag(fl.scalarProofHit)
+					}
+					navSet = true
+					emitted = true
+					return flags&0x3900 == 0
+				}
+				if extraFlags == 0 {
+					return recordBeh(p)
+				}
+				if navSet {
+					return false
+				}
+				if !dryRun {
+					c.SetReg(spec.regs.scalarNavBehavior, beh|extraFlags)
+					c.SetFlag(fl.scalarProofHit)
+				}
+				navSet = true
+				emitted = true
+				return false
+			}
+			if p := destinationProof(evalDest, incidentalDestination, nil); emitDestProof(p, evalDest, 0) {
+				return true
+			}
+			if len(pctDec) >= 6 {
+				if p := destinationProof(pctDec, incidentalDestination, nil); p.family == ClassSSRF && recordBeh(p) {
 					return true
 				}
-				c.SetReg(spec.regs.uriDestDomain, info)
-				emitted = true
+			}
+			if !navSet {
+				if p := destinationProof(evalDest, fetchDestination, nil); p.family == ClassSSRF {
+					emitDestProof(p, evalDest, 0x800)
+				} else if len(pctDec) >= 6 {
+					if p2 := destinationProof(pctDec, fetchDestination, nil); p2.family == ClassSSRF {
+						emitDestProof(p2, pctDec, 0x800)
+					}
+				}
+			}
+			if !navSet {
+				if p := destinationProof(evalDest, navigationDestination, nil); p.family != "" {
+					navExtra := int32(0x100)
+					if p.chain == "scheme_boundary" && sliceHasPrefixASCII(evalDest, "http%3a%2f%2f") {
+						navExtra |= 0x2000
+					}
+					emitDestProof(p, evalDest, navExtra)
+				}
+			}
+			if !navSet && c.Track() == ragel.TrackRaw && maskHas(mask, '%') && mayBePercentNavScalar(evalDest) {
+				pT := percentNavigationScalar(evalDest, true, incidentalDestination)
+				pF := percentNavigationScalar(evalDest, false, incidentalDestination)
+				if pT.family != "" && pF.family != "" {
+					if emitDestProof(pT, evalDest, 0) {
+						return true
+					}
+				} else if pT.family != "" {
+					emitDestProof(pT, evalDest, 0x1000)
+				} else if pF.family != "" {
+					emitDestProof(pF, evalDest, 0x2000)
+				} else {
+					pTN := percentNavigationScalar(evalDest, true, navigationDestination)
+					pFN := percentNavigationScalar(evalDest, false, navigationDestination)
+					if pTN.family != "" && pFN.family != "" {
+						emitDestProof(pTN, evalDest, 0x100)
+					} else if pTN.family != "" {
+						emitDestProof(pTN, evalDest, 0x1100)
+					} else if pFN.family != "" {
+						emitDestProof(pFN, evalDest, 0x2100)
+					}
+				}
 			}
 		}
 
@@ -1495,6 +2022,13 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	f.ssTrigXML = b.ObservationFlag()
 	f.ssTrigSQLCase = b.ObservationFlag()
 	f.ssTrigProve = b.ObservationFlag()
+	f.bodyChunkZeroTerm = b.ObservationFlag()
+	f.bodyChunkTrailer = b.ObservationFlag()
+	f.bodyMPDisp = b.ObservationFlag()
+	f.bodyEmbeddedHTTP = b.ObservationFlag()
+	f.bodyHeaderCand = b.ObservationFlag()
+	f.hdrBoundaryDashDash = b.ObservationFlag()
+	f.hdrAdminPrefix = b.ObservationFlag()
 	r.scalarProofBehavior = b.Reg("scalar_proof_beh")
 	r.scalarNavBehavior = b.Reg("scalar_nav_beh")
 	r.uriDestDomain = b.Reg("uri_dest_domain")
@@ -1533,6 +2067,14 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		return &scalarProveRareState{spec: m.spec}
 	})
 	m.spec.subs.scalarProveRare = rareID
+	decID := b.RegisterTrackState("scalar_decoded_prove", true, func() ragel.TrackState {
+		return &scalarDecodedProveState{spec: m.spec}
+	})
+	m.spec.subs.scalarDecodedProve = decID
+	b64ID := b.RegisterTrackState("scalar_base64_prove", true, func() ragel.TrackState {
+		return &scalarBase64ProveState{spec: m.spec}
+	})
+	m.spec.subs.scalarBase64Prove = b64ID
 
 	// Pure C99 flag triggers (zero Go OnMatch callbacks, zero C99 yields):
 	// scalarStream executes strictly at EOF when at least one trigger fired.
@@ -1551,6 +2093,18 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	ruleTrig(f.ssTrigReqRec, b.GuardLineStart(ciLitGroup(b,
 		"http/1.", "http/2", "transfer-encoding", "content-length", "pri * ",
 	)))
+	b.RuleFlag(f.bodyChunkZeroTerm, b.GuardTrack(ragel.TrackMaskRaw, b.Lit("\r\n0\r\n\r\n")))
+	b.RuleFlag(f.bodyChunkTrailer, b.GuardTrack(ragel.TrackMaskRaw, b.Lit("\r\n0\r\n:")))
+	b.RuleFlag(f.bodyMPDisp, b.GuardTrack(ragel.TrackMaskRaw, ciLitGroup(b, "content-disposition: form-data;")))
+	b.RuleFlag(f.bodyHeaderCand, b.GuardTrack(ragel.TrackMaskRaw, b.GuardLineStart(ciLitGroup(b,
+		"connection:", "transfer-encoding:", "content-length:", "host:",
+	))))
+	b.RuleFlag(f.hdrBoundaryDashDash, b.GuardTrack(ragel.TrackMaskRaw, ciLitGroup(b,
+		"boundary=--", `boundary="--"`,
+	)))
+	b.RuleFlag(f.hdrAdminPrefix, b.GuardTrack(ragel.TrackMaskRaw, b.GuardLineStart(ciLitGroup(b,
+		"/admin", "/internal",
+	))))
 
 	// 2. Upload filenames, multipart excerpts, server upload configs, & benign file records.
 	ruleTrig(f.ssTrigUpload, b.GuardLineStart(ciLitGroup(b,
@@ -1609,13 +2163,15 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 
 	// 6. Dangerous URL schemes, relative authority redirects, and internal SSRF destinations.
 	b.PrefixFlag(ragel.PrefixTrimSOI, true, f.ssTrigDest,
-		"//", "/\\", "\\\\", "%2f%2f", "%5c",
+		"//", "/\\", "\\\\", "%2f%2f", "%5c", "\\/\\/", "\\/\\\\", "\\\\\\/",
 	)
 	ruleTrig(f.ssTrigDest, b.GuardLineStart(ciLitGroup(b,
 		"file:", "gopher:", "dict:", "ldap:", "ldaps:", "ftp:", "sftp:", "tftp:",
 		"jar:", "netdoc:", "php:", "expect:", "data:", "javascript:", "vbscript:", "phar:",
+		"sms:", "mailto:", "tel:", "view-source:", "feed:", "intent:", "unix:",
 		"http%3a", "https%3a", "http%253a", "https%253a", "http:%", "https:%",
 		"location:", "/go/", "/out/", "/redirect/", "/proxy?", "/fetch?", "/r?",
+		"/redir?", "/redirect-to?", "/301?", "/302?", "/307?",
 		"/login?", "/logout?", "/signin?", "/signout?", "/auth?", "/oauth?", "/oauth2?",
 		"/callback?", "/go?", "/out?", "/open?", "/jump?", "/webview?", "/redirect?",
 		"/next?", "/return?", "/forward?", "/img?", "/preview?",
@@ -1624,13 +2180,21 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	ruleTrig(f.ssTrigDest, ciLitGroup(b,
 		"file://", "gopher://", "dict://", "ldap://", "ldaps://", "ftp://", "sftp://", "tftp://",
 		"jar:", "netdoc://", "php://", "expect://", "phar://",
+		"http:\\/\\/", "https:\\/\\/", "\\u002f\\u002f", "\\u002f\\\\",
+		"%68%74%74%70", "%48%54%54%50", "%c0%af", "%ff%fe", "%fe%ff", "%25ff%25fe", "%25fe%25ff",
+		"%u00", "%2f@", "%2f%40", "%252f", "%255c", "%253a", "http:%2f", "https:%2f", "http%3a%2f", "https%3a%2f",
 		"://127.", "://169.254.", "://10.", "://192.168.", "://172.", "://localhost",
 		"://0.", "://0x", "://[", "://.", "@127.", "@localhost", "@169.254.",
 		"%40127.", "%40localhost", "%40169.254.", "%400.", "%40[",
 		":/\\", ":\\/", ":\\\\", "///", "http:\\", "https:\\",
 		"%2f%5c", "%5c%2f", "%5c%5c", "%252f%252f",
+		".com.", ".net.", ".org.", ".edu.", ".gov.", ".example.", "example-",
 		"xn--", "window.location", "http-equiv",
-		"metadata.google", "100.100.100.200", ".nip.io", ".xip.io", ".sslip.io", ".localtest.me",
+		"metadata.google", "100.100.100.200", "169.254.170.2", "192.0.0.192", "fd00:ec2:",
+		"localhost.localdomain", "ip6-loopback", ".internal",
+		".nip.io", ".xip.io", ".sslip.io", ".localtest.me", ".lvh.me", ".vcap.me",
+		"s3.amazonaws.com", "storage.googleapis.com", ".blob.core.windows.net",
+		".consul", ".svc.cluster.local", ".kube-system", "/resolve/", "/var/run/", "/run/docker.sock",
 	))
 
 	// 7. Sparse literal proofs with no rare syntax punctuation (zero wakeups on clean WCP fields).
@@ -1657,7 +2221,10 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"| sh", "| bash", "| cat", "| id", "| nc", "| curl", "| wget", "| python", "| perl", "| php",
 		"| awk", "| sed", "| xargs", "| echo", "| env", "| ls", "| ps", "| uname", "| whoami", "| /bin/", "| /usr/",
 		"$ne", "$gt", "$lt", "$in", "$or", "$where", "$regex", "$expr", "$nin", "$exists",
-		"data:text/html", "vbscript:", "%252f", "%253c", "%257b", "+adw",
+		"data:text/html", "vbscript:", "javascript:", "%252f", "%253c", "%257b", "%2527", "%2522", "%253b", "%257c", "+adw",
+		"onerror=", "onload=", "onfocus=", "onmouseover=", "onclick=", "ontoggle=", "srcdoc=",
+		"fromcharcode", "document.cookie", "document.domain",
+		"&#x", "&#60", "&#34", "&#39", "{{", "{%", "#{", "${",
 		"\\u003c", "\\u0027", "\\u0022", "\\u0024", "\\x3c", "\\x27", "\\x22", "\\x00",
 	))
 }
@@ -1708,14 +2275,16 @@ func externalDestDomainInfo(b []byte) int32 {
 		bit = 1 << 30
 	} else if len(b) > 9 && sliceHasPrefixASCII(b, "https://") {
 		bit = 1 << 31
+	} else if len(b) > 5 && b[0] == '/' && b[1] == '/' && b[2] != '/' {
+		bit = 0
 	} else {
 		return 0
 	}
 	r, ok := readNavigation(b, navigationDestination)
-	if !ok || r.relative || len(r.host) == 0 {
+	if !ok || len(r.host) == 0 {
 		return 0
 	}
-	_, d30, okH := normAuthorityHostHash(string(r.host))
+	_, d30, okH := normAuthorityHostHashBytes(r.host)
 	if !okH || d30 == 0 {
 		return 0
 	}

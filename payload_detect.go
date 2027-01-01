@@ -170,6 +170,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		inertHTML       bool
 		inertHTMLExact  bool
 		inertLine       bool
+		recordLogBen    bool
 		closedSearch    bool
 		graphSelOnly    bool
 		vulnAssessProbe bool
@@ -244,7 +245,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 								break
 							}
 						}
-						if navReg := act.Register(tr, regs.scalarNavBehavior); navReg != 0 && (navReg&0x100 == 0 || navReg&0x200 != 0) {
+						if navReg := act.Register(tr, regs.scalarNavBehavior); navReg != 0 && navReg&0x1800 == 0 && (navReg&0x100 == 0 || navReg&0x200 != 0) {
 							if fam := scalarBehFamily(navReg & 0xff); fam != "" {
 								behFamily, behDecoded = fam, tr == ragel.TrackDecoded
 								break
@@ -285,6 +286,13 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 							break
 						}
 					}
+					if behFamily == "" && st.B64Len > 0 && act.Available(ragel.TrackBase64) {
+						if beh := act.Register(ragel.TrackBase64, regs.scalarProofBehavior); beh != 0 {
+							if fam := scalarBehFamily(beh); fam != "" {
+								behFamily, behDecoded = fam, true
+							}
+						}
+					}
 					if behFamily == "" && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
 						if act.VisibleFlag(hasDec, fl.closedSearch) {
 							closedSearch = true
@@ -306,11 +314,16 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 							inertHTML = true
 							noHardXML = payloadVerifyInertHTMLNoHard(&act, plAct, hasDec)
 						}
-						if act.VisibleFlag(hasDec, fl.inertLineDoc) &&
+						if (act.VisibleFlag(hasDec, fl.inertLineDoc) || act.VisibleFlag(hasDec, fl.recordTextBenign)) &&
 							act.Chain(ragel.TrackRaw, plAct.ids.reconScanner).Unfenced == 0 &&
 							act.Chain(ragel.TrackRaw, plAct.ids.pathSensitiveFile).Unfenced == 0 &&
 							(!hasDec || (act.Chain(ragel.TrackDecoded, plAct.ids.reconScanner).Unfenced == 0 && act.Chain(ragel.TrackDecoded, plAct.ids.pathSensitiveFile).Unfenced == 0)) {
 							inertLine = true
+						}
+						if act.VisibleFlag(hasDec, fl.recordLogBenign) &&
+							act.Chain(ragel.TrackRaw, plAct.ids.pathDotDotMulti).Unfenced == 0 &&
+							(!hasDec || act.Chain(ragel.TrackDecoded, plAct.ids.pathDotDotMulti).Unfenced == 0) {
+							recordLogBen = true
 						}
 						if act.Register(ragel.TrackRaw, regs.ormVerifyBits)&ormBitStandaloneRecord != 0 &&
 							act.Chain(ragel.TrackRaw, plAct.ids.sqlTimeBlind).Hits == 0 &&
@@ -502,6 +515,8 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		} else if (inertLine || (res.Family == ClassCRLF && (!hasSum || sum.zeroChainHits) && isPlainCSVPayload(raw))) &&
 			(res.Family == ClassCRLF || res.Family == ClassHTTPSmuggling || res.Family == ClassXSS) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
+		} else if recordLogBen && res.Family == ClassPathTraversal && (!hasSum || !sum.hardExploit) {
+			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		} else if standaloneORM && res.Family == ClassSQLi && (!hasSum || !sum.hardExploit) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		} else if hasSum && pre.active == 0 && pre.peak == 0 && sum.zeroChainHits && sum.dominantChainID < 0 && !sum.hardExploit && !sum.inCodeFence &&
@@ -512,7 +527,9 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		}
 	}
-	if (!res.Alert || !res.Evidence.Localized) && behFamily == "" && hasSum && sum.witnessFamily != "" && !sum.benignSerialized {
+	if (!res.Alert || !res.Evidence.Localized) && behFamily == "" && hasSum && sum.witnessFamily != "" && !sum.benignSerialized && !res.Evidence.InCodeFence && !sum.docReference &&
+		!res.Prediction.AllowlistVetoed && sum.minJSSignal < .45 && sum.sourceCodeSignal < .45 && sum.docArticleSignal < .45 &&
+		!(res.Source == PayloadFromContext && !res.Alert && !res.Review && sum.serializedContent == 0 && sum.witnessFamily == ClassDeserialization) {
 		behFamily, behDecoded = sum.witnessFamily, sum.witnessTrack == ragel.TrackDecoded
 	}
 	if (!res.Alert || !res.Evidence.Localized) && behFamily != "" && (!hasSum || !sum.benignSerialized) {

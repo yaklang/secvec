@@ -239,16 +239,18 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 			w.recordFieldProofFacts(index, loc, beh, tr)
 			return
 		}
+		destInfo := act.Register(tr, pl.regs.uriDestDomain)
 		if navReg := act.Register(tr, pl.regs.scalarNavBehavior); navReg != 0 {
 			needsNav := navReg&0x100 != 0
 			protoRel := navReg&0x400 != 0
+			needsFetch := navReg&0x800 != 0
+			carrierOnly := navReg&0x1000 != 0
+			nonCarrierOnly := navReg&0x2000 != 0
+			isCarrier := loc == LocQuery || container == httpForm
 			beh := scalarBehToHTTP(navReg & 0xff)
-			if beh != 0 && !(loc == LocHeader && f.name == "referer") {
-				admitted := !needsNav || isDestinationNavName(f.name)
-				if !admitted && protoRel && (loc == LocQuery || loc == LocBody) && !isPassiveResourceNavKey(f.name) {
-					admitted = true
-				}
-				if admitted {
+			if beh != 0 && !(loc == LocHeader && f.name == "referer") &&
+				(!carrierOnly || isCarrier) && (!nonCarrierOnly || !isCarrier) {
+				if !needsNav && !protoRel && !needsFetch && !(beh == HTTPBehaviorOpenRedirect && destInfo != 0) {
 					if beh == HTTPBehaviorOpenRedirect {
 						if d := &w.context.navigation; d.Kind == 0 || index < d.Index {
 							*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: index, Location: loc, Track: tr}
@@ -258,25 +260,58 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 					}
 					return
 				}
-			}
-		}
-		if destInfo := act.Register(tr, pl.regs.uriDestDomain); destInfo != 0 &&
-			(loc == LocQuery || loc == LocBody) && w.emitSt.proto.hostDomainHash != 0 &&
-			uint32(destInfo)&0x3fffffff != w.emitSt.proto.hostDomainHash &&
-			isExternalRedirectNavKey(f.name) {
-			isHTTP := uint32(destInfo)&(1<<30) != 0
-			isHTTPS := uint32(destInfo)&(1<<31) != 0
-			if isHTTP || (isHTTPS && (isLoginTargetPath(w.emitSt.rawTarget) || (w.emitSt.rawTarget == "/" && isRootRedirectNavKey(f.name)))) {
-				if d := &w.context.navigation; d.Kind == 0 || index < d.Index {
-					*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: index, Location: loc, Track: tr}
+				// Defer host/origin-dependent navigation/fetch checks until EOF
+				// (Host header arrives after FlowQueryValue in HTTP/1.x wire order).
+				depth := 0
+				if uint(index) < uint(len(w.views.fields)) {
+					depth = w.views.fields[index].depth
 				}
-				return
+				w.enqueuePendingNav(pendingNavCandidate{
+					index:     index,
+					loc:       loc,
+					tr:        tr,
+					navReg:    navReg,
+					destInfo:  destInfo,
+					name:      f.name,
+					depth:     depth,
+					isCarrier: isCarrier,
+				})
 			}
+		} else if destInfo != 0 && (loc == LocQuery || loc == LocBody) {
+			depth := 0
+			if uint(index) < uint(len(w.views.fields)) {
+				depth = w.views.fields[index].depth
+			}
+			w.enqueuePendingNav(pendingNavCandidate{
+				index:     index,
+				loc:       loc,
+				tr:        tr,
+				destInfo:  destInfo,
+				name:      f.name,
+				depth:     depth,
+				isCarrier: loc == LocQuery || container == httpForm,
+			})
+		}
+		if tr == ragel.TrackRaw && (container == httpJSON || (loc == LocBody && container == httpOpaque)) &&
+			st.RawDecodeFlags&ragel.DecodeFlagPercentU != 0 {
+			if d := &w.context.navigation; d.Kind == 0 || index < d.Index {
+				*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: index, Location: loc, Track: ragel.TrackDecoded}
+			}
+			return
 		}
 		if (act.Flag(tr, fl.dangerSchemeWithHost) && act.Flag(tr, fl.nonFileDangerScheme)) ||
 			act.Flag(tr, fl.uriSchemeGopher) {
 			w.recordDirectBehavior(index, loc, HTTPBehaviorSSRF, tr)
 			return
+		}
+	}
+	if st.B64Len > 0 && act.Available(ragel.TrackBase64) {
+		if beh := scalarBehToHTTP(act.Register(ragel.TrackBase64, pl.regs.scalarProofBehavior)); beh != 0 {
+			if !(beh == HTTPBehaviorFileUpload && loc == LocPath) &&
+				!(beh == HTTPBehaviorHeaderBoundary && loc == LocBody && (container == httpOpaque || container == httpMultipart)) {
+				w.recordFieldProofFacts(index, loc, beh, ragel.TrackDecoded)
+				return
+			}
 		}
 	}
 	if st.NullBytes == 0 {
@@ -404,6 +439,180 @@ func (w *HTTPRegionWorkspace) observeMorphemeFacts(index int, f httpParamRef, lo
 	if c.islandAlert.Source == "" {
 		c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: loc}
 	}
+}
+
+func trimTargetSegment(rawTarget string) string {
+	p := rawTarget
+	if q := findStringByte(p, '?'); q >= 0 {
+		p = p[:q]
+	}
+	for len(p) > 1 && p[len(p)-1] == '/' {
+		p = p[:len(p)-1]
+	}
+	lastSlash := -1
+	for i := len(p) - 1; i >= 0; i-- {
+		if p[i] == '/' {
+			lastSlash = i
+			break
+		}
+	}
+	seg := p[lastSlash+1:]
+	if dot := findStringByte(seg, '.'); dot > 0 {
+		seg = seg[:dot]
+	}
+	return seg
+}
+
+func isDispatchTargetPath(rawTarget string) bool {
+	seg := trimTargetSegment(rawTarget)
+	if len(seg) == 0 {
+		return false
+	}
+	if vecplan.NameForms([]byte(seg))&useRoute != 0 {
+		return true
+	}
+	return eqFoldTrimJSONKey(seg, "go") || eqFoldTrimJSONKey(seg, "out") ||
+		eqFoldTrimJSONKey(seg, "jump") || eqFoldTrimJSONKey(seg, "login") ||
+		eqFoldTrimJSONKey(seg, "logout") || eqFoldTrimJSONKey(seg, "signin")
+}
+
+func hasTargetRoutePrefix(seg, prefix string) bool {
+	if len(seg) < len(prefix) || !eqFoldTrimJSONKey(seg[:len(prefix)], prefix) {
+		return false
+	}
+	for i := len(prefix); i < len(seg); i++ {
+		c := seg[i]
+		if !((c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func isFetchTargetPath(rawTarget string) bool {
+	seg := trimTargetSegment(rawTarget)
+	return hasTargetRoutePrefix(seg, "fetch") || hasTargetRoutePrefix(seg, "proxy") ||
+		hasTargetRoutePrefix(seg, "webhook") || eqFoldTrimJSONKey(seg, "webhooks")
+}
+
+func isDestinationNavContext(name, rawTarget string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	forms := vecplan.NameForms([]byte(name))
+	if forms&useRoute != 0 {
+		return true
+	}
+	return forms&useTarget != 0 && isDispatchTargetPath(rawTarget)
+}
+
+func isFetchDestContext(name, rawTarget string, hasOrigin bool) bool {
+	var forms vecplan.NameUse
+	if len(name) > 0 {
+		forms = vecplan.NameForms([]byte(name))
+	}
+	if forms&useRoute != 0 {
+		return false
+	}
+	if forms&useFetch != 0 {
+		return true
+	}
+	if forms&useTarget != 0 && !isDispatchTargetPath(rawTarget) {
+		return true
+	}
+	return hasOrigin && isFetchTargetPath(rawTarget) && forms&useMetadata == 0
+}
+
+func (w *HTTPRegionWorkspace) enqueuePendingNav(cand pendingNavCandidate) {
+	c := &w.context
+	if c.pendingNavCount < len(c.pendingNav) {
+		c.pendingNav[c.pendingNavCount] = cand
+		c.pendingNavCount++
+	}
+}
+
+func (w *HTTPRegionWorkspace) resolvePendingNavigation() {
+	c := &w.context
+	if c.pendingNavCount == 0 || !c.screen || c.securityReport.active || c.telemetry.active {
+		return
+	}
+	proto := &w.emitSt.proto
+	hostHash := proto.hostDomainHash
+	hasOrigin := hostHash != 0
+	rawTarget := w.emitSt.rawTarget
+	for i := 0; i < c.pendingNavCount; i++ {
+		cand := &c.pendingNav[i]
+		sameOrigin := hasOrigin && cand.destInfo != 0 && uint32(cand.destInfo)&0x3fffffff == hostHash
+		if cand.navReg != 0 {
+			needsNav := cand.navReg&0x100 != 0
+			protoRel := cand.navReg&0x400 != 0
+			needsFetch := cand.navReg&0x800 != 0
+			beh := scalarBehToHTTP(cand.navReg & 0xff)
+			if beh != 0 {
+				if beh == HTTPBehaviorOpenRedirect && sameOrigin && cand.navReg&0x4000 == 0 {
+					continue
+				}
+				var admitted bool
+				if needsFetch {
+					admitted = isFetchDestContext(cand.name, rawTarget, hasOrigin)
+				} else if !needsNav {
+					admitted = true
+				} else {
+					admitted = isDestinationNavContext(cand.name, rawTarget)
+					if !admitted && protoRel && hasOrigin && cand.depth <= 1 &&
+						(cand.loc == LocQuery || cand.loc == LocBody) &&
+						vecplan.NameForms([]byte(cand.name))&usePassive == 0 && !isPassiveResourceNavKey(cand.name) {
+						admitted = true
+					}
+				}
+				if admitted {
+					if beh == HTTPBehaviorOpenRedirect {
+						if d := &c.navigation; d.Kind == 0 || cand.index < d.Index {
+							*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: cand.index, Location: cand.loc, Track: cand.tr}
+						}
+					} else {
+						w.recordFieldProofFacts(cand.index, cand.loc, beh, cand.tr)
+					}
+					continue
+				}
+			}
+		}
+		if cand.destInfo != 0 && hasOrigin && !sameOrigin && (cand.loc == LocQuery || cand.loc == LocBody) {
+			isHTTP := uint32(cand.destInfo)&(1<<30) != 0
+			isHTTPS := uint32(cand.destInfo)&(1<<31) != 0
+			if (isHTTP || isHTTPS) && isExternalRedirectContext(cand.name, rawTarget) {
+				onRootSole := proto.reqPath == "/" &&
+					((cand.loc == LocQuery && proto.queryValueCount == 1) || (cand.loc == LocBody && proto.bodyValueCount == 1))
+				if isHTTP || (isHTTPS && (isLoginTargetPath(rawTarget) || (onRootSole && isRootAllowTLSKey(cand.name)))) {
+					if d := &c.navigation; d.Kind == 0 || cand.index < d.Index {
+						*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: cand.index, Location: cand.loc, Track: cand.tr}
+					}
+				}
+			}
+		}
+	}
+}
+
+func isExternalRedirectContext(name, rawTarget string) bool {
+	if len(name) == 0 || len(name) > 24 {
+		return false
+	}
+	kf := independentKey(name)
+	if kf.uses&useRoute == 0 || kf.callback() {
+		return false
+	}
+	return !eqFoldTrimJSONKey(name, "redirect_uri") && !eqFoldTrimJSONKey(name, "callback") && !eqFoldTrimJSONKey(name, "target")
+}
+
+func isRootAllowTLSKey(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	kf := independentKey(name)
+	if kf.roles&vecplan.KeyAllowTLS != 0 {
+		return true
+	}
+	return isRootRedirectNavKey(name)
 }
 
 func isDestinationNavName(name string) bool {

@@ -89,6 +89,9 @@ type segmentSummary struct {
 	witnessBehavior   uint8
 	witnessTrack      ragel.TrackKind
 	witnessFamily     string
+	wireGateBits      uint8
+	wireGateTrack     ragel.TrackKind
+	uaScannerLit      bool
 	docSensitive      bool
 	docReference      bool
 }

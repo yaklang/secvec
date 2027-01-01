@@ -593,3 +593,406 @@ func hasHTTPRequestLineAtStart(line []byte) bool {
 	}
 	return findByteSeq(reqRest, http1ProtoMarker) >= 0
 }
+
+func (s *httpWireIntegrityState) inspectTrustHeader(kind plans.TrustHeaderKind, hdrName string, vBytes []byte, slotIdx int, untrustedEdge bool) float64 {
+	var score float64
+	poisoned := false
+
+	switch kind {
+	case plans.TrustHeaderIPChain, plans.TrustHeaderSingleIP, plans.TrustHeaderBypassIP:
+		if len(trimASCIISpaceBytes(vBytes)) == 0 {
+			return 0
+		}
+		if kind == plans.TrustHeaderIPChain {
+			s.xffCount++
+		}
+		rem := vBytes
+		hopIdx := 0
+		sawLoopbackBeforePublic := false
+		prevWasLoopbackOrMeta := false
+		var firstHop parsedTrustIP
+		for {
+			var elem []byte
+			if comma := bytes.IndexByte(rem, ','); comma >= 0 {
+				elem = rem[:comma]
+				rem = rem[comma+1:]
+				if kind == plans.TrustHeaderSingleIP {
+					s.trust |= HTTPTrustMultiHeaderConflict
+					poisoned = true
+					score = max(score, 0.93)
+				}
+			} else {
+				elem = rem
+				rem = nil
+			}
+			p := parseTrustIPToken(elem, kind == plans.TrustHeaderBypassIP, true)
+			s.scoreTrustIP(p, 0.98, 0.96, &poisoned, &score)
+			if p.valid && !p.placeholder {
+				if p.scope == ipScopeLoopback {
+					if hopIdx == 0 || kind != plans.TrustHeaderIPChain || firstHop.scope != ipScopePublic {
+						score = max(score, 0.88)
+					}
+					if kind == plans.TrustHeaderBypassIP || (untrustedEdge && (hopIdx == 0 || kind != plans.TrustHeaderIPChain || firstHop.scope != ipScopePublic)) {
+						s.trust |= HTTPTrustLoopbackSpoof
+						poisoned = true
+						score = max(score, 0.96)
+					}
+				} else if p.scope == ipScopePrivate && untrustedEdge && hopIdx == 0 &&
+					!(s.seenOriginIP && s.firstOriginScp == ipScopePublic) && !isInternalMeshHostBytes(s.firstHost) {
+					s.trust |= HTTPTrustLoopbackSpoof
+					poisoned = true
+					score = max(score, 0.94)
+				}
+				if prevWasLoopbackOrMeta && p.scope == ipScopePublic {
+					sawLoopbackBeforePublic = true
+				}
+				if p.scope == ipScopeLoopback || p.scope == ipScopeMetadata {
+					prevWasLoopbackOrMeta = true
+				}
+				if hopIdx == 0 {
+					firstHop = p
+				}
+			}
+			hopIdx++
+			if rem == nil {
+				break
+			}
+		}
+		if sawLoopbackBeforePublic {
+			s.trust |= HTTPTrustLoopbackSpoof | HTTPTrustMultiHeaderConflict
+			poisoned = true
+			score = max(score, 0.97)
+		}
+		if firstHop.valid && !firstHop.placeholder {
+			poisoned = s.checkOriginIPConsistency(kind, firstHop, poisoned, &score)
+		}
+
+	case plans.TrustHeaderForwarded7239:
+		score, poisoned = s.inspectRFC7239Forwarded(vBytes, untrustedEdge)
+
+	case plans.TrustHeaderForwardedHost:
+		score, poisoned = s.inspectForwardedHost(vBytes)
+
+	case plans.TrustHeaderRouteOverride:
+		score = 0.95
+		s.trust |= HTTPTrustRouteOverride
+		vTrim := trimASCIISpaceBytes(vBytes)
+		if len(vTrim) == 0 || !bytes.Equal(vTrim, s.reqPath) || routeOverrideProbePlan.HasAny(vTrim) {
+			poisoned = true
+		}
+
+	case plans.TrustHeaderMethodOverride:
+		s.trust |= HTTPTrustRouteOverride
+		score = 0.85
+		vTrim := trimASCIISpaceBytes(vBytes)
+		if len(vTrim) == 0 || !isStandardHTTPMethodOverride(vTrim) ||
+			hdrName == "x-method-override" || hdrName == "x-http-method" ||
+			httpEqualFold(vTrim, "delete") || (s.reqMethod == "GET" && !httpEqualFold(vTrim, "post")) || s.reqMethod == "HEAD" {
+			s.trust |= HTTPTrustSyntaxInjection
+			poisoned = true
+			score = 0.96
+		}
+	}
+
+	if poisoned {
+		s.recordAlert(wireAlertTrustHeader, slotIdx, LocHeader)
+	}
+	return score
+}
+
+func (s *httpWireIntegrityState) checkOriginIPConsistency(kind plans.TrustHeaderKind, firstHop parsedTrustIP, poisoned bool, score *float64) bool {
+	if kind == plans.TrustHeaderIPChain {
+		if s.xffCount > 1 && s.xffFirstScope != ipScopeUnknown && s.xffFirstScope != firstHop.scope &&
+			(s.xffFirstScope == ipScopeLoopback || firstHop.scope == ipScopeLoopback ||
+				s.xffFirstScope == ipScopePrivate && firstHop.scope == ipScopePublic ||
+				s.xffFirstScope == ipScopePublic && firstHop.scope == ipScopePrivate) {
+			s.trust |= HTTPTrustMultiHeaderConflict
+			*score = max(*score, 0.97)
+			poisoned = true
+		}
+		if s.xffFirstScope == ipScopeUnknown {
+			s.xffFirstScope = firstHop.scope
+		}
+	}
+	if kind == plans.TrustHeaderSingleIP {
+		if s.seenSingleIP && s.firstSingleIP != firstHop.addr {
+			if firstHop.scope == ipScopeLoopback || firstHop.scope == ipScopeMetadata ||
+				s.firstOriginScp == ipScopeLoopback || s.firstOriginScp == ipScopeMetadata ||
+				firstHop.scope == s.firstOriginScp {
+				s.trust |= HTTPTrustMultiHeaderConflict
+				*score = max(*score, 0.96)
+				poisoned = true
+			}
+		}
+		if !s.seenSingleIP {
+			s.seenSingleIP = true
+			s.firstSingleIP = firstHop.addr
+			s.firstSingleHdr = kind
+		}
+	}
+	if s.seenOriginIP {
+		if (s.firstOriginScp == ipScopeLoopback && firstHop.scope == ipScopePublic) ||
+			(s.firstOriginScp == ipScopePublic && firstHop.scope == ipScopeLoopback) {
+			s.trust |= HTTPTrustLoopbackSpoof | HTTPTrustMultiHeaderConflict
+			*score = max(*score, 0.97)
+			poisoned = true
+		}
+	} else {
+		s.seenOriginIP = true
+		s.firstOriginIP = firstHop.addr
+		s.firstOriginScp = firstHop.scope
+	}
+	return poisoned
+}
+
+func isInternalMeshHostBytes(host []byte) bool {
+	h := trimASCIISpaceBytes(host)
+	if len(h) == 0 {
+		return false
+	}
+	if colon := bytes.LastIndexByte(h, ':'); colon > 0 && bytes.IndexByte(h, ']') < 0 {
+		h = h[:colon]
+	}
+	for _, suf := range [...]string{".svc.cluster.local", ".cluster.local", ".svc", ".internal", ".local", ".corp", ".lan", ".intranet"} {
+		if len(h) > len(suf) && httpEqualFold(h[len(h)-len(suf):], suf) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *httpWireIntegrityState) scoreTrustIP(p parsedTrustIP, synScore, obfScore float64, poisoned *bool, score *float64) {
+	if p.syntaxInjection {
+		s.trust |= HTTPTrustSyntaxInjection
+		*poisoned = true
+		*score = max(*score, synScore)
+	}
+	if p.obfuscated {
+		s.trust |= HTTPTrustObfuscatedIP
+		*poisoned = true
+		*score = max(*score, obfScore)
+	}
+	if p.valid && !p.placeholder && p.scope == ipScopeMetadata {
+		s.trust |= HTTPTrustMetadataTarget
+		*poisoned = true
+		*score = max(*score, 0.99)
+	}
+}
+
+func (s *httpWireIntegrityState) inspectForwardedHost(v []byte) (float64, bool) {
+	score, poisoned := s.inspectAuthority(v, true)
+	if !poisoned && len(v) > 0 {
+		if len(s.firstHost) > 0 {
+			if !asciiEqualFoldHost(stripHostPortSlice(s.firstHost), stripHostPortSlice(v)) {
+				s.trust |= HTTPTrustHostAuthorityConflict
+				return max(score, 0.95), true
+			}
+		} else if s.nPendingXFHs < len(s.pendingXFHs) {
+			s.pendingXFHs[s.nPendingXFHs] = v
+			s.nPendingXFHs++
+		}
+	}
+	return score, poisoned
+}
+
+func (s *httpWireIntegrityState) inspectRFC7239Forwarded(vBytes []byte, untrustedEdge bool) (float64, bool) {
+	if len(vBytes) == 0 {
+		s.trust |= HTTPTrustSyntaxInjection
+		return 0.94, true
+	}
+	var score float64
+	poisoned := false
+	prevLoopback := false
+	sawFirstFor := false
+	var firstFor parsedTrustIP
+
+	i := 0
+	for i < len(vBytes) {
+		elemEnd := nextUnquotedDelim(vBytes, i, ',')
+		elem := trimASCIISpaceBytes(vBytes[i:elemEnd])
+		i = elemEnd + 1
+		if len(elem) == 0 {
+			s.trust |= HTTPTrustSyntaxInjection
+			return 0.95, true
+		}
+		j := 0
+		for j < len(elem) {
+			paramEnd := nextUnquotedDelim(elem, j, ';')
+			param := trimASCIISpaceBytes(elem[j:paramEnd])
+			j = paramEnd + 1
+			if len(param) == 0 {
+				continue
+			}
+			eq := bytes.IndexByte(param, '=')
+			if eq <= 0 {
+				s.trust |= HTTPTrustSyntaxInjection
+				poisoned = true
+				score = max(score, 0.96)
+				continue
+			}
+			k := trimASCIISpaceBytes(param[:eq])
+			v := trimASCIISpaceBytes(param[eq+1:])
+			switch {
+			case httpEqualFold(k, "for"):
+				p := parseTrustIPToken(v, false, true)
+				s.scoreTrustIP(p, 0.98, 0.96, &poisoned, &score)
+				if p.valid && !p.placeholder {
+					if p.scope == ipScopeLoopback && untrustedEdge {
+						s.trust |= HTTPTrustLoopbackSpoof
+						poisoned = true
+						score = max(score, 0.96)
+					}
+					if prevLoopback && p.scope == ipScopePublic {
+						s.trust |= HTTPTrustLoopbackSpoof | HTTPTrustMultiHeaderConflict
+						poisoned = true
+						score = max(score, 0.97)
+					}
+					if p.scope == ipScopeLoopback || p.scope == ipScopeMetadata {
+						prevLoopback = true
+					}
+					if !sawFirstFor {
+						sawFirstFor = true
+						firstFor = p
+					}
+				}
+			case httpEqualFold(k, "by"):
+				s.scoreTrustIP(parseTrustIPToken(v, false, true), 0.96, 0.95, &poisoned, &score)
+			case httpEqualFold(k, "host"):
+				hScore, hPoison := s.inspectForwardedHost(stripBalancedQuotes(v))
+				score = max(score, hScore)
+				poisoned = poisoned || hPoison
+			case httpEqualFold(k, "proto"):
+				unq := stripBalancedQuotes(v)
+				if !httpEqualFold(unq, "http") && !httpEqualFold(unq, "https") && !httpEqualFold(unq, "ws") && !httpEqualFold(unq, "wss") {
+					s.trust |= HTTPTrustSyntaxInjection
+					poisoned = true
+					score = max(score, 0.94)
+				}
+			}
+		}
+	}
+	if sawFirstFor && firstFor.valid && !firstFor.placeholder {
+		poisoned = s.checkOriginIPConsistency(plans.TrustHeaderIPChain, firstFor, poisoned, &score)
+	}
+	return score, poisoned
+}
+
+func (s *httpWireIntegrityState) inspectAuthority(vBytes []byte, forwarded bool) (float64, bool) {
+	v := trimASCIISpaceBytes(vBytes)
+	if len(v) == 0 {
+		s.trust |= HTTPTrustHostAuthorityConflict
+		return 0.92, true
+	}
+	if comma := bytes.IndexByte(v, ','); comma >= 0 {
+		first := trimASCIISpaceBytes(v[:comma])
+		rest := trimASCIISpaceBytes(v[comma+1:])
+		if !asciiEqualFoldHost(first, rest) {
+			s.trust |= HTTPTrustHostAuthorityConflict
+			return 0.94, true
+		}
+		v = first
+	}
+	hasDigitOrPct := false
+	colonPos := -1
+	colonCount := 0
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c <= 0x20 || c >= 0x7f {
+			s.trust |= HTTPTrustHostAuthorityConflict | HTTPTrustSyntaxInjection
+			return 0.97, true
+		}
+		switch c {
+		case '/', '\\', '@', '?', '#', '\'', '"', '<', '>', '`', '$', '{', '}', ';', '|', '&', '=':
+			s.trust |= HTTPTrustHostAuthorityConflict | HTTPTrustSyntaxInjection
+			return 0.98, true
+		case '%', '[':
+			hasDigitOrPct = true
+		case ':':
+			colonCount++
+			colonPos = i
+		default:
+			if c >= '0' && c <= '9' && colonCount == 0 {
+				hasDigitOrPct = true
+			}
+		}
+	}
+	hostOnly := v
+	if colonCount == 1 && colonPos >= 0 {
+		hostOnly = v[:colonPos]
+	}
+	if !hasDigitOrPct && colonCount <= 1 && len(hostOnly) > 0 {
+		c0 := hostOnly[0] | 0x20
+		if c0 != 'l' && c0 != 'm' && c0 != 'i' &&
+			!hasSuffixFoldASCII(hostOnly, ".localhost") && !hasSuffixFoldASCII(hostOnly, ".localhost.") {
+			return 0, false
+		}
+	}
+	p := parseTrustIPToken(v, false, false)
+	if p.valid {
+		if p.scope == ipScopeMetadata {
+			s.trust |= HTTPTrustMetadataTarget | HTTPTrustHostAuthorityConflict
+			return 0.99, true
+		}
+		if p.obfuscated && (forwarded || !p.literalLoopback) {
+			s.trust |= HTTPTrustObfuscatedIP | HTTPTrustHostAuthorityConflict
+			return 0.96, true
+		}
+	}
+	return 0, false
+}
+
+func (s *httpWireIntegrityState) inspectHostHeader(vBytes []byte, badName bool) (poisoned bool) {
+	if badName {
+		s.trust |= HTTPTrustHostAuthorityConflict
+		poisoned = true
+	}
+	if len(s.firstHost) > 0 && !asciiEqualFoldHost(s.firstHost, vBytes) {
+		s.trust |= HTTPTrustHostAuthorityConflict
+		poisoned = true
+	}
+	if len(s.firstHost) == 0 {
+		s.firstHost = vBytes
+		for i := 0; i < s.nPendingXFHs; i++ {
+			if !asciiEqualFoldHost(stripHostPortSlice(vBytes), stripHostPortSlice(s.pendingXFHs[i])) {
+				s.trust |= HTTPTrustHostAuthorityConflict
+				poisoned = true
+			}
+		}
+	}
+	return poisoned
+}
+
+func nextUnquotedDelim(b []byte, start int, delim byte) int {
+	inQuote := false
+	for i := start; i < len(b); i++ {
+		if b[i] == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if inQuote && b[i] == '\\' && i+1 < len(b) {
+			i++
+			continue
+		}
+		if !inQuote && b[i] == delim {
+			return i
+		}
+	}
+	return len(b)
+}
+
+func stripBalancedQuotes(b []byte) []byte {
+	if len(b) >= 2 && b[0] == '"' && b[len(b)-1] == '"' {
+		return b[1 : len(b)-1]
+	}
+	return b
+}
+
+func isHTTP2PseudoHeaderName(s string) bool {
+	if len(s) < 5 || s[0] != ':' {
+		return false
+	}
+	return eqFoldTrimJSONKey(s, ":method") || eqFoldTrimJSONKey(s, ":path") ||
+		eqFoldTrimJSONKey(s, ":authority") || eqFoldTrimJSONKey(s, ":scheme") ||
+		eqFoldTrimJSONKey(s, ":protocol") || eqFoldTrimJSONKey(s, ":status") ||
+		eqFoldTrimJSONKey(s, ":setting") || eqFoldTrimJSONKey(s, ":rst-stream")
+}

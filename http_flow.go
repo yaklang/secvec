@@ -561,7 +561,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			raw, text := sliceText(rawReq, reqStr, f.RawStart, f.RawEnd)
 			id := res.Identity
 			v, ok := res.vectorPtr()
-			proto.observeRequest(res, v, ok, text)
+			obsName := pendingHeader
+			if id.Part == plans.FlowQueryValue && id.Parent == pendingKeyPar {
+				obsName = pendingKey
+			}
+			proto.observeRequest(res, v, ok, text, raw, obsName, false)
 			switch id.Part {
 			case plans.FlowMethod:
 				if proto.method != "" {

@@ -1,8 +1,12 @@
 package secvec
 
 import (
+	"unsafe"
+
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // httpProtocolFacts accumulates HTTP request/response protocol-level evidence
@@ -29,14 +33,31 @@ const (
 type httpProtocolFacts struct {
 	request               httpRequestEvidence
 	response              httpResponseEvidence
+	wire                  httpWireIntegrityState
 	method                string
+	protoVersion          string
+	reqPath               string
+	firstCT               string
+	teRawVal              string
+	connVal               string
+	upgradeVal            string
+	wsKeyVal              string
+	wsVerVal              string
+	h2SettingsVal         string
+	hasWSKeyHdr           bool
+	hasWSVerHdr           bool
+	hasH2SettingsHdr      bool
+	teHeaderChunked       bool
 	smuggling             HTTPSmugglingFlags
 	trust                 HTTPTrustHeaderFlags
 	framingConflict       bool
 	sawContentType        bool
+	ctCount               int
 	opaqueDash            bool
 	trustConflictAlert    bool
 	methodOverrideMut     bool
+	pathWireAlert         httpWireAlertKind
+	pathNormBeh           int32
 	hostCount             int
 	firstHostHash         uint64
 	hostDomainHash        uint32
@@ -45,16 +66,39 @@ type httpProtocolFacts struct {
 	absURIHostSet         bool
 	absURIHostHash        uint64
 	clCount               int
+	firstCLVal            int64
+	hasValidCL            bool
 	teCount               int
 	teChunked             int
 	authCount             int
 	proxyAuthCount        int
 	routeOverrideCount    int
 	ipTrustCount          int
+	cookieHdrCount        int
 	cookieFragments       int
 	cookieAnomalies       int
 	cookieDuplicates      int
 	cookieNamesIncomplete bool
+	acceptCount           int
+	acceptVals            [4]string
+	seenHdrCount          int
+	seenHdrNames          [32]string
+	declaredTrCount       int
+	declaredTrailers      [8]string
+	bodyBytes             int64
+	structuredBody        bool
+	upgradeHasComma       bool
+	hasEmbeddedBodyReq    bool
+	bodyHasHeaderAfterBL  bool
+	bodyHasChunkZeroTerm  bool
+	bodyHasChunkTrailer   bool
+	bodyHasMPDisp         bool
+	bodyLeadingDash       bool
+	queryHasBracket       bool
+	queryOverrideCount    int
+	queryOverrideHit      bool
+	queryValueCount       int
+	bodyValueCount        int
 	curPartFnScript       bool
 	curPartFnSafe         bool
 	curPartCTDisguise     bool
@@ -87,6 +131,197 @@ type httpProtocolFacts struct {
 	jsonDupIdx            int
 	jsonDupScope          int32
 	jsonDupFlags          uint16
+}
+
+type httpParamConflictLedger struct {
+	order       morpheme.IndexOrder
+	names       [morpheme.MaxSymbolSlots]string
+	firstSlot   [morpheme.MaxSymbolSlots]int
+	count       int
+	replacement int
+	setting     uint8
+	settingAt   int
+	orderDirty  bool
+}
+
+func (a *httpParamConflictLedger) reset() {
+	if a.orderDirty {
+		a.order = morpheme.IndexOrder{}
+		a.orderDirty = false
+	}
+	if a.count > 0 || a.replacement != 0 || a.settingAt != 0 {
+		a.count = 0
+		a.replacement = 0
+		a.setting = 0
+		a.settingAt = 0
+	}
+}
+
+func (a *httpParamConflictLedger) ensureOrder() {
+	if a.orderDirty {
+		return
+	}
+	a.orderDirty = true
+	for k := 0; k < a.count; k++ {
+		if a.firstSlot[k] >= 0 {
+			a.order.RecordPath(uint8(k+1), nil, a.firstSlot[k])
+		}
+	}
+}
+
+func (a *httpParamConflictLedger) identity(s string) uint8 {
+	for i := 0; i < a.count; i++ {
+		if a.names[i] == s {
+			return uint8(i + 1)
+		}
+	}
+	if a.count == len(a.names) {
+		return 0
+	}
+	a.names[a.count] = s
+	a.firstSlot[a.count] = -1
+	a.count++
+	return uint8(a.count)
+}
+
+func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, slots []httpParamRef) {
+	if len(name) == 0 || len(name) > 255 || len(val) == 0 || len(val) > morpheme.MaxVerifySpanBytes {
+		return
+	}
+	if !((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z') || name[0] == '_') {
+		return
+	}
+	i := 0
+	for i < len(name) {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			i++
+			continue
+		}
+		break
+	}
+	if i == 0 || i > morpheme.MaxVerifySpanBytes {
+		return
+	}
+	root := name[:i]
+	if i == len(name) && !a.orderDirty {
+		owner := a.identity(root)
+		if owner == 0 {
+			return
+		}
+		idx := int(owner - 1)
+		if a.firstSlot[idx] < 0 {
+			a.firstSlot[idx] = slotIdx
+			return
+		}
+		if a.setting == 0 {
+			first := a.firstSlot[idx]
+			if first != slotIdx && first < len(slots) {
+				rb := unsafe.Slice(unsafe.StringData(root), len(root))
+				fv := slots[first].value
+				fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
+				vb := unsafe.Slice(unsafe.StringData(val), len(val))
+				if hppAuthorityConflict(rb, fb, vb) {
+					a.setting, a.settingAt = owner, slotIdx+1
+				}
+			}
+		}
+		return
+	}
+	a.ensureOrder()
+	var path [morpheme.MaxExprStackDepth]morpheme.IndexStep
+	depth := 0
+	if i < len(name) {
+		if name[i] == '.' {
+			// Dotted key isolates the root.
+			owner := a.identity(root)
+			if owner != 0 {
+				a.order.Isolate(owner)
+			}
+			return
+		}
+		for i < len(name) {
+			if name[i] != '[' || depth >= len(path) {
+				return
+			}
+			i++
+			t := &path[depth]
+			if i < len(name) && name[i] == ']' {
+				t.Kind = morpheme.IndexAppend
+				i++
+			} else if i < len(name) && name[i] >= '0' && name[i] <= '9' {
+				if name[i] == '0' && i+1 < len(name) && name[i+1] >= '0' && name[i+1] <= '9' {
+					return
+				}
+				var num uint64
+				for i < len(name) && name[i] >= '0' && name[i] <= '9' {
+					num = num*10 + uint64(name[i]-'0')
+					if num >= 1<<31 {
+						return
+					}
+					i++
+				}
+				if i >= len(name) || name[i] != ']' {
+					return
+				}
+				t.Kind = morpheme.IndexExplicit
+				t.Slot = uint32(num)
+				i++
+			} else if i < len(name) && ((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z') || name[i] == '_') {
+				ms := i
+				for i < len(name) && ((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z') || (name[i] >= '0' && name[i] <= '9') || name[i] == '_') {
+					i++
+				}
+				if i >= len(name) || name[i] != ']' || i-ms > 64 {
+					return
+				}
+				mid := a.identity(name[ms:i])
+				if mid == 0 {
+					return
+				}
+				t.Kind = morpheme.IndexMember
+				t.Slot = uint32(mid)
+				i++
+			} else {
+				return
+			}
+			depth++
+		}
+	}
+	owner := a.identity(root)
+	if owner == 0 {
+		return
+	}
+	prev, ok := a.order.RecordPath(owner, path[:depth], slotIdx)
+	if ok && depth > 0 && prev >= 0 && a.replacement == 0 && prev < len(slots) && slots[prev].value != val {
+		a.replacement = slotIdx + 1
+	}
+	if ok && depth == 0 && a.setting == 0 {
+		if first, known := a.order.FirstScalar(owner); known && first != slotIdx && first < len(slots) {
+			rb := unsafe.Slice(unsafe.StringData(root), len(root))
+			fv := slots[first].value
+			fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
+			vb := unsafe.Slice(unsafe.StringData(val), len(val))
+			if hppAuthorityConflict(rb, fb, vb) {
+				a.setting, a.settingAt = owner, slotIdx+1
+			}
+		}
+	}
+}
+
+func (a *httpParamConflictLedger) selectedReplacement() int {
+	if a.replacement != 0 {
+		return a.replacement
+	}
+	if a.setting != 0 {
+		if !a.orderDirty {
+			return a.settingAt
+		}
+		if _, ok := a.order.FirstScalar(a.setting); ok {
+			return a.settingAt
+		}
+	}
+	return 0
 }
 
 func eqFoldTrimJSONKey(s, want string) bool {
@@ -291,13 +526,119 @@ func isStrictUnsignedDecimal(s string) bool {
 	return true
 }
 
+func normAuthorityHostHashBytes(s []byte) (full uint64, domain30 uint32, ok bool) {
+	return normAuthorityHostHash(unsafe.String(unsafe.SliceData(s), len(s)))
+}
+
+func parseStrictUnsignedInt(s string) (val int64, leadingZero bool, ok bool) {
+	i, j := 0, len(s)
+	for i < j && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	for j > i && (s[j-1] == ' ' || s[j-1] == '\t') {
+		j--
+	}
+	n := j - i
+	if n <= 0 || n >= 16 {
+		return 0, n >= 16, false
+	}
+	if n > 1 && s[i] == '0' {
+		leadingZero = true
+	}
+	var v int64
+	for k := i; k < j; k++ {
+		c := s[k]
+		if c < '0' || c > '9' {
+			return 0, leadingZero, false
+		}
+		v = v*10 + int64(c-'0')
+	}
+	return v, leadingZero, true
+}
+
 func (p *httpProtocolFacts) observeMethodWire(method string) {
-	if method == "PRI" || method == "CONNECT" {
+	if method == "PRI" || method == "CONNECT" || method == "TRACE" || method == "TRACK" || method == "DEBUG" {
 		p.smuggling |= HTTPSmuggleTEObfuscated
+		return
+	}
+	for i := 0; i < len(method); i++ {
+		if method[i] >= 'a' && method[i] <= 'z' {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+			return
+		}
 	}
 }
 
-func (p *httpProtocolFacts) observeTargetWire(target string) {
+func (p *httpProtocolFacts) observeProtocolWire(proto string) {
+	p.protoVersion = proto
+	if len(proto) == 0 {
+		return
+	}
+	switch proto {
+	case "HTTP/1.1", "HTTP/2", "HTTP/2.0", "HTTP/3", "HTTP/0.9":
+	case "HTTP/1.0":
+		if p.method == "DELETE" || p.method == "PUT" || p.method == "PATCH" {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+	default:
+		// Match plans/http_start.go: only flag unusual HTTP version tokens
+		// matching (?i:http/)[.0-9]+ within MaxSuffix (9 bytes). Non-HTTP
+		// protocol strings remain coverage-incomplete/review, not smuggling.
+		if len(proto) >= 6 && len(proto) <= 9 &&
+			(proto[0] == 'H' || proto[0] == 'h') &&
+			(proto[1] == 'T' || proto[1] == 't') &&
+			(proto[2] == 'T' || proto[2] == 't') &&
+			(proto[3] == 'P' || proto[3] == 'p') &&
+			proto[4] == '/' {
+			validVer := true
+			for i := 5; i < len(proto); i++ {
+				if (proto[i] < '0' || proto[i] > '9') && proto[i] != '.' {
+					validVer = false
+					break
+				}
+			}
+			if validVer {
+				p.smuggling |= HTTPSmuggleTEObfuscated
+			}
+		}
+	}
+}
+
+func (p *httpProtocolFacts) observeTargetWire(target string, raw []byte, mask *[4]uint64) {
+	p.reqPath = target
+	if q := findStringByte(target, '?'); q >= 0 {
+		p.reqPath = target[:q]
+	}
+	p.wire.reqPath = unsafe.Slice(unsafe.StringData(p.reqPath), len(p.reqPath))
+	p.wire.reqMethod = p.method
+	if mask != nil {
+		// Control/whitespace/fragment inside request target line.
+		if mask[0]&(uint64(0xffffffff)|(1<<' ')|(1<<'#')) != 0 {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		pathBytes := p.wire.reqPath
+		const pathTrig0 = (1 << '%') | (1 << ';') | (1 << '.')
+		if len(pathBytes) > 0 && (mask[0]&pathTrig0 != 0 || mask[2]|mask[3] != 0 || (len(pathBytes) >= 2 && pathBytes[0] == '/' && pathBytes[1] == '/')) {
+			lo, _ := vecplan.WholePathMask().Matches(pathBytes)
+			if lo&(1<<vecplan.PathWireAnomaly) != 0 {
+				p.pathWireAlert = wireAlertSmuggling
+			} else if lo&(1<<vecplan.PathSeparator) != 0 {
+				if lo&(1<<vecplan.PathWirePercent) != 0 && len(pathBytes) <= 1024 {
+					var pbuf [1024]byte
+					if vecplan.DecodedPrivilege(urlUnquoteLoose(pathBytes, false, pbuf[:0])) {
+						p.pathWireAlert = wireAlertHPP
+					}
+				} else if lo&(1<<vecplan.PathPrivilege) != 0 {
+					p.pathWireAlert = wireAlertHPP
+				}
+			}
+			if p.pathNormBeh == 0 && (mask[0]&(1<<'%'|1<<';'|1<<'.') != 0 || (len(pathBytes) >= 2 && pathBytes[0] == '/' && pathBytes[1] == '/')) {
+				if np := pathNormalizationProofMasked(pathBytes, true, mask); np.family != "" {
+					p.pathNormBeh = scalarBehCode(np.family)
+				}
+			}
+		}
+	}
 	// Detect absolute-URI target (http://host/... or https://host/...) for Host conflict check.
 	var rest string
 	if len(target) > 8 && (target[0] == 'h' || target[0] == 'H') {
@@ -329,19 +670,201 @@ func (p *httpProtocolFacts) observeTargetWire(target string) {
 	}
 }
 
-func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ragel.Class, text string) {
+func isProtocolObservedHeaderRole(role ragel.Role) bool {
+	switch role {
+	case plans.HeaderContentLength, plans.HeaderTransferEncoding, plans.HeaderTE,
+		plans.HeaderTrailer, plans.HeaderConnection, plans.HeaderUpgrade,
+		plans.HeaderWebSocketKey, plans.HeaderWebSocketVersion, plans.HeaderHTTP2Settings,
+		plans.HeaderAccept, plans.HeaderContentType, plans.HeaderAPIKey,
+		plans.HeaderAdmin, plans.HeaderPrincipal, plans.HeaderFrom,
+		plans.HeaderForwardedPrefix, plans.HeaderRequestedWith, plans.HeaderIPAlias,
+		plans.HeaderResponseOnly, plans.HeaderHost, plans.HeaderTrust:
+		return true
+	}
+	return false
+}
+
+func (p *httpProtocolFacts) observeFastBody(part ragel.FlowPart, rawLen int, st *ragel.CompactZeroStats, fl *payloadFlagIDs) {
+	if part == plans.FlowBody || part == plans.FlowOpaque {
+		p.bodyBytes += int64(rawLen)
+		if st != nil && fl != nil && rawLen > 0 {
+			if st.Flag(fl.bodyEmbeddedHTTP) {
+				p.hasEmbeddedBodyReq = true
+			}
+			if p.teCount > 0 {
+				if st.Flag(fl.bodyChunkZeroTerm) {
+					p.bodyHasChunkZeroTerm = true
+				}
+				if st.Flag(fl.bodyChunkTrailer) {
+					p.bodyHasChunkTrailer = true
+				}
+				if st.RawTrim.FirstByte == '-' && st.Flag(fl.bodyMPDisp) {
+					p.bodyHasMPDisp = true
+				}
+			}
+			if p.method == "GET" && p.clCount == 0 && p.teCount == 0 && rawLen <= 512 &&
+				st.Flag(fl.bodyHeaderCand) && st.RawByteMask[0]&(1<<'\n') == 0 {
+				p.bodyHasHeaderAfterBL = true
+			}
+		}
+		return
+	}
+	p.structuredBody = true
+	p.bodyBytes += int64(rawLen)
+}
+
+func isContradictoryAcceptPair(accepts [][]byte) bool {
+	hasHTML, hasJSON := false, false
+	for _, a := range accepts {
+		if containsMIMEFoldASCII(a, "*/*") {
+			return false
+		}
+		if containsMIMEFoldASCII(a, "text/html") {
+			hasHTML = true
+		}
+		if containsMIMEFoldASCII(a, "application/json") {
+			hasJSON = true
+		}
+	}
+	return hasHTML && hasJSON
+}
+
+func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ragel.Class, hdrName, text string, raw []byte, rawMask *[4]uint64, boundaryDash, fwdPrefixDanger, untrustedEdge bool) {
 	switch propRole {
 	case plans.HeaderContentLength:
-		if !isStrictUnsignedDecimal(text) {
+		v, leadingZero, ok := parseStrictUnsignedInt(text)
+		if !ok || leadingZero {
 			p.smuggling |= HTTPSmuggleCLConflict
 			p.framingConflict = true
+		} else if p.hasValidCL && p.firstCLVal != v {
+			p.smuggling |= HTTPSmuggleCLConflict
+			p.framingConflict = true
+		} else if !p.hasValidCL {
+			p.hasValidCL = true
+			p.firstCLVal = v
 		}
 	case plans.HeaderTransferEncoding:
+		p.teRawVal = text
 		if eqFoldTrimJSONKey(text, "chunked") {
 			p.teChunked++
+			// Check for non-canonical padding/controls in TE value.
+			for i := 0; i < len(text); i++ {
+				c := text[i]
+				if c < 0x20 || c == 0x7f || (c == ' ' && i+1 < len(text) && text[i+1] == ' ') {
+					p.smuggling |= HTTPSmuggleTEObfuscated
+					break
+				}
+			}
+			if len(text) > 0 && (text[len(text)-1] == ' ' || text[len(text)-1] == '\t') {
+				p.smuggling |= HTTPSmuggleTEObfuscated
+			}
+		} else if len(text) > 0 {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+	case plans.HeaderTE:
+		if containsMIMEFoldASCII(raw, "chunked") {
+			p.teHeaderChunked = true
+		}
+	case plans.HeaderTrailer:
+		rem := raw
+		for len(rem) > 0 {
+			tk, tail, more := takeOperand(rem, ',')
+			tk = trimASCIISpaceBytes(tk)
+			if len(tk) > 0 {
+				if plans.ForbiddenTrailerName(tk) {
+					p.smuggling |= HTTPSmuggleTrailerFraming
+				}
+				if p.declaredTrCount < len(p.declaredTrailers) {
+					p.declaredTrailers[p.declaredTrCount] = unsafe.String(unsafe.SliceData(tk), len(tk))
+					p.declaredTrCount++
+				}
+			}
+			if !more {
+				break
+			}
+			rem = tail
+		}
+	case plans.HeaderConnection:
+		p.connVal = text
+		if !eqFoldTrimJSONKey(text, "keep-alive") && !eqFoldTrimJSONKey(text, "close") &&
+			(containsMIMEFoldASCII(raw, "x-admin") || containsMIMEFoldASCII(raw, "x-auth") || containsMIMEFoldASCII(raw, "x-forwarded")) {
+			p.trust |= HTTPTrustMultiHeaderConflict
+			p.trustConflictAlert = true
+		}
+	case plans.HeaderUpgrade:
+		p.upgradeVal = text
+		if rawMask != nil && rawMask[0]&(1<<',') != 0 {
+			p.upgradeHasComma = true
+		}
+	case plans.HeaderWebSocketKey:
+		p.wsKeyVal, p.hasWSKeyHdr = text, true
+	case plans.HeaderWebSocketVersion:
+		p.wsVerVal, p.hasWSVerHdr = text, true
+	case plans.HeaderHTTP2Settings:
+		p.h2SettingsVal, p.hasH2SettingsHdr = text, true
+	case plans.HeaderAccept:
+		if p.acceptCount < len(p.acceptVals) {
+			p.acceptVals[p.acceptCount] = text
+			p.acceptCount++
+		}
+	case plans.HeaderContentType:
+		if p.ctCount == 1 {
+			p.firstCT = text
+		} else if p.ctCount > 1 && len(text) > 0 && len(p.firstCT) > 0 && !eqFoldTrimJSONKey(text, p.firstCT) {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		if boundaryDash && len(raw) >= 11 &&
+			((raw[len(raw)-2] == '-' && raw[len(raw)-1] == '-') ||
+				(raw[len(raw)-3] == '-' && raw[len(raw)-2] == '-' && raw[len(raw)-1] == '"')) {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+	case plans.HeaderAPIKey:
+		if eqFoldTrimJSONKey(text, "null") {
+			p.trust |= HTTPTrustMultiHeaderConflict
+			p.trustConflictAlert = true
+		}
+	case plans.HeaderAdmin:
+		if isBoolTrueVal(trimASCIISpaceBytes(raw)) {
+			p.trust |= HTTPTrustRouteOverride
+			p.trustConflictAlert = true
+		}
+	case plans.HeaderPrincipal:
+		if isHighRoleVal(trimASCIISpaceBytes(raw)) {
+			p.trust |= HTTPTrustRouteOverride
+			p.trustConflictAlert = true
+		}
+	case plans.HeaderFrom:
+		if httpHasPrefixFold(trimASCIISpaceBytes(raw), "admin@") {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+	case plans.HeaderForwardedPrefix:
+		if fwdPrefixDanger {
+			p.trust |= HTTPTrustRouteOverride
+			p.trustConflictAlert = true
+		}
+	case plans.HeaderRequestedWith:
+		if rawMask != nil && rawMask[0]&(1<<';') != 0 {
+			p.trust |= HTTPTrustSyntaxInjection
+		}
+	case plans.HeaderIPAlias:
+		if containsMIMEFoldASCII(raw, "127.0.0.1") || containsMIMEFoldASCII(raw, "localhost") {
+			p.trust |= HTTPTrustLoopbackSpoof
+			p.trustConflictAlert = true
+		}
+	case plans.HeaderResponseOnly:
+		if len(trimASCIISpaceBytes(raw)) > 0 {
+			p.smuggling |= HTTPSmuggleTEObfuscated
 		}
 	case plans.HeaderHost:
 		p.hostCount++
+		if p.wire.inspectHostHeader(raw, false) {
+			p.trust |= p.wire.trust
+			p.trustConflictAlert = true
+		}
+		if _, poisoned := p.wire.inspectAuthority(raw, false); poisoned {
+			p.trust |= p.wire.trust
+			p.trustConflictAlert = true
+		}
 		if h, d30, ok := normAuthorityHostHash(text); ok {
 			if p.hostCount == 1 {
 				p.firstHostHash = h
@@ -361,6 +884,11 @@ func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ra
 		}
 	case plans.HeaderTrust:
 		kind := plans.TrustHeaderKind(propClass & plans.HeaderTrustKindMask)
+		p.wire.inspectTrustHeader(kind, hdrName, raw, -1, untrustedEdge)
+		p.trust |= p.wire.trust
+		if p.wire.alertKind == wireAlertTrustHeader {
+			p.trustConflictAlert = true
+		}
 		switch kind {
 		case plans.TrustHeaderForwardedHost:
 			if h, _, ok := normAuthorityHostHash(text); ok {
@@ -838,15 +1366,23 @@ func (r *FieldResult) liveFacts() *ragel.FieldFacts {
 	return &r.Facts
 }
 
-func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass ragel.Class, nameLen int) {
+func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass ragel.Class, text string, nameLen int) {
 	p.request.headers++
+	if p.seenHdrCount < len(p.seenHdrNames) && len(text) > 0 {
+		p.seenHdrNames[p.seenHdrCount] = text
+		p.seenHdrCount++
+	}
+	if len(text) > 0 && text[0] == ':' && isHTTP2PseudoHeaderName(text) {
+		p.smuggling |= HTTPSmuggleTEObfuscated
+	}
 	if propRole == 0 {
 		return
 	}
+	hasOWS := len(text) > 0 && (text[len(text)-1] == ' ' || text[len(text)-1] == '\t')
 	switch propRole {
 	case plans.HeaderContentLength:
 		p.clCount++
-		if nameLen != len("content-length") {
+		if nameLen != len("content-length") || hasOWS {
 			p.smuggling |= HTTPSmuggleTEObfuscated
 		}
 		if p.clCount > 1 {
@@ -859,7 +1395,7 @@ func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass rag
 		}
 	case plans.HeaderTransferEncoding:
 		p.teCount++
-		if nameLen != len("transfer-encoding") {
+		if nameLen != len("transfer-encoding") || hasOWS {
 			p.smuggling |= HTTPSmuggleTEObfuscated
 		}
 		if p.teCount > 1 {
@@ -872,9 +1408,16 @@ func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass rag
 		}
 	case plans.HeaderContentType:
 		p.sawContentType = true
+		p.ctCount++
+		if hasOWS {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
 	case plans.HeaderAuth:
 		p.request.authorization = true
 		p.authCount++
+		if hasOWS {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
 	case plans.HeaderProxyAuth, plans.HeaderForwardedAuth:
 		p.request.authorization = true
 		p.proxyAuthCount++
@@ -882,6 +1425,15 @@ func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass rag
 		p.request.authorization = true
 	case plans.HeaderCookie:
 		p.request.cookie = true
+		p.cookieHdrCount++
+		if hasOWS {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+	case plans.HeaderHost:
+		if hasOWS {
+			p.trust |= HTTPTrustHostAuthorityConflict
+			p.trustConflictAlert = true
+		}
 	case plans.HeaderAcceptLanguage:
 		p.request.language = true
 	case plans.HeaderFetchMode, plans.HeaderBrowser:
@@ -926,7 +1478,7 @@ func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass rag
 	}
 }
 
-func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec bool, text string) {
+func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec bool, text string, raw []byte, hdrName string, untrustedEdge bool) {
 	id := res.Identity
 	lf := res.liveFacts()
 	prop := id.Property
@@ -937,10 +1489,13 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		if p.method != "" {
 			p.observeMethodWire(p.method)
 		} else {
+			p.method = text
 			p.observeMethodWire(text)
 		}
+	case plans.FlowProtocol:
+		p.observeProtocolWire(text)
 	case plans.FlowTarget:
-		p.observeTargetWire(text)
+		p.observeTargetWire(text, raw, &lf.Raw.Mask)
 		n := lf.RawEnd - lf.RawStart
 		if res.liveStats != nil && res.liveStats.Slashes > 0 {
 			p.request.depth = min(8, res.liveStats.Slashes)
@@ -959,9 +1514,20 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			}
 		}
 	case plans.FlowHeaderName:
-		p.observeHeaderName(prop.Role, prop.Class, lf.RawEnd-lf.RawStart)
+		p.observeHeaderName(prop.Role, prop.Class, text, lf.RawEnd-lf.RawStart)
 	case plans.FlowHeaderValue:
-		p.observeHeaderValue(prop.Role, prop.Class, text)
+		var boundaryDash, fwdPrefixDanger bool
+		if prop.Role == plans.HeaderContentType || prop.Role == plans.HeaderForwardedPrefix {
+			if pl, _ := httpPayloadActions(); pl != nil && res.liveAct.Available(ragel.TrackRaw) {
+				if prop.Role == plans.HeaderContentType {
+					boundaryDash = res.liveAct.Flag(ragel.TrackRaw, pl.flags.hdrBoundaryDashDash)
+				} else {
+					fwdPrefixDanger = res.liveAct.Flag(ragel.TrackRaw, pl.flags.hdrAdminPrefix) ||
+						res.liveAct.Chain(ragel.TrackRaw, pl.ids.pathDotDotSingle).Unfenced > 0
+				}
+			}
+		}
+		p.observeHeaderValue(prop.Role, prop.Class, hdrName, text, raw, &lf.Raw.Mask, boundaryDash, fwdPrefixDanger, untrustedEdge)
 		markHit := plans.HeaderAnomalyMarkHit(prop.Role, prop.ValueMask, lf.Raw.Mask)
 		if markHit {
 			p.request.anomaly = max(p.request.anomaly, 0.55)
@@ -1000,6 +1566,18 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 				}
 			}
 		}
+	case plans.FlowQueryName:
+		if lf.Raw.Mask[1]&(1<<('['-64)) != 0 || containsMIMEFoldASCII(raw, "%5b") {
+			p.queryHasBracket = true
+		}
+	case plans.FlowQueryValue:
+		p.queryValueCount++
+		if eqFoldTrimJSONKey(hdrName, "_method") || eqFoldTrimJSONKey(hdrName, "method") {
+			p.queryOverrideCount++
+			if eqFoldTrimJSONKey(text, "delete") || eqFoldTrimJSONKey(text, "put") || eqFoldTrimJSONKey(text, "patch") {
+				p.queryOverrideHit = true
+			}
+		}
 	case plans.FlowCookieValue, plans.FlowCookieName:
 		if res.HasItem && (id.Part == plans.FlowCookieValue || id.Bare) {
 			if id.Bare {
@@ -1017,6 +1595,35 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			}
 		}
 	case plans.FlowFormName, plans.FlowFormValue, plans.FlowBody, plans.FlowOpaque:
+		p.bodyBytes += int64(len(raw))
+		if id.Part == plans.FlowFormValue || id.Part == plans.FlowBody {
+			p.bodyValueCount++
+		}
+		if id.Part == plans.FlowFormName || id.Part == plans.FlowFormValue {
+			p.structuredBody = true
+		} else if len(raw) > 0 {
+			if pl, _ := httpPayloadActions(); pl != nil && res.liveAct.Available(ragel.TrackRaw) {
+				fl := &pl.flags
+				if res.liveAct.Flag(ragel.TrackRaw, fl.bodyEmbeddedHTTP) {
+					p.hasEmbeddedBodyReq = true
+				}
+				if p.teCount > 0 {
+					if res.liveAct.Flag(ragel.TrackRaw, fl.bodyChunkZeroTerm) {
+						p.bodyHasChunkZeroTerm = true
+					}
+					if res.liveAct.Flag(ragel.TrackRaw, fl.bodyChunkTrailer) {
+						p.bodyHasChunkTrailer = true
+					}
+					if res.liveStats != nil && res.liveStats.RawTrim.FirstByte == '-' && res.liveAct.Flag(ragel.TrackRaw, fl.bodyMPDisp) {
+						p.bodyHasMPDisp = true
+					}
+				}
+				if p.method == "GET" && p.clCount == 0 && p.teCount == 0 && len(raw) <= 512 &&
+					res.liveAct.Flag(ragel.TrackRaw, fl.bodyHeaderCand) && lf.Raw.Mask[0]&(1<<'\n') == 0 {
+					p.bodyHasHeaderAfterBL = true
+				}
+			}
+		}
 		// Micro-chunked WAF split / chunk-extension evasion: a discontinuous
 		// chunked entity field whose wire span carries >33% chunk-framing overhead.
 		if p.teCount > 0 && id.Discontinuous && lf.Raw.Bytes > 0 {
@@ -1037,6 +1644,8 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			}
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:
+		p.structuredBody = true
+		p.bodyBytes += int64(len(raw))
 		p.request.upload = true
 		p.request.bodyUpload = true
 		pl, _ := httpPayloadActions()
@@ -1079,9 +1688,105 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			p.curPartCTExec = false
 		}
 	case plans.FlowJSONName, plans.FlowJSONString, plans.FlowJSONLiteral:
+		p.structuredBody = true
+		p.bodyBytes += int64(len(raw))
+		if id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral {
+			p.bodyValueCount++
+		}
 		if hasVec && vec != nil && vec[DimStructuredLike] >= 0.65 {
 			p.request.bodyRPC = p.request.bodyRPC || p.request.rpcMedia
 		}
+	}
+}
+
+func (p *httpProtocolFacts) finalizeScreen(wireMessage bool) {
+	if p.protoVersion == "HTTP/0.9" && p.hostCount > 0 {
+		p.smuggling |= HTTPSmuggleTEObfuscated
+	}
+	if p.protoVersion == "HTTP/1.0" && p.teCount > 0 {
+		p.smuggling |= HTTPSmuggleTEObfuscated
+	}
+	if p.method == "GET" && p.teCount > 0 && p.teChunked > 0 && p.clCount == 0 && p.bodyBytes == 0 {
+		p.smuggling |= HTTPSmuggleTEObfuscated
+	}
+	if p.clCount > 0 && p.teHeaderChunked {
+		p.smuggling |= HTTPSmuggleCLTEDesync
+	}
+	if p.teCount > 0 && eqFoldTrimJSONKey(p.teRawVal, "identity") && p.bodyHasChunkZeroTerm {
+		p.smuggling |= HTTPSmuggleTEObfuscated
+	}
+	if p.teCount > 0 && p.teChunked > 0 && p.bodyHasMPDisp {
+		p.smuggling |= HTTPSmuggleTEObfuscated
+	}
+	if p.teCount > 0 && p.teChunked > 0 && p.bodyHasChunkTrailer {
+		p.smuggling |= HTTPSmuggleTrailerFraming
+	}
+	if p.bodyHasHeaderAfterBL {
+		p.smuggling |= HTTPSmuggleTEObfuscated
+	}
+	if p.hasEmbeddedBodyReq && (p.teCount > 0 || (p.clCount == 0 && wireMessage) || (p.hasValidCL && !p.structuredBody && p.bodyBytes > p.firstCLVal)) {
+		p.smuggling |= HTTPSmuggleEmbeddedRequest
+	}
+	if p.hasValidCL && p.teCount == 0 && !p.structuredBody && p.bodyBytes != p.firstCLVal {
+		if p.trust&HTTPTrustRouteOverride != 0 {
+			p.smuggling |= HTTPSmuggleCLConflict
+		} else if p.firstCLVal > p.bodyBytes+20 && p.bodyBytes > 0 && p.bodyBytes <= 64 {
+			p.smuggling |= HTTPSmuggleCLConflict
+		}
+	}
+	if p.authCount > 1 {
+		p.trust |= HTTPTrustMultiHeaderConflict
+		p.trustConflictAlert = true
+	}
+	if p.cookieHdrCount > 1 && p.protoVersion != "HTTP/2" && p.protoVersion != "HTTP/2.0" &&
+		(p.cookieDuplicates > 0 || p.cookieAnomalies > 0 || p.cookieNamesIncomplete) {
+		p.trust |= HTTPTrustMultiHeaderConflict
+		p.trustConflictAlert = true
+	}
+	if p.acceptCount >= 2 {
+		var acc [4][]byte
+		for i := 0; i < p.acceptCount; i++ {
+			acc[i] = unsafe.Slice(unsafe.StringData(p.acceptVals[i]), len(p.acceptVals[i]))
+		}
+		if isContradictoryAcceptPair(acc[:p.acceptCount]) {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+	}
+	for ti := 0; ti < p.declaredTrCount; ti++ {
+		tk := p.declaredTrailers[ti]
+		for si := 0; si < p.seenHdrCount; si++ {
+			if eqFoldTrimJSONKey(tk, p.seenHdrNames[si]) {
+				p.smuggling |= HTTPSmuggleTrailerFraming
+				break
+			}
+		}
+	}
+	if len(p.upgradeVal) > 0 {
+		uBytes := unsafe.Slice(unsafe.StringData(p.upgradeVal), len(p.upgradeVal))
+		badUpgrade := p.upgradeHasComma
+		switch {
+		case badUpgrade:
+		case eqFoldTrimJSONKey(p.upgradeVal, "websocket"):
+			badUpgrade = p.method != "GET" || !p.hasWSVerHdr || p.wsVerVal != "13" ||
+				!p.hasWSKeyHdr || len(p.wsKeyVal) != 24 || p.bodyBytes > 0
+		case eqFoldTrimJSONKey(p.upgradeVal, "h2c"):
+			var dbuf [256]byte
+			h2b := unsafe.Slice(unsafe.StringData(p.h2SettingsVal), len(p.h2SettingsVal))
+			cb := unsafe.Slice(unsafe.StringData(p.connVal), len(p.connVal))
+			dec, ok := decodeB64URLStrict(h2b, dbuf[:])
+			badUpgrade = p.method != "GET" || !p.hasH2SettingsHdr || !ok || len(dec) == 0 || len(dec)%6 != 0 ||
+				!containsMIMEFoldASCII(cb, "http2-settings") || p.bodyBytes > 0
+		case httpHasPrefixFold(uBytes, "tls/"), httpHasPrefixFold(uBytes, "http/2"):
+			badUpgrade = true
+		}
+		if badUpgrade {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+	}
+	if p.method == "POST" && p.bodyBytes == 0 && !p.queryHasBracket &&
+		p.queryOverrideCount == 1 && p.queryOverrideHit &&
+		len(p.reqPath) >= 5 && p.reqPath[:5] == "/api/" {
+		p.smuggling |= HTTPSmuggleTEObfuscated
 	}
 }
 

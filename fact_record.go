@@ -23,6 +23,7 @@ func (w *segmentWitness) record(tr ragel.TrackKind, record vecplan.RecordEvidenc
 		m.serialState = serialStateConfirmedThreat
 		m.isThreat = true
 		m.family = ClassDeserialization
+		m.behavior = clsBehDeser
 		m.chain = record.Rule
 		switch record.Codec {
 		case ragel.RecordGzip:

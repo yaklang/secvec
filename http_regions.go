@@ -168,6 +168,8 @@ type HTTPRegionWorkspace struct {
 	emitReq         []byte
 	emitLim         ragel.RegionLimits
 	emitSt          httpEmitState
+	queryHPP        httpParamConflictLedger
+	formHPP         httpParamConflictLedger
 }
 
 type httpEmitState struct {
@@ -353,6 +355,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.emitReq = rawReq
 	w.emitLim = cfg.Limits
 	w.emitSt = httpEmitState{}
+	w.queryHPP.reset()
+	w.formHPP.reset()
 	if w.emitFn == nil {
 		w.emitFn = w.emitHTTPRegionField
 	}
@@ -403,12 +407,28 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			proto.trust |= HTTPTrustMultiHeaderConflict
 			proto.trustConflictAlert = true
 		}
+		proto.finalizeScreen(w.framing.WireMessage)
+		w.resolvePendingNavigation()
 		b.stats.Smuggling |= proto.smuggling
 		b.stats.TrustHeaders |= proto.trust
-		if proto.smuggling != 0 {
-			w.recordDirectBehavior(0, LocHeader, HTTPBehaviorSmuggling, ragel.TrackRaw)
+		if proto.smuggling != 0 || proto.pathWireAlert == wireAlertSmuggling {
+			loc := LocHeader
+			if proto.smuggling == 0 {
+				loc = LocPath
+			}
+			w.recordDirectBehavior(0, loc, HTTPBehaviorSmuggling, ragel.TrackRaw)
 		} else if proto.trust&HTTPTrustSyntaxInjection != 0 || proto.trustConflictAlert {
 			w.recordDirectBehavior(0, LocHeader, HTTPBehaviorTrustHeaderPoison, ragel.TrackRaw)
+		} else if proto.pathWireAlert == wireAlertHPP {
+			w.recordFieldProofFacts(0, LocPath, HTTPBehaviorHPP, ragel.TrackRaw)
+		}
+		if beh := scalarBehToHTTP(proto.pathNormBeh); beh != 0 {
+			w.recordFieldProofFacts(0, LocPath, beh, ragel.TrackRaw)
+		}
+		if rep := w.queryHPP.selectedReplacement(); rep > 0 {
+			w.recordFieldProofFacts(rep-1, LocQuery, HTTPBehaviorHPP, ragel.TrackRaw)
+		} else if rep := w.formHPP.selectedReplacement(); rep > 0 {
+			w.recordFieldProofFacts(rep-1, LocBody, HTTPBehaviorHPP, ragel.TrackRaw)
 		}
 		if proto.uploadBehavior {
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorFileUpload, ragel.TrackRaw)
@@ -527,7 +547,11 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	id := res.Identity
 	v, ok := res.vectorPtr()
 	st := &w.emitSt
-	st.proto.observeRequest(res, v, ok, text)
+	obsName := st.pendingHeader
+	if id.Part == plans.FlowQueryValue && id.Parent == st.pendingKeyPar {
+		obsName = st.pendingKey
+	}
+	st.proto.observeRequest(res, v, ok, text, raw, obsName, w.framing.UntrustedClientIPHeaders)
 	var (
 		loc       ParamLocation
 		locIdx    int
@@ -654,6 +678,13 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
+	if w.context.screen && !isIdent && len(name) > 0 && len(text) > 0 {
+		if id.Part == plans.FlowQueryValue {
+			w.queryHPP.record(name, text, idx, b.slots)
+		} else if id.Part == plans.FlowFormValue {
+			w.formHPP.record(name, text, idx, b.slots)
+		}
+	}
 	if w.work != nil {
 		b.rawSlices = append(b.rawSlices, raw)
 	}
@@ -688,15 +719,20 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 				}
 			}
 		}
-		if !sum.witnessThreat && sum.jwtObs == JWTUnsigned && !isAuthCredentialKeyName(name) {
+		if sum.jwtObs == JWTUnsigned && !isAuthCredentialKeyName(name) &&
+			(!sum.witnessThreat || HTTPBehavior(sum.witnessBehavior) == HTTPBehaviorAuthTamper) {
 			m.benignUnsignedJWT = true
 		}
 		if w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active &&
-			!isIdent && !fieldTruncated && sum.witnessBehavior != 0 &&
-			(res.liveStats == nil || !res.liveStats.HasFences) {
-			beh := HTTPBehavior(sum.witnessBehavior)
-			if !(beh == HTTPBehaviorSSRF && (loc == LocHeader && name == "referer")) {
-				w.recordDirectBehavior(idx, loc, beh, sum.witnessTrack)
+			!isIdent && !fieldTruncated && (res.liveStats == nil || !res.liveStats.HasFences) {
+			if sum.witnessBehavior != 0 {
+				beh := HTTPBehavior(sum.witnessBehavior)
+				if !(beh == HTTPBehaviorSSRF && (loc == LocHeader && name == "referer")) &&
+					!(beh == HTTPBehaviorAuthTamper && sum.jwtObs == JWTUnsigned && !isAuthCredentialKeyName(name)) {
+					w.recordDirectBehavior(idx, loc, beh, sum.witnessTrack)
+				}
+			} else if beh, tr := evalWireGateBehavior(sum, name, loc, container, res.liveStats, v); beh != 0 {
+				w.recordDirectBehavior(idx, loc, beh, tr)
 			}
 		}
 	}

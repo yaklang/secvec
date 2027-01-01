@@ -77,9 +77,11 @@ type payloadSubIDs struct {
 	descriptorLiteral ragel.SubMachineID
 	qualifiedLabel    ragel.SubMachineID
 	quantityLabel     ragel.SubMachineID
-	scalarStream      ragel.SubMachineID
-	scalarProveRare   ragel.SubMachineID
-	morphemeIsland    ragel.SubMachineID
+	scalarStream       ragel.SubMachineID
+	scalarProveRare    ragel.SubMachineID
+	scalarDecodedProve ragel.SubMachineID
+	scalarBase64Prove  ragel.SubMachineID
+	morphemeIsland     ragel.SubMachineID
 }
 
 type payloadDFAIDs struct {

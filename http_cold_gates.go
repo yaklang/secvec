@@ -116,3 +116,77 @@ var (
 		return m
 	}()
 )
+
+func populateWireGateSummary(a ragel.FlowActions, st *ragel.StreamStats, sum *segmentSummary) {
+	if st == nil || sum == nil {
+		return
+	}
+	if st.BytesTotal >= 5 && maskHas(&st.RawByteMask, '.') {
+		if wg, ok := a.Literals(ragel.TrackRaw).Mask(fieldWireGateMask); ok && wg[0] != 0 {
+			sum.wireGateBits = uint8(wg[0])
+			sum.wireGateTrack = ragel.TrackRaw
+		}
+	}
+	if sum.wireGateBits == 0 && st.HasDecoded && st.NormLen >= 5 && maskHas(&st.NormByteMask, '.') {
+		if wg, ok := a.Literals(ragel.TrackDecoded).Mask(fieldWireGateMask); ok && wg[0] != 0 {
+			sum.wireGateBits = uint8(wg[0])
+			sum.wireGateTrack = ragel.TrackDecoded
+		}
+	}
+	if st.BytesTotal > 0 && st.BytesTotal <= 1024 {
+		if sm, ok := a.Literals(ragel.TrackRaw).Mask(scannerUserAgents.LiteralMask); ok && (sm[0]|sm[1]) != 0 {
+			sum.uaScannerLit = true
+		} else if st.HasDecoded && st.NormLen > 0 && st.NormLen <= 1024 {
+			if sm, ok := a.Literals(ragel.TrackDecoded).Mask(scannerUserAgents.LiteralMask); ok && (sm[0]|sm[1]) != 0 {
+				sum.uaScannerLit = true
+			}
+		}
+	}
+}
+
+func evalWireGateBehavior(sum *segmentSummary, name string, loc ParamLocation, container uint8, st *ragel.StreamStats, v *PVec2x) (HTTPBehavior, ragel.TrackKind) {
+	if sum == nil || st == nil {
+		return 0, 0
+	}
+	if loc == LocHeader && name == "user-agent" && st.BytesTotal > 0 && st.BytesTotal <= 1024 {
+		if (v != nil && v[DimReconScannerSignal] >= 0.70) || sum.uaScannerLit {
+			return HTTPBehaviorSystemPath, ragel.TrackRaw
+		}
+	}
+	if len(name) > 0 && (loc == LocQuery || container == httpForm || container == httpJSON) {
+		key := independentKey(name).binding
+		if key&bindingRole(vecplan.BindingPrototype) != 0 {
+			return HTTPBehaviorDeserialization, ragel.TrackRaw
+		}
+		if key&bindingType != 0 && sum.wireGateBits != 0 {
+			if key&bindingRole(vecplan.BindingDollar) != 0 && sum.wireGateBits&(1<<vecplan.RecordDotNetDanger) != 0 {
+				return HTTPBehaviorDeserialization, sum.wireGateTrack
+			}
+			if sum.wireGateBits&(1<<vecplan.RecordJavaDanger) != 0 {
+				return HTTPBehaviorDeserialization, sum.wireGateTrack
+			}
+		}
+	}
+	if sum.wireGateBits == 0 {
+		return 0, 0
+	}
+	tr := sum.wireGateTrack
+	n, mask := st.BytesTotal, &st.RawByteMask
+	if tr == ragel.TrackDecoded {
+		n, mask = st.NormLen, &st.NormByteMask
+	}
+	bareClassCand := n >= 14 && n <= 128 && maskHas(mask, '.') &&
+		(tr == ragel.TrackDecoded || st.Freq['.'] >= 2) &&
+		mask[0]&(1<<' '|1<<'/'|1<<'<'|1<<'\n'|1<<'\r'|1<<':'|1<<'?'|1<<'='|1<<'&'|1<<';') == 0 && (mask[2]|mask[3]) == 0
+	embedPolyCand := n >= 20 && maskHas(mask, '.') && maskHas(mask, ':') &&
+		((maskHas(mask, '$') && maskHas(mask, '"')) || maskHas(mask, '@'))
+	if bareClassCand || embedPolyCand {
+		if sum.wireGateBits&(1<<vecplan.RecordJavaDanger) != 0 {
+			return HTTPBehaviorDeserialization, tr
+		}
+		if embedPolyCand && maskHas(mask, '$') && sum.wireGateBits&(1<<vecplan.RecordDotNetDanger) != 0 {
+			return HTTPBehaviorDeserialization, tr
+		}
+	}
+	return 0, 0
+}
