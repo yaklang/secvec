@@ -313,7 +313,18 @@ type payloadFlagIDs struct {
 	scalarProofHit          ragel.FlagID
 	inertXMLDoc             ragel.FlagID
 	inertHTMLDoc            ragel.FlagID
+	inertHTMLExact          ragel.FlagID
+	inertHTMLSplitTail      ragel.FlagID
 	inertLineDoc            ragel.FlagID
+	closedSearch            ragel.FlagID
+	recordTextBenign        ragel.FlagID
+	recordLogBenign         ragel.FlagID
+	pathSensitiveWire       ragel.FlagID
+	settingNameINI          ragel.FlagID
+	settingNameConfig       ragel.FlagID
+	settingBodyINI          ragel.FlagID
+	settingBodyConfig       ragel.FlagID
+	ssTrigSettings          ragel.FlagID
 	inertLinkDec            ragel.FlagID
 	exactInertLinkDec       ragel.FlagID
 	chatDelimCoveredDoc     ragel.FlagID

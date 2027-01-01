@@ -34,6 +34,7 @@ type payloadFold struct {
 	column           ragel.ActionColumn
 	multi            bool
 	detector         bool
+	refocus          bool
 	delaySketch      bool
 	measuredAction   bool
 	hasSingleSummary bool
@@ -239,7 +240,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	r.measuredAction = true
 	sp := partSpan(part)
 	in := p.inputs(st, act)
-	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, detector: r.detector, profile: profile, detail: detail}
+	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, refocus: r.refocus, detector: r.detector, profile: profile, detail: detail}
 	if keep != nil {
 		d.retain = &keep.output.segment
 	}

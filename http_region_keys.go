@@ -60,6 +60,7 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		RequireAnyFlags: []ragel.FlagID{
 			s.flags.ssTrigReqRec, s.flags.ssTrigUpload, s.flags.ssTrigJSON,
 			s.flags.ssTrigHPP, s.flags.ssTrigDest, s.flags.ssTrigXML, s.flags.ssTrigSQLCase,
+			s.flags.ssTrigSettings,
 		},
 		OrActiveChain: true,
 		RequireMinLen: 3,

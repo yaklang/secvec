@@ -42,6 +42,7 @@ type fieldProjection struct {
 	keep          *payloadCapture
 	hasWide       bool
 	hasActMeta    bool
+	refocus       bool
 	profile       SensitivityProfile
 	observe       func(FieldResult)
 	observePtr    func(*FieldResult)
@@ -126,7 +127,9 @@ func (p *fieldProjection) ColumnFold() ragel.ActionFold {
 		plan, _ = standaloneActions()
 	}
 	delaySketch := det && p.actions == nil && p.keep == nil && p.dst == nil && p.fast.canDelayLiveSketch()
-	return p.fold.bind(plan, p.profile, nil, p.keep, &p.res.Projection, det, delaySketch)
+	f := p.fold.bind(plan, p.profile, nil, p.keep, &p.res.Projection, det, delaySketch)
+	f.refocus = p.refocus
+	return f
 }
 func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	res := &p.res

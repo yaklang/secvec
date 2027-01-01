@@ -740,6 +740,42 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 		}
 	}
 	// Single-pass verified inert XML/HTML business document or benign HTTP/file line record.
+	if !reserved && !nav && act.VisibleFlag(hasDec, fl.closedSearch) && !st.HasFences && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
+		const allowedSearchMask = 1<<(DimPrimNoSQLLDAP-24) | 1<<(DimPrimSQLDML-24) | 1<<(DimPrimWebShellCode-24)
+		if singleFamily(xv[:], allowedSearchMask) {
+			dst.verifiedStructuredDoc = true
+			dst.verified = HTTPResolvedMetadata
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedMetadata
+			}
+			return
+		}
+	}
+	if !reserved && !nav && act.VisibleFlag(hasDec, fl.inertHTMLExact) &&
+		!st.HasFences && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
+		const allowedExactHTMLMask = 1<<(DimPrimXXEEntity-24) | 1<<(DimPrimXSSTagDOM-24) | 1<<(DimPrimXSSEventProto-24) | 1<<(Dim2xSubXSSBreakout-24)
+		if singleFamily(xv[:], allowedExactHTMLMask) {
+			dst.verifiedStructuredDoc = true
+			dst.verified = HTTPResolvedMetadata
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedMetadata
+			}
+			return
+		}
+	}
+	if !reserved && !nav && (loc == LocQuery || (loc == LocBody && container == httpForm)) &&
+		act.VisibleFlag(hasDec, fl.inertHTMLSplitTail) && isSplitPassiveHTMLName(f.name) &&
+		!st.HasFences && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
+		const allowedExactHTMLMask = 1<<(DimPrimXXEEntity-24) | 1<<(DimPrimXSSTagDOM-24) | 1<<(DimPrimXSSEventProto-24) | 1<<(Dim2xSubXSSBreakout-24)
+		if singleFamily(xv[:], allowedExactHTMLMask) {
+			dst.verifiedStructuredDoc = true
+			dst.verified = HTTPResolvedMetadata
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedMetadata
+			}
+			return
+		}
+	}
 	if act.VisibleFlag(hasDec, fl.inertXMLDoc) && !st.HasFences && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
 		const allowedXMLFamilyMask = 1<<(DimPrimXXEEntity-24) |
 			1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24) |
@@ -1453,4 +1489,25 @@ func canScreenSQLTimeConjunction(v *PVec2x, st *ragel.StreamStats, act ragel.Act
 		}
 	}
 	return true
+}
+
+func isSplitPassiveHTMLName(name string) bool {
+	if len(name) < 7 || len(name) > 40 {
+		return false
+	}
+	// Exact allowlist of passive HTML opening tag + attribute prefixes when a bare
+	// HTML example in query/form splits at its first '=' (mirrors v0.4.2 completeFormPair).
+	b := []byte(name)
+	switch {
+	case eqFoldASCII(b, "<form action"), eqFoldASCII(b, "<form+action"), eqFoldASCII(b, "%3cform%20action"), eqFoldASCII(b, "%3cform+action"),
+		eqFoldASCII(b, "<form method"), eqFoldASCII(b, "<form+method"), eqFoldASCII(b, "%3cform%20method"), eqFoldASCII(b, "%3cform+method"),
+		eqFoldASCII(b, "<button type"), eqFoldASCII(b, "<button+type"), eqFoldASCII(b, "%3cbutton%20type"), eqFoldASCII(b, "%3cbutton+type"),
+		eqFoldASCII(b, "<button className"), eqFoldASCII(b, "<button+className"), eqFoldASCII(b, "%3cbutton%20className"), eqFoldASCII(b, "%3cbutton+className"),
+		eqFoldASCII(b, "<input value"), eqFoldASCII(b, "<input+value"), eqFoldASCII(b, "%3cinput%20value"), eqFoldASCII(b, "%3cinput+value"),
+		eqFoldASCII(b, "<script type"), eqFoldASCII(b, "<script+type"), eqFoldASCII(b, "%3cscript%20type"), eqFoldASCII(b, "%3cscript+type"),
+		eqFoldASCII(b, "<html lang"), eqFoldASCII(b, "<html+lang"), eqFoldASCII(b, "%3chtml%20lang"), eqFoldASCII(b, "%3chtml+lang"),
+		eqFoldASCII(b, "<a href"), eqFoldASCII(b, "<a+href"), eqFoldASCII(b, "%3ca%20href"), eqFoldASCII(b, "%3ca+href"):
+		return true
+	}
+	return false
 }

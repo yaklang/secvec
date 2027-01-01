@@ -154,24 +154,28 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		sig = &ordered
 	}
 	var (
-		gotField      bool
-		gotVec        bool
-		vec           PVec2x
-		fieldRes      FieldResult
-		obs           PayloadObservation
-		contentObs    ContentObservation
-		gotContent    bool
-		structBuf     *structureBuffers
-		structFacts   StructureFacts
-		gotStruct     bool
-		behFamily     string
-		behDecoded    bool
-		inertXML      bool
-		inertHTML     bool
-		inertLine     bool
-		noHardXML     bool
-		standaloneORM bool
-		evalSnap      payloadEvalSnap
+		gotField        bool
+		gotVec          bool
+		vec             PVec2x
+		fieldRes        FieldResult
+		obs             PayloadObservation
+		contentObs      ContentObservation
+		gotContent      bool
+		structBuf       *structureBuffers
+		structFacts     StructureFacts
+		gotStruct       bool
+		behFamily       string
+		behDecoded      bool
+		inertXML        bool
+		inertHTML       bool
+		inertHTMLExact  bool
+		inertLine       bool
+		closedSearch    bool
+		graphSelOnly    bool
+		vulnAssessProbe bool
+		noHardXML       bool
+		standaloneORM   bool
+		evalSnap        payloadEvalSnap
 	)
 	if structure != nil {
 		structBuf = new(structureBuffers)
@@ -274,6 +278,19 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 						}
 					}
 					if behFamily == "" && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
+						if act.VisibleFlag(hasDec, fl.closedSearch) {
+							closedSearch = true
+						}
+						if act.VisibleFlag(hasDec, fl.inertHTMLExact) {
+							inertHTMLExact = true
+						}
+						if !hasDec && st.Backslashes == 0 && act.Register(ragel.TrackRaw, regs.graphVariable) == graphSelectionOnly {
+							graphSelOnly = true
+						}
+						if !hasDec && act.Flag(ragel.TrackRaw, fl.vulnAssessProbe) &&
+							act.Chain(ragel.TrackRaw, plAct.ids.reconScanner).Hits == 1 {
+							vulnAssessProbe = true
+						}
 						if act.VisibleFlag(hasDec, fl.inertXMLDoc) {
 							inertXML = true
 							noHardXML = payloadVerifyInertXMLNoHard(&act, plAct, hasDec)
@@ -464,7 +481,13 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		}
 	}
 	if (res.Alert || res.Review) && behFamily == "" {
-		if (inertXML || inertHTML) && noHardXML &&
+		if closedSearch && (res.Family == ClassNoSQLiLDAPi || res.Family == ClassCodeWebShell || res.Family == ClassSQLi) {
+			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
+		} else if inertHTMLExact &&
+			(res.Family == ClassXXE || res.Family == ClassXSS || res.Family == ClassPathTraversal ||
+				(res.Family == ClassPromptInjection && vec[DimPrimPromptInj] < 0.15)) {
+			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
+		} else if (inertXML || inertHTML) && noHardXML &&
 			(res.Family == ClassXXE || res.Family == ClassXSS || res.Family == ClassPathTraversal ||
 				(inertHTML && res.Family == ClassPromptInjection && vec[DimPrimPromptInj] < 0.15)) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
@@ -472,6 +495,12 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			(res.Family == ClassCRLF || res.Family == ClassHTTPSmuggling || res.Family == ClassXSS) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		} else if standaloneORM && res.Family == ClassSQLi && (!hasSum || !sum.hardExploit) {
+			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
+		} else if hasSum && pre.active == 0 && pre.peak == 0 && sum.zeroChainHits && sum.dominantChainID < 0 && !sum.hardExploit && !sum.inCodeFence &&
+			((graphSelOnly && res.Family == ClassCMDi) || matchPayloadPassiveOrLiteral(raw, res.Family, &evalSnap, &vec)) {
+			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
+		} else if hasSum && vulnAssessProbe && res.Family == ClassReconScanner && pre.active == 0 && !sum.hardExploit && !sum.hasEnc &&
+			(sum.inCodeFence || vec[DimBenignConfigSysSignal] >= .75) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		}
 	}
@@ -876,4 +905,515 @@ func isAggregateCSVPayload(b []byte) bool {
 		extraRows++
 	}
 	return extraRows >= 1
+}
+
+func matchPayloadPassiveOrLiteral(raw []byte, family string, snap *payloadEvalSnap, vec *PVec2x) bool {
+	if snap == nil || !snap.valid {
+		return false
+	}
+	st := &snap.stats
+	n := len(raw)
+	if st.BytesTotal != n || n < 5 || n > 256 || !st.ValidUTF8 ||
+		st.Ctrls != 0 || st.NullBytes != 0 || st.HasFences || st.CommentHits != 0 ||
+		st.B64Len != 0 || st.HexUniEsc != 0 || st.HTMLEntCount != 0 ||
+		st.BidiMarkHits != 0 || st.EvasionUnicodeHits != 0 || st.LatinFoldHits != 0 ||
+		snap.raw.activeChains != 0 || snap.dec.activeChains != 0 {
+		return false
+	}
+	if st.HasDecoded {
+		if st.NestedLayers != 1 || st.URLEncBytes == 0 || st.QueryPlusDecoded ||
+			st.BytesTotal-st.NormLen != 2*int(st.Freq['%']) {
+			return false
+		}
+		var buf [256]byte
+		dn := 0
+		for i := 0; i < n; {
+			if raw[i] == '%' && i+2 < n {
+				h1, h2 := fromHexDigit(raw[i+1]), fromHexDigit(raw[i+2])
+				if h1 < 0 || h2 < 0 {
+					return false
+				}
+				buf[dn] = byte(h1<<4 | h2)
+				dn++
+				i += 3
+				continue
+			}
+			buf[dn] = raw[i]
+			dn++
+			i++
+		}
+		if dn != st.NormLen {
+			return false
+		}
+		v := buf[:dn]
+		if family == ClassCodeWebShell {
+			return string(v) == "$(document)" || string(v) == "$(window)" || string(v) == "$(this)"
+		}
+		if family == ClassSuspiciousObfusc {
+			return len(v) == 5 && string(v[1:4]) == " & " && isASCIIAlphaByte(v[0]) && isASCIIAlphaByte(v[4])
+		}
+		return false
+	}
+	if family == ClassCMDi {
+		if raw[n-1] == '$' && matchPassiveFieldPattern(raw) {
+			return true
+		}
+		if raw[n-1] == '}' && matchPassiveSlotPattern(raw) {
+			return true
+		}
+		if raw[0] == '<' && matchPassiveSyslogRecord(raw) {
+			return true
+		}
+		if st.Freq[':'] == 1 && st.Freq['+'] == 1 && matchContactURI(raw) {
+			return true
+		}
+		if st.Freq['('] == 1 && st.Freq[')'] == 1 && st.Freq['.'] == 1 && matchNumberedFile(raw) {
+			return true
+		}
+	}
+	if family == ClassReconScanner && st.Freq[':'] == 3 && n >= 25 && matchLabelledTimestamp(raw) {
+		return true
+	}
+	if (family == ClassCMDi || family == ClassCodeWebShell || family == ClassOpenRedirect) && st.Freq['.'] == 1 && matchDisplayFile(raw) {
+		return true
+	}
+	if (family == ClassCMDi || family == ClassReconScanner) && st.Freq[','] >= 1 && matchDisplayNumber(raw) {
+		return true
+	}
+	if (family == ClassCMDi || family == ClassOpenRedirect || family == ClassCodeWebShell) && raw[n-1] == ')' && st.Freq['('] == 1 && st.Freq[')'] == 1 && matchColumnTransform(raw) {
+		return true
+	}
+	if (family == ClassCMDi || family == ClassCRLF) && raw[0] == '$' && raw[n-1] == ']' && matchMemberFilter(raw) {
+		return true
+	}
+	_ = vec
+	return false
+}
+
+func fromHexDigit(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	}
+	return -1
+}
+
+func matchPassiveFieldPattern(b []byte) bool {
+	// ^(?:[\p{L}0-9 _-]{2,24}[:：] *)\^\[[a-zA-Z0-9_-]{1,48}\](?:[+*?]|\{[0-9]{1,3}(?:,[0-9]{1,3})?\})?\$$
+	caret := findByte(b, '^')
+	if caret < 3 || caret+4 >= len(b) || b[caret+1] != '[' || b[len(b)-1] != '$' {
+		return false
+	}
+	// Check prefix before '^' ends with ':' or '：' plus optional spaces.
+	p := caret
+	for p > 0 && b[p-1] == ' ' {
+		p--
+	}
+	var labelEnd int
+	if p >= 1 && b[p-1] == ':' {
+		labelEnd = p - 1
+	} else if p >= 3 && b[p-3] == 0xef && b[p-2] == 0xbc && b[p-1] == 0x9a {
+		labelEnd = p - 3
+	} else {
+		return false
+	}
+	if labelEnd < 2 || labelEnd > 72 {
+		return false
+	}
+	rCount := 0
+	for rest := b[:labelEnd]; len(rest) > 0; {
+		r, sz := utf8.DecodeRune(rest)
+		if r == utf8.RuneError || !(unicode.IsLetter(r) || (r >= '0' && r <= '9') || r == ' ' || r == '_' || r == '-') {
+			return false
+		}
+		rCount++
+		rest = rest[sz:]
+	}
+	if rCount < 2 || rCount > 24 {
+		return false
+	}
+	rb := findByte(b[caret+2:], ']')
+	if rb < 1 || rb > 48 {
+		return false
+	}
+	cls := b[caret+2 : caret+2+rb]
+	for _, c := range cls {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	quant := b[caret+2+rb+1 : len(b)-1]
+	if len(quant) == 0 {
+		return true
+	}
+	if len(quant) == 1 && (quant[0] == '+' || quant[0] == '*' || quant[0] == '?') {
+		return true
+	}
+	if len(quant) >= 3 && quant[0] == '{' && quant[len(quant)-1] == '}' {
+		inner := quant[1 : len(quant)-1]
+		comma := findByte(inner, ',')
+		checkDigits := func(s []byte) bool {
+			if len(s) < 1 || len(s) > 3 {
+				return false
+			}
+			for _, c := range s {
+				if !jsonDigit(c) {
+					return false
+				}
+			}
+			return true
+		}
+		if comma < 0 {
+			return checkDigits(inner)
+		}
+		return checkDigits(inner[:comma]) && checkDigits(inner[comma+1:])
+	}
+	return false
+}
+
+func matchPassiveSlotPattern(b []byte) bool {
+	// (?i)^(?:[a-z][a-z0-9_.-]{1,18} +)?(?:format|pattern|template): +\{\}(?: +[-:/,] +\{\}){1,15}$
+	colon := findByte(b, ':')
+	if colon < 6 || colon+4 >= len(b) {
+		return false
+	}
+	head := b[:colon]
+	sp := findByte(head, ' ')
+	var kw []byte
+	if sp >= 0 {
+		pfx := head[:sp]
+		if len(pfx) < 2 || len(pfx) > 19 || !isASCIIAlphaByte(pfx[0]) {
+			return false
+		}
+		for _, c := range pfx[1:] {
+			if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '.' && c != '-' {
+				return false
+			}
+		}
+		rest := head[sp:]
+		for len(rest) > 0 && rest[0] == ' ' {
+			rest = rest[1:]
+		}
+		kw = rest
+	} else {
+		kw = head
+	}
+	if !eqFoldASCII(kw, "format") && !eqFoldASCII(kw, "pattern") && !eqFoldASCII(kw, "template") {
+		return false
+	}
+	rest := b[colon+1:]
+	if len(rest) < 3 || rest[0] != ' ' {
+		return false
+	}
+	for len(rest) > 0 && rest[0] == ' ' {
+		rest = rest[1:]
+	}
+	if len(rest) < 2 || rest[0] != '{' || rest[1] != '}' {
+		return false
+	}
+	rest = rest[2:]
+	reps := 0
+	for len(rest) > 0 {
+		if rest[0] != ' ' {
+			return false
+		}
+		for len(rest) > 0 && rest[0] == ' ' {
+			rest = rest[1:]
+		}
+		if len(rest) < 4 || (rest[0] != '-' && rest[0] != ':' && rest[0] != '/' && rest[0] != ',') {
+			return false
+		}
+		rest = rest[1:]
+		if rest[0] != ' ' {
+			return false
+		}
+		for len(rest) > 0 && rest[0] == ' ' {
+			rest = rest[1:]
+		}
+		if len(rest) < 2 || rest[0] != '{' || rest[1] != '}' {
+			return false
+		}
+		rest = rest[2:]
+		reps++
+	}
+	return reps >= 1 && reps <= 15
+}
+
+func matchPassiveSyslogRecord(b []byte) bool {
+	// ^<[0-9]{1,3}>YYYY-MM-DD[ T]HH:MM:SS host proc: word+ key=val$
+	gt := findByte(b, '>')
+	if gt < 2 || gt > 4 || len(b) < gt+25 {
+		return false
+	}
+	for i := 1; i < gt; i++ {
+		if !jsonDigit(b[i]) {
+			return false
+		}
+	}
+	ts := b[gt+1:]
+	if len(ts) < 20 || ts[4] != '-' || ts[7] != '-' || (ts[10] != ' ' && ts[10] != 'T') || ts[13] != ':' || ts[16] != ':' || ts[19] != ' ' {
+		return false
+	}
+	for _, k := range [...]int{0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18} {
+		if !jsonDigit(ts[k]) {
+			return false
+		}
+	}
+	rest := ts[20:]
+	sp1 := findByte(rest, ' ')
+	if sp1 <= 0 {
+		return false
+	}
+	for _, c := range rest[:sp1] {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '.' && c != '-' {
+			return false
+		}
+	}
+	rest = rest[sp1+1:]
+	col := findByte(rest, ':')
+	if col <= 0 || col+2 >= len(rest) || rest[col+1] != ' ' {
+		return false
+	}
+	for _, c := range rest[:col] {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	tail := rest[col+2:]
+	eq := findByte(tail, '=')
+	if eq <= 2 || eq+1 >= len(tail) {
+		return false
+	}
+	val := tail[eq+1:]
+	for _, c := range val {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	words := tail[:eq]
+	lastSp := -1
+	for i := len(words) - 1; i >= 0; i-- {
+		if words[i] == ' ' {
+			lastSp = i
+			break
+		}
+	}
+	if lastSp <= 0 || lastSp+1 >= len(words) {
+		return false
+	}
+	for _, c := range words[lastSp+1:] {
+		if !isASCIIAlphaByte(c) && c != '_' {
+			return false
+		}
+	}
+	wCount := 0
+	rem := words[:lastSp]
+	for len(rem) > 0 {
+		sp := findByte(rem, ' ')
+		var w []byte
+		if sp < 0 {
+			w, rem = rem, nil
+		} else {
+			w, rem = rem[:sp], rem[sp+1:]
+		}
+		if len(w) == 0 {
+			return false
+		}
+		for _, c := range w {
+			if !isASCIIAlphaByte(c) {
+				return false
+			}
+		}
+		wCount++
+	}
+	return wCount >= 1 && wCount <= 5
+}
+
+func matchLabelledTimestamp(b []byte) bool {
+	col := findByte(b, ':')
+	if col < 3 || col+2 >= len(b) || b[col+1] != ' ' || !isASCIIAlphaByte(b[0]) {
+		return false
+	}
+	label := b[:col]
+	if !sliceHasSuffixASCII(label, "_at") && !sliceHasSuffixASCII(label, "time") && !sliceHasSuffixASCII(label, "timestamp") {
+		return false
+	}
+	for _, c := range label[1:] {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' {
+			return false
+		}
+	}
+	v := b[col+2:]
+	if len(v) < 20 || v[len(v)-1] != 'Z' || v[4] != '-' || v[7] != '-' || v[10] != 'T' || v[13] != ':' || v[16] != ':' {
+		return false
+	}
+	for _, k := range [...]int{0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18} {
+		if !jsonDigit(v[k]) {
+			return false
+		}
+	}
+	if len(v) == 20 {
+		return true
+	}
+	if v[19] != '.' || len(v) < 22 {
+		return false
+	}
+	for _, c := range v[20 : len(v)-1] {
+		if !jsonDigit(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchContactURI(b []byte) bool {
+	if !sliceHasPrefixASCII(b, "tel:+") && !sliceHasPrefixASCII(b, "sms:+") {
+		return false
+	}
+	rest := b[5:]
+	if len(rest) < 6 || len(rest) > 24 {
+		return false
+	}
+	digits := 0
+	for _, c := range rest {
+		if jsonDigit(c) {
+			digits++
+		} else if c != '-' && c != ' ' {
+			return false
+		}
+	}
+	return digits >= 6 && digits <= 15
+}
+
+func matchDisplayFile(b []byte) bool {
+	dot := findByte(b, '.')
+	if dot < 1 || dot+2 > len(b) || len(b) > 64 {
+		return false
+	}
+	stem, ext := b[:dot], b[dot+1:]
+	if !isASCIIAlphaByte(stem[0]) {
+		return false
+	}
+	for _, c := range stem {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	switch {
+	case eqFoldASCII(ext, "txt"), eqFoldASCII(ext, "csv"), eqFoldASCII(ext, "json"), eqFoldASCII(ext, "pdf"),
+		eqFoldASCII(ext, "png"), eqFoldASCII(ext, "jpg"), eqFoldASCII(ext, "jpeg"), eqFoldASCII(ext, "svg"),
+		eqFoldASCII(ext, "md"), eqFoldASCII(ext, "doc"), eqFoldASCII(ext, "docx"), eqFoldASCII(ext, "xlsx"):
+		return true
+	}
+	return false
+}
+
+func matchDisplayNumber(b []byte) bool {
+	// e.g. "Total: 1,234" or "1,234,567" or "Count: 12,345.67"
+	if len(b) < 5 || len(b) > 48 || !jsonDigit(b[len(b)-1]) {
+		return false
+	}
+	num := b
+	if col := findByte(b, ':'); col > 0 {
+		if col+2 >= len(b) || b[col+1] != ' ' {
+			return false
+		}
+		for _, c := range b[:col] {
+			if !isASCIIAlphaByte(c) && c != ' ' && c != '_' && c != '-' {
+				return false
+			}
+		}
+		num = b[col+2:]
+	}
+	groups := 0
+	gLen := 0
+	for i := 0; i < len(num); i++ {
+		c := num[i]
+		if jsonDigit(c) {
+			gLen++
+		} else if c == ',' {
+			if gLen < 1 || gLen > 3 || (groups > 0 && gLen != 3) {
+				return false
+			}
+			groups++
+			gLen = 0
+		} else if c == '.' {
+			if groups == 0 || gLen != 3 || i+1 >= len(num) {
+				return false
+			}
+			for _, d := range num[i+1:] {
+				if !jsonDigit(d) {
+					return false
+				}
+			}
+			return true
+		} else {
+			return false
+		}
+	}
+	return groups > 0 && gLen == 3
+}
+
+func matchNumberedFile(b []byte) bool {
+	// e.g. "report (1).pdf" or "document(2).txt"
+	lp := findByte(b, '(')
+	rp := findByte(b, ')')
+	if lp < 1 || rp <= lp+1 || rp+2 >= len(b) || b[rp+1] != '.' {
+		return false
+	}
+	for _, c := range b[:lp] {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '-' && c != ' ' {
+			return false
+		}
+	}
+	for _, c := range b[lp+1 : rp] {
+		if !jsonDigit(c) {
+			return false
+		}
+	}
+	ext := b[rp+2:]
+	return eqFoldASCII(ext, "txt") || eqFoldASCII(ext, "csv") || eqFoldASCII(ext, "json") || eqFoldASCII(ext, "pdf") ||
+		eqFoldASCII(ext, "png") || eqFoldASCII(ext, "jpg") || eqFoldASCII(ext, "docx") || eqFoldASCII(ext, "xlsx")
+}
+
+func matchColumnTransform(b []byte) bool {
+	// Safe column function expression like "UPPER(first_name)" or "TRIM(email)"
+	lp := findByte(b, '(')
+	if lp < 2 || lp+2 >= len(b) || b[len(b)-1] != ')' {
+		return false
+	}
+	fn := b[:lp]
+	if !eqFoldASCII(fn, "upper") && !eqFoldASCII(fn, "lower") && !eqFoldASCII(fn, "trim") && !eqFoldASCII(fn, "len") &&
+		!eqFoldASCII(fn, "length") && !eqFoldASCII(fn, "count") && !eqFoldASCII(fn, "sum") && !eqFoldASCII(fn, "avg") &&
+		!eqFoldASCII(fn, "min") && !eqFoldASCII(fn, "max") && !eqFoldASCII(fn, "round") && !eqFoldASCII(fn, "abs") {
+		return false
+	}
+	arg := b[lp+1 : len(b)-1]
+	if len(arg) == 0 || len(arg) > 48 || !isASCIIAlphaByte(arg[0]) {
+		return false
+	}
+	for _, c := range arg {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func matchMemberFilter(b []byte) bool {
+	// Simple JSONPath read-only selector like $.items[0] or $.store.book[0].title or $[0]
+	if len(b) < 4 || len(b) > 96 || b[0] != '$' || b[len(b)-1] != ']' {
+		return false
+	}
+	for i := 1; i < len(b); i++ {
+		c := b[i]
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' && c != '[' && c != ']' && c != '_' && c != '-' && c != '*' {
+			return false
+		}
+	}
+	return true
 }

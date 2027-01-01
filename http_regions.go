@@ -158,6 +158,7 @@ type HTTPRegionWorkspace struct {
 	late               []retainedSpectrum
 	fastTopLate        []fastDelayedSlot
 	fastIdentLate      []fastDelayedSlot
+	vScreenBuf         PVec2x
 	out                []HTTPRegion
 	peak               [5]float32
 
@@ -179,6 +180,11 @@ type httpEmitState struct {
 	pendingKeyPar    int
 	pendingPart      string
 	hasIdentifiers   bool
+	settingNameIdx   int
+	settingBodyIdx   int
+	settingNamed     settingFormat
+	settingParsed    settingFormat
+	settingEscAngles bool
 }
 
 // SetLegacyJSONStrings reproduces the earlier screening projections in
@@ -357,6 +363,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if err := w.session.resetHTTPPtr(plans.FlowRequest, 0, w.emitFn); err != nil {
 		return HTTPRegionReport{}, err
 	}
+	w.session.session.consumer.refocus = w.refocus
+	if w.session.session.consumer.fold != nil {
+		w.session.session.consumer.fold.refocus = w.refocus
+	}
 	w.attachFastFieldHook()
 	used, err := w.session.Feed(rawReq, true)
 	if err != nil {
@@ -396,6 +406,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorAuthTamper, ragel.TrackRaw)
 		} else if proto.jsonParserDiff {
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorJSONParser, ragel.TrackRaw)
+		}
+		if w.emitSt.settingNamed != 0 && w.emitSt.settingNamed == w.emitSt.settingParsed {
+			w.context.settings = finalizeSettingPair(b, &w.emitSt)
 		}
 	}
 	if !cov.Done || cov.CoreStatus&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
@@ -672,14 +685,90 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 
 	dsk := res.deferredSketch
 	hasDelayed := dsk.Width() > 0 && v != nil
-	var vScreenBuf PVec2x
-	if w.context.screen && !isIdent && res.liveStats != nil && v != nil && w.emitPayloadPlan != nil &&
-		v[DimPrimSQLFunc] > 0 && v[DimPrimSQLFunc] < .8 && v[DimPrimSQLFunc] == v[Dim2xSubSQLiTimeError] {
-		if canScreenSQLTimeConjunction(v, res.liveStats, res.liveAct, w.emitPayloadPlan) {
-			vScreenBuf = *v
-			vScreenBuf[DimPrimSQLFunc] = 0
-			vScreenBuf[Dim2xSubSQLiTimeError] = 0
-			v = &vScreenBuf
+	if w.context.screen && !isIdent && res.liveStats != nil && v != nil && w.emitPayloadPlan != nil {
+		pl := w.emitPayloadPlan
+		fl := &pl.flags
+		if v[DimPrimSQLFunc] > 0 && v[DimPrimSQLFunc] < .8 && v[DimPrimSQLFunc] == v[Dim2xSubSQLiTimeError] {
+			if canScreenSQLTimeConjunction(v, res.liveStats, res.liveAct, pl) {
+				w.vScreenBuf = *v
+				w.vScreenBuf[DimPrimSQLFunc] = 0
+				w.vScreenBuf[Dim2xSubSQLiTimeError] = 0
+				v = &w.vScreenBuf
+			}
+		}
+		if !truncated && !w.context.securityReport.active && !w.context.telemetry.active {
+			hasDecLive := res.liveStats.HasDecoded && res.liveStats.NormLen > 0 && res.liveAct.Available(ragel.TrackDecoded)
+			if (loc == LocQuery || loc == LocBody) && res.liveStats.NullBytes == 0 && res.liveStats.ValidUTF8 && !res.liveStats.HasFences {
+				if v[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk && loneRecordSignal(v, Dim2xSubCRLFHeaderSplit) &&
+					res.liveAct.VisibleFlag(hasDecLive, fl.recordTextBenign) {
+					if v != &w.vScreenBuf {
+						w.vScreenBuf = *v
+						v = &w.vScreenBuf
+					}
+					w.vScreenBuf[Dim2xSubCRLFHeaderSplit] = 0
+					w.vScreenBuf[Dim2xMultiPrimConfirm] = 0
+				} else if v[DimPrimSensitivePath] >= minHTTPValueRisk && loneRecordSignal(v, DimPrimSensitivePath) &&
+					res.liveAct.VisibleFlag(hasDecLive, fl.recordLogBenign) {
+					if v != &w.vScreenBuf {
+						w.vScreenBuf = *v
+						v = &w.vScreenBuf
+					}
+					w.vScreenBuf[DimPrimSensitivePath] = 0
+					w.vScreenBuf[Dim2xMultiPrimConfirm] = 0
+				}
+			}
+			if id.Part == plans.FlowTarget && !res.liveStats.HasDecoded &&
+				v[DimPrimSensitivePath] >= minHTTPValueRisk && loneRecordSignal(v, DimPrimSensitivePath) &&
+				!res.liveAct.Flag(ragel.TrackRaw, fl.pathSensitiveWire) {
+				if v != &w.vScreenBuf {
+					w.vScreenBuf = *v
+					v = &w.vScreenBuf
+				}
+				w.vScreenBuf[DimPrimSensitivePath] = 0
+				w.vScreenBuf[Dim2xMultiPrimConfirm] = 0
+			}
+			if res.View == ragel.JSONView && !res.Shared && !res.liveStats.HasDecoded &&
+				res.liveStats.URLEncBytes == 0 && res.liveStats.HexUniEsc == 0 && res.liveStats.Freq['%'] == 0 &&
+				v[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk && loneRecordSignal(v, Dim2xSubCRLFHeaderSplit) &&
+				!res.liveAct.Flag(ragel.TrackRaw, fl.headerTransition) &&
+				res.liveAct.Register(ragel.TrackRaw, pl.regs.scalarProofBehavior) == 0 {
+				if v != &w.vScreenBuf {
+					w.vScreenBuf = *v
+					v = &w.vScreenBuf
+				}
+				w.vScreenBuf[Dim2xSubCRLFHeaderSplit] = 0
+				w.vScreenBuf[Dim2xMultiPrimConfirm] = 0
+			}
+			if (loc == LocQuery || loc == LocBody) && (container == httpForm || container == httpJSON || loc == LocQuery) &&
+				res.liveStats.NullBytes == 0 && res.liveStats.ValidUTF8 && !res.liveStats.HasFences {
+				switch name {
+				case "file", "filename":
+					if st.settingNameIdx == 0 && v[DimPrimSensitivePath] >= minHTTPValueRisk &&
+						loneRecordSignalExcept(v, DimPrimSensitivePath, Dim2xShortProbeRisk) {
+						if res.liveAct.VisibleFlag(hasDecLive, fl.settingNameINI) {
+							st.settingNameIdx, st.settingNamed = idx+1, sectionSettings
+						} else if res.liveAct.VisibleFlag(hasDecLive, fl.settingNameConfig) {
+							st.settingNameIdx, st.settingNamed = idx+1, elementSettings
+						}
+					}
+				case "content", "fileContent", "file_content":
+					if st.settingBodyIdx == 0 {
+						if res.liveAct.VisibleFlag(hasDecLive, fl.settingBodyINI) &&
+							maxParamSlotAttack(v) == 0 && v[DimReconScannerSignal] == 0 && v[DimEvasionUnicodeSplit] == 0 {
+							st.settingBodyIdx, st.settingParsed = idx+1, sectionSettings
+						} else if res.liveAct.VisibleFlag(hasDecLive, fl.settingBodyConfig) {
+							if maxParamSlotAttack(v) == 0 && v[DimReconScannerSignal] == 0 && v[DimEvasionUnicodeSplit] == 0 {
+								st.settingBodyIdx, st.settingParsed = idx+1, elementSettings
+							} else if container == httpJSON && v[Dim2xEvasionPackerObfusc] == .92 &&
+								loneRecordSignal(v, Dim2xEvasionPackerObfusc) &&
+								res.liveStats.B64Len == 0 && res.liveStats.URLEncBytes == 0 &&
+								res.liveStats.HTMLEntCount == 0 && res.liveStats.CommentHits == 0 {
+								st.settingBodyIdx, st.settingParsed, st.settingEscAngles = idx+1, elementSettings, true
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	risk := maxParamSlotAttack(v)

@@ -83,7 +83,9 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 		ids.flags.xmlCloseTag, ids.flags.htmlDocMarkup,
 		ids.flags.urlAuthCue, ids.flags.urlSchemePrefix,
 		ids.flags.cleanDangerRedirCandidate, ids.flags.publicDocConfigSlugURL,
-		ids.flags.inertXMLDoc, ids.flags.inertHTMLDoc, ids.flags.inertLineDoc,
+		ids.flags.inertXMLDoc, ids.flags.inertHTMLDoc, ids.flags.inertHTMLExact, ids.flags.inertHTMLSplitTail, ids.flags.inertLineDoc,
+		ids.flags.closedSearch, ids.flags.recordTextBenign, ids.flags.recordLogBenign, ids.flags.pathSensitiveWire,
+		ids.flags.settingNameINI, ids.flags.settingNameConfig, ids.flags.ssTrigSettings,
 		ids.flags.inertLinkDec, ids.flags.exactInertLinkDec,
 		ids.flags.embeddedFileWord, ids.flags.proseOrSearchURL, ids.flags.docRefSuppressed,
 		ids.flags.partFnPrimaryScript, ids.flags.partFnSafeExt,
@@ -109,12 +111,12 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 }
 
 type segmentPolicy struct {
-	retain                                  *coordinateFacts
-	detail                                  *documentProjection
-	sp                                      SegmentSpan
-	whole, imbalance                        int
-	unclosed, outer, focus, reuse, detector bool
-	profile                                 SensitivityProfile
+	retain                                           *coordinateFacts
+	detail                                           *documentProjection
+	sp                                               SegmentSpan
+	whole, imbalance                                 int
+	unclosed, outer, focus, refocus, reuse, detector bool
+	profile                                          SensitivityProfile
 }
 
 func partSpan(p ragel.Partition) SegmentSpan {
@@ -169,7 +171,7 @@ func (p *payloadActions) prepareMeasured(s *segmentSeed, a ragel.FlowActions, d 
 	q := vectorFrame{frameInputs: frameInputs{profile: d.profile, whole: d.whole, segment: n, width: n, unclosed: d.unclosed, imbalance: d.imbalance}}
 	q.prepare(&in, &s.cv, d.sp, &sum, d.outer, d.reuse, &s.columns)
 	s.sum, s.frame = sum, q.frameInputs
-	if d.focus && q.allowsFocus() {
+	if d.focus && (!d.detector || d.refocus) && q.allowsFocus() {
 		gate := vecplan.FocusWindow()
 		repeated, known := a.Repetition()
 		end := int(act.Register(ragel.TrackRaw, p.regs.scriptEnd))

@@ -442,21 +442,25 @@ func benignSettingsVote(x *[islandDims]float32) bool {
 // Only the parent and its derived confirmation may be explained. In
 // particular an address does not account for traversal or redirect syntax.
 func loneRecordSignal(v *PVec2x, slot int) bool {
+	return loneRecordSignalExcept(v, slot, -1)
+}
+
+func loneRecordSignalExcept(v *PVec2x, slot, ignore int) bool {
 	if v[slot] == 0 || v[DimReconScannerSignal] != 0 || v[DimEvasionUnicodeSplit] != 0 {
 		return false
 	}
 	for i := DimPrimSQLDML; i <= DimPrimPromptInj; i++ {
-		if i != slot && v[i] > 0 {
+		if i != slot && i != ignore && v[i] > 0 {
 			return false
 		}
 	}
 	for i := Dim2xSubSQLiUnionStack; i <= Dim2xFormatProtoAnomaly; i++ {
-		if i != slot && v[i] > 0 {
+		if i != slot && i != ignore && v[i] > 0 {
 			return false
 		}
 	}
 	for i := Dim2xShortProbeRisk; i <= Dim2xSubURLAuthorityRisk; i++ {
-		if i == slot || i == Dim2xSubURLAuthorityRisk && slot == DimPrimSSRFNetScheme {
+		if i == slot || i == ignore || i == Dim2xSubURLAuthorityRisk && slot == DimPrimSSRFNetScheme {
 			continue
 		}
 		if v[i] > 0 {
