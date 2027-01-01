@@ -64,24 +64,45 @@ type payloadRegIDs struct {
 	morphemeDecision            ragel.RegID
 	morphemeSpanStart           ragel.RegID
 	morphemeSpanEnd             ragel.RegID
+	structColdBehavior          ragel.RegID
 }
 
+// Context constraint flags packed into bits 8..18 of structColdBehavior
+// (low 8 bits carry scalarBeh* codes).
+const (
+	structFlagNotHeader        int32 = 1 << 8  // do not fire on LocHeader
+	structFlagNotPath          int32 = 1 << 9  // do not fire on LocPath (e.g. FileUpload)
+	structFlagNotOpaqueBody    int32 = 1 << 10 // do not fire on LocBody + (httpOpaque|httpMultipart)
+	structFlagNotIdentityKey   int32 = 1 << 11 // do not fire when key is identityTarget
+	structFlagFormOrCookieDec  int32 = 1 << 12 // on TrackDecoded, require NestedLayers<=1 && (isForm||LocCookie)
+	structFlagNotPassiveKey    int32 = 1 << 13 // do not fire when key is passive (Resource path)
+	structFlagDecodedView      int32 = 1 << 14 // evidence came from JSON/percent decoded view
+	structFlagBodyOnly         int32 = 1 << 15 // requires LocBody + (httpOpaque|httpMultipart)
+	structFlagPayloadSkip      int32 = 1 << 16 // skip on standalone payload_detect (HTTP-only constraint)
+	structFlagRequireScalarVec int32 = 1 << 17 // require behaviorScalarVec(v) (no source/article/minJS suppression)
+	structFlagRequireNoProse   int32 = 1 << 18 // also suppress when Dim2xSuppressProse > 0
+	structFlagFormOnly         int32 = 1 << 19 // requires LocQuery or httpForm ('+' decoded as space)
+	structFlagPathOnly         int32 = 1 << 20 // requires LocPath (leading '/' stripped before Base64)
+)
+
 type payloadSubIDs struct {
-	uriAuth           ragel.SubMachineID
-	uriRedir          ragel.SubMachineID
-	regexDef          ragel.SubMachineID
-	configLog         ragel.SubMachineID
-	shortShellTail    ragel.SubMachineID
-	docCtx            ragel.SubMachineID
-	regionGrams       ragel.SubMachineID
-	descriptorLiteral ragel.SubMachineID
-	qualifiedLabel    ragel.SubMachineID
-	quantityLabel     ragel.SubMachineID
+	uriAuth            ragel.SubMachineID
+	uriRedir           ragel.SubMachineID
+	regexDef           ragel.SubMachineID
+	configLog          ragel.SubMachineID
+	shortShellTail     ragel.SubMachineID
+	docCtx             ragel.SubMachineID
+	regionGrams        ragel.SubMachineID
+	descriptorLiteral  ragel.SubMachineID
+	qualifiedLabel     ragel.SubMachineID
+	quantityLabel      ragel.SubMachineID
 	scalarStream       ragel.SubMachineID
 	scalarProveRare    ragel.SubMachineID
 	scalarDecodedProve ragel.SubMachineID
 	scalarBase64Prove  ragel.SubMachineID
 	morphemeIsland     ragel.SubMachineID
+	structCold         ragel.SubMachineID
+	wireB64Cold        ragel.SubMachineID
 }
 
 type payloadDFAIDs struct {

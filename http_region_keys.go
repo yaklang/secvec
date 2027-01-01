@@ -94,6 +94,7 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		SkipTracks:      (1 << ragel.TrackDecoded) | (1 << ragel.TrackBase64),
 		PostDecodeEOF:   true,
 	})
+	registerStructColdEOFGuards(b, s)
 }
 
 // These observers depend only on events committed before sub-machine
@@ -262,8 +263,32 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 	if entered&(1<<s.subs.scalarBase64Prove) != 0 {
 		n := ctx.TrackLen()
 		st := ctx.Stats()
-		if ctx.Track() != ragel.TrackBase64 || n < 3 || n > maxProofBytes || st.HasFences || st.BytesTotal > 384 {
+		if ctx.Track() != ragel.TrackBase64 || n < 3 || n > maxProofBytes || st.HasFences || st.BytesTotal > 6144 {
 			entered &^= 1 << s.subs.scalarBase64Prove
+		}
+	}
+	if entered&(1<<s.subs.structCold) != 0 {
+		tr := ctx.Track()
+		n := ctx.TrackLen()
+		st := ctx.Stats()
+		m := &st.RawByteMask
+		if tr == ragel.TrackDecoded {
+			m = &st.NormByteMask
+		}
+		if !structColdCandidate(ctx, s, tr, n, st, m) {
+			entered &^= 1 << s.subs.structCold
+		}
+	}
+	if entered&(1<<s.subs.wireB64Cold) != 0 {
+		tr := ctx.Track()
+		n := ctx.TrackLen()
+		st := ctx.Stats()
+		m := &st.RawByteMask
+		if tr == ragel.TrackDecoded {
+			m = &st.NormByteMask
+		}
+		if entered&(1<<s.subs.structCold) != 0 || !structColdCandidate(ctx, s, tr, n, st, m) {
+			entered &^= 1 << s.subs.wireB64Cold
 		}
 	}
 	if entered&(1<<s.subs.morphemeIsland) != 0 {
@@ -304,7 +329,7 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 		if ctx.Track() != ragel.TrackRaw || n < 3 || n > 4096 || st.HasFences ||
 			alreadyExploit ||
 			!morphemeL0Candidate(n, &st.RawTrim, &st.RawByteMask, st.Spaces) ||
-			(!morphemeGateAny(n, st) && !ctx.Flag(f.ssTrigUpload)) {
+			(!morphemeGateAny(n, st) && !ctx.Flag(f.ssTrigUpload) && !(ctx.Flag(f.systemdBad) && st.RawByteMask[0]&(1<<'&') != 0)) {
 			entered &^= 1 << s.subs.morphemeIsland
 		} else if ctx.Flag(s.flags.uriSchemeHTTP) && !ctx.HasAnyChain() &&
 			!ctx.Flag(s.flags.midSlashDotDot) && !ctx.Flag(s.flags.trailingDotDot) &&

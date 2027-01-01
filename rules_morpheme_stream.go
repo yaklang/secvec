@@ -287,6 +287,16 @@ func morphemeNetworkFileRaw(n int, t ragel.TrackTrimStats, m [4]uint64) bool {
 	return n <= 3*morpheme.MaxLayoutBytes && t.FirstByte == '\\' && m[0]&(1<<'.') != 0
 }
 
+func countByteSlice(b []byte, c byte) int {
+	n := 0
+	for i := 0; i < len(b); i++ {
+		if b[i] == c {
+			n++
+		}
+	}
+	return n
+}
+
 func morphemeHexNibble(b byte) (byte, bool) {
 	switch {
 	case b >= '0' && b <= '9':
@@ -341,11 +351,19 @@ func morphemeTransferExact(buf []byte, st *ragel.StreamStats) bool {
 
 func hasPctLineBreakBytes(buf []byte) bool {
 	for i := 0; i+2 < len(buf); i++ {
-		if buf[i] == '%' && buf[i+1] == '0' {
-			c := buf[i+2] | 0x20
-			if c == 'a' || c == 'd' {
-				return true
-			}
+		if buf[i] != '%' {
+			continue
+		}
+		b1 := buf[i+1] | 0x20
+		b2 := buf[i+2] | 0x20
+		if b1 == '0' && (b2 == 'a' || b2 == 'd') {
+			return true
+		}
+		// Double-encoded (%250a / %250d), %u000a / %u000d, overlong %c0%8a / %c0%8d,
+		// or UTF-8 line/paragraph separators (%e2%80%a8 / %e2%80%a9) / fullwidth %ef%bc.
+		if (b1 == '2' && b2 == '5') || b1 == 'u' ||
+			(b1 == 'c' && b2 == '0') || (b1 == 'e' && (b2 == '2' || b2 == 'f')) {
+			return true
 		}
 	}
 	return false
@@ -616,7 +634,8 @@ func morphemeLinePairExact(buf []byte, st *ragel.StreamStats) bool {
 	const parts = 1<<':' | 1<<'/' | 1<<'.' | 1<<'<' | 1<<'>' | 1<<';' | 1<<'='
 	comb0 := st.RawByteMask[0] | st.NormByteMask[0]
 	comb1 := st.RawByteMask[1] | st.NormByteMask[1]
-	if st.RawByteMask[0]&(1<<'%') != 0 && comb0&parts == parts && hasPctLineBreakBytes(buf) {
+	if st.RawByteMask[0]&(1<<'%') != 0 && comb0&parts == parts &&
+		(comb0&(1<<'\n'|1<<'\r') != 0 || hasPctLineBreakBytes(buf)) {
 		return true
 	}
 	if comb1&(1<<('\\'-64)) != 0 && comb0&(1<<':'|1<<'-') == (1<<':'|1<<'-') {
@@ -729,7 +748,13 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 		lit &^= LampBit(LampSQLPredicate) | LampBit(LampSQLProjection) | LampBit(LampQuotedSeq)
 	}
 	if !g.predicate && !g.shell {
-		lit &^= LampBit(LampShellDispatch)
+		if lit.Has(LampShellDispatch) && (m[0]|st.NormByteMask[0])&(1<<'&') != 0 &&
+			st.RawMaxBracketNest == 0 && (m[0]|st.NormByteMask[0])&(1<<'('|1<<')'|1<<'<'|1<<'\n'|1<<'\r') == 0 &&
+			countByteSlice(buf, '&') >= 2 {
+			g.shell = true
+		} else {
+			lit &^= LampBit(LampShellDispatch)
+		}
 	}
 	if !g.htmlMarkup {
 		lit &^= LampBit(LampHTMLMarkup)
@@ -831,9 +856,25 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 		return
 	}
 
-	// Switch JSON-escaped values (linePair/mapping) to ModeJSON when no '%'/'&'
-	// transport exists so JSON `\n`/`\r`/`\uXXXX` layout escapes decode cleanly.
-	if mode == morpheme.ModePayload && hasBackslash && !hasPct && m[0]&(1<<'&') == 0 && (linePair || mapping) {
+	// Switch JSON-escaped or raw Apache RewriteCond/mapping values cleanly:
+	// - When mapping has real URL percent-encoding or '+'-as-space (without JSON \n breaks),
+	//   use ModeForm even if regex patterns contain literal `\.` backslashes.
+	// - When linePair/mapping has backslash escapes and no real %XX URL encoding (even if
+	//   Apache `%{REQUEST_URI}` contains literal `%`), use ModeJSON.
+	// - When mapping has literal `%` (e.g. `%{REQUEST_URI}`) without real %XX, '+', or `\`,
+	//   use ModeHTTPField + SingleView so ModeForm does not reject literal `%{`.
+	if mapping {
+		if (st.URLEncBytes > 0 || hasPlusNoSpace) && !hasJSONLineBreakBytes(buf) {
+			mode = morpheme.ModeForm
+			singleView = false
+		} else if hasBackslash && st.URLEncBytes == 0 && m[0]&(1<<'&') == 0 {
+			mode = morpheme.ModeJSON
+			singleView = false
+		} else if !hasBackslash && st.URLEncBytes == 0 && !hasPlusNoSpace && m[0]&(1<<'&') == 0 && m[2]|m[3] == 0 {
+			mode = morpheme.ModeHTTPField
+			singleView = true
+		}
+	} else if mode == morpheme.ModePayload && hasBackslash && st.URLEncBytes == 0 && m[0]&(1<<'&') == 0 && linePair {
 		mode = morpheme.ModeJSON
 	}
 
@@ -1034,6 +1075,13 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 		}
 	}
 	if linePair {
+		if binding || escaped {
+			w.ReduceField(buf, mode, morpheme.FieldRequest{
+				Words:          &words,
+				Pair:           true,
+				ActiveGrammars: LampsToActiveGrammars(LampBit(LampEscapedLinePair), false),
+			})
+		}
 		if d := splitReference(w); d.recover {
 			emit(d, morphemeBitRelation)
 			return

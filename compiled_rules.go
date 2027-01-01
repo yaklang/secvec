@@ -342,6 +342,10 @@ type payloadFlagIDs struct {
 	ssTrigXML               ragel.FlagID
 	ssTrigSQLCase           ragel.FlagID
 	ssTrigProve             ragel.FlagID
+	coldWireCue             ragel.FlagID
+	coldUploadPathCue       ragel.FlagID
+	coldHPPCue              ragel.FlagID
+	coldMiscCue             ragel.FlagID
 	uaMozilla5              ragel.FlagID
 	uaBrowserEngine         ragel.FlagID
 	uaScannerTool           ragel.FlagID

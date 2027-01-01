@@ -190,10 +190,26 @@ func entity(s ragel.States, reply, detector bool) {
 		}
 	}
 	const hex = "0123456789abcdefABCDEF"
+	const nzHex = "123456789abcdefABCDEF"
 	bad := ragel.Otherwise("broken", ragel.Flush(), malformed)
 	s["broken"] = []ragel.Edge{ragel.On("\n", "opaque"), ragel.Otherwise(""), ragel.AtEnd(ragel.Flush())}
 	s["opaque"] = []ragel.Edge{ragel.Otherwise("", ragel.Take(Opaque)), ragel.AtEnd(ragel.Flush())}
-	s["chunk-size"] = []ragel.Edge{ragel.On(hex, "chunk-digits", ragel.Digit(16)), bad}
+	if !reply && detector {
+		s["chunk-size"] = []ragel.Edge{
+			ragel.On("0", "chunk-zero", ragel.Digit(16)),
+			ragel.On(nzHex, "chunk-digits", ragel.Digit(16)),
+			bad,
+		}
+		s["chunk-zero"] = []ragel.Edge{
+			ragel.On("0", "chunk-digits", ragel.Digit(16), malformed),
+			ragel.On(nzHex, "chunk-digits", ragel.Digit(16)),
+			ragel.On(";", "extension"),
+			ragel.On("\r", "chunk-lf"),
+			bad,
+		}
+	} else {
+		s["chunk-size"] = []ragel.Edge{ragel.On(hex, "chunk-digits", ragel.Digit(16)), bad}
+	}
 	s["chunk-digits"] = []ragel.Edge{
 		ragel.On(hex, "", ragel.Digit(16)), ragel.On(";", "extension"), ragel.On("\r", "chunk-lf"), bad,
 	}
@@ -207,9 +223,27 @@ func entity(s ragel.States, reply, detector bool) {
 	s["chunk-lf"] = []ragel.Edge{ragel.On("\n", "body", payload...), bad}
 	s["chunk-cr"] = []ragel.Edge{ragel.On("\r", "chunk-end"), bad}
 	s["chunk-end"] = []ragel.Edge{ragel.On("\n", "chunk-size"), bad}
-	s["trailers"] = []ragel.Edge{
-		ragel.On("\r", "last-lf"), ragel.On("\n", "", ragel.Stop()),
-		ragel.Otherwise("trailer-name", ragel.Take(TrailerName)),
+	if !reply && detector {
+		s["trailers"] = []ragel.Edge{
+			ragel.On("\r", "last-lf"), ragel.On("\n", "chunk-surplus-ws"),
+			ragel.Otherwise("trailer-name", ragel.Take(TrailerName)),
+		}
+		s["last-lf"] = []ragel.Edge{ragel.On("\n", "chunk-surplus-ws"), bad}
+		s["chunk-surplus-ws"] = []ragel.Edge{
+			ragel.On(" \t\r\n", ""),
+			ragel.Otherwise("chunk-surplus", ragel.Report(ragel.Partial), ragel.Take(ChunkSurplus)),
+			ragel.AtEnd(),
+		}
+		s["chunk-surplus"] = []ragel.Edge{
+			ragel.Otherwise("", ragel.Take(ChunkSurplus)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+	} else {
+		s["trailers"] = []ragel.Edge{
+			ragel.On("\r", "last-lf"), ragel.On("\n", "", ragel.Stop()),
+			ragel.Otherwise("trailer-name", ragel.Take(TrailerName)),
+		}
+		s["last-lf"] = []ragel.Edge{ragel.On("\n", "", ragel.Stop()), bad}
 	}
 	s["trailer-name"] = []ragel.Edge{
 		ragel.On(":", "trailer-value", ragel.Emit(TrailerName)),
@@ -221,5 +255,4 @@ func entity(s ragel.States, reply, detector bool) {
 		ragel.On("\n", "trailers", ragel.Emit(TrailerValue)), ragel.Otherwise("", ragel.Take(TrailerValue)),
 	}
 	s["trailer-lf"] = []ragel.Edge{ragel.On("\n", "trailers"), bad}
-	s["last-lf"] = []ragel.Edge{ragel.On("\n", "", ragel.Stop()), bad}
 }

@@ -8,11 +8,30 @@ func headers(s ragel.States, reply, detector bool) {
 		cookie = nameSetCookie
 	}
 	end := endHeaders(reply, detector)
-	s["header"] = []ragel.Edge{
-		ragel.On("\r", "head-lf"),
-		ragel.On("\n", "body", end...),
-		ragel.On(": \t", "bad-line", malformed),
-		ragel.Otherwise("name", ragel.Take(HeaderName)),
+	if detector {
+		s["header"] = []ragel.Edge{
+			ragel.On("\r", "head-lf"),
+			ragel.On("\n", "body", end...),
+			ragel.On(": \t", "bad-hdr-line", malformed, ragel.Take(BadHeaderLine)),
+			ragel.Otherwise("name", ragel.Take(HeaderName)),
+		}
+		s["bad-hdr-line"] = []ragel.Edge{
+			ragel.On("\r", "bad-hdr-lf", ragel.Emit(BadHeaderLine)),
+			ragel.On("\n", "header", ragel.Emit(BadHeaderLine)),
+			ragel.Otherwise("", ragel.Take(BadHeaderLine)),
+			ragel.AtEnd(ragel.Flush()),
+		}
+		s["bad-hdr-lf"] = []ragel.Edge{
+			ragel.On("\n", "header"),
+			ragel.Otherwise("bad-line", malformed),
+		}
+	} else {
+		s["header"] = []ragel.Edge{
+			ragel.On("\r", "head-lf"),
+			ragel.On("\n", "body", end...),
+			ragel.On(": \t", "bad-line", malformed),
+			ragel.Otherwise("name", ragel.Take(HeaderName)),
+		}
 	}
 	s["name"] = []ragel.Edge{
 		ragel.On(":", "value-start", ragel.Link(HeaderName),

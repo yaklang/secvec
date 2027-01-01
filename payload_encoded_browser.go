@@ -58,8 +58,33 @@ func foldedEntityCall(b []byte) bool {
 func encodedBrowserDocument(raw []byte, percent bool) bool {
 	return (*fieldProjections)(nil).encodedBrowserDocument(raw, percent)
 }
+func dataActiveBase64Body(b []byte) ([]byte, bool) {
+	if len(b) < 16 || !sliceHasPrefixASCII(b, "data:") {
+		return nil, false
+	}
+	rest := b[5:]
+	limit := min(len(rest), 72)
+	comma := findByte(rest[:limit], ',')
+	if comma < 7 {
+		return nil, false
+	}
+	hdr := rest[:comma]
+	if !sliceHasSuffixASCII(hdr, ";base64") {
+		return nil, false
+	}
+	mt := hdr[:len(hdr)-7]
+	if semi := findByte(mt, ';'); semi >= 0 {
+		mt = mt[:semi]
+	}
+	if len(mt) == 0 || eqFoldASCII(mt, "text/html") || eqFoldASCII(mt, "image/svg+xml") ||
+		eqFoldASCII(mt, "application/xhtml+xml") || eqFoldASCII(mt, "text/xml") ||
+		eqFoldASCII(mt, "application/xml") {
+		return rest[comma+1:], true
+	}
+	return nil, false
+}
+
 func (views *fieldProjections) encodedBrowserDocument(raw []byte, percent bool) bool {
-	const prefix = "data:text/html;base64,"
 	if len(raw) < 10 || len(raw) > maxProofBytes {
 		return false
 	}
@@ -81,12 +106,11 @@ func (views *fieldProjections) encodedBrowserDocument(raw []byte, percent bool) 
 				break
 			}
 		}
-	} else if !sliceHasPrefixASCII(b, prefix) {
+	} else if _, ok := dataActiveBase64Body(b); !ok {
 		return false
 	}
-	if sliceHasPrefixASCII(b, prefix) {
-		text := b[len(prefix):]
-		if len(text) < 16 || len(text)%4 != 0 || findByte(text, '\n') >= 0 || findByte(text, '\r') >= 0 {
+	if text, ok := dataActiveBase64Body(b); ok {
+		if len(text) < 12 || len(text)%4 != 0 || findByte(text, '\n') >= 0 || findByte(text, '\r') >= 0 {
 			return false
 		}
 		var decoded [768]byte

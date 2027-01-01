@@ -36,6 +36,7 @@ type httpParamBatch struct {
 	formHint            bool
 	jsonLDKnown, jsonLD bool
 	wireIntegrity       httpWireIntegrityState
+	formBindings        *ragel.FieldBindings
 	slots               []httpParamRef
 	rawSlices           [][]byte
 	sliceStack          [32][]byte

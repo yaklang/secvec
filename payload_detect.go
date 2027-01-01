@@ -166,6 +166,8 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		gotStruct       bool
 		behFamily       string
 		behDecoded      bool
+		behStructCold   bool
+		behStructFlags  int32
 		inertXML        bool
 		inertHTML       bool
 		inertHTMLExact  bool
@@ -242,6 +244,12 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 						if beh := act.Register(tr, regs.scalarProofBehavior); beh != 0 {
 							if fam := scalarBehFamily(beh); fam != "" {
 								behFamily, behDecoded = fam, tr == ragel.TrackDecoded
+								break
+							}
+						}
+						if scReg := act.Register(tr, regs.structColdBehavior); scReg != 0 && scReg&(structFlagPayloadSkip|structFlagFormOnly|structFlagPathOnly) == 0 {
+							if fam := scalarBehFamily(scReg & 0xff); fam != "" {
+								behFamily, behDecoded, behStructCold, behStructFlags = fam, tr == ragel.TrackDecoded || scReg&structFlagDecodedView != 0, true, scReg
 								break
 							}
 						}
@@ -526,6 +534,13 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			(sum.inCodeFence || vec[DimBenignConfigSysSignal] >= .75) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		}
+	}
+	if behStructCold && behFamily != "" &&
+		(res.Prediction.AllowlistVetoed || res.Evidence.InCodeFence ||
+			vec[Dim2xSuppressSourceCode] > 0 || vec[Dim2xSuppressMinifiedJS] > 0 || vec[Dim2xSuppressArticleHTML] > 0 ||
+			((behStructFlags&structFlagRequireNoProse != 0 || behFamily == ClassXXE || behFamily == ClassSSTI || behFamily == ClassCRLF || behFamily == ClassFileUpload) && vec[Dim2xSuppressProse] > 0) ||
+			(hasSum && (sum.docReference || sum.minJSSignal >= .45 || sum.sourceCodeSignal >= .45 || sum.docArticleSignal >= .45))) {
+		behFamily = ""
 	}
 	if (!res.Alert || !res.Evidence.Localized) && behFamily == "" && hasSum && sum.witnessFamily != "" && !sum.benignSerialized && !res.Evidence.InCodeFence && !sum.docReference &&
 		!res.Prediction.AllowlistVetoed && sum.minJSSignal < .45 && sum.sourceCodeSignal < .45 && sum.docArticleSignal < .45 &&
@@ -1038,8 +1053,363 @@ func matchPayloadPassiveOrLiteral(raw []byte, family string, snap *payloadEvalSn
 	if (family == ClassCMDi || family == ClassCRLF) && raw[0] == '$' && raw[n-1] == ']' && matchMemberFilter(raw) {
 		return true
 	}
+	if st.HighBytes == 0 && st.RawBracketImb == 0 && !st.LexUnclosedQuote &&
+		vec[DimReconScannerSignal] == 0 && vec[DimEvasionUnicodeSplit] == 0 {
+		if l, ok := buildPayloadLiteralLayout(raw); ok && l.count >= 2 {
+			if family == ClassCMDi && l.comparison() {
+				return true
+			}
+			if family == ClassReconScanner && n >= 24 && st.Alphas >= 10 && st.Lowers >= 3 && st.Uppers >= 2 &&
+				st.CaseFlips >= 2 && st.Digits >= 4 && st.Freq['_'] > 0 && st.Freq['-'] > 0 && l.segmentedID() {
+				return true
+			}
+			if family == ClassSuspiciousObfusc && n >= 24 && st.Alphas >= 12 && st.Freq['='] >= 2 &&
+				(l.arrayPairs() || l.memberPairs()) {
+				return true
+			}
+			if (family == ClassCMDi || family == ClassReconScanner) && n >= 24 && st.Alphas >= 12 &&
+				st.Digits >= 3 && st.Freq['|'] >= 2 && l.typedRecord() {
+				return true
+			}
+			switch family {
+			case ClassCMDi, ClassCodeWebShell, ClassSSRF, ClassOpenRedirect:
+				if st.Freq['('] > 0 && st.Freq['['] == 1 && st.Freq[']'] == 1 && st.Alphas >= 4 && l.rangeCall() {
+					return true
+				}
+			}
+		}
+	}
 	_ = vec
 	return false
+}
+
+type payloadLiteralLayout struct {
+	raw          []byte
+	offsets      [16]uint16
+	digitsBefore [16]uint16
+	count        int
+	digits       int
+}
+
+type payloadLiteralRun struct {
+	text   []byte
+	digits int
+	after  byte
+}
+
+func (r payloadLiteralRun) number() bool { return r.digits > 0 && r.digits == len(r.text) }
+func (r payloadLiteralRun) name() bool   { return len(r.text) > 0 && isASCIIAlphaByte(r.text[0]) }
+
+func buildPayloadLiteralLayout(raw []byte) (payloadLiteralLayout, bool) {
+	var l payloadLiteralLayout
+	l.raw = raw
+	digits := 0
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c >= '0' && c <= '9' {
+			digits++
+			continue
+		}
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			continue
+		}
+		if l.count >= len(l.offsets) {
+			return payloadLiteralLayout{}, false
+		}
+		l.offsets[l.count] = uint16(i)
+		l.digitsBefore[l.count] = uint16(digits)
+		l.count++
+	}
+	l.digits = digits
+	return l, true
+}
+
+func (t *payloadLiteralLayout) at(i int) payloadLiteralRun {
+	if uint(i) > uint(t.count) {
+		return payloadLiteralRun{}
+	}
+	a, n := 0, 0
+	if i > 0 {
+		a = int(t.offsets[i-1]) + 1
+		n = int(t.digitsBefore[i-1])
+	}
+	if i == t.count {
+		return payloadLiteralRun{t.raw[a:], t.digits - n, 0}
+	}
+	b := int(t.offsets[i])
+	return payloadLiteralRun{t.raw[a:b], int(t.digitsBefore[i]) - n, t.raw[b]}
+}
+
+func (t *payloadLiteralLayout) comparatorEnd(i int) int {
+	if t.at(i).after == ' ' {
+		i++
+		if len(t.at(i).text) != 0 {
+			return -1
+		}
+	}
+	next := t.at(i + 1)
+	pair := len(next.text) == 0 && next.after == '='
+	switch t.at(i).after {
+	case '=', '!':
+		if !pair {
+			return -1
+		}
+	case '<', '>':
+	default:
+		return -1
+	}
+	i++
+	if pair {
+		i++
+	}
+	if v := t.at(i); len(v.text) == 0 && v.after == ' ' {
+		i++
+	}
+	return i
+}
+
+func (t *payloadLiteralLayout) numericEnd(i int) (int, bool) {
+	a := t.at(i)
+	negative := len(a.text) == 0 && a.after == '-'
+	if negative {
+		i++
+		a = t.at(i)
+	}
+	if !a.number() {
+		if !negative && a.digits > 0 && len(a.text) == a.digits+1 && a.text[a.digits]|32 == 'u' {
+			return i, true
+		}
+		return -1, false
+	}
+	if a.after == '.' {
+		if !t.at(i + 1).number() {
+			return -1, false
+		}
+		return i + 1, true
+	}
+	return i, false
+}
+
+func (t *payloadLiteralLayout) comparison() bool {
+	var i int
+	var typed bool
+	filter := t.raw[0] == '$'
+	if filter {
+		const member = "$[?@."
+		if len(t.raw) < len(member)+4 || string(t.raw[:len(member)]) != member {
+			return false
+		}
+		i = len(member)
+		if !t.at(i).name() {
+			return false
+		}
+	} else {
+		if !t.at(0).name() || t.at(0).after != '(' {
+			return false
+		}
+		i, typed = t.numericEnd(1)
+		if i < 0 || t.at(i).after != ')' || len(t.at(i+1).text) != 0 {
+			return false
+		}
+		i++
+	}
+	i = t.comparatorEnd(i)
+	if i < 0 {
+		return false
+	}
+	a := t.at(i)
+	switch {
+	case filter && len(a.text) == 0 && (a.after == '\'' || a.after == '"'):
+		if a.after != t.at(i+1).after || len(t.at(i+2).text) != 0 {
+			return false
+		}
+		i += 2
+	case filter && (string(a.text) == "true" || string(a.text) == "false" || string(a.text) == "null"):
+	default:
+		z, kind := t.numericEnd(i)
+		if z < 0 || filter && !t.at(z).number() {
+			return false
+		}
+		i, typed = z, typed || kind
+	}
+	if filter {
+		return t.at(i).after == ']' && i+1 == t.count && len(t.at(i+1).text) == 0
+	}
+	return typed && i == t.count
+}
+
+func (t *payloadLiteralLayout) segmentedID() bool {
+	words := 0
+	var numeric, longWord bool
+	for i := 0; i <= t.count; i++ {
+		r := t.at(i)
+		if len(r.text) == 0 {
+			return false
+		}
+		if r.number() {
+			numeric = numeric || r.digits >= 4 && i > 0 && i < t.count
+		} else {
+			words++
+			longWord = longWord || len(r.text)-r.digits >= 6
+		}
+		switch r.after {
+		case '-', '_':
+		case '.':
+			return i+1 == t.count && t.at(i+1).number() && words >= 2 && numeric && longWord
+		case 0:
+			return words >= 2 && numeric && longWord
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func (t *payloadLiteralLayout) typedRecord() bool {
+	var text, integer, decimal bool
+	for i := 0; i < t.count; i++ {
+		key := t.at(i)
+		if !key.name() || len(key.text)-key.digits < 2 || key.after != ':' {
+			return false
+		}
+		i++
+		value := t.at(i)
+		switch {
+		case value.number() && value.after == '.':
+			i++
+			value = t.at(i)
+			if !value.number() {
+				return false
+			}
+			decimal = true
+		case value.number():
+			integer = true
+		case len(value.text) > 0:
+			text = true
+		default:
+			return false
+		}
+		if i == t.count {
+			return text && integer && decimal
+		}
+		if value.after != '|' {
+			return false
+		}
+	}
+	return false
+}
+
+func (t *payloadLiteralLayout) arrayPairs() bool {
+	indexed := false
+	for i := 0; i+3 <= t.count; i += 4 {
+		key, index, eq, value := t.at(i), t.at(i+1), t.at(i+2), t.at(i+3)
+		if !key.name() || len(key.text)-key.digits < 2 || key.after != '[' || index.after != ']' || len(eq.text) != 0 || eq.after != '=' ||
+			len(value.text) < 4 || value.number() {
+			return false
+		}
+		if index.number() {
+			indexed = true
+		} else if len(index.text) != 0 {
+			return false
+		}
+		if i+3 == t.count {
+			return i > 0 && indexed
+		}
+		if value.after != '&' {
+			return false
+		}
+	}
+	return false
+}
+
+func (t *payloadLiteralLayout) memberPairs() bool {
+	var named, numbered bool
+	for i := 0; i+3 <= t.count; i += 4 {
+		key, member, eq, value := t.at(i), t.at(i+1), t.at(i+2), t.at(i+3)
+		if !key.name() || len(key.text) < 2 || key.after != '[' || string(key.text) != string(t.at(0).text) ||
+			!member.name() || member.after != ']' || len(eq.text) != 0 || eq.after != '=' ||
+			eqFoldASCII(member.text, "constructor") || eqFoldASCII(member.text, "prototype") ||
+			eqFoldASCII(key.text, "constructor") || eqFoldASCII(key.text, "prototype") {
+			return false
+		}
+		for j := 1; j < i; j += 4 {
+			if string(t.at(j).text) == string(member.text) {
+				return false
+			}
+		}
+		if value.number() {
+			numbered = true
+		} else if value.name() {
+			named = true
+		} else {
+			return false
+		}
+		if value.after != '&' {
+			return value.after == 0 && named && numbered
+		}
+	}
+	return false
+}
+
+func (t *payloadLiteralLayout) rangeCall() bool {
+	i, depth := 0, 0
+	for {
+		if !t.at(i).name() {
+			return false
+		}
+		for t.at(i).after == '_' {
+			i++
+			if len(t.at(i).text) == 0 {
+				return false
+			}
+		}
+		if t.at(i).after != '(' {
+			break
+		}
+		depth++
+		i++
+	}
+	if depth == 0 {
+		return false
+	}
+	if t.at(i).after == '{' {
+		key, eq, value, end := t.at(i+1), t.at(i+2), t.at(i+3), t.at(i+4)
+		if !key.name() || key.after != '=' || len(eq.text) != 0 || eq.after != '"' || len(value.text) == 0 || value.after != '"' || len(end.text) != 0 || end.after != '}' || len(t.at(i+5).text) != 0 {
+			return false
+		}
+		i += 5
+	}
+	if t.at(i).after != '[' {
+		return false
+	}
+	span := t.at(i + 1)
+	if span.after != ']' || span.digits == 0 || span.text[0] == '0' {
+		return false
+	}
+	switch string(span.text[span.digits:]) {
+	case "ms", "s", "m", "h", "d", "w", "y":
+	default:
+		return false
+	}
+	i += 2
+	if len(t.at(i).text) != 0 {
+		return false
+	}
+	if t.at(i).after == ' ' {
+		i++
+		switch string(t.at(i).text) {
+		case "anchored", "smoothed":
+		default:
+			return false
+		}
+	}
+	for ; depth > 0; depth-- {
+		if t.at(i).after != ')' || len(t.at(i+1).text) != 0 {
+			return false
+		}
+		i++
+	}
+	return i == t.count
 }
 
 func fromHexDigit(c byte) int {

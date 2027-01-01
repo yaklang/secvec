@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"math"
+	"sync"
 	"testing"
 
 	"github.com/yaklang/secvec"
@@ -94,6 +95,82 @@ func FuzzDissectHTTP(f *testing.F) {
 		}
 	})
 }
+
+func TestDissectHTTPPoolReuseAndRace(t *testing.T) {
+	seeds := [][2][]byte{
+		{
+			[]byte("GET /api/v1/items?id=1'%20OR%201=1-- HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Mozilla/5.0\r\n\r\n"),
+			[]byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"items\":[]}"),
+		},
+		{
+			[]byte("POST /upload HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=abc\r\nTransfer-Encoding: chunked\r\n\r\n1e\r\n--abc\r\nContent-Disposition: fo\r\n24\r\nrm-data; name=\"f\"; filename=\"a.php\"\r\n12\r\n\r\n<?php id(); ?>\r\n\r\n9\r\n--abc--\r\n\r\n0\r\n\r\n"),
+			[]byte("HTTP/1.1 500 Internal Server Error\r\n\r\nSQL syntax error near MySQL"),
+		},
+		{
+			[]byte("POST /svc.Test/Call HTTP/1.1\r\nContent-Type: application/grpc-web+proto\r\n\r\n\x00\x00\x00\x00\x07\x0a\x05hello"),
+			[]byte(""),
+		},
+		{
+			[]byte("POST /msg HTTP/1.1\r\nContent-Type: text/plain; charset=utf-7\r\n\r\n+ADw-script+AD4-alert(1)+ADw-/script+AD4-"),
+			[]byte(""),
+		},
+	}
+	polluters := [][2][]byte{
+		seeds[1], seeds[2], seeds[3],
+		{[]byte("GET /a/b/c.php?x=1%20UNION%20SELECT%201,2&y=foo.bar-baz HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: a=1; b=%7B%22k%22%3A1%7D\r\n\r\n"), []byte("HTTP/1.1 200 OK\r\nSet-Cookie: s=1\r\n\r\n<html><body>ok</body></html>")},
+		{[]byte("POST /api HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"a\":\"hello\\u003cscript\",\"b\":123}"), []byte("")},
+	}
+	checkPair := func(rawReq, rawResp []byte) error {
+		fd := secvec.DissectHTTP(rawReq, rawResp, secvec.FlowMeta{LatencyMs: 15})
+		ws := secvec.FlowWorkspace{Meta: secvec.FlowMeta{LatencyMs: 15}}
+		withFields, fields := secvec.DissectHTTPParamsInto(rawReq, rawResp, &ws)
+		if withFields.Vec2x != fd.Vec2x || len(fields) != len(fd.Params) || len(withFields.Params) != len(fd.Params) {
+			return errDissectMismatch("flow or field count mismatch")
+		}
+		for pi := range fd.Params {
+			p := &fd.Params[pi]
+			if withFields.Params[pi] != *p || [88]float32(fields[pi][:88]) != [88]float32(p.Vec2x[:88]) {
+				return errDissectMismatch("field ordering or payload prefix mismatch")
+			}
+		}
+		return nil
+	}
+	for _, p := range polluters {
+		_ = secvec.DissectHTTP(p[0], p[1], secvec.FlowMeta{LatencyMs: 15})
+		for si, s := range seeds {
+			if err := checkPair(s[0], s[1]); err != nil {
+				t.Fatalf("serial seed %d after pool reuse: %v", si, err)
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(gid int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				s := seeds[(gid+i)%len(seeds)]
+				if err := checkPair(s[0], s[1]); err != nil {
+					select {
+					case errCh <- err:
+					default:
+					}
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+}
+
+type errDissectMismatch string
+
+func (e errDissectMismatch) Error() string { return string(e) }
 
 func FuzzAnalyzeDocumentTopN(f *testing.F) {
 	f.Add([]byte("# Security Guide\n\n```sql\nSELECT * FROM users WHERE id = 1;\n```\n\nNormal paragraph.\n"), uint8(0), 3)

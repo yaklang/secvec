@@ -91,6 +91,7 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 		ids.flags.partFnPrimaryScript, ids.flags.partFnSafeExt,
 		ids.flags.ssTrigReqRec, ids.flags.ssTrigUpload, ids.flags.ssTrigJSON,
 		ids.flags.ssTrigHPP, ids.flags.ssTrigDest, ids.flags.ssTrigXML, ids.flags.ssTrigSQLCase, ids.flags.ssTrigProve,
+		ids.flags.coldWireCue, ids.flags.coldUploadPathCue, ids.flags.coldHPPCue, ids.flags.coldMiscCue,
 		ids.flags.uaMozilla5, ids.flags.uaBrowserEngine, ids.flags.uaScannerTool,
 		ids.flags.uaAICLIAgent, ids.flags.uaSDKClient,
 		ids.flags.bodyChunkZeroTerm, ids.flags.bodyChunkTrailer, ids.flags.bodyMPDisp,

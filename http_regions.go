@@ -182,6 +182,7 @@ type httpEmitState struct {
 	pendingKeyPar    int
 	pendingPart      string
 	hasIdentifiers   bool
+	hasFormValue     bool
 	settingNameIdx   int
 	settingBodyIdx   int
 	settingNamed     settingFormat
@@ -399,6 +400,38 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			cov.CoreStatus&(ragel.Invalid|ragel.Partial) == ragel.Invalid|ragel.Partial {
 			proto.smuggling |= HTTPSmuggleTEObfuscated
 		}
+		if proto.isMultipart && len(proto.firstCT) > 0 {
+			ct := unsafeStrBytes(proto.firstCT)
+			if !proto.request.upload {
+				var mpBody []byte
+				if proto.mpOpaqueEnd > proto.mpOpaqueStart && proto.mpOpaqueEnd <= len(rawReq) {
+					mpBody = rawReq[proto.mpOpaqueStart:proto.mpOpaqueEnd]
+				}
+				if len(mpBody) > 0 {
+					if recordBoundaryAnomaly(ct, recordBoundary.RecordParameter(ct), mpBody) {
+						proto.smuggling |= HTTPSmuggleTEObfuscated
+					}
+				} else if cov.CoreStatus&ragel.Invalid != 0 {
+					a := recordBoundary.RecordParameter(ct)
+					if a.Role == plans.MIMEBoundary && (a.Status != 0 || a.Space || a.ValueEnd <= a.ValueStart || a.ValueEnd-a.ValueStart > plans.PartBoundaryLimit) {
+						proto.smuggling |= HTTPSmuggleTEObfuscated
+					}
+				}
+			} else if proto.mpOpaqueEnd > proto.mpOpaqueStart && proto.mpOpaqueEnd <= len(rawReq) {
+				opq := trimScalar(rawReq[proto.mpOpaqueStart:proto.mpOpaqueEnd])
+				if len(opq) > 0 && !sliceHasPrefixASCII(opq, "x-r") &&
+					(sliceHasPrefixASCII(opq, "<script") || sliceHasPrefixASCII(opq, "' or ") || sliceHasPrefixASCII(opq, "--")) {
+					proto.smuggling |= HTTPSmuggleTEObfuscated
+				}
+			}
+		}
+		if proto.teCount > 0 && cov.CoreStatus&(ragel.Invalid|ragel.Recovered) == ragel.Invalid|ragel.Recovered &&
+			(proto.sawOpaque || proto.bodyBytes == 0) {
+			proto.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		if proto.hasValidCL && proto.teCount == 0 && used > 0 && used < len(rawReq) && hasCLSurplusSmuggling(rawReq[used:]) {
+			proto.smuggling |= HTTPSmuggleEmbeddedRequest
+		}
 		if proto.teCount > proto.teChunked {
 			proto.smuggling |= HTTPSmuggleTEObfuscated
 		}
@@ -409,6 +442,12 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 		proto.finalizeScreen(w.framing.WireMessage)
 		w.resolvePendingNavigation()
+		if w.context.pendingUpload.d.recover && uint(w.context.pendingUpload.index) < uint(len(b.slots)) &&
+			uint(w.context.pendingUpload.index) < uint(len(w.views.fields)) &&
+			w.uploadPair(w.context.pendingUpload.index, b.slots[w.context.pendingUpload.index], &w.views.fields[w.context.pendingUpload.index]) {
+			w.keepRelation(w.context.pendingUpload.index, w.context.pendingUpload.loc, w.context.pendingUpload.d)
+			w.context.pendingUpload.d = islandDecision{}
+		}
 		b.stats.Smuggling |= proto.smuggling
 		b.stats.TrustHeaders |= proto.trust
 		if proto.smuggling != 0 || proto.pathWireAlert == wireAlertSmuggling {
@@ -429,6 +468,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			w.recordFieldProofFacts(rep-1, LocQuery, HTTPBehaviorHPP, ragel.TrackRaw)
 		} else if rep := w.formHPP.selectedReplacement(); rep > 0 {
 			w.recordFieldProofFacts(rep-1, LocBody, HTTPBehaviorHPP, ragel.TrackRaw)
+		} else if proto.method == "POST" && proto.queryValueCount > 0 && w.emitSt.hasFormValue {
+			if rep := findCrossLocationQueryFormConflict(b); rep > 0 {
+				w.recordFieldProofFacts(rep-1, LocBody, HTTPBehaviorHPP, ragel.TrackRaw)
+			}
 		}
 		if proto.uploadBehavior {
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorFileUpload, ragel.TrackRaw)
@@ -627,6 +670,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		}
 		loc, locIdx, name, container = LocBody, 2, st.pendingPart, httpMultipart
 	case plans.FlowBody, plans.FlowOpaque:
+		if id.Part == plans.FlowOpaque && (lf.Role == plans.BadHeaderLine || lf.Role == plans.TrailerName || lf.Role == plans.TrailerValue || lf.Role == plans.ChunkSurplus) {
+			return
+		}
 		loc, locIdx, name = LocBody, 2, "_body"
 	default:
 		return
@@ -682,6 +728,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if id.Part == plans.FlowQueryValue {
 			w.queryHPP.record(name, text, idx, b.slots)
 		} else if id.Part == plans.FlowFormValue {
+			st.hasFormValue = true
 			w.formHPP.record(name, text, idx, b.slots)
 		}
 	}
@@ -795,7 +842,8 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 				res.liveStats.URLEncBytes == 0 && res.liveStats.HexUniEsc == 0 && res.liveStats.Freq['%'] == 0 &&
 				v[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk && loneRecordSignal(v, Dim2xSubCRLFHeaderSplit) &&
 				!res.liveAct.Flag(ragel.TrackRaw, fl.headerTransition) &&
-				res.liveAct.Register(ragel.TrackRaw, pl.regs.scalarProofBehavior) == 0 {
+				res.liveAct.Register(ragel.TrackRaw, pl.regs.scalarProofBehavior) == 0 &&
+				res.liveAct.Register(ragel.TrackRaw, pl.regs.structColdBehavior) == 0 {
 				if v != &w.vScreenBuf {
 					w.vScreenBuf = *v
 					v = &w.vScreenBuf
@@ -1167,4 +1215,39 @@ func (s *identifierSelection) finish(n, limit int, discarded *int, highest *floa
 	*discarded += d
 	*highest = max(*highest, h)
 	return keys
+}
+
+// findCrossLocationQueryFormConflict detects query-vs-form parameter collisions
+// over committed b.slots using ragel.FieldBindings with zero steady-state allocations.
+func findCrossLocationQueryFormConflict(pb *httpParamBatch) int {
+	if pb.formBindings == nil {
+		pb.formBindings = new(ragel.FieldBindings)
+	}
+	queries := pb.formBindings
+	queries.Reset(len(pb.slots))
+	defer queries.Reset(0)
+	at, status := queries.FirstDifference(len(pb.slots), func(i int) (string, string, ragel.BindingRole) {
+		if pb.views != nil && uint(i) < uint(len(pb.views.fields)) && pb.views.fields[i].identifier {
+			return "", "", ragel.SkipBinding
+		}
+		field := &pb.slots[i]
+		key := field.name
+		if len(field.value) == 0 || len(key) == 0 || len(key) > maxPairIdentifier || key[0] == '_' {
+			return "", "", ragel.SkipBinding
+		}
+		switch field.loc {
+		case LocQuery:
+			return key, field.value, ragel.PublishBinding
+		case LocBody:
+			if (pb.views == nil || uint(i) >= uint(len(pb.views.fields)) || pb.views.fields[i].container == httpForm) &&
+				pairKeyForms.Classify(unsafeStrBytes(key)) == pairIdentifier {
+				return key, field.value, ragel.CompareBinding
+			}
+		}
+		return "", "", ragel.SkipBinding
+	})
+	if status != 0 {
+		pb.stats.mark(HTTPFieldLimit)
+	}
+	return at + 1
 }

@@ -184,6 +184,12 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 					plans.FlowJSONLiteral, plans.FlowPartHeader:
 					field.SkipSubMachines |= 1 << action.subs.morphemeIsland
 				}
+				switch part {
+				case plans.FlowQueryName, plans.FlowFormName, plans.FlowCookieName,
+					plans.FlowJSONName, plans.FlowJSONLiteral,
+					plans.FlowSetCookieName, plans.FlowSetCookieValue, plans.FlowPartHeader:
+					field.SkipSubMachines |= (1 << action.subs.structCold) | (1 << action.subs.wireB64Cold)
+				}
 			}
 			if !content {
 				field.GramSample = nil
@@ -264,7 +270,7 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 				action.regs.regexRuleScore, action.regs.cfgLogScore, action.regs.scriptEnd,
 				action.regs.attributeEnd, action.regs.scalarLaunch,
 				action.regs.scalarProofBehavior, action.regs.scalarNavBehavior, action.regs.uriDestDomain,
-				action.regs.morphemeDecision,
+				action.regs.morphemeDecision, action.regs.structColdBehavior,
 				action.regs.obfSSRFRisk, action.regs.obfRedirRisk,
 				action.regs.bareOpenRedirScore, action.regs.ctxOpenRedirNoCanaryScore, action.regs.ctxOpenRedirWithCanaryScore,
 			},

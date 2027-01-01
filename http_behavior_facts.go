@@ -239,6 +239,55 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 			w.recordFieldProofFacts(index, loc, beh, tr)
 			return
 		}
+		if scReg := act.Register(tr, pl.regs.structColdBehavior); scReg != 0 {
+			behCode := scReg & 0xff
+			if beh := scalarBehToHTTP(behCode); beh != 0 {
+				skip := false
+				if scReg&structFlagNotHeader != 0 && loc == LocHeader {
+					skip = true
+				}
+				if scReg&structFlagNotPath != 0 && loc == LocPath {
+					skip = true
+				}
+				if scReg&structFlagNotOpaqueBody != 0 && loc == LocBody && (container == httpOpaque || container == httpMultipart) {
+					skip = true
+				}
+				if scReg&structFlagBodyOnly != 0 && !(loc == LocBody && (container == httpOpaque || container == httpMultipart)) {
+					skip = true
+				}
+				if scReg&structFlagNotIdentityKey != 0 && len(f.name) > 0 && identityTarget(argumentMember(unsafeStrBytes(f.name))) {
+					skip = true
+				}
+				if scReg&structFlagFormOrCookieDec != 0 && tr == ragel.TrackDecoded &&
+					!(st.NestedLayers <= 1 && (container == httpForm || loc == LocCookie)) {
+					skip = true
+				}
+				if scReg&structFlagNotPassiveKey != 0 && len(f.name) > 0 &&
+					(vecplan.NameForms(unsafeStrBytes(f.name))&usePassive != 0 || isPassiveResourceNavKey(f.name)) {
+					skip = true
+				}
+				if scReg&structFlagFormOnly != 0 && loc != LocQuery && container != httpForm {
+					skip = true
+				}
+				if scReg&structFlagPathOnly != 0 && loc != LocPath {
+					skip = true
+				}
+				if !skip && (scReg&structFlagRequireScalarVec != 0 || beh == HTTPBehaviorActiveMarkup || beh == HTTPBehaviorDeserialization) && !behaviorScalarVec(v) {
+					skip = true
+				}
+				if !skip && scReg&structFlagRequireNoProse != 0 && (v[Dim2xSuppressProse] > 0 || act.Flag(tr, fl.docRefSuppressed)) {
+					skip = true
+				}
+				if !skip {
+					outTr := tr
+					if scReg&structFlagDecodedView != 0 {
+						outTr = ragel.TrackDecoded
+					}
+					w.recordFieldProofFacts(index, loc, beh, outTr)
+					return
+				}
+			}
+		}
 		destInfo := act.Register(tr, pl.regs.uriDestDomain)
 		if navReg := act.Register(tr, pl.regs.scalarNavBehavior); navReg != 0 {
 			needsNav := navReg&0x100 != 0
@@ -386,7 +435,7 @@ func (w *HTTPRegionWorkspace) observeMorphemeFacts(index int, f httpParamRef, lo
 	}
 	// JSON strings do not declare a percent transport layer; reject percent-decoded
 	// structural/member proofs inside httpJSON (matching v0.4.2 DeclaredOnly contract).
-	if container == httpJSON && mDec&morphemeBitFromFormMode != 0 && d.decoded {
+	if container == httpJSON && mDec&morphemeBitFromFormMode != 0 && d.decoded && !d.percentLiteral {
 		if d.family != ClassSQLi && d.family != ClassHTTPSmuggling && d.family != ClassOpenRedirect && d.family != ClassCRLF {
 			return
 		}

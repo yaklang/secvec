@@ -594,6 +594,17 @@ func hasHTTPRequestLineAtStart(line []byte) bool {
 	return findByteSeq(reqRest, http1ProtoMarker) >= 0
 }
 
+func hasCLSurplusSmuggling(raw []byte) bool {
+	rem := trimASCIISpaceBytes(raw)
+	if len(rem) == 0 || sliceHasPrefixASCII(rem, "x-r") {
+		return false
+	}
+	if hasEmbeddedHTTPRequestLine(rem) || sliceHasPrefixASCII(rem, "<script") {
+		return true
+	}
+	return containsMIMEFoldASCII(rem, "role=admin") || containsMIMEFoldASCII(rem, "admin=1") || containsMIMEFoldASCII(rem, "admin=true")
+}
+
 func (s *httpWireIntegrityState) inspectTrustHeader(kind plans.TrustHeaderKind, hdrName string, vBytes []byte, slotIdx int, untrustedEdge bool) float64 {
 	var score float64
 	poisoned := false

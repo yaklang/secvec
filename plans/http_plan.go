@@ -38,6 +38,13 @@ const (
 	PartData
 )
 
+// Detector-only wire framing roles mapped to FlowOpaque in Sources.
+// Placed after FormAssignment so no existing role numeric constant shifts.
+const (
+	BadHeaderLine ragel.Role = FormAssignment + 1
+	ChunkSurplus  ragel.Role = FormAssignment + 2
+)
+
 var (
 	request          = compile("method", false, false)
 	response         = compile("response-version", true, false)

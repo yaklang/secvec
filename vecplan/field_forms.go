@@ -6,9 +6,10 @@ import (
 )
 
 // The standalone and track contracts share immutable classifier instances.
-func AddressForms() *ragel.ASCIIClassifier   { return addressForms }
-func SelectionForms() *ragel.ASCIIClassifier { return selectionForms }
-func ScalarHeads() *ragel.ASCIIClassifier    { return scalarHeads }
+func AddressForms() *ragel.ASCIIClassifier      { return addressForms }
+func SelectionForms() *ragel.ASCIIClassifier    { return selectionForms }
+func ScalarHeads() *ragel.ASCIIClassifier       { return scalarHeads }
+func ResourcePathForms() *ragel.ASCIIClassifier { return httpResPathPrefixClass }
 
 // An address is eligible only for a complete mailbox and a permitted
 // terminal label. The second output suppresses all excluded suffixes

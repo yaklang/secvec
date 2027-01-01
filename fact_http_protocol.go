@@ -52,8 +52,13 @@ type httpProtocolFacts struct {
 	trust                 HTTPTrustHeaderFlags
 	framingConflict       bool
 	sawContentType        bool
+	isMultipart           bool
+	sawOpaque             bool
 	ctCount               int
 	opaqueDash            bool
+	mpOpaqueStart         int
+	mpOpaqueEnd           int
+	lastHdrName           string
 	trustConflictAlert    bool
 	methodOverrideMut     bool
 	pathWireAlert         httpWireAlertKind
@@ -184,6 +189,52 @@ func (a *httpParamConflictLedger) identity(s string) uint8 {
 	return uint8(a.count)
 }
 
+func (a *httpParamConflictLedger) identityFold(s string) uint8 {
+	sb := unsafe.Slice(unsafe.StringData(s), len(s))
+	for i := 0; i < a.count; i++ {
+		if eqFoldASCII(sb, a.names[i]) {
+			return uint8(i + 1)
+		}
+	}
+	if a.count == len(a.names) {
+		return 0
+	}
+	a.names[a.count] = s
+	a.firstSlot[a.count] = -1
+	a.count++
+	return uint8(a.count)
+}
+
+func (a *httpParamConflictLedger) checkFoldAuthorityConflict(root, keyMatch, val string, slotIdx int, slots []httpParamRef) {
+	if a.setting != 0 {
+		return
+	}
+	kb := unsafe.Slice(unsafe.StringData(keyMatch), len(keyMatch))
+	rb := unsafe.Slice(unsafe.StringData(root), len(root))
+	vb := unsafe.Slice(unsafe.StringData(val), len(val))
+	for k := 0; k < a.count; k++ {
+		if !eqFoldASCII(kb, a.names[k]) {
+			continue
+		}
+		first := a.firstSlot[k]
+		if a.orderDirty {
+			var known bool
+			first, known = a.order.FirstScalar(uint8(k + 1))
+			if !known {
+				continue
+			}
+		}
+		if first >= 0 && first != slotIdx && first < len(slots) {
+			fv := slots[first].value
+			fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
+			if hppAuthorityConflict(rb, fb, vb) {
+				a.setting, a.settingAt = uint8(k+1), slotIdx+1
+				return
+			}
+		}
+	}
+}
+
 func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, slots []httpParamRef) {
 	if len(name) == 0 || len(name) > 255 || len(val) == 0 || len(val) > morpheme.MaxVerifySpanBytes {
 		return
@@ -212,6 +263,8 @@ func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, s
 		idx := int(owner - 1)
 		if a.firstSlot[idx] < 0 {
 			a.firstSlot[idx] = slotIdx
+			// Check case-folded duplicate authority conflicts (e.g. Role=user&role=admin).
+			a.checkFoldAuthorityConflict(root, root, val, slotIdx, slots)
 			return
 		}
 		if a.setting == 0 {
@@ -233,10 +286,50 @@ func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, s
 	depth := 0
 	if i < len(name) {
 		if name[i] == '.' {
-			// Dotted key isolates the root.
+			// Dotted key isolates the root, while still tracking duplicate dotted authority paths
+			// such as user.role=guest&user.role=admin.
 			owner := a.identity(root)
 			if owner != 0 {
 				a.order.Isolate(owner)
+			}
+			lastDot := i
+			validDotted := true
+			for j := i + 1; j < len(name); j++ {
+				c := name[j]
+				if c == '.' {
+					if j == lastDot+1 {
+						validDotted = false
+						break
+					}
+					lastDot = j
+					continue
+				}
+				if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+					validDotted = false
+					break
+				}
+			}
+			if validDotted && lastDot+1 < len(name) {
+				lastSeg := name[lastDot+1:]
+				fullOwner := a.identityFold(name)
+				if fullOwner != 0 {
+					fidx := int(fullOwner - 1)
+					if a.firstSlot[fidx] < 0 {
+						a.firstSlot[fidx] = slotIdx
+						a.order.RecordPath(fullOwner, nil, slotIdx)
+					} else if a.setting == 0 {
+						first := a.firstSlot[fidx]
+						if first != slotIdx && first < len(slots) {
+							sb := unsafe.Slice(unsafe.StringData(lastSeg), len(lastSeg))
+							fv := slots[first].value
+							fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
+							vb := unsafe.Slice(unsafe.StringData(val), len(val))
+							if hppAuthorityConflict(sb, fb, vb) {
+								a.setting, a.settingAt = fullOwner, slotIdx+1
+							}
+						}
+					}
+				}
 			}
 			return
 		}
@@ -305,6 +398,8 @@ func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, s
 			if hppAuthorityConflict(rb, fb, vb) {
 				a.setting, a.settingAt = owner, slotIdx+1
 			}
+		} else {
+			a.checkFoldAuthorityConflict(root, root, val, slotIdx, slots)
 		}
 	}
 }
@@ -812,6 +907,9 @@ func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ra
 			p.firstCT = text
 		} else if p.ctCount > 1 && len(text) > 0 && len(p.firstCT) > 0 && !eqFoldTrimJSONKey(text, p.firstCT) {
 			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		if containsMIMEFoldASCII(raw, "multipart/") {
+			p.isMultipart = true
 		}
 		if boundaryDash && len(raw) >= 11 &&
 			((raw[len(raw)-2] == '-' && raw[len(raw)-1] == '-') ||
@@ -1366,8 +1464,55 @@ func (r *FieldResult) liveFacts() *ragel.FieldFacts {
 	return &r.Facts
 }
 
+func (p *httpProtocolFacts) observeBadHeaderLine(raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
+	if raw[0] == ':' {
+		if len(raw) >= 2 && (findByte(raw[1:], ':') > 0 || isASCIIAlphaByte(raw[1])) {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		return
+	}
+	if raw[0] == ' ' || raw[0] == '\t' {
+		var prev ragel.PropertyIdentity
+		if len(p.lastHdrName) > 0 {
+			prev = captureHeaders.Identify(unsafe.Slice(unsafe.StringData(p.lastHdrName), len(p.lastHdrName)))
+		}
+		h := requestExcerptPlan.Field(raw)
+		if criticalRequestFold(prev, &h) {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+	}
+}
+
+func (p *httpProtocolFacts) observeTrailerName(raw []byte) {
+	tk := trimASCIISpaceBytes(raw)
+	if len(tk) == 0 {
+		return
+	}
+	if plans.ForbiddenTrailerName(tk) {
+		p.smuggling |= HTTPSmuggleTrailerFraming
+		return
+	}
+	for ti := 0; ti < p.declaredTrCount; ti++ {
+		if eqFoldASCII(tk, p.declaredTrailers[ti]) {
+			return
+		}
+	}
+	p.smuggling |= HTTPSmuggleTrailerFraming
+}
+
+func (p *httpProtocolFacts) observeChunkSurplus(raw []byte) {
+	rem := trimASCIISpaceBytes(raw)
+	if len(rem) > 0 && !sliceHasPrefixASCII(rem, "x-r") {
+		p.smuggling |= HTTPSmuggleEmbeddedRequest
+	}
+}
+
 func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass ragel.Class, text string, nameLen int) {
 	p.request.headers++
+	p.lastHdrName = text
 	if p.seenHdrCount < len(p.seenHdrNames) && len(text) > 0 {
 		p.seenHdrNames[p.seenHdrCount] = text
 		p.seenHdrCount++
@@ -1595,6 +1740,25 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			}
 		}
 	case plans.FlowFormName, plans.FlowFormValue, plans.FlowBody, plans.FlowOpaque:
+		if id.Part == plans.FlowOpaque {
+			switch lf.Role {
+			case plans.BadHeaderLine:
+				p.observeBadHeaderLine(raw)
+				return
+			case plans.TrailerName:
+				p.observeTrailerName(raw)
+				return
+			case plans.TrailerValue:
+				return
+			case plans.ChunkSurplus:
+				p.observeChunkSurplus(raw)
+				return
+			}
+			p.sawOpaque = true
+			if p.isMultipart && p.mpOpaqueEnd == 0 && len(raw) > 0 {
+				p.mpOpaqueStart, p.mpOpaqueEnd = lf.RawStart, lf.RawEnd
+			}
+		}
 		p.bodyBytes += int64(len(raw))
 		if id.Part == plans.FlowFormValue || id.Part == plans.FlowBody {
 			p.bodyValueCount++

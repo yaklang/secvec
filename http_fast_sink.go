@@ -90,6 +90,16 @@ func (p *fieldProjection) CommitWire(id ragel.FastFieldID, role ragel.Role, rawS
 	case plans.FlowPartName:
 		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 		st.pendingPart = unsafe.String(unsafe.SliceData(raw), len(raw))
+	case plans.FlowOpaque:
+		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+		switch role {
+		case plans.BadHeaderLine:
+			st.proto.observeBadHeaderLine(raw)
+		case plans.TrailerName:
+			st.proto.observeTrailerName(raw)
+		case plans.ChunkSurplus:
+			st.proto.observeChunkSurplus(raw)
+		}
 	}
 }
 

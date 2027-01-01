@@ -3,6 +3,9 @@
 package secvec
 
 import (
+	"unicode"
+	"unicode/utf8"
+
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans"
@@ -345,4 +348,226 @@ var (
 		}
 		return m
 	}()
+
+	httpDirFilterSpec = func() *ragel.FilterExprSpec {
+		mustWords := func(words ...string) *ragel.ASCIIClassifier {
+			var buf []byte
+			buf = append(buf, "(?i:"...)
+			for i, s := range words {
+				if i > 0 {
+					buf = append(buf, '|')
+				}
+				for j := 0; j < len(s); j++ {
+					c := s[j]
+					if c == '$' || c == '.' || c == '+' || c == '*' || c == '?' || c == '(' || c == ')' || c == '[' || c == ']' || c == '\\' {
+						buf = append(buf, '\\')
+					}
+					buf = append(buf, c)
+				}
+			}
+			buf = append(buf, ')')
+			p, err := ragel.CompileASCIIClassifier([]string{string(buf)}, 512)
+			if err != nil {
+				panic(err)
+			}
+			return p
+		}
+		scalarDanger, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
+			{Bit: 0, Text: `eval "return `}, {Bit: 0, Text: `eval 'return `}, {Bit: 0, Text: "redis.call("},
+			{Bit: 0, Text: "evalsha "}, {Bit: 0, Text: "script load "}, {Bit: 0, Text: "'; return "},
+			{Bit: 0, Text: "' || '1'=='1"}, {Bit: 0, Text: "' || 1==1"},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return &ragel.FilterExprSpec{
+			SafeOpWords: mustWords(
+				"$exists", "$gt", "$gte", "$lt", "$lte", "$in", "$nin", "$all",
+				"$not", "$nor", "$eq", "$size", "$type", "$elemmatch", "$and", "$or", "$mod",
+			),
+			FlaggedOpWords: mustWords(
+				"$where", "$eval", "$accumulator", "$function", "$jsonschema", "$unset", "$rename",
+			),
+			ScopedParentKeys: mustWords(
+				"role", "roles", "username", "user_name", "account", "account_id",
+				"email", "password", "passwd", "pass", "pwd", "token", "secret", "auth",
+				"admin", "is_admin", "permission", "permissions", "scope", "session", "uid", "gid", "login", "owner",
+			),
+			ScalarMask: scalarDanger,
+		}
+	}()
+
+	httpDirFilterSpecNoScalar = func() *ragel.FilterExprSpec {
+		c := *httpDirFilterSpec
+		c.ScalarMask = nil
+		return &c
+	}()
+
+	ordinaryPathSpec, plainPathSpec = func() (*ragel.PathNameSpec, *ragel.PathNameSpec) {
+		p := *httpPathNameSpec
+		p.ExactNameClassifier, p.PrefixMask = nil, nil
+		plain := p
+		plain.StripTokens = nil
+		return &p, &plain
+	}()
 )
+
+const (
+	svFileExtArchive uint64 = 1 << 11
+	svFileExtTar     uint64 = 1 << 12
+)
+
+var primaryScriptExtMask = func() *ragel.LiteralMask {
+	var specs []ragel.LiteralBit
+	for i := 0; i < len(fieldplan.PrimarySpellings); {
+		j := i
+		for j < len(fieldplan.PrimarySpellings) && fieldplan.PrimarySpellings[j] != '|' {
+			j++
+		}
+		if j > i {
+			specs = append(specs, ragel.LiteralBit{Bit: 0, Text: "." + fieldplan.PrimarySpellings[i:j]})
+		}
+		i = j + 1
+	}
+	m, err := ragel.CompileLiteralMask(specs)
+	if err != nil {
+		panic(err)
+	}
+	return m
+}()
+
+var httpReqRecordEvalSpec = func() ragel.RequestRecordEvalSpec {
+	methods, err := ragel.CompileASCIIClassifier([]string{
+		`GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|MOVE|COPY|PROPFIND|MKCOL|TRACE|CONNECT`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	destMask, err := ragel.CompileLiteralMask([]ragel.LiteralBit{
+		{Bit: 0, Text: "/etc/"}, {Bit: 0, Text: "/proc/"}, {Bit: 0, Text: "/var/run/"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	forbidH2, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:connection|keep-alive|proxy-connection|transfer-encoding|upgrade)`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	clsHdrs, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:x-original-url|x-rewrite-url|x-forwarded-user|x-custom-ip-authorization|x-remote-user|x-authenticated-user)`,
+		`(?i:authorization)`,
+		`(?i:x-http-method-override|x-method-override|x-original-method)`,
+		`(?i:x-forwarded-host)`,
+	}, 512)
+	if err != nil {
+		panic(err)
+	}
+	return ragel.RequestRecordEvalSpec{
+		Plan:              requestExcerptPlan,
+		HostRole:          recordHost,
+		ContentTypeRole:   recordCT,
+		ContentLengthRole: recordCL,
+		TransferEncRole:   recordTE,
+		DepthRole:         requestDepth,
+		DestinationRole:   requestDestination,
+		ChunkedClass:      recordHasChunked,
+		MediaClassMask:    recordJSONEssence | recordFormEssence | recordMultipartEssence,
+		MethodWords:       methods,
+		SensitiveDestMask: destMask,
+		DestExtMask:       primaryScriptExtMask,
+		ForbiddenH2Roles:  forbidH2,
+		ClassifiedHdrs:    clsHdrs,
+		BodyJSONSpec:      httpJSONStructureSpec,
+		QueryKVSpec:       &httpKVListSpec,
+	}
+}()
+
+// scalarFoldAllowedLeadMask3 is the exact bitmask of UTF-8 lead bytes [0xc0..0xff]
+// that have at least one mapped codepoint in scalarFoldPlan.
+var scalarFoldAllowedLeadMask3 = compileScalarFoldLeadMask()
+
+func compileScalarFoldLeadMask() uint64 {
+	var m uint64
+	mark := func(r rune) {
+		var buf [4]byte
+		if n := utf8.EncodeRune(buf[:], r); n >= 2 && buf[0] >= 0xc0 {
+			m |= uint64(1) << (buf[0] - 192)
+		}
+	}
+	markRange := func(lo, hi rune) {
+		for r := lo; r <= hi; r++ {
+			mark(r)
+		}
+	}
+	markRange(0x80, 0x9f)
+	mark(0xad)
+	mark(0x180e)
+	markRange(0x300, 0x36f)
+	markRange(0x200b, 0x200f)
+	markRange(0x202a, 0x202e)
+	markRange(0x2060, 0x2069)
+	mark(0xfe0f)
+	mark(0xfeff)
+	mark(0xe0001)
+	markRange(0x1d400, 0x1d6a3)
+	markRange(0x1d7ce, 0x1d7ff)
+	for _, r := range "ΑαАаСсΕЕеΙιІіİıKΜМΝνΟОοоΡРрЅѕſΤТΧХх⁄∕。｡․" {
+		mark(r)
+	}
+	for _, s := range unicode.White_Space.R16 {
+		for r := rune(s.Lo); r <= rune(s.Hi); r += rune(s.Stride) {
+			if r >= utf8.RuneSelf {
+				mark(r)
+			}
+		}
+	}
+	for _, s := range unicode.White_Space.R32 {
+		for r := rune(s.Lo); r <= rune(s.Hi); r += rune(s.Stride) {
+			if r >= utf8.RuneSelf {
+				mark(r)
+			}
+		}
+	}
+	markRange(0xff01, 0xff5e)
+	markRange(0xfe50, 0xfe6b)
+	markRange(0xfb00, 0xfb06)
+	return m
+}
+
+func isPureBase64Mask(mask *[4]uint64) bool {
+	const b64M0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '-') | (1 << '/') | (1 << '=')
+	const b64M1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
+	return (mask[0]&^b64M0)|(mask[1]&^b64M1)|mask[2]|mask[3] == 0
+}
+
+func scalarMaskToBehCode(lo uint64) int32 {
+	switch {
+	case lo&(1<<vecplan.SignalWebShell) != 0:
+		return scalarBehServerScript | structFlagRequireScalarVec
+	case lo&(1<<vecplan.SignalDeser) != 0:
+		return scalarBehDeserialization | structFlagRequireScalarVec
+	case lo&(1<<vecplan.SignalXXE) != 0:
+		return scalarBehExternalEntity | structFlagRequireScalarVec | structFlagRequireNoProse
+	case lo&(1<<vecplan.SignalCMD) != 0:
+		return scalarBehCommand
+	case lo&(1<<vecplan.SignalSQL) != 0:
+		return scalarBehSQL
+	case lo&(1<<vecplan.SignalXSS) != 0:
+		return scalarBehActiveMarkup | structFlagRequireScalarVec
+	case lo&(1<<vecplan.SignalSSTI) != 0:
+		return scalarBehTemplateProbe | structFlagRequireScalarVec | structFlagRequireNoProse
+	case lo&(1<<vecplan.SignalSSRF) != 0:
+		return scalarBehSSRF
+	case lo&(1<<vecplan.SignalPath) != 0:
+		return scalarBehSystemPath
+	case lo&(1<<vecplan.SignalUpload) != 0:
+		return scalarBehFileUpload | structFlagNotPath | structFlagNotHeader | structFlagRequireScalarVec
+	case lo&(1<<vecplan.SignalCRLF) != 0:
+		return scalarBehHeaderBoundary | structFlagNotOpaqueBody
+	case lo&(1<<vecplan.SignalLDAP) != 0:
+		return scalarBehQueryOperator | structFlagNotOpaqueBody | structFlagNotHeader | structFlagNotPath | structFlagRequireScalarVec
+	}
+	return 0
+}

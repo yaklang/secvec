@@ -12,4 +12,10 @@ func registerHTTPPeelCues(*ragel.Builder, *payloadFlagIDs) {}
 
 func registerRegionLiterals(*ragel.Builder) {}
 
+func registerColdProofRules(*ragel.Builder, *embedRulesSpec) {}
+
 func populateWireGateSummary(ragel.FlowActions, *ragel.StreamStats, *segmentSummary) {}
+
+func evalBase64VariantFallback(*scalarBase64ProveState, *ragel.ActionCtx, []byte, *[4]uint64) int32 {
+	return 0
+}

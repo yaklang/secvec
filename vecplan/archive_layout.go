@@ -40,6 +40,7 @@ func NewArchiveLayout(limit int) *ArchiveLayout {
 	return &ArchiveLayout{layout: layout, labels: labels}
 }
 func (p *ArchiveLayout) Declare(b *ragel.Builder) error { return b.ObserveBinaryLayout(p.layout) }
+func (p *ArchiveLayout) Plan() *ragel.BinaryLayout      { return p.layout }
 func (p *ArchiveLayout) PossibleLabel(mask *[4]uint64) bool {
 	return p.labels[0].Possible(mask) && (p.labels[1].Possible(mask) || p.labels[2].Possible(mask))
 }

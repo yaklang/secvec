@@ -108,6 +108,7 @@ func flowSources(listPlan *ragel.ListProgram, detector bool) []ragel.FlowSource 
 			{Role: PartName, Part: FlowPartName, Next: PartHeader}, {Role: PartHeader, Part: FlowPartHeader}, {Role: PartData, Part: FlowPartData},
 			{Role: JSONName, Part: FlowJSONName, ScopedBy: JSONName}, {Role: JSONString, Part: FlowJSONString, ScopedBy: JSONName}, {Role: JSONLiteral, Part: FlowJSONLiteral, ScopedBy: JSONName},
 			{Role: Opaque, Part: FlowOpaque}, {Role: TrailerName, Part: FlowOpaque}, {Role: TrailerValue, Part: FlowOpaque},
+			{Role: BadHeaderLine, Part: FlowOpaque}, {Role: ChunkSurplus, Part: FlowOpaque},
 		}
 	}
 	req := append(common(RequestHead()), ragel.FlowPort{Role: Method, Part: FlowMethod}, ragel.FlowPort{Role: Path, Part: FlowTarget})
