@@ -90,7 +90,7 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 		ids.flags.embeddedFileWord, ids.flags.proseOrSearchURL, ids.flags.docRefSuppressed,
 		ids.flags.partFnPrimaryScript, ids.flags.partFnSafeExt,
 		ids.flags.ssTrigReqRec, ids.flags.ssTrigUpload, ids.flags.ssTrigJSON,
-		ids.flags.ssTrigHPP, ids.flags.ssTrigDest, ids.flags.ssTrigXML, ids.flags.ssTrigSQLCase,
+		ids.flags.ssTrigHPP, ids.flags.ssTrigDest, ids.flags.ssTrigXML, ids.flags.ssTrigSQLCase, ids.flags.ssTrigProve,
 		ids.flags.uaMozilla5, ids.flags.uaBrowserEngine, ids.flags.uaScannerTool,
 		ids.flags.uaAICLIAgent, ids.flags.uaSDKClient,
 	} {

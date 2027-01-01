@@ -30,6 +30,9 @@ const (
 	PartBodyMediaMagic
 )
 
+// ValueChunked exports the compiled exact-token class for Transfer-Encoding: chunked.
+const ValueChunked = valueChunked
+
 // These flags belong to one message and are cleared by cursor.Reset.
 const (
 	HasLength uint64 = 1 << iota

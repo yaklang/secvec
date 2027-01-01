@@ -223,15 +223,65 @@ func hasTemplateLiteralComparisonTautology(expr []byte) bool {
 	return false
 }
 
+func compileAnyFoldAC(lits ...string) *miniMaskAC {
+	pats := make([]miniMaskACPat, len(lits))
+	for i, s := range lits {
+		pats[i] = miniMaskACPat{bit: 0, lit: s}
+	}
+	return newMiniMaskAC(pats)
+}
+
+var (
+	tmplASTForbidAC = compileAnyFoldAC(
+		"<#assign", "<#import", "<#global", "?new(", "?api",
+		"{php}", "{$smarty", "<%@", "<%!",
+		"${", "#{", "@{", "%x(", "<!entity",
+	)
+	tmplExploitTokenAC = compileAnyFoldAC(
+		"_self.env", "_context", "_charset",
+		"self.module", "self.template", "self.context", "self.attr",
+		"request.application", "request.user", "config.items", "config.iteritems",
+		"_memberaccess", "allowstaticmethodaccess",
+		"getclass", "getdeclared", "class.forname", ".class.", "classloader", "forname",
+		"runtime", "processbuilder", "subprocess", "os.popen", "os.system",
+		".popen(", "passthru", "shell_exec", "call_user_func", "registerundefined",
+		"|system", "|passthru", "|shell_exec", "|popen",
+		"|map(", "|filter(", "|reduce(", "|sort(", "|attr(",
+		"exec(", "system(", "eval(", "cycler", "lipsum", "joiner", "(lookup ",
+	)
+	tmplSafeRelPathForbidAC = compileAnyFoldAC(
+		"/etc/", "/proc/", "/var/", "/root/", ".env", "passwd", "shadow", "win.ini", "web.config",
+	)
+	tmplExprForbidAC = compileAnyFoldAC(
+		"new function", "require(", "require ", "import(", "import ",
+		"process.", "child_process", "mainmodule", "global.", "buffer.",
+		"constructor", "prototype", "open4", "popen", "spawn",
+		"exec", "system", "shell", "kernel", "io.", "file.", "dir.", "$(",
+		"if true", "endif",
+	)
+	tmplPugForbidAC = compileAnyFoldAC(
+		"javascript:", "vbscript:", "data:", "http:", "https:", "eval(", "exec(", "require(", "process.", "__",
+	)
+	tmplMakoOpenAC   = compileAnyFoldAC("<%def ", "<%block ", "<%page ")
+	tmplMakoForbidAC = compileAnyFoldAC(
+		"import ", "__", "os.", "sys.", "subprocess", "popen", "system(", "eval(", "exec(",
+		"open(", "getattr", "setattr", "globals", "builtins", "module", "runtime",
+		"processbuilder", "jndi:", "<script", "javascript:", "vbscript:", "onerror", "onload", "onclick", "<!entity",
+	)
+	tmplLoopIdentForbidAC = compileAnyFoldAC(
+		"self", "config", "request", "cycler", "lipsum", "joiner", "globals", "builtins", "class", "runtime",
+	)
+	tmplTutorialForbidAC = compileAnyFoldAC(
+		"${", "#{", "@{", "%x(", "<!entity",
+	)
+)
+
 func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEntities bool) bool {
 	n := len(view)
 	if n < 4 || n > 16384 {
 		return false
 	}
-	if streamContainsAnyFold(view,
-		"<#assign", "<#import", "<#global", "?new(", "?api",
-		"{php}", "{$smarty", "<%@", "<%!",
-		"${", "#{", "@{", "%x(", "<!entity") {
+	if tmplASTForbidAC.matches(view) != 0 {
 		return false
 	}
 	for i := 0; i+2 < n; i++ {
@@ -581,17 +631,7 @@ func hasTemplateExploitToken(body []byte) bool {
 	if streamContainsBytes(body, []byte("__")) || hasTemplateCharCodeEscape(body) || hasChainedBracketStringLookup(body) {
 		return true
 	}
-	if streamContainsAnyFold(body,
-		"_self.env", "_context", "_charset",
-		"self.module", "self.template", "self.context", "self.attr",
-		"request.application", "request.user", "config.items", "config.iteritems",
-		"_memberaccess", "allowstaticmethodaccess",
-		"getclass", "getdeclared", "class.forname", ".class.", "classloader", "forname",
-		"runtime", "processbuilder", "subprocess", "os.popen", "os.system",
-		".popen(", "passthru", "shell_exec", "call_user_func", "registerundefined",
-		"|system", "|passthru", "|shell_exec", "|popen",
-		"|map(", "|filter(", "|reduce(", "|sort(", "|attr(",
-		"exec(", "system(", "eval(", "cycler", "lipsum", "joiner", "(lookup ") {
+	if tmplExploitTokenAC.matches(body) != 0 {
 		return true
 	}
 	for i := 0; i < len(body); i++ {
@@ -639,7 +679,7 @@ func isSafeSingleRelativePartialArg(body []byte, allowIncludeCall bool) bool {
 		return false
 	}
 	if streamCountBytes(body, []byte("..")) > 1 || streamContainsBytes(body, []byte(`\`)) ||
-		streamContainsAnyFold(body, "/etc/", "/proc/", "/var/", "/root/", ".env", "passwd", "shadow", "win.ini", "web.config") {
+		tmplSafeRelPathForbidAC.matches(body) != 0 {
 		return false
 	}
 	idx := streamIndexBytes(body, []byte(".."))
@@ -1088,12 +1128,7 @@ func validateEJSTagBody(body []byte, checkPartialPaths bool) bool {
 		}
 	}
 	if streamContainsBytes(t, []byte("Function(")) ||
-		streamContainsAnyFold(t,
-			"new function", "require(", "require ", "import(", "import ",
-			"process.", "child_process", "mainmodule", "global.", "buffer.",
-			"constructor", "prototype", "open4", "popen", "spawn",
-			"exec", "system", "shell", "kernel", "io.", "file.", "dir.", "$(",
-			"if true", "endif") {
+		tmplExprForbidAC.matches(t) != 0 {
 		return false
 	}
 	return true
@@ -1107,7 +1142,7 @@ func isSafePugRelTemplatePath(p []byte) bool {
 		return false
 	}
 	if streamCountBytes(p, []byte("..")) > 2 ||
-		streamContainsAnyFold(p, "/etc/", "/proc/", "/var/", "/root/", ".env", "passwd", "shadow", "win.ini", "web.config") {
+		tmplSafeRelPathForbidAC.matches(p) != 0 {
 		return false
 	}
 	for i := 0; i < len(p); i++ {
@@ -1167,7 +1202,7 @@ func checkDeclarativePugTemplate(view []byte) bool {
 	if streamIndexByte(b, '<') >= 0 || streamIndexByte(b, '>') >= 0 ||
 		streamIndexByte(b, '`') >= 0 || streamIndexByte(b, ';') >= 0 || streamIndexByte(b, '\\') >= 0 ||
 		streamContainsBytes(b, []byte("!{")) || streamContainsBytes(b, []byte("//")) ||
-		streamContainsAnyFold(b, "javascript:", "vbscript:", "data:", "http:", "https:", "eval(", "exec(", "require(", "process.", "__") {
+		tmplPugForbidAC.matches(b) != 0 {
 		return false
 	}
 	hasDirective := false
@@ -1241,14 +1276,11 @@ func checkDeclarativePugTemplate(view []byte) bool {
 
 func checkDeclarativeMakoTemplate(view []byte, checkPartialPaths bool) bool {
 	n := len(view)
-	if n < 16 || n > 8192 || (!streamContainsAnyFold(view, "<%def ", "<%block ", "<%page ") || !streamContainsBytes(view, []byte("${"))) {
+	if n < 16 || n > 8192 || (tmplMakoOpenAC.matches(view) == 0 || !streamContainsBytes(view, []byte("${"))) {
 		return false
 	}
 	if (checkPartialPaths && hasSlashAdjacentDotDot(view)) ||
-		streamContainsAnyFold(view,
-			"import ", "__", "os.", "sys.", "subprocess", "popen", "system(", "eval(", "exec(",
-			"open(", "getattr", "setattr", "globals", "builtins", "module", "runtime",
-			"processbuilder", "jndi:", "<script", "javascript:", "vbscript:", "onerror", "onload", "onclick", "<!entity") {
+		tmplMakoForbidAC.matches(view) != 0 {
 		return false
 	}
 	makoBlocks := 0
@@ -1505,7 +1537,7 @@ func isSafeLoopIdentToken(b []byte, allowDots bool) bool {
 		}
 		return false
 	}
-	return !streamContainsAnyFold(b, "self", "config", "request", "cycler", "lipsum", "joiner", "globals", "builtins", "class", "runtime")
+	return tmplLoopIdentForbidAC.matches(b) == 0
 }
 
 func checkPureLoopControlHeaderOrFooter(view []byte) bool {
@@ -1562,7 +1594,7 @@ func checkMultiBlockTemplateTutorialExcerpt(view []byte, checkPartialPaths bool)
 	n := len(view)
 	if n < 180 || n > 4096 || streamCountBytes(view, []byte("\n")) < 5 ||
 		streamIndexAny(view, "<>") >= 0 || hasDigitOnlyOutsideText(view) ||
-		streamContainsAnyFold(view, "${", "#{", "@{", "%x(", "<!entity") {
+		tmplTutorialForbidAC.matches(view) != 0 {
 		return false
 	}
 	var stack [24]templateBlockKind

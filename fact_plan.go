@@ -255,11 +255,13 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 			ZeroCheckRegs: []ragel.RegID{
 				action.regs.regexRuleScore, action.regs.cfgLogScore, action.regs.scriptEnd,
 				action.regs.attributeEnd, action.regs.scalarLaunch,
-				action.regs.scalarProofBehavior, action.regs.scalarNavBehavior,
+				action.regs.scalarProofBehavior, action.regs.scalarNavBehavior, action.regs.uriDestDomain,
 				action.regs.obfSSRFRisk, action.regs.obfRedirRisk,
 				action.regs.bareOpenRedirScore, action.regs.ctxOpenRedirNoCanaryScore, action.regs.ctxOpenRedirWithCanaryScore,
 			},
 			RegionEOFRegs:        []ragel.RegID{action.regs.uriAuthorityEnd, action.regs.uriAuthorityCount},
+			HasZeroCaptureReg:    true,
+			ZeroCaptureReg:       action.regs.uriDestDomain,
 			ZeroIgnoreCategories: true,
 			ScalarAdmit: ragel.PacketScalarAdmit{
 				Enabled:       true,

@@ -236,7 +236,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 								break
 							}
 						}
-						if navReg := act.Register(tr, regs.scalarNavBehavior); navReg != 0 && navReg&0x100 == 0 {
+						if navReg := act.Register(tr, regs.scalarNavBehavior); navReg != 0 && (navReg&0x100 == 0 || navReg&0x200 != 0) {
 							if fam := scalarBehFamily(navReg & 0xff); fam != "" {
 								behFamily, behDecoded = fam, tr == ragel.TrackDecoded
 								break

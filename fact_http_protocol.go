@@ -33,8 +33,23 @@ type httpProtocolFacts struct {
 	smuggling             HTTPSmugglingFlags
 	trust                 HTTPTrustHeaderFlags
 	framingConflict       bool
+	sawContentType        bool
+	opaqueDash            bool
+	trustConflictAlert    bool
+	methodOverrideMut     bool
+	hostCount             int
+	firstHostHash         uint64
+	hostDomainHash        uint32
+	xfhSet                bool
+	xfhHostHash           uint64
+	absURIHostSet         bool
+	absURIHostHash        uint64
 	clCount               int
 	teCount               int
+	teChunked             int
+	authCount             int
+	proxyAuthCount        int
+	routeOverrideCount    int
 	ipTrustCount          int
 	cookieFragments       int
 	cookieAnomalies       int
@@ -57,6 +72,11 @@ type httpProtocolFacts struct {
 	jsonSmuggle           bool
 	jsonParserDiff        bool
 	jsonAuthTamper        bool
+	jsonNoSQLOp           bool
+	jsonRootScope         int32
+	jsonRootScopeSet      bool
+	jsonPendingNoSQLOp    uint8 // 1=$ne, 2=$gt/$gte/$lt/$lte/$nin, 3=$regex
+	jsonPendingNoSQLScope int32
 	jsonHeadersParent     int
 	jsonPendingCLPar      int
 	jsonPendingTEPar      int
@@ -152,6 +172,215 @@ func fnv1aString(s string) uint64 {
 		h *= prime64
 	}
 	return h
+}
+
+func normAuthorityHostHash(s string) (full uint64, domain30 uint32, ok bool) {
+	i, j := 0, len(s)
+	for i < j && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	for j > i && (s[j-1] == ' ' || s[j-1] == '\t') {
+		j--
+	}
+	if i >= j {
+		return 0, 0, false
+	}
+	auth := s[i:j]
+	// Strip default :80 / :443 port and trailing dot for host comparison.
+	host := auth
+	if auth[0] != '[' {
+		if colon := findStringByte(auth, ':'); colon > 0 {
+			port := auth[colon+1:]
+			if port == "80" || port == "443" {
+				auth = auth[:colon]
+			}
+			host = auth[:colon]
+		}
+	}
+	if len(host) > 1 && host[len(host)-1] == '.' {
+		host = host[:len(host)-1]
+	}
+	if len(host) == 0 {
+		return 0, 0, false
+	}
+	const (
+		offset64 uint64 = 14695981039346656037
+		prime64  uint64 = 1099511628211
+	)
+	h := offset64
+	for k := 0; k < len(auth); k++ {
+		c := auth[k]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		h ^= uint64(c)
+		h *= prime64
+	}
+	// Registrable suffix matching sameNavigationDomain().
+	suf := host
+	if host[0] != '[' {
+		lastDot := -1
+		for k := len(host) - 1; k >= 0; k-- {
+			if host[k] == '.' {
+				lastDot = k
+				break
+			}
+		}
+		if lastDot > 0 && !(host[len(host)-1] >= '0' && host[len(host)-1] <= '9') {
+			prevDot := -1
+			for k := lastDot - 1; k >= 0; k-- {
+				if host[k] == '.' {
+					prevDot = k
+					break
+				}
+			}
+			if len(host)-lastDot == 3 && lastDot-prevDot <= 4 && prevDot > 0 {
+				p2 := -1
+				for k := prevDot - 1; k >= 0; k-- {
+					if host[k] == '.' {
+						p2 = k
+						break
+					}
+				}
+				prevDot = p2
+			}
+			suf = host[prevDot+1:]
+		}
+	}
+	dh := uint32(2166136261)
+	for k := 0; k < len(suf); k++ {
+		c := suf[k]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dh ^= uint32(c)
+		dh *= 16777619
+	}
+	d30 := dh & 0x3fffffff
+	if d30 == 0 {
+		d30 = 1
+	}
+	return h, d30, true
+}
+
+func findStringByte(s string, b byte) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] == b {
+			return i
+		}
+	}
+	return -1
+}
+
+func isStrictUnsignedDecimal(s string) bool {
+	i, j := 0, len(s)
+	for i < j && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	for j > i && (s[j-1] == ' ' || s[j-1] == '\t') {
+		j--
+	}
+	if i >= j || j-i > 18 {
+		return false
+	}
+	for k := i; k < j; k++ {
+		if s[k] < '0' || s[k] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *httpProtocolFacts) observeMethodWire(method string) {
+	if method == "PRI" || method == "CONNECT" {
+		p.smuggling |= HTTPSmuggleTEObfuscated
+	}
+}
+
+func (p *httpProtocolFacts) observeTargetWire(target string) {
+	// Detect absolute-URI target (http://host/... or https://host/...) for Host conflict check.
+	var rest string
+	if len(target) > 8 && (target[0] == 'h' || target[0] == 'H') {
+		if eqFoldTrimJSONKey(target[:7], "http://") {
+			rest = target[7:]
+		} else if len(target) > 9 && eqFoldTrimJSONKey(target[:8], "https://") {
+			rest = target[8:]
+		}
+	}
+	if len(rest) == 0 {
+		return
+	}
+	end := len(rest)
+	for k := 0; k < len(rest); k++ {
+		if rest[k] == '/' || rest[k] == '?' || rest[k] == '#' {
+			end = k
+			break
+		}
+	}
+	if end > 0 {
+		if h, _, ok := normAuthorityHostHash(rest[:end]); ok {
+			p.absURIHostSet = true
+			p.absURIHostHash = h
+			if p.hostCount > 0 && p.firstHostHash != h {
+				p.trust |= HTTPTrustHostAuthorityConflict
+				p.trustConflictAlert = true
+			}
+		}
+	}
+}
+
+func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ragel.Class, text string) {
+	switch propRole {
+	case plans.HeaderContentLength:
+		if !isStrictUnsignedDecimal(text) {
+			p.smuggling |= HTTPSmuggleCLConflict
+			p.framingConflict = true
+		}
+	case plans.HeaderTransferEncoding:
+		if eqFoldTrimJSONKey(text, "chunked") {
+			p.teChunked++
+		}
+	case plans.HeaderHost:
+		p.hostCount++
+		if h, d30, ok := normAuthorityHostHash(text); ok {
+			if p.hostCount == 1 {
+				p.firstHostHash = h
+				p.hostDomainHash = d30
+				if p.xfhSet && p.xfhHostHash != h {
+					p.trust |= HTTPTrustHostAuthorityConflict
+					p.trustConflictAlert = true
+				}
+				if p.absURIHostSet && p.absURIHostHash != h {
+					p.trust |= HTTPTrustHostAuthorityConflict
+					p.trustConflictAlert = true
+				}
+			} else if p.firstHostHash != h {
+				p.trust |= HTTPTrustHostAuthorityConflict
+				p.trustConflictAlert = true
+			}
+		}
+	case plans.HeaderTrust:
+		kind := plans.TrustHeaderKind(propClass & plans.HeaderTrustKindMask)
+		switch kind {
+		case plans.TrustHeaderForwardedHost:
+			if h, _, ok := normAuthorityHostHash(text); ok {
+				p.xfhSet = true
+				p.xfhHostHash = h
+				if p.hostCount > 0 && p.firstHostHash != h {
+					p.trust |= HTTPTrustHostAuthorityConflict
+					p.trustConflictAlert = true
+				}
+			}
+		case plans.TrustHeaderMethodOverride:
+			if eqFoldTrimJSONKey(text, "trace") || eqFoldTrimJSONKey(text, "connect") {
+				p.trust |= HTTPTrustMultiHeaderConflict
+				p.trustConflictAlert = true
+			} else if eqFoldTrimJSONKey(text, "delete") || eqFoldTrimJSONKey(text, "put") ||
+				eqFoldTrimJSONKey(text, "patch") {
+				p.methodOverrideMut = true
+			}
+		}
+	}
 }
 
 func normalizeJSONKey(s string) (hash uint64, normLen uint16, flags uint16) {
@@ -346,6 +575,54 @@ func classifySensitiveJSONKey(s string) uint16 {
 	return 0
 }
 
+func classifyMongoOperatorJSONKey(s string, nested bool) uint8 {
+	var buf [20]byte
+	n := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == '\\' && i+5 < len(s) && (s[i+1] == 'u' || s[i+1] == 'U') &&
+			isHexChar(s[i+2]) && isHexChar(s[i+3]) && isHexChar(s[i+4]) && isHexChar(s[i+5]) {
+			cp := (uint16(decodeHexNibble(s[i+2])) << 12) | (uint16(decodeHexNibble(s[i+3])) << 8) |
+				(uint16(decodeHexNibble(s[i+4])) << 4) | uint16(decodeHexNibble(s[i+5]))
+			if cp < 0x20 || cp >= 0x80 {
+				return 0
+			}
+			c = byte(cp)
+			i += 6
+		} else {
+			i++
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if n >= len(buf) {
+			return 0
+		}
+		buf[n] = c
+		n++
+	}
+	if n < 3 || buf[0] != '$' {
+		return 0
+	}
+	switch string(buf[:n]) {
+	case "$where", "$expr", "$function", "$accumulator":
+		return 4
+	case "$ne":
+		if nested {
+			return 1
+		}
+	case "$gt", "$gte", "$lt", "$lte", "$nin":
+		if nested {
+			return 2
+		}
+	case "$regex":
+		if nested {
+			return 3
+		}
+	}
+	return 0
+}
+
 func isNonRFCJSONLiteral(s string) bool {
 	if len(s) == 0 {
 		return false
@@ -409,8 +686,24 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 	case plans.FlowJSONName:
 		p.jsonPendingCL = false
 		p.jsonPendingTE = false
+		p.jsonPendingNoSQLOp = 0
 		p.jsonCurIdx = -1
 		p.jsonDupIdx = -1
+		if scopeTag == plans.JSONObjectScope {
+			if !p.jsonRootScopeSet {
+				p.jsonRootScope = scopeID
+				p.jsonRootScopeSet = true
+			}
+			if len(text) >= 3 && len(text) <= 48 && (text[0] == '$' || text[0] == '\\') {
+				switch classifyMongoOperatorJSONKey(text, scopeID != p.jsonRootScope) {
+				case 4:
+					p.jsonNoSQLOp = true
+				case 1, 2, 3:
+					p.jsonPendingNoSQLOp = classifyMongoOperatorJSONKey(text, scopeID != p.jsonRootScope)
+					p.jsonPendingNoSQLScope = scopeID
+				}
+			}
+		}
 		if scopeTag == plans.JSONObjectScope && slots != nil && len(text) > 0 && len(text) <= 256 {
 			h, nlen, kflags := normalizeJSONKey(text)
 			found := -1
@@ -460,6 +753,26 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			}
 		}
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
+		if p.jsonPendingNoSQLOp != 0 {
+			if scopeID == p.jsonPendingNoSQLScope {
+				switch p.jsonPendingNoSQLOp {
+				case 1: // $ne
+					if len(text) == 0 || text == "null" || text == "true" || text == "false" ||
+						text == "0" || text == "1" || text == "-1" || (part == plans.FlowJSONString && len(text) <= 4 && eqFoldTrimJSONKey(text, "none")) {
+						p.jsonNoSQLOp = true
+					}
+				case 2: // $gt/$gte/$lt/$lte/$nin
+					if len(text) == 0 || text == "null" {
+						p.jsonNoSQLOp = true
+					}
+				case 3: // $regex
+					if text == ".*" || text == ".+" || (len(text) >= 1 && text[0] == '^') {
+						p.jsonNoSQLOp = true
+					}
+				}
+			}
+			p.jsonPendingNoSQLOp = 0
+		}
 		if part == plans.FlowJSONLiteral && scopeTag != 0 && isNonRFCJSONLiteral(text) {
 			p.jsonParserDiff = true
 		}
@@ -525,7 +838,95 @@ func (r *FieldResult) liveFacts() *ragel.FieldFacts {
 	return &r.Facts
 }
 
-func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec bool) {
+func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass ragel.Class, nameLen int) {
+	p.request.headers++
+	if propRole == 0 {
+		return
+	}
+	switch propRole {
+	case plans.HeaderContentLength:
+		p.clCount++
+		if nameLen != len("content-length") {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		if p.clCount > 1 {
+			p.smuggling |= HTTPSmuggleCLConflict
+			p.framingConflict = true
+		}
+		if p.teCount > 0 {
+			p.smuggling |= HTTPSmuggleCLTEDesync
+			p.framingConflict = true
+		}
+	case plans.HeaderTransferEncoding:
+		p.teCount++
+		if nameLen != len("transfer-encoding") {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		if p.teCount > 1 {
+			p.smuggling |= HTTPSmuggleTEObfuscated
+			p.framingConflict = true
+		}
+		if p.clCount > 0 {
+			p.smuggling |= HTTPSmuggleCLTEDesync
+			p.framingConflict = true
+		}
+	case plans.HeaderContentType:
+		p.sawContentType = true
+	case plans.HeaderAuth:
+		p.request.authorization = true
+		p.authCount++
+	case plans.HeaderProxyAuth, plans.HeaderForwardedAuth:
+		p.request.authorization = true
+		p.proxyAuthCount++
+	case plans.HeaderAPIKey, plans.HeaderToken:
+		p.request.authorization = true
+	case plans.HeaderCookie:
+		p.request.cookie = true
+	case plans.HeaderAcceptLanguage:
+		p.request.language = true
+	case plans.HeaderFetchMode, plans.HeaderBrowser:
+		p.request.fetch = true
+	case plans.HeaderSignature:
+		p.request.signature = true
+	case plans.HeaderRPC, plans.HeaderConnect:
+		p.request.rpcMedia = true
+	case plans.HeaderUserAgent:
+		p.request.agent.present = true
+	case plans.HeaderRoute:
+		p.routeOverrideCount++
+		p.trust |= HTTPTrustRouteOverride
+		p.request.anomaly = max(p.request.anomaly, 0.75)
+	case plans.HeaderFramingAlias:
+		p.smuggling |= HTTPSmuggleTEObfuscated
+		p.request.anomaly = max(p.request.anomaly, 0.85)
+	case plans.HeaderAdmin, plans.HeaderPrincipal:
+		p.request.path.admin = true
+		p.request.anomaly = max(p.request.anomaly, 0.65)
+	case plans.HeaderResponseOnly, plans.HeaderIPAlias:
+		p.request.anomaly = max(p.request.anomaly, 0.70)
+	case plans.HeaderTrust:
+		kind := plans.TrustHeaderKind(propClass & plans.HeaderTrustKindMask)
+		switch kind {
+		case plans.TrustHeaderRouteOverride:
+			p.routeOverrideCount++
+			p.trust |= HTTPTrustRouteOverride
+			p.request.anomaly = max(p.request.anomaly, 0.75)
+		case plans.TrustHeaderForwardedHost:
+			p.trust |= HTTPTrustHostAuthorityConflict
+			p.request.anomaly = max(p.request.anomaly, 0.65)
+		case plans.TrustHeaderMethodOverride:
+			p.request.anomaly = max(p.request.anomaly, 0.55)
+		case plans.TrustHeaderIPChain, plans.TrustHeaderSingleIP, plans.TrustHeaderBypassIP, plans.TrustHeaderForwarded7239:
+			p.ipTrustCount++
+			if p.ipTrustCount > 1 {
+				p.trust |= HTTPTrustMultiHeaderConflict
+			}
+			p.request.anomaly = max(p.request.anomaly, 0.45)
+		}
+	}
+}
+
+func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec bool, text string) {
 	id := res.Identity
 	lf := res.liveFacts()
 	prop := id.Property
@@ -533,7 +934,13 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 	case plans.FlowMethod:
 		p.request.method = exactMethodClass(res.Exact)
 		p.method = exactMethodName(res.Exact)
+		if p.method != "" {
+			p.observeMethodWire(p.method)
+		} else {
+			p.observeMethodWire(text)
+		}
 	case plans.FlowTarget:
+		p.observeTargetWire(text)
 		n := lf.RawEnd - lf.RawStart
 		if res.liveStats != nil && res.liveStats.Slashes > 0 {
 			p.request.depth = min(8, res.liveStats.Slashes)
@@ -552,73 +959,9 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			}
 		}
 	case plans.FlowHeaderName:
-		p.request.headers++
-		switch prop.Role {
-		case plans.HeaderContentLength:
-			p.clCount++
-			if p.clCount > 1 {
-				p.smuggling |= HTTPSmuggleCLConflict
-				p.framingConflict = true
-			}
-			if p.teCount > 0 {
-				p.smuggling |= HTTPSmuggleCLTEDesync
-				p.framingConflict = true
-			}
-		case plans.HeaderTransferEncoding:
-			p.teCount++
-			if p.teCount > 1 {
-				p.smuggling |= HTTPSmuggleTEObfuscated
-				p.framingConflict = true
-			}
-			if p.clCount > 0 {
-				p.smuggling |= HTTPSmuggleCLTEDesync
-				p.framingConflict = true
-			}
-		case plans.HeaderAuth, plans.HeaderAPIKey, plans.HeaderToken, plans.HeaderProxyAuth, plans.HeaderForwardedAuth:
-			p.request.authorization = true
-		case plans.HeaderCookie:
-			p.request.cookie = true
-		case plans.HeaderAcceptLanguage:
-			p.request.language = true
-		case plans.HeaderFetchMode, plans.HeaderBrowser:
-			p.request.fetch = true
-		case plans.HeaderSignature:
-			p.request.signature = true
-		case plans.HeaderRPC, plans.HeaderConnect:
-			p.request.rpcMedia = true
-		case plans.HeaderUserAgent:
-			p.request.agent.present = true
-		case plans.HeaderRoute:
-			p.trust |= HTTPTrustRouteOverride
-			p.request.anomaly = max(p.request.anomaly, 0.75)
-		case plans.HeaderFramingAlias:
-			p.smuggling |= HTTPSmuggleTEObfuscated
-			p.request.anomaly = max(p.request.anomaly, 0.85)
-		case plans.HeaderAdmin, plans.HeaderPrincipal:
-			p.request.path.admin = true
-			p.request.anomaly = max(p.request.anomaly, 0.65)
-		case plans.HeaderResponseOnly, plans.HeaderIPAlias:
-			p.request.anomaly = max(p.request.anomaly, 0.70)
-		case plans.HeaderTrust:
-			kind := plans.TrustHeaderKind(prop.Class & plans.HeaderTrustKindMask)
-			switch kind {
-			case plans.TrustHeaderRouteOverride:
-				p.trust |= HTTPTrustRouteOverride
-				p.request.anomaly = max(p.request.anomaly, 0.75)
-			case plans.TrustHeaderForwardedHost:
-				p.trust |= HTTPTrustHostAuthorityConflict
-				p.request.anomaly = max(p.request.anomaly, 0.65)
-			case plans.TrustHeaderMethodOverride:
-				p.request.anomaly = max(p.request.anomaly, 0.55)
-			case plans.TrustHeaderIPChain, plans.TrustHeaderSingleIP, plans.TrustHeaderBypassIP, plans.TrustHeaderForwarded7239:
-				p.ipTrustCount++
-				if p.ipTrustCount > 1 {
-					p.trust |= HTTPTrustMultiHeaderConflict
-				}
-				p.request.anomaly = max(p.request.anomaly, 0.45)
-			}
-		}
+		p.observeHeaderName(prop.Role, prop.Class, lf.RawEnd-lf.RawStart)
 	case plans.FlowHeaderValue:
+		p.observeHeaderValue(prop.Role, prop.Class, text)
 		markHit := plans.HeaderAnomalyMarkHit(prop.Role, prop.ValueMask, lf.Raw.Mask)
 		if markHit {
 			p.request.anomaly = max(p.request.anomaly, 0.55)
@@ -686,10 +1029,12 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		// multipart so the framing grammar entered unframed-multipart and emitted
 		// a FlowOpaque body starting with '--' while zero parts matched,
 		// alongside header-boundary CRLF splitting inside the opaque entity.
-		if id.Part == plans.FlowOpaque && !p.request.upload && p.clCount == 0 && p.teCount == 0 &&
-			lf.Raw.Bytes > 0 && hasVec && vec != nil && vec[Dim2xSubCRLFHeaderSplit] >= 0.50 &&
-			res.liveStats != nil && res.liveStats.RawTrim.FirstByte == '-' {
-			p.smuggling |= HTTPSmuggleTEObfuscated
+		if id.Part == plans.FlowOpaque && lf.Raw.Bytes > 0 && res.liveStats != nil && res.liveStats.RawTrim.FirstByte == '-' {
+			p.opaqueDash = true
+			if !p.request.upload && p.clCount == 0 && p.teCount == 0 &&
+				hasVec && vec != nil && vec[Dim2xSubCRLFHeaderSplit] >= 0.50 {
+				p.smuggling |= HTTPSmuggleTEObfuscated
+			}
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:
 		p.request.upload = true
@@ -791,7 +1136,7 @@ func (p *httpProtocolFacts) observeResponse(res *FieldResult, vec *PVec2x, hasVe
 
 func droppedTransportHeaderRoles() []ragel.Role {
 	return []ragel.Role{
-		plans.HeaderContentLength, plans.HeaderTransferEncoding, plans.HeaderContentEncoding,
+		plans.HeaderContentLength, plans.HeaderContentEncoding,
 		plans.HeaderContentType, plans.HeaderConnection, plans.HeaderAccept,
 		plans.HeaderAcceptLanguage, plans.HeaderFetchMode, plans.HeaderBrowser,
 		plans.HeaderParameter, plans.HeaderTE, plans.HeaderUpgrade,

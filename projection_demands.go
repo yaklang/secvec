@@ -48,7 +48,7 @@ func (t witnessTerms) markupNonJWT(n int, m *[4]uint64) bool {
 		a&(1<<markupXslStyle|1<<markupXslTransform) != 0 && a&(1<<markupXslDocument|1<<markupXslExtension) != 0 ||
 		both(markupSsiExec, markupSsiCommand) ||
 		both(markupSsiInclude, markupSsiLocation) && a&(1<<markupSsiResource) != 0 ||
-		a&(1<<markupDoctype|1<<markupEntity) != 0
+		a&(1<<markupEntity) != 0 || a&(1<<markupDoctype) != 0 && t.possible(projectionSubsetCue)
 }
 
 func (t witnessTerms) markup(n int, m *[4]uint64, jwtLead bool) bool {
@@ -99,12 +99,14 @@ func (t witnessTerms) refinePlan(plan classicalPlan, trim *ragel.TrackTrimStats,
 	// Without \u/\x, byteStringPlan only decodes \" \\ \/ \b \f \n \r \t,
 	// so every TextEvidence trigger retains its required verbatim lead.
 	if plan&checkStructure != 0 && !hex && !t.possible(projectionStructLead) &&
+		!(t.possible(projectionYAMLTag) && (maskHas(m, '.') || maskHas(m, '/') || (maskLetter(m, 's') && maskLetter(m, 'e')))) &&
 		!t.possible(projectionEscHex) &&
 		!(t.possible(projectionPHPLead) && maskHas(m, '"')) &&
 		!act.Flag(tr, flags.tupleLead) && !act.Flag(tr, flags.xmlFQCN) {
 		xmlClass := maskHas(m, '<') && maskHas(m, '=') && (t.possible(projectionXMLClass) || (maskHas(m, '\\') && t.possible(projectionClassWord)))
 		pickleV0Esc := maskHas(m, '.') && (t.possible(projectionEscBreak) || (t.possible(projectionEscQuote) && maskHas(m, '\n'))) &&
-			(maskHas(m, 'c') || maskHas(m, 'C') || maskHas(m, 'i'))
+			(maskHas(m, 'c') || maskHas(m, 'C') || maskHas(m, 'i')) &&
+			(t.possible(projectionEscQuote) || trim.FirstByte == 'c' || trim.FirstByte == 'C' || trim.FirstByte == 'i' || trim.FirstByte == '(' || trim.FirstByte == '"' || trim.FirstByte == '\'')
 		quoteExtra := t.possible(projectionEscQuote) &&
 			(streamMarkerPossible(*m) ||
 				(maskHas(m, 0x8c) && (maskHas(m, 0x93) || maskHas(m, 0xc2))) ||
@@ -182,8 +184,10 @@ func (t witnessTerms) classicalPlan(n int, trim *ragel.TrackTrimStats, m *[4]uin
 	hex := streamMarkerPossible(*m) && act.Flag(tr, flags.hexMagicLead)
 	plan, _ := classicalFacts(*m, n, true, absent, hex)
 	plan = t.refinePlan(plan, trim, m, hex, urlEncBytes, act, tr, flags)
-	need := special || plan&^checkMarkupAuth != 0 || plan&checkMarkupAuth != 0 && t.markup(n, m, act.Flag(tr, flags.jwtHeadLead)) ||
-		mayHaveRuntimeFactory(*m, n) && t.possible(projectionRuntime)
+	if plan&checkMarkupAuth != 0 && !t.markup(n, m, act.Flag(tr, flags.jwtHeadLead)) {
+		plan &^= checkMarkupAuth
+	}
+	need := special || plan != 0 || mayHaveRuntimeFactory(*m, n) && t.possible(projectionRuntime)
 	return need, plan, special
 }
 

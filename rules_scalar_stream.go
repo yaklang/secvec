@@ -121,8 +121,426 @@ func scalarBehFamily(code int32) string {
 	return ""
 }
 
+const (
+	scalarRareM0 = (1 << 0) | (1 << 8) | (1 << '\t') | (1 << '\n') | (1 << '\v') | (1 << '\f') | (1 << '\r') |
+		(1 << '$') | (1 << '\'') | (1 << '<') | (1 << '>')
+	scalarRareM1 = (1 << ('\\' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
+)
+
+func scalarRareByteMask(m *[4]uint64) bool {
+	return m[0]&scalarRareM0 != 0 || m[1]&scalarRareM1 != 0 || m[2]|m[3] != 0
+}
+
+type scalarProveRareState struct {
+	spec    *embedRulesSpec
+	scratch [maxProofBytes]byte
+}
+
+func (s *scalarProveRareState) Reset()                           {}
+func (s *scalarProveRareState) EOFOnly() bool                    { return true }
+func (s *scalarProveRareState) ReuseUnchangedRegionReset() bool  { return true }
+func (s *scalarProveRareState) Step(*ragel.ActionCtx, byte) bool { return false }
+func (s *scalarProveRareState) OnEOF(c *ragel.ActionCtx) {
+	evalScalarProveRare(c, s.spec, false, s.scratch[:0])
+}
+
+func evidenceFromCtx(c *ragel.ActionCtx, n int) literalEvidence {
+	src := c.Scratch().ProjectLiterals(c.Track(), n)
+	if bits, ok := src.Bits(); ok {
+		return literalEvidence{source: src, bits: bits, size: n, known: true}
+	}
+	return literalEvidence{}
+}
+
+func evalScalarProveRare(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scratch []byte) bool {
+	fl := &spec.flags
+	if c.Track() == ragel.TrackBase64 || c.Reg(spec.regs.scalarProofBehavior) != 0 ||
+		c.Flag(fl.scalarProofHit) || c.Flag(fl.inertXMLDoc) || c.Flag(fl.inertHTMLDoc) ||
+		c.Flag(fl.inertHTMLExact) || c.Flag(fl.inertLineDoc) || c.Flag(fl.recordTextBenign) {
+		return false
+	}
+	n := c.TrackLen()
+	if n < 3 || n > maxProofBytes {
+		return false
+	}
+	st := c.Stats()
+	if st.HasFences {
+		return false
+	}
+	mask := &st.RawByteMask
+	if c.Track() == ragel.TrackDecoded {
+		mask = &st.NormByteMask
+	}
+	if !scalarRareByteMask(mask) {
+		return false
+	}
+	b := c.Lookbehind(maxProofBytes)
+	if len(b) != n {
+		return false
+	}
+	facts := evidenceFromCtx(c, n)
+	if p := proveScalarFull(b, mask, c, facts, false, false, scratch); p.family != "" {
+		if beh := scalarBehCode(p.family); beh != 0 {
+			if !dryRun {
+				c.SetReg(spec.regs.scalarProofBehavior, beh)
+				c.SetFlag(spec.flags.scalarProofHit)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	launchCandM0     = (1 << ' ') | (1 << '\t') | (1 << ';') | (1 << '&') | (1 << '/') | (1 << '-') | (1 << '(') | (1 << '"') | (1 << '\'') | (1 << '>') | (1 << '<') | (1 << '\n') | (1 << '\r')
+	launchCandM1     = (1 << ('|' - 64)) | (1 << ('\\' - 64)) | (1 << ('`' - 64)) | (1 << ('^' - 64))
+	launchRareGateM0 = (1 << ';') | (1 << '&') | (1 << '>') | (1 << '\n') | (1 << '\r') | (1 << '\t') | (1 << '$')
+	launchRareGateM1 = (1 << ('|' - 64)) | (1 << ('`' - 64)) | (1 << ('^' - 64))
+	tmplCandM0       = (1 << '$') | (1 << '#') | (1 << '%') | (1 << '*') | (1 << '<') | (1 << '\r')
+	tmplCandM1       = (1 << ('{' - 64)) | (1 << ('@' - 64))
+	objTmplM0        = (1 << '.') | (1 << '(') | (1 << ')') | (1 << ':') | (1 << '!') | (1 << '%') | (1 << '$') | (1 << '\'') | (1 << '"')
+	objTmplM1        = (1 << ('{' - 64)) | (1 << ('}' - 64)) | (1 << ('[' - 64)) | (1 << (']' - 64)) | (1 << ('\\' - 64)) | (1 << ('@' - 64))
+	foldRareGateM0   = (1 << '\r') | (1 << '\v') | (1 << '\f') | (1 << 8)
+	encBrowsM0       = (1 << ':') | (1 << '<') | (1 << '&') | (1 << '+') | (1 << '%')
+)
+
+// hasEvasionUTF8Bytes checks purely on mask/b (identical on CGO=1 and CGO=0
+// before finishDecodedStage) whether b contains UTF-8 evasion lead bytes
+// (fullwidth/BOM 0xef, ZWSP/bidi/space 0xe2, ideographic 0xe3, NBSP/NEL 0xc2,
+// combining 0xcc/0xcd, math/supplementary 0xf0) while skipping normal CJK/Latin UTF-8.
+func hasEvasionUTF8Bytes(m *[4]uint64) bool {
+	const evM3 = (1 << (0xc2 - 192)) | (1 << (0xcc - 192)) | (1 << (0xcd - 192)) |
+		(1 << (0xe2 - 192)) | (1 << (0xe3 - 192)) | (1 << (0xef - 192)) | (1 << (0xf0 - 192))
+	return m[3]&evM3 != 0
+}
+
+func hasSlashHexOrOctal(b []byte) bool {
+	for i := 0; i+1 < len(b); i++ {
+		if b[i] == '\\' {
+			c := b[i+1]
+			if c == 'u' || c == 'U' || c == 'x' || c == 'X' || (c >= '0' && c <= '7') {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasTwoPercentEscapes(b []byte) bool {
+	hits := 0
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == '%' && isHexChar(b[i+1]) && isHexChar(b[i+2]) {
+			hits++
+			if hits >= 2 {
+				return true
+			}
+			i += 2
+		}
+	}
+	return false
+}
+
+func proveScalarFull(b []byte, mask *[4]uint64, c *ragel.ActionCtx, facts literalEvidence, triggered, skipProveMasked bool, scratch []byte) scalarProof {
+	n := len(b)
+	if n >= 4 && n <= 512 && (mask[0]&launchCandM0 != 0 || mask[1]&launchCandM1 != 0) &&
+		(triggered || (n <= 256 && (mask[0]&launchRareGateM0 != 0 || mask[1]&launchRareGateM1 != 0))) {
+		if completeLaunchBytes(b) {
+			return scalarProof{ClassCMDi, "inline_process"}
+		}
+	}
+	if !skipProveMasked {
+		if p := facts.proveScalarCore(b, mask, nil, nil, nil, false, nil); p.family != "" {
+			return p
+		}
+	}
+	if n >= 4 && n <= maxProofBytes && (mask[0]&tmplCandM0 != 0 || mask[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(mask)) {
+		if role, _ := scalarTemplate(b); role != "" {
+			return scalarProof{ClassSSTI, role}
+		}
+	}
+	if n >= 5 && n <= maxProofBytes && (mask[0]&objTmplM0 != 0 || mask[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(mask)) &&
+		(triggered || n <= 1024 && (maskHas(mask, '$') || maskHas(mask, '!') || (maskHas(mask, '{') && maskHas(mask, '}')))) {
+		tb := trimScalar(b)
+		if !(len(tb) >= 8 && facts.canObjectTemplatePreMask(tb, mask)) {
+			if p := facts.objectTemplate(b, mask); p.family != "" {
+				return p
+			}
+		}
+	}
+	if n >= 4 && n <= maxProofBytes &&
+		(mask[0]&foldRareGateM0 != 0 || hasEvasionUTF8Bytes(mask) ||
+			(maskHas(mask, '\\') && hasSlashHexOrOctal(b)) ||
+			(triggered && (maskHas(mask, '\t') || maskHas(mask, '\\') || maskHas(mask, '%') || mask[2]|mask[3] != 0))) {
+		if p := foldedScalarProof(b); p.family != "" {
+			return p
+		}
+	}
+	if n >= 8 && n <= maxProofBytes && mask[0]&encBrowsM0 != 0 &&
+		(maskHas(mask, '<') || (maskHas(mask, ':') && (maskHas(mask, ';') || maskHas(mask, ','))) ||
+			(maskHas(mask, '&') && maskHas(mask, ';')) || (triggered && maskHas(mask, '%'))) {
+		if encodedBrowserDocument(b, maskHas(mask, '%')) {
+			return scalarProof{ClassXSS, "encoded_document"}
+		}
+	}
+	if n >= 8 && n <= 384 &&
+		(triggered && (maskHas(mask, '%') || maskHas(mask, '\\') || maskHas(mask, '&') || maskHas(mask, '+') || maskHas(mask, '=')) ||
+			(maskHas(mask, '%') && hasTwoPercentEscapes(b)) || (maskHas(mask, '\\') && hasSlashHexOrOctal(b))) {
+		if p := encodedScalarMasked(b, mask); p.family != "" {
+			return p
+		}
+	}
+	// Single-layer JSON/hex-escape peeling on raw track (mirrors v0.4.2 escapedJSONProofDecoded).
+	if c.Track() == ragel.TrackRaw && maskHas(mask, '\\') && n >= 4 && n <= maxProofBytes &&
+		(triggered || hasSlashHexOrOctal(b)) {
+		if p := proveEscapedJSONScalar(b, scratch); p.family != "" {
+			return p
+		}
+	}
+	// Bounded second/third-layer %25 URL decoding on raw track (only when triggered).
+	if triggered && c.Track() == ragel.TrackRaw && maskHas(mask, '%') &&
+		mask[0]&((1<<'2')|(1<<'5')) == ((1<<'2')|(1<<'5')) && n >= 8 && n <= maxProofBytes &&
+		containsPercent25Fold(b) {
+		if p := proveDoublePercentScalar(b); p.family != "" {
+			return p
+		}
+	}
+	return scalarProof{}
+}
+
+func containsPercent25Fold(b []byte) bool {
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == '%' && b[i+1] == '2' && b[i+2] == '5' {
+			return true
+		}
+	}
+	return false
+}
+
+func proveEscapedJSONScalar(raw, scratch []byte) scalarProof {
+	var dec []byte
+	var ok bool
+	if cap(scratch) >= len(raw) {
+		dec, ok = decodeJSONFieldStream(raw, scratch[:0], false)
+	} else {
+		var buf [maxProofBytes]byte
+		dec, ok = decodeJSONFieldStream(raw, buf[:0], false)
+	}
+	if !ok || len(dec) == 0 || len(dec) >= len(raw) {
+		// Fall back to direct \uXXXX / \xXX hex-escape folding (handles JSON objects {...} and \xXX).
+		var fbuf [maxProofBytes]byte
+		nf := foldUnicodeHexEscapes(raw, fbuf[:len(raw)])
+		if nf >= len(raw) || nf == 0 {
+			return scalarProof{}
+		}
+		folded := fbuf[:nf]
+		fmask := computeBytePresenceMask(folded)
+		if len(folded) >= 6 && (fmask[0]&objTmplM0 != 0 || fmask[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&fmask)) {
+			if op := objectTemplateScalarProofMasked(folded, &fmask); op.family != "" {
+				return op
+			}
+		}
+		if !maskHas(&fmask, 0) {
+			if len(folded) >= 4 && (fmask[0]&tmplCandM0 != 0 || fmask[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&fmask)) {
+				if role, _ := scalarTemplate(folded); role != "" {
+					return scalarProof{ClassSSTI, role}
+				}
+			}
+			if len(folded) <= 512 && (fmask[0]&launchCandM0 != 0 || fmask[1]&launchCandM1 != 0) && completeLaunchBytes(folded) {
+				return scalarProof{ClassCMDi, "inline_process"}
+			}
+			if v := proveScalarMasked(folded, &fmask); v.family != "" {
+				return v
+			}
+			if v := foldedScalarProof(folded); v.family != "" {
+				return v
+			}
+		}
+		if transportedSQL(folded, len(raw) > 0 && raw[0] == '\\' && isASCIIAlphaByte(folded[0])) {
+			return scalarProof{ClassSQLi, "sql_fragment"}
+		}
+		return scalarProof{}
+	}
+	dmask := computeBytePresenceMask(dec)
+	if role := assembledProgram(trimScalar(dec)); role != "" {
+		return scalarProof{ClassCMDi, role}
+	}
+	if (dmask[0]&(1<<'\n'|1<<'\r') != 0 || dmask[2]|dmask[3] != 0) && headerTransition(dec) {
+		return scalarProof{ClassCRLF, "scalar_header_transition"}
+	}
+	if len(dec) >= 4 && (dmask[0]&tmplCandM0 != 0 || dmask[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&dmask)) {
+		if role, _ := scalarTemplate(dec); role != "" {
+			return scalarProof{ClassSSTI, role}
+		}
+	}
+	if len(dec) <= 512 && (dmask[0]&launchCandM0 != 0 || dmask[1]&launchCandM1 != 0) && completeLaunchBytes(dec) {
+		return scalarProof{ClassCMDi, "inline_process"}
+	}
+	if p := proveScalarMasked(dec, &dmask); p.family != "" {
+		return p
+	}
+	if len(dec) >= 6 && (dmask[0]&objTmplM0 != 0 || dmask[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&dmask)) {
+		if p := objectTemplateScalarProofMasked(dec, &dmask); p.family != "" {
+			return p
+		}
+	}
+	if dmask[0]&encBrowsM0 != 0 && encodedBrowserDocument(dec, false) {
+		return scalarProof{ClassXSS, "encoded_document"}
+	}
+	if dmask[2]|dmask[3] != 0 || maskHas(&dmask, '\r') {
+		if p := foldedScalarProof(dec); p.family != "" {
+			return p
+		}
+	}
+	hiddenKeyword := false
+	if maskHas(&dmask, '\\') {
+		p := trimScalar(dec)
+		startsWithEsc := len(p) > 0 && p[0] == '\\'
+		var fbuf [maxProofBytes]byte
+		nf := foldUnicodeHexEscapes(p, fbuf[:len(p)])
+		folded := fbuf[:nf]
+		hiddenKeyword = startsWithEsc && nf < len(p) && nf > 0 && isASCIIAlphaByte(folded[0])
+		if nf < len(p) && nf > 0 {
+			fmask := computeBytePresenceMask(folded)
+			if len(folded) >= 6 && (fmask[0]&objTmplM0 != 0 || fmask[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&fmask)) {
+				if op := objectTemplateScalarProofMasked(folded, &fmask); op.family != "" {
+					return op
+				}
+			}
+			if !maskHas(&fmask, 0) {
+				if len(folded) >= 4 && (fmask[0]&tmplCandM0 != 0 || fmask[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&fmask)) {
+					if role, _ := scalarTemplate(folded); role != "" {
+						return scalarProof{ClassSSTI, role}
+					}
+				}
+				if len(folded) <= 512 && (fmask[0]&launchCandM0 != 0 || fmask[1]&launchCandM1 != 0) && completeLaunchBytes(folded) {
+					return scalarProof{ClassCMDi, "inline_process"}
+				}
+				if v := proveScalarMasked(folded, &fmask); v.family != "" {
+					return v
+				}
+				if v := foldedScalarProof(folded); v.family != "" {
+					return v
+				}
+			}
+		}
+		if transportedSQL(folded, hiddenKeyword) {
+			return scalarProof{ClassSQLi, "sql_fragment"}
+		}
+		return scalarProof{}
+	}
+	if transportedSQL(dec, hiddenKeyword) {
+		return scalarProof{ClassSQLi, "sql_fragment"}
+	}
+	return scalarProof{}
+}
+
+func mayBeDestinationMask(m *[4]uint64) bool {
+	return m[0]&(1<<':'|1<<'/'|1<<'%') != 0 || m[1]&(1<<('\\'-64)) != 0
+}
+
+func proveDoublePercentScalar(raw []byte) scalarProof {
+	var d1 [maxProofBytes]byte
+	b1, ok1 := singlePercentDecodeUTF8(raw, true, d1[:0])
+	if !ok1 || len(b1) == 0 || len(b1) >= len(raw) {
+		return scalarProof{}
+	}
+	m1 := computeBytePresenceMask(b1)
+	if len(b1) >= 6 && (m1[0]&objTmplM0 != 0 || m1[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&m1)) {
+		if p := objectTemplateScalarProofMasked(b1, &m1); p.family != "" {
+			return p
+		}
+	}
+	if len(b1) >= 4 && (m1[0]&tmplCandM0 != 0 || m1[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&m1)) {
+		if role, _ := scalarTemplate(b1); role != "" {
+			return scalarProof{ClassSSTI, role}
+		}
+	}
+	if mayBeDestinationMask(&m1) {
+		if p := destinationProof(b1, incidentalDestination, nil); p.family != "" {
+			return p
+		}
+	}
+	if !maskHas(&m1, '%') {
+		return scalarProof{}
+	}
+	var d2 [maxProofBytes]byte
+	b2, ok2 := singlePercentDecodeUTF8(b1, true, d2[:0])
+	if !ok2 || len(b2) == 0 || len(b2) >= len(b1) {
+		return scalarProof{}
+	}
+	m2 := computeBytePresenceMask(b2)
+	if len(b2) >= 4 && (m2[0]&tmplCandM0 != 0 || m2[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&m2)) {
+		if role, _ := scalarTemplate(b2); role != "" {
+			return scalarProof{ClassSSTI, role}
+		}
+	}
+	if len(b2) >= 6 && (m2[0]&objTmplM0 != 0 || m2[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&m2)) {
+		if p := objectTemplateScalarProofMasked(b2, &m2); p.family != "" {
+			return p
+		}
+	}
+	if mayBeDestinationMask(&m2) {
+		if p := destinationProof(b2, incidentalDestination, nil); p.family != "" {
+			return p
+		}
+		if p := destinationProof(b2, navigationDestination, nil); p.family != "" {
+			return p
+		}
+	}
+	if len(b2) <= 512 && (m2[0]&launchCandM0 != 0 || m2[1]&launchCandM1 != 0) && completeLaunchBytes(b2) {
+		return scalarProof{ClassCMDi, "inline_process"}
+	}
+	if p := proveScalarMasked(b2, &m2); p.family != "" {
+		return p
+	}
+	if m2[0]&encBrowsM0 != 0 && encodedBrowserDocument(b2, false) {
+		return scalarProof{ClassXSS, "encoded_document"}
+	}
+	if maskHas(&m2, '%') {
+		var d3 [maxProofBytes]byte
+		b3, ok3 := singlePercentDecodeUTF8(b2, true, d3[:0])
+		if ok3 && len(b3) > 0 && len(b3) < len(b2) {
+			m3 := computeBytePresenceMask(b3)
+			if len(b3) >= 4 && (m3[0]&tmplCandM0 != 0 || m3[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&m3)) {
+				if role, _ := scalarTemplate(b3); role != "" {
+					return scalarProof{ClassSSTI, role}
+				}
+			}
+			if len(b3) >= 6 && (m3[0]&objTmplM0 != 0 || m3[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&m3)) {
+				if p := objectTemplateScalarProofMasked(b3, &m3); p.family != "" {
+					return p
+				}
+			}
+			if p := proveScalarMasked(b3, &m3); p.family != "" {
+				return p
+			}
+		}
+	}
+	return scalarProof{}
+}
+
 func (s *scalarStreamState) OnEOF(c *ragel.ActionCtx) {
 	evalScalarStream(c, s.spec, false, s.scratch[:0], s.mbScratch[:0])
+}
+
+// urlAuthDestCandidate is an O(1) bitmask/flag filter proving whether a
+// urlAuthCue-only field can possibly satisfy destinationProof or concealedEndpoint,
+// avoiding scalarStream EOF work on plain single-authority https:// URLs.
+func urlAuthDestCandidate(ctx *ragel.ActionCtx, s *embedRulesSpec, tr ragel.TrackKind, st *ragel.StreamStats) bool {
+	if ctx.HasFlag(s.flags.authRiskLead) || ctx.HasFlag(s.flags.openRedirHint) ||
+		!ctx.HasFlag(s.flags.uriSchemeHTTP) || ctx.Reg(s.regs.uriAuthorityCount) >= 2 {
+		return true
+	}
+	m := &st.RawByteMask
+	if tr == ragel.TrackDecoded {
+		m = &st.NormByteMask
+	}
+	const m0 = (1 << '#') | (1 << '%') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << 0x1b)
+	const m1 = (1 << ('@' - 64)) | (1 << ('\\' - 64))
+	if m[0]&m0 != 0 || m[1]&m1 != 0 || m[2]|m[3] != 0 {
+		return true
+	}
+	return m[0]&(1<<'?') != 0 && m[0]&(1<<'=') != 0 && m[0]&(1<<'&') == 0
 }
 
 func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scratch, mbScratch []byte) bool {
@@ -140,21 +558,23 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 	hasUpl := c.Flag(fl.ssTrigUpload)
 	hasJSON := c.Flag(fl.ssTrigJSON)
 	hasHPP := c.Flag(fl.ssTrigHPP)
-	hasDest := c.Flag(fl.ssTrigDest)
+	hasDestTrig := c.Flag(fl.ssTrigDest)
+	hasDest := hasDestTrig
 	hasSQLCase := c.Flag(fl.ssTrigSQLCase)
 	hasSettings := c.Flag(fl.ssTrigSettings)
+	hasProve := c.Flag(fl.ssTrigProve)
 	hasTmpl := c.Flag(fl.tmplDelims) || c.Flag(fl.erbOpenTag)
 	hasChain := c.HasActiveChain()
-	if !(hasXML || hasReq || hasUpl || hasJSON || hasHPP || hasDest || hasSQLCase || hasSettings || hasTmpl || hasChain) {
+	mask := &st.RawByteMask
+	if c.Track() == ragel.TrackDecoded {
+		mask = &st.NormByteMask
+	}
+	if !(hasXML || hasReq || hasUpl || hasJSON || hasHPP || hasDest || hasSQLCase || hasSettings || hasProve || hasTmpl || hasChain) {
 		return false
 	}
 	b := c.Lookbehind(16384)
 	if len(b) != n {
 		return false
-	}
-	mask := &st.RawByteMask
-	if c.Track() == ragel.TrackDecoded {
-		mask = &st.NormByteMask
 	}
 	recordBeh := func(p scalarProof) bool {
 		if p.family == "" {
@@ -171,11 +591,14 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 		return true
 	}
 	emitted := false
+	provedMasked := false
 
 	if n <= maxProofBytes && !st.HasFences {
+		facts := evidenceFromCtx(c, n)
+		recs := facts.scalarRecords(n, mask)
 
 		if hasXML {
-			if p := uploadConfigMasked(b, mask); recordBeh(p) {
+			if p := facts.uploadConfigWithTokens(b, mask, recs); recordBeh(p) {
 				return true
 			}
 			if p := serverScriptProofMasked(b, mask); recordBeh(p) {
@@ -184,34 +607,69 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			if p := requestRecordSOAPProof(b); recordBeh(p) {
 				return true
 			}
-			if !hasActiveXMLConstructStream(b) {
-				if isPassiveConfigXMLStream(b, c.Track() == ragel.TrackDecoded) {
+			// Cheaply test closed inert XML/HTML shapes first so malformed XSS/HTML fragments
+			// skip hasActiveXMLConstructStream and only call proveScalarMasked once below.
+			isPassiveCfg := isPassiveConfigXMLStream(b, c.Track() == ragel.TrackDecoded)
+			isInertXML := checkInertXMLDocStream(b)
+			activeChecked := false
+			activeXML := false
+			if isPassiveCfg || isInertXML {
+				activeXML = hasActiveXMLConstructStream(b)
+				activeChecked = true
+				if activeXML {
+					isPassiveCfg = false
+					isInertXML = false
+				}
+			}
+			isInertExact := false
+			isInertHTML := false
+			if !isInertXML {
+				isInertExact = checkExactHTMLComponentStream(b)
+				if !isInertExact {
+					isInertHTML = checkInertHTMLOrMIMEHTMLStream(b)
+				}
+			}
+			if isPassiveCfg || isInertXML || isInertExact || isInertHTML {
+				if p := facts.proveScalarCore(b, mask, nil, nil, nil, false, nil); recordBeh(p) {
+					return true
+				}
+				if tb := trimScalar(b); !(len(tb) >= 8 && facts.canObjectTemplatePreMask(tb, mask)) {
+					if p := facts.objectTemplate(b, mask); recordBeh(p) {
+						return true
+					}
+				}
+				provedMasked = true
+				_ = activeChecked
+				if isPassiveCfg {
 					if dryRun {
 						return true
 					}
 					c.SetFlag(fl.settingBodyConfig)
 				}
-				if checkInertXMLDocStream(b) {
+				if isInertXML {
 					if dryRun {
 						return true
 					}
 					c.SetFlag(fl.inertXMLDoc)
 					emitted = true
 				}
-			}
-			if !emitted {
-				if checkExactHTMLComponentStream(b) {
-					if dryRun {
-						return true
+				if !emitted && (isInertExact || isInertHTML) {
+					if isInertExact {
+						if dryRun {
+							return true
+						}
+						c.SetFlag(fl.inertHTMLExact)
+						emitted = true
+					} else {
+						if dryRun {
+							return true
+						}
+						c.SetFlag(fl.inertHTMLDoc)
+						emitted = true
 					}
-					c.SetFlag(fl.inertHTMLExact)
-					emitted = true
-				} else if checkInertHTMLOrMIMEHTMLStream(b) {
-					if dryRun {
-						return true
-					}
-					c.SetFlag(fl.inertHTMLDoc)
-					emitted = true
+				}
+				if emitted && mask[2]|mask[3] == 0 && !maskHas(mask, '%') && !maskHas(mask, '\\') && !maskHas(mask, '$') && !maskHas(mask, '{') {
+					return true
 				}
 			}
 		}
@@ -221,7 +679,7 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				return true
 			}
 			c.SetFlag(fl.settingBodyINI)
-			emitted = true
+			return true
 		}
 
 		if hasReq {
@@ -231,10 +689,10 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			if p := embeddedHTTPProtocolOrHeaderProof(b); recordBeh(p) {
 				return true
 			}
-			if p := (literalEvidence{}).uploadExcerpt(b, mask); recordBeh(p) {
+			if p := facts.uploadExcerpt(b, mask); recordBeh(p) {
 				return true
 			}
-			if p := uploadConfigMasked(b, mask); recordBeh(p) {
+			if p := facts.uploadConfigWithTokens(b, mask, recs); recordBeh(p) {
 				return true
 			}
 			if isPlainHTTPMessageEnvelopeStream(b) {
@@ -242,13 +700,13 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 					return true
 				}
 				c.SetFlag(fl.recordTextBenign)
-				emitted = true
-			} else if plainHTTPMessageStream(b) {
+				return true
+			} else if plainHTTPMessageStream(b, c.Track() == ragel.TrackDecoded) {
 				if dryRun {
 					return true
 				}
 				c.SetFlag(fl.inertLineDoc)
-				emitted = true
+				return true
 			}
 		}
 
@@ -273,13 +731,13 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 					}
 				}
 			}
-			if p := (literalEvidence{}).uploadExcerpt(b, mask); recordBeh(p) {
+			if p := facts.uploadExcerpt(b, mask); recordBeh(p) {
 				return true
 			}
-			if p := uploadFilenameMasked(b, false, mask); recordBeh(p) {
+			if p := uploadFilenameTokens(b, false, mask, recs); recordBeh(p) {
 				return true
 			}
-			if p := uploadConfigMasked(b, mask); recordBeh(p) {
+			if p := facts.uploadConfigWithTokens(b, mask, recs); recordBeh(p) {
 				return true
 			}
 			if p := serverScriptProofMasked(b, mask); recordBeh(p) {
@@ -306,9 +764,6 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				if p := jsonParserDifferentialMasked(b, true, mask); recordBeh(p) {
 					return true
 				}
-				if p := proveScalarMasked(b, mask); recordBeh(p) {
-					return true
-				}
 			}
 		}
 
@@ -322,7 +777,7 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				return true
 			}
 			if maskHas(mask, '=') || maskHas(mask, '%') {
-				if p := hppScalarProof(b); recordBeh(p) {
+				if p := hppScalarTokens(nil, b, mask, recs); recordBeh(p) {
 					return true
 				}
 			}
@@ -334,13 +789,24 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 					return true
 				}
 			}
-			if p := destinationProof(b, incidentalDestination, nil); p.family != "" {
+			evalDest := b
+			var decDestBuf [maxProofBytes]byte
+			if maskHas(mask, '%') && c.Track() == ragel.TrackRaw && len(b) <= maxProofBytes {
+				if dec, ok := singlePercentDecodeUTF8(b, false, decDestBuf[:0]); ok && len(dec) > 0 && len(dec) < len(b) {
+					evalDest = dec
+				}
+			}
+			if p := destinationProof(evalDest, incidentalDestination, nil); p.family != "" {
 				if p.family == ClassOpenRedirect {
 					if dryRun {
 						return true
 					}
 					if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
-						c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|0x100)
+						flags := int32(0x100)
+						if !isStaticResourceTailStream(evalDest) {
+							flags |= 0x400
+						}
+						c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect|flags)
 					} else {
 						c.SetReg(spec.regs.scalarNavBehavior, scalarBehOpenRedirect)
 					}
@@ -351,16 +817,31 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 					return true
 				}
 			}
-			if p := destinationProof(b, navigationDestination, nil); p.family != "" {
+			if p := destinationProof(evalDest, navigationDestination, nil); p.family != "" {
 				beh := scalarBehCode(p.family)
 				if beh != 0 {
 					if dryRun {
 						return true
 					}
-					c.SetReg(spec.regs.scalarNavBehavior, beh|0x100)
+					flags := int32(0x100)
+					if p.family == ClassOpenRedirect {
+						if p.chain == "scheme_boundary" {
+							flags = 0x300
+						} else if (p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect") && !isStaticResourceTailStream(evalDest) {
+							flags |= 0x400
+						}
+					}
+					c.SetReg(spec.regs.scalarNavBehavior, beh|flags)
 					c.SetFlag(fl.scalarProofHit)
 					return true
 				}
+			}
+			if info := externalDestDomainInfo(evalDest); info != 0 {
+				if dryRun {
+					return true
+				}
+				c.SetReg(spec.regs.uriDestDomain, info)
+				emitted = true
 			}
 		}
 
@@ -372,15 +853,8 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			return true
 		}
 
-		hasHardExploit := c.Flag(fl.hardSQLCore) || c.Flag(fl.hardCmdUnix) || c.Flag(fl.hardCmdWin) ||
-			c.Flag(fl.hardXSS) || c.Flag(fl.hardXXE) || c.Flag(fl.hardSSTIStandalone) ||
-			c.Flag(fl.sstiDoubleBraceGadget) || c.Flag(fl.xxeActive) || c.Flag(fl.hardSQLUnionNull) ||
-			c.Flag(fl.sqlSleepCall) || c.Flag(fl.quotedMutation) || c.Flag(fl.commandAction) ||
-			c.Flag(fl.inlineTagOnEvent) || c.Flag(fl.xmlNsScriptSink) || c.Flag(fl.vbsOrDataHTML) ||
-			c.Flag(fl.oastCanaryHost) || c.Flag(fl.highRiskFile) || c.Flag(fl.maskedSystemPath)
-
-		if hasReq || hasUpl || hasHPP || (n <= 512 && (hasDest || (hasChain && !hasHardExploit))) {
-			if p := proveScalarMasked(b, mask); recordBeh(p) {
+		if hasProve || hasJSON || hasReq || hasUpl || hasHPP || hasDestTrig || hasTmpl || hasChain || scalarRareByteMask(mask) {
+			if p := proveScalarFull(b, mask, c, facts, hasProve || hasJSON || hasReq || hasUpl || hasHPP || hasDestTrig || hasTmpl || hasChain, provedMasked, scratch); recordBeh(p) {
 				return true
 			}
 		}
@@ -1020,8 +1494,10 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	f.ssTrigDest = b.ObservationFlag()
 	f.ssTrigXML = b.ObservationFlag()
 	f.ssTrigSQLCase = b.ObservationFlag()
+	f.ssTrigProve = b.ObservationFlag()
 	r.scalarProofBehavior = b.Reg("scalar_proof_beh")
 	r.scalarNavBehavior = b.Reg("scalar_nav_beh")
+	r.uriDestDomain = b.Reg("uri_dest_domain")
 	r.ormVerifyBits = b.Reg("orm_verify_bits")
 	r.tmplVerifyBits = b.Reg("tmpl_verify_bits")
 
@@ -1053,6 +1529,10 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		return &scalarStreamState{spec: m.spec}
 	})
 	m.spec.subs.scalarStream = id
+	rareID := b.RegisterTrackState("scalar_prove_rare", true, func() ragel.TrackState {
+		return &scalarProveRareState{spec: m.spec}
+	})
+	m.spec.subs.scalarProveRare = rareID
 
 	// Pure C99 flag triggers (zero Go OnMatch callbacks, zero C99 yields):
 	// scalarStream executes strictly at EOF when at least one trigger fired.
@@ -1104,6 +1584,9 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	ruleTrig(f.ssTrigJSON, b.Lit("{\"／／"))
 	ruleTrig(f.ssTrigJSON, ciLitGroup(b,
 		"\"cmd\"", "\"command\"", "\"exec\"", "\"admin\"", "\"role\"",
+		"\"scripts\"", "\"script\"", "\"shell\"", "\"sh\"", "\"run\"", "\"inline\"",
+		"\"entrypoint\"", "\"pre_hook\"", "\"post_hook\"", "\"preinstall\"", "\"postinstall\"",
+		"\"execstart\"", "\"execstop\"", "\"securitycontext\"", "\"hostpath\"", "\"jsonrpc\"",
 		"\"__proto__\"", "\"constructor\"", "\"prototype\"", "\"@type\"",
 		"\"$where\"", "\"$ne\"", "\"$gt\"", "\"$lt\"", "\"$regex\"", "\"$eq\"",
 		"\"$in\"", "\"$nin\"", "\"$exists\"", "\"$expr\"", "\"$function\"",
@@ -1131,16 +1614,112 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	ruleTrig(f.ssTrigDest, b.GuardLineStart(ciLitGroup(b,
 		"file:", "gopher:", "dict:", "ldap:", "ldaps:", "ftp:", "sftp:", "tftp:",
 		"jar:", "netdoc:", "php:", "expect:", "data:", "javascript:", "vbscript:", "phar:",
-		"http%3a", "https%3a", "location:", "/go/", "/out/", "/redirect/", "/proxy?", "/fetch?", "/r?",
+		"http%3a", "https%3a", "http%253a", "https%253a", "http:%", "https:%",
+		"location:", "/go/", "/out/", "/redirect/", "/proxy?", "/fetch?", "/r?",
+		"/login?", "/logout?", "/signin?", "/signout?", "/auth?", "/oauth?", "/oauth2?",
+		"/callback?", "/go?", "/out?", "/open?", "/jump?", "/webview?", "/redirect?",
+		"/next?", "/return?", "/forward?", "/img?", "/preview?",
 	)))
 	ruleTrig(f.ssTrigDest, b.Lit("\xe3\x80\x82\xe3\x80\x82"))
 	ruleTrig(f.ssTrigDest, ciLitGroup(b,
+		"file://", "gopher://", "dict://", "ldap://", "ldaps://", "ftp://", "sftp://", "tftp://",
+		"jar:", "netdoc://", "php://", "expect://", "phar://",
 		"://127.", "://169.254.", "://10.", "://192.168.", "://172.", "://localhost",
-		"://0.", "://0x", "://[", "@127.", "@localhost", "@169.254.",
+		"://0.", "://0x", "://[", "://.", "@127.", "@localhost", "@169.254.",
 		"%40127.", "%40localhost", "%40169.254.", "%400.", "%40[",
-		":/\\", ":\\/", ":\\\\", "///", "xn--", "window.location", "http-equiv",
+		":/\\", ":\\/", ":\\\\", "///", "http:\\", "https:\\",
+		"%2f%5c", "%5c%2f", "%5c%5c", "%252f%252f",
+		"xn--", "window.location", "http-equiv",
 		"metadata.google", "100.100.100.200", ".nip.io", ".xip.io", ".sslip.io", ".localtest.me",
 	))
+
+	// 7. Sparse literal proofs with no rare syntax punctuation (zero wakeups on clean WCP fields).
+	b.PrefixFlag(ragel.PrefixTrimSOI, false, f.ssTrigProve, "|")
+	ruleTrig(f.ssTrigProve, ciLitGroup(b,
+		"_method", "method=delete", "method=put", "method=patch", "__viewstate", "__eventvalidation",
+		"org.apache", "com.sun.", "java.lang.", "java.util.", "javax.", "objectinputstream", "readobject", "ro0ab",
+		"aced0005", "org.springframework", "org.codehaus", "com.fasterxml", "com.alibaba",
+		"!!javax", "!!java", "!!com.", "!!org.", "!!ruby", "!!python", "!ruby/",
+		"__import__", "os.execute", "child_process", "execsync", "powershell", "invoke-expression", "iex ",
+		"serviceaccount", "docker.sock", "containerd.sock", "/sess_", "\\sess_", "=sess_",
+		"setenvif", "execcgi", "ustar",
+		"x-forwarded-host:", "x-original-url:", "x-rewrite-url:", "x-http-method", "x-method-override",
+		"x-forwarded-method", "proxy-authorization:", "x-forwarded-for:", "x-real-ip:",
+		"x-forwarded-user", "x-original-user", "x-remote-user", "grpc-status", "grpc-message",
+		"sh -c", "bash -c", "cmd /c", "cmd.exe", "/bin/sh", "/bin/bash", "whoami", "uname -",
+		"-exec ", "--checkpoint", "proxycommand", "curl -", "wget http", "nc -e", "ncat ",
+		"certutil", "bitsadmin", "mshta ", "rundll32", "regsvr32", "mkfifo", "nslookup ",
+		"/etc/passwd", "/etc/shadow", "/proc/self", "/var/run/", "win.ini", "boot.ini", "system32",
+		"%0a", "%0d", "%00", "%2e%2e",
+		")(", "*)", "(|", "(&", "(!",
+		"||",
+		"|sh", "|bash", "|cat", "|id", "|nc", "|curl", "|wget", "|python", "|perl", "|php",
+		"| sh", "| bash", "| cat", "| id", "| nc", "| curl", "| wget", "| python", "| perl", "| php",
+		"| awk", "| sed", "| xargs", "| echo", "| env", "| ls", "| ps", "| uname", "| whoami", "| /bin/", "| /usr/",
+		"$ne", "$gt", "$lt", "$in", "$or", "$where", "$regex", "$expr", "$nin", "$exists",
+		"data:text/html", "vbscript:", "%252f", "%253c", "%257b", "+adw",
+		"\\u003c", "\\u0027", "\\u0022", "\\u0024", "\\x3c", "\\x27", "\\x22", "\\x00",
+	))
+}
+
+func isStaticResourceTailStream(b []byte) bool {
+	if len(b) < 6 || !operandStarts(b, "//") {
+		return false
+	}
+	slash := findByte(b[2:], '/')
+	if slash < 0 {
+		return false
+	}
+	tail := b[2+slash:]
+	if q := findByte(tail, '?'); q >= 0 {
+		tail = tail[:q]
+	}
+	if h := findByte(tail, '#'); h >= 0 {
+		tail = tail[:h]
+	}
+	dot := findLastByte(tail, '.')
+	if dot < 0 {
+		return false
+	}
+	ext := tail[dot+1:]
+	switch len(ext) {
+	case 2:
+		return eqFoldASCII(ext, "js")
+	case 3:
+		return eqFoldASCII(ext, "mjs") || eqFoldASCII(ext, "css") || eqFoldASCII(ext, "map") ||
+			eqFoldASCII(ext, "png") || eqFoldASCII(ext, "jpg") || eqFoldASCII(ext, "gif") ||
+			eqFoldASCII(ext, "svg") || eqFoldASCII(ext, "ico") || eqFoldASCII(ext, "ttf") ||
+			eqFoldASCII(ext, "eot") || eqFoldASCII(ext, "otf") || eqFoldASCII(ext, "mp4") ||
+			eqFoldASCII(ext, "mp3") || eqFoldASCII(ext, "php") || eqFoldASCII(ext, "inc") ||
+			eqFoldASCII(ext, "jsp") || eqFoldASCII(ext, "asp")
+	case 4:
+		return eqFoldASCII(ext, "jpeg") || eqFoldASCII(ext, "webp") || eqFoldASCII(ext, "woff") ||
+			eqFoldASCII(ext, "webm") || eqFoldASCII(ext, "aspx")
+	case 5:
+		return eqFoldASCII(ext, "woff2")
+	}
+	return false
+}
+
+func externalDestDomainInfo(b []byte) int32 {
+	b = trimScalar(b)
+	var bit uint32
+	if len(b) > 8 && sliceHasPrefixASCII(b, "http://") {
+		bit = 1 << 30
+	} else if len(b) > 9 && sliceHasPrefixASCII(b, "https://") {
+		bit = 1 << 31
+	} else {
+		return 0
+	}
+	r, ok := readNavigation(b, navigationDestination)
+	if !ok || r.relative || len(r.host) == 0 {
+		return 0
+	}
+	_, d30, okH := normAuthorityHostHash(string(r.host))
+	if !okH || d30 == 0 {
+		return 0
+	}
+	return int32(bit | d30)
 }
 
 // indexedAssignmentHPPProof mirrors minirehs/morpheme.AssignmentRewrites().Indexed
@@ -1358,8 +1937,9 @@ func hasActiveXMLConstructStream(b []byte) bool {
 				continue
 			}
 			rem := b[i:]
-			if sliceHasPrefixASCII(rem, "<!entity") || sliceHasPrefixASCII(rem, "<!element") ||
-				sliceHasPrefixASCII(rem, "<!attlist") || sliceHasPrefixASCII(rem, "<![cdata[") ||
+			if sliceHasPrefixASCII(rem, "<!entity") ||
+				sliceHasPrefixASCII(rem, "<!element") || sliceHasPrefixASCII(rem, "<!attlist") ||
+				sliceHasPrefixASCII(rem, "<![cdata[") ||
 				sliceHasPrefixASCII(rem, "<script") || sliceHasPrefixASCII(rem, "<svg") ||
 				sliceHasPrefixASCII(rem, "<iframe") || sliceHasPrefixASCII(rem, "<embed") ||
 				sliceHasPrefixASCII(rem, "<object") || sliceHasPrefixASCII(rem, "<applet") ||
@@ -2005,13 +2585,12 @@ func checkInertHTMLDocStream(view []byte) bool {
 	return elements > 0 && depth == 0 && rootClosed
 }
 
-// plainHTTPMessageStream verifies a benign, single-message strict-CRLF HTTP
-// request or status-response log excerpt with zero smuggling or injection syntax.
-func plainHTTPMessageStream(b []byte) bool {
+// plainHTTPMessageStream verifies a complete, closed RFC 9112 HTTP/1.1 request
+// or status-response log excerpt (mirrors v0.4.2 plainHTTPMessageKind).
+func plainHTTPMessageStream(b []byte, folded bool) bool {
 	if len(b) < 24 || len(b) > 1024 {
 		return false
 	}
-	// Must have strict CRLF header terminator \r\n\r\n.
 	sep := -1
 	for i := 0; i+3 < len(b); i++ {
 		if b[i] == '\r' && b[i+1] == '\n' && b[i+2] == '\r' && b[i+3] == '\n' {
@@ -2022,114 +2601,955 @@ func plainHTTPMessageStream(b []byte) bool {
 	if sep < 14 {
 		return false
 	}
-	head := b[:sep]
-	// Reject bare CR or bare LF inside head.
-	for i := 0; i < len(head); i++ {
-		if head[i] == '\r' {
-			if i+1 >= len(head) || head[i+1] != '\n' {
-				return false
-			}
-			i++
-		} else if head[i] == '\n' || head[i] < 0x20 && head[i] != '\t' || head[i] == 0x7f {
-			return false
-		}
-	}
+	head, body := b[:sep], b[sep+4:]
 	e1 := find2BytesStream(head, '\r', '\n')
-	if e1 < 12 {
+	if e1 <= 0 || e1+2 >= len(head) || hasBareCROrLFStream(head[:e1]) {
 		return false
 	}
-	startLine := head[:e1]
-	// Either strict GET/HEAD/POST /clean-path HTTP/1.x or HTTP/1.x 200/204/301/302/304/404 Reason.
-	// Use ASCII case-folding so both TrackRaw and lowercased TrackDecoded match identically.
-	isStatus := sliceHasPrefixASCII(startLine, "http/1.1 ") || sliceHasPrefixASCII(startLine, "http/1.0 ")
-	if isStatus {
-		if len(startLine) < 13 || !jsonDigit(startLine[9]) || !jsonDigit(startLine[10]) || !jsonDigit(startLine[11]) || startLine[12] != ' ' {
+	startLine, rest := head[:e1], head[e1+2:]
+	isReq := false
+	readOnlyMethod := false
+	statusCode := 0
+	if m, target, ok := parsePlainHTTPRequestLineStream(startLine, folded); ok {
+		if !validPlainOriginPathStream(target) {
 			return false
 		}
+		isReq = true
+		readOnlyMethod = m == 1 || m == 2
 	} else {
-		sp1 := findByte(startLine, ' ')
-		if sp1 < 3 || sp1 > 7 {
+		statusCode = parsePlainHTTPStatusLineStream(startLine, folded)
+		if statusCode == 0 {
 			return false
-		}
-		m := startLine[:sp1]
-		if !eqFoldASCII(m, "get") && !eqFoldASCII(m, "head") &&
-			!eqFoldASCII(m, "post") && !eqFoldASCII(m, "put") &&
-			!eqFoldASCII(m, "delete") && !eqFoldASCII(m, "options") {
-			return false
-		}
-		restLine := startLine[sp1+1:]
-		sp2 := findByte(restLine, ' ')
-		if sp2 <= 0 || restLine[0] != '/' {
-			return false
-		}
-		proto := restLine[sp2+1:]
-		if !eqFoldASCII(proto, "http/1.1") && !eqFoldASCII(proto, "http/1.0") {
-			return false
-		}
-		target := restLine[:sp2]
-		for i := 0; i < len(target); i++ {
-			c := target[i]
-			if c == '%' || c == '\\' || c == '\'' || c == '"' || c == '<' || c == '>' || c == ';' || c == '`' || c == '$' {
-				return false
-			}
-			if c == '.' && i+1 < len(target) && target[i+1] == '.' {
-				return false
-			}
 		}
 	}
-	// Verify every header line is strictly "Clean-Name: clean-value" without dangerous headers/chars.
-	rest := head[e1+2:]
+	const (
+		hdrHost uint32 = 1 << iota
+		hdrContentLength
+		hdrTransferEncoding
+		hdrContentType
+		hdrAuthorization
+		hdrProxyAuthorization
+		hdrXRequestID
+		hdrXMethodOverride
+		hdrCacheControl
+		hdrConnection
+		hdrUserAgent
+		hdrAccept
+		hdrLocation
+		hdrIfMatch
+		hdrTrailer
+		hdrGRPCTimeout
+		hdrContentEncoding
+		hdrXCorrelationID
+	)
+	var seen uint32
+	clVal := -1
+	ctype := 0 // 1=text, 2=json, 3=form, 4=html, 5=multipart
+	var boundary []byte
+	prevXReqID := false
 	lines := 0
-	clSeen, teSeen, hostSeen := false, false, false
 	for len(rest) > 0 {
 		var line []byte
 		if idx := find2BytesStream(rest, '\r', '\n'); idx >= 0 {
 			line, rest = rest[:idx], rest[idx+2:]
+			if len(rest) == 0 {
+				return false
+			}
 		} else {
 			line, rest = rest, nil
 		}
-		colon := findByte(line, ':')
-		if colon <= 0 || colon > 48 {
+		if hasBareCROrLFStream(line) {
 			return false
-		}
-		hname := line[:colon]
-		for i := 0; i < len(hname); i++ {
-			c := hname[i]
-			if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '-' {
-				return false
-			}
-		}
-		if eqFoldASCII(hname, "transfer-encoding") {
-			if teSeen || clSeen {
-				return false
-			}
-			teSeen = true
-		} else if eqFoldASCII(hname, "content-length") {
-			if clSeen || teSeen {
-				return false
-			}
-			clSeen = true
-		} else if eqFoldASCII(hname, "host") {
-			if hostSeen {
-				return false
-			}
-			hostSeen = true
-		} else if eqFoldASCII(hname, "set-cookie") {
-			return false
-		}
-		hval := trimScalar(line[colon+1:])
-		for i := 0; i < len(hval); i++ {
-			c := hval[i]
-			if c == '<' || c == '>' || c == '`' || c == '$' || c == '\\' {
-				return false
-			}
 		}
 		lines++
-		if lines > 24 {
+		if lines > 8 || len(line) == 0 {
+			return false
+		}
+		if line[0] == ' ' {
+			if !prevXReqID || len(body) != 0 || !plainASCIITokenRangeStream(line[1:], 1, 32, false) {
+				return false
+			}
+			prevXReqID = false
+			continue
+		}
+		prevXReqID = false
+		colon := findByte(line, ':')
+		if colon < 2 || colon > 32 || colon+2 > len(line) || line[colon+1] != ' ' || !plainHeaderNameBytesStream(line[:colon]) {
+			return false
+		}
+		name, val := line[:colon], line[colon+2:]
+		var bit uint32
+		switch {
+		case eqFoldASCII(name, "host"):
+			if !isReq || !plainDottedAuthorityStream(val) {
+				return false
+			}
+			bit = hdrHost
+		case eqFoldASCII(name, "content-length"):
+			n, ok := plainBoundedDecimalStream(val, 4096)
+			if !ok {
+				return false
+			}
+			clVal = n
+			bit = hdrContentLength
+		case eqFoldASCII(name, "transfer-encoding"):
+			if !eqFoldASCII(val, "chunked") {
+				return false
+			}
+			bit = hdrTransferEncoding
+		case eqFoldASCII(name, "content-type"):
+			kind, bnd := parsePlainContentTypeStream(val, isReq)
+			if kind == 0 {
+				return false
+			}
+			ctype, boundary = kind, bnd
+			bit = hdrContentType
+		case eqFoldASCII(name, "authorization"):
+			if !plainBearerTokenStream(val, folded) {
+				return false
+			}
+			bit = hdrAuthorization
+		case eqFoldASCII(name, "proxy-authorization"):
+			if !plainBearerTokenStream(val, folded) {
+				return false
+			}
+			bit = hdrProxyAuthorization
+		case eqFoldASCII(name, "x-request-id"):
+			if !plainASCIITokenRangeStream(val, 1, 64, true) {
+				return false
+			}
+			prevXReqID = true
+			bit = hdrXRequestID
+		case eqFoldASCII(name, "x-http-method-override"):
+			if folded {
+				if !eqFoldASCII(val, "get") && !eqFoldASCII(val, "head") {
+					return false
+				}
+			} else if string(val) != "GET" && string(val) != "HEAD" {
+				return false
+			}
+			bit = hdrXMethodOverride
+		case eqFoldASCII(name, "cache-control"):
+			if !plainCacheControlValueStream(val) {
+				return false
+			}
+			bit = hdrCacheControl
+		case eqFoldASCII(name, "connection"):
+			if !eqFoldASCII(val, "close") && !eqFoldASCII(val, "keep-alive") {
+				return false
+			}
+			bit = hdrConnection
+		case eqFoldASCII(name, "user-agent"):
+			if !plainClientHeaderValueStream(val) {
+				return false
+			}
+			bit = hdrUserAgent
+		case eqFoldASCII(name, "accept"):
+			if !plainClientHeaderValueStream(val) {
+				return false
+			}
+			bit = hdrAccept
+		case eqFoldASCII(name, "location"):
+			if isReq || (statusCode != 301 && statusCode != 302) || !plainHTTPSLocationStream(val) {
+				return false
+			}
+			bit = hdrLocation
+		case eqFoldASCII(name, "if-match"), eqFoldASCII(name, "if-none-match"):
+			if !plainETagValueStream(val) {
+				return false
+			}
+			bit = hdrIfMatch
+		case eqFoldASCII(name, "trailer"):
+			if !plainHeaderNameBytesStream(val) {
+				return false
+			}
+			bit = hdrTrailer
+		case eqFoldASCII(name, "grpc-timeout"):
+			if !plainASCIITokenRangeStream(val, 2, 16, false) {
+				return false
+			}
+			bit = hdrGRPCTimeout
+		case eqFoldASCII(name, "content-encoding"):
+			if !eqFoldASCII(val, "gzip") && !eqFoldASCII(val, "deflate") && !eqFoldASCII(val, "br") && !eqFoldASCII(val, "identity") {
+				return false
+			}
+			bit = hdrContentEncoding
+		case eqFoldASCII(name, "x-correlation-id"):
+			if !plainASCIITokenRangeStream(val, 1, 64, true) {
+				return false
+			}
+			bit = hdrXCorrelationID
+		default:
+			return false
+		}
+		if seen&bit != 0 {
+			return false
+		}
+		seen |= bit
+	}
+	if lines == 0 || (isReq && seen&(hdrHost|hdrGRPCTimeout) == 0) {
+		return false
+	}
+	hasCL, hasTE := seen&hdrContentLength != 0, seen&hdrTransferEncoding != 0
+	if hasCL && hasTE {
+		return false
+	}
+	if readOnlyMethod && (len(body) != 0 || hasTE || (hasCL && clVal != 0)) {
+		return false
+	}
+	if isReq && len(body) > 0 && ctype == 0 && !hasCL && !hasTE && seen&hdrGRPCTimeout == 0 {
+		return false
+	}
+	var chunkBuf [1024]byte
+	if hasTE {
+		ub, ok := decodePlainChunkedBodyStream(body, chunkBuf[:0])
+		if !ok {
+			return false
+		}
+		body = ub
+	} else if hasCL && isReq {
+		if (clVal == 0) != (len(body) == 0) {
 			return false
 		}
 	}
-	return lines > 0
+	if len(body) == 0 {
+		return true
+	}
+	switch ctype {
+	case 2:
+		return plainFlatJSONObjectStream(body)
+	case 3:
+		return plainFlatFormBodyStream(body)
+	case 1:
+		return plainSingleLineTextStream(body)
+	case 0:
+		return (hasTE || hasCL || seen&hdrGRPCTimeout != 0) &&
+			(plainSingleLineTextStream(body) || plainFlatJSONObjectStream(body) || plainFlatFormBodyStream(body) || string(body) == "{}")
+	case 4:
+		return !isReq && plainStatusHeadingHTMLStream(body)
+	case 5:
+		return plainSingleTextMultipartStream(body, boundary, folded)
+	default:
+		return false
+	}
+}
+
+func hasBareCROrLFStream(b []byte) bool {
+	for _, c := range b {
+		if c == '\r' || c == '\n' {
+			return true
+		}
+	}
+	return false
+}
+
+func parsePlainHTTPRequestLineStream(line []byte, folded bool) (method uint8, target []byte, ok bool) {
+	const suffix = " HTTP/1.1"
+	if len(line) <= len(suffix)+5 {
+		return 0, nil, false
+	}
+	tail := line[len(line)-len(suffix):]
+	if folded {
+		if !eqFoldASCII(tail, " http/1.1") {
+			return 0, nil, false
+		}
+	} else if string(tail) != suffix {
+		return 0, nil, false
+	}
+	rem := line[:len(line)-len(suffix)]
+	sp := findByte(rem, ' ')
+	if sp <= 0 {
+		return 0, nil, false
+	}
+	ms := rem[:sp]
+	if folded {
+		switch {
+		case eqFoldASCII(ms, "get"):
+			method = 1
+		case eqFoldASCII(ms, "head"):
+			method = 2
+		case eqFoldASCII(ms, "post"):
+			method = 3
+		case eqFoldASCII(ms, "put"):
+			method = 4
+		case eqFoldASCII(ms, "delete"):
+			method = 5
+		default:
+			return 0, nil, false
+		}
+	} else {
+		switch string(ms) {
+		case "GET":
+			method = 1
+		case "HEAD":
+			method = 2
+		case "POST":
+			method = 3
+		case "PUT":
+			method = 4
+		case "DELETE":
+			method = 5
+		default:
+			return 0, nil, false
+		}
+	}
+	target = rem[sp+1:]
+	if findByte(target, ' ') >= 0 {
+		return 0, nil, false
+	}
+	return method, target, true
+}
+
+func parsePlainHTTPStatusLineStream(line []byte, folded bool) int {
+	if folded {
+		switch {
+		case eqFoldASCII(line, "http/1.1 200 ok"):
+			return 200
+		case eqFoldASCII(line, "http/1.1 204 no content"):
+			return 204
+		case eqFoldASCII(line, "http/1.1 301 moved permanently"):
+			return 301
+		case eqFoldASCII(line, "http/1.1 302 found"):
+			return 302
+		case eqFoldASCII(line, "http/1.1 304 not modified"):
+			return 304
+		case eqFoldASCII(line, "http/1.1 404 not found"):
+			return 404
+		}
+		return 0
+	}
+	switch string(line) {
+	case "HTTP/1.1 200 OK":
+		return 200
+	case "HTTP/1.1 204 No Content":
+		return 204
+	case "HTTP/1.1 301 Moved Permanently":
+		return 301
+	case "HTTP/1.1 302 Found":
+		return 302
+	case "HTTP/1.1 304 Not Modified":
+		return 304
+	case "HTTP/1.1 404 Not Found":
+		return 404
+	}
+	return 0
+}
+
+func validPlainOriginPathStream(p []byte) bool {
+	if len(p) == 0 || len(p) > 128 || p[0] != '/' {
+		return false
+	}
+	if len(p) == 1 {
+		return true
+	}
+	rest := p[1:]
+	for len(rest) > 0 {
+		slash := findByte(rest, '/')
+		var seg []byte
+		last := slash < 0
+		if last {
+			seg, rest = rest, nil
+		} else {
+			seg, rest = rest[:slash], rest[slash+1:]
+			if len(rest) == 0 {
+				return false
+			}
+		}
+		if len(seg) == 0 || seg[0] == '.' {
+			return false
+		}
+		if last {
+			if dot := findByte(seg, '.'); dot >= 0 {
+				ext := seg[dot+1:]
+				if dot == 0 || (!eqFoldASCII(ext, "html") && !eqFoldASCII(ext, "txt") && !eqFoldASCII(ext, "json") && !eqFoldASCII(ext, "xml") && !eqFoldASCII(ext, "csv")) {
+					return false
+				}
+				seg = seg[:dot]
+			}
+		}
+		if !plainASCIITokenRangeStream(seg, 1, 64, false) {
+			return false
+		}
+	}
+	return true
+}
+
+func plainHeaderNameBytesStream(b []byte) bool {
+	if len(b) < 2 || len(b) > 32 || !isASCIIAlphaByte(b[0]) {
+		return false
+	}
+	for _, c := range b[1:] {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func plainASCIITokenRangeStream(b []byte, minLen, maxLen int, allowDot bool) bool {
+	if len(b) < minLen || len(b) > maxLen {
+		return false
+	}
+	for _, c := range b {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '-' && c != '_' && (!allowDot || c != '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func plainDottedAuthorityStream(b []byte) bool {
+	if len(b) < 4 || len(b) > 96 {
+		return false
+	}
+	host := b
+	if colon := findByte(b, ':'); colon >= 0 {
+		port, ok := plainBoundedDecimalStream(b[colon+1:], 65535)
+		if !ok || port < 10 {
+			return false
+		}
+		host = b[:colon]
+	}
+	dots, hasAlpha, segLen := 0, false, 0
+	for _, c := range host {
+		if c == '.' {
+			if segLen == 0 {
+				return false
+			}
+			dots++
+			segLen = 0
+			continue
+		}
+		if isASCIIAlphaByte(c) {
+			hasAlpha = true
+			segLen++
+		} else if jsonDigit(c) || c == '-' {
+			segLen++
+		} else {
+			return false
+		}
+	}
+	return dots >= 1 && segLen > 0 && hasAlpha
+}
+
+func plainBoundedDecimalStream(b []byte, maxVal int) (int, bool) {
+	if len(b) == 0 || len(b) > 5 || (len(b) > 1 && b[0] == '0') {
+		return 0, false
+	}
+	n := 0
+	for _, c := range b {
+		if !jsonDigit(c) {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, n <= maxVal
+}
+
+func parsePlainContentTypeStream(val []byte, isReq bool) (int, []byte) {
+	if eqFoldASCII(val, "text/plain") || eqFoldASCII(val, "text/plain; charset=utf-8") {
+		return 1, nil
+	}
+	if eqFoldASCII(val, "application/json") || eqFoldASCII(val, "application/json; charset=utf-8") || eqFoldASCII(val, "application/json; charset=gb18030") {
+		return 2, nil
+	}
+	if eqFoldASCII(val, "application/x-www-form-urlencoded") || eqFoldASCII(val, "application/x-www-form-urlencoded; charset=utf-8") {
+		return 3, nil
+	}
+	if !isReq && eqFoldASCII(val, "text/html") {
+		return 4, nil
+	}
+	const mp = "multipart/form-data; boundary="
+	if len(val) > len(mp) && eqFoldASCII(val[:len(mp)], mp) {
+		bnd := val[len(mp):]
+		if plainASCIITokenRangeStream(bnd, 3, 40, false) {
+			return 5, bnd
+		}
+	}
+	return 0, nil
+}
+
+func plainBearerTokenStream(val []byte, folded bool) bool {
+	const prefix = "Bearer "
+	if len(val) <= len(prefix) {
+		return false
+	}
+	if folded {
+		if !eqFoldASCII(val[:len(prefix)], "bearer ") {
+			return false
+		}
+	} else if string(val[:len(prefix)]) != prefix {
+		return false
+	}
+	return plainASCIITokenRangeStream(val[len(prefix):], 4, 128, true)
+}
+
+func plainCacheControlValueStream(val []byte) bool {
+	if len(val) == 0 || len(val) > 48 {
+		return false
+	}
+	for _, c := range val {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '-' && c != '=' && c != ',' && c != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+func plainClientHeaderValueStream(val []byte) bool {
+	if len(val) == 0 || len(val) > 96 {
+		return false
+	}
+	for i, c := range val {
+		if i+1 < len(val) && ((c == '.' && val[i+1] == '.') || (c == '/' && val[i+1] == '/')) {
+			return false
+		}
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' && c != '/' && c != '*' && c != '+' &&
+			c != ',' && c != ';' && c != '=' && c != '_' && c != ' ' && c != '(' && c != ')' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func plainHTTPSLocationStream(val []byte) bool {
+	const scheme = "https://"
+	if len(val) <= len(scheme) || len(val) > 160 || !eqFoldASCII(val[:len(scheme)], scheme) {
+		return false
+	}
+	rest := val[len(scheme):]
+	slash := findByte(rest, '/')
+	if slash < 0 {
+		return plainDottedAuthorityStream(rest)
+	}
+	return plainDottedAuthorityStream(rest[:slash]) && validPlainOriginPathStream(rest[slash:])
+}
+
+func plainETagValueStream(val []byte) bool {
+	if len(val) < 2 || len(val) > 64 {
+		return false
+	}
+	for _, c := range val {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '"' && c != '-' && c != '_' && c != '/' && c != '*' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func plainTrailerValStream(b []byte) bool {
+	if len(b) == 0 || len(b) > 128 {
+		return false
+	}
+	for _, c := range b {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '-' && c != '_' && c != '.' && c != '=' && c != ':' && c != '/' && c != '+' && c != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+func decodePlainChunkedBodyStream(b, dst []byte) ([]byte, bool) {
+	pos := 0
+	for {
+		rn := find2BytesStream(b[pos:], '\r', '\n')
+		if rn <= 0 || rn > 16 {
+			return nil, false
+		}
+		szLine := b[pos : pos+rn]
+		if semi := findByte(szLine, ';'); semi >= 0 {
+			szLine = szLine[:semi]
+		}
+		if len(szLine) == 0 || len(szLine) > 4 {
+			return nil, false
+		}
+		sz := 0
+		for _, c := range szLine {
+			if !isHexChar(c) {
+				return nil, false
+			}
+			sz = (sz << 4) | int(decodeHexNibble(c))
+		}
+		pos += rn + 2
+		if sz == 0 {
+			if pos == len(b) {
+				return dst, true
+			}
+			// Accept optional clean trailer headers followed by terminating CRLF.
+			trailers := 0
+			for pos < len(b) {
+				if pos+2 == len(b) && b[pos] == '\r' && b[pos+1] == '\n' {
+					return dst, true
+				}
+				tn := find2BytesStream(b[pos:], '\r', '\n')
+				if tn <= 0 {
+					if trailers < 4 {
+						tline := b[pos:]
+						colon := findByte(tline, ':')
+						if colon >= 2 && colon+2 <= len(tline) && tline[colon+1] == ' ' &&
+							plainHeaderNameBytesStream(tline[:colon]) && plainTrailerValStream(tline[colon+2:]) {
+							return dst, true
+						}
+					}
+					return nil, false
+				}
+				if trailers >= 4 {
+					return nil, false
+				}
+				tline := b[pos : pos+tn]
+				colon := findByte(tline, ':')
+				if colon < 2 || colon+2 > len(tline) || tline[colon+1] != ' ' ||
+					!plainHeaderNameBytesStream(tline[:colon]) || !plainTrailerValStream(tline[colon+2:]) {
+					return nil, false
+				}
+				pos += tn + 2
+				trailers++
+			}
+			return nil, false
+		}
+		if sz > 512 || len(dst)+sz > 1024 || pos+sz+2 > len(b) || b[pos+sz] != '\r' || b[pos+sz+1] != '\n' {
+			return nil, false
+		}
+		dst = append(dst, b[pos:pos+sz]...)
+		pos += sz + 2
+	}
+}
+
+func httpExcerptSensitiveKeyStream(k []byte) bool {
+	if len(k) == 0 || len(k) > 32 || !isASCIIAlphaByte(k[0]) {
+		return true
+	}
+	for _, c := range k[1:] {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' {
+			return true
+		}
+	}
+	switch {
+	case eqFoldASCII(k, "role"), eqFoldASCII(k, "roles"), eqFoldASCII(k, "admin"),
+		eqFoldASCII(k, "is_admin"), eqFoldASCII(k, "isadmin"), eqFoldASCII(k, "privilege"),
+		eqFoldASCII(k, "permissions"), eqFoldASCII(k, "otp"), eqFoldASCII(k, "replay"),
+		eqFoldASCII(k, "token"), eqFoldASCII(k, "jwt"), eqFoldASCII(k, "cmd"),
+		eqFoldASCII(k, "command"), eqFoldASCII(k, "exec"), eqFoldASCII(k, "query"),
+		eqFoldASCII(k, "sql"), eqFoldASCII(k, "url"), eqFoldASCII(k, "uri"),
+		eqFoldASCII(k, "redirect"), eqFoldASCII(k, "callback"), eqFoldASCII(k, "template"),
+		eqFoldASCII(k, "proto"), eqFoldASCII(k, "constructor"), eqFoldASCII(k, "prototype"),
+		eqFoldASCII(k, "script"), eqFoldASCII(k, "eval"), eqFoldASCII(k, "tenant"),
+		eqFoldASCII(k, "org"), eqFoldASCII(k, "account_id"),
+		eqFoldASCII(k, "amount"), eqFoldASCII(k, "balance"), eqFoldASCII(k, "coupon"),
+		eqFoldASCII(k, "withdraw"), eqFoldASCII(k, "credit"), eqFoldASCII(k, "discount"),
+		eqFoldASCII(k, "transfer"), eqFoldASCII(k, "session"), eqFoldASCII(k, "password"),
+		eqFoldASCII(k, "passwd"), eqFoldASCII(k, "secret"), eqFoldASCII(k, "auth"),
+		eqFoldASCII(k, "csrf"), eqFoldASCII(k, "mutation"):
+		return true
+	}
+	return false
+}
+
+func sameFoldBytesStream(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if asciiLowerLUT[a[i]] != asciiLowerLUT[b[i]] {
+			return false
+		}
+	}
+	return true
+}
+
+func plainFlatJSONObjectStream(b []byte) bool {
+	if len(b) == 2 && b[0] == '{' && b[1] == '}' {
+		return true
+	}
+	if len(b) < 6 || len(b) > 512 || b[0] != '{' || b[len(b)-1] != '}' || hasBareCROrLFStream(b) || findByte(b, '\\') >= 0 {
+		return false
+	}
+	var keys [6][]byte
+	nkeys := 0
+	i := 1
+	skipSpace := func() {
+		for i < len(b)-1 && b[i] == ' ' {
+			i++
+		}
+	}
+	for {
+		skipSpace()
+		if i >= len(b)-1 || b[i] != '"' || nkeys >= len(keys) {
+			return false
+		}
+		i++
+		kStart := i
+		for i < len(b)-1 && b[i] != '"' {
+			i++
+		}
+		if i >= len(b)-1 {
+			return false
+		}
+		key := b[kStart:i]
+		if httpExcerptSensitiveKeyStream(key) {
+			return false
+		}
+		for _, prev := range keys[:nkeys] {
+			if sameFoldBytesStream(prev, key) {
+				return false
+			}
+		}
+		keys[nkeys] = key
+		nkeys++
+		i++
+		skipSpace()
+		if i >= len(b)-1 || b[i] != ':' {
+			return false
+		}
+		i++
+		skipSpace()
+		if i >= len(b)-1 {
+			return false
+		}
+		switch c := b[i]; {
+		case c == '"':
+			i++
+			vStart := i
+			for i < len(b)-1 && b[i] != '"' {
+				i++
+			}
+			if i >= len(b)-1 || !plainJSONStringScalarStream(b[vStart:i]) {
+				return false
+			}
+			i++
+		case operandStarts(b[i:], "true"):
+			i += 4
+		case operandStarts(b[i:], "false"):
+			i += 5
+		case operandStarts(b[i:], "null"):
+			i += 4
+		case c == '[':
+			i++
+			skipSpace()
+			if i < len(b)-1 && b[i] == ']' {
+				i++
+			} else {
+				elems := 0
+				for {
+					skipSpace()
+					if i >= len(b)-1 || elems >= 8 {
+						return false
+					}
+					if b[i] == '"' {
+						i++
+						es := i
+						for i < len(b)-1 && b[i] != '"' {
+							i++
+						}
+						if i >= len(b)-1 || !plainJSONStringScalarStream(b[es:i]) {
+							return false
+						}
+						i++
+					} else if jsonDigit(b[i]) {
+						ds := i
+						for i < len(b)-1 && jsonDigit(b[i]) {
+							i++
+						}
+						if (i-ds > 1 && b[ds] == '0') || i-ds > 12 {
+							return false
+						}
+					} else {
+						return false
+					}
+					elems++
+					skipSpace()
+					if i >= len(b)-1 {
+						return false
+					}
+					if b[i] == ']' {
+						i++
+						break
+					}
+					if b[i] != ',' {
+						return false
+					}
+					i++
+				}
+			}
+		case jsonDigit(c):
+			dStart := i
+			for i < len(b)-1 && jsonDigit(b[i]) {
+				i++
+			}
+			if i-dStart > 1 && b[dStart] == '0' {
+				return false
+			}
+			if i < len(b)-1 && b[i] == '.' {
+				i++
+				fStart := i
+				for i < len(b)-1 && jsonDigit(b[i]) {
+					i++
+				}
+				if i == fStart {
+					return false
+				}
+			}
+			if i-dStart > 12 {
+				return false
+			}
+		default:
+			return false
+		}
+		skipSpace()
+		if i == len(b)-1 {
+			return nkeys >= 1
+		}
+		if b[i] != ',' {
+			return false
+		}
+		i++
+	}
+}
+
+func plainJSONStringScalarStream(b []byte) bool {
+	if len(b) > 64 {
+		return false
+	}
+	for len(b) > 0 {
+		c := b[0]
+		if c == ' ' || c == '.' || c == '_' || c == '-' || c == '!' || c == '?' || c == ',' || c == ':' || c == '/' || c == '@' {
+			b = b[1:]
+			continue
+		}
+		n := csvCellGlyph(b, true)
+		if n == 0 {
+			return false
+		}
+		b = b[n:]
+	}
+	return true
+}
+
+func plainFlatFormBodyStream(b []byte) bool {
+	if len(b) < 3 || len(b) > 256 || hasBareCROrLFStream(b) {
+		return false
+	}
+	var keys [6][]byte
+	nkeys := 0
+	rest := b
+	for len(rest) > 0 {
+		if nkeys >= len(keys) {
+			return false
+		}
+		var pair []byte
+		if amp := findByte(rest, '&'); amp >= 0 {
+			pair, rest = rest[:amp], rest[amp+1:]
+			if len(rest) == 0 {
+				return false
+			}
+		} else {
+			pair, rest = rest, nil
+		}
+		eq := findByte(pair, '=')
+		if eq <= 0 || eq+1 >= len(pair) {
+			return false
+		}
+		key, val := pair[:eq], pair[eq+1:]
+		if httpExcerptSensitiveKeyStream(key) || len(val) > 64 {
+			return false
+		}
+		for _, prev := range keys[:nkeys] {
+			if sameFoldBytesStream(prev, key) {
+				return false
+			}
+		}
+		for _, c := range val {
+			if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '+' && c != '.' && c != '_' && c != '-' {
+				return false
+			}
+		}
+		keys[nkeys] = key
+		nkeys++
+	}
+	return nkeys >= 1
+}
+
+func plainSingleLineTextStream(b []byte) bool {
+	if len(b) == 0 || len(b) > 128 {
+		return false
+	}
+	hasAlpha := false
+	for _, c := range b {
+		if isASCIIAlphaByte(c) {
+			hasAlpha = true
+		} else if !jsonDigit(c) && c != ' ' && c != ',' && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return hasAlpha
+}
+
+func plainStatusHeadingHTMLStream(b []byte) bool {
+	if len(b) < 10 || len(b) > 57 || !operandStarts(b, "<h1>") || string(b[len(b)-5:]) != "</h1>" {
+		return false
+	}
+	inner := b[4 : len(b)-5]
+	for _, c := range inner {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+func plainSingleTextMultipartStream(b, boundary []byte, folded bool) bool {
+	if len(boundary) == 0 || len(b) > 384 || !operandStarts(b, "--") {
+		return false
+	}
+	b = b[2:]
+	if len(b) <= len(boundary)+2 || !equalBytesStream(b[:len(boundary)], boundary) || b[len(boundary)] != '\r' || b[len(boundary)+1] != '\n' {
+		return false
+	}
+	b = b[len(boundary)+2:]
+	e1 := find2BytesStream(b, '\r', '\n')
+	if e1 <= 0 || hasBareCROrLFStream(b[:e1]) {
+		return false
+	}
+	disp, b := b[:e1], b[e1+2:]
+	const dispPrefix = "content-disposition: form-data; name=\""
+	if len(disp) <= len(dispPrefix) || !eqFoldASCII(disp[:len(dispPrefix)], dispPrefix) {
+		return false
+	}
+	disp = disp[len(dispPrefix):]
+	q1 := findByte(disp, '"')
+	if q1 <= 0 || httpExcerptSensitiveKeyStream(disp[:q1]) {
+		return false
+	}
+	disp = disp[q1+1:]
+	const fnPrefix = "; filename=\""
+	if len(disp) <= len(fnPrefix) || !eqFoldASCII(disp[:len(fnPrefix)], fnPrefix) || disp[len(disp)-1] != '"' {
+		return false
+	}
+	fn := disp[len(fnPrefix) : len(disp)-1]
+	dot := findByte(fn, '.')
+	if dot <= 0 || !eqFoldASCII(fn[dot+1:], "txt") || !plainASCIITokenRangeStream(fn[:dot], 1, 32, false) {
+		return false
+	}
+	e2 := find2BytesStream(b, '\r', '\n')
+	if e2 <= 0 || hasBareCROrLFStream(b[:e2]) {
+		return false
+	}
+	ct, b := b[:e2], b[e2+2:]
+	if !eqFoldASCII(ct, "content-type: text/plain") || !operandStarts(b, "\r\n") {
+		return false
+	}
+	b = b[2:]
+	e3 := find2BytesStream(b, '\r', '\n')
+	if e3 <= 0 || hasBareCROrLFStream(b[:e3]) {
+		return false
+	}
+	content, tail := b[:e3], b[e3+2:]
+	if !plainSingleLineTextStream(content) || !operandStarts(tail, "--") {
+		return false
+	}
+	tail = tail[2:]
+	_ = folded
+	return len(tail) == len(boundary)+4 && equalBytesStream(tail[:len(boundary)], boundary) && string(tail[len(boundary):]) == "--\r\n"
 }
 
 // plainFileRecordStream verifies benign "filename=foo.txt\ncontent-type: text/plain\n\n..." summaries.
@@ -2345,7 +3765,7 @@ func isPlainHTTPMessageEnvelopeStream(b []byte) bool {
 		lines[nLines] = line
 		nLines++
 	}
-	if nLines != 6 || len(lines[4]) != 0 || len(lines[5]) == 0 {
+	if (nLines != 5 && nLines != 6) || len(lines[nLines-2]) != 0 || len(lines[nLines-1]) == 0 {
 		return false
 	}
 	reqLine := lines[0]
@@ -2358,13 +3778,16 @@ func isPlainHTTPMessageEnvelopeStream(b []byte) bool {
 	}
 	for i := 0; i < len(path); i++ {
 		c := path[i]
-		if c != '/' && !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '-' {
+		if c != '/' && !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '-' && c != '.' {
+			return false
+		}
+		if c == '.' && i+1 < len(path) && path[i+1] == '.' {
 			return false
 		}
 	}
-	body := lines[5]
+	body := lines[nLines-1]
 	var hasHost, hasLen, hasMedia, isForm bool
-	for i := 1; i <= 3; i++ {
+	for i := 1; i <= nLines-3; i++ {
 		ln := lines[i]
 		if sliceHasPrefixASCII(ln, "host: ") {
 			if hasHost || len(ln) <= 6 {
@@ -2373,7 +3796,7 @@ func isPlainHTTPMessageEnvelopeStream(b []byte) bool {
 			host := ln[6:]
 			for j := 0; j < len(host); j++ {
 				c := host[j]
-				if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' && c != '-' {
+				if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' && c != '-' && c != ':' {
 					return false
 				}
 			}
@@ -2412,28 +3835,13 @@ func isPlainHTTPMessageEnvelopeStream(b []byte) bool {
 			return false
 		}
 	}
-	if !hasHost || !hasLen || !hasMedia {
+	if !hasHost || !hasMedia || (nLines == 6 && !hasLen) {
 		return false
 	}
 	if isForm {
-		for i := 0; i < len(body); i++ {
-			c := body[i]
-			if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '=' && c != '&' && c != '_' && c != '-' && c != '.' {
-				return false
-			}
-		}
-		return findByte(body, '=') > 0
+		return plainFlatFormBodyStream(body)
 	}
-	if body[0] != '{' || body[len(body)-1] != '}' {
-		return false
-	}
-	for i := 0; i < len(body); i++ {
-		c := body[i]
-		if c == '<' || c == '>' || c == '$' || c == '`' || c == ';' || c == '|' || c == '\\' || c == '\'' || c < 0x20 {
-			return false
-		}
-	}
-	return true
+	return plainFlatJSONObjectStream(body)
 }
 
 func isBenignLoggingConfigJSONStream(raw []byte) bool {

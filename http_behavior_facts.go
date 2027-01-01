@@ -236,9 +236,14 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 		}
 		if navReg := act.Register(tr, pl.regs.scalarNavBehavior); navReg != 0 {
 			needsNav := navReg&0x100 != 0
+			protoRel := navReg&0x400 != 0
 			beh := scalarBehToHTTP(navReg & 0xff)
 			if beh != 0 && !(loc == LocHeader && f.name == "referer") {
-				if !needsNav || isDestinationNavName(f.name) {
+				admitted := !needsNav || isDestinationNavName(f.name)
+				if !admitted && protoRel && (loc == LocQuery || loc == LocBody) && !isPassiveResourceNavKey(f.name) {
+					admitted = true
+				}
+				if admitted {
 					if beh == HTTPBehaviorOpenRedirect {
 						if d := &w.context.navigation; d.Kind == 0 || index < d.Index {
 							*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: index, Location: loc, Track: tr}
@@ -248,6 +253,19 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 					}
 					return
 				}
+			}
+		}
+		if destInfo := act.Register(tr, pl.regs.uriDestDomain); destInfo != 0 &&
+			(loc == LocQuery || loc == LocBody) && w.emitSt.proto.hostDomainHash != 0 &&
+			uint32(destInfo)&0x3fffffff != w.emitSt.proto.hostDomainHash &&
+			isExternalRedirectNavKey(f.name) {
+			isHTTP := uint32(destInfo)&(1<<30) != 0
+			isHTTPS := uint32(destInfo)&(1<<31) != 0
+			if isHTTP || (isHTTPS && (isLoginTargetPath(w.emitSt.rawTarget) || (w.emitSt.rawTarget == "/" && isRootRedirectNavKey(f.name)))) {
+				if d := &w.context.navigation; d.Kind == 0 || index < d.Index {
+					*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: index, Location: loc, Track: tr}
+				}
+				return
 			}
 		}
 		if (act.Flag(tr, fl.dangerSchemeWithHost) && act.Flag(tr, fl.nonFileDangerScheme)) ||
@@ -305,6 +323,63 @@ func isDestinationNavName(name string) bool {
 		return false
 	}
 	return vecplan.NameForms([]byte(name))&(useNavigation|useRoute) != 0
+}
+
+func isExternalRedirectNavKey(name string) bool {
+	if len(name) == 0 || len(name) > 24 {
+		return false
+	}
+	if vecplan.NameForms([]byte(name))&useRoute == 0 {
+		return false
+	}
+	return !eqFoldTrimJSONKey(name, "redirect_uri") && !eqFoldTrimJSONKey(name, "callback") && !eqFoldTrimJSONKey(name, "target")
+}
+
+func isRootRedirectNavKey(name string) bool {
+	return eqFoldTrimJSONKey(name, "next") || eqFoldTrimJSONKey(name, "redirect") ||
+		eqFoldTrimJSONKey(name, "forward") || eqFoldTrimJSONKey(name, "goto")
+}
+
+func isLoginTargetPath(rawTarget string) bool {
+	p := rawTarget
+	if q := findStringByte(p, '?'); q >= 0 {
+		p = p[:q]
+	}
+	for len(p) > 1 && p[len(p)-1] == '/' {
+		p = p[:len(p)-1]
+	}
+	lastSlash := -1
+	for i := len(p) - 1; i >= 0; i-- {
+		if p[i] == '/' {
+			lastSlash = i
+			break
+		}
+	}
+	seg := p[lastSlash+1:]
+	if dot := findStringByte(seg, '.'); dot > 0 {
+		seg = seg[:dot]
+	}
+	return eqFoldTrimJSONKey(seg, "login") || eqFoldTrimJSONKey(seg, "signin")
+}
+
+func isPassiveResourceNavKey(name string) bool {
+	var buf [32]byte
+	if len(name) == 0 || len(name) > len(buf) {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		buf[i] = asciiLowerLUT[name[i]]
+	}
+	switch string(buf[:len(name)]) {
+	case "bcn", "beacon", "src", "href", "url", "uri", "u", "link", "ref", "referrer", "referer",
+		"origin", "domain", "host", "name", "targeturl", "target_url", "image", "image_url", "img",
+		"icon", "logo", "avatar", "asset", "resource", "script", "style", "stylesheet", "cdn",
+		"media", "video", "audio", "poster", "thumb", "thumbnail", "banner", "cover", "preview",
+		"caption", "description", "summary", "title", "alt", "xpath", "markdown", "code",
+		"regex", "pattern", "ver", "v", "version":
+		return true
+	}
+	return false
 }
 
 func fieldBehaviorFacts(act *ragel.ActionFacts, st *ragel.StreamStats, pl *payloadActions, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, n int, loc ParamLocation, container uint8, isIdent, truncated, hasDec bool) HTTPBehavior {
@@ -387,6 +462,10 @@ func fieldBehaviorFacts(act *ragel.ActionFacts, st *ragel.StreamStats, pl *paylo
 	}
 	if n <= 512 && !has(0) && (container != httpMultipart || mask[0]&0xffffffff == 0) &&
 		has('`') && has('\'') && has('"') && has('$') && (has('%') || has('\\')) && has('{') && !has('}') && flag(f.unclosedDoubleBrace) {
+		return HTTPBehaviorTemplateProbe
+	}
+	if !isIdent && !truncated && fences == 0 && behScalar &&
+		hit(id.sstiExprGadget) && (flag(f.sstiDoubleBraceGadget) || flag(f.hardSSTIStandalone)) {
 		return HTTPBehaviorTemplateProbe
 	}
 	if has('<') && has('>') && quote && flag(f.xxeActive) && flag(f.urlAuthCue) && (has('!') || has(':')) {

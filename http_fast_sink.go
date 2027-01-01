@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"math"
+	"math/bits"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -66,8 +67,8 @@ func (p *fieldProjection) CommitWire(id ragel.FastFieldID, role ragel.Role, rawS
 	st := &w.emitSt
 	switch id.Part {
 	case plans.FlowHeaderName:
-		st.proto.observeHeaderName(id.PropRole, id.PropClass)
 		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+		st.proto.observeHeaderName(id.PropRole, id.PropClass, len(raw))
 		st.pendingHeader = unsafe.String(unsafe.SliceData(raw), len(raw))
 		st.pendingHeaderPar = int(id.Parent)
 	case plans.FlowMethod:
@@ -75,86 +76,16 @@ func (p *fieldProjection) CommitWire(id ragel.FastFieldID, role ragel.Role, rawS
 		if name := exactMethodName(exact); name != "" {
 			st.proto.method = name
 			st.method = name
+			st.proto.observeMethodWire(name)
 		} else {
 			st.proto.method = ""
 			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 			st.method = unsafe.String(unsafe.SliceData(raw), len(raw))
+			st.proto.observeMethodWire(st.method)
 		}
 	case plans.FlowPartName:
 		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 		st.pendingPart = unsafe.String(unsafe.SliceData(raw), len(raw))
-	}
-}
-
-func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass ragel.Class) {
-	p.request.headers++
-	if propRole == 0 {
-		return
-	}
-	switch propRole {
-	case plans.HeaderContentLength:
-		p.clCount++
-		if p.clCount > 1 {
-			p.smuggling |= HTTPSmuggleCLConflict
-			p.framingConflict = true
-		}
-		if p.teCount > 0 {
-			p.smuggling |= HTTPSmuggleCLTEDesync
-			p.framingConflict = true
-		}
-	case plans.HeaderTransferEncoding:
-		p.teCount++
-		if p.teCount > 1 {
-			p.smuggling |= HTTPSmuggleTEObfuscated
-			p.framingConflict = true
-		}
-		if p.clCount > 0 {
-			p.smuggling |= HTTPSmuggleCLTEDesync
-			p.framingConflict = true
-		}
-	case plans.HeaderAuth, plans.HeaderAPIKey, plans.HeaderToken, plans.HeaderProxyAuth, plans.HeaderForwardedAuth:
-		p.request.authorization = true
-	case plans.HeaderCookie:
-		p.request.cookie = true
-	case plans.HeaderAcceptLanguage:
-		p.request.language = true
-	case plans.HeaderFetchMode, plans.HeaderBrowser:
-		p.request.fetch = true
-	case plans.HeaderSignature:
-		p.request.signature = true
-	case plans.HeaderRPC, plans.HeaderConnect:
-		p.request.rpcMedia = true
-	case plans.HeaderUserAgent:
-		p.request.agent.present = true
-	case plans.HeaderRoute:
-		p.trust |= HTTPTrustRouteOverride
-		p.request.anomaly = max(p.request.anomaly, 0.75)
-	case plans.HeaderFramingAlias:
-		p.smuggling |= HTTPSmuggleTEObfuscated
-		p.request.anomaly = max(p.request.anomaly, 0.85)
-	case plans.HeaderAdmin, plans.HeaderPrincipal:
-		p.request.path.admin = true
-		p.request.anomaly = max(p.request.anomaly, 0.65)
-	case plans.HeaderResponseOnly, plans.HeaderIPAlias:
-		p.request.anomaly = max(p.request.anomaly, 0.70)
-	case plans.HeaderTrust:
-		kind := plans.TrustHeaderKind(propClass & plans.HeaderTrustKindMask)
-		switch kind {
-		case plans.TrustHeaderRouteOverride:
-			p.trust |= HTTPTrustRouteOverride
-			p.request.anomaly = max(p.request.anomaly, 0.75)
-		case plans.TrustHeaderForwardedHost:
-			p.trust |= HTTPTrustHostAuthorityConflict
-			p.request.anomaly = max(p.request.anomaly, 0.65)
-		case plans.TrustHeaderMethodOverride:
-			p.request.anomaly = max(p.request.anomaly, 0.55)
-		case plans.TrustHeaderIPChain, plans.TrustHeaderSingleIP, plans.TrustHeaderBypassIP, plans.TrustHeaderForwarded7239:
-			p.ipTrustCount++
-			if p.ipTrustCount > 1 {
-				p.trust |= HTTPTrustMultiHeaderConflict
-			}
-			p.request.anomaly = max(p.request.anomaly, 0.45)
-		}
 	}
 }
 
@@ -209,6 +140,10 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 		return
 	}
 	if id.Part == plans.FlowHeaderValue {
+		if id.PropRole == plans.HeaderContentLength || id.PropRole == plans.HeaderHost || id.PropRole == plans.HeaderTrust || id.PropRole == plans.HeaderTransferEncoding {
+			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, unsafe.String(unsafe.SliceData(raw), len(raw)))
+		}
 		if isDroppedTransportHeaderRole(id.PropRole) {
 			return
 		}
@@ -227,11 +162,11 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 		w.frame.batch.stats.Incomplete = true
 		return
 	}
-	w.emitFastZeroRisk(id, rawStart, rawEnd, 0, 0, status, ragel.SyntaxWindow{}, &zeroVec2x, false, nil, nil, -1, 0, ragel.DeferredSketch12{}, nil, false)
+	w.emitFastZeroRisk(id, rawStart, rawEnd, 0, 0, status, ragel.SyntaxWindow{}, &zeroVec2x, false, nil, nil, -1, 0, ragel.DeferredSketch12{}, nil, false, nil)
 }
 
 func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, exact uint16, status ragel.GrammarStatus, hasItem bool) bool {
-	if status != 0 {
+	if status != 0 || (id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderTransferEncoding) || id.Part == plans.FlowOpaque {
 		return false
 	}
 	if (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare) && !hasItem {
@@ -261,6 +196,10 @@ func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, 
 	}
 	v := &e.prefix
 	if id.Part == plans.FlowHeaderValue {
+		if id.PropRole == plans.HeaderContentLength || id.PropRole == plans.HeaderHost || id.PropRole == plans.HeaderTrust {
+			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, unsafe.String(unsafe.SliceData(raw), len(raw)))
+		}
 		markHit := plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, e.rawByteMask)
 		if markHit {
 			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
@@ -290,7 +229,7 @@ func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, 
 }
 
 func (p *fieldProjection) CommitDropped(id ragel.FastFieldID, rawStart, rawEnd int, stats *ragel.CompactZeroStats) bool {
-	if id.Part != plans.FlowHeaderValue || !isDroppedTransportHeaderRole(id.PropRole) {
+	if id.Part != plans.FlowHeaderValue || id.PropRole == plans.HeaderTransferEncoding || !isDroppedTransportHeaderRole(id.PropRole) {
 		return false
 	}
 	pl := p.fast.plan
@@ -301,13 +240,17 @@ func (p *fieldProjection) CommitDropped(id ragel.FastFieldID, rawStart, rawEnd i
 	if forms&morphologyTrailingDotJWT != 0 {
 		return false
 	}
-	if !zeroWitnessAbsentCompact(stats, &pl.flags, &pl.classicalAndHexMask) {
+	if !zeroWitnessAbsentCompact(stats, &pl.flags, &pl.classicalAndHexMask, 0) {
 		return false
 	}
 	c := &p.coverage
 	c.fields++
 	c.views++
 	c.projected++
+	if id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderContentLength {
+		raw := clampRawSlice(p.fast.ws.emitReq, rawStart, rawEnd)
+		p.fast.ws.emitSt.proto.observeHeaderValue(id.PropRole, id.PropClass, unsafe.String(unsafe.SliceData(raw), len(raw)))
+	}
 	if plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, stats.RawByteMask) {
 		st := &p.fast.ws.emitSt
 		st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
@@ -316,7 +259,8 @@ func (p *fieldProjection) CommitDropped(id ragel.FastFieldID, rawStart, rawEnd i
 }
 
 func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, hasItem bool, keyStart, keyEnd int, v *ragel.ViewFacts, sketch ragel.DeferredSketch12) bool {
-	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData || id.ScopeID > 1 {
+	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData || id.Part == plans.FlowOpaque ||
+		(id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderTransferEncoding) {
 		return false
 	}
 	if (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare) && !hasItem {
@@ -378,7 +322,8 @@ func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, ra
 }
 
 func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, hasItem bool, keyStart, keyEnd int, unclosed bool, imbalance int, win ragel.SyntaxWindow, stats *ragel.CompactZeroStats) bool {
-	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData || id.ScopeID > 1 {
+	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData || id.Part == plans.FlowOpaque ||
+		(id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderTransferEncoding) {
 		return false
 	}
 	if (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare) && !hasItem {
@@ -390,6 +335,19 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 	pl := p.fast.plan
 	if stats == nil || !stats.HasEntropy || stats.BytesTotal <= 0 || stats.HighBytes >= 12 || stats.RawTrim.LastByte == '#' {
 		return false
+	}
+	w := p.fast.ws
+	d := stats.Dec
+	if d != nil {
+		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active ||
+			(w.values.active && !w.values.filtering) {
+			return false
+		}
+		if !stats.ValidUTF8 || d.NormLen <= 0 || !d.NormValidUTF8 || d.NormByteMask[0]&1 != 0 ||
+			d.NullBytes != 0 || d.EvasionUnicodeHits != 0 ||
+			d.HexUniEsc >= 5 || d.HTMLEntCount >= 6 || d.NormHighBytes >= 12 || d.NormTrim.LastByte == '#' {
+			return false
+		}
 	}
 	n := stats.BytesTotal
 	rawBin := float64(stats.Ctrls) / float64(n)
@@ -404,8 +362,22 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 	if forms&morphologyTrailingDotJWT != 0 {
 		return false
 	}
-	if !zeroWitnessAbsentCompact(stats, &pl.flags, &pl.classicalAndHexMask) {
-		return false
+	var decForms uint64
+	if d != nil {
+		decForms = pl.numbers.forms.ProjectFlags(d.Flags, d.DirtyFlagWords)
+		if decForms&morphologyTrailingDotJWT != 0 {
+			return false
+		}
+		if !zeroWitnessAbsentCompact(stats, &pl.flags, &pl.classicalAndHexMask, d.URLEncBytes) {
+			return false
+		}
+		if !equivalentCaseFoldCompact(stats, d) && !zeroWitnessAbsentDecCompact(d, &pl.flags, &pl.classicalAndHexMask) {
+			return false
+		}
+	} else {
+		if !zeroWitnessAbsentCompact(stats, &pl.flags, &pl.classicalAndHexMask, 0) {
+			return false
+		}
 	}
 	c := &p.coverage
 	c.fields++
@@ -414,7 +386,6 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 	if alias {
 		c.shared++
 	}
-	w := p.fast.ws
 	w.emitSt.proto.observeFastCookie(id, hasItem)
 	if id.Part == plans.FlowJSONName || id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral || (id.Part == plans.FlowOpaque && w.emitSt.proto.jsonSeen) {
 		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
@@ -425,7 +396,7 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 	}
 	markHit := id.Part == plans.FlowHeaderValue && plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, stats.RawByteMask)
 	if id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderReferer && w.context.active && w.context.screen {
-		if fid := pl.flags.uriSchemeHTTP; stats.Flags[fid>>6]&(uint64(1)<<(fid&63)) != 0 {
+		if stats.Flag(pl.flags.uriSchemeHTTP) {
 			w.context.page = true
 		}
 	}
@@ -434,14 +405,13 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 		ag.present = true
 		fl := &pl.flags
 		switch {
-		case stats.Flags[fl.uaScannerTool>>6]&(uint64(1)<<(fl.uaScannerTool&63)) != 0:
+		case stats.Flag(fl.uaScannerTool):
 			ag.scannerTool = true
-		case stats.Flags[fl.uaAICLIAgent>>6]&(uint64(1)<<(fl.uaAICLIAgent&63)) != 0:
+		case stats.Flag(fl.uaAICLIAgent):
 			ag.aiOrCLIAgent = true
-		case stats.Flags[fl.uaSDKClient>>6]&(uint64(1)<<(fl.uaSDKClient&63)) != 0:
+		case stats.Flag(fl.uaSDKClient):
 			ag.sdkClient = true
-		case stats.Flags[fl.uaMozilla5>>6]&(uint64(1)<<(fl.uaMozilla5&63)) != 0 &&
-			stats.Flags[fl.uaBrowserEngine>>6]&(uint64(1)<<(fl.uaBrowserEngine&63)) != 0:
+		case stats.Flag(fl.uaMozilla5) && stats.Flag(fl.uaBrowserEngine):
 			ag.mozilla5 = true
 			ag.browserEngine = true
 		}
@@ -481,15 +451,31 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 		clear(vec[TransitionDimStart : SketchDimStart+SketchDimCount])
 		p.fast.zeroSpecDirty = false
 	}
+	if d != nil {
+		projectZeroDecCompact(stats, d, unclosed, imbalance, forms, decForms, &pl.flags, vec, canDelay)
+		p.fast.zeroSpecDirty = true
+		w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, vec, canDelay, nil, stats.Trans, stats.ZeroIdx, n, ragel.DeferredSketch12{}, &p.fast.zeroSpecDirty, markHit, stats)
+		return true
+	}
 	projectZeroActionCompact(stats, unclosed, imbalance, forms, &pl.flags, vec, canDelay)
 	if stats.RawSketch12 != nil || (!canDelay && (n > 1 || stats.Sketch.Width() > 0)) {
 		p.fast.zeroSpecDirty = true
 	}
-	w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, vec, canDelay, nil, stats.Trans, stats.ZeroIdx, n, stats.Sketch, &p.fast.zeroSpecDirty, markHit)
+	w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, vec, canDelay, nil, stats.Trans, stats.ZeroIdx, n, stats.Sketch, &p.fast.zeroSpecDirty, markHit, stats)
 	return true
 }
 
-func zeroWitnessAbsentCompact(st *ragel.CompactZeroStats, flags *payloadFlagIDs, classicalAndHexMask *[ragel.FlagWords]uint64) bool {
+func equivalentCaseFoldCompact(st *ragel.CompactZeroStats, d *ragel.CompactDecZeroStats) bool {
+	m := st.RawByteMask
+	return d.NormLen == st.BytesTotal &&
+		!d.QueryPlusDecoded && m[0]&((1<<'%')|(1<<'&')|(1<<'+')) == 0 && m[1]&(1<<('\\'-64)) == 0
+}
+
+func compactMaskIntersects(a, b *[4]uint64) bool {
+	return (a[0]&b[0])|(a[1]&b[1])|(a[2]&b[2])|(a[3]&b[3]) != 0
+}
+
+func zeroWitnessAbsentCompact(st *ragel.CompactZeroStats, flags *payloadFlagIDs, classicalAndHexMask *[ragel.FlagWords]uint64, urlEncBytes int) bool {
 	n := st.BytesTotal
 	m := &st.RawByteMask
 	if n >= 4 && n <= 65536 && mayHaveGhostBits(*m) {
@@ -497,7 +483,7 @@ func zeroWitnessAbsentCompact(st *ragel.CompactZeroStats, flags *payloadFlagIDs,
 		if m[3]&^uint64(0xf) != 0 || !bound || terms[0]&projectionEscapeLead != 0 {
 			return false
 		}
-		return !classicalCompact(st, n, m, flags, terms[0], bound)
+		return !classicalCompact(st, n, m, flags, terms[0], bound, urlEncBytes)
 	}
 	if n < 6 {
 		return true
@@ -521,10 +507,38 @@ func zeroWitnessAbsentCompact(st *ragel.CompactZeroStats, flags *payloadFlagIDs,
 		return true
 	}
 	terms, bound := st.LiteralMask(projectionDocumentTerms.LiteralMask)
-	return !classicalCompact(st, n, m, flags, terms[0], bound)
+	return !classicalCompact(st, n, m, flags, terms[0], bound, urlEncBytes)
 }
 
-func classicalCompact(st *ragel.CompactZeroStats, n int, m *[4]uint64, flags *payloadFlagIDs, docBits uint64, bound bool) bool {
+func zeroWitnessAbsentDecCompact(d *ragel.CompactDecZeroStats, flags *payloadFlagIDs, classicalAndHexMask *[ragel.FlagWords]uint64) bool {
+	n := d.NormLen
+	if n < 6 {
+		return true
+	}
+	m := &d.NormByteMask
+	const (
+		binCtrl0 = uint64(0xffffffff) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+		clsMask1 = (uint64(1) << ('c' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('s' - 64))
+		gmMask1  = (uint64(1) << ('G' - 64)) | (uint64(1) << ('M' - 64))
+		rOAt1    = (uint64(1) << ('@' - 64)) | (uint64(1) << ('O' - 64)) | (uint64(1) << ('r' - 64))
+		colon0   = (uint64(1) << ':') | (uint64(1) << '0')
+	)
+	if !d.Intersects(classicalAndHexMask) &&
+		m[0]&binCtrl0 == 0 && m[1]>>63 == 0 && m[2]|m[3] == 0 &&
+		m[0]&(uint64(1)<<'<') == 0 &&
+		m[1]&((uint64(1)<<('['-64))|(uint64(1)<<('\\'-64))) == 0 &&
+		!(m[0]&(uint64(1)<<'\n') != 0 && d.NormTrim.LeadWS == 0 && (d.NormTrim.FirstByte == 'c' || d.NormTrim.FirstByte == '(' || d.NormTrim.FirstByte == 'i')) &&
+		!(m[0]&(uint64(1)<<'.') != 0 && (mayHaveRuntimeFactory(*m, n) || (n <= 1024 && m[1]&clsMask1 == clsMask1))) &&
+		!(m[0]&colon0 == colon0 && m[1]&rOAt1 == rOAt1) &&
+		!(n >= 28 && (d.NormTrim.TrailWS == 0 && d.NormTrim.LastByte == 'B' && m[1]&gmMask1 == gmMask1 ||
+			m[1]&(uint64(1)<<('_'-64)) != 0 && (m[1]|((m[1]&(uint64(0x3ffffff)<<1))<<32))&haltCompilerLettersMask == haltCompilerLettersMask)) {
+		return true
+	}
+	terms, bound := d.LiteralMask(projectionDocumentTerms.LiteralMask)
+	return !classicalCompactDec(d, n, m, flags, terms[0], bound)
+}
+
+func classicalCompact(st *ragel.CompactZeroStats, n int, m *[4]uint64, flags *payloadFlagIDs, docBits uint64, bound bool, urlEncBytes int) bool {
 	if n < 6 {
 		return false
 	}
@@ -591,10 +605,13 @@ func classicalCompact(st *ragel.CompactZeroStats, n int, m *[4]uint64, flags *pa
 		plan &^= checkBase64Encoded
 	}
 	if plan&checkPercentEncoded != 0 {
-		// On CompactZeroStats, TrackRaw always has urlEncBytes == 0!
-		plan &^= checkPercentEncoded
+		if urlEncBytes == 0 || (!possible(projectionPctMagic) && !st.Flag(flags.encodedLead)) {
+			plan &^= checkPercentEncoded
+		}
 	}
 	if plan&checkStructure != 0 && !hex && !possible(projectionStructLead) &&
+		!possible(projectionEscHex) &&
+		!(possible(projectionYAMLTag) && (maskHas(m, '.') || maskHas(m, '/') || (maskLetter(m, 's') && maskLetter(m, 'e')))) &&
 		!(possible(projectionPHPLead) && maskHas(m, '"')) &&
 		!(possible(projectionEscBreak) && maskHas(m, '.')) &&
 		!(possible(projectionEscQuote) && vecplan.QuoteEscapeRelevant(*m)) &&
@@ -631,12 +648,331 @@ func classicalCompact(st *ragel.CompactZeroStats, n int, m *[4]uint64, flags *pa
 				a&(1<<markupXslStyle|1<<markupXslTransform) != 0 && a&(1<<markupXslDocument|1<<markupXslExtension) != 0 ||
 				both(markupSsiExec, markupSsiCommand) ||
 				both(markupSsiInclude, markupSsiLocation) && a&(1<<markupSsiResource) != 0 ||
-				a&(1<<markupDoctype|1<<markupEntity) != 0 {
+				a&(1<<markupEntity) != 0 || a&(1<<markupDoctype) != 0 && possible(projectionSubsetCue) {
 				return true
 			}
 		}
 	}
 	return mayHaveRuntimeFactory(*m, n) && possible(projectionRuntime)
+}
+
+func classicalCompactDec(d *ragel.CompactDecZeroStats, n int, m *[4]uint64, flags *payloadFlagIDs, docBits uint64, bound bool) bool {
+	if n < 6 {
+		return false
+	}
+	possible := func(g uint64) bool { return !bound || docBits&g != 0 }
+	trim := &d.NormTrim
+	if trim.LeadWS == 0 {
+		fb := trim.FirstByte
+		const binCtrl0 = uint64(0xffffffff) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+		if isBinaryNonASCIIHead(trim) && (m[0]&binCtrl0 != 0 || m[1]>>63 != 0 || m[2]|m[3] != 0) {
+			return true
+		}
+		if (fb == 'c' || fb == 'H' || fb == 'M') && (m[0]&binCtrl0 != 0 || m[1]>>63 != 0) {
+			return true
+		}
+		if (fb == 'c' || fb == '(' || fb == 'i') && maskHas(m, '\n') {
+			return true
+		}
+	}
+	if maskHas(m, 0x8c) && maskHas(m, 0x93) {
+		return true
+	}
+	if n >= 28 {
+		if trim.TrailWS == 0 && trim.LastByte == 'B' && maskHas(m, 'G') && maskHas(m, 'M') && possible(projectionFooter) {
+			return true
+		}
+		folded := m[1] | ((m[1] & (uint64(0x3ffffff) << 1)) << 32)
+		if maskHas(m, '_') && (n > 32768 || maskHas(m, ':') && maskHas(m, '"') && m[0]&(0x3ff<<'0') != 0) && folded&haltCompilerLettersMask == haltCompilerLettersMask && possible(projectionFooter) {
+			return true
+		}
+	}
+	var absent classicalPlan
+	if !d.Flag(flags.classicalEncoded) {
+		absent |= checkEncoded
+	}
+	if !d.Flag(flags.classicalAuthority) {
+		absent |= checkAuthority
+	}
+	if !d.Flag(flags.classicalExpr) {
+		absent |= checkExpression
+	}
+	if !d.Flag(flags.classicalObject) {
+		absent |= checkStructure
+	}
+	if !d.Flag(flags.classicalMarkup) {
+		absent |= checkMarkupAuth
+	}
+	hex := streamMarkerPossible(*m) && d.Flag(flags.hexMagicLead)
+	plan, _ := classicalFacts(*m, n, true, absent, hex)
+	if plan&checkAuthority != 0 && (!possible(projectionScheme) || (!d.Flag(flags.authRiskLead) && !possible(projectionAuthHost))) {
+		plan &^= checkAuthority
+	}
+	if plan&checkExpression != 0 {
+		hasRawOpen := possible(projectionExprOpenRaw)
+		hasExprChange := maskHas(m, '\\') || possible(projectionExprChange)
+		if hasRawOpen {
+			if !hasExprChange {
+				plan &^= checkExpression
+			}
+		} else if !possible(projectionExprOpenEnc) || (!maskHas(m, '%') && !hasExprChange) {
+			plan &^= checkExpression
+		}
+	}
+	if plan&checkBase64Encoded != 0 && (!d.Flag(flags.encodedLead) || !maskHas(m, '%') && !d.Flag(flags.encodedEdge)) {
+		plan &^= checkBase64Encoded
+	}
+	if plan&checkPercentEncoded != 0 && !possible(projectionPctMagic) && !d.Flag(flags.encodedLead) {
+		plan &^= checkPercentEncoded
+	}
+	if plan&checkStructure != 0 && !hex && !possible(projectionStructLead) &&
+		!possible(projectionEscHex) &&
+		!(possible(projectionYAMLTag) && (maskHas(m, '.') || maskHas(m, '/') || (maskLetter(m, 's') && maskLetter(m, 'e')))) &&
+		!(possible(projectionPHPLead) && maskHas(m, '"')) &&
+		!(possible(projectionEscBreak) && maskHas(m, '.')) &&
+		!(possible(projectionEscQuote) && vecplan.QuoteEscapeRelevant(*m)) &&
+		!d.Flag(flags.tupleLead) && !d.Flag(flags.xmlFQCN) {
+		xmlClass := maskHas(m, '<') && maskHas(m, '=') && possible(projectionXMLClass)
+		if !xmlClass {
+			plan &^= checkStructure
+		}
+	}
+	if plan&^checkMarkupAuth != 0 {
+		return true
+	}
+	if plan&checkMarkupAuth != 0 {
+		if d.Flag(flags.jwtHeadLead) && maskHas(m, '.') {
+			return true
+		}
+		if possible(projectionLDAPBind) && maskHas(m, '=') {
+			return true
+		}
+		if n <= 1024 && maskHas(m, '.') && maskHas(m, 'c') && maskHas(m, 'l') && maskHas(m, 's') {
+			if bits, known := d.LiteralBits(); !known || bits&(1<<factClassLoader) != 0 {
+				return true
+			}
+		}
+		if maskHas(m, '<') {
+			tags, known := d.LiteralMask(markupTerms.LiteralMask)
+			if !known {
+				return true
+			}
+			a := tags[0]
+			both := func(x, y int) bool { return a&(1<<x) != 0 && a&(1<<y) != 0 }
+			if both(markupXinclude, markupHref) && a&(1<<markupRefScheme) != 0 ||
+				both(markupEsi, markupSrc) ||
+				a&(1<<markupXslStyle|1<<markupXslTransform) != 0 && a&(1<<markupXslDocument|1<<markupXslExtension) != 0 ||
+				both(markupSsiExec, markupSsiCommand) ||
+				both(markupSsiInclude, markupSsiLocation) && a&(1<<markupSsiResource) != 0 ||
+				a&(1<<markupEntity) != 0 || a&(1<<markupDoctype) != 0 && possible(projectionSubsetCue) {
+				return true
+			}
+		}
+	}
+	return mayHaveRuntimeFactory(*m, n) && possible(projectionRuntime)
+}
+
+func projectZeroDecCompact(st *ragel.CompactZeroStats, d *ragel.CompactDecZeroStats, unclosed bool, imbalance int, forms, decForms uint64, flags *payloadFlagIDs, v2 *PVec2x, delaySpectrum bool) {
+	n := st.BytesTotal
+	m0, m1 := st.RawByteMask[0], st.RawByteMask[1]
+	rawText := forms & textShapeMask
+	decText := decForms & textShapeMask
+	points := 0
+	if m0&(uint64(1)<<'.') != 0 {
+		points = int(st.FreqDot)
+	}
+	sh := projector.Shape{
+		Forms:    forms,
+		Trimmed:  st.RawTrim.TrimLen,
+		Spaces:   st.Spaces,
+		Points:   points,
+		Prefixed: st.RawTrim.FirstByte|0x20 == 'b',
+		Padded:   st.RawTrim.LastByte == '=',
+	}
+	digits, alphas, uppers, lowers, b64Chars := st.Digits, st.Alphas, st.Uppers, st.Lowers, st.B64Chars
+	symbols, distinctSyms := st.Symbols, st.DistinctSyms
+	fn := float64(n)
+	v2[DimNumericPurity] = sh.NumericPurity(n, digits, symbols, alphas)
+	v2[DimAlphaIdentPurity] = sh.AlphaIdentPurity(n, alphas, digits, symbols, st.Spaces)
+	v2[DimHashLike] = sh.HashUUIDLike(digits, alphas)
+	b64 := sh.B64JWTLike(n, b64Chars, uppers, lowers, digits, st.CaseFlips, 0)
+	v2[DimB64JWTLike] = b64
+	if b64 >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
+		v2[DimAlphaIdentPurity] = 0.28
+	}
+	if n < len(scalarLenLog) {
+		v2[DimPayloadLenLog] = scalarLenLog[n]
+	} else {
+		v2[DimPayloadLenLog] = clampScalar01(math.Log1p(fn) / math.Log1p(4096.0))
+	}
+	v2[DimShannonEntropy] = clampScalar01(st.Entropy / 8.0)
+	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
+		v2[DimEntropyJump] = clampScalar01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
+	}
+	if symbols > 0 {
+		denomSym := n
+		if denomSym > 20 {
+			denomSym = 20
+		}
+		v2[DimSymbolRichness] = clampScalar01(float64(distinctSyms) / float64(denomSym))
+		v2[DimSymbolDensity] = clampScalar01(float64(symbols) / fn)
+	}
+	if st.AlphaAdj > 0 {
+		v2[DimCaseFlipRate] = clampScalar01(float64(st.CaseFlips) / float64(st.AlphaAdj) * 1.6)
+	}
+	if n > 2 {
+		runScore := max(float64(st.RepeatAdj)/float64(n-1), 0.75*float64(st.PeriodicAdj)/float64(n-1))
+		v2[DimRepeatRunRatio] = clampScalar01(runScore)
+		v2[DimTokenSwitchRate] = clampScalar01(float64(st.TokenSwitches) / float64(n-1) * 1.4)
+	}
+	half := n / 2
+	if half >= 4 {
+		var l1 float64
+		tailN := float64(n - half)
+		headN := float64(half)
+		hr, tr := st.HeadRoles, st.TailRoles
+		even := headN == tailN
+		for r := 0; r < 6; r++ {
+			a, b := hr[r], tr[r]
+			if a == 0 && b == 0 || (even && a == b) {
+				continue
+			}
+			l1 += math.Abs(float64(a)/headN - float64(b)/tailN)
+		}
+		v2[DimHeadTailDiverge] = clampScalar01(l1 * 0.5)
+	}
+	if st.RawTrim.TrimLen >= 2 {
+		switch {
+		case rawText&morphologyStructJSONRich != 0:
+			v2[DimStructuredLike] = 0.95
+		case rawText&morphologyStructJSONBare != 0:
+			v2[DimStructuredLike] = 0.65
+		case st.RawTrim.FirstByte == '<' && st.RawTrim.LastByte == '>' && st.Flag(flags.xmlCloseTag):
+			if !st.Flag(flags.htmlDocMarkup) {
+				v2[DimStructuredLike] = 0.85
+			}
+		case rawText&morphologyFormKV != 0:
+			v2[DimStructuredLike] = 0.92
+		case st.RawTrim.TrimLen >= 4 && st.RawTrim.TrimLen <= 96 && rawText&morphologySingleCleanKV != 0:
+			v2[DimStructuredLike] = 0.88
+		}
+		hasAngle := m0&((uint64(1)<<'<')|(uint64(1)<<'>')) != 0
+		hasNL := m0&((uint64(1)<<'\n')|(uint64(1)<<'\r')) != 0
+		switch {
+		case rawText&morphologySchemeStd6 != 0 && st.Spaces == 0:
+			v2[DimURIPathLike] = 0.96
+		case rawText&morphologyPathLead != 0 && st.Spaces == 0 && !hasAngle:
+			v2[DimURIPathLike] = 0.88
+		case st.Slashes >= 2 && st.Spaces == 0 && !hasAngle && !hasNL && m1&((uint64(1)<<('{'-64))|(uint64(1)<<('}'-64))) == 0 && st.HighBytes < 18:
+			v2[DimURIPathLike] = 0.72
+		case st.Backslashes >= 2 && st.Spaces == 0 && !hasNL && st.HighBytes < 18:
+			v2[DimURIPathLike] = 0.68
+		}
+	}
+	validUTF8 := st.HighBytes == 0 || st.ValidUTF8
+	v2[DimNaturalTextLike] = computeNaturalTextLike(n, validUTF8, st.HighBytes, alphas, st.Vowels, st.Spaces, symbols)
+	if st.Ctrls > 0 || (!validUTF8 && st.HighBytes > 0) {
+		rawBin := float64(st.Ctrls) / fn
+		if !validUTF8 && st.HighBytes > 0 {
+			rawBin += float64(st.HighBytes) / fn
+		}
+		v2[DimBinaryCtrlRatio] = clamp01(rawBin * 2.5)
+	}
+	v2[DimURLEncodeDensity] = clamp01(float64(d.URLEncBytes) / math.Max(fn, 1.0) * 1.5)
+	nestScore := float64(d.NestedLayers) * 0.45
+	if d.HexUniEsc > 0 {
+		nestScore += 0.30
+	}
+	if d.HTMLEntCount > 0 {
+		nestScore += 0.25
+	}
+	v2[DimNestedEncodeDepth] = clamp01(nestScore)
+	totalQuotes := st.QuotesSingle + st.QuotesDouble + st.QuotesTick
+	if totalQuotes > 0 || unclosed {
+		quoteScore := float64(totalQuotes) / math.Max(fn, 8.0) * 2.4
+		if unclosed {
+			if !(st.QuotesSingle == 1 && st.QuotesDouble == 0 && st.QuotesTick == 0 && st.Spaces >= 2 && forms&morphologyApostropheProse != 0) {
+				quoteScore += 0.58
+			}
+		} else if quoteScore > 0.42 {
+			quoteScore = 0.42
+		}
+		v2[DimQuoteImbalance] = clamp01(quoteScore)
+	}
+	if st.RawMaxNest > 0 || imbalance > 0 {
+		v2[DimBracketNesting] = clamp01(float64(minInt(st.RawMaxNest, 4))*0.14 + float64(imbalance)*0.28)
+	}
+	if d.URLEncBytes >= 3 {
+		if d.NormTrim.TrimLen >= 2 {
+			var ds float32
+			switch {
+			case decText&morphologyStructJSONRich != 0:
+				ds = 0.95
+			case decText&morphologyStructJSONBare != 0:
+				ds = 0.65
+			case d.NormTrim.FirstByte == '<' && d.NormTrim.LastByte == '>' && d.Flag(flags.xmlCloseTag):
+				if !d.Flag(flags.htmlDocMarkup) {
+					ds = 0.85
+				}
+			case decText&morphologyFormKV != 0:
+				ds = 0.92
+			case d.NormTrim.TrimLen >= 4 && d.NormTrim.TrimLen <= 96 && decText&morphologySingleCleanKV != 0:
+				ds = 0.88
+			}
+			if ds > v2[DimStructuredLike] {
+				v2[DimStructuredLike] = ds
+			}
+		}
+		if v2[DimStructuredLike] < 0.50 && maskHas(&d.NormByteMask, ' ') && v2[DimNaturalTextLike] < 0.72 && !compactMaskIntersects(&d.NormByteMask, &maskDecNatInvalid) {
+			nHigh := d.NormHighBytes
+			if nt := computeNaturalTextLike(d.NormLen, nHigh == 0 || d.NormValidUTF8, nHigh, d.NormAlphas, d.NormVowels, d.NormSpaces, d.NormSymbols); nt > v2[DimNaturalTextLike] {
+				v2[DimNaturalTextLike] = nt
+			}
+		}
+	}
+	if d.CommentHits > 0 {
+		v2[DimCommentNullSignal] = clamp01(float64(d.CommentHits) * 0.40)
+	}
+	if st.Spaces+d.CommentHits > 0 && st.WeirdSpaces+d.CommentHits > 0 {
+		v2[DimWeirdWhitespace] = clamp01(float64(st.WeirdSpaces+d.CommentHits) / float64(st.Spaces+d.CommentHits))
+	}
+	if st.Backslashes+d.HexUniEsc > 0 {
+		v2[DimEscapeDensity] = clamp01(float64(st.Backslashes+d.HexUniEsc) / math.Max(fn, 6.0) * 4.0)
+	}
+	if validUTF8 && v2[DimQuoteImbalance] < 0.48 && v2[DimCommentNullSignal] < 0.25 {
+		decCleanProse := d.URLEncBytes >= 3 && v2[DimNaturalTextLike] >= 0.72 && !compactMaskIntersects(&d.NormByteMask, &maskDecCleanProseInvalid)
+		if (v2[DimNaturalTextLike] >= 0.68 && v2[DimSymbolDensity] < 0.14) || decCleanProse {
+			v2[Dim2xSuppressProse] = 0.94
+			if decCleanProse {
+				v2[DimNestedEncodeDepth] = 0
+				v2[DimURLEncodeDensity] *= 0.25
+			}
+		}
+	}
+	if v2[DimQuoteImbalance] < 0.45 && !compactMaskIntersects(&d.NormByteMask, &maskSafeURIInvalid) {
+		noSpaces := d.NormBlanks == 0 || d.NormTrim.TrimSpaces == 0
+		normIsHTTP := noSpaces && decText&morphologySchemeHTTP != 0
+		normIsCleanPath := d.NormTrim.TrimLen >= 4 && decText&morphologyCleanPath != 0 && d.NormSlashes >= 2 && noSpaces
+		if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && decText&morphologyDoubleSlash == 0 {
+			v2[Dim2xSuppressSafeURI] = 0.92
+		} else if (d.NormTrim.TrimLen >= 6 && d.NormTrim.TrimLen <= 96 && decText&morphologyCleanEmail != 0) ||
+			(d.NormTrim.TrimLen >= 19 && d.NormTrim.TrimLen <= 35 && decText&morphologyCleanTimestamp != 0) {
+			v2[Dim2xSuppressSafeURI] = 0.95
+		}
+	}
+	if b64 >= 0.85 && st.RawTrim.LastByte != '.' {
+		v2[Dim2xSuppressCleanStruct] = 0.95
+	} else if v2[DimStructuredLike] >= 0.85 && v2[DimQuoteImbalance] < 0.50 {
+		v2[Dim2xSuppressCleanStruct] = 0.90
+		if v2[DimURLEncodeDensity] < 0.65 {
+			v2[DimNestedEncodeDepth] = 0
+			v2[DimURLEncodeDensity] *= 0.25
+		}
+	}
+	if !delaySpectrum && n > 1 {
+		projectSyntaxSpectrum16(st.Trans, n-1, v2[TransitionDimStart:SketchDimStart])
+	}
+	copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], d.NormSketch12[:])
 }
 
 func projectZeroActionCompact(st *ragel.CompactZeroStats, unclosed bool, imbalance int, forms uint64, flags *payloadFlagIDs, v2 *PVec2x, delaySpectrum bool) {
@@ -968,12 +1304,16 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	)
 	switch id.Part {
 	case plans.FlowTarget:
+		st.proto.observeTargetWire(text)
 		if st.proto.request.depth == 0 && len(raw) > 0 {
 			st.proto.request.depth = 1
 		}
 		st.rawTarget = text
 		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
+		if id.PropRole == plans.HeaderHost || id.PropRole == plans.HeaderTrust || id.PropRole == plans.HeaderContentLength || id.PropRole == plans.HeaderTransferEncoding {
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, text)
+		}
 		if markHit {
 			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
 		}
@@ -1056,9 +1396,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	m := w.views.appendFast(len(raw), container, isIdent, false, 0)
 	if container == httpJSON {
 		m.scope = int(id.ScopeID)
-		if id.ScopeID != 0 {
-			m.depth = 1
-		}
+		m.depth = int(id.ScopeDepth)
 	}
 	if w.views.short != nil {
 		if idx < httpShortGroupLimit {
@@ -1258,6 +1596,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	sketch ragel.DeferredSketch12,
 	specDirty *bool,
 	markHit bool,
+	decStats *ragel.CompactZeroStats,
 ) {
 	rawReq := w.emitReq
 	raw := clampRawSlice(rawReq, rawStart, rawEnd)
@@ -1273,12 +1612,16 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	)
 	switch id.Part {
 	case plans.FlowTarget:
+		st.proto.observeTargetWire(text)
 		if st.proto.request.depth == 0 && len(raw) > 0 {
 			st.proto.request.depth = 1
 		}
 		st.rawTarget = text
 		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
+		if id.PropRole == plans.HeaderHost || id.PropRole == plans.HeaderTrust || id.PropRole == plans.HeaderContentLength || id.PropRole == plans.HeaderTransferEncoding {
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, text)
+		}
 		if markHit {
 			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
 		}
@@ -1368,8 +1711,19 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	m := w.views.appendFast(len(raw), container, isIdent, truncated, 0)
 	if container == httpJSON {
 		m.scope = int(id.ScopeID)
-		if id.ScopeID != 0 {
-			m.depth = 1
+		m.depth = int(id.ScopeDepth)
+	}
+	if decStats != nil && decStats.Dec != nil {
+		d := decStats.Dec
+		if p := int(decStats.FreqPct); p > 0 {
+			m.invalidEscapes = 1 - clamp01(float64(d.URLEncBytes/3)/float64(p))
+		}
+		m.layers = uint8(min(4, max(1, d.NestedLayers)))
+		m.residual = d.NormByteMask['%'>>6]&(uint64(1)<<('%'&63)) != 0
+		m.unstable = charType(decStats.BytesTotal, decStats.Digits, decStats.Alphas, decStats.Slashes, decStats.Spaces) !=
+			charType(d.NormLen, d.NormDigits, d.NormAlphas, d.NormSlashes, d.NormSpaces)
+		if union := bits.OnesCount16(d.RawCatMask | d.DecCatMask); union > 0 {
+			m.agreement = float32(bits.OnesCount16(d.RawCatMask&d.DecCatMask)) / float32(union)
 		}
 	}
 	if w.views.short != nil {
@@ -1433,15 +1787,19 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 
 	w.totals.observeZeroAt(&w.views, idx, locIdx, loc, name, v)
 	var baseScore float32
-	if q := max(v[DimQuoteImbalance], v[DimWeirdWhitespace]); q > 0 {
+	if q := max(v[DimQuoteImbalance], v[DimWeirdWhitespace], v[DimNestedEncodeDepth]); q > 0 {
 		baseScore = 0.1 * q
 	}
 	score := baseScore
 	if r := w.ranker; r != nil && len(r.trees) > 0 {
+		bands := r.zeroBands
+		if decStats != nil && decStats.Dec != nil {
+			bands = r.bands
+		}
 		if len(raw) == 0 && r.zeroSignalFast {
 			score = r.emptyScore
 		} else if delayed {
-			if prob, ok := r.tryBandRankFiltered(v[:88], true, r.zeroBands); ok {
+			if prob, ok := r.tryBandRankFiltered(v[:88], true, bands); ok {
 				score = regionPriority(prob, score)
 			} else {
 				if !r.canDeferSpectrum(v[:88]) {
@@ -1453,7 +1811,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 				}
 				score = regionPriority(r.fullProbability(v[:88]), score)
 			}
-		} else if prob, ok := r.tryBandRankFiltered(v[:88], false, r.zeroBands); ok {
+		} else if prob, ok := r.tryBandRankFiltered(v[:88], false, bands); ok {
 			score = regionPriority(prob, score)
 		} else {
 			score = regionPriority(r.fullProbability(v[:88]), score)
@@ -1461,6 +1819,33 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	}
 
 	w.peak[locIdx] = max(w.peak[locIdx], score)
+	if decStats != nil && w.context.active && w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active &&
+		!truncated && (loc == LocQuery || loc == LocBody) && st.proto.hostDomainHash != 0 {
+		rawCap := decStats.CaptureReg
+		var decCap int32
+		if decStats.Dec != nil {
+			decCap = decStats.Dec.CaptureReg
+		}
+		if (rawCap != 0 || decCap != 0) && isExternalRedirectNavKey(name) {
+			checkDest := func(destInfo int32, tr ragel.TrackKind) bool {
+				if destInfo == 0 || uint32(destInfo)&0x3fffffff == st.proto.hostDomainHash {
+					return false
+				}
+				isHTTP := uint32(destInfo)&(1<<30) != 0
+				isHTTPS := uint32(destInfo)&(1<<31) != 0
+				if isHTTP || (isHTTPS && (isLoginTargetPath(st.rawTarget) || (st.rawTarget == "/" && isRootRedirectNavKey(name)))) {
+					if d := &w.context.navigation; d.Kind == 0 || idx < d.Index {
+						*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: idx, Location: loc, Track: tr}
+					}
+					return true
+				}
+				return false
+			}
+			if !checkDest(rawCap, ragel.TrackRaw) && decCap != 0 {
+				checkDest(decCap, ragel.TrackDecoded)
+			}
+		}
+	}
 	if w.canSparseSkip() && score < minHTTPValueRank && isCleanSparseZeroVector(v, id.Part, id.PropRole, truncated, markHit) {
 		w.recordSparseZeroValue(loc, len(raw), m.shape, m.fit, v, win)
 		return
@@ -1599,9 +1984,7 @@ func (w *HTTPRegionWorkspace) emitFastWithRisk(
 	m := w.views.appendFast(len(raw), container, false, truncated, 0)
 	if container == httpJSON {
 		m.scope = int(id.ScopeID)
-		if id.ScopeID != 0 {
-			m.depth = 1
-		}
+		m.depth = int(id.ScopeDepth)
 	}
 	if w.views.short != nil {
 		if idx < httpShortGroupLimit {

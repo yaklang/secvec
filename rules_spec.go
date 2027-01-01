@@ -58,6 +58,7 @@ type payloadRegIDs struct {
 	shortShellKind              ragel.RegID
 	scalarProofBehavior         ragel.RegID
 	scalarNavBehavior           ragel.RegID
+	uriDestDomain               ragel.RegID
 	ormVerifyBits               ragel.RegID
 	tmplVerifyBits              ragel.RegID
 }
@@ -74,6 +75,7 @@ type payloadSubIDs struct {
 	qualifiedLabel    ragel.SubMachineID
 	quantityLabel     ragel.SubMachineID
 	scalarStream      ragel.SubMachineID
+	scalarProveRare   ragel.SubMachineID
 }
 
 type payloadDFAIDs struct {

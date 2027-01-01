@@ -391,9 +391,23 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		b.stats.mark(HTTPFramingConflict)
 	}
 	if w.context.screen {
+		if proto.opaqueDash && !proto.request.upload && proto.sawContentType &&
+			cov.CoreStatus&(ragel.Invalid|ragel.Partial) == ragel.Invalid|ragel.Partial {
+			proto.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		if proto.teCount > proto.teChunked {
+			proto.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		if proto.proxyAuthCount > 1 || (proto.authCount > 0 && proto.proxyAuthCount > 0) || proto.routeOverrideCount >= 2 ||
+			(proto.methodOverrideMut && (proto.method == "GET" || proto.method == "HEAD" || proto.method == "OPTIONS")) {
+			proto.trust |= HTTPTrustMultiHeaderConflict
+			proto.trustConflictAlert = true
+		}
+		b.stats.Smuggling |= proto.smuggling
+		b.stats.TrustHeaders |= proto.trust
 		if proto.smuggling != 0 {
 			w.recordDirectBehavior(0, LocHeader, HTTPBehaviorSmuggling, ragel.TrackRaw)
-		} else if proto.trust&HTTPTrustSyntaxInjection != 0 {
+		} else if proto.trust&HTTPTrustSyntaxInjection != 0 || proto.trustConflictAlert {
 			w.recordDirectBehavior(0, LocHeader, HTTPBehaviorTrustHeaderPoison, ragel.TrackRaw)
 		}
 		if proto.uploadBehavior {
@@ -406,6 +420,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorAuthTamper, ragel.TrackRaw)
 		} else if proto.jsonParserDiff {
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorJSONParser, ragel.TrackRaw)
+		}
+		if proto.jsonNoSQLOp {
+			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorQueryOperator, ragel.TrackRaw)
 		}
 		if w.emitSt.settingNamed != 0 && w.emitSt.settingNamed == w.emitSt.settingParsed {
 			w.context.settings = finalizeSettingPair(b, &w.emitSt)
@@ -510,7 +527,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	id := res.Identity
 	v, ok := res.vectorPtr()
 	st := &w.emitSt
-	st.proto.observeRequest(res, v, ok)
+	st.proto.observeRequest(res, v, ok, text)
 	var (
 		loc       ParamLocation
 		locIdx    int
@@ -622,6 +639,17 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	win := lf.Raw.Surface.Window
 	if !res.Shared && res.View != ragel.RawView && lf.Derived.Surface.WindowKnown {
 		win = lf.Derived.Surface.Window
+	}
+
+	if isIdent && id.Part != plans.FlowJSONName && v != nil && maxParamSlotAttack(v) >= minHTTPValueRisk {
+		const (
+			formKeySpec0 = (1 << ' ') | (1 << '\t') | (1 << '/') | (1 << '%') | (1 << '=') | (1 << '<') | (1 << '>') | (1 << '\'') | (1 << '"') | (1 << '$') | (1 << '(') | (1 << ')') | (1 << ';')
+			formKeySpec1 = (1 << ('`' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) | (1 << ('|' - 64)) | (1 << ('\\' - 64))
+		)
+		rm := &lf.Raw.Mask
+		if rm[0]&formKeySpec0 != 0 || rm[1]&formKeySpec1 != 0 || rm[2]|rm[3] != 0 {
+			isIdent = false
+		}
 	}
 
 	idx := len(b.slots)

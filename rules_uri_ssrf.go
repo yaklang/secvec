@@ -446,6 +446,74 @@ func (u *uriRedirTrackState) useLeadingAuthority(ctx *ragel.ActionCtx, spanLen i
 	return true
 }
 
+func (u *uriRedirTrackState) evalDestProofEOF(ctx *ragel.ActionCtx) bool {
+	f := &u.spec.flags
+	r := &u.spec.regs
+	st := ctx.Stats()
+	n := ctx.TrackLen()
+	mask := &st.RawByteMask
+	if ctx.Track() == ragel.TrackDecoded {
+		mask = &st.NormByteMask
+	}
+	mayBeRedir := urlAuthDestCandidate(ctx, u.spec, ctx.Track(), st) || ctx.Flag(f.redirEndpointCue)
+	isCleartextLead := ctx.Reg(r.uriAuthorityEnd) == 7 && ctx.Flag(f.uriSchemeHTTP)
+	if (!mayBeRedir && !isCleartextLead) || st.HasFences || n < 6 || n > maxProofBytes {
+		return false
+	}
+	full := ctx.Lookbehind(maxProofBytes)
+	if len(full) != n {
+		return false
+	}
+	if !mayBeRedir {
+		if info := externalDestDomainInfo(full); info != 0 {
+			ctx.SetReg(r.uriDestDomain, info)
+		}
+		return false
+	}
+	if (maskHas(mask, '\\') || mask[0]&(1<<'\t'|1<<'\n'|1<<'\r'|1<<0x1b) != 0 || mask[2]|mask[3] != 0) && n >= 8 {
+		if p := concealedEndpoint(full); p.family != "" {
+			if beh := scalarBehCode(p.family); beh != 0 {
+				ctx.SetReg(r.scalarProofBehavior, beh)
+				ctx.SetFlag(f.scalarProofHit)
+				return true
+			}
+		}
+	}
+	if p := destinationProof(full, incidentalDestination, nil); p.family != "" {
+		if p.family == ClassOpenRedirect {
+			if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+				flags := int32(0x100)
+				if !isStaticResourceTailStream(full) {
+					flags |= 0x400
+				}
+				ctx.SetReg(r.scalarNavBehavior, scalarBehOpenRedirect|flags)
+			} else {
+				ctx.SetReg(r.scalarNavBehavior, scalarBehOpenRedirect)
+			}
+			ctx.SetFlag(f.scalarProofHit)
+		} else if beh := scalarBehCode(p.family); beh != 0 {
+			ctx.SetReg(r.scalarProofBehavior, beh)
+			ctx.SetFlag(f.scalarProofHit)
+		}
+	} else if p := destinationProof(full, navigationDestination, nil); p.family != "" {
+		if beh := scalarBehCode(p.family); beh != 0 {
+			flags := int32(0x100)
+			if p.family == ClassOpenRedirect {
+				if p.chain == "scheme_boundary" {
+					flags = 0x300
+				} else if (p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect") && !isStaticResourceTailStream(full) {
+					flags |= 0x400
+				}
+			}
+			ctx.SetReg(r.scalarNavBehavior, beh|flags)
+			ctx.SetFlag(f.scalarProofHit)
+		}
+	} else if info := externalDestDomainInfo(full); info != 0 {
+		ctx.SetReg(r.uriDestDomain, info)
+	}
+	return false
+}
+
 func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	f := &u.spec.flags
 	if !ctx.Flag(f.urlAuthCue) && !ctx.Flag(f.openRedirHint) {
@@ -454,11 +522,17 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	from, to, low := redirectInput(ctx, len(u.buf))
 	spanLen := to - from
 	const trim = 1<<' ' | 1<<'\t' | 1<<'\n' | 1<<'\v' | 1<<'\f' | 1<<'\r'
-	if u.useLeadingAuthority(ctx, spanLen, low) {
+	if !urlAuthDestCandidate(ctx, u.spec, ctx.Track(), ctx.Stats()) && u.useLeadingAuthority(ctx, spanLen, low) {
+		if ctx.Track() != ragel.TrackBase64 && ctx.Reg(u.spec.regs.uriAuthorityEnd) == 7 && ctx.Flag(f.uriSchemeHTTP) {
+			u.evalDestProofEOF(ctx)
+		}
 		return
 	}
 	var index ragel.FieldPositions
 	if spanLen < 6 || spanLen > len(u.buf) && low&trim == 0 || !u.projectTrack(ctx, from, to, &index) {
+		if ctx.Track() != ragel.TrackBase64 && ctx.Reg(u.spec.regs.scalarNavBehavior) == 0 && ctx.Reg(u.spec.regs.scalarProofBehavior) == 0 {
+			u.evalDestProofEOF(ctx)
+		}
 		return
 	}
 	s := u.buf[:u.n]
@@ -483,45 +557,10 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	isCleanRedir := u.n >= 12 && u.n <= 384 && u.trimSpaces == 0 && (simple || u.tags&redirForbidTarget == 0) && cleanRedirectHost(&index, s, scheme)
 	if isCleanRedir {
 		ctx.SetFlag(f.cleanDangerRedirCandidate)
-	} else if ctx.Track() != ragel.TrackBase64 && ctx.Reg(r.scalarNavBehavior) == 0 && ctx.Reg(r.scalarProofBehavior) == 0 {
-		st := ctx.Stats()
-		n := ctx.TrackLen()
-		mask := &st.RawByteMask
-		if ctx.Track() == ragel.TrackDecoded {
-			mask = &st.NormByteMask
-		}
-		mayBeRedir := ctx.Flag(f.openRedirHint) || ctx.Flag(f.redirEndpointCue) || !ctx.Flag(f.uriSchemeHTTP) ||
-			mask[0]&(1<<'#') != 0 || mask[1]&(1<<('@'-64)|1<<('\\'-64)) != 0 || (mask[2]|mask[3]) != 0
-		if mayBeRedir && !st.HasFences && n >= 6 && n <= 512 {
-			if full := ctx.Lookbehind(maxProofBytes); len(full) == n {
-				if (maskHas(mask, '\\') || mask[0]&(1<<'\t'|1<<'\n'|1<<'\r'|1<<0x1b) != 0 || mask[2]|mask[3] != 0) && n >= 8 {
-					if p := concealedEndpoint(full); p.family != "" {
-						if beh := scalarBehCode(p.family); beh != 0 {
-							ctx.SetReg(r.scalarProofBehavior, beh)
-							ctx.SetFlag(f.scalarProofHit)
-							return
-						}
-					}
-				}
-				if p := destinationProof(full, incidentalDestination, nil); p.family != "" {
-					if p.family == ClassOpenRedirect {
-						if p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
-							ctx.SetReg(r.scalarNavBehavior, scalarBehOpenRedirect|0x100)
-						} else {
-							ctx.SetReg(r.scalarNavBehavior, scalarBehOpenRedirect)
-						}
-						ctx.SetFlag(f.scalarProofHit)
-					} else if beh := scalarBehCode(p.family); beh != 0 {
-						ctx.SetReg(r.scalarProofBehavior, beh)
-						ctx.SetFlag(f.scalarProofHit)
-					}
-				} else if p := destinationProof(full, navigationDestination, nil); p.family != "" {
-					if beh := scalarBehCode(p.family); beh != 0 {
-						ctx.SetReg(r.scalarNavBehavior, beh|0x100)
-						ctx.SetFlag(f.scalarProofHit)
-					}
-				}
-			}
+	}
+	if ctx.Track() != ragel.TrackBase64 && ctx.Reg(r.scalarNavBehavior) == 0 && ctx.Reg(r.scalarProofBehavior) == 0 {
+		if u.evalDestProofEOF(ctx) {
+			return
 		}
 	}
 

@@ -341,6 +341,7 @@ type payloadFlagIDs struct {
 	ssTrigDest              ragel.FlagID
 	ssTrigXML               ragel.FlagID
 	ssTrigSQLCase           ragel.FlagID
+	ssTrigProve             ragel.FlagID
 	uaMozilla5              ragel.FlagID
 	uaBrowserEngine         ragel.FlagID
 	uaScannerTool           ragel.FlagID

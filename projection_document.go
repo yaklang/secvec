@@ -36,6 +36,8 @@ const (
 	projectionEscTab
 	projectionAuthResExtra
 	projectionPHPLead
+	projectionSubsetCue
+	projectionYAMLTag
 )
 
 var projectionDocumentTerms = compileTermGroups(buildProjectionDocumentTerms())
@@ -44,10 +46,9 @@ func buildProjectionDocumentTerms() [][]string {
 	structLeads := []string{
 		"@type", "@class", "$type", "__type", "__proto__", "\"constructor",
 		"invokertransformer", "instantiatefactory",
-		"!!", "!ruby", "tag:yaml.org",
+		"!ruby", "tag:yaml.org",
 		"<java", "<bean", "<dynamic-proxy", "<event-handler", "<sorted-set", "<object", "<new", "<!--",
 		"@deserialize:", "ro0ab", "\xc2\xac\xc3\xad",
-		"\\u00", "\\x",
 	}
 	phpLeads := []string{"o:+", "c:+"}
 	for d := byte('0'); d <= '9'; d++ {
@@ -82,6 +83,8 @@ func buildProjectionDocumentTerms() [][]string {
 		{"\\t"},
 		{"ip6-loopback", ".cluster.local", ".internal", "metadata.goog"},
 		phpLeads,
+		{"system", "public", "<!--"},
+		{"!!"},
 	}
 }
 

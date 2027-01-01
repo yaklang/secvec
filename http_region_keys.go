@@ -60,11 +60,17 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		RequireAnyFlags: []ragel.FlagID{
 			s.flags.ssTrigReqRec, s.flags.ssTrigUpload, s.flags.ssTrigJSON,
 			s.flags.ssTrigHPP, s.flags.ssTrigDest, s.flags.ssTrigXML, s.flags.ssTrigSQLCase,
-			s.flags.ssTrigSettings,
+			s.flags.ssTrigSettings, s.flags.ssTrigProve,
 		},
 		OrActiveChain: true,
 		RequireMinLen: 3,
 		SkipTracks:    1 << ragel.TrackBase64,
+	})
+	b.SetSubMachineEOFGuard(s.subs.scalarProveRare, ragel.SubEOFGuard{
+		RequireByteMask: [4]uint64{scalarRareM0, scalarRareM1, ^uint64(0), ^uint64(0)},
+		HasByteMask:     true,
+		RequireMinLen:   3,
+		SkipTracks:      1 << ragel.TrackBase64,
 	})
 }
 
@@ -180,10 +186,11 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 		first := ctx.Reg(s.regs.uriAuthorityEnd)
 		st := ctx.Stats()
 		m := &st.RawByteMask
-		const forbid0 = (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << '\v') | (1 << '\f') | (1 << '<') | (1 << '>')
+		const forbid0 = (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << '\v') | (1 << '\f') | (1 << '<') | (1 << '>') | (1 << '#') | (1 << '%')
 		const forbid1 = (1 << ('@' - 64)) | (1 << ('\\' - 64)) | (1 << ('[' - 64))
-		if (first == 7 || first == 8) && st.RawTrim.LeadWS == 0 && st.RawTrim.TrailWS == 0 &&
-			(m[2]|m[3]) == 0 && (m[0]&forbid0) == 0 && (m[1]&forbid1) == 0 {
+		singleQueryAssign := m[0]&(1<<'?') != 0 && m[0]&(1<<'=') != 0 && m[0]&(1<<'&') == 0
+		if first == 8 && st.RawTrim.LeadWS == 0 && st.RawTrim.TrailWS == 0 &&
+			(m[2]|m[3]) == 0 && (m[0]&forbid0) == 0 && (m[1]&forbid1) == 0 && !singleQueryAssign {
 			if terms, ok := ctx.Scratch().ObservedMask(ragel.TrackRaw, projectionDocumentTerms.LiteralMask); ok &&
 				terms[0]&(projectionAuthHost|projectionAuthResExtra) == 0 {
 				entered &^= (1 << s.subs.uriAuth) | (1 << s.subs.uriRedir)
@@ -194,10 +201,31 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 	if entered&(1<<s.subs.shortShellTail) != 0 && !ctx.HasFlag(s.flags.shortShellTailCand) {
 		entered &^= 1 << s.subs.shortShellTail
 	}
-	if entered&(1<<s.subs.scalarStream) != 0 && !ctx.HasActiveChain() &&
-		!ctx.HasFlag(s.flags.tmplDelims) && !ctx.HasFlag(s.flags.erbOpenTag) {
-		evalScalarStream(ctx, s, false, nil, nil)
-		entered &^= 1 << s.subs.scalarStream
+	// O(1) gating for scalarStream and scalarProveRare without dry-run double execution.
+	if entered&(1<<s.subs.scalarStream) != 0 {
+		n := ctx.TrackLen()
+		if ctx.Track() == ragel.TrackBase64 || n < 3 || n > 16384 {
+			entered &^= 1 << s.subs.scalarStream
+		} else {
+			// scalarStream is a strict superset of scalarProveRare on <=maxProofBytes;
+			// clear scalarProveRare so proveScalarFull never runs twice.
+			entered &^= 1 << s.subs.scalarProveRare
+		}
+	}
+	if entered&(1<<s.subs.scalarProveRare) != 0 {
+		n := ctx.TrackLen()
+		st := ctx.Stats()
+		if ctx.Track() == ragel.TrackBase64 || n < 3 || n > maxProofBytes || st.HasFences {
+			entered &^= 1 << s.subs.scalarProveRare
+		} else {
+			mask := &st.RawByteMask
+			if ctx.Track() == ragel.TrackDecoded {
+				mask = &st.NormByteMask
+			}
+			if !scalarRareByteMask(mask) {
+				entered &^= 1 << s.subs.scalarProveRare
+			}
+		}
 	}
 	return entered
 }
