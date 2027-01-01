@@ -602,6 +602,16 @@ func verifyORMQueryBytes(view []byte, mbScratch []byte) (strictOK, recOK bool) {
 		if record == bareStatement {
 			return false, false
 		}
+	case 'j', 'J', 's', 'S':
+		if streamHasPrefixFold(b, "jpql: ") || streamHasPrefixFold(b, "jpql query: ") || streamHasPrefixFold(b, "sql: ") {
+			b, record = unwrapQueryRecord(b)
+			if record == bareStatement {
+				return false, false
+			}
+		}
+	}
+	if record == bareStatement && (isBenignSPARQLRead(b) || isBenignTTLDelete(b)) {
+		return false, true
 	}
 	if isConstantHSQLDBPingSQL(b) {
 		return record == bareStatement, true
@@ -1270,7 +1280,7 @@ func verifyORMQueryBytes(view []byte, mbScratch []byte) (strictOK, recOK bool) {
 		subquerySelects == 0 && stringLits == 0 && (hasWhere || (hasOrderBy && !orderByNumber))
 	filtered := read.complete() && (!wild || narrowed || record == queryPlan) && sqlMockEscapes == 0 && quotedIdents == 0 && !hasOr && !hasUnion && subquerySelects == 0
 	if record != bareStatement {
-		return false, filtered && (record != queryLog || placeholders > 0)
+		return false, filtered && (record != queryLog || placeholders > 0 || (!wild && stringLits == 0 && !hadTrailingSemi))
 	}
 	rec := baseORMWitness || literalRecordWitness || filtered || (appendLog.step == logAppendDone && sqlMockEscapes == 0 && quotedIdents == 0 && placeholders == 0)
 	return baseORMWitness, rec
@@ -1423,12 +1433,18 @@ func unwrapQueryRecord(b []byte) ([]byte, queryEnvelope) {
 			return b, bareStatement
 		}
 		body, k = rest[1:len(rest)-1], queryObject
-	case '[', 'h', 'H', 'e', 'E':
+	case '[', 'h', 'H', 'e', 'E', 'j', 'J', 's', 'S':
 		switch {
 		case streamHasPrefixFold(b, "[sql] "):
 			body, k = b[len("[sql] "):], queryLog
 		case streamHasPrefixFold(b, "hibernate: "):
 			body, k = b[len("hibernate: "):], queryLog
+		case streamHasPrefixFold(b, "jpql: "):
+			body, k = b[len("jpql: "):], queryLog
+		case streamHasPrefixFold(b, "jpql query: "):
+			body, k = b[len("jpql query: "):], queryLog
+		case streamHasPrefixFold(b, "sql: "):
+			body, k = b[len("sql: "):], queryLog
 		case streamHasPrefixFold(b, "explain analyze "):
 			body, k = b[len("explain analyze "):], queryPlan
 		}
@@ -1437,10 +1453,196 @@ func unwrapQueryRecord(b []byte) ([]byte, queryEnvelope) {
 		return b, k
 	}
 	x := trimASCIISpaceBytes(body)
-	if !streamHasPrefixFold(x, "select ") || streamIndexAny(body, "\"\\\r\n\t%/@#$~[]{}:") >= 0 {
+	if !streamHasPrefixFold(x, "select ") || streamIndexAny(body, "\"\\\r\n\t%/@#$~[]{}") >= 0 || hasBadRecordColon(body) {
 		return b, bareStatement
 	}
 	return x, k
+}
+
+func hasBadRecordColon(body []byte) bool {
+	for i := 0; i < len(body); i++ {
+		if body[i] != ':' {
+			continue
+		}
+		if i+1 >= len(body) || !(isASCIIAlphaByte(body[i+1]) || body[i+1] == '_') {
+			return true
+		}
+		if i > 0 {
+			switch body[i-1] {
+			case ' ', '=', '(', ',', '<', '>', '!':
+			default:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isBenignSPARQLRead strictly matches a read-only SPARQL triple query
+// (`SELECT ?s ?p ?o WHERE { ?s ?p ?o } [LIMIT N]`) with zero SQL quotes,
+// operators, comments, or injection keywords.
+func isBenignSPARQLRead(b []byte) bool {
+	if len(b) < 24 || len(b) > 256 || !streamHasPrefixFold(b, "select ") ||
+		streamIndexByte(b, '?') < 0 || streamIndexByte(b, '{') < 0 || streamIndexByte(b, '}') < 0 ||
+		streamIndexAny(b, "'\"`;=<>()|&$\\/#%!") >= 0 {
+		return false
+	}
+	i := 7
+	n := len(b)
+	skipWS := func() {
+		for i < n && (b[i] == ' ' || b[i] == '\t') {
+			i++
+		}
+	}
+	readWord := func() []byte {
+		skipWS()
+		st := i
+		for i < n && (isASCIIAlphaByte(b[i]) || jsonDigit(b[i]) || b[i] == '_' || b[i] == '?' || b[i] == ':') {
+			i++
+		}
+		return b[st:i]
+	}
+	isVar := func(w []byte) bool {
+		if len(w) < 2 || w[0] != '?' || !(isASCIIAlphaByte(w[1]) || w[1] == '_') {
+			return false
+		}
+		for k := 2; k < len(w); k++ {
+			if !(isASCIIAlphaByte(w[k]) || jsonDigit(w[k]) || w[k] == '_') {
+				return false
+			}
+		}
+		return true
+	}
+	vars := 0
+	for {
+		w := readWord()
+		if len(w) == 0 {
+			return false
+		}
+		if eqFoldASCII(w, "where") {
+			break
+		}
+		if !isVar(w) || vars >= 8 {
+			return false
+		}
+		vars++
+	}
+	if vars == 0 {
+		return false
+	}
+	skipWS()
+	if i >= n || b[i] != '{' {
+		return false
+	}
+	i++
+	terms := 0
+	for {
+		skipWS()
+		if i >= n {
+			return false
+		}
+		if b[i] == '}' {
+			i++
+			break
+		}
+		if b[i] == '.' {
+			i++
+			continue
+		}
+		w := readWord()
+		if len(w) == 0 || terms >= 18 {
+			return false
+		}
+		if !isVar(w) {
+			if !isASCIIAlphaByte(w[0]) || isForbiddenORMKeyword(w) {
+				return false
+			}
+		}
+		terms++
+	}
+	if terms < 3 {
+		return false
+	}
+	skipWS()
+	if i == n {
+		return true
+	}
+	if !eqFoldASCII(readWord(), "limit") {
+		return false
+	}
+	num := readWord()
+	if len(num) == 0 || len(num) > 6 {
+		return false
+	}
+	for _, c := range num {
+		if !jsonDigit(c) {
+			return false
+		}
+	}
+	skipWS()
+	return i == n
+}
+
+// isBenignTTLDelete strictly matches a single-table TTL cleanup statement
+// (`DELETE FROM <table> WHERE <col> < NOW()` or `CURRENT_TIMESTAMP`) with
+// zero quotes, semicolons, OR/UNION clauses, or function arguments.
+func isBenignTTLDelete(b []byte) bool {
+	if len(b) < 28 || len(b) > 128 || !streamHasPrefixFold(b, "delete ") ||
+		streamIndexAny(b, "'\"`;=|&\\/#%@$,") >= 0 {
+		return false
+	}
+	i, n := 7, len(b)
+	skipWS := func() {
+		for i < n && (b[i] == ' ' || b[i] == '\t') {
+			i++
+		}
+	}
+	readIdent := func() []byte {
+		skipWS()
+		st := i
+		if i >= n || !(isASCIIAlphaByte(b[i]) || b[i] == '_') {
+			return nil
+		}
+		i++
+		for i < n && (isASCIIAlphaByte(b[i]) || jsonDigit(b[i]) || b[i] == '_') {
+			i++
+		}
+		return b[st:i]
+	}
+	if !eqFoldASCII(readIdent(), "from") {
+		return false
+	}
+	tbl := readIdent()
+	if len(tbl) == 0 || isForbiddenORMKeyword(tbl) {
+		return false
+	}
+	if !eqFoldASCII(readIdent(), "where") {
+		return false
+	}
+	col := readIdent()
+	if len(col) == 0 || isForbiddenORMKeyword(col) {
+		return false
+	}
+	skipWS()
+	if i >= n || b[i] != '<' {
+		return false
+	}
+	i++
+	if i < n && b[i] == '=' {
+		i++
+	}
+	fn := readIdent()
+	if eqFoldASCII(fn, "now") {
+		skipWS()
+		if i+1 >= n || b[i] != '(' || b[i+1] != ')' {
+			return false
+		}
+		i += 2
+	} else if !eqFoldASCII(fn, "current_timestamp") {
+		return false
+	}
+	skipWS()
+	return i == n
 }
 
 // A single append to a log or audit table, with identified columns,
@@ -1691,7 +1893,7 @@ func (r filteredRead) step(t sqlToken, logRead bool) filteredRead {
 			return readValue
 		}
 	case readValue:
-		if t.isConst() || logRead && t.kind == sqlTokPlaceholder {
+		if t.isConst() || logRead && (t.kind == sqlTokPlaceholder || (t.kind == sqlTokWord && (t.eq("true") || t.eq("false")))) {
 			return readFiltered
 		}
 	case readFiltered:
@@ -1713,6 +1915,9 @@ func (r filteredRead) step(t sqlToken, logRead bool) filteredRead {
 			return readDirection
 		}
 	case readDirection:
+		if logRead && t.kind == sqlTokDot {
+			return readSort
+		}
 		if string(w) == "asc" || string(w) == "desc" {
 			return readComplete
 		}

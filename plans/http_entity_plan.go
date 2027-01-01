@@ -202,16 +202,22 @@ func entity(s ragel.States, reply, detector bool) {
 		}
 		s["chunk-zero"] = []ragel.Edge{
 			ragel.On("0", "chunk-digits", ragel.Digit(16), malformed),
-			ragel.On(nzHex, "chunk-digits", ragel.Digit(16)),
-			ragel.On(";", "extension"),
+			ragel.On(nzHex, "chunk-digits", ragel.Digit(16), malformed),
+			ragel.On(";", "extension", ragel.Mark(ChunkExtension)),
+			ragel.On("\r", "chunk-lf"),
+			bad,
+		}
+		s["chunk-digits"] = []ragel.Edge{
+			ragel.On(hex, "", ragel.Digit(16)),
+			ragel.On(";", "extension", ragel.Mark(ChunkExtension)),
 			ragel.On("\r", "chunk-lf"),
 			bad,
 		}
 	} else {
 		s["chunk-size"] = []ragel.Edge{ragel.On(hex, "chunk-digits", ragel.Digit(16)), bad}
-	}
-	s["chunk-digits"] = []ragel.Edge{
-		ragel.On(hex, "", ragel.Digit(16)), ragel.On(";", "extension"), ragel.On("\r", "chunk-lf"), bad,
+		s["chunk-digits"] = []ragel.Edge{
+			ragel.On(hex, "", ragel.Digit(16)), ragel.On(";", "extension"), ragel.On("\r", "chunk-lf"), bad,
+		}
 	}
 	s["extension"] = []ragel.Edge{ragel.On("\r", "chunk-lf"), ragel.On("\n", "opaque", ragel.Flush(), malformed), ragel.Otherwise("")}
 	payload := []ragel.Op{ragel.BeginEnvelope().If(JSON), ragel.BeginEnvelope().If(Multipart), ragel.Jump("json-root").If(JSON), ragel.Jump("parts-leading").If(Multipart)}

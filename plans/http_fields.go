@@ -46,6 +46,7 @@ const (
 	AmbiguousMedia
 	AmbiguousLength
 	TextPlain
+	ChunkExtension
 )
 
 func fields() ragel.Schema {

@@ -28,6 +28,7 @@ const (
 	jsonKeyFlagSensitive
 	jsonKeyFlagAuth
 	jsonKeyFlagHasVal
+	jsonKeyFlagIsStr
 )
 
 type httpProtocolFacts struct {
@@ -108,7 +109,14 @@ type httpProtocolFacts struct {
 	curPartFnSafe         bool
 	curPartCTDisguise     bool
 	curPartCTExec         bool
-	uploadBehavior        bool
+	uploadBehavior         bool
+	uploadTupleBeh         int32
+	uploadTupleLoc         ParamLocation
+	queryUpload           httpUploadTuple
+	formUpload            httpUploadTuple
+	jsonUpload            httpUploadTuple
+	jsonPendingUpload     uint8 // 1=filename, 2=content_type, 3=body
+	jsonPendingUploadScope int32
 	jsonSeen              bool
 	jsonSawHeaders        bool
 	jsonSawBody           bool
@@ -119,9 +127,19 @@ type httpProtocolFacts struct {
 	jsonHaveCL            bool
 	jsonHaveTE            bool
 	jsonSmuggle           bool
+	jsonMethodSmuggle     bool
 	jsonParserDiff        bool
 	jsonAuthTamper        bool
 	jsonNoSQLOp           bool
+	jsonDeser             bool
+	jsonHPP               bool
+	jsonPendingMethod     bool
+	jsonPendingTypeKey    uint8 // 1=@type/type, 2=$type
+	jsonPendingAlg        bool
+	jsonPendingKid        bool
+	jsonSawAlgNone        bool
+	jsonSawJWTPayload     bool
+	jsonPendingKeyScope   int32
 	jsonRootScope         int32
 	jsonRootScopeSet      bool
 	jsonPendingNoSQLOp    uint8 // 1=$ne, 2=$gt/$gte/$lt/$lte/$nin, 3=$regex
@@ -136,6 +154,32 @@ type httpProtocolFacts struct {
 	jsonDupIdx            int
 	jsonDupScope          int32
 	jsonDupFlags          uint16
+	jsonDupActive         bool
+	jsonMaxDepth          uint8
+	jsonSchemaAnyOneAll   uint8
+	jsonSchemaRefs        uint8
+	jsonSchemaDefs        uint8
+	jsonSchemaProps       uint8
+	jsonSchemaTypes       uint8
+	jsonSchemaFlags       uint8 // 1=$id, 2=components
+	jsonProtoDepth        uint8
+	jsonConstructorDepth  uint8
+	jsonPendingSensKey    bool
+	jsonPendingSensScope  int32
+	jsonArrAuthKey        string
+	jsonArrAuthVal        string
+	jsonArrAuthDepth      uint8
+	jsonArrAuthHasVal     bool
+}
+
+type httpUploadTuple struct {
+	fn      string
+	ct      string
+	body    string
+	scope   int32
+	hasFn   bool
+	hasCT   bool
+	hasBody bool
 }
 
 type httpParamConflictLedger struct {
@@ -147,6 +191,110 @@ type httpParamConflictLedger struct {
 	setting     uint8
 	settingAt   int
 	orderDirty  bool
+	decOff      int
+	decBuf      [1024]byte
+	phpCanon    [16]string
+	phpOrig     [16]string
+	phpSlot     [16]int
+	phpCount    int
+}
+
+func hppPairConflict(root, a, b []byte, caseDiff bool) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	if string(a) == string(b) {
+		return false
+	}
+	if hppAuthorityConflict(root, a, b) {
+		return true
+	}
+	if hasToken(a, "%00") || hasToken(b, "%00") || findByte(a, 0) >= 0 || findByte(b, 0) >= 0 {
+		return true
+	}
+	if caseDiff && (eqFoldASCII(root, "id") || eqFoldASCII(root, "uid") || eqFoldASCII(root, "user_id") || eqFoldASCII(root, "account_id")) {
+		return true
+	}
+	if (eqFoldASCII(root, "user_id") || eqFoldASCII(root, "account_id") || eqFoldASCII(root, "account")) &&
+		isDigitsOnly(a) && isDigitsOnly(b) {
+		return true
+	}
+	if eqFoldASCII(root, "user") &&
+		((isSuperuserPrincipal(a) && !isHighRoleVal(b)) || (isSuperuserPrincipal(b) && !isHighRoleVal(a))) {
+		return true
+	}
+	if eqFoldASCII(root, "id") || eqFoldASCII(root, "ids") {
+		aPriv := eqFoldASCII(a, "admin") || eqFoldASCII(a, "superuser") || eqFoldASCII(a, "root")
+		bPriv := eqFoldASCII(b, "admin") || eqFoldASCII(b, "superuser") || eqFoldASCII(b, "root")
+		if (aPriv && isDigitsOrCommaDigits(b)) || (bPriv && isDigitsOrCommaDigits(a)) {
+			return true
+		}
+	}
+	return false
+}
+
+func hppSingleValConflict(root, val []byte) bool {
+	if len(val) == 0 || len(val) > 256 {
+		return false
+	}
+	// 1. Single comma-joined authority value: role=user,admin / price=100,1 / role=user%2cadmin
+	var decBuf [256]byte
+	uv := val
+	hasPct := findByte(val, '%') >= 0
+	if hasPct {
+		uv = urlUnquoteLoose(val, true, decBuf[:0])
+	}
+	if cidx := findByte(uv, ','); cidx > 0 && findByte(uv[cidx+1:], ',') < 0 {
+		if hppAuthorityConflict(root, uv[:cidx], uv[cidx+1:]) {
+			return true
+		}
+	}
+	// 2. Semicolon-embedded HPP inside query/form value: role=user;role=admin / id=1;id=admin
+	if semi := findByte(val, ';'); semi > 0 && findByte(val[semi+1:], '=') > 0 &&
+		findByte(val, ' ') < 0 && findByte(val, '<') < 0 && findByte(val, '"') < 0 && findByte(val, '\'') < 0 {
+		v0 := val[:semi]
+		rem := val[semi+1:]
+		for len(rem) > 0 {
+			seg, tail, more := takeOperand(rem, ';')
+			if eq := findByte(seg, '='); eq > 0 {
+				k2, v2 := seg[:eq], seg[eq+1:]
+				if eqFoldASCII(k2, string(root)) && string(v0) != string(v2) {
+					return true
+				}
+			}
+			if !more {
+				break
+			}
+			rem = tail
+		}
+	}
+	// 3. Percent-encoded '&'/';' embedded HPP: role=user%26role=admin / role=user%2526role=admin
+	if hasPct && !sliceHasPrefixASCII(val, "http%3a") && !sliceHasPrefixASCII(val, "https%3a") &&
+		!sliceHasPrefixASCII(val, "http://") && !sliceHasPrefixASCII(val, "https://") {
+		var dec2Buf [256]byte
+		u2 := uv
+		if findByte(uv, '%') >= 0 {
+			u2 = urlUnquoteLoose(uv, true, dec2Buf[:0])
+		}
+		for pass := 0; pass < 2; pass++ {
+			dv := uv
+			if pass == 1 {
+				if string(u2) == string(uv) {
+					break
+				}
+				dv = u2
+			}
+			for _, sep := range [...]byte{'&', ';'} {
+				if sp := findByte(dv, sep); sp > 0 && findByte(dv[sp+1:], '=') > 0 {
+					innerK, _, _ := takeOperand(dv[sp+1:], '=')
+					if len(innerK) > 0 && eqFoldASCII(innerK, string(root)) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (a *httpParamConflictLedger) reset() {
@@ -154,11 +302,13 @@ func (a *httpParamConflictLedger) reset() {
 		a.order = morpheme.IndexOrder{}
 		a.orderDirty = false
 	}
-	if a.count > 0 || a.replacement != 0 || a.settingAt != 0 {
+	if a.count > 0 || a.replacement != 0 || a.settingAt != 0 || a.decOff != 0 || a.phpCount > 0 {
 		a.count = 0
 		a.replacement = 0
 		a.setting = 0
 		a.settingAt = 0
+		a.decOff = 0
+		a.phpCount = 0
 	}
 }
 
@@ -227,7 +377,7 @@ func (a *httpParamConflictLedger) checkFoldAuthorityConflict(root, keyMatch, val
 		if first >= 0 && first != slotIdx && first < len(slots) {
 			fv := slots[first].value
 			fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
-			if hppAuthorityConflict(rb, fb, vb) {
+			if hppPairConflict(rb, fb, vb, true) {
 				a.setting, a.settingAt = uint8(k+1), slotIdx+1
 				return
 			}
@@ -235,8 +385,185 @@ func (a *httpParamConflictLedger) checkFoldAuthorityConflict(root, keyMatch, val
 	}
 }
 
+func (a *httpParamConflictLedger) checkPHPKeyCollision(decName, val string, slotIdx int, slots []httpParamRef) bool {
+	if a.setting != 0 || a.replacement != 0 || len(decName) == 0 || len(decName) > 33 {
+		return false
+	}
+	hasDotOrSpace := false
+	for j := 0; j < len(decName); j++ {
+		c := decName[j]
+		if c == '.' || c == ' ' {
+			hasDotOrSpace = true
+		} else if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	if !hasDotOrSpace {
+		for j := 0; j < a.phpCount; j++ {
+			if a.phpCanon[j] == decName && a.phpOrig[j] != decName {
+				first := a.phpSlot[j]
+				if first >= 0 && first != slotIdx && first < len(slots) && slots[first].value != val {
+					a.replacement = slotIdx + 1
+					return true
+				}
+			}
+		}
+		return false
+	}
+	var cbuf [33]byte
+	start := 0
+	for start < len(decName) && decName[start] == ' ' {
+		start++
+	}
+	end := len(decName)
+	for end > start && decName[end-1] == ' ' {
+		end--
+	}
+	n := 0
+	for j := start; j < end && n < len(cbuf); j++ {
+		c := decName[j]
+		if c == ' ' || c == '.' {
+			c = '_'
+		}
+		cbuf[n] = c
+		n++
+	}
+	if n == 0 {
+		return false
+	}
+	canon := cbuf[:n]
+	// Also strip trailing dots/spaces (e.g. "role." or "id " -> "role" / "id").
+	trimmedEnd := end
+	for trimmedEnd > start && (decName[trimmedEnd-1] == '.' || decName[trimmedEnd-1] == ' ') {
+		trimmedEnd--
+	}
+	trimCanon := decName[start:trimmedEnd]
+	for k := 0; k < a.count; k++ {
+		prev := a.names[k]
+		if prev == decName {
+			continue
+		}
+		if prev == string(canon) || (len(trimCanon) > 0 && prev == trimCanon) {
+			first := a.firstSlot[k]
+			if first >= 0 && first != slotIdx && first < len(slots) && slots[first].value != val {
+				a.replacement = slotIdx + 1
+				return true
+			}
+		}
+	}
+	for j := 0; j < a.phpCount; j++ {
+		if a.phpOrig[j] != decName && (a.phpCanon[j] == string(canon) || (len(trimCanon) > 0 && a.phpCanon[j] == trimCanon)) {
+			first := a.phpSlot[j]
+			if first >= 0 && first != slotIdx && first < len(slots) && slots[first].value != val {
+				a.replacement = slotIdx + 1
+				return true
+			}
+		}
+	}
+	// Record canonicalized PHP/whitespace/trailing-dot key so a later plain key catches the collision too.
+	if a.phpCount < len(a.phpCanon) && len(trimCanon) > 0 {
+		a.phpCanon[a.phpCount] = trimCanon
+		a.phpOrig[a.phpCount] = decName
+		a.phpSlot[a.phpCount] = slotIdx
+		a.phpCount++
+	}
+	if a.phpCount < len(a.phpCanon) && string(canon) != trimCanon && len(canon) <= len(a.decBuf)-a.decOff {
+		off := a.decOff
+		copy(a.decBuf[off:off+len(canon)], canon)
+		a.decOff = off + len(canon)
+		a.phpCanon[a.phpCount] = unsafe.String(&a.decBuf[off], len(canon))
+		a.phpOrig[a.phpCount] = decName
+		a.phpSlot[a.phpCount] = slotIdx
+		a.phpCount++
+	}
+	return false
+}
+
+func hppInjectedSiblingKey(injKey, val string) bool {
+	if len(injKey) == 0 || len(injKey) > 32 || len(val) == 0 || len(val) > 64 {
+		return false
+	}
+	kb := unsafe.Slice(unsafe.StringData(injKey), len(injKey))
+	vb := unsafe.Slice(unsafe.StringData(val), len(val))
+	return hppAuthorityConflict(kb, []byte("user"), vb) ||
+		hppAuthorityConflict(kb, []byte("false"), vb) ||
+		hppAuthorityConflict(kb, []byte("100"), vb) ||
+		hppAuthorityConflict(kb, []byte("get"), vb)
+}
+
 func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, slots []httpParamRef) {
+	a.recordMode(name, val, slotIdx, slots, false)
+}
+
+func (a *httpParamConflictLedger) recordCookie(name string, val string, slotIdx int, slots []httpParamRef) {
+	a.recordMode(name, val, slotIdx, slots, true)
+}
+
+func (a *httpParamConflictLedger) recordMode(name string, val string, slotIdx int, slots []httpParamRef, cookieOnly bool) {
 	if len(name) == 0 || len(name) > 255 || len(val) == 0 || len(val) > morpheme.MaxVerifySpanBytes {
+		return
+	}
+	if !cookieOnly && (findStringByte(name, '%') >= 0 || findStringByte(name, '+') >= 0) && len(name) <= len(a.decBuf)-a.decOff {
+		start := a.decOff
+		dn := 0
+		for j := 0; j < len(name) && start+dn < len(a.decBuf); j++ {
+			if name[j] == '%' && j+2 < len(name) && isHexChar(name[j+1]) && isHexChar(name[j+2]) {
+				a.decBuf[start+dn] = (decodeHexNibble(name[j+1]) << 4) | decodeHexNibble(name[j+2])
+				dn++
+				j += 2
+				continue
+			}
+			if name[j] == '+' {
+				a.decBuf[start+dn] = ' '
+				dn++
+				continue
+			}
+			a.decBuf[start+dn] = name[j]
+			dn++
+		}
+		if dn > 0 {
+			a.decOff = start + dn
+			name = unsafe.String(&a.decBuf[start], dn)
+			hasAmp := findStringByte(name, '&') >= 0
+			hasEq := findStringByte(name, '=') >= 0
+			if (hasAmp || hasEq) && dn+1+len(val) <= 512 {
+				var pair [512]byte
+				copy(pair[:], name)
+				pair[dn] = '='
+				copy(pair[dn+1:], val)
+				pb := pair[:dn+1+len(val)]
+				pm := computeBytePresenceMask(pb)
+				if p := hppScalarTokens(nil, pb, &pm, unknownScalarFacts); p.family == ClassHPP {
+					a.replacement = slotIdx + 1
+					return
+				}
+				if hasAmp {
+					lastAmp := -1
+					for k := dn - 1; k >= 0; k-- {
+						if name[k] == '&' {
+							lastAmp = k
+							break
+						}
+					}
+					if lastAmp >= 0 && lastAmp+1 < dn {
+						injKey := name[lastAmp+1:]
+						if len(injKey) <= 32 && hppInjectedSiblingKey(injKey, val) {
+							a.replacement = slotIdx + 1
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+	if !cookieOnly && a.checkPHPKeyCollision(name, val, slotIdx, slots) {
+		return
+	}
+	// Strip leading spaces for PHP key canonicalization after collision check
+	for len(name) > 0 && name[0] == ' ' {
+		name = name[1:]
+	}
+	if len(name) == 0 {
 		return
 	}
 	if !((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z') || name[0] == '_') {
@@ -255,6 +582,14 @@ func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, s
 		return
 	}
 	root := name[:i]
+	if !cookieOnly && a.replacement == 0 && a.setting == 0 {
+		rb := unsafe.Slice(unsafe.StringData(root), len(root))
+		vb := unsafe.Slice(unsafe.StringData(val), len(val))
+		if hppSingleValConflict(rb, vb) {
+			a.replacement = slotIdx + 1
+			return
+		}
+	}
 	if i == len(name) && !a.orderDirty {
 		owner := a.identity(root)
 		if owner == 0 {
@@ -274,7 +609,7 @@ func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, s
 				fv := slots[first].value
 				fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
 				vb := unsafe.Slice(unsafe.StringData(val), len(val))
-				if hppAuthorityConflict(rb, fb, vb) {
+				if hppPairConflict(rb, fb, vb, false) {
 					a.setting, a.settingAt = owner, slotIdx+1
 				}
 			}
@@ -389,13 +724,27 @@ func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, s
 	if ok && depth > 0 && prev >= 0 && a.replacement == 0 && prev < len(slots) && slots[prev].value != val {
 		a.replacement = slotIdx + 1
 	}
+	if depth > 0 && a.replacement == 0 && a.setting == 0 {
+		idx := int(owner - 1)
+		if a.firstSlot[idx] < 0 {
+			a.firstSlot[idx] = slotIdx
+		} else if first := a.firstSlot[idx]; first != slotIdx && first < len(slots) {
+			rb := unsafe.Slice(unsafe.StringData(root), len(root))
+			fv := slots[first].value
+			fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
+			vb := unsafe.Slice(unsafe.StringData(val), len(val))
+			if hppPairConflict(rb, fb, vb, false) {
+				a.replacement = slotIdx + 1
+			}
+		}
+	}
 	if ok && depth == 0 && a.setting == 0 {
 		if first, known := a.order.FirstScalar(owner); known && first != slotIdx && first < len(slots) {
 			rb := unsafe.Slice(unsafe.StringData(root), len(root))
 			fv := slots[first].value
 			fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
 			vb := unsafe.Slice(unsafe.StringData(val), len(val))
-			if hppAuthorityConflict(rb, fb, vb) {
+			if hppPairConflict(rb, fb, vb, false) {
 				a.setting, a.settingAt = owner, slotIdx+1
 			}
 		} else {
@@ -440,6 +789,43 @@ func eqFoldTrimJSONKey(s, want string) bool {
 		}
 	}
 	return true
+}
+
+func hasPrefixFoldString(s, pfx string) bool {
+	if len(s) < len(pfx) {
+		return false
+	}
+	for k := 0; k < len(pfx); k++ {
+		c := s[k]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != pfx[k] {
+			return false
+		}
+	}
+	return true
+}
+
+// isDottedProtoPollutionKey matches dotted or bracketed prototype-pollution
+// JSON object keys (e.g. "__proto__.isAdmin", "__proto__[role]",
+// "constructor.prototype.isAdmin", "constructor[prototype][role]").
+func isDottedProtoPollutionKey(s string) bool {
+	i, j := 0, len(s)
+	for i < j && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	for j > i && (s[j-1] == ' ' || s[j-1] == '\t') {
+		j--
+	}
+	s = s[i:j]
+	if len(s) > 10 && (hasPrefixFoldString(s, "__proto__.") || hasPrefixFoldString(s, "__proto__[")) {
+		return true
+	}
+	if len(s) > 22 && (hasPrefixFoldString(s, "constructor.prototype.") || hasPrefixFoldString(s, "constructor[prototype][")) {
+		return true
+	}
+	return false
 }
 
 func parseStrictJSONSignedInt(s string) (int64, bool) {
@@ -732,6 +1118,14 @@ func (p *httpProtocolFacts) observeTargetWire(target string, raw []byte, mask *[
 					p.pathNormBeh = scalarBehCode(np.family)
 				}
 			}
+			if p.pathNormBeh == 0 && maskHas(mask, '.') && len(pathBytes) >= 10 &&
+				(p.method == "GET" || p.method == "HEAD" || p.method == "POST") {
+				if up := filenamePath(pathBytes, false, mask); up.family != "" &&
+					!(p.method == "POST" && up.chain == "uploaded_script_path") &&
+					(up.chain == "uploaded_script_path" || hasUploadDirSegment(pathBytes)) {
+					p.pathNormBeh = scalarBehCode(up.family)
+				}
+			}
 		}
 	}
 	// Detect absolute-URI target (http://host/... or https://host/...) for Host conflict check.
@@ -935,8 +1329,9 @@ func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ra
 		if httpHasPrefixFold(trimASCIISpaceBytes(raw), "admin@") {
 			p.smuggling |= HTTPSmuggleTEObfuscated
 		}
-	case plans.HeaderForwardedPrefix:
-		if fwdPrefixDanger {
+	case plans.HeaderForwardedPrefix, plans.HeaderRoute:
+		t := trimASCIISpaceBytes(raw)
+		if fwdPrefixDanger || sliceHasPrefixASCII(t, "/admin") || sliceHasPrefixASCII(t, "/internal") {
 			p.trust |= HTTPTrustRouteOverride
 			p.trustConflictAlert = true
 		}
@@ -1096,6 +1491,8 @@ func normalizeJSONKey(s string) (hash uint64, normLen uint16, flags uint16) {
 					padded = true
 				} else if cp < 0x80 {
 					emit(byte(cp))
+				} else if fb := foldConfusableRune16(cp); fb != 0 {
+					emit(fb)
 				} else {
 					emit(byte(cp >> 8))
 					emit(byte(cp))
@@ -1106,6 +1503,14 @@ func normalizeJSONKey(s string) (hash uint64, normLen uint16, flags uint16) {
 			emit(nxt)
 			i += 2
 			continue
+		}
+		if c >= 0x80 {
+			if fb, step := foldConfusableUTF8(s[i:m]); fb != 0 {
+				escaped = true
+				emit(fb)
+				i += step
+				continue
+			}
 		}
 		emit(c)
 		i++
@@ -1120,6 +1525,77 @@ func normalizeJSONKey(s string) (hash uint64, normLen uint16, flags uint16) {
 		n = 65535
 	}
 	return h, uint16(n), flags
+}
+
+func foldConfusableRune16(cp uint16) byte {
+	if cp >= 0xff01 && cp <= 0xff5e {
+		return byte(cp - 0xff01 + 0x21)
+	}
+	switch cp {
+	case 0x0430, 0x0410, 0x03b1, 0x0391: // Cyrillic/Greek a/A
+		return 'a'
+	case 0x0435, 0x0415, 0x03b5, 0x0395: // e/E
+		return 'e'
+	case 0x043e, 0x041e, 0x03bf, 0x039f: // o/O
+		return 'o'
+	case 0x0440, 0x0420, 0x03c1, 0x03a1: // p/P
+		return 'p'
+	case 0x0441, 0x0421: // c/C
+		return 'c'
+	case 0x0445, 0x0425, 0x03c7, 0x03a7: // x/X
+		return 'x'
+	case 0x0456, 0x0406, 0x03b9, 0x0399: // i/I
+		return 'i'
+	case 0x0443, 0x0423: // y/Y
+		return 'y'
+	case 0x043a, 0x041a, 0x03ba, 0x039a: // k/K
+		return 'k'
+	case 0x043c, 0x041c, 0x039c: // m/M
+		return 'm'
+	case 0x0442, 0x0422, 0x03a4: // t/T
+		return 't'
+	case 0x043d, 0x041d, 0x0397: // h/H
+		return 'h'
+	case 0x0432, 0x0412, 0x0392: // b/B
+		return 'b'
+	case 0x0455, 0x0405: // s/S
+		return 's'
+	}
+	return 0
+}
+
+func foldConfusableUTF8(s string) (byte, int) {
+	if len(s) >= 2 && s[0] >= 0xc0 && s[0] < 0xe0 && s[1] >= 0x80 && s[1] < 0xc0 {
+		cp := (uint16(s[0]&0x1f) << 6) | uint16(s[1]&0x3f)
+		if b := foldConfusableRune16(cp); b != 0 {
+			return b, 2
+		}
+	} else if len(s) >= 3 && s[0] >= 0xe0 && s[0] < 0xf0 && s[1] >= 0x80 && s[1] < 0xc0 && s[2] >= 0x80 && s[2] < 0xc0 {
+		cp := (uint16(s[0]&0x0f) << 12) | (uint16(s[1]&0x3f) << 6) | uint16(s[2]&0x3f)
+		if b := foldConfusableRune16(cp); b != 0 {
+			return b, 3
+		}
+	}
+	return 0, 0
+}
+
+func hasJSONControlOrLineSep(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 && c != '\t' && c != '\r' && c != '\n' {
+			return true
+		}
+		if c == '\\' && i+5 < len(s) && (s[i+1] == 'u' || s[i+1] == 'U') &&
+			isHexChar(s[i+2]) && isHexChar(s[i+3]) && isHexChar(s[i+4]) && isHexChar(s[i+5]) {
+			cp := (uint16(decodeHexNibble(s[i+2])) << 12) | (uint16(decodeHexNibble(s[i+3])) << 8) |
+				(uint16(decodeHexNibble(s[i+4])) << 4) | uint16(decodeHexNibble(s[i+5]))
+			if cp <= 0x0001 || cp == 0x2028 || cp == 0x2029 {
+				return true
+			}
+			i += 5
+		}
+	}
+	return false
 }
 
 func classifySensitiveJSONKey(s string) uint16 {
@@ -1299,22 +1775,103 @@ func isNonRFCJSONLiteral(s string) bool {
 		if i >= n || s[i] < '0' || s[i] > '9' {
 			return true
 		}
+		expStart := i
+		for expStart < n && s[expStart] == '0' {
+			expStart++
+		}
+		expVal := 0
+		expDigits := 0
 		for i < n && s[i] >= '0' && s[i] <= '9' {
+			if i >= expStart {
+				expDigits++
+				if expDigits <= 4 {
+					expVal = expVal*10 + int(s[i]-'0')
+				}
+			}
 			i++
+		}
+		if expDigits >= 4 || expVal >= 309 {
+			return true
 		}
 	}
 	return i != n
 }
 
-func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, scopeID int32, scopeTag uint8, text string, slots *[64]jsonKeySlot) {
+func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, scopeID int32, scopeTag, scopeDepth uint8, text string, rawMask *[4]uint64, slots *[64]jsonKeySlot) {
 	p.jsonSeen = true
+	if scopeDepth > p.jsonMaxDepth {
+		p.jsonMaxDepth = scopeDepth
+	}
+	if scopeDepth >= 24 {
+		p.jsonParserDiff = true
+	}
 	switch part {
 	case plans.FlowJSONName:
+		if len(text) >= 1024 {
+			p.jsonParserDiff = true
+		}
+		if p.jsonDupActive && p.jsonDupIdx >= 0 && slots != nil && scopeID != p.jsonDupScope {
+			if p.jsonDupFlags&(jsonKeyFlagSensitive|jsonKeyFlagEscaped|jsonKeyFlagPadded) != 0 || p.jsonKeyCount <= 8 {
+				p.jsonParserDiff = true
+				if p.jsonDupFlags&jsonKeyFlagAuth != 0 {
+					p.jsonAuthTamper = true
+				}
+			}
+		}
+		if p.jsonProtoDepth != 0 {
+			if scopeDepth > p.jsonProtoDepth {
+				p.jsonDeser = true
+			} else if scopeDepth <= p.jsonProtoDepth {
+				p.jsonProtoDepth = 0
+			}
+		}
+		if p.jsonConstructorDepth != 0 && scopeDepth <= p.jsonConstructorDepth {
+			p.jsonConstructorDepth = 0
+		}
+		if p.jsonArrAuthDepth != 0 && scopeDepth <= p.jsonArrAuthDepth {
+			p.jsonArrAuthDepth = 0
+			p.jsonArrAuthHasVal = false
+		}
 		p.jsonPendingCL = false
 		p.jsonPendingTE = false
+		p.jsonPendingMethod = false
+		p.jsonPendingTypeKey = 0
+		p.jsonPendingAlg = false
+		p.jsonPendingKid = false
 		p.jsonPendingNoSQLOp = 0
+		p.jsonPendingUpload = 0
+		p.jsonPendingSensKey = false
 		p.jsonCurIdx = -1
 		p.jsonDupIdx = -1
+		p.jsonDupActive = false
+		if scopeTag == plans.JSONObjectScope && len(text) >= 4 && len(text) <= 96 {
+			switch text[0] {
+			case '_', 'c', 'C', 'p', 'P', ' ', '\t':
+				switch {
+				case eqFoldTrimJSONKey(text, "__proto__"):
+					p.jsonProtoDepth = scopeDepth
+				case eqFoldTrimJSONKey(text, "constructor"):
+					p.jsonConstructorDepth = scopeDepth
+				case p.jsonConstructorDepth != 0 && scopeDepth > p.jsonConstructorDepth && eqFoldTrimJSONKey(text, "prototype"):
+					p.jsonProtoDepth = scopeDepth
+				case isDottedProtoPollutionKey(text):
+					p.jsonDeser = true
+				}
+			}
+		}
+		if scopeTag == plans.JSONObjectScope && len(text) >= 4 && len(text) <= 16 {
+			switch text[0] | 32 {
+			case 'f', 'u', 'c', 'm', 'b', 'd':
+				switch {
+				case isUploadFilenameKey(text):
+					p.jsonPendingUpload, p.jsonPendingUploadScope = 1, scopeID
+				case isUploadContentTypeKey(text):
+					p.jsonPendingUpload, p.jsonPendingUploadScope = 2, scopeID
+				case isUploadBodyKey(text):
+					p.jsonPendingUpload, p.jsonPendingUploadScope = 3, scopeID
+				}
+			}
+		}
 		if scopeTag == plans.JSONObjectScope {
 			if !p.jsonRootScopeSet {
 				p.jsonRootScope = scopeID
@@ -1330,8 +1887,86 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 				}
 			}
 		}
+		if scopeTag == plans.JSONObjectScope && len(text) >= 3 && len(text) <= 32 {
+			switch text {
+			case "anyOf", "oneOf", "allOf":
+				if p.jsonSchemaAnyOneAll < 255 {
+					p.jsonSchemaAnyOneAll++
+				}
+			case "$ref":
+				if p.jsonSchemaRefs < 255 {
+					p.jsonSchemaRefs++
+				}
+			case "$defs", "definitions":
+				if p.jsonSchemaDefs < 255 {
+					p.jsonSchemaDefs++
+				}
+			case "properties":
+				if p.jsonSchemaProps < 255 {
+					p.jsonSchemaProps++
+				}
+			case "type":
+				if p.jsonSchemaTypes < 255 {
+					p.jsonSchemaTypes++
+				}
+			case "$id":
+				p.jsonSchemaFlags |= 1
+			case "components":
+				p.jsonSchemaFlags |= 2
+			}
+			switch {
+			case eqFoldTrimJSONKey(text, "@type") || eqFoldTrimJSONKey(text, "__type") ||
+				eqFoldTrimJSONKey(text, "@class") || eqFoldTrimJSONKey(text, "_class") ||
+				eqFoldTrimJSONKey(text, "__class__") ||
+				eqFoldTrimJSONKey(text, "classname") || eqFoldTrimJSONKey(text, "class_name") ||
+				eqFoldTrimJSONKey(text, "typename") || eqFoldTrimJSONKey(text, "type_name"):
+				p.jsonPendingTypeKey = 1
+				p.jsonPendingKeyScope = scopeID
+			case eqFoldTrimJSONKey(text, "$type") || eqFoldTrimJSONKey(text, "$class"):
+				p.jsonPendingTypeKey = 2
+				p.jsonPendingKeyScope = scopeID
+			case eqFoldTrimJSONKey(text, "py/object") || eqFoldTrimJSONKey(text, "py/reduce") ||
+				eqFoldTrimJSONKey(text, "py/newobj") || eqFoldTrimJSONKey(text, "__reduce__") ||
+				eqFoldTrimJSONKey(text, "__reduce_ex__"):
+				p.jsonDeser = true
+			case eqFoldTrimJSONKey(text, "_method") || eqFoldTrimJSONKey(text, "http_method") || eqFoldTrimJSONKey(text, "x-http-method-override"):
+				p.jsonPendingMethod = true
+				p.jsonPendingKeyScope = scopeID
+			case eqFoldTrimJSONKey(text, "alg"):
+				p.jsonPendingAlg = true
+				p.jsonPendingKeyScope = scopeID
+			case eqFoldTrimJSONKey(text, "kid"):
+				p.jsonPendingKid = true
+				p.jsonPendingKeyScope = scopeID
+			case eqFoldTrimJSONKey(text, "payload") || eqFoldTrimJSONKey(text, "claims"):
+				p.jsonSawJWTPayload = true
+				if p.jsonSawAlgNone {
+					p.jsonAuthTamper = true
+				}
+			}
+		}
 		if scopeTag == plans.JSONObjectScope && slots != nil && len(text) > 0 && len(text) <= 256 {
+			const badJSONCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+			if (rawMask == nil || rawMask[0]&badJSONCtrl0 != 0 || rawMask[1]&(1<<('\\'-64)) != 0) && hasJSONControlOrLineSep(text) {
+				p.jsonParserDiff = true
+			}
 			h, nlen, kflags := normalizeJSONKey(text)
+			sens := classifySensitiveJSONKey(text)
+			if sens != 0 {
+				p.jsonPendingSensKey = true
+				p.jsonPendingSensScope = scopeID
+				if sens&jsonKeyFlagAuth != 0 {
+					p.jsonArrAuthKey = text
+					p.jsonArrAuthDepth = scopeDepth
+					p.jsonArrAuthHasVal = false
+				}
+			}
+			if kflags&jsonKeyFlagEscaped != 0 && sens != 0 {
+				p.jsonParserDiff = true
+				if sens&jsonKeyFlagAuth != 0 {
+					p.jsonAuthTamper = true
+				}
+			}
 			found := -1
 			for i := 0; i < p.jsonKeyCount; i++ {
 				if slots[i].scopeID == scopeID && slots[i].normHash == h && slots[i].normLen == nlen {
@@ -1343,6 +1978,7 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 				p.jsonDupIdx = found
 				p.jsonDupScope = scopeID
 				p.jsonDupFlags = kflags | slots[found].flags | classifySensitiveJSONKey(text)
+				p.jsonDupActive = true
 				if p.jsonDupFlags&(jsonKeyFlagEscaped|jsonKeyFlagPadded) != 0 {
 					p.jsonParserDiff = true
 					if p.jsonDupFlags&jsonKeyFlagAuth != 0 {
@@ -1379,6 +2015,75 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			}
 		}
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
+		if p.jsonPendingTypeKey != 0 {
+			if scopeID == p.jsonPendingKeyScope && part == plans.FlowJSONString &&
+				matchJSONDeserValue(text, p.jsonPendingTypeKey == 2) {
+				p.jsonDeser = true
+			}
+			p.jsonPendingTypeKey = 0
+		} else if part == plans.FlowJSONString && !p.jsonDeser && scopeTag == plans.JSONArrayScope &&
+			(rawMask == nil || rawMask[0]&(1<<'.'|1<<':') != 0) && matchJSONDeserValue(text, true) {
+			p.jsonDeser = true
+		}
+		if part == plans.FlowJSONString && !p.jsonHPP && rawMask != nil &&
+			rawMask[0]&((1<<'=')|(1<<'&')) == ((1<<'=')|(1<<'&')) &&
+			rawMask[0]&(1<<'\n'|1<<'\r'|1<<'<') == 0 && len(text) >= 7 && len(text) <= 256 {
+			tb := unsafe.Slice(unsafe.StringData(text), len(text))
+			if !sliceHasPrefixASCII(tb, "http://") && !sliceHasPrefixASCII(tb, "https://") {
+				if pH := hppScalarTokens(nil, tb, rawMask, unknownScalarFacts); pH.family == ClassHPP {
+					p.jsonHPP = true
+				}
+			}
+		}
+		if p.jsonPendingUpload != 0 {
+			if scopeID == p.jsonPendingUploadScope && part == plans.FlowJSONString && len(text) > 0 && len(text) <= 512 {
+				u := &p.jsonUpload
+				if !u.hasFn && !u.hasCT && !u.hasBody {
+					u.scope = scopeID
+				}
+				if u.scope == scopeID {
+					switch p.jsonPendingUpload {
+					case 1:
+						if !u.hasFn {
+							u.fn, u.hasFn = text, true
+						}
+					case 2:
+						if !u.hasCT {
+							u.ct, u.hasCT = text, true
+						}
+					case 3:
+						if !u.hasBody {
+							u.body, u.hasBody = text, true
+						}
+					}
+				}
+			}
+			p.jsonPendingUpload = 0
+		}
+		if p.jsonPendingMethod {
+			if scopeID == p.jsonPendingKeyScope && eqFoldTrimJSONKey(text, "delete") {
+				p.jsonMethodSmuggle = true
+			}
+			p.jsonPendingMethod = false
+		}
+		if p.jsonPendingAlg {
+			if scopeID == p.jsonPendingKeyScope && eqFoldTrimJSONKey(text, "none") {
+				p.jsonSawAlgNone = true
+				if p.jsonSawJWTPayload {
+					p.jsonAuthTamper = true
+				}
+			}
+			p.jsonPendingAlg = false
+		}
+		if p.jsonPendingKid {
+			if scopeID == p.jsonPendingKeyScope && part == plans.FlowJSONString && len(text) >= 4 {
+				tb := unsafe.Slice(unsafe.StringData(text), len(text))
+				if containsMIMEFoldASCII(tb, "..") || containsMIMEFoldASCII(tb, "/etc/") || containsMIMEFoldASCII(tb, "/proc/") || containsMIMEFoldASCII(tb, "__proto__") {
+					p.jsonAuthTamper = true
+				}
+			}
+			p.jsonPendingKid = false
+		}
 		if p.jsonPendingNoSQLOp != 0 {
 			if scopeID == p.jsonPendingNoSQLScope {
 				switch p.jsonPendingNoSQLOp {
@@ -1399,19 +2104,41 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			}
 			p.jsonPendingNoSQLOp = 0
 		}
+		if p.jsonPendingSensKey {
+			const badJSONCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+			if scopeID == p.jsonPendingSensScope && part == plans.FlowJSONString &&
+				(rawMask == nil || rawMask[0]&badJSONCtrl0 != 0 || rawMask[1]&(1<<('\\'-64)) != 0) &&
+				hasJSONControlOrLineSep(text) {
+				p.jsonParserDiff = true
+			}
+			p.jsonPendingSensKey = false
+		}
+		if p.jsonArrAuthDepth != 0 && scopeTag == plans.JSONArrayScope && scopeDepth == p.jsonArrAuthDepth+1 {
+			if !p.jsonArrAuthHasVal {
+				p.jsonArrAuthVal = text
+				p.jsonArrAuthHasVal = true
+			} else if p.jsonArrAuthVal != text &&
+				hppAuthorityConflict(unsafe.Slice(unsafe.StringData(p.jsonArrAuthKey), len(p.jsonArrAuthKey)), unsafe.Slice(unsafe.StringData(p.jsonArrAuthVal), len(p.jsonArrAuthVal)), unsafe.Slice(unsafe.StringData(text), len(text))) {
+				p.jsonAuthTamper = true
+			}
+		}
 		if part == plans.FlowJSONLiteral && scopeTag != 0 && isNonRFCJSONLiteral(text) {
 			p.jsonParserDiff = true
 		}
 		if slots != nil {
+			isStrFlag := uint16(0)
+			if part == plans.FlowJSONString {
+				isStrFlag = jsonKeyFlagIsStr
+			}
 			if p.jsonCurIdx >= 0 && scopeID == p.jsonCurScope {
 				slots[p.jsonCurIdx].valHash = fnv1aString(text)
 				slots[p.jsonCurIdx].valLen = int32(len(text))
-				slots[p.jsonCurIdx].flags |= jsonKeyFlagHasVal
+				slots[p.jsonCurIdx].flags |= jsonKeyFlagHasVal | isStrFlag
 				p.jsonCurIdx = -1
-			} else if p.jsonDupIdx >= 0 && scopeID == p.jsonDupScope {
+			} else if p.jsonDupActive && p.jsonDupIdx >= 0 && scopeID == p.jsonDupScope {
 				sl := &slots[p.jsonDupIdx]
 				vh := fnv1aString(text)
-				diffVal := sl.flags&jsonKeyFlagHasVal == 0 || vh != sl.valHash || int32(len(text)) != sl.valLen
+				diffVal := sl.flags&jsonKeyFlagHasVal == 0 || vh != sl.valHash || int32(len(text)) != sl.valLen || (sl.flags&jsonKeyFlagIsStr) != isStrFlag
 				if diffVal && (p.jsonDupFlags&(jsonKeyFlagSensitive|jsonKeyFlagEscaped|jsonKeyFlagPadded) != 0 || p.jsonKeyCount <= 8) {
 					p.jsonParserDiff = true
 					if p.jsonDupFlags&jsonKeyFlagAuth != 0 {
@@ -1419,6 +2146,7 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 					}
 				}
 				p.jsonDupIdx = -1
+				p.jsonDupActive = false
 			}
 		}
 		if p.jsonPendingCL && parent == p.jsonPendingCLPar {
@@ -1449,8 +2177,9 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			}
 		}
 	case plans.FlowOpaque:
-		if p.jsonSeen && len(text) >= 2 {
-			if (text[0] == '/' && (text[1] == '*' || text[1] == '/')) || text[0] == '\'' {
+		if p.jsonSeen && len(text) >= 1 {
+			if text[0] == '}' || text[0] == ']' || text[0] == ',' || text[0] == '\'' ||
+				(len(text) >= 2 && text[0] == '/' && (text[1] == '*' || text[1] == '/')) {
 				p.jsonParserDiff = true
 			}
 		}
@@ -1723,6 +2452,7 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 				p.queryOverrideHit = true
 			}
 		}
+		p.queryUpload.observeKV(hdrName, text)
 	case plans.FlowCookieValue, plans.FlowCookieName:
 		if res.HasItem && (id.Part == plans.FlowCookieValue || id.Bare) {
 			if id.Bare {
@@ -1765,6 +2495,9 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		}
 		if id.Part == plans.FlowFormName || id.Part == plans.FlowFormValue {
 			p.structuredBody = true
+			if id.Part == plans.FlowFormValue {
+				p.formUpload.observeKV(hdrName, text)
+			}
 		} else if len(raw) > 0 {
 			if pl, _ := httpPayloadActions(); pl != nil && res.liveAct.Available(ragel.TrackRaw) {
 				fl := &pl.flags
@@ -1952,6 +2685,116 @@ func (p *httpProtocolFacts) finalizeScreen(wireMessage bool) {
 		len(p.reqPath) >= 5 && p.reqPath[:5] == "/api/" {
 		p.smuggling |= HTTPSmuggleTEObfuscated
 	}
+	if p.jsonSeen && !p.jsonParserDiff {
+		if p.jsonSchemaAnyOneAll >= 5 ||
+			(p.jsonMaxDepth >= 12 && p.jsonSchemaProps >= 6 && p.jsonSchemaTypes >= 6) ||
+			(p.jsonSchemaDefs > 0 && p.jsonSchemaRefs >= 2 && (p.jsonSchemaRefs >= 3 || p.jsonSchemaFlags&1 != 0) && p.jsonSchemaFlags&2 == 0) {
+			p.jsonParserDiff = true
+		}
+	}
+	if !p.uploadBehavior && p.queryValueCount+p.bodyValueCount >= 2 && p.queryValueCount+p.bodyValueCount <= 16 {
+		if beh := p.queryUpload.eval(true, false); beh != 0 {
+			p.uploadTupleBeh, p.uploadTupleLoc = beh, LocQuery
+		} else if beh := p.formUpload.eval(true, false); beh != 0 {
+			p.uploadTupleBeh, p.uploadTupleLoc = beh, LocBody
+		} else if beh := p.jsonUpload.eval(false, true); beh != 0 {
+			p.uploadTupleBeh, p.uploadTupleLoc = beh, LocBody
+		}
+	}
+}
+
+func isUploadFilenameKey(k string) bool {
+	b := unsafe.Slice(unsafe.StringData(k), len(k))
+	return eqFoldASCII(b, "filename") || eqFoldASCII(b, "file") || eqFoldASCII(b, "file_name") || eqFoldASCII(b, "upload_file")
+}
+
+func isUploadContentTypeKey(k string) bool {
+	b := unsafe.Slice(unsafe.StringData(k), len(k))
+	return eqFoldASCII(b, "content_type") || eqFoldASCII(b, "contenttype") || eqFoldASCII(b, "content-type") ||
+		eqFoldASCII(b, "mime") || eqFoldASCII(b, "mime_type") || eqFoldASCII(b, "mimetype")
+}
+
+func isUploadBodyKey(k string) bool {
+	b := unsafe.Slice(unsafe.StringData(k), len(k))
+	return eqFoldASCII(b, "content") || eqFoldASCII(b, "body") || eqFoldASCII(b, "data")
+}
+
+func (u *httpUploadTuple) observeKV(k, v string) {
+	if len(k) < 4 || len(k) > 12 || len(v) == 0 || len(v) > 512 {
+		return
+	}
+	switch k[0] | 32 {
+	case 'f', 'u', 'c', 'm', 'b', 'd':
+		switch {
+		case !u.hasFn && isUploadFilenameKey(k):
+			u.fn, u.hasFn = v, true
+		case !u.hasCT && isUploadContentTypeKey(k):
+			u.ct, u.hasCT = v, true
+		case !u.hasBody && isUploadBodyKey(k):
+			u.body, u.hasBody = v, true
+		}
+	}
+}
+
+func decodeUploadTupleStr(s string, isForm, isJSON bool, dst []byte) []byte {
+	raw := trimScalar(unsafe.Slice(unsafe.StringData(s), len(s)))
+	if len(raw) == 0 || len(raw) > cap(dst) {
+		return raw
+	}
+	if isForm && (findByte(raw, '%') >= 0 || findByte(raw, '+') >= 0) {
+		if dec, ok := singlePercentDecodeKeepNul(raw, true, dst); ok {
+			return trimScalar(dec)
+		}
+	}
+	if isJSON && findByte(raw, '\\') >= 0 {
+		if dec, ok := decodeJSONFieldStream(raw, dst, false); ok {
+			return trimScalar(dec)
+		}
+	}
+	return raw
+}
+
+func (u *httpUploadTuple) eval(isForm, isJSON bool) int32 {
+	if !u.hasFn || !u.hasCT {
+		return 0
+	}
+	var fnBuf, ctBuf [256]byte
+	fn := decodeUploadTupleStr(u.fn, isForm, isJSON, fnBuf[:0])
+	ct := decodeUploadTupleStr(u.ct, isForm, isJSON, ctBuf[:0])
+	if len(fn) < 5 || len(ct) < 6 || fn[0] == '.' {
+		return 0
+	}
+	dot := findLastByte(fn, '.')
+	if dot <= 0 || !isSafePathStem(fn[:dot]) {
+		return 0
+	}
+	ext := fn[dot+1:]
+	if isPrimaryScriptExt(ext) {
+		var bBuf [512]byte
+		var bodyDec []byte
+		if u.hasBody {
+			bodyDec = decodeUploadTupleStr(u.body, isForm, isJSON, bBuf[:0])
+		}
+		if sliceHasPrefixASCII(ct, "image/") ||
+			(sliceHasPrefixASCII(ct, "text/plain") && !(eqFoldASCII(ext, "asp") && isPassiveASPTemplateBody(bodyDec))) {
+			if eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") || eqFoldASCII(ext, "asmx") {
+				return scalarBehServerScript
+			}
+			return scalarBehFileUpload
+		}
+		if sliceHasPrefixASCII(ct, "application/octet-stream") {
+			allowOctet := !eqFoldASCII(ext, "asp") && !eqFoldASCII(ext, "ashx")
+			if !allowOctet && len(bodyDec) > 0 {
+				allowOctet = hasToken(bodyDec, "<%@ page")
+			}
+			if allowOctet {
+				return scalarBehFileUpload
+			}
+		}
+	} else if isSafeTailExt(ext) && !isExecExt(ext) && isExecMIMEToken(ct) {
+		return scalarBehFileUpload
+	}
+	return 0
 }
 
 func (p *httpProtocolFacts) observeResponse(res *FieldResult, vec *PVec2x, hasVec bool) {

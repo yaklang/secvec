@@ -890,7 +890,7 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 	membersOnly := members && noOtherStruct &&
 		(lit&^(LampBit(LampJSONMembers)|LampBit(LampBracketOverflow))) == 0
 	jsonSafeOnly := members && noOtherStruct && (lit&^jsonClosedStringSafeLamps) == 0
-	if (membersOnly || (jsonSafeOnly && !c.HasAnyChain())) &&
+	if (membersOnly || jsonSafeOnly) && !c.HasAnyChain() &&
 		!evasionWide && st.HexUniEsc == 0 && st.HTMLEntCount == 0 {
 		if !hasPct && !hasPlusNoSpace && t.FirstByte == '{' && t.LastByte == '}' {
 			noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(words.JSONKeys(islandJSONKeys, buf, false))
@@ -964,6 +964,10 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 			emit(d, morphemeBitRelation|morphemeBitFromCounted)
 			return
 		}
+	}
+	if (c.UnfencedHits(spec.ids.protoFormat) > 0 || (st.HasDecoded && c.Scratch().TrackUnfencedHits(ragel.TrackDecoded, spec.ids.protoFormat) > 0)) &&
+		memberLabels(w) {
+		c.SetFlag(spec.flags.recordLabelBenign)
 	}
 
 	var trace *familyTrace

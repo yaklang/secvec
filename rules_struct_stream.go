@@ -78,11 +78,13 @@ func registerColdProofRules(b *ragel.Builder, spec *embedRulesSpec) {
 		"%25", "%3d%3d",
 		"objectdataprovider", "typeconfusedelegate", "activitysurrogateselector",
 		"windowsidentity", "assemblyinstaller", "xamlreader", "templatesimpl", "jdbcrowsetimpl",
-		"invokertransformer", "ysoserial", "xmldecoder",
+		"invokertransformer", "ysoserial", "xmldecoder", "_$$nd_func$$_",
 	)))
+	b.RuleFlag(f.coldWireCue, b.GuardTrack(ragel.TrackMaskRaw, b.GuardOffsetBelow(256, b.GuardAtEnd(ciLitGroup(b, "==", "%3d")))))
+	b.PrefixFlag(ragel.PrefixSOI, true, f.coldWireCue, "ejx", "tzo", "yto", "gasv", "bah", "aced0005", "800495", "0408")
 	// 2. Upload/archive/config cues not already in ssTrigUpload/ssTrigDest/ssTrigProve
 	b.RuleFlag(f.coldUploadPathCue, b.GuardTrack(trMask, ciLitGroup(b,
-		"linkname=", "php_admin_", "errordocument", "rewriterule", "allow_url_include", "<configuration>",
+		"linkname=", "php_admin_", "errordocument", "rewriterule", "rewritemap", "setenvif", "allow_url_include", "<configuration>",
 	)))
 	// 3. HPP / framing keys not already in ssTrigHPP/ssTrigReqRec/ssTrigProve
 	b.RuleFlag(f.coldHPPCue, b.GuardTrack(trMask, ciLitGroup(b,
@@ -108,15 +110,65 @@ func registerStructColdEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 	b.SetSubMachineEOFGuard(s.subs.structCold, ragel.SubEOFGuard{
 		RequireByteMask: [4]uint64{structColdRareM0, structColdRareM1, ^uint64(0), ^uint64(0)},
 		HasByteMask:     true,
+		OrMinNest:       24,
 		RequireMinLen:   3,
 		SkipTracks:      1 << ragel.TrackBase64,
 	})
+	const (
+		b64SubsetM0    = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '/') | (1 << '-') | (1 << '=')
+		b64SubsetM1    = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
+		b64ReqUpper    = uint64(0x3ffffff) << ('A' - 64)
+		b64ReqLower    = uint64(0x3ffffff) << ('a' - 64)
+		b64ReqDigEq    = (uint64(0x3ff) << '0') | (1 << '=') | (1 << '+') | (1 << '/')
+		b64ASCIIFirst1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
+		hexSubsetM0    = uint64(0x3ff) << '0'
+		hexSubsetM1    = (uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
+		hexASCIIEven0  = uint64(0xff) << '0' // '0'..'7' (MSB=0 for ASCII bytes)
+		bothTracks     = (1 << ragel.TrackRaw) | (1 << ragel.TrackDecoded)
+	)
 	b.SetSubMachineEOFGuard(s.subs.wireB64Cold, ragel.SubEOFGuard{
 		RequireAnyFlags: []ragel.FlagID{
 			s.flags.javaDeserTok, s.flags.hexMagicLead,
 			s.flags.classicalObject, s.flags.classicalExpr, s.flags.classicalMarkup,
 			s.flags.ssTrigUpload, s.flags.ssTrigHPP, s.flags.ssTrigJSON, s.flags.ssTrigReqRec,
+			s.flags.ssTrigDest, s.flags.ssTrigProve,
 			s.flags.coldWireCue, s.flags.coldUploadPathCue, s.flags.coldHPPCue, s.flags.coldMiscCue,
+			s.flags.pathSensitiveWire, s.flags.midSlashDotDot, s.flags.trailingDotDot,
+			s.flags.sensFileAnyHit, s.flags.highRiskFile,
+			s.flags.hardCmdUnix, s.flags.hardUnixShellTok, s.flags.pipeCommand,
+			s.flags.trailingBareShellCmd, s.flags.shellDelay, s.flags.systemdBad,
+			s.flags.hardSQLCore, s.flags.hardSQLConfirm, s.flags.hardSQLUnionNull,
+			s.flags.sqlSleepCall, s.flags.encodedPredicate, s.flags.sqlDDLOrWaitfor,
+			s.flags.hardFastjsonPkg, s.flags.hardFastjsonType, s.flags.escapedFastjsonType,
+			s.flags.hardDeserPHPPy, s.flags.javaSerMagic,
+			s.flags.oastCanaryHost, s.flags.highRiskSSRF,
+			s.flags.tmplDelims, s.flags.phpOpenTag, s.flags.erbOpenTag,
+			s.flags.sstiDoubleBraceGadget, s.flags.hardSSTIStandalone,
+			s.flags.headerTransition, s.flags.nosqlActivePunct,
+		},
+		OrSubsets: [2]ragel.SubEOFSubsetGuard{
+			{
+				Enabled:    true,
+				ByteMask:   [4]uint64{b64SubsetM0, b64SubsetM1, 0, 0},
+				ReqMasks:   [3][4]uint64{{0, b64ReqUpper, 0, 0}, {0, b64ReqLower, 0, 0}, {b64ReqDigEq, 0, 0, 0}},
+				StepMask:   [4]uint64{0, b64ASCIIFirst1, 0, 0},
+				StepStride: 4,
+				MinLen:     8,
+				MaxLen:     384,
+				Tracks:     bothTracks,
+				LenModMask: 3,
+			},
+			{
+				Enabled:    true,
+				ByteMask:   [4]uint64{hexSubsetM0, hexSubsetM1, 0, 0},
+				ReqMasks:   [3][4]uint64{{0, hexSubsetM1, 0, 0}, {hexSubsetM0, 0, 0, 0}},
+				StepMask:   [4]uint64{hexASCIIEven0, 0, 0, 0},
+				StepStride: 2,
+				MinLen:     8,
+				MaxLen:     384,
+				Tracks:     bothTracks,
+				LenModMask: 1,
+			},
 		},
 		RequireMinLen: 3,
 		SkipTracks:    1 << ragel.TrackBase64,
@@ -156,7 +208,10 @@ func structColdPossibleJSON(c *ragel.ActionCtx, fl *payloadFlagIDs, n int, tr ra
 		(m[2]|m[3] != 0 && maskHas(m, 0xef))
 	switch trim.FirstByte {
 	case 0xef:
-		return n >= 6 && n <= 2048 && maskHas(m, 0xbd) && maskHas(m, 0x9b)
+		if n >= 6 && n <= 2048 && maskHas(m, 0xbd) && maskHas(m, 0x9b) {
+			return true
+		}
+		return n >= 10 && n <= 1024 && maskHas(m, 0xbb) && maskHas(m, 0xbf) && maskHas(m, '{')
 	case '[':
 		if n <= 4 {
 			return false
@@ -178,6 +233,12 @@ func structColdPossibleJSON(c *ragel.ActionCtx, fl *payloadFlagIDs, n int, tr ra
 	case '{':
 		if (tr == ragel.TrackRaw && st.RawMaxBracketNest >= 12) ||
 			(tr == ragel.TrackDecoded && st.NormSymbols >= 23) {
+			return true
+		}
+		if n >= 7 && n <= 512 && maskHas(m, ':') && maskHas(m, '\'') && !maskHas(m, '"') {
+			return true
+		}
+		if n >= 7 && n <= 512 && maskHas(m, '"') && maskHas(m, ':') && maskHas(m, '/') && (maskHas(m, '*') || hasJSONCue) {
 			return true
 		}
 		if !hasJSONCue {
@@ -464,8 +525,7 @@ func structColdCandidate(ctx *ragel.ActionCtx, spec *embedRulesSpec, tr ragel.Tr
 	}
 	// 0b. WireGate fast gadgets (strictly gated on coldWireCue / classicalObject / ssTrigJSON; never noisy ssTrigProve)
 	if n >= 14 && n <= 16384 && (ctx.Flag(fl.coldWireCue) || ctx.Flag(fl.classicalObject) || ctx.Flag(fl.ssTrigJSON)) {
-		bareCand := n <= 128 && maskHas(m, '.') &&
-			m[0]&(1<<' '|1<<'/'|1<<'<'|1<<'\n'|1<<'\r'|1<<':'|1<<'?'|1<<'='|1<<'&'|1<<';') == 0 && (m[2]|m[3]) == 0
+		bareCand := n <= 256 && (maskHas(m, '.') || maskHas(m, ':')) && (m[2]|m[3]) == 0
 		polyCand := n >= 20 && maskHas(m, '.') && maskHas(m, ':') && ((maskHas(m, '$') && maskHas(m, '"')) || (maskHas(m, '@') && ctx.Flag(fl.classicalObject)))
 		protoCand := maskHas(m, '_') && structColdMaskLetter(m, 'p') && structColdMaskLetter(m, 'r') && structColdMaskLetter(m, 'o') && structColdMaskLetter(m, 't') &&
 			(m[0]&(1<<'"'|1<<'\''|1<<'.') != 0 || maskHas(m, '['))
@@ -474,16 +534,29 @@ func structColdCandidate(ctx *ragel.ActionCtx, spec *embedRulesSpec, tr ragel.Tr
 			return true
 		}
 	}
+	if isPureB64OrHexCandidate(n, m, trim) {
+		return true
+	}
+	if tr == ragel.TrackRaw && n >= 8 && n <= 512 && ctx.Flag(fl.coldWireCue) && (trim.LastByte == '=' || maskHas(m, '%')) {
+		return true
+	}
 	if n >= 14 && n <= 16384 && ctx.Flag(fl.classicalExpr) && maskHas(m, '{') && structColdEscapedExpr(m, tr, st, false) {
 		return true
 	}
 
-	// Padded tail (> maxProofBytes up to 24576 on TrackRaw only)
+	// Padded tail (> maxProofBytes up to 24576 on TrackRaw, or large JSON up to 16384 on Raw/Decoded)
 	if n > maxProofBytes {
-		if tr != ragel.TrackRaw || maskHas(m, 0) {
+		if maskHas(m, 0) {
 			return false
 		}
 		fb := trim.FirstByte
+		if n <= 16384 && (fb == '{' || fb == '[') &&
+			(ctx.Flag(fl.ssTrigJSON) || (tr == ragel.TrackRaw && st.RawMaxBracketNest >= 12) || (tr == ragel.TrackDecoded && st.NormSymbols >= 23)) {
+			return true
+		}
+		if tr != ragel.TrackRaw {
+			return false
+		}
 		if !(isASCIIAlphaByte(fb) || (fb >= '0' && fb <= '9') || fb == '_') {
 			return false
 		}
@@ -500,7 +573,9 @@ func structColdCandidate(ctx *ragel.ActionCtx, spec *embedRulesSpec, tr ragel.Tr
 			ctx.Flag(fl.coldHPPCue) || ctx.Flag(fl.coldMiscCue) || ctx.Flag(fl.ssTrigUpload) ||
 			ctx.Flag(fl.ssTrigHPP) || ctx.Flag(fl.classicalObject) || ctx.Flag(fl.classicalExpr) ||
 			ctx.Flag(fl.classicalMarkup) ||
-			(structColdMaskLetter(m, 'u') && maskHas(m, '0') && m[0]&(0x3ff<<'0') != 0) {
+			(structColdMaskLetter(m, 'u') && maskHas(m, '0') && m[0]&(0x3ff<<'0') != 0) ||
+			((maskHas(m, '"') || structColdMaskLetter(m, 'n') || maskHas(m, '/')) &&
+				(maskHas(m, ':') || maskHas(m, '.') || maskHas(m, '(') || maskHas(m, '=') || maskHas(m, '{'))) {
 			return true
 		}
 	}
@@ -523,8 +598,8 @@ func structColdCandidate(ctx *ragel.ActionCtx, spec *embedRulesSpec, tr ragel.Tr
 			(maskHas(m, 0xe2) && maskHas(m, 0x80) && (maskHas(m, 0xa8) || maskHas(m, 0xa9)))) {
 		return true
 	}
-	if n >= 14 && !maskHas(m, 0) && ctx.Flag(fl.ssTrigReqRec) &&
-		(maskHas(m, '\n') || (maskHas(m, ':') && (maskHas(m, '/') || maskHas(m, '\r')))) {
+	if n >= 12 && !maskHas(m, 0) && ctx.Flag(fl.ssTrigReqRec) &&
+		(maskHas(m, '\n') || maskHas(m, ':')) {
 		return true
 	}
 
@@ -541,7 +616,13 @@ func structColdCandidate(ctx *ragel.ActionCtx, spec *embedRulesSpec, tr ragel.Tr
 	}
 
 	// 5b. Active embed tags (`<script`/`<iframe`/`<object`/`<embed`/`<svg`) & `on*=` event sinks
-	if cats := ctx.Scratch().TrackCatHits(tr); cats != nil && (cats[CatMarkupTag] != 0 || cats[CatEventProto] != 0) {
+	hasMarkupEvtCue := ctx.Flag(fl.ssTrigProve)
+	if !hasMarkupEvtCue {
+		if cats := ctx.Scratch().TrackCatHits(tr); cats != nil && (cats[CatMarkupTag] != 0 || cats[CatEventProto] != 0) {
+			hasMarkupEvtCue = true
+		}
+	}
+	if hasMarkupEvtCue {
 		if (maskHas(m, '<') && (maskHas(m, '=') || maskHas(m, '(') || maskHas(m, '`') || maskHas(m, '.') || maskHas(m, '/'))) ||
 			(maskHas(m, '=') && structColdMaskLetter(m, 'o') && structColdMaskLetter(m, 'n') && (maskHas(m, '(') || maskHas(m, '`') || maskHas(m, '.') || maskHas(m, '/'))) {
 			return true
@@ -611,6 +692,48 @@ func structColdCandidate(ctx *ragel.ActionCtx, spec *embedRulesSpec, tr ragel.Tr
 	if structColdNeedVariant(ctx, fl, n, trim, m, tr) {
 		return true
 	}
+
+	// 14. Direct / peeled structural exploit rules (CMDi / SQLi / NoSQLi / LDAPi / SSTI / Path / PHP / Mail CRLF)
+	if structColdPeelCandidate(ctx, fl, tr, n, m) {
+		return true
+	}
+	return false
+}
+
+func structColdPeelCandidate(ctx *ragel.ActionCtx, fl *payloadFlagIDs, tr ragel.TrackKind, n int, m *[4]uint64) bool {
+	if n < 5 || n > maxProofBytes {
+		return false
+	}
+	if ctx.Flag(fl.hardCmdUnix) || ctx.Flag(fl.hardUnixShellTok) || ctx.Flag(fl.pipeCommand) ||
+		ctx.Flag(fl.trailingBareShellCmd) || ctx.Flag(fl.shellDelay) || ctx.Flag(fl.systemdBad) ||
+		ctx.Flag(fl.hardSQLCore) || ctx.Flag(fl.hardSQLConfirm) || ctx.Flag(fl.hardSQLUnionNull) ||
+		ctx.Flag(fl.sqlSleepCall) || ctx.Flag(fl.encodedPredicate) || ctx.Flag(fl.sqlDDLOrWaitfor) ||
+		ctx.Flag(fl.midSlashDotDot) || ctx.Flag(fl.trailingDotDot) || ctx.Flag(fl.sensFileAnyHit) ||
+		ctx.Flag(fl.highRiskFile) || ctx.Flag(fl.pathSensitiveWire) ||
+		ctx.Flag(fl.tmplDelims) || ctx.Flag(fl.phpOpenTag) || ctx.Flag(fl.erbOpenTag) ||
+		ctx.Flag(fl.sstiDoubleBraceGadget) || ctx.Flag(fl.hardSSTIStandalone) ||
+		ctx.Flag(fl.nosqlActivePunct) || ctx.Flag(fl.ssTrigProve) || ctx.Flag(fl.ssTrigDest) {
+		return true
+	}
+	if maskHas(m, '`') || (m[0]&(1<<'$'|1<<'('|1<<')') == (1<<'$'|1<<'('|1<<')')) {
+		return true
+	}
+	if maskHas(m, '\n') && (maskHas(m, ':') || structColdMaskLetter(m, 'q') || structColdMaskLetter(m, 'v') || structColdMaskLetter(m, 'e')) {
+		return true
+	}
+	if tr == ragel.TrackDecoded && !ctx.Flag(fl.uriSchemeHTTP) {
+		const decPeelM0 = (1 << '%') | (1 << ';') | (1 << '<') | (1 << '\'') | (1 << '$') | (1 << '#') | (1 << '!')
+		const decPeelM1 = (1 << ('|' - 64)) | (1 << ('`' - 64)) | (1 << ('{' - 64))
+		if m[0]&decPeelM0 != 0 || m[1]&decPeelM1 != 0 {
+			return true
+		}
+		if maskHas(m, '.') && (maskHas(m, '/') || maskHas(m, '\\') || maskHas(m, '(')) {
+			return true
+		}
+		if maskHas(m, '=') && (maskHas(m, ' ') || maskHas(m, '(')) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -640,7 +763,9 @@ func structColdNeedVariant(ctx *ragel.ActionCtx, fl *payloadFlagIDs, n int, trim
 		}
 	}
 	if maskHas(m, '%') && n <= maxProofBytes &&
-		(ctx.Flag(fl.coldWireCue) || (tr == ragel.TrackRaw && ctx.Flag(fl.ssTrigProve) && !ctx.Flag(fl.uriSchemeHTTP))) {
+		(ctx.Flag(fl.coldWireCue) ||
+			(tr == ragel.TrackDecoded && !ctx.Flag(fl.uriSchemeHTTP)) ||
+			(tr == ragel.TrackRaw && ctx.Flag(fl.ssTrigProve) && !ctx.Flag(fl.uriSchemeHTTP))) {
 		return true
 	}
 	if n >= 16 && n <= 6144 && maskHas(m, '{') && maskHas(m, '"') && (ctx.Flag(fl.coldWireCue) || ctx.Flag(fl.ssTrigJSON)) {
@@ -691,17 +816,50 @@ func evalStructCold(c *ragel.ActionCtx, s *structColdState) {
 		}
 	}
 
-	// Padded tail & VariantPlan padded-tail check (> maxProofBytes up to 24576B on TrackRaw only)
+	// Padded tail, large JSON (> 2KB..16KB), & VariantPlan padded-tail check (> maxProofBytes up to 24576B)
 	if n > maxProofBytes {
-		if tr == ragel.TrackRaw && !maskHas(mask, 0) {
-			buf := c.Lookbehind(n)
-			if len(buf) == n {
-				if beh := evalStructPaddedTail(buf, mask); beh != 0 {
-					emit(beh)
+		if !maskHas(mask, 0) {
+			if n <= 16384 && (trim.FirstByte == '{' || trim.FirstByte == '[') &&
+				(c.Flag(fl.ssTrigJSON) || (tr == ragel.TrackRaw && st.RawMaxBracketNest >= 12) || (tr == ragel.TrackDecoded && st.NormSymbols >= 23)) {
+				if tr == ragel.TrackRaw && st.RawMaxBracketNest >= 45 {
+					emit(scalarBehJSONParser)
 					return
 				}
-				if beh := evalStructVariant(c, fl, s, buf, mask, trim, tr, st); beh != 0 {
-					emit(beh)
+				buf := c.Lookbehind(min(n, 16384))
+				if len(buf) >= 32 {
+					tb := trimScalar(buf)
+					if len(tb) >= 32 && (tb[0] == '{' || tb[0] == '[') {
+						if p := (*quoteIndex)(nil).scan(tb, true, true, true, mask); p.family != "" {
+							if beh := scalarBehCode(p.family); beh != 0 {
+								emit(beh)
+								return
+							}
+						}
+					}
+					if len(buf) == n {
+						if jf, ok := ragel.EvalJSONStructureBytes(buf, httpJSONStructureSpec); ok {
+							if jf.DepthExceeded || jf.DupValClassDiffRoleMask&vecplan.KeyPerm != 0 || jf.RuleHits&(1<<7|1<<9|1<<17) != 0 {
+								emit(scalarBehJSONParser)
+								return
+							}
+							if jf.DupValClassDiffRoleMask&(vecplan.KeyRole|vecplan.KeyAdmin|vecplan.KeyAction|vecplan.KeyScope) != 0 {
+								emit(scalarBehAuthTamper)
+								return
+							}
+						}
+					}
+				}
+			}
+			if tr == ragel.TrackRaw {
+				buf := c.Lookbehind(n)
+				if len(buf) == n {
+					if beh := evalStructPaddedTail(buf, mask); beh != 0 {
+						emit(beh)
+						return
+					}
+					if beh := evalStructVariant(c, fl, s, buf, mask, trim, tr, st); beh != 0 {
+						emit(beh)
+					}
 				}
 			}
 		}
@@ -764,8 +922,13 @@ func evalStructCold(c *ragel.ActionCtx, s *structColdState) {
 		if (c.Flag(fl.logEscapedSpace) && maskHas(mask, ':')) ||
 			c.Flag(fl.ssTrigJSON) || c.Flag(fl.coldWireCue) || c.Flag(fl.coldUploadPathCue) ||
 			c.Flag(fl.coldHPPCue) || c.Flag(fl.coldMiscCue) || c.Flag(fl.ssTrigUpload) ||
-			c.Flag(fl.ssTrigHPP) || c.Flag(fl.classicalObject) || c.Flag(fl.classicalExpr) ||
-			c.Flag(fl.classicalMarkup) || hasMarkupCat || st.HexUniEsc > 0 {
+			c.Flag(fl.ssTrigHPP) || c.Flag(fl.ssTrigReqRec) || c.Flag(fl.ssTrigProve) ||
+			c.Flag(fl.classicalObject) || c.Flag(fl.classicalExpr) ||
+			c.Flag(fl.classicalMarkup) || hasMarkupCat ||
+			(structColdMaskLetter(mask, 'u') && maskHas(mask, '0')) ||
+			structColdMaskLetter(mask, 'x') ||
+			((maskHas(mask, '"') || structColdMaskLetter(mask, 'n') || maskHas(mask, '/')) &&
+				(maskHas(mask, ':') || maskHas(mask, '.') || maskHas(mask, '(') || maskHas(mask, '=') || maskHas(mask, '{'))) {
 			unN, unMask := unescapeJSONIntoStackBufMasked(buf, s.jsonBuf[:])
 			if unN >= 3 && unN != n {
 				unBuf := s.jsonBuf[:unN]
@@ -807,18 +970,13 @@ func evalStructWireGateFast(c *ragel.ActionCtx, fl *payloadFlagIDs, buf []byte, 
 	if n < 14 {
 		return 0
 	}
-	bareClassCand := n <= 128 && maskHas(m, '.') &&
-		countByteSlice(buf, '.') >= 2 &&
-		m[0]&(1<<' '|1<<'/'|1<<'<'|1<<'\n'|1<<'\r'|1<<':'|1<<'?'|1<<'='|1<<'&'|1<<';') == 0 && (m[2]|m[3]) == 0
-	embedPolyCand := n >= 20 && maskHas(m, '.') && maskHas(m, ':') &&
-		((maskHas(m, '$') && maskHas(m, '"')) || (maskHas(m, '@') && c.Flag(fl.classicalObject)))
-	if bareClassCand || embedPolyCand {
-		if wg&(1<<vecplan.RecordJavaDanger) != 0 {
-			return scalarBehDeserialization | structFlagRequireScalarVec
-		}
-		if embedPolyCand && maskHas(m, '$') && wg&(1<<vecplan.RecordDotNetDanger) != 0 {
-			return scalarBehDeserialization | structFlagRequireScalarVec
-		}
+	if wg&(1<<vecplan.RecordJavaDanger) != 0 && wg&(1<<vecplan.RecordJavaBenign) == 0 &&
+		(maskHas(m, '.') || maskHas(m, ':')) {
+		return scalarBehDeserialization | structFlagRequireScalarVec
+	}
+	if wg&(1<<vecplan.RecordDotNetDanger) != 0 && wg&(1<<vecplan.RecordDotNetBenign) == 0 &&
+		maskHas(m, '.') && (maskHas(m, ',') || maskHas(m, ':') || maskHas(m, '$')) {
+		return scalarBehDeserialization | structFlagRequireScalarVec
 	}
 	if structColdEscapedExpr(m, tr, st, false) && c.Flag(fl.classicalExpr) &&
 		maskHas(m, '{') && (m[0]&(1<<'$'|1<<'#') != 0 || maskHas(m, '\\')) &&
@@ -833,6 +991,25 @@ func evalStructWireGateFast(c *ragel.ActionCtx, fl *payloadFlagIDs, buf []byte, 
 		return scalarBehDeserialization | structFlagRequireScalarVec
 	}
 	return 0
+}
+
+func matchJSONDeserValue(val string, dollarType bool) bool {
+	if len(val) < 12 || len(val) > 512 {
+		return false
+	}
+	b := unsafeStrBytes(val)
+	m := computeBytePresenceMask(b)
+	if !maskHas(&m, '.') && !maskHas(&m, ':') {
+		return false
+	}
+	wg, _ := fieldWireGateMask.MatchesMasked(b, &m)
+	if wg&(1<<vecplan.RecordJavaDanger) != 0 && wg&(1<<vecplan.RecordJavaBenign) == 0 {
+		return true
+	}
+	if dollarType && wg&(1<<vecplan.RecordDotNetDanger) != 0 && wg&(1<<vecplan.RecordDotNetBenign) == 0 {
+		return true
+	}
+	return false
 }
 
 func evalStructWire(c *ragel.ActionCtx, fl *payloadFlagIDs, s *structColdState, buf []byte, m *[4]uint64, trim *ragel.TrackTrimStats, tr ragel.TrackKind, st *ragel.StreamStats, isJSONUnesc bool) int32 {
@@ -944,6 +1121,20 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 				return scalarBehHeaderBoundary | structFlagNotOpaqueBody | decFlag
 			}
 		}
+		if n >= 7 && n <= 1024 && (trim.FirstByte == '{' || buf[0] == 0xef) {
+			if p := jsonParserDifferentialMasked(buf, false, m); p.family != "" {
+				if beh := scalarBehCode(p.family); beh != 0 {
+					return beh
+				}
+			}
+		}
+		if n <= maxProofBytes && (isJSONUnesc || (tr == ragel.TrackRaw && st.RawMaxBracketNest >= 12) || (tr == ragel.TrackDecoded && st.NormSymbols >= 23) || c.Flag(fl.ssTrigJSON)) {
+			if p := proveScalarMasked(buf, m); p.family == ClassJSONParser || p.family == ClassAuthTamper || p.family == ClassHPP {
+				if beh := scalarBehCode(p.family); beh != 0 {
+					return beh
+				}
+			}
+		}
 	}
 
 	// 2. Key-value assignment list (HPP / embedded smuggling)
@@ -959,7 +1150,7 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 			kvCand = false
 		}
 	}
-	if kvCand && !isJSONUnesc && !maskHas(m, '%') && countByteSlice(buf, '=') < 2 {
+	if kvCand && !isJSONUnesc && !maskHas(m, '%') && !maskHas(m, ';') && countByteSlice(buf, '=') < 2 {
 		if hasAmpOrSemi {
 			kvCand = (maskHas(m, '-') && m[0]&(0x3ff<<'0') != 0 && structColdMaskLetter(m, 'c') && structColdMaskLetter(m, 'l')) ||
 				(structColdMaskLetter(m, 'm') && structColdMaskLetter(m, 'd') && structColdMaskLetter(m, 'e') && structColdMaskLetter(m, 't'))
@@ -983,6 +1174,11 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 				return scalarBehHPP | structFlagNotOpaqueBody | decFlag
 			}
 		}
+		if p := hppScalarTokens(nil, buf, m, unknownScalarFacts); p.family != "" {
+			if beh := scalarBehCode(p.family); beh != 0 {
+				return beh | structFlagNotOpaqueBody
+			}
+		}
 	}
 
 	// 3. Header line boundary & duplicate conflicting Authorization block
@@ -994,11 +1190,14 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 			}
 			if !hf.FirstColon && !hf.FirstEqual && !hf.FirstDoubleDash && hf.FirstClass == 0 {
 				strongBreak := hf.HasCRLF || hf.HasUnicodeLineSep
-				if hf.MatchedPairBits&(1<<0) != 0 || (strongBreak && (!isJSONUnesc || hf.HasUnicodeLineSep || hf.StrongKey) && (hf.MatchedPairBits&(1<<1) != 0 || hf.StrongKey)) {
-					if strongBreak || st.URLEncBytes > 0 {
-						flags := structFlagNotOpaqueBody | structFlagPayloadSkip | structFlagRequireScalarVec | structFlagRequireNoProse
-						if tr == ragel.TrackDecoded && !isJSONUnesc {
-							flags |= structFlagFormOrCookieDec
+				if hf.MatchedPairBits&(1<<0) != 0 || (strongBreak && (hf.HasUnicodeLineSep || hf.StrongKey)) {
+					if strongBreak || (tr == ragel.TrackDecoded && maskHas(&st.RawByteMask, '%')) {
+						flags := structFlagNotOpaqueBody | structFlagRequireScalarVec | structFlagRequireNoProse
+						if !((tr == ragel.TrackDecoded || isJSONUnesc) && strongBreak && (hf.MatchedPairBits&(1<<0) != 0 || hf.StrongKey)) {
+							flags |= structFlagPayloadSkip
+							if tr == ragel.TrackDecoded && !isJSONUnesc {
+								flags |= structFlagFormOrCookieDec
+							}
 						}
 						return scalarBehHeaderBoundary | flags
 					}
@@ -1038,7 +1237,7 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 
 	// 5b. Active embed tags (`<script`/`<iframe`/`<object`/`<embed`/`<svg`) & `on*=` event sinks
 	{
-		hasMarkupCat := isJSONUnesc
+		hasMarkupCat := isJSONUnesc || c.Flag(fl.ssTrigProve)
 		if !hasMarkupCat {
 			if cats := c.Scratch().TrackCatHits(tr); cats != nil {
 				hasMarkupCat = cats[CatMarkupTag] != 0 || cats[CatEventProto] != 0
@@ -1178,6 +1377,17 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 		}
 	}
 	hasUploadFlag := isJSONUnesc || c.Flag(fl.ssTrigUpload) || c.Flag(fl.coldUploadPathCue)
+	if hasUploadFlag && maskHas(m, '=') && (maskHas(m, '`') || (maskHas(m, '$') && maskHas(m, '('))) {
+		if idx := findFilenameEqStream(buf); idx >= 0 {
+			fn := trimFilenameTokenStream(buf[idx:])
+			if len(fn) >= 4 && (findByte(fn, '`') >= 0 || find2BytesStream(fn, '$', '(') >= 0) {
+				fm := computeBytePresenceMask(fn)
+				if ff, ok := httpPathNameSpec.EvalBytes(fn, fm); ok && ff.HasSubExpr && ff.SubExprWordBits != 0 {
+					return scalarBehCommand
+				}
+			}
+		}
+	}
 	if (hasUploadFlag || structColdPossiblePathSubExpr(m, trim) || maskHas(m, 0)) && structColdPossiblePath(n, m, trim, hasUploadFlag) {
 		allowPathName := m[0]&(1<<' '|1<<'&'|1<<'?') == 0
 		if allowPathName || isJSONUnesc || structColdPossiblePathSubExpr(m, trim) {
@@ -1210,15 +1420,70 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 		return beh
 	}
 
+	// 12b. Unified direct / peeled syntax rules (CMDi / SQLi / NoSQLi / LDAPi / SSTI / Path / PHP / Mail CRLF)
+	if isJSONUnesc || structColdPeelCandidate(c, fl, tr, n, m) {
+		if beh := evalPeelAndDirectStream(c, fl, buf, m, tr, isJSONUnesc, false); beh != 0 {
+			return beh
+		}
+	}
+
 	// 13. Wire container format evaluation (PHP / XML / YAML / Pickle / Java / DotNet / Hessian / JWS / Base64)
 	if beh := evalStructWire(c, fl, s, buf, m, trim, tr, st, isJSONUnesc); beh != 0 {
 		return beh
 	}
 
 	// 14. VariantPlan peeled / folded / hex-escaped / NUL-elided / Base64 / padded-tail signals
-	if !isJSONUnesc {
+	if isJSONUnesc {
+		if n >= 14 && (maskHas(m, '.') || maskHas(m, ':')) && !c.Flag(fl.docRefSuppressed) {
+			if wg, _ := fieldWireGateMask.MatchesMasked(buf, m); wg != 0 {
+				if beh := evalStructWireGateFast(c, fl, buf, m, tr, st, wg); beh != 0 {
+					return beh | structFlagRequireNoProse
+				}
+			}
+		}
+		if isPureB64OrHexCandidate(n, m, trim) {
+			if beh := evalRawPureBase64Stream(c, fl, s, trimScalar(buf), m); beh != 0 {
+				return (beh & 0xff) | structFlagDecodedView
+			}
+		}
+	} else {
+		if tr == ragel.TrackRaw && c.Flag(fl.coldWireCue) && n >= 13 && maskHas(m, '$') && maskHas(m, '_') &&
+			containsMIMEFoldASCII(buf, "_$$nd_func$$_") {
+			return scalarBehDeserialization | structFlagRequireScalarVec
+		}
 		if beh := evalStructVariant(c, fl, s, buf, m, trim, tr, st); beh != 0 {
 			return beh
+		}
+		// Case-preserving pure-Base64, double-Base64, URL-encoded %3D Base64, & pure-Hex encoded token check (8..384B):
+		// handles hex-encoded commands/SQLi, short Base64, binary-magic Base64, and double/triple Base64.
+		if isPureB64OrHexCandidate(n, m, trim) {
+			if beh := evalRawPureBase64Stream(c, fl, s, trimScalar(buf), m); beh != 0 {
+				return (beh & 0xff) | structFlagDecodedView
+			}
+		} else if tr == ragel.TrackRaw && maskHas(m, '%') && n >= 10 && n <= 512 && c.Flag(fl.coldWireCue) {
+			tb := trimScalar(buf)
+			if sliceHasSuffixASCII(tb, "%3d") {
+				if dec, ok := singlePercentDecodeUTF8(tb, false, s.pctBuf[:0]); ok && len(dec) >= 8 && len(dec) <= 384 && (len(dec)&3) != 1 {
+					dm := computeBytePresenceMask(dec)
+					if isPureBase64Mask(&dm) {
+						if beh := evalRawPureBase64Stream(c, fl, s, dec, &dm); beh != 0 {
+							return (beh & 0xff) | structFlagDecodedView
+						}
+					}
+				}
+			}
+		}
+		// Double-encoded decoded track still carrying '%': peel one more URL layer on stack
+		// and evaluate unified peel/direct rules (covers %252e%252e%252f, %253bwhoami, %2528%257c%2528, etc.).
+		if tr == ragel.TrackDecoded && maskHas(m, '%') && n <= maxProofBytes && !c.Flag(fl.uriSchemeHTTP) && hasPctHexBytes(buf) {
+			k := unescapePctFormInto(s.pctBuf[:], buf)
+			if k >= 5 && k != n {
+				pBuf := s.pctBuf[:k]
+				pMask := computeBytePresenceMask(pBuf)
+				if beh := evalPeelAndDirectStream(c, fl, pBuf, &pMask, ragel.TrackDecoded, true, false); beh != 0 {
+					return beh | structFlagDecodedView
+				}
+			}
 		}
 	}
 
@@ -1227,16 +1492,23 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 
 func evalStructReqRecord(c *ragel.ActionCtx, fl *payloadFlagIDs, buf []byte, m *[4]uint64, tr ragel.TrackKind, st *ragel.StreamStats, isJSONUnesc bool) int32 {
 	n := len(buf)
-	if n < 14 || n > maxProofBytes || maskHas(m, 0) {
+	if n < 12 || n > maxProofBytes || maskHas(m, 0) {
 		return 0
 	}
-	if !isJSONUnesc && !c.Flag(fl.ssTrigReqRec) {
-		return 0
-	}
-	if !maskHas(m, '\n') && !(maskHas(m, ':') && (maskHas(m, '/') || maskHas(m, '\r'))) {
+	if !isJSONUnesc && !c.Flag(fl.ssTrigReqRec) && !c.Flag(fl.coldHPPCue) {
 		return 0
 	}
 	const rrFlags = structFlagNotHeader | structFlagNotPath | structFlagRequireScalarVec | structFlagRequireNoProse
+	if !maskHas(m, '\n') && maskHas(m, ':') {
+		if p := singleLineHeaderSpoofProof(trimScalar(buf)); p.family != "" {
+			if beh := scalarBehCode(p.family); beh != 0 {
+				return beh | rrFlags
+			}
+		}
+	}
+	if n < 14 || (!maskHas(m, '\n') && !(maskHas(m, ':') && (maskHas(m, '/') || maskHas(m, '\r')))) {
+		return 0
+	}
 	rf, ok := httpReqRecordEvalSpec.EvalBytes(buf, *m, isJSONUnesc, ragel.RequestLine)
 	if ok && rf.Facts.First.Terminated && rf.TargetStartsRoot && !rf.Facts.InteriorCR {
 		switch {
@@ -1371,8 +1643,12 @@ func evalStructVariant(c *ragel.ActionCtx, fl *payloadFlagIDs, s *structColdStat
 		if isForm && sf.PeeledLayers >= 2 && hitsLo&(1<<vecplan.SignalSQL) != 0 {
 			hitsLo &^= 1 << vecplan.SignalSQL
 		}
-		if isForm && sf.PeeledLayers == 1 && !sf.Base64Decoded && !sf.PaddedTail && hitsLo == (1<<vecplan.SignalWebShell) {
-			hitsLo = 0
+		if sf.PeeledLayers == 1 && !sf.Base64Decoded && !sf.PaddedTail && !hasNUL && !needHexEsc {
+			if isForm && hitsLo == (1<<vecplan.SignalWebShell) {
+				hitsLo = 0
+			} else if n >= 200 {
+				hitsLo &^= (1 << vecplan.SignalWebShell) | (1 << vecplan.SignalCMD)
+			}
 		}
 		if tr == ragel.TrackDecoded && hitsLo&(1<<vecplan.SignalXSS) != 0 && rawHTMLEntOnly {
 			hitsLo &^= 1 << vecplan.SignalXSS
@@ -1430,7 +1706,16 @@ func evalStructVariant(c *ragel.ActionCtx, fl *payloadFlagIDs, s *structColdStat
 }
 
 func evalBase64VariantFallback(s *scalarBase64ProveState, c *ragel.ActionCtx, tb []byte, m *[4]uint64) int32 {
-	if len(tb) < 6 || len(tb) > 6144 {
+	if len(tb) < 4 || len(tb) > 6144 {
+		return 0
+	}
+	if len(tb) <= maxProofBytes {
+		fl := &s.spec.flags
+		if beh := evalBase64PeelLayers(c, fl, tb, m); beh != 0 {
+			return beh & 0xff
+		}
+	}
+	if len(tb) < 6 {
 		return 0
 	}
 	st := c.Stats()
@@ -1466,6 +1751,937 @@ func evalBase64VariantFallback(s *scalarBase64ProveState, c *ragel.ActionCtx, tb
 		return scalarBehTemplateProbe
 	}
 	return 0
+}
+
+//go:noinline
+func decodeRawB64Into(dst, src []byte) (int, bool) {
+	n := len(src)
+	for n > 0 && src[n-1] == '=' {
+		n--
+	}
+	if n < 4 || (n&3) == 1 {
+		return 0, false
+	}
+	// Validate no internal '=' before trailing pad
+	out := 0
+	var acc uint32
+	bits := 0
+	for i := 0; i < n; i++ {
+		c := src[i]
+		var v uint32
+		switch {
+		case c >= 'A' && c <= 'Z':
+			v = uint32(c - 'A')
+		case c >= 'a' && c <= 'z':
+			v = uint32(c-'a') + 26
+		case c >= '0' && c <= '9':
+			v = uint32(c-'0') + 52
+		case c == '+' || c == '-':
+			v = 62
+		case c == '/' || c == '_':
+			v = 63
+		default:
+			return 0, false
+		}
+		acc = (acc << 6) | v
+		bits += 6
+		if bits >= 8 {
+			bits -= 8
+			if out >= len(dst) {
+				return 0, false
+			}
+			dst[out] = byte(acc >> uint(bits))
+			out++
+		}
+	}
+	return out, out >= 4
+}
+
+func isPureB64OrHexCandidate(n int, m *[4]uint64, trim *ragel.TrackTrimStats) bool {
+	if n < 8 || n > 384 {
+		return false
+	}
+	const hexAlpha = (uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
+	if n&1 == 0 && isByteMaskSubset(*m, scalarHexAlphabet) && (m[1]&hexAlpha != 0) && (m[0]&(uint64(0x3ff)<<'0') != 0) {
+		return true
+	}
+	if (n&3) != 0 || !isPureBase64Mask(m) ||
+		((maskHas(m, '+') || maskHas(m, '/')) && (maskHas(m, '-') || maskHas(m, '_'))) ||
+		(maskHas(m, '=') && trim.LastByte != '=') {
+		return false
+	}
+	if trim.LastByte == '=' && (m[1]&(0x7fffffe|(uint64(0x3ffffff)<<33)) != 0) {
+		return true
+	}
+	return (m[1]&0x7fffffe != 0) && (m[1]&(uint64(0x3ffffff)<<33) != 0) &&
+		(m[0]&((uint64(0x3ff)<<'0')|(1<<'=')|(1<<'+')|(1<<'/')) != 0)
+}
+
+//go:noinline
+func evalRawPureBase64Stream(c *ragel.ActionCtx, fl *payloadFlagIDs, s *structColdState, raw []byte, m *[4]uint64) int32 {
+	if p := encodedScalarMasked(raw, m); p.family != "" {
+		if beh := scalarBehCode(p.family); beh != 0 {
+			return beh
+		}
+	}
+	const hexAlpha = (uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
+	if len(raw) >= 8 && len(raw) <= 384 && (len(raw)&1) == 0 &&
+		isByteMaskSubset(*m, scalarHexAlphabet) && (m[1]&hexAlpha != 0) && (m[0]&(uint64(0x3ff)<<'0') != 0) {
+		var hexBuf [192]byte
+		hn := len(raw) / 2
+		for i := 0; i < hn; i++ {
+			hexBuf[i] = (decodeHexNibble(raw[2*i]) << 4) | decodeHexNibble(raw[2*i+1])
+		}
+		hdec := hexBuf[:hn]
+		hm := computeBytePresenceMask(hdec)
+		if maskHas(&hm, 0) || (hn >= 6 && ((hdec[0] == 0xac && hdec[1] == 0xed) || (hdec[0] == 0x04 && hdec[1] == 0x08) || (hdec[0] == 0x80 && hdec[1] >= 1 && hdec[1] <= 5))) {
+			if p := binaryNulDeserProofStream(hdec); p.family != "" {
+				return scalarBehCode(p.family)
+			}
+		}
+		if fieldplan.ScalarTransfers().Allows(&hm) {
+			td := trimScalar(hdec)
+			if p := decodedScalarOperationMasked(td, &hm); p.family != "" {
+				if beh := scalarBehCode(p.family); beh != 0 {
+					return beh
+				}
+			}
+			if beh := evalBase64PeelLayers(c, fl, hdec, &hm); beh != 0 {
+				return beh
+			}
+		}
+	}
+	hasPad := len(raw) > 0 && raw[len(raw)-1] == '='
+	if len(raw) < 8 || (len(raw)&3) != 0 || (!hasPad && ((m[1]&0x7fffffe == 0) || (m[1]&(uint64(0x3ffffff)<<33) == 0))) {
+		return 0
+	}
+	var decBuf [384]byte
+	dn, ok := decodeRawB64Into(decBuf[:], raw)
+	if !ok {
+		return 0
+	}
+	dec := decBuf[:dn]
+	dm := computeBytePresenceMask(dec)
+	// 1. Binary deserialization magic inside Base64 (Java 0xAC 0xED, Pickle 0x80 0x02..0x05, etc.)
+	if maskHas(&dm, 0) || (dn >= 8 && ((dec[0] == 0xac && dec[1] == 0xed) || (dec[0] == 0x80 && dec[1] >= 2 && dec[1] <= 5))) {
+		if p := binaryNulDeserProofStream(dec); p.family != "" {
+			return scalarBehCode(p.family)
+		}
+		if wf, okW := s.wireReader.Eval(httpWireFormatPlan, dec); okW {
+			hit := func(slot int) bool { return (wf.MaskHits[slot][0] | wf.MaskHits[slot][1]) != 0 }
+			if (wf.Formats&ragel.WireFmtJava != 0 && hit(vecplan.SlotJavaDanger)) ||
+				(wf.Formats&ragel.WireFmtPickle != 0 && hit(vecplan.SlotPickleDanger)) ||
+				(wf.Formats&ragel.WireFmtDotNet != 0 && hit(vecplan.SlotDotNetDanger)) ||
+				(wf.Formats&ragel.WireFmtPHP != 0 && hit(vecplan.SlotPHPDanger)) {
+				return scalarBehDeserialization
+			}
+		}
+	}
+	// 2. Printable layer-1 decoded payload
+	if fieldplan.ScalarTransfers().Allows(&dm) {
+		td := trimScalar(dec)
+		if p := decodedScalarOperationMasked(td, &dm); p.family != "" {
+			if beh := scalarBehCode(p.family); beh != 0 {
+				return beh
+			}
+		}
+		if beh := evalBase64PeelLayers(c, fl, dec, &dm); beh != 0 {
+			return beh
+		}
+		// 3. Double Base64 (layer-1 trimmed text is itself a pure Base64 token)
+		tdm := computeBytePresenceMask(td)
+		if len(td) >= 4 && len(td) <= 384 && (len(td)&3) != 1 && isPureBase64Mask(&tdm) {
+			var dec2Buf [384]byte
+			if d2n, ok2 := decodeRawB64Into(dec2Buf[:], td); ok2 {
+				dec2 := dec2Buf[:d2n]
+				dm2 := computeBytePresenceMask(dec2)
+				if fieldplan.ScalarTransfers().Allows(&dm2) {
+					td2 := trimScalar(dec2)
+					if p := decodedScalarOperationMasked(td2, &dm2); p.family != "" {
+						if beh := scalarBehCode(p.family); beh != 0 {
+							return beh
+						}
+					}
+					if beh := evalBase64PeelLayers(c, fl, dec2, &dm2); beh != 0 {
+						return beh
+					}
+				}
+			}
+		}
+	}
+	return 0
+}
+
+//go:noinline
+func evalBase64PeelLayers(c *ragel.ActionCtx, fl *payloadFlagIDs, tb []byte, m *[4]uint64) int32 {
+	if beh := evalPeelAndDirectStream(c, fl, tb, m, ragel.TrackBase64, false, true); beh != 0 {
+		return beh
+	}
+	if maskHas(m, '<') && len(tb) >= 10 &&
+		(maskHas(m, '=') || maskHas(m, '(') || maskHas(m, '`') || maskHas(m, '.') || maskHas(m, '/')) &&
+		matchActiveEmbedTagsStream(tb, m) {
+		return scalarBehActiveMarkup
+	}
+	if maskHas(m, '=') && len(tb) >= 11 && structColdMaskLetter(m, 'o') && structColdMaskLetter(m, 'n') &&
+		(maskHas(m, '(') || maskHas(m, '`') || maskHas(m, '.') || maskHas(m, '/')) &&
+		hasHTMLEventSinkStream(tb) {
+		return scalarBehActiveMarkup
+	}
+	if maskHas(m, '%') && hasPctHexBytes(tb) {
+		var uBuf [maxProofBytes]byte
+		if k := unescapePctFormInto(uBuf[:], tb); k >= 4 && k != len(tb) {
+			u := uBuf[:k]
+			um := computeBytePresenceMask(u)
+			if beh := evalPeelAndDirectStream(c, fl, u, &um, ragel.TrackBase64, true, true); beh != 0 {
+				return beh
+			}
+			if maskHas(&um, '<') && matchActiveEmbedTagsStream(u, &um) {
+				return scalarBehActiveMarkup
+			}
+			if maskHas(&um, '=') && hasHTMLEventSinkStream(u) {
+				return scalarBehActiveMarkup
+			}
+		}
+	}
+	if maskHas(m, '\\') && (containsMIMEFoldASCII(tb, `\u00`) || containsMIMEFoldASCII(tb, `\x`)) {
+		var fBuf [maxProofBytes]byte
+		if fn := foldUnicodeHexEscapes(tb, fBuf[:]); fn >= 4 && fn != len(tb) {
+			f := fBuf[:fn]
+			fm := computeBytePresenceMask(f)
+			if beh := evalPeelAndDirectStream(c, fl, f, &fm, ragel.TrackBase64, true, true); beh != 0 {
+				return beh
+			}
+			if maskHas(&fm, '<') && matchActiveEmbedTagsStream(f, &fm) {
+				return scalarBehActiveMarkup
+			}
+			if maskHas(&fm, '=') && hasHTMLEventSinkStream(f) {
+				return scalarBehActiveMarkup
+			}
+		}
+	}
+	return 0
+}
+
+var (
+	peelEdgePlan = mustBytePatternPlan(
+		ragel.BytePattern{ID: 0, Text: "--exec="},
+		ragel.BytePattern{ID: 1, Text: "$("},
+		ragel.BytePattern{ID: 2, Text: " -e"},
+		ragel.BytePattern{ID: 3, Text: " -exec"},
+		ragel.BytePattern{ID: 4, Text: ";)"},
+		ragel.BytePattern{ID: 5, Text: "/*"},
+		ragel.BytePattern{ID: 6, Text: `\\`},
+		ragel.BytePattern{ID: 7, Text: ")("},
+		ragel.BytePattern{ID: 8, Text: "--"},
+		ragel.BytePattern{ID: 9, Text: "\nquit\r"},
+		ragel.BytePattern{ID: 9, Text: "\nquit\n"},
+		ragel.BytePattern{ID: 9, Text: "\nQUIT\r"},
+		ragel.BytePattern{ID: 9, Text: "\nQUIT\n"},
+	)
+	peelTemplateObjMask = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
+		{Bit: 0, Text: "__class__"}, {Bit: 0, Text: "__globals__"}, {Bit: 0, Text: "__builtins__"},
+		{Bit: 0, Text: "__mro__"}, {Bit: 0, Text: "getruntime"}, {Bit: 0, Text: "cycler"},
+		{Bit: 0, Text: "lipsum"}, {Bit: 0, Text: "self."}, {Bit: 0, Text: "config."},
+		{Bit: 1, Text: "t(java.lang."}, {Bit: 1, Text: "getruntime"}, {Bit: 1, Text: "processbuilder"},
+	})
+	peelPHPScriptMask = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
+		{Bit: 0, Text: "eval("}, {Bit: 0, Text: "system("}, {Bit: 0, Text: "passthru("},
+		{Bit: 0, Text: "shell_exec("}, {Bit: 0, Text: "assert("}, {Bit: 0, Text: "exec("},
+		{Bit: 0, Text: "popen("}, {Bit: 0, Text: "proc_open("},
+		{Bit: 0, Text: "file_put_contents("}, {Bit: 0, Text: "call_user_func("},
+		{Bit: 1, Text: "$_get"}, {Bit: 1, Text: "$_post"}, {Bit: 1, Text: "$_request"}, {Bit: 1, Text: "$_cookie"},
+		{Bit: 2, Text: "include $"}, {Bit: 2, Text: "include($"}, {Bit: 2, Text: "include_once $"},
+		{Bit: 2, Text: "include_once($"}, {Bit: 2, Text: "require $"}, {Bit: 2, Text: "require($"},
+		{Bit: 2, Text: "require_once $"}, {Bit: 2, Text: "require_once($"},
+		{Bit: 2, Text: "]("}, {Bit: 2, Text: "] ("}, {Bit: 2, Text: "echo $_"}, {Bit: 2, Text: "print $_"},
+		{Bit: 2, Text: "eval "}, {Bit: 2, Text: "system "}, {Bit: 2, Text: "assert "},
+	})
+	peelMiscTermMask = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
+		{Bit: 0, Text: "exec("}, {Bit: 0, Text: "system("}, {Bit: 0, Text: "popen("}, {Bit: 0, Text: "processbuilder("},
+		{Bit: 1, Text: "function"}, {Bit: 1, Text: "sleep("}, {Bit: 1, Text: "eval("}, {Bit: 1, Text: "return "}, {Bit: 1, Text: "while("},
+		{Bit: 2, Text: "\nrcpt to:"}, {Bit: 2, Text: "\nmail from:"}, {Bit: 2, Text: "\nvrfy "}, {Bit: 2, Text: "\nexpn "},
+		{Bit: 3, Text: " union all select "}, {Bit: 3, Text: " union select "},
+		{Bit: 4, Text: "/etc/passwd"}, {Bit: 4, Text: "/etc/shadow"},
+	})
+)
+
+func evalPeelAndDirectStream(c *ragel.ActionCtx, fl *payloadFlagIDs, b []byte, m *[4]uint64, tr ragel.TrackKind, isJSONUnesc, isBase64 bool) int32 {
+	if len(b) < 4 || len(b) > maxProofBytes {
+		return 0
+	}
+	if !isBase64 && c.Flag(fl.docRefSuppressed) {
+		return 0
+	}
+	var lv ragel.LiteralView
+	peelDictionary.Observe(&lv, b)
+	has := func(bit int) bool { return lv.Bits[bit>>6]&(1<<(bit&63)) != 0 }
+	cues := peelCue(lv.Bits[0]) & ((1 << cueBitCount) - 1)
+	rawM := &c.Stats().RawByteMask
+	rawEscaped := maskHas(rawM, '%') || maskHas(rawM, '\\') || maskHas(rawM, '&')
+	peeledView := isBase64 || isJSONUnesc || (tr == ragel.TrackDecoded && rawEscaped)
+	peeledPathView := isBase64 || (tr == ragel.TrackDecoded && maskHas(rawM, '%')) ||
+		(isJSONUnesc && maskHas(rawM, '\\') && (structColdMaskLetter(rawM, 'x') || structColdMaskLetter(rawM, 'u')))
+	shortNonB64 := isBase64 || len(b) <= 384
+
+	baseFlags := int32(structFlagRequireScalarVec)
+	proseFlags := int32(structFlagRequireScalarVec | structFlagRequireNoProse)
+	if isBase64 {
+		baseFlags = 0
+		proseFlags = 0
+	}
+
+	// 1. Struts2 / OGNL / SSTI / JNDI
+	if peeledView && (has(peelBraces) || has(peelInterpolation)) {
+		if idx := find2BytesStream(b, '{', '{'); idx >= 0 {
+			if end := find2BytesStream(b[idx+2:], '}', '}'); end >= 3 && end <= 128 {
+				expr := trimASCIISpaceBytes(b[idx+2 : idx+2+end])
+				lo, _ := peelTemplateObjMask.MatchesMasked(expr, m)
+				if templateProduct(expr, 2) || lo&1 != 0 {
+					return scalarBehTemplateProbe | baseFlags
+				}
+			}
+		}
+		if idx := find2BytesStream(b, '#', '{'); idx >= 0 {
+			if end := findByte(b[idx+2:], '}'); end >= 3 && end <= 128 {
+				expr := trimASCIISpaceBytes(b[idx+2 : idx+2+end])
+				lo, _ := peelTemplateObjMask.MatchesMasked(expr, m)
+				if templateProduct(expr, 2) || lo&2 != 0 {
+					return scalarBehTemplateProbe | baseFlags
+				}
+			}
+		}
+	}
+	if (peeledView && cues&cueTag != 0 && has(peelAssign) && has(peelConstructor)) ||
+		(cues&(cueVM|cueDirect) != 0 &&
+			((has(peelExpression) && (has(peelContext) || has(peelOgnl) || has(peelJavaLang) ||
+				has(peelProcessBuilder) || has(peelMemberAccess) || has(peelGetRuntime) || has(peelRuntimeObject))) ||
+				has(peelJavaSystem) || has(peelJavaRuntime) || (peeledView && cues&cueVM != 0 && hasLookupTargetStream(b)))) {
+		return scalarBehTemplateProbe | baseFlags
+	}
+
+	// 2. PHP CGI & VBScript Eval/Execute concat
+	if cues&(cueVM|cueDirect) != 0 {
+		if has(peelAllowInclude) && (has(peelFlagSpace) || has(peelFlagPlus)) {
+			return scalarBehCommand | baseFlags
+		}
+		if (peeledView || (maskHas(m, '(') && (maskHas(m, '&') || maskHas(m, '.')))) &&
+			(has(peelScriptTimeout) || ((has(peelSplitEval) || has(peelEval) || has(peelEvalSpace)) && has(peelConcat) && has(peelScriptTarget))) {
+			return scalarBehCommand | baseFlags
+		}
+	}
+
+	// 3. Tag directives (SSI exec/include, PHP webshell, XML external entity) — peeled views only
+	if peeledView && cues&cueTag != 0 {
+		switch {
+		case has(peelExecDirective) && has(peelExecAttribute):
+			return scalarBehCommand | baseFlags
+		case has(peelIncludeDirective) && has(peelIncludeAttribute):
+			return scalarBehSystemPath | structFlagNotPassiveKey | proseFlags
+		case (isBase64 || isJSONUnesc) && hasPHPActionStream(b):
+			return scalarBehServerScript | proseFlags
+		case has(peelEntity) && (has(peelExternalSystem) || has(peelLocalFile)) && (isBase64 || !c.Flag(fl.w3cDTD)):
+			return scalarBehExternalEntity | proseFlags
+		}
+	}
+
+	// 4. Active markup pseudo-protocols & quoted event breakout — peeled views only
+	if peeledView && ((cues&cueScript != 0 && cues&cueAction != 0 && (has(peelJsScheme) || has(peelVbScheme)) && scriptActionStream(b)) ||
+		(cues&cueAction != 0 && len(b) > 1 && (b[0] == '"' || b[0] == '\'') && (has(peelQuotedEndDouble) || has(peelQuotedEndSingle)) && scriptActionStream(b[1:])) ||
+		(cues&cueScript != 0 && (has(peelOnErrorDoubleStart) || has(peelOnErrorSingleStart)) && has(peelEventOperand))) {
+		return scalarBehActiveMarkup | proseFlags
+	}
+
+	// 5. Path traversal & system path targets — peeled views only (matching v0.4.2 matchPeeledCore)
+	if peeledPathView && shortNonB64 && cues&cuePath != 0 {
+		tp := trimASCIISpaceBytes(b)
+		if has(peelParents) || has(peelParentsWin) || ((has(peelParent) || has(peelParentWin)) && has(peelSystemPath)) ||
+			eqFoldASCII(tp, "/etc/passwd") || eqFoldASCII(tp, "/etc/shadow") || has(peelTerminatedPath) || has(peelWebDescriptor) ||
+			(peelEdgePlan.MatchPrefix(tp)&(1<<6) != 0 && has(peelShare) && has(peelWindowsPath)) {
+			return scalarBehSystemPath | structFlagNotPassiveKey | proseFlags
+		}
+	}
+
+	// 6. Shell / Command injection
+	if shortNonB64 && maskHas(m, '`') && matchBacktickCmdStream(b) {
+		return scalarBehCommand | proseFlags
+	}
+	if peeledView && shortNonB64 && has(peelSubstitute) && shellSubstitutionStream(b) {
+		return scalarBehCommand | proseFlags
+	}
+	if shortNonB64 && cues&cueShell != 0 {
+		hasSep := maskHas(m, '|') || maskHas(m, ';') ||
+			(maskHas(m, '&') && (peeledView || maskHas(m, ' ') || maskHas(m, '$') || maskHas(m, '+') ||
+				(structColdMaskLetter(m, 'w') && structColdMaskLetter(m, 'h') && structColdMaskLetter(m, 'i'))))
+		if hasSep {
+			if (has(peelWhoami) && separatedCommandStream(b, "whoami") && !has(peelEcho)) ||
+				has(peelListAnd) || has(peelListSemi) || has(peelListPipe) ||
+				((has(peelWgetSemi) || has(peelCurlSemi) || has(peelWgetPipe) || has(peelCurlPipe) || has(peelRemoveTemp)) &&
+					(has(peelChmod) || has(peelHttp) || has(peelHttps))) ||
+				(has(peelIfs) && has(peelIfsOperand)) ||
+				has(peelLookupHosts) || (has(peelArithmetic) && maskHas(m, '*')) ||
+				(has(peelCat) && (maskHas(m, '\'') || maskHas(m, '"')) && hasQuoteSplitCatEtcStream(b)) {
+				return scalarBehCommand | proseFlags
+			}
+		}
+		if peeledView && (hasSep || maskHas(m, '`') || maskHas(m, '$')) &&
+			((has(peelWhoami) && separatedCommandStream(b, "whoami")) ||
+				hasInterpreterInvocationStream(b) || has(peelShellOperand)) {
+			return scalarBehCommand | proseFlags
+		}
+	}
+
+	// 7. SQL injection (direct + peeled)
+	if cues&(cueSQL|cueUnion|cueDirect) != 0 {
+		if has(peelCommentBang) && has(peelUnion) && has(peelSelect) {
+			return scalarBehSQL | baseFlags
+		}
+		if ((has(peelJsonExtract) || has(peelJsonDepth)) && has(peelLogical) && maskHas(m, '=')) ||
+			(has(peelDeclare) && has(peelDeclarationSource)) {
+			return scalarBehSQL | baseFlags
+		}
+		if maskHas(m, '\'') && has(peelPipes) && has(peelSubSelect) && (maskHas(m, '#') || has(peelDashes)) {
+			return scalarBehSQL | baseFlags
+		}
+		if has(peelSelectFrom) && (peeledView || b[0] == ' ' || (b[0]|0x20) == 's') {
+			start := trimASCIISpaceBytes(b)
+			if hasPrefixFoldASCII(start, "select * from ") {
+				tail := start[len("select * from "):]
+				if hasPrefixFoldASCII(tail, "all_tables") || hasPrefixFoldASCII(tail, "dba_users") ||
+					hasPrefixFoldASCII(tail, "v$version") || hasPrefixFoldASCII(tail, "information_schema.") ||
+					hasPrefixFoldASCII(tail, "pg_catalog.") || hasPrefixFoldASCII(tail, "sqlite_master") {
+					return scalarBehSQL | baseFlags
+				}
+			}
+		}
+	}
+	if peeledView && ((has(peelUnion) && hasUnionProjectionStream(b) && ((maskHas(m, '\'') || maskHas(m, ',') || maskHas(m, '(') || maskHas(m, ')')) || has(peelUnionProjection)) && !nestedUnionProjectionStream(b)) ||
+		(cues&cueSQL != 0 && has(peelSelectSleep)) ||
+		(len(b) >= 8 && (jsonDigit(b[0]) || cues&cuePredicate != 0) && decodedNumericSQL(trimASCIISpaceBytes(b), true)) ||
+		(cues&cuePredicate != 0 && (((maskHas(m, '\'') || maskHas(m, '"')) && (hasQuotedSQLComparisonStream(b) || has(peelPredicate))) || (has(peelCloseHash) && has(peelOr))))) {
+		return scalarBehSQL | baseFlags
+	}
+
+	// 8. Database / NoSQL / LDAP syntax
+	if isBase64 || !c.Flag(fl.closedSearch) {
+		if cues&cueDatabase != 0 || peeledView {
+			if maskHas(m, '$') && maskHas(m, ':') {
+				if has(peelWhere) && hasWherePredicateStream(b) {
+					return scalarBehQueryOperator | proseFlags
+				}
+				if (maskHas(m, '[') || maskHas(m, '{')) && (maskHas(m, '\'') || maskHas(m, ',') || maskHas(m, '"')) && hasObjectOperatorStream(b) {
+					return scalarBehQueryOperator | proseFlags
+				}
+			}
+			if has(peelDb) && maskHas(m, '(') && hasDatabaseCallStream(b) {
+				return scalarBehQueryOperator | proseFlags
+			}
+			if (peeledView || maskHas(m, ';')) && has(peelDate) && has(peelWhile) && has(peelDateDelta) {
+				return scalarBehSQL | proseFlags
+			}
+			if has(peelOid) && has(peelAssignment) {
+				return scalarBehQueryOperator | proseFlags
+			}
+		}
+		if has(peelFilter) && maskHas(m, '=') && maskHas(m, ')') && hasCompoundFilterStream(b) {
+			return scalarBehQueryOperator | proseFlags
+		}
+	}
+
+	// 9. Mail CRLF command injection — peeled views only
+	if peeledView && cues&cueMail != 0 && maskHas(m, '\n') && hasMailCRLFCommandStream(b, m) {
+		return scalarBehEmbeddedSmuggling | structFlagNotOpaqueBody | proseFlags
+	}
+
+	return 0
+}
+
+func hasLookupTargetStream(b []byte) bool {
+	const prefix = "${jndi:"
+	for len(b) > len(prefix) {
+		i := fastSeekLowerNeedle(b, prefix)
+		if i < 0 {
+			return false
+		}
+		b = b[i+len(prefix):]
+		if len(b) > 0 && b[0] > ' ' && b[0] != '}' && b[0] != '"' && b[0] != '\'' {
+			return true
+		}
+	}
+	return false
+}
+
+func isCleanShellSpanStream(b []byte, allowUTF8 bool) bool {
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == ' ' || c == '.' || c == '-' || c == '_' || c == '/' || c == ':' {
+			continue
+		}
+		if allowUTF8 && c >= 0x80 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func shellCmdPosStream(prefix []byte) bool {
+	prefix = trimASCIISpaceBytes(prefix)
+	if peelEdgePlan.MatchSuffix(prefix)&1 != 0 {
+		return true
+	}
+	if n := len(prefix); n > 0 {
+		switch prefix[n-1] {
+		case ';', '|', '&':
+			return true
+		}
+	}
+	return false
+}
+
+func matchBacktickCmdStream(b []byte) bool {
+	bt1 := findByte(b, '`')
+	if bt1 < 0 || bt1+3 >= len(b) {
+		return false
+	}
+	bt2 := findByte(b[bt1+1:], '`')
+	if bt2 < 2 || bt2 > 160 {
+		return false
+	}
+	inner := trimASCIISpaceBytes(b[bt1+1 : bt1+1+bt2])
+	isNetCmd := hasPrefixFoldASCII(inner, "curl ") || hasPrefixFoldASCII(inner, "wget ")
+	return isCleanShellSpanStream(inner, isNetCmd) &&
+		(hasPrefixFoldASCII(inner, "ping ") || isNetCmd ||
+			hasPrefixFoldASCII(inner, "nslookup ") ||
+			hasPrefixFoldASCII(inner, "cat /") || eqFoldASCII(inner, "whoami") ||
+			(eqFoldASCII(inner, "id") && shellCmdPosStream(b[:bt1])))
+}
+
+func shellSubstitutionStream(b []byte) bool {
+	for len(b) > 2 {
+		i := find2BytesStream(b, '$', '(')
+		if i < 0 {
+			return false
+		}
+		b = b[i+2:]
+		cl := findByte(b, ')')
+		if cl < 0 {
+			return false
+		}
+		p := trimASCIISpaceBytes(b[:cl])
+		if len(p) <= 160 && (eqFoldASCII(p, "whoami") || hasPrefixFoldASCII(p, "uname ") ||
+			hasPrefixFoldASCII(p, "curl ") || hasPrefixFoldASCII(p, "wget ") || hasPrefixFoldASCII(p, "nslookup ") ||
+			hasPrefixFoldASCII(p, "ping -c ") || hasPrefixFoldASCII(p, "printf ")) {
+			return true
+		}
+		b = b[cl+1:]
+	}
+	return false
+}
+
+func separatedCommandStream(b []byte, name string) bool {
+	for len(b) > len(name) {
+		i := -1
+		for k := 0; k < len(b); k++ {
+			if b[k] == ';' || b[k] == '|' || b[k] == '&' {
+				i = k
+				break
+			}
+		}
+		if i < 0 {
+			return false
+		}
+		c := b[i]
+		b = b[i+1:]
+		if c == '&' {
+			if len(b) == 0 || b[0] != '&' {
+				continue
+			}
+			b = b[1:]
+		}
+		for len(b) > 0 && (b[0] == ' ' || b[0] == '\t') {
+			b = b[1:]
+		}
+		if hasPrefixFoldASCII(b, name) && (len(b) == len(name) || (!isWordByte(b[len(name)]) && b[len(name)] != '-' && b[len(name)] != '.')) {
+			return true
+		}
+	}
+	return false
+}
+
+//go:noinline
+func hasQuoteSplitCatEtcStream(b []byte) bool {
+	var stripped [512]byte
+	n := 0
+	for i := 0; i < len(b) && n < len(stripped); i++ {
+		c := b[i]
+		if c == '\'' || c == '"' || c == '\\' {
+			continue
+		}
+		stripped[n] = c
+		n++
+	}
+	if n < 10 {
+		return false
+	}
+	lo, _ := peelMiscTermMask.MatchesMasked(stripped[:n], nil)
+	return lo&(1<<4) != 0
+}
+
+func hasInterpreterNameStream(b []byte, name string) bool {
+	for off := 0; off < len(b); {
+		i := fastSeekLowerNeedle(b[off:], name)
+		if i < 0 {
+			return false
+		}
+		i += off
+		off = i + len(name)
+		if off < len(b) && isWordByte(b[off]) {
+			continue
+		}
+		left := trimASCIISpaceBytes(b[:i])
+		n := len(left)
+		if n == 0 || shellCmdPosStream(left) || left[n-1] == '`' || peelEdgePlan.MatchSuffix(left)&(1<<1) != 0 {
+			return true
+		}
+		if n > 96 {
+			left = left[n-96:]
+		}
+		if peelEdgePlan.MatchSuffix(left)&((1<<2)|(1<<3)) != 0 {
+			return true
+		}
+		if lo, _ := peelMiscTermMask.MatchesMasked(left, nil); lo&1 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasInterpreterInvocationStream(b []byte) bool {
+	return hasInterpreterNameStream(b, "/bin/sh") ||
+		hasInterpreterNameStream(b, "/bin/bash") ||
+		hasInterpreterNameStream(b, "powershell")
+}
+
+func hasPHPActionStream(b []byte) bool {
+	for len(b) > 5 {
+		i := fastSeekLowerNeedle(b, "<?php")
+		if i < 0 {
+			return false
+		}
+		after := b[i+5:]
+		end := find2BytesStream(after, '?', '>')
+		var code []byte
+		if end >= 0 {
+			code = after[:end]
+			b = after[end+2:]
+		} else {
+			code = after
+			b = nil
+		}
+		lo, _ := peelPHPScriptMask.MatchesMasked(code, nil)
+		if lo&1 != 0 || (lo&(1<<1) != 0 && lo&(1<<2) != 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnionProjectionStream(b []byte) bool {
+	t := trimASCIISpaceBytes(b)
+	if len(t) < 7 {
+		return false
+	}
+	rule := hasPrefixFoldASCII(t, "rule ") && t[len(t)-1] == '}' && containsMIMEFoldASCII(t, "strings:") && containsMIMEFoldASCII(t, "condition:")
+	alert := hasPrefixFoldASCII(t, "alert ") && peelEdgePlan.MatchSuffix(t)&(1<<4) != 0 && containsMIMEFoldASCII(t, " -> ") && containsMIMEFoldASCII(t, "content:")
+	for len(t) >= 7 {
+		i := fastSeekLowerNeedle(t, "union")
+		if i < 0 {
+			return false
+		}
+		after := t[i+5:]
+		if hasPrefixFoldASCII(after, " select ") || hasPrefixFoldASCII(after, " all select ") || peelEdgePlan.MatchPrefix(after)&(1<<5) != 0 {
+			if !rule && !alert {
+				return true
+			}
+			left := t[:i]
+			quote, oddQuotes := -1, false
+			for qi, c := range left {
+				if c == '"' {
+					quote, oddQuotes = qi, !oddQuotes
+				}
+			}
+			end := findByte(after, '"')
+			if quote < 1 || !oddQuotes || end < 0 {
+				return true
+			}
+			start := trimASCIISpaceBytes(left[:quote])
+			if len(start) == 0 || (start[len(start)-1] != '=' && start[len(start)-1] != ':') {
+				return true
+			}
+			after = after[end+1:]
+		}
+		t = after
+	}
+	return false
+}
+
+func nestedUnionProjectionStream(b []byte) bool {
+	b = trimASCIISpaceBytes(b)
+	if !hasPrefixFoldASCII(b, "select ") || peelEdgePlan.Scan(b)&(1<<8) != 0 {
+		return false
+	}
+	for _, c := range b {
+		switch c {
+		case ';', '\'', '"', '/', '\\', '#', '=', '<', '>', '!':
+			return false
+		}
+	}
+	i := fastSeekLowerNeedle(b, " from (select ")
+	if i < 0 {
+		return false
+	}
+	sub := b[i+7:]
+	cl := findByte(sub, ')')
+	if cl < 0 || findByte(b[:i+7], '(') != i+6 || containsMIMEFoldASCII(sub[cl+1:], "union") {
+		return false
+	}
+	proj := sub[:cl]
+	for _, c := range proj {
+		if c == '(' || c == ')' {
+			return false
+		}
+	}
+	lo, _ := peelMiscTermMask.MatchesMasked(proj, nil)
+	return lo&(1<<3) != 0
+}
+
+func hasExplanatoryParagraphStream(b []byte) bool {
+	for len(b) > 0 {
+		nl := findByte(b, '\n')
+		if nl < 0 {
+			return false
+		}
+		line := trimASCIISpaceBytes(b[:nl])
+		b = b[nl+1:]
+		if len(line) < 80 || line[len(line)-1] != '.' {
+			continue
+		}
+		words := 0
+		for i, c := range line {
+			if isASCIIAlphaByte(c) && (i == 0 || line[i-1] == ' ') {
+				words++
+			}
+		}
+		if words >= 16 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasQuotedSQLNeedleStream(b []byte, test string) bool {
+	for off := 0; off < len(b); {
+		i := fastSeekLowerNeedle(b[off:], test)
+		if i < 0 {
+			return false
+		}
+		i += off
+		off = i + len(test)
+		before := trimASCIISpaceBytes(b[:i])
+		if n := len(before); n == 0 || (before[n-1] != '\'' && before[n-1] != '"' && before[n-1] != ')') {
+			continue
+		}
+		if !hasExplanatoryParagraphStream(before) || !hasExplanatoryParagraphStream(b[off:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasQuotedSQLComparisonStream(b []byte) bool {
+	return hasQuotedSQLNeedleStream(b, " or 1=1") ||
+		hasQuotedSQLNeedleStream(b, " and 1=2") ||
+		hasQuotedSQLNeedleStream(b, " or '1'='1") ||
+		hasQuotedSQLNeedleStream(b, " and '1'='2")
+}
+
+func hasObjectOperatorStream(b []byte) bool {
+	for len(b) > 3 {
+		i := findByte(b, '$')
+		if i < 0 {
+			return false
+		}
+		prefix := b[:i]
+		b = b[i+1:]
+		for len(prefix) > 0 && prefix[len(prefix)-1] <= ' ' {
+			prefix = prefix[:len(prefix)-1]
+		}
+		if len(prefix) > 0 && prefix[len(prefix)-1] != '{' && prefix[len(prefix)-1] != ',' {
+			continue
+		}
+		j := 0
+		for j < len(b) && j < 6 && isASCIIAlphaByte(b[j]) {
+			j++
+		}
+		if j < 2 || j+1 >= len(b) || b[j] != ':' {
+			continue
+		}
+		op := b[:j]
+		if eqFoldASCII(op, "or") || eqFoldASCII(op, "ne") || eqFoldASCII(op, "gt") ||
+			eqFoldASCII(op, "gte") || eqFoldASCII(op, "lt") || eqFoldASCII(op, "lte") ||
+			eqFoldASCII(op, "regex") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWherePredicateStream(b []byte) bool {
+	for off := 0; off < len(b); {
+		i := fastSeekLowerNeedle(b[off:], "$where")
+		if i < 0 {
+			return false
+		}
+		i += off
+		off = i + len("$where")
+		keyEnd := off
+		if i > 0 && (b[i-1] == '"' || b[i-1] == '\'') {
+			if keyEnd == len(b) || b[keyEnd] != b[i-1] {
+				continue
+			}
+			i--
+			keyEnd++
+		}
+		before, after := trimASCIISpaceBytes(b[:i]), trimASCIISpaceBytes(b[keyEnd:])
+		if len(before) > 0 && before[len(before)-1] != '{' && before[len(before)-1] != ',' {
+			continue
+		}
+		if len(after) < 2 || after[0] != ':' {
+			continue
+		}
+		expr := trimASCIISpaceBytes(after[1:])
+		if hasPrefixFoldASCII(expr, "function") {
+			return true
+		}
+		if len(expr) < 2 || (expr[0] != '"' && expr[0] != '\'') {
+			continue
+		}
+		if n := len(before); n > 0 && before[n-1] == '{' {
+			left := trimASCIISpaceBytes(before[:n-1])
+			if len(left) > 0 && left[len(left)-1] == '=' && (hasPrefixFoldASCII(left, "const ") || hasPrefixFoldASCII(left, "let ") || hasPrefixFoldASCII(left, "var ")) {
+				if lo, _ := peelMiscTermMask.MatchesMasked(expr, nil); lo&(1<<1) == 0 {
+					continue
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func matchDBMethodCallStream(method []byte, op string, requireDollar bool) bool {
+	if !hasPrefixFoldASCII(method, op) {
+		return false
+	}
+	arg := trimASCIISpaceBytes(method[len(op):])
+	return len(arg) > 0 && (arg[0] == '{' || arg[0] == '[' || arg[0] == ')') &&
+		(!requireDollar || findByte(arg, '$') >= 0)
+}
+
+func hasDatabaseCallStream(b []byte) bool {
+	for off := 0; off < len(b); {
+		i := fastSeekLowerNeedle(b[off:], "db.")
+		if i < 0 {
+			return false
+		}
+		i += off
+		off = i + 3
+		if i > 0 && isWordByte(b[i-1]) {
+			continue
+		}
+		method := b[off:]
+		for j := 0; j < len(method); j++ {
+			if method[j] == '.' && j > 0 {
+				method = method[j+1:]
+				break
+			}
+			if !isWordByte(method[j]) {
+				break
+			}
+		}
+		if hasPrefixFoldASCII(method, "drop(") ||
+			matchDBMethodCallStream(method, "insert(", false) ||
+			matchDBMethodCallStream(method, "update(", false) ||
+			matchDBMethodCallStream(method, "remove(", false) ||
+			matchDBMethodCallStream(method, "deleteone(", false) ||
+			matchDBMethodCallStream(method, "deletemany(", false) ||
+			matchDBMethodCallStream(method, "find(", true) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCompoundFilterStream(b []byte) bool {
+	if len(b) < 8 || findByte(b, '=') < 0 || (findByte(b, '&') < 0 && findByte(b, '|') < 0) {
+		return false
+	}
+	numericOnly := false
+	for len(b) >= 8 {
+		i := findByte(b, '(')
+		if i < 0 {
+			return false
+		}
+		b = b[i+1:]
+		if len(b) < 7 || (b[0] != '&' && b[0] != '|') || b[1] != '(' {
+			continue
+		}
+		start := b
+		attr := b[2:]
+		for len(attr) > 2 && (attr[0] == '&' || attr[0] == '|' || attr[0] == '!') && attr[1] == '(' {
+			attr = attr[2:]
+		}
+		b = attr
+		numeric := attr[0] >= '0' && attr[0] <= '9'
+		if numericOnly && !numeric {
+			continue
+		}
+		j := 0
+		for j < len(attr) && j < 96 && (isWordByte(attr[j]) || attr[j] == '-' || attr[j] == '.') {
+			j++
+		}
+		if j == 0 || j == len(attr) {
+			continue
+		}
+		if attr[j] == '>' || attr[j] == '<' || attr[j] == '~' {
+			j++
+		}
+		if j == len(attr) || attr[j] != '=' {
+			continue
+		}
+		if peelEdgePlan.Scan(attr[j+1:])&(1<<7) == 0 {
+			return false
+		}
+		if numeric {
+			return true
+		}
+		for _, c := range start {
+			if c == '|' || c == '!' || c == '*' {
+				return true
+			}
+		}
+		numericOnly = true
+	}
+	return false
+}
+
+func hasMailCRLFCommandStream(b []byte, m *[4]uint64) bool {
+	if lo, _ := peelMiscTermMask.MatchesMasked(b, m); lo&(1<<2) != 0 {
+		return true
+	}
+	return peelEdgePlan.Scan(b)&(1<<9) != 0 ||
+		(containsMIMEFoldASCII(b, "capability") && containsMIMEFoldASCII(b, "fetch "))
 }
 
 func isStructUploadFilenameAttack(ff ragel.PathNameFacts) bool {

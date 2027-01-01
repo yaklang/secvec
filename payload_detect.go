@@ -173,6 +173,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		inertHTMLExact  bool
 		inertLine       bool
 		recordLogBen    bool
+		recordLabelBen  bool
 		closedSearch    bool
 		graphSelOnly    bool
 		vulnAssessProbe bool
@@ -332,6 +333,10 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 							act.Chain(ragel.TrackRaw, plAct.ids.pathDotDotMulti).Unfenced == 0 &&
 							(!hasDec || act.Chain(ragel.TrackDecoded, plAct.ids.pathDotDotMulti).Unfenced == 0) {
 							recordLogBen = true
+						}
+						if act.Flag(ragel.TrackRaw, fl.recordLabelBenign) &&
+							loneRecordSignal(&vec, Dim2xFormatProtoAnomaly) {
+							recordLabelBen = true
 						}
 						if act.Register(ragel.TrackRaw, regs.ormVerifyBits)&ormBitStandaloneRecord != 0 &&
 							act.Chain(ragel.TrackRaw, plAct.ids.sqlTimeBlind).Hits == 0 &&
@@ -525,6 +530,8 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		} else if recordLogBen && res.Family == ClassPathTraversal && (!hasSum || !sum.hardExploit) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
+		} else if recordLabelBen && (res.Family == ClassProtoPollution || res.Family == ClassDeserialization) && (!hasSum || !sum.hardExploit) {
+			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		} else if standaloneORM && res.Family == ClassSQLi && (!hasSum || !sum.hardExploit) {
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		} else if hasSum && pre.active == 0 && pre.peak == 0 && sum.zeroChainHits && sum.dominantChainID < 0 && !sum.hardExploit && !sum.inCodeFence &&
@@ -556,7 +563,9 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	}
 	if morphemeDec != 0 && !res.Evidence.InCodeFence && res.Segments == 1 {
 		if morphemeDec&morphemeBitOverflow != 0 {
-			res.Incomplete, res.Review, res.Alert = true, true, false
+			if !(res.Alert && res.Source == PayloadFromBehavior && res.Family == ClassJSONParser) {
+				res.Incomplete, res.Review, res.Alert = true, true, false
+			}
 		} else if morphemeDec&morphemeBitRecover != 0 {
 			d := unpackMorphemeDecision(morphemeDec, morphemeStart, morphemeEnd)
 			sourceDoc := vec[Dim2xSuppressSourceCode] > 0 || vec[Dim2xSuppressMinifiedJS] > 0

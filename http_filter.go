@@ -183,7 +183,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		// Reports can contain full, independently supported field evidence
 		// even when the outer envelope is incomplete. Resource overflow
 		// always requires review and never admits this fallback.
-		if h := c.fieldHint; h.Kind != 0 && !c.islandOverflow && !out.Alert && out.Resolution == 0 && out.PolicyViolation == 0 {
+		if h := c.fieldHint; h.Kind != 0 && (!c.islandOverflow || h.Kind == HTTPBehaviorJSONParser) && !out.Alert && out.Resolution == 0 && out.PolicyViolation == 0 {
 			out.Alert, out.Review, out.Evidence = true, false, h
 			out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: h.Index, Location: h.Location}
 			w.values.basis = HTTPBasisUnknown

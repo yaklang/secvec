@@ -144,9 +144,9 @@ func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, r
 	if (rawFacts|decFacts)&lineLookupHit != 0 {
 		return scalarProof{ClassCRLF, "logback_lookup"}
 	}
-	if (rawFacts|decFacts)&lineEscape != 0 {
+	if (rawFacts|decFacts)&lineEscape != 0 || wire.low&(1<<0x1b) != 0 || norm.low&(1<<0x1b) != 0 {
 		src := raw
-		if decFacts&lineEscape != 0 {
+		if decFacts&lineEscape != 0 || norm.low&(1<<0x1b) != 0 {
 			src = dec
 		}
 		if nonSGRTerminalEscape(src) {

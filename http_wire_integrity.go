@@ -594,7 +594,7 @@ func hasHTTPRequestLineAtStart(line []byte) bool {
 	return findByteSeq(reqRest, http1ProtoMarker) >= 0
 }
 
-func hasCLSurplusSmuggling(raw []byte) bool {
+func hasCLSurplusSmuggling(raw []byte, framed bool) bool {
 	rem := trimASCIISpaceBytes(raw)
 	if len(rem) == 0 || sliceHasPrefixASCII(rem, "x-r") {
 		return false
@@ -602,7 +602,33 @@ func hasCLSurplusSmuggling(raw []byte) bool {
 	if hasEmbeddedHTTPRequestLine(rem) || sliceHasPrefixASCII(rem, "<script") {
 		return true
 	}
-	return containsMIMEFoldASCII(rem, "role=admin") || containsMIMEFoldASCII(rem, "admin=1") || containsMIMEFoldASCII(rem, "admin=true")
+	if containsMIMEFoldASCII(rem, "role=admin") || containsMIMEFoldASCII(rem, "admin=1") || containsMIMEFoldASCII(rem, "admin=true") {
+		return true
+	}
+	// Trailing smuggled HTTP header line (e.g. X-Smuggled: 1, X-Admin: true, Transfer-Encoding: chunked)
+	// after message framing boundary.
+	if colon := findByte(rem[:min(len(rem), 64)], ':'); colon >= 3 && colon+1 < len(rem) {
+		name := rem[:colon]
+		if (sliceHasPrefixASCII(name, "x-") && !sliceHasPrefixASCII(name, "x-r")) ||
+			eqFoldASCII(name, "transfer-encoding") || eqFoldASCII(name, "content-length") ||
+			eqFoldASCII(name, "host") || eqFoldASCII(name, "authorization") || eqFoldASCII(name, "cookie") {
+			valid := true
+			for _, c := range name {
+				if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+					valid = false
+					break
+				}
+			}
+			if valid && len(trimASCIISpaceBytes(rem[colon+1:])) > 0 {
+				return true
+			}
+		}
+	}
+	// Trailing JSON object left over past Content-Length / chunked boundary.
+	if framed && len(rem) >= 7 && rem[0] == '{' && rem[len(rem)-1] == '}' && findByte(rem, ':') > 0 {
+		return true
+	}
+	return false
 }
 
 func (s *httpWireIntegrityState) inspectTrustHeader(kind plans.TrustHeaderKind, hdrName string, vBytes []byte, slotIdx int, untrustedEdge bool) float64 {

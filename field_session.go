@@ -105,6 +105,7 @@ type FieldCoverage struct {
 	Done                                                   bool
 	Status                                                 ragel.GrammarStatus
 	CoreStatus                                             ragel.GrammarStatus
+	CoreFlags                                              uint64
 	Flow                                                   ragel.FlowStats
 	Machine                                                ragel.GrammarStats
 }
@@ -170,7 +171,7 @@ func (s *FieldSession) Coverage() FieldCoverage {
 	f := x.cursor.Stats()
 	coreStatus := x.consumer.coverage.status | x.cursor.CoreStatus()
 	return FieldCoverage{Fields: c.fields, Views: c.views, Projected: c.projected, Shared: c.shared,
-		Partial: c.partial, Unavailable: c.unavailable, Status: c.status, CoreStatus: coreStatus, Done: x.cursor.Done(), WireBytes: f.WireBytes,
+		Partial: c.partial, Unavailable: c.unavailable, Status: c.status, CoreStatus: coreStatus, CoreFlags: x.cursor.Flags(), Done: x.cursor.Done(), WireBytes: f.WireBytes,
 		Flow: f, Machine: x.cursor.Work().GrammarStats}
 }
 

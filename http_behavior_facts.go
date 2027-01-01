@@ -237,7 +237,14 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 				continue
 			}
 			w.recordFieldProofFacts(index, loc, beh, tr)
-			return
+			if w.context.evidence.Kind != 0 {
+				return
+			}
+		}
+	}
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !hasDec {
+			break
 		}
 		if scReg := act.Register(tr, pl.regs.structColdBehavior); scReg != 0 {
 			behCode := scReg & 0xff
@@ -284,7 +291,9 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 						outTr = ragel.TrackDecoded
 					}
 					w.recordFieldProofFacts(index, loc, beh, outTr)
-					return
+					if w.context.evidence.Kind != 0 {
+						return
+					}
 				}
 			}
 		}
@@ -629,6 +638,10 @@ func (w *HTTPRegionWorkspace) resolvePendingNavigation() {
 		if cand.destInfo != 0 && hasOrigin && !sameOrigin && (cand.loc == LocQuery || cand.loc == LocBody) {
 			isHTTP := uint32(cand.destInfo)&(1<<30) != 0
 			isHTTPS := uint32(cand.destInfo)&(1<<31) != 0
+			if isHTTP && (eqFoldTrimJSONKey(cand.name, "file") || eqFoldTrimJSONKey(cand.name, "include") || eqFoldTrimJSONKey(cand.name, "template") || eqFoldTrimJSONKey(cand.name, "filepath") || eqFoldTrimJSONKey(cand.name, "file_path")) {
+				w.recordFieldProofFacts(cand.index, cand.loc, HTTPBehaviorSystemPath, cand.tr)
+				continue
+			}
 			if (isHTTP || isHTTPS) && isExternalRedirectContext(cand.name, rawTarget) {
 				onRootSole := proto.reqPath == "/" &&
 					((cand.loc == LocQuery && proto.queryValueCount == 1) || (cand.loc == LocBody && proto.bodyValueCount == 1))
@@ -1218,12 +1231,15 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 		!st.HasFences && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 &&
 		(st.HexUniEsc == 0 || (container == httpJSON && st.RawByteMask[0]&(1<<'<'|1<<'>') == 0 && st.RawDecodeFlags&ragel.DecodeFlagUnsafeUnicodeEsc == 0)) &&
 		verifyInertHTMLNoHardExploit(act, pl, hasDec) {
-		dst.verifiedStructuredDoc = true
-		dst.verified = HTTPResolvedMetadata
-		if dst.resolution == 0 {
-			dst.resolution = HTTPResolvedMetadata
+		const allowedHTMLDocMask = 1<<(DimPrimXXEEntity-24) | 1<<(DimPrimXSSTagDOM-24) | 1<<(DimPrimXSSEventProto-24) | 1<<(Dim2xSubXSSBreakout-24)
+		if singleFamily(xv[:], allowedHTMLDocMask) {
+			dst.verifiedStructuredDoc = true
+			dst.verified = HTTPResolvedMetadata
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedMetadata
+			}
+			return
 		}
-		return
 	}
 	if act.VisibleFlag(hasDec, fl.inertLineDoc) && !st.HasFences && st.B64Len == 0 && st.BidiMarkHits == 0 &&
 		xv[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk &&

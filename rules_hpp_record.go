@@ -91,14 +91,12 @@ func hppAuthorityConflict(name, a, b []byte) bool {
 		if (fa < 0 || fb < 0) && fa != fb {
 			return true
 		}
-		if eqFoldASCII(name, "amount") {
-			lo, hi := fa, fb
-			if lo > hi {
-				lo, hi = hi, lo
-			}
-			if lo > 0 && hi >= 50.0*lo {
-				return true
-			}
+		lo, hi := fa, fb
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		if lo > 0 && hi >= 10.0*lo {
+			return true
 		}
 	}
 	return false

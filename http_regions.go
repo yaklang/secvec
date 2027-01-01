@@ -170,6 +170,7 @@ type HTTPRegionWorkspace struct {
 	emitSt          httpEmitState
 	queryHPP        httpParamConflictLedger
 	formHPP         httpParamConflictLedger
+	cookieHPP       httpParamConflictLedger
 }
 
 type httpEmitState struct {
@@ -180,6 +181,7 @@ type httpEmitState struct {
 	pendingHeaderPar int
 	pendingKey       string
 	pendingKeyPar    int
+	pendingKeyBad    bool
 	pendingPart      string
 	hasIdentifiers   bool
 	hasFormValue     bool
@@ -358,6 +360,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.emitSt = httpEmitState{}
 	w.queryHPP.reset()
 	w.formHPP.reset()
+	w.cookieHPP.reset()
 	if w.emitFn == nil {
 		w.emitFn = w.emitHTTPRegionField
 	}
@@ -425,11 +428,16 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 				}
 			}
 		}
-		if proto.teCount > 0 && cov.CoreStatus&(ragel.Invalid|ragel.Recovered) == ragel.Invalid|ragel.Recovered &&
-			(proto.sawOpaque || proto.bodyBytes == 0) {
+		if cov.CoreFlags&plans.AmbiguousLength != 0 {
+			proto.smuggling |= HTTPSmuggleCLConflict
+		}
+		if cov.CoreFlags&plans.ChunkExtension != 0 {
 			proto.smuggling |= HTTPSmuggleTEObfuscated
 		}
-		if proto.hasValidCL && proto.teCount == 0 && used > 0 && used < len(rawReq) && hasCLSurplusSmuggling(rawReq[used:]) {
+		if proto.teCount > 0 && cov.CoreStatus&ragel.Invalid != 0 && cov.CoreStatus&(ragel.Recovered|ragel.Partial) != 0 {
+			proto.smuggling |= HTTPSmuggleTEObfuscated
+		}
+		if used > 0 && used < len(rawReq) && hasCLSurplusSmuggling(rawReq[used:], proto.hasValidCL || proto.teCount > 0) {
 			proto.smuggling |= HTTPSmuggleEmbeddedRequest
 		}
 		if proto.teCount > proto.teChunked {
@@ -468,6 +476,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 			w.recordFieldProofFacts(rep-1, LocQuery, HTTPBehaviorHPP, ragel.TrackRaw)
 		} else if rep := w.formHPP.selectedReplacement(); rep > 0 {
 			w.recordFieldProofFacts(rep-1, LocBody, HTTPBehaviorHPP, ragel.TrackRaw)
+		} else if rep := w.cookieHPP.selectedReplacement(); rep > 0 {
+			w.recordFieldProofFacts(rep-1, LocCookie, HTTPBehaviorHPP, ragel.TrackRaw)
+		} else if proto.jsonHPP {
+			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorHPP, ragel.TrackRaw)
 		} else if proto.method == "POST" && proto.queryValueCount > 0 && w.emitSt.hasFormValue {
 			if rep := findCrossLocationQueryFormConflict(b); rep > 0 {
 				w.recordFieldProofFacts(rep-1, LocBody, HTTPBehaviorHPP, ragel.TrackRaw)
@@ -475,9 +487,14 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 		if proto.uploadBehavior {
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorFileUpload, ragel.TrackRaw)
+		} else if beh := scalarBehToHTTP(proto.uploadTupleBeh); beh != 0 && !w.context.telemetry.active && !w.context.securityReport.active && w.context.evidence.Kind == 0 {
+			w.recordFieldProofFacts(0, proto.uploadTupleLoc, beh, ragel.TrackRaw)
 		}
-		if proto.jsonSmuggle && (proto.jsonSawHeaders || proto.jsonSawBody) {
+		if proto.jsonMethodSmuggle || (proto.jsonSmuggle && (proto.jsonSawHeaders || proto.jsonSawBody)) {
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorEmbeddedSmuggling, ragel.TrackRaw)
+		}
+		if proto.jsonDeser {
+			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorDeserialization, ragel.TrackRaw)
 		}
 		if proto.jsonAuthTamper {
 			w.recordFieldProofFacts(0, LocBody, HTTPBehaviorAuthTamper, ragel.TrackRaw)
@@ -591,7 +608,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	v, ok := res.vectorPtr()
 	st := &w.emitSt
 	obsName := st.pendingHeader
-	if id.Part == plans.FlowQueryValue && id.Parent == st.pendingKeyPar {
+	if (id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue) && id.Parent == st.pendingKeyPar {
 		obsName = st.pendingKey
 	}
 	st.proto.observeRequest(res, v, ok, text, raw, obsName, w.framing.UntrustedClientIPHeaders)
@@ -631,6 +648,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		}
 	case plans.FlowQueryName:
 		st.pendingKey, st.pendingKeyPar = text, id.Parent
+		st.pendingKeyBad = hasBadPairKeyMask(&lf.Raw.Mask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
 	case plans.FlowQueryValue:
@@ -639,7 +657,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			name = st.pendingKey
 		}
 	case plans.FlowCookieName:
-		st.pendingKey, st.pendingKeyPar = text, id.Parent
+		st.pendingKey, st.pendingKeyPar, st.pendingKeyBad = text, id.Parent, false
 		loc, locIdx, name = LocCookie, 4, text
 		isIdent = !id.Bare
 	case plans.FlowCookieValue:
@@ -649,6 +667,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		}
 	case plans.FlowFormName:
 		st.pendingKey, st.pendingKeyPar = text, id.Parent
+		st.pendingKeyBad = hasBadPairKeyMask(&lf.Raw.Mask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
 	case plans.FlowFormValue:
@@ -688,7 +707,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		return
 	}
 	if id.Part == plans.FlowJSONName || id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral || (id.Part == plans.FlowOpaque && st.proto.jsonSeen) {
-		st.proto.observeJSONField(id.Part, id.Parent, int32(id.Scope.ID), id.Scope.Tag, text, &w.jsonKeys)
+		st.proto.observeJSONField(id.Part, id.Parent, int32(id.Scope.ID), id.Scope.Tag, uint8(id.Scope.Depth), text, &lf.Raw.Mask, &w.jsonKeys)
 	}
 
 	partial := false
@@ -730,6 +749,15 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		} else if id.Part == plans.FlowFormValue {
 			st.hasFormValue = true
 			w.formHPP.record(name, text, idx, b.slots)
+		} else if id.Part == plans.FlowCookieValue {
+			w.cookieHPP.recordCookie(name, text, idx, b.slots)
+		}
+		if st.pendingKeyBad && id.Parent == st.pendingKeyPar &&
+			(id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue) &&
+			len(name)+1+len(text) <= 512 && !w.context.telemetry.active && !w.context.securityReport.active {
+			if beh, tr := proveSplitAssignmentPair(name, text, id.Part == plans.FlowFormValue); beh != 0 {
+				w.recordFieldProofFacts(idx, loc, beh, tr)
+			}
 		}
 	}
 	if w.work != nil {
@@ -825,6 +853,15 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 						v = &w.vScreenBuf
 					}
 					w.vScreenBuf[DimPrimSensitivePath] = 0
+					w.vScreenBuf[Dim2xMultiPrimConfirm] = 0
+				} else if v[Dim2xFormatProtoAnomaly] >= minHTTPValueRisk && loneRecordSignal(v, Dim2xFormatProtoAnomaly) &&
+					!m.residual && !m.benignSerialized &&
+					res.liveAct.Flag(ragel.TrackRaw, fl.recordLabelBenign) {
+					if v != &w.vScreenBuf {
+						w.vScreenBuf = *v
+						v = &w.vScreenBuf
+					}
+					w.vScreenBuf[Dim2xFormatProtoAnomaly] = 0
 					w.vScreenBuf[Dim2xMultiPrimConfirm] = 0
 				}
 			}
@@ -1250,4 +1287,56 @@ func findCrossLocationQueryFormConflict(pb *httpParamBatch) int {
 		pb.stats.mark(HTTPFieldLimit)
 	}
 	return at + 1
+}
+
+func hasBadPairKeyMask(m *[4]uint64) bool {
+	const (
+		badKeyM0 = (1 << '<') | (1 << '>') | (1 << '%') | (1 << '\'') | (1 << '"') |
+			(1 << '(') | (1 << ')') | (1 << ';') | (1 << ' ') | (1 << '+')
+		badKeyM1 = (1 << ('\\' - 64)) | (1 << ('`' - 64))
+	)
+	return m[0]&badKeyM0 != 0 || m[1]&badKeyM1 != 0 || m[2]|m[3] != 0
+}
+
+func proveSplitAssignmentPair(name, val string, isForm bool) (HTTPBehavior, ragel.TrackKind) {
+	var pbuf [512]byte
+	n := copy(pbuf[:], name)
+	if n+1+len(val) > len(pbuf) {
+		return 0, 0
+	}
+	pbuf[n] = '='
+	n++
+	n += copy(pbuf[n:], val)
+	pair := pbuf[:n]
+	pm := computeBytePresenceMask(pair)
+	if p := proveScalarMasked(pair, &pm); p.family != "" {
+		if beh := scalarBehToHTTP(scalarBehCode(p.family)); beh != 0 &&
+			(beh == HTTPBehaviorActiveMarkup || beh == HTTPBehaviorSQL || beh == HTTPBehaviorCommand ||
+				beh == HTTPBehaviorTemplateProbe || beh == HTTPBehaviorSystemPath || beh == HTTPBehaviorHeaderBoundary ||
+				beh == HTTPBehaviorQueryOperator) {
+			return beh, ragel.TrackRaw
+		}
+	}
+	if maskHas(&pm, '%') || (isForm && maskHas(&pm, '+')) {
+		var dbuf [512]byte
+		if dec, ok := singlePercentDecodeUTF8(pair, isForm, dbuf[:0]); ok && len(dec) >= 4 && len(dec) != len(pair) {
+			dm := computeBytePresenceMask(dec)
+			if p := proveScalarMasked(dec, &dm); p.family != "" {
+				if beh := scalarBehToHTTP(scalarBehCode(p.family)); beh != 0 &&
+					(beh == HTTPBehaviorActiveMarkup || beh == HTTPBehaviorSQL || beh == HTTPBehaviorCommand ||
+						beh == HTTPBehaviorTemplateProbe || beh == HTTPBehaviorSystemPath || beh == HTTPBehaviorHeaderBoundary ||
+						beh == HTTPBehaviorQueryOperator) {
+					return beh, ragel.TrackDecoded
+				}
+			}
+			if dm[2]|dm[3] != 0 {
+				if p := foldedScalarProof(dec); p.family != "" {
+					if beh := scalarBehToHTTP(scalarBehCode(p.family)); beh != 0 {
+						return beh, ragel.TrackDecoded
+					}
+				}
+			}
+		}
+	}
+	return 0, 0
 }

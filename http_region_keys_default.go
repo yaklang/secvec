@@ -19,3 +19,5 @@ func populateWireGateSummary(ragel.FlowActions, *ragel.StreamStats, *segmentSumm
 func evalBase64VariantFallback(*scalarBase64ProveState, *ragel.ActionCtx, []byte, *[4]uint64) int32 {
 	return 0
 }
+
+func matchJSONDeserValue(string, bool) bool { return false }

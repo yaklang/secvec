@@ -32,6 +32,19 @@ const (
 
 var scalarHeads = vecplan.ScalarHeads()
 
+var foldedSQLStmtMask = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
+	{Bit: 0, Text: "union select "}, {Bit: 0, Text: "union all select "},
+	{Bit: 0, Text: "select * from "}, {Bit: 0, Text: "drop table "},
+	{Bit: 0, Text: "drop database "}, {Bit: 0, Text: "insert into "},
+	{Bit: 0, Text: "delete from "}, {Bit: 0, Text: "waitfor delay"},
+	{Bit: 0, Text: "benchmark("}, {Bit: 0, Text: "pg_sleep("},
+	{Bit: 0, Text: "sleep("}, {Bit: 0, Text: " or 1=1"},
+	{Bit: 0, Text: " and 1=1"}, {Bit: 0, Text: "' or '1'='1"},
+	{Bit: 0, Text: "' or 1=1"},
+	{Bit: 1, Text: "select "}, {Bit: 2, Text: " from "},
+	{Bit: 3, Text: "update "}, {Bit: 4, Text: " set "},
+})
+
 func scalarHead(b []byte) uint64 {
 	bits, end := scalarHeads.PrefixClasses(b)
 	if bits&scalarSlash != 0 && (end == len(b) || b[end] == '*' || b[end] == '/') {
@@ -47,6 +60,11 @@ func scalarProduct(b []byte) bool {
 func foldedScalarProof(raw []byte) scalarProof {
 	if len(raw) > maxNumericView || len(raw) < 3 {
 		return scalarProof{}
+	}
+	if hasNonASCIIBytes(raw) {
+		if p := unicodeTruncCRLFProof(raw); p.family != "" {
+			return p
+		}
 	}
 	var view [maxNumericView]byte
 	var lex ragel.LexicalCursor
@@ -84,6 +102,9 @@ func foldedScalarProof(raw []byte) scalarProof {
 	if p := foldedPromptSSRFProof(raw, b); p.family != "" {
 		return p
 	}
+	if p := unicodeTruncCRLFProof(raw); p.family != "" {
+		return p
+	}
 	tb := trimScalar(b)
 	if directoryFoldedWildcard(tb) {
 		return scalarProof{ClassNoSQLiLDAPi, "folded_directory_filter"}
@@ -91,9 +112,18 @@ func foldedScalarProof(raw []byte) scalarProof {
 	if foldedSystemTraversal(tb) {
 		return scalarProof{ClassPathTraversal, "folded_system_path"}
 	}
+	if dp := destinationProof(tb, incidentalDestination, nil); dp.family != "" {
+		return dp
+	}
+	if dp := destinationProof(tb, navigationDestination, nil); dp.family == ClassOpenRedirect {
+		return scalarProof{ClassOpenRedirect, "folded_navigation"}
+	}
 	if findByte(tb, '%') >= 0 && findByte(raw, '%') < 0 {
 		var decBuf [maxNumericView]byte
 		if dec, ok := singlePercentDecodeUTF8(tb, false, decBuf[:0]); ok && len(dec) < len(tb) {
+			if headerTransition(dec) {
+				return scalarProof{ClassCRLF, "folded_percent_crlf"}
+			}
 			if p := proveScalar(dec); p.family != "" {
 				return p
 			}
@@ -107,6 +137,218 @@ func foldedScalarProof(raw []byte) scalarProof {
 	}
 	if transportedSQL(tb, false) {
 		return scalarProof{ClassSQLi, "folded_sql_predicate"}
+	}
+	if hasNonASCIIBytes(raw) {
+		if p := foldedNonASCIICRLFProof(raw, tb); p.family != "" {
+			return p
+		}
+		if p := foldedNonASCIISQLProof(raw, tb); p.family != "" {
+			return p
+		}
+	}
+	if tbm := computeBytePresenceMask(tb); tbm[0]|tbm[1] != 0 {
+		if p := decodedScalarOperationMasked(tb, &tbm); p.family != "" {
+			return p
+		}
+	}
+	return scalarProof{}
+}
+
+func hasNonASCIIBytes(b []byte) bool {
+	for i := 0; i < len(b); i++ {
+		if b[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func foldedNonASCIICRLFProof(raw, tb []byte) scalarProof {
+	hasFWBackslash, hasFWColon := false, false
+	for i := 0; i+2 < len(raw); i++ {
+		if raw[i] == 0xef && raw[i+1] == 0xbc {
+			if raw[i+2] == 0xbc {
+				hasFWBackslash = true
+			} else if raw[i+2] == 0x9a {
+				hasFWColon = true
+			}
+		}
+	}
+	if hasFWBackslash && findByte(tb, '\\') >= 0 {
+		var ubuf [maxNumericView]byte
+		out := 0
+		changed := false
+		for i := 0; i < len(tb) && out < len(ubuf); i++ {
+			if tb[i] == '\\' && i+1 < len(tb) {
+				if tb[i+1] == 'r' || tb[i+1] == 'R' {
+					ubuf[out] = '\r'
+					out++
+					changed = true
+					i++
+					continue
+				}
+				if tb[i+1] == 'n' || tb[i+1] == 'N' {
+					ubuf[out] = '\n'
+					out++
+					changed = true
+					i++
+					continue
+				}
+			}
+			ubuf[out] = tb[i]
+			out++
+		}
+		if changed && headerTransition(ubuf[:out]) {
+			return scalarProof{ClassCRLF, "folded_escaped_crlf"}
+		}
+	}
+	if hasFWColon && findByte(tb, ':') >= 0 {
+		if headerTransition(tb) {
+			return scalarProof{ClassCRLF, "folded_colon_crlf"}
+		}
+		if p := singleLineHeaderSpoofProof(tb); p.family != "" {
+			return p
+		}
+	}
+	return scalarProof{}
+}
+
+func foldedNonASCIISQLProof(raw, tb []byte) scalarProof {
+	if len(tb) < 8 || len(tb) > maxNumericView {
+		return scalarProof{}
+	}
+	var norm [maxNumericView]byte
+	out := 0
+	for i := 0; i < len(tb) && out < len(norm); {
+		c := tb[i]
+		if c == '\t' || c == '\r' || c == '\n' {
+			norm[out] = ' '
+			out++
+			i++
+			continue
+		}
+		if c == 0xe2 && i+2 < len(tb) && tb[i+1] == 0x80 && (tb[i+2] == 0xa8 || tb[i+2] == 0xa9) {
+			norm[out] = ' '
+			out++
+			i += 3
+			continue
+		}
+		norm[out] = c
+		out++
+		i++
+	}
+	nb := norm[:out]
+	lo, _ := foldedSQLStmtMask.Matches(nb)
+	if lo == 0 {
+		return scalarProof{}
+	}
+	matched := lo&(1<<0) != 0 || (lo&(1<<1|1<<2) == (1<<1 | 1<<2)) || (lo&(1<<3|1<<4) == (1<<3 | 1<<4))
+	if !matched {
+		return scalarProof{}
+	}
+	rawLo, _ := foldedSQLStmtMask.Matches(raw)
+	if (rawLo & lo) == lo {
+		return scalarProof{}
+	}
+	return scalarProof{ClassSQLi, "folded_sql_statement"}
+}
+
+// unicodeTruncCRLFProof detects HTTP/Node.js 8-bit Unicode codepoint truncation
+// CRLF injection (e.g. U+FF0D/U+FF0A, U+010D/U+010A, U+0085, U+2028/U+2029)
+// combined with fullwidth ASCII header spelling.
+func unicodeTruncCRLFProof(raw []byte) scalarProof {
+	if len(raw) < 6 || len(raw) > maxNumericView {
+		return scalarProof{}
+	}
+	var buf [maxNumericView]byte
+	out := 0
+	hasBreak := false
+	for i := 0; i < len(raw); {
+		c := raw[i]
+		if c < 0x80 {
+			buf[out] = c
+			out++
+			i++
+			continue
+		}
+		// 2-byte UTF-8: U+0085 (C2 85), U+010A (C4 8A), U+010D (C4 8D)
+		if c == 0xc2 && i+1 < len(raw) && raw[i+1] == 0x85 {
+			buf[out] = '\n'
+			out++
+			hasBreak = true
+			i += 2
+			continue
+		}
+		if c == 0xc4 && i+1 < len(raw) && (raw[i+1] == 0x8a || raw[i+1] == 0x8d) {
+			if raw[i+1] == 0x8d {
+				buf[out] = '\r'
+			} else {
+				buf[out] = '\n'
+			}
+			out++
+			hasBreak = true
+			i += 2
+			continue
+		}
+		// 3-byte UTF-8: U+2028/U+2029 (E2 80 A8/A9), U+560D/U+560A (E5 98 8D/8A), Fullwidth U+FF01..U+FF5E (EF BC 81..EF BD 9E)
+		if c == 0xe2 && i+2 < len(raw) && raw[i+1] == 0x80 && (raw[i+2] == 0xa8 || raw[i+2] == 0xa9) {
+			buf[out] = '\n'
+			out++
+			hasBreak = true
+			i += 3
+			continue
+		}
+		if c == 0xe5 && i+2 < len(raw) && raw[i+1] == 0x98 && (raw[i+2] == 0x8d || raw[i+2] == 0x8a) {
+			if raw[i+2] == 0x8d {
+				buf[out] = '\r'
+			} else {
+				buf[out] = '\n'
+			}
+			out++
+			hasBreak = true
+			i += 3
+			continue
+		}
+		if c == 0xef && i+2 < len(raw) {
+			b1, b2 := raw[i+1], raw[i+2]
+			if b1 == 0xbc && b2 == 0x8d { // U+FF0D -> 0x0D (\r)
+				buf[out] = '\r'
+				out++
+				hasBreak = true
+				i += 3
+				continue
+			}
+			if b1 == 0xbc && b2 == 0x8a { // U+FF0A -> 0x0A (\n)
+				buf[out] = '\n'
+				out++
+				hasBreak = true
+				i += 3
+				continue
+			}
+			if b1 == 0xbc && b2 >= 0x81 && b2 <= 0xbf {
+				buf[out] = b2 - 0x60 // U+FF01..U+FF3F -> 0x21..0x5F
+				out++
+				i += 3
+				continue
+			}
+			if b1 == 0xbd && b2 >= 0x80 && b2 <= 0x9e {
+				buf[out] = b2 - 0x20 // U+FF40..U+FF5E -> 0x60..0x7E
+				out++
+				i += 3
+				continue
+			}
+		}
+		// Unknown non-ASCII byte: preserve
+		buf[out] = c
+		out++
+		i++
+	}
+	if !hasBreak || out < 6 {
+		return scalarProof{}
+	}
+	norm := buf[:out]
+	if headerTransition(norm) {
+		return scalarProof{ClassCRLF, "unicode_crlf_truncation"}
 	}
 	return scalarProof{}
 }
@@ -473,7 +715,12 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 		canResourcePathPreMask(b, m) {
 		famMask |= pfResourcePath
 	}
-	if len(orig) >= 6 && len(orig) <= 1536 && orig[0] != '"' && orig[0] != '-' && m[0]&(1<<'\n'|1<<'\r') != 0 {
+	if len(orig) >= 6 && len(orig) <= 1536 && orig[0] != '"' && orig[0] != '-' &&
+		(m[0]&(1<<'\n'|1<<'\r'|1<<0x1b) != 0 ||
+			(maskHas(m, '%') && (maskHas(m, '0') || maskHas(m, '1') || maskHas(m, '2') || maskLetter(m, 'c') || maskLetter(m, 'e'))) ||
+			(maskHas(m, '\\') && (maskLetter(m, 'r') || maskLetter(m, 'n') || (maskLetter(m, 'u') && maskHas(m, '0')))) ||
+			(maskHas(m, '$') && maskHas(m, '{') && maskHas(m, ':')) ||
+			m[3]&((1<<(0xc2-192))|(1<<(0xc4-192))|(1<<(0xe2-192))|(1<<(0xe5-192))|(1<<(0xef-192))) != 0) {
 		famMask |= pfCRLF
 	}
 	if n >= 6 && n <= maxProofBytes &&

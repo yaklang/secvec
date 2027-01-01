@@ -11,8 +11,9 @@ import (
 func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	result := b.Reg("scalar_launch")
 	m.spec.regs.scalarLaunch = result
+	navResult := m.spec.regs.scalarNavBehavior
 	id := b.RegisterTrackState("scalar_launch", false, func() ragel.TrackState {
-		return &launchState{result: result}
+		return &launchState{result: result, navResult: navResult}
 	})
 	unboundedPOSIX := []string{"/bin/", "/usr/bin/"}
 	for _, interp := range [...]string{"python", "pypy", "perl"} {
@@ -43,6 +44,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		s.n = copy(s.buf[:], mb)
 	}
 	b.OnPrefix(ragel.PrefixSOI, false, runUnbounded, unboundedPOSIX...)
+	b.OnPrefix(ragel.PrefixSOI, true, runUnbounded, `c:\`, "c:/", `d:\`, "d:/")
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, runUnbounded, rawEnv...)
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskDecoded, false, runUnbounded, decEnv...)
 
@@ -50,6 +52,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	// production always takes arguments. Keep POSIX commands case-exact
 	// so capitalized English prose stays inside C99 Batch8.
 	var boundedPOSIX []string
+	var boundedPOSIXPlus []string
 	for _, name := range [...]string{
 		".", "gs", "sh", "su", "cat", "ps", "ls", "nc", "ncat", "netcat",
 		"tar", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
@@ -60,17 +63,25 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"host", "dig", "nslookup", "ping", "ping6", "getent", "git",
 	} {
 		boundedPOSIX = append(boundedPOSIX, name+" ", name+"\t")
+		if len(name) >= 2 {
+			boundedPOSIXPlus = append(boundedPOSIXPlus, name+"+")
+		}
 	}
 	var boundedCaseless []string
+	var boundedCaselessPlus []string
 	for _, name := range [...]string{"dir", "reg", "dir.exe", "reg.exe"} {
 		boundedCaseless = append(boundedCaseless, name+" ", name+"\t")
+		boundedCaselessPlus = append(boundedCaselessPlus, name+"+")
 	}
 	for _, name := range [...]string{
-		"cmd", "curl", "whoami", "ipconfig", "tasklist", "net", "net1", "netstat", "regsvr32", "type", "wmic", "powershell", "pwsh",
+		"cmd", "curl", "whoami", "ipconfig", "systeminfo", "hostname", "tasklist",
+		"quser", "qwinsta", "qprocess", "query", "schtasks", "sc",
+		"net", "net1", "netstat", "regsvr32", "type", "wmic", "powershell", "pwsh",
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
 		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
 	} {
 		boundedCaseless = append(boundedCaseless, name+" ", name+"\t", name+".exe ", name+".exe\t")
+		boundedCaselessPlus = append(boundedCaselessPlus, name+"+", name+".exe+")
 	}
 	runBounded := func(c *ragel.ActionCtx) {
 		mb, z := c.MatchedBytes(), c.MatchEnd()
@@ -80,8 +91,24 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		if c.Track() == ragel.TrackDecoded && !decodedLaunchPossible(c, mb[:z-1]) {
 			return
 		}
-		probe := launchState{result: result}
+		probe := launchState{result: result, navResult: navResult}
 		probe.n = copy(probe.buf[:], mb)
+		if !probe.word(probe.buf[:z], probe.buf[:z-1]) {
+			return
+		}
+		probe.start = z
+		c.EnterSubMachine(id)
+		s := c.TrackState(id).(*launchState)
+		*s = probe
+	}
+	runBoundedPlus := func(c *ragel.ActionCtx) {
+		mb, z := c.MatchedBytes(), c.MatchEnd()
+		if z < 3 || len(mb) != z || c.TrackLen() > 512 {
+			return
+		}
+		probe := launchState{result: result, navResult: navResult, plusOnly: true}
+		probe.n = copy(probe.buf[:], mb)
+		probe.buf[z-1] = ' '
 		if !probe.word(probe.buf[:z], probe.buf[:z-1]) {
 			return
 		}
@@ -92,6 +119,8 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	}
 	b.OnPrefix(ragel.PrefixSOI, false, runBounded, boundedPOSIX...)
 	b.OnPrefix(ragel.PrefixSOI, true, runBounded, boundedCaseless...)
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, runBoundedPlus, boundedPOSIXPlus...)
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, true, runBoundedPlus, boundedCaselessPlus...)
 }
 
 // Each accepting alternative of these productions requires an option.
@@ -142,6 +171,7 @@ const (
 
 type launchState struct {
 	result                ragel.RegID
+	navResult             ragel.RegID
 	start, n              int
 	phase                 launchPhase
 	program               string
@@ -149,6 +179,7 @@ type launchState struct {
 	quote                 byte
 	wrapped, preserveCase bool
 	closed                bool
+	plusOnly              bool
 	output                uint16
 	settingAt, settingEnd uint16
 	phrase                ragel.PhraseReader
@@ -156,7 +187,7 @@ type launchState struct {
 	buf                   [512]byte
 }
 
-func (s *launchState) Reset() { *s = launchState{result: s.result} }
+func (s *launchState) Reset() { *s = launchState{result: s.result, navResult: s.navResult} }
 
 func launchSeparator(ch byte) bool {
 	return ch == ' ' || ch == '\t' || ch == '|' || ch == ';' || ch == '&'
@@ -167,6 +198,15 @@ func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
 	if i >= len(s.buf) {
 		s.phase = launchRejected
 		return false
+	}
+	if s.plusOnly {
+		if ch == ' ' {
+			s.phase = launchRejected
+			return false
+		}
+		if ch == '+' {
+			ch = ' '
+		}
 	}
 	s.buf[i] = ch
 	s.n = i + 1
@@ -261,6 +301,12 @@ func (s *launchState) OnEOF(c *ragel.ActionCtx) {
 		} else if !s.originalLaunch(c) {
 			return
 		}
+	}
+	if s.plusOnly {
+		if s.navResult != 0 && c.Reg(s.navResult) == 0 {
+			c.SetReg(s.navResult, scalarBehCommand|0x1000)
+		}
+		return
 	}
 	c.SetReg(s.result, s.role)
 }

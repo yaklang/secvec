@@ -288,7 +288,8 @@ func (w *HTTPRegionWorkspace) uploadPair(index int, f httpParamRef, m *httpField
 
 func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpFieldMeta) {
 	if c.islandOverflow {
-		if r.Alert && r.Attribution.Source == HTTPAlertBehavior && r.Evidence.Kind == HTTPBehaviorJSONParser {
+		if (r.Alert && r.Attribution.Source == HTTPAlertBehavior && r.Evidence.Kind == HTTPBehaviorJSONParser) ||
+			(c.fieldHint.Kind == HTTPBehaviorJSONParser && r.Resolution == 0 && r.PolicyViolation == 0) {
 			return
 		}
 		r.Incomplete, r.Review, r.Alert = true, true, false

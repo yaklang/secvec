@@ -84,7 +84,7 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 		ids.flags.urlAuthCue, ids.flags.urlSchemePrefix,
 		ids.flags.cleanDangerRedirCandidate, ids.flags.publicDocConfigSlugURL,
 		ids.flags.inertXMLDoc, ids.flags.inertHTMLDoc, ids.flags.inertHTMLExact, ids.flags.inertHTMLSplitTail, ids.flags.inertLineDoc,
-		ids.flags.closedSearch, ids.flags.recordTextBenign, ids.flags.recordLogBenign, ids.flags.pathSensitiveWire,
+		ids.flags.closedSearch, ids.flags.recordTextBenign, ids.flags.recordLogBenign, ids.flags.recordLabelBenign, ids.flags.pathSensitiveWire,
 		ids.flags.settingNameINI, ids.flags.settingNameConfig, ids.flags.ssTrigSettings,
 		ids.flags.inertLinkDec, ids.flags.exactInertLinkDec,
 		ids.flags.embeddedFileWord, ids.flags.proseOrSearchURL, ids.flags.docRefSuppressed,

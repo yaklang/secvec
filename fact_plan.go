@@ -187,7 +187,7 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 				switch part {
 				case plans.FlowQueryName, plans.FlowFormName, plans.FlowCookieName,
 					plans.FlowJSONName, plans.FlowJSONLiteral,
-					plans.FlowSetCookieName, plans.FlowSetCookieValue, plans.FlowPartHeader:
+					plans.FlowSetCookieName, plans.FlowSetCookieValue:
 					field.SkipSubMachines |= (1 << action.subs.structCold) | (1 << action.subs.wireB64Cold)
 				}
 			}

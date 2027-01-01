@@ -319,6 +319,7 @@ type payloadFlagIDs struct {
 	closedSearch            ragel.FlagID
 	recordTextBenign        ragel.FlagID
 	recordLogBenign         ragel.FlagID
+	recordLabelBenign       ragel.FlagID
 	pathSensitiveWire       ragel.FlagID
 	settingNameINI          ragel.FlagID
 	settingNameConfig       ragel.FlagID

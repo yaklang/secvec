@@ -124,10 +124,11 @@ func scalarBehFamily(code int32) string {
 
 const (
 	scalarRareM0 = (1 << 0) | (1 << 8) | (1 << '\t') | (1 << '\n') | (1 << '\v') | (1 << '\f') | (1 << '\r') |
-		(1 << '$') | (1 << '\'') | (1 << '<') | (1 << '>')
+		(1 << 0x1b) | (1 << '$') | (1 << '\'') | (1 << '<') | (1 << '>')
 	scalarRareM1 = (1 << ('\\' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
-	scalarDecM0  = scalarRareM0 | (1 << '"') | (1 << ';') | (1 << '(') | (1 << ')') | (1 << '&') | (1 << '*') |
+	scalarDecCoreM0 = scalarRareM0 | (1 << '"') | (1 << ';') | (1 << '(') | (1 << ')') | (1 << '&') | (1 << '*') |
 		(1 << '!') | (1 << '%') | (1 << ':') | (1 << '=') | (1 << '?') | (1 << '+')
+	scalarDecM0 = scalarDecCoreM0 | (1 << ' ') | (1 << '/')
 	scalarDecM1 = scalarRareM1 | (1 << ('|' - 64)) | (1 << ('{' - 64)) | (1 << ('}' - 64)) | (1 << ('[' - 64)) | (1 << (']' - 64))
 	// Strict mask for TrackDecoded-only scalarDecodedProve: excludes plain URL/KV
 	// delimiters (':', '=', '?', '&', '+', '%') that appear on benign percent-decoded
@@ -138,6 +139,10 @@ const (
 
 func scalarRareByteMask(m *[4]uint64) bool {
 	return m[0]&scalarRareM0 != 0 || m[1]&scalarRareM1 != 0 || m[2]|m[3] != 0
+}
+
+func scalarDecCoreByteMask(m *[4]uint64) bool {
+	return m[0]&scalarDecCoreM0 != 0 || m[1]&scalarDecM1 != 0 || m[2]|m[3] != 0
 }
 
 func scalarDecByteMask(m *[4]uint64) bool {
@@ -195,7 +200,7 @@ func evalScalarDecodedProve(c *ragel.ActionCtx, spec *embedRulesSpec, scratch []
 		return
 	}
 	n := c.TrackLen()
-	if n < 3 || n > maxProofBytes {
+	if n < 3 || n > 16384 {
 		return
 	}
 	st := c.Stats()
@@ -203,6 +208,25 @@ func evalScalarDecodedProve(c *ragel.ActionCtx, spec *embedRulesSpec, scratch []
 		return
 	}
 	mask := &st.NormByteMask
+	if n > maxProofBytes {
+		fb := st.NormTrim.FirstByte
+		if fb != '{' && fb != '[' {
+			return
+		}
+		b := c.Lookbehind(min(n, 8192))
+		if len(b) >= 32 {
+			tb := trimScalar(b)
+			if len(tb) >= 32 && (tb[0] == '{' || tb[0] == '[') {
+				if p := (*quoteIndex)(nil).scan(tb, true, true, true, mask); p.family != "" {
+					if beh := scalarBehCode(p.family); beh != 0 {
+						c.SetReg(spec.regs.scalarProofBehavior, beh)
+						c.SetFlag(spec.flags.scalarProofHit)
+					}
+				}
+			}
+		}
+		return
+	}
 	if !scalarDecByteMask(mask) && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 {
 		return
 	}
@@ -215,7 +239,9 @@ func evalScalarDecodedProve(c *ragel.ActionCtx, spec *embedRulesSpec, scratch []
 		if beh := scalarBehCode(p.family); beh != 0 {
 			if p.family == ClassOpenRedirect && p.chain != "embedded_referer_spoof" && p.chain != "embedded_oss_referer_spoof" {
 				flags := navNoSameOriginFlag(p.chain, b)
-				if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+				if p.chain == "folded_navigation" || hasEvasionUTF8Bytes(mask) {
+					flags = 0
+				} else if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
 					flags |= 0x100
 					if !isStaticResourceTailStream(b) {
 						flags |= 0x400
@@ -309,7 +335,9 @@ func evalScalarProveRare(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, 
 			if !dryRun {
 				if p.family == ClassOpenRedirect && p.chain != "embedded_referer_spoof" && p.chain != "embedded_oss_referer_spoof" {
 					flags := navNoSameOriginFlag(p.chain, b)
-					if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+					if p.chain == "folded_navigation" || hasEvasionUTF8Bytes(mask) {
+						flags = 0
+					} else if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
 						flags |= 0x100
 						if !isStaticResourceTailStream(b) {
 							flags |= 0x400
@@ -345,8 +373,12 @@ const (
 // (fullwidth/BOM 0xef, ZWSP/bidi/space 0xe2, ideographic 0xe3, NBSP/NEL 0xc2,
 // combining 0xcc/0xcd, math/supplementary 0xf0) while skipping normal CJK/Latin UTF-8.
 func hasEvasionUTF8Bytes(m *[4]uint64) bool {
-	const evM3 = (1 << (0xc2 - 192)) | (1 << (0xcc - 192)) | (1 << (0xcd - 192)) |
-		(1 << (0xe2 - 192)) | (1 << (0xe3 - 192)) | (1 << (0xef - 192)) | (1 << (0xf0 - 192))
+	const evM3 = (1 << (0xc2 - 192)) | (1 << (0xc4 - 192)) | (1 << (0xc5 - 192)) |
+		(1 << (0xcc - 192)) | (1 << (0xcd - 192)) |
+		(1 << (0xce - 192)) | (1 << (0xcf - 192)) |
+		(1 << (0xd0 - 192)) | (1 << (0xd1 - 192)) |
+		(1 << (0xe1 - 192)) | (1 << (0xe2 - 192)) | (1 << (0xe3 - 192)) |
+		(1 << (0xef - 192)) | (1 << (0xf0 - 192)) | (1 << (0xf3 - 192))
 	return m[3]&evM3 != 0
 }
 
@@ -431,7 +463,7 @@ func proveScalarFull(b []byte, mask *[4]uint64, c *ragel.ActionCtx, facts litera
 			if p := binaryNulDeserProofStream(b); p.family != "" {
 				return p
 			}
-		} else if maskHas(mask, '%') && maskHas(mask, '0') && n <= 3*maxNumericView {
+		} else if maskHas(mask, '%') && maskHas(mask, '0') && n <= 3*256 {
 			if p := percentNulSQLProofStream(b); p.family != "" {
 				return p
 			}
@@ -439,25 +471,126 @@ func proveScalarFull(b []byte, mask *[4]uint64, c *ragel.ActionCtx, facts litera
 	}
 	// Single-layer JSON/hex-escape peeling on raw track (mirrors v0.4.2 escapedJSONProofDecoded).
 	if c.Track() == ragel.TrackRaw && maskHas(mask, '\\') && n >= 4 && n <= maxProofBytes &&
-		(triggered || hasSlashHexOrOctal(b)) {
+		(triggered || hasSlashHexOrOctal(b) || maskHas(mask, '/')) {
 		if p := proveEscapedJSONScalar(b, scratch); p.family != "" {
 			return p
 		}
 	}
-	// Bounded second/third-layer %25 URL decoding on raw track (only when triggered).
-	if triggered && c.Track() == ragel.TrackRaw && maskHas(mask, '%') &&
-		mask[0]&((1<<'2')|(1<<'5')) == ((1<<'2')|(1<<'5')) && n >= 8 && n <= maxProofBytes &&
-		containsPercent25Fold(b) {
-		if p := proveDoublePercentScalar(b); p.family != "" {
-			return p
+	// RFC 4515 LDAP \XX hex-escape peeling (e.g. \28\29\2a\3d\00) on either raw or already-%-decoded tracks.
+	if maskHas(mask, '\\') && maskHas(mask, '=') && n >= 6 && n <= maxProofBytes {
+		if directoryTransition(b) {
+			return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
+		}
+		var lBuf [maxProofBytes]byte
+		if lb, okL := foldLDAPHexEscapesInto(lBuf[:0], b); okL &&
+			(directoryTransition(lb) || directoryEscapedFilter(lb, false) ||
+				(maskHas(mask, '?') && hasEmbeddedQueryLDAPFilter(lb))) {
+			return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
+		}
+	}
+	// Bounded second/third-layer %25 URL decoding on raw track (only when triggered),
+	// or second-layer %XX peeling on TrackDecoded (already 1-layer URL decoded by Minirehs).
+	if maskHas(mask, '%') && n >= 6 && n <= maxProofBytes {
+		if triggered && c.Track() == ragel.TrackRaw &&
+			mask[0]&((1<<'2')|(1<<'5')) == ((1<<'2')|(1<<'5')) && n >= 8 &&
+			containsPercent25Fold(b) {
+			if p := proveDoublePercentScalar(b); p.family != "" {
+				return p
+			}
+		} else if c.Track() == ragel.TrackDecoded && hasTwoPercentEscapes(b) {
+			var decBuf [maxProofBytes]byte
+			if dec, ok := singlePercentDecodeUTF8(b, true, decBuf[:0]); ok && len(dec) >= 4 && len(dec) < len(b) {
+				dm := computeBytePresenceMask(dec)
+				if p := proveScalarMasked(dec, &dm); p.family != "" {
+					return p
+				}
+				if dm[2]|dm[3] != 0 {
+					if p := foldedScalarProof(dec); p.family != "" {
+						return p
+					}
+				}
+				if directoryTransition(dec) {
+					return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
+				}
+				if maskHas(&dm, '\\') && maskHas(&dm, '=') {
+					var lBuf [maxProofBytes]byte
+					if lb, okL := foldLDAPHexEscapesInto(lBuf[:0], dec); okL &&
+						(directoryTransition(lb) || directoryEscapedFilter(lb, false) ||
+							(maskHas(&dm, '?') && hasEmbeddedQueryLDAPFilter(lb))) {
+						return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
+					}
+				}
+			}
 		}
 	}
 	return scalarProof{}
 }
 
+func foldLDAPHexEscapesInto(dst, src []byte) ([]byte, bool) {
+	changed := false
+	for i := 0; i < len(src); i++ {
+		if src[i] == '\\' && i+2 < len(src) && isHexChar(src[i+1]) && isHexChar(src[i+2]) {
+			v := (decodeHexNibble(src[i+1]) << 4) | decodeHexNibble(src[i+2])
+			if v == 0 || (v >= 0x20 && v <= 0x7e) {
+				dst = append(dst, v)
+				i += 2
+				changed = true
+				continue
+			}
+		}
+		dst = append(dst, src[i])
+	}
+	return dst, changed
+}
+
+func hasEmbeddedQueryLDAPFilter(lb []byte) bool {
+	q := findByte(lb, '?')
+	if q < 0 || q+4 >= len(lb) {
+		return false
+	}
+	qs := lb[q+1:]
+	for i, c := range qs {
+		if c == ' ' || c == '\r' || c == '\n' || c == '#' {
+			qs = qs[:i]
+			break
+		}
+	}
+	for len(qs) > 0 {
+		seg := qs
+		if amp := findByte(qs, '&'); amp >= 0 {
+			seg, qs = qs[:amp], qs[amp+1:]
+		} else {
+			qs = nil
+		}
+		if len(seg) < 4 {
+			continue
+		}
+		if directoryTransition(seg) || parameterCompoundWildcard(seg) {
+			return true
+		}
+		if eq := findByte(seg, '='); eq > 0 && eq+3 < len(seg) {
+			val := seg[eq+1:]
+			if directoryTransition(val) || directoryEscapedFilter(val, false) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func binaryNulDeserProofStream(raw []byte) scalarProof {
-	if len(raw) < 12 || len(raw) > maxProofBytes {
+	if len(raw) < 6 || len(raw) > maxProofBytes {
 		return scalarProof{}
+	}
+	if raw[0] == 0xac && raw[1] == 0xed && raw[2] == 0x00 && raw[3] == 0x05 {
+		return scalarProof{ClassDeserialization, "java_serialized_binary_stream"}
+	}
+	if len(raw) < 12 {
+		return scalarProof{}
+	}
+	if raw[0] == 0x00 && raw[1] == 0x01 && raw[2] == 0x00 && raw[3] == 0x00 && raw[4] == 0x00 &&
+		raw[5] == 0xff && raw[6] == 0xff && raw[7] == 0xff && raw[8] == 0xff {
+		return scalarProof{ClassDeserialization, "dotnet_binaryformatter_stream"}
 	}
 	if raw[0] == 0x04 && raw[1] == 0x08 &&
 		(raw[2] == 'o' || raw[2] == 'u' || raw[2] == 'U' || raw[2] == 'C' || raw[2] == 'e' || raw[2] == 'm' || raw[2] == 'M') {
@@ -466,20 +599,26 @@ func binaryNulDeserProofStream(raw []byte) scalarProof {
 	if raw[0] == 'c' && (raw[1] == 0x00 || raw[1] == 0x01 || raw[1] == 0x02) && otHas(raw, "hessian") {
 		return scalarProof{ClassDeserialization, "java_hessian_gadget_rpc"}
 	}
-	if raw[0] == 0x80 && raw[1] >= 1 && raw[1] <= 5 && otHas(raw, "os.system") {
+	if raw[0] == 0x80 && raw[1] >= 1 && raw[1] <= 5 && (otHas(raw, "os.system") || otHas(raw, "posix") || otHas(raw, "builtins") || otHas(raw, "subprocess")) {
 		return scalarProof{ClassDeserialization, "python_pickle_frame_descriptor"}
 	}
 	return scalarProof{}
 }
 
 func percentNulSQLProofStream(raw []byte) scalarProof {
-	if len(raw) < 12 || len(raw) > 3*maxNumericView {
+	if len(raw) < 12 || len(raw) > 3*256 {
 		return scalarProof{}
 	}
-	var clean [maxNumericView]byte
+	start := 0
+	if len(raw) >= 18 && raw[0] == '%' && raw[3] == '%' &&
+		((eqFoldASCII(raw[1:3], "ff") && eqFoldASCII(raw[4:6], "fe")) ||
+			(eqFoldASCII(raw[1:3], "fe") && eqFoldASCII(raw[4:6], "ff"))) {
+		start = 6
+	}
+	var clean [256]byte
 	n := 0
 	sawNul := false
-	for i := 0; i < len(raw); i++ {
+	for i := start; i < len(raw); i++ {
 		c := raw[i]
 		if c == 0 {
 			return scalarProof{}
@@ -494,24 +633,33 @@ func percentNulSQLProofStream(raw []byte) scalarProof {
 				sawNul = true
 				continue
 			}
-			if (v < 0x20 && v != '\t' && v != '\n' && v != '\r') || v == 0x7f || n >= len(clean) {
+			if (v < 0x20 && v != '\t' && v != '\n' && v != '\r') || v >= 0x7f || n >= len(clean) {
 				return scalarProof{}
 			}
 			clean[n] = v
 			n++
 			continue
 		}
-		if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f || n >= len(clean) {
+		if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c >= 0x7f || n >= len(clean) {
 			return scalarProof{}
 		}
 		clean[n] = c
 		n++
 	}
-	if !sawNul || n < 8 {
+	if !sawNul || n < 6 {
 		return scalarProof{}
 	}
-	if transportedSQL(clean[:n], true) {
+	cb := clean[:n]
+	if n >= 8 && transportedSQL(cb, true) {
 		return scalarProof{ClassSQLi, "nul_split_sql"}
+	}
+	cm := computeBytePresenceMask(cb)
+	if p := proveScalarMasked(cb, &cm); p.family != "" {
+		return p
+	}
+	if maskHas(&cm, '.') && (maskHas(&cm, '/') || maskHas(&cm, '\\')) &&
+		(streamContainsBytes(cb, []byte("../")) || streamContainsBytes(cb, []byte("..\\"))) {
+		return scalarProof{ClassPathTraversal, "nul_split_traversal"}
 	}
 	return scalarProof{}
 }
@@ -543,6 +691,11 @@ func proveEscapedJSONScalar(raw, scratch []byte) scalarProof {
 		}
 		folded := fbuf[:nf]
 		fmask := computeBytePresenceMask(folded)
+		if maskHas(&fmask, 0) {
+			if np := binaryNulDeserProofStream(folded); np.family != "" {
+				return np
+			}
+		}
 		if len(folded) >= 6 && (fmask[0]&objTmplM0 != 0 || fmask[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&fmask)) {
 			if op := objectTemplateScalarProofMasked(folded, &fmask); op.family != "" {
 				return op
@@ -600,6 +753,15 @@ func proveEscapedJSONScalar(raw, scratch []byte) scalarProof {
 			return p
 		}
 	}
+	if dmask[0]&(1<<'/'|1<<':') != 0 || maskHas(&dmask, '\\') {
+		tdec := trimScalar(dec)
+		if dp := destinationProof(tdec, incidentalDestination, nil); dp.family != "" {
+			return dp
+		}
+		if dp := destinationProof(tdec, navigationDestination, nil); dp.family == ClassOpenRedirect {
+			return dp
+		}
+	}
 	hiddenKeyword := false
 	if maskHas(&dmask, '\\') {
 		p := trimScalar(dec)
@@ -610,6 +772,11 @@ func proveEscapedJSONScalar(raw, scratch []byte) scalarProof {
 		hiddenKeyword = startsWithEsc && nf < len(p) && nf > 0 && isASCIIAlphaByte(folded[0])
 		if nf < len(p) && nf > 0 {
 			fmask := computeBytePresenceMask(folded)
+			if maskHas(&fmask, 0) {
+				if np := binaryNulDeserProofStream(folded); np.family != "" {
+					return np
+				}
+			}
 			if len(folded) >= 6 && (fmask[0]&objTmplM0 != 0 || fmask[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&fmask)) {
 				if op := objectTemplateScalarProofMasked(folded, &fmask); op.family != "" {
 					return op
@@ -704,6 +871,12 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 	}
 	if p := proveScalarMasked(b2, &m2); p.family != "" {
 		return p
+	}
+	if maskHas(&m2, '\\') && maskHas(&m2, '=') {
+		var lBuf [maxProofBytes]byte
+		if lb, okL := foldLDAPHexEscapesInto(lBuf[:0], b2); okL && directoryTransition(lb) {
+			return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
+		}
 	}
 	if m2[0]&encBrowsM0 != 0 && encodedBrowserDocument(b2, false) {
 		return scalarProof{ClassXSS, "encoded_document"}
@@ -1013,7 +1186,9 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 		if !dryRun {
 			if p.family == ClassOpenRedirect && p.chain != "embedded_referer_spoof" && p.chain != "embedded_oss_referer_spoof" {
 				flags := navNoSameOriginFlag(p.chain, b)
-				if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+				if p.chain == "folded_navigation" || hasEvasionUTF8Bytes(mask) {
+					flags = 0
+				} else if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
 					flags |= 0x100
 					if !isStaticResourceTailStream(b) {
 						flags |= 0x400
@@ -1105,7 +1280,8 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 						emitted = true
 					}
 				}
-				if emitted && mask[2]|mask[3] == 0 && !maskHas(mask, '%') && !maskHas(mask, '\\') && !maskHas(mask, '$') && !maskHas(mask, '{') {
+				if emitted && !hasReq && !hasJSON && !hasHPP && !hasDest &&
+					mask[2]|mask[3] == 0 && !maskHas(mask, '%') && !maskHas(mask, '\\') && !maskHas(mask, '$') && !maskHas(mask, '{') {
 					return true
 				}
 			}
@@ -1168,6 +1344,13 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			// Classify multipart Content-Disposition filename extension for cross-part correlation.
 			if idx := findFilenameEqStream(b); idx >= 0 {
 				fn := trimFilenameTokenStream(b[idx:])
+				if len(fn) >= 4 && (findByte(fn, '`') >= 0 || find2BytesStream(fn, '$', '(') >= 0 ||
+					findByte(fn, ';') >= 0 || findByte(fn, '|') >= 0 || findByte(fn, '&') >= 0) {
+					fm := computeBytePresenceMask(fn)
+					if p := proveScalarMasked(fn, &fm); recordBeh(p) {
+						return true
+					}
+				}
 				if dot := findLastByte(fn, '.'); dot > 0 && dot+1 < len(fn) {
 					ext := fn[dot+1:]
 					if isPrimaryScriptExt(ext) {
@@ -1264,6 +1447,8 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			if maskHas(mask, '\\') && c.Track() == ragel.TrackRaw && len(b) <= maxProofBytes {
 				if jdec, ok := decodeJSONFieldStream(b, jsonDestBuf[:0], false); ok && len(jdec) >= 6 && len(jdec) < len(b) {
 					evalDest = jdec
+				} else if unN, _ := unescapeJSONIntoStackBufMasked(b, jsonDestBuf[:]); unN >= 6 && unN < len(b) {
+					evalDest = jsonDestBuf[:unN]
 				}
 			}
 			var decDestBuf [maxProofBytes]byte
@@ -1297,7 +1482,9 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 						return false
 					}
 					flags := extraFlags | navNoSameOriginFlag(p.chain, src)
-					if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
+					if p.chain == "folded_navigation" || hasEvasionUTF8Bytes(mask) {
+						flags = 0
+					} else if p.chain == "relative_authority" || p.chain == "protocol_relative" || p.chain == "protocol_relative_redirect" {
 						flags |= 0x100
 						if !isStaticResourceTailStream(src) {
 							flags |= 0x400
@@ -1347,10 +1534,20 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			if !navSet {
 				if p := destinationProof(evalDest, navigationDestination, nil); p.family != "" {
 					navExtra := int32(0x100)
-					if p.chain == "scheme_boundary" && sliceHasPrefixASCII(evalDest, "http%3a%2f%2f") {
+					if hasEvasionUTF8Bytes(mask) && foldedScalarProof(b).chain == "folded_navigation" {
+						navExtra = 0
+					} else if p.chain == "scheme_boundary" && sliceHasPrefixASCII(evalDest, "http%3a%2f%2f") {
 						navExtra |= 0x2000
 					}
-					emitDestProof(p, evalDest, navExtra)
+					if emitDestProof(p, evalDest, navExtra) {
+						return true
+					}
+				} else if tb := trimScalar(evalDest); len(tb) >= 6 && len(tb) < len(evalDest) {
+					if p := destinationProof(tb, navigationDestination, nil); p.family != "" {
+						if emitDestProof(p, tb, 0x100) {
+							return true
+						}
+					}
 				}
 			}
 			if !navSet && c.Track() == ragel.TrackRaw && maskHas(mask, '%') && mayBePercentNavScalar(evalDest) {
@@ -1389,6 +1586,20 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 		if hasProve || hasJSON || hasReq || hasUpl || hasHPP || hasDestTrig || hasTmpl || hasChain || scalarRareByteMask(mask) {
 			if p := proveScalarFull(b, mask, c, facts, hasProve || hasJSON || hasReq || hasUpl || hasHPP || hasDestTrig || hasTmpl || hasChain, provedMasked, scratch); recordBeh(p) {
 				return true
+			}
+			if hasProve && c.Track() == ragel.TrackRaw && maskHas(mask, '%') && n >= 6 && n <= 512 {
+				var pdecBuf [512]byte
+				if dec, ok := singlePercentDecodeUTF8(b, false, pdecBuf[:0]); ok && len(dec) >= 4 && len(dec) < len(b) {
+					dm := computeBytePresenceMask(dec)
+					if p := proveScalarMasked(dec, &dm); recordBeh(p) {
+						return true
+					}
+					if dm[2]|dm[3] != 0 {
+						if p := foldedScalarProof(dec); recordBeh(p) {
+							return true
+						}
+					}
+				}
 			}
 		}
 	} // end if n <= maxProofBytes && !st.HasFences
@@ -1996,6 +2207,7 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	f.closedSearch = b.ObservationFlag()
 	f.recordTextBenign = b.ObservationFlag()
 	f.recordLogBenign = b.ObservationFlag()
+	f.recordLabelBenign = b.ObservationFlag()
 	f.settingNameINI = b.ObservationFlag()
 	f.settingNameConfig = b.ObservationFlag()
 	f.settingBodyINI = b.ObservationFlag()
@@ -2095,9 +2307,16 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		" http/1.", " http/2", " http/0.9", "transfer-encoding", "content-length:",
 		"\npost ", "\nget ", "\nput ", "\ndelete ", "\nhead ", "\noptions ", "\npatch ",
 		"0\r\n\r\n", "0\n\n", "\\r\\n", ":method", ":path", ":authority",
+		"grpc-status", "grpc-message", "grpc-encoding", "grpc-timeout", "application/grpc",
+		"sec-websocket-extensions", "sec-websocket-key", "sec-websocket-version",
+		"x-forwarded-user:", "x-remote-user:", "x-auth-user:", "x-original-url:", "x-rewrite-url:", "trailer:",
 	))
 	ruleTrig(f.ssTrigReqRec, b.GuardLineStart(ciLitGroup(b,
 		"http/1.", "http/2", "transfer-encoding", "content-length", "pri * ",
+		"host:", "forwarded:", "true-client-ip:", "cf-connecting-ip:", "client-ip:",
+		"x-forwarded-", "x-real-ip:", "x-original-url:", "x-rewrite-url:",
+		"x-http-method", "x-method-override", "proxy-authorization:",
+		"upgrade:", "connection:", ":authority:", ":method:", ":path:", ":scheme:",
 	)))
 	b.RuleFlag(f.bodyChunkZeroTerm, b.GuardTrack(ragel.TrackMaskRaw, b.Lit("\r\n0\r\n\r\n")))
 	b.RuleFlag(f.bodyChunkTrailer, b.GuardTrack(ragel.TrackMaskRaw, b.Lit("\r\n0\r\n:")))
@@ -2115,13 +2334,21 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	// 2. Upload filenames, multipart excerpts, server upload configs, & benign file records.
 	ruleTrig(f.ssTrigUpload, b.GuardLineStart(ciLitGroup(b,
 		"addtype ", "sethandler ", "addhandler ", "forcetype ",
-		"php_value ", "php_flag ", "auto_prepend", "auto_append",
+		"php_value ", "php_flag ", "php_admin_value ", "php_admin_flag ",
+		"auto_prepend", "auto_append", "allow_url_include",
+		"errordocument ", "rewriterule ", "rewritemap ", "setenvif", "options ",
 	)))
 	ruleTrig(f.ssTrigUpload, ciLitGroup(b,
-		"content-disposition:", "filename=", "filename*=",
-		".php", ".pht", ".phar", ".jsp", ".jspx", ".asp", ".aspx", ".ashx", ".asmx",
-		".cfm", ".cgi", ".war", ".htaccess", "web.config", ".user.ini", "::$data", ".shtml",
+		"content-disposition:", "filename=", "filename*=", "filename:", "filename*0",
+		"mkcol /", "proppatch /", "x-upload-path:", "x-target-path:", "x-file-name:", `"upload_dir"`, `"target_dir"`,
+		".php", ".pht", ".phar", ".phtml", ".jsp", ".jspx", ".asp", ".aspx", ".ashx", ".asmx",
+		".asa", ".cer", ".cdx", ".cmd", ".msi", ".scr", ".vbs", ".vsi", ".cfc", ".cpl", ".asax", ".jspf", ".jspa",
+		".pl.", ".py.", ".rb.", ".inc.",
+		".cfm", ".cgi", ".war", ".htaccess", ".htpasswd", "web.config", ".user.ini", "::$data", ".shtml",
+		".exe", ".dll", ".bat", ".ps1", ".hta", ".sh.", ".config.", ".ini.",
+		"ld_preload", "setenv ", "linkname=",
 	))
+	ruleTrig(f.ssTrigUpload, b.GuardAtEnd(ciLitGroup(b, ".pl", ".sh", ".py", ".rb")))
 	ruleTrig(f.ssTrigUpload, b.Lit("\xe2\x80\xae"))
 	ruleTrig(f.ssTrigUpload, b.Lit("\xef\xbc\x8e"))
 
@@ -2143,15 +2370,23 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	ruleTrig(f.ssTrigJSON, b.Lit("\xef\xbb\xbf{"))
 	ruleTrig(f.ssTrigJSON, b.Lit("{\"／／"))
 	ruleTrig(f.ssTrigJSON, ciLitGroup(b,
-		"\"cmd\"", "\"command\"", "\"exec\"", "\"admin\"", "\"role\"",
+		"\"cmd\"", "\"command\"", "\"exec\"", "\"admin\"", "\"role\"", "\"roles\"",
+		"\"perm\"", "\"permission\"", "\"permissions\"",
+		"\"$defs\"", "\"anyof\"", "\"oneof\"", "\"allof\"",
+		"\"user_role\"", "\"account_role\"", "\"access_level\"", "\"privileges\"",
 		"\"scripts\"", "\"script\"", "\"shell\"", "\"sh\"", "\"run\"", "\"inline\"",
 		"\"entrypoint\"", "\"pre_hook\"", "\"post_hook\"", "\"preinstall\"", "\"postinstall\"",
 		"\"execstart\"", "\"execstop\"", "\"securitycontext\"", "\"hostpath\"", "\"jsonrpc\"",
+		"\"privileged\"", "\"allowprivilegeescalation\"", "\"capabilities\"", "\"mountpath\"",
+		"\"alg\"", "\"kid\"", "\"_method\"", "\"http_method\"", "\"x-http-method-override\"",
+		"\"content-length\"", "\"content_length\"", "\"transfer-encoding\"",
+		"\"unit_price\"", "\"artifact_uri\"",
 		"\"__proto__\"", "\"constructor\"", "\"prototype\"", "\"@type\"",
 		"\"$where\"", "\"$ne\"", "\"$gt\"", "\"$lt\"", "\"$regex\"", "\"$eq\"",
 		"\"$in\"", "\"$nin\"", "\"$exists\"", "\"$expr\"", "\"$function\"",
 		"\"$accumulator\"", "\"$lookup\"", "\"$set\"", "\"$or\"", "\"$and\"", "\"$ref\"",
-		"\"isadmin\"", "\"is_admin\"", "\"permission\"", "\"privilege\"",
+		"\"match_all\"", "\"mapreduce\"",
+		"\"isadmin\"", "\"is_admin\"", "\"privilege\"",
 		"\" role", "\" admin", "\" cmd", "role \"", "admin \"", "cmd \"",
 		":nan", ":infinity", ":-infinity", ":+1", ":+0", ":0x", ": 0x",
 		"\\u0000", "\\u00", ",}", ",]",
@@ -2161,10 +2396,17 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	ruleTrig(f.ssTrigHPP, ciLitGroup(b,
 		"%2526", "%26role", "%26admin", "%26amount", "%26price",
 		"%26action", "%26email", "%26account", "%26status", "%26perm", "%26scope", "%26token",
+		"%26user", "%26cmd", "%26is_admin", "%26total", "%26cost",
 		"]=", ";&", "&&", ";;",
-		"&role=", "&admin=", "&amount=", "&price=",
+		"&role=", "&roles=", "&user_role=", "&account_role=", "&access_level=",
+		"&admin=", "&is_admin=", "&isadmin=", "&amount=", "&price=", "&unit_price=",
 		"&action=", "&email=", "&account=", "&status=", "&perm", "&scope=", "&token=",
-		";role=", ";admin=", ";user=", ";id=", ";amount=", ";price=",
+		"&user=", "&username=", "&cmd=", "&access=", "&approved=", "&_method=", "&http_method=", "&privileges=",
+		"user.role=", "user.admin=", "is.admin=", "role.=", "admin.=", "id=admin", "=admin&id=",
+		";role=", ";admin=", ";is_admin=", ";user=", ";id=", ";amount=", ";price=",
+		";action=", ";scope=", ";perm", ";cmd=", ";status=", ";token=",
+		"=user,admin", "=guest,admin", "=false,true", "=0,1", "=read,write",
+		"=view,delete", "=public,private", "=pending,approved", "=user,root", "=member,admin", "=get,delete",
 	))
 
 	// 6. Dangerous URL schemes, relative authority redirects, and internal SSRF destinations.
@@ -2192,7 +2434,7 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"://127.", "://169.254.", "://10.", "://192.168.", "://172.", "://localhost",
 		"://0.", "://0x", "://[", "://.", "@127.", "@localhost", "@169.254.",
 		"%40127.", "%40localhost", "%40169.254.", "%400.", "%40[",
-		":/\\", ":\\/", ":\\\\", "///", "http:\\", "https:\\",
+		":/\\", ":\\/", ":\\\\", "///", "/\\/", "http:\\", "https:\\",
 		"%2f%5c", "%5c%2f", "%5c%5c", "%252f%252f",
 		".com.", ".net.", ".org.", ".edu.", ".gov.", ".example.", "example-",
 		"xn--", "window.location", "http-equiv",
@@ -2205,6 +2447,28 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 
 	// 7. Sparse literal proofs with no rare syntax punctuation (zero wakeups on clean WCP fields).
 	b.PrefixFlag(ragel.PrefixTrimSOI, false, f.ssTrigProve, "|")
+	b.PrefixFlag(ragel.PrefixTrimSOI, true, f.ssTrigProve,
+		"/admin.", "/internal.", "/manager.", "/actuator.", "/console.",
+		"/admin ", "/admin%20", "/admin%09", "/internal ", "/internal%20",
+		"/manager ", "/manager%20", "/actuator ", "/actuator%20", "/console ", "/console%20",
+		"?callback=", "?jsonp=", "?cb=",
+	)
+	b.PrefixFlag(ragel.PrefixSOI, true, f.ssTrigProve,
+		"mv ", "cp ", "rm ", "chmod ", "chown ", "echo ", "which ", "while ",
+		"touch ", "mkdir ", "dd ", "kill ", "head ", "tail ", "grep ",
+		"id;", "id|", "id&", "pwd;", "env;",
+		"_users/_all_docs", "_all_docs?", "_search?q=*:*",
+	)
+	ruleTrig(f.ssTrigProve, b.GuardLineStart(ciLitGroup(b,
+		"host :", "accept: text/event-stream", "accept:text/event-stream", "ysoserial:",
+		"x-original-host:", "x-internal-request:", "x-backend-server:",
+		"x-originating-ip:", "x-client-ip:", "x-remote-ip:", "x-remote-addr:",
+		"x-custom-ip-authorization:", "x-original-remote-addr:", "x-cluster-client-ip:",
+		"x-proxyuser-ip:", "x-api-user:", "x-admin:", "x-admin-role:",
+		"x-authenticated-user:", "x-role:", "x-user:", "x-api-key:",
+		"x-auth-request-user:", "x-auth-token:", "x-original-uri:",
+		"x-override-url:", "x-forwarded-uri:",
+	)))
 	ruleTrig(f.ssTrigProve, ciLitGroup(b,
 		"_method", "method=delete", "method=put", "method=patch", "__viewstate", "__eventvalidation",
 		"org.apache", "com.sun.", "java.lang.", "java.util.", "javax.", "objectinputstream", "readobject", "ro0ab",
@@ -2230,9 +2494,39 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"data:text/html", ";base64,", "base64%2c", "vbscript:", "javascript:", "%252f", "%253c", "%257b", "%2527", "%2522", "%253b", "%257c", "+adw",
 		"onerror=", "onload=", "onfocus=", "onmouseover=", "onclick=", "ontoggle=", "srcdoc=",
 		"fromcharcode", "document.cookie", "document.domain",
+		"location.assign", "location.replace", "location.href", "insertadjacenthtml",
+		"createcontextualfragment", "document.location", "document.body.",
+		"document.open(", "document.writeln(", "window.open(", "window.eval(", "setattribute(",
+		"&callback=", "&jsonp=",
+		"onnx.load(", "onnxruntime.inferencesession(", "torch.load(", "torch.jit.load(",
+		"keras.models.load_model(", "\"__lambda__\"", "tokenizer_config.json",
+		"node-serialize", "channelservices+crossappdomaindelegate", "_$$nd_func$$_",
+		"session.serialize_handler", "php_session_upload_progress", "ysoserial",
+		"dgcimpl_stub", "remoteobjectinvocationhandler", "commonscollections", "commonsbeanutils",
+		"%26id%3d", "%3d1%26", "%3d0%26",
+		"';return", "\";return", "';sleep", "\";sleep", "';while", "\";while",
+		"';var ", "\";var ", "';this.", "\";this.",
+		"\";i:", "\";s:", "\";a:", "\";o:", "\";b:", "\";n;",
+		"marshal.load", "marshal.restore", "fromxml(", "xstream", "binaryformatter",
+		"enabledefaulttyping", "activatedefaulttyping", "crossappdomain", "unicastref",
+		"external_data", "esotericsoftware", "kryo", "|o:", "|a:",
+		"eval.me(", ".execute()", "kernel.eval", "instance_eval", "process.binding(", "spawnsync(",
+		";id", "; sh", "; cat", "; ls", "; env", "; curl", "; wget", "; nc ", "; sleep", "; echo", "; bash", "; python",
+		"; rm ", "; mv ", "; cp ", "; mkdir", "; touch", "; chmod", "; chown", "; dd ", "; find ", "; kill ", "; tar ", "; head ", "; tail ", "; grep ", "; awk ", "; sed ", "; id", "; whoami", "; uname", "; pwd", "; ps", "; ping ", "; dig ", "; nslookup", "; cmd ",
+		";cat", ";sh", ";bash", ";ls", ";nc", ";curl", ";wget", ";python", ";perl", ";php", ";uname", ";whoami", ";env", ";echo", ";rm ", ";touch", ";chmod", ";ps", ";pwd",
+		"& cmd ", "& sh ", "& bash ", "& cat ", "& rm ", "& mv ", "& cp ", "& id", "& whoami", "& curl ", "& wget ", "& ping ", "& mkdir",
+		"&id", "&cat", "&sh", "&bash", "&curl", "&wget", "&nc", "&ls", "&whoami", "&uname",
+		"/usr/bin/", "cat /", "ping -c", "--exec=", "--eval", "-o proxy", "--upload-pack", "--to-command",
+		"fragment ",
+		"classpath:", "jrt:/", "/proc/", "/.;/", "~1/", "~1*", "mlflow", "models:/", "tracking_uri",
+		"..%2f", "%2f..", "%2e/", "/%2e", "%3b/", "/%3b", "%5c..", "..%5c", "/%2f",
+		"%c0%", "%c1%", "%e0%80", "%f0%80",
+		"innerhtml", "outerhtml", "document.write",
+		"history.pushstate", "history.replacestate",
 		"&#x", "&#60", "&#34", "&#39", "{{", "{%", "#{", "${",
 		"\\u003c", "\\u0027", "\\u0022", "\\u0024", "\\x3c", "\\x27", "\\x22", "\\x00",
 	))
+	ruleTrig(f.ssTrigProve, b.GuardAtEnd(ciLitGroup(b, ".txt?")))
 }
 
 func isStaticResourceTailStream(b []byte) bool {
@@ -2895,6 +3189,8 @@ func isVoidHTMLTagStream(name []byte) bool {
 
 func validateHTMLAttrsStream(attrs []byte) bool {
 	i, n := 0, len(attrs)
+	hasHiddenType := false
+	hasCSRFName := false
 	for i < n {
 		for i < n && (attrs[i] == ' ' || attrs[i] == '\t' || attrs[i] == '\r' || attrs[i] == '\n') {
 			i++
@@ -2952,8 +3248,23 @@ func validateHTMLAttrsStream(attrs []byte) bool {
 			if len(val) == 0 || val[0] != '/' || (len(val) >= 2 && (val[1] == '/' || val[1] == '\\')) || findByte(val, ':') >= 0 {
 				return false
 			}
+			if eqFoldASCII(attrName, "action") && isSensitiveFormActionStream(val) {
+				return false
+			}
 		}
-		// Reject text/plain CSRF enctypes and non-benign meta http-equiv directives (e.g. refresh / set-cookie).
+		// Reject text/plain CSRF enctypes, non-CSRF hidden inputs, PUT/DELETE/PATCH methods, and non-benign meta http-equiv directives.
+		if eqFoldASCII(attrName, "method") && (eqFoldASCII(val, "put") || eqFoldASCII(val, "delete") || eqFoldASCII(val, "patch")) {
+			return false
+		}
+		if eqFoldASCII(attrName, "type") && eqFoldASCII(val, "hidden") {
+			hasHiddenType = true
+		}
+		if eqFoldASCII(attrName, "name") &&
+			(containsMIMEFoldASCII(val, "csrf") || containsMIMEFoldASCII(val, "xsrf") ||
+				containsMIMEFoldASCII(val, "token") || containsMIMEFoldASCII(val, "nonce") ||
+				eqFoldASCII(val, "state") || eqFoldASCII(val, "utf8")) {
+			hasCSRFName = true
+		}
 		if eqFoldASCII(attrName, "enctype") && eqFoldASCII(val, "text/plain") {
 			return false
 		}
@@ -2962,7 +3273,19 @@ func validateHTMLAttrsStream(attrs []byte) bool {
 		}
 		i++
 	}
+	if hasHiddenType && !hasCSRFName {
+		return false
+	}
 	return true
+}
+
+func isSensitiveFormActionStream(val []byte) bool {
+	return containsMIMEFoldASCII(val, "/admin") || containsMIMEFoldASCII(val, "/delete") ||
+		containsMIMEFoldASCII(val, "/transfer") || containsMIMEFoldASCII(val, "/password") ||
+		containsMIMEFoldASCII(val, "/passwd") || containsMIMEFoldASCII(val, "/role") ||
+		containsMIMEFoldASCII(val, "/promote") || containsMIMEFoldASCII(val, "/grant") ||
+		containsMIMEFoldASCII(val, "/withdraw") || containsMIMEFoldASCII(val, "/pay") ||
+		containsMIMEFoldASCII(val, "/remove") || containsMIMEFoldASCII(val, "/reset")
 }
 
 // checkInertHTMLOrMIMEHTMLStream verifies either a direct passive HTML page

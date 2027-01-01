@@ -81,7 +81,7 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		SkipTracks:           (1 << ragel.TrackRaw) | (1 << ragel.TrackBase64),
 	})
 	b.SetSubMachineEOFGuard(s.subs.scalarBase64Prove, ragel.SubEOFGuard{
-		RequireByteMask: [4]uint64{scalarDecM0, scalarDecM1, ^uint64(0), ^uint64(0)},
+		RequireByteMask: [4]uint64{scalarDecM0 | (1 << ' ') | (1 << '/'), scalarDecM1, ^uint64(0), ^uint64(0)},
 		HasByteMask:     true,
 		RequireMinLen:   3,
 		SkipTracks:      (1 << ragel.TrackRaw) | (1 << ragel.TrackDecoded),
@@ -256,7 +256,8 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 		n := ctx.TrackLen()
 		st := ctx.Stats()
 		if ctx.Track() != ragel.TrackDecoded || n < 3 || n > maxProofBytes || st.HasFences ||
-			(!scalarDecByteMask(&st.NormByteMask) && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0) {
+			(!scalarDecByteMask(&st.NormByteMask) && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0) ||
+			(ctx.Flag(s.flags.uriSchemeHTTP) && !scalarDecCoreByteMask(&st.NormByteMask) && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0) {
 			entered &^= 1 << s.subs.scalarDecodedProve
 		}
 	}
