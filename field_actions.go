@@ -21,14 +21,9 @@ type FieldActionFacts struct {
 	State      FieldState
 	Missing    projector.Requirement
 	Actions    ragel.FlowActions
-	// Source is the unsampled model input, which may already be decoded.
-	// Original is the complete transport spelling, before that transform.
-	// They are borrowed for the same notification as Actions. Neither
-	// requests new work or substitutes a selected window for the whole.
-	Source      ragel.FlowActions
-	HasSource   bool
-	Original    ragel.FlowActions
-	HasOriginal bool
+	// Source aliases Actions on an unchanged spelling when subscribed.
+	Source    ragel.FlowActions
+	HasSource bool
 }
 
 // ActionRawSpan maps an action interval to the absolute envelope in
@@ -46,7 +41,7 @@ func (f FieldActionFacts) ActionRawSpan(from, to int) (int, int, bool) {
 // and before any bytes have been consumed. It never requests an extra pass.
 // Reset detaches the subscriber. Only bound productions emit results.
 func (s *FieldSession) ObserveActions(emit func(FieldActionFacts)) error {
-	if s == nil || (s.session.consumer.observe == nil && s.session.consumer.observePtr == nil) || s.session.cursor.Done() || s.session.cursor.Stats().WireBytes != 0 {
+	if s == nil || s.session.consumer.observe == nil || s.session.cursor.Done() || s.session.cursor.Stats().WireBytes != 0 {
 		return errors.New("secvec: bind field actions before feeding the session")
 	}
 	s.session.consumer.actions = emit

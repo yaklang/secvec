@@ -16,8 +16,9 @@ import (
 // Ranking priority is separate from the final request decision.
 type HTTPRegionRanker struct {
 	httpForest
-	sparseZero         [][]uint8
 	bands              []httpRankBand
+	zeroBands          []httpRankBand
+	scalarBands        []httpRankBand
 	deferred           []httpRankGuard
 	shallow            []httpTreeBlock
 	zeroSignalFast     bool
@@ -47,14 +48,16 @@ func DecodeHTTPRegionRanker(data []byte) (*HTTPRegionRanker, error) {
 	if err != nil {
 		return nil, err
 	}
+	bands := compileRankBands(m)
 	out := &HTTPRegionRanker{
-		httpForest: *m,
-		bands:      compileRankBands(m),
-		deferred:   compileRankDeferral(m),
-		shallow:    compileHTTPBlocks(m.trees, 3),
+		httpForest:  *m,
+		bands:       bands,
+		zeroBands:   filterRankBands(bands, zeroActionNonZeroDim),
+		scalarBands: filterRankBands(bands, scalarNonZeroDim),
+		deferred:    compileRankDeferral(m),
+		shallow:     compileHTTPBlocks(m.trees, 3),
 	}
 	out.compileZeroSignalFastTables()
-	out.compileSparseZero()
 	return out, nil
 }
 
@@ -205,6 +208,69 @@ func (m *HTTPRegionRanker) probability(prefix []float32) float32 {
 		return p
 	}
 	return m.fullProbability(prefix)
+}
+
+func zeroActionNonZeroDim(f uint8) bool {
+	if f <= DimHeadTailDiverge {
+		return f != DimURLEncodeDensity && f != DimNestedEncodeDepth && f != DimCommentNullSignal
+	}
+	if f >= TransitionDimStart && f < SketchDimStart+SketchDimCount {
+		return true
+	}
+	return f == Dim2xSuppressProse || f == Dim2xSuppressSafeURI || f == Dim2xSuppressCleanStruct
+}
+
+func scalarNonZeroDim(f uint8) bool {
+	if f <= DimTokenSwitchRate {
+		return f != DimStructuredLike && f != DimURIPathLike && f != DimBinaryCtrlRatio
+	}
+	if f >= TransitionDimStart && f < SketchDimStart+SketchDimCount {
+		return true
+	}
+	return f == DimHeadTailDiverge || f == Dim2xSuppressCleanStruct
+}
+
+func filterRankBands(bands []httpRankBand, active func(uint8) bool) []httpRankBand {
+	if len(bands) == 0 {
+		return nil
+	}
+	out := make([]httpRankBand, len(bands))
+	for i, b := range bands {
+		var keep []httpRankGuard
+		for _, g := range b.guards {
+			if active(g.feature) || g.upper < 0 {
+				keep = append(keep, g)
+			}
+		}
+		b.guards = keep
+		out[i] = b
+	}
+	return out
+}
+
+func (m *HTTPRegionRanker) tryBandRankFiltered(prefix []float32, pending bool, bands []httpRankBand) (float32, bool) {
+	dens := prefix[DimSymbolDensity]
+	for i := range bands {
+		b := &bands[i]
+		if dens <= b.through {
+			if pending && b.needsSpectrum {
+				return 0, false
+			}
+			for _, g := range b.guards {
+				if !(prefix[g.feature] <= g.upper) {
+					return 0, false
+				}
+			}
+			if g := b.grid; g != nil {
+				a := rankCell(prefix[DimNumericPurity], g.cuts[0])
+				j := rankCell(prefix[DimPayloadLenLog], g.cuts[1])
+				k := rankCell(prefix[DimCaseFlipRate], g.cuts[2])
+				return g.prob[a*9+j*3+k], true
+			}
+			return b.probability, true
+		}
+	}
+	return 0, false
 }
 
 // A match certifies a path through every tree. A missing coordinate

@@ -181,7 +181,7 @@ func evaluateGhostNarrowing(nf ragel.NarrowingFacts, isFilename, allowHeaderCRLF
 
 	// 1. Upload Filename Extension & Path Traversal Cast
 	if (isFilename || has(nf.Mask, gnBitFilenameAttr)) && winHas('.') &&
-		((nf.TokenEndMask[0] &^ nf.TokenEndPlain[0]) & (uint64(1) << gnBitExecExt)) != 0 {
+		((nf.TokenEndMask[0]&^nf.TokenEndPlain[0])&(uint64(1)<<gnBitExecExt)) != 0 {
 		return ghostBitsMatch{
 			family: ClassCodeWebShell, behavior: behServerScr,
 			flags: extraFlags | HTTPGhostBitsFilenameExt,
@@ -251,7 +251,7 @@ func evaluateGhostNarrowing(nf ragel.NarrowingFacts, isFilename, allowHeaderCRLF
 				}, true
 			}
 		}
-		if (nf.ChangedWords&(1<<(gnWordND_FUNC-1))) != 0 {
+		if (nf.ChangedWords & (1 << (gnWordND_FUNC - 1))) != 0 {
 			return ghostBitsMatch{
 				family: ClassDeserialization, behavior: behDeser,
 				flags: extraFlags | HTTPGhostBitsBCELDeser, serialized: SerializedJavaJSONPoly,
@@ -262,7 +262,7 @@ func evaluateGhostNarrowing(nf ragel.NarrowingFacts, isFilename, allowHeaderCRLF
 	}
 
 	// 3. CRLF / HTTP Response Splitting / SMTP Command Injection
-	if allowHeaderCRLF && nf.CRLFCount > 0 && ((nf.AfterCRLFMask[0] &^ nf.AfterCRLFPlain[0]) & (uint64(1) << gnBitCRLFHdr)) != 0 {
+	if allowHeaderCRLF && nf.CRLFCount > 0 && ((nf.AfterCRLFMask[0]&^nf.AfterCRLFPlain[0])&(uint64(1)<<gnBitCRLFHdr)) != 0 {
 		return ghostBitsMatch{
 			family: ClassCRLF, behavior: behSmuggleCRLF,
 			flags: extraFlags | HTTPGhostBitsHeaderCRLF, serialized: serFlags,
@@ -283,7 +283,7 @@ func evaluateGhostNarrowing(nf ragel.NarrowingFacts, isFilename, allowHeaderCRLF
 		winSQL := (has(nf.Mask, gnBitSQLSelect) && ((has(nf.Mask, gnBitSQLUnion) && has(nf.Mask, gnBitSQLResultRow)) || (has(nf.Mask, gnBitSQLFrom) && has(nf.Mask, gnBitSQLSysTable)))) ||
 			(winQuote && has(nf.Mask, gnBitSQLPred))
 		if winSQL {
-			plainQuote := (nf.TextWords &^ nf.ChangedWords) & ((uint64(1) << (gnWordSingleQuote - 1)) | (uint64(1) << (gnWordDoubleQuote - 1))) != 0
+			plainQuote := (nf.TextWords&^nf.ChangedWords)&((uint64(1)<<(gnWordSingleQuote-1))|(uint64(1)<<(gnWordDoubleQuote-1))) != 0
 			plainSQL := (has(nf.PlainMask, gnBitSQLSelect) && ((has(nf.PlainMask, gnBitSQLUnion) && has(nf.PlainMask, gnBitSQLResultRow)) || (has(nf.PlainMask, gnBitSQLFrom) && has(nf.PlainMask, gnBitSQLSysTable)))) ||
 				(plainQuote && has(nf.PlainMask, gnBitSQLPred))
 			if !plainSQL || nf.HexFolded || nf.NarrowedQuotes > 0 {
@@ -296,7 +296,7 @@ func evaluateGhostNarrowing(nf ragel.NarrowingFacts, isFilename, allowHeaderCRLF
 		}
 		winXSS := has(nf.Mask, gnBitXSSScriptMarkup) || (winHas('<') && has(nf.Mask, gnBitXSSActiveAttr))
 		if winXSS {
-			plainLT := (nf.TextWords &^ nf.ChangedWords) & (uint64(1) << (gnWordLT - 1)) != 0
+			plainLT := (nf.TextWords&^nf.ChangedWords)&(uint64(1)<<(gnWordLT-1)) != 0
 			plainXSS := has(nf.PlainMask, gnBitXSSScriptMarkup) || (plainLT && has(nf.PlainMask, gnBitXSSActiveAttr))
 			if !plainXSS || nf.OpCount > 0 || nf.HexFolded {
 				return ghostBitsMatch{

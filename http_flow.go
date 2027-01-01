@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
-	"github.com/yaklang/secvec/projector"
 )
 
 // Defer allocating the two large vectors per slot until field extraction
@@ -30,12 +30,15 @@ type httpParamBatch struct {
 	stats               HTTPScanStats
 	cookies             int
 	budget              [5]overflowBudget
+	overflow            []overflowField
 	current             httpFieldMeta
 	views               *httpParamViews
 	formHint            bool
 	jsonLDKnown, jsonLD bool
 	wireIntegrity       httpWireIntegrityState
 	slots               []httpParamRef
+	rawSlices           [][]byte
+	sliceStack          [32][]byte
 	arena               [2048]byte
 	arenaUsed           int
 	spill               []byte
@@ -52,6 +55,10 @@ func (b *httpParamBatch) init() {
 	b.jsonLDKnown, b.jsonLD = false, false
 	b.budget = [5]overflowBudget{}
 	b.current = httpFieldMeta{}
+	if b.rawSlices == nil {
+		b.rawSlices = b.sliceStack[:0]
+	}
+	b.rawSlices = b.rawSlices[:0]
 	b.arenaUsed = 0
 	b.spill = b.spill[:0]
 	b.wireIntegrity.reset()
@@ -118,6 +125,7 @@ type httpFoldTrace struct {
 }
 type httpRegionBudget struct {
 	valueDetails                        rankedValueDetails
+	work                                *HTTPWork
 	fold                                httpFoldTrace
 	framing                             HTTPFramingOptions
 	checkEnvelope, unsupportedLine      bool
@@ -187,7 +195,9 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 	if keys := b.keyPlan; keys != nil {
 		keys.register(len(valStr) > 0 && len(valStr) == len(embedRaw) && unsafe.StringData(valStr) == unsafe.SliceData(embedRaw))
 	}
+	b.rawSlices = append(b.rawSlices, embedRaw)
 	if b.views != nil {
+		b.views.coldDirty = true
 		fields := b.views.fields
 		idx := len(fields)
 		if idx < cap(fields) {
@@ -376,32 +386,21 @@ func (s *httpTokenSketch) addPrefixRoute(prefix, method, target string) {
 	s.recordHash(h)
 }
 
-func (s *httpTokenSketch) label(r *FieldResult) {
-	if l := &r.Signals.label; l.Present {
-		s.recordHash(l.Hash)
+func (s *httpTokenSketch) addPrefixLowerBytes(prefix string, raw []byte) {
+	if hasHighByteSlice(raw) {
+		s.addPrefixStr(prefix, strings.ToLower(string(raw)))
+		return
 	}
+	var h uint64 = 0xcbf29ce484222325
+	for i := 0; i < len(prefix); i++ {
+		h = (h ^ uint64(prefix[i])) * 0x100000001b3
+	}
+	for i := 0; i < len(raw); i++ {
+		h = (h ^ uint64(asciiLowerLUT[raw[i]])) * 0x100000001b3
+	}
+	s.recordHash(h)
 }
 
-// A label is presentation data, never an input to a new matcher. Borrow
-// only the workspace copy, not the next field's transient observation.
-func (b *httpParamBatch) headerName(r *FieldResult, original string, borrow bool, display string) string {
-	l := &r.Signals.label
-	if !l.Present {
-		return original
-	}
-	if !l.Shown {
-		if display != "" {
-			return display
-		}
-		return original
-	}
-	if !borrow {
-		return string(l.Display[:l.Size])
-	}
-	dst := b.allocScratch(int(l.Size))
-	copy(dst, l.Display[:l.Size])
-	return unsafe.String(unsafe.SliceData(dst), len(dst))
-}
 func (s *httpTokenSketch) finish(dst []float32) {
 	var normSq float64
 	for i := 0; i < Dim2xHTTPSketchCount; i++ {
@@ -461,14 +460,9 @@ type FlowWorkspace struct {
 }
 
 type httpFlowScratch struct {
-	path                  *pathDelivery
-	call                  messageDelivery
-	onRequest, onResponse func(*FieldResult)
-	onColumn              func(ragel.FlowOutput, bool)
-	borrowed              []ParamSlot
-	session               FieldSession
-	batch                 httpParamBatch
-	endpoint              []byte
+	session  FieldSession
+	batch    httpParamBatch
+	endpoint []byte
 }
 
 var flowScratchPool = sync.Pool{New: func() any { return new(httpFlowScratch) }}
@@ -521,375 +515,185 @@ func dissectHTTPColumns(rawReq, rawResp []byte, meta FlowMeta, views *httpParamV
 	return fd
 }
 
-// messageDelivery is live for one borrowed message only. The callbacks
-// are stable workspace methods; the consumer never retains a closure
-// over the request or a previous caller's result.
-type messageDelivery struct {
-	rawReq, rawResp                 []byte
-	reqStr                          string
-	result                          FlowDissection
-	params                          []ParamSlot
-	borrow                          bool
-	exchange                        httpFlowEvidence
-	proto                           httpProtocolFacts
-	pendingHeader, pendingKey       string
-	pendingHeaderPar, pendingKeyPar int
-	column                          fieldProvenance
-}
-
-// A returned spelling belongs to the caller's result, never to the
-// request buffer or a reused transform arena. A workspace snapshot and
-// a physical occurrence have the same coordinates, so keep offsets.
-func occurrenceText(base []byte, owned string, start, end int) ([]byte, string) {
-	raw := base[start:end:end]
-	if len(owned) == len(base) {
-		return raw, owned[start:end]
-	}
-	return raw, string(raw)
-}
-
-func (sc *httpFlowScratch) receiveRequest(res *FieldResult) {
-	call := &sc.call
-	rawReq, reqStr, fd, proto, pBatch, exchange := call.rawReq, call.reqStr, &call.result, &call.proto, &sc.batch, &call.exchange
-	sketch := &exchange.sketch
-	if res.Identity.Origin != ragel.PhysicalOrigin {
-		rawReq, reqStr = sc.session.session.cursor.ExtentMaterial(), ""
-	}
-
-	f := &res.Facts
-	if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawReq)) {
-		return
-	}
-	raw, text := occurrenceText(rawReq, reqStr, f.RawStart, f.RawEnd)
-	id := res.Identity
-	v, ok := res.vectorPtr()
-	proto.observeRequest(res, v, ok)
-	rejected := false
-	if res.physicalColumn {
-		// Keep the missing expression visible. The parameter column
-		// belongs to the wire view and is never used for regional rank.
-		sc.batch.stats.mark(HTTPExpressionLimit)
-		v, ok = (*PVec2x)(&res.Projection.Vector), true
-	} else {
-		rejected = sc.batch.stats.rejectGap(res.State, ok)
-		if rejected && id.Part != plans.FlowTarget {
-			return
-		}
-	}
-	switch id.Part {
-	case plans.FlowMethod:
-		if proto.method != "" {
-			fd.Method = proto.method
-		} else {
-			fd.Method = text
-		}
-		if proto.method != "" {
-			sketch.addPrefixStr("M:", proto.method)
-		} else {
-			sketch.label(res)
-		}
-		sc.endpoint = append(sc.endpoint[:0], fd.Method...)
-		sc.endpoint = append(sc.endpoint, ' ')
-		return
-	case plans.FlowProtocol:
-		return
-	case plans.FlowHeaderName:
-		call.pendingHeader, call.pendingHeaderPar = pBatch.headerName(res, text, call.borrow, sc.session.session.consumer.labelDisplay), id.Parent
-		sketch.label(res)
-		return
-	case plans.FlowPartName, plans.FlowPartHeader:
-		return
-	case plans.FlowTarget:
-		// Geometry is independently committed, even when end-of-stream
-		// prevents action completion. Never send the missing row to a scorer.
-		route := &res.Signals.Route
-		pBatch.wireIntegrity.path.facts = route.Facts
-		if budget := pBatch.regions; budget != nil {
-			budget.pathField = route.Projection.LeafField
-			budget.pathLeaf = route.Projection.LeafWidth
-			budget.used += route.Projection.FieldBytes
-		}
-		fd.RawPath = text
-		if !res.Signals.Route.Complete {
-			sc.endpoint = append(sc.endpoint[:min(len(sc.endpoint), len(fd.Method)+1)], raw...)
-		}
-		if call.borrow {
-			fd.EndpointTemplate = unsafe.String(unsafe.SliceData(sc.endpoint), len(sc.endpoint))
-		} else {
-			fd.EndpointTemplate = string(sc.endpoint)
-		}
-		sketch.label(res)
-	}
-	if rejected {
-		return
-	}
-
-	var (
-		loc       ParamLocation
-		name      string
-		container uint8
-	)
-	switch id.Part {
-	case plans.FlowTarget:
-		route := &res.Signals.Route
-		if !retainPathEnvelope(route) {
-			return
-		}
-		loc, name = LocPath, "_uri_path"
-	case plans.FlowHeaderValue:
-		switch id.Property.Role {
-		case plans.HeaderHost:
-			fd.Host = text
-		case plans.HeaderContentType:
-			fd.ContentType = text
-		}
-		// The parameter API keeps ordinary Origin authorities in the
-		// protocol columns. Independent field alarms, malformed references
-		// and every detector subscription remain live.
-		if res.Signals.Line.CanonicalOrigin && id.Property.Role == plans.HeaderOrigin && res.Signals.PropertyTags == 0 && !res.Signals.Callback && proto.incident == 0 && res.Facts.Status == 0 && !id.Discontinuous && v != nil && maxParamSlotAttack(v) == 0 {
-			return
-		}
-		if !proto.admitHeader(res, v, pBatch.regions != nil && pBatch.regions.screen) {
-			return
-		}
-		loc = LocHeader
-		if id.Parent == call.pendingHeaderPar {
-			name = call.pendingHeader
-		}
-	case plans.FlowQueryName:
-		call.pendingKey, call.pendingKeyPar = text, id.Parent
-		if !id.Bare {
-			return
-		}
-		loc, name = LocQuery, text
-	case plans.FlowQueryValue:
-		loc = LocQuery
-		if id.Parent == call.pendingKeyPar {
-			name = call.pendingKey
-		}
-	case plans.FlowCookieName:
-		call.pendingKey, call.pendingKeyPar = text, id.Parent
-		if !id.Joined {
-			// Unassigned members are evidence for the detector, not
-			// value occurrences for the public parameter API.
-			if !id.Bare || pBatch.views != nil {
-				return
-			}
-			loc, name = LocCookie, text
-		} else {
-			if !res.HasItem || res.Item.Equal <= f.RawStart || res.Item.Equal >= f.RawEnd {
-				pBatch.stats.mark(HTTPFieldDecodeLimit)
-				return
-			}
-			loc, name = LocCookie, text[:res.Item.Equal-f.RawStart]
-		}
-	case plans.FlowCookieValue:
-		if pBatch.views != nil && (!res.HasItem || res.Item.Equal <= res.Item.Start) {
-			return
-		}
-		loc = LocCookie
-		if id.Parent == call.pendingKeyPar {
-			name = call.pendingKey
-		}
-	case plans.FlowFormName:
-		call.pendingKey, call.pendingKeyPar = text, id.Parent
-		if !id.Bare {
-			return
-		}
-		loc, name, container = LocBody, text, httpForm
-	case plans.FlowFormValue:
-		loc, container = LocBody, httpForm
-		if id.Parent == call.pendingKeyPar {
-			name = call.pendingKey
-		}
-	case plans.FlowJSONName:
-		sketch.label(res)
-		return
-	case plans.FlowJSONString, plans.FlowJSONLiteral:
-		if id.Part == plans.FlowJSONLiteral && res.Exact != 0 {
-			return
-		}
-		loc, container = LocBody, httpJSON
-		if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= f.RawStart {
-			_, name = occurrenceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
-		}
-	case plans.FlowPartData:
-		loc, container = LocBody, httpMultipart
-		if res.Signals.Key.Spelling.Present && res.KeyStart >= 0 && res.KeyEnd >= res.KeyStart && res.KeyEnd <= res.Facts.RawStart {
-			_, name = occurrenceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
-		}
-		if res.Role == plans.PartFilename {
-			name += "@filename"
-		} else if res.Role == plans.PartExtendedName {
-			name += "@filename*"
-		}
-	case plans.FlowBody, plans.FlowOpaque:
-		switch res.Role {
-		case plans.TrailerName:
-			call.pendingHeader, call.pendingHeaderPar = text, id.Parent
-			return
-		case plans.TrailerValue:
-			loc = LocHeader
-			if id.Parent == call.pendingHeaderPar {
-				name = call.pendingHeader
-			}
-		default:
-			loc, name = LocBody, "_body"
-		}
-	default:
-		return
-	}
-
-	if !ok && res.State != FieldEmpty {
-		return
-	}
-
-	sc.submitOccurrence(res, v, loc, name, text, container)
-}
-
-func (sc *httpFlowScratch) submitOccurrence(res *FieldResult, v *PVec2x, loc ParamLocation, name, text string, container uint8) {
-	call, pBatch := &sc.call, &sc.batch
-	// Only model occurrences contribute to parameter accounting. Envelope
-	// metadata, source delimiters and a second spelling are not more rows.
-	// Public parameter embeddings retain source moments, even when the
-	// model used a shorter measured spelling. Do not mutate a shared row.
-	// A raw message body is itself the model document. Its distribution
-	// belongs to the same reduced spelling as its segment statistics.
-	if res.Identity.Part != plans.FlowBody && res.Spelling.SourceMeasured && res.Spelling.SourceWidth == len(text) {
-		row := *v
-		projector.RestoreDistribution((*[128]float32)(&row), res.Spelling)
-		v = &row
-	}
-	admitted, over := pBatch.retainOccurrence(res, loc, container, len(text), v)
-	if !admitted {
-		return
-	}
-	if k := pBatch.keyPlan; k != nil {
-		k.admit(len(text), loc != LocHeader)
-		if res.Identity.Extended && k.sources[len(k.sources)-1] != keyMissing {
-			k.sources[len(k.sources)-1] = keyUnspaced
-		}
-	}
-	pBatch.slots = append(pBatch.slots, httpParamRef{loc: loc, name: name, value: text})
-	call.params = append(call.params, ParamSlot{
-		Location: loc,
-		Name:     name,
-		Value:    text,
-		Vec2x:    *v,
-		Vec:      v.ToPVec(),
-	})
-	if pBatch.views != nil {
-		meta := res.parameterMeta(container, false)
-		meta.overflow = over
-		if loc == LocPath {
-			meta.keyFacts = pathBinding
-		}
-		call.column.attach(&meta)
-		pBatch.views.fields = append(pBatch.views.fields, meta)
-	}
-}
-func (sc *httpFlowScratch) receiveResponse(res *FieldResult) {
-	call := &sc.call
-	rawResp, fd, proto, sketch := call.rawResp, &call.result, &call.proto, &call.exchange.sketch
-
-	if res.Identity.Origin != ragel.PhysicalOrigin {
-		rawResp = sc.session.session.cursor.ExtentMaterial()
-	}
-	f := &res.Facts
-	if !sc.batch.stats.validEnvelope(f.RawStart, f.RawEnd, len(rawResp)) {
-		return
-	}
-	_, text := occurrenceText(rawResp, "", f.RawStart, f.RawEnd)
-	id := res.Identity
-	_, ok := res.vectorPtr()
-	proto.observeSetCookie(res, &sc.batch.stats)
-	proto.observeResponse(res)
-	if sc.batch.stats.rejectGap(res.State, ok) {
-		return
-	}
-	switch id.Part {
-	case plans.FlowStatusCode:
-		status := proto.response.status
-		fd.StatusCode = status
-		sClass := status / 100
-		if sClass >= 0 && sClass <= 9 {
-			var sTok [5]byte
-			sTok[0], sTok[1], sTok[2], sTok[3], sTok[4] = 'S', ':', byte('0'+sClass), 'x', 'x'
-			sketch.addBytes(sTok[:])
-		} else {
-			sketch.addStr("S:" + strconv.Itoa(sClass) + "xx")
-		}
-	case plans.FlowHeaderName:
-		sketch.label(res)
-	case plans.FlowHeaderValue:
-		if id.Property.Role == plans.HeaderContentType {
-			fd.RespContentType = text
-		}
-	}
-}
 func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowDissection, sc *httpFlowScratch, params []ParamSlot, borrow bool) {
 	sc.batch.stats = HTTPScanStats{InputBytes: len(rawReq) + len(rawResp)}
 	var httpBlock [40]float32 // Maps directly onto PVec2x[88..127]
-
-	if sc.onRequest == nil {
-		sc.onRequest = sc.receiveRequest
-		sc.onResponse = sc.receiveResponse
-		sc.onColumn = sc.call.column.observe
-	}
-	if borrow && params == nil {
-		clear(sc.borrowed)
-		params = sc.borrowed
-	}
-	call := &sc.call
-	*call = messageDelivery{rawReq: rawReq, rawResp: rawResp, reqStr: reqStr, borrow: borrow, params: params[:0]}
-	exchange, proto := &call.exchange, &call.proto
+	var exchange httpFlowEvidence
 	exchange.requestBytes = len(rawReq)
 	exchange.hasResponse = len(rawResp) > 0
 	exchange.meta = meta
+	sketch := &exchange.sketch
 	request, response := &exchange.request, &exchange.response
-	target := &call.result
-	pBatch := &sc.batch
-	clear(pBatch.slots)
-	pBatch.slots = pBatch.slots[:0]
-	pBatch.init()
-	proto.delivery.screen = pBatch.regions != nil && pBatch.regions.screen
+
+	sliceText := func(base []byte, baseStr string, start, end int) ([]byte, string) {
+		if start < 0 {
+			start = 0
+		}
+		if end > len(base) {
+			end = len(base)
+		}
+		if end < start {
+			end = start
+		}
+		raw := base[start:end]
+		if borrow {
+			return raw, unsafe.String(unsafe.SliceData(raw), len(raw))
+		}
+		return raw, reqSliceString(base, baseStr, raw)
+	}
+
+	var proto httpProtocolFacts
+
+	// ==================== 1. Single-Pass HTTP Request via FieldSession ====================
 	if len(rawReq) > 0 {
-		sc.endpoint = sc.endpoint[:0]
-		// All dissection variants consume the same occurrence spellings.
-		// Observing parameter rows must not select a different parser.
-		if err := sc.session.session.bindPtr(compiledParameterPlan, plans.FlowRequest, 0, sc.onRequest); err == nil {
-			sc.session.session.consumer.dissect = true
-			sc.session.session.consumer.endpoint = &sc.endpoint
-			sc.session.session.consumer.layoutScreen = pBatch.regions != nil && pBatch.regions.screen
-			if pBatch.views != nil {
-				sc.session.session.consumer.valueFacts = sc.onColumn
-				sc.session.session.consumer.attachments = pBatch.views
-				pBatch.views.references = pBatch.views.references[:0]
+		pBatch := &sc.batch
+		pBatch.init()
+		params = params[:0]
+		var (
+			pendingHeader    string
+			pendingHeaderPar int
+			pendingKey       string
+			pendingKeyPar    int
+			pendingPart      string
+		)
+		emitReq := func(res *FieldResult) {
+			f := res.liveFacts()
+			raw, text := sliceText(rawReq, reqStr, f.RawStart, f.RawEnd)
+			id := res.Identity
+			v, ok := res.vectorPtr()
+			proto.observeRequest(res, v, ok)
+			switch id.Part {
+			case plans.FlowMethod:
+				if proto.method != "" {
+					fd.Method = proto.method
+				} else {
+					fd.Method = text
+				}
+				sketch.addPrefixStr("M:", fd.Method)
+				return
+			case plans.FlowProtocol:
+				return
+			case plans.FlowHeaderName:
+				pendingHeader, pendingHeaderPar = text, id.Parent
+				sketch.addPrefixLowerBytes("H:", raw)
+				return
+			case plans.FlowPartName:
+				pendingPart = text
+				return
+			case plans.FlowTarget:
+				fd.RawPath = text
+				sc.endpoint = append(sc.endpoint[:0], fd.Method...)
+				sc.endpoint = append(sc.endpoint, ' ')
+				sc.endpoint = append(sc.endpoint, raw...)
+				if borrow {
+					fd.EndpointTemplate = unsafe.String(unsafe.SliceData(sc.endpoint), len(sc.endpoint))
+				} else {
+					fd.EndpointTemplate = string(sc.endpoint)
+				}
+				sketch.addPrefixStr("P:", text)
 			}
-			if k := pBatch.keyPlan; k != nil {
-				if err := k.subscribe(&sc.session, len(rawReq)); err != nil {
-					pBatch.stats.Incomplete = true
+
+			var (
+				loc       ParamLocation
+				name      string
+				container uint8
+			)
+			switch id.Part {
+			case plans.FlowTarget:
+				loc, name = LocPath, "_uri_path"
+			case plans.FlowHeaderValue:
+				switch id.Property.Role {
+				case plans.HeaderHost:
+					fd.Host = text
+				case plans.HeaderContentType:
+					fd.ContentType = text
+				}
+				if !shouldAdmitHeaderValue(id.Property, res.State, v) {
+					return
+				}
+				loc = LocHeader
+				if id.Parent == pendingHeaderPar {
+					name = pendingHeader
+				}
+			case plans.FlowQueryName:
+				pendingKey, pendingKeyPar = text, id.Parent
+				if !id.Bare {
+					return
+				}
+				loc, name = LocQuery, text
+			case plans.FlowQueryValue:
+				loc = LocQuery
+				if id.Parent == pendingKeyPar {
+					name = pendingKey
+				}
+			case plans.FlowCookieName:
+				pendingKey, pendingKeyPar = text, id.Parent
+				if !id.Bare {
+					return
+				}
+				loc, name = LocCookie, text
+			case plans.FlowCookieValue:
+				loc = LocCookie
+				if id.Parent == pendingKeyPar {
+					name = pendingKey
+				}
+			case plans.FlowFormName:
+				pendingKey, pendingKeyPar = text, id.Parent
+				if !id.Bare {
+					return
+				}
+				loc, name, container = LocBody, text, httpForm
+			case plans.FlowFormValue:
+				loc, container = LocBody, httpForm
+				if id.Parent == pendingKeyPar {
+					name = pendingKey
+				}
+			case plans.FlowJSONName:
+				sketch.addPrefixStr("J:", text)
+				return
+			case plans.FlowJSONString, plans.FlowJSONLiteral:
+				loc, container = LocBody, httpJSON
+				if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= f.RawStart {
+					_, name = sliceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
+				}
+			case plans.FlowPartHeader, plans.FlowPartData:
+				loc, name, container = LocBody, pendingPart, httpMultipart
+			case plans.FlowBody, plans.FlowOpaque:
+				loc, name = LocBody, "_body"
+			default:
+				return
+			}
+
+			if !ok {
+				if res.State == FieldPartial {
+					v = (*PVec2x)(&res.Projection.Vector)
+				} else if res.State != FieldEmpty {
+					return
 				}
 			}
-			if err := sc.startPath(); err != nil {
-				pBatch.stats.mark(HTTPAmbiguousTarget)
+			exchange.pool.accept(v)
+			params = append(params, ParamSlot{
+				Location: loc,
+				Name:     name,
+				Value:    text,
+				Vec2x:    *v,
+				Vec:      v.ToPVec(),
+			})
+			if pBatch.views != nil {
+				pBatch.views.coldDirty = true
+				pBatch.views.fields = append(pBatch.views.fields, httpFieldMeta{
+					rawWidth:  len(raw),
+					container: container,
+					parent:    uint64(id.Parent),
+				})
 			}
-			used, err := sc.session.FeedIsolated(rawReq, true)
-			if err != nil {
-				pBatch.stats.Incomplete = true
-			}
-			sc.endPath()
-			sc.session.deliverExtent(&pBatch.stats, used, len(rawReq), nil)
-			proto.observeDelivery(sc.session.session.cursor.Extent(), sc.session.session.cursor.ControlBits(), sc.session.Remainder())
-			proto.delivery.finish(sc.session.session.cursor.Extent(), &pBatch.stats)
-			sc.session.session.consumer.observePtr = nil
-			sc.session.session.consumer.attachments = nil
-			sc.session.session.consumer.endpoint = nil
-			sc.session.session.consumer.keys = nil
-			sc.session.session.consumer.valueFacts = nil
+		}
+
+		if err := sc.session.resetHTTPPtr(plans.FlowRequest, 0, emitReq); err == nil {
+			_, _ = sc.session.Feed(rawReq, true)
 			cov := sc.session.Coverage()
-			pBatch.finishOccurrences(call)
-			pBatch.stats.cookieContext(sc.session.Context().Cookies)
+			pBatch.stats.InputFields = len(params)
+			pBatch.stats.PayloadBytes = cov.Flow.FieldBytes
 			pBatch.stats.Smuggling |= proto.smuggling
 			pBatch.stats.TrustHeaders |= proto.trust
 			if proto.framingConflict {
@@ -901,31 +705,47 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		*request = proto.request
 		request.project(&httpBlock)
-		if len(call.params) > 0 {
-			target.Params = call.params
+		if len(params) > 0 {
+			fd.Params = params
 		} else {
-			target.Params = []ParamSlot{}
+			fd.Params = []ParamSlot{}
 		}
 		if pBatch.views != nil {
-			pBatch.views.build(target, &httpBlock, pBatch)
+			pBatch.views.build(fd, &httpBlock, pBatch)
 		}
 		exchange.hints = pBatch.signals
-		clear(pBatch.slots)
 	}
 
 	// ==================== 2. Single-Pass HTTP Response via FieldSession ====================
 	if len(rawResp) > 0 {
-		if err := sc.session.resetHTTPPtr(plans.FlowResponse, 0, sc.onResponse); err == nil {
-			if _, err := sc.session.Feed(rawResp, true); err != nil {
-				pBatch.stats.Incomplete = true
+		emitResp := func(res *FieldResult) {
+			f := res.liveFacts()
+			raw, text := sliceText(rawResp, "", f.RawStart, f.RawEnd)
+			id := res.Identity
+			v, ok := res.vectorPtr()
+			proto.observeResponse(res, v, ok)
+			switch id.Part {
+			case plans.FlowStatusCode:
+				status := proto.response.status
+				fd.StatusCode = status
+				sClass := status / 100
+				if sClass >= 0 && sClass <= 9 {
+					var sTok [5]byte
+					sTok[0], sTok[1], sTok[2], sTok[3], sTok[4] = 'S', ':', byte('0'+sClass), 'x', 'x'
+					sketch.addBytes(sTok[:])
+				} else {
+					sketch.addStr("S:" + strconv.Itoa(sClass) + "xx")
+				}
+			case plans.FlowHeaderName:
+				sketch.addPrefixLowerBytes("RH:", raw)
+			case plans.FlowHeaderValue:
+				if id.Property.Role == plans.HeaderContentType {
+					fd.RespContentType = text
+				}
 			}
-			profile := sc.session.ResponseObservation()
-			proto.commitResponse(&profile, &exchange.sketch)
-			profile.count(&pBatch.stats)
-			if profile.Incomplete {
-				pBatch.stats.Incomplete = true
-			}
-			sc.session.session.consumer.observePtr = nil
+		}
+		if err := sc.session.resetHTTPPtr(plans.FlowResponse, 0, emitResp); err == nil {
+			_, _ = sc.session.Feed(rawResp, true)
 		}
 		*response = proto.response
 	}
@@ -933,20 +753,14 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	exchange.missing = false
 	exchange.present = true
 	if v := sc.batch.views; v != nil && v.transaction != nil {
-		*v.transaction = *exchange
+		*v.transaction = exchange
 	}
-	*fd = *target
 	exchange.complete(&httpBlock, &fd.Vec2x)
 	fd.AggPayloadVec = fd.Vec2x.ToPVec()
 	for i := range fd.Params {
 		slot := &fd.Params[i]
 		stampHTTPContext(&slot.Vec2x, encodeParamLocation(slot.Location), &httpBlock)
 	}
-
-	if borrow {
-		sc.borrowed = call.params
-	}
-	*call = messageDelivery{}
 }
 
 // Return the peak of four non-negative activations. Comparisons with

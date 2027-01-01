@@ -2,33 +2,24 @@ package plans
 
 import "github.com/yaklang/minirehs/ragel"
 
-func headers(s ragel.States, reply, isolated, parameters bool) {
-	bearer := "value-start"
-	if parameters {
-		bearer = credentialOperand(s)
-	}
+func headers(s ragel.States, reply bool) {
 	cookie := nameCookie
 	if reply {
 		cookie = nameSetCookie
 	}
-	end := endHeaders(reply, isolated)
+	end := endHeaders(reply)
 	s["header"] = []ragel.Edge{
 		ragel.On("\r", "head-lf"),
 		ragel.On("\n", "body", end...),
-		ragel.On(": \t", "bad-line", ragel.Mark(MalformedName), malformed),
-		ragel.On(fieldNameBytes, "name", ragel.Take(HeaderName)), ragel.Otherwise("name", ragel.Mark(MalformedName), ragel.Take(HeaderName)),
+		ragel.On(": \t", "bad-line", malformed),
+		ragel.Otherwise("name", ragel.Take(HeaderName)),
 	}
 	s["name"] = []ragel.Edge{
 		ragel.On(":", "value-start", ragel.Link(HeaderName),
 			ragel.Jump("cookie").ForClass(cookie),
-			ragel.Jump(bearer).ForClass(nameCredential),
 			ragel.Jump("type").ForClass(nameType),
 			ragel.Jump("length").ForClass(nameLength),
 			ragel.Jump("transfer").ForClass(nameTransfer),
-			ragel.Jump("encoding-head").ForClass(nameEncoding),
-			ragel.Mark(EncodingConflict).If(HasEncoding).ForClass(nameEncoding),
-			ragel.Mark(HasEncoding).ForClass(nameEncoding),
-			ragel.Mark(RepeatedLength).If(HasLength).ForClass(nameLength),
 			ragel.Mark(AmbiguousLength).If(HasLength).ForClass(nameLength|nameTransfer),
 			ragel.Mark(AmbiguousLength).If(HasTransfer).ForClass(nameTransfer|nameLength),
 			ragel.Mark(AmbiguousMedia).If(HasMedia).ForClass(nameType),
@@ -37,7 +28,7 @@ func headers(s ragel.States, reply, isolated, parameters bool) {
 			ragel.Mark(HasTransfer).ForClass(nameTransfer)),
 		ragel.On("\r", "line-lf", ragel.Flush(), malformed),
 		ragel.On("\n", "header", ragel.Flush(), malformed),
-		ragel.On(fieldNameBytes, "", ragel.Take(HeaderName)), ragel.Otherwise("", ragel.Mark(MalformedName), ragel.Take(HeaderName)),
+		ragel.Otherwise("", ragel.Take(HeaderName)),
 	}
 	s["value-start"] = []ragel.Edge{
 		ragel.On(" \t", ""),
@@ -58,25 +49,10 @@ func headers(s ragel.States, reply, isolated, parameters bool) {
 	token(s, "type", ";", []ragel.Op{
 		ragel.Emit(HeaderValue),
 		ragel.Mark(Form).ForClass(valueForm),
-		ragel.Mark(JSON).ForClass(valueJSON), ragel.Mark(plainJSON).ForClass(valuePlainJSON),
-		ragel.Mark(lineJSON).ForClass(valueJSONLines), ragel.Mark(MarkupEntity).ForClass(valueXML),
-		ragel.Mark(Multipart).ForClass(valueMultipart), ragel.Mark(RequiresLabel).ForClass(valueFormSections),
+		ragel.Mark(JSON).ForClass(valueJSON),
+		ragel.Mark(Multipart).ForClass(valueMultipart),
 	})
-	// Continue a malformed list on the same cursor. Its last media
-	// token can still choose a recovery production; the conflict survives.
-	s["type-token"] = append([]ragel.Edge{ragel.On(",", "media-next", ragel.Mark(partMalformed), ragel.Take(HeaderValue))}, s["type-token"]...)
-	mediaList(s)
 	token(s, "transfer", "", []ragel.Op{ragel.Emit(HeaderValue), ragel.Mark(Chunked).ForClass(valueChunked)})
-	done := []ragel.Op{ragel.Emit(HeaderValue), ragel.Mark(EncodingGzip).ForClass(valueGzip), ragel.Mark(EncodingDeflate).ForClass(valueDeflate), ragel.Mark(EncodingIdentity).ForClass(valueIdentity)}
-	s["encoding-head"] = []ragel.Edge{
-		ragel.On(" \t", ""), ragel.On("\r", "line-lf", done...), ragel.On("\n", "header", done...),
-		ragel.Otherwise("encoding", ragel.Take(HeaderValue)),
-	}
-	s["encoding"] = []ragel.Edge{
-		ragel.On(" \t", "", ragel.Pad(HeaderValue)),
-		ragel.On("\r", "line-lf", done...), ragel.On("\n", "header", done...),
-		ragel.Otherwise("", ragel.Take(HeaderValue)),
-	}
 	length(s)
 }
 
@@ -112,40 +88,18 @@ func length(s ragel.States) {
 	s["length"] = []ragel.Edge{
 		ragel.On(" \t", ""),
 		ragel.On(digits, "digits", ragel.Take(HeaderValue), ragel.Digit(10)),
-		ragel.On("\r", "line-lf", ragel.Emit(HeaderValue), bad), ragel.On("\n", "header", ragel.Emit(HeaderValue), bad),
-		ragel.Otherwise("value", ragel.Take(HeaderValue), bad),
+		ragel.On("\r", "line-lf", bad), ragel.On("\n", "header", bad),
+		ragel.Otherwise("bad-line", bad),
 	}
 	s["digits"] = []ragel.Edge{
 		ragel.On(digits, "", ragel.Take(HeaderValue), ragel.Digit(10)),
-		ragel.On(" \t", "after-length", ragel.Pad(HeaderValue)),
+		ragel.On(" \t", "after-length", ragel.Emit(HeaderValue)),
 		ragel.On("\r", "line-lf", ragel.Emit(HeaderValue)),
 		ragel.On("\n", "header", ragel.Emit(HeaderValue)),
-		ragel.Otherwise("value", ragel.Take(HeaderValue), bad),
+		ragel.Otherwise("bad-line", ragel.Flush(), bad),
 	}
 	s["after-length"] = []ragel.Edge{
-		ragel.On(" \t", "", ragel.Pad(HeaderValue)), ragel.On("\r", "line-lf", ragel.Emit(HeaderValue)), ragel.On("\n", "header", ragel.Emit(HeaderValue)),
-		ragel.Otherwise("value", ragel.Take(HeaderValue), bad),
-	}
-}
-
-func mediaList(s ragel.States) {
-	const token = "multipart/"
-	from := "media-next"
-	for i := range len(token) {
-		next := "media-next-" + token[:i+1]
-		sym := string(token[i])
-		if token[i] >= 'a' && token[i] <= 'z' {
-			sym += string(token[i] - 32)
-		}
-		var ready []ragel.Op
-		if i == len(token)-1 {
-			next = "param-other"
-			ready = append(ready, ragel.Mark(Multipart))
-		}
-		if i == 0 {
-			s[from] = append(s[from], ragel.On(" \t", "", ragel.Take(HeaderValue)))
-		}
-		s[from] = append(s[from], ragel.On(sym, next, append(ready, ragel.Take(HeaderValue))...), ragel.On("\r", "line-lf", ragel.Emit(HeaderValue)), ragel.On("\n", "header", ragel.Emit(HeaderValue)), ragel.Otherwise("value", ragel.Take(HeaderValue)))
-		from = next
+		ragel.On(" \t", ""), ragel.On("\r", "line-lf"), ragel.On("\n", "header"),
+		ragel.Otherwise("bad-line", bad),
 	}
 }

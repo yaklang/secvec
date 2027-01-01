@@ -489,9 +489,8 @@ type HTTPDispatch struct {
 	HasRaw, HasDecoded bool
 }
 
-// ObserveDispatch subscribes to non-ticket field deliveries. Nil detaches
-// the observer. The token is borrowed for the current request only.
-func (w *HTTPRegionWorkspace) ObserveDispatch(fn func(HTTPDispatch)) { w.dispatch = fn }
+// ObserveDispatch is a compatibility hook retained on HTTPRegionWorkspace.
+func (w *HTTPRegionWorkspace) ObserveDispatch(_ func(HTTPDispatch)) {}
 
 // Replica returns an independent tree layout for a joint ranker member.
 // The weak threshold is the origin of that member's support margin.

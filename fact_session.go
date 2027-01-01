@@ -4,6 +4,8 @@ import (
 	"errors"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // Only the framing adapter owns an input cursor. A user of the
@@ -49,7 +51,8 @@ func (s *FieldSession) ResetHTTP(kind ragel.FlowKind, base int, emit func(FieldR
 }
 
 // resetHTTPPtr is the internal zero-copy variant of ResetHTTP used by HTTP
-// detectors. It binds the same protocol and value subscribers. The result is
+// detectors. It keeps the exact dictionary and fragment evidence but
+// does not request Item.Value or object assignment depth. The result is
 // borrowed for the duration of the callback.
 func (s *FieldSession) resetHTTPPtr(kind ragel.FlowKind, base int, emit func(*FieldResult)) error {
 	return s.session.bindPtr(compiledDetectorPlan, kind, base, emit)
@@ -85,6 +88,24 @@ func (s *fieldSession) bind(resolve func() (*ragel.FlowPlan, error), kind ragel.
 	return nil
 }
 
+func (s *FieldSession) resetPayloadDetect(base, rawLen int, signal *lexicalSignal, emit func(FieldResult)) error {
+	resolve := compiledObservationPlan
+	if signal != nil {
+		resolve = compiledPayloadDetectPlan
+	}
+	if err := s.session.bind(resolve, plans.FlowPayload, base, nil, emit); err != nil {
+		return err
+	}
+	s.session.consumer.orderedSignal = signal
+	if signal != nil || rawLen > vecplan.DocumentViewLimit {
+		if err := s.session.cursor.ExpectSingleField(rawLen); err != nil {
+			return err
+		}
+	}
+	s.retainObservations()
+	return nil
+}
+
 func (s *fieldSession) feed(data []byte, final bool) (int, error) {
 	return s.cursor.Feed(data, final)
 }
@@ -106,4 +127,12 @@ func (s *fieldSession) coverage() ProjectionProgress {
 	result := s.consumer.coverage
 	result.status |= s.cursor.Status()
 	return result
+}
+
+func (s *FieldSession) resolveDeferredSketch(off uint32, nwords uint16, packed uint16) ragel.DeferredSketch12 {
+	return s.session.cursor.ResolveDeferredSketch(off, nwords, packed)
+}
+
+func (s *FieldSession) resolveZeroTrans(zeroIdx int32) *[36]uint16 {
+	return s.session.cursor.ResolveZeroTrans(zeroIdx)
 }

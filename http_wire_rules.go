@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/vecplan"
 )
@@ -105,7 +106,15 @@ func (r *httpRules) registerResponseFormat(b *ragel.Builder) {
 }
 
 func (r *httpRules) registerResponse(b *ragel.Builder) {
-	r.respSlots = vecplan.RegisterResponseSignals(b)
+	slots := &r.respSlots
+	slots[0] = b.Slot("resp_stack_sql")
+	slots[1] = b.Slot("resp_secret")
+	slots[2] = b.Slot("resp_dir_list")
+	slots[3] = b.Slot("resp_cmd_echo")
+	b.RuleCount(slots[0], 1, b.Re(`(?:sql syntax|mysql_fetch|ora-[0-9]{4,5}|postgresql query failed|sqlstate\[|sqlite3::|unclosed quotation mark|syntax error at or near|traceback \(most recent call last\)|exception in thread|at java\.|at org\.springframework|referenceerror:|typeerror:|syntaxerror:|fatal error:|stack trace:|panic: runtime error)`, minirehs.FlagCaseless))
+	b.RuleCount(slots[1], 1, b.Re(`(?:-----begin (?:rsa |ec |openssh )?private key|akia[0-9a-z]{8,}|aws_secret_access_key|aws_access_key_id|db_password\s*=|database_url\s*=|redis_password|api_secret|jwt_secret|"private_key"\s*:)`, minirehs.FlagCaseless))
+	b.RuleCount(slots[2], 1, b.Re(`(?:index of /|<title>\s*index of|parent directory</a>|directory listing for /)`, minirehs.FlagCaseless))
+	b.RuleCount(slots[3], 1, b.Re(`(?:uid=[0-9]+|gid=[0-9]+|groups=[0-9]+|root:x:0:0:|daemon:x:|/bin/bash|/sbin/nologin|windows ip configuration|volume serial number|directory of c:\\)`, minirehs.FlagCaseless))
 }
 
 func (r *httpRules) registerPath(b *ragel.Builder) {
@@ -160,11 +169,21 @@ func (r *httpRules) registerUA(b *ragel.Builder) {
 		mozilla5:      b.Flag("ua_mozilla"),
 		browserEngine: b.Flag("ua_browser_eng"),
 	}
-	b.RuleFlag(flags.scannerTool, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentScanner)...))
-	b.RuleFlag(flags.aiOrCLIAgent, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentAutomation)...))
-	b.RuleFlag(flags.sdkClient, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentSDK)...))
-	b.RuleFlag(flags.mozilla5, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentMozilla)...))
-	b.RuleFlag(flags.browserEngine, ciLitGroup(b, vecplan.AgentTerms(vecplan.AgentBrowser)...))
+	b.RuleFlag(flags.scannerTool, ciLitGroup(b,
+		"sqlmap", "nuclei", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster",
+		"ffuf", "wfuzz", "feroxbuster", "xray", "awvs", "burp", "acunetix", "nessus",
+	))
+	b.RuleFlag(flags.aiOrCLIAgent, ciLitGroup(b,
+		"claude", "gpt", "agent", "mcp", "langchain", "python-httpx", "python-requests",
+		"aiohttp", "go-http-client", "curl/", "wget/",
+	))
+	b.RuleFlag(flags.sdkClient, ciLitGroup(b,
+		"okhttp", "axios/", "prometheus/", "kube-probe/",
+	))
+	b.RuleFlag(flags.mozilla5, b.LitI("mozilla/5.0"))
+	b.RuleFlag(flags.browserEngine, ciLitGroup(b,
+		"applewebkit", "gecko", "chrome/", "firefox/", "safari/", "edg/",
+	))
 	r.uaFlags = flags
 }
 

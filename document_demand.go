@@ -63,7 +63,10 @@ func regexDemand(n int, trim *ragel.TrackTrimStats, mask, active *[4]uint64) doc
 		if first == '#' || first == '-' {
 			return docLex
 		}
-		need |= docKey
+		switch first {
+		case 'r', 'p', 'm', 't', 'n', 'i', 's', 'c', 'd', 'w':
+			need |= docKey
+		}
 	}
 	return need
 }

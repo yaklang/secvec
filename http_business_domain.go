@@ -624,14 +624,12 @@ const (
 
 // HTTPExchangeAnalysis combines request-side deep detection with response-side impact confirmation.
 type HTTPExchangeAnalysis struct {
-	Request            DetectionResult       `json:"request"`
-	StatusCode         int                   `json:"status_code"`
-	Outcome            HTTPExchangeOutcome   `json:"outcome"`
-	ResponseSampled    bool                  `json:"response_sampled,omitempty"`
-	ResponseIncomplete bool                  `json:"response_incomplete,omitempty"`
-	ResponseLeaks      HTTPResponseLeakFlags `json:"response_leaks,omitempty"`
-	TrafficClass       string                `json:"traffic_class"`
-	VerifiedRead       bool                  `json:"verified_business_read"`
+	Request       DetectionResult       `json:"request"`
+	StatusCode    int                   `json:"status_code"`
+	Outcome       HTTPExchangeOutcome   `json:"outcome"`
+	ResponseLeaks HTTPResponseLeakFlags `json:"response_leaks,omitempty"`
+	TrafficClass  string                `json:"traffic_class"`
+	VerifiedRead  bool                  `json:"verified_business_read"`
 }
 
 // AnalyzeExchangeInto evaluates a paired HTTP request and response in a closed loop,
@@ -647,20 +645,13 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 	}
 	if len(rawResp) > 0 {
 		var proto httpProtocolFacts
-		if err := w.session.resetHTTPPtr(plans.FlowResponse, 0, proto.observeResponse); err != nil {
-			out.Outcome = HTTPOutcomeReviewRequired
-			return out, err
+		emitResp := func(res *FieldResult) {
+			v, ok := res.vectorPtr()
+			proto.observeResponse(res, v, ok)
 		}
-		_, err := w.session.Feed(rawResp, true)
-		w.session.session.consumer.observePtr = nil
-		if err != nil {
-			out.Outcome = HTTPOutcomeReviewRequired
-			return out, err
+		if err := w.session.resetHTTPPtr(plans.FlowResponse, 0, emitResp); err == nil {
+			_, _ = w.session.Feed(rawResp, true)
 		}
-		facts := w.session.ResponseObservation()
-		proto.commitResponse(&facts, nil)
-		out.ResponseSampled, out.ResponseIncomplete = facts.Sampled, facts.Incomplete
-		out.VerifiedRead = out.VerifiedRead && !facts.Incomplete && !facts.Sampled
 		out.StatusCode = proto.response.status
 		if proto.response.body.hits[0] > 0 {
 			out.ResponseLeaks |= HTTPRespLeakStackOrSQL
@@ -695,7 +686,7 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 	case out.ResponseLeaks&(HTTPRespLeakSecretConfig|HTTPRespLeakCommandEcho|HTTPRespLeakDirListing|HTTPRespLeakStackOrSQL) != 0:
 		out.Outcome = HTTPOutcomeSensitiveLeak
 		out.TrafficClass = TfcSensitiveLeak
-	case reqRes.Review || !reqRes.Coverage.Complete || out.ResponseIncomplete:
+	case reqRes.Review || !reqRes.Coverage.Complete:
 		out.Outcome = HTTPOutcomeReviewRequired
 		out.TrafficClass = TfcNormalAPIClient
 	default:

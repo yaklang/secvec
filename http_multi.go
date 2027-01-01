@@ -203,6 +203,82 @@ func (g *httpShapeMoments) observe(best *[5]float32, hits *[3]float32, v *PVec2x
 	}
 }
 
+func (g *httpShapeMoments) observeZeroRiskAt(best *[5]float32, hits *[3]float32, v *PVec2x, locIdx int, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	g.peak4(v, 0)
+	g.peak4(v, 4)
+	g.peak4(v, 8)
+	g.peak4(v, 12)
+	g.peak4(v, 16)
+	g.peak4(v, 20)
+	g[48] += v[DimNumericPurity]
+	g[49] += v[DimAlphaIdentPurity]
+	g[50] += v[DimHashLike]
+	g[51] += v[DimB64JWTLike]
+	g[52] += v[DimStructuredLike]
+	g[53] += v[DimNaturalTextLike]
+	g[54] += v[DimPayloadLenLog]
+	g[55] += v[DimShannonEntropy]
+	g[56] += v[DimSymbolDensity]
+	g[57] += v[DimURLEncodeDensity]
+	g[58] += v[DimQuoteImbalance]
+	g[59] += v[DimBracketNesting]
+	if peaks == nil {
+		g.peak4(v, 60)
+		g.peak4(v, 76)
+		g.peak4(v, 80)
+	} else if peaks.always == 4 {
+		d0, d1, d2, d3 := peaks.dims[0], peaks.dims[1], peaks.dims[2], peaks.dims[3]
+		g[d0] = max(g[d0], v[d0])
+		g[d1] = max(g[d1], v[d1])
+		g[d2] = max(g[d2], v[d2])
+		g[d3] = max(g[d3], v[d3])
+	} else {
+		for _, j := range peaks.dims[:peaks.always] {
+			g[j] = max(g[j], v[j])
+		}
+	}
+	if window.End != 0 {
+		for j, x := range windowFeatures(window) {
+			g[40+j] = max(g[40+j], x)
+		}
+	}
+	best[locIdx] = max(best[locIdx], evidence)
+	if evidence >= .05 {
+		hits[0]++
+	}
+	if evidence >= .5 {
+		hits[1]++
+	}
+}
+
+func (g *httpShapeMoments) observeScalarAt(v *PVec2x, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	g.peak4(v, 0)
+	g[DimNaturalTextLike] = max(g[DimNaturalTextLike], v[DimNaturalTextLike])
+	g.peak4(v, 8)
+	g.peak4(v, 12)
+	g[DimHeadTailDiverge] = max(g[DimHeadTailDiverge], v[DimHeadTailDiverge])
+	g[48] += v[DimNumericPurity]
+	g[49] += v[DimAlphaIdentPurity]
+	g[50] += v[DimHashLike]
+	g[51] += v[DimB64JWTLike]
+	g[53] += v[DimNaturalTextLike]
+	g[54] += v[DimPayloadLenLog]
+	g[55] += v[DimShannonEntropy]
+	g[56] += v[DimSymbolDensity]
+	if peaks == nil || peaks.hasCleanStruct {
+		g[Dim2xSuppressCleanStruct] = max(g[Dim2xSuppressCleanStruct], v[Dim2xSuppressCleanStruct])
+	}
+	if window.End != 0 {
+		for j, x := range windowFeatures(window) {
+			g[40+j] = max(g[40+j], x)
+		}
+	}
+}
+
+func (g *httpShapeMoments) observeZeroRisk(best *[5]float32, hits *[3]float32, v *PVec2x, loc ParamLocation, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	g.observeZeroRiskAt(best, hits, v, locationIndex(loc), evidence, window, peaks)
+}
+
 // 88..103 use the request part of the existing protocol block. 104..113
 // hold per-location shares and evidence, followed by cross-field features.
 // No route, host, header name or raw token identity is a model input.
@@ -288,8 +364,9 @@ func (g *httpShapeMoments) peak4(v *PVec2x, i int) {
 // peaks is cheaper than the unrolled full update. Global means, field
 // maxima and policy observations have other readers and stay independent.
 type httpPeakPlan struct {
-	dims          [8]uint8
-	always, total int
+	dims           [8]uint8
+	always, total  int
+	hasCleanStruct bool
 }
 
 type httpPoolPlan struct {
@@ -330,6 +407,11 @@ func planHTTPPeaks(mask featureplan.FeatureMask) *httpPeakPlan {
 		}
 		if span[0] == 76 {
 			p.always = p.total
+		}
+	}
+	for _, j := range p.dims[:p.always] {
+		if j == Dim2xSuppressCleanStruct {
+			p.hasCleanStruct = true
 		}
 	}
 	return &p

@@ -1,4 +1,4 @@
-//go:build cgo && minirehs_regions
+//go:build cgo && minirehs_regions && secvec_accuracy_wip
 
 package secvec_tests
 

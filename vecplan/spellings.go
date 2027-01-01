@@ -15,6 +15,59 @@ const (
 	spellingJoinedForm
 )
 
+// ContainerViewMask returns the closed bitmask of LanguagePlan views required
+// by the active consumer checks on a track with length n and byte mask m.
+func ContainerViewMask(m *[4]uint64, n int, percentEncoded, structureEsc, expression, markupAuth, authority bool) uint16 {
+	has := func(c byte) bool { return m[c>>6]&(uint64(1)<<(c&63)) != 0 }
+	return ContainerViewMaskExact(m, n, percentEncoded, structureEsc, has('u') || has('U') || has('x') || has('X'), expression, expression && (has('%') || has('+')), markupAuth, authority && has('%'))
+}
+
+// ContainerViewMaskExact refines ContainerViewMask using exact resident
+// literal-group observations for escaped hex leads (\u/\x), raw vs encoded
+// expression openers, and percent-encoded URL schemes (%3a%2f%2f).
+func ContainerViewMaskExact(m *[4]uint64, n int, percentEncoded, structureEsc, structureHexEsc, exprRaw, exprEnc, markupAuth, authorityPct bool) uint16 {
+	has := func(c byte) bool { return m[c>>6]&(uint64(1)<<(c&63)) != 0 }
+	views := uint16(1 << spellingSource)
+	if percentEncoded || authorityPct {
+		views |= 1 << spellingPercent
+	}
+	if structureEsc {
+		views |= 1 << spellingSingle
+		// Double-escape decoding only runs when single-unescaped output is <=1024B.
+		// Without \u/\x, byteStringPlan shrinks at most 2:1 (n<=2048); with \u/\x, at most 6:1 (n<=6144).
+		canDouble := n <= 2048 || (structureHexEsc && n <= 6144)
+		if canDouble {
+			views |= 1 << spellingDouble
+		}
+		if structureHexEsc || (has('<') && has('-')) {
+			views |= 1 << spellingSingleXML
+			if canDouble {
+				views |= 1 << spellingDoubleXML
+			}
+		}
+	}
+	if exprRaw {
+		views |= 1 << spellingJoined
+	}
+	if exprEnc {
+		views |= 1<<spellingForm | 1<<spellingJoinedForm
+	}
+	if markupAuth {
+		if has('<') && (has('!') || n > declarationWidth) {
+			views |= 1 << spellingPlainXML
+		}
+		if n <= 1024 && has('c') && has('l') && has('s') && has('.') {
+			if has('%') {
+				views |= 1 << spellingPercent
+			}
+			if has('\\') {
+				views |= 1 << spellingSingle
+			}
+		}
+	}
+	return views
+}
+
 const tupleLanguage = "\\[[\\x00- ]*\"\\[?[a-zA-Z0-9_$]+(?:[./][a-zA-Z0-9_$]+){2,};?\"[\\x00- ]*,[\\x00- ]*[\\[{]"
 
 const (

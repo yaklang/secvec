@@ -7,16 +7,22 @@ import (
 
 func sqlFragmentCandidate(c *ragel.ActionCtx, quotedNameSOI ragel.FlagID) bool {
 	n := c.TrackLen()
-	if n < 3 || c.Track() == ragel.TrackBase64 {
+	tr := c.Track()
+	if n < 3 || tr == ragel.TrackBase64 {
 		return false
 	}
+	st := c.Stats()
 	t, m, valid := c.TrackEnvelope()
 	if m == nil {
-		m = &c.Stats().RawByteMask
-		if c.Track() == ragel.TrackDecoded {
-			m = &c.Stats().NormByteMask
+		m = &st.RawByteMask
+		if tr == ragel.TrackDecoded {
+			m = &st.NormByteMask
 		}
 	}
+	return sqlFragmentCandidateEnv(c, tr, n, st, t, m, valid, quotedNameSOI)
+}
+
+func sqlFragmentCandidateEnv(c *ragel.ActionCtx, tr ragel.TrackKind, n int, st *ragel.StreamStats, t ragel.TrackTrimStats, m *[4]uint64, valid bool, quotedNameSOI ragel.FlagID) bool {
 	p0 := byte(' ')
 	if valid && t.LeadWS == 0 {
 		p0 = t.FirstByte
@@ -30,9 +36,9 @@ func sqlFragmentCandidate(c *ragel.ActionCtx, quotedNameSOI ragel.FlagID) bool {
 	if n > maxNumericView {
 		return n <= 8192 && m[0]&quote != 0 && m[0]&stop != 0 && m[0]&(1<<'=') != 0 && isASCIIAlphaByte(p0)
 	}
-	if m[2]|m[3] == 0 && (c.Track() != ragel.TrackDecoded || c.Stats().EvasionUnicodeHits == 0) {
+	if m[2]|m[3] == 0 && (tr != ragel.TrackDecoded || st.EvasionUnicodeHits == 0) {
 		if (!valid || p0 == '\'' || p0 == '"') && c.ClassifyTrackPrefix(sqlQuotedNameSOIPlan, 2) != 0 &&
-			(c.Track() != ragel.TrackDecoded || c.Stats().CommentHits == 0 || c.Stats().URLEncBytes == 0) {
+			(tr != ragel.TrackDecoded || st.CommentHits == 0 || st.URLEncBytes == 0) {
 			return false
 		}
 		if n >= 15 && (p0|32) == 's' && m[0]&gap != 0 && m[1]&(1<<('F'-64)|1<<('f'-64)) != 0 {
@@ -51,7 +57,7 @@ func sqlFragmentCandidate(c *ragel.ActionCtx, quotedNameSOI ragel.FlagID) bool {
 			return true
 		}
 		if (p0|32 == 'u' || jsonDigit(p0)) && (m[0]&comment == comment || m[0]&(1<<'\n'|1<<'\r') != 0 ||
-			c.Track() == ragel.TrackDecoded && c.Stats().CommentHits > 0) {
+			tr == ragel.TrackDecoded && st.CommentHits > 0) {
 			return true
 		}
 		if n >= 10 && (jsonDigit(p0) || p0 == '(') && (m[0]&(1<<';') != 0 || m[0]&gap != 0 && m[1]&initial != 0) {

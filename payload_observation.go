@@ -8,6 +8,7 @@ import (
 // coordinateIDs is immutable and has no back-reference to a program,
 // parser or workspace. All records from a declaration share these IDs.
 type coordinateIDs struct {
+	forms       *ragel.FlagProjection
 	chains      payloadChainIDs
 	independent [ragel.FlagWords]uint64
 	flags       payloadFlagIDs
@@ -19,7 +20,6 @@ type coordinateIDs struct {
 // context and distribution than its outer interval. Keep those facts apart.
 type coordinateFacts struct {
 	ids              *coordinateIDs
-	shapes           shapeOperands
 	frame            frameInputs
 	columns          operatorColumns
 	actions          ragel.ScalarSnapshot
@@ -40,10 +40,6 @@ func (f *coordinateFacts) capture(q *vectorFrame, in *primitiveInput, sum *segme
 	f.keepTypeEvidence = in.keepTypeEvidence
 	f.columns.scores, f.columns.pairs = *q.scores, *q.pairs
 	f.stats, f.canonical, f.summary = *in.stats, *in.cv, *sum
-	// Freeze the two reductions, never the declaration or its lookup tables.
-	in.shapes = shapeOperands{in.shape(ragel.TrackRaw), in.shape(ragel.TrackDecoded)}
-	in.forms = nil
-	f.shapes = in.shapes
 	f.actions, f.terms = in.actions.Freeze(), in.docTerms
 	f.witness, f.document = segmentWitness{}, documentScores{}
 }
@@ -57,7 +53,7 @@ func (f *coordinateFacts) project() (v PVec2x, ok bool) {
 		return v, false
 	}
 	q := vectorFrame{frameInputs: f.frame, scores: &f.columns.scores, pairs: &f.columns.pairs}
-	in := primitiveInput{shapes: f.shapes, stats: &f.stats, cv: &f.canonical, flags: &k.flags, ids: &k.chains, regs: &k.regs, independent: &k.independent, actions: f.actions.Scalars(), docTerms: f.terms, keepTypeEvidence: f.keepTypeEvidence}
+	in := primitiveInput{forms: k.forms, stats: &f.stats, cv: &f.canonical, flags: &k.flags, ids: &k.chains, regs: &k.regs, independent: &k.independent, actions: f.actions.Scalars(), docTerms: f.terms, keepTypeEvidence: f.keepTypeEvidence}
 	sum := f.summary
 	h := shannonEntropyMasked(&f.stats.Freq, &f.stats.RawByteMask, q.width)
 	if !q.coordinates(&in, &k.slots, h, &sum, &v, nil) {

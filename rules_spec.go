@@ -28,7 +28,6 @@ type embedRulesSpec struct {
 }
 
 type payloadRegIDs struct {
-	bound                       vecplan.BoundActions
 	links                       vecplan.LinkObservations
 	uriAuthorityEnd             ragel.RegID
 	uriAuthorityCount           ragel.RegID

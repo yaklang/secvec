@@ -100,7 +100,7 @@ func withInputs(states []ragel.PhraseState) []ragel.PhraseState {
 		operationText("output-text", ")", "[)]"+inputPad),
 		ragel.PhraseState{Name: "tcl-here", SkipSeparators: true, Rules: []ragel.PhraseRule{
 			{Pattern: "(?:exec|spawn) " + SimpleOperation + inputPad, Output: PhraseComplete},
-			{Pattern: quotedWhole("(?:exec|spawn) " + SimplePadded) + inputPad, Max: 135, Output: PhraseComplete},
+			{Pattern: quotedWhole("(?:exec|spawn) "+SimplePadded) + inputPad, Max: 135, Output: PhraseComplete},
 		}},
 		ragel.PhraseState{Name: "ffmpeg-output", SkipSeparators: true, Windows: []ragel.PhraseWindow{{Trim: true, Before: ")", Min: 1, Max: 128}}, Rules: []ragel.PhraseRule{
 			lead("(?:echo|printf) ", "ffmpeg-output-text"),

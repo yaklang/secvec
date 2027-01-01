@@ -143,6 +143,8 @@ type payloadFlagIDs struct {
 	classicalExpr       ragel.FlagID
 	classicalObject     ragel.FlagID
 	classicalMarkup     ragel.FlagID
+	jwtHeadLead         ragel.FlagID
+	binHeadLead         ragel.FlagID
 	httpExecutable      ragel.FlagID
 	logEscapedSpace     ragel.FlagID
 	w3cDTD              ragel.FlagID
@@ -311,7 +313,6 @@ type payloadFlagIDs struct {
 }
 
 type payloadSlotIDs struct {
-	citations       vecplan.DocumentSlots
 	indentedAssert  ragel.SlotID
 	displayBalance  ragel.SlotID
 	displayAngles   ragel.SlotID
@@ -1254,7 +1255,6 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	m.spec.regs.links = vecplan.DeclareLinks(b, linkHeads)
 	vecplan.DeclareOperandWindow(b, ids.cmdShellExec)
 	vecplan.DeclareHeading(b)
-	registerFieldObservers(b)
 
 }
 

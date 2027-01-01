@@ -236,29 +236,43 @@ const (
 )
 
 type httpFieldMeta struct {
-	jointBinding                                   bool // a reserved assignment is not independent scalar evidence
-	assignment                                     int  // one-based trained spelling for the parameter model
-	committedProjection, repeatsProjection         bool
-	cookieRoleFlags                                uint32 // unmodified, wider role proof pending role selection
-	projectionID                                   int    // one-based, detached field in this message
-	headerRef                                      uint32
-	rpcField                                       bool
-	protocolID                                     uint16 // committed original value, never a decoded or unfolded alias
-	reqHeaderID                                    uint16 // static RequestHeaderPlan ID when emitted by HTTP framing
-	staticHeaderSlot                               uint8  // lazy-cached static header table slot (1-based; 255 = unknown custom)
-	keyFacts                                       httpKeyFacts
-	selectionStart                                 bool
-	nameBinding                                    bindingRole
-	nameUses                                       keyUses
-	cookieName                                     cookieplan.NameFacts
-	cookieProjection                               byte
-	cookieHead                                     cookieLeadFacts
-	island                                         fieldIsland
-	identifier, filename, formPlus, escapedLetters bool
+	// Hot fields packed into cache line 0 (touched on every emitted field).
+	rawWidth                            int
+	parent                              uint64
+	scope                               int
+	fit, risk                           float32
+	container, shape                    uint8
+	identifier, truncated               bool
+	overflow, broken, conflict          bool
+	noTrack, unstable, residual         bool
+	benignSerialized, benignUnsignedJWT bool
+	encodedLabels, dotQuote             bool
+	depth                               int
+	invalidEscapes, agreement           float32
+	layers, copies                      uint8
+
+	assignment                             int // one-based trained spelling for the parameter model
+	committedProjection, repeatsProjection bool
+	cookieRoleFlags                        uint32 // unmodified, wider role proof pending role selection
+	projectionID                           int    // one-based, detached field in this message
+	headerRef                              uint32
+	rpcField                               bool
+	protocolID                             uint16 // committed original value, never a decoded or unfolded alias
+	reqHeaderID                            uint16 // static RequestHeaderPlan ID when emitted by HTTP framing
+	staticHeaderSlot                       uint8  // lazy-cached static header table slot (1-based; 255 = unknown custom)
+	keyFacts                               httpKeyFacts
+	selectionStart                         bool
+	nameBinding                            bindingRole
+	nameUses                               keyUses
+	cookieName                             cookieplan.NameFacts
+	cookieProjection                       byte
+	cookieHead                             cookieLeadFacts
+	island                                 fieldIsland
+	filename, formPlus, escapedLetters     bool
 	// Physical part structure is a model input even in a text example.
 	// It cannot authorize file-specific behavior or change field attribution.
 	partShape                                   modelPartShape
-	dotQuote, privateSyntax, unfolded, pagePart bool
+	privateSyntax, unfolded, pagePart           bool
 	fileContent, fastScalar, terminalCommand    bool
 	cookieFragment                              bool
 	argument                                    ragel.SyntaxLanguage
@@ -271,9 +285,9 @@ type httpFieldMeta struct {
 	linkedTypes, extraCopies                    uint8
 	literal, querySeparator, policyList         bool
 	versionEscapes                              uint8
-	encodedLabels, eventCandidate               bool
-	boundEvent, historyURL, benignSerialized    bool
-	benignUnsignedJWT, cleanBareResource        bool
+	eventCandidate                              bool
+	boundEvent, historyURL                      bool
+	cleanBareResource                           bool
 	navigationTarget, closedSearch              bool
 	inputRole, pendingLayer                     uint8
 	wireForm, normCookieForm, rawTags           uint16
@@ -281,8 +295,6 @@ type httpFieldMeta struct {
 	noEncodedProof                              bool // only for the complete, unmodified raw value
 	businessScalar                              byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
 	cookieObject                                byte // one-layer literal and space facts on a complete Cookie value
-	scope                                       int
-	rawWidth                                    int
 	valueWidth                                  int
 	sameRawValue                                bool
 	prePairEq                                   bool
@@ -295,19 +307,11 @@ type httpFieldMeta struct {
 	prePathPeelBeh                              uint8
 	businessVeto                                uint8
 
-	sourcePatch                           *ragel.SpellingPatch
-	preFoldedStart                        uint32
-	preFoldedEnd                          uint32
-	preCleanFlags                         uint32
-	parent                                uint64
-	depth                                 int
-	container                             uint8
-	truncated, overflow, broken, conflict bool
-	noTrack, unstable, residual           bool
-	invalidEscapes, agreement             float32
-	layers, shape, copies                 uint8
-	fit, risk                             float32
-	decision                              httpFieldDecision
+	sourcePatch    *ragel.SpellingPatch
+	preFoldedStart uint32
+	preFoldedEnd   uint32
+	preCleanFlags  uint32
+	decision       httpFieldDecision
 }
 
 func (a *httpFieldMeta) semanticValue() bool {
@@ -324,16 +328,172 @@ type httpParamViews struct {
 	cookieMask  [48][2]uint64
 	index       httpGroupIndex
 	short       *httpShortGroups
+	large       httpLargeGroups
+	useLarge    bool
+	coldDirty   bool
 	fields      []httpFieldMeta
 	out         []HTTPParamVector
 	groups      map[httpGroup]httpGroupStats
+}
+
+// httpLargeGroups replaces map[httpGroup]httpGroupStats when a request spills
+// past httpShortGroupLimit, using a generation-stamped bucket array for O(1)
+// reset across requests without map allocation or runtime.mapassign overhead.
+type httpLargeGroups struct {
+	gen      uint32
+	mask     uint32
+	refs     []httpParamRef
+	buckets  []largeGroupBucket
+	entries  []largeGroupEntry
+	groupFor []uint32
+}
+
+type largeGroupBucket struct {
+	head uint32
+	gen  uint32
+}
+
+type largeGroupEntry struct {
+	next  uint32
+	stats httpGroupStats
+}
+
+func (lg *httpLargeGroups) begin(refs []httpParamRef, minBuckets int) {
+	lg.gen++
+	if lg.gen == 0 {
+		clear(lg.buckets)
+		lg.gen = 1
+	}
+	need := 256
+	for need < minBuckets {
+		need <<= 1
+	}
+	if len(lg.buckets) < need {
+		lg.buckets = make([]largeGroupBucket, need)
+		lg.gen = 1
+	}
+	lg.mask = uint32(len(lg.buckets) - 1)
+	lg.refs = refs
+}
+
+func (lg *httpLargeGroups) grow(w *httpParamViews, count int) {
+	newCap := len(lg.buckets) << 1
+	if newCap < 256 {
+		newCap = 256
+	}
+	lg.buckets = make([]largeGroupBucket, newCap)
+	lg.gen = 1
+	lg.mask = uint32(newCap - 1)
+	refs := lg.refs
+	fields := w.fields
+	for i := 0; i < count; i++ {
+		if !fields[i].identifier && lg.groupFor[i] == uint32(i+1) {
+			b := &lg.buckets[largeGroupHash(&fields[i], refs[i].name)&lg.mask]
+			if b.gen != lg.gen {
+				b.gen = lg.gen
+				b.head = 0
+			}
+			lg.entries[i].next = b.head
+			b.head = uint32(i + 1)
+		}
+	}
+}
+
+func largeGroupHash(m *httpFieldMeta, name string) uint32 {
+	h := uint64(len(name))*0x9e3779b97f4a7c15 ^ m.parent ^ uint64(m.scope)*0xbf58476d1ce4e5b9
+	if n := len(name); n > 0 {
+		h ^= uint64(name[0])*0x94d049bb133111eb ^ uint64(name[n-1])*0x517cc1b727220a95 ^ uint64(name[n>>1])*0x2545f4914f6cdd1d
+	}
+	return uint32(h ^ (h >> 32))
+}
+
+func (lg *httpLargeGroups) find(w *httpParamViews, i int) uint32 {
+	x, m := &lg.refs[i], &w.fields[i]
+	b := &lg.buckets[largeGroupHash(m, x.name)&lg.mask]
+	if b.gen != lg.gen {
+		return 0
+	}
+	for pos := b.head; pos != 0; {
+		j := pos - 1
+		y, n := &lg.refs[j], &w.fields[j]
+		if m.scope == n.scope && m.parent == n.parent && x.loc == y.loc && x.name == y.name {
+			return pos
+		}
+		pos = lg.entries[j].next
+	}
+	return 0
+}
+
+func (lg *httpLargeGroups) observe(w *httpParamViews, i int, t *httpFieldTotals) {
+	if i >= len(lg.entries) {
+		newLen := max(256, i+1, len(lg.entries)*2)
+		nextEntries := make([]largeGroupEntry, newLen)
+		copy(nextEntries, lg.entries)
+		lg.entries = nextEntries
+		nextGF := make([]uint32, newLen)
+		copy(nextGF, lg.groupFor)
+		lg.groupFor = nextGF
+	}
+	if t.groups*2 >= len(lg.buckets) {
+		lg.grow(w, i)
+	}
+	x, m := &lg.refs[i], &w.fields[i]
+	b := &lg.buckets[largeGroupHash(m, x.name)&lg.mask]
+	var head uint32
+	if b.gen == lg.gen {
+		head = b.head
+	} else {
+		b.gen = lg.gen
+		b.head = 0
+	}
+	for pos := head; pos != 0; {
+		j := pos - 1
+		y, n := &lg.refs[j], &w.fields[j]
+		if m.scope == n.scope && m.parent == n.parent && x.loc == y.loc && x.name == y.name {
+			g := &lg.entries[j].stats
+			g.repeated = true
+			g.conflict = g.conflict || g.shape != m.shape
+			g.shape = m.shape
+			t.typeConflict = t.typeConflict || g.conflict
+			lg.groupFor[i] = pos
+			return
+		}
+		pos = lg.entries[j].next
+	}
+	slot := uint32(i + 1)
+	t.groups++
+	lg.entries[i] = largeGroupEntry{next: head, stats: httpGroupStats{shape: m.shape}}
+	b.head = slot
+	lg.groupFor[i] = slot
+}
+
+func (v *httpParamViews) appendFast(rawWidth int, container uint8, isIdent, truncated bool, parent uint64) *httpFieldMeta {
+	idx := len(v.fields)
+	if idx < cap(v.fields) {
+		v.fields = v.fields[:idx+1]
+		m := &v.fields[idx]
+		m.rawWidth = rawWidth
+		m.parent = parent
+		m.container = container
+		m.identifier = isIdent
+		m.truncated = truncated
+		return m
+	}
+	v.fields = append(v.fields, httpFieldMeta{
+		rawWidth:   rawWidth,
+		parent:     parent,
+		container:  container,
+		identifier: isIdent,
+		truncated:  truncated,
+	})
+	return &v.fields[idx]
 }
 
 // Small requests use field indices in place of a general-purpose map.
 // Links are one-based. A bucket only narrows the search, and equality
 // uses the same four components as httpGroup. The cap bounds a collision
 // chain even when every name has the same spelling at its ends.
-const httpShortGroupLimit = 64
+const httpShortGroupLimit = 128
 
 type httpShortGroups struct {
 	refs     []httpParamRef
@@ -517,11 +677,75 @@ type httpFieldTotals struct {
 
 func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, name string, v *PVec2x, risk float32) {
 	shape, fit := fieldShape(v)
-	t.observeShape(w, i, loc, name, shape, fit, risk)
+	t.observeShapeAt(w, i, locationIndex(loc), loc, name, shape, fit, risk)
 }
 
 func (t *httpFieldTotals) observeShape(w *httpParamViews, i int, loc ParamLocation, name string, shape uint8, fit, risk float32) {
-	t.counts[locationIndex(loc)]++
+	t.observeShapeAt(w, i, locationIndex(loc), loc, name, shape, fit, risk)
+}
+
+func (t *httpFieldTotals) observeZeroAt(w *httpParamViews, i int, locIdx int, loc ParamLocation, name string, v *PVec2x) {
+	shape, fit := fieldShape(v)
+	t.observeShapeZeroAt(w, i, locIdx, loc, name, shape, fit)
+}
+
+func (t *httpFieldTotals) observeScalarAt(w *httpParamViews, i int, locIdx int, loc ParamLocation, name string, v *PVec2x, isNumber bool) {
+	var shape uint8
+	var fit float32
+	if isNumber {
+		shape, fit = DimNumericPurity+1, 1
+	} else {
+		if x := v[DimNumericPurity]; x > fit {
+			fit, shape = x, DimNumericPurity+1
+		}
+		if x := v[DimAlphaIdentPurity]; x > fit {
+			fit, shape = x, DimAlphaIdentPurity+1
+		}
+		if x := v[DimHashLike]; x > fit {
+			fit, shape = x, DimHashLike+1
+		}
+		if x := v[DimB64JWTLike]; x > fit {
+			fit, shape = x, DimB64JWTLike+1
+		}
+		if x := v[DimNaturalTextLike]; x > fit {
+			fit, shape = x, DimNaturalTextLike+1
+		}
+	}
+	t.observeShapeZeroAt(w, i, locIdx, loc, name, shape, fit)
+}
+
+func (t *httpFieldTotals) observeShapeZeroAt(w *httpParamViews, i int, locIdx int, loc ParamLocation, name string, shape uint8, fit float32) {
+	t.counts[locIdx]++
+	m := &w.fields[i]
+	m.shape, m.fit = shape, fit
+	m.risk = 0
+	if s := w.short; s != nil {
+		slot := s.entry(w, i)
+		if slot == 0 {
+			slot = uint8(i + 1)
+			t.groups++
+			h := shortGroupBucket(m, name)
+			s.entries[i] = shortGroupEntry{s.first[h], httpGroupStats{shape: shape}}
+			s.first[h] = slot
+		} else {
+			g := &s.entries[slot-1].stats
+			g.repeated = true
+			g.conflict = g.conflict || g.shape != shape
+			g.shape = shape
+			t.typeConflict = t.typeConflict || g.conflict
+		}
+		s.groupFor[i] = slot
+		return
+	}
+	if w.useLarge {
+		w.large.observe(w, i, t)
+		return
+	}
+	t.observeGroupFallback(w, i, loc, name, m)
+}
+
+func (t *httpFieldTotals) observeShapeAt(w *httpParamViews, i int, locIdx int, loc ParamLocation, name string, shape uint8, fit, risk float32) {
+	t.counts[locIdx]++
 	t.sum += float64(risk)
 	if risk >= t.first {
 		t.second, t.first = t.first, risk
@@ -537,18 +761,26 @@ func (t *httpFieldTotals) observeShape(w *httpParamViews, i int, loc ParamLocati
 			slot = uint8(i + 1)
 			t.groups++
 			h := shortGroupBucket(m, name)
-			s.entries[i] = shortGroupEntry{s.first[h], httpGroupStats{shape: m.shape}}
+			s.entries[i] = shortGroupEntry{s.first[h], httpGroupStats{shape: shape}}
 			s.first[h] = slot
 		} else {
 			g := &s.entries[slot-1].stats
 			g.repeated = true
-			g.conflict = g.conflict || g.shape != m.shape
-			g.shape = m.shape
+			g.conflict = g.conflict || g.shape != shape
+			g.shape = shape
 			t.typeConflict = t.typeConflict || g.conflict
 		}
 		s.groupFor[i] = slot
 		return
 	}
+	if w.useLarge {
+		w.large.observe(w, i, t)
+		return
+	}
+	t.observeGroupFallback(w, i, loc, name, m)
+}
+
+func (t *httpFieldTotals) observeGroupFallback(w *httpParamViews, i int, loc ParamLocation, name string, m *httpFieldMeta) {
 	if s := &w.index; s.rows != nil {
 		slot, seen := s.find(w, i, true)
 		s.rows[i].owner = slot
@@ -597,6 +829,16 @@ func (w *httpParamViews) groupStats(i int, f *httpParamRef) httpGroupStats {
 		if slot != 0 {
 			g = s.entries[slot-1].stats
 		}
+	} else if w.useLarge {
+		var slot uint32
+		if m.identifier {
+			slot = w.large.find(w, i)
+		} else if i < len(w.large.groupFor) {
+			slot = w.large.groupFor[i]
+		}
+		if slot != 0 {
+			g = w.large.entries[slot-1].stats
+		}
 	} else {
 		var slot uint32
 		if s := &w.index; s.rows != nil {
@@ -615,29 +857,111 @@ func (w *httpParamViews) groupStats(i int, f *httpParamRef) httpGroupStats {
 	return g
 }
 
-func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef, v *[88]float32, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
-	m := &w.fields[i]
-	loc := locationIndex(f.loc)
+//go:noinline
+func (t *httpFieldTotals) finishPrefixSnapshot(w *httpParamViews, i int, loc int, f *httpParamRef, m *httpFieldMeta, v *[88]float32, hints paramRouteEvidence, group httpGroupStats, peers int, sampled bool, route *httpTokenSketch, count float32, out *HTTPParamVector) {
 	data := paramObservation{
 		index: i, loc: loc, depth: m.depth, count: count,
-		peers: max(1, len(w.fields)-t.identifiers), local: t.counts[loc],
+		peers: peers, local: t.counts[loc],
 		first: t.first, second: t.second, sum: t.sum,
 		parent: m.parent, key: m.keyFacts.hash,
-		hints: paramRouteEvidence{auth: hb[Dim2xHTTPIsAuthLogin-88], webhook: hb[Dim2xHTTPIsWebhookRPC-88], upload: hb[Dim2xHTTPIsUpload-88], bulk: hb[Dim2xHTTPIsBulkExport-88], anomaly: hb[Dim2xHTTPWAFBypassHdr-88]},
+		hints: hints,
 		risk:  m.risk, agreement: m.agreement, fit: m.fit, invalidEscapes: m.invalidEscapes,
-		group: w.groupStats(i, f), named: m.keyFacts.role,
+		group: group, named: m.keyFacts.role,
 		layers: m.layers, shape: m.shape, container: m.container,
 		truncated: m.truncated, broken: m.broken, noTrack: m.noTrack, unstable: m.unstable, residual: m.residual, conflict: m.conflict, overflow: m.overflow,
-		sampled:    batch.budget[loc].partial || f.loc == LocCookie && batch.stats.FilteredCookies > 0 || f.loc == LocBody && batch.stats.Incomplete,
+		sampled:    sampled,
 		identifier: m.identifier, present: true, routeKnown: route != nil,
 	}
 	if route != nil {
 		data.route = *route
 	}
-	if w.snapshot {
-		w.observed = append(w.observed, HTTPParamFacts{prefix: *v, context: data})
-	}
+	w.observed = append(w.observed, HTTPParamFacts{prefix: *v, context: data})
 	data.project(v, out)
+}
+
+func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef, v *[88]float32, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
+	m := &w.fields[i]
+	loc := locationIndex(f.loc)
+	peers := max(1, len(w.fields)-t.identifiers)
+	group := w.groupStats(i, f)
+	sampled := batch.budget[loc].partial || f.loc == LocCookie && batch.stats.FilteredCookies > 0 || f.loc == LocBody && batch.stats.Incomplete
+	hints := paramRouteEvidence{
+		auth:    hb[Dim2xHTTPIsAuthLogin-88],
+		webhook: hb[Dim2xHTTPIsWebhookRPC-88],
+		upload:  hb[Dim2xHTTPIsUpload-88],
+		bulk:    hb[Dim2xHTTPIsBulkExport-88],
+		anomaly: hb[Dim2xHTTPWAFBypassHdr-88],
+	}
+	if w.snapshot {
+		t.finishPrefixSnapshot(w, i, loc, f, m, v, hints, group, peers, sampled, route, count, out)
+		return
+	}
+	copy(out[:88], v[:88])
+	clear(out[88:])
+	out[DimHTTPParamPresent] = 1
+	out[DimHTTPParamPath+loc] = 1
+	role, confidence := assignFieldRoleAt(m.keyFacts.role, loc, m.shape, m.fit)
+	out[DimHTTPParamRole] = float32(role) / float32(HTTPRoleMetadata)
+	out[DimHTTPParamRoleConfidence] = confidence
+	out[DimHTTPParamShapeFit] = m.fit
+	out[DimHTTPParamComplete] = httpBit(!m.truncated && !m.broken)
+	if !m.noTrack {
+		out[DimHTTPParamEncodingFit] = 1 - m.invalidEscapes
+		out[DimHTTPParamTypeStable] = httpBit(!m.unstable)
+		out[DimHTTPParamDecodeDepth] = float32(m.layers) / 4
+		out[DimHTTPParamResidualEscape] = httpBit(m.residual)
+		out[DimHTTPParamTrackAgreement] = m.agreement
+	}
+	out[DimHTTPParamDepth] = float32(min(m.depth, 8)) / 8
+	out[DimHTTPParamRoleFit], out[DimHTTPParamRouteFit], out[DimHTTPParamRoleRisk] = roleEvidence(role, v, &hints)
+	out[DimHTTPParamIncomplete] = httpBit(m.truncated || m.overflow || m.noTrack || m.broken || sampled)
+	risk := m.risk
+	out[DimHTTPParamRisk] = risk
+	if risk > 0 || m.identifier {
+		out[DimHTTPParamFamilyCount] = fieldFamilies(v)
+	}
+	out[DimHTTPParamBoundaryIssue] = max(httpBit(m.broken), v[DimQuoteImbalance], v[Dim2xSubCRLFHeaderSplit])
+	out[DimHTTPParamContainerConflict] = httpBit(m.conflict)
+	out[DimHTTPParamBenignStructure] = max(v[Dim2xSuppressCleanStruct], v[Dim2xSuppressSafeURI], v[Dim2xSuppressProse], v[Dim2xSuppressArticleHTML])
+	out[DimHTTPParamProtocolAnomaly] = hints.anomaly
+	if route != nil {
+		sketch := *route
+		sketch.recordHash(m.keyFacts.hash)
+		if m.parent != 0 {
+			sketch.recordHash(m.parent)
+		}
+		if uint(loc) < uint(len(paramSketchLocLUT)) {
+			c := paramSketchLocLUT[loc]
+			sketch.acc[c.idx] += c.sign
+		} else {
+			sketch.recordHash(0x100 + uint64(loc))
+		}
+		if uint(role) < uint(len(paramSketchRoleLUT)) {
+			c := paramSketchRoleLUT[role]
+			sketch.acc[c.idx] += c.sign
+		} else {
+			sketch.recordHash(0x200 + uint64(role))
+		}
+		framing := modelFraming(m.container)
+		if uint(framing) < uint(len(paramSketchFramingLUT)) {
+			c := paramSketchFramingLUT[framing]
+			sketch.acc[c.idx] += c.sign
+		} else {
+			sketch.recordHash(0x300 + uint64(framing))
+		}
+		sketch.finish(out[DimHTTPParamSketchStart:])
+	}
+	out[DimHTTPParamCount] = count
+	out[DimHTTPParamLocationShare] = float32(t.counts[loc]) / float32(peers)
+	out[DimHTTPParamRepeated] = httpBit(group.repeated)
+	out[DimHTTPParamRepeatedTypeConflict] = httpBit(group.conflict)
+	if peers > 1 {
+		out[DimHTTPParamRelativeRisk] = clamp01(float64(risk) - (t.sum-float64(risk))/float64(peers-1))
+		out[DimHTTPParamPeerRisk] = t.first
+		if risk == t.first {
+			out[DimHTTPParamPeerRisk] = t.second
+		}
+	}
 }
 
 func httpFieldCount(n int) float32 {

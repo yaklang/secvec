@@ -26,33 +26,29 @@ const (
 // View identifies the selected spelling. A failed transform can still
 // have independently measured raw coordinates in Projection.
 type FieldResult struct {
-	Signals FieldSignals
 	// Spelling describes the action input. Its coordinates may be local
 	// to a bounded syntax view. Facts always describes the source field.
 	Spelling   ragel.ActionSpelling
 	Records    ragel.RecordStats
-	TextWork   ragel.GrammarStats
 	wide       projector.Wide
 	wideStatus ragel.GrammarStatus
 	// KeyStart and KeyEnd refer to the owning physical key of a scoped
 	// value. KeyEnd is zero if there is no key interval.
-	KeyStart, KeyEnd      int
-	Identity              ragel.FlowIdentity
-	Role                  ragel.Role
-	Facts                 ragel.FieldFacts
-	View                  ragel.GrammarView
-	Projection            projector.Projection
-	State                 FieldState
-	Item                  ragel.ListEvent
-	HasItem               bool
-	KeyForms, MemberForms ragel.ListFormEvidence
-	Shared                bool
-	SharedPrefix          int
-	Exact                 uint16
-	constant              int
-	// Only the dissection binding can prove an independent, full raw column.
-	// This never authorizes a partial field for ranking.
-	physicalColumn bool
+	KeyStart, KeyEnd int
+	Identity         ragel.FlowIdentity
+	Role             ragel.Role
+	Facts            ragel.FieldFacts
+	factsRef         *ragel.FieldFacts
+	View             ragel.GrammarView
+	Projection       projector.Projection
+	State            FieldState
+	Item             ragel.ListEvent
+	HasItem          bool
+	Shared           bool
+	SharedPrefix     int
+	Exact            uint16
+	constant         int
+	deferredSketch   ragel.DeferredSketch12
 }
 
 // Vector64 returns the core payload coordinates. The low coordinates
@@ -88,7 +84,7 @@ func (r *FieldResult) vectorPtr() (*PVec2x, bool) {
 				return (*PVec2x)(&r.Projection.Vector), true
 			}
 		case FieldConstant:
-			if e, ok := r.boundLiteral(r.Facts.Raw.Bytes); ok {
+			if e, ok := protocolEntry(r.constant); ok {
 				return &e.prefix, true
 			}
 		}
@@ -101,7 +97,6 @@ func (r *FieldResult) vectorPtr() (*PVec2x, bool) {
 // account for field and event capacity separately (Machine.GrammarStats
 // owns the dropped event count). A raw byte and an alias are charged once.
 type FieldCoverage struct {
-	Extent                                                 ragel.ExtentFacts
 	Fields, Views, Projected, Shared, Partial, Unavailable int
 	WireBytes                                              int
 	Done                                                   bool
@@ -120,9 +115,8 @@ func (c FieldCoverage) Incomplete() bool {
 // FlowRequest or FlowResponse. The zero value is ready for Reset. Each
 // concurrent producer needs its own session. Do not copy it after Reset.
 type FieldSession struct {
-	intervals *payloadIntervals
-	session   fieldSession
-	owned     *payloadCapture
+	session fieldSession
+	owned   *payloadCapture
 }
 
 // Reset starts an independent message. emit runs synchronously on every
@@ -155,7 +149,7 @@ func (s *FieldSession) Coverage() FieldCoverage {
 	x := &s.session
 	c := x.coverage()
 	f := x.cursor.Stats()
-	return FieldCoverage{Extent: x.cursor.Extent(), Fields: c.fields, Views: c.views, Projected: c.projected, Shared: c.shared,
+	return FieldCoverage{Fields: c.fields, Views: c.views, Projected: c.projected, Shared: c.shared,
 		Partial: c.partial, Unavailable: c.unavailable, Status: c.status, Done: x.cursor.Done(), WireBytes: f.WireBytes,
 		Flow: f, Machine: x.cursor.Work().GrammarStats}
 }
@@ -227,27 +221,3 @@ func (r *FieldResult) WideStatus() (ragel.GrammarStatus, bool) {
 	}
 	return r.wideStatus | r.wide.Status, r.wide.Available || r.wide.Status != 0 || r.wideStatus != 0
 }
-
-// A dictionary number belongs to this committed spelling only. Never
-// attach a literal column to an envelope, sample or alternate extent.
-func (r *FieldResult) boundLiteral(width int) (*httpConstHeaderEntry, bool) {
-	if r == nil || r.State != FieldConstant || r.Identity.Discontinuous || width <= 0 {
-		return nil, false
-	}
-	f := &r.Facts
-	if f.Status != 0 || f.Raw.Status != 0 || f.Raw.Bytes != width || f.RawEnd-f.RawStart != width {
-		return nil, false
-	}
-	return protocolEntry(r.constant)
-}
-
-// FeedIsolated accepts an entire chunk of a single captured message. The
-// returned count excludes surplus after a self-delimiting frame. All input
-// is submitted, including surplus, and must not be resubmitted. Use Feed
-// instead for a stream of pipelined messages.
-func (s *FieldSession) FeedIsolated(data []byte, final bool) (int, error) {
-	return s.session.cursor.FeedIsolated(data, final)
-}
-
-// Remainder returns the already committed surplus and prefix proof.
-func (s *FieldSession) Remainder() ragel.RemainderFacts { return s.session.cursor.Remainder() }

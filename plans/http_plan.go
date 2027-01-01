@@ -39,10 +39,10 @@ const (
 )
 
 var (
-	request          = compile("method", false, false, false)
-	isolatedRequest  = compile("method", false, true, false)
-	parameterRequest = compile("method", false, true, true)
-	response         = compile("response-version", true, false, false)
+	request          = compile("method", false, false)
+	response         = compile("response-version", true, false)
+	detectorRequest  = compile("method", false, true)
+	detectorResponse = compile("response-version", true, true)
 )
 
 // Request and Response return immutable plans. Each concurrent reader owns
@@ -50,12 +50,7 @@ var (
 func Request() *ragel.MachinePlan  { return request }
 func Response() *ragel.MachinePlan { return response }
 
-// MaxMessageFields counts physical productions, including names,
-// protocol metadata and values. It is independent of the tighter
-// application budgets for submitted regions and payload bytes.
-const MaxMessageFields = 65536
-
-func compile(start string, reply, isolated, parameters bool) *ragel.MachinePlan {
+func compile(start string, reply, detector bool) *ragel.MachinePlan {
 	states := ragel.States{}
 	if reply {
 		states["response-version"] = column(Version, "before-status")
@@ -67,35 +62,32 @@ func compile(start string, reply, isolated, parameters bool) *ragel.MachinePlan 
 		}
 		states["reason"] = line(Reason, "header")
 	} else {
-		bindStartRecord(states, isolated)
-		queryFields(states, isolated)
+		states["method"] = column(Method, "path")
+		states["path"] = []ragel.Edge{
+			ragel.On("?", "query", ragel.Emit(Path)),
+			ragel.On(" \t", "version", ragel.Emit(Path)),
+			ragel.On("\r\n", "bad-line", ragel.Flush(), malformed),
+			ragel.Otherwise("path", ragel.Take(Path)),
+		}
+		queryFields(states)
+		states["version"] = line(Version, "header")
 	}
-	headers(states, reply, isolated, parameters)
+	headers(states, reply)
 	cookies(states, reply)
 	entity(states, reply)
-	if parameters {
-		paddedOperands(states)
-	}
 	multipartFields(states)
-	delim, roles := multipartDelimiter(), programs()
-	if isolated {
-		for i := range roles {
-			if roles[i].Role == CookieName {
-				roles[i].Plan = vecplan.LabelColumn()
-			}
-		}
-		partProducts(states, delim)
-		roles = bindParts(roles)
-	}
-	limit := 1024
-	if isolated {
-		limit = MaxMessageFields
+	progs := programs()
+	envStats := vecplan.AnyText()
+	envRollup := vecplan.TextBinding().Rollup
+	if detector {
+		progs = detectorPrograms()
+		envStats = vecplan.DetectorView(ragel.RawView)
+		envRollup = vecplan.DetectorTextBinding().Rollup
 	}
 	return ragel.MustCompileMachine(ragel.MachineSpec{
-		Envelope: &ragel.EnvelopeSpec{Role: Body, Rollup: vecplan.TextBinding().Rollup, Statistics: vecplan.AnyText()},
-		Start:    start, States: states, Delimiter: delim, Schema: fields(), Programs: roles,
-		OptionMask: sequenceDocuments | allowBareNames | allowQuotedTokens,
-		MaxFields:  limit, OnShort: ragel.Invalid, MaxDepth: 64, SpillDepth: JSONDepthLimit - 64,
+		Envelope: &ragel.EnvelopeSpec{Role: Body, Rollup: envRollup, Statistics: envStats},
+		Start:    start, States: states, Delimiter: multipartDelimiter(), Schema: fields(), Programs: progs,
+		MaxFields: 1024, OnShort: ragel.Invalid,
 	})
 }
 

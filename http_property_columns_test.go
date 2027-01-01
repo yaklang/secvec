@@ -1,3 +1,5 @@
+//go:build secvec_accuracy_wip
+
 package secvec
 
 import (

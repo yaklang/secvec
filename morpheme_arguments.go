@@ -184,7 +184,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 // The dispatch head uses the same content coordinates as other
 // roles but has independent coefficients. It cannot change a scalar,
 // member, query or markup decision.
-func dispatchFeatures(w morpheme.Reading, mv *morpheme.Semantic128) (x [islandDims]float32) {
+func dispatchFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
 	v := x[coreSemanticDims:]
 	if l := w.EffectiveArguments(); l != nil {
@@ -197,7 +197,7 @@ func dispatchFeatures(w morpheme.Reading, mv *morpheme.Semantic128) (x [islandDi
 	return x
 }
 
-func (trace *familyTrace) dispatchDecision(w morpheme.Reading) (d islandDecision) {
+func (trace *familyTrace) dispatchDecision(w *morpheme.Workspace) (d islandDecision) {
 	if l := w.EffectiveArguments(); l != nil && applicationRole(l) != noDispatch {
 		v := w.ProjectContentCoreVector()
 		x := dispatchFeatures(w, &v)

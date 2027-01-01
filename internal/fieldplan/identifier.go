@@ -157,6 +157,9 @@ var alphaMask = func() (mask [24]uint8) {
 	return
 }()
 
+// AlphaMask returns the per-width identifier trigger relevance mask.
+func AlphaMask() [24]uint8 { return alphaMask }
+
 // RelevantHits is valid only for the whole-field word from TextBinding.
 // Other alphabets and longer words retain every original trigger.
 func RelevantHits(hits uint8, n int) uint8 {

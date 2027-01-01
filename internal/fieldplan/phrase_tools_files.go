@@ -193,7 +193,7 @@ func tarStates(states []ragel.PhraseState, key string) []ragel.PhraseState {
 	staged := "(?:(?:mv|cp)" + phraseGap + "(?:" + FilePattern + phraseGap + StagedFilePattern + "|" + StagedFilePattern + phraseGap + FilePattern + ")|" +
 		"(?:touch|mkdir|rmdir|rm)(?:" + phraseGap + "-[A-Za-z]{1,4})?" + phraseGap + StagedFilePattern + ")"
 	optEdge := ragel.PhraseRule{
-		Pattern: "(?:--checkpoint-action=exec=|--to-command=|--use-compress-program=|--rsh-command=)",
+		Pattern:   "(?:--checkpoint-action=exec=|--to-command=|--use-compress-program=|--rsh-command=)",
 		Immediate: true, Quoting: ragel.WordBare, Next: "tar-val",
 	}
 	base := toolRow(key,

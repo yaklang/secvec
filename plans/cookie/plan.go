@@ -294,6 +294,27 @@ var fields, screenFields = compileCookieFields(false, false), compileCookieField
 // Use ScreenFields to also observe the independent raw value classifiers.
 func ProjectionFields() *ragel.ListProgram { return compileCookieFields(true, false) }
 
+// DetectorFields compiles the minimal list framing and exact protocol value
+// dictionary needed by the internal HTTP detector without unsubscribed
+// fragment classifiers, phrases, name patterns, or sketches.
+func DetectorFields() *ragel.ListProgram {
+	schema := ragel.ListSchema{
+		Fields: ragel.ListSpec{
+			Syntax: Syntax(),
+		},
+		TrimRecordPadding: true,
+	}
+	p, err := ragel.CompileListSchema(schema)
+	if err != nil {
+		panic(err)
+	}
+	p, err = p.WithValueDictionary(fieldplan.ProtocolBook().Dictionary(""))
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
 // The value recognizer retains its 2048-byte admission budget. The
 // independent role subscription also covers assigned names, whole
 // pairs and fragments through the wider role limit.

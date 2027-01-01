@@ -135,7 +135,7 @@ func (q *vectorFrame) coordinates(pi *primitiveInput, slots *payloadSlotIDs, h f
 	fn := float64(n)
 	validUTF8 := highBytes == 0 || st.ValidUTF8
 
-	forms := pi.shape(ragel.TrackRaw)
+	forms := pi.forms.Project(&pi.actions, ragel.TrackRaw)
 	rawText := forms & textShapeMask
 	activeText := rawText
 	x := byteStatistics{stats: st, form: forms, entropy: h}
@@ -163,7 +163,7 @@ func (q *vectorFrame) coordinates(pi *primitiveInput, slots *payloadSlotIDs, h f
 
 	decViewActive := st.HasDecoded && st.NormLen > 0
 	if decViewActive {
-		activeText = pi.shape(ragel.TrackDecoded) & textShapeMask
+		activeText = pi.forms.Project(&pi.actions, ragel.TrackDecoded) & textShapeMask
 		// Preserve structured/prose/URI morphology when input was URL-encoded in HTTP query/form transport!
 		if cv.urlEncBytes >= 3 {
 			if ds := structuredLike(
@@ -242,7 +242,7 @@ func (q *vectorFrame) coordinates(pi *primitiveInput, slots *payloadSlotIDs, h f
 		if v2[DimB64JWTLike] >= .85 {
 			v2[Dim2xSuppressCleanStruct] = .95
 		}
-		projectSpectrum(v2, st, n, nil, false, nil, pending)
+		pi.sketchDeferred = projectSpectrumDeferred(v2, st, n, nil, false, nil, pending, pi.deferred, pi.delaySketch)
 		return true
 	}
 	q.minJS, q.sourceCode, q.outerJSON = isCleanMinJS, isCleanSrcCode, outerJSON
@@ -526,6 +526,6 @@ func (q *vectorFrame) finish(pi *primitiveInput, slots *payloadSlotIDs, doc docu
 	if q.width != q.segment {
 		pending = nil
 	}
-	projectSpectrum(v2, st, n, bg, decViewActive, base64, pending)
+	pi.sketchDeferred = projectSpectrumDeferred(v2, st, n, bg, decViewActive, base64, pending, pi.deferred, pi.delaySketch)
 	return primitives
 }

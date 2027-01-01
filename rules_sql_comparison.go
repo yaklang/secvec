@@ -148,6 +148,18 @@ func comparisonSuffix(gap string) string {
 	return gap + integer + gap + `(?:=|<>|!=|[<>]=?)` + gap + integer + gap + `(?:--|#)` + gap + `-?` + gap
 }
 
+func ruleRestartDFA(b *ragel.Builder, id ragel.DFAID, e ragel.Expr) {
+	if r, ok := any(b).(interface {
+		RuleRestartDFA(ragel.DFAID, ragel.Expr)
+	}); ok {
+		r.RuleRestartDFA(id, e)
+		return
+	}
+	b.OnMatch(e, func(c *ragel.ActionCtx) {
+		c.RestartDFA(id)
+	})
+}
+
 func (m *docContextModule) quotedComparison(b *ragel.Builder) {
 	expr := comparisonSuffix(`[ \t]*`)
 	flag := b.Flag("quoted_comparison")
@@ -158,7 +170,7 @@ func (m *docContextModule) quotedComparison(b *ragel.Builder) {
 	}
 	lead := safeLitGroup(b, "' or ", "\" or ", "' and ", "\" and ", "' xor ", "\" xor ",
 		"') or ", "\") or ", "') and ", "\") and ")
-	b.RuleRestartDFA(id, b.GuardNotInFence(b.GuardPrevNot('\\', lead)))
+	ruleRestartDFA(b, id, b.GuardNotInFence(b.GuardPrevNot('\\', lead)))
 }
 
 func (m *docContextModule) pathProjection(b *ragel.Builder) {
@@ -177,7 +189,7 @@ func (m *docContextModule) pathProjection(b *ragel.Builder) {
 		panic(err)
 	}
 	boundary := ragel.BuildByteSetMask("+\t )'\"")
-	b.RuleRestartDFA(id, b.GuardNotInFence(b.GuardPrevInSet(boundary, b.AnyLitI("union+", "union "))))
+	ruleRestartDFA(b, id, b.GuardNotInFence(b.GuardPrevInSet(boundary, b.AnyLitI("union+", "union "))))
 }
 
 func (m *docContextModule) pathPredicate(b *ragel.Builder) {
@@ -189,6 +201,6 @@ func (m *docContextModule) pathPredicate(b *ragel.Builder) {
 		panic(err)
 	}
 	left := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_)'\"")
-	b.RuleRestartDFA(id, b.GuardNotInFence(b.GuardPrevInSet(left, b.AnyLitI("+and+", "+or+", "+xor+"))))
-	b.RuleRestartDFA(id, b.GuardTrack(ragel.TrackMaskDecoded, b.GuardNotInFence(b.GuardPrevInSet(left, b.AnyLitI(" and ", " or ", " xor ")))))
+	ruleRestartDFA(b, id, b.GuardNotInFence(b.GuardPrevInSet(left, b.AnyLitI("+and+", "+or+", "+xor+"))))
+	ruleRestartDFA(b, id, b.GuardTrack(ragel.TrackMaskDecoded, b.GuardNotInFence(b.GuardPrevInSet(left, b.AnyLitI(" and ", " or ", " xor ")))))
 }

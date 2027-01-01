@@ -88,9 +88,6 @@ func (r *HTTPRegionReport) VerifiedBusinessRead() bool {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
-	// Omitted fields never occupy a ranking slot. Retain their independent
-	// evidence by physical identity, not by another field's eventual slot.
-	omittedEvidence               FieldWitness
 	session                       FieldSession
 	work                          *HTTPWork
 	execution                     []FieldExecution // optional, diagnostic workers only
@@ -101,7 +98,6 @@ type HTTPRegionWorkspace struct {
 	content                       httpContentSlots
 	sampling                      edgeSampling
 	headers                       *headerProjectionCache
-	protocolMemo                  *protocolColumnCache
 	sharedPrefixes                *projectionTable
 	neutral                       *valueMemo
 	byteBudget                    HTTPByteBudget
@@ -159,34 +155,28 @@ type HTTPRegionWorkspace struct {
 	activeCookieValues int
 	prefixes           [][88]float32
 	late               []retainedSpectrum
+	fastTopLate        []fastDelayedSlot
+	fastIdentLate      []fastDelayedSlot
 	out                []HTTPRegion
 	peak               [5]float32
 
 	// Reusable per-request emit state (zero heap escape for selectHTTPRegionsInto).
-	dispatch     func(HTTPDispatch)
-	emitFn       func(*FieldResult)
-	emitReq      []byte
-	emitLim      ragel.RegionLimits
-	emitSt       httpEmitState
-	metadata     documentNames
-	onRankCommit func(rankCommit)
-	rankFacts    *rankFactSubscription
+	emitFn  func(*FieldResult)
+	emitReq []byte
+	emitLim ragel.RegionLimits
+	emitSt  httpEmitState
 }
 
 type httpEmitState struct {
-	authorities      authorityCandidates
-	headerMemo       *headerProjectionCache
-	ranks            rankRun
 	proto            httpProtocolFacts
-	start            plans.RequestRecord
 	method           string
 	rawTarget        string
 	pendingHeader    string
 	pendingHeaderPar int
 	pendingKey       string
 	pendingKeyPar    int
+	pendingPart      string
 	hasIdentifiers   bool
-	bodyStarted      bool
 }
 
 // SetLegacyJSONStrings reproduces the earlier screening projections in
@@ -293,6 +283,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.out = w.out[:0]
 	w.prefixes = w.prefixes[:0]
 	w.late = w.late[:0]
+	w.fastTopLate = w.fastTopLate[:0]
+	w.fastIdentLate = w.fastIdentLate[:0]
 	w.windows = w.windows[:0]
 	w.values.slots = w.values.slots[:0]
 	w.content.values = w.content.values[:0]
@@ -302,19 +294,21 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if global {
 		w.aggregate = HTTPGlobalFacts{}
 	}
+	if w.views.coldDirty {
+		clear(w.views.fields[:cap(w.views.fields)])
+		w.views.coldDirty = false
+	}
 	w.views.fields = w.views.fields[:0]
 	w.views.references = w.views.references[:0]
-	w.views.short = nil
+	w.short.first = [httpShortGroupLimit]uint8{}
+	w.short.refs = nil
+	w.views.short = &w.short
+	w.views.useLarge = false
 	w.views.index.refs, w.views.index.rows = nil, nil
-	if w.views.groups == nil {
-		w.views.groups = make(map[httpGroup]httpGroupStats)
-	} else {
+	if len(w.views.groups) > 0 {
 		clear(w.views.groups)
 	}
 	w.totals = httpFieldTotals{}
-	if w.execution != nil {
-		w.execution = w.execution[:0]
-	}
 	w.peak = [5]float32{}
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
@@ -329,10 +323,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		decodeBytes:        w.context.decodeBytes,
 		contentDecoded:     w.context.contentDecoded,
 	}
-	w.budget.configureReserve(w.byteBudget, w.bulkSlots)
 	b := &w.frame.batch
 	b.init()
 	b.slots = b.slots[:0]
+	b.rawSlices = b.rawSlices[:0]
 	b.stats = HTTPScanStats{InputBytes: len(rawReq)}
 	b.regions, b.views = &w.budget, &w.views
 	if w.collectGlobal || w.values.active && !w.values.filtering {
@@ -347,92 +341,27 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		idSel.MinK = 0
 	}
 	w.identifiers.reset(idSel)
-	w.metadata.reset()
 
-	if ragel.WorkEnabled && w.work != nil {
-		w.work.begin(len(rawReq))
-		defer w.work.close()
-	}
 	w.emitReq = rawReq
 	w.emitLim = cfg.Limits
-	w.emitSt = httpEmitState{proto: httpProtocolFacts{ingress: w.framing.UntrustedClientIPHeaders}}
-	w.emitSt.headerMemo = w.headers.begin(w)
-	w.omittedEvidence = FieldWitness{}
+	w.emitSt = httpEmitState{}
 	if w.emitFn == nil {
 		w.emitFn = w.emitHTTPRegionField
 	}
 
-	if err := w.bindRequest(); err != nil {
+	if err := w.session.resetHTTPPtr(plans.FlowRequest, 0, w.emitFn); err != nil {
 		return HTTPRegionReport{}, err
 	}
-	if err := plans.DocumentOptions(&w.session.session.cursor, w.framing.JSONContainers, w.framing.JSONBareKeys, w.framing.JSONSingleQuotes); err != nil {
-		return HTTPRegionReport{}, err
-	}
-	if err := w.session.session.cursor.ConfigureExtent(ragel.ExtentOptions{RestorePlain: w.framing.RecoverPlaintextCoding && !w.framing.WireMessage, MaxOutput: w.budget.decodeBytes, Decoded: w.budget.contentDecoded || !w.context.screen && w.context.active}); err != nil {
-		return HTTPRegionReport{}, err
-	}
-	if p := w.protocolMemo; p != nil {
-		if err := w.session.session.cursor.ObserveEnvelope(p.acceptEnvelope); err != nil {
-			return HTTPRegionReport{}, err
-		}
-	}
-	w.session.session.consumer.attachments = &w.views
-	w.session.session.consumer.layoutScreen = w.context.screen
-	if w.rankFacts != nil {
-		w.rankFacts.commit.output.ready = false
-		w.session.session.consumer.capture = &w.rankFacts.commit
-	}
-	if w.collectGlobal || w.values.active || w.execution != nil || w.context.active {
-		if w.values.captureColumn == nil {
-			w.values.captureColumn = w.values.column.captureSpelling
-		}
-		w.session.session.consumer.valueFacts = w.values.captureColumn
-	}
-	w.emitSt.proto.delivery.screen = w.context.screen
-	used, err := w.session.FeedIsolated(rawReq, true)
-	if ragel.WorkEnabled && w.work != nil {
-		w.work.closure(w.session.Coverage(), used)
-	}
+	w.attachFastFieldHook()
+	used, err := w.session.Feed(rawReq, true)
 	if err != nil {
 		return HTTPRegionReport{}, err
 	}
 	cov := w.session.Coverage()
-	var source *httpBodySource
-	if w.wireTrace != nil {
-		source = &w.wireTrace.body
-	}
-	// No message was provided to the standalone selector. Still close
-	// the flow, but there is no header whose framing could have failed.
-	// A full detector must retain its missing-message diagnostic.
-	if len(rawReq) != 0 || global {
-		w.session.deliverExtent(&b.stats, used, len(rawReq), source)
-	}
 	proto := &w.emitSt.proto
-	c := &w.session.session.cursor
-	extent, controls := c.Extent(), c.ControlBits()
-	tail := c.Remainder()
-	proto.observeDelivery(extent, controls, tail)
-	if ragel.WorkEnabled && w.work != nil && tail.Leading.Examined > 0 {
-		w.work.add("trailing-prefix", LocBody, tail.Leading.Examined)
-		v := ragel.WorkView{WorkOrigin: ragel.WorkOrigin{Field: -1, Role: uint16(plans.Opaque), Start: tail.Start, End: tail.Start + tail.Bytes, Mapped: true}}
-		w.work.ledger.Visit(v, ragel.WorkOperation{Kind: 2}, 0, tail.Leading.Examined)
-	}
-	if p := proto.following; p.RawEnd > p.RawStart && w.context.active && w.context.screen &&
-		(w.context.evidenceTier < 3 || w.context.evidence.Kind == HTTPBehaviorSmuggling) {
-		w.commitWireWitness(LocBody, p)
-	}
-	proto.delivery.finish(extent, &b.stats)
-	if w.context.screen {
-		w.context.navigation = w.emitSt.authorities.resolve(proto)
-	}
-	w.budget.unsupportedLine = !w.emitSt.start.Supported(controls, w.framing.WireMessage)
-	if w.framing.WireMessage && controls&(plans.HasLength|plans.HasTransfer) == 0 && extent.Open && extent.Input > 0 {
-		b.stats.mark(HTTPBodyLengthMismatch)
-	}
 	method := w.emitSt.method
 	rawTarget := w.emitSt.rawTarget
 	hasIdentifiers := w.emitSt.hasIdentifiers
-	b.stats.cookieContext(w.session.Context().Cookies)
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
 	b.stats.Smuggling |= proto.smuggling
@@ -440,12 +369,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if proto.framingConflict {
 		b.stats.mark(HTTPFramingConflict)
 	}
-	// An absent request has no standalone regions. A request detector
-	// still needs the missing-input indication for the decision.
-	if (len(rawReq) != 0 || global) && (proto.limited || !cov.Done || cov.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0) {
+	if !cov.Done || cov.Status&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
 		b.stats.Incomplete = true
 	}
-	w.metadata.finish(w.views.fields, !b.stats.Incomplete && b.stats.OmittedFields == 0)
 	proto.request.project(&w.budget.block)
 
 	w.zeroActiveRequest = w.sparseActive && w.keptValues == 0
@@ -457,9 +383,6 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	var nameRanks []ragel.RegionRank
 	if hasIdentifiers {
 		nameRanks = w.identifiers.finish(len(ranks), cfg.Selection.MaxK, &discarded, &highest)
-	}
-	if h := w.structure; h != nil {
-		h.finish(ranks, nameRanks)
 	}
 	selected := len(ranks) + len(nameRanks)
 	if cap(w.out) < selected {
@@ -483,6 +406,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		i := r.Index
 		f := &b.slots[i]
 		out := &w.out[j]
+		if r.Slot < len(w.fastTopLate) && w.fastTopLate[r.Slot].active {
+			w.finishFastSlot(&w.fastTopLate[r.Slot], &w.prefixes[r.Slot])
+		}
 		if windows && r.Slot < len(w.windows) {
 			out.Window = w.windows[r.Slot]
 		}
@@ -497,6 +423,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		i := r.Index
 		f := &b.slots[i]
 		slot := &w.identifiers.fields[r.Slot]
+		if r.Slot < len(w.fastIdentLate) && w.fastIdentLate[r.Slot].active {
+			w.finishFastSlot(&w.fastIdentLate[r.Slot], &slot.prefix)
+		}
 		out := &w.out[len(ranks)+j]
 		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
 		out.Identifier, out.Window = true, slot.window
@@ -523,14 +452,16 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 
 func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	rawReq := w.emitReq
-	if res.Identity.Origin != ragel.PhysicalOrigin {
-		rawReq = w.session.session.cursor.ExtentMaterial()
-	}
-	lf := &res.Facts
+	lf := res.liveFacts()
 	start, end := lf.RawStart, lf.RawEnd
-	b := &w.frame.batch
-	if !b.stats.validEnvelope(start, end, len(rawReq)) {
-		return
+	if start < 0 {
+		start = 0
+	}
+	if end > len(rawReq) {
+		end = len(rawReq)
+	}
+	if end < start {
+		end = start
 	}
 	raw := rawReq[start:end]
 	text := unsafe.String(unsafe.SliceData(raw), len(raw))
@@ -538,190 +469,106 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	v, ok := res.vectorPtr()
 	st := &w.emitSt
 	st.proto.observeRequest(res, v, ok)
-	if ragel.WorkEnabled && w.work != nil && res.Signals.Record.Examined > 0 {
-		// The leading reduction shares this field's original transitions.
-		w.work.add("in-field-prefix", LocBody, res.Signals.Record.Examined)
-	}
-	if p := w.protocolMemo; p != nil {
-		p.field(res)
-	}
-	if ragel.WorkEnabled && w.work != nil {
-		w.work.receipt(res, ok)
-	}
-	w.observeTextField(res, lf, ok, ragel.IdentifyField(raw))
-	if b.stats.rejectGap(res.State, ok) {
-		return
-	}
 	var (
-		reduction  headerScore
-		calculated bool
-		loc        ParamLocation
-		name       string
-		container  uint8
-		isIdent    bool
+		loc       ParamLocation
+		locIdx    int
+		name      string
+		container uint8
+		isIdent   bool
 	)
 	switch id.Part {
 	case plans.FlowMethod:
-		st.start.MethodWidth = end - start
 		if st.proto.method != "" {
 			st.method = st.proto.method
 		} else {
 			st.method = text
 		}
 		return
-	case plans.FlowProtocol:
-		st.start.VersionOffset = start
-		return
-	case plans.FlowStatusCode, plans.FlowReason:
+	case plans.FlowProtocol, plans.FlowStatusCode, plans.FlowReason:
 		return
 	case plans.FlowHeaderName:
-		st.pendingHeader, st.pendingHeaderPar = b.headerName(res, text, true, w.session.session.consumer.labelDisplay), id.Parent
+		st.pendingHeader, st.pendingHeaderPar = text, id.Parent
 		return
-	case plans.FlowPartName, plans.FlowPartHeader:
+	case plans.FlowPartName:
+		st.pendingPart = text
 		return
 	case plans.FlowTarget:
 		st.rawTarget = text
-		if w.context.active {
-			w.context.bindRoute(st.method, st.rawTarget)
-		}
-		if !st.proto.targetOperand(res) {
-			return
-		}
-		loc, name = LocPath, "_uri_path"
+		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
-		reduction, calculated = st.headerMemo.reduce(w, res, v)
-		if !st.proto.admitHeader(res, v, w.context.screen) {
+		if !shouldAdmitHeaderValue(id.Property, res.State, v) {
 			return
 		}
-		loc = LocHeader
+		loc, locIdx = LocHeader, 3
 		if id.Parent == st.pendingHeaderPar {
 			name = st.pendingHeader
 		}
 	case plans.FlowQueryName:
 		st.pendingKey, st.pendingKeyPar = text, id.Parent
-		loc, name = LocQuery, text
+		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
 	case plans.FlowQueryValue:
-		loc = LocQuery
+		loc, locIdx = LocQuery, 1
 		if id.Parent == st.pendingKeyPar {
 			name = st.pendingKey
 		}
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar = text, id.Parent
-		loc, name = LocCookie, text
+		loc, locIdx, name = LocCookie, 4, text
 		isIdent = !id.Bare
 	case plans.FlowCookieValue:
-		loc = LocCookie
+		loc, locIdx = LocCookie, 4
 		if id.Parent == st.pendingKeyPar {
 			name = st.pendingKey
 		}
 	case plans.FlowFormName:
 		st.pendingKey, st.pendingKeyPar = text, id.Parent
-		loc, name, container = LocBody, text, httpForm
+		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
 	case plans.FlowFormValue:
-		loc, container = LocBody, httpForm
+		loc, locIdx, container = LocBody, 2, httpForm
 		if id.Parent == st.pendingKeyPar {
 			name = st.pendingKey
 		}
 	case plans.FlowJSONName:
-		loc, name, container = LocBody, text, httpJSON
-		metadata := w.metadata.name(res)
-		isIdent = !id.Bare && !metadata
+		loc, locIdx, name, container = LocBody, 2, text, httpJSON
+		isIdent = !id.Bare
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
-		loc, container = LocBody, httpJSON
-		if id.Parent == id.Ordinal {
-			name = "_json"
-		}
+		loc, locIdx, container = LocBody, 2, httpJSON
 		if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= start {
 			name = unsafe.String(unsafe.SliceData(rawReq[res.KeyStart:res.KeyEnd]), res.KeyEnd-res.KeyStart)
 		}
-	case plans.FlowPartData:
-		loc, container = LocBody, httpMultipart
-		if res.Signals.Key.Spelling.Present && res.KeyStart >= 0 && res.KeyEnd >= res.KeyStart && res.KeyEnd <= res.Facts.RawStart {
-			name = unsafe.String(unsafe.SliceData(rawReq[res.KeyStart:res.KeyEnd]), res.KeyEnd-res.KeyStart)
-		}
-		if res.Role == plans.PartFilename {
-			name += "@filename"
-		} else if res.Role == plans.PartExtendedName {
-			name += "@filename*"
-		}
+	case plans.FlowPartHeader, plans.FlowPartData:
+		loc, locIdx, name, container = LocBody, 2, st.pendingPart, httpMultipart
 	case plans.FlowBody, plans.FlowOpaque:
-		switch res.Role {
-		case plans.TrailerName:
-			st.pendingHeader, st.pendingHeaderPar = text, id.Parent
-			// The name alone owns this restriction. A value, even an
-			// empty or omitted one, cannot change or erase its provenance.
-			if st.proto.incident == framingIncident && w.context.screen && w.context.active && w.context.evidenceTier < 3 && !id.Discontinuous {
-				w.commitWireWitness(LocHeader, FieldWitness{Identity: id, View: res.View, RawStart: start, RawEnd: end})
-			}
-			return
-		case plans.TrailerValue:
-			loc = LocHeader
-			if id.Parent == st.pendingHeaderPar {
-				name = st.pendingHeader
-			}
-		default:
-			loc, name = LocBody, "_body"
-		}
+		loc, locIdx, name = LocBody, 2, "_body"
 	default:
 		return
 	}
 
-	if isIdent && res.identityOnly() {
-		return
-	}
-	var kind HTTPBehavior
-	var track ragel.TrackKind
-	if ok && !id.Discontinuous && !isIdent && w.context.active && w.context.screen && w.context.evidenceTier < 3 {
-		switch {
-		case (loc == LocHeader || loc == LocCookie || res.Role == plans.TrailerName) && st.proto.incident != 0:
-			switch st.proto.incident {
-			case framingIncident:
-				kind = HTTPBehaviorSmuggling
-			case trustIncident:
-				kind = HTTPBehaviorTrustHeaderPoison
-			}
-		case res.Signals.Listing:
-			kind, track = HTTPBehaviorCommand, ragel.TrackRaw
-		case res.Signals.Directory && (loc == LocQuery || loc == LocBody && (container == httpForm || container == httpJSON) || loc == LocCookie):
-			kind, track = HTTPBehaviorSystemPath, res.Signals.DirectoryTrack
-		case res.Signals.Callback:
-			kind, track = HTTPBehaviorCallback, res.Signals.CallbackTrack
-		}
-	}
-	if kind != 0 {
-		w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Index: -1, Location: loc, Track: track}
-		w.context.evidenceTier = 3
-		if w.values.shadowing {
-			w.values.basis = HTTPBasisUnknown
-		}
-		w.omittedEvidence = FieldWitness{Identity: id, View: res.View, RawStart: start, RawEnd: end}
-	}
+	b := &w.frame.batch
 	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
-		b.budget[locationIndex(loc)].partial = true
 		b.stats.mark(HTTPFieldLimit)
-		b.stats.OmittedFields++
 		return
 	}
-	if loc == LocBody && !st.bodyStarted {
-		st.bodyStarted = true
-		if !id.Discontinuous && id.Origin == ragel.PhysicalOrigin && !w.budget.contentDecoded {
-			w.budget.reserveBody(len(rawReq)-start, container == httpJSON || container == httpForm)
-		}
-	}
-	if w.budget.maxBytes > 0 && len(raw) > w.budget.maxBytes-w.budget.used || w.budget.bulkField > 0 && len(raw) > w.budget.bulkField {
-		if w.budget.bulkBusy {
-			b.stats.mark(HTTPBulkBusy)
-		}
-		b.stats.OmittedFields++
-		b.budget[locationIndex(loc)].partial = true
+	if w.emitLim.MaxBytes > 0 && w.budget.used+len(raw) > w.emitLim.MaxBytes {
 		b.stats.mark(HTTPPayloadLimit)
 		return
 	}
 
-	if !ok && res.State != FieldEmpty {
-		return
+	partial := false
+	if !ok {
+		switch res.State {
+		case FieldPartial:
+			v = (*PVec2x)(&res.Projection.Vector)
+			partial = true
+		case FieldEmpty:
+		case FieldIncomplete:
+			b.stats.Incomplete = true
+			return
+		default:
+			return
+		}
 	}
 
 	win := lf.Raw.Surface.Window
@@ -731,150 +578,151 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
-	meta := res.parameterMeta(container, isIdent)
-	if id.Part == plans.FlowJSONName {
-		meta.component = httpNameOnly
+	if w.work != nil {
+		b.rawSlices = append(b.rawSlices, raw)
 	}
-	if id.Part == plans.FlowJSONString {
-		w.metadata.observe(res, idx, w.views.fields)
+	truncated := partial || lf.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0
+	m := w.views.appendFast(len(raw), container, isIdent, truncated, uint64(id.Parent))
+	if w.views.short != nil {
+		if idx < httpShortGroupLimit {
+			w.short.refs = b.slots
+		} else {
+			w.spillShortGroups(b.slots)
+		}
+	} else if w.views.useLarge {
+		w.views.large.refs = b.slots
 	}
-	w.context.acceptColumnSyntax(idx, loc, &meta, res.Signals.Syntax)
-	if w.context.active || w.values.active {
-		w.values.recordReviewAnomaly(lf, loc, meta.keyFacts)
-	}
-	if w.budget.business != nil {
-		w.budget.business.bindAlias(&meta.keyFacts, loc, name)
-	}
-	w.views.fields = append(w.views.fields, meta)
 	w.budget.used += len(raw)
-	if w.collectGlobal || w.values.active || w.execution != nil || w.context.active {
-		if w.execution != nil {
-			w.execution = append(w.execution, FieldExecution{})
-		}
-		var trace *FieldExecution
-		if w.execution != nil {
-			trace = &w.execution[idx]
-		}
-		limit := w.decodeLimit()
-		// A plain, untransformed body can use the reserve. Nested records
-		// and data requiring transport decoding keep their original limit.
-		if id.Part == plans.FlowBody && !w.budget.contentDecoded && w.budget.bulkLimit != 0 && w.budget.maxBytes == w.budget.bulkLimit && !w.values.column.source.activity.Decoded {
-			limit = w.budget.maxBytes
-		}
-		if w.values.column.source.apply(&w.views.fields[idx], trace, limit) {
-			b.stats.mark(HTTPFieldDecodeLimit)
-		}
-	}
 
-	if w.structure != nil {
-		w.projectStructure(idx, loc, lf.Raw.Bytes)
-	}
-	risk := reduction.risk
-	if !calculated {
-		risk = maxParamSlotAttack(v)
-	}
+	dsk := res.deferredSketch
+	hasDelayed := dsk.Width() > 0 && v != nil
+	risk := maxParamSlotAttack(v)
 	var score float32
-	var sparseRank bool
 	if isIdent {
 		st.hasIdentifiers = true
 		w.totals.identifiers++
 		w.totals.identifierBytes += len(raw)
-		m := &w.views.fields[idx]
 		m.shape, m.fit = fieldShape(v)
 		m.risk = risk
 		score = .01 + .02*risk
 	} else {
-		w.totals.observe(&w.views, idx, loc, name, v, risk)
-		score = reduction.priority
-		if !calculated {
-			score = httpRegionScore(v, risk)
-		}
+		shape, fit := fieldShape(v)
+		w.totals.observeShapeAt(&w.views, idx, locIdx, loc, name, shape, fit, risk)
+		score = httpRegionScore(v, risk)
 		if w.collectGlobal {
+			if loc == LocCookie {
+				w.activeCookieValues++
+			}
 			w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, score, win, w.values.globalPeaks)
 		}
-		score, sparseRank = w.rankDelivered(res, idx, loc, &w.views.fields[idx], v, score)
+		if hasDelayed {
+			if r := w.ranker; r != nil && len(r.trees) > 0 {
+				if prob, ok := r.tryBandRank(v[:88], true); ok {
+					score = regionPriority(prob, score)
+				} else {
+					if !r.canDeferSpectrum(v[:88]) {
+						dsk.Write((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+						hasDelayed = false
+					}
+					score = regionPriority(r.fullProbability(v[:88]), score)
+				}
+			}
+		} else {
+			score = rankFieldPrefix(w.ranker, v, score, nil, nil)
+		}
 	}
 
-	if ragel.WorkEnabled && w.work != nil {
-		w.work.dispatch(res, loc, ok, isIdent, sparseRank)
-	}
-	if sub := w.rankFacts; sub != nil {
-		sub.publish(res, idx, loc, isIdent, score, win)
-	}
 	if w.trace != nil || w.wireTrace != nil {
+		if hasDelayed {
+			dsk.Write((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+			hasDelayed = false
+		}
 		w.traceCommitted(idx, res, score, risk)
 	}
-	locIdx := locationIndex(loc)
 	w.peak[locIdx] = max(w.peak[locIdx], score)
 	if isIdent {
-		slot := w.identifiers.offer(idx, score, v, win, nil, nil)
-		if slot >= 0 && w.structure != nil {
-			w.retainStructure(slot, idx, true)
+		if slot := w.identifiers.offer(idx, score, v, win, nil, nil); slot >= 0 {
+			if hasDelayed {
+				skOff, skLen, skPacked := dsk.KeyRef()
+				if skLen > 0 {
+					setFastDelayedSlot(&w.fastIdentLate, slot, fastDelayedSlot{
+						zeroIdx:   -1,
+						valSlot:   -1,
+						sketchOff: skOff,
+						sketchLen: skLen,
+						width:     skPacked,
+						active:    true,
+						scalar:    false,
+					})
+				} else {
+					dsk.Write((*[SketchDimCount]float32)(w.identifiers.fields[slot].prefix[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+					if slot < len(w.fastIdentLate) {
+						w.fastIdentLate[slot].active = false
+					}
+				}
+			} else if slot < len(w.fastIdentLate) {
+				w.fastIdentLate[slot].active = false
+			}
 		}
 		return
 	}
 	if w.context.active {
-		// Scalar claims require admission, but not a Top-K win. The
-		// protocol can independently report an omitted header conflict.
-		if w.context.screen && w.context.navigation.Kind == 0 && ok && res.State == FieldReady {
-			w.emitSt.authorities.offer(w.values.column.destination, w.views.fields[idx].keyFacts, idx, loc)
-		}
-		if w.context.screen && w.context.evidenceTier < 3 && !isIdent {
-			if r := w.values.column.relation; r.kind != 0 && r.admissible(v, res) {
-				w.context.evidence = HTTPBehaviorEvidence{Kind: r.kind, Index: idx, Location: loc, Track: r.track}
-				w.context.evidenceTier = 3
-				if w.values.shadowing {
-					w.values.basis = r.basis
+		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active {
+			if hasDelayed {
+				dsk.Write((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+				hasDelayed = false
+			}
+			if w.context.builder != nil || w.context.route != nil {
+				w.views.coldDirty = true
+			}
+			w.context.fieldAt(idx, b.slots[idx], m, v, score, nil)
+		} else if w.context.screen {
+			if risk >= minHTTPValueRisk {
+				w.context.cues++
+				if score >= minHTTPValueRank || risk >= .5 {
+					w.context.candidateCues++
 				}
+			} else if score >= minHTTPValueRank {
+				w.context.conflict = true
+			}
+			if truncated {
+				w.context.conflict, w.context.unresolvedConflict, w.context.structuralConflict = true, true, true
 			}
 		}
-		if kind != 0 {
-			w.context.evidence.Index = idx
-			w.omittedEvidence = FieldWitness{}
-		}
-		var measures *ragel.StreamStats
-		if w.values.column.width > 0 {
-			measures = &w.values.column.stats
-		}
-		// The parser has already committed the body grammar. No content
-		// type reparsing and no use of the preceding request's media.
-		if container == httpForm {
-			w.context.form = true
-		}
-		w.context.fieldAt(idx, b.slots[idx], &w.views.fields[idx], v, score, measures)
-	}
-	if w.values.active {
-		w.values.column.staticPage = res.staticPage(&w.views.fields[idx], v)
-	}
-	w.commitRank(idx, loc, &w.views.fields[idx], v, win, score, risk)
-}
-
-func (w *HTTPRegionWorkspace) commitRank(idx int, loc ParamLocation, m *httpFieldMeta, v *PVec2x, win ragel.SyntaxWindow, score, risk float32) {
-	if w.collectGlobal && loc == LocCookie {
-		w.activeCookieValues++
 	}
 	slot, kept := w.top.Offer(idx, score)
-	if lane := w.semantic; lane != nil && lane.values != nil {
-		if kept {
-			lane.values.acquire(lane, slot)
-		} else if w.structure != nil && w.structure.index == idx {
-			lane.facts, lane.readings, lane.suffix = w.structure.facts, w.structure.readings, w.structure.suffix
-			lane.values.keep(w, -1, idx, score)
-		}
-	}
 	if kept {
-		if w.structure != nil {
-			w.retainStructure(slot, idx, false)
-			if lane := w.semantic; lane != nil && lane.values != nil && w.structure.index == idx {
-				lane.values.keep(w, slot, idx, score)
-			}
-		}
 		w.keptValues++
 		if score < w.worstValueScore {
 			w.worstValueScore = score
 		}
 		if slot == len(w.prefixes) {
 			w.prefixes = append(w.prefixes, [88]float32{})
+		}
+		valSlot := -1
+		if w.values.active {
+			valSlot = w.values.reserve(slot, risk)
+		}
+		if hasDelayed {
+			skOff, skLen, skPacked := dsk.KeyRef()
+			if skLen > 0 {
+				setFastDelayedSlot(&w.fastTopLate, slot, fastDelayedSlot{
+					zeroIdx:   -1,
+					valSlot:   int32(valSlot),
+					sketchOff: skOff,
+					sketchLen: skLen,
+					width:     skPacked,
+					active:    true,
+					scalar:    false,
+				})
+			} else {
+				dsk.Write((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+				if slot < len(w.fastTopLate) {
+					w.fastTopLate[slot].active = false
+				}
+			}
+		} else if slot < len(w.fastTopLate) {
+			w.fastTopLate[slot].active = false
 		}
 		copy(w.prefixes[slot][:], v[:88])
 		if w.collectWindows {
@@ -884,18 +732,52 @@ func (w *HTTPRegionWorkspace) commitRank(idx int, loc ParamLocation, m *httpFiel
 				w.windows[slot] = win
 			}
 		}
-		if w.values.active {
-			if valSlot := w.values.reserve(slot, risk); valSlot >= 0 {
-				facts := &w.values.column
-				var shape *valueMeasures
-				if facts.width > 0 {
-					shape = &facts.measures
-				}
-				w.values.commit(valSlot, idx, v, loc, m, m.rawWidth, m.jointBinding, shape)
-				facts.apply(&w.values.slots[valSlot], loc, m, v)
-			}
+		if valSlot >= 0 {
+			dst := &w.values.slots[valSlot]
+			*dst = httpValueSlot{}
+			valueOrigin{
+				location: uint8(locationIndex(loc)),
+				form:     container == httpForm,
+				json:     container == httpJSON,
+				nonempty: len(raw) > 0,
+				kind:     valueScalar,
+			}.project(&dst.vector, (*[DimValuePath]float32)(v[:DimValuePath]), nil, nil)
 		}
 	}
+}
+
+func (w *HTTPRegionWorkspace) spillShortGroups(refs []httpParamRef) {
+	lg := &w.views.large
+	lg.begin(refs, 256)
+	if len(lg.entries) < httpShortGroupLimit*2 {
+		lg.entries = make([]largeGroupEntry, httpShortGroupLimit*2)
+		lg.groupFor = make([]uint32, httpShortGroupLimit*2)
+	}
+	s := w.views.short
+	fields := w.views.fields
+	for j := 0; j < httpShortGroupLimit; j++ {
+		if fields[j].identifier {
+			lg.groupFor[j] = 0
+			continue
+		}
+		slot := uint32(s.groupFor[j])
+		lg.groupFor[j] = slot
+		if slot == uint32(j+1) {
+			b := &lg.buckets[largeGroupHash(&fields[j], refs[j].name)&lg.mask]
+			var head uint32
+			if b.gen == lg.gen {
+				head = b.head
+			} else {
+				b.gen = lg.gen
+			}
+			lg.entries[j] = largeGroupEntry{next: head, stats: s.entries[j].stats}
+			b.head = slot
+		}
+	}
+	w.short.refs = nil
+	w.short.first = [httpShortGroupLimit]uint8{}
+	w.views.short = nil
+	w.views.useLarge = true
 }
 
 func (w *HTTPRegionWorkspace) releaseInput() {
@@ -904,7 +786,6 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 	if h := w.structure; h != nil {
 		h.facts = ragel.SyntaxFacts{}
 		h.readings = ragel.Interpretations{}
-		h.suffix = ragel.Interpretations{}
 		if s := w.semantic; s != nil {
 			s.facts = ragel.SyntaxFacts{}
 			s.readings = ragel.Interpretations{}
@@ -921,16 +802,26 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 	b := &w.frame.batch
 	clear(w.views.cookieMask[:b.cookieProjections])
 	b.cookieProjections = 0
+	if len(b.rawSlices) > 0 {
+		clear(b.rawSlices)
+		clear(b.sliceStack[:])
+		b.rawSlices = b.rawSlices[:0]
+	}
 	clear(b.slots)
 	b.slots = b.slots[:0]
 	if w.views.short != nil {
 		w.short.refs = nil
 		clear(w.short.first[:])
 		w.views.short = nil
+	} else if w.views.useLarge {
+		w.views.large.refs = nil
+		w.views.useLarge = false
 	} else {
 		clear(w.views.index.rows)
 		w.views.index.refs, w.views.index.rows = nil, nil
-		clear(w.views.groups)
+		if len(w.views.groups) > 0 {
+			clear(w.views.groups)
+		}
 	}
 }
 
@@ -995,10 +886,4 @@ func (s *identifierSelection) finish(n, limit int, discarded *int, highest *floa
 	*discarded += d
 	*highest = max(*highest, h)
 	return keys
-}
-
-func (w *HTTPRegionWorkspace) commitWireWitness(loc ParamLocation, witness FieldWitness) {
-	w.context.evidenceTier = 3
-	w.context.evidence = HTTPBehaviorEvidence{Kind: HTTPBehaviorSmuggling, Index: -1, Location: loc, Track: ragel.TrackRaw}
-	w.omittedEvidence = witness
 }

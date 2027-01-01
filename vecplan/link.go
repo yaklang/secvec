@@ -20,25 +20,7 @@ var linkReject = func() *ragel.LiteralMask {
 
 const linkTag = "javascript:"
 
-// A whole-column match cannot be inferred from a prefix or a match in a
-// nested value. Keep the closed expression distinct from the list grammar.
-var exactLink = func() *ragel.TrackClassifier {
-	c, err := ragel.CompileASCIIClassifier([]string{"javascript:(;| ?void\\((0|'0')\\);?)"}, 96)
-	if err != nil {
-		panic(err)
-	}
-	return trackForms(c, ragel.TrackMaskRaw|ragel.TrackMaskDecoded, 0)
-}()
-
-func (l LinkObservations) Constant(a ragel.ActionFacts, tr ragel.TrackKind) bool {
-	v, ok := a.Classes(tr, exactLink)
-	return ok && v&1 != 0
-}
-
 func DeclareLinks(b *ragel.Builder, head ragel.Expr) LinkObservations {
-	if err := b.ObserveClassifier(exactLink); err != nil {
-		panic(err)
-	}
 	compile := func(expr ...string) *ragel.ASCIIClassifier {
 		c, err := ragel.CompileASCIIClassifier(expr, 64)
 		if err != nil {

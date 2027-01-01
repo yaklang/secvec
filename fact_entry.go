@@ -81,7 +81,7 @@ func (r *payloadColumn) ColumnFold() ragel.ActionFold {
 	if r.report.limit != 0 {
 		detail = &r.report
 	}
-	return r.fold.bind(r.actions, r.profile, detail, nil, &r.projection)
+	return r.fold.bind(r.actions, r.profile, detail, nil, &r.projection, false, false)
 }
 
 // The short diagnostic spelling historically has one EOF and one
@@ -112,8 +112,8 @@ func (r *payloadColumn) CommitField(o ragel.FlowOutput) {
 	}
 	// The model session exposes the selected syntax window. Public document
 	// embeddings retain the source histogram also used by AnalyzeDocument.
-	if row.Complete() {
-		projector.RestoreDistribution(&row.Vector, spelling)
+	if row.Complete() && spelling.SourceMeasured {
+		row.Vector[DimPayloadLenLog], row.Vector[DimShannonEntropy] = projector.SourceDistribution(ragel.RunResult{Width: spelling.SourceWidth, Entropy: spelling.SourceEntropy})
 	}
 	if r.ordered {
 		n, status, present := o.OrderedKeys(r.signal.keys.Index[:])

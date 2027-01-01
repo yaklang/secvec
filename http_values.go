@@ -100,8 +100,6 @@ type HTTPValueReport struct {
 }
 
 type httpValueScratch struct {
-	column                                  valueObservations
-	captureColumn                           func(ragel.FlowOutput, bool)
 	reader                                  *ragel.TerminalActions
 	submitted                               []valueMeasures
 	snapshot                                bool
@@ -140,25 +138,23 @@ func (m *HTTPMultiModel) InspectValuesInto(raw []byte, cfg HTTPMultiConfig, prof
 }
 
 type httpValueSlot struct {
-	redirectWitness                                                  bool
-	serviceReference                                                 bool
-	counts                                                           httpValueCounts
-	placement                                                        labelPlacement
-	tracks                                                           httpReviewTracks
-	resolution, verified                                             HTTPResolution
-	sqlEvidence, markupPair, passive, isolatedLink                   bool
-	computed, launch, eventLabel, clickCaption, history              bool
-	timing                                                           bool
-	uncorroborated, codeOrDocSuppressed, verifiedCodeDoc             bool
-	proseOrSearchSuppressed                                          bool
-	cleanBare, macroURL                                              bool
-	closedPage, verifiedTemplate, verifiedORM, verifiedStructuredDoc bool
-	activeTagSink, subshellCmd, hardSubshell, arithProbe             bool
-	evidenceTier                                                     uint8
-	businessVeto                                                     uint8
-	vector                                                           HTTPValueVector
-	redirect, obfuscated, bare, canary, template, eventAttr          bool
-	tripleSlash, navigation                                          bool
+	counts                                                  httpValueCounts
+	placement                                               labelPlacement
+	tracks                                                  httpReviewTracks
+	resolution, verified                                    HTTPResolution
+	sqlEvidence, markupPair, passive, isolatedLink          bool
+	computed, launch, eventLabel, clickCaption, history     bool
+	timing                                                  bool
+	uncorroborated, codeOrDocSuppressed, verifiedCodeDoc    bool
+	proseOrSearchSuppressed                                 bool
+	cleanBare, macroURL                                     bool
+	verifiedTemplate, verifiedORM, verifiedStructuredDoc    bool
+	activeTagSink, subshellCmd, hardSubshell, arithProbe    bool
+	evidenceTier                                            uint8
+	businessVeto                                            uint8
+	vector                                                  HTTPValueVector
+	redirect, obfuscated, bare, canary, template, eventAttr bool
+	tripleSlash, navigation                                 bool
 }
 
 func (s *httpValueScratch) reserve(slot int, risk float32) int {
@@ -208,4 +204,8 @@ var httpValueCharGroups = [...][4]uint64{
 	ragel.BuildByteSetMask("[]{}()"),
 	{0xffffffff, 1 << 63, 0, 0},
 	ragel.BuildByteSetMask("./\\"),
+}
+
+func httpValueIntersects(m [4]uint64, b [4]uint64) bool {
+	return m[0]&b[0]|m[1]&b[1]|m[2]&b[2]|m[3]&b[3] != 0
 }

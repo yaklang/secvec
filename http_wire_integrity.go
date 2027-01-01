@@ -82,9 +82,6 @@ const (
 	// request-line authority and Host, conflicting multiple Host headers, or
 	// poisoned X-Forwarded-Host / X-Host values.
 	HTTPTrustHostAuthorityConflict
-	// HTTPTrustCookieConflict denotes different spellings for one exact
-	// cookie name on distinct request header lines.
-	HTTPTrustCookieConflict
 )
 
 type ipScope uint8

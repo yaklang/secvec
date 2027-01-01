@@ -98,7 +98,7 @@ func (w *HTTPRegionWorkspace) beginTrace(dst []HTTPFieldTrace) {
 // the region index, including fields that do not survive top-K selection.
 // A discontinuous envelope never promises a contiguous source interval.
 func (w *HTTPRegionWorkspace) traceCommitted(i int, r *FieldResult, score, risk float32) {
-	f := &r.Facts
+	f := r.liveFacts()
 	if w.trace != nil {
 		slot, m := &w.frame.batch.slots[i], &w.views.fields[i]
 		component := "value"
@@ -120,24 +120,11 @@ func (w *HTTPRegionWorkspace) traceCommitted(i int, r *FieldResult, score, risk 
 	}
 	if t := w.wireTrace; t != nil {
 		var span HTTPFieldSpan
-		if r.Identity.Origin == ragel.PhysicalOrigin && !r.Identity.Discontinuous && f.RawStart >= 0 && f.RawEnd <= len(t.raw) && f.RawEnd > f.RawStart {
+		if !r.Identity.Discontinuous && f.RawStart >= 0 && f.RawEnd <= len(t.raw) && f.RawEnd > f.RawStart {
 			span = HTTPFieldSpan{Start: f.RawStart, End: f.RawEnd}
 		}
 		if source := t.body.HTTPSourceMap; source != nil {
-			offsets := HTTPFieldOffsets{Wire: span}
-			if r.Signals.Listing && r.Signals.ListingChanges != 0 {
-				offsets.ArgumentEncoding = ragel.FieldPercent
-				offsets.ArgumentChanges = r.Signals.ListingChanges
-				if r.View == ragel.FormView {
-					offsets.ArgumentEncoding = ragel.FieldForm
-				}
-			}
-			if r.Identity.Origin != ragel.PhysicalOrigin {
-				offsets.Entity = HTTPFieldSpan{Start: f.RawStart, End: f.RawEnd}
-			} else if x := w.session.session.cursor.Extent(); x.Open && f.RawStart >= x.Start && !x.Segmented && f.RawEnd > f.RawStart {
-				offsets.Entity = HTTPFieldSpan{Start: f.RawStart - x.Start, End: f.RawEnd - x.Start}
-			}
-			source.Fields = append(source.Fields, offsets)
+			source.Fields = append(source.Fields, HTTPFieldOffsets{Wire: span})
 		} else {
 			t.spans = append(t.spans, span)
 		}

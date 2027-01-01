@@ -93,6 +93,32 @@ type paramObservation struct {
 	sampled, identifier, present, routeKnown                           bool
 }
 
+type paramSketchCoord struct {
+	idx  uint8
+	sign float32
+}
+
+var (
+	paramSketchLocLUT     [5]paramSketchCoord
+	paramSketchRoleLUT    [16]paramSketchCoord
+	paramSketchFramingLUT [8]paramSketchCoord
+)
+
+func init() {
+	for i := range paramSketchLocLUT {
+		idx, sign := HTTPTokenCoordinate(0x100 + uint64(i))
+		paramSketchLocLUT[i] = paramSketchCoord{uint8(idx), sign}
+	}
+	for i := range paramSketchRoleLUT {
+		idx, sign := HTTPTokenCoordinate(0x200 + uint64(i))
+		paramSketchRoleLUT[i] = paramSketchCoord{uint8(idx), sign}
+	}
+	for i := range paramSketchFramingLUT {
+		idx, sign := HTTPTokenCoordinate(0x300 + uint64(i))
+		paramSketchFramingLUT[i] = paramSketchCoord{uint8(idx), sign}
+	}
+}
+
 func (m *paramObservation) project(v *[88]float32, out *HTTPParamVector) {
 	copy(out[:88], v[:88])
 	clear(out[88:])
@@ -128,9 +154,25 @@ func (m *paramObservation) project(v *[88]float32, out *HTTPParamVector) {
 		if m.parent != 0 {
 			sketch.recordHash(m.parent)
 		}
-		sketch.recordHash(0x100 + uint64(loc))
-		sketch.recordHash(0x200 + uint64(role))
-		sketch.recordHash(0x300 + uint64(modelFraming(m.container)))
+		if uint(loc) < uint(len(paramSketchLocLUT)) {
+			c := paramSketchLocLUT[loc]
+			sketch.acc[c.idx] += c.sign
+		} else {
+			sketch.recordHash(0x100 + uint64(loc))
+		}
+		if uint(role) < uint(len(paramSketchRoleLUT)) {
+			c := paramSketchRoleLUT[role]
+			sketch.acc[c.idx] += c.sign
+		} else {
+			sketch.recordHash(0x200 + uint64(role))
+		}
+		framing := modelFraming(m.container)
+		if uint(framing) < uint(len(paramSketchFramingLUT)) {
+			c := paramSketchFramingLUT[framing]
+			sketch.acc[c.idx] += c.sign
+		} else {
+			sketch.recordHash(0x300 + uint64(framing))
+		}
 		sketch.finish(out[DimHTTPParamSketchStart:])
 	}
 	n := m.peers

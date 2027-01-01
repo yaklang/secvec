@@ -3,7 +3,6 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/plans"
-	"github.com/yaklang/secvec/vecplan"
 )
 
 // httpProtocolFacts accumulates HTTP request/response protocol-level evidence
@@ -11,40 +10,37 @@ import (
 // PropertyIdentity roles/classes/marks, and projected 128d field vectors)
 // without re-scanning raw bytes or running string-matching header dissectors.
 type httpProtocolFacts struct {
-	delivery         protocolDelivery
-	following        FieldWitness
-	request          httpRequestEvidence
-	response         httpResponseEvidence
-	attributeMask    uint64
-	method           string
-	smuggling        HTTPSmugglingFlags
-	trust            HTTPTrustHeaderFlags
-	framingConflict  bool
-	clCount          int
-	teCount          int
-	hostCount        int
-	claims           originClaims
-	members          [64]memberClaim
-	ingress, limited bool
-	incident         messageIncident
-	pendingWire      HTTPSmugglingFlags
+	request         httpRequestEvidence
+	response        httpResponseEvidence
+	method          string
+	smuggling       HTTPSmugglingFlags
+	trust           HTTPTrustHeaderFlags
+	framingConflict bool
+	clCount         int
+	teCount         int
+	ipTrustCount    int
+}
+
+func (r *FieldResult) liveFacts() *ragel.FieldFacts {
+	if r.factsRef != nil {
+		return r.factsRef
+	}
+	return &r.Facts
 }
 
 func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec bool) {
-	p.incident = 0
 	id := res.Identity
-	lf := &res.Facts
+	lf := res.liveFacts()
 	prop := id.Property
 	switch id.Part {
 	case plans.FlowMethod:
 		p.request.method = exactMethodClass(res.Exact)
 		p.method = exactMethodName(res.Exact)
 	case plans.FlowTarget:
-		p.claims.target = res.Signals.Line
-		if !p.delivery.screen || !res.Signals.Route.Plain || res.Signals.Route.Facts.Bytes > 1 {
-			p.delivery.add(routeProtocol, res.Signals.Route.Facts.Bytes)
+		n := lf.RawEnd - lf.RawStart
+		if n > 0 {
+			p.request.depth = max(1, min(8, n/12+1))
 		}
-		res.Signals.Route.project(&p.request)
 		if hasVec && vec != nil {
 			if vec[DimReconScannerSignal] >= 0.35 || vec[DimPrimPathTraversal] >= 0.35 {
 				p.request.path.debugProbe = true
@@ -58,28 +54,27 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 		}
 	case plans.FlowHeaderName:
 		p.request.headers++
-		p.pendingWire = 0
-		if prop.ID != 0 && lf.Raw.Bytes != len(plans.RequestHeaderPlan().Name(prop.ID)) {
-			switch prop.Role {
-			case plans.HeaderContentLength:
-				p.pendingWire = HTTPSmuggleCLConflict
-			case plans.HeaderTransferEncoding:
-				p.pendingWire = HTTPSmuggleTEObfuscated
-			}
-		}
 		switch prop.Role {
-		case plans.HeaderHost:
-			p.hostCount++
-			if p.hostCount > 1 {
-				p.framingConflict = true
-			}
 		case plans.HeaderContentLength:
 			p.clCount++
 			if p.clCount > 1 {
+				p.smuggling |= HTTPSmuggleCLConflict
+				p.framingConflict = true
+			}
+			if p.teCount > 0 {
+				p.smuggling |= HTTPSmuggleCLTEDesync
 				p.framingConflict = true
 			}
 		case plans.HeaderTransferEncoding:
 			p.teCount++
+			if p.teCount > 1 {
+				p.smuggling |= HTTPSmuggleTEObfuscated
+				p.framingConflict = true
+			}
+			if p.clCount > 0 {
+				p.smuggling |= HTTPSmuggleCLTEDesync
+				p.framingConflict = true
+			}
 		case plans.HeaderAuth, plans.HeaderAPIKey, plans.HeaderToken, plans.HeaderProxyAuth, plans.HeaderForwardedAuth:
 			p.request.authorization = true
 		case plans.HeaderCookie:
@@ -94,6 +89,9 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			p.request.rpcMedia = true
 		case plans.HeaderUserAgent:
 			p.request.agent.present = true
+		case plans.HeaderRoute:
+			p.trust |= HTTPTrustRouteOverride
+			p.request.anomaly = max(p.request.anomaly, 0.75)
 		case plans.HeaderFramingAlias:
 			p.smuggling |= HTTPSmuggleTEObfuscated
 			p.request.anomaly = max(p.request.anomaly, 0.85)
@@ -102,49 +100,46 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			p.request.anomaly = max(p.request.anomaly, 0.65)
 		case plans.HeaderResponseOnly, plans.HeaderIPAlias:
 			p.request.anomaly = max(p.request.anomaly, 0.70)
-		}
-		// Length repetition and ambiguous framing share a model coordinate.
-		// acceptSeries compares the values separately for wire evidence.
-		if p.clCount > 1 || p.clCount != 0 && p.teCount != 0 {
-			p.request.anomaly = 1
-		}
-	case plans.FlowBody:
-		if !id.Discontinuous && id.Origin == ragel.PhysicalOrigin && p.clCount > 0 && p.teCount > 0 {
-			p.recordAfter(id, lf.RawStart, lf.RawEnd-lf.RawStart, res.Signals.Record)
-		}
-	case plans.FlowCookieValue:
-		p.acceptMember(res)
-	case plans.FlowOpaque:
-		if res.Role == plans.TrailerName && plans.ForbiddenTrailer(prop.ID) {
-			p.smuggling |= HTTPSmuggleTrailerFraming
-			p.framingConflict = true
-			p.incident = framingIncident
-		}
-	case plans.FlowHeaderValue:
-		p.acceptSeries(res.Signals.Line, prop, res.Signals.PropertyTags)
-		if prop.Role == plans.HeaderOrigin {
-			p.delivery.add(sourceProtocol, res.Signals.Line.AuthorityWidth)
-		}
-		if prop.Role == plans.HeaderUserAgent {
-			p.delivery.add(agentProtocol, lf.Raw.Bytes)
-		}
-		if res.Signals.PropertyTags != 0 && prop.Role != plans.HeaderTrust && prop.Role != plans.HeaderRoute {
-			// Routing marks identify a subscription. A quoted constant
-			// or a browser brand comment alone isn't a wire anomaly.
-			metadata := (prop.Role == plans.HeaderBrowser || prop.Role == plans.HeaderParameter && res.State == FieldConstant) &&
-				lf.Status == 0 && !res.Identity.Discontinuous && !plans.HintOperand(lf.Raw.Mask)
-			if !metadata {
-				p.request.anomaly = max(p.request.anomaly, .55)
+		case plans.HeaderTrust:
+			kind := plans.TrustHeaderKind(prop.Class & plans.HeaderTrustKindMask)
+			switch kind {
+			case plans.TrustHeaderRouteOverride:
+				p.trust |= HTTPTrustRouteOverride
+				p.request.anomaly = max(p.request.anomaly, 0.75)
+			case plans.TrustHeaderForwardedHost:
+				p.trust |= HTTPTrustHostAuthorityConflict
+				p.request.anomaly = max(p.request.anomaly, 0.65)
+			case plans.TrustHeaderMethodOverride:
+				p.request.anomaly = max(p.request.anomaly, 0.55)
+			case plans.TrustHeaderIPChain, plans.TrustHeaderSingleIP, plans.TrustHeaderBypassIP, plans.TrustHeaderForwarded7239:
+				p.ipTrustCount++
+				if p.ipTrustCount > 1 {
+					p.trust |= HTTPTrustMultiHeaderConflict
+				}
+				p.request.anomaly = max(p.request.anomaly, 0.45)
 			}
 		}
-		if prop.Role == plans.HeaderUserAgent && res.Signals.Line.ID == plans.SeriesAgent {
-			a, m := &p.request.agent, res.Signals.Line.AgentMask
-			a.present = true
-			a.scannerTool = a.scannerTool || m&(1<<vecplan.AgentScanner) != 0
-			a.aiOrCLIAgent = a.aiOrCLIAgent || m&(1<<vecplan.AgentAutomation) != 0
-			a.sdkClient = a.sdkClient || m&(1<<vecplan.AgentSDK) != 0
-			a.mozilla5 = a.mozilla5 || m&(1<<vecplan.AgentMozilla) != 0
-			a.browserEngine = a.browserEngine || m&(1<<vecplan.AgentBrowser) != 0
+	case plans.FlowHeaderValue:
+		if prop.ValueMask != 0 {
+			p.request.anomaly = max(p.request.anomaly, 0.55)
+		}
+		if hasVec && vec != nil {
+			risk := maxParamSlotAttack(vec)
+			switch prop.Role {
+			case plans.HeaderUserAgent:
+				p.request.agent.present = true
+				if vec[DimReconScannerSignal] >= 0.35 || risk >= 0.45 {
+					p.request.agent.scannerTool = true
+				} else if lf.Raw.Bytes >= 48 && vec[DimNaturalTextLike] >= 0.25 {
+					p.request.agent.mozilla5 = true
+					p.request.agent.browserEngine = true
+				}
+			case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
+				if risk >= 0.35 || prop.ValueMask != 0 {
+					p.trust |= HTTPTrustSyntaxInjection
+					p.request.anomaly = max(p.request.anomaly, 0.85)
+				}
+			}
 		}
 	case plans.FlowPartHeader, plans.FlowPartData:
 		p.request.upload = true
@@ -156,42 +151,7 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 	}
 }
 
-// observeSetCookie counts physical response occurrences, never request
-// fields. A flag with no equals is valid after the initial pair. Only an
-// exact registered attribute identity can be counted as a duplicate.
-func (p *httpProtocolFacts) observeSetCookie(r *FieldResult, st *HTTPScanStats) {
-	id := r.Identity
-	switch id.Part {
-	case plans.FlowHeaderName:
-		p.attributeMask = 0
-		if id.Property.Role == plans.HeaderSetCookie {
-			st.SetCookieFields++
-		}
-	case plans.FlowSetCookieName:
-		if id.Bare || r.Facts.Raw.Bytes == 0 {
-			st.SetCookieAnomalies++
-		}
-	case plans.FlowAttributeName:
-		st.SetCookieAttributes++
-		attr := r.Signals.Line.Word
-		if attr > 0 && attr <= 64 {
-			bit := uint64(1) << (attr - 1)
-			if p.attributeMask&bit != 0 {
-				st.SetCookieDuplicateAttributes++
-			}
-			p.attributeMask |= bit
-		}
-		if r.Facts.Raw.Bytes == 0 {
-			st.SetCookieAnomalies++
-		}
-	case plans.FlowAttributeValue, plans.FlowSetCookieValue:
-		if id.Boundary&ragel.Invalid != 0 {
-			st.SetCookieAnomalies++
-		}
-	}
-}
-
-func (p *httpProtocolFacts) observeResponse(res *FieldResult) {
+func (p *httpProtocolFacts) observeResponse(res *FieldResult, vec *PVec2x, hasVec bool) {
 	id := res.Identity
 	prop := id.Property
 	switch id.Part {
@@ -207,43 +167,65 @@ func (p *httpProtocolFacts) observeResponse(res *FieldResult) {
 			p.response.export = true
 			p.response.body.dump = true
 		}
+	case plans.FlowBody, plans.FlowOpaque:
+		lf := res.liveFacts()
+		n := lf.RawEnd - lf.RawStart
+		p.response.length += n
+		if n > 0 {
+			p.response.body.present = true
+		}
+		if hasVec && vec != nil {
+			if vec[DimStructuredLike] >= 0.55 {
+				p.response.body.json = true
+			}
+			if vec[DimPrimXSSTagDOM] >= 0.40 {
+				p.response.body.html = true
+			}
+			if vec[Dim2xSubSQLiTimeError] >= 0.45 || vec[DimPrimSQLDML] >= 0.55 {
+				p.response.body.hits[0]++
+			}
+			if vec[Dim2xSubAuthJWTTamper] >= 0.50 || vec[DimPrimPathTraversal] >= 0.55 {
+				p.response.body.hits[1]++
+			}
+			if vec[DimReconScannerSignal] >= 0.55 {
+				p.response.body.hits[2]++
+			}
+			if vec[Dim2xSubCMDiUnix] >= 0.50 || vec[DimPrimCmdShellMeta] >= 0.60 {
+				p.response.body.hits[3]++
+			}
+			if p.response.export || n >= 65536 {
+				p.response.body.dump = true
+			}
+		}
+	}
+}
+
+func droppedTransportHeaderRoles() []ragel.Role {
+	return []ragel.Role{
+		plans.HeaderContentLength, plans.HeaderTransferEncoding, plans.HeaderContentEncoding,
+		plans.HeaderContentType, plans.HeaderConnection, plans.HeaderAccept,
+		plans.HeaderAcceptLanguage, plans.HeaderFetchMode, plans.HeaderBrowser,
+		plans.HeaderParameter, plans.HeaderTE, plans.HeaderUpgrade,
+		plans.HeaderWebSocketKey, plans.HeaderWebSocketVersion, plans.HeaderHTTP2Settings,
+	}
+}
+
+func isDroppedTransportHeaderRole(role ragel.Role) bool {
+	switch role {
+	case plans.HeaderContentLength, plans.HeaderTransferEncoding, plans.HeaderContentEncoding,
+		plans.HeaderContentType, plans.HeaderConnection, plans.HeaderAccept,
+		plans.HeaderAcceptLanguage, plans.HeaderFetchMode, plans.HeaderBrowser,
+		plans.HeaderParameter, plans.HeaderTE, plans.HeaderUpgrade,
+		plans.HeaderWebSocketKey, plans.HeaderWebSocketVersion, plans.HeaderHTTP2Settings:
+		return true
+	default:
+		return false
 	}
 }
 
 // shouldAdmitHeaderValue selects security-relevant or attack-carrying HTTP
 // header values for field ranking while avoiding benign transport framing
 // headers (Content-Length, Connection, Accept-Encoding, etc.) when clean.
-func (p *httpProtocolFacts) admitHeader(res *FieldResult, v *PVec2x, screening bool) bool {
-	if p.incident != 0 || res.Signals.Callback {
-		return true
-	}
-	// Client address chains are request metadata. Only the claimant,
-	// address and hop observations belong to this role. The language
-	// models were trained on parameter values, not intermediary addresses.
-	// Require complete typed reduction, in addition to the independently
-	// evaluated conflict, lexical marks and encoding checks.
-	h := res.Signals.Line
-	// Canonical destination authority contributes to the protocol block.
-	// Its vector and the source spelling are still delivered. The trained
-	// parameter block admits conflicting or syntactically active authorities.
-	if h.ID == plans.SeriesHost && h.Status == 0 && h.Count == 1 && h.Name.Present() && h.Trust == 0 && res.Signals.PropertyTags&plans.MarkHost == 0 {
-		return false
-	}
-	if (h.ID == plans.SeriesHops || h.ID == plans.SeriesOrigin) && h.Status == 0 && h.Count != 0 && h.HasFirst && h.Trust == 0 && res.Signals.PropertyTags&plans.MarkValue == 0 {
-		return false
-	}
-	// The unfiltered inventory retains every marked value. Screening
-	// still uses the typed constant policy for complete literals, so a
-	// mere quote in protocol metadata cannot evict another candidate.
-	// Never extend that contract to a non-literal, a different role or
-	// an occurrence with independent evidence.
-	if res.Identity.Property.Role == plans.HeaderParameter && res.Signals.PropertyTags&plans.MarkParameter != 0 &&
-		(!screening || res.State != FieldConstant || plans.HintOperand(res.Facts.Raw.Mask)) {
-		return true
-	}
-	return shouldAdmitHeaderValue(res.Identity.Property, res.State, v)
-}
-
 func shouldAdmitHeaderValue(prop ragel.PropertyIdentity, state FieldState, v *PVec2x) bool {
 	if v != nil && maxParamSlotAttack(v) >= 0.15 {
 		return true
@@ -251,56 +233,5 @@ func shouldAdmitHeaderValue(prop ragel.PropertyIdentity, state FieldState, v *PV
 	if state == FieldConstant {
 		return false
 	}
-	switch prop.Role {
-	case plans.HeaderContentLength, plans.HeaderTransferEncoding, plans.HeaderContentEncoding,
-		plans.HeaderContentType, plans.HeaderConnection, plans.HeaderAccept,
-		plans.HeaderAcceptLanguage, plans.HeaderFetchMode, plans.HeaderBrowser,
-		plans.HeaderParameter, plans.HeaderTE, plans.HeaderUpgrade,
-		plans.HeaderWebSocketKey, plans.HeaderWebSocketVersion, plans.HeaderHTTP2Settings:
-		return false
-	default:
-		return true
-	}
-}
-
-type messageIncident uint8
-
-const (
-	framingIncident messageIncident = iota + 1
-	trustIncident
-)
-
-// memberClaim compares only exact name slots in this message. A different
-// size or hash proves unequal spellings. Equal hashes never prove identity
-// or suppress analysis. Conflicts within a single list are not competing
-// header claims.
-type memberClaim struct {
-	hash         uint64
-	owner, width int
-}
-
-func (p *httpProtocolFacts) acceptMember(r *FieldResult) {
-	id, e, v := r.Identity, &r.Item, r.Signals.valueSpelling
-	if !r.HasItem || !v.Present || id.ListKey == 0 || int(id.ListKey) > len(p.members) ||
-		id.Discontinuous || id.Boundary != 0 || id.Property.Role != plans.HeaderCookie ||
-		e.BadName || e.Unbalanced || e.DuplicateUnknown || e.Equal <= e.Start || p.request.headers == 0 ||
-		r.Facts.Raw.Bytes != r.Facts.RawEnd-r.Facts.RawStart {
-		return
-	}
-	m := &p.members[id.ListKey-1]
-	if m.owner == 0 {
-		*m = memberClaim{hash: v.Hash, owner: p.request.headers, width: r.Facts.Raw.Bytes}
-		return
-	}
-	// Compare only the first claim on each physical header. Other
-	// occurrences on the same line still have separate model rows, but
-	// cannot turn an earlier disagreement into a cross-line witness.
-	if p.request.headers == m.owner {
-		return
-	}
-	m.owner = p.request.headers
-	if m.width != r.Facts.Raw.Bytes || m.hash != v.Hash {
-		p.incident = trustIncident
-		p.trust |= HTTPTrustCookieConflict
-	}
+	return !isDroppedTransportHeaderRole(prop.Role)
 }

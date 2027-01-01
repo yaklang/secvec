@@ -62,9 +62,7 @@ func (w *HTTPRegionWorkspace) bindRanks(fields []HTTPRegion) []httpRankInput {
 	ranked := w.top.Finish()
 	for j := range fields {
 		ranks, pool, k := ranked, h.replay.values, j
-		// An inline name can be resolved by its enclosing context
-		// after admission. Only the trailing lane has its own slot pool.
-		if j >= len(ranked) {
+		if fields[j].Identifier {
 			k -= len(ranked)
 			ranks, pool = w.identifiers.top.Finish(), h.replay.names
 		}

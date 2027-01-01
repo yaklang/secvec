@@ -19,7 +19,6 @@ func programs() []ragel.FieldProgram {
 	return []ragel.FieldProgram{
 		{Role: Path, Plan: vecplan.View(ragel.PercentView)},
 		{Role: HeaderValue, Plan: headerValuePlan},
-		{Role: TrailerName, Plan: vecplan.AnyText()}, {Role: TrailerValue, Plan: vecplan.AnyText()},
 		{Role: query.Key, Plan: query.Plan}, {Role: query.Value, Plan: query.Plan},
 		{Role: form.Key, Plan: form.Plan}, {Role: form.Value, Plan: form.Plan},
 		{Role: CookieName, Plan: vecplan.AnyText()}, {Role: CookieValue, Plan: vecplan.View(ragel.PercentView)},
@@ -29,8 +28,28 @@ func programs() []ragel.FieldProgram {
 		{Role: PartHeader, Plan: vecplan.AnyText()},
 		{Role: JSONName, Plan: vecplan.View(ragel.JSONView), IsolateSyntax: true},
 		{Role: JSONString, Plan: vecplan.View(ragel.JSONView), IsolateSyntax: true},
-		{Role: SingleName, Plan: vecplan.AnyText()}, {Role: SingleText, Plan: vecplan.AnyText()},
 		{Role: JSONLiteral, Plan: vecplan.AnyText(), Validate: jsonLiteral()},
+	}
+}
+
+func detectorPrograms() []ragel.FieldProgram {
+	raw := vecplan.DetectorView(ragel.RawView)
+	pct := vecplan.DetectorView(ragel.PercentView)
+	frm := vecplan.DetectorView(ragel.FormView)
+	jsn := vecplan.DetectorView(ragel.JSONView)
+	return []ragel.FieldProgram{
+		{Role: Path, Plan: pct},
+		{Role: HeaderValue, Plan: detectorHeaderValuePlan},
+		{Role: QueryName, Plan: pct}, {Role: QueryValue, Plan: pct},
+		{Role: FormName, Plan: frm}, {Role: FormValue, Plan: frm},
+		{Role: CookieName, Plan: raw}, {Role: CookieValue, Plan: pct},
+		{Role: Body, Plan: vecplan.BodySurface()},
+		{Role: Opaque, Plan: vecplan.BodySurface()},
+		{Role: PartData, Plan: raw},
+		{Role: PartHeader, Plan: raw},
+		{Role: JSONName, Plan: jsn, IsolateSyntax: true},
+		{Role: JSONString, Plan: jsn, IsolateSyntax: true},
+		{Role: JSONLiteral, Plan: raw, Validate: jsonLiteral()},
 	}
 }
 
@@ -80,23 +99,4 @@ func RankedCookieText() ragel.ListComponents {
 	c := CookieText()
 	c.Key.Plan, c.Value.Plan = rankedCookieKey, rankedCookieValue
 	return c
-}
-
-// KeepSourceActions declares the physical alternate for transports that can
-// finish with an invalid escape. A valid transport still owns its view.
-// Form '+' and literal query '+' share no transformation state.
-func KeepSourceActions(part ragel.FlowPart) bool {
-	switch part {
-	case FlowQueryName, FlowQueryValue, FlowFormName, FlowFormValue, FlowTarget,
-		FlowCookieValue, FlowSetCookieValue, FlowJSONString, FlowJSONName:
-		return true
-	}
-	return false
-}
-
-// InspectSpelling marks the roles that use transport encoding evidence
-// alongside the model projection of the effective text. This choice is
-// separate from subscribing to a fallback for a malformed escape.
-func InspectSpelling(p ragel.FlowPart) bool {
-	return p == FlowTarget || p == FlowFormValue || p == FlowQueryValue || p == FlowCookieValue
 }

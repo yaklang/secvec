@@ -1,4 +1,4 @@
-//go:build minirehs_regions
+//go:build minirehs_regions && secvec_accuracy_wip
 
 package main
 

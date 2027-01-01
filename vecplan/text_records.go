@@ -144,9 +144,9 @@ func (c ContainerFacts) TextEvidence(a ragel.FlowActions, tr ragel.TrackKind, di
 		return out, true
 	}
 	// Every escape sequence that can activate single/double escape decoding
-	// (\x, \u, \n with '.', or \" with QuoteEscapeRelevant) contains one of
-	// these declared 2-byte escape leads verbatim even under double escaping.
-	const escLeads = 1<<conEscape | 1<<conEscapeUnicode
+	// (\x, \u00 via ByteOnly byteStringPlan, \n with '.', or \" with QuoteEscapeRelevant)
+	// contains one of these declared leads verbatim even under double escaping.
+	const escLeads = 1 << conEscape
 	if src.Terms[0]&escLeads == 0 && !(src.Terms[0]&(1<<conBreak) != 0 && src.Has('.')) && !(src.Terms[0]&(1<<conQuote) != 0 && QuoteEscapeRelevant(src.Mask)) {
 		return out, true
 	}

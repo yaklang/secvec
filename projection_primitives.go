@@ -10,7 +10,6 @@ import (
 // derived flags are independent, even when the spelling lengths agree.
 type primitiveInput struct {
 	forms            *ragel.FlagProjection
-	shapes           shapeOperands
 	stats            *ragel.StreamStats
 	cv               *canonicalView
 	flags            *payloadFlagIDs
@@ -20,18 +19,9 @@ type primitiveInput struct {
 	keepTypeEvidence bool
 	actions          ragel.ActionScalars
 	docTerms         documentOperands
-}
-
-type shapeOperands struct{ original, decoded uint64 }
-
-func (in *primitiveInput) shape(tr ragel.TrackKind) uint64 {
-	if in.forms != nil {
-		return in.forms.Project(&in.actions, tr)
-	}
-	if tr == ragel.TrackDecoded {
-		return in.shapes.decoded
-	}
-	return in.shapes.original
+	deferred         ragel.DeferredSketch12
+	delaySketch      bool
+	sketchDeferred   bool
 }
 
 type documentOperands struct {

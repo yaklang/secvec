@@ -52,7 +52,6 @@ const (
 	HeaderChallenge
 	HeaderLocation
 	HeaderDisposition
-	HeaderNegotiation
 )
 
 // HeaderTrust exports the compiled property role for proxy/client trust headers.
@@ -76,23 +75,6 @@ const (
 	MarkQuoted
 	MarkParameter
 )
-
-// Structured metadata uses quotes, versions and parenthesized brand
-// parts. The property marks route the entire field to consumers. Preserve
-// other metacharacters separately for the anomaly coordinate.
-const hintMarks = "<>'`${}\\|%@"
-
-var hintMask = func() (m [4]uint64) {
-	for i := range len(hintMarks) {
-		b := hintMarks[i]
-		m[b>>6] |= 1 << (b & 63)
-	}
-	return
-}()
-
-func HintOperand(mask [4]uint64) bool {
-	return mask[0]&hintMask[0]|mask[1]&hintMask[1] != 0
-}
 
 type HeaderSchema []ragel.PropertyKey
 
@@ -132,7 +114,6 @@ var requestHeaderPlan = func() *ragel.PropertyPlan {
 	s.Add(HeaderReferer, 0, "referer")
 	s.Add(HeaderOrigin, 0, "origin")
 	s.Add(HeaderAccept, 0, "accept")
-	s.Add(HeaderNegotiation, 0, "accept-charset")
 	s.Add(HeaderConnection, 0, "connection")
 	s.Add(HeaderTE, 0, "te")
 	s.Add(HeaderCookie, 0, "cookie")
@@ -173,7 +154,7 @@ var requestHeaderPlan = func() *ragel.PropertyPlan {
 		ragel.PropertyMark{Mask: MarkHost, Roles: []ragel.Role{HeaderHost}, Bytes: "'\"${}<>;/\\@"},
 		ragel.PropertyMark{Mask: MarkValue, Roles: []ragel.Role{HeaderContentEncoding, HeaderAcceptLanguage, HeaderTransferEncoding, hdrTrust, HeaderRoute}, Bytes: HeaderValueBytes},
 		ragel.PropertyMark{Mask: MarkStatement, Roles: []ragel.Role{HeaderSignature}, Bytes: "<>'\"`${}();|\\%@"},
-		ragel.PropertyMark{Mask: MarkQuoted, Roles: []ragel.Role{HeaderBrowser, HeaderFetchMode}, Bytes: hintMarks + "()"},
+		ragel.PropertyMark{Mask: MarkQuoted, Roles: []ragel.Role{HeaderBrowser, HeaderFetchMode}, Bytes: "<>'`${}()\\|%@"},
 		ragel.PropertyMark{Mask: MarkParameter, Roles: []ragel.Role{HeaderParameter, HeaderConnection, HeaderTE, HeaderAccept}, Bytes: "<>'\"`${}();|\\=%@"},
 	)
 }()
@@ -266,15 +247,3 @@ func ResponseHeaderPlan() *ragel.PropertyPlan { return responseHeaderPlan }
 func RequestHead() *Direction { return requestHead }
 
 func ResponseHead() *Direction { return responseHead }
-
-// ContinuedHeader is the bounded unfolding grammar for a value already
-// positioned at its first physical record.
-var continuedHeader = func() *ragel.ContinuedLinePlan {
-	p, err := ragel.CompileContinuedLine([2]byte{'\r', '\n'}, " \t", ' ')
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
-func ContinuedHeader() *ragel.ContinuedLinePlan { return continuedHeader }

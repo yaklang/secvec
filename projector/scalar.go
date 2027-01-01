@@ -18,6 +18,154 @@ func FinishSketch(dst *[SketchDimCount]float32, sketch [SketchDimCount]int16, n 
 	}
 }
 
+// ClassifyScalarView classifies a complete <=64B terminal view once without
+// allocating or zeroing a destination vector.
+func ClassifyScalarView(vf *ragel.ViewFacts) (kind uint8, boolean, ok bool) {
+	if vf == nil || !vf.HasTerminal || vf.Status != 0 || vf.Transform != 0 || vf.Terminal.StatisticsOnly || !vf.Terminal.Rollup.Complete || vf.Terminal.Rollup.Width != vf.Bytes {
+		return 0, false, false
+	}
+	t := &vf.Terminal
+	k, ok := classifyWidth(vf.Bytes, t.Forms, committedWord(vf))
+	if !ok {
+		return 0, false, false
+	}
+	return uint8(k), t.Forms&fieldplan.ScalarBoolean != 0, true
+}
+
+// WriteScalarClassified projects a pre-classified <=64B terminal rollup into a
+// caller-owned vector whose scalar-reachable coordinates have been zeroed.
+func WriteScalarClassified(v *[128]float32, stats *ragel.Rollup, kind uint8, boolean, delay bool) bool {
+	k := scalarKind(kind)
+	n := stats.Width
+	if !stats.Complete || n < 1 || n > 64 || (k != cleanNumber && k != cleanIdent && k != cleanHex) {
+		return false
+	}
+	if !delay || n < 3 {
+		FinishSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), stats.Sketch, n)
+	}
+	if n > 1 {
+		v[DimShannonEntropy] = Ratio(stats.Entropy / 8)
+		if !delay {
+			WriteSpectrum(stats.Channels, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+		}
+	}
+	c := stats.Counts
+	if n > 2 {
+		v[DimRepeatRunRatio] = Ratio(math.Max(float64(stats.Adjacent)/float64(n-1), .75*float64(stats.Lag3+stats.Lag2Only)/float64(n-1)))
+		v[DimTokenSwitchRate] = Ratio(float64(byte(c>>(8*fieldplan.LaneSwitches))) / float64(n-1) * 1.4)
+	}
+	v[DimPayloadLenLog] = scalarLenLog[n]
+	digits := int(byte(c >> (8 * fieldplan.LaneDigits)))
+	lower := int(byte(c >> (8 * fieldplan.LaneLower)))
+	upper := int(byte(c >> (8 * fieldplan.LaneUpper)))
+	alpha := lower + upper
+	symbols := n - digits - alpha
+	if symbols > 0 {
+		distinct := max(1, bits.OnesCount16(uint16(stats.Tags)&(fieldplan.HasDash|fieldplan.HasUnderscore)))
+		v[DimSymbolRichness] = Ratio(float64(distinct) / float64(min(20, n)))
+		v[DimSymbolDensity] = Ratio(float64(symbols) / float64(n))
+	}
+	if k == cleanNumber {
+		v[DimNumericPurity] = 1
+		return true
+	}
+	flips := int(byte(c >> (8 * fieldplan.LaneFlips)))
+	if pairs := int(byte(c >> (8 * fieldplan.LaneAlphaPairs))); pairs > 0 {
+		v[DimCaseFlipRate] = Ratio(float64(flips) / float64(pairs) * 1.6)
+	}
+	if n >= 48 && (k == cleanIdent || n == 64) {
+		v[DimEntropyJump] = Clamp(stats.Spread / 5)
+	}
+	v[DimHeadTailDiverge] = scalarDivergence(n, int(stats.Split[0].Head), int(stats.Split[1].Head), digits, int(stats.Split[1].Total))
+	mixed := upper > 0 && lower > 0
+	alternating := upper >= 4 && lower >= 8 && flips >= 6
+	if k == cleanHex {
+		if alpha > 0 {
+			v[DimAlphaIdentPurity] = .85
+			if digits*2 >= n {
+				v[DimAlphaIdentPurity] = .35
+			}
+		}
+		if n == 36 {
+			v[DimHashLike] = 1
+		} else if digits > 0 && alpha > 0 {
+			v[DimHashLike] = .98
+		}
+		if mixed && (digits > 0 || alternating) {
+			v[DimB64JWTLike] = .90
+		}
+		v[DimNaturalTextLike] = NaturalTextLike(n, true, 0, alpha, int(byte(c>>(8*fieldplan.LaneVowels))), 0, symbols)
+		return true
+	}
+	if boolean && (n == 4 || n == 5) {
+		v[DimNumericPurity] = .8
+	} else {
+		v[DimNumericPurity] = Ratio(.25 * float64(digits) / float64(n))
+	}
+	switch {
+	case alpha == n:
+		v[DimAlphaIdentPurity] = 1
+	case n >= 16 && digits*2 >= n:
+		v[DimAlphaIdentPurity] = .35
+	default:
+		v[DimAlphaIdentPurity] = .85
+	}
+	if n >= 16 && int(byte(c>>(8*fieldplan.LaneHex))) == n && digits > 0 && alpha > 0 {
+		if n <= 64 && n%8 == 0 || n == 96 || n == 128 {
+			v[DimHashLike] = .98
+		} else if n%2 == 0 {
+			v[DimHashLike] = .80
+		}
+	}
+	if n >= 12 && mixed {
+		if digits > 0 {
+			v[DimB64JWTLike] = .72
+		}
+		if n%4 == 0 && (digits > 0 || n >= 24 && alternating) {
+			v[DimB64JWTLike] = .90
+			v[DimAlphaIdentPurity] = .28
+			v[Dim2xSuppressCleanStruct] = .95
+		}
+	}
+	return true
+}
+
+// WriteScalarView projects a complete <=64B terminal view directly into a
+// caller-owned zeroed vector, optionally deferring the transition spectrum
+// and 3/4-gram sketch (which can be completed later by FinishScalarDelayed).
+func WriteScalarView(v *[128]float32, vf *ragel.ViewFacts, delay bool) bool {
+	if vf == nil || !vf.HasTerminal || vf.Status != 0 || vf.Terminal.StatisticsOnly || !vf.Terminal.Rollup.Complete || vf.Terminal.Rollup.Width != vf.Bytes {
+		return false
+	}
+	t := &vf.Terminal
+	word := committedWord(vf)
+	k, ok := classifyWidth(vf.Bytes, t.Forms, word)
+	if !ok {
+		return false
+	}
+	return writeScalar(v, &t.Rollup, k, t.Forms&fieldplan.ScalarBoolean != 0, delay)
+}
+
+// FinishScalarDelayed completes the transition spectrum and 3/4-gram sketch
+// skipped when WriteScalarView was called with delay=true.
+func FinishScalarDelayed(v *[128]float32, stats *ragel.Rollup) {
+	n := stats.Width
+	if n >= 3 {
+		FinishSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), stats.Sketch, n)
+	}
+	if n > 1 {
+		WriteSpectrum(stats.Channels, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+	}
+}
+
+// FinishScalarSpectrumOnly completes only the transition spectrum [40..47]
+// when the 3/4-gram sketch is provided via ragel.DeferredSketch12.
+func FinishScalarSpectrumOnly(v *[128]float32, stats *ragel.Rollup) {
+	if n := stats.Width; n > 1 {
+		WriteSpectrum(stats.Channels, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+	}
+}
+
 // Delayed projection retains only counts. Selection and ranking cannot
 // acquire access to the source spelling or restart a terminal.
 func Scalar(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v [128]float32, ok bool) {

@@ -2,19 +2,13 @@
 
 package secvec
 
-import (
-	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/plans/cookie"
-)
+import "github.com/yaklang/minirehs/ragel"
 
 const maxPackedRegion = 4 * (maxPendingRaw - 2)
 
 type deferredSketch = ragel.DeferredSketch12
 
 func registerRegionSketch(b *ragel.Builder, s *embedRulesSpec) {
-	if err := cookieplan.DeclareDerived(b); err != nil {
-		panic(err)
-	}
 	s.subs.regionGrams = b.RegisterTrackState("region_sketch_keys", true, func() ragel.TrackState { return ragel.NewSketchBuffer12(maxPendingRaw) })
 	if g, ok := any(b).(interface {
 		SetRegionEOFFilter(func(*ragel.ActionCtx, uint64, uint64) uint64)
@@ -40,6 +34,16 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		(1 << '\'') | (1 << '"') | (1 << '#') | (1 << '$') | (1 << '%') | (1 << '&') | (1 << '(') |
 		(1 << '*') | (1 << '/') | (1 << ':') | (1 << '<') | (1 << '=') | (1 << '>') | (1 << '!')
 	const docCandM1 = (1 << ('@' - 64)) | (1 << ('{' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
+	b.SetSubMachineEOFGuard(s.subs.regexDef, ragel.SubEOFGuard{
+		RequireByteMask: maskRegexRuleCand,
+		HasByteMask:     true,
+		RequireMinLen:   4,
+	})
+	b.SetSubMachineEOFGuard(s.subs.configLog, ragel.SubEOFGuard{
+		RequireByteMask: maskCfgLogCand,
+		HasByteMask:     true,
+		RequireMinLen:   24,
+	})
 	b.SetSubMachineEOFGuard(s.subs.docCtx, ragel.SubEOFGuard{
 		RequireByteMask:      [4]uint64{docCandM0, docCandM1, ^uint64(0), ^uint64(0)},
 		HasByteMask:          true,
@@ -62,69 +66,78 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 	if entered == 0 {
 		return 0
 	}
-	if docBit := (uint64(1) << s.subs.docCtx) &^ accessed; entered&docBit != 0 {
-		tr := ctx.Track()
-		n := ctx.TrackLen()
-		if n < 3 || tr == ragel.TrackBase64 {
-			entered &^= docBit
-		} else {
-			st := ctx.Stats()
-			m := &st.RawByteMask
-			if tr == ragel.TrackDecoded {
-				m = &st.NormByteMask
-			}
-			const docCandM0 = (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << '\v') | (1 << '\f') |
-				(1 << '\'') | (1 << '"') | (1 << '#') | (1 << '$') | (1 << '%') | (1 << '&') | (1 << '(') |
-				(1 << '*') | (1 << '/') | (1 << ':') | (1 << '<') | (1 << '=') | (1 << '>') | (1 << '!')
-			const docCandM1 = (1 << ('@' - 64)) | (1 << ('{' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
-			mayDoc := (m[0]&docCandM0) != 0 || (m[1]&docCandM1) != 0 || (m[2]|m[3]) != 0 ||
-				(tr == ragel.TrackDecoded && (st.HexUniEsc != 0 || st.EvasionUnicodeHits != 0)) ||
-				(n >= 9 && n <= maxNumericView && m[1]&(1<<('_'-64)) != 0 &&
-					((tr == ragel.TrackRaw && st.RawTrim.FirstByte == '_' && st.RawTrim.LastByte == '_') ||
-						(tr == ragel.TrackDecoded && st.NormTrim.FirstByte == '_' && st.NormTrim.LastByte == '_')))
-			if !mayDoc ||
-				(!numericViewCandidate(ctx) && !numericTextCandidate(ctx) && !sqlFragmentCandidate(ctx, s.flags.sqlQuotedNameSOI) && !templateScalarCandidate(ctx) && !headerTransitionCandidate(ctx) && !assemblyCandidate(ctx)) {
-				entered &^= docBit
-			}
-		}
-	}
-	// Gate EOF-only regexDef and configLog observers strictly in O(1)
-	// before Minirehs invokes Go OnEOF.
+	docBit := (uint64(1) << s.subs.docCtx) &^ accessed
 	docMask := (uint64(1) << s.subs.regexDef) | (uint64(1) << s.subs.configLog)
-	if entered&docMask != 0 {
+	if entered&(docBit|docMask) != 0 {
 		tr := ctx.Track()
 		st := ctx.Stats()
-		if tr != ragel.TrackRaw && tr != ragel.TrackDecoded {
-			entered &^= docMask
-		} else {
-			dec := tr == ragel.TrackDecoded
-			n := st.BytesTotal
-			trim, mask, active := &st.RawTrim, &st.RawByteMask, &st.RawByteMask
-			spaces, maxWS := st.Spaces, st.RawMaxWSRun
-			if dec {
-				if !st.HasDecoded || st.NormLen == 0 {
-					entered &^= docMask
+		if entered&docBit != 0 {
+			n := ctx.TrackLen()
+			if n < 3 || tr == ragel.TrackBase64 {
+				entered &^= docBit
+			} else {
+				m := &st.RawByteMask
+				if tr == ragel.TrackDecoded {
+					m = &st.NormByteMask
+				}
+				const docCandM0 = (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << '\v') | (1 << '\f') |
+					(1 << '\'') | (1 << '"') | (1 << '#') | (1 << '$') | (1 << '%') | (1 << '&') | (1 << '(') |
+					(1 << '*') | (1 << '/') | (1 << ':') | (1 << '<') | (1 << '=') | (1 << '>') | (1 << '!')
+				const docCandM1 = (1 << ('@' - 64)) | (1 << ('{' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
+				mayDoc := (m[0]&docCandM0) != 0 || (m[1]&docCandM1) != 0 || (m[2]|m[3]) != 0 ||
+					(tr == ragel.TrackDecoded && (st.HexUniEsc != 0 || st.EvasionUnicodeHits != 0)) ||
+					(n >= 9 && n <= maxNumericView && m[1]&(1<<('_'-64)) != 0 &&
+						((tr == ragel.TrackRaw && st.RawTrim.FirstByte == '_' && st.RawTrim.LastByte == '_') ||
+							(tr == ragel.TrackDecoded && st.NormTrim.FirstByte == '_' && st.NormTrim.LastByte == '_')))
+				if !mayDoc {
+					entered &^= docBit
 				} else {
-					n = st.NormLen
-					trim, mask = &st.NormTrim, &st.NormByteMask
-					active = &st.NormByteMask
-					spaces, maxWS = st.NormSpaces, st.NormMaxWSRun
+					needTagSpan := false
+					if tr == ragel.TrackRaw && m[0]&(1<<'>') != 0 {
+						_, _, ok1 := ctx.UnfencedSpan(s.ids.xssDangerTagSink)
+						_, _, ok2 := ctx.UnfencedSpan(s.ids.xssBreakoutTag)
+						needTagSpan = ok1 || ok2
+					}
+					if !needTagSpan && !docCandidateAny(ctx, tr, n, st, m, s.flags.sqlQuotedNameSOI) {
+						entered &^= docBit
+					}
 				}
 			}
-			if entered&docMask != 0 && mask[0]|mask[1]|mask[2]|mask[3] != 0 {
-				if entered&(1<<s.subs.regexDef) != 0 {
-					if n < 4 || st.NullBytes != 0 || !st.HasAnyActiveByte(dec, &maskRegexRuleCand) || regexDemand(n, trim, mask, active) == 0 {
-						entered &^= 1 << s.subs.regexDef
+		}
+		// Gate EOF-only regexDef and configLog observers strictly in O(1)
+		// before Minirehs invokes Go OnEOF.
+		if entered&docMask != 0 {
+			if tr != ragel.TrackRaw && tr != ragel.TrackDecoded {
+				entered &^= docMask
+			} else {
+				dec := tr == ragel.TrackDecoded
+				n := st.BytesTotal
+				trim, mask := &st.RawTrim, &st.RawByteMask
+				if dec {
+					if !st.HasDecoded || st.NormLen == 0 {
+						entered &^= docMask
+					} else {
+						n = st.NormLen
+						trim, mask = &st.NormTrim, &st.NormByteMask
 					}
 				}
-				if entered&(1<<s.subs.configLog) != 0 {
-					keepLog := false
-					if n >= 24 && st.NullBytes == 0 && st.HasAnyActiveByte(dec, &maskCfgLogCand) {
-						need := logDemand(n, spaces, trim, mask, ctx.Flag(s.flags.logEscapedSpace))
-						keepLog = need&^docGap != 0 || (need&docGap != 0 && possibleSpaceOverflowStats(n, maxWS))
+				if entered&docMask != 0 && mask[0]|mask[1]|mask[2]|mask[3] != 0 {
+					hasNUL := mask[0]&1 != 0
+					if entered&(1<<s.subs.regexDef) != 0 {
+						if n < 4 || hasNUL || !documentChars(mask, &maskRegexRuleCand) {
+							entered &^= 1 << s.subs.regexDef
+						} else if need := regexDemand(n, trim, mask, mask); need == 0 || (need != docLex && !need.atOriginCtx(ctx, trim.FirstNonWS)) {
+							entered &^= 1 << s.subs.regexDef
+						}
 					}
-					if !keepLog {
-						entered &^= 1 << s.subs.configLog
+					if entered&(1<<s.subs.configLog) != 0 {
+						keepLog := false
+						if n >= 24 && !hasNUL && documentChars(mask, &maskCfgLogCand) {
+							_, keepLog = trackLogSubscribers(ctx, st, dec, ctx.Flag(s.flags.logEscapedSpace))
+						}
+						if !keepLog {
+							entered &^= 1 << s.subs.configLog
+						}
 					}
 				}
 			}
@@ -138,11 +151,116 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 	if entered&(1<<s.subs.uriRedir) != 0 && !ctx.Flag(s.flags.urlAuthCue) && !ctx.Flag(s.flags.openRedirHint) {
 		entered &^= 1 << s.subs.uriRedir
 	}
+	// Clean leading HTTP/HTTPS URL closure: when a single leading http:// or
+	// https:// authority has no risk lead, no local/reserved host, no whitespace
+	// or dangerous punctuation, and no path-traversal/redirect consumer, both
+	// uriAuth and uriRedir are provably no-ops on all registers and active flags.
+	if entered&((1<<s.subs.uriAuth)|(1<<s.subs.uriRedir)) != 0 && ctx.Track() == ragel.TrackRaw &&
+		accessed&(1<<s.subs.uriAuth) == 0 &&
+		ctx.Reg(s.regs.uriAuthorityCount) == 1 &&
+		ctx.Flag(s.flags.uriSchemeHTTP) &&
+		!ctx.Flag(s.flags.authRiskLead) &&
+		!ctx.Flag(s.flags.openRedirHint) &&
+		!ctx.Flag(s.flags.docConfigSlug) &&
+		!ctx.Flag(s.flags.midSlashDotDot) &&
+		!ctx.Flag(s.flags.trailingDotDot) &&
+		!ctx.HasAnyChain() {
+		first := ctx.Reg(s.regs.uriAuthorityEnd)
+		st := ctx.Stats()
+		m := &st.RawByteMask
+		const forbid0 = (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << '\v') | (1 << '\f') | (1 << '<') | (1 << '>')
+		const forbid1 = (1 << ('@' - 64)) | (1 << ('\\' - 64)) | (1 << ('[' - 64))
+		if (first == 7 || first == 8) && st.RawTrim.LeadWS == 0 && st.RawTrim.TrailWS == 0 &&
+			(m[2]|m[3]) == 0 && (m[0]&forbid0) == 0 && (m[1]&forbid1) == 0 {
+			if terms, ok := ctx.Scratch().ObservedMask(ragel.TrackRaw, projectionDocumentTerms.LiteralMask); ok &&
+				terms[0]&(projectionAuthHost|projectionAuthResExtra) == 0 {
+				entered &^= (1 << s.subs.uriAuth) | (1 << s.subs.uriRedir)
+			}
+		}
+	}
 	// Short shell tail only runs when the pure-C99 escaped-newline suffix DFA accepted.
 	if entered&(1<<s.subs.shortShellTail) != 0 && !ctx.HasFlag(s.flags.shortShellTailCand) {
 		entered &^= 1 << s.subs.shortShellTail
 	}
 	return entered
+}
+
+// docCandidateAny evaluates all six docCtx EOF candidate predicates using a
+// single fetch of TrackTrimStats and byte mask, avoiding redundant ActionCtx
+// lookups and TrimEdgeBytes byte loops on clean ASCII fields.
+func docCandidateAny(ctx *ragel.ActionCtx, tr ragel.TrackKind, n int, st *ragel.StreamStats, m *[4]uint64, quotedNameSOI ragel.FlagID) bool {
+	var t ragel.TrackTrimStats
+	var hasEnv bool
+	if tr == ragel.TrackRaw && st.BytesTotal == n {
+		t, hasEnv = st.RawTrim, true
+	} else if tr == ragel.TrackDecoded && st.HasDecoded && st.NormLen == n {
+		t, hasEnv = st.NormTrim, true
+	}
+	valid := hasEnv && t.TrimLen > 0 && t.FirstNonWS == t.LeadWS && t.LeadWS >= 0 && t.LastNonWS == n-1-t.TrailWS && t.TrailWS >= 0 && t.LastNonWS+1-t.FirstNonWS == t.TrimLen
+
+	// 1. headerTransitionCandidate (cheapest: requires newline or UTF-8 line break)
+	if n >= 5 && n <= 512 &&
+		(m[0]&(1<<'\n'|1<<'\r'|1<<'\v'|1<<'\f') != 0 || m[3]&(1<<(0xc2&63)|1<<(0xe2&63)) != 0) &&
+		(m[0]&(1<<':') != 0 || m[1]&(1<<('H'-64)|1<<('h'-64)) != 0) {
+		return true
+	}
+	// 2. assemblyCandidate (cheapest: 1 bitmask check)
+	if n >= 5 && n <= 512 &&
+		(m[1]&(1<<(0x60&63)|1<<('^'&63)) != 0 ||
+			m[0]&(1<<'%'|1<<'!') != 0 && m[0]&(1<<'&'|1<<'(') != 0 ||
+			m[0]&(1<<'$'|1<<':') == 1<<'$'|1<<':' && m[1]&(1<<('{'&63)|1<<('}'&63)) == 1<<('{'&63)|1<<('}'&63)) {
+		return true
+	}
+	// 3. numericViewCandidate
+	if n >= 7 && n <= maxNumericView && valid && t.LeadWS == 0 {
+		p0 := t.FirstByte
+		if tr == ragel.TrackDecoded && st.HexUniEsc != 0 && jsonDigit(p0) {
+			return true
+		}
+		if (p0 == 0xef || jsonDigit(p0)) &&
+			(m[3]&(1<<(0xef-192)|1<<(0xe3-192)) != 0 || m[2]&(1<<(0xa0-128)) != 0) {
+			return true
+		}
+	}
+	// 4. numericTextCandidate
+	if n >= 6 && m[0]&(1023<<'0') != 0 {
+		const gap = 1<<' ' | 1<<'\t' | 1<<'\f' | 1<<'\v'
+		const initial = 1<<('A'-64) | 1<<('O'-64) | 1<<('D'-64) | 1<<('G'-64) | 1<<('X'-64)
+		const comment = 1<<'/' | 1<<'*'
+		if m[1]&(initial|initial<<32) != 0 &&
+			(m[0]&gap != 0 || n <= maxNumericView && m[0]&comment == comment) &&
+			(m[0]&(1<<'=') != 0 || !valid || t.LeadWS > 0 || jsonDigit(t.FirstByte) || t.FirstByte <= ' ') {
+			return true
+		}
+	}
+	// 5. templateScalarCandidate (pre-gated by TrackTrimStats before scanning trackBuf)
+	if n >= 5 && n <= maxNumericView {
+		needEdge := !valid
+		if valid && t.TrimLen >= 5 {
+			b0 := t.FirstByte
+			if (m[2]|m[3]) != 0 || m[0]&(1<<'\r') != 0 {
+				if b0 >= 0x80 || b0 == '{' || b0 == '$' || b0 == '#' || b0 == '%' || b0 == '*' || b0 == '@' || b0 == '<' || b0 == '_' {
+					return true
+				}
+			} else {
+				switch b0 {
+				case '{', '$', '#', '%', '*':
+					needEdge = t.LastByte == '}'
+				case '@':
+					needEdge = t.LastByte == '}' || t.LastByte == ')'
+				case '<':
+					needEdge = t.LastByte == '>'
+				case '_':
+					needEdge = t.TrimLen >= 9 && t.LastByte == '_'
+				}
+			}
+		}
+		if needEdge && templateScalarCandidate(ctx) {
+			return true
+		}
+	}
+	// 6. sqlFragmentCandidate
+	return sqlFragmentCandidateEnv(ctx, tr, n, st, t, m, valid, quotedNameSOI)
 }
 
 // These observers have idempotent, local resets. They cannot change

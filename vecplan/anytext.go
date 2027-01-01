@@ -13,6 +13,20 @@ func AnyText() *ragel.GrammarPlan { return textViews[ragel.RawView] }
 
 func View(v ragel.GrammarView) *ragel.GrammarPlan { return textViews[v] }
 
+// DetectorView returns a compiled field grammar for internal HTTP detection
+// with unsubscribed expression and island analyzers omitted at compile time.
+func DetectorView(v ragel.GrammarView) *ragel.GrammarPlan { return detectorViews[v] }
+
+// CompileDetectorSurfaceWords compiles a minimal Surface + selector-words plan
+// preserving surface fence/block markers without unsubscribed lexical keywords.
+func CompileDetectorSurfaceWords(selectors []ragel.Word) (*ragel.GrammarPlan, error) {
+	words, err := ragel.JoinWords(surfaceWords(), selectors)
+	if err != nil {
+		return nil, err
+	}
+	return ragel.CompileSchema(ragel.Schema{Words: words, Surface: surface()})
+}
+
 // HeaderSurfaceWords exposes only the text features of a header value.
 func HeaderSurfaceWords() *ragel.GrammarPlan { return headerSurfaceWordsPlan }
 
@@ -62,8 +76,42 @@ var textColumn = fieldplan.TextBinding()
 // protocol consumers. The caller may specialize the part and the role.
 func TextBinding() ragel.FlowBinding { return textColumn }
 
+// DetectorTextBinding returns the minimal scalar terminal binding used by
+// internal HTTP detection views whose non-scalar fields always run actions.
+func DetectorTextBinding() ragel.FlowBinding { return fieldplan.DetectorBinding() }
+
 var textViews = func() (views [4]*ragel.GrammarPlan) {
 	p, err := Compile(ragel.GrammarLimits{})
+	if err != nil {
+		panic(err)
+	}
+	for v := range views {
+		views[v], err = p.WithView(ragel.GrammarView(v))
+		if err != nil {
+			panic(err)
+		}
+	}
+	return
+}()
+
+var detectorViews = func() (views [4]*ragel.GrammarPlan) {
+	words, err := keywords()
+	if err != nil {
+		panic(err)
+	}
+	terminal := DetectorTextBinding()
+	expr := expressions()
+	expr.OverflowOnly = true
+	expr.CallGapMax = 64
+	p, err := ragel.CompileSchema(ragel.Schema{
+		Terminal:   &ragel.TerminalSpec{Forms: terminal.Forms, Word: terminal.WholeWord, Rollup: terminal.Rollup, RetireOnDead: true},
+		Words:      words,
+		Surface:    surface(),
+		Expression: expr,
+		Grammar: ragel.Grammar{Triggers: []ragel.Trigger{
+			{When: ragel.Always(), Enable: ragel.ProjectExpression},
+		}},
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -81,30 +129,13 @@ func Compile(limits ragel.GrammarLimits) (*ragel.GrammarPlan, error) {
 }
 
 func compileText(limits ragel.GrammarLimits, terminal ragel.FlowBinding) (*ragel.GrammarPlan, error) {
-	return compileColumnText(limits, terminal, expressions())
-}
-
-// A protocol label subscribes to the complete lexical, terminal, surface
-// and structural products. It does not evaluate free-standing arithmetic.
-// Value roles continue to request the expression stack independently.
-var labelColumn = func() *ragel.GrammarPlan {
-	p, err := compileColumnText(ragel.GrammarLimits{}, TextBinding(), nil)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
-
-func LabelColumn() *ragel.GrammarPlan { return labelColumn }
-
-func compileColumnText(limits ragel.GrammarLimits, terminal ragel.FlowBinding, expr *ragel.ExpressionSpec) (*ragel.GrammarPlan, error) {
 	words, err := keywords()
 	if err != nil {
 		return nil, err
 	}
 	return ragel.CompileSchema(ragel.Schema{
 		Terminal: &ragel.TerminalSpec{Forms: terminal.Forms, Word: terminal.WholeWord, Rollup: terminal.Rollup},
-		Words:    words, Islands: structures(), Surface: surface(), Expression: expr, Limits: limits,
+		Words:    words, Islands: structures(), Surface: surface(), Expression: expressions(), Limits: limits,
 		Grammar: ragel.Grammar{Triggers: []ragel.Trigger{
 			{When: ragel.Always(), Enable: ragel.ProjectIslands},
 		}},

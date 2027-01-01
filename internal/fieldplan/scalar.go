@@ -149,6 +149,57 @@ func ScalarRollup() *ragel.RollupPlan {
 	return p
 }
 
+// DetectorRollup retains the exact bounded scalar statistics and TextPopulation
+// surface counters for internal HTTP detection while disabling wide histograms
+// and non-scalar alphabet classes so non-scalar fields retire Rollup immediately.
+func DetectorRollup() *ragel.RollupPlan {
+	s := scalarSpec(false)
+	for _, b := range []byte{'.', '~', ':'} {
+		s.Symbols[b] = ragel.RollupSymbol{}
+	}
+	s.Observations = TextPopulation()
+	s.WideEntropy = true
+	s.RetireToHistogram = true
+	p, err := ragel.CompileRollup(s)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+var detectorBinding = sync.OnceValue(func() ragel.FlowBinding {
+	forms, err := ragel.CompileASCIIClassifier([]string{
+		"[+-]?[0-9]+",
+		HexWordPattern,
+		LetterWordPattern,
+		UUIDPattern,
+		"[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]",
+		"-[A-Za-z0-9_-]*",
+		"P[DH][A-Za-z0-9_-]*",
+		"[A-Za-z]+",
+	}, 1024)
+	if err == nil {
+		forms, err = forms.WithOutputs(
+			ScalarInteger, ScalarDigest, ScalarLettersAF, ScalarUUID,
+			ScalarBoolean, ScalarDash, ScalarCarrier, TextWord,
+		)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return ragel.FlowBinding{
+		Part:      ragel.FlowContent,
+		Role:      1,
+		Forms:     forms,
+		WholeWord: textIdentifiers(),
+		Rollup:    DetectorRollup(),
+	}
+})
+
+// DetectorBinding declares only the scalar terminal forms and bounded rollup
+// consumed by internal HTTP detection when full payload actions are bound.
+func DetectorBinding() ragel.FlowBinding { return detectorBinding() }
+
 const MaxScalarWidth = 2047
 
 func scalarDistribution(syntax bool) *ragel.DistributionPlan {

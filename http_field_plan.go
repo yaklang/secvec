@@ -3,8 +3,8 @@
 package secvec
 
 import (
-	"github.com/yaklang/secvec/plans/cookie"
 	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/plans/cookie"
 	"github.com/yaklang/secvec/vecplan"
 
 	"github.com/yaklang/secvec/internal/fielddecision"

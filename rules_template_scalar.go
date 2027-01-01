@@ -128,8 +128,48 @@ func templateScalarCandidate(ctx *ragel.ActionCtx) bool {
 	}
 	st := ctx.Stats()
 	m := &st.RawByteMask
-	if tr == ragel.TrackDecoded {
+	var trim ragel.TrackTrimStats
+	var hasTrim bool
+	if tr == ragel.TrackRaw && st.BytesTotal == rawLen {
+		trim, hasTrim = st.RawTrim, true
+	} else if tr == ragel.TrackDecoded {
 		m = &st.NormByteMask
+		if st.HasDecoded && st.NormLen == rawLen {
+			trim, hasTrim = st.NormTrim, true
+		}
+	}
+	if hasTrim && trim.TrimLen > 0 && trim.FirstNonWS == trim.LeadWS && trim.LeadWS >= 0 && trim.LastNonWS == rawLen-1-trim.TrailWS && trim.TrailWS >= 0 && trim.LastNonWS+1-trim.FirstNonWS == trim.TrimLen {
+		if trim.TrimLen < 5 {
+			return false
+		}
+		b0 := trim.FirstByte
+		if (m[2]|m[3]) != 0 || m[0]&(1<<'\r') != 0 {
+			switch b0 {
+			case '{', '$', '#', '%', '*', '@', '<', '_':
+				return true
+			}
+			return b0 >= 0x80
+		}
+		switch b0 {
+		case '{', '$', '#', '%', '*':
+			if trim.LastByte != '}' {
+				return false
+			}
+		case '@':
+			if trim.LastByte != '}' && trim.LastByte != ')' {
+				return false
+			}
+		case '<':
+			if trim.LastByte != '>' {
+				return false
+			}
+		case '_':
+			if trim.TrimLen < 9 || trim.LastByte != '_' {
+				return false
+			}
+		default:
+			return false
+		}
 	}
 	b0, b1, bn2, last, n, ok := ctx.TrimEdgeBytes()
 	if !ok || n < 5 {

@@ -312,9 +312,25 @@ func semanticFieldSyntax(w *HTTPRegionWorkspace, index int, scanned bool) (seman
 func (s *httpSemanticState) syntax(w *HTTPRegionWorkspace, rank int) semanticSyntax {
 	ranks := w.top.Finish()
 	if w.out[rank].Identifier {
-		return s.names[w.identifiers.top.Finish()[rank-len(ranks)].Slot]
+		idRanks := w.identifiers.top.Finish()
+		idx := rank - len(ranks)
+		if idx < 0 || idx >= len(idRanks) {
+			return semanticSyntax{}
+		}
+		slot := idRanks[idx].Slot
+		if slot < 0 || slot >= len(s.names) {
+			return semanticSyntax{}
+		}
+		return s.names[slot]
 	}
-	return s.slots[ranks[rank].Slot].syntax
+	if rank < 0 || rank >= len(ranks) {
+		return semanticSyntax{}
+	}
+	slot := ranks[rank].Slot
+	if slot < 0 || slot >= len(s.slots) || s.slots[slot] == nil {
+		return semanticSyntax{}
+	}
+	return s.slots[slot].syntax
 }
 
 // Capture before lane reuse, after the bounded heap has accepted the
@@ -435,7 +451,16 @@ func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel
 			continue
 		}
 		q.Values++
-		s := w.semantic.slots[ranks[j].Slot]
+		if j >= len(ranks) {
+			q.Unavailable++
+			continue
+		}
+		slotIdx := ranks[j].Slot
+		if slotIdx < 0 || slotIdx >= len(w.semantic.slots) || w.semantic.slots[slotIdx] == nil {
+			q.Unavailable++
+			continue
+		}
+		s := w.semantic.slots[slotIdx]
 		if !s.available {
 			if s.scalar {
 				q.Scalars++
@@ -471,7 +496,14 @@ func (m *HTTPSemanticRankModel) rank(w *HTTPRegionWorkspace, r *DetectionResult)
 		if v.Identifier {
 			continue
 		}
-		s := w.semantic.slots[ranks[j].Slot]
+		if j >= len(ranks) {
+			continue
+		}
+		slotIdx := ranks[j].Slot
+		if slotIdx < 0 || slotIdx >= len(w.semantic.slots) || w.semantic.slots[slotIdx] == nil {
+			continue
+		}
+		s := w.semantic.slots[slotIdx]
 		if !s.available {
 			continue
 		}

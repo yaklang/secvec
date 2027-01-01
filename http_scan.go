@@ -31,14 +31,13 @@ const (
 	HTTPUnsupportedCoding // coding unavailable, distinct from a corrupt supported stream
 	HTTPJSONDepthLimit    // JSON stack exhausted, also sets HTTPJSONFraming
 	HTTPBulkBusy          // reserve busy during a scan with HTTPPayloadLimit
-	HTTPExpressionLimit   // local grammar exceeded its stack budget
 )
 
 // BudgetOrCodingLimit reports whether a coverage gap reflects a configured
 // scan/decode limit, reserve contention, or an unavailable content coding
 // rather than corrupt wire or container syntax.
 func (i HTTPScanIssue) BudgetOrCodingLimit() bool {
-	const budget = HTTPExpressionLimit | HTTPFieldLimit | HTTPPayloadLimit | HTTPBodyDecodeLimit |
+	const budget = HTTPFieldLimit | HTTPPayloadLimit | HTTPBodyDecodeLimit |
 		HTTPFieldDecodeLimit | HTTPSelectionLimit | HTTPMediaLimit |
 		HTTPUnsupportedCoding | HTTPJSONDepthLimit | HTTPBulkBusy
 	return i&budget != 0
@@ -117,10 +116,9 @@ type HTTPScanStats struct {
 	SentinelDecodes          int
 	SentinelCapped           bool
 
-	// Logical protocol submissions, independent of scorer admission. A
-	// request round covers route, agent, origin authority and bounded body.
-	// A repeated role and the reply body each have their own delivery.
-	// These widths do not represent extra visits to the original message.
+	// Calls count ScanStream or ScanStreamBatch submissions. One call can
+	// contain multiple disjoint regions. Additional MIME parts or duplicate
+	// Origin headers may require separate submissions.
 	ProtocolCalls, ProtocolRegions, ProtocolBytes int
 
 	// MediaBytes is the subset of ProtocolBytes inspected for embedded
@@ -141,16 +139,6 @@ type HTTPScanStats struct {
 	// OmittedFields exceed the byte/count budgets, SummarizedFields were
 	// embedded but ranked outside the retained top three per location.
 	FilteredCookies, OverflowFields, SummarizedFields, OmittedFields int
-}
-
-// Overflow is a per-location admission ordinal, distinct from an
-// omission. Projected spill rows use the same committed column as their
-// peers. The protocol cursor has already enforced the actual byte limits.
-func (s *HTTPScanStats) cookieContext(c CookieContext) {
-	s.CookieFragments = c.Fragments
-	s.CookieDuplicates = c.Duplicates
-	s.CookieAnomalies = c.Anomalies
-	s.CookieNamesIncomplete = c.DuplicateUnknown != 0
 }
 
 func (s *HTTPScanStats) mark(issue HTTPScanIssue) {
@@ -192,26 +180,4 @@ type httpProtocolFlags [ragel.FlagWords]uint64
 
 func (f *httpProtocolFlags) HasFlag(id ragel.FlagID) bool {
 	return id < ragel.MaxFlags && f[id>>6]&(1<<(id&63)) != 0
-}
-
-// The parser commits half-open source envelopes. A bad origin must never
-// be clipped into evidence for a different occurrence.
-func (s *HTTPScanStats) validEnvelope(start, end, width int) bool {
-	if start >= 0 && start <= end && end <= width {
-		return true
-	}
-	s.Incomplete = true
-	s.OmittedFields++
-	return false
-}
-
-// An available prefix and a zero missing-reason mask do not prove model
-// readiness. This check runs before aggregation, scoring and Top-K.
-func (s *HTTPScanStats) rejectGap(state FieldState, complete bool) bool {
-	if state != FieldPartial && state != FieldIncomplete && (complete || state != FieldReady && state != FieldConstant) {
-		return false
-	}
-	s.Incomplete = true
-	s.OmittedFields++
-	return true
 }

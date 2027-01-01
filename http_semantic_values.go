@@ -155,6 +155,9 @@ func (o *httpObservedValues) keep(w *HTTPRegionWorkspace, slot, index int, score
 	k := httpValueKey{index: index, errorAt: -1, location: f.loc, priority: math.Float32bits(score)}
 	var parts *httpValueParts
 	if slot >= 0 {
+		if slot >= len(w.semantic.slots) || w.semantic.slots[slot] == nil {
+			return
+		}
 		dst := w.semantic.slots[slot]
 		if dst.available {
 			k.declared, k.modes, k.shared, k.terminal = dst.declared, dst.mask(), dst.shared, dst.terminal
@@ -242,6 +245,9 @@ func (o *httpObservedValues) visit(w *HTTPRegionWorkspace, raw []byte) error {
 		return nil
 	}
 	for i, t := range w.top.Finish() {
+		if t.Slot < 0 || t.Slot >= len(o.primary) || t.Slot >= len(w.semantic.slots) || w.semantic.slots[t.Slot] == nil {
+			continue
+		}
 		k := &o.primary[t.Slot]
 		if k.modes != 0 {
 			if err := o.emit(w, raw, k, &w.semantic.slots[t.Slot].parts, i+1, 0); err != nil {
@@ -289,25 +295,4 @@ func (o *httpObservedValues) emit(w *HTTPRegionWorkspace, raw []byte, k *httpVal
 		v.Readings[i] = HTTPSemanticReading{Vector: &p.x, Grams: &p.grams, Bytes: p.bytes, Changes: p.changes, Languages: p.language}
 	}
 	return o.options.Visit(v)
-}
-
-// Acquire the logical slot before writing its new structure. If the
-// evicted occurrence wins a reserve slot, exchange storage as well as
-// the identity. A missing successor must leave no reading behind.
-func (o *httpObservedValues) acquire(s *httpSemanticState, slot int) {
-	if slot >= len(o.primary) {
-		for len(o.primary) <= slot {
-			o.primary = append(o.primary, httpValueKey{})
-		}
-		return
-	}
-	prior := o.primary[slot]
-	o.primary[slot] = httpValueKey{}
-	if prior.modes == 0 {
-		return
-	}
-	if reserved := o.place(prior); reserved != nil {
-		parts := &s.slots[slot].parts
-		*reserved, *parts = *parts, *reserved
-	}
 }

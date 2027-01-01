@@ -120,16 +120,21 @@ var nonScalarBytes = func() [4]uint64 {
 
 func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCategories][ragel.MaxCategories]uint16,
 	normalized bool, base64 *[SketchDimCount]float32, pending *pendingSpectrum) {
+	projectSpectrumDeferred(v, st, n, bg, normalized, base64, pending, ragel.DeferredSketch12{}, false)
+}
+
+func projectSpectrumDeferred(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCategories][ragel.MaxCategories]uint16,
+	normalized bool, base64 *[SketchDimCount]float32, pending *pendingSpectrum, deferred ragel.DeferredSketch12, delay bool) bool {
 	// The HTTP selector can reject a candidate using the other
 	// coordinates. Never let the local merged bigram array escape.
 	if pending != nil && bg == nil {
 		pending.n, pending.normalized, pending.merge = n, normalized, base64 != nil
-		return
+		return false
 	}
 	if n > 1 {
 		projectSyntaxSpectrum(&st.Trans, n-1, bg, v[TransitionDimStart:SketchDimStart])
 	}
-	projectViewSketch(v, st, normalized, base64, pending)
+	return projectViewSketchDeferred(v, st, normalized, base64, pending, deferred, delay)
 }
 
 func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
@@ -151,7 +156,22 @@ func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
 }
 
 func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum) {
-	if pending == nil || !pending.deferred.Write((*[SketchDimCount]float32)(v2[SketchDimStart:]), decViewActive) {
+	projectViewSketchDeferred(v2, st, decViewActive, b64Sk, pending, ragel.DeferredSketch12{}, false)
+}
+
+func projectViewSketchDeferred(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum, deferred ragel.DeferredSketch12, delay bool) bool {
+	if delay && pending == nil && !decViewActive && b64Sk == nil && deferred.Matches(false) {
+		if _, skLen, _ := deferred.KeyRef(); skLen > 0 {
+			return true
+		}
+	}
+	wrote := false
+	if pending != nil {
+		wrote = pending.deferred.Write((*[SketchDimCount]float32)(v2[SketchDimStart:]), decViewActive)
+	} else if !decViewActive {
+		wrote = deferred.Write((*[SketchDimCount]float32)(v2[SketchDimStart:]), false)
+	}
+	if !wrote {
 		view := &st.RawSketch12
 		if decViewActive {
 			view = &st.NormSketch12
@@ -172,10 +192,13 @@ func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b6
 			}
 		}
 	}
+	return false
 }
 
 var hadamard36ColMask [36]uint8
 var hadamard36Packed [36]uint64
+var hadamard36PackedLo [36]uint64
+var hadamard36PackedHi [36]uint64
 
 func init() {
 	masks := fieldplan.TransitionMasks()
@@ -186,6 +209,11 @@ func init() {
 			if masks[k]&bit != 0 {
 				m |= uint8(1) << uint(k)
 				hadamard36Packed[t] |= uint64(1) << uint(8*k)
+				if k < 4 {
+					hadamard36PackedLo[t] |= uint64(1) << uint(16*k)
+				} else {
+					hadamard36PackedHi[t] |= uint64(1) << uint(16*(k-4))
+				}
 			}
 		}
 		hadamard36ColMask[t] = m
@@ -213,6 +241,27 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 	}
 	var sumPos [TransitionDimCount]int
 	sumAll := 0
+	if totalByteTrans <= 65535 {
+		var lo, hi uint64
+		for i := range trans {
+			c := uint64(trans[i])
+			lo += hadamard36PackedLo[i] * c
+			hi += hadamard36PackedHi[i] * c
+			sumAll += int(c)
+		}
+		if uint(sumAll) <= 65535 {
+			sumPos[0] = int(lo & 0xffff)
+			sumPos[1] = int((lo >> 16) & 0xffff)
+			sumPos[2] = int((lo >> 32) & 0xffff)
+			sumPos[3] = int((lo >> 48) & 0xffff)
+			sumPos[4] = int(hi & 0xffff)
+			sumPos[5] = int((hi >> 16) & 0xffff)
+			sumPos[6] = int((hi >> 32) & 0xffff)
+			sumPos[7] = int((hi >> 48) & 0xffff)
+			goto transDone
+		}
+		sumAll = 0
+	}
 	for t := 0; t < 36; t++ {
 		c := trans[t]
 		if c == 0 {
@@ -245,6 +294,7 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 			sumPos[7] += c
 		}
 	}
+transDone:
 	scale := 1.5 / float64(maxInt(totalByteTrans, 1))
 
 	var opTotal int
@@ -252,7 +302,11 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 	var nzScaled [NumOperatorCats * NumOperatorCats]float64
 	nNZ := 0
 	if opBigram != nil {
+		var zeroRow [ragel.MaxCategories]uint16
 		for r := 0; r < NumOperatorCats; r++ {
+			if opBigram[r] == zeroRow {
+				continue
+			}
 			for c := 0; c < NumOperatorCats; c++ {
 				cnt := opBigram[r][c]
 				if cnt != 0 {

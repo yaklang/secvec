@@ -115,7 +115,7 @@ func (c ContainerFacts) Markup(a ragel.FlowActions, tr ragel.TrackKind) (MarkupE
 		return MarkupEvidence{}, false
 	}
 	xml := src
-	if c.has(conComment) || src.Bytes > declarationWidth {
+	if src.Has('<') && (c.has(conComment) || src.Bytes > declarationWidth) {
 		xml, ok = a.Language(tr, spellingPlainXML)
 		if !ok {
 			return MarkupEvidence{}, false
@@ -134,7 +134,7 @@ func (c ContainerFacts) Markup(a ragel.FlowActions, tr ragel.TrackKind) (MarkupE
 		Unsigned:     c.token && compactMismatch(src.Radix),
 		NeedsHeader:  c.token && compactUnresolved(src.Radix),
 	}
-	if c.has(conDotEscape) {
+	if src.Bytes <= 1024 && src.Has('c') && src.Has('l') && src.Has('s') && src.Has('.') && c.has(conDotEscape) {
 		for _, i := range [...]int{spellingPercent, spellingSingle} {
 			v, has := a.Language(tr, i)
 			if !has {

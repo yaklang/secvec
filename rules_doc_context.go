@@ -228,6 +228,7 @@ type relCJKSlot struct {
 
 type docContextTrackState struct {
 	inline    inlineProse
+	citations documentCitations
 	click     clickSpans
 	directive directiveSpan
 	mention   directiveMention
@@ -249,6 +250,7 @@ type docContextTrackState struct {
 
 func (d *docContextTrackState) Reset() {
 	d.inline = inlineProse{}
+	d.citations = documentCitations{}
 	d.click = clickSpans{}
 	d.directive = directiveSpan{}
 	d.mention = directiveMention{}
@@ -270,14 +272,16 @@ func (d *docContextTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
 func (d *docContextTrackState) EOFOnly() bool { return true }
 
 func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
-	if ctx.Track() == ragel.TrackRaw && d.clickVerified && ctx.HasFlag(d.spec.flags.captionRecord) {
+	tr := ctx.Track()
+	n := ctx.TrackLen()
+	if tr == ragel.TrackRaw && d.clickVerified && ctx.HasFlag(d.spec.flags.captionRecord) {
 		ctx.SetReg(d.spec.regs.docObsFacts, ctx.Reg(d.spec.regs.docObsFacts)|docObsClickMatched)
 	}
 	if d.relInvalidAt > 0 && !ctx.HasFlag(d.spec.flags.relPathInvalid) {
 		ctx.SetFlag(d.spec.flags.relPathInvalid)
 	}
 	if d.relCJKCnt > 0 {
-		invalidAt := ctx.TrackLen() + 1
+		invalidAt := n + 1
 		if d.relInvalidAt > 0 {
 			invalidAt = d.relInvalidAt
 		}
@@ -295,7 +299,8 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 			}
 		}
 	}
-	if ctx.Track() == ragel.TrackRaw && ctx.Stats().Freq['>'] != 0 {
+	st := ctx.Stats()
+	if tr == ragel.TrackRaw && st.Freq['>'] != 0 {
 		lo1, hi1, ok1 := ctx.UnfencedSpan(d.spec.ids.xssDangerTagSink)
 		lo2, hi2, ok2 := ctx.UnfencedSpan(d.spec.ids.xssBreakoutTag)
 		if ok1 || ok2 {
@@ -311,18 +316,115 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	if d.hasSelectGroup && secVecSQLExprPlan.EvalNestedSelectTrack(ctx) {
 		ctx.SetFlag(d.spec.flags.scalarSubquery)
 	}
-	d.numericText(ctx)
-	d.templateScalar(ctx)
-	d.commandAssembly(ctx)
-	d.markupRegion(ctx)
-	if headerTransitionCandidate(ctx) && secVecHeaderLinePlan.EvalTrack(ctx) {
-		ctx.SetFlag(d.spec.flags.headerTransition)
+	if tr == ragel.TrackBase64 || n < 3 {
+		return
 	}
-	d.sqlFragment(ctx)
-	if numericViewCandidate(ctx) && (secVecSQLExprPlan.EvalFoldedNumericTrack(ctx) ||
-		ctx.Track() == ragel.TrackDecoded && ctx.Stats().HexUniEsc != 0 && ctx.ClassifyTrack(sqlEscapedCmpPlan) != 0) {
-		ctx.SetFlag(d.spec.flags.numericPredicate)
-		ctx.SetFlag(d.spec.flags.encodedPredicate)
+	m := &st.RawByteMask
+	var t ragel.TrackTrimStats
+	var hasEnv bool
+	if tr == ragel.TrackRaw && st.BytesTotal == n {
+		t, hasEnv = st.RawTrim, true
+	} else if tr == ragel.TrackDecoded {
+		m = &st.NormByteMask
+		if st.HasDecoded && st.NormLen == n {
+			t, hasEnv = st.NormTrim, true
+		}
+	}
+	valid := hasEnv && t.TrimLen > 0 && t.FirstNonWS == t.LeadWS && t.LeadWS >= 0 && t.LastNonWS == n-1-t.TrailWS && t.TrailWS >= 0 && t.LastNonWS+1-t.FirstNonWS == t.TrimLen
+	if sqlFragmentCandidateEnv(ctx, tr, n, st, t, m, valid, d.spec.flags.sqlQuotedNameSOI) {
+		out := secVecSQLExprPlan.EvalSQLScalarTrack(ctx)
+		switch out.Role {
+		case ragel.SQLRolePredicate:
+			ctx.SetFlag(d.spec.flags.numericPredicate)
+		case ragel.SQLRoleOrdinal:
+			ctx.SetFlag(d.spec.flags.numericOrdinals)
+		case ragel.SQLRoleFragment:
+			ctx.SetFlag(d.spec.flags.sqlFragment)
+		case ragel.SQLRoleInterruptedClause:
+			ctx.SetFlag(d.spec.flags.interruptedClause)
+		}
+		if out.Role != 0 && out.Encoded {
+			ctx.SetFlag(d.spec.flags.encodedPredicate)
+		}
+	}
+	if n < 5 {
+		return
+	}
+	if n <= maxNumericView {
+		needTmpl := !valid
+		if valid && t.TrimLen >= 5 {
+			b0 := t.FirstByte
+			if (m[2]|m[3]) != 0 || m[0]&(1<<'\r') != 0 {
+				needTmpl = b0 >= 0x80 || b0 == '{' || b0 == '$' || b0 == '#' || b0 == '%' || b0 == '*' || b0 == '@' || b0 == '<' || b0 == '_'
+			} else {
+				switch b0 {
+				case '{', '$', '#', '%', '*':
+					needTmpl = t.LastByte == '}'
+				case '@':
+					needTmpl = t.LastByte == '}' || t.LastByte == ')'
+				case '<':
+					needTmpl = t.LastByte == '>'
+				case '_':
+					needTmpl = t.TrimLen >= 9 && t.LastByte == '_'
+				}
+			}
+		}
+		if needTmpl {
+			d.templateScalar(ctx)
+		}
+	}
+	if n <= 512 {
+		if m[1]&(1<<(0x60&63)|1<<('^'&63)) != 0 ||
+			m[0]&(1<<'%'|1<<'!') != 0 && m[0]&(1<<'&'|1<<'(') != 0 ||
+			m[0]&(1<<'$'|1<<':') == 1<<'$'|1<<':' && m[1]&(1<<('{'&63)|1<<('}'&63)) == 1<<('{'&63)|1<<('}'&63) {
+			k := secVecTokenAssemblyPlan.EvalTrack(ctx)
+			if k == ragel.TokenAssemblySlice {
+				ctx.SetFlag(d.spec.flags.sliceProgram)
+			} else if escapedNativeProgramTrack(ctx) {
+				ctx.SetFlag(d.spec.flags.nativeWord)
+			} else if k == ragel.TokenAssemblyBinding {
+				ctx.SetFlag(d.spec.flags.nativeBinding)
+			}
+		}
+		if (m[0]&(1<<':') != 0 || m[1]&(1<<('H'-64)|1<<('h'-64)) != 0) &&
+			(m[0]&(1<<'\n'|1<<'\r'|1<<'\v'|1<<'\f') != 0 || m[3]&(1<<(0xc2&63)|1<<(0xe2&63)) != 0) &&
+			secVecHeaderLinePlan.EvalTrack(ctx) {
+			ctx.SetFlag(d.spec.flags.headerTransition)
+		}
+	}
+	if n >= 6 && m[0]&(1023<<'0') != 0 {
+		const gap = 1<<' ' | 1<<'\t' | 1<<'\f' | 1<<'\v'
+		const initial = 1<<('A'-64) | 1<<('O'-64) | 1<<('D'-64) | 1<<('G'-64) | 1<<('X'-64)
+		const comment = 1<<'/' | 1<<'*'
+		if m[1]&(initial|initial<<32) != 0 &&
+			(m[0]&gap != 0 || n <= maxNumericView && m[0]&comment == comment) &&
+			(m[0]&(1<<'=') != 0 || !valid || t.LeadWS > 0 || jsonDigit(t.FirstByte) || t.FirstByte <= ' ') {
+			f := &d.spec.flags
+			switch secVecSQLExprPlan.EvalNumericTextTrack(ctx, f.joinedKeyword) {
+			case ragel.NumericTextPredicate:
+				ctx.SetFlag(f.numericPredicate)
+			case ragel.NumericTextOrdinal:
+				ctx.SetFlag(f.numericOrdinals)
+			case ragel.NumericTextIntOp:
+				ctx.SetFlag(f.integerOperation)
+			case ragel.NumericTextDisplay:
+				ctx.SetFlag(f.numericDisplay)
+			}
+		}
+	}
+	if n >= 7 && n <= maxNumericView && valid && t.LeadWS == 0 {
+		p0 := t.FirstByte
+		numView := (tr == ragel.TrackDecoded && st.HexUniEsc != 0 && jsonDigit(p0)) ||
+			((p0 == 0xef || jsonDigit(p0)) &&
+				(m[3]&(1<<(0xef-192)|1<<(0xe3-192)) != 0 || m[2]&(1<<(0xa0-128)) != 0))
+		if numView && (secVecSQLExprPlan.EvalFoldedNumericTrack(ctx) ||
+			tr == ragel.TrackDecoded && st.HexUniEsc != 0 && ctx.ClassifyTrack(sqlEscapedCmpPlan) != 0) {
+			ctx.SetFlag(d.spec.flags.numericPredicate)
+			ctx.SetFlag(d.spec.flags.encodedPredicate)
+		}
+	}
+	if tr == ragel.TrackRaw && n >= 16 && n <= maxMarkupRegion {
+		d.markupRegion(ctx)
 	}
 }
 
@@ -342,7 +444,6 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.pathOperation(b)
 	m.scalarPredicates(b)
 	m.scalarListings(b)
-	m.spec.regs.bound = vecplan.DeclareBoundActions(b)
 	attributes := vecplan.DeclareActiveAttributes(b)
 	m.spec.regs.attributeStart, m.spec.regs.attributeEnd = attributes.Start, attributes.End
 	m.scriptElement(b)
@@ -385,7 +486,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.spec.regs.shortShellEnd = b.Reg("short_shell_end")
 	m.spec.regs.shortShellKind = b.Reg("short_shell_kind")
 	m.inlineReferences(b)
-	m.spec.slots.citations = vecplan.DeclareDocumentSlots(b)
+	m.documentCitations(b)
 	m.annotatedLiterals(b)
 	m.directives(b)
 	subs.shortShellTail = b.RegisterTrackState("short_shell_tail", true, func() ragel.TrackState {
@@ -609,9 +710,60 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	// equality before checking the open tag. Older scanners use the same
 	// 125-byte lookbehind and 120-byte attribute limit in the callback.
 	trigger := b.Re(`[\x00-\x20/'"]on[a-z]{3,18}[ \t]*=`, minirehs.FlagCaseless)
-	tag := b.GuardTagAttribute(125, 19, 120, trigger)
-	value := b.GuardMinRemaining(1, b.GuardNextNot('=', tag))
-	b.RuleFlag(f.inlineTagOnEvent, b.GuardFlagClear(f.inlineTagOnEvent, value))
+	if guarded, ok := any(b).(interface {
+		GuardTagAttribute(uint16, uint8, uint16, ragel.Expr) ragel.Expr
+	}); ok {
+		tag := guarded.GuardTagAttribute(125, 19, 120, trigger)
+		value := b.GuardMinRemaining(1, b.GuardNextNot('=', tag))
+		b.RuleFlag(f.inlineTagOnEvent, b.GuardFlagClear(f.inlineTagOnEvent, value))
+		return
+	}
+	b.OnMatch(trigger, func(ctx *ragel.ActionCtx) {
+		if ctx.HasFlag(f.inlineTagOnEvent) {
+			return
+		}
+		la := ctx.Lookahead(1)
+		if len(la) == 0 || la[0] == '=' {
+			return
+		}
+		mf, mt := ctx.MatchStart(), ctx.MatchEnd()
+		lb := ctx.Lookbehind(125)
+		lbLen := len(lb)
+		for idx := lbLen - 1; idx >= 0; idx-- {
+			b0 := lb[idx]
+			if b0 == '>' {
+				return
+			}
+			if b0 == '<' {
+				k := mf - (lbLen - idx)
+				if idx+1 < lbLen && isASCIIAlphaByte(lb[idx+1]) {
+					jOff := idx + 2
+					for jOff < lbLen && jOff < idx+20 {
+						c := lb[jOff]
+						if isASCIIAlphaByte(c) || (c >= '0' && c <= '9') || c == '-' || c == ':' {
+							jOff++
+						} else {
+							break
+						}
+					}
+					j := mf - (lbLen - jOff)
+					if j <= mf && mf-j < 120 && mt <= j+120 {
+						var sep byte
+						if jOff < lbLen {
+							sep = lb[jOff]
+						} else if mb := ctx.MatchedBytes(); len(mb) > 0 {
+							sep = mb[0]
+						}
+						if sep <= ' ' || sep == '/' || sep == '"' || sep == '\'' {
+							ctx.SetFlag(f.inlineTagOnEvent)
+							return
+						}
+					}
+				}
+				_ = k
+			}
+		}
+	})
 }
 
 // ==================== Early-Parking Short Escaped-Newline Trailing Shell Cmd Tracker ====================

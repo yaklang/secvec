@@ -52,7 +52,11 @@ func (m *HTTPMultiModel) InspectValueFactsInto(raw []byte, cfg HTTPMultiConfig, 
 		return r, nil, err
 	}
 	for _, rank := range w.top.Finish() {
-		s.ordered = append(s.ordered, s.retained[rank.Slot])
+		if rank.Slot >= 0 && rank.Slot < len(s.retained) {
+			s.ordered = append(s.ordered, s.retained[rank.Slot])
+		} else {
+			s.ordered = append(s.ordered, HTTPValueFacts{})
+		}
 	}
 	return r, s.ordered, nil
 }

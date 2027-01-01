@@ -40,6 +40,9 @@ func (d *HTTPDetector) ObserveSemanticInto(raw []byte, cfg HTTPMultiConfig, prof
 	ranks := x.top.Finish()
 	w.selected = true
 	for j, rank := range ranks {
+		if rank.Slot < 0 || rank.Slot >= len(x.semantic.slots) || x.semantic.slots[rank.Slot] == nil {
+			continue
+		}
 		slot := x.semantic.slots[rank.Slot]
 		if !slot.available {
 			continue

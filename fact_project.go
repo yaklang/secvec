@@ -38,25 +38,15 @@ func (p ProjectionProgress) Incomplete() bool {
 }
 
 type fieldProjection struct {
-	documentFault bool
-	labelDisplay  string
-	dissect       bool
-	attachments   *httpParamViews
-	layoutScreen  bool
-	endpoint      *[]byte
-	pendingName   PhysicalFieldKey
 	fold          *payloadFold
 	keep          *payloadCapture
-	capture       *payloadCapture // passive HTTP capture, never enables an omitted action
 	hasWide       bool
 	hasActMeta    bool
 	profile       SensitivityProfile
 	observe       func(FieldResult)
 	observePtr    func(*FieldResult)
-	valueFacts    func(ragel.FlowOutput, bool)
-	structure     func(ragel.FlowOutput)
+	fast          fastFieldHook
 	actions       func(FieldActionFacts)
-	keys          *parameterKeys
 	orderedSignal *lexicalSignal
 	argument      argumentEvidence
 	cookies       cookieEvidence
@@ -86,6 +76,11 @@ func (p *fieldProjection) SkipFieldActions(o ragel.FlowOutput) bool {
 		return true
 	}
 	if exactProtocol(o, id.Part) != 0 {
+		return true
+	}
+	if p.observePtr != nil && p.observe == nil && id.Part == plans.FlowHeaderValue &&
+		isDroppedTransportHeaderRole(id.Property.Role) &&
+		f.Raw.Bytes <= 64 && f.Raw.Mask[0]&^(uint64(0x3ff)<<'0') == 0 && (f.Raw.Mask[1]|f.Raw.Mask[2]|f.Raw.Mask[3]) == 0 {
 		return true
 	}
 	v := &f.Raw
@@ -124,48 +119,40 @@ func (p *fieldProjection) ColumnFold() ragel.ActionFold {
 		p.fold = new(payloadFold)
 	}
 	plan, _ := standaloneActions()
-	keep := p.keep
-	if keep == nil {
-		keep = p.capture
-	}
-	return p.fold.bind(plan, p.profile, nil, keep, &p.res.Projection)
+	det := p.observePtr != nil && p.observe == nil
+	delaySketch := det && p.actions == nil && p.keep == nil && p.dst == nil && p.fast.canDelayLiveSketch()
+	return p.fold.bind(plan, p.profile, nil, p.keep, &p.res.Projection, det, delaySketch)
 }
 func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	res := &p.res
-	f, fRole := o.FactsPtr()
-	if f == nil {
-		res.Facts = ragel.FieldFacts{Status: ragel.Invalid}
+	var f *ragel.FieldFacts
+	var fRole ragel.Role
+	if p.observe != nil {
+		res.Facts = o.Facts()
 		f = &res.Facts
-	} else if p.observe != nil || p.observePtr != nil {
-		// Even internal deliveries use the same owned observation. The
-		// projection-only sink has no need for this additional copy.
-		res.Facts = *f
-		f = &res.Facts
+		fRole = f.Role
+		res.factsRef = nil
+	} else {
+		f, fRole = o.FactsPtr()
+		if f == nil {
+			res.Facts = ragel.FieldFacts{Status: ragel.Invalid}
+			f = &res.Facts
+		}
+		res.factsRef = f
 	}
 	id := o.Identity()
 	from := fieldOrigin{id: id, start: f.RawStart, end: f.RawEnd}
 	c := &p.coverage
 	c.fields++
-	switch id.Part {
-	case plans.FlowJSONLiteral:
-		// The full scalar grammar validates the entire literal at EOF.
-		p.documentFault = p.documentFault || f.Raw.Status&ragel.Invalid != 0
-	case plans.FlowJSONName, plans.FlowJSONString:
-		u := &f.Raw.Surface
-		p.documentFault = p.documentFault || f.Derived.Transform != 0 || f.Raw.Mask[0]&0xffffffff != 0 || u.UTF8Checked && !u.ValidUTF8
-	}
 	c.status |= f.Status
-	res.KeyForms, res.MemberForms = o.MemberForms()
-	if o.CopyItem(&res.Item) {
-		res.HasItem = true
-	} else if res.HasItem {
-		res.Item = ragel.ListEvent{}
-		res.HasItem = false
+	if p.observePtr == nil {
+		if o.CopyItem(&res.Item) {
+			res.HasItem = true
+		} else if res.HasItem {
+			res.Item = ragel.ListEvent{}
+			res.HasItem = false
+		}
 	}
-	if p.keys != nil {
-		p.keys.observe(o)
-	}
-	res.physicalColumn = false
 	state, constant := p.project(o, f, fRole, &from, &res.Projection)
 	var sample ragel.GramSample
 	var wideStatus ragel.GrammarStatus
@@ -185,14 +172,13 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 	if p.actions != nil {
 		if a, ok := o.Actions(); ok {
 			source, subscribed := o.SourceActions()
-			original, physical := o.OriginalActions()
 			var generation uint64
 			if k := p.keep; k != nil {
 				k.output.ready = state == FieldReady && res.Projection.Complete() && (k.output.terminal.admitted || k.output.segment.ids != nil)
 				generation, k.active, k.field = k.generation, true, o
 				k.output.sample, k.output.sampled = sample, haveSample
 			}
-			p.actions(FieldActionFacts{View: o.ActionView(), retained: p.keep, generation: generation, Source: source, HasSource: subscribed, Original: original, HasOriginal: physical, Identity: id, Role: o.SourceRole(), Start: f.RawStart, End: f.RawEnd, Actions: a, State: state, Missing: res.Projection.Missing})
+			p.actions(FieldActionFacts{View: o.ActionView(), retained: p.keep, generation: generation, Source: source, HasSource: subscribed, Identity: id, Role: o.SourceRole(), Start: f.RawStart, End: f.RawEnd, Actions: a, State: state, Missing: res.Projection.Missing})
 			if p.keep != nil {
 				p.keep.active = false
 				p.keep.field = ragel.FlowOutput{}
@@ -227,65 +213,82 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 				res.wideStatus = 0
 				p.hasWide = false
 			}
-		}
-		if a, ok := o.Actions(); ok {
-			res.Records = a.RecordStats()
-			res.Spelling = o.ActionSpelling()
-			p.hasActMeta = true
-		} else if p.hasActMeta {
-			res.Records = ragel.RecordStats{}
-			res.Spelling = ragel.ActionSpelling{}
-			p.hasActMeta = false
-		}
-		res.Exact, _ = o.Exact(ragel.RawView)
-		res.Identity = id
-		res.Signals = fieldSignals(o, id.Part)
-		res.TextWork = o.TextWork()
-		res.KeyStart, res.KeyEnd, _ = o.ScopedKey()
-		p.bindCommittedName(o, res, f, id)
-		res.Role = o.SourceRole()
-		res.View = from.view
-		res.State = state
-		res.constant = constant
-		res.Shared = o.Alias()
-		p.takeLayout(o, res, f)
-		res.SharedPrefix = o.SharedPrefix()
-		if state != FieldReady && state != FieldPartial && state != FieldIncomplete {
-			res.Projection = projector.Projection{}
-		}
-		if p.observePtr != nil {
-			if p.valueFacts != nil {
-				_, active := o.Actions()
-				spelling := o.ActionSpelling()
-				p.valueFacts(o, active && !spelling.Sampled && !spelling.Reduced && state == FieldReady && !id.Discontinuous && f.Raw.Status == 0)
+			if a, ok := o.Actions(); ok {
+				res.Records = a.RecordStats()
+				res.Spelling = o.ActionSpelling()
+				p.hasActMeta = true
+			} else if p.hasActMeta {
+				res.Records = ragel.RecordStats{}
+				res.Spelling = ragel.ActionSpelling{}
+				p.hasActMeta = false
 			}
-			if p.structure != nil {
-				p.structure(o)
+		}
+		if p.observePtr != nil && p.observe == nil {
+			if id.Part == plans.FlowMethod || id.Part == plans.FlowStatusCode {
+				res.Exact, _ = o.Exact(ragel.RawView)
+			} else {
+				res.Exact = 0
 			}
-			p.labelDisplay = o.ExtendedDisplay()
+			res.Identity = id
+			if id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral {
+				res.KeyStart, res.KeyEnd, _ = o.ScopedKey()
+			} else {
+				res.KeyStart, res.KeyEnd = 0, 0
+			}
+			res.Role = o.SourceRole()
+			res.View = from.view
+			res.State = state
+			res.constant = constant
+			res.Shared = o.Alias()
+			res.SharedPrefix = 0
+			if p.fold != nil && state == FieldReady && p.fold.pendingSketch.Width() > 0 {
+				res.deferredSketch = p.fold.pendingSketch
+				p.fold.pendingSketch = ragel.DeferredSketch12{}
+			} else {
+				res.deferredSketch = ragel.DeferredSketch12{}
+			}
 			p.observePtr(res)
-			p.labelDisplay = ""
-			if p.capture != nil {
-				p.capture.output.ready = false
-			}
 		} else {
-			p.observe(*res)
+			res.Exact, _ = o.Exact(ragel.RawView)
+			res.Identity = id
+			res.KeyStart, res.KeyEnd, _ = o.ScopedKey()
+			res.Role = o.SourceRole()
+			res.View = from.view
+			res.State = state
+			res.constant = constant
+			res.Shared = o.Alias()
+			res.SharedPrefix = o.SharedPrefix()
+			if p.observePtr != nil {
+				p.observePtr(res)
+			} else {
+				if state != FieldReady && state != FieldPartial && state != FieldIncomplete {
+					res.Projection = projector.Projection{}
+				}
+				p.observe(*res)
+			}
 		}
 	}
 }
 
 func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role ragel.Role, from *fieldOrigin, row *projector.Projection) (FieldState, int) {
 	id, c := from.id, &p.coverage
-	if id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && (id.Bare || id.Joined) {
-		if !p.res.HasItem {
+	if p.observePtr != nil {
+		if (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare) && !o.HasItem() {
 			*row = projector.Projection{Missing: projector.NeedAction}
 			return FieldIncomplete, 0
 		}
-		p.cookies.commit(&p.res.Item, *from)
-	}
-	switch id.Part {
-	case ragel.FlowContent, plans.FlowCookieValue, plans.FlowQueryValue, plans.FlowFormValue:
-		p.commitArgument(o, f, *from)
+	} else {
+		if id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare {
+			if !p.res.HasItem {
+				*row = projector.Projection{Missing: projector.NeedAction}
+				return FieldIncomplete, 0
+			}
+			p.cookies.commit(&p.res.Item, *from)
+		}
+		switch id.Part {
+		case ragel.FlowContent, plans.FlowCookieValue, plans.FlowQueryValue, plans.FlowFormValue:
+			p.commitArgument(o, f, *from)
+		}
 	}
 	// Observing the actions of an exact protocol constant must not change
 	// its state, role or eligibility for ranking.
@@ -301,9 +304,6 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role 
 	}
 	if !o.Alias() && f.Derived.View != ragel.RawView {
 		from.view = f.Derived.View
-		if o.RecoveredSource() || active && o.ActionView() == ragel.RawView {
-			from.view = ragel.RawView
-		}
 	}
 	const hardFieldGap = ragel.Pending | ragel.Partial | ragel.Overflow | ragel.Truncated
 	if f.Raw.Bytes > 0 && (id.Part == ragel.FlowContent || active && f.Status&hardFieldGap == 0) {
@@ -325,16 +325,7 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role 
 			return FieldPartial, 0
 		}
 	}
-	if f.Status&hardFieldGap != 0 || (!active && !o.RecoveredSource() && f.Derived.Transform != 0) {
-		// Expression capacity is independent of the raw action stream.
-		// Leave the field unavailable to the detector even when every
-		// coordinate was actually committed for the dissection API.
-		if p.dissect && active && action.Status() == 0 && o.ActionView() == ragel.RawView &&
-			p.fold != nil && p.fold.main == row && row.Complete() &&
-			completeOccurrence(f, id, o.ActionSpelling()) {
-			p.res.physicalColumn = true
-			return FieldIncomplete, 0
-		}
+	if f.Status&hardFieldGap != 0 {
 		// Diagnostics retain the raw measurements of an incomplete spelling.
 		// Never expose this row as a prediction.
 		if p.observe != nil || p.observePtr != nil {

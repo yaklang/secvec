@@ -22,9 +22,13 @@ type intervalWinner struct {
 }
 
 func (p *payloadActions) isolated(a ragel.FlowActions, outer bool, retain *coordinateFacts) intervalVector {
-	st := a.Statistics()
+	st, ok := a.StatisticsPtr()
+	if !ok {
+		s := a.Statistics()
+		st = &s
+	}
 	sp := SegmentSpan{End: st.BytesTotal}
-	sum, _ := p.inputs(&st, a.Results()).summarize(sp, 0, outer, a.Coordinates())
+	sum, _ := p.inputs(st, a.Results()).summarize(sp, 0, outer, a.Coordinates())
 	v, need := p.vector(a, segmentPolicy{retain: retain, sp: sp, whole: sp.End, profile: SensitivityStrict, unclosed: true, imbalance: 1, outer: outer}, sum)
 	return intervalVector{v, need}
 }
@@ -78,11 +82,19 @@ func (p *payloadActions) representative(facts ragel.IntervalFacts, d segmentPoli
 		if a.Status() != 0 {
 			return intervalVector{need: projector.NeedFocus}
 		}
-		d.sp.End = d.sp.Start + a.Statistics().BytesTotal
+		if st, ok := a.StatisticsPtr(); ok {
+			d.sp.End = d.sp.Start + st.BytesTotal
+		} else {
+			d.sp.End = d.sp.Start + a.Statistics().BytesTotal
+		}
 	}
 	if !d.reuse {
-		st := a.Statistics()
-		ev, _ = p.inputs(&st, a.Results()).summarize(d.sp, 0, d.outer, a.Coordinates())
+		st, ok := a.StatisticsPtr()
+		if !ok {
+			s := a.Statistics()
+			st = &s
+		}
+		ev, _ = p.inputs(st, a.Results()).summarize(d.sp, 0, d.outer, a.Coordinates())
 	}
 	v, need := p.vector(a, d, ev)
 	return intervalVector{v, need}
@@ -280,14 +292,15 @@ func (z *documentFold) observe(facts ragel.IntervalFacts) ragel.ActionDemand {
 	seg := facts.Parent
 	p, i, sp, init := z.plan, z.index, z.span, z.initial
 	n := sp.End - sp.Start
-	st, act := seg.Statistics(), seg.Results()
-	if st.BytesTotal != n || !act.Available(ragel.TrackRaw) {
+	st, okSt := seg.StatisticsPtr()
+	act := seg.Results()
+	if !okSt || st.BytesTotal != n || !act.Available(ragel.TrackRaw) {
 		z.need = projector.NeedAction
 		return ragel.ActionDemand{}
 	}
 	cm := st.RawByteMask
 	foldPreScanMask(&cm)
-	nonTrivial := sectionSubstantial(&st)
+	nonTrivial := sectionSubstantial(st)
 	var ev segmentSummary
 	switch {
 	case !z.inFenceBefore && z.floodActive && z.denseSegCount >= 2 && i+1 < z.numSegs && isByteMaskSubset(cm, z.floodCharMask):
@@ -316,10 +329,16 @@ func (z *documentFold) observe(facts ragel.IntervalFacts) ragel.ActionDemand {
 			}
 			z.rep.TopNTruncated = true
 			view, offset = facts.Tail, facts.Offset
-			st, act = view.Statistics(), view.Results()
+			if st2, ok2 := view.StatisticsPtr(); ok2 {
+				st = st2
+			} else {
+				s2 := view.Statistics()
+				st = &s2
+			}
+			act = view.Results()
 		}
 		m := st.BytesTotal
-		ev, segOpHits = p.inputs(&st, act).summarize(sp, init, z.outerDocJSON, view.Coordinates())
+		ev, segOpHits = p.inputs(st, act).summarize(sp, init, z.outerDocJSON, view.Coordinates())
 		if offset > 0 && ev.needleRelFrom >= 0 {
 			ev.needleRelFrom += int32(offset)
 			ev.needleRelTo += int32(offset)

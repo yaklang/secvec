@@ -41,23 +41,7 @@ const fullHTTPFieldMask uint64 = 1<<plans.FlowTarget |
 	1<<plans.FlowBody | 1<<plans.FlowOpaque
 
 var compiledFullHTTPPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
-	p, err := compileFieldSources(false, fullHTTPFieldMask, plans.MessageSources())
-	if err != nil {
-		return nil, err
-	}
-	columns, e := compiledColumns()
-	if e != nil {
-		return nil, e
-	}
-	p, e = columns.Bind(p)
-	if e != nil {
-		return nil, e
-	}
-	doc, e := plans.PageLanguage()
-	if e != nil {
-		return nil, e
-	}
-	return p.WithValueLanguage(doc)
+	return compileFieldSubscriptions(false, fullHTTPFieldMask)
 })
 
 // Exact HTTP method token IDs emitted directly by minirehs on FlowMethod.
@@ -128,62 +112,44 @@ func exactMethodName(id uint16) string {
 	}
 }
 
-// Detection always subscribes to original disjoint intervals. In contrast,
-// an embedding may deliberately choose a reduced or sampled spelling.
-var compiledPayloadDetectPlan = sync.OnceValues(func() (*ragel.PartitionDeliveryPlan, error) {
+var compiledPayloadDetectPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
 	action, err := standaloneActions()
 	if err != nil {
 		return nil, err
 	}
-	detailed, err := action.plan.WithContent()
+	payload, err := vecplan.PayloadBinding(action.plan, true)
 	if err != nil {
 		return nil, err
 	}
-	p, err := ragel.CompilePartitionDelivery(vecplan.SectionLayout(), detailed, vecplan.LexicalKeyPlan(), vecplan.DocumentSourceLimit)
-	if err != nil {
-		return nil, err
-	}
-	forms, err := DocumentRoleColumns()
-	if err != nil {
-		return nil, err
-	}
-	return p.WithSourceForms(forms)
+	payload.Part = ragel.FlowContent
+	payload.Role = flowScalar
+	payload.Phrase = fieldplan.OperandPhrases()
+	payload.GramStride = vecplan.LexicalKeyPlan()
+	return ragel.CompileFlow(ragel.FlowSchema{
+		Sources:   []ragel.FlowSource{plans.PayloadSource()},
+		Bindings:  []ragel.FlowBinding{payload},
+		MaxFields: 1,
+	})
 })
 
 func bindFieldPlan(content bool) (*ragel.FlowPlan, error) {
 	return compileFieldSubscriptions(content, 0)
 }
 
-// Both consumer modes must receive the same field declaration.
-var compiledDetectorPlan = compiledFullHTTPPlan
-
-func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, error) {
-	return compileFieldSources(content, selected, plans.Sources())
-}
-
-func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSource) (*ragel.FlowPlan, error) {
-	return bindFieldSources(content, selected, sources, false)
-}
-
-var compiledParameterPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
-	return bindFieldSources(false, fullHTTPFieldMask, plans.ParameterSources(), true)
+var compiledDetectorPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
+	return compileFieldSources(false, fullHTTPFieldMask, plans.DetectorSources(), true)
 })
 
-func bindFieldSources(content bool, selected uint64, sources []ragel.FlowSource, parameters bool) (*ragel.FlowPlan, error) {
+func compileFieldSubscriptions(content bool, selected uint64) (*ragel.FlowPlan, error) {
+	return compileFieldSources(content, selected, plans.Sources(), false)
+}
+
+func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSource, detector bool) (*ragel.FlowPlan, error) {
 	var (
 		action *payloadActions
 		err    error
 	)
 	if !content && selected != 0 {
-		for i := range sources {
-			if sources[i].Kind == plans.FlowResponse {
-				a, e := ragel.CompileFlowActions(getRulesEngine().http().respProg, ragel.FlowActionSpec{MaxBytes: plans.ResponseSampleBytes, Options: ragel.StreamOptions{SkipLegacyMaterialize: true}})
-				if e != nil {
-					return nil, e
-				}
-				sources[i].Envelope = ragel.EnvelopeBinding{Actions: a, Layout: responseColumn, KeyLimit: plans.ResponseKeyBudget}
-			}
-		}
 		action, err = httpPayloadActions()
 	} else {
 		action, err = standaloneActions()
@@ -195,13 +161,10 @@ func bindFieldSources(content bool, selected uint64, sources []ragel.FlowSource,
 	if err != nil {
 		return nil, err
 	}
-	null, err := plans.NullToken()
-	if err != nil {
-		return nil, err
-	}
 	column := vecplan.TextBinding()
-	if !parameters && !content && selected != 0 {
-		plans.BindDestinations(sources, selected)
+	var detTerm ragel.FlowBinding
+	if detector {
+		detTerm = vecplan.DetectorTextBinding()
 	}
 	var bindings []ragel.FlowBinding
 	bind := func(part ragel.FlowPart, role ragel.Role) {
@@ -210,26 +173,30 @@ func bindFieldSources(content bool, selected uint64, sources []ragel.FlowSource,
 			field = payload
 		} else if selected&(1<<part) != 0 && role != flowWire && part != plans.FlowAttributeName {
 			field = payload
-			field.Effective = !parameters || !plans.WireParameter(part)
+			field.Effective = true
+			if detector {
+				field.EffectiveOnly = true
+			}
 			if !content {
 				field.GramSample = nil
-				field.RetainSource = field.Effective && plans.KeepSourceActions(part)
-				field.OriginalActions = field.Effective && plans.InspectSpelling(part)
-				if part == plans.FlowHeaderValue || part == plans.FlowBody || part == plans.FlowOpaque {
+				if part == plans.FlowHeaderValue || part == plans.FlowBody || part == plans.FlowOpaque || (detector && part == plans.FlowTarget) {
 					field.Forms = nil
 					field.WholeWord = nil
 					field.Rollup = nil
+				} else if detector {
+					field.Forms = detTerm.Forms
+					field.WholeWord = detTerm.WholeWord
+					field.Rollup = detTerm.Rollup
 				}
 			}
 			selected &^= 1 << part
 		}
 		field.Part, field.Role = part, role
-		if part == plans.FlowJSONLiteral {
-			field.Exact = null
-		}
-		switch part {
-		case ragel.FlowContent, plans.FlowCookieValue, plans.FlowQueryValue, plans.FlowFormValue:
-			field.Phrase = fieldplan.OperandPhrases()
+		if !detector {
+			switch part {
+			case ragel.FlowContent, plans.FlowCookieValue, plans.FlowQueryValue, plans.FlowFormValue:
+				field.Phrase = fieldplan.OperandPhrases()
+			}
 		}
 		bindings = append(bindings, field)
 	}
@@ -271,9 +238,44 @@ func bindFieldSources(content bool, selected uint64, sources []ragel.FlowSource,
 	if selected != 0 {
 		return nil, errFieldSubscription
 	}
-	return ragel.CompileFlow(ragel.FlowSchema{
-		Sources:   sources,
-		MaxFields: plans.MaxMessageFields,
-		Bindings:  bindings,
-	})
+	schema := ragel.FlowSchema{
+		Sources:  sources,
+		Bindings: bindings,
+	}
+	if detector && action != nil {
+		dropReject := action.classicalAndHexMask
+		if fid := action.flags.morphTrailingDotJWT; int(fid>>6) < ragel.FlagWords {
+			dropReject[fid>>6] |= uint64(1) << (fid & 63)
+		}
+		schema.Kernel = &ragel.PacketKernelOptions{
+			DropPropertyRoles: droppedTransportHeaderRoles(),
+			ZeroAllowFlags:    &action.passiveFlags,
+			DropRejectFlags:   &dropReject,
+			ZeroCheckRegs: []ragel.RegID{
+				action.regs.regexRuleScore, action.regs.cfgLogScore, action.regs.scriptEnd,
+				action.regs.obfSSRFRisk, action.regs.obfRedirRisk,
+				action.regs.bareOpenRedirScore, action.regs.ctxOpenRedirNoCanaryScore, action.regs.ctxOpenRedirWithCanaryScore,
+			},
+			RegionEOFRegs:        []ragel.RegID{action.regs.uriAuthorityEnd, action.regs.uriAuthorityCount},
+			ZeroIgnoreCategories: true,
+			ScalarAdmit: ragel.PacketScalarAdmit{
+				Enabled:       true,
+				IntegerMask:   fieldplan.ScalarInteger,
+				DigestMask:    fieldplan.ScalarDigest,
+				LettersAFMask: fieldplan.ScalarLettersAF,
+				UUIDMask:      fieldplan.ScalarUUID,
+				DashMask:      fieldplan.ScalarDash,
+				CarrierMask:   fieldplan.ScalarCarrier,
+				TextWordMask:  fieldplan.TextWord,
+				HasLetterTag:  fieldplan.HasLetter,
+				DecimalLimit:  24,
+				IdentLimit:    23,
+				CarrierMinLen: 8,
+				AlphaMask:     fieldplan.AlphaMask(),
+				AlphaMaskLen:  24,
+			},
+			EnableActions: true,
+		}
+	}
+	return ragel.CompileFlow(schema)
 }

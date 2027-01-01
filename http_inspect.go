@@ -5,8 +5,10 @@ package secvec
 import (
 	"errors"
 	"net/netip"
+	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // HTTPContextFlags explains evidence beyond the trained request model.
@@ -109,22 +111,97 @@ type httpContextState struct {
 	securityReport       policyEvidence
 }
 
-func (c *httpContextState) reset() { *c = httpContextState{} }
+func (c *httpContextState) reset() {
+	if c.telemetry.active || c.telemetry.n != 0 || c.securityReport.active {
+		*c = httpContextState{}
+		return
+	}
+	// Preserve the already-zero 256B telemetry.entries array on the common path.
+	c.settings = settingPair{}
+	c.islandAlert = HTTPAttribution{}
+	c.relationAlert = HTTPAttribution{}
+	c.relationDecision = islandDecision{}
+	c.islandOverflow = false
+	c.evidence = HTTPBehaviorEvidence{}
+	c.fieldHint = HTTPBehaviorEvidence{}
+	c.directive = HTTPBehaviorEvidence{}
+	c.navigation = HTTPBehaviorEvidence{}
+	c.evidenceTier = 0
+	c.mentionIndex = 0
+	c.jsonBody = false
+	c.readPath = ""
+	c.readHit = false
+	c.retrieve = false
+	c.fields, c.cues, c.candidateCues = 0, 0, 0
+	c.signalIndex, c.signalLoc = 0, ""
+	c.conflict, c.page, c.xml = false, false, false
+	c.unresolvedConflict, c.structuralConflict = false, false
+	c.labelPath = false
+	c.active, c.form, c.screen = false, false, false
+	c.decodeBytes, c.contentDecoded = 0, false
+	c.flags = 0
+	c.profile, c.route, c.builder = nil, nil, nil
+}
 
-// bindRoute runs at target commitment, before the first parameter.
-// Endpoint names are opaque lookup keys. Only activated consumers own one.
-func (c *httpContextState) bindRoute(method, path string) {
-	if c.builder == nil && (c.profile == nil || len(c.profile.routes) == 0) {
-		return
+func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
+	if c.screen {
+		if b.regions.publishedBytes > 0 {
+			c.readPath = fd.RawPath
+		}
+		if n := b.regions.pathLeaf; n > 0 && (fd.Method == "GET" || fd.Method == "HEAD") && fd.RawPath[0] == '/' {
+			path := &b.wireIntegrity.path.facts
+			if path.Last&(1<<vecplan.PathPrivateTarget) != 0 || path.Last&(1<<vecplan.PathBackslashKey) != 0 && vecplan.BackslashKeyTarget(n, path.Bytes, path.LastTagEnd) {
+				c.flags |= HTTPExposureProbe
+			} else {
+				c.retrieve = true
+			}
+		}
+		if b.regions.activeUpload {
+			c.flags |= HTTPActiveUpload
+		}
+		if b.regions.uploadMarkup {
+			c.flags |= HTTPUploadMarkup
+		}
+		if w := &b.wireIntegrity; w.alertKind != wireAlertNone && uint(w.alertSlot) < uint(len(b.slots)) {
+			kind := HTTPBehaviorTrustHeaderPoison
+			var tier uint8 = 3
+			if w.alertKind == wireAlertSmuggling {
+				kind = HTTPBehaviorSmuggling
+				tier = 5
+			} else if w.alertKind == wireAlertHPP {
+				kind = HTTPBehaviorHPP
+				tier = 3
+			}
+			c.evidence = HTTPBehaviorEvidence{
+				Kind:     kind,
+				Track:    ragel.TrackRaw,
+				Index:    w.alertSlot,
+				Location: b.slots[w.alertSlot].loc,
+			}
+			c.evidenceTier = tier
+		}
 	}
-	endpoint := method + " " + path
 	if c.builder != nil {
-		c.builder.endpoint = endpoint
+		c.builder.endpoint = fd.EndpointTemplate
 		return
 	}
-	c.route = c.profile.resolveRoute(endpoint, c.profile.domainIntel)
-	if c.route == nil {
-		c.flags |= HTTPUnknownRoute
+	if c.profile != nil && len(c.profile.routes) > 0 {
+		c.route = c.profile.resolveRoute(fd.EndpointTemplate, c.profile.domainIntel)
+		if c.route == nil {
+			c.flags |= HTTPUnknownRoute
+		}
+	}
+	media, _, _ := strings.Cut(fd.ContentType, ";")
+	media = strings.TrimSpace(media)
+	b.regions.historyReport = b.regions.historyReport && c.screen && fd.Method == "POST" && (media == "text/plain" || media == "application/x-ndjson") && b.regions.block[Dim2xHTTPWAFBypassHdr-88] == 0
+	c.form = media == "application/x-www-form-urlencoded"
+	c.jsonBody = media == "application/json"
+	c.xml = media == "application/xml" || media == "text/xml"
+	if fd.Method == "POST" && len(b.slots) > 0 && !b.stats.Incomplete && b.stats.InputBytes <= 16<<10 {
+		c.telemetry.strict = c.screen
+		c.telemetry.active = (!c.screen || b.regions.reportFramed) && media == "application/json" && b.regions.block[Dim2xHTTPWAFBypassHdr-88] == 0
+		c.securityReport.active = c.screen && b.regions.policyFramed && media == "application/csp-report" &&
+			b.regions.block[Dim2xHTTPWAFBypassHdr-88] == 0
 	}
 }
 

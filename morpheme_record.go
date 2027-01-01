@@ -10,27 +10,27 @@ import (
 // It never decodes bytes. It applies the existing JSON transition table
 // to the complete, field-local token stream. In particular it cannot
 // convert a reserved name with a container value into a scalar label.
-func memberLabels(w morpheme.Reading) bool {
+func memberLabels(w *morpheme.Workspace) bool {
 	return verifyRecord(w, nil)
 }
 
 // Both interpretations share one strict structural walk. Even a scalar
 // outside the claimed subtree must have a known, non-executable role.
-func verifyRecord(w morpheme.Reading, settings *recordSettings) bool {
+func verifyRecord(w *morpheme.Workspace, settings *recordSettings) bool {
 	atoms, bounds, words, ok := w.CompleteSymbolicField()
 	return ok && verifyRecordAtoms(w, atoms, bounds, words, settings, false)
 }
 
 // A nested body borrows the same grammar and exact scoped key checks.
 // Its scalar grammar is restricted to literal text and unsigned decimals.
-func verifyRecordAtoms(w morpheme.Reading, atoms []morpheme.Atom, bounds []morpheme.BoundaryEvidence, words []morpheme.SymbolicString, settings *recordSettings, body bool) bool {
+func verifyRecordAtoms(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.BoundaryEvidence, words []morpheme.SymbolicString, settings *recordSettings, body bool) bool {
 	return walkRecord(w, atoms, bounds, words, settings, body, nil)
 }
 
 // The same transition table validates a complete object for both
 // positive label proofs and competing assignments. No partial match
 // is published if a later scalar or delimiter invalidates the record.
-func walkRecord(w morpheme.Reading, atoms []morpheme.Atom, bounds []morpheme.BoundaryEvidence, words []morpheme.SymbolicString, settings *recordSettings, body bool, writes *recordWrites) bool {
+func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.BoundaryEvidence, words []morpheme.SymbolicString, settings *recordSettings, body bool, writes *recordWrites) bool {
 	if len(atoms) < 5 || len(bounds) != len(atoms) || atoms[0].Roles&morpheme.RoleBraceOpen == 0 {
 		return false
 	}
@@ -232,7 +232,7 @@ func (r *recordWrites) bind(scope int, a morpheme.Atom, value []byte) {
 	}
 }
 
-func (r *recordWrites) primitive(w morpheme.Reading, scope int, a morpheme.Atom, depth, ordinal int) bool {
+func (r *recordWrites) primitive(w *morpheme.Workspace, scope int, a morpheme.Atom, depth, ordinal int) bool {
 	switch {
 	case a.Roles&morpheme.RoleNumericValue != 0:
 		key, n := a.DecimalIdentity()
@@ -299,7 +299,7 @@ func (s *recordSettings) open(depth int) bool {
 	return true
 }
 
-func (s *settingScope) scalar(w morpheme.Reading, a morpheme.Atom, value *morpheme.SymbolicString) bool {
+func (s *settingScope) scalar(w *morpheme.Workspace, a morpheme.Atom, value *morpheme.SymbolicString) bool {
 	if s.key == nil {
 		return false
 	}

@@ -460,10 +460,16 @@ func registerRegionLiterals(b *ragel.Builder) {
 	if err := b.ObserveClassifier(destinationPrefix); err != nil {
 		panic(err)
 	}
+	if err := b.ObserveClassifier(fieldDecodedClasses); err != nil {
+		panic(err)
+	}
 	if err := b.ObserveClassifier(islandTrackClassifier); err != nil {
 		panic(err)
 	}
 	if err := b.ObserveClassifier(fieldAnchorClassifier); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveWindows(cookieDecodedPosition); err != nil {
 		panic(err)
 	}
 	if err := b.ObserveFollowing(vecplan.TransportEscapes()); err != nil {

@@ -7,9 +7,8 @@ import (
 	"github.com/yaklang/secvec/internal/featureplan"
 )
 
-// The 18 ratios (96..113) can be projected on demand. Confirmation
-// reads the corresponding integer counts for the two presence checks.
-// Keep the sufficient statistics by value because the current
+// These 18 ratios (96..113) have no policy readers during inline
+// detection. Keep the sufficient statistics by value because the current
 // scanner lane can be overwritten before either forest is evaluated.
 // In particular, never retain the scanner or a borrowed histogram.
 type httpValueCounts struct {
@@ -31,16 +30,6 @@ func (p *httpValueCounts) put(v []float32, dims []uint8) {
 			v[d] = float32(p.freq[d-DimValueDot]) * p.inv
 		}
 	}
-}
-
-// hasAssignmentMarker is the exact positive-ratio predicate used
-// before any tree has requested its features. The numerator suffices
-// for a nonempty detailed field. Scalar and eager slots have no counts.
-func (s *httpValueSlot) hasAssignmentMarker() bool {
-	if s.counts.inv != 0 {
-		return s.counts.freq[DimValueDollar-DimValueDot] != 0 || s.counts.freq[DimValueEqual-DimValueDot] != 0
-	}
-	return s.vector[DimValueDollar] > 0 || s.vector[DimValueEqual] > 0
 }
 
 type httpReviewGroups uint8

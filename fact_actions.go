@@ -13,15 +13,12 @@ import (
 // is available to the projection.
 type payloadActions struct {
 	plan    *ragel.FlowActionPlan
-	numbers *coordinatePlan
+	numbers *coordinateIDs
 	*embedRulesSpec
-	independent [ragel.FlagWords]uint64
-	chains      int
-}
-
-type coordinatePlan struct {
-	forms *ragel.FlagProjection
-	ids   *coordinateIDs
+	independent         [ragel.FlagWords]uint64
+	passiveFlags        [ragel.FlagWords]uint64
+	classicalAndHexMask [ragel.FlagWords]uint64
+	chains              int
 }
 
 var segmentLanguages = sync.OnceValue(func() *ragel.LanguagePlan {
@@ -40,12 +37,14 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 		Views:            vecplan.DocumentOutputs(),
 		Selection:        vecplan.DocumentSelection(),
 		HistogramEntropy: true,
+		FilterEOF:        true,
+		DeferRawSketch:   true,
 		Through:          vecplan.ShortActions(ids.subs.uriRedir, ids.subs.shortShellTail),
 		Languages:        languages,
 		Partitions:       vecplan.DocumentSections(), Intervals: vecplan.DocumentIntervals(),
 		Window:   vecplan.LocalWindow(ids.regs.scriptEnd),
 		MaxBytes: 65536, Lookahead: 384, Runs: vecplan.WindowRuns(),
-		Options: ragel.StreamOptions{CollectChainPositions: true, EnableInlineDecode: true, MaxDecodeBytes: summaryDecodeBytes, EnableBase64Peek: true,
+		Options: ragel.StreamOptions{EnableInlineDecode: true, MaxDecodeBytes: summaryDecodeBytes, EnableBase64Peek: true,
 			CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true, EnableSketch12: true,
 			SkipLegacyMaterialize: true, NarrowingText: ghostNarrowText, NarrowingMask: ghostNarrowMask},
 	})
@@ -57,8 +56,45 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 	if err != nil {
 		return nil, err
 	}
-	numbers := &coordinatePlan{forms: forms, ids: &coordinateIDs{flags: ids.flags, slots: ids.slots, regs: ids.regs, chains: ids.ids, independent: mask}}
-	return &payloadActions{a, numbers, ids, mask, program.NumChains()}, nil
+	numbers := &coordinateIDs{forms: forms, flags: ids.flags, slots: ids.slots, regs: ids.regs, chains: ids.ids, independent: mask}
+	var passive [ragel.FlagWords]uint64
+	for _, fid := range [...]ragel.FlagID{
+		ids.flags.morphApostropheProse, ids.flags.morphStructJSONRich, ids.flags.morphStructJSONBare,
+		ids.flags.morphFormKV, ids.flags.morphSingleCleanKV, ids.flags.morphCleanEmail,
+		ids.flags.morphCleanTimestamp, ids.flags.uriSchemeHTTP, ids.flags.cleanSingleSlashPath,
+		ids.flags.trimPfxDoubleSlash, ids.flags.uriSchemeStd6, ids.flags.uriPathLead,
+		ids.flags.morphBoolLit, ids.flags.morphPureInt, ids.flags.morphPureFloat,
+		ids.flags.morphPureAlpha, ids.flags.morphCleanIdent, ids.flags.morphStandardUUID,
+		ids.flags.morphPureHex, ids.flags.morphTrailingDotJWT, ids.flags.morphJWTBody,
+		ids.flags.morphOuterJSON,
+		ids.flags.classicalEncoded, ids.flags.classicalAuthority, ids.flags.classicalExpr,
+		ids.flags.classicalObject, ids.flags.classicalMarkup,
+		ids.flags.encodedLead, ids.flags.encodedEdge, ids.flags.authRiskLead,
+		ids.flags.hexMagicLead, ids.flags.tupleLead, ids.flags.xmlFQCN, ids.flags.multipartSpan,
+		ids.flags.jwtHeadLead, ids.flags.binHeadLead,
+		ids.flags.httpExecutable, ids.flags.redirEndpointCue, ids.flags.schemaExt,
+		ids.flags.docSlugCritTarget, ids.flags.nosqlActivePunct, ids.flags.relPathInvalid,
+		ids.flags.tripleDotDot, ids.flags.highRiskFile, ids.flags.sensFileAnyHit,
+		ids.flags.hardFastjsonPkg, ids.flags.hardSQLConfirm, ids.flags.doubleDash,
+		ids.flags.trimPfxHash, ids.flags.mdSOIPipeOrH1, ids.flags.leadingComment,
+		ids.flags.xmlCloseTag, ids.flags.htmlDocMarkup,
+		ids.flags.urlAuthCue, ids.flags.urlSchemePrefix,
+		ids.flags.cleanDangerRedirCandidate, ids.flags.publicDocConfigSlugURL,
+	} {
+		if w := fid >> 6; int(w) < ragel.FlagWords {
+			passive[w] |= uint64(1) << (fid & 63)
+		}
+	}
+	var classicalAndHex [ragel.FlagWords]uint64
+	for _, fid := range [...]ragel.FlagID{
+		ids.flags.classicalEncoded, ids.flags.classicalAuthority, ids.flags.classicalExpr,
+		ids.flags.classicalObject, ids.flags.classicalMarkup, ids.flags.hexMagicLead,
+	} {
+		if w := fid >> 6; int(w) < ragel.FlagWords {
+			classicalAndHex[w] |= uint64(1) << (fid & 63)
+		}
+	}
+	return &payloadActions{a, numbers, ids, mask, passive, classicalAndHex, program.NumChains()}, nil
 }
 
 type segmentPolicy struct {
@@ -97,8 +133,12 @@ func (p *payloadActions) vector(a ragel.FlowActions, d segmentPolicy, sum segmen
 }
 
 func (p *payloadActions) prepareInterval(s *segmentSeed, a ragel.FlowActions, d segmentPolicy, sum segmentSummary) (ragel.WindowRequest, bool) {
-	st := a.Statistics()
-	return p.prepareMeasured(s, a, d, sum, &st, a.Results())
+	st, ok := a.StatisticsPtr()
+	if !ok {
+		v := a.Statistics()
+		st = &v
+	}
+	return p.prepareMeasured(s, a, d, sum, st, a.Results())
 }
 
 // prepareMeasured never retains stats or the borrowed action cells.
@@ -136,15 +176,19 @@ func (p *payloadActions) finishInterval(s *segmentSeed, a ragel.FlowActions, vie
 	if view.Status == 0 && view.Selected {
 		a = view.Actions
 	}
-	st := a.Statistics()
+	st, ok := a.StatisticsPtr()
+	if !ok {
+		v := a.Statistics()
+		st = &v
+	}
 	var v PVec2x
-	need := p.finishMeasured(s, a, &st, a.Results(), view.Status, &v)
+	need, _ := p.finishMeasured(s, a, st, a.Results(), view.Status, false, &v)
 	return v, need
 }
 
 // finishMeasured uses the parent statistics unless a distinct local
 // window was committed. Neither the raw spelling nor a decoder is needed.
-func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st *ragel.StreamStats, act ragel.ActionFacts, status ragel.GrammarStatus, v *PVec2x) projector.Requirement {
+func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st *ragel.StreamStats, act ragel.ActionFacts, status ragel.GrammarStatus, delaySketch bool, v *PVec2x) (projector.Requirement, ragel.DeferredSketch12) {
 	var need projector.Requirement
 	q := vectorFrame{frameInputs: s.frame, scores: &zeroEmbedChainScores, pairs: &zeroEmbedBigram}
 	if !q.zeroChains {
@@ -157,9 +201,13 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 	n := st.BytesTotal
 	q.width = n
 	raw := a.Literals(ragel.TrackRaw)
-	pi := primitiveInput{forms: p.numbers.forms, stats: st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw)}
+	dsk := a.DeferredSketch()
+	pi := primitiveInput{forms: p.numbers.forms, stats: st, cv: &cv, flags: &p.flags, regs: &p.regs, ids: &p.ids, independent: &p.independent, actions: act.Scalars(), docTerms: documentOperandsFrom(raw), deferred: dsk, delaySketch: delaySketch}
 	if d.retain != nil {
-		d.retain.capture(&q, &pi, &sum, p.numbers.ids, d.focus)
+		d.retain.capture(&q, &pi, &sum, p.numbers, d.focus)
+		if dsk.Matches(false) {
+			dsk.Write(&d.retain.stats.RawSketch12, false)
+		}
 	}
 	h, haveEntropy := a.HistogramEntropy()
 	if !haveEntropy {
@@ -168,7 +216,8 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 	if !q.coordinates(&pi, &p.slots, h, &sum, v, nil) {
 		if q.wantsWitness(&sum) {
 			w := segmentWitness{ready: true, decodedReady: true}
-			if observedTerms(raw).narrowing(st) {
+			rawTerms := witnessTerms{source: raw, bits: pi.docTerms.terms, bound: pi.docTerms.available}
+			if rawTerms.narrowing(st) {
 				if st.Narrowing.Count > 0 && !st.Narrowing.HasText {
 					need |= projector.NeedNarrowing
 				}
@@ -178,7 +227,7 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 			// strong primitive is present, apply() cannot raise a coordinate
 			// through either classical lane. Other consumers still need metadata.
 			strong := hasStrongPrimitive(v)
-			if !strong && observedTerms(raw).vectorWitness(n, &st.RawTrim, &st.RawByteMask, st.URLEncBytes, act, ragel.TrackRaw, &p.flags, a, &w) {
+			if !strong && rawTerms.vectorWitness(n, &st.RawTrim, &st.RawByteMask, st.URLEncBytes, act, ragel.TrackRaw, &p.flags, a, &w) {
 				need |= projector.NeedPrimary
 			}
 			if st.HasDecoded && st.NormLen > 0 && !equivalentCaseFold(st, n) && !strong && !w.rawOK && observedTerms(a.Literals(ragel.TrackDecoded)).vectorWitness(st.NormLen, &st.NormTrim, &st.NormByteMask, st.URLEncBytes, act, ragel.TrackDecoded, &p.flags, a, &w) {
@@ -202,7 +251,10 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 			d.detail.single(v, &sum, d.whole, operatorHits(act), minJS, source, eff, genre)
 		}
 	}
-	return need
+	if pi.sketchDeferred {
+		return need, dsk
+	}
+	return need, ragel.DeferredSketch12{}
 }
 
 // documentScores combines committed registers. Neither ranking nor a

@@ -1,12 +1,6 @@
 package secvec_tests
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -66,52 +60,5 @@ func TestDetachedOperandFacts(t *testing.T) {
 				t.Errorf("%s got %v want %v", c.name, got, c.want)
 			}
 		}
-	}
-}
-
-// Reject re-entry via helpers as well as a direct invocation at the caller.
-func TestRetiredSpanReaders(t *testing.T) {
-	// Inspect the entire production surface. A reader cannot escape this
-	// check because its old file was retired, split or renamed.
-	var files []string
-	for _, dir := range []string{".", "plans", "vecplan", "projector"} {
-		root := filepath.Join("..", dir)
-		if err := filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				if dir == "." && file != root {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") {
-				files = append(files, file)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(files) == 0 {
-		t.Fatal("empty production audit")
-	}
-	for _, file := range files {
-		set := token.NewFileSet()
-		f, e := parser.ParseFile(set, file, nil, parser.SkipObjectResolution)
-		if e != nil {
-			t.Fatal(e)
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok {
-				switch id.Name {
-				case "SpanRelationQuery", "SpanRelLinkedCall", "SpanRelDigitEqBound", "SpanRelScriptTail", "SpanRelLinkCallEnd", "SpanRelReportKeyTail", "SpanRelOperandPlacement", "SpanRelDelimitedExact",
-					"locateOperand", "locateOperandSpec", "locateOperandOutput", "captionPrefix", "captionSuffix", "tagNeighbors", "reportQueryState":
-					t.Errorf("%s retired reader %s", set.Position(id.Pos()), id.Name)
-				}
-			}
-			return true
-		})
 	}
 }

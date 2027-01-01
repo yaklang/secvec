@@ -216,8 +216,8 @@ type islandDecision struct {
 	singleLineScalar, percentLiteral, wire, typedSource bool
 }
 
-func (trace *familyTrace) islandDecisionFor(w morpheme.Reading) (d islandDecision) {
-	if w.ReadStatus().IsIncomplete() || w.ReadStatus()&morpheme.StatusInvalidEncoding != 0 {
+func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
+	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
 		return d
 	}
 	seen, balanced := w.DocumentFences()
@@ -344,7 +344,7 @@ func (trace *familyTrace) islandDecisionFor(w morpheme.Reading) (d islandDecisio
 
 // The effect of a closed symbolic call depends on its interpreter.
 // Its argument is not a truth value.
-func (trace *familyTrace) conditionalDecision(w morpheme.Reading) (d islandDecision) {
+func (trace *familyTrace) conditionalDecision(w *morpheme.Workspace) (d islandDecision) {
 	if c, n, ok := w.ConditionalApplication(); ok && n > 0 {
 		if label, p := trace.predictRelation(w); label == ClassSQLi && p > .5 {
 			return islandDecision{start: c.RawStart, end: c.RawEnd, decoded: c.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true}

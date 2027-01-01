@@ -3,8 +3,6 @@ package secvec_tests
 import (
 	"bytes"
 	"testing"
-
-	"github.com/yaklang/secvec"
 )
 
 // Compare with the separate wire validation, trim and case-fold operations.
@@ -42,19 +40,6 @@ func TestHeaderNameTokenFold(t *testing.T) {
 		for c := 0; c < 256; c++ {
 			line[n] = byte(c)
 			check(line)
-		}
-	}
-}
-
-func TestHTTPProtocolCacheEarlyOrigin(t *testing.T) {
-	const host = "oast.example"
-	raw := []byte("GET /api HTTP/1.1\r\nOrigin: https://" + host + "\r\nOrigin: https://" + host + "\r\n\r\n")
-	var ws secvec.FlowWorkspace
-	for range 2 {
-		fd := secvec.DissectHTTPInto(raw, nil, &ws)
-		st := ws.ScanStats()
-		if len(fd.Params) != 2 || st.ProtocolCalls != 2 || st.ProtocolRegions != 3 || st.ProtocolBytes != 4+2*len(host) {
-			t.Fatalf("duplicate origin: %d fields, stats %+v", len(fd.Params), st)
 		}
 	}
 }

@@ -26,6 +26,7 @@ func (w *HTTPRegionWorkspace) confirmTemplateBinding(r *HTTPFilterResult) {
 			v.Vector[DimPrimTemplateExpr] == 0 && v.Vector[Dim2xSubSSTIEngine] == 0 {
 			return
 		}
+		w.views.coldDirty = true
 		w.views.fields[v.Index].keepIsland(d)
 		r.Alert, r.Resolution, r.Attribution = true, 0, at
 		return

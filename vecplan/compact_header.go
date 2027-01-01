@@ -104,3 +104,12 @@ func compactMismatch(h ragel.RadixSeriesFacts) bool {
 	}
 	return h.Forms&2 != 0 && !h.Tail && h.BodyStatus&ragel.Truncated == 0 && h.BodyTerms[0] != 0
 }
+
+// RadixIdentity projects compact header tamper evidence directly from
+// RadixSeriesFacts without requiring the full multi-view ContainerFacts.
+func RadixIdentity(h ragel.RadixSeriesFacts) (keyDirective, remoteKey, unsigned, needsHeader bool) {
+	if !pendingIdentity(h) {
+		return false, false, false, false
+	}
+	return h.Forms&8 != 0, h.Forms&16 != 0, compactMismatch(h), compactUnresolved(h)
+}
