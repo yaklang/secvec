@@ -433,10 +433,19 @@ func hasCompletedAttackChainFacts(act *ragel.ActionFacts, id *payloadChainIDs, t
 	return false
 }
 
+func isAuthCredentialKeyName(name string) bool {
+	switch name {
+	case "authorization", "proxy-authorization", "x-auth-token", "access_token", "id_token", "refresh_token",
+		"token", "jwt", "auth_token":
+		return true
+	}
+	return false
+}
+
 // populateValueSlotWitnesses fills O(1) lexical/structural witnesses and benign
 // provenance/resolution flags on a retained risk-bearing httpValueSlot strictly
 // from single-pass ActionFacts, StreamStats, and PVec2x without re-scanning bytes.
-func populateValueSlotWitnesses(dst *httpValueSlot, f httpParamRef, loc ParamLocation, container uint8, isIdent, truncated bool, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, v *PVec2x, screen bool) {
+func populateValueSlotWitnesses(dst *httpValueSlot, f httpParamRef, loc ParamLocation, container uint8, isIdent, truncated bool, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, sum *segmentSummary, v *PVec2x, screen bool) {
 	if dst == nil || pl == nil || st == nil || act == nil || v == nil {
 		return
 	}
@@ -502,7 +511,7 @@ func populateValueSlotWitnesses(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 			}
 		}
 		captureSlotContextFacts(dst, f, loc, container, truncated, pl, st, act, v, hasDec)
-		captureSlotProvenanceFacts(dst, f, loc, container, isIdent, truncated, pl, st, act, v, hasDec)
+		captureSlotProvenanceFacts(dst, f, loc, container, isIdent, truncated, pl, st, act, sum, v, hasDec)
 		if !st.HasFences {
 			dst.evidenceTier = computeSlotEvidenceTierFacts(dst, pl, st, act, v, hasDec)
 		}
@@ -540,6 +549,14 @@ func captureSlotContextFacts(dst *httpValueSlot, f httpParamRef, loc ParamLocati
 			dst.sqlEvidence = true
 		}
 	}
+	if (dst.bare || dst.redirect) && !dst.canary && !dst.obfuscated && !dst.eventAttr &&
+		loc != LocPath && has(Dim2xSubOpenRedirect) && st.BytesTotal <= 1024 &&
+		v[DimPrimTemplateExpr] < .50 && v[Dim2xSubSSTIEngine] < .50 &&
+		hasDec && act.Register(ragel.TrackDecoded, pl.regs.docObsFacts)&docObsNormMacroURL != 0 {
+		dst.macroURL = true
+		dst.resolution = HTTPResolvedMetadataURL
+		return
+	}
 	if dst.canary || dst.bare || dst.redirect || dst.obfuscated || dst.eventAttr || dst.template {
 		return
 	}
@@ -554,6 +571,13 @@ func captureSlotContextFacts(dst *httpValueSlot, f httpParamRef, loc ParamLocati
 	}
 	var allowed uint64
 	switch {
+	case loc == LocCookie && f.name == "s_sq" && has(DimPrimXSSEventProto) &&
+		st.BytesTotal <= clickLimit && act.Flag(ragel.TrackRaw, pl.flags.inertLinkRecord) &&
+		act.Register(ragel.TrackRaw, pl.regs.docObsFacts)&docObsClickMatched != 0 &&
+		hasDec && st.NestedLayers == 3 && !st.QueryPlusDecoded && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
+		st.EvasionUnicodeHits == 0 && !act.AnyFlag(pl.flags.hardXSS):
+		dst.resolution = HTTPResolvedInertLink
+		allowed = 1 << (DimPrimXSSEventProto - 24)
 	case has(Dim2xSubOpenRedirect) && has(DimValueDecodedURL) && !nav && !httpValueIntersects(mask, unsafeURLBytes) &&
 		(loc == LocCookie || loc == LocHeader && f.name == "referer" || has(DimValueDecodedPairs) && !has(DimValueNewOperators)):
 		dst.resolution = HTTPResolvedMetadataURL
@@ -594,7 +618,7 @@ func isChainEnclosedInDocCodeFacts(act *ragel.ActionFacts, tr ragel.TrackKind, c
 	return inBackticks || inTable || inLink
 }
 
-func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLocation, container uint8, isIdent, truncated bool, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, base *PVec2x, hasDec bool) {
+func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLocation, container uint8, isIdent, truncated bool, pl *payloadActions, st *ragel.StreamStats, act *ragel.ActionFacts, sum *segmentSummary, base *PVec2x, hasDec bool) {
 	xv := &dst.vector
 	if loc == LocPath || isIdent || truncated || xv[DimValueMixed] != 0 ||
 		!st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
@@ -649,6 +673,32 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 			return
 		}
 	}
+	// Single-pass verified scalarArray (PHP/Python preference array) and displayIDs (literal display template).
+	if simpleHTTPText(st) {
+		const arrayHints = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserPHPPy-24)
+		trArr := ragel.TrackRaw
+		if hasDec {
+			trArr = ragel.TrackDecoded
+		}
+		if xv[Dim2xSubDeserPHPPy] >= minHTTPValueRisk && act.Flag(trArr, fl.scalarArray) && singleFamily(xv[:], arrayHints) {
+			dst.verified = HTTPResolvedPreference
+			if dst.resolution == 0 {
+				dst.resolution = HTTPResolvedPreference
+			}
+			return
+		}
+		const templateHints = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
+		if xv[DimPrimTemplateExpr] >= minHTTPValueRisk && singleFamily(xv[:], templateHints) && !act.AnyFlag(fl.sizedIcon) {
+			disp := displayIDs{f: fl, id: id, reg: &pl.regs, sl: sl}
+			if disp.field(st, *act, container == httpJSON, nil) {
+				dst.verified = HTTPResolvedTemplate
+				if dst.resolution == 0 {
+					dst.resolution = HTTPResolvedTemplate
+				}
+				return
+			}
+		}
+	}
 	hasB64 := st.B64Len > 0 && act.Available(ragel.TrackBase64)
 	isCleanJSONBody := loc == LocBody && container == httpJSON && st.Ctrls == 0 && st.URLEncBytes == 0
 	crlfOK := xv[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk || (isCleanJSONBody && xv[Dim2xSubCRLFHeaderSplit] < .70)
@@ -688,15 +738,27 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 		}
 		normLen = st.NormLen
 	}
-	outerJSON := act.Flag(ragel.TrackRaw, fl.morphOuterJSON) || (hasDec && act.Flag(ragel.TrackDecoded, fl.morphOuterJSON))
+	outerJSON := act.Flag(ragel.TrackRaw, fl.morphOuterJSON) || (hasDec && act.Flag(ragel.TrackDecoded, fl.morphOuterJSON)) || (sum != nil && sum.outerJSON)
 	if outerJSON {
 		return
 	}
-	hasNewline := st.Freq['\n'] > 0 || (hasDec && st.NormByteMask[0]&(1<<'\n') != 0)
-	isMinJS := base[Dim2xSuppressMinifiedJS] >= .50 && normLen >= 70 && !act.VisibleFlag(hasDec, fl.minJSSQLBlock)
-	isSrcCode := hasNewline && base[Dim2xSuppressSourceCode] >= .50 && normLen >= 64
-	isTechDoc := hasNewline && (base[Dim2xSuppressArticleHTML] >= .48 || (base[Dim2xSuppressArticleHTML] >= .38 && st.QuotesTick >= 2 && base[Dim2xSuppressProse] >= .33)) && normLen >= 128
+	docObsRaw := uint32(act.Register(ragel.TrackRaw, pl.regs.docObsFacts))
+	var docObsDec uint32
+	if hasDec {
+		docObsDec = uint32(act.Register(ragel.TrackDecoded, pl.regs.docObsFacts))
+	}
+	hasNewline := st.Freq['\n'] > 0 || (hasDec && st.NormByteMask[0]&(1<<'\n') != 0) ||
+		(container == httpJSON && st.Backslashes > 0 && docObsRaw&uint32(docObsJSONEscLF) != 0)
+	isMinJS := (base[Dim2xSuppressMinifiedJS] >= .50 || (sum != nil && sum.minJSSignal >= .52)) && normLen >= 70 && !act.VisibleFlag(hasDec, fl.minJSSQLBlock)
+	isSrcCode := hasNewline && (base[Dim2xSuppressSourceCode] >= .50 || (sum != nil && sum.sourceCodeSignal >= .52)) && normLen >= 64
+	isTechDoc := hasNewline &&
+		(base[Dim2xSuppressArticleHTML] >= .50 || (sum != nil && (sum.docArticleSignal >= .48 || (sum.docArticleSignal >= .40 && st.QuotesTick >= 2 && sum.proseSignal >= .33))) ||
+			(base[Dim2xSuppressArticleHTML] >= .38 && st.QuotesTick >= 2 && base[Dim2xSuppressProse] >= .33)) &&
+		normLen >= 128 && (sum == nil || sum.unfencedProseByte >= 48 || sum.proseSignal >= .33)
 	if !isMinJS && !isSrcCode && !isTechDoc {
+		return
+	}
+	if sum != nil && (sum.packerSignal >= .45 || sum.webshellInSignal >= .55 || sum.hardExploit) {
 		return
 	}
 	decodedFenced := (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON) &&
@@ -714,7 +776,7 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 		return act.VisibleUnfenced(hasDec, fid)
 	}
 	jsIdioms := act.Slot(ragel.TrackRaw, sl.jsIdioms) + act.Slot(ragel.TrackDecoded, sl.jsIdioms)
-	startsWithFence := st.RawTrim.FirstByte == '`' || (hasDec && st.NormTrim.FirstByte == '`')
+	startsWithFence := docObsRaw&uint32(docObsStartsFence) != 0 || st.RawTrim.FirstByte == '`' || (hasDec && st.NormTrim.FirstByte == '`')
 	hasAnyPromptChain := act.Chain(ragel.TrackRaw, id.promptDirect).Hits+act.Chain(ragel.TrackRaw, id.promptVerbNoun).Hits+act.Chain(ragel.TrackRaw, id.promptNounVerb).Hits > 0 ||
 		(hasDec && act.Chain(ragel.TrackDecoded, id.promptDirect).Hits+act.Chain(ragel.TrackDecoded, id.promptVerbNoun).Hits+act.Chain(ragel.TrackDecoded, id.promptNounVerb).Hits > 0)
 	if unfHit(id.sqlUnionCore) || unfHit(id.sqlQuoteTaut) || unfHit(id.sqlBareTaut) ||
@@ -746,12 +808,23 @@ func captureSlotProvenanceFacts(dst *httpValueSlot, f httpParamRef, loc ParamLoc
 		}
 	}
 	if isTechDoc && !isMinJS && !isSrcCode {
-		for _, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML, id.ssrfInternal} {
+		inlineBits := [...]uint32{uint32(docObsInlineCmd), uint32(docObsInlineSubshell), uint32(docObsInlineDeser), uint32(docObsInlineSQLStack), uint32(docObsInlineSSRF)}
+		decBits := [...]uint32{uint32(docObsDecFenceInlineCmd), uint32(docObsDecFenceInlineSubshell), uint32(docObsDecFenceInlineDeser), uint32(docObsDecFenceInlineSQLStack), uint32(docObsDecFenceInlineSSRF)}
+		for j, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML, id.ssrfInternal} {
 			if !unfHit(cid) {
 				continue
 			}
-			inCode := (!decodedFenced && act.Chain(ragel.TrackRaw, cid).Unfenced > 0 && isChainEnclosedInDocCodeFacts(act, ragel.TrackRaw, cid)) ||
-				(hasDec && act.Chain(ragel.TrackDecoded, cid).Unfenced > 0 && isChainEnclosedInDocCodeFacts(act, ragel.TrackDecoded, cid))
+			var inCode bool
+			switch {
+			case !hasDec:
+				inCode = docObsRaw&inlineBits[j] != 0 || isChainEnclosedInDocCodeFacts(act, ragel.TrackRaw, cid)
+			case decodedFenced:
+				inCode = docObsDec&decBits[j] != 0 || isChainEnclosedInDocCodeFacts(act, ragel.TrackDecoded, cid)
+			default:
+				inCode = docObsDec&inlineBits[j] != 0 ||
+					(act.Chain(ragel.TrackRaw, cid).Unfenced > 0 && isChainEnclosedInDocCodeFacts(act, ragel.TrackRaw, cid)) ||
+					(act.Chain(ragel.TrackDecoded, cid).Unfenced > 0 && isChainEnclosedInDocCodeFacts(act, ragel.TrackDecoded, cid))
+			}
 			if !inCode {
 				if cid == id.sqlStackedDML && !unfFlag(fl.sqlDDLOrWaitfor) ||
 					cid == id.ssrfInternal && !unfFlag(fl.highRiskSSRF) ||

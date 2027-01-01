@@ -255,6 +255,9 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 						if stPtr, okSt := a.StatisticsPtr(); okSt {
 							res.liveStats = stPtr
 						}
+						if p.fold.hasSingleSummary {
+							res.liveSummary = &p.fold.single.sum
+						}
 					}
 					res.liveAct = a.Results()
 				}
@@ -263,6 +266,7 @@ func (p *fieldProjection) CommitField(o ragel.FlowOutput) {
 			p.observePtr(res)
 			res.liveStats = nil
 			res.liveAct = ragel.ActionFacts{}
+			res.liveSummary = nil
 		} else {
 			res.Exact, _ = o.Exact(ragel.RawView)
 			res.Identity = id

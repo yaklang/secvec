@@ -605,7 +605,31 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		b.rawSlices = append(b.rawSlices, raw)
 	}
 	truncated := partial || lf.Status&(ragel.Pending|ragel.Partial|ragel.Overflow|ragel.Truncated) != 0
+	fieldTruncated := partial || lf.Status&(ragel.Overflow|ragel.Truncated) != 0
 	m := w.views.appendFast(len(raw), container, isIdent, truncated, uint64(id.Parent))
+	if sum := res.liveSummary; sum != nil {
+		b.stats.SerializedContent |= sum.serializedContent
+		b.stats.JWT |= sum.jwtObs
+		if sum.benignSerialized ||
+			(sum.serializedContent != 0 && sum.serialState == serialStateVerifiedBenign &&
+				!sum.witnessThreat && !truncated && res.liveStats != nil && res.liveStats.HTMLEntCount == 0 &&
+				(container == httpJSON || (res.liveStats.NormByteMask[1]&(1<<('\\'-64)) == 0 && res.liveStats.HexUniEsc == 0))) {
+			m.benignSerialized = true
+			if idx > 0 && container == httpJSON {
+				for back := idx - 1; back >= 0 && idx-back <= 4; back-- {
+					pm := &w.views.fields[back]
+					if pm.container == httpJSON && pm.component == httpNameOnly && pm.scope == m.scope {
+						if pm.binding(b.slots[back].name)&bindingType != 0 {
+							pm.benignSerialized = true
+						}
+					}
+				}
+			}
+		}
+		if !sum.witnessThreat && sum.jwtObs == JWTUnsigned && !isAuthCredentialKeyName(name) {
+			m.benignUnsignedJWT = true
+		}
+	}
 	if w.views.short != nil {
 		if idx < httpShortGroupLimit {
 			w.short.refs = b.slots
@@ -721,7 +745,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			w.context.observeDerivedEncoding(idx, b.slots[idx], m, lf.Raw.Bytes, lf.Derived.Bytes, lf.Derived.Mask, liveSt)
 		}
 		if w.context.screen && liveSt != nil {
-			w.observeActionBehavior(idx, b.slots[idx], loc, container, isIdent, truncated, liveSt, &res.liveAct, v)
+			w.observeActionBehavior(idx, b.slots[idx], loc, container, isIdent, fieldTruncated, liveSt, &res.liveAct, v)
 		}
 	}
 	slot, kept := w.top.Offer(idx, score)
@@ -778,7 +802,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			}
 			w.values.commit(valSlot, idx, v, loc, m, len(raw), false, vmPtr)
 			if w.values.filtering && res.liveStats != nil {
-				populateValueSlotWitnesses(&w.values.slots[valSlot], b.slots[idx], loc, container, isIdent, truncated, w.emitPayloadPlan, res.liveStats, &res.liveAct, v, w.context.screen)
+				populateValueSlotWitnesses(&w.values.slots[valSlot], b.slots[idx], loc, container, isIdent, truncated, w.emitPayloadPlan, res.liveStats, &res.liveAct, res.liveSummary, v, w.context.screen)
 			}
 		}
 	}

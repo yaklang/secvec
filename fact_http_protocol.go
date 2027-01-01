@@ -144,8 +144,17 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 					p.request.agent.mozilla5 = true
 					p.request.agent.browserEngine = true
 				}
-			case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
+			case plans.HeaderTrust, plans.HeaderRoute:
 				if risk >= 0.35 || markHit {
+					p.trust |= HTTPTrustSyntaxInjection
+					p.request.anomaly = max(p.request.anomaly, 0.85)
+				}
+			case plans.HeaderHost:
+				if markHit || vec[Dim2xSubURLAuthorityRisk] >= 0.90 ||
+					vec[Dim2xSubCRLFHeaderSplit] >= 0.35 || vec[DimPrimSQLDML] >= 0.35 ||
+					vec[DimPrimXSSTagDOM] >= 0.35 || vec[DimPrimCmdShellMeta] >= 0.35 ||
+					vec[DimPrimTemplateExpr] >= 0.35 || vec[Dim2xSubJNDILookup] >= 0.35 ||
+					vec[DimPrimPathTraversal] >= 0.35 || vec[DimPrimWebShellCode] >= 0.35 {
 					p.trust |= HTTPTrustSyntaxInjection
 					p.request.anomaly = max(p.request.anomaly, 0.85)
 				}

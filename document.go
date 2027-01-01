@@ -82,6 +82,9 @@ type segmentSummary struct {
 	unfencedProseByte int
 	mathFoldCount     int
 	serializedContent SerializedContentFlags
+	serialState       serializationState
+	jwtObs            JWTObservations
+	witnessThreat     bool
 	benignSerialized  bool
 }
 

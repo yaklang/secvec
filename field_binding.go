@@ -8,6 +8,8 @@ import (
 
 type bindingRole vecplan.Binding
 
+const bindingType = bindingRole(vecplan.BindingType)
+
 // httpKeyFacts is independent of the field value. A nonzero binding
 // includes a completed "no role" result. Hash is sketch-only.
 type httpKeyFacts struct {

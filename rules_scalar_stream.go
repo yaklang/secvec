@@ -11,6 +11,7 @@ const (
 	ssHPP
 	ssDest
 	ssXML
+	ssSQLCase
 )
 
 type scalarStreamState struct {
@@ -308,6 +309,36 @@ func (s *scalarStreamState) OnEOF(c *ragel.ActionCtx) {
 			}
 		}
 	}
+
+	if s.mode&ssSQLCase != 0 && len(b) <= 256 && nestedSQLCaseConstantStream(b) {
+		c.SetReg(s.spec.regs.scalarProofBehavior, scalarBehSQL)
+		c.SetFlag(s.spec.flags.scalarProofHit)
+		return
+	}
+}
+
+func nestedSQLCaseConstantStream(b []byte) bool {
+	s := sqlScalarReader{p: b}
+	if !s.take("select") {
+		return false
+	}
+	// Pattern 1: SELECT CASE WHEN (SELECT <num>) <cmp> <num> ...
+	if s.take("case") && s.take("when") && s.take("(") && s.take("select") {
+		if !s.ordinal() || !s.take(")") || !s.comparison() || !s.ordinal() {
+			return false
+		}
+		return s.take("then")
+	}
+	// Pattern 2: SELECT ... OFFSET (SELECT CASE WHEN (<num> <cmp> <num>) THEN ... END)
+	for len(s.p) >= 24 {
+		if (s.p[0]|0x20) == 'o' && s.take("offset") && s.take("(") && s.take("select") &&
+			s.take("case") && s.take("when") && s.take("(") &&
+			s.ordinal() && s.comparison() && s.ordinal() && s.take(")") && s.take("then") {
+			return true
+		}
+		s.p = s.p[1:]
+	}
+	return false
 }
 
 func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
@@ -368,6 +399,8 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 	// 3. XML / HTML markup SOI (covers inert XML/HTML doc verification + upload/SOAP/script proofs).
 	b.OnPrefix(ragel.PrefixTrimSOI, false, enterPrefix(ssXML), "<")
 	b.OnMatch(b.GuardLineStart(ciLitGroup(b, "content-type:")), enterMatch(ssXML))
+
+	b.OnMatch(ciLitGroup(b, "case when "), enterMatch(ssSQLCase))
 
 	// 4. JSON parser differentials & actionable JSON records (sparse triggers: zero wakeups on clean JSON).
 	b.OnMatch(b.GuardLineStart(ciLitGroup(b,

@@ -477,6 +477,8 @@ func (v *httpParamViews) appendFast(rawWidth int, container uint8, isIdent, trun
 		m.container = container
 		m.identifier = isIdent
 		m.truncated = truncated
+		m.benignSerialized = false
+		m.benignUnsignedJWT = false
 		return m
 	}
 	v.fields = append(v.fields, httpFieldMeta{

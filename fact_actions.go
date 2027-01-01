@@ -101,12 +101,12 @@ func compilePayloadActions(languages *ragel.LanguagePlan) (*payloadActions, erro
 }
 
 type segmentPolicy struct {
-	retain                        *coordinateFacts
-	detail                        *documentProjection
-	sp                            SegmentSpan
-	whole, imbalance              int
-	unclosed, outer, focus, reuse bool
-	profile                       SensitivityProfile
+	retain                                  *coordinateFacts
+	detail                                  *documentProjection
+	sp                                      SegmentSpan
+	whole, imbalance                        int
+	unclosed, outer, focus, reuse, detector bool
+	profile                                 SensitivityProfile
 }
 
 func partSpan(p ragel.Partition) SegmentSpan {
@@ -121,6 +121,7 @@ func (p *payloadActions) inputs(st *ragel.StreamStats, act ragel.ActionFacts) ch
 type segmentSeed struct {
 	policy    segmentPolicy
 	sum       segmentSummary
+	pre       payloadCues
 	cv        canonicalView
 	sketchTmp [SketchDimCount]float32
 	frame     frameInputs
@@ -248,6 +249,9 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 		}
 		q.finish(&pi, &p.slots, doc, &sum, v, nil)
 	}
+	if !d.detector {
+		s.pre = payloadSignals(v)
+	}
 	if d.focus {
 		minJS, source := v[Dim2xSuppressMinifiedJS], v[Dim2xSuppressSourceCode]
 		eff, genre := finalizeSingleSegmentGenre(v, &sum, d.profile)
@@ -255,6 +259,7 @@ func (p *payloadActions) finishMeasured(s *segmentSeed, a ragel.FlowActions, st 
 			d.detail.single(v, &sum, d.whole, operatorHits(act), minJS, source, eff, genre)
 		}
 	}
+	s.sum = sum
 	if pi.sketchDeferred {
 		return need, dsk
 	}

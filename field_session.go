@@ -51,6 +51,7 @@ type FieldResult struct {
 	deferredSketch   ragel.DeferredSketch12
 	liveStats        *ragel.StreamStats
 	liveAct          ragel.ActionFacts
+	liveSummary      *segmentSummary
 }
 
 // Vector64 returns the core payload coordinates. The low coordinates
@@ -142,6 +143,14 @@ func (s *FieldSession) ResetPayloadFacts(base int, emit func(FieldResult)) error
 // Feed consumes a prefix and does not borrow input after returning.
 // Stop at Coverage().Done. A following message requires a fresh Reset.
 func (s *FieldSession) Feed(data []byte, final bool) (int, error) { return s.session.feed(data, final) }
+
+func (s *FieldSession) lastSingleSummary() (segmentSummary, payloadCues, bool) {
+	if s == nil || s.session.consumer.fold == nil || !s.session.consumer.fold.hasSingleSummary || s.session.consumer.fold.multi {
+		return segmentSummary{}, payloadCues{}, false
+	}
+	f := s.session.consumer.fold
+	return f.single.sum, f.single.pre, true
+}
 
 // ObserveGrammar subscribes to the existing lexer before the first byte.
 func (s *FieldSession) ObserveGrammar(observer func(ragel.GrammarEvent)) error {

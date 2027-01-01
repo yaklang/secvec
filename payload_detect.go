@@ -167,6 +167,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 		inertXML    bool
 		inertLine   bool
 		noHardXML   bool
+		evalSnap    payloadEvalSnap
 	)
 	if structure != nil {
 		structBuf = new(structureBuffers)
@@ -187,74 +188,79 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	plAct, _ := standaloneActions()
 	if err := session.ObserveActions(func(fa FieldActionFacts) {
 		if plAct != nil && fa.Actions.Status() == 0 {
-			if st, ok := fa.Actions.StatisticsPtr(); ok && st != nil && !st.HasFences {
+			if st, ok := fa.Actions.StatisticsPtr(); ok && st != nil {
 				act := fa.Actions.Results()
-				hasDec := st.HasDecoded && st.NormLen > 0 && act.Available(ragel.TrackDecoded)
-				fl, regs := &plAct.flags, &plAct.regs
-				for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-					if tr == ragel.TrackDecoded && !hasDec {
-						break
-					}
-					if beh := act.Register(tr, regs.scalarProofBehavior); beh != 0 {
-						if fam := scalarBehFamily(beh); fam != "" {
-							behFamily, behDecoded = fam, tr == ragel.TrackDecoded
+				if act.Available(ragel.TrackRaw) {
+					evalSnap.capture(plAct, fa.Actions, st, act)
+				}
+				if !st.HasFences {
+					hasDec := st.HasDecoded && st.NormLen > 0 && act.Available(ragel.TrackDecoded)
+					fl, regs := &plAct.flags, &plAct.regs
+					for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+						if tr == ragel.TrackDecoded && !hasDec {
 							break
 						}
-					}
-					if navReg := act.Register(tr, regs.scalarNavBehavior); navReg != 0 && navReg&0x100 == 0 {
-						if fam := scalarBehFamily(navReg & 0xff); fam != "" {
-							behFamily, behDecoded = fam, tr == ragel.TrackDecoded
-							break
+						if beh := act.Register(tr, regs.scalarProofBehavior); beh != 0 {
+							if fam := scalarBehFamily(beh); fam != "" {
+								behFamily, behDecoded = fam, tr == ragel.TrackDecoded
+								break
+							}
 						}
-					}
-					if st.NullBytes == 0 {
-						if act.Flag(tr, fl.templateProduct) || act.Flag(tr, fl.templateRuntime) {
-							behFamily, behDecoded = ClassSSTI, tr == ragel.TrackDecoded || act.Flag(tr, fl.templateFolded)
-							break
+						if navReg := act.Register(tr, regs.scalarNavBehavior); navReg != 0 && navReg&0x100 == 0 {
+							if fam := scalarBehFamily(navReg & 0xff); fam != "" {
+								behFamily, behDecoded = fam, tr == ragel.TrackDecoded
+								break
+							}
 						}
-						if act.Flag(tr, fl.nativeWord) || act.Flag(tr, fl.nativeBinding) || act.Flag(tr, fl.sliceProgram) {
+						if st.NullBytes == 0 {
+							if act.Flag(tr, fl.templateProduct) || act.Flag(tr, fl.templateRuntime) {
+								behFamily, behDecoded = ClassSSTI, tr == ragel.TrackDecoded || act.Flag(tr, fl.templateFolded)
+								break
+							}
+							if act.Flag(tr, fl.nativeWord) || act.Flag(tr, fl.nativeBinding) || act.Flag(tr, fl.sliceProgram) {
+								behFamily, behDecoded = ClassCMDi, tr == ragel.TrackDecoded
+								break
+							}
+							if act.Flag(tr, fl.headerTransition) {
+								behFamily, behDecoded = ClassCRLF, tr == ragel.TrackDecoded
+								break
+							}
+							if act.Flag(tr, fl.interruptedClause) {
+								behFamily, behDecoded = ClassSQLi, tr == ragel.TrackDecoded || act.Flag(tr, fl.encodedPredicate)
+								break
+							}
+						}
+						if act.Register(tr, regs.scalarLaunch) != 0 {
 							behFamily, behDecoded = ClassCMDi, tr == ragel.TrackDecoded
 							break
 						}
-						if act.Flag(tr, fl.headerTransition) {
-							behFamily, behDecoded = ClassCRLF, tr == ragel.TrackDecoded
+						if act.Flag(tr, fl.maskedSystemPath) {
+							behFamily, behDecoded = ClassPathTraversal, tr == ragel.TrackDecoded
 							break
 						}
-						if act.Flag(tr, fl.interruptedClause) {
-							behFamily, behDecoded = ClassSQLi, tr == ragel.TrackDecoded || act.Flag(tr, fl.encodedPredicate)
+						if act.Flag(tr, fl.callbackEndpoint) {
+							behFamily, behDecoded = ClassReconScanner, tr == ragel.TrackDecoded
+							break
+						}
+						if (act.Flag(tr, fl.dangerSchemeWithHost) && act.Flag(tr, fl.nonFileDangerScheme)) || act.Flag(tr, fl.uriSchemeGopher) {
+							behFamily, behDecoded = ClassSSRF, tr == ragel.TrackDecoded
 							break
 						}
 					}
-					if act.Register(tr, regs.scalarLaunch) != 0 {
-						behFamily, behDecoded = ClassCMDi, tr == ragel.TrackDecoded
-						break
-					}
-					if act.Flag(tr, fl.maskedSystemPath) {
-						behFamily, behDecoded = ClassPathTraversal, tr == ragel.TrackDecoded
-						break
-					}
-					if act.Flag(tr, fl.callbackEndpoint) {
-						behFamily, behDecoded = ClassReconScanner, tr == ragel.TrackDecoded
-						break
-					}
-					if (act.Flag(tr, fl.dangerSchemeWithHost) && act.Flag(tr, fl.nonFileDangerScheme)) || act.Flag(tr, fl.uriSchemeGopher) {
-						behFamily, behDecoded = ClassSSRF, tr == ragel.TrackDecoded
-						break
-					}
-				}
-				if behFamily == "" && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
-					if act.VisibleFlag(hasDec, fl.inertXMLDoc) {
-						inertXML = true
-						noHardXML = payloadVerifyInertXMLNoHard(&act, plAct, hasDec)
-					} else if act.VisibleFlag(hasDec, fl.inertHTMLDoc) {
-						inertXML = true
-						noHardXML = payloadVerifyInertHTMLNoHard(&act, plAct, hasDec)
-					}
-					if act.VisibleFlag(hasDec, fl.inertLineDoc) &&
-						act.Chain(ragel.TrackRaw, plAct.ids.reconScanner).Unfenced == 0 &&
-						act.Chain(ragel.TrackRaw, plAct.ids.pathSensitiveFile).Unfenced == 0 &&
-						(!hasDec || (act.Chain(ragel.TrackDecoded, plAct.ids.reconScanner).Unfenced == 0 && act.Chain(ragel.TrackDecoded, plAct.ids.pathSensitiveFile).Unfenced == 0)) {
-						inertLine = true
+					if behFamily == "" && st.B64Len == 0 && st.EvasionUnicodeHits == 0 && st.BidiMarkHits == 0 {
+						if act.VisibleFlag(hasDec, fl.inertXMLDoc) {
+							inertXML = true
+							noHardXML = payloadVerifyInertXMLNoHard(&act, plAct, hasDec)
+						} else if act.VisibleFlag(hasDec, fl.inertHTMLDoc) {
+							inertXML = true
+							noHardXML = payloadVerifyInertHTMLNoHard(&act, plAct, hasDec)
+						}
+						if act.VisibleFlag(hasDec, fl.inertLineDoc) &&
+							act.Chain(ragel.TrackRaw, plAct.ids.reconScanner).Unfenced == 0 &&
+							act.Chain(ragel.TrackRaw, plAct.ids.pathSensitiveFile).Unfenced == 0 &&
+							(!hasDec || (act.Chain(ragel.TrackDecoded, plAct.ids.reconScanner).Unfenced == 0 && act.Chain(ragel.TrackDecoded, plAct.ids.pathSensitiveFile).Unfenced == 0)) {
+							inertLine = true
+						}
 					}
 				}
 			}
@@ -354,42 +360,57 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	if incomplete && !alert {
 		review = true
 	}
-	source := PayloadFromModel
-	family := p.Label
-	risk := p.Credibility
-	localized := false
-	decoded := false
-	if (alert || review) && behFamily == "" {
-		if inertXML && noHardXML && (family == ClassXXE || family == ClassXSS || family == ClassPathTraversal) {
-			alert, review, source, family, risk = false, false, PayloadFromContext, "", 0
-		} else if inertLine && (family == ClassCRLF || family == ClassHTTPSmuggling || family == ClassXSS) {
-			alert, review, source, family, risk = false, false, PayloadFromContext, "", 0
-		}
-	}
-	if !alert && behFamily != "" {
-		alert, review, source, family, risk, localized, decoded = true, false, PayloadFromBehavior, behFamily, 1, true, behDecoded
-	}
-	if !alert && !review {
-		family, risk = "", 0
-	}
-	return PayloadDetection{
+	res := PayloadDetection{
 		Alert:        alert,
 		Review:       review,
 		Incomplete:   incomplete,
-		Source:       source,
-		Family:       family,
-		Risk:         risk,
+		Source:       PayloadFromModel,
+		Family:       p.Label,
+		Risk:         p.Credibility,
 		Segments:     1,
 		ScannedBytes: len(raw),
 		Evidence: PayloadMatch{
 			Index:     0,
 			ByteStart: fieldRes.Facts.RawStart,
 			ByteEnd:   fieldRes.Facts.RawEnd,
-			Localized: localized,
-			Decoded:   decoded,
 		},
 		Prediction: p,
-	}, nil
+	}
+	sum, pre, hasSum := session.lastSingleSummary()
+	if hasSum && evalSnap.valid && plAct != nil {
+		if sum.dominantChainID >= 0 && sum.needleRelFrom >= 0 && sum.needleRelTo > sum.needleRelFrom && int(sum.needleRelTo) <= len(raw) {
+			res.Evidence.ByteStart = int(sum.needleRelFrom)
+			res.Evidence.ByteEnd = int(sum.needleRelTo)
+			res.Evidence.Localized = true
+			res.Evidence.Decoded = sum.needleFromDecoded
+		}
+		if err := res.checkContextSnap(plAct, &evalSnap, &sum, &vec, pre); err != nil {
+			return PayloadDetection{Incomplete: true, Review: true}, err
+		}
+		res.checkContentSnap(plAct, &evalSnap, &sum, &vec, pre, len(raw))
+		res.applyTwoTierSerialization(&sum, &vec)
+		if incomplete && !res.Alert {
+			res.Review = true
+		}
+	}
+	if (res.Alert || res.Review) && behFamily == "" {
+		if inertXML && noHardXML && (res.Family == ClassXXE || res.Family == ClassXSS || res.Family == ClassPathTraversal) {
+			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
+		} else if inertLine && (res.Family == ClassCRLF || res.Family == ClassHTTPSmuggling || res.Family == ClassXSS) {
+			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
+		}
+	}
+	if (!res.Alert || !res.Evidence.Localized) && behFamily != "" && (!hasSum || !sum.benignSerialized) {
+		res.Alert, res.Review, res.Source, res.Family, res.Risk = true, false, PayloadFromBehavior, behFamily, 1
+		res.Evidence.Localized, res.Evidence.Decoded = true, behDecoded
+		if hasSum {
+			res.applyTwoTierSerialization(&sum, &vec)
+		}
+	}
+	if !res.Alert && !res.Review {
+		res.Family, res.Risk = "", 0
+	}
+	return res, nil
 }
 
 func payloadVerifyInertXMLNoHard(act *ragel.ActionFacts, pl *payloadActions, hasDec bool) bool {

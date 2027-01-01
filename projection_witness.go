@@ -31,10 +31,25 @@ func equivalentCaseFold(st *ragel.StreamStats, width int) bool {
 		!st.QueryPlusDecoded && m[0]&((1<<'%')|(1<<'&')|(1<<'+')) == 0 && m[1]&(1<<('\\'-64)) == 0
 }
 
+func (m classicalInspectMatch) jwtObservation() JWTObservations {
+	switch m.chain {
+	case "jwt_alg_none_bypass":
+		return JWTUnsigned
+	case "jwt_remote_key_url_injection":
+		return JWTRemoteKey
+	case "jwt_kid_header_injection":
+		return JWTUnsafeKey
+	}
+	return 0
+}
+
 // Project already adjudicated evidence, keeping the original precedence
 // between a strong primitive, narrowing and classical evidence.
 func (w *segmentWitness) apply(v2 *PVec2x, act *primitiveFacts, outSum *segmentSummary, st *ragel.StreamStats) (activated bool) {
 	outSum.serializedContent = 0
+	outSum.serialState = serialStateNone
+	outSum.jwtObs = 0
+	outSum.witnessThreat = false
 	outSum.benignSerialized = false
 
 	raise := func(dim int, val float32) {
@@ -111,6 +126,11 @@ func (w *segmentWitness) apply(v2 *PVec2x, act *primitiveFacts, outSum *segmentS
 	if !ghostOK && clsOK && cm.isThreat {
 		strong = hasStrongPrimitive(v2)
 	}
+	outSum.serialState = serState
+	if cm.chain != "" {
+		outSum.jwtObs = cm.jwtObservation()
+	}
+	outSum.witnessThreat = ghostOK || (clsOK && cm.isThreat)
 	if clsOK && cm.isThreat && !strong {
 		activated = true
 		switch cm.family {

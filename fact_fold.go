@@ -22,10 +22,11 @@ type payloadFold struct {
 	alt            projector.Projection
 	column         ragel.ActionColumn
 	multi          bool
-	detector       bool
-	delaySketch    bool
-	measuredAction bool
-	pendingSketch  ragel.DeferredSketch12
+	detector         bool
+	delaySketch      bool
+	measuredAction   bool
+	hasSingleSummary bool
+	pendingSketch    ragel.DeferredSketch12
 	single         segmentSeed
 	window         ragel.WindowRequest
 	doc            *documentFold
@@ -41,7 +42,7 @@ func (r *payloadFold) bind(plan *payloadActions, profile SensitivityProfile, det
 }
 
 func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
-	r.column, r.multi, r.need, r.measuredAction = h, false, 0, false
+	r.column, r.multi, r.need, r.measuredAction, r.hasSingleSummary = h, false, 0, false, false
 	r.pendingSketch = ragel.DeferredSketch12{}
 	// Project directly into the subscriber's destination. An independent
 	// spelling must never overwrite the already committed parent.
@@ -185,6 +186,18 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 					if projectZeroActionFast(st, h, parts.Unclosed, parts.Imbalance, forms, dsk, r.delaySketch && !r.column.Alternate, r.result) {
 						r.pendingSketch = dsk
 					}
+					if !r.detector && !r.column.Alternate {
+						r.single.sum = segmentSummary{
+							zeroChainHits:   true,
+							dominantChainID: -1,
+							needleRelFrom:   -1,
+							needleRelTo:     -1,
+							trimLen:         st.RawTrim.TrimLen,
+							outerJSON:       act.Flag(ragel.TrackRaw, p.flags.morphOuterJSON),
+						}
+						r.single.pre = payloadSignals(r.result)
+						r.hasSingleSummary = true
+					}
 					return false
 				}
 			}
@@ -198,7 +211,7 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	r.measuredAction = true
 	sp := partSpan(part)
 	in := p.inputs(st, act)
-	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, profile: profile, detail: detail}
+	d := segmentPolicy{sp: sp, whole: n, unclosed: parts.Unclosed, imbalance: parts.Imbalance, outer: in.outerJSON(ragel.TrackRaw), focus: true, detector: r.detector, profile: profile, detail: detail}
 	if keep != nil {
 		d.retain = &keep.output.segment
 	}
@@ -214,6 +227,9 @@ func (r *payloadFold) OpenColumn(h ragel.ActionColumn) bool {
 	// Complete the projection here, retaining no aliases to the action lane.
 	if !r.window.Anchor && !r.window.Prefix {
 		r.need, r.pendingSketch = p.finishMeasured(&r.single, a, st, act, 0, r.delaySketch && detail == nil && keep == nil && !h.Alternate, r.result)
+		if !h.Alternate {
+			r.hasSingleSummary = true
+		}
 		r.notifyOperators(ragel.IntervalFacts{Parent: a})
 		return false
 	}
@@ -235,6 +251,9 @@ func (r *payloadFold) CommitInterval(facts ragel.IntervalFacts) bool {
 		return r.doc.commit(facts)
 	}
 	*r.result, r.need = r.plan.finishInterval(&r.single, facts.Parent, facts.Window)
+	if !r.column.Alternate {
+		r.hasSingleSummary = true
+	}
 	r.notifyOperators(facts)
 	return true
 }
