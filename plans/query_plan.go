@@ -35,13 +35,12 @@ func programs() []ragel.FieldProgram {
 func detectorPrograms() []ragel.FieldProgram {
 	raw := vecplan.DetectorView(ragel.RawView)
 	pct := vecplan.DetectorView(ragel.PercentView)
-	frm := vecplan.DetectorView(ragel.FormView)
 	jsn := vecplan.DetectorView(ragel.JSONView)
 	return []ragel.FieldProgram{
-		{Role: Path, Plan: pct},
+		{Role: Path, Plan: raw},
 		{Role: HeaderValue, Plan: detectorHeaderValuePlan},
-		{Role: QueryName, Plan: pct}, {Role: QueryValue, Plan: pct},
-		{Role: FormName, Plan: frm}, {Role: FormValue, Plan: frm},
+		{Role: QueryName, Plan: raw}, {Role: QueryValue, Plan: raw},
+		{Role: FormName, Plan: raw}, {Role: FormValue, Plan: raw},
 		{Role: CookieName, Plan: raw}, {Role: CookieValue, Plan: pct},
 		{Role: Body, Plan: vecplan.BodySurface()},
 		{Role: Opaque, Plan: vecplan.BodySurface()},

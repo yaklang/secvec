@@ -161,10 +161,11 @@ type HTTPRegionWorkspace struct {
 	peak               [5]float32
 
 	// Reusable per-request emit state (zero heap escape for selectHTTPRegionsInto).
-	emitFn  func(*FieldResult)
-	emitReq []byte
-	emitLim ragel.RegionLimits
-	emitSt  httpEmitState
+	emitFn          func(*FieldResult)
+	emitPayloadPlan *payloadActions
+	emitReq         []byte
+	emitLim         ragel.RegionLimits
+	emitSt          httpEmitState
 }
 
 type httpEmitState struct {
@@ -348,6 +349,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.emitFn == nil {
 		w.emitFn = w.emitHTTPRegionField
 	}
+	if w.emitPayloadPlan == nil {
+		w.emitPayloadPlan, _ = httpPayloadActions()
+	}
 
 	if err := w.session.resetHTTPPtr(plans.FlowRequest, 0, w.emitFn); err != nil {
 		return HTTPRegionReport{}, err
@@ -374,6 +378,13 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	if proto.framingConflict {
 		b.stats.mark(HTTPFramingConflict)
+	}
+	if w.context.screen {
+		if proto.smuggling != 0 {
+			w.recordDirectBehavior(0, LocHeader, HTTPBehaviorSmuggling, ragel.TrackRaw)
+		} else if proto.trust&HTTPTrustSyntaxInjection != 0 {
+			w.recordDirectBehavior(0, LocHeader, HTTPBehaviorTrustHeaderPoison, ragel.TrackRaw)
+		}
 	}
 	if !cov.Done || cov.CoreStatus&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
 		b.stats.Incomplete = true
@@ -703,6 +714,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if derivedPct && (lf.Derived.Mask[0]&1 != 0 || (liveSt != nil && (!liveSt.ValidUTF8 || liveSt.EvasionUnicodeHits >= 2))) {
 			w.context.observeDerivedEncoding(idx, b.slots[idx], m, lf.Raw.Bytes, lf.Derived.Bytes, lf.Derived.Mask, liveSt)
 		}
+		if w.context.screen && liveSt != nil {
+			w.observeActionBehavior(idx, loc, container, isIdent, truncated, liveSt, &res.liveAct, v)
+		}
 	}
 	slot, kept := w.top.Offer(idx, score)
 	if kept {
@@ -757,6 +771,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 				vmPtr = &vm
 			}
 			w.values.commit(valSlot, idx, v, loc, m, len(raw), false, vmPtr)
+			if w.values.filtering && res.liveStats != nil {
+				populateValueSlotWitnesses(&w.values.slots[valSlot], w.emitPayloadPlan, res.liveStats, &res.liveAct, v, w.context.screen)
+			}
 		}
 	}
 }
