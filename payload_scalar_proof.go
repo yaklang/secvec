@@ -150,6 +150,11 @@ func foldedScalarProof(raw []byte) scalarProof {
 		if p := decodedScalarOperationMasked(tb, &tbm); p.family != "" {
 			return p
 		}
+		if len(tb) >= 12 {
+			if p := evalDecodedDLPOrPI(tb, &tbm); p.family != "" {
+				return p
+			}
+		}
 	}
 	return scalarProof{}
 }

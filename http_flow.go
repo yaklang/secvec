@@ -288,16 +288,17 @@ type FlowMeta struct {
 // every extracted parameter's PVec(64) and HTTP-aware PVec2x(128), the pooled 64d
 // AggPayloadVec, and the unified 128d whole-transaction PVec2x.
 type FlowDissection struct {
-	Method           string      `json:"method"`
-	RawPath          string      `json:"raw_path"`
-	EndpointTemplate string      `json:"endpoint_template"`
-	Host             string      `json:"host,omitempty"`
-	StatusCode       int         `json:"status_code"`
-	ContentType      string      `json:"content_type"`
-	RespContentType  string      `json:"resp_content_type"`
-	Params           []ParamSlot `json:"params"`
-	AggPayloadVec    PVec        `json:"agg_payload_vec"`
-	Vec2x            PVec2x      `json:"vec_2x"` // Unified 128d flow vector (Vec2x.ToPVec() == AggPayloadVec)
+	Method           string              `json:"method"`
+	RawPath          string              `json:"raw_path"`
+	EndpointTemplate string              `json:"endpoint_template"`
+	Host             string              `json:"host,omitempty"`
+	StatusCode       int                 `json:"status_code"`
+	ContentType      string              `json:"content_type"`
+	RespContentType  string              `json:"resp_content_type"`
+	Business         HTTPBusinessContext `json:"business,omitempty"`
+	Params           []ParamSlot         `json:"params"`
+	AggPayloadVec    PVec                `json:"agg_payload_vec"`
+	Vec2x            PVec2x              `json:"vec_2x"` // Unified 128d flow vector (Vec2x.ToPVec() == AggPayloadVec)
 }
 
 // EmbedRequest2x computes the 128d PVec2x for a standalone raw HTTP request.
@@ -622,6 +623,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			case plans.FlowQueryName:
 				pendingKey, pendingKeyPar = text, id.Parent
+				proto.biz.observeKey(LocQuery, int32(id.Parent), text, -1)
 				if !id.Bare {
 					return
 				}
@@ -631,6 +633,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if id.Parent == pendingKeyPar {
 					name = pendingKey
 				}
+				proto.biz.observeValue(LocQuery, int32(id.Parent), name, raw)
 			case plans.FlowCookieName:
 				pendingKey, pendingKeyPar = text, id.Parent
 				if !id.Bare {
@@ -644,6 +647,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			case plans.FlowFormName:
 				pendingKey, pendingKeyPar = text, id.Parent
+				proto.biz.observeKey(LocBody, int32(id.Parent), text, -1)
 				if !id.Bare {
 					return
 				}
@@ -653,7 +657,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if id.Parent == pendingKeyPar {
 					name = pendingKey
 				}
+				proto.biz.observeValue(LocBody, int32(id.Parent), name, raw)
 			case plans.FlowJSONName:
+				proto.biz.observeKey(LocBody, int32(id.Scope.ID), text, -1)
 				sketch.addPrefixStr("J:", text)
 				return
 			case plans.FlowJSONString, plans.FlowJSONLiteral:
@@ -661,6 +667,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if res.KeyEnd > 0 && res.KeyStart >= 0 && res.KeyStart <= res.KeyEnd && res.KeyEnd <= f.RawStart {
 					_, name = sliceText(rawReq, reqStr, res.KeyStart, res.KeyEnd)
 				}
+				proto.biz.observeValue(LocBody, int32(id.Scope.ID), name, raw)
 			case plans.FlowPartHeader, plans.FlowPartData:
 				if id.Part == plans.FlowPartData && isPureBinaryMediaPart(res, v) {
 					return
@@ -747,9 +754,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			case plans.FlowHeaderName:
 				sketch.addPrefixLowerBytes("RH:", raw)
 			case plans.FlowHeaderValue:
+				proto.biz.observeResponseHeader(id.Property.Role, raw)
 				if id.Property.Role == plans.HeaderContentType {
 					fd.RespContentType = text
 				}
+			case plans.FlowJSONName:
+				proto.biz.observeResponseKey(raw)
 			}
 		}
 		if err := sc.session.resetHTTPPtr(plans.FlowResponse, 0, emitResp); err == nil {
@@ -765,6 +775,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	}
 	exchange.complete(&httpBlock, &fd.Vec2x)
 	fd.AggPayloadVec = fd.Vec2x.ToPVec()
+	fd.Business = proto.finalizeBusinessContext()
 	for i := range fd.Params {
 		slot := &fd.Params[i]
 		stampHTTPContext(&slot.Vec2x, encodeParamLocation(slot.Location), &httpBlock)

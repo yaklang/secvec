@@ -715,7 +715,7 @@ func structColdPeelCandidate(ctx *ragel.ActionCtx, fl *payloadFlagIDs, tr ragel.
 		ctx.Flag(fl.nosqlActivePunct) || ctx.Flag(fl.ssTrigProve) || ctx.Flag(fl.ssTrigDest) {
 		return true
 	}
-	if maskHas(m, '`') || (m[0]&(1<<'$'|1<<'('|1<<')') == (1<<'$'|1<<'('|1<<')')) {
+	if maskHas(m, '`') || (m[0]&(1<<'$'|1<<'('|1<<')') == (1<<'$' | 1<<'(' | 1<<')')) {
 		return true
 	}
 	if maskHas(m, '\n') && (maskHas(m, ':') || structColdMaskLetter(m, 'q') || structColdMaskLetter(m, 'v') || structColdMaskLetter(m, 'e')) {
@@ -1956,6 +1956,20 @@ func evalBase64PeelLayers(c *ragel.ActionCtx, fl *payloadFlagIDs, tb []byte, m *
 			}
 			if maskHas(&fm, '=') && hasHTMLEventSinkStream(f) {
 				return scalarBehActiveMarkup
+			}
+			if len(f) >= 12 {
+				if p := evalDecodedDLPOrPI(f, &fm); p.family != "" {
+					if beh := scalarBehCode(p.family); beh != 0 {
+						return beh | structFlagDecodedView | structFlagRequireScalarVec
+					}
+				}
+			}
+		}
+	}
+	if len(tb) >= 12 {
+		if p := evalDecodedDLPOrPI(tb, m); p.family != "" {
+			if beh := scalarBehCode(p.family); beh != 0 {
+				return beh | structFlagDecodedView | structFlagRequireScalarVec
 			}
 		}
 	}

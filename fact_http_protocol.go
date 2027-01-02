@@ -32,144 +32,146 @@ const (
 )
 
 type httpProtocolFacts struct {
-	request               httpRequestEvidence
-	response              httpResponseEvidence
-	wire                  httpWireIntegrityState
-	method                string
-	protoVersion          string
-	reqPath               string
-	firstCT               string
-	teRawVal              string
-	connVal               string
-	upgradeVal            string
-	wsKeyVal              string
-	wsVerVal              string
-	h2SettingsVal         string
-	hasWSKeyHdr           bool
-	hasWSVerHdr           bool
-	hasH2SettingsHdr      bool
-	teHeaderChunked       bool
-	smuggling             HTTPSmugglingFlags
-	trust                 HTTPTrustHeaderFlags
-	framingConflict       bool
-	sawContentType        bool
-	isMultipart           bool
-	sawOpaque             bool
-	ctCount               int
-	opaqueDash            bool
-	mpOpaqueStart         int
-	mpOpaqueEnd           int
-	lastHdrName           string
-	trustConflictAlert    bool
-	methodOverrideMut     bool
-	pathWireAlert         httpWireAlertKind
-	pathNormBeh           int32
-	hostCount             int
-	firstHostHash         uint64
-	hostDomainHash        uint32
-	xfhSet                bool
-	xfhHostHash           uint64
-	absURIHostSet         bool
-	absURIHostHash        uint64
-	clCount               int
-	firstCLVal            int64
-	hasValidCL            bool
-	teCount               int
-	teChunked             int
-	authCount             int
-	proxyAuthCount        int
-	routeOverrideCount    int
-	ipTrustCount          int
-	cookieHdrCount        int
-	cookieFragments       int
-	cookieAnomalies       int
-	cookieDuplicates      int
-	cookieNamesIncomplete bool
-	acceptCount           int
-	acceptVals            [4]string
-	seenHdrCount          int
-	seenHdrNames          [32]string
-	declaredTrCount       int
-	declaredTrailers      [8]string
-	bodyBytes             int64
-	structuredBody        bool
-	upgradeHasComma       bool
-	hasEmbeddedBodyReq    bool
-	bodyHasHeaderAfterBL  bool
-	bodyHasChunkZeroTerm  bool
-	bodyHasChunkTrailer   bool
-	bodyHasMPDisp         bool
-	bodyLeadingDash       bool
-	queryHasBracket       bool
-	queryOverrideCount    int
-	queryOverrideHit      bool
-	queryValueCount       int
-	bodyValueCount        int
-	curPartFnScript       bool
-	curPartFnSafe         bool
-	curPartCTDisguise     bool
-	curPartCTExec         bool
+	request                httpRequestEvidence
+	response               httpResponseEvidence
+	wire                   httpWireIntegrityState
+	biz                    httpBizAccum
+	bizLastJSONKey         string
+	method                 string
+	protoVersion           string
+	reqPath                string
+	firstCT                string
+	teRawVal               string
+	connVal                string
+	upgradeVal             string
+	wsKeyVal               string
+	wsVerVal               string
+	h2SettingsVal          string
+	hasWSKeyHdr            bool
+	hasWSVerHdr            bool
+	hasH2SettingsHdr       bool
+	teHeaderChunked        bool
+	smuggling              HTTPSmugglingFlags
+	trust                  HTTPTrustHeaderFlags
+	framingConflict        bool
+	sawContentType         bool
+	isMultipart            bool
+	sawOpaque              bool
+	ctCount                int
+	opaqueDash             bool
+	mpOpaqueStart          int
+	mpOpaqueEnd            int
+	lastHdrName            string
+	trustConflictAlert     bool
+	methodOverrideMut      bool
+	pathWireAlert          httpWireAlertKind
+	pathNormBeh            int32
+	hostCount              int
+	firstHostHash          uint64
+	hostDomainHash         uint32
+	xfhSet                 bool
+	xfhHostHash            uint64
+	absURIHostSet          bool
+	absURIHostHash         uint64
+	clCount                int
+	firstCLVal             int64
+	hasValidCL             bool
+	teCount                int
+	teChunked              int
+	authCount              int
+	proxyAuthCount         int
+	routeOverrideCount     int
+	ipTrustCount           int
+	cookieHdrCount         int
+	cookieFragments        int
+	cookieAnomalies        int
+	cookieDuplicates       int
+	cookieNamesIncomplete  bool
+	acceptCount            int
+	acceptVals             [4]string
+	seenHdrCount           int
+	seenHdrNames           [32]string
+	declaredTrCount        int
+	declaredTrailers       [8]string
+	bodyBytes              int64
+	structuredBody         bool
+	upgradeHasComma        bool
+	hasEmbeddedBodyReq     bool
+	bodyHasHeaderAfterBL   bool
+	bodyHasChunkZeroTerm   bool
+	bodyHasChunkTrailer    bool
+	bodyHasMPDisp          bool
+	bodyLeadingDash        bool
+	queryHasBracket        bool
+	queryOverrideCount     int
+	queryOverrideHit       bool
+	queryValueCount        int
+	bodyValueCount         int
+	curPartFnScript        bool
+	curPartFnSafe          bool
+	curPartCTDisguise      bool
+	curPartCTExec          bool
 	uploadBehavior         bool
 	uploadTupleBeh         int32
 	uploadTupleLoc         ParamLocation
-	queryUpload           httpUploadTuple
-	formUpload            httpUploadTuple
-	jsonUpload            httpUploadTuple
-	jsonPendingUpload     uint8 // 1=filename, 2=content_type, 3=body
+	queryUpload            httpUploadTuple
+	formUpload             httpUploadTuple
+	jsonUpload             httpUploadTuple
+	jsonPendingUpload      uint8 // 1=filename, 2=content_type, 3=body
 	jsonPendingUploadScope int32
-	jsonSeen              bool
-	jsonSawHeaders        bool
-	jsonSawBody           bool
-	jsonPendingCL         bool
-	jsonPendingTE         bool
-	jsonTupleExpectCL     bool
-	jsonTupleExpectTE     bool
-	jsonHaveCL            bool
-	jsonHaveTE            bool
-	jsonSmuggle           bool
-	jsonMethodSmuggle     bool
-	jsonParserDiff        bool
-	jsonAuthTamper        bool
-	jsonNoSQLOp           bool
-	jsonDeser             bool
-	jsonHPP               bool
-	jsonPendingMethod     bool
-	jsonPendingTypeKey    uint8 // 1=@type/type, 2=$type
-	jsonPendingAlg        bool
-	jsonPendingKid        bool
-	jsonSawAlgNone        bool
-	jsonSawJWTPayload     bool
-	jsonPendingKeyScope   int32
-	jsonRootScope         int32
-	jsonRootScopeSet      bool
-	jsonPendingNoSQLOp    uint8 // 1=$ne, 2=$gt/$gte/$lt/$lte/$nin, 3=$regex
-	jsonPendingNoSQLScope int32
-	jsonHeadersParent     int
-	jsonPendingCLPar      int
-	jsonPendingTEPar      int
-	jsonFirstCL           int64
-	jsonKeyCount          int
-	jsonCurIdx            int
-	jsonCurScope          int32
-	jsonDupIdx            int
-	jsonDupScope          int32
-	jsonDupFlags          uint16
-	jsonDupActive         bool
-	jsonMaxDepth          uint8
-	jsonSchemaAnyOneAll   uint8
-	jsonSchemaRefs        uint8
-	jsonSchemaDefs        uint8
-	jsonSchemaProps       uint8
-	jsonSchemaTypes       uint8
-	jsonSchemaFlags       uint8 // 1=$id, 2=components
-	jsonProtoDepth        uint8
-	jsonConstructorDepth  uint8
-	jsonPendingSensKey    bool
-	jsonPendingSensScope  int32
-	jsonArrAuthKey        string
-	jsonArrAuthVal        string
-	jsonArrAuthDepth      uint8
-	jsonArrAuthHasVal     bool
+	jsonSeen               bool
+	jsonSawHeaders         bool
+	jsonSawBody            bool
+	jsonPendingCL          bool
+	jsonPendingTE          bool
+	jsonTupleExpectCL      bool
+	jsonTupleExpectTE      bool
+	jsonHaveCL             bool
+	jsonHaveTE             bool
+	jsonSmuggle            bool
+	jsonMethodSmuggle      bool
+	jsonParserDiff         bool
+	jsonAuthTamper         bool
+	jsonNoSQLOp            bool
+	jsonDeser              bool
+	jsonHPP                bool
+	jsonPendingMethod      bool
+	jsonPendingTypeKey     uint8 // 1=@type/type, 2=$type
+	jsonPendingAlg         bool
+	jsonPendingKid         bool
+	jsonSawAlgNone         bool
+	jsonSawJWTPayload      bool
+	jsonPendingKeyScope    int32
+	jsonRootScope          int32
+	jsonRootScopeSet       bool
+	jsonPendingNoSQLOp     uint8 // 1=$ne, 2=$gt/$gte/$lt/$lte/$nin, 3=$regex
+	jsonPendingNoSQLScope  int32
+	jsonHeadersParent      int
+	jsonPendingCLPar       int
+	jsonPendingTEPar       int
+	jsonFirstCL            int64
+	jsonKeyCount           int
+	jsonCurIdx             int
+	jsonCurScope           int32
+	jsonDupIdx             int
+	jsonDupScope           int32
+	jsonDupFlags           uint16
+	jsonDupActive          bool
+	jsonMaxDepth           uint8
+	jsonSchemaAnyOneAll    uint8
+	jsonSchemaRefs         uint8
+	jsonSchemaDefs         uint8
+	jsonSchemaProps        uint8
+	jsonSchemaTypes        uint8
+	jsonSchemaFlags        uint8 // 1=$id, 2=components
+	jsonProtoDepth         uint8
+	jsonConstructorDepth   uint8
+	jsonPendingSensKey     bool
+	jsonPendingSensScope   int32
+	jsonArrAuthKey         string
+	jsonArrAuthVal         string
+	jsonArrAuthDepth       uint8
+	jsonArrAuthHasVal      bool
 }
 
 type httpUploadTuple struct {
@@ -1038,6 +1040,7 @@ func parseStrictUnsignedInt(s string) (val int64, leadingZero bool, ok bool) {
 }
 
 func (p *httpProtocolFacts) observeMethodWire(method string) {
+	p.biz.observeMethod(p.request.method, method)
 	if method == "PRI" || method == "CONNECT" || method == "TRACE" || method == "TRACK" || method == "DEBUG" {
 		p.smuggling |= HTTPSmuggleTEObfuscated
 		return
@@ -1092,6 +1095,7 @@ func (p *httpProtocolFacts) observeTargetWire(target string, raw []byte, mask *[
 	}
 	p.wire.reqPath = unsafe.Slice(unsafe.StringData(p.reqPath), len(p.reqPath))
 	p.wire.reqMethod = p.method
+	p.biz.observePath(p.wire.reqPath)
 	if mask != nil {
 		// Control/whitespace/fragment inside request target line.
 		if mask[0]&(uint64(0xffffffff)|(1<<' ')|(1<<'#')) != 0 {
@@ -1873,6 +1877,8 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			}
 		}
 		if scopeTag == plans.JSONObjectScope {
+			p.bizLastJSONKey = text
+			p.biz.observeKey(LocBody, scopeID, text, -1)
 			if !p.jsonRootScopeSet {
 				p.jsonRootScope = scopeID
 				p.jsonRootScopeSet = true
@@ -2015,6 +2021,9 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			}
 		}
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
+		if scopeTag == plans.JSONObjectScope {
+			p.biz.observeValue(LocBody, scopeID, p.bizLastJSONKey, unsafe.Slice(unsafe.StringData(text), len(text)))
+		}
 		if p.jsonPendingTypeKey != 0 {
 			if scopeID == p.jsonPendingKeyScope && part == plans.FlowJSONString &&
 				matchJSONDeserValue(text, p.jsonPendingTypeKey == 2) {
@@ -2803,6 +2812,7 @@ func (p *httpProtocolFacts) observeResponse(res *FieldResult, vec *PVec2x, hasVe
 	switch id.Part {
 	case plans.FlowStatusCode:
 		p.response.status = plans.StatusValue(res.Exact)
+		p.biz.observeResponseStatus(p.response.status)
 	case plans.FlowHeaderName, plans.FlowHeaderValue:
 		switch prop.Role {
 		case plans.HeaderChallenge:

@@ -135,6 +135,7 @@ type DetectionResult struct {
 	ProtocolAnomaly   bool                   `json:"protocol_anomaly"`
 	PolicyViolation   uint16                 `json:"policy_violation"`
 	SerializedContent SerializedContentFlags `json:"serialized_content,omitempty"`
+	Business          *HTTPBusinessContext   `json:"business,omitempty"`
 }
 
 // HasSerializedContent reports whether format-verified serialized data (such as Java

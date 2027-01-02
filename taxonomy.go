@@ -48,6 +48,7 @@ const (
 	ClassJSONParser       = "AtkJSONParser"
 	ClassProtoPollution   = "AtkProtoPollution"
 	ClassHTTPSmuggling    = "AtkHTTPSmuggling"
+	ClassDLPSecretPII     = "AtkDLPSecretPII"
 	ClassSQLi             = "AtkSQLi"
 	ClassXSS              = "AtkXSS"
 	ClassCMDi             = "AtkCMDi"
@@ -227,6 +228,12 @@ var builtinTaxonomy = map[string]ClassMeta{
 		Name: ClassHPP, CNName: "参数写入冲突", Category: "attack", IsAttack: true, Severity: 2,
 		Description:   "Conflicting writes under indexed parameter binding",
 		CNDescription: "追加元素后以不同值改写同一下标，需结合参数绑定语义判断",
+	},
+	ClassDLPSecretPII: {
+		Name: ClassDLPSecretPII, CNName: "敏感凭据与个人隐私泄露 (DLP / PII)", Category: "attack", IsAttack: true, Severity: 3,
+		CWE: "CWE-359", AttackID: "T1552", AttackTactic: "TA0006",
+		Description:   "Sensitive Secret, Credential, Private Key, or Checksum-Verified PII Disclosure",
+		CNDescription: "请求或响应中携带未脱敏私钥、云/AI 平台活跃密钥、明文数据库凭据或经校验通过的身份证/银行卡/SSN 等个人敏感隐私信息",
 	},
 	ClassCRLF: {
 		Name: ClassCRLF, CNName: "CRLF 响应拆分与头部注入", Category: "attack", IsAttack: true, Severity: 2,
@@ -736,6 +743,8 @@ func verificationForClass(label string) string {
 		return "核对服务端响应与重定向目标，并关联同一请求的 DNS、代理和出站连接记录。"
 	case ClassPromptInjection:
 		return "核对应用的指令来源、工具授权决策与实际调用记录，区分输入文本与执行结果。"
+	case ClassDLPSecretPII:
+		return "核对凭据或个人敏感字段的传输加密、脱敏策略与授权范围，必要时立即轮换暴露密钥并审计访问链路。"
 	case WireC2Beacon, WireDNSTunnel:
 		return "按主机与时间窗关联 DNS、代理和流量记录，核对连接进程与正常业务基线。"
 	case WireReconSweep:

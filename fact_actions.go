@@ -97,6 +97,7 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 		ids.flags.bodyChunkZeroTerm, ids.flags.bodyChunkTrailer, ids.flags.bodyMPDisp,
 		ids.flags.bodyEmbeddedHTTP, ids.flags.bodyHeaderCand,
 		ids.flags.hdrBoundaryDashDash, ids.flags.hdrAdminPrefix,
+		ids.flags.dlpCue, ids.flags.piCue,
 	} {
 		if w := fid >> 6; int(w) < ragel.FlagWords {
 			passive[w] |= uint64(1) << (fid & 63)

@@ -61,6 +61,7 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 			s.flags.ssTrigReqRec, s.flags.ssTrigUpload, s.flags.ssTrigJSON,
 			s.flags.ssTrigHPP, s.flags.ssTrigDest, s.flags.ssTrigXML, s.flags.ssTrigSQLCase,
 			s.flags.ssTrigSettings, s.flags.ssTrigProve, s.flags.urlAuthCue,
+			s.flags.dlpCue, s.flags.piCue,
 		},
 		OrActiveChain: true,
 		RequireMinLen: 3,
@@ -229,9 +230,12 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 		n := ctx.TrackLen()
 		if ctx.Track() == ragel.TrackBase64 || n < 3 || n > 16384 {
 			entered &^= 1 << s.subs.scalarStream
-		} else {
-			// scalarStream is a strict superset of scalarProveRare and scalarDecodedProve on <=maxProofBytes;
-			// clear them so proveScalarFull never runs twice on the same track.
+		} else if ctx.HasActiveChain() || ctx.Flag(s.flags.ssTrigReqRec) || ctx.Flag(s.flags.ssTrigUpload) ||
+			ctx.Flag(s.flags.ssTrigJSON) || ctx.Flag(s.flags.ssTrigHPP) || ctx.Flag(s.flags.ssTrigDest) ||
+			ctx.Flag(s.flags.ssTrigXML) || ctx.Flag(s.flags.ssTrigSQLCase) || ctx.Flag(s.flags.ssTrigSettings) ||
+			ctx.Flag(s.flags.ssTrigProve) || ctx.Flag(s.flags.urlAuthCue) {
+			// scalarStream is a strict superset of scalarProveRare and scalarDecodedProve on <=maxProofBytes
+			// when one of its own scalar triggers fired; clear them so proveScalarFull never runs twice.
 			entered &^= (1 << s.subs.scalarProveRare) | (1 << s.subs.scalarDecodedProve)
 		}
 	}

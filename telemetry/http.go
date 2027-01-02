@@ -83,6 +83,8 @@ func family(v string) uint8 {
 		return 19
 	case sv.ClassHTTPSmuggling:
 		return 20
+	case sv.ClassDLPSecretPII:
+		return 21
 	}
 	return 0
 }
