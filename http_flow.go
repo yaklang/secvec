@@ -65,6 +65,24 @@ func (b *httpParamBatch) init() {
 	b.wireIntegrity.reset()
 }
 
+func (b *httpParamBatch) initFast() {
+	if b.slots == nil {
+		b.slots = make([]httpParamRef, 0, 16)
+	}
+	b.signals = 0
+	b.countSlots = b.countSlots[:0]
+	b.cookies = 0
+	b.cookieProjections = 0
+	b.jsonLDKnown, b.jsonLD = false, false
+	b.budget = [5]overflowBudget{}
+	if b.rawSlices == nil {
+		b.rawSlices = b.sliceStack[:0]
+	}
+	b.rawSlices = b.rawSlices[:0]
+	b.arenaUsed = 0
+	b.spill = b.spill[:0]
+}
+
 func (b *httpParamBatch) allocScratch(n int) []byte {
 	if n <= 0 {
 		return nil

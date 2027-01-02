@@ -132,9 +132,7 @@ func (w *HTTPRegionWorkspace) sparseDropsZeroSignalTopK() bool {
 }
 
 func (w *HTTPRegionWorkspace) canSparseSkip() bool {
-	return w.sparseActive && w.sparseDropsZeroSignalTopK() &&
-		w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active &&
-		w.semantic == nil && w.sampling.active == 0 && w.budget.business == nil
+	return w.fastSparseSkip
 }
 
 func isCleanSparseZeroVector(v *PVec2x, part ragel.FlowPart, propRole ragel.Role, truncated, markHit bool) bool {

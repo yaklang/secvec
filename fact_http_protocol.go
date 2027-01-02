@@ -32,89 +32,98 @@ const (
 )
 
 type httpProtocolFacts struct {
-	request                httpRequestEvidence
-	response               httpResponseEvidence
-	wire                   httpWireIntegrityState
-	method                 string
-	protoVersion           string
-	reqPath                string
-	firstCT                string
-	teRawVal               string
-	connVal                string
-	upgradeVal             string
-	wsKeyVal               string
-	wsVerVal               string
-	h2SettingsVal          string
-	hasWSKeyHdr            bool
-	hasWSVerHdr            bool
-	hasH2SettingsHdr       bool
-	teHeaderChunked        bool
-	smuggling              HTTPSmugglingFlags
-	trust                  HTTPTrustHeaderFlags
-	framingConflict        bool
-	sawContentType         bool
-	isMultipart            bool
-	sawOpaque              bool
-	ctCount                int
-	opaqueDash             bool
-	mpOpaqueStart          int
-	mpOpaqueEnd            int
-	lastHdrName            string
-	trustConflictAlert     bool
-	methodOverrideMut      bool
-	pathWireAlert          httpWireAlertKind
-	pathNormBeh            int32
-	hostCount              int
-	firstHostHash          uint64
-	hostDomainHash         uint32
-	xfhSet                 bool
-	xfhHostHash            uint64
-	absURIHostSet          bool
-	absURIHostHash         uint64
-	clCount                int
-	firstCLVal             int64
-	hasValidCL             bool
-	teCount                int
-	teChunked              int
-	authCount              int
-	proxyAuthCount         int
-	routeOverrideCount     int
-	ipTrustCount           int
-	cookieHdrCount         int
-	cookieFragments        int
-	cookieAnomalies        int
-	cookieDuplicates       int
-	cookieNamesIncomplete  bool
-	acceptCount            int
-	acceptVals             [4]string
-	seenHdrCount           int
-	seenHdrNames           [32]string
-	declaredTrCount        int
-	declaredTrailers       [8]string
-	bodyBytes              int64
-	structuredBody         bool
-	upgradeHasComma        bool
-	hasEmbeddedBodyReq     bool
-	bodyHasHeaderAfterBL   bool
-	bodyHasChunkZeroTerm   bool
-	bodyHasChunkTrailer    bool
-	bodyHasMPDisp          bool
-	bodyLeadingDash        bool
-	queryHasBracket        bool
-	queryOverrideCount     int
-	queryOverrideHit       bool
-	queryValueCount        int
-	bodyValueCount         int
-	curPartFnScript        bool
-	curPartFnSafe          bool
-	curPartCTDisguise      bool
-	curPartCTExec          bool
-	uploadBehavior         bool
-	uploadTupleBeh         int32
-	uploadTupleLoc         ParamLocation
-	queryUpload            httpUploadTuple
-	formUpload             httpUploadTuple
-	jsonUpload             httpUploadTuple
+	httpProtoScalars
+	httpProtoJSON
+	wire             httpWireIntegrityState
+	wireDirty        bool
+	acceptVals       [4]string
+	seenHdrNames     [32]string
+	declaredTrailers [8]string
+}
+
+type httpProtoScalars struct {
+	request               httpRequestEvidence
+	response              httpResponseEvidence
+	method                string
+	protoVersion          string
+	reqPath               string
+	firstCT               string
+	teRawVal              string
+	connVal               string
+	upgradeVal            string
+	wsKeyVal              string
+	wsVerVal              string
+	h2SettingsVal         string
+	hasWSKeyHdr           bool
+	hasWSVerHdr           bool
+	hasH2SettingsHdr      bool
+	teHeaderChunked       bool
+	smuggling             HTTPSmugglingFlags
+	trust                 HTTPTrustHeaderFlags
+	framingConflict       bool
+	sawContentType        bool
+	isMultipart           bool
+	sawOpaque             bool
+	ctCount               int
+	opaqueDash            bool
+	mpOpaqueStart         int
+	mpOpaqueEnd           int
+	lastHdrName           string
+	trustConflictAlert    bool
+	methodOverrideMut     bool
+	pathWireAlert         httpWireAlertKind
+	pathNormBeh           int32
+	hostCount             int
+	firstHostHash         uint64
+	hostDomainHash        uint32
+	xfhSet                bool
+	xfhHostHash           uint64
+	absURIHostSet         bool
+	absURIHostHash        uint64
+	clCount               int
+	firstCLVal            int64
+	hasValidCL            bool
+	teCount               int
+	teChunked             int
+	authCount             int
+	proxyAuthCount        int
+	routeOverrideCount    int
+	ipTrustCount          int
+	cookieHdrCount        int
+	cookieFragments       int
+	cookieAnomalies       int
+	cookieDuplicates      int
+	cookieNamesIncomplete bool
+	acceptCount           int
+	seenHdrCount          int
+	declaredTrCount       int
+	bodyBytes             int64
+	structuredBody        bool
+	upgradeHasComma       bool
+	hasEmbeddedBodyReq    bool
+	bodyHasHeaderAfterBL  bool
+	bodyHasChunkZeroTerm  bool
+	bodyHasChunkTrailer   bool
+	bodyHasMPDisp         bool
+	bodyLeadingDash       bool
+	queryHasBracket       bool
+	queryOverrideCount    int
+	queryOverrideHit      bool
+	queryValueCount       int
+	bodyValueCount        int
+	curPartFnScript       bool
+	curPartFnSafe         bool
+	curPartCTDisguise     bool
+	curPartCTExec         bool
+	uploadBehavior        bool
+	uploadTupleBeh        int32
+	uploadTupleLoc        ParamLocation
+	queryUpload           httpUploadTuple
+	formUpload            httpUploadTuple
+	jsonUpload            httpUploadTuple
+}
+
+type httpProtoJSON struct {
 	jsonPendingUpload      uint8 // 1=filename, 2=content_type, 3=body
 	jsonPendingUploadScope int32
 	jsonSeen               bool
@@ -173,6 +182,29 @@ type httpProtocolFacts struct {
 	jsonArrAuthHasVal      bool
 }
 
+func (p *httpProtocolFacts) reset() {
+	if p.acceptCount > 0 {
+		clear(p.acceptVals[:p.acceptCount])
+	}
+	if p.seenHdrCount > 0 {
+		clear(p.seenHdrNames[:p.seenHdrCount])
+	}
+	if p.declaredTrCount > 0 {
+		clear(p.declaredTrailers[:p.declaredTrCount])
+	}
+	if p.jsonSeen {
+		p.httpProtoJSON = httpProtoJSON{}
+	}
+	if p.wireDirty {
+		p.wire = httpWireIntegrityState{}
+		p.wireDirty = false
+	} else {
+		p.wire.reqPath = nil
+		p.wire.reqMethod = ""
+	}
+	p.httpProtoScalars = httpProtoScalars{}
+}
+
 type httpUploadTuple struct {
 	fn      string
 	ct      string
@@ -187,6 +219,7 @@ type httpParamConflictLedger struct {
 	order       morpheme.IndexOrder
 	names       [morpheme.MaxSymbolSlots]string
 	firstSlot   [morpheme.MaxSymbolSlots]int
+	foldBloom   uint64
 	count       int
 	replacement int
 	setting     uint8
@@ -198,6 +231,34 @@ type httpParamConflictLedger struct {
 	phpOrig     [16]string
 	phpSlot     [16]int
 	phpCount    int
+}
+
+func foldBloomBits(s string) uint64 {
+	var h uint64 = 14695981039346656037
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c |= 0x20
+		}
+		h ^= uint64(c)
+		h *= 1099511628211
+	}
+	return (uint64(1) << (h & 63)) | (uint64(1) << ((h >> 6) & 63))
+}
+
+func isPlainIdentKeyMask(s string, m *[4]uint64) bool {
+	if len(s) == 0 || len(s) > 255 || len(s) > morpheme.MaxVerifySpanBytes || m == nil {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+		return false
+	}
+	const (
+		plainKeyM0 = (uint64(0x3ff) << '0') | (uint64(1) << '-')
+		plainKeyM1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (uint64(1) << ('_' - 64))
+	)
+	return m[0]&^plainKeyM0 == 0 && m[1]&^plainKeyM1 == 0 && m[2]|m[3] == 0
 }
 
 func hppPairConflict(root, a, b []byte, caseDiff bool) bool {
@@ -303,8 +364,9 @@ func (a *httpParamConflictLedger) reset() {
 		a.order = morpheme.IndexOrder{}
 		a.orderDirty = false
 	}
-	if a.count > 0 || a.replacement != 0 || a.settingAt != 0 || a.decOff != 0 || a.phpCount > 0 {
+	if a.count > 0 || a.replacement != 0 || a.settingAt != 0 || a.decOff != 0 || a.phpCount > 0 || a.foldBloom != 0 {
 		a.count = 0
+		a.foldBloom = 0
 		a.replacement = 0
 		a.setting = 0
 		a.settingAt = 0
@@ -336,8 +398,22 @@ func (a *httpParamConflictLedger) identity(s string) uint8 {
 	}
 	a.names[a.count] = s
 	a.firstSlot[a.count] = -1
+	if a.count >= 4 {
+		a.foldBloom |= foldBloomBits(s)
+	}
 	a.count++
+	if a.count == 4 {
+		a.seedFoldBloom()
+	}
 	return uint8(a.count)
+}
+
+func (a *httpParamConflictLedger) seedFoldBloom() {
+	var b uint64
+	for k := 0; k < a.count; k++ {
+		b |= foldBloomBits(a.names[k])
+	}
+	a.foldBloom = b
 }
 
 func (a *httpParamConflictLedger) identityFold(s string) uint8 {
@@ -352,7 +428,13 @@ func (a *httpParamConflictLedger) identityFold(s string) uint8 {
 	}
 	a.names[a.count] = s
 	a.firstSlot[a.count] = -1
+	if a.count >= 4 {
+		a.foldBloom |= foldBloomBits(s)
+	}
 	a.count++
+	if a.count == 4 {
+		a.seedFoldBloom()
+	}
 	return uint8(a.count)
 }
 
@@ -493,97 +575,123 @@ func hppInjectedSiblingKey(injKey, val string) bool {
 }
 
 func (a *httpParamConflictLedger) record(name string, val string, slotIdx int, slots []httpParamRef) {
-	a.recordMode(name, val, slotIdx, slots, false)
+	a.recordMode(name, val, nil, false, slotIdx, slots, false)
+}
+
+func (a *httpParamConflictLedger) recordMasked(name string, val string, valMask *[4]uint64, keyPlain bool, slotIdx int, slots []httpParamRef) {
+	a.recordMode(name, val, valMask, keyPlain, slotIdx, slots, false)
 }
 
 func (a *httpParamConflictLedger) recordCookie(name string, val string, slotIdx int, slots []httpParamRef) {
-	a.recordMode(name, val, slotIdx, slots, true)
+	a.recordMode(name, val, nil, false, slotIdx, slots, true)
 }
 
-func (a *httpParamConflictLedger) recordMode(name string, val string, slotIdx int, slots []httpParamRef, cookieOnly bool) {
+func (a *httpParamConflictLedger) recordCookieMasked(name string, val string, keyPlain bool, slotIdx int, slots []httpParamRef) {
+	a.recordMode(name, val, nil, keyPlain, slotIdx, slots, true)
+}
+
+func (a *httpParamConflictLedger) recordMode(name string, val string, valMask *[4]uint64, keyPlain bool, slotIdx int, slots []httpParamRef, cookieOnly bool) {
 	if len(name) == 0 || len(name) > 255 || len(val) == 0 || len(val) > morpheme.MaxVerifySpanBytes {
 		return
 	}
-	if !cookieOnly && (findStringByte(name, '%') >= 0 || findStringByte(name, '+') >= 0) && len(name) <= len(a.decBuf)-a.decOff {
-		start := a.decOff
-		dn := 0
-		for j := 0; j < len(name) && start+dn < len(a.decBuf); j++ {
-			if name[j] == '%' && j+2 < len(name) && isHexChar(name[j+1]) && isHexChar(name[j+2]) {
-				a.decBuf[start+dn] = (decodeHexNibble(name[j+1]) << 4) | decodeHexNibble(name[j+2])
-				dn++
-				j += 2
-				continue
-			}
-			if name[j] == '+' {
-				a.decBuf[start+dn] = ' '
-				dn++
-				continue
-			}
-			a.decBuf[start+dn] = name[j]
-			dn++
-		}
-		if dn > 0 {
-			a.decOff = start + dn
-			name = unsafe.String(&a.decBuf[start], dn)
-			hasAmp := findStringByte(name, '&') >= 0
-			hasEq := findStringByte(name, '=') >= 0
-			if (hasAmp || hasEq) && dn+1+len(val) <= 512 {
-				var pair [512]byte
-				copy(pair[:], name)
-				pair[dn] = '='
-				copy(pair[dn+1:], val)
-				pb := pair[:dn+1+len(val)]
-				pm := computeBytePresenceMask(pb)
-				if p := hppScalarTokens(nil, pb, &pm, unknownScalarFacts); p.family == ClassHPP {
-					a.replacement = slotIdx + 1
-					return
-				}
-				if hasAmp {
-					lastAmp := -1
-					for k := dn - 1; k >= 0; k-- {
-						if name[k] == '&' {
-							lastAmp = k
-							break
-						}
-					}
-					if lastAmp >= 0 && lastAmp+1 < dn {
-						injKey := name[lastAmp+1:]
-						if len(injKey) <= 32 && hppInjectedSiblingKey(injKey, val) {
-							a.replacement = slotIdx + 1
-							return
-						}
+	var i int
+	var root string
+	if keyPlain {
+		if !cookieOnly && a.phpCount > 0 && a.setting == 0 && a.replacement == 0 && len(name) <= 33 {
+			for j := 0; j < a.phpCount; j++ {
+				if a.phpCanon[j] == name && a.phpOrig[j] != name {
+					first := a.phpSlot[j]
+					if first >= 0 && first != slotIdx && first < len(slots) && slots[first].value != val {
+						a.replacement = slotIdx + 1
+						return
 					}
 				}
 			}
 		}
-	}
-	if !cookieOnly && a.checkPHPKeyCollision(name, val, slotIdx, slots) {
-		return
-	}
-	// Strip leading spaces for PHP key canonicalization after collision check
-	for len(name) > 0 && name[0] == ' ' {
-		name = name[1:]
-	}
-	if len(name) == 0 {
-		return
-	}
-	if !((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z') || name[0] == '_') {
-		return
-	}
-	i := 0
-	for i < len(name) {
-		c := name[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-			i++
-			continue
+		i = len(name)
+		root = name
+	} else {
+		if !cookieOnly && (findStringByte(name, '%') >= 0 || findStringByte(name, '+') >= 0) && len(name) <= len(a.decBuf)-a.decOff {
+			start := a.decOff
+			dn := 0
+			for j := 0; j < len(name) && start+dn < len(a.decBuf); j++ {
+				if name[j] == '%' && j+2 < len(name) && isHexChar(name[j+1]) && isHexChar(name[j+2]) {
+					a.decBuf[start+dn] = (decodeHexNibble(name[j+1]) << 4) | decodeHexNibble(name[j+2])
+					dn++
+					j += 2
+					continue
+				}
+				if name[j] == '+' {
+					a.decBuf[start+dn] = ' '
+					dn++
+					continue
+				}
+				a.decBuf[start+dn] = name[j]
+				dn++
+			}
+			if dn > 0 {
+				a.decOff = start + dn
+				name = unsafe.String(&a.decBuf[start], dn)
+				hasAmp := findStringByte(name, '&') >= 0
+				hasEq := findStringByte(name, '=') >= 0
+				if (hasAmp || hasEq) && dn+1+len(val) <= 512 {
+					var pair [512]byte
+					copy(pair[:], name)
+					pair[dn] = '='
+					copy(pair[dn+1:], val)
+					pb := pair[:dn+1+len(val)]
+					pm := computeBytePresenceMask(pb)
+					if p := hppScalarTokens(nil, pb, &pm, unknownScalarFacts); p.family == ClassHPP {
+						a.replacement = slotIdx + 1
+						return
+					}
+					if hasAmp {
+						lastAmp := -1
+						for k := dn - 1; k >= 0; k-- {
+							if name[k] == '&' {
+								lastAmp = k
+								break
+							}
+						}
+						if lastAmp >= 0 && lastAmp+1 < dn {
+							injKey := name[lastAmp+1:]
+							if len(injKey) <= 32 && hppInjectedSiblingKey(injKey, val) {
+								a.replacement = slotIdx + 1
+								return
+							}
+						}
+					}
+				}
+			}
 		}
-		break
+		if !cookieOnly && a.checkPHPKeyCollision(name, val, slotIdx, slots) {
+			return
+		}
+		// Strip leading spaces for PHP key canonicalization after collision check
+		for len(name) > 0 && name[0] == ' ' {
+			name = name[1:]
+		}
+		if len(name) == 0 {
+			return
+		}
+		if !((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z') || name[0] == '_') {
+			return
+		}
+		for i < len(name) {
+			c := name[i]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+				i++
+				continue
+			}
+			break
+		}
+		if i == 0 || i > morpheme.MaxVerifySpanBytes {
+			return
+		}
+		root = name[:i]
 	}
-	if i == 0 || i > morpheme.MaxVerifySpanBytes {
-		return
-	}
-	root := name[:i]
-	if !cookieOnly && a.replacement == 0 && a.setting == 0 {
+	if !cookieOnly && a.replacement == 0 && a.setting == 0 &&
+		(valMask == nil || valMask[0]&((uint64(1)<<',')|(uint64(1)<<';')|(uint64(1)<<'%')) != 0) {
 		rb := unsafe.Slice(unsafe.StringData(root), len(root))
 		vb := unsafe.Slice(unsafe.StringData(val), len(val))
 		if hppSingleValConflict(rb, vb) {
@@ -592,6 +700,24 @@ func (a *httpParamConflictLedger) recordMode(name string, val string, slotIdx in
 		}
 	}
 	if i == len(name) && !a.orderDirty {
+		if a.count == 0 {
+			a.names[0] = root
+			a.firstSlot[0] = slotIdx
+			a.count = 1
+			return
+		}
+		if a.count >= 4 {
+			fbits := foldBloomBits(root)
+			if a.foldBloom&fbits != fbits {
+				if a.count < len(a.names) {
+					a.names[a.count] = root
+					a.firstSlot[a.count] = slotIdx
+					a.count++
+					a.foldBloom |= fbits
+				}
+				return
+			}
+		}
 		owner := a.identity(root)
 		if owner == 0 {
 			return
@@ -1351,6 +1477,7 @@ func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ra
 		}
 	case plans.HeaderHost:
 		p.hostCount++
+		p.wireDirty = true
 		if p.wire.inspectHostHeader(raw, false) {
 			p.trust |= p.wire.trust
 			p.trustConflictAlert = true
@@ -1378,6 +1505,7 @@ func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ra
 		}
 	case plans.HeaderTrust:
 		kind := plans.TrustHeaderKind(propClass & plans.HeaderTrustKindMask)
+		p.wireDirty = true
 		p.wire.inspectTrustHeader(kind, hdrName, raw, -1, untrustedEdge)
 		p.trust |= p.wire.trust
 		if p.wire.alertKind == wireAlertTrustHeader {

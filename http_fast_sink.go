@@ -28,17 +28,54 @@ func (w *HTTPRegionWorkspace) attachFastFieldHook() {
 		w.session.session.consumer.fast = fastFieldHook{}
 		return
 	}
-	ap, err := httpPayloadActions()
-	if err != nil || ap == nil {
-		w.session.session.consumer.fast = fastFieldHook{}
+	f := &w.session.session.consumer.fast
+	if f.ws == w && f.plan != nil {
 		return
 	}
-	w.session.session.consumer.fast.ws = w
-	w.session.session.consumer.fast.plan = ap
+	ap, err := httpPayloadActions()
+	if err != nil || ap == nil {
+		*f = fastFieldHook{}
+		return
+	}
+	f.ws = w
+	f.plan = ap
 }
 
 func (h *fastFieldHook) canDelayLiveSketch() bool {
 	return h.ws != nil && h.ws.context.builder == nil && h.ws.context.route == nil && !h.ws.context.telemetry.active && h.ws.trace == nil && h.ws.wireTrace == nil
+}
+
+func (h *fastFieldHook) skipOverBudget(id ragel.FlowIdentity, f *ragel.FieldFacts, o ragel.FlowOutput) bool {
+	w := h.ws
+	if w == nil {
+		return false
+	}
+	overBudget := (w.emitLim.MaxRegions > 0 && len(w.frame.batch.slots) >= w.emitLim.MaxRegions) ||
+		(w.emitLim.MaxBytes > 0 && (f.Raw.Bytes > w.emitLim.MaxBytes || w.budget.used+f.Raw.Bytes > w.emitLim.MaxBytes))
+	if !overBudget {
+		return false
+	}
+	switch id.Part {
+	case plans.FlowQueryName, plans.FlowQueryValue,
+		plans.FlowCookieName, plans.FlowCookieValue,
+		plans.FlowFormName, plans.FlowFormValue:
+		return true
+	case plans.FlowJSONName, plans.FlowJSONString, plans.FlowJSONLiteral:
+		return !w.emitSt.proto.request.rpcMedia || w.emitSt.proto.request.bodyRPC
+	case plans.FlowPartData:
+		if f.Raw.Classes&plans.PartBodyMediaMagic != 0 {
+			return false
+		}
+		sp := o.ActionSpelling()
+		return (!sp.Reduced && sp.Width > 32258) ||
+			w.emitSt.proto.uploadBehavior ||
+			!(w.emitSt.proto.curPartFnScript || w.emitSt.proto.curPartFnSafe ||
+				w.emitSt.proto.curPartCTDisguise || w.emitSt.proto.curPartCTExec)
+	case plans.FlowBody, plans.FlowOpaque:
+		sp := o.ActionSpelling()
+		return !sp.Reduced && sp.Width > 32258
+	}
+	return false
 }
 
 func (p *fieldProjection) FastFieldMode() bool {
@@ -381,23 +418,64 @@ func (p *fieldProjection) CommitCompactScalar(
 		}
 	}
 	w := p.fast.ws
-	canDelay := w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active
-	vec := &p.fast.scalarVec
-	clear(vec[:16])
-	vec[DimHeadTailDiverge] = 0
-	vec[Dim2xSuppressCleanStruct] = 0
-	if p.fast.scalarSpecDirty {
-		clear(vec[TransitionDimStart : SketchDimStart+SketchDimCount])
-		p.fast.scalarSpecDirty = false
-	}
-	if !projector.WriteCompactScalar((*[128]float32)(vec), sc, kind, boolean, canDelay) {
+	n := int(sc.Width)
+	if sc.Complete == 0 || n < 1 || n > 64 || (kind != uint8(fielddecision.ScalarNumber) && kind != uint8(fielddecision.ScalarIdentifier) && kind != uint8(fielddecision.ScalarHex)) {
 		return false
 	}
-	if !canDelay && sketch.Matches(false) {
-		sketch.Write((*[SketchDimCount]float32)(vec[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+	markHit := id.Part == plans.FlowHeaderValue && plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, *mask)
+	if id.Part == plans.FlowHeaderValue && isDroppedTransportHeaderRole(id.PropRole) {
+		c := &p.coverage
+		c.fields++
+		c.views++
+		c.projected++
+		if isProtocolObservedHeaderRole(id.PropRole) {
+			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+			st := &w.emitSt
+			hdrName := ""
+			if int(id.Parent) == st.pendingHeaderPar {
+				hdrName = st.pendingHeader
+			}
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, unsafe.String(unsafe.SliceData(raw), len(raw)), raw, mask, false, false, w.framing.UntrustedClientIPHeaders)
+		}
+		if markHit {
+			w.emitSt.proto.request.anomaly = max(w.emitSt.proto.request.anomaly, 0.55)
+		}
+		return true
 	}
-	if !canDelay || sc.Width < 3 {
-		p.fast.scalarSpecDirty = true
+	isNumber := kind == uint8(fielddecision.ScalarNumber)
+	isIdent := !id.Bare && (id.Part == plans.FlowQueryName || id.Part == plans.FlowCookieName || id.Part == plans.FlowFormName || id.Part == plans.FlowJSONName)
+	canSkipVec := false
+	if w.canSparseSkip() {
+		if isIdent {
+			canSkipVec = true
+		} else if isNumber && n <= maxPendingDecimal && rawEnd-rawStart == n &&
+			int(byte(sc.Counts>>(8*fieldplan.LaneDigits))) == n &&
+			!markHit && !(id.Part == plans.FlowHeaderValue && (id.PropRole == plans.HeaderTrust || id.PropRole == plans.HeaderRoute)) {
+			if r := w.ranker; r == nil || len(r.trees) == 0 || (r.zeroSignalFast && r.decimalScores[n] < minHTTPValueRank) {
+				canSkipVec = true
+			}
+		}
+	}
+	var vec *PVec2x
+	canDelay := w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active
+	if !canSkipVec {
+		vec = &p.fast.scalarVec
+		clear(vec[:16])
+		vec[DimHeadTailDiverge] = 0
+		vec[Dim2xSuppressCleanStruct] = 0
+		if p.fast.scalarSpecDirty {
+			clear(vec[TransitionDimStart : SketchDimStart+SketchDimCount])
+			p.fast.scalarSpecDirty = false
+		}
+		if !projector.WriteCompactScalar((*[128]float32)(vec), sc, kind, boolean, canDelay) {
+			return false
+		}
+		if !canDelay && sketch.Matches(false) {
+			sketch.Write((*[SketchDimCount]float32)(vec[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+		}
+		if !canDelay || n < 3 {
+			p.fast.scalarSpecDirty = true
+		}
 	}
 	c := &p.coverage
 	c.fields++
@@ -411,7 +489,6 @@ func (p *fieldProjection) CommitCompactScalar(
 			w.emitSt.proto.observeJSONField(id.Part, int(id.Parent), id.ScopeID, id.ScopeTag, id.ScopeDepth, unsafe.String(unsafe.SliceData(raw), len(raw)), mask, &w.jsonKeys)
 		}
 	}
-	markHit := id.Part == plans.FlowHeaderValue && plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, *mask)
 	if !alias && (view == ragel.PercentView || view == ragel.FormView) && mask[0]&1 != 0 && w.context.active {
 		if id.Part == plans.FlowQueryValue || id.Part == plans.FlowTarget || id.Part == plans.FlowFormValue {
 			loc := LocQuery
@@ -424,7 +501,7 @@ func (p *fieldProjection) CommitCompactScalar(
 			w.context.flags |= HTTPEncodedNUL
 		}
 	}
-	w.emitFastScalarCompact(id, rawStart, rawEnd, keyStart, keyEnd, winBest, winEnd, winKnown, vec, canDelay, sc, sketch, kind == uint8(fielddecision.ScalarNumber), &p.fast.scalarSpecDirty, markHit, mask)
+	w.emitFastScalarCompact(id, rawStart, rawEnd, keyStart, keyEnd, winBest, winEnd, winKnown, vec, canDelay, sc, sketch, isNumber, &p.fast.scalarSpecDirty, markHit, mask)
 	return true
 }
 
@@ -585,6 +662,12 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 			w.context.signalIndex, w.context.signalLoc = len(w.frame.batch.slots), loc
 			w.context.flags |= HTTPEncodedNUL
 		}
+	}
+	if !id.Bare && w.canSparseSkip() &&
+		(id.Part == plans.FlowQueryName || id.Part == plans.FlowCookieName || id.Part == plans.FlowFormName ||
+			(id.Part == plans.FlowJSONName && (!w.emitSt.proto.request.rpcMedia || w.emitSt.proto.request.bodyRPC))) {
+		w.emitFastZeroRisk(id, rawStart, rawEnd, keyStart, keyEnd, 0, win, nil, false, nil, nil, -1, n, ragel.DeferredSketch12{}, nil, markHit, stats, &stats.RawByteMask)
+		return true
 	}
 	canDelay := w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active
 	vec := &p.fast.zeroVec
@@ -1536,6 +1619,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		}
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, rawMask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
 	case plans.FlowQueryValue:
@@ -1553,6 +1637,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		}
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar, st.pendingKeyBad = text, int(id.Parent), false
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, rawMask)
 		loc, locIdx, name = LocCookie, 4, text
 		isIdent = !id.Bare
 	case plans.FlowCookieValue:
@@ -1564,6 +1649,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, rawMask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
 	case plans.FlowFormValue:
@@ -1613,15 +1699,15 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
 	if id.Part == plans.FlowQueryValue {
 		if w.context.screen {
-			w.queryHPP.record(name, text, idx, b.slots)
+			w.queryHPP.recordMasked(name, text, rawMask, st.pendingKeyPlain && int(id.Parent) == st.pendingKeyPar, idx, b.slots)
 		}
 	} else if id.Part == plans.FlowFormValue {
 		st.hasFormValue = true
 		if w.context.screen {
-			w.formHPP.record(name, text, idx, b.slots)
+			w.formHPP.recordMasked(name, text, rawMask, st.pendingKeyPlain && int(id.Parent) == st.pendingKeyPar, idx, b.slots)
 		}
 	} else if id.Part == plans.FlowCookieValue && w.context.screen && len(name) > 0 && len(text) > 0 {
-		w.cookieHPP.recordCookie(name, text, idx, b.slots)
+		w.cookieHPP.recordCookieMasked(name, text, st.pendingKeyPlain && int(id.Parent) == st.pendingKeyPar, idx, b.slots)
 	}
 	if w.context.screen && st.pendingKeyBad && int(id.Parent) == st.pendingKeyPar &&
 		(id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue) &&
@@ -1909,6 +1995,7 @@ func (w *HTTPRegionWorkspace) emitFastScalarCompact(
 		}
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, rawMask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
 	case plans.FlowQueryValue:
@@ -1926,6 +2013,7 @@ func (w *HTTPRegionWorkspace) emitFastScalarCompact(
 		}
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar, st.pendingKeyBad = text, int(id.Parent), false
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, rawMask)
 		loc, locIdx, name = LocCookie, 4, text
 		isIdent = !id.Bare
 	case plans.FlowCookieValue:
@@ -1937,6 +2025,7 @@ func (w *HTTPRegionWorkspace) emitFastScalarCompact(
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, rawMask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
 	case plans.FlowFormValue:
@@ -1986,15 +2075,15 @@ func (w *HTTPRegionWorkspace) emitFastScalarCompact(
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
 	if id.Part == plans.FlowQueryValue {
 		if w.context.screen {
-			w.queryHPP.record(name, text, idx, b.slots)
+			w.queryHPP.recordMasked(name, text, rawMask, st.pendingKeyPlain && int(id.Parent) == st.pendingKeyPar, idx, b.slots)
 		}
 	} else if id.Part == plans.FlowFormValue {
 		st.hasFormValue = true
 		if w.context.screen {
-			w.formHPP.record(name, text, idx, b.slots)
+			w.formHPP.recordMasked(name, text, rawMask, st.pendingKeyPlain && int(id.Parent) == st.pendingKeyPar, idx, b.slots)
 		}
 	} else if id.Part == plans.FlowCookieValue && w.context.screen && len(name) > 0 && len(text) > 0 {
-		w.cookieHPP.recordCookie(name, text, idx, b.slots)
+		w.cookieHPP.recordCookieMasked(name, text, st.pendingKeyPlain && int(id.Parent) == st.pendingKeyPar, idx, b.slots)
 	}
 	if w.context.screen && st.pendingKeyBad && int(id.Parent) == st.pendingKeyPar &&
 		(id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue) &&
@@ -2026,6 +2115,14 @@ func (w *HTTPRegionWorkspace) emitFastScalarCompact(
 		st.hasIdentifiers = true
 		w.totals.identifiers++
 		w.totals.identifierBytes += len(raw)
+		if v == nil {
+			m.risk = 0
+			const score float32 = .01
+			w.peak[locIdx] = max(w.peak[locIdx], score)
+			w.zeroSignalSkipped++
+			w.zeroSignalBytes += len(raw)
+			return
+		}
 		if isNumber {
 			m.shape, m.fit = DimNumericPurity+1, 1
 		} else {
@@ -2116,11 +2213,15 @@ func (w *HTTPRegionWorkspace) emitFastScalarCompact(
 	}
 
 	w.peak[locIdx] = max(w.peak[locIdx], score)
-	win := unpackCompactScalarWindow(winBest, winEnd, winKnown)
 	if w.canSparseSkip() && score < minHTTPValueRank && isCleanSparseZeroVector(v, id.Part, id.PropRole, false, markHit) {
+		var win ragel.SyntaxWindow
+		if w.collectGlobal && w.collectWindows && loc == LocHeader && winKnown {
+			win = unpackCompactScalarWindow(winBest, winEnd, winKnown)
+		}
 		w.recordSparseZeroValue(loc, len(raw), m.shape, m.fit, v, win)
 		return
 	}
+	win := unpackCompactScalarWindow(winBest, winEnd, winKnown)
 	if w.collectGlobal {
 		if locIdx == 4 {
 			w.activeCookieValues++
@@ -2275,6 +2376,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		}
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, rawMask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
 	case plans.FlowQueryValue:
@@ -2292,6 +2394,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		}
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar, st.pendingKeyBad = text, int(id.Parent), false
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, rawMask)
 		loc, locIdx, name = LocCookie, 4, text
 		isIdent = !id.Bare
 	case plans.FlowCookieValue:
@@ -2303,6 +2406,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, rawMask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
 	case plans.FlowFormValue:
@@ -2314,7 +2418,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		}
 	case plans.FlowJSONName:
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
-		if v[DimStructuredLike] >= 0.65 {
+		if v != nil && v[DimStructuredLike] >= 0.65 {
 			st.proto.request.bodyRPC = st.proto.request.bodyRPC || st.proto.request.rpcMedia
 		}
 		loc, locIdx, name, container = LocBody, 2, text, httpJSON
@@ -2362,15 +2466,15 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
 	if id.Part == plans.FlowQueryValue {
 		if w.context.screen {
-			w.queryHPP.record(name, text, idx, b.slots)
+			w.queryHPP.recordMasked(name, text, rawMask, st.pendingKeyPlain && int(id.Parent) == st.pendingKeyPar, idx, b.slots)
 		}
 	} else if id.Part == plans.FlowFormValue {
 		st.hasFormValue = true
 		if w.context.screen {
-			w.formHPP.record(name, text, idx, b.slots)
+			w.formHPP.recordMasked(name, text, rawMask, st.pendingKeyPlain && int(id.Parent) == st.pendingKeyPar, idx, b.slots)
 		}
 	} else if id.Part == plans.FlowCookieValue && w.context.screen && len(name) > 0 && len(text) > 0 {
-		w.cookieHPP.recordCookie(name, text, idx, b.slots)
+		w.cookieHPP.recordCookieMasked(name, text, st.pendingKeyPlain && int(id.Parent) == st.pendingKeyPar, idx, b.slots)
 	}
 	if w.context.screen && st.pendingKeyBad && int(id.Parent) == st.pendingKeyPar &&
 		(id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue) &&
@@ -2416,6 +2520,14 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		st.hasIdentifiers = true
 		w.totals.identifiers++
 		w.totals.identifierBytes += len(raw)
+		if v == nil {
+			m.risk = 0
+			const score float32 = .01
+			w.peak[locIdx] = max(w.peak[locIdx], score)
+			w.zeroSignalSkipped++
+			w.zeroSignalBytes += len(raw)
+			return
+		}
 		m.shape, m.fit = fieldShape(v)
 		m.risk = 0
 		const score float32 = .01

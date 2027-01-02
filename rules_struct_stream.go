@@ -20,17 +20,18 @@ const (
 )
 
 type structColdState struct {
-	spec       *embedRulesSpec
-	kvReader   ragel.KVListReader
-	declReader ragel.DeclarationReader
-	elemReader ragel.ElementReader
-	binReader  ragel.BinaryLayoutReader
-	wireReader ragel.WireFormatReader
-	varReader  ragel.VariantReader
-	jsonBuf    [maxProofBytes]byte
-	pctBuf     [maxProofBytes]byte
-	pctBuf2    [maxProofBytes]byte
-	ranTrack   uint8
+	spec        *embedRulesSpec
+	kvReader    ragel.KVListReader
+	declReader  ragel.DeclarationReader
+	elemReader  ragel.ElementReader
+	binReader   ragel.BinaryLayoutReader
+	wireReader  ragel.WireFormatReader
+	varReader   ragel.VariantReader
+	jsonScratch ragel.JSONStructureScratch
+	jsonBuf     [maxProofBytes]byte
+	pctBuf      [maxProofBytes]byte
+	pctBuf2     [maxProofBytes]byte
+	ranTrack    uint8
 }
 
 func (s *structColdState) Reset()                           { s.ranTrack = 0 }
@@ -115,25 +116,103 @@ func registerColdProofRules(b *ragel.Builder, spec *embedRulesSpec) {
 }
 
 func registerStructColdEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
-	b.SetSubMachineEOFGuard(s.subs.structCold, ragel.SubEOFGuard{
-		RequireByteMask: [4]uint64{structColdRareM0, structColdRareM1, ^uint64(0), ^uint64(0)},
-		HasByteMask:     true,
-		OrMinNest:       24,
-		RequireMinLen:   3,
-		SkipTracks:      1 << ragel.TrackBase64,
-	})
 	const (
-		b64SubsetM0    = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '/') | (1 << '-') | (1 << '=')
-		b64SubsetM1    = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
-		b64ReqUpper    = uint64(0x3ffffff) << ('A' - 64)
-		b64ReqLower    = uint64(0x3ffffff) << ('a' - 64)
-		b64ReqDigEq    = (uint64(0x3ff) << '0') | (1 << '=') | (1 << '+') | (1 << '/')
-		b64ASCIIFirst1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
-		hexSubsetM0    = uint64(0x3ff) << '0'
-		hexSubsetM1    = (uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
-		hexASCIIEven0  = uint64(0xff) << '0' // '0'..'7' (MSB=0 for ASCII bytes)
-		bothTracks     = (1 << ragel.TrackRaw) | (1 << ragel.TrackDecoded)
+		rawTrackOnly  = uint8(1 << ragel.TrackRaw)
+		decTrackOnly  = uint8(1 << ragel.TrackDecoded)
+		scRareM2      = (uint64(1) << (0x80 - 128)) | (uint64(1) << (0xac - 128)) | (uint64(1) << (0x9c - 128))
+		scHighLeadM3  = (uint64(1) << (0xe2 - 192)) | (uint64(1) << (0xef - 192)) | (uint64(1) << (0xf0 - 192)) | (uint64(1) << (0xda - 192)) | (uint64(1) << (0xff - 192))
+		hexDigitsM0   = uint64(0x3ff) << '0'
+		hexLettersM1  = (uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
+		decPrintM0    = uint64(0xffffffff00000000) | (1 << '\t') | (1 << '\r') | (1 << '\n')
+		decPrintM1    = (uint64(1) << 63) - 1 // 0x40..0x7e (excludes 0x7f)
+		b64SubsetM0   = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '/') | (1 << '-') | (1 << '=')
+		b64SubsetM1   = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
+		b64ReqUpper   = uint64(0x3ffffff) << ('A' - 64)
+		b64ReqLower   = uint64(0x3ffffff) << ('a' - 64)
+		b64ReqDigEq   = (uint64(0x3ff) << '0') | (1 << '=') | (1 << '+') | (1 << '/')
+		b64ASCIIFirst = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
+		hexSubsetM0   = uint64(0x3ff) << '0'
+		hexSubsetM1   = (uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
+		hexASCIIEven0 = uint64(0xff) << '0' // '0'..'7' (MSB=0 for ASCII bytes)
+		bothTracks    = (1 << ragel.TrackRaw) | (1 << ragel.TrackDecoded)
 	)
+	scRareM3 := scalarFoldAllowedLeadMask3 | scHighLeadM3
+	b.SetSubMachineEOFGuard(s.subs.structCold, ragel.SubEOFGuard{
+		RequireByteMask: [4]uint64{structColdRareM0, structColdRareM1, scRareM2, scRareM3},
+		HasByteMask:     true,
+		OrFlags:         []ragel.FlagID{s.flags.doubleDash, s.flags.classicalMarkup, s.flags.xxeActive},
+		Clauses: []ragel.SubEOFClause{
+			// Unconditional rare controls, backtick, and '<'
+			{ReqAny: [3][4]uint64{{(1 << 0) | (1 << '\b') | (1 << '\v') | (1 << '\f') | (1 << '<'), 1 << ('`' - 64), 0, 0}}},
+			// '>': SQL/arrow/escaped relation co-occurrence
+			{ReqAllASCII: [2]uint64{1 << '>', 0}, ReqAny: [3][4]uint64{{(1 << '\'') | (1 << '"') | (1 << '/') | (1 << '('), (1 << ('`' - 64)) | (1 << ('\\' - 64)), 0, 0}}},
+			// Single quote: decoded track, padded tail (>=256), or raw structural co-char
+			{Tracks: decTrackOnly, ReqAllASCII: [2]uint64{1 << '\'', 0}},
+			{Tracks: rawTrackOnly, MinLen: 256, ReqAllASCII: [2]uint64{1 << '\'', 0}},
+			{Tracks: rawTrackOnly, ReqAllASCII: [2]uint64{1 << '\'', 0}, ReqAny: [3][4]uint64{{(1 << '#') | (1 << '-') | (1 << '/') | (1 << '=') | (1 << '<') | (1 << '>') | (1 << ':') | (1 << ';') | (1 << '('), (1 << ('{' - 64)) | (1 << ('[' - 64)) | (1 << ('|' - 64)), 0, 0}}},
+			// '!': decoded track or JS bracket expression ([!])
+			{Tracks: decTrackOnly, ReqAllASCII: [2]uint64{1 << '!', 0}},
+			{ReqAllASCII: [2]uint64{1 << '!', (1 << ('[' - 64)) | (1 << (']' - 64))}},
+			// '#': decoded track or raw SQL quote + relation op
+			{Tracks: decTrackOnly, ReqAllASCII: [2]uint64{1 << '#', 0}},
+			{Tracks: rawTrackOnly, ReqAllASCII: [2]uint64{1 << '#', 0}, ReqAny: [3][4]uint64{
+				{(1 << '\'') | (1 << '"'), 1 << ('`' - 64), 0, 0},
+				{(1 << '=') | (1 << '<') | (1 << '>'), 0, 0, 0},
+			}},
+			// '$': decoded track, $(...), {...$...}, or raw padded tail
+			{Tracks: decTrackOnly, ReqAllASCII: [2]uint64{1 << '$', 0}},
+			{ReqAllASCII: [2]uint64{(1 << '$') | (1 << '(') | (1 << ')'), 0}},
+			{ReqAllASCII: [2]uint64{1 << '$', 1 << ('{' - 64)}},
+			{Tracks: rawTrackOnly, MinLen: 256, ReqAllASCII: [2]uint64{1 << '$', 0}},
+			// '\r' (variant fold <=256B) & '\n' (peel <=2048B or pickle text first byte c/()
+			{MaxLen: vecplan.MaxNumericView, ReqAllASCII: [2]uint64{1 << '\r', 0}},
+			{MaxLen: maxProofBytes, ReqAllASCII: [2]uint64{1 << '\n', 0}, ReqAny: [3][4]uint64{{1 << ':', (1 << ('q' - 64)) | (1 << ('Q' - 64)) | (1 << ('v' - 64)) | (1 << ('V' - 64)) | (1 << ('e' - 64)) | (1 << ('E' - 64)), 0, 0}}},
+			{MinLen: 10, MaxLen: 16384, ReqAllASCII: [2]uint64{1 << '\n', 0}, FirstByteMask: [4]uint64{1 << '(', 1 << ('c' - 64), 0, 0}},
+			// '\\': raw padded tail, \x/\u + hex, raw JSON-unescape co-char, or decoded dot/op
+			{Tracks: rawTrackOnly, MinLen: 256, ReqAllASCII: [2]uint64{0, 1 << ('\\' - 64)}},
+			{MaxLen: maxProofBytes, ReqAllASCII: [2]uint64{0, 1 << ('\\' - 64)}, ReqAny: [3][4]uint64{
+				{0, (1 << ('x' - 64)) | (1 << ('X' - 64)) | (1 << ('u' - 64)) | (1 << ('U' - 64)), 0, 0},
+				{hexDigitsM0, hexLettersM1, 0, 0},
+			}},
+			{Tracks: rawTrackOnly, MaxLen: maxProofBytes, ReqAllASCII: [2]uint64{0, 1 << ('\\' - 64)}, ReqAny: [3][4]uint64{
+				{(1 << '"') | (1 << '/') | (1 << ':'), (1 << ('n' - 64)) | (1 << ('N' - 64)), 0, 0},
+				{(1 << ':') | (1 << '.') | (1 << '(') | (1 << '='), 1 << ('{' - 64), 0, 0},
+			}},
+			{Tracks: decTrackOnly, MaxLen: maxProofBytes, ReqAllASCII: [2]uint64{0, 1 << ('\\' - 64)}, ReqAny: [3][4]uint64{
+				{(1 << '.') | (1 << '=') | (1 << '<') | (1 << '>'), 0, 0, 0},
+			}},
+			// High bytes: fold <=256B, U+2028/U+2029, 0xef BOM/fullwidth, 0xf0 0x9d math bold, binary/zlib headers
+			{MaxLen: vecplan.MaxNumericView, ReqAny: [3][4]uint64{{0, 0, 0, scalarFoldAllowedLeadMask3}}},
+			{MaxLen: maxProofBytes, ReqAny: [3][4]uint64{
+				{0, 0, 0, 1 << (0xe2 - 192)},
+				{0, 0, 1 << (0x80 - 128), 0},
+				{0, 0, (1 << (0xa8 - 128)) | (1 << (0xa9 - 128)), 0},
+			}},
+			{MaxLen: 3072, ReqAny: [3][4]uint64{
+				{0, 0, 0, 1 << (0xef - 192)},
+				{0, 0, (1 << (0xbb - 128)) | (1 << (0xbc - 128)) | (1 << (0xbd - 128)), 0},
+			}},
+			{MaxLen: maxProofBytes, ReqAny: [3][4]uint64{
+				{0, 0, 0, 1 << (0xf0 - 192)},
+				{0, 0, 1 << (0x9d - 128), 0},
+				{(1 << '=') | (1 << '<') | (1 << '>'), 0, 0, 0},
+			}},
+			{MinLen: 6, MaxLen: 16384, FirstByteMask: [4]uint64{0, 0, (1 << (0x80 - 128)) | (1 << (0xac - 128)), 1 << (0xff - 192)}},
+			{MinLen: 10, MaxLen: 16384, FirstByteMask: [4]uint64{0, 1 << ('x' - 64), 0, 0}, ReqAny: [3][4]uint64{{0, 0, 1 << (0x9c - 128), 1 << (0xda - 192)}}},
+		},
+		OrMinNest:     24,
+		RequireMinLen: 3,
+		RequireMaxLen: 24576,
+		SkipTracks:    1 << ragel.TrackBase64,
+	})
+	magicPfx2 := [16]uint16{
+		0xaced, 0x0001, 0x0408, 0x8001, 0x8002, 0x8003, 0x8004, 0x8005,
+		0x6300, 0x6301, 0x6302, 0x1f8b, 0xff01,
+	}
+	allowNulPfx2 := [8]uint16{
+		uint16('O')<<8 | ':', uint16('C')<<8 | ':', uint16('a')<<8 | ':',
+		uint16('s')<<8 | ':', uint16('c')<<8 | ':',
+	}
 	b.SetSubMachineEOFGuard(s.subs.wireB64Cold, ragel.SubEOFGuard{
 		RequireAnyFlags: []ragel.FlagID{
 			s.flags.javaDeserTok, s.flags.hexMagicLead,
@@ -156,29 +235,40 @@ func registerStructColdEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		},
 		OrSubsets: [2]ragel.SubEOFSubsetGuard{
 			{
-				Enabled:    true,
-				ByteMask:   [4]uint64{b64SubsetM0, b64SubsetM1, 0, 0},
-				ReqMasks:   [3][4]uint64{{0, b64ReqUpper, 0, 0}, {0, b64ReqLower, 0, 0}, {b64ReqDigEq, 0, 0, 0}},
-				StepMask:   [4]uint64{0, b64ASCIIFirst1, 0, 0},
-				StepStride: 4,
-				MinLen:     8,
-				MaxLen:     384,
-				Tracks:     bothTracks,
-				LenModMask: 3,
+				Enabled:              true,
+				ByteMask:             [4]uint64{b64SubsetM0, b64SubsetM1, 0, 0},
+				ReqMasks:             [3][4]uint64{{0, b64ReqUpper, 0, 0}, {0, b64ReqLower, 0, 0}, {b64ReqDigEq, 0, 0, 0}},
+				StepMask:             [4]uint64{0, b64ASCIIFirst, 0, 0},
+				DecodedMask:          [4]uint64{decPrintM0, decPrintM1, 0, 0},
+				MagicPrefix2:         magicPfx2,
+				AllowNulPrefix2:      allowNulPfx2,
+				StepStride:           4,
+				DecodedKind:          ragel.SubEOFDecodedRadix64,
+				MagicPrefix2Count:    13,
+				AllowNulPrefix2Count: 5,
+				MinLen:               8,
+				MaxLen:               384,
+				Tracks:               bothTracks,
+				LenModMask:           3,
 			},
 			{
-				Enabled:    true,
-				ByteMask:   [4]uint64{hexSubsetM0, hexSubsetM1, 0, 0},
-				ReqMasks:   [3][4]uint64{{0, hexSubsetM1, 0, 0}, {hexSubsetM0, 0, 0, 0}},
-				StepMask:   [4]uint64{hexASCIIEven0, 0, 0, 0},
-				StepStride: 2,
-				MinLen:     8,
-				MaxLen:     384,
-				Tracks:     bothTracks,
-				LenModMask: 1,
+				Enabled:           true,
+				ByteMask:          [4]uint64{hexSubsetM0, hexSubsetM1, 0, 0},
+				ReqMasks:          [3][4]uint64{{0, hexSubsetM1, 0, 0}, {hexSubsetM0, 0, 0, 0}},
+				StepMask:          [4]uint64{hexASCIIEven0, 0, 0, 0},
+				DecodedMask:       [4]uint64{decPrintM0, decPrintM1, 0, 0},
+				MagicPrefix2:      magicPfx2,
+				StepStride:        2,
+				DecodedKind:       ragel.SubEOFDecodedRadix16,
+				MagicPrefix2Count: 11,
+				MinLen:            8,
+				MaxLen:            384,
+				Tracks:            bothTracks,
+				LenModMask:        1,
 			},
 		},
 		RequireMinLen: 3,
+		RequireMaxLen: 24576,
 		SkipTracks:    1 << ragel.TrackBase64,
 	})
 }
@@ -749,8 +839,13 @@ func structColdPeelCandidate(ctx *ragel.ActionCtx, fl *payloadFlagIDs, tr ragel.
 			}
 		} else {
 			const destPeelM0 = (1 << '<') | (1 << '>') | (1 << '\'') | (1 << '"') | (1 << '$') | (1 << ';') | (1 << '%') | (1 << '(') | (1 << '=') | (1 << '\n') | (1 << '/')
+			const destPeelHTTPM0 = (1 << '<') | (1 << '>') | (1 << '\'') | (1 << '"') | (1 << '$') | (1 << ';') | (1 << '%') | (1 << '(') | (1 << '\n')
 			const destPeelM1 = (1 << ('|' - 64)) | (1 << ('`' - 64)) | (1 << ('\\' - 64)) | (1 << ('{' - 64)) | (1 << ('[' - 64))
-			if m[0]&destPeelM0 != 0 || m[1]&destPeelM1 != 0 || m[2]|m[3] != 0 {
+			m0Gate := uint64(destPeelM0)
+			if ctx.Flag(fl.uriSchemeHTTP) {
+				m0Gate = destPeelHTTPM0
+			}
+			if m[0]&m0Gate != 0 || m[1]&destPeelM1 != 0 || m[2]|m[3] != 0 {
 				return true
 			}
 		}
@@ -882,7 +977,7 @@ func evalStructCold(c *ragel.ActionCtx, s *structColdState) {
 						}
 					}
 					if len(buf) == n {
-						if jf, ok := ragel.EvalJSONStructureBytes(buf, httpJSONStructureSpec); ok {
+						if jf, ok := ragel.EvalJSONStructureBytesScratch(buf, httpJSONStructureSpec, mask, &s.jsonScratch); ok {
 							if jf.DepthExceeded || jf.DupValClassDiffRoleMask&vecplan.KeyPerm != 0 || jf.RuleHits&(1<<7|1<<9|1<<17) != 0 {
 								emit(scalarBehJSONParser)
 								return
@@ -925,7 +1020,7 @@ func evalStructCold(c *ragel.ActionCtx, s *structColdState) {
 	if n >= 11 && maskHas(mask, '.') && (mask[0]&^jwsTokenM0)|(mask[1]&^jwsTokenM1)|mask[2]|mask[3] == 0 &&
 		!c.Flag(fl.coldWireCue) && !c.Flag(fl.javaDeserTok) && !c.Flag(fl.hexMagicLead) &&
 		!c.Flag(fl.classicalObject) && !c.Flag(fl.ssTrigProve) && !c.Flag(fl.ssTrigUpload) &&
-		isBenignSignedJWS(buf) {
+		isBenignSignedJWS(buf, true) {
 		return
 	}
 
@@ -1180,7 +1275,7 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 
 	// 1. JSON structural differential check
 	if structColdPossibleJSON(c, fl, n, tr, m, st, trim, isJSONUnesc) {
-		if jf, ok := ragel.EvalJSONStructureBytes(buf, httpJSONStructureSpec); ok {
+		if jf, ok := ragel.EvalJSONStructureBytesScratch(buf, httpJSONStructureSpec, m, &s.jsonScratch); ok {
 			decFlag := int32(0)
 			if jf.RuleEscapedHits != 0 {
 				decFlag = structFlagDecodedView
@@ -1437,7 +1532,7 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 		mayFilter := scalarFilterCand ||
 			(m[0]&(1<<'$'|1<<':') == (1<<'$'|1<<':') && trim.FirstByte == '{') ||
 			((isJSONUnesc || c.Flag(fl.coldMiscCue) || c.Flag(fl.ssTrigProve)) && m[0]&(1<<'('|1<<')'|1<<'=') == (1<<'('|1<<')'|1<<'=')) ||
-			(m[2]|m[3] != 0 && (maskHas(m, 0xef) || maskHas(m, 0xf0)))
+			(m[2]|m[3] != 0 && maskHas(m, 0xef) && maskHas(m, 0xbc) && (maskHas(m, 0x88) || maskHas(m, 0x89)))
 		if mayFilter {
 			checkFold := m[2]|m[3] != 0 || tr == ragel.TrackDecoded || isJSONUnesc
 			if df, ok := fspec.EvalBytes(buf, *m, scalarFoldPlan, checkFold); ok {
@@ -1654,7 +1749,7 @@ func evalStructReqRecord(c *ragel.ActionCtx, fl *payloadFlagIDs, buf []byte, m *
 			}
 		}
 	}
-	if maskHas(m, ':') {
+	if maskHas(m, ':') && (maskHas(m, '\n') || trimScalar(buf)[0] == ':') {
 		if rfH2, okH2 := httpReqRecordEvalSpec.EvalBytes(buf, *m, isJSONUnesc, ragel.RequestPseudo); okH2 &&
 			rfH2.PseudoMethodOK && (rfH2.PseudoForbiddenHdr || rfH2.HasDupCLConflict || rfH2.HasNegativeCL || (rfH2.HasChunkedTE && rfH2.HasContentLength)) {
 			return scalarBehEmbeddedSmuggling | rrFlags
@@ -1941,7 +2036,7 @@ func evalStructVariant(c *ragel.ActionCtx, fl *payloadFlagIDs, s *structColdStat
 			dec := s.pctBuf[:dN]
 			dMask := computeBytePresenceMask(dec)
 			simpleDec := dMask[0]&((1<<0)|(1<<'\r')|(1<<'\b')|(1<<'%')) == 0 &&
-				!maskHas(&dMask, '\\') && (dMask[2]|dMask[3]) == 0 && dN < 256 &&
+				!maskHas(&dMask, '\\') && (dMask[2]|dMask[3]) == 0 && (dN < 256 || !hasLeadIdent64(dec)) &&
 				!(dN >= 8 && isPureBase64Mask(&dMask) && isPrintableBase64Token(dec, true)) &&
 				!(maskHas(&dMask, '"') && dN >= 14 && hasQuotedBase64Span(dec, 12)) &&
 				!(dN >= 6 && dMask[0]&(0x3ff<<'0') != 0 && dMask[0]&(1<<'='|1<<'<'|1<<'>'|1<<'!') != 0) &&
@@ -2061,12 +2156,15 @@ func evalBase64VariantFallback(s *scalarBase64ProveState, c *ragel.ActionCtx, tb
 // compact JWS (`eyJ<hdr>.<payload>.<sig>`) with a non-empty signature and a
 // benign decoded JSON header containing none of "none", "kid", "jku", or "x5u".
 // Such tokens provably produce zero WireFormatReader JWS alerts.
-func isBenignSignedJWS(buf []byte) bool {
+func isBenignSignedJWS(buf []byte, charsPreverified bool) bool {
 	tb := trimScalar(buf)
 	if len(tb) > 7 && hasPrefixFoldASCII(tb, "bearer ") {
 		tb = trimScalar(tb[7:])
 	}
 	if len(tb) < 15 || tb[0] != 'e' || tb[1] != 'y' || tb[2] != 'J' {
+		return false
+	}
+	if charsPreverified && findByte(tb, ' ') >= 0 {
 		return false
 	}
 	dot1 := findByte(tb, '.')
@@ -2081,13 +2179,15 @@ func isBenignSignedJWS(buf []byte) bool {
 	if dot2+1 >= len(tb) || findByte(tb[dot2+1:], '.') >= 0 {
 		return false
 	}
-	for i := 0; i < len(tb); i++ {
-		if i == dot1 || i == dot2 {
-			continue
-		}
-		c := tb[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '=') {
-			return false
+	if !charsPreverified {
+		for i := 0; i < len(tb); i++ {
+			if i == dot1 || i == dot2 {
+				continue
+			}
+			c := tb[i]
+			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '=') {
+				return false
+			}
 		}
 	}
 	var hdrBuf [256]byte
@@ -2096,10 +2196,27 @@ func isBenignSignedJWS(buf []byte) bool {
 		return false
 	}
 	hdr := hdrBuf[:hn]
-	if fastSeekLowerNeedle(hdr, "none") >= 0 || fastSeekLowerNeedle(hdr, "jku") >= 0 || fastSeekLowerNeedle(hdr, "x5u") >= 0 {
+	var hdrLetters uint64
+	for i := 0; i < hn; i++ {
+		c := hdr[i] | 0x20
+		if c >= 'a' && c <= 'z' {
+			hdrLetters |= 1 << (c - 'a')
+		}
+	}
+	const dangerLetters = (1 << ('n' - 'a')) | (1 << ('j' - 'a')) | (1 << ('k' - 'a')) | (1 << ('x' - 'a'))
+	if hdrLetters&dangerLetters == 0 {
+		return true
+	}
+	if hdrLetters&(1<<('n'-'a')) != 0 && fastSeekLowerNeedle(hdr, "none") >= 0 {
 		return false
 	}
-	if fastSeekLowerNeedle(hdr, "kid") >= 0 {
+	if hdrLetters&(1<<('j'-'a')) != 0 && fastSeekLowerNeedle(hdr, "jku") >= 0 {
+		return false
+	}
+	if hdrLetters&(1<<('x'-'a')) != 0 && fastSeekLowerNeedle(hdr, "x5u") >= 0 {
+		return false
+	}
+	if hdrLetters&(1<<('k'-'a')) != 0 && fastSeekLowerNeedle(hdr, "kid") >= 0 {
 		// Benign alphanumeric/UUID/hyphen/dot "kid" cannot match jwtKidDanger
 		// ("../", "..\", ";", "|", "/etc/", "/proc/", "/dev/null", "' union ", `" union `).
 		for i := 0; i < len(hdr); i++ {
@@ -2338,7 +2455,7 @@ func hasSuspiciousJWSInBuf(buf []byte) bool {
 			off = end
 			continue
 		}
-		if !isBenignSignedJWS(tok) {
+		if !isBenignSignedJWS(tok, true) {
 			return true
 		}
 		off = end
@@ -2884,7 +3001,10 @@ func evalRawPureBase64Stream(c *ragel.ActionCtx, fl *payloadFlagIDs, s *structCo
 		return beh
 	}
 	// 3. Nested layer-2/3 Base64, Hex, Percent, or \x/\u escapes inside printable decoded Base64.
-	tdm := computeBytePresenceMask(td)
+	tdm := dm
+	if len(td) != len(dec) {
+		tdm = computeBytePresenceMask(td)
+	}
 	if len(td) >= 4 && len(td) <= 384 && (len(td)&3) != 1 && isPureBase64Mask(&tdm) {
 		var dec2Buf [384]byte
 		if d2n, ok2 := decodeRawB64Into(dec2Buf[:], td); ok2 {
@@ -3013,10 +3133,14 @@ func evalPeelAndDirectStream(c *ragel.ActionCtx, fl *payloadFlagIDs, b []byte, m
 	if !isBase64 && c.Flag(fl.docRefSuppressed) {
 		return 0
 	}
-	var lv ragel.LiteralView
-	peelDictionary.Observe(&lv, b)
-	has := func(bit int) bool { return lv.Bits[bit>>6]&(1<<(bit&63)) != 0 }
-	cues := peelCue(lv.Bits[0]) & ((1 << cueBitCount) - 1)
+	lo, hi := peelDictionary.MatchesMasked(b, m)
+	has := func(bit int) bool {
+		if bit < 64 {
+			return lo&(1<<uint(bit)) != 0
+		}
+		return hi&(1<<uint(bit-64)) != 0
+	}
+	cues := peelCue(lo) & ((1 << cueBitCount) - 1)
 	rawM := &c.Stats().RawByteMask
 	rawEscaped := maskHas(rawM, '%') || maskHas(rawM, '\\') || maskHas(rawM, '&')
 	peeledView := isBase64 || isJSONUnesc || (tr == ragel.TrackDecoded && rawEscaped)

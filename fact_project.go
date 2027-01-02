@@ -102,6 +102,9 @@ func (p *fieldProjection) SkipFieldActions(o ragel.FlowOutput) bool {
 		f.Raw.Bytes <= 64 && f.Raw.Mask[0]&^(uint64(0x3ff)<<'0') == 0 && (f.Raw.Mask[1]|f.Raw.Mask[2]|f.Raw.Mask[3]) == 0 {
 		return true
 	}
+	if p.observePtr != nil && p.observe == nil && p.fast.skipOverBudget(id, f, o) {
+		return true
+	}
 	v := &f.Raw
 	if !o.Alias() && f.Derived.View != ragel.RawView {
 		v = &f.Derived

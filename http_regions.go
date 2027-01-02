@@ -143,6 +143,7 @@ type HTTPRegionWorkspace struct {
 	keptValues         int
 	worstValueScore    float32
 	sparseActive       bool
+	fastSparseSkip     bool
 	zeroActiveRequest  bool
 	forceAllLamps      bool
 	islandDiag         *islandDiagSession
@@ -168,6 +169,8 @@ type HTTPRegionWorkspace struct {
 	emitReq         []byte
 	emitLim         ragel.RegionLimits
 	emitSt          httpEmitState
+	emitStDirty     bool
+	shortDirty      bool
 	queryHPP        httpParamConflictLedger
 	formHPP         httpParamConflictLedger
 	cookieHPP       httpParamConflictLedger
@@ -182,6 +185,7 @@ type httpEmitState struct {
 	pendingKey       string
 	pendingKeyPar    int
 	pendingKeyBad    bool
+	pendingKeyPlain  bool
 	pendingPart      string
 	hasIdentifiers   bool
 	hasFormValue     bool
@@ -190,6 +194,26 @@ type httpEmitState struct {
 	settingNamed     settingFormat
 	settingParsed    settingFormat
 	settingEscAngles bool
+}
+
+func (st *httpEmitState) reset() {
+	st.proto.reset()
+	st.method = ""
+	st.rawTarget = ""
+	st.pendingHeader = ""
+	st.pendingHeaderPar = 0
+	st.pendingKey = ""
+	st.pendingKeyPar = 0
+	st.pendingKeyBad = false
+	st.pendingKeyPlain = false
+	st.pendingPart = ""
+	st.hasIdentifiers = false
+	st.hasFormValue = false
+	st.settingNameIdx = 0
+	st.settingBodyIdx = 0
+	st.settingNamed = 0
+	st.settingParsed = 0
+	st.settingEscAngles = false
 }
 
 // SetLegacyJSONStrings reproduces the earlier screening projections in
@@ -283,12 +307,19 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		return HTTPRegionReport{}, err
 	}
 	w.selection = cfg.Selection
+	w.fastSparseSkip = w.sparseActive && w.sparseDropsZeroSignalTopK() &&
+		w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active &&
+		w.semantic == nil && w.sampling.active == 0 && w.budget.business == nil
 	if global && w.probe != nil {
 		if err := w.probe.begin(windows, w.sparseActive); err != nil {
 			return HTTPRegionReport{}, err
 		}
 	}
-	clear(w.out)
+	for i := range w.out {
+		w.out[i].Name = ""
+		w.out[i].Window = ragel.SyntaxWindow{}
+		w.out[i].Prediction = HTTPParamPrediction{}
+	}
 	if len(w.sampling.out) > 0 {
 		clear(w.sampling.out)
 		w.sampling.out = w.sampling.out[:0]
@@ -313,7 +344,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.views.fields = w.views.fields[:0]
 	w.views.references = w.views.references[:0]
-	w.short.first = [httpShortGroupLimit]uint8{}
+	if w.shortDirty {
+		w.short.first = [httpShortGroupLimit]uint8{}
+	}
+	w.shortDirty = true
 	w.short.refs = nil
 	w.views.short = &w.short
 	w.views.useLarge = false
@@ -337,7 +371,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		contentDecoded:     w.context.contentDecoded,
 	}
 	b := &w.frame.batch
-	b.init()
+	b.initFast()
 	b.slots = b.slots[:0]
 	b.rawSlices = b.rawSlices[:0]
 	b.stats = HTTPScanStats{InputBytes: len(rawReq)}
@@ -357,7 +391,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 
 	w.emitReq = rawReq
 	w.emitLim = cfg.Limits
-	w.emitSt = httpEmitState{}
+	if w.emitStDirty {
+		w.emitSt.reset()
+	}
+	w.emitStDirty = true
 	w.queryHPP.reset()
 	w.formHPP.reset()
 	w.cookieHPP.reset()
@@ -649,6 +686,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	case plans.FlowQueryName:
 		st.pendingKey, st.pendingKeyPar = text, id.Parent
 		st.pendingKeyBad = hasBadPairKeyMask(&lf.Raw.Mask)
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, &lf.Raw.Mask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
 	case plans.FlowQueryValue:
@@ -658,6 +696,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		}
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar, st.pendingKeyBad = text, id.Parent, false
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, &lf.Raw.Mask)
 		loc, locIdx, name = LocCookie, 4, text
 		isIdent = !id.Bare
 	case plans.FlowCookieValue:
@@ -668,6 +707,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	case plans.FlowFormName:
 		st.pendingKey, st.pendingKeyPar = text, id.Parent
 		st.pendingKeyBad = hasBadPairKeyMask(&lf.Raw.Mask)
+		st.pendingKeyPlain = isPlainIdentKeyMask(text, &lf.Raw.Mask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
 	case plans.FlowFormValue:
@@ -744,13 +784,14 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
 	if w.context.screen && !isIdent && len(name) > 0 && len(text) > 0 {
+		keyPlain := st.pendingKeyPlain && id.Parent == st.pendingKeyPar
 		if id.Part == plans.FlowQueryValue {
-			w.queryHPP.record(name, text, idx, b.slots)
+			w.queryHPP.recordMasked(name, text, &lf.Raw.Mask, keyPlain, idx, b.slots)
 		} else if id.Part == plans.FlowFormValue {
 			st.hasFormValue = true
-			w.formHPP.record(name, text, idx, b.slots)
+			w.formHPP.recordMasked(name, text, &lf.Raw.Mask, keyPlain, idx, b.slots)
 		} else if id.Part == plans.FlowCookieValue {
-			w.cookieHPP.recordCookie(name, text, idx, b.slots)
+			w.cookieHPP.recordCookieMasked(name, text, keyPlain, idx, b.slots)
 		}
 		if st.pendingKeyBad && id.Parent == st.pendingKeyPar &&
 			(id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue) &&
@@ -1142,13 +1183,17 @@ func (w *HTTPRegionWorkspace) spillShortGroups(refs []httpParamRef) {
 	}
 	w.short.refs = nil
 	w.short.first = [httpShortGroupLimit]uint8{}
+	w.shortDirty = false
 	w.views.short = nil
 	w.views.useLarge = true
 }
 
 func (w *HTTPRegionWorkspace) releaseInput() {
 	w.emitReq = nil
-	w.emitSt = httpEmitState{}
+	if w.emitStDirty {
+		w.emitSt.reset()
+		w.emitStDirty = false
+	}
 	if h := w.structure; h != nil {
 		h.facts = ragel.SyntaxFacts{}
 		h.readings = ragel.Interpretations{}
@@ -1178,6 +1223,7 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 	if w.views.short != nil {
 		w.short.refs = nil
 		clear(w.short.first[:])
+		w.shortDirty = false
 		w.views.short = nil
 	} else if w.views.useLarge {
 		w.views.large.refs = nil

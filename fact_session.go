@@ -69,6 +69,21 @@ func (s *fieldSession) bindPtr(resolve func() (*ragel.FlowPlan, error), kind rag
 	if err = s.cursor.Reset(plan, kind, base, &s.consumer); err != nil {
 		return err
 	}
+	if c := &s.consumer; c.observePtr != nil && c.observe == nil && c.dst == nil &&
+		c.keep == nil && c.actions == nil && c.orderedSignal == nil {
+		c.observePtr = observePtr
+		c.refocus = false
+		c.hasWide = false
+		c.hasActMeta = false
+		c.profile = 0
+		c.coverage = ProjectionProgress{}
+		c.res.factsRef = nil
+		c.res.HasItem = false
+		c.res.liveStats = nil
+		c.res.liveSummary = nil
+		c.res.deferredSketch = ragel.DeferredSketch12{}
+		return nil
+	}
 	s.consumer = fieldProjection{observePtr: observePtr, fold: s.consumer.fold}
 	return nil
 }
