@@ -177,7 +177,7 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 	out.ProtocolAnomaly = w.budget.unsupportedLine || r.wireAnomaly(issues)
 	out.PolicyViolation = uint16(r.PolicyViolation)
 	out.SerializedContent = stats.SerializedContent
-	if r.Business.Known() || r.Business.Modalities != 0 {
+	if r.Business.Known() || r.Business.AppEncrypted || r.Business.Modalities != 0 {
 		biz := r.Business
 		out.Business = &biz
 	}

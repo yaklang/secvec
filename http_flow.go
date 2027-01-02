@@ -674,6 +674,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				loc, name, container = LocBody, pendingPart, httpMultipart
 			case plans.FlowBody, plans.FlowOpaque:
+				proto.biz.observeRawBody(raw)
 				loc, name = LocBody, "_body"
 			default:
 				return

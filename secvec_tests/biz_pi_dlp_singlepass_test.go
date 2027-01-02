@@ -3,7 +3,10 @@
 package secvec_tests
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"reflect"
 	"strings"
@@ -446,5 +449,202 @@ func TestSinglePassDLPSecretPIIAndHardNegatives(t *testing.T) {
 	sqliRes, err := det.DetectResultInto(sqliReq, cfg, nil, &w, secvec.HTTPInputComplete)
 	if err != nil || !sqliRes.Alert || sqliRes.Family != secvec.ClassSQLi {
 		t.Fatalf("SQLi label stolen or missed: got alert=%v family=%q err=%v", sqliRes.Alert, sqliRes.Family, err)
+	}
+}
+
+func makePseudoCipherBytes(seed uint64, n int) []byte {
+	out := make([]byte, n)
+	x := seed ^ 0x9e3779b97f4a7c15
+	for i := range out {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		out[i] = byte(x >> 24)
+	}
+	// Guarantee at least two non-whitespace control bytes and non-magic prefix
+	if n > 0 {
+		out[0] = 0x6b
+	}
+	if n > 5 {
+		out[5] = 0x07
+	}
+	if n > 19 {
+		out[19] = 0x13
+	}
+	return out
+}
+
+func TestSinglePassAppLayerEncryptionAndExpandedBusiness(t *testing.T) {
+	det, err := secvec.DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w secvec.HTTPRegionWorkspace
+	defer w.Close()
+
+	ct96 := makePseudoCipherBytes(0x20270102, 96)
+	ctB64 := base64.StdEncoding.EncodeToString(ct96)
+	ctHex := hex.EncodeToString(ct96)
+	b64u := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
+	jweCompact := b64u([]byte(`{"alg":"RSA-OAEP-256","enc":"A256GCM"}`)) + "." +
+		b64u(makePseudoCipherBytes(1, 32)) + "." +
+		b64u(makePseudoCipherBytes(2, 12)) + "." +
+		b64u(ct96) + "." +
+		b64u(makePseudoCipherBytes(3, 16))
+
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, _ = gzw.Write([]byte(`{"order_id":"ORD-9001","sku_id":"SKU-8","quantity":2,"amount":"199.00"}`))
+	_ = gzw.Close()
+
+	jwt3Part := b64u([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." +
+		b64u([]byte(`{"sub":"u_1001","scope":"pay"}`)) + "." +
+		b64u(makePseudoCipherBytes(4, 32))
+
+	encCases := []struct {
+		name     string
+		raw      []byte
+		wantEnc  bool
+		wantKind secvec.HTTPAppEncryptionKind
+		wantDom  secvec.HTTPBizDomain
+		wantAct  secvec.HTTPBizAction
+	}{
+		{
+			name:     "jwe_compact_5part",
+			raw:      makeHTTPPostReq("pay.example.com", "/api/v1/payment/refund", "application/json", fmt.Sprintf(`{"jwe":%q}`, jweCompact)),
+			wantEnc:  true,
+			wantKind: secvec.AppEncJWE,
+			wantDom:  secvec.BizDomainPayment,
+			wantAct:  secvec.BizActRefund,
+		},
+		{
+			name: "json_aead_wechatpay_v3_envelope",
+			raw: makeHTTPPostReq("pay.example.com", "/api/v1/pay/notify/callback", "application/json",
+				fmt.Sprintf(`{"event_type":"TRANSACTION.SUCCESS","resource":{"algorithm":"AEAD_AES_256_GCM","ciphertext":%q,"nonce":"a1b2c3d4e5f6","associated_data":"transaction"}}`, ctB64)),
+			wantEnc:  true,
+			wantKind: secvec.AppEncJSONAEADEnvelope,
+			wantDom:  secvec.BizDomainPayment,
+			wantAct:  secvec.BizActPayCallback,
+		},
+		{
+			name: "national_sm2_sm4_envelope",
+			raw: makeHTTPPostReq("bank.example.com", "/api/v1/fund/withdraw", "application/json",
+				fmt.Sprintf(`{"alg":"SM2_SM4_SM3","sm4Cipher":%q,"sm4Iv":"00112233445566778899aabbccddeeff"}`, ctB64)),
+			wantEnc:  true,
+			wantKind: secvec.AppEncNationalSMEnvelope,
+			wantDom:  secvec.BizDomainPayment,
+			wantAct:  secvec.BizActWithdrawTransfer,
+		},
+		{
+			name: "rfc8188_aes128gcm_header",
+			raw: []byte(fmt.Sprintf("POST /api/v1/orders/checkout HTTP/1.1\r\nHost: shop.example.com\r\nContent-Encoding: aes128gcm\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\n\r\n%s",
+				len(ct96), string(ct96))),
+			wantEnc:  true,
+			wantKind: secvec.AppEncGatewayCipherHeader,
+			wantDom:  secvec.BizDomainCommerce,
+			wantAct:  secvec.BizActOrderCheckout,
+		},
+		{
+			name:     "pgp_encrypted_message",
+			raw:      makeHTTPPostReq("b2b.example.com", "/gateway.do", "application/pgp-encrypted", "-----BEGIN PGP MESSAGE-----\r\n\r\n"+ctB64+"\r\n-----END PGP MESSAGE-----"),
+			wantEnc:  true,
+			wantKind: secvec.AppEncPGPPKCS7COSE,
+			wantDom:  secvec.BizDomainIntegration,
+			wantAct:  secvec.BizActRPCGateway,
+		},
+		{
+			name:     "opaque_b64_ciphertext_wrapper",
+			raw:      makeHTTPPostReq("m.example.com", "/api/v1/auth/login", "application/json", fmt.Sprintf(`{"d":%q}`, ctB64)),
+			wantEnc:  true,
+			wantKind: secvec.AppEncOpaqueCiphertext,
+			wantDom:  secvec.BizDomainIAM,
+			wantAct:  secvec.BizActLoginSSO,
+		},
+		{
+			name:     "opaque_hex_ciphertext_body",
+			raw:      makeHTTPPostReq("m.example.com", "/api/v1/kyc/verify", "text/plain", ctHex),
+			wantEnc:  true,
+			wantKind: secvec.AppEncOpaqueCiphertext,
+			wantDom:  secvec.BizDomainAccount,
+			wantAct:  secvec.BizActKYCVerify,
+		},
+		// Hard-negative lookalikes (must NOT trigger AppEncrypted)
+		{
+			name:     "hardneg_3part_jwt_not_encrypted",
+			raw:      makeHTTPPostReq("sso.example.com", "/oauth2/token", "application/json", fmt.Sprintf(`{"grant_type":"urn:ietf:params:oauth:grant-type:jwt-bearer","id_token":%q}`, jwt3Part)),
+			wantEnc:  false,
+			wantKind: secvec.AppEncNone,
+			wantDom:  secvec.BizDomainIAM,
+			wantAct:  secvec.BizActTokenExchange,
+		},
+		{
+			name: "hardneg_gzip_transport_compression",
+			raw: []byte(fmt.Sprintf("POST /api/v1/orders/checkout HTTP/1.1\r\nHost: shop.example.com\r\nContent-Encoding: gzip\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+				gzBuf.Len(), gzBuf.String())),
+			wantEnc:  false,
+			wantKind: secvec.AppEncNone,
+			wantDom:  secvec.BizDomainCommerce,
+			wantAct:  secvec.BizActOrderCheckout,
+		},
+		{
+			name:     "hardneg_b64_plaintext_cursor",
+			raw:      makeHTTPPostReq("shop.example.com", "/api/v1/products/search", "application/json", fmt.Sprintf(`{"keyword":"keyboard","cursor":%q}`, base64.StdEncoding.EncodeToString([]byte(`{"page":2,"limit":20,"sort":"price_asc"}`)))),
+			wantEnc:  false,
+			wantKind: secvec.AppEncNone,
+			wantDom:  secvec.BizDomainContent,
+			wantAct:  secvec.BizActSearchQuery,
+		},
+		// Expanded business domains & decoy immunity
+		{
+			name:    "workflow_ticket_approval",
+			raw:     makeHTTPPostReq("oa.example.com", "/api/v1/oa/approval/approve", "application/json", `{"approval_id":"AP-901","approve_status":"approved"}`),
+			wantEnc: false,
+			wantDom: secvec.BizDomainWorkflowCollab,
+			wantAct: secvec.BizActTicketApproval,
+		},
+		{
+			name:    "fintech_orderbook_trade_order",
+			raw:     makeHTTPPostReq("trade.example.com", "/v1/orderbook/orders/execute", "application/json", `{"symbol":"AAPL","order_qty":100,"limit_price":"195.50"}`),
+			wantEnc: false,
+			wantDom: secvec.BizDomainPayment,
+			wantAct: secvec.BizActTradeOrder,
+		},
+		{
+			name:    "oauth2_delete_grant_logout_revoke",
+			raw:     []byte("DELETE /oauth2/grants/550e8400-e29b-41d4-a716-446655440000 HTTP/1.1\r\nHost: sso.example.com\r\n\r\n"),
+			wantEnc: false,
+			wantDom: secvec.BizDomainIAM,
+			wantAct: secvec.BizActLogoutRevoke,
+		},
+		{
+			name:    "decoy_static_bundle_with_payment_login_words",
+			raw:     []byte("GET /static/js/payment-refund-login.chunk.9a8b.js HTTP/1.1\r\nHost: cdn.example.com\r\n\r\n"),
+			wantEnc: false,
+			wantDom: secvec.BizDomainContent,
+			wantAct: secvec.BizActStaticAsset,
+		},
+	}
+
+	for _, tc := range encCases {
+		res, err := det.DetectResultInto(tc.raw, cfg, nil, &w, secvec.HTTPInputComplete)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.name, err)
+		}
+		if res.Business == nil {
+			t.Fatalf("%s: expected non-nil Business context", tc.name)
+		}
+		if res.Business.AppEncrypted != tc.wantEnc || res.Business.EncryptionKind != tc.wantKind {
+			t.Errorf("%s: encryption got (%v, %q, conf=%.2f), want (%v, %q)",
+				tc.name, res.Business.AppEncrypted, res.Business.EncryptionKind, res.Business.EncryptionConfidence, tc.wantEnc, tc.wantKind)
+		}
+		if res.Business.Domain != tc.wantDom || res.Business.Action != tc.wantAct {
+			t.Errorf("%s: business got (%q, %q), want (%q, %q)",
+				tc.name, res.Business.Domain, res.Business.Action, tc.wantDom, tc.wantAct)
+		}
 	}
 }

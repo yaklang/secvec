@@ -154,7 +154,7 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 		return
 	}
 	if id.Part == plans.FlowHeaderValue {
-		if isProtocolObservedHeaderRole(id.PropRole) {
+		if st.proto.shouldObserveHeaderValue(id.PropRole) {
 			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 			hdrName := ""
 			if int(id.Parent) == st.pendingHeaderPar {
@@ -214,7 +214,7 @@ func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, 
 	}
 	v := &e.prefix
 	if id.Part == plans.FlowHeaderValue {
-		if isProtocolObservedHeaderRole(id.PropRole) {
+		if st.proto.shouldObserveHeaderValue(id.PropRole) {
 			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 			hdrName := ""
 			if int(id.Parent) == st.pendingHeaderPar {
@@ -269,7 +269,7 @@ func (p *fieldProjection) CommitDropped(id ragel.FastFieldID, rawStart, rawEnd i
 	c.fields++
 	c.views++
 	c.projected++
-	if id.Part == plans.FlowHeaderValue && isProtocolObservedHeaderRole(id.PropRole) {
+	if id.Part == plans.FlowHeaderValue && p.fast.ws.emitSt.proto.shouldObserveHeaderValue(id.PropRole) {
 		raw := clampRawSlice(p.fast.ws.emitReq, rawStart, rawEnd)
 		st := &p.fast.ws.emitSt
 		hdrName := ""
@@ -451,7 +451,7 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 		}
 	}
 	if id.Part == plans.FlowHeaderValue && isDroppedTransportHeaderRole(id.PropRole) {
-		if isProtocolObservedHeaderRole(id.PropRole) {
+		if w.emitSt.proto.shouldObserveHeaderValue(id.PropRole) {
 			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 			hdrName := ""
 			if int(id.Parent) == w.emitSt.pendingHeaderPar {
@@ -1351,7 +1351,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		if int(id.Parent) == st.pendingHeaderPar {
 			hdrName = st.pendingHeader
 		}
-		if isProtocolObservedHeaderRole(id.PropRole) {
+		if st.proto.shouldObserveHeaderValue(id.PropRole) {
 			st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, text, raw, rawMask, false, false, w.framing.UntrustedClientIPHeaders)
 		}
 		if markHit {
@@ -1440,6 +1440,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 			st.proto.bodyValueCount++
 		}
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
+		st.proto.biz.observeRawBody(raw)
 		loc, locIdx, name = LocBody, 2, "_body"
 	default:
 		return
@@ -1720,7 +1721,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		if int(id.Parent) == st.pendingHeaderPar {
 			hdrName = st.pendingHeader
 		}
-		if isProtocolObservedHeaderRole(id.PropRole) {
+		if st.proto.shouldObserveHeaderValue(id.PropRole) {
 			var boundaryDash, fwdPrefixDanger bool
 			if decStats != nil && w.emitPayloadPlan != nil {
 				if id.PropRole == plans.HeaderContentType {
@@ -1827,6 +1828,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 			fl = &w.emitPayloadPlan.flags
 		}
 		st.proto.observeFastBody(id.Part, len(raw), decStats, fl)
+		st.proto.biz.observeRawBody(raw)
 		loc, locIdx, name = LocBody, 2, "_body"
 	default:
 		return

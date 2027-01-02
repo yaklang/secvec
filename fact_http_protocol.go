@@ -1168,13 +1168,18 @@ func isProtocolObservedHeaderRole(role ragel.Role) bool {
 	case plans.HeaderContentLength, plans.HeaderTransferEncoding, plans.HeaderTE,
 		plans.HeaderTrailer, plans.HeaderConnection, plans.HeaderUpgrade,
 		plans.HeaderWebSocketKey, plans.HeaderWebSocketVersion, plans.HeaderHTTP2Settings,
-		plans.HeaderAccept, plans.HeaderContentType, plans.HeaderAPIKey,
-		plans.HeaderAdmin, plans.HeaderPrincipal, plans.HeaderFrom,
+		plans.HeaderAccept, plans.HeaderContentType, plans.HeaderContentEncoding,
+		plans.HeaderRPC, plans.HeaderConnect, plans.HeaderSignature, plans.HeaderAuth,
+		plans.HeaderAPIKey, plans.HeaderAdmin, plans.HeaderPrincipal, plans.HeaderFrom,
 		plans.HeaderForwardedPrefix, plans.HeaderRequestedWith, plans.HeaderIPAlias,
 		plans.HeaderResponseOnly, plans.HeaderHost, plans.HeaderTrust:
 		return true
 	}
 	return false
+}
+
+func (p *httpProtocolFacts) shouldObserveHeaderValue(role ragel.Role) bool {
+	return isProtocolObservedHeaderRole(role) || p.biz.pendingEncHdr != 0
 }
 
 func (p *httpProtocolFacts) observeFastBody(part ragel.FlowPart, rawLen int, st *ragel.CompactZeroStats, fl *payloadFlagIDs) {
@@ -1223,6 +1228,7 @@ func isContradictoryAcceptPair(accepts [][]byte) bool {
 }
 
 func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ragel.Class, hdrName, text string, raw []byte, rawMask *[4]uint64, boundaryDash, fwdPrefixDanger, untrustedEdge bool) {
+	p.biz.observeRequestHeader(propRole, hdrName, raw)
 	switch propRole {
 	case plans.HeaderContentLength:
 		v, leadingZero, ok := parseStrictUnsignedInt(text)
@@ -2251,6 +2257,7 @@ func (p *httpProtocolFacts) observeChunkSurplus(raw []byte) {
 func (p *httpProtocolFacts) observeHeaderName(propRole ragel.Role, propClass ragel.Class, text string, nameLen int) {
 	p.request.headers++
 	p.lastHdrName = text
+	p.biz.observeHeaderName(propRole, text)
 	if p.seenHdrCount < len(p.seenHdrNames) && len(text) > 0 {
 		p.seenHdrNames[p.seenHdrCount] = text
 		p.seenHdrCount++
@@ -2508,6 +2515,7 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 				p.formUpload.observeKV(hdrName, text)
 			}
 		} else if len(raw) > 0 {
+			p.biz.observeRawBody(raw)
 			if pl, _ := httpPayloadActions(); pl != nil && res.liveAct.Available(ragel.TrackRaw) {
 				fl := &pl.flags
 				if res.liveAct.Flag(ragel.TrackRaw, fl.bodyEmbeddedHTTP) {

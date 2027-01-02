@@ -139,7 +139,7 @@ func (d *HTTPDetector) DetectHTTPExchangeResultInto(
 			_, _ = w.session.Feed(rawResp, true)
 		}
 		biz := proto.finalizeBusinessContext()
-		if biz.Known() || biz.Modalities != 0 {
+		if biz.Known() || biz.AppEncrypted || biz.Modalities != 0 {
 			res.Business = &biz
 		}
 	}
