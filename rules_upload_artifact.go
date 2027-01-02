@@ -862,8 +862,8 @@ func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, re
 	}
 
 	// 7. Binary ustar & structured archive (TAR link / ZIP overlapping / central-dir / polyglot / MIME-sniff) invariants
-	hasBinaryZIP := len(raw) >= 30 && maskLetter(m, 'p') && maskLetter(m, 'k') && m[0]&(1<<1|1<<3|1<<5) != 0
-	hasTarUstar := len(raw) >= 263 && raw[257] == 'u'
+	hasBinaryZIP := len(raw) >= 30 && maskHas(m, 'P') && maskHas(m, 'K') && m[0]&(1<<1|1<<3|1<<5) != 0
+	hasTarUstar := len(raw) >= 263 && raw[257] == 'u' && raw[258] == 's' && raw[259] == 't' && raw[260] == 'a' && raw[261] == 'r'
 	hasArchiveText := len(raw) <= 1024 && (uploadLinkname.possible(m) ||
 		maskLetter(m, 'p') && maskLetter(m, 'k') &&
 			(maskHas(m, 3) && maskHas(m, 4) || maskHas(m, '\\') && maskLetter(m, 'x') && maskHas(m, '3') && maskHas(m, '4')))

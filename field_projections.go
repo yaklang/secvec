@@ -187,11 +187,15 @@ func (a assignmentInput) formSuffix(field []byte, start int, dst []byte) []byte 
 // Absence of LF on a full projected spelling also proves absence on
 // its suffix. A presence bit on the prefix alone proves nothing.
 func (a assignmentInput) formLine(field []byte, start int, dst []byte) ([]byte, bool) {
-	if len(field)-start > cap(dst) {
-		return field[start:], false
+	src := field[start:]
+	if len(src) > cap(dst) {
+		return src, false
+	}
+	if findByte(src, '%') < 0 && findByte(src, '+') < 0 {
+		return src, findByte(src, '\n') < 0
 	}
 	var seen [4]uint64
-	b, ok := formContainerPlan.Decode(dst[:0], field[start:], &seen)
+	b, ok := formContainerPlan.Decode(dst[:0], src, &seen)
 	return b, ok && !maskHas(&seen, '\n')
 }
 

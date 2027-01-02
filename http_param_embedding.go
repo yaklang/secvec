@@ -237,17 +237,21 @@ const (
 
 type httpFieldMeta struct {
 	// Hot fields packed into cache line 0 (touched on every emitted field).
-	rawWidth                            int
-	parent                              uint64
-	scope                               int
-	fit, risk                           float32
-	container, shape                    uint8
-	identifier, truncated               bool
+	rawWidth              int
+	parent                uint64
+	scope                 int
+	depth                 int
+	fit, risk             float32
+	container, shape      uint8
+	component             uint8
+	identifier, truncated bool
+	coldDirty             bool
+
+	// Cold fields (zeroed on reuse only when coldDirty is true).
 	overflow, broken, conflict          bool
 	noTrack, unstable, residual         bool
 	benignSerialized, benignUnsignedJWT bool
 	encodedLabels, dotQuote             bool
-	depth                               int
 	invalidEscapes, agreement           float32
 	layers, copies                      uint8
 
@@ -276,7 +280,7 @@ type httpFieldMeta struct {
 	fileContent, fastScalar, terminalCommand    bool
 	cookieFragment                              bool
 	argument                                    ragel.SyntaxLanguage
-	component, envelope                         uint8
+	envelope                                    uint8
 	layoutEscapes                               uint16
 	document                                    uint32 // first slot of this JSON frame or part
 	reportEntry                                 int    // one-based entry ordinal, shared by nested failure data
@@ -484,23 +488,26 @@ func (v *httpParamViews) appendFast(rawWidth int, container uint8, isIdent, trun
 		m.component = comp
 		m.identifier = isIdent
 		m.truncated = truncated
-		m.overflow = false
-		m.broken = false
-		m.conflict = false
-		m.noTrack = false
-		m.unfolded = false
-		m.benignSerialized = false
-		m.benignUnsignedJWT = false
-		m.invalidEscapes = 0
-		m.layers = 0
-		m.residual = false
-		m.unstable = false
-		m.agreement = 0
-		m.reqHeaderID = 0
-		m.keyFacts = httpKeyFacts{}
-		m.nameBinding = 0
-		m.nameUses = 0
-		m.island = fieldIsland{}
+		if m.coldDirty {
+			m.coldDirty = false
+			m.overflow = false
+			m.broken = false
+			m.conflict = false
+			m.noTrack = false
+			m.unfolded = false
+			m.benignSerialized = false
+			m.benignUnsignedJWT = false
+			m.invalidEscapes = 0
+			m.layers = 0
+			m.residual = false
+			m.unstable = false
+			m.agreement = 0
+			m.reqHeaderID = 0
+			m.keyFacts = httpKeyFacts{}
+			m.nameBinding = 0
+			m.nameUses = 0
+			m.island = fieldIsland{}
+		}
 		return m
 	}
 	v.fields = append(v.fields, httpFieldMeta{
@@ -534,18 +541,23 @@ type shortGroupEntry struct {
 
 func shortGroupBucket(m *httpFieldMeta, name string) uint8 {
 	h := len(name) + m.scope + int(m.parent)
-	if len(name) > 0 {
-		h += int(name[0])*23 + int(name[len(name)-1])
+	if n := len(name); n > 0 {
+		h += int(name[0])*31 + int(name[n>>1])*17 + int(name[n-1])
 	}
 	return uint8(h & (httpShortGroupLimit - 1))
 }
 
 func (s *httpShortGroups) entry(w *httpParamViews, i int) uint8 {
 	x, m := &s.refs[i], &w.fields[i]
-	for pos := s.first[shortGroupBucket(m, x.name)]; pos != 0; {
+	return s.entryBucket(w, m, x.loc, x.name, shortGroupBucket(m, x.name))
+}
+
+func (s *httpShortGroups) entryBucket(w *httpParamViews, m *httpFieldMeta, loc ParamLocation, name string, h uint8) uint8 {
+	refs, fields := s.refs, w.fields
+	for pos := s.first[h]; pos != 0; {
 		j := pos - 1
-		y, n := &s.refs[j], &w.fields[j]
-		if m.scope == n.scope && m.parent == n.parent && x.loc == y.loc && x.name == y.name {
+		y, n := &refs[j], &fields[j]
+		if m.scope == n.scope && m.parent == n.parent && loc == y.loc && name == y.name {
 			return pos
 		}
 		pos = s.entries[j].next
@@ -570,10 +582,12 @@ type httpGroupStats struct {
 func (f *httpFieldMeta) capture(v ragel.ViewRelation) {
 	if v.PercentSigns > 0 {
 		f.invalidEscapes = 1 - clamp01(float64(v.URLBytes/3)/float64(v.PercentSigns))
+		f.coldDirty = true
 	}
 	if !v.Active {
 		return
 	}
+	f.coldDirty = true
 	f.layers = uint8(min(4, max(1, v.Depth)))
 	f.residual = v.Residual
 	a, b := v.Raw, v.Decoded
@@ -589,10 +603,12 @@ func (f *httpFieldMeta) captureLive(st *ragel.StreamStats, act ragel.ActionFacts
 	}
 	if p := int(st.Freq['%']); p > 0 {
 		f.invalidEscapes = 1 - clamp01(float64(st.URLEncBytes/3)/float64(p))
+		f.coldDirty = true
 	}
 	if !st.HasDecoded {
 		return
 	}
+	f.coldDirty = true
 	f.layers = uint8(min(4, max(1, st.NestedLayers)))
 	f.residual = st.NormByteMask['%'>>6]&(uint64(1)<<('%'&63)) != 0
 	f.unstable = charType(st.BytesTotal, st.Digits, st.Alphas, st.Slashes, st.Spaces) !=
@@ -766,11 +782,11 @@ func (t *httpFieldTotals) observeShapeZeroAt(w *httpParamViews, i int, locIdx in
 	m.shape, m.fit = shape, fit
 	m.risk = 0
 	if s := w.short; s != nil {
-		slot := s.entry(w, i)
+		h := shortGroupBucket(m, name)
+		slot := s.entryBucket(w, m, loc, name, h)
 		if slot == 0 {
 			slot = uint8(i + 1)
 			t.groups++
-			h := shortGroupBucket(m, name)
 			s.entries[i] = shortGroupEntry{s.first[h], httpGroupStats{shape: shape}}
 			s.first[h] = slot
 		} else {
@@ -802,11 +818,11 @@ func (t *httpFieldTotals) observeShapeAt(w *httpParamViews, i int, locIdx int, l
 	m.shape, m.fit = shape, fit
 	m.risk = risk
 	if s := w.short; s != nil {
-		slot := s.entry(w, i)
+		h := shortGroupBucket(m, name)
+		slot := s.entryBucket(w, m, loc, name, h)
 		if slot == 0 {
 			slot = uint8(i + 1)
 			t.groups++
-			h := shortGroupBucket(m, name)
 			s.entries[i] = shortGroupEntry{s.first[h], httpGroupStats{shape: shape}}
 			s.first[h] = slot
 		} else {
@@ -928,7 +944,10 @@ func (t *httpFieldTotals) finishPrefixSnapshot(w *httpParamViews, i int, loc int
 func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef, v *[88]float32, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
 	m := &w.fields[i]
 	if f.loc == LocHeader && m.reqHeaderID == 0 {
-		m.reqHeaderID = lookupStaticReqHeaderID(f.name)
+		if id := lookupStaticReqHeaderID(f.name); id != 0 {
+			m.reqHeaderID = id
+			m.coldDirty = true
+		}
 	}
 	m.admitKey(f.name)
 	loc := locationIndex(f.loc)

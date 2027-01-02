@@ -73,6 +73,7 @@ func (m *httpFieldMeta) admitKey(name string) {
 	if m.keyFacts.binding != 0 {
 		return
 	}
+	m.coldDirty = true
 	if id := int(m.reqHeaderID); id != 0 && id < len(staticReqHeaderBinding) {
 		m.keyFacts = staticReqHeaderBinding[id]
 		return
@@ -96,6 +97,7 @@ func (m *httpFieldMeta) binding(name string) bindingRole {
 	if m.nameBinding == 0 {
 		m.admitKey(name)
 		m.nameBinding, m.nameUses = m.keyFacts.binding, m.keyFacts.uses
+		m.coldDirty = true
 	}
 	return m.nameBinding
 }

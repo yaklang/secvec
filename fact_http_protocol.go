@@ -176,6 +176,7 @@ type httpProtoJSON struct {
 	jsonConstructorDepth   uint8
 	jsonPendingSensKey     bool
 	jsonPendingSensScope   int32
+	jsonPendingAny         bool
 	jsonArrAuthKey         string
 	jsonArrAuthVal         string
 	jsonArrAuthDepth       uint8
@@ -295,14 +296,38 @@ func hppPairConflict(root, a, b []byte, caseDiff bool) bool {
 	return false
 }
 
+var (
+	protoLitChunked   = ragel.CompileFoldedLiteral("chunked")
+	protoLitXAdmin    = ragel.CompileFoldedLiteral("x-admin")
+	protoLitXAuth     = ragel.CompileFoldedLiteral("x-auth")
+	protoLitXFwd      = ragel.CompileFoldedLiteral("x-forwarded")
+	protoLitMultipart = ragel.CompileFoldedLiteral("multipart/")
+	protoLitLoopback  = ragel.CompileFoldedLiteral("127.0.0.1")
+	protoLitLocalhost = ragel.CompileFoldedLiteral("localhost")
+	protoLitPct5B     = ragel.CompileFoldedLiteral("%5b")
+	protoLitDotDot    = ragel.CompileFoldedLiteral("..")
+	protoLitEtc       = ragel.CompileFoldedLiteral("/etc/")
+	protoLitProc      = ragel.CompileFoldedLiteral("/proc/")
+	protoLitProto     = ragel.CompileFoldedLiteral("__proto__")
+)
+
 func hppSingleValConflict(root, val []byte) bool {
+	return hppSingleValConflictMasked(root, val, nil)
+}
+
+func hppSingleValConflictMasked(root, val []byte, valMask *[4]uint64) bool {
 	if len(val) == 0 || len(val) > 256 {
 		return false
+	}
+	var hasPct bool
+	if valMask != nil {
+		hasPct = maskHas(valMask, '%')
+	} else {
+		hasPct = findByte(val, '%') >= 0
 	}
 	// 1. Single comma-joined authority value: role=user,admin / price=100,1 / role=user%2cadmin
 	var decBuf [256]byte
 	uv := val
-	hasPct := findByte(val, '%') >= 0
 	if hasPct {
 		uv = urlUnquoteLoose(val, true, decBuf[:0])
 	}
@@ -312,22 +337,24 @@ func hppSingleValConflict(root, val []byte) bool {
 		}
 	}
 	// 2. Semicolon-embedded HPP inside query/form value: role=user;role=admin / id=1;id=admin
-	if semi := findByte(val, ';'); semi > 0 && findByte(val[semi+1:], '=') > 0 &&
-		findByte(val, ' ') < 0 && findByte(val, '<') < 0 && findByte(val, '"') < 0 && findByte(val, '\'') < 0 {
-		v0 := val[:semi]
-		rem := val[semi+1:]
-		for len(rem) > 0 {
-			seg, tail, more := takeOperand(rem, ';')
-			if eq := findByte(seg, '='); eq > 0 {
-				k2, v2 := seg[:eq], seg[eq+1:]
-				if eqFoldASCII(k2, string(root)) && string(v0) != string(v2) {
-					return true
+	if (valMask == nil || maskHas(valMask, ';')) && (valMask == nil || maskHas(valMask, '=')) {
+		if semi := findByte(val, ';'); semi > 0 && findByte(val[semi+1:], '=') > 0 &&
+			findByte(val, ' ') < 0 && findByte(val, '<') < 0 && findByte(val, '"') < 0 && findByte(val, '\'') < 0 {
+			v0 := val[:semi]
+			rem := val[semi+1:]
+			for len(rem) > 0 {
+				seg, tail, more := takeOperand(rem, ';')
+				if eq := findByte(seg, '='); eq > 0 {
+					k2, v2 := seg[:eq], seg[eq+1:]
+					if eqFoldASCII(k2, string(root)) && string(v0) != string(v2) {
+						return true
+					}
 				}
+				if !more {
+					break
+				}
+				rem = tail
 			}
-			if !more {
-				break
-			}
-			rem = tail
 		}
 	}
 	// 3. Percent-encoded '&'/';' embedded HPP: role=user%26role=admin / role=user%2526role=admin
@@ -690,13 +717,26 @@ func (a *httpParamConflictLedger) recordMode(name string, val string, valMask *[
 		}
 		root = name[:i]
 	}
-	if !cookieOnly && a.replacement == 0 && a.setting == 0 &&
-		(valMask == nil || valMask[0]&((uint64(1)<<',')|(uint64(1)<<';')|(uint64(1)<<'%')) != 0) {
-		rb := unsafe.Slice(unsafe.StringData(root), len(root))
-		vb := unsafe.Slice(unsafe.StringData(val), len(val))
-		if hppSingleValConflict(rb, vb) {
-			a.replacement = slotIdx + 1
-			return
+	if !cookieOnly && a.replacement == 0 && a.setting == 0 {
+		maySingle := valMask == nil
+		if !maySingle {
+			if valMask[0]&((uint64(1)<<',')|(uint64(1)<<';')) != 0 {
+				maySingle = true
+			} else if valMask[0]&(uint64(1)<<'%') != 0 {
+				// Percent-encoded ',', '&', ';', or double-encoded '%' require
+				// %2c, %26, %3b, or %25 respectively (containerPlan decodes %XX only).
+				maySingle = (maskHas(valMask, '2') && (maskHas(valMask, '5') || maskHas(valMask, '6') || maskLetter(valMask, 'c'))) ||
+					(maskHas(valMask, '3') && maskLetter(valMask, 'b')) ||
+					maskHas(valMask, '&')
+			}
+		}
+		if maySingle {
+			rb := unsafe.Slice(unsafe.StringData(root), len(root))
+			vb := unsafe.Slice(unsafe.StringData(val), len(val))
+			if hppSingleValConflictMasked(rb, vb, valMask) {
+				a.replacement = slotIdx + 1
+				return
+			}
 		}
 	}
 	if i == len(name) && !a.orderDirty {
@@ -706,8 +746,9 @@ func (a *httpParamConflictLedger) recordMode(name string, val string, valMask *[
 			a.count = 1
 			return
 		}
+		var fbits uint64
 		if a.count >= 4 {
-			fbits := foldBloomBits(root)
+			fbits = foldBloomBits(root)
 			if a.foldBloom&fbits != fbits {
 				if a.count < len(a.names) {
 					a.names[a.count] = root
@@ -718,28 +759,48 @@ func (a *httpParamConflictLedger) recordMode(name string, val string, valMask *[
 				return
 			}
 		}
-		owner := a.identity(root)
-		if owner == 0 {
+		nLen := len(root)
+		r0 := root[0] | 0x20
+		hasFold := false
+		for k := 0; k < a.count; k++ {
+			prev := a.names[k]
+			if len(prev) != nLen || (prev[0]|0x20) != r0 {
+				continue
+			}
+			if prev == root {
+				if a.setting == 0 {
+					first := a.firstSlot[k]
+					if first >= 0 && first != slotIdx && first < len(slots) {
+						rb := unsafe.Slice(unsafe.StringData(root), nLen)
+						fv := slots[first].value
+						fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
+						vb := unsafe.Slice(unsafe.StringData(val), len(val))
+						if hppPairConflict(rb, fb, vb, false) {
+							a.setting, a.settingAt = uint8(k+1), slotIdx+1
+						}
+					}
+				}
+				return
+			}
+			if a.setting == 0 && !hasFold && eqFoldASCII(unsafe.Slice(unsafe.StringData(root), nLen), prev) {
+				hasFold = true
+			}
+		}
+		if a.count == len(a.names) {
 			return
 		}
-		idx := int(owner - 1)
-		if a.firstSlot[idx] < 0 {
-			a.firstSlot[idx] = slotIdx
+		a.names[a.count] = root
+		a.firstSlot[a.count] = slotIdx
+		if a.count >= 4 {
+			a.foldBloom |= fbits
+		}
+		a.count++
+		if a.count == 4 {
+			a.seedFoldBloom()
+		}
+		if hasFold {
 			// Check case-folded duplicate authority conflicts (e.g. Role=user&role=admin).
 			a.checkFoldAuthorityConflict(root, root, val, slotIdx, slots)
-			return
-		}
-		if a.setting == 0 {
-			first := a.firstSlot[idx]
-			if first != slotIdx && first < len(slots) {
-				rb := unsafe.Slice(unsafe.StringData(root), len(root))
-				fv := slots[first].value
-				fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
-				vb := unsafe.Slice(unsafe.StringData(val), len(val))
-				if hppPairConflict(rb, fb, vb, false) {
-					a.setting, a.settingAt = owner, slotIdx+1
-				}
-			}
 		}
 		return
 	}
@@ -1410,7 +1471,7 @@ func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ra
 			p.smuggling |= HTTPSmuggleTEObfuscated
 		}
 	case plans.HeaderTE:
-		if containsMIMEFoldASCII(raw, "chunked") {
+		if (rawMask == nil || (maskLetter(rawMask, 'c') && maskLetter(rawMask, 'k'))) && protoLitChunked.Index(raw) >= 0 {
 			p.teHeaderChunked = true
 		}
 	case plans.HeaderTrailer:
@@ -1435,7 +1496,8 @@ func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ra
 	case plans.HeaderConnection:
 		p.connVal = text
 		if !eqFoldTrimJSONKey(text, "keep-alive") && !eqFoldTrimJSONKey(text, "close") &&
-			(containsMIMEFoldASCII(raw, "x-admin") || containsMIMEFoldASCII(raw, "x-auth") || containsMIMEFoldASCII(raw, "x-forwarded")) {
+			(rawMask == nil || (maskHas(rawMask, '-') && maskLetter(rawMask, 'x'))) &&
+			(protoLitXAdmin.Index(raw) >= 0 || protoLitXAuth.Index(raw) >= 0 || protoLitXFwd.Index(raw) >= 0) {
 			p.trust |= HTTPTrustMultiHeaderConflict
 			p.trustConflictAlert = true
 		}
@@ -1461,7 +1523,9 @@ func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ra
 		} else if p.ctCount > 1 && len(text) > 0 && len(p.firstCT) > 0 && !eqFoldTrimJSONKey(text, p.firstCT) {
 			p.smuggling |= HTTPSmuggleTEObfuscated
 		}
-		if containsMIMEFoldASCII(raw, "multipart/") {
+		if len(raw) >= 10 &&
+			(rawMask == nil || (maskHas(rawMask, '/') && maskLetter(rawMask, 'm') && maskLetter(rawMask, 'u') && maskLetter(rawMask, 'r'))) &&
+			protoLitMultipart.Index(raw) >= 0 {
 			p.isMultipart = true
 		}
 		if boundaryDash && len(raw) >= 11 &&
@@ -1499,7 +1563,8 @@ func (p *httpProtocolFacts) observeHeaderValue(propRole ragel.Role, propClass ra
 			p.trust |= HTTPTrustSyntaxInjection
 		}
 	case plans.HeaderIPAlias:
-		if containsMIMEFoldASCII(raw, "127.0.0.1") || containsMIMEFoldASCII(raw, "localhost") {
+		if ((rawMask == nil || (maskHas(rawMask, '.') && maskHas(rawMask, '1') && maskHas(rawMask, '2') && maskHas(rawMask, '7') && maskHas(rawMask, '0'))) && protoLitLoopback.Index(raw) >= 0) ||
+			((rawMask == nil || (maskLetter(rawMask, 'l') && maskLetter(rawMask, 'h') && maskLetter(rawMask, 's'))) && protoLitLocalhost.Index(raw) >= 0) {
 			p.trust |= HTTPTrustLoopbackSpoof
 			p.trustConflictAlert = true
 		}
@@ -2035,18 +2100,281 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			p.jsonArrAuthDepth = 0
 			p.jsonArrAuthHasVal = false
 		}
-		p.jsonPendingCL = false
-		p.jsonPendingTE = false
-		p.jsonPendingMethod = false
-		p.jsonPendingTypeKey = 0
-		p.jsonPendingAlg = false
-		p.jsonPendingKid = false
-		p.jsonPendingNoSQLOp = 0
-		p.jsonPendingUpload = 0
-		p.jsonPendingSensKey = false
+		if p.jsonPendingAny {
+			p.jsonPendingCL = false
+			p.jsonPendingTE = false
+			p.jsonPendingMethod = false
+			p.jsonPendingTypeKey = 0
+			p.jsonPendingAlg = false
+			p.jsonPendingKid = false
+			p.jsonPendingNoSQLOp = 0
+			p.jsonPendingUpload = 0
+			p.jsonPendingSensKey = false
+			p.jsonPendingAny = false
+		}
 		p.jsonCurIdx = -1
 		p.jsonDupIdx = -1
 		p.jsonDupActive = false
+		if scopeTag == plans.JSONObjectScope && !p.jsonRootScopeSet {
+			p.jsonRootScope = scopeID
+			p.jsonRootScopeSet = true
+		}
+
+		// Fast single-pass path for clean ASCII JSON keys (99.9% of traffic):
+		// computes lowercase FNV-1a hash + lowercase key view in one pass, then
+		// dispatches all object-key rules with one string switch (0 allocs).
+		m := len(text)
+		var lowBuf [32]byte
+		fastKey := m > 0 && m <= 256 && text[0] > 0x20 && text[0] < 0x7f && text[m-1] > 0x20 && text[m-1] < 0x7f
+		var fastHash uint64 = 14695981039346656037
+		hasUpper := false
+		if fastKey {
+			const prime64 uint64 = 1099511628211
+			if m <= len(lowBuf) {
+				for i := 0; i < m; i++ {
+					c := text[i]
+					if c <= 0x1f || c >= 0x7f || c == '\\' {
+						fastKey = false
+						break
+					}
+					if c >= 'A' && c <= 'Z' {
+						hasUpper = true
+						c += 'a' - 'A'
+					}
+					lowBuf[i] = c
+					fastHash ^= uint64(c)
+					fastHash *= prime64
+				}
+			} else {
+				for i := 0; i < m; i++ {
+					c := text[i]
+					if c <= 0x1f || c >= 0x7f || c == '\\' {
+						fastKey = false
+						break
+					}
+					if c >= 'A' && c <= 'Z' {
+						hasUpper = true
+						c += 'a' - 'A'
+					}
+					fastHash ^= uint64(c)
+					fastHash *= prime64
+				}
+			}
+		}
+
+		if fastKey {
+			lk := text
+			if hasUpper && m <= len(lowBuf) {
+				lk = unsafe.String(&lowBuf[0], m)
+			}
+			if scopeTag == plans.JSONObjectScope {
+				if m <= len(lowBuf) {
+					switch lk {
+					// Schema bomb keys (exact-case checked for camelCase variants)
+					case "anyof":
+						if text == "anyOf" && p.jsonSchemaAnyOneAll < 255 {
+							p.jsonSchemaAnyOneAll++
+						}
+					case "oneof":
+						if text == "oneOf" && p.jsonSchemaAnyOneAll < 255 {
+							p.jsonSchemaAnyOneAll++
+						}
+					case "allof":
+						if text == "allOf" && p.jsonSchemaAnyOneAll < 255 {
+							p.jsonSchemaAnyOneAll++
+						}
+					case "$ref":
+						if text == "$ref" && p.jsonSchemaRefs < 255 {
+							p.jsonSchemaRefs++
+						}
+					case "$defs", "definitions":
+						if (text == "$defs" || text == "definitions") && p.jsonSchemaDefs < 255 {
+							p.jsonSchemaDefs++
+						}
+					case "properties":
+						if text == "properties" && p.jsonSchemaProps < 255 {
+							p.jsonSchemaProps++
+						}
+					case "type":
+						if text == "type" && p.jsonSchemaTypes < 255 {
+							p.jsonSchemaTypes++
+						}
+					case "$id":
+						if text == "$id" {
+							p.jsonSchemaFlags |= 1
+						}
+					case "components":
+						if text == "components" {
+							p.jsonSchemaFlags |= 2
+						}
+					// Proto pollution
+					case "__proto__":
+						p.jsonProtoDepth = scopeDepth
+					case "constructor":
+						p.jsonConstructorDepth = scopeDepth
+					case "prototype":
+						if p.jsonConstructorDepth != 0 && scopeDepth > p.jsonConstructorDepth {
+							p.jsonProtoDepth = scopeDepth
+						}
+					// Upload tuple keys
+					case "filename", "file", "file_name", "upload_file":
+						p.jsonPendingUpload, p.jsonPendingUploadScope = 1, scopeID
+						p.jsonPendingAny = true
+					case "content_type", "contenttype", "content-type", "mime", "mime_type", "mimetype":
+						p.jsonPendingUpload, p.jsonPendingUploadScope = 2, scopeID
+						p.jsonPendingAny = true
+					case "content", "data":
+						p.jsonPendingUpload, p.jsonPendingUploadScope = 3, scopeID
+						p.jsonPendingAny = true
+					case "body":
+						p.jsonPendingUpload, p.jsonPendingUploadScope = 3, scopeID
+						p.jsonPendingAny = true
+						p.jsonSawBody = true
+					// Deser / polymorphic type keys
+					case "@type", "__type", "@class", "_class", "__class__", "classname", "class_name", "typename", "type_name":
+						p.jsonPendingTypeKey = 1
+						p.jsonPendingKeyScope = scopeID
+						p.jsonPendingAny = true
+					case "$type", "$class":
+						p.jsonPendingTypeKey = 2
+						p.jsonPendingKeyScope = scopeID
+						p.jsonPendingAny = true
+					case "py/object", "py/reduce", "py/newobj", "__reduce__", "__reduce_ex__":
+						p.jsonDeser = true
+					// Method override & JWT keys
+					case "_method", "http_method", "x-http-method-override":
+						p.jsonPendingMethod = true
+						p.jsonPendingKeyScope = scopeID
+						p.jsonPendingAny = true
+					case "alg":
+						p.jsonPendingAlg = true
+						p.jsonPendingKeyScope = scopeID
+						p.jsonPendingAny = true
+					case "kid":
+						p.jsonPendingKid = true
+						p.jsonPendingKeyScope = scopeID
+						p.jsonPendingAny = true
+					case "payload", "claims":
+						p.jsonSawJWTPayload = true
+						if p.jsonSawAlgNone {
+							p.jsonAuthTamper = true
+						}
+					// Embedded HTTP envelope keys
+					case "headers":
+						p.jsonSawHeaders = true
+						p.jsonHeadersParent = parent
+						p.jsonTupleExpectCL = false
+						p.jsonTupleExpectTE = false
+					case "content-length":
+						p.jsonPendingCL = true
+						p.jsonPendingCLPar = parent
+						p.jsonPendingAny = true
+					case "transfer-encoding":
+						p.jsonPendingTE = true
+						p.jsonPendingTEPar = parent
+						p.jsonPendingAny = true
+					// MongoDB operator keys
+					case "$where", "$expr", "$function", "$accumulator":
+						p.jsonNoSQLOp = true
+					case "$ne":
+						if scopeID != p.jsonRootScope {
+							p.jsonPendingNoSQLOp = 1
+							p.jsonPendingNoSQLScope = scopeID
+							p.jsonPendingAny = true
+						}
+					case "$gt", "$gte", "$lt", "$lte", "$nin":
+						if scopeID != p.jsonRootScope {
+							p.jsonPendingNoSQLOp = 2
+							p.jsonPendingNoSQLScope = scopeID
+							p.jsonPendingAny = true
+						}
+					case "$regex":
+						if scopeID != p.jsonRootScope {
+							p.jsonPendingNoSQLOp = 3
+							p.jsonPendingNoSQLScope = scopeID
+							p.jsonPendingAny = true
+						}
+					}
+				}
+				if m > 10 && m <= 96 && (text[0] == '_' || text[0] == 'c' || text[0] == 'C') &&
+					(rawMask == nil || maskHas(rawMask, '.') || maskHas(rawMask, '[')) &&
+					isDottedProtoPollutionKey(text) {
+					p.jsonDeser = true
+				}
+				if slots != nil {
+					var sens uint16
+					if m >= 2 && m <= 11 {
+						sens = classifySensitiveJSONKeyASCII(lk)
+					}
+					if sens != 0 {
+						p.jsonPendingSensKey = true
+						p.jsonPendingSensScope = scopeID
+						p.jsonPendingAny = true
+						if sens&jsonKeyFlagAuth != 0 {
+							p.jsonArrAuthKey = text
+							p.jsonArrAuthDepth = scopeDepth
+							p.jsonArrAuthHasVal = false
+						}
+					}
+					nlen := uint16(m)
+					bloomBit := uint64(1) << (uint(fastHash^(uint64(scopeID)*0x9e3779b97f4a7c15)) & 63)
+					found := -1
+					if p.jsonKeyBloom&bloomBit != 0 {
+						for i := 0; i < p.jsonKeyCount; i++ {
+							if slots[i].scopeID == scopeID && slots[i].normHash == fastHash && slots[i].normLen == nlen {
+								found = i
+								break
+							}
+						}
+					}
+					if found >= 0 {
+						p.jsonDupIdx = found
+						p.jsonDupScope = scopeID
+						p.jsonDupFlags = slots[found].flags | sens
+						p.jsonDupActive = true
+						if p.jsonDupFlags&(jsonKeyFlagEscaped|jsonKeyFlagPadded) != 0 {
+							p.jsonParserDiff = true
+							if p.jsonDupFlags&jsonKeyFlagAuth != 0 {
+								p.jsonAuthTamper = true
+							}
+						}
+					} else if p.jsonKeyCount < len(slots) {
+						idx := p.jsonKeyCount
+						p.jsonKeyCount++
+						p.jsonKeyBloom |= bloomBit
+						slots[idx] = jsonKeySlot{
+							scopeID:  scopeID,
+							normHash: fastHash,
+							normLen:  nlen,
+							flags:    0,
+						}
+						p.jsonCurIdx = idx
+						p.jsonCurScope = scopeID
+					}
+				}
+			} else if m <= len(lowBuf) {
+				switch lk {
+				case "body":
+					p.jsonSawBody = true
+				case "headers":
+					p.jsonSawHeaders = true
+					p.jsonHeadersParent = parent
+					p.jsonTupleExpectCL = false
+					p.jsonTupleExpectTE = false
+				case "content-length":
+					p.jsonPendingCL = true
+					p.jsonPendingCLPar = parent
+					p.jsonPendingAny = true
+				case "transfer-encoding":
+					p.jsonPendingTE = true
+					p.jsonPendingTEPar = parent
+					p.jsonPendingAny = true
+				}
+			}
+			return
+		}
+
+		// Slow path: padded, escaped, non-ASCII, empty, or >256B keys.
 		if scopeTag == plans.JSONObjectScope && len(text) >= 4 && len(text) <= 96 {
 			switch text[0] {
 			case '_', 'c', 'C', 'p', 'P', ' ', '\t':
@@ -2068,26 +2396,23 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 				switch {
 				case isUploadFilenameKey(text):
 					p.jsonPendingUpload, p.jsonPendingUploadScope = 1, scopeID
+					p.jsonPendingAny = true
 				case isUploadContentTypeKey(text):
 					p.jsonPendingUpload, p.jsonPendingUploadScope = 2, scopeID
+					p.jsonPendingAny = true
 				case isUploadBodyKey(text):
 					p.jsonPendingUpload, p.jsonPendingUploadScope = 3, scopeID
+					p.jsonPendingAny = true
 				}
 			}
 		}
-		if scopeTag == plans.JSONObjectScope {
-			if !p.jsonRootScopeSet {
-				p.jsonRootScope = scopeID
-				p.jsonRootScopeSet = true
-			}
-			if len(text) >= 3 && len(text) <= 48 && (text[0] == '$' || text[0] == '\\') {
-				switch classifyMongoOperatorJSONKey(text, scopeID != p.jsonRootScope) {
-				case 4:
-					p.jsonNoSQLOp = true
-				case 1, 2, 3:
-					p.jsonPendingNoSQLOp = classifyMongoOperatorJSONKey(text, scopeID != p.jsonRootScope)
-					p.jsonPendingNoSQLScope = scopeID
-				}
+		if scopeTag == plans.JSONObjectScope && len(text) >= 3 && len(text) <= 48 && (text[0] == '$' || text[0] == '\\') {
+			if op := classifyMongoOperatorJSONKey(text, scopeID != p.jsonRootScope); op == 4 {
+				p.jsonNoSQLOp = true
+			} else if op != 0 {
+				p.jsonPendingNoSQLOp = op
+				p.jsonPendingNoSQLScope = scopeID
+				p.jsonPendingAny = true
 			}
 		}
 		if scopeTag == plans.JSONObjectScope && len(text) >= 3 && len(text) <= 32 {
@@ -2127,9 +2452,11 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 					eqFoldTrimJSONKey(text, "typename") || eqFoldTrimJSONKey(text, "type_name"):
 					p.jsonPendingTypeKey = 1
 					p.jsonPendingKeyScope = scopeID
+					p.jsonPendingAny = true
 				case eqFoldTrimJSONKey(text, "$type") || eqFoldTrimJSONKey(text, "$class"):
 					p.jsonPendingTypeKey = 2
 					p.jsonPendingKeyScope = scopeID
+					p.jsonPendingAny = true
 				case eqFoldTrimJSONKey(text, "py/object") || eqFoldTrimJSONKey(text, "py/reduce") ||
 					eqFoldTrimJSONKey(text, "py/newobj") || eqFoldTrimJSONKey(text, "__reduce__") ||
 					eqFoldTrimJSONKey(text, "__reduce_ex__"):
@@ -2137,12 +2464,15 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 				case eqFoldTrimJSONKey(text, "_method") || eqFoldTrimJSONKey(text, "http_method") || eqFoldTrimJSONKey(text, "x-http-method-override"):
 					p.jsonPendingMethod = true
 					p.jsonPendingKeyScope = scopeID
+					p.jsonPendingAny = true
 				case eqFoldTrimJSONKey(text, "alg"):
 					p.jsonPendingAlg = true
 					p.jsonPendingKeyScope = scopeID
+					p.jsonPendingAny = true
 				case eqFoldTrimJSONKey(text, "kid"):
 					p.jsonPendingKid = true
 					p.jsonPendingKeyScope = scopeID
+					p.jsonPendingAny = true
 				case eqFoldTrimJSONKey(text, "payload") || eqFoldTrimJSONKey(text, "claims"):
 					p.jsonSawJWTPayload = true
 					if p.jsonSawAlgNone {
@@ -2161,6 +2491,7 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			if sens != 0 {
 				p.jsonPendingSensKey = true
 				p.jsonPendingSensScope = scopeID
+				p.jsonPendingAny = true
 				if sens&jsonKeyFlagAuth != 0 {
 					p.jsonArrAuthKey = text
 					p.jsonArrAuthDepth = scopeDepth
@@ -2219,20 +2550,107 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			if eqFoldTrimJSONKey(text, "content-length") {
 				p.jsonPendingCL = true
 				p.jsonPendingCLPar = parent
+				p.jsonPendingAny = true
 			} else if eqFoldTrimJSONKey(text, "transfer-encoding") {
 				p.jsonPendingTE = true
 				p.jsonPendingTEPar = parent
+				p.jsonPendingAny = true
 			}
 		}
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
-		if p.jsonPendingTypeKey != 0 {
-			if scopeID == p.jsonPendingKeyScope && part == plans.FlowJSONString &&
-				matchJSONDeserValue(text, p.jsonPendingTypeKey == 2) {
+		if p.jsonPendingAny {
+			if p.jsonPendingTypeKey != 0 {
+				if scopeID == p.jsonPendingKeyScope && part == plans.FlowJSONString &&
+					matchJSONDeserValueMasked(text, p.jsonPendingTypeKey == 2, rawMask) {
+					p.jsonDeser = true
+				}
+				p.jsonPendingTypeKey = 0
+			} else if part == plans.FlowJSONString && !p.jsonDeser && scopeTag == plans.JSONArrayScope &&
+				(rawMask == nil || rawMask[0]&(1<<'.'|1<<':') != 0) && matchJSONDeserValueMasked(text, true, rawMask) {
 				p.jsonDeser = true
 			}
-			p.jsonPendingTypeKey = 0
+			if p.jsonPendingUpload != 0 {
+				if scopeID == p.jsonPendingUploadScope && part == plans.FlowJSONString && len(text) > 0 && len(text) <= 512 {
+					u := &p.jsonUpload
+					if !u.hasFn && !u.hasCT && !u.hasBody {
+						u.scope = scopeID
+					}
+					if u.scope == scopeID {
+						switch p.jsonPendingUpload {
+						case 1:
+							if !u.hasFn {
+								u.fn, u.hasFn = text, true
+							}
+						case 2:
+							if !u.hasCT {
+								u.ct, u.hasCT = text, true
+							}
+						case 3:
+							if !u.hasBody {
+								u.body, u.hasBody = text, true
+							}
+						}
+					}
+				}
+				p.jsonPendingUpload = 0
+			}
+			if p.jsonPendingMethod {
+				if scopeID == p.jsonPendingKeyScope && eqFoldTrimJSONKey(text, "delete") {
+					p.jsonMethodSmuggle = true
+				}
+				p.jsonPendingMethod = false
+			}
+			if p.jsonPendingAlg {
+				if scopeID == p.jsonPendingKeyScope && eqFoldTrimJSONKey(text, "none") {
+					p.jsonSawAlgNone = true
+					if p.jsonSawJWTPayload {
+						p.jsonAuthTamper = true
+					}
+				}
+				p.jsonPendingAlg = false
+			}
+			if p.jsonPendingKid {
+				if scopeID == p.jsonPendingKeyScope && part == plans.FlowJSONString && len(text) >= 4 {
+					tb := unsafe.Slice(unsafe.StringData(text), len(text))
+					if ((rawMask == nil || maskHas(rawMask, '.')) && protoLitDotDot.Index(tb) >= 0) ||
+						((rawMask == nil || maskHas(rawMask, '/')) && (protoLitEtc.Index(tb) >= 0 || protoLitProc.Index(tb) >= 0)) ||
+						((rawMask == nil || maskHas(rawMask, '_')) && protoLitProto.Index(tb) >= 0) {
+						p.jsonAuthTamper = true
+					}
+				}
+				p.jsonPendingKid = false
+			}
+			if p.jsonPendingNoSQLOp != 0 {
+				if scopeID == p.jsonPendingNoSQLScope {
+					switch p.jsonPendingNoSQLOp {
+					case 1: // $ne
+						if len(text) == 0 || text == "null" || text == "true" || text == "false" ||
+							text == "0" || text == "1" || text == "-1" || (part == plans.FlowJSONString && len(text) <= 4 && eqFoldTrimJSONKey(text, "none")) {
+							p.jsonNoSQLOp = true
+						}
+					case 2: // $gt/$gte/$lt/$lte/$nin
+						if len(text) == 0 || text == "null" {
+							p.jsonNoSQLOp = true
+						}
+					case 3: // $regex
+						if text == ".*" || text == ".+" || (len(text) >= 1 && text[0] == '^') {
+							p.jsonNoSQLOp = true
+						}
+					}
+				}
+				p.jsonPendingNoSQLOp = 0
+			}
+			if p.jsonPendingSensKey {
+				const badJSONCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+				if scopeID == p.jsonPendingSensScope && part == plans.FlowJSONString &&
+					(rawMask == nil || rawMask[0]&badJSONCtrl0 != 0 || rawMask[1]&(1<<('\\'-64)) != 0) &&
+					hasJSONControlOrLineSep(text) {
+					p.jsonParserDiff = true
+				}
+				p.jsonPendingSensKey = false
+			}
 		} else if part == plans.FlowJSONString && !p.jsonDeser && scopeTag == plans.JSONArrayScope &&
-			(rawMask == nil || rawMask[0]&(1<<'.'|1<<':') != 0) && matchJSONDeserValue(text, true) {
+			(rawMask == nil || rawMask[0]&(1<<'.'|1<<':') != 0) && matchJSONDeserValueMasked(text, true, rawMask) {
 			p.jsonDeser = true
 		}
 		if part == plans.FlowJSONString && !p.jsonHPP && rawMask != nil &&
@@ -2244,84 +2662,6 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 					p.jsonHPP = true
 				}
 			}
-		}
-		if p.jsonPendingUpload != 0 {
-			if scopeID == p.jsonPendingUploadScope && part == plans.FlowJSONString && len(text) > 0 && len(text) <= 512 {
-				u := &p.jsonUpload
-				if !u.hasFn && !u.hasCT && !u.hasBody {
-					u.scope = scopeID
-				}
-				if u.scope == scopeID {
-					switch p.jsonPendingUpload {
-					case 1:
-						if !u.hasFn {
-							u.fn, u.hasFn = text, true
-						}
-					case 2:
-						if !u.hasCT {
-							u.ct, u.hasCT = text, true
-						}
-					case 3:
-						if !u.hasBody {
-							u.body, u.hasBody = text, true
-						}
-					}
-				}
-			}
-			p.jsonPendingUpload = 0
-		}
-		if p.jsonPendingMethod {
-			if scopeID == p.jsonPendingKeyScope && eqFoldTrimJSONKey(text, "delete") {
-				p.jsonMethodSmuggle = true
-			}
-			p.jsonPendingMethod = false
-		}
-		if p.jsonPendingAlg {
-			if scopeID == p.jsonPendingKeyScope && eqFoldTrimJSONKey(text, "none") {
-				p.jsonSawAlgNone = true
-				if p.jsonSawJWTPayload {
-					p.jsonAuthTamper = true
-				}
-			}
-			p.jsonPendingAlg = false
-		}
-		if p.jsonPendingKid {
-			if scopeID == p.jsonPendingKeyScope && part == plans.FlowJSONString && len(text) >= 4 {
-				tb := unsafe.Slice(unsafe.StringData(text), len(text))
-				if containsMIMEFoldASCII(tb, "..") || containsMIMEFoldASCII(tb, "/etc/") || containsMIMEFoldASCII(tb, "/proc/") || containsMIMEFoldASCII(tb, "__proto__") {
-					p.jsonAuthTamper = true
-				}
-			}
-			p.jsonPendingKid = false
-		}
-		if p.jsonPendingNoSQLOp != 0 {
-			if scopeID == p.jsonPendingNoSQLScope {
-				switch p.jsonPendingNoSQLOp {
-				case 1: // $ne
-					if len(text) == 0 || text == "null" || text == "true" || text == "false" ||
-						text == "0" || text == "1" || text == "-1" || (part == plans.FlowJSONString && len(text) <= 4 && eqFoldTrimJSONKey(text, "none")) {
-						p.jsonNoSQLOp = true
-					}
-				case 2: // $gt/$gte/$lt/$lte/$nin
-					if len(text) == 0 || text == "null" {
-						p.jsonNoSQLOp = true
-					}
-				case 3: // $regex
-					if text == ".*" || text == ".+" || (len(text) >= 1 && text[0] == '^') {
-						p.jsonNoSQLOp = true
-					}
-				}
-			}
-			p.jsonPendingNoSQLOp = 0
-		}
-		if p.jsonPendingSensKey {
-			const badJSONCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
-			if scopeID == p.jsonPendingSensScope && part == plans.FlowJSONString &&
-				(rawMask == nil || rawMask[0]&badJSONCtrl0 != 0 || rawMask[1]&(1<<('\\'-64)) != 0) &&
-				hasJSONControlOrLineSep(text) {
-				p.jsonParserDiff = true
-			}
-			p.jsonPendingSensKey = false
 		}
 		if p.jsonArrAuthDepth != 0 && scopeTag == plans.JSONArrayScope && scopeDepth == p.jsonArrAuthDepth+1 {
 			if !p.jsonArrAuthHasVal {
@@ -2359,16 +2699,23 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 				p.jsonDupActive = false
 			}
 		}
-		if p.jsonPendingCL && parent == p.jsonPendingCLPar {
-			p.jsonPendingCL = false
-			p.recordJSONCL(text)
-		} else if p.jsonPendingTE && parent == p.jsonPendingTEPar {
-			p.jsonPendingTE = false
-			p.jsonHaveTE = true
-			if p.jsonHaveCL {
-				p.jsonSmuggle = true
+		handledCLTE := false
+		if p.jsonPendingAny {
+			if p.jsonPendingCL && parent == p.jsonPendingCLPar {
+				p.jsonPendingCL = false
+				p.recordJSONCL(text)
+				handledCLTE = true
+			} else if p.jsonPendingTE && parent == p.jsonPendingTEPar {
+				p.jsonPendingTE = false
+				p.jsonHaveTE = true
+				if p.jsonHaveCL {
+					p.jsonSmuggle = true
+				}
+				handledCLTE = true
 			}
-		} else if p.jsonSawHeaders && parent == p.jsonHeadersParent {
+			p.jsonPendingAny = p.jsonPendingCL || p.jsonPendingTE
+		}
+		if !handledCLTE && p.jsonSawHeaders && parent == p.jsonHeadersParent {
 			if p.jsonTupleExpectCL {
 				p.jsonTupleExpectCL = false
 				p.recordJSONCL(text)
@@ -2651,7 +2998,8 @@ func (p *httpProtocolFacts) observeRequest(res *FieldResult, vec *PVec2x, hasVec
 			}
 		}
 	case plans.FlowQueryName:
-		if lf.Raw.Mask[1]&(1<<('['-64)) != 0 || containsMIMEFoldASCII(raw, "%5b") {
+		if lf.Raw.Mask[1]&(1<<('['-64)) != 0 ||
+			(lf.Raw.Mask[0]&((1<<'%')|(1<<'5')) == ((1<<'%')|(1<<'5')) && maskLetter(&lf.Raw.Mask, 'b') && protoLitPct5B.Index(raw) >= 0) {
 			p.queryHasBracket = true
 		}
 	case plans.FlowQueryValue:

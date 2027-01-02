@@ -176,8 +176,11 @@ func nativeEscapedLaunch(op, args []byte) bool {
 // x=';id';$x or x="id";${x} where a single variable is assigned a quoted
 // shell operation and immediately expanded in command position.
 func assignedVariableExec(b []byte) bool {
-	eq := findByte(b, '=')
-	if eq < 1 || eq > 24 || eq+5 >= len(b) || !isASCIIAlphaByte(b[0]) {
+	if len(b) < 7 || !isASCIIAlphaByte(b[0]) {
+		return false
+	}
+	eq := findByte(b[:min(len(b), 26)], '=')
+	if eq < 1 || eq > 24 || eq+5 >= len(b) {
 		return false
 	}
 	varName := b[:eq]

@@ -179,9 +179,7 @@ func zeroSignalLenAndEnt(rawLen int) (lenLog, ent float32) {
 func (w *HTTPRegionWorkspace) recordSparseZeroValue(loc ParamLocation, rawLen int, shape uint8, fit float32, _ *PVec2x, win ragel.SyntaxWindow) {
 	if w.collectGlobal {
 		if w.collectWindows && loc == LocHeader && win.End != 0 {
-			for i, x := range windowFeatures(win) {
-				w.zeroSigWindow[i] = max(w.zeroSigWindow[i], x)
-			}
+			mergeWindowMax(&w.zeroSigWinMax, win)
 		}
 		if shape > 0 && shape <= 6 {
 			sidx := shape - 1

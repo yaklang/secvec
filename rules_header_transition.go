@@ -101,6 +101,23 @@ type lineProjection struct {
 	high, slash bool
 }
 
+func lineBreakEncodedPossible(m *[4]uint64) bool {
+	if maskHas(m, '%') &&
+		((maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd'))) ||
+			(maskHas(m, '1') && maskLetter(m, 'b')) ||
+			(maskHas(m, '2') && maskHas(m, '8') &&
+				((maskLetter(m, 'c') && maskHas(m, '5')) ||
+					(maskLetter(m, 'e') && maskHas(m, '0') && maskLetter(m, 'a'))))) {
+		return true
+	}
+	if maskHas(m, '\\') &&
+		(maskLetter(m, 'r') || maskLetter(m, 'n') ||
+			(maskLetter(m, 'u') && maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd')))) {
+		return true
+	}
+	return maskHas(m, '$') && maskHas(m, '{') && maskHas(m, ':') && maskLetter(m, 'l')
+}
+
 // The wire and normalized track share their stream's passive word and
 // alphabet. Independent spellings without an alphabet collect both together.
 func (f literalEvidence) projectLine(b []byte, m *[4]uint64) lineProjection {
@@ -109,12 +126,14 @@ func (f literalEvidence) projectLine(b []byte, m *[4]uint64) lineProjection {
 	}
 	var bits uint64
 	if m == nil {
-		var v ragel.LiteralView
-		lineOnly.Observe(&v, b)
-		bits, m = v.Bits[0], &v.Mask
+		local := computeBytePresenceMask(b)
+		m = &local
+		if lineBreakEncodedPossible(m) {
+			bits, _ = lineOnly.MatchesMasked(b, m)
+		}
 	} else if f.known && f.size == len(b) {
 		bits = f.bits
-	} else if maskHas(m, '%') || maskHas(m, '\\') || maskHas(m, '$') && maskHas(m, ':') {
+	} else if lineBreakEncodedPossible(m) {
 		bits, _ = lineOnly.MatchesMasked(b, m)
 	}
 	return lineProjection{

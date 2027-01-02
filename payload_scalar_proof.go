@@ -737,9 +737,7 @@ func (facts literalEvidence) proveScalarSkip(b []byte, m *[4]uint64, loader func
 	}
 	if len(orig) >= 6 && len(orig) <= 1536 && orig[0] != '"' && orig[0] != '-' &&
 		(m[0]&(1<<'\n'|1<<'\r'|1<<0x1b) != 0 ||
-			(maskHas(m, '%') && (maskHas(m, '0') || maskHas(m, '1') || maskHas(m, '2') || maskLetter(m, 'c') || maskLetter(m, 'e'))) ||
-			(maskHas(m, '\\') && (maskLetter(m, 'r') || maskLetter(m, 'n') || (maskLetter(m, 'u') && maskHas(m, '0')))) ||
-			(maskHas(m, '$') && maskHas(m, '{') && maskHas(m, ':')) ||
+			lineBreakEncodedPossible(m) ||
 			m[3]&((1<<(0xc2-192))|(1<<(0xc4-192))|(1<<(0xe2-192))|(1<<(0xe5-192))|(1<<(0xef-192))) != 0) {
 		famMask |= pfCRLF
 	}
@@ -768,12 +766,16 @@ func (facts literalEvidence) proveScalarSkip(b []byte, m *[4]uint64, loader func
 			famMask |= pfShortServer
 		}
 	} else if n >= 8 && n <= maxProofBytes {
-		if (!caseFoldProved || m[0]&(1<<1|1<<3|1<<5) != 0) &&
-			(m[0]&(1<<'<'|1<<'='|1<<3|1<<'\n'|1<<'\r'|1<<'/'|1<<'+'|1<<'.'|1<<':'|1<<';') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
-				(n >= 263 && b[257] == 'u') || (n >= 30 && b[0] == 'P' && b[1] == 'K')) &&
-			(m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<3|1<<'\n') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
+		if n >= 12 && (!caseFoldProved || m[0]&(1<<1|1<<3|1<<5) != 0) &&
+			(m[0]&(1<<'<'|1<<'='|1<<3|1<<'\n'|1<<'\r'|1<<'/'|1<<'+'|1<<'.'|1<<':'|1<<';') != 0 ||
+				(maskHas(m, '_') && (maskHas(m, '=') || m[0]&(1<<' '|1<<'\t') != 0)) || maskHas(m, '\\') ||
+				(n >= 263 && b[257] == 'u' && b[258] == 's' && b[259] == 't' && b[260] == 'a' && b[261] == 'r') ||
+				(n >= 30 && b[0] == 'P' && b[1] == 'K')) &&
+			(m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<3|1<<'\n') != 0 ||
+				(maskHas(m, '_') && maskHas(m, '=')) || maskHas(m, '\\') ||
 				(maskHas(m, '=') && uploadLinkname.possible(m)) ||
-				(n >= 263 && b[257] == 'u') || (n >= 30 && b[0] == 'P' && b[1] == 'K')) {
+				(n >= 263 && b[257] == 'u' && b[258] == 's' && b[259] == 't' && b[260] == 'a' && b[261] == 'r') ||
+				(n >= 30 && b[0] == 'P' && b[1] == 'K')) {
 			famMask |= pfUploadCfg
 		}
 		if !caseFoldProved && n >= 16 && m[0]&(1<<'='|1<<':'|1<<'*') != 0 {

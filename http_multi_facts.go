@@ -15,6 +15,7 @@ import (
 // a complete snapshot.
 type HTTPGlobalFacts struct {
 	shape    httpShapeMoments
+	winMax   [8]uint8
 	evidence [5]float32
 	hits     [3]float32
 	context  httpGlobalContext
@@ -27,8 +28,9 @@ type httpGlobalContext struct {
 	totals                                   httpFieldTotals
 	fields, used, activeCookieValues         int
 	zeroSignalValues, zeroSignalBytes        int
-	zeroSigWindow, zeroSigSums               [8]float32
+	zeroSigSums                              [8]float32
 	zeroSigPeaks                             [10]float32
+	zeroSigWinMax                            [8]uint8
 	sparseActive, collectWindows, incomplete bool
 }
 
@@ -39,11 +41,19 @@ func (c *httpGlobalContext) capture(w *HTTPRegionWorkspace, n int, count float32
 	c.count, c.fields, c.used, c.totals = count, n, w.budget.used, w.totals
 	c.sparseActive, c.collectWindows = w.sparseActive, w.collectWindows
 	c.activeCookieValues, c.zeroSignalValues, c.zeroSignalBytes = w.activeCookieValues, w.zeroSignalValues, w.zeroSignalBytes
-	c.zeroSigWindow, c.zeroSigSums, c.zeroSigPeaks = w.zeroSigWindow, w.zeroSigSums, w.zeroSigPeaks
+	c.zeroSigWinMax, c.zeroSigSums, c.zeroSigPeaks = w.zeroSigWinMax, w.zeroSigSums, w.zeroSigPeaks
 }
 
 func (f *HTTPGlobalFacts) project(g *HTTPGlobalVector) {
 	copy(g[:88], f.shape[:])
+	const scale = 1.0 / 64
+	for j, x := range f.winMax {
+		if x != 0 {
+			if v := float32(x) * scale; v > g[40+j] {
+				g[40+j] = v
+			}
+		}
+	}
 	clear(g[104:])
 	copy(g[109:114], f.evidence[:])
 	copy(g[114:117], f.hits[:])

@@ -347,28 +347,50 @@ func structColdPossibleJSON(c *ragel.ActionCtx, fl *payloadFlagIDs, n int, tr ra
 	return false
 }
 
-func structColdPossibleArchive(width int, m *[4]uint64, unescaped bool) bool {
-	if width < 12 || width > maxProofBytes {
+// isTarUstarHeader matches the exact fixed-offset POSIX ustar link probe in
+// vecplan.NewArchiveLayout (offset 156 in {'1','2'}, offset 157 != 0, offset
+// 257..261 == "ustar") in O(1) without running BinaryLayoutReader.Eval.
+func isTarUstarHeader(buf []byte) bool {
+	return len(buf) >= 263 &&
+		(buf[156] == '1' || buf[156] == '2') && buf[157] != 0 &&
+		buf[257] == 'u' && buf[258] == 's' && buf[259] == 't' && buf[260] == 'a' && buf[261] == 'r'
+}
+
+func structColdPossibleZip(width int, m *[4]uint64, unescaped bool) bool {
+	if width < 30 || width > maxProofBytes {
 		return false
 	}
-	hasZipCtrl := m[0]&0x7e != 0 ||
-		(unescaped && maskHas(m, '\\') && structColdMaskLetter(m, 'u') && maskHas(m, '0') &&
-			((maskHas(m, '3') && maskHas(m, '4')) || (maskHas(m, '1') && maskHas(m, '2'))))
-	if hasZipCtrl && structColdMaskLetter(m, 'p') && structColdMaskLetter(m, 'k') {
-		if unescaped || (width >= 30 && (m[0]&0x18 == 0x18 || m[0]&0x06 == 0x06)) {
-			return true
-		}
+	if unescaped {
+		hasZipCtrl := m[0]&0x7e != 0 ||
+			(maskHas(m, '\\') && structColdMaskLetter(m, 'u') && maskHas(m, '0') &&
+				((maskHas(m, '3') && maskHas(m, '4')) || (maskHas(m, '1') && maskHas(m, '2'))))
+		return hasZipCtrl && structColdMaskLetter(m, 'p') && structColdMaskLetter(m, 'k')
 	}
-	if width >= 263 && structColdMaskLetter(m, 'u') && structColdMaskLetter(m, 's') &&
-		structColdMaskLetter(m, 't') && structColdMaskLetter(m, 'r') &&
-		(unescaped || (structColdMaskLetter(m, 'a') && m[0]&(1<<'1'|1<<'2') != 0)) {
-		return true
+	// ZIP LFH/CDH headers are case-sensitive "PK\x03\x04" or "PK\x01\x02".
+	return maskHas(m, 'P') && maskHas(m, 'K') && (m[0]&0x18 == 0x18 || m[0]&0x06 == 0x06)
+}
+
+func structColdPossibleArchiveLabel(width int, m *[4]uint64, hasUploadCue, unescaped bool) bool {
+	if width < 12 || width > maxProofBytes || (!hasUploadCue && !unescaped) {
+		return false
 	}
 	if !maskHas(m, '=') || !structColdMaskLetter(m, 'l') || !structColdMaskLetter(m, 'k') || !structColdMaskLetter(m, 'n') ||
 		!(structColdMaskLetter(m, 't') || structColdMaskLetter(m, 'y') || structColdMaskLetter(m, 'h')) {
 		return false
 	}
 	return unescaped || archiveLayout.PossibleLabel(m)
+}
+
+func structColdPossibleArchive(width int, m *[4]uint64, unescaped bool) bool {
+	if structColdPossibleZip(width, m, unescaped) {
+		return true
+	}
+	if width >= 263 && width <= maxProofBytes &&
+		((unescaped && structColdMaskLetter(m, 'u') && structColdMaskLetter(m, 's') && structColdMaskLetter(m, 't') && structColdMaskLetter(m, 'r')) ||
+			(!unescaped && maskHas(m, 'u') && maskHas(m, 's') && maskHas(m, 't') && maskHas(m, 'a') && maskHas(m, 'r') && m[0]&(1<<'1'|1<<'2') != 0)) {
+		return true
+	}
+	return structColdPossibleArchiveLabel(width, m, true, unescaped)
 }
 
 func structColdPossiblePath(n int, m *[4]uint64, trim *ragel.TrackTrimStats, hasUploadFlag bool) bool {
@@ -780,8 +802,16 @@ func structColdCandidate(ctx *ragel.ActionCtx, spec *embedRulesSpec, tr ragel.Tr
 	}
 
 	// 11. Archive / ResourcePath / Upload filename (ZeroLane-safe)
-	if (ctx.Flag(fl.coldUploadPathCue) || m[0]&0x1e != 0 || (n >= 263 && structColdMaskLetter(m, 'u') && structColdMaskLetter(m, 's') && structColdMaskLetter(m, 't') && structColdMaskLetter(m, 'a') && structColdMaskLetter(m, 'r'))) && structColdPossibleArchive(n, m, false) {
+	if structColdPossibleZip(n, m, false) ||
+		structColdPossibleArchiveLabel(n, m, ctx.Flag(fl.coldUploadPathCue), false) {
 		return true
+	}
+	if n >= 263 && n <= maxProofBytes &&
+		maskHas(m, 'u') && maskHas(m, 's') && maskHas(m, 't') && maskHas(m, 'a') && maskHas(m, 'r') &&
+		m[0]&(1<<'1'|1<<'2') != 0 {
+		if b := ctx.Lookbehind(n); len(b) >= 263 && isTarUstarHeader(b) {
+			return true
+		}
 	}
 	if (ctx.Flag(fl.coldUploadPathCue) || ctx.Flag(fl.ssTrigDest) || ctx.Flag(fl.ssTrigProve)) && structColdPossibleResourcePrefix(n, m, trim) {
 		return true
@@ -1177,14 +1207,26 @@ func evalStructWireGateFast(c *ragel.ActionCtx, fl *payloadFlagIDs, buf []byte, 
 }
 
 func matchJSONDeserValue(val string, dollarType bool) bool {
+	return matchJSONDeserValueMasked(val, dollarType, nil)
+}
+
+func matchJSONDeserValueMasked(val string, dollarType bool, rawMask *[4]uint64) bool {
 	if len(val) < 12 || len(val) > 512 {
 		return false
 	}
-	b := unsafeStrBytes(val)
-	m := computeBytePresenceMask(b)
-	if !maskHas(&m, '.') && !maskHas(&m, ':') {
-		return false
+	var m [4]uint64
+	if rawMask != nil {
+		if !maskHas(rawMask, '.') && !maskHas(rawMask, ':') {
+			return false
+		}
+		m = vecplan.FoldedMask(*rawMask)
+	} else {
+		if findStringByte(val, '.') < 0 && findStringByte(val, ':') < 0 {
+			return false
+		}
+		m = computeBytePresenceMask(unsafeStrBytes(val))
 	}
+	b := unsafeStrBytes(val)
 	wg, _ := fieldWireGateMask.MatchesMasked(b, &m)
 	if wg&(1<<vecplan.RecordJavaDanger) != 0 && wg&(1<<vecplan.RecordJavaBenign) == 0 {
 		return true
@@ -1275,7 +1317,8 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 
 	// 1. JSON structural differential check
 	if structColdPossibleJSON(c, fl, n, tr, m, st, trim, isJSONUnesc) {
-		if jf, ok := ragel.EvalJSONStructureBytesScratch(buf, httpJSONStructureSpec, m, &s.jsonScratch); ok {
+		jf, jfOK := ragel.EvalJSONStructureBytesScratch(buf, httpJSONStructureSpec, m, &s.jsonScratch)
+		if jfOK {
 			decFlag := int32(0)
 			if jf.RuleEscapedHits != 0 {
 				decFlag = structFlagDecodedView
@@ -1304,17 +1347,35 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 				return scalarBehHeaderBoundary | structFlagNotOpaqueBody | decFlag
 			}
 		}
-		if n >= 7 && n <= 1024 && (trim.FirstByte == '{' || buf[0] == 0xef) {
-			if p := jsonParserDifferentialMasked(buf, false, m); p.family != "" {
-				if beh := scalarBehCode(p.family); beh != 0 {
-					return beh
+		// When !isJSONUnesc and scalarStream already evaluated proveScalarCoreWithLinkSkip
+		// (which runs jsonParserDifferentialIndexed, pfJSONLarge, pfStructuredJSON, and pfHPP)
+		// without setting scalarNavBehavior or settingBodyINI, both calls below are 100% redundant.
+		ranScalarStream := !isJSONUnesc && c.Reg(s.spec.regs.scalarNavBehavior) == 0 && !c.Flag(fl.settingBodyINI) &&
+			(c.Flag(fl.ssTrigJSON) || c.Flag(fl.ssTrigProve) || c.Flag(fl.ssTrigHPP) ||
+				c.Flag(fl.ssTrigReqRec) || c.Flag(fl.ssTrigUpload) || c.Flag(fl.ssTrigDest))
+		if !ranScalarStream {
+			if n >= 7 && n <= 1024 && (trim.FirstByte == '{' || buf[0] == 0xef) {
+				skipDiff := jfOK && jf.Valid && !jf.HasTrailingBytes &&
+					!maskHas(m, '\'') && !maskHas(m, '/') && !maskHas(m, '[') && !maskHas(m, ']') &&
+					!maskHas(m, 0xef) && !jsonMayHaveCtrlOrNonStdNum(m) &&
+					!(maskHas(m, ',') && jsonMayHaveActionableKey(m))
+				if !skipDiff {
+					if p := jsonParserDifferentialMasked(buf, false, m); p.family != "" {
+						if beh := scalarBehCode(p.family); beh != 0 {
+							return beh
+						}
+					}
 				}
 			}
-		}
-		if n <= maxProofBytes && (isJSONUnesc || (tr == ragel.TrackRaw && st.RawMaxBracketNest >= 12) || (tr == ragel.TrackDecoded && st.NormSymbols >= 23) || c.Flag(fl.ssTrigJSON)) {
-			if p := (literalEvidence{}).proveScalarCoreWithLinkSkip(buf, m, nil, nil, nil, false, nil, nil, ^uint32(pfJSONLarge|pfStructuredJSON|pfHPP)); p.family == ClassJSONParser || p.family == ClassAuthTamper || p.family == ClassHPP {
-				if beh := scalarBehCode(p.family); beh != 0 {
-					return beh
+			if n <= maxProofBytes && (isJSONUnesc || (tr == ragel.TrackRaw && st.RawMaxBracketNest >= 12) || (tr == ragel.TrackDecoded && st.NormSymbols >= 23) || c.Flag(fl.ssTrigJSON)) {
+				wantFams := uint32(pfStructuredJSON | pfHPP)
+				if !(n < 1030 && jfOK && !jf.DepthExceeded && !(trim.FirstByte == '{' && maskHas(m, '"') && jsonMaskMayNeedSchemaCheck(n, m))) {
+					wantFams |= pfJSONLarge
+				}
+				if p := (literalEvidence{}).proveScalarCoreWithLinkSkip(buf, m, nil, nil, nil, false, nil, nil, ^wantFams); p.family == ClassJSONParser || p.family == ClassAuthTamper || p.family == ClassHPP {
+					if beh := scalarBehCode(p.family); beh != 0 {
+						return beh
+					}
 				}
 			}
 		}
@@ -1555,7 +1616,11 @@ func evalStructColdView(c *ragel.ActionCtx, s *structColdState, buf []byte, m *[
 	}
 
 	// 11. Archive traversal, resource path prefix, upload filename & `$()`/backtick subexpr CMDi
-	if (c.Flag(fl.coldUploadPathCue) || m[0]&0x1e != 0 || (n >= 263 && structColdMaskLetter(m, 'u') && structColdMaskLetter(m, 's') && structColdMaskLetter(m, 't') && structColdMaskLetter(m, 'a') && structColdMaskLetter(m, 'r'))) && structColdPossibleArchive(n, m, false) {
+	if n >= 263 && n <= maxProofBytes && isTarUstarHeader(buf) {
+		return scalarBehFileUpload | structFlagNotPath | structFlagNotHeader | structFlagRequireScalarVec
+	}
+	if (structColdPossibleZip(n, m, false) && find2BytesStream(buf, 'P', 'K') >= 0) ||
+		structColdPossibleArchiveLabel(n, m, c.Flag(fl.coldUploadPathCue), false) {
 		if bf, ok := s.binReader.Eval(archiveLayout.Plan(), buf); ok && projector.ArchiveAnomaly(bf) {
 			return scalarBehFileUpload | structFlagNotPath | structFlagNotHeader | structFlagRequireScalarVec
 		}
@@ -2546,31 +2611,111 @@ func hasWireB64Header(buf []byte) bool {
 	return false
 }
 
+var (
+	reqRecLitHTTP      = ragel.CompileFoldedLiteral("http/")
+	reqRecLitCL        = ragel.CompileFoldedLiteral("content-length")
+	reqRecLitTE        = ragel.CompileFoldedLiteral("transfer-encoding")
+	reqRecLitXFwd      = ragel.CompileFoldedLiteral("x-forwarded-")
+	reqRecLitXOrig     = ragel.CompileFoldedLiteral("x-original-")
+	reqRecLitXRew      = ragel.CompileFoldedLiteral("x-rewrite-")
+	reqRecLitXCustomIP = ragel.CompileFoldedLiteral("x-custom-ip")
+	reqRecLitXHTTPMeth = ragel.CompileFoldedLiteral("x-http-method")
+	reqRecLitXMethOver = ragel.CompileFoldedLiteral("x-method-override")
+	reqRecLitXRemUser  = ragel.CompileFoldedLiteral("x-remote-user")
+	reqRecLitXAuthUser = ragel.CompileFoldedLiteral("x-authenticated-user")
+	reqRecLitMethod    = ragel.CompileFoldedLiteral(":method")
+	reqRecLitAuth      = ragel.CompileFoldedLiteral("authorization:")
+	reqRecLitDest      = ragel.CompileFoldedLiteral("destination:")
+	reqRecLitDepth     = ragel.CompileFoldedLiteral("depth:")
+	reqRecLitHost      = ragel.CompileFoldedLiteral("host:")
+	reqRecLitLoc       = ragel.CompileFoldedLiteral("location:")
+
+	wireB64LitRO0AB = ragel.CompileFoldedLiteral("ro0ab")
+	wireB64LitH4sI  = ragel.CompileFoldedLiteral("h4si")
+	wireB64LitEJx   = ragel.CompileFoldedLiteral("ejx")
+	wireB64LitTzo   = ragel.CompileFoldedLiteral("tzo")
+	wireB64LitYTo   = ragel.CompileFoldedLiteral("yto")
+	wireB64LitGASV  = ragel.CompileFoldedLiteral("gasv")
+	wireB64LitBAh   = ragel.CompileFoldedLiteral("bah")
+	wireB64LitWEP   = ragel.CompileFoldedLiteral("/wep")
+	wireB64LitWEY   = ragel.CompileFoldedLiteral("/wey")
+
+	b64PeelLitU00 = ragel.CompileFoldedLiteral(`\u00`)
+	b64PeelLitX   = ragel.CompileFoldedLiteral(`\x`)
+)
+
 func hasHTTPReqRecordCue(buf []byte, m *[4]uint64) bool {
-	if maskHas(m, '/') && structColdMaskLetter(m, 'h') && structColdMaskLetter(m, 't') && structColdMaskLetter(m, 'p') &&
-		fastSeekLowerNeedle(buf, "http/") >= 0 {
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	const (
+		lA = uint64(1) << ('a' - 64)
+		lC = uint64(1) << ('c' - 64)
+		lD = uint64(1) << ('d' - 64)
+		lE = uint64(1) << ('e' - 64)
+		lF = uint64(1) << ('f' - 64)
+		lG = uint64(1) << ('g' - 64)
+		lH = uint64(1) << ('h' - 64)
+		lI = uint64(1) << ('i' - 64)
+		lL = uint64(1) << ('l' - 64)
+		lM = uint64(1) << ('m' - 64)
+		lN = uint64(1) << ('n' - 64)
+		lO = uint64(1) << ('o' - 64)
+		lP = uint64(1) << ('p' - 64)
+		lR = uint64(1) << ('r' - 64)
+		lS = uint64(1) << ('s' - 64)
+		lT = uint64(1) << ('t' - 64)
+		lU = uint64(1) << ('u' - 64)
+		lV = uint64(1) << ('v' - 64)
+		lW = uint64(1) << ('w' - 64)
+		lX = uint64(1) << ('x' - 64)
+		lZ = uint64(1) << ('z' - 64)
+
+		httpLetters      = lH | lT | lP
+		clLetters        = lC | lO | lN | lT | lE | lL | lG | lH
+		teLetters        = lT | lR | lA | lN | lS | lF | lE | lC | lO | lD | lI | lG
+		xFwdLetters      = lX | lF | lO | lR | lW | lA | lD | lE
+		xOrigLetters     = lX | lO | lR | lI | lG | lN | lA | lL
+		xRewLetters      = lX | lR | lE | lW | lI | lT
+		xCustomIPLetters = lX | lC | lU | lS | lT | lO | lM | lI | lP
+		xHTTPMethLetters = lX | lH | lT | lP | lM | lE | lO | lD
+		xMethOverLetters = lX | lM | lE | lT | lH | lO | lD | lV | lR | lI
+		xRemUserLetters  = lX | lR | lE | lM | lO | lT | lU | lS
+		xAuthUserLetters = lX | lA | lU | lT | lH | lE | lN | lI | lC | lD | lS | lR
+		methodLetters    = lM | lE | lT | lH | lO | lD
+		authLetters      = lA | lU | lT | lH | lO | lR | lI | lZ | lN
+		destLetters      = lD | lE | lS | lT | lI | lN | lA | lO
+		depthLetters     = lD | lE | lP | lT | lH
+		hostLetters      = lH | lO | lS | lT
+		locLetters       = lL | lO | lC | lA | lT | lI | lN
+	)
+	if maskHas(m, '/') && low1&httpLetters == httpLetters && reqRecLitHTTP.Index(buf) >= 0 {
 		return true
 	}
 	if !maskHas(m, ':') {
 		return false
 	}
-	if maskHas(m, '-') && (fastSeekLowerNeedle(buf, "content-length") >= 0 ||
-		fastSeekLowerNeedle(buf, "transfer-encoding") >= 0 ||
-		fastSeekLowerNeedle(buf, "x-forwarded-") >= 0 ||
-		fastSeekLowerNeedle(buf, "x-original-") >= 0 ||
-		fastSeekLowerNeedle(buf, "x-rewrite-") >= 0 ||
-		fastSeekLowerNeedle(buf, "x-custom-ip") >= 0 ||
-		fastSeekLowerNeedle(buf, "x-http-method") >= 0 ||
-		fastSeekLowerNeedle(buf, "x-method-override") >= 0 ||
-		fastSeekLowerNeedle(buf, "x-remote-user") >= 0 ||
-		fastSeekLowerNeedle(buf, "x-authenticated-user") >= 0) {
-		return true
+	if maskHas(m, '-') {
+		if (low1&clLetters == clLetters && reqRecLitCL.Index(buf) >= 0) ||
+			(low1&teLetters == teLetters && reqRecLitTE.Index(buf) >= 0) {
+			return true
+		}
+		if low1&lX != 0 &&
+			((low1&xFwdLetters == xFwdLetters && reqRecLitXFwd.Index(buf) >= 0) ||
+				(low1&xOrigLetters == xOrigLetters && reqRecLitXOrig.Index(buf) >= 0) ||
+				(low1&xRewLetters == xRewLetters && reqRecLitXRew.Index(buf) >= 0) ||
+				(low1&xCustomIPLetters == xCustomIPLetters && reqRecLitXCustomIP.Index(buf) >= 0) ||
+				(low1&xHTTPMethLetters == xHTTPMethLetters && reqRecLitXHTTPMeth.Index(buf) >= 0) ||
+				(low1&xMethOverLetters == xMethOverLetters && reqRecLitXMethOver.Index(buf) >= 0) ||
+				(low1&xRemUserLetters == xRemUserLetters && reqRecLitXRemUser.Index(buf) >= 0) ||
+				(low1&xAuthUserLetters == xAuthUserLetters && reqRecLitXAuthUser.Index(buf) >= 0)) {
+			return true
+		}
 	}
-	if (structColdMaskLetter(m, 'm') && fastSeekLowerNeedle(buf, ":method") >= 0) ||
-		(structColdMaskLetter(m, 'a') && fastSeekLowerNeedle(buf, "authorization:") >= 0) ||
-		(structColdMaskLetter(m, 'd') && (fastSeekLowerNeedle(buf, "destination:") >= 0 || fastSeekLowerNeedle(buf, "depth:") >= 0)) ||
-		(structColdMaskLetter(m, 'h') && fastSeekLowerNeedle(buf, "host:") >= 0) ||
-		(structColdMaskLetter(m, 'l') && fastSeekLowerNeedle(buf, "location:") >= 0) {
+	if (low1&methodLetters == methodLetters && reqRecLitMethod.Index(buf) >= 0) ||
+		(low1&authLetters == authLetters && reqRecLitAuth.Index(buf) >= 0) ||
+		(low1&destLetters == destLetters && reqRecLitDest.Index(buf) >= 0) ||
+		(low1&depthLetters == depthLetters && reqRecLitDepth.Index(buf) >= 0) ||
+		(low1&hostLetters == hostLetters && reqRecLitHost.Index(buf) >= 0) ||
+		(low1&locLetters == locLetters && reqRecLitLoc.Index(buf) >= 0) {
 		return true
 	}
 	return false
@@ -2642,11 +2787,29 @@ func structColdNeedWireBuf(c *ragel.ActionCtx, fl *payloadFlagIDs, buf []byte, n
 	if n >= 12 && n <= 8192 && (isJSONUnesc || c.Flag(fl.coldWireCue) || c.Flag(fl.javaDeserTok)) && m[1]&0x7fffffe != 0 {
 		m0, m1 := m[0], m[1]
 		if tr == ragel.TrackDecoded {
-			if fastSeekLowerNeedle(buf, "ro0ab") >= 0 || fastSeekLowerNeedle(buf, "h4si") >= 0 ||
-				fastSeekLowerNeedle(buf, "ejx") >= 0 || fastSeekLowerNeedle(buf, "tzo") >= 0 ||
-				fastSeekLowerNeedle(buf, "yto") >= 0 || fastSeekLowerNeedle(buf, "gasv") >= 0 ||
-				fastSeekLowerNeedle(buf, "bah") >= 0 || fastSeekLowerNeedle(buf, "/wep") >= 0 ||
-				fastSeekLowerNeedle(buf, "/wey") >= 0 {
+			low1 := m1 | ((m1 & 0x07fffffe) << 32)
+			const (
+				dRO0AB0 = uint64(1) << '0'
+				dRO0AB1 = (1 << ('r' - 64)) | (1 << ('o' - 64)) | (1 << ('a' - 64)) | (1 << ('b' - 64))
+				dH4sI0  = uint64(1) << '4'
+				dH4sI1  = (1 << ('h' - 64)) | (1 << ('s' - 64)) | (1 << ('i' - 64))
+				dEJx1   = (1 << ('e' - 64)) | (1 << ('j' - 64)) | (1 << ('x' - 64))
+				dTzo1   = (1 << ('t' - 64)) | (1 << ('z' - 64)) | (1 << ('o' - 64))
+				dYTo1   = (1 << ('y' - 64)) | (1 << ('t' - 64)) | (1 << ('o' - 64))
+				dGASV1  = (1 << ('g' - 64)) | (1 << ('a' - 64)) | (1 << ('s' - 64)) | (1 << ('v' - 64))
+				dBAh1   = (1 << ('b' - 64)) | (1 << ('a' - 64)) | (1 << ('h' - 64))
+				dWE0    = uint64(1) << '/'
+				dWE1    = (1 << ('w' - 64)) | (1 << ('e' - 64))
+				dPY1    = (1 << ('p' - 64)) | (1 << ('y' - 64))
+			)
+			if (m0&dRO0AB0 == dRO0AB0 && low1&dRO0AB1 == dRO0AB1 && wireB64LitRO0AB.Index(buf) >= 0) ||
+				(m0&dH4sI0 == dH4sI0 && low1&dH4sI1 == dH4sI1 && wireB64LitH4sI.Index(buf) >= 0) ||
+				(low1&dEJx1 == dEJx1 && wireB64LitEJx.Index(buf) >= 0) ||
+				(low1&dTzo1 == dTzo1 && wireB64LitTzo.Index(buf) >= 0) ||
+				(low1&dYTo1 == dYTo1 && wireB64LitYTo.Index(buf) >= 0) ||
+				(low1&dGASV1 == dGASV1 && wireB64LitGASV.Index(buf) >= 0) ||
+				(low1&dBAh1 == dBAh1 && wireB64LitBAh.Index(buf) >= 0) ||
+				(m0&dWE0 == dWE0 && low1&dWE1 == dWE1 && low1&dPY1 != 0 && (wireB64LitWEP.Index(buf) >= 0 || wireB64LitWEY.Index(buf) >= 0)) {
 				return true
 			}
 		} else {
@@ -2664,14 +2827,14 @@ func structColdNeedWireBuf(c *ragel.ActionCtx, fl *payloadFlagIDs, buf []byte, n
 				wE1    = (1 << ('w' - 64)) | (1 << ('E' - 64))
 				py1    = (1 << ('P' - 64)) | (1 << ('Y' - 64))
 			)
-			if (m0&rO0AB0 == rO0AB0 && m1&rO0AB1 == rO0AB1 && fastSeekLowerNeedle(buf, "ro0ab") >= 0) ||
-				(m0&h4sI0 == h4sI0 && m1&h4sI1 == h4sI1 && fastSeekLowerNeedle(buf, "h4si") >= 0) ||
-				(m1&eJx1 == eJx1 && fastSeekLowerNeedle(buf, "ejx") >= 0) ||
-				(m1&tzo1 == tzo1 && fastSeekLowerNeedle(buf, "tzo") >= 0) ||
-				(m1&yto1 == yto1 && fastSeekLowerNeedle(buf, "yto") >= 0) ||
-				(m1&gASV1 == gASV1 && fastSeekLowerNeedle(buf, "gasv") >= 0) ||
-				(m1&bAh1 == bAh1 && fastSeekLowerNeedle(buf, "bah") >= 0) ||
-				(m0&wE0 == wE0 && m1&wE1 == wE1 && m1&py1 != 0 && (fastSeekLowerNeedle(buf, "/wep") >= 0 || fastSeekLowerNeedle(buf, "/wey") >= 0)) {
+			if (m0&rO0AB0 == rO0AB0 && m1&rO0AB1 == rO0AB1 && wireB64LitRO0AB.Index(buf) >= 0) ||
+				(m0&h4sI0 == h4sI0 && m1&h4sI1 == h4sI1 && wireB64LitH4sI.Index(buf) >= 0) ||
+				(m1&eJx1 == eJx1 && wireB64LitEJx.Index(buf) >= 0) ||
+				(m1&tzo1 == tzo1 && wireB64LitTzo.Index(buf) >= 0) ||
+				(m1&yto1 == yto1 && wireB64LitYTo.Index(buf) >= 0) ||
+				(m1&gASV1 == gASV1 && wireB64LitGASV.Index(buf) >= 0) ||
+				(m1&bAh1 == bAh1 && wireB64LitBAh.Index(buf) >= 0) ||
+				(m0&wE0 == wE0 && m1&wE1 == wE1 && m1&py1 != 0 && (wireB64LitWEP.Index(buf) >= 0 || wireB64LitWEY.Index(buf) >= 0)) {
 				return true
 			}
 		}
@@ -3033,8 +3196,65 @@ func evalRawPureBase64Stream(c *ragel.ActionCtx, fl *payloadFlagIDs, s *structCo
 	return 0
 }
 
+// b64PeelCandidate is a sound O(1) precondition for evalBase64PeelLayers on
+// TrackBase64 (where Pass-1 httpExecutable has already been evaluated).
+func b64PeelCandidate(c *ragel.ActionCtx, fl *payloadFlagIDs, tb []byte, m *[4]uint64) bool {
+	if c.Flag(fl.httpExecutable) {
+		return true
+	}
+	// Branch 1 ({{...}} or #{...})
+	if maskHas(m, '{') && maskHas(m, '}') && (maskHas(m, '#') || find2BytesStream(tb, '{', '{') >= 0) {
+		return true
+	}
+	// Branch 3 (cueTag: <!--#, <?php, <!entity, <#assign) & matchActiveEmbedTagsStream
+	if maskHas(m, '<') && (m[0]&((1<<'!')|(1<<'?')|(1<<'#')|(1<<'=')|(1<<'(')|(1<<'.')|(1<<'/')) != 0 || maskHas(m, '`')) {
+		return true
+	}
+	// hasHTMLEventSinkStream (on*= with (, `, ., /)
+	if maskHas(m, '=') && structColdMaskLetter(m, 'o') && structColdMaskLetter(m, 'n') &&
+		(m[0]&((1<<'(')|(1<<'.')|(1<<'/')) != 0 || maskHas(m, '`')) {
+		return true
+	}
+	// Percent unescape (%XX) & Hex/Unicode escape (\u00 / \x) & Windows path (\)
+	if maskHas(m, '%') && hasPctHexBytes(tb) {
+		return true
+	}
+	if maskHas(m, '\\') && (structColdMaskLetter(m, 'u') || structColdMaskLetter(m, 'x') || maskHas(m, '.') ||
+		find2BytesStream(tb, '\\', '\\') >= 0 || structColdMaskLetter(m, 'w') || structColdMaskLetter(m, 's')) {
+		return true
+	}
+	// Branch 5 (cuePath: ../, /etc/passwd, /etc/shadow, /web-inf/web.xml)
+	if maskHas(m, '/') && (maskHas(m, '.') || (structColdMaskLetter(m, 'e') && structColdMaskLetter(m, 't') && structColdMaskLetter(m, 'c'))) {
+		return true
+	}
+	// Branch 6 (backtick command, $(...) substitution)
+	if maskHas(m, '`') || (maskHas(m, '$') && maskHas(m, '(') && maskHas(m, ')')) {
+		return true
+	}
+	// Branch 7 (cuePredicate / decodedNumericSQL, including 1/*c*/or/*c*/1=1)
+	if (m[0]&((1<<' ')|(1<<'\n')|(1<<'(')) != 0 || (maskHas(m, '/') && maskHas(m, '*'))) &&
+		(m[0]&((1<<'\'')|(1<<'"')|(1<<'#')|(1<<'=')|(1<<'<')|(1<<'>')) != 0 ||
+			(len(tb) >= 8 && (jsonDigit(tb[0]) || tb[0] <= ' '))) {
+		return true
+	}
+	// Branch 8 (NoSQL $:{ / $:[ / LDAP (=))
+	if (maskHas(m, '$') && maskHas(m, ':') && (maskHas(m, '[') || maskHas(m, '{'))) ||
+		(maskHas(m, '(') && maskHas(m, '=') && maskHas(m, ')')) {
+		return true
+	}
+	// Branch 9 (Mail CRLF: \nrcpt, \nmail, \nvrfy, \nexpn, \nquit)
+	if maskHas(m, '\n') && (maskHas(m, ' ') || maskHas(m, ':') || maskHas(m, '\r') ||
+		(structColdMaskLetter(m, 'q') && structColdMaskLetter(m, 'u') && structColdMaskLetter(m, 'i') && structColdMaskLetter(m, 't'))) {
+		return true
+	}
+	return false
+}
+
 //go:noinline
 func evalBase64PeelLayers(c *ragel.ActionCtx, fl *payloadFlagIDs, tb []byte, m *[4]uint64) int32 {
+	if !b64PeelCandidate(c, fl, tb, m) {
+		return 0
+	}
 	if beh := evalPeelAndDirectStream(c, fl, tb, m, ragel.TrackBase64, false, true); beh != 0 {
 		return beh
 	}
@@ -3064,7 +3284,8 @@ func evalBase64PeelLayers(c *ragel.ActionCtx, fl *payloadFlagIDs, tb []byte, m *
 			}
 		}
 	}
-	if maskHas(m, '\\') && (containsMIMEFoldASCII(tb, `\u00`) || containsMIMEFoldASCII(tb, `\x`)) {
+	if maskHas(m, '\\') && ((structColdMaskLetter(m, 'u') && maskHas(m, '0') && b64PeelLitU00.Index(tb) >= 0) ||
+		(structColdMaskLetter(m, 'x') && b64PeelLitX.Index(tb) >= 0)) {
 		var fBuf [maxProofBytes]byte
 		if fn := foldUnicodeHexEscapes(tb, fBuf[:]); fn >= 4 && fn != len(tb) {
 			f := fBuf[:fn]
@@ -3126,6 +3347,127 @@ var (
 	})
 )
 
+// peelDirectNeedDict is an exact O(1) bitmask necessary condition proving whether
+// any branch of evalPeelAndDirectStream after the backtick check can possibly fire.
+// Skipping peelDictionary.MatchesMasked when false eliminates Pass-3 AC rescans on
+// benign fields, clean JSON objects, and clean unescaped JSON views.
+func peelDirectNeedDict(b []byte, m *[4]uint64, peeledView, peeledPathView, shortNonB64, closedSearch bool) bool {
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	const (
+		lA = uint64(1) << ('a' - 64)
+		lB = uint64(1) << ('b' - 64)
+		lC = uint64(1) << ('c' - 64)
+		lD = uint64(1) << ('d' - 64)
+		lE = uint64(1) << ('e' - 64)
+		lF = uint64(1) << ('f' - 64)
+		lH = uint64(1) << ('h' - 64)
+		lI = uint64(1) << ('i' - 64)
+		lJ = uint64(1) << ('j' - 64)
+		lL = uint64(1) << ('l' - 64)
+		lM = uint64(1) << ('m' - 64)
+		lN = uint64(1) << ('n' - 64)
+		lO = uint64(1) << ('o' - 64)
+		lP = uint64(1) << ('p' - 64)
+		lR = uint64(1) << ('r' - 64)
+		lS = uint64(1) << ('s' - 64)
+		lT = uint64(1) << ('t' - 64)
+		lU = uint64(1) << ('u' - 64)
+		lV = uint64(1) << ('v' - 64)
+		lW = uint64(1) << ('w' - 64)
+		lY = uint64(1) << ('y' - 64)
+
+		allowURLIncLetters   = lA | lL | lO | lW | lU | lR | lI | lN | lC | lD | lE
+		scriptTimeoutLetters = lS | lC | lR | lI | lP | lT | lM | lE | lO | lU
+		evalLetters          = lE | lV | lA | lL
+		scriptColonLetters   = lV | lS | lC | lR | lI | lP | lT
+		whiLetters           = lW | lH | lI
+		jsonLetters          = lJ | lS | lO | lN
+		declLetters          = lD | lE | lC | lL | lA | lR
+		selFromLetters       = lS | lE | lL | lC | lT | lF | lR | lO | lM
+		unionLetters         = lU | lN | lI | lO
+		fromSleepLetters     = lF | lR | lO | lM | lS | lE | lL | lC | lT | lP
+		waitforLetters       = lW | lA | lI | lT | lF | lO | lR | lD | lE | lL | lY
+		dbLetters            = lD | lB
+		whileDateLetters     = lW | lH | lI | lL | lE | lD | lA | lT
+	)
+	// Sec 1 (always): %{ or @java.lang.{system,runtime}@
+	if (maskHas(m, '%') && maskHas(m, '{')) || (maskHas(m, '@') && maskHas(m, '.')) {
+		return true
+	}
+	// Sec 2 (always): PHP CGI allow_url_include or VBScript scripttimeout / eval concat
+	if maskHas(m, '_') && maskHas(m, '-') && (maskHas(m, ' ') || maskHas(m, '+')) && low1&allowURLIncLetters == allowURLIncLetters {
+		return true
+	}
+	if (peeledView || (maskHas(m, '(') && (maskHas(m, '&') || maskHas(m, '.')))) && low1&scriptTimeoutLetters == scriptTimeoutLetters {
+		return true
+	}
+	if (peeledView || maskHas(m, '(')) && maskHas(m, '&') && maskHas(m, '"') && low1&evalLetters == evalLetters {
+		return true
+	}
+	// Sec 6 (always / peeled): shell separators or peeled substitution
+	if shortNonB64 {
+		if maskHas(m, '|') || maskHas(m, ';') ||
+			(maskHas(m, '&') && (peeledView || maskHas(m, ' ') || maskHas(m, '$') || maskHas(m, '+') || low1&whiLetters == whiLetters)) {
+			return true
+		}
+		if peeledView && (maskHas(m, '`') || maskHas(m, '$')) {
+			return true
+		}
+	}
+	// Sec 7 (always): direct SQLi
+	if (maskHas(m, '/') && maskHas(m, '*') && maskHas(m, '!')) ||
+		(maskHas(m, '_') && maskHas(m, '(') && maskHas(m, ' ') && maskHas(m, '=') && low1&jsonLetters == jsonLetters) ||
+		(maskHas(m, '@') && maskHas(m, ' ') && low1&declLetters == declLetters) ||
+		(maskHas(m, '\'') && maskHas(m, '|') && maskHas(m, '=') && maskHas(m, '(') && (maskHas(m, '#') || maskHas(m, '-'))) ||
+		((peeledView || b[0] == ' ' || (b[0]|0x20) == 's') && maskHas(m, '*') && maskHas(m, ' ') && low1&selFromLetters == selFromLetters) {
+		return true
+	}
+	// Sec 8 (always unless closedSearch): NoSQL / LDAP / DB
+	if !closedSearch {
+		if (maskHas(m, '$') && maskHas(m, ':')) ||
+			(maskHas(m, '.') && maskHas(m, '(') && low1&dbLetters == dbLetters) ||
+			((peeledView || maskHas(m, ';')) && maskHas(m, '(') && maskHas(m, ')') && maskHas(m, ' ') && low1&whileDateLetters == whileDateLetters) ||
+			(maskHas(m, ':') && maskHas(m, '.') && maskHas(m, '=') && maskHas(m, '2') && maskHas(m, '5') && maskHas(m, '1') && maskHas(m, '3')) ||
+			(maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '=') && (maskHas(m, '&') || maskHas(m, '|'))) {
+			return true
+		}
+	}
+	if !peeledView {
+		return false
+	}
+	// Peeled-only sections (1a/1b, 3, 4, 5, 7b, 9):
+	if maskHas(m, '\n') { // Sec 9 Mail CRLF
+		return true
+	}
+	if peeledPathView && shortNonB64 && (maskHas(m, '/') || maskHas(m, '\\')) { // Sec 5 Path
+		return true
+	}
+	if maskHas(m, '<') && (maskHas(m, '!') || maskHas(m, '?') || maskHas(m, '#')) { // Sec 1b <#assign, Sec 3 tags
+		return true
+	}
+	if maskHas(m, '{') && maskHas(m, '}') && (maskHas(m, '#') || find2BytesStream(b, '{', '{') >= 0) { // Sec 1a {{ / #{
+		return true
+	}
+	if maskHas(m, '$') && maskHas(m, '{') && maskHas(m, ':') { // Sec 1b ${jndi:
+		return true
+	}
+	// Sec 4 Active markup / pseudo-protocols
+	if (maskHas(m, ':') && low1&scriptColonLetters == scriptColonLetters) ||
+		((b[0] == '"' || b[0] == '\'') && maskHas(m, ')')) ||
+		(maskHas(m, '/') && maskHas(m, '=') && (maskHas(m, '"') || maskHas(m, '\''))) {
+		return true
+	}
+	// Sec 7b Peeled SQLi
+	if (low1&unionLetters == unionLetters && (maskHas(m, ' ') || (maskHas(m, '/') && maskHas(m, '*')))) ||
+		(maskHas(m, '(') && low1&fromSleepLetters == fromSleepLetters) ||
+		(len(b) >= 8 && (jsonDigit(b[0]) || (m[0]&(0x3ff<<'0') != 0 && m[0]&(1<<'='|1<<'<'|1<<'>'|1<<'!') != 0))) ||
+		((maskHas(m, '\'') || maskHas(m, '"')) && ((maskHas(m, ' ') && maskHas(m, '=')) || maskHas(m, '(') || (maskHas(m, ' ') && low1&waitforLetters == waitforLetters))) ||
+		(maskHas(m, ')') && maskHas(m, '#') && maskHas(m, ' ')) {
+		return true
+	}
+	return false
+}
+
 func evalPeelAndDirectStream(c *ragel.ActionCtx, fl *payloadFlagIDs, b []byte, m *[4]uint64, tr ragel.TrackKind, isJSONUnesc, isBase64 bool) int32 {
 	if len(b) < 4 || len(b) > maxProofBytes {
 		return 0
@@ -3133,14 +3475,6 @@ func evalPeelAndDirectStream(c *ragel.ActionCtx, fl *payloadFlagIDs, b []byte, m
 	if !isBase64 && c.Flag(fl.docRefSuppressed) {
 		return 0
 	}
-	lo, hi := peelDictionary.MatchesMasked(b, m)
-	has := func(bit int) bool {
-		if bit < 64 {
-			return lo&(1<<uint(bit)) != 0
-		}
-		return hi&(1<<uint(bit-64)) != 0
-	}
-	cues := peelCue(lo) & ((1 << cueBitCount) - 1)
 	rawM := &c.Stats().RawByteMask
 	rawEscaped := maskHas(rawM, '%') || maskHas(rawM, '\\') || maskHas(rawM, '&')
 	peeledView := isBase64 || isJSONUnesc || (tr == ragel.TrackDecoded && rawEscaped)
@@ -3154,6 +3488,23 @@ func evalPeelAndDirectStream(c *ragel.ActionCtx, fl *payloadFlagIDs, b []byte, m
 		baseFlags = 0
 		proseFlags = 0
 	}
+
+	if !peelDirectNeedDict(b, m, peeledView, peeledPathView, shortNonB64, !isBase64 && c.Flag(fl.closedSearch)) {
+		// Section 6a backtick command does not depend on peelDictionary.
+		if shortNonB64 && maskHas(m, '`') && matchBacktickCmdStream(b) {
+			return scalarBehCommand | proseFlags
+		}
+		return 0
+	}
+
+	lo, hi := peelDictionary.MatchesMasked(b, m)
+	has := func(bit int) bool {
+		if bit < 64 {
+			return lo&(1<<uint(bit)) != 0
+		}
+		return hi&(1<<uint(bit-64)) != 0
+	}
+	cues := peelCue(lo) & ((1 << cueBitCount) - 1)
 
 	// 1. Struts2 / OGNL / SSTI / JNDI
 	if peeledView && (has(peelBraces) || has(peelInterpolation)) {
@@ -3805,8 +4156,20 @@ func hasMailCRLFCommandStream(b []byte, m *[4]uint64) bool {
 	if lo, _ := peelMiscTermMask.MatchesMasked(b, m); lo&(1<<2) != 0 {
 		return true
 	}
-	return peelEdgePlan.Scan(b)&(1<<9) != 0 ||
-		(containsMIMEFoldASCII(b, "capability") && containsMIMEFoldASCII(b, "fetch "))
+	if peelEdgePlan.Scan(b)&(1<<9) != 0 {
+		return true
+	}
+	if m != nil {
+		low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+		const capFetchLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('p' - 64)) |
+			(uint64(1) << ('b' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('l' - 64)) |
+			(uint64(1) << ('t' - 64)) | (uint64(1) << ('y' - 64)) | (uint64(1) << ('f' - 64)) |
+			(uint64(1) << ('e' - 64)) | (uint64(1) << ('h' - 64))
+		if !maskHas(m, ' ') || low1&capFetchLetters != capFetchLetters {
+			return false
+		}
+	}
+	return containsMIMEFoldASCII(b, "capability") && containsMIMEFoldASCII(b, "fetch ")
 }
 
 func isStructUploadFilenameAttack(ff ragel.PathNameFacts) bool {

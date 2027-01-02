@@ -327,7 +327,7 @@ func (hppRecordMatcher) matchesModeMasked(s []byte, isOuter bool, m *[4]uint64) 
 		if isOuter {
 			facts |= hppPercentTokens.matchesMasked(s, m)
 		} else if maskHas(m, '2') && (maskHas(m, '6') || facts&(1<<hppComma) == 0 && maskLetter(m, 'c')) {
-			facts |= hppPercentTokens.matches(s) & (1<<hppEscAmp | 1<<hppComma | 1<<hppDoubleAmp)
+			facts |= hppPercentTokens.matchesMasked(s, m) & (1<<hppEscAmp | 1<<hppComma | 1<<hppDoubleAmp)
 		}
 	}
 	return facts

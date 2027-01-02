@@ -369,7 +369,38 @@ func evalScalarBase64Prove(c *ragel.ActionCtx, s *scalarBase64ProveState) {
 	}
 	m := computeBytePresenceMask(b)
 	tb := trimScalar(b)
-	if st.BytesTotal <= 384 && fieldplan.ScalarTransfers().Allows(&m) {
+	printable := fieldplan.ScalarTransfers().Allows(&m)
+	if !printable {
+		// Non-printable decoded Base64 cannot satisfy ScalarTransfers().Allows,
+		// so only evalBase64PeelLayers (Path B1) can fire.
+		if beh := evalBase64VariantFallback(s, c, tb, &m); beh != 0 {
+			c.SetReg(spec.regs.scalarProofBehavior, beh&0xff)
+			c.SetFlag(fl.scalarProofHit)
+		}
+		return
+	}
+	// Fast-skip clean JSON objects (e.g. JWT headers {"alg":"RS256","typ":"JWT"})
+	// containing no syntax/escape punctuation, no {{ template, no quoted >=12B
+	// Base64 span, no Pass-1 httpExecutable cue, and no standalone deser gadget letters.
+	const (
+		b64CleanSyntaxM0 = (1 << '<') | (1 << '>') | (1 << '\'') | (1 << ';') | (1 << '&') | (1 << '$') |
+			(1 << '(') | (1 << ')') | (1 << '%') | (1 << '#') | (1 << '!') | (1 << '*') | (1 << '=') |
+			(1 << '/') | (1 << '\n') | (1 << '\r') | (1 << '\t') | (1 << ' ')
+		b64CleanSyntaxM1 = (1 << ('\\' - 64)) | (1 << ('`' - 64)) | (1 << ('|' - 64)) | (1 << ('@' - 64)) |
+			(1 << ('^' - 64)) | (1 << ('~' - 64)) | (1 << ('_' - 64))
+	)
+	if len(tb) >= 2 && tb[0] == '{' && tb[len(tb)-1] == '}' &&
+		m[0]&b64CleanSyntaxM0 == 0 && m[1]&b64CleanSyntaxM1 == 0 && !maskHas(&m, '.') &&
+		!c.Flag(fl.httpExecutable) &&
+		!(maskLetter(&m, 'a') && maskLetter(&m, 'c') && maskLetter(&m, 'e') && maskLetter(&m, 'd') && maskHas(&m, '0') && maskHas(&m, '5')) &&
+		!(maskLetter(&m, 'y') && maskLetter(&m, 's') && maskLetter(&m, 'o')) &&
+		!(maskLetter(&m, 'o') && maskLetter(&m, 'b') && maskLetter(&m, 'j') && maskLetter(&m, 'd')) &&
+		!(maskLetter(&m, 'i') && maskLetter(&m, 'n') && maskLetter(&m, 'v') && maskLetter(&m, 'k')) &&
+		find2BytesStream(tb, '{', '{') < 0 &&
+		!(maskHas(&m, '"') && len(tb) >= 14 && hasLongQuotedSpan(tb, 12)) {
+		return
+	}
+	if st.BytesTotal <= 384 {
 		p := decodedScalarOperationMasked(tb, &m)
 		if p.family == "" && len(tb) >= 8 && len(tb) <= 344 {
 			p = encodedScalarMasked(tb, &m)
@@ -386,6 +417,21 @@ func evalScalarBase64Prove(c *ragel.ActionCtx, s *scalarBase64ProveState) {
 		c.SetReg(spec.regs.scalarProofBehavior, beh&0xff)
 		c.SetFlag(fl.scalarProofHit)
 	}
+}
+
+func hasLongQuotedSpan(buf []byte, minLen int) bool {
+	inside := false
+	start := 0
+	for i := 0; i < len(buf); i++ {
+		if buf[i] == '"' {
+			if inside && i-start >= minLen && i-start <= 512 {
+				return true
+			}
+			inside = !inside
+			start = i + 1
+		}
+	}
+	return false
 }
 
 func evidenceFromCtx(c *ragel.ActionCtx, n int) literalEvidence {
@@ -790,8 +836,8 @@ func proveScalarFullWithLink(b []byte, mask *[4]uint64, c *ragel.ActionCtx, fact
 			return p
 		}
 	}
-	if n >= 4 && n <= maxProofBytes && (mask[0]&tmplCandM0 != 0 || mask[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(mask)) {
-		if role, _ := scalarTemplate(b); role != "" {
+	if canScalarTemplateMask(n, mask) {
+		if role, _ := scalarTemplateMasked(b, mask); role != "" {
 			return scalarProof{ClassSSTI, role}
 		}
 	}
@@ -1074,8 +1120,8 @@ func proveEscapedJSONScalar(raw []byte, mask *[4]uint64, scratch []byte) scalarP
 			}
 		}
 		if !maskHas(&fmask, 0) {
-			if len(folded) >= 4 && (fmask[0]&tmplCandM0 != 0 || fmask[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&fmask)) {
-				if role, _ := scalarTemplate(folded); role != "" {
+			if canScalarTemplateMask(len(folded), &fmask) {
+				if role, _ := scalarTemplateMasked(folded, &fmask); role != "" {
 					return scalarProof{ClassSSTI, role}
 				}
 			}
@@ -1103,8 +1149,8 @@ func proveEscapedJSONScalar(raw []byte, mask *[4]uint64, scratch []byte) scalarP
 	if (dmask[0]&(1<<'\n'|1<<'\r') != 0 || dmask[2]|dmask[3] != 0) && headerTransition(dec) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}
 	}
-	if len(dec) >= 4 && (dmask[0]&tmplCandM0 != 0 || dmask[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&dmask)) {
-		if role, _ := scalarTemplate(dec); role != "" {
+	if canScalarTemplateMask(len(dec), &dmask) {
+		if role, _ := scalarTemplateMasked(dec, &dmask); role != "" {
 			return scalarProof{ClassSSTI, role}
 		}
 	}
@@ -1222,8 +1268,8 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 			}
 		}
 	}
-	if len(b1) >= 4 && (m1[0]&tmplCandM0 != 0 || m1[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&m1)) {
-		if role, _ := scalarTemplate(b1); role != "" {
+	if canScalarTemplateMask(len(b1), &m1) {
+		if role, _ := scalarTemplateMasked(b1, &m1); role != "" {
 			return scalarProof{ClassSSTI, role}
 		}
 	}
@@ -1242,8 +1288,8 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 		return scalarProof{}
 	}
 	foldPreScanMask(&m2)
-	if len(b2) >= 4 && (m2[0]&tmplCandM0 != 0 || m2[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&m2)) {
-		if role, _ := scalarTemplate(b2); role != "" {
+	if canScalarTemplateMask(len(b2), &m2) {
+		if role, _ := scalarTemplateMasked(b2, &m2); role != "" {
 			return scalarProof{ClassSSTI, role}
 		}
 	}
@@ -1288,8 +1334,8 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 		b3, ok3 := singlePercentDecodeUTF8Masked(b2, true, d3[:0], &m3)
 		if ok3 && len(b3) > 0 && len(b3) < len(b2) {
 			foldPreScanMask(&m3)
-			if len(b3) >= 4 && (m3[0]&tmplCandM0 != 0 || m3[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&m3)) {
-				if role, _ := scalarTemplate(b3); role != "" {
+			if canScalarTemplateMask(len(b3), &m3) {
+				if role, _ := scalarTemplateMasked(b3, &m3); role != "" {
 					return scalarProof{ClassSSTI, role}
 				}
 			}
@@ -1329,6 +1375,15 @@ func navNoSameOriginFlag(chain string, src []byte) int32 {
 	}
 	return 0
 }
+
+var (
+	cleanAuthLitLocal    = ragel.CompileFoldedLiteral("local")
+	cleanAuthLitMeta     = ragel.CompileFoldedLiteral("meta")
+	cleanAuthLitInternal = ragel.CompileFoldedLiteral("internal")
+	cleanAuthLitConsul   = ragel.CompileFoldedLiteral("consul")
+	cleanAuthLitKube     = ragel.CompileFoldedLiteral("kube")
+	cleanAuthLitXN       = ragel.CompileFoldedLiteral("xn--")
+)
 
 // cleanPctFragURL checks in one linear scan whether a lowercase http(s):// URL
 // containing '%' or '#' in its path/query/fragment has zero redirect/SSRF
@@ -1392,9 +1447,29 @@ func cleanPctFragURL(b []byte) bool {
 		eqFoldASCII(tld, "home") || eqFoldASCII(tld, "intranet") {
 		return false
 	}
-	if containsMIMEFoldASCII(auth, "local") || containsMIMEFoldASCII(auth, "meta") ||
-		containsMIMEFoldASCII(auth, "internal") || containsMIMEFoldASCII(auth, "consul") ||
-		containsMIMEFoldASCII(auth, "kube") || containsMIMEFoldASCII(auth, "xn--") {
+	var authBits uint32
+	for k := 0; k < len(auth); k++ {
+		c := auth[k] | 0x20
+		if c >= 'a' && c <= 'z' {
+			authBits |= uint32(1) << (c - 'a')
+		} else if auth[k] == '-' {
+			authBits |= uint32(1) << 26
+		}
+	}
+	const (
+		authLocalBits    = (1 << ('l' - 'a')) | (1 << ('o' - 'a')) | (1 << ('c' - 'a')) | (1 << ('a' - 'a'))
+		authMetaBits     = (1 << ('m' - 'a')) | (1 << ('e' - 'a')) | (1 << ('t' - 'a')) | (1 << ('a' - 'a'))
+		authInternalBits = (1 << ('i' - 'a')) | (1 << ('n' - 'a')) | (1 << ('t' - 'a')) | (1 << ('e' - 'a')) | (1 << ('r' - 'a')) | (1 << ('a' - 'a')) | (1 << ('l' - 'a'))
+		authConsulBits   = (1 << ('c' - 'a')) | (1 << ('o' - 'a')) | (1 << ('n' - 'a')) | (1 << ('s' - 'a')) | (1 << ('u' - 'a')) | (1 << ('l' - 'a'))
+		authKubeBits     = (1 << ('k' - 'a')) | (1 << ('u' - 'a')) | (1 << ('b' - 'a')) | (1 << ('e' - 'a'))
+		authXNBits       = (1 << ('x' - 'a')) | (1 << ('n' - 'a')) | (1 << 26)
+	)
+	if (authBits&authLocalBits == authLocalBits && cleanAuthLitLocal.Index(auth) >= 0) ||
+		(authBits&authMetaBits == authMetaBits && cleanAuthLitMeta.Index(auth) >= 0) ||
+		(authBits&authInternalBits == authInternalBits && cleanAuthLitInternal.Index(auth) >= 0) ||
+		(authBits&authConsulBits == authConsulBits && cleanAuthLitConsul.Index(auth) >= 0) ||
+		(authBits&authKubeBits == authKubeBits && cleanAuthLitKube.Index(auth) >= 0) ||
+		(authBits&authXNBits == authXNBits && cleanAuthLitXN.Index(auth) >= 0) {
 		return false
 	}
 	// Path/query/fragment: reject evasion encodings, double-slash, fragment domain, or delegated http/admin/.. cues.
@@ -6391,79 +6466,97 @@ func scriptActionStream(b []byte) bool {
 // matchActiveEmbedTagsStream detects active script/iframe/object/embed/svg
 // execution embeds in raw, decoded, or JSON-unescaped views with zero heap allocs.
 func matchActiveEmbedTagsStream(b []byte, m *[4]uint64) bool {
+	var low1 uint64
+	if m != nil {
+		low1 = m[1] | ((m[1] & 0x07fffffe) << 32)
+	}
+	const (
+		scriptLetters = (1 << ('s' - 64)) | (1 << ('c' - 64)) | (1 << ('r' - 64)) | (1 << ('i' - 64)) | (1 << ('p' - 64)) | (1 << ('t' - 64))
+		iframeLetters = (1 << ('i' - 64)) | (1 << ('f' - 64)) | (1 << ('r' - 64)) | (1 << ('a' - 64)) | (1 << ('m' - 64)) | (1 << ('e' - 64))
+		objectLetters = (1 << ('o' - 64)) | (1 << ('b' - 64)) | (1 << ('j' - 64)) | (1 << ('e' - 64)) | (1 << ('c' - 64)) | (1 << ('t' - 64))
+		embedLetters  = (1 << ('e' - 64)) | (1 << ('m' - 64)) | (1 << ('b' - 64)) | (1 << ('d' - 64))
+		svgLetters    = (1 << ('s' - 64)) | (1 << ('v' - 64)) | (1 << ('g' - 64))
+	)
 	b = trimASCIISpaceBytes(b)
-	for rest := b; len(rest) > 0; {
-		i := findByte(rest, '<')
-		if i < 0 {
-			break
-		}
-		after := rest[i+1:]
-		rest = after
-		if len(after) < 6 {
-			break
-		}
-		script := hasPrefixFoldASCII(after, "script")
-		if !script && !hasPrefixFoldASCII(after, "iframe") {
-			continue
-		}
-		if len(after) > 6 && after[6] > ' ' && after[6] != '/' && after[6] != '>' {
-			continue
-		}
-		end := len(after)
-		for k := 0; k < len(after); k++ {
-			if after[k] == '<' || after[k] == '>' {
-				end = k
+	if m == nil || low1&scriptLetters == scriptLetters || low1&iframeLetters == iframeLetters {
+		for rest := b; len(rest) > 0; {
+			i := findByte(rest, '<')
+			if i < 0 {
 				break
 			}
-		}
-		tag := after[6:end]
-		rest = after[end:]
-		body := rest
-		if len(body) > 0 && body[0] == '>' {
-			body = body[1:]
-		}
-		if closeAt := findByte(body, '<'); closeAt >= 0 {
-			body = body[:closeAt]
-		}
-		if script && scriptActionStream(body) {
-			return true
-		}
-		prefix := b[:len(b)-len(after)-1]
-		standalone := len(prefix) == 0
-		for len(tag) > 0 {
-			a := fastSeekLowerNeedle(tag, "src")
-			if a < 0 {
+			after := rest[i+1:]
+			rest = after
+			if len(after) < 6 {
 				break
 			}
-			key := a == 0 || tag[a-1] <= ' ' || tag[a-1] == '/'
-			tag = tag[a+3:]
-			if !key {
+			script := hasPrefixFoldASCII(after, "script")
+			if !script && !hasPrefixFoldASCII(after, "iframe") {
 				continue
 			}
-			for len(tag) > 0 && tag[0] <= ' ' {
-				tag = tag[1:]
-			}
-			if len(tag) == 0 || tag[0] != '=' {
+			if len(after) > 6 && after[6] > ' ' && after[6] != '/' && after[6] != '>' {
 				continue
 			}
-			src, rem := markupValueStream(tag[1:])
-			if activeSourceSchemeStream(tag[1:]) && !eqFoldASCII(src, "javascript:void(0)") {
+			end := len(after)
+			for k := 0; k < len(after); k++ {
+				if after[k] == '<' || after[k] == '>' {
+					end = k
+					break
+				}
+			}
+			tag := after[6:end]
+			rest = after[end:]
+			body := rest
+			if len(body) > 0 && body[0] == '>' {
+				body = body[1:]
+			}
+			if closeAt := findByte(body, '<'); closeAt >= 0 {
+				body = body[:closeAt]
+			}
+			if script && scriptActionStream(body) {
 				return true
 			}
-			tag = rem
-			if (standalone && len(trimASCIISpaceBytes(rem)) == 0 || (len(after) > 6 && after[6] == '/') || (len(prefix) > 0 && prefix[len(prefix)-1] == '<')) &&
-				(hasPrefixFoldASCII(src, "http:") || hasPrefixFoldASCII(src, "https:") || (len(src) >= 2 && src[0] == '/' && src[1] == '/')) {
-				return true
+			prefix := b[:len(b)-len(after)-1]
+			standalone := len(prefix) == 0
+			for len(tag) > 0 {
+				a := fastSeekLowerNeedle(tag, "src")
+				if a < 0 {
+					break
+				}
+				key := a == 0 || tag[a-1] <= ' ' || tag[a-1] == '/'
+				tag = tag[a+3:]
+				if !key {
+					continue
+				}
+				for len(tag) > 0 && tag[0] <= ' ' {
+					tag = tag[1:]
+				}
+				if len(tag) == 0 || tag[0] != '=' {
+					continue
+				}
+				src, rem := markupValueStream(tag[1:])
+				if activeSourceSchemeStream(tag[1:]) && !eqFoldASCII(src, "javascript:void(0)") {
+					return true
+				}
+				tag = rem
+				if (standalone && len(trimASCIISpaceBytes(rem)) == 0 || (len(after) > 6 && after[6] == '/') || (len(prefix) > 0 && prefix[len(prefix)-1] == '<')) &&
+					(hasPrefixFoldASCII(src, "http:") || hasPrefixFoldASCII(src, "https:") || (len(src) >= 2 && src[0] == '/' && src[1] == '/')) {
+					return true
+				}
 			}
 		}
 	}
-	if maskHas(m, '/') && containsMIMEFoldASCII(b, "<object") && containsMIMEFoldASCII(b, "text/html") && containsMIMEFoldASCII(b, "<param") {
+	const (
+		objExtraLetters = objectLetters | (1 << ('x' - 64)) | (1 << ('h' - 64)) | (1 << ('m' - 64)) | (1 << ('l' - 64)) | (1 << ('p' - 64)) | (1 << ('a' - 64)) | (1 << ('r' - 64))
+		embExtraLetters = embedLetters | (1 << ('h' - 64)) | (1 << ('t' - 64)) | (1 << ('p' - 64))
+		svgExtraLetters = svgLetters | (1 << ('u' - 64)) | (1 << ('e' - 64)) | (1 << ('d' - 64)) | (1 << ('a' - 64)) | (1 << ('t' - 64)) | (1 << ('i' - 64)) | (1 << ('m' - 64)) | (1 << ('x' - 64)) | (1 << ('l' - 64)) | (1 << ('b' - 64))
+	)
+	if (m == nil || low1&objExtraLetters == objExtraLetters) && maskHas(m, '/') && containsMIMEFoldASCII(b, "<object") && containsMIMEFoldASCII(b, "text/html") && containsMIMEFoldASCII(b, "<param") {
 		return true
 	}
-	if maskHas(m, '=') && containsMIMEFoldASCII(b, "<embed") && (containsMIMEFoldASCII(b, "code=http") || containsMIMEFoldASCII(b, "src=http")) {
+	if (m == nil || low1&embExtraLetters == embExtraLetters) && maskHas(m, '=') && containsMIMEFoldASCII(b, "<embed") && (containsMIMEFoldASCII(b, "code=http") || containsMIMEFoldASCII(b, "src=http")) {
 		return true
 	}
-	return maskHas(m, ':') && maskHas(m, '/') && containsMIMEFoldASCII(b, "<svg") && containsMIMEFoldASCII(b, "<use") && containsMIMEFoldASCII(b, "data:image/svg+xml;base64,")
+	return (m == nil || (low1&svgExtraLetters == svgExtraLetters && maskHas(m, ';') && maskHas(m, ',') && maskHas(m, '+') && maskHas(m, '6') && maskHas(m, '4'))) && maskHas(m, ':') && maskHas(m, '/') && containsMIMEFoldASCII(b, "<svg") && containsMIMEFoldASCII(b, "<use") && containsMIMEFoldASCII(b, "data:image/svg+xml;base64,")
 }
 
 // hasHTMLEventSinkStream checks for HTML on*= event handler attributes bound to

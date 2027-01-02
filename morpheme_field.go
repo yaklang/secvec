@@ -24,12 +24,14 @@ func (m *httpFieldMeta) keepIsland(d islandDecision) {
 	for i, family := range structuralLabels {
 		if d.family == family {
 			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, wire: d.wire, contextual: true, visual: d.visual, percentLiteral: d.percentLiteral}
+			m.coldDirty = true
 			return
 		}
 	}
 	for i := range islandWeights {
 		if islandWeights[i].Label == d.family {
 			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded, wire: d.wire, contextual: d.contextual, percentLiteral: d.percentLiteral}
+			m.coldDirty = true
 			return
 		}
 	}

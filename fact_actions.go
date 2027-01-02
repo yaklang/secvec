@@ -15,11 +15,12 @@ type payloadActions struct {
 	plan    *ragel.FlowActionPlan
 	numbers *coordinateIDs
 	*embedRulesSpec
-	independent         [ragel.FlagWords]uint64
-	corroboratedFlags   [ragel.FlagWords]uint64
-	passiveFlags        [ragel.FlagWords]uint64
-	classicalAndHexMask [ragel.FlagWords]uint64
-	chains              int
+	independent             [ragel.FlagWords]uint64
+	corroboratedFlags       [ragel.FlagWords]uint64
+	passiveFlags            [ragel.FlagWords]uint64
+	classicalAndHexMask     [ragel.FlagWords]uint64
+	classicalAndHexWordMask uint32
+	chains                  int
 }
 
 var segmentLanguages = sync.OnceValue(func() *ragel.LanguagePlan {
@@ -107,15 +108,17 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 		}
 	}
 	var classicalAndHex [ragel.FlagWords]uint64
+	var classicalAndHexWordMask uint32
 	for _, fid := range [...]ragel.FlagID{
 		ids.flags.classicalEncoded, ids.flags.classicalAuthority, ids.flags.classicalExpr,
 		ids.flags.classicalObject, ids.flags.classicalMarkup, ids.flags.hexMagicLead,
 	} {
 		if w := fid >> 6; int(w) < ragel.FlagWords {
 			classicalAndHex[w] |= uint64(1) << (fid & 63)
+			classicalAndHexWordMask |= uint32(1) << w
 		}
 	}
-	return &payloadActions{a, numbers, ids, mask, corroboratedFlagMask(&ids.flags), passive, classicalAndHex, program.NumChains()}, nil
+	return &payloadActions{a, numbers, ids, mask, corroboratedFlagMask(&ids.flags), passive, classicalAndHex, classicalAndHexWordMask, program.NumChains()}, nil
 }
 
 type segmentPolicy struct {

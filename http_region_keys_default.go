@@ -21,3 +21,5 @@ func evalBase64VariantFallback(*scalarBase64ProveState, *ragel.ActionCtx, []byte
 }
 
 func matchJSONDeserValue(string, bool) bool { return false }
+
+func matchJSONDeserValueMasked(string, bool, *[4]uint64) bool { return false }

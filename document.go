@@ -180,8 +180,22 @@ func foldPreScanMask(m *[4]uint64) { *m = vecplan.FoldedMask(*m) }
 func computeBytePresenceMask(b []byte) [4]uint64 {
 	var m [4]uint64
 	i, n := 0, len(b)
+	for ; i+8 <= n; i += 8 {
+		w := b[i : i+8 : i+8]
+		c0, c1, c2, c3 := w[0], w[1], w[2], w[3]
+		m[c0>>6] |= uint64(1) << (c0 & 63)
+		m[c1>>6] |= uint64(1) << (c1 & 63)
+		m[c2>>6] |= uint64(1) << (c2 & 63)
+		m[c3>>6] |= uint64(1) << (c3 & 63)
+		c4, c5, c6, c7 := w[4], w[5], w[6], w[7]
+		m[c4>>6] |= uint64(1) << (c4 & 63)
+		m[c5>>6] |= uint64(1) << (c5 & 63)
+		m[c6>>6] |= uint64(1) << (c6 & 63)
+		m[c7>>6] |= uint64(1) << (c7 & 63)
+	}
 	for ; i+4 <= n; i += 4 {
-		c0, c1, c2, c3 := b[i], b[i+1], b[i+2], b[i+3]
+		w := b[i : i+4 : i+4]
+		c0, c1, c2, c3 := w[0], w[1], w[2], w[3]
 		m[c0>>6] |= uint64(1) << (c0 & 63)
 		m[c1>>6] |= uint64(1) << (c1 & 63)
 		m[c2>>6] |= uint64(1) << (c2 & 63)
@@ -191,7 +205,8 @@ func computeBytePresenceMask(b []byte) [4]uint64 {
 		c := b[i]
 		m[c>>6] |= uint64(1) << (c & 63)
 	}
-	foldPreScanMask(&m)
+	const upper uint64 = 0x3ffffff << ('A' - 64)
+	m[1] = m[1]&^upper | (m[1]&upper)<<32
 	return m
 }
 

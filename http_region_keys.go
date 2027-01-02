@@ -190,9 +190,64 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		RequireMinLen:        3,
 		SkipTracks:           (1 << ragel.TrackRaw) | (1 << ragel.TrackBase64),
 	})
+	const (
+		b64ProveSyntaxM0 = (1 << '<') | (1 << '>') | (1 << '\'') | (1 << ';') | (1 << '&') | (1 << '$') |
+			(1 << '(') | (1 << ')') | (1 << '%') | (1 << '#') | (1 << '!') | (1 << '*') | (1 << '=') |
+			(1 << '/') | (1 << '\n') | (1 << '\r') | (1 << '\t') | (1 << ' ')
+		b64ProveSyntaxM1 = (1 << ('\\' - 64)) | (1 << ('`' - 64)) | (1 << ('|' - 64)) | (1 << ('@' - 64)) |
+			(1 << ('^' - 64)) | (1 << ('~' - 64))
+		b64ProveSubM0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '/') | (1 << '-') | (1 << '=')
+		b64ProveSubM1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (1 << ('_' - 64))
+		b64ProveHexM0 = uint64(0x3ff) << '0'
+		b64ProveHexM1 = (uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
+	)
 	b.SetSubMachineEOFGuard(s.subs.scalarBase64Prove, ragel.SubEOFGuard{
 		RequireMinLen: 3,
+		RequireMaxLen: maxProofBytes,
 		SkipTracks:    (1 << ragel.TrackRaw) | (1 << ragel.TrackDecoded),
+		OrActiveChain: true,
+		OrFlags: []ragel.FlagID{
+			s.flags.httpExecutable,
+			s.flags.hardSQLCore, s.flags.hardSQLConfirm, s.flags.hardXSS,
+			s.flags.hardCmdUnix, s.flags.hardCmdWin, s.flags.hardXXE,
+			s.flags.hardDeserPHPPy, s.flags.javaDeserTok,
+			s.flags.hardFastjsonType, s.flags.hardFastjsonPkg,
+			s.flags.tmplDelims, s.flags.phpOpenTag, s.flags.erbOpenTag,
+			s.flags.sstiDoubleBraceGadget, s.flags.hardSSTIStandalone,
+			s.flags.oastCanaryHost, s.flags.highRiskSSRF,
+			s.flags.uriSchemeHTTP, s.flags.uriSchemeStd6, s.flags.urlAuthCue,
+			s.flags.midSlashDotDot, s.flags.trailingDotDot,
+			s.flags.sensFileAnyHit, s.flags.highRiskFile,
+			s.flags.pipeCommand, s.flags.shellDelay,
+			s.flags.sqlSleepCall, s.flags.sqlDDLOrWaitfor, s.flags.encodedPredicate,
+			s.flags.classicalObject, s.flags.classicalExpr, s.flags.classicalMarkup,
+			s.flags.classicalAuthority, s.flags.classicalEncoded, s.flags.hexMagicLead,
+			s.flags.nosqlActivePunct,
+		},
+		OrSubsets: [2]ragel.SubEOFSubsetGuard{
+			{
+				Enabled:  true,
+				ByteMask: [4]uint64{b64ProveSubM0, b64ProveSubM1, 0, 0},
+				MinLen:   8,
+				MaxLen:   384,
+				Tracks:   1 << ragel.TrackBase64,
+			},
+			{
+				Enabled:    true,
+				ByteMask:   [4]uint64{b64ProveHexM0, b64ProveHexM1, 0, 0},
+				MinLen:     6,
+				MaxLen:     384,
+				Tracks:     1 << ragel.TrackBase64,
+				LenModMask: 1,
+			},
+		},
+		Clauses: []ragel.SubEOFClause{
+			{ReqAny: [3][4]uint64{{b64ProveSyntaxM0, b64ProveSyntaxM1, 0, 0}}},
+			{ReqAllASCII: eofASCII('{', '}')},
+			{MinLen: 14, ReqAllASCII: eofASCII('"')},
+			{ReqAllASCII: eofASCII(':')},
+			{ReqAllASCII: eofASCII('_')},
+		},
 	})
 	b.SetSubMachineEOFGuard(s.subs.morphemeIsland, ragel.SubEOFGuard{
 		RequireByteMask: [4]uint64{morphemeGuardM0, morphemeGuardM1, ^uint64(0), ^uint64(0)},

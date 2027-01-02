@@ -142,6 +142,8 @@ type HTTPRegionWorkspace struct {
 	selection          ragel.RegionSelection
 	keptValues         int
 	worstValueScore    float32
+	fastDiscarded      int
+	fastDiscardedPeak  float32
 	sparseActive       bool
 	fastSparseSkip     bool
 	zeroActiveRequest  bool
@@ -153,7 +155,7 @@ type HTTPRegionWorkspace struct {
 	zeroSignalBytes    int
 	zeroSigPeaks       [10]float32
 	zeroSigSums        [8]float32
-	zeroSigWindow      [8]float32
+	zeroSigWinMax      [8]uint8
 	activeCookieValues int
 	prefixes           [][88]float32
 	late               []retainedSpectrum
@@ -293,13 +295,15 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.keptValues = 0
 	w.worstValueScore = float32(math.Inf(1))
+	w.fastDiscarded = 0
+	w.fastDiscardedPeak = 0
 	w.projectionStats = ProjectionStats{}
 	w.zeroSignalValues = 0
 	w.zeroSignalSkipped = 0
 	w.zeroSignalBytes = 0
 	w.zeroSigPeaks = [10]float32{}
 	w.zeroSigSums = [8]float32{}
-	w.zeroSigWindow = [8]float32{}
+	w.zeroSigWinMax = [8]uint8{}
 	w.activeCookieValues = 0
 	w.zeroActiveRequest = false
 	w.sparseActive = w.computeSparseActiveEligible(cfg, global)
@@ -553,6 +557,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.zeroActiveRequest = w.sparseActive && w.keptValues == 0
 	ranks := w.top.Finish()
 	discarded, highest := w.top.Discarded()
+	discarded += w.fastDiscarded
+	if w.fastDiscardedPeak > highest {
+		highest = w.fastDiscardedPeak
+	}
 	if w.sparseActive {
 		discarded += w.zeroSignalSkipped
 	}
@@ -810,8 +818,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	if container == httpJSON {
 		m.scope = id.Scope.ID
 		m.depth = int(id.Scope.Depth)
-	} else if id.Part == plans.FlowHeaderValue {
+	} else if id.Part == plans.FlowHeaderValue && id.Property.ID != 0 {
 		m.reqHeaderID = id.Property.ID
+		m.coldDirty = true
 	}
 	if res.liveStats != nil {
 		m.captureLive(res.liveStats, res.liveAct)
@@ -824,12 +833,14 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 				!sum.witnessThreat && !truncated && res.liveStats != nil && res.liveStats.HTMLEntCount == 0 &&
 				(container == httpJSON || (res.liveStats.NormByteMask[1]&(1<<('\\'-64)) == 0 && res.liveStats.HexUniEsc == 0))) {
 			m.benignSerialized = true
+			m.coldDirty = true
 			if idx > 0 && container == httpJSON {
 				for back := idx - 1; back >= 0 && idx-back <= 4; back-- {
 					pm := &w.views.fields[back]
 					if pm.container == httpJSON && pm.component == httpNameOnly && pm.scope == m.scope {
 						if pm.binding(b.slots[back].name)&bindingType != 0 {
 							pm.benignSerialized = true
+							pm.coldDirty = true
 						}
 					}
 				}
@@ -838,6 +849,7 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if sum.jwtObs == JWTUnsigned && !isAuthCredentialKeyName(name) &&
 			(!sum.witnessThreat || HTTPBehavior(sum.witnessBehavior) == HTTPBehaviorAuthTamper) {
 			m.benignUnsignedJWT = true
+			m.coldDirty = true
 		}
 		if w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active &&
 			!isIdent && !fieldTruncated && (res.liveStats == nil || !res.liveStats.HasFences) {
@@ -1090,9 +1102,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		if loc == LocCookie {
 			w.activeCookieValues++
 		}
-		w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, httpRegionScore(v, risk), win, w.values.globalPeaks)
+		w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, &w.aggregate.winMax, v, loc, risk, httpRegionScore(v, risk), win, w.values.globalPeaks)
 	}
-	slot, kept := w.top.Offer(idx, score)
+	slot, kept := w.offerTop(idx, score)
 	if kept {
 		w.keptValues++
 		if score < w.worstValueScore {

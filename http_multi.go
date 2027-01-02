@@ -113,6 +113,33 @@ func (p *httpFieldPool) finish(v *[120]float32) {
 	}
 }
 
+func mergeWindowMax(dst *[8]uint8, w ragel.SyntaxWindow) {
+	if w.Quotes > dst[0] {
+		dst[0] = w.Quotes
+	}
+	if w.Brackets > dst[1] {
+		dst[1] = w.Brackets
+	}
+	if w.Escapes > dst[2] {
+		dst[2] = w.Escapes
+	}
+	if w.Operators > dst[3] {
+		dst[3] = w.Operators
+	}
+	if w.Separators > dst[4] {
+		dst[4] = w.Separators
+	}
+	if w.Spaces > dst[5] {
+		dst[5] = w.Spaces
+	}
+	if w.Controls > dst[6] {
+		dst[6] = w.Controls
+	}
+	if w.Punctuation > dst[7] {
+		dst[7] = w.Punctuation
+	}
+}
+
 func windowFeatures(w ragel.SyntaxWindow) [8]float32 {
 	// Scale counts by fixed window width so tiny tails cannot dominate.
 	const scale = 1.0 / 64
@@ -131,7 +158,7 @@ func (g *HTTPGlobalVector) observe(v *PVec2x, loc ParamLocation, risk, evidence 
 }
 
 func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
-	(*httpShapeMoments)(g[:88]).observe((*[5]float32)(g[109:114]), (*[3]float32)(g[114:117]), v, loc, risk, evidence, window, peaks)
+	(*httpShapeMoments)(g[:88]).observe((*[5]float32)(g[109:114]), (*[3]float32)(g[114:117]), nil, v, loc, risk, evidence, window, peaks)
 }
 
 // These are sufficient statistics over all admitted fields, in arrival
@@ -139,7 +166,7 @@ func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, e
 // indices match the upstream payload schema for compiled peak selection.
 type httpShapeMoments [88]float32
 
-func (g *httpShapeMoments) observe(best *[5]float32, hits *[3]float32, v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+func (g *httpShapeMoments) observe(best *[5]float32, hits *[3]float32, winMax *[8]uint8, v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
 	// Fixed indices keep independent field peaks and means in registers.
 	// The 12 sums still accumulate one field at a time in visitor order.
 	g.peak4(v, 0)
@@ -185,8 +212,12 @@ func (g *httpShapeMoments) observe(best *[5]float32, hits *[3]float32, v *PVec2x
 		}
 	}
 	if window.End != 0 {
-		for j, x := range windowFeatures(window) {
-			g[40+j] = max(g[40+j], x)
+		if winMax != nil {
+			mergeWindowMax(winMax, window)
+		} else {
+			for j, x := range windowFeatures(window) {
+				g[40+j] = max(g[40+j], x)
+			}
 		}
 	}
 
@@ -203,7 +234,7 @@ func (g *httpShapeMoments) observe(best *[5]float32, hits *[3]float32, v *PVec2x
 	}
 }
 
-func (g *httpShapeMoments) observeZeroRiskAt(best *[5]float32, hits *[3]float32, v *PVec2x, locIdx int, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+func (g *httpShapeMoments) observeZeroRiskAt(best *[5]float32, hits *[3]float32, winMax *[8]uint8, v *PVec2x, locIdx int, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
 	g.peak4(v, 0)
 	g.peak4(v, 4)
 	g.peak4(v, 8)
@@ -238,9 +269,7 @@ func (g *httpShapeMoments) observeZeroRiskAt(best *[5]float32, hits *[3]float32,
 		}
 	}
 	if window.End != 0 {
-		for j, x := range windowFeatures(window) {
-			g[40+j] = max(g[40+j], x)
-		}
+		mergeWindowMax(winMax, window)
 	}
 	best[locIdx] = max(best[locIdx], evidence)
 	if evidence >= .05 {
@@ -251,7 +280,7 @@ func (g *httpShapeMoments) observeZeroRiskAt(best *[5]float32, hits *[3]float32,
 	}
 }
 
-func (g *httpShapeMoments) observeScalarAt(v *PVec2x, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+func (g *httpShapeMoments) observeScalarAt(winMax *[8]uint8, v *PVec2x, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
 	g.peak4(v, 0)
 	g[DimNaturalTextLike] = max(g[DimNaturalTextLike], v[DimNaturalTextLike])
 	g.peak4(v, 8)
@@ -269,14 +298,12 @@ func (g *httpShapeMoments) observeScalarAt(v *PVec2x, window ragel.SyntaxWindow,
 		g[Dim2xSuppressCleanStruct] = max(g[Dim2xSuppressCleanStruct], v[Dim2xSuppressCleanStruct])
 	}
 	if window.End != 0 {
-		for j, x := range windowFeatures(window) {
-			g[40+j] = max(g[40+j], x)
-		}
+		mergeWindowMax(winMax, window)
 	}
 }
 
-func (g *httpShapeMoments) observeZeroRisk(best *[5]float32, hits *[3]float32, v *PVec2x, loc ParamLocation, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
-	g.observeZeroRiskAt(best, hits, v, locationIndex(loc), evidence, window, peaks)
+func (g *httpShapeMoments) observeZeroRisk(best *[5]float32, hits *[3]float32, winMax *[8]uint8, v *PVec2x, loc ParamLocation, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	g.observeZeroRiskAt(best, hits, winMax, v, locationIndex(loc), evidence, window, peaks)
 }
 
 // 88..103 use the request part of the existing protocol block. 104..113
@@ -307,8 +334,13 @@ func (c *httpGlobalContext) project(g *HTTPGlobalVector) {
 	// skipped header alter the window of an independently active field.
 	active := n - c.zeroSignalValues
 	if c.sparseActive && c.collectWindows && t.first == 0 && active > 0 && active == c.activeCookieValues && c.zeroSignalValues != 0 {
-		for i, v := range c.zeroSigWindow {
-			g[40+i] = max(g[40+i], v)
+		const scale = 1.0 / 64
+		for i, x := range c.zeroSigWinMax {
+			if x != 0 {
+				if v := float32(x) * scale; v > g[40+i] {
+					g[40+i] = v
+				}
+			}
 		}
 	}
 	inv := 1 / float32(n)

@@ -197,16 +197,42 @@ func templateScalarCandidate(ctx *ragel.ActionCtx) bool {
 	return false
 }
 
-func scalarTemplate(b []byte) (string, bool) {
+func canScalarTemplateFold(m *[4]uint64) bool {
+	return (m[2] != 0 && m[3] == 0) || m[3]&(scalarFoldAllowedLeadMask3|(uint64(1)<<(0xe5-192))) != 0 || maskHas(m, '\r')
+}
+
+func canScalarTemplateMask(n int, m *[4]uint64) bool {
+	if n < 5 || n > maxNumericView {
+		return false
+	}
+	if canScalarTemplateFold(m) {
+		return true
+	}
+	return (maskHas(m, '{') && maskHas(m, '}')) ||
+		(maskHas(m, '@') && maskHas(m, '(') && maskHas(m, ')')) ||
+		(maskHas(m, '<') && maskHas(m, '>') && (maskHas(m, '%') || maskHas(m, '#')))
+}
+
+func scalarTemplateMasked(b []byte, m *[4]uint64) (string, bool) {
+	if m != nil && !canScalarTemplateMask(len(b), m) {
+		return "", false
+	}
 	if res, ok := secVecTemplateRules.frame.ExtractBytes(b, false); ok {
 		if role := secVecTemplateRules.evalFrame(&res); role != "" {
 			return role, false
 		}
 	}
+	if m != nil && !canScalarTemplateFold(m) {
+		return "", false
+	}
 	if res, ok := secVecTemplateRules.frame.ExtractBytes(b, true); ok {
 		return secVecTemplateRules.evalFrame(&res), true
 	}
 	return "", false
+}
+
+func scalarTemplate(b []byte) (string, bool) {
+	return scalarTemplateMasked(b, nil)
 }
 
 func templateOperation(b []byte) string {

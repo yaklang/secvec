@@ -227,6 +227,7 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 		}
 		b.views.fields = fields
 		meta := &fields[idx]
+		meta.coldDirty = true
 		b.admitName(meta, loc, name)
 		meta.rawWidth = len(embedRaw)
 		meta.valueWidth = len(valStr)
