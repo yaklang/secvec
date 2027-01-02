@@ -365,6 +365,24 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 	}
 	w := p.fast.ws
 	d := stats.Dec
+	if stats.B64Len > 0 {
+		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active ||
+			w.context.securityReport.active || (w.values.active && !w.values.filtering) {
+			return false
+		}
+	}
+	if stats.HasAllowSlots && stats.CaptureSlots[0] > 0 {
+		outerJSON := stats.RawTrim.TrimLen >= 4 && stats.Flag(pl.flags.morphOuterJSON)
+		if !outerJSON {
+			jsIdioms := int(stats.CaptureSlots[0])
+			semis := int(stats.FreqSemi)
+			semiComma := semis + int(stats.FreqComma) + int(stats.FreqLBrace) + int(stats.CaptureSlots[1])
+			if (semis >= 1 && ((jsIdioms >= 1 && semiComma >= 5) || (float32(jsIdioms)*0.6 >= 2.4 && semiComma >= 4))) ||
+				(jsIdioms >= 2 && semiComma >= 8) {
+				return false
+			}
+		}
+	}
 	if d != nil {
 		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active ||
 			(w.values.active && !w.values.filtering) {
@@ -661,7 +679,9 @@ func classicalCompact(st *ragel.CompactZeroStats, n int, m *[4]uint64, flags *pa
 	}
 	if plan&checkMarkupAuth != 0 {
 		if st.Flag(flags.jwtHeadLead) && maskHas(m, '.') {
-			return true
+			if !(st.B64PfxDecoded && !st.B64MaskHit && st.Flag(flags.morphJWTBody) && !st.Flag(flags.morphTrailingDotJWT)) {
+				return true
+			}
 		}
 		if possible(projectionLDAPBind) && maskHas(m, '=') {
 			return true
@@ -830,7 +850,7 @@ func projectZeroDecCompact(st *ragel.CompactZeroStats, d *ragel.CompactDecZeroSt
 	v2[DimNumericPurity] = sh.NumericPurity(n, digits, symbols, alphas)
 	v2[DimAlphaIdentPurity] = sh.AlphaIdentPurity(n, alphas, digits, symbols, st.Spaces)
 	v2[DimHashLike] = sh.HashUUIDLike(digits, alphas)
-	b64 := sh.B64JWTLike(n, b64Chars, uppers, lowers, digits, st.CaseFlips, 0)
+	b64 := sh.B64JWTLike(n, b64Chars, uppers, lowers, digits, st.CaseFlips, st.B64Len)
 	v2[DimB64JWTLike] = b64
 	if b64 >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
 		v2[DimAlphaIdentPurity] = 0.28
@@ -1032,7 +1052,7 @@ func projectZeroActionCompact(st *ragel.CompactZeroStats, unclosed bool, imbalan
 	v2[DimNumericPurity] = sh.NumericPurity(n, digits, symbols, alphas)
 	v2[DimAlphaIdentPurity] = sh.AlphaIdentPurity(n, alphas, digits, symbols, st.Spaces)
 	v2[DimHashLike] = sh.HashUUIDLike(digits, alphas)
-	b64 := sh.B64JWTLike(n, b64Chars, uppers, lowers, digits, st.CaseFlips, 0)
+	b64 := sh.B64JWTLike(n, b64Chars, uppers, lowers, digits, st.CaseFlips, st.B64Len)
 	v2[DimB64JWTLike] = b64
 	if b64 >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
 		v2[DimAlphaIdentPurity] = 0.28
@@ -1162,8 +1182,33 @@ func projectZeroActionCompact(st *ragel.CompactZeroStats, unclosed bool, imbalan
 	}
 	if st.RawSketch12 != nil {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.RawSketch12[:])
-	} else if !delaySpectrum && st.Sketch.Width() > 0 {
-		st.Sketch.Write((*[SketchDimCount]float32)(v2[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+		if st.B64Len >= 6 && len(st.B64Buf) >= 6 {
+			blendB64Sketch12(st.B64Buf, (*[SketchDimCount]float32)(v2[SketchDimStart:SketchDimStart+SketchDimCount]))
+		}
+	} else if !delaySpectrum {
+		if st.Sketch.Width() > 0 {
+			st.Sketch.Write((*[SketchDimCount]float32)(v2[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+		}
+		if st.B64Len >= 6 && len(st.B64Buf) >= 6 {
+			blendB64Sketch12(st.B64Buf, (*[SketchDimCount]float32)(v2[SketchDimStart:SketchDimStart+SketchDimCount]))
+		}
+	}
+}
+
+func blendB64Sketch12(b64Buf []byte, dst *[SketchDimCount]float32) {
+	var b64Sk [SketchDimCount]float32
+	ragel.ComputeSketch12Into(b64Buf, &b64Sk)
+	var normSq float64
+	for i := 0; i < SketchDimCount; i++ {
+		merged := dst[i] + 0.6*b64Sk[i]
+		dst[i] = merged
+		normSq += float64(merged * merged)
+	}
+	if normSq > 1e-12 {
+		inv := float32(1.0 / math.Sqrt(normSq))
+		for i := 0; i < SketchDimCount; i++ {
+			dst[i] *= inv
+		}
 	}
 }
 
@@ -1254,6 +1299,8 @@ type fastDelayedSlot struct {
 	sketchOff uint32
 	sketchLen uint16
 	width     uint16
+	b64Off    uint32
+	b64Len    uint16
 	active    bool
 	scalar    bool
 }
@@ -1280,6 +1327,11 @@ func (w *HTTPRegionWorkspace) finishFastSlot(sl *fastDelayedSlot, dst *[88]float
 			dsk := w.session.resolveDeferredSketch(sl.sketchOff, sl.sketchLen, sl.width)
 			dsk.Write((*[SketchDimCount]float32)(dst[SketchDimStart:SketchDimStart+SketchDimCount]), false)
 		}
+		if sl.b64Len >= 6 {
+			if b64Buf := w.session.resolveZeroAuxBytes(sl.b64Off, sl.b64Len); len(b64Buf) >= 6 {
+				blendB64Sketch12(b64Buf, (*[SketchDimCount]float32)(dst[SketchDimStart:SketchDimStart+SketchDimCount]))
+			}
+		}
 	}
 	if sl.valSlot >= 0 && int(sl.valSlot) < len(w.values.slots) {
 		copy(w.values.slots[sl.valSlot].vector[TransitionDimStart:SketchDimStart+SketchDimCount],
@@ -1295,7 +1347,7 @@ func setFastDelayedSlot(dst *[]fastDelayedSlot, slot int, val fastDelayedSlot) {
 	(*dst)[slot] = val
 }
 
-func finishFastDelayed(v *PVec2x, rollup *ragel.Rollup, trans *[36]uint16, transN int, sketch ragel.DeferredSketch12) {
+func finishFastDelayed(v *PVec2x, rollup *ragel.Rollup, trans *[36]uint16, transN int, sketch ragel.DeferredSketch12, decStats *ragel.CompactZeroStats) {
 	if rollup != nil {
 		if sketch.Matches(false) {
 			projector.FinishScalarSpectrumOnly((*[128]float32)(v), rollup)
@@ -1309,6 +1361,9 @@ func finishFastDelayed(v *PVec2x, rollup *ragel.Rollup, trans *[36]uint16, trans
 		}
 		if sketch.Width() > 0 {
 			sketch.Write((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+		}
+		if decStats != nil && decStats.B64Len >= 6 && len(decStats.B64Buf) >= 6 {
+			blendB64Sketch12(decStats.B64Buf, (*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]))
 		}
 	}
 }
@@ -1529,7 +1584,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 			if delayed {
 				skOff, skLen, _ := sketch.KeyRef()
 				if sketch.Matches(false) && skLen == 0 {
-					finishFastDelayed(v, rollup, nil, 0, sketch)
+					finishFastDelayed(v, rollup, nil, 0, sketch, nil)
 					*specDirty = true
 					if slot < len(w.fastIdentLate) {
 						w.fastIdentLate[slot].active = false
@@ -1566,7 +1621,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 				score = prob * prob
 			} else {
 				if !r.canDeferSpectrum(v[:88]) {
-					finishFastDelayed(v, rollup, nil, 0, sketch)
+					finishFastDelayed(v, rollup, nil, 0, sketch, nil)
 					*specDirty = true
 					delayed = false
 				}
@@ -1618,7 +1673,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		if delayed {
 			skOff, skLen, _ := sketch.KeyRef()
 			if sketch.Matches(false) && skLen == 0 {
-				finishFastDelayed(v, rollup, nil, 0, sketch)
+				finishFastDelayed(v, rollup, nil, 0, sketch, nil)
 				*specDirty = true
 				if slot < len(w.fastTopLate) {
 					w.fastTopLate[slot].active = false
@@ -1891,9 +1946,15 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 			}
 			if delayed {
 				skOff, skLen, _ := sketch.KeyRef()
+				var b64Off uint32
+				var b64Len uint16
+				if decStats != nil && decStats.B64Len >= 6 {
+					b64Off = decStats.B64ArenaOff
+					b64Len = uint16(decStats.B64Len)
+				}
 				canDeferSlot := (zeroIdx >= 0 || trans == nil || transN <= 1) && (sketch.Width() == 0 || skLen > 0) && transN <= 65535
 				if !canDeferSlot {
-					finishFastDelayed(v, rollup, trans, transN, sketch)
+					finishFastDelayed(v, rollup, trans, transN, sketch, decStats)
 					if specDirty != nil {
 						*specDirty = true
 					}
@@ -1907,6 +1968,8 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 						sketchOff: skOff,
 						sketchLen: skLen,
 						width:     uint16(transN),
+						b64Off:    b64Off,
+						b64Len:    b64Len,
 						active:    true,
 						scalar:    false,
 					})
@@ -1938,7 +2001,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 				score = regionPriority(prob, score)
 			} else {
 				if !r.canDeferSpectrum(v[:88]) {
-					finishFastDelayed(v, rollup, trans, transN, sketch)
+					finishFastDelayed(v, rollup, trans, transN, sketch, decStats)
 					if specDirty != nil {
 						*specDirty = true
 					}
@@ -2025,9 +2088,15 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		}
 		if delayed {
 			skOff, skLen, _ := sketch.KeyRef()
+			var b64Off uint32
+			var b64Len uint16
+			if decStats != nil && decStats.B64Len >= 6 {
+				b64Off = decStats.B64ArenaOff
+				b64Len = uint16(decStats.B64Len)
+			}
 			canDeferSlot := (zeroIdx >= 0 || trans == nil || transN <= 1) && (sketch.Width() == 0 || skLen > 0) && transN <= 65535
 			if !canDeferSlot {
-				finishFastDelayed(v, rollup, trans, transN, sketch)
+				finishFastDelayed(v, rollup, trans, transN, sketch, decStats)
 				if specDirty != nil {
 					*specDirty = true
 				}
@@ -2041,6 +2110,8 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 					sketchOff: skOff,
 					sketchLen: skLen,
 					width:     uint16(transN),
+					b64Off:    b64Off,
+					b64Len:    b64Len,
 					active:    true,
 					scalar:    false,
 				})

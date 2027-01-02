@@ -271,30 +271,123 @@ func (d *docContextTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
 
 func (d *docContextTrackState) EOFOnly() bool { return true }
 
+func findDotDotSlashBytes(b []byte) int {
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == '.' && b[i+1] == '.' && b[i+2] == '/' {
+			return i
+		}
+	}
+	return -1
+}
+
 func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	tr := ctx.Track()
 	n := ctx.TrackLen()
 	if tr == ragel.TrackRaw && d.clickVerified && ctx.HasFlag(d.spec.flags.captionRecord) {
 		ctx.SetReg(d.spec.regs.docObsFacts, ctx.Reg(d.spec.regs.docObsFacts)|docObsClickMatched)
 	}
-	if d.relInvalidAt > 0 && !ctx.HasFlag(d.spec.flags.relPathInvalid) {
-		ctx.SetFlag(d.spec.flags.relPathInvalid)
-	}
-	if d.relCJKCnt > 0 {
-		invalidAt := n + 1
-		if d.relInvalidAt > 0 {
-			invalidAt = d.relInvalidAt
-		}
-		for i := 0; i < d.relCJKCnt; i++ {
-			sl := &d.relCJK[i]
-			if sl.start >= invalidAt {
-				continue
-			}
-			if sl.mask&(1<<relWinBitExt) == 0 {
-				if sl.mask&(1<<relWinBit3Dot) != 0 {
+	if ctx.HasFlag(d.spec.flags.hasDotDotSlash) && !ctx.HasFlag(d.spec.flags.relPathInvalid) {
+		b := ctx.Lookbehind(n)
+		if len(b) == n {
+			lastEnd := -1
+			chainStart := 0
+			var prev1, prev2 byte
+			has2 := false
+			relInvalidAt := 0
+			var relCJK [8]relCJKSlot
+			relCJKCnt := 0
+			for pos := 0; pos+3 <= n; {
+				rel := findDotDotSlashBytes(b[pos:])
+				if rel < 0 {
+					break
+				}
+				mf := pos + rel
+				mt := mf + 3
+				pos = mf + 1
+				if mf == 0 {
 					ctx.SetFlag(d.spec.flags.relPathInvalid)
+					break
+				}
+				pb := b[mf-1]
+				if cbRelValidOrChainPrevMask[pb>>6]&(uint64(1)<<(pb&63)) == 0 {
+					ctx.SetFlag(d.spec.flags.relPathInvalid)
+					break
+				}
+				lead := mf
+				if lastEnd == mf {
+					lead = chainStart
 				} else {
-					ctx.SetFlag(d.spec.flags.relNeedsCJK24)
+					chainStart = mf
+					prev1 = pb
+					has2 = mf >= 2
+					if has2 {
+						prev2 = b[mf-2]
+					} else {
+						prev2 = 0
+					}
+				}
+				lastEnd = mt
+				if lead == 0 {
+					ctx.SetFlag(d.spec.flags.relPathInvalid)
+					break
+				}
+				laEnd := mt + 53
+				if laEnd > n {
+					laEnd = n
+				}
+				stWin := docRelDotDotInitSt
+				var winMask uint64
+				hitAt := 0
+				for k := mt; k < laEnd; k++ {
+					var o0 uint64
+					stWin, o0, _ = docRelWinAC.step(stWin, b[k])
+					winMask |= o0
+					if hitAt == 0 && o0&(1<<relWinBitSens) != 0 {
+						hitAt = k + 1
+					}
+				}
+				if hitAt > 0 && (relInvalidAt == 0 || hitAt < relInvalidAt) {
+					relInvalidAt = hitAt
+				}
+				easyOK := prev1 == '(' || prev1 == '`' || prev1 == '"' || prev1 == '\'' ||
+					(prev1 == '.' && (!has2 || prev2 != '.')) ||
+					(prev1 == '/' && has2 && (prev2 == '"' || prev2 == '\'' || prev2 == '.' || isWordByte(prev2))) ||
+					(prev1 == ' ' && has2 && prev2 == '-')
+				if easyOK {
+					continue
+				}
+				if prev1 == ' ' || prev1 == ':' || prev1 >= 0x80 {
+					if relCJKCnt < len(relCJK) {
+						relCJK[relCJKCnt] = relCJKSlot{start: mf, mask: winMask}
+						relCJKCnt++
+					}
+					continue
+				}
+				ctx.SetFlag(d.spec.flags.relPathInvalid)
+				break
+			}
+			if !ctx.HasFlag(d.spec.flags.relPathInvalid) {
+				if relInvalidAt > 0 {
+					ctx.SetFlag(d.spec.flags.relPathInvalid)
+				}
+				if relCJKCnt > 0 {
+					invalidAt := n + 1
+					if relInvalidAt > 0 {
+						invalidAt = relInvalidAt
+					}
+					for i := 0; i < relCJKCnt; i++ {
+						sl := &relCJK[i]
+						if sl.start >= invalidAt {
+							continue
+						}
+						if sl.mask&(1<<relWinBitExt) == 0 {
+							if sl.mask&(1<<relWinBit3Dot) != 0 {
+								ctx.SetFlag(d.spec.flags.relPathInvalid)
+							} else {
+								ctx.SetFlag(d.spec.flags.relNeedsCJK24)
+							}
+						}
+					}
 				}
 			}
 		}
@@ -836,68 +929,13 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	}
 	b.RuleRestartDFA(fuzztagDFA, b.GuardFlagClear(f.fuzztagBadInside, b.Lit("{{")))
 
-	// 5. Causal ../ benign relative path vs sensitive target / CJK24 windows (bounded 53B lookahead)
+	// 5. Causal ../ benign relative path vs sensitive target / CJK24 windows (evaluated
+	// with zero mid-scan C99 yields: immediate structural rejections stay pure-C99
+	// RuleFlags, and the bounded 53B lookahead/CJK check runs in docCtx.OnEOF).
 	b.RuleFlag(f.hasDotDotSlash, b.Lit("../"))
 	b.RuleFlag(f.relPathInvalid, b.GuardPrevBoundary(cbRelInvalidPrevMask, b.Lit("../")))
-	b.OnMatch(b.GuardFlagClear(f.relPathInvalid, b.GuardPrevInSet(cbRelValidOrChainPrevMask, b.Lit("../"))), func(ctx *ragel.ActionCtx) {
-		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-		mf, mt := ctx.MatchStart(), ctx.MatchEnd()
-		lead := mf
-		if dc.lastDotDotEnd == mf {
-			lead = dc.dotDotChainStart
-		} else {
-			dc.dotDotChainStart = mf
-			if mf > 0 {
-				lb := ctx.Lookbehind(2)
-				dc.chainPrev1 = lb[len(lb)-1]
-				dc.chainHas2 = len(lb) >= 2
-				if dc.chainHas2 {
-					dc.chainPrev2 = lb[0]
-				}
-			} else {
-				dc.chainPrev1, dc.chainPrev2, dc.chainHas2 = 0, 0, false
-			}
-		}
-		dc.lastDotDotEnd = mt
-
-		if lead == 0 {
-			ctx.SetFlag(f.relPathInvalid)
-			return
-		}
-		la := ctx.Lookahead(53)
-		st := docRelDotDotInitSt
-		var winMask uint64
-		hitAt := 0
-		for k := 0; k < len(la); k++ {
-			var o0 uint64
-			st, o0, _ = docRelWinAC.step(st, la[k])
-			winMask |= o0
-			if hitAt == 0 && o0&(1<<relWinBitSens) != 0 {
-				hitAt = mt + k + 1
-			}
-		}
-		if hitAt > 0 && (dc.relInvalidAt == 0 || hitAt < dc.relInvalidAt) {
-			dc.relInvalidAt = hitAt
-		}
-
-		// Bounded O(1) 2-byte lookbehind snapshot relative to lead
-		prev := dc.chainPrev1
-		easyOK := prev == '(' || prev == '`' || prev == '"' || prev == '\'' ||
-			(prev == '.' && (!dc.chainHas2 || dc.chainPrev2 != '.')) ||
-			(prev == '/' && dc.chainHas2 && (dc.chainPrev2 == '"' || dc.chainPrev2 == '\'' || dc.chainPrev2 == '.' || isWordByte(dc.chainPrev2))) ||
-			(prev == ' ' && dc.chainHas2 && dc.chainPrev2 == '-')
-		if easyOK {
-			return
-		}
-		if prev == ' ' || prev == ':' || prev >= 0x80 {
-			if dc.relCJKCnt < len(dc.relCJK) {
-				dc.relCJK[dc.relCJKCnt] = relCJKSlot{start: mf, mask: winMask}
-				dc.relCJKCnt++
-			}
-			return
-		}
-		ctx.SetFlag(f.relPathInvalid)
-	})
+	b.RuleFlag(f.relPathInvalid, b.Lit("..../"))
+	b.RuleFlag(f.relPathInvalid, b.GuardPrevBoundary(cbRelInvalidSlashPrevMask, b.Lit("/../")))
 
 	registerRegionEOFGuards(b, m.spec)
 

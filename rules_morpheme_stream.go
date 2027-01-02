@@ -529,14 +529,12 @@ func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
 	g.shell = dispatch ||
 		(mask&(1<<'$'|1<<'(') == (1<<'$' | 1<<'(')) ||
 		(hi&(1<<('`'-64)) != 0) ||
-		(mask&(1<<';') != 0) ||
 		(hi&(1<<('|'-64)) != 0) ||
-		cmdSlashShape(st) ||
-		(n <= 256 && !isHTTPURL && spaces > 0 && mask&(1<<'/'|1<<'-') != 0 && mask&(1<<'\r'|1<<'\n') == 0)
+		cmdSlashShape(st)
 
-	// Member call / relay
+	// Member call / relay (matches v0.4.2 islandGate.method plus quoted/assigned/closed member calls)
 	method := memberCallShape(t, m) || (hasDec && memberCallShape(nt, nm))
-	g.memberCall = method || (mask&(1<<'.'|1<<'('|1<<')') == (1<<'.' | 1<<'(' | 1<<')'))
+	g.memberCall = method || (!isHTTPURL && mask&(1<<'.'|1<<'('|1<<')') == (1<<'.'|1<<'('|1<<')') && (mask&(1<<'\''|1<<'"'|1<<';'|1<<'=') != 0 || t.LastByte == ')' || (hasDec && nt.LastByte == ')')))
 
 	// Invocation / sequence
 	const application = 1<<'-' | 1<<'(' | 1<<')'
@@ -568,12 +566,14 @@ func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
 		st.NormSymbols >= morpheme.MaxExprStackDepth && (nm[0]&(1<<'(') != 0 || nm[1]&openHigh1 != 0)
 	g.deep = st.RawMaxBracketNest >= morpheme.MaxExprStackDepth || nested
 
-	// Indexed assignments & NoSQL $-operators
+	// Indexed assignments (matches v0.4.2 islandGate.indexed; only consumes AssignmentRewrites)
 	const assignments = 1<<'&' | 1<<'='
-	g.indexed = ((hi&brackets1 == brackets1 || dispatch) && mask&assignments == assignments) || (mask&(1<<'$') != 0)
+	g.indexed = (hi&brackets1 == brackets1 || dispatch) && mask&assignments == assignments
 
 	// HTML/attribute XSS & template expression/tag & relative path
-	g.htmlMarkup = (mask&(1<<'<'|1<<'>') == (1<<'<' | 1<<'>')) || (mask&(1<<'='|1<<'('|1<<')') == (1<<'=' | 1<<'(' | 1<<')'))
+	g.htmlMarkup = (mask&(1<<'<'|1<<'>') == (1<<'<' | 1<<'>')) ||
+		(mask&(1<<'='|1<<'('|1<<')') == (1<<'='|1<<'('|1<<')') &&
+			(hi&((1<<('o'-64))|(1<<('O'-64))) != 0) && (hi&((1<<('n'-64))|(1<<('N'-64))) != 0))
 	g.template = (hi&(1<<('{'-64)|1<<('}'-64)) == (1<<('{'-64)|1<<('}'-64)) &&
 		(mask&(1<<'$'|1<<'#'|1<<'%') != 0 || st.RepeatAdj > 0 || evasionWide || hasDec)) ||
 		(mask&(1<<'<'|1<<'>') == (1<<'<'|1<<'>') && mask&(1<<'%'|1<<'#') != 0) ||
@@ -585,7 +585,6 @@ func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
 		hasDigits && (comparison || edge || spaces > 0)
 
 	g.predicate = g.deep || sequence || dispatch || method || qualified || invocation || clause || projection ||
-		(edge && comparison) ||
 		(edge && (hasDigits || evasionWide) && (comparison || evasionWide)) ||
 		((evasionWide || interruption) && hasDigits && comparison) ||
 		(filter && ((hasDigits && comparison) || evasionWide))
@@ -730,6 +729,9 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 	// L1 Micro-DFA ignition (reuses s.lexBuf / s.lexWork -> 0 heap allocs).
 	g := computeMorphemeGate(n, st)
 	words := islandIdentifiers.BeginField(buf, 0, ragel.RunIndex{}, &s.lexBuf, &s.lexWork)
+	if g.members && !hasPct && !hasPlusNoSpace && t.FirstByte == '{' && t.LastByte == '}' {
+		words.RequestJSONKeys(islandJSONKeys, false)
+	}
 	var lit LampMask
 	if hasEscOrHigh {
 		lit = igniteL1Symbols(buf, mode, nil, &words)
@@ -902,8 +904,7 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 			var dec [4096]byte
 			k := unescapePctFormInto(dec[:], buf)
 			if k > 0 && dec[0] == '{' && dec[k-1] == '}' {
-				nw := islandIdentifiers.BeginField(dec[:k], 0, ragel.RunIndex{}, &s.lexBuf, &s.lexWork)
-				noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(nw.JSONKeys(islandJSONKeys, dec[:k], false))
+				noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(islandJSONKeys.Project(dec[:k], false), true)
 				if noDup && (shallowOK || !lit.Has(LampBracketOverflow)) {
 					return
 				}

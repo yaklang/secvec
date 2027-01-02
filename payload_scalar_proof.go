@@ -581,17 +581,50 @@ func canServerScriptPreMask(raw []byte, m *[4]uint64) bool {
 	return tag || phpTag || razor || backtick || dynamic || call || shell
 }
 
+const (
+	pfJSONLarge uint32 = 1 << iota
+	pfUploadFile
+	pfDirOrTabCmd
+	pfLog4j
+	pfResourcePath
+	pfCRLF
+	pfHPP
+	pfShortServer
+	pfUploadCfg
+	pfUploadPart
+	pfMultipartScript
+	pfNativeCmd
+	pfStructuredJSON
+	pfNoSQL
+	pfSQLDoc
+	pfBrowserXSS
+	pfServerScript
+	pfObjectTemplate
+)
+
 func (facts literalEvidence) proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, caseFoldProved bool, shared *quoteIndex) scalarProof {
+	return facts.proveScalarCoreWithLinkSkip(b, m, morph, hits, proto, caseFoldProved, shared, nil, 0)
+}
+
+func (facts literalEvidence) proveScalarCoreWithLink(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, caseFoldProved bool, shared *quoteIndex, link *referenceField) scalarProof {
+	return facts.proveScalarCoreWithLinkSkip(b, m, morph, hits, proto, caseFoldProved, shared, link, 0)
+}
+
+func (facts literalEvidence) proveScalarCoreWithLinkSkip(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits *[4]uint64, proto *reactiveProtocolIOSpec, caseFoldProved bool, shared *quoteIndex, link *referenceField, skipFams uint32) scalarProof {
 	var loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec)
 	if morph != nil && hits != nil && proto != nil {
 		loader = func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec) {
 			return morph, hits, proto
 		}
 	}
-	return facts.proveScalar(b, m, loader, caseFoldProved, assignmentInput{}, shared)
+	return facts.proveScalarSkip(b, m, loader, caseFoldProved, assignmentInput{link: link}, shared, skipFams)
 }
 
 func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool, list assignmentInput, shared *quoteIndex) scalarProof {
+	return facts.proveScalarSkip(b, m, loader, caseFoldProved, list, shared, 0)
+}
+
+func (facts literalEvidence) proveScalarSkip(b []byte, m *[4]uint64, loader func(bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec), caseFoldProved bool, list assignmentInput, shared *quoteIndex, skipFams uint32) scalarProof {
 	var morph *ragel.MorphemeSummary
 	var hits *[4]uint64
 	var proto *reactiveProtocolIOSpec
@@ -624,27 +657,6 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 			loadMorph(false)
 		}
 	}
-
-	const (
-		pfJSONLarge uint32 = 1 << iota
-		pfUploadFile
-		pfDirOrTabCmd
-		pfLog4j
-		pfResourcePath
-		pfCRLF
-		pfHPP
-		pfShortServer
-		pfUploadCfg
-		pfUploadPart
-		pfMultipartScript
-		pfNativeCmd
-		pfStructuredJSON
-		pfNoSQL
-		pfSQLDoc
-		pfBrowserXSS
-		pfServerScript
-		pfObjectTemplate
-	)
 
 	const preCmdMask0 = 1<<'>' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'(' | 1<<')' | 1<<'-' | 1<<'\'' | 1<<'"' | 1<<'=' | 1<<'$' | 1<<'\n' | 1<<' ' | 1<<'\t' | 1<<'#' | 1<<'.' | 1<<'/' | 1<<':' | 1<<'%' | 1<<8 | 1<<'\f' | 1<<'\v'
 	const preCmdMask1 = 1<<('|'&63) | 1<<('^'&63) | 1<<('\\'&63) | 1<<(0x60&63)
@@ -735,10 +747,10 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 			(maskHas(m, '%') && ((maskHas(m, '2') && (maskHas(m, '6') || maskLetter(m, 'c'))) || (maskHas(m, '0') && maskLetter(m, 'a')))) ||
 			m[0]&(1<<'.') != 0 && maskLetter(m, 'j') && maskLetter(m, 'e') && maskLetter(m, 'y') ||
 			(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m)) ||
-			n <= 64 && b[0] == '/' ||
+			n <= 64 && b[0] == '/' && maskLetter(m, 'a') && maskLetter(m, 'd') && maskLetter(m, 'm') && maskLetter(m, 'i') && maskLetter(m, 'n') ||
 			n <= 9 && (b[0]|32) == 'h' && maskHas(m, '/') ||
 			n >= 12 && (b[0] == ':' || isASCIIAlphaByte(b[0]) || (n >= 23 && m[0]&(1<<','|1<<':'|1<<' ') == (1<<','|1<<':'|1<<' '))) &&
-				((m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/' && !((b[0]|32) == 'h' && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://")))) ||
+				((m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/' && (b[0]|32 != 'm') && !((b[0]|32) == 'h' && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://")))) ||
 					maskHas(m, ':') && mayBeSingleLineHeaderSpoofLead(b, m) && !((b[0]|32) == 'h' && m[0]&(1<<' '|1<<'\t') == 0 && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://"))))) {
 		famMask |= pfHPP
 	}
@@ -798,6 +810,7 @@ func (facts literalEvidence) proveScalar(b []byte, m *[4]uint64, loader func(boo
 		}
 	}
 
+	famMask &^= skipFams
 	if famMask == 0 {
 		return scalarProof{}
 	}

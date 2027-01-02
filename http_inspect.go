@@ -77,13 +77,13 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 }
 
 type pendingNavCandidate struct {
-	index    int
-	loc      ParamLocation
-	tr       ragel.TrackKind
-	navReg   int32
-	destInfo int32
-	name     string
-	depth    int
+	index     int
+	loc       ParamLocation
+	tr        ragel.TrackKind
+	navReg    int32
+	destInfo  int32
+	name      string
+	depth     int
 	isCarrier bool
 }
 

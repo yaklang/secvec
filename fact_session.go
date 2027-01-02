@@ -136,3 +136,7 @@ func (s *FieldSession) resolveDeferredSketch(off uint32, nwords uint16, packed u
 func (s *FieldSession) resolveZeroTrans(zeroIdx int32) *[36]uint16 {
 	return s.session.cursor.ResolveZeroTrans(zeroIdx)
 }
+
+func (s *FieldSession) resolveZeroAuxBytes(off uint32, length uint16) []byte {
+	return s.session.cursor.ResolveZeroAuxBytes(off, length)
+}

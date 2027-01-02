@@ -91,12 +91,15 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 		ids.flags.partFnPrimaryScript, ids.flags.partFnSafeExt,
 		ids.flags.ssTrigReqRec, ids.flags.ssTrigUpload, ids.flags.ssTrigJSON,
 		ids.flags.ssTrigHPP, ids.flags.ssTrigDest, ids.flags.ssTrigXML, ids.flags.ssTrigSQLCase, ids.flags.ssTrigProve,
-		ids.flags.coldWireCue, ids.flags.coldUploadPathCue, ids.flags.coldHPPCue, ids.flags.coldMiscCue,
+		ids.flags.coldWireCue, ids.flags.coldB64PadCue, ids.flags.coldUploadPathCue, ids.flags.coldHPPCue, ids.flags.coldMiscCue,
 		ids.flags.uaMozilla5, ids.flags.uaBrowserEngine, ids.flags.uaScannerTool,
 		ids.flags.uaAICLIAgent, ids.flags.uaSDKClient,
 		ids.flags.bodyChunkZeroTerm, ids.flags.bodyChunkTrailer, ids.flags.bodyMPDisp,
 		ids.flags.bodyEmbeddedHTTP, ids.flags.bodyHeaderCand,
 		ids.flags.hdrBoundaryDashDash, ids.flags.hdrAdminPrefix,
+		ids.flags.openAPIBad, ids.flags.systemdBad, ids.flags.ieXMLDataIslandID,
+		ids.flags.templateOperand, ids.flags.foreignDisplay, ids.flags.leadingMarkup,
+		ids.flags.privatePathEtcW2,
 	} {
 		if w := fid >> 6; int(w) < ragel.FlagWords {
 			passive[w] |= uint64(1) << (fid & 63)

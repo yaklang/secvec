@@ -144,6 +144,8 @@ type payloadFlagIDs struct {
 	classicalObject     ragel.FlagID
 	classicalMarkup     ragel.FlagID
 	jwtHeadLead         ragel.FlagID
+	b64JWTRiskCue       ragel.FlagID
+	privatePathEtcW2    ragel.FlagID
 	binHeadLead         ragel.FlagID
 	httpExecutable      ragel.FlagID
 	logEscapedSpace     ragel.FlagID
@@ -344,6 +346,7 @@ type payloadFlagIDs struct {
 	ssTrigSQLCase           ragel.FlagID
 	ssTrigProve             ragel.FlagID
 	coldWireCue             ragel.FlagID
+	coldB64PadCue           ragel.FlagID
 	coldUploadPathCue       ragel.FlagID
 	coldHPPCue              ragel.FlagID
 	coldMiscCue             ragel.FlagID
@@ -1649,6 +1652,8 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.openAPIRef = b.Flag("openapi_ref")
 	f.schemaExt = b.Flag("schema_ext")
 	f.openAPIBad = b.Flag("openapi_bad")
+	f.b64JWTRiskCue = b.Flag("b64_jwt_risk_cue")
+	b.RuleFlag(f.b64JWTRiskCue, b.GuardTrack(ragel.TrackMask(1<<ragel.TrackBase64), ciLitGroup(b, "\"jku\"", "\"x5u\"", "\"kid\"", "none")))
 	f.dotDotSlash = b.Flag("dot_dot_slash")
 	f.relImportTok = b.Flag("rel_import_tok")
 

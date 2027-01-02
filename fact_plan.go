@@ -274,6 +274,17 @@ func compileFieldSources(content bool, selected uint64, sources []ragel.FlowSour
 				action.regs.obfSSRFRisk, action.regs.obfRedirRisk,
 				action.regs.bareOpenRedirScore, action.regs.ctxOpenRedirNoCanaryScore, action.regs.ctxOpenRedirWithCanaryScore,
 			},
+			ZeroAllowSlots: []ragel.SlotID{
+				action.slots.jsIdioms,
+				action.slots.semiCommaExtra,
+				action.slots.displayBalance,
+			},
+			ZeroCaptureSlots: []ragel.SlotID{
+				action.slots.jsIdioms,
+				action.slots.semiCommaExtra,
+				action.slots.displayBalance,
+			},
+			ZeroB64ObserveMask:   &[4]uint64{0, uint64(1) << ('\\' - 64), 0, 0},
 			RegionEOFRegs:        []ragel.RegID{action.regs.uriAuthorityEnd, action.regs.uriAuthorityCount},
 			HasZeroCaptureReg:    true,
 			ZeroCaptureReg:       action.regs.uriDestDomain,

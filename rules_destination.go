@@ -444,6 +444,133 @@ func hasSelectiveEncodedSlashAt(raw []byte) bool {
 	return false
 }
 
+func percentNavigationPreDecode(work []byte, urlCarrier bool) scalarProof {
+	if len(work) < 6 {
+		return scalarProof{}
+	}
+	if (sliceHasPrefixASCII(work, "%ff%fe") || sliceHasPrefixASCII(work, "%fe%ff")) && len(work) >= 36 && (len(work)-6)%6 == 0 {
+		le := sliceHasPrefixASCII(work, "%ff%fe")
+		var u16 [256]byte
+		un := 0
+		ok16 := true
+		for i := 6; i+5 < len(work) && un < len(u16); i += 6 {
+			if work[i] != '%' || work[i+3] != '%' || !isHexChar(work[i+1]) || !isHexChar(work[i+2]) || !isHexChar(work[i+4]) || !isHexChar(work[i+5]) {
+				ok16 = false
+				break
+			}
+			b0 := (decodeHexNibble(work[i+1]) << 4) | decodeHexNibble(work[i+2])
+			b1 := (decodeHexNibble(work[i+4]) << 4) | decodeHexNibble(work[i+5])
+			ch, hi := b0, b1
+			if !le {
+				ch, hi = b1, b0
+			}
+			if hi != 0 || ch <= 0x20 || ch >= 0x7f {
+				ok16 = false
+				break
+			}
+			u16[un] = ch
+			un++
+		}
+		if ok16 && un >= 8 {
+			if p := destinationProof(u16[:un], fetchDestination, nil); p.family != "" {
+				return p
+			}
+		}
+	}
+	if p := unicodePercentNavigation(work); p.family != "" {
+		return p
+	}
+	if len(work) <= 256 && (sliceHasPrefixASCII(work, "%c0%af%c0%af") || findByte(work, ':') > 0) {
+		var ov [256]byte
+		n, saw := 0, false
+		for i := 0; i < len(work) && n < len(ov); i++ {
+			if i+5 < len(work) && sliceHasPrefixASCII(work[i:], "%c0%af") {
+				ov[n] = '/'
+				n++
+				i += 5
+				saw = true
+				continue
+			}
+			ov[n] = work[i]
+			n++
+		}
+		if saw {
+			if _, ok := readNavigation(ov[:n], navigationDestination); ok {
+				return scalarProof{ClassOpenRedirect, "scheme_boundary"}
+			}
+		}
+	}
+	if sliceHasPrefixASCII(work, "http:%2f%2f") || sliceHasPrefixASCII(work, "https:%2f%2f") ||
+		sliceHasPrefixASCII(work, "%68%74%74%70") || sliceHasPrefixASCII(work, "%48%54%54%50") ||
+		(!urlCarrier && sliceHasPrefixASCII(work, "http%3a%2f%2f") && findByte(work, '&') < 0) {
+		var pbuf [maxNumericView]byte
+		if len(work) <= len(pbuf) {
+			if dec, ok := singlePercentDecodeUTF8(work, false, pbuf[:0]); ok {
+				if _, ok := readNavigation(dec, navigationDestination); ok {
+					return scalarProof{ClassOpenRedirect, "scheme_boundary"}
+				}
+			}
+		}
+	}
+	return scalarProof{}
+}
+
+// evalPercentNavPair evaluates both (urlCarrier=true, false) for incidentalDestination
+// and (if both empty) navigationDestination while reusing the already-decoded pctDec
+// and parsed rfPct when pctDec has no remaining '%' (single-layer URL encoding).
+func evalPercentNavPair(raw, pctDec []byte, rfPct *referenceField) (pT, pF scalarProof, nav bool) {
+	if len(raw) < 8 || len(raw) > 3*maxNumericView {
+		return scalarProof{}, scalarProof{}, false
+	}
+	if len(pctDec) >= 6 && findByte(pctDec, '%') < 0 {
+		// Single-layer %XX: pctDec == dec1 for urlCarrier=false and work for urlCarrier=true!
+		if len(pctDec) != len(raw) {
+			pT = rfPct.proof(pctDec, incidentalDestination, nil)
+		}
+		pF = percentNavigationPreDecode(raw, false)
+		if pF.family == "" {
+			if hasEncodedLeadingSlashes(raw) {
+				if _, valid := readNavigation(pctDec, navigationDestination); valid {
+					pF = scalarProof{ClassOpenRedirect, "scheme_boundary"}
+				}
+			}
+			if pF.family == "" && hasSelectiveEncodedSlashAt(raw) {
+				if r, valid := readNavigation(pctDec, navigationDestination); valid && operandStarts(r.tail, "/@") {
+					host, _, _ := takeOperand(r.tail[2:], '/')
+					if navigationHost(host) {
+						pF = scalarProof{ClassOpenRedirect, "authority_boundary"}
+					}
+				}
+			}
+			if pF.family == "" {
+				if p := rfPct.proof(pctDec, incidentalDestination, nil); p.family == ClassOpenRedirect {
+					pF = p
+				} else if p := concealedEndpoint(pctDec); p.family != "" {
+					pF = p
+				}
+			}
+		}
+		if pT.family != "" || pF.family != "" {
+			return pT, pF, false
+		}
+		if len(pctDec) != len(raw) {
+			pT = rfPct.proof(pctDec, navigationDestination, nil)
+		}
+		if p := rfPct.proof(pctDec, navigationDestination, nil); p.family == ClassOpenRedirect {
+			pF = p
+		}
+		return pT, pF, true
+	}
+	pT = percentNavigationScalar(raw, true, incidentalDestination)
+	pF = percentNavigationScalar(raw, false, incidentalDestination)
+	if pT.family != "" || pF.family != "" {
+		return pT, pF, false
+	}
+	pT = percentNavigationScalar(raw, true, navigationDestination)
+	pF = percentNavigationScalar(raw, false, navigationDestination)
+	return pT, pF, true
+}
+
 func percentNavigationScalar(raw []byte, urlCarrier bool, use destinationUse) scalarProof {
 	if len(raw) < 8 || len(raw) > 3*maxNumericView || findByte(raw, '%') < 0 {
 		return scalarProof{}

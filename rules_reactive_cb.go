@@ -19,6 +19,9 @@ var (
 	}()
 	cbRelInvalidPrevMask = invertByteSetMask(cbRelValidOrChainPrevMask)
 
+	// Bytes that cannot precede "/../" (valid are '"', '\'', '.', or ASCII word bytes).
+	cbRelInvalidSlashPrevMask = invertByteSetMask(ragel.BuildByteSetMask("\"'." + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"))
+
 	// Valid first bytes after "{{" in displayExpression.
 	cbDisplayStartMask    = ragel.BuildByteSetMask(" \t.tTgGlLiImMsScCeE")
 	cbNotDisplayStartMask = invertByteSetMask(cbDisplayStartMask)

@@ -125,7 +125,7 @@ func scalarBehFamily(code int32) string {
 const (
 	scalarRareM0 = (1 << 0) | (1 << 8) | (1 << '\t') | (1 << '\n') | (1 << '\v') | (1 << '\f') | (1 << '\r') |
 		(1 << 0x1b) | (1 << '$') | (1 << '\'') | (1 << '<') | (1 << '>')
-	scalarRareM1 = (1 << ('\\' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
+	scalarRareM1    = (1 << ('\\' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
 	scalarDecCoreM0 = scalarRareM0 | (1 << '"') | (1 << ';') | (1 << '(') | (1 << ')') | (1 << '&') | (1 << '*') |
 		(1 << '!') | (1 << '%') | (1 << ':') | (1 << '=') | (1 << '?') | (1 << '+')
 	scalarDecM0 = scalarDecCoreM0 | (1 << ' ') | (1 << '/')
@@ -408,7 +408,283 @@ func hasTwoPercentEscapes(b []byte) bool {
 	return false
 }
 
+func hostHasInteriorDomain(host []byte) bool {
+	var starts [14]int
+	var ends [14]int
+	labels := 0
+	s := 0
+	for i := 0; i <= len(host); i++ {
+		if i == len(host) || host[i] == '.' {
+			if labels >= len(starts) {
+				return false
+			}
+			starts[labels] = s
+			ends[labels] = i
+			labels++
+			s = i + 1
+		}
+	}
+	if labels < 3 || labels > 12 {
+		return false
+	}
+	for k := 1; k <= labels-2; k++ {
+		lab := host[starts[k]:ends[k]]
+		if len(lab) > 8 && sliceHasPrefixASCII(lab, "example-") {
+			return true
+		}
+		if k <= labels-3 {
+			switch len(lab) {
+			case 3:
+				if eqFoldASCII(lab, "com") || eqFoldASCII(lab, "net") ||
+					eqFoldASCII(lab, "org") || eqFoldASCII(lab, "edu") ||
+					eqFoldASCII(lab, "gov") {
+					return true
+				}
+			case 7:
+				if eqFoldASCII(lab, "example") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func extractCleanFastURLHost(b []byte) (bit uint32, host []byte, tail []byte, ok bool) {
+	if len(b) <= 9 {
+		return 0, nil, nil, false
+	}
+	var off int
+	if b[0] == 'h' && b[1] == 't' && b[2] == 't' && b[3] == 'p' {
+		if b[4] == 's' && b[5] == ':' && b[6] == '/' && b[7] == '/' {
+			bit, off = 1<<31, 8
+		} else if b[4] == ':' && b[5] == '/' && b[6] == '/' {
+			bit, off = 1<<30, 7
+		}
+	}
+	if off == 0 || off >= len(b) {
+		return 0, nil, nil, false
+	}
+	// Reject pure IPv4/octal/decimal authorities (first label all digits with no alpha or dot-free)
+	// while allowing ordinary alphanumeric subdomains like 1.cdn.example.com.
+	c0 := b[off]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) {
+		return 0, nil, nil, false
+	}
+	end := off
+	hasDot := false
+	labLen := 0
+	firstLabEnd := -1
+	firstLabAllHex := true
+	firstLabAllDigit := true
+	hasDigitOrDash := false
+	for end < len(b) {
+		c := b[end]
+		if c == '/' || c == '?' || c == '#' {
+			break
+		}
+		// Allow explicit :port unless path targets k8s internal API (/api/v1/) on a non-80/443 port.
+		if c == ':' {
+			pStart := end + 1
+			pEnd := pStart
+			for pEnd < len(b) && b[pEnd] >= '0' && b[pEnd] <= '9' {
+				pEnd++
+			}
+			if pEnd == pStart || pEnd-pStart > 5 || (pEnd < len(b) && b[pEnd] != '/' && b[pEnd] != '?' && b[pEnd] != '#') {
+				return 0, nil, nil, false
+			}
+			port := b[pStart:pEnd]
+			tail := b[pEnd:]
+			if string(port) != "80" && string(port) != "443" && sliceHasPrefixASCII(tail, "/api/v1/") {
+				return 0, nil, nil, false
+			}
+			host = b[off:end]
+			if !hasDot || labLen == 0 || len(host) < 4 || len(host) > 253 || host[len(host)-1] == '-' {
+				return 0, nil, nil, false
+			}
+			last := host[len(host)-1]
+			if !((last >= 'a' && last <= 'z') || (last >= 'A' && last <= 'Z')) {
+				return 0, nil, nil, false
+			}
+			if firstLabAllHex && firstLabEnd-off == 8 {
+				return 0, nil, nil, false
+			}
+			if firstLabAllDigit && hasDigitOrDash && len(host) >= 12 && resolutionPair(host) {
+				return 0, nil, nil, false
+			}
+			if hasDigitOrDash && len(host) >= 12 && containsMIMEFoldASCII(host, "rebind") {
+				return 0, nil, nil, false
+			}
+			if len(host) >= 4 && hasSuffixFoldASCII(host, ".svc") {
+				return 0, nil, nil, false
+			}
+			return bit, host, tail, true
+		}
+		if c == '.' {
+			if labLen == 0 || b[end-1] == '-' {
+				return 0, nil, nil, false
+			}
+			if firstLabEnd < 0 {
+				firstLabEnd = end
+			}
+			hasDot = true
+			labLen = 0
+		} else if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			if firstLabEnd < 0 {
+				firstLabAllDigit = false
+				if !((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+					firstLabAllHex = false
+				}
+			}
+			labLen++
+			if labLen > 63 {
+				return 0, nil, nil, false
+			}
+		} else if (c >= '0' && c <= '9') || (c == '-' && labLen > 0) {
+			if firstLabEnd < 0 && c == '-' {
+				firstLabAllHex = false
+				firstLabAllDigit = false
+			}
+			hasDigitOrDash = true
+			labLen++
+			if labLen > 63 {
+				return 0, nil, nil, false
+			}
+		} else {
+			return 0, nil, nil, false
+		}
+		end++
+	}
+	host = b[off:end]
+	if !hasDot || labLen == 0 || len(host) < 4 || len(host) > 253 || host[len(host)-1] == '-' {
+		return 0, nil, nil, false
+	}
+	last := host[len(host)-1]
+	if !((last >= 'a' && last <= 'z') || (last >= 'A' && last <= 'Z')) {
+		return 0, nil, nil, false
+	}
+	// Reject 8-hex-char leading label (e.g. a9fea9fe.example.com) and rebinding/service hostnames.
+	if firstLabAllHex && firstLabEnd-off == 8 {
+		return 0, nil, nil, false
+	}
+	if firstLabAllDigit && hasDigitOrDash && len(host) >= 12 && resolutionPair(host) {
+		return 0, nil, nil, false
+	}
+	if hasDigitOrDash && len(host) >= 12 && containsMIMEFoldASCII(host, "rebind") {
+		return 0, nil, nil, false
+	}
+	// Reject .svc suffix (k8sInternalNamespaceService / projectedService).
+	if len(host) >= 4 && hasSuffixFoldASCII(host, ".svc") {
+		return 0, nil, nil, false
+	}
+	return bit, host, b[end:], true
+}
+
+// cleanFastURLTailSafe verifies in O(1)/O(len(tail)) using mask that a clean
+// http(s):// URL's path/query cannot satisfy delegatedRoute or remoteFile.
+func cleanFastURLTailSafe(tail []byte, mask *[4]uint64) (needDest, needProve bool) {
+	if len(tail) == 0 {
+		return false, false
+	}
+	if len(tail) > 4 && tail[0] == '/' && tail[1] == '.' && tail[2] == '/' {
+		return false, true
+	}
+	hasQ := maskHas(mask, '?')
+	hasH := maskHas(mask, '#')
+	// Fast O(1) exit when no '?' and no uppercase script-extension letter exists in the URL:
+	// neither delegatedRoute nor remoteFile (.PhP/.JsP/.AsPx or .php?cmd=) can match.
+	const mixedExtUpper1 = (uint64(1) << ('P' - 64)) | (uint64(1) << ('H' - 64)) | (uint64(1) << ('J' - 64)) | (uint64(1) << ('S' - 64)) | (uint64(1) << ('A' - 64)) | (uint64(1) << ('X' - 64))
+	if !hasQ && (mask[1]&mixedExtUpper1) == 0 {
+		return false, false
+	}
+	qIdx := -1
+	if hasQ {
+		qIdx = findByte(tail, '?')
+	}
+	hIdx := -1
+	if hasH {
+		hIdx = findByte(tail, '#')
+	}
+	cut := len(tail)
+	if qIdx >= 0 {
+		cut = qIdx
+	}
+	if hIdx >= 0 && hIdx < cut {
+		cut = hIdx
+	}
+	pathPart := tail[:cut]
+	// Check remoteFile mixed-case script ext (.PhP/.JsP/.AsPx) or .php?cmd=...
+	if (qIdx >= 0 || (mask[1]&mixedExtUpper1) != 0) && len(pathPart) >= 4 {
+		if dot := findLastByte(pathPart, '.'); dot > 0 && dot+1 < len(pathPart) {
+			ext := pathPart[dot+1:]
+			if hasMixedCaseScriptExt(ext) || (qIdx >= 0 && eqFoldASCII(ext, "php")) {
+				return false, true
+			}
+		}
+	}
+	// Check delegatedRoute: only possible when query string is non-empty (>6 bytes) before '#'.
+	if qIdx >= 0 && len(tail)-qIdx > 6 && (hIdx < 0 || hIdx > qIdx) && maskHas(mask, '=') {
+		qEnd := len(tail)
+		if hIdx > qIdx {
+			qEnd = hIdx
+		}
+		query := tail[qIdx+1 : qEnd]
+		if findByte(query, '=') >= 0 {
+			// Preserve query_authority_spoof (`https://host?k=evil.com`, single param, 1..3B key).
+			if qIdx == 0 && !maskHas(mask, '&') {
+				if eq := findByte(query, '='); eq >= 1 && eq <= 3 && findByte(query[eq+1:], '.') > 0 {
+					return true, false
+				}
+			}
+			pCut := cut
+			if pCut > 0 && pathPart[pCut-1] == '/' {
+				pCut--
+			}
+			lastSlash := findLastByte(pathPart[:pCut], '/')
+			seg := stripNavigationExt(pathPart[lastSlash+1 : pCut])
+			isOpen := eqFoldASCII(seg, "open")
+			fetchSeg := dispatchPathSegment(seg) || eqFoldASCII(seg, "proxy") || eqFoldASCII(seg, "r") ||
+				eqFoldASCII(seg, "redir") || eqFoldASCII(seg, "redirect-to") || eqFoldASCII(seg, "301") ||
+				eqFoldASCII(seg, "302") || eqFoldASCII(seg, "307") || eqFoldASCII(seg, "fetch") ||
+				eqFoldASCII(seg, "img") || eqFoldASCII(seg, "preview")
+			for len(query) > 0 {
+				pair, next, _ := takeOperand(query, '&')
+				query = next
+				key, val, _ := takeOperand(pair, '=')
+				if len(val) == 0 {
+					continue
+				}
+				// delegatedRoute requires ':', '/', '\\', or '%' in val (except /open?path=admin|..).
+				if isOpen && (eqFoldASCII(key, "path") || eqFoldASCII(key, "route")) {
+					return true, false
+				}
+				hasValCue := false
+				for vi := 0; vi < len(val); vi++ {
+					vc := val[vi]
+					if vc == ':' || vc == '/' || vc == '\\' || vc == '%' {
+						hasValCue = true
+						break
+					}
+				}
+				if !hasValCue {
+					continue
+				}
+				if routingKey(key) ||
+					(len(key) > 10 && (sliceHasSuffixASCII(key, "-return-to") || sliceHasSuffixASCII(key, "_return_to"))) ||
+					(fetchSeg && (eqFoldASCII(key, "url") || eqFoldASCII(key, "uri") || eqFoldASCII(key, "to") || eqFoldASCII(key, "u") || eqFoldASCII(key, "src"))) {
+					return true, false
+				}
+			}
+		}
+	}
+	return false, false
+}
+
 func proveScalarFull(b []byte, mask *[4]uint64, c *ragel.ActionCtx, facts literalEvidence, triggered, skipProveMasked bool, scratch []byte) scalarProof {
+	return proveScalarFullWithLink(b, mask, c, facts, triggered, skipProveMasked, 0, scratch, nil)
+}
+
+func proveScalarFullWithLink(b []byte, mask *[4]uint64, c *ragel.ActionCtx, facts literalEvidence, triggered, skipProveMasked bool, skipFams uint32, scratch []byte, link *referenceField) scalarProof {
 	n := len(b)
 	if n >= 4 && n <= 512 && (mask[0]&launchCandM0 != 0 || mask[1]&launchCandM1 != 0) &&
 		(triggered || (n <= 256 && (mask[0]&launchRareGateM0 != 0 || mask[1]&launchRareGateM1 != 0))) {
@@ -417,7 +693,7 @@ func proveScalarFull(b []byte, mask *[4]uint64, c *ragel.ActionCtx, facts litera
 		}
 	}
 	if !skipProveMasked {
-		if p := facts.proveScalarCore(b, mask, nil, nil, nil, false, nil); p.family != "" {
+		if p := facts.proveScalarCoreWithLinkSkip(b, mask, nil, nil, nil, false, nil, link, skipFams); p.family != "" {
 			return p
 		}
 	}
@@ -472,7 +748,7 @@ func proveScalarFull(b []byte, mask *[4]uint64, c *ragel.ActionCtx, facts litera
 	// Single-layer JSON/hex-escape peeling on raw track (mirrors v0.4.2 escapedJSONProofDecoded).
 	if c.Track() == ragel.TrackRaw && maskHas(mask, '\\') && n >= 4 && n <= maxProofBytes &&
 		(triggered || hasSlashHexOrOctal(b) || maskHas(mask, '/')) {
-		if p := proveEscapedJSONScalar(b, scratch); p.family != "" {
+		if p := proveEscapedJSONScalar(b, mask, scratch); p.family != "" {
 			return p
 		}
 	}
@@ -673,7 +949,7 @@ func containsPercent25Fold(b []byte) bool {
 	return false
 }
 
-func proveEscapedJSONScalar(raw, scratch []byte) scalarProof {
+func proveEscapedJSONScalar(raw []byte, mask *[4]uint64, scratch []byte) scalarProof {
 	var dec []byte
 	var ok bool
 	if cap(scratch) >= len(raw) {
@@ -684,6 +960,11 @@ func proveEscapedJSONScalar(raw, scratch []byte) scalarProof {
 	}
 	if !ok || len(dec) == 0 || len(dec) >= len(raw) {
 		// Fall back to direct \uXXXX / \xXX hex-escape folding (handles JSON objects {...} and \xXX).
+		// requestHexPlan only decodes \x/\X/\u/\U; skip O(n) scan when none of those letters exist.
+		const hexEscLetters1 = (uint64(1) << ('u' - 64)) | (uint64(1) << ('U' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('X' - 64))
+		if mask[1]&hexEscLetters1 == 0 {
+			return scalarProof{}
+		}
 		var fbuf [maxProofBytes]byte
 		nf := foldUnicodeHexEscapes(raw, fbuf[:len(raw)])
 		if nf >= len(raw) || nf == 0 {
@@ -1139,8 +1420,18 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 	if len(b) != n {
 		return false
 	}
+	// Ultra-fast path for pure-hostname [A-Za-z0-9.-] fields whose sole cue is ssTrigDest
+	// (e.g., Host: *.example.com): no scheme, slash, escape, quote, or space exists.
+	if hasDestTrig && !(hasUrlAuth || hasXML || hasReq || hasUpl || hasJSON || hasHPP || hasSQLCase || hasSettings || hasProve || hasTmpl || hasChain) {
+		const hostM0 = (uint64(0x3ff) << '0') | (1 << '-') | (1 << '.')
+		const hostM1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64))
+		if (mask[0]&^hostM0)|(mask[1]&^hostM1)|mask[2]|mask[3] == 0 {
+			return false
+		}
+	}
 	// Ultra-fast path for plain clean http(s):// URLs that only matched urlAuthCue:
 	// record uriDestDomain (~20ns) and return without running scalarRecords or proveScalarFull.
+	urlNeedProve := false
 	if hasUrlAuth && !hasDestTrig && !(hasXML || hasReq || hasUpl || hasJSON || hasHPP || hasSQLCase || hasSettings || hasProve || hasTmpl || hasChain) {
 		if n > maxProofBytes || st.HasFences {
 			return false
@@ -1164,14 +1455,35 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				destCand = false
 			}
 			if !destCand {
-				if info := externalDestDomainInfo(b); info != 0 {
-					if dryRun {
-						return true
+				const fastURLForbid0 = (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << '\v') | (1 << '\f') | (1 << '"') | (1 << '\'') | (1 << '<') | (1 << '>')
+				const fastURLForbid1 = (1 << ('@' - 64)) | (1 << ('\\' - 64)) | (1 << ('[' - 64)) | (1 << (']' - 64))
+				if bit, host, tail, okH := extractCleanFastURLHost(b); okH {
+					if !hostHasInteriorDomain(host) {
+						tailDest, tailProve := cleanFastURLTailSafe(tail, mask)
+						if tailProve {
+							urlNeedProve = true
+						} else if !tailDest {
+							if (mask[0]&fastURLForbid0) == 0 && (mask[1]&fastURLForbid1) == 0 && (mask[2]|mask[3]) == 0 {
+								if _, d30, okD := normAuthorityHostHashBytes(host); okD && d30 != 0 {
+									if dryRun {
+										return true
+									}
+									c.SetReg(spec.regs.uriDestDomain, int32(bit|d30))
+									return true
+								}
+								return false
+							}
+							if info := externalDestDomainInfoFastClean(b, mask); info != 0 {
+								if dryRun {
+									return true
+								}
+								c.SetReg(spec.regs.uriDestDomain, info)
+								return true
+							}
+							return false
+						}
 					}
-					c.SetReg(spec.regs.uriDestDomain, info)
-					return true
 				}
-				return false
 			}
 		}
 	}
@@ -1204,17 +1516,44 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 	}
 	emitted := false
 	provedMasked := false
+	var skipCoreFams uint32
+	untrimmed := st.RawTrim.LeadWS == 0 && st.RawTrim.TrailWS == 0
+	if c.Track() == ragel.TrackDecoded {
+		untrimmed = st.NormTrim.LeadWS == 0 && st.NormTrim.TrailWS == 0
+	}
 
 	if n <= maxProofBytes && !st.HasFences {
-		facts := evidenceFromCtx(c, n)
-		recs := facts.scalarRecords(n, mask)
+		var facts literalEvidence
+		var factsLoaded bool
+		getFacts := func() literalEvidence {
+			if !factsLoaded {
+				facts = evidenceFromCtx(c, n)
+				factsLoaded = true
+			}
+			return facts
+		}
+		var recs scalarFacts
+		var recsLoaded bool
+		getRecs := func() scalarFacts {
+			if !recsLoaded {
+				f := getFacts()
+				recs = f.scalarRecords(n, mask)
+				recsLoaded = true
+			}
+			return recs
+		}
 
 		if hasXML {
-			if p := facts.uploadConfigWithTokens(b, mask, recs); recordBeh(p) {
+			f := getFacts()
+			r := getRecs()
+			if p := f.uploadConfigWithTokens(b, mask, r); recordBeh(p) {
 				return true
 			}
 			if p := serverScriptProofMasked(b, mask); recordBeh(p) {
 				return true
+			}
+			if untrimmed {
+				skipCoreFams |= pfUploadCfg | pfServerScript | pfShortServer
 			}
 			if p := requestRecordSOAPProof(b); recordBeh(p) {
 				return true
@@ -1242,11 +1581,11 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				}
 			}
 			if isPassiveCfg || isInertXML || isInertExact || isInertHTML {
-				if p := facts.proveScalarCore(b, mask, nil, nil, nil, false, nil); recordBeh(p) {
+				if p := f.proveScalarCore(b, mask, nil, nil, nil, false, nil); recordBeh(p) {
 					return true
 				}
-				if tb := trimScalar(b); !(len(tb) >= 8 && facts.canObjectTemplatePreMask(tb, mask)) {
-					if p := facts.objectTemplate(b, mask); recordBeh(p) {
+				if tb := trimScalar(b); !(len(tb) >= 8 && f.canObjectTemplatePreMask(tb, mask)) {
+					if p := f.objectTemplate(b, mask); recordBeh(p) {
 						return true
 					}
 				}
@@ -1305,11 +1644,15 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			if p := embeddedHTTPProtocolOrHeaderProof(b); recordBeh(p) {
 				return true
 			}
-			if p := facts.uploadExcerpt(b, mask); recordBeh(p) {
+			f := getFacts()
+			if p := f.uploadExcerpt(b, mask); recordBeh(p) {
 				return true
 			}
-			if p := facts.uploadConfigWithTokens(b, mask, recs); recordBeh(p) {
+			if p := f.uploadConfigWithTokens(b, mask, getRecs()); recordBeh(p) {
 				return true
+			}
+			if untrimmed {
+				skipCoreFams |= pfUploadPart | pfUploadCfg
 			}
 			if isPlainHTTPMessageEnvelopeStream(b) {
 				if dryRun {
@@ -1368,17 +1711,22 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 					}
 				}
 			}
-			if p := facts.uploadExcerpt(b, mask); recordBeh(p) {
+			f := getFacts()
+			r := getRecs()
+			if p := f.uploadExcerpt(b, mask); recordBeh(p) {
 				return true
 			}
-			if p := uploadFilenameTokens(b, false, mask, recs); recordBeh(p) {
+			if p := uploadFilenameTokens(b, false, mask, r); recordBeh(p) {
 				return true
 			}
-			if p := facts.uploadConfigWithTokens(b, mask, recs); recordBeh(p) {
+			if p := f.uploadConfigWithTokens(b, mask, r); recordBeh(p) {
 				return true
 			}
 			if p := serverScriptProofMasked(b, mask); recordBeh(p) {
 				return true
+			}
+			if untrimmed {
+				skipCoreFams |= pfUploadPart | pfUploadFile | pfUploadCfg | pfServerScript | pfShortServer
 			}
 			if isPlainMultipartEnvelopeStream(b) {
 				if dryRun {
@@ -1414,12 +1762,17 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				return true
 			}
 			if maskHas(mask, '=') || maskHas(mask, '%') {
-				if p := hppScalarTokens(nil, b, mask, recs); recordBeh(p) {
+				if p := hppScalarTokens(nil, b, mask, getRecs()); recordBeh(p) {
 					return true
+				}
+				if untrimmed && !maskHas(mask, ';') {
+					skipCoreFams |= pfHPP
 				}
 			}
 		}
 
+		var sharedRF *referenceField
+		var rfEvalStore referenceField
 		if hasDest {
 			if c.Track() == ragel.TrackRaw && !maskHas(mask, 0) && maskHas(mask, '%') {
 				if maskHas(mask, '0') && len(b) >= 9 && len(b) <= 256 && nulEncodedNavigation(b) {
@@ -1453,16 +1806,25 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			}
 			var decDestBuf [maxProofBytes]byte
 			var pctDec []byte
+			var rfPct referenceField
 			if findByte(evalDest, '%') >= 0 && c.Track() == ragel.TrackRaw && len(evalDest) <= maxProofBytes {
 				if dec, ok := singlePercentDecodeUTF8(evalDest, false, decDestBuf[:0]); ok && len(dec) > 0 && len(dec) < len(evalDest) {
 					pctDec = dec
-					if info := externalDestDomainInfo(dec); info != 0 && !dryRun {
+					if info := externalDestDomainInfoRef(dec, &rfPct); info != 0 && !dryRun {
 						c.SetReg(spec.regs.uriDestDomain, info)
 						emitted = true
 					}
 				}
 			}
-			if info := externalDestDomainInfo(evalDest); info != 0 {
+			var rfEval referenceField
+			if len(evalDest) == len(b) && len(b) > 0 && &evalDest[0] == &b[0] {
+				sharedRF = &rfEvalStore
+			}
+			rfPtr := &rfEval
+			if sharedRF != nil {
+				rfPtr = sharedRF
+			}
+			if info := externalDestDomainInfoRef(evalDest, rfPtr); info != 0 {
 				if !dryRun {
 					c.SetReg(spec.regs.uriDestDomain, info)
 				}
@@ -1514,25 +1876,25 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				emitted = true
 				return false
 			}
-			if p := destinationProof(evalDest, incidentalDestination, nil); emitDestProof(p, evalDest, 0) {
+			if p := rfPtr.proof(evalDest, incidentalDestination, nil); emitDestProof(p, evalDest, 0) {
 				return true
 			}
 			if len(pctDec) >= 6 {
-				if p := destinationProof(pctDec, incidentalDestination, nil); p.family == ClassSSRF && recordBeh(p) {
+				if p := rfPct.proof(pctDec, incidentalDestination, nil); p.family == ClassSSRF && recordBeh(p) {
 					return true
 				}
 			}
 			if !navSet {
-				if p := destinationProof(evalDest, fetchDestination, nil); p.family == ClassSSRF {
+				if p := rfPtr.proof(evalDest, fetchDestination, nil); p.family == ClassSSRF {
 					emitDestProof(p, evalDest, 0x800)
 				} else if len(pctDec) >= 6 {
-					if p2 := destinationProof(pctDec, fetchDestination, nil); p2.family == ClassSSRF {
+					if p2 := rfPct.proof(pctDec, fetchDestination, nil); p2.family == ClassSSRF {
 						emitDestProof(p2, pctDec, 0x800)
 					}
 				}
 			}
 			if !navSet {
-				if p := destinationProof(evalDest, navigationDestination, nil); p.family != "" {
+				if p := rfPtr.proof(evalDest, navigationDestination, nil); p.family != "" {
 					navExtra := int32(0x100)
 					if hasEvasionUTF8Bytes(mask) && foldedScalarProof(b).chain == "folded_navigation" {
 						navExtra = 0
@@ -1551,25 +1913,24 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				}
 			}
 			if !navSet && c.Track() == ragel.TrackRaw && maskHas(mask, '%') && mayBePercentNavScalar(evalDest) {
-				pT := percentNavigationScalar(evalDest, true, incidentalDestination)
-				pF := percentNavigationScalar(evalDest, false, incidentalDestination)
-				if pT.family != "" && pF.family != "" {
-					if emitDestProof(pT, evalDest, 0) {
-						return true
+				pT, pF, isNav := evalPercentNavPair(evalDest, pctDec, &rfPct)
+				if !isNav {
+					if pT.family != "" && pF.family != "" {
+						if emitDestProof(pT, evalDest, 0) {
+							return true
+						}
+					} else if pT.family != "" {
+						emitDestProof(pT, evalDest, 0x1000)
+					} else if pF.family != "" {
+						emitDestProof(pF, evalDest, 0x2000)
 					}
-				} else if pT.family != "" {
-					emitDestProof(pT, evalDest, 0x1000)
-				} else if pF.family != "" {
-					emitDestProof(pF, evalDest, 0x2000)
 				} else {
-					pTN := percentNavigationScalar(evalDest, true, navigationDestination)
-					pFN := percentNavigationScalar(evalDest, false, navigationDestination)
-					if pTN.family != "" && pFN.family != "" {
-						emitDestProof(pTN, evalDest, 0x100)
-					} else if pTN.family != "" {
-						emitDestProof(pTN, evalDest, 0x1100)
-					} else if pFN.family != "" {
-						emitDestProof(pFN, evalDest, 0x2100)
+					if pT.family != "" && pF.family != "" {
+						emitDestProof(pT, evalDest, 0x100)
+					} else if pT.family != "" {
+						emitDestProof(pT, evalDest, 0x1100)
+					} else if pF.family != "" {
+						emitDestProof(pF, evalDest, 0x2100)
 					}
 				}
 			}
@@ -1583,8 +1944,10 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			return true
 		}
 
-		if hasProve || hasJSON || hasReq || hasUpl || hasHPP || hasDestTrig || hasTmpl || hasChain || scalarRareByteMask(mask) {
-			if p := proveScalarFull(b, mask, c, facts, hasProve || hasJSON || hasReq || hasUpl || hasHPP || hasDestTrig || hasTmpl || hasChain, provedMasked, scratch); recordBeh(p) {
+		urlAuthProve := hasUrlAuth && !c.Flag(fl.uriSchemeHTTP) &&
+			(maskHas(mask, '%') || maskHas(mask, '\\') || mask[2]|mask[3] != 0 || (st.B64Len > 0 && n <= 384))
+		if hasProve || hasJSON || hasReq || hasUpl || hasHPP || hasDestTrig || urlAuthProve || hasTmpl || hasChain || urlNeedProve || scalarRareByteMask(mask) {
+			if p := proveScalarFullWithLink(b, mask, c, getFacts(), hasProve || hasJSON || hasReq || hasUpl || hasHPP || hasDestTrig || urlAuthProve || hasTmpl || hasChain || urlNeedProve, provedMasked, skipCoreFams, scratch, sharedRF); recordBeh(p) {
 				return true
 			}
 			if hasProve && c.Track() == ragel.TrackRaw && maskHas(mask, '%') && n >= 6 && n <= 512 {
@@ -2436,7 +2799,6 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"%40127.", "%40localhost", "%40169.254.", "%400.", "%40[",
 		":/\\", ":\\/", ":\\\\", "///", "/\\/", "http:\\", "https:\\",
 		"%2f%5c", "%5c%2f", "%5c%5c", "%252f%252f",
-		".com.", ".net.", ".org.", ".edu.", ".gov.", ".example.", "example-",
 		"xn--", "window.location", "http-equiv",
 		"metadata.google", "100.100.100.200", "169.254.170.2", "192.0.0.192", "fd00:ec2:",
 		"localhost.localdomain", "ip6-loopback", ".internal",
@@ -2452,6 +2814,7 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"/admin ", "/admin%20", "/admin%09", "/internal ", "/internal%20",
 		"/manager ", "/manager%20", "/actuator ", "/actuator%20", "/console ", "/console%20",
 		"?callback=", "?jsonp=", "?cb=",
+		"content://", "rar://", "zip://", "zlib://", "bzip2://", "ogg://", "compress.zlib://", "compress.bzip2://",
 	)
 	b.PrefixFlag(ragel.PrefixSOI, true, f.ssTrigProve,
 		"mv ", "cp ", "rm ", "chmod ", "chown ", "echo ", "which ", "while ",
@@ -2468,6 +2831,7 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"x-authenticated-user:", "x-role:", "x-user:", "x-api-key:",
 		"x-auth-request-user:", "x-auth-token:", "x-original-uri:",
 		"x-override-url:", "x-forwarded-uri:",
+		"x-oss-referer:", "referer:",
 	)))
 	ruleTrig(f.ssTrigProve, ciLitGroup(b,
 		"_method", "method=delete", "method=put", "method=patch", "__viewstate", "__eventvalidation",
@@ -2487,7 +2851,7 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"%0a", "%0d", "%00", "%2e%2e",
 		")(", "*)", "(|", "(&", "(!",
 		"||",
-		"|sh", "|bash", "|cat", "|id", "|nc", "|curl", "|wget", "|python", "|perl", "|php",
+		"|bash", "|curl", "|wget", "|python", "|perl", "|php",
 		"| sh", "| bash", "| cat", "| id", "| nc", "| curl", "| wget", "| python", "| perl", "| php",
 		"| awk", "| sed", "| xargs", "| echo", "| env", "| ls", "| ps", "| uname", "| whoami", "| /bin/", "| /usr/",
 		"$ne", "$gt", "$lt", "$in", "$or", "$where", "$regex", "$expr", "$nin", "$exists",
@@ -2511,11 +2875,11 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"enabledefaulttyping", "activatedefaulttyping", "crossappdomain", "unicastref",
 		"external_data", "esotericsoftware", "kryo", "|o:", "|a:",
 		"eval.me(", ".execute()", "kernel.eval", "instance_eval", "process.binding(", "spawnsync(",
-		";id", "; sh", "; cat", "; ls", "; env", "; curl", "; wget", "; nc ", "; sleep", "; echo", "; bash", "; python",
-		"; rm ", "; mv ", "; cp ", "; mkdir", "; touch", "; chmod", "; chown", "; dd ", "; find ", "; kill ", "; tar ", "; head ", "; tail ", "; grep ", "; awk ", "; sed ", "; id", "; whoami", "; uname", "; pwd", "; ps", "; ping ", "; dig ", "; nslookup", "; cmd ",
-		";cat", ";sh", ";bash", ";ls", ";nc", ";curl", ";wget", ";python", ";perl", ";php", ";uname", ";whoami", ";env", ";echo", ";rm ", ";touch", ";chmod", ";ps", ";pwd",
-		"& cmd ", "& sh ", "& bash ", "& cat ", "& rm ", "& mv ", "& cp ", "& id", "& whoami", "& curl ", "& wget ", "& ping ", "& mkdir",
-		"&id", "&cat", "&sh", "&bash", "&curl", "&wget", "&nc", "&ls", "&whoami", "&uname",
+		"; sh", "; cat", "; ls", "; env", "; curl", "; wget", "; nc ", "; sleep", "; echo", "; bash", "; python",
+		"; rm ", "; mv ", "; cp ", "; mkdir", "; touch", "; chmod", "; chown", "; dd ", "; find ", "; kill ", "; tar ", "; head ", "; tail ", "; grep ", "; awk ", "; sed ", "; whoami", "; uname", "; pwd", "; ps", "; ping ", "; dig ", "; nslookup", "; cmd ",
+		";bash", ";curl", ";wget", ";python", ";perl", ";php", ";uname", ";whoami", ";echo", ";rm ", ";touch", ";chmod",
+		"& cmd ", "& sh ", "& bash ", "& cat ", "& rm ", "& mv ", "& cp ", "& whoami", "& curl ", "& wget ", "& ping ", "& mkdir",
+		"&bash", "&curl", "&wget", "&whoami", "&uname",
 		"/usr/bin/", "cat /", "ping -c", "--exec=", "--eval", "-o proxy", "--upload-pack", "--to-command",
 		"fragment ",
 		"classpath:", "jrt:/", "/proc/", "/.;/", "~1/", "~1*", "mlflow", "models:/", "tracking_uri",
@@ -2526,6 +2890,13 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"&#x", "&#60", "&#34", "&#39", "{{", "{%", "#{", "${",
 		"\\u003c", "\\u0027", "\\u0022", "\\u0024", "\\x3c", "\\x27", "\\x22", "\\x00",
 	))
+	cmdSepNotFollow := ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_=")
+	cmdSepFollow := [4]uint64{^cmdSepNotFollow[0], ^cmdSepNotFollow[1], ^cmdSepNotFollow[2], ^cmdSepNotFollow[3]}
+	ruleTrig(f.ssTrigProve, b.GuardNextBoundary(cmdSepFollow, ciLitGroup(b,
+		"; id", "& id", ";cat", "&cat", ";sh", "&sh", ";ls", "&ls", ";nc", "&nc", ";ps", ";pwd", ";env",
+		"|sh", "|cat", "|id", "|nc", "|ls", "|ps",
+	)))
+	ruleTrig(f.ssTrigProve, ciLitGroup(b, ";id", "&id"))
 	ruleTrig(f.ssTrigProve, b.GuardAtEnd(ciLitGroup(b, ".txt?")))
 }
 
@@ -2581,6 +2952,93 @@ func externalDestDomainInfo(b []byte) int32 {
 		return 0
 	}
 	r, ok := readNavigation(b, navigationDestination)
+	if !ok || len(r.host) == 0 {
+		return 0
+	}
+	_, d30, okH := normAuthorityHostHashBytes(r.host)
+	if !okH || d30 == 0 {
+		return 0
+	}
+	return int32(bit | d30)
+}
+
+func externalDestDomainInfoFastClean(b []byte, mask *[4]uint64) int32 {
+	// Fast path for plain clean http(s)://host(/path)? without @, %, \, [, #, whitespace,
+	// or non-ASCII: extract host in O(len(host)) instead of running destinationSyntax over
+	// the entire URL path and query string.
+	const cleanForbid0 = (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << '\v') | (1 << '\f') | (1 << '#') | (1 << '%')
+	const cleanForbid1 = (1 << ('@' - 64)) | (1 << ('\\' - 64)) | (1 << ('[' - 64)) | (1 << (']' - 64))
+	if len(b) > 9 && (mask[0]&cleanForbid0) == 0 && (mask[1]&cleanForbid1) == 0 && (mask[2]|mask[3]) == 0 {
+		var bit uint32
+		var off int
+		if sliceHasPrefixASCII(b, "https://") {
+			bit, off = 1<<31, 8
+		} else if sliceHasPrefixASCII(b, "http://") {
+			bit, off = 1<<30, 7
+		}
+		if off > 0 && off < len(b) && b[off] != '/' && b[off] != '.' && b[off] != ':' && b[off] != '-' {
+			end := off
+			hasDot := false
+			simple := true
+			for end < len(b) {
+				c := b[end]
+				if c == '/' || c == '?' {
+					break
+				}
+				if c == ':' {
+					// Port present: validate decimal port cleanly.
+					pStart := end + 1
+					pEnd := pStart
+					for pEnd < len(b) && b[pEnd] >= '0' && b[pEnd] <= '9' {
+						pEnd++
+					}
+					if pEnd == pStart || pEnd-pStart > 5 || (pEnd < len(b) && b[pEnd] != '/' && b[pEnd] != '?') {
+						simple = false
+					}
+					break
+				}
+				if c == '.' {
+					hasDot = true
+				} else if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+					simple = false
+					break
+				}
+				end++
+			}
+			host := b[off:end]
+			if simple && hasDot && len(host) >= 4 && host[len(host)-1] != '.' && host[len(host)-1] != '-' {
+				last := host[len(host)-1]
+				if (last >= 'a' && last <= 'z') || (last >= 'A' && last <= 'Z') {
+					_, d30, okH := normAuthorityHostHashBytes(host)
+					if okH && d30 != 0 {
+						return int32(bit | d30)
+					}
+				}
+			}
+		}
+	}
+	return externalDestDomainInfo(b)
+}
+
+func externalDestDomainInfoRef(b []byte, rf *referenceField) int32 {
+	if len(b) <= 5 {
+		return 0
+	}
+	if b[0] <= ' ' || b[len(b)-1] <= ' ' {
+		return externalDestDomainInfo(b)
+	}
+	var bit uint32
+	if len(b) > 8 && sliceHasPrefixASCII(b, "http://") {
+		bit = 1 << 30
+	} else if len(b) > 9 && sliceHasPrefixASCII(b, "https://") {
+		bit = 1 << 31
+	} else if b[0] == '/' && b[1] == '/' && b[2] != '/' {
+		bit = 0
+	} else {
+		return 0
+	}
+	f := rf.read(b)
+	r, ok := projectNavigation(b, f, navigationDestination, false)
 	if !ok || len(r.host) == 0 {
 		return 0
 	}

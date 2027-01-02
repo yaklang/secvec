@@ -81,10 +81,8 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		SkipTracks:           (1 << ragel.TrackRaw) | (1 << ragel.TrackBase64),
 	})
 	b.SetSubMachineEOFGuard(s.subs.scalarBase64Prove, ragel.SubEOFGuard{
-		RequireByteMask: [4]uint64{scalarDecM0 | (1 << ' ') | (1 << '/'), scalarDecM1, ^uint64(0), ^uint64(0)},
-		HasByteMask:     true,
-		RequireMinLen:   3,
-		SkipTracks:      (1 << ragel.TrackRaw) | (1 << ragel.TrackDecoded),
+		RequireMinLen: 3,
+		SkipTracks:    (1 << ragel.TrackRaw) | (1 << ragel.TrackDecoded),
 	})
 	b.SetSubMachineEOFGuard(s.subs.morphemeIsland, ragel.SubEOFGuard{
 		RequireByteMask: [4]uint64{morphemeGuardM0, morphemeGuardM1, ^uint64(0), ^uint64(0)},
@@ -139,7 +137,8 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 						_, _, ok2 := ctx.UnfencedSpan(s.ids.xssBreakoutTag)
 						needTagSpan = ok1 || ok2
 					}
-					if !needTagSpan && !docCandidateAny(ctx, tr, n, st, m, s.flags.sqlQuotedNameSOI) {
+					needDotDot := ctx.HasFlag(s.flags.hasDotDotSlash) && !ctx.HasFlag(s.flags.relPathInvalid)
+					if !needTagSpan && !needDotDot && !docCandidateAny(ctx, tr, n, st, m, s.flags.sqlQuotedNameSOI) {
 						entered &^= docBit
 					}
 				}
@@ -200,20 +199,26 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 		accessed&(1<<s.subs.uriAuth) == 0 &&
 		ctx.Reg(s.regs.uriAuthorityCount) == 1 &&
 		ctx.Flag(s.flags.uriSchemeHTTP) &&
+		ctx.Flag(s.flags.urlAuthCue) &&
 		!ctx.Flag(s.flags.authRiskLead) &&
 		!ctx.Flag(s.flags.openRedirHint) &&
+		!ctx.Flag(s.flags.redirQueryProto) &&
+		!ctx.Flag(s.flags.redirEndpointCue) &&
 		!ctx.Flag(s.flags.docConfigSlug) &&
 		!ctx.Flag(s.flags.midSlashDotDot) &&
 		!ctx.Flag(s.flags.trailingDotDot) &&
+		!ctx.Flag(s.flags.ssTrigSettings) &&
+		!ctx.Flag(s.flags.ssTrigReqRec) &&
+		!ctx.Flag(s.flags.ssTrigUpload) &&
+		!ctx.Flag(s.flags.ssTrigHPP) &&
 		!ctx.HasAnyChain() {
 		first := ctx.Reg(s.regs.uriAuthorityEnd)
 		st := ctx.Stats()
 		m := &st.RawByteMask
 		const forbid0 = (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << '\v') | (1 << '\f') | (1 << '<') | (1 << '>') | (1 << '#') | (1 << '%')
 		const forbid1 = (1 << ('@' - 64)) | (1 << ('\\' - 64)) | (1 << ('[' - 64))
-		singleQueryAssign := m[0]&(1<<'?') != 0 && m[0]&(1<<'=') != 0 && m[0]&(1<<'&') == 0
-		if first == 8 && st.RawTrim.LeadWS == 0 && st.RawTrim.TrailWS == 0 &&
-			(m[2]|m[3]) == 0 && (m[0]&forbid0) == 0 && (m[1]&forbid1) == 0 && !singleQueryAssign {
+		if (first == 7 || first == 8) && st.RawTrim.LeadWS == 0 && st.RawTrim.TrailWS == 0 &&
+			(m[2]|m[3]) == 0 && (m[0]&forbid0) == 0 && (m[1]&forbid1) == 0 {
 			if terms, ok := ctx.Scratch().ObservedMask(ragel.TrackRaw, projectionDocumentTerms.LiteralMask); ok &&
 				terms[0]&(projectionAuthHost|projectionAuthResExtra) == 0 {
 				entered &^= (1 << s.subs.uriAuth) | (1 << s.subs.uriRedir)
@@ -230,9 +235,29 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 		if ctx.Track() == ragel.TrackBase64 || n < 3 || n > 16384 {
 			entered &^= 1 << s.subs.scalarStream
 		} else {
-			// scalarStream is a strict superset of scalarProveRare and scalarDecodedProve on <=maxProofBytes;
-			// clear them so proveScalarFull never runs twice on the same track.
-			entered &^= (1 << s.subs.scalarProveRare) | (1 << s.subs.scalarDecodedProve)
+			// Skip scalarStream on pure-hostname [A-Za-z0-9.-] fields whose sole cue is ssTrigDest
+			// (e.g., Host: *.example.com); neither destinationProof, externalDestDomainInfo, nor
+			// proveScalarFull can match a bare hostname without ':', '/', '%', '\', quotes, or spaces.
+			st := ctx.Stats()
+			mask := &st.RawByteMask
+			if ctx.Track() == ragel.TrackDecoded {
+				mask = &st.NormByteMask
+			}
+			const hostM0 = (uint64(0x3ff) << '0') | (1 << '-') | (1 << '.')
+			const hostM1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64))
+			f := &s.flags
+			if (mask[0]&^hostM0)|(mask[1]&^hostM1)|mask[2]|mask[3] == 0 &&
+				ctx.Flag(f.ssTrigDest) && !ctx.Flag(f.urlAuthCue) && !ctx.Flag(f.ssTrigProve) &&
+				!ctx.Flag(f.ssTrigXML) && !ctx.Flag(f.ssTrigReqRec) && !ctx.Flag(f.ssTrigUpload) &&
+				!ctx.Flag(f.ssTrigJSON) && !ctx.Flag(f.ssTrigHPP) && !ctx.Flag(f.ssTrigSQLCase) &&
+				!ctx.Flag(f.ssTrigSettings) && !ctx.Flag(f.tmplDelims) && !ctx.Flag(f.erbOpenTag) &&
+				!ctx.HasActiveChain() {
+				entered &^= 1 << s.subs.scalarStream
+			} else {
+				// scalarStream is a strict superset of scalarProveRare and scalarDecodedProve on <=maxProofBytes;
+				// clear them so proveScalarFull never runs twice on the same track.
+				entered &^= (1 << s.subs.scalarProveRare) | (1 << s.subs.scalarDecodedProve)
+			}
 		}
 	}
 	if entered&(1<<s.subs.scalarProveRare) != 0 {

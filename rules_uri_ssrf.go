@@ -138,7 +138,7 @@ func (m *uriSSRFModule) Register(b *ragel.Builder) {
 	wordByteMask := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 	openAuthPrevMask := ragel.BuildByteSetMask("=\"' \t<(")
 
-	const uriAuthCaptureSlots = 16
+	const uriAuthCaptureSlots = 32
 	first := b.Reg("uri_authority_end")
 	for i := 1; i < uriAuthCaptureSlots; i++ {
 		b.Reg("uri_authority_end_slot")
@@ -163,10 +163,13 @@ func (m *uriSSRFModule) Register(b *ragel.Builder) {
 			u.begin(ctx, ctx.MatchEnd(), seed)
 		}
 	}
-	// "://" and "//" never end with '\\', so pending() always has seed=false.
+	// Capture up to uriAuthCaptureSlots separator offsets natively in C99
+	// registers without yielding to Go. "http:\\", "http:/\\", "https:\\",
+	// and "https:/\\" all end with '\\', whereas "://" and "//" never do,
+	// so pending() recovers seed=true cleanly from TrackByteAt(end-1).
 	b.CaptureEndsOrCall(first, count, uriAuthCaptureSlots, b.GuardPrevInSet(wordByteMask, b.Lit("://")), observe(false))
 	b.CaptureEndsOrCall(first, count, uriAuthCaptureSlots, b.GuardPrevBoundary(openAuthPrevMask, b.Lit("//")), observe(false))
-	b.OnMatch(ciLitGroup(b, "http:\\", "http:/\\", "https:\\", "https:/\\"), observe(true))
+	b.CaptureEndsOrCall(first, count, uriAuthCaptureSlots, ciLitGroup(b, "http:\\", "http:/\\", "https:\\", "https:/\\"), observe(true))
 }
 
 const (
@@ -232,7 +235,8 @@ func (u *uriAuthTrackState) pending(ctx *ragel.ActionCtx) {
 		end := int(ctx.Reg(u.first + ragel.RegID(u.drained)))
 		u.drained++
 		if end > 0 {
-			u.begin(ctx, end, false)
+			b, ok := ctx.TrackByteAt(end - 1)
+			u.begin(ctx, end, ok && b == '\\')
 		}
 	}
 }
@@ -522,15 +526,23 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	from, to, low := redirectInput(ctx, len(u.buf))
 	spanLen := to - from
 	const trim = 1<<' ' | 1<<'\t' | 1<<'\n' | 1<<'\v' | 1<<'\f' | 1<<'\r'
+	// scalarStream runs immediately after uriRedir on every urlAuthCue track
+	// (TrackRaw / TrackDecoded, <=maxProofBytes) and evaluates a strict superset
+	// of evalDestProofEOF (concealedEndpoint, destinationProof, externalDestDomainInfo).
+	scalarHandlesDest := ctx.Track() != ragel.TrackBase64 && ctx.Flag(f.urlAuthCue) &&
+		ctx.TrackLen() <= maxProofBytes &&
+		!ctx.Flag(f.ssTrigSettings) && !ctx.Flag(f.ssTrigReqRec) &&
+		!ctx.Flag(f.ssTrigUpload) && !ctx.Flag(f.ssTrigXML) &&
+		!ctx.Flag(f.ssTrigJSON) && !ctx.Flag(f.ssTrigHPP)
 	if !urlAuthDestCandidate(ctx, u.spec, ctx.Track(), ctx.Stats()) && u.useLeadingAuthority(ctx, spanLen, low) {
-		if ctx.Track() != ragel.TrackBase64 && ctx.Reg(u.spec.regs.uriAuthorityEnd) == 7 && ctx.Flag(f.uriSchemeHTTP) {
+		if !scalarHandlesDest && ctx.Track() != ragel.TrackBase64 && ctx.Reg(u.spec.regs.uriAuthorityEnd) == 7 && ctx.Flag(f.uriSchemeHTTP) {
 			u.evalDestProofEOF(ctx)
 		}
 		return
 	}
 	var index ragel.FieldPositions
 	if spanLen < 6 || spanLen > len(u.buf) && low&trim == 0 || !u.projectTrack(ctx, from, to, &index) {
-		if ctx.Track() != ragel.TrackBase64 && ctx.Reg(u.spec.regs.scalarNavBehavior) == 0 && ctx.Reg(u.spec.regs.scalarProofBehavior) == 0 {
+		if !scalarHandlesDest && ctx.Track() != ragel.TrackBase64 && ctx.Reg(u.spec.regs.scalarNavBehavior) == 0 && ctx.Reg(u.spec.regs.scalarProofBehavior) == 0 {
 			u.evalDestProofEOF(ctx)
 		}
 		return
@@ -559,7 +571,16 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 		ctx.SetFlag(f.cleanDangerRedirCandidate)
 	}
 	if ctx.Track() != ragel.TrackBase64 && ctx.Reg(r.scalarNavBehavior) == 0 && ctx.Reg(r.scalarProofBehavior) == 0 {
-		if u.evalDestProofEOF(ctx) {
+		needConcealedEarly := false
+		if scalarHandlesDest {
+			st := ctx.Stats()
+			m := &st.RawByteMask
+			if ctx.Track() == ragel.TrackDecoded {
+				m = &st.NormByteMask
+			}
+			needConcealedEarly = maskHas(m, '\\') || m[0]&(1<<'\t'|1<<'\n'|1<<'\r'|1<<0x1b) != 0 || m[2]|m[3] != 0
+		}
+		if (!scalarHandlesDest || needConcealedEarly) && u.evalDestProofEOF(ctx) {
 			return
 		}
 	}

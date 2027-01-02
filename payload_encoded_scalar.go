@@ -115,8 +115,10 @@ func decodedScalarOperationMasked(b []byte, m *[4]uint64) scalarProof {
 	if len(b) < 3 {
 		return scalarProof{}
 	}
-	if interruptedOperationMasked(b, m) || completeLaunchBytes(b) {
-		return scalarProof{ClassCMDi, "encoded_command"}
+	if m == nil || m[0]&launchCandM0 != 0 || m[1]&launchCandM1 != 0 || m[2]|m[3] != 0 {
+		if interruptedOperationMasked(b, m) || completeLaunchBytes(b) {
+			return scalarProof{ClassCMDi, "encoded_command"}
+		}
 	}
 	if (m == nil || m[0]&(1<<':'|1<<'/') != 0 || m[1]&(1<<('\\'&63)) != 0) && internalEndpoint(b, fetchDestination) {
 		return scalarProof{ClassSSRF, "encoded_endpoint"}
@@ -124,25 +126,33 @@ func decodedScalarOperationMasked(b []byte, m *[4]uint64) scalarProof {
 	if b[0] == '<' && (browserScalar(b) != "" || inlineBrowserAction(b)) {
 		return scalarProof{ClassXSS, "encoded_markup"}
 	}
-	if role := templateOperation(b); role != "" {
-		return scalarProof{ClassSSTI, role}
+	if m == nil || m[0]&tmplCandM0 != 0 || m[1]&tmplCandM1 != 0 || m[2]|m[3] != 0 {
+		if role := templateOperation(b); role != "" {
+			return scalarProof{ClassSSTI, role}
+		}
 	}
 	if (m == nil || (m[0]&(1<<':'|1<<'"') == (1<<':'|1<<'"') && (maskLetter(m, 'o') || maskLetter(m, 'c')))) &&
 		matchPHPSerializedObject(b) {
 		return scalarProof{ClassDeserialization, "encoded_php_object"}
 	}
-	if m != nil {
+	if m == nil {
+		if ser, _, _ := matchHexOrLatin1JavaStreamState(b, [4]uint64{}, false); ser != 0 {
+			return scalarProof{ClassDeserialization, "encoded_hex_java_stream"}
+		}
+	} else if (maskLetter(m, 'a') && maskLetter(m, 'c') && maskLetter(m, 'e') && maskLetter(m, 'd') && maskHas(m, '0') && maskHas(m, '5')) || maskHas(m, 0xac) {
 		if ser, _, _ := matchHexOrLatin1JavaStreamState(b, *m, true); ser != 0 {
 			return scalarProof{ClassDeserialization, "encoded_hex_java_stream"}
 		}
-	} else if ser, _, _ := matchHexOrLatin1JavaStreamState(b, [4]uint64{}, false); ser != 0 {
-		return scalarProof{ClassDeserialization, "encoded_hex_java_stream"}
 	}
-	if ser, _, _ := peelCleanBase64DeserWithFixedState(b, false, allFixedPrefixBits); ser != 0 {
-		return scalarProof{ClassDeserialization, "double_base64_serialized_stream"}
+	if len(b) >= 12 && (m == nil || m[1]&0x7fffffe != 0) {
+		if ser, _, _ := peelCleanBase64DeserWithFixedState(b, false, allFixedPrefixBits); ser != 0 {
+			return scalarProof{ClassDeserialization, "double_base64_serialized_stream"}
+		}
 	}
-	if transportedSQL(b, false) {
-		return scalarProof{ClassSQLi, "encoded_statement"}
+	if m == nil || m[0]&(1<<' '|1<<'\t'|1<<'/'|1<<'('|1<<'\''|1<<'"'|1<<'='|1<<';'|1<<'%'|1<<'+'|1<<'-') != 0 || m[2]|m[3] != 0 {
+		if transportedSQL(b, false) {
+			return scalarProof{ClassSQLi, "encoded_statement"}
+		}
 	}
 	return scalarProof{}
 }

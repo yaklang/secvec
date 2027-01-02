@@ -7,14 +7,86 @@ import "github.com/yaklang/minirehs/ragel"
 // bounded even in a large document with many candidate filenames.
 func registerPrivatePath(b *ragel.Builder, f *payloadFlagIDs) {
 	f.maskedSystemPath = b.Flag("masked_system_path")
-	hasEtcW1 := b.Flag("private_path_has_etc_w1")
 	hasEtcW2 := b.Flag("private_path_has_etc_w2")
-	// maskedConfigDirectory only matches width==1 ("/" or "\\") when "etc" is
-	// immediately preceded by "..[<0x20][/\\]" or repeated "[.?]{2}[/\\][.?]{2}[/\\]",
-	// and width>=2 (2..6) when "etc" is flanked by matching hex/overlong separators.
-	// Tracking both classes with pure-C99 DFAs prevents ordinary "/etc/hosts" or
-	// "/etc/passwd" paths from ever yielding to Go.
-	buildEtcCountdown := func(d *ragel.ParallelDFABuilder, start ragel.DFAState, flag ragel.FlagID) {
+	f.privatePathEtcW2 = hasEtcW2
+	const endChars = " \t\r\n?#&;,'\"()<>"
+	leaves := [...]string{
+		"passwd", "shadow", "gshadow", "hosts", "issue", "hostname",
+		"resolv.conf", "fstab", "sudoers", "crontab", "shells", "mtab", "ld.so.conf",
+	}
+
+	// Build a pure-C99 case-insensitive DFA matching "etc<sep><leaf>(<end>|EOF)"
+	// for width==1 masked config directories. Zero Go OnMatch callbacks ever fire
+	// for W1 ("../../etc/passwd", "..\x01/etc/issue", etc.).
+	buildEtcLeafDFA := func(d *ragel.ParallelDFABuilder, start ragel.DFAState, sep byte) {
+		sE := d.NewState("e")
+		sT := d.NewState("t")
+		sC := d.NewState("c")
+		root := d.NewState("leaf")
+		d.OnCaseless(start, 'e', sE)
+		d.OnCaseless(sE, 't', sT)
+		d.OnCaseless(sT, 'c', sC)
+		d.OnByte(sC, sep, root)
+		type edgeKey struct {
+			st ragel.DFAState
+			ch byte
+		}
+		edges := make(map[edgeKey]ragel.DFAState, 96)
+		for _, w := range leaves {
+			cur := root
+			for i := 0; i < len(w); i++ {
+				ch := w[i]
+				k := edgeKey{cur, ch}
+				nxt, ok := edges[k]
+				if !ok {
+					nxt = d.NewState("l")
+					edges[k] = nxt
+					if ch >= 'a' && ch <= 'z' {
+						d.OnCaseless(cur, ch, nxt)
+					} else {
+						d.OnByte(cur, ch, nxt)
+					}
+				}
+				cur = nxt
+			}
+			d.OnSet(cur, endChars, ragel.DeadDFAState, ragel.EffectSetFlag(f.maskedSystemPath))
+			d.OnEOFState(cur, ragel.EffectSetFlag(f.maskedSystemPath))
+		}
+	}
+
+	etcPreW1SlashDFA := b.DefineParallelDFA("private_path_etc_w1_slash_dfa", false, func(d *ragel.ParallelDFABuilder) {
+		buildEtcLeafDFA(d, d.Start(), '/')
+	})
+	etcPreW1BackDFA := b.DefineParallelDFA("private_path_etc_w1_back_dfa", false, func(d *ragel.ParallelDFABuilder) {
+		buildEtcLeafDFA(d, d.Start(), '\\')
+	})
+	etcPreW1CtrlDFA := b.DefineParallelDFA("private_path_etc_w1_ctrl_dfa", false, func(d *ragel.ParallelDFABuilder) {
+		sCtrl := d.NewState("ctrl")
+		sSlash := d.NewState("slash")
+		sBack := d.NewState("back")
+		d.OnRange(d.Start(), 0x00, 0x1f, sCtrl)
+		d.OnByte(sCtrl, '/', sSlash)
+		d.OnByte(sCtrl, '\\', sBack)
+		buildEtcLeafDFA(d, sSlash, '/')
+		buildEtcLeafDFA(d, sBack, '\\')
+	})
+	slashBoundary := ragel.BuildByteSetMask("/\\")
+	for _, pfx := range [...]string{"../../", ".?/.?/", "?./?./", "??/??/"} {
+		b.RuleRestartDFA(etcPreW1SlashDFA, b.GuardFlagClear(f.maskedSystemPath, b.GuardNotInFence(b.GuardPrevBoundary(slashBoundary, b.Lit(pfx)))))
+	}
+	for _, pfx := range [...]string{"..\\..\\", ".?\\.?\\", "?.\\?.\\", "??\\??\\"} {
+		b.RuleRestartDFA(etcPreW1BackDFA, b.GuardFlagClear(f.maskedSystemPath, b.GuardNotInFence(b.GuardPrevBoundary(slashBoundary, b.Lit(pfx)))))
+	}
+	var ctrlMask [4]uint64
+	ctrlMask[0] = (uint64(1) << 32) - 1
+	b.RuleRestartDFA(etcPreW1CtrlDFA, b.GuardFlagClear(f.maskedSystemPath, b.GuardNotInFence(b.GuardNextInSet(ctrlMask, b.Lit("..")))))
+
+	// W2 masked separators (width 2..6): only trigger on genuine maskedSeparator
+	// left-side endings (0x2f, 0x5c, %c0%af, %c1%9c, %u002f, %u005c, %u[ef]XXX,
+	// or invalid UTF-8 ending in \xaf/\x9c), never on ordinary %2fetc%2f paths.
+	const hexChars = "0123456789abcdefABCDEF"
+	const etcNextW2Chars = "0%\xc0\xc1\xe0\xf0\xf8\xfc"
+	buildEtcW2Countdown := func(d *ragel.ParallelDFABuilder, start ragel.DFAState) {
 		sE := d.NewState("e")
 		sT := d.NewState("t")
 		sC := d.NewState("c")
@@ -22,63 +94,42 @@ func registerPrivatePath(b *ragel.Builder, f *payloadFlagIDs) {
 		d.OnCaseless(start, 'e', sE)
 		d.OnCaseless(sE, 't', sT)
 		d.OnCaseless(sT, 'c', sC)
-		d.OnSet(sC, "/\\", sW, ragel.EffectSetFlag(flag))
+		d.OnSet(sC, etcNextW2Chars, sW, ragel.EffectSetFlag(hasEtcW2))
 		prev := sW
-		for step := 2; step <= 17; step++ {
-			next := d.NewState("w")
-			d.OnAny(prev, next)
-			prev = next
-		}
-		d.OnAny(prev, ragel.DeadDFAState, ragel.EffectClearFlag(flag))
-	}
-	etcPreW1DFA := b.DefineParallelDFA("private_path_etc_w1_dfa", false, func(d *ragel.ParallelDFABuilder) {
-		buildEtcCountdown(d, d.Start(), hasEtcW1)
-	})
-	etcPreW1CtrlDFA := b.DefineParallelDFA("private_path_etc_w1_ctrl_dfa", false, func(d *ragel.ParallelDFABuilder) {
-		sCtrl := d.NewState("ctrl")
-		sSlash := d.NewState("slash")
-		d.OnRange(d.Start(), 0x00, 0x1f, sCtrl)
-		d.OnSet(sCtrl, "/\\", sSlash)
-		buildEtcCountdown(d, sSlash, hasEtcW1)
-	})
-	for _, pfx := range [...]string{
-		"../../", "..\\..\\",
-		".?/.?/", ".?\\.?\\",
-		"?./?./", "?.\\?.\\",
-		"??/??/", "??\\??\\",
-	} {
-		b.RuleRestartDFA(etcPreW1DFA, b.Lit(pfx))
-	}
-	var ctrlMask [4]uint64
-	ctrlMask[0] = (uint64(1) << 32) - 1
-	b.RuleRestartDFA(etcPreW1CtrlDFA, b.GuardNextInSet(ctrlMask, b.Lit("..")))
-
-	etcWindowW2DFA := b.DefineParallelDFA("private_path_etc_w2_win_dfa", false, func(d *ragel.ParallelDFABuilder) {
-		prev := d.Start()
-		for step := 1; step <= 17; step++ {
+		for step := 2; step <= 18; step++ {
 			next := d.NewState("w")
 			d.OnAny(prev, next)
 			prev = next
 		}
 		d.OnAny(prev, ragel.DeadDFAState, ragel.EffectClearFlag(hasEtcW2))
+	}
+	etcPreW2DFA := b.DefineParallelDFA("private_path_etc_w2_dfa", false, func(d *ragel.ParallelDFABuilder) {
+		buildEtcW2Countdown(d, d.Start())
 	})
-	etcPrevW2 := ragel.BuildByteSetMask("0123456789abcdefABCDEF\x9c\xaf")
-	etcNextW2 := ragel.BuildByteSetMask("0%\xc0\xc1\xe0\xf0\xf8\xfc")
-	etcTrigW2 := b.GuardPrevInSet(etcPrevW2, b.GuardNextInSet(etcNextW2, b.LitI("etc")))
-	b.RuleFlag(hasEtcW2, etcTrigW2)
-	b.RuleRestartDFA(etcWindowW2DFA, etcTrigW2)
+	etcPreW2UDFA := b.DefineParallelDFA("private_path_etc_w2_u_dfa", false, func(d *ragel.ParallelDFABuilder) {
+		h1 := d.NewState("h1")
+		h2 := d.NewState("h2")
+		h3 := d.NewState("h3")
+		d.OnSet(d.Start(), hexChars, h1)
+		d.OnSet(h1, hexChars, h2)
+		d.OnSet(h2, hexChars, h3)
+		buildEtcW2Countdown(d, h3)
+	})
+	b.RuleRestartDFA(etcPreW2DFA, b.GuardFlagClear(f.maskedSystemPath, b.GuardNotInFence(ragel.Alt(
+		ciLitGroup(b, "0x2f", "0x5c", "%c0%af", "%c0%9c", "%c1%af", "%c1%9c", "%u002f", "%u005c"),
+		b.Lit("\xc0\xaf"), b.Lit("\xc1\xaf"), b.Lit("\xc0\x9c"), b.Lit("\xc1\x9c"), b.Lit("\x80\xaf"), b.Lit("\x80\x9c"),
+	))))
+	b.RuleRestartDFA(etcPreW2UDFA, b.GuardFlagClear(f.maskedSystemPath, b.GuardNotInFence(ciLitGroup(b, "%ue", "%uf"))))
 
 	leaf := ciLitGroup(b, "passwd", "shadow", "gshadow", "hosts", "issue", "hostname",
 		"resolv.conf", "fstab", "sudoers", "crontab", "shells", "mtab", "ld.so.conf")
-	prevSepW1 := ragel.BuildByteSetMask("/\\")
 	prevSepW2 := ragel.BuildByteSetMask("0123456789abcdefABCDEF\x9c\xaf")
-	end := ragel.BuildByteSetMask(" \t\r\n?#&;,'\"()<>")
+	end := ragel.BuildByteSetMask(endChars)
 	verify := func(c *ragel.ActionCtx) {
 		if !c.InCodeFence() && maskedConfigDirectory(c.Lookbehind(20)) {
 			c.SetFlag(f.maskedSystemPath)
 		}
 	}
-	b.OnMatch(b.GuardFlagClear(f.maskedSystemPath, b.GuardFlagSet(hasEtcW1, b.GuardNotInFence(b.GuardPrevInSet(prevSepW1, b.GuardNextBoundary(end, leaf))))), verify)
 	b.OnMatch(b.GuardFlagClear(f.maskedSystemPath, b.GuardFlagSet(hasEtcW2, b.GuardNotInFence(b.GuardPrevInSet(prevSepW2, b.GuardNextBoundary(end, leaf))))), verify)
 }
 
