@@ -92,6 +92,9 @@ type HTTPRegionWorkspace struct {
 	work                          *HTTPWork
 	execution                     []FieldExecution // optional, diagnostic workers only
 	families, familyScratch       *familyTrace
+	svec                          svecCollector
+	svecCache                     svecWorkerCache
+	svecOn                        bool
 	semantic                      *httpSemanticState
 	business                      *httpBusinessCapture
 	audit                         httpFeatureAudit
@@ -177,8 +180,9 @@ type httpEmitState struct {
 	proto            httpProtocolFacts
 	method           string
 	rawTarget        string
-	pendingHeader    string
-	pendingHeaderPar int
+	pendingHeader       string
+	pendingHeaderPar    int
+	pendingHeaderPropID uint16
 	pendingKey       string
 	pendingKeyPar    int
 	pendingKeyBad    bool
@@ -335,6 +339,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		maxBytes:           cfg.Limits.MaxBytes,
 		decodeBytes:        w.context.decodeBytes,
 		contentDecoded:     w.context.contentDecoded,
+	}
+	if w.svecOn {
+		w.budget.svec = &w.svec
 	}
 	b := &w.frame.batch
 	b.init()
@@ -511,6 +518,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if !cov.Done || cov.CoreStatus&(ragel.Partial|ragel.Overflow|ragel.Truncated) != 0 || used != len(rawReq) || cov.Flow.Dropped != 0 || cov.Machine.Dropped != 0 {
 		b.stats.Incomplete = true
 	}
+	if proto.unsupportedLine {
+		w.budget.unsupportedLine = true
+	}
 	proto.request.project(&w.budget.block)
 
 	w.zeroActiveRequest = w.sparseActive && w.keptValues == 0
@@ -626,26 +636,42 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		} else {
 			st.method = text
 		}
+		if w.svecOn {
+			w.svecObserveMethod(st.method)
+		}
 		return
 	case plans.FlowProtocol, plans.FlowStatusCode, plans.FlowReason:
 		return
 	case plans.FlowHeaderName:
 		st.pendingHeader, st.pendingHeaderPar = text, id.Parent
+		if w.svecOn {
+			w.svecObserveHeaderName(id.Property.ID, id.Property.Role, text)
+		}
 		return
 	case plans.FlowPartName:
 		st.pendingPart = text
 		return
 	case plans.FlowTarget:
 		st.rawTarget = text
+		if w.svecOn {
+			w.svecObserveTarget(raw)
+		}
 		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
+		if id.Parent == st.pendingHeaderPar {
+			name = st.pendingHeader
+		}
+		if w.svecOn {
+			propID := id.Property.ID
+			if propID == 0 {
+				propID = st.pendingHeaderPropID
+			}
+			w.svecObserveHeaderValue(propID, id.Property.Role, name, raw)
+		}
 		if !shouldAdmitHeaderValue(id.Property, res.State, v) {
 			return
 		}
 		loc, locIdx = LocHeader, 3
-		if id.Parent == st.pendingHeaderPar {
-			name = st.pendingHeader
-		}
 	case plans.FlowQueryName:
 		st.pendingKey, st.pendingKeyPar = text, id.Parent
 		st.pendingKeyBad = hasBadPairKeyMask(&lf.Raw.Mask)
@@ -664,6 +690,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		loc, locIdx = LocCookie, 4
 		if id.Parent == st.pendingKeyPar {
 			name = st.pendingKey
+		}
+		if w.svecOn {
+			w.svecObserveCookiePair(name, raw, id.Bare)
 		}
 	case plans.FlowFormName:
 		st.pendingKey, st.pendingKeyPar = text, id.Parent
@@ -700,10 +729,16 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 	b := &w.frame.batch
 	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
 		b.stats.mark(HTTPFieldLimit)
+		if w.svecOn {
+			w.svec.onOmittedParam(loc)
+		}
 		return
 	}
 	if w.emitLim.MaxBytes > 0 && w.budget.used+len(raw) > w.emitLim.MaxBytes {
 		b.stats.mark(HTTPPayloadLimit)
+		if w.svecOn {
+			w.svec.onOmittedParam(loc)
+		}
 		return
 	}
 	if id.Part == plans.FlowJSONName || id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral || (id.Part == plans.FlowOpaque && st.proto.jsonSeen) {
@@ -743,6 +778,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
+	if w.svecOn {
+		w.svecObserveSlot(idx, id.Part, loc, name, raw, container, int(id.Scope.Depth), isIdent, &lf.Raw.Mask, v, true)
+	}
 	if w.context.screen && !isIdent && len(name) > 0 && len(text) > 0 {
 		if id.Part == plans.FlowQueryValue {
 			w.queryHPP.record(name, text, idx, b.slots)
@@ -1050,6 +1088,9 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			w.activeCookieValues++
 		}
 		w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, httpRegionScore(v, risk), win, w.values.globalPeaks)
+		if w.svecOn {
+			w.svecObserveGlobalGenre(idx, id.Part, v)
+		}
 	}
 	slot, kept := w.top.Offer(idx, score)
 	if kept {

@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"math/bits"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/morpheme"
@@ -52,6 +53,7 @@ type httpProtocolFacts struct {
 	smuggling              HTTPSmugglingFlags
 	trust                  HTTPTrustHeaderFlags
 	framingConflict        bool
+	unsupportedLine        bool
 	sawContentType         bool
 	isMultipart            bool
 	sawOpaque              bool
@@ -197,6 +199,7 @@ type httpParamConflictLedger struct {
 	phpOrig     [16]string
 	phpSlot     [16]int
 	phpCount    int
+	dupMask     uint64
 }
 
 func hppPairConflict(root, a, b []byte, caseDiff bool) bool {
@@ -302,14 +305,22 @@ func (a *httpParamConflictLedger) reset() {
 		a.order = morpheme.IndexOrder{}
 		a.orderDirty = false
 	}
-	if a.count > 0 || a.replacement != 0 || a.settingAt != 0 || a.decOff != 0 || a.phpCount > 0 {
+	if a.count > 0 || a.replacement != 0 || a.settingAt != 0 || a.decOff != 0 || a.phpCount > 0 || a.dupMask != 0 {
 		a.count = 0
 		a.replacement = 0
 		a.setting = 0
 		a.settingAt = 0
 		a.decOff = 0
 		a.phpCount = 0
+		a.dupMask = 0
 	}
+}
+
+func (a *httpParamConflictLedger) dupGroupCount() int {
+	if a.dupMask == 0 {
+		return 0
+	}
+	return bits.OnesCount64(a.dupMask)
 }
 
 func (a *httpParamConflictLedger) ensureOrder() {
@@ -602,6 +613,9 @@ func (a *httpParamConflictLedger) recordMode(name string, val string, slotIdx in
 			a.checkFoldAuthorityConflict(root, root, val, slotIdx, slots)
 			return
 		}
+		if a.firstSlot[idx] != slotIdx {
+			a.dupMask |= uint64(1) << (uint(idx) & 63)
+		}
 		if a.setting == 0 {
 			first := a.firstSlot[idx]
 			if first != slotIdx && first < len(slots) {
@@ -738,16 +752,19 @@ func (a *httpParamConflictLedger) recordMode(name string, val string, slotIdx in
 			}
 		}
 	}
-	if ok && depth == 0 && a.setting == 0 {
+	if ok && depth == 0 {
 		if first, known := a.order.FirstScalar(owner); known && first != slotIdx && first < len(slots) {
-			rb := unsafe.Slice(unsafe.StringData(root), len(root))
-			fv := slots[first].value
-			fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
-			vb := unsafe.Slice(unsafe.StringData(val), len(val))
-			if hppPairConflict(rb, fb, vb, false) {
-				a.setting, a.settingAt = owner, slotIdx+1
+			a.dupMask |= uint64(1) << (uint(owner-1) & 63)
+			if a.setting == 0 {
+				rb := unsafe.Slice(unsafe.StringData(root), len(root))
+				fv := slots[first].value
+				fb := unsafe.Slice(unsafe.StringData(fv), len(fv))
+				vb := unsafe.Slice(unsafe.StringData(val), len(val))
+				if hppPairConflict(rb, fb, vb, false) {
+					a.setting, a.settingAt = owner, slotIdx+1
+				}
 			}
-		} else {
+		} else if a.setting == 0 {
 			a.checkFoldAuthorityConflict(root, root, val, slotIdx, slots)
 		}
 	}
@@ -1062,6 +1079,7 @@ func (p *httpProtocolFacts) observeProtocolWire(proto string) {
 			p.smuggling |= HTTPSmuggleTEObfuscated
 		}
 	default:
+		p.unsupportedLine = true
 		// Match plans/http_start.go: only flag unusual HTTP version tokens
 		// matching (?i:http/)[.0-9]+ within MaxSuffix (9 bytes). Non-HTTP
 		// protocol strings remain coverage-incomplete/review, not smuggling.

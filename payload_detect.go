@@ -130,7 +130,21 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 	return m.detectPayloadObserved(raw, mode, visit, views, structure, session, nil)
 }
 
+func (m *Model) detectPayloadWithVecUsing(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, session *FieldSession, vecOut *PVec2x) (decision PayloadDetection, detectErr error) {
+	return m.detectPayloadObservedWithVec(raw, mode, visit, views, structure, session, nil, vecOut)
+}
+
 func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, session *FieldSession, trace *familyTrace) (decision PayloadDetection, detectErr error) {
+	return m.detectPayloadObservedWithVec(raw, mode, visit, views, structure, session, trace, nil)
+}
+
+// detectPayloadObservedWithVec is detectPayloadObserved with an optional
+// PVec2x sink captured from the same single-pass FieldSession scan without
+// rescanning the input.
+func (m *Model) detectPayloadObservedWithVec(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, session *FieldSession, trace *familyTrace, vecOut *PVec2x) (decision PayloadDetection, detectErr error) {
+	if vecOut != nil {
+		*vecOut = PVec2x{}
+	}
 	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
 		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
 		len(m.FeatureWeights) != m.effectiveDim() {
@@ -386,6 +400,9 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			Review:       true,
 			ScannedBytes: used,
 		}, nil
+	}
+	if vecOut != nil {
+		*vecOut = vec
 	}
 	if structure != nil && gotStruct && segVisits == 0 {
 		if structure.whole != nil {

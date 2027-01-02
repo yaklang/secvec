@@ -128,6 +128,7 @@ type httpRegionBudget struct {
 	valueDetails                        rankedValueDetails
 	work                                *HTTPWork
 	fold                                httpFoldTrace
+	svec                                *svecCollector
 	framing                             HTTPFramingOptions
 	checkEnvelope, unsupportedLine      bool
 	unfoldFailed                        bool

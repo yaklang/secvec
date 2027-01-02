@@ -88,6 +88,8 @@ func analyze(b []byte) (plans, error) {
 	switch magic {
 	case "SVSEMR01":
 		return teacher(b)
+	case "SVHCLU01":
+		return stateCluster(b)
 	case "SVCNT001", "SVCNM001":
 		cols := featureplan.CompactColumns[:]
 		if magic == "SVCNM001" {
@@ -129,6 +131,56 @@ func analyze(b []byte) (plans, error) {
 		return nil, err
 	}
 	return plans{magic: p}, nil
+}
+
+func stateCluster(b []byte) (plans, error) {
+	const digest = sha256.Size
+	if len(b) < 12+digest || len(b) > 4<<20 {
+		return nil, errors.New("invalid state cluster bundle")
+	}
+	body := b[:len(b)-digest]
+	sum := sha256.Sum256(body)
+	if string(sum[:]) != string(b[len(body):]) {
+		return nil, errors.New("invalid state cluster bundle checksum")
+	}
+	le := binary.LittleEndian
+	replicas := le.Uint32(body[8:])
+	if replicas == 0 || replicas > 5 || replicas%2 == 0 {
+		return nil, errors.New("invalid state cluster replica count")
+	}
+	rest := body[12:]
+	out := plans{}
+	next := func(prefix string, idx int) error {
+		if len(rest) < 4 {
+			return errors.New("truncated state cluster forest")
+		}
+		size := int(le.Uint32(rest))
+		rest = rest[4:]
+		if size <= 0 || size > len(rest) {
+			return errors.New("invalid state cluster forest size")
+		}
+		p, err := forest(rest[:size], prefix, 104, 104)
+		if err != nil {
+			return err
+		}
+		out[fmt.Sprintf("%s_%d", prefix, idx)] = p
+		rest = rest[size:]
+		return nil
+	}
+	for r := uint32(0); r < replicas; r++ {
+		if err := next("SVHCLM01", int(r)); err != nil {
+			return nil, err
+		}
+		for i := range 7 {
+			if err := next("SVHCLF01", int(r)*7+i); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(rest) != 0 {
+		return nil, errors.New("trailing state cluster bytes")
+	}
+	return out, nil
 }
 
 func forest(b []byte, magic string, minWidth, width int) (featureplan.Plan, error) {

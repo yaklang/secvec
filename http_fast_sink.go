@@ -72,6 +72,9 @@ func (p *fieldProjection) CommitWire(id ragel.FastFieldID, role ragel.Role, rawS
 		st.proto.observeHeaderName(id.PropRole, id.PropClass, text, len(raw))
 		st.pendingHeader = text
 		st.pendingHeaderPar = int(id.Parent)
+		if w.svecOn {
+			w.svecObserveHeaderName(0, id.PropRole, text)
+		}
 	case plans.FlowProtocol:
 		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 		st.proto.observeProtocolWire(unsafe.String(unsafe.SliceData(raw), len(raw)))
@@ -86,6 +89,9 @@ func (p *fieldProjection) CommitWire(id ragel.FastFieldID, role ragel.Role, rawS
 			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 			st.method = unsafe.String(unsafe.SliceData(raw), len(raw))
 			st.proto.observeMethodWire(st.method)
+		}
+		if w.svecOn {
+			w.svecObserveMethod(st.method)
 		}
 	case plans.FlowPartName:
 		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
@@ -163,6 +169,16 @@ func (p *fieldProjection) CommitEmpty(id ragel.FastFieldID, role ragel.Role, raw
 			st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, unsafe.String(unsafe.SliceData(raw), len(raw)), raw, nil, false, false, w.framing.UntrustedClientIPHeaders)
 		}
 		if isDroppedTransportHeaderRole(id.PropRole) {
+			if w.svecOn {
+				raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+				hdrName := ""
+				var propID uint16
+				if int(id.Parent) == st.pendingHeaderPar {
+					hdrName = st.pendingHeader
+					propID = st.pendingHeaderPropID
+				}
+				w.svecObserveHeaderValue(propID, id.PropRole, hdrName, raw)
+			}
 			return
 		}
 	} else if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData {
@@ -214,6 +230,16 @@ func (p *fieldProjection) CommitConstant(id ragel.FastFieldID, role ragel.Role, 
 	}
 	v := &e.prefix
 	if id.Part == plans.FlowHeaderValue {
+		if w.svecOn {
+			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+			hdrName := ""
+			var propID uint16
+			if int(id.Parent) == st.pendingHeaderPar {
+				hdrName = st.pendingHeader
+				propID = st.pendingHeaderPropID
+			}
+			w.svecObserveHeaderValue(propID, id.PropRole, hdrName, raw)
+		}
 		if isProtocolObservedHeaderRole(id.PropRole) {
 			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 			hdrName := ""
@@ -269,6 +295,17 @@ func (p *fieldProjection) CommitDropped(id ragel.FastFieldID, rawStart, rawEnd i
 	c.fields++
 	c.views++
 	c.projected++
+	if id.Part == plans.FlowHeaderValue && p.fast.ws.svecOn {
+		raw := clampRawSlice(p.fast.ws.emitReq, rawStart, rawEnd)
+		st := &p.fast.ws.emitSt
+		hdrName := ""
+		var propID uint16
+		if int(id.Parent) == st.pendingHeaderPar {
+			hdrName = st.pendingHeader
+			propID = st.pendingHeaderPropID
+		}
+		p.fast.ws.svecObserveHeaderValue(propID, id.PropRole, hdrName, raw)
+	}
 	if id.Part == plans.FlowHeaderValue && isProtocolObservedHeaderRole(id.PropRole) {
 		raw := clampRawSlice(p.fast.ws.emitReq, rawStart, rawEnd)
 		st := &p.fast.ws.emitSt
@@ -301,7 +338,7 @@ func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, ra
 		return false
 	}
 	w := p.fast.ws
-	canDelay := w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active
+	canDelay := w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active && !w.svecOn
 	vec := &p.fast.scalarVec
 	clear(vec[:16])
 	vec[DimHeadTailDiverge] = 0
@@ -469,6 +506,16 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 		}
 	}
 	if id.Part == plans.FlowHeaderValue && isDroppedTransportHeaderRole(id.PropRole) {
+		if w.svecOn {
+			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+			hdrName := ""
+			var propID uint16
+			if int(id.Parent) == w.emitSt.pendingHeaderPar {
+				hdrName = w.emitSt.pendingHeader
+				propID = w.emitSt.pendingHeaderPropID
+			}
+			w.svecObserveHeaderValue(propID, id.PropRole, hdrName, raw)
+		}
 		if isProtocolObservedHeaderRole(id.PropRole) {
 			raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
 			hdrName := ""
@@ -494,7 +541,7 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 			w.context.flags |= HTTPEncodedNUL
 		}
 	}
-	canDelay := w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active
+	canDelay := w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active && !w.svecOn
 	vec := &p.fast.zeroVec
 	clear(vec[:24])
 	vec[Dim2xSuppressProse] = 0
@@ -1400,11 +1447,19 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 			st.proto.request.depth = 1
 		}
 		st.rawTarget = text
+		if w.svecOn {
+			w.svecObserveTarget(raw)
+		}
 		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
 		hdrName := ""
+		var propID uint16
 		if int(id.Parent) == st.pendingHeaderPar {
 			hdrName = st.pendingHeader
+			propID = st.pendingHeaderPropID
+		}
+		if w.svecOn {
+			w.svecObserveHeaderValue(propID, id.PropRole, hdrName, raw)
 		}
 		if isProtocolObservedHeaderRole(id.PropRole) {
 			st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, text, raw, rawMask, false, false, w.framing.UntrustedClientIPHeaders)
@@ -1454,6 +1509,9 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
 		}
+		if w.svecOn {
+			w.svecObserveCookiePair(name, raw, id.Bare)
+		}
 	case plans.FlowFormName:
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
@@ -1496,15 +1554,24 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	b := &w.frame.batch
 	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
 		b.stats.mark(HTTPFieldLimit)
+		if w.svecOn && !isIdent {
+			w.svec.onOmittedParam(loc)
+		}
 		return
 	}
 	if w.emitLim.MaxBytes > 0 && w.budget.used+len(raw) > w.emitLim.MaxBytes {
 		b.stats.mark(HTTPPayloadLimit)
+		if w.svecOn && !isIdent {
+			w.svec.onOmittedParam(loc)
+		}
 		return
 	}
 
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
+	if w.svecOn {
+		w.svecObserveSlot(idx, id.Part, loc, name, raw, container, int(id.ScopeDepth), isIdent, rawMask, v, false)
+	}
 	if id.Part == plans.FlowQueryValue {
 		if w.context.screen {
 			w.queryHPP.record(name, text, idx, b.slots)
@@ -1646,6 +1713,9 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 			w.activeCookieValues++
 		}
 		w.aggregate.shape.observeScalarAt(v, win, w.values.globalPeaks)
+		if w.svecOn {
+			w.svecObserveGlobalGenre(idx, id.Part, v)
+		}
 	}
 	if w.context.active {
 		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active {
@@ -1752,11 +1822,19 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 			st.proto.request.depth = 1
 		}
 		st.rawTarget = text
+		if w.svecOn {
+			w.svecObserveTarget(raw)
+		}
 		loc, locIdx, name = LocPath, 0, "_uri_path"
 	case plans.FlowHeaderValue:
 		hdrName := ""
+		var propID uint16
 		if int(id.Parent) == st.pendingHeaderPar {
 			hdrName = st.pendingHeader
+			propID = st.pendingHeaderPropID
+		}
+		if w.svecOn {
+			w.svecObserveHeaderValue(propID, id.PropRole, hdrName, raw)
 		}
 		if isProtocolObservedHeaderRole(id.PropRole) {
 			var boundaryDash, fwdPrefixDanger bool
@@ -1814,6 +1892,9 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
 		}
+		if w.svecOn {
+			w.svecObserveCookiePair(name, raw, id.Bare)
+		}
 	case plans.FlowFormName:
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
@@ -1866,15 +1947,24 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	b := &w.frame.batch
 	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
 		b.stats.mark(HTTPFieldLimit)
+		if w.svecOn && !isIdent {
+			w.svec.onOmittedParam(loc)
+		}
 		return
 	}
 	if w.emitLim.MaxBytes > 0 && w.budget.used+len(raw) > w.emitLim.MaxBytes {
 		b.stats.mark(HTTPPayloadLimit)
+		if w.svecOn && !isIdent {
+			w.svec.onOmittedParam(loc)
+		}
 		return
 	}
 
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
+	if w.svecOn {
+		w.svecObserveSlot(idx, id.Part, loc, name, raw, container, int(id.ScopeDepth), isIdent, rawMask, v, false)
+	}
 	if id.Part == plans.FlowQueryValue {
 		if w.context.screen {
 			w.queryHPP.record(name, text, idx, b.slots)
@@ -2057,6 +2147,9 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 			w.activeCookieValues++
 		}
 		w.aggregate.shape.observeZeroRiskAt(&w.aggregate.evidence, &w.aggregate.hits, v, locIdx, baseScore, win, w.values.globalPeaks)
+		if w.svecOn {
+			w.svecObserveGlobalGenre(idx, id.Part, v)
+		}
 	}
 	if w.context.active {
 		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active {
@@ -2171,6 +2264,9 @@ func (w *HTTPRegionWorkspace) emitFastWithRisk(
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
 		}
+		if w.svecOn {
+			w.svecObserveCookiePair(name, raw, id.Bare)
+		}
 	default:
 		return
 	}
@@ -2178,15 +2274,24 @@ func (w *HTTPRegionWorkspace) emitFastWithRisk(
 	b := &w.frame.batch
 	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
 		b.stats.mark(HTTPFieldLimit)
+		if w.svecOn {
+			w.svec.onOmittedParam(loc)
+		}
 		return
 	}
 	if w.emitLim.MaxBytes > 0 && w.budget.used+len(raw) > w.emitLim.MaxBytes {
 		b.stats.mark(HTTPPayloadLimit)
+		if w.svecOn {
+			w.svec.onOmittedParam(loc)
+		}
 		return
 	}
 
 	idx := len(b.slots)
 	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
+	if w.svecOn {
+		w.svecObserveSlot(idx, id.Part, loc, name, raw, container, int(id.ScopeDepth), false, nil, v, true)
+	}
 	if w.work != nil {
 		b.rawSlices = append(b.rawSlices, raw)
 	}
@@ -2215,6 +2320,9 @@ func (w *HTTPRegionWorkspace) emitFastWithRisk(
 			w.activeCookieValues++
 		}
 		w.aggregate.shape.observe(&w.aggregate.evidence, &w.aggregate.hits, v, loc, risk, score, win, w.values.globalPeaks)
+		if w.svecOn {
+			w.svecObserveGlobalGenre(idx, id.Part, v)
+		}
 	}
 	score = rankFieldPrefix(w.ranker, v, score, nil, nil)
 	w.peak[locIdx] = max(w.peak[locIdx], score)
