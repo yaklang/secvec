@@ -114,25 +114,36 @@ func (d *HTTPDetector) DetectHTTPExchangeResultInto(
 		var proto httpProtocolFacts
 		proto.biz = w.lastBizAccum
 		proto.method = w.lastBizMethod
-		var pendingRespKey bool
+		var pendingRespKey string
 		emitResp := func(fr *FieldResult) {
 			lf := fr.liveFacts()
 			raw := clampRawSlice(rawResp, lf.RawStart, lf.RawEnd)
+			text := unsafe.String(unsafe.SliceData(raw), len(raw))
 			v, ok := fr.vectorPtr()
 			proto.observeResponse(fr, v, ok)
 			switch fr.Identity.Part {
 			case plans.FlowStatusCode:
 				proto.biz.observeResponseStatus(proto.response.status)
+			case plans.FlowHeaderName:
+				proto.biz.observeHeaderName(fr.Identity.Property.Role, text)
 			case plans.FlowHeaderValue:
 				proto.biz.observeResponseHeader(fr.Identity.Property.Role, raw)
+				if proto.biz.pendingEncHdr != 0 || fr.Identity.Property.Role == plans.HeaderContentEncoding || fr.Identity.Property.Role == plans.HeaderContentType {
+					proto.biz.observeRequestHeader(fr.Identity.Property.Role, "", raw)
+				}
 			case plans.FlowJSONName:
 				proto.biz.observeResponseKey(raw)
-				pendingRespKey = true
+				proto.biz.observeKey(LocBody, int32(fr.Identity.Scope.ID), text, -1)
+				pendingRespKey = text
 			case plans.FlowJSONString, plans.FlowJSONLiteral:
-				if pendingRespKey {
-					proto.biz.modalities |= BizModRespBody
-					pendingRespKey = false
+				proto.biz.modalities |= BizModRespBody
+				if pendingRespKey != "" {
+					proto.biz.observeValue(LocBody, int32(fr.Identity.Scope.ID), pendingRespKey, raw)
+					pendingRespKey = ""
 				}
+			case plans.FlowBody, plans.FlowOpaque:
+				proto.biz.modalities |= BizModRespBody
+				proto.biz.observeRawBody(raw)
 			}
 		}
 		if rerr := w.session.resetHTTPPtr(plans.FlowResponse, 0, emitResp); rerr == nil {
@@ -250,18 +261,24 @@ func (d *HTTPDetector) DetectAccessLogInto(
 					return
 				}
 				switch {
-				case eqFoldTrimJSONKey(curJSONKey, "method") || eqFoldTrimJSONKey(curJSONKey, "http_method") || eqFoldTrimJSONKey(curJSONKey, "request_method"):
+				case eqFoldTrimJSONKey(curJSONKey, "method") || eqFoldTrimJSONKey(curJSONKey, "http_method") ||
+					eqFoldTrimJSONKey(curJSONKey, "request_method") || eqFoldTrimJSONKey(curJSONKey, "clientrequestmethod"):
 					out.Method = text
 					proto.method = text
 					proto.observeMethodWire(text)
 					proto.biz.observeMethod(proto.request.method, text)
-				case eqFoldTrimJSONKey(curJSONKey, "uri") || eqFoldTrimJSONKey(curJSONKey, "request_uri") || eqFoldTrimJSONKey(curJSONKey, "path") || eqFoldTrimJSONKey(curJSONKey, "url"):
+				case eqFoldTrimJSONKey(curJSONKey, "uri") || eqFoldTrimJSONKey(curJSONKey, "request_uri") ||
+					eqFoldTrimJSONKey(curJSONKey, "path") || eqFoldTrimJSONKey(curJSONKey, "url") ||
+					eqFoldTrimJSONKey(curJSONKey, "clientrequesturi") || eqFoldTrimJSONKey(curJSONKey, "clientrequestpath"):
 					uriVal = text
-				case eqFoldTrimJSONKey(curJSONKey, "query") || eqFoldTrimJSONKey(curJSONKey, "query_string") || eqFoldTrimJSONKey(curJSONKey, "args"):
+				case eqFoldTrimJSONKey(curJSONKey, "query") || eqFoldTrimJSONKey(curJSONKey, "query_string") ||
+					eqFoldTrimJSONKey(curJSONKey, "querystring") || eqFoldTrimJSONKey(curJSONKey, "args"):
 					queryVal = text
 				case eqFoldTrimJSONKey(curJSONKey, "request") || eqFoldTrimJSONKey(curJSONKey, "request_line"):
 					reqLineVal = text
-				case eqFoldTrimJSONKey(curJSONKey, "status") || eqFoldTrimJSONKey(curJSONKey, "status_code") || eqFoldTrimJSONKey(curJSONKey, "response_code"):
+				case eqFoldTrimJSONKey(curJSONKey, "status") || eqFoldTrimJSONKey(curJSONKey, "status_code") ||
+					eqFoldTrimJSONKey(curJSONKey, "http_status") || eqFoldTrimJSONKey(curJSONKey, "response_code") ||
+					eqFoldTrimJSONKey(curJSONKey, "edgeresponsestatus"):
 					if v, perr := strconv.Atoi(text); perr == nil {
 						out.StatusCode = v
 						proto.response.status = v

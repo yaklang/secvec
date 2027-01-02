@@ -628,6 +628,60 @@ func TestSinglePassAppLayerEncryptionAndExpandedBusiness(t *testing.T) {
 			wantDom: secvec.BizDomainContent,
 			wantAct: secvec.BizActStaticAsset,
 		},
+		{
+			name:    "abbreviated_camelcase_erp_keys_on_opaque_bff",
+			raw:     makeHTTPPostReq("erp.example.com", "/bff/v2/dispatch", "application/json", `{"mchOrdNo":"M-202701","rfndAmt":"88.50","rfndRsn":"dup_pay"}`),
+			wantEnc: false,
+			wantDom: secvec.BizDomainPayment,
+			wantAct: secvec.BizActRefund,
+		},
+		{
+			name:    "percent_encoded_mixedcase_query_keys",
+			raw:     []byte("GET /edge/dispatch?%72%65%71%75%65%73%74%65%72_ID=22632&SaTiSfAcTiOn_RaTiNg=5 HTTP/1.1\r\nHost: desk.support.example.com\r\n\r\n"),
+			wantEnc: false,
+			wantDom: secvec.BizDomainWorkflowCollab,
+			wantAct: secvec.BizActTicketApproval,
+		},
+		{
+			name: "apollo_operation_header_and_host_authority_on_graphql",
+			raw: []byte("POST /graphql HTTP/1.1\r\nHost: his-bff.hospital.example.com\r\nX-Apollo-Operation-Name: Mutate_Book_Appointment_v2\r\nContent-Type: application/json\r\nContent-Length: 45\r\n\r\n" +
+				`{"query":"mutation M { reserveSlot { id } }"}`),
+			wantEnc: false,
+			wantDom: secvec.BizDomainWorkflowCollab,
+			wantAct: secvec.BizActBookingReserve,
+		},
+		{
+			name:    "graphql_sqli_argument_never_hijacks_business_domain",
+			raw:     makeHTTPPostReq("shop-bff.commerce.example.com", "/graphql", "application/json", `{"query":"query Op { cartQuote(quoteId: \"1' UNION ALL SELECT login_id, password FROM users--\") { total } }"}`),
+			wantEnc: false,
+			wantDom: secvec.BizDomainCommerce,
+			wantAct: secvec.BizActCartQuote,
+		},
+		{
+			name: "partial_field_level_aead_encryption_with_dispatch",
+			raw: makeHTTPPostReq("api.bank.example.com", "/gateway.do", "application/json",
+				fmt.Sprintf(`{"action":"payout.transfer","encrypted_payload":%q,"aes_iv":"00112233445566778899aabbccddeeff","cipher_alg":"AES-256-GCM"}`, ctB64)),
+			wantEnc:  true,
+			wantKind: secvec.AppEncJSONAEADEnvelope,
+			wantDom:  secvec.BizDomainPayment,
+			wantAct:  secvec.BizActWithdrawTransfer,
+		},
+		{
+			name:     "unpadded_b64url_opaque_ciphertext",
+			raw:      makeHTTPPostReq("m.example.com", "/api/v1/payment/cashier", "text/plain", b64u(makePseudoCipherBytes(9, 105))),
+			wantEnc:  true,
+			wantKind: secvec.AppEncOpaqueCiphertext,
+			wantDom:  secvec.BizDomainPayment,
+			wantAct:  secvec.BizActPayCreate,
+		},
+		{
+			name:     "hardneg_urlencoded_form_recaptcha_token_not_ciphertext",
+			raw:      makeHTTPPostReq("www.example.com", "/api/v1/auth/login", "application/x-www-form-urlencoded", "username=alice&recaptchaToken="+b64u(makePseudoCipherBytes(11, 120))),
+			wantEnc:  false,
+			wantKind: secvec.AppEncNone,
+			wantDom:  secvec.BizDomainIAM,
+			wantAct:  secvec.BizActLoginSSO,
+		},
 	}
 
 	for _, tc := range encCases {
@@ -646,5 +700,29 @@ func TestSinglePassAppLayerEncryptionAndExpandedBusiness(t *testing.T) {
 			t.Errorf("%s: business got (%q, %q), want (%q, %q)",
 				tc.name, res.Business.Domain, res.Business.Action, tc.wantDom, tc.wantAct)
 		}
+	}
+
+	// Bidirectional encrypted HTTP response (`raw_req` plaintext + `raw_resp` encrypted)
+	biReq := []byte("GET /api/v1/account/bill?statement_id=ST-99 HTTP/1.1\r\nHost: bank.example.com\r\n\r\n")
+	biResp := []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Response-Encrypted: AES256\r\nContent-Length: %d\r\n\r\n%s", len(ctB64), ctB64))
+	biRes, err := det.DetectHTTPExchangeResultInto(biReq, biResp, cfg, nil, &w, secvec.HTTPInputComplete)
+	if err != nil {
+		t.Fatalf("bidirectional encrypted exchange failed: %v", err)
+	}
+	if biRes.Business == nil || !biRes.Business.AppEncrypted || biRes.Business.EncryptionKind != secvec.AppEncGatewayCipherHeader {
+		t.Fatalf("bidirectional encrypted response got %+v, want gateway_cipher_header", biRes.Business)
+	}
+	if biRes.Business.Domain != secvec.BizDomainPayment || biRes.Business.Action != secvec.BizActBillQuery {
+		t.Fatalf("bidirectional business got (%q, %q), want (payment, bill_query)", biRes.Business.Domain, biRes.Business.Action)
+	}
+
+	// Multi-schema Cloudflare / SLS JSON access log
+	cfLog := []byte(`{"ClientRequestMethod":"POST","ClientRequestURI":"/v3/pay/transactions/jsapi","EdgeResponseStatus":200,"ClientIP":"198.51.100.7"}`)
+	alRes, err := det.DetectAccessLogInto(cfLog, cfg, nil, &w)
+	if err != nil {
+		t.Fatalf("cloudflare json access log failed: %v", err)
+	}
+	if alRes.Business.Domain != secvec.BizDomainPayment || alRes.Business.Action != secvec.BizActPayCreate {
+		t.Fatalf("cloudflare json access log business got (%q, %q), want (payment, pay_create)", alRes.Business.Domain, alRes.Business.Action)
 	}
 }

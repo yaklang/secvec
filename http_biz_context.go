@@ -298,12 +298,13 @@ var bizPathLiteralMask = func() *ragel.LiteralMask {
 	add(bizCuePay,
 		"/pay/", "/pay?", "/payment", "/cashier", "/charge", "/prepay", "/unifyorder", "/unifiedorder",
 		"/acquire", "/deduct", "/alipay", "/wxpay", "/wechatpay", "/stripe",
-		"/pay/transactions", "/v3/pay/", "/checkout/pay",
+		"/pay/transactions", "/v3/pay/", "/checkout/pay", "zfsb", "zfsubmitted",
 	)
-	add(bizCueRefund, "/refund", "/chargeback", "/reversal", "/cancel_pay", "/cancel-pay", "/return_money", "/disputes")
+	add(bizCueRefund, "/refund", "/chargeback", "/reversal", "/cancel_pay", "/cancel-pay", "/return_money", "/disputes", "tkapply")
 	add(bizCueWithdraw,
 		"/withdraw", "/payout", "/transfer", "/remit", "/disburse", "/cashout", "/cash-out", "/settlement",
 		"/payroll", "/earning-records", "/salary", "/batch_payout", "/batch-payout",
+		"gzdisburse", "pain.001", "pacs.008", "sepa-credit",
 	)
 	add(bizCueCallback,
 		"/pay/notify", "/pay_notify", "/payment/notify", "/pay/callback", "/payment/callback",
@@ -312,27 +313,31 @@ var bizPathLiteralMask = func() *ragel.LiteralMask {
 	add(bizCueCardBind,
 		"/bindcard", "/bind-card", "/bind_card", "/bankcard", "/bank-card", "/bank_card",
 		"/bank_accounts", "/bank-accounts", "/card/verify", "/card/bind", "/payment_methods", "/payment-methods",
+		"/issuing/", "cardholders", "/setup_intents", "/sources", "/cards",
 	)
-	add(bizCueBill, "/bill", "/ledger", "/statement", "/reconcil", "/transactions", "/balance", "/wallet", "/account/log")
-	add(bizCueInvoice, "/invoice", "/fapiao", "/tax/bill", "/tax-invoice", "/e-invoice", "/einvoice")
+	add(bizCueBill,
+		"/bill", "/ledger", "/statement", "/reconcil", "reconciliation", "/transactions", "source_transactions",
+		"/balance", "/wallet", "/account/log", "/tax/", "camt.053",
+	)
+	add(bizCueInvoice, "/invoice", "/fapiao", "/tax/bill", "/tax-invoice", "/e-invoice", "/einvoice", "fpissue")
 	add(bizCueTradeOrder,
 		"/orderbook", "/trade/order", "/trading/", "/brokerage", "/securities",
-		"/positions", "/portfolio", "/quotes", "/market/order", "/quant/",
+		"/positions", "/portfolio", "/quotes", "/market/order", "/quant/", "/v3/order",
 	)
 	add(bizCueSubAutodebit,
 		"/subscriptions", "/subscription", "/mandate", "/autopay", "/auto-debit",
-		"/auto_debit", "/direct-debit", "/direct_debit", "/recurring", "/pap/contract",
+		"/auto_debit", "/direct-debit", "/direct_debit", "/recurring", "/pap/contract", "/papay/",
 	)
 
-	// IAM
+	// IAM (Note: never bare `/passwd` which collides with `/etc/passwd` LFI probes!)
 	add(bizCueLogin,
-		"/login", "/signin", "/sign-in", "/sign_in", "/sso", "/cas/", "/authenticate", "/auth/session",
-		"/oauth2/authorize", "/oauth/authorize", "/auth/callback", "/oidc/", "/saml/", "/webauthn", "/passkey",
+		"/login", "/signin", "/sign-in", "/sign_in", "/sso", "/cas/", "/authenticate", "/auth/session", "/v1/sessions",
+		"/oauth2/authorize", "/oauth/authorize", "/auth/callback", "/oidc/", "/saml/", "/webauthn", "/passkey", "jscode2session",
 	)
 	add(bizCueRegister, "/register", "/signup", "/sign-up", "/sign_up", "/enroll", "/onboarding")
 	add(bizCuePwdReset,
 		"/password/reset", "/reset-password", "/reset_password", "/forgot-password", "/forgot_password",
-		"/change-password", "/change_password", "/passwd", "/password/change",
+		"/change-password", "/change_password", "/change_passwd", "/reset_passwd", "/password/change",
 	)
 	add(bizCueMFAOTP,
 		"/mfa", "/2fa", "/totp", "/otp", "/sms/code", "/sms_code", "/send-code", "/send_code",
@@ -344,84 +349,91 @@ var bizPathLiteralMask = func() *ragel.LiteralMask {
 	)
 	add(bizCuePrivilege,
 		"/role", "/roles", "/permission", "/iam/policy", "/iam/grant", "/acl", "/privilege", "/rbac",
+		"/organization/external_keys", "/organization/groups", "/organization/members", "/organization/invites", "/organization/projects/",
 		"accesscontextmanager", "authconfigservice", "conditionevaluator", "iam.policy", "iam.gateway",
 	)
 	add(bizCueLogout,
 		"/logout", "/signout", "/sign-out", "/sign_out", "/oauth/revoke", "/oauth2/revoke",
 		"/token/revoke", "/auth/revoke", "/session/revoke", "/sessions/invalidate", "/session/logout",
+		"/oauth2/sessions/", "/oauth/sessions/",
 	)
 
 	// Commerce & WMS Logistics
-	add(bizCueCart, "/cart", "/basket", "/quote", "/pricing")
+	add(bizCueCart, "/cart", "/basket", "/quote", "/pricing", "validatecart", "checkoutvalidator", "shoppingcart", "storefront")
 	add(bizCueCheckout, "/checkout", "/place-order", "/place_order", "/submit-order", "/submit_order", "/buy")
 	add(bizCueOrder, "/order/", "/orders", "/purchase", "/retail/order")
 	add(bizCueCoupon, "/coupon", "/voucher", "/promo", "/promotion", "/redeem", "/seckill", "/flash-sale", "/campaign")
 	add(bizCueLogistics,
 		"/shipping", "/logistics", "/delivery", "/address", "/shipment", "/fulfill",
 		"/inventory", "/warehouses", "/warehouse", "/stocks/", "/cycle-counts", "/locations/", "/waybill", "/wms/",
+		"shippingservice", "addressservice", "postaladdress", "normalizeaddress",
 	)
 
 	// Account & KYC
-	add(bizCueProfile, "/profile", "/account", "/user/info", "/userinfo", "/member", "/users/me", "/api/me", "/customer", "/contacts")
-	add(bizCueKYC, "/kyc", "/realname", "/real-name", "/real_name", "/identity/verify", "/idcard", "/ocr/id", "/session/restore")
+	add(bizCueProfile, "/profile", "/account", "/user/info", "/userinfo", "/member", "/users/me", "/api/me", "/customer", "/contacts", "/subscribers/", "query_account")
+	add(bizCueKYC, "/kyc", "/realname", "/real-name", "/real_name", "/identity/verify", "/idcard", "/ocr/id", "/session/restore", "getphonenumber")
 
 	// AI Service
 	add(bizCueAIChat,
-		"/chat/completions", "/v1/messages", "/v1/responses", "/api/responses", "/completions",
-		"/api/chat", "/v1/chat", "/ai/chat", "/generate", "/converse", "/llm/", "/aigc/",
+		"/chat/completions", "/v1/messages", "/v1/responses", "/api/responses", "/responses/", "/completions",
+		"/api/chat", "/v1/chat", "/ai/chat", "/generate", "/converse", "/llm/", "/aigc/", "/live/sessions/",
 	)
-	add(bizCueAIEmbed, "/embeddings", "/rerank", "/vector/", "/rag/", "/knowledge/", "/retrieve")
-	add(bizCueAITool, "/mcp", "/agents/", "/agent/", "/tool_call", "/tools/call", "/assistant", "/workflow/run")
+	add(bizCueAIEmbed, "/embeddings", "/rerank", "/vector/", "/vector_stores/", "/rag/", "/knowledge/", "/retrieve")
+	add(bizCueAITool, "/mcp", "/agents/", "/agent/", "/tool_call", "/tools/call", "/assistant", "/workflow/run", "/fine_tuning/", "/evals/", "/threads/")
 
 	// Data & File
 	add(bizCueUpload, "/upload", "/multipart", "/import", "/attachment", "/b2b/xml-import")
 	add(bizCueDownload, "/download", "/files/", "/blob/", "/object/", "/artifact", "/reports/download")
 	add(bizCueExport,
 		"/export", "/backup", "/dump", "/report/download", "/reports/export", "/batch-export", "/batch_export",
-		"/charts/", "/cubes/", "/dashboards/", "/bi/",
+		"/charts/", "/cubes/", "/dashboards/", "/bi/", "/chart/data",
 	)
 
 	// Content (excluding bare `/post` echo test path!)
-	add(bizCueSearch, "/search", "/suggest", "/autocomplete", "/discover", "/directory/query", "/products/list", "/catalog")
+	add(bizCueSearch, "/search", "/suggest", "/autocomplete", "/discover", "/directory/query", "/products/list", "/catalog", "/grading/rubrics", "threaddetail", "creatorsearch", "/boards?", "/items?", "/items/")
 	add(bizCuePublish,
 		"/comment", "/posts", "/blog/", "/community/", "/forum/", "/publish", "/article",
-		"/reply", "/feedback", "/review", "/wiki/", "/cms/", "/templates/render",
+		"/reply", "/feedback", "/review", "/wiki/", "/cms/", "/templates/render", "/glossary/", "/bookmarks/",
 	)
 
 	// Admin, Cloud-Native & DevOps
 	add(bizCueAdmin,
 		"/admin", "/console", "/manage", "/backoffice", "/internal/", "/ops/",
 		"/kubernetes/", "/deployments/", "/rollout", "/releases/", "/pipelines/", "/deploy", "/clusters/",
-		"cicd", "pipeline", "finops",
+		"/actions/runners", "/silences/", "/namespaces/", "cicd", "pipeline", "finops",
+		"validationbroker", "longrunning.operations", "deleteoperation", "/worker/tasks", "/topologies/",
 	)
 	add(bizCueConfig,
 		"/config", "/settings", "/feature-flag", "/system/", "/preference", "/registry/images/", "/policy/config",
-		"webdav", "plist", "hibernate", "beans",
+		"/v1/projects", "quotacontroller", "serviceusage", "contractservice", "validateidl",
+		"webdav", "plist", "hibernate", "beans", "schemaevolution", "resourcecatalog", "idlcatalog", "getapispec", "checkcompatibility",
 	)
 	add(bizCueHealth,
 		"/health", "/healthz", "/readyz", "/livez", "/metrics", "/ping",
-		"/prometheus", "/promql", "/actuator/", "/telemetry", "/traces", "/monitors", "/audits/",
-		"metricdescriptor", "monitoredresource", "auditlog", "observability",
+		"/prometheus", "/promql", "/actuator/", "/telemetry", "/traces", "/monitors", "/audits", "/audit?", "/targets/",
+		"metricdescriptor", "monitoredresource", "auditlog", "audittrail", "exportauditlogs", "observability", "/query_range",
+		"sloaggregator", "bucketpercentile", "/frequency/events", "/cost-explorer", "openapi.json", "devicegroup",
 	)
 
 	// Integration
 	add(bizCueWebhook, "/webhook", "/callback", "/hook/", "/hooks/", "/feeds/", "/advisories/push")
 	add(bizCueRPCGateway,
 		"/graphql", "/jsonrpc", "/rpc", "/gateway", "/router/rest", "/cgi-bin", "/bff/", "/soap/", "/realtime/dispatch",
-		"dubbo", "wsdl",
+		"/edge/dispatch", "/api/unified", "/svc/", "/ws/soap", "dubbo", "wsdl",
 	)
 
 	// Workflow, Collaboration & Booking
 	add(bizCueTicketApproval,
 		"/ticket", "/helpdesk", "/approval", "/approve", "/workorder", "/work-order",
-		"/oa/", "/support/cases", "/incidents", "/incident/",
+		"/oa/", "/support/cases", "/incidents", "/incident/", "/clm/", "clausetemplate", "/provenance/",
 	)
 	add(bizCueNotificationSend,
-		"/notify", "/notification", "/push/send", "/sms/send", "/email/send", "/mail/send", "/message/send",
+		"/notify", "/notification", "/push/send", "/sms/send", "/email/send", "/mail/send", "/message/send", "/im/v1/messages",
 	)
 	add(bizCueBookingReserve,
 		"/booking", "/reserve", "/reservation", "/appointment", "/schedule/slot",
-		"/clinical/", "/ehr/", "/patients/", "/patient/", "/encounters", "/prescriptions", "/hl7/", "/fhir/",
+		"/clinical/", "/ehr/", "/patients/", "/patient/", "/encounters", "encounterservice", "outpatient",
+		"/prescriptions", "/hl7/", "/fhir/", "medicationrequest", "diagnosticreport", "medical_his",
 	)
 
 	m, err := ragel.CompileLiteralMask(specs)
@@ -469,9 +481,17 @@ var bizActionValueLiteralMask = func() *ragel.LiteralMask {
 	add(bizCueAIChat, "chat.completion", "generate_content", "response.create")
 	add(bizCueAITool, "tools/call", "prompts/get", "resources/read")
 
-	add(bizCueTicketApproval, "create_ticket", "approve_request", "submit_approval", "reject_approval", "escalate_ticket")
-	add(bizCueNotificationSend, "send_notification", "send_push", "send_email", "send_template_msg")
-	add(bizCueBookingReserve, "book_appointment", "create_booking", "reserve_slot")
+	add(bizCueTicketApproval, "create_ticket", "approve_request", "submit_approval", "reject_approval", "escalate_ticket", "ticket_approval", "clausetemplate")
+	add(bizCueNotificationSend, "send_notification", "send_push", "send_email", "send_template_msg", "notification_send")
+	add(bizCueBookingReserve, "book_appointment", "create_booking", "reserve_slot", "booking_reserve", "medical_his")
+	add(bizCueHealth, "health_metrics", "querybucketpercentile", "devicegroup")
+	add(bizCueConfig, "config_update", "checkcompatibility", "getapispec")
+	add(bizCueAdmin, "admin_control", "deleteoperation", "acknowledgeviolation")
+	add(bizCueSearch, "search_query", "creatorsearch", "threaddetail")
+	add(bizCuePublish, "content_publish")
+	add(bizCueUpload, "file_upload")
+	add(bizCueDownload, "file_download")
+	add(bizCueAIEmbed, "embedding_rag")
 	add(bizCueRPCGateway, "__schema", "__type", "introspectionquery")
 
 	m, err := ragel.CompileLiteralMask(specs)
@@ -488,56 +508,55 @@ var bizKeyLiteralMask = func() *ragel.LiteralMask {
 			specs = append(specs, ragel.LiteralBit{Bit: bit, Text: w})
 		}
 	}
-	add(bizCueAmount, "amount", "total_fee", "total_amount", "pay_amount", "cent_amount", "price", "currency", "money")
-	add(bizCueRefund, "refund_amount", "refund_fee", "refund_reason", "refund_id", "out_refund_no", "refund_no")
-	add(bizCueWithdraw, "withdraw_amount", "payee", "beneficiary", "iban", "swift_code", "routing_number", "payout_id", "transfer_amount", "earningbatch", "allocationpercent", "salary")
-	add(bizCueTradeNo, "out_trade_no", "trade_no", "transaction_id", "txn_id", "payment_intent", "merchant_id", "mch_id", "appid")
+	add(bizCueAmount, "amount", "total_fee", "total_amount", "pay_amount", "cent_amount", "price", "currency", "money", "txnamt", "totamt", "payamt", "totfee", "zfje")
+	add(bizCueRefund, "refund_amount", "refund_fee", "refund_reason", "refund_id", "out_refund_no", "refund_no", "rfndamt", "rfndfee", "rfndrsn", "mchrfndno")
+	add(bizCueWithdraw, "withdraw_amount", "payee", "beneficiary", "iban", "swift_code", "routing_number", "payout_id", "transfer_amount", "earningbatch", "allocationpercent", "salary", "wdamt", "xferamt", "payeeacct", "cdtragt", "dbtragt")
+	add(bizCueTradeNo, "out_trade_no", "trade_no", "transaction_id", "txn_id", "payment_intent", "merchant_id", "mch_id", "appid", "mchordno", "chnltxnno", "txnseqid", "ddbh", "paychannel")
 	add(bizCueCallback, "trade_status", "notify_id", "notify_type", "notify_time", "buyer_pay_amount", "receipt_amount")
-	add(bizCueCardBind, "card_no", "card_number", "bank_card", "cvv", "cvc", "expiry", "cardholder", "account_sequence")
-	add(bizCueBill, "bill_date", "bill_type", "ledger_id", "statement_id", "available_balance")
-	add(bizCueInvoice, "invoice_no", "invoice_amount", "invoice_type", "fapiao", "taxpayer_id", "tax_rate", "tax_amount")
-	add(bizCueTradeOrder, "min_fill_ratio", "limit_price", "stop_price", "order_qty", "ticker", "symbol", "orderbook_id", "fill_price", "execution_type")
-	add(bizCueSubAutodebit, "mandate_token", "mandate_id", "auto_debit", "plan_id", "billing_cycle", "subscription_id", " trial_end")
+	add(bizCueCardBind, "card_no", "card_number", "bank_card", "cvv", "cvc", "expiry", "cardholder", "account_sequence", "acctpanno", "panno", "bkcardno")
+	add(bizCueBill, "bill_date", "bill_type", "ledger_id", "statement_id", "available_balance", "tax_year", "withholding")
+	add(bizCueInvoice, "invoice_no", "invoice_amount", "invoice_type", "fapiao", "taxpayer_id", "tax_rate", "tax_amount", "invno", "invamt", "taxidno", "fpje", "nsrsbh")
+	add(bizCueTradeOrder, "min_fill_ratio", "limit_price", "stop_price", "order_qty", "ticker", "symbol", "orderbook_id", "fill_price", "execution_type", "lmtpx", "ordqty", "minfillrt", "timeinforce")
+	add(bizCueSubAutodebit, "mandate_token", "mandate_id", "auto_debit", "plan_id", "billing_cycle", "subscription_id")
 	add(bizCueSign, "sign", "signature", "sign_type", "nonce_str")
 
-	add(bizCueCredential, "password", "passwd", "pwd", "passcode", "pin_code")
-	add(bizCueLogin, "username", "login_id", "remember_me", "max_age_seconds", "auth_time", "response_mode", "authenticatordata", "clientdatajson")
+	add(bizCueCredential, "password", "passwd", "pwd", "passcode", "pin_code", "loginpwd", "origpwd", "newloginpwd", "usrpass")
+	add(bizCueLogin, "username", "login_id", "remember_me", "max_age_seconds", "auth_time", "response_mode", "authenticatordata", "clientdatajson", "usracct", "js_code")
 	add(bizCueRegister, "invite_code", "confirm_password", "referral_code", "agree_terms")
 	add(bizCuePwdReset, "old_password", "new_password", "reset_token")
-	add(bizCueMFAOTP, "otp", "sms_code", "verify_code", "verification_code", "totp_code", "mfa_code", "captcha")
-	add(bizCueToken, "grant_type", "refresh_token", "client_secret", "code_verifier", "access_token", "id_token")
+	add(bizCueMFAOTP, "otp", "sms_code", "verify_code", "verification_code", "totp_code", "mfa_code", "captcha", "smsvfycd", "vfycode")
+	add(bizCueToken, "grant_type", "refresh_token", "client_secret", "code_verifier", "access_token", "id_token", "rfrshtok", "acctok")
 	add(bizCuePrivilege, "role_id", "permissions", "privilege", "is_admin", "policy_arn", "group_ids", "role_ids")
-	add(bizCueLogout, "token_type_hint", "revoke_token", "logout_token", "all_devices")
+	add(bizCueLogout, "token_type_hint", "revoke_token", "logout_token", "all_devices", "grant_owner_uid")
 
-	add(bizCueSKUQty, "sku_id", "product_id", "item_id", "goods_id", "quantity", "qty", "line_items")
-	add(bizCueCart, "cart_id", "basket_id")
-	add(bizCueOrder, "order_id", "order_no", "order_sn", "order_status")
+	add(bizCueSKUQty, "sku_id", "product_id", "item_id", "goods_id", "quantity", "qty", "line_items", "skuno", "prodno", "buyqty")
+	add(bizCueCart, "cart_id", "basket_id", "quotenumber", "quote_id")
+	add(bizCueOrder, "order_id", "order_no", "order_sn", "order_status", "ordno")
 	add(bizCueCheckout, "shipping_fee", "payment_method", "delivery_time")
 	add(bizCueCoupon, "coupon_id", "coupon_code", "promo_code", "voucher_id", "discount_code", "activity_id")
-	add(bizCueLogistics, "shipping_address", "receiver_phone", "consignee", "tracking_no", "waybill", "zipcode", "postal_code", "weight_kg", "stockstate", "fillrate", "facilityid", "batch_uuid")
+	add(bizCueLogistics, "shipping_address", "receiver_phone", "consignee", "tracking_no", "waybill", "zipcode", "postal_code", "weight_kg", "stockstate", "fillrate", "facilityid", "batch_uuid", "shipment_id", "warehousebin", "recvaddr", "recvmobile", "waybillno")
 
-	add(bizCueProfile, "nickname", "avatar_url", "bio", "birthday", "gender")
-	add(bizCueKYC, "id_card", "idcard", "cert_no", "passport_no", "business_license", "face_token", "real_name")
+	add(bizCueProfile, "nickname", "avatar_url", "bio", "birthday", "gender", "imsi")
+	add(bizCueKYC, "id_card", "idcard", "cert_no", "passport_no", "business_license", "face_token", "real_name", "certidno", "custrealnm", "face_liveness", "passport_mrz")
 	add(bizCuePIIField, "ssn", "social_security", "mobile", "phone_number", "id_number")
 
-	add(bizCueAIPromptKey, "messages", "system_prompt", "max_tokens", "max_output_tokens", "temperature", "top_p", "response_format")
-	add(bizCueAIChat, "prompt", "completion", "stop_sequences", "stream_options")
+	add(bizCueAIPromptKey, "system_prompt", "max_tokens", "max_output_tokens", "temperature", "top_p", "response_format", "chatmsgs", "sysinstruct", "maxouttoks")
+	add(bizCueAIChat, "prompt", "completion", "stop_sequences", "stream_options", "messages")
 	add(bizCueAIEmbed, "embedding", "top_k", "collection_name", "knowledge_base_id", "rerank")
 	add(bizCueAITool, "tools", "tool_choice", "tool_calls", "function_call", "mcp_session")
 
-	add(bizCueExport, "export_format", "export_fields", "output_format", "limit_rows", "csv_delimiter")
-	add(bizCueUpload, "upload_id", "part_number", "chunk_index", "multipart_upload")
-	add(bizCueSearch, "keyword", "keywords", "search_text", "page_size", "sort_by", "filter_by")
-	add(bizCuePublish, "article_body", "comment_text", "parent_comment_id", "markdown_body")
-	add(bizCueConfig, "config_key", "config_value", "feature_flags", "prune_policy", "rate_limit", "registry_url")
-	add(bizCueAdmin, "rollout_action", "cluster_uuid", "cpu_limit", "build_number", "manifest", "pipeline_id", "namespace")
-	add(bizCueHealth, "promql", "step_seconds", "timeseries", "metric_name", "span_id", "trace_id", "severity")
-	add(bizCueConfig, "xmlns:beans", "hibernate-mapping", "dubbo:service", "payloadtype")
+	add(bizCueExport, "export_format", "export_fields", "output_format", "limit_rows", "csv_delimiter", "export_mode", "query_dsl", "result_format", "expfmt", "outfmt", "maxrows")
+	add(bizCueUpload, "upload_id", "part_number", "chunk_index", "multipart_upload", "attachment_type", "uploaded_at", "file_size")
+	add(bizCueSearch, "keyword", "keywords", "search_text", "page_size", "sort_by", "filter_by", "creatorsearch", "srchtxt", "rubric_id")
+	add(bizCuePublish, "article_body", "comment_text", "parent_comment_id", "markdown_body", "body_markup", "edited_at", "artcontent")
+	add(bizCueConfig, "config_key", "config_value", "feature_flags", "prune_policy", "rate_limit", "registry_url", "xmlns:beans", "hibernate-mapping", "dubbo:service", "payloadtype", "env_template", "workspace_id", "rollout_percent", "retention_id", "eval_mode")
+	add(bizCueAdmin, "rollout_action", "cluster_uuid", "cpu_limit", "build_number", "manifest", "pipeline_id", "namespace", "runner_token", "workflow_id")
+	add(bizCueHealth, "promql", "step_seconds", "timeseries", "metric_name", "min_duration_ms", "scrape_interval")
 	add(bizCueRPCGateway, "soap:body", "soapenv:body", "rss version", "<feed")
 
-	add(bizCueTicketApproval, "ticket_id", "approval_id", "approve_status", "approver", "workorder_id", "escalation", "sla_deadline", "severity_level")
-	add(bizCueNotificationSend, "template_code", "receivers", "recipient_list", "push_token", "sms_Sign_name", "notification_channel")
-	add(bizCueBookingReserve, "appointment_time", "slot_id", "doctor_id", "patient_id", "encounter_id", "diagnosis_code", "room_type", "check_in_date")
+	add(bizCueTicketApproval, "ticket_id", "approval_id", "approve_status", "approver", "workorder_id", "escalation", "sla_deadline", "severity_level", "requester_id", "satisfaction_rating", "tktno", "aprvinstid", "aprvsts")
+	add(bizCueNotificationSend, "template_code", "receivers", "recipient_list", "push_token", "sms_sign_name", "notification_channel")
+	add(bizCueBookingReserve, "appointment_time", "slot_id", "doctor_id", "patient_id", "encounter_id", "diagnosis_code", "room_type", "check_in_date", "appttime", "patno", "docno")
 
 	// Response body keys
 	add(bizCueRespPayOK, "prepay_id", "pay_url", "code_url", "qr_code", "pay_sign")
@@ -552,6 +571,78 @@ var bizKeyLiteralMask = func() *ragel.LiteralMask {
 	}
 	return m
 }()
+
+var bizHostLiteralMask = func() *ragel.LiteralMask {
+	var specs []ragel.LiteralBit
+	add := func(bit int, words ...string) {
+		for _, w := range words {
+			specs = append(specs, ragel.LiteralBit{Bit: bit, Text: w})
+		}
+	}
+	add(bizCuePay, "pay-gw.", "cashier.", "payment-api.", "acquirer.")
+	add(bizCueWithdraw, "payroll.", "ledger.corebank", "treasury.", "settlement.")
+	add(bizCueTradeOrder, "orderbook.", "brokerage.", "trading.")
+	add(bizCueBill, "cloudbilling.", "billing.")
+	add(bizCueLogin, "auth.identity", "sso.", "idp.")
+	add(bizCuePrivilege, "iam-policy.", "rbac.")
+	add(bizCueCart, "shop-bff.", "storefront.")
+	add(bizCueLogistics, "wms.", "wms-core.", "fulfillment-rpc.", "logistics.", "cargo.")
+	add(bizCueProfile, "revops-api.", "crm.")
+	add(bizCueAIChat, "llm-gw.", "aigc.")
+	add(bizCueExport, "bi-export.", "analytics-export.")
+	add(bizCueSearch, "feed-bff.", "catalog.retail")
+	add(bizCuePublish, "docs.cloud-workspace", "community.", "forum.")
+	add(bizCueHealth, "slo-ingest.", "observability.", "telemetry-gw.", "siem-ingest.", "metrics.")
+	add(bizCueConfig, "schema-registry.", "cmdb-rpc.", "type-store.")
+	add(bizCueAdmin, "mq-ops.", "jobs-rpc.", "diagnostics.core")
+	add(bizCueTicketApproval, "desk.support", "helpdesk.", "clm-bff.")
+	add(bizCueBookingReserve, "his-bff.", "his-gateway.", "ehr-api.", "clinical-gql.", "hospital.")
+
+	m, err := ragel.CompileLiteralMask(specs)
+	if err != nil {
+		panic(err)
+	}
+	return m
+}()
+
+func matchFoldLiteralMask(m *ragel.LiteralMask, raw []byte, decodePct bool) uint64 {
+	n := len(raw)
+	if n == 0 {
+		return 0
+	}
+	needFold := false
+	for i := 0; i < n; i++ {
+		c := raw[i]
+		if (c >= 'A' && c <= 'Z') || (decodePct && c == '%') {
+			needFold = true
+			break
+		}
+	}
+	if !needFold {
+		lo, _ := m.Matches(raw)
+		return lo
+	}
+	var state uint16
+	var acc uint64
+	for i := 0; i < n; i++ {
+		c := raw[i]
+		if decodePct && c == '%' && i+2 < n {
+			if h1, ok1 := dlpHexNibble(raw[i+1]); ok1 {
+				if h2, ok2 := dlpHexNibble(raw[i+2]); ok2 {
+					c = (h1 << 4) | h2
+					i += 2
+				}
+			}
+		}
+		if c >= 'A' && c <= 'Z' {
+			c |= 0x20
+		}
+		var lo uint64
+		state, lo, _ = m.Step(state, c)
+		acc |= lo
+	}
+	return acc
+}
 
 // ==================== Application-Layer Encryption Compiled Masks ====================
 
@@ -588,12 +679,12 @@ var bizEncMetaMask = func() *ragel.LiteralMask {
 	add(encMetaMIMEJose, "application/jose")
 	add(encMetaMIMEStandard, "application/pkcs7-mime", "application/x-pkcs7-mime", "application/pgp-encrypted", "application/cose")
 	add(encMetaMIMEMedia, "image/", "video/", "audio/", "font/", "application/pdf", "application/zip", "application/gzip", "application/x-gzip", "application/zstd", "application/grpc")
-	add(encMetaHdrGateway, "x-encrypt", "x-payload-encrypt", "x-content-encrypt", "x-cipher", "x-crypto-alg", "x-crypto-mode", "x-content-security")
+	add(encMetaHdrGateway, "x-encrypt", "x-payload-encrypt", "x-content-encrypt", "x-response-encrypt", "x-body-cipher", "x-cipher", "x-crypto-alg", "x-crypto-mode", "x-content-security")
 	add(encMetaHdrNationalSM, "x-sm2", "x-sm4")
 	add(encMetaCECompressed, "gzip", "deflate", "zstd", "compress")
 	add(encMetaCERFC8188, "aes128gcm", "aesgcm")
 
-	add(encMetaKeyCipherCarrier, "ciphertext", "encrypt_data", "encrypted_data", "encdata", "enc_data", "cipher_data", "cipher_text")
+	add(encMetaKeyCipherCarrier, "ciphertext", "encrypt_data", "encrypted_data", "encrypted_payload", "encrypted_card", "encrypted_field", "enc_payload", "enc_card", "encdata", "enc_data", "cipher_data", "cipher_text")
 	add(encMetaKeyBizContent, "biz_content")
 	add(encMetaKeyCompanion, "encrypt_key", "encrypted_key", "enckey", "enc_key", "rsakey", "rsa_key", "aesiv", "aes_iv", "associated_data", "cipher_alg")
 	add(encMetaKeyEncType, "encrypt_type")
@@ -626,6 +717,7 @@ const (
 // proofs in O(1) per field with zero heap allocations.
 type httpBizAccum struct {
 	pathBits           uint64
+	hostBits           uint64
 	queryKeyBits       uint64
 	bodyKeyBits        uint64
 	actionValBits      uint64
@@ -634,10 +726,12 @@ type httpBizAccum struct {
 	modalities         HTTPBizModalities
 	pendingDispatchPar int32
 	pendingDispatchLoc uint8 // 1=query, 2=form/json, 3=graphql-query
+	pendingBizHdr      uint8 // 1=RPC operation header (X-Apollo-Operation-Name / SOAPAction / X-RPC-Method)
 	numericAmountHit   bool
 	isStaticExt        bool
 	isContentPath      bool
 	isGRPCPath         bool
+	isNonRootPath      bool
 
 	// Single-pass application-layer encryption state
 	encObserved            uint16
@@ -813,6 +907,7 @@ func (b *httpBizAccum) observePath(pathBytes []byte) {
 	if len(pathBytes) <= 1 {
 		return
 	}
+	b.isNonRootPath = true
 	if hasStaticAssetExt(pathBytes) {
 		b.isStaticExt = true
 		b.pathBits |= 1 << bizCueStatic
@@ -824,25 +919,45 @@ func (b *httpBizAccum) observePath(pathBytes []byte) {
 		b.isGRPCPath = true
 		b.pathBits |= 1 << bizCueRPCGateway
 	}
-	lo, _ := bizPathLiteralMask.Matches(pathBytes)
-	b.pathBits |= lo
+	b.pathBits |= matchFoldLiteralMask(bizPathLiteralMask, pathBytes, true)
+}
+
+func isRPCOperationHeaderName(nb []byte) bool {
+	switch len(nb) {
+	case 8:
+		return eqFoldASCII(nb, "x-action")
+	case 10:
+		return eqFoldASCII(nb, "soapaction")
+	case 12:
+		return eqFoldASCII(nb, "x-rpc-method") || eqFoldASCII(nb, "x-bff-action")
+	case 23:
+		return eqFoldASCII(nb, "x-apollo-operation-name")
+	case 24:
+		return eqFoldASCII(nb, "x-graphql-operation-name")
+	}
+	return false
 }
 
 func (b *httpBizAccum) observeHeaderName(propRole ragel.Role, name string) {
 	b.pendingEncHdr = 0
+	b.pendingBizHdr = 0
 	if propRole != 0 || len(name) < 6 || len(name) > 40 {
 		return
 	}
 	c0 := name[0] | 32
+	nb := unsafe.Slice(unsafe.StringData(name), len(name))
+	if (c0 == 'x' || c0 == 's') && isRPCOperationHeaderName(nb) {
+		b.pendingBizHdr = 1
+		return
+	}
 	if c0 != 'x' && c0 != 'e' {
 		return
 	}
-	nb := unsafe.Slice(unsafe.StringData(name), len(name))
 	if len(nb) == 10 && eqFoldASCII(nb, "encryption") {
 		b.pendingEncHdr = 1
 		return
 	}
-	lo, _ := bizEncMetaMask.Matches(nb)
+	lo := matchFoldLiteralMask(bizEncMetaMask, nb, false)
 	if lo&(1<<encMetaHdrNationalSM) != 0 {
 		b.pendingEncHdr = 2
 	} else if lo&(1<<encMetaHdrGateway) != 0 {
@@ -852,13 +967,24 @@ func (b *httpBizAccum) observeHeaderName(propRole ragel.Role, name string) {
 
 func (b *httpBizAccum) observeRequestHeader(propRole ragel.Role, hdrName string, raw []byte) {
 	b.modalities |= BizModHeaders
+	pendBiz := b.pendingBizHdr
+	b.pendingBizHdr = 0
+	if pendBiz != 0 {
+		tv := trimASCIISpaceBytes(raw)
+		if len(tv) > 0 && len(tv) <= 192 {
+			b.actionValBits |= matchFoldLiteralMask(bizActionValueLiteralMask, tv, false)
+			b.actionValBits |= matchFoldLiteralMask(bizPathLiteralMask, tv, false) &^ (1 << bizCueRPCGateway)
+			b.bodyKeyBits |= matchFoldLiteralMask(bizKeyLiteralMask, tv, false)
+		}
+		return
+	}
 	pend := b.pendingEncHdr
 	b.pendingEncHdr = 0
 
 	if pend != 0 {
 		tv := trimASCIISpaceBytes(raw)
 		if len(tv) > 0 && !eqFoldASCII(tv, "false") && !eqFoldASCII(tv, "0") && !eqFoldASCII(tv, "none") {
-			vLo, _ := bizEncMetaMask.Matches(tv)
+			vLo := matchFoldLiteralMask(bizEncMetaMask, tv, false)
 			if pend == 2 || vLo&(1<<encMetaValNationalSM) != 0 {
 				b.encObserved |= encObservedNationalSM
 			} else {
@@ -869,20 +995,24 @@ func (b *httpBizAccum) observeRequestHeader(propRole ragel.Role, hdrName string,
 	}
 
 	switch propRole {
+	case plans.HeaderHost:
+		if len(raw) >= 6 && len(raw) <= 128 {
+			b.hostBits |= matchFoldLiteralMask(bizHostLiteralMask, raw, false)
+		}
 	case plans.HeaderContentEncoding:
 		tv := trimASCIISpaceBytes(raw)
 		if len(tv) == 2 && eqFoldASCII(tv, "br") {
 			b.encTransportCompressed = true
 			return
 		}
-		lo, _ := bizEncMetaMask.Matches(tv)
+		lo := matchFoldLiteralMask(bizEncMetaMask, tv, false)
 		if lo&(1<<encMetaCERFC8188) != 0 {
 			b.encObserved |= encObservedGatewayHdr
 		} else if lo&(1<<encMetaCECompressed) != 0 {
 			b.encTransportCompressed = true
 		}
 	case plans.HeaderContentType:
-		lo, _ := bizEncMetaMask.Matches(raw)
+		lo := matchFoldLiteralMask(bizEncMetaMask, raw, false)
 		if lo&(1<<encMetaMIMEJose) != 0 {
 			b.encObserved |= encObservedJWE
 		} else if lo&(1<<encMetaMIMEStandard) != 0 {
@@ -936,7 +1066,7 @@ func (b *httpBizAccum) observeKey(loc ParamLocation, parent int32, name string, 
 	if n >= 2 && n <= 64 {
 		raw := unsafe.Slice(unsafe.StringData(name), n)
 		if n >= 3 {
-			lo, _ := bizKeyLiteralMask.Matches(raw)
+			lo := matchFoldLiteralMask(bizKeyLiteralMask, raw, loc == LocQuery)
 			if lo != 0 {
 				if loc == LocQuery {
 					b.queryKeyBits |= lo
@@ -951,7 +1081,7 @@ func (b *httpBizAccum) observeKey(loc ParamLocation, parent int32, name string, 
 				b.encKeyMask |= 1 << encMetaKeyCompanion
 			}
 			if n >= 3 {
-				eLo, _ := bizEncMetaMask.Matches(raw)
+				eLo := matchFoldLiteralMask(bizEncMetaMask, raw, false)
 				if eLo != 0 {
 					b.encKeyMask |= uint32(eLo & 0x7fffffff)
 					if eLo&(1<<encMetaKeyNationalSM) != 0 {
@@ -1017,15 +1147,21 @@ func (b *httpBizAccum) observeValue(loc ParamLocation, parent int32, keyName str
 	// 1. Dispatch / GraphQL action value inspection
 	if b.pendingDispatchLoc != 0 && (parent == b.pendingDispatchPar || isBizDispatchKey(keyName) != 0) {
 		if b.pendingDispatchLoc == 3 {
-			// GraphQL query document: scan prefix for operation & domain field cues
-			sub := raw[:min(n, 384)]
-			aLo, _ := bizActionValueLiteralMask.Matches(sub)
-			b.actionValBits |= aLo
-			kLo, _ := bizKeyLiteralMask.Matches(sub)
-			b.bodyKeyBits |= kLo
+			// GraphQL query document: stop before the first string-argument quote `"`/`'`
+			// so attacker SQLi/XSS payloads inside GraphQL arguments never hijack business routing!
+			limit := min(n, 256)
+			for k := 0; k < limit; k++ {
+				if raw[k] == '"' || raw[k] == '\'' {
+					limit = k
+					break
+				}
+			}
+			sub := raw[:limit]
+			b.actionValBits |= matchFoldLiteralMask(bizActionValueLiteralMask, sub, false)
+			b.actionValBits |= matchFoldLiteralMask(bizPathLiteralMask, sub, false) &^ (1 << bizCueRPCGateway)
+			b.bodyKeyBits |= matchFoldLiteralMask(bizKeyLiteralMask, sub, false)
 		} else if n <= 128 {
-			lo, _ := bizActionValueLiteralMask.Matches(raw)
-			b.actionValBits |= lo
+			b.actionValBits |= matchFoldLiteralMask(bizActionValueLiteralMask, raw, loc == LocQuery)
 		}
 	}
 
@@ -1033,7 +1169,7 @@ func (b *httpBizAccum) observeValue(loc ParamLocation, parent int32, keyName str
 	if !b.numericAmountHit && (b.queryKeyBits|b.bodyKeyBits)&(1<<bizCueAmount|1<<bizCueRefund|1<<bizCueWithdraw) != 0 &&
 		len(keyName) >= 3 && len(keyName) <= 24 && isNumericOrMoneyText(raw) {
 		kraw := unsafe.Slice(unsafe.StringData(keyName), len(keyName))
-		lo, _ := bizKeyLiteralMask.Matches(kraw)
+		lo := matchFoldLiteralMask(bizKeyLiteralMask, kraw, loc == LocQuery)
 		if lo&(1<<bizCueAmount|1<<bizCueRefund|1<<bizCueWithdraw) != 0 {
 			b.numericAmountHit = true
 		}
@@ -1050,13 +1186,13 @@ func (b *httpBizAccum) observeValue(loc ParamLocation, parent int32, keyName str
 		if n >= 3 && n <= 36 {
 			if eqFoldASCII(raw, "aes") || eqFoldASCII(raw, "rsa") {
 				if len(keyName) >= 7 {
-					kLo, _ := bizEncMetaMask.Matches(unsafe.Slice(unsafe.StringData(keyName), len(keyName)))
+					kLo := matchFoldLiteralMask(bizEncMetaMask, unsafe.Slice(unsafe.StringData(keyName), len(keyName)), false)
 					if kLo&(1<<encMetaKeyEncType|1<<encMetaKeyCompanion) != 0 {
 						b.encHasEncTypeAES = true
 					}
 				}
 			} else if n >= 7 {
-				vLo, _ := bizEncMetaMask.Matches(raw)
+				vLo := matchFoldLiteralMask(bizEncMetaMask, raw, false)
 				if vLo&(1<<encMetaValNationalSM) != 0 {
 					b.encObserved |= encObservedNationalSM
 				} else if vLo&(1<<encMetaValAEADAlg) != 0 {
@@ -1067,7 +1203,7 @@ func (b *httpBizAccum) observeValue(loc ParamLocation, parent int32, keyName str
 		}
 		// Ciphertext carrier verification (`ciphertext`, `encData`, `encrypt_data`, or encrypted `biz_content`)
 		if n >= 44 && b.encKeyMask&(1<<encMetaKeyCipherCarrier|1<<encMetaKeyBizContent|1<<encMetaKeyJWEField) != 0 && len(keyName) >= 3 {
-			kLo, _ := bizEncMetaMask.Matches(unsafe.Slice(unsafe.StringData(keyName), len(keyName)))
+			kLo := matchFoldLiteralMask(bizEncMetaMask, unsafe.Slice(unsafe.StringData(keyName), len(keyName)), false)
 			if kLo&(1<<encMetaKeyCipherCarrier) != 0 && raw[0] != '{' && raw[0] != '[' && isEncodedCiphertextBlob(raw, 32) {
 				b.encHasHighEntropyCarry = true
 			} else if kLo&(1<<encMetaKeyBizContent) != 0 && raw[0] != '{' && raw[0] != '[' && isEncodedCiphertextBlob(raw, 32) {
@@ -1097,15 +1233,31 @@ func (b *httpBizAccum) observeRawBody(raw []byte) {
 	// 1. XML / SOAP business & envelope inspection
 	if tv[0] == '<' {
 		sub := tv[:min(tn, 512)]
-		eLo, _ := bizEncMetaMask.Matches(sub)
+		eLo := matchFoldLiteralMask(bizEncMetaMask, sub, false)
 		if eLo&(1<<encMetaSOAPEnvelope) != 0 {
 			b.pathBits |= 1 << bizCueRPCGateway
 		}
-		pLo, _ := bizPathLiteralMask.Matches(sub)
-		b.pathBits |= pLo
-		kLo, _ := bizKeyLiteralMask.Matches(sub)
-		b.bodyKeyBits |= kLo
+		b.pathBits |= matchFoldLiteralMask(bizPathLiteralMask, sub, false)
+		b.bodyKeyBits |= matchFoldLiteralMask(bizKeyLiteralMask, sub, false)
 		return
+	}
+	// 1b. Raw GraphQL document (`Content-Type: application/graphql`: starts with `query `, `mutation `, `subscription `, or `{ `)
+	if tv[0] == '{' || sliceHasPrefixASCII(tv, "query ") || sliceHasPrefixASCII(tv, "mutation ") || sliceHasPrefixASCII(tv, "subscription ") {
+		if tv[0] != '{' || findByte(tv[:min(tn, 64)], ':') < 0 {
+			b.pathBits |= 1 << bizCueRPCGateway
+			limit := min(tn, 256)
+			for k := 0; k < limit; k++ {
+				if tv[k] == '"' || tv[k] == '\'' {
+					limit = k
+					break
+				}
+			}
+			sub := tv[:limit]
+			b.actionValBits |= matchFoldLiteralMask(bizActionValueLiteralMask, sub, false)
+			b.actionValBits |= matchFoldLiteralMask(bizPathLiteralMask, sub, false) &^ (1 << bizCueRPCGateway)
+			b.bodyKeyBits |= matchFoldLiteralMask(bizKeyLiteralMask, sub, false)
+			return
+		}
 	}
 	// 2. PGP Armored Message
 	if tn >= 48 && tv[0] == '-' && sliceHasPrefixASCII(tv, "-----BEGIN PGP MESSAGE-----") {
@@ -1213,26 +1365,35 @@ func decodeB64PrefixInto(dst, src []byte) (int, bool) {
 }
 
 func decodeHexPrefixInto(dst, src []byte) (int, bool) {
-	if len(src)&1 != 0 {
-		return 0, false
-	}
 	maxPairs := min(len(dst), len(src)/2)
+	out := 0
 	for i := 0; i < maxPairs; i++ {
-		h1, ok1 := dlpHexNibble(src[2*i])
-		h2, ok2 := dlpHexNibble(src[2*i+1])
+		c1, c2 := src[2*i], src[2*i+1]
+		// Allow chunked wire boundary (\r\n) once >= 36 cipher bytes (>= 72 hex chars) decoded
+		if (c1 == '\r' || c1 == '\n' || c2 == '\r' || c2 == '\n') && out >= 36 {
+			return out, true
+		}
+		h1, ok1 := dlpHexNibble(c1)
+		h2, ok2 := dlpHexNibble(c2)
 		if !ok1 || !ok2 {
 			return 0, false
 		}
-		dst[i] = (h1 << 4) | h2
+		dst[out] = (h1 << 4) | h2
+		out++
 	}
-	// Also verify remaining tail sample is strict hex
+	if len(src)&1 != 0 && findByte(src[:min(len(src), 256)], '\r') < 0 {
+		return 0, false
+	}
 	tailCheck := min(len(src), 512)
-	for i := maxPairs * 2; i < tailCheck; i++ {
+	for i := out * 2; i < tailCheck; i++ {
+		if src[i] == '\r' || src[i] == '\n' {
+			break
+		}
 		if _, ok := dlpHexNibble(src[i]); !ok {
 			return 0, false
 		}
 	}
-	return maxPairs, maxPairs >= 16
+	return out, out >= 16
 }
 
 func hasKnownBinaryMagic(b []byte) bool {
@@ -1330,22 +1491,22 @@ func isEncodedCiphertextBlob(raw []byte, minDecoded int) bool {
 
 func isOpaqueArmoredCiphertext(raw []byte) bool {
 	n := len(raw)
-	// 1. Even-length Hex ciphertext (>= 128 hex chars = >= 64 cipher bytes, excluding 64-char SHA-256)
-	if n >= 128 && (n&1) == 0 {
+	// 1. Hex ciphertext (>= 128 chars = >= 64 cipher bytes; chunked bodies may have odd wire length due to \r\n<size>\r\n)
+	if n >= 128 && ((n&1) == 0 || findByte(raw[:min(n, 256)], '\r') >= 72) {
 		var dec [96]byte
-		if dn, ok := decodeHexPrefixInto(dec[:], raw); ok && dn >= 64 {
+		if dn, ok := decodeHexPrefixInto(dec[:], raw); ok && dn >= 36 {
 			if !hasKnownBinaryMagic(dec[:dn]) && isUniformRandomBinary(dec[:dn]) {
 				return true
 			}
 		}
 	}
-	// 2. Base64 ciphertext (>= 88 chars = >= 66 cipher bytes, excluding 3-part JWTs with '.')
-	if n >= 88 && findByte(raw[:min(n, 128)], '.') < 0 {
+	// 2. Base64 ciphertext (>= 88 chars = >= 66 cipher bytes, excluding 3-part JWTs with '.' and form `key=val`)
+	if n >= 88 && findByte(raw[:min(n, 128)], '.') < 0 && findByte(raw[:min(n-4, 128)], '=') < 0 {
 		// Verify tail is also Base64
 		tailStart := max(0, n-32)
 		for i := tailStart; i < n; i++ {
 			c := raw[i]
-			if !isB64URLChar(c) && c != '+' && c != '/' && c != '=' && c != '\r' && c != '\n' {
+			if !isB64URLChar(c) && c != '+' && c != '/' && (c != '=' || i < n-3) && c != '\r' && c != '\n' {
 				return false
 			}
 		}
@@ -1422,8 +1583,7 @@ func (b *httpBizAccum) observeResponseKey(raw []byte) {
 	}
 	b.modalities |= BizModRespBody
 	if len(raw) >= 3 && len(raw) <= 64 {
-		lo, _ := bizKeyLiteralMask.Matches(raw)
-		b.respBits |= lo
+		b.respBits |= matchFoldLiteralMask(bizKeyLiteralMask, raw, false)
 	}
 }
 
@@ -1801,7 +1961,11 @@ func (p *httpProtocolFacts) finalizeBusinessContext() HTTPBusinessContext {
 	}
 
 	allKeyBits := b.queryKeyBits | b.bodyKeyBits
-	if (pathBits | allKeyBits | b.actionValBits | b.respBits) == 0 {
+	hostBits := b.hostBits
+	if !b.isNonRootPath || b.isStaticExt || b.isContentPath {
+		hostBits = 0
+	}
+	if (pathBits | hostBits | allKeyBits | b.actionValBits | b.respBits) == 0 {
 		return HTTPBusinessContext{
 			Modalities:           mods,
 			AppEncrypted:         appEnc,
@@ -1819,7 +1983,7 @@ func (p *httpProtocolFacts) finalizeBusinessContext() HTTPBusinessContext {
 		specificPayMask |= 1 << bizCueBill
 	}
 	hasSpecificPayOp := (pathBits|allKeyBits|b.actionValBits)&specificPayMask != 0 && b.respBits&(1<<bizCueRespPayOK) == 0
-	hasTradeOrderCue := (pathBits|allKeyBits|b.actionValBits)&(1<<bizCueTradeOrder) != 0
+	hasTradeOrderCue := (pathBits|hostBits|allKeyBits|b.actionValBits)&(1<<bizCueTradeOrder) != 0
 	isDelete := reqEv.method == plans.MethodDelete || p.method == "DELETE"
 	hasLogoutCue := (pathBits|allKeyBits|b.actionValBits)&(1<<bizCueLogout) != 0 ||
 		(isDelete && pathBits&((1<<bizCueToken)|(1<<bizCueLogin)) != 0)
@@ -1842,10 +2006,14 @@ func (p *httpProtocolFacts) finalizeBusinessContext() HTTPBusinessContext {
 		if sp.action == BizActPayCreate && hasSpecificPayOp {
 			effPathBits &^= 1 << bizCuePay
 		}
+		if sp.domain == BizDomainAccount && pathBits&(1<<bizCueCardBind) != 0 {
+			effPathBits &^= 1 << bizCueProfile
+		}
 		// Securities `/orderbook/orders/...` is financial trade_order, not e-commerce order_checkout/order_query or payout
 		if hasTradeOrderCue {
 			if sp.domain == BizDomainCommerce && (sp.action == BizActOrderCheckout || sp.action == BizActOrderQuery) {
 				effPathBits &^= 1 << bizCueOrder
+				effKeyBits &^= (1 << bizCueSKUQty) | (1 << bizCueOrder)
 			}
 			if sp.action == BizActWithdrawTransfer && pathBits&(1<<bizCueWithdraw) == 0 {
 				effKeyBits &^= 1 << bizCueWithdraw
@@ -1887,15 +2055,25 @@ func (p *httpProtocolFacts) finalizeBusinessContext() HTTPBusinessContext {
 				ev |= BizModReqBody
 			}
 		}
-		if effKeyBits&sp.supportKey != 0 && (score > 0 || bits.OnesCount64(effKeyBits&sp.supportKey) >= 2) {
+		if effKeyBits&sp.supportKey != 0 && (score > 0 || isRPCEnvelope || hostBits&sp.pathMask != 0 || bits.OnesCount64(effKeyBits&sp.supportKey) >= 2) {
 			cnt := int32(bits.OnesCount64(effKeyBits & sp.supportKey))
-			score += min(cnt, 3) * 14
+			score += min(cnt, 3) * 16
 			if b.queryKeyBits&effKeyBits&sp.supportKey != 0 {
 				ev |= BizModQuery
 			}
 			if b.bodyKeyBits&effKeyBits&sp.supportKey != 0 {
 				ev |= BizModReqBody
 			}
+		}
+		// Microservice Host authority cue breaks ties on opaque RPC/BFF gateways and non-trivial service routes
+		if hostBits&sp.pathMask != 0 && sp.domain != BizDomainIntegration &&
+			(isRPCEnvelope || score > 0 || len(p.reqPath) >= 5) {
+			if isRPCEnvelope || pathBits == 0 {
+				score += 34
+			} else {
+				score += 18
+			}
+			ev |= BizModHeaders
 		}
 		// Decoy Guard 3: Explicit search endpoint (`GET /.../search?keyword=...`) gets read-search synergy
 		if sp.action == BizActSearchQuery && isRead && pathBits&(1<<bizCueSearch) != 0 && b.queryKeyBits&(1<<bizCueSearch) != 0 {
@@ -1915,8 +2093,8 @@ func (p *httpProtocolFacts) finalizeBusinessContext() HTTPBusinessContext {
 			if isWrite && sp.action != BizActRPCGateway {
 				score += 12
 				ev |= BizModMethod
-			} else if isRead && sp.action != BizActRefund && sp.action != BizActLoginSSO && sp.action != BizActMFAOTP && sp.action != BizActLogoutRevoke {
-				score -= 14
+			} else if isRead && !isRPCEnvelope && sp.action != BizActRefund && sp.action != BizActLoginSSO && sp.action != BizActMFAOTP && sp.action != BizActLogoutRevoke {
+				score -= 8
 			}
 		} else if sp.writePref < 0 {
 			if isRead {
@@ -1927,6 +2105,11 @@ func (p *httpProtocolFacts) finalizeBusinessContext() HTTPBusinessContext {
 					score -= 18
 				}
 			}
+		}
+		// Give concrete inner business domain priority over generic RPC/BFF gateway wrapper
+		if isRPCEnvelope && sp.domain != BizDomainIntegration && score > 0 &&
+			(effKeyBits&(sp.strongKey|sp.supportKey) != 0 || b.actionValBits&sp.actValMask != 0 || hostBits&sp.pathMask != 0) {
+			score += 12
 		}
 		status := int(b.respStatus)
 		if status == 0 {

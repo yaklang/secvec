@@ -1179,7 +1179,7 @@ func isProtocolObservedHeaderRole(role ragel.Role) bool {
 }
 
 func (p *httpProtocolFacts) shouldObserveHeaderValue(role ragel.Role) bool {
-	return isProtocolObservedHeaderRole(role) || p.biz.pendingEncHdr != 0
+	return isProtocolObservedHeaderRole(role) || p.biz.pendingEncHdr != 0 || p.biz.pendingBizHdr != 0
 }
 
 func (p *httpProtocolFacts) observeFastBody(part ragel.FlowPart, rawLen int, st *ragel.CompactZeroStats, fl *payloadFlagIDs) {
